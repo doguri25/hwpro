@@ -8,6 +8,12 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/gothic-a1':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/ibm-plex-sans-kr':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@tauri-apps/api':
         specifier: ^2.13.0
         version: 2.13.0
@@ -35,6 +41,12 @@ importers:
         version: 8.4.4
 
 packages:
+
+  '@fontsource/gothic-a1@5.3.1':
+    resolution: {integrity: sha512-Yy4NpNrmFeeR/AcT05rSOfOkNM8UIVb6v9OJIRt+F4RXiNL4q7snEhsQL77f9ygwVFuwyif1rVq2tl3CjtfAYg==}
+
+  '@fontsource/ibm-plex-sans-kr@5.3.1':
+    resolution: {integrity: sha512-IxgGv2ZDqHmhuKcg7Zn8dev3iJFq+rapTM7OW5eenharc9RPuV3cqWoKpTOtRXFugMiffrdu+PgrpCYBm7TvkQ==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -505,6 +517,10 @@ packages:
     resolution: {integrity: sha512-msJxIvYDYcoNL+PJsu+7qmpDWsYmAxTY+2TNYXXF0hzBzBk0BMecOqDOG/EckUoKCuKwObfbugIl8QpqHDXeFA==}
 
 snapshots:
+
+  '@fontsource/gothic-a1@5.3.1': {}
+
+  '@fontsource/ibm-plex-sans-kr@5.3.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
