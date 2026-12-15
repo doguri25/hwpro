@@ -1,0 +1,30 @@
+{
+  "docId": "d1",
+  "revision": 7,
+  "caret": {
+    "pos": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": [
+        {
+          "control": 0,
+          "cell": 0,
+          "para": 1
+        },
+        {
+          "control": 0,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    },
+    "rect": {
+      "page": 1,
+      "x": 96.5,
+      "y": 120.25,
+      "height": 18.5
+    }
+  },
+  "pageCount": 2
+}

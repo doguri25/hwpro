@@ -1,0 +1,19 @@
+[
+  {
+    "state": "saved"
+  },
+  {
+    "state": "pending"
+  },
+  {
+    "state": "saving"
+  },
+  {
+    "state": "needsLocation",
+    "reason": "READ_ONLY"
+  },
+  {
+    "state": "problem",
+    "reason": "VERIFY_FAILED"
+  }
+]

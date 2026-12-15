@@ -1,9 +1,13 @@
 //! 빛글 핵심부. 화면(GUI) 의존성이 없다. rhwp 문서 엔진을 `engine`에서 감싼다.
 
+pub mod archive;
+pub mod clock;
 pub mod commands;
+pub mod config;
 pub mod engine;
 pub mod env;
 pub mod fsio;
+pub mod preserve;
 pub mod protocol;
 pub mod session;
 #[cfg(any(test, feature = "testkit"))]

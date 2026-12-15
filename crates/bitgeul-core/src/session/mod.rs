@@ -21,7 +21,9 @@ pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
 use crate::fsio::{self, FileIdentity};
-use crate::protocol::{CmdError, DocId, DocStatus, DocSummary, ErrorCode, OpenStage, PageBox};
+use crate::protocol::{
+    CmdError, DocId, DocStatus, DocSummary, Editability, ErrorCode, OpenStage, PageBox, SaveState,
+};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
 
 pub struct DocManager {
@@ -64,9 +66,17 @@ impl Entry {
                     stage,
                 },
             ),
-            Phase::Ready { format, pages } => {
-                (Some(format), DocStatus::Ready { page_count: pages.len() as u32 })
-            }
+            Phase::Ready { format, pages } => (
+                Some(format),
+                DocStatus::Ready {
+                    page_count: pages.len() as u32,
+                    // 편집 상태는 T2(수정 번호·고칠 수 있는지)와 T9(저장 상태·원본 보관)가 엔진 값으로 채운다.
+                    revision: 0,
+                    editable: Editability { editable: false, reason: None },
+                    save: SaveState::Saved,
+                    original_kept: false,
+                },
+            ),
             Phase::Failed(code) => (None, DocStatus::Failed { error: CmdError::new(code) }),
         };
         DocSummary { doc_id: self.id.clone(), name: self.name.clone(), format, status, existing }

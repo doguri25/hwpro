@@ -356,10 +356,16 @@ dependencies = [
 name = "bitgeul-core"
 version = "0.1.0"
 dependencies = [
+ "cfb 0.16.0",
+ "flate2",
  "libc",
  "rhwp",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
+ "unicode-segmentation",
+ "zip",
 ]
 
 [[package]]

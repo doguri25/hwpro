@@ -1,6 +1,7 @@
 //! 화면부와 주고받는 규약 타입. 계획서 "명령 규약" 절의 Rust 타입을 그대로 옮긴다.
 //! T1이 엔진 타입을, T5가 문서 관리자가 쓰는 타입(`DocSummary`, `DocStatus`, `CmdError::new`)을 넣었다.
 //! T8이 명령 인자 타입(`DocArgs`, `PageArgs`, `OpenPathArgs`)과 결과 타입(`PagesInfo`, `PageSvg`)을 더했다.
+//! M2 T1이 편집·저장 타입(M2 계획서 "명령 규약" 절)과 새 오류 코드·이유 문구를 더했다.
 //! 이름이나 직렬화 모양을 바꾸려면 계획서와 `ui/src/lib/protocol.ts`를 함께 바꾼다.
 
 use serde::{Deserialize, Serialize};
@@ -52,11 +53,17 @@ pub enum ErrorCode {
     BadArgs,
     UnknownCommand,
     Forbidden,
+    // 편집·저장(M2)
+    NotEditable,
+    BadPosition,
+    EditFailed,
+    NoOriginal,
+    WriteFailed,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 18] = [
+    pub const ALL: [ErrorCode; 23] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -75,6 +82,11 @@ impl ErrorCode {
         ErrorCode::BadArgs,
         ErrorCode::UnknownCommand,
         ErrorCode::Forbidden,
+        ErrorCode::NotEditable,
+        ErrorCode::BadPosition,
+        ErrorCode::EditFailed,
+        ErrorCode::NoOriginal,
+        ErrorCode::WriteFailed,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -98,6 +110,11 @@ impl ErrorCode {
             ErrorCode::BadArgs => 15,
             ErrorCode::UnknownCommand => 16,
             ErrorCode::Forbidden => 17,
+            ErrorCode::NotEditable => 18,
+            ErrorCode::BadPosition => 19,
+            ErrorCode::EditFailed => 20,
+            ErrorCode::NoOriginal => 21,
+            ErrorCode::WriteFailed => 22,
         }
     }
 }
@@ -134,7 +151,15 @@ pub enum DocStatus {
     #[serde(rename_all = "camelCase")]
     Opening { elapsed_ms: u64, stage: OpenStage },
     #[serde(rename_all = "camelCase")]
-    Ready { page_count: u32 },
+    Ready {
+        page_count: u32,
+        /// 수정 번호. 열 때 0, 문서가 바뀔 때마다 +1(`page_svg`의 `rev`와 같은 수).
+        revision: u64,
+        editable: Editability,
+        save: SaveState,
+        /// 이 문서의 받은 원본이 보관함에 있으면 true.
+        original_kept: bool,
+    },
     Failed { error: CmdError },
 }
 
@@ -187,6 +212,15 @@ impl CmdError {
             ErrorCode::NotReady => "문서를 아직 여는 중입니다.",
             ErrorCode::EngineGone => {
                 "문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요."
+            }
+            ErrorCode::NotEditable => "이 문서는 아직 고칠 수 없습니다.",
+            ErrorCode::BadPosition => "커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.",
+            ErrorCode::EditFailed => {
+                "이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다."
+            }
+            ErrorCode::NoOriginal => "받은 원본을 보관함에서 찾을 수 없습니다.",
+            ErrorCode::WriteFailed => {
+                "파일을 쓰지 못했습니다. 디스크 공간과 권한을 확인해 주세요."
             }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
@@ -241,6 +275,313 @@ pub struct OpenPathArgs {
     pub path: String,
 }
 
+// ---- M2 편집·저장 ----
+
+/// 표 칸 안으로 한 단계 들어가는 길: 그 문단의 `control`번째 컨트롤(표)의 `cell`번째 칸의 `para`번째 문단.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellStep {
+    pub control: u32,
+    pub cell: u32,
+    pub para: u32,
+}
+
+/// 글 위치. `para`는 최상위 문단, `offset`은 컨트롤을 뺀 문단 글의 유니코드 스칼라 순번.
+/// 칸 안이면 `cell`이 바깥부터의 길이고, 이때 `offset`은 가장 안쪽 칸 문단의 순번이다.
+/// 화면부는 이 값을 해석하지 않고 그대로 돌려보낸다.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPos {
+    pub section: u32,
+    pub para: u32,
+    pub offset: u32,
+    pub cell: Vec<CellStep>,
+}
+
+/// 편집 명령. 화면부에는 `{"kind":"InsertText",…}`처럼 간다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum EditCmd {
+    /// `text`에 `\n`·`\r`는 넣을 수 없다(`\t`는 된다).
+    #[serde(rename_all = "camelCase")]
+    InsertText { at: TextPos, text: String },
+    /// 같은 컨테이너 안, `from` ≤ `to`.
+    #[serde(rename_all = "camelCase")]
+    DeleteRange { from: TextPos, to: TextPos },
+    #[serde(rename_all = "camelCase")]
+    SplitParagraph { at: TextPos },
+    /// `at.offset`은 0이어야 한다. 컨테이너 첫 문단이면 아무것도 하지 않는다.
+    #[serde(rename_all = "camelCase")]
+    JoinWithPrevious { at: TextPos },
+}
+
+/// 커서 사각형. 쪽 px@96dpi.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaretRect {
+    pub page: u32,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Caret {
+    pub pos: TextPos,
+    pub rect: Option<CaretRect>,
+}
+
+/// `doc_edit`·`doc_undo`·`doc_redo`·`doc_compose`의 결과.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditResult {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub caret: Caret,
+    pub page_count: u32,
+}
+
+/// 선택 사각형 하나. 쪽 px@96dpi.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelRect {
+    pub page: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// `doc_select`의 결과. `focus`는 `anchor`의 컨테이너 안으로 잘린 값이다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selection {
+    pub anchor: TextPos,
+    pub focus: TextPos,
+    pub rects: Vec<SelRect>,
+}
+
+/// 커서 이동 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+}
+
+/// `doc_move`의 결과. `preferred_x`는 Up/Down일 때만 `Some`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moved {
+    pub pos: TextPos,
+    pub rect: Option<CaretRect>,
+    pub preferred_x: Option<f32>,
+}
+
+/// 고칠 수 있는 문서인가. 고칠 수 없으면 이유가 붙는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Editability {
+    pub editable: bool,
+    pub reason: Option<NotEditableReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NotEditableReason {
+    Distribution,
+    OldFormat,
+    HwpxNotReady,
+}
+
+/// 저장 상태. `Saved` 저장됨(고친 것 없음 포함), `Pending` 고치는 중(저장 대기), `Saving` 저장 중,
+/// `NeedsLocation` 저장할 곳 필요, `Problem` 문제.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum SaveState {
+    Saved,
+    Pending,
+    Saving,
+    #[serde(rename_all = "camelCase")]
+    NeedsLocation { reason: SaveReason },
+    #[serde(rename_all = "camelCase")]
+    Problem { reason: SaveReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SaveReason {
+    ReadOnly,
+    ChangedOnDisk,
+    TempFolder,
+    Missing,
+    NoLocation,
+    VerifyFailed,
+    MergeFailed,
+    WriteFailed,
+    ArchiveFailed,
+}
+
+/// 고칠 수 없는 이유의 사용자 문구(계획서 "이유 문구" 표).
+pub fn not_editable_message(r: NotEditableReason) -> &'static str {
+    match r {
+        NotEditableReason::Distribution => "배포용 문서라 고칠 수 없습니다.",
+        NotEditableReason::OldFormat => {
+            "이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다."
+        }
+        NotEditableReason::HwpxNotReady => {
+            "hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다."
+        }
+    }
+}
+
+/// 저장 이유의 사용자 문구(계획서 "이유 문구" 표).
+pub fn save_reason_message(r: SaveReason) -> &'static str {
+    match r {
+        SaveReason::ReadOnly => {
+            "읽기 전용이라 그 자리에 저장할 수 없습니다. 다른 곳에 저장해 주세요."
+        }
+        SaveReason::ChangedOnDisk => {
+            "다른 프로그램이 이 파일을 바꿨습니다. 덮어쓰지 않았습니다. 다른 곳에 저장해 주세요."
+        }
+        SaveReason::TempFolder => {
+            "메일 첨부 같은 임시 폴더의 파일입니다. 남겨 둘 곳에 저장해 주세요."
+        }
+        SaveReason::Missing => "파일이 옮겨졌거나 지워졌습니다. 다른 곳에 저장해 주세요.",
+        SaveReason::NoLocation => {
+            "저장할 곳이 정해지지 않은 문서입니다. 다른 곳에 저장해 주세요."
+        }
+        SaveReason::VerifyFailed => {
+            "저장본을 확인하다 차이를 찾아 저장하지 않았습니다. 받은 파일은 그대로입니다."
+        }
+        SaveReason::MergeFailed => {
+            "원본을 보존하며 저장할 수 없는 변경입니다. 받은 파일은 그대로입니다."
+        }
+        SaveReason::WriteFailed => "파일을 쓰지 못했습니다. 받은 파일은 그대로입니다.",
+        SaveReason::ArchiveFailed => "받은 원본을 보관하지 못해 저장하지 않았습니다.",
+    }
+}
+
+/// `dev_inspect_file`의 결과(개발 전용). `paragraphs`는 최상위 문단 글과 칸 글을 문서 순서로.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileReport {
+    pub size: u64,
+    pub sha256: String,
+    pub page_count: u32,
+    pub paragraphs: Vec<String>,
+}
+
+/// `doc_edit`의 인자. `cmds`는 1개 이상.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditArgs {
+    pub doc_id: DocId,
+    pub cmds: Vec<EditCmd>,
+}
+
+/// `doc_compose`의 인자. `text`가 `""`이면 조합 취소.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposeArgs {
+    pub doc_id: DocId,
+    pub at: TextPos,
+    pub text: String,
+}
+
+/// `doc_hit`의 인자. 쪽 px@96dpi.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitArgs {
+    pub doc_id: DocId,
+    pub page: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// `doc_caret`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PosArgs {
+    pub doc_id: DocId,
+    pub pos: TextPos,
+}
+
+/// `doc_select`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectArgs {
+    pub doc_id: DocId,
+    pub anchor: TextPos,
+    pub focus: TextPos,
+}
+
+/// `doc_move`의 인자.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveArgs {
+    pub doc_id: DocId,
+    pub pos: TextPos,
+    pub motion: Motion,
+    pub preferred_x: Option<f32>,
+}
+
+/// `doc_text`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RangeArgs {
+    pub doc_id: DocId,
+    pub from: TextPos,
+    pub to: TextPos,
+}
+
+/// `dev_copy_fixture`의 인자(픽스처 폴더 기준 경로).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevCopyArgs {
+    pub src: String,
+    pub dst: String,
+}
+
+/// `dev_inspect_file`의 인자(픽스처 폴더 기준 경로).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevPathArgs {
+    pub path: String,
+}
+
+/// `dev_alter_file`의 동작.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AlterOp {
+    MakeReadOnly,
+    AppendByte,
+    Remove,
+}
+
+/// `dev_alter_file`의 인자(픽스처 폴더 기준 경로).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevAlterArgs {
+    pub path: String,
+    pub op: AlterOp,
+}
+
+/// `dev_save_as`의 인자(픽스처 폴더 기준 경로, `work/` 아래).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevSaveAsArgs {
+    pub doc_id: DocId,
+    pub path: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,8 +601,25 @@ mod tests {
         assert_eq!(v["status"]["state"], "opening");
         assert_eq!(v["status"]["elapsedMs"], 12);
         assert_eq!(v["status"]["stage"], "layout");
-        let r = serde_json::to_value(DocStatus::Ready { page_count: 4 }).unwrap();
-        assert_eq!(r, serde_json::json!({"state": "ready", "pageCount": 4}));
+        let r = serde_json::to_value(DocStatus::Ready {
+            page_count: 4,
+            revision: 0,
+            editable: Editability { editable: true, reason: None },
+            save: SaveState::Pending,
+            original_kept: true,
+        })
+        .unwrap();
+        assert_eq!(
+            r,
+            serde_json::json!({
+                "state": "ready",
+                "pageCount": 4,
+                "revision": 0,
+                "editable": {"editable": true, "reason": null},
+                "save": {"state": "pending"},
+                "originalKept": true,
+            })
+        );
         let f = serde_json::to_value(DocStatus::Failed { error: CmdError::new(ErrorCode::Encrypted) })
             .unwrap();
         assert_eq!(f["state"], "failed");
@@ -290,6 +648,39 @@ mod tests {
         assert!(serde_json::from_str::<DocArgs>(r#"{"doc_id":"d3"}"#).is_err());
         let o: OpenPathArgs = serde_json::from_str(r#"{"path":"a/b.hwp"}"#).unwrap();
         assert_eq!(o.path, "a/b.hwp");
+
+        let pos = r#"{"section":0,"para":1,"offset":2,"cell":[]}"#;
+        let m: MoveArgs = serde_json::from_str(&format!(
+            r#"{{"docId":"d1","pos":{pos},"motion":"lineStart","preferredX":null}}"#
+        ))
+        .unwrap();
+        assert_eq!((m.motion, m.preferred_x), (Motion::LineStart, None));
+        let h: HitArgs =
+            serde_json::from_str(r#"{"docId":"d1","page":0,"x":1.5,"y":2}"#).unwrap();
+        assert_eq!((h.page, h.x, h.y), (0, 1.5, 2.0));
+        let a: DevAlterArgs =
+            serde_json::from_str(r#"{"path":"work/a.hwp","op":"makeReadOnly"}"#).unwrap();
+        assert_eq!(a.op, AlterOp::MakeReadOnly);
+        let e: EditArgs = serde_json::from_str(&format!(
+            r#"{{"docId":"d1","cmds":[{{"kind":"SplitParagraph","at":{pos}}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(e.cmds.len(), 1);
+        let c: ComposeArgs =
+            serde_json::from_str(&format!(r#"{{"docId":"d1","at":{pos},"text":""}}"#)).unwrap();
+        assert_eq!(c.text, "");
+        let r: RangeArgs =
+            serde_json::from_str(&format!(r#"{{"docId":"d1","from":{pos},"to":{pos}}}"#)).unwrap();
+        assert_eq!(r.from, r.to);
+        let s: SelectArgs =
+            serde_json::from_str(&format!(r#"{{"docId":"d1","anchor":{pos},"focus":{pos}}}"#))
+                .unwrap();
+        assert_eq!(s.anchor.para, 1);
+        let p: PosArgs = serde_json::from_str(&format!(r#"{{"docId":"d1","pos":{pos}}}"#)).unwrap();
+        assert_eq!(p.pos.offset, 2);
+        let _: DevCopyArgs = serde_json::from_str(r#"{"src":"a.hwp","dst":"work/a.hwp"}"#).unwrap();
+        let _: DevPathArgs = serde_json::from_str(r#"{"path":"work/a.hwp"}"#).unwrap();
+        let _: DevSaveAsArgs = serde_json::from_str(r#"{"docId":"d1","path":"work/b.hwp"}"#).unwrap();
     }
 
     #[test]
@@ -299,6 +690,18 @@ mod tests {
         assert_eq!(serde_json::to_value(ErrorCode::NotFound).unwrap(), "NOT_FOUND");
         assert_eq!(serde_json::to_value(ErrorCode::DrmProtected).unwrap(), "DRM_PROTECTED");
         assert_eq!(serde_json::to_value(ErrorCode::PageOutOfRange).unwrap(), "PAGE_OUT_OF_RANGE");
+        assert_eq!(serde_json::to_value(ErrorCode::NotEditable).unwrap(), "NOT_EDITABLE");
+        assert_eq!(serde_json::to_value(Motion::DocEnd).unwrap(), "docEnd");
+        assert_eq!(serde_json::to_value(AlterOp::AppendByte).unwrap(), "appendByte");
+        assert_eq!(
+            serde_json::to_value(NotEditableReason::HwpxNotReady).unwrap(),
+            "HWPX_NOT_READY"
+        );
+        assert_eq!(
+            serde_json::to_value(SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk })
+                .unwrap(),
+            serde_json::json!({"state": "needsLocation", "reason": "CHANGED_ON_DISK"})
+        );
         let b = PageBox { index: 2, width: 793.7, height: 1122.5, page_number: 3 };
         let v = serde_json::to_value(b).unwrap();
         assert_eq!(v["index"], 2);

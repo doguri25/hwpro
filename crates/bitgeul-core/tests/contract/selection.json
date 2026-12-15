@@ -1,0 +1,30 @@
+{
+  "anchor": {
+    "section": 0,
+    "para": 1,
+    "offset": 0,
+    "cell": []
+  },
+  "focus": {
+    "section": 0,
+    "para": 2,
+    "offset": 4,
+    "cell": []
+  },
+  "rects": [
+    {
+      "page": 0,
+      "x": 75.5,
+      "y": 100.0,
+      "width": 600.25,
+      "height": 18.5
+    },
+    {
+      "page": 0,
+      "x": 75.5,
+      "y": 118.5,
+      "width": 40.0,
+      "height": 18.5
+    }
+  ]
+}

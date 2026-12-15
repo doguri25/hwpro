@@ -222,7 +222,7 @@ fn run_one(manager: &DocManager, path: &Path, timeout: Duration) -> Row {
         DocStatus::Failed { error } => {
             row.result = code_name(error.code);
         }
-        DocStatus::Ready { page_count } => {
+        DocStatus::Ready { page_count, .. } => {
             row.pages = Some(page_count);
             if let Some(f) = settled.format {
                 row.format = serde_json::to_value(f)

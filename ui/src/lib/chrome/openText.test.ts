@@ -48,7 +48,16 @@ describe('pillStatus', () => {
   test('여는 중, 열지 못함, 쪽 수', () => {
     expect(pillStatus({ state: 'opening', elapsedMs: 10, stage: 'queued' })).toBe('여는 중');
     expect(pillStatus({ state: 'failed', error: { code: 'CORRUPT', message: 'x' } })).toBe('열지 못함');
-    expect(pillStatus({ state: 'ready', pageCount: 4 })).toBe('4쪽');
+    expect(
+      pillStatus({
+        state: 'ready',
+        pageCount: 4,
+        revision: 0,
+        editable: { editable: false, reason: null },
+        save: { state: 'saved' },
+        originalKept: false,
+      }),
+    ).toBe('4쪽');
   });
 });
 

@@ -11,18 +11,73 @@ export const ERROR_CODES = [
   'DRM_PROTECTED', 'DISTRIBUTION', 'CORRUPT',
   'ENGINE_PANIC', 'RENDER_FAILED', 'PAGE_OUT_OF_RANGE', 'UNKNOWN_DOC', 'NOT_READY', 'ENGINE_GONE',
   'BAD_ARGS', 'UNKNOWN_COMMAND', 'FORBIDDEN',
+  'NOT_EDITABLE', 'BAD_POSITION', 'EDIT_FAILED', 'NO_ORIGINAL', 'WRITE_FAILED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
 export interface AppInfo { name: string; version: string }
 export type DocStatus =
   | { state: 'opening'; elapsedMs: number; stage: OpenStage }
-  | { state: 'ready'; pageCount: number }
+  | { state: 'ready'; pageCount: number; revision: number; editable: Editability; save: SaveState; originalKept: boolean }
   | { state: 'failed'; error: CmdError };
 export interface DocSummary { docId: DocId; name: string; format: DocFormat | null; status: DocStatus; existing: boolean }
 export interface PageBox { index: number; width: number; height: number; pageNumber: number }
 export interface PagesInfo { docId: DocId; pageCount: number; pages: PageBox[] }
 export interface PageSvg { docId: DocId; page: number; rev: number; svg: string }
+
+// ---- M2 편집·저장 ----
+export interface CellStep { control: number; cell: number; para: number }
+export interface TextPos { section: number; para: number; offset: number; cell: CellStep[] }
+export type EditCmd =
+  | { kind: 'InsertText'; at: TextPos; text: string }
+  | { kind: 'DeleteRange'; from: TextPos; to: TextPos }
+  | { kind: 'SplitParagraph'; at: TextPos }
+  | { kind: 'JoinWithPrevious'; at: TextPos };
+export interface CaretRect { page: number; x: number; y: number; height: number }
+export interface Caret { pos: TextPos; rect: CaretRect | null }
+export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number }
+export interface SelRect { page: number; x: number; y: number; width: number; height: number }
+export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
+export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
+export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null }
+export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY';
+export interface Editability { editable: boolean; reason: NotEditableReason | null }
+export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
+  | 'VERIFY_FAILED' | 'MERGE_FAILED' | 'WRITE_FAILED' | 'ARCHIVE_FAILED';
+export type SaveState =
+  | { state: 'saved' } | { state: 'pending' } | { state: 'saving' }
+  | { state: 'needsLocation'; reason: SaveReason } | { state: 'problem'; reason: SaveReason };
+export interface FileReport { size: number; sha256: string; pageCount: number; paragraphs: string[] }
+export type AlterOp = 'makeReadOnly' | 'appendByte' | 'remove';
+
+/** 고칠 수 없는 이유의 문구. 핵심부 `protocol::not_editable_message`와 같은 표. */
+export const NOT_EDITABLE_TEXT: Record<NotEditableReason, string> = {
+  DISTRIBUTION: '배포용 문서라 고칠 수 없습니다.',
+  OLD_FORMAT: '이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다.',
+  HWPX_NOT_READY: 'hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다.',
+};
+
+/** 저장 이유의 문구. 핵심부 `protocol::save_reason_message`와 같은 표. */
+export const SAVE_REASON_TEXT: Record<SaveReason, string> = {
+  READ_ONLY: '읽기 전용이라 그 자리에 저장할 수 없습니다. 다른 곳에 저장해 주세요.',
+  CHANGED_ON_DISK: '다른 프로그램이 이 파일을 바꿨습니다. 덮어쓰지 않았습니다. 다른 곳에 저장해 주세요.',
+  TEMP_FOLDER: '메일 첨부 같은 임시 폴더의 파일입니다. 남겨 둘 곳에 저장해 주세요.',
+  MISSING: '파일이 옮겨졌거나 지워졌습니다. 다른 곳에 저장해 주세요.',
+  NO_LOCATION: '저장할 곳이 정해지지 않은 문서입니다. 다른 곳에 저장해 주세요.',
+  VERIFY_FAILED: '저장본을 확인하다 차이를 찾아 저장하지 않았습니다. 받은 파일은 그대로입니다.',
+  MERGE_FAILED: '원본을 보존하며 저장할 수 없는 변경입니다. 받은 파일은 그대로입니다.',
+  WRITE_FAILED: '파일을 쓰지 못했습니다. 받은 파일은 그대로입니다.',
+  ARCHIVE_FAILED: '받은 원본을 보관하지 못해 저장하지 않았습니다.',
+};
+
+/** 알약의 저장 상태 글. */
+export const SAVE_STATE_LABEL: Record<SaveState['state'], string> = {
+  saved: '저장됨',
+  pending: '고치는 중',
+  saving: '저장 중',
+  needsLocation: '저장할 곳 필요',
+  problem: '문제',
+};
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
@@ -34,6 +89,22 @@ export interface Backend {
   openDialog(): Promise<DocSummary[]>; // 브라우저에서는 []
   devOpenPath(path: string): Promise<DocSummary>; // Tauri에서는 FORBIDDEN
   onDocsAdded(cb: (docs: DocSummary[]) => void): () => void; // 브라우저에서는 아무 일도 안 하는 해제 함수
+  // ---- M2 편집·저장 ----
+  docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult>;
+  docUndo(docId: DocId): Promise<EditResult | null>;
+  docRedo(docId: DocId): Promise<EditResult | null>;
+  docCompose(docId: DocId, at: TextPos, text: string): Promise<EditResult>;
+  docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null>;
+  docCaret(docId: DocId, pos: TextPos): Promise<CaretRect | null>;
+  docSelect(docId: DocId, anchor: TextPos, focus: TextPos): Promise<Selection>;
+  docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved>;
+  docText(docId: DocId, from: TextPos, to: TextPos): Promise<string>;
+  docRevertOriginal(docId: DocId): Promise<DocSummary>;
+  saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
+  devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
+  devInspectFile(path: string): Promise<FileReport>;
+  devAlterFile(path: string, op: AlterOp): Promise<void>;
+  devSaveAs(docId: DocId, path: string): Promise<DocSummary>;
 }
 
 // ---- 타입 가드 ----
@@ -89,7 +160,14 @@ function isDocStatus(v: unknown): v is DocStatus {
         STAGES.includes(v.stage)
       );
     case 'ready':
-      return hasExactKeys(v, ['state', 'pageCount']) && isUint(v.pageCount);
+      return (
+        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept']) &&
+        isUint(v.pageCount) &&
+        isUint(v.revision) &&
+        isEditability(v.editable) &&
+        isSaveState(v.save) &&
+        typeof v.originalKept === 'boolean'
+      );
     case 'failed':
       return hasExactKeys(v, ['state', 'error']) && isCmdErrorStrict(v.error);
     default:
@@ -157,5 +235,150 @@ export function isErrorCodeContract(v: unknown): v is CmdError[] {
     v.every(isCmdErrorStrict) &&
     v.length === ERROR_CODES.length &&
     v.every((e, i) => e.code === ERROR_CODES[i])
+  );
+}
+
+// ---- M2 편집·저장 가드(모두 엄격) ----
+
+const NOT_EDITABLE_REASONS: readonly string[] = ['DISTRIBUTION', 'OLD_FORMAT', 'HWPX_NOT_READY'];
+const SAVE_REASONS: readonly string[] = [
+  'READ_ONLY', 'CHANGED_ON_DISK', 'TEMP_FOLDER', 'MISSING', 'NO_LOCATION',
+  'VERIFY_FAILED', 'MERGE_FAILED', 'WRITE_FAILED', 'ARCHIVE_FAILED',
+];
+
+function isCellStep(v: unknown): v is CellStep {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['control', 'cell', 'para']) &&
+    isUint(v.control) &&
+    isUint(v.cell) &&
+    isUint(v.para)
+  );
+}
+
+export function isTextPos(v: unknown): v is TextPos {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['section', 'para', 'offset', 'cell']) &&
+    isUint(v.section) &&
+    isUint(v.para) &&
+    isUint(v.offset) &&
+    Array.isArray(v.cell) &&
+    v.cell.every(isCellStep)
+  );
+}
+
+export function isEditCmd(v: unknown): v is EditCmd {
+  if (!isRec(v)) return false;
+  switch (v.kind) {
+    case 'InsertText':
+      return hasExactKeys(v, ['kind', 'at', 'text']) && isTextPos(v.at) && isStr(v.text);
+    case 'DeleteRange':
+      return hasExactKeys(v, ['kind', 'from', 'to']) && isTextPos(v.from) && isTextPos(v.to);
+    case 'SplitParagraph':
+    case 'JoinWithPrevious':
+      return hasExactKeys(v, ['kind', 'at']) && isTextPos(v.at);
+    default:
+      return false;
+  }
+}
+
+function isCaretRect(v: unknown): v is CaretRect {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['page', 'x', 'y', 'height']) &&
+    isUint(v.page) &&
+    isNum(v.x) &&
+    isNum(v.y) &&
+    isNum(v.height)
+  );
+}
+
+export function isCaret(v: unknown): v is Caret {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['pos', 'rect']) &&
+    isTextPos(v.pos) &&
+    (v.rect === null || isCaretRect(v.rect))
+  );
+}
+
+export function isEditResult(v: unknown): v is EditResult {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isCaret(v.caret) &&
+    isUint(v.pageCount)
+  );
+}
+
+function isSelRect(v: unknown): v is SelRect {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['page', 'x', 'y', 'width', 'height']) &&
+    isUint(v.page) &&
+    isNum(v.x) &&
+    isNum(v.y) &&
+    isNum(v.width) &&
+    isNum(v.height)
+  );
+}
+
+export function isSelection(v: unknown): v is Selection {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['anchor', 'focus', 'rects']) &&
+    isTextPos(v.anchor) &&
+    isTextPos(v.focus) &&
+    Array.isArray(v.rects) &&
+    v.rects.every(isSelRect)
+  );
+}
+
+export function isMoved(v: unknown): v is Moved {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['pos', 'rect', 'preferredX']) &&
+    isTextPos(v.pos) &&
+    (v.rect === null || isCaretRect(v.rect)) &&
+    (v.preferredX === null || isNum(v.preferredX))
+  );
+}
+
+function isEditability(v: unknown): v is Editability {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['editable', 'reason']) &&
+    typeof v.editable === 'boolean' &&
+    (v.reason === null || (isStr(v.reason) && NOT_EDITABLE_REASONS.includes(v.reason)))
+  );
+}
+
+export function isSaveState(v: unknown): v is SaveState {
+  if (!isRec(v)) return false;
+  switch (v.state) {
+    case 'saved':
+    case 'pending':
+    case 'saving':
+      return hasExactKeys(v, ['state']);
+    case 'needsLocation':
+    case 'problem':
+      return hasExactKeys(v, ['state', 'reason']) && isStr(v.reason) && SAVE_REASONS.includes(v.reason);
+    default:
+      return false;
+  }
+}
+
+export function isFileReport(v: unknown): v is FileReport {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['size', 'sha256', 'pageCount', 'paragraphs']) &&
+    isUint(v.size) &&
+    isStr(v.sha256) &&
+    isUint(v.pageCount) &&
+    Array.isArray(v.paragraphs) &&
+    v.paragraphs.every(isStr)
   );
 }
