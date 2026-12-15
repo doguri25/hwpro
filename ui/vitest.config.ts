@@ -4,6 +4,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 export default defineConfig({
   plugins: [svelte()],
   server: { fs: { allow: ['..'] } },
+  // 컴포넌트를 jsdom에 띄우는 시험(mount)이 svelte의 브라우저판을 쓰게 한다. 없으면 서버판이 잡혀 mount가 없다.
+  resolve: { conditions: ['browser'] },
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.ts'],

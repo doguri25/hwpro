@@ -154,7 +154,7 @@ impl DocManager {
         Ok(self.lock().find(id)?.summary(false))
     }
 
-    /// 쪽 상자들. 작업 스레드를 기다리지 않는다(준비될 때 받아 둔 사본).
+    /// 쪽 상자들. 작업 스레드를 기다리지 않는다(준비될 때와 문서가 바뀔 때마다 작업 스레드가 적어 둔 사본).
     /// 여는 중이면 `NotReady`, 실패한 문서면 그 실패 code.
     pub fn pages(&self, id: &str) -> Result<Vec<PageBox>, ErrorCode> {
         match self.lock().find(id)?.shared.phase() {
