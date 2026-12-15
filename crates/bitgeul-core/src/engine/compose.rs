@@ -6,31 +6,173 @@
 //! 약속: `apply`·`undo`·`redo`는 시작할 때 `clear_composition()`을 부른다(이미 연결됨).
 //! 임시 글은 되돌리기 기록·편집 지도에 넣지 않는다(`journal.touch`도 하지 않는다).
 
+use rhwp::{DocumentCore, HwpError};
+
+use super::edit;
 use super::error::EngineError;
 use super::DocEngine;
-use crate::protocol::{EditResult, TextPos};
+use crate::protocol::{EditCmd, EditResult, TextPos};
 
-/// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라).
+/// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Composition {
     pub at: TextPos,
     pub len: u32,
+    pub text: String,
+}
+
+type CellPath = Vec<(usize, usize, usize)>;
+
+fn cell_path(pos: &TextPos) -> CellPath {
+    pos.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).collect()
+}
+
+fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
+    move |e| EngineError::edit_failed(format!("{what}: {e}"))
+}
+
+/// `at`에 글을 넣는다(본문·칸). 편집 지도·되돌리기에는 손대지 않는다.
+fn put(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+    let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
+    if at.cell.is_empty() {
+        core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기"))
+    } else {
+        core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text)
+            .map(drop)
+            .map_err(rhwp_err("조합 칸 넣기"))
+    }
+}
+
+/// `at`부터 `len`글자를 지운다(같은 문단 안).
+fn take(core: &mut DocumentCore, at: &TextPos, len: u32) -> Result<(), EngineError> {
+    let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
+    let end = o + len as usize;
+    if at.cell.is_empty() {
+        core.delete_range_native(s, p, o, p, end, None)
+            .map(drop)
+            .map_err(rhwp_err("조합 지우기"))
+    } else {
+        let cp = at.cell.last().map_or(0, |c| c.para as usize);
+        core.delete_range_in_cell_by_path(s, p, &cell_path(at), cp, o, cp, end)
+            .map(drop)
+            .map_err(rhwp_err("조합 칸 지우기"))
+    }
+}
+
+fn pos_after(at: &TextPos, len: u32) -> TextPos {
+    TextPos { offset: at.offset + len, ..at.clone() }
 }
 
 impl DocEngine {
-    /// 조합 중 글을 문서에 임시로 넣는다(`""`이면 조합 취소). 위치는 임시 글이 없는 문서 기준(T6).
+    /// 조합 중 글을 문서에 임시로 넣는다(`""`이면 조합 취소). 위치는 임시 글이 없는 문서 기준.
+    ///
+    /// 한 배치 안에서 옛 임시 글을 옛 칸 자리에서 지우고 새 글을 `at`에 넣는다. 되돌리기 기록과
+    /// 편집 지도는 건드리지 않는다. 실패하면 옛 임시 글을 되돌려 놓아 칸이 늘 문서와 맞는다.
     pub fn compose(&mut self, at: &TextPos, text: &str) -> Result<EditResult, EngineError> {
         self.ensure_editable()?;
-        let _ = (at, text);
-        Err(EngineError::unsupported())
+        let cmd = EditCmd::InsertText { at: at.clone(), text: text.to_string() };
+        edit::precheck(&cmd)?;
+        if self.composition.is_none() {
+            edit::validate(&self.core, &cmd)?;
+            if text.is_empty() {
+                return Ok(self.edit_result(at.clone()));
+            }
+        }
+        self.ensure_r0()?;
+        self.begin_batch()?;
+        let result = self.swap_composition(&cmd, at, text);
+        if let Err(e) = self.end_batch() {
+            eprintln!("빛글: 조합 배치 끝내기 실패: {}", e.detail);
+        }
+        match result {
+            Ok(changed) => {
+                if changed {
+                    self.after_change();
+                }
+                let len = self.composition.as_ref().map_or(0, |c| c.len);
+                Ok(self.edit_result(pos_after(at, len)))
+            }
+            Err((e, changed)) => {
+                if changed {
+                    self.after_change();
+                }
+                Err(e)
+            }
+        }
     }
 
-    /// 임시 글이 있으면 지운다(배치 하나, `after_change`). 지웠으면 true(T6).
-    pub fn clear_composition(&mut self) -> Result<bool, EngineError> {
-        if self.composition.is_none() {
-            return Ok(false);
+    /// 배치 안에서 옛 임시 글을 새 글로 바꾼다. 성공하면 문서가 바뀌었는지, 실패하면 오류와
+    /// (되돌리지 못해) 문서가 바뀐 채인지를 돌려준다.
+    fn swap_composition(
+        &mut self,
+        cmd: &EditCmd,
+        at: &TextPos,
+        text: &str,
+    ) -> Result<bool, (EngineError, bool)> {
+        let old = self.composition.clone();
+        if let Some(old) = &old {
+            take(&mut self.core, &old.at, old.len).map_err(|e| (e, true))?;
+            self.composition = None;
         }
-        Err(EngineError::unsupported())
+        let inserted = self.insert_new(cmd, at, text);
+        match inserted {
+            Ok(()) => {
+                if !text.is_empty() {
+                    let len = text.chars().count() as u32;
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string() });
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                let Some(old) = old else { return Err((e, false)) };
+                // 옛 임시 글을 되돌려 놓는다. 되돌리면 문서·칸이 처음과 같다.
+                match put(&mut self.core, &old.at, &old.text) {
+                    Ok(()) => {
+                        self.composition = Some(old);
+                        Err((e, false))
+                    }
+                    Err(back) => {
+                        eprintln!("빛글: 조합 되돌려 넣기 실패: {}", back.detail);
+                        Err((e, true))
+                    }
+                }
+            }
+        }
+    }
+
+    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, text: &str) -> Result<(), EngineError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        edit::validate(&self.core, cmd)?;
+        #[cfg(feature = "testkit")]
+        if self.fail_after.take().is_some() {
+            return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
+        }
+        put(&mut self.core, at, text)
+    }
+
+    /// 임시 글이 있으면 지운다(배치 하나, `after_change`). 지웠으면 true.
+    pub fn clear_composition(&mut self) -> Result<bool, EngineError> {
+        let Some(old) = self.composition.clone() else { return Ok(false) };
+        self.begin_batch()?;
+        let result = take(&mut self.core, &old.at, old.len);
+        if let Err(e) = self.end_batch() {
+            eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);
+        }
+        match result {
+            Ok(()) => {
+                self.composition = None;
+                self.after_change();
+                Ok(true)
+            }
+            Err(e) => {
+                // 문서가 어떤 상태인지 모른다. 칸은 비우고 화면이 다시 그리게 한다.
+                self.composition = None;
+                self.after_change();
+                Err(e)
+            }
+        }
     }
 
     pub fn is_composing(&self) -> bool {
