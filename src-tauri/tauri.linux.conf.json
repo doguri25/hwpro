@@ -3,7 +3,10 @@
   "bundle": {
     "linux": {
       "deb": {
-        "desktopTemplate": "bitgeul.desktop"
+        "desktopTemplate": "bitgeul.desktop",
+        "recommends": [
+          "fonts-noto-cjk"
+        ]
       }
     }
   }
