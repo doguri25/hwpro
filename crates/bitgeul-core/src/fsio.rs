@@ -232,22 +232,16 @@ fn access_ok(path: &Path, mode: libc::c_int) -> bool {
 }
 
 fn is_in_temp_roots(canonical: &Path, temp_roots: &[PathBuf]) -> bool {
-    for root in temp_roots {
+    let in_roots = temp_roots.iter().any(|root| {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-        if canonical.starts_with(&root) {
-            return true;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if is_mac_container_temp(&canonical.to_string_lossy()) {
-        return true;
-    }
-    false
+        canonical.starts_with(&root)
+    });
+    // 맥 규칙은 맥에서만 켠다. 함수는 어디서나 컴파일해 두 운영체제의 린트가 같은 코드를 본다.
+    in_roots || (cfg!(target_os = "macos") && is_mac_container_temp(&canonical.to_string_lossy()))
 }
 
 /// 맥 앱 샌드박스의 임시 자리: 경로에 `/Library/Containers/`가 있고 그 뒤에 `/Data/tmp/`나
 /// `/Data/Library/Caches/`가 있다. 계획서 "저장 설계 9"의 규칙(맥 규칙은 실기에서 확인할 것).
-#[cfg(any(target_os = "macos", test))]
 fn is_mac_container_temp(path: &str) -> bool {
     const MARK: &str = "/Library/Containers/";
     let Some(i) = path.find(MARK) else {
