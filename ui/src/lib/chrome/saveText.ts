@@ -29,7 +29,8 @@ export function cardLines(s: DocStatus): CardLines {
     title: SAVE_STATE_LABEL[s.save.state],
     detail: reasonOf(s.save),
     canRevert: s.originalKept,
-    canSaveAs: s.save.state === 'needsLocation',
+    // 쓰기 실패(디스크 가득 참 등)는 자리를 옮기면 풀릴 수 있다. 병합·검증·보관 실패는 어디에 저장해도 같다.
+    canSaveAs: s.save.state === 'needsLocation' || (s.save.state === 'problem' && s.save.reason === 'WRITE_FAILED'),
   };
 }
 

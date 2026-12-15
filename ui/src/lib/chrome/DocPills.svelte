@@ -185,7 +185,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 30px 0 6px;
+    padding: 0 36px 0 6px;
     border-radius: 0 17px 17px 0;
     color: var(--sub);
     font-size: 12px;
@@ -198,8 +198,8 @@
   .adot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 6px var(--warn); flex: none; }
   .pill { --warn: #ffb02e; }
   :global([data-theme='holo']) .pill { --warn: #e08a00; }
-  .pill.attention { box-shadow: inset 0 0 0 1.5px var(--warn), var(--glass-shadow); }
-  :global([data-effects='plain']) .pill.attention { box-shadow: inset 0 0 0 1.5px var(--warn); }
+  /* 빛 테두리 고리를 강조 색으로 바꾼다(고리는 ::before라 안쪽 그림자로는 가려진다). */
+  .pill.attention::before { background: var(--warn); padding: 1.5px; }
   @media (prefers-reduced-motion: no-preference) {
     :global([data-effects='full']) .adot { animation: attn 2.4s ease-in-out infinite; }
   }

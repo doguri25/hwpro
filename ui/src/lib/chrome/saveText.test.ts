@@ -48,6 +48,11 @@ describe('cardLines', () => {
     expect(c.detail).toBe(SAVE_REASON_TEXT.VERIFY_FAILED);
     expect(c.canSaveAs).toBe(false);
   });
+  test('write failure offers save-as', () => {
+    expect(cardLines(ready({ state: 'problem', reason: 'WRITE_FAILED' })).canSaveAs).toBe(true);
+    expect(cardLines(ready({ state: 'problem', reason: 'MERGE_FAILED' })).canSaveAs).toBe(false);
+    expect(cardLines(ready({ state: 'problem', reason: 'ARCHIVE_FAILED' })).canSaveAs).toBe(false);
+  });
   test('revert only when originalKept', () => {
     expect(cardLines(ready({ state: 'saved' }, { originalKept: true })).canRevert).toBe(true);
     expect(cardLines(ready({ state: 'saved' }, { originalKept: false })).canRevert).toBe(false);

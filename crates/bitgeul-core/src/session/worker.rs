@@ -1,7 +1,8 @@
 //! 문서 하나에 작업 스레드 하나. 스레드가 `DocEngine`을 혼자 가진다(rhwp `DocumentCore`는 Sync가 아니다).
 //!
-//! 흐름: 열기 자리 받기 → 읽기(`Reading`) → 조판(`Layout`, `DocEngine::open`) → 자리 돌려주기 →
+//! 흐름: 열기 자리 받기 → 읽기(`Reading`) → 조판(`Layout`, `DocEngine::open_owned`) → 자리 돌려주기 →
 //! `Ready`로 바꾸고 `Job` 수신 고리. 열기와 작업 하나하나를 `catch_unwind`로 감싼다.
+//! 문서를 바꾸는 작업(편집·되돌리기·조합)이 끝나면 수정 번호가 바뀌었을 때 `Ready`(쪽 상자·수정 번호)를 새로 적는다.
 //! 패닉하면 그 문서만 `Failed{EnginePanic}`이 되고 엔진을 버리고 스레드가 끝난다.
 //! 스택 넘침은 `catch_unwind`로 못 잡으므로 스택을 크게 잡는다(`WORKER_STACK_BYTES`).
 
@@ -13,9 +14,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::clock::{Clock, SystemClock};
 use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
-use crate::protocol::{DocFormat, ErrorCode, OpenStage, PageBox};
+use crate::protocol::{
+    Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, Motion, Moved,
+    OpenStage, PageBox, Selection, TextPos,
+};
 
 use super::gate::OpenGate;
 
@@ -29,7 +34,17 @@ pub(crate) type Reply<T> = SyncSender<Result<T, EngineError>>;
 pub type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) enum Job {
-    Svg(u32, Reply<Arc<str>>),
+    /// 쪽 SVG와 그릴 때의 수정 번호.
+    Svg(u32, Reply<(Arc<str>, u64)>),
+    Edit { cmds: Vec<EditCmd>, reply: Reply<EditResult> },
+    Undo(Reply<Option<EditResult>>),
+    Redo(Reply<Option<EditResult>>),
+    Compose { at: TextPos, text: String, reply: Reply<EditResult> },
+    Hit { page: u32, x: f32, y: f32, reply: Reply<Option<Caret>> },
+    Caret { pos: TextPos, reply: Reply<Option<CaretRect>> },
+    Select { anchor: TextPos, focus: TextPos, reply: Reply<Selection> },
+    Move { pos: TextPos, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
+    Text { from: TextPos, to: TextPos, reply: Reply<String> },
     #[cfg(any(test, feature = "testkit"))]
     PanicForTest(Reply<()>),
     /// 시험용: 쪽 캐시 상태를 읽는다.
@@ -46,6 +61,27 @@ impl Job {
         let err = || EngineError::new(code, "닫힌 문서의 요청");
         match self {
             Job::Svg(_, reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Edit { reply, .. } | Job::Compose { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Undo(reply) | Job::Redo(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Hit { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Caret { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Select { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Move { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Text { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             #[cfg(any(test, feature = "testkit"))]
@@ -66,8 +102,20 @@ impl Job {
 #[derive(Debug, Clone)]
 pub(crate) enum Phase {
     Opening(OpenStage),
-    Ready { format: DocFormat, pages: Vec<PageBox> },
+    /// 쪽 상자·수정 번호는 엔진 값의 사본이다. 문서가 바뀌면 작업 스레드가 새로 적는다.
+    Ready { format: DocFormat, pages: Vec<PageBox>, revision: u64, editable: Editability },
     Failed(ErrorCode),
+}
+
+impl Phase {
+    fn ready(engine: &DocEngine) -> Phase {
+        Phase::Ready {
+            format: engine.format(),
+            pages: engine.pages().to_vec(),
+            revision: engine.revision(),
+            editable: engine.editability(),
+        }
+    }
 }
 
 /// 관리자와 작업 스레드가 함께 보는 것.
@@ -211,9 +259,11 @@ fn open(
         if shared.is_closed() {
             return Err(OpenFail::Cancelled);
         }
-        DocEngine::open(&bytes).map_err(OpenFail::Error)
+        // 원본 바이트는 엔진이 들고 있는다(저장의 보존 병합·보관함). 읽은 Vec은 여기서 놓는다.
+        let owned: Arc<[u8]> = Arc::from(bytes);
+        DocEngine::open_owned(owned).map_err(OpenFail::Error)
     }));
-    // 읽은 바이트는 이미 버렸다. 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
+    // 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
     drop(permit);
 
     match result {
@@ -223,7 +273,7 @@ fn open(
             None
         }
         Ok(Ok(engine)) => {
-            shared.set(Phase::Ready { format: engine.format(), pages: engine.pages().to_vec() });
+            shared.set(Phase::ready(&engine));
             Some(engine)
         }
         Ok(Err(OpenFail::Cancelled)) => None,
@@ -248,8 +298,44 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             job.refuse(ErrorCode::UnknownDoc);
             continue;
         }
+        // 편집 명령의 "지금"(되돌리기 묶기용). T9가 설정의 시계로 바꾼다.
+        let now = || SystemClock.now_ms();
+        let revision = engine.revision();
         let panicked = match job {
-            Job::Svg(page, reply) => run_job(id, &mut engine, shared, reply, |e| e.render_svg(page)),
+            Job::Svg(page, reply) => {
+                run_job(id, &mut engine, shared, reply, |e| Ok((e.render_svg(page)?, e.revision())))
+            }
+            Job::Edit { cmds, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.apply(&cmds, now()).map(|r| with_id(r, id));
+                publish(shared, e, revision);
+                r
+            }),
+            Job::Undo(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.undo(now()).map(|r| r.map(|r| with_id(r, id)));
+                publish(shared, e, revision);
+                r
+            }),
+            Job::Redo(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.redo(now()).map(|r| r.map(|r| with_id(r, id)));
+                publish(shared, e, revision);
+                r
+            }),
+            Job::Compose { at, text, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.compose(&at, &text).map(|r| with_id(r, id));
+                publish(shared, e, revision);
+                r
+            }),
+            Job::Hit { page, x, y, reply } => {
+                run_job(id, &mut engine, shared, reply, |e| e.hit(page, x, y))
+            }
+            Job::Caret { pos, reply } => run_job(id, &mut engine, shared, reply, |e| e.caret_rect(&pos)),
+            Job::Select { anchor, focus, reply } => {
+                run_job(id, &mut engine, shared, reply, |e| e.select(&anchor, &focus))
+            }
+            Job::Move { pos, motion, preferred_x, reply } => {
+                run_job(id, &mut engine, shared, reply, |e| e.move_caret(&pos, motion, preferred_x))
+            }
+            Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
                 run_job(id, &mut engine, shared, reply, |_| -> Result<(), EngineError> {
@@ -274,6 +360,20 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             return;
         }
     }
+}
+
+/// 문서가 바뀌었으면(수정 번호가 `before`와 다르면) 관리자가 보는 `Ready`(쪽 상자·수정 번호)를 새로 적는다.
+/// 답을 보내기 **전에** 부른다: 답을 받은 쪽이 곧바로 `doc_status`·`doc_pages`를 물어도 새 값이 보인다.
+fn publish(shared: &DocShared, engine: &DocEngine, before: u64) {
+    if engine.revision() != before && !shared.is_closed() {
+        shared.set(Phase::ready(engine));
+    }
+}
+
+/// 엔진 결과에 문서 번호를 채운다(엔진은 자기 번호를 모른다).
+fn with_id(mut r: EditResult, id: &str) -> EditResult {
+    r.doc_id = id.to_string();
+    r
 }
 
 /// 작업 하나를 패닉에서 격리해 돌리고 답한다. 패닉했으면 true.

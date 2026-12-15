@@ -98,8 +98,7 @@
     background: var(--glass-pill);
   }
   :global([data-theme='holo']) .savecard { --warn: #e08a00; }
-  .savecard.attention { box-shadow: inset 0 0 0 1.5px var(--warn), var(--glass-shadow); }
-  :global([data-effects='plain']) .savecard.attention { box-shadow: inset 0 0 0 1.5px var(--warn); }
+  .savecard.attention::before { background: var(--warn); padding: 1.5px; }
   h3 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.2px; }
   .detail, .ask { margin: 6px 0 0; font-size: 12px; line-height: 19px; color: var(--sub); overflow-wrap: anywhere; }
   .ask { color: var(--text); }

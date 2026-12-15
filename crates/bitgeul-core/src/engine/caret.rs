@@ -37,6 +37,7 @@ pub(crate) fn cmp_pos(a: &TextPos, b: &TextPos) -> Ordering {
 }
 
 /// `focus`를 `anchor`의 컨테이너 안으로 자른다(T4).
+#[allow(dead_code)] // T4가 select·text에서 쓴다.
 pub(crate) fn clamp_to_container(
     core: &DocumentCore,
     anchor: &TextPos,
