@@ -1,0 +1,10 @@
+{
+  "productName": "bitgeul",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "bitgeul.desktop"
+      }
+    }
+  }
+}
