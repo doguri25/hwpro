@@ -50,8 +50,15 @@ fn opens_hwpx_fixture() {
 fn fixture_text_is_in_svg() {
     let mut engine = open_ok(&hwpx_fixture(2));
     let svg = engine.render_svg(1).unwrap();
-    // 글자 묶음 단위로 나뉠 수 있으므로 낱말 하나만 본다.
-    assert!(svg.contains("빛글"), "2쪽 SVG에 시험 글이 있어야 한다");
+    // rhwp는 글자마다 <text>를 따로 낸다. 글 내용만 이어 붙여 본다(공백은 그려지지 않는다).
+    let text: String = svg
+        .split("<text")
+        .skip(1)
+        .filter_map(|t| t.split_once('>').and_then(|(_, rest)| rest.split('<').next()))
+        .collect();
+    assert!(text.contains("빛글시험2-1"), "2쪽 첫 문단이 있어야 한다: {}", &text[..text.len().min(60)]);
+    assert!(text.contains("빛글시험2-10"));
+    assert!(!text.contains("빛글시험1-"), "1쪽 글이 2쪽에 있으면 안 된다");
 }
 
 #[test]
@@ -221,3 +228,4 @@ fn fixture_dir_has_expected_files() {
     assert_eq!(open_err(&read("fake-zip.hwpx")), ErrorCode::UnsupportedFormat);
     let _ = std::fs::remove_dir_all(&dir);
 }
+

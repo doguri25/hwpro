@@ -1,6 +1,10 @@
-//! 빛글 핵심부. 화면(GUI) 의존성이 없다. 나중에 rhwp 문서 엔진을 여기서 감싼다.
+//! 빛글 핵심부. 화면(GUI) 의존성이 없다. rhwp 문서 엔진을 `engine`에서 감싼다.
 
 pub mod commands;
+pub mod engine;
+pub mod protocol;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 
 use serde::{Deserialize, Serialize};
 

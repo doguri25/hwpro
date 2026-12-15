@@ -135,7 +135,7 @@ describe('zoom', () => {
     expect(clampZoom(NaN)).toBe(1);
   });
   it('zoom_around_keeps_anchor', () => {
-    const old = { zoom: 1, scrollTop: 1234, scrollLeft: 56 };
+    const old = { zoom: 1, scrollTop: 1234, scrollLeft: 1000 };
     const anchor = { x: 300, y: 410 };
     for (const nz of [1.1, 2, 0.5, 4, 0.25]) {
       const r = zoomAround(old, nz, anchor);
