@@ -62,6 +62,10 @@ jobs:
       - name: 화면 빌드(타입 검사 포함)
         run: pnpm -C ui build
 
+      # 정화기(보안 경계)와 규약 확인(TS 쪽)이 여기서 돈다
+      - name: 화면 단위 시험
+        run: pnpm -C ui test
+
       - name: Rust 시험
         run: cargo test --workspace --all-features
 
@@ -80,11 +84,23 @@ jobs:
         if: runner.os == 'Linux'
         run: pnpm tauri build --bundles deb
 
-      - name: deb 설치·실행·제거 확인
+      - name: 시험 문서 만들기(리눅스)
+        if: runner.os == 'Linux'
+        run: cargo run -p bitgeul-core --features testkit --example make_fixtures target/fixtures
+
+      - name: deb 설치·실행·열기·제거 확인
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb
-          scripts/check-deb.sh target/release/bundle/deb/*.deb
+          sudo apt-get install -y xvfb imagemagick xdotool dbus dbus-x11
+          scripts/check-deb.sh target/release/bundle/deb/*.deb target/fixtures/four-pages.hwpx
+
+      - name: 앱 창 그림 올리기
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-open-shot
+          path: target/check-deb/app-open.png
+          if-no-files-found: ignore
 
       # 맨 끝에 둔다: 린트가 걸려도 위의 시험·빌드 결과는 그대로 남는다
       - name: Rust 린트(clippy, 네트워크 금지 규칙 포함)
