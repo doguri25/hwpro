@@ -1,4 +1,4 @@
-//! 되돌리기·다시 하기(우리 명령 기록). T2는 자리만 만들고 T5가 채운다.
+//! 되돌리기·다시 하기(우리 명령 기록, 계획서 "편집 모형"·T5).
 //!
 //! 부르는 쪽(`DocEngine`, `engine/mod.rs`)의 약속:
 //! - `apply`는 명령을 모두 실행하고 `end_batch_native`까지 마친 뒤 `record`를 부른다.
@@ -11,13 +11,25 @@
 //! - 지도: 역연산 실행(`edit::exec_undo`) 뒤 `journal.restore(&group.before)`(undo) /
 //!   `journal.restore(&group.after)`(redo)로 맞춘다(`exec_undo`는 지도를 정확히 되살리지 못한다).
 //! - 기록에서 빠지는 `Undo::Fragment`는 `edit::discard_undo`로 rhwp 조각을 버린다.
+//!
+//! 조각의 수명: 되돌릴 묶음(`undo`)의 `Undo::Fragment`만 rhwp 저장소에 살아 있다. 되돌리면
+//! `restore_delete_fragment_native`가 조각을 소비하므로, 다시 할 묶음(`redo`)이 들고 있는 조각 번호는
+//! 이미 없는 것이다(버려도 해가 없다). 다시 하기는 앞 명령을 새로 실행하므로 조각도 새로 잡힌다.
+//!
+//! 실패 뒤처리(계획서: "그 묶음을 버리고 `EDIT_FAILED`"):
+//! - 다시 하기 도중 실패: 이미 다시 한 명령을 거꾸로 되돌리고 지도를 `before`로 맞춘다. 그 묶음과
+//!   그 아래 다시 할 묶음(이 묶음 뒤 상태를 전제로 한다)을 버린다. 되돌릴 묶음은 그대로 쓸 수 있다.
+//! - 되돌리기 도중 실패: 이미 되돌린 명령을 다시 실행해 묶음 뒤 상태로 맞추고 지도를 `after`로 맞춘다.
+//!   이 묶음을 되돌릴 수 없으면 그 아래 묶음도 차례(LIFO)상 되돌릴 수 없으므로 기록을 모두 버린다.
+//! - 위 맞추기마저 실패하면 기록을 모두 버린다(지도는 역연산이 따라간 데까지 둔다).
+//! - 버리는 묶음의 조각은 모두 `discard`한다(누수 없음).
 
 use rhwp::DocumentCore;
 
-use super::edit::{self, Applied};
+use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::{EditJournal, JournalSnapshot};
-use crate::protocol::TextPos;
+use crate::protocol::{EditCmd, ErrorCode, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
@@ -27,10 +39,14 @@ pub const COALESCE_MS: u64 = 1000;
 pub(crate) struct UndoStack {
     undo: Vec<Group>,
     redo: Vec<Group>,
+    /// 마지막 동작이 되돌리기·다시 하기였는가. 그 뒤 첫 기록은 앞 묶음에 붙이지 않는다.
+    after_history: bool,
+    /// 시험용: 다음 undo/redo에서 명령 n개를 처리한 뒤 실패를 흉내 낸다(한 번만).
+    #[cfg(test)]
+    fail_after: Option<usize>,
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // T5가 채운다.
 pub(crate) struct Group {
     pub items: Vec<Applied>,
     pub before: JournalSnapshot,
@@ -39,8 +55,45 @@ pub(crate) struct Group {
     pub last_ms: u64,
 }
 
+impl Group {
+    fn fragments(&self) -> usize {
+        self.items.iter().filter(|a| matches!(a.undo, Undo::Fragment { .. })).count()
+    }
+
+    fn all_inserts(&self) -> bool {
+        all_inserts(&self.items)
+    }
+}
+
+fn all_inserts(items: &[Applied]) -> bool {
+    items.iter().all(|a| matches!(a.forward, EditCmd::InsertText { .. }))
+}
+
+fn discard_items(core: &mut DocumentCore, items: &[Applied]) {
+    for a in items {
+        edit::discard_undo(core, &a.undo);
+    }
+}
+
+fn discard_groups(core: &mut DocumentCore, groups: Vec<Group>) {
+    for g in groups {
+        discard_items(core, &g.items);
+    }
+}
+
+/// 실패는 늘 `EDIT_FAILED`로 답한다(칸 길의 `BAD_POSITION` 등도 여기서는 편집 실패다).
+fn as_edit_failed(e: EngineError) -> EngineError {
+    if e.code == ErrorCode::EditFailed {
+        e
+    } else {
+        EngineError::edit_failed(format!("되돌리기 기록: {}", e.detail))
+    }
+}
+
 impl UndoStack {
-    /// 요청 하나(실행한 명령들)를 기록한다. T5 전까지는 기록하지 않고 버린다(조각은 풀어 준다).
+    /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
+    /// 연달아 친 글자(모두 넣기, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
+    /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다.
     pub fn record(
         &mut self,
         core: &mut DocumentCore,
@@ -50,10 +103,65 @@ impl UndoStack {
         caret_before: TextPos,
         now_ms: u64,
     ) {
-        let _ = (before, after, caret_before, now_ms, &self.undo, &self.redo);
-        for a in &items {
-            edit::discard_undo(core, &a.undo);
+        if items.is_empty() {
+            return;
         }
+        let redo = std::mem::take(&mut self.redo);
+        discard_groups(core, redo);
+
+        let coalesce = !self.after_history
+            && all_inserts(&items)
+            && self.undo.last().is_some_and(|top| {
+                top.all_inserts()
+                    && top.items.last().map(|a| &a.caret) == Some(edit::start_pos(&items[0].forward))
+                    && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS
+            });
+        self.after_history = false;
+        match self.undo.last_mut() {
+            Some(top) if coalesce => {
+                top.items.extend(items);
+                top.after = after;
+                top.last_ms = now_ms;
+            }
+            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms }),
+        }
+        self.enforce_limits(core);
+    }
+
+    /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각은 `discard`).
+    fn enforce_limits(&mut self, core: &mut DocumentCore) {
+        while !self.undo.is_empty()
+            && (self.undo.len() > UNDO_MAX_GROUPS || self.fragments() > UNDO_MAX_FRAGMENTS)
+        {
+            let oldest = self.undo.remove(0);
+            discard_items(core, &oldest.items);
+        }
+    }
+
+    /// 기록을 모두 버린다(조각도).
+    fn clear_all(&mut self, core: &mut DocumentCore) {
+        let undo = std::mem::take(&mut self.undo);
+        let redo = std::mem::take(&mut self.redo);
+        discard_groups(core, undo);
+        discard_groups(core, redo);
+    }
+
+    /// 시험 고리: 명령 `k`개를 처리한 뒤 실패를 흉내 낼 때인가.
+    #[cfg(test)]
+    fn injected_failure(&mut self, k: usize) -> Option<EngineError> {
+        match self.fail_after {
+            Some(n) if k >= n => {
+                self.fail_after = None;
+                Some(EngineError::edit_failed("시험 고리: 되돌리기 실패 흉내"))
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    fn injected_failure(&mut self, _k: usize) -> Option<EngineError> {
+        None
     }
 
     /// 묶음 하나를 되돌린다. 할 것이 없으면 `None`. 돌려주는 커서는 그 묶음의 `caret_before`.
@@ -62,18 +170,90 @@ impl UndoStack {
         core: &mut DocumentCore,
         journal: &mut EditJournal,
     ) -> Result<Option<TextPos>, EngineError> {
-        let _ = (core, journal);
-        Ok(None)
+        let Some(group) = self.undo.pop() else {
+            return Ok(None);
+        };
+        self.after_history = true;
+        let n = group.items.len();
+        for (k, a) in group.items.iter().rev().enumerate() {
+            let step = match self.injected_failure(k) {
+                Some(e) => Err(e),
+                None => edit::exec_undo(core, journal, &a.undo).map(drop),
+            };
+            if let Err(e) = step {
+                // 되돌린 명령(뒤에서부터 k개)을 다시 실행해 묶음 뒤 상태로 맞춘다.
+                let mut ok = true;
+                for done in &group.items[n - k..] {
+                    match edit::exec(core, journal, &done.forward) {
+                        Ok(again) => edit::discard_undo(core, &again.undo),
+                        Err(re) => {
+                            eprintln!("빛글: 되돌리기 실패 뒤 다시 맞추기 실패: {}", re.detail);
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    journal.restore(&group.after);
+                }
+                discard_items(core, &group.items);
+                self.clear_all(core);
+                return Err(as_edit_failed(e));
+            }
+        }
+        journal.restore(&group.before);
+        let caret = group.caret_before.clone();
+        self.redo.push(group);
+        Ok(Some(caret))
     }
 
-    /// 되돌린 묶음 하나를 다시 한다. 할 것이 없으면 `None`.
+    /// 되돌린 묶음 하나를 다시 한다. 할 것이 없으면 `None`. 앞 명령을 새로 실행하므로 역연산(조각)도
+    /// 새로 잡힌다. 돌려주는 커서는 마지막 명령의 결과 커서.
     pub fn redo(
         &mut self,
         core: &mut DocumentCore,
         journal: &mut EditJournal,
     ) -> Result<Option<TextPos>, EngineError> {
-        let _ = (core, journal);
-        Ok(None)
+        let Some(group) = self.redo.pop() else {
+            return Ok(None);
+        };
+        self.after_history = true;
+        let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
+        for (k, a) in group.items.iter().enumerate() {
+            let step = match self.injected_failure(k) {
+                Some(e) => Err(e),
+                None => edit::exec(core, journal, &a.forward),
+            };
+            match step {
+                Ok(applied) => fresh.push(applied),
+                Err(e) => {
+                    // 다시 한 명령을 거꾸로 되돌려 다시 하기 전 상태로 맞춘다.
+                    let mut ok = true;
+                    for done in fresh.iter().rev() {
+                        if let Err(ue) = edit::exec_undo(core, journal, &done.undo) {
+                            eprintln!("빛글: 다시 하기 실패 뒤 되돌리기 실패: {}", ue.detail);
+                            ok = false;
+                            break;
+                        }
+                    }
+                    discard_items(core, &fresh);
+                    discard_items(core, &group.items);
+                    if ok {
+                        journal.restore(&group.before);
+                        let rest = std::mem::take(&mut self.redo);
+                        discard_groups(core, rest);
+                    } else {
+                        self.clear_all(core);
+                    }
+                    return Err(as_edit_failed(e));
+                }
+            }
+        }
+        journal.restore(&group.after);
+        let caret = fresh.last().map_or_else(|| group.caret_before.clone(), |a| a.caret.clone());
+        self.undo.push(Group { items: fresh, ..group });
+        self.enforce_limits(core);
+        Ok(Some(caret))
     }
 
     /// (되돌릴 묶음 수, 다시 할 묶음 수).
@@ -81,9 +261,191 @@ impl UndoStack {
         (self.undo.len(), self.redo.len())
     }
 
-    /// 기록이 들고 있는 rhwp 문단 조각 수.
-    #[allow(dead_code)] // T5가 시험 고리로 내보낸다.
+    /// 기록이 들고 있는(rhwp 저장소에 살아 있는) 문단 조각 수. 되돌릴 묶음의 것만 센다.
     pub fn fragments(&self) -> usize {
-        0
+        self.undo.iter().map(Group::fragments).sum()
+    }
+}
+
+/// 공개 API로 닿지 않는 것(묶음·조각 수, 되돌리기·다시 하기 도중 실패)을 엔진 안에서 본다.
+/// 통합 시험은 `tests/history.rs`.
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use super::*;
+    use crate::engine::DocEngine;
+    use crate::testkit::{edit_fixture, EditFixture};
+
+    fn plain() -> DocEngine {
+        DocEngine::open(&edit_fixture(EditFixture::Plain { pages: 3 })).expect("열기")
+    }
+
+    fn pos(para: u32, offset: u32) -> TextPos {
+        TextPos { section: 0, para, offset, cell: Vec::new() }
+    }
+
+    fn insert(para: u32, offset: u32, text: &str) -> EditCmd {
+        EditCmd::InsertText { at: pos(para, offset), text: text.to_string() }
+    }
+
+    fn delete(from: (u32, u32), to: (u32, u32)) -> EditCmd {
+        EditCmd::DeleteRange { from: pos(from.0, from.1), to: pos(to.0, to.1) }
+    }
+
+    fn texts(e: &DocEngine) -> Vec<String> {
+        let n = e.core.get_paragraph_count_native(0).unwrap();
+        (0..n)
+            .map(|p| {
+                let len = e.core.get_paragraph_length_native(0, p).unwrap();
+                e.core.get_text_range_native(0, p, 0, len).unwrap()
+            })
+            .collect()
+    }
+
+    /// 지금 기록이 들고 있는 조각 번호들(되돌릴 묶음과 다시 할 묶음 모두).
+    fn frag_ids(e: &DocEngine) -> Vec<u32> {
+        e.history
+            .undo
+            .iter()
+            .chain(e.history.redo.iter())
+            .flat_map(|g| g.items.iter())
+            .filter_map(|a| match a.undo {
+                Undo::Fragment { frag, .. } => Some(frag),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 조각이 rhwp 저장소에 남아 있지 않은가. 남아 있으면 복원이 성공하므로 실패(=없음)를 바란다.
+    fn assert_gone(e: &mut DocEngine, ids: &[u32]) {
+        for &id in ids {
+            let r = e.core.restore_delete_fragment_native(id);
+            assert!(r.is_err(), "조각 {id}가 남아 있음(누수)");
+        }
+    }
+
+    #[test]
+    fn fragment_counts_follow_undo_redo() {
+        let mut e = plain();
+        e.apply(&[delete((0, 0), (0, 2))], 0).unwrap();
+        assert_eq!(e.history.fragments(), 1);
+        e.undo(10).unwrap().expect("되돌림");
+        assert_eq!(e.history.fragments(), 0);
+        assert_eq!(e.history.len(), (0, 1));
+        e.redo(20).unwrap().expect("다시 함");
+        assert_eq!(e.history.fragments(), 1, "다시 하면 조각을 새로 잡는다");
+        assert_eq!(e.history.len(), (1, 0));
+    }
+
+    #[test]
+    fn limits_drop_oldest_groups_and_fragments() {
+        let mut e = plain();
+        for i in 0..(UNDO_MAX_GROUPS as u64 + 1) {
+            // 2초씩 떨어뜨려 묶이지 않게 한다.
+            e.apply(&[insert(1, 0, "가")], i * 2000).unwrap();
+        }
+        assert_eq!(e.history.len(), (UNDO_MAX_GROUPS, 0));
+
+        let mut e = plain();
+        e.apply(&[insert(0, 0, &"나".repeat(40))], 0).unwrap();
+        e.apply(&[delete((0, 0), (0, 1))], 2000).unwrap();
+        let first_frag_group_ids = frag_ids(&e);
+        assert_eq!(first_frag_group_ids.len(), 1);
+        for i in 1..(UNDO_MAX_FRAGMENTS as u64 + 1) {
+            e.apply(&[delete((0, 0), (0, 1))], (i + 1) * 2000).unwrap();
+        }
+        // 조각 33개째에서 가장 오래된 묶음들(넣기 묶음, 첫 조각 묶음)이 빠진다.
+        assert_eq!(e.history.fragments(), UNDO_MAX_FRAGMENTS);
+        assert_eq!(e.history.len(), (UNDO_MAX_FRAGMENTS, 0));
+        assert!(!frag_ids(&e).contains(&first_frag_group_ids[0]));
+        assert_gone(&mut e, &first_frag_group_ids);
+    }
+
+    #[test]
+    fn new_record_discards_redo_fragments() {
+        let mut e = plain();
+        e.apply(&[delete((0, 0), (0, 2))], 0).unwrap();
+        e.apply(&[delete((0, 0), (0, 1))], 2000).unwrap();
+        e.undo(3000).unwrap().unwrap();
+        e.undo(3100).unwrap().unwrap();
+        // 되돌린 조각은 소비됐다. 다시 하기 → 새 조각 → 되돌리기로 다시 할 묶음을 만든다.
+        e.redo(3200).unwrap().unwrap();
+        let live = frag_ids(&e);
+        e.apply(&[insert(3, 0, "새")], 9000).unwrap();
+        assert_eq!(e.history.len(), (2, 0));
+        // 다시 했던 묶음의 조각은 되돌릴 묶음에 그대로 살아 있다.
+        assert_eq!(e.history.fragments(), 1);
+        assert!(frag_ids(&e).iter().all(|id| live.contains(id)));
+    }
+
+    #[test]
+    fn redo_failure_drops_group_and_rolls_back() {
+        let mut e = plain();
+        let start = texts(&e);
+        e.apply(&[insert(1, 0, "앞")], 0).unwrap();
+        let after_first = texts(&e);
+        // 두 명령 묶음: 넣기 + 조각 지우기(문단 0).
+        e.apply(&[insert(2, 0, "둘"), delete((0, 0), (0, 2))], 5000).unwrap();
+        e.undo(6000).unwrap().unwrap();
+        assert_eq!(texts(&e), after_first);
+        let rev = e.revision();
+
+        e.history.fail_after = Some(1); // 첫 명령은 다시 하고 둘째에서 실패
+        let err = e.redo(7000).unwrap_err();
+        assert_eq!(err.code, ErrorCode::EditFailed);
+        assert!(e.revision() > rev, "실패해도 다시 그리게 수정 번호를 올린다");
+        assert_eq!(texts(&e), after_first, "다시 한 명령을 되돌려 다시 하기 전으로");
+        assert_eq!(e.history.len(), (1, 0), "그 묶음만 버림");
+        assert_eq!(e.history.fragments(), 0);
+        assert!(e.redo(7100).unwrap().is_none());
+
+        // 남은 되돌릴 묶음은 그대로 쓸 수 있다.
+        e.undo(8000).unwrap().unwrap();
+        assert_eq!(texts(&e), start);
+        assert!(e.journal().section(0).is_none(), "처음 묶음 전 지도(손대지 않음)로 돌아감");
+    }
+
+    #[test]
+    fn undo_failure_clears_history_without_leak() {
+        let mut e = plain();
+        e.apply(&[delete((0, 0), (0, 1))], 0).unwrap();
+        e.apply(&[insert(3, 0, "셋"), delete((0, 0), (0, 2))], 5000).unwrap();
+        let after = texts(&e);
+        let journal_after = e.journal().clone();
+        let ids = frag_ids(&e);
+        assert_eq!(ids.len(), 2);
+
+        e.history.fail_after = Some(1); // 조각 지우기 하나를 되돌린 뒤 넣기에서 실패
+        let err = e.undo(6000).unwrap_err();
+        assert_eq!(err.code, ErrorCode::EditFailed);
+        assert_eq!(texts(&e), after, "되돌린 명령을 다시 실행해 묶음 뒤 상태로");
+        assert_eq!(e.journal(), &journal_after);
+        assert_eq!(e.history.len(), (0, 0), "이 묶음을 되돌릴 수 없으면 아래 묶음도 못 쓴다");
+        assert_eq!(e.history.fragments(), 0);
+        assert_gone(&mut e, &ids);
+        assert!(e.undo(7000).unwrap().is_none());
+    }
+
+    #[test]
+    fn undo_failure_at_first_step_keeps_document() {
+        let mut e = plain();
+        e.apply(&[delete((0, 0), (0, 2))], 0).unwrap();
+        let after = texts(&e);
+        let ids = frag_ids(&e);
+        e.history.fail_after = Some(0);
+        assert_eq!(e.undo(10).unwrap_err().code, ErrorCode::EditFailed);
+        assert_eq!(texts(&e), after);
+        assert_eq!(e.history.len(), (0, 0));
+        assert_gone(&mut e, &ids);
+    }
+
+    #[test]
+    fn insert_after_undo_does_not_coalesce() {
+        let mut e = plain();
+        e.apply(&[insert(1, 0, "가")], 0).unwrap();
+        e.apply(&[insert(5, 0, "나")], 100).unwrap();
+        e.undo(200).unwrap().unwrap();
+        // 남은 묶음의 끝 커서(1,1)에 이어 치더라도 되돌리기 뒤라 따로 묶는다.
+        e.apply(&[insert(1, 1, "다")], 300).unwrap();
+        assert_eq!(e.history.len(), (2, 0));
     }
 }
