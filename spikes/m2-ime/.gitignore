@@ -1,0 +1,7 @@
+target
+/logs
+/shots
+/w-*
+/chromium
+*.log
+dbus.env
