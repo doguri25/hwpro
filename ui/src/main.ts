@@ -1,5 +1,6 @@
 import { mount } from 'svelte';
 import './app.css';
+import './lib/theme/docfonts.css';
 import App from './App.svelte';
 import DemoApp from './demo/DemoApp.svelte';
 import { applyEffects, applyTheme, isEffects, isThemeKey } from './lib/theme/theme';

@@ -1,0 +1,53 @@
+/*
+ * 문서 글꼴: rhwp가 그린 쪽 SVG의 font-family 목록에 있는 이름 그대로 선언한다.
+ * 근거: docs/dev/글꼴-조사.md 7절. 사용 조건 글: public/licenses/fonts/README.txt (앱 안 /licenses/fonts/).
+ * 파일은 모두 앱에 들어 있고 인터넷을 쓰지 않는다. 처음 쓰일 때 읽히며(미리 부르지 않는다),
+ * block이라 읽히는 동안 글이 다른 글꼴로 먼저 그려졌다가 바뀌는 일이 없다.
+ *
+ * - Pretendard 400·700: 저자가 낸 woff2 그대로(npm pretendard@1.3.9, 바꾸지 않음). 고딕 목록의 마지막 안전망.
+ * - Batang·Gulim·Dotum 400: 구글 폰트판의 한글 부분집합(scripts/gen-docfonts.py가 만든 woff2). 굵은 파일이 없어
+ *   굵게는 브라우저가 합성한다. 한자는 없다(시스템 글꼴로 넘어간다).
+ * - GulimChe: Gulim 파일의 별칭(굴림체 목록에 한글 글꼴이 없는 구멍을 메운다).
+ */
+@font-face {
+  font-family: 'Pretendard';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../../node_modules/pretendard/dist/web/static/woff2/Pretendard-Regular.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Pretendard';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../../node_modules/pretendard/dist/web/static/woff2/Pretendard-Bold.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Batang';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/Batang-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Gulim';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/Gulim-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'GulimChe';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/Gulim-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Dotum';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/Dotum-hangul-400.woff2) format('woff2');
+}

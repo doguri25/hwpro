@@ -1,6 +1,7 @@
 <script lang="ts">
-  // 견본 화면(개발·촬영용). 주소 뒤 ?demo=doc|tabs|empty|view  ?theme=aurora|holo  ?effects=full|calm|plain
+  // 견본 화면(개발·촬영용). 주소 뒤 ?demo=doc|tabs|empty|view|fonts  ?theme=aurora|holo  ?effects=full|calm|plain
   // ?demo=view 는 가짜 백엔드로 여러 쪽 문서를 띄운다: &pages=120(쪽 수)  &mixed=1(가로 쪽 섞기)
+  // ?demo=fonts 는 rhwp가 내는 font-family 목록으로 쪽 SVG를 그려 문서 글꼴 공급을 본다(앱과 같은 길: 정화 → 접두 → PageSlot).
   // 예전 ?state= 도 받는다.
   import { appInfo, type AppInfo } from '../lib/backend';
   import Stage from '../lib/stage/Stage.svelte';
@@ -11,6 +12,8 @@
   import Suggestion from '../lib/chrome/Suggestion.svelte';
   import Welcome from '../lib/chrome/Welcome.svelte';
   import DocView, { type ViewState } from '../lib/view/DocView.svelte';
+  import PageSlot from '../lib/view/PageSlot.svelte';
+  import { SCENE_H, SCENE_W, buildSceneNodes } from './fontScenes';
   import { DocsStore } from '../lib/docs/docs.svelte';
   import { FakeBackend } from '../lib/backend.fake';
   import { stageGlyphs } from '../lib/stage/glyphs';
@@ -19,10 +22,10 @@
   import { demoDocs, demoHistory, demoMarks, docGlyphs, emptyGlyphs, gongmunHtml } from './samples';
   import './gongmun.css';
 
-  type ScreenState = 'doc' | 'tabs' | 'empty' | 'view';
+  type ScreenState = 'doc' | 'tabs' | 'empty' | 'view' | 'fonts';
   const params = new URLSearchParams(location.search);
   const q = params.get('demo') ?? params.get('state');
-  const screen: ScreenState = q === 'tabs' || q === 'empty' || q === 'view' ? q : 'doc';
+  const screen: ScreenState = q === 'tabs' || q === 'empty' || q === 'view' || q === 'fonts' ? q : 'doc';
 
   // ---- ?demo=view: 가짜 백엔드의 여러 쪽 문서 ----
   const A4 = { w: 793.7, h: 1122.5 };
@@ -75,6 +78,9 @@
   const viewGlyphs = $derived(stageGlyphs(viewTab?.name ?? null, viewPage, pageTotal));
   const viewPills = $derived(store ? store.tabs.map((t) => ({ id: t.docId, name: t.name, status: `${pageTotal}쪽` })) : []);
 
+  // ---- ?demo=fonts ----
+  const fontScenes = screen === 'fonts' ? buildSceneNodes() : [];
+
   let info = $state<AppInfo | null>(null);
   let error = $state<string | null>(null);
   if (screen !== 'view') {
@@ -90,7 +96,18 @@
   const open = $derived(screen !== 'empty');
 </script>
 
-{#if screen === 'view'}
+{#if screen === 'fonts'}
+  <main class="fonts" data-testid="fonts-demo" aria-label="문서 글꼴 견본">
+    {#each fontScenes as sc, i (sc.scene.id)}
+      <figure class="scene" data-scene={sc.scene.id} data-expect={sc.scene.expect}>
+        <figcaption>{sc.scene.label}</figcaption>
+        <div class="pg" style:width="{SCENE_W}px" style:height="{SCENE_H}px">
+          <PageSlot slot={{ index: i, top: 0, left: 0, width: SCENE_W, height: SCENE_H }} node={sc.node} pageNumber={i + 1} />
+        </div>
+      </figure>
+    {/each}
+  </main>
+{:else if screen === 'view'}
   <Stage glyphs={viewGlyphs} />
   <div class="screen" data-state="view">
     <header class="top">
@@ -159,6 +176,10 @@
 {/if}
 
 <style>
+  .fonts { position: fixed; inset: 0; z-index: 1; overflow: auto; background: #1b1d27; display: grid; grid-template-columns: repeat(2, 690px); gap: 6px 20px; justify-content: center; align-content: start; padding: 12px 0; }
+  .scene { margin: 0; }
+  .scene figcaption { color: #e7e9f1; font-size: 12px; line-height: 16px; padding: 0 2px 2px; }
+  .pg { position: relative; }
   .screen { position: fixed; inset: 0; z-index: 1; }
   .top { position: absolute; left: 29px; right: 29px; top: 29px; display: flex; justify-content: space-between; align-items: flex-start; z-index: 6; }
   .island { position: absolute; right: 0; top: 0; }
