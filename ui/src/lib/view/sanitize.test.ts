@@ -92,7 +92,8 @@ describe('sanitizeSvg: 요소', () => {
     const r = run(s);
     // 구현이 그대로 통과시키거나 null이어도 되지만 던지면 안 된다.
     if (r) expect(r.node.textContent).toBe('x');
-  });
+    // 던지지 않는지만 본다. jsdom은 깊은 중첩에서 느려서(리눅스 1초, CI 맥 7.5초) 기본 5초 기한으로는 맥에서 가끔 넘는다.
+  }, 30_000);
 });
 
 describe('sanitizeSvg: 속성', () => {
