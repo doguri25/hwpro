@@ -121,6 +121,376 @@ fn io_code(e: &io::Error) -> ErrorCode {
     }
 }
 
+// ───────────────────────── 쓰기 (M2 저장) ─────────────────────────
+
+/// 디스크 파일의 지문: 크기, 수정 시각(나노초), 내용 SHA-256. 마지막으로 읽거나 쓴 것과 같은지 볼 때 쓴다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub size: u64,
+    pub mtime_ns: i128,
+    pub sha256: [u8; 32],
+}
+
+fn mtime_ns_of(meta: &Metadata) -> i128 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())
+    }
+    #[cfg(not(unix))]
+    {
+        use std::time::UNIX_EPOCH;
+        meta.modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i128)
+            .unwrap_or(0)
+    }
+}
+
+fn sha256_of(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+/// 파일을 읽어 지문을 만든다. 손잡이에서 메타데이터를 읽어 읽은 내용과 같은 순간의 것을 쓴다.
+pub fn stamp(path: &Path) -> Result<DiskStamp, ErrorCode> {
+    let file = File::open(path).map_err(|e| io_code(&e))?;
+    let meta = file.metadata().map_err(|e| io_code(&e))?;
+    if !meta.is_file() {
+        return Err(ErrorCode::UnsupportedFormat);
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(ErrorCode::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| io_code(&e))?;
+    Ok(DiskStamp { size: bytes.len() as u64, mtime_ns: mtime_ns_of(&meta), sha256: sha256_of(&bytes) })
+}
+
+/// 방금 쓴 파일의 지문: 지금 디스크의 메타데이터 + 우리가 쓴 바이트의 해시(다시 읽지 않는다).
+pub fn stamp_bytes(path: &Path, bytes: &[u8]) -> Result<DiskStamp, ErrorCode> {
+    stamp_with_hash(path, bytes.len() as u64, sha256_of(bytes))
+}
+
+fn stamp_with_hash(path: &Path, size: u64, sha256: [u8; 32]) -> Result<DiskStamp, ErrorCode> {
+    let meta = std::fs::metadata(path).map_err(|e| io_code(&e))?;
+    Ok(DiskStamp { size, mtime_ns: mtime_ns_of(&meta), sha256 })
+}
+
+/// 저장하려는 자리의 상태.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WritePlace {
+    Ok,
+    ReadOnly,
+    TempFolder,
+    Missing,
+}
+
+/// 저장 자리를 판정한다. 순서: 파일 없음 → 임시 폴더 → 읽기 전용.
+/// 읽기 전용은 권한 비트(`readonly()`: 쓰기 비트가 하나도 없음)와 `access(W_OK)` 둘 다 본다.
+/// 이름 바꾸기는 파일 권한 없이도 되므로 비트를 안 보면 읽기 전용 파일을 덮게 된다(root는 `access`가 늘 성공한다).
+pub fn check_place(path: &Path, temp_roots: &[PathBuf]) -> WritePlace {
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return WritePlace::Missing;
+    };
+    let Ok(meta) = std::fs::metadata(&canonical) else {
+        return WritePlace::Missing;
+    };
+    if !meta.is_file() {
+        return WritePlace::Missing;
+    }
+    if is_in_temp_roots(&canonical, temp_roots) {
+        return WritePlace::TempFolder;
+    }
+    if meta.permissions().readonly() {
+        return WritePlace::ReadOnly;
+    }
+    #[cfg(unix)]
+    {
+        if !access_ok(&canonical, libc::W_OK) {
+            return WritePlace::ReadOnly;
+        }
+        // 임시 파일을 만들고 이름을 바꾸려면 폴더에 쓰기·탐색 권한이 있어야 한다.
+        if let Some(parent) = canonical.parent() {
+            if !access_ok(parent, libc::W_OK | libc::X_OK) {
+                return WritePlace::ReadOnly;
+            }
+        }
+    }
+    WritePlace::Ok
+}
+
+#[cfg(unix)]
+fn access_ok(path: &Path, mode: libc::c_int) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: 끝이 NUL인 유효한 C 문자열 하나를 넘긴다.
+    unsafe { libc::access(c.as_ptr(), mode) == 0 }
+}
+
+fn is_in_temp_roots(canonical: &Path, temp_roots: &[PathBuf]) -> bool {
+    for root in temp_roots {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if canonical.starts_with(&root) {
+            return true;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if is_mac_container_temp(&canonical.to_string_lossy()) {
+        return true;
+    }
+    false
+}
+
+/// 맥 앱 샌드박스의 임시 자리: 경로에 `/Library/Containers/`가 있고 그 뒤에 `/Data/tmp/`나
+/// `/Data/Library/Caches/`가 있다. 계획서 "저장 설계 9"의 규칙(맥 규칙은 실기에서 확인할 것).
+#[cfg(any(target_os = "macos", test))]
+fn is_mac_container_temp(path: &str) -> bool {
+    const MARK: &str = "/Library/Containers/";
+    let Some(i) = path.find(MARK) else {
+        return false;
+    };
+    let rest = &path[i + MARK.len() - 1..];
+    rest.contains("/Data/tmp/") || rest.contains("/Data/Library/Caches/")
+}
+
+/// 임시 폴더로 보는 자리들(있는 폴더만, 정규화해서). 저장 설계 9의 목록.
+pub fn default_temp_roots() -> Vec<PathBuf> {
+    let mut cands: Vec<PathBuf> = vec![std::env::temp_dir()];
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(target_os = "linux")]
+    {
+        cands.push(PathBuf::from("/tmp"));
+        cands.push(PathBuf::from("/var/tmp"));
+        if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
+            cands.push(PathBuf::from(d));
+        }
+        match std::env::var_os("XDG_CACHE_HOME") {
+            Some(d) if !d.is_empty() => cands.push(PathBuf::from(d)),
+            _ => {
+                if let Some(h) = &home {
+                    cands.push(h.join(".cache"));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        cands.push(PathBuf::from("/private/var/folders"));
+        cands.push(PathBuf::from("/private/tmp"));
+        if let Some(h) = &home {
+            cands.push(h.join("Library/Caches"));
+            cands.push(h.join("Library/Containers/com.apple.mail/Data/Library/Mail Downloads"));
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = &home;
+    let mut out: Vec<PathBuf> = Vec::new();
+    for c in cands {
+        if c.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(&c) {
+            if canon.is_dir() && !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StageError {
+    ReadOnly,
+    Write(ErrorCode),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CommitError {
+    ChangedOnDisk,
+    Missing,
+    Io(ErrorCode),
+}
+
+/// 같은 폴더에 써 둔 임시 파일. `commit`하지 않고 버리면 임시 파일을 지운다.
+#[derive(Debug)]
+pub struct Staged {
+    tmp: PathBuf,
+    target: PathBuf,
+    size: u64,
+    sha256: [u8; 32],
+    done: bool,
+}
+
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 쓰기 뒤 디스크까지 내린다. 맥은 `F_FULLFSYNC`(실패하면 `sync_all`), 그 밖에는 `sync_all`.
+fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: 열려 있는 파일의 손잡이에 인자 없는 fcntl 명령 하나를 보낸다.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
+            return Ok(());
+        }
+    }
+    file.sync_all()
+}
+
+/// 임시 파일 이름에 넣을 대상 이름. 파일 이름은 255바이트까지라(한글은 글자당 3바이트)
+/// 긴 이름은 앞쪽 180바이트만 쓴다. 덧붙는 `.`·`.bitgeul-{pid}-{순번}.tmp`를 더해도 한계 안이다.
+fn clip_name(name: &str) -> &str {
+    const MAX: usize = 180;
+    if name.len() <= MAX {
+        return name;
+    }
+    let mut end = MAX;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
+/// 대상과 같은 폴더에 임시 파일을 만들어 `bytes`를 쓰고 fsync한다. 권한은 대상(있으면)을 따르고 없으면 0644.
+pub fn stage(target: &Path, bytes: &[u8]) -> Result<Staged, StageError> {
+    use std::io::Write;
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = clip_name(&name);
+    let perms = match std::fs::metadata(target) {
+        Ok(m) => {
+            if m.permissions().readonly() {
+                return Err(StageError::ReadOnly);
+            }
+            Some(m.permissions())
+        }
+        Err(_) => None,
+    };
+    let pid = std::process::id();
+    let mut attempts = 0;
+    let (mut file, tmp) = loop {
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.bitgeul-{pid}-{seq}.tmp"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&tmp) {
+            Ok(f) => break (f, tmp),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempts < 16 => attempts += 1,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(StageError::ReadOnly),
+            Err(_) => return Err(StageError::Write(ErrorCode::WriteFailed)),
+        }
+    };
+    let staged = Staged { tmp, target: target.to_path_buf(), size: bytes.len() as u64, sha256: sha256_of(bytes), done: false };
+    let write = (|| -> io::Result<()> {
+        file.write_all(bytes)?;
+        match &perms {
+            Some(p) => file.set_permissions(p.clone())?,
+            None => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+                }
+            }
+        }
+        sync_file(&file)
+    })();
+    if write.is_err() {
+        // staged가 버려지면서 임시 파일을 지운다.
+        return Err(StageError::Write(ErrorCode::WriteFailed));
+    }
+    Ok(staged)
+}
+
+impl Staged {
+    /// 써 둔 임시 파일을 다시 읽는다(검증용).
+    pub fn read_back(&self) -> Result<Vec<u8>, ErrorCode> {
+        std::fs::read(&self.tmp).map_err(|e| io_code(&e))
+    }
+
+    /// 대상을 임시 파일로 바꿔 넣는다. `expect`가 있으면 바꾸기 직전 대상의 지문이 같아야 한다.
+    /// 다르면 `ChangedOnDisk`, 대상이 없으면 `Missing`(둘 다 임시 파일을 지우고 대상은 그대로).
+    /// 성공하면 새 파일의 지문(방금 쓴 바이트의 해시 + 바꾼 뒤의 메타데이터).
+    pub fn commit(mut self, expect: Option<&DiskStamp>) -> Result<DiskStamp, CommitError> {
+        if let Some(expect) = expect {
+            match stamp(&self.target) {
+                Ok(now) if &now == expect => {}
+                Ok(_) => return Err(CommitError::ChangedOnDisk),
+                Err(ErrorCode::NotFound) => return Err(CommitError::Missing),
+                Err(code) => return Err(CommitError::Io(code)),
+            }
+        }
+        std::fs::rename(&self.tmp, &self.target).map_err(|_| CommitError::Io(ErrorCode::WriteFailed))?;
+        self.done = true;
+        #[cfg(target_os = "linux")]
+        if let Some(parent) = self.target.parent() {
+            let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+            // 이름 바꾸기는 이미 끝났다. 폴더 fsync 실패는 되돌릴 수 없으니 저장 실패로 알리지 않는다.
+            if let Ok(d) = File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+        stamp_with_hash(&self.target, self.size, self.sha256).map_err(CommitError::Io)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// 보관함·색인용: 임시 파일에 쓰고 바로 바꿔 넣는다(확인 없음).
+pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), ErrorCode> {
+    let staged = stage(target, bytes).map_err(|e| match e {
+        StageError::ReadOnly => ErrorCode::WriteFailed,
+        StageError::Write(c) => c,
+    })?;
+    staged.commit(None).map(|_| ()).map_err(|e| match e {
+        CommitError::Io(c) => c,
+        _ => ErrorCode::WriteFailed,
+    })
+}
+
+/// 보관함이 쓰는 폴더 만들기: 없는 폴더를 모두 만들고 유닉스에서는 0700.
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), ErrorCode> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(path).map_err(|_| ErrorCode::WriteFailed)
+}
+
+/// 보관함이 읽는 작은 파일. 없으면 `NotFound`.
+pub(crate) fn read_plain(path: &Path) -> Result<Vec<u8>, ErrorCode> {
+    std::fs::read(path).map_err(|e| io_code(&e))
+}
+
+pub(crate) fn is_plain_file(path: &Path) -> bool {
+    std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+/// 깨진 색인을 옆으로 치운다.
+pub(crate) fn move_aside(from: &Path, to: &Path) -> Result<(), ErrorCode> {
+    std::fs::rename(from, to).map_err(|_| ErrorCode::WriteFailed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +592,16 @@ mod tests {
         // 폴더도 없다.
         assert_eq!(current_identity(&dir), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mac_container_temp_rule() {
+        assert!(is_mac_container_temp("/Users/a/Library/Containers/com.x.app/Data/tmp/a.hwp"));
+        assert!(is_mac_container_temp("/Users/a/Library/Containers/com.x.app/Data/Library/Caches/a/b.hwp"));
+        assert!(!is_mac_container_temp("/Users/a/Library/Containers/com.x.app/Data/Documents/a.hwp"));
+        assert!(!is_mac_container_temp("/Users/a/Documents/Data/tmp/a.hwp"));
+        // 컨테이너 앞쪽의 /Data/tmp/는 세지 않는다.
+        assert!(!is_mac_container_temp("/Data/tmp/Library/Containers/com.x/Data/Documents/a.hwp"));
     }
 
     #[cfg(unix)]

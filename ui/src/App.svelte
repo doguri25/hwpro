@@ -260,7 +260,7 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} onEdited={() => store.markEdited(tab.docId)} />
       {/key}
       <InputBar bind:value={barText} onsubmit={onbar} />
     {/if}

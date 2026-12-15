@@ -1,0 +1,260 @@
+import { describe, expect, test } from 'vitest';
+import { FakeBackend, FAKE_MODEL } from '../backend.fake';
+import type { EditCmd, TextPos } from '../protocol';
+import { COMPOSE_LIVE_MAX_MS, EditorSession } from './editor.svelte';
+
+const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+
+function setup(paras: string[], latency: number, now?: () => number) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const id = fake.addEditable('a.hwp', paras).docId;
+  fake.setLatency(latency);
+  const revs: { rev: number; pageCount: number; edited: boolean }[] = [];
+  const s = new EditorSession(fake, id, (rev, pageCount, edited) => revs.push({ rev, pageCount, edited }), now);
+  return { fake, id, s, revs };
+}
+
+/** 쪽 0의 (para, col) 글자 자리를 누른다. */
+function place(s: EditorSession, para: number, col: number, extend = false) {
+  s.dispatch({
+    kind: 'place',
+    page: 0,
+    x: FAKE_MODEL.originX + col * FAKE_MODEL.charWidth + 1,
+    y: FAKE_MODEL.originY + para * FAKE_MODEL.lineHeight + 5,
+    extend,
+  });
+}
+
+const editCalls = (fake: FakeBackend) => fake.calls.filter((c) => c.name === 'doc_edit');
+
+describe('EditorSession', () => {
+  test('slow document skips compose requests', async () => {
+    expect(COMPOSE_LIVE_MAX_MS).toBe(40);
+    const { fake, id, s } = setup([''], 80);
+    s.dispatch({ kind: 'type', text: 'x' });
+    await s.idle();
+    s.setPaperRevision(0, s.revision);
+    s.dispatch({ kind: 'compose', text: '하' });
+    s.dispatch({ kind: 'compose', text: '한' });
+    await s.idle();
+    expect(fake.calls.some((c) => c.name === 'doc_compose')).toBe(false);
+    expect(s.preview).toBe('한');
+    s.dispatch({ kind: 'type', text: '한' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['x한']);
+  });
+
+  test('fast document sends compose', async () => {
+    const { fake, id, s } = setup([''], 0);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    expect(fake.calls.some((c) => c.name === 'doc_compose')).toBe(true);
+    expect(fake.composingOf(id)?.text).toBe('하');
+    s.dispatch({ kind: 'type', text: '하' });
+    await s.idle();
+    expect(fake.committedTextOf(id)).toEqual(['하']);
+    expect(fake.composingOf(id)).toBeNull();
+  });
+
+  test('typing fast sends at most one request at a time', async () => {
+    const { fake, id, s } = setup([''], 30, () => 0);
+    fake.inFlightMax = 0;
+    for (const ch of '가나다라마바사아자차') s.dispatch({ kind: 'type', text: ch });
+    await s.idle();
+    expect(fake.inFlightMax).toBe(1);
+    expect(fake.textOf(id)).toEqual(['가나다라마바사아자차']);
+    expect(editCalls(fake).length).toBeLessThan(10);
+    expect(s.caret?.pos).toEqual(pos(0, 10));
+  });
+
+  test('backspace at paragraph start joins', async () => {
+    const { fake, id, s } = setup(['ab', 'cd'], 30, () => 0);
+    place(s, 1, 0);
+    s.dispatch({ kind: 'backspace' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abcd']);
+    expect(s.caret?.pos).toEqual(pos(0, 2));
+    const last = editCalls(fake).at(-1)!.args as { cmds: EditCmd[] };
+    expect(last.cmds).toEqual([{ kind: 'JoinWithPrevious', at: pos(1, 0) }]);
+  });
+
+  test('backspace inside paragraph deletes one char', async () => {
+    const { fake, id, s } = setup(['abc'], 30, () => 0);
+    place(s, 0, 2);
+    s.dispatch({ kind: 'backspace' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['ac']);
+  });
+
+  test('delete at paragraph end joins next', async () => {
+    const { fake, id, s } = setup(['ab', 'cd'], 30, () => 0);
+    place(s, 0, 2);
+    s.dispatch({ kind: 'delete' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abcd']);
+  });
+
+  test('delete at document end does nothing', async () => {
+    const { fake, s } = setup(['ab'], 30, () => 0);
+    place(s, 0, 2);
+    s.dispatch({ kind: 'delete' });
+    await s.idle();
+    expect(editCalls(fake)).toHaveLength(0);
+  });
+
+  test('selection replaced by typed text', async () => {
+    const { fake, id, s } = setup(['hello'], 30, () => 0);
+    place(s, 0, 1);
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    await s.idle();
+    expect(s.selectionText).toBe('el');
+    s.dispatch({ kind: 'type', text: 'X' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['hXlo']);
+    expect(s.selection).toBeNull();
+    expect(s.selectionText).toBeNull();
+    const last = editCalls(fake).at(-1)!.args as { cmds: EditCmd[] };
+    expect(last.cmds.map((c) => c.kind)).toEqual(['DeleteRange', 'InsertText']);
+  });
+
+  test('paste with newlines is one request', async () => {
+    const { fake, id, s } = setup(['ab'], 30, () => 0);
+    place(s, 0, 1);
+    await s.idle();
+    fake.calls = [];
+    s.dispatch({ kind: 'paste', text: '가\r\n나' });
+    await s.idle();
+    const edits = editCalls(fake);
+    expect(edits).toHaveLength(1);
+    expect((edits[0].args as { cmds: EditCmd[] }).cmds.map((c) => c.kind)).toEqual(['InsertText', 'SplitParagraph', 'InsertText']);
+    expect(fake.textOf(id)).toEqual(['a가', '나b']);
+    expect(s.caret?.pos).toEqual(pos(1, 1));
+  });
+
+  test('undo after typing', async () => {
+    const { fake, id, s } = setup(['ab'], 30, () => 0);
+    place(s, 0, 2);
+    s.dispatch({ kind: 'type', text: 'cd' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abcd']);
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['ab']);
+    s.dispatch({ kind: 'redo' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abcd']);
+  });
+
+  test('compose then commit', async () => {
+    const { fake, id, s } = setup(['ab'], 30);
+    place(s, 0, 1);
+    s.dispatch({ kind: 'compose', text: '하' });
+    s.dispatch({ kind: 'compose', text: '한' });
+    s.dispatch({ kind: 'type', text: '한' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['a한b']);
+    expect(fake.composingOf(id)).toBeNull();
+    expect(s.composing).toBe('');
+  });
+
+  test('live compose then commit uses the anchor', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    place(s, 0, 1);
+    await s.idle();
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    s.dispatch({ kind: 'compose', text: '한' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['a한b']);
+    s.dispatch({ kind: 'type', text: '한' });
+    s.dispatch({ kind: 'compose', text: '그' });
+    await s.idle();
+    s.dispatch({ kind: 'type', text: '글' });
+    await s.idle();
+    expect(fake.committedTextOf(id)).toEqual(['a한글b']);
+    expect(s.caret?.pos).toEqual(pos(0, 3));
+  });
+
+  test('cancelled live compose clears the slot', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    s.dispatch({ kind: 'compose', text: '' });
+    await s.idle();
+    expect(fake.composingOf(id)).toBeNull();
+    expect(fake.textOf(id)).toEqual(['ab']);
+    expect(s.caret?.pos).toEqual(pos(0, 0));
+  });
+
+  test('shift move extends selection', async () => {
+    const { s } = setup(['hello', 'world'], 30, () => 0);
+    place(s, 0, 4);
+    s.dispatch({ kind: 'move', motion: 'down', extend: true });
+    await s.idle();
+    expect(s.selection?.anchor).toEqual(pos(0, 4));
+    expect(s.selection?.focus).toEqual(pos(1, 4));
+    expect(s.selection?.rects).toHaveLength(2);
+    expect(s.caret?.pos).toEqual(pos(1, 4));
+    expect(s.selectionText).toBe('o\nworl');
+    s.dispatch({ kind: 'move', motion: 'left', extend: false });
+    await s.idle();
+    expect(s.selection).toBeNull();
+  });
+
+  test('shift click and drag extend from the anchor', async () => {
+    const { s } = setup(['hello'], 30, () => 0);
+    place(s, 0, 1);
+    place(s, 0, 3, true);
+    await s.idle();
+    expect(s.selection?.anchor).toEqual(pos(0, 1));
+    expect(s.selection?.focus).toEqual(pos(0, 3));
+    s.dispatch({ kind: 'extendTo', page: 0, x: FAKE_MODEL.originX + 40 + 1, y: FAKE_MODEL.originY + 5 });
+    await s.idle();
+    expect(s.selection?.focus).toEqual(pos(0, 4));
+    expect(s.selectionText).toBe('ell');
+  });
+
+  test('preview cleared when revision drawn', async () => {
+    const { s } = setup([''], 30, () => 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await s.idle();
+    const start = s.caret!.rect!;
+    s.dispatch({ kind: 'type', text: '가' });
+    expect(s.preview).toBe('가');
+    await s.idle();
+    // 결과는 왔지만 쪽 그림은 아직 옛것: 미리 보이는 글은 옛 커서 자리에서 그대로 보인다.
+    expect(s.preview).toBe('가');
+    expect(s.overlayCaret).toEqual(start);
+    s.setPaperRevision(0, s.revision - 1);
+    expect(s.preview).toBe('가');
+    s.setPaperRevision(0, s.revision);
+    expect(s.preview).toBe('');
+    expect(s.overlayCaret).toEqual(s.caret!.rect);
+  });
+
+  test('onRevision reports edits but not moves; compose is not an edit', async () => {
+    const { s, revs } = setup(['ab'], 0);
+    s.dispatch({ kind: 'move', motion: 'right', extend: false });
+    await s.idle();
+    expect(revs).toEqual([]);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    expect(revs).toEqual([{ rev: 1, pageCount: 1, edited: false }]);
+    s.dispatch({ kind: 'type', text: '하' });
+    await s.idle();
+    expect(revs.at(-1)).toEqual({ rev: 2, pageCount: 1, edited: true });
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(revs.at(-1)).toEqual({ rev: 3, pageCount: 1, edited: true });
+  });
+
+  test('backend error is kept and the queue goes on', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    s.dispatch({ kind: 'place', page: 5, x: 0, y: 0, extend: false }); // 없는 쪽
+    s.dispatch({ kind: 'type', text: 'z' });
+    await s.idle();
+    expect(s.error?.code).toBe('PAGE_OUT_OF_RANGE');
+    expect(fake.textOf(id)).toEqual(['zab']);
+  });
+});

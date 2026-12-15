@@ -23,11 +23,16 @@ export class RenderQueue {
   private keep = KEEP_SVG_PAGES; // 보관 한도: 원하는 쪽 수(보이는 쪽 포함)보다 작아지지 않는다
   private inFlight = new Set<number>();
   private failed = new Set<number>();
+  /** 쪽마다 지금 붙든(그린) 그림의 수정 번호. 보관에서 버려도 남겨 낡은 응답을 가린다. */
+  private drawn = new Map<number, number>();
+  /** 그림은 있지만 지금 수정 번호보다 낡은 쪽. 새 그림이 올 때까지 옛 그림을 그대로 쓴다. */
+  private stale = new Set<number>();
+  private targetRev = 0;
   private disposed = false;
 
   constructor(
     private fetchPage: (page: number) => Promise<PageSvg>,
-    private onReady: (page: number, node: SVGSVGElement) => void,
+    private onReady: (page: number, node: SVGSVGElement, rev: number) => void,
     private onError: (page: number, e: BackendError) => void,
   ) {}
 
@@ -58,6 +63,24 @@ export class RenderQueue {
     return n;
   }
 
+  /** 문서가 rev로 바뀌었다: 모든 쪽을 낡음으로 표시하되 그림은 두고, 원하는 쪽(보이는 쪽 먼저)부터 다시 요청한다. */
+  invalidateAll(rev: number): void {
+    if (this.disposed || rev <= this.targetRev) return;
+    this.targetRev = rev;
+    for (const p of this.cache.keys()) this.stale.add(p);
+    this.pump();
+  }
+
+  /** 이 수정 번호의 그림을 받아도 되는가. 이미 그린 것보다 낡았으면 false(버림). */
+  accept(page: number, rev: number): boolean {
+    return rev >= (this.drawn.get(page) ?? -1);
+  }
+
+  /** 쪽 그림의 수정 번호. 그린 적이 없으면 undefined. */
+  drawnRev(page: number): number | undefined {
+    return this.drawn.get(page);
+  }
+
   dispose(): void {
     this.disposed = true;
     this.wanted = [];
@@ -67,7 +90,9 @@ export class RenderQueue {
 
   private pump(): void {
     while (!this.disposed && this.inFlight.size < MAX_IN_FLIGHT) {
-      const next = this.wanted.find((p) => !this.cache.has(p) && !this.inFlight.has(p) && !this.failed.has(p));
+      const next = this.wanted.find(
+        (p) => (!this.cache.has(p) || this.stale.has(p)) && !this.inFlight.has(p) && !this.failed.has(p),
+      );
       if (next === undefined) return;
       this.start(next);
     }
@@ -83,6 +108,12 @@ export class RenderQueue {
 
   private arrived(page: number, res: PageSvg): void {
     if (this.disposed) return;
+    if (!this.accept(page, res.rev)) {
+      // 이미 더 새 그림이 있다: 낡은 응답은 버린다.
+      this.inFlight.delete(page);
+      this.pump();
+      return;
+    }
     const out = sanitizeSvg(res.svg);
     if (!out) {
       this.fail(page, new BackendError({ code: 'RENDER_FAILED', message: RENDER_FAILED_MESSAGE }));
@@ -90,9 +121,14 @@ export class RenderQueue {
     }
     this.inFlight.delete(page);
     prefixSvgIds(out.node, `${String(res.docId).replace(/[^A-Za-z0-9_-]/g, '_')}-p${page}-`);
+    this.cache.delete(page);
     this.cache.set(page, out.node);
+    this.drawn.set(page, res.rev);
+    // 날던 사이에 문서가 또 바뀌었으면 이 그림을 쓰되 다시 요청한다.
+    if (res.rev >= this.targetRev) this.stale.delete(page);
+    else this.stale.add(page);
     this.evict();
-    if (this.wantedSet.has(page)) this.onReady(page, out.node);
+    if (this.wantedSet.has(page)) this.onReady(page, out.node, res.rev);
     this.pump();
   }
 
@@ -116,6 +152,7 @@ export class RenderQueue {
       }
       if (victim === undefined) victim = this.cache.keys().next().value as number;
       this.cache.delete(victim);
+      this.stale.delete(victim);
     }
   }
 }

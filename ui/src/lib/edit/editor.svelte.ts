@@ -1,0 +1,336 @@
+// 편집 세션: 문서 하나의 커서·선택·조합과 의도 줄. 의도는 보낼 때 최신 커서·선택으로 명령이 되고,
+// 요청은 하나씩만 난다. 결과마다 수정 번호와 커서를 갱신해 부르는 쪽(DocView)에 알린다.
+import { BackendError } from '../backend';
+import type { Backend, Caret, CaretRect, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
+import { IntentQueue, type Intent } from './intentQueue';
+import { textToCmds } from './textCmds';
+
+/** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
+export const COMPOSE_LIVE_MAX_MS = 40;
+/** 선택 글을 미리 받아 두는 한도(UTF-8 바이트). */
+const SELECTION_TEXT_MAX = 1 << 20;
+
+const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
+
+function samePos(a: TextPos, b: TextPos): boolean {
+  return (
+    a.section === b.section &&
+    a.para === b.para &&
+    a.offset === b.offset &&
+    a.cell.length === b.cell.length &&
+    a.cell.every((c, i) => c.control === b.cell[i].control && c.cell === b.cell[i].cell && c.para === b.cell[i].para)
+  );
+}
+
+/** 같은 컨테이너 안 두 위치의 앞뒤. */
+function comparePos(a: TextPos, b: TextPos): number {
+  if (a.section !== b.section) return a.section - b.section;
+  if (a.para !== b.para) return a.para - b.para;
+  const n = Math.min(a.cell.length, b.cell.length);
+  for (let i = 0; i < n; i++) {
+    const x = a.cell[i];
+    const y = b.cell[i];
+    if (x.control !== y.control) return x.control - y.control;
+    if (x.cell !== y.cell) return x.cell - y.cell;
+    if (x.para !== y.para) return x.para - y.para;
+  }
+  if (a.cell.length !== b.cell.length) return a.cell.length - b.cell.length;
+  return a.offset - b.offset;
+}
+
+/** 아직 종이에 그려지지 않은 넣은 글. after = 그 글을 넣은 뒤의 커서. */
+interface Piece {
+  rev: number;
+  text: string;
+  after: CaretRect | null;
+}
+
+export class EditorSession {
+  caret = $state.raw<Caret | null>(null);
+  selection = $state.raw<Selection | null>(null);
+  revision = $state(0);
+  preferredX = $state<number | null>(null);
+  /** 입력기가 조합 중인 글(확정 전). */
+  composing = $state('');
+  /** 아직 종이에 없는 글(넣었지만 안 그려진 글 + 줄·날고 있는 type + 조합 중 글). */
+  preview = $state('');
+  /** 비지 않은 선택의 글(복사용). 1MiB를 넘거나 선택이 없으면 null. */
+  selectionText = $state<string | null>(null);
+  /** 마지막 요청 오류. 다음 요청이 성공해도 지우지 않는다(보여 줄지는 부르는 쪽이 정한다). */
+  error = $state.raw<BackendError | null>(null);
+  /** 미리 보이는 글이 시작하는 자리(그려진 종이 기준). 없으면 커서 자리. */
+  private base = $state.raw<CaretRect | null>(null);
+
+  /** 덧그림이 쓸 커서: 미리 보이는 글이 있으면 그 글이 시작하는 자리, 아니면 지금 커서. */
+  get overlayCaret(): CaretRect | null {
+    return this.preview !== '' && this.base ? this.base : (this.caret?.rect ?? null);
+  }
+
+  /** 비지 않은 선택이 있는가. */
+  get hasSelection(): boolean {
+    const s = this.selection;
+    return s !== null && !samePos(s.anchor, s.focus);
+  }
+
+  private queue = new IntentQueue();
+  private lastRtt = 0;
+  /** 조합을 시작할 때의 커서(임시 글이 없는 문서 기준). 조합이 없으면 null. */
+  private composeAnchor: TextPos | null = null;
+  private composeAnchorRect: CaretRect | null = null;
+  /** 핵심부 조합 칸에 임시 글이 있다. */
+  private slotFilled = false;
+  /** 핵심부에 넣은 임시 글과 그 수정 번호. */
+  private slotShown: Piece | null = null;
+  private pieces: Piece[] = [];
+  private paperRev = new Map<number, number>();
+  private running = false;
+  private idleWaiters: (() => void)[] = [];
+  private disposed = false;
+
+  constructor(
+    private backend: Backend,
+    private docId: DocId,
+    /** 수정 번호가 바뀔 때마다. edited는 문서를 실제로 고친 요청(편집·되돌리기·다시 하기)일 때 true, 조합 갱신이면 false. */
+    private onRevision: (rev: number, pageCount: number, edited: boolean) => void,
+    private now: () => number = () => performance.now(),
+  ) {}
+
+  /** 줄에 넣고 돌린다. */
+  dispatch(i: Intent): void {
+    if (this.disposed) return;
+    if (i.kind === 'compose') {
+      // 선택 위에서 조합을 시작하면 먼저 선택을 지운다.
+      if (this.composing === '' && this.composeAnchor === null && this.hasSelection) this.queue.push({ kind: 'eraseSelection' });
+      if (this.composing === '' && this.preview === '') this.base = this.caret?.rect ?? null;
+      this.composing = i.text;
+    } else {
+      // 확정·글쇠·누르기는 조합을 끝낸다. 칸에 이미 그려진 임시 글은 확정 글이 같은 자리에 덮어 보인다.
+      if (this.slotFilled && this.preview === '') this.base = this.composeAnchorRect;
+      this.composing = '';
+      if (i.kind === 'type' && this.preview === '' && !this.slotFilled) this.base = this.caret?.rect ?? null;
+    }
+    this.queue.push(i);
+    this.refreshPreview();
+    this.pump();
+  }
+
+  /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
+  idle(): Promise<void> {
+    if (!this.running && this.queue.size === 0) return Promise.resolve();
+    return new Promise((r) => this.idleWaiters.push(r));
+  }
+
+  /** 문서 보기를 닫을 때. 이후 결과는 버린다. */
+  dispose(): void {
+    this.disposed = true;
+    this.flushIdle();
+  }
+
+  /** 쪽 그림이 그려지면 불린다. 그 수정 번호까지 들어간 글은 미리 보이기에서 뺀다. */
+  setPaperRevision(page: number, rev: number): void {
+    if ((this.paperRev.get(page) ?? -1) >= rev) return;
+    this.paperRev.set(page, rev);
+    this.refreshPreview();
+  }
+
+  private painted(rect: CaretRect | null, rev: number): boolean {
+    const page = rect?.page ?? this.caret?.rect?.page ?? 0;
+    return (this.paperRev.get(page) ?? -1) >= rev;
+  }
+
+  private refreshPreview(): void {
+    while (this.pieces.length > 0 && this.painted(this.pieces[0].after, this.pieces[0].rev)) {
+      this.base = this.pieces.shift()!.after;
+    }
+    let composeText = this.composing;
+    const shown = this.slotShown;
+    if (composeText !== '' && shown && shown.text === composeText && this.painted(shown.after, shown.rev)) composeText = '';
+    const text = this.pieces.map((p) => p.text).join('') + this.queue.pendingText() + composeText;
+    if (text === '') this.base = null;
+    this.preview = text;
+  }
+
+  private pump(): void {
+    if (this.running || this.disposed) return;
+    const i = this.queue.take();
+    if (!i) {
+      this.flushIdle();
+      return;
+    }
+    this.running = true;
+    void this.resolve(i)
+      .catch((e: unknown) => {
+        if (!this.disposed) this.error = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
+      })
+      .finally(() => {
+        this.queue.done();
+        this.running = false;
+        this.refreshPreview();
+        this.pump();
+      });
+  }
+
+  private flushIdle(): void {
+    const w = this.idleWaiters;
+    this.idleWaiters = [];
+    for (const r of w) r();
+  }
+
+  /** 순서대로 정렬한 선택 범위. 비었으면 null. */
+  private selRange(): { from: TextPos; to: TextPos } | null {
+    const s = this.selection;
+    if (!s || samePos(s.anchor, s.focus)) return null;
+    return comparePos(s.anchor, s.focus) <= 0 ? { from: s.anchor, to: s.focus } : { from: s.focus, to: s.anchor };
+  }
+
+  /** 명령의 기준 위치: 조합 칸이 차 있으면 조합 기준점(임시 글이 없는 문서 기준), 아니면 커서. */
+  private here(): TextPos {
+    return this.composeAnchor ?? this.caret?.pos ?? DOC_START;
+  }
+
+  /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
+  async resolve(i: Intent): Promise<void> {
+    const sel = this.selRange();
+    const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
+    const at = sel ? sel.from : this.here();
+    switch (i.kind) {
+      case 'type':
+        return this.edit([...erase, { kind: 'InsertText', at, text: i.text }], i.text);
+      case 'enter':
+        return this.edit([...erase, { kind: 'SplitParagraph', at }]);
+      case 'paste':
+        return this.edit([...erase, ...textToCmds(at, i.text)]);
+      case 'cut':
+      case 'eraseSelection':
+        return this.edit(erase);
+      case 'backspace': {
+        if (sel) return this.edit(erase);
+        if (at.offset === 0) return this.edit([{ kind: 'JoinWithPrevious', at }]);
+        const m = await this.backend.docMove(this.docId, at, 'left', null);
+        if (samePos(m.pos, at)) return;
+        return this.edit([{ kind: 'DeleteRange', from: m.pos, to: at }]);
+      }
+      case 'delete': {
+        if (sel) return this.edit(erase);
+        const m = await this.backend.docMove(this.docId, at, 'right', null);
+        if (samePos(m.pos, at)) return;
+        return this.edit([{ kind: 'DeleteRange', from: at, to: m.pos }]);
+      }
+      case 'undo':
+      case 'redo': {
+        const t0 = this.now();
+        const r = await (i.kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
+        this.lastRtt = this.now() - t0;
+        this.clearSlot();
+        if (r) this.applyResult(r, true);
+        return;
+      }
+      case 'compose':
+        return this.compose(i.text);
+      case 'move': {
+        await this.leaveSlot();
+        const from = this.caret?.pos ?? DOC_START;
+        const vertical = i.motion === 'up' || i.motion === 'down';
+        const m = await this.backend.docMove(this.docId, from, i.motion, vertical ? this.preferredX : null);
+        if (this.disposed) return;
+        this.preferredX = vertical ? m.preferredX : null;
+        if (i.extend) return this.selectTo(this.selection?.anchor ?? from, m.pos, m.rect);
+        this.caret = { pos: m.pos, rect: m.rect };
+        this.setSelection(null);
+        return;
+      }
+      case 'place':
+      case 'extendTo': {
+        await this.leaveSlot();
+        const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
+        if (!hit || this.disposed) return;
+        this.preferredX = null;
+        const extend = i.kind === 'extendTo' || i.extend;
+        if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit.pos, hit.rect);
+        this.caret = hit;
+        this.setSelection(null);
+        return;
+      }
+    }
+  }
+
+  private async edit(cmds: EditCmd[], typed?: string): Promise<void> {
+    if (cmds.length === 0) return;
+    const t0 = this.now();
+    const r = await this.backend.docEdit(this.docId, cmds);
+    this.lastRtt = this.now() - t0;
+    if (this.disposed) return;
+    this.clearSlot();
+    this.applyResult(r, true);
+    // 넣은 글은 그 수정 번호의 종이가 그려질 때까지 미리 보인다.
+    if (typed !== undefined && cmds.length === 1) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
+  }
+
+  private async compose(text: string): Promise<void> {
+    if (this.composeAnchor === null) {
+      if (text === '') return;
+      this.composeAnchor = this.caret?.pos ?? DOC_START;
+      this.composeAnchorRect = this.caret?.rect ?? null;
+    }
+    const live = this.lastRtt <= COMPOSE_LIVE_MAX_MS;
+    if (!live && !(text === '' && this.slotFilled)) {
+      // 느린 문서: 미리 보이기만. 이미 찬 칸은 다음 편집이 비운다.
+      if (text === '' && !this.slotFilled) this.composeAnchor = null;
+      return;
+    }
+    const anchor = this.composeAnchor;
+    const t0 = this.now();
+    const r = await this.backend.docCompose(this.docId, anchor, text);
+    this.lastRtt = this.now() - t0;
+    if (this.disposed) return;
+    this.slotFilled = text !== '';
+    this.slotShown = text !== '' ? { rev: r.revision, text, after: r.caret.rect } : null;
+    if (text === '') this.composeAnchor = null;
+    this.applyResult(r, false);
+  }
+
+  /** 조합 없이 커서를 옮기기 전: 칸에 남은 임시 글을 비우고 기준점을 잊는다. */
+  private async leaveSlot(): Promise<void> {
+    if (this.slotFilled && this.composeAnchor) {
+      const r = await this.backend.docCompose(this.docId, this.composeAnchor, '');
+      this.clearSlot();
+      if (!this.disposed) this.applyResult(r, false);
+    }
+    this.clearSlot();
+  }
+
+  private clearSlot(): void {
+    this.composeAnchor = null;
+    this.composeAnchorRect = null;
+    this.slotFilled = false;
+    this.slotShown = null;
+  }
+
+  private applyResult(r: EditResult, edited: boolean): void {
+    this.revision = r.revision;
+    this.caret = r.caret;
+    this.preferredX = null;
+    this.setSelection(null);
+    this.onRevision(r.revision, r.pageCount, edited);
+  }
+
+  private async selectTo(anchor: TextPos, focus: TextPos, rect: CaretRect | null): Promise<void> {
+    const s = await this.backend.docSelect(this.docId, anchor, focus);
+    if (this.disposed) return;
+    // focus가 컨테이너 안으로 잘렸으면 커서 자리를 다시 묻는다.
+    const caretRect = samePos(s.focus, focus) ? rect : await this.backend.docCaret(this.docId, s.focus);
+    if (this.disposed) return;
+    this.caret = { pos: s.focus, rect: caretRect };
+    this.setSelection(s);
+    if (!this.hasSelection) return;
+    const r = this.selRange()!;
+    const t = await this.backend.docText(this.docId, r.from, r.to);
+    if (this.disposed || this.selection !== s) return;
+    this.selectionText = new TextEncoder().encode(t).length > SELECTION_TEXT_MAX ? null : t;
+  }
+
+  private setSelection(s: Selection | null): void {
+    this.selection = s;
+    this.selectionText = null;
+  }
+}

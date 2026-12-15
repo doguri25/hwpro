@@ -167,7 +167,7 @@ fn bad_positions_rejected_without_change() {
         EditCmd::JoinWithPrevious { at: pos(999, 0) },
     ];
     for cmd in cases {
-        let err = e.apply(&[cmd.clone()], 0).unwrap_err();
+        let err = e.apply(std::slice::from_ref(&cmd), 0).unwrap_err();
         assert_eq!(err.code, ErrorCode::BadPosition, "{cmd:?}");
         assert_eq!(e.revision(), 0, "{cmd:?}");
     }
