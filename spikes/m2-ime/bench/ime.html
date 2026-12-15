@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>ime-bench</title>
+<style>
+  body { font: 16px "Noto Sans CJK KR", sans-serif; margin: 10px; }
+  #ta, #ce { font-size: 32px; width: 600px; height: 60px; border: 2px solid #36c; display: block; margin: 6px 0; }
+  #ce { white-space: pre-wrap; }
+  .hide #ta, .hide #ce { position: absolute; left: 300px; top: 200px; width: 2px; height: 30px; opacity: 0; border: 0; padding: 0; resize: none; overflow: hidden; }
+  #other { width: 600px; height: 40px; background: #eee; margin: 6px 0; }
+  .hide #other { margin-top: 92px; }
+  #out { font: 12px monospace; white-space: pre; height: 300px; overflow: auto; border: 1px solid #ccc; }
+  #state { font-size: 24px; }
+</style>
+</head>
+<body>
+<div id="state">mode=?</div>
+<textarea id="ta" autocomplete="off" spellcheck="false"></textarea>
+<div id="ce" contenteditable="true" spellcheck="false"></div>
+<div id="other">other (click target)</div>
+<div id="out"></div>
+<script>
+(function () {
+  const q = new URLSearchParams(location.search);
+  const mode = q.get('mode') || 'ta';
+  const quiet = q.get('quiet') === '1'; // 화면 기록 끄기(지연 측정용)           // ta | ce
+  const clear = q.get('clear') || 'none';       // none | commit (clear after each non-composing input)
+  if (q.get('hide') === '1') {
+    document.body.classList.add('hide');
+    // 숨은 입력 요소 방식: 종이(여기서는 문서 어디든, 'other' 칸만 빼고)를 누르면 초점을 숨은 요소로 되돌린다
+    document.addEventListener('mousedown', (e) => {
+      if (e.target.id === 'other') return;
+      e.preventDefault(); el.focus();
+    });
+  }
+  const ta = document.getElementById('ta'), ce = document.getElementById('ce');
+  const el = mode === 'ce' ? ce : ta;
+  (mode === 'ce' ? ta : ce).style.display = 'none';
+  document.getElementById('state').textContent = 'mode=' + mode + ' clear=' + clear + ' ua=' + navigator.userAgent.replace(/.*(AppleWebKit\/\S+|Chrome\/\S+).*/, '$1');
+  const t0 = performance.now();
+  let composing = false;
+  const out = document.getElementById('out');
+  function val() { return mode === 'ce' ? ce.textContent : ta.value; }
+  function sel() {
+    if (mode === 'ta') return [ta.selectionStart, ta.selectionEnd];
+    const s = getSelection(); return s.rangeCount ? [s.anchorOffset, s.focusOffset] : null;
+  }
+  function send(o) {
+    const line = JSON.stringify(o);
+    try { window.webkit.messageHandlers.log.postMessage(line); } catch (e) {}
+    try { window.ipc.postMessage(line); } catch (e) {}
+    try { if (window.__benchLog) window.__benchLog(line); } catch (e) {}
+    if (!quiet) { out.textContent += line + '\n'; out.scrollTop = 1e9; }
+  }
+  window.benchSend = send;
+  const evs = ['keydown', 'keyup', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'focus', 'blur', 'paste'];
+  for (const ev of evs) {
+    el.addEventListener(ev, (e) => {
+      const o = { w: Date.now(), t: +(performance.now() - t0).toFixed(1), ev, mode };
+      if ('key' in e) { o.key = e.key; o.code = e.code; o.kc = e.keyCode; o.mods = (e.ctrlKey ? 'C' : '') + (e.altKey ? 'A' : '') + (e.shiftKey ? 'S' : '') + (e.metaKey ? 'M' : ''); o.rep = e.repeat; }
+      if ('data' in e) o.data = e.data;
+      if ('inputType' in e) o.inputType = e.inputType;
+      if ('isComposing' in e) o.isComposing = e.isComposing;
+      if (e.type === 'beforeinput' && e.getTargetRanges) { try { o.ranges = e.getTargetRanges().map(r => [r.startOffset, r.endOffset]); } catch (x) {} }
+      if (e.type === 'paste') o.clip = e.clipboardData && e.clipboardData.getData('text/plain');
+      o.val = val(); o.sel = sel();
+      send(o);
+      // 요소 비우기 실험 (clear=...)
+      //  input   : 확정 글자가 들어온 input(insertText / insertFromComposition / insertFromPaste)마다 바로 비운다
+      //  compend : compositionend마다 바로 비운다
+      //  idle    : 확정 input 뒤 setTimeout(0)에서, 그때 조합 중이 아니면 비운다
+      const committed = e.type === 'input' && /^(insertText|insertFromComposition|insertFromPaste|insertReplacementText)$/.test(e.inputType);
+      const doClear = () => { if (mode === 'ta') ta.value = ''; else ce.textContent = ''; send({ w: Date.now(), ev: 'CLEARED' }); };
+      if (clear === 'input' && committed) doClear();
+      if (clear === 'compend' && e.type === 'compositionend') doClear();
+      if (clear === 'idle' && committed) setTimeout(() => { if (!composing) doClear(); }, 0);
+      if (e.type === 'compositionstart') composing = true;
+      if (e.type === 'compositionend') composing = false;
+    });
+  }
+  document.getElementById('other').addEventListener('mousedown', () => send({ t: +(performance.now() - t0).toFixed(1), ev: 'other-mousedown' }));
+  window.addEventListener('load', () => { el.focus(); send({ ev: 'ready', mode, clear, ua: navigator.userAgent }); });
+  // ---- OWNIM 모드: 호스트(Rust)가 GtkIMMulticontext 신호를 window.__ownIme로 넘긴다 ----
+  // 조합 중 글자는 요소 안이 아니라 덧그림 층(#pre)에 직접 그린다. 확정되면 요소 값에 넣는다(편집 명령 흉내).
+  const pre = document.createElement('div');
+  pre.id = 'pre';
+  pre.style.cssText = 'position:absolute;font-size:32px;text-decoration:underline;color:#c33;pointer-events:none;';
+  document.body.appendChild(pre);
+  const meas = document.createElement('canvas').getContext('2d');
+  function caretRect() {
+    const r = el.getBoundingClientRect();
+    meas.font = getComputedStyle(el).fontSize + ' ' + getComputedStyle(el).fontFamily;
+    const x = r.left + 4 + meas.measureText(val()).width;
+    return [Math.round(x), Math.round(r.top + 4), 2, 40];
+  }
+  function postCaret() {
+    const c = caretRect();
+    pre.style.left = c[0] + 'px'; pre.style.top = (c[1] - 2) + 'px';
+    try { window.ipc.postMessage('CARET ' + c.join(' ')); } catch (e) {}
+  }
+  window.__ownIme = (m) => {
+    send({ w: Date.now(), t: +(performance.now() - t0).toFixed(1), ev: 'own-' + m.type, data: m.text, cursor: m.cursor, val: val() });
+    if (m.type === 'preedit') { pre.textContent = m.text; }
+    if (m.type === 'commit') {
+      if (mode === 'ta') { const a = ta.selectionStart; ta.setRangeText(m.text, a, ta.selectionEnd, 'end'); }
+      else document.execCommand('insertText', false, m.text);
+      pre.textContent = '';
+      send({ w: Date.now(), ev: 'own-applied', val: val() });
+    }
+    postCaret();
+  };
+  el.addEventListener('focus', postCaret);
+  // 마우스로 다른 곳을 누르면 호스트에 조합 확정을 부탁한다 (OWNIM 모드에서만 의미가 있다)
+  document.addEventListener('mousedown', () => { try { window.ipc.postMessage('RESET'); } catch (e) {} }, true);
+  window.addEventListener('load', () => setTimeout(postCaret, 100));
+  // dump final value on demand
+  window.benchDump = () => send({ ev: 'DUMP', val: val() });
+})();
+</script>
+</body>
+</html>
