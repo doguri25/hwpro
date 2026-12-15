@@ -21,6 +21,7 @@
   import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
+  import { preloadDocFonts } from '../theme/preloadDocFonts';
 
   let {
     backend,
@@ -50,6 +51,9 @@
   const wantKey = $derived(range ? wantOrder(layout.slots, range.first, range.last, scrollTop, vh).join(',') : '');
   const curIndex = $derived(vw > 0 && vh > 0 ? currentPage(layout.slots, scrollTop, vh) : 0);
   const curNumber = $derived((pages[curIndex]?.index === curIndex ? pages[curIndex] : pages.find((p) => p.index === curIndex))?.pageNumber ?? curIndex + 1);
+
+  // 문서 글꼴을 쪽 그림이 오기 전에 읽기 시작한다(종이가 뜨는 때. 이미 읽혔으면 아무 일도 없다).
+  preloadDocFonts();
 
   // ---- 쪽 그림 ----
   let queue = $state.raw<RenderQueue | null>(null);
