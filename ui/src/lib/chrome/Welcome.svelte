@@ -1,18 +1,18 @@
 <script lang="ts">
   // 처음 켰을 때의 화면 내용: 왼쪽 소개, 가운데 놓는 자리, 오른쪽 안내 석 장.
-  let { onopen }: { onopen?: () => void } = $props();
+  let { onopen, dragging = false }: { onopen?: () => void; dragging?: boolean } = $props();
 </script>
 
 <div class="hero">
   <h1>받은 그대로 열고,<br />고쳐서 돌려보냅니다.</h1>
-  <p class="lead">빛글은 hwp, hwpx, odt 공문을<br />서식 그대로 고치는 편집기입니다.</p>
+  <p class="lead">빛글은 hwp, hwpx 공문을<br />서식 그대로 고치는 편집기입니다.</p>
   <ul>
     <li>계정을 만들지 않습니다.</li>
     <li>인터넷 없이도 열립니다.</li>
   </ul>
 </div>
 
-<div class="drop" role="group" aria-label="문서 놓는 자리">
+<div class="drop" class:over={dragging} role="group" aria-label="문서 놓는 자리">
   <svg class="dash" viewBox="0 0 480 679" aria-hidden="true">
     <defs>
       <linearGradient id="dashg" x1="0" y1="0" x2="1" y2="0">
@@ -27,7 +27,7 @@
     <i class="l"></i><i class="r"></i><i class="mid"></i><i class="beam"></i>
   </div>
   <h2>문서를 여기에 놓으세요</h2>
-  <p>hwp, hwpx, odt를 받은 모습 그대로 엽니다</p>
+  <p>hwp, hwpx를 받은 모습 그대로 엽니다</p>
   <button class="open" onclick={() => onopen?.()}>문서 열기</button>
 </div>
 
@@ -63,6 +63,9 @@
     background-clip: padding-box;
   }
   :global([data-theme='holo']) .drop { background: linear-gradient(to bottom, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35)); }
+  .drop.over { background: linear-gradient(to bottom, rgba(40, 60, 160, 0.55), rgba(8, 12, 40, 0.2) 60%, rgba(255, 255, 255, 0.2)); box-shadow: 0 0 0 3px var(--accent), 0 0 46px 8px color-mix(in srgb, var(--grad-first) 55%, transparent); }
+  :global([data-theme='holo']) .drop.over { background: linear-gradient(to bottom, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.55)); }
+  .drop.over .core { transform: scale(1.06); }
   .dash { position: absolute; inset: 0; width: 100%; height: 100%; }
   .core { position: absolute; left: 50%; top: 48px; width: 280px; height: 350px; margin-left: -140px; }
   .core i { position: absolute; display: block; border-radius: 50%; }

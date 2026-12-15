@@ -22,6 +22,7 @@
     onnew,
     hint,
     previewId,
+    alwaysNew = false,
   }: {
     docs: PillDoc[];
     currentId: string | null;
@@ -31,6 +32,8 @@
     hint?: string;
     /** 촬영·시험용: 이 문서의 미리 보기 카드를 늘 띄운다. */
     previewId?: string;
+    /** 문서가 하나여도 "+"를 보인다(문서를 더 열 길이 이것뿐일 때). */
+    alwaysNew?: boolean;
   } = $props();
 
   let hoverId = $state<string | null>(null);
@@ -77,7 +80,7 @@
       {/if}
       </div>
     {/each}
-    {#if docs.length > 1}<button class="pill glass plus" aria-label="새 문서" onclick={() => onnew?.()}>
+    {#if docs.length > 1 || alwaysNew}<button class="pill glass plus" aria-label="문서 열기" onclick={() => onnew?.()}>
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
     </button>{/if}
   </div>
