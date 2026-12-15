@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, type FakeDoc } from '../backend.fake';
-import { createBackend } from '../backend';
+import { BackendError, createBackend } from '../backend';
 import { DocsStore } from './docs.svelte';
 
 const pages = (n: number) =>
@@ -171,6 +171,121 @@ describe('DocsStore', () => {
     fake.openDialog = async () => [d];
     await store.openDialog();
     expect(store.activeId).toBe(d.docId);
+  });
+});
+
+describe('저장 상태 폴링', () => {
+  const statusCalls = () => fake.calls.filter((c) => c.name === 'doc_status');
+
+  test('polls only while not saved', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    const b = fake.addEditable('b.hwp', ['나']);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(statusCalls().length).toBe(0); // 모두 saved: 묻지 않는다
+
+    fake.setSaveState(a.docId, { state: 'pending' });
+    store.markEdited(a.docId);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(statusCalls().length).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(statusCalls().map((c) => c.args)).toEqual([{ docId: a.docId }]); // 그 문서만
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(statusCalls().length).toBe(2);
+    expect(statusCalls().every((c) => (c.args as { docId: string }).docId === a.docId)).toBe(true);
+    expect(b.docId).not.toBe(a.docId);
+
+    // saved가 되면 다음 묻기에서 멈춘다.
+    fake.setSaveState(a.docId, { state: 'saved' });
+    await vi.advanceTimersByTimeAsync(1000);
+    const n = statusCalls().length;
+    expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.save.state).toBe('saved');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(statusCalls().length).toBe(n);
+  });
+
+  test('a doc that starts out not saved is polled without markEdited', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
+    await store.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(statusCalls().length).toBe(1);
+  });
+
+  test('does not ask twice for a doc that is still opening', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    const o = fake.add(doc('o.hwp', { openMs: 5000 }));
+    await store.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    const asked = statusCalls().filter((c) => (c.args as { docId: string }).docId === o.docId).length;
+    // 여는 중 문서는 100ms 폴링 몫: 1초에 열 번 안팎이고, 저장 폴링이 더 묻지 않는다.
+    expect(asked).toBeLessThanOrEqual(11);
+    expect(statusCalls().filter((c) => (c.args as { docId: string }).docId === a.docId).length).toBe(1);
+  });
+
+  test('dispose stops the save timer', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    store.dispose();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(statusCalls().length).toBe(0);
+  });
+
+  test('closing the doc stops its polling', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    await store.close(a.docId);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(statusCalls().length).toBe(0);
+  });
+});
+
+describe('revertOriginal · saveAs', () => {
+  test('revertOriginal reopens same tab', async () => {
+    const a = fake.addEditable('a.hwp', ['원본']);
+    fake.setOriginalKept(a.docId, true);
+    await store.start();
+    expect(store.tabs.length).toBe(1);
+    await store.revertOriginal(a.docId);
+    expect(store.tabs.length).toBe(1);
+    expect(store.tabs[0].docId).toBe(a.docId);
+    expect(fake.calls.some((c) => c.name === 'doc_revert_original')).toBe(true);
+    expect(store.tabs[0].status.state).toBe('ready');
+    expect(store.tabs[0].pages).not.toBeNull();
+  });
+
+  test('revertOriginal failure shows the failed card for that tab only', async () => {
+    const a = fake.addEditable('a.hwp', ['가']); // originalKept false → NO_ORIGINAL
+    await store.start();
+    await expect(store.revertOriginal(a.docId)).rejects.toBeInstanceOf(BackendError);
+    expect(store.tabs[0].status.state).toBe('ready'); // 문서는 그대로
+  });
+
+  test('saveAs does nothing when the dialog returns null', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    const before = JSON.stringify(store.tabs[0].status);
+    await store.saveAs(a.docId);
+    expect(fake.calls.some((c) => c.name === 'save_as_dialog')).toBe(true);
+    expect(JSON.stringify(store.tabs[0].status)).toBe(before);
+    expect(store.tabs[0].name).toBe('a.hwp');
+  });
+
+  test('saveAs updates name and status from the returned summary', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
+    await store.start();
+    fake.saveAsDialog = async (docId) => {
+      fake.setSaveState(docId, { state: 'saved' });
+      return { ...(await fake.docStatus(docId)), name: 'b.hwp' };
+    };
+    await store.saveAs(a.docId);
+    expect(store.tabs[0].name).toBe('b.hwp');
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.save.state).toBe('saved');
   });
 });
 

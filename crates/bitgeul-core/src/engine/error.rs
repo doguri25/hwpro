@@ -22,6 +22,26 @@ impl EngineError {
     pub fn new(code: ErrorCode, detail: impl Into<String>) -> Self {
         Self { code, detail: detail.into() }
     }
+
+    /// 위치가 문서에 맞지 않는다(없는 문단, 길이를 넘는 offset, 다른 컨테이너 사이 범위 등).
+    pub fn bad_position() -> Self {
+        Self::new(ErrorCode::BadPosition, "위치가 맞지 않음")
+    }
+
+    /// rhwp 편집 호출이 실패했다. `detail`은 로그용.
+    pub fn edit_failed(detail: impl Into<String>) -> Self {
+        Self::new(ErrorCode::EditFailed, detail)
+    }
+
+    /// 고칠 수 없는 문서(hwpx 관문 전, HWP 3.0·HML 등).
+    pub fn not_editable() -> Self {
+        Self::new(ErrorCode::NotEditable, "고칠 수 없는 문서")
+    }
+
+    /// 아직 지원하지 않는 위치·동작. 화면부에는 `BAD_POSITION`으로 간다.
+    pub fn unsupported() -> Self {
+        Self::new(ErrorCode::BadPosition, "지원하지 않는 위치·동작")
+    }
 }
 
 impl fmt::Display for EngineError {

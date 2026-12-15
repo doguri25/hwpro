@@ -17,15 +17,16 @@
   import { DocsStore } from '../lib/docs/docs.svelte';
   import { FakeBackend } from '../lib/backend.fake';
   import { stageGlyphs } from '../lib/stage/glyphs';
-  import type { PageBox } from '../lib/protocol';
+  import type { DocStatus, PageBox } from '../lib/protocol';
+  import { cardLines, needsAttention, pillStatus as savePill } from '../lib/chrome/saveText';
   import { onDestroy } from 'svelte';
   import { demoDocs, demoHistory, demoMarks, docGlyphs, emptyGlyphs, gongmunHtml } from './samples';
   import './gongmun.css';
 
-  type ScreenState = 'doc' | 'tabs' | 'empty' | 'view' | 'fonts';
+  type ScreenState = 'doc' | 'tabs' | 'empty' | 'view' | 'fonts' | 'save';
   const params = new URLSearchParams(location.search);
   const q = params.get('demo') ?? params.get('state');
-  const screen: ScreenState = q === 'tabs' || q === 'empty' || q === 'view' || q === 'fonts' ? q : 'doc';
+  const screen: ScreenState = q === 'tabs' || q === 'empty' || q === 'view' || q === 'fonts' || q === 'save' ? q : 'doc';
 
   // ---- ?demo=view: 가짜 백엔드의 여러 쪽 문서 ----
   const A4 = { w: 793.7, h: 1122.5 };
@@ -78,6 +79,31 @@
   const viewGlyphs = $derived(stageGlyphs(viewTab?.name ?? null, viewPage, pageTotal));
   const viewPills = $derived(store ? store.tabs.map((t) => ({ id: t.docId, name: t.name, status: `${pageTotal}쪽` })) : []);
 
+  // ---- ?demo=save: 다섯 저장 상태와 보기만 문서의 알약(&s=saved|pending|saving|needs|problem|view 하나만, &keep=1 원본 보관) ----
+  const keep = params.get('keep') === '1';
+  const ready = (over: Partial<Extract<DocStatus, { state: 'ready' }>>): DocStatus => ({
+    state: 'ready', pageCount: 4, revision: 3, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: keep, ...over,
+  });
+  const saveScenes: { key: string; name: string; status: DocStatus }[] = [
+    { key: 'saved', name: '운영 계획.hwp', status: ready({}) },
+    { key: 'pending', name: '운영 계획.hwp', status: ready({ save: { state: 'pending' } }) },
+    { key: 'saving', name: '운영 계획.hwp', status: ready({ save: { state: 'saving' } }) },
+    { key: 'needs', name: '메일 첨부 공문.hwp', status: ready({ save: { state: 'needsLocation', reason: 'TEMP_FOLDER' } }) },
+    { key: 'problem', name: '운영 계획.hwp', status: ready({ save: { state: 'problem', reason: 'VERIFY_FAILED' } }) },
+    { key: 'view', name: '배포용 안내.hwp', status: ready({ editable: { editable: false, reason: 'DISTRIBUTION' } }) },
+  ];
+  const only = params.get('s');
+  const shownScenes = saveScenes.filter((x) => !only || x.key === only);
+  const saveRows = $derived(
+    shownScenes.map((x) => {
+      const lines = cardLines(x.status);
+      return {
+        key: x.key,
+        docs: [{ id: x.key, name: x.name, status: savePill(x.status), detail: '4쪽', save: { ...lines, attention: needsAttention(x.status) } }],
+      };
+    }),
+  );
+
   // ---- ?demo=fonts ----
   const fontScenes = screen === 'fonts' ? buildSceneNodes() : [];
 
@@ -107,6 +133,15 @@
       </figure>
     {/each}
   </main>
+{:else if screen === 'save'}
+  <Stage glyphs={docGlyphs} />
+  <div class="screen" data-state="save">
+    {#each saveRows as r, i (r.key)}
+      <div class="saverow" style:top="{29 + i * (only ? 0 : 52)}px" data-scene={r.key}>
+        <DocPills docs={r.docs} currentId={r.key} onselect={() => {}} onnew={() => {}} onclose={() => {}} onrevert={() => {}} onsaveas={() => {}} />
+      </div>
+    {/each}
+  </div>
 {:else if screen === 'view'}
   <Stage glyphs={viewGlyphs} />
   <div class="screen" data-state="view">
@@ -182,6 +217,7 @@
   .pg { position: relative; }
   .screen { position: fixed; inset: 0; z-index: 1; }
   .top { position: absolute; left: 29px; right: 29px; top: 29px; display: flex; justify-content: space-between; align-items: flex-start; z-index: 6; }
+  .saverow { position: absolute; left: 29px; z-index: 6; }
   .island { position: absolute; right: 0; top: 0; }
   .pill { height: 34px; padding: 0 17px 0 15px; border-radius: 17px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
   .pill b { color: var(--text); font-size: 14px; }

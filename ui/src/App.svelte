@@ -15,12 +15,13 @@
   import Welcome from './lib/chrome/Welcome.svelte';
   import OpeningCard from './lib/chrome/OpeningCard.svelte';
   import OpenError from './lib/chrome/OpenError.svelte';
-  import { pillStatus } from './lib/chrome/openText';
+  import { pillStatus as openPillStatus } from './lib/chrome/openText';
+  import { attentionNotice, cardLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
+  import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
 
   const store = new DocsStore(backend);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
-  const NOT_EDITABLE = '고치기는 다음 판에 들어갑니다';
 
   let started = $state(false);
   let dragging = $state(false);
@@ -57,9 +58,67 @@
     // 여는 중·실패: 쪽 글자는 아직 뜻이 없으니 이름만.
     return stageGlyphs(tab.name, 1, 1).filter((g) => g.vertical);
   });
+  // 지금 문서의 알약에만 저장 상태가 보인다. 다른 알약은 이름만(여는 중·열지 못함·주의가 필요한 상태만 글이 붙는다).
   const pills = $derived(
-    store.tabs.map((t) => ({ id: t.docId, name: t.name, status: pillStatus(t.status), detail: pillStatus(t.status) })),
+    store.tabs.map((t) => {
+      const current = t.docId === store.activeId;
+      const saveText = savePillStatus(t.status);
+      const status = t.status.state !== 'ready' ? openPillStatus(t.status) : current || needsAttention(t.status) ? saveText : undefined;
+      const lines = cardLines(t.status);
+      return {
+        id: t.docId,
+        name: t.name,
+        status,
+        detail: openPillStatus(t.status),
+        save:
+          current && t.status.state === 'ready'
+            ? { ...lines, canSaveAs: lines.canSaveAs && isTauri(), attention: needsAttention(t.status) }
+            : undefined,
+      };
+    }),
   );
+
+  // 저장 상태가 문제·저장할 곳 필요로 바뀌면 보이지 않는 알림 영역에 한 번 읽히게 한다.
+  let live = $state('');
+  const lastSeen = new Map<string, DocStatus>();
+  $effect(() => {
+    const gone = new Set(lastSeen.keys());
+    for (const t of store.tabs) {
+      gone.delete(t.docId);
+      const now = $state.snapshot(t.status) as DocStatus;
+      const msg = attentionNotice(lastSeen.get(t.docId), now, t.name);
+      lastSeen.set(t.docId, now);
+      if (msg) {
+        live = '';
+        void tick().then(() => (live = msg));
+      }
+    }
+    for (const id of gone) lastSeen.delete(id);
+  });
+
+  async function revertOriginal(docId: string) {
+    try {
+      await store.revertOriginal(docId);
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  async function saveAs(docId: string) {
+    try {
+      await store.saveAs(docId);
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
+  function onbar() {
+    const st = tab?.status;
+    if (st?.state === 'ready' && !st.editable.editable) {
+      say(st.editable.reason ? NOT_EDITABLE_TEXT[st.editable.reason] : '이 문서는 보기만 됩니다.', 5000);
+    }
+  }
 
   function say(msg: string, ms = 3000) {
     notice = msg;
@@ -181,6 +240,8 @@
         onselect={(id) => { store.activate(id); focusViewSoon(); }}
         onnew={() => void openDialog()}
         onclose={(id) => void store.close(id)}
+        onrevert={revertOriginal}
+        onsaveas={saveAs}
         hint="Ctrl + Tab으로 다음 문서"
         alwaysNew
       />
@@ -201,11 +262,12 @@
       {#key tab.docId}
         <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} />
       {/key}
-      <InputBar bind:value={barText} onsubmit={() => say(NOT_EDITABLE)} />
+      <InputBar bind:value={barText} onsubmit={onbar} />
     {/if}
   {/if}
 
   <p class="note" role="status" aria-live="polite">{notice}</p>
+  <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">
     {#if info}<span data-testid="version">{info.name} {info.version}</span>
