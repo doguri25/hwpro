@@ -50,6 +50,8 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -62,6 +64,13 @@ jobs:
 
       - name: Rust 시험
         run: cargo test --workspace --all-features
+
+      - name: 네트워크로 나가지 않음 확인(strace)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y strace
+          scripts/check-no-network.sh --self-test
+          scripts/check-no-network.sh
 
       - name: "앱 빌드(맥, 묶음 없이)"
         if: runner.os == 'macOS'
@@ -76,3 +85,7 @@ jobs:
         run: |
           sudo apt-get install -y xvfb
           scripts/check-deb.sh target/release/bundle/deb/*.deb
+
+      # 맨 끝에 둔다: 린트가 걸려도 위의 시험·빌드 결과는 그대로 남는다
+      - name: Rust 린트(clippy, 네트워크 금지 규칙 포함)
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
