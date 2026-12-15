@@ -19,7 +19,9 @@ import type {
   PageBox,
   PageSvg,
   PagesInfo,
+  SaveState,
   Selection,
+  SelRect,
   TextPos,
 } from './protocol';
 
@@ -33,11 +35,48 @@ export interface FakeDoc {
   svg?: (page: number) => string;
 }
 
+/** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
+interface EditModel {
+  /** 임시 글이 없는 문서. */
+  paragraphs: string[];
+  initial: string[];
+  revision: number;
+  compose: { at: TextPos; text: string } | null;
+  undo: Snapshot[];
+  redo: Snapshot[];
+  save: SaveState;
+  originalKept: boolean;
+}
+
+interface Snapshot {
+  before: string[];
+  after: string[];
+  caretBefore: TextPos;
+  caretAfter: TextPos;
+}
+
 interface Entry {
   docId: DocId;
   doc: FakeDoc;
   startedAt: number;
+  model?: EditModel;
 }
+
+/** 편집 모형의 수치. 뒤 작업자가 좌표를 계산할 때 쓴다. */
+export const FAKE_MODEL = {
+  pageWidth: 794,
+  pageHeight: 1123,
+  parasPerPage: 20,
+  charWidth: 10,
+  lineHeight: 20,
+  originX: 72,
+  originY: 72,
+} as const;
+
+const cp = (s: string): string[] => Array.from(s);
+const cpLen = (s: string): number => cp(s).length;
+const at0 = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const MESSAGES = {
   UNKNOWN_DOC: '이미 닫힌 문서입니다.',
@@ -46,12 +85,22 @@ const MESSAGES = {
   FORBIDDEN: '내부 오류입니다(코드: FORBIDDEN).',
   ENGINE_PANIC: '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.',
   NOT_EDITABLE: '이 문서는 아직 고칠 수 없습니다.',
+  BAD_POSITION: '커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.',
+  EDIT_FAILED: '이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.',
+  NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
 } as const;
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
 
 export class FakeBackend implements Backend {
+  /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
   calls: { name: string; args: unknown }[] = [];
+  /** 편집·질의(doc_edit, doc_undo, doc_redo, doc_compose, doc_hit, doc_caret, doc_select, doc_move, doc_text) 중 지금 끝나지 않은 요청 수. */
+  inFlight = 0;
+  /** inFlight의 최댓값. 겹침이 없으면 1. 시험이 0으로 되돌려 쓸 수 있다. */
+  inFlightMax = 0;
+
+  private latencyMs = 0;
 
   private clock: () => number;
   private entries: Entry[] = [];
@@ -78,6 +127,102 @@ export class FakeBackend implements Backend {
     for (const cb of [...this.listeners]) cb(docs);
   }
 
+  /** 편집 가능한 문서를 만든다. 한 쪽에 20문단, 처음 수정 번호 0, 저장됨, 원본 보관 없음. */
+  addEditable(name: string, paragraphs: string[]): DocSummary {
+    const initial = paragraphs.length > 0 ? [...paragraphs] : [''];
+    const entry: Entry = {
+      docId: `d${this.nextId++}`,
+      doc: { name, pages: [] },
+      startedAt: this.clock(),
+      model: {
+        paragraphs: [...initial],
+        initial,
+        revision: 0,
+        compose: null,
+        undo: [],
+        redo: [],
+        save: { state: 'saved' },
+        originalKept: false,
+      },
+    };
+    this.entries.push(entry);
+    return this.summary(entry, false);
+  }
+
+  /** 문단 배열(임시 글 없음). 조합 중이면 임시 글이 들어간 지금 문서는 `textOf`. */
+  committedTextOf(docId: DocId): string[] {
+    return [...this.model(docId).paragraphs];
+  }
+
+  /** 지금 문서의 문단들(조합 중이면 임시 글이 들어 있다). */
+  textOf(docId: DocId): string[] {
+    return this.effective(this.model(docId));
+  }
+
+  /** 조합 칸. 없으면 null. */
+  composingOf(docId: DocId): { at: TextPos; text: string } | null {
+    const c = this.model(docId).compose;
+    return c ? { at: { ...c.at }, text: c.text } : null;
+  }
+
+  /** 이후 모든 응답을 ms만큼 늦춘다(0이면 끈다). */
+  setLatency(ms: number): void {
+    this.latencyMs = ms;
+  }
+
+  setSaveState(docId: DocId, s: SaveState): void {
+    this.model(docId).save = s;
+  }
+
+  setOriginalKept(docId: DocId, v: boolean): void {
+    this.model(docId).originalKept = v;
+  }
+
+  private model(docId: DocId): EditModel {
+    const m = this.find(docId).model;
+    if (!m) throw new Error(`편집 가능한 문서가 아닙니다: ${docId}`);
+    return m;
+  }
+
+  private sleep(): Promise<void> {
+    return new Promise((r) => setTimeout(r, this.latencyMs));
+  }
+
+  private pagesOf(e: Entry): PageBox[] {
+    if (!e.model) return e.doc.pages;
+    const n = Math.max(1, Math.ceil(e.model.paragraphs.length / FAKE_MODEL.parasPerPage));
+    return Array.from({ length: n }, (_, i) => ({
+      index: i,
+      width: FAKE_MODEL.pageWidth,
+      height: FAKE_MODEL.pageHeight,
+      pageNumber: i + 1,
+    }));
+  }
+
+  private effective(m: EditModel): string[] {
+    const out = [...m.paragraphs];
+    const c = m.compose;
+    if (c && c.text !== '') {
+      const ch = cp(out[c.at.para]);
+      ch.splice(c.at.offset, 0, c.text);
+      out[c.at.para] = ch.join('');
+    }
+    return out;
+  }
+
+  private editableSvg(m: EditModel, page: number, box: PageBox): string {
+    const per = FAKE_MODEL.parasPerPage;
+    const paras = this.effective(m);
+    const texts = paras
+      .slice(page * per, page * per + per)
+      .map((t, i) => {
+        const y = FAKE_MODEL.originY + i * FAKE_MODEL.lineHeight + FAKE_MODEL.lineHeight * 0.8;
+        return `<text x="${FAKE_MODEL.originX}" y="${y}" font-size="16" xml:space="preserve">${esc(t)}</text>`;
+      })
+      .join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}</svg>`;
+  }
+
   private find(docId: DocId): Entry {
     const e = this.entries.find((x) => x.docId === docId);
     if (!e) throw fail('UNKNOWN_DOC');
@@ -93,14 +238,14 @@ export class FakeBackend implements Backend {
     }
     if (e.doc.panicked) return { state: 'failed', error: { code: 'ENGINE_PANIC', message: MESSAGES.ENGINE_PANIC } };
     if (e.doc.error) return { state: 'failed', error: e.doc.error };
-    // 편집 모형은 T12가 넣는다. 지금은 고칠 수 없는 저장된 문서다.
+    const m = e.model;
     return {
       state: 'ready',
-      pageCount: e.doc.pages.length,
-      revision: 0,
-      editable: { editable: false, reason: null },
-      save: { state: 'saved' },
-      originalKept: false,
+      pageCount: this.pagesOf(e).length,
+      revision: m?.revision ?? 0,
+      editable: { editable: m !== undefined, reason: null },
+      save: m?.save ?? { state: 'saved' },
+      originalKept: m?.originalKept ?? false,
     };
   }
 
@@ -121,28 +266,35 @@ export class FakeBackend implements Backend {
 
   async docList(): Promise<DocSummary[]> {
     this.record('doc_list', null);
+    if (this.latencyMs > 0) await this.sleep();
     return this.entries.map((e) => this.summary(e, false));
   }
 
   async docStatus(docId: DocId): Promise<DocSummary> {
     this.record('doc_status', { docId });
+    if (this.latencyMs > 0) await this.sleep();
     return this.summary(this.find(docId), false);
   }
 
   async docPages(docId: DocId): Promise<PagesInfo> {
     this.record('doc_pages', { docId });
+    if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
-    return { docId, pageCount: e.doc.pages.length, pages: e.doc.pages.map((p) => ({ ...p })) };
+    const pages = this.pagesOf(e);
+    return { docId, pageCount: pages.length, pages: pages.map((p) => ({ ...p })) };
   }
 
   async pageSvg(docId: DocId, page: number): Promise<PageSvg> {
     this.record('page_svg', { docId, page });
+    if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
     if (e.doc.panicked) throw fail('ENGINE_PANIC');
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
-    if (!Number.isInteger(page) || page < 0 || page >= e.doc.pages.length) throw fail('PAGE_OUT_OF_RANGE');
-    const box = e.doc.pages[page];
+    const pages = this.pagesOf(e);
+    if (!Number.isInteger(page) || page < 0 || page >= pages.length) throw fail('PAGE_OUT_OF_RANGE');
+    const box = pages[page];
+    if (e.model) return { docId, page, rev: e.model.revision, svg: this.editableSvg(e.model, page, box) };
     const svg =
       e.doc.svg?.(page) ??
       `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/></svg>`;
@@ -172,7 +324,8 @@ export class FakeBackend implements Backend {
     };
   }
 
-  // ---- M2 편집·저장: 편집 모형(T12) 전까지는 모두 NOT_EDITABLE로 거절한다 ----
+  // ---- M2 편집·저장 ----
+  // 편집 가능한 문서(addEditable)만 모형으로 움직이고, 나머지는 NOT_EDITABLE로 거절한다.
 
   /** 호출을 기록하고 NOT_EDITABLE로 거절한다. */
   private refuse(name: string, args: unknown): never {
@@ -180,44 +333,302 @@ export class FakeBackend implements Backend {
     throw fail('NOT_EDITABLE');
   }
 
+  /** 요청 하나: 시작을 기록하고 겹침을 세며, 응답 시간을 늦춘 뒤 본체를 실행한다. */
+  private async request<T>(name: string, args: unknown, docId: DocId, fn: (e: Entry, m: EditModel) => T): Promise<T> {
+    this.record(name, args);
+    const probe = this.entries.find((x) => x.docId === docId);
+    if (probe && !probe.model) throw fail('NOT_EDITABLE');
+    this.inFlight++;
+    this.inFlightMax = Math.max(this.inFlightMax, this.inFlight);
+    try {
+      if (this.latencyMs > 0) await this.sleep();
+      const e = this.find(docId);
+      if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+      if (!e.model) throw fail('NOT_EDITABLE');
+      return fn(e, e.model);
+    } finally {
+      this.inFlight--;
+    }
+  }
+
+  private checkPos(p: TextPos, paras: string[]): void {
+    if (
+      p.section !== 0 ||
+      p.cell.length !== 0 ||
+      !Number.isInteger(p.para) ||
+      !Number.isInteger(p.offset) ||
+      p.para < 0 ||
+      p.para >= paras.length ||
+      p.offset < 0 ||
+      p.offset > cpLen(paras[p.para])
+    ) {
+      throw fail('BAD_POSITION');
+    }
+  }
+
+  private rectOf(p: TextPos): CaretRect {
+    const per = FAKE_MODEL.parasPerPage;
+    return {
+      page: Math.floor(p.para / per),
+      x: FAKE_MODEL.originX + p.offset * FAKE_MODEL.charWidth,
+      y: FAKE_MODEL.originY + (p.para % per) * FAKE_MODEL.lineHeight,
+      height: FAKE_MODEL.lineHeight,
+    };
+  }
+
+  private bump(e: Entry, m: EditModel, caret: TextPos): EditResult {
+    m.revision++;
+    return {
+      docId: e.docId,
+      revision: m.revision,
+      caret: { pos: caret, rect: this.rectOf(caret) },
+      pageCount: this.pagesOf(e).length,
+    };
+  }
+
+  /** 조합 칸을 비운다. 비울 것이 있었으면 true. */
+  private clearCompose(m: EditModel): boolean {
+    const had = m.compose !== null && m.compose.text !== '';
+    m.compose = null;
+    return had;
+  }
+
+  private markPending(m: EditModel): void {
+    if (m.save.state === 'saved') m.save = { state: 'pending' };
+  }
+
+  /** 명령 하나를 문단 배열(복사본)에 적용하고 결과 커서를 돌려준다. */
+  private applyCmd(paras: string[], c: EditCmd): TextPos {
+    switch (c.kind) {
+      case 'InsertText': {
+        this.checkPos(c.at, paras);
+        if (/[\r\n]/.test(c.text)) throw fail('EDIT_FAILED');
+        const ch = cp(paras[c.at.para]);
+        ch.splice(c.at.offset, 0, c.text);
+        paras[c.at.para] = ch.join('');
+        return at0(c.at.para, c.at.offset + cpLen(c.text));
+      }
+      case 'DeleteRange': {
+        this.checkPos(c.from, paras);
+        this.checkPos(c.to, paras);
+        const f = c.from;
+        const t = c.to;
+        if (f.para > t.para || (f.para === t.para && f.offset > t.offset)) throw fail('BAD_POSITION');
+        if (f.para === t.para) {
+          const ch = cp(paras[f.para]);
+          ch.splice(f.offset, t.offset - f.offset);
+          paras[f.para] = ch.join('');
+        } else {
+          // 문단 경계 하나(p의 끝 → p+1의 처음)도 여기서 합치기와 같은 결과가 된다.
+          const head = cp(paras[f.para]).slice(0, f.offset).join('');
+          const tail = cp(paras[t.para]).slice(t.offset).join('');
+          paras.splice(f.para, t.para - f.para + 1, head + tail);
+        }
+        return at0(f.para, f.offset);
+      }
+      case 'SplitParagraph': {
+        this.checkPos(c.at, paras);
+        const ch = cp(paras[c.at.para]);
+        paras.splice(c.at.para, 1, ch.slice(0, c.at.offset).join(''), ch.slice(c.at.offset).join(''));
+        return at0(c.at.para + 1, 0);
+      }
+      case 'JoinWithPrevious': {
+        this.checkPos(c.at, paras);
+        if (c.at.offset !== 0) throw fail('BAD_POSITION');
+        if (c.at.para === 0) return at0(0, 0);
+        const prevLen = cpLen(paras[c.at.para - 1]);
+        paras.splice(c.at.para - 1, 2, paras[c.at.para - 1] + paras[c.at.para]);
+        return at0(c.at.para - 1, prevLen);
+      }
+    }
+  }
+
+  private caretBeforeOf(c: EditCmd): TextPos {
+    switch (c.kind) {
+      case 'InsertText':
+      case 'SplitParagraph':
+      case 'JoinWithPrevious':
+        return { ...c.at, cell: [] };
+      case 'DeleteRange':
+        return { ...c.to, cell: [] };
+    }
+  }
+
   async docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult> {
-    this.refuse('doc_edit', { docId, cmds });
+    return this.request('doc_edit', { docId, cmds }, docId, (e, m) => {
+      if (cmds.length === 0) throw fail('EDIT_FAILED');
+      const work = [...m.paragraphs];
+      let caret = at0(0, 0);
+      for (const c of cmds) caret = this.applyCmd(work, c);
+      // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
+      this.clearCompose(m);
+      m.undo.push({ before: m.paragraphs, after: work, caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret });
+      m.redo = [];
+      m.paragraphs = work;
+      this.markPending(m);
+      return this.bump(e, m, caret);
+    });
   }
 
   async docUndo(docId: DocId): Promise<EditResult | null> {
-    this.refuse('doc_undo', { docId });
+    return this.request('doc_undo', { docId }, docId, (e, m) => {
+      const cleared = this.clearCompose(m);
+      const snap = m.undo.pop();
+      if (!snap) {
+        if (cleared) m.revision++;
+        return null;
+      }
+      m.redo.push(snap);
+      m.paragraphs = snap.before;
+      this.markPending(m);
+      return this.bump(e, m, snap.caretBefore);
+    });
   }
 
   async docRedo(docId: DocId): Promise<EditResult | null> {
-    this.refuse('doc_redo', { docId });
+    return this.request('doc_redo', { docId }, docId, (e, m) => {
+      const cleared = this.clearCompose(m);
+      const snap = m.redo.pop();
+      if (!snap) {
+        if (cleared) m.revision++;
+        return null;
+      }
+      m.undo.push(snap);
+      m.paragraphs = snap.after;
+      this.markPending(m);
+      return this.bump(e, m, snap.caretAfter);
+    });
   }
 
   async docCompose(docId: DocId, at: TextPos, text: string): Promise<EditResult> {
-    this.refuse('doc_compose', { docId, at, text });
+    return this.request('doc_compose', { docId, at, text }, docId, (e, m) => {
+      // 위치는 임시 글이 없는 문서 기준이다.
+      this.checkPos(at, m.paragraphs);
+      if (/[\r\n]/.test(text)) throw fail('EDIT_FAILED');
+      m.compose = text === '' ? null : { at: { ...at, cell: [] }, text };
+      return this.bump(e, m, at0(at.para, at.offset + cpLen(text)));
+    });
   }
 
   async docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null> {
-    this.refuse('doc_hit', { docId, page, x, y });
+    return this.request('doc_hit', { docId, page, x, y }, docId, (e, m) => {
+      const pages = this.pagesOf(e);
+      if (!Number.isInteger(page) || page < 0 || page >= pages.length) throw fail('PAGE_OUT_OF_RANGE');
+      const paras = this.effective(m);
+      const line = Math.floor((y - FAKE_MODEL.originY) / FAKE_MODEL.lineHeight);
+      if (y < FAKE_MODEL.originY || line >= FAKE_MODEL.parasPerPage) return null;
+      const para = page * FAKE_MODEL.parasPerPage + line;
+      if (para >= paras.length) return null;
+      const col = Math.floor((x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
+      const pos = at0(para, Math.max(0, Math.min(col, cpLen(paras[para]))));
+      return { pos, rect: this.rectOf(pos) };
+    });
   }
 
   async docCaret(docId: DocId, pos: TextPos): Promise<CaretRect | null> {
-    this.refuse('doc_caret', { docId, pos });
+    return this.request('doc_caret', { docId, pos }, docId, (_e, m) => {
+      this.checkPos(pos, this.effective(m));
+      return this.rectOf(pos);
+    });
   }
 
   async docSelect(docId: DocId, anchor: TextPos, focus: TextPos): Promise<Selection> {
-    this.refuse('doc_select', { docId, anchor, focus });
+    return this.request('doc_select', { docId, anchor, focus }, docId, (_e, m) => {
+      const paras = this.effective(m);
+      this.checkPos(anchor, paras);
+      // focus는 본문 안으로 자른다(컨테이너가 본문 하나뿐이다).
+      const para = Math.max(0, Math.min(Number.isInteger(focus.para) ? focus.para : 0, paras.length - 1));
+      const off = Math.max(0, Math.min(Number.isInteger(focus.offset) ? focus.offset : 0, cpLen(paras[para])));
+      const f = at0(para, off);
+      const a = at0(anchor.para, anchor.offset);
+      const [s, t] = a.para < f.para || (a.para === f.para && a.offset <= f.offset) ? [a, f] : [f, a];
+      const rects: SelRect[] = [];
+      for (let p = s.para; p <= t.para; p++) {
+        const from = p === s.para ? s.offset : 0;
+        const to = p === t.para ? t.offset : cpLen(paras[p]);
+        if (to <= from) continue;
+        const r = this.rectOf(at0(p, from));
+        rects.push({ page: r.page, x: r.x, y: r.y, width: (to - from) * FAKE_MODEL.charWidth, height: r.height });
+      }
+      return { anchor: a, focus: f, rects };
+    });
   }
 
   async docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved> {
-    this.refuse('doc_move', { docId, pos, motion, preferredX });
+    return this.request('doc_move', { docId, pos, motion, preferredX }, docId, (_e, m) => {
+      const paras = this.effective(m);
+      this.checkPos(pos, paras);
+      const last = paras.length - 1;
+      let np = at0(pos.para, pos.offset);
+      let px: number | null = null;
+      switch (motion) {
+        case 'left':
+          if (pos.offset > 0) np = at0(pos.para, pos.offset - 1);
+          else if (pos.para > 0) np = at0(pos.para - 1, cpLen(paras[pos.para - 1]));
+          break;
+        case 'right':
+          if (pos.offset < cpLen(paras[pos.para])) np = at0(pos.para, pos.offset + 1);
+          else if (pos.para < last) np = at0(pos.para + 1, 0);
+          break;
+        case 'up':
+        case 'down': {
+          px = preferredX ?? this.rectOf(pos).x;
+          const para = pos.para + (motion === 'up' ? -1 : 1);
+          if (para >= 0 && para <= last) {
+            const col = Math.round((px - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
+            np = at0(para, Math.max(0, Math.min(col, cpLen(paras[para]))));
+          }
+          break;
+        }
+        case 'lineStart':
+          np = at0(pos.para, 0);
+          break;
+        case 'lineEnd':
+          np = at0(pos.para, cpLen(paras[pos.para]));
+          break;
+        case 'docStart':
+          np = at0(0, 0);
+          break;
+        case 'docEnd':
+          np = at0(last, cpLen(paras[last]));
+          break;
+      }
+      return { pos: np, rect: this.rectOf(np), preferredX: px };
+    });
   }
 
   async docText(docId: DocId, from: TextPos, to: TextPos): Promise<string> {
-    this.refuse('doc_text', { docId, from, to });
+    return this.request('doc_text', { docId, from, to }, docId, (_e, m) => {
+      const paras = this.effective(m);
+      this.checkPos(from, paras);
+      this.checkPos(to, paras);
+      const [s, t] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
+      const out: string[] = [];
+      for (let p = s.para; p <= t.para; p++) {
+        const ch = cp(paras[p]);
+        out.push(ch.slice(p === s.para ? s.offset : 0, p === t.para ? t.offset : ch.length).join(''));
+      }
+      return out.join('\n');
+    });
   }
 
   async docRevertOriginal(docId: DocId): Promise<DocSummary> {
-    this.refuse('doc_revert_original', { docId });
+    const probe = this.entries.find((x) => x.docId === docId);
+    if (!probe?.model) this.refuse('doc_revert_original', { docId });
+    this.record('doc_revert_original', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    const m = e.model;
+    if (!m) throw fail('NOT_EDITABLE');
+    if (!m.originalKept) throw fail('NO_ORIGINAL');
+    // 같은 문서 번호로 원본을 다시 연다: 수정 번호는 0부터, 되돌리기 기록은 비운다.
+    m.paragraphs = [...m.initial];
+    m.compose = null;
+    m.undo = [];
+    m.redo = [];
+    m.revision = 0;
+    m.save = { state: 'saved' };
+    return this.summary(e, false);
   }
 
   async saveAsDialog(docId: DocId): Promise<DocSummary | null> {
