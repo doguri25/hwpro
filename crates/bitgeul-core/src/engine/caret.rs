@@ -1,15 +1,30 @@
-//! 커서·선택·이동·글 꺼내기. T2는 자리만 만들고 T4가 몸통을 채운다.
+//! 커서·선택·이동·글 꺼내기(T4).
 //!
 //! 이 파일의 `impl DocEngine` 메서드는 `DocEngine`의 공개 API다(시그니처는 계획서 그대로).
 //! 질의는 조합 중 임시 글이 있는 지금 문서를 본다. 위치 검사·컨테이너 비교는 `edit.rs`도 쓴다.
+//!
+//! rhwp 타입 있는 위치 함수(`native_*`)를 먼저 쓰고, 그 문단에 글자처럼 취급하는 개체(각주 등)가 있어
+//! `Unsupported`가 나면 지원 검사가 없는 옛 JSON 함수로 물러선다. 좌표는 모두 쪽 px@96dpi,
+//! offset은 컨트롤을 뺀 `para.text`의 유니코드 스칼라 순번이다(rhwp 위치 함수도 같은 단위).
+//! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 글자마다 잰다).
 
 use std::cmp::Ordering;
 
+use rhwp::document_core::native_interaction::{
+    NativeCaretRect, NativeCellPathEntry, NativeInteractionError, NativeTextPosition,
+    NativeTextSelection, NativeVerticalDirection,
+};
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
+use serde::Deserialize;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::error::EngineError;
 use super::DocEngine;
-use crate::protocol::{Caret, CaretRect, Motion, Moved, Selection, TextPos};
+use crate::protocol::{
+    Caret, CaretRect, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
+};
 
 /// 물러선 선택 사각형 계산이 보는 최대 글자 수.
 pub const SELECTION_FALLBACK_MAX: u32 = 4096;
@@ -36,58 +51,686 @@ pub(crate) fn cmp_pos(a: &TextPos, b: &TextPos) -> Ordering {
     (a.section, para(a), a.offset).cmp(&(b.section, para(b), b.offset))
 }
 
-/// `focus`를 `anchor`의 컨테이너 안으로 자른다(T4).
-#[allow(dead_code)] // T4가 select·text에서 쓴다.
+
+// ---- 컨테이너 ----
+
+/// 가장 안쪽 문단 번호(본문이면 최상위 문단, 칸이면 마지막 `CellStep.para`).
+fn leaf(p: &TextPos) -> u32 {
+    p.cell.last().map_or(p.para, |s| s.para)
+}
+
+/// 같은 컨테이너의 다른 문단·offset.
+fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
+    let mut out = p.clone();
+    match out.cell.last_mut() {
+        Some(step) => step.para = para,
+        None => out.para = para,
+    }
+    out.offset = offset;
+    out
+}
+
+/// `pos`의 컨테이너 문단들(본문 구역, 또는 칸). 없는 구역·문단·칸이거나 표가 아니면 `BAD_POSITION`.
+fn container<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a [Paragraph], EngineError> {
+    let mut paras: &[Paragraph] = &core
+        .document()
+        .sections
+        .get(pos.section as usize)
+        .ok_or_else(EngineError::bad_position)?
+        .paragraphs;
+    let mut index = pos.para;
+    for step in &pos.cell {
+        let control = paras
+            .get(index as usize)
+            .and_then(|p| p.controls.get(step.control as usize))
+            .ok_or_else(EngineError::bad_position)?;
+        let Control::Table(table) = control else {
+            return Err(EngineError::bad_position());
+        };
+        paras = &table.cells.get(step.cell as usize).ok_or_else(EngineError::bad_position)?.paragraphs;
+        index = step.para;
+    }
+    Ok(paras)
+}
+
+/// `pos`가 가리키는 문단 글. offset이 길이를 넘으면 `BAD_POSITION`.
+fn para_text<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a str, EngineError> {
+    let para = container(core, pos)?.get(leaf(pos) as usize).ok_or_else(EngineError::bad_position)?;
+    if pos.offset as usize > para.text.chars().count() {
+        return Err(EngineError::bad_position());
+    }
+    Ok(&para.text)
+}
+
+fn char_len(s: &str) -> u32 {
+    s.chars().count() as u32
+}
+
+/// 컨테이너의 끝(마지막 문단 끝).
+fn container_end(core: &DocumentCore, pos: &TextPos) -> Result<TextPos, EngineError> {
+    let paras = container(core, pos)?;
+    let last = paras.len().checked_sub(1).ok_or_else(EngineError::bad_position)?;
+    Ok(with_leaf(pos, last as u32, char_len(&paras[last].text)))
+}
+
+/// 문서 순서 열쇠. 같은 최상위 문단 안에서는 본문 위치가 그 문단의 칸 글보다 앞이다.
+fn doc_key(p: &TextPos) -> Vec<u32> {
+    let mut key = vec![p.section, p.para];
+    for s in &p.cell {
+        key.extend([1, s.control, s.cell, s.para]);
+    }
+    key.extend([0, p.offset]);
+    key
+}
+
+/// `focus`의 컨테이너가 `anchor` 컨테이너의 안쪽(어떤 문단 P에 든 표의 칸, 그 칸 안의 표 …)이면
+/// anchor 컨테이너에서의 그 문단 P.
+fn inner_host_para(anchor: &TextPos, focus: &TextPos) -> Option<u32> {
+    let k = anchor.cell.len();
+    if focus.section != anchor.section || focus.cell.len() <= k {
+        return None;
+    }
+    let Some((a_last, a_outer)) = anchor.cell.split_last() else {
+        return Some(focus.para); // anchor 본문: 같은 구역의 칸이면 모두 안쪽
+    };
+    let f_last = &focus.cell[k - 1];
+    let inside = focus.para == anchor.para
+        && focus.cell[..k - 1] == *a_outer
+        && f_last.control == a_last.control
+        && f_last.cell == a_last.cell;
+    inside.then_some(f_last.para)
+}
+
+/// `focus`를 `anchor`의 컨테이너 안으로 자른다. 같은 컨테이너면 그대로(범위 검사만).
+/// focus가 anchor 컨테이너 안쪽(문단 P에 든 표의 칸 …)이면 문단 P로 내린다: anchor가 (P, 0)보다
+/// 앞이거나 같으면 (P, 0), 뒤면 (P, 길이). 그 밖(바깥·옆 컨테이너)은 문서 순서로 focus가 뒤면
+/// 컨테이너 끝, 앞이면 컨테이너 처음.
 pub(crate) fn clamp_to_container(
     core: &DocumentCore,
     anchor: &TextPos,
     focus: &TextPos,
 ) -> Result<TextPos, EngineError> {
-    let _ = (core, anchor, focus);
-    Err(EngineError::unsupported())
+    para_text(core, anchor)?;
+    if same_container(anchor, focus) {
+        para_text(core, focus)?;
+        return Ok(focus.clone());
+    }
+    if let Some(p) = inner_host_para(anchor, focus) {
+        let start = with_leaf(anchor, p, 0);
+        if cmp_pos(anchor, &start).is_le() {
+            para_text(core, &start)?;
+            return Ok(start);
+        }
+        let len = char_len(para_text(core, &start)?);
+        return Ok(with_leaf(anchor, p, len));
+    }
+    if doc_key(focus) > doc_key(anchor) {
+        container_end(core, anchor)
+    } else {
+        Ok(with_leaf(anchor, 0, 0))
+    }
 }
 
+// ---- 글자 묶음 ----
+
+/// `offset` 뒤 첫 글자 묶음 경계(스칼라 순번). 없으면 None.
+fn next_boundary(text: &str, offset: u32) -> Option<u32> {
+    let mut at = 0u32;
+    for g in text.graphemes(true) {
+        at += char_len(g);
+        if at > offset {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// `offset` 앞 마지막 글자 묶음 경계. `offset`이 0이면 None.
+fn prev_boundary(text: &str, offset: u32) -> Option<u32> {
+    if offset == 0 {
+        return None;
+    }
+    let mut at = 0u32;
+    let mut prev = 0u32;
+    for g in text.graphemes(true) {
+        if at >= offset {
+            break;
+        }
+        prev = at;
+        at += char_len(g);
+    }
+    Some(prev)
+}
+
+// ---- rhwp 형 바꾸기 ----
+
+fn to_native(p: &TextPos) -> NativeTextPosition {
+    NativeTextPosition {
+        section: p.section,
+        paragraph: p.para,
+        scalar_offset: p.offset,
+        cell_path: p
+            .cell
+            .iter()
+            .map(|s| NativeCellPathEntry { control: s.control, cell: s.cell, paragraph: s.para })
+            .collect(),
+    }
+}
+
+fn from_native(n: NativeTextPosition) -> TextPos {
+    TextPos {
+        section: n.section,
+        para: n.paragraph,
+        offset: n.scalar_offset,
+        cell: n
+            .cell_path
+            .into_iter()
+            .map(|e| CellStep { control: e.control, cell: e.cell, para: e.paragraph })
+            .collect(),
+    }
+}
+
+/// 커서 사각형과 (칸이면) 칸 경계 `(x, y, w, h)`.
+#[derive(Debug, Clone, Copy)]
+struct Geo {
+    rect: CaretRect,
+    cell_bounds: Option<(f32, f32, f32, f32)>,
+}
+
+fn geo_from_native(r: &NativeCaretRect) -> Geo {
+    Geo {
+        rect: CaretRect { page: r.page, x: r.x as f32, y: r.y as f32, height: r.height as f32 },
+        cell_bounds: r
+            .cell_bounds
+            .map(|b| (b.x as f32, b.y as f32, b.width as f32, b.height as f32)),
+    }
+}
+
+/// 위치가 문서에 맞지 않는다는 rhwp 오류인가(물러서지 않고 `BAD_POSITION`으로 답한다).
+fn is_bad_input(e: &NativeInteractionError) -> bool {
+    matches!(e, NativeInteractionError::InvalidPosition(_) | NativeInteractionError::InvalidInput(_))
+}
+
+// 물러설 때 읽는 rhwp JSON(`get_cursor_rect_*`, `hit_test_native`, 영역 판정).
+
+#[derive(Deserialize)]
+struct RawBounds {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCaret {
+    page_index: u32,
+    x: f64,
+    y: f64,
+    height: f64,
+    cell_bounds: Option<RawBounds>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPathEntry {
+    control_index: u32,
+    cell_index: u32,
+    cell_para_index: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawHit {
+    section_index: u32,
+    paragraph_index: u32,
+    char_offset: u32,
+    parent_para_index: Option<u32>,
+    control_index: Option<u32>,
+    cell_index: Option<u32>,
+    cell_para_index: Option<u32>,
+    cell_path: Option<Vec<RawPathEntry>>,
+    #[serde(default)]
+    is_text_box: bool,
+    inner_control_idx: Option<u32>,
+    cursor_rect: Option<RawCaret>,
+}
+
+#[derive(Deserialize)]
+struct RawAreaHit {
+    #[serde(default)]
+    hit: bool,
+}
+
+/// 영역 판정 JSON이 `"hit":true`인가. 읽지 못하면 false.
+fn area_hit(json: Result<String, rhwp::HwpError>) -> bool {
+    json.ok()
+        .and_then(|j| serde_json::from_str::<RawAreaHit>(&j).ok())
+        .is_some_and(|a| a.hit)
+}
+
+impl RawCaret {
+    fn geo(&self, page_count: u32) -> Option<Geo> {
+        let ok = [self.x, self.y, self.height].iter().all(|v| v.is_finite())
+            && self.height > 0.0
+            && self.page_index < page_count;
+        ok.then(|| Geo {
+            rect: CaretRect {
+                page: self.page_index,
+                x: self.x as f32,
+                y: self.y as f32,
+                height: self.height as f32,
+            },
+            cell_bounds: self.cell_bounds.as_ref().map(|b| (b.x as f32, b.y as f32, b.w as f32, b.h as f32)),
+        })
+    }
+}
+
+impl RawHit {
+    /// 글상자·안쪽 컨트롤이면 None. 칸 정보가 모자라면 None.
+    fn position(self) -> Option<TextPos> {
+        if self.is_text_box || self.inner_control_idx.is_some() {
+            return None;
+        }
+        let cell = match (self.cell_path, self.parent_para_index) {
+            (Some(path), _) if !path.is_empty() => path
+                .into_iter()
+                .map(|e| CellStep { control: e.control_index, cell: e.cell_index, para: e.cell_para_index })
+                .collect(),
+            (_, Some(_)) => vec![CellStep {
+                control: self.control_index?,
+                cell: self.cell_index?,
+                para: self.cell_para_index?,
+            }],
+            _ => Vec::new(),
+        };
+        Some(TextPos {
+            section: self.section_index,
+            para: self.parent_para_index.unwrap_or(self.paragraph_index),
+            offset: self.char_offset,
+            cell,
+        })
+    }
+}
+
+/// 물러선 위아래 이동이 한 쪽 안에서 히트 시험해 보는 최대 횟수.
+const VERTICAL_PROBES: u32 = 6;
+
 impl DocEngine {
-    /// 쪽 좌표(px@96dpi)를 글 위치로. 머리말·꼬리말·각주·글상자·빈 곳이면 `None`(T4).
+    /// 쪽 좌표(px@96dpi)를 글 위치로. 머리말·꼬리말·각주·글상자·빈 곳이면 `None`.
+    /// 없는 쪽이면 `PAGE_OUT_OF_RANGE`.
     pub fn hit(&mut self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
-        let _ = (page, x, y);
-        Ok(None)
+        if page >= self.page_count() {
+            return Err(EngineError::new(
+                ErrorCode::PageOutOfRange,
+                format!("{page}쪽 요청, 전체 {}쪽", self.page_count()),
+            ));
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Ok(None);
+        }
+        let (px, py) = (f64::from(x), f64::from(y));
+        // 각주 판정은 쪽 그림 나무를 새로 짓는다. 각주가 없는 쪽은 쪽 나눔 정보만 보고 건너뛴다.
+        if area_hit(self.core.hit_test_header_footer_native(page, px, py))
+            || (self.core.page_has_footnote_footholds_native(page)
+                && area_hit(self.core.hit_test_footnote_native(page, px, py)))
+        {
+            return Ok(None);
+        }
+        let (pos, geo) = match self.core.native_hit_test(page, px, py) {
+            Ok(h) => {
+                let geo = h.caret.as_ref().map(geo_from_native);
+                (from_native(h.position), geo)
+            }
+            Err(e) if is_bad_input(&e) => return Ok(None),
+            Err(_) => {
+                // 물러서기: 지원 검사가 없는 옛 히트 시험.
+                let Some(raw) = self
+                    .core
+                    .hit_test_native(page, px, py)
+                    .ok()
+                    .and_then(|j| serde_json::from_str::<RawHit>(&j).ok())
+                else {
+                    return Ok(None);
+                };
+                let geo = raw.cursor_rect.as_ref().and_then(|c| c.geo(self.page_count()));
+                let Some(mut pos) = raw.position() else {
+                    return Ok(None);
+                };
+                // 옛 히트 시험이 문단 길이를 넘는 offset을 줄 수 있어 자른다.
+                let Ok(para) = container(&self.core, &pos)
+                    .and_then(|ps| ps.get(leaf(&pos) as usize).ok_or_else(EngineError::bad_position))
+                else {
+                    return Ok(None);
+                };
+                pos.offset = pos.offset.min(char_len(&para.text));
+                (pos, geo)
+            }
+        };
+        if para_text(&self.core, &pos).is_err() {
+            return Ok(None);
+        }
+        let rect = match geo {
+            Some(g) => Some(g.rect),
+            None => self.geo(&pos)?.map(|g| g.rect),
+        };
+        Ok(Some(Caret { pos, rect }))
     }
 
-    /// 위치의 커서 사각형. 못 구하면 `None`(T4). `apply` 등이 결과 커서에 쓴다.
+    /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`.
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
-        let _ = pos;
-        Ok(None)
+        Ok(self.geo(pos)?.map(|g| g.rect))
     }
 
-    /// 선택 사각형. `focus`는 `anchor`의 컨테이너 안으로 잘린다(T4).
+    /// 커서 사각형과 칸 경계. `native_caret_rect`가 지원하지 않으면 옛 함수로 물러선다
+    /// (본문, 칸 한 단계까지. 두 단계 이상은 None).
+    fn geo(&self, pos: &TextPos) -> Result<Option<Geo>, EngineError> {
+        para_text(&self.core, pos)?;
+        match self.core.native_caret_rect(&to_native(pos)) {
+            Ok(r) => Ok(Some(geo_from_native(&r))),
+            Err(e) if is_bad_input(&e) => Err(EngineError::bad_position()),
+            Err(_) => Ok(self.legacy_geo(pos)),
+        }
+    }
+
+    /// 지원 검사가 없는 옛 커서 사각형.
+    fn legacy_geo(&self, pos: &TextPos) -> Option<Geo> {
+        let (s, p, o) = (pos.section as usize, pos.para as usize, pos.offset as usize);
+        let json = match pos.cell.as_slice() {
+            [] => self.core.get_cursor_rect_native(s, p, o),
+            [c] => self.core.get_cursor_rect_in_cell_native(
+                s,
+                p,
+                c.control as usize,
+                c.cell as usize,
+                c.para as usize,
+                o,
+            ),
+            _ => return None,
+        };
+        let raw: RawCaret = serde_json::from_str(&json.ok()?).ok()?;
+        raw.geo(self.page_count())
+    }
+
+    /// 선택 사각형. `focus`는 `anchor`의 컨테이너 안으로 잘린다.
     pub fn select(&mut self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
-        let _ = (anchor, focus);
-        Err(EngineError::unsupported())
+        let focus = clamp_to_container(&self.core, anchor, focus)?;
+        let selection = NativeTextSelection { anchor: to_native(anchor), focus: to_native(&focus) };
+        let rects = match self.core.native_selection_rects(&selection) {
+            Ok(rs) => rs
+                .iter()
+                .map(|r| SelRect {
+                    page: r.page,
+                    x: r.bounds.x as f32,
+                    y: r.bounds.y as f32,
+                    width: r.bounds.width as f32,
+                    height: r.bounds.height as f32,
+                })
+                .collect(),
+            Err(e) if is_bad_input(&e) => return Err(EngineError::bad_position()),
+            Err(_) => self.legacy_selection_rects(anchor, &focus)?,
+        };
+        Ok(Selection { anchor: anchor.clone(), focus, rects })
     }
 
-    /// 커서 이동(T4).
+    /// 물러선 선택 사각형: 글자마다(최대 `SELECTION_FALLBACK_MAX`) 옛 커서 사각형을 재어
+    /// 같은 줄(쪽·y)끼리 묶고 x 최소~최대를 사각형으로 만든다. 같은 컨테이너만 온다.
+    fn legacy_selection_rects(&self, a: &TextPos, b: &TextPos) -> Result<Vec<SelRect>, EngineError> {
+        let (start, end) = if cmp_pos(a, b).is_le() { (a, b) } else { (b, a) };
+        if start == end {
+            return Ok(Vec::new());
+        }
+        let paras = container(&self.core, start)?;
+        // (쪽, y, x 최소, x 최대, 높이)
+        let mut lines: Vec<(u32, f32, f32, f32, f32)> = Vec::new();
+        let mut budget = SELECTION_FALLBACK_MAX;
+        'paras: for p in leaf(start)..=leaf(end) {
+            let len = paras.get(p as usize).map_or(0, |x| char_len(&x.text));
+            let from = if p == leaf(start) { start.offset } else { 0 };
+            let to = if p == leaf(end) { end.offset } else { len };
+            for o in from..=to {
+                if budget == 0 {
+                    break 'paras;
+                }
+                budget -= 1;
+                let Some(g) = self.legacy_geo(&with_leaf(start, p, o)) else { continue };
+                let r = g.rect;
+                match lines.last_mut() {
+                    Some(l) if l.0 == r.page && (l.1 - r.y).abs() < 0.5 => {
+                        l.2 = l.2.min(r.x);
+                        l.3 = l.3.max(r.x);
+                        l.4 = l.4.max(r.height);
+                    }
+                    _ => lines.push((r.page, r.y, r.x, r.x, r.height)),
+                }
+            }
+        }
+        Ok(lines
+            .into_iter()
+            .filter(|l| l.3 > l.2)
+            .map(|(page, y, x0, x1, height)| SelRect { page, x: x0, y, width: x1 - x0, height })
+            .collect())
+    }
+
+    /// 커서 이동. 좌우는 칸 안에서 그 칸을 넘지 않고 본문에서는 구역을 넘는다. 위아래는 표를 넘나든다
+    /// `preferred_x`는 위아래 이동만 쓰고 돌려준다.
     pub fn move_caret(
         &mut self,
         pos: &TextPos,
         motion: Motion,
         preferred_x: Option<f32>,
     ) -> Result<Moved, EngineError> {
-        let _ = (pos, motion, preferred_x);
-        Err(EngineError::unsupported())
+        para_text(&self.core, pos)?;
+        let (to, preferred_x) = match motion {
+            Motion::Left => (self.step_left(pos)?, None),
+            Motion::Right => (self.step_right(pos)?, None),
+            Motion::Up | Motion::Down => {
+                let (to, x) = self.step_vertical(pos, motion == Motion::Down, preferred_x)?;
+                (to, x)
+            }
+            Motion::LineStart | Motion::LineEnd => {
+                (self.line_edge(pos, motion == Motion::LineEnd)?, None)
+            }
+            Motion::DocStart => (TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }, None),
+            Motion::DocEnd => {
+                let sections = &self.core.document().sections;
+                let s = sections.len().checked_sub(1).ok_or_else(EngineError::bad_position)?;
+                let at = TextPos { section: s as u32, para: 0, offset: 0, cell: Vec::new() };
+                (container_end(&self.core, &at)?, None)
+            }
+        };
+        let rect = self.caret_rect(&to).unwrap_or(None);
+        Ok(Moved { pos: to, rect, preferred_x })
     }
 
-    /// 같은 컨테이너 안 글(문단 사이 `\n`, 탭 `\t`)(T4).
+    fn step_right(&self, pos: &TextPos) -> Result<TextPos, EngineError> {
+        let text = para_text(&self.core, pos)?;
+        if let Some(o) = next_boundary(text, pos.offset) {
+            return Ok(with_leaf(pos, leaf(pos), o));
+        }
+        let count = container(&self.core, pos)?.len() as u32;
+        if leaf(pos) + 1 < count {
+            return Ok(with_leaf(pos, leaf(pos) + 1, 0));
+        }
+        if pos.cell.is_empty() && (pos.section as usize) + 1 < self.core.document().sections.len() {
+            let next = TextPos { section: pos.section + 1, para: 0, offset: 0, cell: Vec::new() };
+            if container(&self.core, &next).is_ok_and(|ps| !ps.is_empty()) {
+                return Ok(next);
+            }
+        }
+        Ok(pos.clone())
+    }
+
+    fn step_left(&self, pos: &TextPos) -> Result<TextPos, EngineError> {
+        let text = para_text(&self.core, pos)?;
+        if let Some(o) = prev_boundary(text, pos.offset) {
+            return Ok(with_leaf(pos, leaf(pos), o));
+        }
+        if leaf(pos) > 0 {
+            let prev = with_leaf(pos, leaf(pos) - 1, 0);
+            let len = char_len(para_text(&self.core, &prev)?);
+            return Ok(with_leaf(pos, leaf(pos) - 1, len));
+        }
+        if pos.cell.is_empty() && pos.section > 0 {
+            let at = TextPos { section: pos.section - 1, para: 0, offset: 0, cell: Vec::new() };
+            if let Ok(end) = container_end(&self.core, &at) {
+                return Ok(end);
+            }
+        }
+        Ok(pos.clone())
+    }
+
+    /// 위아래 이동 결과를 받아들이는가: 유효한 편집 위치(본문이나 표 칸 길)면 컨테이너가 달라도
+    /// 받는다(본문↔칸, 칸↔칸. 공문은 표가 많아 화살표가 표 앞에서 막히면 안 된다).
+    /// 머리말·각주·글상자처럼 우리 위치로 못 나타내는 곳은 `hit`이 이미 None으로 거른다.
+    fn accepts(&self, to: &TextPos) -> bool {
+        para_text(&self.core, to).is_ok()
+    }
+
+    fn step_vertical(
+        &mut self,
+        pos: &TextPos,
+        down: bool,
+        preferred_x: Option<f32>,
+    ) -> Result<(TextPos, Option<f32>), EngineError> {
+        let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
+        let dir = if down { NativeVerticalDirection::Down } else { NativeVerticalDirection::Up };
+        match self.core.native_move_vertical(&to_native(pos), dir, preferred_x.map(f64::from)) {
+            Ok(m) => {
+                let to = from_native(m.position);
+                let x = Some(m.preferred_x as f32);
+                if to == *pos && !pos.cell.is_empty() {
+                    // rhwp는 표의 첫 행 위·마지막 행 아래로 나가지 않고 제자리에 둔다.
+                    // 그때는 물러선 길(아래·위 줄 히트 시험)로 표 밖에 나간다.
+                    return self.legacy_vertical(pos, down, x);
+                }
+                if self.accepts(&to) {
+                    Ok((to, x))
+                } else {
+                    Ok((pos.clone(), x))
+                }
+            }
+            Err(e) if is_bad_input(&e) => Err(EngineError::bad_position()),
+            Err(_) => self.legacy_vertical(pos, down, preferred_x),
+        }
+    }
+
+    /// 물러선 위아래 이동: 지금 줄 바로 아래(위)를 히트 시험하고(같은 줄이 나오면 조금씩 더),
+    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더.
+    fn legacy_vertical(
+        &mut self,
+        pos: &TextPos,
+        down: bool,
+        preferred_x: Option<f32>,
+    ) -> Result<(TextPos, Option<f32>), EngineError> {
+        let Some(g) = self.geo(pos)? else {
+            return Ok((pos.clone(), preferred_x));
+        };
+        let r = g.rect;
+        let x = preferred_x.unwrap_or(r.x);
+        let y = if down { r.y + r.height + 2.0 } else { r.y - 2.0 };
+        let page_height = |e: &Self, p: u32| e.pages.get(p as usize).map_or(0.0, |b| b.height);
+
+        // 가려던 쪽(아래·위)으로 실제로 줄이 바뀌었는가. 사각형이 없으면 위치만 본다.
+        let moved = |c: &Option<Caret>| {
+            c.as_ref().is_some_and(|c| {
+                c.pos != *pos
+                    && c.rect.is_none_or(|cr| match cr.page.cmp(&r.page) {
+                        Ordering::Equal if down => cr.y > r.y + 0.5,
+                        Ordering::Equal => cr.y < r.y - 0.5,
+                        Ordering::Greater => down,
+                        Ordering::Less => !down,
+                    })
+            })
+        };
+        // 줄 간격이 넓으면 바로 아래(위)는 줄 사이 빈 곳이라 같은 줄이 다시 나온다.
+        // 그때는 커서 높이의 절반씩 더 가 본다(최대 `VERTICAL_PROBES`번).
+        let step = if down { r.height / 2.0 } else { -r.height / 2.0 };
+        let mut found = None;
+        let mut y = y;
+        for _ in 0..VERTICAL_PROBES {
+            if !(0.0..=page_height(self, r.page)).contains(&y) {
+                break;
+            }
+            let c = self.hit(r.page, x, y)?;
+            if moved(&c) {
+                found = c;
+                break;
+            }
+            y += step;
+        }
+        if found.is_none() {
+            let next = if down {
+                (r.page + 1 < self.page_count()).then(|| (r.page + 1, 1.0))
+            } else {
+                r.page.checked_sub(1).map(|p| (p, page_height(self, p) - 1.0))
+            };
+            if let Some((p, ny)) = next {
+                let c = self.hit(p, x, ny)?;
+                if moved(&c) {
+                    found = c;
+                }
+            }
+        }
+        let to = match found {
+            Some(c) if self.accepts(&c.pos) => c.pos,
+            _ => pos.clone(),
+        };
+        Ok((to, Some(x)))
+    }
+
+    /// 줄 처음·끝: 같은 줄 가운데 높이에서 칸이면 칸 왼쪽+1/오른쪽−1, 본문이면 x=0/쪽 너비로 히트 시험.
+    /// 결과가 같은 문단이 아니면 문단 처음/끝.
+    fn line_edge(&mut self, pos: &TextPos, end: bool) -> Result<TextPos, EngineError> {
+        let len = char_len(para_text(&self.core, pos)?);
+        let fallback = with_leaf(pos, leaf(pos), if end { len } else { 0 });
+        let Some(g) = self.geo(pos)? else {
+            return Ok(fallback);
+        };
+        let r = g.rect;
+        let y = r.y + r.height / 2.0;
+        let x = if pos.cell.is_empty() {
+            if end {
+                self.pages.get(r.page as usize).map_or(0.0, |b| b.width)
+            } else {
+                0.0
+            }
+        } else {
+            match g.cell_bounds {
+                Some((bx, _, bw, _)) if end => bx + bw - 1.0,
+                Some((bx, _, _, _)) => bx + 1.0,
+                None => return Ok(fallback),
+            }
+        };
+        match self.hit(r.page, x, y)? {
+            Some(c) if same_container(&c.pos, pos) && leaf(&c.pos) == leaf(pos) => Ok(c.pos),
+            _ => Ok(fallback),
+        }
+    }
+
+    /// 같은 컨테이너 안 글(문단 사이 `\n`, 탭 `\t`). `to`는 `from`의 컨테이너 안으로 잘린다.
+    /// 순서는 상관없다(앞 위치부터 꺼낸다).
     pub fn text(&mut self, from: &TextPos, to: &TextPos) -> Result<String, EngineError> {
-        let _ = (from, to);
-        Err(EngineError::unsupported())
+        let to = clamp_to_container(&self.core, from, to)?;
+        let (start, end) = if cmp_pos(from, &to).is_le() { (from, &to) } else { (&to, from) };
+        let paras = container(&self.core, start)?;
+        let mut out = String::new();
+        for p in leaf(start)..=leaf(end) {
+            let text = &paras.get(p as usize).ok_or_else(EngineError::bad_position)?.text;
+            let skip = if p == leaf(start) { start.offset as usize } else { 0 };
+            let take = if p == leaf(end) { (end.offset as usize).saturating_sub(skip) } else { usize::MAX };
+            if p != leaf(start) {
+                out.push('\n');
+            }
+            out.extend(text.chars().skip(skip).take(take));
+        }
+        Ok(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::CellStep;
 
     fn body(section: u32, para: u32, offset: u32) -> TextPos {
         TextPos { section, para, offset, cell: Vec::new() }
