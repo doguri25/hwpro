@@ -1,3 +1,4 @@
+mod ime;
 mod open;
 
 use std::path::Path;
@@ -53,6 +54,7 @@ pub fn run() {
             let cwd = std::env::current_dir().unwrap_or_default();
             let core = app.state::<Arc<Core>>();
             open::open_paths(app.handle(), &core, open::paths_from_args(&args, &cwd));
+            ime::enable_preedit(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
