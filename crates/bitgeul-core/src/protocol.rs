@@ -53,9 +53,133 @@ pub enum ErrorCode {
     Forbidden,
 }
 
+/// 문서 번호. "d1", "d2", … 실행마다 1부터, 닫은 번호는 다시 쓰지 않는다.
+pub type DocId = String;
+
+/// 문서 하나의 요약. 경로는 담지 않는다(화면부로 보내지 않는다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocSummary {
+    pub doc_id: DocId,
+    /// 파일 이름만.
+    pub name: String,
+    /// 열기 전·실패 시 `None`.
+    pub format: Option<DocFormat>,
+    pub status: DocStatus,
+    /// 이미 열린 같은 파일이라 새로 만들지 않았으면 true.
+    pub existing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum DocStatus {
+    #[serde(rename_all = "camelCase")]
+    Opening { elapsed_ms: u64, stage: OpenStage },
+    #[serde(rename_all = "camelCase")]
+    Ready { page_count: u32 },
+    Failed { error: CmdError },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenStage {
+    /// 열기 자리(동시 열기 제한)를 기다린다.
+    Queued,
+    /// 파일을 읽는다.
+    Reading,
+    /// rhwp가 읽고 조판한다(취소 수단이 없다).
+    Layout,
+}
+
+/// 화면부로 가는 오류. `message`는 아래 표의 사용자 문구뿐이다(rhwp 원문은 넣지 않는다).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CmdError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl CmdError {
+    /// 계획서 "오류 문구" 표에서 문구를 고른다.
+    pub fn new(code: ErrorCode) -> Self {
+        let message = match code {
+            ErrorCode::NotFound => "파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.",
+            ErrorCode::ReadFailed => "파일을 읽을 수 없습니다. 읽기 권한을 확인해 주세요.",
+            ErrorCode::TooLarge => "파일이 너무 커서 열 수 없습니다(256MB 초과).",
+            ErrorCode::EmptyFile => "빈 파일입니다. 내용이 없어 열 수 없습니다.",
+            ErrorCode::UnsupportedFormat => {
+                "빛글이 아직 열 수 없는 형식입니다. 지금은 hwp와 hwpx 문서를 엽니다."
+            }
+            ErrorCode::Encrypted => {
+                "암호가 걸린 문서입니다. 암호를 넣어 여는 기능은 다음 판에 들어갑니다."
+            }
+            ErrorCode::DrmProtected => {
+                "보안 프로그램(DRM)으로 잠긴 문서라 열 수 없습니다. 보낸 곳에 잠금을 푼 파일을 부탁해 주세요."
+            }
+            ErrorCode::Distribution => {
+                "배포용으로 저장된 문서라 열 수 없습니다. 보낸 곳에 일반 문서로 다시 부탁해 주세요."
+            }
+            ErrorCode::Corrupt => "문서가 손상되어 열 수 없습니다.",
+            ErrorCode::EnginePanic => {
+                "이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다."
+            }
+            ErrorCode::RenderFailed => "이 쪽을 그리지 못했습니다.",
+            ErrorCode::PageOutOfRange => "없는 쪽입니다.",
+            ErrorCode::UnknownDoc => "이미 닫힌 문서입니다.",
+            ErrorCode::NotReady => "문서를 아직 여는 중입니다.",
+            ErrorCode::EngineGone => {
+                "문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요."
+            }
+            ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
+                let name = serde_json::to_value(code)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                return CmdError { code, message: format!("내부 오류입니다(코드: {name}).") };
+            }
+        };
+        CmdError { code, message: message.to_string() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doc_summary_shape() {
+        let s = DocSummary {
+            doc_id: "d1".into(),
+            name: "가.hwpx".into(),
+            format: None,
+            status: DocStatus::Opening { elapsed_ms: 12, stage: OpenStage::Layout },
+            existing: false,
+        };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["docId"], "d1");
+        assert_eq!(v["format"], serde_json::Value::Null);
+        assert_eq!(v["status"]["state"], "opening");
+        assert_eq!(v["status"]["elapsedMs"], 12);
+        assert_eq!(v["status"]["stage"], "layout");
+        let r = serde_json::to_value(DocStatus::Ready { page_count: 4 }).unwrap();
+        assert_eq!(r, serde_json::json!({"state": "ready", "pageCount": 4}));
+        let f = serde_json::to_value(DocStatus::Failed { error: CmdError::new(ErrorCode::Encrypted) })
+            .unwrap();
+        assert_eq!(f["state"], "failed");
+        assert_eq!(f["error"]["code"], "ENCRYPTED");
+        let back: DocSummary = serde_json::from_value(v).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn cmd_error_messages() {
+        assert_eq!(CmdError::new(ErrorCode::Corrupt).message, "문서가 손상되어 열 수 없습니다.");
+        assert_eq!(CmdError::new(ErrorCode::BadArgs).message, "내부 오류입니다(코드: BAD_ARGS).");
+        assert_eq!(
+            CmdError::new(ErrorCode::UnknownCommand).message,
+            "내부 오류입니다(코드: UNKNOWN_COMMAND)."
+        );
+    }
 
     #[test]
     fn serde_shapes() {
