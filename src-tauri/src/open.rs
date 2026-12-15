@@ -15,20 +15,33 @@ pub const DOCS_ADDED: &str = "bitgeul://docs-added";
 /// 실행 인자에서 파일 경로만 고른다. 첫 인자(실행 파일)와 `-`로 시작하는 것은 뺀다.
 /// 상대 경로는 `cwd` 기준이다.
 pub fn paths_from_args(args: &[String], cwd: &Path) -> Vec<PathBuf> {
-    let _ = (args, cwd);
-    todo!()
+    args.iter()
+        .skip(1)
+        .filter(|a| !a.is_empty() && !a.starts_with('-'))
+        .map(|a| {
+            let p = PathBuf::from(a);
+            if p.is_absolute() {
+                p
+            } else {
+                cwd.join(p)
+            }
+        })
+        .collect()
 }
 
 /// 이벤트 없이 차례로 연다. 확장자로 거르지 않는다(형식은 핵심부가 판별한다).
 pub fn open_paths_in_core(core: &Core, paths: &[PathBuf]) -> Vec<DocSummary> {
-    let _ = (core, paths);
-    todo!()
+    paths.iter().map(|p| core.docs.open_path(p)).collect()
 }
 
 /// 차례로 열고 결과를 `DOCS_ADDED`로 화면에 알린다.
 pub fn open_paths(app: &AppHandle, core: &Core, paths: Vec<PathBuf>) -> Vec<DocSummary> {
-    let _ = (app, core, paths);
-    todo!()
+    let opened = open_paths_in_core(core, &paths);
+    if !opened.is_empty() {
+        // 화면이 아직 없으면 받는 쪽이 없다. 그때는 화면이 시작하며 `doc_list`로 가져간다.
+        let _ = app.emit(DOCS_ADDED, &opened);
+    }
+    opened
 }
 
 /// 열기 대화 상자. 취소하면 `[]`. 결과는 호출한 화면이 직접 받는다(이벤트는 보내지 않는다).
@@ -37,11 +50,22 @@ pub async fn open_dialog(
     app: AppHandle,
     core: State<'_, Arc<Core>>,
 ) -> Result<Vec<DocSummary>, CmdError> {
-    let _ = (app, core);
-    let _ = ErrorCode::EngineGone;
-    let _ = DialogExt::dialog::<tauri::Wry>;
-    let _ = Emitter::emit::<()>;
-    todo!()
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("한글 문서", &["hwp", "hwpx"])
+            .blocking_pick_files();
+        let paths: Vec<PathBuf> = picked
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .collect();
+        open_paths_in_core(&core, &paths)
+    })
+    .await
+    .map_err(|_| CmdError::new(ErrorCode::EngineGone))
 }
 
 #[cfg(test)]

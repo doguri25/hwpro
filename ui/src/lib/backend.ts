@@ -1,6 +1,6 @@
 // 백엔드와 말하는 유일한 곳. Tauri 안에서는 invoke, 일반 브라우저에서는 개발 서버(HTTP).
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { onDocsAdded } from './native';
 import {
   isCmdError,
   type AppInfo,
@@ -86,20 +86,7 @@ export function createBackend(): Backend {
       if (isTauri()) throw internalError('FORBIDDEN');
       return call<DocSummary>('doc_open_path', { path });
     },
-    onDocsAdded: (cb) => {
-      if (!isTauri()) return () => {};
-      let off: (() => void) | null = null;
-      let disposed = false;
-      listen<DocSummary[]>('bitgeul://docs-added', (ev) => cb(ev.payload)).then((un) => {
-        if (disposed) un();
-        else off = un;
-      });
-      return () => {
-        disposed = true;
-        off?.();
-        off = null;
-      };
-    },
+    onDocsAdded,
   };
 }
 
