@@ -1,0 +1,18 @@
+{
+  "docId": "d1",
+  "pageCount": 2,
+  "pages": [
+    {
+      "index": 0,
+      "width": 793.7,
+      "height": 1122.5,
+      "pageNumber": 1
+    },
+    {
+      "index": 1,
+      "width": 793.7,
+      "height": 1122.5,
+      "pageNumber": 2
+    }
+  ]
+}

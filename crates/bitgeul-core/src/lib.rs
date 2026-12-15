@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod engine;
+pub mod env;
 pub mod fsio;
 pub mod protocol;
 pub mod session;

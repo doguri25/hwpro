@@ -1,0 +1,10 @@
+{
+  "docId": "d1",
+  "name": "공문.hwpx",
+  "format": "hwpx",
+  "status": {
+    "state": "ready",
+    "pageCount": 4
+  },
+  "existing": true
+}
