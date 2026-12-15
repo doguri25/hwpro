@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UI_ROOT } from './env';
-import { expect, openDocs, pageGlyph, screenState, test } from './fixtures';
+import { cmd, expect, openDocs, pageGlyph, screenState, tabs, test } from './fixtures';
 
 // renderQueue.ts의 상수를 소스에서 읽는다(그 파일은 Tauri·vite 환경에 기대 Node에서 불러올 수 없다).
 const KEEP_SVG_PAGES = Number(
@@ -151,3 +151,79 @@ test('tiny window keeps the page box and no page-level overflow', async ({ page,
 // 답: rhwp 0.9.2에는 구역별 용지 바꾸는 공개 API(`DocumentCore::set_page_def_native(section, json{width,height,landscape})`)가
 // 있다. 그러나 구역이 둘 이상인 문서와 hwpx 직렬화는 testkit 쪽 일이라 이 시험에서는 건너뛰고 T17에 남긴다.
 test.skip('mixed sizes: landscape pages stack and center', async () => {});
+
+// 보안: 문서가 쪽 그림의 맨 바깥 svg에 style·transform·class를 실어 쪽 칸을 벗어나 화면을 덮으려 해도 칸 안에 갇힌다.
+// 개발 서버가 보낸 page_svg 응답의 맨 바깥 태그만 시험 안에서 바꿔 끼운다(제품 코드에 시험 입구를 두지 않는다).
+test('hostile root svg style/transform/class cannot escape the page box', async ({ page, theme }) => {
+  await page.route('**/cmd/page_svg', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.svg = body.svg.replace(
+      /^<svg /,
+      '<svg style="position:fixed;inset:0;z-index:2147483647;width:100vw;height:100vh;background:red" transform="scale(40)" class="screen" ',
+    );
+    await route.fulfill({ response: res, json: body });
+  });
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'plain' });
+  const slot = page.locator('.scroller .slot[data-page="0"]');
+  await expect(slot.locator('svg text').first()).toBeAttached();
+  const svg = slot.locator('svg').first();
+  for (const a of ['style', 'transform', 'class']) {
+    const v = await svg.getAttribute(a);
+    // style은 쪽 칸이 스스로 정한 display:block만 남는다.
+    expect(v, a).toBe(a === 'style' ? 'display:block' : null);
+  }
+  const r = await page.evaluate(() => {
+    const s = document.querySelector('.scroller .slot[data-page="0"]')!;
+    const sheet = s.querySelector('.sheet')!.getBoundingClientRect();
+    const sv = s.querySelector('svg')!.getBoundingClientRect();
+    const fixed = [...document.querySelectorAll('.scroller svg')].filter((n) => getComputedStyle(n).position === 'fixed').length;
+    // 쪽 칸 오른쪽 바깥(종이 옆 어두운 무대)에서 집히는 것이 쪽 그림이 아니어야 한다.
+    const hit = document.elementFromPoint(Math.min(window.innerWidth - 2, sheet.right + 30), sheet.top + 100);
+    return { sheet: sheet.toJSON(), sv: sv.toJSON(), fixed, hitInSvg: !!hit?.closest('svg') };
+  });
+  expect(r.fixed).toBe(0);
+  expect(r.sv.left).toBeGreaterThanOrEqual(r.sheet.left - 0.5);
+  expect(r.sv.right).toBeLessThanOrEqual(r.sheet.right + 0.5);
+  expect(r.sv.top).toBeGreaterThanOrEqual(r.sheet.top - 0.5);
+  expect(r.sv.bottom).toBeLessThanOrEqual(r.sheet.bottom + 0.5);
+  expect(r.hitInSvg).toBe(false);
+});
+
+// 핵심부가 쪽을 그리다 패닉해 문서를 failed로 바꾸면, 화면의 탭도 실패가 되어 열기 실패 카드가 뜬다. 다른 탭은 그대로.
+// 패닉은 개발 서버 응답을 시험 안에서 바꿔 끼워 흉내 낸다(문서 하나의 page_svg가 ENGINE_PANIC, 그 뒤 그 문서의 doc_status가 failed).
+test('engine panic while drawing a page turns only that tab failed', async ({ page, request, theme }) => {
+  const MESSAGE = '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.';
+  let panicDoc = '';
+  let panicked = false;
+  await page.route('**/cmd/page_svg', async (route) => {
+    const req = JSON.parse(route.request().postData() ?? '{}');
+    if (!panicDoc || req.docId !== panicDoc) return route.continue();
+    panicked = true;
+    await route.fulfill({ status: 400, json: { error: { code: 'ENGINE_PANIC', message: MESSAGE } } });
+  });
+  await page.route('**/cmd/doc_status', async (route) => {
+    const req = JSON.parse(route.request().postData() ?? '{}');
+    const res = await route.fetch();
+    if (!panicked || req.docId !== panicDoc) return route.fulfill({ response: res });
+    const body = await res.json();
+    body.status = { state: 'failed', error: { code: 'ENGINE_PANIC', message: MESSAGE } };
+    await route.fulfill({ response: res, json: body });
+  });
+  await openDocs(page, theme, ['four-pages.hwpx', 'four-pages.hwp']);
+  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+  await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
+  const docs = await cmd<{ docId: string; name: string }[]>(request, 'doc_list');
+  panicDoc = docs.find((d) => d.name === 'four-pages.hwp')!.docId;
+  // 다른 탭으로 갔다가 돌아오면 쪽 보기가 새로 떠서 page_svg를 다시 부른다.
+  await tabs(page).filter({ hasText: 'four-pages.hwpx' }).click();
+  await tabs(page).filter({ hasText: /four-pages\.hwp(?!x)/ }).click();
+  await expect(screenState(page)).toHaveAttribute('data-state', 'failed');
+  await expect(page.getByRole('alert')).toContainText(MESSAGE);
+  await expect(page.locator('.scroller')).toHaveCount(0);
+  await expect(tabs(page).filter({ hasText: /four-pages\.hwp(?!x)/ })).toContainText('열지 못함');
+  // 다른 문서는 그대로 열려 그려진다.
+  await tabs(page).filter({ hasText: 'four-pages.hwpx' }).click();
+  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+  await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
+});

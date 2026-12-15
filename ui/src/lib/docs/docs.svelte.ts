@@ -1,6 +1,6 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
 import { BackendError } from '../backend';
-import type { Backend, DocId, DocStatus, DocSummary, PageBox } from '../protocol';
+import type { Backend, DocId, DocStatus, DocSummary, ErrorCode, PageBox } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -20,6 +20,7 @@ export class DocsStore {
   private timers = new Map<DocId, ReturnType<typeof setTimeout>>();
   private off: (() => void) | null = null;
   private disposed = false;
+  private askedFatal = new Set<DocId>();
 
   constructor(backend: Backend, opts: { pollMs?: number } = {}) {
     this.backend = backend;
@@ -70,6 +71,25 @@ export class DocsStore {
 
   activate = (docId: DocId): void => {
     if (this.tabs.some((t) => t.docId === docId)) this.activeId = docId;
+  };
+
+  /**
+   * 쪽 하나를 그리다 난 오류를 알린다. 엔진이 죽었다는 오류(ENGINE_PANIC·ENGINE_GONE)면 핵심부는 이미 문서를 failed로
+   * 바꿨으므로 doc_status를 한 번만 다시 물어 탭 상태에 반영한다(열기 실패 카드가 뜬다). 문서당 한 번.
+   * PAGE_OUT_OF_RANGE·RENDER_FAILED 같은 쪽 하나의 문제는 그 쪽에만 표시하고 여기서는 아무것도 하지 않는다.
+   */
+  pageError = async (docId: DocId, code: ErrorCode): Promise<void> => {
+    if (code !== 'ENGINE_PANIC' && code !== 'ENGINE_GONE') return;
+    if (this.askedFatal.has(docId) || !this.tab(docId)) return;
+    this.askedFatal.add(docId);
+    try {
+      const s = await this.backend.docStatus(docId);
+      const t = this.tab(docId);
+      if (!t || this.disposed) return;
+      t.status = s.status;
+    } catch (e) {
+      this.onError(docId, e);
+    }
   };
 
   next = (): void => this.step(1);

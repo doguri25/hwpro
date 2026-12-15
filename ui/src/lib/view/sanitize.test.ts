@@ -306,3 +306,32 @@ describe('sanitizeSvg: 파싱', () => {
     expect(r.node.ownerDocument).toBe(d);
   });
 });
+
+describe('sanitizeSvg: 맨 바깥 svg는 칸을 벗어나지 못한다', () => {
+  const ESCAPE = `<svg ${NS} viewBox="0 0 10 10" style="position:fixed;inset:0;z-index:2147483647;width:100vw;height:100vh" transform="scale(40)" class="screen"><text x="1" y="1">a</text></svg>`;
+
+  it('drops_style_class_transform_on_root_svg', () => {
+    const r = run(ESCAPE)!;
+    expect(r.node.hasAttribute('style')).toBe(false);
+    expect(r.node.hasAttribute('class')).toBe(false);
+    expect(r.node.hasAttribute('transform')).toBe(false);
+    expect(r.node.getAttribute('viewBox')).toBe('0 0 10 10');
+    expect(r.report.removedAttributes).toBe(3);
+    expect(r.node.textContent).toBe('a');
+  });
+
+  it('root_svg_keeps_only_viewBox_size_and_aspect', () => {
+    const r = run(
+      `<svg ${NS} width="10" height="20" viewBox="0 0 10 20" preserveAspectRatio="xMidYMid meet" id="x" overflow="visible" opacity=".5" filter="url(#f)" data-rhwp-a="1"><text>a</text></svg>`,
+    )!;
+    expect(r.node.getAttributeNames().sort()).toEqual(['height', 'preserveAspectRatio', 'viewBox', 'width']);
+    expect(r.report.removedAttributes).toBe(5);
+  });
+
+  it('nested_svg_keeps_current_rules', () => {
+    const r = run(wrap('<svg x="1" y="1" width="5" height="5" viewBox="0 0 5 5" style="fill:red" class="n"><rect width="1" height="1"/></svg>'))!;
+    const inner = r.node.getElementsByTagName('svg')[0];
+    expect(inner.getAttribute('style')).toBe('fill:red');
+    expect(inner.getAttribute('class')).toBe('n');
+  });
+});

@@ -16,4 +16,5 @@ export const FIXTURE_DIR = process.env.BITGEUL_FIXTURE_DIR
   ? resolve(process.env.BITGEUL_FIXTURE_DIR)
   : resolve(REPO_ROOT, 'target/fixtures');
 /** `slow-`로 시작하는 문서만 이만큼(ms) 늦게 열린다(개발 서버의 디버그 빌드 전용 훅). */
-export const SLOW_OPEN_MS = 5000;
+// 느린 열기를 취소하는 시험이 느린 CI에서도 끝나기 전에 Esc를 누를 수 있게 넉넉히 둔다(이 문서를 기다리는 시험은 없다).
+export const SLOW_OPEN_MS = 30_000;

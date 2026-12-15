@@ -185,3 +185,30 @@ describe('wantOrder', () => {
     expect(wantOrder(small, r.first, r.last, 0, 900).length).toBeLessThanOrEqual(KEEP_SVG_PAGES);
   });
 });
+
+describe('작은 쪽이 한 화면에 12장보다 많이 보일 때', () => {
+  // 쪽 크기 40x40(명함보다 작은 쪽) 50장: 확대 0.25에서도 한 화면(900)에 열두 장을 훌쩍 넘게 걸린다.
+  const tiny = Array.from({ length: 50 }, (_, i) => ({ index: i, width: 40, height: 40, pageNumber: i + 1 }));
+  const { slots } = layoutPages(tiny, 0.25, 1440);
+  const r = visibleRange(slots, 0, 900, 1)!;
+  const visible = slots.filter((x) => x.top < 900 && x.top + x.height > 0).map((x) => x.index);
+
+  it('wantOrder_includes_every_visible_page', () => {
+    expect(visible.length).toBeGreaterThan(KEEP_SVG_PAGES);
+    const order = wantOrder(slots, r.first, r.last, 0, 900);
+    for (const v of visible) expect(order).toContain(v);
+    expect(order.slice(0, visible.length).sort((a, b) => a - b)).toEqual(visible);
+  });
+
+  it('queue_draws_and_keeps_every_wanted_visible_page', async () => {
+    const h = harness();
+    const order = wantOrder(slots, r.first, r.last, 0, 900);
+    h.q.want(order);
+    for (let i = 0; i < order.length; i++) {
+      const p = [...h.waiting.keys()][0];
+      await h.finish(p);
+    }
+    for (const v of visible) expect(h.q.get(v), `쪽 ${v}`).toBeDefined();
+    expect(h.requested.sort((a, b) => a - b)).toEqual(expect.arrayContaining(visible));
+  });
+});
