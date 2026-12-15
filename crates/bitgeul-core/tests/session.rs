@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard}
 use std::thread;
 use std::time::{Duration, Instant};
 
+// 캐시 한도는 리눅스에서만 도는 시험(RSS·캐시 통계)만 쓴다. 맥 린트에서 "안 쓰는 import"가 되지 않게 같이 가린다.
+#[cfg(target_os = "linux")]
 use bitgeul_core::engine::cache::{MAX_SVG_BYTES, MAX_SVG_PAGES};
+#[cfg(target_os = "linux")]
 use bitgeul_core::engine::RhwpCacheBudget;
 use bitgeul_core::protocol::{CmdError, DocFormat, DocStatus, DocSummary, ErrorCode, OpenStage};
 use bitgeul_core::session::{DocManager, OPEN_SLOTS};

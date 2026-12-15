@@ -188,6 +188,8 @@ test('hostile root svg style/transform/class cannot escape the page box', async 
   expect(r.sv.top).toBeGreaterThanOrEqual(r.sheet.top - 0.5);
   expect(r.sv.bottom).toBeLessThanOrEqual(r.sheet.bottom + 0.5);
   expect(r.hitInSvg).toBe(false);
+  // 시험이 끝날 때 아직 가는 중인 page_svg 요청이 있으면 route.fetch가 "Test ended"로 실패한다. 길목을 먼저 걷는다.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 // 핵심부가 쪽을 그리다 패닉해 문서를 failed로 바꾸면, 화면의 탭도 실패가 되어 열기 실패 카드가 뜬다. 다른 탭은 그대로.
@@ -226,4 +228,36 @@ test('engine panic while drawing a page turns only that tab failed', async ({ pa
   await tabs(page).filter({ hasText: 'four-pages.hwpx' }).click();
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
   await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('첫 쪽 종이는 한 번 보인 뒤 다시 사라지지 않는다(그림이 도착해도 깜빡이지 않음)', async ({ page, theme }) => {
+  // 프레임마다 첫 쪽 종이(.sheet)의 실제 밝기(자신과 조상 opacity의 곱)와 그림 유무를 모은다.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __paper: { o: number; svg: boolean }[] };
+    w.__paper = [];
+    const tick = () => {
+      const sheet = document.querySelector('.scroller .slot[data-page="0"] .sheet');
+      if (sheet) {
+        let o = 1;
+        for (let el: Element | null = sheet; el && el !== document.body; el = el.parentElement) o *= Number(getComputedStyle(el).opacity);
+        w.__paper.push({ o, svg: !!sheet.querySelector('svg') });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'full' });
+  await expect(page.locator('.scroller .slot[data-page="0"] svg').first()).toBeAttached();
+  await page.waitForTimeout(1000); // 연출(0.4초 + 여유)이 끝날 때까지
+  const seen = await page.evaluate(() => (window as unknown as { __paper: { o: number; svg: boolean }[] }).__paper);
+  expect(seen.length).toBeGreaterThan(5);
+  expect(seen.some((s) => s.svg), '그림이 붙은 뒤의 표본').toBe(true);
+  // 밝기는 올라가기만 한다: 지금까지 본 가장 밝은 값보다 눈에 띄게 어두워지는 표본이 없어야 한다.
+  let peak = 0;
+  for (const [i, s] of seen.entries()) {
+    expect.soft(s.o, `${i}번째 표본: 밝아지던 종이가 다시 흐려짐(앞선 최고 ${peak})`).toBeGreaterThanOrEqual(peak - 0.02);
+    peak = Math.max(peak, s.o);
+  }
+  expect(seen.at(-1)!.o).toBeGreaterThanOrEqual(0.99);
 });

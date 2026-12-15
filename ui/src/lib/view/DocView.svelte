@@ -57,6 +57,10 @@
   let errors = $state<Record<number, true>>({});
   let introPage = $state<number | null>(null);
   let introShown = false;
+  // 문서 보기가 처음 나타났을 때 이미 자리 잡은 쪽들(종이가 한 번 떠오른다). 스크롤로 들어오는 쪽은 넣지 않는다.
+  let risePages = $state<number[]>([]);
+  let riseDone = false;
+  let riseTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
     const docId = tab.docId;
@@ -64,6 +68,8 @@
     errors = {};
     introShown = false;
     introPage = null;
+    risePages = [];
+    riseDone = false;
     let introTimer: ReturnType<typeof setTimeout> | undefined;
     const q = new RenderQueue(
       (page) => be.pageSvg(docId, page),
@@ -83,9 +89,17 @@
     queue = q;
     return () => {
       clearTimeout(introTimer);
+      clearTimeout(riseTimer);
       q.dispose();
       queue = null;
     };
+  });
+
+  $effect(() => {
+    if (riseDone || positions.length === 0) return;
+    riseDone = true;
+    risePages = positions.map((pos) => layout.slots[pos].index);
+    riseTimer = setTimeout(() => (risePages = []), 600);
   });
 
   $effect(() => {
@@ -245,7 +259,8 @@
         node={nodeFor(slot.index)}
         error={errors[slot.index] ? '이 쪽을 그리지 못했습니다.' : undefined}
         pageNumber={pages[pos]?.pageNumber}
-        intro={introPage === slot.index}
+        rise={risePages.includes(slot.index)}
+        fade={introPage === slot.index}
       />
     {/each}
   </div>
