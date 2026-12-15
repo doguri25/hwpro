@@ -93,6 +93,11 @@ fn cases() -> Vec<(&'static str, String)> {
         ("cmd_error.json", j(&CmdError::new(ErrorCode::NotReady))),
         ("app_info.json", j(&AppInfo { name: "빛글".into(), version: "0.1.0".into() })),
         ("doc_list.json", j(&vec![ready(), opening(), failed()])),
+        // 모든 오류 코드와 사용자 문구(선언 순서). 코드를 더하거나 문구를 바꾸면 이 파일도 바뀌어야 한다.
+        (
+            "error_codes.json",
+            j(&ErrorCode::ALL.iter().map(|c| CmdError::new(*c)).collect::<Vec<_>>()),
+        ),
     ]
 }
 

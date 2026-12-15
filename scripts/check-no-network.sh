@@ -91,10 +91,10 @@ fi
 
 DIR="${1:-}"
 CORPUS="$TARGET/release/examples/corpus"
-if [ ! -x "$CORPUS" ]; then
-  step "릴리스 예제 빌드"
-  cargo build --release -j "${CARGO_BUILD_JOBS:-2}" -p bitgeul-core --features testkit --examples || { fail "빌드 실패"; exit 2; }
-fi
+# 늘 빌드한다. 실행 파일이 있다고 건너뛰면 옛 코드로 통과할 수 있다(최신이면 cargo가 금방 끝낸다).
+step "릴리스 예제 빌드(최신이면 금방 끝난다)"
+cargo build --release -j "${CARGO_BUILD_JOBS:-2}" -p bitgeul-core --features testkit --examples || { fail "빌드 실패"; exit 2; }
+[ -x "$CORPUS" ] || { fail "빌드했지만 실행 파일이 없다: $CORPUS"; exit 2; }
 if [ -z "$DIR" ]; then
   DIR="$TARGET/fixtures-net"
   rm -rf "$DIR"

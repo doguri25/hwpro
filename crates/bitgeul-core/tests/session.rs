@@ -306,6 +306,16 @@ fn missing_file_fails_not_found() {
     assert!(m.list().is_empty());
 }
 
+/// 폴더는 읽기 권한 문제가 아니다. "읽기 권한을 확인해 주세요"로 이끌지 않고 열 수 없는 형식으로 답한다.
+#[test]
+fn opening_a_directory_fails_unsupported_format() {
+    let _g = shared();
+    let m = DocManager::new();
+    let s = m.open_path(fixture_dir());
+    assert_eq!(failed_code(&s), ErrorCode::UnsupportedFormat, "{s:?}");
+    assert!(!s.existing);
+}
+
 #[test]
 fn encrypted_fails_with_code() {
     let _g = shared();

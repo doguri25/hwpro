@@ -8,10 +8,13 @@
 mod corpus;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bitgeul_core::testkit::write_fixture_dir;
-use corpus::{collect_files, report_csv, run_corpus, CorpusSummary};
+use bitgeul_core::session::DocManager;
+use corpus::{collect_files, report_csv, run_corpus, run_corpus_with, CorpusSummary};
 
 fn fixture_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bitgeul-corpus-{tag}-{}", std::process::id()));
@@ -82,19 +85,74 @@ fn only_good_files_pass_and_csv_has_fixed_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 열기 고리: 이름이 `slow`로 시작하는 문서는 `release`가 설 때까지 열기 자리를 쥔다.
+fn slow_manager() -> (DocManager, Arc<AtomicBool>) {
+    let release = Arc::new(AtomicBool::new(false));
+    let flag = release.clone();
+    let manager = DocManager::with_open_hook(Arc::new(move |name: &str| {
+        if name.starts_with("slow") {
+            while !flag.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }));
+    (manager, release)
+}
+
+fn copy_as(from: &Path, dir: &Path, name: &str) -> PathBuf {
+    let to = dir.join(name);
+    std::fs::copy(from, &to).unwrap();
+    to
+}
+
 #[test]
-fn zero_timeout_marks_timeout_and_does_not_count_as_code() {
+fn slow_open_marks_timeout_and_does_not_count_as_code() {
     let dir = fixture_dir("timeout");
-    let long = dir.join("long-120.hwpx");
-    let s = run_corpus(std::slice::from_ref(&long), Duration::ZERO);
-    assert_eq!(s.timeouts, 1);
+    let slow = copy_as(&dir.join("four-pages.hwpx"), &dir, "slow-a.hwpx");
+    let (manager, release) = slow_manager();
+    let s = run_corpus_with(&manager, std::slice::from_ref(&slow), Duration::from_millis(300));
+    assert_eq!((s.timeouts, s.queued_timeouts), (1, 0));
     assert_eq!(s.ok, 0);
     assert!(s.codes.is_empty(), "TIMEOUT은 ErrorCode가 아니다: {:?}", s.codes);
     assert_eq!(s.rows[0].result, "TIMEOUT");
     assert!(s.rows[0].pages.is_none());
     assert!(!s.passed());
-    // 닫은 뒤 작업 스레드는 rhwp가 돌아오면 끝난다.
-    assert_eq!(s.workers_left, 0);
+    // 고리를 풀면 닫은 문서의 작업 스레드는 rhwp가 돌아온 뒤 끝난다.
+    release.store(true, Ordering::SeqCst);
+    manager.join_closed_for_test();
+    assert_eq!(manager.worker_count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 앞선 시간 초과가 열기 자리를 쥐고 있어 줄 서다 끝난 멀쩡한 문서는 `TIMEOUT`이 아니라
+/// `QUEUED_TIMEOUT`이다. 줄 선 시간은 여는 데 걸린 시간에 넣지 않는다.
+#[test]
+fn queued_behind_stuck_opens_is_queued_timeout_not_timeout() {
+    let dir = fixture_dir("queued");
+    let good = dir.join("four-pages.hwpx");
+    // 자리는 OPEN_SLOTS(2)개. 느린 문서 둘이 자리를 다 쥐고, 뒤의 멀쩡한 두 문서는 줄 선다.
+    let files = vec![
+        copy_as(&good, &dir, "slow-a.hwpx"),
+        copy_as(&good, &dir, "slow-b.hwpx"),
+        copy_as(&good, &dir, "good-1.hwpx"),
+        copy_as(&good, &dir, "good-2.hwpx"),
+    ];
+    let (manager, release) = slow_manager();
+    let s = run_corpus_with(&manager, &files, Duration::from_millis(300));
+    let results: Vec<&str> = s.rows.iter().map(|r| r.result.as_str()).collect();
+    assert_eq!(results, ["TIMEOUT", "TIMEOUT", "QUEUED_TIMEOUT", "QUEUED_TIMEOUT"]);
+    assert_eq!((s.timeouts, s.queued_timeouts, s.ok), (2, 2, 0));
+    assert!(s.codes.is_empty(), "{:?}", s.codes);
+    // 줄 서다 끝난 문서는 열기가 시작되지 않았으므로 여는 시간이 없다.
+    assert!(s.rows[2..].iter().all(|r| r.open_ms == 0 && r.pages.is_none()), "{:?}", s.rows);
+    // 요약에 따로 나온다.
+    assert!(corpus::format_summary(&s).contains("줄 서다 시간 초과 2"));
+    // CSV 열은 그대로다.
+    assert!(report_csv(&s.rows).contains(",QUEUED_TIMEOUT,"));
+
+    release.store(true, Ordering::SeqCst);
+    manager.join_closed_for_test();
+    assert_eq!(manager.worker_count(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
