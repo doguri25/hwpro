@@ -25,7 +25,8 @@ test('opens four-pages.hwpx and shows page 1', async ({ page, theme, guard }) =>
   await expect(tabs(page)).toHaveCount(1);
   await expect(tabs(page).first()).toHaveAttribute('aria-selected', 'true');
   await expect(tabs(page).first()).toContainText('four-pages.hwpx');
-  await expect(tabs(page).first()).toContainText('4쪽');
+  // 지금 문서의 알약에는 저장 상태 글이 따로 달린다(고칠 수 없는 형식이면 "보기만").
+  await expect(page.getByRole('tablist').locator('button.state')).toHaveText(/저장됨|보기만/);
   await expect(page.getByTestId('version')).toContainText('빛글');
   // 요청은 화면 서버와 개발 서버로만 나갔다.
   expect(foreignRequests(guard.requests())).toEqual([]);
@@ -105,7 +106,10 @@ test('cancel slow open', async ({ page, request, theme }) => {
   const slow = tabs(page).filter({ hasText: 'slow-four-pages.hwpx' });
   const fast = tabs(page).filter({ hasText: /^(?!.*slow-).*four-pages\.hwpx/ });
   await expect(tabs(page)).toHaveCount(2);
-  await expect(fast).toContainText('4쪽');
+  await expect
+    .poll(async () => (await cmd<{ name: string; status: { state: string } }[]>(request, 'doc_list')).find((d) => d.name === 'four-pages.hwpx')?.status.state)
+    .toBe('ready');
+  await expect(fast).not.toContainText('여는 중');
   await expect(slow).toContainText('여는 중');
   // 느린 문서 쪽으로 가면 2초 뒤에 여는 중 카드가 뜬다(그 전에는 아무것도 없다).
   await slow.click();
