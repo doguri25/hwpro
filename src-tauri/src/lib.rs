@@ -1,3 +1,5 @@
+mod open;
+
 use std::sync::Arc;
 
 use bitgeul_core::commands::{dispatch, Core};
