@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths-ignore:
       - "docs/**"
+      - "spikes/**"
       - "**.md"
   pull_request:
     paths-ignore:
       - "docs/**"
+      - "spikes/**"
       - "**.md"
 
 permissions:
@@ -16,7 +18,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # main에 연달아 올릴 때 대기 중인 맥 빌드가 취소되지 않게, main 밖에서만 취소한다
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -58,7 +61,18 @@ jobs:
         run: pnpm -C ui build
 
       - name: Rust 시험
-        run: cargo test --workspace
+        run: cargo test --workspace --all-features
 
-      - name: 앱 빌드(묶음 없이)
+      - name: "앱 빌드(맥, 묶음 없이)"
+        if: runner.os == 'macOS'
         run: pnpm tauri build --debug --no-bundle
+
+      - name: "앱 빌드(리눅스, deb 묶음)"
+        if: runner.os == 'Linux'
+        run: pnpm tauri build --bundles deb
+
+      - name: deb 설치·실행·제거 확인
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb
+          scripts/check-deb.sh target/release/bundle/deb/*.deb

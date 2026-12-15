@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "빛글",
         "width": 1440,
         "height": 900,
@@ -19,11 +20,40 @@
         "minHeight": 640
       }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "icon": ["icons/icon.png"]
+    "targets": [
+      "deb",
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "icons/icon.png"
+    ],
+    "category": "Productivity",
+    "shortDescription": "한글 문서를 열어 보는 워드프로세서",
+    "longDescription": "빛글(가칭)은 맥과 우분투에서 쓰는 워드프로세서입니다. hwp, hwpx 문서를 열어 봅니다.",
+    "fileAssociations": [
+      {
+        "ext": [
+          "hwp"
+        ],
+        "mimeType": "application/x-hwp",
+        "name": "한글 문서(hwp)",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "hwpx"
+        ],
+        "mimeType": "application/hwp+zip",
+        "name": "한글 문서(hwpx)",
+        "role": "Editor"
+      }
+    ]
   }
 }
