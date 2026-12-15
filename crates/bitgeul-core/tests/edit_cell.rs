@@ -1,1 +1,320 @@
-//! T3이 채운다.
+//! 표 칸 안 편집 시험(T3). `cargo test -p bitgeul-core --all-features --test edit_cell`
+//!
+//! 모두 `edit_fixture(Table)` 위에서 본다(문서 구성은 `testkit::EditFixture::Table` 설명).
+//! 칸 글·문단 수·글자 모양 구간은 rhwp 문서 모형을 직접 읽어 확인한다.
+#![cfg(feature = "testkit")]
+
+use bitgeul_core::engine::{DocEngine, UndoView};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
+use bitgeul_core::testkit::{edit_fixture, EditFixture};
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+
+fn table() -> DocEngine {
+    DocEngine::open(&edit_fixture(EditFixture::Table)).expect("열기")
+}
+
+fn step(cell: u32, para: u32) -> CellStep {
+    CellStep { control: 0, cell, para }
+}
+
+/// 칸 `cell`의 문단 `para`, 글자 `offset`.
+fn cp(cell: u32, para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset, cell: vec![step(cell, para)] }
+}
+
+/// 칸 0 문단 1의 안쪽 표, 안쪽 칸 0의 문단 0, 글자 `offset`.
+fn nested(offset: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset, cell: vec![step(0, 1), step(0, 0)] }
+}
+
+fn insert(at: TextPos, text: &str) -> EditCmd {
+    EditCmd::InsertText { at, text: text.to_string() }
+}
+
+fn delete(from: TextPos, to: TextPos) -> EditCmd {
+    EditCmd::DeleteRange { from, to }
+}
+
+fn split(at: TextPos) -> EditCmd {
+    EditCmd::SplitParagraph { at }
+}
+
+fn join(at: TextPos) -> EditCmd {
+    EditCmd::JoinWithPrevious { at }
+}
+
+fn cell_paras(e: &DocEngine, cell: usize) -> &[Paragraph] {
+    let doc = e.core_for_test().document();
+    let Control::Table(t) = &doc.sections[0].paragraphs[1].controls[0] else {
+        panic!("표 아님")
+    };
+    &t.cells[cell].paragraphs
+}
+
+/// 칸의 문단 글들.
+fn texts(e: &DocEngine, cell: usize) -> Vec<String> {
+    cell_paras(e, cell).iter().map(|p| p.text.clone()).collect()
+}
+
+/// 칸 안 문단의 글자 모양 구간. 나눴다 합치면 같은 모양의 구간이 둘로 남을 수 있어(보이는 것은 같다)
+/// 이웃한 같은 모양은 하나로 본다.
+fn runs(e: &DocEngine, cell: usize) -> Vec<String> {
+    cell_paras(e, cell)
+        .iter()
+        .map(|p| {
+            let mut v: Vec<(u32, u32)> = Vec::new();
+            for r in &p.char_shapes {
+                if v.last().is_none_or(|l| l.1 != r.char_shape_id) {
+                    v.push((r.start_pos, r.char_shape_id));
+                }
+            }
+            format!("{v:?}")
+        })
+        .collect()
+}
+
+fn nested_text(e: &DocEngine) -> String {
+    let Control::Table(t) = &cell_paras(e, 0)[1].controls[0] else { panic!("안쪽 표 아님") };
+    t.cells[0].paragraphs[0].text.clone()
+}
+
+fn top_count(e: &DocEngine) -> usize {
+    e.core_for_test().get_paragraph_count_native(0).unwrap()
+}
+
+/// 문서 전체 칸 상태(글·문단 수·글자 모양·안쪽 글).
+fn state(e: &DocEngine) -> Vec<(Vec<String>, Vec<String>)> {
+    (0..4).map(|c| (texts(e, c), runs(e, c))).chain([(vec![nested_text(e)], vec![])]).collect()
+}
+
+fn identity_map(e: &DocEngine) -> Vec<Option<u32>> {
+    (0..top_count(e) as u32).map(Some).collect()
+}
+
+#[test]
+fn insert_in_cell() {
+    let mut e = table();
+    let n = top_count(&e);
+    let r = e.apply(&[insert(cp(0, 0, 1), "가")], 0).unwrap();
+    assert_eq!(texts(&e, 0)[0], "칸가1");
+    assert_eq!(top_count(&e), n, "본문 문단 수 그대로");
+    assert_eq!(r.caret.pos, cp(0, 0, 2));
+    assert_eq!(r.revision, 1);
+    assert_eq!(
+        e.last_applied_for_test()[0].undo,
+        UndoView::Delete { from: cp(0, 0, 1), to: cp(0, 0, 2) }
+    );
+}
+
+#[test]
+fn split_and_join_in_cell() {
+    let mut e = table();
+    let before = texts(&e, 1);
+    let r = e.apply(&[split(cp(1, 0, 1))], 0).unwrap();
+    assert_eq!(texts(&e, 1), vec!["칸".to_string(), "2".to_string()]);
+    assert_eq!(r.caret.pos.cell.last().unwrap().para, 1);
+    assert_eq!(r.caret.pos.offset, 0);
+    assert_eq!(r.caret.pos, cp(1, 1, 0));
+    assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Join { at: cp(1, 1, 0) });
+
+    let r = e.apply(&[join(cp(1, 1, 0))], 0).unwrap();
+    assert_eq!(texts(&e, 1), before);
+    assert_eq!(r.caret.pos, cp(1, 0, 1));
+    assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Split { at: cp(1, 0, 1) });
+    // 첫 칸 문단에서 합치기는 아무것도 하지 않는다.
+    let rev = e.revision();
+    e.apply(&[join(cp(1, 0, 0))], 0).unwrap();
+    assert_eq!(e.revision(), rev);
+}
+
+#[test]
+fn delete_range_in_cell() {
+    let mut e = table();
+    e.apply(&[insert(cp(1, 0, 2), "가나"), split(cp(1, 0, 1))], 0).unwrap();
+    assert_eq!(texts(&e, 1), vec!["칸".to_string(), "2가나".to_string()]);
+    let r = e.apply(&[delete(cp(1, 0, 1), cp(1, 1, 2))], 0).unwrap();
+    assert_eq!(texts(&e, 1), vec!["칸나".to_string()]);
+    assert_eq!(r.caret.pos, cp(1, 0, 1));
+    assert!(matches!(
+        e.last_applied_for_test()[0].undo,
+        UndoView::Reinsert { ref pieces, .. } if pieces.len() == 2
+    ));
+}
+
+#[test]
+fn delete_of_cell_paragraph_boundary_becomes_join() {
+    let mut e = table();
+    e.apply(&[split(cp(1, 0, 1))], 0).unwrap();
+    let r = e.apply(&[delete(cp(1, 0, 1), cp(1, 1, 0))], 0).unwrap();
+    let a = e.last_applied_for_test();
+    assert_eq!(a[0].forward, join(cp(1, 1, 0)));
+    assert_eq!(a[0].undo, UndoView::Split { at: cp(1, 0, 1) });
+    assert_eq!(texts(&e, 1), vec!["칸2".to_string()]);
+    assert_eq!(r.caret.pos, cp(1, 0, 1));
+}
+
+#[test]
+fn nested_cell_insert() {
+    let mut e = table();
+    let r = e.apply(&[insert(nested(1), "X")], 0).unwrap();
+    assert_eq!(nested_text(&e), "안X칸");
+    assert_eq!(r.caret.pos.cell.len(), 2);
+    assert_eq!(r.caret.pos, nested(2));
+    // 안쪽 칸 편집도 나누기·합치기·지우기가 된다.
+    e.apply(&[split(nested(2))], 0).unwrap();
+    let Control::Table(t) = &cell_paras(&e, 0)[1].controls[0] else { panic!() };
+    assert_eq!(t.cells[0].paragraphs.len(), 2);
+    e.apply(&[join(TextPos { cell: vec![step(0, 1), step(0, 1)], ..nested(0) })], 0).unwrap();
+    e.apply(&[delete(nested(1), nested(3))], 0).unwrap();
+    assert_eq!(nested_text(&e), "안");
+}
+
+#[test]
+fn cross_cell_delete_rejected() {
+    let mut e = table();
+    let before = state(&e);
+    let bytes = e.core_for_test().export_hwp_native().unwrap();
+    let cases = vec![
+        delete(cp(0, 0, 0), cp(1, 0, 1)),
+        delete(cp(1, 0, 1), cp(1, 0, 0)),
+        // 본문과 칸이 섞임
+        delete(TextPos { section: 0, para: 1, offset: 0, cell: vec![] }, cp(1, 0, 1)),
+        // 바깥 칸과 안쪽 칸
+        delete(cp(0, 1, 0), nested(1)),
+        insert(cp(1, 0, 99), "가"),
+        insert(cp(9, 0, 0), "가"),
+        insert(cp(1, 5, 0), "가"),
+        insert(TextPos { section: 0, para: 0, offset: 0, cell: vec![step(0, 0)] }, "가"),
+        split(cp(1, 0, 3)),
+        join(cp(1, 5, 0)),
+    ];
+    for cmd in cases {
+        let err = e.apply(std::slice::from_ref(&cmd), 0).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadPosition, "{cmd:?}");
+        assert_eq!(e.revision(), 0, "{cmd:?}");
+    }
+    assert_eq!(state(&e), before);
+    assert_eq!(e.core_for_test().export_hwp_native().unwrap(), bytes);
+}
+
+#[test]
+fn journal_untouched_by_cell_edit() {
+    let mut e = table();
+    assert_eq!(e.journal().section(0), None);
+    e.apply(&[insert(cp(1, 0, 1), "가"), split(cp(1, 0, 2)), insert(cp(1, 1, 0), "나")], 0)
+        .unwrap();
+    assert_eq!(e.journal().section(0), Some(identity_map(&e).as_slice()));
+    e.apply(&[delete(cp(1, 0, 0), cp(1, 1, 1)), join(cp(1, 1, 0))], 0).ok();
+    assert_eq!(e.journal().section(0), Some(identity_map(&e).as_slice()));
+}
+
+// ---- 역연산: 같은 요청의 다음 명령이 실패해 묶음이 되돌려질 때 ----
+
+/// `cmds`를 실행한 뒤 `fail_after`개째 뒤에 실패를 흉내 내고, 칸 상태가 처음과 같은지 본다.
+fn rolls_back(setup: &[EditCmd], cmds: &[EditCmd], fail_after: usize) {
+    let mut e = table();
+    if !setup.is_empty() {
+        e.apply(setup, 0).unwrap();
+    }
+    let before = state(&e);
+    let (rev, n) = (e.revision(), top_count(&e));
+    e.fail_after_for_test(fail_after);
+    let err = e.apply(cmds, 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::EditFailed, "{cmds:?}");
+    assert_eq!(state(&e), before, "{cmds:?}");
+    assert_eq!(top_count(&e), n);
+    assert_eq!(e.revision(), rev);
+}
+
+#[test]
+fn rollback_insert_in_cell() {
+    rolls_back(&[], &[insert(cp(1, 0, 1), "가나"), insert(cp(2, 0, 0), "다")], 1);
+}
+
+#[test]
+fn rollback_split_in_cell() {
+    rolls_back(&[], &[split(cp(1, 0, 1)), insert(cp(1, 1, 0), "가")], 1);
+}
+
+#[test]
+fn rollback_join_in_cell() {
+    let setup = [split(cp(1, 0, 1))];
+    rolls_back(&setup, &[join(cp(1, 1, 0)), insert(cp(1, 0, 0), "가")], 1);
+}
+
+#[test]
+fn rollback_delete_range_across_two_cell_paragraphs() {
+    // 칸 1을 "칸" / "2가나" 두 문단으로 만들어 두고 두 문단에 걸쳐 지운다.
+    let setup = [insert(cp(1, 0, 2), "가나"), split(cp(1, 0, 1))];
+    rolls_back(&setup, &[delete(cp(1, 0, 0), cp(1, 1, 2)), insert(cp(1, 0, 0), "다")], 1);
+    // 글자 모양 구간까지 같은지(상태에 들어 있다) — 안쪽에 다른 서식이 있는 칸 0도 지우고 되돌린다.
+    rolls_back(&setup, &[delete(cp(1, 0, 1), cp(1, 1, 1)), split(cp(1, 0, 0))], 1);
+}
+
+#[test]
+fn rollback_delete_of_cell_paragraph_with_inner_table_uses_fragment() {
+    let mut e = table();
+    let before = state(&e);
+    let n = top_count(&e);
+    assert_eq!(cell_paras(&e, 0).len(), 3);
+    e.fail_after_for_test(1);
+    // 칸 0의 문단 0 처음 ~ 안쪽 표가 든 문단 1 처음.
+    let err = e
+        .apply(&[delete(cp(0, 0, 0), cp(0, 1, 0)), insert(cp(1, 0, 0), "가")], 0)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::EditFailed);
+    assert_eq!(state(&e), before);
+    assert_eq!(cell_paras(&e, 0).len(), 3);
+    assert_eq!(nested_text(&e), "안칸");
+    assert_eq!(top_count(&e), n);
+    assert_eq!(e.revision(), 0);
+
+    // 같은 지우기가 성공하면 조각 역연산이 기록된다.
+    e.apply(&[delete(cp(0, 0, 0), cp(0, 1, 0))], 0).unwrap();
+    assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Fragment { section: 0 });
+    assert_eq!(top_count(&e), n);
+}
+
+#[test]
+fn rollback_nested_cell_edits() {
+    rolls_back(
+        &[],
+        &[insert(nested(1), "가나"), split(nested(2)), insert(cp(1, 0, 0), "다")],
+        2,
+    );
+}
+
+#[test]
+fn bad_position_later_in_batch_rolls_back_cell_edits() {
+    let mut e = table();
+    let before = state(&e);
+    let err = e
+        .apply(&[insert(cp(1, 0, 1), "가"), split(cp(1, 0, 2)), insert(cp(1, 0, 99), "나")], 0)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadPosition);
+    assert_eq!(state(&e), before);
+    assert_eq!(e.revision(), 0);
+}
+
+#[test]
+fn utf16_wide_chars_use_scalar_offsets() {
+    // 가(1) 😀(UTF-16 2칸) e + 결합 악센트(스칼라 2개) = 스칼라 4개.
+    let mut e = table();
+    let r = e.apply(&[insert(cp(1, 0, 1), "가😀e\u{301}")], 0).unwrap();
+    assert_eq!(texts(&e, 1)[0], "칸가😀e\u{301}2");
+    assert_eq!(r.caret.pos, cp(1, 0, 5));
+    // 😀와 e를 지운다(스칼라 2~4).
+    let r = e.apply(&[delete(cp(1, 0, 2), cp(1, 0, 4))], 0).unwrap();
+    assert_eq!(texts(&e, 1)[0], "칸가\u{301}2");
+    assert_eq!(r.caret.pos, cp(1, 0, 2));
+    // 같은 지우기가 되돌려지는지(뒤 명령 실패).
+    let before = state(&e);
+    e.fail_after_for_test(1);
+    let err = e.apply(&[delete(cp(1, 0, 1), cp(1, 0, 3)), insert(cp(1, 0, 0), "x")], 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::EditFailed);
+    assert_eq!(state(&e), before);
+    // 문단 길이(스칼라 4)를 넘는 위치는 거절한다.
+    let err = e.apply(&[insert(cp(1, 0, 5), "x")], 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadPosition);
+}
