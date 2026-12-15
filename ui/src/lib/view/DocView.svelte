@@ -1,0 +1,254 @@
+<script module lang="ts">
+  export interface ViewState {
+    /** 지금 쓰는 확대 배율. */
+    zoom: number;
+    /** 사용자가 정한 확대. null이면 창에 맞춘 기본 확대를 따라가는 중(탭의 `view.zoom`에 그대로 저장한다). */
+    userZoom: number | null;
+    /** 0부터 센 쪽 위치(PageBox.index). 탭에 저장하는 값. */
+    page: number;
+    /** 화면에 보이는 쪽 번호(PageBox.pageNumber). 무대 큰 글자에 쓴다. */
+    pageNumber: number;
+    scrollTop: number;
+  }
+</script>
+
+<script lang="ts">
+  // 쪽 보기: 스크롤 상자 하나, 안에 전체 높이만큼의 자리. 보이는 쪽과 위아래 한 화면 여유분만 DOM에 두고,
+  // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
+  import { tick, untrack } from 'svelte';
+  import type { DocTab } from '../docs/docs.svelte';
+  import type { Backend, PageBox } from '../protocol';
+  import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
+  import PageSlot from './PageSlot.svelte';
+  import { RenderQueue, wantOrder } from './renderQueue';
+
+  let { backend, tab, onview }: { backend: Backend; tab: DocTab; onview?: (v: ViewState) => void } = $props();
+
+  let scroller = $state<HTMLDivElement>();
+  let vw = $state(0);
+  let vh = $state(0);
+  let scrollTop = $state(untrack(() => tab.view.scrollTop));
+
+  const pages = $derived<PageBox[]>(tab.pages ?? []);
+  // 사용자가 정한 확대(null이면 창 너비에 맞춘 기본 확대를 따라간다). 탭에는 쓰지 않고 onview로 알린다(탭은 위쪽 소유).
+  let userZoom = $state<number | null>(untrack(() => tab.view.zoom));
+  const zoom = $derived(userZoom ?? (pages.length > 0 && vw > 0 ? defaultZoom(pages[0], vw) : 1));
+  const layout = $derived(layoutPages(pages, zoom, vw));
+  const range = $derived(vw > 0 && vh > 0 ? visibleRange(layout.slots, scrollTop, vh, 1) : null);
+  const positions = $derived(range ? Array.from({ length: range.last - range.first + 1 }, (_, i) => range.first + i) : []);
+  const wantKey = $derived(range ? wantOrder(layout.slots, range.first, range.last, scrollTop, vh).join(',') : '');
+  const curIndex = $derived(vw > 0 && vh > 0 ? currentPage(layout.slots, scrollTop, vh) : 0);
+  const curNumber = $derived((pages[curIndex]?.index === curIndex ? pages[curIndex] : pages.find((p) => p.index === curIndex))?.pageNumber ?? curIndex + 1);
+
+  // ---- 쪽 그림 ----
+  let queue = $state.raw<RenderQueue | null>(null);
+  let version = $state(0); // 그림이 도착하거나 빠질 때마다 올려 화면이 다시 읽게 한다
+  let errors = $state<Record<number, true>>({});
+  let introPage = $state<number | null>(null);
+  let introShown = false;
+
+  $effect(() => {
+    const docId = tab.docId;
+    const be = backend;
+    errors = {};
+    introShown = false;
+    introPage = null;
+    let introTimer: ReturnType<typeof setTimeout> | undefined;
+    const q = new RenderQueue(
+      (page) => be.pageSvg(docId, page),
+      (page) => {
+        version++;
+        if (!introShown) {
+          introShown = true;
+          introPage = page;
+          introTimer = setTimeout(() => (introPage = null), 600);
+        }
+      },
+      (page) => {
+        errors = { ...errors, [page]: true };
+      },
+    );
+    queue = q;
+    return () => {
+      clearTimeout(introTimer);
+      q.dispose();
+      queue = null;
+    };
+  });
+
+  $effect(() => {
+    const k = wantKey;
+    queue?.want(k === '' ? [] : k.split(',').map(Number));
+  });
+
+  function nodeFor(index: number): SVGSVGElement | undefined {
+    void version;
+    return queue?.get(index);
+  }
+
+  // ---- 스크롤 ----
+  let restored = false;
+  $effect(() => {
+    // 탭으로 돌아왔을 때 보던 자리로. 쪽 정보와 창 크기가 생긴 첫 때에 한 번.
+    if (restored || !scroller || layout.totalHeight <= 0 || vh <= 0 || pages.length === 0) return;
+    restored = true;
+    const top = untrack(() => tab.view.scrollTop);
+    if (top > 0) {
+      void tick().then(() => {
+        if (scroller) scroller.scrollTop = top;
+        scrollTop = scroller?.scrollTop ?? top;
+      });
+    }
+  });
+
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  function emit() {
+    if (pages.length === 0) return;
+    onview?.({ zoom, userZoom, page: curIndex, pageNumber: curNumber, scrollTop });
+  }
+
+  function onscroll() {
+    if (!scroller) return;
+    scrollTop = scroller.scrollTop;
+    // 스크롤이 멈추면 한 번 더 알려 탭이 보던 자리를 기억하게 한다.
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(emit, 150);
+  }
+
+  // 쪽이 바뀌거나 확대가 바뀔 때 바로 알린다.
+  $effect(() => {
+    void [zoom, curIndex, pages.length];
+    untrack(emit);
+  });
+  $effect(() => () => clearTimeout(idleTimer));
+
+  const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /** 한 화면 가까이 넘긴다(1: 아래, -1: 위). */
+  export function scrollByPage(dir: 1 | -1): void {
+    if (!scroller) return;
+    scroller.scrollTo({ top: scroller.scrollTop + dir * vh * 0.9, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  // ---- 확대 ----
+  /** 앵커(스크롤 상자 안 좌표) 아래의 문서 점이 제자리에 남게 확대를 바꾼다. */
+  async function setZoom(next: number, anchor?: { x: number; y: number }): Promise<void> {
+    if (!scroller || pages.length === 0) return;
+    const to = clampZoom(next);
+    const from = zoom;
+    if (Math.abs(to - from) < 1e-9) return;
+    const a = anchor ?? { x: vw / 2, y: vh / 2 };
+    const oldTop = scroller.scrollTop;
+    const oldLeft = scroller.scrollLeft;
+    // 세로: 앵커가 놓인 쪽 안의 비율을 지킨다(쪽 사이 틈과 위아래 여백은 확대와 무관한 상수라서 단순 비례로는 어긋난다).
+    const docY = oldTop + a.y;
+    const slots = layout.slots;
+    let k = 0;
+    for (let i = 0; i < slots.length; i++) {
+      if (slots[i].top <= docY) k = i;
+      else break;
+    }
+    const ratio = slots[k].height > 0 ? (docY - slots[k].top) / slots[k].height : 0;
+    const next2 = layoutPages(pages, to, vw).slots[k];
+    const newTop = Math.max(0, next2.top + ratio * next2.height - a.y);
+    // 가로: 쪽은 가운데 정렬이라 문서 가운데로부터의 거리가 확대에 비례한다.
+    const midX = oldLeft + a.x - (layout.totalWidth / 2);
+    const newTotalW = layoutPages(pages, to, vw).totalWidth;
+    const newLeft = Math.max(0, newTotalW / 2 + (midX * to) / from - a.x);
+    userZoom = to;
+    await tick();
+    if (!scroller) return;
+    scroller.scrollTop = newTop;
+    scroller.scrollLeft = newLeft;
+    scrollTop = scroller.scrollTop;
+    emit();
+  }
+
+  export function zoomIn(): void { void setZoom(zoom * ZOOM_STEP); }
+  export function zoomOut(): void { void setZoom(zoom / ZOOM_STEP); }
+  export async function zoomReset(): Promise<void> {
+    if (pages.length === 0 || vw <= 0) return;
+    await setZoom(defaultZoom(pages[0], vw));
+    userZoom = null; // 다시 창에 맞춤(창 크기가 바뀌면 따라간다)
+    emit();
+  }
+  export function focus(): void { scroller?.focus({ preventScroll: true }); }
+
+  // Ctrl(맥은 Meta)+휠. 트랙패드 핀치도 ctrlKey가 붙은 wheel로 온다(WebKitGTK는 T16에서 확인).
+  $effect(() => {
+    const el = scroller;
+    if (!el) return;
+    const h = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+      // 휠 한 칸(±100)이 ZOOM_STEP 한 번, 핀치의 작은 값은 그에 비례해 부드럽게.
+      const steps = Math.max(-1, Math.min(1, (-e.deltaY * unit) / 100));
+      if (steps === 0) return;
+      const r = el.getBoundingClientRect();
+      void setZoom(zoom * ZOOM_STEP ** steps, { x: e.clientX - r.left, y: e.clientY - r.top });
+    };
+    el.addEventListener('wheel', h, { passive: false });
+    return () => el.removeEventListener('wheel', h);
+  });
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomIn(); }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomOut(); }
+      else if (e.key === '0') { e.preventDefault(); void zoomReset(); }
+      return;
+    }
+    if (e.altKey) return;
+    if (e.key === 'PageDown') { e.preventDefault(); scrollByPage(1); }
+    else if (e.key === 'PageUp') { e.preventDefault(); scrollByPage(-1); }
+  }
+
+  // 처음 뜰 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
+  $effect(() => {
+    if (scroller && (document.activeElement === document.body || document.activeElement === null)) scroller.focus({ preventScroll: true });
+  });
+</script>
+
+<!-- 스크롤 상자는 키보드로 넘길 수 있어야 하므로 초점을 받는다. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<div
+  class="scroller"
+  bind:this={scroller}
+  bind:clientWidth={vw}
+  bind:clientHeight={vh}
+  {onscroll}
+  {onkeydown}
+  tabindex="0"
+  role="document"
+  aria-label="문서 쪽 보기"
+>
+  <div class="canvas" style:width="{layout.totalWidth}px" style:height="{layout.totalHeight}px">
+    {#each positions as pos (layout.slots[pos].index)}
+      {@const slot = layout.slots[pos]}
+      <PageSlot
+        {slot}
+        node={nodeFor(slot.index)}
+        error={errors[slot.index] ? '이 쪽을 그리지 못했습니다.' : undefined}
+        pageNumber={pages[pos]?.pageNumber}
+        intro={introPage === slot.index}
+      />
+    {/each}
+  </div>
+</div>
+
+<style>
+  .scroller {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    overflow: auto;
+    outline: none;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
+  }
+  .canvas { position: relative; }
+</style>
