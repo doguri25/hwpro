@@ -24,6 +24,7 @@
   import { preloadDocFonts } from '../theme/preloadDocFonts';
   import { EditorSession } from '../edit/editor.svelte';
   import Overlay from '../edit/Overlay.svelte';
+  import EditSurface from '../edit/EditSurface.svelte';
   import { caretBox, placesFrom, scrollToReveal, type PagePlace } from '../edit/geometry';
 
   let {
@@ -50,6 +51,11 @@
   // 편집으로 쪽 수가 바뀌면 여기서 다시 받은 쪽 정보를 쓴다(탭의 쪽 정보는 위쪽 소유라 고치지 않는다).
   let livePages = $state.raw<PageBox[] | null>(null);
   const pages = $derived<PageBox[]>(livePages ?? tab.pages ?? []);
+  // 탭의 쪽 정보가 새로 오거나 비면(받은 원본으로 되돌려 다시 열 때) 편집으로 받아 둔 쪽 정보는 버린다.
+  $effect(() => {
+    void tab.pages;
+    livePages = null;
+  });
   // 사용자가 정한 확대(null이면 창 너비에 맞춘 기본 확대를 따라간다). 탭에는 쓰지 않고 onview로 알린다(탭은 위쪽 소유).
   let userZoom = $state<number | null>(untrack(() => tab.view.zoom));
   const zoom = $derived(userZoom ?? (pages.length > 0 && vw > 0 ? defaultZoom(pages[0], vw) : 1));
@@ -114,6 +120,8 @@
   // 편집할 수 있는 준비된 문서에서만 세션을 만든다. 글쇠·숨은 입력칸은 T16이 붙인다.
   const editable = $derived(tab.status.state === 'ready' && tab.status.editable.editable);
   let editor = $state.raw<EditorSession | null>(null);
+  let editFocused = $state(false);
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
   $effect(() => {
     if (!editable) return;
@@ -340,8 +348,9 @@
         caret={editor.overlayCaret}
         selection={editor.selection?.rects ?? []}
         preview={editor.preview}
-        showCaret={!editor.hasSelection}
+        showCaret={!editor.hasSelection && editFocused}
       />
+      <EditSurface {editor} {backend} docId={tab.docId} {places} {scroller} {isMac} bind:focused={editFocused} />
     {/if}
   </div>
 </div>

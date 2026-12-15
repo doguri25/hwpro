@@ -1,0 +1,40 @@
+// 글쇠 → 편집 의도. 창 단축키(keys.ts: Mod+W/O/숫자/확대, Ctrl+Tab)는 null로 둬서 위로 올려 보낸다.
+import type { Motion } from '../protocol';
+import type { Intent } from './intentQueue';
+
+type KeyEv = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
+
+const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+
+/** Mod는 맥이면 Cmd, 아니면 Ctrl. 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻. */
+export function editIntent(e: KeyEv, isMac: boolean): Intent | 'copy' | null {
+  if (e.altKey) return null;
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  const other = isMac ? e.ctrlKey : e.metaKey;
+  if (other) return null;
+  const { key, shiftKey } = e;
+
+  if (!mod) {
+    switch (key) {
+      case 'Enter': return { kind: 'enter' };
+      case 'Backspace': return { kind: 'backspace' };
+      case 'Delete': return { kind: 'delete' };
+      case 'Tab': return shiftKey ? null : { kind: 'type', text: '\t' };
+      case 'Home': return { kind: 'move', motion: 'lineStart', extend: shiftKey };
+      case 'End': return { kind: 'move', motion: 'lineEnd', extend: shiftKey };
+    }
+    const motion = ARROWS[key];
+    return motion ? { kind: 'move', motion, extend: shiftKey } : null;
+  }
+
+  if (key === 'Home') return { kind: 'move', motion: 'docStart', extend: shiftKey };
+  if (key === 'End') return { kind: 'move', motion: 'docEnd', extend: shiftKey };
+  if (key.length !== 1) return null;
+  switch (key.toLowerCase()) {
+    case 'z': return shiftKey ? { kind: 'redo' } : { kind: 'undo' };
+    case 'y': return !isMac && !shiftKey ? { kind: 'redo' } : null;
+    case 'c': return shiftKey ? null : 'copy';
+    case 'x': return shiftKey ? null : { kind: 'cut' };
+  }
+  return null;
+}
