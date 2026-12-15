@@ -1,9 +1,23 @@
 //! rhwp `DocumentCore`를 감싼 문서 엔진. 한 문서, 한 스레드에서 쓴다
 //! (`DocumentCore`는 Send이지만 Sync가 아니다). 스레드·취소·패닉 격리는 `session`(T5)이 맡는다.
+//!
+//! M2 편집(계획서 "편집 모형"): `apply`가 요청 하나를 rhwp 배치 하나(조판 1회)로 실행하고,
+//! 문서가 바뀔 때마다 `after_change`가 수정 번호를 올리고 쪽 캐시를 버리고 쪽 정보를 다시 모은다.
+//! 파일 나눔: `edit.rs` 본문 명령, `cell.rs` 칸 명령(T3), `caret.rs` 커서·선택(T4),
+//! `history.rs` 되돌리기(T5), `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
+//! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
+mod base;
 pub mod cache;
+pub mod caret;
+pub(crate) mod cell;
+mod compose;
+pub(crate) mod edit;
 pub mod error;
+pub mod history;
+pub mod journal;
 pub mod pages;
+pub mod save;
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,16 +28,28 @@ use rhwp::{DocumentCore, HwpError};
 #[doc(hidden)]
 pub use cache::CacheStats;
 pub use cache::{RhwpCacheBudget, SvgCache};
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub use edit::{AppliedView, PieceView, UndoView};
 pub use error::{classify_open_error, precheck_format, EngineError};
+pub use journal::{EditJournal, JournalSnapshot};
 pub use pages::parse_page_info;
+pub use save::SaveSnapshot;
 
-use crate::protocol::{DocFormat, ErrorCode, PageBox};
+use crate::protocol::{
+    Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
+    TextPos,
+};
+use edit::Applied;
 
 /// 배포용 HWP5 문서를 보기로 열지(정할 것 U1). 사용자 답이 오기 전까지 PRD대로 열지 않는다.
 pub const ALLOW_DISTRIBUTION_VIEW: bool = false;
 
 /// 쪽 SVG 하나의 상한(32MiB). 넘으면 캐시에 넣지 않고 `RenderFailed`(정할 것 C7, 표본 최대 24.6MB).
 pub const MAX_PAGE_SVG_BYTES: usize = 32 * 1024 * 1024;
+
+/// hwpx 문서를 고칠 수 있는가. T10이 보존 저장 관문을 통과하면 true로 바꾼다.
+pub const HWPX_EDITABLE: bool = false;
 
 pub struct DocEngine {
     core: DocumentCore,
@@ -34,6 +60,25 @@ pub struct DocEngine {
     svg_cap: usize,
     /// `trim_caches`가 불린 횟수(시험에서 읽는다).
     trims: u32,
+    /// 받은 원본 바이트(저장의 보존 병합 O, 보관함). 열린 동안 들고 있는다.
+    original: Arc<[u8]>,
+    editability: Editability,
+    /// 수정 번호. 열 때 0, 문서가 바뀔 때마다 +1(`after_change`).
+    revision: u64,
+    journal: EditJournal,
+    /// 원본 기준 R0' 바이트. 첫 변경 직전에 만들고, 첫 저장(T7)이 `PreserveBase`로 바꾸며 가져간다.
+    r0: Option<Vec<u8>>,
+    /// R0'를 이미 만들었는가(`r0`를 저장이 가져간 뒤에도 true로 남아 다시 만들지 않는다).
+    r0_captured: bool,
+    history: history::UndoStack,
+    composition: Option<compose::Composition>,
+    save_slot: save::SaveSlot,
+    /// 시험용: 다음 `apply`에서 명령 n개를 실행한 뒤 실패를 흉내 낸다.
+    #[cfg(feature = "testkit")]
+    fail_after: Option<usize>,
+    /// 시험용: 마지막 `apply`가 실행한 명령(할 일 없는 명령 제외).
+    #[cfg(feature = "testkit")]
+    last_applied: Vec<AppliedView>,
 }
 
 impl fmt::Debug for DocEngine {
@@ -42,36 +87,36 @@ impl fmt::Debug for DocEngine {
             .field("format", &self.format)
             .field("pages", &self.pages.len())
             .field("svg_cache_bytes", &self.svg.bytes())
+            .field("revision", &self.revision)
+            .field("editability", &self.editability)
             .finish_non_exhaustive()
     }
 }
 
 impl DocEngine {
-    /// 형식 판별 → `from_bytes`(조판·쪽 나눔까지) → 배포용 판정 → 쪽 정보 전부 수집.
-    /// 오래 걸릴 수 있다(큰 문서는 수십 초). 취소 수단은 없다.
+    /// 바이트를 빌려 연다. 원본을 들고 있어야 하므로 한 번 복사해 `open_owned`를 부른다.
     pub fn open(bytes: &[u8]) -> Result<DocEngine, EngineError> {
-        let detected = rhwp::parser::detect_format(bytes);
+        Self::open_owned(Arc::from(bytes))
+    }
+
+    /// 형식 판별 → `from_bytes`(조판·쪽 나눔까지) → 배포용 판정 → 쪽 정보 전부 수집.
+    /// 오래 걸릴 수 있다(큰 문서는 수십 초). 취소 수단은 없다. 원본 바이트(`bytes`)를 들고 있는다.
+    pub fn open_owned(bytes: Arc<[u8]>) -> Result<DocEngine, EngineError> {
+        let detected = rhwp::parser::detect_format(&bytes);
         let format = error::format_from_detected(detected)
             .map_err(|code| EngineError::new(code, format!("형식 판별: {detected:?}")))?;
 
-        let core = DocumentCore::from_bytes(bytes)
+        let core = DocumentCore::from_bytes(&bytes)
             .map_err(|e| EngineError::new(classify_open_error(detected, &e), e.to_string()))?;
 
-        if core.document().header.distribution && !ALLOW_DISTRIBUTION_VIEW {
+        let distribution = core.document().header.distribution;
+        if distribution && !ALLOW_DISTRIBUTION_VIEW {
             return Err(EngineError::new(ErrorCode::Distribution, "배포용 HWP5 문서"));
         }
 
-        let count = core.page_count();
-        let mut pages = Vec::with_capacity(count as usize);
-        for p in 0..count {
-            let json = core.get_page_info_native(p).map_err(|e| {
-                EngineError::new(ErrorCode::Corrupt, format!("{p}쪽 정보: {e}"))
-            })?;
-            let mut page = parse_page_info(&json)?;
-            // rhwp의 pageIndex가 구역 안 순번일 수도 있어, 문서 전체 순번으로 맞춘다.
-            page.index = p;
-            pages.push(page);
-        }
+        let pages = collect_pages(&core)
+            .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
+        let section_count = core.document().sections.len();
 
         Ok(DocEngine {
             core,
@@ -81,6 +126,19 @@ impl DocEngine {
             budget: RhwpCacheBudget::default(),
             svg_cap: MAX_PAGE_SVG_BYTES,
             trims: 0,
+            original: bytes,
+            editability: editability_of(format, distribution),
+            revision: 0,
+            journal: EditJournal::new(section_count),
+            r0: None,
+            r0_captured: false,
+            history: history::UndoStack::default(),
+            composition: None,
+            save_slot: save::SaveSlot::default(),
+            #[cfg(feature = "testkit")]
+            fail_after: None,
+            #[cfg(feature = "testkit")]
+            last_applied: Vec::new(),
         })
     }
 
@@ -167,6 +225,290 @@ impl DocEngine {
         self.svg_cap = bytes;
         self.svg.clear();
     }
+
+    // ---- M2 편집 ----
+
+    /// 받은 원본 바이트.
+    pub fn original(&self) -> &Arc<[u8]> {
+        &self.original
+    }
+
+    pub fn editability(&self) -> Editability {
+        self.editability
+    }
+
+    /// 수정 번호. 열 때 0, 문서가 바뀔 때마다 +1. `page_svg`의 `rev`와 같은 수.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 편집 지도(저장의 보존 병합이 쓴다).
+    pub fn journal(&self) -> &EditJournal {
+        &self.journal
+    }
+
+    /// 편집 요청 하나를 rhwp 배치 하나로 실행한다(계획서 "편집 모형").
+    ///
+    /// 순서: 고칠 수 있는지 → 조합 칸 비우기 → 문서를 보지 않는 검사(모든 명령) + 첫 명령 위치 검사 →
+    /// (모두 할 일 없는 명령이면 여기서 그대로 답함) → R0' 없으면 만들기 → `begin_batch` →
+    /// 명령마다 [위치 검사(둘째부터) → 실행] → `end_batch` → 되돌리기 기록 → `after_change` → 결과 커서.
+    /// 뒤 명령의 위치는 앞 명령 결과 위에서 해석되므로 둘째 명령부터는 실행 직전에 검사한다.
+    /// 중간에 실패하면 실행한 명령을 거꾸로 되돌리고 `end_batch` 뒤 그 오류(`BAD_POSITION`·`EDIT_FAILED`)로 답한다.
+    /// 결과의 `doc_id`는 비어 있다(문서 관리자가 채운다).
+    pub fn apply(&mut self, cmds: &[EditCmd], now_ms: u64) -> Result<EditResult, EngineError> {
+        self.ensure_editable()?;
+        let Some(first) = cmds.first() else {
+            return Err(EngineError::bad_position());
+        };
+        for cmd in cmds {
+            edit::precheck(cmd)?;
+        }
+        self.clear_composition()?;
+        edit::validate(&self.core, first)?;
+        if cmds.iter().all(edit::is_noop) {
+            for cmd in &cmds[1..] {
+                edit::validate(&self.core, cmd)?;
+            }
+            let last = edit::start_pos(cmds.last().unwrap_or(first)).clone();
+            return Ok(self.edit_result(last));
+        }
+        self.ensure_r0()?;
+
+        let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
+        sections.sort_unstable();
+        sections.dedup();
+        let before = self.journal.snapshot(&sections);
+        let caret_before = edit::start_pos(first).clone();
+
+        self.begin_batch()?;
+        let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
+        let mut caret = caret_before.clone();
+        for (i, cmd) in cmds.iter().enumerate() {
+            match self.exec_one(i, cmd) {
+                Ok(applied) => {
+                    caret = applied.caret.clone();
+                    if !edit::is_noop(&applied.forward) {
+                        done.push(applied);
+                    }
+                }
+                Err(e) => {
+                    let rolled_back = self.roll_back(&done, &before);
+                    if let Err(end) = self.end_batch() {
+                        eprintln!("빛글: 실패 되돌리기 뒤 배치 끝내기 실패: {}", end.detail);
+                    }
+                    if !rolled_back {
+                        // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다.
+                        self.after_change();
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        if let Err(e) = self.end_batch() {
+            // 명령은 모두 들어갔다. 조판만 실패한 것이라 기록은 남기고 로그만 한다.
+            eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
+        }
+
+        let after = self.journal.snapshot(&sections);
+        #[cfg(feature = "testkit")]
+        {
+            self.last_applied = done.iter().map(Applied::view).collect();
+        }
+        self.history.record(&mut self.core, done, before, after, caret_before, now_ms);
+        self.after_change();
+        Ok(self.edit_result(caret))
+    }
+
+    /// 요청 안의 명령 하나: 위치 검사(둘째부터) → (시험 고리) → 실행.
+    fn exec_one(&mut self, index: usize, cmd: &EditCmd) -> Result<Applied, EngineError> {
+        if index > 0 {
+            edit::validate(&self.core, cmd)?;
+        }
+        #[cfg(feature = "testkit")]
+        if let Some(n) = self.fail_after {
+            if index >= n {
+                self.fail_after = None;
+                return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
+            }
+        }
+        edit::exec(&mut self.core, &mut self.journal, cmd)
+    }
+
+    /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
+    /// 남은 rhwp 조각은 버린다.
+    fn roll_back(&mut self, done: &[Applied], before: &JournalSnapshot) -> bool {
+        let mut ok = true;
+        for a in done.iter().rev() {
+            if let Err(e) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
+                eprintln!("빛글: 실패한 편집 되돌리기 실패: {}", e.detail);
+                ok = false;
+                break;
+            }
+        }
+        for a in done {
+            edit::discard_undo(&mut self.core, &a.undo);
+        }
+        self.journal.restore(before);
+        ok
+    }
+
+    /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.
+    pub fn undo(&mut self, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
+        self.history_step(false, now_ms)
+    }
+
+    /// 다시 하기(`history.rs`로 넘김). 할 것이 없으면 `None`.
+    pub fn redo(&mut self, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
+        self.history_step(true, now_ms)
+    }
+
+    /// 조합 칸을 비우고, 기록이 있으면 배치 하나 안에서 `UndoStack::undo/redo`를 부른다.
+    /// 문서가 바뀌었거나(Some) 바뀌었을지 모르면(Err) `after_change`. `now_ms`는 지금 쓰지 않는다.
+    fn history_step(&mut self, redo: bool, _now_ms: u64) -> Result<Option<EditResult>, EngineError> {
+        self.ensure_editable()?;
+        self.clear_composition()?;
+        let (undo_len, redo_len) = self.history.len();
+        if (if redo { redo_len } else { undo_len }) == 0 {
+            return Ok(None);
+        }
+        self.begin_batch()?;
+        let result = if redo {
+            self.history.redo(&mut self.core, &mut self.journal)
+        } else {
+            self.history.undo(&mut self.core, &mut self.journal)
+        };
+        if let Err(e) = self.end_batch() {
+            eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
+        }
+        match result {
+            Ok(None) => Ok(None),
+            Ok(Some(pos)) => {
+                self.after_change();
+                Ok(Some(self.edit_result(pos)))
+            }
+            Err(e) => {
+                self.after_change();
+                Err(e)
+            }
+        }
+    }
+
+    /// 문서가 바뀐 뒤: 수정 번호 +1, SVG 캐시·rhwp 캐시 비우기(`trim_caches`), 쪽 정보 다시 모으기.
+    /// 문서를 바꾸는 모든 길(`apply`·`undo`·`redo`·`compose`·`clear_composition`)이 끝에 부른다.
+    pub(crate) fn after_change(&mut self) {
+        self.revision += 1;
+        self.trim_caches();
+        match collect_pages(&self.core) {
+            Ok(pages) => self.pages = pages,
+            Err(e) => eprintln!("빛글: 편집 뒤 쪽 정보를 다시 모으지 못함(옛 것을 둠): {}", e.detail),
+        }
+    }
+
+    /// 고칠 수 없는 문서면 `NOT_EDITABLE`.
+    pub(crate) fn ensure_editable(&self) -> Result<(), EngineError> {
+        if self.editability.editable {
+            Ok(())
+        } else {
+            Err(EngineError::not_editable())
+        }
+    }
+
+    /// R0'가 없으면 지금(문서를 바꾸기 직전) 만든다. 한 번만.
+    pub(crate) fn ensure_r0(&mut self) -> Result<(), EngineError> {
+        if !self.r0_captured {
+            self.r0 = Some(base::capture_r0(&mut self.core, self.format)?);
+            self.r0_captured = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_batch(&mut self) -> Result<(), EngineError> {
+        self.core
+            .begin_batch_native()
+            .map(drop)
+            .map_err(|e| EngineError::edit_failed(format!("배치 시작: {e}")))
+    }
+
+    pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
+        self.core
+            .end_batch_native()
+            .map(drop)
+            .map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))
+    }
+
+    /// 편집 결과. 커서 사각형은 `caret_rect`(못 구하면 None). `doc_id`는 비워 둔다(문서 관리자가 채운다).
+    pub(crate) fn edit_result(&mut self, pos: TextPos) -> EditResult {
+        let rect = self.caret_rect(&pos).unwrap_or(None);
+        EditResult {
+            doc_id: String::new(),
+            revision: self.revision,
+            caret: Caret { pos, rect },
+            page_count: self.page_count(),
+        }
+    }
+
+    /// 시험용: rhwp 문서를 직접 읽는다.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn core_for_test(&self) -> &DocumentCore {
+        &self.core
+    }
+
+    /// 시험용: 만들어 둔 R0' 바이트.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn r0_for_test(&self) -> Option<&[u8]> {
+        self.r0.as_deref()
+    }
+
+    /// 시험용: 다음 `apply`에서 명령 `n`개를 실행한 뒤 rhwp 실패를 흉내 낸다(한 번만).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn fail_after_for_test(&mut self, n: usize) {
+        self.fail_after = Some(n);
+    }
+
+    /// 시험용: 마지막 `apply`가 실행한 명령과 역연산(할 일 없는 명령 제외).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn last_applied_for_test(&self) -> &[AppliedView] {
+        &self.last_applied
+    }
+
+    /// 시험용: `after_change`를 그대로 부른다(시간 재기).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn after_change_for_test(&mut self) {
+        self.after_change();
+    }
+}
+
+/// 쪽 정보 전부. 하나라도 못 읽으면 그 쪽 번호를 담은 오류.
+fn collect_pages(core: &DocumentCore) -> Result<Vec<PageBox>, EngineError> {
+    let count = core.page_count();
+    let mut pages = Vec::with_capacity(count as usize);
+    for p in 0..count {
+        let json = core
+            .get_page_info_native(p)
+            .map_err(|e| EngineError::new(ErrorCode::Corrupt, format!("{p}쪽 정보: {e}")))?;
+        let mut page = parse_page_info(&json)?;
+        // rhwp의 pageIndex가 구역 안 순번일 수도 있어, 문서 전체 순번으로 맞춘다.
+        page.index = p;
+        pages.push(page);
+    }
+    Ok(pages)
+}
+
+/// 형식으로 고칠 수 있는지 정한다. 원본 보존 저장이 HWP5 CFB와 HWPX만 되므로 HWP 3.0·HML은 보기만.
+fn editability_of(format: DocFormat, distribution: bool) -> Editability {
+    let reason = match format {
+        _ if distribution => Some(NotEditableReason::Distribution),
+        DocFormat::Hwp => None,
+        DocFormat::Hwpx if HWPX_EDITABLE => None,
+        DocFormat::Hwpx => Some(NotEditableReason::HwpxNotReady),
+        DocFormat::Hwp3 | DocFormat::Hml => Some(NotEditableReason::OldFormat),
+    };
+    Editability { editable: reason.is_none(), reason }
 }
 
 /// 비운 메모리를 운영체제에 돌려준다. glibc가 아니면 할 일이 없다(맥은 확인하지 못함).

@@ -218,7 +218,7 @@ fn open_then_pages_then_svg() {
             "state": "ready",
             "pageCount": 4,
             "revision": 0,
-            "editable": { "editable": false, "reason": null },
+            "editable": { "editable": false, "reason": "HWPX_NOT_READY" },
             "save": { "state": "saved" },
             "originalKept": false,
         }));
@@ -415,8 +415,137 @@ fn slow_open_becomes_ready_after_release() {
             "state": "ready",
             "pageCount": 1,
             "revision": 0,
-            "editable": { "editable": false, "reason": null },
+            "editable": { "editable": false, "reason": "HWPX_NOT_READY" },
             "save": { "state": "saved" },
             "originalKept": false,
         }));
+}
+
+// ---------- 편집 ----------
+
+fn body(para: u32, offset: u32) -> Value {
+    json!({ "section": 0, "para": para, "offset": offset, "cell": [] })
+}
+
+#[test]
+fn doc_edit_roundtrip() {
+    let c = core();
+    let s = open(&c, "four-pages.hwp");
+    let ready = settled(&c, &s.doc_id);
+    assert_eq!(ready["status"]["revision"], 0);
+    assert_eq!(ready["status"]["editable"], json!({ "editable": true, "reason": null }));
+
+    let r = ok(
+        &c,
+        "doc_edit",
+        json!({ "docId": s.doc_id, "cmds": [
+            { "kind": "InsertText", "at": body(1, 0), "text": "가" },
+        ]}),
+    );
+    assert_eq!(r["docId"], s.doc_id.as_str());
+    assert_eq!(r["revision"], 1);
+    assert_eq!(r["pageCount"], 4);
+    assert_eq!(r["caret"]["pos"], body(1, 1));
+    assert!(r["caret"].get("rect").is_some(), "rect 자리는 늘 있다(null 가능): {r}");
+
+    let st = ok(&c, "doc_status", json!({ "docId": s.doc_id }));
+    assert_eq!(st["status"]["revision"], 1);
+    assert_eq!(st["status"]["editable"]["editable"], true);
+
+    // 그린 쪽의 수정 번호가 따라온다. 쪽 상자도 그대로 받을 수 있다.
+    let svg = ok(&c, "page_svg", json!({ "docId": s.doc_id, "page": 0 }));
+    assert_eq!(svg["rev"], 1);
+    assert!(svg["svg"].as_str().unwrap().contains("<svg"));
+    assert_eq!(ok(&c, "doc_pages", json!({ "docId": s.doc_id }))["pageCount"], 4);
+
+    // 잘못된 위치는 BAD_POSITION, 수정 번호는 그대로.
+    let e = err(
+        &c,
+        "doc_edit",
+        json!({ "docId": s.doc_id, "cmds": [{ "kind": "InsertText", "at": body(999, 0), "text": "가" }]}),
+    );
+    assert_eq!(e.code, ErrorCode::BadPosition);
+    assert_eq!(e.message, "커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.");
+    // 칸 위치(없는 표)도 BAD_POSITION.
+    let in_cell = json!({ "section": 0, "para": 1, "offset": 0,
+        "cell": [{ "control": 9, "cell": 0, "para": 0 }] });
+    let e = err(
+        &c,
+        "doc_edit",
+        json!({ "docId": s.doc_id, "cmds": [{ "kind": "InsertText", "at": in_cell, "text": "가" }]}),
+    );
+    assert_eq!(e.code, ErrorCode::BadPosition);
+    assert_eq!(ok(&c, "doc_status", json!({ "docId": s.doc_id }))["status"]["revision"], 1);
+}
+
+#[test]
+fn doc_edit_refusals() {
+    let c = core();
+    let x = open(&c, "four-pages.hwpx");
+    settled(&c, &x.doc_id);
+    let cmd = json!({ "kind": "SplitParagraph", "at": body(0, 0) });
+    let e = err(&c, "doc_edit", json!({ "docId": x.doc_id, "cmds": [cmd.clone()] }));
+    assert_eq!(e.code, ErrorCode::NotEditable);
+    assert_eq!(e.message, "이 문서는 아직 고칠 수 없습니다.");
+    assert_eq!(
+        err(&c, "doc_edit", json!({ "docId": "d999", "cmds": [cmd.clone()] })).code,
+        ErrorCode::UnknownDoc
+    );
+
+    let h = open(&c, "four-pages.hwp");
+    settled(&c, &h.doc_id);
+    for args in [
+        json!({ "docId": h.doc_id, "cmds": [] }),
+        json!({ "docId": h.doc_id }),
+        json!({ "docId": h.doc_id, "cmds": [{ "kind": "Nope", "at": body(0, 0) }] }),
+        json!({ "docId": h.doc_id, "cmds": [{ "kind": "InsertText", "at": body(0, 0) }] }),
+    ] {
+        assert_eq!(err(&c, "doc_edit", args.clone()).code, ErrorCode::BadArgs, "{args}");
+    }
+    for (name, args) in [
+        ("doc_compose", json!({ "docId": h.doc_id, "at": 1, "text": "" })),
+        ("doc_hit", json!({ "docId": h.doc_id, "page": 0 })),
+        ("doc_caret", json!({ "docId": h.doc_id })),
+        ("doc_select", json!({ "docId": h.doc_id, "anchor": body(0, 0) })),
+        ("doc_move", json!({ "docId": h.doc_id, "pos": body(0, 0), "motion": "sideways", "preferredX": null })),
+        ("doc_text", json!({ "docId": h.doc_id, "from": body(0, 0) })),
+        ("doc_undo", json!({})),
+        ("doc_redo", json!({ "docId": 3 })),
+    ] {
+        assert_eq!(err(&c, name, args.clone()).code, ErrorCode::BadArgs, "{name} {args}");
+    }
+    // 없는 쪽을 누르면 PAGE_OUT_OF_RANGE.
+    assert_eq!(
+        err(&c, "doc_hit", json!({ "docId": h.doc_id, "page": 99, "x": 1.0, "y": 1.0 })).code,
+        ErrorCode::PageOutOfRange
+    );
+}
+
+#[test]
+fn edit_and_query_commands_are_wired() {
+    let c = core();
+    let h = open(&c, "four-pages.hwp");
+    settled(&c, &h.doc_id);
+    let id = h.doc_id.as_str();
+    // 할 일이 없으면 null(되돌리기 기록이 비었거나 아직 없는 기능).
+    assert_eq!(ok(&c, "doc_undo", json!({ "docId": id })), Value::Null);
+    assert_eq!(ok(&c, "doc_redo", json!({ "docId": id })), Value::Null);
+    // 질의 명령은 모두 연결되어 있다: 성공하거나 규약 안의 오류로 답한다(UNKNOWN_COMMAND가 아니다).
+    for (name, args) in [
+        ("doc_hit", json!({ "docId": id, "page": 0, "x": 100.0, "y": 100.0 })),
+        ("doc_caret", json!({ "docId": id, "pos": body(1, 0) })),
+        ("doc_select", json!({ "docId": id, "anchor": body(1, 0), "focus": body(1, 2) })),
+        ("doc_move", json!({ "docId": id, "pos": body(1, 0), "motion": "right", "preferredX": null })),
+        ("doc_text", json!({ "docId": id, "from": body(1, 0), "to": body(1, 2) })),
+        ("doc_compose", json!({ "docId": id, "at": body(1, 0), "text": "ㅎ" })),
+    ] {
+        if let Err(e) = dispatch(&c, name, args) {
+            assert!(
+                matches!(e.code, ErrorCode::BadPosition | ErrorCode::NotEditable),
+                "{name}: {e:?}"
+            );
+        }
+    }
+    // 문서는 여전히 쓸 수 있다.
+    assert_eq!(settled(&c, id)["status"]["state"], "ready");
 }

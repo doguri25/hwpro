@@ -1,7 +1,7 @@
 //! 문서 관리자. 열린 문서 목록과 문서마다의 작업 스레드를 가진다.
 //!
-//! - 모든 메서드는 짧게 잠그고 바로 돌아온다. 오래 걸리는 일(읽기·조판·그리기)은 작업 스레드가 한다.
-//!   `render_svg`만 그 문서의 작업 스레드 답을 기다린다(잠금은 놓고 기다린다).
+//! - 모든 메서드는 짧게 잠그고 바로 돌아온다. 오래 걸리는 일(읽기·조판·그리기·편집)은 작업 스레드가 한다.
+//!   `render_svg`와 편집·질의 메서드(`edit`, `hit` 등)만 그 문서의 작업 스레드 답을 기다린다(잠금은 놓고 기다린다).
 //! - 같은 문서에 몰린 요청은 보낸 순서대로 한다. 무엇을 먼저 그릴지(보이는 쪽 우선, 낡은 요청 버리기)는
 //!   화면부 `renderQueue`(T9)가 정한다. 핵심부는 닫힌 문서에 남은 요청을 그리지 않고 `UnknownDoc`으로 답한다.
 //! - 닫기는 기다리지 않는다. 여는 중이면 취소 표시만 하고(rhwp에 취소가 없다, 정할 것 C1) 목록에서 바로 뺀다.
@@ -22,7 +22,8 @@ pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
 use crate::fsio::{self, FileIdentity};
 use crate::protocol::{
-    CmdError, DocId, DocStatus, DocSummary, Editability, ErrorCode, OpenStage, PageBox, SaveState,
+    Caret, CaretRect, CmdError, DocId, DocStatus, DocSummary, EditCmd, EditResult, ErrorCode,
+    Motion, Moved, OpenStage, PageBox, SaveState, Selection, TextPos,
 };
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
 
@@ -66,13 +67,13 @@ impl Entry {
                     stage,
                 },
             ),
-            Phase::Ready { format, pages } => (
+            Phase::Ready { format, pages, revision, editable } => (
                 Some(format),
                 DocStatus::Ready {
                     page_count: pages.len() as u32,
-                    // 편집 상태는 T2(수정 번호·고칠 수 있는지)와 T9(저장 상태·원본 보관)가 엔진 값으로 채운다.
-                    revision: 0,
-                    editable: Editability { editable: false, reason: None },
+                    revision,
+                    editable,
+                    // 저장 상태·원본 보관은 T9가 채운다.
                     save: SaveState::Saved,
                     original_kept: false,
                 },
@@ -153,7 +154,7 @@ impl DocManager {
         Ok(self.lock().find(id)?.summary(false))
     }
 
-    /// 쪽 상자들. 작업 스레드를 기다리지 않는다(준비될 때 받아 둔 사본).
+    /// 쪽 상자들. 작업 스레드를 기다리지 않는다(준비될 때와 문서가 바뀔 때마다 작업 스레드가 적어 둔 사본).
     /// 여는 중이면 `NotReady`, 실패한 문서면 그 실패 code.
     pub fn pages(&self, id: &str) -> Result<Vec<PageBox>, ErrorCode> {
         match self.lock().find(id)?.shared.phase() {
@@ -165,7 +166,61 @@ impl DocManager {
 
     /// 쪽 SVG. 그 문서의 작업 스레드에 보내고 답을 기다린다(다른 문서·다른 명령은 막지 않는다).
     pub fn render_svg(&self, id: &str, page: u32) -> Result<Arc<str>, ErrorCode> {
+        self.render_svg_rev(id, page).map(|(svg, _)| svg)
+    }
+
+    /// 쪽 SVG와 그 쪽을 그릴 때의 수정 번호(`page_svg`의 `rev`).
+    pub fn render_svg_rev(&self, id: &str, page: u32) -> Result<(Arc<str>, u64), ErrorCode> {
         self.call(id, Some(page), |reply| Job::Svg(page, reply))
+    }
+
+    // ---- M2 편집·질의. 모두 그 문서의 작업 스레드에서 차례로 한다. ----
+
+    /// 편집 요청 하나(배치 하나). 고칠 수 없는 문서면 `NotEditable`.
+    pub fn edit(&self, id: &str, cmds: Vec<EditCmd>) -> Result<EditResult, ErrorCode> {
+        self.call(id, None, |reply| Job::Edit { cmds, reply })
+    }
+
+    /// 되돌리기. 할 것이 없으면 `None`.
+    pub fn undo(&self, id: &str) -> Result<Option<EditResult>, ErrorCode> {
+        self.call(id, None, Job::Undo)
+    }
+
+    /// 다시 하기. 할 것이 없으면 `None`.
+    pub fn redo(&self, id: &str) -> Result<Option<EditResult>, ErrorCode> {
+        self.call(id, None, Job::Redo)
+    }
+
+    /// 조합 중 글을 문서에 임시로 넣는다(`""`이면 취소).
+    pub fn compose(&self, id: &str, at: TextPos, text: String) -> Result<EditResult, ErrorCode> {
+        self.call(id, None, |reply| Job::Compose { at, text, reply })
+    }
+
+    /// 쪽 좌표를 글 위치로. 없는 쪽이면 `PageOutOfRange`.
+    pub fn hit(&self, id: &str, page: u32, x: f32, y: f32) -> Result<Option<Caret>, ErrorCode> {
+        self.call(id, Some(page), |reply| Job::Hit { page, x, y, reply })
+    }
+
+    pub fn caret(&self, id: &str, pos: TextPos) -> Result<Option<CaretRect>, ErrorCode> {
+        self.call(id, None, |reply| Job::Caret { pos, reply })
+    }
+
+    pub fn select(&self, id: &str, anchor: TextPos, focus: TextPos) -> Result<Selection, ErrorCode> {
+        self.call(id, None, |reply| Job::Select { anchor, focus, reply })
+    }
+
+    pub fn move_caret(
+        &self,
+        id: &str,
+        pos: TextPos,
+        motion: Motion,
+        preferred_x: Option<f32>,
+    ) -> Result<Moved, ErrorCode> {
+        self.call(id, None, |reply| Job::Move { pos, motion, preferred_x, reply })
+    }
+
+    pub fn text(&self, id: &str, from: TextPos, to: TextPos) -> Result<String, ErrorCode> {
+        self.call(id, None, |reply| Job::Text { from, to, reply })
     }
 
     /// 닫는다. 기다리지 않는다. 여는 중이면 결과를 버리게 하고, 준비된 문서면 스레드를 끝낸다.

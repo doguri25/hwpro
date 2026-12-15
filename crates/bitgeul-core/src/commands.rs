@@ -11,7 +11,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::protocol::{
-    CmdError, DocArgs, ErrorCode, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo,
+    CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, HitArgs, MoveArgs, OpenPathArgs, PageArgs,
+    PageBox, PageSvg, PagesInfo, PosArgs, RangeArgs, SelectArgs,
 };
 use crate::session::DocManager;
 
@@ -60,16 +61,59 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         "page_svg" => {
             let a: PageArgs = parse(args)?;
-            let svg = core
+            let (svg, rev) = core
                 .docs
-                .render_svg(&a.doc_id, a.page)
+                .render_svg_rev(&a.doc_id, a.page)
                 .map_err(CmdError::new)?;
             json(&PageSvg {
                 doc_id: a.doc_id,
                 page: a.page,
-                rev: 0,
+                rev,
                 svg: svg.to_string(),
             })
+        }
+        "doc_edit" => {
+            let a: EditArgs = parse(args)?;
+            if a.cmds.is_empty() {
+                return Err(CmdError::new(ErrorCode::BadArgs));
+            }
+            json_short(&core.docs.edit(&a.doc_id, a.cmds).map_err(CmdError::new)?)
+        }
+        "doc_undo" => {
+            let a: DocArgs = parse(args)?;
+            json_short(&core.docs.undo(&a.doc_id).map_err(CmdError::new)?)
+        }
+        "doc_redo" => {
+            let a: DocArgs = parse(args)?;
+            json_short(&core.docs.redo(&a.doc_id).map_err(CmdError::new)?)
+        }
+        "doc_compose" => {
+            let a: ComposeArgs = parse(args)?;
+            json_short(&core.docs.compose(&a.doc_id, a.at, a.text).map_err(CmdError::new)?)
+        }
+        "doc_hit" => {
+            let a: HitArgs = parse(args)?;
+            json_short(&core.docs.hit(&a.doc_id, a.page, a.x, a.y).map_err(CmdError::new)?)
+        }
+        "doc_caret" => {
+            let a: PosArgs = parse(args)?;
+            json_short(&core.docs.caret(&a.doc_id, a.pos).map_err(CmdError::new)?)
+        }
+        "doc_select" => {
+            let a: SelectArgs = parse(args)?;
+            json_short(&core.docs.select(&a.doc_id, a.anchor, a.focus).map_err(CmdError::new)?)
+        }
+        "doc_move" => {
+            let a: MoveArgs = parse(args)?;
+            let moved = core
+                .docs
+                .move_caret(&a.doc_id, a.pos, a.motion, a.preferred_x)
+                .map_err(CmdError::new)?;
+            json_short(&moved)
+        }
+        "doc_text" => {
+            let a: RangeArgs = parse(args)?;
+            json(&core.docs.text(&a.doc_id, a.from, a.to).map_err(CmdError::new)?)
         }
         "doc_close" => {
             let a: DocArgs = parse(args)?;
@@ -94,16 +138,15 @@ fn json<T: Serialize>(v: &T) -> Result<Value, CmdError> {
     serde_json::to_value(v).map_err(|_| CmdError::new(ErrorCode::EngineGone))
 }
 
-/// 쪽 상자(f32)는 가장 짧은 표기로 내보낸다(`793.7`, `793.7000122…`가 아니다).
-/// `to_value`는 f32를 f64로 넓혀 긴 표기가 되므로 문자열을 거친다.
-fn pages_info(doc_id: String, pages: Vec<PageBox>) -> Result<Value, CmdError> {
-    let info = PagesInfo {
-        doc_id,
-        page_count: pages.len() as u32,
-        pages,
-    };
-    let text = serde_json::to_string(&info).map_err(|_| CmdError::new(ErrorCode::EngineGone))?;
+/// f32가 든 결과(쪽 상자, 커서·선택 사각형)는 가장 짧은 표기로 내보낸다(`793.7`, `793.7000122…`가 아니다).
+/// `to_value`는 f32를 f64로 넓혀 긴 표기가 되므로 문자열을 거친다. 큰 문자열(SVG)에는 쓰지 않는다.
+fn json_short<T: Serialize>(v: &T) -> Result<Value, CmdError> {
+    let text = serde_json::to_string(v).map_err(|_| CmdError::new(ErrorCode::EngineGone))?;
     serde_json::from_str(&text).map_err(|_| CmdError::new(ErrorCode::EngineGone))
+}
+
+fn pages_info(doc_id: String, pages: Vec<PageBox>) -> Result<Value, CmdError> {
+    json_short(&PagesInfo { doc_id, page_count: pages.len() as u32, pages })
 }
 
 /// `doc_open_path`의 경로를 정해 준 폴더 안으로 가둔다.
