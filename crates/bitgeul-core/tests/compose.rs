@@ -254,7 +254,6 @@ fn failed_compose_keeps_state_consistent() {
 /// 개체(구역 정의, 표)가 든 문단에서 조합해도 그 개체가 사라지지 않는다.
 /// 임시 글을 지울 때 같은 자리의 컨트롤까지 지우면 쪽 설정이나 표를 잃는다.
 #[test]
-#[ignore = "개체를 지키는 지우기(T2b)가 들어온 뒤 켠다: 지금은 표 문단에서 조합하면 표가 지워진다"]
 fn compose_in_control_paragraph_keeps_controls() {
     fn controls(e: &DocEngine, para: usize) -> usize {
         e.core_for_test().document().sections[0].paragraphs[para].controls.len()
@@ -293,4 +292,54 @@ fn compose_in_control_paragraph_keeps_controls() {
     assert_eq!(texts(&e), orig);
     let para = &e.core_for_test().document().sections[0].paragraphs[1];
     assert!(matches!(para.controls[..], [rhwp::model::control::Control::Table(_)]));
+}
+
+/// 칸 문단에 붙은 안쪽 표·그림 자리에서 조합해도 개체가 사라지지 않는다.
+#[test]
+fn compose_in_cell_keeps_objects() {
+    use bitgeul_core::testkit::cell_object_fixture;
+    use rhwp::model::control::Control;
+
+    fn cell_objects(e: &DocEngine, cell: usize) -> Vec<(String, usize)> {
+        let Control::Table(t) = &e.core_for_test().document().sections[0].paragraphs[1].controls[0]
+        else {
+            panic!("표 아님")
+        };
+        let p = &t.cells[cell].paragraphs[0];
+        let kinds = p.controls.iter().map(|c| format!("{c:?}").chars().take(5).collect());
+        kinds.zip(p.control_text_positions()).collect()
+    }
+    fn cell_text(e: &DocEngine, cell: usize) -> String {
+        let Control::Table(t) = &e.core_for_test().document().sections[0].paragraphs[1].controls[0]
+        else {
+            panic!("표 아님")
+        };
+        t.cells[cell].paragraphs[0].text.clone()
+    }
+
+    // 칸 0 "칸1" 끝(2)에 안쪽 표, 칸 1 "칸2" 처음(0)에 그림, 칸 3 "칸4" 끝(2)에 그림.
+    for (cell, offset) in [(0u32, 2u32), (1, 0), (3, 2)] {
+        let mut e = DocEngine::open(&cell_object_fixture()).expect("열기");
+        let at = TextPos {
+            section: 0,
+            para: 1,
+            offset,
+            cell: vec![CellStep { control: 0, cell, para: 0 }],
+        };
+        let (text0, objs0) = (cell_text(&e, cell as usize), cell_objects(&e, cell as usize));
+        assert_eq!(objs0.len(), 1);
+        for t in ["ㅎ", "하", "한"] {
+            e.compose(&at, t).unwrap();
+            assert_eq!(cell_objects(&e, cell as usize).len(), 1, "칸 {cell} 조합 {t}");
+        }
+        assert!(e.clear_composition().unwrap());
+        assert_eq!(cell_text(&e, cell as usize), text0);
+        assert_eq!(cell_objects(&e, cell as usize), objs0, "칸 {cell}");
+        // 조합 뒤 확정하고 되돌리기.
+        e.compose(&at, "한").unwrap();
+        e.apply(&[insert(at.clone(), "한")], 0).unwrap();
+        e.undo(10).unwrap().expect("되돌림");
+        assert_eq!(cell_text(&e, cell as usize), text0);
+        assert_eq!(cell_objects(&e, cell as usize), objs0, "칸 {cell} 되돌린 뒤");
+    }
 }

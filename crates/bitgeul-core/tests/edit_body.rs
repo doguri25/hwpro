@@ -403,3 +403,287 @@ fn after_change_timing() {
         eprintln!("{pages}쪽: after_change 최소 {best}µs, 넣기 한 번(apply 전체) {apply}µs");
     }
 }
+
+// ---- 개체를 지키는 지우기(T2b) ----
+//
+// `object_fixture(kind)`: 문단 0 "첫 문단"(구역·단 정의), 1 "가나다라"+개체 끝(4), 2 개체 처음(0)+"마바사아",
+// 3 "자차"+개체(2)+"카타", 4 개체만, 5 "파하". 표와 그림 두 가지로 같은 시험을 돌린다.
+
+use bitgeul_core::testkit::{object_fixture, ObjectKind};
+use rhwp::model::control::Control;
+
+const KINDS: [ObjectKind; 2] = [ObjectKind::Table, ObjectKind::Picture];
+
+fn objects(kind: ObjectKind) -> DocEngine {
+    DocEngine::open(&object_fixture(kind)).expect("열기")
+}
+
+fn kind_char(c: &Control) -> char {
+    match c {
+        Control::SectionDef(_) => 'S',
+        Control::ColumnDef(_) => 'C',
+        Control::Table(_) => 'T',
+        Control::Picture(_) => 'P',
+        Control::Footnote(_) => 'F',
+        _ => '?',
+    }
+}
+
+/// 문단마다 (컨트롤 종류, 글 위치) 목록.
+fn objs(e: &DocEngine) -> Vec<Vec<(char, usize)>> {
+    e.core_for_test().document().sections[0]
+        .paragraphs
+        .iter()
+        .map(|p| p.controls.iter().map(kind_char).zip(p.control_text_positions()).collect())
+        .collect()
+}
+
+/// 문서 상태: 문단 글들과 문단마다의 개체.
+fn snap(e: &DocEngine) -> (Vec<String>, Vec<Vec<(char, usize)>>) {
+    (texts(e), objs(e))
+}
+
+fn obj_char(kind: ObjectKind) -> char {
+    match kind {
+        ObjectKind::Table => 'T',
+        ObjectKind::Picture => 'P',
+    }
+}
+
+/// `cmds`를 실행하고 `check`로 결과를 본 뒤, 되돌리면 처음과 같고 다시 하면 실행 뒤와 같은지 본다.
+fn round_trip(
+    kind: ObjectKind,
+    cmds: &[EditCmd],
+    check: impl Fn(&DocEngine, &(Vec<String>, Vec<Vec<(char, usize)>>)),
+) {
+    let mut e = objects(kind);
+    let start = snap(&e);
+    e.apply(cmds, 0).unwrap_or_else(|err| panic!("{kind:?} {cmds:?}: {err:?}"));
+    let after = snap(&e);
+    check(&e, &start);
+    e.undo(10_000).unwrap().expect("되돌림");
+    assert_eq!(snap(&e), start, "{kind:?} {cmds:?}: 되돌리면 처음과 같다");
+    e.redo(20_000).unwrap().expect("다시 함");
+    assert_eq!(snap(&e), after, "{kind:?} {cmds:?}: 다시 하면 실행 뒤와 같다");
+    e.undo(30_000).unwrap().expect("다시 되돌림");
+    assert_eq!(snap(&e), start, "{kind:?} {cmds:?}: 두 번째 되돌림");
+}
+
+#[test]
+fn object_fixture_layout() {
+    for kind in KINDS {
+        let e = objects(kind);
+        let k = obj_char(kind);
+        assert_eq!(
+            snap(&e),
+            (
+                ["첫 문단", "가나다라", "마바사아", "자차카타", "", "파하"].map(String::from).to_vec(),
+                vec![
+                    vec![('S', 0), ('C', 0)],
+                    vec![(k, 4)],
+                    vec![(k, 0)],
+                    vec![(k, 2)],
+                    vec![(k, 0)],
+                    vec![],
+                ]
+            )
+        );
+    }
+}
+
+#[test]
+fn insert_then_undo_keeps_objects() {
+    for kind in KINDS {
+        let k = obj_char(kind);
+        for (p, o, want) in [(1, 4, 5), (2, 0, 1), (3, 2, 3), (4, 0, 1), (0, 0, 0)] {
+            round_trip(kind, &[insert(p, o, "가")], |e, start| {
+                let now = objs(e);
+                assert_eq!(now[p as usize].len(), start.1[p as usize].len(), "{kind:?} ({p},{o})");
+                if p > 0 {
+                    // 넣은 글은 같은 자리의 개체 앞에 들어간다.
+                    assert_eq!(now[p as usize], vec![(k, want)], "{kind:?} ({p},{o})");
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn typing_several_then_undo_keeps_end_object() {
+    for kind in KINDS {
+        let mut e = objects(kind);
+        let start = snap(&e);
+        e.apply(&[insert(1, 4, "마")], 0).unwrap();
+        e.apply(&[insert(1, 5, "바")], 100).unwrap();
+        e.apply(&[insert(1, 6, "사")], 200).unwrap();
+        assert_eq!(objs(&e)[1], vec![(obj_char(kind), 7)]);
+        while e.undo(10_000).unwrap().is_some() {}
+        assert_eq!(snap(&e), start, "{kind:?}");
+    }
+}
+
+#[test]
+fn deleting_one_char_beside_object_keeps_it() {
+    for kind in KINDS {
+        let k = obj_char(kind);
+        // (지울 범위, 지운 뒤 그 문단의 개체)
+        let cases = [
+            (((1, 3), (1, 4)), vec![(k, 3)]), // 끝 개체 바로 앞 글자(Backspace)
+            (((2, 0), (2, 1)), vec![(k, 0)]), // 처음 개체 바로 뒤 글자(Delete)
+            (((3, 1), (3, 2)), vec![(k, 1)]), // 가운데 개체 바로 앞
+            (((3, 2), (3, 3)), vec![(k, 2)]), // 가운데 개체 바로 뒤
+        ];
+        for ((from, to), want) in cases {
+            round_trip(kind, &[delete(from, to)], |e, start| {
+                let now = objs(e);
+                assert_eq!(now[from.0 as usize], want, "{kind:?} {from:?}-{to:?}");
+                assert_eq!(now.len(), start.1.len());
+            });
+        }
+    }
+}
+
+#[test]
+fn deleting_whole_paragraph_text_keeps_boundary_object() {
+    for kind in KINDS {
+        let k = obj_char(kind);
+        let cases = [
+            (1, vec![(k, 0)]), // 끝 개체: 경계라 남는다
+            (2, vec![(k, 0)]), // 처음 개체: 경계라 남는다
+            (3, vec![]),       // 가운데 개체: 범위 안쪽이라 함께 지워진다
+        ];
+        for (p, want) in cases {
+            round_trip(kind, &[delete((p, 0), (p, 4))], |e, _| {
+                assert_eq!(text(e, p as usize), "", "{kind:?} {p}");
+                assert_eq!(objs(e)[p as usize], want, "{kind:?} {p}");
+            });
+        }
+    }
+}
+
+#[test]
+fn object_inside_range_is_deleted_and_undo_restores_it() {
+    for kind in KINDS {
+        round_trip(kind, &[delete((3, 1), (3, 3))], |e, _| {
+            assert_eq!(text(e, 3), "자타");
+            assert_eq!(objs(e)[3], vec![]);
+        });
+    }
+}
+
+#[test]
+fn multi_paragraph_range_keeps_boundary_objects() {
+    for kind in KINDS {
+        let k = obj_char(kind);
+        // 끝 문단의 끝에 개체: (0,2)~(1,4). 개체는 합친 문단 끝에 남는다.
+        round_trip(kind, &[delete((0, 2), (1, 4))], |e, start| {
+            assert_eq!(texts(e).len(), start.0.len() - 1);
+            assert_eq!(text(e, 0), "첫 ");
+            assert_eq!(objs(e)[0], vec![('S', 0), ('C', 0), (k, 2)]);
+        });
+        // 첫 문단의 a 자리에 개체: (2,0)~(3,1). 문단 2의 개체와 문단 3의 개체(위치 2 > b)가 남는다.
+        round_trip(kind, &[delete((2, 0), (3, 1))], |e, start| {
+            assert_eq!(texts(e).len(), start.0.len() - 1);
+            assert_eq!(text(e, 2), "차카타");
+            assert_eq!(objs(e)[2], vec![(k, 0), (k, 1)]);
+        });
+        // 첫 문단 a 자리 개체는 남고, 끝 문단 안쪽(위치 0 < b) 개체는 지워진다: (1,4)~(2,2).
+        round_trip(kind, &[delete((1, 4), (2, 2))], |e, _| {
+            assert_eq!(text(e, 1), "가나다라사아");
+            assert_eq!(objs(e)[1], vec![(k, 4)]);
+        });
+        // 첫 문단 a 자리와 끝 문단 끝의 개체가 모두 남고, 사이 문단(개체만 든 문단 4 포함)은 지워진다.
+        round_trip(kind, &[delete((1, 4), (3, 2))], |e, start| {
+            assert_eq!(texts(e).len(), start.0.len() - 2);
+            assert_eq!(text(e, 1), "가나다라카타");
+            assert_eq!(objs(e)[1], vec![(k, 4), (k, 4)]);
+        });
+        // 개체만 든 문단이 첫 문단(a = 0 자리 개체)이면 그 개체는 남는다: (4,0)~(5,1).
+        round_trip(kind, &[delete((4, 0), (5, 1))], |e, _| {
+            assert_eq!(text(e, 4), "하");
+            assert_eq!(objs(e)[4], vec![(k, 0)]);
+        });
+    }
+}
+
+#[test]
+fn range_spanning_object_only_paragraph_deletes_it() {
+    for kind in KINDS {
+        let k = obj_char(kind);
+        round_trip(kind, &[delete((3, 3), (5, 1))], |e, start| {
+            assert_eq!(texts(e).len(), start.0.len() - 2);
+            assert_eq!(text(e, 3), "자차카하");
+            assert_eq!(objs(e)[3], vec![(k, 2)]);
+        });
+        // 가운데 개체(안쪽)와 사이 문단 개체가 함께 지워진다.
+        round_trip(kind, &[delete((3, 1), (5, 0))], |e, _| {
+            assert_eq!(text(e, 3), "자파하");
+            assert_eq!(objs(e)[3], vec![]);
+        });
+    }
+}
+
+#[test]
+fn section_definition_paragraph_keeps_its_controls() {
+    for kind in KINDS {
+        let sc = vec![('S', 0), ('C', 0)];
+        round_trip(kind, &[insert(0, 0, "가")], |e, _| assert_eq!(objs(e)[0], sc));
+        round_trip(kind, &[delete((0, 0), (0, 1))], |e, _| assert_eq!(objs(e)[0], sc));
+        round_trip(kind, &[delete((0, 0), (0, 4))], |e, _| assert_eq!(objs(e)[0], sc));
+        round_trip(kind, &[delete((0, 0), (1, 2))], |e, _| {
+            assert_eq!(text(e, 0), "다라");
+            assert_eq!(objs(e)[0], vec![('S', 0), ('C', 0), (obj_char(kind), 2)]);
+        });
+        round_trip(kind, &[EditCmd::SplitParagraph { at: pos(0, 0) }], |e, _| {
+            let all: usize = objs(e).iter().map(Vec::len).sum();
+            assert_eq!(all, 6);
+        });
+    }
+}
+
+#[test]
+fn split_and_join_keep_objects() {
+    for kind in KINDS {
+        for (p, o) in [(1, 4), (1, 2), (2, 0), (2, 2), (3, 2), (4, 0)] {
+            round_trip(kind, &[EditCmd::SplitParagraph { at: pos(p, o) }], |e, start| {
+                let flat = |v: &Vec<Vec<(char, usize)>>| -> Vec<char> {
+                    v.iter().flatten().map(|x| x.0).collect()
+                };
+                assert_eq!(flat(&objs(e)), flat(&start.1), "{kind:?} 나누기 ({p},{o})");
+            });
+        }
+        for p in [2, 3, 4, 5] {
+            round_trip(kind, &[EditCmd::JoinWithPrevious { at: pos(p, 0) }], |e, start| {
+                let all: usize = objs(e).iter().map(Vec::len).sum();
+                assert_eq!(all, start.1.iter().map(Vec::len).sum::<usize>(), "{kind:?} 합치기 {p}");
+            });
+        }
+        // 문단 경계 지우기(합치기로 바뀐다): 끝에 개체가 있는 문단 1과 처음에 개체가 있는 문단 2.
+        round_trip(kind, &[delete((1, 4), (2, 0))], |e, _| {
+            let k = obj_char(kind);
+            assert_eq!(objs(e)[1], vec![(k, 4), (k, 4)]);
+        });
+    }
+}
+
+/// 사이 문단에 표·그림 말고 다른 개체(각주)가 있고 경계 개체를 지켜야 하는 범위는 거절한다.
+/// 문서·수정 번호는 그대로.
+#[test]
+fn unsupported_protected_range_is_rejected_without_change() {
+    for kind in KINDS {
+        let mut core = rhwp::DocumentCore::from_bytes(&object_fixture(kind)).expect("열기");
+        core.insert_footnote_native(0, 2, 2).expect("각주 넣기");
+        let bytes = core.export_hwp_native().expect("내보내기");
+        let mut e = DocEngine::open(&bytes).expect("열기");
+        assert!(objs(&e)[2].contains(&('F', 2)));
+        let before = e.core_for_test().export_hwp_native().unwrap();
+        let start = snap(&e);
+        let err = e.apply(&[delete((1, 4), (3, 1))], 0).unwrap_err();
+        assert_eq!(err.code, ErrorCode::EditFailed, "{kind:?}");
+        assert_eq!(e.revision(), 0);
+        assert_eq!(snap(&e), start);
+        assert_eq!(e.core_for_test().export_hwp_native().unwrap(), before, "{kind:?}: 바이트 그대로");
+        // 경계 개체를 지킬 필요가 없는 범위는 지금처럼 된다(각주 문단을 사이에 두어도).
+        e.apply(&[delete((1, 3), (3, 1))], 0).unwrap();
+    }
+}

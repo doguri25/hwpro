@@ -216,3 +216,85 @@ pub fn write_fixture_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     }
     Ok(written)
 }
+
+// ---- 개체를 지키는 지우기(T2b) 시험 문서 ----
+
+/// `object_fixture`가 문단에 붙이는 개체 종류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    /// 1×1 표(글자처럼 취급 아님).
+    Table,
+    /// 1×1 픽셀 PNG 그림(글자처럼 취급 아님).
+    Picture,
+}
+
+/// 1×1 픽셀 PNG.
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0, 0, 0,
+    1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 0x0A, 0x49, 0x44, 0x41, 0x54,
+    0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn put_picture(doc: &mut DocumentCore, para: usize, offset: usize, cell: &[(usize, usize, usize)]) {
+    let r = if cell.is_empty() {
+        doc.insert_picture_native(
+            0, para, offset, cell, TINY_PNG, 1000, 1000, 1, 1, "png", "", None, None,
+        )
+    } else {
+        doc.insert_picture_in_cell_native(
+            0, para, offset, cell, TINY_PNG, 1000, 1000, 1, 1, "png", "", None, None,
+        )
+    };
+    r.expect("그림 넣기");
+}
+
+/// 1쪽, 구역 0에 문단 6개. 개체(`kind`)는 모두 컨트롤 0이고 글자처럼 취급하지 않는다.
+/// 개체 위치는 `Paragraph::control_text_positions()` 값이다.
+/// - 문단 0: "첫 문단"(구역·단 정의 컨트롤 0·1).
+/// - 문단 1: "가나다라", 개체가 글 끝(4).
+/// - 문단 2: "마바사아", 개체가 글 처음(0).
+/// - 문단 3: "자차카타", 개체가 글 가운데(2).
+/// - 문단 4: 글 없음, 개체 하나(0).
+/// - 문단 5: "파하"(개체 없음).
+pub fn object_fixture(kind: ObjectKind) -> Vec<u8> {
+    let mut doc = blank();
+    doc.insert_text_native(0, 0, 0, "첫 문단").expect("글 넣기");
+    doc.split_paragraph_native(0, 0, 4, None).expect("문단 나누기");
+    for (before, after) in [("가나다라", ""), ("", "마바사아"), ("자차", "카타"), ("", "")] {
+        // 끝의 빈 문단을 둘로 나눠 앞 것에 개체 문단을 만든다(뒤 것은 다음 차례의 빈 문단).
+        let p = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+        doc.split_paragraph_native(0, p, 0, None).expect("문단 나누기");
+        match kind {
+            ObjectKind::Table => {
+                // 빈 문단에 표를 만들면 표 문단 + 빈 문단이 된다. 뒤 글은 빈 문단에 넣고 합쳐
+                // 표 뒤에 붙이고, 앞 글은 같은 자리의 개체 앞에 들어가는 넣기로 붙인다.
+                doc.create_table_native(0, p, 0, 1, 1).expect("표 만들기");
+                doc.insert_text_native(0, p + 1, 0, after).expect("뒤 글");
+                doc.merge_paragraph_native(0, p + 1).expect("합치기");
+                doc.insert_text_native(0, p, 0, before).expect("앞 글");
+            }
+            ObjectKind::Picture => {
+                doc.insert_text_native(0, p, 0, &format!("{before}{after}")).expect("글 넣기");
+                put_picture(&mut doc, p, before.chars().count(), &[]);
+            }
+        }
+    }
+    let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+    doc.insert_text_native(0, last, 0, "파하").expect("글 넣기");
+    doc.export_hwp_native().expect("hwp 내보내기")
+}
+
+/// `EditFixture::Table`에서 칸 문단에 개체를 붙인 문서. 최상위 문단 3개(문단 1 = 2×2 표, 컨트롤 0).
+/// - 칸 0: 칸 문단 0 "칸1" + 안쪽 1×1 표가 글 끝(2, 컨트롤 0, 안쪽 칸 글 "안칸"), 칸 문단 1 빈 문단.
+/// - 칸 1: "칸2", 그림이 글 처음(0).
+/// - 칸 2: "칸3", 그림이 글 가운데(1).
+/// - 칸 3: "칸4", 그림이 글 끝(2).
+pub fn cell_object_fixture() -> Vec<u8> {
+    let mut doc = build_edit(EditFixture::Table);
+    doc.merge_paragraph_in_cell_by_path(0, 1, &[(0, 0, 1)]).expect("칸 문단 합치기");
+    put_picture(&mut doc, 1, 0, &[(0, 1, 0)]);
+    put_picture(&mut doc, 1, 1, &[(0, 2, 0)]);
+    put_picture(&mut doc, 1, 2, &[(0, 3, 0)]);
+    doc.export_hwp_native().expect("hwp 내보내기")
+}
