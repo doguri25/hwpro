@@ -8,10 +8,15 @@
     activity?: 'rec' | 'ai';
     /** 마우스를 올렸을 때 뜨는 카드의 둘째 줄. */
     detail?: string;
+    /** 있으면 상태 글이 단추가 되어 눌렀을 때 저장 카드가 열린다(지금 문서만 쓴다). */
+    save?: { title: string; detail: string | null; canRevert: boolean; canSaveAs: boolean; attention: boolean };
   }
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte';
+  import SaveCard from './SaveCard.svelte';
+
   // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새로 만들기를 알린다.
   
   let {
@@ -20,6 +25,8 @@
     onselect,
     onclose,
     onnew,
+    onrevert,
+    onsaveas,
     hint,
     previewId,
     alwaysNew = false,
@@ -29,6 +36,8 @@
     onselect?: (id: string) => void;
     onclose?: (id: string) => void;
     onnew?: () => void;
+    onrevert?: (id: string) => void | Promise<void>;
+    onsaveas?: (id: string) => void | Promise<void>;
     hint?: string;
     /** 촬영·시험용: 이 문서의 미리 보기 카드를 늘 띄운다. */
     previewId?: string;
@@ -38,6 +47,25 @@
 
   let hoverId = $state<string | null>(null);
   const shownId = $derived(previewId ?? hoverId);
+
+  /** 저장 카드가 열린 문서. */
+  let cardId = $state<string | null>(null);
+  let statusBtn = $state<HTMLButtonElement | null>(null);
+
+  // 지금 문서가 바뀌거나 닫히면 카드도 닫는다.
+  $effect(() => {
+    if (cardId !== null && (cardId !== currentId || !docs.some((d) => d.id === cardId && d.save))) cardId = null;
+  });
+
+  function toggleCard(id: string) {
+    cardId = cardId === id ? null : id;
+  }
+
+  function closeCard() {
+    if (cardId === null) return;
+    cardId = null;
+    void tick().then(() => statusBtn?.focus());
+  }
 </script>
 
 <div class="row">
@@ -48,6 +76,8 @@
       <div
         class="pill glass"
         class:current
+        class:attention={current && d.save?.attention}
+        class:withstate={current && d.save && d.status}
         role="presentation"
         onmouseenter={() => (hoverId = d.id)}
         onmouseleave={() => (hoverId = null)}
@@ -63,13 +93,39 @@
         >
           {#if current || d.activity}<span class="dot" class:rec={d.activity === 'rec'} class:ai={d.activity === 'ai'}></span>{/if}
           <span class="name">{d.name}</span>
-          {#if d.status}<span class="status">{d.status}</span>{/if}
+          {#if d.status && !(current && d.save)}<span class="status">{d.status}</span>{/if}
         </button>
+        {#if current && d.save && d.status}
+          <button
+            class="state"
+            class:attention={d.save.attention}
+            bind:this={statusBtn}
+            aria-expanded={cardId === d.id}
+            aria-controls={cardId === d.id ? `save-card-${d.id}` : undefined}
+            aria-haspopup="true"
+            onclick={() => toggleCard(d.id)}
+          >
+            {#if d.save.attention}<span class="adot" aria-hidden="true"></span>{/if}{d.status}
+          </button>
+        {/if}
         <button class="close" aria-label="{d.name} 닫기" tabindex="-1" onclick={() => onclose?.(d.id)}>
           <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
         </button>
       </div>
-      {#if shownId === d.id && docs.length > 1}
+      {#if cardId === d.id && d.save}
+        <SaveCard
+          id="save-card-{d.id}"
+          title={d.save.title}
+          detail={d.save.detail}
+          attention={d.save.attention}
+          canRevert={d.save.canRevert && !!onrevert}
+          canSaveAs={d.save.canSaveAs && !!onsaveas}
+          anchor={statusBtn}
+          onrevert={() => onrevert?.(d.id)}
+          onsaveas={() => onsaveas?.(d.id)}
+          onclose={closeCard}
+        />
+      {:else if shownId === d.id && docs.length > 1}
         <div class="preview glass card" role="img" aria-label="{d.name} 첫 쪽 미리 보기">
           <div class="thumb">
             <i class="t"></i><i></i><i class="w"></i><i class="m"></i><i class="w2"></i><i class="s"></i><i class="w3"></i>
@@ -119,6 +175,35 @@
   .dot.ai { background: var(--grad-first); box-shadow: 0 0 8px var(--grad-first); }
   .name { font-weight: 700; font-size: 13px; letter-spacing: -0.1px; }
   .status { color: var(--sub); font-size: 12px; margin-left: 2px; }
+
+  /* 지금 문서의 저장 상태 단추: 이름 단추 오른쪽에 붙고, 닫기 단추 자리를 비워 둔다. */
+  .withstate .main { padding-right: 4px; }
+  .state {
+    all: unset;
+    box-sizing: border-box;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 36px 0 6px;
+    border-radius: 0 17px 17px 0;
+    color: var(--sub);
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .state:hover { color: var(--text); }
+  .state:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .state.attention { color: var(--text); font-weight: 700; }
+  .adot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 6px var(--warn); flex: none; }
+  .pill { --warn: #ffb02e; }
+  :global([data-theme='holo']) .pill { --warn: #e08a00; }
+  /* 빛 테두리 고리를 강조 색으로 바꾼다(고리는 ::before라 안쪽 그림자로는 가려진다). */
+  .pill.attention::before { background: var(--warn); padding: 1.5px; }
+  @media (prefers-reduced-motion: no-preference) {
+    :global([data-effects='full']) .adot { animation: attn 2.4s ease-in-out infinite; }
+  }
+  @keyframes attn { 50% { opacity: 0.4; } }
 
   /* 지금 문서만 밝고, 나머지는 흐리게 이름만 */
   .pill:not(.current):not(.plus) { background: color-mix(in srgb, var(--glass-pill) 70%, transparent); }

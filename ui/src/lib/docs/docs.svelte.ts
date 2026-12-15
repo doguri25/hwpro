@@ -21,6 +21,9 @@ export class DocsStore {
   private off: (() => void) | null = null;
   private disposed = false;
   private askedFatal = new Set<DocId>();
+  /** 저장 상태 묻기: 저장되지 않은 문서가 있을 때만 걸리는 타이머 하나. */
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveMs = 1000;
 
   constructor(backend: Backend, opts: { pollMs?: number } = {}) {
     this.backend = backend;
@@ -92,6 +95,35 @@ export class DocsStore {
     }
   };
 
+  /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. */
+  markEdited = (docId: DocId): void => {
+    const t = this.tab(docId);
+    if (!t || t.status.state !== 'ready') return;
+    if (t.status.save.state === 'saved') t.status.save = { state: 'pending' };
+    this.armSavePoll();
+  };
+
+  /** 받은 원본으로 되돌린다. 돌아온 요약(다시 여는 중 → 준비)으로 같은 탭을 갱신한다. 실패는 던진다. */
+  revertOriginal = async (docId: DocId): Promise<void> => {
+    try {
+      this.applySummary(await this.backend.docRevertOriginal(docId), true);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
+  /** "다른 곳에 저장". 선택을 취소했거나 브라우저(null)면 아무것도 하지 않는다. */
+  saveAs = async (docId: DocId): Promise<void> => {
+    try {
+      const s = await this.backend.saveAsDialog(docId);
+      if (s) this.applySummary(s, false);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
   next = (): void => this.step(1);
   prev = (): void => this.step(-1);
 
@@ -108,6 +140,8 @@ export class DocsStore {
     this.off = null;
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
   };
 
   private step(d: number) {
@@ -129,6 +163,51 @@ export class DocsStore {
     }
   }
 
+  private applySummary(s: DocSummary, reload: boolean) {
+    const t = this.tab(s.docId);
+    if (!t || this.disposed) return;
+    t.name = s.name;
+    t.status = s.status;
+    if (reload) {
+      t.pages = null;
+      this.askedFatal.delete(s.docId);
+    }
+    this.afterStatus(s.docId);
+  }
+
+  private dropIfUnknown(docId: DocId, e: unknown) {
+    if (e instanceof BackendError && e.code === 'UNKNOWN_DOC') this.removeTab(docId);
+  }
+
+  private unsaved(): DocTab[] {
+    return this.tabs.filter((t) => t.status.state === 'ready' && t.status.save.state !== 'saved');
+  }
+
+  /** 저장되지 않은 문서가 있고 타이머가 없으면 건다. 없으면 아무것도 하지 않는다. */
+  private armSavePoll() {
+    if (this.disposed || this.saveTimer !== null || this.unsaved().length === 0) return;
+    this.saveTimer = setTimeout(() => void this.saveTick(), this.saveMs);
+  }
+
+  private async saveTick() {
+    this.saveTimer = null;
+    const targets = this.unsaved().map((t) => t.docId);
+    await Promise.all(
+      targets.map(async (docId) => {
+        try {
+          const s = await this.backend.docStatus(docId);
+          const t = this.tab(docId);
+          if (!t || this.disposed) return;
+          // 여는 중 폴링과 겹치지 않게, 준비된 문서의 상태만 이 길로 받는다.
+          if (t.status.state === 'ready') t.status = s.status;
+        } catch (e) {
+          this.onError(docId, e);
+        }
+      }),
+    );
+    this.armSavePoll();
+  }
+
   private stopPoll(docId: DocId) {
     const t = this.timers.get(docId);
     if (t !== undefined) clearTimeout(t);
@@ -143,11 +222,12 @@ export class DocsStore {
   private afterStatus(docId: DocId) {
     const t = this.tab(docId);
     if (!t || this.disposed) return;
+    this.armSavePoll();
     if (t.status.state === 'opening') {
       this.stopPoll(docId);
       this.timers.set(docId, setTimeout(() => void this.poll(docId), this.pollMs));
     } else if (t.status.state === 'ready') {
-      void this.loadPages(docId);
+      if (!t.pages) void this.loadPages(docId);
     }
   }
 
