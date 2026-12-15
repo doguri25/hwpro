@@ -839,6 +839,15 @@ export function keyAction(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' |
 - U2: (가). 열면 글이 읽히는 크기(창 너비의 56%)로 맞추고, 축소하면 쪽 전체가 보인다. 시안과 달라지는 점이라 사용자에게 알린다.
 - U3: 숨긴다. U4: 처음 화면 글에서 odt를 뺀다(ODT 단계에서 되돌린다). U5: 입력 막대는 보이게 두고 안내 한 줄. U6: 표대로 시작한다.
 
+### 결정: 문서 글꼴 (조율자, 2026-12-15, `docs/dev/글꼴-조사.md`를 읽고)
+
+- T14는 조사 문서 7절의 권고대로 한다. 이 계획서 T14의 `'Noto Serif KR'` 가정은 버린다(명조 목록에서 `Batang`보다 뒤라 싣는 뜻이 없다).
+- 싣는 것: Pretendard 400·700(저자가 낸 woff2 그대로), 구글 폰트판 Batang·Gulim·Dotum의 한글 부분집합 400, `GulimChe`는 Gulim 파일의 별칭. 합 약 2.4MB.
+- 조율자가 원문으로 다시 확인한 것: `google/fonts`의 `ofl/{batang,gulim,dotum}/OFL.txt`와 `METADATA.pb`가 SIL OFL 1.1, 저작권 줄에 예약 글꼴 이름 없음, 추가일 2024-05-15. Pretendard는 OFL 1.1이고 예약 이름 `Pretendard`가 있어 파일을 바꾸지 않고 싣는다.
+- 부분집합 woff2 세 개는 만드는 스크립트와 함께 저장소에 둔다(빌드 때마다 만들지 않는다). 글꼴마다 OFL 원문과 저작권 줄을 앱과 deb에 함께 싣는다.
+- deb에는 `Recommends: fonts-noto-cjk`. `@font-face`는 `font-display: block`, 쪽을 보이기 전에 `document.fonts.load()`로 미리 부른다.
+- 남은 확인: OFL 공식 FAQ의 부분집합 해석, 맥(WKWebView)에서의 동작, 굵게 합성 모양, 굴림체용 고정폭 글꼴. 배포 전 사용 조건 확인 목록에 넣는다.
+
 ## 확인하지 못한 것 (작업 안에 확인 방법을 적어 둠)
 
 - macOS: rhwp 빌드, `malloc_trim`에 해당하는 메모리 반환(`malloc_zone_pressure_relief` 후보), `RunEvent::Opened`, 기본 한글 글꼴 이름(T3·T10·T17).
