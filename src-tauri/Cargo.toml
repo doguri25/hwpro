@@ -15,3 +15,5 @@ tauri-build = { version = "2", features = [] }
 bitgeul-core = { path = "../crates/bitgeul-core" }
 tauri = { version = "2", features = [] }
 serde_json = "1"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
