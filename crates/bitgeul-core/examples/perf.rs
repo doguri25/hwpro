@@ -120,6 +120,8 @@ fn round1(v: f64) -> f64 {
 }
 
 fn main() -> ExitCode {
+    // 앱·개발 서버와 같은 조판이 되게 RHWP_* 환경 변수를 먼저 지운다(스레드를 만들기 전).
+    bitgeul_core::env::scrub_rhwp_env();
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if files.is_empty() {
         eprintln!("사용법: perf <파일>...");

@@ -10,7 +10,7 @@
 pub mod gate;
 pub mod worker;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -44,6 +44,9 @@ struct Entry {
     id: DocId,
     name: String,
     identity: Option<FileIdentity>,
+    /// 연 파일의 정규화 경로. 같은 파일 가리기에서 그 파일이 아직 그대로인지 다시 볼 때만 쓴다.
+    /// 화면부로 보내는 값(`DocSummary` 등)에는 넣지 않는다.
+    canonical: Option<PathBuf>,
     started: Instant,
     shared: Arc<DocShared>,
     /// 작업 스레드로 가는 길. 놓으면 스레드가 끝난다. 스레드가 없으면(열기 전 실패) `None`.
@@ -110,13 +113,18 @@ impl DocManager {
         };
         let mut inner = self.lock();
         inner.reap();
-        // 같은 파일은 (장치, inode)로 가린다. 실패한 문서는 다시 열 수 있게 가리지 않는다.
+        // 같은 파일은 식별자((장치, inode), 크기, 수정 시각)로 가린다. 실패한 문서는 다시 열 수 있게
+        // 가리지 않는다. 식별자가 같아도 그 문서가 기억하는 경로를 다시 stat해 식별자가 여전히
+        // 같을 때만 기존 문서로 본다: 지워진 파일의 inode를 다시 받은 다른 파일이거나 내용이
+        // 바뀐 파일이면 새로 연다.
         if let Some(e) = inner.docs.iter().find(|e| {
-            e.identity == Some(identity) && !matches!(e.shared.phase(), Phase::Failed(_))
+            e.identity == Some(identity)
+                && !matches!(e.shared.phase(), Phase::Failed(_))
+                && e.canonical.as_deref().and_then(fsio::current_identity) == Some(identity)
         }) {
             return e.summary(true);
         }
-        self.start(&mut inner, name, Some(identity), Source::Path(canonical))
+        self.start(&mut inner, name, Some((identity, canonical.clone())), Source::Path(canonical))
     }
 
     /// 바이트로 연다(시험·개발용). 같은 파일 가리기를 하지 않는다.
@@ -187,6 +195,13 @@ impl DocManager {
         self.call(id, None, Job::PanicForTest)
     }
 
+    /// 시험용: 그 문서 엔진의 쪽 캐시 상태(다듬은 횟수, 캐시에 남은 양).
+    #[cfg(any(test, feature = "testkit"))]
+    #[doc(hidden)]
+    pub fn cache_stats_for_test(&self, id: &str) -> Result<crate::engine::CacheStats, ErrorCode> {
+        self.call(id, None, Job::CacheStatsForTest)
+    }
+
     /// 시험용: 그 문서의 작업 스레드를 붙잡는다. 돌아왔을 때 작업 스레드는 걸쇠 안에 있다.
     /// `WorkerLatch::release`나 걸쇠를 버리면 풀린다.
     #[cfg(any(test, feature = "testkit"))]
@@ -223,7 +238,7 @@ impl DocManager {
         &self,
         inner: &mut Inner,
         name: String,
-        identity: Option<FileIdentity>,
+        identity: Option<(FileIdentity, PathBuf)>,
         source: Source,
     ) -> DocSummary {
         inner.next_id += 1;
@@ -248,7 +263,12 @@ impl DocManager {
                 (None, None)
             }
         };
-        let entry = Entry { id, name, identity, started: Instant::now(), shared, jobs, thread };
+        let (identity, canonical) = match identity {
+            Some((identity, canonical)) => (Some(identity), Some(canonical)),
+            None => (None, None),
+        };
+        let entry =
+            Entry { id, name, identity, canonical, started: Instant::now(), shared, jobs, thread };
         let summary = entry.summary(false);
         inner.docs.push(entry);
         summary
@@ -262,6 +282,7 @@ impl DocManager {
             id: format!("d{}", inner.next_id),
             name,
             identity: None,
+            canonical: None,
             started: Instant::now(),
             shared: Arc::new(DocShared::new(Phase::Failed(code))),
             jobs: None,

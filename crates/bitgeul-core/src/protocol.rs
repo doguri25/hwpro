@@ -54,6 +54,63 @@ pub enum ErrorCode {
     Forbidden,
 }
 
+impl ErrorCode {
+    /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
+    pub const ALL: [ErrorCode; 18] = [
+        ErrorCode::NotFound,
+        ErrorCode::ReadFailed,
+        ErrorCode::TooLarge,
+        ErrorCode::EmptyFile,
+        ErrorCode::UnsupportedFormat,
+        ErrorCode::Encrypted,
+        ErrorCode::DrmProtected,
+        ErrorCode::Distribution,
+        ErrorCode::Corrupt,
+        ErrorCode::EnginePanic,
+        ErrorCode::RenderFailed,
+        ErrorCode::PageOutOfRange,
+        ErrorCode::UnknownDoc,
+        ErrorCode::NotReady,
+        ErrorCode::EngineGone,
+        ErrorCode::BadArgs,
+        ErrorCode::UnknownCommand,
+        ErrorCode::Forbidden,
+    ];
+
+    /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
+    const fn ordinal(self) -> usize {
+        match self {
+            ErrorCode::NotFound => 0,
+            ErrorCode::ReadFailed => 1,
+            ErrorCode::TooLarge => 2,
+            ErrorCode::EmptyFile => 3,
+            ErrorCode::UnsupportedFormat => 4,
+            ErrorCode::Encrypted => 5,
+            ErrorCode::DrmProtected => 6,
+            ErrorCode::Distribution => 7,
+            ErrorCode::Corrupt => 8,
+            ErrorCode::EnginePanic => 9,
+            ErrorCode::RenderFailed => 10,
+            ErrorCode::PageOutOfRange => 11,
+            ErrorCode::UnknownDoc => 12,
+            ErrorCode::NotReady => 13,
+            ErrorCode::EngineGone => 14,
+            ErrorCode::BadArgs => 15,
+            ErrorCode::UnknownCommand => 16,
+            ErrorCode::Forbidden => 17,
+        }
+    }
+}
+
+// `ALL`이 선언 순서 그대로이고 빠짐·겹침이 없는지 컴파일 때 본다.
+const _: () = {
+    let mut i = 0;
+    while i < ErrorCode::ALL.len() {
+        assert!(ErrorCode::ALL[i].ordinal() == i);
+        i += 1;
+    }
+};
+
 /// 문서 번호. "d1", "d2", … 실행마다 1부터, 닫은 번호는 다시 쓰지 않는다.
 pub type DocId = String;
 
