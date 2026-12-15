@@ -1,0 +1,14 @@
+# M1 앱은 네트워크로 나가지 않는다. rhwp는 비-wasm 대상에서 ureq(+rustls, aws-lc-sys)를 항상 끌고 오며,
+# 라이브러리 안에서는 CLI용 웹 글꼴 내려받기(renderer::native_webfonts)에서만 부른다.
+# 이 규칙은 우리 코드가 그 입구를 직접 부르는 일을 막는다. 실제로 나가지 않음은 scripts/check-no-network.sh(strace)가 증명한다.
+#
+# 확인한 것(clippy 1.97): disallowed-methods는 rhwp 안의 함수라도 경로로 부르거나 값으로 쓰면 막는다.
+# disallowed-types의 ureq::Agent는 우리 크레이트가 ureq를 직접 의존할 때만 듣는다(지금은 아무도 안 해서 아무 일도 안 하고,
+# 경로를 못 찾아도 경고가 없다). 직접 의존하지 않으면 코드에서 ureq 타입 이름을 쓸 수도 없으니 지금은 문제가 없고,
+# 나중에 누가 ureq를 의존에 더하면 그때부터 막는다(M4 네트워크 모듈만 #[allow]로 푼다).
+disallowed-methods = [
+  { path = "rhwp::renderer::native_webfonts::prepare", reason = "M1 앱은 네트워크를 쓰지 않는다(웹 글꼴 내려받기 입구)" },
+]
+disallowed-types = [
+  { path = "ureq::Agent", reason = "네트워크는 핵심부 네트워크 모듈(M4)만" },
+]
