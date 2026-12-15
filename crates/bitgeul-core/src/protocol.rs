@@ -1,5 +1,6 @@
 //! 화면부와 주고받는 규약 타입. 계획서 "명령 규약" 절의 Rust 타입을 그대로 옮긴다.
-//! 지금은 엔진이 쓰는 타입만 있다(T1). 나머지(`DocSummary`, `CmdError::new` 등)는 T8이 더한다.
+//! T1이 엔진 타입을, T5가 문서 관리자가 쓰는 타입(`DocSummary`, `DocStatus`, `CmdError::new`)을 넣었다.
+//! 명령 인자 타입은 T8이 더한다.
 //! 이름이나 직렬화 모양을 바꾸려면 계획서와 `ui/src/lib/protocol.ts`를 함께 바꾼다.
 
 use serde::{Deserialize, Serialize};
