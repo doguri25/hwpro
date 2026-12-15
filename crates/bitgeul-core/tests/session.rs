@@ -70,7 +70,7 @@ fn settle(m: &DocManager, id: &str) -> DocSummary {
 
 fn assert_ready(s: &DocSummary, pages: u32) {
     match &s.status {
-        DocStatus::Ready { page_count } => assert_eq!(*page_count, pages, "{s:?}"),
+        DocStatus::Ready { page_count, .. } => assert_eq!(*page_count, pages, "{s:?}"),
         other => panic!("Ready여야 한다: {other:?}"),
     }
 }

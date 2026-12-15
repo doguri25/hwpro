@@ -1,16 +1,26 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError } from './backend';
 import type {
+  AlterOp,
   AppInfo,
   Backend,
+  Caret,
+  CaretRect,
   CmdError,
   DocId,
   DocStatus,
   DocSummary,
+  EditCmd,
+  EditResult,
+  FileReport,
+  Motion,
+  Moved,
   OpenStage,
   PageBox,
   PageSvg,
   PagesInfo,
+  Selection,
+  TextPos,
 } from './protocol';
 
 export interface FakeDoc {
@@ -35,6 +45,7 @@ const MESSAGES = {
   PAGE_OUT_OF_RANGE: '없는 쪽입니다.',
   FORBIDDEN: '내부 오류입니다(코드: FORBIDDEN).',
   ENGINE_PANIC: '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.',
+  NOT_EDITABLE: '이 문서는 아직 고칠 수 없습니다.',
 } as const;
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
@@ -82,7 +93,15 @@ export class FakeBackend implements Backend {
     }
     if (e.doc.panicked) return { state: 'failed', error: { code: 'ENGINE_PANIC', message: MESSAGES.ENGINE_PANIC } };
     if (e.doc.error) return { state: 'failed', error: e.doc.error };
-    return { state: 'ready', pageCount: e.doc.pages.length };
+    // 편집 모형은 T12가 넣는다. 지금은 고칠 수 없는 저장된 문서다.
+    return {
+      state: 'ready',
+      pageCount: e.doc.pages.length,
+      revision: 0,
+      editable: { editable: false, reason: null },
+      save: { state: 'saved' },
+      originalKept: false,
+    };
   }
 
   private summary(e: Entry, existing: boolean): DocSummary {
@@ -151,5 +170,74 @@ export class FakeBackend implements Backend {
     return () => {
       this.listeners.delete(cb);
     };
+  }
+
+  // ---- M2 편집·저장: 편집 모형(T12) 전까지는 모두 NOT_EDITABLE로 거절한다 ----
+
+  /** 호출을 기록하고 NOT_EDITABLE로 거절한다. */
+  private refuse(name: string, args: unknown): never {
+    this.record(name, args);
+    throw fail('NOT_EDITABLE');
+  }
+
+  async docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult> {
+    this.refuse('doc_edit', { docId, cmds });
+  }
+
+  async docUndo(docId: DocId): Promise<EditResult | null> {
+    this.refuse('doc_undo', { docId });
+  }
+
+  async docRedo(docId: DocId): Promise<EditResult | null> {
+    this.refuse('doc_redo', { docId });
+  }
+
+  async docCompose(docId: DocId, at: TextPos, text: string): Promise<EditResult> {
+    this.refuse('doc_compose', { docId, at, text });
+  }
+
+  async docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null> {
+    this.refuse('doc_hit', { docId, page, x, y });
+  }
+
+  async docCaret(docId: DocId, pos: TextPos): Promise<CaretRect | null> {
+    this.refuse('doc_caret', { docId, pos });
+  }
+
+  async docSelect(docId: DocId, anchor: TextPos, focus: TextPos): Promise<Selection> {
+    this.refuse('doc_select', { docId, anchor, focus });
+  }
+
+  async docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved> {
+    this.refuse('doc_move', { docId, pos, motion, preferredX });
+  }
+
+  async docText(docId: DocId, from: TextPos, to: TextPos): Promise<string> {
+    this.refuse('doc_text', { docId, from, to });
+  }
+
+  async docRevertOriginal(docId: DocId): Promise<DocSummary> {
+    this.refuse('doc_revert_original', { docId });
+  }
+
+  async saveAsDialog(docId: DocId): Promise<DocSummary | null> {
+    this.record('save_as_dialog', { docId });
+    return null;
+  }
+
+  async devCopyFixture(src: string, dst: string): Promise<void> {
+    this.refuse('dev_copy_fixture', { src, dst });
+  }
+
+  async devInspectFile(path: string): Promise<FileReport> {
+    this.refuse('dev_inspect_file', { path });
+  }
+
+  async devAlterFile(path: string, op: AlterOp): Promise<void> {
+    this.refuse('dev_alter_file', { path, op });
+  }
+
+  async devSaveAs(docId: DocId, path: string): Promise<DocSummary> {
+    this.refuse('dev_save_as', { docId, path });
   }
 }

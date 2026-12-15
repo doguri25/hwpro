@@ -1,0 +1,56 @@
+[
+  {
+    "kind": "InsertText",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "text": "가😀\t"
+  },
+  {
+    "kind": "DeleteRange",
+    "from": {
+      "section": 0,
+      "para": 1,
+      "offset": 3,
+      "cell": []
+    },
+    "to": {
+      "section": 0,
+      "para": 3,
+      "offset": 2,
+      "cell": []
+    }
+  },
+  {
+    "kind": "SplitParagraph",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": [
+        {
+          "control": 0,
+          "cell": 0,
+          "para": 1
+        },
+        {
+          "control": 0,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    }
+  },
+  {
+    "kind": "JoinWithPrevious",
+    "at": {
+      "section": 0,
+      "para": 2,
+      "offset": 0,
+      "cell": []
+    }
+  }
+]

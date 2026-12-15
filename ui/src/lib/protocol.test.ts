@@ -1,14 +1,28 @@
 import { describe, expect, test } from 'vitest';
+import { FakeBackend } from './backend.fake';
 import {
   ERROR_CODES,
+  NOT_EDITABLE_TEXT,
+  SAVE_REASON_TEXT,
+  SAVE_STATE_LABEL,
   isAppInfo,
+  isCaret,
   isCmdError,
   isCmdErrorStrict,
   isDocList,
   isDocSummary,
+  isEditCmd,
+  isEditResult,
   isErrorCodeContract,
+  isFileReport,
+  isMoved,
   isPageSvg,
   isPagesInfo,
+  isSaveState,
+  isSelection,
+  isTextPos,
+  type NotEditableReason,
+  type SaveReason,
 } from './protocol';
 
 // Rust 쪽 계약 JSON(`cargo test -p bitgeul-core --test contract`가 만든다). 파일이 없으면 해당 시험은 건너뛴다.
@@ -26,7 +40,23 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 4 && v.every(isEditCmd)],
+  ['text_pos_cell', isTextPos],
+  ['edit_result', isEditResult],
+  ['selection', isSelection],
+  ['moved', (v) => Array.isArray(v) && v.length > 0 && v.every(isMoved)],
+  ['save_states', (v) => Array.isArray(v) && v.length === 5 && v.every(isSaveState)],
+  ['file_report', isFileReport],
 ];
+
+const READY = {
+  state: 'ready',
+  pageCount: 3,
+  revision: 0,
+  editable: { editable: false, reason: null },
+  save: { state: 'saved' },
+  originalKept: false,
+} as const;
 
 describe('계약 JSON', () => {
   const entries = Object.entries(files);
@@ -54,7 +84,7 @@ describe('타입 가드', () => {
     docId: 'd1',
     name: 'a.hwp',
     format: 'hwp',
-    status: { state: 'ready', pageCount: 3 },
+    status: READY,
     existing: false,
   };
   test('accepts valid DocSummary', () => {
@@ -97,13 +127,15 @@ describe('여분 필드', () => {
     docId: 'd1',
     name: 'a.hwp',
     format: 'hwp',
-    status: { state: 'ready', pageCount: 3 },
+    status: READY,
     existing: false,
   };
   test('엄격한 가드는 어느 층의 여분 필드도 거절한다', () => {
     expect(isCmdErrorStrict({ ...err, extra: 1 })).toBe(false);
     expect(isDocSummary({ ...ok, path: '/home/a.hwp' })).toBe(false);
-    expect(isDocSummary({ ...ok, status: { state: 'ready', pageCount: 3, extra: 1 } })).toBe(false);
+    expect(isDocSummary({ ...ok, status: { ...READY, extra: 1 } })).toBe(false);
+    expect(isDocSummary({ ...ok, status: { ...READY, editable: { ...READY.editable, extra: 1 } } })).toBe(false);
+    expect(isDocSummary({ ...ok, status: { ...READY, save: { state: 'saved', extra: 1 } } })).toBe(false);
     expect(
       isDocSummary({
         ...ok,
@@ -133,5 +165,115 @@ describe('여분 필드', () => {
     expect(isErrorCodeContract(full.slice(1))).toBe(false); // 하나 빠짐
     expect(isErrorCodeContract([...full].reverse())).toBe(false); // 순서가 다름
     expect(isErrorCodeContract([...full, { code: 'NEW_CODE', message: 'x' }])).toBe(false); // 모르는 코드
+  });
+});
+
+describe('M2 편집·저장 타입', () => {
+  const pos = { section: 0, para: 1, offset: 2, cell: [] };
+  const cellPos = { ...pos, cell: [{ control: 0, cell: 1, para: 0 }] };
+  const rect = { page: 0, x: 1.5, y: 2, height: 18 };
+  const ok = { docId: 'd1', name: 'a.hwp', format: 'hwp', existing: false };
+
+  test('isDocStatus는 옛 ready 모양({state, pageCount})을 거절한다', () => {
+    expect(isDocSummary({ ...ok, status: { state: 'ready', pageCount: 3 } })).toBe(false);
+    expect(isDocSummary({ ...ok, status: READY })).toBe(true);
+    expect(
+      isDocSummary({
+        ...ok,
+        status: {
+          ...READY,
+          revision: 4,
+          editable: { editable: false, reason: 'HWPX_NOT_READY' },
+          save: { state: 'needsLocation', reason: 'TEMP_FOLDER' },
+          originalKept: true,
+        },
+      }),
+    ).toBe(true);
+    expect(isDocSummary({ ...ok, status: { ...READY, editable: { editable: false, reason: 'NOPE' } } })).toBe(false);
+    expect(isDocSummary({ ...ok, status: { ...READY, revision: -1 } })).toBe(false);
+    expect(isDocSummary({ ...ok, status: { ...READY, save: { state: 'problem' } } })).toBe(false);
+  });
+
+  test('위치와 명령', () => {
+    expect(isTextPos(pos)).toBe(true);
+    expect(isTextPos(cellPos)).toBe(true);
+    expect(isTextPos({ ...pos, cell: undefined })).toBe(false);
+    expect(isTextPos({ ...pos, cell: [{ control: 0, cell: 1 }] })).toBe(false);
+    expect(isTextPos({ ...pos, offset: 1.5 })).toBe(false);
+    expect(isEditCmd({ kind: 'InsertText', at: pos, text: '가' })).toBe(true);
+    expect(isEditCmd({ kind: 'DeleteRange', from: pos, to: cellPos })).toBe(true);
+    expect(isEditCmd({ kind: 'SplitParagraph', at: pos })).toBe(true);
+    expect(isEditCmd({ kind: 'JoinWithPrevious', at: pos })).toBe(true);
+    expect(isEditCmd({ kind: 'InsertText', at: pos })).toBe(false);
+    expect(isEditCmd({ kind: 'SplitParagraph', at: pos, text: '' })).toBe(false);
+    expect(isEditCmd({ kind: 'Replace', at: pos })).toBe(false);
+  });
+
+  test('결과 타입', () => {
+    expect(isCaret({ pos, rect })).toBe(true);
+    expect(isCaret({ pos, rect: null })).toBe(true);
+    expect(isCaret({ pos })).toBe(false);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2 })).toBe(true);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null } })).toBe(false);
+    const sel = { anchor: pos, focus: cellPos, rects: [{ page: 0, x: 1, y: 2, width: 3, height: 4 }] };
+    expect(isSelection(sel)).toBe(true);
+    expect(isSelection({ ...sel, rects: [{ page: 0, x: 1, y: 2, width: 3 }] })).toBe(false);
+    expect(isMoved({ pos, rect, preferredX: 12.5 })).toBe(true);
+    expect(isMoved({ pos, rect: null, preferredX: null })).toBe(true);
+    expect(isMoved({ pos, rect: null })).toBe(false);
+    expect(isFileReport({ size: 1, sha256: 'ab', pageCount: 1, paragraphs: ['가'] })).toBe(true);
+    expect(isFileReport({ size: 1, sha256: 'ab', pageCount: 1, paragraphs: [1] })).toBe(false);
+  });
+
+  test('저장 상태', () => {
+    for (const s of ['saved', 'pending', 'saving']) expect(isSaveState({ state: s })).toBe(true);
+    expect(isSaveState({ state: 'needsLocation', reason: 'READ_ONLY' })).toBe(true);
+    expect(isSaveState({ state: 'problem', reason: 'ARCHIVE_FAILED' })).toBe(true);
+    expect(isSaveState({ state: 'saved', reason: 'READ_ONLY' })).toBe(false);
+    expect(isSaveState({ state: 'problem', reason: 'NOPE' })).toBe(false);
+    expect(isSaveState({ state: 'done' })).toBe(false);
+  });
+
+  test('문구 표는 이유마다 하나씩', () => {
+    const saveReasons: SaveReason[] = [
+      'READ_ONLY', 'CHANGED_ON_DISK', 'TEMP_FOLDER', 'MISSING', 'NO_LOCATION',
+      'VERIFY_FAILED', 'MERGE_FAILED', 'WRITE_FAILED', 'ARCHIVE_FAILED',
+    ];
+    expect(Object.keys(SAVE_REASON_TEXT).sort()).toEqual([...saveReasons].sort());
+    expect(Object.keys(SAVE_REASON_TEXT)).toHaveLength(9);
+    const notEditable: NotEditableReason[] = ['DISTRIBUTION', 'OLD_FORMAT', 'HWPX_NOT_READY'];
+    expect(Object.keys(NOT_EDITABLE_TEXT).sort()).toEqual([...notEditable].sort());
+    expect(Object.keys(NOT_EDITABLE_TEXT)).toHaveLength(3);
+    expect(SAVE_REASON_TEXT.TEMP_FOLDER).toBe('메일 첨부 같은 임시 폴더의 파일입니다. 남겨 둘 곳에 저장해 주세요.');
+    expect(NOT_EDITABLE_TEXT.HWPX_NOT_READY).toBe('hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다.');
+    expect(SAVE_STATE_LABEL).toEqual({
+      saved: '저장됨',
+      pending: '고치는 중',
+      saving: '저장 중',
+      needsLocation: '저장할 곳 필요',
+      problem: '문제',
+    });
+  });
+});
+
+describe('가짜 백엔드와 새 규약', () => {
+  const READY_FAKE = { ...READY, pageCount: 1 };
+  test('준비된 문서 상태는 엄격한 가드를 통과하고, 편집 명령은 NOT_EDITABLE로 거절한다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const doc = fake.add({ name: 'a.hwp', pages: [{ index: 0, width: 794, height: 1123, pageNumber: 1 }] });
+    expect(isDocSummary(doc)).toBe(true);
+    expect(doc.status).toEqual(READY_FAKE);
+    const pos = { section: 0, para: 0, offset: 0, cell: [] };
+    await expect(fake.docEdit(doc.docId, [{ kind: 'SplitParagraph', at: pos }])).rejects.toMatchObject({
+      code: 'NOT_EDITABLE',
+      message: '이 문서는 아직 고칠 수 없습니다.',
+    });
+    await expect(fake.docUndo(doc.docId)).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+    await expect(fake.docMove(doc.docId, pos, 'docEnd', null)).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+    await expect(fake.devInspectFile('work/a.hwp')).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+    expect(await fake.saveAsDialog(doc.docId)).toBeNull();
+    expect(fake.calls.map((c) => c.name).slice(-5)).toEqual([
+      'doc_edit', 'doc_undo', 'doc_move', 'dev_inspect_file', 'save_as_dialog',
+    ]);
   });
 });

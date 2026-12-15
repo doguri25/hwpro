@@ -4,7 +4,16 @@
   "format": "hwpx",
   "status": {
     "state": "ready",
-    "pageCount": 4
+    "pageCount": 4,
+    "revision": 3,
+    "editable": {
+      "editable": false,
+      "reason": "HWPX_NOT_READY"
+    },
+    "save": {
+      "state": "saved"
+    },
+    "originalKept": false
   },
   "existing": false
 }

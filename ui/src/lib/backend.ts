@@ -3,14 +3,24 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { onDocsAdded } from './native';
 import {
   isCmdError,
+  type AlterOp,
   type AppInfo,
   type Backend,
+  type Caret,
+  type CaretRect,
   type CmdError,
   type DocId,
   type DocSummary,
+  type EditCmd,
+  type EditResult,
   type ErrorCode,
+  type FileReport,
+  type Motion,
+  type Moved,
   type PageSvg,
   type PagesInfo,
+  type Selection,
+  type TextPos,
 } from './protocol';
 
 export type { AppInfo } from './protocol';
@@ -30,6 +40,21 @@ export class BackendError extends Error {
 /** 오류 문구는 규약 표 그대로 핵심부가 준다. 모양을 알 수 없을 때만 쓰는 대비용. */
 function internalError(code: ErrorCode): BackendError {
   return new BackendError({ code, message: `내부 오류입니다(코드: ${code}).` });
+}
+
+/** Tauri 전용 명령(`dispatch` 밖, `src-tauri/src/open.rs`)을 부른다. */
+async function invokeTauri<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(name, args);
+  } catch (e) {
+    throw isCmdError(e) ? new BackendError(e) : internalError('ENGINE_GONE');
+  }
+}
+
+/** 개발 서버 전용 명령(`dev_*`). 배포 앱(Tauri)에서 화면부가 경로를 보내는 일은 없다. */
+async function devCall<T>(name: string, args: unknown): Promise<T> {
+  if (isTauri()) throw internalError('FORBIDDEN');
+  return call<T>(name, args);
 }
 
 async function call<T>(name: string, args: unknown = null): Promise<T> {
@@ -75,18 +100,37 @@ export function createBackend(): Backend {
     },
     openDialog: async () => {
       if (!isTauri()) return [];
-      try {
-        return await invoke<DocSummary[]>('open_dialog');
-      } catch (e) {
-        throw isCmdError(e) ? new BackendError(e) : internalError('ENGINE_GONE');
-      }
+      return invokeTauri<DocSummary[]>('open_dialog');
     },
-    devOpenPath: async (path: string) => {
-      // 배포 앱(Tauri)에서 화면부가 경로를 보내는 일은 없다.
-      if (isTauri()) throw internalError('FORBIDDEN');
-      return call<DocSummary>('doc_open_path', { path });
-    },
+    devOpenPath: (path: string) => devCall<DocSummary>('doc_open_path', { path }),
     onDocsAdded,
+    // ---- M2 편집·저장 ----
+    docEdit: (docId: DocId, cmds: EditCmd[]) => call<EditResult>('doc_edit', { docId, cmds }),
+    docUndo: (docId: DocId) => call<EditResult | null>('doc_undo', { docId }),
+    docRedo: (docId: DocId) => call<EditResult | null>('doc_redo', { docId }),
+    docCompose: (docId: DocId, at: TextPos, text: string) =>
+      call<EditResult>('doc_compose', { docId, at, text }),
+    docHit: (docId: DocId, page: number, x: number, y: number) =>
+      call<Caret | null>('doc_hit', { docId, page, x, y }),
+    docCaret: (docId: DocId, pos: TextPos) => call<CaretRect | null>('doc_caret', { docId, pos }),
+    docSelect: (docId: DocId, anchor: TextPos, focus: TextPos) =>
+      call<Selection>('doc_select', { docId, anchor, focus }),
+    docMove: (docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null) =>
+      call<Moved>('doc_move', { docId, pos, motion, preferredX }),
+    docText: (docId: DocId, from: TextPos, to: TextPos) => call<string>('doc_text', { docId, from, to }),
+    docRevertOriginal: (docId: DocId) => call<DocSummary>('doc_revert_original', { docId }),
+    saveAsDialog: async (docId: DocId) => {
+      if (!isTauri()) return null;
+      return invokeTauri<DocSummary | null>('save_as_dialog', { docId });
+    },
+    devCopyFixture: async (src: string, dst: string) => {
+      await devCall<null>('dev_copy_fixture', { src, dst });
+    },
+    devInspectFile: (path: string) => devCall<FileReport>('dev_inspect_file', { path }),
+    devAlterFile: async (path: string, op: AlterOp) => {
+      await devCall<null>('dev_alter_file', { path, op });
+    },
+    devSaveAs: (docId: DocId, path: string) => devCall<DocSummary>('dev_save_as', { docId, path }),
   };
 }
 

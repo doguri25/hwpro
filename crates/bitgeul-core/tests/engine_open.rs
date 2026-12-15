@@ -6,7 +6,11 @@ use std::sync::Arc;
 use bitgeul_core::engine::cache::{RhwpCacheBudget, SvgCache, MAX_SVG_BYTES, MAX_SVG_PAGES};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{DocFormat, ErrorCode};
-use bitgeul_core::testkit::{encrypted_hwpx_fixture, hwp_fixture, hwpx_fixture, write_fixture_dir};
+use bitgeul_core::testkit::{
+    edit_fixture, edit_fixture_hwpx, encrypted_hwpx_fixture, hwp_fixture, hwpx_fixture,
+    write_fixture_dir, EditFixture,
+};
+use rhwp::DocumentCore;
 
 fn open_ok(bytes: &[u8]) -> DocEngine {
     match DocEngine::open(bytes) {
@@ -209,11 +213,16 @@ fn fixture_dir_has_expected_files() {
         "drm.hwp",
         "fake-zip.hwpx",
         "한글 이름 문서.hwpx",
+        "edit-long.hwp",
+        "edit-table.hwp",
+        "edit-table.hwpx",
+        "edit-footnote.hwp",
+        "edit-header.hwp",
     ] {
         assert!(names.iter().any(|n| n == want), "{want} 없음: {names:?}");
         assert!(dir.join(want).is_file());
     }
-    assert_eq!(written.len(), 10);
+    assert_eq!(written.len(), 15);
 
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
     assert_eq!(open_ok(&read("four-pages.hwp")).page_count(), 4);
@@ -226,6 +235,147 @@ fn fixture_dir_has_expected_files() {
     assert_eq!(open_err(&read("truncated.hwp")), ErrorCode::Corrupt);
     assert_eq!(open_err(&read("drm.hwp")), ErrorCode::DrmProtected);
     assert_eq!(open_err(&read("fake-zip.hwpx")), ErrorCode::UnsupportedFormat);
+    for name in ["edit-long.hwp", "edit-table.hwp", "edit-footnote.hwp", "edit-header.hwp"] {
+        assert_eq!(open_ok(&read(name)).format(), DocFormat::Hwp, "{name}");
+    }
+    assert_eq!(open_ok(&read("edit-table.hwpx")).format(), DocFormat::Hwpx);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+const EDIT_FIXTURES: [EditFixture; 6] = [
+    EditFixture::Plain { pages: 2 },
+    EditFixture::LongParagraph,
+    EditFixture::Table,
+    EditFixture::Footnote,
+    EditFixture::HeaderFooter,
+    EditFixture::TwoSections,
+];
+
+fn core(bytes: &[u8]) -> DocumentCore {
+    DocumentCore::from_bytes(bytes).expect("rhwp로 다시 열기")
+}
+
+#[test]
+fn edit_fixtures_open() {
+    for kind in EDIT_FIXTURES {
+        let hwp = open_ok(&edit_fixture(kind));
+        assert_eq!(hwp.format(), DocFormat::Hwp, "{kind:?}");
+        assert!(hwp.page_count() >= 1, "{kind:?}");
+        let hwpx = open_ok(&edit_fixture_hwpx(kind));
+        assert_eq!(hwpx.format(), DocFormat::Hwpx, "{kind:?}");
+        assert_eq!(hwpx.page_count(), hwp.page_count(), "{kind:?} hwp·hwpx 쪽 수");
+    }
+    assert_eq!(open_ok(&edit_fixture(EditFixture::Plain { pages: 2 })).page_count(), 2);
+
+    for bytes in [edit_fixture(EditFixture::Table), edit_fixture_hwpx(EditFixture::Table)] {
+        let c = core(&bytes);
+        // 문단 1의 표(컨트롤 0)는 칸이 4개다. 칸마다 문단이 하나 이상.
+        for cell in 0..4 {
+            let n = c.get_cell_paragraph_count_native(0, 1, 0, cell).expect("칸 문단 수");
+            assert!(n >= 1, "칸 {cell}");
+        }
+    }
+    for bytes in [edit_fixture(EditFixture::LongParagraph), edit_fixture_hwpx(EditFixture::LongParagraph)] {
+        let c = core(&bytes);
+        assert_eq!(c.get_paragraph_length_native(0, 0).unwrap(), 300);
+    }
+}
+
+/// 본문 문단 글 전체.
+fn body_text(c: &DocumentCore, sec: usize, para: usize) -> String {
+    c.get_text_range_native(sec, para, 0, usize::MAX / 2).expect("본문 글")
+}
+/// 칸 문단 글 전체.
+fn cell_text(c: &DocumentCore, para: usize, path: &[(usize, usize, usize)]) -> String {
+    c.get_text_in_cell_by_path(0, para, path, 0, usize::MAX / 2).expect("칸 글")
+}
+
+/// `testkit::EditFixture` 각 변형의 문서 주석에 적은 번호가 맞는지 본다(hwp·hwpx 모두).
+#[test]
+fn edit_fixture_positions() {
+    let both = |kind| [("hwp", edit_fixture(kind)), ("hwpx", edit_fixture_hwpx(kind))];
+
+    for (fmt, bytes) in both(EditFixture::Plain { pages: 2 }) {
+        let c = core(&bytes);
+        assert_eq!(c.document().sections.len(), 1, "{fmt}");
+        assert_eq!(c.get_paragraph_count_native(0).unwrap(), 20, "{fmt}");
+        assert_eq!(body_text(&c, 0, 0), "빛글 시험 1-1", "{fmt}");
+        assert_eq!(body_text(&c, 0, 1), "빛글 시험 1-2", "{fmt}");
+        assert_eq!(body_text(&c, 0, 10), "빛글 시험 2-1", "{fmt}");
+        // 문단 0에만 구역·단 정의 컨트롤이 있다.
+        assert_eq!(c.document().sections[0].paragraphs[0].controls.len(), 2, "{fmt}");
+        assert!(c.document().sections[0].paragraphs[1].controls.is_empty(), "{fmt}");
+    }
+
+    for (fmt, bytes) in both(EditFixture::LongParagraph) {
+        let c = core(&bytes);
+        assert_eq!(c.get_paragraph_count_native(0).unwrap(), 2, "{fmt}");
+        assert_eq!(body_text(&c, 0, 0), "가나다라마바사아자차".repeat(30), "{fmt}");
+        assert_eq!(body_text(&c, 0, 1), "둘째 문단", "{fmt}");
+        let e = open_ok(&bytes);
+        assert_eq!(e.page_count(), 1, "{fmt}");
+    }
+
+    for (fmt, bytes) in both(EditFixture::Table) {
+        let c = core(&bytes);
+        assert_eq!(c.get_paragraph_count_native(0).unwrap(), 3, "{fmt}");
+        assert_eq!(body_text(&c, 0, 0), "표 앞 문단", "{fmt}");
+        assert_eq!(body_text(&c, 0, 1), "", "{fmt} 표 문단은 글이 없다");
+        assert_eq!(body_text(&c, 0, 2), "표 뒤 문단", "{fmt}");
+        assert_eq!(c.document().sections[0].paragraphs[1].controls.len(), 1, "{fmt} 표 하나");
+        // 칸 0: 문단 0 "칸1", 문단 1 안쪽 표(컨트롤 0), 문단 2 빈 문단.
+        assert_eq!(c.get_cell_paragraph_count_native(0, 1, 0, 0).unwrap(), 3, "{fmt}");
+        assert_eq!(cell_text(&c, 1, &[(0, 0, 0)]), "칸1", "{fmt}");
+        assert_eq!(cell_text(&c, 1, &[(0, 0, 1)]), "", "{fmt}");
+        assert_eq!(cell_text(&c, 1, &[(0, 0, 2)]), "", "{fmt}");
+        assert_eq!(cell_text(&c, 1, &[(0, 0, 1), (0, 0, 0)]), "안칸", "{fmt}");
+        for (cell, want) in [(1, "칸2"), (2, "칸3"), (3, "칸4")] {
+            assert_eq!(c.get_cell_paragraph_count_native(0, 1, 0, cell).unwrap(), 1, "{fmt}");
+            assert_eq!(cell_text(&c, 1, &[(0, cell, 0)]), want, "{fmt}");
+        }
+        assert!(c.get_cell_paragraph_count_native(0, 1, 0, 4).is_err(), "{fmt} 칸은 4개");
+        assert_eq!(open_ok(&bytes).page_count(), 1, "{fmt}");
+    }
+
+    for (fmt, bytes) in both(EditFixture::Footnote) {
+        let c = core(&bytes);
+        assert_eq!(c.get_paragraph_count_native(0).unwrap(), 3, "{fmt}");
+        assert_eq!(body_text(&c, 0, 0), "각주 앞", "{fmt}");
+        assert_eq!(body_text(&c, 0, 1), "각주가 있는 문단", "{fmt}");
+        assert_eq!(body_text(&c, 0, 2), "각주 뒤", "{fmt}");
+        // 문단 1의 컨트롤 0이 각주다. 각주 문단 글은 rhwp가 번호 뒤에 넣는 빈칸 2개 + "각주 글".
+        let info: serde_json::Value =
+            serde_json::from_str(&c.get_footnote_info_native(0, 1, 0).unwrap()).unwrap();
+        assert_eq!(info["texts"], serde_json::json!(["  각주 글"]), "{fmt}");
+        assert_eq!(c.document().sections[0].paragraphs[1].controls.len(), 1, "{fmt}");
+        assert_eq!(open_ok(&bytes).page_count(), 1, "{fmt}");
+    }
+
+    for (fmt, bytes) in both(EditFixture::HeaderFooter) {
+        let c = core(&bytes);
+        assert_eq!(c.get_paragraph_count_native(0).unwrap(), 1, "{fmt}");
+        assert_eq!(body_text(&c, 0, 0), "본문 첫 문단", "{fmt}");
+        // 머리말(양 쪽)은 문단 0의 컨트롤 2(구역 정의·단 정의 다음).
+        let info: serde_json::Value =
+            serde_json::from_str(&c.get_header_footer_native(0, true, 0).unwrap()).unwrap();
+        assert_eq!(info["exists"], true, "{fmt}");
+        assert_eq!(info["text"], "머리말 글", "{fmt}");
+        assert_eq!(info["paraIndex"], 0, "{fmt}");
+        assert_eq!(info["controlIndex"], 2, "{fmt}");
+        assert_eq!(open_ok(&bytes).page_count(), 1, "{fmt}");
+    }
+
+    for (fmt, bytes) in both(EditFixture::TwoSections) {
+        let c = core(&bytes);
+        assert_eq!(c.document().sections.len(), 2, "{fmt}");
+        assert_eq!(c.get_paragraph_count_native(0).unwrap(), 2, "{fmt}");
+        assert_eq!(c.get_paragraph_count_native(1).unwrap(), 2, "{fmt}");
+        assert_eq!(body_text(&c, 0, 0), "첫 구역 문단", "{fmt}");
+        assert_eq!(body_text(&c, 0, 1), "첫 구역 끝 문단", "{fmt}");
+        assert_eq!(body_text(&c, 1, 0), "둘째 구역 문단", "{fmt}");
+        assert_eq!(body_text(&c, 1, 1), "둘째 구역 끝 문단", "{fmt}");
+        // 새 구역은 새 쪽에서 시작한다.
+        assert_eq!(open_ok(&bytes).page_count(), 2, "{fmt}");
+    }
+}

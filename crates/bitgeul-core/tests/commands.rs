@@ -214,7 +214,14 @@ fn open_then_pages_then_svg() {
     assert!(s.doc_id.starts_with('d'));
     assert_eq!(s.name, "four-pages.hwpx");
     let done = settled(&c, &s.doc_id);
-    assert_eq!(done["status"], json!({ "state": "ready", "pageCount": 4 }));
+    assert_eq!(done["status"], json!({
+            "state": "ready",
+            "pageCount": 4,
+            "revision": 0,
+            "editable": { "editable": false, "reason": null },
+            "save": { "state": "saved" },
+            "originalKept": false,
+        }));
     assert_eq!(done["format"], "hwpx");
     // 경로는 화면부로 가지 않는다.
     assert!(!done.to_string().contains(root().to_str().unwrap()));
@@ -404,5 +411,12 @@ fn slow_open_becomes_ready_after_release() {
     slow.entered.lock().unwrap().recv_timeout(SETTLE).unwrap();
     slow.release.send(()).unwrap();
     let v = settled(&core, &s.doc_id);
-    assert_eq!(v["status"], json!({ "state": "ready", "pageCount": 1 }));
+    assert_eq!(v["status"], json!({
+            "state": "ready",
+            "pageCount": 1,
+            "revision": 0,
+            "editable": { "editable": false, "reason": null },
+            "save": { "state": "saved" },
+            "originalKept": false,
+        }));
 }

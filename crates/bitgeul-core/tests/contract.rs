@@ -5,7 +5,10 @@
 use std::path::PathBuf;
 
 use bitgeul_core::protocol::{
-    CmdError, DocFormat, DocStatus, DocSummary, ErrorCode, OpenStage, PageBox, PageSvg, PagesInfo,
+    not_editable_message, save_reason_message, Caret, CaretRect, CellStep, CmdError, DocFormat,
+    DocStatus, DocSummary, EditCmd, EditResult, Editability, ErrorCode, FileReport, Moved,
+    NotEditableReason, OpenStage, PageBox, PageSvg, PagesInfo, SaveReason, SaveState, SelRect,
+    Selection, TextPos,
 };
 use bitgeul_core::AppInfo;
 use serde::Serialize;
@@ -36,13 +39,18 @@ fn opening() -> DocSummary {
         false,
     )
 }
+/// 준비된 문서 상태. M2에서 수정 번호·고칠 수 있는지·저장 상태·원본 보관 여부가 더해졌다.
+fn ready_status() -> DocStatus {
+    DocStatus::Ready {
+        page_count: 4,
+        revision: 3,
+        editable: Editability { editable: false, reason: Some(NotEditableReason::HwpxNotReady) },
+        save: SaveState::Saved,
+        original_kept: false,
+    }
+}
 fn ready() -> DocSummary {
-    summary(
-        "공문.hwpx",
-        Some(DocFormat::Hwpx),
-        DocStatus::Ready { page_count: 4 },
-        false,
-    )
+    summary("공문.hwpx", Some(DocFormat::Hwpx), ready_status(), false)
 }
 fn failed() -> DocSummary {
     summary(
@@ -55,12 +63,77 @@ fn failed() -> DocSummary {
     )
 }
 fn existing() -> DocSummary {
-    summary(
-        "공문.hwpx",
-        Some(DocFormat::Hwpx),
-        DocStatus::Ready { page_count: 4 },
-        true,
-    )
+    summary("공문.hwpx", Some(DocFormat::Hwpx), ready_status(), true)
+}
+
+/// 본문 위치.
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+/// 표 칸 안 위치: 본문 문단 1의 표(컨트롤 0) 칸 0 안 표(컨트롤 0) 칸 0의 문단 0, 글자 2.
+fn cell_pos() -> TextPos {
+    TextPos {
+        section: 0,
+        para: 1,
+        offset: 2,
+        cell: vec![
+            CellStep { control: 0, cell: 0, para: 1 },
+            CellStep { control: 0, cell: 0, para: 0 },
+        ],
+    }
+}
+fn edit_cmds() -> Vec<EditCmd> {
+    vec![
+        EditCmd::InsertText { at: body(1, 2), text: "가😀\t".into() },
+        EditCmd::DeleteRange { from: body(1, 3), to: body(3, 2) },
+        EditCmd::SplitParagraph { at: cell_pos() },
+        EditCmd::JoinWithPrevious { at: body(2, 0) },
+    ]
+}
+fn caret_rect() -> CaretRect {
+    CaretRect { page: 1, x: 96.5, y: 120.25, height: 18.5 }
+}
+fn edit_result() -> EditResult {
+    EditResult {
+        doc_id: "d1".into(),
+        revision: 7,
+        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()) },
+        page_count: 2,
+    }
+}
+fn selection() -> Selection {
+    Selection {
+        anchor: body(1, 0),
+        focus: body(2, 4),
+        rects: vec![
+            SelRect { page: 0, x: 75.5, y: 100.0, width: 600.25, height: 18.5 },
+            SelRect { page: 0, x: 75.5, y: 118.5, width: 40.0, height: 18.5 },
+        ],
+    }
+}
+fn moved_list() -> Vec<Moved> {
+    vec![
+        Moved { pos: body(2, 5), rect: Some(caret_rect()), preferred_x: Some(96.5) },
+        Moved { pos: body(0, 0), rect: None, preferred_x: None },
+    ]
+}
+/// 다섯 상태, 이유가 있는 상태는 이유 하나씩.
+fn save_states() -> Vec<SaveState> {
+    vec![
+        SaveState::Saved,
+        SaveState::Pending,
+        SaveState::Saving,
+        SaveState::NeedsLocation { reason: SaveReason::ReadOnly },
+        SaveState::Problem { reason: SaveReason::VerifyFailed },
+    ]
+}
+fn file_report() -> FileReport {
+    FileReport {
+        size: 12288,
+        sha256: "ab".repeat(32),
+        page_count: 2,
+        paragraphs: vec!["표 앞 문단".into(), "칸1".into(), "".into()],
+    }
 }
 
 fn cases() -> Vec<(&'static str, String)> {
@@ -93,6 +166,13 @@ fn cases() -> Vec<(&'static str, String)> {
         ("cmd_error.json", j(&CmdError::new(ErrorCode::NotReady))),
         ("app_info.json", j(&AppInfo { name: "빛글".into(), version: "0.1.0".into() })),
         ("doc_list.json", j(&vec![ready(), opening(), failed()])),
+        ("edit_cmds.json", j(&edit_cmds())),
+        ("text_pos_cell.json", j(&cell_pos())),
+        ("edit_result.json", j(&edit_result())),
+        ("selection.json", j(&selection())),
+        ("moved.json", j(&moved_list())),
+        ("save_states.json", j(&save_states())),
+        ("file_report.json", j(&file_report())),
         // 모든 오류 코드와 사용자 문구(선언 순서). 코드를 더하거나 문구를 바꾸면 이 파일도 바뀌어야 한다.
         (
             "error_codes.json",
@@ -141,5 +221,137 @@ fn no_stray_contract_files() {
     for entry in std::fs::read_dir(dir()).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(known.contains(&name.as_str()), "모르는 계약 파일: {name}");
+    }
+}
+
+fn stored(name: &str) -> Value {
+    let text = std::fs::read_to_string(dir().join(name))
+        .unwrap_or_else(|e| panic!("{name}을 읽지 못했습니다({e})."));
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn edit_cmds_roundtrip() {
+    // 네 변형 하나씩 + 칸 위치. 파일과 같고, 다시 읽으면 같은 값이다.
+    let cmds = edit_cmds();
+    let file = stored("edit_cmds.json");
+    assert_eq!(serde_json::to_value(&cmds).unwrap(), file);
+    let back: Vec<EditCmd> = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(back, cmds);
+    let kinds: Vec<&str> = file.as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["InsertText", "DeleteRange", "SplitParagraph", "JoinWithPrevious"]);
+
+    let cell_file = stored("text_pos_cell.json");
+    assert_eq!(serde_json::to_value(cell_pos()).unwrap(), cell_file);
+    let back: TextPos = serde_json::from_value(cell_file).unwrap();
+    assert_eq!(back, cell_pos());
+    assert_eq!(back.cell.len(), 2);
+
+    // 결과 값도 다시 읽힌다.
+    let r: EditResult = serde_json::from_value(stored("edit_result.json")).unwrap();
+    assert_eq!(r, edit_result());
+    let s: Selection = serde_json::from_value(stored("selection.json")).unwrap();
+    assert_eq!(s, selection());
+    let m: Vec<Moved> = serde_json::from_value(stored("moved.json")).unwrap();
+    assert_eq!(m, moved_list());
+    let f: FileReport = serde_json::from_value(stored("file_report.json")).unwrap();
+    assert_eq!(f, file_report());
+
+    // 넣을 글이 빠지거나 모르는 종류면 읽지 않는다.
+    assert!(serde_json::from_str::<EditCmd>(r#"{"kind":"InsertText","at":{"section":0,"para":0,"offset":0,"cell":[]}}"#).is_err());
+    assert!(serde_json::from_str::<EditCmd>(r#"{"kind":"Replace"}"#).is_err());
+}
+
+#[test]
+fn ready_summary_has_edit_fields() {
+    let v = stored("doc_summary_ready.json");
+    let status = &v["status"];
+    assert_eq!(status["state"], "ready");
+    assert_eq!(status["pageCount"], 4);
+    assert_eq!(status["revision"], 3);
+    assert_eq!(status["editable"], serde_json::json!({"editable": false, "reason": "HWPX_NOT_READY"}));
+    assert_eq!(status["save"], serde_json::json!({"state": "saved"}));
+    assert_eq!(status["originalKept"], false);
+    let mut keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["editable", "originalKept", "pageCount", "revision", "save", "state"]);
+    let back: DocSummary = serde_json::from_value(v).unwrap();
+    assert_eq!(back, ready());
+    // 옛 모양(pageCount만)은 더 읽히지 않는다.
+    assert!(serde_json::from_str::<DocStatus>(r#"{"state":"ready","pageCount":4}"#).is_err());
+}
+
+#[test]
+fn save_states_match_json() {
+    let file = stored("save_states.json");
+    assert_eq!(
+        file,
+        serde_json::json!([
+            {"state": "saved"},
+            {"state": "pending"},
+            {"state": "saving"},
+            {"state": "needsLocation", "reason": "READ_ONLY"},
+            {"state": "problem", "reason": "VERIFY_FAILED"},
+        ])
+    );
+    let back: Vec<SaveState> = serde_json::from_value(file).unwrap();
+    assert_eq!(back, save_states());
+
+    // 이유 이름과 문구(계획서 "이유 문구" 표).
+    let reasons = [
+        (SaveReason::ReadOnly, "READ_ONLY", "읽기 전용이라 그 자리에 저장할 수 없습니다. 다른 곳에 저장해 주세요."),
+        (SaveReason::ChangedOnDisk, "CHANGED_ON_DISK", "다른 프로그램이 이 파일을 바꿨습니다. 덮어쓰지 않았습니다. 다른 곳에 저장해 주세요."),
+        (SaveReason::TempFolder, "TEMP_FOLDER", "메일 첨부 같은 임시 폴더의 파일입니다. 남겨 둘 곳에 저장해 주세요."),
+        (SaveReason::Missing, "MISSING", "파일이 옮겨졌거나 지워졌습니다. 다른 곳에 저장해 주세요."),
+        (SaveReason::NoLocation, "NO_LOCATION", "저장할 곳이 정해지지 않은 문서입니다. 다른 곳에 저장해 주세요."),
+        (SaveReason::VerifyFailed, "VERIFY_FAILED", "저장본을 확인하다 차이를 찾아 저장하지 않았습니다. 받은 파일은 그대로입니다."),
+        (SaveReason::MergeFailed, "MERGE_FAILED", "원본을 보존하며 저장할 수 없는 변경입니다. 받은 파일은 그대로입니다."),
+        (SaveReason::WriteFailed, "WRITE_FAILED", "파일을 쓰지 못했습니다. 받은 파일은 그대로입니다."),
+        (SaveReason::ArchiveFailed, "ARCHIVE_FAILED", "받은 원본을 보관하지 못해 저장하지 않았습니다."),
+    ];
+    for (r, name, text) in reasons {
+        assert_eq!(serde_json::to_value(r).unwrap(), name);
+        assert_eq!(save_reason_message(r), text);
+    }
+    let not_editable = [
+        (NotEditableReason::Distribution, "DISTRIBUTION", "배포용 문서라 고칠 수 없습니다."),
+        (NotEditableReason::OldFormat, "OLD_FORMAT", "이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다."),
+        (NotEditableReason::HwpxNotReady, "HWPX_NOT_READY", "hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다."),
+    ];
+    for (r, name, text) in not_editable {
+        assert_eq!(serde_json::to_value(r).unwrap(), name);
+        assert_eq!(not_editable_message(r), text);
+    }
+}
+
+#[test]
+fn error_codes_json_lists_all() {
+    let file = stored("error_codes.json");
+    let codes: Vec<String> = file
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["code"].as_str().unwrap().to_owned())
+        .collect();
+    let all: Vec<String> = ErrorCode::ALL
+        .iter()
+        .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes, all, "순서 = ErrorCode::ALL");
+    // 새 코드 5개는 옛 코드 뒤 끝에 붙는다.
+    assert_eq!(
+        &codes[codes.len() - 5..],
+        ["NOT_EDITABLE", "BAD_POSITION", "EDIT_FAILED", "NO_ORIGINAL", "WRITE_FAILED"]
+    );
+    assert_eq!(codes[17], "FORBIDDEN", "옛 코드 순서는 그대로");
+    let messages = [
+        (ErrorCode::NotEditable, "이 문서는 아직 고칠 수 없습니다."),
+        (ErrorCode::BadPosition, "커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요."),
+        (ErrorCode::EditFailed, "이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다."),
+        (ErrorCode::NoOriginal, "받은 원본을 보관함에서 찾을 수 없습니다."),
+        (ErrorCode::WriteFailed, "파일을 쓰지 못했습니다. 디스크 공간과 권한을 확인해 주세요."),
+    ];
+    for (code, text) in messages {
+        assert_eq!(CmdError::new(code).message, text);
     }
 }
