@@ -318,3 +318,160 @@ fn utf16_wide_chars_use_scalar_offsets() {
     let err = e.apply(&[insert(cp(1, 0, 5), "x")], 0).unwrap_err();
     assert_eq!(err.code, ErrorCode::BadPosition);
 }
+
+// ---- 개체를 지키는 지우기(T2b), 칸 안 ----
+//
+// `cell_object_fixture()`: 칸 0 문단 0 "칸1" + 안쪽 표가 글 끝(2), 칸 0 문단 1 빈 문단;
+// 칸 1 "칸2" + 그림 처음(0); 칸 2 "칸3" + 그림 가운데(1); 칸 3 "칸4" + 그림 끝(2).
+
+use bitgeul_core::testkit::cell_object_fixture;
+
+fn cell_objects() -> DocEngine {
+    DocEngine::open(&cell_object_fixture()).expect("열기")
+}
+
+fn obj_kind(c: &Control) -> char {
+    match c {
+        Control::Table(_) => 'T',
+        Control::Picture(_) => 'P',
+        _ => '?',
+    }
+}
+
+/// 칸마다, 칸 문단마다 (글, [(개체 종류, 글 위치)]). 안쪽 표 칸 글도 덧붙인다.
+#[allow(clippy::type_complexity)]
+fn cell_snap(e: &DocEngine) -> (Vec<Vec<(String, Vec<(char, usize)>)>>, Vec<String>) {
+    let cells = (0..4)
+        .map(|c| {
+            cell_paras(e, c)
+                .iter()
+                .map(|p| {
+                    let kinds = p.controls.iter().map(obj_kind);
+                    let objs = kinds.zip(p.control_text_positions()).collect();
+                    (p.text.clone(), objs)
+                })
+                .collect()
+        })
+        .collect();
+    let inner = cell_paras(e, 0)
+        .iter()
+        .flat_map(|p| &p.controls)
+        .filter_map(|c| match c {
+            Control::Table(t) => Some(t.cells[0].paragraphs[0].text.clone()),
+            _ => None,
+        })
+        .collect();
+    (cells, inner)
+}
+
+fn cell_round_trip(cmds: &[EditCmd], check: impl Fn(&DocEngine)) {
+    let mut e = cell_objects();
+    let start = cell_snap(&e);
+    let n = top_count(&e);
+    e.apply(cmds, 0).unwrap_or_else(|err| panic!("{cmds:?}: {err:?}"));
+    let after = cell_snap(&e);
+    check(&e);
+    assert_eq!(top_count(&e), n);
+    e.undo(10_000).unwrap().expect("되돌림");
+    assert_eq!(cell_snap(&e), start, "{cmds:?}: 되돌리면 처음과 같다");
+    e.redo(20_000).unwrap().expect("다시 함");
+    assert_eq!(cell_snap(&e), after, "{cmds:?}: 다시 하면 실행 뒤와 같다");
+    e.undo(30_000).unwrap().expect("다시 되돌림");
+    assert_eq!(cell_snap(&e), start, "{cmds:?}: 두 번째 되돌림");
+}
+
+/// 칸 `cell` 문단 `para`의 (글, 개체).
+fn cell_para(e: &DocEngine, cell: usize, para: usize) -> (String, Vec<(char, usize)>) {
+    cell_snap(e).0[cell][para].clone()
+}
+
+fn s(t: &str, objs: &[(char, usize)]) -> (String, Vec<(char, usize)>) {
+    (t.to_string(), objs.to_vec())
+}
+
+#[test]
+fn cell_object_fixture_layout() {
+    let e = cell_objects();
+    let (cells, inner) = cell_snap(&e);
+    assert_eq!(cells[0], vec![s("칸1", &[('T', 2)]), s("", &[])]);
+    assert_eq!(cells[1], vec![s("칸2", &[('P', 0)])]);
+    assert_eq!(cells[2], vec![s("칸3", &[('P', 1)])]);
+    assert_eq!(cells[3], vec![s("칸4", &[('P', 2)])]);
+    assert_eq!(inner, vec!["안칸".to_string()]);
+}
+
+#[test]
+fn cell_insert_then_undo_keeps_objects() {
+    for (at, cell, want) in [
+        (cp(0, 0, 2), 0, s("칸1가", &[('T', 3)])),
+        (cp(1, 0, 0), 1, s("가칸2", &[('P', 1)])),
+        (cp(2, 0, 1), 2, s("칸가3", &[('P', 2)])),
+        (cp(3, 0, 2), 3, s("칸4가", &[('P', 3)])),
+    ] {
+        cell_round_trip(&[insert(at.clone(), "가")], |e| {
+            assert_eq!(cell_para(e, cell, 0), want, "{at:?}");
+        });
+    }
+}
+
+#[test]
+fn cell_delete_one_char_beside_object_keeps_it() {
+    for (from, to, cell, want) in [
+        (cp(0, 0, 1), cp(0, 0, 2), 0, s("칸", &[('T', 1)])), // 끝 표 바로 앞(Backspace)
+        (cp(1, 0, 0), cp(1, 0, 1), 1, s("2", &[('P', 0)])), // 처음 그림 바로 뒤(Delete)
+        (cp(2, 0, 0), cp(2, 0, 1), 2, s("3", &[('P', 0)])), // 가운데 그림 바로 앞
+        (cp(2, 0, 1), cp(2, 0, 2), 2, s("칸", &[('P', 1)])), // 가운데 그림 바로 뒤
+        (cp(3, 0, 1), cp(3, 0, 2), 3, s("칸", &[('P', 1)])), // 끝 그림 바로 앞
+    ] {
+        cell_round_trip(&[delete(from.clone(), to.clone())], |e| {
+            assert_eq!(cell_para(e, cell, 0), want, "{from:?}-{to:?}");
+        });
+    }
+}
+
+#[test]
+fn cell_delete_whole_text_keeps_boundary_object() {
+    for (cell, want) in [
+        (0, s("", &[('T', 0)])),
+        (1, s("", &[('P', 0)])),
+        (2, s("", &[])), // 가운데 그림은 안쪽이라 함께 지워진다
+        (3, s("", &[('P', 0)])),
+    ] {
+        cell_round_trip(&[delete(cp(cell, 0, 0), cp(cell, 0, 2))], |e| {
+            assert_eq!(cell_para(e, cell as usize, 0), want, "칸 {cell}");
+        });
+    }
+}
+
+#[test]
+fn cell_multi_paragraph_delete_keeps_and_deletes_by_rule() {
+    // 칸 0: 문단 0 끝의 안쪽 표가 a 자리(2) → 남는다.
+    cell_round_trip(&[insert(cp(0, 1, 0), "가나"), delete(cp(0, 0, 2), cp(0, 1, 1))], |e| {
+        assert_eq!(cell_snap(e).0[0], vec![s("칸1나", &[('T', 2)])]);
+    });
+    // a(1) < 2 이면 안쪽 표는 범위 안이라 지워진다.
+    cell_round_trip(&[delete(cp(0, 0, 1), cp(0, 1, 0))], |e| {
+        assert_eq!(cell_snap(e).0[0], vec![s("칸", &[])]);
+    });
+    // 끝 문단 끝의 그림(b = 문단 끝)은 남는다: 칸 3 "칸4"+그림을 나눈 뒤 (0,1)~(1,끝).
+    cell_round_trip(&[split(cp(3, 0, 1)), delete(cp(3, 0, 1), cp(3, 1, 1))], |e| {
+        assert_eq!(cell_snap(e).0[3], vec![s("칸", &[('P', 1)])]);
+    });
+}
+
+#[test]
+fn cell_split_and_join_keep_objects() {
+    for at in [cp(0, 0, 2), cp(0, 0, 1), cp(1, 0, 0), cp(2, 0, 1), cp(3, 0, 2)] {
+        cell_round_trip(&[split(at.clone())], |e| {
+            let count: usize = cell_snap(e).0.iter().flatten().map(|p| p.1.len()).sum();
+            assert_eq!(count, 4, "{at:?}");
+        });
+    }
+    // 끝에 안쪽 표가 있는 문단 0에 빈 문단 1을 합친다. 되돌리면 표가 문단 0에 그대로 있다.
+    cell_round_trip(&[join(cp(0, 1, 0))], |e| {
+        assert_eq!(cell_snap(e).0[0], vec![s("칸1", &[('T', 2)])]);
+    });
+    cell_round_trip(&[delete(cp(0, 0, 2), cp(0, 1, 0))], |e| {
+        assert_eq!(cell_snap(e).0[0], vec![s("칸1", &[('T', 2)])]);
+    });
+}

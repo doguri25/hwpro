@@ -43,17 +43,13 @@ fn put(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineEr
     }
 }
 
-/// `at`부터 `len`글자를 지운다(같은 문단 안).
+/// `at`부터 `len`글자를 지운다(같은 문단 안). 글만 지운다: 같은 자리의 표·그림·구역 정의는 남는다.
 fn take(core: &mut DocumentCore, at: &TextPos, len: u32) -> Result<(), EngineError> {
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
-    let end = o + len as usize;
     if at.cell.is_empty() {
-        core.delete_range_native(s, p, o, p, end, None)
-            .map(drop)
-            .map_err(rhwp_err("조합 지우기"))
+        core.delete_text_native(s, p, o, len as usize).map(drop).map_err(rhwp_err("조합 지우기"))
     } else {
-        let cp = at.cell.last().map_or(0, |c| c.para as usize);
-        core.delete_range_in_cell_by_path(s, p, &cell_path(at), cp, o, cp, end)
+        core.delete_text_in_cell_by_path(s, p, &cell_path(at), o, len as usize)
             .map(drop)
             .map_err(rhwp_err("조합 칸 지우기"))
     }

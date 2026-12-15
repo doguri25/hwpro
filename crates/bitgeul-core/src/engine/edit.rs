@@ -6,8 +6,13 @@
 //! - 명령의 모든 위치가 칸 안이면 `cell.rs`로 넘긴다(본문·칸이 섞이면 `BAD_POSITION`).
 //! - rhwp 결과 JSON은 읽지 않는다(성공·실패만). 결과 커서는 "편집 모형" 규칙으로 계산한다.
 //! - 편집 지도는 rhwp를 부르기 직전에 `touch`(처음이면 항등 지도)하고, 성공한 뒤에 갱신한다.
+//! - 개체를 지키는 지우기(T2b): 범위 경계(`from`의 글 위치 a, `to`의 글 위치 b)에 붙은 표·그림은 글 지우기로
+//!   지우지 않는다. rhwp 글자 축 범위 지우기가 경계 개체를 건드리지 않으면 그대로 쓰고, 건드리면
+//!   `plan_protected_delete`의 계획대로 합치기 + 안쪽 개체 지우기 + 글만 지우기로 풀어 쓴다.
+//!   넣기 되돌리기(`Undo::Delete`)는 늘 글만 지운다.
 
-use rhwp::model::paragraph::ParaMeta;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::{ParaMeta, Paragraph};
 use rhwp::{DocumentCore, HwpError};
 
 use super::caret::{cmp_pos, same_container};
@@ -201,21 +206,36 @@ pub(crate) fn exec(
                 // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록).
                 return exec(core, journal, &EditCmd::JoinWithPrevious { at: to.clone() });
             }
+            let plan = plan_protected_delete(
+                &core.document().sections[s(from)].paragraphs,
+                (from.para, from.offset),
+                (to.para, to.offset),
+                false,
+            )?;
             let undo = capture_delete(core, from, to)?;
             touch(core, journal, from.section)?;
-            let deleted = core.delete_range_native(
-                s(from),
-                from.para as usize,
-                from.offset as usize,
-                to.para as usize,
-                to.offset as usize,
-                None,
-            );
-            if let Err(e) = deleted {
+            let deleted = match &plan {
+                None => core
+                    .delete_range_native(
+                        s(from),
+                        from.para as usize,
+                        from.offset as usize,
+                        to.para as usize,
+                        to.offset as usize,
+                        None,
+                    )
+                    .map(drop)
+                    .map_err(|e| (rhwp_err("지우기")(e), false)),
+                Some(plan) => delete_protected(core, from, to, plan),
+            };
+            if let Err((e, changed)) = deleted {
                 if let Undo::Fragment { frag, .. } = undo {
+                    if changed {
+                        restore_after_failure(core, frag);
+                    }
                     core.discard_delete_fragment_native(frag);
                 }
-                return Err(rhwp_err("지우기")(e));
+                return Err(e);
             }
             journal.remove(from.section, from.para, to.para);
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
@@ -230,17 +250,237 @@ pub(crate) fn exec(
         }
         EditCmd::JoinWithPrevious { at: p } => {
             let prev_len = body_para_len(core, p.section, p.para - 1)?;
-            let meta = core.document().sections[s(p)].paragraphs[p.para as usize].capture_meta();
-            touch(core, journal, p.section)?;
-            core.merge_paragraph_native(s(p), p.para as usize).map_err(rhwp_err("합치기"))?;
-            journal.join(p.section, p.para);
+            let paragraphs = &core.document().sections[s(p)].paragraphs;
+            let meta = paragraphs[p.para as usize].capture_meta();
             let caret = at(p, p.para - 1, prev_len);
-            Ok(Applied {
-                forward: cmd.clone(),
-                undo: Undo::Split { at: caret.clone(), meta },
-                caret,
-            })
+            // 앞 문단 끝에 개체가 있으면 다시 나눌 때 그 개체가 뒤 문단으로 넘어가므로 조각으로 되돌린다.
+            let undo = if has_control_at_end(&paragraphs[p.para as usize - 1]) {
+                let frag = core
+                    .capture_delete_range_native(s(p), p.para as usize - 1, p.para as usize)
+                    .map_err(rhwp_err("조각 잡기"))?;
+                Undo::Fragment { section: p.section, frag }
+            } else {
+                Undo::Split { at: caret.clone(), meta }
+            };
+            touch(core, journal, p.section)?;
+            if let Err(e) = core.merge_paragraph_native(s(p), p.para as usize) {
+                discard_undo(core, &undo);
+                return Err(rhwp_err("합치기")(e));
+            }
+            journal.join(p.section, p.para);
+            Ok(Applied { forward: cmd.clone(), undo, caret })
         }
+    }
+}
+
+/// 개체를 지키는 지우기 계획. 범위의 문단들을 첫 문단으로 합친 뒤(합치기는 컨트롤을 차례대로 잇는다)
+/// 그 문단에서 `interior` 컨트롤을 지우고 글 `[a, end)`만 지운다.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Protected {
+    /// 합친 문단에서 함께 지울 표·그림: (컨트롤 번호, 표인가). 번호 오름차순.
+    pub interior: Vec<(usize, bool)>,
+    /// 합친 문단에서 지울 글의 끝(스칼라 수).
+    pub end: u32,
+}
+
+/// 글 지우기가 함께 지우는 개체(rhwp 글자 축 범위 지우기가 지우는 종류).
+fn is_object(c: &Control) -> bool {
+    matches!(c, Control::Table(_) | Control::Picture(_))
+}
+
+/// rhwp `Paragraph::is_split_movable_control`(pub(crate))과 같은 판정.
+fn is_split_movable(c: &Control) -> bool {
+    matches!(
+        c,
+        Control::Shape(_)
+            | Control::Table(_)
+            | Control::Picture(_)
+            | Control::Equation(_)
+            | Control::Form(_)
+            | Control::Footnote(_)
+            | Control::Endnote(_)
+            | Control::AutoNumber(_)
+            | Control::CharOverlap(_)
+            | Control::Ruby(_)
+    )
+}
+
+fn has_fields(p: &Paragraph) -> bool {
+    !p.field_ranges.is_empty()
+        || !p.orphan_field_ends.is_empty()
+        || p.controls.iter().any(|c| matches!(c, Control::Field(_)))
+}
+
+fn para_text_len(p: &Paragraph) -> usize {
+    p.text.chars().count()
+}
+
+/// 컨트롤마다 글 위치(없으면 글 끝).
+fn positions_of(p: &Paragraph) -> Vec<usize> {
+    let pos = p.control_text_positions();
+    let len = para_text_len(p);
+    (0..p.controls.len()).map(|i| pos.get(i).copied().unwrap_or(len)).collect()
+}
+
+/// 문단 글 끝 자리에 컨트롤이 있는가(나누면 그 컨트롤이 뒤 문단으로 넘어간다).
+pub(crate) fn has_control_at_end(p: &Paragraph) -> bool {
+    let len = para_text_len(p);
+    positions_of(p).contains(&len)
+}
+
+fn unsupported_boundary() -> EngineError {
+    EngineError::edit_failed("개체가 붙은 경계를 지키며 지울 수 없는 범위(필드·같은 자리의 여러 개체·사이 문단의 다른 개체)")
+}
+
+/// 범위 `[(p1,a), (p2,b))`(컨테이너 문단들 `paras` 기준)를 rhwp 글자 축 범위 지우기로 지우면 경계의
+/// 표·그림(`p1`의 a 자리, `p2`의 b 자리)이 지워지는가. 지워지지 않으면 `None`(지금처럼 rhwp로 지운다).
+/// 지워지면 경계를 지키는 계획을 돌려주고, 계획대로 할 수 없으면 `EDIT_FAILED`(문서를 바꾸기 전).
+///
+/// rhwp 규칙(text_editing.rs `delete_paragraph_boundary`·`delete_cell_range`): 첫 문단은 `a <= at`
+/// (한 문단이면 `at < b`도), 끝 문단은 `at < b` 또는 (`at == b`이고 b가 문단 끝)인 표·그림을 지운다.
+/// 계획의 안쪽 = 첫 문단 `a < at`(한 문단이면 `at < b`도), 사이 문단 전부, 끝 문단 `at < b`.
+/// 거절 조건은 rhwp가 같은 선택을 거절하는 조건(`boundary_controls_to_delete`,
+/// `cell_boundary_has_objects`)을 안쪽 선택에 그대로 적용하고, 사이 문단에 표·그림 말고 다른
+/// 컨트롤이나 필드·범위 표지가 있으면 거절한다(합치기로 풀어 쓰면 rhwp와 달리 남기 때문).
+pub(crate) fn plan_protected_delete(
+    paras: &[Paragraph],
+    (p1, a): (u32, u32),
+    (p2, b): (u32, u32),
+    in_cell: bool,
+) -> Result<Option<Protected>, EngineError> {
+    let (p1, a, p2, b) = (p1 as usize, a as usize, p2 as usize, b as usize);
+    let (Some(first), Some(last)) = (paras.get(p1), paras.get(p2)) else {
+        return Err(EngineError::bad_position());
+    };
+    let object_at = |p: &Paragraph, at: usize| {
+        p.controls.iter().zip(positions_of(p)).any(|(c, pos)| is_object(c) && pos == at)
+    };
+    let threatened = object_at(first, a) || (b >= para_text_len(last) && object_at(last, b));
+    if !threatened {
+        return Ok(None);
+    }
+    let mut interior = Vec::new();
+    let mut base = 0usize;
+    let mut end = b;
+    for (p, para) in paras.iter().enumerate().take(p2 + 1).skip(p1) {
+        let positions = positions_of(para);
+        let middle = p != p1 && p != p2;
+        let mut selected = Vec::new();
+        for (i, (c, &at)) in para.controls.iter().zip(&positions).enumerate() {
+            let inside = match (p == p1, p == p2) {
+                (true, true) => a < at && at < b,
+                (true, false) => a < at,
+                (false, true) => at < b,
+                (false, false) => true,
+            };
+            if !inside {
+                continue;
+            }
+            if middle && !is_object(c) {
+                return Err(unsupported_boundary());
+            }
+            if is_object(c) {
+                interior.push((base + i, matches!(c, Control::Table(_))));
+            }
+            selected.push(i);
+        }
+        if middle {
+            if has_fields(para) || !para.range_tags.is_empty() || !para.markpen_marks.is_empty() {
+                return Err(unsupported_boundary());
+            }
+        } else if !selection_supported(para, &positions, &selected, in_cell) {
+            return Err(unsupported_boundary());
+        }
+        base += para.controls.len();
+        if p < p2 {
+            end += para_text_len(para);
+        }
+    }
+    Ok(Some(Protected { interior, end: end as u32 }))
+}
+
+/// rhwp가 같은 선택을 받아들이는가(본문 `boundary_controls_to_delete`, 칸 `cell_boundary_has_objects`).
+fn selection_supported(
+    para: &Paragraph,
+    positions: &[usize],
+    selected: &[usize],
+    in_cell: bool,
+) -> bool {
+    let shares_position = |i: usize| {
+        para.controls.iter().enumerate().any(|(other, c)| {
+            other != i && is_split_movable(c) && positions[other] == positions[i]
+        })
+    };
+    if in_cell {
+        let selected: Vec<usize> = selected
+            .iter()
+            .copied()
+            .filter(|&i| {
+                !matches!(
+                    para.controls[i],
+                    Control::SectionDef(_) | Control::ColumnDef(_) | Control::Field(_)
+                )
+            })
+            .collect();
+        if !selected.iter().any(|&i| is_object(&para.controls[i])) {
+            return true;
+        }
+        if !para.range_tags.is_empty() || !para.markpen_marks.is_empty() || has_fields(para) {
+            return false;
+        }
+        return selected.iter().all(|&i| is_object(&para.controls[i]) && !shares_position(i));
+    }
+    let selected: Vec<usize> =
+        selected.iter().copied().filter(|&i| is_split_movable(&para.controls[i])).collect();
+    if selected.is_empty() {
+        return true;
+    }
+    if has_fields(para) {
+        return false;
+    }
+    selected.iter().all(|&i| {
+        matches!(
+            para.controls[i],
+            Control::Table(_)
+                | Control::Picture(_)
+                | Control::Shape(_)
+                | Control::Equation(_)
+                | Control::Footnote(_)
+                | Control::Endnote(_)
+                | Control::Form(_)
+        ) && !shares_position(i)
+    })
+}
+
+/// 본문에서 계획대로 지운다: 문단 합치기 → 안쪽 표·그림 지우기 → 글만 지우기.
+/// 실패하면 오류와, 그 전에 문서를 바꿨는지를 돌려준다.
+fn delete_protected(
+    core: &mut DocumentCore,
+    from: &TextPos,
+    to: &TextPos,
+    plan: &Protected,
+) -> Result<(), (EngineError, bool)> {
+    let (s, p) = (from.section as usize, from.para as usize);
+    let mut changed = false;
+    for _ in from.para..to.para {
+        core.merge_paragraph_native(s, p + 1).map_err(|e| (rhwp_err("지우기: 합치기")(e), changed))?;
+        changed = true;
+    }
+    for &(i, _) in plan.interior.iter().rev() {
+        core.delete_control_native(s, p, i).map_err(|e| (rhwp_err("지우기: 개체")(e), changed))?;
+        changed = true;
+    }
+    if plan.end > from.offset {
+        core.delete_text_native(s, p, from.offset as usize, (plan.end - from.offset) as usize)
+            .map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
+    }
+    Ok(())
+}
+
+/// 개체를 지키는 지우기가 중간에 실패했을 때 잡아 둔 조각으로 문단들을 되살린다(되살리지 못하면 로그만).
+pub(crate) fn restore_after_failure(core: &mut DocumentCore, frag: u32) {
+    if let Err(e) = core.restore_delete_fragment_native(frag) {
+        eprintln!("빛글: 실패한 지우기 되살리기 실패: {e}");
     }
 }
 
@@ -307,17 +547,18 @@ pub(crate) fn exec_undo(
             if from == to {
                 return Ok(from.clone());
             }
+            // 넣은 글만 지운다(같은 자리의 개체는 남긴다). 넣기는 한 문단 안이다.
+            if from.para != to.para || to.offset < from.offset {
+                return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 문단이 아님"));
+            }
             touch(core, journal, from.section)?;
-            core.delete_range_native(
+            core.delete_text_native(
                 from.section as usize,
                 from.para as usize,
                 from.offset as usize,
-                to.para as usize,
-                to.offset as usize,
-                None,
+                (to.offset - from.offset) as usize,
             )
             .map_err(rhwp_err("되돌리기: 지우기"))?;
-            journal.remove(from.section, from.para, to.para);
             Ok(from.clone())
         }
         Undo::Reinsert { at: start, pieces } => {

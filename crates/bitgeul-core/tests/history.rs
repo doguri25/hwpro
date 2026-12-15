@@ -367,3 +367,69 @@ fn cell_edit_undo_redo() {
     assert_eq!(r.caret.pos, TextPos { offset: 3, ..at });
     assert_eq!(len(&cell_text(&e, 1)), 4);
 }
+
+// ---- 개체를 지키는 지우기(T2b) ----
+
+fn objects_engine() -> DocEngine {
+    use bitgeul_core::testkit::{object_fixture, ObjectKind};
+    DocEngine::open(&object_fixture(ObjectKind::Table)).expect("열기")
+}
+
+/// 문단마다 컨트롤 수와 글 위치.
+fn controls(e: &DocEngine) -> Vec<Vec<usize>> {
+    e.core_for_test().document().sections[0]
+        .paragraphs
+        .iter()
+        .map(|p| p.control_text_positions())
+        .collect()
+}
+
+/// 경계 표를 지키며 지운 것은 문단 조각으로 되돌리고, 되돌리기·다시 하기를 거듭해도 표가 남는다.
+#[test]
+fn protected_delete_undo_redo() {
+    let mut e = objects_engine();
+    let start = (content(&e), controls(&e));
+    // 문단 1 "가나다라"+표(4): 표 바로 앞 글자 지우기(Backspace).
+    e.apply(&[delete((1, 3), (1, 4))], 0).unwrap();
+    assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Fragment { section: 0 });
+    let after = (content(&e), controls(&e));
+    assert_eq!(after.1[1], vec![3]);
+    for i in 0..3 {
+        e.undo(100 + i * 10).unwrap().expect("되돌림");
+        assert_eq!((content(&e), controls(&e)), start);
+        e.redo(105 + i * 10).unwrap().expect("다시 함");
+        assert_eq!((content(&e), controls(&e)), after);
+    }
+}
+
+/// 넣기 되돌리기는 글만 지운다(역연산은 Delete 그대로).
+#[test]
+fn insert_undo_before_object_keeps_it() {
+    let mut e = objects_engine();
+    let start = (content(&e), controls(&e));
+    e.apply(&[insert(4, 0, "가")], 0).unwrap();
+    e.apply(&[insert(4, 1, "나")], 100).unwrap();
+    assert_eq!(controls(&e)[4], vec![2]);
+    e.undo(200).unwrap().expect("되돌림");
+    assert_eq!((content(&e), controls(&e)), start);
+}
+
+/// 앞 문단 끝에 표가 있는 합치기는 조각으로 되돌린다(다시 나누면 표가 뒤 문단으로 넘어가기 때문).
+#[test]
+fn join_after_end_object_undoes_exactly() {
+    let mut e = objects_engine();
+    let start = (content(&e), controls(&e));
+    e.apply(&[EditCmd::JoinWithPrevious { at: pos(2, 0) }], 0).unwrap();
+    assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Fragment { section: 0 });
+    assert_eq!(controls(&e)[1], vec![4, 4]);
+    e.undo(100).unwrap().expect("되돌림");
+    assert_eq!((content(&e), controls(&e)), start);
+    e.redo(200).unwrap().expect("다시 함");
+    assert_eq!(controls(&e)[1], vec![4, 4]);
+    // 앞 문단 끝에 개체가 없으면 지금처럼 나누기로 되돌린다.
+    let mut e = objects_engine();
+    e.apply(&[EditCmd::JoinWithPrevious { at: pos(3, 0) }], 0).unwrap();
+    assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Split { at: pos(2, 4) });
+    e.undo(100).unwrap().expect("되돌림");
+    assert_eq!((content(&e), controls(&e)), start);
+}

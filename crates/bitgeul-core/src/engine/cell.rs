@@ -13,7 +13,7 @@ use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::{DocumentCore, HwpError};
 
-use super::edit::{Applied, Piece, Undo};
+use super::edit::{self, Applied, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use crate::protocol::{EditCmd, TextPos};
@@ -141,22 +141,37 @@ pub(crate) fn exec(
                 // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록).
                 return exec(core, journal, &EditCmd::JoinWithPrevious { at: to.clone() });
             }
+            let plan = edit::plan_protected_delete(
+                cell_paragraphs(core, from)?,
+                (fp, from.offset),
+                (tp, to.offset),
+                true,
+            )?;
             let undo = capture_delete(core, from, to)?;
             touch(core, journal, from.section)?;
-            let deleted = core.delete_range_in_cell_by_path(
-                from.section as usize,
-                from.para as usize,
-                &path_of(from),
-                fp as usize,
-                from.offset as usize,
-                tp as usize,
-                to.offset as usize,
-            );
-            if let Err(e) = deleted {
+            let deleted = match &plan {
+                None => core
+                    .delete_range_in_cell_by_path(
+                        from.section as usize,
+                        from.para as usize,
+                        &path_of(from),
+                        fp as usize,
+                        from.offset as usize,
+                        tp as usize,
+                        to.offset as usize,
+                    )
+                    .map(drop)
+                    .map_err(|e| (rhwp_err("칸 지우기")(e), false)),
+                Some(plan) => delete_protected(core, from, tp, plan),
+            };
+            if let Err((e, changed)) = deleted {
                 if let Undo::Fragment { frag, .. } = undo {
+                    if changed {
+                        edit::restore_after_failure(core, frag);
+                    }
                     core.discard_delete_fragment_native(frag);
                 }
-                return Err(rhwp_err("칸 지우기")(e));
+                return Err(e);
             }
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
@@ -176,19 +191,83 @@ pub(crate) fn exec(
         EditCmd::JoinWithPrevious { at: p } => {
             let cp = cell_para_of(p);
             let prev = cp.checked_sub(1).ok_or_else(EngineError::bad_position)?;
-            let prev_len = text_len(cell_paragraph(core, &at(p, prev, 0))?);
+            let prev_para = cell_paragraph(core, &at(p, prev, 0))?;
+            let prev_len = text_len(prev_para);
+            let end_control = edit::has_control_at_end(prev_para);
             let meta = cell_paragraph(core, p)?.capture_meta();
-            touch(core, journal, p.section)?;
-            core.merge_paragraph_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p))
-                .map_err(rhwp_err("칸 합치기"))?;
             let caret = at(p, prev, prev_len);
-            Ok(Applied {
-                forward: cmd.clone(),
-                undo: Undo::Split { at: caret.clone(), meta },
-                caret,
-            })
+            // 앞 문단 끝에 개체가 있으면 다시 나눌 때 그 개체가 뒤 문단으로 넘어가므로 부모 문단 조각으로 되돌린다.
+            let undo = if end_control {
+                let (sec, parent) = (p.section as usize, p.para as usize);
+                let frag = core
+                    .capture_delete_range_native(sec, parent, parent)
+                    .map_err(rhwp_err("조각 잡기"))?;
+                Undo::Fragment { section: p.section, frag }
+            } else {
+                Undo::Split { at: caret.clone(), meta }
+            };
+            touch(core, journal, p.section)?;
+            let (sec, parent) = (p.section as usize, p.para as usize);
+            let merged = core.merge_paragraph_in_cell_by_path(sec, parent, &path_of(p));
+            if let Err(e) = merged {
+                edit::discard_undo(core, &undo);
+                return Err(rhwp_err("칸 합치기")(e));
+            }
+            Ok(Applied { forward: cmd.clone(), undo, caret })
         }
     }
+}
+
+/// 칸 안에서 개체를 지키는 계획대로 지운다: 칸 문단 합치기 → 안쪽 표·그림 지우기 → 글만 지우기.
+/// 실패하면 오류와, 그 전에 문서를 바꿨는지를 돌려준다.
+fn delete_protected(
+    core: &mut DocumentCore,
+    from: &TextPos,
+    tp: u32,
+    plan: &Protected,
+) -> Result<(), (EngineError, bool)> {
+    let (s, parent) = (from.section as usize, from.para as usize);
+    let fp = cell_para_of(from);
+    let mut changed = false;
+    for _ in fp..tp {
+        core.merge_paragraph_in_cell_by_path(s, parent, &path_of(&at(from, fp + 1, 0)))
+            .map_err(|e| (rhwp_err("칸 지우기: 합치기")(e), changed))?;
+        changed = true;
+    }
+    let json = path_json(from);
+    for &(i, is_table) in plan.interior.iter().rev() {
+        let deleted = if is_table {
+            core.delete_cell_table_control_by_path_native(s, parent, &json, i)
+        } else {
+            core.delete_cell_picture_control_by_path_native(s, parent, &json, i)
+        };
+        deleted.map_err(|e| (rhwp_err("칸 지우기: 개체")(e), changed))?;
+        changed = true;
+    }
+    if plan.end > from.offset {
+        core.delete_text_in_cell_by_path(
+            s,
+            parent,
+            &path_of(from),
+            from.offset as usize,
+            (plan.end - from.offset) as usize,
+        )
+        .map_err(|e| (rhwp_err("칸 지우기: 글")(e), changed))?;
+    }
+    Ok(())
+}
+
+/// rhwp `*_by_path_native`(JSON 경로)가 받는 칸 경로.
+fn path_json(pos: &TextPos) -> String {
+    let steps: Vec<String> = pos
+        .cell
+        .iter()
+        .map(|s| {
+            let (c, ci, cp) = (s.control, s.cell, s.para);
+            format!(r#"{{"controlIdx":{c},"cellIdx":{ci},"cellParaIdx":{cp}}}"#)
+        })
+        .collect();
+    format!("[{}]", steps.join(","))
 }
 
 /// 지우기 전에 역연산을 잡는다. 범위의 칸 문단에 컨트롤(안쪽 표 등)이 있으면 부모 최상위 문단 조각,
@@ -260,15 +339,17 @@ pub(crate) fn exec_undo(
             if from == to {
                 return Ok(from.clone());
             }
+            // 넣은 글만 지운다(같은 자리의 개체는 남긴다). 넣기는 한 칸 문단 안이다.
+            if cell_para_of(from) != cell_para_of(to) || to.offset < from.offset {
+                return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 칸 문단이 아님"));
+            }
             touch(core, journal, from.section)?;
-            core.delete_range_in_cell_by_path(
+            core.delete_text_in_cell_by_path(
                 from.section as usize,
                 from.para as usize,
                 &path_of(from),
-                cell_para_of(from) as usize,
                 from.offset as usize,
-                cell_para_of(to) as usize,
-                to.offset as usize,
+                (to.offset - from.offset) as usize,
             )
             .map_err(rhwp_err("되돌리기: 칸 지우기"))?;
             Ok(from.clone())
