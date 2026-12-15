@@ -22,18 +22,24 @@
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
   import { preloadDocFonts } from '../theme/preloadDocFonts';
+  import { EditorSession } from '../edit/editor.svelte';
+  import Overlay from '../edit/Overlay.svelte';
+  import { caretBox, placesFrom, scrollToReveal, type PagePlace } from '../edit/geometry';
 
   let {
     backend,
     tab,
     onview,
     onpageerror,
+    onEdited,
   }: {
     backend: Backend;
     tab: DocTab;
     onview?: (v: ViewState) => void;
     /** 쪽을 그리다 난 오류의 코드. 엔진이 죽은 오류면 위쪽이 문서 상태를 다시 물어 탭을 실패로 바꾼다. */
     onpageerror?: (code: ErrorCode) => void;
+    /** 편집으로 문서가 바뀔 때마다(커서 이동·선택·조합 갱신은 아님). 위쪽이 저장 상태를 "고치는 중"으로 둔다. */
+    onEdited?: () => void;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -41,7 +47,9 @@
   let vh = $state(0);
   let scrollTop = $state(untrack(() => tab.view.scrollTop));
 
-  const pages = $derived<PageBox[]>(tab.pages ?? []);
+  // 편집으로 쪽 수가 바뀌면 여기서 다시 받은 쪽 정보를 쓴다(탭의 쪽 정보는 위쪽 소유라 고치지 않는다).
+  let livePages = $state.raw<PageBox[] | null>(null);
+  const pages = $derived<PageBox[]>(livePages ?? tab.pages ?? []);
   // 사용자가 정한 확대(null이면 창 너비에 맞춘 기본 확대를 따라간다). 탭에는 쓰지 않고 onview로 알린다(탭은 위쪽 소유).
   let userZoom = $state<number | null>(untrack(() => tab.view.zoom));
   const zoom = $derived(userZoom ?? (pages.length > 0 && vw > 0 ? defaultZoom(pages[0], vw) : 1));
@@ -50,6 +58,8 @@
   const positions = $derived(range ? Array.from({ length: range.last - range.first + 1 }, (_, i) => range.first + i) : []);
   const wantKey = $derived(range ? wantOrder(layout.slots, range.first, range.last, scrollTop, vh).join(',') : '');
   const curIndex = $derived(vw > 0 && vh > 0 ? currentPage(layout.slots, scrollTop, vh) : 0);
+  /** 덧그림·누르기가 쓰는 쪽 자리(스크롤 내용 좌표). */
+  const places = $derived<PagePlace[]>(placesFrom(layout.slots, zoom));
   const curNumber = $derived((pages[curIndex]?.index === curIndex ? pages[curIndex] : pages.find((p) => p.index === curIndex))?.pageNumber ?? curIndex + 1);
 
   // 문서 글꼴을 쪽 그림이 오기 전에 읽기 시작한다(종이가 뜨는 때. 이미 읽혔으면 아무 일도 없다).
@@ -77,8 +87,9 @@
     let introTimer: ReturnType<typeof setTimeout> | undefined;
     const q = new RenderQueue(
       (page) => be.pageSvg(docId, page),
-      (page) => {
+      (page, _node, rev) => {
         version++;
+        editor?.setPaperRevision(page, rev);
         if (!introShown) {
           introShown = true;
           introPage = page;
@@ -97,6 +108,62 @@
       q.dispose();
       queue = null;
     };
+  });
+
+  // ---- 편집 ----
+  // 편집할 수 있는 준비된 문서에서만 세션을 만든다. 글쇠·숨은 입력칸은 T16이 붙인다.
+  const editable = $derived(tab.status.state === 'ready' && tab.status.editable.editable);
+  let editor = $state.raw<EditorSession | null>(null);
+
+  $effect(() => {
+    if (!editable) return;
+    const docId = tab.docId;
+    const be = backend;
+    let pagesAsked = 0;
+    const s = new EditorSession(be, docId, (rev, pageCount, edited) => {
+      queue?.invalidateAll(rev);
+      if (pageCount !== untrack(() => pages.length)) {
+        const ask = ++pagesAsked;
+        be.docPages(docId).then(
+          (info) => {
+            if (ask === pagesAsked && editor === s) livePages = info.pages;
+          },
+          () => {},
+        );
+      }
+      if (edited) onEdited?.();
+    });
+    editor = s;
+    // 처음 커서는 문서 처음. 세션 상태를 읽으므로 이 효과가 그것에 매이지 않게 한다.
+    untrack(() => s.dispatch({ kind: 'move', motion: 'docStart', extend: false }));
+    return () => {
+      s.dispose();
+      if (editor === s) editor = null;
+    };
+  });
+
+  /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
+  export function editSession(): EditorSession | null { return editor; }
+
+  // 커서가 화면 밖이면 따라 넘긴다. 처음 놓인 커서는 보던 자리를 지키려고 넘기지 않는다.
+  let revealArmed = false;
+  $effect(() => {
+    const c = editor?.overlayCaret ?? null;
+    if (!c) return;
+    if (!revealArmed) {
+      revealArmed = true;
+      return;
+    }
+    untrack(() => {
+      if (!scroller) return;
+      const box = caretBox(places, c);
+      if (!box) return;
+      const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
+      if (next !== null) {
+        scroller.scrollTop = next;
+        scrollTop = scroller.scrollTop;
+      }
+    });
   });
 
   $effect(() => {
@@ -267,6 +334,15 @@
         fade={introPage === slot.index}
       />
     {/each}
+    {#if editor}
+      <Overlay
+        {places}
+        caret={editor.overlayCaret}
+        selection={editor.selection?.rects ?? []}
+        preview={editor.preview}
+        showCaret={!editor.hasSelection}
+      />
+    {/if}
   </div>
 </div>
 

@@ -162,6 +162,86 @@ describe('RenderQueue', () => {
   });
 });
 
+describe('RenderQueue 수정 번호', () => {
+  function revHarness() {
+    const requested: number[] = [];
+    const waiting = new Map<number, (s: PageSvg) => void>();
+    const ready: Array<[number, number]> = [];
+    const q = new RenderQueue(
+      (page) => {
+        requested.push(page);
+        return new Promise<PageSvg>((ok) => waiting.set(page, ok));
+      },
+      (page, _node, rev) => ready.push([page, rev]),
+      () => {},
+    );
+    const finish = async (page: number, rev: number) => {
+      const ok = waiting.get(page)!;
+      waiting.delete(page);
+      ok({ docId: 'd1', page, rev, svg: svgFor(page * 100 + rev) });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+    return { q, requested, waiting, ready, finish };
+  }
+
+  it('drops svg older than drawn revision', async () => {
+    const h = revHarness();
+    h.q.want([0]);
+    await h.finish(0, 5);
+    const drawn = h.q.get(0);
+    expect(h.q.accept(0, 4)).toBe(false);
+    expect(h.q.accept(0, 5)).toBe(true);
+    h.q.invalidateAll(6);
+    expect(h.requested).toEqual([0, 0]);
+    await h.finish(0, 4); // 늦게 온 낡은 응답
+    expect(h.ready).toEqual([[0, 5]]);
+    expect(h.q.get(0)).toBe(drawn);
+  });
+
+  it('invalidateAll keeps old svg until new arrives', async () => {
+    const h = revHarness();
+    h.q.want([0, 1]);
+    await h.finish(0, 0);
+    await h.finish(1, 0);
+    const old = h.q.get(0);
+    h.q.invalidateAll(1);
+    expect(h.q.get(0)).toBe(old);
+    await h.finish(0, 1);
+    const fresh = h.q.get(0);
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toBe(old);
+    expect(h.q.drawnRev(0)).toBe(1);
+    expect(h.ready).toContainEqual([0, 1]);
+  });
+
+  it('visible pages requested first after invalidate', async () => {
+    const h = revHarness();
+    h.q.want([3, 4, 5, 6]);
+    await h.finish(3, 0);
+    await h.finish(4, 0);
+    await h.finish(5, 0);
+    await h.finish(6, 0);
+    h.requested.length = 0;
+    h.q.want([5, 6, 4, 3]); // 이제 5·6이 보인다
+    h.q.invalidateAll(1);
+    expect(h.requested).toEqual([5, 6]);
+    await h.finish(5, 1);
+    expect(h.requested).toEqual([5, 6, 4]);
+  });
+
+  it('a page answered at an older revision is asked again', async () => {
+    const h = revHarness();
+    h.q.want([0]);
+    h.q.invalidateAll(2); // 날고 있는 요청은 수정 번호 1로 답한다
+    await h.finish(0, 1);
+    expect(h.ready).toEqual([[0, 1]]);
+    expect(h.requested).toEqual([0, 0]);
+    await h.finish(0, 2);
+    expect(h.ready).toEqual([[0, 1], [0, 2]]);
+    expect(h.waiting.size).toBe(0);
+  });
+});
+
 describe('wantOrder', () => {
   const pages = Array.from({ length: 50 }, (_, i) => ({ index: i, width: 793.7, height: 1122.5, pageNumber: i + 1 }));
   const { slots } = layoutPages(pages, 1, 1440);
