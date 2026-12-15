@@ -1,0 +1,17 @@
+[package]
+name = "bitgeul"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bitgeul_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+bitgeul-core = { path = "../crates/bitgeul-core" }
+tauri = { version = "2", features = [] }
+serde_json = "1"

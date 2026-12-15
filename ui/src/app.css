@@ -1,0 +1,6 @@
+html, body { margin: 0; height: 100%; }
+body {
+  background: #16161c;
+  color: #e8e8ee;
+  font-family: system-ui, -apple-system, 'Noto Sans KR', sans-serif;
+}

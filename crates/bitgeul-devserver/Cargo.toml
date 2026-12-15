@@ -1,0 +1,10 @@
+[package]
+name = "bitgeul-devserver"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bitgeul-core = { path = "../bitgeul-core" }
+serde_json = "1"
+tiny_http = "0.12"

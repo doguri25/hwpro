@@ -1,0 +1,12 @@
+{
+  "name": "bitgeul",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "tauri": "./ui/node_modules/.bin/tauri",
+    "dev": "./ui/node_modules/.bin/tauri dev",
+    "dev:web": "cargo build -p bitgeul-devserver && (./target/debug/bitgeul-devserver & pnpm -C ui dev; kill $!)",
+    "build": "./ui/node_modules/.bin/tauri build",
+    "test": "cargo test --workspace && pnpm -C ui check"
+  }
+}

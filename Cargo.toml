@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/bitgeul-core", "crates/bitgeul-devserver", "src-tauri"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
