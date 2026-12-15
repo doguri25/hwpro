@@ -2,7 +2,9 @@
 
 pub mod commands;
 pub mod engine;
+pub mod fsio;
 pub mod protocol;
+pub mod session;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 

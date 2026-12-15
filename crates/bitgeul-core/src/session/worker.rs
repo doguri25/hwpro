@@ -1,0 +1,302 @@
+//! 문서 하나에 작업 스레드 하나. 스레드가 `DocEngine`을 혼자 가진다(rhwp `DocumentCore`는 Sync가 아니다).
+//!
+//! 흐름: 열기 자리 받기 → 읽기(`Reading`) → 조판(`Layout`, `DocEngine::open`) → 자리 돌려주기 →
+//! `Ready`로 바꾸고 `Job` 수신 고리. 열기와 작업 하나하나를 `catch_unwind`로 감싼다.
+//! 패닉하면 그 문서만 `Failed{EnginePanic}`이 되고 엔진을 버리고 스레드가 끝난다.
+//! 스택 넘침은 `catch_unwind`로 못 잡으므로 스택을 크게 잡는다(`WORKER_STACK_BYTES`).
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::engine::{DocEngine, EngineError};
+use crate::fsio;
+use crate::protocol::{DocFormat, ErrorCode, OpenStage, PageBox};
+
+use super::gate::OpenGate;
+
+/// 작업 스레드 스택(64MiB). rhwp는 표 안 표 같은 깊은 구조를 재귀로 연다. 가상 주소만 잡고 실제로는 쓴 만큼만 든다.
+pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// 작업 하나의 답. 용량 1이라 작업 스레드가 답을 놓고 바로 다음 일로 간다.
+pub(crate) type Reply<T> = SyncSender<Result<T, EngineError>>;
+
+/// 열기 직전에 문서 이름으로 불리는 고리(시험용 지연·패닉). 배포 길에서는 늘 `None`이다.
+pub type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+pub(crate) enum Job {
+    Svg(u32, Reply<Arc<str>>),
+    #[cfg(any(test, feature = "testkit"))]
+    PanicForTest(Reply<()>),
+    /// 시험용 걸쇠: 들어왔다고 알리고 풀어 줄 때까지(또는 걸쇠가 버려질 때까지) 작업 스레드를 붙잡는다.
+    #[cfg(any(test, feature = "testkit"))]
+    BlockForTest { entered: SyncSender<()>, release: Receiver<()> },
+}
+
+impl Job {
+    /// 일을 하지 않고 오류로 답한다(닫힌 문서에 남은 낡은 요청).
+    fn refuse(self, code: ErrorCode) {
+        let err = || EngineError::new(code, "닫힌 문서의 요청");
+        match self {
+            Job::Svg(_, reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            #[cfg(any(test, feature = "testkit"))]
+            Job::PanicForTest(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            #[cfg(any(test, feature = "testkit"))]
+            Job::BlockForTest { .. } => {}
+        }
+    }
+}
+
+/// 문서 상태. 작업 스레드가 바꾸고 관리자가 읽는다.
+#[derive(Debug, Clone)]
+pub(crate) enum Phase {
+    Opening(OpenStage),
+    Ready { format: DocFormat, pages: Vec<PageBox> },
+    Failed(ErrorCode),
+}
+
+/// 관리자와 작업 스레드가 함께 보는 것.
+pub(crate) struct DocShared {
+    phase: Mutex<Phase>,
+    changed: Condvar,
+    closed: AtomicBool,
+    /// 보냈지만 작업 스레드가 아직 꺼내지 않은 작업 수.
+    pub(crate) queued: AtomicUsize,
+}
+
+impl DocShared {
+    pub(crate) fn new(phase: Phase) -> Self {
+        DocShared {
+            phase: Mutex::new(phase),
+            changed: Condvar::new(),
+            closed: AtomicBool::new(false),
+            queued: AtomicUsize::new(0),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Phase> {
+        // 작업 스레드는 잠금을 쥔 채 패닉하지 않지만, 혹시 독이 들어도 값은 늘 온전하다(통째로 바꾼다).
+        self.phase.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn phase(&self) -> Phase {
+        self.lock().clone()
+    }
+
+    pub(crate) fn set(&self, phase: Phase) {
+        *self.lock() = phase;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// 닫혔다고 표시한다. 작업 스레드는 남은 작업을 하지 않고, 열기 결과는 버린다.
+    pub(crate) fn close(&self) {
+        let _guard = self.lock();
+        self.closed.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    /// 열기가 끝나거나(준비·실패) 닫히거나 시간이 다 될 때까지 기다린다.
+    pub(crate) fn wait_settled(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut phase = self.lock();
+        while matches!(*phase, Phase::Opening(_)) && !self.is_closed() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            phase = self.changed.wait_timeout(phase, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+pub(crate) enum Source {
+    Path(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+/// 살아 있는 작업 스레드 수를 센다. 스레드가 끝나며(패닉 포함) 줄인다.
+pub(crate) struct AliveGuard(Arc<AtomicUsize>);
+
+impl AliveGuard {
+    pub(crate) fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        AliveGuard(count.clone())
+    }
+}
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) struct WorkerSpec {
+    pub id: String,
+    pub name: String,
+    pub source: Source,
+    pub shared: Arc<DocShared>,
+    pub gate: OpenGate,
+    pub hook: Option<OpenHook>,
+    pub jobs: Receiver<Job>,
+    pub alive: AliveGuard,
+}
+
+pub(crate) fn spawn(spec: WorkerSpec) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(format!("doc-{}", spec.id))
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(move || run(spec))
+}
+
+fn run(spec: WorkerSpec) {
+    let WorkerSpec { id, name, source, shared, gate, hook, jobs, alive } = spec;
+    let _alive = alive;
+    if let Some(engine) = open(&id, &name, source, &shared, &gate, hook.as_ref()) {
+        serve(&id, engine, &jobs, &shared);
+    }
+}
+
+enum OpenFail {
+    Error(EngineError),
+    Cancelled,
+}
+
+fn open(
+    id: &str,
+    name: &str,
+    source: Source,
+    shared: &DocShared,
+    gate: &OpenGate,
+    hook: Option<&OpenHook>,
+) -> Option<DocEngine> {
+    if shared.is_closed() {
+        return None;
+    }
+    let permit = gate.acquire();
+    if shared.is_closed() {
+        return None;
+    }
+    shared.set(Phase::Opening(OpenStage::Reading));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let bytes = match source {
+            Source::Path(path) => fsio::read_document(&path)
+                .map_err(|code| OpenFail::Error(EngineError::new(code, "파일 읽기")))?
+                .bytes,
+            Source::Bytes(bytes) => bytes,
+        };
+        shared.set(Phase::Opening(OpenStage::Layout));
+        if let Some(hook) = hook {
+            hook(name);
+        }
+        // rhwp에는 열기 중 취소가 없다. 시작 전에 닫혔으면 시작하지 않는다.
+        if shared.is_closed() {
+            return Err(OpenFail::Cancelled);
+        }
+        DocEngine::open(&bytes).map_err(OpenFail::Error)
+    }));
+    // 읽은 바이트는 이미 버렸다. 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
+    drop(permit);
+
+    match result {
+        Ok(Ok(engine)) if shared.is_closed() => {
+            // 여는 중에 닫혔다: 결과를 버린다(정할 것 C1).
+            drop_quietly(engine);
+            None
+        }
+        Ok(Ok(engine)) => {
+            shared.set(Phase::Ready { format: engine.format(), pages: engine.pages().to_vec() });
+            Some(engine)
+        }
+        Ok(Err(OpenFail::Cancelled)) => None,
+        Ok(Err(OpenFail::Error(e))) => {
+            log_error(id, &e);
+            shared.set(Phase::Failed(e.code));
+            None
+        }
+        Err(_) => {
+            eprintln!("빛글: 문서 {id}를 여는 중 패닉");
+            shared.set(Phase::Failed(ErrorCode::EnginePanic));
+            None
+        }
+    }
+}
+
+/// 수신 고리. 관리자가 보내는 쪽을 모두 놓으면(닫기) 끝난다.
+fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared) {
+    for job in jobs.iter() {
+        shared.queued.fetch_sub(1, Ordering::SeqCst);
+        if shared.is_closed() {
+            job.refuse(ErrorCode::UnknownDoc);
+            continue;
+        }
+        let panicked = match job {
+            Job::Svg(page, reply) => run_job(id, &mut engine, shared, reply, |e| e.render_svg(page)),
+            #[cfg(any(test, feature = "testkit"))]
+            Job::PanicForTest(reply) => {
+                run_job(id, &mut engine, shared, reply, |_| -> Result<(), EngineError> {
+                    panic!("시험용 작업 패닉")
+                })
+            }
+            #[cfg(any(test, feature = "testkit"))]
+            Job::BlockForTest { entered, release } => {
+                let _ = entered.send(());
+                let _ = release.recv();
+                false
+            }
+        };
+        if panicked {
+            // 엔진 안 상태를 믿을 수 없다. 버리고 끝낸다. 줄에 남은 요청은 답 채널이 끊겨
+            // 관리자가 문서 상태(EnginePanic)로 답한다.
+            drop_quietly(engine);
+            return;
+        }
+    }
+}
+
+/// 작업 하나를 패닉에서 격리해 돌리고 답한다. 패닉했으면 true.
+fn run_job<T>(
+    id: &str,
+    engine: &mut DocEngine,
+    shared: &DocShared,
+    reply: Reply<T>,
+    f: impl FnOnce(&mut DocEngine) -> Result<T, EngineError>,
+) -> bool {
+    match catch_unwind(AssertUnwindSafe(|| f(engine))) {
+        Ok(result) => {
+            if let Err(e) = &result {
+                log_error(id, e);
+            }
+            let _ = reply.send(result);
+            false
+        }
+        Err(_) => {
+            eprintln!("빛글: 문서 {id}의 작업 중 패닉. 이 문서만 멈춘다");
+            // 상태를 먼저 바꾸고 답한다. 답을 받은 쪽이 다음에 물으면 이미 EnginePanic이다.
+            shared.set(Phase::Failed(ErrorCode::EnginePanic));
+            let _ = reply.send(Err(EngineError::new(ErrorCode::EnginePanic, "작업 중 패닉")));
+            true
+        }
+    }
+}
+
+/// 엔진을 버린다. 망가진 엔진의 drop이 다시 패닉해도 스레드 밖으로 내보내지 않는다.
+fn drop_quietly(engine: DocEngine) {
+    let _ = catch_unwind(AssertUnwindSafe(move || drop(engine)));
+}
+
+/// rhwp 원문(`detail`)은 여기, 표준 오류에만 남긴다. 화면부로는 code만 간다.
+fn log_error(id: &str, e: &EngineError) {
+    eprintln!("빛글: 문서 {id}: {:?} ({})", e.code, e.detail);
+}
