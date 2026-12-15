@@ -29,16 +29,30 @@
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let info = $state<AppInfo | null>(null);
   let connError = $state(false);
+  let innerWidth = $state(1440);
   let docView = $state<ReturnType<typeof DocView>>();
   /** 문서마다 화면에 보이는 쪽 번호(무대 큰 글자용). */
   let pageNumbers = $state<Record<string, number>>({});
+
+  /**
+   * 종이가 창의 56%를 덮어 오른쪽 아래 큰 쪽 글자 앞부분이 가려지므로, 종이 옆 빈 자리에 들어오게 줄이고
+   * 남는 끝은 화면 밖으로 흘린다(왼쪽 이름 글자도 같은 식으로 흘려 놓았다).
+   */
+  function fitPageGlyph(g: Glyph): Glyph {
+    if (g.vertical || g.right === undefined) return g;
+    const BLEED = 20;
+    const cover = Math.max(innerWidth / 1440, 1); // 무대 판(1440 폭)이 화면을 덮게 키운 배율. 높이 쪽은 여기서 따지지 않는다.
+    const free = (innerWidth * 0.22) / cover + BLEED;
+    const size = Math.max(96, Math.min(g.size, Math.floor(free / (0.6 * [...g.text].length))));
+    return { ...g, size, right: -BLEED };
+  }
 
   const tab = $derived(store.active);
   const glyphs = $derived.by<Glyph[]>(() => {
     if (!tab) return [{ text: '빛글', size: 430, left: -32, top: 575, vertical: true, lineHeight: 270 }];
     if (tab.status.state === 'ready') {
       const total = tab.pages?.length ?? tab.status.pageCount;
-      return stageGlyphs(tab.name, pageNumbers[tab.docId] ?? tab.view.page + 1, total);
+      return stageGlyphs(tab.name, pageNumbers[tab.docId] ?? tab.view.page + 1, total).map(fitPageGlyph);
     }
     // 여는 중·실패: 쪽 글자는 아직 뜻이 없으니 이름만.
     return stageGlyphs(tab.name, 1, 1).filter((g) => g.vertical);
@@ -154,7 +168,7 @@
 </script>
 
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
-<svelte:window {onkeydown} ondragover={(e) => e.preventDefault()} ondrop={(e) => e.preventDefault()} />
+<svelte:window bind:innerWidth {onkeydown} ondragover={(e) => e.preventDefault()} ondrop={(e) => e.preventDefault()} />
 
 <Stage {glyphs} />
 

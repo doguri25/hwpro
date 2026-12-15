@@ -16,7 +16,7 @@
 {#if visible}
   <section class="card" aria-label="문서 여는 중">
     <div class="bar" aria-hidden="true"><i></i></div>
-    <div role="status"><h2>큰 문서를 여는 중입니다<span aria-hidden="true"> · {seconds}초</span></h2></div>
+    <div role="status"><h2>큰 문서를 여는 중입니다<span aria-hidden="true">· {seconds}초</span></h2></div>
     <p class="name" title={name}>{name}</p>
     <p class="stage">{openingStageText(stage)}</p>
     <button class="cancel" onclick={() => oncancel?.()}><span>취소</span><span class="keycap">Esc</span></button>
@@ -41,7 +41,7 @@
   .bar i { display: block; width: 38%; height: 100%; border-radius: 3px; background: var(--grad); animation: slide 1.6s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -38%; } 100% { margin-left: 100%; } }
   h2 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.3px; }
-  h2 span { color: var(--sub); font-weight: 400; font-variant-numeric: tabular-nums; }
+  h2 span { margin-left: 0.45em; color: var(--sub); font-weight: 400; font-variant-numeric: tabular-nums; }
   .name { margin: 10px 0 0; font-size: 13px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stage { margin: 4px 0 0; font-size: 12px; color: var(--sub); }
   .cancel {

@@ -21,3 +21,7 @@ testkit = []
 [[test]]
 name = "engine_open"
 required-features = ["testkit"]
+
+[[test]]
+name = "session"
+required-features = ["testkit"]
