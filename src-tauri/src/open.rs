@@ -1,0 +1,126 @@
+//! 파일이 들어오는 모든 길(대화 상자, 끌어 놓기, 실행 인자, 두 번째 실행, macOS Opened)이 여기를 지난다.
+//! 화면부는 경로를 보내지 못한다. 경로는 Rust가 받은 것만 `DocManager`로 간다.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bitgeul_core::commands::Core;
+use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode};
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
+
+/// 문서가 화면 밖에서 생겼을 때 화면에 알리는 이벤트(페이로드: `DocSummary[]`).
+pub const DOCS_ADDED: &str = "bitgeul://docs-added";
+
+/// 실행 인자에서 파일 경로만 고른다. 첫 인자(실행 파일)와 `-`로 시작하는 것은 뺀다.
+/// 상대 경로는 `cwd` 기준이다.
+pub fn paths_from_args(args: &[String], cwd: &Path) -> Vec<PathBuf> {
+    args.iter()
+        .skip(1)
+        .filter(|a| !a.is_empty() && !a.starts_with('-'))
+        .map(|a| {
+            let p = PathBuf::from(a);
+            if p.is_absolute() {
+                p
+            } else {
+                cwd.join(p)
+            }
+        })
+        .collect()
+}
+
+/// 이벤트 없이 차례로 연다. 확장자로 거르지 않는다(형식은 핵심부가 판별한다).
+pub fn open_paths_in_core(core: &Core, paths: &[PathBuf]) -> Vec<DocSummary> {
+    paths.iter().map(|p| core.docs.open_path(p)).collect()
+}
+
+/// 차례로 열고 결과를 `DOCS_ADDED`로 화면에 알린다.
+pub fn open_paths(app: &AppHandle, core: &Core, paths: Vec<PathBuf>) -> Vec<DocSummary> {
+    let opened = open_paths_in_core(core, &paths);
+    if !opened.is_empty() {
+        // 화면이 아직 없으면 받는 쪽이 없다. 그때는 화면이 시작하며 `doc_list`로 가져간다.
+        let _ = app.emit(DOCS_ADDED, &opened);
+    }
+    opened
+}
+
+/// 열기 대화 상자. 취소하면 `[]`. 결과는 호출한 화면이 직접 받는다(이벤트는 보내지 않는다).
+#[tauri::command]
+pub async fn open_dialog(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+) -> Result<Vec<DocSummary>, CmdError> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("한글 문서", &["hwp", "hwpx"])
+            .blocking_pick_files();
+        let paths: Vec<PathBuf> = picked
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .collect();
+        open_paths_in_core(&core, &paths)
+    })
+    .await
+    .map_err(|_| CmdError::new(ErrorCode::EngineGone))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitgeul_core::commands::dispatch;
+    use bitgeul_core::testkit::write_fixture_dir;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn paths_from_args_skips_exe_and_flags_and_resolves_relative() {
+        let got = paths_from_args(
+            &s(&["bitgeul", "a.hwp", "--flag", "/abs/b.hwpx"]),
+            Path::new("/home/u"),
+        );
+        assert_eq!(got, vec![PathBuf::from("/home/u/a.hwp"), PathBuf::from("/abs/b.hwpx")]);
+    }
+
+    #[test]
+    fn paths_from_args_without_files_is_empty() {
+        assert!(paths_from_args(&s(&["bitgeul"]), Path::new("/x")).is_empty());
+        assert!(paths_from_args(&s(&["bitgeul", "-psn_0_1", "-"]), Path::new("/x")).is_empty());
+        assert!(paths_from_args(&[], Path::new("/x")).is_empty());
+    }
+
+    #[test]
+    fn startup_args_are_listed_by_doc_list() {
+        let dir = std::env::temp_dir().join(format!("bitgeul-open-{}", std::process::id()));
+        let files = write_fixture_dir(&dir).unwrap();
+        let four = files.iter().find(|p| p.ends_with("four-pages.hwpx")).unwrap().clone();
+        let core = Core::new();
+        let args = s(&["bitgeul", four.to_str().unwrap()]);
+        let opened = open_paths_in_core(&core, &paths_from_args(&args, &dir));
+        assert_eq!(opened.len(), 1);
+        let list = dispatch(&core, "doc_list", serde_json::Value::Null).unwrap();
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["docId"], opened[0].doc_id);
+        assert_eq!(list[0]["name"], "four-pages.hwpx");
+        // 같은 파일을 한 번 더(두 번째 실행)는 새 문서를 만들지 않는다.
+        let again = open_paths_in_core(&core, &[four]);
+        assert_eq!(again[0].doc_id, opened[0].doc_id);
+        assert!(again[0].existing);
+        assert_eq!(core.docs.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_file_becomes_a_failed_doc_not_a_panic() {
+        let core = Core::new();
+        let r = open_paths_in_core(&core, &[PathBuf::from("/nonexistent/없는.hwp")]);
+        assert_eq!(r.len(), 1);
+        assert_eq!(core.docs.list().len(), 1);
+    }
+}
