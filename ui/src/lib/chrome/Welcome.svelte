@@ -1,0 +1,111 @@
+<script lang="ts">
+  // 처음 켰을 때의 화면 내용: 왼쪽 소개, 가운데 놓는 자리, 오른쪽 안내 석 장.
+  let { onopen }: { onopen?: () => void } = $props();
+</script>
+
+<div class="hero">
+  <h1>받은 그대로 열고,<br />고쳐서 돌려보냅니다.</h1>
+  <p class="lead">빛글은 hwp, hwpx, odt 공문을<br />서식 그대로 고치는 편집기입니다.</p>
+  <ul>
+    <li>계정을 만들지 않습니다.</li>
+    <li>인터넷 없이도 열립니다.</li>
+  </ul>
+</div>
+
+<div class="drop" role="group" aria-label="문서 놓는 자리">
+  <svg class="dash" viewBox="0 0 480 679" aria-hidden="true">
+    <defs>
+      <linearGradient id="dashg" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" style="stop-color: var(--g0)" />
+        <stop offset="0.5" style="stop-color: var(--g1)" />
+        <stop offset="1" style="stop-color: var(--grad-last)" />
+      </linearGradient>
+    </defs>
+    <rect x="1" y="1" width="478" height="677" fill="none" stroke="url(#dashg)" stroke-width="2" stroke-dasharray="10 6" />
+  </svg>
+  <div class="core" aria-hidden="true">
+    <i class="l"></i><i class="r"></i><i class="mid"></i><i class="beam"></i>
+  </div>
+  <h2>문서를 여기에 놓으세요</h2>
+  <p>hwp, hwpx, odt를 받은 모습 그대로 엽니다</p>
+  <button class="open" onclick={() => onopen?.()}>문서 열기</button>
+</div>
+
+<div class="stack">
+  <div class="s s3 glass card" aria-hidden="true"><span>녹음하면 회의록이 됩니다</span></div>
+  <div class="s s2 glass card" aria-hidden="true"><span>적으면 고칩니다</span></div>
+  <section class="s s1 glass card" aria-label="받은 그대로 엽니다">
+    <h3>받은 그대로 엽니다</h3>
+    <p>한컴 한글에서 인쇄한 모습 그대로 보여 줍니다.<br />고치지 않은 곳은 저장해도 원본과 같습니다.</p>
+    <div class="chip"><span class="dot"></span>원본 그대로 · 바뀐 곳 0</div>
+  </section>
+  <p class="foot">안내는 이 세 장이 전부입니다. 문서를 열면 사라집니다.</p>
+</div>
+
+<style>
+  .hero { position: absolute; left: 72px; top: 222px; z-index: 2; width: 400px; }
+  h1 { margin: 0; font-size: 40px; line-height: 53px; font-weight: 700; letter-spacing: -1.2px; }
+  .lead { margin: 28px 0 0; font-size: 15px; line-height: 25px; color: var(--sub); }
+  :global([data-theme='aurora']) .lead { color: rgba(255, 255, 255, 0.82); }
+  ul { margin: 22px 0 0; padding: 0; list-style: none; font-size: 14px; font-weight: 700; display: grid; gap: 10px; }
+  li { position: relative; padding-left: 18px; }
+  li::before { content: ''; position: absolute; left: 0; top: 50%; width: 7px; height: 7px; margin-top: -3px; border-radius: 50%; background: var(--text); }
+
+  .drop {
+    position: absolute;
+    left: 50%; top: 96px;
+    width: 480px; height: 679px;
+    transform: translateX(-50%);
+    border-radius: 2px;
+    z-index: 2;
+    text-align: center;
+    background: linear-gradient(to bottom, rgba(8, 12, 40, 0.5), rgba(8, 12, 40, 0.12) 60%, rgba(255, 255, 255, 0.14));
+    background-clip: padding-box;
+  }
+  :global([data-theme='holo']) .drop { background: linear-gradient(to bottom, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35)); }
+  .dash { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .core { position: absolute; left: 50%; top: 48px; width: 280px; height: 350px; margin-left: -140px; }
+  .core i { position: absolute; display: block; border-radius: 50%; }
+  .l { left: 6px; top: 20px; width: 128px; height: 300px; background: radial-gradient(ellipse at 50% 50%, var(--grad-first) 20%, transparent 72%); opacity: 0.95; }
+  .r { right: 6px; top: 20px; width: 128px; height: 300px; background: radial-gradient(ellipse at 50% 50%, var(--grad-last) 20%, transparent 72%); opacity: 0.95; }
+  :global([data-theme='holo']) .l { background: radial-gradient(ellipse at 50% 50%, var(--grad-last) 20%, transparent 72%); }
+  :global([data-theme='holo']) .r { background: radial-gradient(ellipse at 50% 50%, var(--grad-first) 20%, transparent 72%); }
+  .mid { left: 50%; top: 4px; width: 112px; height: 330px; margin-left: -56px; background: radial-gradient(ellipse at 50% 50%, var(--gather-a) 14%, var(--gather-b) 42%, transparent 72%); opacity: 0.9; }
+  :global([data-theme='aurora']) .mid { background: radial-gradient(ellipse at 50% 50%, #ff8bf0 12%, #7a35ff 46%, transparent 74%); }
+  .beam { left: 50%; top: 46px; width: 4px; height: 278px; margin-left: -2px; background: linear-gradient(to bottom, #fff, #fff); border-radius: 2px; }
+  :global([data-theme='holo']) .beam { background: linear-gradient(to bottom, #ff4fb0, #7a4dff 50%, #1f9bf0 85%, #2de0a0); }
+  :global([data-effects='full']) .core { animation: breathe 6s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1.03); } }
+  h2 { position: absolute; left: 0; right: 0; top: 440px; margin: 0; font-size: 25px; font-weight: 700; letter-spacing: -0.4px; }
+  .drop p { position: absolute; left: 0; right: 0; top: 489px; margin: 0; font-size: 14px; color: var(--sub); }
+  :global([data-theme='aurora']) .drop p { color: rgba(255, 255, 255, 0.82); }
+  .open {
+    all: unset; box-sizing: border-box;
+    position: absolute; left: 50%; top: 532px; margin-left: -46px;
+    width: 93px; height: 38px; border-radius: 14px;
+    display: grid; place-items: center;
+    background: var(--grad); color: var(--on-grad);
+    font-size: 14px; font-weight: 700; cursor: pointer;
+  }
+  .open:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+
+  .stack { position: absolute; right: 53px; top: 197px; width: 340px; z-index: 3; }
+  .s.glass { position: absolute; left: 0; right: 0; border-radius: 22px; }
+  .s3 { left: 28px; right: 28px; top: 0; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 60%, var(--grad-first) 18%); }
+  .s2 { left: 14px; right: 14px; top: 52px; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 82%, transparent); }
+  .s3 span, .s2 span { font-size: 15px; font-weight: 700; }
+  .s3 span { color: color-mix(in srgb, var(--g1) 55%, #fff); }
+  :global([data-theme='holo']) .s3 { background: var(--glass-card); }
+  :global([data-theme='holo']) .s3 span { color: var(--sub); }
+  .s1 { top: 104px; height: 173px; padding: 17px 22px; background: var(--glass-card); }
+  .s1 h3 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+  .s1 p { margin: 12px 0 0; font-size: 13.5px; line-height: 22px; }
+  .chip { position: absolute; left: 21px; right: 21px; bottom: 21px; height: 40px; border-radius: 12px; background: var(--inset); display: flex; align-items: center; gap: 9px; padding: 0 15px; font-size: 13px; font-weight: 700; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--grad-diag); }
+  .foot { position: absolute; left: 0; top: 300px; margin: 0; font-size: 12px; color: var(--sub); white-space: nowrap; }
+  :global([data-theme='aurora']) .foot { color: rgba(255, 255, 255, 0.78); }
+
+  @media (max-width: 1239px) {
+    .stack, .hero { display: none; }
+  }
+</style>

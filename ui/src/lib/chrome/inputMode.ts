@@ -1,0 +1,43 @@
+// 입력 막대의 세 가지 방식. 첫 글자로 가른다.
+//  - 그냥 쓰면 AI에게 고쳐 달라는 말(edit)
+//  - "/" 로 시작하면 명령(command)
+//  - 따옴표로 시작하면 찾기(find)
+export type InputMode = 'edit' | 'command' | 'find';
+
+const QUOTES = ['"', '“', '”', "'", '‘', '’'];
+
+export function detectMode(text: string): InputMode {
+  const c = text.trimStart()[0];
+  if (c === '/') return 'command';
+  if (c && QUOTES.includes(c)) return 'find';
+  return 'edit';
+}
+
+/** 방식 표시용 접두(/, 따옴표)를 뺀 본문. 찾기는 닫는 따옴표도 뺀다. */
+export function stripPrefix(text: string, mode: InputMode): string {
+  const t = text.trimStart();
+  if (mode === 'command') return t.slice(1).trim();
+  if (mode === 'find') {
+    const body = t.slice(1);
+    return QUOTES.includes(body.slice(-1)) ? body.slice(0, -1) : body;
+  }
+  return text.trim();
+}
+
+export const modeInfo: Record<InputMode, { label: string; placeholder: string; guide: string }> = {
+  edit: {
+    label: '고치기',
+    placeholder: '고칠 내용을 적으세요',
+    guide: '적은 말대로 AI가 고칠 곳을 보여 줍니다. Enter로 보냅니다.',
+  },
+  command: {
+    label: '명령',
+    placeholder: '명령을 적으세요 (/인쇄 /pdf /쪽 /원문)',
+    guide: '명령입니다. Enter로 실행합니다.',
+  },
+  find: {
+    label: '찾기',
+    placeholder: '찾을 말을 따옴표 안에 적으세요',
+    guide: '따옴표 안의 말을 문서에서 찾습니다. Enter로 찾습니다.',
+  },
+};

@@ -1,0 +1,19 @@
+/* 견본 공문 한 쪽(종이 안). 480px 폭 기준 값에 --u 배율을 곱한다. */
+.gm { position: absolute; inset: 0; font-family: 'Batang', '바탕', 'Noto Serif CJK KR', 'Noto Serif KR', 'Nanum Myeongjo', 'AppleMyungjo', serif; color: #1a1a1a; }
+.gm * { margin: 0; }
+.gm .org { position: absolute; left: 0; right: 0; top: calc(50 * var(--u)); text-align: center; font-size: calc(17 * var(--u)); font-weight: 700; letter-spacing: calc(4 * var(--u)); }
+.gm .meta { position: absolute; left: calc(48 * var(--u)); right: calc(48 * var(--u)); font-size: calc(10 * var(--u)); display: flex; gap: calc(14 * var(--u)); }
+.gm .meta .k { color: #555; width: calc(28 * var(--u)); flex: none; }
+.gm .title-rule { position: absolute; left: calc(48 * var(--u)); right: calc(48 * var(--u)); top: calc(169 * var(--u)); border-top: calc(1.5 * var(--u)) solid #222; }
+.gm .body { position: absolute; left: calc(48 * var(--u)); right: calc(48 * var(--u)); font-size: calc(10 * var(--u)); line-height: calc(25 * var(--u)); }
+.gm .body .ind { padding-left: calc(10 * var(--u)); }
+.gm .body .att { display: flex; gap: calc(6 * var(--u)); margin-top: calc(11 * var(--u)); }
+.gm .body .att .k { color: #555; }
+.gm .body .att .i { padding-left: calc(2 * var(--u)); }
+.gm .sign { position: absolute; left: 0; right: 0; top: calc(526 * var(--u)); text-align: center; font-size: calc(19 * var(--u)); font-weight: 700; letter-spacing: calc(6.2 * var(--u)); }
+.gm .foot-rule { position: absolute; left: calc(48 * var(--u)); right: calc(48 * var(--u)); top: calc(581 * var(--u)); border-top: calc(1 * var(--u)) solid #9a9a9a; }
+.gm .foot { position: absolute; left: calc(48 * var(--u)); right: calc(48 * var(--u)); font-size: calc(7 * var(--u)); color: #555; display: flex; gap: calc(14 * var(--u)); white-space: nowrap; }
+.gm .foot b { font-weight: 400; color: #555; margin-left: calc(4 * var(--u)); }
+.gm .foot { color: #666; }
+.gm .att p { line-height: calc(17 * var(--u)); }
+.gm .meta.bold span:not(.k) { font-weight: 700; }

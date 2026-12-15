@@ -1,0 +1,190 @@
+<script module lang="ts">
+  export interface PillDoc {
+    id: string;
+    name: string;
+    /** 지금 문서 알약에 함께 보이는 저장 상태 말("방금 저장했습니다")이나, 다른 문서의 짧은 상태("녹음 중"). */
+    status?: string;
+    /** 녹음 중이거나 AI가 일하는 문서는 빛 점으로 보인다. */
+    activity?: 'rec' | 'ai';
+    /** 마우스를 올렸을 때 뜨는 카드의 둘째 줄. */
+    detail?: string;
+  }
+</script>
+
+<script lang="ts">
+  // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새로 만들기를 알린다.
+  
+  let {
+    docs,
+    currentId,
+    onselect,
+    onclose,
+    onnew,
+    hint,
+    previewId,
+  }: {
+    docs: PillDoc[];
+    currentId: string | null;
+    onselect?: (id: string) => void;
+    onclose?: (id: string) => void;
+    onnew?: () => void;
+    hint?: string;
+    /** 촬영·시험용: 이 문서의 미리 보기 카드를 늘 띄운다. */
+    previewId?: string;
+  } = $props();
+
+  let hoverId = $state<string | null>(null);
+  const shownId = $derived(previewId ?? hoverId);
+</script>
+
+<div class="row">
+  <div class="tabs" role="tablist" aria-label="열린 문서">
+    {#each docs as d (d.id)}
+      {@const current = d.id === currentId}
+      <div class="slot">
+      <div
+        class="pill glass"
+        class:current
+        role="presentation"
+        onmouseenter={() => (hoverId = d.id)}
+        onmouseleave={() => (hoverId = null)}
+        onfocusin={() => (hoverId = d.id)}
+        onfocusout={() => (hoverId = null)}
+      >
+        <button
+          class="main"
+          role="tab"
+          aria-selected={current}
+          tabindex={current ? 0 : -1}
+          onclick={() => onselect?.(d.id)}
+        >
+          {#if current || d.activity}<span class="dot" class:rec={d.activity === 'rec'} class:ai={d.activity === 'ai'}></span>{/if}
+          <span class="name">{d.name}</span>
+          {#if d.status}<span class="status">{d.status}</span>{/if}
+        </button>
+        <button class="close" aria-label="{d.name} 닫기" tabindex="-1" onclick={() => onclose?.(d.id)}>
+          <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+        </button>
+      </div>
+      {#if shownId === d.id && docs.length > 1}
+        <div class="preview glass card" role="img" aria-label="{d.name} 첫 쪽 미리 보기">
+          <div class="thumb">
+            <i class="t"></i><i></i><i class="w"></i><i class="m"></i><i class="w2"></i><i class="s"></i><i class="w3"></i>
+          </div>
+          <b>{d.name}</b>
+          <span>{d.detail ?? ''}</span>
+        </div>
+      {/if}
+      </div>
+    {/each}
+    {#if docs.length > 1}<button class="pill glass plus" aria-label="새 문서" onclick={() => onnew?.()}>
+      <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+    </button>{/if}
+  </div>
+  {#if hint && docs.length > 1}<span class="hint">{hint}</span>{/if}
+
+</div>
+
+<style>
+  .row { position: relative; display: flex; align-items: center; gap: 15px; }
+  .tabs { display: flex; align-items: center; gap: 9px; }
+  .slot { position: relative; }
+
+  .pill { height: 34px; border-radius: 17px; display: flex; align-items: center; }
+  .main {
+    all: unset;
+    box-sizing: border-box;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 0 15px;
+    cursor: pointer;
+    border-radius: 17px;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--grad-diag);
+    flex: none;
+    box-shadow: 0 0 6px var(--grad-first);
+  }
+  .dot.rec { width: 8px; height: 8px; background: var(--grad-last); box-shadow: 0 0 6px var(--grad-last); }
+  .pill:not(.current) .dot.rec { opacity: 0.75; }
+  .dot.ai { background: var(--grad-first); box-shadow: 0 0 8px var(--grad-first); }
+  .name { font-weight: 700; font-size: 13px; letter-spacing: -0.1px; }
+  .status { color: var(--sub); font-size: 12px; margin-left: 2px; }
+
+  /* 지금 문서만 밝고, 나머지는 흐리게 이름만 */
+  .pill:not(.current):not(.plus) { background: color-mix(in srgb, var(--glass-pill) 70%, transparent); }
+  .pill:not(.current):not(.plus) .name { font-weight: 700; color: var(--sub); }
+  .pill:not(.current):not(.plus) .dot { opacity: 0.8; }
+  .pill:not(.current):not(.plus)::before { opacity: 0.55; }
+  .pill:not(.current):not(.plus):hover .name { color: var(--text); }
+
+  .close {
+    all: unset;
+    box-sizing: border-box;
+    position: absolute;
+    right: 5px; top: 5px;
+    width: 24px; height: 24px; border-radius: 12px;
+    display: grid; place-items: center;
+    background: var(--glass-solid);
+    color: var(--sub);
+    opacity: 0;
+    cursor: pointer;
+  }
+  .pill:hover .close, .pill:focus-within .close { opacity: 1; }
+  .close:hover { color: var(--text); }
+  .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; opacity: 1; }
+
+  .plus {
+    all: unset;
+    box-sizing: border-box;
+    width: 40px; height: 34px; border-radius: 17px;
+    display: grid; place-items: center;
+    cursor: pointer;
+    position: relative;
+    background: var(--glass-pill);
+    box-shadow: var(--glass-shadow);
+    color: var(--text);
+  }
+  .plus:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .hint { font-size: 12px; color: var(--sub); white-space: nowrap; }
+
+  .preview {
+    position: absolute;
+    top: 46px;
+    left: 0;
+    width: 220px;
+    height: 188px;
+    border-radius: 18px;
+    padding: 11px 12px;
+    z-index: 5;
+    pointer-events: none;
+    background: var(--glass-pill);
+  }
+  .preview b { display: block; font-size: 13px; margin-top: 8px; }
+  .preview span { display: block; font-size: 12px; color: var(--sub); margin-top: 6px; }
+  .thumb {
+    height: 120px;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 1px 7px rgba(40, 30, 90, 0.18);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .thumb i { display: block; height: 4px; border-radius: 2px; background: #c3c6dc; width: 100%; }
+  .thumb i.t { width: 37%; height: 6px; background: #3a3d63; margin-bottom: 4px; }
+  .thumb i.w { width: 88%; }
+  .thumb i.m { width: 72%; }
+  .thumb i.w2 { width: 90%; }
+  .thumb i.s { width: 56%; }
+  .thumb i.w3 { width: 80%; }
+  :global([data-effects='full']) .preview { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+</style>

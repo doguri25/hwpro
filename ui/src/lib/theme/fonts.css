@@ -1,0 +1,81 @@
+/* 자동 생성: scripts/gen-fonts.py. 실제로 쓰는 굵기만, woff2만 묶는다. 실행 중 인터넷을 쓰지 않는다. */
+/* gothic-a1-korean-400-normal */
+@font-face {
+  font-family: 'Gothic A1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../../../node_modules/@fontsource/gothic-a1/files/gothic-a1-korean-400-normal.woff2) format('woff2');
+}
+/* gothic-a1-korean-700-normal */
+@font-face {
+  font-family: 'Gothic A1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url(../../../node_modules/@fontsource/gothic-a1/files/gothic-a1-korean-700-normal.woff2) format('woff2');
+}
+/* gothic-a1-korean-900-normal */
+@font-face {
+  font-family: 'Gothic A1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 900;
+  src: url(../../../node_modules/@fontsource/gothic-a1/files/gothic-a1-korean-900-normal.woff2) format('woff2');
+}
+/* gothic-a1-latin-400-normal */
+@font-face {
+  font-family: 'Gothic A1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../../../node_modules/@fontsource/gothic-a1/files/gothic-a1-latin-400-normal.woff2) format('woff2');
+}
+/* gothic-a1-latin-700-normal */
+@font-face {
+  font-family: 'Gothic A1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url(../../../node_modules/@fontsource/gothic-a1/files/gothic-a1-latin-700-normal.woff2) format('woff2');
+}
+/* gothic-a1-latin-900-normal */
+@font-face {
+  font-family: 'Gothic A1';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 900;
+  src: url(../../../node_modules/@fontsource/gothic-a1/files/gothic-a1-latin-900-normal.woff2) format('woff2');
+}
+/* ibm-plex-sans-kr-korean-400-normal */
+@font-face {
+  font-family: 'IBM Plex Sans KR';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../../../node_modules/@fontsource/ibm-plex-sans-kr/files/ibm-plex-sans-kr-korean-400-normal.woff2) format('woff2');
+}
+/* ibm-plex-sans-kr-korean-700-normal */
+@font-face {
+  font-family: 'IBM Plex Sans KR';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url(../../../node_modules/@fontsource/ibm-plex-sans-kr/files/ibm-plex-sans-kr-korean-700-normal.woff2) format('woff2');
+}
+/* ibm-plex-sans-kr-latin-400-normal */
+@font-face {
+  font-family: 'IBM Plex Sans KR';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(../../../node_modules/@fontsource/ibm-plex-sans-kr/files/ibm-plex-sans-kr-latin-400-normal.woff2) format('woff2');
+}
+/* ibm-plex-sans-kr-latin-700-normal */
+@font-face {
+  font-family: 'IBM Plex Sans KR';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url(../../../node_modules/@fontsource/ibm-plex-sans-kr/files/ibm-plex-sans-kr-latin-700-normal.woff2) format('woff2');
+}
