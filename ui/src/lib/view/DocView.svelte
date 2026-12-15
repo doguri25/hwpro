@@ -17,12 +17,23 @@
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, PageBox } from '../protocol';
+  import type { Backend, ErrorCode, PageBox } from '../protocol';
   import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
 
-  let { backend, tab, onview }: { backend: Backend; tab: DocTab; onview?: (v: ViewState) => void } = $props();
+  let {
+    backend,
+    tab,
+    onview,
+    onpageerror,
+  }: {
+    backend: Backend;
+    tab: DocTab;
+    onview?: (v: ViewState) => void;
+    /** 쪽을 그리다 난 오류의 코드. 엔진이 죽은 오류면 위쪽이 문서 상태를 다시 물어 탭을 실패로 바꾼다. */
+    onpageerror?: (code: ErrorCode) => void;
+  } = $props();
 
   let scroller = $state<HTMLDivElement>();
   let vw = $state(0);
@@ -64,8 +75,9 @@
           introTimer = setTimeout(() => (introPage = null), 600);
         }
       },
-      (page) => {
+      (page, e) => {
         errors = { ...errors, [page]: true };
+        onpageerror?.(e.code);
       },
     );
     queue = q;

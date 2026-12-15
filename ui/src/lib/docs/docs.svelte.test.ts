@@ -131,6 +131,40 @@ describe('DocsStore', () => {
     expect(store.activeId).toBe(b.docId);
   });
 
+  test('page_svg ENGINE_PANIC on a ready doc turns only that tab failed', async () => {
+    const a = fake.add(doc('a.hwp'));
+    const b = fake.add(doc('b.hwp'));
+    await store.start();
+    expect(store.tabs.map((t) => t.status.state)).toEqual(['ready', 'ready']);
+    fake.panic(a.docId);
+    const err = await fake.pageSvg(a.docId, 0).catch((e) => e);
+    await store.pageError(a.docId, err.code);
+    const ta = store.tabs.find((t) => t.docId === a.docId)!;
+    expect(ta.status.state).toBe('failed');
+    expect(ta.status.state === 'failed' && ta.status.error.code).toBe('ENGINE_PANIC');
+    expect(store.tabs.find((t) => t.docId === b.docId)!.status.state).toBe('ready');
+  });
+
+  test('the same fatal page error asks doc_status only once', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    fake.panic(a.docId);
+    const before = fake.calls.filter((c) => c.name === 'doc_status').length;
+    await Promise.all([store.pageError(a.docId, 'ENGINE_PANIC'), store.pageError(a.docId, 'ENGINE_PANIC')]);
+    await store.pageError(a.docId, 'ENGINE_GONE');
+    expect(fake.calls.filter((c) => c.name === 'doc_status').length - before).toBe(1);
+  });
+
+  test('single page errors do not ask doc_status', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    const before = fake.calls.length;
+    await store.pageError(a.docId, 'RENDER_FAILED');
+    await store.pageError(a.docId, 'PAGE_OUT_OF_RANGE');
+    expect(fake.calls.length).toBe(before);
+    expect(store.tabs[0].status.state).toBe('ready');
+  });
+
   test('openDialog adds the chosen docs', async () => {
     await store.start();
     const d = fake.add(doc('x.hwp'));

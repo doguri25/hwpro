@@ -20,6 +20,7 @@ export class RenderQueue {
   private cache = new Map<number, SVGSVGElement>(); // 삽입 순서 = 오래된 것이 앞
   private wanted: number[] = [];
   private wantedSet = new Set<number>();
+  private keep = KEEP_SVG_PAGES; // 보관 한도: 원하는 쪽 수(보이는 쪽 포함)보다 작아지지 않는다
   private inFlight = new Set<number>();
   private failed = new Set<number>();
   private disposed = false;
@@ -39,8 +40,9 @@ export class RenderQueue {
       if (seen.has(p)) continue;
       seen.add(p);
       list.push(p);
-      if (list.length >= KEEP_SVG_PAGES) break; // 붙들 수 있는 수보다 많이 원해 봐야 서로 쫓아낼 뿐
     }
+    // 부르는 쪽(wantOrder)이 이미 보이는 쪽 + 여유분으로 줄여 준다. 한도는 원하는 수에 맞춰 늘어, 보이는 쪽을 서로 쫓아내지 않는다.
+    this.keep = Math.max(KEEP_SVG_PAGES, list.length);
     this.wanted = list;
     this.wantedSet = seen.size === list.length ? seen : new Set(list);
     this.pump();
@@ -104,7 +106,7 @@ export class RenderQueue {
 
   /** 한도를 넘으면 가장 오래 안 쓴 것부터. 아직 원하는 쪽은 맨 마지막에만 버린다. */
   private evict(): void {
-    while (this.cache.size > KEEP_SVG_PAGES) {
+    while (this.cache.size > this.keep) {
       let victim: number | undefined;
       for (const k of this.cache.keys()) {
         if (!this.wantedSet.has(k)) {
@@ -120,7 +122,8 @@ export class RenderQueue {
 
 /**
  * 그릴 쪽의 순서(slot.index). slots[first..last]에서 지금 화면에 걸린 쪽을 먼저, 그 안에서는 화면 가운데 선에 가까운 쪽부터,
- * 그다음 여유분을 가까운 순으로. KEEP_SVG_PAGES개까지만 돌려준다.
+ * 그다음 여유분을 가까운 순으로. 보이는 쪽은 몇 장이든 모두 넣고(작은 쪽이 한 화면에 열두 장을 넘게 걸려도 빈 종이로 남지 않게),
+ * 전체는 max(KEEP_SVG_PAGES, 보이는 쪽 수)개까지만 돌려준다.
  */
 export function wantOrder(slots: Slot[], first: number, last: number, scrollTop: number, viewportHeight: number): number[] {
   const mid = scrollTop + viewportHeight / 2;
@@ -136,5 +139,6 @@ export function wantOrder(slots: Slot[], first: number, last: number, scrollTop:
     });
   }
   rows.sort((a, b) => Number(b.visible) - Number(a.visible) || a.dist - b.dist || a.index - b.index);
-  return rows.slice(0, KEEP_SVG_PAGES).map((r) => r.index);
+  const visibleCount = rows.reduce((n, r) => n + Number(r.visible), 0);
+  return rows.slice(0, Math.max(KEEP_SVG_PAGES, visibleCount)).map((r) => r.index);
 }

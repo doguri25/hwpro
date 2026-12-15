@@ -95,6 +95,9 @@ test('a failed tab does not hurt the other tab', async ({ page, theme }) => {
 });
 
 test('cancel slow open', async ({ page, request, theme }) => {
+  // 취소해도 개발 서버의 지연 훅은 SLOW_OPEN_MS가 다 갈 때까지 열기 자리(동시 2개) 하나를 쥐고 잔다(rhwp에 열기 중 취소가 없다).
+  // 홀로 프로젝트가 이어서 돌면 앞 프로젝트가 남긴 자는 자리와 겹쳐 빠른 문서가 막히므로, 이 장면은 한 번(오로라)만 돈다.
+  test.skip(theme !== 'aurora', '지연 훅이 자리를 쥔 채 자므로 한 번만 돈다(테마와 무관한 동작)');
   // 개발 서버(디버그 빌드)는 이름이 slow-로 시작하는 문서를 BITGEUL_TEST_OPEN_DELAY_MS만큼 늦게 연다.
   copyFileSync(join(FIXTURE_DIR, 'four-pages.hwpx'), join(FIXTURE_DIR, 'slow-four-pages.hwpx'));
   await openDocs(page, theme, ['slow-four-pages.hwpx', 'four-pages.hwpx']);

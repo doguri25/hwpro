@@ -29,6 +29,9 @@ const ALLOWED_ATTRS = new Set([
   'textLength', 'lengthAdjust', 'href', 'style', 'type', 'values',
   'data-ole-chart-presentation',
 ]);
+// 맨 바깥 svg는 인라인 CSS 상자라 style(position:fixed 등)·class·transform 으로 쪽 칸을 빠져나갈 수 있다.
+// 그래서 크기·보기 영역만 받는다. 안쪽에 중첩된 svg는 SVG 좌표계 안에서만 그려지므로 일반 규칙을 따른다.
+const ROOT_ATTRS = new Set(['viewBox', 'width', 'height', 'preserveAspectRatio']);
 const DATA_RHWP = /^data-rhwp-[A-Za-z0-9_-]+$/;
 
 // 문서 안 참조: 공백·따옴표·괄호 없는 #id
@@ -71,11 +74,11 @@ function isNsDecl(a: Attr): boolean {
   return a.namespaceURI === XMLNS_NS && (a.name === 'xmlns' || a.name === 'xmlns:xlink');
 }
 
-function copyAttributes(src: Element, dst: Element, tag: string, report: SanitizeReport): void {
+function copyAttributes(src: Element, dst: Element, tag: string, report: SanitizeReport, isRoot = false): void {
   for (const a of Array.from(src.attributes)) {
     if (isNsDecl(a)) continue; // 이름공간 선언은 요소 생성이 대신한다
     const key = attrKey(a);
-    if (!key) {
+    if (!key || (isRoot && !ROOT_ATTRS.has(key.name))) {
       report.removedAttributes++;
       continue;
     }
@@ -118,7 +121,7 @@ export function sanitizeSvg(
   const report: SanitizeReport = { removedElements: 0, removedAttributes: 0 };
   try {
     const out = doc.createElementNS(SVG_NS, 'svg');
-    copyAttributes(root, out, 'svg', report);
+    copyAttributes(root, out, 'svg', report, true);
 
     // 재귀 대신 명시적 스택(깊게 중첩한 입력으로 호출 스택을 터뜨리지 못하게).
     // 자식은 거꾸로 쌓아 순서를 지킨다. 부모(dst)는 쌓을 때 정해진다.

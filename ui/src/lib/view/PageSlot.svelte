@@ -26,7 +26,10 @@
     if (node) {
       node.setAttribute('width', String(slot.width));
       node.setAttribute('height', String(slot.height));
-      node.style.display = 'block';
+      // 정화기가 이미 style·class·transform을 지우지만, 한 겹 더: 맨 바깥 svg는 CSS 상자라서 우리가 정한 것만 남긴다.
+      node.removeAttribute('class');
+      node.removeAttribute('transform');
+      node.setAttribute('style', 'display:block');
       if (host.firstChild !== node) host.replaceChildren(node);
     } else {
       host.replaceChildren();
@@ -58,6 +61,8 @@
     background: #fff;
     color: #111;
     overflow: hidden;
+    /* 고정 위치(position:fixed) 자손도 이 칸을 기준으로 잡고 칸 안에서만 칠해지게 한다. */
+    contain: paint;
     box-shadow: var(--paper-shadow);
   }
   .host { position: absolute; inset: 0; }

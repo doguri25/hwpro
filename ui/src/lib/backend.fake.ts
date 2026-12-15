@@ -18,6 +18,8 @@ export interface FakeDoc {
   pages: PageBox[];
   openMs?: number;
   error?: CmdError;
+  /** 쪽을 그리다 엔진이 패닉한 문서(핵심부가 문서를 failed로 바꾼 뒤의 모습). `panic(docId)`가 켠다. */
+  panicked?: boolean;
   svg?: (page: number) => string;
 }
 
@@ -32,6 +34,7 @@ const MESSAGES = {
   NOT_READY: '문서를 아직 여는 중입니다.',
   PAGE_OUT_OF_RANGE: '없는 쪽입니다.',
   FORBIDDEN: '내부 오류입니다(코드: FORBIDDEN).',
+  ENGINE_PANIC: '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.',
 } as const;
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
@@ -55,6 +58,11 @@ export class FakeBackend implements Backend {
     return this.summary(entry, false);
   }
 
+  /** 이미 열린 문서의 엔진이 패닉한 것처럼 만든다: 이후 page_svg는 ENGINE_PANIC, doc_status는 failed. */
+  panic(docId: DocId): void {
+    this.find(docId).doc.panicked = true;
+  }
+
   emitDocsAdded(docs: DocSummary[]): void {
     for (const cb of [...this.listeners]) cb(docs);
   }
@@ -72,6 +80,7 @@ export class FakeBackend implements Backend {
       const stage: OpenStage = elapsedMs === 0 ? 'queued' : elapsedMs < openMs / 2 ? 'reading' : 'layout';
       return { state: 'opening', elapsedMs, stage };
     }
+    if (e.doc.panicked) return { state: 'failed', error: { code: 'ENGINE_PANIC', message: MESSAGES.ENGINE_PANIC } };
     if (e.doc.error) return { state: 'failed', error: e.doc.error };
     return { state: 'ready', pageCount: e.doc.pages.length };
   }
@@ -111,6 +120,7 @@ export class FakeBackend implements Backend {
   async pageSvg(docId: DocId, page: number): Promise<PageSvg> {
     this.record('page_svg', { docId, page });
     const e = this.find(docId);
+    if (e.doc.panicked) throw fail('ENGINE_PANIC');
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
     if (!Number.isInteger(page) || page < 0 || page >= e.doc.pages.length) throw fail('PAGE_OUT_OF_RANGE');
     const box = e.doc.pages[page];
