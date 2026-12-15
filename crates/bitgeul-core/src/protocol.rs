@@ -1,6 +1,6 @@
 //! 화면부와 주고받는 규약 타입. 계획서 "명령 규약" 절의 Rust 타입을 그대로 옮긴다.
 //! T1이 엔진 타입을, T5가 문서 관리자가 쓰는 타입(`DocSummary`, `DocStatus`, `CmdError::new`)을 넣었다.
-//! 명령 인자 타입은 T8이 더한다.
+//! T8이 명령 인자 타입(`DocArgs`, `PageArgs`, `OpenPathArgs`)과 결과 타입(`PagesInfo`, `PageSvg`)을 더했다.
 //! 이름이나 직렬화 모양을 바꾸려면 계획서와 `ui/src/lib/protocol.ts`를 함께 바꾼다.
 
 use serde::{Deserialize, Serialize};
@@ -143,6 +143,47 @@ impl CmdError {
     }
 }
 
+/// `doc_pages`의 결과. 쪽 상자는 문서를 연 뒤 한 번 받아 두는 사본이다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesInfo {
+    pub doc_id: DocId,
+    pub page_count: u32,
+    pub pages: Vec<PageBox>,
+}
+
+/// `page_svg`의 결과. `rev`는 문서가 바뀔 때마다 오르는 값이다(M1은 편집이 없어 늘 0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSvg {
+    pub doc_id: DocId,
+    pub page: u32,
+    pub rev: u64,
+    pub svg: String,
+}
+
+/// `doc_status`·`doc_pages`·`doc_close`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocArgs {
+    pub doc_id: DocId,
+}
+
+/// `page_svg`의 인자. `page`는 0부터.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageArgs {
+    pub doc_id: DocId,
+    pub page: u32,
+}
+
+/// `doc_open_path`의 인자. 개발 서버의 `BITGEUL_FIXTURE_DIR` 기준 상대 경로.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPathArgs {
+    pub path: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +221,18 @@ mod tests {
             CmdError::new(ErrorCode::UnknownCommand).message,
             "내부 오류입니다(코드: UNKNOWN_COMMAND)."
         );
+    }
+
+    #[test]
+    fn args_shapes() {
+        let a: DocArgs = serde_json::from_str(r#"{"docId":"d3"}"#).unwrap();
+        assert_eq!(a.doc_id, "d3");
+        let p: PageArgs = serde_json::from_str(r#"{"docId":"d3","page":2}"#).unwrap();
+        assert_eq!((p.doc_id.as_str(), p.page), ("d3", 2));
+        assert!(serde_json::from_str::<PageArgs>(r#"{"docId":"d3","page":-1}"#).is_err());
+        assert!(serde_json::from_str::<DocArgs>(r#"{"doc_id":"d3"}"#).is_err());
+        let o: OpenPathArgs = serde_json::from_str(r#"{"path":"a/b.hwp"}"#).unwrap();
+        assert_eq!(o.path, "a/b.hwp");
     }
 
     #[test]

@@ -1,0 +1,13 @@
+{
+  "docId": "d1",
+  "name": "비밀.hwpx",
+  "format": null,
+  "status": {
+    "state": "failed",
+    "error": {
+      "code": "ENCRYPTED",
+      "message": "암호가 걸린 문서입니다. 암호를 넣어 여는 기능은 다음 판에 들어갑니다."
+    }
+  },
+  "existing": false
+}

@@ -1,0 +1,11 @@
+{
+  "docId": "d1",
+  "name": "공문.hwpx",
+  "format": null,
+  "status": {
+    "state": "opening",
+    "elapsedMs": 1500,
+    "stage": "layout"
+  },
+  "existing": false
+}

@@ -1,0 +1,408 @@
+//! 명령 규약(dispatch) 시험. `cargo test -p bitgeul-core --all-features --test commands`
+//!
+//! 순서는 `sleep`이 아니라 채널(열기 고리의 걸쇠)과 `wait_settled`로 만든다.
+#![cfg(feature = "testkit")]
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
+
+use bitgeul_core::commands::{dispatch, Core};
+use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode};
+use bitgeul_core::session::DocManager;
+use bitgeul_core::testkit::{hwpx_fixture, write_fixture_dir};
+use serde_json::{json, Value};
+
+const SETTLE: Duration = Duration::from_secs(20);
+
+/// 시험 문서 폴더(프로세스마다 하나) = 개발 서버의 `BITGEUL_FIXTURE_DIR` 역할.
+fn root() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("bitgeul-commands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_fixture_dir(&dir).unwrap();
+        // 같은 파일을 가리키는 폴더 안 링크, 폴더 밖 파일, 밖을 가리키는 링크들.
+        std::fs::write(dir.join("slow.hwpx"), hwpx_fixture(1)).unwrap();
+        let outside = dir
+            .parent()
+            .unwrap()
+            .join(format!("bitgeul-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.hwpx"), hwpx_fixture(1)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(outside.join("secret.hwpx"), dir.join("link-out.hwpx")).unwrap();
+            symlink(&outside, dir.join("link-dir")).unwrap();
+            symlink(dir.join("four-pages.hwpx"), dir.join("link-in.hwpx")).unwrap();
+            symlink("/etc/passwd", dir.join("link-passwd")).unwrap();
+        }
+        dir
+    })
+}
+
+fn core() -> Core {
+    Core::with_fixture_root(root().to_path_buf())
+}
+
+fn ok(core: &Core, name: &str, args: Value) -> Value {
+    dispatch(core, name, args).unwrap_or_else(|e| panic!("{name} 실패: {e:?}"))
+}
+
+fn err(core: &Core, name: &str, args: Value) -> CmdError {
+    match dispatch(core, name, args) {
+        Ok(v) => panic!("{name}이 실패해야 한다: {v}"),
+        Err(e) => e,
+    }
+}
+
+fn open(core: &Core, path: &str) -> DocSummary {
+    serde_json::from_value(ok(core, "doc_open_path", json!({ "path": path }))).unwrap()
+}
+
+/// 열기가 끝날 때까지 기다린 뒤 `doc_status` 명령으로 요약을 받는다.
+fn settled(core: &Core, id: &str) -> Value {
+    core.docs.wait_settled(id, SETTLE).unwrap();
+    ok(core, "doc_status", json!({ "docId": id }))
+}
+
+// ---------- 규약 ----------
+
+#[test]
+fn app_info() {
+    let v = ok(&core(), "app_info", Value::Null);
+    assert_eq!(v["name"], "빛글");
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn unknown_command() {
+    let e = err(&core(), "no_such_command", Value::Null);
+    assert_eq!(e.code, ErrorCode::UnknownCommand);
+    assert_eq!(e.message, "내부 오류입니다(코드: UNKNOWN_COMMAND).");
+}
+
+#[test]
+fn bad_args() {
+    let c = core();
+    for (name, args) in [
+        ("doc_status", json!({})),
+        ("doc_status", Value::Null),
+        ("doc_status", json!({ "docId": 5 })),
+        ("doc_pages", json!([])),
+        ("doc_close", json!("d1")),
+        ("page_svg", json!({ "docId": "d1" })),
+        ("page_svg", json!({ "docId": "d1", "page": -1 })),
+        ("page_svg", json!({ "docId": "d1", "page": "0" })),
+        ("doc_open_path", json!({})),
+        ("doc_open_path", json!({ "path": 7 })),
+    ] {
+        let e = err(&c, name, args.clone());
+        assert_eq!(e.code, ErrorCode::BadArgs, "{name} {args}");
+    }
+}
+
+#[test]
+fn close_unknown() {
+    let c = core();
+    assert_eq!(
+        err(&c, "doc_close", json!({ "docId": "d99" })).code,
+        ErrorCode::UnknownDoc
+    );
+    assert_eq!(
+        err(&c, "doc_status", json!({ "docId": "d99" })).code,
+        ErrorCode::UnknownDoc
+    );
+    assert_eq!(
+        err(&c, "doc_pages", json!({ "docId": "d99" })).code,
+        ErrorCode::UnknownDoc
+    );
+    assert_eq!(
+        err(&c, "page_svg", json!({ "docId": "d99", "page": 0 })).code,
+        ErrorCode::UnknownDoc
+    );
+    assert_eq!(
+        err(&c, "doc_close", json!({ "docId": "d99" })).message,
+        "이미 닫힌 문서입니다."
+    );
+}
+
+// ---------- 경로 ----------
+
+#[test]
+fn doc_open_path_forbidden_without_root() {
+    let c = Core::new();
+    assert!(c.fixture_root.is_none());
+    for p in ["four-pages.hwpx", "/etc/passwd", ""] {
+        assert_eq!(
+            err(&c, "doc_open_path", json!({ "path": p })).code,
+            ErrorCode::Forbidden,
+            "{p}"
+        );
+    }
+    assert!(c.docs.list().is_empty());
+}
+
+#[test]
+fn doc_open_path_rejects_escape() {
+    let c = core();
+    let outside_dir = root()
+        .parent()
+        .unwrap()
+        .join(format!("bitgeul-outside-{}", std::process::id()));
+    let outside_file = outside_dir.join("secret.hwpx");
+    let mut paths: Vec<String> = vec![
+        "../../etc/passwd".into(),
+        "../".into(),
+        "..".into(),
+        "sub/../../x.hwpx".into(),
+        "/etc/passwd".into(),
+        "../nonexistent-file.hwpx".into(),
+        outside_file.to_string_lossy().into_owned(),
+        // 폴더 안 절대 경로도 받지 않는다(상대 경로만 규약).
+        root()
+            .join("four-pages.hwpx")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    #[cfg(unix)]
+    paths.extend([
+        "link-out.hwpx".into(),
+        "link-dir/secret.hwpx".into(),
+        "link-passwd".into(),
+    ]);
+    for p in &paths {
+        let e = err(&c, "doc_open_path", json!({ "path": p }));
+        assert_eq!(e.code, ErrorCode::Forbidden, "{p}");
+    }
+    // 막힌 요청은 문서를 만들지 않는다.
+    assert!(c.docs.list().is_empty());
+}
+
+#[test]
+fn doc_open_path_allows_link_inside_root_and_reuses() {
+    let c = core();
+    let a = open(&c, "four-pages.hwpx");
+    assert!(!a.existing);
+    #[cfg(unix)]
+    {
+        let b = open(&c, "link-in.hwpx");
+        assert!(b.existing, "같은 파일이라 기존 탭으로 간다");
+        assert_eq!(b.doc_id, a.doc_id);
+    }
+}
+
+#[test]
+fn doc_open_path_missing_file_is_failed_summary() {
+    let c = core();
+    let s = open(&c, "없는-파일.hwpx");
+    let v = ok(&c, "doc_status", json!({ "docId": s.doc_id }));
+    assert_eq!(v["status"]["state"], "failed");
+    assert_eq!(v["status"]["error"]["code"], "NOT_FOUND");
+}
+
+// ---------- 흐름 ----------
+
+#[test]
+fn open_then_pages_then_svg() {
+    let c = core();
+    let s = open(&c, "four-pages.hwpx");
+    assert!(s.doc_id.starts_with('d'));
+    assert_eq!(s.name, "four-pages.hwpx");
+    let done = settled(&c, &s.doc_id);
+    assert_eq!(done["status"], json!({ "state": "ready", "pageCount": 4 }));
+    assert_eq!(done["format"], "hwpx");
+    // 경로는 화면부로 가지 않는다.
+    assert!(!done.to_string().contains(root().to_str().unwrap()));
+
+    let list = ok(&c, "doc_list", Value::Null);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["docId"], done["docId"]);
+
+    let pages = ok(&c, "doc_pages", json!({ "docId": s.doc_id }));
+    assert_eq!(pages["docId"], s.doc_id.as_str());
+    assert_eq!(pages["pageCount"], 4);
+    let boxes = pages["pages"].as_array().unwrap();
+    assert_eq!(boxes.len(), 4);
+    for (i, b) in boxes.iter().enumerate() {
+        assert_eq!(b["index"], i);
+        assert_eq!(b["pageNumber"], i + 1);
+        assert!(b["width"].as_f64().unwrap() > 500.0);
+        assert!(b["height"].as_f64().unwrap() > 500.0);
+    }
+    // 쪽 크기는 f32 최단 표기로 나간다(793.7000122…가 아니다).
+    let w = boxes[0]["width"].to_string();
+    assert!(w.len() < 10, "{w}");
+
+    let svg = ok(&c, "page_svg", json!({ "docId": s.doc_id, "page": 0 }));
+    assert_eq!(svg["docId"], s.doc_id.as_str());
+    assert_eq!(svg["page"], 0);
+    assert_eq!(svg["rev"], 0);
+    let text = svg["svg"].as_str().unwrap();
+    assert!(
+        text.starts_with("<svg") || text.contains("<svg"),
+        "{}",
+        &text[..text.len().min(80)]
+    );
+    assert!(text.contains("<text"));
+
+    let e = err(&c, "page_svg", json!({ "docId": s.doc_id, "page": 4 }));
+    assert_eq!(e.code, ErrorCode::PageOutOfRange);
+    assert_eq!(e.message, "없는 쪽입니다.");
+
+    assert_eq!(
+        ok(&c, "doc_close", json!({ "docId": s.doc_id })),
+        Value::Null
+    );
+    assert_eq!(
+        err(&c, "doc_status", json!({ "docId": s.doc_id })).code,
+        ErrorCode::UnknownDoc
+    );
+    assert_eq!(ok(&c, "doc_list", Value::Null), json!([]));
+}
+
+#[test]
+fn failed_doc_gives_its_own_code_and_no_engine_text() {
+    let c = core();
+    let s = open(&c, "encrypted.hwpx");
+    let v = settled(&c, &s.doc_id);
+    assert_eq!(v["status"]["state"], "failed");
+    assert_eq!(v["format"], Value::Null);
+    let error = &v["status"]["error"];
+    assert_eq!(error["code"], "ENCRYPTED");
+    assert_eq!(
+        error["message"],
+        "암호가 걸린 문서입니다. 암호를 넣어 여는 기능은 다음 판에 들어갑니다."
+    );
+    // 오류 객체에는 code와 message뿐이다(rhwp 원문 detail은 나가지 않는다).
+    let keys: Vec<&String> = error.as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    // 실패한 문서의 쪽 명령은 NOT_READY가 아니라 그 실패 code.
+    assert_eq!(
+        err(&c, "doc_pages", json!({ "docId": s.doc_id })).code,
+        ErrorCode::Encrypted
+    );
+    assert_eq!(
+        err(&c, "page_svg", json!({ "docId": s.doc_id, "page": 0 })).code,
+        ErrorCode::Encrypted
+    );
+
+    for (name, code) in [
+        ("empty.hwp", "EMPTY_FILE"),
+        ("garbage.hwp", "UNSUPPORTED_FORMAT"),
+        ("drm.hwp", "DRM_PROTECTED"),
+        ("fake-zip.hwpx", "UNSUPPORTED_FORMAT"),
+        ("truncated.hwp", "CORRUPT"),
+    ] {
+        let s = open(&c, name);
+        let v = settled(&c, &s.doc_id);
+        assert_eq!(v["status"]["error"]["code"], code, "{name}: {v}");
+    }
+}
+
+// ---------- 느린 문서 ----------
+
+/// 이름이 `slow`로 시작하는 문서의 열기를 걸쇠로 붙잡는 고리.
+struct Slow {
+    entered: Mutex<Receiver<()>>,
+    release: Sender<()>,
+}
+
+fn core_with_slow_hook() -> (Arc<Core>, Slow) {
+    let (entered_tx, entered_rx) = channel::<()>();
+    let (release_tx, release_rx) = channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let entered_tx = Mutex::new(entered_tx);
+    let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |name: &str| {
+        if name.starts_with("slow") {
+            entered_tx.lock().unwrap().send(()).unwrap();
+            // 풀어 주거나 보내는 쪽이 사라질 때까지.
+            let _ = release_rx.lock().unwrap().recv();
+        }
+    });
+    let core = Core {
+        docs: DocManager::with_open_hook(hook),
+        fixture_root: Some(root().to_path_buf()),
+    };
+    (
+        Arc::new(core),
+        Slow {
+            entered: Mutex::new(entered_rx),
+            release: release_tx,
+        },
+    )
+}
+
+#[test]
+fn slow_open_does_not_block_other_commands() {
+    let (core, slow) = core_with_slow_hook();
+    let fast = open(&core, "four-pages.hwpx");
+    settled(&core, &fast.doc_id);
+
+    // 느린 문서 열기는 고리 안에서 멈춘다. 열기 명령 자체는 바로 돌아온다.
+    let s = open(&core, "slow.hwpx");
+    slow.entered
+        .lock()
+        .unwrap()
+        .recv_timeout(SETTLE)
+        .expect("느린 문서가 열기에 들어가야 한다");
+
+    // 멈춘 동안 다른 스레드에서 다른 명령이 답한다. 막히면 시간 초과로 실패한다(걸리지 않고).
+    let (done_tx, done_rx) = channel();
+    let worker = {
+        let core = core.clone();
+        let fast_id = fast.doc_id.clone();
+        thread::spawn(move || {
+            let list = dispatch(&core, "doc_list", Value::Null).unwrap();
+            let svg = dispatch(&core, "page_svg", json!({ "docId": fast_id, "page": 1 })).unwrap();
+            let pages = dispatch(&core, "doc_pages", json!({ "docId": fast_id })).unwrap();
+            done_tx.send((list, svg, pages)).unwrap();
+        })
+    };
+    let (list, svg, pages) = done_rx
+        .recv_timeout(SETTLE)
+        .expect("느린 열기가 다른 명령을 막으면 안 된다");
+    worker.join().unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(svg["svg"].as_str().unwrap().contains("<text"));
+    assert_eq!(pages["pageCount"], 4);
+
+    // 그동안 느린 문서는 여전히 여는 중이고, 그 문서의 쪽 명령은 NOT_READY.
+    let v = ok(&core, "doc_status", json!({ "docId": s.doc_id }));
+    assert_eq!(v["status"]["state"], "opening");
+    assert!(v["status"]["elapsedMs"].is_u64());
+    assert_eq!(
+        err(&core, "doc_pages", json!({ "docId": s.doc_id })).code,
+        ErrorCode::NotReady
+    );
+    assert_eq!(
+        err(&core, "page_svg", json!({ "docId": s.doc_id, "page": 0 })).message,
+        "문서를 아직 여는 중입니다."
+    );
+
+    // 여는 중에 닫으면 바로 사라진다(스레드는 기다리지 않는다).
+    assert_eq!(
+        ok(&core, "doc_close", json!({ "docId": s.doc_id })),
+        Value::Null
+    );
+    assert_eq!(
+        err(&core, "doc_status", json!({ "docId": s.doc_id })).code,
+        ErrorCode::UnknownDoc
+    );
+    slow.release.send(()).unwrap();
+    core.docs.join_closed_for_test();
+}
+
+#[test]
+fn slow_open_becomes_ready_after_release() {
+    let (core, slow) = core_with_slow_hook();
+    let s = open(&core, "slow.hwpx");
+    slow.entered.lock().unwrap().recv_timeout(SETTLE).unwrap();
+    slow.release.send(()).unwrap();
+    let v = settled(&core, &s.doc_id);
+    assert_eq!(v["status"], json!({ "state": "ready", "pageCount": 1 }));
+}
