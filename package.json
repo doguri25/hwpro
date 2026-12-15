@@ -7,6 +7,6 @@
     "dev": "./ui/node_modules/.bin/tauri dev",
     "dev:web": "cargo build -p bitgeul-devserver && (./target/debug/bitgeul-devserver & pnpm -C ui dev; kill $!)",
     "build": "./ui/node_modules/.bin/tauri build",
-    "test": "cargo test --workspace && pnpm -C ui check"
+    "test": "cargo test --workspace --all-features && pnpm -C ui check && pnpm -C ui test"
   }
 }
