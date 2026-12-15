@@ -1,0 +1,44 @@
+=== BlogForm_Recipe.hwp
+
+thread 'main' (27209) panicked at src/bin/q6_edit.rs:25:18:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+=== 정책연구용역사업 중간진도보고서(살아있는 간장 기증자의 의학적 선별기준 연구).hwp
+쪽 215 / 문단 2567 / 대상 문단 1347
+insert_text_native #0: 134.3ms {"ok":true,"charOffset":3}
+insert_text_native #1: 139.6ms {"ok":true,"charOffset":4}
+insert_text_native #2: 137.0ms {"ok":true,"charOffset":5}
+insert_text_native #3: 147.2ms {"ok":true,"charOffset":6}
+insert_text_native #4: 140.7ms {"ok":true,"charOffset":7}
+delete_text_native: 0.0ms {"ok":true,"charOffset":2}
+편집 뒤 0쪽 SVG: 2.7ms
+같은 쪽 재호출: 1.1ms
+get_cursor_rect_native: 0.0ms {"pageIndex":125,"x":127.5,"y":243.8,"height":13.3}
+hit_test_native(125,127.5,245.8): 0.0ms {"sectionIndex":0,"paragraphIndex":1347,"charOffset":3,"cursorRect":{"pageIndex":125,"x":127.5,"y":243.8,"height":13.3}}
+native_hit_test: Ok("NativeTextPosition { section: 0, paragraph: 1347, scalar_offset: 3, cell_path: [] }")
+native_caret_rect: Ok("NativeCaretRect { page: 125, x: 107.7, y: 243.8, height: 13.3, cell_bounds: None, cell_overflowed: false }")
+native_selection_rects: Err("Unsupported(\"inline-object affinity is not supported by scalar interaction positions\")")
+apply_char_format_native(bold): 0.0ms {"ok":true}
+apply_para_format_native(center): 0.0ms {"ok":true}
+insert_text_in_cell_native(문단31, 표0, 칸0): 0.0ms {"ok":true,"charOffset":1}
+insert_picture_native: 0.0ms {"ok":true,"paraIdx":1347,"controlIdx":0,"logicalOffset":2}
+편집 뒤 쪽 수: 215
+NativeEditor.replace_selection: 191.1ms Ok((1, true))
+NativeEditor.undo: 0.0ms Ok(2) can_redo=true
+begin_composition: 2.2ms Ok(Some(1))
+=== 한글문서파일형식_5.0_revision1.3.hwp
+thread 'main' (27650) panicked at src/bin/q6_edit.rs:25:18:
+=== treatise sample.hwp
+쪽 7 / 문단 88 / 대상 문단 42
+insert_text_native #0: 4.8ms {"ok":true,"charOffset":3}
+insert_text_native #4: 4.6ms {"ok":true,"charOffset":7}
+delete_text_native: 0.0ms {"ok":true,"charOffset":2}
+편집 뒤 0쪽 SVG: 9.4ms
+NativeEditor.replace_selection: 5.1ms Ok((1, true))
+=== 3-09월_교육_통합_2022.hwp
+쪽 23 / 문단 468 / 대상 문단 126
+insert_text_native #0: 3077.0ms {"ok":true,"charOffset":3}
+insert_text_native #4: 3428.5ms {"ok":true,"charOffset":7}
+delete_text_native: 0.0ms {"ok":true,"charOffset":2}
+편집 뒤 0쪽 SVG: 21.1ms
+NativeEditor.replace_selection: 2615.5ms Ok((1, true))

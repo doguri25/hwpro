@@ -1,0 +1,23 @@
+[package]
+name = "rhwp-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 독립 프로젝트: 상위 작업공간에 끼지 않는다.
+[workspace]
+
+[dependencies]
+# 정확한 버전 고정. 기본 기능(wasm-api, pdf-import 등)은 끈다.
+rhwp = { version = "=0.9.2", default-features = false }
+cfb = "0.16"
+flate2 = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+serde_json = "1"
+
+[features]
+skia = ["rhwp/native-skia"]
+
+[profile.release]
+debug = false

@@ -1,0 +1,739 @@
+=== BlogForm_BookReview.hwp
+원본 24576B, 1쪽, 형식 hwp
+
+[무편집 저장] 11776B, 바이트 동일: false
+  압축: true → true
+  같음 /HwpSummaryInformation (485B)
+  같음 /BinData/BIN0001.bmp (471B)
+  다름 /BodyText/Section0: 원시 2578→1825B, 풀린 11607→11607B 동일:true; 레코드 187→187 앞에서부터 같은 위치 동일 187; 최상위 문단 2→2, 바이트가 같은 문단 2 (같은 위치 2); 다른 레코드 태그별 {}
+  다름 /DocInfo: 원시 752→736B, 풀린 3671→3671B 동일:true; 레코드 70→70 앞에서부터 같은 위치 동일 70; 다른 레코드 태그별 {}
+  같음 /DocOptions/_LinkDoc (524B)
+  같음 /FileHeader (256B)
+  같음 /PrvImage (2613B)
+  같음 /PrvText (704B)
+  같음 /Scripts/DefaultJScript (136B)
+  같음 /Scripts/JScriptVersion (13B)
+
+[형식 변환 저장] 11127B, 다시 열기 쪽수 Ok(1) (원본 1)
+hwp 손실 보고서: "ContentLossReport { output_format: Hwp, losses: [] }"
+고칠 문단 없음
+=== 정책연구용역사업 중간진도보고서(살아있는 간장 기증자의 의학적 선별기준 연구).hwp
+원본 7149056B, 215쪽, 형식 hwp
+
+[무편집 저장] 6916096B, 바이트 동일: false
+  압축: true → true
+  같음 /HwpSummaryInformation (485B)
+  같음 /BinData/BIN0001.bmp (100875B)
+  같음 /BinData/BIN0002.bmp (33686B)
+  같음 /BinData/BIN0003.bmp (24298B)
+  같음 /BinData/BIN0004.bmp (29471B)
+  같음 /BinData/BIN0005.bmp (34434B)
+  같음 /BinData/BIN0006.bmp (31468B)
+  같음 /BinData/BIN0007.bmp (18543B)
+  같음 /BinData/BIN0008.bmp (16599B)
+  같음 /BinData/BIN0009.bmp (121303B)
+  같음 /BinData/BIN000A.bmp (44665B)
+  같음 /BinData/BIN000B.bmp (58657B)
+  같음 /BinData/BIN000C.bmp (51973B)
+  같음 /BinData/BIN000D.png (190834B)
+  같음 /BinData/BIN000E.bmp (39464B)
+  같음 /BinData/BIN000F.bmp (40789B)
+  같음 /BinData/BIN0010.png (155921B)
+  같음 /BinData/BIN0011.png (140586B)
+  같음 /BinData/BIN0012.png (38833B)
+  같음 /BinData/BIN0013.png (48453B)
+  같음 /BinData/BIN0014.png (41488B)
+  같음 /BinData/BIN0015.bmp (752181B)
+  같음 /BinData/BIN0016.bmp (111621B)
+  같음 /BinData/BIN0017.png (105289B)
+  같음 /BinData/BIN0018.png (81677B)
+  같음 /BinData/BIN0019.bmp (123714B)
+  같음 /BinData/BIN001A.bmp (39464B)
+  같음 /BinData/BIN001B.bmp (73404B)
+  같음 /BinData/BIN001C.bmp (27605B)
+  같음 /BinData/BIN001D.bmp (26562B)
+  같음 /BinData/BIN001E.bmp (83303B)
+  같음 /BinData/BIN001F.bmp (34090B)
+  같음 /BinData/BIN0020.bmp (32565B)
+  같음 /BinData/BIN0021.bmp (88269B)
+  같음 /BinData/BIN0022.bmp (61665B)
+  같음 /BinData/BIN0023.bmp (219011B)
+  같음 /BinData/BIN0024.bmp (40559B)
+  같음 /BinData/BIN0025.bmp (101066B)
+  같음 /BinData/BIN0026.bmp (35684B)
+  같음 /BinData/BIN0027.bmp (44352B)
+  같음 /BinData/BIN0028.bmp (45802B)
+  같음 /BinData/BIN0029.bmp (77379B)
+  같음 /BinData/BIN002A.bmp (179796B)
+  같음 /BinData/BIN002B.bmp (74565B)
+  같음 /BinData/BIN002C.bmp (171425B)
+  같음 /BinData/BIN002D.bmp (125319B)
+  같음 /BinData/BIN002E.bmp (410435B)
+  같음 /BinData/BIN002F.bmp (84357B)
+  같음 /BinData/BIN0030.bmp (242083B)
+  같음 /BinData/BIN0031.bmp (45047B)
+  같음 /BinData/BIN0032.bmp (35063B)
+  같음 /BinData/BIN0033.bmp (47464B)
+  같음 /BinData/BIN0034.png (95768B)
+  같음 /BinData/BIN0035.png (56008B)
+  같음 /BinData/BIN0036.png (29610B)
+  같음 /BinData/BIN0037.png (67653B)
+  같음 /BinData/BIN0038.png (63161B)
+  같음 /BinData/BIN0039.tiff (34342B)
+  같음 /BinData/BIN003A.png (48211B)
+  같음 /BinData/BIN003B.png (42393B)
+  같음 /BinData/BIN003C.bmp (201756B)
+  같음 /BinData/BIN003D.bmp (138480B)
+  같음 /BinData/BIN003E.bmp (42830B)
+  같음 /BinData/BIN003F.bmp (36287B)
+  같음 /BinData/BIN0040.bmp (36661B)
+  같음 /BinData/BIN0041.bmp (20720B)
+  같음 /BinData/BIN0042.bmp (27820B)
+  같음 /BinData/BIN0043.bmp (34191B)
+  같음 /BinData/BIN0044.bmp (44905B)
+  같음 /BinData/BIN0045.bmp (34821B)
+  같음 /BinData/BIN0046.bmp (30701B)
+  같음 /BinData/BIN0047.bmp (12891B)
+  같음 /BinData/BIN0048.bmp (12079B)
+  같음 /BinData/BIN0049.bmp (35515B)
+  같음 /BinData/BIN004A.bmp (68665B)
+  같음 /BinData/BIN004B.bmp (45758B)
+  같음 /BinData/BIN004C.bmp (43257B)
+  같음 /BinData/BIN004D.bmp (42394B)
+  같음 /BinData/BIN004E.bmp (80804B)
+  같음 /BinData/BIN004F.bmp (69248B)
+  같음 /BinData/BIN0050.bmp (46190B)
+  같음 /BinData/BIN0051.bmp (44961B)
+  같음 /BinData/BIN0052.bmp (36153B)
+  다름 /BodyText/Section0: 원시 441391→286996B, 풀린 1245302→1245302B 동일:true; 레코드 21315→21315 앞에서부터 같은 위치 동일 21315; 최상위 문단 2567→2567, 바이트가 같은 문단 2567 (같은 위치 2567); 다른 레코드 태그별 {}
+  다름 /DocInfo: 원시 4629→3735B, 풀린 35722→35722B 동일:true; 레코드 615→615 앞에서부터 같은 위치 동일 615; 다른 레코드 태그별 {}
+  같음 /DocOptions/_LinkDoc (524B)
+  같음 /FileHeader (256B)
+  같음 /PrvImage (25061B)
+  같음 /PrvText (2044B)
+  같음 /Scripts/DefaultJScript (85B)
+  같음 /Scripts/JScriptVersion (13B)
+
+[형식 변환 저장] 6897366B, 다시 열기 쪽수 Ok(215) (원본 215)
+hwp 손실 보고서: "ContentLossReport { output_format: Hwp, losses: [] }"
+
+[편집] 구역0 문단1347 (전체 2567개) 앞: "○ 이식학회의 생존간이식지침에서는 이식시설에 대한 기준"
+insert_text_native: 233.4ms → {"ok":true,"charOffset":5}
+편집 후 저장 6916608B, 다시 열기 215쪽 (원본 215), 문단 텍스트: "○ 가나다이식학회의 생존간이식지침에서는 이식시설에 대한"
+-- 원본 대비
+  압축: true → true
+  같음 /HwpSummaryInformation (485B)
+  같음 /BinData/BIN0001.bmp (100875B)
+  같음 /BinData/BIN0002.bmp (33686B)
+  같음 /BinData/BIN0003.bmp (24298B)
+  같음 /BinData/BIN0004.bmp (29471B)
+  같음 /BinData/BIN0005.bmp (34434B)
+  같음 /BinData/BIN0006.bmp (31468B)
+  같음 /BinData/BIN0007.bmp (18543B)
+  같음 /BinData/BIN0008.bmp (16599B)
+  같음 /BinData/BIN0009.bmp (121303B)
+  같음 /BinData/BIN000A.bmp (44665B)
+  같음 /BinData/BIN000B.bmp (58657B)
+  같음 /BinData/BIN000C.bmp (51973B)
+  같음 /BinData/BIN000D.png (190834B)
+  같음 /BinData/BIN000E.bmp (39464B)
+  같음 /BinData/BIN000F.bmp (40789B)
+  같음 /BinData/BIN0010.png (155921B)
+  같음 /BinData/BIN0011.png (140586B)
+  같음 /BinData/BIN0012.png (38833B)
+  같음 /BinData/BIN0013.png (48453B)
+  같음 /BinData/BIN0014.png (41488B)
+  같음 /BinData/BIN0015.bmp (752181B)
+  같음 /BinData/BIN0016.bmp (111621B)
+  같음 /BinData/BIN0017.png (105289B)
+  같음 /BinData/BIN0018.png (81677B)
+  같음 /BinData/BIN0019.bmp (123714B)
+  같음 /BinData/BIN001A.bmp (39464B)
+  같음 /BinData/BIN001B.bmp (73404B)
+  같음 /BinData/BIN001C.bmp (27605B)
+  같음 /BinData/BIN001D.bmp (26562B)
+  같음 /BinData/BIN001E.bmp (83303B)
+  같음 /BinData/BIN001F.bmp (34090B)
+  같음 /BinData/BIN0020.bmp (32565B)
+  같음 /BinData/BIN0021.bmp (88269B)
+  같음 /BinData/BIN0022.bmp (61665B)
+  같음 /BinData/BIN0023.bmp (219011B)
+  같음 /BinData/BIN0024.bmp (40559B)
+  같음 /BinData/BIN0025.bmp (101066B)
+  같음 /BinData/BIN0026.bmp (35684B)
+  같음 /BinData/BIN0027.bmp (44352B)
+  같음 /BinData/BIN0028.bmp (45802B)
+  같음 /BinData/BIN0029.bmp (77379B)
+  같음 /BinData/BIN002A.bmp (179796B)
+  같음 /BinData/BIN002B.bmp (74565B)
+  같음 /BinData/BIN002C.bmp (171425B)
+  같음 /BinData/BIN002D.bmp (125319B)
+  같음 /BinData/BIN002E.bmp (410435B)
+  같음 /BinData/BIN002F.bmp (84357B)
+  같음 /BinData/BIN0030.bmp (242083B)
+  같음 /BinData/BIN0031.bmp (45047B)
+  같음 /BinData/BIN0032.bmp (35063B)
+  같음 /BinData/BIN0033.bmp (47464B)
+  같음 /BinData/BIN0034.png (95768B)
+  같음 /BinData/BIN0035.png (56008B)
+  같음 /BinData/BIN0036.png (29610B)
+  같음 /BinData/BIN0037.png (67653B)
+  같음 /BinData/BIN0038.png (63161B)
+  같음 /BinData/BIN0039.tiff (34342B)
+  같음 /BinData/BIN003A.png (48211B)
+  같음 /BinData/BIN003B.png (42393B)
+  같음 /BinData/BIN003C.bmp (201756B)
+  같음 /BinData/BIN003D.bmp (138480B)
+  같음 /BinData/BIN003E.bmp (42830B)
+  같음 /BinData/BIN003F.bmp (36287B)
+  같음 /BinData/BIN0040.bmp (36661B)
+  같음 /BinData/BIN0041.bmp (20720B)
+  같음 /BinData/BIN0042.bmp (27820B)
+  같음 /BinData/BIN0043.bmp (34191B)
+  같음 /BinData/BIN0044.bmp (44905B)
+  같음 /BinData/BIN0045.bmp (34821B)
+  같음 /BinData/BIN0046.bmp (30701B)
+  같음 /BinData/BIN0047.bmp (12891B)
+  같음 /BinData/BIN0048.bmp (12079B)
+  같음 /BinData/BIN0049.bmp (35515B)
+  같음 /BinData/BIN004A.bmp (68665B)
+  같음 /BinData/BIN004B.bmp (45758B)
+  같음 /BinData/BIN004C.bmp (43257B)
+  같음 /BinData/BIN004D.bmp (42394B)
+  같음 /BinData/BIN004E.bmp (80804B)
+  같음 /BinData/BIN004F.bmp (69248B)
+  같음 /BinData/BIN0050.bmp (46190B)
+  같음 /BinData/BIN0051.bmp (44961B)
+  같음 /BinData/BIN0052.bmp (36153B)
+  다름 /BodyText/Section0: 원시 441391→286969B, 풀린 1245302→1245308B 동일:false; 레코드 21315→21315 앞에서부터 같은 위치 동일 21191; 최상위 문단 2567→2567, 바이트가 같은 문단 2470 (같은 위치 2470); 다른 레코드 태그별 {66: 1, 67: 120, 76: 3}
+  다름 /DocInfo: 원시 4629→3738B, 풀린 35722→35722B 동일:false; 레코드 615→615 앞에서부터 같은 위치 동일 614; 다른 레코드 태그별 {16: 1}
+  같음 /DocOptions/_LinkDoc (524B)
+  같음 /FileHeader (256B)
+  같음 /PrvImage (25061B)
+  같음 /PrvText (2044B)
+  같음 /Scripts/DefaultJScript (85B)
+  같음 /Scripts/JScriptVersion (13B)
+  + /RhwpLineSegTags: 새로 생김
+-- 무편집 저장본 대비
+  압축: true → true
+  같음 /HwpSummaryInformation (485B)
+  같음 /BinData/BIN0001.bmp (100875B)
+  같음 /BinData/BIN0002.bmp (33686B)
+  같음 /BinData/BIN0003.bmp (24298B)
+  같음 /BinData/BIN0004.bmp (29471B)
+  같음 /BinData/BIN0005.bmp (34434B)
+  같음 /BinData/BIN0006.bmp (31468B)
+  같음 /BinData/BIN0007.bmp (18543B)
+  같음 /BinData/BIN0008.bmp (16599B)
+  같음 /BinData/BIN0009.bmp (121303B)
+  같음 /BinData/BIN000A.bmp (44665B)
+  같음 /BinData/BIN000B.bmp (58657B)
+  같음 /BinData/BIN000C.bmp (51973B)
+  같음 /BinData/BIN000D.png (190834B)
+  같음 /BinData/BIN000E.bmp (39464B)
+  같음 /BinData/BIN000F.bmp (40789B)
+  같음 /BinData/BIN0010.png (155921B)
+  같음 /BinData/BIN0011.png (140586B)
+  같음 /BinData/BIN0012.png (38833B)
+  같음 /BinData/BIN0013.png (48453B)
+  같음 /BinData/BIN0014.png (41488B)
+  같음 /BinData/BIN0015.bmp (752181B)
+  같음 /BinData/BIN0016.bmp (111621B)
+  같음 /BinData/BIN0017.png (105289B)
+  같음 /BinData/BIN0018.png (81677B)
+  같음 /BinData/BIN0019.bmp (123714B)
+  같음 /BinData/BIN001A.bmp (39464B)
+  같음 /BinData/BIN001B.bmp (73404B)
+  같음 /BinData/BIN001C.bmp (27605B)
+  같음 /BinData/BIN001D.bmp (26562B)
+  같음 /BinData/BIN001E.bmp (83303B)
+  같음 /BinData/BIN001F.bmp (34090B)
+  같음 /BinData/BIN0020.bmp (32565B)
+  같음 /BinData/BIN0021.bmp (88269B)
+  같음 /BinData/BIN0022.bmp (61665B)
+  같음 /BinData/BIN0023.bmp (219011B)
+  같음 /BinData/BIN0024.bmp (40559B)
+  같음 /BinData/BIN0025.bmp (101066B)
+  같음 /BinData/BIN0026.bmp (35684B)
+  같음 /BinData/BIN0027.bmp (44352B)
+  같음 /BinData/BIN0028.bmp (45802B)
+  같음 /BinData/BIN0029.bmp (77379B)
+  같음 /BinData/BIN002A.bmp (179796B)
+  같음 /BinData/BIN002B.bmp (74565B)
+  같음 /BinData/BIN002C.bmp (171425B)
+  같음 /BinData/BIN002D.bmp (125319B)
+  같음 /BinData/BIN002E.bmp (410435B)
+  같음 /BinData/BIN002F.bmp (84357B)
+  같음 /BinData/BIN0030.bmp (242083B)
+  같음 /BinData/BIN0031.bmp (45047B)
+  같음 /BinData/BIN0032.bmp (35063B)
+  같음 /BinData/BIN0033.bmp (47464B)
+  같음 /BinData/BIN0034.png (95768B)
+  같음 /BinData/BIN0035.png (56008B)
+  같음 /BinData/BIN0036.png (29610B)
+  같음 /BinData/BIN0037.png (67653B)
+  같음 /BinData/BIN0038.png (63161B)
+  같음 /BinData/BIN0039.tiff (34342B)
+  같음 /BinData/BIN003A.png (48211B)
+  같음 /BinData/BIN003B.png (42393B)
+  같음 /BinData/BIN003C.bmp (201756B)
+  같음 /BinData/BIN003D.bmp (138480B)
+  같음 /BinData/BIN003E.bmp (42830B)
+  같음 /BinData/BIN003F.bmp (36287B)
+  같음 /BinData/BIN0040.bmp (36661B)
+  같음 /BinData/BIN0041.bmp (20720B)
+  같음 /BinData/BIN0042.bmp (27820B)
+  같음 /BinData/BIN0043.bmp (34191B)
+  같음 /BinData/BIN0044.bmp (44905B)
+  같음 /BinData/BIN0045.bmp (34821B)
+  같음 /BinData/BIN0046.bmp (30701B)
+  같음 /BinData/BIN0047.bmp (12891B)
+  같음 /BinData/BIN0048.bmp (12079B)
+  같음 /BinData/BIN0049.bmp (35515B)
+  같음 /BinData/BIN004A.bmp (68665B)
+  같음 /BinData/BIN004B.bmp (45758B)
+  같음 /BinData/BIN004C.bmp (43257B)
+  같음 /BinData/BIN004D.bmp (42394B)
+  같음 /BinData/BIN004E.bmp (80804B)
+  같음 /BinData/BIN004F.bmp (69248B)
+  같음 /BinData/BIN0050.bmp (46190B)
+  같음 /BinData/BIN0051.bmp (44961B)
+  같음 /BinData/BIN0052.bmp (36153B)
+  다름 /BodyText/Section0: 원시 286996→286969B, 풀린 1245302→1245308B 동일:false; 레코드 21315→21315 앞에서부터 같은 위치 동일 21191; 최상위 문단 2567→2567, 바이트가 같은 문단 2470 (같은 위치 2470); 다른 레코드 태그별 {66: 1, 67: 120, 76: 3}
+  다름 /DocInfo: 원시 3735→3738B, 풀린 35722→35722B 동일:false; 레코드 615→615 앞에서부터 같은 위치 동일 614; 다른 레코드 태그별 {16: 1}
+  같음 /DocOptions/_LinkDoc (524B)
+  같음 /FileHeader (256B)
+  같음 /PrvImage (25061B)
+  같음 /PrvText (2044B)
+  같음 /Scripts/DefaultJScript (85B)
+  같음 /Scripts/JScriptVersion (13B)
+  + /RhwpLineSegTags: 새로 생김
+=== 정책연구용역사업 중간진도보고서(살아있는 간장 기증자의 의학적 선별기준 연구).hwpx
+원본 5838220B, 215쪽, 형식 hwpx
+
+[무편집 저장] 5705582B, 바이트 동일: false
+  zip 항목 순서 같음: false
+  같음 mimetype: Stored/19 → Stored/19 풀린 19→19B 
+  같음 version.xml: Stored/310 → Deflated/231 풀린 310→310B 
+  다름 Contents/header.xml: Deflated/16948 → Deflated/11466 풀린 395121→394819B | <hp:p 조각 1→1 그대로 0 | 첫 차이 @53
+      A: "=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?><hh:head xmlns:ha=\"http://www.hancom.co.kr/hwpm"
+      B: "=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><hh:head xmlns:ha=\"http://www.hancom.co.kr/hwpml"
+  같음 BinData/image1.bmp: Deflated/61583 → Deflated/61583 풀린 373194→373194B 
+  같음 BinData/image2.bmp: Deflated/22994 → Deflated/22994 풀린 301662→301662B 
+  같음 BinData/image3.bmp: Deflated/20047 → Deflated/20047 풀린 364818→364818B 
+  같음 BinData/image4.bmp: Deflated/67184 → Deflated/67184 풀린 1618794→1618794B 
+  같음 BinData/image5.bmp: Deflated/25534 → Deflated/25534 풀린 440214→440214B 
+  같음 BinData/image6.bmp: Deflated/22568 → Deflated/22568 풀린 389478→389478B 
+  같음 BinData/image7.bmp: Deflated/82664 → Deflated/82664 풀린 437454→437454B 
+  같음 BinData/image8.bmp: Deflated/47372 → Deflated/47372 풀린 1314102→1314102B 
+  같음 BinData/image9.bmp: Deflated/209354 → Deflated/209354 풀린 572022→572022B 
+  같음 BinData/image10.bmp: Deflated/31990 → Deflated/31990 풀린 476574→476574B 
+  같음 BinData/image11.bmp: Deflated/31545 → Deflated/31545 풀린 989934→989934B 
+  같음 BinData/image12.bmp: Deflated/21771 → Deflated/21771 풀린 941046→941046B 
+  같음 BinData/image13.bmp: Deflated/22882 → Deflated/22882 풀린 1101126→1101126B 
+  같음 BinData/image14.bmp: Deflated/29720 → Deflated/29720 풀린 643382→643382B 
+  같음 BinData/image15.bmp: Deflated/38753 → Deflated/38753 풀린 727614→727614B 
+  같음 BinData/image16.bmp: Deflated/30585 → Deflated/30585 풀린 654550→654550B 
+  같음 BinData/image17.bmp: Deflated/27022 → Deflated/27022 풀린 742350→742350B 
+  같음 BinData/image18.bmp: Deflated/11936 → Deflated/11936 풀린 276870→276870B 
+  같음 BinData/image19.bmp: Deflated/10837 → Deflated/10837 풀린 312254→312254B 
+  같음 BinData/image20.bmp: Deflated/33637 → Deflated/33637 풀린 735030→735030B 
+  같음 BinData/image21.bmp: Deflated/60095 → Deflated/60095 풀린 1637862→1637862B 
+  같음 BinData/image22.bmp: Deflated/36196 → Deflated/36196 풀린 791362→791362B 
+  같음 BinData/image23.bmp: Deflated/34956 → Deflated/34956 풀린 1114398→1114398B 
+  같음 BinData/image24.bmp: Deflated/35445 → Deflated/35445 풀린 1008918→1008918B 
+  같음 BinData/image25.bmp: Deflated/62709 → Deflated/62709 풀린 2106686→2106686B 
+  같음 BinData/image26.bmp: Deflated/55721 → Deflated/55721 풀린 1532214→1532214B 
+  같음 BinData/image27.bmp: Deflated/38447 → Deflated/38447 풀린 1101994→1101994B 
+  같음 BinData/image28.bmp: Deflated/68303 → Deflated/68303 풀린 2175210→2175210B 
+  같음 BinData/image29.bmp: Deflated/29806 → Deflated/29806 풀린 713958→713958B 
+  같음 BinData/image30.bmp: Deflated/32455 → Deflated/32455 풀린 835974→835974B 
+  같음 BinData/image31.bmp: Deflated/35023 → Deflated/35023 풀린 872838→872838B 
+  같음 BinData/image32.bmp: Deflated/58901 → Deflated/58901 풀린 1687446→1687446B 
+  같음 BinData/image33.bmp: Deflated/76074 → Deflated/76074 풀린 1395054→1395054B 
+  같음 BinData/image34.bmp: Deflated/54456 → Deflated/54456 풀린 1372262→1372262B 
+  같음 BinData/image35.bmp: Deflated/205601 → Deflated/205601 풀린 1640790→1640790B 
+  같음 BinData/image36.bmp: Deflated/212347 → Deflated/212347 풀린 1446774→1446774B 
+  같음 BinData/image37.bmp: Deflated/62986 → Deflated/62986 풀린 617366→617366B 
+  같음 BinData/image38.bmp: Deflated/37498 → Deflated/37498 풀린 723186→723186B 
+  같음 BinData/image39.bmp: Deflated/29511 → Deflated/29511 풀린 582966→582966B 
+  같음 BinData/image40.bmp: Deflated/97080 → Deflated/97080 풀린 681306→681306B 
+  같음 BinData/image41.bmp: Deflated/155911 → Deflated/155911 풀린 1359210→1359210B 
+  같음 BinData/image42.png: Stored/44296 → Deflated/41514 풀린 44296→44296B 
+  같음 BinData/image43.png: Stored/49980 → Deflated/47410 풀린 49980→49980B 
+  같음 BinData/image44.png: Stored/65221 → Deflated/62902 풀린 65221→65221B 
+  같음 BinData/image45.png: Stored/69957 → Deflated/66570 풀린 69957→69957B 
+  같음 BinData/image46.png: Stored/61697 → Deflated/54920 풀린 61697→61697B 
+  같음 BinData/image47.png: Stored/30462 → Deflated/29319 풀린 30462→30462B 
+  같음 BinData/image48.bmp: Deflated/101308 → Deflated/101308 풀린 1986014→1986014B 
+  같음 BinData/image49.bmp: Deflated/56650 → Deflated/56650 풀린 1291194→1291194B 
+  같음 BinData/image50.bmp: Deflated/30248 → Deflated/30248 풀린 890294→890294B 
+  같음 BinData/image51.bmp: Deflated/37770 → Deflated/37770 풀린 869454→869454B 
+  같음 BinData/image52.bmp: Deflated/85122 → Deflated/85122 풀린 999542→999542B 
+  같음 BinData/image53.bmp: Deflated/589432 → Deflated/589432 풀린 1656174→1656174B 
+  같음 BinData/image54.bmp: Deflated/53021 → Deflated/53021 풀린 742350→742350B 
+  같음 BinData/image55.bmp: Deflated/40228 → Deflated/40228 풀린 679830→679830B 
+  같음 BinData/image56.bmp: Deflated/50143 → Deflated/50143 풀린 966006→966006B 
+  같음 BinData/image57.bmp: Deflated/14273 → Deflated/14273 풀린 240046→240046B 
+  같음 BinData/image58.bmp: Deflated/17440 → Deflated/17440 풀린 389534→389534B 
+  같음 BinData/image59.bmp: Deflated/34979 → Deflated/34979 풀린 567766→567766B 
+  같음 BinData/image60.bmp: Deflated/35578 → Deflated/35578 풀린 968598→968598B 
+  같음 BinData/image61.bmp: Deflated/40168 → Deflated/40168 풀린 1511962→1511962B 
+  같음 BinData/image62.tiff: Deflated/29878 → Deflated/29878 풀린 195514→195514B 
+  같음 BinData/image63.png: Stored/98128 → Deflated/94734 풀린 98128→98128B 
+  같음 BinData/image64.png: Stored/86055 → Deflated/80956 풀린 86055→86055B 
+  같음 BinData/image65.png: Stored/116796 → Deflated/103309 풀린 116796→116796B 
+  같음 BinData/image66.bmp: Deflated/36721 → Deflated/36721 풀린 448054→448054B 
+  같음 BinData/image67.bmp: Deflated/117489 → Deflated/117489 풀린 652150→652150B 
+  같음 BinData/image68.png: Stored/157322 → Deflated/154500 풀린 157322→157322B 
+  같음 BinData/image69.png: Stored/140823 → Deflated/139649 풀린 140823→140823B 
+  같음 BinData/image70.png: Stored/38959 → Deflated/38446 풀린 38959→38959B 
+  같음 BinData/image71.png: Stored/48782 → Deflated/48077 풀린 48782→48782B 
+  같음 BinData/image72.png: Stored/41778 → Deflated/41135 풀린 41778→41778B 
+  같음 BinData/image73.bmp: Deflated/110812 → Deflated/110812 풀린 602058→602058B 
+  같음 BinData/image74.bmp: Deflated/36721 → Deflated/36721 풀린 448054→448054B 
+  같음 BinData/image75.bmp: Deflated/30116 → Deflated/30116 풀린 966222→966222B 
+  같음 BinData/image76.png: Stored/191471 → Deflated/189724 풀린 191471→191471B 
+  같음 BinData/image77.bmp: Deflated/21891 → Deflated/21891 풀린 966222→966222B 
+  같음 BinData/image78.bmp: Deflated/22684 → Deflated/22684 풀린 966222→966222B 
+  같음 BinData/image79.bmp: Deflated/28213 → Deflated/28213 풀린 966222→966222B 
+  같음 BinData/image80.bmp: Deflated/26823 → Deflated/26823 풀린 966222→966222B 
+  같음 BinData/image81.bmp: Deflated/82816 → Deflated/82816 풀린 2573478→2573478B 
+  같음 BinData/image82.bmp: Deflated/37330 → Deflated/37330 풀린 232630→232630B 
+  다름 Contents/section0.xml: Deflated/443227 → Deflated/369762 풀린 3733453→3722621B | <hp:p 조각 4820→4820 그대로 1 | 첫 차이 @3237
+      A: "</hp:run><hp:run charPrIDRef=\"170\"><hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos=\"0"
+      B: "</hp:run><hp:run charPrIDRef=\"170\"><hp:t></hp:t></hp:run><hp:linesegarray><hp:lineseg text"
+  같음 Preview/PrvText.txt: Deflated/875 → Deflated/852 풀린 2020→2020B 
+  같음 settings.xml: Deflated/199 → Deflated/198 풀린 279→279B 
+  같음 Preview/PrvImage.png: Stored/25061 → Deflated/19969 풀린 25061→25061B 
+  같음 META-INF/container.rdf: Deflated/275 → Deflated/268 풀린 867→867B 
+  다름 Contents/content.hpf: Deflated/1268 → Deflated/1215 풀린 9093→9092B 
+  같음 META-INF/container.xml: Deflated/265 → Deflated/264 풀린 475→475B 
+  같음 META-INF/manifest.xml: Deflated/113 → Deflated/113 풀린 134→134B 
+  + META-INF/rhwp-byte-alpha: 새로 생김
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+[hwp5] 필드(Hyperlink) 파라미터 5개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): Prop, Path, Category, TargetType, DocOpenType
+
+[형식 변환 저장] 65652736B, 다시 열기 쪽수 Ok(215) (원본 215)
+hwpx 손실 보고서: "ContentLossReport { output_format: Hwpx, losses: [] }"
+
+[편집] 구역0 문단1347 (전체 2567개) 앞: "○ 이식학회의 생존간이식지침에서는 이식시설에 대한 기준"
+insert_text_native: 211.2ms → {"ok":true,"charOffset":5}
+편집 후 저장 5705590B, 다시 열기 215쪽 (원본 215), 문단 텍스트: "○ 가나다이식학회의 생존간이식지침에서는 이식시설에 대한"
+-- 원본 대비
+  zip 항목 순서 같음: false
+  같음 mimetype: Stored/19 → Stored/19 풀린 19→19B 
+  같음 version.xml: Stored/310 → Deflated/231 풀린 310→310B 
+  다름 Contents/header.xml: Deflated/16948 → Deflated/11466 풀린 395121→394819B | <hp:p 조각 1→1 그대로 0 | 첫 차이 @53
+      A: "=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?><hh:head xmlns:ha=\"http://www.hancom.co.kr/hwpm"
+      B: "=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><hh:head xmlns:ha=\"http://www.hancom.co.kr/hwpml"
+  같음 BinData/image1.bmp: Deflated/61583 → Deflated/61583 풀린 373194→373194B 
+  같음 BinData/image2.bmp: Deflated/22994 → Deflated/22994 풀린 301662→301662B 
+  같음 BinData/image3.bmp: Deflated/20047 → Deflated/20047 풀린 364818→364818B 
+  같음 BinData/image4.bmp: Deflated/67184 → Deflated/67184 풀린 1618794→1618794B 
+  같음 BinData/image5.bmp: Deflated/25534 → Deflated/25534 풀린 440214→440214B 
+  같음 BinData/image6.bmp: Deflated/22568 → Deflated/22568 풀린 389478→389478B 
+  같음 BinData/image7.bmp: Deflated/82664 → Deflated/82664 풀린 437454→437454B 
+  같음 BinData/image8.bmp: Deflated/47372 → Deflated/47372 풀린 1314102→1314102B 
+  같음 BinData/image9.bmp: Deflated/209354 → Deflated/209354 풀린 572022→572022B 
+  같음 BinData/image10.bmp: Deflated/31990 → Deflated/31990 풀린 476574→476574B 
+  같음 BinData/image11.bmp: Deflated/31545 → Deflated/31545 풀린 989934→989934B 
+  같음 BinData/image12.bmp: Deflated/21771 → Deflated/21771 풀린 941046→941046B 
+  같음 BinData/image13.bmp: Deflated/22882 → Deflated/22882 풀린 1101126→1101126B 
+  같음 BinData/image14.bmp: Deflated/29720 → Deflated/29720 풀린 643382→643382B 
+  같음 BinData/image15.bmp: Deflated/38753 → Deflated/38753 풀린 727614→727614B 
+  같음 BinData/image16.bmp: Deflated/30585 → Deflated/30585 풀린 654550→654550B 
+  같음 BinData/image17.bmp: Deflated/27022 → Deflated/27022 풀린 742350→742350B 
+  같음 BinData/image18.bmp: Deflated/11936 → Deflated/11936 풀린 276870→276870B 
+  같음 BinData/image19.bmp: Deflated/10837 → Deflated/10837 풀린 312254→312254B 
+  같음 BinData/image20.bmp: Deflated/33637 → Deflated/33637 풀린 735030→735030B 
+  같음 BinData/image21.bmp: Deflated/60095 → Deflated/60095 풀린 1637862→1637862B 
+  같음 BinData/image22.bmp: Deflated/36196 → Deflated/36196 풀린 791362→791362B 
+  같음 BinData/image23.bmp: Deflated/34956 → Deflated/34956 풀린 1114398→1114398B 
+  같음 BinData/image24.bmp: Deflated/35445 → Deflated/35445 풀린 1008918→1008918B 
+  같음 BinData/image25.bmp: Deflated/62709 → Deflated/62709 풀린 2106686→2106686B 
+  같음 BinData/image26.bmp: Deflated/55721 → Deflated/55721 풀린 1532214→1532214B 
+  같음 BinData/image27.bmp: Deflated/38447 → Deflated/38447 풀린 1101994→1101994B 
+  같음 BinData/image28.bmp: Deflated/68303 → Deflated/68303 풀린 2175210→2175210B 
+  같음 BinData/image29.bmp: Deflated/29806 → Deflated/29806 풀린 713958→713958B 
+  같음 BinData/image30.bmp: Deflated/32455 → Deflated/32455 풀린 835974→835974B 
+  같음 BinData/image31.bmp: Deflated/35023 → Deflated/35023 풀린 872838→872838B 
+  같음 BinData/image32.bmp: Deflated/58901 → Deflated/58901 풀린 1687446→1687446B 
+  같음 BinData/image33.bmp: Deflated/76074 → Deflated/76074 풀린 1395054→1395054B 
+  같음 BinData/image34.bmp: Deflated/54456 → Deflated/54456 풀린 1372262→1372262B 
+  같음 BinData/image35.bmp: Deflated/205601 → Deflated/205601 풀린 1640790→1640790B 
+  같음 BinData/image36.bmp: Deflated/212347 → Deflated/212347 풀린 1446774→1446774B 
+  같음 BinData/image37.bmp: Deflated/62986 → Deflated/62986 풀린 617366→617366B 
+  같음 BinData/image38.bmp: Deflated/37498 → Deflated/37498 풀린 723186→723186B 
+  같음 BinData/image39.bmp: Deflated/29511 → Deflated/29511 풀린 582966→582966B 
+  같음 BinData/image40.bmp: Deflated/97080 → Deflated/97080 풀린 681306→681306B 
+  같음 BinData/image41.bmp: Deflated/155911 → Deflated/155911 풀린 1359210→1359210B 
+  같음 BinData/image42.png: Stored/44296 → Deflated/41514 풀린 44296→44296B 
+  같음 BinData/image43.png: Stored/49980 → Deflated/47410 풀린 49980→49980B 
+  같음 BinData/image44.png: Stored/65221 → Deflated/62902 풀린 65221→65221B 
+  같음 BinData/image45.png: Stored/69957 → Deflated/66570 풀린 69957→69957B 
+  같음 BinData/image46.png: Stored/61697 → Deflated/54920 풀린 61697→61697B 
+  같음 BinData/image47.png: Stored/30462 → Deflated/29319 풀린 30462→30462B 
+  같음 BinData/image48.bmp: Deflated/101308 → Deflated/101308 풀린 1986014→1986014B 
+  같음 BinData/image49.bmp: Deflated/56650 → Deflated/56650 풀린 1291194→1291194B 
+  같음 BinData/image50.bmp: Deflated/30248 → Deflated/30248 풀린 890294→890294B 
+  같음 BinData/image51.bmp: Deflated/37770 → Deflated/37770 풀린 869454→869454B 
+  같음 BinData/image52.bmp: Deflated/85122 → Deflated/85122 풀린 999542→999542B 
+  같음 BinData/image53.bmp: Deflated/589432 → Deflated/589432 풀린 1656174→1656174B 
+  같음 BinData/image54.bmp: Deflated/53021 → Deflated/53021 풀린 742350→742350B 
+  같음 BinData/image55.bmp: Deflated/40228 → Deflated/40228 풀린 679830→679830B 
+  같음 BinData/image56.bmp: Deflated/50143 → Deflated/50143 풀린 966006→966006B 
+  같음 BinData/image57.bmp: Deflated/14273 → Deflated/14273 풀린 240046→240046B 
+  같음 BinData/image58.bmp: Deflated/17440 → Deflated/17440 풀린 389534→389534B 
+  같음 BinData/image59.bmp: Deflated/34979 → Deflated/34979 풀린 567766→567766B 
+  같음 BinData/image60.bmp: Deflated/35578 → Deflated/35578 풀린 968598→968598B 
+  같음 BinData/image61.bmp: Deflated/40168 → Deflated/40168 풀린 1511962→1511962B 
+  같음 BinData/image62.tiff: Deflated/29878 → Deflated/29878 풀린 195514→195514B 
+  같음 BinData/image63.png: Stored/98128 → Deflated/94734 풀린 98128→98128B 
+  같음 BinData/image64.png: Stored/86055 → Deflated/80956 풀린 86055→86055B 
+  같음 BinData/image65.png: Stored/116796 → Deflated/103309 풀린 116796→116796B 
+  같음 BinData/image66.bmp: Deflated/36721 → Deflated/36721 풀린 448054→448054B 
+  같음 BinData/image67.bmp: Deflated/117489 → Deflated/117489 풀린 652150→652150B 
+  같음 BinData/image68.png: Stored/157322 → Deflated/154500 풀린 157322→157322B 
+  같음 BinData/image69.png: Stored/140823 → Deflated/139649 풀린 140823→140823B 
+  같음 BinData/image70.png: Stored/38959 → Deflated/38446 풀린 38959→38959B 
+  같음 BinData/image71.png: Stored/48782 → Deflated/48077 풀린 48782→48782B 
+  같음 BinData/image72.png: Stored/41778 → Deflated/41135 풀린 41778→41778B 
+  같음 BinData/image73.bmp: Deflated/110812 → Deflated/110812 풀린 602058→602058B 
+  같음 BinData/image74.bmp: Deflated/36721 → Deflated/36721 풀린 448054→448054B 
+  같음 BinData/image75.bmp: Deflated/30116 → Deflated/30116 풀린 966222→966222B 
+  같음 BinData/image76.png: Stored/191471 → Deflated/189724 풀린 191471→191471B 
+  같음 BinData/image77.bmp: Deflated/21891 → Deflated/21891 풀린 966222→966222B 
+  같음 BinData/image78.bmp: Deflated/22684 → Deflated/22684 풀린 966222→966222B 
+  같음 BinData/image79.bmp: Deflated/28213 → Deflated/28213 풀린 966222→966222B 
+  같음 BinData/image80.bmp: Deflated/26823 → Deflated/26823 풀린 966222→966222B 
+  같음 BinData/image81.bmp: Deflated/82816 → Deflated/82816 풀린 2573478→2573478B 
+  같음 BinData/image82.bmp: Deflated/37330 → Deflated/37330 풀린 232630→232630B 
+  다름 Contents/section0.xml: Deflated/443227 → Deflated/369770 풀린 3733453→3722630B | <hp:p 조각 4820→4820 그대로 1 | 첫 차이 @3237
+      A: "</hp:run><hp:run charPrIDRef=\"170\"><hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos=\"0"
+      B: "</hp:run><hp:run charPrIDRef=\"170\"><hp:t></hp:t></hp:run><hp:linesegarray><hp:lineseg text"
+  같음 Preview/PrvText.txt: Deflated/875 → Deflated/852 풀린 2020→2020B 
+  같음 settings.xml: Deflated/199 → Deflated/198 풀린 279→279B 
+  같음 Preview/PrvImage.png: Stored/25061 → Deflated/19969 풀린 25061→25061B 
+  같음 META-INF/container.rdf: Deflated/275 → Deflated/268 풀린 867→867B 
+  다름 Contents/content.hpf: Deflated/1268 → Deflated/1215 풀린 9093→9092B 
+  같음 META-INF/container.xml: Deflated/265 → Deflated/264 풀린 475→475B 
+  같음 META-INF/manifest.xml: Deflated/113 → Deflated/113 풀린 134→134B 
+  + META-INF/rhwp-byte-alpha: 새로 생김
+-- 무편집 저장본 대비
+  zip 항목 순서 같음: true
+  같음 mimetype: Stored/19 → Stored/19 풀린 19→19B 
+  같음 version.xml: Deflated/231 → Deflated/231 풀린 310→310B 
+  같음 Contents/header.xml: Deflated/11466 → Deflated/11466 풀린 394819→394819B 
+  다름 Contents/section0.xml: Deflated/369762 → Deflated/369770 풀린 3722621→3722630B | <hp:p 조각 4820→4820 그대로 4819 | 첫 차이 @2435416
+      A: "d=\"0\"><hp:run charPrIDRef=\"1\"><hp:t>○ 이식학회의 생존간이식지침에서는 이식시설에 대한 기준을 제시하고 있음.    </hp:t></h"
+      B: "d=\"0\"><hp:run charPrIDRef=\"1\"><hp:t>○ 가나다이식학회의 생존간이식지침에서는 이식시설에 대한 기준을 제시하고 있음.    </hp:t>"
+  같음 Preview/PrvText.txt: Deflated/852 → Deflated/852 풀린 2020→2020B 
+  같음 Preview/PrvImage.png: Deflated/19969 → Deflated/19969 풀린 25061→25061B 
+  같음 settings.xml: Deflated/198 → Deflated/198 풀린 279→279B 
+  같음 META-INF/container.rdf: Deflated/268 → Deflated/268 풀린 867→867B 
+  같음 BinData/image1.bmp: Deflated/61583 → Deflated/61583 풀린 373194→373194B 
+  같음 BinData/image2.bmp: Deflated/22994 → Deflated/22994 풀린 301662→301662B 
+  같음 BinData/image3.bmp: Deflated/20047 → Deflated/20047 풀린 364818→364818B 
+  같음 BinData/image4.bmp: Deflated/67184 → Deflated/67184 풀린 1618794→1618794B 
+  같음 BinData/image5.bmp: Deflated/25534 → Deflated/25534 풀린 440214→440214B 
+  같음 BinData/image6.bmp: Deflated/22568 → Deflated/22568 풀린 389478→389478B 
+  같음 BinData/image7.bmp: Deflated/82664 → Deflated/82664 풀린 437454→437454B 
+  같음 BinData/image8.bmp: Deflated/47372 → Deflated/47372 풀린 1314102→1314102B 
+  같음 BinData/image9.bmp: Deflated/209354 → Deflated/209354 풀린 572022→572022B 
+  같음 BinData/image10.bmp: Deflated/31990 → Deflated/31990 풀린 476574→476574B 
+  같음 BinData/image11.bmp: Deflated/31545 → Deflated/31545 풀린 989934→989934B 
+  같음 BinData/image12.bmp: Deflated/21771 → Deflated/21771 풀린 941046→941046B 
+  같음 BinData/image13.bmp: Deflated/22882 → Deflated/22882 풀린 1101126→1101126B 
+  같음 BinData/image14.bmp: Deflated/29720 → Deflated/29720 풀린 643382→643382B 
+  같음 BinData/image15.bmp: Deflated/38753 → Deflated/38753 풀린 727614→727614B 
+  같음 BinData/image16.bmp: Deflated/30585 → Deflated/30585 풀린 654550→654550B 
+  같음 BinData/image17.bmp: Deflated/27022 → Deflated/27022 풀린 742350→742350B 
+  같음 BinData/image18.bmp: Deflated/11936 → Deflated/11936 풀린 276870→276870B 
+  같음 BinData/image19.bmp: Deflated/10837 → Deflated/10837 풀린 312254→312254B 
+  같음 BinData/image20.bmp: Deflated/33637 → Deflated/33637 풀린 735030→735030B 
+  같음 BinData/image21.bmp: Deflated/60095 → Deflated/60095 풀린 1637862→1637862B 
+  같음 BinData/image22.bmp: Deflated/36196 → Deflated/36196 풀린 791362→791362B 
+  같음 BinData/image23.bmp: Deflated/34956 → Deflated/34956 풀린 1114398→1114398B 
+  같음 BinData/image24.bmp: Deflated/35445 → Deflated/35445 풀린 1008918→1008918B 
+  같음 BinData/image25.bmp: Deflated/62709 → Deflated/62709 풀린 2106686→2106686B 
+  같음 BinData/image26.bmp: Deflated/55721 → Deflated/55721 풀린 1532214→1532214B 
+  같음 BinData/image27.bmp: Deflated/38447 → Deflated/38447 풀린 1101994→1101994B 
+  같음 BinData/image28.bmp: Deflated/68303 → Deflated/68303 풀린 2175210→2175210B 
+  같음 BinData/image29.bmp: Deflated/29806 → Deflated/29806 풀린 713958→713958B 
+  같음 BinData/image30.bmp: Deflated/32455 → Deflated/32455 풀린 835974→835974B 
+  같음 BinData/image31.bmp: Deflated/35023 → Deflated/35023 풀린 872838→872838B 
+  같음 BinData/image32.bmp: Deflated/58901 → Deflated/58901 풀린 1687446→1687446B 
+  같음 BinData/image33.bmp: Deflated/76074 → Deflated/76074 풀린 1395054→1395054B 
+  같음 BinData/image34.bmp: Deflated/54456 → Deflated/54456 풀린 1372262→1372262B 
+  같음 BinData/image35.bmp: Deflated/205601 → Deflated/205601 풀린 1640790→1640790B 
+  같음 BinData/image36.bmp: Deflated/212347 → Deflated/212347 풀린 1446774→1446774B 
+  같음 BinData/image37.bmp: Deflated/62986 → Deflated/62986 풀린 617366→617366B 
+  같음 BinData/image38.bmp: Deflated/37498 → Deflated/37498 풀린 723186→723186B 
+  같음 BinData/image39.bmp: Deflated/29511 → Deflated/29511 풀린 582966→582966B 
+  같음 BinData/image40.bmp: Deflated/97080 → Deflated/97080 풀린 681306→681306B 
+  같음 BinData/image41.bmp: Deflated/155911 → Deflated/155911 풀린 1359210→1359210B 
+  같음 BinData/image42.png: Deflated/41514 → Deflated/41514 풀린 44296→44296B 
+  같음 BinData/image43.png: Deflated/47410 → Deflated/47410 풀린 49980→49980B 
+  같음 BinData/image44.png: Deflated/62902 → Deflated/62902 풀린 65221→65221B 
+  같음 BinData/image45.png: Deflated/66570 → Deflated/66570 풀린 69957→69957B 
+  같음 BinData/image46.png: Deflated/54920 → Deflated/54920 풀린 61697→61697B 
+  같음 BinData/image47.png: Deflated/29319 → Deflated/29319 풀린 30462→30462B 
+  같음 BinData/image48.bmp: Deflated/101308 → Deflated/101308 풀린 1986014→1986014B 
+  같음 BinData/image49.bmp: Deflated/56650 → Deflated/56650 풀린 1291194→1291194B 
+  같음 BinData/image50.bmp: Deflated/30248 → Deflated/30248 풀린 890294→890294B 
+  같음 BinData/image51.bmp: Deflated/37770 → Deflated/37770 풀린 869454→869454B 
+  같음 BinData/image52.bmp: Deflated/85122 → Deflated/85122 풀린 999542→999542B 
+  같음 BinData/image53.bmp: Deflated/589432 → Deflated/589432 풀린 1656174→1656174B 
+  같음 BinData/image54.bmp: Deflated/53021 → Deflated/53021 풀린 742350→742350B 
+  같음 BinData/image55.bmp: Deflated/40228 → Deflated/40228 풀린 679830→679830B 
+  같음 BinData/image56.bmp: Deflated/50143 → Deflated/50143 풀린 966006→966006B 
+  같음 BinData/image57.bmp: Deflated/14273 → Deflated/14273 풀린 240046→240046B 
+  같음 BinData/image58.bmp: Deflated/17440 → Deflated/17440 풀린 389534→389534B 
+  같음 BinData/image59.bmp: Deflated/34979 → Deflated/34979 풀린 567766→567766B 
+  같음 BinData/image60.bmp: Deflated/35578 → Deflated/35578 풀린 968598→968598B 
+  같음 BinData/image61.bmp: Deflated/40168 → Deflated/40168 풀린 1511962→1511962B 
+  같음 BinData/image62.tiff: Deflated/29878 → Deflated/29878 풀린 195514→195514B 
+  같음 BinData/image63.png: Deflated/94734 → Deflated/94734 풀린 98128→98128B 
+  같음 BinData/image64.png: Deflated/80956 → Deflated/80956 풀린 86055→86055B 
+  같음 BinData/image65.png: Deflated/103309 → Deflated/103309 풀린 116796→116796B 
+  같음 BinData/image66.bmp: Deflated/36721 → Deflated/36721 풀린 448054→448054B 
+  같음 BinData/image67.bmp: Deflated/117489 → Deflated/117489 풀린 652150→652150B 
+  같음 BinData/image68.png: Deflated/154500 → Deflated/154500 풀린 157322→157322B 
+  같음 BinData/image69.png: Deflated/139649 → Deflated/139649 풀린 140823→140823B 
+  같음 BinData/image70.png: Deflated/38446 → Deflated/38446 풀린 38959→38959B 
+  같음 BinData/image71.png: Deflated/48077 → Deflated/48077 풀린 48782→48782B 
+  같음 BinData/image72.png: Deflated/41135 → Deflated/41135 풀린 41778→41778B 
+  같음 BinData/image73.bmp: Deflated/110812 → Deflated/110812 풀린 602058→602058B 
+  같음 BinData/image74.bmp: Deflated/36721 → Deflated/36721 풀린 448054→448054B 
+  같음 BinData/image75.bmp: Deflated/30116 → Deflated/30116 풀린 966222→966222B 
+  같음 BinData/image76.png: Deflated/189724 → Deflated/189724 풀린 191471→191471B 
+  같음 BinData/image77.bmp: Deflated/21891 → Deflated/21891 풀린 966222→966222B 
+  같음 BinData/image78.bmp: Deflated/22684 → Deflated/22684 풀린 966222→966222B 
+  같음 BinData/image79.bmp: Deflated/28213 → Deflated/28213 풀린 966222→966222B 
+  같음 BinData/image80.bmp: Deflated/26823 → Deflated/26823 풀린 966222→966222B 
+  같음 BinData/image81.bmp: Deflated/82816 → Deflated/82816 풀린 2573478→2573478B 
+  같음 BinData/image82.bmp: Deflated/37330 → Deflated/37330 풀린 232630→232630B 
+  같음 Contents/content.hpf: Deflated/1215 → Deflated/1215 풀린 9092→9092B 
+  같음 META-INF/container.xml: Deflated/264 → Deflated/264 풀린 475→475B 
+  같음 META-INF/manifest.xml: Deflated/113 → Deflated/113 풀린 134→134B 
+  같음 META-INF/rhwp-byte-alpha: Deflated/3 → Deflated/3 풀린 1→1B 
+no /tmp/claude-0/s/433736734340/scratchpad/rhwp_src/repo/samples/basic/BlogForm_BookReview.hwpx
