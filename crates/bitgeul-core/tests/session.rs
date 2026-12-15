@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard}
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bitgeul_core::engine::cache::{MAX_SVG_BYTES, MAX_SVG_PAGES};
+use bitgeul_core::engine::RhwpCacheBudget;
 use bitgeul_core::protocol::{CmdError, DocFormat, DocStatus, DocSummary, ErrorCode, OpenStage};
 use bitgeul_core::session::{DocManager, OPEN_SLOTS};
 use bitgeul_core::testkit::{encrypted_hwpx_fixture, hwp_fixture, hwpx_fixture};
@@ -195,6 +197,101 @@ fn same_file_via_symlink_returns_existing() {
     assert_eq!(m.list().len(), 1);
 }
 
+/// 열 때 쓴 파일이 그 경로에서 아직 그대로인지 보는 시험이 쓰는 작은 폴더.
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = fixture_dir().join(format!("same-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 지워진 파일의 inode를 다른 경로의 새 파일이 다시 받아도(크기·수정 시각까지 같아도)
+/// 옛 문서 탭이 돌아오면 안 된다. 같은 inode가 안 나오는 파일 시스템에서는 건너뛴다.
+#[cfg(unix)]
+#[test]
+fn reused_inode_with_same_size_and_mtime_opens_new_doc() {
+    use std::os::unix::fs::MetadataExt;
+    let _g = shared();
+    let dir = scratch_dir("inode");
+    let a = dir.join("a.hwpx");
+    let bytes = hwpx_fixture(1);
+    std::fs::write(&a, &bytes).unwrap();
+    let meta = std::fs::metadata(&a).unwrap();
+    let (ino, mtime) = (meta.ino(), meta.modified().unwrap());
+
+    let m = DocManager::new();
+    let first = m.open_path(&a);
+    assert!(!first.existing);
+    assert_ready(&settle(&m, &first.doc_id), 1);
+
+    std::fs::remove_file(&a).unwrap();
+    let b = dir.join("b.hwpx");
+    // 크기가 같고 내용이 다른 파일. 수정 시각도 맞춰 (장치, inode, 크기, 시각)이 똑같게 만든다.
+    let mut other = vec![0u8; bytes.len()];
+    other[..4].copy_from_slice(b"BTGL");
+    std::fs::write(&b, &other).unwrap();
+    std::fs::File::options().write(true).open(&b).unwrap().set_modified(mtime).unwrap();
+    if std::fs::metadata(&b).unwrap().ino() != ino {
+        eprintln!("건너뜀: 이 파일 시스템은 지운 파일의 inode를 바로 다시 주지 않는다");
+        return;
+    }
+    let second = m.open_path(&b);
+    assert!(!second.existing, "옛 문서가 돌아왔다: {second:?}");
+    assert_ne!(second.doc_id, first.doc_id);
+    assert_eq!(second.name, "b.hwpx");
+    assert_eq!(m.list().len(), 2);
+}
+
+/// 같은 일을 시각을 맞추지 않은 자연스러운 모양으로: 열고, 지우고, 다른 파일을 두고, 연다.
+#[cfg(unix)]
+#[test]
+fn deleted_then_new_file_opens_new_doc() {
+    let _g = shared();
+    let dir = scratch_dir("deleted");
+    let a = dir.join("a.hwpx");
+    std::fs::write(&a, hwpx_fixture(1)).unwrap();
+    let m = DocManager::new();
+    let first = m.open_path(&a);
+    assert_ready(&settle(&m, &first.doc_id), 1);
+
+    std::fs::remove_file(&a).unwrap();
+    let b = dir.join("b.hwpx");
+    std::fs::write(&b, hwpx_fixture(2)).unwrap();
+    let second = m.open_path(&b);
+    assert!(!second.existing, "{second:?}");
+    assert_ne!(second.doc_id, first.doc_id);
+    assert_ready(&settle(&m, &second.doc_id), 2);
+
+    // 같은 경로에 다른 파일을 두고 열어도 새 문서다.
+    std::fs::remove_file(&b).unwrap();
+    std::fs::write(&b, hwpx_fixture(3)).unwrap();
+    let third = m.open_path(&b);
+    assert!(!third.existing, "{third:?}");
+    assert_ready(&settle(&m, &third.doc_id), 3);
+}
+
+/// 연 뒤 같은 경로의 파일 내용이 바뀌면 다시 열 때 새 탭이다. 바뀌지 않았으면 기존 탭이다.
+#[test]
+fn modified_file_opens_new_doc_unchanged_returns_existing() {
+    let _g = shared();
+    let dir = scratch_dir("modified");
+    let a = dir.join("a.hwpx");
+    std::fs::write(&a, hwpx_fixture(1)).unwrap();
+    let m = DocManager::new();
+    let first = m.open_path(&a);
+    assert_ready(&settle(&m, &first.doc_id), 1);
+    let again = m.open_path(&a);
+    assert!(again.existing);
+    assert_eq!(again.doc_id, first.doc_id);
+
+    std::fs::write(&a, hwpx_fixture(2)).unwrap();
+    let second = m.open_path(&a);
+    assert!(!second.existing, "{second:?}");
+    assert_ne!(second.doc_id, first.doc_id);
+    assert_ready(&settle(&m, &second.doc_id), 2);
+    assert_eq!(m.list().len(), 2);
+}
+
 #[test]
 fn missing_file_fails_not_found() {
     let _g = shared();
@@ -350,6 +447,17 @@ fn cache_trim_keeps_rss_bounded() {
         m.render_svg(&a.doc_id, p).unwrap();
     }
     let after_first = rss_kib();
+    // 다듬기가 실제로 일어났음을 엔진 안 상태로 증명한다. RSS만으로는 다듬기를 아예 안 해도
+    // 첫 바퀴에 다 쌓인 뒤 둘째 바퀴가 늘지 않아 통과한다.
+    let stats = m.cache_stats_for_test(&a.doc_id).unwrap();
+    eprintln!("캐시 상태: {stats:?}");
+    assert!(stats.trims >= 1, "120쪽을 그리는 동안 캐시 다듬기가 한 번도 없었다: {stats:?}");
+    assert!(
+        stats.rendered_since_trim <= RhwpCacheBudget::MAX_RENDERED_PAGES,
+        "마지막 다듬기 뒤 rhwp 캐시에 쌓인 쪽이 한도를 넘었다: {stats:?}"
+    );
+    assert!(stats.svg_pages <= MAX_SVG_PAGES, "SVG 캐시 쪽 수가 한도를 넘었다: {stats:?}");
+    assert!(stats.svg_bytes <= MAX_SVG_BYTES, "SVG 캐시 바이트가 한도를 넘었다: {stats:?}");
     for p in 0..120 {
         m.render_svg(&a.doc_id, p).unwrap();
     }

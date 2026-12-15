@@ -48,6 +48,15 @@ impl SvgCache {
         self.bytes = 0;
     }
 
+    /// 들고 있는 쪽 수.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// 지금 들고 있는 SVG 바이트 합.
     pub fn bytes(&self) -> usize {
         self.bytes
@@ -81,4 +90,24 @@ impl RhwpCacheBudget {
     pub fn reset(&mut self) {
         self.rendered.clear();
     }
+
+    /// 마지막 비우기 뒤 새로 그린 서로 다른 쪽 수.
+    pub fn rendered_len(&self) -> usize {
+        self.rendered.len()
+    }
+}
+
+/// 시험용: 쪽 캐시 상태. 다듬기가 실제로 일어났는지 시험이 읽는다.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheStats {
+    /// `trim_caches`가 불린 횟수.
+    pub trims: u32,
+    /// SvgCache에 남은 쪽 수.
+    pub svg_pages: usize,
+    /// SvgCache에 남은 SVG 바이트 합.
+    pub svg_bytes: usize,
+    /// 마지막 비우기 뒤 rhwp로 새로 그린 서로 다른 쪽 수.
+    pub rendered_since_trim: usize,
 }

@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 use rhwp::{DocumentCore, HwpError};
 
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub use cache::CacheStats;
 pub use cache::{RhwpCacheBudget, SvgCache};
 pub use error::{classify_open_error, precheck_format, EngineError};
 pub use pages::parse_page_info;
@@ -29,6 +32,8 @@ pub struct DocEngine {
     svg: SvgCache,
     budget: RhwpCacheBudget,
     svg_cap: usize,
+    /// `trim_caches`가 불린 횟수(시험에서 읽는다).
+    trims: u32,
 }
 
 impl fmt::Debug for DocEngine {
@@ -75,6 +80,7 @@ impl DocEngine {
             svg: SvgCache::default(),
             budget: RhwpCacheBudget::default(),
             svg_cap: MAX_PAGE_SVG_BYTES,
+            trims: 0,
         })
     }
 
@@ -139,7 +145,20 @@ impl DocEngine {
         self.core.set_print_bmp_full_color(false);
         self.svg.clear();
         self.budget.reset();
+        self.trims = self.trims.saturating_add(1);
         release_freed_memory();
+    }
+
+    /// 시험용: 캐시 상태. 다듬기가 일어났는지, 캐시에 남은 양이 한도 이하인지 읽는다.
+    #[cfg(any(test, feature = "testkit"))]
+    #[doc(hidden)]
+    pub fn cache_stats(&self) -> CacheStats {
+        CacheStats {
+            trims: self.trims,
+            svg_pages: self.svg.len(),
+            svg_bytes: self.svg.bytes(),
+            rendered_since_trim: self.budget.rendered_len(),
+        }
     }
 
     /// 시험용: 쪽 SVG 상한을 낮춘다. 이미 담아 둔 SVG는 버린다.

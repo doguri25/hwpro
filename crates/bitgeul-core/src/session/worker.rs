@@ -32,6 +32,9 @@ pub(crate) enum Job {
     Svg(u32, Reply<Arc<str>>),
     #[cfg(any(test, feature = "testkit"))]
     PanicForTest(Reply<()>),
+    /// 시험용: 쪽 캐시 상태를 읽는다.
+    #[cfg(any(test, feature = "testkit"))]
+    CacheStatsForTest(Reply<crate::engine::CacheStats>),
     /// 시험용 걸쇠: 들어왔다고 알리고 풀어 줄 때까지(또는 걸쇠가 버려질 때까지) 작업 스레드를 붙잡는다.
     #[cfg(any(test, feature = "testkit"))]
     BlockForTest { entered: SyncSender<()>, release: Receiver<()> },
@@ -47,6 +50,10 @@ impl Job {
             }
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            #[cfg(any(test, feature = "testkit"))]
+            Job::CacheStatsForTest(reply) => {
                 let _ = reply.send(Err(err()));
             }
             #[cfg(any(test, feature = "testkit"))]
@@ -248,6 +255,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |_| -> Result<(), EngineError> {
                     panic!("시험용 작업 패닉")
                 })
+            }
+            #[cfg(any(test, feature = "testkit"))]
+            Job::CacheStatsForTest(reply) => {
+                run_job(id, &mut engine, shared, reply, |e| Ok(e.cache_stats()))
             }
             #[cfg(any(test, feature = "testkit"))]
             Job::BlockForTest { entered, release } => {
