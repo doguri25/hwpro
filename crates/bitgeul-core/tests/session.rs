@@ -85,10 +85,13 @@ fn svg_text(svg: &str) -> String {
         .collect()
 }
 
+/// 걸쇠 하나: 푸는 쪽과 기다리는 쪽(고리는 여러 스레드에서 불리므로 Arc<Mutex<_>>).
+type Gate = (Sender<()>, Arc<Mutex<Receiver<()>>>);
+
 /// 이름별 시험용 걸쇠. 열기 고리가 그 이름의 문서에서 멈추고, 시험이 풀어 줄 때까지 기다린다.
 #[derive(Default)]
 struct Latches {
-    gates: Mutex<HashMap<String, (Sender<()>, Arc<Mutex<Receiver<()>>>)>>,
+    gates: Mutex<HashMap<String, Gate>>,
     entered: Mutex<Option<Sender<String>>>,
 }
 
