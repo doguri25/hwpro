@@ -5,6 +5,8 @@
 //! - `Origin`이 있으면 localhost·127.0.0.1만 받는다. 다른 출처는 CORS 머리 없이 403(요청도 실행하지 않는다).
 //! - `doc_open_path`는 `BITGEUL_FIXTURE_DIR`(없으면 `target/fixtures`에 시험 문서를 만들어 쓴다) 안의 파일만 연다.
 //! - 요청마다 스레드를 쓰고, 핵심부 상태(`Core`)는 `Arc`로 나눈다.
+//! - 디버그 빌드 전용 시험 훅: `BITGEUL_TEST_OPEN_DELAY_MS=<ms>`가 있으면 이름이 `slow-`로 시작하는 문서만
+//!   열기 직전에 그만큼 기다린다(브라우저 길 시험의 "느린 문서 열기·취소"용). 릴리스 빌드에는 들어가지 않는다.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -146,6 +148,37 @@ fn fixture_dir() -> PathBuf {
     dir
 }
 
+/// 열기 지연 훅이 늦추는 문서 이름의 앞부분.
+#[cfg(debug_assertions)]
+const SLOW_PREFIX: &str = "slow-";
+
+/// 문서 이름에 걸 지연. `slow-`로 시작하는 이름만 늦춘다.
+#[cfg(debug_assertions)]
+fn open_delay_for(name: &str, ms: u64) -> Option<std::time::Duration> {
+    (ms > 0 && name.starts_with(SLOW_PREFIX)).then(|| std::time::Duration::from_millis(ms))
+}
+
+/// `BITGEUL_TEST_OPEN_DELAY_MS`가 양의 정수일 때만 지연 훅을 만든다(디버그 빌드 전용).
+#[cfg(debug_assertions)]
+fn open_delay_hook() -> Option<bitgeul_core::session::OpenHook> {
+    let ms: u64 = std::env::var("BITGEUL_TEST_OPEN_DELAY_MS").ok()?.parse().ok().filter(|&m| m > 0)?;
+    let hook: bitgeul_core::session::OpenHook = Arc::new(move |name: &str| {
+        if let Some(d) = open_delay_for(name, ms) {
+            std::thread::sleep(d);
+        }
+    });
+    Some(hook)
+}
+
+/// 핵심부 상태. 디버그 빌드에서는 시험 훅이 켜져 있으면 문서 관리자에 단다.
+fn make_core(dir: PathBuf) -> Core {
+    #[cfg(debug_assertions)]
+    if let Some(hook) = open_delay_hook() {
+        return Core { docs: bitgeul_core::session::DocManager::with_open_hook(hook), fixture_root: Some(dir) };
+    }
+    Core::with_fixture_root(dir)
+}
+
 fn main() {
     // 스레드를 만들기 전에(조판이 사용자 환경에 따라 바뀌지 않게).
     bitgeul_core::env::scrub_rhwp_env();
@@ -154,7 +187,7 @@ fn main() {
     let addr = format!("127.0.0.1:{port}");
     let server = Server::http(&addr).expect("포트를 열 수 없습니다");
     let dir = fixture_dir();
-    let core = Arc::new(Core::with_fixture_root(dir.clone()));
+    let core = Arc::new(make_core(dir.clone()));
     println!("bitgeul-devserver: http://{addr} (문서 폴더: {})", dir.display());
     for req in server.incoming_requests() {
         let core = core.clone();
@@ -204,6 +237,38 @@ mod tests {
         assert!(!origin_allowed("http://localhost:5173/x"));
         assert!(!origin_allowed("null"));
         assert!(!origin_allowed(""));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn open_delay_only_for_slow_names_and_positive_ms() {
+        use std::time::Duration;
+        assert_eq!(open_delay_for("slow-four-pages.hwpx", 250), Some(Duration::from_millis(250)));
+        assert_eq!(open_delay_for("four-pages.hwpx", 250), None);
+        assert_eq!(open_delay_for("my-slow-doc.hwp", 250), None);
+        assert_eq!(open_delay_for("slow-x.hwp", 0), None);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn open_delay_hook_sleeps_only_slow_names() {
+        use std::time::{Duration, Instant};
+        // 환경 변수는 프로세스 전체가 공유하므로 이 시험 하나에서만 만진다.
+        std::env::remove_var("BITGEUL_TEST_OPEN_DELAY_MS");
+        assert!(open_delay_hook().is_none(), "환경 변수가 없으면 훅이 없다");
+        std::env::set_var("BITGEUL_TEST_OPEN_DELAY_MS", "0");
+        assert!(open_delay_hook().is_none(), "0이면 훅이 없다");
+        std::env::set_var("BITGEUL_TEST_OPEN_DELAY_MS", "abc");
+        assert!(open_delay_hook().is_none(), "숫자가 아니면 훅이 없다");
+        std::env::set_var("BITGEUL_TEST_OPEN_DELAY_MS", "120");
+        let hook = open_delay_hook().expect("훅");
+        std::env::remove_var("BITGEUL_TEST_OPEN_DELAY_MS");
+        let t = Instant::now();
+        hook("four-pages.hwpx");
+        assert!(t.elapsed() < Duration::from_millis(100), "slow- 아닌 이름은 기다리지 않는다");
+        let t = Instant::now();
+        hook("slow-four-pages.hwpx");
+        assert!(t.elapsed() >= Duration::from_millis(120), "slow- 이름은 기다린다");
     }
 
     fn core() -> Core {

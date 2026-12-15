@@ -7,3 +7,6 @@ spikes/**/dist/
 *.log
 .DS_Store
 src-tauri/gen/
+ui/test-results/
+ui/playwright-report/
+ui/blob-report/

@@ -1,0 +1,66 @@
+name: 브라우저 길 시험
+
+# 개발 서버(Rust)와 화면(vite)을 띄우고 크로미움으로 화면을 몬다. 앱 설치 파일은 만들지 않는다.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "spikes/**"
+      - "**.md"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "spikes/**"
+      - "**.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  e2e:
+    name: playwright
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 화면 꾸러미 설치
+        run: pnpm -C ui install --frozen-lockfile
+
+      - name: 크로미움 설치
+        run: pnpm -C ui exec playwright install --with-deps chromium
+
+      # 시험 설정(webServer)이 `cargo run`으로 띄우므로 미리 만들어 둔다. 디버그 빌드여야 열기 지연 훅이 들어 있다.
+      - name: 개발 서버 빌드
+        run: cargo build -p bitgeul-devserver
+
+      - name: 브라우저 길 시험
+        run: pnpm -C ui e2e
+
+      - name: 실패 자료 올리기
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: ui/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
