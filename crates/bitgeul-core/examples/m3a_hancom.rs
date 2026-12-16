@@ -208,7 +208,8 @@ fn items(hwpx: bool) -> Vec<Item> {
             what: "(다) 칸1 안의 덧붙은 값 문단(안쪽 표를 품은 문단)에 \"가\"",
             look: "칸1 안 문단 앞에 \"가\"가 보이는가. 안쪽 표가 그대로이고 J_extpayload_orig와 같은 모양인가(덧붙은 값은 원본 그대로 되살린다). 열 때 오류가 없는가",
             orig: ext_payload_fixture(),
-            cmds: vec![insert(cell_pos(1, 0, 0), "가")],
+            // 칸 0의 문단 1이 덧붙은 값 문단이다(문단 0은 "칸1" 글).
+            cmds: vec![insert(TextPos { section: 0, para: 1, offset: 0, cell: vec![step(0, 1)] }, "가")],
         });
     }
     v
