@@ -11,6 +11,8 @@ mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
 pub mod records;
+#[doc(hidden)]
+pub mod tree;
 mod unit_check;
 pub mod verify;
 
