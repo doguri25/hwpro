@@ -8,6 +8,7 @@ import {
   clickGlyph,
   editBox,
   expect,
+  glyphBox,
   inspectFile,
   notice,
   openDocs,
@@ -218,13 +219,64 @@ test('view-only document finds but replace shows reason', async ({ page, request
   expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
 });
 
+test('Ctrl/Cmd+F right after a keyboard selection waits for that selection', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', 'find-modf-late');
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '시', { side: 'before' });
+  const glyph = await glyphBox(page, '시');
+  const caret = page.locator('.overlay .caret');
+  await expect
+    .poll(async () => Math.abs(((await caret.boundingBox())?.x ?? -1e9) - glyph.x), { message: '누른 자리의 커서' })
+    .toBeLessThan(4);
+  // 선택 넓히기가 느린 문서처럼 늦게 끝난다: 글쇠 둘이 아직 줄에 있을 때 Ctrl+F가 온다.
+  await page.route(/\/cmd\/doc_move$/, async (route) => {
+    await new Promise((r) => setTimeout(r, 300));
+    await route.continue().catch(() => {});
+  });
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Control+f');
+  // 막대는 바로 초점을 받고(그 사이 친 글이 문서로 가지 않는다), 선택이 끝나면 그 글이 들어온다.
+  await expect(bar(page)).toBeFocused();
+  await expect(bar(page)).toHaveValue('"시험');
+  await expect(count(page)).toHaveText(/ 40$/);
+});
+
+test('Ctrl/Cmd+F right after a keyboard selection keeps what was typed meanwhile', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', 'find-modf-typed');
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '시', { side: 'before' });
+  const glyph = await glyphBox(page, '시');
+  const caret = page.locator('.overlay .caret');
+  await expect
+    .poll(async () => Math.abs(((await caret.boundingBox())?.x ?? -1e9) - glyph.x), { message: '누른 자리의 커서' })
+    .toBeLessThan(4);
+  await page.route(/\/cmd\/doc_move$/, async (route) => {
+    await new Promise((r) => setTimeout(r, 300));
+    await route.continue().catch(() => {});
+  });
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Control+f');
+  await expect(bar(page)).toBeFocused();
+  // 선택 글이 오기 전에 사람이 친 말이 이긴다. 친 글은 문서에 들어가지 않는다.
+  await page.keyboard.type('빛글');
+  await expect(bar(page)).toHaveValue('"빛글');
+  await expect(count(page)).toHaveText(/ 40$/);
+  await expect(bar(page)).toHaveValue('"빛글');
+  expect((await fileParas(request, path))[0]).toBe(P('시험', 1, 1));
+});
+
 test('clicking a mark during replace preview keeps the caret and the bar focus', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', 'find-click');
   await openForEdit(page, theme, path);
   // 첫 문단 "시험" 뒤에 커서.
   await clickGlyph(page, '험');
   const caret = page.locator('.overlay .caret');
-  await expect(caret).toBeAttached();
+  // 누른 자리의 커서가 올 때까지 기다린다(그 전에 문서 첫 자리 커서가 먼저 그려질 수 있다).
+  const glyph = await glyphBox(page, '험');
+  await expect
+    .poll(async () => Math.abs(((await caret.boundingBox())?.x ?? -1e9) - (glyph.x + glyph.w)), { message: '누른 자리의 커서' })
+    .toBeLessThan(4);
   const at = await caret.boundingBox();
   expect(at).not.toBeNull();
 

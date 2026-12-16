@@ -237,14 +237,30 @@
     }
   }
 
-  /** Mod+F: 막대에 초점. 찾기 방식이 아니면 '"' + 선택 글로 바꾸고 커서를 끝에, 이미 찾기 방식이면 글 전체를 고른다. */
+  /**
+   * Mod+F: 막대에 초점. 찾기 방식이 아니면 '"' + 선택 글로 바꾸고 커서를 끝에, 이미 찾기 방식이면 글 전체를 고른다.
+   * 선택 넓히기가 아직 줄에 있거나 날고 있으면(Shift+→ 직후 Mod+F) 지금 가진 글은 옛 선택의 것이다. 막대 초점은 바로
+   * 옮기고(그 사이 친 글이 문서로 가지 않게), 줄이 빈 뒤의 선택 글이 오면 막대에 넣는다. 그동안 탭을 바꾸었거나 막대
+   * 글을 고쳤으면 그대로 둔다.
+   */
   async function startFind() {
     const t = tab;
     if (!t) return;
-    const v = startFindValue(t.view.bar, docView?.editSession()?.selectionText ?? null);
+    const ed = docView?.editSession() ?? null;
+    const before = t.view.bar;
+    const late = ed && !ed.quiet ? ed.copyText() : null;
+    const v = startFindValue(before, late ? null : (ed?.copyTextNow() ?? null));
     t.view.bar = v.value;
     await tick();
     bar?.focus(v.selectAll);
+    if (!late) return;
+    const text = await late;
+    if (text === null || tab !== t || t.view.bar !== v.value) return;
+    const w = startFindValue(before, text);
+    if (w.value === v.value) return;
+    t.view.bar = w.value;
+    await tick();
+    bar?.focus(w.selectAll);
   }
 
   function onstep(dir: 1 | -1) {

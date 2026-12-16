@@ -156,6 +156,25 @@ export async function openForEdit(page: Page, theme: Theme, file: string): Promi
   await expect(editBox(page)).toBeAttached();
 }
 
+/** 쪽 그림에서 `ch` 글자(`nth`번째, 0부터)가 화면에 놓인 네모. */
+export async function glyphBox(
+  page: Page,
+  ch: string,
+  opts: { nth?: number; index?: number } = {},
+): Promise<{ x: number; y: number; w: number; h: number }> {
+  const { nth = 0, index = 0 } = opts;
+  const box = await paperSvg(page, index).evaluate(
+    (svg, a) => {
+      const hits = [...svg.querySelectorAll('text')].filter((t) => t.textContent === a.ch);
+      const r = hits[a.nth]?.getBoundingClientRect();
+      return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+    },
+    { ch, nth },
+  );
+  if (!box) throw new Error(`쪽 그림에 '${ch}'(${nth})가 없다`);
+  return box;
+}
+
 /**
  * 쪽 그림에서 `ch` 글자(`nth`번째, 0부터)의 오른쪽 끝(`side: 'after'`)이나 왼쪽 끝(`'before'`)을 누른다.
  * `extend`면 Shift를 누른 채로.
@@ -166,15 +185,7 @@ export async function clickGlyph(
   opts: { nth?: number; side?: 'before' | 'after'; index?: number; shift?: boolean } = {},
 ): Promise<void> {
   const { nth = 0, side = 'after', index = 0, shift = false } = opts;
-  const box = await paperSvg(page, index).evaluate(
-    (svg, a) => {
-      const hits = [...svg.querySelectorAll('text')].filter((t) => t.textContent === a.ch);
-      const r = hits[a.nth]?.getBoundingClientRect();
-      return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
-    },
-    { ch, nth },
-  );
-  if (!box) throw new Error(`쪽 그림에 '${ch}'(${nth})가 없다`);
+  const box = await glyphBox(page, ch, { nth, index });
   const x = side === 'after' ? box.x + box.w - 1 : box.x + 1;
   const y = box.y + box.h / 2;
   if (shift) await page.keyboard.down('Shift');
