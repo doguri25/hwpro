@@ -204,6 +204,7 @@ struct Saved {
     /// 구역마다 지도(None이면 항등).
     maps: Vec<Option<Vec<Option<u32>>>>,
     text: Vec<String>,
+    pictures: Vec<bitgeul_core::preserve::PictureHash>,
     mem_pages: u32,
 }
 
@@ -234,7 +235,7 @@ fn run_scenario(
     };
     let n = e.core_for_test().document().sections.len() as u32;
     let maps = (0..n).map(|s| snap.journal.section(s).map(<[Option<u32>]>::to_vec)).collect();
-    Ok(Saved { out, r1: snap.r1, maps, text: snap.text, mem_pages: e.page_count() })
+    Ok(Saved { out, r1: snap.r1, maps, text: snap.text, pictures: snap.pictures, mem_pages: e.page_count() })
 }
 
 /// 통과 기준 검사. `edited` 원본 문단(구역, 번호)은 단위 보존 검사에서 뺀다. 왕복 차이면 `Ok(true)`.
@@ -285,7 +286,7 @@ fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<bool,
             }
         }
     }
-    match verify(&saved.out, &saved.r1, &saved.text) {
+    match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
         Ok(r) => Ok(r.r1_page_count != saved.mem_pages),
         Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => Ok(true),
         Err(f) => Err(format!("검증 {f:?}")),
@@ -552,7 +553,7 @@ fn check_hwpx(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<
             }
         }
     }
-    match verify(&saved.out, &saved.r1, &saved.text) {
+    match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
         Ok(r) => Ok(r.r1_page_count != saved.mem_pages),
         Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => Ok(true),
         Err(f) => Err(format!("검증 {f:?}")),

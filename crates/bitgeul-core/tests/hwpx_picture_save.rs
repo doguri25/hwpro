@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bitgeul_core::engine::journal::EditJournal;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{
-    merge, text_walk, verify, verify_units, MergeReport, PreserveBase, PreserveError, PreserveOptions,
+    merge, picture_walk, text_walk, verify, verify_units, MergeReport, PictureHash, PreserveBase, PreserveError, PreserveOptions,
 };
 use bitgeul_core::protocol::NotEditableReason;
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, EditFixture};
@@ -108,6 +108,7 @@ struct Saved {
     base: Arc<PreserveBase>,
     journal: EditJournal,
     text: Vec<String>,
+    pictures: Vec<PictureHash>,
     merged: Result<(Vec<u8>, MergeReport), PreserveError>,
 }
 
@@ -132,15 +133,16 @@ fn save_r1(o: &[u8], edit: impl FnOnce(&mut DocumentCore), tweak: impl FnOnce(Ve
         journal.touch(s as u32, core.get_paragraph_count_native(s).expect("문단 수") as u32);
     }
     let text = text_walk(core);
+    let pictures = picture_walk(core);
     let merged = merge(&base, &r1, &journal, &PreserveOptions::default());
-    Saved { r1, base, journal, text, merged }
+    Saved { r1, base, journal, text, pictures, merged }
 }
 
 impl Saved {
     /// 병합을 받았고 `verify`·`verify_units`가 둘 다 통과한다.
     fn ok(&self) -> (&[u8], &MergeReport) {
         let (out, report) = self.merged.as_ref().expect("병합");
-        verify(out, &self.r1, &self.text).expect("검증");
+        verify(out, &self.r1, &self.text, &self.pictures).expect("검증");
         verify_units(&self.base, out, &self.r1, &self.journal).expect("단위 검사");
         (out, report)
     }

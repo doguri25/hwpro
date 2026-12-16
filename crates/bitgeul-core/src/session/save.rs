@@ -737,7 +737,7 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
         return Problem(SaveReason::VerifyFailed);
     }
     drop(bytes);
-    if let Err(f) = preserve::verify(&back, &snap.r1, &snap.text) {
+    if let Err(f) = preserve::verify(&back, &snap.r1, &snap.text, &snap.pictures) {
         eprintln!("빛글: 저장본 검증 실패: {f:?}");
         return Problem(SaveReason::VerifyFailed);
     }

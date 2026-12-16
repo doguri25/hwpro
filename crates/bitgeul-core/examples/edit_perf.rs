@@ -138,7 +138,7 @@ fn measure(label: &str, bytes: &[u8]) -> Result<Value, String> {
         let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|x| format!("병합 {x}"))?;
         let merge_ms = ms(t);
         let t = Instant::now();
-        verify(&out, &snap.r1, &snap.text).map_err(|f| format!("검증 {f:?}"))?;
+        verify(&out, &snap.r1, &snap.text, &snap.pictures).map_err(|f| format!("검증 {f:?}"))?;
         let verify_ms = ms(t);
         let tmp = std::env::temp_dir().join(format!("edit-perf-{}.hwp", std::process::id()));
         let t = Instant::now();

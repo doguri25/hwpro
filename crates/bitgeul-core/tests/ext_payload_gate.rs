@@ -250,7 +250,7 @@ fn attempt(o: &[u8], t: &Target, scenario: usize) -> Outcome {
         Err(VerifyFailure::Outside { .. }) => return Outcome::Outside,
         Err(other) => return Outcome::Other(format!("단위 검사 {other:?}")),
     }
-    let page = match verify(&out, &snap.r1, &snap.text) {
+    let page = match verify(&out, &snap.r1, &snap.text, &snap.pictures) {
         Ok(_) => false,
         Err(VerifyFailure::PageCount { .. }) => true,
         Err(VerifyFailure::DoesNotOpen) => return Outcome::DoesNotOpen,
