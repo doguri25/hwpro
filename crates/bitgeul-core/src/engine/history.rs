@@ -10,11 +10,15 @@
 //!   바로 `None`으로 답한다.
 //! - 지도: 역연산 실행(`edit::exec_undo`) 뒤 `journal.restore(&group.before)`(undo) /
 //!   `journal.restore(&group.after)`(redo)로 맞춘다(`exec_undo`는 지도를 정확히 되살리지 못한다).
-//! - 기록에서 빠지는 `Undo::Fragment`는 `edit::discard_undo`로 rhwp 조각을 버린다.
+//! - 기록에서 빠지는 `Undo::Fragment`·`Undo::PicTransform`은 `edit::discard_undo`로 rhwp 저장소에서 버린다.
+//! - 명령을 다시 실행할 때(다시 하기, 실패 뒤 다시 맞추기)는 `picture::exec_cmd`를 쓴다(그림 넣기는 그림 표의 바이트를 쓴다).
+//!   그래서 `undo`·`redo`는 그림 표(`pics`)를 받는다.
 //!
 //! 조각의 수명: 되돌릴 묶음(`undo`)의 `Undo::Fragment`만 rhwp 저장소에 살아 있다. 되돌리면
 //! `restore_delete_fragment_native`가 조각을 소비하므로, 다시 할 묶음(`redo`)이 들고 있는 조각 번호는
 //! 이미 없는 것이다(버려도 해가 없다). 다시 하기는 앞 명령을 새로 실행하므로 조각도 새로 잡힌다.
+//! 그림 변형 보관(`PicTransform`)은 맞바꿔도 소비되지 않으므로, 되돌린 묶음이 다시 할 묶음에서 빠질 때(새 기록·
+//! 다시 하기·버리기) 버린다. rhwp 조각·변형 번호는 늘기만 해서 지난 번호를 버려도 새 것을 건드리지 않는다.
 //!
 //! 실패 뒤처리(계획서: "그 묶음을 버리고 `EDIT_FAILED`"):
 //! - 다시 하기 도중 실패: 이미 다시 한 명령을 거꾸로 되돌리고 지도를 `before`로 맞춘다. 그 묶음과
@@ -29,6 +33,8 @@ use rhwp::DocumentCore;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::{EditJournal, JournalSnapshot};
+use super::picture::exec_cmd;
+use super::picture_store::PictureStore;
 use crate::protocol::{EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
@@ -92,7 +98,6 @@ fn as_edit_failed(e: EngineError) -> EngineError {
 
 impl UndoStack {
     /// 되돌리기·다시 하기 기록의 `InsertPicture`가 가리키는 그림 이름(그림 표가 늘 둔다, M3c).
-    /// 그림 명령을 실행하는 길은 T3이 연다. 그전에는 기록에 그런 명령이 없어 늘 빈 열이다.
     pub(crate) fn picture_names(&self) -> impl Iterator<Item = &PicName> {
         self.undo.iter().chain(self.redo.iter()).flat_map(|g| g.items.iter()).filter_map(|a| match &a.forward {
             EditCmd::InsertPicture { name, .. } => Some(name),
@@ -178,6 +183,7 @@ impl UndoStack {
         &mut self,
         core: &mut DocumentCore,
         journal: &mut EditJournal,
+        pics: &PictureStore,
     ) -> Result<Option<TextPos>, EngineError> {
         let Some(group) = self.undo.pop() else {
             return Ok(None);
@@ -193,7 +199,7 @@ impl UndoStack {
                 // 되돌린 명령(뒤에서부터 k개)을 다시 실행해 묶음 뒤 상태로 맞춘다.
                 let mut ok = true;
                 for done in &group.items[n - k..] {
-                    match edit::exec(core, journal, &done.forward) {
+                    match exec_cmd(core, journal, pics, &done.forward) {
                         Ok(again) => edit::discard_undo(core, &again.undo),
                         Err(re) => {
                             eprintln!("빛글: 되돌리기 실패 뒤 다시 맞추기 실패: {}", re.detail);
@@ -222,6 +228,7 @@ impl UndoStack {
         &mut self,
         core: &mut DocumentCore,
         journal: &mut EditJournal,
+        pics: &PictureStore,
     ) -> Result<Option<TextPos>, EngineError> {
         let Some(group) = self.redo.pop() else {
             return Ok(None);
@@ -231,7 +238,7 @@ impl UndoStack {
         for (k, a) in group.items.iter().enumerate() {
             let step = match self.injected_failure(k) {
                 Some(e) => Err(e),
-                None => edit::exec(core, journal, &a.forward),
+                None => exec_cmd(core, journal, pics, &a.forward),
             };
             match step {
                 Ok(applied) => fresh.push(applied),
@@ -260,9 +267,18 @@ impl UndoStack {
         }
         journal.restore(&group.after);
         let caret = fresh.last().map_or_else(|| group.caret_before.clone(), |a| a.caret.clone());
+        // 되돌릴 때 쓴 변형 보관은 새로 잡았으니 옛 것을 버린다(조각은 이미 소비됐다).
+        discard_items(core, &group.items);
         self.undo.push(Group { items: fresh, ..group });
         self.enforce_limits(core);
         Ok(Some(caret))
+    }
+
+    /// 방금 되돌린 묶음(다시 할 묶음의 맨 위)을 기록에서 뺀다(그려 볼 수 없는 그림 넣기를 거둘 때, M3c).
+    pub(crate) fn drop_redo_top(&mut self, core: &mut DocumentCore) {
+        if let Some(g) = self.redo.pop() {
+            discard_items(core, &g.items);
+        }
     }
 
     /// (되돌릴 묶음 수, 다시 할 묶음 수).

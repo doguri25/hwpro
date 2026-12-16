@@ -19,6 +19,7 @@ use super::caret::{cmp_pos, same_container};
 use super::cell;
 use super::error::EngineError;
 use super::journal::EditJournal;
+use super::picture;
 use crate::protocol::{EditCmd, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
@@ -37,6 +38,11 @@ pub(crate) enum Undo {
     /// 바꾼 글 되돌리기: `[start, end)`(새 글)를 `old.text`로 바꾸고 `old.runs`를 입힌다(조각 없음).
     /// `old.next_meta`는 늘 None이다.
     Unreplace { start: TextPos, end: TextPos, old: Piece },
+    /// 넣은 그림 지우기(M3c, `picture.rs`).
+    PicRemove { target: PicRef },
+    /// rhwp 그림 변형 보관(`capture_picture_transform_native`)을 맞바꿔 크기·자리를 되돌린다(M3c, `picture.rs`).
+    /// `target`은 결과 커서를 구할 그림 자리. 기록에서 빠질 때 `discard_picture_transform_native`.
+    PicTransform { id: u32, target: PicRef },
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,
@@ -112,19 +118,14 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::ReplaceRange { .. } => false,
         EditCmd::SplitParagraph { .. } => false,
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
-        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => false,
+        EditCmd::SetPicture { .. } => picture::is_noop(cmd),
+        EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
     }
 }
 
 /// 문서를 보지 않는 검사. 틀리면 `BAD_POSITION`.
 pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
-    // 그림 명령은 T3이 열기 전까지 모두 거절한다(동작은 M3b 그대로).
-    if matches!(
-        cmd,
-        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. }
-    ) {
-        return Err(EngineError::bad_position());
-    }
+    picture::precheck(cmd)?;
     is_cell_cmd(cmd)?;
     match cmd {
         EditCmd::InsertText { text, .. } => {
@@ -154,9 +155,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
                 return Err(EngineError::bad_position());
             }
         }
-        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
-            return Err(EngineError::bad_position());
-        }
+        // 그림 명령의 문서를 보지 않는 검사는 위 `picture::precheck`가 했다.
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {}
     }
     Ok(())
 }
@@ -164,6 +164,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
 /// 지금 문서에 맞는지까지 본다. 틀리면 `BAD_POSITION`.
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     precheck(cmd)?;
+    if let Some(target) = picture::target_of(cmd) {
+        // 바꾸기·지우기는 그 자리가 그림이어야 한다(칸 길도 여기서 본다).
+        picture::resolve(core, target)?;
+    }
     if is_cell_cmd(cmd)? {
         return cell::validate(core, cmd);
     }
@@ -355,7 +359,7 @@ pub(crate) fn exec(
             journal.join(p.section, p.para);
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
-        // T3이 `engine/picture.rs`에서 실행한다. 지금은 `precheck`가 먼저 거절해 여기까지 오지 않는다.
+        // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
@@ -614,7 +618,7 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Delete { from, .. } => Some(from),
         Undo::Reinsert { at, .. } | Undo::Join { at } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
-        Undo::Fragment { .. } => None,
+        Undo::Fragment { .. } | Undo::PicRemove { .. } | Undo::PicTransform { .. } => None,
     }
 }
 
@@ -629,6 +633,9 @@ pub(crate) fn exec_undo(
     journal: &mut EditJournal,
     u: &Undo,
 ) -> Result<TextPos, EngineError> {
+    if matches!(u, Undo::PicRemove { .. } | Undo::PicTransform { .. }) {
+        return picture::exec_undo(core, journal, u);
+    }
     if undo_pos(u).is_some_and(|p| !p.cell.is_empty()) {
         return cell::exec_undo(core, journal, u);
     }
@@ -744,13 +751,16 @@ pub(crate) fn exec_undo(
                 .unwrap_or(0) as u32;
             Ok(TextPos { section: *section, para, offset: 0, cell: Vec::new() })
         }
+        Undo::PicRemove { .. } | Undo::PicTransform { .. } => picture::exec_undo(core, journal, u),
     }
 }
 
 /// 역연산이 들고 있는 rhwp 문단 조각을 버린다(기록에서 빠질 때 불러야 메모리가 풀린다).
 pub(crate) fn discard_undo(core: &mut DocumentCore, u: &Undo) {
-    if let Undo::Fragment { frag, .. } = u {
-        core.discard_delete_fragment_native(*frag);
+    match u {
+        Undo::Fragment { frag, .. } => core.discard_delete_fragment_native(*frag),
+        Undo::PicTransform { id, .. } => core.discard_picture_transform_native(*id),
+        _ => {}
     }
 }
 
@@ -776,6 +786,8 @@ pub enum UndoView {
     Split { at: TextPos },
     Fragment { section: u32 },
     Unreplace { start: TextPos, end: TextPos, old: PieceView },
+    PicRemove { target: PicRef },
+    PicTransform { target: PicRef },
 }
 
 #[cfg(feature = "testkit")]
@@ -811,6 +823,8 @@ impl Applied {
                 end: end.clone(),
                 old: PieceView { text: old.text.clone(), runs: old.runs.clone(), next_meta: false },
             },
+            Undo::PicRemove { target } => UndoView::PicRemove { target: target.clone() },
+            Undo::PicTransform { target, .. } => UndoView::PicTransform { target: target.clone() },
         };
         AppliedView { forward: self.forward.clone(), undo, caret: self.caret.clone() }
     }

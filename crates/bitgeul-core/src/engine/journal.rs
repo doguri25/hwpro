@@ -193,6 +193,21 @@ impl EditJournal {
         Origin::Orig { para: top, cell: orig }
     }
 
+    /// 지금 최상위 문단 `para`(구역 `section`)가 품은 칸 목록 지도를 모두 버린다(바깥 칸 길 아래 것까지).
+    /// 그림 명령이 그 문단(또는 그 칸 문단)의 컨트롤 순번을 바꿔 열쇠(`ListKey.control`)가 낡을 때 부른다(M3c).
+    /// 그림 명령은 통째로 열린 단위(병합이 칸 목록 지도를 읽지 않음)나 새 문단에만 오므로 버려도 병합에 영향이 없다.
+    /// 새 문단이거나 지도 밖 번호면 할 일이 없다(그런 문단의 목록에는 지도가 없다).
+    pub(crate) fn forget_cell_lists(&mut self, section: u32, para: u32) {
+        let o = match self.sections.get(section as usize).and_then(|m| m.as_deref()) {
+            None => para,
+            Some(map) => match map.get(para as usize) {
+                Some(Some(o)) => *o,
+                _ => return,
+            },
+        };
+        self.lists.retain(|k, _| !(k.section == section && k.para == o));
+    }
+
     /// 칸 목록 지도(지금 칸 문단 → 원본 칸 문단). 손대지 않은 목록은 `None`.
     pub fn cell_list(&self, key: &ListKey) -> Option<&[Option<u32>]> {
         self.lists.get(key).map(Vec::as_slice)
@@ -367,5 +382,22 @@ mod tests {
         j.restore(&before);
         assert_eq!(j.cell_list(&key(1)), None);
         assert_eq!(j.section(0), None);
+    }
+
+    #[test]
+    fn forget_cell_lists_drops_lists_of_that_top_paragraph() {
+        let mut j = journal();
+        // 바깥 칸 0 문단 1 안 안쪽 표 목록도 같은 최상위 문단(원본 1) 아래다.
+        let inner = pos(2, vec![st(0, 0, 2), st(0, 0, 0)]);
+        j.cell_touch(&inner, 1);
+        let other = pos(0, vec![st(0, 0, 0)]);
+        j.cell_touch(&other, 2);
+        j.forget_cell_lists(0, 1);
+        assert!(j.cell_list(&key(0)).is_some(), "새 문단(지금 1)은 할 일 없음, 다른 문단 지도는 남는다");
+        j.forget_cell_lists(0, 2);
+        assert_eq!(j.cell_list(&key(1)), None);
+        assert_eq!(j.cell_list(&ListKey { section: 0, para: 1, outer: vec![st(0, 0, 1)], control: 0, cell: 0 }), None);
+        assert!(j.cell_list(&key(0)).is_some());
+        assert_eq!(j.section(0), Some(&[Some(0), None, Some(1)][..]), "구역 지도는 그대로");
     }
 }

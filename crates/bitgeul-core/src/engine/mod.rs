@@ -314,8 +314,17 @@ impl DocEngine {
         let Some(first) = cmds.first() else {
             return Err(EngineError::bad_position());
         };
+        // 그림 명령은 혼자 온다(그림 명령 하나 = 되돌리기 한 번).
+        if cmds.len() > 1 && cmds.iter().any(picture::is_picture_cmd) {
+            return Err(EngineError::bad_position());
+        }
         for cmd in cmds {
             edit::precheck(cmd)?;
+        }
+        if let EditCmd::InsertPicture { name, .. } = first {
+            if self.pictures.get(name).is_none() {
+                return Err(EngineError::new(ErrorCode::BadArgs, "그림 표에 없는 이름"));
+            }
         }
         self.clear_composition()?;
         edit::validate(&self.core, first)?;
@@ -324,7 +333,9 @@ impl DocEngine {
                 edit::validate(&self.core, cmd)?;
             }
             let last = edit::start_pos(cmds.last().unwrap_or(first));
-            return Ok(self.edit_result(last));
+            let mut r = self.edit_result(last);
+            r.picture = picture::target_of(first).cloned();
+            return Ok(r);
         }
         let base = self.ensure_base()?;
 
@@ -368,9 +379,29 @@ impl DocEngine {
         {
             self.last_applied = done.iter().map(Applied::view).collect();
         }
+        let picture = done.first().and_then(|a| match (&a.forward, &a.undo) {
+            (EditCmd::InsertPicture { .. }, edit::Undo::PicRemove { target }) => Some(target.clone()),
+            (EditCmd::SetPicture { target, .. }, _) => Some(target.clone()),
+            _ => None,
+        });
+        let recorded = !done.is_empty();
         self.history.record(&mut self.core, done, before, after, caret_before, now_ms);
         self.after_change();
-        Ok(self.edit_result(caret))
+        self.pictures.retain(self.history.picture_names());
+        if let (EditCmd::InsertPicture { .. }, Some(r), true) = (first, &picture, recorded) {
+            if !self.picture_renders(r) {
+                // 그 쪽을 그릴 수 없다: 방금 묶음을 되돌리고 다시 하기 목록에서도 뺀다(계획 "그려 보기").
+                match self.history_step(false, now_ms) {
+                    Ok(_) => self.history.drop_redo_top(&mut self.core),
+                    Err(e) => eprintln!("빛글: 그릴 수 없는 그림 넣기 되돌리기 실패: {}", e.detail),
+                }
+                self.pictures.retain(self.history.picture_names());
+                return Err(EngineError::new(ErrorCode::PictureUnrenderable, "넣은 그림의 쪽을 그릴 수 없음"));
+            }
+        }
+        let mut r = self.edit_result(caret);
+        r.picture = picture;
+        Ok(r)
     }
 
     /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
@@ -386,7 +417,7 @@ impl DocEngine {
                 return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
             }
         }
-        edit::exec(&mut self.core, &mut self.journal, cmd)
+        picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)
     }
 
     /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
@@ -428,13 +459,14 @@ impl DocEngine {
         }
         self.begin_batch()?;
         let result = if redo {
-            self.history.redo(&mut self.core, &mut self.journal)
+            self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
         } else {
-            self.history.undo(&mut self.core, &mut self.journal)
+            self.history.undo(&mut self.core, &mut self.journal, &self.pictures)
         };
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
         }
+        self.pictures.retain(self.history.picture_names());
         match result {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
@@ -533,6 +565,10 @@ impl DocEngine {
                 return Err(EngineError::part_locked(pos.section, o));
             }
         }
+        if let EditCmd::DeletePicture { target } = cmd {
+            // hwp에서 지우면 내보낼 때 뒤 묶음 번호가 당겨진다(계획 "잠금" 3).
+            self.check_renumber(base, target)?;
+        }
         Ok(())
     }
 
@@ -555,7 +591,7 @@ impl DocEngine {
     }
 
     /// 지금 최상위 문단의 원본 번호. 손대지 않은 구역이면 그대로, 새 문단이면 None, 지도 밖이면 Err.
-    fn orig_para(&self, section: u32, para: u32) -> Result<Option<u32>, ()> {
+    pub(crate) fn orig_para(&self, section: u32, para: u32) -> Result<Option<u32>, ()> {
         match self.journal.section(section) {
             None => Ok(Some(para)),
             Some(m) => m.get(para as usize).copied().ok_or(()),
