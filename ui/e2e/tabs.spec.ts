@@ -40,7 +40,10 @@ test('two docs, ctrl+tab, ctrl+w, reopen same file', async ({ page, request, the
   await expect(tabs(page).first()).toContainText('long-120.hwpx');
   await expect(tabs(page).first()).toHaveAttribute('aria-selected', 'true');
   await expect(pageGlyph(page)).toHaveText('1/120');
-  expect((await cmd<{ name: string }[]>(request, 'doc_list')).map((d) => d.name)).toEqual(['long-120.hwpx']);
+  // 화면은 알약을 먼저 치우고 핵심부에 닫기를 보낸다: 서버 목록은 그 답이 온 뒤에 줄어든다.
+  await expect
+    .poll(async () => (await cmd<{ name: string }[]>(request, 'doc_list')).map((d) => d.name))
+    .toEqual(['long-120.hwpx']);
 
   // 같은 파일 다시 열기 → 알약 수 그대로(경로를 달리 써도 같은 파일).
   for (const path of ['long-120.hwpx', './long-120.hwpx']) {

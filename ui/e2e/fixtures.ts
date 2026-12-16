@@ -100,3 +100,101 @@ export async function openDocs(page: Page, theme: Theme, files: string[], extra:
 export const pageGlyph = (page: Page) => page.locator('.stage .glyph:not(.vertical)');
 export const screenState = (page: Page) => page.locator('.screen');
 export const tabs = (page: Page) => page.getByRole('tab');
+
+// ---- M2 편집·저장 장면의 도우미 ----
+
+export interface FileReport {
+  size: number;
+  sha256: string;
+  pageCount: number;
+  paragraphs: string[];
+}
+
+const workSeq = new Map<string, number>();
+
+/**
+ * 시험 문서 `src`의 사본을 `work/<장면>-<번호>.<확장자>`로 만들고 그 경로를 돌려준다(장면은 자기 사본만 연다).
+ * 앞선 실행이 남긴 같은 이름 파일(읽기 전용일 수 있다)은 먼저 지운다.
+ */
+export async function workCopy(request: APIRequestContext, src: string, scene: string, top = 'work'): Promise<string> {
+  const n = (workSeq.get(scene) ?? 0) + 1;
+  workSeq.set(scene, n);
+  const ext = src.slice(src.lastIndexOf('.'));
+  const dst = `${top}/${scene}-${n}${ext}`;
+  await cmd(request, 'dev_alter_file', { path: dst, op: 'remove' }).catch(() => {});
+  await cmd(request, 'dev_copy_fixture', { src, dst });
+  return dst;
+}
+
+/** 파일을 다시 열어 본 결과(크기·해시·쪽 수·문단 글. 표 칸 문단도 든다). */
+export const inspectFile = (request: APIRequestContext, path: string) => cmd<FileReport>(request, 'dev_inspect_file', { path });
+
+/** 지금 문서 알약의 저장 상태 글. */
+export const pillState = (page: Page) => page.locator('.pill.current .state');
+/** 숨은 입력칸(글쇠·입력기가 들어가는 곳). */
+export const editBox = (page: Page) => page.getByRole('textbox', { name: '문서 편집' });
+/** 알림 줄(고침 거절·보기만 이유 등). */
+export const notice = (page: Page) => page.locator('p.note');
+/** 쪽 그림(svg). */
+export const paperSvg = (page: Page, index = 0) => page.locator(`.scroller .slot[data-page="${index}"] svg`).first();
+
+/** 쪽 그림의 글자를 차례로 이은 글(rhwp는 글자마다 text 요소 하나). */
+export async function paperText(page: Page, index = 0): Promise<string> {
+  return paperSvg(page, index).evaluate((svg) => [...svg.querySelectorAll('text')].map((t) => t.textContent ?? '').join(''));
+}
+
+/** 쪽 그림의 표 칸 수(rhwp는 칸마다 `cell-clip` 자르기 경로를 둔다). */
+export async function paperCells(page: Page, index = 0): Promise<number> {
+  return paperSvg(page, index).evaluate((svg) => svg.querySelectorAll('clipPath[id*="cell-clip"]').length);
+}
+
+/** 시험 문서를 열고 고칠 수 있는 쪽 보기가 뜰 때까지 기다린다(첫 쪽 그림과 숨은 입력칸). */
+export async function openForEdit(page: Page, theme: Theme, file: string): Promise<void> {
+  await openDocs(page, theme, [file], { effects: 'plain' });
+  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await expect(editBox(page)).toBeAttached();
+}
+
+/**
+ * 쪽 그림에서 `ch` 글자(`nth`번째, 0부터)의 오른쪽 끝(`side: 'after'`)이나 왼쪽 끝(`'before'`)을 누른다.
+ * `extend`면 Shift를 누른 채로.
+ */
+export async function clickGlyph(
+  page: Page,
+  ch: string,
+  opts: { nth?: number; side?: 'before' | 'after'; index?: number; shift?: boolean } = {},
+): Promise<void> {
+  const { nth = 0, side = 'after', index = 0, shift = false } = opts;
+  const box = await paperSvg(page, index).evaluate(
+    (svg, a) => {
+      const hits = [...svg.querySelectorAll('text')].filter((t) => t.textContent === a.ch);
+      const r = hits[a.nth]?.getBoundingClientRect();
+      return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+    },
+    { ch, nth },
+  );
+  if (!box) throw new Error(`쪽 그림에 '${ch}'(${nth})가 없다`);
+  const x = side === 'after' ? box.x + box.w - 1 : box.x + 1;
+  const y = box.y + box.h / 2;
+  if (shift) await page.keyboard.down('Shift');
+  await page.mouse.click(x, y);
+  if (shift) await page.keyboard.up('Shift');
+}
+
+/** 편집 요청이 모두 끝나고 쪽 그림이 따라올 때까지(미리 보이는 글이 비고 문서 상태가 바뀌지 않는 때). */
+export async function settled(page: Page): Promise<void> {
+  await expect(page.locator('.overlay .preview')).toHaveCount(0);
+}
+
+/** 크로미움 CDP로 글쇠 하나를 보낸다(한글 입력 상태처럼 `key`가 자모로 오는 단축키 등). modifiers: Alt 1, Ctrl 2, Meta 4, Shift 8. */
+export async function cdpKey(
+  page: Page,
+  e: { key: string; code: string; modifiers?: number; keyCode?: number },
+): Promise<void> {
+  const s = await page.context().newCDPSession(page);
+  const base = { key: e.key, code: e.code, modifiers: e.modifiers ?? 0, windowsVirtualKeyCode: e.keyCode ?? 229 };
+  await s.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
+  await s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+  await s.detach();
+}

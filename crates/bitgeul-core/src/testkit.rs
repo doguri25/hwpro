@@ -298,3 +298,28 @@ pub fn cell_object_fixture() -> Vec<u8> {
     put_picture(&mut doc, 1, 2, &[(0, 3, 0)]);
     doc.export_hwp_native().expect("hwp 내보내기")
 }
+
+/// `object_fixture(ObjectKind::Table)`의 문단 2(글 "마바사아", 표가 글 처음)의 글자 2 자리에 각주를 더한 문서.
+/// 끝에 표가 있는 문단 1의 끝(4)부터 문단 3의 글자 1까지 지우면 경계의 표를 지켜야 하는데 사이 문단에
+/// 각주가 있어 고침이 거절된다(`EDIT_FAILED`, 문서 그대로. `tests/edit_body.rs`
+/// `unsupported_protected_range_is_rejected_without_change`와 같은 문서).
+pub fn refuse_fixture() -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&object_fixture(ObjectKind::Table)).expect("열기");
+    core.insert_footnote_native(0, 2, 2).expect("각주 넣기");
+    core.export_hwp_native().expect("hwp 내보내기")
+}
+
+/// 브라우저 길 시험(e2e)만 쓰는 시험 문서를 더한다(`write_fixture_dir`의 목록과 수는 그대로 둔다).
+/// - `edit-objects.hwp`: `object_fixture(ObjectKind::Table)` — 표를 지키는 지우기 장면.
+/// - `edit-refuse.hwp`: `refuse_fixture()` — 고침 거절 알림 장면.
+pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir)?;
+    let files = [("edit-objects.hwp", object_fixture(ObjectKind::Table)), ("edit-refuse.hwp", refuse_fixture())];
+    let mut written = Vec::with_capacity(files.len());
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes)?;
+        written.push(path);
+    }
+    Ok(written)
+}
