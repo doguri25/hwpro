@@ -6,9 +6,10 @@
 
   let { places, session }: { places: PagePlace[]; session: FindSession } = $props();
 
-  /** 새 글 딱지 글 크기는 네모 높이의 고정 비율(M2 커서 미리 보기와 같은 0.75). 본문 글 크기에 맞추지 않는다. */
-  const NEW_FONT_RATIO = 0.75;
-  /** 새 글 딱지의 최대 너비(글 크기의 몇 배). 넘치면 말줄임. */
+  /** 바뀔 글 딱지의 높이(px)와 찾은 곳 위로 띄우는 틈(px). 딱지는 종이 글이 아니라 화면 부품이라 확대와 상관없이 같은 크기다. */
+  const CHIP_H = 22;
+  const CHIP_GAP = 6;
+  /** 딱지의 최대 너비(글 크기의 몇 배). 넘치면 말줄임. */
   const NEW_MAX_EM = 20;
 
   // 네모를 아는 곳(session.rects에 있는 곳)만 그린다.
@@ -27,6 +28,23 @@
   });
   const replacing = $derived(session.replacing);
   const newText = $derived(session.query?.replace ?? '');
+
+  /** 마우스가 올라간 찾은 곳(없으면 -1). */
+  let hover = $state(-1);
+  /**
+   * 바뀔 글 딱지를 붙일 곳 하나. 딱지는 아래 글을 가리므로(자리를 다시 짜지 못한다) 모든 곳에 붙이지 않는다:
+   * 마우스가 올라간 곳, 없으면 지금 차례부터 처음 만나는 "바뀔 곳"(잠기지 않고 빼지 않은 곳). 바뀔 글은 막대에도 보인다.
+   */
+  const chipAt = $derived.by(() => {
+    if (!replacing || newText === '') return -1;
+    const r = session.result;
+    if (!r) return -1;
+    const ok = (i: number) => !!r.matches[i] && !r.matches[i].locked && !session.excluded.has(i);
+    if (hover >= 0 && ok(hover) && items.some((it) => it.i === hover)) return hover;
+    const drawn = items.map((it) => it.i).filter(ok).sort((a, b) => a - b);
+    if (drawn.length === 0) return -1;
+    return drawn.find((i) => i >= session.current) ?? drawn[0];
+  });
 
   /**
    * 눌림이 편집면으로 올라가 문서 커서가 움직이지 않게(pointerdown) 하고, 막대 초점이 빠지지 않게(mousedown) 한다.
@@ -60,6 +78,7 @@
         class:current={session.current === it.i}
         class:locked={it.locked}
         class:excluded
+        class:clickable
         data-testid="find-mark"
         data-index={it.i}
         style:left="{b.left}px"
@@ -69,24 +88,31 @@
         style:pointer-events={clickable ? 'auto' : 'none'}
         {@attach guard}
         onclick={() => session.toggle(it.i)}
+        onpointerenter={() => (hover = it.i)}
+        onpointerleave={() => {
+          if (hover === it.i) hover = -1;
+        }}
       >
         {#if preview}<span class="find-strike"></span>{/if}
-        {#if it.locked}
-          <svg class="lock" viewBox="0 0 12 12" width="10" height="10" focusable="false">
-            <rect x="2" y="5.5" width="8" height="5.5" rx="1" fill="currentColor" />
-            <path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+        {#if it.locked && k === it.boxes.length - 1}
+          <svg class="lock" viewBox="0 0 12 12" width="11" height="11" focusable="false">
+            <circle cx="6" cy="6" r="6" fill="var(--find-new-fg)" />
+            <rect x="3.4" y="5.6" width="5.2" height="3.8" rx="0.8" fill="currentColor" />
+            <path d="M4.5 5.6V4.6a1.5 1.5 0 0 1 3 0v1" fill="none" stroke="currentColor" stroke-width="1" />
           </svg>
         {/if}
       </div>
     {/each}
-    {#if preview && it.tail && newText !== ''}
+    {#if chipAt === it.i}
+      {@const b = it.boxes[0]}
+      <!-- 꼬리: 딱지가 가리키는 곳(아래의 찾은 곳)을 보인다. 딱지보다 먼저 그려 윗부분이 딱지에 덮인다. -->
+      <span class="find-new-tail" style:left="{b.left + 11}px" style:top="{b.top - CHIP_GAP - 5}px"></span>
       <span
         class="find-new"
-        style:left="{it.tail.left}px"
-        style:top="{it.tail.top}px"
-        style:height="{it.tail.height}px"
-        style:line-height="{it.tail.height}px"
-        style:font-size="{it.tail.height * NEW_FONT_RATIO}px"
+        style:left="{b.left}px"
+        style:top="{b.top - CHIP_H - CHIP_GAP}px"
+        style:height="{CHIP_H}px"
+        style:line-height="{CHIP_H}px"
         style:max-width="{NEW_MAX_EM}em"
         style:white-space="nowrap"
         style:overflow="hidden"
@@ -109,16 +135,21 @@
     background: var(--find-match);
     border-radius: 2px;
   }
+  .find-mark.clickable { cursor: pointer; }
   .find-mark.current {
     background: var(--find-current);
     outline: 2px solid var(--find-current-edge);
     outline-offset: 0;
     animation: find-flash 0.5s ease-out 1;
   }
+  /* 잠긴 곳: 글자가 그대로 읽히게 칠하지 않고 점선 테만 두른다. 자물쇠는 네모 밖 오른쪽 위 모서리에. */
   .find-mark.locked {
-    opacity: 0.45;
-    background-image: repeating-linear-gradient(135deg, transparent 0 3px, var(--find-strike) 3px 4px);
+    background: transparent;
+    outline: 1px dashed var(--find-strike);
+    outline-offset: 0;
+    opacity: 0.6;
   }
+  .find-mark.locked.current { outline-width: 2px; opacity: 0.85; animation: none; }
   .find-mark.excluded {
     background: transparent;
     outline: 1px dashed var(--find-current-edge);
@@ -135,18 +166,31 @@
   }
   .lock {
     position: absolute;
-    right: 1px;
-    top: 1px;
-    color: var(--find-strike);
+    right: -6px;
+    top: -7px;
+    color: var(--find-new-bg);
   }
+  /* 바뀔 글 딱지: 찾은 곳 위에 뜬 알약. 종이 글이 아니라는 것이 보이게 그림자와 테를 둔다. */
   .find-new {
     position: absolute;
     box-sizing: border-box;
-    padding: 0 2px;
+    padding: 0 9px;
+    border-radius: 11px;
     background: var(--find-new-bg);
     color: var(--find-new-fg);
+    box-shadow: 0 0 0 1.5px var(--find-new-edge), 0 4px 12px rgba(0, 0, 0, 0.28);
     font-family: 'Noto Sans KR', sans-serif;
-    border-radius: 2px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: -0.1px;
+  }
+  .find-new-tail {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    transform: rotate(45deg);
+    background: var(--find-new-bg);
+    box-shadow: 1.5px 1.5px 0 0 var(--find-new-edge);
   }
   @keyframes find-flash {
     0% { box-shadow: 0 0 0 0 var(--find-current-edge); }

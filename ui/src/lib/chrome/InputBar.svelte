@@ -5,9 +5,9 @@
 <script lang="ts">
   // 입력 막대: 아래쪽 한 줄 입력. 첫 글자로 방식(고치기·명령·찾기)을 가려 겉모습과 안내를 바꾼다.
   // variant="ask"는 입력 대신 물음과 단추 둘을 보여 주는 모양(처음 켰을 때의 한 줄 물음).
-  import { detectMode, modeInfo, stripPrefix, type InputMode } from './inputMode';
+  import { detectMode, modeInfo, replaceInfo, stripPrefix, type InputMode } from './inputMode';
+  import { parseFindQuery } from '../find/findQuery';
 
-  
   let {
     value = $bindable(''),
     onsubmit,
@@ -15,6 +15,10 @@
     question = '',
     actions = [],
     placeholder,
+    count = '',
+    live = '',
+    onstep,
+    onescape,
   }: {
     value?: string;
     onsubmit?: (e: { mode: InputMode; text: string; raw: string }) => void;
@@ -23,22 +27,50 @@
     actions?: BarAction[];
     /** 비어 있을 때 안내 글을 바꾸고 싶으면. */
     placeholder?: string;
+    /** 찾기 방식에서 이름표 대신(바꾸기면 이름표 옆에) 보이는 차례 글('3 / 12', '없음', '…'). */
+    count?: string;
+    /** 화면 읽기용 찾기 알림(aria-live). */
+    live?: string;
+    /** 찾기 방식(바꾸기 아님)의 Enter(1) / Shift+Enter(-1). */
+    onstep?: (dir: 1 | -1) => void;
+    /** Esc. */
+    onescape?: () => void;
   } = $props();
 
   const mode = $derived(detectMode(value));
+  const replacing = $derived(mode === 'find' && (parseFindQuery(value)?.replace ?? null) !== null);
   const info = $derived(modeInfo[mode]);
+  const guide = $derived(replacing ? replaceInfo.guide : info.guide);
   const hintId = 'bar-hint';
+  let input = $state<HTMLInputElement>();
+
+  /** 막대에 초점. `selectAll`이면 글 전체를 고르고, 아니면 커서를 끝에 둔다. */
+  export function focus(selectAll = false): void {
+    if (!input) return;
+    input.focus();
+    if (selectAll) input.select();
+    else input.setSelectionRange(input.value.length, input.value.length);
+  }
 
   function submit() {
     const raw = value;
     if (!raw.trim()) return;
     onsubmit?.({ mode, text: stripPrefix(raw, mode), raw });
   }
+  /** Enter 키와 Enter 단추가 같이 쓴다: 찾기 방식은 차례 옮기기(보내지 않는다), 바꾸기·고치기·명령 방식은 보낸다. */
+  function enter(dir: 1 | -1) {
+    if (mode === 'find' && !replacing) onstep?.(dir);
+    else submit();
+  }
   function onkeydown(e: KeyboardEvent) {
-    // 한글 조합 중의 Enter는 글자를 끝맺는 키다. 보내지 않는다.
-    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+    // 한글 조합 중의 Enter·Esc는 글자를 끝맺거나 조합을 거두는 키다. 막대 동작으로 쓰지 않는다.
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
       e.preventDefault();
-      submit();
+      enter(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      onescape?.();
     }
   }
 </script>
@@ -65,6 +97,7 @@
       </span>
       <input
         type="text"
+        bind:this={input}
         bind:value
         {onkeydown}
         placeholder={placeholder && mode === 'edit' ? placeholder : info.placeholder}
@@ -73,9 +106,12 @@
         autocomplete="off"
         spellcheck="false"
       />
-      <span id={hintId} class="sr-only">{info.guide}</span>
-      {#if mode !== 'edit'}<span class="chip">{info.label}</span>{/if}
-      <button class="enter" aria-label="보내기" onclick={submit}>Enter</button>
+      <span id={hintId} class="sr-only">{guide}</span>
+      <span class="sr-only" aria-live="polite" data-testid="find-live">{live}</span>
+      {#if replacing}<span class="chip">{replaceInfo.label}</span>{/if}
+      {#if mode === 'find' && count !== ''}<span class="chip count" data-testid="find-count">{count}</span>
+      {:else if mode !== 'edit' && !replacing}<span class="chip">{info.label}</span>{/if}
+      <button class="enter" aria-label={mode === 'find' && !replacing ? '다음 찾기' : '보내기'} onclick={() => enter(1)}>Enter</button>
     {/if}
   </div>
 </div>
@@ -153,6 +189,7 @@
     background: var(--inset);
     color: var(--accent);
   }
+  .chip.count { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .enter {
     all: unset;
     box-sizing: border-box;

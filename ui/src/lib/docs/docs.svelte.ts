@@ -7,7 +7,8 @@ export interface DocTab {
   name: string;
   status: DocStatus;
   pages: PageBox[] | null;
-  view: { zoom: number | null; scrollTop: number; page: number };
+  /** bar: 이 탭의 입력 막대 글(탭을 바꾸면 그 탭의 글이 돌아온다). */
+  view: { zoom: number | null; scrollTop: number; page: number; bar: string };
 }
 
 /** 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다). */
@@ -44,6 +45,8 @@ export class DocsStore {
   private saveMs = SAVE_POLL_MS;
   /** 편집 쪽이 알려 준 문서별 마지막 수정 번호(낡은 "저장됨" 답을 가리는 데 쓴다). 다시 열면 지운다. */
   private editedRev = new Map<DocId, number>();
+  /** 첫 찾기 결과 뒤 상태를 다시 물은 문서(탭마다 한 번). 다시 열면 지운다. */
+  private findAsked = new Set<DocId>();
 
   constructor(backend: AppBackend, opts: { pollMs?: number } = {}) {
     this.backend = backend;
@@ -67,7 +70,7 @@ export class DocsStore {
           name: s.name,
           status: s.status,
           pages: null,
-          view: { zoom: null, scrollTop: 0, page: 0 },
+          view: { zoom: null, scrollTop: 0, page: 0, bar: '' },
         });
         this.afterStatus(s.docId);
       }
@@ -201,6 +204,25 @@ export class DocsStore {
     }
   };
 
+  /**
+   * 찾기 결과를 받았다고 알린다. 핵심부는 고칠 수 있는 문서의 첫 찾기에서 보존 기준을 만들고, 못 만들면 그때 문서를
+   * 보기만으로 바꾼다(첫 고침과 같은 일). 그래서 고칠 수 있는 탭이면 탭마다 한 번 doc_status를 다시 물어 알약·편집 세션이
+   * 따르게 한다. 보기만 문서는 묻지 않는다.
+   */
+  findSeen = async (docId: DocId): Promise<void> => {
+    const t = this.tab(docId);
+    if (!t || this.findAsked.has(docId) || t.status.state !== 'ready' || !t.status.editable.editable) return;
+    this.findAsked.add(docId);
+    try {
+      const s = await this.backend.docStatus(docId);
+      const now = this.tab(docId);
+      if (!now || this.disposed || now.status.state !== 'ready') return;
+      now.status = s.status;
+    } catch (e) {
+      this.onError(docId, e);
+    }
+  };
+
   /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. */
   markEdited = (docId: DocId, revision?: number): void => {
     const t = this.tab(docId);
@@ -267,6 +289,7 @@ export class DocsStore {
     if (i < 0) return;
     this.stopPoll(docId);
     this.editedRev.delete(docId);
+    this.findAsked.delete(docId);
     const wasActive = this.activeId === docId;
     this.tabs.splice(i, 1);
     if (wasActive) {
@@ -284,6 +307,7 @@ export class DocsStore {
       t.pages = null;
       this.askedFatal.delete(s.docId);
       this.editedRev.delete(s.docId);
+      this.findAsked.delete(s.docId);
     }
     this.afterStatus(s.docId);
   }

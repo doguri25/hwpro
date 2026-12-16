@@ -32,6 +32,21 @@ const T = raw as unknown as Record<ThemeKey, Tokens>;
 export const themeKeys: ThemeKey[] = ['aurora', 'holo'];
 export const tokens = T;
 
+/** 상대 휘도(0 어두움 ~ 1 밝음). */
+function luminance(hex: string): number {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (c: number) => {
+    const x = c / 255;
+    return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+}
+
+/** 둘 가운데 흰 종이 위에서 더 또렷한(어두운) 색. */
+function inkier(a: string, b: string): string {
+  return luminance(a) <= luminance(b) ? a : b;
+}
+
 function rgba(hex: string, a: number): string {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
@@ -96,13 +111,18 @@ function build(t: Tokens): Record<string, string> {
   v['--line-op'] = String(t.lineOp);
   v['--mark-a'] = t.mark[0];
   v['--mark-b'] = t.mark[1];
-  // 찾은 곳 덧그림: 종이(흰색) 위에서 본문 글이 읽히도록 반투명. 줄·새 글 글자는 어두운 onGrad.
-  v['--find-match'] = rgba(t.mark[1], 0.3);
-  v['--find-current'] = rgba(t.mark[0], 0.6);
-  v['--find-current-edge'] = t.mark[1];
+  // 찾은 곳 덧그림: 종이는 테마와 상관없이 희다. 테마 색 가운데 흰 바탕에서 더 또렷한 쪽을 골라 반투명으로 깐다
+  // (오로라의 mark는 어두운 유리용이라 옅고, 홀로그램의 grad는 파스텔이라 옅다).
+  const edge = inkier(t.mark[1], t.grad[1]);
+  const hot = inkier(t.mark[0], t.grad[0]);
+  v['--find-match'] = rgba(edge, 0.24);
+  v['--find-current'] = rgba(hot, 0.5);
+  v['--find-current-edge'] = edge;
   v['--find-strike'] = rgba(t.onGrad, 0.8);
-  v['--find-new-bg'] = '#FFFFFF';
-  v['--find-new-fg'] = t.onGrad;
+  // 바뀔 글 딱지: 종이 위에 뜬 어두운 알약(흰 글자).
+  v['--find-new-bg'] = t.onGrad;
+  v['--find-new-fg'] = '#FFFFFF';
+  v['--find-new-edge'] = hot;
   v['--ring-base'] = rgba(t.ringBase[0], t.ringBase[1]);
   v['--body-size'] = `${t.bodySize}px`;
   v['--lights'] = t.lights.map(lightLayer).join(', ');
