@@ -27,8 +27,26 @@ use crate::engine::journal::EditJournal;
 /// FileHeader 속성: 암호(bit 1), 배포용(bit 2). 둘 다 보존 병합 대상이 아니다.
 const ATTR_PASSWORD: u32 = 1 << 1;
 const ATTR_DISTRIBUTION: u32 = 1 << 2;
-/// DocInfo 레코드 맞추기 표의 상한(u32 칸 수). 글만 고친 문서는 다른 곳이 몇 레코드뿐이다.
-const DOCINFO_ALIGN_MAX_CELLS: usize = 4_000_000;
+/// DocInfo 태그(`records`에 없는 것).
+const TAG_ID_MAPPINGS: u16 = 17;
+const TAG_BIN_DATA: u16 = 18;
+const TAG_FACE_NAME: u16 = 19;
+const TAG_CHAR_SHAPE: u16 = 21;
+const TAG_PARA_SHAPE: u16 = 25;
+/// DocInfo에서 끝에 덧붙기를 받는 태그: 글꼴·글자 모양·문단 모양(M3d). hwpx `HEADER_APPEND_M3D`와 같은 뜻이다
+/// (M3e가 BORDER_FILL을 더한다). 그림 묶음(BIN_DATA) 무리는 따로 맞춘다(`merge_docinfo`).
+const DOCINFO_APPEND: &[u16] = &[TAG_FACE_NAME, TAG_CHAR_SHAPE, TAG_PARA_SHAPE];
+/// 그림 묶음 무리 맞추기 표의 상한(u32 칸 수).
+const BIN_ALIGN_MAX_CELLS: usize = 4_000_000;
+/// ID_MAPPINGS 몸의 u32 자리: 묶음, 글꼴 7칸(1..8), 글자 모양, 문단 모양.
+const IDM_BIN: usize = 0;
+const IDM_FONTS: usize = 1;
+const IDM_CHAR: usize = 9;
+const IDM_PARA: usize = 13;
+/// FACE_NAME 언어를 ID_MAPPINGS로 가를 수 없을 때의 언어 칸(덧붙기를 받지 않는다).
+const LANG_UNKNOWN: u8 = u8::MAX;
+/// PARA_HEADER 몸에서 문단 스타일 id(u8) 자리.
+const PARA_STYLE_AT: usize = 10;
 
 fn perr(s: impl Into<String>) -> PreserveError {
     PreserveError::Parse(s.into())
@@ -202,8 +220,9 @@ pub(crate) fn merge(
 
     let o_di = plain(&o, "/DocInfo", comp_o)?;
     let r_di = plain(&r, "/DocInfo", comp_r)?;
-    let di = merge_docinfo(&o_di, &base.docinfo_r0, &r_di)?;
+    let (di, appended) = merge_docinfo(&o_di, &base.docinfo_r0, &r_di)?;
     report.docinfo_original = di == o_di;
+    report.header_appended = appended;
     if !report.docinfo_original {
         replace.insert("/DocInfo".to_string(), di);
     }
@@ -414,7 +433,13 @@ fn merge_section(
                     match &base.locks[oi] {
                         UnitLock::Open => {
                             report.rewritten += 1;
-                            edited(&r_unit, rewrite_how(&r_unit, base.strip_synth, opt)?)?
+                            let how = if opt.restyled_lineseg != EditedLineSeg::Keep && restyled(&o_unit, &r_unit)? {
+                                report.restyled += 1;
+                                opt.restyled_lineseg
+                            } else {
+                                rewrite_how(&r_unit, base.strip_synth, opt)?
+                            };
+                            edited(&r_unit, how)?
                         }
                         UnitLock::Locked => return Err(PreserveError::Locked { section }),
                         UnitLock::Inner(inner) => {
@@ -465,16 +490,94 @@ fn same_but_props(a: &[u8], ra: &[Rec], b: &[u8], rb: &[Rec]) -> bool {
         })
 }
 
-/// DocInfo: R1이 O나 R0'와 문서 속성(태그 16)만 다르면 O 그대로. 아니면 R0'↔R1 레코드 맞추기로 같은 레코드는 O,
-/// 다른 레코드는 R1, 태그 16은 늘 O. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
-fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<Vec<u8>, PreserveError> {
+/// 단위 안 PARA_HEADER들의 문단 스타일 id(최상위 먼저, 그다음 칸·글상자 등 안쪽 문단, 문서 차례). 몸이 짧으면 `None`.
+fn para_styles(unit: &[u8]) -> Result<Vec<Option<u8>>, PreserveError> {
+    Ok(parse_recs(unit)?
+        .iter()
+        .filter(|r| r.tag == TAG_PARA_HEADER)
+        .map(|r| unit.get(r.body..r.end).and_then(|b| b.get(PARA_STYLE_AT)).copied())
+        .collect())
+}
+
+/// O 단위와 R1 단위의 문단 스타일이 다른가(M3d, 계획 "저장 모형" hwp 2). 최상위 문단 스타일이 다르면 참이고,
+/// 안쪽 문단 수가 같으면 그 스타일 열이 하나라도 다를 때도 참이다. 안쪽 문단 수가 다르면(칸 나누기·합치기)
+/// 짝을 지을 수 없으므로 최상위만 본다.
+pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveError> {
+    let (a, b) = (para_styles(o_unit)?, para_styles(r_unit)?);
+    Ok(a.first() != b.first() || (a.len() == b.len() && a != b))
+}
+
+/// 레코드 하나의 무리 열쇠: (태그, 언어 칸, level). FACE_NAME만 언어 칸이 있고(그 스트림의 ID_MAPPINGS 글꼴 수로
+/// 가른다, 못 가르면 `LANG_UNKNOWN`) 나머지는 0.
+type GroupKey = (u16, u8, u16);
+
+fn group_keys(b: &[u8], recs: &[Rec]) -> Vec<GroupKey> {
+    let langs = face_langs(b, recs);
+    let mut face = 0usize;
+    recs.iter()
+        .map(|r| {
+            let lang = if r.tag == TAG_FACE_NAME {
+                face += 1;
+                langs.as_ref().and_then(|l| l.get(face - 1).copied()).unwrap_or(LANG_UNKNOWN)
+            } else {
+                0
+            };
+            (r.tag, lang, r.level)
+        })
+        .collect()
+}
+
+/// ID_MAPPINGS 몸의 u32 열.
+fn idm_counts(b: &[u8], recs: &[Rec]) -> Option<Vec<usize>> {
+    let r = recs.iter().find(|r| r.tag == TAG_ID_MAPPINGS)?;
+    let body = b.get(r.body..r.end)?;
+    Some(body.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c) as usize).collect())
+}
+
+/// FACE_NAME 레코드마다(차례대로) 언어 칸. ID_MAPPINGS 글꼴 수의 합이 FACE_NAME 수와 다르면 `None`.
+fn face_langs(b: &[u8], recs: &[Rec]) -> Option<Vec<u8>> {
+    let idm = idm_counts(b, recs)?;
+    let counts = idm.get(IDM_FONTS..IDM_FONTS + 7)?;
+    let faces = recs.iter().filter(|r| r.tag == TAG_FACE_NAME).count();
+    if counts.iter().sum::<usize>() != faces {
+        return None;
+    }
+    Some(counts.iter().enumerate().flat_map(|(l, n)| std::iter::repeat_n(l as u8, *n)).collect())
+}
+
+/// 덧붙인 모양 표와 수(`MergeReport::header_appended`).
+type Appended = Vec<(String, u32)>;
+
+/// 표 이름(`MergeReport::header_appended`, hwpx와 같은 이름).
+fn appended_name(k: GroupKey) -> Option<String> {
+    const LANGS: [&str; 7] = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"];
+    match k.0 {
+        TAG_CHAR_SHAPE => Some("charPr".into()),
+        TAG_PARA_SHAPE => Some("paraPr".into()),
+        TAG_FACE_NAME => LANGS.get(k.1 as usize).map(|l| format!("font#{l}")),
+        _ => None,
+    }
+}
+
+/// DocInfo: R1이 O나 R0'와 문서 속성(태그 16)만 다르면 O 그대로. 아니면 R1이 R0'에 **덧붙기만** 했어야 한다(M3d):
+/// R0' 레코드를 차례로 걸으며 R1 레코드를 견준다.
+/// - 같은 무리·같은 바이트면 그 자리 O 레코드. ID_MAPPINGS는 바뀌어도 R1 것, 태그 16은 늘 O 것.
+/// - 아니면 R1에만 있는 레코드다. 허용 태그(`DOCINFO_APPEND`)이고, R0'의 같은 무리(FACE_NAME은 언어마다)를 다 지난
+///   자리이고, 바로 앞 R1 레코드가 같은 무리(무리 끝에 이어 붙음)이거나 R0'에 그 무리가 없고 태그 차례 자리여야 한다.
+/// - 그림 묶음(BIN_DATA) 무리는 그림 넣기·지우기(M3c)가 더하고 빼고 번호를 당기므로 예전처럼 무리 안에서 맞춘다:
+///   같은 레코드는 O, 다른 레코드는 R1.
+/// - 끝에 R0' 레코드가 모두 쓰였어야 하고, 출력 ID_MAPPINGS의 묶음·글꼴·글자 모양·문단 모양 수가 레코드 수와 맞아야 한다.
+///
+/// 어기면 `HeaderChanged`. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
+/// 돌려주는 둘째 값은 덧붙인 모양 표와 수(`MergeReport::header_appended`, 표 이름 차례).
+fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), PreserveError> {
     let ro = parse_recs(o)?;
     let rr = parse_recs(r1)?;
     let r0r = parse_recs(r0)?;
     // R1이 O나 R0'(기준)와 태그 16만 다르면 DocInfo는 바뀌지 않은 것이다 → O 그대로.
     // (O와 R0'의 레코드 순서·level이 달라도 이 경우는 맞출 필요가 없다.)
     if same_but_props(o, &ro, r1, &rr) || same_but_props(r0, &r0r, r1, &rr) {
-        return Ok(o.to_vec());
+        return Ok((o.to_vec(), Vec::new()));
     }
     if ro.len() != r0r.len() || ro.iter().zip(&r0r).any(|(a, b)| a.tag != b.tag || a.level != b.level) {
         return Err(PreserveError::HeaderChanged);
@@ -482,17 +585,86 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<Vec<u8>, PreserveErro
     let so: Vec<&[u8]> = ro.iter().map(|x| &o[x.start..x.end]).collect();
     let s0: Vec<&[u8]> = r0r.iter().map(|x| &r0[x.start..x.end]).collect();
     let s1: Vec<&[u8]> = rr.iter().map(|x| &r1[x.start..x.end]).collect();
-    let al = align(&s0, &s1, DOCINFO_ALIGN_MAX_CELLS).ok_or(PreserveError::HeaderChanged)?;
-    let o_props = ro.iter().position(|x| x.tag == TAG_DOCUMENT_PROPERTIES);
+    let (k0, k1) = (group_keys(r0, &r0r), group_keys(r1, &rr));
+    let order = |k: &GroupKey| (k.0, k.1);
+    let mut appended: BTreeMap<String, u32> = BTreeMap::new();
     let mut out = Vec::with_capacity(r1.len().max(o.len()));
-    for (k, m) in al.iter().enumerate() {
-        match (m, o_props) {
-            (Some(j), _) => out.extend_from_slice(so[*j]),
-            (None, Some(op)) if rr[k].tag == TAG_DOCUMENT_PROPERTIES => out.extend_from_slice(so[op]),
-            (None, _) => out.extend_from_slice(s1[k]),
+    let mut i = 0usize;
+    let mut k = 0usize;
+    while let Some(key) = k1.get(k) {
+        if key.0 == TAG_BIN_DATA || k0.get(i).is_some_and(|x| x.0 == TAG_BIN_DATA) {
+            let bins = |v: &[GroupKey]| v.iter().take_while(|x| x.0 == TAG_BIN_DATA).count();
+            let (i_end, k_end) = (i + bins(&k0[i..]), k + bins(&k1[k..]));
+            let al = align(&s0[i..i_end], &s1[k..k_end], BIN_ALIGN_MAX_CELLS).ok_or(PreserveError::HeaderChanged)?;
+            for (j, m) in al.iter().enumerate() {
+                out.extend_from_slice(match m {
+                    Some(x) => so[i + x],
+                    None => s1[k + j],
+                });
+            }
+            (i, k) = (i_end, k_end);
+            continue;
         }
+        if k0.get(i) == Some(key) {
+            if s1[k] == s0[i] {
+                out.extend_from_slice(so[i]);
+                i += 1;
+                k += 1;
+                continue;
+            }
+            match key.0 {
+                TAG_DOCUMENT_PROPERTIES => {
+                    out.extend_from_slice(so[i]);
+                    i += 1;
+                    k += 1;
+                    continue;
+                }
+                TAG_ID_MAPPINGS => {
+                    out.extend_from_slice(s1[k]);
+                    i += 1;
+                    k += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        // R1에만 있는 레코드: 무리 끝에 덧붙었는가.
+        let tail = DOCINFO_APPEND.contains(&key.0)
+            && key.1 != LANG_UNKNOWN
+            && !k0[i..].contains(key)
+            && match k.checked_sub(1).map(|p| k1[p]) {
+                Some(prev) if prev == *key => true,
+                prev => {
+                    !k0.contains(key)
+                        && prev.is_some_and(|p| order(&p) < order(key))
+                        && k0.get(i).is_none_or(|n| order(key) < order(n))
+                }
+            };
+        if !tail {
+            return Err(PreserveError::HeaderChanged);
+        }
+        if let Some(name) = appended_name(*key) {
+            *appended.entry(name).or_default() += 1;
+        }
+        out.extend_from_slice(s1[k]);
+        k += 1;
     }
-    Ok(out)
+    if i != s0.len() {
+        return Err(PreserveError::HeaderChanged);
+    }
+    // 출력의 ID_MAPPINGS 수가 레코드 수와 맞는가(덧붙인 무리들).
+    let rx = parse_recs(&out)?;
+    let idm = idm_counts(&out, &rx).ok_or(PreserveError::HeaderChanged)?;
+    let count = |t: u16| rx.iter().filter(|r| r.tag == t).count();
+    let fonts: Option<usize> = idm.get(IDM_FONTS..IDM_FONTS + 7).map(|c| c.iter().sum());
+    let ok = idm.get(IDM_BIN) == Some(&count(TAG_BIN_DATA))
+        && fonts == Some(count(TAG_FACE_NAME))
+        && idm.get(IDM_CHAR) == Some(&count(TAG_CHAR_SHAPE))
+        && idm.get(IDM_PARA) == Some(&count(TAG_PARA_SHAPE));
+    if !ok {
+        return Err(PreserveError::HeaderChanged);
+    }
+    Ok((out, appended.into_iter().collect()))
 }
 
 #[cfg(test)]

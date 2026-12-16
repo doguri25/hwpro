@@ -12,6 +12,7 @@ mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
 pub mod records;
+pub mod shape_use;
 #[doc(hidden)]
 pub mod tree;
 mod unit_check;
@@ -24,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::journal::EditJournal;
 use crate::protocol::CellStep;
+use shape_use::OCounts;
 
 pub use locks::{
     CaptureOptions, CellLock, CtrlShape, InnerUnit, ModelShape, Need, ParaLock, ParaShape, TableLock, UnitLock,
@@ -70,6 +72,9 @@ pub struct PreserveBase {
     pub paras: Vec<usize>,
     /// 새 글꼴을 넣어도 저장이 받는가(hwp는 늘 참, hwpx는 `hwpx_header::font_addable`). 거짓이면 모양 명령이 거절한다.
     pub font_addable: bool,
+    /// 기준(R0', 고치기 전 모형)의 글자 모양·문단 모양·글꼴 수(M3d). 저장 내보내기가 이보다 뒤에 덧붙은 꼬리 가운데
+    /// 쓰이지 않는 것을 잠시 뗀다(`shape_use::TrimGuard`). hwp만, R0' DocInfo에서 셀 수 없으면 `None`(떼지 않는다).
+    pub o_counts: Option<OCounts>,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -118,7 +123,23 @@ impl PreserveBase {
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
         let (Captured { sections, docinfo_r0, locks, paras }, font_addable) = captured;
-        Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0, locks, options: opt, paras, font_addable })
+        // hwpx는 떼지 않는다(`shape_use` 모듈 주석).
+        let o_counts = match format {
+            BaseFormat::Hwp => OCounts::from_hwp_docinfo(&docinfo_r0),
+            BaseFormat::Hwpx => None,
+        };
+        Ok(PreserveBase {
+            format,
+            orig,
+            orig_sha256,
+            sections,
+            docinfo_r0,
+            locks,
+            options: opt,
+            paras,
+            font_addable,
+            o_counts,
+        })
     }
 
     /// 구역 `section`의 원본 문단 `para`의 잠금. 모르는 번호(구역·문단 밖)는 `&UnitLock::Locked`.
@@ -189,10 +210,24 @@ pub enum EditedLineSeg {
     ClearBit31,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreserveOptions {
     pub layout: LayoutPolicy,
     pub edited_lineseg: EditedLineSeg,
+    /// hwp: 문단 스타일이 바뀐 열린 단위(`hwp::restyled`)의 줄 배치(M3d, 기본 `Strip`). rhwp 스타일 적용은 첫 줄 vpos를
+    /// 0으로 되돌리고 bit 31을 켜서 그대로 두면 쪽 수가 달라진다(조사 C3). `Keep`이면 `edited_lineseg` 규칙을 따른다.
+    /// hwpx는 보지 않는다.
+    pub restyled_lineseg: EditedLineSeg,
+}
+
+impl Default for PreserveOptions {
+    fn default() -> Self {
+        PreserveOptions {
+            layout: LayoutPolicy::default(),
+            edited_lineseg: EditedLineSeg::default(),
+            restyled_lineseg: EditedLineSeg::Strip,
+        }
+    }
 }
 
 /// 병합 결과 셈. 단위 수는 다시 짠 구역(R1이 O와 다른 구역)만 센다.
@@ -213,8 +248,11 @@ pub struct MergeReport {
     /// R1에만 있어 출력에 더한 묶음 항목(hwpx: 새 그림 바이트의 출력 zip 경로, hwp: `/BinData/*` 스트림 이름).
     /// 이것은 `dropped_streams`에 넣지 않는다.
     pub added_items: Vec<String>,
-    /// hwpx 머리에 덧붙인 요소: (표, 개수). 표는 `charPr`·`paraPr`·`font#{언어}`.
+    /// 머리에 덧붙인 요소: (표, 개수). hwpx는 `charPr`·`paraPr`·`font#{언어}`(`hwpx_header`), hwp는 DocInfo에 덧붙인
+    /// CHAR_SHAPE·PARA_SHAPE·FACE_NAME을 같은 이름으로 센다(BIN_DATA는 세지 않는다).
     pub header_appended: Vec<(String, u32)>,
+    /// hwp: 스타일이 바뀌어 `restyled_lineseg`로 줄 배치를 다룬 단위 수(M3d).
+    pub restyled: u32,
 }
 
 /// hwpx 머리(header.xml)에서 끝에 덧붙기를 받는 표(M3d). M3e가 `borderFill`을 더한다.

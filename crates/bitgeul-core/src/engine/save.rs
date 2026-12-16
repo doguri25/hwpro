@@ -3,12 +3,15 @@
 //! 병합 기준(`PreserveBase`)은 첫 고침 때 `ensure_base`가 만들어 `save_slot`에 둔다. 고치지 않고 저장하면
 //! 여기서 만든다(지금 문서가 곧 원본 상태다).
 //! 조합 중(`is_composing()`)이면 임시 글이 저장되지 않도록 거절한다(`EDIT_FAILED`, 세부 "composing").
+//! hwp 내보내기(R1)는 기준보다 뒤에 덧붙은 꼬리 모양 가운데 쓰이지 않는 것을 잠시 뗀 문서로 한다(M3d,
+//! `preserve::shape_use::TrimGuard`). 내보낸 뒤 도로 붙이므로 살아 있는 모형·되돌리기 기록은 그대로다.
 
 use std::sync::Arc;
 
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::DocEngine;
+use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{picture_walk, text_walk, PictureHash, PreserveBase};
 use crate::protocol::DocFormat;
 
@@ -59,9 +62,13 @@ impl DocEngine {
                 base
             }
         };
-        let r1 = match self.format {
-            DocFormat::Hwpx => self.core.export_hwpx_native(),
-            _ => self.core.export_hwp_native(),
+        let r1 = {
+            // 꼬리를 뗀 동안만 내보낸다(놓을 때 되붙는다, 실패해도).
+            let doc = TrimGuard::new(&mut self.core, base.o_counts.as_ref());
+            match self.format {
+                DocFormat::Hwpx => doc.export_hwpx_native(),
+                _ => doc.export_hwp_native(),
+            }
         }
         .map_err(|e| EngineError::edit_failed(format!("저장 내보내기: {e}")))?;
         Ok(SaveSnapshot {
