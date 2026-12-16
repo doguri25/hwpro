@@ -303,9 +303,9 @@ describe('찾기 계약', () => {
     const cmds = find('edit_cmds.json') as { kind: string }[];
     expect(isEditCmd(cmds.find((c) => c.kind === 'ReplaceRange'))).toBe(true);
   });
-  test('가짜 백엔드는 아직 찾기를 거절한다', async () => {
+  test('가짜 백엔드의 찾기는 없는 문서를 UNKNOWN_DOC으로 거절한다', async () => {
     const b = new FakeBackend();
-    await expect(b.docFind('d1', 'a')).rejects.toMatchObject({ code: 'NOT_READY' });
-    await expect(b.docFindRects('d1', [])).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.docFind('d1', 'a')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    await expect(b.docFindRects('d1', [])).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
   });
 });
