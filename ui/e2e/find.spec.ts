@@ -1,0 +1,288 @@
+// 찾기·바꾸기: 입력 막대에 따옴표로 찾고(차례 옮기기·감싸 돌기·Esc), "찾을 말" "바꿀 말"로 미리 본 곳만 한 번에 바꾸고
+// 되돌리기 한 번에 모두 돌아오는지, Mod+F, 먼 곳 보이기, 탭마다 따로인 찾기, 보기만 문서, 표 칸, 미리 보기 중 누르기,
+// 찾는 중 고치기, 조합 중 Enter.
+// 바꾼 뒤 확인은 화면 글이 아니라 저장된 파일(dev_inspect_file)로 한다.
+import type { APIRequestContext, CDPSession, Page } from '@playwright/test';
+import {
+  cdpKey,
+  clickGlyph,
+  editBox,
+  expect,
+  inspectFile,
+  notice,
+  openDocs,
+  openForEdit,
+  paperSvg,
+  pillState,
+  settled,
+  test,
+  workCopy,
+} from './fixtures';
+
+/** edit-locked.*·four-pages.*: 문단마다 "빛글 시험 {쪽}-{줄}". `word`로 "시험" 자리를 바꾼 글. */
+const P = (word: string, page: number, line: number) => `빛글 ${word} ${page}-${line}`;
+/** edit-locked.*: 1쪽 10문단, 문단 1만 잠김. */
+const LOCKED_DOC = Array.from({ length: 10 }, (_, i) => P('시험', 1, i + 1));
+
+const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
+const count = (page: Page) => page.getByTestId('find-count');
+const live = (page: Page) => page.getByTestId('find-live');
+const marks = (page: Page) => page.getByTestId('find-mark');
+
+async function fileParas(request: APIRequestContext, path: string): Promise<string[]> {
+  return (await inspectFile(request, path)).paragraphs;
+}
+
+/** 막대 글을 바꾸고 막대에 초점이 있게 한다(fill은 초점을 옮긴다). */
+async function typeBar(page: Page, text: string): Promise<void> {
+  await bar(page).fill(text);
+  await expect(bar(page)).toBeFocused();
+}
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: find counts, steps and wraps`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `edit-locked.${ext}`, `find-step-${ext}`);
+    await openForEdit(page, theme, path);
+    await typeBar(page, '"시험');
+    await expect(count(page)).toHaveText('1 / 10');
+    await expect(marks(page)).toHaveCount(10);
+    await expect(page.locator('.find-mark.current')).toHaveCount(1);
+    await expect(page.locator('.find-mark.current')).toHaveAttribute('data-index', '0');
+    await bar(page).press('Enter');
+    await expect(count(page)).toHaveText('2 / 10');
+    await expect(live(page)).toHaveText('2번째, 모두 10곳');
+    await bar(page).press('Shift+Enter');
+    await expect(count(page)).toHaveText('1 / 10');
+    await bar(page).press('Shift+Enter');
+    await expect(count(page)).toHaveText('10 / 10');
+    await expect(live(page)).toHaveText('10번째, 모두 10곳');
+    await expect(page.locator('.find-mark.current')).toHaveAttribute('data-index', '9');
+    // 끝에서 다음은 처음으로 돈다. 막대 오른쪽 단추도 다음 찾기다.
+    await page.getByRole('button', { name: '다음 찾기' }).click();
+    await expect(count(page)).toHaveText('1 / 10');
+
+    await typeBar(page, '"없는말');
+    await expect(count(page)).toHaveText('없음');
+    await expect(live(page)).toHaveText('찾은 곳이 없습니다.');
+    await expect(marks(page)).toHaveCount(0);
+
+    await typeBar(page, '"시험');
+    await expect(count(page)).toHaveText('1 / 10');
+    await bar(page).press('Escape');
+    await expect(bar(page)).toHaveValue('');
+    await expect(marks(page)).toHaveCount(0);
+    await expect(editBox(page)).toBeFocused();
+  });
+
+  test(`${ext}: replace all skips locked and excluded, one undo brings all back`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `edit-locked.${ext}`, `find-replace-${ext}`);
+    await openForEdit(page, theme, path);
+    expect(await fileParas(request, path)).toEqual(LOCKED_DOC);
+    await typeBar(page, '"시험" "검사"');
+    await expect(page.locator('.chip', { hasText: '바꾸기' })).toBeVisible();
+    await expect(marks(page)).toHaveCount(10);
+    await expect(page.locator('.find-mark.locked')).toHaveCount(1);
+    await expect(page.locator('.find-mark.locked')).toHaveAttribute('data-index', '1');
+    // 바뀔 곳마다 취소선, 잠긴 곳에는 없다.
+    await expect(page.locator('.find-strike')).toHaveCount(9);
+    // 잠기지 않은 둘째 곳 = 문단 2를 뺀다.
+    const third = page.locator('[data-testid="find-mark"]:not(.locked)').nth(1);
+    await expect(third).toHaveAttribute('data-index', '2');
+    await third.click();
+    await expect(page.locator('.find-mark.excluded')).toHaveCount(1);
+    await expect(page.locator('.find-mark.excluded')).toHaveAttribute('data-index', '2');
+    await expect(page.locator('.find-strike')).toHaveCount(8);
+    await expect(bar(page)).toBeFocused();
+
+    await bar(page).press('Enter');
+    await expect(notice(page)).toHaveText('8곳을 바꿨습니다. 잠긴 1곳은 그대로입니다.');
+    await expect(bar(page)).toHaveValue('');
+    await expect(marks(page)).toHaveCount(0);
+    await expect(editBox(page)).toBeFocused();
+    const want = LOCKED_DOC.map((t, i) => (i === 1 || i === 2 ? t : P('검사', 1, i + 1)));
+    await expect.poll(() => fileParas(request, path), { message: '바꾼 파일' }).toEqual(want);
+    await expect(pillState(page)).toHaveText('저장됨');
+
+    // 되돌리기 한 번에 모두.
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => fileParas(request, path), { message: '되돌린 파일' }).toEqual(LOCKED_DOC);
+    await settled(page);
+  });
+
+  test(`${ext}: finds and replaces text inside table cells`, async ({ page, request, theme }) => {
+    // edit-table.*: "표 앞 문단", 2×2 표(칸 "칸1"(+ 안쪽 표 "안칸")·"칸2"·"칸3"·"칸4"), "표 뒤 문단".
+    const path = await workCopy(request, `edit-table.${ext}`, `find-cell-${ext}`);
+    await openForEdit(page, theme, path);
+    const before = await fileParas(request, path);
+    expect(before).toEqual(expect.arrayContaining(['칸1', '칸2', '칸3', '칸4', '안칸']));
+    await typeBar(page, '"칸');
+    await expect(count(page)).toHaveText('1 / 5');
+    await expect(marks(page)).toHaveCount(5);
+    await expect(page.locator('.find-mark.locked')).toHaveCount(0);
+
+    await typeBar(page, '"칸" "셀"');
+    await expect(page.locator('.find-strike')).toHaveCount(5);
+    await bar(page).press('Enter');
+    await expect(notice(page)).toHaveText('5곳을 바꿨습니다.');
+    const want = before.map((t) => (['칸1', '칸2', '칸3', '칸4', '안칸'].includes(t) ? t.replace('칸', '셀') : t));
+    await expect.poll(() => fileParas(request, path), { message: '바꾼 파일' }).toEqual(want);
+
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => fileParas(request, path), { message: '되돌린 파일' }).toEqual(before);
+    await settled(page);
+  });
+}
+
+test('Ctrl/Cmd+F puts the selection in the bar', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', 'find-modf');
+  await openForEdit(page, theme, path);
+  // 첫 문단 "시험"을 고른다(글자 3부터 둘).
+  await clickGlyph(page, '시', { side: 'before' });
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+  await page.keyboard.press('Control+f');
+  await expect(bar(page)).toBeFocused();
+  await expect(bar(page)).toHaveValue('"시험');
+  await expect(count(page)).toHaveText(/ 40$/);
+  // 이미 찾기 방식이면 막대 글 전체를 고른다.
+  await bar(page).press('End');
+  await page.keyboard.press('Control+f');
+  await expect(bar(page)).toBeFocused();
+  await expect
+    .poll(() => bar(page).evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]))
+    .toEqual([0, '"시험'.length]);
+  await expect(bar(page)).toHaveValue('"시험');
+});
+
+test('a match far away scrolls into view', async ({ page, theme }) => {
+  await openDocs(page, theme, ['long-120.hwpx'], { effects: 'plain' });
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await typeBar(page, '"120-10');
+  await expect(count(page)).toHaveText('1 / 1');
+  await expect(page.locator('.scroller .slot[data-page="119"]')).toBeInViewport();
+  await expect(marks(page)).toHaveCount(1);
+  await expect(marks(page).first()).toBeInViewport();
+});
+
+test('tabs keep their own find', async ({ page, request, theme }) => {
+  const a = await workCopy(request, 'four-pages.hwp', 'find-tabs');
+  const b = await workCopy(request, 'edit-locked.hwpx', 'find-tabs');
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  const nameA = a.slice(a.lastIndexOf('/') + 1);
+  const nameB = b.slice(b.lastIndexOf('/') + 1);
+  const pick = async (name: string) => {
+    await page.getByRole('tab', { name }).click();
+    await expect(page.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  };
+
+  await pick(nameA);
+  await typeBar(page, '"시험');
+  await expect(count(page)).toHaveText('1 / 40');
+  await bar(page).press('Enter');
+  await expect(count(page)).toHaveText('2 / 40');
+
+  await pick(nameB);
+  await expect(bar(page)).toHaveValue('');
+  await expect(marks(page)).toHaveCount(0);
+  await typeBar(page, '"1-1');
+  // "1-1"과 "1-10".
+  await expect(count(page)).toHaveText('1 / 2');
+
+  await pick(nameA);
+  await expect(bar(page)).toHaveValue('"시험');
+  await expect(count(page)).toHaveText('2 / 40');
+  await pick(nameB);
+  await expect(bar(page)).toHaveValue('"1-1');
+  await expect(count(page)).toHaveText('1 / 2');
+});
+
+test('view-only document finds but replace shows reason', async ({ page, request, theme }) => {
+  // edit-all-locked.hwpx: 문단이 모두 잠겼다. 찾기가 기준을 만들며 보기만으로 바뀐다.
+  const path = await workCopy(request, 'edit-all-locked.hwpx', 'find-viewonly');
+  await openForEdit(page, theme, path);
+  const before = await inspectFile(request, path);
+  await typeBar(page, '"시험');
+  await expect(count(page)).toHaveText('1 / 10');
+  await expect(marks(page)).toHaveCount(10);
+  await expect(page.locator('.find-mark.locked')).toHaveCount(10);
+  await expect(pillState(page)).toHaveText('보기만');
+
+  await typeBar(page, '"시험" "검사"');
+  await expect(page.locator('.find-strike')).toHaveCount(0);
+  await bar(page).press('Enter');
+  await expect(notice(page)).toHaveText('이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다.');
+  expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
+});
+
+test('clicking a mark during replace preview keeps the caret and the bar focus', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', 'find-click');
+  await openForEdit(page, theme, path);
+  // 첫 문단 "시험" 뒤에 커서.
+  await clickGlyph(page, '험');
+  const caret = page.locator('.overlay .caret');
+  await expect(caret).toBeAttached();
+  const at = await caret.boundingBox();
+  expect(at).not.toBeNull();
+
+  await typeBar(page, '"시험" "검사"');
+  await expect(page.locator('.chip', { hasText: '바꾸기' })).toBeVisible();
+  // 다섯째 문단의 표시를 누른다(커서와 다른 줄).
+  const fifth = page.locator('[data-testid="find-mark"][data-index="4"]');
+  await fifth.click();
+  await expect(fifth).toHaveClass(/\bexcluded\b/);
+  await expect(bar(page)).toBeFocused();
+  // 다시 누르면 다시 넣는다.
+  await fifth.click();
+  await expect(fifth).not.toHaveClass(/\bexcluded\b/);
+  await expect(bar(page)).toBeFocused();
+
+  // 바꾸지 않고 닫으면 커서는 처음 자리 그대로이고(막대에 초점이 있는 동안은 커서를 그리지 않는다), 친 글은 거기 들어간다.
+  await bar(page).press('Escape');
+  await expect(editBox(page)).toBeFocused();
+  await expect(caret).toBeVisible();
+  expect(await caret.boundingBox()).toEqual(at);
+  await page.keyboard.type('Q');
+  await expect.poll(async () => (await fileParas(request, path))[0], { message: '문단 0' }).toBe('빛글 시험Q 1-1');
+  expect((await fileParas(request, path))[4]).toBe(P('시험', 1, 5));
+});
+
+test('editing the document while finding updates the count', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', 'find-live-edit');
+  await openForEdit(page, theme, path);
+  await typeBar(page, '"시험');
+  await expect(count(page)).toHaveText(/ 40$/);
+  await clickGlyph(page, '험');
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('시험');
+  await expect.poll(async () => (await fileParas(request, path))[0], { message: '문단 0' }).toBe('빛글 시험시험 1-1');
+  await expect(count(page)).toHaveText(/ 41$/);
+  await page.keyboard.press('Control+z');
+  await expect(count(page)).toHaveText(/ 40$/);
+  await expect(bar(page)).toHaveValue('"시험');
+});
+
+test('enter while composing hangul in the bar does not step', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'edit-locked.hwp', 'find-ime');
+  await openForEdit(page, theme, path);
+  await typeBar(page, '"빛글 ');
+  await expect(count(page)).toHaveText('1 / 10');
+  const s: CDPSession = await page.context().newCDPSession(page);
+  // 크로미움 CDP로 입력기 조합을 흉내 낸다(ime.spec.ts와 같은 길).
+  await s.send('Input.imeSetComposition', { text: '시', selectionStart: 1, selectionEnd: 1 });
+  await expect(bar(page)).toHaveValue('"빛글 시');
+  await expect(count(page)).toHaveText('1 / 10');
+  // 조합 중의 Enter(입력기가 쥔 글쇠는 keyCode 229).
+  await cdpKey(page, { key: 'Enter', code: 'Enter', keyCode: 229 });
+  await s.send('Input.insertText', { text: '시' });
+  await expect(bar(page)).toHaveValue('"빛글 시');
+  await expect(count(page)).toHaveText('1 / 10');
+  await expect(live(page)).toHaveText('10곳을 찾았습니다.');
+  // 조합이 끝난 뒤의 Enter는 옮긴다.
+  await bar(page).press('Enter');
+  await expect(count(page)).toHaveText('2 / 10');
+  await s.detach();
+});

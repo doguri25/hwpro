@@ -100,3 +100,7 @@ required-features = ["testkit"]
 [[test]]
 name = "find"
 required-features = ["testkit"]
+
+[[example]]
+name = "find_perf"
+required-features = ["testkit"]
