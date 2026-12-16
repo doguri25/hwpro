@@ -288,9 +288,22 @@ fn format_undo_save(o: &[u8], name: &str, cmd: EditCmd) -> (Vec<u8>, MergeReport
     (out, report)
 }
 
-/// 줄 높이를 바꾸는 모양(크기).
-fn reflow_cases() -> [(&'static str, EditCmd); 1] {
-    [("크기", chars(body(1, 0), body(1, 3), CharProps { size: Some(2000), ..CharProps::default() }))]
+/// 줄 배치를 다시 재는 모양(크기·장평·줄 간격·들여쓰기, 본문과 표 칸).
+fn reflow_cases() -> Vec<(&'static str, EditCmd)> {
+    let cell = |cell: u32, para: u32, offset: u32| TextPos {
+        section: 0,
+        para: 6,
+        offset,
+        cell: vec![CellStep { control: 0, cell, para }],
+    };
+    let size = |hu: u32| CharProps { size: Some(hu), ..CharProps::default() };
+    vec![
+        ("크기", chars(body(1, 0), body(1, 3), size(2000))),
+        ("장평", chars(body(2, 0), body(3, 2), CharProps { ratio: Some(150), ..CharProps::default() })),
+        ("줄 간격", paras(body(1, 0), body(2, 0), ParaProps { line_spacing: Some(LineSpacing::Percent(250)), ..ParaProps::default() })),
+        ("들여쓰기", paras(body(3, 0), body(3, 0), ParaProps { indent: Some(3000), ..ParaProps::default() })),
+        ("칸 크기", chars(cell(0, 0, 0), cell(0, 1, 2), size(2400))),
+    ]
 }
 
 /// 굵게·새 글꼴·가운데 각각 → 되돌리기 → 저장 바이트 == 받은 바이트(나누기를 끼우지 않는 길). 크기는 아래 둘.
@@ -309,10 +322,8 @@ fn format_undo_save_equals_original_hwp() {
     }
 }
 
-/// 크기 → 되돌리기 → 저장: DocInfo는 O 그대로(꼬리 잘라 내기)이고 단위는 줄 배치 밖이 모두 O와 같다.
-/// 바이트까지 같지는 않다: 되돌린 뒤 뒤 문단들의 줄 세로 자리(vpos)가 늘어난 줄만큼 밀린 채 남아(되돌리기가 구간만
-/// 되살리고 뒤 문단 줄 배치를 다시 재지 않음, `engine/format.rs` `restore`) 그 줄 배치가 이식된다. 바이트 시험은
-/// 아래 `#[ignore]` 시험이다.
+/// 줄 배치를 바꾸는 모양 → 되돌리기 → 저장: DocInfo는 O 그대로(꼬리 잘라 내기)이고 단위는 줄 배치 밖이 모두 O와 같다.
+/// 바이트까지 같은지는 아래 시험이 본다.
 #[test]
 fn format_undo_save_reflow_keeps_docinfo_hwp() {
     let o = format_fixture(false);
@@ -328,10 +339,9 @@ fn format_undo_save_reflow_keeps_docinfo_hwp() {
     }
 }
 
-/// 계획 Review Focus 6의 바이트 시험(크기). 되돌리기가 뒤 문단 줄 세로 자리를 되살리지 않아 지금은 실패한다
-/// (위 시험 주석). 엔진 되돌리기(T2/T3 몫)가 구역을 다시 재면 풀 수 있다.
+/// 계획 Review Focus 6의 바이트 시험(줄 배치를 바꾸는 모양). 되돌리기가 입히기 전에 잡아 둔 문단과 뒤 문단 줄 배치를
+/// 그대로 되살리므로(`engine/format.rs` `LayoutSave`) 받은 바이트와 같다.
 #[test]
-#[ignore = "되돌리기 뒤 뒤 문단 vpos가 밀린 채 남음(engine/format.rs restore, T5 밖)"]
 fn format_undo_save_equals_original_hwp_reflow() {
     let o = format_fixture(false);
     for (name, cmd) in reflow_cases() {
@@ -340,17 +350,23 @@ fn format_undo_save_equals_original_hwp_reflow() {
     }
 }
 
-/// 나누기를 끼운 길(모양 → 나누기 → 모두 되돌리기 → 저장): 저장은 되고, 받은 바이트와 같은지는 재서 적는다
-/// (T3 보고: 나누기를 되돌리면 같은 id가 이어진 구간 항목이 남을 수 있다).
+/// 나누기를 끼운 길(모양 → 나누기 → 모두 되돌리기 → 저장)도 받은 바이트 그대로다(T5가 잰 값을 단언으로).
+/// 줄 배치를 바꾸는 모양(크기)도 같다.
 #[test]
 fn format_split_undo_save_measured() {
     let o = format_fixture(false);
-    let mut e = open(&o);
-    e.apply(&[chars(body(1, 0), body(1, 3), bold())], 1_000).unwrap();
-    e.apply(&[EditCmd::SplitParagraph { at: body(1, 2) }], 20_000).unwrap();
-    while e.undo(40_000).unwrap().is_some() {}
-    let (_, out, report) = save(&mut e);
-    eprintln!("모양→나누기→모두 되돌리기→저장: 받은 바이트와 같음={}, {report:?}", out == o);
+    let cases = [
+        ("굵게", chars(body(1, 0), body(1, 3), bold())),
+        ("크기", chars(body(1, 0), body(1, 3), CharProps { size: Some(2000), ..CharProps::default() })),
+    ];
+    for (name, cmd) in cases {
+        let mut e = open(&o);
+        e.apply(&[cmd], 1_000).unwrap();
+        e.apply(&[EditCmd::SplitParagraph { at: body(1, 2) }], 20_000).unwrap();
+        while e.undo(40_000).unwrap().is_some() {}
+        let (_, out, report) = save(&mut e);
+        assert!(out == o, "{name}: 모양→나누기→모두 되돌리기→저장은 받은 바이트 그대로: {report:?}");
+    }
 }
 
 /// 굵게·색·줄 간격 고정 → 저장 → 다시 열어 값, DocInfo는 덧붙기만(글자 모양 2, 문단 모양 1).

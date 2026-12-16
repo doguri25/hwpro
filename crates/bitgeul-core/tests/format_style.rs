@@ -440,6 +440,50 @@ fn no_bullet_doc_refuses() {
     assert_eq!(h.revision(), 0);
 }
 
+// ---- 되돌린 뒤 모형(검토 뒤 고침) ----
+
+/// 구역 0 최상위 문단마다 rhwp 모형 값(`Debug`: 줄 배치·칸 안 문단 포함).
+fn section_dump(e: &DocEngine) -> Vec<String> {
+    e.core_for_test().document().sections[0].paragraphs.iter().map(|p| format!("{p:?}")).collect()
+}
+
+fn diff_paras(a: &[String], b: &[String]) -> Vec<usize> {
+    assert_eq!(a.len(), b.len(), "문단 수");
+    (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+}
+
+/// 스타일(본문·칸)·번호·글머리표·수준 → 되돌리기: 구역 전체 문단 모형이 입히기 전과 같다. 다시 하기 → 되돌리기도.
+#[test]
+fn style_and_head_undo_restores_section_layout() {
+    for hwpx in [false, true] {
+        let e0 = fixture(hwpx, true);
+        let (s, o) = (style_id(&e0, "본문"), style_id(&e0, "개요 1"));
+        let cases = [
+            ("스타일 개요", vec![style_cmd(body(1, 0), body(3, 0), o)]),
+            ("칸 스타일", vec![style_cmd(cell(0, 0, 0), cell(0, 1, 0), s)]),
+            ("번호", vec![head_cmd(body(1, 0), body(4, 0), HeadSet::Number(1))]),
+            ("글머리표", vec![head_cmd(body(2, 0), body(2, 0), HeadSet::Bullet(1))]),
+            ("번호 뒤 수준", vec![head_cmd(body(1, 0), body(2, 0), HeadSet::Number(1)), head_cmd(body(1, 0), body(2, 0), HeadSet::Level(2))]),
+        ];
+        for (name, cmds) in cases {
+            let mut e = fixture(hwpx, true);
+            let mut dumps = vec![section_dump(&e)];
+            for c in &cmds {
+                e.apply(std::slice::from_ref(c), 0).expect(name);
+                dumps.push(section_dump(&e));
+            }
+            for k in (0..cmds.len()).rev() {
+                e.undo(0).unwrap().expect("기록");
+                assert_eq!(diff_paras(&dumps[k], &section_dump(&e)), Vec::<usize>::new(), "{name} hwpx={hwpx}: 명령 {k} 되돌린 뒤");
+            }
+            while e.redo(0).unwrap().is_some() {}
+            assert_eq!(diff_paras(&dumps[cmds.len()], &section_dump(&e)), Vec::<usize>::new(), "{name} hwpx={hwpx}: 다시 한 뒤");
+            while e.undo(0).unwrap().is_some() {}
+            assert_eq!(diff_paras(&dumps[0], &section_dump(&e)), Vec::<usize>::new(), "{name} hwpx={hwpx}: 모두 되돌린 뒤");
+        }
+    }
+}
+
 // ---- 측정 ----
 
 #[test]

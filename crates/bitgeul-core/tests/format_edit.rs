@@ -592,3 +592,129 @@ fn failure_mid_batch_rolls_back_formats() {
     assert_eq!(e.revision(), 0);
     assert_eq!(state(&e), before);
 }
+
+// ---- 되돌린 뒤 줄 배치(검토 뒤 고침: 되돌린 뒤 저장 = 받은 바이트) ----
+
+/// 구역 0 최상위 문단마다 rhwp 모형 값(`Debug`: 줄 배치·저장 좌표·칸 안 문단·표 포함).
+fn section_dump(e: &DocEngine) -> Vec<String> {
+    e.core_for_test().document().sections[0].paragraphs.iter().map(|p| format!("{p:?}")).collect()
+}
+
+/// 두 모형 값이 다른 최상위 문단 번호.
+fn diff_paras(a: &[String], b: &[String]) -> Vec<usize> {
+    assert_eq!(a.len(), b.len(), "문단 수");
+    (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+}
+
+fn size(hu: u32) -> CharProps {
+    CharProps { size: Some(hu), ..CharProps::default() }
+}
+
+fn line(pct: u32) -> ParaProps {
+    ParaProps { line_spacing: Some(LineSpacing::Percent(pct)), ..ParaProps::default() }
+}
+
+/// 줄 배치를 다시 재는 모양 명령들(본문·칸·안쪽 칸).
+fn reflow_cmds() -> Vec<(&'static str, EditCmd)> {
+    vec![
+        ("본문 크기", chars(body(1, 0), body(1, 3), size(2000))),
+        ("본문 장평", chars(body(2, 0), body(3, 2), CharProps { ratio: Some(150), ..CharProps::default() })),
+        ("본문 줄 간격", paras(body(1, 0), body(2, 0), line(250))),
+        ("본문 들여쓰기", paras(body(3, 0), body(3, 0), ParaProps { indent: Some(3000), ..ParaProps::default() })),
+        ("칸 크기", chars(cell(0, 0, 0), cell(0, 1, 2), size(2400))),
+        ("칸 줄 간격", paras(cell(0, 1, 0), cell(0, 1, 0), line(300))),
+        ("안쪽 칸 크기", chars(nested(0), nested(2), size(2400))),
+    ]
+}
+
+/// 줄 배치가 바뀌는 모양 → 되돌리기: 구역 전체 문단(뒤 문단의 줄 세로 자리, 칸 안 문단 포함)이 입히기 전과 같다.
+/// 다시 하기는 처음 입힌 결과와 같고, 그 뒤 되돌리기도 입히기 전과 같다.
+#[test]
+fn reflow_format_undo_restores_section_layout() {
+    for hwpx in [false, true] {
+        for (name, cmd) in reflow_cmds() {
+            let mut e = open(&format_fixture(hwpx));
+            let before = section_dump(&e);
+            e.apply(std::slice::from_ref(&cmd), 0).expect(name);
+            let done = section_dump(&e);
+            assert!(!diff_paras(&before, &done).is_empty(), "{name} hwpx={hwpx}: 모형이 바뀌어야 함");
+            e.undo(0).unwrap().expect("기록");
+            let now = section_dump(&e);
+            assert_eq!(diff_paras(&before, &now), Vec::<usize>::new(), "{name} hwpx={hwpx}: 되돌린 뒤");
+            e.redo(0).unwrap().expect("다시 하기");
+            assert_eq!(diff_paras(&done, &section_dump(&e)), Vec::<usize>::new(), "{name} hwpx={hwpx}: 다시 한 뒤");
+            e.undo(0).unwrap().expect("기록");
+            assert_eq!(diff_paras(&before, &section_dump(&e)), Vec::<usize>::new(), "{name} hwpx={hwpx}: 다시 하기 뒤 되돌리기");
+        }
+    }
+}
+
+/// 본문 크기는 뒤 문단들의 줄 세로 자리를 민다(위 시험이 그 되살리기를 보는지 확인).
+#[test]
+fn body_size_moves_following_paras() {
+    let mut e = fixture();
+    let before = section_dump(&e);
+    e.apply(&[chars(body(1, 0), body(1, 3), size(2000))], 0).unwrap();
+    let moved = diff_paras(&before, &section_dump(&e));
+    assert!(moved.len() > 2 && moved.contains(&1) && moved.contains(&7), "{moved:?}");
+}
+
+/// 겹친 모양 명령(크기 → 줄 간격 → 칸 크기 → 본문 크기)을 하나씩 되돌리면 단계마다 그 명령 전 모형과 같다.
+#[test]
+fn stacked_reflow_formats_undo_step_by_step() {
+    for hwpx in [false, true] {
+        let mut e = open(&format_fixture(hwpx));
+        let cmds = [
+            chars(body(1, 0), body(1, 3), size(2000)),
+            paras(body(0, 0), body(3, 0), line(200)),
+            chars(cell(0, 0, 0), cell(0, 2, 1), size(1800)),
+            chars(body(1, 1), body(2, 2), size(2600)),
+        ];
+        let mut dumps = vec![section_dump(&e)];
+        for c in &cmds {
+            e.apply(std::slice::from_ref(c), 0).unwrap();
+            dumps.push(section_dump(&e));
+        }
+        for k in (0..cmds.len()).rev() {
+            e.undo(0).unwrap().expect("기록");
+            assert_eq!(diff_paras(&dumps[k], &section_dump(&e)), Vec::<usize>::new(), "hwpx={hwpx}: 명령 {k} 되돌린 뒤");
+        }
+        // 모두 다시 하고 모두 되돌려도 처음과 같다.
+        while e.redo(0).unwrap().is_some() {}
+        assert_eq!(diff_paras(&dumps[cmds.len()], &section_dump(&e)), Vec::<usize>::new(), "hwpx={hwpx}: 모두 다시 한 뒤");
+        while e.undo(0).unwrap().is_some() {}
+        assert_eq!(diff_paras(&dumps[0], &section_dump(&e)), Vec::<usize>::new(), "hwpx={hwpx}: 모두 되돌린 뒤");
+    }
+}
+
+/// 묶음 가운데 실패하면 앞의 줄 배치를 바꾼 모양 명령도 구역 모형째 되돌려진다.
+#[test]
+fn failure_mid_batch_restores_layout() {
+    for hwpx in [false, true] {
+        let mut e = open(&format_fixture(hwpx));
+        let before = section_dump(&e);
+        e.fail_after_for_test(3);
+        let cmds = [
+            chars(body(0, 0), body(2, 3), size(2200)),
+            paras(body(1, 0), body(3, 0), line(260)),
+            chars(cell(0, 0, 0), cell(0, 0, 2), size(2000)),
+            chars(body(3, 0), body(3, 2), bold()),
+        ];
+        e.apply(&cmds, 0).expect_err("시험 고리 실패");
+        assert_eq!(e.revision(), 0);
+        assert_eq!(diff_paras(&before, &section_dump(&e)), Vec::<usize>::new(), "hwpx={hwpx}");
+    }
+}
+
+/// 이미 그 크기인 글에 같은 크기(rhwp는 줄 배치를 다시 잰다): 기록하지 않고 모형도 그대로다.
+#[test]
+fn same_size_leaves_layout() {
+    for hwpx in [false, true] {
+        let mut e = open(&format_fixture(hwpx));
+        let before = section_dump(&e);
+        let now = size_at(&e, &body(1, 0)) as u32;
+        let r = e.apply(&[chars(body(1, 0), body(1, 3), size(now))], 0).unwrap();
+        assert_eq!(r.revision, 0);
+        assert_eq!(diff_paras(&before, &section_dump(&e)), Vec::<usize>::new(), "hwpx={hwpx}");
+    }
+}

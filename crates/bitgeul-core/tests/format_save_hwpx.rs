@@ -10,8 +10,8 @@ use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::{
     merge, verify, verify_units, CaptureOptions, MergeReport, PreserveError, PreserveOptions, HEADER_APPEND_M3D,
 };
-use bitgeul_core::protocol::{CellStep, EditCmd, NotEditableReason, TextPos};
-use bitgeul_core::testkit::{hwpx_fixture, inner_hwpx_fixture};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, LineSpacing, NotEditableReason, ParaProps, TextPos};
+use bitgeul_core::testkit::{format_fixture, hwpx_fixture, inner_hwpx_fixture};
 use rhwp::DocumentCore;
 
 const HEADER: &str = "Contents/header.xml";
@@ -326,6 +326,44 @@ fn format_undo_save_equals_original_hwpx() {
     assert_ne!(entry(&snap.r1, HEADER), entry(&o, HEADER), "R1 머리에는 덧붙은 모양이 남아 있다");
     assert!(report.header_appended.is_empty(), "{report:?}");
     assert!(out == o, "되돌린 뒤 저장은 받은 바이트 그대로");
+}
+
+/// 줄 배치를 다시 재는 모양(크기·장평·줄 간격·들여쓰기, 본문과 표 칸)을 실제 명령으로 입히고 → 되돌리기 → 저장은
+/// 받은 바이트 그대로다(되돌리기가 입히기 전 문단과 뒤 문단 줄 배치를 되살린다, `engine/format.rs` `LayoutSave`).
+/// 모양 → 나누기 → 모두 되돌리기 → 저장도 같다.
+#[test]
+fn format_undo_save_equals_original_hwpx_reflow() {
+    let o = format_fixture(true);
+    let body = |para: u32, offset: u32| TextPos { section: 0, para, offset, cell: Vec::new() };
+    let cell = |cell: u32, para: u32, offset: u32| TextPos {
+        section: 0,
+        para: 6,
+        offset,
+        cell: vec![CellStep { control: 0, cell, para }],
+    };
+    let size = |hu: u32| CharProps { size: Some(hu), ..CharProps::default() };
+    let line = ParaProps { line_spacing: Some(LineSpacing::Percent(250)), ..ParaProps::default() };
+    let cases = [
+        ("크기", EditCmd::FormatChars { start: body(1, 0), end: body(1, 3), props: size(2000) }),
+        ("장평", EditCmd::FormatChars { start: body(2, 0), end: body(3, 2), props: CharProps { ratio: Some(150), ..CharProps::default() } }),
+        ("줄 간격", EditCmd::FormatParas { start: body(1, 0), end: body(2, 0), props: line }),
+        ("들여쓰기", EditCmd::FormatParas { start: body(3, 0), end: body(3, 0), props: ParaProps { indent: Some(3000), ..ParaProps::default() } }),
+        ("칸 크기", EditCmd::FormatChars { start: cell(0, 0, 0), end: cell(0, 1, 2), props: size(2400) }),
+        ("굵게", EditCmd::FormatChars { start: body(1, 0), end: body(1, 3), props: CharProps { bold: Some(true), ..CharProps::default() } }),
+    ];
+    for (name, cmd) in cases {
+        for split in [false, true] {
+            let mut e = open(&o);
+            e.apply(std::slice::from_ref(&cmd), 1_000).expect(name);
+            if split {
+                e.apply(&[EditCmd::SplitParagraph { at: body(1, 2) }], 20_000).expect("나누기");
+            }
+            while e.undo(40_000).unwrap().is_some() {}
+            let (_, out, report) = save(&mut e);
+            assert!(report.header_appended.is_empty(), "{name}: {report:?}");
+            assert!(out == o, "{name} 나누기={split}: 되돌린 뒤 저장은 받은 바이트 그대로: {:?}", changed(&o, &out));
+        }
+    }
 }
 
 /// 굵게 → 되돌리기 → 같은 문단에 글 넣기: R1 머리에는 쓰이지 않는 charPr만 남고(넣을 것 없음), 고친 단위가 쓰는
