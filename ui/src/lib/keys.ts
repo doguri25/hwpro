@@ -5,6 +5,7 @@ export type KeyAction =
   | 'close'
   | 'open'
   | 'save'
+  | 'find'
   | { index: number }
   | 'zoomIn'
   | 'zoomOut'
@@ -24,7 +25,7 @@ export function shortcutLetter(e: { key: string; code?: string }): string | null
 
 /**
  * Ctrl+Tab 다음, Ctrl+Shift+Tab 앞(맥도 Ctrl: Cmd+Tab은 운영체제 몫),
- * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, S 지금 저장, = + - _ 0 확대·축소·기본.
+ * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, S 지금 저장, F 찾기(Shift 없이), = + - _ 0 확대·축소·기본.
  * 한글 조합 중이면 null. Cmd/Ctrl은 맥이면 Cmd, 아니면 Ctrl만 뜻한다.
  * 글자 단축키는 `shortcutLetter`로 읽는다(한글 입력 상태에서도 먹는다). 확대 글쇠는 `key`만 본다.
  */
@@ -54,5 +55,6 @@ export function keyAction(
   if (k === 'w') return 'close';
   if (k === 'o') return 'open';
   if (k === 's') return 'save';
+  if (k === 'f') return 'find';
   return null;
 }
