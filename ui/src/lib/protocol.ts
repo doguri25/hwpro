@@ -106,7 +106,6 @@ export const SAVE_REASON_TEXT: Record<SaveReason, string> = {
   ARCHIVE_FAILED: '받은 원본을 보관하지 못해 저장하지 않았습니다.',
 };
 
-/** 알약의 저장 상태 글. */
 // ---- M3d 글자·문단 모양과 스타일 ----
 export const SIZE_MIN_HU = 100, SIZE_MAX_HU = 409_600, SPACING_MIN = -50, SPACING_MAX = 50,
   RATIO_MIN = 50, RATIO_MAX = 200, LINE_PCT_MAX = 500, INDENT_MAX_HU = 20_000, MARGIN_MAX_HU = 20_000, LEVEL_MAX = 7;
@@ -129,6 +128,7 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean }
 export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
   colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
+/** 알약의 저장 상태 글. */
 export const SAVE_STATE_LABEL: Record<SaveState['state'], string> = {
   saved: '저장됨',
   pending: '고치는 중',

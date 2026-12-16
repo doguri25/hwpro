@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from './backend.fake';
-import type { EditCmd, TextPos } from './protocol';
+import { FIXED_FONTS } from './protocol';
+import type { CharProps, EditCmd, ParaProps, TextPos } from './protocol';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const ins = (para: number, offset: number, text: string): EditCmd => ({ kind: 'InsertText', at: pos(para, offset), text });
@@ -560,5 +561,337 @@ describe('FakeBackend 그림 모형', () => {
     await fake.docRevertOriginal(id);
     expect((await fake.docPictures(id, [0])).pages[0].pictures).toEqual([]);
     expect((await fake.pageSvg(id, 0)).svg).not.toContain('data-picture');
+  });
+});
+
+describe('FakeBackend 모양 모형', () => {
+  const bold = (s: TextPos, e: TextPos, v = true): EditCmd => ({ kind: 'FormatChars', start: s, end: e, props: { bold: v } });
+  const paras = (s: TextPos, e: TextPos, props: ParaProps): EditCmd => ({ kind: 'FormatParas', start: s, end: e, props });
+  const rev = async (fake: FakeBackend, id: string) => {
+    const st = (await fake.docStatus(id)).status;
+    return st.state === 'ready' ? st.revision : -1;
+  };
+
+  test('bold range then undo', async () => {
+    const { fake, id } = setup(['가나다라마바']);
+    const r = await fake.docEdit(id, [bold(pos(0, 2), pos(0, 5))]);
+    expect(r.revision).toBe(1);
+    expect(r.skipped).toBe(0);
+    let f = await fake.docFormat(id, pos(0, 2), pos(0, 5));
+    expect(f.chars.bold).toBe(true);
+    expect(f.revision).toBe(1);
+    f = await fake.docFormat(id, pos(0, 0), pos(0, 6));
+    expect(f.chars.bold).toBeNull();
+    expect(f.charsFirst.bold).toBe(false);
+    const u = await fake.docUndo(id);
+    expect(u?.revision).toBe(2);
+    expect(u?.caret.pos).toEqual(pos(0, 2));
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 6))).chars.bold).toBe(false);
+    const re = await fake.docRedo(id);
+    expect(re?.revision).toBe(3);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 5))).chars.bold).toBe(true);
+  });
+
+  test('same value keeps revision and history', async () => {
+    const { fake, id } = setup(['가나다']);
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 3))]);
+    const r = await fake.docEdit(id, [bold(pos(0, 1), pos(0, 2))]);
+    expect(r.revision).toBe(1);
+    expect(await rev(fake, id)).toBe(1);
+    // 빈 구간만 있어도 같은 값이다
+    expect((await fake.docEdit(id, [bold(pos(0, 1), pos(0, 1), false)])).revision).toBe(1);
+    // 되돌리기 한 번이면 처음으로 간다(같은 값 요청은 기록을 만들지 않았다)
+    await fake.docUndo(id);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 3))).chars.bold).toBe(false);
+    // 아직 저장 표시도 그대로: 같은 값은 고침이 아니다
+    const other = setup(['가']);
+    await other.fake.docEdit(other.id, [bold(pos(0, 0), pos(0, 1), false)]);
+    expect((await other.fake.docStatus(other.id)).status).toMatchObject({ revision: 0, save: { state: 'saved' } });
+  });
+
+  test('mixed range then bold turns all on', async () => {
+    const { fake, id } = setup(['가나다라']);
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 2))]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 4))).chars.bold).toBeNull();
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 4))]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 4))).chars.bold).toBe(true);
+  });
+
+  test('one request is one undo, across paragraphs', async () => {
+    const { fake, id } = setup(['가나', '다라', '마바']);
+    await fake.docEdit(id, [
+      { kind: 'FormatChars', start: pos(0, 1), end: pos(2, 1), props: { italic: true, size: 1400, color: '#ff0000' } },
+      paras(pos(0, 0), pos(2, 0), { align: 'center' }),
+    ]);
+    const f = await fake.docFormat(id, pos(0, 1), pos(2, 1));
+    expect(f.chars).toMatchObject({ italic: true, size: 1400, color: '#ff0000', bold: false });
+    expect(f.paras.align).toBe('center');
+    await fake.docUndo(id);
+    const g = await fake.docFormat(id, pos(0, 0), pos(2, 2));
+    expect(g.chars).toMatchObject({ italic: false, size: 1000, color: '#000000' });
+    expect(g.paras.align).toBe('justify');
+  });
+
+  test('caret state uses previous char; first value is the first char', async () => {
+    const { fake, id } = setup(['가나다']);
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 1))]);
+    expect((await fake.docFormat(id, pos(0, 1), pos(0, 1))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 2))).chars.bold).toBe(false);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).chars.bold).toBe(true);
+    const f = await fake.docFormat(id, pos(0, 0), pos(0, 3));
+    expect(f.chars.bold).toBeNull();
+    expect(f.charsFirst.bold).toBe(true);
+  });
+
+  test('paragraph format: caret hits one paragraph, range covers all', async () => {
+    const { fake, id } = setup(['가', '나', '다', '라']);
+    await fake.docEdit(id, [paras(pos(1, 0), pos(1, 0), { align: 'right' })]);
+    await fake.docEdit(id, [paras(pos(2, 0), pos(3, 1), { lineSpacing: { kind: 'fixed', value: 2000 }, indent: -500, spaceAfter: 300 })]);
+    const all = await fake.docFormat(id, pos(0, 0), pos(3, 1));
+    expect(all.paras.align).toBeNull();
+    expect(all.paras.lineSpacing).toBeNull();
+    const last = await fake.docFormat(id, pos(2, 0), pos(3, 0));
+    expect(last.paras).toMatchObject({ lineSpacing: { kind: 'fixed', value: 2000 }, indent: -500, spaceAfter: 300, align: 'justify' });
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 0))).paras.align).toBe('right');
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).paras.align).toBe('justify');
+  });
+
+  test('locked paragraph is skipped and counted', async () => {
+    const { fake, id } = setup(['가나', '다라', '마바']);
+    fake.lockParagraph(id, 1);
+    const r = await fake.docEdit(id, [bold(pos(0, 0), pos(2, 2))]);
+    expect(r.skipped).toBe(1);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars.bold).toBe(false);
+    expect((await fake.docFormat(id, pos(2, 0), pos(2, 2))).chars.bold).toBe(true);
+    const f = await fake.docFormat(id, pos(1, 0), pos(1, 2));
+    expect(f.locked).toBe(true);
+    expect((await fake.docFormat(id, pos(0, 0), pos(2, 2))).locked).toBe(false);
+    const p = await fake.docEdit(id, [paras(pos(0, 0), pos(2, 0), { align: 'left' })]);
+    expect(p.skipped).toBe(1);
+    // 잠긴 문단만이면 PART_LOCKED, 수정 번호 그대로
+    const before = await rev(fake, id);
+    await expect(fake.docEdit(id, [bold(pos(1, 0), pos(1, 2), false)])).rejects.toMatchObject({ code: 'PART_LOCKED' });
+    await expect(fake.docEdit(id, [paras(pos(1, 0), pos(1, 0), { align: 'center' })])).rejects.toMatchObject({ code: 'PART_LOCKED' });
+    await expect(fake.docEdit(id, [{ kind: 'ApplyStyle', start: pos(1, 0), end: pos(1, 0), style: 1 }])).rejects.toMatchObject({ code: 'PART_LOCKED' });
+    expect(await rev(fake, id)).toBe(before);
+  });
+
+  test('catalog lists styles fonts colors', async () => {
+    const { fake, id } = setup(['가나다라']);
+    let c = await fake.docCatalog(id);
+    expect(c.docId).toBe(id);
+    expect(c.styles.map((s) => s.id)).toEqual([0, 1, 2]);
+    for (const f of FIXED_FONTS) expect(c.fonts).toContain(f);
+    expect(new Set(c.fonts).size).toBe(c.fonts.length);
+    expect(c.colors).toEqual([]);
+    expect(c.bullet).not.toBeNull();
+    expect(c.numbering).not.toBeNull();
+    expect(c.fontAddable).toBe(true);
+    const cols = ['#ff0000', '#0000ff', '#00ff00', '#123456', '#abcdef'];
+    for (let i = 0; i < 5; i++) {
+      await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 0), end: pos(0, i === 0 ? 3 : 1), props: { color: cols[i] } }]);
+    }
+    c = await fake.docCatalog(id);
+    expect(c.colors.length).toBeLessThanOrEqual(4);
+    expect(c.colors).not.toContain('#000000');
+    expect(c.revision).toBe(5);
+  });
+
+  test('colors count only used, black excluded, most used first', async () => {
+    const { fake, id } = setup(['가나다라마']);
+    await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 1), props: { color: '#0000ff' } }]);
+    await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 1), end: pos(0, 4), props: { color: '#c00000' } }]);
+    expect((await fake.docCatalog(id)).colors).toEqual(['#c00000', '#0000ff']);
+  });
+
+  test('apply unknown style -> STYLE_NOT_FOUND', async () => {
+    const { fake, id } = setup(['가']);
+    const ap = (style: number): EditCmd => ({ kind: 'ApplyStyle', start: pos(0, 0), end: pos(0, 0), style });
+    await expect(fake.docEdit(id, [ap(9)])).rejects.toMatchObject({ code: 'STYLE_NOT_FOUND' });
+    expect(await rev(fake, id)).toBe(0);
+    await fake.docEdit(id, [ap(1)]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).style).toBe(1);
+    // 같은 스타일은 같은 값
+    expect((await fake.docEdit(id, [ap(1)])).revision).toBe(1);
+    await fake.docUndo(id);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).style).toBe(0);
+  });
+
+  test('style survives split and join of text edits', async () => {
+    const { fake, id } = setup(['가나다']);
+    await fake.docEdit(id, [{ kind: 'ApplyStyle', start: pos(0, 0), end: pos(0, 0), style: 2 }]);
+    await fake.docEdit(id, [{ kind: 'SplitParagraph', at: pos(0, 1) }]);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 0))).style).toBe(2);
+    await fake.docUndo(id);
+    await fake.docUndo(id);
+    expect(fake.textOf(id)).toEqual(['가나다']);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).style).toBe(0);
+  });
+
+  test('size out of range -> BAD_ARGS', async () => {
+    const { fake, id } = setup(['가나']);
+    const sz = (size: number): EditCmd => ({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 2), props: { size } });
+    await expect(fake.docEdit(id, [sz(99)])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docEdit(id, [sz(409_601)])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docEdit(id, [sz(1000.5)])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await fake.docEdit(id, [sz(100)]);
+    await fake.docEdit(id, [sz(409_600)]);
+    expect(await rev(fake, id)).toBe(2);
+  });
+
+  test('bad props: empty, spacing, ratio, color, line, head', async () => {
+    const { fake, id } = setup(['가나']);
+    const fc = (props: CharProps): EditCmd => ({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 2), props });
+    const bad = async (c: EditCmd) => expect(fake.docEdit(id, [c])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await bad(fc({}));
+    await bad(fc({ bold: null, size: null }));
+    await bad(fc({ spacing: -51 }));
+    await bad(fc({ spacing: 51 }));
+    await bad(fc({ ratio: 49 }));
+    await bad(fc({ ratio: 201 }));
+    await bad(fc({ color: 'red' }));
+    await bad(fc({ color: '#FF0000' }));
+    await bad(fc({ color: '#f00' }));
+    await bad(fc({ font: '' }));
+    const fp = (props: ParaProps): EditCmd => ({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props });
+    await bad(fp({}));
+    await bad(fp({ lineSpacing: { kind: 'percent', value: 501 } }));
+    await bad(fp({ lineSpacing: { kind: 'fixed', value: 409_601 } }));
+    await bad(fp({ indent: 20_001 }));
+    await bad(fp({ indent: -20_001 }));
+    await bad(fp({ marginLeft: -1 }));
+    await bad(fp({ marginRight: 20_001 }));
+    await bad(fp({ spaceBefore: -1 }));
+    await bad(fp({ head: { kind: 'level', value: 7 } }));
+    expect(await rev(fake, id)).toBe(0);
+    await fake.docEdit(id, [fp({ lineSpacing: { kind: 'percent', value: 0 }, indent: -20_000, marginLeft: 20_000 })]);
+    expect(await rev(fake, id)).toBe(1);
+  });
+
+  test('range errors are BAD_POSITION', async () => {
+    const { fake, id } = setup(['가나', '다라']);
+    await expect(fake.docEdit(id, [bold(pos(1, 0), pos(0, 1))])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docEdit(id, [bold(pos(0, 0), pos(0, 3))])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docEdit(id, [bold(pos(0, 0), pos(2, 0))])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docEdit(id, [bold(pos(0, 0), { section: 0, para: 0, offset: 1, cell: [{ section: 0, para: 0, control: 0, cell: 0 } as never] })])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docFormat(id, pos(1, 0), pos(0, 0))).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    expect(await rev(fake, id)).toBe(0);
+  });
+
+  test('font: unknown, not allowed, added', async () => {
+    const { fake, id } = setup(['가나']);
+    const fc = (font: string): EditCmd => ({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 2), props: { font } });
+    await expect(fake.docEdit(id, [fc('없는글꼴')])).rejects.toMatchObject({ code: 'FONT_NOT_FOUND' });
+    fake.configureFormat(id, { fontAddable: false });
+    await expect(fake.docEdit(id, [fc('궁서')])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
+    // 문서에 이미 있는 글꼴은 된다
+    await fake.docEdit(id, [fc('함초롬바탕'), bold(pos(0, 0), pos(0, 1))]);
+    fake.configureFormat(id, { fontAddable: true });
+    await fake.docEdit(id, [fc('궁서')]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.font).toBe('궁서');
+    // 한 번 들어온 글꼴은 막혀도 쓸 수 있다
+    fake.configureFormat(id, { fontAddable: false });
+    await expect(fake.docEdit(id, [fc('굴림')])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
+    await fake.docEdit(id, [fc('궁서'), fc('궁서')]);
+    expect((await fake.docCatalog(id)).fontAddable).toBe(false);
+  });
+
+  test('bullet, number and level', async () => {
+    const { fake, id } = setup(['가', '나']);
+    const cat = await fake.docCatalog(id);
+    const head = (h: ParaProps['head'], s = pos(0, 0), e = pos(1, 0)): EditCmd => ({ kind: 'FormatParas', start: s, end: e, props: { head: h } });
+    await fake.docEdit(id, [head({ kind: 'bullet', value: cat.bullet! }, pos(0, 0), pos(0, 0))]);
+    let f = await fake.docFormat(id, pos(0, 0), pos(1, 0));
+    expect(f.paras.head).toBeNull();
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).paras.head).toBe('bullet');
+    // 수준: 머리 없는 문단은 건너뛰되 세지 않는다
+    const r = await fake.docEdit(id, [head({ kind: 'level', value: 2 })]);
+    expect(r.skipped).toBe(0);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).paras.level).toBe(2);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 0))).paras.level).toBe(0);
+    await fake.docEdit(id, [head({ kind: 'number', value: cat.numbering! })]);
+    f = await fake.docFormat(id, pos(0, 0), pos(1, 0));
+    expect(f.paras.head).toBe('number');
+    await fake.docEdit(id, [head({ kind: 'off' })]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(1, 0))).paras.head).toBe('none');
+    fake.configureFormat(id, { bullet: null, numbering: null });
+    await expect(fake.docEdit(id, [head({ kind: 'bullet', value: 1 })])).rejects.toMatchObject({ code: 'NO_BULLET' });
+    await expect(fake.docEdit(id, [head({ kind: 'number', value: 1 })])).rejects.toMatchObject({ code: 'NO_NUMBERING' });
+    const c2 = await fake.docCatalog(id);
+    expect(c2.bullet).toBeNull();
+    expect(c2.numbering).toBeNull();
+  });
+
+  test('typing inherits the char before; split and join carry shapes', async () => {
+    const { fake, id } = setup(['가나다']);
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 2))]);
+    await fake.docEdit(id, [ins(0, 2, 'xy')]);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 4))).chars.bold).toBe(true);
+    await fake.docEdit(id, [ins(0, 5, 'z')]);
+    expect((await fake.docFormat(id, pos(0, 5), pos(0, 6))).chars.bold).toBe(false);
+    await fake.docEdit(id, [{ kind: 'SplitParagraph', at: pos(0, 4) }]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 4))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars.bold).toBe(false);
+    await fake.docEdit(id, [{ kind: 'JoinWithPrevious', at: pos(1, 0) }]);
+    expect(fake.textOf(id)).toEqual(['가나xy다z']);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 4))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(0, 4), pos(0, 6))).chars.bold).toBe(false);
+    await fake.docEdit(id, [{ kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 5) }]);
+    expect(fake.textOf(id)).toEqual(['가z']);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.bold).toBeNull();
+    await fake.docUndo(id);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 4))).chars.bold).toBe(true);
+  });
+
+  test('format does not disturb pictures; text-only edits still bump', async () => {
+    const { fake, id } = setup(['가나']);
+    const info = await fake.picPut(id, png(20, 20));
+    await fake.docEdit(id, [insPic(0, 1, info.name)]);
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 2))]);
+    expect((await fake.docPictures(id, [0])).pages[0].pictures).toHaveLength(1);
+    const r = await fake.docEdit(id, [ins(0, 0, '')]);
+    expect(r.revision).toBe(3);
+  });
+
+  test('view-only doc answers format queries as locked; plain doc too', async () => {
+    const { fake, id } = setup(['가나']);
+    fake.switchViewOnlyOnNextEdit(id);
+    await expect(fake.docEdit(id, [bold(pos(0, 0), pos(0, 1))])).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 1))).locked).toBe(true);
+    expect((await fake.docCatalog(id)).styles.length).toBeGreaterThan(0);
+    const old = fake.add({ name: 'b.hwp', pages: [{ index: 0, width: 794, height: 1123, pageNumber: 1 }] });
+    expect((await fake.docFormat(old.docId, pos(0, 0), pos(0, 0))).locked).toBe(true);
+    await expect(fake.docFormat('nope', pos(0, 0), pos(0, 0))).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+  });
+
+  test('not ready doc: NOT_READY', async () => {
+    let now = 0;
+    const fake = new FakeBackend({ clock: () => now });
+    const d = fake.add({ name: 'c.hwp', pages: [], openMs: 100 });
+    await expect(fake.docFormat(d.docId, pos(0, 0), pos(0, 0))).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(fake.docCatalog(d.docId)).rejects.toMatchObject({ code: 'NOT_READY' });
+    now = 200;
+    expect((await fake.docCatalog(d.docId)).docId).toBe(d.docId);
+  });
+
+  test('format sample doc and revert original', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const d = fake.addFormatSample('s.hwp');
+    const id = d.docId;
+    const c = await fake.docCatalog(id);
+    expect(c.styles).toHaveLength(3);
+    expect(c.colors).toHaveLength(2);
+    expect(c.bullet).not.toBeNull();
+    const n = fake.textOf(id).length;
+    const locked = [...Array(n).keys()].filter((p) => fake.isLocked(id, p));
+    expect(locked).toHaveLength(1);
+    const r = await fake.docEdit(id, [bold(pos(0, 0), pos(n - 1, 1))]);
+    expect(r.skipped).toBe(1);
+    fake.setOriginalKept(id, true);
+    await fake.docRevertOriginal(id);
+    expect((await fake.docCatalog(id)).colors).toHaveLength(2);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 1))).chars.bold).toBe(true);
+    expect((await fake.docStatus(id)).status).toMatchObject({ revision: 0 });
   });
 });
