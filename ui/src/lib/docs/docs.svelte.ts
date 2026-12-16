@@ -19,6 +19,12 @@ export type SaveNowOutcome = 'done' | 'viewOnly' | 'skipped';
 /** 화면 쪽 고침(조합 중 글·편집 대기 줄·내려간 편집 세션)을 모두 핵심부에 보낼 때까지 기다리는 함수. */
 export type Settle = () => Promise<void>;
 
+/**
+ * 저장 상태를 묻는 간격(ms). 자동 저장이 끝난 뒤 알약이 "저장됨"으로 바뀌기까지 이만큼까지 더 걸린다.
+ * 자동 저장은 마지막 고침 뒤 1.5초 조용하면 시작하므로, PRD의 "마지막 글자 뒤 2초 안에 저장됨"을 지키려면 짧아야 한다.
+ */
+export const SAVE_POLL_MS = 250;
+
 export class DocsStore {
   tabs = $state<DocTab[]>([]);
   activeId = $state<DocId | null>(null);
@@ -35,7 +41,7 @@ export class DocsStore {
   private askedFatal = new Set<DocId>();
   /** 저장 상태 묻기: 저장되지 않은 문서가 있을 때만 걸리는 타이머 하나. */
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
-  private saveMs = 1000;
+  private saveMs = SAVE_POLL_MS;
   /** 편집 쪽이 알려 준 문서별 마지막 수정 번호(낡은 "저장됨" 답을 가리는 데 쓴다). 다시 열면 지운다. */
   private editedRev = new Map<DocId, number>();
 

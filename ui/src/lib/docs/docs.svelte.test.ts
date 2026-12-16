@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, type FakeDoc } from '../backend.fake';
 import { BackendError, createBackend } from '../backend';
-import { DocsStore } from './docs.svelte';
+import { DocsStore, SAVE_POLL_MS } from './docs.svelte';
 
 const pages = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ index: i, width: 794, height: 1123, pageNumber: i + 1 }));
@@ -186,18 +186,18 @@ describe('저장 상태 폴링', () => {
 
     fake.setSaveState(a.docId, { state: 'pending' });
     store.markEdited(a.docId);
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS - 1);
     expect(statusCalls().length).toBe(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(statusCalls().map((c) => c.args)).toEqual([{ docId: a.docId }]); // 그 문서만
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     expect(statusCalls().length).toBe(2);
     expect(statusCalls().every((c) => (c.args as { docId: string }).docId === a.docId)).toBe(true);
     expect(b.docId).not.toBe(a.docId);
 
     // saved가 되면 다음 묻기에서 멈춘다.
     fake.setSaveState(a.docId, { state: 'saved' });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     const n = statusCalls().length;
     expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.save.state).toBe('saved');
     await vi.advanceTimersByTimeAsync(5000);
@@ -211,15 +211,15 @@ describe('저장 상태 폴링', () => {
     const rev0 = store.tabs[0].status.state === 'ready' ? store.tabs[0].status.revision : -1;
     // 화면은 rev0+1까지 고친 것을 안다. 핵심부의 답은 아직 rev0의 "저장됨"(낡은 답)이다.
     store.markEdited(a.docId, rev0 + 1);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     expect(statusCalls().length).toBe(1);
     expect(saveOf()).toBe('pending');
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     expect(statusCalls().length).toBe(2); // 멈추지 않는다
     // 핵심부가 그 수정 번호까지 저장하고 나면 받는다.
     await fake.docEdit(a.docId, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: 'x' }]);
     fake.setSaveState(a.docId, { state: 'saved' });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     expect(saveOf()).toBe('saved');
   });
 
@@ -233,7 +233,7 @@ describe('저장 상태 폴링', () => {
     fake.setSaveState(a.docId, { state: 'pending' });
     store.markEdited(a.docId);
     fake.setSaveState(a.docId, { state: 'saved' });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.save.state).toBe('saved');
   });
 
@@ -241,7 +241,7 @@ describe('저장 상태 폴링', () => {
     const a = fake.addEditable('a.hwp', ['가']);
     fake.setSaveState(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
     await store.start();
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
     expect(statusCalls().length).toBe(1);
   });
 
@@ -254,7 +254,7 @@ describe('저장 상태 폴링', () => {
     const asked = statusCalls().filter((c) => (c.args as { docId: string }).docId === o.docId).length;
     // 여는 중 문서는 100ms 폴링 몫: 1초에 열 번 안팎이고, 저장 폴링이 더 묻지 않는다.
     expect(asked).toBeLessThanOrEqual(11);
-    expect(statusCalls().filter((c) => (c.args as { docId: string }).docId === a.docId).length).toBe(1);
+    expect(statusCalls().filter((c) => (c.args as { docId: string }).docId === a.docId).length).toBe(1000 / SAVE_POLL_MS);
   });
 
   test('dispose stops the save timer', async () => {

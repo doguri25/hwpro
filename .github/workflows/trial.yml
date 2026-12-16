@@ -1,0 +1,130 @@
+name: 시험판 만들기
+
+# 받아서 써 볼 설치 파일을 만든다: 우분투 deb(22.04용, 24.04용), 맥 dmg(애플 실리콘·인텔 겸용).
+# 이 작업의 실행 결과 화면 아래쪽 Artifacts에서 받는다(GitHub에 로그인해야 한다).
+# 서명·공증은 하지 않는다. 맥은 임시 서명(ad-hoc)만 해서, 처음 열 때 시스템 설정 > 개인정보 보호 및 보안의 "그래도 열기"가 필요하다.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "spikes/**"
+      - "**.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  # 연달아 올리면 마지막 것만 만든다
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: 우분투 ${{ matrix.ubuntu }} deb
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # 만든 곳보다 옛 우분투에서는 실행 파일이 돌지 않으므로(glibc) 판마다 따로 만든다
+        ubuntu: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 리눅스 시스템 꾸러미
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: trial-${{ matrix.ubuntu }}
+
+      - name: 화면 꾸러미 설치
+        run: pnpm -C ui install --frozen-lockfile
+
+      - name: 앱 묶음 만들기(deb)
+        run: pnpm tauri build --bundles deb
+
+      - name: 파일 해시 적기
+        run: |
+          cd target/release/bundle/deb
+          {
+            echo "### 우분투 ${{ matrix.ubuntu }} deb (${GITHUB_SHA::7})"
+            echo '```'
+            sha256sum -- *.deb
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitgeul-trial-ubuntu-${{ matrix.ubuntu }}
+          path: target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+  mac:
+    name: 맥 dmg(겸용)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: trial-universal
+
+      - name: 화면 꾸러미 설치
+        run: pnpm -C ui install --frozen-lockfile
+
+      # 인증서 없이 임시 서명한다: 애플 실리콘에서 받은 앱이 "손상됨"으로 막히지 않게 한다(그래도 처음에는 "그래도 열기"가 필요하다)
+      - name: 앱 묶음 만들기(dmg, 애플 실리콘·인텔 겸용)
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: 파일 해시 적기
+        run: |
+          cd target/universal-apple-darwin/release/bundle/dmg
+          {
+            echo "### 맥 dmg (${GITHUB_SHA::7})"
+            echo '```'
+            shasum -a 256 -- *.dmg
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitgeul-trial-macos
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30
