@@ -31,7 +31,7 @@ pub use locks::{
     CaptureOptions, CellLock, CtrlShape, InnerUnit, ModelShape, Need, ParaLock, ParaShape, TableLock, UnitLock,
 };
 pub(crate) use locks::UnitAt;
-pub use verify::{picture_walk, text_walk, verify, PictureHash, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
+pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, text_walk, verify, PictureHash, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
 
 /// 보존 병합의 원본 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

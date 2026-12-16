@@ -211,6 +211,7 @@ struct Saved {
     maps: Vec<Option<Vec<Option<u32>>>>,
     text: Vec<String>,
     pictures: Vec<bitgeul_core::preserve::PictureHash>,
+    shapes: bitgeul_core::preserve::FormatExpect,
     mem_pages: u32,
 }
 
@@ -241,7 +242,7 @@ fn run_scenario(
     };
     let n = e.core_for_test().document().sections.len() as u32;
     let maps = (0..n).map(|s| snap.journal.section(s).map(<[Option<u32>]>::to_vec)).collect();
-    Ok(Saved { out, r1: snap.r1, maps, text: snap.text, pictures: snap.pictures, mem_pages: e.page_count() })
+    Ok(Saved { out, r1: snap.r1, maps, text: snap.text, pictures: snap.pictures, shapes: snap.shapes, mem_pages: e.page_count() })
 }
 
 /// rhwp 줄 배치 표지 스트림(rhwp 0.9.2 `model/line_seg_tags.rs`: 머리 `RHWPLT01` 뒤에 구역 다이제스트(SHA-256)
@@ -327,7 +328,7 @@ fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<Check
             }
         }
     }
-    let roundtrip = match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
+    let roundtrip = match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures, &saved.shapes) {
         Ok(r) => r.r1_page_count != saved.mem_pages,
         Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => true,
         Err(VerifyFailure::Pictures { index }) => return Err(format!("{PICTURES_CRITERION} {index}")),
@@ -606,7 +607,7 @@ fn check_hwpx(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<
             }
         }
     }
-    match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
+    match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures, &saved.shapes) {
         Ok(r) => Ok(r.r1_page_count != saved.mem_pages),
         Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => Ok(true),
         Err(VerifyFailure::Pictures { index }) => Err(format!("{PICTURES_CRITERION} {index}")),

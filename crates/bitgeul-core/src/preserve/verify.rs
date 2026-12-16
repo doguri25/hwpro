@@ -3,7 +3,9 @@
 //! 다시 열기는 메모리를 문서 하나만큼 더 쓰므로 앱 전체에서 한 번에 하나(`VERIFY_SLOT`)만 하고,
 //! 보존본을 열어 재고 닫은 뒤 R1을 연다(둘을 같이 들지 않는다).
 //! 그림은 수와 참조 바이트의 SHA-256을 `picture_walk` 순서로 견준다(M3c T6).
+//! 모양은 모양 번호가 아니라 풀어 낸 값(`format_walk`)을 견주고, 모양 참조가 개수 범위 안인지 본다(M3d T7).
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -13,6 +15,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
 pub static VERIFY_SLOT: Mutex<()> = Mutex::new(());
@@ -36,6 +39,10 @@ pub enum VerifyFailure {
     Text { index: usize },
     /// `index`번째 그림(`picture_walk` 순서)의 바이트 해시가 다름. 그림 수가 다르면 짧은 쪽 길이.
     Pictures { index: usize },
+    /// `index`번째 문단(`format_walk` 순서)의 글자·문단 모양 값이나 스타일 이름이 다름. 문단 수가 다르면 짧은 쪽 길이.
+    Format { index: usize },
+    /// 문단·글자 구간·스타일·모양이 가리키는 모양 번호(글자·문단 모양, 스타일, 글꼴, 번호·글머리표)가 개수 범위 밖.
+    Refs,
     /// 병합한 단위의 나무 모양이 R1과 다름, hwp LIST_HEADER 문단 수 ≠ 실제 수, 레코드 level 열이 틀림.
     Structure { section: u32, unit: u32 },
     /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치 말고), 또는 잠긴 단위가 O가 아님.
@@ -66,6 +73,221 @@ fn walk_para(para: &Paragraph, out: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// 문단 글자 구간 하나: 글자 `[lo, hi)`(스칼라 순번)와 글자 모양 번호.
+type Run = (usize, usize, u32);
+
+/// 문단의 글자 구간(겹침·빈 구간 없음). 구간 표가 없으면 모양 0이 글 전체다. 첫 구간 앞의 글자는 첫 구간 것이다
+/// (rhwp `char_shape_runs`와 같다). 글자가 없는 문단은 빈 열.
+fn para_runs(p: &Paragraph) -> Vec<Run> {
+    let n = p.char_offsets.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if p.char_shapes.is_empty() {
+        return vec![(0, n, 0)];
+    }
+    let mut out = Vec::with_capacity(p.char_shapes.len());
+    for (i, r) in p.char_shapes.iter().enumerate() {
+        let lo = if i == 0 { 0 } else { p.char_offsets.partition_point(|&o| o < r.start_pos) };
+        let hi = p.char_shapes.get(i + 1).map_or(n, |next| p.char_offsets.partition_point(|&o| o < next.start_pos));
+        if lo < hi {
+            out.push((lo, hi, r.char_shape_id));
+        }
+    }
+    out
+}
+
+fn align_name(a: Alignment) -> &'static str {
+    match a {
+        Alignment::Left => "left",
+        Alignment::Right => "right",
+        Alignment::Center => "center",
+        Alignment::Justify => "justify",
+        Alignment::Distribute => "distribute",
+        Alignment::Split => "split",
+    }
+}
+
+/// 글자 모양 값 한 줄: `글꼴(한글)|크기|굵게|기울임|밑줄|색|자간(한글)|장평(한글)`.
+fn char_line(core: &DocumentCore, cs: &CharShape) -> String {
+    let font = core
+        .document()
+        .doc_info
+        .font_faces
+        .first()
+        .and_then(|l| l.get(usize::from(cs.font_ids[0])))
+        .map_or("", |f| f.name.as_str());
+    format!(
+        "{font}|{}|{}|{}|{}|#{:06x}|{}|{}",
+        cs.base_size,
+        cs.bold,
+        cs.italic,
+        !matches!(cs.underline_type, UnderlineType::None),
+        cs.text_color & 0x00FF_FFFF,
+        cs.spacings[0],
+        cs.ratios[0],
+    )
+}
+
+/// 문단 모양 값 한 줄: `정렬|줄간격종류:값|들여쓰기|왼|오른|위|아래|머리종류:수준`.
+fn para_line(ps: &ParaShape) -> String {
+    let kind = match ps.line_spacing_type {
+        LineSpacingType::Percent => "percent",
+        LineSpacingType::Fixed => "fixed",
+        LineSpacingType::SpaceOnly => "space_only",
+        LineSpacingType::Minimum => "minimum",
+    };
+    let head = match ps.head_type {
+        HeadType::None => "none",
+        HeadType::Outline => "outline",
+        HeadType::Number => "number",
+        HeadType::Bullet => "bullet",
+    };
+    format!(
+        "{}|{kind}:{}|{}|{}|{}|{}|{}|{head}:{}",
+        align_name(ps.alignment),
+        ps.line_spacing,
+        ps.indent,
+        ps.margin_left,
+        ps.margin_right,
+        ps.spacing_before,
+        ps.spacing_after,
+        ps.para_level,
+    )
+}
+
+/// 모양 번호 → 풀어 낸 값. 번호마다 한 번만 푼다(문서가 커도 문단 수에 비례해 한 번 걷는다).
+struct ShapeValues<'a> {
+    core: &'a DocumentCore,
+    chars: HashMap<u32, String>,
+    paras: HashMap<u16, String>,
+}
+
+impl<'a> ShapeValues<'a> {
+    fn char_of(&mut self, id: u32) -> &str {
+        let core = self.core;
+        self.chars.entry(id).or_insert_with(|| match core.document().doc_info.char_shapes.get(id as usize) {
+            Some(cs) => char_line(core, cs),
+            None => "?".to_string(),
+        })
+    }
+
+    fn para_of(&mut self, id: u16) -> &str {
+        let core = self.core;
+        self.paras.entry(id).or_insert_with(|| match core.document().doc_info.para_shapes.get(usize::from(id)) {
+            Some(ps) => para_line(ps),
+            None => "?".to_string(),
+        })
+    }
+
+    /// 문단 한 줄: `[시작,끝)글자모양값;…/문단모양값/스타일 이름`. 값이 같은 이웃 구간은 하나로 묶는다
+    /// (저장이 모양 번호를 합치거나 나눠도 값이 같으면 같은 줄이다). 글자가 없는 문단은 첫 구간 모양을 `∅`로 적는다.
+    fn line(&mut self, p: &Paragraph) -> String {
+        let mut line = String::new();
+        let runs = para_runs(p);
+        let mut open: Option<(usize, usize, String)> = None;
+        for (lo, hi, id) in runs {
+            let v = self.char_of(id).to_string();
+            match &mut open {
+                Some((_, end, last)) if *end == lo && *last == v => *end = hi,
+                _ => {
+                    if let Some((s, e, last)) = open.take() {
+                        line.push_str(&format!("[{s},{e}){last};"));
+                    }
+                    open = Some((lo, hi, v));
+                }
+            }
+        }
+        if let Some((s, e, last)) = open {
+            line.push_str(&format!("[{s},{e}){last};"));
+        } else {
+            let id = p.char_shapes.first().map_or(0, |r| r.char_shape_id);
+            line.push_str(&format!("∅{};", self.char_of(id)));
+        }
+        let style = self
+            .core
+            .document()
+            .doc_info
+            .styles
+            .get(usize::from(p.style_id))
+            .map_or_else(|| "?".to_string(), |s| s.local_name.clone());
+        let para = self.para_of(p.para_shape_id).to_string();
+        format!("{line}/{para}/{style}")
+    }
+}
+
+/// 문단과 그 안 표 칸의 문단(재귀)을 `text_walk`와 같은 순서로 돌린다.
+fn for_each_para(core: &DocumentCore, f: &mut impl FnMut(&Paragraph)) {
+    fn rec(p: &Paragraph, f: &mut impl FnMut(&Paragraph)) {
+        f(p);
+        for control in &p.controls {
+            if let Control::Table(table) = control {
+                for cell in &table.cells {
+                    for q in &cell.paragraphs {
+                        rec(q, f);
+                    }
+                }
+            }
+        }
+    }
+    for section in &core.document().sections {
+        for p in &section.paragraphs {
+            rec(p, f);
+        }
+    }
+}
+
+/// 문단마다 한 줄: 글 차례(`text_walk`와 같다)로 글자 모양 구간 값, 문단 모양 값, 스타일 이름. 모양 번호가 아니라
+/// 풀어 낸 값이라 번호가 달라도 값이 같으면 같다. 모양 번호마다 값을 한 번만 푼다.
+pub fn format_walk(core: &DocumentCore) -> Vec<String> {
+    let mut values = ShapeValues { core, chars: HashMap::new(), paras: HashMap::new() };
+    let mut out = Vec::new();
+    for_each_para(core, &mut |p| out.push(values.line(p)));
+    out
+}
+
+/// 범위 밖 모양 참조의 수: 문단의 글자 모양·문단 모양·스타일, 구간의 글자 모양, 글자 모양의 글꼴 번호(언어마다.
+/// 글꼴 목록이 빈 언어는 어떤 번호도 범위 밖이다), 스타일이 가리키는 문단·글자 모양, 머리가 번호·글머리표인 문단
+/// 모양의 순번(1부터. 0은 없음, 개요는 보지 않는다). 받은 파일에 처음부터 있던 것도 세므로, 검증은 저장 전 수와 견준다.
+pub fn format_bad_refs(core: &DocumentCore) -> usize {
+    let info = &core.document().doc_info;
+    let (n_char, n_para, n_style) = (info.char_shapes.len(), info.para_shapes.len(), info.styles.len());
+    let mut bad = 0;
+    for cs in &info.char_shapes {
+        for (lang, &id) in cs.font_ids.iter().enumerate() {
+            bad += usize::from(usize::from(id) >= info.font_faces.get(lang).map_or(0, Vec::len));
+        }
+    }
+    for s in &info.styles {
+        bad += usize::from(usize::from(s.para_shape_id) >= n_para) + usize::from(usize::from(s.char_shape_id) >= n_char);
+    }
+    for ps in &info.para_shapes {
+        let n = match ps.head_type {
+            HeadType::Number => info.numberings.len(),
+            HeadType::Bullet => info.bullets.len(),
+            HeadType::None | HeadType::Outline => continue,
+        };
+        bad += usize::from(usize::from(ps.numbering_id) > n);
+    }
+    for_each_para(core, &mut |p| {
+        bad += usize::from(usize::from(p.para_shape_id) >= n_para)
+            + usize::from(usize::from(p.style_id) >= n_style)
+            + p.char_shapes.iter().filter(|r| (r.char_shape_id as usize) >= n_char).count();
+    });
+    bad
+}
+
+/// 저장 검증이 견줄 모양 기대값: 저장 직전 모형의 `format_walk`와 범위 밖 참조 수.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormatExpect {
+    pub lines: Vec<String>,
+    pub bad_refs: usize,
+}
+
+pub fn format_expect(core: &DocumentCore) -> FormatExpect {
+    FormatExpect { lines: format_walk(core), bad_refs: format_bad_refs(core) }
 }
 
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
@@ -117,6 +339,7 @@ pub fn verify(
     r1: &[u8],
     expected: &[String],
     expected_pictures: &[PictureHash],
+    expected_shapes: &FormatExpect,
 ) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
@@ -128,6 +351,13 @@ pub fn verify(
         }
         if let Some(index) = first_mismatch(&picture_walk(&core), expected_pictures) {
             return Err(VerifyFailure::Pictures { index });
+        }
+        // 저장이 참조를 새로 깨뜨렸는가(받은 파일에 처음부터 있던 깨진 참조는 저장 전 수에 들어 있다).
+        if format_bad_refs(&core) > expected_shapes.bad_refs {
+            return Err(VerifyFailure::Refs);
+        }
+        if let Some(index) = first_mismatch(&format_walk(&core), &expected_shapes.lines) {
+            return Err(VerifyFailure::Format { index });
         }
         core.page_count()
     };

@@ -577,7 +577,7 @@ fn attempt(o: &[u8], scenario: &str) -> Attempt {
         Err(other) => return done(Outcome::Other(format!("단위 검사 {other:?}"))),
     }
     let t3 = Instant::now();
-    let checked = verify(&out, &snap.r1, &snap.text, &snap.pictures);
+    let checked = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes);
     let t_verify = t3.elapsed().as_secs_f64() * 1000.0;
     let mut times = Some(Times { export: t_export, merge: t_merge, units: t_units, verify: t_verify, walk: 0.0 });
     // 원본 바깥 바이트(검증 결과와 상관없이 본다: 병합이 잘못 쓴 것을 놓치지 않게).
@@ -931,7 +931,7 @@ fn untagged_case(o: &[u8], sec: u32, para: u32) -> String {
     if let Err(f) = verify_units(&snap.base, &out, &snap.r1, &snap.journal) {
         return format!("단위 검사({f:?})");
     }
-    if let Err(f) = verify(&out, &snap.r1, &snap.text, &snap.pictures) {
+    if let Err(f) = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes) {
         return match f {
             VerifyFailure::PageCount { .. } => "검증 쪽 수".into(),
             other => format!("검증({other:?})"),

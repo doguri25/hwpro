@@ -127,7 +127,7 @@ fn save_with(e: &mut DocEngine, opt: &PreserveOptions) -> (SaveSnapshot, Vec<u8>
 }
 
 fn verify_ok(snap: &SaveSnapshot, out: &[u8]) {
-    let r = verify(out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    let r = verify(out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
     assert_eq!(r.page_count, r.r1_page_count);
 }
 
@@ -304,15 +304,15 @@ fn verify_detects_text_mismatch() {
     let (snap, out, _) = save(&mut e);
     let mut wrong = snap.text.clone();
     wrong[7].push('!');
-    assert_eq!(verify(&out, &snap.r1, &wrong, &snap.pictures).unwrap_err(), VerifyFailure::Text { index: 7 });
+    assert_eq!(verify(&out, &snap.r1, &wrong, &snap.pictures, &snap.shapes).unwrap_err(), VerifyFailure::Text { index: 7 });
     let mut short = snap.text.clone();
     short.pop();
     assert_eq!(
-        verify(&out, &snap.r1, &short, &snap.pictures).unwrap_err(),
+        verify(&out, &snap.r1, &short, &snap.pictures, &snap.shapes).unwrap_err(),
         VerifyFailure::Text { index: snap.text.len() - 1 }
     );
-    assert_eq!(verify(&out[..out.len() / 2], &snap.r1, &snap.text, &snap.pictures).unwrap_err(), VerifyFailure::DoesNotOpen);
-    assert_eq!(verify(b"hello", &snap.r1, &snap.text, &snap.pictures).unwrap_err(), VerifyFailure::DoesNotOpen);
+    assert_eq!(verify(&out[..out.len() / 2], &snap.r1, &snap.text, &snap.pictures, &snap.shapes).unwrap_err(), VerifyFailure::DoesNotOpen);
+    assert_eq!(verify(b"hello", &snap.r1, &snap.text, &snap.pictures, &snap.shapes).unwrap_err(), VerifyFailure::DoesNotOpen);
 }
 
 #[test]

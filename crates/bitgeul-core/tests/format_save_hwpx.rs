@@ -49,7 +49,7 @@ fn save(e: &mut DocEngine) -> (SaveSnapshot, Vec<u8>, MergeReport) {
     let (snap, got) = try_save(e);
     let (out, report) = got.expect("병합");
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
-    let v = verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    let v = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
     assert_eq!(v.page_count, v.r1_page_count);
     (snap, out, report)
 }

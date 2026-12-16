@@ -12,7 +12,7 @@ use super::error::EngineError;
 use super::journal::EditJournal;
 use super::DocEngine;
 use crate::preserve::shape_use::TrimGuard;
-use crate::preserve::{picture_walk, text_walk, PictureHash, PreserveBase};
+use crate::preserve::{format_expect, picture_walk, text_walk, FormatExpect, PictureHash, PreserveBase};
 use crate::protocol::DocFormat;
 
 /// 저장 스레드로 넘기는 한 벌.
@@ -27,6 +27,8 @@ pub struct SaveSnapshot {
     pub text: Vec<String>,
     /// 검증용 그림 지문(`preserve::picture_walk`).
     pub pictures: Vec<PictureHash>,
+    /// 검증용 글자·문단 모양 값(`preserve::format_expect`: 문단마다 한 줄과 범위 밖 참조 수).
+    pub shapes: FormatExpect,
     pub format: DocFormat,
 }
 
@@ -78,6 +80,7 @@ impl DocEngine {
             journal: self.journal.clone(),
             text: text_walk(&self.core),
             pictures: picture_walk(&self.core),
+            shapes: format_expect(&self.core),
             format: self.format,
         })
     }

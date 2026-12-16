@@ -293,7 +293,7 @@ fn save(e: &mut DocEngine) -> Vec<u8> {
     let snap = e.export_for_save().expect("내보내기");
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
-    verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
     out
 }
 

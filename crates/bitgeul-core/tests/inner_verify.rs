@@ -301,7 +301,7 @@ fn outer_split_then_nested_edit_saves() {
         run(&mut e, &[vec![split(cp(0, 0, 1))], vec![insert(nested_at(2, 2), "가")]]);
         let (snap, out) = merged(&mut e, &PreserveOptions::default());
         check(&snap, &out).expect("단위 검사");
-        verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+        verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
         let text = text_walk(&DocumentCore::from_bytes(&out).expect("다시 열기"));
         for t in ["칸", "1", "안칸가"] {
             assert!(text.contains(&t.to_string()), "hwpx={} {t}: {text:?}", is_hwpx(&o));

@@ -72,7 +72,7 @@ fn save_with(e: &mut DocEngine, opt: &PreserveOptions) -> (SaveSnapshot, Vec<u8>
     let (snap, got) = try_save_with(e, opt);
     let (out, report) = got.expect("병합");
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
-    let v = verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    let v = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
     assert_eq!(v.page_count, v.r1_page_count, "쪽 수");
     (snap, out, report)
 }
