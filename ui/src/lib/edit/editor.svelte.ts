@@ -132,6 +132,8 @@ export class EditorSession {
    * 받은 원본으로 되돌리기는 이와 따로, 되돌리기 전에 남은 고침을 모두 보낸다(App의 settleFor).
    */
   private gate: Promise<void> | null = null;
+  /** 모양 명령(`format`)이 보낸 묶음과 그때의 선택: 그 결과를 반영할 때 선택을 거두지 않는다. */
+  private hold: { cmds: EditCmd[]; sel: Selection; text: string | null } | null = null;
   // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
   private markSeq = 0;
   private markPainted = 0;
@@ -217,6 +219,66 @@ export class EditorSession {
       this.refreshPreview();
       this.pump();
     });
+  }
+
+  /** 모양의 지금 값을 물을 범위: 선택이 있으면 문서 차례로 정렬한 선택, 없으면 커서(둘이 같다). 커서도 없으면 null. */
+  formatRange(): { start: TextPos; end: TextPos } | null {
+    const r = this.disposed ? null : this.selRange();
+    if (r) return { start: r.from, end: r.to };
+    const c = this.disposed ? null : this.caret;
+    return c ? { start: c.pos, end: c.pos } : null;
+  }
+
+  /**
+   * 모양 명령 하나(`FormatChars`·`FormatParas`·`ApplyStyle`)를 보낸다. 줄에 먼저 온 입력이 끝난 뒤의 선택으로 범위를
+   * 다시 맞춘다(넘긴 `start`·`end`는 쓰지 않는다). 선택은 M2 규칙대로 한 그릇 안으로 자르고(`docSelect`) 문서 차례로
+   * 보내며, 선택이 없으면 커서 자리다. 모양은 글을 옮기지 않으므로 결과를 받아도 선택을 거두지 않는다: 다음 모양을 이어
+   * 입힐 수 있고, 글자 도구가 닫혔다 다시 뜨지 않는다(커서 네모도 그대로 두어 도구가 움직이지 않는다). 크기·글꼴이 바뀌어
+   * 선택 네모가 달라질 수 있어 선택 네모만 다시 묻는다. 거절이면 다른 고침 거절과 같이 `onRejected`로 알리고 null.
+   * 모양 명령이 아니면 보내지 않고 null.
+   */
+  async format(cmd: EditCmd): Promise<EditResult | null> {
+    // 모양 명령만 받는다(그 밖의 명령은 범위를 다시 맞출 수 없다).
+    if (this.disposed || (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle')) return null;
+    await this.idle();
+    if (this.disposed) return null;
+    const held = this.selection;
+    let range: { from: TextPos; to: TextPos };
+    let keep: Selection | null = null;
+    if (held && !samePos(held.anchor, held.focus)) {
+      let s: Selection;
+      try {
+        s = await this.backend.docSelect(this.docId, held.anchor, held.focus);
+      } catch (e) {
+        if (!this.disposed && e instanceof BackendError) this.onRejected(e);
+        return null;
+      }
+      // 묻는 사이 선택이 바뀌었으면(누르기·글쇠) 그 뜻을 따르고 이 명령은 버린다.
+      if (this.disposed || this.selection !== held) return null;
+      range = comparePos(s.anchor, s.focus) <= 0 ? { from: s.anchor, to: s.focus } : { from: s.focus, to: s.anchor };
+      if (!samePos(s.anchor, s.focus)) keep = samePos(s.anchor, held.anchor) && samePos(s.focus, held.focus) ? held : s;
+    } else {
+      const at = this.here();
+      range = { from: at, to: at };
+    }
+    const cmds: EditCmd[] = [{ ...cmd, start: range.from, end: range.to }];
+    const text = keep === held ? this.selectionText : null;
+    this.hold = keep ? { cmds, sel: keep, text } : null;
+    const r = await this.applyBatch(cmds);
+    if (this.hold?.cmds === cmds) this.hold = null;
+    const kept = this.selection;
+    if (!r || !keep || this.disposed || kept !== keep) return r;
+    try {
+      const fresh = await this.backend.docSelect(this.docId, keep.anchor, keep.focus);
+      if (!this.disposed && this.selection === kept) this.selection = fresh;
+      if (text === null && this.selection === fresh) {
+        const t = await this.backend.docText(this.docId, range.from, range.to);
+        if (!this.disposed && this.selection === fresh) this.selectionText = new TextEncoder().encode(t).length > SELECTION_TEXT_MAX ? null : t;
+      }
+    } catch {
+      // 네모를 다시 얻지 못하면 앞 네모를 그대로 둔다(모양은 이미 들어갔다).
+    }
+    return r;
   }
 
   /** `bitgeul:intent:<n>`, 다음 그리기 뒤 `bitgeul:overlay:<n>`(덧그림에 미리 보이는 글이 그려진 때). */
@@ -516,7 +578,17 @@ export class EditorSession {
     const r = await this.backend.docEdit(this.docId, cmds);
     this.lastRtt = this.now() - t0;
     this.clearSlot();
+    const before = this.caret;
     this.applyResult(r, true);
+    const h = this.hold;
+    if (h && h.cmds === cmds && !this.disposed) {
+      // 모양 명령: 선택과 커서(선택 끝)를 그대로 둔다. 커서 네모는 같은 자리면 앞 네모(글자 도구의 닻이 움직이지 않게).
+      const focus = h.sel.focus;
+      const rect = before && samePos(before.pos, focus) ? before.rect : samePos(r.caret.pos, focus) ? r.caret.rect : (before?.rect ?? null);
+      this.caret = { pos: focus, rect };
+      this.selection = h.sel;
+      this.selectionText = h.text;
+    }
     return r;
   }
 

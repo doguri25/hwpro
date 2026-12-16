@@ -25,6 +25,15 @@
   import type { BackendError } from './lib/backend';
   import type { FindSession } from './lib/find/findSession.svelte';
   import { FindSessions, replaceAll, replaceNotice, startFindValue } from './lib/find/findSessions.svelte';
+  import { detectMode, type CommandScope } from './lib/chrome/inputMode';
+  import type { CommandItem } from './lib/chrome/commandList';
+  import { formatKey, type FormatAction } from './lib/format/shortcuts';
+  import { FormatSession } from './lib/format/formatSession.svelte';
+  import { actionCmd, buildCmd, commandItems, pickItem, type BuildResult, type FormatSel } from './lib/format/formatCmds';
+  import { FORMAT_TEXT, announceText } from './lib/format/formatText';
+  import { colorName } from './lib/format/units';
+  import type { EditorSession } from './lib/edit/editor.svelte';
+  import type { CharProps, DocCatalog, FormatState } from './lib/protocol';
 
   const store = new DocsStore(backend);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -87,6 +96,79 @@
     if (a.session.result) void store.findSeen(a.docId);
     if (untrack(() => finds.shouldReveal(a.session))) void docView?.revealMatch(a.session.current);
   });
+  // ---- 글자·문단 모양(M3d): 탭마다 지금 값 세션 하나(문서를 다시 열면 새로). 탭이 닫히면 내린다. ----
+  const formats = new Map<string, { session: FormatSession; pages: unknown }>();
+  let fmt = $state.raw<FormatSession | null>(null);
+  $effect(() => {
+    const t = tab;
+    if (!t || t.status.state !== 'ready' || !t.pages) return void (fmt = null);
+    const pages = t.pages;
+    untrack(() => {
+      let had = formats.get(t.docId);
+      if (!had || had.pages !== pages) {
+        had?.session.dispose();
+        had = { session: new FormatSession(backend, t.docId), pages };
+        formats.set(t.docId, had);
+      }
+      fmt = had.session;
+    });
+  });
+  $effect(() => {
+    const alive = new Set(store.tabs.map((t) => t.docId));
+    untrack(() => {
+      for (const [id, v] of formats) {
+        if (alive.has(id)) continue;
+        v.session.dispose();
+        formats.delete(id);
+      }
+    });
+  });
+  /** 지금 탭의 편집 세션(편집할 수 없는 문서면 null). */
+  const editorNow = (): EditorSession | null => docView?.editSession() ?? null;
+  // 선택(없으면 커서)이나 수정 번호가 바뀌면 지금 값을 다시 묻는다(150ms 미루기·낡은 답 버리기는 세션이 한다).
+  $effect(() => {
+    const f = fmt;
+    if (!f) return;
+    const ed = editorNow();
+    void ed?.selection;
+    void ed?.caret;
+    const sel = ed?.formatRange() ?? null;
+    const rev = ed?.revision ?? 0;
+    untrack(() => f.refresh(sel, rev));
+  });
+  // 명령 목록이 떠 있거나 글을 골랐으면(글자 도구) 문서 목록을 그 수정 번호로 한 번 묻는다.
+  $effect(() => {
+    const f = fmt;
+    const ed = editorNow();
+    if (!f || !ed) return;
+    const want = detectMode(tab?.view.bar ?? '') === 'command' || ed.hasSelection;
+    const rev = ed.revision;
+    if (want) untrack(() => void f.ensureCatalog(rev));
+  });
+  /** 명령 목록의 범위: Alt+T면 문단 명령만. 막대가 명령 방식을 벗어나거나 탭이 바뀌면 처음으로. */
+  let barScope = $state<CommandScope>('all');
+  let scopeDoc: string | null = null;
+  $effect(() => {
+    const raw = tab?.view.bar ?? '';
+    const id = tab?.docId ?? null;
+    if (detectMode(raw) !== 'command' || id !== scopeDoc) barScope = 'all';
+    scopeDoc = id;
+  });
+  const CANDIDATES = /^\s*\/?\s*(글꼴|색|스타일)\s/;
+  /** 막대 명령 목록의 줄: 모양 명령(지금 값) + `/그림`. 글꼴을 바꿀 수 없는 문서면 글꼴 줄을, 보기만 문서면 모든 줄을 끈다. */
+  const barItems = $derived.by<CommandItem[]>(() => {
+    const t = tab;
+    const raw = t?.view.bar ?? '';
+    if (!t || detectMode(raw) !== 'command') return [];
+    const editable = t.status.state === 'ready' && t.status.editable.editable;
+    const noFont = fmt?.catalog?.fontAddable === false;
+    const rows = commandItems(fmt?.state ?? null, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
+      !editable || (noFont && (it.id === 'cmd:글꼴' || it.id.startsWith('arg:글꼴:'))) ? { ...it, disabled: true } : it,
+    );
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true });
+    return rows;
+  });
+
   const glyphs = $derived.by<Glyph[]>(() => {
     if (!tab) return [{ text: '빛글', size: 430, left: -32, top: 575, vertical: true, lineHeight: 270 }];
     if (tab.status.state === 'ready') {
@@ -302,7 +384,7 @@
     }
   }
 
-  /** 입력 막대의 명령(`/그림` 따위). 실행한 명령이면 막대를 비우고 문서로 돌아간다. */
+  /** 입력 막대의 명령(`/그림`, `/굵게` 따위). 실행한 명령이면 막대를 비우고 문서로 돌아간다. */
   async function runCommand(text: string) {
     const t = tab;
     try {
@@ -312,14 +394,167 @@
         view: docView,
         pickFiles: () => pictureInput?.click(),
         say: (m) => say(m, 5000),
+        format: runFormat,
       });
-      if (done && t) {
-        t.view.bar = '';
-        if (store.activeId === t.docId) focusViewSoon();
-      }
+      if (done && t) leaveBar(t);
     } catch (e) {
       onerr(e);
     }
+  }
+
+  /** 명령을 마쳤다: 막대를 비우고(그 탭이 지금 탭이면) 편집면으로 돌아간다. */
+  function leaveBar(t: NonNullable<typeof tab>) {
+    t.view.bar = '';
+    if (store.activeId === t.docId) focusViewSoon();
+  }
+
+  /** 명령 목록에서 고른 줄. 인자가 필요한 명령은 막대에 `/이름 `을 채우고 목록을 그대로 둔다. */
+  async function onpickItem(item: CommandItem) {
+    const t = tab;
+    if (!t) return;
+    if (item.id === 'picture') return void runCommand('그림');
+    const p = pickItem(item);
+    if (!p) return;
+    if ('fill' in p) {
+      t.view.bar = p.fill;
+      await tick();
+      bar?.focus();
+      return;
+    }
+    try {
+      if (await runFormat(p.run.name, p.run.arg)) leaveBar(t);
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  // ---- 모양 명령 실행 ----
+  /** 지금 탭이 고칠 수 있는 준비된 문서면 편집 세션과 지금 값 세션. 보기만이면 그 이유를 알리고 null. */
+  function formatTarget(): { ed: EditorSession; f: FormatSession; docId: string } | null {
+    const t = tab;
+    const st = t?.status;
+    if (!t || st?.state !== 'ready') return null;
+    if (!st.editable.editable) {
+      onbar();
+      return null;
+    }
+    const ed = editorNow();
+    const f = fmt;
+    return ed && f && f.docId === t.docId ? { ed, f, docId: t.docId } : null;
+  }
+
+  /** 명령을 만들 때의 지금 값: 세션 값은 150ms 늦을 수 있으므로 그 범위를 바로 묻는다(못 물으면 세션 값). */
+  async function stateFor(docId: string, sel: FormatSel, f: FormatSession): Promise<FormatState | null> {
+    try {
+      return await backend.docFormat(docId, sel.start, sel.end);
+    } catch {
+      return f.state;
+    }
+  }
+
+  /**
+   * 만든 결과를 실행하고 알린다. 오류 글·읽어 주기·건너뛴 잠긴 문단은 알림(aria-live)으로, 핵심부 거절은 편집 세션이
+   * 문구 그대로 알린다(onEditRejected). 실행했으면(또는 다음 글 모양으로 받았으면) true.
+   */
+  async function applyBuilt(b: BuildResult | null, ed: EditorSession, f: FormatSession): Promise<boolean> {
+    if (!b) return false;
+    if ('error' in b) {
+      say(b.error, 5000);
+      return false;
+    }
+    // 선택 없이 낸 글자 명령은 "다음 글 모양"(T15)이 받을 자리다. 그 전까지는 문서를 바꾸지 않고 알리지도 않는다(계획 T15).
+    if ('pending' in b) return true;
+    const r = await ed.format(b.cmd);
+    if (!r) return false;
+    const msg = f.say(r, b.say);
+    if (msg) say(msg, 4000);
+    return true;
+  }
+
+  /** 막대·목록의 모양 명령(`/크기 12` → name `크기`, arg `12`). 실행했으면 true(막대를 비운다). */
+  async function runFormat(name: string, arg: string): Promise<boolean> {
+    const g = formatTarget();
+    if (!g) return false;
+    const { ed, f, docId } = g;
+    await ed.idle();
+    const sel = ed.formatRange();
+    if (!sel) return false;
+    const [state, catalog] = await Promise.all([stateFor(docId, sel, f), f.ensureCatalog(ed.revision)]);
+    const cat: DocCatalog | null = catalog ?? f.catalog;
+    // 글꼴을 바꿀 수 없는 문서: 핵심부가 거절할 것을 미리 알린다(문구는 핵심부와 같다).
+    if (name === '글꼴' && cat?.fontAddable === false) {
+      say(FORMAT_TEXT.fontNotAllowed, 5000);
+      return false;
+    }
+    return applyBuilt(buildCmd(name, arg, sel, state, cat), ed, f);
+  }
+
+  /** 모양 단축키. 조합 중이었으면 먼저 확정하고(지금 확정 길: 편집면 commitComposition) 그다음 입힌다. */
+  async function runAction(a: FormatAction, composing: boolean) {
+    const t = tab;
+    if (!t) return;
+    if (a.t === 'tool') return void docView?.focusCharTool();
+    if (a.t === 'bar') {
+      t.view.bar = a.text;
+      await tick();
+      barScope = a.text.trim() === '/' ? 'para' : 'all';
+      bar?.focus();
+      return;
+    }
+    const g = formatTarget();
+    if (!g) return;
+    const { ed, f, docId } = g;
+    if (composing) await docView?.settle(true);
+    else await ed.idle();
+    const sel = ed.formatRange();
+    if (!sel) return;
+    const state = await stateFor(docId, sel, f);
+    try {
+      await applyBuilt(actionCmd(a, sel, state, f.catalog), ed, f);
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  /**
+   * 모양 단축키를 받았으면 true. 문서 보기(편집면·쪽 보기)에 초점이 있을 때만 듣는다(입력 막대·맥락 도구 안은 아니다).
+   * 보기만 문서면 그 이유만 알린다. 조합 중에 온 글쇠는 `isComposing`을 떼고 풀어 본다.
+   */
+  function formatShortcut(e: KeyboardEvent, composing: boolean): boolean {
+    const k = { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: false };
+    const a = formatKey(k, isMac);
+    const t = tab;
+    if (!a || !t || t.status.state !== 'ready' || !docView?.hasFocus()) return false;
+    e.preventDefault();
+    if (!t.status.editable.editable) {
+      onbar();
+      return true;
+    }
+    void runAction(a, composing);
+    return true;
+  }
+
+  /** 글자 도구에서 고른 모양을 지금 선택에 입힌다. */
+  async function onCharTool(props: CharProps) {
+    const g = formatTarget();
+    if (!g) return;
+    const sel = g.ed.formatRange();
+    if (!sel) return;
+    try {
+      await applyBuilt({ cmd: { kind: 'FormatChars', start: sel.start, end: sel.end, props }, say: toolSay(props) }, g.ed, g.f);
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  /** 글자 도구 고르기의 읽어 주기 글. */
+  function toolSay(p: CharProps): string {
+    if (p.bold != null) return announceText.toggle('굵게', p.bold);
+    if (p.italic != null) return announceText.toggle('기울임', p.italic);
+    if (p.underline != null) return announceText.toggle('밑줄', p.underline);
+    if (p.size != null) return announceText.size(p.size);
+    if (p.color != null) return announceText.value('색', colorName(p.color) ?? p.color);
+    return '';
   }
 
   /** 숨긴 파일 칸에서 고른 그림들을 커서 자리에 넣는다. */
@@ -403,6 +638,8 @@
     // 쪽 보기 스크롤 상자가 초점을 받았을 때 스스로 처리한 키(확대·PageUp/Down)는 다시 하지 않는다.
     if (e.defaultPrevented) return;
     if (e.isComposing) {
+      // 조합 중 모양 단축키: 조합을 먼저 확정하고 입힌다(runAction).
+      if (formatShortcut(e, true)) return;
       // 조합 중 Mod+S·Mod+W: 기본 동작(브라우저 저장 창·탭 닫기)을 막고 저장하거나 닫는다. 둘 다 먼저 조합을 확정한다(settleFor).
       const a = keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, isComposing: false }, isMac);
       if (a === 'save' || (a === 'close' && tab)) {
@@ -417,6 +654,7 @@
       if (run(a)) e.preventDefault();
       return;
     }
+    if (formatShortcut(e, false)) return;
     if (!tab || e.ctrlKey || e.metaKey || e.altKey) return;
     const st = tab.status.state;
     if (e.key === 'Escape' && (st === 'opening' || st === 'failed')) {
@@ -469,6 +707,8 @@
       offSettle();
       store.dispose();
       finds.dispose();
+      for (const v of formats.values()) v.session.dispose();
+      formats.clear();
       clearTimeout(noticeTimer);
     };
   });
@@ -512,9 +752,9 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} />
       {/key}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 

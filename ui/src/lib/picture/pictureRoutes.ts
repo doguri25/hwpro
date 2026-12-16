@@ -77,6 +77,7 @@ export async function picturesDropped(
 
 /**
  * 입력 막대의 명령(앞 `/`를 뺀 글). `/그림`이면 true(막대를 비울 것): 앱은 Rust 파일 고르기, 브라우저는 숨긴 파일 칸.
+ * 글자·문단 모양 명령(`/굵게` 따위)은 그림보다 먼저 가려 `format`에 넘기고 그 답을 돌려준다(없으면 아무 일도 없이 false).
  * 모르는 명령은 알리고 false. 빈 명령은 아무 일도 없다.
  */
 export async function barCommand(
@@ -88,9 +89,12 @@ export async function barCommand(
     view: Pick<PictureView, 'insertAtCaret'> | null | undefined;
     pickFiles: () => void;
     say: (msg: string) => void;
+    /** 모양 명령 실행(App이 잇는다). 실행했으면 true(막대를 비울 것). */
+    format?: (name: string, arg: string) => Promise<boolean>;
   },
 ): Promise<boolean> {
   const c = parseCommand(text);
+  if (c.kind === 'format') return deps.format ? deps.format(c.name, c.arg) : false;
   if (c.kind === 'unknown') {
     if (c.name !== '') deps.say(unknownCommandText(c.name));
     return false;
