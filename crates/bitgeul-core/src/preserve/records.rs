@@ -249,7 +249,7 @@ pub fn clear_line_seg_bit31(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
 /// 최상위 문단 줄 배치에 bit 31(rhwp가 스스로 계산한 줄)이 선 항목이 있는가.
 pub fn has_line_seg_bit31(unit: &[u8]) -> Result<bool, PreserveError> {
     Ok(parse_recs(unit)?.iter().filter(|x| x.tag == TAG_PARA_LINE_SEG && x.level == 1).any(|x| {
-        unit[x.body..x.end].chunks_exact(LINE_SEG_ITEM).any(|item| item[LINE_SEG_ITEM - 1] & 0x80 != 0)
+        unit[x.body..x.end].as_chunks::<LINE_SEG_ITEM>().0.iter().any(|item| item[LINE_SEG_ITEM - 1] & 0x80 != 0)
     }))
 }
 
