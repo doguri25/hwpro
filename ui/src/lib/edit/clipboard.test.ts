@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { clipboardText, normalizeNewlines } from './clipboard';
+import { clipboardPictures, clipboardText, normalizeNewlines } from './clipboard';
 
 const ev = (data: string | null): ClipboardEvent =>
   ({ clipboardData: data === null ? null : { getData: (t: string) => (t === 'text/plain' ? data : '') } }) as unknown as ClipboardEvent;
@@ -13,5 +13,33 @@ describe('clipboard', () => {
 
   test('missing clipboardData gives empty string', () => {
     expect(clipboardText(ev(null))).toBe('');
+  });
+});
+
+describe('clipboardPictures', () => {
+  const file = (name: string, type: string) => new File([new Uint8Array([1])], name, { type });
+  const pev = (text: string, files: File[]): ClipboardEvent =>
+    ({
+      clipboardData: {
+        getData: (t: string) => (t === 'text/plain' ? text : ''),
+        items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })),
+        files,
+      },
+    }) as unknown as ClipboardEvent;
+
+  test('clipboard text wins over picture', () => {
+    expect(clipboardPictures(pev('글', [file('a.png', 'image/png')]))).toEqual([]);
+  });
+
+  test('picture files when no text; non-images skipped', () => {
+    const png = file('a.png', 'image/png');
+    expect(clipboardPictures(pev('', [png, file('b.txt', 'text/plain')]))).toEqual([png]);
+    expect(clipboardPictures({ clipboardData: null } as unknown as ClipboardEvent)).toEqual([]);
+  });
+
+  test('falls back to files when items missing', () => {
+    const png = file('a.png', 'image/png');
+    const e = { clipboardData: { getData: () => '', files: [png] } } as unknown as ClipboardEvent;
+    expect(clipboardPictures(e)).toEqual([png]);
   });
 });
