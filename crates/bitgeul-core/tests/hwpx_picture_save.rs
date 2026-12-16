@@ -384,6 +384,8 @@ fn hwp_insert_still_saves() {
     let img = png(40, 30, 1);
     let o = plain(false);
     let s = save(&o, |c| put(c, 3, 2, &img));
-    let (out, _) = s.ok();
+    let (out, report) = s.ok();
     assert_eq!(picture_hashes(out), vec![sha(&img)]);
+    assert_eq!(report.added_items.len(), 1, "hwp도 더한 묶음 스트림을 적는다: {report:?}");
+    assert!(report.added_items[0].starts_with("/BinData/"), "{report:?}");
 }

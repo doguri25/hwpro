@@ -145,3 +145,39 @@ fn hwpx_insert_picture_saves_end_to_end() {
 fn hwp_insert_picture_saves_end_to_end() {
     save_with_picture(false);
 }
+
+/// hwp 원본에 레코드 없는 고아 묶음 스트림이 있고, 새 그림이 그 이름을 받는다: 병합은 O에 같은 이름이 있으면 R1
+/// 스트림을 더하지 않으므로 저장본의 새 그림은 고아 바이트를 가리킨다. 저장 검증이 그림 다름으로 막아
+/// `VERIFY_FAILED`를 알리고 받은 파일은 그대로다(병합이 다른 그림을 받으면 검증이 마지막으로 막는다).
+#[test]
+fn save_session_reports_verify_failed_for_picture_mismatch() {
+    use bitgeul_core::preserve::records::cfb_streams;
+    use bitgeul_core::protocol::SaveReason;
+    use std::io::Write;
+    let o = picture_fixture(false);
+    let names: Vec<String> = cfb_streams(&o).unwrap().into_keys().filter(|n| n.starts_with("/BinData/")).collect();
+    let next = names.len() + 1;
+    let ext = names[0].rsplit('.').next().unwrap().to_string();
+    let orphan = format!("/BinData/BIN{next:04X}.{ext}");
+    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(o)).unwrap();
+    c.create_stream(&orphan).unwrap().write_all(&png_bytes(70, 20)).unwrap();
+    c.flush().unwrap();
+    let o = c.into_inner().into_inner();
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let path = dir.path().join("doc.hwp");
+    std::fs::write(&path, &o).unwrap();
+    let m = manager(data.path());
+    let id = m.open_path(&path).doc_id;
+    let s = m.wait_settled(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { .. }), "Ready여야 한다: {s:?}");
+    let name = m.put_picture_bytes(&id, png_bytes(40, 30)).unwrap().name;
+    m.edit(&id, vec![insert(5, 1, &name, Placement::Inline)]).expect("그림 넣기");
+    let state = m.save_now(&id).unwrap();
+    assert!(
+        matches!(state, SaveState::Problem { reason: SaveReason::VerifyFailed }),
+        "그림 다름은 VERIFY_FAILED: {state:?} (고아 {orphan})"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), o, "받은 파일 그대로");
+}

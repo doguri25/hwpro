@@ -268,6 +268,7 @@ pub(crate) fn merge(
             report.dropped_streams.push(n.clone());
         }
     }
+    report.added_items = added.iter().map(|(n, _)| (*n).clone()).collect();
     if replace.is_empty() && added.is_empty() {
         return Ok((base.orig.to_vec(), report));
     }
@@ -299,9 +300,14 @@ const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
 const LINE_SEG_TAGS_MAGIC: &[u8] = b"RHWPLT01";
 const LINE_SEG_TAGS_MAX: usize = 64 * 1024;
 
-/// 표지 스트림이 인증하는 구역 해시들. 없거나 형식이 틀리면 빈 열(rhwp `decode`와 같다).
+/// 표지 스트림이 인증하는 구역 해시들. 없거나 형식이 틀리거나 상한(`LINE_SEG_TAGS_MAX`)을 넘으면 빈 열(rhwp
+/// `authenticates_section`과 같다: 상한을 넘은 스트림은 어떤 구역도 인증하지 않는다).
 fn line_seg_tags(s: &BTreeMap<String, Vec<u8>>) -> Vec<[u8; 32]> {
-    let Some(body) = s.get(LINE_SEG_TAGS).and_then(|b| b.strip_prefix(LINE_SEG_TAGS_MAGIC)) else {
+    let Some(body) = s
+        .get(LINE_SEG_TAGS)
+        .filter(|b| b.len() <= LINE_SEG_TAGS_MAX)
+        .and_then(|b| b.strip_prefix(LINE_SEG_TAGS_MAGIC))
+    else {
         return Vec::new();
     };
     if body.len() % 32 != 0 {
@@ -487,4 +493,74 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<Vec<u8>, PreserveErro
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preserve::records::{TAG_CTRL_HEADER, TAG_PARA_TEXT};
+
+    fn rec(tag: u16, level: u16, body: &[u8]) -> Vec<u8> {
+        let h = u32::from(tag) | (u32::from(level) << 10) | ((body.len() as u32) << 20);
+        let mut v = h.to_le_bytes().to_vec();
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// 가짜 문단 단위: 머리(줄 수 1), 글, 최상위 줄 배치 한 줄(`bit31`이면 tag bit 31), `gso`면 그림 개체 컨트롤 머리.
+    fn unit(gso: bool, bit31: bool) -> Vec<u8> {
+        let mut head = [0u8; 22];
+        head[16] = 1;
+        let mut u = rec(TAG_PARA_HEADER, 0, &head);
+        u.extend(rec(TAG_PARA_TEXT, 1, &[0x41, 0, 0x0d, 0]));
+        let mut seg = [0u8; 36];
+        if bit31 {
+            seg[35] = 0x80;
+        }
+        u.extend(rec(TAG_PARA_LINE_SEG, 1, &seg));
+        if gso {
+            let mut ctrl = b" osg".to_vec();
+            ctrl.extend([0u8; 40]);
+            u.extend(rec(TAG_CTRL_HEADER, 1, &ctrl));
+        }
+        u
+    }
+
+    /// 표지 없는 구역(`strip_synth`)에서 R1 단위의 rhwp 합성 줄은 개체(`gso `)를 품은 단위만 뺀다. bit 31 줄이 있어도
+    /// 개체가 없으면 줄 배치를 그대로 둔다(한/글이 줄 배치 없는 문단을 어떻게 읽는지 확인 전).
+    #[test]
+    fn strip_synth_needs_object_and_bit31() {
+        let opt = PreserveOptions::default();
+        let how = |gso, bit31, strip| rewrite_how(&unit(gso, bit31), strip, &opt).unwrap();
+        assert_eq!(how(true, true, true), EditedLineSeg::Strip, "개체 + bit 31 → 뺀다");
+        assert_eq!(how(false, true, true), EditedLineSeg::Keep, "개체 없음 → 그대로");
+        assert_eq!(how(true, false, true), EditedLineSeg::Keep, "bit 31 없음 → 그대로");
+        assert_eq!(how(true, true, false), EditedLineSeg::Keep, "표지 있는 구역 → 그대로");
+        // 고친 단위 바이트: 개체 없는 단위는 R1 그대로, 개체 단위는 최상위 줄 배치가 빠지고 줄 수 0.
+        let plain = unit(false, true);
+        assert_eq!(edited(&plain, how(false, true, true)).unwrap(), plain);
+        let stripped = edited(&unit(true, true), how(true, true, true)).unwrap();
+        let recs = parse_recs(&stripped).unwrap();
+        assert!(!recs.iter().any(|r| r.tag == TAG_PARA_LINE_SEG), "줄 배치가 빠짐");
+        assert_eq!(stripped.get(4 + 16..4 + 18), Some(&[0u8, 0][..]), "줄 수 0");
+        // 명시한 선택지(한컴 꾸러미)는 조건과 상관없이 그대로 따른다.
+        let clear = PreserveOptions { edited_lineseg: EditedLineSeg::ClearBit31, ..opt };
+        assert_eq!(rewrite_how(&unit(false, true), true, &clear).unwrap(), EditedLineSeg::ClearBit31);
+    }
+
+    /// 표지 스트림이 rhwp 상한(64KiB)을 넘으면 어떤 구역도 인증하지 않는다(rhwp는 그런 스트림을 읽지 않는다).
+    #[test]
+    fn line_seg_tags_respect_max_bytes() {
+        let tags = |n: usize| {
+            let mut v = LINE_SEG_TAGS_MAGIC.to_vec();
+            for k in 0..n {
+                v.extend([k as u8; 32]);
+            }
+            BTreeMap::from([(LINE_SEG_TAGS.to_string(), v)])
+        };
+        let fit = (LINE_SEG_TAGS_MAX - LINE_SEG_TAGS_MAGIC.len()) / 32;
+        assert_eq!(line_seg_tags(&tags(fit)).len(), fit);
+        assert!(line_seg_tags(&tags(fit + 1)).is_empty(), "상한을 넘은 스트림");
+        assert!(line_seg_tags(&BTreeMap::new()).is_empty());
+    }
 }

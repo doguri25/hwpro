@@ -18,6 +18,8 @@
 //! 레코드 아닌 스트림 같음, `verify` 통과. R1 자신을 다시 연 쪽 수가 메모리 쪽 수와 다르면 "rhwp 왕복 차이"로
 //! 따로 세고 실패로 치지 않는다. 배포용·HWP 3.0·열기 실패는 건너뜀. 엔진이 아직 못 하는 시나리오
 //! (칸 넣기·되돌리기가 합쳐지기 전)는 "아직 안 됨"으로 따로 센다.
+//! 검증의 그림 다름(`VerifyFailure::Pictures`: 글만 고쳤는데 그림 바이트가 달라짐)은 실패 글에 "기준 위반: 그림 다름"을
+//! 달고 요약에서 따로 센다(M3c T7).
 #![cfg(feature = "testkit")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -276,6 +278,9 @@ fn other_streams_same(
     Ok(added)
 }
 
+/// 검증의 그림 다름(`VerifyFailure::Pictures`): 글만 고쳤는데 그림 바이트가 달라진 것. 다른 실패와 따로 센다(기준 위반).
+const PICTURES_CRITERION: &str = "기준 위반: 그림 다름";
+
 /// 통과 기준 검사 결과: rhwp 왕복 차이, 표지 스트림에 덧붙은 항목 수.
 #[derive(Debug, Default, Clone, Copy)]
 struct Checked {
@@ -325,6 +330,7 @@ fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<Check
     let roundtrip = match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
         Ok(r) => r.r1_page_count != saved.mem_pages,
         Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => true,
+        Err(VerifyFailure::Pictures { index }) => return Err(format!("{PICTURES_CRITERION} {index}")),
         Err(f) => return Err(format!("검증 {f:?}")),
     };
     Ok(Checked { roundtrip, tags_added })
@@ -603,6 +609,7 @@ fn check_hwpx(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<
     match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
         Ok(r) => Ok(r.r1_page_count != saved.mem_pages),
         Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => Ok(true),
+        Err(VerifyFailure::Pictures { index }) => Err(format!("{PICTURES_CRITERION} {index}")),
         Err(f) => Err(format!("검증 {f:?}")),
     }
 }
@@ -755,6 +762,8 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
             eprintln!("pyhwp: 건너뜀(hwp5proc 없음)");
         }
     }
+    let pictures = failures.iter().filter(|f| f.contains(PICTURES_CRITERION)).count();
+    eprintln!("기준 위반(그림 다름) {pictures}");
     for f in &failures {
         eprintln!("실패 {f}");
     }
