@@ -59,7 +59,7 @@ pub const INNER_UNITS: bool = false;
 /// ② 개체를 품은 최상위 문단 글(T9에서 켬. `INNER_UNITS`가 켜졌을 때만 뜻이 있다).
 pub const INNER_TOP_TEXT: bool = true;
 /// ③ hwp 확장 컨트롤 덧붙은 값. T10 자기 관문을 통과하면 true.
-pub const INNER_EXT_PAYLOAD: bool = false;
+pub const INNER_EXT_PAYLOAD: bool = true;
 
 /// 기준을 만들 때 쓰는 선택지(위 세 상수).
 pub fn capture_options() -> CaptureOptions {
