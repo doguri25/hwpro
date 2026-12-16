@@ -20,7 +20,7 @@ describe('글귀 표 그대로', () => {
   });
   test('core messages match the backend wording', () => {
     expect(FORMAT_TEXT.fontNotFound).toBe('그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.');
-    expect(FORMAT_TEXT.fontNotAllowed).toBe('이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요.');
+    expect(FORMAT_TEXT.fontNotAllowed).toBe('이 문서에서는 글꼴을 바꿀 수 없습니다. 글꼴을 바꾸면 원본 서식대로 저장할 수 없기 때문입니다.');
     expect(FORMAT_TEXT.noBullet).toBe('이 문서에는 글머리표 모양이 없습니다.');
     expect(FORMAT_TEXT.noNumbering).toBe('이 문서에는 번호 모양이 없습니다.');
     expect(FORMAT_TEXT.styleNotFound).toBe('그런 스타일이 없습니다. 목록에서 골라 주세요.');

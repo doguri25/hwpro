@@ -757,7 +757,7 @@ fn error_codes_include_format() {
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
         CmdError::new(ErrorCode::FontNotAllowed).message,
-        "이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요."
+        "이 문서에서는 글꼴을 바꿀 수 없습니다. 글꼴을 바꾸면 원본 서식대로 저장할 수 없기 때문입니다."
     );
     assert_eq!(CmdError::new(ErrorCode::NoBullet).message, "이 문서에는 글머리표 모양이 없습니다.");
     assert_eq!(CmdError::new(ErrorCode::NoNumbering).message, "이 문서에는 번호 모양이 없습니다.");

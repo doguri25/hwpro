@@ -25,7 +25,7 @@ use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    FindResult, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, Selection, TextPos,
+    DocCatalog, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, Selection, TextPos,
 };
 
 use super::gate::OpenGate;
@@ -58,6 +58,10 @@ pub(crate) enum Job {
     PutPicture { bytes: Vec<u8>, reply: Reply<PicInfo> },
     /// 쪽 그림 목록(M3c). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     Pictures { pages: Vec<u32>, reply: Reply<PagePictures> },
+    /// 지금 모양 값(M3d). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
+    FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
+    /// 문서 카탈로그(M3d). hwpx는 병합 기준을 먼저 만들 수 있어 상태를 새로 적는다.
+    Catalog(Reply<DocCatalog>),
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
     /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
@@ -110,6 +114,12 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::FindRects { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::FormatState { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Catalog(reply) => {
                 let _ = reply.send(Err(err()));
             }
             Job::PutPicture { reply, .. } => {
@@ -464,6 +474,22 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::Pictures { pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.pictures(&pages).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::FormatState { start, end, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.format_state(&start, &end).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::Catalog(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.catalog().map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });

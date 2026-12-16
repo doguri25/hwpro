@@ -12,7 +12,7 @@ export const FORMAT_TEXT = {
   colorUnreadable: '색은 이름(검정·빨강·파랑·초록·회색·흰색)이나 #rrggbb로 넣을 수 있습니다.',
   // 핵심부 문구와 글자 그대로
   fontNotFound: '그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.',
-  fontNotAllowed: '이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요.',
+  fontNotAllowed: '이 문서에서는 글꼴을 바꿀 수 없습니다. 글꼴을 바꾸면 원본 서식대로 저장할 수 없기 때문입니다.',
   noBullet: '이 문서에는 글머리표 모양이 없습니다.',
   noNumbering: '이 문서에는 번호 모양이 없습니다.',
   styleNotFound: '그런 스타일이 없습니다. 목록에서 골라 주세요.',

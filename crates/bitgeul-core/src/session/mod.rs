@@ -28,7 +28,7 @@ use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    ErrorCode, FindRange, FindRects, FindResult, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
+    DocCatalog, ErrorCode, FindRange, FindRects, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
     SaveState, Selection, TextPos,
 };
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -287,6 +287,18 @@ impl DocManager {
     /// 찾은 곳 네모. 맞지 않는 범위는 빈 열.
     pub fn find_rects(&self, id: &str, ranges: Vec<FindRange>) -> Result<FindRects, ErrorCode> {
         self.call(id, None, |reply| Job::FindRects { ranges, reply })
+    }
+
+    // ---- M3d 지금 값 ----
+
+    /// 범위 `start..end`의 글자·문단 값(`doc_format`). 보기 전용 문서도 답한다(`locked`가 참).
+    pub fn format_state(&self, id: &str, start: TextPos, end: TextPos) -> Result<FormatState, ErrorCode> {
+        self.call(id, None, |reply| Job::FormatState { start, end, reply })
+    }
+
+    /// 문서의 스타일·글꼴 후보·쓰인 색·번호·글머리표 유무(`doc_catalog`).
+    pub fn catalog(&self, id: &str) -> Result<DocCatalog, ErrorCode> {
+        self.call(id, None, Job::Catalog)
     }
 
     // ---- M3c 그림 ----
