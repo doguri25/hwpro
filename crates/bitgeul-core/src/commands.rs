@@ -5,16 +5,18 @@
 //! rhwp 원문 오류는 응답에 들어가지 않는다.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::CoreConfig;
 use crate::protocol::{
     CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, HitArgs, MoveArgs, OpenPathArgs, PageArgs,
     PageBox, PageSvg, PagesInfo, PosArgs, RangeArgs, SelectArgs,
 };
-use crate::session::DocManager;
+use crate::session::{default_config, DocManager};
 
 /// 명령이 쓰는 핵심부 상태. 요청마다 스레드를 써도 되도록 `Sync`다(`Arc<Core>`로 나눠 쓴다).
 pub struct Core {
@@ -24,18 +26,22 @@ pub struct Core {
 }
 
 impl Core {
+    /// 임시 데이터 폴더(`<임시 폴더>/bitgeul-core-<pid>`), 기본 임시 폴더 규칙, 실제 시계.
     pub fn new() -> Self {
-        Core {
-            docs: DocManager::new(),
-            fixture_root: None,
-        }
+        Self::with_config(default_config())
     }
 
+    /// `new`와 같고 개발용 픽스처 폴더만 더한다.
     pub fn with_fixture_root(root: PathBuf) -> Self {
-        Core {
-            docs: DocManager::new(),
-            fixture_root: Some(root),
-        }
+        let mut cfg = default_config();
+        cfg.fixture_root = Some(root);
+        Self::with_config(cfg)
+    }
+
+    /// 설정으로 만든다(Tauri: 앱 데이터 폴더, 개발 서버: `BITGEUL_DATA_DIR`, 시험: 임시 폴더·`ManualClock`).
+    pub fn with_config(cfg: CoreConfig) -> Self {
+        let fixture_root = cfg.fixture_root.clone();
+        Core { docs: DocManager::with_config(Arc::new(cfg)), fixture_root }
     }
 }
 
@@ -125,6 +131,12 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let path = resolve_fixture_path(core.fixture_root.as_deref(), &a.path)?;
             json(&core.docs.open_path(&path))
         }
+        "doc_revert_original" => {
+            let a: DocArgs = parse(args)?;
+            json(&core.docs.revert_original(&a.doc_id).map_err(CmdError::new)?)
+        }
+        #[cfg(feature = "testkit")]
+        name if name.starts_with("dev_") => dev::dispatch(core, name, args),
         _ => Err(CmdError::new(ErrorCode::UnknownCommand)),
     }
 }
@@ -175,6 +187,123 @@ fn resolve_fixture_path(root: Option<&Path>, rel: &str) -> Result<PathBuf, CmdEr
         // 없는 파일(또는 읽을 수 없는 길). 위에서 `..`와 절대 경로를 막았으므로 폴더 안이다.
         // 폴더 안의 끊어진 링크는 `open_path`도 정규화에 실패해 `NOT_FOUND`가 된다.
         Err(_) => Ok(joined),
+    }
+}
+
+/// 개발 전용 명령(`dev_*`). `testkit` 기능에서만 컴파일된다(배포 앱에는 문자열조차 없다).
+/// 켜져 있어도 픽스처 폴더가 없으면 `FORBIDDEN`. 읽는 경로는 `resolve_fixture_path`와 같은 검사,
+/// 쓰는 경로(`dst`·`path`)는 픽스처 폴더의 `work/`·`mail-tmp/` 아래만(`dev_save_as`는 `work/`만).
+/// "다른 프로그램이 파일을 바꿈"을 흉내 내는 일이라 `dev_alter_file`과 폴더 만들기는 `std::fs`를 직접 쓴다.
+#[cfg(feature = "testkit")]
+mod dev {
+    use super::*;
+    use crate::protocol::{AlterOp, DevAlterArgs, DevCopyArgs, DevPathArgs, DevSaveAsArgs, FileReport};
+
+    pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError> {
+        let root = core.fixture_root.as_deref().ok_or_else(forbidden)?;
+        match name {
+            "dev_copy_fixture" => {
+                let a: DevCopyArgs = parse(args)?;
+                let src = resolve_fixture_path(Some(root), &a.src)?;
+                let dst = writable(root, &a.dst, &["work", "mail-tmp"])?;
+                let bytes = crate::fsio::read_plain(&src).map_err(CmdError::new)?;
+                crate::fsio::write_atomic(&dst, &bytes).map_err(CmdError::new)?;
+                Ok(Value::Null)
+            }
+            "dev_inspect_file" => {
+                let a: DevPathArgs = parse(args)?;
+                let path = resolve_fixture_path(Some(root), &a.path)?;
+                json(&inspect(&path)?)
+            }
+            "dev_alter_file" => {
+                let a: DevAlterArgs = parse(args)?;
+                let path = writable(root, &a.path, &["work", "mail-tmp"])?;
+                alter(&path, a.op).map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
+                Ok(Value::Null)
+            }
+            "dev_save_as" => {
+                let a: DevSaveAsArgs = parse(args)?;
+                let path = writable(root, &a.path, &["work"])?;
+                json(&core.docs.save_as(&a.doc_id, &path).map_err(CmdError::new)?)
+            }
+            _ => Err(CmdError::new(ErrorCode::UnknownCommand)),
+        }
+    }
+
+    fn forbidden() -> CmdError {
+        CmdError::new(ErrorCode::Forbidden)
+    }
+
+    /// 쓰는 경로: 첫 성분이 `tops` 가운데 하나인 픽스처 폴더 안 상대 경로. 부모 폴더를 만들고,
+    /// 정규화한 부모가 정규화한 `<픽스처>/<top>` 아래인지(링크로 빠져나가지 않는지) 본다.
+    /// 대상이 이미 있으면 그것도 정규화해 같은 검사를 한다.
+    fn writable(root: &Path, rel: &str, tops: &[&str]) -> Result<PathBuf, CmdError> {
+        let rel_path = Path::new(rel);
+        let parts: Vec<Component> = rel_path.components().collect();
+        if rel_path.has_root() || parts.len() < 2 || parts.iter().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(forbidden());
+        }
+        let top = parts[0].as_os_str().to_string_lossy().into_owned();
+        if !tops.contains(&top.as_str()) {
+            return Err(forbidden());
+        }
+        let root = std::fs::canonicalize(root).map_err(|_| forbidden())?;
+        let top_dir = root.join(&top);
+        std::fs::create_dir_all(&top_dir).map_err(|_| forbidden())?;
+        let top_dir = std::fs::canonicalize(&top_dir).map_err(|_| forbidden())?;
+        if !top_dir.starts_with(&root) {
+            return Err(forbidden());
+        }
+        let joined = root.join(rel_path);
+        let parent = joined.parent().ok_or_else(forbidden)?;
+        // 부모를 만들기 전에 이미 있는 앞부분이 밖을 가리키지 않는지 본다.
+        let mut probe = parent.to_path_buf();
+        while !probe.exists() {
+            probe = probe.parent().ok_or_else(forbidden)?.to_path_buf();
+        }
+        if !std::fs::canonicalize(&probe).map_err(|_| forbidden())?.starts_with(&top_dir) {
+            return Err(forbidden());
+        }
+        std::fs::create_dir_all(parent).map_err(|_| forbidden())?;
+        let parent = std::fs::canonicalize(parent).map_err(|_| forbidden())?;
+        if !parent.starts_with(&top_dir) {
+            return Err(forbidden());
+        }
+        let target = parent.join(joined.file_name().ok_or_else(forbidden)?);
+        if let Ok(real) = std::fs::canonicalize(&target) {
+            if !real.starts_with(&top_dir) {
+                return Err(forbidden());
+            }
+        }
+        Ok(target)
+    }
+
+    fn inspect(path: &Path) -> Result<FileReport, CmdError> {
+        use sha2::{Digest, Sha256};
+        let bytes = crate::fsio::read_plain(path).map_err(CmdError::new)?;
+        let engine = crate::engine::DocEngine::open(&bytes).map_err(|e| CmdError::new(e.code))?;
+        let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        Ok(FileReport {
+            size: bytes.len() as u64,
+            sha256: sha.iter().map(|b| format!("{b:02x}")).collect(),
+            page_count: engine.page_count(),
+            paragraphs: crate::preserve::text_walk(engine.core_for_test()),
+        })
+    }
+
+    fn alter(path: &Path, op: AlterOp) -> std::io::Result<()> {
+        match op {
+            AlterOp::MakeReadOnly => {
+                let mut perms = std::fs::metadata(path)?.permissions();
+                perms.set_readonly(true);
+                std::fs::set_permissions(path, perms)
+            }
+            AlterOp::AppendByte => {
+                use std::io::Write;
+                std::fs::OpenOptions::new().append(true).open(path)?.write_all(&[0])
+            }
+            AlterOp::Remove => std::fs::remove_file(path),
+        }
     }
 }
 

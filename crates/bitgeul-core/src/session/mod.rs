@@ -6,8 +6,12 @@
 //!   화면부 `renderQueue`(T9)가 정한다. 핵심부는 닫힌 문서에 남은 요청을 그리지 않고 `UnknownDoc`으로 답한다.
 //! - 닫기는 기다리지 않는다. 여는 중이면 취소 표시만 하고(rhwp에 취소가 없다, 정할 것 C1) 목록에서 바로 뺀다.
 //!   스레드 손잡이는 모아 두었다가 끝난 것부터 거둔다(join).
+//! - 저장(T9)은 `save` 모듈: 문서마다 `SaveDoc`(저장 상태), 관리자마다 일정 스레드 하나와 저장 스레드 하나.
+//!   닫기는 탭을 바로 지우고 작업 스레드에 `Finish`를 보낸다(조합 칸 비우기 → 남은 저장 → 끝).
+//!   잠금 순서는 `save` 모듈 머리글에 적었다.
 
 pub mod gate;
+pub(crate) mod save;
 pub mod worker;
 
 use std::path::{Path, PathBuf};
@@ -20,11 +24,13 @@ use std::time::{Duration, Instant};
 pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
-use crate::fsio::{self, FileIdentity};
+use crate::config::CoreConfig;
+use crate::fsio;
 use crate::protocol::{
-    Caret, CaretRect, CmdError, DocId, DocStatus, DocSummary, EditCmd, EditResult, ErrorCode,
-    Motion, Moved, OpenStage, PageBox, SaveState, Selection, TextPos,
+    Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
+    ErrorCode, Motion, Moved, OpenStage, PageBox, SaveState, Selection, TextPos,
 };
+use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
 
 pub struct DocManager {
@@ -32,6 +38,7 @@ pub struct DocManager {
     gate: OpenGate,
     hook: Option<OpenHook>,
     alive: Arc<AtomicUsize>,
+    ctx: Arc<SaveCtx>,
 }
 
 #[derive(Default)]
@@ -41,20 +48,41 @@ struct Inner {
     docs: Vec<Entry>,
     /// 닫은 문서의 스레드. 끝난 것부터 거둔다.
     retired: Vec<JoinHandle<()>>,
+    /// 닫는 중(마지막 저장을 하는 중)인 문서. 같은 파일을 다시 열면 그 저장이 끝난 뒤에 읽는다.
+    closing: Vec<Arc<SaveDoc>>,
 }
 
 struct Entry {
     id: DocId,
     name: String,
-    identity: Option<FileIdentity>,
-    /// 연 파일의 정규화 경로. 같은 파일 가리기에서 그 파일이 아직 그대로인지 다시 볼 때만 쓴다.
-    /// 화면부로 보내는 값(`DocSummary` 등)에는 넣지 않는다.
-    canonical: Option<PathBuf>,
     started: Instant,
     shared: Arc<DocShared>,
+    /// 저장 상태. 저장 자리(정규화 경로)와 같은 파일 가리기용 식별자도 여기 있다(저장할 때마다 바뀐다).
+    /// 경로는 화면부로 보내는 값(`DocSummary` 등)에 넣지 않는다.
+    save: Arc<SaveDoc>,
     /// 작업 스레드로 가는 길. 놓으면 스레드가 끝난다. 스레드가 없으면(열기 전 실패) `None`.
     jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// 준비된 문서 하나에 일을 보낼 손잡이.
+struct Handle {
+    jobs: Sender<Job>,
+    shared: Arc<DocShared>,
+    save: Arc<SaveDoc>,
+    format: DocFormat,
+}
+
+impl Handle {
+    /// 작업을 보낸다(잠금 밖에서). 작업 스레드가 없으면 그 문서 상태의 code.
+    fn send(&self, job: Job) -> Result<(), ErrorCode> {
+        self.shared.queued.fetch_add(1, Ordering::SeqCst);
+        if self.jobs.send(job).is_err() {
+            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
+            return Err(gone_code(&self.shared));
+        }
+        Ok(())
+    }
 }
 
 impl Entry {
@@ -67,17 +95,19 @@ impl Entry {
                     stage,
                 },
             ),
-            Phase::Ready { format, pages, revision, editable } => (
-                Some(format),
-                DocStatus::Ready {
-                    page_count: pages.len() as u32,
-                    revision,
-                    editable,
-                    // 저장 상태·원본 보관은 T9가 채운다.
-                    save: SaveState::Saved,
-                    original_kept: false,
-                },
-            ),
+            Phase::Ready { format, pages, revision, editable } => {
+                let (save, original_kept) = self.save.state();
+                (
+                    Some(format),
+                    DocStatus::Ready {
+                        page_count: pages.len() as u32,
+                        revision,
+                        editable,
+                        save,
+                        original_kept,
+                    },
+                )
+            }
             Phase::Failed(code) => (None, DocStatus::Failed { error: CmdError::new(code) }),
         };
         DocSummary { doc_id: self.id.clone(), name: self.name.clone(), format, status, existing }
@@ -90,23 +120,44 @@ impl Default for DocManager {
     }
 }
 
+/// 설정 없이 만든 관리자의 설정: 데이터 폴더는 `<임시 폴더>/bitgeul-core-<pid>`, 임시 폴더 규칙은 기본값
+/// (그래서 임시 폴더 안 파일은 그 자리에 저장하지 않는다), 시계는 실제 시계.
+pub fn default_config() -> CoreConfig {
+    let mut cfg =
+        CoreConfig::new(std::env::temp_dir().join(format!("bitgeul-core-{}", std::process::id())));
+    cfg.temp_roots = fsio::default_temp_roots();
+    cfg
+}
+
 impl DocManager {
     pub fn new() -> Self {
-        Self::build(None)
+        Self::with_config(Arc::new(default_config()))
+    }
+
+    /// 설정(데이터 폴더·임시 폴더 규칙·시계·저장 시간)으로 만든다. 저장 일정 스레드와 저장 스레드를 띄운다.
+    pub fn with_config(cfg: Arc<CoreConfig>) -> Self {
+        Self::build(cfg, None)
     }
 
     /// 시험용: 열기 직전(읽기 뒤, rhwp 조판 앞)에 문서 이름으로 `hook`을 부른다.
     #[cfg(any(test, feature = "testkit"))]
     pub fn with_open_hook(hook: OpenHook) -> Self {
-        Self::build(Some(hook))
+        Self::build(Arc::new(default_config()), Some(hook))
     }
 
-    fn build(hook: Option<OpenHook>) -> Self {
+    /// 시험·개발 서버용: 설정과 열기 고리를 함께.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_config_and_hook(cfg: Arc<CoreConfig>, hook: OpenHook) -> Self {
+        Self::build(cfg, Some(hook))
+    }
+
+    fn build(cfg: Arc<CoreConfig>, hook: Option<OpenHook>) -> Self {
         DocManager {
             inner: Mutex::new(Inner::default()),
             gate: OpenGate::new(OPEN_SLOTS),
             hook,
             alive: Arc::new(AtomicUsize::new(0)),
+            ctx: SaveCtx::start(cfg),
         }
     }
 
@@ -127,15 +178,17 @@ impl DocManager {
         // 같은 파일은 식별자((장치, inode), 크기, 수정 시각)로 가린다. 실패한 문서는 다시 열 수 있게
         // 가리지 않는다. 식별자가 같아도 그 문서가 기억하는 경로를 다시 stat해 식별자가 여전히
         // 같을 때만 기존 문서로 본다: 지워진 파일의 inode를 다시 받은 다른 파일이거나 내용이
-        // 바뀐 파일이면 새로 연다.
+        // 바뀐 파일이면 새로 연다. 식별자는 저장(바꿔 넣기)할 때마다 새 파일 것으로 바뀐다.
         if let Some(e) = inner.docs.iter().find(|e| {
-            e.identity == Some(identity)
-                && !matches!(e.shared.phase(), Phase::Failed(_))
-                && e.canonical.as_deref().and_then(fsio::current_identity) == Some(identity)
+            !matches!(e.shared.phase(), Phase::Failed(_))
+                && e.save.location().is_some_and(|loc| {
+                    loc.identity == identity && fsio::current_identity(&loc.canonical) == Some(identity)
+                })
         }) {
             return e.summary(true);
         }
-        self.start(&mut inner, name, Some((identity, canonical.clone())), Source::Path(canonical))
+        let location = Location { canonical: canonical.clone(), identity };
+        self.start(&mut inner, name, Some(location), Source::Path(canonical))
     }
 
     /// 바이트로 연다(시험·개발용). 같은 파일 가리기를 하지 않는다.
@@ -223,19 +276,294 @@ impl DocManager {
         self.call(id, None, |reply| Job::Text { from, to, reply })
     }
 
-    /// 닫는다. 기다리지 않는다. 여는 중이면 결과를 버리게 하고, 준비된 문서면 스레드를 끝낸다.
-    /// 줄에 남은 그리기 요청은 그리지 않고 `UnknownDoc`으로 답한다.
+    // ---- M2 저장(T9) ----
+
+    /// 대기분을 지금 저장하고(조합 칸은 비운다) 끝날 때까지 기다린다. 저장할 곳이 맞지 않거나 실패했으면
+    /// 그 상태(`NeedsLocation`·`Problem`)를 돌려준다. 고친 것이 없으면 할 일 없이 `Saved`.
+    pub fn save_now(&self, id: &str) -> Result<SaveState, ErrorCode> {
+        let h = self.handle(id, None)?;
+        h.save.wait_until(CLOSE_WAIT, |g| g.in_flight == 0);
+        let (tx, rx) = sync_channel(1);
+        let ticket = h.save.ticket();
+        h.send(Job::ExportForSave { ticket, dest: Dest::InPlace, force: true, reply: Some(tx) })?;
+        if let Ok(Err(SaveFail::Gone)) | Err(_) = rx.recv() {
+            return Err(gone_code(&h.shared));
+        }
+        h.save.wait_until(CLOSE_WAIT, |g| g.in_flight == 0);
+        Ok(h.save.state().0)
+    }
+
+    /// 저장 상태가 `Pending`·`Saving`이 아니게 될 때까지(또는 `timeout`까지) 기다리고 그때의 상태를 준다.
+    /// 부르면 저장 일정 스레드를 한 번 깨운다(시험이 시계를 돌린 뒤 바로 보게).
+    pub fn wait_saved(&self, id: &str, timeout: Duration) -> Result<SaveState, ErrorCode> {
+        let h = self.handle(id, None)?;
+        self.ctx.kick();
+        h.save.wait_until(timeout, |g| !matches!(g.state, SaveState::Pending | SaveState::Saving));
+        Ok(h.save.state().0)
+    }
+
+    /// 다른 곳에 저장. 같은 저장 길(병합·검증·지문·보관)로 `path`에 쓰고, 성공하면 문서의 저장 자리·이름이
+    /// 그곳으로 바뀐다. 확장자가 형식과 다르면 붙인다. `path`가 이미 있으면(대화 상자가 덮어쓰기를 물었다)
+    /// 지금 그 파일의 지문을 기대값으로 삼는다. 실패하면 문서의 자리·상태는 그대로고 `WriteFailed`
+    /// (고칠 수 없는 문서는 `NotEditable`).
+    pub fn save_as(&self, id: &str, path: &Path) -> Result<DocSummary, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let ext = match h.format {
+            DocFormat::Hwp => "hwp",
+            DocFormat::Hwpx => "hwpx",
+            DocFormat::Hwp3 | DocFormat::Hml => return Err(ErrorCode::NotEditable),
+        };
+        let target = save::save_as_target(path, ext).ok_or(ErrorCode::WriteFailed)?;
+        let expect = match std::fs::metadata(&target) {
+            Ok(m) if m.is_file() => Some(fsio::stamp(&target).map_err(|_| ErrorCode::WriteFailed)?),
+            Ok(_) => return Err(ErrorCode::WriteFailed),
+            Err(_) => None,
+        };
+        h.save.wait_until(CLOSE_WAIT, |g| g.in_flight == 0);
+        let (tx, rx) = sync_channel(1);
+        let ticket = h.save.ticket();
+        let dest = Dest::SaveAs { target: target.clone(), expect };
+        h.send(Job::ExportForSave { ticket, dest, force: true, reply: Some(tx) })?;
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(SaveFail::NotEditable)) => return Err(ErrorCode::NotEditable),
+            Ok(Err(SaveFail::Reason(r))) => {
+                eprintln!("빛글: 문서 {id}: 다른 곳에 저장 실패: {r:?}");
+                return Err(ErrorCode::WriteFailed);
+            }
+            Ok(Err(SaveFail::Gone)) | Err(_) => return Err(gone_code(&h.shared)),
+        }
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut inner = self.lock();
+        let entry = inner.docs.iter_mut().find(|e| e.id == id).ok_or(ErrorCode::UnknownDoc)?;
+        if let Some(name) = name {
+            if Arc::ptr_eq(&entry.save, &h.save) {
+                entry.name = name;
+            }
+        }
+        Ok(entry.summary(false))
+    }
+
+    /// Tauri의 "다른 곳에 저장" 대화 상자에 줄 것: 지금 이름과(임시 폴더가 아니면) 지금 폴더.
+    pub fn save_as_hint(&self, id: &str) -> Result<(String, Option<PathBuf>), ErrorCode> {
+        let (name, save) = {
+            let inner = self.lock();
+            let e = inner.find(id)?;
+            (e.name.clone(), e.save.clone())
+        };
+        let dir = save.location().and_then(|loc| {
+            match fsio::check_place(&loc.canonical, &self.ctx.cfg.temp_roots) {
+                fsio::WritePlace::TempFolder | fsio::WritePlace::Missing => None,
+                _ => loc.canonical.parent().map(Path::to_path_buf),
+            }
+        });
+        Ok((name, dir))
+    }
+
+    /// 받은 원본으로 되돌린다: 대기분을 먼저 저장하고, 지금 파일을 보관함에 `before-revert-<ms>`로 남긴 뒤
+    /// 원본을 같은 원자적 쓰기로 넣고 같은 `docId`로 다시 연다(돌려주는 요약은 보통 여는 중).
+    /// 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 쓰기에 실패하면 지금 파일을 다시 열고 `WriteFailed`.
+    pub fn revert_original(&self, id: &str) -> Result<DocSummary, ErrorCode> {
+        let h = self.handle(id, None)?;
+        match self.save_now(id) {
+            Ok(_) => {}
+            Err(code @ (ErrorCode::UnknownDoc | ErrorCode::NotReady)) => return Err(code),
+            // 되돌리면 어차피 버리는 편집이다. 저장 실패는 되돌리기를 막지 않는다.
+            Err(_) => {}
+        }
+        let (kept, info, location) = {
+            let g = h.save.lock();
+            (g.original_kept, g.archive.clone(), g.location.clone())
+        };
+        let (Some(info), Some(location), true) = (info, location, kept) else {
+            return Err(ErrorCode::NoOriginal);
+        };
+        let original = self.ctx.archive.read_original(&info.id).map_err(|_| ErrorCode::NoOriginal)?;
+
+        // 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
+        let (old, new_shared, new_save) = {
+            let mut inner = self.lock();
+            let pos = inner.docs.iter().position(|e| e.id == id).ok_or(ErrorCode::UnknownDoc)?;
+            if !Arc::ptr_eq(&inner.docs[pos].save, &h.save) {
+                return Err(ErrorCode::NotReady);
+            }
+            let new_shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
+            let new_save = SaveDoc::new(Some(location.clone()));
+            let entry = &mut inner.docs[pos];
+            let old = Entry {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                started: entry.started,
+                shared: std::mem::replace(&mut entry.shared, new_shared.clone()),
+                save: std::mem::replace(&mut entry.save, new_save.clone()),
+                jobs: entry.jobs.take(),
+                thread: entry.thread.take(),
+            };
+            entry.started = Instant::now();
+            let old_save = old.save.clone();
+            self.retire(&mut inner, old, false);
+            (old_save, new_shared, new_save)
+        };
+        old.wait_until(CLOSE_WAIT, |g| g.finished);
+        let written = self.write_original(&info, &location.canonical, &original);
+
+        let mut inner = self.lock();
+        let Some(pos) = inner.docs.iter().position(|e| Arc::ptr_eq(&e.save, &new_save)) else {
+            // 그사이 닫혔다.
+            return Err(ErrorCode::UnknownDoc);
+        };
+        let name = inner.docs[pos].name.clone();
+        let source = Source::Path(location.canonical.clone());
+        let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, &new_shared, &new_save, source);
+        let entry = &mut inner.docs[pos];
+        entry.jobs = jobs;
+        entry.thread = thread;
+        written?;
+        Ok(entry.summary(false))
+    }
+
+    /// 되돌리기의 파일 쓰기: 지금 파일 보관 → 원본 바꿔 넣기(읽은 지문 확인) → 색인.
+    fn write_original(&self, info: &ArchiveInfo, target: &Path, original: &[u8]) -> Result<(), ErrorCode> {
+        let now = self.ctx.now();
+        let current = match fsio::read_plain(target) {
+            Ok(b) => Some(b),
+            Err(ErrorCode::NotFound) => None,
+            Err(_) => return Err(ErrorCode::WriteFailed),
+        };
+        let expect = match &current {
+            Some(b) => Some(fsio::stamp_bytes(target, b).map_err(|_| ErrorCode::WriteFailed)?),
+            None => None,
+        };
+        if let Some(cur) = &current {
+            let _g = save::archive_guard();
+            self.ctx.archive.keep_before_revert(&info.id, cur, now).map_err(|_| ErrorCode::WriteFailed)?;
+        }
+        let staged = fsio::stage(target, original).map_err(|_| ErrorCode::WriteFailed)?;
+        let stamp = staged.commit(expect.as_ref()).map_err(|_| ErrorCode::WriteFailed)?;
+        let _g = save::archive_guard();
+        if let Err(code) = self.ctx.archive.note_saved(&info.id, &info.orig_sha, &stamp.sha256, now) {
+            eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
+        }
+        Ok(())
+    }
+
+    /// 앱 종료용: 모든 문서의 조합 칸을 비우고 대기분을 저장하게 한 뒤, 진행 중인 저장과 닫는 중인 문서의
+    /// 저장이 모두 끝나기를 기다린다. `timeout` 안에 모두 끝났으면 true(저장에 실패한 문서가 있어도 끝난 것이다).
+    pub fn flush_all(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let (open, closing): (Vec<Handle>, Vec<Arc<SaveDoc>>) = {
+            let inner = self.lock();
+            let open = inner
+                .docs
+                .iter()
+                .filter_map(|e| {
+                    let format = match e.shared.phase() {
+                        Phase::Ready { format, .. } => format,
+                        _ => return None,
+                    };
+                    Some(Handle {
+                        jobs: e.jobs.clone()?,
+                        shared: e.shared.clone(),
+                        save: e.save.clone(),
+                        format,
+                    })
+                })
+                .collect();
+            (open, inner.closing.clone())
+        };
+        for h in &open {
+            let need = {
+                let g = h.save.lock();
+                g.editable && (g.dirty() || g.composing)
+            };
+            if need {
+                let ticket = h.save.ticket();
+                // 보내지 못하면 표가 일과 함께 버려진다.
+                let _ = h.send(Job::ExportForSave { ticket, dest: Dest::InPlace, force: true, reply: None });
+            }
+        }
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let mut all = true;
+        for h in &open {
+            all &= h.save.wait_until(left(), |g| g.in_flight == 0);
+        }
+        for d in &closing {
+            all &= d.wait_until(left(), |g| g.finished);
+        }
+        all
+    }
+
+    /// 시험용: 다음 저장의 검증을 실패로 바꿔치기한다(엔진·검증 코드는 그대로).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn force_verify_failure_for_test(&self, id: &str) -> Result<(), ErrorCode> {
+        self.handle(id, None)?.save.update(|g| g.force_verify_failure = true);
+        Ok(())
+    }
+
+    /// 시험용: 저장 일정 한 바퀴를 부른 스레드에서 돌린다(때가 된 문서에 내보내기를 청한다). 청한 수.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn save_tick_for_test(&self) -> usize {
+        self.ctx.tick_for_test()
+    }
+
+    /// 시험용: 그 문서의 진행 중인 저장(청한 것 포함)이 모두 끝날 때까지 기다리고 상태를 준다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn wait_idle_for_test(&self, id: &str, timeout: Duration) -> Result<SaveState, ErrorCode> {
+        let h = self.handle(id, None)?;
+        h.save.wait_until(timeout, |g| g.in_flight == 0);
+        Ok(h.save.state().0)
+    }
+
+    /// 시험용: 저장 일정이 작업 스레드에 내보내기를 청한 횟수(이 관리자에서).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn exports_requested_for_test(&self) -> u64 {
+        self.ctx.exports_for_test()
+    }
+
+    /// 시험용: 저장 일정 스레드가 깨어 한 바퀴 돈 횟수.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn scheduler_wakeups_for_test(&self) -> u64 {
+        self.ctx.wakeups_for_test()
+    }
+
+    /// 시험용: 저장 일정 스레드가 기한 없이 잠들 때까지 기다린다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn wait_scheduler_idle_for_test(&self, timeout: Duration) -> bool {
+        self.ctx.wait_idle_for_test(timeout)
+    }
+
+    /// 닫는다. 기다리지 않는다. 탭은 바로 목록에서 빠진다. 여는 중이면 결과를 버리게 하고, 준비된 문서면
+    /// 작업 스레드가 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다(`Finish`). 줄에 남은 그리기·질의 요청은
+    /// `UnknownDoc`으로 답한다(닫기 전에 보낸 편집은 한다).
     pub fn close(&self, id: &str) -> Result<(), ErrorCode> {
         let mut inner = self.lock();
         let pos = inner.docs.iter().position(|e| e.id == id).ok_or(ErrorCode::UnknownDoc)?;
         let entry = inner.docs.remove(pos);
+        self.retire(&mut inner, entry, true);
+        inner.reap();
+        Ok(())
+    }
+
+    /// 문서 하나의 작업 스레드를 끝내러 보낸다(`save`면 남은 저장을 하고). 목록에서는 이미 뺐다.
+    fn retire(&self, inner: &mut Inner, entry: Entry, save: bool) {
         entry.shared.close();
-        drop(entry.jobs);
+        self.ctx.unregister(&entry.id);
+        entry.save.update(|g| g.closing = true);
+        match entry.jobs {
+            Some(jobs) => {
+                entry.shared.queued.fetch_add(1, Ordering::SeqCst);
+                if jobs.send(Job::Finish { save }).is_err() {
+                    // 스레드가 이미 끝났다(패닉 등). 끝날 때 `finished`를 적었다.
+                    entry.shared.queued.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            None => entry.save.update(|g| g.finished = true),
+        }
         if let Some(handle) = entry.thread {
             inner.retired.push(handle);
         }
-        inner.reap();
-        Ok(())
+        inner.closing.retain(|d| !d.lock().finished);
+        inner.closing.push(entry.save);
     }
 
     /// 열기가 끝나거나(준비·실패) `timeout`이 지날 때까지 기다리고 그때의 요약을 준다.
@@ -303,53 +631,84 @@ impl DocManager {
         &self,
         inner: &mut Inner,
         name: String,
-        identity: Option<(FileIdentity, PathBuf)>,
+        location: Option<Location>,
         source: Source,
     ) -> DocSummary {
         inner.next_id += 1;
         let id = format!("d{}", inner.next_id);
         let shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
+        let save = SaveDoc::new(location);
+        let (jobs, thread) = self.spawn_worker(inner, &id, &name, &shared, &save, source);
+        let entry = Entry { id, name, started: Instant::now(), shared, save, jobs, thread };
+        let summary = entry.summary(false);
+        inner.docs.push(entry);
+        summary
+    }
+
+    /// 작업 스레드를 띄우고 저장 일정 명부에 넣는다. 같은 파일을 닫는 중인 문서가 있으면 그 저장을 기다리게 한다.
+    fn spawn_worker(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        name: &str,
+        shared: &Arc<DocShared>,
+        save: &Arc<SaveDoc>,
+        source: Source,
+    ) -> (Option<Sender<Job>>, Option<JoinHandle<()>>) {
+        inner.closing.retain(|d| !d.lock().finished);
+        let wait_for = match &source {
+            Source::Path(canonical) => inner
+                .closing
+                .iter()
+                .find(|d| d.location().is_some_and(|loc| &loc.canonical == canonical))
+                .cloned(),
+            Source::Bytes(_) => None,
+        };
         let (tx, rx) = channel();
         let spec = WorkerSpec {
-            id: id.clone(),
-            name: name.clone(),
+            id: id.to_string(),
+            name: name.to_string(),
             source,
             shared: shared.clone(),
             gate: self.gate.clone(),
             hook: self.hook.clone(),
             jobs: rx,
             alive: AliveGuard::new(&self.alive),
+            save: save.clone(),
+            ctx: self.ctx.clone(),
+            wait_for,
         };
-        let (jobs, thread) = match worker::spawn(spec) {
-            Ok(handle) => (Some(tx), Some(handle)),
+        match worker::spawn(spec) {
+            Ok(handle) => {
+                self.ctx.register(Registered {
+                    id: id.to_string(),
+                    doc: save.clone(),
+                    shared: shared.clone(),
+                    jobs: tx.clone(),
+                });
+                (Some(tx), Some(handle))
+            }
             Err(e) => {
                 eprintln!("빛글: 문서 {id}의 작업 스레드를 만들지 못함: {e}");
                 shared.set(Phase::Failed(ErrorCode::EngineGone));
+                save.update(|g| g.finished = true);
                 (None, None)
             }
-        };
-        let (identity, canonical) = match identity {
-            Some((identity, canonical)) => (Some(identity), Some(canonical)),
-            None => (None, None),
-        };
-        let entry =
-            Entry { id, name, identity, canonical, started: Instant::now(), shared, jobs, thread };
-        let summary = entry.summary(false);
-        inner.docs.push(entry);
-        summary
+        }
     }
 
     fn add_failed(&self, name: String, code: ErrorCode) -> DocSummary {
         let mut inner = self.lock();
         inner.reap();
         inner.next_id += 1;
+        let save = SaveDoc::new(None);
+        save.update(|g| g.finished = true);
         let entry = Entry {
             id: format!("d{}", inner.next_id),
             name,
-            identity: None,
-            canonical: None,
             started: Instant::now(),
             shared: Arc::new(DocShared::new(Phase::Failed(code))),
+            save,
             jobs: None,
             thread: None,
         };
@@ -364,19 +723,25 @@ impl DocManager {
         id: &str,
         page: Option<u32>,
     ) -> Result<(Sender<Job>, Arc<DocShared>), ErrorCode> {
+        let h = self.handle(id, page)?;
+        Ok((h.jobs, h.shared))
+    }
+
+    fn handle(&self, id: &str, page: Option<u32>) -> Result<Handle, ErrorCode> {
         let inner = self.lock();
         let entry = inner.find(id)?;
-        match entry.shared.phase() {
-            Phase::Ready { pages, .. } => {
+        let format = match entry.shared.phase() {
+            Phase::Ready { pages, format, .. } => {
                 if page.is_some_and(|p| p as usize >= pages.len()) {
                     return Err(ErrorCode::PageOutOfRange);
                 }
+                format
             }
             Phase::Opening(_) => return Err(ErrorCode::NotReady),
             Phase::Failed(code) => return Err(code),
-        }
-        let sender = entry.jobs.clone().ok_or(ErrorCode::EngineGone)?;
-        Ok((sender, entry.shared.clone()))
+        };
+        let jobs = entry.jobs.clone().ok_or(ErrorCode::EngineGone)?;
+        Ok(Handle { jobs, shared: entry.shared.clone(), save: entry.save.clone(), format })
     }
 
     /// 작업 하나를 보내고 답을 기다린다. 잠금은 보내기 전에 놓는다.
@@ -433,10 +798,12 @@ fn gone_code(shared: &DocShared) -> ErrorCode {
 
 impl Drop for DocManager {
     /// 남은 문서의 작업을 멈추게 한다. 스레드는 기다리지 않는다(느린 열기가 앱 종료를 막지 않게).
+    /// 저장하지 않는다(앱 종료는 먼저 `flush_all`을 부른다). 저장 일정 스레드는 멈추고 저장 스레드는 남은 일을 끝내고 끝난다.
     fn drop(&mut self) {
         for e in &self.lock().docs {
             e.shared.close();
         }
+        self.ctx.shutdown();
     }
 }
 
