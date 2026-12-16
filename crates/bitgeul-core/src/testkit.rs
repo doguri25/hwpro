@@ -847,3 +847,75 @@ pub fn webp_header_bytes() -> Vec<u8> {
     v.extend_from_slice(&[0u8; 22]);
     v
 }
+
+// ---- M3d 글자·문단 모양 시험 문서 ----
+
+/// `format_fixture`의 모형(내보내기 전).
+fn build_format() -> DocumentCore {
+    let mut doc = blank();
+    push_paragraphs(
+        &mut doc,
+        &["첫 문단 글", "하나둘셋넷다섯", "둘째 문단 글", "셋째 문단 글", "가\u{0301}나😀다", "다섯째 문단", ""],
+    );
+    // 빈 문단 6을 표 문단으로 바꾸고 그 아래 빈 문단을 하나 더 만든다(`EditFixture::Table`과 같은 길).
+    doc.create_table_native(0, 6, 0, 2, 2).expect("표 만들기");
+    // 칸 0: 칸 문단 셋.
+    doc.insert_text_in_cell_by_path(0, 6, &[(0, 0, 0)], 0, "칸 첫째").expect("칸 글");
+    doc.split_paragraph_in_cell_by_path(0, 6, &[(0, 0, 0)], 4, None).expect("칸 나누기");
+    doc.insert_text_in_cell_by_path(0, 6, &[(0, 0, 1)], 0, "칸 둘째").expect("칸 글");
+    doc.split_paragraph_in_cell_by_path(0, 6, &[(0, 0, 1)], 4, None).expect("칸 나누기");
+    doc.insert_text_in_cell_by_path(0, 6, &[(0, 0, 2)], 0, "칸 셋째").expect("칸 글");
+    for (cell, text) in [(1usize, "칸2"), (2, "칸3"), (3, "칸4")] {
+        doc.insert_text_in_cell_by_path(0, 6, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    // 칸 1 안, "칸2" 뒤에 1×1 표를 만든다.
+    doc.create_table_in_cell_by_path_native(0, 6, &[(0, 1, 0)], 2, 1, 1, None, None, false)
+        .expect("칸 안 표 만들기");
+    doc.insert_text_in_cell_by_path(0, 6, &[(0, 1, 1), (0, 0, 0)], 0, "안칸 글")
+        .expect("안쪽 칸 글");
+    let after = doc.get_paragraph_count_native(0).expect("문단 수");
+    doc.insert_text_native(0, after - 1, 0, "표 뒤 문단").expect("표 뒤 글");
+    doc
+}
+
+/// 모양 명령 시험 문서(1쪽, 구역 0). `hwpx`면 hwpx로 내보낸다. 번호는 `tests/format_edit.rs`
+/// `format_fixture_layout`이 다시 열어 확인한다.
+/// - 문단 0~5: "첫 문단 글"(구역·단 정의 컨트롤 0·1), "하나둘셋넷다섯", "둘째 문단 글", "셋째 문단 글",
+///   "가\u{0301}나😀다"(스칼라 5개: 가, 결합 악센트, 나, 😀, 다 → 결합 글자 둘째 자리 1, 😀 자리 3),
+///   "다섯째 문단".
+/// - 문단 6: 2×2 표(컨트롤 0, 글 없음).
+///   - 칸 0: 칸 문단 셋 "칸 첫째"·"칸 둘째"·"칸 셋째" → `cell: [{control:0, cell:0, para:n}]`.
+///   - 칸 1: 칸 문단 0 "칸2", 칸 문단 1 = 안쪽 1×1 표 문단, 칸 문단 2 빈 문단.
+///     안쪽 칸 글 "안칸 글" → `cell: [{control:0, cell:1, para:1}, {control:0, cell:0, para:0}]`.
+///   - 칸 2·3: "칸3"·"칸4".
+/// - 문단 7: "표 뒤 문단".
+///
+/// 스타일·글자 모양은 rhwp 빈 문서 그대로다(스타일 목록은 빈 문서 서식 것: 바탕글·본문·개요 1… 와 글자 스타일).
+pub fn format_fixture(hwpx: bool) -> Vec<u8> {
+    let doc = build_format();
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 열린 문단과 잠긴 문단이 번갈아 드는 1쪽 문서(`hwp_fixture(1)`과 글이 같다, 문단 10개).
+/// 홀수 문단(1·3·5·7·9)이 잠기고 짝수 문단이 열린다. 잠그는 손잡이는 `locked_hwp_fixture`(hwp, PARA_HEADER 22바이트)·
+/// `locked_hwpx_fixture`(hwpx, `charStyleIDRef`)와 같다.
+pub fn locked_format_fixture(hwpx: bool) -> Vec<u8> {
+    if hwpx {
+        return lock_hwpx_paras(&hwpx_fixture(1), |i| i % 2 == 1);
+    }
+    use crate::preserve::records::{parse_recs, units};
+
+    rewrite_hwp_section0(hwp_fixture(1), |mut sec| {
+        let n = units(&parse_recs(&sec).expect("레코드")).len();
+        // 뒤에서부터 줄여 앞 단위의 자리가 밀리지 않게 한다.
+        for k in (1..n).rev().filter(|k| k % 2 == 1) {
+            let start = units(&parse_recs(&sec).expect("레코드"))[k].start;
+            sec = shrink_para_header(&sec, start);
+        }
+        sec
+    })
+}

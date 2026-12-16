@@ -37,6 +37,9 @@ pub use cache::{RhwpCacheBudget, SvgCache};
 #[doc(hidden)]
 pub use edit::{AppliedView, PieceView, UndoView};
 pub use error::{classify_open_error, precheck_format, EngineError};
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub use format::set_font_addable_for_test;
 pub use journal::{EditJournal, JournalSnapshot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
@@ -350,13 +353,13 @@ impl DocEngine {
         self.begin_batch()?;
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
+        let mut skipped = 0u32;
         for (i, cmd) in cmds.iter().enumerate() {
             match self.exec_one(i, cmd, &base) {
-                Ok(applied) => {
-                    caret = applied.caret.clone();
-                    if !edit::is_noop(&applied.forward) {
-                        done.push(applied);
-                    }
+                Ok(step) => {
+                    caret = step.caret;
+                    skipped += step.skipped;
+                    done.extend(step.applied);
                 }
                 Err(e) => {
                     let rolled_back = self.roll_back(&done, &before);
@@ -381,11 +384,13 @@ impl DocEngine {
             self.last_applied = done.iter().map(Applied::view).collect();
         }
         if done.is_empty() {
-            // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`). 문서·지도가 그대로이므로
-            // 기록하지 않고 수정 번호도 올리지 않는다(빈 묶음이 되돌리기 한 번을 헛되게 쓰지 않게).
+            // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`, 같은 값을 다시 입힌 모양
+            // 명령). 문서·지도가 그대로이므로 기록하지 않고 수정 번호도 올리지 않는다(빈 묶음이 되돌리기 한 번을
+            // 헛되게 쓰지 않게).
             self.journal.restore(&before);
             let mut r = self.edit_result(caret);
             r.picture = picture::target_of(first).cloned();
+            r.skipped = skipped;
             return Ok(r);
         }
         let after = self.journal.snapshot(&sections);
@@ -410,15 +415,29 @@ impl DocEngine {
         }
         let mut r = self.edit_result(caret);
         r.picture = picture;
+        r.skipped = skipped;
         Ok(r)
     }
 
     /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
-    fn exec_one(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Applied, EngineError> {
+    /// 모양 명령은 잠긴 문단을 건너뛰고 실행한다(`exec_format`).
+    fn exec_one(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
         if index > 0 {
             edit::validate(&self.core, cmd)?;
         }
+        if format::is_format_cmd(cmd) {
+            return self.exec_format(index, cmd, base);
+        }
         self.check_locks(base, cmd)?;
+        self.injected_failure(index)?;
+        let a = picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?;
+        let caret = a.caret.clone();
+        let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
+        Ok(Step { applied, caret, skipped: 0 })
+    }
+
+    /// 시험 고리: `fail_after_for_test(n)`이면 명령 n개를 실행한 뒤 실패를 흉내 낸다(한 번만).
+    fn injected_failure(&mut self, index: usize) -> Result<(), EngineError> {
         #[cfg(feature = "testkit")]
         if let Some(n) = self.fail_after {
             if index >= n {
@@ -426,7 +445,59 @@ impl DocEngine {
                 return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
             }
         }
-        picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)
+        let _ = index;
+        Ok(())
+    }
+
+    /// 모양 명령 하나(계획 "모양 모형 — 잠금"): 입힐 문단마다 `lock_queries`와 같은 질문(`Need::Text`)으로 잠김을
+    /// 묻고, 잠긴 문단을 뺀 이어진 무리마다 `format::exec_targets`를 부른다. 잠긴 문단 수는 `skipped`다.
+    /// 입힐 문단이 있는데 모두 잠겼으면 `PART_LOCKED`(아무것도 바꾸지 않는다). 같은 값이라 바뀌지 않은 무리는
+    /// 기록하지 않는다(`Executed::Unchanged`). 중간 무리가 실패하면 이 명령이 바꾼 무리를 되돌리고 그 오류로 답한다.
+    fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        let mut groups: Vec<Vec<format::Target>> = Vec::new();
+        let mut open_run = false;
+        let mut skipped = 0u32;
+        let mut first_locked: Option<TextPos> = None;
+        for t in format::targets(&self.core, cmd)? {
+            #[cfg(feature = "testkit")]
+            let locked = !self.skip_locks && self.pos_locked(base, &t.pos, Need::Text);
+            #[cfg(not(feature = "testkit"))]
+            let locked = self.pos_locked(base, &t.pos, Need::Text);
+            if locked {
+                skipped += 1;
+                first_locked.get_or_insert(t.pos);
+                open_run = false;
+                continue;
+            }
+            match groups.last_mut() {
+                Some(g) if open_run => g.push(t),
+                _ => groups.push(vec![t]),
+            }
+            open_run = true;
+        }
+        if groups.is_empty() {
+            if let Some(p) = first_locked {
+                let o = self.orig_para(p.section, p.para).ok().flatten().unwrap_or(p.para);
+                return Err(EngineError::part_locked(p.section, o));
+            }
+        }
+        self.injected_failure(index)?;
+        let mut applied: Vec<Applied> = Vec::with_capacity(groups.len());
+        for g in &groups {
+            match format::exec_targets(&mut self.core, &mut self.journal, cmd, g) {
+                Ok((a, format::Executed::Changed)) => applied.push(a),
+                Ok((_, format::Executed::Unchanged)) => {}
+                Err(e) => {
+                    for a in applied.iter().rev() {
+                        if let Err(ue) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
+                            eprintln!("빛글: 실패한 모양 명령 되돌리기 실패: {}", ue.detail);
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(Step { applied, caret: edit::positions(cmd).pop().unwrap_or_else(|| edit::start_pos(cmd)), skipped })
     }
 
     /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
@@ -744,6 +815,14 @@ impl DocEngine {
     }
 }
 
+/// 요청 안 명령 하나를 실행한 결과. `applied`는 기록할 것(할 일 없는 명령·바뀌지 않은 모양 무리는 빠진다),
+/// `skipped`는 모양 명령이 건너뛴 잠긴 문단 수.
+struct Step {
+    applied: Vec<Applied>,
+    caret: TextPos,
+    skipped: u32,
+}
+
 /// 명령이 묻는 (지금 자리, 열림). `check_locks`가 하나씩 `pos_locked`로 묻는다(계획 "규약 — 엔진" 표).
 ///
 /// 글만 바꾸는 명령(넣기, 컨트롤 자리를 지우지 않는 한 문단 지우기·바꾸기)은 그 문단의 `Text`, 그 밖
@@ -790,10 +869,16 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect())
         }
-        // 모양 명령(M3d)의 문단별 잠금 건너뛰기는 T2가 `engine/format.rs`에서 채운다. 지금은 위치만 묻는다.
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
-            Ok(edit::positions(cmd).into_iter().map(|p| (p, Need::Text)).collect())
+        // 모양 명령(M3d)은 입힐 문단마다 그 문단 글 자리를 묻는다(Inner 병합이 문단 머리·글자 모양 구간을 통째로
+        // 가져온다, M3a 계획 64-70행). `apply`는 이 질문으로 실패하지 않고 잠긴 문단을 건너뛴다(`exec_format`).
+        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } => {
+            Ok(format::targets(core, cmd)?.into_iter().map(|t| (t.pos, Need::Text)).collect())
         }
+        // 스타일은 단위 줄 배치를 버려야 하므로 품은 최상위 문단을 통째로 묻는다(T3가 건너뛰기로 연다).
+        EditCmd::ApplyStyle { .. } => Ok(format::targets(core, cmd)?
+            .into_iter()
+            .map(|t| (top_para(&t.pos), Need::Whole))
+            .collect()),
     }
 }
 
