@@ -18,7 +18,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::caret::{cmp_pos, same_container};
 use super::cell;
 use super::error::EngineError;
-use super::format::{self, ParaSave};
+use super::format::{self, Saves};
 use super::journal::EditJournal;
 use super::picture;
 use crate::protocol::{EditCmd, PicRef, TextPos};
@@ -45,7 +45,7 @@ pub(crate) enum Undo {
     PicRestore { section: u32, frag: u32, marks: picture::LayoutMarks, inserted: Option<PicRef> },
     /// 모양 명령 되돌리기(M3d, `format.rs`): 명령 **전에** 잡은 문단마다의 글자 모양 구간·문단 모양 id·스타일 id.
     /// 거꾸로 차례로 지금 값과 다른 것만 되살린다. 문단들은 한 그릇 안의 이어진 무리다.
-    Restyle { saves: Vec<ParaSave> },
+    Restyle { saves: Saves },
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,

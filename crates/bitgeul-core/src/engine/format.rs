@@ -9,12 +9,18 @@
 //! - 잠긴 문단은 `DocEngine`(engine/mod.rs `exec_format`)이 걸러 낸다. 걸러 낸 자리에서 무리가 끊기므로
 //!   열린 무리마다 `Applied` 하나다. 무리의 `forward`는 그 무리만 덮는 명령이어서 다시 하기(앞 명령을
 //!   다시 실행)도 잠긴 문단을 건드리지 않는다.
-//! - 되돌리기(`Undo::Restyle`)는 거꾸로 차례로 문단마다 구간·문단 모양 id·스타일 id를 지금 값과 다를 때만
-//!   되살린다(같은 값을 다시 입히면 rhwp가 줄 배치를 다시 재므로).
+//! - 되돌리기(`Undo::Restyle`)는 입히기 **전에** 갈무리한 모형 값(`LayoutSave`)을 그대로 되살린다: 모양을 입힐
+//!   최상위 문단(칸이면 그 칸을 품은 최상위 문단) 전체와, 명령 때문에 줄 배치가 바뀐 다른 문단들의 줄 배치다.
+//!   rhwp는 크기·줄 간격 따위를 입히면 그 문단을 다시 재고 뒤 문단들의 줄 세로 자리를 민다. 받은 파일의 줄 배치는
+//!   한컴이 잰 값이라 rhwp가 다시 재어서는 같은 수가 나오지 않으므로, 되돌리기는 다시 재지 않고 잡아 둔 값을
+//!   넣는다(그래야 되돌린 뒤 저장이 받은 바이트와 같다). 갈무리는 입힌 문단과 줄 배치가 실제로 바뀐 문단 것만
+//!   남긴다. 같은 값이어서 기록하지 않는 명령(`Executed::Unchanged`)과 중간에 실패한 명령도 같은 길로 되살린다.
 //! - `ApplyStyle`과 번호·글머리표·수준(`ParaProps.head`)은 `engine/style.rs`가 판단·실행한다(T3). 이 둘은
 //!   문단마다 rhwp를 부르기 **전에** 지금 값과 견주어 같으면 그 문단을 건드리지 않는다(`plan_one`).
 
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::{CellGrid, LineSeg, Paragraph, SpaceMetric};
+use rhwp::model::table::Table;
 use rhwp::{DocumentCore, HwpError};
 use serde_json::{json, Map, Value};
 
@@ -41,6 +47,237 @@ pub(crate) struct ParaSave {
     pub runs: String,
     pub para_shape: u16,
     pub style: u8,
+}
+
+/// 모양 명령 하나의 되돌리기 값: 문단마다의 값(`ParaSave`, 무엇을 바꿨는지 견주기·시험 보기)과 입히기 전 모형
+/// 갈무리(`LayoutSave`, 되돌리기는 이것으로 한다). 할 일이 없던 명령은 둘 다 비었다.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Saves {
+    pub paras: Vec<ParaSave>,
+    pub layout: Option<Box<LayoutSave>>,
+}
+
+impl std::ops::Deref for Saves {
+    type Target = [ParaSave];
+    fn deref(&self) -> &[ParaSave] {
+        &self.paras
+    }
+}
+
+/// 문단 하나의 줄 배치 값: 저장 줄(`line_segs`)과 rhwp가 줄을 다시 잴 때 함께 바꾸는 배치 표지들.
+/// 직렬화에 쓰이는 것(`line_segs`·`source_line_seg_vertical_pos` 등)과 조판만 쓰는 표지를 모두 담는다.
+#[derive(Debug, Clone, PartialEq)]
+struct Frame {
+    line_segs: Vec<LineSeg>,
+    hwp3_saved_space_corrections: Vec<(u32, i16)>,
+    layout_space_metrics: Vec<(u32, SpaceMetric)>,
+    layout_object_projection: bool,
+    layout_float_band: bool,
+    layout_only_fill_lines: usize,
+    source_line_seg_vertical_pos: Option<Vec<i32>>,
+    rebuilt_source_line_frame: bool,
+    layout_stored_first_origin: Option<i32>,
+    layout_rebased_body_axis: bool,
+    layout_cell_grid: Option<CellGrid>,
+    stored_text_partition_dirty: bool,
+    cell_format_vpos_dirty: bool,
+    cell_vpos_reset: Option<bool>,
+    stored_flow_shifted: bool,
+    cell_lines_edited: bool,
+}
+
+impl Frame {
+    fn of(p: &Paragraph) -> Frame {
+        Frame {
+            line_segs: p.line_segs.clone(),
+            hwp3_saved_space_corrections: p.hwp3_saved_space_corrections.clone(),
+            layout_space_metrics: p.layout_space_metrics.clone(),
+            layout_object_projection: p.layout_object_projection,
+            layout_float_band: p.layout_float_band,
+            layout_only_fill_lines: p.layout_only_fill_lines,
+            source_line_seg_vertical_pos: p.source_line_seg_vertical_pos.clone(),
+            rebuilt_source_line_frame: p.rebuilt_source_line_frame,
+            layout_stored_first_origin: p.layout_stored_first_origin,
+            layout_rebased_body_axis: p.layout_rebased_body_axis,
+            layout_cell_grid: p.layout_cell_grid,
+            stored_text_partition_dirty: p.stored_text_partition_dirty,
+            cell_format_vpos_dirty: p.cell_format_vpos_dirty,
+            cell_vpos_reset: p.cell_vpos_reset,
+            stored_flow_shifted: p.stored_flow_shifted,
+            cell_lines_edited: p.cell_lines_edited,
+        }
+    }
+
+    /// `Frame::of`와 같은 값인가(잡지 않고 견준다: 구역 전체를 볼 때 줄 배치를 베끼지 않게).
+    fn same(&self, p: &Paragraph) -> bool {
+        self.line_segs == p.line_segs
+            && self.hwp3_saved_space_corrections == p.hwp3_saved_space_corrections
+            && self.layout_space_metrics == p.layout_space_metrics
+            && self.layout_object_projection == p.layout_object_projection
+            && self.layout_float_band == p.layout_float_band
+            && self.layout_only_fill_lines == p.layout_only_fill_lines
+            && self.source_line_seg_vertical_pos == p.source_line_seg_vertical_pos
+            && self.rebuilt_source_line_frame == p.rebuilt_source_line_frame
+            && self.layout_stored_first_origin == p.layout_stored_first_origin
+            && self.layout_rebased_body_axis == p.layout_rebased_body_axis
+            && self.layout_cell_grid == p.layout_cell_grid
+            && self.stored_text_partition_dirty == p.stored_text_partition_dirty
+            && self.cell_format_vpos_dirty == p.cell_format_vpos_dirty
+            && self.cell_vpos_reset == p.cell_vpos_reset
+            && self.stored_flow_shifted == p.stored_flow_shifted
+            && self.cell_lines_edited == p.cell_lines_edited
+    }
+
+    fn put(&self, p: &mut Paragraph) {
+        let f = self.clone();
+        p.line_segs = f.line_segs;
+        p.hwp3_saved_space_corrections = f.hwp3_saved_space_corrections;
+        p.layout_space_metrics = f.layout_space_metrics;
+        p.layout_object_projection = f.layout_object_projection;
+        p.layout_float_band = f.layout_float_band;
+        p.layout_only_fill_lines = f.layout_only_fill_lines;
+        p.source_line_seg_vertical_pos = f.source_line_seg_vertical_pos;
+        p.rebuilt_source_line_frame = f.rebuilt_source_line_frame;
+        p.layout_stored_first_origin = f.layout_stored_first_origin;
+        p.layout_rebased_body_axis = f.layout_rebased_body_axis;
+        p.layout_cell_grid = f.layout_cell_grid;
+        p.stored_text_partition_dirty = f.stored_text_partition_dirty;
+        p.cell_format_vpos_dirty = f.cell_format_vpos_dirty;
+        p.cell_vpos_reset = f.cell_vpos_reset;
+        p.stored_flow_shifted = f.stored_flow_shifted;
+        p.cell_lines_edited = f.cell_lines_edited;
+    }
+}
+
+/// 모양 명령 전 구역 모형 갈무리. `hosts`는 모양을 입힐 최상위 문단들(이어진 무리, 칸이면 그 칸을 품은 문단 하나)의
+/// 입히기 전 값 전체, `frames`는 그 밖의 문단 가운데 명령 때문에 줄 배치가 바뀐 문단들의 입히기 전 줄 배치다.
+/// `count`는 잡을 때 구역의 문단 수(되살릴 때 같아야 한다).
+#[derive(Clone)]
+pub(crate) struct LayoutSave {
+    section: u32,
+    count: usize,
+    hosts: Vec<(usize, Paragraph)>,
+    frames: Vec<(usize, Frame)>,
+}
+
+impl std::fmt::Debug for LayoutSave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hosts: Vec<usize> = self.hosts.iter().map(|(i, _)| *i).collect();
+        let frames: Vec<usize> = self.frames.iter().map(|(i, _)| *i).collect();
+        f.debug_struct("LayoutSave")
+            .field("section", &self.section)
+            .field("count", &self.count)
+            .field("hosts", &hosts)
+            .field("frames", &frames)
+            .finish()
+    }
+}
+
+impl PartialEq for LayoutSave {
+    fn eq(&self, o: &Self) -> bool {
+        // rhwp `Paragraph`는 `PartialEq`가 없다. 시험 보기에만 쓰이므로 `Debug` 글로 견준다.
+        self.section == o.section
+            && self.count == o.count
+            && self.frames == o.frames
+            && self.hosts.len() == o.hosts.len()
+            && self.hosts.iter().zip(&o.hosts).all(|(a, b)| a.0 == b.0 && format!("{:?}", a.1) == format!("{:?}", b.1))
+    }
+}
+
+/// 모양을 입히는 동안의 갈무리: 입히기 전 `hosts`와 구역 모든 문단의 줄 배치(입힌 뒤 견주어 바뀐 것만 남긴다).
+struct Pending {
+    section: u32,
+    count: usize,
+    hosts: Vec<(usize, Paragraph)>,
+    before: Vec<Frame>,
+}
+
+impl Pending {
+    /// 구역 `section`의 최상위 문단 `first..=last`를 모양 대상으로 잡는다. 미뤄 둔 칸 줄 자리는 먼저 맞춘다
+    /// (`document_mut`가 rhwp `flush_cell_format_vpos`를 부른다).
+    fn begin(core: &mut DocumentCore, section: u32, first: usize, last: usize) -> Result<Pending, EngineError> {
+        let sec = core.document_mut().sections.get(section as usize).ok_or_else(EngineError::bad_position)?;
+        let hosts = sec
+            .paragraphs
+            .get(first..=last)
+            .ok_or_else(EngineError::bad_position)?
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (first + k, p.clone()))
+            .collect();
+        let before = sec.paragraphs.iter().map(Frame::of).collect();
+        Ok(Pending { section, count: sec.paragraphs.len(), hosts, before })
+    }
+
+    /// 입힌 뒤: 대상 밖 문단 가운데 줄 배치가 바뀐 것만 남긴다.
+    fn finish(self, core: &mut DocumentCore) -> LayoutSave {
+        let Pending { section, count, hosts, before } = self;
+        let (first, last) = (hosts.first().map_or(0, |h| h.0), hosts.last().map_or(0, |h| h.0));
+        let frames = match core.document_mut().sections.get(section as usize) {
+            Some(sec) if sec.paragraphs.len() == count => before
+                .into_iter()
+                .zip(&sec.paragraphs)
+                .enumerate()
+                .filter(|(i, (f, p))| !(first..=last).contains(i) && !f.same(p))
+                .map(|(i, (f, _))| (i, f))
+                .collect(),
+            // 문단 수가 바뀌는 모양 명령은 없다. 그래도 바뀌었으면 모두 둔다(되살리기가 문단 수를 보고 거절한다).
+            _ => before.into_iter().enumerate().filter(|(i, _)| !(first..=last).contains(i)).collect(),
+        };
+        LayoutSave { section, count, hosts, frames }
+    }
+}
+
+impl LayoutSave {
+    /// 잡아 둔 값을 되살린다: 대상 문단은 통째로(표는 rhwp가 상자 주소로 기억하는 것이 있어 상자를 그대로 두고 안만
+    /// 바꾼다), 그 밖의 문단은 줄 배치만. 그다음 rhwp 파생 상태(스타일 해석·문단 조합)를 줄을 다시 재지 않고 맞춘다
+    /// (`refresh_section_native`, 배치 안이면 쪽 나누기는 배치 끝에서). 문단 수가 다르면 아무것도 바꾸지 않고 Err.
+    fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        let sec = core.document_mut().sections.get_mut(self.section as usize).ok_or_else(EngineError::bad_position)?;
+        if sec.paragraphs.len() != self.count {
+            return Err(EngineError::edit_failed("되돌리기: 모양 명령 뒤 문단 수가 다름"));
+        }
+        for (i, saved) in &self.hosts {
+            if let Some(live) = sec.paragraphs.get_mut(*i) {
+                put_paragraph(live, saved);
+            }
+        }
+        for (i, f) in &self.frames {
+            if let Some(live) = sec.paragraphs.get_mut(*i) {
+                f.put(live);
+            }
+        }
+        sec.raw_stream = None;
+        core.refresh_section_native(self.section as usize).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"))
+    }
+}
+
+/// `live`를 `saved` 값으로 바꾸되 표 상자(`Box<Table>`)는 `live` 것을 그대로 쓴다(안쪽 표까지).
+fn put_paragraph(live: &mut Paragraph, saved: &Paragraph) {
+    let mut fresh = saved.clone();
+    let mut old = std::mem::take(&mut live.controls);
+    for (n, o) in fresh.controls.iter_mut().zip(old.iter_mut()) {
+        if let (Control::Table(nt), Control::Table(ot)) = (n, o) {
+            put_table(ot, nt);
+            std::mem::swap(nt, ot);
+        }
+    }
+    *live = fresh;
+}
+
+/// `live` 상자에 `saved` 값을 넣는다. 안쪽 표 상자는 `live` 것을 옮겨 쓴다. `saved`에는 쓰지 않을 값이 남는다.
+fn put_table(live: &mut Table, saved: &mut Table) {
+    for (sc, lc) in saved.cells.iter_mut().zip(live.cells.iter_mut()) {
+        for (sp, lp) in sc.paragraphs.iter_mut().zip(lc.paragraphs.iter_mut()) {
+            for (n, o) in sp.controls.iter_mut().zip(lp.controls.iter_mut()) {
+                if let (Control::Table(nt), Control::Table(ot)) = (n, o) {
+                    put_table(ot, nt);
+                    std::mem::swap(nt, ot);
+                }
+            }
+        }
+    }
+    std::mem::swap(live, saved);
 }
 
 /// 모양 명령을 실행해 보니 문서가 바뀌었는가. `Unchanged`면 기록하지 않고 수정 번호도 올리지 않는다.
@@ -414,8 +651,8 @@ pub(crate) fn exec_targets(
 ) -> Result<(Applied, Executed), EngineError> {
     let forward = forward_of(cmd, targets);
     let caret = caret_of(&forward);
-    let Some(first) = targets.first() else {
-        let undo = Undo::Restyle { saves: Vec::new() };
+    let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
+        let undo = Undo::Restyle { saves: Saves::default() };
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
     };
     check_doc(core, cmd, font_addable)?;
@@ -428,21 +665,24 @@ pub(crate) fn exec_targets(
     let jobs = targets.iter().map(|t| plan_one(core, cmd, t, &shared)).collect::<Result<Vec<_>, _>>()?;
     if jobs.iter().all(Option::is_none) {
         // 모두 이미 그 값이다. 모형도 편집 지도도 건드리지 않는다.
-        let undo = Undo::Restyle { saves: Vec::new() };
+        let undo = Undo::Restyle { saves: Saves::default() };
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
     }
     let saves = targets.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
-    for (k, (t, job)) in targets.iter().zip(&jobs).enumerate() {
+    // 대상은 한 그릇 안의 이어진 문단이다: 본문이면 최상위 문단 first..=last, 칸이면 그 칸을 품은 최상위 문단 하나.
+    let pending = Pending::begin(core, first.pos.section, first.pos.para as usize, last.pos.para as usize)?;
+    for (t, job) in targets.iter().zip(&jobs) {
         let Some(json) = job else { continue };
         if let Err(e) = apply_one(core, cmd, t, json) {
-            // 이미 바꾼 문단(0..=k, k는 일부 바뀌었을 수 있다)을 되살린다.
-            if let Err(re) = restore(core, &saves[..=k]) {
+            // 이미 바꾼 문단(일부 바뀌었을 수 있다)과 그 때문에 줄 배치가 바뀐 문단을 입히기 전으로 되살린다.
+            if let Err(re) = pending.finish(core).put(core) {
                 eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
             }
             return Err(e);
         }
     }
+    let layout = pending.finish(core);
     let mut executed = Executed::Unchanged;
     for s in &saves {
         if capture(core, &s.at)? != *s {
@@ -450,6 +690,11 @@ pub(crate) fn exec_targets(
             break;
         }
     }
+    if executed == Executed::Unchanged {
+        // 값은 같지만 rhwp가 줄 배치를 다시 쟀을 수 있다(크기 같은 값 등). 기록하지 않으므로 모형도 입히기 전으로.
+        layout.put(core)?;
+    }
+    let saves = Saves { paras: saves, layout: Some(Box::new(layout)) };
     Ok((Applied { forward, undo: Undo::Restyle { saves }, caret }, executed))
 }
 
@@ -466,7 +711,8 @@ pub(crate) fn exec_plain(
     exec_targets(core, journal, cmd, &all, true).map(|(a, _)| a)
 }
 
-/// 잡아 둔 값으로 되살린다(거꾸로 차례, 지금 값과 다른 것만).
+/// 잡아 둔 문단 값으로 되살린다(거꾸로 차례, 지금 값과 다른 것만). 모형 갈무리(`LayoutSave`)를 쓸 수 없을 때만
+/// 쓰는 길이다(줄 배치는 rhwp가 다시 잰 값이 된다).
 fn restore(core: &mut DocumentCore, saves: &[ParaSave]) -> Result<(), EngineError> {
     for s in saves.iter().rev() {
         let now = capture(core, &s.at)?;
@@ -503,7 +749,6 @@ fn restore(core: &mut DocumentCore, saves: &[ParaSave]) -> Result<(), EngineErro
 
 /// 문단 스타일 id를 모형에서 직접 바꾼다.
 fn set_style_id(core: &mut DocumentCore, at: &TextPos, style: u8) -> Result<(), EngineError> {
-    use rhwp::model::control::Control;
     let doc = core.document_mut();
     let section = doc.sections.get_mut(at.section as usize).ok_or_else(EngineError::bad_position)?;
     let mut p = section.paragraphs.get_mut(at.para as usize).ok_or_else(EngineError::bad_position)?;
@@ -522,17 +767,25 @@ fn set_style_id(core: &mut DocumentCore, at: &TextPos, style: u8) -> Result<(), 
     Ok(())
 }
 
-/// `Undo::Restyle` 실행: 문단마다 잡아 둔 구간·문단 모양 id·스타일 id로 되살린다. 커서는 첫 문단 처음.
+/// `Undo::Restyle` 실행: 입히기 전에 잡아 둔 모형 값(`LayoutSave`)으로 되살린다. 갈무리가 없거나 문단 수가 달라 쓸 수
+/// 없으면 문단마다 잡아 둔 구간·문단 모양 id·스타일 id로 되살린다. 커서는 첫 문단 처음.
 pub(crate) fn undo_restyle(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
-    saves: &[ParaSave],
+    saves: &Saves,
 ) -> Result<TextPos, EngineError> {
     let Some(first) = saves.first() else {
         return Err(EngineError::edit_failed("되돌리기: 빈 모양 기록"));
     };
     touch(core, journal, &first.at)?;
-    restore(core, saves)?;
+    match saves.layout.as_deref().map(|l| l.put(core)) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => {
+            eprintln!("빛글: 모양 되돌리기 갈무리를 쓸 수 없음(문단 값으로 되살림): {}", e.detail);
+            restore(core, saves)?;
+        }
+        None => restore(core, saves)?,
+    }
     Ok(first.at.clone())
 }
 
@@ -559,6 +812,40 @@ mod tests {
         assert_eq!(check_para_props(&lvl(LEVEL_MAX)), Err(ErrorCode::BadArgs));
         let fixed = ParaProps { line_spacing: Some(LineSpacing::Fixed(SIZE_MAX_HU)), ..Default::default() };
         assert_eq!(check_para_props(&fixed), Ok(()));
+    }
+
+    /// 갈무리는 문서 크기에 비례하지 않는다: 120쪽(1,200문단) 문서에서 200문단 굵게는 대상 200문단만 잡고 다른 문단의
+    /// 줄 배치는 남기지 않는다. 크기는 줄 배치가 바뀐 뒤 문단만 남긴다.
+    #[test]
+    fn layout_save_keeps_only_changed() {
+        use super::super::DocEngine;
+        let mut e = DocEngine::open(&crate::testkit::hwp_fixture(120)).unwrap();
+        let n = e.core.document().sections[0].paragraphs.len();
+        assert!(n >= 1_000, "{n}");
+        let at = |para| TextPos { section: 0, para, offset: 0, cell: Vec::new() };
+        let saved = |e: &mut DocEngine, cmd: &EditCmd| {
+            let all = targets(&e.core, cmd).unwrap();
+            e.core.begin_batch_native().unwrap();
+            let (a, _) = exec_targets(&mut e.core, &mut e.journal, cmd, &all, true).unwrap();
+            e.core.end_batch_native().unwrap();
+            let Undo::Restyle { saves } = a.undo else { panic!("모양 역연산") };
+            *saves.layout.expect("갈무리")
+        };
+        let bold = EditCmd::FormatChars {
+            start: at(0),
+            end: TextPos { offset: 3, ..at(199) },
+            props: CharProps { bold: Some(true), ..Default::default() },
+        };
+        let l = saved(&mut e, &bold);
+        assert_eq!((l.hosts.len(), l.frames.len()), (200, 0), "굵게");
+        let size = EditCmd::FormatChars {
+            start: at(n as u32 - 3),
+            end: TextPos { offset: 3, ..at(n as u32 - 3) },
+            props: CharProps { size: Some(3000), ..Default::default() },
+        };
+        let l = saved(&mut e, &size);
+        assert_eq!(l.hosts.len(), 1, "크기");
+        assert!(l.frames.len() <= 2 && l.frames.iter().all(|(i, _)| *i > n - 3), "크기: 뒤 문단만 {:?}", l);
     }
 
     #[test]
