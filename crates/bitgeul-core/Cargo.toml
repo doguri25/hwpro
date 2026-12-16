@@ -113,6 +113,10 @@ name = "m2_hancom"
 required-features = ["testkit"]
 
 [[example]]
+name = "m3a_hancom"
+required-features = ["testkit"]
+
+[[example]]
 name = "edit_perf"
 required-features = ["testkit"]
 

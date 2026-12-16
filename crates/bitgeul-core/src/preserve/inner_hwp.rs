@@ -55,18 +55,7 @@ const LINE_COUNT: Range<usize> = 16..18;
 
 /// O 단위·기준의 Inner·R1 단위 → 병합한 단위 바이트. 마디 규칙을 못 따르면 `InnerConflict`.
 /// `opt.edited_lineseg`가 Keep이 아니면 `Unsupported`.
-#[allow(dead_code)]
-pub(crate) fn merge_unit(
-    o: &[u8],
-    inner: &InnerUnit,
-    r1: &[u8],
-    at: UnitAt<'_>,
-    opt: &PreserveOptions,
-) -> Result<Vec<u8>, PreserveError> {
-    merge_unit_with(o, inner, r1, at, opt, false)
-}
-
-/// `merge_unit`에 ③(`ext`: 기준이 덧붙은 값을 가려 글을 열었다)을 더한 것. `ext`가 거짓이면 `merge_unit`과 같다.
+/// ③: `ext`(기준이 덧붙은 값을 가려 글을 열었다)가 참이면 덧붙은 값만 다른 문단 자기 부분도 되심어 받는다.
 pub(crate) fn merge_unit_with(
     o: &[u8],
     inner: &InnerUnit,
