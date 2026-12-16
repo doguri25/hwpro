@@ -1,1 +1,596 @@
-//! T6·T10가 채운다.
+//! M3a hwp 단위 안 세 갈래 병합(T6). `cargo test -p bitgeul-core --all-features --test inner_hwp`
+//!
+//! 시험 문서는 `inner_hwp_fixture`(문단·칸 번호는 `EditFixture::Table`과 같다): 표 단위(구역 0 문단 1)는 `Inner`.
+//! 모든 칸 LIST_HEADER 속성 비트 25가 켜져 있어(rhwp는 다시 쓸 때 버린다) 표 머리만 O ≠ R0'이고, 칸 3 문단 0("칸4")만
+//! 참으로 잠겼다. 칸 0은 문단 셋: "칸1", 안쪽 표를 품은 문단, 빈 문단. 단위 안 병합은 `set_capture_options_for_test`로 켠다.
+//! 저장 길은 `export_for_save` → `merge` → `verify_units` → `verify`.
+#![cfg(feature = "testkit")]
+
+use std::io::{Cursor, Write};
+
+use bitgeul_core::engine::{DocEngine, SaveSnapshot};
+use bitgeul_core::preserve::records::{
+    cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER,
+    TAG_PARA_LINE_SEG,
+};
+use bitgeul_core::preserve::tree::{hwp_tree, Node};
+use bitgeul_core::preserve::{
+    merge, text_walk, verify, verify_units, CaptureOptions, LayoutPolicy, PreserveError, PreserveOptions, UnitLock,
+    VerifyFailure,
+};
+use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::testkit::{caption_table_fixture, inner_hwp_fixture, long_table_fixture, LONG_TABLE_ROWS};
+use rhwp::DocumentCore;
+
+// ---- 도우미 ----
+
+const INNER: CaptureOptions = CaptureOptions { inner: true, top_text: false, ext_payload: false };
+
+/// 80자(칸 너비에서 줄이 여럿으로 늘어난다).
+const LONG: &str = "가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타";
+
+/// 단위 안 병합(①만)을 켜고 연다.
+fn on(o: &[u8]) -> DocEngine {
+    let mut e = DocEngine::open(o).expect("열기");
+    e.set_capture_options_for_test(INNER);
+    e
+}
+
+fn step(cell: u32, para: u32) -> CellStep {
+    CellStep { control: 0, cell, para }
+}
+
+/// 바깥 표 칸 `cell`의 문단 `para`, 글자 `offset`.
+fn cp(cell: u32, para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset, cell: vec![step(cell, para)] }
+}
+
+/// 칸 0 문단 1의 안쪽 표, 안쪽 칸 0의 문단 0, 글자 `offset`.
+fn nested(offset: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset, cell: vec![step(0, 1), step(0, 0)] }
+}
+
+fn insert(at: TextPos, text: &str) -> EditCmd {
+    EditCmd::InsertText { at, text: text.to_string() }
+}
+
+fn delete(from: TextPos, to: TextPos) -> EditCmd {
+    EditCmd::DeleteRange { from, to }
+}
+
+fn split(at: TextPos) -> EditCmd {
+    EditCmd::SplitParagraph { at }
+}
+
+fn join(at: TextPos) -> EditCmd {
+    EditCmd::JoinWithPrevious { at }
+}
+
+fn replace(start: TextPos, end: TextPos, text: &str, expect: &str) -> EditCmd {
+    EditCmd::ReplaceRange { start, end, text: text.to_string(), expect: expect.to_string() }
+}
+
+/// 저장 길 한 번(모두 성공해야 한다).
+fn save(e: &mut DocEngine) -> (SaveSnapshot, Vec<u8>) {
+    save_with(e, &PreserveOptions::default())
+}
+
+fn save_with(e: &mut DocEngine, opt: &PreserveOptions) -> (SaveSnapshot, Vec<u8>) {
+    let snap = e.export_for_save().expect("내보내기");
+    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, opt).expect("병합");
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
+    verify(&out, &snap.r1, &snap.text).expect("검증");
+    (snap, out)
+}
+
+/// 파일의 풀린 구역 0 스트림.
+fn section0(file: &[u8]) -> Vec<u8> {
+    let s = cfb_streams(file).expect("CFB");
+    let comp = compressed(&s).expect("압축 플래그");
+    plain(&s, "/BodyText/Section0", comp).expect("구역 0")
+}
+
+/// 파일의 구역 0 스트림을 `sec`(풀린 레코드)로 바꾼 파일.
+fn with_section0(file: &[u8], sec: &[u8]) -> Vec<u8> {
+    let comp = compressed(&cfb_streams(file).expect("CFB")).expect("압축 플래그");
+    let data = if comp { deflate(sec) } else { sec.to_vec() };
+    let mut c = cfb::CompoundFile::open(Cursor::new(file.to_vec())).expect("CFB 열기");
+    c.create_stream("/BodyText/Section0").expect("구역 0").write_all(&data).expect("쓰기");
+    c.flush().expect("flush");
+    c.into_inner().into_inner()
+}
+
+/// 단위 하나와 그 나무.
+struct U {
+    b: Vec<u8>,
+    t: Node,
+}
+
+fn tree_of(b: Vec<u8>) -> U {
+    let t = hwp_tree(&b).expect("나무");
+    U { b, t }
+}
+
+/// 파일의 구역 0 단위 `k`.
+fn unit(file: &[u8], k: usize) -> U {
+    let s = section0(file);
+    let u = units(&parse_recs(&s).expect("레코드"))[k];
+    tree_of(s[u.start..u.end].to_vec())
+}
+
+/// 기준의 R0' 단위(구역 0 문단 `k`, `Inner`여야 한다).
+fn r0_unit(snap: &SaveSnapshot, k: u32) -> U {
+    let UnitLock::Inner(i) = snap.base.unit_lock(0, k) else { panic!("단위 {k}가 Inner가 아님") };
+    tree_of(i.r0.to_vec())
+}
+
+fn own_bytes(u: &U, n: &Node) -> Vec<u8> {
+    n.own().flat_map(|r| u.b[r.clone()].to_vec()).collect()
+}
+
+/// 바깥 표 컨트롤 마디.
+fn outer(u: &U) -> &Node {
+    u.t.children().find(|c| c.is_table()).expect("바깥 표")
+}
+
+/// 안쪽 표 컨트롤 마디(바깥 칸 0 문단 1의 표).
+fn inner_table(u: &U) -> &Node {
+    outer(u)
+        .children()
+        .next()
+        .and_then(|l| l.children().nth(1))
+        .and_then(|p| p.children().find(|c| c.is_table()))
+        .expect("안쪽 표")
+}
+
+/// 바깥 표 컨트롤의 자기 레코드(CTRL_HEADER·TABLE 등).
+fn ctrl_header(u: &U) -> Vec<u8> {
+    own_bytes(u, outer(u))
+}
+
+/// 표 컨트롤 마디의 높이(CTRL_HEADER 몸 20..24).
+fn height(u: &U, t: &Node) -> u32 {
+    let own = own_bytes(u, t);
+    let r = parse_recs(&own).expect("레코드")[0];
+    assert_eq!(r.tag, TAG_CTRL_HEADER);
+    u32::from_le_bytes(own[r.body + 20..r.body + 24].try_into().expect("4바이트"))
+}
+
+/// 표 컨트롤 자기 레코드에서 높이(CTRL_HEADER 몸 20..24)를 0으로 가린 것.
+fn ctrl_without_height(u: &U, t: &Node) -> Vec<u8> {
+    let mut own = own_bytes(u, t);
+    let r = parse_recs(&own).expect("레코드")[0];
+    own[r.body + 20..r.body + 24].fill(0);
+    own
+}
+
+/// 단위 안 모든 목록 머리(LIST_HEADER) 레코드, 나무 차례.
+fn list_headers(u: &U) -> Vec<Vec<u8>> {
+    fn walk(u: &U, n: &Node, out: &mut Vec<Vec<u8>>) {
+        if n.kind == bitgeul_core::preserve::tree::Kind::List {
+            out.push(own_bytes(u, n));
+        }
+        for c in n.children() {
+            walk(u, c, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(u, &u.t, &mut out);
+    out
+}
+
+/// LIST_HEADER 몸의 문단 수(0..2).
+fn list_count(h: &[u8]) -> u16 {
+    let r = parse_recs(h).expect("레코드")[0];
+    assert_eq!(r.tag, TAG_LIST_HEADER);
+    u16::from_le_bytes([h[r.body], h[r.body + 1]])
+}
+
+/// 레코드 열을 줄 배치를 가려 읽는다(PARA_LINE_SEG 빼고 PARA_HEADER 16..18을 0으로).
+fn masked(b: &[u8]) -> Vec<(u16, u16, Vec<u8>)> {
+    parse_recs(b)
+        .expect("레코드")
+        .iter()
+        .filter(|r| r.tag != TAG_PARA_LINE_SEG)
+        .map(|r| {
+            let mut body = b[r.body..r.end].to_vec();
+            if r.tag == TAG_PARA_HEADER && body.len() >= 18 {
+                body[16..18].fill(0);
+            }
+            (r.tag, r.level, body)
+        })
+        .collect()
+}
+
+/// 바깥 표 칸 `k`(목록 마디)의 문단들(줄 배치 가림).
+fn cell_own(u: &U, k: usize) -> Vec<(u16, u16, Vec<u8>)> {
+    let l = outer(u).children().nth(k).expect("칸 목록");
+    l.children().flat_map(|p| masked(&u.b[p.span()])).collect()
+}
+
+/// 바깥 표 칸 `k`의 문단들 바이트 그대로.
+fn cell_raw(u: &U, k: usize) -> Vec<u8> {
+    let l = outer(u).children().nth(k).expect("칸 목록");
+    l.children().flat_map(|p| u.b[p.span()].to_vec()).collect()
+}
+
+fn cell_para_count(u: &U, k: usize) -> usize {
+    outer(u).children().nth(k).expect("칸 목록").children().count()
+}
+
+/// 문단 마디의 줄 수(PARA_HEADER 몸 16..18).
+fn line_count(u: &U, p: &Node) -> u16 {
+    let own = own_bytes(u, p);
+    let r = parse_recs(&own).expect("레코드")[0];
+    assert_eq!(r.tag, TAG_PARA_HEADER);
+    u16::from_le_bytes([own[r.body + 16], own[r.body + 17]])
+}
+
+/// 저장본을 다시 열어 읽은 글(`text_walk`).
+fn reopen_text(out: &[u8]) -> Vec<String> {
+    text_walk(&DocumentCore::from_bytes(out).expect("다시 열기"))
+}
+
+/// O + (R1 − R0')를 u32로.
+fn delta(o: u32, b: u32, r: u32) -> u32 {
+    u32::try_from(i64::from(o) + i64::from(r) - i64::from(b)).expect("범위")
+}
+
+// ---- 시험 ----
+
+#[test]
+fn short_insert_keeps_table_header() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(cp(1, 0, 2), "가나")], 0).unwrap();
+    let (snap, out) = save(&mut e);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    assert_eq!(ctrl_header(&xt), ctrl_header(&ot), "표 CTRL_HEADER는 O 그대로(줄 수가 그대로라 높이도)");
+    assert_eq!(list_headers(&xt), list_headers(&ot), "칸 머리(비트 25 포함) O 그대로");
+    assert_eq!(cell_own(&xt, 2), cell_own(&ot, 2), "다른 칸 문단은 O(줄 배치 이식만 허용)");
+    assert_eq!(cell_own(&xt, 3), cell_own(&ot, 3), "잠긴 칸4는 O");
+    assert!(reopen_text(&out).contains(&"칸2가나".to_string()));
+    assert_eq!(merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).unwrap().1.inner, 1);
+    // 다른 단위는 O 그대로.
+    assert_eq!(unit(&out, 0).b, unit(&o, 0).b);
+}
+
+#[test]
+fn long_insert_adds_height_delta() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(cp(1, 0, 2), LONG)], 0).unwrap();
+    let (snap, out) = save(&mut e);
+    let (ot, bt, rt, xt) = (unit(&o, 1), r0_unit(&snap, 1), tree_of(unit_of(&snap.r1, 1)), unit(&out, 1));
+    let para = |u: &U| -> u16 {
+        let l = outer(u).children().nth(1).expect("칸 1");
+        line_count(u, l.children().next().expect("칸 1 문단 0"))
+    };
+    assert!(para(&rt) > para(&bt), "칸 문단 줄 수가 늘어야 한다: R0' {} R1 {}", para(&bt), para(&rt));
+    assert_ne!(height(&bt, outer(&bt)), height(&rt, outer(&rt)), "rhwp가 표 높이를 다시 계산했다");
+    assert_table_header([&ot, &bt, &rt, &xt], outer, "바깥");
+    for (x, (oh, (bh, rh))) in
+        list_headers(&xt).iter().zip(list_headers(&ot).iter().zip(list_headers(&bt).iter().zip(list_headers(&rt).iter())))
+    {
+        // 칸 높이(20..24)는 높이 규칙, 그 밖은 O.
+        let body = |h: &[u8]| parse_recs(h).expect("레코드")[0].body;
+        let (xb, ob) = (body(x), body(oh));
+        assert_eq!(x[..xb + 20], oh[..ob + 20], "칸 머리 앞부분 O");
+        assert_eq!(x[xb + 24..], oh[ob + 24..], "칸 머리 뒷부분 O");
+        let get = |h: &[u8]| u32::from_le_bytes(h[body(h) + 20..body(h) + 24].try_into().expect("4"));
+        assert_eq!(get(x), delta(get(oh), get(bh), get(rh)), "칸 높이 = O + (R1 − R0')");
+    }
+    assert_eq!(cell_own(&xt, 2), cell_own(&ot, 2));
+    assert!(reopen_text(&out).iter().any(|t| t.starts_with("칸2가나다")));
+}
+
+/// 표 컨트롤 자기 부분의 병합 결과: 높이 = O + (R1 − R0')(높이 규칙이 켜진 경우). 높이 밖은 R1이 R0'와 높이만
+/// 다르면 O 그대로, 그 밖도 다르면(rhwp가 표 높이를 바꾸면 봉인이 깨져 CommonObjAttr를 모형에서 다시 짜 4바이트
+/// 길어진다) 규칙 3(나)대로 O = R0'일 때 R1 것이다.
+fn assert_table_header([ot, bt, rt, xt]: [&U; 4], f: fn(&U) -> &Node, name: &str) {
+    let (ho, hb, hr) = (height(ot, f(ot)), height(bt, f(bt)), height(rt, f(rt)));
+    assert_eq!(height(xt, f(xt)), delta(ho, hb, hr), "{name} 표 높이 = O + (R1 − R0')");
+    let rest = |u: &U| ctrl_without_height(u, f(u));
+    if rest(rt) == rest(bt) {
+        assert_eq!(rest(xt), rest(ot), "{name} 표 높이 밖은 O");
+    } else {
+        assert_eq!(rest(ot), rest(bt), "{name} 표 머리 O = R0'");
+        assert_eq!(rest(xt), rest(rt), "{name} 표 머리는 규칙 3(나)로 R1 것");
+    }
+}
+
+/// R1 파일의 구역 0 단위 `k` 바이트.
+fn unit_of(file: &[u8], k: usize) -> Vec<u8> {
+    unit(file, k).b
+}
+
+#[test]
+fn short_insert_with_rhwp_height_change_keeps_o_height() {
+    // 조사 물음 4의 끝: R1 높이 ≠ R0' 높이인데 줄 수가 그대로면 O 높이. testkit에서는 rhwp가 짧은 넣기로 높이를 바꾸지
+    // 않으므로 R1을 손으로 높이만 바꿔 merge에 준다.
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(cp(1, 0, 2), "가")], 0).unwrap();
+    let snap = e.export_for_save().unwrap();
+    let mut sec = section0(&snap.r1);
+    let u = units(&parse_recs(&sec).unwrap())[1];
+    let t = hwp_tree(&sec[u.start..u.end]).unwrap();
+    let ctrl = t.children().find(|c| c.is_table()).unwrap();
+    let at = u.start + ctrl.own().next().unwrap().start;
+    let r = parse_recs(&sec[at..u.end]).unwrap()[0];
+    let hat = at + r.body + 20;
+    let h = u32::from_le_bytes(sec[hat..hat + 4].try_into().unwrap());
+    sec[hat..hat + 4].copy_from_slice(&(h + 1000).to_le_bytes());
+    let r1 = with_section0(&snap.r1, &sec);
+    let (out, report) = merge(&snap.base, &r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+    assert_eq!(report.inner, 1);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    assert_eq!(height(&xt, outer(&xt)), height(&ot, outer(&ot)), "줄 수가 그대로면 O 높이");
+    assert_eq!(ctrl_header(&xt), ctrl_header(&ot));
+}
+
+#[test]
+fn split_and_join_patch_list_count() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[split(cp(0, 0, 1))], 0).expect("칸1 나누기");
+    let (snap, out) = save(&mut e);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    let (bt, rt) = (r0_unit(&snap, 1), tree_of(unit_of(&snap.r1, 1)));
+    let (oh, xh) = (list_headers(&ot), list_headers(&xt));
+    assert_eq!(list_count(&xh[0]), list_count(&oh[0]) + 1, "칸 0 문단 수 = O + 1");
+    let body = parse_recs(&oh[0]).unwrap()[0].body;
+    assert_eq!(xh[0][..body], oh[0][..body]);
+    assert_eq!(xh[0][body + 2..], oh[0][body + 2..], "문단 수 밖은 O(비트 25 포함)");
+    assert_eq!(xh[1..], oh[1..], "다른 칸 머리 O");
+    // 칸 문단 수가 바뀌어 표 높이는 높이 규칙대로.
+    assert_table_header([&ot, &bt, &rt, &xt], outer, "바깥");
+    assert_eq!(cell_para_count(&xt, 0), cell_para_count(&ot, 0) + 1);
+    assert_eq!(cell_own(&xt, 1), cell_own(&ot, 1));
+    let text = reopen_text(&out);
+    assert!(text.contains(&"칸".to_string()) && text.contains(&"1".to_string()), "{text:?}");
+
+    e.apply(&[join(cp(0, 1, 0))], 10_000).expect("칸1 합치기");
+    let (_, out) = save(&mut e);
+    let xt = unit(&out, 1);
+    // 다시 합치면 목록 머리·표 머리·다른 칸 문단은 O(줄 배치 이식만). 합친 칸 문단 자체는 rhwp가 글자 모양 조각을
+    // 둘로 남겨 R1 것이다(`split_then_join_restores_original_unit`, 무시).
+    assert_eq!(list_headers(&xt), list_headers(&ot), "합친 뒤 칸 머리 = O");
+    assert_eq!(ctrl_header(&xt), ctrl_header(&ot), "합친 뒤 표 머리 = O");
+    assert_eq!(cell_para_count(&xt, 0), cell_para_count(&ot, 0));
+    let rest = |u: &U| -> Vec<Vec<u8>> {
+        outer(u).children().next().unwrap().children().skip(1).map(|p| masked(&u.b[p.span()]).concat_bytes()).collect()
+    };
+    assert_eq!(rest(&xt), rest(&ot), "칸 0 문단 1·2 = O");
+    for k in 1..4 {
+        assert_eq!(cell_own(&xt, k), cell_own(&ot, k), "칸 {k} = O");
+    }
+    assert!(reopen_text(&out).contains(&"칸1".to_string()));
+}
+
+#[test]
+#[ignore = "rhwp 0.9.2는 나눈 칸 문단을 다시 합치면 글자 모양 조각을 둘로 남긴다(PARA_HEADER 몸 12..14 = 2, \
+            PARA_CHAR_SHAPE 16바이트). 그래서 합친 칸 문단은 R0'와 달라 R1 것이 된다(병합 규칙대로)"]
+fn split_then_join_restores_original_unit() {
+    // 계획 T6 `split_and_join_patch_list_count`의 "다시 합치면 단위 = O(줄 배치 이식만)".
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[split(cp(0, 0, 1))], 0).expect("칸1 나누기");
+    e.apply(&[join(cp(0, 1, 0))], 10_000).expect("칸1 합치기");
+    let (_, out) = save(&mut e);
+    assert_eq!(masked(&unit(&out, 1).b), masked(&unit(&o, 1).b), "다시 합치면 단위 = O(줄 배치 이식만)");
+}
+
+#[test]
+fn split_undo_redo_then_save() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[split(cp(0, 0, 1))], 0).expect("나누기");
+    e.undo(10_000).unwrap().expect("되돌리기");
+    e.redo(20_000).unwrap().expect("다시 하기");
+    e.apply(&[insert(cp(0, 1, 1), "가")], 30_000).expect("새 문단에 넣기");
+    let (_, out) = save(&mut e);
+    let xt = unit(&out, 1);
+    let doc = e.core_for_test().document();
+    let rhwp::model::control::Control::Table(t) = &doc.sections[0].paragraphs[1].controls[0] else { panic!("표") };
+    assert_eq!(cell_para_count(&xt, 0), t.cells[0].paragraphs.len(), "칸 문단 수 = 모형");
+    assert_eq!(list_count(&list_headers(&xt)[0]) as usize, t.cells[0].paragraphs.len());
+    let text = reopen_text(&out);
+    assert!(text.contains(&"칸".to_string()) && text.contains(&"1가".to_string()), "{text:?}");
+}
+
+#[test]
+fn delete_and_replace_in_cell() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[delete(cp(0, 0, 0), cp(0, 0, 1))], 0).expect("칸1 지우기");
+    e.apply(&[replace(cp(1, 0, 0), cp(1, 0, 1), "셀", "칸")], 10_000).expect("칸2 바꾸기");
+    let (_, out) = save(&mut e);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    let text = reopen_text(&out);
+    assert!(text.contains(&"1".to_string()) && text.contains(&"셀2".to_string()), "{text:?}");
+    assert_eq!(cell_own(&xt, 2), cell_own(&ot, 2));
+    assert_eq!(cell_own(&xt, 3), cell_own(&ot, 3));
+    assert_eq!(list_headers(&xt), list_headers(&ot));
+    assert_eq!(ctrl_header(&xt), ctrl_header(&ot));
+}
+
+#[test]
+fn replace_all_across_cells_saves() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    let cmds: Vec<EditCmd> = (0..3).map(|k| replace(cp(k, 0, 0), cp(k, 0, 1), "셀", "칸")).collect();
+    e.apply(&cmds, 0).expect("세 칸 바꾸기");
+    let (snap, out) = save(&mut e);
+    let report = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).unwrap().1;
+    assert_eq!(report.inner, 1);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    for k in 0..3 {
+        assert_ne!(cell_own(&xt, k), cell_own(&ot, k), "칸 {k}는 R1 것");
+    }
+    assert_eq!(cell_own(&xt, 3), cell_own(&ot, 3), "칸4는 O");
+    assert_eq!(list_headers(&xt), list_headers(&ot));
+    let text = reopen_text(&out);
+    for t in ["셀1", "셀2", "셀3", "칸4"] {
+        assert!(text.contains(&t.to_string()), "{t}: {text:?}");
+    }
+}
+
+#[test]
+fn nested_cell_edit_saves() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(nested(2), "가")], 0).expect("안칸 넣기");
+    let (_, out) = save(&mut e);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    assert_eq!(own_bytes(&xt, inner_table(&xt)), own_bytes(&ot, inner_table(&ot)), "안쪽 표 머리 O");
+    assert_eq!(ctrl_header(&xt), ctrl_header(&ot), "바깥 표 머리 O");
+    assert_eq!(list_headers(&xt), list_headers(&ot));
+    assert!(reopen_text(&out).contains(&"안칸가".to_string()));
+}
+
+#[test]
+fn nested_long_insert_grows_both_heights() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(nested(2), LONG)], 0).expect("안칸 길게 넣기");
+    let (snap, out) = save(&mut e);
+    let (ot, bt, rt, xt) = (unit(&o, 1), r0_unit(&snap, 1), tree_of(unit_of(&snap.r1, 1)), unit(&out, 1));
+    // rhwp는 안쪽 표 높이만 다시 계산하고 바깥 표 높이는 그대로 쓴다(R1 = R0'). 바깥은 높이 규칙상 변화량을 더할
+    // 자리지만 변화량이 0이라 O 값이다.
+    assert_ne!(height(&bt, inner_table(&bt)), height(&rt, inner_table(&rt)), "안쪽 표 높이를 rhwp가 다시 계산했다");
+    assert_table_header([&ot, &bt, &rt, &xt], outer, "바깥");
+    assert_table_header([&ot, &bt, &rt, &xt], inner_table, "안쪽");
+    assert!(reopen_text(&out).iter().any(|t| t.starts_with("안칸가나다")));
+}
+
+#[test]
+fn empty_cell_paragraphs_split_and_save() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[split(cp(0, 2, 0))], 0).expect("빈 문단 나누기");
+    e.apply(&[split(cp(0, 2, 0))], 10_000).expect("빈 문단 다시 나누기");
+    e.apply(&[insert(cp(0, 4, 0), "끝")], 20_000).expect("마지막 빈 문단에 넣기");
+    let (_, out) = save(&mut e);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    assert_eq!(cell_para_count(&xt, 0), cell_para_count(&ot, 0) + 2);
+    assert_eq!(list_count(&list_headers(&xt)[0]), list_count(&list_headers(&ot)[0]) + 2);
+    // 칸 0 문단 0·1(안쪽 표 포함)은 O 그대로.
+    let l = |u: &U| -> Vec<Vec<u8>> {
+        outer(u).children().next().unwrap().children().take(2).map(|p| masked(&u.b[p.span()]).concat_bytes()).collect()
+    };
+    assert_eq!(l(&xt), l(&ot));
+    let text = reopen_text(&out);
+    assert!(text.contains(&"끝".to_string()), "{text:?}");
+}
+
+trait ConcatBytes {
+    fn concat_bytes(&self) -> Vec<u8>;
+}
+
+impl ConcatBytes for Vec<(u16, u16, Vec<u8>)> {
+    fn concat_bytes(&self) -> Vec<u8> {
+        self.iter().flat_map(|(t, l, b)| t.to_le_bytes().into_iter().chain(l.to_le_bytes()).chain(b.iter().copied())).collect()
+    }
+}
+
+#[test]
+fn page_spanning_table_long_insert() {
+    // 쪽을 넘는 표(60행)의 마지막 칸에 80자. 병합·단위 검사는 통과하고, 쪽 수 검사는 통과거나 PageCount.
+    let o = long_table_fixture(false);
+    let mut e = on(&o);
+    let last = u32::from(LONG_TABLE_ROWS) * 2 - 2;
+    e.apply(&[insert(cp(last, 0, 0), LONG)], 0).expect("마지막 쪽 칸 넣기");
+    let snap = e.export_for_save().unwrap();
+    let (out, report) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+    assert_eq!(report.inner, 1);
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
+    match verify(&out, &snap.r1, &snap.text) {
+        Ok(_) | Err(VerifyFailure::PageCount { .. }) => {}
+        Err(other) => panic!("검증: {other:?}"),
+    }
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    for k in 0..last as usize {
+        assert_eq!(cell_own(&xt, k), cell_own(&ot, k), "고치지 않은 칸 {k}");
+    }
+}
+
+#[test]
+fn keep_original_layout_policy() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(cp(1, 0, 2), LONG)], 0).unwrap();
+    let opt = PreserveOptions { layout: LayoutPolicy::KeepOriginal, ..Default::default() };
+    let (_, out) = save_with(&mut e, &opt);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    for k in [0, 2, 3] {
+        assert_eq!(cell_raw(&xt, k), cell_raw(&ot, k), "고치지 않은 칸 {k}의 문단은 바이트까지 O(줄 배치 포함)");
+    }
+}
+
+#[test]
+fn edit_then_undo_saves_original() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(cp(1, 0, 2), "가나")], 0).unwrap();
+    e.undo(10_000).unwrap().expect("되돌리기");
+    let (_, out) = save(&mut e);
+    assert_eq!(section0(&out), section0(&o), "구역 0 = O");
+    assert_eq!(out, o, "파일 = O");
+}
+
+#[test]
+fn locked_cell_change_is_refused() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.force_skip_locks_for_test();
+    e.apply(&[insert(cp(3, 0, 0), "가")], 0).expect("잠김 검사 건너뛰고 칸4 넣기");
+    let snap = e.export_for_save().unwrap();
+    let err = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).unwrap_err();
+    assert_eq!(err, PreserveError::InnerConflict { section: 0, why: "자기 부분" });
+}
+
+#[test]
+fn edited_lineseg_other_than_keep_is_unsupported() {
+    let o = inner_hwp_fixture();
+    let mut e = on(&o);
+    e.apply(&[insert(cp(1, 0, 2), "가")], 0).unwrap();
+    let snap = e.export_for_save().unwrap();
+    let opt = PreserveOptions { edited_lineseg: bitgeul_core::preserve::EditedLineSeg::Strip, ..Default::default() };
+    assert_eq!(merge(&snap.base, &snap.r1, &snap.journal, &opt).unwrap_err(), PreserveError::Unsupported);
+}
+
+/// `caption_table_fixture(false)`의 표 단위(구역 0 단위 1) 모든 목록 머리(캡션 포함) 속성 비트 25를 켠다
+/// (`inner_hwp_fixture`와 같은 손잡이: rhwp는 다시 쓸 때 버린다).
+fn caption_inner_fixture() -> Vec<u8> {
+    let o = caption_table_fixture(false);
+    let mut sec = section0(&o);
+    let recs = parse_recs(&sec).unwrap();
+    let u = units(&recs)[1];
+    for r in recs.iter().filter(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_LIST_HEADER) {
+        let a = r.body + 2..r.body + 6;
+        let v = u32::from_le_bytes(sec[a.clone()].try_into().unwrap()) | (1 << 25);
+        sec[a].copy_from_slice(&v.to_le_bytes());
+    }
+    with_section0(&o, &sec)
+}
+
+#[test]
+fn caption_cells_edit_saves() {
+    let o = caption_inner_fixture();
+    let mut e = on(&o);
+    let base = e.ensure_base_for_test().expect("기준");
+    assert!(matches!(base.unit_lock(0, 1), UnitLock::Inner(_)), "캡션 표 단위가 Inner");
+    e.apply(&[insert(cp(1, 0, 2), "가나")], 0).expect("칸2 넣기");
+    let (_, out) = save(&mut e);
+    let (ot, xt) = (unit(&o, 1), unit(&out, 1));
+    let cap = |u: &U| -> Vec<u8> {
+        let l = outer(u).children().find(|l| l.caption).expect("캡션 목록");
+        u.b[l.span()].to_vec()
+    };
+    assert_eq!(cap(&xt), cap(&ot), "캡션 목록 = O");
+    assert_eq!(list_headers(&xt), list_headers(&ot));
+    assert_eq!(ctrl_header(&xt), ctrl_header(&ot));
+    let text = reopen_text(&out);
+    assert!(text.contains(&"칸2가나".to_string()), "{text:?}");
+}
