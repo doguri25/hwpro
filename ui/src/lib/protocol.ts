@@ -14,6 +14,7 @@ export const ERROR_CODES = [
   'NOT_EDITABLE', 'BAD_POSITION', 'EDIT_FAILED', 'NO_ORIGINAL', 'WRITE_FAILED',
   'PART_LOCKED',
   'PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE',
+  'FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -39,10 +40,14 @@ export type EditCmd =
   // ---- M3c 그림 넣기 (그림 명령은 `docEdit`의 cmds에 혼자 온다) ----
   | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
   | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
-  | { kind: 'DeletePicture'; target: PicRef };
+  | { kind: 'DeletePicture'; target: PicRef }
+  // ---- M3d 글자·문단 모양과 스타일 ----
+  | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
+  | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
+  | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 export interface Caret { pos: TextPos; rect: CaretRect | null }
-export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null }
+export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
 // ---- M3c 그림 넣기 ----
@@ -102,6 +107,28 @@ export const SAVE_REASON_TEXT: Record<SaveReason, string> = {
 };
 
 /** 알약의 저장 상태 글. */
+// ---- M3d 글자·문단 모양과 스타일 ----
+export const SIZE_MIN_HU = 100, SIZE_MAX_HU = 409_600, SPACING_MIN = -50, SPACING_MAX = 50,
+  RATIO_MIN = 50, RATIO_MAX = 200, LINE_PCT_MAX = 500, INDENT_MAX_HU = 20_000, MARGIN_MAX_HU = 20_000, LEVEL_MAX = 7;
+export const FIXED_FONTS = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '바탕', '돋움', '굴림', '궁서', '휴먼명조', 'HY헤드라인M', 'HY견고딕'] as const;
+export interface CharProps { font?: string | null; size?: number | null; bold?: boolean | null; italic?: boolean | null;
+  underline?: boolean | null; color?: string | null; spacing?: number | null; ratio?: number | null }
+export type Align = 'left' | 'center' | 'right' | 'justify' | 'distribute' | 'split';
+export type LineSpacing = { kind: 'percent'; value: number } | { kind: 'fixed'; value: number };
+export type HeadSet = { kind: 'off' } | { kind: 'bullet'; value: number } | { kind: 'number'; value: number } | { kind: 'level'; value: number };
+export interface ParaProps { align?: Align | null; lineSpacing?: LineSpacing | null; indent?: number | null;
+  marginLeft?: number | null; marginRight?: number | null; spaceBefore?: number | null; spaceAfter?: number | null; head?: HeadSet | null }
+export type LineSpacingVal = LineSpacing | { kind: 'other' };
+export type HeadKind = 'none' | 'bullet' | 'number' | 'outline';
+export interface CharVals { font: string; size: number; bold: boolean; italic: boolean; underline: boolean; color: string; spacing: number; ratio: number }
+export type CharMix = { [K in keyof CharVals]: CharVals[K] | null };
+export interface ParaVals { align: Align; lineSpacing: LineSpacingVal; indent: number; marginLeft: number; marginRight: number;
+  spaceBefore: number; spaceAfter: number; head: HeadKind; level: number }
+export type ParaMix = { [K in keyof ParaVals]: ParaVals[K] | null };
+export interface FormatState { docId: DocId; revision: number; chars: CharMix; charsFirst: CharVals;
+  paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean }
+export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
+  colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
 export const SAVE_STATE_LABEL: Record<SaveState['state'], string> = {
   saved: '저장됨',
   pending: '고치는 중',
@@ -137,6 +164,9 @@ export interface Backend {
   // ---- M3c 그림 넣기 ----
   picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo>; // base64로 바꿔 pic_put
   docPictures(docId: DocId, pages: number[]): Promise<PagePictures>;
+  // ---- M3d 글자·문단 모양과 스타일 ----
+  docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
+  docCatalog(docId: DocId): Promise<DocCatalog>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -155,6 +185,8 @@ const FORMATS: readonly string[] = ['hwp', 'hwpx', 'hwp3', 'hml'];
 const STAGES: readonly string[] = ['queued', 'reading', 'layout'];
 const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
+const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
+const HEAD_KINDS: readonly string[] = ['none', 'bullet', 'number', 'outline'];
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -326,6 +358,89 @@ export function isPicRef(v: unknown): v is PicRef {
 
 const isSizeHu = (v: unknown): v is number | null => v === null || isUint(v);
 
+// ---- M3d 모양 값 가드 ----
+
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+const isAlign = (v: unknown): v is Align => isStr(v) && ALIGNS.includes(v);
+/** 키는 `allowed` 안에서 빠져도 되고, 있으면 null이거나 `check`를 통과해야 한다(Rust는 빠진 키를 None으로 읽는다). */
+function isPartial(v: unknown, checks: Record<string, (x: unknown) => boolean>): boolean {
+  if (!isRec(v)) return false;
+  return Object.keys(v).every((k) => {
+    const check = checks[k];
+    return check !== undefined && (v[k] === null || v[k] === undefined || check(v[k]));
+  });
+}
+function isLineSpacing(v: unknown): v is LineSpacing {
+  return isRec(v) && hasExactKeys(v, ['kind', 'value']) && (v.kind === 'percent' || v.kind === 'fixed') && isUint(v.value);
+}
+function isHeadSet(v: unknown): v is HeadSet {
+  if (!isRec(v)) return false;
+  if (v.kind === 'off') return hasExactKeys(v, ['kind']);
+  return hasExactKeys(v, ['kind', 'value']) && (v.kind === 'bullet' || v.kind === 'number' || v.kind === 'level') && isUint(v.value);
+}
+function isCharProps(v: unknown): v is CharProps {
+  return isPartial(v, {
+    font: isStr, size: isUint, bold: isBool, italic: isBool, underline: isBool, color: isStr, spacing: isInt, ratio: isUint,
+  });
+}
+function isParaProps(v: unknown): v is ParaProps {
+  return isPartial(v, {
+    align: isAlign, lineSpacing: isLineSpacing, indent: isInt, marginLeft: isInt, marginRight: isInt,
+    spaceBefore: isInt, spaceAfter: isInt, head: isHeadSet,
+  });
+}
+function isLineSpacingVal(v: unknown): v is LineSpacingVal {
+  return isLineSpacing(v) || (isRec(v) && hasExactKeys(v, ['kind']) && v.kind === 'other');
+}
+/** 키 집합이 정확히 `checks`의 키이고, 값은 null(섞임)이거나 `check`를 통과한다. */
+function isMixOf(v: unknown, checks: Record<string, (x: unknown) => boolean>, nullable: boolean): boolean {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, Object.keys(checks)) &&
+    Object.entries(checks).every(([k, check]) => (nullable && v[k] === null) || check(v[k]))
+  );
+}
+const CHAR_CHECKS: Record<string, (x: unknown) => boolean> = {
+  font: isStr, size: isUint, bold: isBool, italic: isBool, underline: isBool, color: isStr, spacing: isInt, ratio: isUint,
+};
+const PARA_CHECKS: Record<string, (x: unknown) => boolean> = {
+  align: isAlign, lineSpacing: isLineSpacingVal, indent: isInt, marginLeft: isInt, marginRight: isInt,
+  spaceBefore: isInt, spaceAfter: isInt, head: (x) => isStr(x) && HEAD_KINDS.includes(x), level: isUint,
+};
+
+export function isFormatState(v: unknown): v is FormatState {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isMixOf(v.chars, CHAR_CHECKS, true) &&
+    isMixOf(v.charsFirst, CHAR_CHECKS, false) &&
+    isMixOf(v.paras, PARA_CHECKS, true) &&
+    isMixOf(v.parasFirst, PARA_CHECKS, false) &&
+    (v.style === null || isUint(v.style)) &&
+    isBool(v.locked)
+  );
+}
+
+export function isDocCatalog(v: unknown): v is DocCatalog {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'styles', 'fonts', 'colors', 'bullet', 'numbering', 'fontAddable']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    Array.isArray(v.styles) &&
+    v.styles.every((s) => isRec(s) && hasExactKeys(s, ['id', 'name']) && isUint(s.id) && isStr(s.name)) &&
+    Array.isArray(v.fonts) &&
+    v.fonts.every(isStr) &&
+    Array.isArray(v.colors) &&
+    v.colors.every(isStr) &&
+    (v.bullet === null || isUint(v.bullet)) &&
+    (v.numbering === null || isUint(v.numbering)) &&
+    isBool(v.fontAddable)
+  );
+}
+
 export function isEditCmd(v: unknown): v is EditCmd {
   if (!isRec(v)) return false;
   switch (v.kind) {
@@ -366,6 +481,12 @@ export function isEditCmd(v: unknown): v is EditCmd {
       );
     case 'DeletePicture':
       return hasExactKeys(v, ['kind', 'target']) && isPicRef(v.target);
+    case 'FormatChars':
+      return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isCharProps(v.props);
+    case 'FormatParas':
+      return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isParaProps(v.props);
+    case 'ApplyStyle':
+      return hasExactKeys(v, ['kind', 'start', 'end', 'style']) && isTextPos(v.start) && isTextPos(v.end) && isUint(v.style);
     default:
       return false;
   }
@@ -394,12 +515,13 @@ export function isCaret(v: unknown): v is Caret {
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture']) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isCaret(v.caret) &&
     isUint(v.pageCount) &&
-    (v.picture === null || isPicRef(v.picture))
+    (v.picture === null || isPicRef(v.picture)) &&
+    isUint(v.skipped)
   );
 }
 

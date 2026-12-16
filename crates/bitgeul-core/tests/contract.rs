@@ -5,9 +5,11 @@
 use std::path::PathBuf;
 
 use bitgeul_core::protocol::{
-    not_editable_message, save_reason_message, Caret, CaretRect, CellStep, CmdError, DocFormat,
-    DocStatus, DocSummary, EditCmd, EditResult, Editability, ErrorCode, FileReport, FindArgs,
-    FindMatch, FindRange, FindRects, FindRectsArgs, FindResult, Moved,
+    not_editable_message, save_reason_message, Align, Caret, CaretRect, CatalogArgs, CellStep,
+    CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd,
+    EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
+    FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
+    LineSpacingVal, Moved, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, OpenStage, PageBox, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
@@ -113,7 +115,93 @@ fn edit_cmds() -> Vec<EditCmd> {
             placement: None,
         },
         EditCmd::DeletePicture { target: pic_ref() },
+        EditCmd::FormatChars {
+            start: body(2, 1),
+            end: body(2, 5),
+            props: CharProps { bold: Some(true), ..CharProps::default() },
+        },
+        EditCmd::FormatParas {
+            start: body(2, 0),
+            end: body(4, 3),
+            props: ParaProps {
+                align: Some(Align::Center),
+                line_spacing: Some(LineSpacing::Fixed(2000)),
+                head: Some(HeadSet::Bullet(1)),
+                ..ParaProps::default()
+            },
+        },
+        EditCmd::ApplyStyle { start: body(2, 0), end: body(2, 0), style: 2 },
     ]
+}
+fn char_vals(bold: bool) -> CharVals {
+    CharVals {
+        font: "함초롬바탕".into(),
+        size: 1000,
+        bold,
+        italic: false,
+        underline: false,
+        color: "#000000".into(),
+        spacing: 0,
+        ratio: 100,
+    }
+}
+fn para_vals() -> ParaVals {
+    ParaVals {
+        align: Align::Justify,
+        line_spacing: LineSpacingVal::Percent(160),
+        indent: 0,
+        margin_left: 0,
+        margin_right: 0,
+        space_before: 0,
+        space_after: 0,
+        head: HeadKind::None,
+        level: 0,
+    }
+}
+fn format_state() -> FormatState {
+    let c = char_vals(true);
+    let p = para_vals();
+    FormatState {
+        doc_id: "d1".into(),
+        revision: 7,
+        chars: CharMix {
+            font: Some(c.font.clone()),
+            size: Some(c.size),
+            bold: None,
+            italic: Some(c.italic),
+            underline: Some(c.underline),
+            color: Some(c.color.clone()),
+            spacing: Some(c.spacing),
+            ratio: Some(c.ratio),
+        },
+        chars_first: c,
+        paras: ParaMix {
+            align: Some(p.align),
+            line_spacing: Some(p.line_spacing),
+            indent: Some(p.indent),
+            margin_left: Some(p.margin_left),
+            margin_right: Some(p.margin_right),
+            space_before: Some(p.space_before),
+            space_after: Some(p.space_after),
+            head: Some(p.head),
+            level: Some(p.level),
+        },
+        paras_first: p,
+        style: Some(0),
+        locked: false,
+    }
+}
+fn doc_catalog() -> DocCatalog {
+    DocCatalog {
+        doc_id: "d1".into(),
+        revision: 7,
+        styles: vec![StyleItem { id: 0, name: "바탕글".into() }, StyleItem { id: 2, name: "본문".into() }],
+        fonts: vec!["함초롬바탕".into(), "맑은 고딕".into()],
+        colors: vec!["#c00000".into()],
+        bullet: None,
+        numbering: Some(1),
+        font_addable: true,
+    }
 }
 /// 본문 문단 3의 첫 컨트롤.
 fn pic_ref() -> PicRef {
@@ -191,6 +279,7 @@ fn edit_result() -> EditResult {
         caret: Caret { pos: cell_pos(), rect: Some(caret_rect()) },
         page_count: 2,
         picture: None,
+        skipped: 0,
     }
 }
 fn selection() -> Selection {
@@ -263,6 +352,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("find_rects.json", j(&find_rects())),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
+        ("format_state.json", j(&format_state())),
+        ("doc_catalog.json", j(&doc_catalog())),
         ("pic_info.json", j(&pic_info())),
         ("page_pictures.json", j(&page_pictures())),
         ("pic_put_result.json", j(&pic_put_result())),
@@ -346,7 +437,10 @@ fn edit_cmds_roundtrip() {
             "ReplaceRange",
             "InsertPicture",
             "SetPicture",
-            "DeletePicture"
+            "DeletePicture",
+            "FormatChars",
+            "FormatParas",
+            "ApplyStyle"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -449,9 +543,10 @@ fn error_codes_json_lists_all() {
         .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
-    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋은 맨 끝에 붙는다.
+    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, 맨 끝에 M3d 코드 다섯이 붙는다.
+    let end = codes.len() - 5;
     assert_eq!(
-        &codes[codes.len() - 9..],
+        &codes[end - 9..end],
         [
             "NOT_EDITABLE",
             "BAD_POSITION",
@@ -559,7 +654,8 @@ fn edit_result_has_picture_key() {
 
 #[test]
 fn error_codes_include_pictures() {
-    assert_eq!(ErrorCode::ALL.len(), 27);
+    // 그림 코드 셋은 M3d 코드 다섯이 뒤에 붙은 뒤에도 같은 자리(24~26)에 있다.
+    assert_eq!(&ErrorCode::ALL[24..27], [ErrorCode::PictureFormat, ErrorCode::PictureTooLarge, ErrorCode::PictureUnrenderable]);
     assert_eq!(
         CmdError::new(ErrorCode::PictureFormat).message,
         "이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다."
@@ -582,4 +678,109 @@ fn pic_put_args_shape() {
     let p: PicturesArgs = serde_json::from_str(r#"{"docId":"d1","pages":[0,1]}"#).unwrap();
     assert_eq!(p.pages, [0, 1]);
     assert!(serde_json::from_str::<PicturesArgs>(r#"{"docId":"d1"}"#).is_err());
+}
+
+#[test]
+fn format_cmds_roundtrip() {
+    let cmds: Vec<EditCmd> = serde_json::from_value(stored("edit_cmds.json")).unwrap();
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        EditCmd::FormatChars { props: CharProps { bold: Some(true), size: None, .. }, .. }
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        EditCmd::FormatParas {
+            props: ParaProps { line_spacing: Some(LineSpacing::Fixed(2000)), head: Some(HeadSet::Bullet(1)), .. },
+            ..
+        }
+    )));
+    assert!(cmds.iter().any(|c| matches!(c, EditCmd::ApplyStyle { style: 2, .. })));
+    assert_eq!(serde_json::to_value(&cmds).unwrap(), stored("edit_cmds.json"));
+    // 규약의 값 모양: 태그 kind·value, 낱말은 camelCase.
+    let file = stored("edit_cmds.json");
+    let paras = &file[9];
+    assert_eq!(paras["props"]["align"], "center");
+    assert_eq!(paras["props"]["lineSpacing"], serde_json::json!({"kind":"fixed","value":2000}));
+    assert_eq!(paras["props"]["head"], serde_json::json!({"kind":"bullet","value":1}));
+    assert_eq!(serde_json::to_value(HeadSet::Off).unwrap(), serde_json::json!({"kind":"off"}));
+    assert_eq!(serde_json::to_value(LineSpacingVal::Other).unwrap(), serde_json::json!({"kind":"other"}));
+    // 스타일 번호가 빠지면 읽지 않는다.
+    assert!(serde_json::from_str::<EditCmd>(
+        r#"{"kind":"ApplyStyle","start":{"section":0,"para":0,"offset":0,"cell":[]},"end":{"section":0,"para":0,"offset":0,"cell":[]}}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn format_state_matches_json() {
+    let file = stored("format_state.json");
+    let v: FormatState = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v.chars.bold, None);
+    assert!(v.chars_first.bold);
+    assert_eq!(v.paras.line_spacing, Some(LineSpacingVal::Percent(160)));
+    assert_eq!(v, format_state());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    // 섞인 값은 null로 가고 키는 늘 있다.
+    assert!(file["chars"].as_object().unwrap().contains_key("bold"));
+    assert!(file["chars"]["bold"].is_null());
+}
+
+#[test]
+fn doc_catalog_matches_json() {
+    let file = stored("doc_catalog.json");
+    let v: DocCatalog = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, doc_catalog());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    assert!(file.as_object().unwrap().contains_key("fontAddable"));
+    assert!(file["bullet"].is_null());
+    assert_eq!(file["numbering"], 1);
+}
+
+#[test]
+fn edit_result_has_skipped_key() {
+    let file = stored("edit_result.json");
+    assert!(file.as_object().unwrap().contains_key("skipped"), "skipped 키는 늘 있다");
+    assert_eq!(file["skipped"], 0);
+    let mut no_key = file.clone();
+    no_key.as_object_mut().unwrap().remove("skipped");
+    assert!(serde_json::from_value::<EditResult>(no_key).is_err(), "skipped 없으면 풀기 실패");
+    let mut with = edit_result();
+    with.skipped = 3;
+    let back: EditResult = serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
+    assert_eq!(back.skipped, 3);
+}
+
+#[test]
+fn error_codes_include_format() {
+    assert_eq!(ErrorCode::ALL.len(), 32);
+    assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
+    assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
+    assert_eq!(
+        CmdError::new(ErrorCode::FontNotAllowed).message,
+        "이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요."
+    );
+    assert_eq!(CmdError::new(ErrorCode::NoBullet).message, "이 문서에는 글머리표 모양이 없습니다.");
+    assert_eq!(CmdError::new(ErrorCode::NoNumbering).message, "이 문서에는 번호 모양이 없습니다.");
+    for (code, name) in [
+        (ErrorCode::FontNotFound, "FONT_NOT_FOUND"),
+        (ErrorCode::FontNotAllowed, "FONT_NOT_ALLOWED"),
+        (ErrorCode::NoBullet, "NO_BULLET"),
+        (ErrorCode::NoNumbering, "NO_NUMBERING"),
+        (ErrorCode::StyleNotFound, "STYLE_NOT_FOUND"),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), name);
+    }
+}
+
+#[test]
+fn format_args_shapes() {
+    let a: FormatArgs = serde_json::from_str(
+        r#"{"docId":"d1","start":{"section":0,"para":1,"offset":0,"cell":[]},"end":{"section":0,"para":1,"offset":2,"cell":[]}}"#,
+    )
+    .unwrap();
+    assert_eq!((a.doc_id.as_str(), a.end.offset), ("d1", 2));
+    assert!(serde_json::from_str::<FormatArgs>(r#"{"docId":"d1"}"#).is_err());
+    let c: CatalogArgs = serde_json::from_str(r#"{"docId":"d2"}"#).unwrap();
+    assert_eq!(c.doc_id, "d2");
+    assert!(serde_json::from_str::<CatalogArgs>(r#"{}"#).is_err());
 }

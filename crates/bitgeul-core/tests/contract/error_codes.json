@@ -106,5 +106,25 @@
   {
     "code": "PICTURE_UNRENDERABLE",
     "message": "이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다."
+  },
+  {
+    "code": "FONT_NOT_FOUND",
+    "message": "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요."
+  },
+  {
+    "code": "FONT_NOT_ALLOWED",
+    "message": "이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요."
+  },
+  {
+    "code": "NO_BULLET",
+    "message": "이 문서에는 글머리표 모양이 없습니다."
+  },
+  {
+    "code": "NO_NUMBERING",
+    "message": "이 문서에는 번호 모양이 없습니다."
+  },
+  {
+    "code": "STYLE_NOT_FOUND",
+    "message": "그런 스타일이 없습니다. 목록에서 골라 주세요."
   }
 ]

@@ -15,6 +15,7 @@ mod compose;
 pub(crate) mod edit;
 pub mod error;
 pub mod find;
+pub(crate) mod format;
 pub mod history;
 pub mod journal;
 pub mod pages;
@@ -629,6 +630,7 @@ impl DocEngine {
             caret: Caret { pos, rect },
             page_count: self.page_count(),
             picture: None,
+            skipped: 0,
         }
     }
 
@@ -787,6 +789,10 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         // 단위가 통째로 열려 있을 때만 컨트롤이 늘거나 줄어 순번 짝이 어긋나지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect())
+        }
+        // 모양 명령(M3d)의 문단별 잠금 건너뛰기는 T2가 `engine/format.rs`에서 채운다. 지금은 위치만 묻는다.
+        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
+            Ok(edit::positions(cmd).into_iter().map(|p| (p, Need::Text)).collect())
         }
     }
 }
