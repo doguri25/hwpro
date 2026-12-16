@@ -371,6 +371,16 @@ pub const PICTURE_FIXTURE_TABLE_PARA: u32 = 6;
 /// - 문단 7: "표 뒤 문단".
 /// - 문단 8부터 끝까지: "채움 {n}". 끝 문단은 1쪽 맨 아래 줄이다(한 문단 더 넣으면 쪽이 는다).
 pub fn picture_fixture(hwpx: bool) -> Vec<u8> {
+    let doc = build_picture();
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// `picture_fixture`의 모형(내보내기 전).
+fn build_picture() -> DocumentCore {
     let mut doc = build_object(ObjectKind::Picture);
     let t = PICTURE_FIXTURE_TABLE_PARA as usize;
     doc.split_paragraph_native(0, t - 1, 2, None).expect("문단 나누기");
@@ -393,11 +403,61 @@ pub fn picture_fixture(hwpx: bool) -> Vec<u8> {
         }
     }
     assert_eq!(doc.page_count(), 1, "1쪽 문서");
-    if hwpx {
-        doc.export_hwpx_native().expect("hwpx 내보내기")
-    } else {
-        doc.export_hwp_native().expect("hwp 내보내기")
+    doc
+}
+
+/// 브라우저 길 시험의 그림 문서(1쪽, 구역 0). 그림은 모두 떠 있는 것(둘러싸기)이고 쪽 오른쪽에 따로 놓여 서로 겹치지 않는다.
+/// - 문단 0: "그림 시험 첫 문단".
+/// - 문단 1: "본문 그림 문단" + 본문 그림 하나(80×60px, 쪽 위 약 (600, 200)).
+/// - 문단 2: "잠긴 그림 문단" + 그림 하나(80×60px, 약 (600, 400)). 이 그림 머리만 rhwp가 다르게 쓰게 해 단위가 잠긴다.
+/// - 문단 3: 2×2 표(칸 "칸1"~"칸4"). 칸 1에 칸 그림 하나(40×30px).
+/// - 문단 4: "표 뒤 문단".
+/// - 문단 5부터: "채움 {n}". 끝 문단은 1쪽 맨 아래 줄이다(글자처럼 그림 하나를 넣으면 쪽이 는다).
+fn build_e2e_pictures() -> DocumentCore {
+    let mut doc = blank();
+    doc.insert_text_native(0, 0, 0, "그림 시험 첫 문단").expect("글 넣기");
+    for (para, text) in [(1usize, "본문 그림 문단"), (2, "잠긴 그림 문단")] {
+        let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+        let len = doc.get_paragraph_length_native(0, last).expect("문단 길이");
+        doc.split_paragraph_native(0, last, len, None).expect("문단 나누기");
+        doc.insert_text_native(0, para, 0, text).expect("글 넣기");
     }
+    // 표 문단과 그 뒤 문단.
+    let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+    let len = doc.get_paragraph_length_native(0, last).expect("문단 길이");
+    doc.split_paragraph_native(0, last, len, None).expect("문단 나누기");
+    doc.create_table_native(0, 3, 0, 2, 2).expect("표 만들기");
+    for (cell, text) in ["칸1", "칸2", "칸3", "칸4"].iter().enumerate() {
+        doc.insert_text_in_cell_by_path(0, 3, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    doc.insert_text_native(0, 4, 0, "표 뒤 문단").expect("표 뒤 글");
+    let png_a = png_bytes(80, 60);
+    let png_c = png_bytes(40, 30);
+    for (para, y_hu) in [(1usize, 15_000), (2, 30_000)] {
+        doc.insert_picture_native(0, para, 0, &[], &png_a, 6000, 4500, 80, 60, "png", "", Some(45_000), Some(y_hu))
+            .expect("본문 그림");
+    }
+    doc.insert_picture_in_cell_native(0, 3, 0, &[(0, 1, 0)], &png_c, 3000, 2250, 40, 30, "png", "", None, None)
+        .expect("칸 그림");
+    for n in 1.. {
+        let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+        let len = doc.get_paragraph_length_native(0, last).expect("문단 길이");
+        doc.split_paragraph_native(0, last, len, None).expect("문단 나누기");
+        let text = format!("채움 {n}");
+        doc.insert_text_native(0, last + 1, 0, &text).expect("채움 글");
+        if doc.page_count() > 1 {
+            doc.delete_text_native(0, last + 1, 0, text.chars().count()).expect("채움 지우기");
+            doc.merge_paragraph_native(0, last + 1).expect("합치기");
+            break;
+        }
+    }
+    assert_eq!(doc.page_count(), 1, "1쪽 문서");
+    doc
+}
+
+/// `build_e2e_pictures`를 내보낸 문서(문단 2의 그림 머리만 `locked_picture_fixture`와 같은 손잡이로 다르게 쓴다).
+pub fn e2e_pictures_fixture(hwpx: bool) -> Vec<u8> {
+    picture_heads_differ(&build_e2e_pictures(), hwpx, &[2])
 }
 
 /// 잠긴 단위의 그림과 열린 단위의 그림이 든 문서. 문단 번호·글·그림은 `object_fixture(ObjectKind::Picture)`와 같다
@@ -789,6 +849,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("format.hwpx", format_fixture(true)),
         ("format-locked.hwp", locked_format_fixture(false)),
         ("format-locked.hwpx", locked_format_fixture(true)),
+        ("pictures.hwp", e2e_pictures_fixture(false)),
+        ("pictures.hwpx", e2e_pictures_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {

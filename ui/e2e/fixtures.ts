@@ -4,6 +4,7 @@
 // - 화면 밖으로 나가는 요청을 모은다(화면 주소·개발 서버 주소 밖이면 안 된다).
 import { expect, test as base, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 import type { FormatState } from '../src/lib/protocol';
+import { deflateSync } from 'node:zlib';
 import { DEV_URL, WEB_URL } from './env';
 
 export type Theme = 'aurora' | 'holo';
@@ -475,4 +476,177 @@ export async function openDocId(request: APIRequestContext): Promise<string> {
   const docs = await cmd<Summary[]>(request, 'doc_list');
   if (docs.length !== 1) throw new Error(`열린 문서가 ${docs.length}개`);
   return docs[0].docId;
+}
+
+// ---- M3c 그림 장면의 도우미 ----
+// 그림 바이트(PNG·WebP 머리)는 저장소에 두지 않고 장면이 실행 때 만든다.
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+
+/** `w`×`h` 색 있는 PNG(8비트 RGB). */
+export function pngBytes(w: number, h: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // 깊이
+  ihdr[9] = 2; // RGB
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * (w * 3 + 1);
+    for (let x = 0; x < w; x++) {
+      raw[row + 1 + x * 3] = (x * 255) / Math.max(1, w - 1);
+      raw[row + 2 + x * 3] = (y * 255) / Math.max(1, h - 1);
+      raw[row + 3 + x * 3] = 128;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** WebP 머리만 있는 바이트(핵심부가 내용으로 가려 거절하는지 보는 용도). */
+export function webpBytes(): Buffer {
+  const b = Buffer.alloc(40);
+  b.write('RIFF', 0, 'ascii');
+  b.writeUInt32LE(32, 4);
+  b.write('WEBPVP8 ', 8, 'ascii');
+  return b;
+}
+
+export interface PicFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
+/** 이 파일들을 담은 DataTransfer(브라우저 안 핸들). 끌어 놓기·붙여 넣기 사건에 실린다. */
+async function transferOf(page: Page, files: PicFile[]) {
+  return page.evaluateHandle((fs) => {
+    const dt = new DataTransfer();
+    for (const f of fs) dt.items.add(new File([new Uint8Array(f.bytes)], f.name, { type: f.mimeType }));
+    return dt;
+  }, files.map((f) => ({ name: f.name, mimeType: f.mimeType, bytes: [...f.buffer] })));
+}
+
+/** 종이 위 화면 점(`x`,`y`)에 그림 파일을 끌어다 놓는다(브라우저 길: dragover 뒤 drop). */
+export async function dropFiles(page: Page, files: PicFile[], at: { x: number; y: number }): Promise<void> {
+  const dataTransfer = await transferOf(page, files);
+  const scroller = page.getByRole('document', { name: '문서 쪽 보기' });
+  await scroller.dispatchEvent('dragover', { dataTransfer, clientX: at.x, clientY: at.y });
+  await scroller.dispatchEvent('drop', { dataTransfer, clientX: at.x, clientY: at.y });
+}
+
+/** 글 없이 그림 파일만 든 붙여 넣기 사건(ClipboardEvent)을 숨은 입력칸에 보낸다. */
+export async function pasteFiles(page: Page, files: PicFile[]): Promise<void> {
+  const clipboardData = await transferOf(page, files);
+  await editBox(page).evaluate((el, dt) => {
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt as DataTransfer, bubbles: true, cancelable: true }));
+  }, clipboardData);
+}
+
+export interface PicRef {
+  section: number;
+  para: number;
+  cell: { control: number; cell: number; para: number }[];
+  control: number;
+}
+export interface PicEntry {
+  at: PicRef;
+  anchor: { section: number; para: number; offset: number; cell: PicRef['cell'] };
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  placement: 'inline' | 'wrap' | 'front';
+  z: number;
+  natural: [number, number] | null;
+  locked: boolean;
+}
+
+/** 열린 문서 이름으로 문서 번호를 찾는다(여러 번 열렸으면 마지막 것). */
+export async function docIdByName(request: APIRequestContext, name: string): Promise<string> {
+  const docs = await cmd<Summary[]>(request, 'doc_list');
+  const d = [...docs].reverse().find((x) => x.name === name);
+  if (!d) throw new Error(`열린 문서에 ${name}이 없다`);
+  return d.docId;
+}
+
+/** 문서의 모든 쪽 그림 목록(핵심부가 아는 그대로, 쪽 번호 오름차순·쪽 안 목록 차례). */
+export async function docPictures(request: APIRequestContext, docId: string): Promise<PicEntry[]> {
+  const info = await cmd<{ pageCount: number }>(request, 'doc_pages', { docId });
+  const pages = Array.from({ length: info.pageCount }, (_, i) => i);
+  const out: PicEntry[] = [];
+  for (let i = 0; i < pages.length; i += 8) {
+    const r = await cmd<{ pages: { page: number; pictures: Omit<PicEntry, 'page'>[] }[] }>(request, 'doc_pictures', {
+      docId,
+      pages: pages.slice(i, i + 8),
+    });
+    for (const pg of r.pages) for (const p of pg.pictures) out.push({ ...p, page: pg.page });
+  }
+  return out;
+}
+
+/** 문서의 쪽 수(핵심부). */
+export async function docPageCount(request: APIRequestContext, docId: string): Promise<number> {
+  return (await cmd<{ pageCount: number }>(request, 'doc_pages', { docId })).pageCount;
+}
+
+/**
+ * 저장된 파일을 닫았다 다시 열어 그림 목록을 읽는다(화면이 열어 둔 같은 이름 문서는 먼저 닫는다).
+ * 호출 전에 알약이 '저장됨'인 것을 본 상태여야 한다.
+ */
+export async function reopenPictures(request: APIRequestContext, path: string): Promise<{ pictures: PicEntry[]; pageCount: number }> {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  for (const d of await cmd<Summary[]>(request, 'doc_list')) if (d.name === name) await cmd(request, 'doc_close', { docId: d.docId });
+  const s = await cmd<Summary & { status: { state: string } }>(request, 'doc_open_path', { path });
+  await expect
+    .poll(async () => (await cmd<(Summary & { status: { state: string } })[]>(request, 'doc_list')).find((d) => d.docId === s.docId)?.status.state, {
+      message: '다시 연 문서가 준비되기',
+    })
+    .toBe('ready');
+  return { pictures: await docPictures(request, s.docId), pageCount: await docPageCount(request, s.docId) };
+}
+
+/** 쪽 `index`의 쪽 px 점을 화면 점으로(쪽 그림 네모의 배율로). */
+export async function pagePoint(page: Page, px: { x: number; y: number }, index = 0): Promise<{ x: number; y: number }> {
+  const svg = paperSvg(page, index);
+  const r = await svg.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    const vb = (el as SVGSVGElement).viewBox?.baseVal;
+    return { left: b.left, top: b.top, width: b.width, vw: vb && vb.width > 0 ? vb.width : 793.7 };
+  });
+  const s = r.width / r.vw;
+  return { x: r.left + px.x * s, y: r.top + px.y * s };
+}
+
+/** 쪽 px 네모의 가운데 화면 점. */
+export async function picCenter(page: Page, p: Pick<PicEntry, 'x' | 'y' | 'width' | 'height' | 'page'>): Promise<{ x: number; y: number }> {
+  return pagePoint(page, { x: p.x + p.width / 2, y: p.y + p.height / 2 }, p.page);
 }
