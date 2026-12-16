@@ -189,14 +189,34 @@ export class EditorSession {
       this.composing = i.text;
     } else {
       // 확정·글쇠·누르기는 조합을 끝낸다. 칸에 이미 그려진 임시 글은 확정 글이 같은 자리에 덮어 보인다.
-      if (this.slotFilled && this.preview === '') this.base = this.composeAnchorRect;
-      this.composing = '';
+      this.endComposing();
       if (i.kind === 'type' && this.preview === '' && !this.slotFilled) this.base = this.caret?.rect ?? null;
     }
     this.queue.push(i);
     this.refreshPreview();
     if (i.kind === 'type') this.markIntent();
     this.pump();
+  }
+
+  /** 조합 중 글을 끝맺는다(편집 의도 공통). 칸에 이미 그려진 임시 글은 뒤따르는 편집이 같은 자리에 덮어 보인다. */
+  private endComposing(): void {
+    if (this.slotFilled && this.preview === '') this.base = this.composeAnchorRect;
+    this.composing = '';
+  }
+
+  /**
+   * 명령 묶음을 줄 순서대로 한 요청(`docEdit` 한 번)으로 보낸다. 줄에 먼저 들어온 입력 뒤에서 차례를 기다리고,
+   * 선택은 지우지 않는다(위치는 부르는 쪽이 정한다). 성공하면 결과를 돌려주고, 거절이면 다른 고침 거절과 같이
+   * `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null.
+   */
+  applyBatch(cmds: EditCmd[]): Promise<EditResult | null> {
+    if (this.disposed || cmds.length === 0) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this.endComposing();
+      this.queue.push({ kind: 'batch', cmds, done: (r) => resolve(r) });
+      this.refreshPreview();
+      this.pump();
+    });
   }
 
   /** `bitgeul:intent:<n>`, 다음 그리기 뒤 `bitgeul:overlay:<n>`(덧그림에 미리 보이는 글이 그려진 때). */
@@ -271,19 +291,11 @@ export class EditorSession {
     void this.resolve(i)
       .catch(async (e: unknown) => {
         const err = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
-        if (this.disposed) {
-          // 내려간 뒤: 알리지 않는다. 문서가 닫혔거나 엔진이 죽었으면 남은 줄을 버리고 끝낸다. 거절이면 조합 칸만 비우고 잇는다.
-          if (FATAL.has(err.code)) this.queue.clear();
-          else await this.leaveSlot().catch(() => this.clearSlot());
-          return;
+        try {
+          await this.fail(i, err);
+        } finally {
+          if (i.kind === 'batch') i.done(null, err);
         }
-        // 치명 오류와, 문서를 고치지 않는 길(커서 옮기기·누르기)의 실패는 지금처럼 error에 남긴다.
-        if (FATAL.has(err.code) || NAVIGATION.has(i.kind)) {
-          this.error = err;
-          return;
-        }
-        await this.recover();
-        if (!this.disposed) this.onRejected(err);
       })
       .finally(() => {
         this.queue.done();
@@ -291,6 +303,23 @@ export class EditorSession {
         if (!this.disposed) this.refreshPreview();
         this.pump();
       });
+  }
+
+  /** 요청이 실패했을 때의 뒷정리(거절이면 recover + onRejected). */
+  private async fail(i: Intent, err: BackendError): Promise<void> {
+    if (this.disposed) {
+      // 내려간 뒤: 알리지 않는다. 문서가 닫혔거나 엔진이 죽었으면 남은 줄을 버리고 끝낸다. 거절이면 조합 칸만 비우고 잇는다.
+      if (FATAL.has(err.code)) this.queue.clear();
+      else await this.leaveSlot().catch(() => this.clearSlot());
+      return;
+    }
+    // 치명 오류와, 문서를 고치지 않는 길(커서 옮기기·누르기)의 실패는 지금처럼 error에 남긴다.
+    if (FATAL.has(err.code) || NAVIGATION.has(i.kind)) {
+      this.error = err;
+      return;
+    }
+    await this.recover();
+    if (!this.disposed) this.onRejected(err);
   }
 
   /**
@@ -354,6 +383,11 @@ export class EditorSession {
 
   /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
   async resolve(i: Intent): Promise<void> {
+    if (i.kind === 'batch') {
+      // 실패는 pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null, 오류)로 답한다.
+      i.done(await this.send(i.cmds), null);
+      return;
+    }
     if (i.kind === 'probe') {
       const r = this.disposed ? null : this.selRange();
       if (!r) return i.done(null);
@@ -448,16 +482,22 @@ export class EditorSession {
 
   private async edit(cmds: EditCmd[], typed?: string): Promise<void> {
     if (cmds.length === 0) return;
-    const t0 = this.now();
     const upto = this.markSeq;
-    const r = await this.backend.docEdit(this.docId, cmds);
-    this.lastRtt = this.now() - t0;
-    this.clearSlot();
-    this.applyResult(r, true);
+    const r = await this.send(cmds);
     if (this.disposed) return;
     if (typed !== undefined && upto > this.markPainted) this.markRevs.push({ upto, rev: r.revision, page: r.caret.rect?.page ?? null });
     // 넣은 글은 그 수정 번호의 종이가 그려질 때까지 미리 보인다.
     if (typed !== undefined && cmds.length === 1) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
+  }
+
+  /** 편집 요청 하나를 보내고 결과(수정 번호·커서)를 반영한다. */
+  private async send(cmds: EditCmd[]): Promise<EditResult> {
+    const t0 = this.now();
+    const r = await this.backend.docEdit(this.docId, cmds);
+    this.lastRtt = this.now() - t0;
+    this.clearSlot();
+    this.applyResult(r, true);
+    return r;
   }
 
   private async compose(text: string): Promise<void> {

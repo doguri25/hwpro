@@ -94,4 +94,28 @@ describe('IntentQueue', () => {
     q.push({ kind: 'compose', text: '가' });
     expect(q.size).toBe(3);
   });
+
+  test('batch keeps its place behind queued typing and is not merged', () => {
+    const q = new IntentQueue();
+    const cmds = [{ kind: 'DeleteRange' as const, from: { section: 0, para: 0, offset: 0, cell: [] }, to: { section: 0, para: 0, offset: 1, cell: [] } }];
+    q.push({ kind: 'type', text: '가' });
+    q.push({ kind: 'batch', cmds, done: () => {} });
+    q.push({ kind: 'type', text: '나' });
+    expect(q.take()).toEqual({ kind: 'type', text: '가' });
+    q.done();
+    expect(q.take()?.kind).toBe('batch');
+    q.done();
+    expect(q.take()).toEqual({ kind: 'type', text: '나' });
+  });
+
+  test('clear answers dropped batches with (null, null)', () => {
+    const q = new IntentQueue();
+    q.push({ kind: 'undo' });
+    q.take();
+    const got: unknown[][] = [];
+    q.push({ kind: 'batch', cmds: [], done: (r, e) => got.push([r, e]) });
+    q.clear();
+    expect(got).toEqual([[null, null]]);
+    expect(q.size).toBe(0);
+  });
 });
