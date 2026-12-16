@@ -123,6 +123,13 @@ function build(t: Tokens): Record<string, string> {
   v['--find-new-bg'] = t.onGrad;
   v['--find-new-fg'] = '#FFFFFF';
   v['--find-new-edge'] = hot;
+  // 그림 고르기 덧그림: 종이(흰 바탕)와 어두운 그림 위 모두에서 보이게 테와 속을 갈라 둔다. 테는 흰 종이 위에서 또렷한
+  // 짙은 테마 색, 손잡이 속은 흰색(어두운 그림 위에서 보인다). 미리 보기 네모와 잠긴 테는 아래 글이 읽히게 반투명.
+  v['--pic-edge'] = edge;
+  v['--pic-handle'] = '#FFFFFF';
+  v['--pic-handle-edge'] = edge;
+  v['--pic-preview'] = rgba(edge, 0.16);
+  v['--pic-locked'] = rgba(t.onGrad, 0.7);
   v['--ring-base'] = rgba(t.ringBase[0], t.ringBase[1]);
   v['--body-size'] = `${t.bodySize}px`;
   v['--lights'] = t.lights.map(lightLayer).join(', ');

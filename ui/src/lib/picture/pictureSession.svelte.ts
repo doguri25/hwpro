@@ -1,0 +1,242 @@
+// 탭마다 하나씩 두는 그림 고르기 상태: 보이는 쪽의 그림 목록, 골라진 그림, 끌기.
+// 화면 부품·앱에 기대지 않는다(백엔드·문서만 받고, 고침은 부르는 쪽이 넘겨 주는 편집 세션으로 보낸다).
+import { BackendError } from '../backend';
+import type { Rect } from '../chrome/contextTool';
+import type { EditorSession } from '../edit/editor.svelte';
+import { PICTURES_PAGES_MAX } from '../protocol';
+import type { Backend, DocId, EditCmd, PagePictures, PicItem, PicRef, Placement } from '../protocol';
+import { move, resize, toCommand, type Handle } from './handles';
+
+/** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
+function quiet(e: unknown): void {
+  if (!(e instanceof BackendError)) throw e;
+}
+
+export function samePicRef(a: PicRef, b: PicRef): boolean {
+  return (
+    a.section === b.section &&
+    a.para === b.para &&
+    a.control === b.control &&
+    a.cell.length === b.cell.length &&
+    a.cell.every((c, i) => c.control === b.cell[i].control && c.cell === b.cell[i].cell && c.para === b.cell[i].para)
+  );
+}
+
+const rectOf = (it: PicItem): Rect => ({ left: it.x, top: it.y, width: it.width, height: it.height });
+
+interface DragStart {
+  kind: 'move' | Handle;
+  item: PicItem;
+  rect: Rect;
+  x: number;
+  y: number;
+  revision: number;
+  page: { width: number; height: number };
+}
+
+export class PictureSession {
+  /** 쪽 번호 → 그 쪽의 그림(핵심부 목록 차례). 물은 쪽만 있다. */
+  items = $state.raw<Map<number, PicItem[]>>(new Map());
+  /** 골라진 그림(지금 목록의 항목). 목록에서 아직 못 찾았으면 null. */
+  selected = $state.raw<PicItem | null>(null);
+  /** 끄는 중이면 그 종류와 미리 보기 네모(쪽 px, 골라진 그림의 쪽). */
+  drag = $state.raw<{ kind: 'move' | Handle; rect: Rect } | null>(null);
+  /** 목록이 온 문서 수정 번호(핵심부가 준 값). 아직 없으면 -1. */
+  revision = $state(-1);
+
+  private readonly backend: Backend;
+  private readonly docId: DocId;
+  /** 고른 그림의 자리. 목록이 다시 오면 이것으로 다시 잡는다. */
+  private ref: PicRef | null = null;
+  /** 마지막으로 원한 쪽(보이는 쪽 ±1). */
+  private wanted: number[] = [];
+  /** 마지막으로 물은 편집 세션 수정 번호. */
+  private askedRev: number | null = null;
+  /** 목록 요청 세대. 수정 번호가 바뀌어 다시 물으면 오른다(늦은 응답을 버린다). */
+  private gen = 0;
+  private asking = new Set<number>();
+  private start: DragStart | null = null;
+
+  constructor(backend: Backend, docId: DocId) {
+    this.backend = backend;
+    this.docId = docId;
+  }
+
+  /** 보이는 쪽(그 ±1쪽을 묻는다). 수정 번호가 바뀌면 원하는 쪽 전부를 다시, 아니면 모르는 쪽만 묻는다. */
+  want(pages: number[], revision: number): void {
+    const set = new Set<number>();
+    for (const p of pages) for (const q of [p - 1, p, p + 1]) if (q >= 0) set.add(q);
+    this.wanted = [...set].sort((a, b) => a - b);
+    if (revision !== this.askedRev) {
+      this.askedRev = revision;
+      this.reload();
+      return;
+    }
+    const missing = this.wanted.filter((p) => !this.items.has(p) && !this.asking.has(p));
+    if (missing.length > 0) void this.fetch(missing, this.gen, false);
+  }
+
+  /** 원하는 쪽 전부를 다시 묻고, 오면 목록을 통째로 바꾼다. */
+  private reload(): void {
+    this.gen++;
+    this.asking.clear();
+    void this.fetch(this.wanted, this.gen, true);
+  }
+
+  private async fetch(pages: number[], gen: number, replace: boolean): Promise<void> {
+    for (const p of pages) this.asking.add(p);
+    let got: PagePictures[];
+    try {
+      const chunks: number[][] = [];
+      for (let i = 0; i < pages.length; i += PICTURES_PAGES_MAX) chunks.push(pages.slice(i, i + PICTURES_PAGES_MAX));
+      got = await Promise.all(chunks.map((c) => this.backend.docPictures(this.docId, c)));
+    } catch (e) {
+      quiet(e);
+      if (gen === this.gen) for (const p of pages) this.asking.delete(p);
+      return;
+    }
+    if (gen !== this.gen) return;
+    for (const p of pages) this.asking.delete(p);
+    const next = replace ? new Map<number, PicItem[]>() : new Map(this.items);
+    for (const r of got) {
+      for (const pg of r.pages) next.set(pg.page, pg.pictures);
+      this.revision = Math.max(this.revision, r.revision);
+    }
+    this.items = next;
+    this.resolve(replace);
+  }
+
+  private findItem(at: PicRef): PicItem | null {
+    for (const list of this.items.values()) for (const it of list) if (samePicRef(it.at, at)) return it;
+    return null;
+  }
+
+  /** 고른 자리로 목록의 항목을 다시 잡는다. strict면(목록을 통째로 받았을 때) 못 찾으면 고르기를 푼다. */
+  private resolve(strict: boolean): void {
+    if (!this.ref) return;
+    const it = this.findItem(this.ref);
+    if (it) this.selected = it;
+    else if (strict) {
+      this.ref = null;
+      this.selected = null;
+    }
+  }
+
+  /** 점(쪽 px)을 덮는 그림. z 큰 것, 같으면 목록 뒤 것. 없으면 null. */
+  pick(page: number, x: number, y: number): PicItem | null {
+    let best: PicItem | null = null;
+    for (const it of this.items.get(page) ?? []) {
+      if (x < it.x || x > it.x + it.width || y < it.y || y > it.y + it.height) continue;
+      if (!best || it.z >= best.z) best = it;
+    }
+    return best;
+  }
+
+  /** 그림을 고른다(null이면 푼다). 지금 목록에 없으면 목록이 다시 올 때 잡는다. 끄는 중이면 끌기를 버린다. */
+  select(at: PicRef | null): void {
+    this.cancelDrag();
+    this.ref = at;
+    this.selected = at ? this.findItem(at) : null;
+  }
+
+  /**
+   * 끌기 시작. x·y는 골라진 그림이 놓인 쪽의 쪽 px, editorRevision은 지금 편집 세션 수정 번호.
+   * 몸통(move)은 떠 있는 그림만, 잠긴 그림은 끌지 않는다. page는 몸통 끌기를 자를 쪽 크기(쪽 px, 없으면 자르지 않는다).
+   */
+  beginDrag(
+    kind: 'move' | Handle,
+    x: number,
+    y: number,
+    editorRevision: number,
+    page: { width: number; height: number } = { width: Infinity, height: Infinity },
+  ): void {
+    const it = this.selected;
+    if (!it || it.locked) return;
+    if (kind === 'move' && it.placement === 'inline') return;
+    const rect = rectOf(it);
+    this.start = { kind, item: it, rect, x, y, revision: editorRevision, page };
+    this.drag = { kind, rect };
+  }
+
+  /** 끄는 점(쪽 px)으로 미리 보기 네모를 옮긴다. */
+  dragTo(x: number, y: number): void {
+    const s = this.start;
+    if (!s) return;
+    const dx = x - s.x;
+    const dy = y - s.y;
+    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline');
+    this.drag = { kind: s.kind, rect };
+  }
+
+  /** 끌기를 보내지 않고 버린다. */
+  cancelDrag(): void {
+    this.start = null;
+    this.drag = null;
+  }
+
+  /**
+   * 놓았다. 끌기 시작 때와 수정 번호가 같고 편집 세션이 조용할 때만 SetPicture 하나를 보낸다.
+   * 아니면 보내지 않고 목록을 다시 묻는다(그림 자리가 바뀌었을 수 있다).
+   */
+  async endDrag(ed: EditorSession): Promise<void> {
+    const s = this.start;
+    const end = this.drag?.rect;
+    this.cancelDrag();
+    if (!s || !end) return;
+    if (ed.revision !== s.revision || !ed.quiet) {
+      this.reload();
+      return;
+    }
+    const cmd = toCommand(s.item.at, s.rect, end, s.item.placement === 'inline');
+    if (!cmd) return;
+    // 목록이 다시 올 때까지 테가 옛 자리로 튀지 않게 놓은 네모를 먼저 보인다.
+    if (this.selected === s.item) this.selected = { ...s.item, x: end.left, y: end.top, width: end.width, height: end.height };
+    await this.send(ed, cmd);
+  }
+
+  /** 골라진 그림을 지운다. */
+  async remove(ed: EditorSession): Promise<void> {
+    const it = this.selected;
+    if (!it || it.locked) return;
+    await this.send(ed, { kind: 'DeletePicture', target: it.at }, true);
+  }
+
+  /** 골라진 그림의 배치를 바꾼다. */
+  async setPlacement(ed: EditorSession, p: Placement): Promise<void> {
+    const it = this.selected;
+    if (!it || it.locked) return;
+    await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: false, dx: 0, dy: 0, placement: p });
+  }
+
+  /** 골라진 그림을 원래 크기로. */
+  async natural(ed: EditorSession): Promise<void> {
+    const it = this.selected;
+    if (!it || it.locked) return;
+    await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: true, dx: 0, dy: 0, placement: null });
+  }
+
+  /**
+   * 그림 명령 하나를 혼자 보낸다. 줄에 앞선 고침이 있으면 끝나기를 기다리고, 그동안 수정 번호가 바뀌었으면
+   * (그림 자리가 밀렸을 수 있다) 보내지 않는다. 결과가 오든 거절되든 목록을 다시 묻는다.
+   */
+  private async send(ed: EditorSession, cmd: EditCmd, clear = false): Promise<void> {
+    if (!ed.quiet) {
+      const rev = ed.revision;
+      await ed.idle();
+      if (ed.revision !== rev) {
+        this.reload();
+        return;
+      }
+    }
+    const r = await ed.applyBatch([cmd]);
+    if (r) {
+      this.askedRev = r.revision;
+      if (clear) this.select(null);
+      else if (r.picture) {
+        // 고른 그림은 그대로 둔 채 자리만 새로 잡는다(목록이 오면 새 항목으로 바뀐다).
+        this.ref = r.picture;
+      }
+    }
+    this.reload();
+  }
+}

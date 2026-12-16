@@ -1,0 +1,214 @@
+<script lang="ts">
+  // 골라진 그림을 종이 위에 덧그린다: 얇은 테, 손잡이 여덟, 끄는 동안 미리 보기 네모. 잠긴 그림은 점선 테와 자물쇠만.
+  // 종이 SVG는 건드리지 않는다. 덧그림 층(스크롤 내용 좌표, inset 0) 안에 둔다. 손잡이·몸통 말고는 눌림을 받지 않는다.
+  import type { EditorSession } from '../edit/editor.svelte';
+  import { picBox, type PagePlace } from '../edit/geometry';
+  import { HANDLES, OVERLAY_TEXT, type Handle } from './handles';
+  import type { PictureSession } from './pictureSession.svelte';
+
+  let {
+    places,
+    session,
+    editor,
+    labels = OVERLAY_TEXT,
+  }: {
+    places: PagePlace[];
+    session: PictureSession;
+    /** 끌기를 보낼 편집 세션. 없으면 끌지 않는다(보기만 문서의 그림은 목록에서 이미 잠김이다). */
+    editor: EditorSession | null;
+    labels?: { handles: Record<Handle, string>; locked: string };
+  } = $props();
+
+  /** 손잡이 한 변(px). 종이 글이 아니라 화면 부품이라 확대와 상관없이 같은 크기다. */
+  const HANDLE = 10;
+
+  let layer = $state<HTMLElement | null>(null);
+
+  const item = $derived(session.selected);
+  const place = $derived(item ? places.find((p) => p.page === item.page) : undefined);
+  /** 테를 그릴 네모: 끄는 중이면 미리 보기 자리, 아니면 그림 자리. */
+  const box = $derived.by(() => {
+    if (!item) return null;
+    const d = session.drag;
+    return d ? picBox(places, { page: item.page, x: d.rect.left, y: d.rect.top, width: d.rect.width, height: d.rect.height }) : picBox(places, item);
+  });
+  const movable = $derived(!!item && !item.locked && editor !== null && item.placement !== 'inline');
+
+  /** 손잡이 가운데의 테 안 자리(0, 0.5, 1). */
+  const AT: Record<Handle, [number, number]> = {
+    nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5],
+  };
+  const CURSOR: Record<Handle, string> = {
+    nw: 'nwse-resize', n: 'ns-resize', ne: 'nesw-resize', e: 'ew-resize', se: 'nwse-resize', s: 'ns-resize', sw: 'nesw-resize', w: 'ew-resize',
+  };
+
+  /** 화면 좌표 → 골라진 그림이 놓인 쪽의 쪽 px. */
+  function toPagePx(e: MouseEvent): { x: number; y: number } | null {
+    if (!place || !layer) return null;
+    const r = layer.getBoundingClientRect();
+    return { x: (e.clientX - r.left - place.left) / place.scale, y: (e.clientY - r.top - place.top) / place.scale };
+  }
+
+  let stopDrag: (() => void) | null = null;
+
+  function begin(e: PointerEvent, kind: 'move' | Handle) {
+    if (e.button !== 0 || !editor || !place) return;
+    const p = toPagePx(e);
+    if (!p) return;
+    e.preventDefault();
+    session.beginDrag(kind, p.x, p.y, editor.revision, {
+      width: (place.width ?? Infinity) / place.scale,
+      height: (place.height ?? Infinity) / place.scale,
+    });
+    if (!session.drag) return;
+    const ed = editor;
+    const onmove = (ev: PointerEvent) => {
+      const q = toPagePx(ev);
+      if (q) session.dragTo(q.x, q.y);
+    };
+    const onup = (ev: PointerEvent) => {
+      onmove(ev);
+      finish();
+      void session.endDrag(ed);
+    };
+    const oncancel = () => {
+      finish();
+      session.cancelDrag();
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', onmove);
+      window.removeEventListener('pointerup', onup);
+      window.removeEventListener('pointercancel', oncancel);
+      stopDrag = null;
+    };
+    stopDrag?.();
+    window.addEventListener('pointermove', onmove);
+    window.addEventListener('pointerup', onup);
+    window.addEventListener('pointercancel', oncancel);
+    stopDrag = () => {
+      finish();
+      session.cancelDrag();
+    };
+  }
+
+  // 내려가면 끄는 중이던 것을 버린다.
+  $effect(() => () => stopDrag?.());
+
+  /**
+   * 눌림이 편집면으로 올라가 문서 커서가 움직이지 않게(pointerdown) 한다. Svelte는 이 이벤트들을 루트에서 위임해
+   * 처리하므로 stopPropagation이 듣지 않는다: 요소에 직접 단다(FindOverlay `guard`와 같은 방법).
+   */
+  function guard(kind: 'move' | Handle) {
+    return (node: HTMLElement) => {
+      const down = (e: Event) => {
+        e.stopPropagation();
+        begin(e as PointerEvent, kind);
+      };
+      const keepFocus = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      node.addEventListener('pointerdown', down);
+      node.addEventListener('mousedown', keepFocus);
+      return () => {
+        node.removeEventListener('pointerdown', down);
+        node.removeEventListener('mousedown', keepFocus);
+      };
+    };
+  }
+</script>
+
+<div class="pic-layer" bind:this={layer}>
+  {#if item && box}
+    {#if session.drag}
+      <div
+        class="pic-preview"
+        data-testid="pic-preview"
+        style:left="{box.left}px"
+        style:top="{box.top}px"
+        style:width="{box.width}px"
+        style:height="{box.height}px"
+      ></div>
+    {/if}
+    <div
+      class="pic-frame"
+      class:locked={item.locked}
+      class:movable
+      data-testid="pic-frame"
+      data-locked={item.locked ? 'true' : undefined}
+      data-placement={item.placement}
+      style:left="{box.left}px"
+      style:top="{box.top}px"
+      style:width="{box.width}px"
+      style:height="{box.height}px"
+      style:pointer-events={item.locked ? 'none' : 'auto'}
+      {@attach guard('move')}
+    >
+      {#if item.locked}
+        <svg class="lock" viewBox="0 0 12 12" width="13" height="13" role="img" aria-label={labels.locked} focusable="false">
+          <circle cx="6" cy="6" r="6" fill="var(--pic-handle)" />
+          <rect x="3.4" y="5.6" width="5.2" height="3.8" rx="0.8" fill="currentColor" />
+          <path d="M4.5 5.6V4.6a1.5 1.5 0 0 1 3 0v1" fill="none" stroke="currentColor" stroke-width="1" />
+        </svg>
+      {:else}
+        {#each HANDLES as h (h)}
+          <div
+            class="pic-handle"
+            role="button"
+            tabindex="-1"
+            aria-label={labels.handles[h]}
+            data-handle={h}
+            style:left="{AT[h][0] * box.width - HANDLE / 2}px"
+            style:top="{AT[h][1] * box.height - HANDLE / 2}px"
+            style:width="{HANDLE}px"
+            style:height="{HANDLE}px"
+            style:cursor={CURSOR[h]}
+            {@attach guard(h)}
+          ></div>
+        {/each}
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .pic-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+  /* 테: 2px 테마 색 + 바깥 1px 흰 띠(어두운 그림 위에서도 보인다). 그림 내용은 가리지 않는다. */
+  .pic-frame {
+    position: absolute;
+    box-sizing: border-box;
+    border: 2px solid var(--pic-edge);
+    box-shadow: 0 0 0 1px var(--pic-handle);
+    touch-action: none;
+  }
+  .pic-frame.movable { cursor: move; }
+  .pic-frame.locked {
+    border: 1.5px dashed var(--pic-locked);
+    box-shadow: none;
+  }
+  .pic-handle {
+    position: absolute;
+    box-sizing: border-box;
+    background: var(--pic-handle);
+    border: 1.5px solid var(--pic-handle-edge);
+    border-radius: 2px;
+    touch-action: none;
+  }
+  .pic-preview {
+    position: absolute;
+    box-sizing: border-box;
+    background: var(--pic-preview);
+    pointer-events: none;
+  }
+  .lock {
+    position: absolute;
+    right: -7px;
+    top: -7px;
+    color: var(--pic-locked);
+  }
+</style>

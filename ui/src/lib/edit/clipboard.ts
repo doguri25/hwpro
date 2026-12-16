@@ -28,3 +28,28 @@ function before(a: TextPos, b: TextPos): boolean {
 export function orderedRange(a: TextPos, b: TextPos): { from: TextPos; to: TextPos } {
   return before(a, b) ? { from: a, to: b } : { from: b, to: a };
 }
+
+/** paste 사건의 그림 파일들. 글(text/plain)이 비지 않으면 글이 먼저이므로 빈 배열. */
+export function clipboardPictures(e: ClipboardEvent): File[] {
+  const cd = e.clipboardData;
+  if (!cd) return [];
+  if ((cd.getData('text/plain') ?? '') !== '') return [];
+  const out: File[] = [];
+  const items = cd.items;
+  if (items) {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === 'file' && it.type.toLowerCase().startsWith('image/')) {
+        const f = it.getAsFile();
+        if (f) out.push(f);
+      }
+    }
+  }
+  if (out.length === 0 && cd.files) {
+    for (let i = 0; i < cd.files.length; i++) {
+      const f = cd.files[i];
+      if (f.type.toLowerCase().startsWith('image/')) out.push(f);
+    }
+  }
+  return out;
+}
