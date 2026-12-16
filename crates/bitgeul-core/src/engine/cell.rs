@@ -56,7 +56,7 @@ fn cell_paragraphs<'a>(
 }
 
 /// `pos`가 가리키는 칸 문단.
-fn cell_paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a Paragraph, EngineError> {
+pub(crate) fn cell_paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a Paragraph, EngineError> {
     let last = pos.cell.last().ok_or_else(EngineError::bad_position)?;
     cell_paragraphs(core, pos)?.get(last.para as usize).ok_or_else(EngineError::bad_position)
 }
@@ -80,7 +80,7 @@ fn cell_para_of(pos: &TextPos) -> u32 {
 }
 
 /// rhwp를 부르기 전에 구역 지도와 `pos`가 있는 칸 목록의 지도를 처음이면 항등으로 만든다.
-fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPos) -> Result<(), EngineError> {
+pub(crate) fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPos) -> Result<(), EngineError> {
     let count = core
         .document()
         .sections
@@ -230,9 +230,9 @@ pub(crate) fn exec(
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
-        // 모양 명령은 T2가 `engine/format.rs`에서 실행한다(칸 길 포함). 여기까지 오지 않는다.
+        // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
-            Err(EngineError::bad_position())
+            super::format::exec_plain(core, journal, cmd)
         }
     }
 }
@@ -570,6 +570,8 @@ pub(crate) fn exec_undo(
         Undo::Fragment { .. } | Undo::PicRestore { .. } => {
             Err(EngineError::unsupported())
         }
+        // 모양 역연산은 칸 길도 `format.rs`가 되돌린다.
+        Undo::Restyle { saves } => super::format::undo_restyle(core, journal, saves),
     }
 }
 
