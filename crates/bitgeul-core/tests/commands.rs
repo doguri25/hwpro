@@ -549,3 +549,78 @@ fn edit_and_query_commands_are_wired() {
     // 문서는 여전히 쓸 수 있다.
     assert_eq!(settled(&c, id)["status"]["state"], "ready");
 }
+
+// ---------- 개발 명령(dev_*, T9) ----------
+
+#[test]
+fn dev_commands_forbidden_without_fixture_root() {
+    let c = Core::new();
+    for (name, args) in [
+        ("dev_copy_fixture", json!({ "src": "four-pages.hwp", "dst": "work/a.hwp" })),
+        ("dev_inspect_file", json!({ "path": "four-pages.hwp" })),
+        ("dev_alter_file", json!({ "path": "work/a.hwp", "op": "makeReadOnly" })),
+        ("dev_save_as", json!({ "docId": "d1", "path": "work/b.hwp" })),
+    ] {
+        assert_eq!(err(&c, name, args).code, ErrorCode::Forbidden, "{name}");
+    }
+}
+
+#[test]
+fn dev_copy_and_inspect() {
+    let c = core();
+    let dst = format!("work/copy-{}.hwp", std::process::id());
+    assert_eq!(ok(&c, "dev_copy_fixture", json!({ "src": "four-pages.hwp", "dst": dst })), Value::Null);
+    let r = ok(&c, "dev_inspect_file", json!({ "path": dst }));
+    assert_eq!(r["pageCount"], 4);
+    assert_eq!(r["paragraphs"][0], "빛글 시험 1-1");
+    assert_eq!(r["size"], std::fs::metadata(root().join("four-pages.hwp")).unwrap().len());
+    assert_eq!(r["sha256"].as_str().unwrap().len(), 64);
+    // 없는 파일은 NOT_FOUND.
+    assert_eq!(err(&c, "dev_inspect_file", json!({ "path": "work/없음.hwp" })).code, ErrorCode::NotFound);
+    // 쓰는 자리는 work/·mail-tmp/ 아래만. 폴더 밖·다른 자리는 FORBIDDEN.
+    for dst in ["copy.hwp", "../x.hwp", "/tmp/x.hwp", "work/../x.hwp", "link-dir/x.hwp"] {
+        let e = err(&c, "dev_copy_fixture", json!({ "src": "four-pages.hwp", "dst": dst }));
+        assert_eq!(e.code, ErrorCode::Forbidden, "{dst}");
+    }
+    assert_eq!(
+        err(&c, "dev_copy_fixture", json!({ "src": "../secret.hwpx", "dst": "work/s.hwpx" })).code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        err(&c, "dev_alter_file", json!({ "path": "four-pages.hwp", "op": "remove" })).code,
+        ErrorCode::Forbidden,
+        "픽스처 원본은 바꾸지 못한다"
+    );
+    // 바꾸기: 한 바이트 덧붙이기, 읽기 전용, 지우기.
+    let before = r["size"].as_u64().unwrap();
+    ok(&c, "dev_alter_file", json!({ "path": dst, "op": "appendByte" }));
+    assert_eq!(ok(&c, "dev_inspect_file", json!({ "path": dst }))["size"], before + 1);
+    ok(&c, "dev_alter_file", json!({ "path": dst, "op": "makeReadOnly" }));
+    assert!(std::fs::metadata(root().join(&dst)).unwrap().permissions().readonly());
+    ok(&c, "dev_alter_file", json!({ "path": dst, "op": "remove" }));
+    assert!(!root().join(&dst).exists());
+}
+
+#[test]
+fn dev_save_as_and_revert_are_wired() {
+    let c = core();
+    let s = open(&c, "four-pages.hwp");
+    settled(&c, &s.doc_id);
+    let dst = format!("work/saved-{}.hwp", std::process::id());
+    let r = ok(&c, "dev_save_as", json!({ "docId": s.doc_id, "path": dst }));
+    assert_eq!(r["docId"], s.doc_id.as_str());
+    assert_eq!(r["status"]["save"]["state"], "saved");
+    assert_eq!(r["status"]["originalKept"], true);
+    assert_eq!(ok(&c, "dev_inspect_file", json!({ "path": dst }))["pageCount"], 4);
+    assert_eq!(
+        err(&c, "dev_save_as", json!({ "docId": s.doc_id, "path": "mail-tmp/x.hwp" })).code,
+        ErrorCode::Forbidden,
+        "dev_save_as는 work/ 아래만"
+    );
+    // 되돌리기 명령도 연결되어 있다(원본이 보관돼 있으니 다시 연다).
+    let r = ok(&c, "doc_revert_original", json!({ "docId": s.doc_id }));
+    assert_eq!(r["docId"], s.doc_id.as_str());
+    assert_eq!(settled(&c, &s.doc_id)["status"]["state"], "ready");
+    assert_eq!(err(&c, "doc_revert_original", json!({ "docId": "d999" })).code, ErrorCode::UnknownDoc);
+    let _ = std::fs::remove_file(root().join(&dst));
+}

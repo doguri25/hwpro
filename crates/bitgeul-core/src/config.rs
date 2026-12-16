@@ -1,5 +1,5 @@
 //! 핵심부 설정. 데이터 폴더, 개발용 픽스처 폴더, 임시 폴더 규칙, 시계, 저장 시간.
-//! T1이 만들고 T9가 `Core::with_config`에 연결한다.
+//! T1이 만들고 T9가 `Core::with_config`·`DocManager::with_config`에 연결했다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,8 +33,9 @@ pub struct CoreConfig {
 }
 
 impl CoreConfig {
-    /// 기본 설정. 시계는 `SystemClock`, 저장 시간은 기본값, 픽스처 폴더 없음.
-    /// `temp_roots`는 지금 빈 목록이다(T8의 `fsio::default_temp_roots()`가 들어온 뒤 T9가 채운다).
+    /// 기본 설정. 시계는 `SystemClock`, 저장 시간은 기본값, 픽스처 폴더 없음, `temp_roots`는 빈 목록.
+    /// 앱(Tauri)과 `Core::new`는 `temp_roots`에 `fsio::default_temp_roots()`를 넣는다(`session::default_config`).
+    /// 시험은 빈 목록 그대로 쓰거나 시험 폴더를 넣는다.
     pub fn new(data_dir: PathBuf) -> Self {
         CoreConfig {
             data_dir,

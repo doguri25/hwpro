@@ -5,6 +5,11 @@
 //! 문서를 바꾸는 작업(편집·되돌리기·조합)이 끝나면 수정 번호가 바뀌었을 때 `Ready`(쪽 상자·수정 번호)를 새로 적는다.
 //! 패닉하면 그 문서만 `Failed{EnginePanic}`이 되고 엔진을 버리고 스레드가 끝난다.
 //! 스택 넘침은 `catch_unwind`로 못 잡으므로 스택을 크게 잡는다(`WORKER_STACK_BYTES`).
+//!
+//! 저장(T9): 문서를 바꾸는 작업 뒤에 `SaveDoc`에 수정 번호를 적고 일정 스레드를 깨운다. `ExportForSave`가 오면
+//! 저장 자리를 판정하고 한 벌을 내보내 저장 스레드로 넘긴다(저장이 끝나기를 기다리지 않는다).
+//! `Finish`(닫기)가 오면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다. 스레드가 끝나기 전에 넘긴 저장이 모두
+//! 끝나기를 기다렸다가 `finished`를 적는다(같은 파일을 다시 여는 문서와 `join`이 이것을 기다린다).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -14,7 +19,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::clock::{Clock, SystemClock};
+use sha2::{Digest, Sha256};
+
 use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::protocol::{
@@ -23,6 +29,7 @@ use crate::protocol::{
 };
 
 use super::gate::OpenGate;
+use super::save::{export_job, Dest, SaveCtx, SaveDoc, SaveFail, SaveReply, SaveTicket, CLOSE_WAIT};
 
 /// 작업 스레드 스택(64MiB). rhwp는 표 안 표 같은 깊은 구조를 재귀로 연다. 가상 주소만 잡고 실제로는 쓴 만큼만 든다.
 pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
@@ -45,6 +52,10 @@ pub(crate) enum Job {
     Select { anchor: TextPos, focus: TextPos, reply: Reply<Selection> },
     Move { pos: TextPos, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
+    /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
+    ExportForSave { ticket: SaveTicket, dest: Dest, force: bool, reply: Option<SaveReply> },
+    /// 마지막 작업. `save`면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다.
+    Finish { save: bool },
     #[cfg(any(test, feature = "testkit"))]
     PanicForTest(Reply<()>),
     /// 시험용: 쪽 캐시 상태를 읽는다.
@@ -84,6 +95,13 @@ impl Job {
             Job::Text { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
+            Job::ExportForSave { ticket, reply, .. } => {
+                drop(ticket);
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(SaveFail::Gone));
+                }
+            }
+            Job::Finish { .. } => {}
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
                 let _ = reply.send(Err(err()));
@@ -206,6 +224,16 @@ pub(crate) struct WorkerSpec {
     pub hook: Option<OpenHook>,
     pub jobs: Receiver<Job>,
     pub alive: AliveGuard,
+    pub save: Arc<SaveDoc>,
+    pub ctx: Arc<SaveCtx>,
+    /// 같은 파일을 닫는 중인 문서. 그 저장이 끝난 뒤에 읽는다.
+    pub wait_for: Option<Arc<SaveDoc>>,
+}
+
+/// 작업 스레드가 저장에 쓰는 것.
+struct SaveSide<'a> {
+    doc: &'a Arc<SaveDoc>,
+    ctx: &'a SaveCtx,
 }
 
 pub(crate) fn spawn(spec: WorkerSpec) -> std::io::Result<JoinHandle<()>> {
@@ -216,11 +244,24 @@ pub(crate) fn spawn(spec: WorkerSpec) -> std::io::Result<JoinHandle<()>> {
 }
 
 fn run(spec: WorkerSpec) {
-    let WorkerSpec { id, name, source, shared, gate, hook, jobs, alive } = spec;
+    let WorkerSpec { id, name, source, shared, gate, hook, jobs, alive, save, ctx, wait_for } = spec;
     let _alive = alive;
-    if let Some(engine) = open(&id, &name, source, &shared, &gate, hook.as_ref()) {
-        serve(&id, engine, &jobs, &shared);
+    if let Some(prev) = wait_for {
+        // 닫는 중인 같은 파일의 저장이 끝난 뒤에 읽는다(안 그러면 옛 내용을 읽고 첫 저장에서 '바깥에서 바뀜'이 된다).
+        if !prev.wait_until(CLOSE_WAIT, |g| g.finished) {
+            eprintln!("빛글: 문서 {id}: 닫는 중인 같은 파일의 저장을 기다리다 시간이 다 됨");
+        }
     }
+    let side = SaveSide { doc: &save, ctx: &ctx };
+    if let Some(engine) = open(&id, &name, source, &shared, &gate, hook.as_ref(), &side) {
+        serve(&id, engine, &jobs, &shared, &side);
+    }
+    // 줄에 남은 저장 요청(표)은 채널과 함께 버려지며 센 것을 돌려놓는다. 넘긴 저장이 끝나기를 기다린다.
+    drop(jobs);
+    if !save.wait_until(CLOSE_WAIT, |g| g.in_flight == 0) {
+        eprintln!("빛글: 문서 {id}: 남은 저장을 기다리다 시간이 다 됨");
+    }
+    save.update(|g| g.finished = true);
 }
 
 enum OpenFail {
@@ -235,6 +276,7 @@ fn open(
     shared: &DocShared,
     gate: &OpenGate,
     hook: Option<&OpenHook>,
+    side: &SaveSide,
 ) -> Option<DocEngine> {
     if shared.is_closed() {
         return None;
@@ -245,11 +287,28 @@ fn open(
     }
     shared.set(Phase::Opening(OpenStage::Reading));
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let bytes = match source {
-            Source::Path(path) => fsio::read_document(&path)
-                .map_err(|code| OpenFail::Error(EngineError::new(code, "파일 읽기")))?
-                .bytes,
-            Source::Bytes(bytes) => bytes,
+        let (bytes, sha) = match source {
+            Source::Path(path) => {
+                let read = fsio::read_document(&path)
+                    .map_err(|code| OpenFail::Error(EngineError::new(code, "파일 읽기")))?;
+                // 읽은 바이트의 지문(바꿔 넣기 직전 디스크가 이것과 같아야 한다). 읽은 뒤 바뀌었으면
+                // 수정 시각이나 해시가 어긋나 첫 저장이 '바깥에서 바뀜'이 된다(안전한 쪽).
+                let stamp = fsio::stamp_bytes(&read.canonical, &read.bytes).ok();
+                let sha = match &stamp {
+                    Some(s) => s.sha256,
+                    None => Sha256::digest(&read.bytes).into(),
+                };
+                let (canonical, identity) = (read.canonical, read.identity);
+                side.doc.update(|g| {
+                    g.location = Some(super::save::Location { canonical, identity });
+                    g.expect = stamp;
+                });
+                (read.bytes, sha)
+            }
+            Source::Bytes(bytes) => {
+                let sha: [u8; 32] = Sha256::digest(&bytes).into();
+                (bytes, sha)
+            }
         };
         shared.set(Phase::Opening(OpenStage::Layout));
         if let Some(hook) = hook {
@@ -261,18 +320,28 @@ fn open(
         }
         // 원본 바이트는 엔진이 들고 있는다(저장의 보존 병합·보관함). 읽은 Vec은 여기서 놓는다.
         let owned: Arc<[u8]> = Arc::from(bytes);
-        DocEngine::open_owned(owned).map_err(OpenFail::Error)
+        DocEngine::open_owned(owned).map(|e| (e, sha)).map_err(OpenFail::Error)
     }));
     // 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
     drop(permit);
 
     match result {
-        Ok(Ok(engine)) if shared.is_closed() => {
+        Ok(Ok((engine, _))) if shared.is_closed() => {
             // 여는 중에 닫혔다: 결과를 버린다(정할 것 C1).
             drop_quietly(engine);
             None
         }
-        Ok(Ok(engine)) => {
+        Ok(Ok((engine, sha))) => {
+            // 보관함에 이 문서의 받은 원본이 있는지. 첫 `Ready` 요약에 바로 보이게 먼저 적는다.
+            let (info, kept) = side.ctx.archive_info(sha);
+            let (editable, revision) = (engine.editability().editable, engine.revision());
+            side.doc.update(|g| {
+                g.archive = Some(info);
+                g.original_kept = kept;
+                g.editable = editable;
+                g.revision = revision;
+                g.saved_revision = revision;
+            });
             shared.set(Phase::ready(&engine));
             Some(engine)
         }
@@ -290,16 +359,27 @@ fn open(
     }
 }
 
-/// 수신 고리. 관리자가 보내는 쪽을 모두 놓으면(닫기) 끝난다.
-fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared) {
+/// 수신 고리. `Finish`가 오거나 보내는 쪽이 모두 사라지면 끝난다.
+fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared, side: &SaveSide) {
     for job in jobs.iter() {
         shared.queued.fetch_sub(1, Ordering::SeqCst);
-        if shared.is_closed() {
-            job.refuse(ErrorCode::UnknownDoc);
-            continue;
-        }
-        // 편집 명령의 "지금"(되돌리기 묶기용). T9가 설정의 시계로 바꾼다.
-        let now = || SystemClock.now_ms();
+        let job = match job {
+            Job::Finish { save } => {
+                if save {
+                    finish_save(id, &mut engine, shared, side);
+                }
+                break;
+            }
+            // 닫은 뒤에도 닫기 전에 보낸 편집은 한다(마지막 글자를 잃지 않게). 닫기의 저장이 그 뒤에 온다.
+            job @ (Job::Edit { .. } | Job::Undo(_) | Job::Redo(_)) => job,
+            job if shared.is_closed() => {
+                job.refuse(ErrorCode::UnknownDoc);
+                continue;
+            }
+            job => job,
+        };
+        // 편집 명령의 "지금"(되돌리기 묶기·저장 일정). 설정의 시계를 쓴다(시험은 ManualClock).
+        let now = || side.ctx.now();
         let revision = engine.revision();
         let panicked = match job {
             Job::Svg(page, reply) => {
@@ -307,22 +387,22 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }
             Job::Edit { cmds, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.apply(&cmds, now()).map(|r| with_id(r, id));
-                publish(shared, e, revision);
+                publish(shared, e, revision, side);
                 r
             }),
             Job::Undo(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.undo(now()).map(|r| r.map(|r| with_id(r, id)));
-                publish(shared, e, revision);
+                publish(shared, e, revision, side);
                 r
             }),
             Job::Redo(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.redo(now()).map(|r| r.map(|r| with_id(r, id)));
-                publish(shared, e, revision);
+                publish(shared, e, revision, side);
                 r
             }),
             Job::Compose { at, text, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.compose(&at, &text).map(|r| with_id(r, id));
-                publish(shared, e, revision);
+                publish(shared, e, revision, side);
                 r
             }),
             Job::Hit { page, x, y, reply } => {
@@ -336,6 +416,19 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |e| e.move_caret(&pos, motion, preferred_x))
             }
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
+            Job::ExportForSave { ticket, dest, force, reply } => {
+                if force && !clear_composition(id, &mut engine, shared, side) {
+                    drop(ticket);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Err(SaveFail::Gone));
+                    }
+                    true
+                } else {
+                    export_job(side.ctx, &mut engine, ticket, dest, reply);
+                    false
+                }
+            }
+            Job::Finish { .. } => unreachable!("위에서 처리"),
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
                 run_job(id, &mut engine, shared, reply, |_| -> Result<(), EngineError> {
@@ -360,13 +453,52 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             return;
         }
     }
+    drop_quietly(engine);
 }
 
-/// 문서가 바뀌었으면(수정 번호가 `before`와 다르면) 관리자가 보는 `Ready`(쪽 상자·수정 번호)를 새로 적는다.
+/// 조합 칸을 비운다(임시 글은 저장하지 않는다). 패닉했으면 문서를 실패로 두고 false.
+fn clear_composition(id: &str, engine: &mut DocEngine, shared: &DocShared, side: &SaveSide) -> bool {
+    if !engine.is_composing() {
+        return true;
+    }
+    let revision = engine.revision();
+    match catch_unwind(AssertUnwindSafe(|| engine.clear_composition())) {
+        Ok(r) => {
+            if let Err(e) = r {
+                log_error(id, &e);
+            }
+            publish(shared, engine, revision, side);
+            true
+        }
+        Err(_) => {
+            eprintln!("빛글: 문서 {id}의 조합 칸을 비우다 패닉. 이 문서만 멈춘다");
+            shared.set(Phase::Failed(ErrorCode::EnginePanic));
+            false
+        }
+    }
+}
+
+/// 닫기: 조합 칸을 비우고, 고친 것이 남았으면 그 자리에 저장하도록 넘긴다(자리 판정·실패는 같은 길).
+fn finish_save(id: &str, engine: &mut DocEngine, shared: &DocShared, side: &SaveSide) {
+    if !clear_composition(id, engine, shared, side) {
+        return;
+    }
+    let dirty = side.doc.lock().dirty();
+    if dirty && engine.editability().editable {
+        export_job(side.ctx, engine, side.doc.ticket(), Dest::InPlace, None);
+    }
+}
+
+/// 문서가 바뀌었으면(수정 번호가 `before`와 다르면) 관리자가 보는 `Ready`(쪽 상자·수정 번호)를 새로 적고,
+/// 저장 상태(`Pending`)를 적은 뒤 저장 일정 스레드를 깨운다.
 /// 답을 보내기 **전에** 부른다: 답을 받은 쪽이 곧바로 `doc_status`·`doc_pages`를 물어도 새 값이 보인다.
-fn publish(shared: &DocShared, engine: &DocEngine, before: u64) {
+fn publish(shared: &DocShared, engine: &DocEngine, before: u64, side: &SaveSide) {
     if engine.revision() != before && !shared.is_closed() {
         shared.set(Phase::ready(engine));
+    }
+    let editable = engine.editability().editable;
+    if side.doc.note_change(engine.revision(), engine.is_composing(), editable, side.ctx.now()) {
+        side.ctx.kick();
     }
 }
 

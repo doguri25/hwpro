@@ -7,12 +7,17 @@
 //! - 요청마다 스레드를 쓰고, 핵심부 상태(`Core`)는 `Arc`로 나눈다.
 //! - 디버그 빌드 전용 시험 훅: `BITGEUL_TEST_OPEN_DELAY_MS=<ms>`가 있으면 이름이 `slow-`로 시작하는 문서만
 //!   열기 직전에 그만큼 기다린다(브라우저 길 시험의 "느린 문서 열기·취소"용). 릴리스 빌드에는 들어가지 않는다.
+//! - 저장(T9): 보관함 데이터 폴더는 `BITGEUL_DATA_DIR`(없으면 `<임시 폴더>/bitgeul-dev-data-<pid>`).
+//!   임시 폴더 규칙은 `[<픽스처>/mail-tmp]`만(브라우저 길 시험이 "메일 첨부"를 흉내 낸다).
+//!   디버그 빌드에서 `BITGEUL_SAVE_QUIET_MS=<ms>`가 있으면 자동 저장의 조용한 시간을 그 값으로(e2e는 200).
+//!   `dev_*` 명령은 픽스처 폴더의 `work/`·`mail-tmp/` 아래만 쓴다.
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use bitgeul_core::commands::{dispatch, Core};
+use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
 use serde_json::Value;
 use tiny_http::{Header, Request, Response, Server};
@@ -170,13 +175,45 @@ fn open_delay_hook() -> Option<bitgeul_core::session::OpenHook> {
     Some(hook)
 }
 
+/// 보관함 데이터 폴더: `BITGEUL_DATA_DIR`, 없으면 프로세스마다 새 임시 폴더.
+fn data_dir() -> PathBuf {
+    match std::env::var_os("BITGEUL_DATA_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => std::env::temp_dir().join(format!("bitgeul-dev-data-{}", std::process::id())),
+    }
+}
+
+/// `BITGEUL_SAVE_QUIET_MS`가 양의 정수면 그 값(디버그 빌드 전용).
+#[cfg(debug_assertions)]
+fn quiet_ms_from_env() -> Option<u64> {
+    std::env::var("BITGEUL_SAVE_QUIET_MS").ok()?.parse().ok().filter(|&m| m > 0)
+}
+
+/// 개발 서버 설정: 픽스처 폴더, 데이터 폴더, 임시 폴더 규칙 `[<픽스처>/mail-tmp]`, (디버그) 조용한 시간.
+fn make_config(dir: PathBuf) -> CoreConfig {
+    let mut cfg = CoreConfig::new(data_dir());
+    for sub in ["work", "mail-tmp"] {
+        let _ = std::fs::create_dir_all(dir.join(sub));
+    }
+    cfg.temp_roots = vec![dir.join("mail-tmp")];
+    cfg.fixture_root = Some(dir);
+    #[cfg(debug_assertions)]
+    if let Some(ms) = quiet_ms_from_env() {
+        cfg.save.quiet_ms = ms;
+    }
+    cfg
+}
+
 /// 핵심부 상태. 디버그 빌드에서는 시험 훅이 켜져 있으면 문서 관리자에 단다.
 fn make_core(dir: PathBuf) -> Core {
+    let cfg = make_config(dir);
     #[cfg(debug_assertions)]
     if let Some(hook) = open_delay_hook() {
-        return Core { docs: bitgeul_core::session::DocManager::with_open_hook(hook), fixture_root: Some(dir) };
+        let fixture_root = cfg.fixture_root.clone();
+        let docs = bitgeul_core::session::DocManager::with_config_and_hook(Arc::new(cfg), hook);
+        return Core { docs, fixture_root };
     }
-    Core::with_fixture_root(dir)
+    Core::with_config(cfg)
 }
 
 fn main() {
@@ -273,6 +310,16 @@ mod tests {
 
     fn core() -> Core {
         Core::with_fixture_root(PathBuf::from("/nonexistent-bitgeul-root"))
+    }
+
+    #[test]
+    fn config_uses_mail_tmp_as_only_temp_root() {
+        let dir = std::env::temp_dir().join(format!("bitgeul-devcfg-{}", std::process::id()));
+        let cfg = make_config(dir.clone());
+        assert_eq!(cfg.temp_roots, vec![dir.join("mail-tmp")]);
+        assert_eq!(cfg.fixture_root.as_deref(), Some(dir.as_path()));
+        assert!(dir.join("work").is_dir() && dir.join("mail-tmp").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn req<'a>(host: Option<&'a str>, origin: Option<&'a str>, method: &'a str, url: &'a str, body: &'a str) -> Req<'a> {

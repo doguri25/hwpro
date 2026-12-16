@@ -1,1 +1,579 @@
-//! T9이 채운다.
+//! 자동 저장·저장 상태·닫기·종료·원본 되돌리기·다른 곳에 저장(T9).
+//! `cargo test -p bitgeul-core --all-features --test save_session`
+//!
+//! 시간은 `ManualClock`으로만 돌린다. 기다림은 `wait_saved`·`wait_idle_for_test`(조건 변수)와
+//! `save_tick_for_test`(스케줄러 한 바퀴를 부른 스레드에서 돌림)로 만든다. 실제 시간이 지나야 통과하는 시험은 없다.
+//! 짧은 제한 시간으로 "아직 Pending"을 보는 곳은 시간이 모자라도 틀리게 통과하지 못하는 방향이다.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bitgeul_core::archive::archive_id;
+use bitgeul_core::clock::ManualClock;
+use bitgeul_core::config::{CoreConfig, SaveTiming};
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::records::{compressed, cfb_streams, plain, unit_hash, unit_slices};
+use bitgeul_core::preserve::{text_walk, VERIFY_SLOT};
+use bitgeul_core::protocol::{DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
+use bitgeul_core::session::DocManager;
+use bitgeul_core::testkit::hwp_fixture;
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+/// 끝나기를 기다리는 넉넉한 한도. 조건이 맞으면 바로 돌아오므로 시험 시간을 늘리지 않는다.
+const LONG: Duration = Duration::from_secs(30);
+/// "아직 바뀌지 않았다"를 볼 때의 짧은 기다림.
+const SHORT: Duration = Duration::from_millis(200);
+const QUIET: u64 = 50;
+const MAX_INTERVAL: u64 = 200;
+const FIRST: &str = "빛글 시험 1-1";
+
+// ---------- 공용 도구 ----------
+
+struct Env {
+    m: DocManager,
+    clock: Arc<ManualClock>,
+    dir: TempDir,
+    data: TempDir,
+}
+
+fn config(data: &Path, clock: &Arc<ManualClock>, temp_roots: Vec<PathBuf>) -> CoreConfig {
+    let mut cfg = CoreConfig::new(data.to_path_buf());
+    cfg.clock = clock.clone();
+    cfg.save = SaveTiming { quiet_ms: QUIET, max_interval_ms: MAX_INTERVAL };
+    cfg.temp_roots = temp_roots;
+    cfg
+}
+
+fn env() -> Env {
+    env_with(|_| Vec::new())
+}
+
+/// `roots`는 시험 폴더를 받아 temp_roots를 돌려준다.
+fn env_with(roots: impl FnOnce(&Path) -> Vec<PathBuf>) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let cfg = config(data.path(), &clock, roots(dir.path()));
+    Env { m: DocManager::with_config(Arc::new(cfg)), clock, dir, data }
+}
+
+fn original() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| hwp_fixture(4))
+}
+
+impl Env {
+    /// 시험 폴더에 four-pages.hwp를 `name`으로 복사한다.
+    fn copy(&self, name: &str) -> PathBuf {
+        let p = self.dir.path().join(name);
+        std::fs::write(&p, original()).unwrap();
+        p
+    }
+
+    fn open(&self, path: &Path) -> String {
+        let s = self.m.open_path(path);
+        ready(&self.m, &s.doc_id);
+        s.doc_id
+    }
+
+    fn insert(&self, id: &str, para: u32, offset: u32, text: &str) {
+        self.m
+            .edit(id, vec![EditCmd::InsertText { at: pos(para, offset), text: text.into() }])
+            .expect("편집");
+    }
+
+    /// 조용한 시간을 넘기고 저장이 끝나기를 기다린다.
+    fn quiet_save(&self, id: &str) -> SaveState {
+        self.clock.advance(QUIET + 10);
+        self.m.wait_saved(id, LONG).unwrap()
+    }
+}
+
+fn pos(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn ready(m: &DocManager, id: &str) -> DocSummary {
+    let s = m.wait_settled(id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { .. }), "Ready여야 한다: {s:?}");
+    s
+}
+
+fn save_state(m: &DocManager, id: &str) -> SaveState {
+    match m.status(id).unwrap().status {
+        DocStatus::Ready { save, .. } => save,
+        other => panic!("Ready여야 한다: {other:?}"),
+    }
+}
+
+fn original_kept(m: &DocManager, id: &str) -> bool {
+    match m.status(id).unwrap().status {
+        DocStatus::Ready { original_kept, .. } => original_kept,
+        other => panic!("Ready여야 한다: {other:?}"),
+    }
+}
+
+/// 파일을 다시 열어 문단 글(최상위 문단과 칸 글)을 꺼낸다.
+fn file_text(path: &Path) -> Vec<String> {
+    let bytes = std::fs::read(path).unwrap();
+    let e = DocEngine::open(&bytes).expect("저장한 파일이 열려야 한다");
+    text_walk(e.core_for_test())
+}
+
+fn section_units(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let s = cfb_streams(bytes).unwrap();
+    let p = plain(&s, "/BodyText/Section0", compressed(&s).unwrap()).unwrap();
+    unit_slices(&p).unwrap().into_iter().map(<[u8]>::to_vec).collect()
+}
+
+/// `changed`가 아닌 최상위 문단 단위는 원본과 같다(줄 배치만 다른 것은 허용).
+fn assert_untouched_units(orig: &[u8], saved: &[u8], changed: &[usize]) {
+    let (o, s) = (section_units(orig), section_units(saved));
+    assert_eq!(o.len(), s.len(), "문단 단위 수");
+    for (i, (a, b)) in o.iter().zip(&s).enumerate() {
+        if changed.contains(&i) {
+            assert_ne!(a, b, "고친 문단 {i}은 달라야 한다");
+        } else if a != b {
+            assert_eq!(
+                unit_hash(a).unwrap().masked,
+                unit_hash(b).unwrap().masked,
+                "고치지 않은 문단 {i}이 줄 배치 밖에서 다르다"
+            );
+        }
+    }
+}
+
+fn tmp_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect()
+}
+
+fn mtime_ns(path: &Path) -> i128 {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).unwrap();
+    i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec())
+}
+
+fn sha(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+fn history(data: &Path) -> PathBuf {
+    data.join("history").join(archive_id(&sha(original())))
+}
+
+// ---------- 계획서 시험 ----------
+
+#[test]
+fn autosave_after_quiet() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    assert_eq!(save_state(&t.m, &id), SaveState::Saved, "고친 것이 없으면 저장됨");
+    t.insert(&id, 0, 0, "고침 ");
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    // 시계를 돌리지 않으면 저장하지 않는다.
+    assert_eq!(t.m.wait_saved(&id, SHORT).unwrap(), SaveState::Pending);
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "조용한 시간 전에는 파일 그대로");
+
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let text = file_text(&path);
+    assert_eq!(text[0], format!("고침 {FIRST}"));
+    assert_eq!(text[1], "빛글 시험 1-2");
+    assert_untouched_units(original(), &std::fs::read(&path).unwrap(), &[0]);
+    assert!(tmp_files(t.dir.path()).is_empty());
+}
+
+#[test]
+fn max_interval_saves_while_typing() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    // 20ms마다 친다: 조용한 시간(50ms)은 오지 않는다. 처음 고친 때부터 200ms가 지나면(10번째) 저장한다.
+    for i in 0..12 {
+        t.insert(&id, 0, 0, "가");
+        t.clock.advance(20);
+        t.m.save_tick_for_test();
+        if i < 9 {
+            assert_eq!(std::fs::read(&path).unwrap(), original(), "{i}번째: 아직 저장하지 않는다");
+        }
+    }
+    let state = t.m.wait_idle_for_test(&id, LONG).unwrap();
+    assert_eq!(state, SaveState::Pending, "저장 뒤에도 더 친 것이 있으니 고치는 중");
+    assert_eq!(file_text(&path)[0], format!("{}{FIRST}", "가".repeat(10)), "열 번째까지 친 것이 저장됨");
+    assert_eq!(t.m.exports_requested_for_test(), 1, "계속 치는 동안 저장은 한 번");
+    // 그친 뒤에는 나머지가 저장된다.
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("{}{FIRST}", "가".repeat(12)));
+}
+
+#[test]
+fn save_is_deferred_while_composing() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.m.compose(&id, pos(0, 0), "하".into()).unwrap();
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    t.clock.advance(10_000);
+    t.m.save_tick_for_test();
+    assert_eq!(t.m.wait_saved(&id, SHORT).unwrap(), SaveState::Pending, "조합 중에는 저장하지 않는다");
+    assert_eq!(t.m.exports_requested_for_test(), 0);
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+
+    // 확정(편집 요청이 조합 칸을 비우고 넣는다).
+    t.m.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "한".into() }]).unwrap();
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("한{FIRST}"), "조합 임시 글이 따로 남지 않는다");
+}
+
+#[test]
+fn verify_failure_leaves_original_untouched() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let before_mtime = mtime_ns(&path);
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    t.m.force_verify_failure_for_test(&id).unwrap();
+    assert_eq!(t.quiet_save(&id), SaveState::Problem { reason: SaveReason::VerifyFailed });
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "받은 파일 바이트 그대로");
+    assert_eq!(mtime_ns(&path), before_mtime, "수정 시각도 그대로");
+    assert!(tmp_files(t.dir.path()).is_empty(), "임시 파일이 남지 않는다");
+    assert!(!original_kept(&t.m, &id), "검증 전에 실패했으니 보관도 하지 않았다");
+}
+
+#[test]
+fn changed_on_disk_needs_location() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    // 다른 프로그램이 저장 전에 바꾼다.
+    let mut outside = original().to_vec();
+    outside.push(0);
+    std::fs::write(&path, &outside).unwrap();
+    let want = SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk };
+    assert_eq!(t.quiet_save(&id), want);
+    assert_eq!(std::fs::read(&path).unwrap(), outside, "바깥이 쓴 내용 그대로");
+    assert!(tmp_files(t.dir.path()).is_empty());
+    // 다시 고치면 다시 해 보고, 같은 이유면 같은 상태로 돌아온다.
+    t.insert(&id, 0, 0, "더");
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    assert_eq!(t.quiet_save(&id), want);
+    assert_eq!(std::fs::read(&path).unwrap(), outside);
+    // 고치지 않으면 다시 하지 않는다.
+    let n = t.m.exports_requested_for_test();
+    t.clock.advance(10_000);
+    t.m.save_tick_for_test();
+    assert_eq!(t.m.exports_requested_for_test(), n);
+}
+
+#[test]
+fn read_only_and_temp_folder_need_location() {
+    use std::os::unix::fs::PermissionsExt;
+    // 읽기 전용(권한 비트로 판정하므로 root여도 같다).
+    let t = env();
+    let path = t.copy("ro.hwp");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::ReadOnly });
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    assert_eq!(t.m.exports_requested_for_test(), 1);
+
+    // 임시 폴더(메일 첨부).
+    let t = env_with(|dir| vec![dir.to_path_buf()]);
+    let path = t.copy("mail.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::TempFolder });
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    assert!(tmp_files(t.dir.path()).is_empty());
+
+    // 바이트로 연 문서.
+    let t = env();
+    let id = t.m.open_bytes("bytes.hwp", original().to_vec()).doc_id;
+    ready(&t.m, &id);
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::NoLocation });
+}
+
+#[test]
+fn save_as_moves_location() {
+    let t = env_with(|dir| vec![dir.to_path_buf()]);
+    let path = t.copy("mail.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침 ");
+    assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::TempFolder });
+
+    let keep = tempfile::tempdir().unwrap();
+    let target = keep.path().join("보관본.hwp");
+    let s = t.m.save_as(&id, &target).unwrap();
+    assert_eq!(s.doc_id, id);
+    assert_eq!(s.name, "보관본.hwp");
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, original_kept: true, .. }), "{s:?}");
+    assert_eq!(file_text(&target)[0], format!("고침 {FIRST}"));
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "옛 파일은 그대로");
+    assert!(tmp_files(keep.path()).is_empty());
+
+    // 다음 편집은 새 자리에 저장한다.
+    t.insert(&id, 0, 0, "또 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&target)[0], format!("또 고침 {FIRST}"));
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+
+    // 같은 파일을 다시 열면 같은 탭이다(식별자를 새 파일로 바꿨다).
+    let again = t.m.open_path(&target);
+    assert!(again.existing);
+    assert_eq!(again.doc_id, id);
+
+    // 확장자가 없으면 형식의 확장자를 붙인다.
+    let s = t.m.save_as(&id, &keep.path().join("이름만")).unwrap();
+    assert_eq!(s.name, "이름만.hwp");
+    assert!(keep.path().join("이름만.hwp").is_file());
+}
+
+#[test]
+fn save_as_failure_keeps_location_and_state() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    // 없는 폴더에는 저장하지 못한다. 문서의 자리와 상태는 그대로.
+    let err = t.m.save_as(&id, &t.dir.path().join("없는 폴더").join("b.hwp")).unwrap_err();
+    assert_eq!(err, ErrorCode::WriteFailed);
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("고침{FIRST}"));
+}
+
+#[test]
+fn first_save_archives_original() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    assert!(!original_kept(&t.m, &id));
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert!(original_kept(&t.m, &id));
+    assert_eq!(std::fs::read(history(t.data.path()).join("original")).unwrap(), original());
+    // 두 번째 저장은 원본 보관을 바꾸지 않는다.
+    t.insert(&id, 0, 0, "또");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(std::fs::read(history(t.data.path()).join("original")).unwrap(), original());
+
+    // 다시 시작(새 관리자)해서 저장된 파일을 열어도 원본이 보관돼 있음을 안다.
+    let clock = Arc::new(ManualClock::new(0));
+    let m2 = DocManager::with_config(Arc::new(config(t.data.path(), &clock, Vec::new())));
+    t.m.close(&id).unwrap();
+    t.m.join_closed_for_test();
+    let s = m2.open_path(&path);
+    ready(&m2, &s.doc_id);
+    assert!(original_kept(&m2, &s.doc_id));
+}
+
+#[test]
+fn revert_original_restores_bytes() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "하나");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    t.insert(&id, 0, 0, "둘");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let last = std::fs::read(&path).unwrap();
+
+    let s = t.m.revert_original(&id).unwrap();
+    assert_eq!(s.doc_id, id, "같은 문서 번호로 다시 연다");
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "파일 = 받은 원본");
+    let kept: Vec<PathBuf> = std::fs::read_dir(history(t.data.path()))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("before-revert-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), last, "되돌리기 전 파일을 보관");
+    assert!(tmp_files(t.dir.path()).is_empty());
+
+    let s = ready(&t.m, &id);
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, original_kept: true, .. }), "{s:?}");
+    assert_eq!(t.m.text(&id, pos(0, 0), pos(0, FIRST.chars().count() as u32)).unwrap(), FIRST);
+    // 되돌린 뒤에도 고치고 저장할 수 있다(디스크 지문이 새것이다).
+    t.insert(&id, 0, 0, "셋");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("셋{FIRST}"));
+}
+
+#[test]
+fn revert_without_original_is_refused() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    assert_eq!(t.m.revert_original(&id).unwrap_err(), ErrorCode::NoOriginal);
+    // 아무것도 바뀌지 않았고 문서는 그대로 쓸 수 있다.
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+}
+
+#[test]
+fn close_flushes_pending_save() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    // 조용한 시간 전에 닫는다. 탭은 바로 사라진다.
+    t.m.close(&id).unwrap();
+    assert_eq!(t.m.status(&id), Err(ErrorCode::UnknownDoc));
+    t.m.join_closed_for_test();
+    assert_eq!(file_text(&path)[0], format!("고침{FIRST}"));
+    assert!(tmp_files(t.dir.path()).is_empty());
+    assert_eq!(t.m.worker_count(), 0);
+}
+
+#[test]
+fn close_while_composing_discards_temp_text() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "가");
+    t.m.compose(&id, pos(0, 1), "나".into()).unwrap();
+    t.m.close(&id).unwrap();
+    t.m.join_closed_for_test();
+    assert_eq!(file_text(&path)[0], format!("가{FIRST}"), "조합 전 편집만 저장");
+}
+
+#[test]
+fn flush_all_waits() {
+    let t = env();
+    let a = t.copy("a.hwp");
+    let b = t.copy("b.hwp");
+    let ia = t.open(&a);
+    let ib = t.open(&b);
+    t.insert(&ia, 0, 0, "에이");
+    t.insert(&ib, 0, 0, "비");
+    t.m.compose(&ib, pos(0, 0), "조".into()).unwrap();
+    assert!(t.m.flush_all(Duration::from_secs(30)));
+    assert_eq!(save_state(&t.m, &ia), SaveState::Saved);
+    assert_eq!(save_state(&t.m, &ib), SaveState::Saved);
+    assert_eq!(file_text(&a)[0], format!("에이{FIRST}"));
+    assert_eq!(file_text(&b)[0], format!("비{FIRST}"));
+}
+
+#[test]
+fn reopen_during_close_waits_for_flush() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    t.m.close(&id).unwrap();
+    let s = t.m.open_path(&path);
+    assert_ne!(s.doc_id, id);
+    let id2 = s.doc_id;
+    ready(&t.m, &id2);
+    let want = format!("고침{FIRST}");
+    assert_eq!(t.m.text(&id2, pos(0, 0), pos(0, want.chars().count() as u32)).unwrap(), want);
+    t.insert(&id2, 0, 0, "또");
+    assert_eq!(t.quiet_save(&id2), SaveState::Saved, "CHANGED_ON_DISK가 아니다");
+    assert_eq!(file_text(&path)[0], format!("또{want}"));
+    t.m.join_closed_for_test();
+}
+
+#[test]
+fn save_through_symlink_keeps_symlink() {
+    let t = env();
+    let real = t.copy("real.hwp");
+    let link = t.dir.path().join("link.hwp");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let id = t.open(&link);
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "링크는 링크로 남는다");
+    assert_eq!(file_text(&real)[0], format!("고침{FIRST}"));
+    let again = t.m.open_path(&real);
+    assert!(again.existing, "실제 경로로 열면 같은 탭");
+    assert_eq!(again.doc_id, id);
+}
+
+#[test]
+fn scheduler_sleeps_when_clean() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    assert!(t.m.wait_scheduler_idle_for_test(LONG), "고친 문서가 없으면 잠든다");
+    let wakeups = t.m.scheduler_wakeups_for_test();
+    t.clock.advance(10_000);
+    std::thread::sleep(SHORT);
+    assert_eq!(t.m.exports_requested_for_test(), 0, "고친 문서가 없으면 내보내기를 청하지 않는다");
+    assert_eq!(t.m.scheduler_wakeups_for_test(), wakeups, "주기적으로 깨지 않는다");
+
+    // 한 번 저장한 뒤에도 다시 잠든다.
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert!(t.m.wait_scheduler_idle_for_test(LONG));
+    let wakeups = t.m.scheduler_wakeups_for_test();
+    t.clock.advance(10_000);
+    std::thread::sleep(SHORT);
+    assert_eq!(t.m.exports_requested_for_test(), 1);
+    assert_eq!(t.m.scheduler_wakeups_for_test(), wakeups);
+}
+
+// ---------- 더한 시험 ----------
+
+/// 저장 중에 고친 것이 있으면 저장이 끝나도 "저장됨"이 아니다. 저장이 화면 명령을 막지 않는다.
+#[test]
+fn edit_during_save_stays_pending() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "하나");
+    // 검증 자리를 붙잡아 저장 스레드를 검증 앞에 세운다.
+    let slot = VERIFY_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    t.clock.advance(QUIET + 10);
+    t.m.save_tick_for_test();
+    let deadline = std::time::Instant::now() + LONG;
+    while save_state(&t.m, &id) != SaveState::Saving {
+        assert!(std::time::Instant::now() < deadline, "저장 중이 되어야 한다");
+        std::thread::yield_now();
+    }
+    // 저장 중에도 편집·질의는 바로 된다(작업 스레드는 저장을 기다리지 않는다).
+    t.insert(&id, 0, 0, "둘");
+    assert!(t.m.render_svg(&id, 0).is_ok());
+    assert_eq!(save_state(&t.m, &id), SaveState::Saving);
+    drop(slot);
+    assert_eq!(t.m.wait_idle_for_test(&id, LONG).unwrap(), SaveState::Pending, "더 고친 것이 남았다");
+    assert_eq!(file_text(&path)[0], format!("하나{FIRST}"));
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("둘하나{FIRST}"));
+}
+
+#[test]
+fn save_now_saves_without_waiting_for_quiet() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    assert_eq!(t.m.save_now(&id).unwrap(), SaveState::Saved, "고친 것이 없으면 할 일 없음");
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.m.save_now(&id).unwrap(), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("고침{FIRST}"));
+}
+
+#[test]
+fn archive_failure_writes_nothing() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    // 보관함 자리(history)를 파일로 막아 둔다.
+    std::fs::write(t.data.path().join("history"), b"x").unwrap();
+    t.insert(&id, 0, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Problem { reason: SaveReason::ArchiveFailed });
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    assert!(tmp_files(t.dir.path()).is_empty());
+}

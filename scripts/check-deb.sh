@@ -57,6 +57,8 @@ if [ -n "$BIN" ] && [ -x "$BIN" ]; then
 else
   fail "/usr/bin 아래 실행 파일이 없음"; exit 1
 fi
+# 2-1. 개발 전용 명령(dev_*, testkit 기능)이 배포 실행 파일에 들어가지 않았는지
+if grep -aq "dev_alter_file" "$BIN"; then fail "배포 실행 파일에 개발 명령(dev_alter_file)이 들어 있음"; exit 1; else step "개발 명령 없음(dev_alter_file 문자열 없음)"; fi
 
 # 3. .desktop 파일의 MimeType
 DESKTOP="$(dpkg -L "$PKG" | grep -E '\.desktop$' | head -1)"

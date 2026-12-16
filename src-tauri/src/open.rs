@@ -68,6 +68,32 @@ pub async fn open_dialog(
     .map_err(|_| CmdError::new(ErrorCode::EngineGone))
 }
 
+/// 다른 곳에 저장 대화 상자(`save_as_dialog { docId }`). 지금 이름을 채우고, 임시 폴더가 아니면 지금 폴더에서 시작한다.
+/// 고른 경로는 Rust 안에서만 쓴다(화면부로 가지 않는다). 취소하면 `null`, 저장하면 새 요약(이름·저장 상태가 바뀜).
+/// 실패하면 `WRITE_FAILED`(고칠 수 없는 문서는 `NOT_EDITABLE`), 문서의 자리·상태는 그대로다.
+#[tauri::command]
+pub async fn save_as_dialog(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    doc_id: String,
+) -> Result<Option<DocSummary>, CmdError> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
+        let mut dialog = app.dialog().file().add_filter("한글 문서", &["hwp", "hwpx"]).set_file_name(name);
+        if let Some(dir) = dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(picked) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
+        core.docs.save_as(&doc_id, &path).map(Some).map_err(CmdError::new)
+    })
+    .await
+    .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
