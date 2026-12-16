@@ -375,21 +375,28 @@ impl DocEngine {
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
         }
 
-        let after = self.journal.snapshot(&sections);
         #[cfg(feature = "testkit")]
         {
             self.last_applied = done.iter().map(Applied::view).collect();
         }
+        if done.is_empty() {
+            // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`). 문서·지도가 그대로이므로
+            // 기록하지 않고 수정 번호도 올리지 않는다(빈 묶음이 되돌리기 한 번을 헛되게 쓰지 않게).
+            self.journal.restore(&before);
+            let mut r = self.edit_result(caret);
+            r.picture = picture::target_of(first).cloned();
+            return Ok(r);
+        }
+        let after = self.journal.snapshot(&sections);
         let picture = done.first().and_then(|a| match (&a.forward, &a.undo) {
-            (EditCmd::InsertPicture { .. }, edit::Undo::PicRemove { target }) => Some(target.clone()),
+            (EditCmd::InsertPicture { .. }, edit::Undo::PicRestore { inserted: Some(target), .. }) => Some(target.clone()),
             (EditCmd::SetPicture { target, .. }, _) => Some(target.clone()),
             _ => None,
         });
-        let recorded = !done.is_empty();
         self.history.record(&mut self.core, done, before, after, caret_before, now_ms);
         self.after_change();
         self.pictures.retain(self.history.picture_names());
-        if let (EditCmd::InsertPicture { .. }, Some(r), true) = (first, &picture, recorded) {
+        if let (EditCmd::InsertPicture { .. }, Some(r)) = (first, &picture) {
             if !self.picture_renders(r) {
                 // 그 쪽을 그릴 수 없다: 방금 묶음을 되돌리고 다시 하기 목록에서도 뺀다(계획 "그려 보기").
                 match self.history_step(false, now_ms) {

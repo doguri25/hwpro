@@ -658,7 +658,8 @@ fn tall_picture_at_page_end_adds_page() {
 fn unrenderable_insert_is_rolled_back() {
     let mut e = open(&picture_fixture(false));
     let name = e.put_picture(png_bytes(64, 48)).unwrap().name;
-    let page0 = e.render_svg(0).unwrap().len();
+    let svg0 = e.render_svg(0).unwrap().to_string();
+    let page0 = svg0.len();
     e.set_svg_cap_for_test(page0 + 16);
     let n = picture_count(&e);
     // 글 위에 두어 다른 글이 쪽 밖으로 밀리지 않게 한다(쪽 0의 SVG는 그림만큼만 커진다).
@@ -667,10 +668,9 @@ fn unrenderable_insert_is_rolled_back() {
     assert_eq!(picture_count(&e), n);
     assert!(e.undo(1000).unwrap().is_none(), "기록 없음");
     assert!(e.redo(1100).unwrap().is_none(), "다시 하기 목록에도 없다");
-    // 되돌린 뒤 rhwp가 줄 배치를 다시 재어 쪽 0의 SVG가 처음과 바이트까지 같지는 않다(보고 참고). 상한을 풀고 그려 본다.
+    // 넣기 전 조각으로 거두므로 쪽 0의 SVG가 처음과 바이트까지 같다(T3b).
     e.set_svg_cap_for_test(usize::MAX);
-    let after = e.render_svg(0).map(|s| s.len());
-    assert!(after.is_ok(), "되돌린 쪽은 다시 그려진다: {page0} → {after:?}");
+    assert_eq!(e.render_svg(0).unwrap().to_string(), svg0, "거둔 쪽은 넣기 전과 같다");
 }
 
 /// 그림 명령 하나가 잠김으로 거절되는가(문서는 그대로).
@@ -810,4 +810,128 @@ fn picture_in_open_unit_keeps_cell_edits_open() {
     verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
 }
 
+
+// ---- T3b: 되돌린 뒤 화면·저장이 처음과 같다 ----
+
+/// 모든 쪽의 SVG.
+fn all_svgs(e: &mut DocEngine) -> Vec<String> {
+    (0..e.page_count()).map(|p| e.render_svg(p).expect("그리기").to_string()).collect()
+}
+
+/// 넣을 자리 셋: 본문 쪽 가운데, 본문 쪽 끝(마지막 문단), 표 칸.
+fn insert_spots(e: &DocEngine) -> Vec<TextPos> {
+    vec![body(5, 1), body(last_para(e), 0), TextPos { section: 0, para: T, offset: 1, cell: vec![st(0, 1, 0)] }]
+}
+
+const PLACEMENTS: [Placement; 3] = [Placement::Inline, Placement::Wrap, Placement::Front];
+
+#[test]
+fn insert_undo_restores_every_page_svg() {
+    for hwpx in [false, true] {
+        let mut failed = Vec::new();
+        for (k, _) in insert_spots(&open(&picture_fixture(hwpx))).iter().enumerate() {
+            for placement in PLACEMENTS {
+                let mut e = open(&picture_fixture(hwpx));
+                let name = e.put_picture(png_bytes(64, 48)).unwrap().name;
+                let at = insert_spots(&e)[k].clone();
+                let before = all_svgs(&mut e);
+                e.apply(&[ins(at.clone(), &name, None, placement)], 0).unwrap();
+                e.undo(1000).unwrap().unwrap();
+                if all_svgs(&mut e) != before {
+                    failed.push(format!("{at:?}/{placement:?}"));
+                }
+                // 다시 하기 → 되돌리기도 처음과 같다.
+                e.redo(2000).unwrap().unwrap();
+                e.undo(3000).unwrap().unwrap();
+                if all_svgs(&mut e) != before {
+                    failed.push(format!("{at:?}/{placement:?} (다시 하기 뒤)"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "hwpx={hwpx}: 되돌린 뒤 SVG가 다름:\n{}", failed.join("\n"));
+    }
+}
+
+#[test]
+fn insert_undo_save_equals_original() {
+    for hwpx in [false, true] {
+        for placement in PLACEMENTS {
+            let o = picture_fixture(hwpx);
+            let mut e = open(&o);
+            let name = e.put_picture(png_bytes(64, 48)).unwrap().name;
+            e.apply(&[ins(body(5, 1), &name, None, placement)], 0).unwrap();
+            e.undo(1000).unwrap().unwrap();
+            let snap = e.export_for_save().unwrap();
+            let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+            assert!(out == o, "넣고 되돌린 저장본 = 받은 원본 바이트(hwpx={hwpx}, {placement:?})");
+        }
+    }
+}
+
+#[test]
+fn other_picture_commands_undo_restores_every_page_svg() {
+    for hwpx in [false, true] {
+        let cmds: Vec<(&str, EditCmd)> = vec![
+            ("본문 지우기", del(pr(3, vec![], 0))),
+            ("칸 지우기", del(pr(T, vec![st(0, 1, 0)], 0))),
+            ("본문 글자처럼", with(set(pr(4, vec![], 0)), |_, _, _, _, _, p| *p = Some(Placement::Inline))),
+            ("본문 글 위에", with(set(pr(4, vec![], 0)), |_, _, _, _, _, p| *p = Some(Placement::Front))),
+            ("칸 글자처럼", with(set(pr(T, vec![st(0, 1, 0)], 0)), |_, _, _, _, _, p| *p = Some(Placement::Inline))),
+            (
+                "본문 크기·옮기기",
+                with(set(pr(4, vec![], 0)), |w, h, _, dx, dy, _| {
+                    *w = Some(9000);
+                    *h = Some(6750);
+                    *dx = 750;
+                    *dy = 1500;
+                }),
+            ),
+            (
+                "칸 크기",
+                with(set(pr(T, vec![st(0, 1, 0)], 0)), |w, h, _, _, _, _| {
+                    *w = Some(1500);
+                    *h = Some(1500);
+                }),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (what, cmd) in cmds {
+            let mut e = open(&picture_fixture(hwpx));
+            let before = all_svgs(&mut e);
+            e.apply(&[cmd], 0).unwrap();
+            e.undo(1000).unwrap().unwrap();
+            if all_svgs(&mut e) != before {
+                failed.push(what);
+            }
+        }
+        // 넣은 글자처럼 그림을 둘러싸기·글 위에로 바꾸고 되돌린다(떠 있게 바꾸면 둘레 문단에 배치 표지가 생긴다).
+        for to in [Placement::Wrap, Placement::Front] {
+            let mut e = open(&picture_fixture(hwpx));
+            let name = e.put_picture(png_bytes(64, 48)).unwrap().name;
+            let r = e.apply(&[ins(body(5, 1), &name, None, Placement::Inline)], 0).unwrap().picture.unwrap();
+            let before = all_svgs(&mut e);
+            e.apply(&[with(set(r.clone()), |_, _, _, _, _, p| *p = Some(to))], 2000).unwrap();
+            e.undo(3000).unwrap().unwrap();
+            if all_svgs(&mut e) != before {
+                failed.push(if to == Placement::Wrap { "글자처럼 → 둘러싸기" } else { "글자처럼 → 글 위에" });
+            }
+        }
+        assert!(failed.is_empty(), "hwpx={hwpx}: 되돌린 뒤 SVG가 다름: {failed:?}");
+    }
+}
+
+#[test]
+fn set_picture_same_size_is_not_recorded() {
+    let mut e = open(&picture_fixture(false));
+    let r = pr(4, vec![], 0);
+    let (w, h) = (pic(&e, &r).common.width, pic(&e, &r).common.height);
+    let rev = e.revision();
+    let res = e.apply(&[with(set(r.clone()), |ww, hh, _, _, _, _| {
+        *ww = Some(w);
+        *hh = Some(h);
+    })], 0).unwrap();
+    assert_eq!(res.picture, Some(r));
+    assert!(e.undo(1000).unwrap().is_none(), "기록에 남지 않는다");
+    assert_eq!(e.revision(), rev, "문서가 바뀌지 않았다");
+}
 

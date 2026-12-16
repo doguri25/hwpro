@@ -246,6 +246,18 @@ pub fn clear_line_seg_bit31(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
     Ok(out)
 }
 
+/// 최상위 문단 줄 배치에 bit 31(rhwp가 스스로 계산한 줄)이 선 항목이 있는가.
+pub fn has_line_seg_bit31(unit: &[u8]) -> Result<bool, PreserveError> {
+    Ok(parse_recs(unit)?.iter().filter(|x| x.tag == TAG_PARA_LINE_SEG && x.level == 1).any(|x| {
+        unit[x.body..x.end].chunks_exact(LINE_SEG_ITEM).any(|item| item[LINE_SEG_ITEM - 1] & 0x80 != 0)
+    }))
+}
+
+/// 단위 안에 그리기 개체(그림 포함) 컨트롤(`gso `, CTRL_HEADER 몸 앞 4바이트 LE)이 있는가. 깊이는 가리지 않는다.
+pub fn has_gso_control(unit: &[u8]) -> Result<bool, PreserveError> {
+    Ok(parse_recs(unit)?.iter().any(|x| x.tag == TAG_CTRL_HEADER && unit[x.body..x.end].starts_with(b" osg")))
+}
+
 /// 8단위(16바이트) 컨트롤 글자 코드인가: 1..=9, 11, 12, 14..=23. 나머지 32 아래 코드(0, 10, 13, 24..=31)는 한 단위.
 fn is_wide_ctrl(c: u16) -> bool {
     matches!(c, 1..=9 | 11 | 12 | 14..=23)

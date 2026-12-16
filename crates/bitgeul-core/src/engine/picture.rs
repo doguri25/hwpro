@@ -5,14 +5,14 @@
 //!   순번)가 `Control::Picture`를 가리켜야 한다(아니면 `BAD_POSITION`). 도형 안 그림·글상자 안은 다루지 않는다.
 //! - 편집 지도: 최상위 문단 수는 바뀌지 않으므로 구역 지도는 `touch`만 하고, 컨트롤 순번이 바뀔 수 있는 그 최상위
 //!   문단의 칸 목록 지도는 버린다(`forget_cell_lists`, 계획 "M3a와 맞물림" 6). 되돌리기는 `JournalSnapshot`이 되살린다.
-//! - 되돌리기: 넣기 → `PicRemove`(지우기), 지우기·배치 바꾸기 → `Fragment`(그 최상위 문단 하나를 지우기 전에 잡은 조각),
-//!   크기·자리만 바꾸기 → 떠 있는 그림이면 `PicTransform`(rhwp 변형 보관 swap), 글자처럼 둔 그림이면 `Fragment`
-//!   (글자처럼 둔 그림의 크기는 줄 배치를 바꾸는데 swap은 줄 배치를 되돌리지 않는다).
+//! - 되돌리기: 셋 다 `PicRestore` — 그 최상위 문단 하나를 명령 **전에** 잡은 rhwp 조각과 뒤 문단들의 배치 표지
+//!   (`LayoutMarks`)로 되살린다. 그림을 지우거나 변형만 맞바꿔 되돌리면 rhwp가 둘레 문단의 줄 배치를 다시 재어
+//!   화면이 명령 전과 달라진다(T3b). 조각은 줄 배치까지 명령 전 그대로다.
 //! - 단위: 크기·오프셋은 HWPUNIT, 쪽 좌표는 px@96dpi, 1px = 75HU(`HU_PER_PX`).
 
 use rhwp::model::control::Control;
 use rhwp::model::image::Picture;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{Paragraph, SpaceMetric};
 use rhwp::model::shape::{HorzRelTo, ShapeObject, TextWrap, VertRelTo};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
@@ -262,6 +262,76 @@ fn rect_on_page(core: &DocumentCore, page: u32, r: &PicRef) -> Option<[f64; 4]> 
     })
 }
 
+/// 뒤 문단들의 배치 표지(`layout_float_band`·`layout_object_projection`·`layout_space_metrics`). rhwp는 떠 있는 그림
+/// 둘레(어울림 띠) 문단에 이 표지를 쓰는데, 조각 복원은 뒤 문단의 줄·좌표만 되살리고 이 표지는 두므로 화면이
+/// 명령 전과 달라진다(T3b, hwpx 둘러싸기 넣기 되돌리기). 그래서 따로 잡아 두었다가 복원 직전에 되돌린다.
+/// 기본값(거짓·거짓·빈 열)이 아닌 문단만 담는다.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LayoutMarks {
+    /// 조각으로 잡은 최상위 문단(이 뒤 문단들의 표지를 담는다).
+    para: u32,
+    /// 잡을 때 구역의 문단 수(복원 전제와 같은 수일 때만 되돌린다).
+    count: usize,
+    marks: Vec<ParaMarks>,
+}
+
+/// 문단 하나의 배치 표지: (문단 번호, 띠, 투영, 공백 측정).
+type ParaMarks = (usize, bool, bool, Vec<(u32, SpaceMetric)>);
+
+impl LayoutMarks {
+    fn of(core: &DocumentCore, section: u32, para: u32) -> LayoutMarks {
+        let ps = core.document().sections.get(section as usize).map_or(&[][..], |s| &s.paragraphs[..]);
+        let marks = ps
+            .iter()
+            .enumerate()
+            .skip(para as usize + 1)
+            .filter(|(_, p)| p.layout_float_band || p.layout_object_projection || !p.layout_space_metrics.is_empty())
+            .map(|(i, p)| (i, p.layout_float_band, p.layout_object_projection, p.layout_space_metrics.clone()))
+            .collect();
+        LayoutMarks { para, count: ps.len(), marks }
+    }
+
+    /// 잡은 문단 뒤 문단들의 표지를 잡을 때 값으로 되돌린다. 문단 수가 다르면 하지 않는다(복원이 거절된다).
+    fn put(&self, core: &mut DocumentCore, section: u32) {
+        let para = self.para;
+        if core.document().sections.get(section as usize).map(|s| s.paragraphs.len()) != Some(self.count) {
+            return;
+        }
+        let Some(sec) = core.document_mut().sections.get_mut(section as usize) else { return };
+        let mut it = self.marks.iter().peekable();
+        for (i, p) in sec.paragraphs.iter_mut().enumerate().skip(para as usize + 1) {
+            match it.peek() {
+                Some((k, band, proj, metrics)) if *k == i => {
+                    p.layout_float_band = *band;
+                    p.layout_object_projection = *proj;
+                    p.layout_space_metrics = metrics.clone();
+                    it.next();
+                }
+                _ => {
+                    p.layout_float_band = false;
+                    p.layout_object_projection = false;
+                    p.layout_space_metrics.clear();
+                }
+            }
+        }
+    }
+}
+
+/// 그림 명령 전에 되돌리기를 잡는다: 최상위 문단 하나의 rhwp 조각과 뒤 문단들의 배치 표지.
+fn capture(core: &mut DocumentCore, section: u32, para: u32) -> Result<(u32, LayoutMarks), EngineError> {
+    let marks = LayoutMarks::of(core, section, para);
+    let frag = core
+        .capture_delete_range_native(section as usize, para as usize, para as usize)
+        .map_err(rhwp_err("조각 잡기"))?;
+    Ok((frag, marks))
+}
+
+/// `capture`로 잡은 것을 되살린다(표지 → 조각 순서: 조각 복원이 조판을 다시 한다). 성공하면 조각은 소비된다.
+fn restore(core: &mut DocumentCore, section: u32, frag: u32, marks: &LayoutMarks) -> Result<(), EngineError> {
+    marks.put(core, section);
+    core.restore_delete_fragment_native(frag).map(drop).map_err(rhwp_err("되돌리기: 그림 명령 전 조각"))
+}
+
 /// rhwp 결과 JSON의 `controlIdx`.
 fn control_idx(json: &str) -> Option<u32> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -372,10 +442,15 @@ pub(crate) fn exec_cmd(
                 (Some(w), Some(h)) => (*w, *h),
                 _ => default_size(core, at, entry.info.width_px, entry.info.height_px),
             };
-            touch(core, journal, at.section, at.para)?;
             let (s, p, off) = (at.section as usize, at.para as usize, at.offset as usize);
+            // 되돌리기는 넣기 전 문단 조각으로 한다(지우기로 되돌리면 rhwp가 아래 문단 줄 배치를 다시 재어 화면이 달라진다).
+            let (frag, marks) = capture(core, at.section, at.para)?;
+            if let Err(e) = touch(core, journal, at.section, at.para) {
+                core.discard_delete_fragment_native(frag);
+                return Err(e);
+            }
             let (wpx, hpx) = (entry.info.width_px, entry.info.height_px);
-            let json = if at.cell.is_empty() {
+            let inserted = if at.cell.is_empty() {
                 core.insert_picture_native(s, p, off, &[], &entry.bytes, w, h, wpx, hpx, entry.ext, "", None, None)
             } else {
                 core.insert_picture_in_cell_native(
@@ -394,28 +469,36 @@ pub(crate) fn exec_cmd(
                     None,
                 )
             }
-            .map_err(rhwp_err("그림 넣기"))?;
-            let control = control_idx(&json).ok_or_else(|| EngineError::edit_failed("그림 넣기: 컨트롤 번호 없음"))?;
-            let target = PicRef { section: at.section, para: at.para, cell: at.cell.clone(), control };
-            if let Err(e) = place_new(core, &target, *placement) {
-                if let Err(d) = delete(core, &target) {
-                    eprintln!("빛글: 배치에 실패한 그림 지우기 실패: {}", d.detail);
+            .map_err(rhwp_err("그림 넣기"))
+            .and_then(|json| {
+                control_idx(&json).ok_or_else(|| EngineError::edit_failed("그림 넣기: 컨트롤 번호 없음"))
+            })
+            .map(|control| PicRef { section: at.section, para: at.para, cell: at.cell.clone(), control })
+            .and_then(|target| place_new(core, &target, *placement).map(|()| target));
+            match inserted {
+                Ok(target) => {
+                    let undo = Undo::PicRestore { section: at.section, frag, marks, inserted: Some(target) };
+                    Ok(Applied { forward: cmd.clone(), undo, caret: at.clone() })
                 }
-                return Err(e);
+                Err(e) => {
+                    // 넣기·배치 어디서 실패했든 넣기 전 문단으로 되살린다(조각은 소비된다).
+                    if let Err(r) = restore(core, at.section, frag, &marks) {
+                        eprintln!("빛글: 실패한 그림 넣기 되살리기 실패: {}", r.detail);
+                    }
+                    core.discard_delete_fragment_native(frag);
+                    Err(e)
+                }
             }
-            Ok(Applied { forward: cmd.clone(), undo: Undo::PicRemove { target }, caret: at.clone() })
         }
         EditCmd::DeletePicture { target } => {
             resolve(core, target)?;
             let caret = anchor_of(core, target);
-            let frag = core
-                .capture_delete_range_native(target.section as usize, target.para as usize, target.para as usize)
-                .map_err(rhwp_err("조각 잡기"))?;
+            let (frag, marks) = capture(core, target.section, target.para)?;
             if let Err(e) = touch(core, journal, target.section, target.para).and_then(|()| delete(core, target)) {
                 core.discard_delete_fragment_native(frag);
                 return Err(e);
             }
-            Ok(Applied { forward: cmd.clone(), undo: Undo::Fragment { section: target.section, frag }, caret })
+            Ok(Applied { forward: cmd.clone(), undo: Undo::PicRestore { section: target.section, frag, marks, inserted: None }, caret })
         }
         EditCmd::SetPicture { target, .. } => exec_set(core, journal, cmd, target),
         _ => Err(EngineError::bad_position()),
@@ -455,7 +538,6 @@ fn exec_set(
     let pic = resolve(core, target)?;
     let caret = anchor_of(core, target);
     let current = placement_of(pic);
-    let was_inline = pic.common.treat_as_char;
     let (cur_w, cur_h) = (pic.common.width, pic.common.height);
     let (cur_x, cur_y) = (pic.common.horizontal_offset as i32, pic.common.vertical_offset as i32);
     let paper = (pic.common.horz_rel_to == HorzRelTo::Paper, pic.common.vert_rel_to == VertRelTo::Paper);
@@ -508,19 +590,10 @@ fn exec_set(
         props.insert("vertOffset".into(), json!(shift(by, dy, paper.1)));
     }
 
-    let undo = if place.is_some() || was_inline {
-        let frag = core
-            .capture_delete_range_native(target.section as usize, target.para as usize, target.para as usize)
-            .map_err(rhwp_err("조각 잡기"))?;
-        Undo::Fragment { section: target.section, frag }
-    } else {
-        let mut t = json!({"sec": target.section, "ppi": target.para, "ci": target.control});
-        if !target.cell.is_empty() {
-            t["cellPath"] = serde_json::from_str(&cell_path_json(target)).unwrap_or(Value::Null);
-        }
-        let id = core.capture_picture_transform_native(&t.to_string()).map_err(rhwp_err("그림 변형 잡기"))?;
-        Undo::PicTransform { id, target: target.clone() }
-    };
+    // 배치·크기·자리 어느 것이든 조각으로 되돌린다. rhwp 변형 보관(swap)은 크기·오프셋만 되돌리고 둘레 문단의
+    // 줄 배치는 다시 재므로 화면이 바꾸기 전과 달라진다(T3b 시험 `other_picture_commands_undo_restores_every_page_svg`).
+    let (frag, marks) = capture(core, target.section, target.para)?;
+    let undo = Undo::PicRestore { section: target.section, frag, marks, inserted: None };
     if let Err(e) =
         touch(core, journal, target.section, target.para).and_then(|()| set_props(core, target, &Value::Object(props)))
     {
@@ -534,17 +607,17 @@ fn exec_set(
 /// 그림 역연산 실행(`edit::exec_undo`가 넘긴다). 그 뒤 커서를 돌려준다.
 pub(crate) fn exec_undo(core: &mut DocumentCore, journal: &mut EditJournal, u: &Undo) -> Result<TextPos, EngineError> {
     match u {
-        Undo::PicRemove { target } => {
-            let caret = anchor_of(core, target);
-            resolve(core, target)?;
-            touch(core, journal, target.section, target.para)?;
-            delete(core, target)?;
+        Undo::PicRestore { section, frag, marks, inserted } => {
+            let caret = match inserted {
+                Some(target) => {
+                    resolve(core, target)?;
+                    anchor_of(core, target)
+                }
+                None => TextPos { section: *section, para: marks.para, offset: 0, cell: Vec::new() },
+            };
+            touch(core, journal, *section, marks.para)?;
+            restore(core, *section, *frag, marks)?;
             Ok(caret)
-        }
-        Undo::PicTransform { id, target } => {
-            touch(core, journal, target.section, target.para)?;
-            core.swap_picture_transform_native(*id).map_err(rhwp_err("되돌리기: 그림 변형"))?;
-            Ok(anchor_of(core, target))
         }
         _ => Err(EngineError::edit_failed("그림 역연산이 아님")),
     }
