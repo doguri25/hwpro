@@ -307,7 +307,7 @@ fn line_seg_tags(s: &BTreeMap<String, Vec<u8>>) -> Vec<[u8; 32]> {
     if body.len() % 32 != 0 {
         return Vec::new();
     }
-    body.chunks_exact(32).filter_map(|c| <[u8; 32]>::try_from(c).ok()).collect()
+    body.as_chunks::<32>().0.to_vec()
 }
 
 /// 앞쪽 문단 단위 수. 문단 단위(PARA_HEADER로 시작)는 모두 앞에 몰려 있어야 한다.
