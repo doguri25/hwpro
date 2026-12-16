@@ -123,8 +123,6 @@ fn para_shape(p: &Paragraph) -> ParaShape {
 }
 
 /// 병합·검사가 단위 하나를 다룰 때의 자리.
-// `para`·`journal`은 T6·T7(단위 안 병합)이 읽는다. 그때까지 자리만 있다.
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) struct UnitAt<'a> {
     pub section: u32,

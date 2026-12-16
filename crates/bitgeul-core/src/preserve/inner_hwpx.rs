@@ -344,7 +344,7 @@ fn toks_eq(a: &[Tok], b: &[Tok]) -> bool {
 
 /// 같은 시작 태그로 이어진 두 `run`의 경계(`</run><run …>`)를 뺀다. rhwp는 나눈 문단을 다시 합쳐도 묶음을 둘로 둔다
 /// (`hwpx::unit_hash`도 이 경계를 보지 않는다).
-fn drop_run_seams(t: Vec<Tok>) -> Vec<Tok> {
+pub(super) fn drop_run_seams(t: Vec<Tok>) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(t.len());
     let mut open: Vec<Option<Vec<(String, String)>>> = Vec::new();
     let mut it = t.into_iter().peekable();
@@ -379,7 +379,7 @@ fn drop_run_seams(t: Vec<Tok>) -> Vec<Tok> {
 
 /// 마디 자기 부분의 정규화 토큰열. 문단·컨트롤은 자식 자리를 빈 표지 요소로 두고, 목록은 자식 자리를 뺀다
 /// (문단 수가 달라도 목록 머리끼리 견준다).
-fn own_toks(n: &Node, x: &str) -> Option<Vec<Tok>> {
+pub(super) fn own_toks(n: &Node, x: &str) -> Option<Vec<Tok>> {
     let mut s = String::new();
     for it in &n.items {
         match it {

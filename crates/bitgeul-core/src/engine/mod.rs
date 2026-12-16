@@ -637,6 +637,13 @@ impl DocEngine {
         self.save_slot.base()
     }
 
+    /// 시험용: 병합 기준을 바꿔 넣는다(틀린 잠금 지도가 병합·단위 검사에서 막히는지 본다). 잠금 검사와 저장이 이 기준을 쓴다.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn replace_base_for_test(&mut self, base: PreserveBase) {
+        self.save_slot.set_base(Arc::new(base));
+    }
+
     /// 시험용: 고칠 수 있음으로 바꾼다(`HWPX_EDITABLE`이 false일 때 hwpx 보존 저장 시험·관문이 쓴다).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
