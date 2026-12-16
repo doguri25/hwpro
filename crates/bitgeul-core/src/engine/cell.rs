@@ -1,4 +1,4 @@
-//! 표 칸 안 편집. T2는 자리만 만들고 T3가 채운다.
+//! 표 칸 안 편집. T2는 자리만 만들고 T3가 채운다. 바꾸기(`ReplaceRange`)는 M3b T2.
 //!
 //! `edit::validate`·`edit::exec`·`edit::exec_undo`·`edit::container_len`은 위치에 `cell`이 있으면
 //! (명령의 모든 위치가 칸 안일 때) 여기로 넘긴다. 칸 안 명령의 정규화·결과 커서·역연산 규칙은
@@ -10,7 +10,7 @@
 //! 같은 단위다. 칸 길은 표(`Control::Table`)만 지원한다(글상자·캡션은 `BAD_POSITION`).
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{CharShapeRun, Paragraph};
 use rhwp::{DocumentCore, HwpError};
 
 use super::edit::{self, Applied, Piece, Protected, Undo};
@@ -100,6 +100,9 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
             return Err(EngineError::bad_position());
         }
     }
+    if let EditCmd::ReplaceRange { start, end, expect, .. } = cmd {
+        edit::check_replace(cell_paragraph(core, start)?, start.offset, end.offset, expect)?;
+    }
     Ok(())
 }
 
@@ -175,8 +178,7 @@ pub(crate) fn exec(
             }
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
-        // T2가 채운다. precheck가 이미 거절하므로 여기까지 오지 않는다.
-        EditCmd::ReplaceRange { .. } => Err(EngineError::bad_position()),
+        EditCmd::ReplaceRange { start, end, text, .. } => exec_replace(core, journal, start, end, text),
         EditCmd::SplitParagraph { at: p } => {
             touch(core, journal, p.section)?;
             core.split_paragraph_in_cell_by_path(
@@ -218,6 +220,102 @@ pub(crate) fn exec(
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
     }
+}
+
+/// 칸 안 바꾸기. rhwp에 공개된 모양 잇는 칸 바꾸기가 없어 지우기 → 넣기 → 구간 입히기로
+/// 본문 `replace_text_inheriting_char_shapes`와 같은 규칙을 만든다(새 글자 i = 지운 글자 `min(i, 끝)`의 모양).
+/// 글자 모양이 없는 문단은 넣은 글을 그대로 둔다. 중간에 실패하면 옛 글로 되살려 본다.
+pub(crate) fn exec_replace(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    start: &TextPos,
+    end: &TextPos,
+    text: &str,
+) -> Result<Applied, EngineError> {
+    let (sec, parent, path) = (start.section as usize, start.para as usize, path_of(start));
+    let (a, b) = (start.offset, end.offset);
+    // 옛 글·구간은 rhwp를 부르기 전에 잡는다(조각은 쓰지 않는다).
+    let para = cell_paragraph(core, start)?;
+    let old_text = edit::range_text(para, a, b);
+    let shaped = !para.char_shapes.is_empty();
+    let old_runs = core
+        .get_char_shape_runs_in_cell_by_path_native(sec, parent, &path, a as usize, b as usize)
+        .map_err(rhwp_err("바꿀 글자 모양 구간"))?;
+    let n = text.chars().count() as u32;
+    let new_runs = if shaped { inherit_runs(&old_runs, a, n)? } else { None };
+    touch(core, journal, start.section)?;
+    core.delete_text_in_cell_by_path(sec, parent, &path, a as usize, (b - a) as usize)
+        .map_err(rhwp_err("칸 바꾸기: 지우기"))?;
+    let filled = fill_replacement(core, start, text, new_runs.as_deref());
+    let caret = at(start, cell_para_of(start), a + n);
+    let old = Piece { text: old_text, runs: old_runs, next_meta: None };
+    if let Err(e) = filled {
+        // 지운 뒤 실패: 넣은 데까지를 옛 글로 되돌려 본다(되돌리지 못하면 로그만).
+        let len = cell_paragraph(core, start).map(text_len).unwrap_or(a);
+        let end = at(start, cell_para_of(start), (a + n).min(len).max(a));
+        let partial = Undo::Unreplace { start: start.clone(), end, old };
+        if let Err(re) = exec_undo(core, journal, &partial) {
+            eprintln!("빛글: 실패한 칸 바꾸기 되살리기 실패: {}", re.detail);
+        }
+        return Err(e);
+    }
+    let forward = EditCmd::ReplaceRange {
+        start: start.clone(),
+        end: end.clone(),
+        text: text.to_string(),
+        expect: old.text.clone(),
+    };
+    Ok(Applied { forward, undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old }, caret })
+}
+
+/// 지운 자리(`start`)에 새 글을 넣고 이은 구간(`runs`, 있으면)을 입힌다.
+fn fill_replacement(
+    core: &mut DocumentCore,
+    start: &TextPos,
+    text: &str,
+    runs: Option<&str>,
+) -> Result<(), EngineError> {
+    let n = text.chars().count();
+    if n == 0 {
+        return Ok(());
+    }
+    let (sec, parent, path, a) = (start.section as usize, start.para as usize, path_of(start), start.offset as usize);
+    core.insert_text_in_cell_by_path(sec, parent, &path, a, text)
+        .map_err(rhwp_err("칸 바꾸기: 넣기"))?;
+    if let Some(runs) = runs {
+        core.set_char_shape_runs_in_cell_by_path_native(sec, parent, &path, a, a + n, runs)
+            .map_err(rhwp_err("칸 바꾸기: 글자 모양"))?;
+    }
+    Ok(())
+}
+
+/// 옛 구간 JSON(오프셋 `at` 기준)을 새 글 길이 `new_len`에 맞춰 자리대로 이은 구간 JSON(오프셋 `at` 기준).
+/// 새 글자 i의 모양 = 옛 글자 `min(i, 옛 길이 - 1)`의 모양. 옛 구간이 비거나 새 글이 비면 None.
+pub(crate) fn inherit_runs(old_runs: &str, at: u32, new_len: u32) -> Result<Option<String>, EngineError> {
+    let old: Vec<CharShapeRun> = serde_json::from_str(old_runs)
+        .map_err(|e| EngineError::edit_failed(format!("글자 모양 구간 읽기: {e}")))?;
+    let ids: Vec<u32> = old
+        .iter()
+        .flat_map(|r| std::iter::repeat_n(r.char_shape_id, r.end_offset.saturating_sub(r.start_offset)))
+        .collect();
+    let Some(&last) = ids.last() else {
+        return Ok(None);
+    };
+    if new_len == 0 {
+        return Ok(None);
+    }
+    let mut runs: Vec<CharShapeRun> = Vec::new();
+    for i in 0..new_len as usize {
+        let id = ids.get(i).copied().unwrap_or(last);
+        let offset = at as usize + i;
+        match runs.last_mut() {
+            Some(r) if r.char_shape_id == id => r.end_offset = offset + 1,
+            _ => runs.push(CharShapeRun { start_offset: offset, end_offset: offset + 1, char_shape_id: id }),
+        }
+    }
+    serde_json::to_string(&runs)
+        .map(Some)
+        .map_err(|e| EngineError::edit_failed(format!("글자 모양 구간 쓰기: {e}")))
 }
 
 /// 칸 안에서 개체를 지키는 계획대로 지운다: 칸 문단 합치기 → 안쪽 표·그림 지우기 → 글만 지우기.
@@ -330,7 +428,7 @@ fn capture_delete(core: &mut DocumentCore, from: &TextPos, to: &TextPos) -> Resu
     Ok(Undo::Reinsert { at: from.clone(), pieces })
 }
 
-/// 칸 안 역연산 하나(`Delete`·`Reinsert`·`Join`·`Split`)를 실행하고 커서를 돌려준다.
+/// 칸 안 역연산 하나(`Delete`·`Reinsert`·`Join`·`Split`·`Unreplace`)를 실행하고 커서를 돌려준다.
 pub(crate) fn exec_undo(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
@@ -416,6 +514,40 @@ pub(crate) fn exec_undo(
             .map_err(rhwp_err("되돌리기: 칸 나누기"))?;
             Ok(p.clone())
         }
+        Undo::Unreplace { start, end, old } => {
+            if cell_para_of(start) != cell_para_of(end) || end.offset < start.offset {
+                return Err(EngineError::edit_failed("되돌리기: 바꾼 글 범위가 한 칸 문단이 아님"));
+            }
+            let (sec, parent, path) = (start.section as usize, start.para as usize, path_of(start));
+            let n = old.text.chars().count() as u32;
+            touch(core, journal, start.section)?;
+            if end.offset > start.offset {
+                core.delete_text_in_cell_by_path(
+                    sec,
+                    parent,
+                    &path,
+                    start.offset as usize,
+                    (end.offset - start.offset) as usize,
+                )
+                .map_err(rhwp_err("되돌리기: 칸 바꾼 글 지우기"))?;
+            }
+            if n > 0 {
+                core.insert_text_in_cell_by_path(sec, parent, &path, start.offset as usize, &old.text)
+                    .map_err(rhwp_err("되돌리기: 칸 옛 글 넣기"))?;
+                if !cell_paragraph(core, start)?.char_shapes.is_empty() {
+                    core.set_char_shape_runs_in_cell_by_path_native(
+                        sec,
+                        parent,
+                        &path,
+                        start.offset as usize,
+                        (start.offset + n) as usize,
+                        &old.runs,
+                    )
+                    .map_err(rhwp_err("되돌리기: 칸 글자 모양"))?;
+                }
+            }
+            Ok(at(start, cell_para_of(start), start.offset + n))
+        }
         // 조각은 본문 길(`edit::exec_undo`)이 되돌린다.
         Undo::Fragment { .. } => Err(EngineError::unsupported()),
     }
@@ -429,4 +561,35 @@ pub(crate) fn para_len(core: &DocumentCore, pos: &TextPos) -> Result<u32, Engine
 /// `pos`가 가리키는 칸의 문단 수.
 pub(crate) fn para_count(core: &DocumentCore, pos: &TextPos) -> Result<u32, EngineError> {
     cell_paragraphs(core, pos).map(|p| p.len() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> Vec<(usize, usize, u32)> {
+        let runs: Vec<CharShapeRun> = serde_json::from_str(json).unwrap();
+        runs.iter().map(|r| (r.start_offset, r.end_offset, r.char_shape_id)).collect()
+    }
+
+    const OLD: &str = r#"[{"startOffset":0,"endOffset":1,"charShapeId":7},{"startOffset":1,"endOffset":2,"charShapeId":9}]"#;
+
+    #[test]
+    fn inherit_runs_follows_positions() {
+        assert_eq!(parse(&inherit_runs(OLD, 0, 3).unwrap().unwrap()), vec![(0, 1, 7), (1, 3, 9)]);
+        assert_eq!(parse(&inherit_runs(OLD, 0, 1).unwrap().unwrap()), vec![(0, 1, 7)]);
+        assert_eq!(parse(&inherit_runs(OLD, 0, 2).unwrap().unwrap()), vec![(0, 1, 7), (1, 2, 9)]);
+        // 새 자리 기준 오프셋.
+        assert_eq!(parse(&inherit_runs(OLD, 5, 3).unwrap().unwrap()), vec![(5, 6, 7), (6, 8, 9)]);
+        // 같은 모양이 이어지면 한 구간.
+        let same = r#"[{"startOffset":3,"endOffset":5,"charShapeId":2}]"#;
+        assert_eq!(parse(&inherit_runs(same, 3, 4).unwrap().unwrap()), vec![(3, 7, 2)]);
+    }
+
+    #[test]
+    fn inherit_runs_empty_is_none() {
+        assert_eq!(inherit_runs("[]", 0, 3).unwrap(), None);
+        assert_eq!(inherit_runs(OLD, 0, 0).unwrap(), None);
+        assert!(inherit_runs("아님", 0, 1).is_err());
+    }
 }

@@ -481,23 +481,34 @@ impl DocEngine {
             return Ok(());
         }
         let (section, paras) = touched_paras(cmd);
-        let map = self.journal.section(section);
         for p in paras {
-            let orig = match map {
-                None => Some(p),
-                Some(m) => match m.get(p as usize) {
-                    Some(o) => *o,
-                    // 지도 밖 번호는 어느 단위인지 모른다: 잠긴 것으로 본다.
-                    None => return Err(EngineError::part_locked(section, p)),
-                },
-            };
-            if let Some(o) = orig {
-                if base.is_locked(section, o) {
-                    return Err(EngineError::part_locked(section, o));
-                }
+            let pos = TextPos { section, para: p, offset: 0, cell: Vec::new() };
+            if self.pos_locked(base, &pos) {
+                // 오류에는 원본 번호를 싣는다(지도 밖 번호면 지금 번호).
+                let o = self.orig_para(section, p).ok().flatten().unwrap_or(p);
+                return Err(EngineError::part_locked(section, o));
             }
         }
         Ok(())
+    }
+
+    /// 자리 하나를 지금 고칠 수 없는가(잠긴 원본 단위). 칸 자리는 품은 최상위 문단으로 본다.
+    /// 편집 지도로 원본 번호를 찾고(새 문단은 잠기지 않음), 지도 밖 번호는 잠김으로 본다.
+    /// 잠금 알갱이를 바꾸는 작업은 이 함수 속만 바꾼다.
+    pub(crate) fn pos_locked(&self, base: &PreserveBase, pos: &TextPos) -> bool {
+        match self.orig_para(pos.section, pos.para) {
+            Err(()) => true,
+            Ok(None) => false,
+            Ok(Some(o)) => base.is_locked(pos.section, o),
+        }
+    }
+
+    /// 지금 최상위 문단의 원본 번호. 손대지 않은 구역이면 그대로, 새 문단이면 None, 지도 밖이면 Err.
+    fn orig_para(&self, section: u32, para: u32) -> Result<Option<u32>, ()> {
+        match self.journal.section(section) {
+            None => Ok(Some(para)),
+            Some(m) => m.get(para as usize).copied().ok_or(()),
+        }
     }
 
     pub(crate) fn begin_batch(&mut self) -> Result<(), EngineError> {
@@ -530,6 +541,21 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn core_for_test(&self) -> &DocumentCore {
         &self.core
+    }
+
+    /// 시험용: rhwp 문서를 직접 고친다(시험 문서 꾸미기. 수정 번호·기록·편집 지도는 따라가지 않는다).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn core_mut_for_test(&mut self) -> &mut DocumentCore {
+        &mut self.core
+    }
+
+    /// 시험용: 병합 기준을 만든 뒤(`ensure_base`) 자리 하나의 잠김(`pos_locked`).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn pos_locked_for_test(&mut self, pos: &TextPos) -> Result<bool, EngineError> {
+        let base = self.ensure_base_for_test()?;
+        Ok(self.pos_locked(&base, pos))
     }
 
     /// 시험용: 기준을 만들 때 쓴 R0' 바이트(`keep_r0_for_test`를 먼저 불렀을 때만).
