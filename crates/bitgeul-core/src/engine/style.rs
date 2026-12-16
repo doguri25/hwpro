@@ -1,0 +1,125 @@
+//! 스타일 적용과 번호·글머리표·수준(M3d T3, 계획서 "모양 모형 — 번호·글머리표").
+//!
+//! - `ApplyStyle`은 문서에 있는 **문단** 스타일만 받는다. 글자 스타일(`style_type == 1`, rhwp가 문단 전체에 입혀
+//!   한컴과 다르다), 없는 id, 255를 넘는 id(`para.style_id`가 u8)는 `STYLE_NOT_FOUND`다.
+//! - 본문은 `apply_style_native`, 칸 길 1단계는 `apply_cell_style_native`다. 2단계 이상은 rhwp 길이 없어
+//!   건너뛰고 잠김과 같이 `skipped`에 센다(`skips`, engine/mod.rs `exec_format`).
+//! - 번호·글머리표는 새 모양을 만들지 않고 문서에 있는 것을 문단 모양 키(`headType`·`numberingId`·`paraLevel`)로
+//!   가리킨다. `numberingId`는 `doc_info.bullets`·`numberings`의 **1부터 센 순번**이다(0 = 없음, rhwp 그리기도
+//!   `numbering_id - 1`로 찾는다. `tests/format_style.rs` `head_path_probe`가 확인한다).
+//! - 같은 값이면 rhwp를 부르지 않는다(`style_same`, `head_json`이 None). 불러 놓고 견주면 rhwp가 줄 배치를
+//!   다시 재고 구역 원본 바이트(`raw_stream`)를 비워, 기록에 없는 문단의 저장 바이트가 달라질 수 있다.
+
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::HeadType;
+use rhwp::DocumentCore;
+use serde_json::{json, Map, Value};
+
+use super::error::EngineError;
+use super::format::Target;
+use crate::protocol::{ErrorCode, HeadSet, StyleItem, TextPos};
+
+/// 문서의 문단 스타일 목록(id 차례). 글자 스타일과 id가 255를 넘는 스타일은 넣지 않는다(T4 `doc_catalog`가 쓴다).
+pub fn para_styles(core: &DocumentCore) -> Vec<StyleItem> {
+    core.document()
+        .doc_info
+        .styles
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| *i <= usize::from(u8::MAX) && s.style_type == 0)
+        .map(|(i, s)| StyleItem { id: i as u32, name: s.local_name.clone() })
+        .collect()
+}
+
+/// 첫 글머리표 모양 id(1부터). 없으면 None(T4 `doc_catalog`가 쓴다).
+pub fn first_bullet(core: &DocumentCore) -> Option<u16> {
+    (!core.document().doc_info.bullets.is_empty()).then_some(1)
+}
+
+/// 첫 번호 모양 id(1부터). 없으면 None.
+pub fn first_numbering(core: &DocumentCore) -> Option<u16> {
+    (!core.document().doc_info.numberings.is_empty()).then_some(1)
+}
+
+/// 스타일 id가 이 문서의 문단 스타일인가. 아니면 `STYLE_NOT_FOUND`.
+pub(crate) fn check_style(core: &DocumentCore, style: u32) -> Result<(), EngineError> {
+    let ok = style <= u32::from(u8::MAX)
+        && core.document().doc_info.styles.get(style as usize).is_some_and(|s| s.style_type == 0);
+    if ok {
+        Ok(())
+    } else {
+        Err(EngineError::new(ErrorCode::StyleNotFound, format!("문단 스타일이 아님: {style}")))
+    }
+}
+
+/// 머리 값이 이 문서에 있는가. 글머리표·번호 모양이 하나도 없으면 `NO_BULLET`·`NO_NUMBERING`,
+/// 있는데 id가 범위 밖(0 포함)이면 `BAD_ARGS`.
+pub(crate) fn check_head(core: &DocumentCore, head: HeadSet) -> Result<(), EngineError> {
+    let info = &core.document().doc_info;
+    let (id, count, none) = match head {
+        HeadSet::Bullet(id) => (id, info.bullets.len(), ErrorCode::NoBullet),
+        HeadSet::Number(id) => (id, info.numberings.len(), ErrorCode::NoNumbering),
+        HeadSet::Off | HeadSet::Level(_) => return Ok(()),
+    };
+    if count == 0 {
+        return Err(EngineError::new(none, "머리 모양이 없는 문서"));
+    }
+    if id == 0 || usize::from(id) > count {
+        return Err(EngineError::new(ErrorCode::BadArgs, format!("머리 모양 id 범위 밖: {id}")));
+    }
+    Ok(())
+}
+
+/// 문단이 이미 그 스타일인가(그러면 rhwp를 부르지 않는다).
+pub(crate) fn style_same(p: &Paragraph, style: u32) -> bool {
+    u32::from(p.style_id) == style
+}
+
+/// 이 문단에 머리를 입히려면 더할 rhwp 문단 모양 키. 이미 그 값이면 빈 Map이다.
+/// - `Off`: 머리가 있으면 `headType: None`.
+/// - `Bullet(id)`·`Number(id)`: 종류와 id가 다르면 `headType`·`numberingId`.
+/// - `Level(n)`: 머리가 있는 문단만, 수준이 다르면 `paraLevel`(머리 없는 문단은 건너뛰되 `skipped`에 세지 않는다).
+pub(crate) fn head_json(core: &DocumentCore, p: &Paragraph, head: HeadSet) -> Map<String, Value> {
+    let ps = core.document().doc_info.para_shapes.get(usize::from(p.para_shape_id));
+    let (kind, id, level) = ps.map_or((HeadType::None, 0, 0), |s| (s.head_type, s.numbering_id, s.para_level));
+    let mut m = Map::new();
+    let mut set = |want: HeadType, name: &str, nid: u16| {
+        if kind != want || id != nid {
+            m.insert("headType".into(), json!(name));
+            m.insert("numberingId".into(), json!(nid));
+        }
+    };
+    match head {
+        HeadSet::Off => {
+            if kind != HeadType::None {
+                m.insert("headType".into(), json!("None"));
+            }
+        }
+        HeadSet::Bullet(nid) => set(HeadType::Bullet, "Bullet", nid),
+        HeadSet::Number(nid) => set(HeadType::Number, "Number", nid),
+        HeadSet::Level(n) => {
+            if kind != HeadType::None && level != n {
+                m.insert("paraLevel".into(), json!(n));
+            }
+        }
+    }
+    m
+}
+
+/// 스타일 명령이 이 문단을 건너뛰는가(칸 길 2단계 이상: rhwp에 스타일 길이 없다).
+pub(crate) fn skips(pos: &TextPos) -> bool {
+    pos.cell.len() > 1
+}
+
+/// 문단 하나에 스타일을 입힌다. 본문은 `apply_style_native`(구역을 바로 다시 짠다), 칸 1단계는
+/// `apply_cell_style_native`(배치 안에서 미룬다). 2단계 이상은 오지 않는다(`skips`).
+pub(crate) fn apply_style(core: &mut DocumentCore, t: &Target, style: u32) -> Result<(), EngineError> {
+    let (sec, parent, s) = (t.pos.section as usize, t.pos.para as usize, style as usize);
+    match t.pos.cell.as_slice() {
+        [] => core.apply_style_native(sec, parent, s),
+        [c] => core.apply_cell_style_native(sec, parent, c.control as usize, c.cell as usize, c.para as usize, s),
+        _ => return Err(EngineError::bad_position()),
+    }
+    .map(drop)
+    .map_err(|e| EngineError::edit_failed(format!("스타일 입히기: {e}")))
+}

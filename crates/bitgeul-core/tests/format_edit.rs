@@ -346,12 +346,13 @@ fn out_of_range_props_are_bad_args() {
     ] {
         assert_eq!(err(&mut e, q(p.clone())), ErrorCode::BadArgs, "{p:?}");
     }
-    // 번호·글머리표는 T3까지 받지 않는다.
-    assert_eq!(err(&mut e, q(ParaProps { head: Some(HeadSet::Off), ..Default::default() })), ErrorCode::BadArgs);
-    // 스타일 적용은 T3까지 받지 않는다.
+    // 번호·글머리표·스타일은 T3가 열었다(`tests/format_style.rs`). 이 문서에는 글머리표 모양이 없고,
+    // 머리 없는 문단을 끄는 것은 할 일이 없다. 없는 스타일은 STYLE_NOT_FOUND.
+    assert_eq!(err(&mut e, q(ParaProps { head: Some(HeadSet::Bullet(1)), ..Default::default() })), ErrorCode::NoBullet);
+    assert_eq!(e.apply(&[q(ParaProps { head: Some(HeadSet::Off), ..Default::default() })], 0).unwrap().revision, 0);
     assert_eq!(
-        err(&mut e, EditCmd::ApplyStyle { start: body(1, 0), end: body(1, 0), style: 1 }),
-        ErrorCode::BadPosition
+        err(&mut e, EditCmd::ApplyStyle { start: body(1, 0), end: body(1, 0), style: 9999 }),
+        ErrorCode::StyleNotFound
     );
     assert_eq!(e.revision(), 0);
     // 경계 값은 받는다.
