@@ -378,7 +378,7 @@ fn para_text_len(p: &Paragraph) -> usize {
 }
 
 /// 컨트롤마다 글 위치(없으면 글 끝).
-fn positions_of(p: &Paragraph) -> Vec<usize> {
+pub(crate) fn positions_of(p: &Paragraph) -> Vec<usize> {
     let pos = p.control_text_positions();
     let len = para_text_len(p);
     (0..p.controls.len()).map(|i| pos.get(i).copied().unwrap_or(len)).collect()
