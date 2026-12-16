@@ -62,17 +62,42 @@ describe('FindOverlay', () => {
     expect(parent.querySelector('.find-new')).toBeNull();
   });
 
-  test('replace preview shows strike and new text, excluded and locked show neither', async () => {
+  test('replace preview strikes every place to change and labels one of them', async () => {
     const { s, parent } = await setup('"시험" "검사"', undefined, [1]);
     expect(parent.querySelectorAll('.find-strike')).toHaveLength(2);
-    const news = [...parent.querySelectorAll('.find-new')];
-    expect(news).toHaveLength(2);
-    expect(news.every((n) => n.textContent === '검사')).toBe(true);
+    // 바뀔 글 딱지는 한 곳에만 붙는다(아래 글을 가리므로): 지금 차례부터 처음 만나는 바뀔 곳.
+    const news = [...parent.querySelectorAll<HTMLElement>('.find-new')];
+    expect(news).toHaveLength(1);
+    expect(news[0].textContent).toBe('검사');
+    const first = parent.querySelector<HTMLElement>('[data-testid="find-mark"][data-index="0"]')!;
+    expect(news[0].style.left).toBe(first.style.left);
+    expect(parseFloat(news[0].style.top)).toBeLessThan(parseFloat(first.style.top));
+    // 그곳을 빼면 딱지는 다음 바뀔 곳으로 옮겨 간다.
     s.toggle(0);
     flushSync();
     expect(parent.querySelectorAll('.find-strike')).toHaveLength(1);
-    expect(parent.querySelectorAll('.find-new')).toHaveLength(1);
     expect(parent.querySelectorAll('.find-mark.excluded')).toHaveLength(1);
+    const moved = parent.querySelectorAll<HTMLElement>('.find-new');
+    expect(moved).toHaveLength(1);
+    expect(moved[0].style.left).toBe(parent.querySelector<HTMLElement>('[data-testid="find-mark"][data-index="2"]')!.style.left);
+    // 바뀔 곳이 하나도 없으면 딱지도 없다.
+    s.toggle(2);
+    flushSync();
+    expect(parent.querySelector('.find-new')).toBeNull();
+  });
+
+  test('hovering a place to change moves the label there', async () => {
+    const { parent } = await setup('"시험" "검사"');
+    const last = parent.querySelector<HTMLElement>('[data-testid="find-mark"][data-index="2"]')!;
+    last.dispatchEvent(new Event('pointerenter'));
+    flushSync();
+    const chip = parent.querySelector<HTMLElement>('.find-new')!;
+    expect(chip.style.left).toBe(last.style.left);
+    last.dispatchEvent(new Event('pointerleave'));
+    flushSync();
+    expect(parent.querySelector<HTMLElement>('.find-new')!.style.left).toBe(
+      parent.querySelector<HTMLElement>('[data-testid="find-mark"][data-index="0"]')!.style.left,
+    );
   });
 
   test('empty replacement draws strike only', async () => {
@@ -87,7 +112,6 @@ describe('FindOverlay', () => {
     expect(el.style.whiteSpace).toBe('nowrap');
     expect(el.style.maxWidth).not.toBe('');
     expect(el.style.textOverflow).toBe('ellipsis');
-    expect(el.style.fontSize).not.toBe('');
   });
 
   test('clicking a match toggles it without moving the caret', async () => {

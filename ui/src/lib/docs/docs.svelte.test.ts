@@ -568,3 +568,43 @@ describe('editRejected: 고침 거절 뒤 상태 다시 묻기', () => {
     expect(store.tabs[0].status).toMatchObject({ state: 'ready', editable: { editable: true } });
   });
 });
+
+describe('찾기 잇기: 탭마다 막대 글, 첫 찾기 뒤 상태 다시 묻기', () => {
+  test('each tab keeps its own bar text', async () => {
+    const a = fake.add(doc('a.hwp'));
+    const b = fake.add(doc('b.hwp'));
+    await store.start();
+    const t1 = store.tabs.find((t) => t.docId === a.docId)!;
+    const t2 = store.tabs.find((t) => t.docId === b.docId)!;
+    expect(t1.view.bar).toBe('');
+    store.activate(a.docId);
+    t1.view.bar = '"가';
+    store.activate(b.docId);
+    expect(t2.view.bar).toBe('');
+    store.activate(a.docId);
+    expect(store.active?.view.bar).toBe('"가');
+  });
+
+  test('첫 찾기 결과 뒤 탭마다 한 번 doc_status를 다시 물어 보기만으로 바뀐 것을 따른다', async () => {
+    const a = fake.addEditable('a.hwpx', ['가']);
+    await store.start();
+    const asked = () => fake.calls.filter((c) => c.name === 'doc_status').length;
+    // 핵심부가 첫 찾기에서 보존 기준을 만들지 못해 보기만으로 바뀐 것을 흉내 낸다.
+    fake.switchViewOnlyOnNextEdit(a.docId);
+    await fake.docEdit(a.docId, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: 'x' }]).catch(() => {});
+    const before = asked();
+    await store.findSeen(a.docId);
+    expect(asked()).toBe(before + 1);
+    expect(store.tabs[0].status).toMatchObject({ state: 'ready', editable: { editable: false, reason: 'NOT_PRESERVABLE' } });
+    await store.findSeen(a.docId);
+    expect(asked()).toBe(before + 1);
+  });
+
+  test('보기만 문서는 찾기 뒤 다시 묻지 않는다', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    const before = fake.calls.filter((c) => c.name === 'doc_status').length;
+    await store.findSeen(a.docId);
+    expect(fake.calls.filter((c) => c.name === 'doc_status').length).toBe(before);
+  });
+});

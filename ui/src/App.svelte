@@ -1,7 +1,7 @@
 <script lang="ts">
   // 실제 화면: 열린 문서 없음(처음 화면) · 여는 중 · 열기 실패 · 쪽 보기, 그리고 문서 알약(탭)과 입력 막대.
   // 주소 뒤 ?theme=aurora|holo  ?effects=full|calm|plain  ?open=<파일>(브라우저 전용: 개발 서버의 픽스처 폴더 안 파일, 여러 개 가능)
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
@@ -22,19 +22,21 @@
   import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import type { BackendError } from './lib/backend';
+  import type { FindSession } from './lib/find/findSession.svelte';
+  import { FindSessions, replaceAll, replaceNotice, startFindValue } from './lib/find/findSessions.svelte';
 
   const store = new DocsStore(backend);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
   let started = $state(false);
   let dragging = $state(false);
-  let barText = $state('');
   let notice = $state('');
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let info = $state<AppInfo | null>(null);
   let connError = $state(false);
   let innerWidth = $state(1440);
   let docView = $state<ReturnType<typeof DocView>>();
+  let bar = $state<ReturnType<typeof InputBar>>();
   /** 입력 막대가 보이는 화면인가(준비된 문서의 쪽 보기). 알림이 막대를 가리지 않게 자리를 올린다. */
   const barShown = $derived(!!store.active && store.active.status.state === 'ready' && !!store.active.pages);
   /** 닫기 확인 카드를 연 탭과 "시간이 넘었는가". */
@@ -58,6 +60,30 @@
   }
 
   const tab = $derived(store.active);
+
+  // ---- 찾기·바꾸기: 탭마다 세션 하나(막대 글은 tab.view.bar). 탭이 닫히면 내리고, 다시 열면 새로 만든다. ----
+  const finds = new FindSessions(backend, (id) => (id === store.activeId ? (docView?.editSession()?.caret?.pos ?? null) : null));
+  let activeFind = $state.raw<{ docId: string; session: FindSession } | null>(null);
+  const find = $derived(activeFind && activeFind.docId === tab?.docId ? activeFind.session : null);
+  $effect(() => finds.sync(store.tabs.map((t) => t.docId)));
+  $effect(() => {
+    const t = tab;
+    if (!t || t.status.state !== 'ready' || !t.pages) return void (activeFind = null);
+    const session = finds.session(t.docId, t.pages);
+    const raw = t.view.bar;
+    untrack(() => {
+      session.setInput(raw);
+      if (activeFind?.session !== session) activeFind = { docId: t.docId, session };
+    });
+  });
+  // 결과가 오면: 탭마다 한 번 상태를 다시 묻고(첫 찾기에서 보기만으로 바뀌었을 수 있다), 새 찾을 말의 첫 결과면 지금 곳을 보인다.
+  $effect(() => {
+    const a = activeFind;
+    if (!a || a.docId !== tab?.docId) return;
+    void a.session.query;
+    if (a.session.result) void store.findSeen(a.docId);
+    if (untrack(() => finds.shouldReveal(a.session))) void docView?.revealMatch(a.session.current);
+  });
   const glyphs = $derived.by<Glyph[]>(() => {
     if (!tab) return [{ text: '빛글', size: 430, left: -32, top: 575, vertical: true, lineHeight: 270 }];
     if (tab.status.state === 'ready') {
@@ -211,6 +237,44 @@
     }
   }
 
+  /** Mod+F: 막대에 초점. 찾기 방식이 아니면 '"' + 선택 글로 바꾸고 커서를 끝에, 이미 찾기 방식이면 글 전체를 고른다. */
+  async function startFind() {
+    const t = tab;
+    if (!t) return;
+    const v = startFindValue(t.view.bar, docView?.editSession()?.selectionText ?? null);
+    t.view.bar = v.value;
+    await tick();
+    bar?.focus(v.selectAll);
+  }
+
+  function onstep(dir: 1 | -1) {
+    const i = find?.step(dir) ?? null;
+    if (i !== null) void docView?.revealMatch(i);
+  }
+
+  function onescape() {
+    if (tab) tab.view.bar = '';
+    find?.clear();
+    focusViewSoon();
+  }
+
+  /** 바꾸기 방식의 Enter: 모두 바꾸기. 보기만 문서·편집 세션이 없으면 보기만 이유를 보이고 아무것도 보내지 않는다. */
+  async function replaceEnter() {
+    const t = tab;
+    const s = find;
+    const ed = docView?.editSession() ?? null;
+    if (!t || !s || !ed || t.status.state !== 'ready' || !t.status.editable.editable) return onbar();
+    const o = await replaceAll(s, ed, settleFor(t.docId, false)).catch((e: unknown) => void onerr(e));
+    const msg = o ? replaceNotice(o) : null;
+    if (msg) say(msg, 5000);
+    // 남은 곳이 없으면 막대를 비우고 문서로. 2,000곳 넘게 남았으면 막대를 두고 다시 찾는다(replaceAll이 알렸다).
+    if (o?.kind === 'done' && !o.more) {
+      t.view.bar = '';
+      s.clear();
+      if (store.activeId === t.docId) focusViewSoon();
+    }
+  }
+
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
   function onbar() {
     const st = tab?.status;
@@ -267,8 +331,12 @@
       void saveNow();
       return true;
     }
-    // 찾기(Mod+F): 막대 잇기 작업(M3b T9)이 채운다. 그때까지는 아무 일도 하지 않는다(아래 확대 갈래로 흘러가지 않게).
-    if (a === 'find') return false;
+    // 찾기(Mod+F): 준비된 문서 화면에서는 브라우저 찾기 창을 늘 막는다. 막대가 보일 때만 막대로 간다.
+    if (a === 'find') {
+      if (tab?.status.state !== 'ready') return false;
+      if (barShown) void startFind();
+      return true;
+    }
     if (typeof a === 'object') {
       if (store.tabs.length === 0) return false;
       store.activateIndex(a.index);
@@ -347,6 +415,7 @@
       offExit();
       offSettle();
       store.dispose();
+      finds.dispose();
       clearTimeout(noticeTimer);
     };
   });
@@ -390,9 +459,9 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} onEdited={(rev) => store.markEdited(tab.docId, rev)} onEditRejected={(e) => void onEditRejected(tab.docId, e)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} />
       {/key}
-      <InputBar bind:value={barText} onsubmit={onbar} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 

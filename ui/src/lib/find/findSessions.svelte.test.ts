@@ -1,0 +1,163 @@
+import { afterEach, describe, expect, test } from 'vitest';
+import { FakeBackend } from '../backend.fake';
+import type { EditCmd, EditResult } from '../protocol';
+import { FindSessions, replaceAll, replaceNotice, startFindValue } from './findSessions.svelte';
+import { STALE_NOTICE } from './findText';
+
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+let cleanup: (() => void)[] = [];
+afterEach(() => {
+  cleanup.forEach((f) => f());
+  cleanup = [];
+});
+
+function make() {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const set = new FindSessions(fake, () => null);
+  cleanup.push(() => set.dispose());
+  return { fake, set };
+}
+
+describe('FindSessions: 탭마다 세션', () => {
+  test('one session per tab, same object while pages stay', () => {
+    const { set } = make();
+    const pages = [{}];
+    const a = set.session('d1', pages);
+    expect(set.session('d1', pages)).toBe(a);
+    expect(set.session('d2', pages)).not.toBe(a);
+    expect(set.get('d1')).toBe(a);
+  });
+
+  test('new pages (reopened) drop the old session', () => {
+    const { set } = make();
+    const a = set.session('d1', [{}]);
+    a.setInput('"가');
+    const b = set.session('d1', [{}]);
+    expect(b).not.toBe(a);
+    // 옛 세션은 내려갔다: 더 받지 않는다.
+    a.setInput('"나');
+    expect(a.query).toBeNull();
+  });
+
+  test('sync disposes sessions of closed tabs', () => {
+    const { set } = make();
+    const a = set.session('d1', [{}]);
+    set.session('d2', [{}]);
+    set.sync(['d2']);
+    expect(set.get('d1')).toBeUndefined();
+    a.setInput('"가');
+    expect(a.query).toBeNull();
+    expect(set.get('d2')).toBeDefined();
+  });
+});
+
+describe('shouldReveal: 새 찾을 말의 첫 결과에서 한 번', () => {
+  test('once per query, again after clear', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['시험', '시험']).docId;
+    const set = new FindSessions(fake, () => null);
+    cleanup.push(() => set.dispose());
+    const s = set.session(id, [{}]);
+    expect(set.shouldReveal(s)).toBe(false);
+    s.setInput('"시험');
+    expect(set.shouldReveal(s)).toBe(false); // 아직 결과 없음
+    await wait(160);
+    expect(set.shouldReveal(s)).toBe(true);
+    expect(set.shouldReveal(s)).toBe(false);
+    const r = await fake.docEdit(id, [{ kind: 'InsertText', at: { section: 0, para: 1, offset: 0, cell: [] }, text: '가' }]);
+    s.docChanged(r.revision);
+    await wait(10);
+    expect(s.result?.revision).toBe(r.revision);
+    expect(set.shouldReveal(s)).toBe(false); // 다시 찾은 결과는 보이지 않는다
+    s.clear();
+    expect(set.shouldReveal(s)).toBe(false);
+    s.setInput('"시험');
+    await wait(160);
+    expect(set.shouldReveal(s)).toBe(true);
+  });
+});
+
+describe('startFindValue: Mod+F', () => {
+  test('not in find mode: quote plus selection, caret at end', () => {
+    expect(startFindValue('', '시험')).toEqual({ value: '"시험', selectAll: false });
+    expect(startFindValue('굵게', null)).toEqual({ value: '"', selectAll: false });
+    expect(startFindValue('', '가\n나')).toEqual({ value: '"', selectAll: false });
+  });
+  test('already in find mode: keep text and select it all', () => {
+    expect(startFindValue('"시험', '다른')).toEqual({ value: '"시험', selectAll: true });
+  });
+});
+
+describe('replaceAll', () => {
+  async function ready(paras: string[], input: string) {
+    const { fake, set } = make();
+    const id = fake.addEditable('a.hwp', paras).docId;
+    const s = set.session(id, [{}]);
+    s.setInput(input);
+    await wait(160);
+    return { fake, s, id };
+  }
+
+  test('settles first, then plans with the settled revision and sends one batch', async () => {
+    const { fake, s, id } = await ready(['시험 하나', '시험 둘'], '"시험" "검사"');
+    const order: string[] = [];
+    const editor = {
+      revision: s.result!.revision,
+      applyBatch: async (cmds: EditCmd[]): Promise<EditResult | null> => {
+        order.push('batch');
+        return fake.docEdit(id, cmds);
+      },
+    };
+    const o = await replaceAll(s, editor, async () => {
+      order.push('settle');
+    });
+    expect(order).toEqual(['settle', 'batch']);
+    expect(o).toEqual({ kind: 'done', replaced: 2, locked: 0, more: false });
+    expect(replaceNotice(o)).toBe('2곳을 바꿨습니다.');
+  });
+
+  test('stale revision sends nothing and says STALE_NOTICE', async () => {
+    const { s } = await ready(['시험'], '"시험" "검사"');
+    let sent = 0;
+    const editor = { revision: 7, applyBatch: async () => (sent++, null) };
+    const o = await replaceAll(s, editor, async () => {});
+    expect(o).toEqual({ kind: 'stale' });
+    expect(sent).toBe(0);
+    expect(replaceNotice(o)).toBe(STALE_NOTICE);
+  });
+
+  test('only locked: nothing sent, notice tells locked count', async () => {
+    const { fake, set } = make();
+    const id = fake.addEditable('a.hwp', ['시험']).docId;
+    fake.lockParagraph(id, 0);
+    const s = set.session(id, [{}]);
+    s.setInput('"시험" "검사"');
+    await wait(160);
+    let sent = 0;
+    const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => (sent++, null) }, async () => {});
+    expect(o).toEqual({ kind: 'nothing', locked: 1 });
+    expect(sent).toBe(0);
+    expect(replaceNotice(o)).toBe('바꿀 수 있는 곳이 없습니다. 잠긴 1곳은 그대로입니다.');
+  });
+
+  test('second Enter while replacing is dropped', async () => {
+    const { fake, s, id } = await ready(['시험'], '"시험" "검사"');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let sent = 0;
+    const editor = { revision: s.result!.revision, applyBatch: async (c: EditCmd[]) => (sent++, fake.docEdit(id, c)) };
+    const first = replaceAll(s, editor, () => gate);
+    expect(await replaceAll(s, editor, async () => {})).toEqual({ kind: 'busy' });
+    release();
+    expect((await first).kind).toBe('done');
+    expect(sent).toBe(1);
+    expect(replaceNotice({ kind: 'busy' })).toBeNull();
+  });
+
+  test('rejected batch has no notice of its own (onEditRejected tells)', async () => {
+    const { s } = await ready(['시험'], '"시험" "검사"');
+    const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => null }, async () => {});
+    expect(o).toEqual({ kind: 'rejected' });
+    expect(replaceNotice(o)).toBeNull();
+  });
+});

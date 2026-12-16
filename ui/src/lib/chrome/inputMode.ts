@@ -2,6 +2,8 @@
 //  - 그냥 쓰면 AI에게 고쳐 달라는 말(edit)
 //  - "/" 로 시작하면 명령(command)
 //  - 따옴표로 시작하면 찾기(find)
+import { FIND_GUIDE, REPLACE_GUIDE, REPLACE_LABEL } from '../find/findText';
+
 export type InputMode = 'edit' | 'command' | 'find';
 
 const QUOTES = ['"', '“', '”', "'", '‘', '’'];
@@ -38,6 +40,9 @@ export const modeInfo: Record<InputMode, { label: string; placeholder: string; g
   find: {
     label: '찾기',
     placeholder: '찾을 말을 따옴표 안에 적으세요',
-    guide: '따옴표 안의 말을 문서에서 찾습니다. Enter로 찾습니다.',
+    guide: FIND_GUIDE,
   },
 };
+
+/** 찾기 방식 중 바꾸기(`"찾을 말" "바꿀 말"`)일 때의 이름표와 안내. */
+export const replaceInfo = { label: REPLACE_LABEL, guide: REPLACE_GUIDE };
