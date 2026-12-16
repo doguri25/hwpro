@@ -26,7 +26,9 @@
   import { EditorSession } from '../edit/editor.svelte';
   import Overlay from '../edit/Overlay.svelte';
   import EditSurface from '../edit/EditSurface.svelte';
-  import { caretBox, placesFrom, scrollToReveal, type PagePlace } from '../edit/geometry';
+  import FindOverlay from '../find/FindOverlay.svelte';
+  import type { FindSession } from '../find/findSession.svelte';
+  import { caretBox, matchBoxes, placesFrom, scrollToReveal, type PagePlace } from '../edit/geometry';
 
   let {
     backend,
@@ -35,6 +37,7 @@
     onpageerror,
     onEdited,
     onEditRejected,
+    find = null,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -45,6 +48,8 @@
     onEdited?: (revision: number) => void;
     /** 고침이 거절됐을 때(문서는 그대로, 핵심부 문구가 든 오류). 위쪽이 알림을 띄운다. */
     onEditRejected?: (e: BackendError) => void;
+    /** 이 탭의 찾기 세션. 있으면 찾은 곳을 종이 위에 덧그린다(보기만 문서도). */
+    find?: FindSession | null;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -221,6 +226,32 @@
     return queue?.get(index);
   }
 
+  // ---- 찾기 ----
+  // 보이는 쪽 범위가 바뀌면(결과가 새로 와도) 그 둘레 찾은 곳의 네모를 묻는다.
+  $effect(() => {
+    const f = find;
+    if (!f || !range) return;
+    void f.result;
+    const first = layout.slots[range.first]?.index ?? 0;
+    const last = layout.slots[range.last]?.index ?? first;
+    untrack(() => f.want(first, last));
+  });
+
+  /** i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. */
+  export async function revealMatch(i: number): Promise<void> {
+    const f = find;
+    if (!f) return;
+    const rects = await f.rectsFor(i);
+    if (!scroller) return;
+    const box = matchBoxes(places, rects).boxes[0];
+    if (!box) return;
+    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
+    if (next !== null) {
+      scroller.scrollTop = next;
+      scrollTop = scroller.scrollTop;
+    }
+  }
+
   // ---- 스크롤 ----
   let restored = false;
   $effect(() => {
@@ -372,6 +403,9 @@
         fade={introPage === slot.index}
       />
     {/each}
+    {#if find}
+      <FindOverlay {places} session={find} />
+    {/if}
     {#if editor}
       <Overlay
         {places}
