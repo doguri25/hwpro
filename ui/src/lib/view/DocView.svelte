@@ -50,6 +50,7 @@
     onnotice,
     fmt = null,
     onformat,
+    toolSuspended = false,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -68,6 +69,8 @@
     fmt?: FormatSession | null;
     /** 글자 도구에서 고른 모양. 고른 범위에 입히는 것은 위쪽이 한다. */
     onformat?: (props: CharProps) => void;
+    /** 입력 막대에 초점이 있어 글자 도구를 숨긴다. */
+    toolSuspended?: boolean;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -476,6 +479,12 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
+    // Esc: 글자 도구의 색 줄이 열려 있으면 그것만 닫는다(선택과 도구 첫 줄은 그대로).
+    if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && charTool?.closeColorRow()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey) {
       if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomIn(); }
@@ -553,6 +562,7 @@
           {dragging}
           {typing}
           {editable}
+          suspended={toolSuspended}
           {onformat}
           onexit={() => surface?.focusInput()}
         />

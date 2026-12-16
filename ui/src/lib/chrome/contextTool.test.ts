@@ -12,10 +12,17 @@ describe('placeTool', () => {
     const b = placeTool({ left: 300, top: 110, width: 100, height: 80 }, tool, view, 8);
     expect(b).toEqual({ left: 250, top: 198, below: true });
     // 가로 자름
-    expect(placeTool({ left: 0, top: 300, width: 20, height: 20 }, tool, view).left).toBe(0);
-    expect(placeTool({ left: 790, top: 300, width: 20, height: 20 }, tool, view).left).toBe(600);
-    // 띠가 영역보다 넓으면 왼쪽 끝
-    expect(placeTool({ left: 50, top: 300, width: 20, height: 20 }, { width: 900, height: 36 }, view).left).toBe(0);
+    // 보이는 영역 안쪽 8px 여백까지만 간다.
+    expect(placeTool({ left: 0, top: 300, width: 20, height: 20 }, tool, view).left).toBe(8);
+    expect(placeTool({ left: 790, top: 300, width: 20, height: 20 }, tool, view).left).toBe(592);
+    // 띠가 영역보다 넓으면 왼쪽 여백에 붙인다.
+    expect(placeTool({ left: 50, top: 300, width: 20, height: 20 }, { width: 900, height: 36 }, view).left).toBe(8);
+    // 영역이 스크롤돼 있어도(view.left가 0이 아님) 같다.
+    const scrolled = { left: 400, top: 100, width: 800, height: 600 };
+    expect(placeTool({ left: 400, top: 300, width: 10, height: 20 }, tool, scrolled).left).toBe(408);
+    expect(placeTool({ left: 1195, top: 300, width: 10, height: 20 }, tool, scrolled).left).toBe(992);
+    // 여백 인자를 줄 수 있다.
+    expect(placeTool({ left: 0, top: 300, width: 20, height: 20 }, tool, view, 8, 0).left).toBe(0);
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { CharVals, DocCatalog, FormatState, ParaVals } from '../protocol';
-import { BASE_COLORS, charItems, pickTool } from './charTools';
+import { BASE_COLORS, NEAR_COLOR_DISTANCE, charItems, colorDistance, pickTool } from './charTools';
 
 const vals: CharVals = { font: '함초롬바탕', size: 1200, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100 };
 const para: ParaVals = {
@@ -49,17 +49,56 @@ describe('charItems main row', () => {
   });
 });
 
+describe('charItems size readout', () => {
+  test('size is a readout (not a disabled-looking button), other items are not', () => {
+    const { items } = charItems(state(), null, 'main');
+    expect(items.find((i) => i.id === 'size')).toMatchObject({ disabled: true, readout: true });
+    expect(items.filter((i) => i.readout).map((i) => i.id)).toEqual(['size']);
+  });
+});
+
 describe('charItems color row', () => {
   test('4 base + doc colors (dedupe, max 4) + 돌아가기', () => {
-    const doc = ['#FF0000', '#123456', '#123456', '#abcdef', '#000000', '#0a0b0c', '#222222', '#333333'];
+    const doc = ['#FF0000', '#123456', '#123456', '#abcdef', '#000000', '#fedcba', '#8a2be2', '#654321'];
     const { sub } = charItems(state(), catalog(doc), 'color');
     expect(sub.map((i) => i.label)).toEqual([
-      '검정', '빨강', '파랑', '초록', '#123456', '#abcdef', '#0a0b0c', '#222222', '돌아가기',
+      '검정', '빨강', '파랑', '초록', '#123456', '#abcdef', '#fedcba', '#8a2be2', '돌아가기',
     ]);
     expect(sub.slice(0, 4).map((i) => i.swatch)).toEqual(BASE_COLORS.map((c) => c.hex));
     expect(sub[4].swatch).toBe('#123456');
     expect(sub[8].swatch).toBeUndefined();
     expect(sub[8].id).toBe('back');
+  });
+
+  test('doc color close to a base swatch replaces the base (the real #c00000 vs 빨강 case)', () => {
+    const { sub } = charItems(state(), catalog(['#C00000', '#123456']), 'color');
+    expect(sub.map((i) => i.label)).toEqual(['검정', '파랑', '초록', '#c00000', '#123456', '돌아가기']);
+    expect(sub[3].swatch).toBe('#c00000');
+    expect(sub[3].id).toBe('swatch:#c00000');
+  });
+
+  test('threshold: the four bases never merge with each other, the real pair does', () => {
+    expect(NEAR_COLOR_DISTANCE).toBeGreaterThan(colorDistance('#ff0000', '#c00000'));
+    for (const a of BASE_COLORS) for (const b of BASE_COLORS) if (a !== b) expect(colorDistance(a.hex, b.hex)).toBeGreaterThanOrEqual(NEAR_COLOR_DISTANCE);
+    expect(colorDistance('#ff0000', '#c00000')).toBeCloseTo(63, 5);
+  });
+
+  test('doc colors close to each other keep only the earlier (more used) one', () => {
+    const { sub } = charItems(state(), catalog(['#123456', '#143658', '#abcdef']), 'color');
+    expect(sub.map((i) => i.label)).toEqual(['검정', '빨강', '파랑', '초록', '#123456', '#abcdef', '돌아가기']);
+  });
+
+  test('just outside the threshold both stay; several bases can drop; max 4 applies after merging', () => {
+    // #ff3333은 빨강과 거리 약 72로 문턱 밖이다.
+    const far = charItems(state(), catalog(['#ff3333']), 'color').sub.map((i) => i.label);
+    expect(far).toEqual(['검정', '빨강', '파랑', '초록', '#ff3333', '돌아가기']);
+    const two = charItems(state(), catalog(['#010101', '#0000cc', '#111111', '#a1b2c3', '#f0a000', '#654321']), 'color').sub.map((i) => i.label);
+    expect(two).toEqual(['빨강', '초록', '#010101', '#0000cc', '#a1b2c3', '#f0a000', '돌아가기']);
+  });
+
+  test('an exact copy of a base keeps the named base (and a doc color next to it is not added)', () => {
+    const { sub } = charItems(state(), catalog(['#FF0000', '#c00000']), 'color');
+    expect(sub.map((i) => i.label)).toEqual(['검정', '빨강', '파랑', '초록', '돌아가기']);
   });
 
   test('without catalog only the base colors and back', () => {

@@ -15,7 +15,7 @@ const catalog: DocCatalog = {
   docId: 'd1', revision: 1, styles: [], fonts: [], colors: ['#123456'], bullet: null, numbering: null, fontAddable: true,
 };
 
-type Handle = { focusFirst(): void };
+type Handle = { focusFirst(): void; closeColorRow(): boolean };
 let cleanup: (() => void)[] = [];
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -38,6 +38,7 @@ function setup(props: Record<string, unknown> = {}) {
     dragging: false,
     typing: false,
     editable: true,
+    suspended: false,
     ...props,
   });
   const comp = mount(CharTool, {
@@ -191,5 +192,105 @@ describe('CharTool', () => {
     flushSync();
     expect(formats).toEqual([{ color: '#000000' }]);
     expect(document.activeElement).toBe(btn(bar()!, 'color'));
+  });
+
+  test('입력 막대에 초점이 있는 동안(suspended) 도구가 숨고 색 줄이 닫히며, 나오면 0.3초 뒤 다시 뜬다', () => {
+    const { p, bar, wait } = setup();
+    wait(300);
+    btn(bar()!, 'color').click();
+    flushSync();
+    expect(bar()!.querySelector('[data-row="1"]')).not.toBeNull();
+    p.suspended = true;
+    flushSync();
+    expect(bar()).toBeNull();
+    wait(2000);
+    expect(bar()).toBeNull();
+    p.suspended = false;
+    flushSync();
+    expect(bar()).toBeNull();
+    wait(299);
+    expect(bar()).toBeNull();
+    wait(1);
+    expect(bar()).not.toBeNull();
+    // 색 줄은 닫힌 채로 돌아온다.
+    expect(bar()!.querySelector('[data-row="1"]')).toBeNull();
+  });
+
+  test('suspended면 Alt+L(focusFirst)도 아무것도 하지 않는다', () => {
+    const { p, comp, bar } = setup({ suspended: true });
+    comp.focusFirst();
+    flushSync();
+    expect(bar()).toBeNull();
+    p.suspended = false;
+    flushSync();
+    comp.focusFirst();
+    flushSync();
+    expect(document.activeElement).toBe(btn(bar()!, 'bold'));
+  });
+
+  test('도구가 숨을 때 초점이 그 안에 있었으면 onexit으로 편집면에 돌려준다', () => {
+    const { p, comp, bar, wait, exits } = setup();
+    wait(300);
+    comp.focusFirst();
+    expect(document.activeElement).toBe(btn(bar()!, 'bold'));
+    p.typing = true;
+    flushSync();
+    expect(bar()).toBeNull();
+    expect(exits()).toBe(1);
+  });
+
+  test('도구가 숨어도 초점이 밖(입력 막대 따위)에 있으면 onexit을 부르지 않는다', () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    const { p, bar, wait, exits } = setup();
+    wait(300);
+    input.focus();
+    p.suspended = true;
+    flushSync();
+    expect(bar()).toBeNull();
+    expect(exits()).toBe(0);
+    expect(document.activeElement).toBe(input);
+  });
+
+  test('closeColorRow: 색 줄이 열려 있으면 그것만 닫고 true, 닫혀 있으면 false(도구는 그대로)', () => {
+    const { comp, bar, wait, exits } = setup();
+    wait(300);
+    expect(comp.closeColorRow()).toBe(false);
+    btn(bar()!, 'color').click();
+    flushSync();
+    expect(comp.closeColorRow()).toBe(true);
+    flushSync();
+    expect(bar()).not.toBeNull();
+    expect(bar()!.querySelector('[data-row="1"]')).toBeNull();
+    expect(btn(bar()!, 'color').getAttribute('aria-pressed')).toBe('false');
+    expect(comp.closeColorRow()).toBe(false);
+    expect(exits()).toBe(0);
+  });
+
+  test('closeColorRow는 도구가 안 보이면 false', () => {
+    const { comp } = setup();
+    expect(comp.closeColorRow()).toBe(false);
+  });
+
+  test('보기 영역 끝 가까이의 선택: 색 줄이 열려도 도구가 안쪽 8px 여백 안에 있다', () => {
+    const mk = (left: number) => {
+      const r = setup({ anchor: { left, top: 300, width: 20, height: 20 } });
+      r.wait(300);
+      btn(r.bar()!, 'color').click();
+      flushSync();
+      return r.bar()!;
+    };
+    // jsdom은 크기를 재지 않으므로 getBoundingClientRect를 고정한다(폭 260).
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 260, height: 70, left: 0, top: 0, right: 260, bottom: 70, x: 0, y: 0, toJSON() {} } as DOMRect);
+    try {
+      const l = mk(0);
+      flushSync();
+      expect(parseFloat(l.style.left)).toBe(8);
+      const r = mk(790);
+      flushSync();
+      expect(parseFloat(r.style.left)).toBe(800 - 8 - 260);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

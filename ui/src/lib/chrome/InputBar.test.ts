@@ -218,3 +218,31 @@ describe('InputBar 명령 목록 (M3d)', () => {
     expect(input.placeholder).toBe(FORMAT_TEXT.placeholder);
   });
 });
+
+describe('InputBar 초점 알림', () => {
+  test('focused는 입력칸에 초점이 있는 동안만 true(명령 목록이 열려 있어도 초점은 입력칸)', () => {
+    let focused = false;
+    const target = document.createElement('div');
+    document.body.append(target);
+    const comp = mount(InputBar, {
+      target,
+      props: {
+        value: '/굵',
+        items: commandItems(null, null, '/'),
+        get focused() { return focused; },
+        set focused(v: boolean) { focused = v; },
+      },
+    });
+    flushSync();
+    cleanup.push(() => void unmount(comp));
+    const input = target.querySelector('input') as HTMLInputElement;
+    expect(focused).toBe(false);
+    input.focus();
+    flushSync();
+    expect(focused).toBe(true);
+    expect(target.querySelector('[role="listbox"]')).not.toBeNull();
+    input.blur();
+    flushSync();
+    expect(focused).toBe(false);
+  });
+});

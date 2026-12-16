@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { tokens } from '../theme/theme';
 import ContextTool from './ContextTool.svelte';
+import source from './ContextTool.svelte?raw';
 import type { ToolItem } from './contextTool';
 
 let cleanup: (() => void)[] = [];
@@ -176,5 +178,42 @@ describe('ContextTool 둘째 줄·견본·섞임', () => {
     const down = new Event('pointerdown', { bubbles: true, cancelable: true });
     btns[0].dispatchEvent(down);
     expect(down.defaultPrevented).toBe(false);
+  });
+
+  test('readout item: aria-disabled stays but it gets its own look (class readout), a real disabled item does not', () => {
+    const { btns } = setup({
+      items: [
+        { id: 'a', label: '작게' },
+        { id: 'size', label: '10pt', disabled: true, readout: true },
+        { id: 'c', label: '원래 크기', disabled: true },
+      ],
+    });
+    expect(btns[1].getAttribute('aria-disabled')).toBe('true');
+    expect(btns[1].classList.contains('readout')).toBe(true);
+    expect(btns[2].getAttribute('aria-disabled')).toBe('true');
+    expect(btns[2].classList.contains('readout')).toBe(false);
+  });
+
+  test('readout look: full text color (no dimming) and contrast >= 4.5 on both themes', () => {
+    const css = source;
+    const rule = css.match(/\.item\.readout\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toMatch(/color:\s*var\(--text\)/);
+    expect(rule).not.toMatch(/opacity/);
+    // 꺼진 항목 규칙은 읽기 칸을 제외해 서로 겹치지 않는다.
+    expect(css).toMatch(/\.item\[aria-disabled='true'\]:not\(\.readout\)\s*\{[^}]*opacity: 0\.45/);
+    // 대비: 글자색 --text를 유리 위에서 따진다. 뒤가 가장 나쁜 쪽(오로라는 흰 종이, 홀로그램은 검정)일 때도.
+    const lin = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    const lum = ([r, g, b]: number[]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    const ratio = (a: number[], b: number[]) => {
+      const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m);
+      return (x + 0.05) / (y + 0.05);
+    };
+    for (const [key, behind] of [['aurora', [255, 255, 255]], ['holo', [0, 0, 0]]] as const) {
+      const t = tokens[key];
+      const g = rgb(t.glass);
+      const pill = g.map((c, i) => c * t.glassPill + behind[i] * (1 - t.glassPill));
+      expect(ratio(rgb(t.text), pill)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

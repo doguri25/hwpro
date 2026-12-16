@@ -16,6 +16,7 @@
 
   let {
     value = $bindable(''),
+    focused = $bindable(false),
     onsubmit,
     variant = 'input',
     question = '',
@@ -30,6 +31,8 @@
     onpick,
   }: {
     value?: string;
+    /** 입력칸에 초점이 있다(명령 목록이 열려 있어도 초점은 입력칸에 남는다). */
+    focused?: boolean;
     onsubmit?: (e: { mode: InputMode; text: string; raw: string }) => void;
     variant?: 'input' | 'ask';
     question?: string;
@@ -157,6 +160,8 @@
         bind:this={input}
         bind:value
         {onkeydown}
+        onfocus={() => (focused = true)}
+        onblur={() => (focused = false)}
         placeholder={placeholder && mode === 'edit' ? placeholder : info.placeholder}
         aria-label="입력 막대"
         aria-describedby={hintId}

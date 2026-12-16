@@ -1,6 +1,7 @@
 <script lang="ts">
   // 글을 고르면 선택 끝 곁에 뜨는 글자 도구. 틀은 ContextTool, 내용은 charTools.
   // 띄우는 때: 편집 가능, 잠기지 않음, 끄는 중·치는 중이 아님, 닻이 보이는 영역 안, 선택이 0.3초 멈춤(끌기를 마치면 바로).
+  // 입력 막대에 초점이 있는 동안(`suspended`)은 숨고 색 줄도 닫는다. 막대에서 나오면 위 규칙대로 다시 뜬다.
   // 초점을 가져가지 않는다(keepFocus). Alt+L(`focusFirst`)로 들어가고 Esc(`onexit`)로 나온다.
   import { flushSync } from 'svelte';
   import ContextTool from '../chrome/ContextTool.svelte';
@@ -21,6 +22,7 @@
     dragging,
     typing,
     editable = true,
+    suspended = false,
     onformat,
     onexit,
   }: {
@@ -33,6 +35,8 @@
     typing: boolean;
     /** 보기 전용이면 false. */
     editable?: boolean;
+    /** 입력 막대(명령 목록 포함)에 초점이 있다. */
+    suspended?: boolean;
     onformat: (props: CharProps) => void;
     onexit: () => void;
   } = $props();
@@ -50,7 +54,7 @@
       anchor.left + anchor.width > view.left &&
       anchor.left < view.left + view.width,
   );
-  const allowed = $derived(editable && !!fmt && !fmt.locked && !dragging && !typing && inView);
+  const allowed = $derived(editable && !!fmt && !fmt.locked && !dragging && !typing && !suspended && inView);
   const anchorKey = $derived(anchor ? `${anchor.left},${anchor.top},${anchor.width},${anchor.height}` : '');
   const visible = $derived(allowed && idle && !!anchor);
   const built = $derived(fmt ? charItems(fmt, catalog, open) : { items: [], sub: [] });
@@ -77,6 +81,22 @@
   $effect(() => {
     if (!visible) open = 'main';
   });
+
+  // 숨을 때 초점이 이 도구 안에 있었으면 길을 잃지 않게 편집면으로 돌린다(DOM이 지워지기 전에 본다).
+  let wasVisible = false;
+  $effect.pre(() => {
+    const now = visible;
+    if (wasVisible && !now && focusInside()) onexit();
+    wasVisible = now;
+  });
+
+  /** Esc(편집면에서): 색 줄이 열려 있으면 그것만 닫고 true. 아니면 아무것도 하지 않고 false. */
+  export function closeColorRow(): boolean {
+    if (!visible || open !== 'color') return false;
+    open = 'main';
+    flushSync();
+    return true;
+  }
 
   /** Alt+L: 기다림을 건너뛰고 띄운 뒤 첫 항목으로 초점. 띄울 수 없으면 아무것도 하지 않는다. */
   export function focusFirst(): void {
