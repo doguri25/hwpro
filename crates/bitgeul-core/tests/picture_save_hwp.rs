@@ -12,7 +12,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain};
 use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, CaptureOptions, PreserveOptions};
-use bitgeul_core::protocol::{CellStep, DocStatus, EditCmd, Placement, SaveState, TextPos};
+use bitgeul_core::protocol::{CellStep, DocStatus, EditCmd, PicRef, Placement, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{picture_fixture, png_bytes, PICTURE_FIXTURE_TABLE_PARA};
 use sha2::{Digest, Sha256};
@@ -330,4 +330,174 @@ fn hancom_like_text_edit_keeps_line_seg() {
         assert!(parse_recs(xu).unwrap().iter().any(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1), "문단 {para} 줄 배치가 남는다");
         assert_eq!(xu, ru, "문단 {para}: 고친 단위 = R1 단위(바이트)");
     }
+}
+
+// ---- 그림이 이미 있는 문단의 글 고침, 그림 지우기·바꾸기 되돌리기 (M3c T7) ----
+
+/// 원본 세 가지: 표지 있는 hwp, 표지 없는 hwp(한/글이 만든 문서처럼), hwpx.
+fn originals() -> [(&'static str, Vec<u8>); 3] {
+    [("hwp 표지", picture_fixture(false)), ("hwp 표지 없음", untagged()), ("hwpx", picture_fixture(true))]
+}
+
+/// 엔진(제품 기준 선택지)으로 저장: 병합 → 단위 검사 → 검증. 병합본과 편집 뒤 엔진.
+fn product_save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    let snap = e.export_for_save().map_err(|err| format!("내보내기 {:?}", err.code))?;
+    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|err| format!("병합 {err:?}"))?;
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|f| format!("단위 검사 {f:?}"))?;
+    verify(&out, &snap.r1, &snap.text, &snap.pictures).map_err(|f| format!("검증 {f:?}"))?;
+    Ok(out)
+}
+
+/// 그림이 있는 문단(본문 그림 문단 1~4, 칸에 그림을 품은 표 문단)의 최상위 글 끝에 글자만 넣고 저장 → 다시 연 쪽 수·
+/// 모든 쪽 SVG가 편집 뒤 엔진(R1)과 같다.
+#[test]
+fn text_edit_in_picture_para_reopens_same_svg() {
+    let mut failed = Vec::new();
+    for (what, o) in originals() {
+        for para in [1u32, 2, 3, 4, T] {
+            let mut e = DocEngine::open(&o).unwrap();
+            let len = e.core_for_test().document().sections[0].paragraphs[para as usize].text.chars().count() as u32;
+            let cmd = EditCmd::InsertText { at: TextPos { section: 0, para, offset: len, cell: vec![] }, text: "가나".into() };
+            e.apply(&[cmd], 0).unwrap();
+            let before = svgs(&mut e);
+            let out = match product_save(&mut e) {
+                Ok(out) => out,
+                Err(why) => {
+                    failed.push(format!("{what} 문단 {para}: {why}"));
+                    continue;
+                }
+            };
+            let after = svgs(&mut DocEngine::open(&out).unwrap());
+            if after.len() != before.len() {
+                failed.push(format!("{what} 문단 {para}: 쪽 수 병합본 {}, 엔진 {}", after.len(), before.len()));
+            } else if let Some(p) = (0..after.len()).find(|&p| after[p] != before[p]) {
+                failed.push(format!("{what} 문단 {para}: {p}쪽 SVG가 다름"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
+}
+
+/// 문서의 그림 자리들(본문·표 칸 한 단계).
+fn picture_refs(e: &DocEngine) -> Vec<PicRef> {
+    use rhwp::model::control::Control;
+    let mut out = Vec::new();
+    for (i, p) in e.core_for_test().document().sections[0].paragraphs.iter().enumerate() {
+        for (c, ctrl) in p.controls.iter().enumerate() {
+            match ctrl {
+                Control::Picture(_) => out.push(PicRef { section: 0, para: i as u32, cell: vec![], control: c as u32 }),
+                Control::Table(t) => {
+                    for (k, cell) in t.cells.iter().enumerate() {
+                        for (j, q) in cell.paragraphs.iter().enumerate() {
+                            for (d, x) in q.controls.iter().enumerate() {
+                                if matches!(x, Control::Picture(_)) {
+                                    let step = CellStep { control: c as u32, cell: k as u32, para: j as u32 };
+                                    out.push(PicRef { section: 0, para: i as u32, cell: vec![step], control: d as u32 });
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 그림 명령 하나를 하고 되돌린 뒤 저장한 병합본이 원본과 바이트까지 같다.
+fn undo_case(o: &[u8], cmd: impl Fn(&PicRef) -> EditCmd) -> Vec<String> {
+    let mut failed = Vec::new();
+    let refs = picture_refs(&DocEngine::open(o).unwrap());
+    assert!(refs.len() >= 5, "본문 그림 넷과 칸 그림 하나");
+    for r in refs {
+        let mut e = DocEngine::open(o).unwrap();
+        let c = cmd(&r);
+        if let Err(err) = e.apply(std::slice::from_ref(&c), 0) {
+            failed.push(format!("{r:?}: 명령 {:?}", err.code));
+            continue;
+        }
+        e.undo(0).unwrap().expect("되돌릴 것");
+        match product_save(&mut e) {
+            Ok(out) if out == o => {}
+            Ok(_) => failed.push(format!("{r:?}: 병합본 ≠ 원본")),
+            Err(why) => failed.push(format!("{r:?}: {why}")),
+        }
+    }
+    failed
+}
+
+#[test]
+fn delete_undo_save_equals_original() {
+    let mut failed = Vec::new();
+    for (what, o) in originals() {
+        for f in undo_case(&o, |r| EditCmd::DeletePicture { target: r.clone() }) {
+            failed.push(format!("{what} {f}"));
+        }
+    }
+    assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
+}
+
+/// 그림 자리에서 고침 명령을 만드는 함수.
+type SetCmd = fn(&PicRef) -> EditCmd;
+
+#[test]
+fn set_undo_save_equals_original() {
+    let sets: [(&str, SetCmd); 3] = [
+        ("크기·옮기기", |r| EditCmd::SetPicture {
+            target: r.clone(),
+            width: Some(1500),
+            height: Some(1200),
+            natural: false,
+            dx: 750,
+            dy: 750,
+            placement: None,
+        }),
+        ("글자처럼", |r| EditCmd::SetPicture {
+            target: r.clone(),
+            width: None,
+            height: None,
+            natural: false,
+            dx: 0,
+            dy: 0,
+            placement: Some(Placement::Inline),
+        }),
+        ("글 위에", |r| EditCmd::SetPicture {
+            target: r.clone(),
+            width: None,
+            height: None,
+            natural: false,
+            dx: 0,
+            dy: 0,
+            placement: Some(Placement::Front),
+        }),
+    ];
+    let mut failed = Vec::new();
+    for (what, o) in originals() {
+        for (name, cmd) in sets {
+            for f in undo_case(&o, cmd) {
+                failed.push(format!("{what} {name} {f}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
+}
+
+/// 그림 하나를 지우고 저장: 병합본을 다시 연 그림 열이 편집 뒤 엔진과 같다(hwp는 뒤 묶음 번호가 당겨진다).
+#[test]
+fn delete_each_picture_then_save() {
+    let mut failed = Vec::new();
+    for (what, o) in originals() {
+        for r in picture_refs(&DocEngine::open(&o).unwrap()) {
+            let mut e = DocEngine::open(&o).unwrap();
+            if let Err(err) = e.apply(&[EditCmd::DeletePicture { target: r.clone() }], 0) {
+                failed.push(format!("{what} {r:?}: 명령 {:?}", err.code));
+                continue;
+            }
+            if let Err(why) = product_save(&mut e) {
+                failed.push(format!("{what} {r:?}: {why}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
 }

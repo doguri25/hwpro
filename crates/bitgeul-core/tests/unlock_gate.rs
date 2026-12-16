@@ -15,7 +15,7 @@
 //! 먼저, 칸 길 2 이상이 있으면 그것을 하나 넣는다. ②는 `top_text`로 글이 열린 뿌리 하나.
 //! 시나리오(시도마다 새 엔진): 짧게(끝에 "가나"), 길게(끝에 80자), 나누기(가운데), 지우기(컨트롤 자리가 걸리지 않는
 //! 첫 두 글자), 합치기(칸 문단 번호 1 이상이면 앞과, 0이면 뒤 문단을 이 문단에), 바꾸기(지우기와 같은 두 글자 → "검사"), 최상위(뿌리 [0]에 "가").
-//! 기준(하나라도 어기면 실패): 안 열림·글 다름·Structure·Outside·다른 스트림 다름·패닉 0, 짧게·길게·바꾸기·최상위의
+//! 기준(하나라도 어기면 실패): 안 열림·글 다름·그림 다름(`VerifyFailure::Pictures`)·Structure·Outside·다른 스트림 다름·패닉 0, 짧게·길게·바꾸기·최상위의
 //! "고칠 때 막음" 0. 병합 거절(why별)·PageCount는 세고 막지 않는다. 병합 거절은 어느 마디의 자기 부분이 다른지
 //! (마디 길·레코드 태그/요소 이름·몸 안 바이트 범위)를 찍는다.
 #![cfg(feature = "testkit")]
@@ -92,6 +92,8 @@ enum Outcome {
     Structure,
     Outside,
     OtherStream,
+    /// 검증의 그림 다름(`VerifyFailure::Pictures`): 글만 고쳤는데 그림 바이트가 달라짐.
+    Pictures,
     Panic,
     /// 그 밖의 실패(내보내기 실패 등).
     Other(String),
@@ -105,6 +107,7 @@ impl Outcome {
             Outcome::Structure => Some("Structure"),
             Outcome::Outside => Some("Outside"),
             Outcome::OtherStream => Some("다른 스트림 다름"),
+            Outcome::Pictures => Some("그림 다름"),
             Outcome::Panic => Some("패닉"),
             _ => None,
         }
@@ -676,6 +679,7 @@ fn attempt(o: &[u8], t: &Target, scenario: &str) -> Attempt {
         Err(VerifyFailure::PageCount { .. }) => true,
         Err(VerifyFailure::DoesNotOpen) => return with(Outcome::DoesNotOpen),
         Err(VerifyFailure::Text { .. }) => return with(Outcome::TextDiff),
+        Err(VerifyFailure::Pictures { .. }) => return with(Outcome::Pictures),
         Err(other) => return with(Outcome::Other(format!("검증 {other:?}"))),
     };
     let reopened = match DocEngine::open(&out) {

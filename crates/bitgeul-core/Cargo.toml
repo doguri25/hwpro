@@ -183,3 +183,7 @@ required-features = ["testkit"]
 [[test]]
 name = "format_verify"
 required-features = ["testkit"]
+
+[[test]]
+name = "picture_gate"
+required-features = ["testkit"]

@@ -210,7 +210,8 @@ pub struct MergeReport {
     pub dropped_streams: Vec<String>,
     /// 단위 안 병합(`Inner`)으로 쓴 단위 수.
     pub inner: u32,
-    /// R1에만 있어 출력에 더한 묶음 항목(hwpx: 새 그림 바이트, 출력 zip 경로). 이것은 `dropped_streams`에 넣지 않는다.
+    /// R1에만 있어 출력에 더한 묶음 항목(hwpx: 새 그림 바이트의 출력 zip 경로, hwp: `/BinData/*` 스트림 이름).
+    /// 이것은 `dropped_streams`에 넣지 않는다.
     pub added_items: Vec<String>,
     /// hwpx 머리에 덧붙인 요소: (표, 개수). 표는 `charPr`·`paraPr`·`font#{언어}`.
     pub header_appended: Vec<(String, u32)>,
