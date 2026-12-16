@@ -19,6 +19,7 @@ pub mod history;
 pub mod journal;
 pub mod pages;
 pub(crate) mod picture;
+pub mod picture_store;
 pub mod save;
 
 use std::fmt;
@@ -41,7 +42,7 @@ pub use save::SaveSnapshot;
 use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError};
 use crate::protocol::{
     Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
-    TextPos,
+    PicInfo, PicName, TextPos,
 };
 use edit::Applied;
 use journal::Origin;
@@ -103,6 +104,8 @@ pub struct DocEngine {
     last_applied: Vec<AppliedView>,
     /// 찾기의 쪽 길잡이 표(수정 번호마다 한 번 만든다, `find.rs`).
     page_index: find::PageIndex,
+    /// 그림 표(M3c). 올린 그림 바이트를 이름(SHA-256)으로 둔다. 엔진과 함께 버린다.
+    pictures: picture_store::PictureStore,
 }
 
 impl fmt::Debug for DocEngine {
@@ -169,6 +172,7 @@ impl DocEngine {
             #[cfg(feature = "testkit")]
             last_applied: Vec::new(),
             page_index: find::PageIndex::default(),
+            pictures: picture_store::PictureStore::default(),
         })
     }
 
@@ -275,6 +279,25 @@ impl DocEngine {
     /// 편집 지도(저장의 보존 병합이 쓴다).
     pub fn journal(&self) -> &EditJournal {
         &self.journal
+    }
+
+    /// 그림 바이트를 그림 표에 올린다(M3c). 고칠 수 없는 문서면 `NOT_EDITABLE`, 아니면 내용으로 가려 담는다.
+    /// 올린 뒤 그림 표를 고른다(되돌리기 기록이 가리키는 이름 + 가장 최근 8개).
+    pub fn put_picture(&mut self, bytes: Vec<u8>) -> Result<PicInfo, EngineError> {
+        self.ensure_editable()?;
+        let info = self
+            .pictures
+            .put(bytes)
+            .map_err(|code| EngineError::new(code, "그림 올리기"))?;
+        self.pictures.retain(self.history.picture_names());
+        Ok(info)
+    }
+
+    /// 시험용: 그림 표의 이름들(오래된 것부터).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn picture_store_names_for_test(&self) -> Vec<PicName> {
+        self.pictures.names()
     }
 
     /// 편집 요청 하나를 rhwp 배치 하나로 실행한다(계획서 "편집 모형").

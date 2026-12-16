@@ -22,8 +22,8 @@ use bitgeul_core::protocol::{CmdError, ErrorCode};
 use serde_json::Value;
 use tiny_http::{Header, Request, Response, Server};
 
-/// 요청 본문 상한. 명령 인자는 작다.
-const MAX_BODY: u64 = 1024 * 1024;
+/// 요청 본문 상한(32MiB). 명령 인자는 작지만 그림 올리기(`pic_put`)는 base64로 20MB 그림(약 27MB)을 싣는다.
+const MAX_BODY: u64 = 32 * 1024 * 1024;
 
 /// 포트가 비지 않은 숫자(u16)인지.
 fn port_ok(port: &str) -> bool {
@@ -411,5 +411,20 @@ mod tests {
         // 다른 길·방법.
         assert_eq!(route(&c, 8787, &req(host, None, "GET", "/cmd/app_info", "")).status, 404);
         assert_eq!(route(&c, 8787, &req(host, None, "POST", "/other", "")).status, 404);
+    }
+
+    #[test]
+    fn body_limit_fits_largest_picture_base64() {
+        // 20MB 그림의 base64는 약 26.7MB. JSON 껍데기까지 실어도 상한 안이어야 한다.
+        let b64 = (bitgeul_core::protocol::PICTURE_MAX_BYTES as u64).div_ceil(3) * 4;
+        assert!(MAX_BODY > b64 + 1024);
+        let c = core();
+        let r = route(
+            &c,
+            8787,
+            &req(Some("127.0.0.1:8787"), None, "POST", "/cmd/pic_put", r#"{"docId":"d9","dataB64":""}"#),
+        );
+        assert_eq!(r.status, 400);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&r.body).unwrap()["error"]["code"], "UNKNOWN_DOC");
     }
 }

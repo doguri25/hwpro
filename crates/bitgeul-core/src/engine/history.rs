@@ -29,7 +29,7 @@ use rhwp::DocumentCore;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::{EditJournal, JournalSnapshot};
-use crate::protocol::{EditCmd, ErrorCode, TextPos};
+use crate::protocol::{EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
@@ -91,6 +91,15 @@ fn as_edit_failed(e: EngineError) -> EngineError {
 }
 
 impl UndoStack {
+    /// 되돌리기·다시 하기 기록의 `InsertPicture`가 가리키는 그림 이름(그림 표가 늘 둔다, M3c).
+    /// 그림 명령을 실행하는 길은 T3이 연다. 그전에는 기록에 그런 명령이 없어 늘 빈 열이다.
+    pub(crate) fn picture_names(&self) -> impl Iterator<Item = &PicName> {
+        self.undo.iter().chain(self.redo.iter()).flat_map(|g| g.items.iter()).filter_map(|a| match &a.forward {
+            EditCmd::InsertPicture { name, .. } => Some(name),
+            _ => None,
+        })
+    }
+
     /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다.
