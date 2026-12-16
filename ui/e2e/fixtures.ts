@@ -3,6 +3,7 @@
 // - CSP 위반(`securitypolicyviolation`과 콘솔의 CSP 오류)과 잡히지 않은 스크립트 오류를 모아 장면 끝에서 0건을 확인한다.
 // - 화면 밖으로 나가는 요청을 모은다(화면 주소·개발 서버 주소 밖이면 안 된다).
 import { expect, test as base, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
+import type { FormatState } from '../src/lib/protocol';
 import { DEV_URL, WEB_URL } from './env';
 
 export type Theme = 'aurora' | 'holo';
@@ -433,4 +434,45 @@ export async function slowEdits(page: Page, ms: number): Promise<void> {
     await new Promise((r) => setTimeout(r, ms));
     await route.continue().catch(() => {});
   });
+}
+
+// ---- M3d 글자·문단 모양 장면의 도우미 ----
+
+/** 글 자리(구역 0). `cell`이 있으면 표 칸 안 문단이다(`{control, cell, para}`를 바깥에서 안으로). */
+export interface FmtPos {
+  para: number;
+  offset: number;
+  cell?: { control: number; cell: number; para: number }[];
+}
+
+const fmtPos = (p: FmtPos) => ({ section: 0, para: p.para, offset: p.offset, cell: p.cell ?? [] });
+
+let checkSeq = 0;
+
+/**
+ * 저장된 파일의 모양 값. 파일을 `work/`의 다른 이름으로 복사해 새로 열고(화면이 연 문서와 따로 연다) `doc_format`으로 묻고 닫는다.
+ * 그래서 값은 늘 디스크에 쓰인 파일에서 읽은 것이다.
+ */
+export async function savedFormat(request: APIRequestContext, path: string, start: FmtPos, end: FmtPos): Promise<FormatState> {
+  const ext = path.slice(path.lastIndexOf('.'));
+  const copy = `work/check-${++checkSeq}${ext}`;
+  await cmd(request, 'dev_alter_file', { path: copy, op: 'remove' }).catch(() => {});
+  await cmd(request, 'dev_copy_fixture', { src: path, dst: copy });
+  const doc = await cmd<Summary>(request, 'doc_open_path', { path: copy });
+  try {
+    // 열기는 뒤에서 돈다. 다 열릴 때까지 기다린다.
+    await expect
+      .poll(async () => (await cmd<{ status: { state: string } }>(request, 'doc_status', { docId: doc.docId })).status.state, { message: '저장된 파일 열기' })
+      .toBe('ready');
+    return await cmd<FormatState>(request, 'doc_format', { docId: doc.docId, start: fmtPos(start), end: fmtPos(end) });
+  } finally {
+    await cmd(request, 'doc_close', { docId: doc.docId }).catch(() => {});
+  }
+}
+
+/** 화면이 연 문서(탭 하나)의 문서 번호. */
+export async function openDocId(request: APIRequestContext): Promise<string> {
+  const docs = await cmd<Summary[]>(request, 'doc_list');
+  if (docs.length !== 1) throw new Error(`열린 문서가 ${docs.length}개`);
+  return docs[0].docId;
 }
