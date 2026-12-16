@@ -1,6 +1,7 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
-import type { Motion } from '../protocol';
+import type { BackendError } from '../backend';
+import type { EditCmd, EditResult, Motion } from '../protocol';
 
 export type Intent =
   | { kind: 'type'; text: string } | { kind: 'compose'; text: string }
@@ -12,7 +13,9 @@ export type Intent =
   | { kind: 'place'; page: number; x: number; y: number; extend: boolean }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
-  | { kind: 'probe'; done: (text: string | null) => void };
+  | { kind: 'probe'; done: (text: string | null) => void }
+  /** 명령 묶음(모두 바꾸기): 줄 순서대로 한 요청으로 보낸다. 선택은 지우지 않는다. 거절이면 `done(null, 오류)`, 줄이 버려지면 `done(null, null)`. */
+  | { kind: 'batch'; cmds: EditCmd[]; done: (r: EditResult | null, e: BackendError | null) => void };
 
 export class IntentQueue {
   private items: Intent[] = [];
@@ -39,11 +42,14 @@ export class IntentQueue {
     return i;
   }
 
-  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). 기다리던 물음은 null로 답한다. */
+  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). 기다리던 물음·묶음은 null로 답한다. */
   clear(): void {
     const dropped = this.items;
     this.items = [];
-    for (const i of dropped) if (i.kind === 'probe') i.done(null);
+    for (const i of dropped) {
+      if (i.kind === 'probe') i.done(null);
+      else if (i.kind === 'batch') i.done(null, null);
+    }
   }
 
   /** 날던 요청이 끝났다. */

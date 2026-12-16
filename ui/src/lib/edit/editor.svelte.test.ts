@@ -559,3 +559,97 @@ describe('EditorSession: 복사할 글', () => {
     expect(await s.copyText()).toBeNull();
   });
 });
+
+describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
+  function setupB(paras: string[]) {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', paras).docId;
+    const revs: { rev: number; pageCount: number; edited: boolean }[] = [];
+    const rejected: BackendError[] = [];
+    const s = new EditorSession(fake, id, (rev, pageCount, edited) => revs.push({ rev, pageCount, edited }), () => 0, (e) => rejected.push(e));
+    return { fake, id, s, revs, rejected };
+  }
+  // 가짜가 받는 명령으로 만든 "바꾸기" 한 곳: 지우고 같은 자리에 넣는다.
+  const swap = (para: number, from: number, to: number, text: string): EditCmd[] => [
+    { kind: 'DeleteRange', from: pos(para, from), to: pos(para, to) },
+    { kind: 'InsertText', at: pos(para, from), text },
+  ];
+
+  test('batch is one docEdit and one onRevision(edited)', async () => {
+    const { fake, id, s, revs } = setupB(['abc', 'def']);
+    const r = await s.applyBatch([...swap(1, 0, 1, 'X'), ...swap(0, 0, 1, 'Y')]);
+    expect(editCalls(fake)).toHaveLength(1);
+    expect((editCalls(fake)[0].args as { cmds: EditCmd[] }).cmds).toHaveLength(4);
+    expect(fake.textOf(id)).toEqual(['Ybc', 'Xef']);
+    expect(r?.revision).toBe(s.revision);
+    expect(revs).toHaveLength(1);
+    expect(revs[0]).toMatchObject({ edited: true, rev: r!.revision });
+    expect(s.caret?.pos).toEqual(r!.caret.pos);
+  });
+
+  test('batch waits behind queued typing', async () => {
+    const { fake, id, s } = setupB(['abc']);
+    s.dispatch({ kind: 'type', text: '가' });
+    const p = s.applyBatch(swap(0, 1, 2, 'X'));
+    await p;
+    const kinds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds[0].kind);
+    expect(kinds).toEqual(['InsertText', 'DeleteRange']);
+    expect(fake.textOf(id)).toEqual(['가Xbc']);
+  });
+
+  test('rejected batch resolves null and reports once', async () => {
+    const { fake, id, s, rejected } = setupB(['abc']);
+    fake.rejectNextEdit('PART_LOCKED');
+    expect(await s.applyBatch(swap(0, 0, 1, 'X'))).toBeNull();
+    expect(rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
+    expect(s.error).toBeNull();
+    expect(fake.textOf(id)).toEqual(['abc']);
+    // 거절 뒤에도 줄은 이어서 받는다.
+    expect(await s.applyBatch(swap(0, 0, 1, 'X'))).not.toBeNull();
+    expect(fake.textOf(id)).toEqual(['Xbc']);
+  });
+
+  test('batch does not erase the selection first', async () => {
+    const { fake, id, s } = setupB(['abcdef']);
+    place(s, 0, 1);
+    place(s, 0, 4, true);
+    await s.idle();
+    expect(s.hasSelection).toBe(true);
+    await s.applyBatch(swap(0, 5, 6, 'Z'));
+    const cmds = (editCalls(fake).at(-1)!.args as { cmds: EditCmd[] }).cmds;
+    expect(cmds).toEqual(swap(0, 5, 6, 'Z'));
+    expect(fake.textOf(id)).toEqual(['abcdeZ']);
+    expect(s.hasSelection).toBe(false);
+  });
+
+  test('batch ends composition first (same rule as other edits)', async () => {
+    const { fake, id, s } = setupB(['abc']);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    expect(fake.composingOf(id)?.text).toBe('하');
+    await s.applyBatch(swap(0, 0, 1, 'X'));
+    expect(s.composing).toBe('');
+    expect(fake.composingOf(id)).toBeNull();
+    expect(fake.textOf(id)).toEqual(['Xbc']);
+  });
+
+  test('cleared queue answers pending batch with null', async () => {
+    // 내려가기 전에 줄에 넣은 묶음은 치명 오류로 줄이 비워지면 null로 답한다.
+    const fake2 = new FakeBackend({ clock: () => 0 });
+    const id2 = fake2.addEditable('b.hwp', ['abc']).docId;
+    const s2 = new EditorSession(fake2, id2, () => {}, () => 0);
+    fake2.rejectNextEdit('ENGINE_GONE');
+    s2.dispatch({ kind: 'type', text: 'y' });
+    const p = s2.applyBatch(swap(0, 0, 1, 'X'));
+    s2.dispose();
+    expect(await p).toBeNull();
+    expect(fake2.textOf(id2)).toEqual(['abc']);
+  });
+
+  test('disposed session does not take new batches', async () => {
+    const { fake, s } = setupB(['abc']);
+    s.dispose();
+    expect(await s.applyBatch(swap(0, 0, 1, 'X'))).toBeNull();
+    expect(editCalls(fake)).toHaveLength(0);
+  });
+});
