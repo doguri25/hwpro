@@ -118,3 +118,12 @@ describe('keyAction: 지금 저장과 한글 입력 상태', () => {
     expect(keyAction(ev('z', { code: 'KeyW', ctrlKey: true }), other)).toBeNull();
   });
 });
+
+describe('keyAction: 찾기', () => {
+  test('Mod+F는 find, 한글 입력 상태에서도', () => {
+    expect(keyAction(ev('f', { ctrlKey: true }), other)).toBe('find');
+    expect(keyAction(ev('ㄹ', { code: 'KeyF', metaKey: true }), mac)).toBe('find');
+    expect(keyAction(ev('F', { ctrlKey: true, shiftKey: true }), other)).toBeNull();
+    expect(keyAction(ev('f', { metaKey: true }), other)).toBeNull();
+  });
+});

@@ -267,6 +267,8 @@
       void saveNow();
       return true;
     }
+    // 찾기(Mod+F): 막대 잇기 작업(M3b T9)이 채운다. 그때까지는 아무 일도 하지 않는다(아래 확대 갈래로 흘러가지 않게).
+    if (a === 'find') return false;
     if (typeof a === 'object') {
       if (store.tabs.length === 0) return false;
       store.activateIndex(a.index);
