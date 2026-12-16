@@ -1,15 +1,444 @@
-//! hwp 단위 안 세 갈래 병합(M3a). T1은 자리만 만든다(T6이 채운다).
+//! hwp 단위 안 세 갈래 병합(M3a T6).
+//!
+//! 단위 하나(최상위 문단)의 O·B(R0')·R(R1) 나무를 마디마다 맞대어 병합한다(계획 "잠금 지도와 병합 모형"의
+//! 마디 규칙). 세 마디 O·B·R에 대해 차례로:
+//! 1. R 하위 나무 = B 하위 나무(바이트) → O 그대로.
+//! 2. 문단 마디이고 R의 자식 모양이 B와 다르면(나눈·합친 문단): O = B 하위 나무째(줄 배치 가림)면 R 통째, 아니면 거절.
+//! 3. 자기 부분: (가) R = B(줄 배치 가림)면 O 것(줄 배치만 다르면 O = B이고 레코드 배치가 같을 때 R 줄 배치 이식).
+//!    (다) 문단 아닌 마디에서 R − B 차이가 모두 허용 필드면 O + (R − B)(높이 규칙). (나) O = B면 R 것. (라) 그 밖은 거절.
+//! 4. 목록 마디: 편집 지도의 칸 목록 지도로 R 문단 i ↔ 원본 o. `Some(o)` → 재귀, `None` → R 문단 통째.
+//!    지도에 없는 원본 문단은 O = B 하위 나무째여야 한다. 캡션 목록은 1을 따라야 한다.
+//! 5. 그 밖 마디: O·B·R 자식 수·종류·라벨·캡션 표시가 같아야 하고 차례로 재귀.
+//! 6. 짜 맞추기: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
+//!
+//! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
+//! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
+//! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B).
+//!
+//! 잠금 지도의 `text`·`whole`은 보지 않는다(나무만 보고 판단한다. 지도는 컨트롤·목록의 모형 순번을 찾는 데만 쓴다).
+//! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`).
 
-use super::locks::{InnerUnit, UnitAt};
-use super::{PreserveError, PreserveOptions};
+use std::ops::Range;
+
+use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
+use super::records::{graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG};
+use super::tree::{hwp_tree, same_shape, Item, Node};
+use super::{EditedLineSeg, LayoutPolicy, PreserveError, PreserveOptions};
+use crate::engine::journal::ListKey;
+use crate::protocol::CellStep;
+
+/// 거절 까닭(규약의 고정 글).
+type Why = &'static str;
+const W_OWN: Why = "자기 부분";
+const W_SHAPE: Why = "자식 모양";
+const W_SPLIT: Why = "나눔·합침 자리";
+const W_MAP: Why = "목록 지도";
+const W_CAPTION: Why = "캡션";
+const W_TREE: Why = "나무";
+
+/// LIST_HEADER 몸의 문단 수(u16).
+const LIST_COUNT: Range<usize> = 0..2;
+/// 표 CTRL_HEADER 몸의 높이, 칸 LIST_HEADER 몸의 칸 높이(u32).
+const HEIGHT: Range<usize> = 20..24;
+/// PARA_HEADER 몸의 줄 수(u16).
+const LINE_COUNT: Range<usize> = 16..18;
 
 /// O 단위·기준의 Inner·R1 단위 → 병합한 단위 바이트. 마디 규칙을 못 따르면 `InnerConflict`.
+/// `opt.edited_lineseg`가 Keep이 아니면 `Unsupported`.
 pub(crate) fn merge_unit(
-    _o: &[u8],
-    _inner: &InnerUnit,
-    _r1: &[u8],
+    o: &[u8],
+    inner: &InnerUnit,
+    r1: &[u8],
     at: UnitAt<'_>,
-    _opt: &PreserveOptions,
+    opt: &PreserveOptions,
 ) -> Result<Vec<u8>, PreserveError> {
-    Err(PreserveError::InnerConflict { section: at.section, why: "아직" })
+    if opt.edited_lineseg != EditedLineSeg::Keep {
+        return Err(PreserveError::Unsupported);
+    }
+    let conflict = |why: Why| PreserveError::InnerConflict { section: at.section, why };
+    let b: &[u8] = &inner.r0;
+    let (ot, bt, rt) = match (hwp_tree(o), hwp_tree(b), hwp_tree(r1)) {
+        (Some(x), Some(y), Some(z)) => (x, y, z),
+        _ => return Err(conflict(W_TREE)),
+    };
+    if !same_shape(&ot, &bt) {
+        return Err(conflict(W_TREE));
+    }
+    let m = Merger { o, b, r: r1, at, layout: opt.layout };
+    let (out, _) = m.para(&ot, &bt, &rt, Some(&inner.root), &[]).map_err(conflict)?;
+    // 짜 맞춘 단위가 다시 나무로 서야 한다(레코드 level 열·문단 머리).
+    if hwp_tree(&out).is_none() {
+        return Err(conflict(W_TREE));
+    }
+    Ok(out)
+}
+
+/// 마디 하나의 병합 결과: 바이트와 "그 안 칸 목록의 문단 수나 짝지은 문단 줄 수가 바뀌었는가"(높이 규칙).
+type Merged = Result<(Vec<u8>, bool), Why>;
+
+struct Merger<'a> {
+    o: &'a [u8],
+    b: &'a [u8],
+    r: &'a [u8],
+    at: UnitAt<'a>,
+    layout: LayoutPolicy,
+}
+
+/// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).
+type MaskedRec = (u16, u16, Vec<u8>);
+
+/// 레코드 열을 줄 배치를 가려 읽는다: PARA_LINE_SEG는 빼고 PARA_HEADER 몸 16..18(줄 수)은 0으로 본다.
+fn masked(b: &[u8]) -> Option<Vec<MaskedRec>> {
+    let recs = parse_recs(b).ok()?;
+    let mut out = Vec::with_capacity(recs.len());
+    for x in recs.iter().filter(|x| x.tag != TAG_PARA_LINE_SEG) {
+        let mut body = b.get(x.body..x.end)?.to_vec();
+        if x.tag == TAG_PARA_HEADER {
+            if let Some(lc) = body.get_mut(LINE_COUNT) {
+                lc.fill(0);
+            }
+        }
+        out.push((x.tag, x.level, body));
+    }
+    Some(out)
+}
+
+/// 마디가 덮는 바이트.
+fn span<'b>(buf: &'b [u8], n: &Node) -> Result<&'b [u8], Why> {
+    buf.get(n.span()).ok_or(W_TREE)
+}
+
+/// 마디의 자기 조각들(각각 레코드 하나 이상).
+fn own_items<'b>(buf: &'b [u8], n: &Node) -> Result<Vec<&'b [u8]>, Why> {
+    n.own().map(|r| buf.get(r.clone()).ok_or(W_TREE)).collect()
+}
+
+/// 자기 조각들을 줄 배치를 가려 읽은 것.
+fn own_masked(buf: &[u8], n: &Node) -> Result<Vec<MaskedRec>, Why> {
+    let mut v = Vec::new();
+    for it in own_items(buf, n)? {
+        v.extend(masked(it).ok_or(W_TREE)?);
+    }
+    Ok(v)
+}
+
+/// 하위 나무째 줄 배치를 가려 같은가.
+fn same_masked(x: &[u8], y: &[u8]) -> bool {
+    matches!((masked(x), masked(y)), (Some(a), Some(b)) if a == b)
+}
+
+/// 바로 아래 자식의 수·종류·라벨·캡션 표시가 같은가.
+fn same_children(x: &Node, y: &Node) -> bool {
+    x.children().count() == y.children().count()
+        && x.children().zip(y.children()).all(|(p, q)| p.kind == q.kind && p.label == q.label && p.caption == q.caption)
+}
+
+/// 문단 마디의 줄 수(첫 자기 레코드인 PARA_HEADER 몸 16..18).
+fn lines(buf: &[u8], p: &Node) -> Option<[u8; 2]> {
+    let first = p.own().next()?;
+    let unit = buf.get(first.clone())?;
+    let rec = *parse_recs(unit).ok()?.first()?;
+    if rec.tag != TAG_PARA_HEADER {
+        return None;
+    }
+    let lc = unit.get(rec.body + LINE_COUNT.start..rec.body + LINE_COUNT.end)?;
+    Some([lc[0], lc[1]])
+}
+
+/// 자기 부분을 어디서 가져오나.
+enum Side {
+    /// O 자기 조각 그대로.
+    O,
+    /// R 자기 조각(R 틀).
+    R,
+    /// O 틀에 조각마다 바꾼 바이트(줄 배치 이식, 허용 필드 변화량).
+    Patched(Vec<Vec<u8>>),
+}
+
+/// 허용 필드 하나: 레코드 태그, 몸 안 자리, 변화량을 더하는가(아니면 O 값을 둔다).
+struct Field {
+    tag: u16,
+    at: Range<usize>,
+    apply: bool,
+}
+
+impl Merger<'_> {
+    /// 문단 마디. `lock`은 이 문단의 지도(컨트롤 마디의 모형 순번을 찾는다), `path`는 이 문단까지의 원본 칸 길.
+    fn para(&self, o: &Node, b: &Node, r: &Node, lock: Option<&ParaLock>, path: &[CellStep]) -> Merged {
+        let (os, bs, rs) = (span(self.o, o)?, span(self.b, b)?, span(self.r, r)?);
+        // 규칙 1.
+        if rs == bs {
+            return Ok((os.to_vec(), false));
+        }
+        // 규칙 2: 나눈·합친 문단(자식 컨트롤 모양이 바뀜).
+        if !same_children(b, r) {
+            return if same_masked(os, bs) { Ok((rs.to_vec(), true)) } else { Err(W_SHAPE) };
+        }
+        // 규칙 5.
+        if !same_children(o, b) {
+            return Err(W_SHAPE);
+        }
+        let mut kids = Vec::new();
+        let mut grew = false;
+        for (t, ((oc, bc), rc)) in o.children().zip(b.children()).zip(r.children()).enumerate() {
+            let table = lock.and_then(|l| {
+                l.controls
+                    .iter()
+                    .enumerate()
+                    .find_map(|(c, tl)| tl.as_ref().filter(|tl| tl.tree as usize == t).map(|tl| (c, tl)))
+            });
+            let (bytes, g) = self.ctrl(oc, bc, rc, table, path)?;
+            grew |= g;
+            kids.push(bytes);
+        }
+        // 규칙 3(문단): (가) R = B 가림 → O(줄 배치 이식), (나) O = B 가림 → R, (라) 거절.
+        let (om, bm, rm) = (own_masked(self.o, o)?, own_masked(self.b, b)?, own_masked(self.r, r)?);
+        let side = if rm == bm {
+            if own_items(self.r, r)? == own_items(self.b, b)? || self.layout != LayoutPolicy::Graft || om != bm {
+                Side::O
+            } else {
+                self.graft(o, r)?.map_or(Side::O, Side::Patched)
+            }
+        } else if om == bm {
+            Side::R
+        } else {
+            return Err(W_OWN);
+        };
+        Ok((self.assemble(o, r, side, kids, false)?, grew))
+    }
+
+    /// O 자기 조각마다 R 줄 배치를 이식한 것. 조각 수·레코드 배치가 다르면 `None`(O를 둔다).
+    fn graft(&self, o: &Node, r: &Node) -> Result<Option<Vec<Vec<u8>>>, Why> {
+        let (oi, ri) = (own_items(self.o, o)?, own_items(self.r, r)?);
+        if oi.len() != ri.len() {
+            return Ok(None);
+        }
+        Ok(oi.iter().zip(&ri).map(|(x, y)| graft_layout(x, y)).collect())
+    }
+
+    /// 컨트롤 마디. `table`은 짝지은 표(모형 컨트롤 순번, 지도). 짝이 없으면 규칙 1만 받는다.
+    fn ctrl(
+        &self,
+        o: &Node,
+        b: &Node,
+        r: &Node,
+        table: Option<(usize, &TableLock)>,
+        path: &[CellStep],
+    ) -> Merged {
+        let (os, bs, rs) = (span(self.o, o)?, span(self.b, b)?, span(self.r, r)?);
+        if rs == bs {
+            return Ok((os.to_vec(), false));
+        }
+        let (c, tl) = table.ok_or(W_MAP)?;
+        if !same_children(o, b) || !same_children(b, r) {
+            return Err(W_SHAPE);
+        }
+        // 목록마다 먼저 문단들을 병합하고(표 높이 규칙에 쓸 변화를 모은다), 그 뒤 목록 머리를 짓는다.
+        enum ListOut<'l> {
+            Whole(Vec<u8>),
+            Cell { node: (&'l Node, &'l Node, &'l Node), kids: Vec<Vec<u8>> },
+        }
+        let mut lists = Vec::new();
+        let mut grew = false;
+        for (li, ((ol, bl), rl)) in o.children().zip(b.children()).zip(r.children()).enumerate() {
+            let (ols, bls, rls) = (span(self.o, ol)?, span(self.b, bl)?, span(self.r, rl)?);
+            if rls == bls {
+                lists.push(ListOut::Whole(ols.to_vec()));
+                continue;
+            }
+            if ol.caption {
+                return Err(W_CAPTION);
+            }
+            let (k, cl) = tl.cells.iter().enumerate().find(|(_, cl)| cl.tree as usize == li).ok_or(W_MAP)?;
+            let key = ListKey {
+                section: self.at.section,
+                para: self.at.para,
+                outer: path.to_vec(),
+                control: u32::try_from(c).map_err(|_| W_MAP)?,
+                cell: u32::try_from(k).map_err(|_| W_MAP)?,
+            };
+            let (kids, g) = self.list_paras(ol, bl, rl, &key, cl)?;
+            grew |= g;
+            lists.push(ListOut::Cell { node: (ol, bl, rl), kids });
+        }
+        let mut kids = Vec::with_capacity(lists.len());
+        for l in lists {
+            match l {
+                ListOut::Whole(v) => kids.push(v),
+                ListOut::Cell { node: (ol, bl, rl), kids: paras } => {
+                    let fields = [
+                        Field { tag: TAG_LIST_HEADER, at: LIST_COUNT, apply: true },
+                        Field { tag: TAG_LIST_HEADER, at: HEIGHT, apply: grew },
+                    ];
+                    let side = self.own_side(ol, bl, rl, &fields)?;
+                    kids.push(self.assemble(ol, rl, side, paras, true)?);
+                }
+            }
+        }
+        let fields = [Field { tag: TAG_CTRL_HEADER, at: HEIGHT, apply: grew }];
+        let side = self.own_side(o, b, r, &fields)?;
+        Ok((self.assemble(o, r, side, kids, false)?, grew))
+    }
+
+    /// 칸 목록의 문단들(규칙 4). 돌려주는 것은 R 차례의 문단 바이트들과 높이 규칙의 변화.
+    fn list_paras(
+        &self,
+        o: &Node,
+        b: &Node,
+        r: &Node,
+        key: &ListKey,
+        cell: &CellLock,
+    ) -> Result<(Vec<Vec<u8>>, bool), Why> {
+        let (oc, bc, rc): (Vec<&Node>, Vec<&Node>, Vec<&Node>) =
+            (o.children().collect(), b.children().collect(), r.children().collect());
+        if oc.len() != bc.len() {
+            return Err(W_MAP);
+        }
+        let n0 = u32::try_from(bc.len()).map_err(|_| W_MAP)?;
+        let n1 = u32::try_from(rc.len()).map_err(|_| W_MAP)?;
+        let map = self.at.journal.list_map(key, n0, n1).ok_or(W_MAP)?;
+        let mut grew = bc.len() != rc.len();
+        let mut used = vec![false; bc.len()];
+        let mut out = Vec::with_capacity(rc.len());
+        for (i, m) in map.iter().enumerate() {
+            let rp = rc.get(i).ok_or(W_MAP)?;
+            match m {
+                Some(oi) => {
+                    let oi = *oi as usize;
+                    let (op, bp) = (oc.get(oi).ok_or(W_MAP)?, bc.get(oi).ok_or(W_MAP)?);
+                    *used.get_mut(oi).ok_or(W_MAP)? = true;
+                    let mut p = key.outer.clone();
+                    p.push(CellStep { control: key.control, cell: key.cell, para: oi as u32 });
+                    let (bytes, g) = self.para(op, bp, rp, cell.paras.get(oi), &p)?;
+                    grew |= g || lines(self.b, bp) != lines(self.r, rp);
+                    out.push(bytes);
+                }
+                None => {
+                    grew = true;
+                    out.push(span(self.r, rp)?.to_vec());
+                }
+            }
+        }
+        // 지도에 없는 원본 문단(합치기·지우기로 사라짐)은 O = B 하위 나무째여야 한다.
+        for (oi, u) in used.iter().enumerate() {
+            if !u && !same_masked(span(self.o, oc[oi])?, span(self.b, bc[oi])?) {
+                return Err(W_SPLIT);
+            }
+        }
+        Ok((out, grew))
+    }
+
+    /// 문단 아닌 마디의 자기 부분(규칙 3 가·다·나·라).
+    fn own_side(&self, o: &Node, b: &Node, r: &Node, fields: &[Field]) -> Result<Side, Why> {
+        let (oi, bi, ri) = (own_items(self.o, o)?, own_items(self.b, b)?, own_items(self.r, r)?);
+        if ri == bi {
+            return Ok(Side::O);
+        }
+        if let Some(p) = patch(&oi, &bi, &ri, fields) {
+            return Ok(Side::Patched(p));
+        }
+        if own_masked(self.o, o)? == own_masked(self.b, b)? {
+            return Ok(Side::R);
+        }
+        Err(W_OWN)
+    }
+
+    /// 규칙 6: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
+    /// 목록(`list`)은 자기 조각(머리) 뒤에 자식(문단)을 모두 잇는다(R 문단 수가 O와 다를 수 있다).
+    fn assemble(&self, o: &Node, r: &Node, side: Side, kids: Vec<Vec<u8>>, list: bool) -> Result<Vec<u8>, Why> {
+        let (tmpl, buf) = match side {
+            Side::R => (r, self.r),
+            _ => (o, self.o),
+        };
+        let patched = match side {
+            Side::Patched(p) => Some(p),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        let mut own_i = 0usize;
+        let mut kid = kids.into_iter();
+        for item in &tmpl.items {
+            match item {
+                Item::Own(rg) => {
+                    match &patched {
+                        Some(p) => out.extend_from_slice(p.get(own_i).ok_or(W_TREE)?),
+                        None => out.extend_from_slice(buf.get(rg.clone()).ok_or(W_TREE)?),
+                    }
+                    own_i += 1;
+                }
+                Item::Child(_) if !list => out.extend(kid.next().ok_or(W_SHAPE)?),
+                Item::Child(_) => {}
+            }
+        }
+        if list {
+            for k in kid {
+                out.extend(k);
+            }
+        } else if kid.next().is_some() {
+            return Err(W_SHAPE);
+        }
+        Ok(out)
+    }
+}
+
+/// 문단 아닌 마디의 자기 조각들에 허용 필드 변화량을 더한 것(규칙 3다). 조각·레코드 배치가 다르거나, R − B의 다른
+/// 바이트가 허용 필드 밖에 있거나, 값이 넘치면 `None`. 필드의 `apply`가 거짓이면 그 필드는 O 값을 둔다.
+fn patch(o: &[&[u8]], b: &[&[u8]], r: &[&[u8]], fields: &[Field]) -> Option<Vec<Vec<u8>>> {
+    if o.len() != b.len() || b.len() != r.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(o.len());
+    for ((x, y), z) in o.iter().zip(b).zip(r) {
+        let (rx, ry, rz) = (parse_recs(x).ok()?, parse_recs(y).ok()?, parse_recs(z).ok()?);
+        if rx.len() != ry.len() || ry.len() != rz.len() {
+            return None;
+        }
+        let mut v = x.to_vec();
+        for ((a, c), d) in rx.iter().zip(&ry).zip(&rz) {
+            if a.tag != c.tag || c.tag != d.tag || a.level != c.level || c.level != d.level {
+                return None;
+            }
+            let (cb, db) = (y.get(c.body..c.end)?, z.get(d.body..d.end)?);
+            // 머리(크기 포함)가 같아야 한다.
+            if y.get(c.start..c.body)? != z.get(d.start..d.body)? || cb.len() != db.len() {
+                return None;
+            }
+            let mine: Vec<&Field> = fields.iter().filter(|f| f.tag == c.tag).collect();
+            let allowed = |i: usize| mine.iter().any(|f| f.at.contains(&i));
+            if cb.iter().zip(db).enumerate().any(|(i, (p, q))| p != q && !allowed(i)) {
+                return None;
+            }
+            for f in mine.iter().filter(|f| f.apply) {
+                let (vb, vr) = (cb.get(f.at.clone())?, db.get(f.at.clone())?);
+                if vb == vr {
+                    continue;
+                }
+                let at = a.body + f.at.start..a.body + f.at.end;
+                if at.end > a.end {
+                    return None;
+                }
+                let vo = v.get(at.clone())?;
+                let n = add_delta(vo, vb, vr)?;
+                v.get_mut(at)?.copy_from_slice(&n);
+            }
+        }
+        out.push(v);
+    }
+    Some(out)
+}
+
+/// 작은 끝 정수(2·4바이트) `o + (r − b)`. 넘치면 `None`.
+fn add_delta(o: &[u8], b: &[u8], r: &[u8]) -> Option<Vec<u8>> {
+    let val = |s: &[u8]| -> Option<i64> {
+        Some(match s.len() {
+            2 => i64::from(u16::from_le_bytes([s[0], s[1]])),
+            4 => i64::from(u32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+            _ => return None,
+        })
+    };
+    let n = val(o)? + val(r)? - val(b)?;
+    match o.len() {
+        2 => Some(u16::try_from(n).ok()?.to_le_bytes().to_vec()),
+        _ => Some(u32::try_from(n).ok()?.to_le_bytes().to_vec()),
+    }
 }
