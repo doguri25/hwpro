@@ -6,8 +6,9 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretRect, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
-import { IntentQueue, type Intent } from './intentQueue';
+import type { Backend, Caret, CaretRect, CharProps, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
+import { keepsPending, stackPending } from '../format/pending';
+import { IntentQueue, typeCmds, type Intent } from './intentQueue';
 import { textToCmds } from './textCmds';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
@@ -96,6 +97,12 @@ export class EditorSession {
    * 여기 남기지 않고 `onRejected`로 알린다.
    */
   error = $state.raw<BackendError | null>(null);
+  /**
+   * 다음 글 모양(T15): 선택 없이 낸 글자 명령을 쌓아 둔 값. 다음에 친 글(글쇠·조합 확정)에 함께 입힌다. 우리가 친 글로
+   * 커서가 옮겨 가는 동안은 남고, 그 밖의 까닭(다른 커서 옮기기·누르기·선택·되돌리기 등, `keepsPending`)이면 풀린다.
+   * 세션이 문서(탭)마다 따로이므로 문서를 바꾸면 새 세션에서 비어 있다. 없으면 null.
+   */
+  pending = $state.raw<CharProps | null>(null);
   /** 미리 보이는 글이 시작하는 자리(그려진 종이 기준). 없으면 커서 자리. */
   private base = $state.raw<CaretRect | null>(null);
 
@@ -181,9 +188,23 @@ export class EditorSession {
     });
   }
 
+  /**
+   * 다음 글 모양에 글자 모양을 쌓는다(뒤에 온 값이 같은 항목을 덮는다). 선택이 있거나(그때는 선택에 바로 입힌다)
+   * 내려간 세션이면 받지 않고 false.
+   */
+  addPending(props: CharProps): boolean {
+    if (this.disposed || this.hasSelection) return false;
+    this.pending = stackPending(this.pending, props);
+    return true;
+  }
+
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
     if (this.disposed) return;
+    // 다음 글 모양: 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가
+    // 옮겨 가는 의도면 푼다. 의도가 줄에 들어오는 때에 정하므로 "굵게 → 가 → 누르기 → 나"에서 "나"는 모양이 없다.
+    if (!keepsPending(i.kind)) this.pending = null;
+    else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'compose') {
       // 선택 위에서 조합을 시작하면 먼저 선택을 지운다.
       if (this.composing === '' && this.composeAnchor === null && this.hasSelection) this.queue.push({ kind: 'eraseSelection' });
@@ -212,6 +233,13 @@ export class EditorSession {
    * `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null.
    */
   applyBatch(cmds: EditCmd[]): Promise<EditResult | null> {
+    // 바깥 묶음(모두 바꾸기·그림 넣기 따위)은 커서를 다른 까닭으로 옮기므로 다음 글 모양을 푼다.
+    if (!this.disposed) this.pending = null;
+    return this.batch(cmds);
+  }
+
+  /** 묶음을 줄에 넣는다(다음 글 모양은 건드리지 않는다: 커서만 있을 때의 문단 모양·스타일 명령도 이 길이다). */
+  private batch(cmds: EditCmd[]): Promise<EditResult | null> {
     if (this.disposed || cmds.length === 0) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.endComposing();
@@ -264,7 +292,7 @@ export class EditorSession {
     const cmds: EditCmd[] = [{ ...cmd, start: range.from, end: range.to }];
     const text = keep === held ? this.selectionText : null;
     this.hold = keep ? { cmds, sel: keep, text } : null;
-    const r = await this.applyBatch(cmds);
+    const r = await this.batch(cmds);
     if (this.hold?.cmds === cmds) this.hold = null;
     const kept = this.selection;
     if (!r || !keep || this.disposed || kept !== keep) return r;
@@ -296,6 +324,7 @@ export class EditorSession {
    */
   async caretAt(pos: TextPos): Promise<void> {
     if (this.disposed) return;
+    this.pending = null;
     await this.idle();
     const before = this.caret;
     let rect: CaretRect | null;
@@ -324,7 +353,7 @@ export class EditorSession {
     if (this.disposed) return;
     // 조합 중 글: 줄 끝의 조합 갱신을 확정 글로 바꾼다(IntentQueue.push가 끝의 compose를 버린다). 칸이 이미 없어졌어도
     // 핵심부 문서에는 글이 남는다. 늦게 온 compositionend는 아래 disposed 때문에 받지 않으므로 두 번 들어가지 않는다.
-    if (this.composing !== '') this.queue.push({ kind: 'type', text: this.composing });
+    if (this.composing !== '') this.queue.push(this.pending ? { kind: 'type', text: this.composing, pending: this.pending } : { kind: 'type', text: this.composing });
     this.ghostCaret = this.caret;
     this.ghostSel = this.selection;
     this.disposed = true;
@@ -409,6 +438,8 @@ export class EditorSession {
    * 커서 사각형을 문서에 다시 묻고 선택을 거둔다(커서는 선택의 focus 자리). 여기서 난 오류는 삼킨다(다음 요청이 다시 알린다).
    */
   private async recover(): Promise<void> {
+    // 커서를 다시 맞추므로(선택도 거둔다) 다음 글 모양도 푼다.
+    this.pending = null;
     this.pieces = [];
     this.composing = '';
     this.base = null;
@@ -483,7 +514,8 @@ export class EditorSession {
     const at = sel ? sel.from : this.here();
     switch (i.kind) {
       case 'type':
-        return this.edit([...erase, { kind: 'InsertText', at, text: i.text }], i.text);
+        // 다음 글 모양이 실려 있으면 넣은 글만 덮는 글자 모양을 같은 요청에 붙인다(되돌리기 한 번).
+        return this.edit(typeCmds(erase, at, i.text, i.pending), i.text, erase.length === 0);
       case 'enter':
         return this.edit([...erase, { kind: 'SplitParagraph', at }]);
       case 'paste': {
@@ -562,14 +594,15 @@ export class EditorSession {
     }
   }
 
-  private async edit(cmds: EditCmd[], typed?: string): Promise<void> {
+  /** `piece`: 넣은 글을 종이가 그려질 때까지 미리 보인다(선택을 지우지 않은 넣기만. 붙은 모양 명령은 글을 옮기지 않는다). */
+  private async edit(cmds: EditCmd[], typed?: string, piece = cmds.length === 1): Promise<void> {
     if (cmds.length === 0) return;
     const upto = this.markSeq;
     const r = await this.send(cmds);
     if (this.disposed) return;
     if (typed !== undefined && upto > this.markPainted) this.markRevs.push({ upto, rev: r.revision, page: r.caret.rect?.page ?? null });
     // 넣은 글은 그 수정 번호의 종이가 그려질 때까지 미리 보인다.
-    if (typed !== undefined && cmds.length === 1) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
+    if (typed !== undefined && piece) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
   }
 
   /** 편집 요청 하나를 보내고 결과(수정 번호·커서)를 반영한다. */

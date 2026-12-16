@@ -29,9 +29,9 @@
   import type { CommandItem } from './lib/chrome/commandList';
   import { formatKey, type FormatAction } from './lib/format/shortcuts';
   import { FormatSession } from './lib/format/formatSession.svelte';
-  import { actionCmd, buildCmd, commandItems, pickItem, type BuildResult, type FormatSel } from './lib/format/formatCmds';
-  import { FORMAT_TEXT, announceText } from './lib/format/formatText';
-  import { colorName } from './lib/format/units';
+  import { actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatSel } from './lib/format/formatCmds';
+  import { FORMAT_TEXT } from './lib/format/formatText';
+  import { charPropsSay, withPending } from './lib/format/pending';
   import type { EditorSession } from './lib/edit/editor.svelte';
   import type { CharProps, DocCatalog, FormatState } from './lib/protocol';
 
@@ -162,7 +162,10 @@
     if (!t || detectMode(raw) !== 'command') return [];
     const editable = t.status.state === 'ready' && t.status.editable.editable;
     const noFont = fmt?.catalog?.fontAddable === false;
-    const rows = commandItems(fmt?.state ?? null, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
+    // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).
+    const ed = editorNow();
+    const state = ed && !ed.hasSelection ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
+    const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
       !editable || (noFont && (it.id === 'cmd:글꼴' || it.id.startsWith('arg:글꼴:'))) ? { ...it, disabled: true } : it,
     );
     if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true });
@@ -443,13 +446,18 @@
     return ed && f && f.docId === t.docId ? { ed, f, docId: t.docId } : null;
   }
 
-  /** 명령을 만들 때의 지금 값: 세션 값은 150ms 늦을 수 있으므로 그 범위를 바로 묻는다(못 물으면 세션 값). */
-  async function stateFor(docId: string, sel: FormatSel, f: FormatSession): Promise<FormatState | null> {
+  /**
+   * 명령을 만들 때의 지금 값: 세션 값은 150ms 늦을 수 있으므로 그 범위를 바로 묻는다(못 물으면 세션 값). 커서만 있으면
+   * 쌓인 다음 글 모양을 얹는다(쌓인 굵게 켬 위에서 다시 굵게면 끔, 쌓인 크기에서 한 칸).
+   */
+  async function stateFor(docId: string, sel: FormatSel, f: FormatSession, ed: EditorSession): Promise<FormatState | null> {
+    let state: FormatState | null;
     try {
-      return await backend.docFormat(docId, sel.start, sel.end);
+      state = await backend.docFormat(docId, sel.start, sel.end);
     } catch {
-      return f.state;
+      state = f.state;
     }
+    return isEmptySel(sel) ? withPending(state, ed.pending) : state;
   }
 
   /**
@@ -462,8 +470,13 @@
       say(b.error, 5000);
       return false;
     }
-    // 선택 없이 낸 글자 명령은 "다음 글 모양"(T15)이 받을 자리다. 그 전까지는 문서를 바꾸지 않고 알리지도 않는다(계획 T15).
-    if ('pending' in b) return true;
+    // 선택 없이 낸 글자 명령: 문서에 보내지 않고 다음 글 모양으로 쌓는다(T15). 다음에 친 글에 함께 입힌다.
+    // 그 사이 선택이 생겼으면 받지 않는다(그 선택에 다시 내면 바로 입는다).
+    if ('pending' in b) {
+      if (!ed.addPending(b.pending)) return false;
+      if (b.say) say(b.say, 4000);
+      return true;
+    }
     const r = await ed.format(b.cmd);
     if (!r) return false;
     const msg = f.say(r, b.say);
@@ -479,7 +492,7 @@
     await ed.idle();
     const sel = ed.formatRange();
     if (!sel) return false;
-    const [state, catalog] = await Promise.all([stateFor(docId, sel, f), f.ensureCatalog(ed.revision)]);
+    const [state, catalog] = await Promise.all([stateFor(docId, sel, f, ed), f.ensureCatalog(ed.revision)]);
     const cat: DocCatalog | null = catalog ?? f.catalog;
     // 글꼴을 바꿀 수 없는 문서: 핵심부가 거절할 것을 미리 알린다(문구는 핵심부와 같다).
     if (name === '글꼴' && cat?.fontAddable === false) {
@@ -508,7 +521,7 @@
     else await ed.idle();
     const sel = ed.formatRange();
     if (!sel) return;
-    const state = await stateFor(docId, sel, f);
+    const state = await stateFor(docId, sel, f, ed);
     try {
       await applyBuilt(actionCmd(a, sel, state, f.catalog), ed, f);
     } catch (e) {
@@ -534,27 +547,19 @@
     return true;
   }
 
-  /** 글자 도구에서 고른 모양을 지금 선택에 입힌다. */
+  /** 글자 도구에서 고른 모양을 지금 선택에 입힌다. 그 사이 선택이 없어졌으면(커서만) 다음 글 모양으로 쌓는다. */
   async function onCharTool(props: CharProps) {
     const g = formatTarget();
     if (!g) return;
     const sel = g.ed.formatRange();
     if (!sel) return;
+    const say = charPropsSay(props);
+    const b: BuildResult = isEmptySel(sel) ? { pending: props, say } : { cmd: { kind: 'FormatChars', start: sel.start, end: sel.end, props }, say };
     try {
-      await applyBuilt({ cmd: { kind: 'FormatChars', start: sel.start, end: sel.end, props }, say: toolSay(props) }, g.ed, g.f);
+      await applyBuilt(b, g.ed, g.f);
     } catch (e) {
       onerr(e);
     }
-  }
-
-  /** 글자 도구 고르기의 읽어 주기 글. */
-  function toolSay(p: CharProps): string {
-    if (p.bold != null) return announceText.toggle('굵게', p.bold);
-    if (p.italic != null) return announceText.toggle('기울임', p.italic);
-    if (p.underline != null) return announceText.toggle('밑줄', p.underline);
-    if (p.size != null) return announceText.size(p.size);
-    if (p.color != null) return announceText.value('색', colorName(p.color) ?? p.color);
-    return '';
   }
 
   /** 숨긴 파일 칸에서 고른 그림들을 커서 자리에 넣는다. */

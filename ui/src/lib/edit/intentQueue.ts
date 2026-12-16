@@ -1,10 +1,12 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
 import type { BackendError } from '../backend';
-import type { EditCmd, EditResult, Motion } from '../protocol';
+import type { CharProps, EditCmd, EditResult, Motion, TextPos } from '../protocol';
+import { pendingCmd, samePending } from '../format/pending';
 
 export type Intent =
-  | { kind: 'type'; text: string } | { kind: 'compose'; text: string }
+  /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
+  | { kind: 'type'; text: string; pending?: CharProps } | { kind: 'compose'; text: string }
   | { kind: 'enter' } | { kind: 'backspace' } | { kind: 'delete' }
   /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
   | { kind: 'paste'; text: string; later?: Promise<string | null> } | { kind: 'cut' } | { kind: 'eraseSelection' }
@@ -29,14 +31,18 @@ export class IntentQueue {
     this.items.push(i);
   }
 
-  /** 날고 있는 것이 있으면 null. 꺼낼 때 앞쪽 연속 type을 하나로 합친다. */
+  /** 날고 있는 것이 있으면 null. 꺼낼 때 앞쪽 연속 type을 하나로 합친다(다음 글 모양이 같은 것끼리만). */
   take(): Intent | null {
     if (this.flying || this.items.length === 0) return null;
     let i = this.items.shift()!;
     if (i.kind === 'type') {
       let text = i.text;
-      while (this.items[0]?.kind === 'type') text += (this.items.shift() as { text: string }).text;
-      i = { kind: 'type', text };
+      const pending = i.pending;
+      for (let n = this.items[0]; n?.kind === 'type' && samePending(n.pending, pending); n = this.items[0]) {
+        text += n.text;
+        this.items.shift();
+      }
+      i = pending ? { kind: 'type', text, pending } : { kind: 'type', text };
     }
     this.flying = i;
     return i;
@@ -71,4 +77,14 @@ export class IntentQueue {
   get size(): number {
     return this.items.length;
   }
+}
+
+/**
+ * 친 글(`type`·조합 확정)의 명령: 선택 지우기, 넣기, 그리고 다음 글 모양이 있으면 넣은 글만 덮는 글자 모양.
+ * 한 요청(묶음 하나, 되돌리기 한 번)으로 보낸다. 모양이 "끔"뿐이어도 보낸다(앞 글자에서 물려받은 모양을 끈다).
+ */
+export function typeCmds(erase: EditCmd[], at: TextPos, text: string, pending: CharProps | null | undefined): EditCmd[] {
+  const cmds: EditCmd[] = [...erase, { kind: 'InsertText', at, text }];
+  if (pending && text !== '') cmds.push(pendingCmd(at, text, pending));
+  return cmds;
 }
