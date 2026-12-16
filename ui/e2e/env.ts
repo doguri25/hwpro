@@ -18,3 +18,7 @@ export const FIXTURE_DIR = process.env.BITGEUL_FIXTURE_DIR
 /** `slow-`로 시작하는 문서만 이만큼(ms) 늦게 열린다(개발 서버의 디버그 빌드 전용 훅). */
 // 느린 열기를 취소하는 시험이 느린 CI에서도 끝나기 전에 Esc를 누를 수 있게 넉넉히 둔다(이 문서를 기다리는 시험은 없다).
 export const SLOW_OPEN_MS = 30_000;
+/** 자동 저장의 조용한 시간(ms). 개발 서버의 디버그 빌드 전용 훅 `BITGEUL_SAVE_QUIET_MS`로 넘긴다. */
+export const SAVE_QUIET_MS = 200;
+/** 보관함 데이터 폴더(개발 서버 `BITGEUL_DATA_DIR`). */
+export const DATA_DIR = resolve(FIXTURE_DIR, 'data');

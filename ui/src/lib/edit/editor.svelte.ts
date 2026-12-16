@@ -95,6 +95,10 @@ export class EditorSession {
   private running = false;
   private idleWaiters: (() => void)[] = [];
   private disposed = false;
+  // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
+  private markSeq = 0;
+  private markPainted = 0;
+  private markRevs: { upto: number; rev: number; page: number | null }[] = [];
 
   constructor(
     private backend: Backend,
@@ -122,7 +126,17 @@ export class EditorSession {
     }
     this.queue.push(i);
     this.refreshPreview();
+    if (i.kind === 'type') this.markIntent();
     this.pump();
+  }
+
+  /** `bitgeul:intent:<n>`, 다음 그리기 뒤 `bitgeul:overlay:<n>`(덧그림에 미리 보이는 글이 그려진 때). */
+  private markIntent(): void {
+    // 개발 빌드에서만 남긴다: 제품 빌드에서 오래 쓰면 표지가 끝없이 쌓인다(번호가 0에 머물러 아래 표지들도 남지 않는다).
+    if (!import.meta.env.DEV) return;
+    const n = ++this.markSeq;
+    performance.mark(`bitgeul:intent:${n}`);
+    requestAnimationFrame(() => performance.mark(`bitgeul:overlay:${n}`));
   }
 
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
@@ -141,6 +155,11 @@ export class EditorSession {
   setPaperRevision(page: number, rev: number): void {
     if ((this.paperRev.get(page) ?? -1) >= rev) return;
     this.paperRev.set(page, rev);
+    // `bitgeul:paper:<n>`: 그 글이 든 수정 번호의 커서 쪽 그림이 붙은 때.
+    while (this.markRevs.length > 0 && this.markRevs[0].rev <= rev && (this.markRevs[0].page ?? page) === page) {
+      const { upto } = this.markRevs.shift()!;
+      while (this.markPainted < upto) performance.mark(`bitgeul:paper:${++this.markPainted}`);
+    }
     this.refreshPreview();
   }
 
@@ -317,9 +336,11 @@ export class EditorSession {
   private async edit(cmds: EditCmd[], typed?: string): Promise<void> {
     if (cmds.length === 0) return;
     const t0 = this.now();
+    const upto = this.markSeq;
     const r = await this.backend.docEdit(this.docId, cmds);
     this.lastRtt = this.now() - t0;
     if (this.disposed) return;
+    if (typed !== undefined && upto > this.markPainted) this.markRevs.push({ upto, rev: r.revision, page: r.caret.rect?.page ?? null });
     this.clearSlot();
     this.applyResult(r, true);
     // 넣은 글은 그 수정 번호의 종이가 그려질 때까지 미리 보인다.

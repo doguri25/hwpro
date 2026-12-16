@@ -144,12 +144,17 @@ fn handle(core: &Core, port: u16, mut req: Request) {
 }
 
 /// 시험 문서 폴더. 환경 변수가 있으면 그것, 없으면 작업 공간의 `target/fixtures`에 만들어 쓴다.
+/// 어느 쪽이든 브라우저 길 시험만 쓰는 문서(`testkit::write_e2e_fixtures`)는 띄울 때마다 새로 쓴다.
 fn fixture_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("BITGEUL_FIXTURE_DIR") {
-        return PathBuf::from(dir);
-    }
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
-    bitgeul_core::testkit::write_fixture_dir(&dir).expect("시험 문서 폴더를 만들 수 없습니다");
+    let dir = match std::env::var_os("BITGEUL_FIXTURE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
+            bitgeul_core::testkit::write_fixture_dir(&dir).expect("시험 문서 폴더를 만들 수 없습니다");
+            dir
+        }
+    };
+    bitgeul_core::testkit::write_e2e_fixtures(&dir).expect("시험 문서를 쓸 수 없습니다");
     dir
 }
 

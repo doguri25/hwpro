@@ -45,7 +45,7 @@
 
 - 공개 API가 넓다. 하위 계층 `DocumentCore`: `insert_text_native`, `delete_text_native`, `apply_char_format_native`/`apply_para_format_native`(JSON 속성), `insert_text_in_cell_native`(+경로판 `_by_path`), `insert_picture_native`, 머리말·꼬리말·각주용 변형, `begin_batch_native`/`end_batch_native`. 위치 계산: `hit_test_native(쪽,x,y)`, `get_cursor_rect_native`, 타입이 있는 `native_hit_test`/`native_caret_rect`/`native_selection_rects`. 상위 계층 `rhwp::native_host`: `NativeDocumentSession`(열기, 쪽 크기, 렌더 프레임·타일·패치, 수정 번호, 2단계 저장), `NativeEditor`(선택 교체, 한글 입력 조합 begin/update/commit/cancel, 되돌리기·다시 하기), `NativeRuntime`(문서 하나를 전용 스레드에서 맡는 작업자, 렌더 합치기와 취소).
 - 모두 실제로 불러 성공했다(`q6_edit`, 기록 `out/q6_edit.txt`): 굵게, 가운데 정렬, 표 칸 글자, 그림 넣기, `NativeEditor` 교체와 되돌리기, 조합 시작. 위치 찾기와 커서 사각형은 0.1ms 미만이다. `native_selection_rects`는 문단에 글자처럼 취급하는 개체가 있으면 Unsupported를 낸다(문서 주석에도 "글상자·캡션·각주·머리말은 초기 계약 밖"이라고 적혀 있다).
-- **조판은 증분이 아니다.** 글자 하나 넣기: 7쪽 문서 4.8ms, 215쪽 보고서 134~147ms, 수식이 많은 23쪽 시험지 3.1~3.4초다. `NativeEditor.replace_selection`도 같다(2.6초). 넣기 한 번의 비용이 문서 전체를 다시 조판하는 비용에 가깝다. 지우기·서식 적용은 0.1ms 미만으로 측정되었는데, 쪽 나누기를 미뤄 두는지는 확인하지 못했다.
+- **조판은 증분이 아니다.** 글자 하나 넣기: 7쪽 문서 4.8ms, 215쪽 보고서 134~147ms, 수식이 많은 23쪽 시험지 3.1~3.4초다. `NativeEditor.replace_selection`도 같다(2.6초). 넣기 한 번의 비용이 문서 전체를 다시 조판하는 비용에 가깝다. 지우기·서식 적용도 넣기와 같은 비용이다(셋 다 `apply_body_text_edit` → `paginate_if_needed()`로 고친 구역을 다시 쪽 나눔. 지우기 1자 중앙 2.1ms, 90% 39ms, 최대 2.9초, 145개 문서, `docs/dev/M2-조사.md` 5절). 처음 적은 "0.1ms 미만"은 틀렸다(고침 2026-12-16).
 - 편집 뒤 쪽 다시 그리기는 2.7ms(캐시를 다시 채운 뒤 1.1ms)로 빠르다.
 
 ## 7. 저장
@@ -79,7 +79,7 @@
 | hwpx 저장은 항상 전부 다시 쓴다 | 맞다. 게다가 `META-INF/rhwp-byte-alpha`를 더하고 압축 방식과 항목 순서를 바꾼다 |
 | 저장 때 손실 보고서를 낸다 | 맞다. 하지만 변환에서 경고가 찍히는데도 보고서는 비어 있었다 |
 | 편집: 글자·모양·표·그림·메모·되돌리기 | 맞다. 그 위에 상위 계층(`native_host`: 편집기·한글 입력 조합·되돌리기·2단계 저장·작업 스레드)이 이미 있는데, 기술 문서에는 이 내용이 없다 |
-| 영향받은 문단만 다시 조판, 명령 적용과 조판 10ms 예산 | **틀렸다.** 넣기 한 번이 문서 전체를 다시 조판하는 비용(215쪽 140ms, 수식 많은 23쪽 3초)이다 |
+| 영향받은 문단만 다시 조판, 명령 적용과 조판 10ms 예산 | **틀렸다.** 넣기 한 번이 문서 전체를 다시 조판하는 비용(215쪽 140ms, 수식 많은 23쪽 3초)이다. 지우기·서식 적용도 같은 비용이다(지우기 1자 중앙 2.1ms, 최대 2.9초) |
 | 그리기 목록 PageLayerTree를 바이너리로 넘긴다 | 구조체는 공개되어 있으나 직렬화가 없다. JSON만 주니 바이너리 인코딩은 우리가 만든다 |
 | 인쇄·PDF·축소 그림은 Skia로 | 가능하다(`native-skia`, 4.2초/215쪽). Type 3 글꼴이고 실행 파일이 12MB 커진다 |
 | 검증된 빌드 대상이 Linux x86_64·wasm32 | 리눅스 빌드는 확인했다. macOS는 확인하지 못했다. 저장소에 Tauri 앱 `rhwp-desk`가 있다 |
@@ -118,7 +118,7 @@
 
 - macOS 빌드와 실행.
 - 저장한 파일을 한컴 한글에서 여는지와 쪽 배치가 같은지(이 환경에 한글이 없다). 확인한 것은 rhwp로 다시 열었을 때 쪽 수가 같다는 것뿐이다.
-- 지우기·서식 적용이 빠른 이유(쪽 나누기를 미루는지), `open_with_progress`, 취소, 증분 조판 API(`*_deferred_pagination`은 표 칸용만 보였다).
+- `open_with_progress`, 취소, 증분 조판 API(`*_deferred_pagination`은 표 칸용만 보였다). (지우기·서식 적용이 빠르다던 것은 잘못 잰 것이었다. 넣기와 같은 비용이다: 지우기 1자 중앙 2.1ms, 최대 2.9초.)
 - rhwp WASM 크기(기술 문서의 35MB).
 - 그림·표 편집 뒤 저장했을 때 바뀌는 범위(글자 넣기만 쟀다).
 - 저장소 표본은 rhwp가 회귀 시험에 쓰는 문서라 실제 공문 분포보다 잘 열릴 가능성이 있다.

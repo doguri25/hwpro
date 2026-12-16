@@ -2,7 +2,7 @@
 // 포트: BITGEUL_WEB_PORT(5173)·BITGEUL_DEV_PORT(8787). 로컬 크롬: PW_CHANNEL=chrome, 실행 파일: PW_CHROMIUM_PATH.
 // 이미 떠 있는 서버를 쓰려면 PW_REUSE=1(문서 폴더·지연 훅이 같아야 한다). 추적은 PW_TRACE=on(기본 꺼짐).
 import { defineConfig } from '@playwright/test';
-import { DEV_PORT, DEV_URL, FIXTURE_DIR, REPO_ROOT, SLOW_OPEN_MS, UI_ROOT, WEB_PORT, WEB_URL } from './e2e/env';
+import { DATA_DIR, DEV_PORT, DEV_URL, FIXTURE_DIR, REPO_ROOT, SAVE_QUIET_MS, SLOW_OPEN_MS, UI_ROOT, WEB_PORT, WEB_URL } from './e2e/env';
 import type { Theme } from './e2e/fixtures';
 
 const reuse = process.env.PW_REUSE === '1';
@@ -11,6 +11,10 @@ const trace = (process.env.PW_TRACE ?? 'off') as 'off' | 'on' | 'retain-on-failu
 const devserverEnv: Record<string, string> = {
   BITGEUL_DEV_PORT: String(DEV_PORT),
   BITGEUL_TEST_OPEN_DELAY_MS: String(SLOW_OPEN_MS),
+  // 자동 저장의 조용한 시간(디버그 빌드 전용 훅). 저장 장면이 1.5초씩 기다리지 않게 줄인다.
+  BITGEUL_SAVE_QUIET_MS: String(SAVE_QUIET_MS),
+  // 보관함(받은 원본)은 시험 문서 폴더 아래에 둔다(프로세스마다 새 임시 폴더를 만들지 않게).
+  BITGEUL_DATA_DIR: DATA_DIR,
 };
 if (process.env.BITGEUL_FIXTURE_DIR) devserverEnv.BITGEUL_FIXTURE_DIR = FIXTURE_DIR;
 
