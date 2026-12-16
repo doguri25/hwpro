@@ -58,7 +58,7 @@ pub const MAX_PAGE_SVG_BYTES: usize = 32 * 1024 * 1024;
 pub const HWPX_EDITABLE: bool = true;
 
 /// 단위 안 병합(M3a). 끄면 M2와 같다(rhwp가 다르게 쓰는 단위는 통째로 잠김). T11 관문을 통과하면 true.
-pub const INNER_UNITS: bool = false;
+pub const INNER_UNITS: bool = true;
 /// ② 개체를 품은 최상위 문단 글(T9에서 켬. `INNER_UNITS`가 켜졌을 때만 뜻이 있다).
 pub const INNER_TOP_TEXT: bool = true;
 /// ③ hwp 확장 컨트롤 덧붙은 값. T10 자기 관문을 통과하면 true.
