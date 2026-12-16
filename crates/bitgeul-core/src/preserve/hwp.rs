@@ -1,15 +1,19 @@
 //! HWP5(CFB) 보존 병합(계획서 "저장 설계" 3, 조사 2.3 채택안).
 //!
 //! 출력은 O의 CFB를 열어 DocInfo와 바뀐 `/BodyText/SectionN`만 갈아 쓴 것이다(O의 압축 플래그대로).
-//! R1에만 있는 스트림은 `/BinData/*`만 더하고 나머지(`/RhwpLineSegTags` 등)는 뺀다.
+//! R1에만 있는 스트림은 `/BinData/*`만 더하고 나머지(`/RhwpLineSegTags` 등)는 뺀다. O에 이미 있는
+//! `/RhwpLineSegTags`는 갈아 쓴 구역의 해시를 끝에 덧붙인다(`merge` 안 주석). O에 그 표지가 없는 구역(한/글이 쓴
+//! 구역)에 그림(개체)을 품은 R1 단위를 쓸 때는 rhwp가 계산한 최상위 줄 배치(bit 31)를 뺀다(`Base::strip_synth`).
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
+use sha2::{Digest, Sha256};
+
 use super::records::{
-    align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, header_attr,
-    parse_recs, plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
+    align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, has_gso_control, has_line_seg_bit31,
+    header_attr, parse_recs, plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
     TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::root_lock;
@@ -193,6 +197,8 @@ pub(crate) fn merge(
 
     let mut report = MergeReport::default();
     let mut replace: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // 압축하지 않고 그대로 갈아 쓸 스트림(rhwp 줄 배치 표지).
+    let mut raw_replace: Vec<(&str, Vec<u8>)> = Vec::new();
 
     let o_di = plain(&o, "/DocInfo", comp_o)?;
     let r_di = plain(&r, "/DocInfo", comp_r)?;
@@ -202,12 +208,16 @@ pub(crate) fn merge(
         replace.insert("/DocInfo".to_string(), di);
     }
 
+    let (o_tags, r_tags) = (line_seg_tags(&o), line_seg_tags(&r));
+    let mut new_tags: Vec<[u8; 32]> = Vec::new();
     for (k, name) in o_sections.iter().enumerate() {
         let ob = plain(&o, name, comp_o)?;
         let rb = plain(&r, name, comp_r)?;
         if ob == rb {
             continue;
         }
+        let digest = |b: &[u8]| -> [u8; 32] { Sha256::digest(b).into() };
+        let (o_auth, r_auth) = (o_tags.contains(&digest(&ob)), r_tags.contains(&digest(&rb)));
         let merged = merge_section(
             k as u32,
             &ob,
@@ -215,6 +225,7 @@ pub(crate) fn merge(
                 hashes: &base.sections[k],
                 locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]),
                 ext: base.options.ext_payload,
+                strip_synth: r_auth && !o_auth,
             },
             &rb,
             journal,
@@ -222,7 +233,27 @@ pub(crate) fn merge(
             &mut report,
         )?;
         if merged != ob {
+            // O 구역과 R1 구역이 둘 다 rhwp 표지로 인증되면(둘 다 bit 31 = rhwp 합성 줄) 병합 구역도 그 뜻이다.
+            if o_auth && r_auth {
+                new_tags.push(digest(&merged));
+            }
             replace.insert(name.clone(), merged);
+        }
+    }
+    // rhwp 줄 배치 표지(`/RhwpLineSegTags`, rhwp `model/line_seg_tags.rs`): rhwp는 구역 레코드 바이트의 해시가
+    // 이 스트림에 있을 때만 줄 배치 tag bit 31을 자기 합성 줄 표지로 읽고, 없으면 한/글 저장 줄로 읽어 쪽 나누기가
+    // 달라진다(rhwp parser/body_text.rs 494–501). O가 이미 이 스트림으로 구역을 인증하던 문서(rhwp가 만든 문서)면
+    // 갈아 쓴 구역의 해시를 O 스트림 끝에 덧붙인다(O 바이트는 앞에 그대로). O에 없던 스트림은 만들지 않는다
+    // (한/글이 만든 구역의 bit 31은 한/글 속성이라 구역째 rhwp 뜻으로 바꿀 수 없다).
+    if let Some(tags) = o.get(LINE_SEG_TAGS).filter(|_| !new_tags.is_empty()) {
+        let mut out = tags.clone();
+        for d in &new_tags {
+            if !o_tags.contains(d) {
+                out.extend_from_slice(d);
+            }
+        }
+        if out.len() <= LINE_SEG_TAGS_MAX && out != *tags {
+            raw_replace.push((LINE_SEG_TAGS, out));
         }
     }
 
@@ -248,6 +279,10 @@ pub(crate) fn merge(
         let mut s = c.create_stream(name).map_err(io)?;
         s.write_all(&data).map_err(io)?;
     }
+    for (name, data) in &raw_replace {
+        let mut s = c.create_stream(name).map_err(io)?;
+        s.write_all(data).map_err(io)?;
+    }
     for (name, data) in added {
         if !c.exists("/BinData") {
             c.create_storage("/BinData").map_err(io)?;
@@ -257,6 +292,22 @@ pub(crate) fn merge(
     }
     c.flush().map_err(io)?;
     Ok((c.into_inner().into_inner(), report))
+}
+
+/// rhwp 줄 배치 표지 스트림 이름·머리·상한(rhwp `model/line_seg_tags.rs`의 `HWP_STREAM`·`MAGIC`·`MAX_BYTES`).
+const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
+const LINE_SEG_TAGS_MAGIC: &[u8] = b"RHWPLT01";
+const LINE_SEG_TAGS_MAX: usize = 64 * 1024;
+
+/// 표지 스트림이 인증하는 구역 해시들. 없거나 형식이 틀리면 빈 열(rhwp `decode`와 같다).
+fn line_seg_tags(s: &BTreeMap<String, Vec<u8>>) -> Vec<[u8; 32]> {
+    let Some(body) = s.get(LINE_SEG_TAGS).and_then(|b| b.strip_prefix(LINE_SEG_TAGS_MAGIC)) else {
+        return Vec::new();
+    };
+    if body.len() % 32 != 0 {
+        return Vec::new();
+    }
+    body.chunks_exact(32).filter_map(|c| <[u8; 32]>::try_from(c).ok()).collect()
 }
 
 /// 앞쪽 문단 단위 수. 문단 단위(PARA_HEADER로 시작)는 모두 앞에 몰려 있어야 한다.
@@ -274,6 +325,11 @@ struct Base<'a> {
     locks: &'a [UnitLock],
     /// ③ 기준이 덧붙은 값을 가려 글을 열었다(`CaptureOptions::ext_payload`). 단위 안 병합이 덧붙은 값을 되심는다.
     ext: bool,
+    /// O 구역은 rhwp 표지로 인증되지 않고(한/글 줄로 읽힘) R1 구역은 인증된다. 그러면 R1 단위의 rhwp 합성 줄(bit 31)이
+    /// 병합본에서 한/글 저장 줄로 읽혀 R1과 다르게 조판되므로(rhwp parser/body_text.rs 494–501), 그 단위의 최상위
+    /// 줄 배치를 빼서(`EditedLineSeg::Strip`과 같은 표현) rhwp가 다시 재게 한다. `EditedLineSeg::Keep`일 때만, 그리고
+    /// 개체(`gso `)를 품은 단위만: 한/글이 줄 배치 없는 문단을 어떻게 읽는지 확인 전이라 글만 고친 문단은 그대로 둔다.
+    strip_synth: bool,
 }
 
 /// 구역 스트림 하나 병합. 편집 지도가 `None`(손대지 않은 구역)이면 항등 지도로 본다.
@@ -352,7 +408,7 @@ fn merge_section(
                     match &base.locks[oi] {
                         UnitLock::Open => {
                             report.rewritten += 1;
-                            edited(&r_unit, opt.edited_lineseg)?
+                            edited(&r_unit, rewrite_how(&r_unit, base.strip_synth, opt)?)?
                         }
                         UnitLock::Locked => return Err(PreserveError::Locked { section }),
                         UnitLock::Inner(inner) => {
@@ -367,7 +423,7 @@ fn merge_section(
             }
             None => {
                 report.rewritten += 1;
-                edited(&r_unit, opt.edited_lineseg)?
+                edited(&r_unit, rewrite_how(&r_unit, base.strip_synth, opt)?)?
             }
         };
         out.extend_from_slice(&picked);
@@ -377,6 +433,14 @@ fn merge_section(
         return Err(PreserveError::Locked { section });
     }
     Ok(out)
+}
+
+/// R1 단위를 쓸 때 줄 배치를 어떻게 둘지(`Base::strip_synth`).
+fn rewrite_how(unit: &[u8], strip_synth: bool, opt: &PreserveOptions) -> Result<EditedLineSeg, PreserveError> {
+    Ok(match opt.edited_lineseg {
+        EditedLineSeg::Keep if strip_synth && has_gso_control(unit)? && has_line_seg_bit31(unit)? => EditedLineSeg::Strip,
+        how => how,
+    })
 }
 
 fn edited(unit: &[u8], how: EditedLineSeg) -> Result<Vec<u8>, PreserveError> {

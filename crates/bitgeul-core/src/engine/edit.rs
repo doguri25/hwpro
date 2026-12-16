@@ -38,11 +38,10 @@ pub(crate) enum Undo {
     /// 바꾼 글 되돌리기: `[start, end)`(새 글)를 `old.text`로 바꾸고 `old.runs`를 입힌다(조각 없음).
     /// `old.next_meta`는 늘 None이다.
     Unreplace { start: TextPos, end: TextPos, old: Piece },
-    /// 넣은 그림 지우기(M3c, `picture.rs`).
-    PicRemove { target: PicRef },
-    /// rhwp 그림 변형 보관(`capture_picture_transform_native`)을 맞바꿔 크기·자리를 되돌린다(M3c, `picture.rs`).
-    /// `target`은 결과 커서를 구할 그림 자리. 기록에서 빠질 때 `discard_picture_transform_native`.
-    PicTransform { id: u32, target: PicRef },
+    /// 그림 명령 되돌리기(M3c, `picture.rs`): 명령 **전에** 그 최상위 문단 하나를 잡은 rhwp 조각(`frag`)과 뒤 문단들의
+    /// 배치 표지(`marks`)로 되살린다(줄 배치·화면까지 명령 전으로 돌아온다). `inserted`는 넣기면 넣은 그림 자리
+    /// (결과·커서). 조각 수명은 `Fragment`와 같다.
+    PicRestore { section: u32, frag: u32, marks: picture::LayoutMarks, inserted: Option<PicRef> },
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,
@@ -618,7 +617,7 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Delete { from, .. } => Some(from),
         Undo::Reinsert { at, .. } | Undo::Join { at } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
-        Undo::Fragment { .. } | Undo::PicRemove { .. } | Undo::PicTransform { .. } => None,
+        Undo::Fragment { .. } | Undo::PicRestore { .. } => None,
     }
 }
 
@@ -633,7 +632,7 @@ pub(crate) fn exec_undo(
     journal: &mut EditJournal,
     u: &Undo,
 ) -> Result<TextPos, EngineError> {
-    if matches!(u, Undo::PicRemove { .. } | Undo::PicTransform { .. }) {
+    if matches!(u, Undo::PicRestore { .. }) {
         return picture::exec_undo(core, journal, u);
     }
     if undo_pos(u).is_some_and(|p| !p.cell.is_empty()) {
@@ -751,15 +750,14 @@ pub(crate) fn exec_undo(
                 .unwrap_or(0) as u32;
             Ok(TextPos { section: *section, para, offset: 0, cell: Vec::new() })
         }
-        Undo::PicRemove { .. } | Undo::PicTransform { .. } => picture::exec_undo(core, journal, u),
+        Undo::PicRestore { .. } => picture::exec_undo(core, journal, u),
     }
 }
 
 /// 역연산이 들고 있는 rhwp 문단 조각을 버린다(기록에서 빠질 때 불러야 메모리가 풀린다).
 pub(crate) fn discard_undo(core: &mut DocumentCore, u: &Undo) {
     match u {
-        Undo::Fragment { frag, .. } => core.discard_delete_fragment_native(*frag),
-        Undo::PicTransform { id, .. } => core.discard_picture_transform_native(*id),
+        Undo::Fragment { frag, .. } | Undo::PicRestore { frag, .. } => core.discard_delete_fragment_native(*frag),
         _ => {}
     }
 }
@@ -787,7 +785,6 @@ pub enum UndoView {
     Fragment { section: u32 },
     Unreplace { start: TextPos, end: TextPos, old: PieceView },
     PicRemove { target: PicRef },
-    PicTransform { target: PicRef },
 }
 
 #[cfg(feature = "testkit")]
@@ -823,8 +820,8 @@ impl Applied {
                 end: end.clone(),
                 old: PieceView { text: old.text.clone(), runs: old.runs.clone(), next_meta: false },
             },
-            Undo::PicRemove { target } => UndoView::PicRemove { target: target.clone() },
-            Undo::PicTransform { target, .. } => UndoView::PicTransform { target: target.clone() },
+            Undo::PicRestore { inserted: Some(target), .. } => UndoView::PicRemove { target: target.clone() },
+            Undo::PicRestore { section, inserted: None, .. } => UndoView::Fragment { section: *section },
         };
         AppliedView { forward: self.forward.clone(), undo, caret: self.caret.clone() }
     }

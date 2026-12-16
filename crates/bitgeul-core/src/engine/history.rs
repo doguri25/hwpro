@@ -10,15 +10,14 @@
 //!   바로 `None`으로 답한다.
 //! - 지도: 역연산 실행(`edit::exec_undo`) 뒤 `journal.restore(&group.before)`(undo) /
 //!   `journal.restore(&group.after)`(redo)로 맞춘다(`exec_undo`는 지도를 정확히 되살리지 못한다).
-//! - 기록에서 빠지는 `Undo::Fragment`·`Undo::PicTransform`은 `edit::discard_undo`로 rhwp 저장소에서 버린다.
+//! - 기록에서 빠지는 `Undo::Fragment`·`Undo::PicRestore`(그림 명령 전 조각)는 `edit::discard_undo`로 rhwp 저장소에서 버린다.
 //! - 명령을 다시 실행할 때(다시 하기, 실패 뒤 다시 맞추기)는 `picture::exec_cmd`를 쓴다(그림 넣기는 그림 표의 바이트를 쓴다).
 //!   그래서 `undo`·`redo`는 그림 표(`pics`)를 받는다.
 //!
-//! 조각의 수명: 되돌릴 묶음(`undo`)의 `Undo::Fragment`만 rhwp 저장소에 살아 있다. 되돌리면
+//! 조각의 수명: 되돌릴 묶음(`undo`)의 `Undo::Fragment`·`Undo::PicRestore`만 rhwp 저장소에 살아 있다. 되돌리면
 //! `restore_delete_fragment_native`가 조각을 소비하므로, 다시 할 묶음(`redo`)이 들고 있는 조각 번호는
 //! 이미 없는 것이다(버려도 해가 없다). 다시 하기는 앞 명령을 새로 실행하므로 조각도 새로 잡힌다.
-//! 그림 변형 보관(`PicTransform`)은 맞바꿔도 소비되지 않으므로, 되돌린 묶음이 다시 할 묶음에서 빠질 때(새 기록·
-//! 다시 하기·버리기) 버린다. rhwp 조각·변형 번호는 늘기만 해서 지난 번호를 버려도 새 것을 건드리지 않는다.
+//! rhwp 조각 번호는 늘기만 해서 지난 번호를 버려도 새 것을 건드리지 않는다.
 //!
 //! 실패 뒤처리(계획서: "그 묶음을 버리고 `EDIT_FAILED`"):
 //! - 다시 하기 도중 실패: 이미 다시 한 명령을 거꾸로 되돌리고 지도를 `before`로 맞춘다. 그 묶음과
@@ -63,7 +62,7 @@ pub(crate) struct Group {
 
 impl Group {
     fn fragments(&self) -> usize {
-        self.items.iter().filter(|a| matches!(a.undo, Undo::Fragment { .. })).count()
+        self.items.iter().filter(|a| matches!(a.undo, Undo::Fragment { .. } | Undo::PicRestore { .. })).count()
     }
 
     fn all_inserts(&self) -> bool {
@@ -267,7 +266,7 @@ impl UndoStack {
         }
         journal.restore(&group.after);
         let caret = fresh.last().map_or_else(|| group.caret_before.clone(), |a| a.caret.clone());
-        // 되돌릴 때 쓴 변형 보관은 새로 잡았으니 옛 것을 버린다(조각은 이미 소비됐다).
+        // 옛 역연산의 조각은 되돌릴 때 이미 소비됐다(버려도 해가 없다). 새로 잡은 것을 둔다.
         discard_items(core, &group.items);
         self.undo.push(Group { items: fresh, ..group });
         self.enforce_limits(core);

@@ -563,7 +563,7 @@ pub(crate) fn exec_undo(
             Ok(at(start, cell_para_of(start), start.offset + n))
         }
         // 조각·그림 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
-        Undo::Fragment { .. } | Undo::PicRemove { .. } | Undo::PicTransform { .. } => {
+        Undo::Fragment { .. } | Undo::PicRestore { .. } => {
             Err(EngineError::unsupported())
         }
     }
