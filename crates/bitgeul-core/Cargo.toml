@@ -92,3 +92,11 @@ required-features = ["testkit"]
 [[example]]
 name = "edit_perf"
 required-features = ["testkit"]
+
+[[test]]
+name = "replace"
+required-features = ["testkit"]
+
+[[test]]
+name = "find"
+required-features = ["testkit"]

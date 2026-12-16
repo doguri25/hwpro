@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use bitgeul_core::protocol::{
     not_editable_message, save_reason_message, Caret, CaretRect, CellStep, CmdError, DocFormat,
-    DocStatus, DocSummary, EditCmd, EditResult, Editability, ErrorCode, FileReport, Moved,
+    DocStatus, DocSummary, EditCmd, EditResult, Editability, ErrorCode, FileReport, FindArgs,
+    FindMatch, FindRange, FindRects, FindRectsArgs, FindResult, Moved,
     NotEditableReason, OpenStage, PageBox, PageSvg, PagesInfo, SaveReason, SaveState, SelRect,
     Selection, TextPos,
 };
@@ -88,7 +89,44 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::DeleteRange { from: body(1, 3), to: body(3, 2) },
         EditCmd::SplitParagraph { at: cell_pos() },
         EditCmd::JoinWithPrevious { at: body(2, 0) },
+        EditCmd::ReplaceRange {
+            start: body(4, 3),
+            end: body(4, 5),
+            text: "검사".into(),
+            expect: "시험".into(),
+        },
     ]
+}
+fn find_result() -> FindResult {
+    FindResult {
+        doc_id: "d1".into(),
+        revision: 3,
+        total: 2501,
+        truncated: true,
+        matches: vec![FindMatch {
+            start: body(4, 3),
+            end: body(4, 5),
+            text: "시험".into(),
+            page: Some(0),
+            last_page: Some(0),
+            locked: false,
+        }],
+    }
+}
+fn find_rects() -> FindRects {
+    FindRects {
+        doc_id: "d1".into(),
+        revision: 3,
+        rects: vec![
+            // 한 문단이 쪽 경계를 넘는 찾은 곳: 두 쪽에 네모가 나온다.
+            vec![
+                SelRect { page: 0, x: 75.5, y: 980.0, width: 60.0, height: 18.5 },
+                SelRect { page: 1, x: 75.5, y: 96.0, width: 24.25, height: 18.5 },
+            ],
+            // 맞지 않는 범위.
+            vec![],
+        ],
+    }
 }
 fn caret_rect() -> CaretRect {
     CaretRect { page: 1, x: 96.5, y: 120.25, height: 18.5 }
@@ -167,6 +205,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("app_info.json", j(&AppInfo { name: "빛글".into(), version: "0.1.0".into() })),
         ("doc_list.json", j(&vec![ready(), opening(), failed()])),
         ("edit_cmds.json", j(&edit_cmds())),
+        ("find_result.json", j(&find_result())),
+        ("find_rects.json", j(&find_rects())),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
         ("selection.json", j(&selection())),
@@ -232,14 +272,18 @@ fn stored(name: &str) -> Value {
 
 #[test]
 fn edit_cmds_roundtrip() {
-    // 네 변형 하나씩 + 칸 위치. 파일과 같고, 다시 읽으면 같은 값이다.
+    // 다섯 변형 하나씩 + 칸 위치. 파일과 같고, 다시 읽으면 같은 값이다.
     let cmds = edit_cmds();
     let file = stored("edit_cmds.json");
     assert_eq!(serde_json::to_value(&cmds).unwrap(), file);
     let back: Vec<EditCmd> = serde_json::from_value(file.clone()).unwrap();
     assert_eq!(back, cmds);
     let kinds: Vec<&str> = file.as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["InsertText", "DeleteRange", "SplitParagraph", "JoinWithPrevious"]);
+    assert_eq!(
+        kinds,
+        ["InsertText", "DeleteRange", "SplitParagraph", "JoinWithPrevious", "ReplaceRange"]
+    );
+    assert!(file[4].as_object().unwrap().contains_key("expect"));
 
     let cell_file = stored("text_pos_cell.json");
     assert_eq!(serde_json::to_value(cell_pos()).unwrap(), cell_file);
@@ -359,4 +403,35 @@ fn error_codes_json_lists_all() {
     for (code, text) in messages {
         assert_eq!(CmdError::new(code).message, text);
     }
+}
+
+#[test]
+fn find_result_matches_json() {
+    let file = stored("find_result.json");
+    let v: FindResult = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!((v.total, v.truncated, v.matches.len()), (2501, true, 1));
+    assert_eq!(v.matches[0].last_page, Some(0));
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    assert_eq!(v, find_result());
+}
+
+#[test]
+fn find_rects_matches_json() {
+    let file = stored("find_rects.json");
+    let v: FindRects = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v.rects[0].len(), 2);
+    assert!(v.rects[1].is_empty());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    let r = FindRange { start: body(1, 0), end: body(1, 2) };
+    let back: FindRange = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+    assert_eq!(back, r);
+}
+
+#[test]
+fn find_args_shapes() {
+    let a: FindRectsArgs = serde_json::from_str(r#"{"docId":"d1","ranges":[]}"#).unwrap();
+    assert!(a.ranges.is_empty());
+    assert!(serde_json::from_str::<FindArgs>(r#"{"docId":"d1"}"#).is_err());
+    let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험"}"#).unwrap();
+    assert_eq!(f.query, "시험");
 }

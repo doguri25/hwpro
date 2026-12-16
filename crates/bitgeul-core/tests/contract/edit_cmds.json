@@ -52,5 +52,22 @@
       "offset": 0,
       "cell": []
     }
+  },
+  {
+    "kind": "ReplaceRange",
+    "start": {
+      "section": 0,
+      "para": 4,
+      "offset": 3,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 4,
+      "offset": 5,
+      "cell": []
+    },
+    "text": "검사",
+    "expect": "시험"
   }
 ]

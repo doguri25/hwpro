@@ -64,6 +64,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<&TextPos> {
         | EditCmd::SplitParagraph { at }
         | EditCmd::JoinWithPrevious { at } => vec![at],
         EditCmd::DeleteRange { from, to } => vec![from, to],
+        EditCmd::ReplaceRange { start, end, .. } => vec![start, end],
     }
 }
 
@@ -74,6 +75,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> &TextPos {
         | EditCmd::SplitParagraph { at }
         | EditCmd::JoinWithPrevious { at } => at,
         EditCmd::DeleteRange { from, .. } => from,
+        EditCmd::ReplaceRange { start, .. } => start,
     }
 }
 
@@ -92,6 +94,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     match cmd {
         EditCmd::InsertText { text, .. } => text.is_empty(),
         EditCmd::DeleteRange { from, to } => from == to,
+        EditCmd::ReplaceRange { .. } => false,
         EditCmd::SplitParagraph { .. } => false,
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
     }
@@ -112,6 +115,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
                 return Err(EngineError::bad_position());
             }
         }
+        // T2가 채운다. 그때까지는 거절한다.
+        EditCmd::ReplaceRange { .. } => return Err(EngineError::bad_position()),
         EditCmd::SplitParagraph { .. } => {}
         EditCmd::JoinWithPrevious { at } => {
             if at.offset != 0 {
@@ -240,6 +245,8 @@ pub(crate) fn exec(
             journal.remove(from.section, from.para, to.para);
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
+        // T2가 채운다. precheck가 이미 거절하므로 여기까지 오지 않는다.
+        EditCmd::ReplaceRange { .. } => Err(EngineError::bad_position()),
         EditCmd::SplitParagraph { at: p } => {
             touch(core, journal, p.section)?;
             core.split_paragraph_native(s(p), p.para as usize, p.offset as usize, None)

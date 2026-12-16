@@ -15,6 +15,9 @@ import type {
   EditCmd,
   EditResult,
   FileReport,
+  FindRange,
+  FindRects,
+  FindResult,
   Motion,
   Moved,
   OpenStage,
@@ -473,6 +476,9 @@ export class FakeBackend implements AppBackend {
         paras.splice(c.at.para - 1, 2, paras[c.at.para - 1] + paras[c.at.para]);
         return at0(c.at.para - 1, prevLen);
       }
+      case 'ReplaceRange':
+        // T5가 채운다. 그때까지는 거절한다.
+        throw fail('BAD_POSITION');
     }
   }
 
@@ -484,6 +490,8 @@ export class FakeBackend implements AppBackend {
         return { ...c.at, cell: [] };
       case 'DeleteRange':
         return { ...c.to, cell: [] };
+      case 'ReplaceRange':
+        return { ...c.start, cell: [] };
     }
   }
 
@@ -650,6 +658,15 @@ export class FakeBackend implements AppBackend {
       }
       return out.join('\n');
     });
+  }
+
+  // T5가 채운다. 그때까지는 거절한다.
+  async docFind(_docId: DocId, _query: string): Promise<FindResult> {
+    throw fail('NOT_READY');
+  }
+
+  async docFindRects(_docId: DocId, _ranges: FindRange[]): Promise<FindRects> {
+    throw fail('NOT_READY');
   }
 
   async docRevertOriginal(docId: DocId): Promise<DocSummary> {
