@@ -299,6 +299,33 @@ pub fn cell_object_fixture() -> Vec<u8> {
     doc.export_hwp_native().expect("hwp 내보내기")
 }
 
+/// `EditFixture::Table`의 바깥 표(구역 0 문단 1, 컨트롤 0)에 캡션(문단 하나, 글 "표 제목")을 단 문서.
+/// 칸·칸 문단 번호는 `EditFixture::Table`과 같다(캡션은 칸 순번에 들지 않는다). `hwpx`면 hwpx로 내보낸다.
+///
+/// rhwp 편집 명령에는 표 캡션 붙이기가 없어 모형에서 직접 단다(그 구역의 `raw_stream`을 비워 다시 쓰게 한다).
+/// rhwp는 hwp에서 캡션 LIST_HEADER를 표 CTRL_HEADER 바로 뒤(HWPTAG_TABLE 앞)에, hwpx에서 `tbl > caption > subList`로 쓴다.
+pub fn caption_table_fixture(hwpx: bool) -> Vec<u8> {
+    use rhwp::model::control::Control;
+    use rhwp::model::paragraph::Paragraph;
+    use rhwp::model::shape::Caption;
+
+    let mut doc = build_edit(EditFixture::Table);
+    let section = &mut doc.document_mut().sections[0];
+    let Some(Control::Table(table)) = section.paragraphs[1].controls.get_mut(0) else {
+        panic!("문단 1 컨트롤 0이 표가 아님");
+    };
+    let mut para = Paragraph::new_empty_like(&table.cells[1].paragraphs[0]);
+    para.insert_text_at(0, "표 제목");
+    table.caption = Some(Caption { paragraphs: vec![para], ..Default::default() });
+    table.common.attr |= 1 << 29;
+    section.raw_stream = None;
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
 // ---- 잠긴 단위가 든 시험 문서(T10b) ----
 
 /// 구역 0 문단 1이 잠긴 1쪽 hwp(`hwp_fixture(1)`과 글이 같다).
