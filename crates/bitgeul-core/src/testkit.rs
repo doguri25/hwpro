@@ -736,3 +736,58 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     }
     Ok(written)
 }
+
+// ---- M3c 그림 시험 바이트. 저장소에 그림 파일을 두지 않고 `image` 인코더로 만든다. ----
+
+fn picture_pixels(w: u32, h: u32, gray: bool, noise: bool) -> image::DynamicImage {
+    let mut seed = 0x2545_f491_u32;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        if noise {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (seed >> 24) as u8;
+            image::Rgb([v, v.wrapping_add(85), v.wrapping_add(170)])
+        } else if gray {
+            let v = ((x + y) % 256) as u8;
+            image::Rgb([v, v, v])
+        } else {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        }
+    });
+    image::DynamicImage::ImageRgb8(img)
+}
+
+fn encode_picture(img: &image::DynamicImage, format: image::ImageFormat) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, format).expect("그림 인코딩");
+    out.into_inner()
+}
+
+/// `w`×`h` PNG.
+pub fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+    encode_picture(&picture_pixels(w, h, false, false), image::ImageFormat::Png)
+}
+
+/// `w`×`h` JPEG. `gray`면 회색 기울기, `noise`면 압축이 안 되는 잡음(큰 파일 만들기).
+pub fn jpeg_bytes(w: u32, h: u32, gray: bool, noise: bool) -> Vec<u8> {
+    encode_picture(&picture_pixels(w, h, gray, noise), image::ImageFormat::Jpeg)
+}
+
+/// `w`×`h` GIF.
+pub fn gif_bytes(w: u32, h: u32) -> Vec<u8> {
+    encode_picture(&picture_pixels(w, h, false, false), image::ImageFormat::Gif)
+}
+
+/// `w`×`h` BMP.
+pub fn bmp_bytes(w: u32, h: u32) -> Vec<u8> {
+    encode_picture(&picture_pixels(w, h, false, false), image::ImageFormat::Bmp)
+}
+
+/// WebP 머리만 있는 바이트(내용으로 가려 거절하는 시험용. 디코딩은 하지 않는다).
+pub fn webp_header_bytes() -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&30u32.to_le_bytes());
+    v.extend_from_slice(b"WEBPVP8 ");
+    v.extend_from_slice(&[0u8; 22]);
+    v
+}

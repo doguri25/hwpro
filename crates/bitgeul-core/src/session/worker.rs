@@ -25,7 +25,7 @@ use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    FindResult, Motion, Moved, OpenStage, PageBox, Selection, TextPos,
+    FindResult, Motion, Moved, OpenStage, PageBox, PicInfo, Selection, TextPos,
 };
 
 use super::gate::OpenGate;
@@ -54,6 +54,8 @@ pub(crate) enum Job {
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
     /// 찾기(M3b). 조합 칸을 비우거나 기준을 만들다 보기만으로 바뀔 수 있어 편집처럼 상태를 새로 적는다.
     Find { query: String, reply: Reply<FindResult> },
+    /// 그림 올리기(M3c). 그림 표에만 담고 문서는 바꾸지 않는다.
+    PutPicture { bytes: Vec<u8>, reply: Reply<PicInfo> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
     /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
@@ -106,6 +108,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::FindRects { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::PutPicture { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportForSave { ticket, reply, .. } => {
@@ -452,6 +457,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     r
                 })
             }),
+            Job::PutPicture { bytes, reply } => {
+                run_job(id, &mut engine, shared, reply, |e| e.put_picture(bytes))
+            }
             Job::ExportForSave { ticket, dest, force, reply } => {
                 if force && !clear_composition(id, &mut engine, shared, side) {
                     drop(ticket);

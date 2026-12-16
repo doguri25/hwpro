@@ -28,8 +28,8 @@ use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    ErrorCode, FindRange, FindRects, FindResult, Motion, Moved, OpenStage, PageBox, SaveState,
-    Selection, TextPos,
+    ErrorCode, FindRange, FindRects, FindResult, Motion, Moved, OpenStage, PageBox, PicInfo,
+    SaveState, Selection, TextPos,
 };
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
@@ -287,6 +287,22 @@ impl DocManager {
     /// 찾은 곳 네모. 맞지 않는 범위는 빈 열.
     pub fn find_rects(&self, id: &str, ranges: Vec<FindRange>) -> Result<FindRects, ErrorCode> {
         self.call(id, None, |reply| Job::FindRects { ranges, reply })
+    }
+
+    // ---- M3c 그림 ----
+
+    /// 그림 바이트를 그 문서의 그림 표에 올린다. 보기 전용이면 `NotEditable`, 형식·크기가 맞지 않으면
+    /// `PictureFormat`·`PictureTooLarge`. 문서는 바뀌지 않는다.
+    pub fn put_picture_bytes(&self, id: &str, bytes: Vec<u8>) -> Result<PicInfo, ErrorCode> {
+        self.call(id, None, |reply| Job::PutPicture { bytes, reply })
+    }
+
+    /// 경로의 그림을 올린다(Tauri 끌어 놓기·파일 고르기 길만 부른다). 파일은 부른 스레드에서 읽고
+    /// 바이트만 작업 스레드로 보낸다. 문서가 없거나 아직 열리는 중이면 파일을 읽기 전에 거절한다.
+    pub fn put_picture_path(&self, id: &str, path: &Path) -> Result<PicInfo, ErrorCode> {
+        self.ready_sender(id, None)?;
+        let bytes = crate::fsio::read_picture(path)?;
+        self.put_picture_bytes(id, bytes)
     }
 
     // ---- M2 저장(T9) ----

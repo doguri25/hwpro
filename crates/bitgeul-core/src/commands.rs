@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::config::CoreConfig;
 use crate::protocol::{
     CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, HitArgs, MoveArgs,
-    OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PosArgs, RangeArgs, SelectArgs,
+    OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PosArgs, RangeArgs, SelectArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX,
 };
 use crate::session::{default_config, DocManager};
@@ -138,6 +138,13 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
             json_short(&core.docs.find_rects(&a.doc_id, a.ranges).map_err(CmdError::new)?)
+        }
+        "pic_put" => {
+            use base64::engine::general_purpose::STANDARD;
+            use base64::Engine as _;
+            let a: PicPutArgs = parse(args)?;
+            let bytes = STANDARD.decode(a.data_b64.as_bytes()).map_err(|_| CmdError::new(ErrorCode::BadArgs))?;
+            json(&core.docs.put_picture_bytes(&a.doc_id, bytes).map_err(CmdError::new)?)
         }
         "doc_close" => {
             let a: DocArgs = parse(args)?;

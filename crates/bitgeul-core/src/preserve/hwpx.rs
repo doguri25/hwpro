@@ -4,7 +4,9 @@
 //! 규칙은 HWP와 같다: R1 단위의 해시가 R0' 단위와 같으면 O 단위, 줄 배치(`<hp:linesegarray>`)만 다르면 O 단위에
 //! R1의 줄 배치를 끼움, 아니면 R1 단위. 구역 XML은 O의 첫 단위 앞·끝 단위 뒤를 그대로 둔다.
 //! 출력 zip은 O의 항목을 원래 순서·압축 그대로 `raw_copy_file`로 옮기고, 다시 짠 구역 XML만 원래 압축 방식으로 쓴다.
-//! R1에만 있는 항목(`META-INF/rhwp-*` 등)은 버린다. 머리 정보(`Contents/header.xml`)는 늘 O 것이고,
+//! R1에만 있는 항목(`META-INF/rhwp-*` 등)은 버린다. 단, 고친 단위가 가리키는 묶음 항목 가운데 같은 바이트의 O 항목이
+//! 없는 것(새 그림)은 새 항목으로 출력 끝에 더하고 `content.hpf` 매니페스트에 한 줄씩 끼운다(M3c, `Fixer::new_item`).
+//! 머리 정보(`Contents/header.xml`)는 늘 O 것이고,
 //! R1의 것이 R0'와 다르면(서식이 바뀜) `HeaderChanged`로 거절한다.
 //!
 //! rhwp는 `<hp:p id="…">`를 문서 전체 일련번호로 다시 매기므로(나누기 한 번이면 뒤 문단 번호가 모두 밀린다)
@@ -14,7 +16,8 @@
 //! - 이름공간 접두어는 O 구역 뿌리에서 같은 URI의 접두어로 바꾼다(한컴 문서는 `hp` 대신 `ns1` 등을 쓰기도 한다).
 //!   그런 접두어가 없거나 조각 안에 이름공간 선언이 있으면 거절.
 //! - 묶음 항목 참조(`binaryItemIDRef`, 바탕쪽 `idRef`)는 R1에서 가리키는 바이트와 같은 바이트의 O 항목 id로 바꾼다
-//!   (rhwp는 `image{n}`으로 다시 매긴다). 그런 항목이 없으면 거절. 경로 참조(`chartIDRef`)는 O와 R1 바이트가 같아야 한다.
+//!   (rhwp는 `image{n}`으로 다시 매긴다). 그런 항목이 없으면 병합은 새 항목을 만들고, 기준 만들기는 거절한다.
+//!   경로 참조(`chartIDRef`)는 O와 R1 바이트가 같아야 한다.
 //! - 머리 정보 참조(`charPrIDRef` 등)의 표는 O와 R1에서 `id` 열이 같거나, rhwp가 O 요소를 `id` 자리에 놓은 것이
 //!   확실하고(O에 빈 번호가 있어 R1이 그 자리를 메운 경우) 쓰는 번호가 O에 있어야 한다.
 //! - 문서 안 교차 참조(누름틀 `fieldBegin id`·`beginIDRef`, 글상자 연결 등)는 바뀐 O 단위에 있던 값만 쓴다.
@@ -696,10 +699,11 @@ pub(super) fn read_text(z: &mut Zip<'_>, name: &str) -> Result<String, PreserveE
     String::from_utf8(read_entry(z, name)?).map_err(|_| perr(format!("{name}가 UTF-8이 아님")))
 }
 
-/// content.hpf에서 읽은 것: 구역 XML 경로(rhwp가 읽는 순서), 매니페스트 id → 경로.
+/// content.hpf에서 읽은 것: 구역 XML 경로(rhwp가 읽는 순서), 매니페스트 id → 경로, id → `media-type`.
 pub(super) struct Package {
     sections: Vec<String>,
     items: HashMap<String, String>,
+    media: HashMap<String, String>,
 }
 
 fn package(z: &mut Zip<'_>) -> Result<Package, PreserveError> {
@@ -710,6 +714,7 @@ fn package(z: &mut Zip<'_>) -> Result<Package, PreserveError> {
         return Err(perr("content.hpf에 구역이 없음"));
     }
     let mut items = HashMap::new();
+    let mut media = HashMap::new();
     for t in scan_tags(&hpf)? {
         if t.kind == TagKind::Close || local(t.name(&hpf)) != "item" {
             continue;
@@ -717,10 +722,13 @@ fn package(z: &mut Zip<'_>) -> Result<Package, PreserveError> {
         let a = attrs(&hpf, &t);
         let get = |k: &str| a.iter().find(|(n, _)| n == k).map(|(_, r)| hpf[r.clone()].to_string());
         if let (Some(id), Some(href)) = (get("id"), get("href")) {
+            if let Some(m) = get("media-type") {
+                media.insert(id.clone(), m);
+            }
             items.insert(id, href);
         }
     }
-    Ok(Package { sections: info.section_files, items })
+    Ok(Package { sections: info.section_files, items, media })
 }
 
 // ---- 열 때 검사 ----
@@ -779,6 +787,8 @@ pub(crate) fn capture(
         items: BTreeMap::new(),
         o_digests: None,
         paths: BTreeSet::new(),
+        allow_new: false,
+        added: Vec::new(),
     };
     let mut out = Captured { sections: Vec::with_capacity(n), docinfo_r0: Vec::new(), locks: Vec::new(), paras: Vec::new() };
     for k in 0..n {
@@ -919,6 +929,27 @@ pub(super) struct Fixer<'o, 'r> {
     pub(super) o_digests: Option<Vec<(String, [u8; 32])>>,
     /// 같은 바이트임을 확인한 경로 참조 값.
     pub(super) paths: BTreeSet<String>,
+    /// 같은 바이트의 O 항목이 없는 R1 항목을 새 항목으로 받는가(병합만. 기준을 만들 때는 거절한다).
+    pub(super) allow_new: bool,
+    /// 이 병합에서 만든 새 항목(만든 차례). 같은 바이트는 하나만.
+    pub(super) added: Vec<Added>,
+}
+
+/// 병합이 출력에 더할 새 묶음 항목(R1에만 있는 바이트).
+pub(super) struct Added {
+    /// 출력 매니페스트 id.
+    pub(super) id: String,
+    /// 출력 zip 경로(= 매니페스트 `href`).
+    pub(super) href: String,
+    /// 바이트를 읽을 R1 경로.
+    pub(super) r_path: String,
+    pub(super) media_type: String,
+    pub(super) digest: [u8; 32],
+}
+
+/// 속성 값에 그대로 넣어도 되는 글(비지 않고 XML 특수 문자가 없다).
+fn attr_safe(s: &str) -> bool {
+    !s.is_empty() && !s.contains(['"', '\'', '<', '>', '&'])
 }
 
 impl Fixer<'_, '_> {
@@ -966,21 +997,69 @@ impl Fixer<'_, '_> {
                 self.o_digests = Some(d);
             }
             let want: [u8; 32] = Sha256::digest(&rb).into();
-            let id = self
-                .o_digests
-                .iter()
-                .flatten()
-                .find(|(_, h)| *h == want)
-                .map(|(id, _)| id.clone())
-                .ok_or(PreserveError::Unsupported)?;
+            let o_id = self.o_digests.iter().flatten().find(|(_, h)| *h == want).map(|(id, _)| id.clone());
+            let id = match o_id {
+                Some(id) => id,
+                None if self.allow_new => self.new_item(v, &r_path, want)?,
+                None => return Err(PreserveError::Unsupported),
+            };
             // 속성 값에 그대로 넣으므로 특수 문자가 든 id는 쓰지 않는다.
-            if id.is_empty() || id.contains(['"', '\'', '<', '>', '&']) {
+            if !attr_safe(&id) {
                 return Err(PreserveError::Unsupported);
             }
             id
         };
         self.items.insert(v.to_string(), found.clone());
         Ok(found)
+    }
+
+    /// R1 항목 `v`(경로 `r_path`, 바이트 해시 `digest`, 같은 바이트의 O 항목 없음)의 새 항목 id. 같은 바이트의 새 항목이
+    /// 이미 있으면 그 id. 아니면 id는 `v`가 O·새 항목에 없으면 `v`, 있으면 비어 있는 `bitgeulN`(N은 1부터). 경로는 R1 경로가
+    /// O 묶음·매니페스트·새 항목에 없으면 그 경로, 있으면 비어 있는 `BinData/bitgeulN.<R1 확장자>`. 결정적이다.
+    fn new_item(&mut self, v: &str, r_path: &str, digest: [u8; 32]) -> Result<String, PreserveError> {
+        if let Some(a) = self.added.iter().find(|a| a.digest == digest) {
+            return Ok(a.id.clone());
+        }
+        let media_type = self.r_pkg.media.get(v).cloned().ok_or(PreserveError::Unsupported)?;
+        let r_path = r_path.trim_start_matches("./").trim_start_matches('/').to_string();
+        if !attr_safe(&media_type) || !attr_safe(&r_path) {
+            return Err(PreserveError::Unsupported);
+        }
+        let id_taken = |me: &Self, id: &str| me.o_pkg.items.contains_key(id) || me.added.iter().any(|a| a.id == id);
+        let path_taken = |me: &Self, p: &str| {
+            entry_index(&me.oz, p).is_some()
+                || me.o_pkg.items.values().any(|h| h.trim_start_matches("./").trim_start_matches('/') == p)
+                || me.added.iter().any(|a| a.href == p)
+        };
+        let id = if attr_safe(v) && !id_taken(self, v) {
+            v.to_string()
+        } else {
+            (1u32..)
+                .map(|n| format!("bitgeul{n}"))
+                .find(|id| !id_taken(self, id))
+                .ok_or(PreserveError::Unsupported)?
+        };
+        let href = if !path_taken(self, &r_path) {
+            r_path.clone()
+        } else {
+            let ext = r_path
+                .rsplit_once('/')
+                .map_or(r_path.as_str(), |(_, f)| f)
+                .rsplit_once('.')
+                .map(|(_, e)| e)
+                .filter(|e| !e.is_empty())
+                .ok_or(PreserveError::Unsupported)?
+                .to_string();
+            (1u32..)
+                .map(|n| format!("BinData/bitgeul{n}.{ext}"))
+                .find(|p| !path_taken(self, p))
+                .ok_or(PreserveError::Unsupported)?
+        };
+        if !attr_safe(&href) {
+            return Err(PreserveError::Unsupported);
+        }
+        self.added.push(Added { id: id.clone(), href, r_path, media_type, digest });
+        Ok(id)
     }
 
     fn check_path(&mut self, v: &str) -> Result<(), PreserveError> {
@@ -1104,6 +1183,8 @@ pub(crate) fn merge(
         items: BTreeMap::new(),
         o_digests: None,
         paths: BTreeSet::new(),
+        allow_new: true,
+        added: Vec::new(),
     };
     let mut report = MergeReport { docinfo_original: true, ..MergeReport::default() };
     let mut replace: BTreeMap<String, String> = BTreeMap::new();
@@ -1150,12 +1231,41 @@ pub(crate) fn merge(
 
     let o_names: BTreeSet<String> =
         fx.oz.file_names().filter_map(|n| n.ok().map(|c| c.into_owned())).collect();
+    let taken_r: BTreeSet<&str> = fx.added.iter().map(|a| a.r_path.as_str()).collect();
     report.dropped_streams = fx
         .rz
         .file_names()
         .filter_map(|n| n.ok().map(|c| c.into_owned()))
-        .filter(|n| !o_names.contains(n))
+        .filter(|n| !o_names.contains(n) && !taken_r.contains(n.as_str()))
         .collect();
+
+    // 새 묶음 항목: R1 바이트를 다시 읽어 해시를 확인하고, content.hpf에 한 줄씩 더한다.
+    let mut extra: Vec<NewEntry> = Vec::with_capacity(fx.added.len());
+    if !fx.added.is_empty() {
+        for a in &fx.added {
+            let data = read_entry(&mut fx.rz, &a.r_path)?;
+            if <[u8; 32]>::from(Sha256::digest(&data)) != a.digest {
+                return Err(perr(format!("R1 {}의 바이트가 달라짐", a.r_path)));
+            }
+            let i = entry_index(&fx.rz, &a.r_path).ok_or_else(|| perr(format!("R1에 {}가 없음", a.r_path)))?;
+            let f = fx.rz.by_index_raw(i).map_err(|e| perr(format!("{} 열기: {e}", a.r_path)))?;
+            extra.push(NewEntry { name: a.href.clone(), data, method: f.compression(), modified: f.last_modified() });
+            report.added_items.push(a.href.clone());
+        }
+        let items: Vec<NewItem> = fx
+            .added
+            .iter()
+            .map(|a| NewItem { id: a.id.clone(), href: a.href.clone(), media_type: a.media_type.clone() })
+            .collect();
+        let hpf = read_text(&mut fx.oz, CONTENT_HPF)?;
+        let name = fx
+            .oz
+            .file_names()
+            .filter_map(|n| n.ok().map(|c| c.into_owned()))
+            .find(|n| n.trim_start_matches("./").trim_start_matches('/') == CONTENT_HPF)
+            .unwrap_or_else(|| CONTENT_HPF.to_string());
+        replace.insert(name, insert_manifest_items(&hpf, &items)?);
+    }
 
     if replace.is_empty() {
         return Ok((base.orig.to_vec(), report));
@@ -1172,7 +1282,7 @@ pub(crate) fn merge(
             }
         }
     }
-    write_zip(&mut fx.oz, &replace).map(|out| (out, report))
+    write_zip(&mut fx.oz, &replace, &extra).map(|out| (out, report))
 }
 
 #[derive(Clone, Copy)]
@@ -1453,8 +1563,95 @@ fn check_cross_refs(rewritten: &[String], replaced: &[String]) -> Result<(), Pre
 }
 
 
-/// O 항목을 순서·압축 그대로 옮기고 `replace`에 든 구역만 새로 쓴다.
-fn write_zip(oz: &mut Zip<'_>, replace: &BTreeMap<String, String>) -> Result<Vec<u8>, PreserveError> {
+/// content.hpf 매니페스트에 더할 항목 한 줄.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NewItem {
+    pub(super) id: String,
+    pub(super) href: String,
+    pub(super) media_type: String,
+}
+
+/// O content.hpf 글 `hpf`의 매니페스트 끝 태그 앞에 `items`마다 한 줄을 끼운다. 다른 바이트는 그대로다.
+/// 줄은 매니페스트의 접두어와 첫 `item` 줄 앞 공백을 따른다: `<{p}:item id="…" href="…" media-type="…" isEmbeded="1"/>`.
+/// 끝 태그가 제 줄에 있으면 그 줄 앞에 `{공백}{줄}\n`을, 아니면(한 줄짜리) 끝 태그 바로 앞에 `{줄}`을 끼운다.
+/// 매니페스트(여는 태그와 끝 태그)를 못 찾거나, 접두어가 선언되지 않았거나, 값에 XML 특수 문자가 있으면 `Unsupported`.
+pub(super) fn insert_manifest_items(hpf: &str, items: &[NewItem]) -> Result<String, PreserveError> {
+    if items.is_empty() {
+        return Ok(hpf.to_string());
+    }
+    if items.iter().any(|i| !attr_safe(&i.id) || !attr_safe(&i.href) || !attr_safe(&i.media_type)) {
+        return Err(PreserveError::Unsupported);
+    }
+    let tags = scan_tags(hpf).map_err(|_| PreserveError::Unsupported)?;
+    let (k, open) = tags
+        .iter()
+        .enumerate()
+        .find(|(_, t)| t.kind != TagKind::Close && local(t.name(hpf)) == "manifest")
+        .ok_or(PreserveError::Unsupported)?;
+    if open.kind != TagKind::Open {
+        return Err(PreserveError::Unsupported);
+    }
+    let name = open.name(hpf);
+    let close = tags[k + 1..]
+        .iter()
+        .find(|t| t.kind == TagKind::Close && t.name(hpf) == name)
+        .ok_or(PreserveError::Unsupported)?;
+    let pfx = prefix(name);
+    if let Some(p) = pfx {
+        let declared = |t: &Tag| attrs(hpf, t).iter().any(|(n, _)| n.strip_prefix("xmlns:") == Some(p));
+        let in_root = root_namespaces(hpf).is_ok_and(|ns| ns.contains_key(p));
+        if !in_root && !declared(open) {
+            return Err(PreserveError::Unsupported);
+        }
+    }
+    let item_name = match pfx {
+        Some(p) => format!("{p}:item"),
+        None => "item".to_string(),
+    };
+    // 줄 앞 공백: 첫 `item` 태그가 놓인 줄의 앞(공백뿐일 때).
+    let line_indent = |at: usize| -> Option<&str> {
+        let start = hpf[..at].rfind('\n')? + 1;
+        let ws = &hpf[start..at];
+        ws.chars().all(|c| c == ' ' || c == '\t').then_some(ws)
+    };
+    let indent = tags[k + 1..]
+        .iter()
+        .take_while(|t| t.start < close.start)
+        .find(|t| t.kind != TagKind::Close && t.name(hpf) == item_name)
+        .and_then(|t| line_indent(t.start))
+        .unwrap_or("");
+    let line = |i: &NewItem| {
+        format!(r#"<{item_name} id="{}" href="{}" media-type="{}" isEmbeded="1"/>"#, i.id, i.href, i.media_type)
+    };
+    let (at, text) = match line_indent(close.start) {
+        // 끝 태그가 제 줄에 있다: 그 줄 앞에 한 줄씩.
+        Some(ws) => {
+            let at = close.start - ws.len();
+            (at, items.iter().map(|i| format!("{indent}{}\n", line(i))).collect::<String>())
+        }
+        None => (close.start, items.iter().map(line).collect::<String>()),
+    };
+    let mut out = String::with_capacity(hpf.len() + text.len());
+    out.push_str(&hpf[..at]);
+    out.push_str(&text);
+    out.push_str(&hpf[at..]);
+    Ok(out)
+}
+
+/// 출력 zip 끝에 더할 새 항목(R1 바이트, R1 항목의 압축 방식).
+struct NewEntry {
+    name: String,
+    data: Vec<u8>,
+    method: zip::CompressionMethod,
+    modified: Option<zip::DateTime>,
+}
+
+/// O 항목을 순서·압축 그대로 옮기고 `replace`에 든 항목만 새로 쓴 뒤, `extra`를 끝에 더한다.
+fn write_zip(
+    oz: &mut Zip<'_>,
+    replace: &BTreeMap<String, String>,
+    extra: &[NewEntry],
+) -> Result<Vec<u8>, PreserveError> {
     let zerr = |e: zip::result::ZipError| perr(format!("zip 쓰기: {e}"));
     let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
     let mut done = 0usize;
@@ -1483,6 +1680,17 @@ fn write_zip(oz: &mut Zip<'_>, replace: &BTreeMap<String, String>) -> Result<Vec
     }
     if done != replace.len() {
         return Err(perr("다시 쓸 구역 항목을 찾지 못함"));
+    }
+    for e in extra {
+        let mut opts = SimpleFileOptions::default().compression_method(e.method);
+        if let Some(t) = e.modified {
+            opts = opts.last_modified_time(t);
+        }
+        if e.data.len() as u64 >= u32::MAX as u64 {
+            opts = opts.large_file(true);
+        }
+        zw.start_file(e.name.as_str(), opts).map_err(zerr)?;
+        zw.write_all(&e.data).map_err(|e| perr(format!("zip 쓰기: {e}")))?;
     }
     zw.set_raw_comment(oz.comment().into()).map_err(zerr)?;
     Ok(zw.finish().map_err(zerr)?.into_inner())
@@ -1517,6 +1725,44 @@ mod tests {
         assert!(!placed_by_id(&v(&[1, 7, 951]), &v(&[1, 2, 3]), &used(&[2])));
         // 수가 아닌 id.
         assert!(!placed_by_id(&["a".to_string()], &v(&[0]), &used(&[0])));
+    }
+
+    fn item(id: &str) -> NewItem {
+        NewItem { id: id.into(), href: format!("BinData/{id}.png"), media_type: "image/png".into() }
+    }
+
+    #[test]
+    fn manifest_line_follows_prefix_and_indent() {
+        const NS: &str = r#"<opf:package xmlns:opf="http://www.idpf.org/2007/opf/">"#;
+        let line = r#"<opf:item id="bitgeul1" href="BinData/bitgeul1.png" media-type="image/png" isEmbeded="1"/>"#;
+        // 여러 줄: 첫 item 줄의 공백을 따라 끝 태그 줄 앞에 한 줄.
+        let hpf = format!("{NS}\n<opf:manifest>\n  <opf:item id=\"a\" href=\"a.xml\"/>\n</opf:manifest></opf:package>");
+        let got = insert_manifest_items(&hpf, &[item("bitgeul1")]).unwrap();
+        assert_eq!(got, hpf.replace("</opf:manifest>", &format!("  {line}\n</opf:manifest>")));
+        // 끝 태그도 들여 썼으면 그 줄 앞에 끼워 끝 태그의 들여쓰기를 지킨다.
+        let hpf = format!("{NS}\n <opf:manifest>\n    <opf:item id=\"a\" href=\"a.xml\"/>\n </opf:manifest></opf:package>");
+        let got = insert_manifest_items(&hpf, &[item("bitgeul1"), item("b")]).unwrap();
+        let b = line.replace("bitgeul1", "b");
+        assert_eq!(got, hpf.replace(" </opf:manifest>", &format!("    {line}\n    {b}\n </opf:manifest>")));
+        // 한 줄짜리: 끝 태그 바로 앞.
+        let hpf = format!("{NS}<opf:manifest><opf:item id=\"a\" href=\"a.xml\"/></opf:manifest></opf:package>");
+        let got = insert_manifest_items(&hpf, &[item("bitgeul1")]).unwrap();
+        assert_eq!(got, hpf.replace("</opf:manifest>", &format!("{line}</opf:manifest>")));
+        // 접두어 없는 매니페스트.
+        let hpf = r#"<package xmlns="http://www.idpf.org/2007/opf/"><manifest><item id="a" href="a.xml"/></manifest></package>"#;
+        let got = insert_manifest_items(hpf, &[item("bitgeul1")]).unwrap();
+        assert_eq!(got, hpf.replace("</manifest>", &format!("{}</manifest>", line.replace("opf:", ""))));
+        // 매니페스트 없음, 빈 매니페스트, 선언되지 않은 접두어, 값에 따옴표: 거절.
+        let none = format!("{NS}<opf:spine/></opf:package>");
+        assert_eq!(insert_manifest_items(&none, &[item("x")]), Err(PreserveError::Unsupported));
+        let empty = format!("{NS}<opf:manifest/></opf:package>");
+        assert_eq!(insert_manifest_items(&empty, &[item("x")]), Err(PreserveError::Unsupported));
+        let undeclared = "<package><x:manifest></x:manifest></package>";
+        assert_eq!(insert_manifest_items(undeclared, &[item("x")]), Err(PreserveError::Unsupported));
+        let ok = format!("{NS}<opf:manifest></opf:manifest></opf:package>");
+        assert_eq!(insert_manifest_items(&ok, &[item("a\"b")]), Err(PreserveError::Unsupported));
+        // 더할 것이 없으면 그대로.
+        assert_eq!(insert_manifest_items(&none, &[]).unwrap(), none);
     }
 
     #[test]
