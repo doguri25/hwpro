@@ -27,7 +27,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bitgeul_core::engine::{DocEngine, EngineError};
-use bitgeul_core::preserve::PreserveBase;
+use bitgeul_core::preserve::{Need, PreserveBase};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain, section_names, unit_hash, unit_slices};
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units, unit_hash as xml_unit_hash};
 use bitgeul_core::preserve::{merge, precheck, verify, BaseFormat, PreserveError, PreserveOptions, VerifyFailure};
@@ -162,12 +162,13 @@ fn table_target(e: &DocEngine, base: &PreserveBase) -> Pick<(u32, u32, u32)> {
     }
 }
 
-/// 잠긴 문단 하나(구역, 문단): 첫 잠긴 최상위 문단.
+/// 잠긴 문단 하나(구역, 문단): 자기 글이 잠긴 첫 최상위 문단. M3a부터 통째로 열리지 않은 단위(`Inner`)도 최상위
+/// 문단 글은 열릴 수 있으므로(②) `unit_open`이 아니라 `lock_at(.., Text)`로 고른다.
 fn locked_target(e: &DocEngine, base: &PreserveBase) -> Option<(u32, u32)> {
     for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
         for p in 0..sec.paragraphs.len() {
             let (s, p) = (s as u32, p as u32);
-            if base.paras.get(s as usize).is_some_and(|n| (p as usize) < *n) && !base.unit_open(s, p) {
+            if base.paras.get(s as usize).is_some_and(|n| (p as usize) < *n) && base.lock_at(s, p, &[], Need::Text) {
                 return Some((s, p));
             }
         }
