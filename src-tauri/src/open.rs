@@ -1,5 +1,5 @@
 //! 파일이 들어오는 모든 길(대화 상자, 끌어 놓기, 실행 인자, 두 번째 실행, macOS Opened)이 여기를 지난다.
-//! 화면부는 경로를 보내지 못한다. 경로는 Rust가 받은 것만 `DocManager`로 간다.
+//! 화면부는 경로를 보내지 못한다. 경로는 Rust가 받은 것만 `DocManager`로 간다. (그림 경로는 `pictures.rs`가 따로 받는다.)
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -1,6 +1,7 @@
 mod exit;
 mod ime;
 mod open;
+mod pictures;
 
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -64,12 +65,15 @@ pub fn run() {
             cmd,
             open::open_dialog,
             open::save_as_dialog,
+            pictures::picture_dialog,
+            pictures::pictures_from_drop,
             exit::exit_confirmed,
             exit::exit_settled
         ])
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));
             app.manage(Arc::new(ExitGate::default()));
+            app.manage(Arc::new(pictures::DropStore::default()));
             // 시작 인자로 온 문서. 화면이 아직 없어도 `DocManager`에 들어가고, 화면이 `doc_list`로 가져간다.
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -79,9 +83,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
+                // 그림 확장자는 문서로 열지 않고 묶음으로 들고 있다가 화면이 놓은 자리에 넣게 한다(pictures.rs).
+                let (pics, docs) = pictures::split_dropped(paths.clone());
                 if let Some(core) = window.try_state::<Arc<Core>>() {
-                    open::open_paths(window.app_handle(), &core, paths.clone());
+                    open::open_paths(window.app_handle(), &core, docs);
+                }
+                if let Some(store) = window.try_state::<Arc<pictures::DropStore>>() {
+                    let at = position.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
+                    pictures::announce_pictures(window.app_handle(), &store, pics, at.x, at.y);
                 }
             }
             // 창 닫기: 남은 저장을 끝내고, 저장할 곳 필요·문제인 문서가 있으면 화면에 묻는다(exit.rs).

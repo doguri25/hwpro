@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { confirmExit, onDocsAdded, onDragHover, onExitBlocked, onExitSettle, hoverOf } from './native';
+import { PICTURES_DROPPED, confirmExit, onDocsAdded, onPicturesDropped, onDragHover, onExitBlocked, onExitSettle, hoverOf } from './native';
 
 describe('native: 브라우저에서는 빈 구현', () => {
   test('끌어 놓기 종류별 반응', () => {
@@ -16,6 +16,17 @@ describe('native: 브라우저에서는 빈 구현', () => {
   });
   test('Tauri 밖의 끝내기 확인은 아무 일도 없다', async () => {
     await expect(confirmExit()).resolves.toBeUndefined();
+  });
+});
+
+describe('native: 그림 끌어 놓기', () => {
+  test('onPicturesDropped is a no-op outside Tauri', () => {
+    let called = 0;
+    const off = onPicturesDropped(() => void called++);
+    expect(typeof off).toBe('function');
+    off();
+    expect(called).toBe(0);
+    expect(PICTURES_DROPPED).toBe('bitgeul://pictures-dropped');
   });
 });
 
