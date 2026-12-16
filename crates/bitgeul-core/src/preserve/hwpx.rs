@@ -6,8 +6,8 @@
 //! 출력 zip은 O의 항목을 원래 순서·압축 그대로 `raw_copy_file`로 옮기고, 다시 짠 구역 XML만 원래 압축 방식으로 쓴다.
 //! R1에만 있는 항목(`META-INF/rhwp-*` 등)은 버린다. 단, 고친 단위가 가리키는 묶음 항목 가운데 같은 바이트의 O 항목이
 //! 없는 것(새 그림)은 새 항목으로 출력 끝에 더하고 `content.hpf` 매니페스트에 한 줄씩 끼운다(M3c, `Fixer::new_item`).
-//! 머리 정보(`Contents/header.xml`)는 늘 O 것이고,
-//! R1의 것이 R0'와 다르면(서식이 바뀜) `HeaderChanged`로 거절한다.
+//! 머리 정보(`Contents/header.xml`)는 O 것이다. R1의 것이 R0'와 다르면(서식이 바뀜) `hwpx_header::augment_header`가
+//! O에 덧붙은 요소만 끼운 O'를 만들어 쓰고(M3d), 그럴 수 없으면 `HeaderChanged`로 거절한다.
 //!
 //! rhwp는 `<hp:p id="…">`를 문서 전체 일련번호로 다시 매기므로(나누기 한 번이면 뒤 문단 번호가 모두 밀린다)
 //! 단위 해시는 문단 `id` 값을 보지 않는다. 문단 `id`는 내용이 아니고 한컴 문서에서도 겹친다.
@@ -33,11 +33,12 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::hwpx_header::augment_header;
 use super::locks::root_lock;
 use super::tree::{hwpx_tree, Item, Node};
 use super::{
     inner_hwpx, CaptureOptions, Captured, EditedLineSeg, InnerUnit, LayoutPolicy, MergeReport, ModelShape, ParaShape,
-    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock,
+    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock, HEADER_APPEND_M3D,
 };
 use crate::engine::journal::EditJournal;
 
@@ -687,6 +688,11 @@ fn read_entry_limited(z: &mut Zip<'_>, name: &str, limit: u64) -> Result<Vec<u8>
     Ok(v)
 }
 
+/// 묶음 바이트의 `Contents/header.xml` 글.
+pub(super) fn read_header(b: &[u8]) -> Result<String, PreserveError> {
+    read_text(&mut open_zip(b)?, HEADER_XML)
+}
+
 fn read_entry(z: &mut Zip<'_>, name: &str) -> Result<Vec<u8>, PreserveError> {
     let v = read_entry_limited(z, name, MAX_ENTRY_BYTES)?;
     if v.len() as u64 > MAX_ENTRY_BYTES {
@@ -1156,10 +1162,24 @@ pub(crate) fn merge(
     let o_pkg = package(&mut oz)?;
     let r_pkg = package(&mut rz)?;
 
-    // 머리 정보: R1이 R0'와 같아야 한다(글만 고쳤다). 출력은 O 것.
+    // 머리 정보: R1이 R0'와 같으면(글만 고쳤다) 출력은 O 것. 다르면 O에 덧붙은 요소만 끼운 O'(M3d).
     let r_header = read_entry(&mut rz, HEADER_XML)?;
-    if r_header != base.docinfo_r0 {
-        return Err(PreserveError::HeaderChanged);
+    let mut augmented: Option<(String, Vec<(String, u32)>)> = None;
+    let header_differs = r_header != base.docinfo_r0;
+    if header_differs {
+        let o_header = read_text(&mut oz, HEADER_XML)?;
+        let r0 = std::str::from_utf8(&base.docinfo_r0).map_err(|_| PreserveError::HeaderChanged)?;
+        let r1h = std::str::from_utf8(&r_header).map_err(|_| PreserveError::HeaderChanged)?;
+        // 덧붙은 요소의 쓰임은 R1 본문 전체로 센다.
+        let mut r_sections = Vec::with_capacity(r_pkg.sections.len());
+        for p in &r_pkg.sections {
+            r_sections.push(read_text(&mut rz, p)?);
+        }
+        let used = used_header_refs(&r_sections)?;
+        let aug = augment_header(&o_header, r0, r1h, &used, HEADER_APPEND_M3D).map_err(|_| PreserveError::HeaderChanged)?;
+        if aug.header != o_header {
+            augmented = Some((aug.header, aug.appended));
+        }
     }
     let n = base.sections.len();
     if r_pkg.sections.len() > n {
@@ -1186,8 +1206,18 @@ pub(crate) fn merge(
         allow_new: true,
         added: Vec::new(),
     };
-    let mut report = MergeReport { docinfo_original: true, ..MergeReport::default() };
+    let mut report = MergeReport { docinfo_original: augmented.is_none(), ..MergeReport::default() };
     let mut replace: BTreeMap<String, String> = BTreeMap::new();
+    if let Some((h, appended)) = &augmented {
+        let name = fx
+            .oz
+            .file_names()
+            .filter_map(|n| n.ok().map(|c| c.into_owned()))
+            .find(|n| n.trim_start_matches("./").trim_start_matches('/') == HEADER_XML)
+            .unwrap_or_else(|| HEADER_XML.to_string());
+        replace.insert(name, h.clone());
+        report.header_appended = appended.clone();
+    }
     let mut taken = Taken::default();
     for k in 0..n {
         let r_path = fx.r_pkg.sections[k].clone();
@@ -1271,9 +1301,13 @@ pub(crate) fn merge(
         return Ok((base.orig.to_vec(), report));
     }
     if !taken.rewritten.is_empty() {
-        let o_header = read_text(&mut fx.oz, HEADER_XML)?;
+        // 덧붙이기를 했으면 O' 기준으로 본다(O'의 표는 R1 표의 앞부분이다).
+        let o_header = match &augmented {
+            Some((h, _)) => h.clone(),
+            None => read_text(&mut fx.oz, HEADER_XML)?,
+        };
         let r_header = String::from_utf8(r_header).map_err(|_| perr("R1 header.xml이 UTF-8이 아님"))?;
-        check_header_refs(&taken.rewritten, &o_header, &r_header)?;
+        check_header_refs(&taken.rewritten, &o_header, &r_header, header_differs)?;
         check_cross_refs(&taken.rewritten, &taken.replaced)?;
         for u in &taken.replaced {
             let tags = scan_tags(u)?;
@@ -1493,12 +1527,35 @@ fn placed_by_id(o: &[String], r: &[String], used: &BTreeSet<String>) -> bool {
 
 /// 고친 단위가 쓰는 머리 정보 참조는 O와 R1에서 같은 요소를 가리켜야 한다: 표의 `id` 열이 같거나,
 /// rhwp가 O 요소를 `id` 자리에 그대로 놓은 것이 확실하고 쓰는 번호가 O에 있어야 한다.
-fn check_header_refs(rewritten: &[String], o_header: &str, r_header: &str) -> Result<(), PreserveError> {
+/// `augmented`면 `o_header`는 덧붙이기를 거친 머리(O', 넣을 것이 없었으면 O)이고, R1 표 끝에서 넣지 않은
+/// (쓰이지 않는) 요소는 R1 표에서 뗀다.
+fn check_header_refs(
+    rewritten: &[String],
+    o_header: &str,
+    r_header: &str,
+    augmented: bool,
+) -> Result<(), PreserveError> {
     let used = used_header_refs(rewritten)?;
     if used.is_empty() {
         return Ok(());
     }
-    if header_refs_ok(&used, &header_id_tables(o_header)?, &header_id_tables(r_header)?) {
+    let o = header_id_tables(o_header)?;
+    let mut r = header_id_tables(r_header)?;
+    if augmented {
+        for (t, ov) in &o {
+            if let Some(rv) = r.get_mut(t) {
+                if rv.len() > ov.len() && rv.starts_with(ov) {
+                    rv.truncate(ov.len());
+                }
+            }
+        }
+        // 뗀 뒤에는 쓰는 번호가 O' 표에 있어야 한다.
+        let missing = used.iter().any(|(t, vals)| o.get(*t).is_some_and(|ov| vals.iter().any(|v| !ov.contains(v))));
+        if missing {
+            return Err(PreserveError::HeaderChanged);
+        }
+    }
+    if header_refs_ok(&used, &o, &r) {
         Ok(())
     } else {
         Err(PreserveError::HeaderChanged)
