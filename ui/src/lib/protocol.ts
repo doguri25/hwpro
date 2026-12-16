@@ -13,6 +13,7 @@ export const ERROR_CODES = [
   'BAD_ARGS', 'UNKNOWN_COMMAND', 'FORBIDDEN',
   'NOT_EDITABLE', 'BAD_POSITION', 'EDIT_FAILED', 'NO_ORIGINAL', 'WRITE_FAILED',
   'PART_LOCKED',
+  'PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -34,12 +35,31 @@ export type EditCmd =
   | { kind: 'DeleteRange'; from: TextPos; to: TextPos }
   | { kind: 'SplitParagraph'; at: TextPos }
   | { kind: 'JoinWithPrevious'; at: TextPos }
-  | { kind: 'ReplaceRange'; start: TextPos; end: TextPos; text: string; expect: string };
+  | { kind: 'ReplaceRange'; start: TextPos; end: TextPos; text: string; expect: string }
+  // ---- M3c 그림 넣기 (그림 명령은 `docEdit`의 cmds에 혼자 온다) ----
+  | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
+  | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
+  | { kind: 'DeletePicture'; target: PicRef };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 export interface Caret { pos: TextPos; rect: CaretRect | null }
-export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number }
+export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
+// ---- M3c 그림 넣기 ----
+export const PICTURE_MAX_BYTES = 20 * 1024 * 1024;
+export const PICTURES_PAGES_MAX = 8;
+export const HU_PER_PX = 75;
+export const PICTURE_MIN_PX = 8;
+export type PicFormat = 'png' | 'jpeg' | 'gif' | 'bmp';
+export type Placement = 'inline' | 'wrap' | 'front';
+export interface PicInfo { name: string; format: PicFormat; widthPx: number; heightPx: number; bytes: number }
+export interface PicRef { section: number; para: number; cell: CellStep[]; control: number }
+export interface PicItem {
+  at: PicRef; anchor: TextPos; page: number; x: number; y: number; width: number; height: number;
+  placement: Placement; z: number; natural: [number, number] | null; locked: boolean;
+}
+export interface PagePictures { docId: DocId; revision: number; pages: { page: number; pictures: PicItem[] }[] }
+export interface PicPutResult { put: PicInfo[]; failed: { name: string; code: ErrorCode }[] }
 // ---- M3b 찾기·바꾸기 ----
 export const FIND_MAX_MATCHES = 2000;
 export const FIND_RECTS_MAX = 64;
@@ -114,6 +134,9 @@ export interface Backend {
   // ---- M3b 찾기·바꾸기 ----
   docFind(docId: DocId, query: string): Promise<FindResult>;
   docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
+  // ---- M3c 그림 넣기 ----
+  picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo>; // base64로 바꿔 pic_put
+  docPictures(docId: DocId, pages: number[]): Promise<PagePictures>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -130,12 +153,15 @@ export interface Backend {
 
 const FORMATS: readonly string[] = ['hwp', 'hwpx', 'hwp3', 'hml'];
 const STAGES: readonly string[] = ['queued', 'reading', 'layout'];
+const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
+const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isUint = (v: unknown): v is number => isNum(v) && Number.isInteger(v) && v >= 0;
+const isInt = (v: unknown): v is number => isNum(v) && Number.isInteger(v);
 
 /** 키 집합이 `keys`와 정확히 같은가. */
 function hasExactKeys(v: Rec, keys: readonly string[]): boolean {
@@ -282,6 +308,24 @@ export function isTextPos(v: unknown): v is TextPos {
   );
 }
 
+function isPlacement(v: unknown): v is Placement {
+  return isStr(v) && PLACEMENTS.includes(v);
+}
+
+export function isPicRef(v: unknown): v is PicRef {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['section', 'para', 'cell', 'control']) &&
+    isUint(v.section) &&
+    isUint(v.para) &&
+    Array.isArray(v.cell) &&
+    v.cell.every(isCellStep) &&
+    isUint(v.control)
+  );
+}
+
+const isSizeHu = (v: unknown): v is number | null => v === null || isUint(v);
+
 export function isEditCmd(v: unknown): v is EditCmd {
   if (!isRec(v)) return false;
   switch (v.kind) {
@@ -300,6 +344,28 @@ export function isEditCmd(v: unknown): v is EditCmd {
         isStr(v.text) &&
         isStr(v.expect)
       );
+    case 'InsertPicture':
+      return (
+        hasExactKeys(v, ['kind', 'at', 'name', 'width', 'height', 'placement']) &&
+        isTextPos(v.at) &&
+        isStr(v.name) &&
+        isSizeHu(v.width) &&
+        isSizeHu(v.height) &&
+        isPlacement(v.placement)
+      );
+    case 'SetPicture':
+      return (
+        hasExactKeys(v, ['kind', 'target', 'width', 'height', 'natural', 'dx', 'dy', 'placement']) &&
+        isPicRef(v.target) &&
+        isSizeHu(v.width) &&
+        isSizeHu(v.height) &&
+        typeof v.natural === 'boolean' &&
+        isInt(v.dx) &&
+        isInt(v.dy) &&
+        (v.placement === null || isPlacement(v.placement))
+      );
+    case 'DeletePicture':
+      return hasExactKeys(v, ['kind', 'target']) && isPicRef(v.target);
     default:
       return false;
   }
@@ -328,11 +394,12 @@ export function isCaret(v: unknown): v is Caret {
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount']) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isCaret(v.caret) &&
-    isUint(v.pageCount)
+    isUint(v.pageCount) &&
+    (v.picture === null || isPicRef(v.picture))
   );
 }
 
@@ -443,5 +510,69 @@ export function isFileReport(v: unknown): v is FileReport {
     isUint(v.pageCount) &&
     Array.isArray(v.paragraphs) &&
     v.paragraphs.every(isStr)
+  );
+}
+
+// ---- M3c 그림 가드(모두 엄격) ----
+
+export function isPicInfo(v: unknown): v is PicInfo {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['name', 'format', 'widthPx', 'heightPx', 'bytes']) &&
+    isStr(v.name) &&
+    isStr(v.format) &&
+    PIC_FORMATS.includes(v.format) &&
+    isUint(v.widthPx) &&
+    isUint(v.heightPx) &&
+    isUint(v.bytes)
+  );
+}
+
+function isPicItem(v: unknown): v is PicItem {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked']) &&
+    isPicRef(v.at) &&
+    isTextPos(v.anchor) &&
+    isUint(v.page) &&
+    isNum(v.x) &&
+    isNum(v.y) &&
+    isNum(v.width) &&
+    isNum(v.height) &&
+    isPlacement(v.placement) &&
+    isInt(v.z) &&
+    (v.natural === null || (Array.isArray(v.natural) && v.natural.length === 2 && v.natural.every(isUint))) &&
+    typeof v.locked === 'boolean'
+  );
+}
+
+export function isPagePictures(v: unknown): v is PagePictures {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'pages']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    Array.isArray(v.pages) &&
+    v.pages.every(
+      (p) => isRec(p) && hasExactKeys(p, ['page', 'pictures']) && isUint(p.page) && Array.isArray(p.pictures) && p.pictures.every(isPicItem),
+    )
+  );
+}
+
+export function isPicPutResult(v: unknown): v is PicPutResult {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['put', 'failed']) &&
+    Array.isArray(v.put) &&
+    v.put.every(isPicInfo) &&
+    Array.isArray(v.failed) &&
+    v.failed.every(
+      (f) =>
+        isRec(f) &&
+        hasExactKeys(f, ['name', 'code']) &&
+        isStr(f.name) &&
+        isStr(f.code) &&
+        (ERROR_CODES as readonly string[]).includes(f.code),
+    )
   );
 }

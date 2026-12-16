@@ -18,6 +18,7 @@ pub mod find;
 pub mod history;
 pub mod journal;
 pub mod pages;
+pub(crate) mod picture;
 pub mod save;
 
 use std::fmt;
@@ -299,7 +300,7 @@ impl DocEngine {
             for cmd in &cmds[1..] {
                 edit::validate(&self.core, cmd)?;
             }
-            let last = edit::start_pos(cmds.last().unwrap_or(first)).clone();
+            let last = edit::start_pos(cmds.last().unwrap_or(first));
             return Ok(self.edit_result(last));
         }
         let base = self.ensure_base()?;
@@ -308,7 +309,7 @@ impl DocEngine {
         sections.sort_unstable();
         sections.dedup();
         let before = self.journal.snapshot(&sections);
-        let caret_before = edit::start_pos(first).clone();
+        let caret_before = edit::start_pos(first);
 
         self.begin_batch()?;
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
@@ -560,6 +561,7 @@ impl DocEngine {
             revision: self.revision,
             caret: Caret { pos, rect },
             page_count: self.page_count(),
+            picture: None,
         }
     }
 
@@ -714,7 +716,17 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
             v.push((at.clone(), Need::Whole));
             Ok(v)
         }
+        // 그림 명령(M3c)은 그 그림이 사는 최상위 문단 하나를 통째로 묻는다(칸 안 그림도 품은 최상위 문단으로).
+        // 단위가 통째로 열려 있을 때만 컨트롤이 늘거나 줄어 순번 짝이 어긋나지 않는다.
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
+            Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect())
+        }
     }
+}
+
+/// 칸 길을 떼고 최상위 문단의 처음 자리만 남긴다.
+fn top_para(p: &TextPos) -> TextPos {
+    TextPos { section: p.section, para: p.para, offset: 0, cell: vec![] }
 }
 
 /// 가장 안쪽 문단 번호(본문이면 최상위 문단, 칸이면 마지막 칸 단계의 문단).

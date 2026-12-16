@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { createBackend } from './backend';
 import { FakeBackend } from './backend.fake';
 import {
   ERROR_CODES,
@@ -20,6 +21,9 @@ import {
   isMoved,
   isPageSvg,
   isPagesInfo,
+  isPagePictures,
+  isPicInfo,
+  isPicPutResult,
   isSaveState,
   isSelection,
   isTextPos,
@@ -42,7 +46,10 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 5 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 8 && v.every(isEditCmd)],
+  ['pic_info', isPicInfo],
+  ['page_pictures', isPagePictures],
+  ['pic_put_result', isPicPutResult],
   ['find_result', isFindResult],
   ['find_rects', isFindRects],
   ['text_pos_cell', isTextPos],
@@ -164,7 +171,7 @@ describe('여분 필드', () => {
     expect(isCmdError({ code: 'NOT_READY' })).toBe(false);
   });
   test('PART_LOCKED(잠긴 문단)는 아는 오류 코드다', () => {
-    expect(ERROR_CODES.at(-1)).toBe('PART_LOCKED');
+    expect(ERROR_CODES.at(-4)).toBe('PART_LOCKED'); // 그 뒤는 M3c 그림 코드 셋
     expect(isCmdError({ code: 'PART_LOCKED', message: 'x' })).toBe(true);
   });
   test('오류 코드 계약: 코드 목록이 어긋나면 거절', () => {
@@ -223,8 +230,9 @@ describe('M2 편집·저장 타입', () => {
     expect(isCaret({ pos, rect })).toBe(true);
     expect(isCaret({ pos, rect: null })).toBe(true);
     expect(isCaret({ pos })).toBe(false);
-    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2 })).toBe(true);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2, picture: null })).toBe(true);
     expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null } })).toBe(false);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2 })).toBe(false); // picture 키가 없음
     const sel = { anchor: pos, focus: cellPos, rects: [{ page: 0, x: 1, y: 2, width: 3, height: 4 }] };
     expect(isSelection(sel)).toBe(true);
     expect(isSelection({ ...sel, rects: [{ page: 0, x: 1, y: 2, width: 3 }] })).toBe(false);
@@ -307,5 +315,98 @@ describe('찾기 계약', () => {
     const b = new FakeBackend();
     await expect(b.docFind('d1', 'a')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
     await expect(b.docFindRects('d1', [])).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+  });
+});
+
+describe('그림 계약', () => {
+  const find = (n: string) => files[Object.keys(files).find((p) => p.endsWith(`/${n}`)) as string] as any;
+  const pagePicturesJson = find('page_pictures.json');
+  const picPutResultJson = find('pic_put_result.json');
+  const editResultJson = find('edit_result.json');
+  const R = { section: 0, para: 3, cell: [], control: 0 };
+
+  test('picture contract files pass guards', () => {
+    expect(isPagePictures(pagePicturesJson)).toBe(true);
+    expect(isPicPutResult(picPutResultJson)).toBe(true);
+    expect(isPicInfo(find('pic_info.json'))).toBe(true);
+    expect(isEditCmd({ kind: 'SetPicture', target: R, width: null, height: null, natural: false, dx: 0, dy: 0 })).toBe(false); // placement 없음
+    expect(isEditCmd({ kind: 'SetPicture', target: R, width: null, height: null, natural: false, dx: 0, dy: -1500, placement: null })).toBe(true);
+    expect(isEditCmd({ kind: 'SetPicture', target: R, width: null, height: null, natural: false, dx: 0.5, dy: 0, placement: null })).toBe(false);
+    expect(isEditCmd({ kind: 'DeletePicture', target: R })).toBe(true);
+    expect(isEditCmd({ kind: 'DeletePicture', target: { ...R, control: -1 } })).toBe(false);
+    const at = { section: 0, para: 3, offset: 2, cell: [] };
+    expect(isEditCmd({ kind: 'InsertPicture', at, name: 'ab', width: null, height: null, placement: 'inline' })).toBe(true);
+    expect(isEditCmd({ kind: 'InsertPicture', at, name: 'ab', width: null, height: null, placement: 'behind' })).toBe(false);
+    expect(isEditResult({ ...editResultJson, picture: undefined })).toBe(false);
+    expect(isEditResult({ ...editResultJson, picture: R })).toBe(true);
+    expect(isEditResult({ ...editResultJson, picture: { ...R, control: 'x' } })).toBe(false);
+  });
+
+  test('그림 가드는 모양이 다르면 거절한다', () => {
+    const item = pagePicturesJson.pages[0].pictures[0];
+    const withItem = (it: unknown) => ({ ...pagePicturesJson, pages: [{ page: 0, pictures: [it] }] });
+    expect(isPagePictures(withItem({ ...item, natural: null }))).toBe(true);
+    expect(isPagePictures(withItem({ ...item, natural: [640] }))).toBe(false);
+    expect(isPagePictures(withItem({ ...item, placement: 'behind' }))).toBe(false);
+    expect(isPagePictures(withItem({ ...item, locked: 0 }))).toBe(false);
+    expect(isPagePictures(withItem({ ...item, z: 1.5 }))).toBe(false);
+    expect(isPagePictures(withItem({ ...item, extra: 1 }))).toBe(false);
+    expect(isPicPutResult({ put: [], failed: [{ name: 'a.webp', code: 'NOPE' }] })).toBe(false);
+    expect(isPicPutResult({ put: [], failed: [{ name: 'a.webp', code: 'PICTURE_FORMAT' }] })).toBe(true);
+    expect(isPicPutResult({ put: [] })).toBe(false);
+    expect(isPicInfo({ name: 'a', format: 'webp', widthPx: 1, heightPx: 1, bytes: 1 })).toBe(false);
+  });
+
+  test('오류 코드 목록에 그림 코드 셋이 끝에 있다', () => {
+    expect(ERROR_CODES).toHaveLength(27);
+    expect(ERROR_CODES.slice(-3)).toEqual(['PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE']);
+  });
+
+  test('가짜 백엔드의 새 메서드는 T8 전까지 NOT_READY', async () => {
+    const b = new FakeBackend();
+    await expect(b.picPut('d1', new Uint8Array([1]))).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.docPictures('d1', [0])).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.pictureDialog('d1')).resolves.toEqual({ put: [], failed: [] });
+    await expect(b.picturesFromDrop('d1', 1)).resolves.toEqual({ put: [], failed: [] });
+  });
+});
+
+describe('그림 백엔드 호출', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const stub = () => {
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ put: [], failed: [] }) };
+    });
+    return sent;
+  };
+  test('picPut sends base64', async () => {
+    const sent = stub();
+    await createBackend().picPut('d1', new Uint8Array([0x89, 0x50]));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url.endsWith('/cmd/pic_put')).toBe(true);
+    expect(sent[0].body).toEqual({ docId: 'd1', dataB64: 'iVA=' });
+  });
+  test('picPut은 큰 바이트도 풀어 보낸다', async () => {
+    const sent = stub();
+    const big = new Uint8Array(100_000).fill(0xff);
+    await createBackend().picPut('d1', big);
+    const b64 = (sent[0].body as { dataB64: string }).dataB64;
+    expect(b64.length).toBe(Math.ceil(100_000 / 3) * 4);
+    expect(atob(b64).length).toBe(100_000);
+  });
+  test('docPictures sends pages', async () => {
+    const sent = stub();
+    await createBackend().docPictures('d1', [0, 1]);
+    expect(sent[0].url.endsWith('/cmd/doc_pictures')).toBe(true);
+    expect(sent[0].body).toEqual({ docId: 'd1', pages: [0, 1] });
+  });
+  test('브라우저의 pictureDialog·picturesFromDrop은 빈 결과', async () => {
+    const sent = stub();
+    const b = createBackend();
+    await expect(b.pictureDialog('d1')).resolves.toEqual({ put: [], failed: [] });
+    await expect(b.picturesFromDrop('d1', 1)).resolves.toEqual({ put: [], failed: [] });
+    expect(sent).toHaveLength(0);
   });
 });

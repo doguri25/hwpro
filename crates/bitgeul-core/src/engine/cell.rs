@@ -94,7 +94,7 @@ fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPos) -> Resul
 
 /// 칸 안 명령의 위치 검사(모든 위치가 같은 칸, 범위 안). 틀리면 `BAD_POSITION`.
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
-    for p in super::edit::positions(cmd) {
+    for p in &super::edit::positions(cmd) {
         if p.cell.is_empty() {
             return Err(EngineError::bad_position());
         }
@@ -225,6 +225,10 @@ pub(crate) fn exec(
             }
             journal.cell_join(p);
             Ok(Applied { forward: cmd.clone(), undo, caret })
+        }
+        // 그림 명령은 칸 안이어도 `engine/picture.rs`(T3)가 실행한다. 여기까지 오지 않는다.
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
+            Err(EngineError::bad_position())
         }
     }
 }

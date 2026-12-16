@@ -20,8 +20,11 @@ import {
   type FindResult,
   type Motion,
   type Moved,
+  type PagePictures,
   type PageSvg,
   type PagesInfo,
+  type PicInfo,
+  type PicPutResult,
   type Selection,
   type TextPos,
 } from './protocol';
@@ -35,6 +38,11 @@ export type { AppInfo } from './protocol';
 export interface AppBackend extends Backend {
   /** 지금 저장하고 저장 상태가 가라앉을 때까지(핵심부 한도 15초) 기다린 요약. */
   docFlush(docId: DocId): Promise<DocSummary>;
+  // ---- M3c 그림 넣기 (경로를 다루는 Tauri 전용 명령) ----
+  /** 그림 고르기 창을 열어 고른 파일을 올린다. 브라우저는 `{ put: [], failed: [] }`(화면이 input 길을 쓴다). */
+  pictureDialog(docId: DocId): Promise<PicPutResult>;
+  /** Rust가 들고 있는 끌어 놓은 그림 묶음(`dropId`)을 올린다. 브라우저는 빈 결과. */
+  picturesFromDrop(docId: DocId, dropId: number): Promise<PicPutResult>;
 }
 
 const DEV_URL: string = import.meta.env.VITE_BITGEUL_DEV_URL ?? 'http://127.0.0.1:8787';
@@ -100,6 +108,18 @@ async function call<T>(name: string, args: unknown = null): Promise<T> {
   return body as T;
 }
 
+/** 바이트를 base64로. 20MB까지 한 번에 `fromCharCode`에 펼치지 않도록 덩어리로 나눈다. */
+function toBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+const EMPTY_PUT: PicPutResult = { put: [], failed: [] };
+
 export function createBackend(): AppBackend {
   return {
     appInfo: () => call<AppInfo>('app_info'),
@@ -135,6 +155,17 @@ export function createBackend(): AppBackend {
     docFindRects: (docId: DocId, ranges: FindRange[]) =>
       call<FindRects>('doc_find_rects', { docId, ranges }),
     docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
+    // ---- M3c 그림 넣기 ----
+    picPut: (docId: DocId, bytes: Uint8Array) => call<PicInfo>('pic_put', { docId, dataB64: toBase64(bytes) }),
+    docPictures: (docId: DocId, pages: number[]) => call<PagePictures>('doc_pictures', { docId, pages }),
+    pictureDialog: async (docId: DocId) => {
+      if (!isTauri()) return { ...EMPTY_PUT };
+      return invokeTauri<PicPutResult>('picture_dialog', { docId });
+    },
+    picturesFromDrop: async (docId: DocId, dropId: number) => {
+      if (!isTauri()) return { ...EMPTY_PUT };
+      return invokeTauri<PicPutResult>('pictures_from_drop', { docId, dropId });
+    },
     saveAsDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
       return invokeTauri<DocSummary | null>('save_as_dialog', { docId });

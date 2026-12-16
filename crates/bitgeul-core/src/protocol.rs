@@ -61,11 +61,18 @@ pub enum ErrorCode {
     WriteFailed,
     /// 고치려는 문단이 잠김(rhwp가 원본 서식대로 다시 쓰지 못하는 단위). 문서의 다른 부분은 고칠 수 있다.
     PartLocked,
+    // 그림 넣기(M3c)
+    /// 그림 형식을 읽을 수 없거나 PNG·JPG·GIF·BMP가 아님(머리가 깨졌거나 크기가 0·30,000px 초과 포함).
+    PictureFormat,
+    /// 그림 파일이 20MB(`PICTURE_MAX_BYTES`)를 넘음.
+    PictureTooLarge,
+    /// 그림을 넣으면 쪽을 그릴 수 없어 넣기를 되돌렸음.
+    PictureUnrenderable,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 24] = [
+    pub const ALL: [ErrorCode; 27] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -90,6 +97,9 @@ impl ErrorCode {
         ErrorCode::NoOriginal,
         ErrorCode::WriteFailed,
         ErrorCode::PartLocked,
+        ErrorCode::PictureFormat,
+        ErrorCode::PictureTooLarge,
+        ErrorCode::PictureUnrenderable,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -119,6 +129,9 @@ impl ErrorCode {
             ErrorCode::NoOriginal => 21,
             ErrorCode::WriteFailed => 22,
             ErrorCode::PartLocked => 23,
+            ErrorCode::PictureFormat => 24,
+            ErrorCode::PictureTooLarge => 25,
+            ErrorCode::PictureUnrenderable => 26,
         }
     }
 }
@@ -229,6 +242,11 @@ impl CmdError {
             ErrorCode::PartLocked => {
                 "이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다."
             }
+            ErrorCode::PictureFormat => {
+                "이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다."
+            }
+            ErrorCode::PictureTooLarge => "그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.",
+            ErrorCode::PictureUnrenderable => "이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -323,6 +341,155 @@ pub enum EditCmd {
     /// 한 문단 안 `[start, end)`를 `text`로 바꾼다. `expect`는 그 범위의 지금 글(어긋나면 BAD_POSITION).
     #[serde(rename_all = "camelCase")]
     ReplaceRange { start: TextPos, end: TextPos, text: String, expect: String },
+    /// `at` 글 자리에 그림 표의 `name`을 넣는다. 크기(HU)가 None이면 기본 크기. 그림 명령은 `cmds`에 혼자 온다.
+    #[serde(rename_all = "camelCase")]
+    InsertPicture {
+        at: TextPos,
+        name: PicName,
+        width: Option<u32>,
+        height: Option<u32>,
+        placement: Placement,
+    },
+    /// 크기(`width`·`height` 둘 다 또는 `natural`), 옮기기(`dx`·`dy` HU, 떠 있는 그림만), 배치를 한 번에.
+    #[serde(rename_all = "camelCase")]
+    SetPicture {
+        target: PicRef,
+        width: Option<u32>,
+        height: Option<u32>,
+        natural: bool,
+        dx: i32,
+        dy: i32,
+        placement: Option<Placement>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeletePicture { target: PicRef },
+}
+
+// ---- M3c 그림 넣기 ----
+
+/// 그림 하나의 최대 바이트(20MB).
+pub const PICTURE_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// 그림 한 변의 최대 픽셀.
+pub const PICTURE_MAX_SIDE_PX: u32 = 30_000;
+/// 그림 표가 되돌리기 기록 밖에서 남겨 두는 가장 최근 올린 그림 수.
+pub const PICTURE_STORE_SPARE: usize = 8;
+/// `doc_pictures` 한 번에 물을 수 있는 쪽 수.
+pub const PICTURES_PAGES_MAX: usize = 8;
+/// 1px(96dpi) = 75 HWPUNIT(1/7200인치).
+pub const HU_PER_PX: u32 = 75;
+/// 가장 작은 그림 한 변(8px).
+pub const PICTURE_MIN_HU: u32 = 600;
+
+/// 그림 표의 이름(바이트 SHA-256 16진 64글자).
+pub type PicName = String;
+
+/// 그림 형식. 확장자가 아니라 내용으로 가린다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PicFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Bmp,
+}
+
+/// 올린 그림의 정보.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicInfo {
+    pub name: PicName,
+    pub format: PicFormat,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub bytes: u64,
+}
+
+/// 그림 배치. `Inline` 글자처럼, `Wrap` 둘러싸기, `Front` 글 위에.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Placement {
+    Inline,
+    Wrap,
+    Front,
+}
+
+/// 그림 하나의 자리: 최상위 문단(`para`), 칸 길(`cell`, 본문이면 빈 것), 가장 안쪽 문단의 컨트롤 순번.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicRef {
+    pub section: u32,
+    pub para: u32,
+    pub cell: Vec<CellStep>,
+    pub control: u32,
+}
+
+/// `pic_put`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicPutArgs {
+    pub doc_id: DocId,
+    pub data_b64: String,
+}
+
+/// `doc_pictures`의 인자. `pages`는 0~8개.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicturesArgs {
+    pub doc_id: DocId,
+    pub pages: Vec<u32>,
+}
+
+/// 쪽 위 그림 하나. 쪽 px@96dpi.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicItem {
+    pub at: PicRef,
+    /// 그림 컨트롤의 글 자리(Esc 뒤 커서).
+    pub anchor: TextPos,
+    pub page: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub placement: Placement,
+    pub z: i32,
+    /// 원래 픽셀 크기(못 읽으면 None).
+    pub natural: Option<[u32; 2]>,
+    /// 고칠 수 없음(보기 전용 문서, 또는 그림이 사는 단위가 잠김).
+    pub locked: bool,
+}
+
+/// 한 쪽의 그림 목록.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagePics {
+    pub page: u32,
+    pub pictures: Vec<PicItem>,
+}
+
+/// `doc_pictures`의 결과.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagePictures {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub pages: Vec<PagePics>,
+}
+
+/// 올리지 못한 그림 하나. `name`은 파일 이름(경로 아님).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicPutFailure {
+    pub name: String,
+    pub code: ErrorCode,
+}
+
+/// 파일 고르기·끌어 놓기로 올린 결과.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicPutResult {
+    pub put: Vec<PicInfo>,
+    pub failed: Vec<PicPutFailure>,
 }
 
 /// 찾은 곳 목록의 상한. 넘으면 `truncated`이고 `total`은 실제 수.
@@ -414,6 +581,8 @@ pub struct EditResult {
     pub revision: u64,
     pub caret: Caret,
     pub page_count: u32,
+    /// 그림 명령이면 그 그림, 지우기·글 명령이면 None. JSON에는 늘 키가 있고 null일 수 있다.
+    pub picture: Option<PicRef>,
 }
 
 /// 선택 사각형 하나. 쪽 px@96dpi.

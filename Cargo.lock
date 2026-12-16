@@ -357,8 +357,10 @@ dependencies = [
 name = "bitgeul-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "cfb 0.16.0",
  "flate2",
+ "image",
  "libc",
  "rhwp",
  "serde",
