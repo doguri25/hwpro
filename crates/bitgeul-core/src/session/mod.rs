@@ -690,6 +690,17 @@ impl DocManager {
         self.call(id, None, Job::CacheStatsForTest)
     }
 
+    /// 시험용: 그 문서의 작업 스레드 안에서 엔진을 직접 만진다(기준을 바꿔 넣는 등). 돌아왔을 때 `f`는 끝나 있다.
+    #[cfg(any(test, feature = "testkit"))]
+    #[doc(hidden)]
+    pub fn engine_for_test(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut crate::engine::DocEngine) + Send + 'static,
+    ) -> Result<(), ErrorCode> {
+        self.call(id, None, |reply| Job::EngineForTest(Box::new(f), reply))
+    }
+
     /// 시험용: 그 문서의 작업 스레드를 붙잡는다. 돌아왔을 때 작업 스레드는 걸쇠 안에 있다.
     /// `WorkerLatch::release`나 걸쇠를 버리면 풀린다.
     #[cfg(any(test, feature = "testkit"))]

@@ -14,10 +14,10 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{compressed, cfb_streams, plain, unit_hash, unit_slices};
-use bitgeul_core::preserve::{text_walk, VERIFY_SLOT};
+use bitgeul_core::preserve::{text_walk, CaptureOptions, PreserveBase, UnitLock, VERIFY_SLOT};
 use bitgeul_core::protocol::{DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{all_locked_hwpx_fixture, hwp_fixture, locked_hwpx_fixture};
+use bitgeul_core::testkit::{all_locked_hwpx_fixture, hwp_fixture, inner_hwp_fixture, locked_hwpx_fixture};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -245,6 +245,47 @@ fn verify_failure_leaves_original_untouched() {
     assert_eq!(mtime_ns(&path), before_mtime, "수정 시각도 그대로");
     assert!(tmp_files(t.dir.path()).is_empty(), "임시 파일이 남지 않는다");
     assert!(!original_kept(&t.m, &id), "검증 전에 실패했으니 보관도 하지 않았다");
+}
+
+/// 단위 안 잠금 지도가 틀려(잠긴 칸을 열린 것으로 적음) 병합이 거절하면 저장은 `MergeFailed` 문제가 되고
+/// 받은 파일은 한 바이트도 바뀌지 않는다(M3a T8 검토 초점 3). 작업 스레드 안 엔진은 `engine_for_test`로 만진다.
+#[test]
+fn wrong_map_save_is_merge_failed_and_file_kept() {
+    let t = env();
+    let o = inner_hwp_fixture();
+    let path = t.dir.path().join("inner.hwp");
+    std::fs::write(&path, &o).unwrap();
+    let before = sha(&std::fs::read(&path).unwrap());
+    let before_mtime = mtime_ns(&path);
+    let id = t.open(&path);
+    t.m.engine_for_test(&id, |e| {
+        e.set_capture_options_for_test(CaptureOptions { inner: true, top_text: false, ext_payload: false });
+        let base = e.ensure_base_for_test().expect("기준");
+        let mut b: PreserveBase = (*base).clone();
+        let UnitLock::Inner(u) = &mut b.locks[0][1] else { panic!("단위 1이 Inner가 아님") };
+        // 칸 3 문단 0("칸4")은 참으로 잠겼다. 지도만 열린 것으로 바꿔 넣는다.
+        u.root.controls[0].as_mut().expect("표 지도").cells[3].paras[0].text = true;
+        e.replace_base_for_test(b);
+    })
+    .expect("엔진 만지기");
+    // 칸 3 문단 0에 글을 넣는다(틀린 지도라 고칠 때는 통과한다).
+    t.m.edit(
+        &id,
+        vec![EditCmd::InsertText {
+            at: TextPos {
+                section: 0,
+                para: 1,
+                offset: 0,
+                cell: vec![bitgeul_core::protocol::CellStep { control: 0, cell: 3, para: 0 }],
+            },
+            text: "가".into(),
+        }],
+    )
+    .expect("틀린 지도로는 고칠 때 통과");
+    assert_eq!(t.quiet_save(&id), SaveState::Problem { reason: SaveReason::MergeFailed });
+    assert_eq!(sha(&std::fs::read(&path).unwrap()), before, "받은 파일 바이트 그대로");
+    assert_eq!(mtime_ns(&path), before_mtime, "수정 시각도 그대로");
+    assert!(tmp_files(t.dir.path()).is_empty(), "임시 파일이 남지 않는다");
 }
 
 #[test]
