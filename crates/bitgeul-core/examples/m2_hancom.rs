@@ -79,7 +79,7 @@ fn run(input: &Path, out_dir: &Path) -> Result<(), String> {
         for (name, what, seg) in variants {
             let opt = PreserveOptions { edited_lineseg: seg, ..PreserveOptions::default() };
             let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &opt).map_err(|e| format!("{name}: {e}"))?;
-            let verified = verify(&out, &snap.r1, &snap.text, &snap.pictures).map(drop).map_err(|f| format!("{f:?}"));
+            let verified = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map(drop).map_err(|f| format!("{f:?}"));
             made.push(Made { name, what, bytes: out, pages_edit, verified });
         }
     }
@@ -97,7 +97,7 @@ fn run(input: &Path, out_dir: &Path) -> Result<(), String> {
         for (name, what, layout) in variants {
             let opt = PreserveOptions { layout, ..PreserveOptions::default() };
             let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &opt).map_err(|e| format!("{name}: {e}"))?;
-            let verified = verify(&out, &snap.r1, &snap.text, &snap.pictures).map(drop).map_err(|f| format!("{f:?}"));
+            let verified = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map(drop).map_err(|f| format!("{f:?}"));
             made.push(Made { name, what, bytes: out, pages_edit, verified });
         }
     }

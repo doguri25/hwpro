@@ -179,7 +179,7 @@ fn merge_verifies_every_spot_and_placement() {
             for spot in SPOTS {
                 for placement in PLACEMENTS {
                     let (out, snap, pages) = merge_case_with(&picture_fixture(hwpx), spot, placement, opt);
-                    let r = verify(&out, &snap.r1, &snap.text, &snap.pictures);
+                    let r = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes);
                     let what = format!("hwpx={hwpx} {spot:?}/{placement:?} inner={}", opt.inner);
                     assert!(r.is_ok(), "{what}: {r:?} (엔진 {pages}쪽)");
                     assert_eq!(r.unwrap().page_count, pages, "{what}");
@@ -229,7 +229,7 @@ fn hancom_like_case(spot: Spot, placement: Placement) -> Result<(), String> {
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
     assert!(tag_digests(&out).is_none(), "표지 스트림을 새로 만들지 않는다");
-    verify(&out, &snap.r1, &snap.text, &snap.pictures).map_err(|f| format!("검증 {f:?}"))?;
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|f| format!("검증 {f:?}"))?;
     let after = svgs(&mut DocEngine::open(&out).unwrap());
     if after.len() != before.len() {
         return Err(format!("쪽 수: 병합본 {}, 엔진 {}", after.len(), before.len()));
@@ -344,7 +344,7 @@ fn product_save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
     let snap = e.export_for_save().map_err(|err| format!("내보내기 {:?}", err.code))?;
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|err| format!("병합 {err:?}"))?;
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|f| format!("단위 검사 {f:?}"))?;
-    verify(&out, &snap.r1, &snap.text, &snap.pictures).map_err(|f| format!("검증 {f:?}"))?;
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|f| format!("검증 {f:?}"))?;
     Ok(out)
 }
 

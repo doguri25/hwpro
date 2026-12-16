@@ -77,7 +77,7 @@ fn save_with(e: &mut DocEngine, opt: &PreserveOptions) -> (SaveSnapshot, Vec<u8>
     let snap = e.export_for_save().expect("내보내기");
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, opt).expect("병합");
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
-    verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
     (snap, out)
 }
 
@@ -426,7 +426,7 @@ fn page_spanning_table_long_insert() {
     let (out, rep) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
     assert_eq!(rep.inner, 1);
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
-    match verify(&out, &snap.r1, &snap.text, &snap.pictures) {
+    match verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes) {
         Ok(_) | Err(VerifyFailure::PageCount { .. }) => {}
         Err(other) => panic!("검증: {other:?}"),
     }

@@ -540,7 +540,7 @@ fn same_value_format_then_other_edit_saves_like_plain_edit() {
         let snap = e.export_for_save().expect("내보내기");
         let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
         verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
-        verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+        verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
         out
     }
     let insert = EditCmd::InsertText { at: body(3, 0), text: "가".into() };

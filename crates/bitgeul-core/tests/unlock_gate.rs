@@ -670,7 +670,7 @@ fn attempt(o: &[u8], t: &Target, scenario: &str) -> Attempt {
         Err(other) => return done(Outcome::Other(format!("단위 검사 {other:?}"))),
     }
     let t2 = Instant::now();
-    let checked = verify(&out, &snap.r1, &snap.text, &snap.pictures);
+    let checked = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes);
     let t_verify = t2.elapsed().as_secs_f64() * 1000.0;
     let times = Some((t_merge, t_units, t_verify));
     let with = |outcome| Attempt { outcome, times, diag: None };

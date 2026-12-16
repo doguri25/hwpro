@@ -109,7 +109,7 @@ fn build(item: &Item, hwpx: bool) -> Result<Made, String> {
         made.result = format!("저장 거절(단위 검사): {f:?}");
         return Ok(made);
     }
-    match verify(&out, &snap.r1, &snap.text, &snap.pictures) {
+    match verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes) {
         Ok(r) => {
             made.result = format!("검증 통과(보존본 {}쪽, rhwp 저장본 {}쪽)", r.page_count, r.r1_page_count);
         }

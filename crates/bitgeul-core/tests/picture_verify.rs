@@ -71,26 +71,26 @@ fn verify_catches_wrong_picture_bytes() {
     e.apply(&[insert(5, 1, &name, Placement::Front)], 0).unwrap();
     let snap = e.export_for_save().unwrap();
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
-    verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
     // 다른 바이트: 하나의 지문을 바꾼다.
     let mut wrong = snap.pictures.clone();
     let last = wrong.len() - 1;
     wrong[last] = hash(&png_bytes(7, 7));
     assert_eq!(
-        verify(&out, &snap.r1, &snap.text, &wrong).unwrap_err(),
+        verify(&out, &snap.r1, &snap.text, &wrong, &snap.shapes).unwrap_err(),
         VerifyFailure::Pictures { index: last }
     );
     // 기대보다 그림이 하나 많음 / 적음.
     let mut short = snap.pictures.clone();
     short.pop();
     assert_eq!(
-        verify(&out, &snap.r1, &snap.text, &short).unwrap_err(),
+        verify(&out, &snap.r1, &snap.text, &short, &snap.shapes).unwrap_err(),
         VerifyFailure::Pictures { index: short.len() }
     );
     let mut long = snap.pictures.clone();
     long.push(hash(b"x"));
     assert_eq!(
-        verify(&out, &snap.r1, &snap.text, &long).unwrap_err(),
+        verify(&out, &snap.r1, &snap.text, &long, &snap.shapes).unwrap_err(),
         VerifyFailure::Pictures { index: snap.pictures.len() }
     );
 }
