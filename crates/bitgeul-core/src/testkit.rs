@@ -773,6 +773,8 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `edit-all-locked.hwpx`: 문단이 모두 잠긴 문서 — 첫 고침에서 보기만으로 바뀌는 장면.
 /// - `edit-inner.hwp`·`edit-inner.hwpx`: `inner_hwp_fixture()`·`inner_hwpx_fixture()` — 전에는 잠겼던 표 칸에 글을 넣는 장면
 ///   (문단 1 = 2×2 표, 칸 머리만 rhwp가 다르게 쓴다. 칸4만 참으로 잠겨 있다).
+/// - `format.hwp`·`format.hwpx`: `format_fixture(false/true)` — 글자·문단 모양 장면(표 칸 포함).
+/// - `format-locked.hwp`·`format-locked.hwpx`: `locked_format_fixture(false/true)` — 홀수 문단이 잠긴 문서(건너뛴 알림 장면).
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -783,6 +785,10 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("edit-all-locked.hwpx", all_locked_hwpx_fixture()),
         ("edit-inner.hwp", inner_hwp_fixture()),
         ("edit-inner.hwpx", inner_hwpx_fixture()),
+        ("format.hwp", format_fixture(false)),
+        ("format.hwpx", format_fixture(true)),
+        ("format-locked.hwp", locked_format_fixture(false)),
+        ("format-locked.hwpx", locked_format_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
