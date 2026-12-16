@@ -77,6 +77,9 @@ struct DocResult {
     skipped: Option<&'static str>,
     scenarios: Vec<Outcome>,
     roundtrip_diff: bool,
+    /// O에 `/RhwpLineSegTags`가 있음, 저장한 시나리오 가운데 그 스트림에 덧붙음이 있던 수.
+    tags_stream: bool,
+    tags_extended: usize,
     pyhwp: Option<&'static str>,
 }
 
@@ -238,23 +241,55 @@ fn run_scenario(
     Ok(Saved { out, r1: snap.r1, maps, text: snap.text, pictures: snap.pictures, mem_pages: e.page_count() })
 }
 
-/// 통과 기준 검사. `edited` 원본 문단(구역, 번호)은 단위 보존 검사에서 뺀다. 왕복 차이면 `Ok(true)`.
-fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<bool, String> {
-    let so = cfb_streams(o).map_err(|e| format!("O {e}"))?;
-    let sx = cfb_streams(&saved.out).map_err(|e| format!("출력 {e}"))?;
-    let (co, cx) = (compressed(&so).unwrap_or(false), compressed(&sx).unwrap_or(false));
-    // 새 스트림 없음, 레코드 아닌 스트림 같음.
+/// rhwp 줄 배치 표지 스트림(rhwp 0.9.2 `model/line_seg_tags.rs`: 머리 `RHWPLT01` 뒤에 구역 다이제스트(SHA-256)
+/// 32바이트씩). 보존 병합은 O에 이 스트림이 있으면 갈아 쓴 구역의 다이제스트를 O 바이트 뒤에 덧붙인다
+/// (`preserve/hwp.rs` `merge`).
+const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
+const LINE_SEG_TAG_LEN: usize = 32;
+
+/// 레코드 아닌 스트림(`/DocInfo`·`/BodyText/Section*` 말고): 새 스트림·빠진 스트림이 없고 모두 O와 바이트까지 같다.
+/// 예외 하나: O에 있던 `/RhwpLineSegTags`는 O 바이트로 시작하고, 늘어난 길이가 항목(32바이트)의 배수이며, 늘어난
+/// 항목 수가 갈아 쓴 구역 수(`rewritten`) 이하면 같다고 본다. 덧붙은 항목 수를 돌려준다.
+fn other_streams_same(
+    so: &BTreeMap<String, Vec<u8>>,
+    sx: &BTreeMap<String, Vec<u8>>,
+    rewritten: usize,
+) -> Result<usize, String> {
     if let Some(n) = sx.keys().find(|n| !so.contains_key(*n)) {
         return Err(format!("새 스트림({})", n.len()));
     }
     if so.keys().any(|n| !sx.contains_key(n)) {
         return Err("스트림이 빠짐".into());
     }
-    for (n, v) in &so {
-        if n != "/DocInfo" && !n.starts_with("/BodyText/Section") && &sx[n] != v {
-            return Err("레코드 아닌 스트림이 다름".into());
+    let mut added = 0;
+    for (n, v) in so {
+        if n == "/DocInfo" || n.starts_with("/BodyText/Section") || &sx[n] == v {
+            continue;
+        }
+        let tail = if n == LINE_SEG_TAGS { sx[n].strip_prefix(v.as_slice()) } else { None };
+        match tail.map(|t| (t.len() % LINE_SEG_TAG_LEN, t.len() / LINE_SEG_TAG_LEN)) {
+            Some((0, k)) if k <= rewritten => added += k,
+            _ => return Err("레코드 아닌 스트림이 다름".into()),
         }
     }
+    Ok(added)
+}
+
+/// 통과 기준 검사 결과: rhwp 왕복 차이, 표지 스트림에 덧붙은 항목 수.
+#[derive(Debug, Default, Clone, Copy)]
+struct Checked {
+    roundtrip: bool,
+    tags_added: usize,
+}
+
+/// 통과 기준 검사. `edited` 원본 문단(구역, 번호)은 단위 보존 검사에서 뺀다.
+fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<Checked, String> {
+    let so = cfb_streams(o).map_err(|e| format!("O {e}"))?;
+    let sx = cfb_streams(&saved.out).map_err(|e| format!("출력 {e}"))?;
+    let (co, cx) = (compressed(&so).unwrap_or(false), compressed(&sx).unwrap_or(false));
+    // 새 스트림 없음, 레코드 아닌 스트림 같음(표지 덧붙임만 예외).
+    let rewritten = so.iter().filter(|(n, v)| n.starts_with("/BodyText/Section") && sx.get(*n) != Some(v)).count();
+    let tags_added = other_streams_same(&so, &sx, rewritten)?;
     let di = |s, c| plain(s, "/DocInfo", c).map_err(|e| e.to_string());
     if di(&so, co)? != di(&sx, cx)? {
         return Err("DocInfo ≠ O".into());
@@ -286,11 +321,12 @@ fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<bool,
             }
         }
     }
-    match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
-        Ok(r) => Ok(r.r1_page_count != saved.mem_pages),
-        Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => Ok(true),
-        Err(f) => Err(format!("검증 {f:?}")),
-    }
+    let roundtrip = match verify(&saved.out, &saved.r1, &saved.text, &saved.pictures) {
+        Ok(r) => r.r1_page_count != saved.mem_pages,
+        Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => true,
+        Err(f) => return Err(format!("검증 {f:?}")),
+    };
+    Ok(Checked { roundtrip, tags_added })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -301,7 +337,7 @@ fn scenario(
     t: Target,
     other: Option<Target>,
     table: Option<(u32, u32, u32)>,
-) -> (Outcome, Option<Vec<u8>>, bool) {
+) -> (Outcome, Option<Vec<u8>>, Checked) {
     let s = t.sec;
     let p = t.para;
     let mut edited: BTreeSet<(u32, u32)> = [(s, p)].into();
@@ -317,7 +353,7 @@ fn scenario(
             run_scenario(o, hwpx, |e| e.apply(&[EditCmd::JoinWithPrevious { at: pos(s, p, 0) }], 0).map(|_| Some(())))
         }
         "칸 넣기" => {
-            let Some((ts, tp, ci)) = table else { return (Outcome::NoTarget, None, false) };
+            let Some((ts, tp, ci)) = table else { return (Outcome::NoTarget, None, Checked::default()) };
             edited = [(ts, tp)].into();
             let at = TextPos { section: ts, para: tp, offset: 0, cell: vec![CellStep { control: ci, cell: 0, para: 0 }] };
             run_scenario(o, hwpx, |e| e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).map(|_| Some(())))
@@ -356,11 +392,18 @@ fn scenario(
         }),
         _ => unreachable!(),
     };
+    let checked = |saved: &Saved| {
+        if hwpx {
+            check_hwpx(o, saved, &edited).map(|roundtrip| Checked { roundtrip, tags_added: 0 })
+        } else {
+            check(o, saved, &edited)
+        }
+    };
     match result {
-        Err(outcome) => (outcome, None, false),
-        Ok(saved) => match if hwpx { check_hwpx(o, &saved, &edited) } else { check(o, &saved, &edited) } {
-            Ok(roundtrip) => (Outcome::Pass, Some(saved.out), roundtrip),
-            Err(why) => (Outcome::Fail(why), None, false),
+        Err(outcome) => (outcome, None, Checked::default()),
+        Ok(saved) => match checked(&saved) {
+            Ok(c) => (Outcome::Pass, Some(saved.out), c),
+            Err(why) => (Outcome::Fail(why), None, Checked::default()),
         },
     }
 }
@@ -406,6 +449,7 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
         }
     };
     r.pages = e.page_count();
+    r.tags_stream = cfb_streams(&bytes).is_ok_and(|s| s.contains_key(LINE_SEG_TAGS));
     // 확장자와 실제 형식이 다를 수 있다(`.hwp` 이름의 hwpx). 검사는 실제 형식으로 한다.
     let hwpx = e.format() == DocFormat::Hwpx;
     if hwpx {
@@ -441,19 +485,21 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
     drop(e);
     let mut ten_out = None;
     for name in SCENARIOS {
-        let (outcome, out, roundtrip) = match (name, targets) {
-            ("잠긴 단위", _) => (locked_scenario(&bytes, locked), None, false),
+        let none = Checked::default();
+        let (outcome, out, c) = match (name, targets) {
+            ("잠긴 단위", _) => (locked_scenario(&bytes, locked), None, none),
             ("칸 넣기", _) => match (table, targets) {
                 (Pick::Found(tb), Pick::Found((t, o))) => scenario(&bytes, hwpx, name, t, o, Some(tb)),
                 (Pick::Found(tb), _) => scenario(&bytes, hwpx, name, Target { sec: 0, para: 1, len: 0 }, None, Some(tb)),
-                (Pick::AllLocked, _) => (Outcome::AllLocked, None, false),
-                (Pick::None, _) => (Outcome::NoTarget, None, false),
+                (Pick::AllLocked, _) => (Outcome::AllLocked, None, none),
+                (Pick::None, _) => (Outcome::NoTarget, None, none),
             },
             (_, Pick::Found((t, o))) => scenario(&bytes, hwpx, name, t, o, None),
-            (_, Pick::AllLocked) => (Outcome::AllLocked, None, false),
-            (_, Pick::None) => (Outcome::NoTarget, None, false),
+            (_, Pick::AllLocked) => (Outcome::AllLocked, None, none),
+            (_, Pick::None) => (Outcome::NoTarget, None, none),
         };
-        r.roundtrip_diff |= roundtrip;
+        r.roundtrip_diff |= c.roundtrip;
+        r.tags_extended += usize::from(c.tags_added > 0);
         if name == "명령 10개" {
             ten_out = out;
         }
@@ -605,6 +651,8 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
     let mut doc_pass = 0usize;
     let mut doc_fail = 0usize;
     let mut roundtrip_docs = 0usize;
+    // 표지 스트림이 있는 (건너뛰지 않은) 문서, 그 가운데 덧붙음이 있던 문서, 덧붙음이 있던 시나리오.
+    let (mut tags_docs, mut tags_ext_docs, mut tags_ext_scen) = (0usize, 0usize, 0usize);
     let mut per: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
     let mut pyhwp: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
@@ -672,6 +720,12 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
             roundtrip_docs += 1;
             line.push_str(" [rhwp 왕복 차이]");
         }
+        tags_docs += usize::from(r.tags_stream);
+        if r.tags_extended > 0 {
+            tags_ext_docs += 1;
+            tags_ext_scen += r.tags_extended;
+            line.push_str(&format!(" [표지 덧붙음 {}]", r.tags_extended));
+        }
         if let Some(p) = r.pyhwp {
             *pyhwp.entry(p).or_default() += 1;
             line.push_str(&format!(" pyhwp={p}"));
@@ -689,6 +743,7 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
     eprintln!("문서 통과 {doc_pass}, 문서 실패 {doc_fail}, 시간 초과 {doc_timeouts}, 패닉 {doc_panics}");
     eprintln!("건너뜀 {:?}", skipped);
     eprintln!("rhwp 왕복 차이 문서 {roundtrip_docs}");
+    eprintln!("표지 스트림 문서 {tags_docs}, tags_extended 문서 {tags_ext_docs}(시나리오 {tags_ext_scen})");
     for (name, m) in &per {
         eprintln!("  {name}: {m:?}");
     }
@@ -775,4 +830,53 @@ fn corpus_hwpx_gate() {
     }
     let failures = run_gate("HWPX 관문", docs, true, false);
     assert!(failures.is_empty(), "실패 {}건", failures.len());
+}
+
+/// 레코드 아닌 스트림 비교의 표지 예외(가짜 바이트).
+#[test]
+fn other_streams_line_seg_tags_exception() {
+    let tags = |n: u8| -> Vec<u8> {
+        let mut v = b"RHWPLT01".to_vec();
+        for k in 0..n {
+            v.extend([k; LINE_SEG_TAG_LEN]);
+        }
+        v
+    };
+    let o: BTreeMap<String, Vec<u8>> = [
+        ("/DocInfo".to_string(), vec![1]),
+        ("/BodyText/Section0".to_string(), vec![2]),
+        ("/FileHeader".to_string(), vec![3; 8]),
+        (LINE_SEG_TAGS.to_string(), tags(1)),
+    ]
+    .into();
+    let with = |name: &str, v: Vec<u8>| {
+        let mut x = o.clone();
+        x.insert(name.to_string(), v);
+        x
+    };
+    // 같음, 접두 + 항목 배수(갈아 쓴 구역 수 안).
+    assert_eq!(other_streams_same(&o, &o, 0), Ok(0));
+    assert_eq!(other_streams_same(&o, &with(LINE_SEG_TAGS, tags(2)), 1), Ok(1));
+    // 갈아 쓴 구역 수보다 많이 늘어남.
+    assert!(other_streams_same(&o, &with(LINE_SEG_TAGS, tags(3)), 1).is_err());
+    // 가운데 바이트가 바뀜.
+    let mut mid = tags(2);
+    mid[9] ^= 0xff;
+    assert!(other_streams_same(&o, &with(LINE_SEG_TAGS, mid), 1).is_err());
+    // 배수가 아닌 길이.
+    let mut odd = tags(2);
+    odd.pop();
+    assert!(other_streams_same(&o, &with(LINE_SEG_TAGS, odd), 1).is_err());
+    // 짧아짐.
+    assert!(other_streams_same(&o, &with(LINE_SEG_TAGS, tags(0)), 1).is_err());
+    // 다른 이름의 스트림이 길어짐(항목 배수라도).
+    let mut header = vec![3; 8];
+    header.extend([0; LINE_SEG_TAG_LEN]);
+    assert!(other_streams_same(&o, &with("/FileHeader", header), 1).is_err());
+    // 원본에 없던 표지 스트림이 생김.
+    let mut no_tags = o.clone();
+    no_tags.remove(LINE_SEG_TAGS);
+    assert!(other_streams_same(&no_tags, &o, 1).is_err());
+    // 표지 스트림이 빠짐.
+    assert!(other_streams_same(&o, &no_tags, 1).is_err());
 }
