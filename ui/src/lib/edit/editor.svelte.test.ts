@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, EditorSession } from './editor.svelte';
+import type { BackendError } from '../backend';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 
@@ -258,3 +259,94 @@ describe('EditorSession', () => {
     expect(fake.textOf(id)).toEqual(['zab']);
   });
 });
+
+describe('EditorSession: 고침 거절', () => {
+  function setupR(paras: string[]) {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', paras).docId;
+    const rejected: BackendError[] = [];
+    const s = new EditorSession(fake, id, () => {}, () => 0, (e) => rejected.push(e));
+    return { fake, id, s, rejected };
+  }
+
+  test('거절(EDIT_FAILED)은 error에 남기지 않고 알리며, 미리 보기를 치우고 이어서 편집된다', async () => {
+    const { fake, id, s, rejected } = setupR(['abc']);
+    s.dispatch({ kind: 'type', text: 'x' });
+    await s.idle();
+    s.setPaperRevision(0, s.revision);
+    expect(s.caret?.pos).toEqual(pos(0, 1));
+    fake.rejectNextEdit('EDIT_FAILED');
+    s.dispatch({ kind: 'type', text: 'y' });
+    await s.idle();
+    expect(rejected.length).toBe(1);
+    expect(rejected[0].code).toBe('EDIT_FAILED');
+    expect(rejected[0].message).toBe('이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.');
+    expect(s.error).toBeNull();
+    expect(s.preview).toBe('');
+    expect(fake.textOf(id)).toEqual(['xabc']);
+    // 커서는 문서 상태에 다시 맞춘다(doc_caret으로 사각형을 다시 묻는다).
+    expect(fake.calls.at(-1)?.name).toBe('doc_caret');
+    expect(s.caret?.pos).toEqual(pos(0, 1));
+    expect(s.caret?.rect).not.toBeNull();
+    s.dispatch({ kind: 'type', text: 'z' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['xzabc']);
+    expect(rejected.length).toBe(1);
+  });
+
+  test('조합 중 확정이 거절되면 조합 칸의 임시 글을 비운다', async () => {
+    const { fake, id, s, rejected } = setupR(['abc']);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    expect(fake.composingOf(id)?.text).toBe('하');
+    fake.rejectNextEdit('EDIT_FAILED');
+    s.dispatch({ kind: 'type', text: '하' });
+    await s.idle();
+    expect(rejected.length).toBe(1);
+    expect(fake.composingOf(id)).toBeNull();
+    expect(fake.textOf(id)).toEqual(['abc']);
+    expect(s.preview).toBe('');
+    expect(s.composing).toBe('');
+    s.dispatch({ kind: 'type', text: '한' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['한abc']);
+  });
+
+  test('선택 지우기가 거절되면 선택을 거두고 커서(focus)에서 이어서 친다', async () => {
+    const { fake, id, s, rejected } = setupR(['abcdef']);
+    place(s, 0, 1);
+    place(s, 0, 4, true);
+    await s.idle();
+    expect(s.hasSelection).toBe(true);
+    fake.rejectNextEdit('EDIT_FAILED');
+    s.dispatch({ kind: 'backspace' });
+    await s.idle();
+    expect(rejected.length).toBe(1);
+    expect(s.hasSelection).toBe(false);
+    expect(s.caret?.pos).toEqual(pos(0, 4));
+    s.dispatch({ kind: 'type', text: 'Q' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abcdQef']);
+  });
+
+  test('BAD_POSITION도 거절로 다룬다', async () => {
+    const { fake, s, rejected } = setupR(['abc']);
+    fake.rejectNextEdit('BAD_POSITION');
+    s.dispatch({ kind: 'enter' });
+    await s.idle();
+    expect(rejected.map((e) => e.code)).toEqual(['BAD_POSITION']);
+    expect(s.error).toBeNull();
+  });
+
+  test('치명 오류(ENGINE_GONE·ENGINE_PANIC·UNKNOWN_DOC)는 error에 남고 알리지 않는다', async () => {
+    for (const code of ['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC'] as const) {
+      const { fake, s, rejected } = setupR(['abc']);
+      fake.rejectNextEdit(code);
+      s.dispatch({ kind: 'type', text: 'y' });
+      await s.idle();
+      expect(s.error?.code).toBe(code);
+      expect(rejected.length).toBe(0);
+    }
+  });
+});
+

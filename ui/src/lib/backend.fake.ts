@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError } from './backend';
+import { BackendError, type AppBackend } from './backend';
 import type {
   AlterOp,
   AppInfo,
@@ -8,6 +8,7 @@ import type {
   CaretRect,
   CmdError,
   DocId,
+  ErrorCode,
   DocStatus,
   DocSummary,
   EditCmd,
@@ -92,7 +93,7 @@ const MESSAGES = {
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
 
-export class FakeBackend implements Backend {
+export class FakeBackend implements AppBackend {
   /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
   calls: { name: string; args: unknown }[] = [];
   /** 편집·질의(doc_edit, doc_undo, doc_redo, doc_compose, doc_hit, doc_caret, doc_select, doc_move, doc_text) 중 지금 끝나지 않은 요청 수. */
@@ -101,6 +102,12 @@ export class FakeBackend implements Backend {
   inFlightMax = 0;
 
   private latencyMs = 0;
+  /** 다음 doc_edit 하나를 이 code로 거절한다(문서는 그대로). */
+  private editRejects: ErrorCode[] = [];
+  /** doc_flush가 남길 저장 상태(없으면 고치는 중·저장 중 → 저장됨). */
+  private flushOutcomes = new Map<DocId, SaveState>();
+  /** 다음 doc_flush 하나를 이 code로 실패시킨다. */
+  private flushRejects = new Map<DocId, ErrorCode>();
 
   private clock: () => number;
   private entries: Entry[] = [];
@@ -172,6 +179,21 @@ export class FakeBackend implements Backend {
 
   setSaveState(docId: DocId, s: SaveState): void {
     this.model(docId).save = s;
+  }
+
+  /** 다음 doc_edit 하나를 `code`로 거절한다(문서·조합 칸은 그대로). */
+  rejectNextEdit(code: ErrorCode): void {
+    this.editRejects.push(code);
+  }
+
+  /** doc_flush가 남길 저장 상태를 정한다. */
+  setFlushOutcome(docId: DocId, s: SaveState): void {
+    this.flushOutcomes.set(docId, s);
+  }
+
+  /** 다음 doc_flush 하나를 `code`로 실패시킨다. */
+  rejectNextFlush(docId: DocId, code: ErrorCode): void {
+    this.flushRejects.set(docId, code);
   }
 
   setOriginalKept(docId: DocId, v: boolean): void {
@@ -456,6 +478,8 @@ export class FakeBackend implements Backend {
 
   async docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult> {
     return this.request('doc_edit', { docId, cmds }, docId, (e, m) => {
+      const reject = this.editRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
       if (cmds.length === 0) throw fail('EDIT_FAILED');
       const work = [...m.paragraphs];
       let caret = at0(0, 0);
@@ -628,6 +652,24 @@ export class FakeBackend implements Backend {
     m.redo = [];
     m.revision = 0;
     m.save = { state: 'saved' };
+    return this.summary(e, false);
+  }
+
+  async docFlush(docId: DocId): Promise<DocSummary> {
+    this.record('doc_flush', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const reject = this.flushRejects.get(docId);
+    if (reject) {
+      this.flushRejects.delete(docId);
+      throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
+    }
+    const e = this.find(docId);
+    const m = e.model;
+    if (m && this.status(e).state === 'ready' && m.compose === null) {
+      const out = this.flushOutcomes.get(docId);
+      if (out) m.save = out;
+      else if (m.save.state === 'pending' || m.save.state === 'saving') m.save = { state: 'saved' };
+    }
     return this.summary(e, false);
   }
 

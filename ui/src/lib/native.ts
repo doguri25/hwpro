@@ -1,12 +1,34 @@
 // 앱 껍데기(Tauri)와 만나는 곳. 브라우저(개발 서버·Playwright)에서는 모두 빈 구현이다.
 // 화면부는 파일 경로를 다루지 않는다: 끌어 놓기 경로는 Rust가 받아 문서를 열고, 여기서는 "위에 있는가"만 듣는다.
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { DocSummary } from './protocol';
 
 /** Rust가 문서를 만들었을 때(끌어 놓기·실행 인자·두 번째 실행·macOS 열기) 오는 이벤트. */
 export const DOCS_ADDED = 'bitgeul://docs-added';
+
+/**
+ * 앱을 끝내려는데(창 닫기·끝내기) 저장할 곳 필요·문제인 문서가 있어 Rust가 끝내기를 멈췄을 때 오는 이벤트.
+ * 페이로드: `{ docs: [{ docId, name }] }`(연 순서).
+ */
+export const EXIT_BLOCKED = 'bitgeul://exit-blocked';
+
+export interface ExitBlocked {
+  docs: { docId: string; name: string }[];
+}
+
+/** 끝내기가 멈췄을 때 알린다. 브라우저에서는 아무 일도 없다. 해제 함수를 돌려준다. */
+export function onExitBlocked(cb: (p: ExitBlocked) => void): () => void {
+  if (!isTauri()) return () => {};
+  return subscribe(() => listen<ExitBlocked>(EXIT_BLOCKED, (ev) => cb(ev.payload)));
+}
+
+/** "저장하지 않고 끝내기": Rust가 확인 표시를 세우고 앱을 끝낸다. 브라우저에서는 아무 일도 없다. */
+export async function confirmExit(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('exit_confirmed');
+}
 
 /** 끌어 놓기 이벤트 종류가 "창 위에 있음"인지. 알 수 없는 종류는 null(바꾸지 않음). */
 export function hoverOf(type: string): boolean | null {

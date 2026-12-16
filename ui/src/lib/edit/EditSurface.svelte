@@ -63,6 +63,25 @@
     }
   }
 
+  /** 입력기가 조합 중이면 확정하게 한다(입력칸에서 초점을 뺐다가 돌려준다. 확정 글은 compositionend로 들어온다). */
+  export function commitComposition(): void {
+    if (!ime.composing || !ta) return;
+    ta.blur();
+    ta.focus({ preventScroll: true });
+  }
+
+  /**
+   * 글쇠. 한글 입력 상태에서는 Ctrl/Cmd를 누른 글쇠도 `keyCode` 229('Process')로 올 수 있다. 상태 기계는 229를
+   * 입력기 몫으로 버리므로, 조합 중이 아니고 Ctrl/Cmd가 눌린 229는 곧바로 글쇠 의도로 읽는다(글자는 e.code로).
+   */
+  function onkeydown(e: KeyboardEvent): void {
+    if (!e.isComposing && !ime.composing && e.keyCode === 229 && (e.ctrlKey || e.metaKey)) {
+      run({ o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
+      return;
+    }
+    feed({ t: 'keydown', key: e.key, keyCode: e.keyCode, isComposing: e.isComposing }, e);
+  }
+
   function oninput(e: Event): void {
     const { inputType, isComposing } = e as unknown as InputEvent;
     feed({ t: 'input', inputType, isComposing }, e);
@@ -175,7 +194,7 @@
   oncompositionend={(e) => feed({ t: 'compositionend', data: e.data }, e)}
   onbeforeinput={(e) => feed({ t: 'beforeinput', inputType: e.inputType, data: e.data, isComposing: e.isComposing }, e)}
   oninput={oninput}
-  onkeydown={(e) => feed({ t: 'keydown', key: e.key, keyCode: e.keyCode, isComposing: e.isComposing }, e)}
+  {onkeydown}
   onpaste={(e) => feed({ t: 'paste', text: clipboardText(e) }, e)}
   oncopy={(e) => onclip(e, false)}
   oncut={(e) => onclip(e, true)}

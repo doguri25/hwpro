@@ -1,12 +1,13 @@
 // 글쇠 → 편집 의도. 창 단축키(keys.ts: Mod+W/O/숫자/확대, Ctrl+Tab)는 null로 둬서 위로 올려 보낸다.
+import { shortcutLetter } from '../keys';
 import type { Motion } from '../protocol';
 import type { Intent } from './intentQueue';
 
-type KeyEv = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
+type KeyEv = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { code?: string };
 
 const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
-/** Mod는 맥이면 Cmd, 아니면 Ctrl. 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻. */
+/** Mod는 맥이면 Cmd, 아니면 Ctrl(Mod+S 지금 저장도 창 단축키라 null). 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻. */
 export function editIntent(e: KeyEv, isMac: boolean): Intent | 'copy' | null {
   if (e.altKey) return null;
   const mod = isMac ? e.metaKey : e.ctrlKey;
@@ -29,8 +30,8 @@ export function editIntent(e: KeyEv, isMac: boolean): Intent | 'copy' | null {
 
   if (key === 'Home') return { kind: 'move', motion: 'docStart', extend: shiftKey };
   if (key === 'End') return { kind: 'move', motion: 'docEnd', extend: shiftKey };
-  if (key.length !== 1) return null;
-  switch (key.toLowerCase()) {
+  // 한글 입력 상태에서는 key가 자모·'Process'로 온다. 글자는 shortcutLetter로 읽는다(창 단축키와 같은 규칙).
+  switch (shortcutLetter(e)) {
     case 'z': return shiftKey ? { kind: 'redo' } : { kind: 'undo' };
     case 'y': return !isMac && !shiftKey ? { kind: 'redo' } : null;
     case 'c': return shiftKey ? null : 'copy';

@@ -18,6 +18,7 @@
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
   import type { Backend, ErrorCode, PageBox } from '../protocol';
+  import type { BackendError } from '../backend';
   import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
@@ -33,6 +34,7 @@
     onview,
     onpageerror,
     onEdited,
+    onEditRejected,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -40,7 +42,9 @@
     /** 쪽을 그리다 난 오류의 코드. 엔진이 죽은 오류면 위쪽이 문서 상태를 다시 물어 탭을 실패로 바꾼다. */
     onpageerror?: (code: ErrorCode) => void;
     /** 편집으로 문서가 바뀔 때마다(커서 이동·선택·조합 갱신은 아님). 위쪽이 저장 상태를 "고치는 중"으로 둔다. */
-    onEdited?: () => void;
+    onEdited?: (revision: number) => void;
+    /** 고침이 거절됐을 때(문서는 그대로, 핵심부 문구가 든 오류). 위쪽이 알림을 띄운다. */
+    onEditRejected?: (e: BackendError) => void;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -139,8 +143,8 @@
           () => {},
         );
       }
-      if (edited) onEdited?.();
-    });
+      if (edited) onEdited?.(rev);
+    }, undefined, (e) => onEditRejected?.(e));
     editor = s;
     // 처음 커서는 문서 처음. 세션 상태를 읽으므로 이 효과가 그것에 매이지 않게 한다.
     untrack(() => s.dispatch({ kind: 'move', motion: 'docStart', extend: false }));
@@ -152,6 +156,20 @@
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
   export function editSession(): EditorSession | null { return editor; }
+
+  let surface = $state<ReturnType<typeof EditSurface>>();
+
+  /** 저장·닫기 전에: 입력기 조합을 확정하게 하고 편집 대기 줄이 빌 때까지 기다린다. */
+  export async function settle(): Promise<void> {
+    surface?.commitComposition();
+    await editor?.idle();
+  }
+
+  // 편집 쪽의 치명 오류(엔진이 멈춤·문서가 없어짐)는 쪽 오류와 같은 길로 올려 탭을 실패 카드로 바꾸게 한다.
+  $effect(() => {
+    const code = editor?.error?.code;
+    if (code === 'ENGINE_GONE' || code === 'ENGINE_PANIC' || code === 'UNKNOWN_DOC') untrack(() => onpageerror?.(code));
+  });
 
   // 커서가 화면 밖이면 따라 넘긴다. 처음 놓인 커서는 보던 자리를 지키려고 넘기지 않는다.
   let revealArmed = false;
@@ -350,7 +368,7 @@
         preview={editor.preview}
         showCaret={!editor.hasSelection && editFocused}
       />
-      <EditSurface {editor} {backend} docId={tab.docId} {places} {scroller} {isMac} bind:focused={editFocused} />
+      <EditSurface bind:this={surface} {editor} {backend} docId={tab.docId} {places} {scroller} {isMac} bind:focused={editFocused} />
     {/if}
   </div>
 </div>

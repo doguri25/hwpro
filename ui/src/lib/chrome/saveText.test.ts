@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import type { DocStatus, SaveState } from '../protocol';
 import { NOT_EDITABLE_TEXT, SAVE_REASON_TEXT, SAVE_STATE_LABEL } from '../protocol';
-import { attentionNotice, cardLines, pillStatus } from './saveText';
+import { attentionNotice, cardLines, closeLines, exitNames, pillStatus } from './saveText';
 
 function ready(save: SaveState, over: Partial<{ editable: boolean; reason: 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | null; originalKept: boolean }> = {}): DocStatus {
   return {
@@ -82,5 +82,37 @@ describe('attentionNotice', () => {
   });
   test('같은 종류 안에서 이유가 바뀌면 다시 낸다', () => {
     expect(attentionNotice(loc, ready({ state: 'needsLocation', reason: 'READ_ONLY' }), 'a.hwp')).not.toBeNull();
+  });
+});
+
+describe('closeLines: 닫기 확인 카드', () => {
+  test('저장할 곳 필요: 이유 + 사라집니다, 다른 곳에 저장 권함', () => {
+    const c = closeLines(ready({ state: 'needsLocation', reason: 'READ_ONLY' }), false);
+    expect(c.title).toBe('저장되지 않은 고침이 있습니다');
+    expect(c.detail).toBe(`${SAVE_REASON_TEXT.READ_ONLY} 닫으면 고친 내용이 사라집니다.`);
+    expect(c.canSaveAs).toBe(true);
+  });
+  test('문제: 쓰기 실패만 다른 곳에 저장을 권한다', () => {
+    expect(closeLines(ready({ state: 'problem', reason: 'WRITE_FAILED' }), false).canSaveAs).toBe(true);
+    const v = closeLines(ready({ state: 'problem', reason: 'VERIFY_FAILED' }), false);
+    expect(v.canSaveAs).toBe(false);
+    expect(v.detail).toBe(`${SAVE_REASON_TEXT.VERIFY_FAILED} 닫으면 고친 내용이 사라집니다.`);
+  });
+  test('시간이 넘었거나 아직 고치는 중·저장 중이면 "아직 끝나지 않았습니다"', () => {
+    for (const s of [ready({ state: 'pending' }), ready({ state: 'saving' })]) {
+      const c = closeLines(s, true);
+      expect(c.detail).toBe('저장이 아직 끝나지 않았습니다. 닫으면 고친 내용이 사라질 수 있습니다.');
+      expect(c.canSaveAs).toBe(false);
+    }
+    // 시간 넘김 표시가 없어도 고치는 중이면 같은 문구(이유가 없다).
+    expect(closeLines(ready({ state: 'pending' }), false).detail).toBe('저장이 아직 끝나지 않았습니다. 닫으면 고친 내용이 사라질 수 있습니다.');
+  });
+});
+
+describe('exitNames: 끝내기 확인 카드의 이름 줄', () => {
+  test('셋까지는 모두, 넘으면 외 N개', () => {
+    expect(exitNames(['a.hwp'])).toBe('a.hwp');
+    expect(exitNames(['a.hwp', 'b.hwp', 'c.hwp'])).toBe('a.hwp, b.hwp, c.hwp');
+    expect(exitNames(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c 외 2개');
   });
 });

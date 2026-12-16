@@ -46,3 +46,28 @@ export function attentionNotice(prev: DocStatus | undefined, next: DocStatus, na
   if (key(prev) === key(next)) return null;
   return `${name}: ${SAVE_STATE_LABEL[next.save.state]}. ${reasonOf(next.save) ?? ''}`.trim();
 }
+
+export interface CloseLines {
+  title: string;
+  detail: string;
+  canSaveAs: boolean;
+}
+
+/**
+ * 저장 안 된 고침이 있는 탭을 닫으려 할 때의 확인 카드. `timedOut`이면(또는 아직 고치는 중·저장 중이면)
+ * 이유 대신 "저장이 아직 끝나지 않았습니다."와 "사라질 수 있습니다."를 쓴다. 다른 곳에 저장은 `cardLines`와 같은 조건.
+ */
+export function closeLines(s: DocStatus, timedOut: boolean): CloseLines {
+  const title = '저장되지 않은 고침이 있습니다';
+  const reason = s.state === 'ready' ? reasonOf(s.save) : null;
+  if (timedOut || reason === null) {
+    return { title, detail: '저장이 아직 끝나지 않았습니다. 닫으면 고친 내용이 사라질 수 있습니다.', canSaveAs: false };
+  }
+  return { title, detail: `${reason} 닫으면 고친 내용이 사라집니다.`, canSaveAs: cardLines(s).canSaveAs };
+}
+
+/** 끝내기 확인 카드의 문서 이름 줄: 셋까지, 넘으면 "외 N개". */
+export function exitNames(names: string[]): string {
+  const shown = names.slice(0, 3).join(', ');
+  return names.length > 3 ? `${shown} 외 ${names.length - 3}개` : shown;
+}

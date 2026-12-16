@@ -577,3 +577,146 @@ fn archive_failure_writes_nothing() {
     assert_eq!(std::fs::read(&path).unwrap(), original());
     assert!(tmp_files(t.dir.path()).is_empty());
 }
+
+// ---------- 지금 저장(doc_flush, T18a) ----------
+
+/// flush는 조용한 시간을 기다리지 않고 바로 저장한다(시계를 움직이지 않는다).
+#[test]
+fn flush_saves_without_waiting_quiet() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "지금 ");
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert_eq!(s.doc_id, id);
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, .. }), "{s:?}");
+    assert_eq!(file_text(&path)[0], format!("지금 {FIRST}"));
+    assert!(tmp_files(t.dir.path()).is_empty());
+}
+
+/// 읽기 전용 자리: 저장할 곳 필요를 답하고 파일은 그대로. 같은 수정 번호에서 다시 불러도 다시 해 보지 않는다.
+#[test]
+fn flush_reports_needs_location() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = env();
+    let path = t.copy("ro.hwp");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침");
+    let want = SaveState::NeedsLocation { reason: SaveReason::ReadOnly };
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { save, .. } if save == want), "{s:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    let n = t.m.exports_requested_for_test();
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { save, .. } if save == want), "{s:?}");
+    assert_eq!(t.m.exports_requested_for_test(), n, "일정 스레드도 다시 청하지 않는다");
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+}
+
+#[test]
+fn flush_clean_doc_returns_at_once() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, revision: 0, .. }), "{s:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "고친 것이 없으면 쓰지 않는다");
+    assert!(!original_kept(&t.m, &id), "보관도 하지 않는다");
+}
+
+#[test]
+fn flush_unknown_doc() {
+    let t = env();
+    assert_eq!(t.m.flush("d999", LONG).unwrap_err(), ErrorCode::UnknownDoc);
+}
+
+/// 보기 전용(지금은 hwpx)·여는 중·열지 못한 문서는 지금 요약을 바로 준다.
+#[test]
+fn flush_view_only_doc_returns_status() {
+    let t = env();
+    let p = t.dir.path().join("x.hwpx");
+    std::fs::write(&p, bitgeul_core::testkit::hwpx_fixture(1)).unwrap();
+    let id = t.open(&p);
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(
+        matches!(&s.status, DocStatus::Ready { editable, save: SaveState::Saved, .. } if !editable.editable),
+        "{s:?}"
+    );
+
+    let bad = t.dir.path().join("garbage.hwp");
+    std::fs::write(&bad, b"hello").unwrap();
+    let id = t.m.open_path(&bad).doc_id;
+    t.m.wait_settled(&id, LONG).unwrap();
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Failed { .. }), "{s:?}");
+}
+
+/// 조합 중이면 저장하지 못한 채 기다리지 않고 지금 상태(고치는 중)를 답한다.
+#[test]
+fn flush_while_composing_returns_pending_at_once() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "가");
+    t.m.compose(&id, pos(0, 1), "나".into()).unwrap();
+    let started = std::time::Instant::now();
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(started.elapsed() < LONG / 2, "한도까지 기다리지 않는다");
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Pending, .. }), "{s:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+}
+
+/// flush가 저장됨을 답한 뒤 닫고 다시 열면 고친 글이 있다.
+#[test]
+fn flush_then_close_keeps_text() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "남김 ");
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, .. }), "{s:?}");
+    t.m.close(&id).unwrap();
+    t.m.join_closed_for_test();
+    let id2 = t.open(&path);
+    let want = format!("남김 {FIRST}");
+    assert_eq!(t.m.text(&id2, pos(0, 0), pos(0, want.chars().count() as u32)).unwrap(), want);
+}
+
+/// 저장 중(검증 앞에 붙잡힘)에 flush를 부르면 그 저장이 끝나기를 기다린다. 한도가 지나면 그때 상태를 준다.
+#[test]
+fn flush_waits_for_save_in_flight_and_honours_timeout() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "하나");
+    let slot = VERIFY_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let s = t.m.flush(&id, SHORT).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saving, .. }), "한도가 지나면 저장 중: {s:?}");
+    drop(slot);
+    let s = t.m.flush(&id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, .. }), "{s:?}");
+    assert_eq!(file_text(&path)[0], format!("하나{FIRST}"));
+}
+
+/// 끝내기 전 확인용: 준비된 문서 가운데 저장할 곳 필요·문제인 것만.
+#[test]
+fn at_risk_lists_attention_docs() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = env();
+    let ok = t.copy("ok.hwp");
+    let ro = t.copy("ro.hwp");
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let a = t.open(&ok);
+    let b = t.open(&ro);
+    assert!(t.m.at_risk().is_empty());
+    t.insert(&a, 0, 0, "가");
+    t.insert(&b, 0, 0, "나");
+    assert!(t.m.at_risk().is_empty(), "고치는 중은 위험으로 치지 않는다(끝내기가 먼저 저장한다)");
+    assert!(t.m.flush_all(LONG));
+    let risky = t.m.at_risk();
+    assert_eq!(risky.len(), 1, "{risky:?}");
+    assert_eq!(risky[0].doc_id, b);
+    assert_eq!(risky[0].name, "ro.hwp");
+}
