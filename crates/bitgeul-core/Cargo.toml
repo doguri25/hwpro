@@ -104,3 +104,23 @@ required-features = ["testkit"]
 [[example]]
 name = "find_perf"
 required-features = ["testkit"]
+
+[[test]]
+name = "inner_locks"
+required-features = ["testkit"]
+
+[[test]]
+name = "inner_edit"
+required-features = ["testkit"]
+
+[[test]]
+name = "inner_hwp"
+required-features = ["testkit"]
+
+[[test]]
+name = "inner_hwpx"
+required-features = ["testkit"]
+
+[[test]]
+name = "inner_verify"
+required-features = ["testkit"]

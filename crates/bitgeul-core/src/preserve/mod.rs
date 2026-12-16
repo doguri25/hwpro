@@ -7,7 +7,11 @@
 
 pub mod hwp;
 pub mod hwpx;
+mod inner_hwp;
+mod inner_hwpx;
+pub mod locks;
 pub mod records;
+mod unit_check;
 pub mod verify;
 
 use std::fmt;
@@ -16,8 +20,13 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::engine::journal::EditJournal;
+use crate::protocol::CellStep;
 
-pub use verify::{text_walk, verify, VerifyFailure, VerifyReport, VERIFY_SLOT};
+pub use locks::{
+    CaptureOptions, CellLock, CtrlShape, InnerUnit, ModelShape, Need, ParaLock, ParaShape, TableLock, UnitLock,
+};
+pub(crate) use locks::UnitAt;
+pub use verify::{text_walk, verify, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
 
 /// 보존 병합의 원본 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,9 +57,12 @@ pub struct PreserveBase {
     /// R0'의 머리 정보: hwp는 풀린 DocInfo 레코드 스트림(레코드 맞추기에 쓴다),
     /// hwpx는 `Contents/header.xml` 바이트(R1의 것과 같아야 저장한다).
     pub docinfo_r0: Vec<u8>,
-    /// 구역마다 O 단위마다 잠김 여부(rhwp가 그 단위를 충실히 다시 쓰지 못하거나, 저장이 거절할 참조를 가짐).
-    /// 잠긴 단위는 고칠 수 없고, 병합이 그 단위를 R1 단위로 바꾸거나 빼려 하면 `Locked`로 거절한다.
-    pub locked: Vec<Vec<bool>>,
+    /// 구역마다 O 단위마다 잠금(rhwp가 그 단위를 충실히 다시 쓰지 못하거나, 저장이 거절할 참조를 가지면 `Locked`).
+    /// `Locked` 단위는 고칠 수 없고, 병합이 그 단위를 R1 단위로 바꾸거나 빼려 하면 `Locked`로 거절한다.
+    /// `Inner` 단위는 머리를 원본 그대로 두고 지도가 연 칸 문단만 고친다(M3a).
+    pub locks: Vec<Vec<UnitLock>>,
+    /// 이 기준을 만든 선택지.
+    pub options: CaptureOptions,
     /// 구역마다 문단 단위 수(hwp: 앞쪽 PARA_HEADER 단위, hwpx: 모든 단위). 문단 번호 `i < paras[k]`가 단위 `i`다.
     pub paras: Vec<usize>,
 }
@@ -62,38 +74,85 @@ impl fmt::Debug for PreserveBase {
             .field("orig_len", &self.orig.len())
             .field("sections", &self.sections.iter().map(Vec::len).collect::<Vec<_>>())
             .field("docinfo_r0_len", &self.docinfo_r0.len())
-            .field("locked", &self.locked.iter().map(|v| v.iter().filter(|l| **l).count()).collect::<Vec<_>>())
+            .field(
+                "locked",
+                &self.locks.iter().map(|v| v.iter().filter(|l| matches!(l, UnitLock::Locked)).count()).collect::<Vec<_>>(),
+            )
+            .field(
+                "inner",
+                &self.locks.iter().map(|v| v.iter().filter(|l| matches!(l, UnitLock::Inner(_))).count()).collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
 
+/// 모르는 번호가 돌려받는 잠금.
+static LOCKED: UnitLock = UnitLock::Locked;
+
 impl PreserveBase {
-    /// O와 R0' 바이트(`engine::base::capture_r0`)로 기준을 만든다: R0' 단위 해시와, O 단위마다 잠김 여부.
-    /// O와 R0'의 구역 수나 어느 구역의 단위 수가 다르면 오류(짝을 지을 수 없다). 패닉하지 않는다.
+    /// M2와 같다: `capture_with(format, orig, r0, None, CaptureOptions::OFF)`.
     pub fn capture(format: BaseFormat, orig: Arc<[u8]>, r0: &[u8]) -> Result<PreserveBase, PreserveError> {
+        Self::capture_with(format, orig, r0, None, CaptureOptions::OFF)
+    }
+
+    /// O와 R0' 바이트(`engine::base::capture_r0`)로 기준을 만든다: R0' 단위 해시와, O 단위마다 잠금.
+    /// O와 R0'의 구역 수나 어느 구역의 단위 수가 다르면 오류(짝을 지을 수 없다). 패닉하지 않는다.
+    /// `model`(R0'를 만든 모형의 모양)이 None이면 순번 짝을 못 지으므로 `Inner`가 생기지 않는다.
+    pub fn capture_with(
+        format: BaseFormat,
+        orig: Arc<[u8]>,
+        r0: &[u8],
+        model: Option<&ModelShape>,
+        opt: CaptureOptions,
+    ) -> Result<PreserveBase, PreserveError> {
         let orig_sha256: [u8; 32] = Sha256::digest(&orig[..]).into();
         let o = orig.clone();
+        // 단위 안 지도는 T3가 만든다(그때까지 `Inner`는 생기지 않는다).
+        let _ = (model, opt);
         let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
             BaseFormat::Hwp => hwp::capture(&o, r0),
             BaseFormat::Hwpx => hwpx::capture(&o, r0),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
-        let Captured { sections, docinfo_r0, locked, paras } = captured;
-        Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0, locked, paras })
+        let Captured { sections, docinfo_r0, locks, paras } = captured;
+        Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0, locks, options: opt, paras })
     }
 
-    /// 구역 `section`의 원본 문단 `para`가 잠겼는가. 모르는 번호(구역·문단 밖)는 잠긴 것으로 본다.
-    pub fn is_locked(&self, section: u32, para: u32) -> bool {
+    /// 구역 `section`의 원본 문단 `para`의 잠금. 모르는 번호(구역·문단 밖)는 `&UnitLock::Locked`.
+    pub fn unit_lock(&self, section: u32, para: u32) -> &UnitLock {
         let (s, p) = (section as usize, para as usize);
-        match (self.locked.get(s), self.paras.get(s)) {
-            (Some(l), Some(n)) if p < *n => l.get(p).copied().unwrap_or(true),
-            _ => true,
+        match (self.locks.get(s), self.paras.get(s)) {
+            (Some(l), Some(n)) if p < *n => l.get(p).unwrap_or(&LOCKED),
+            _ => &LOCKED,
         }
     }
 
-    /// 문단 단위가 하나도 고칠 수 없는가(모두 잠김이거나 문단이 없음).
+    /// 단위가 통째로 열려 있는가(M3c: 이 문단에 새 컨트롤을 넣어도 되는가).
+    pub fn unit_open(&self, section: u32, para: u32) -> bool {
+        matches!(self.unit_lock(section, para), UnitLock::Open)
+    }
+
+    /// 원본 자리 하나가 잠겼는가. `para`·`cell`은 원본 번호. Open → false, Locked·모르는 번호 → true,
+    /// Inner → 지도를 따라 내려가 `text`/`whole`의 반대(길 중간 `None`이나 범위 밖은 true).
+    pub fn lock_at(&self, section: u32, para: u32, cell: &[CellStep], need: Need) -> bool {
+        self.unit_lock(section, para).locked_at(cell, need)
+    }
+
+    /// 고칠 수 있는 곳이 하나도 없다(Open 단위 없음, Inner의 `text`도 모두 거짓. 문단이 없어도 참).
     pub fn all_locked(&self) -> bool {
-        self.locked.iter().zip(&self.paras).all(|(l, n)| l.iter().take(*n).all(|x| *x))
+        self.locks.iter().zip(&self.paras).all(|(l, n)| l.iter().take(*n).all(|x| !x.editable()))
+    }
+
+    /// `Inner` 단위가 들고 있는 R0' 바이트 합(측정).
+    pub fn inner_r0_bytes(&self) -> usize {
+        self.locks
+            .iter()
+            .flatten()
+            .map(|l| match l {
+                UnitLock::Inner(u) => u.r0.len(),
+                _ => 0,
+            })
+            .sum()
     }
 }
 
@@ -101,7 +160,7 @@ impl PreserveBase {
 pub(crate) struct Captured {
     pub sections: Vec<Vec<UnitHash>>,
     pub docinfo_r0: Vec<u8>,
-    pub locked: Vec<Vec<bool>>,
+    pub locks: Vec<Vec<UnitLock>>,
     pub paras: Vec<usize>,
 }
 
@@ -146,6 +205,8 @@ pub struct MergeReport {
     pub docinfo_original: bool,
     /// R1에만 있어 뺀 스트림(`/RhwpLineSegTags` 등).
     pub dropped_streams: Vec<String>,
+    /// 단위 안 병합(`Inner`)으로 쓴 단위 수.
+    pub inner: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +223,9 @@ pub enum PreserveError {
     Unsupported,
     /// 잠긴 O 단위(`PreserveBase::locked`)를 R1 단위로 바꾸거나 빼야 하는 병합(이중 안전, 고칠 때 이미 막는다).
     Locked { section: u32 },
+    /// 단위 안 병합의 마디 규칙이 받지 않음(저장은 MergeFailed). `why`는 고정 글: "자기 부분", "자식 모양",
+    /// "나눔·합침 자리", "목록 지도", "캡션", "덧붙은 값", "조각 고치기", "나무".
+    InnerConflict { section: u32, why: &'static str },
 }
 
 impl fmt::Display for PreserveError {
@@ -173,6 +237,9 @@ impl fmt::Display for PreserveError {
             PreserveError::HeaderChanged => write!(f, "보존 병합: 문서 정보가 맞출 수 없게 바뀜"),
             PreserveError::Unsupported => write!(f, "보존 병합: 지원하지 않는 문서"),
             PreserveError::Locked { section } => write!(f, "보존 병합: 구역 {section}의 잠긴 단위를 바꾸려 함"),
+            PreserveError::InnerConflict { section, why } => {
+                write!(f, "보존 병합: 구역 {section}의 단위 안 병합을 받지 않음({why})")
+            }
         }
     }
 }

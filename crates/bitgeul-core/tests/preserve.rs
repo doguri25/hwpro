@@ -16,11 +16,14 @@ use bitgeul_core::preserve::records::{
     TAG_PARA_LINE_SEG,
 };
 use bitgeul_core::preserve::{
-    merge, verify, BaseFormat, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError,
-    PreserveOptions, VerifyFailure,
+    merge, verify, BaseFormat, CaptureOptions, CellLock, CtrlShape, EditedLineSeg, InnerUnit, LayoutPolicy,
+    MergeReport, ModelShape, Need, ParaLock, PreserveBase, PreserveError, PreserveOptions, TableLock, UnitLock,
+    VerifyFailure,
 };
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{edit_fixture, locked_hwp_fixture, EditFixture};
+use bitgeul_core::testkit::{
+    edit_fixture, hwp_fixture, locked_hwp_fixture, locked_hwpx_fixture, EditFixture,
+};
 
 // ---- 도구 ----
 
@@ -723,8 +726,8 @@ fn locked_hwp_paragraph_is_refused_and_kept() {
         assert_eq!(locked_code(&mut e, &cmds), ErrorCode::PartLocked, "{cmds:?}");
     }
     let base = e.base_for_test().expect("기준");
-    assert_eq!(base.locked[0].iter().filter(|l| **l).count(), 1);
-    assert!(base.locked[0][1]);
+    assert_eq!(base.locks[0].iter().filter(|l| !matches!(l, UnitLock::Open)).count(), 1);
+    assert!(!base.unit_open(0, 1));
     // 조합도 막는다.
     assert_eq!(e.compose(&pos(1, 0), "가").unwrap_err().code, ErrorCode::PartLocked);
     assert!(!e.is_composing());
@@ -765,4 +768,111 @@ fn locked_hwp_unit_rewrite_is_refused_by_merge() {
     let snap = e.export_for_save().unwrap();
     let got = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
     assert_eq!(got.unwrap_err(), PreserveError::Locked { section: 0 });
+}
+
+// ---- M3a T1: 단위 잠금 지도 규약 ----
+
+fn step(control: u32, cell: u32, para: u32) -> CellStep {
+    CellStep { control, cell, para }
+}
+
+/// 문서를 한 번 고쳐 R0'를 얻는다(문단 0 앞에 글을 넣는다. 잠긴 문서도 문단 0은 열려 있다).
+fn r0_of(bytes: &[u8]) -> Vec<u8> {
+    let mut e = open(bytes);
+    e.keep_r0_for_test();
+    e.apply(&[insert(pos(0, 0), "가")], 0).unwrap();
+    e.r0_for_test().expect("R0'").to_vec()
+}
+
+#[test]
+fn capture_with_off_equals_capture() {
+    for (fmt, o) in [
+        (BaseFormat::Hwp, hwp_fixture(2)),
+        (BaseFormat::Hwp, locked_hwp_fixture()),
+        (BaseFormat::Hwpx, locked_hwpx_fixture()),
+    ] {
+        let r0 = r0_of(&o);
+        let orig: Arc<[u8]> = Arc::from(&o[..]);
+        let a = PreserveBase::capture(fmt, orig.clone(), &r0).unwrap();
+        let b = PreserveBase::capture_with(fmt, orig, &r0, None, CaptureOptions::OFF).unwrap();
+        assert_eq!(a.locks, b.locks);
+        assert_eq!(a.sections, b.sections);
+        assert_eq!(a.paras, b.paras);
+        assert_eq!(a.options, CaptureOptions::OFF);
+        assert_eq!(b.inner_r0_bytes(), 0);
+        assert!(a.locks.iter().flatten().all(|l| !matches!(l, UnitLock::Inner(_))));
+    }
+    let o = locked_hwp_fixture();
+    let lb = PreserveBase::capture(BaseFormat::Hwp, Arc::from(&o[..]), &r0_of(&o)).unwrap();
+    assert!(matches!(lb.unit_lock(0, 1), UnitLock::Locked));
+    assert!(matches!(lb.unit_lock(0, 0), UnitLock::Open));
+    assert!(matches!(lb.unit_lock(7, 0), UnitLock::Locked), "모르는 번호는 잠김");
+    assert_eq!(lb.inner_r0_bytes(), 0);
+    let ox = locked_hwpx_fixture();
+    let xb = PreserveBase::capture(BaseFormat::Hwpx, Arc::from(&ox[..]), &r0_of(&ox)).unwrap();
+    assert!(matches!(xb.unit_lock(0, 1), UnitLock::Locked));
+}
+
+fn base_of(o: &[u8], fmt: BaseFormat) -> PreserveBase {
+    PreserveBase::capture(fmt, Arc::from(o), &r0_of(o)).unwrap()
+}
+
+#[test]
+fn lock_at_on_open_and_locked_units() {
+    let o = locked_hwp_fixture();
+    let b = base_of(&o, BaseFormat::Hwp);
+    assert!(!b.lock_at(0, 0, &[], Need::Text) && !b.lock_at(0, 0, &[], Need::Whole));
+    assert!(!b.lock_at(0, 0, &[step(0, 0, 0)], Need::Text), "Open 단위 안은 어디든 열림");
+    assert!(b.lock_at(0, 1, &[], Need::Text) && b.lock_at(9, 0, &[], Need::Text) && b.lock_at(0, 999, &[], Need::Text));
+    assert!(b.unit_open(0, 0) && !b.unit_open(0, 1) && !b.unit_open(9, 0));
+    assert!(!b.all_locked());
+}
+
+#[test]
+fn lock_at_walks_inner_map() {
+    let o = hwp_fixture(1);
+    let mut b = base_of(&o, BaseFormat::Hwp);
+    let open_p = ParaLock { text: true, whole: false, controls: Vec::new() };
+    let locked_p = ParaLock::default();
+    let root = ParaLock {
+        text: false,
+        whole: false,
+        controls: vec![
+            None,
+            Some(TableLock { tree: 0, cells: vec![CellLock { tree: 0, paras: vec![open_p, locked_p] }] }),
+        ],
+    };
+    b.locks[0][0] = UnitLock::Inner(Box::new(InnerUnit { r0: Box::from(&b"x"[..]), root }));
+    for u in 1..b.locks[0].len() {
+        b.locks[0][u] = UnitLock::Locked;
+    }
+    assert!(!b.lock_at(0, 0, &[step(1, 0, 0)], Need::Text));
+    assert!(b.lock_at(0, 0, &[step(1, 0, 1)], Need::Text));
+    assert!(b.lock_at(0, 0, &[step(0, 0, 0)], Need::Text), "짝 없는 컨트롤");
+    assert!(b.lock_at(0, 0, &[step(1, 5, 0)], Need::Text), "범위 밖 칸");
+    assert!(b.lock_at(0, 0, &[step(1, 0, 0)], Need::Whole), "open은 whole이 아님");
+    assert!(b.lock_at(0, 0, &[], Need::Text), "뿌리 글은 top_text 없이는 잠김");
+    assert!(!b.unit_open(0, 0), "Inner는 통째로 열린 것이 아님");
+    assert!(!b.all_locked(), "열린 칸 글이 있다");
+    assert_eq!(b.inner_r0_bytes(), 1);
+}
+
+#[test]
+fn model_shape_of_table_fixture() {
+    let e = open(&edit_fixture(EditFixture::Table));
+    let m = ModelShape::of(e.core_for_test());
+    assert_eq!(m.sections.len(), 1);
+    let paras = &m.sections[0];
+    assert_eq!(paras.len(), 3);
+    let CtrlShape::Table { cells } = &paras[1].controls[0] else { panic!("표 문단의 컨트롤 0은 표") };
+    assert_eq!(cells.len(), 4);
+    assert_eq!(cells[0].len(), 3, "칸 0은 문단 3");
+    assert!(matches!(cells[0][1].controls[0], CtrlShape::Table { .. }), "칸 0 문단 1의 안쪽 표");
+    assert!(matches!(&cells[0][1].controls[0], CtrlShape::Table { cells } if cells.len() == 1));
+    assert!(paras[0].controls.iter().all(|c| matches!(c, CtrlShape::Other)));
+}
+
+#[test]
+fn inner_conflict_message_is_korean() {
+    assert!(PreserveError::InnerConflict { section: 0, why: "자식 모양" }.to_string().contains("자식 모양"));
 }

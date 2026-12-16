@@ -30,7 +30,13 @@ pub enum VerifyFailure {
     PageCount { preserved: u32, r1: u32 },
     /// `index`번째 글(`text_walk` 순서)이 다름. 글 수가 다르면 짧은 쪽 길이.
     Text { index: usize },
+    /// 병합한 단위의 나무 모양이 R1과 다름, hwp LIST_HEADER 문단 수 ≠ 실제 수, 레코드 level 열이 틀림.
+    Structure { section: u32, unit: u32 },
+    /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치 말고), 또는 잠긴 단위가 O가 아님.
+    Outside { section: u32, unit: u32 },
 }
+
+pub use super::unit_check::verify_units;
 
 /// 최상위 문단 글, 그 문단의 표 칸 글(재귀)을 문서 순서로.
 pub fn text_walk(core: &DocumentCore) -> Vec<String> {

@@ -155,7 +155,7 @@ fn measure_doc(o: Vec<u8>, hwpx: bool) -> DocOutcome {
         let n = base.paras.get(k).copied().unwrap_or(0);
         for (i, kind) in ks.iter().take(n).enumerate() {
             d.count[*kind].0 += 1;
-            if base.locked[k][i] {
+            if !base.unit_open(k as u32, i as u32) {
                 d.count[*kind].1 += 1;
             }
         }
@@ -244,7 +244,7 @@ fn latency(o: &[u8]) -> Option<(f64, f64, u32)> {
     let pages = probe.page_count();
     let at = (0..base.paras.len() as u32)
         .flat_map(|s| (0..base.paras[s as usize] as u32).map(move |p| (s, p)))
-        .find(|(s, p)| !base.is_locked(*s, *p))?;
+        .find(|(s, p)| base.unit_open(*s, *p))?;
     drop(probe);
     let fmt = match DocEngine::open(o).ok()?.format() {
         DocFormat::Hwpx => BaseFormat::Hwpx,

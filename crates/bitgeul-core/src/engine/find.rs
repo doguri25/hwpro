@@ -15,6 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::edit::{control_inside, range_text};
 use super::{DocEngine, EngineError};
+use crate::preserve::Need;
 use crate::protocol::{CellStep, ErrorCode, FindMatch, FindRange, FindRects, FindResult, TextPos, FIND_MAX_MATCHES};
 
 /// 대소문자 접기. 소문자가 글자 하나면 그것, 아니면 `c` 그대로(접은 열의 번호가 원래 스칼라 번호와 같다).
@@ -184,7 +185,7 @@ impl DocEngine {
             .map(|f| {
                 let locked = match &base {
                     None => true,
-                    Some(b) => f.over_control || (!self.skips_locks() && self.pos_locked(b, &f.start)),
+                    Some(b) => f.over_control || (!self.skips_locks() && self.pos_locked(b, &f.start, Need::Text)),
                 };
                 let (page, last_page) = match starts {
                     Some(s) => page_hint(s, (f.start.section, f.start.para)),

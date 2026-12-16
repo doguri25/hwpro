@@ -37,7 +37,7 @@ pub use journal::{EditJournal, JournalSnapshot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
-use crate::preserve::{self, BaseFormat, PreserveBase, PreserveError};
+use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError};
 use crate::protocol::{
     Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     TextPos,
@@ -52,6 +52,18 @@ pub const MAX_PAGE_SVG_BYTES: usize = 32 * 1024 * 1024;
 
 /// hwpx 문서를 고칠 수 있는가(T10b에서 켬). 끄면 hwpx는 다시 `HWPX_NOT_READY`로 보기만 된다(끄는 스위치).
 pub const HWPX_EDITABLE: bool = true;
+
+/// 단위 안 병합(M3a). 끄면 M2와 같다(rhwp가 다르게 쓰는 단위는 통째로 잠김). T11 관문을 통과하면 true.
+pub const INNER_UNITS: bool = false;
+/// ② 개체를 품은 최상위 문단 글. T9에서 true(`INNER_UNITS`가 켜졌을 때만 뜻이 있다).
+pub const INNER_TOP_TEXT: bool = false;
+/// ③ hwp 확장 컨트롤 덧붙은 값. T10 자기 관문을 통과하면 true.
+pub const INNER_EXT_PAYLOAD: bool = false;
+
+/// 기준을 만들 때 쓰는 선택지(위 세 상수).
+pub fn capture_options() -> CaptureOptions {
+    CaptureOptions { inner: INNER_UNITS, top_text: INNER_TOP_TEXT, ext_payload: INNER_EXT_PAYLOAD }
+}
 
 pub struct DocEngine {
     core: DocumentCore,
@@ -68,6 +80,8 @@ pub struct DocEngine {
     /// 수정 번호. 열 때 0, 문서가 바뀔 때마다 +1(`after_change`).
     revision: u64,
     journal: EditJournal,
+    /// 기준을 만들 때 쓰는 선택지(`capture_options()`. 시험이 `set_capture_options_for_test`로 바꾼다).
+    capture_opts: CaptureOptions,
     /// 시험용: 기준을 만들 때 쓴 R0' 바이트(`keep_r0_for_test`를 불렀을 때만 남긴다. 제품에서는 늘 버린다).
     #[cfg(feature = "testkit")]
     r0: Option<Vec<u8>>,
@@ -138,6 +152,7 @@ impl DocEngine {
             original: bytes,
             revision: 0,
             journal: EditJournal::new(section_count),
+            capture_opts: capture_options(),
             #[cfg(feature = "testkit")]
             r0: None,
             #[cfg(feature = "testkit")]
@@ -465,7 +480,9 @@ impl DocEngine {
             DocFormat::Hwp3 | DocFormat::Hml => return Err(EngineError::not_editable()),
         };
         let r0 = base::capture_r0(&mut self.core, self.format)?;
-        let built = PreserveBase::capture(base_format, self.original.clone(), &r0)
+        // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).
+        let model = self.capture_opts.inner.then(|| ModelShape::of(&self.core));
+        let built = PreserveBase::capture_with(base_format, self.original.clone(), &r0, model.as_ref(), self.capture_opts)
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
         #[cfg(feature = "testkit")]
         if self.keep_r0 && self.r0.is_none() {
@@ -487,7 +504,7 @@ impl DocEngine {
         let (section, paras) = touched_paras(cmd);
         for p in paras {
             let pos = TextPos { section, para: p, offset: 0, cell: Vec::new() };
-            if self.pos_locked(base, &pos) {
+            if self.pos_locked(base, &pos, Need::Text) {
                 // 오류에는 원본 번호를 싣는다(지도 밖 번호면 지금 번호).
                 let o = self.orig_para(section, p).ok().flatten().unwrap_or(p);
                 return Err(EngineError::part_locked(section, o));
@@ -496,14 +513,14 @@ impl DocEngine {
         Ok(())
     }
 
-    /// 자리 하나를 지금 고칠 수 없는가(잠긴 원본 단위). 칸 자리는 품은 최상위 문단으로 본다.
+    /// 자리 하나를 지금 고칠 수 없는가(잠긴 원본 단위). 칸 자리는 품은 최상위 문단으로 본다(칸 길은 T5가 따라간다).
     /// 편집 지도로 원본 번호를 찾고(새 문단은 잠기지 않음), 지도 밖 번호는 잠김으로 본다.
     /// 잠금 알갱이를 바꾸는 작업은 이 함수 속만 바꾼다.
-    pub(crate) fn pos_locked(&self, base: &PreserveBase, pos: &TextPos) -> bool {
+    pub(crate) fn pos_locked(&self, base: &PreserveBase, pos: &TextPos, need: Need) -> bool {
         match self.orig_para(pos.section, pos.para) {
             Err(()) => true,
             Ok(None) => false,
-            Ok(Some(o)) => base.is_locked(pos.section, o),
+            Ok(Some(o)) => base.lock_at(pos.section, o, &[], need),
         }
     }
 
@@ -559,7 +576,22 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn pos_locked_for_test(&mut self, pos: &TextPos) -> Result<bool, EngineError> {
         let base = self.ensure_base_for_test()?;
-        Ok(self.pos_locked(&base, pos))
+        Ok(self.pos_locked(&base, pos, Need::Text))
+    }
+
+    /// 시험용: 병합 기준을 만든 뒤 자리 하나가 `need`만큼 열려 있지 않은가.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn pos_need_locked_for_test(&mut self, pos: &TextPos, need: Need) -> Result<bool, EngineError> {
+        let base = self.ensure_base_for_test()?;
+        Ok(self.pos_locked(&base, pos, need))
+    }
+
+    /// 시험용: 기준을 만들 때 쓸 선택지를 정한다(기준을 만들기 전에만 뜻이 있다).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn set_capture_options_for_test(&mut self, opt: CaptureOptions) {
+        self.capture_opts = opt;
     }
 
     /// 시험용: 기준을 만들 때 쓴 R0' 바이트(`keep_r0_for_test`를 먼저 불렀을 때만).

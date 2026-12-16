@@ -718,6 +718,11 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
             return Problem(SaveReason::MergeFailed);
         }
     };
+    // 병합본의 단위 검사(파일을 쓰기 전). 단위 안 병합이 고친 곳 밖을 건드리지 않았는지 한 번 더 본다.
+    if let Err(f) = preserve::verify_units(&snap.base, &bytes, &snap.r1, &snap.journal) {
+        eprintln!("빛글: 병합본 단위 검사 실패: {f:?}");
+        return Problem(SaveReason::VerifyFailed);
+    }
     let staged = match fsio::stage(&target, &bytes) {
         Ok(s) => s,
         Err(StageError::ReadOnly) => return NeedsLocation(SaveReason::ReadOnly),
