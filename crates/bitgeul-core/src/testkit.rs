@@ -892,12 +892,36 @@ fn build_format() -> DocumentCore {
 ///
 /// 스타일·글자 모양은 rhwp 빈 문서 그대로다(스타일 목록은 빈 문서 서식 것: 바탕글·본문·개요 1… 와 글자 스타일).
 pub fn format_fixture(hwpx: bool) -> Vec<u8> {
-    let doc = build_format();
+    format_fixture_with(hwpx, false)
+}
+
+/// `format_fixture`와 같은 문서. `with_heads`면 글머리표 모양 하나('●')와 번호 모양 하나(1수준 "^1.")를
+/// 모형에 직접 덧붙인다(rhwp 빈 문서에는 둘 다 없다). 문단은 아직 아무 머리도 쓰지 않는다.
+/// 문단 모양의 `numbering_id`는 1부터 센 순번이다(0 = 없음, 계획 "번호·글머리표" 절, `format_style.rs`
+/// `head_path_probe`가 확인한다).
+pub fn format_fixture_with(hwpx: bool, with_heads: bool) -> Vec<u8> {
+    let mut doc = build_format();
+    if with_heads {
+        add_heads(&mut doc);
+    }
     if hwpx {
         doc.export_hwpx_native().expect("hwpx 내보내기")
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+/// 글머리표 모양 하나와 번호 모양 하나를 문서 정보 끝에 덧붙인다(원본 DocInfo 바이트는 버린다).
+fn add_heads(doc: &mut DocumentCore) {
+    use rhwp::model::style::{Bullet, Numbering};
+
+    let info = &mut doc.document_mut().doc_info;
+    info.bullets.push(Bullet { bullet_char: '●', check_bullet_char: '☑', ..Bullet::default() });
+    let mut n = Numbering { start_number: 1, level_start_numbers: [1; 10], ..Numbering::default() };
+    n.level_formats[0] = "^1.".into();
+    info.numberings.push(n);
+    info.raw_stream = None;
+    info.raw_stream_dirty = true;
 }
 
 /// 열린 문단과 잠긴 문단이 번갈아 드는 1쪽 문서(`hwp_fixture(1)`과 글이 같다, 문단 10개).

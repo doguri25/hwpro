@@ -11,8 +11,8 @@
 //!   다시 실행)도 잠긴 문단을 건드리지 않는다.
 //! - 되돌리기(`Undo::Restyle`)는 거꾸로 차례로 문단마다 구간·문단 모양 id·스타일 id를 지금 값과 다를 때만
 //!   되살린다(같은 값을 다시 입히면 rhwp가 줄 배치를 다시 재므로).
-//! - `ApplyStyle`과 번호·글머리표(`ParaProps.head`)는 T3가 연다. 지금은 `ApplyStyle`이 `BAD_POSITION`,
-//!   `head`가 `BAD_ARGS`다.
+//! - `ApplyStyle`과 번호·글머리표·수준(`ParaProps.head`)은 `engine/style.rs`가 판단·실행한다(T3). 이 둘은
+//!   문단마다 rhwp를 부르기 **전에** 지금 값과 견주어 같으면 그 문단을 건드리지 않는다(`plan_one`).
 
 use rhwp::model::paragraph::Paragraph;
 use rhwp::{DocumentCore, HwpError};
@@ -23,6 +23,7 @@ use super::cell;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
+use super::style;
 use crate::protocol::{
     Align, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -126,15 +127,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         }
         EditCmd::FormatParas { start, end, props } => {
             range(start, end)?;
-            check_para_props(props).map_err(bad_args)?;
-            // 번호·글머리표·수준은 T3가 연다.
-            if props.head.is_some() {
-                return Err(bad_args(ErrorCode::BadArgs));
-            }
-            Ok(())
+            check_para_props(props).map_err(bad_args)
         }
-        // 스타일 적용은 T3가 연다.
-        EditCmd::ApplyStyle { .. } => Err(EngineError::bad_position()),
+        // 스타일 id가 문서에 있는지는 잠금 뒤에 본다(`check_doc`).
+        EditCmd::ApplyStyle { start, end, .. } => range(start, end),
         _ => Ok(()),
     }
 }
@@ -214,7 +210,14 @@ pub(crate) fn font_known(core: &DocumentCore, name: &str) -> bool {
 /// 문서를 보는 검사(바꾸기 전). 글꼴을 바꿀 수 없는 문서(`!base_font_addable()`)면 글꼴 바꾸기 전부가
 /// `FONT_NOT_ALLOWED`다(문서에 있는 이름이어도: hwpx fontface의 빈 언어 칸에 rhwp가 같은 이름을 새로 넣어
 /// 머리 병합이 거절된다, T6 확인). 바꿀 수 있으면 글꼴 후보에 없을 때 `FONT_NOT_FOUND`.
+/// 스타일은 문서의 문단 스타일이어야 하고(`STYLE_NOT_FOUND`), 글머리표·번호는 문서에 그 모양이 있어야 한다
+/// (`NO_BULLET`·`NO_NUMBERING`, `style.rs`).
 fn check_doc(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    match cmd {
+        EditCmd::ApplyStyle { style, .. } => return style::check_style(core, *style),
+        EditCmd::FormatParas { props: ParaProps { head: Some(h), .. }, .. } => return style::check_head(core, *h),
+        _ => {}
+    }
     if let EditCmd::FormatChars { props: CharProps { font: Some(name), .. }, .. } = cmd {
         if !base_font_addable() {
             return Err(EngineError::new(ErrorCode::FontNotAllowed, format!("글꼴을 바꿀 수 없는 문서: {name}")));
@@ -267,8 +270,9 @@ fn char_json(p: &CharProps) -> String {
     Value::Object(m).to_string()
 }
 
-/// rhwp `apply_para_format*`에 줄 JSON(helpers.rs `parse_para_shape_mods`의 키). `head`는 T3.
-fn para_json(p: &ParaProps) -> String {
+/// rhwp `apply_para_format*`에 줄 키(helpers.rs `parse_para_shape_mods`). `head`는 문단마다 다르므로
+/// 빼고(`plan_one`이 `style::head_json`으로 더한다).
+fn para_keys(p: &ParaProps) -> Map<String, Value> {
     let mut m = Map::new();
     if let Some(a) = p.align {
         m.insert("alignment".into(), json!(align_name(a)));
@@ -292,7 +296,7 @@ fn para_json(p: &ParaProps) -> String {
             m.insert(key.into(), json!(v));
         }
     }
-    Value::Object(m).to_string()
+    m
 }
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -339,8 +343,27 @@ fn touch(core: &DocumentCore, journal: &mut EditJournal, at: &TextPos) -> Result
     }
 }
 
+/// 문단 하나에 할 일: rhwp에 줄 JSON(스타일은 빈 글), 지금 값과 같아 할 일이 없으면 None.
+/// 글자 명령과 머리 없는 문단 명령은 늘 부르고(T2: 부른 뒤 견준다), 스타일과 머리는 부르기 전에 견준다.
+fn plan_one(core: &DocumentCore, cmd: &EditCmd, t: &Target, shared: &str) -> Result<Option<String>, EngineError> {
+    match cmd {
+        EditCmd::ApplyStyle { style, .. } => {
+            Ok((!style::style_same(paragraph(core, &t.pos)?, *style)).then(String::new))
+        }
+        EditCmd::FormatParas { props: props @ ParaProps { head: Some(h), .. }, .. } => {
+            let mut m = para_keys(props);
+            m.extend(style::head_json(core, paragraph(core, &t.pos)?, *h));
+            Ok((!m.is_empty()).then(|| Value::Object(m).to_string()))
+        }
+        _ => Ok(Some(shared.to_owned())),
+    }
+}
+
 /// 문단 하나에 명령을 입힌다.
 fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> Result<(), EngineError> {
+    if let EditCmd::ApplyStyle { style: id, .. } = cmd {
+        return style::apply_style(core, t, *id);
+    }
     let (sec, parent, path) = (t.pos.section as usize, t.pos.para as usize, path_of(&t.pos));
     let (s, e) = (t.span.0 as usize, t.span.1 as usize);
     let body = path.is_empty();
@@ -395,15 +418,23 @@ pub(crate) fn exec_targets(
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
     };
     check_doc(core, cmd)?;
-    let json = match cmd {
+    let shared = match cmd {
         EditCmd::FormatChars { props, .. } => char_json(props),
-        EditCmd::FormatParas { props, .. } => para_json(props),
+        EditCmd::FormatParas { props, .. } => Value::Object(para_keys(props)).to_string(),
+        EditCmd::ApplyStyle { .. } => String::new(),
         _ => return Err(EngineError::bad_position()),
     };
+    let jobs = targets.iter().map(|t| plan_one(core, cmd, t, &shared)).collect::<Result<Vec<_>, _>>()?;
+    if jobs.iter().all(Option::is_none) {
+        // 모두 이미 그 값이다. 모형도 편집 지도도 건드리지 않는다.
+        let undo = Undo::Restyle { saves: Vec::new() };
+        return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
+    }
     let saves = targets.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
-    for (k, t) in targets.iter().enumerate() {
-        if let Err(e) = apply_one(core, cmd, t, &json) {
+    for (k, (t, job)) in targets.iter().zip(&jobs).enumerate() {
+        let Some(json) = job else { continue };
+        if let Err(e) = apply_one(core, cmd, t, json) {
             // 이미 바꾼 문단(0..=k, k는 일부 바뀌었을 수 있다)을 되살린다.
             if let Err(re) = restore(core, &saves[..=k]) {
                 eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
@@ -535,8 +566,7 @@ mod tests {
         assert_eq!(v["bold"], true);
         assert_eq!(v["fontSize"], 1200);
         assert_eq!(v["spacings"], json!([-3, -3, -3, -3, -3, -3, -3]));
-        let p = para_json(&ParaProps { align: Some(Align::Split), line_spacing: Some(LineSpacing::Fixed(2000)), ..Default::default() });
-        let v: Value = serde_json::from_str(&p).unwrap();
+        let v = Value::Object(para_keys(&ParaProps { align: Some(Align::Split), line_spacing: Some(LineSpacing::Fixed(2000)), ..Default::default() }));
         assert_eq!(v["alignment"], "split");
         assert_eq!(v["lineSpacing"], 2000);
         assert_eq!(v["lineSpacingType"], "Fixed");

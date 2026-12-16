@@ -23,6 +23,7 @@ pub(crate) mod picture;
 pub mod picture_store;
 pub(crate) mod pictures;
 pub mod save;
+pub mod style;
 
 use std::fmt;
 use std::sync::Arc;
@@ -460,9 +461,11 @@ impl DocEngine {
         let mut first_locked: Option<TextPos> = None;
         for t in format::targets(&self.core, cmd)? {
             #[cfg(feature = "testkit")]
-            let locked = !self.skip_locks && self.pos_locked(base, &t.pos, Need::Text);
+            let locked = !self.skip_locks && self.format_locked(base, cmd, &t.pos);
             #[cfg(not(feature = "testkit"))]
-            let locked = self.pos_locked(base, &t.pos, Need::Text);
+            let locked = self.format_locked(base, cmd, &t.pos);
+            // 스타일은 칸 길 2단계 이상이면 rhwp 길이 없어 잠김과 같이 건너뛴다(style.rs `skips`).
+            let locked = locked || (matches!(cmd, EditCmd::ApplyStyle { .. }) && style::skips(&t.pos));
             if locked {
                 skipped += 1;
                 first_locked.get_or_insert(t.pos);
@@ -670,6 +673,20 @@ impl DocEngine {
         }
     }
 
+    /// 모양 명령이 입힐 문단 하나가 잠겼는가. 글자·문단 명령은 그 문단 글 자리(`Need::Text`), 스타일은
+    /// 품은 최상위 문단 단위가 통째로 열려야 한다(hwp는 스타일이 바뀐 단위의 줄 배치를 버리는데 Inner 병합은
+    /// 그대로 두기만 받는다. 계획 "모양 모형 — 잠금"). 새 문단은 열림, 지도 밖은 잠김.
+    fn format_locked(&self, base: &PreserveBase, cmd: &EditCmd, pos: &TextPos) -> bool {
+        if !matches!(cmd, EditCmd::ApplyStyle { .. }) {
+            return self.pos_locked(base, pos, Need::Text);
+        }
+        match self.orig_para(pos.section, pos.para) {
+            Err(()) => true,
+            Ok(None) => false,
+            Ok(Some(o)) => !base.unit_open(pos.section, o),
+        }
+    }
+
     /// 지금 최상위 문단의 원본 번호. 손대지 않은 구역이면 그대로, 새 문단이면 None, 지도 밖이면 Err.
     pub(crate) fn orig_para(&self, section: u32, para: u32) -> Result<Option<u32>, ()> {
         match self.journal.section(section) {
@@ -874,7 +891,8 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } => {
             Ok(format::targets(core, cmd)?.into_iter().map(|t| (t.pos, Need::Text)).collect())
         }
-        // 스타일은 단위 줄 배치를 버려야 하므로 품은 최상위 문단을 통째로 묻는다(T3가 건너뛰기로 연다).
+        // 스타일은 단위 줄 배치를 버려야 하므로 품은 최상위 문단을 통째로 묻는다. `apply`는 잠긴 문단을
+        // 건너뛴다(`exec_format`의 `format_locked`: 단위가 통째로 열려야 한다).
         EditCmd::ApplyStyle { .. } => Ok(format::targets(core, cmd)?
             .into_iter()
             .map(|t| (top_para(&t.pos), Need::Whole))
