@@ -2,7 +2,8 @@
 //!
 //! - `ApplyStyle`은 문서에 있는 **문단** 스타일만 받는다. 글자 스타일(`style_type == 1`, rhwp가 문단 전체에 입혀
 //!   한컴과 다르다), 없는 id, 255를 넘는 id(`para.style_id`가 u8)는 `STYLE_NOT_FOUND`다.
-//! - 본문은 `apply_style_native`, 칸 길 1단계는 `apply_cell_style_native`다. 2단계 이상은 rhwp 길이 없어
+//! - 본문은 `apply_style_native`(여러 문단이면 `engine/format.rs` `Window`의 작은 창 안에서), 칸 길 1단계는
+//!   `apply_cell_style_native`다. 2단계 이상은 rhwp 길이 없어
 //!   건너뛰고 잠김과 같이 `skipped`에 센다(`skips`, engine/mod.rs `exec_format`).
 //! - 번호·글머리표는 새 모양을 만들지 않고 문서에 있는 것을 문단 모양 키(`headType`·`numberingId`·`paraLevel`)로
 //!   가리킨다. `numberingId`는 `doc_info.bullets`·`numberings`의 **1부터 센 순번**이다(0 = 없음, rhwp 그리기도
@@ -111,7 +112,8 @@ pub(crate) fn skips(pos: &TextPos) -> bool {
     pos.cell.len() > 1
 }
 
-/// 문단 하나에 스타일을 입힌다. 본문은 `apply_style_native`(구역을 바로 다시 짠다), 칸 1단계는
+/// 문단 하나에 스타일을 입힌다. 본문은 `apply_style_native`(그 구역을 바로 다시 짠다: 여러 문단이면 부르는 쪽이
+/// 구역을 창으로 줄여 둔다, `engine/format.rs` `Window`), 칸 1단계는
 /// `apply_cell_style_native`(배치 안에서 미룬다). 2단계 이상은 오지 않는다(`skips`).
 pub(crate) fn apply_style(core: &mut DocumentCore, t: &Target, style: u32) -> Result<(), EngineError> {
     let (sec, parent, s) = (t.pos.section as usize, t.pos.para as usize, style as usize);
@@ -122,4 +124,27 @@ pub(crate) fn apply_style(core: &mut DocumentCore, t: &Target, style: u32) -> Re
     }
     .map(drop)
     .map_err(|e| EngineError::edit_failed(format!("스타일 입히기: {e}")))
+}
+
+/// 본문 문단 모양·스타일 명령이 구역을 작은 창으로 줄여 rhwp를 부르는가(`engine/format.rs` `Window`). 늘 참이다.
+/// 시험은 `set_format_window_for_test`로 이 스레드에서만 끌 수 있다(창 없이 문단마다 구역 그대로 부른 결과와
+/// 견주려고, `tests/format_batch.rs`).
+pub(crate) fn format_window_enabled() -> bool {
+    #[cfg(feature = "testkit")]
+    if let Some(v) = FORMAT_WINDOW_FOR_TEST.with(std::cell::Cell::get) {
+        return v;
+    }
+    true
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    static FORMAT_WINDOW_FOR_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// 시험용: 이 스레드의 `format_window_enabled()` 값을 바꿔 끼운다(None이면 늘 참).
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub fn set_format_window_for_test(v: Option<bool>) {
+    FORMAT_WINDOW_FOR_TEST.with(|c| c.set(v));
 }
