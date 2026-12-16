@@ -3,9 +3,10 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardText } from './clipboard';
+  import { clipboardPictures, clipboardText } from './clipboard';
   import { editIntent } from './editKeys';
-  import { caretBox, type PagePlace } from './geometry';
+  import { caretBox, toPage, type PagePlace } from './geometry';
+  import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import { PointerTracker } from './pointer';
 
@@ -17,6 +18,9 @@
     scroller,
     isMac,
     focused = $bindable(false),
+    pictures = null,
+    ontool,
+    onpictures,
   }: {
     editor: EditorSession;
     backend: Backend;
@@ -27,6 +31,12 @@
     isMac: boolean;
     /** 입력칸에 초점이 있는가(커서를 보일지 정하는 데 쓴다). */
     focused?: boolean;
+    /** 그림 고르기(편집 가능한 문서). 있으면 누른 점이 그림이면 고르고, 골라졌을 때 Delete·Esc·Tab을 받는다. */
+    pictures?: PictureSession | null;
+    /** 그림이 골라졌을 때 Tab: 맥락 도구로 초점을 옮긴다. */
+    ontool?: () => void;
+    /** 글 없이 그림 파일만 붙여 넣었을 때. 커서 자리에 넣는 것은 부르는 쪽이 한다. */
+    onpictures?: (files: File[]) => void;
   } = $props();
 
   let ta = $state<HTMLTextAreaElement>();
@@ -57,6 +67,46 @@
     }
   }
 
+  /** 숨은 입력칸에 초점을 준다(맥락 도구에서 나올 때). */
+  export function focusInput(): void {
+    ta?.focus({ preventScroll: true });
+  }
+
+  /** 글을 치거나 커서를 옮기면 그림 고르기를 푼다(그 글쇠는 지금처럼 커서 자리로 간다). */
+  function dropPicture(): void {
+    if (pictures?.selected) pictures.select(null);
+  }
+
+  /**
+   * 그림이 골라졌을 때의 글쇠. 받았으면 true. Delete·Backspace = 지우기, Esc = 고르기 풀고 커서를 그림의 글 자리로,
+   * Tab = 맥락 도구. 꾸밈 글쇠만 누른 것과 Ctrl/Cmd 조합(되돌리기·저장 따위)은 고르기를 그대로 두고, 나머지는 고르기를 푼다.
+   */
+  function pictureKey(e: KeyboardEvent): boolean {
+    const it = pictures?.selected;
+    if (!pictures || !it || e.isComposing || ime.composing) return false;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (plain && (e.key === 'Delete' || e.key === 'Backspace')) {
+      e.preventDefault();
+      if (!it.locked) void pictures.remove(editor);
+      return true;
+    }
+    if (plain && !e.shiftKey && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      pictures.select(null);
+      void editor.caretAt(it.anchor);
+      return true;
+    }
+    if (plain && !e.shiftKey && e.key === 'Tab' && !it.locked && ontool) {
+      e.preventDefault();
+      ontool();
+      return true;
+    }
+    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key) || e.ctrlKey || e.metaKey) return false;
+    dropPicture();
+    return false;
+  }
+
   /** 입력기 사건 하나를 상태 기계에 넣고 나온 일을 한다. */
   function feed(ev: InputEv, native?: Event): void {
     if (ev.t !== 'blur') lastInputAt = performance.now();
@@ -74,6 +124,7 @@
   }
 
   function run(o: ImeOut, key?: KeyboardEvent): void {
+    if (o.o === 'compose' || o.o === 'commit' || o.o === 'type' || o.o === 'paste') dropPicture();
     switch (o.o) {
       case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
       case 'commit':
@@ -119,6 +170,7 @@
    */
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
+    if (pictureKey(e)) return;
     if (!e.isComposing && !ime.composing && e.keyCode === 229 && (e.ctrlKey || e.metaKey)) {
       run({ o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
       return;
@@ -170,6 +222,15 @@
    * 붙인다(복사 물음이 줄에서 앞서므로 차례가 지켜진다). 그 글이 없으면 사건의 글.
    */
   function onpaste(e: ClipboardEvent): void {
+    // 글 없이 그림 파일만 있으면 그림으로 넣는다(글이 있으면 지금처럼 글).
+    const files = pictures && onpictures ? clipboardPictures(e) : [];
+    if (files.length > 0) {
+      e.preventDefault();
+      lastInputAt = performance.now();
+      dropPicture();
+      onpictures?.(files);
+      return;
+    }
     const later = copying;
     if (!later) {
       feed({ t: 'paste', text: clipboardText(e) }, e);
@@ -203,6 +264,20 @@
       if (ime.composing) ta?.blur();
       ta?.focus({ preventScroll: true });
       const p = content(e, el);
+      // 누른 점을 덮는 그림이 있으면 고르고 글 자리로 가지 않는다. 아니면 고르기를 풀고 지금처럼.
+      if (pictures) {
+        const at = e.shiftKey ? null : toPage(places, p.x, p.y);
+        const pl = at ? places.find((q) => q.page === at.page) : undefined;
+        // toPage는 쪽 밖의 점을 가장 가까운 쪽 끝으로 당기므로, 쪽 안을 누른 때만 그림을 찾는다.
+        const inside =
+          !!pl && p.x >= pl.left && p.x <= pl.left + (pl.width ?? Infinity) && p.y >= pl.top && p.y <= pl.top + (pl.height ?? Infinity);
+        const hit = at && inside ? pictures.pick(at.page, at.x, at.y) : null;
+        if (hit) {
+          pictures.select(hit.at);
+          return;
+        }
+        dropPicture();
+      }
       const i = tracker.down(p.x, p.y, e.shiftKey, places);
       if (i) editor.dispatch(i);
     };
