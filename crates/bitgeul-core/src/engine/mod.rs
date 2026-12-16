@@ -20,6 +20,7 @@ pub mod journal;
 pub mod pages;
 pub(crate) mod picture;
 pub mod picture_store;
+pub(crate) mod pictures;
 pub mod save;
 
 use std::fmt;
