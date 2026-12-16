@@ -669,8 +669,21 @@ fn view_text_original_is_refused() {
     assert_eq!(got.unwrap_err(), PreserveError::Unsupported);
 }
 
+/// HWPX 기준은 T10부터 만든다. zip이 아닌 R0'면 해석 실패로 거절한다(시험은 `tests/hwpx_save.rs`).
 #[test]
-fn hwpx_merge_is_not_ready() {
+fn hwpx_capture_rejects_non_zip() {
     let r = PreserveBase::capture(BaseFormat::Hwpx, Arc::from(&b"x"[..]), b"x");
-    assert_eq!(r.unwrap_err(), PreserveError::Unsupported);
+    assert!(matches!(r.unwrap_err(), PreserveError::Parse(_)));
+}
+
+/// 열 때 검사(T10)와 병합의 `/ViewText` 판정이 같다: 병합이 거절하는 원본은 열 때도 거른다.
+#[test]
+fn precheck_agrees_with_merge_on_view_text() {
+    let o = plain_fixture(1);
+    assert_eq!(bitgeul_core::preserve::precheck(BaseFormat::Hwp, &o), Ok(()));
+    let sec0 = streams(&o)["/BodyText/Section0"].clone();
+    let with_view = rebuild(&o, &[("/ViewText/Section0", Some(sec0))]);
+    assert_eq!(bitgeul_core::preserve::precheck(BaseFormat::Hwp, &with_view), Err(PreserveError::Unsupported));
+    let no_body = rebuild(&o, &[("/BodyText/Section0", None)]);
+    assert!(matches!(bitgeul_core::preserve::precheck(BaseFormat::Hwp, &no_body), Err(PreserveError::Parse(_))));
 }

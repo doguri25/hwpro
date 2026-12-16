@@ -241,11 +241,12 @@ describe('M2 편집·저장 타입', () => {
     ];
     expect(Object.keys(SAVE_REASON_TEXT).sort()).toEqual([...saveReasons].sort());
     expect(Object.keys(SAVE_REASON_TEXT)).toHaveLength(9);
-    const notEditable: NotEditableReason[] = ['DISTRIBUTION', 'OLD_FORMAT', 'HWPX_NOT_READY'];
+    const notEditable: NotEditableReason[] = ['DISTRIBUTION', 'OLD_FORMAT', 'HWPX_NOT_READY', 'NOT_PRESERVABLE'];
     expect(Object.keys(NOT_EDITABLE_TEXT).sort()).toEqual([...notEditable].sort());
-    expect(Object.keys(NOT_EDITABLE_TEXT)).toHaveLength(3);
+    expect(Object.keys(NOT_EDITABLE_TEXT)).toHaveLength(4);
     expect(SAVE_REASON_TEXT.TEMP_FOLDER).toBe('메일 첨부 같은 임시 폴더의 파일입니다. 남겨 둘 곳에 저장해 주세요.');
     expect(NOT_EDITABLE_TEXT.HWPX_NOT_READY).toBe('hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다.');
+    expect(NOT_EDITABLE_TEXT.NOT_PRESERVABLE).toBe('이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다.');
     expect(SAVE_STATE_LABEL).toEqual({
       saved: '저장됨',
       pending: '고치는 중',

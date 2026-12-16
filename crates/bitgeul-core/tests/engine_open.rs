@@ -379,3 +379,98 @@ fn edit_fixture_positions() {
         assert_eq!(open_ok(&bytes).page_count(), 2, "{fmt}");
     }
 }
+
+// ---- 열 때 "보존 가능" 검사(T10) ----
+
+use bitgeul_core::engine::HWPX_EDITABLE;
+use bitgeul_core::preserve::{precheck, BaseFormat, PreserveError};
+use bitgeul_core::protocol::{EditCmd, NotEditableReason, TextPos};
+
+/// hwp 사본에 스트림을 더한다.
+fn with_stream(bytes: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut c = cfb::CompoundFile::open(Cursor::new(bytes.to_vec())).expect("CFB");
+    let parent = std::path::Path::new(name).parent().expect("부모");
+    if !c.exists(parent) {
+        c.create_storage_all(parent).expect("저장소");
+    }
+    c.create_stream(name).expect("스트림").write_all(data).expect("쓰기");
+    c.flush().expect("flush");
+    c.into_inner().into_inner()
+}
+
+fn read_stream(bytes: &[u8], name: &str) -> Vec<u8> {
+    use std::io::{Cursor, Read};
+    let mut c = cfb::CompoundFile::open(Cursor::new(bytes)).expect("CFB");
+    let mut v = Vec::new();
+    c.open_stream(name).expect("스트림").read_to_end(&mut v).expect("읽기");
+    v
+}
+
+#[test]
+fn ordinary_fixtures_pass_precheck_and_keep_editability() {
+    for b in [hwp_fixture(4), edit_fixture(EditFixture::Table), edit_fixture(EditFixture::TwoSections)] {
+        assert_eq!(precheck(BaseFormat::Hwp, &b), Ok(()));
+        let e = open_ok(&b);
+        assert!(e.editability().editable);
+        assert_eq!(e.editability().reason, None);
+    }
+    for b in [hwpx_fixture(4), edit_fixture_hwpx(EditFixture::Table), edit_fixture_hwpx(EditFixture::TwoSections)] {
+        assert_eq!(precheck(BaseFormat::Hwpx, &b), Ok(()));
+        let e = open_ok(&b);
+        let want = if HWPX_EDITABLE { None } else { Some(NotEditableReason::HwpxNotReady) };
+        assert_eq!(e.editability().reason, want);
+        assert_eq!(e.editability().editable, HWPX_EDITABLE);
+    }
+}
+
+/// 배포용 비트는 없는데 본문이 `/ViewText`에 있는 hwp: 열리고, 배포용과 같은 이유로 보기만 된다.
+#[test]
+fn view_text_hwp_opens_read_only_as_distribution() {
+    let o = hwp_fixture(1);
+    let body = read_stream(&o, "/BodyText/Section0");
+    let fake = with_stream(&o, "/ViewText/Section0", &body);
+    assert_eq!(precheck(BaseFormat::Hwp, &fake), Err(PreserveError::Unsupported));
+    let mut e = open_ok(&fake);
+    assert!(!e.editability().editable);
+    assert_eq!(e.editability().reason, Some(NotEditableReason::Distribution));
+    let at = TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() };
+    let err = e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotEditable);
+    assert_eq!(e.revision(), 0);
+    assert_eq!(e.export_for_save().unwrap_err().code, ErrorCode::NotEditable);
+}
+
+#[test]
+fn broken_inputs_fail_precheck_without_panic() {
+    let o = hwp_fixture(1);
+    for cut in [0, 8, 512, o.len() / 2] {
+        assert!(precheck(BaseFormat::Hwp, &o[..cut]).is_err(), "잘린 hwp {cut}B");
+    }
+    assert!(precheck(BaseFormat::Hwp, b"not a cfb").is_err());
+    assert!(precheck(BaseFormat::Hwp, &hwpx_fixture(1)).is_err());
+    assert!(precheck(BaseFormat::Hwpx, &o).is_err());
+    let x = hwpx_fixture(1);
+    for cut in [0, 30, x.len() / 2, x.len() - 1] {
+        assert!(precheck(BaseFormat::Hwpx, &x[..cut]).is_err(), "잘린 hwpx {cut}B");
+    }
+}
+
+/// 열 때 검사는 싸야 한다: 4쪽 문서 열기에 견줘 작다(재서 찍는다).
+#[test]
+fn precheck_is_cheap() {
+    use std::time::Instant;
+    for (name, b, f) in [("hwp", hwp_fixture(4), BaseFormat::Hwp), ("hwpx", hwpx_fixture(4), BaseFormat::Hwpx)] {
+        let t = Instant::now();
+        let n = 20;
+        for _ in 0..n {
+            precheck(f, &b).unwrap();
+        }
+        let pre = t.elapsed() / n;
+        let t = Instant::now();
+        let _ = open_ok(&b);
+        let open = t.elapsed();
+        eprintln!("열 때 검사 {name} 4쪽: {:?} (열기 전체 {:?})", pre, open);
+        assert!(pre * 4 < open.max(std::time::Duration::from_millis(1)), "{name}: 검사 {pre:?}, 열기 {open:?}");
+    }
+}

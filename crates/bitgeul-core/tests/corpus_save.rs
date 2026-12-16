@@ -1,6 +1,7 @@
-//! 표본 관문: 남의 hwp 표본마다 시나리오 7개로 고친 뒤 보존 저장(T7).
+//! 표본 관문: 남의 hwp 표본마다 시나리오 7개로 고친 뒤 보존 저장(T7), hwpx는 testkit hwpx + 표본 hwpx(T10).
 //!
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test corpus_save -- --ignored --nocapture`
+//! (hwp만: `corpus_save_scenarios`, hwpx만: `corpus_hwpx_gate`)
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 바로 통과), `BITGEUL_CORPUS_SKIP`(앞에서 N개 건너뜀),
 //! `BITGEUL_CORPUS_LIMIT`(N개만), `BITGEUL_CORPUS_SHARD`(`i/n`: 순번 % n == i만), `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초).
@@ -22,8 +23,9 @@ use std::time::{Duration, Instant};
 
 use bitgeul_core::engine::{DocEngine, EngineError};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain, section_names, unit_hash, unit_slices};
-use bitgeul_core::preserve::{merge, verify, PreserveError, PreserveOptions, VerifyFailure};
-use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
+use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units, unit_hash as xml_unit_hash};
+use bitgeul_core::preserve::{merge, precheck, verify, BaseFormat, PreserveError, PreserveOptions, VerifyFailure};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, NotEditableReason, TextPos};
 use rhwp::model::control::Control;
 
 const SCENARIOS: [&str; 7] = ["넣기", "범위 지우기", "나누기", "합치기", "칸 넣기", "명령 10개", "넣기3·undo1"];
@@ -33,13 +35,13 @@ fn env_usize(name: &str) -> Option<usize> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let p = entry.path();
         if p.is_dir() {
-            collect(&p, out);
-        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("hwp")) {
+            collect(&p, ext, out);
+        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
             out.push(p);
         }
     }
@@ -134,9 +136,14 @@ struct Saved {
 /// 한 시나리오: 새로 열고 → `edit` → 저장 한 벌 → 병합. 원본 문단 중 고친 것은 `edited`(구역, 원본 번호).
 fn run_scenario(
     bytes: &[u8],
+    hwpx: bool,
     edit: impl FnOnce(&mut DocEngine) -> Result<Option<()>, EngineError>,
 ) -> Result<Saved, Outcome> {
     let mut e = DocEngine::open(bytes).map_err(|err| Outcome::Fail(format!("다시 열기 {:?}", err.code)))?;
+    if hwpx && e.editability().reason == Some(NotEditableReason::HwpxNotReady) {
+        // HWPX_EDITABLE이 꺼져 있어도 관문은 편집해 본다(열 때 검사는 run_doc이 먼저 했다).
+        e.force_editable_for_test();
+    }
     match edit(&mut e) {
         Ok(Some(())) => {}
         Ok(None) => return Err(Outcome::NotYet),
@@ -146,6 +153,8 @@ fn run_scenario(
     let snap = e.export_for_save().map_err(|err| Outcome::Fail(format!("내보내기 {:?}", err.code)))?;
     let (out, _) = match merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
         Ok(x) => x,
+        // hwpx는 열 때 검사를 통과한 문서만 고치므로 병합 거절도 실패다.
+        Err(err) if hwpx => return Err(Outcome::Fail(format!("병합 거절 {err:?}").chars().take(80).collect())),
         Err(PreserveError::Unsupported) => return Err(Outcome::NotPreservable),
         Err(err) => return Err(Outcome::Fail(format!("병합 {err:?}").chars().take(80).collect())),
     };
@@ -209,32 +218,40 @@ fn check(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<bool,
     }
 }
 
-fn scenario(o: &[u8], name: &str, t: Target, other: Option<Target>, table: Option<(u32, u32, u32)>) -> (Outcome, Option<Vec<u8>>, bool) {
+#[allow(clippy::too_many_arguments)]
+fn scenario(
+    o: &[u8],
+    hwpx: bool,
+    name: &str,
+    t: Target,
+    other: Option<Target>,
+    table: Option<(u32, u32, u32)>,
+) -> (Outcome, Option<Vec<u8>>, bool) {
     let s = t.sec;
     let p = t.para;
     let mut edited: BTreeSet<(u32, u32)> = [(s, p)].into();
     let result = match name {
-        "넣기" => run_scenario(o, |e| e.apply(&[ins(s, p, t.len / 2, "가")], 0).map(|_| Some(()))),
-        "범위 지우기" => run_scenario(o, |e| {
+        "넣기" => run_scenario(o, hwpx, |e| e.apply(&[ins(s, p, t.len / 2, "가")], 0).map(|_| Some(()))),
+        "범위 지우기" => run_scenario(o, hwpx, |e| {
             let cmd = EditCmd::DeleteRange { from: pos(s, p, 1), to: pos(s, p, t.len.min(4)) };
             e.apply(&[cmd], 0).map(|_| Some(()))
         }),
-        "나누기" => run_scenario(o, |e| e.apply(&[EditCmd::SplitParagraph { at: pos(s, p, t.len / 2) }], 0).map(|_| Some(()))),
+        "나누기" => run_scenario(o, hwpx, |e| e.apply(&[EditCmd::SplitParagraph { at: pos(s, p, t.len / 2) }], 0).map(|_| Some(()))),
         "합치기" => {
             edited.insert((s, p - 1));
-            run_scenario(o, |e| e.apply(&[EditCmd::JoinWithPrevious { at: pos(s, p, 0) }], 0).map(|_| Some(())))
+            run_scenario(o, hwpx, |e| e.apply(&[EditCmd::JoinWithPrevious { at: pos(s, p, 0) }], 0).map(|_| Some(())))
         }
         "칸 넣기" => {
             let Some((ts, tp, ci)) = table else { return (Outcome::NoTarget, None, false) };
             edited = [(ts, tp)].into();
             let at = TextPos { section: ts, para: tp, offset: 0, cell: vec![CellStep { control: ci, cell: 0, para: 0 }] };
-            run_scenario(o, |e| e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).map(|_| Some(())))
+            run_scenario(o, hwpx, |e| e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).map(|_| Some(())))
         }
         "명령 10개" => {
             if let Some(q) = other {
                 edited.insert((q.sec, q.para));
             }
-            run_scenario(o, |e| {
+            run_scenario(o, hwpx, |e| {
                 let mut reqs: Vec<Vec<EditCmd>> = vec![
                     vec![ins(s, p, 0, "가")],
                     vec![ins(s, p, 1, "나")],
@@ -256,7 +273,7 @@ fn scenario(o: &[u8], name: &str, t: Target, other: Option<Target>, table: Optio
                 Ok(Some(()))
             })
         }
-        "넣기3·undo1" => run_scenario(o, |e| {
+        "넣기3·undo1" => run_scenario(o, hwpx, |e| {
             for i in 0..3u32 {
                 e.apply(&[ins(s, p, i * 2, "가")], u64::from(i) * 5000)?;
             }
@@ -266,7 +283,7 @@ fn scenario(o: &[u8], name: &str, t: Target, other: Option<Target>, table: Optio
     };
     match result {
         Err(outcome) => (outcome, None, false),
-        Ok(saved) => match check(o, &saved, &edited) {
+        Ok(saved) => match if hwpx { check_hwpx(o, &saved, &edited) } else { check(o, &saved, &edited) } {
             Ok(roundtrip) => (Outcome::Pass, Some(saved.out), roundtrip),
             Err(why) => (Outcome::Fail(why), None, false),
         },
@@ -300,7 +317,7 @@ fn pyhwp_available() -> bool {
     Command::new("hwp5proc").arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
 }
 
-fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
+fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool, hwpx: bool) -> DocResult {
     let mut r = DocResult::default();
     let e = match DocEngine::open(&bytes) {
         Ok(e) => e,
@@ -314,7 +331,18 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
         }
     };
     r.pages = e.page_count();
-    if !e.editability().editable {
+    if hwpx {
+        // 열 때 검사(HWPX_EDITABLE이 켜져 있으면 엔진이 이미 한 것과 같다)에 걸린 문서는 보기만 열린다.
+        if let Err(err) = precheck(BaseFormat::Hwpx, &bytes) {
+            r.skipped = Some(match err {
+                PreserveError::Parse(_) => "열 때 거름(구조)",
+                _ => "열 때 거름(기타)",
+            });
+            return r;
+        }
+    }
+    let ready = e.editability().reason == Some(NotEditableReason::HwpxNotReady) && hwpx;
+    if !e.editability().editable && !ready {
         r.skipped = Some("고칠 수 없음(옛 형식 등)");
         return r;
     }
@@ -325,10 +353,10 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
     for name in SCENARIOS {
         let (outcome, out, roundtrip) = match (name, targets) {
             ("칸 넣기", _) => match targets {
-                Some((t, o)) => scenario(&bytes, name, t, o, table),
-                None => scenario(&bytes, name, Target { sec: 0, para: 1, len: 0 }, None, table),
+                Some((t, o)) => scenario(&bytes, hwpx, name, t, o, table),
+                None => scenario(&bytes, hwpx, name, Target { sec: 0, para: 1, len: 0 }, None, table),
             },
-            (_, Some((t, o))) => scenario(&bytes, name, t, o, table),
+            (_, Some((t, o))) => scenario(&bytes, hwpx, name, t, o, table),
             (_, None) => (Outcome::NoTarget, None, false),
         };
         r.roundtrip_diff |= roundtrip;
@@ -337,7 +365,7 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
         }
         r.scenarios.push(outcome);
     }
-    if use_pyhwp {
+    if use_pyhwp && !hwpx {
         r.pyhwp = Some(match ten_out {
             None => "대상 없음",
             Some(out) => {
@@ -362,23 +390,98 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
     r
 }
 
-#[test]
-#[ignore = "표본 관문: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
-fn corpus_save_scenarios() {
-    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else {
-        eprintln!("BITGEUL_CORPUS_DIR 없음: 건너뜀");
-        return;
+/// hwpx 통과 기준 검사: 항목 이름·순서·압축 방식 = O, 구역 XML 말고 모든 항목이 압축된 바이트까지 O와 같음
+/// (머리 정보 포함), 고치지 않은 최상위 문단 단위 보존(줄 배치만 다른 것 허용), `verify` 통과.
+/// R1 자신을 다시 연 쪽 수가 메모리 쪽 수와 다르면 왕복 차이(`Ok(true)`).
+fn check_hwpx(o: &[u8], saved: &Saved, edited: &BTreeSet<(u32, u32)>) -> Result<bool, String> {
+    use std::io::{Cursor, Read};
+    let raw = |b: &[u8]| -> Result<Vec<(String, zip::CompressionMethod, Vec<u8>)>, String> {
+        let mut z = zip::ZipArchive::new(Cursor::new(b)).map_err(|e| format!("zip {e}"))?;
+        (0..z.len())
+            .map(|i| {
+                let mut f = z.by_index_raw(i).map_err(|e| format!("zip {e}"))?;
+                let mut v = Vec::new();
+                f.read_to_end(&mut v).map_err(|e| format!("zip {e}"))?;
+                Ok((f.name().map_err(|e| e.to_string())?.into_owned(), f.compression(), v))
+            })
+            .collect()
     };
+    let text = |b: &[u8], name: &str| -> Result<String, String> {
+        let mut z = zip::ZipArchive::new(Cursor::new(b)).map_err(|e| format!("zip {e}"))?;
+        let mut v = String::new();
+        z.by_name(name).map_err(|e| format!("{e}"))?.read_to_string(&mut v).map_err(|e| format!("{e}"))?;
+        Ok(v)
+    };
+    let (eo, ex) = (raw(o)?, raw(&saved.out)?);
+    if eo.iter().map(|e| (&e.0, e.1)).ne(ex.iter().map(|e| (&e.0, e.1))) {
+        return Err("항목 이름·순서·압축 방식이 다름".into());
+    }
+    let sections = section_paths(o).map_err(|e| format!("O {e}"))?;
+    for (a, b) in eo.iter().zip(&ex) {
+        if a.2 != b.2 && !sections.contains(&a.0) {
+            return Err(if a.0 == "Contents/header.xml" { "header ≠ O".into() } else { "구역 밖 항목이 다름".into() });
+        }
+    }
+    for (k, path) in sections.iter().enumerate() {
+        let (xo, xx) = (text(o, path)?, text(&saved.out, path)?);
+        if xo == xx {
+            continue;
+        }
+        let pfx = section_prefix(&xo).map_err(|e| e.to_string())?;
+        let ou = top_units(&xo, &pfx).map_err(|e| e.to_string())?;
+        let xu = top_units(&xx, &pfx).map_err(|e| e.to_string())?;
+        if xo[..ou[0].start] != xx[..xu[0].start] || xo[ou[ou.len() - 1].end..] != xx[xu[xu.len() - 1].end..] {
+            return Err(format!("구역 {k} 첫 문단 앞·끝 문단 뒤가 다름"));
+        }
+        let ident: Vec<Option<u32>>;
+        let map = match saved.maps.get(k).and_then(|m| m.as_deref()) {
+            Some(m) => m,
+            None => {
+                ident = (0..ou.len() as u32).map(Some).collect();
+                &ident
+            }
+        };
+        if map.len() != xu.len() {
+            return Err(format!("구역 {k} 출력 단위 수 ≠ 지도 길이"));
+        }
+        for (i, m) in map.iter().enumerate() {
+            let Some(oi) = m else { continue };
+            if edited.contains(&(k as u32, *oi)) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (ou.get(*oi as usize), xu.get(i)) else {
+                return Err(format!("구역 {k} 단위 번호 밖"));
+            };
+            let (a, b) = (&xo[a.clone()], &xx[b.clone()]);
+            let masked = |u: &str| xml_unit_hash(u, &pfx).map(|h| h.masked).map_err(|e| e.to_string());
+            if a != b && masked(a)? != masked(b)? {
+                return Err(format!("구역 {k} 고치지 않은 원본 단위 {oi}가 다름"));
+            }
+        }
+    }
+    match verify(&saved.out, &saved.r1, &saved.text) {
+        Ok(r) => Ok(r.r1_page_count != saved.mem_pages),
+        Err(VerifyFailure::PageCount { r1, .. }) if r1 != saved.mem_pages => Ok(true),
+        Err(f) => Err(format!("검증 {f:?}")),
+    }
+}
+
+fn shard() -> Option<(usize, usize)> {
+    // BITGEUL_CORPUS_SHARD="i/n": 순번 % n == i만(여러 프로세스로 나눠 돌릴 때).
+    std::env::var("BITGEUL_CORPUS_SHARD").ok().and_then(|v| {
+        let (i, n) = v.split_once('/')?;
+        Some((i.parse().ok()?, n.parse().ok()?)).filter(|(i, n)| *n > 0 && i < n)
+    })
+}
+
+/// 표본 폴더에서 `ext` 파일을 모아 정렬하고 SKIP·LIMIT·SHARD를 적용한다: (순번, 경로), 찾은 수, 범위 끝.
+fn corpus_files(dir: &Path, ext: &str) -> (Vec<(usize, PathBuf)>, usize, usize, usize) {
     let mut files = Vec::new();
-    collect(Path::new(&dir), &mut files);
+    collect(dir, ext, &mut files);
     files.sort();
     let total_found = files.len();
     let skip = env_usize("BITGEUL_CORPUS_SKIP").unwrap_or(0).min(files.len());
-    // BITGEUL_CORPUS_SHARD="i/n": 순번 % n == i인 문서만(여러 프로세스로 나눠 돌릴 때).
-    let shard: Option<(usize, usize)> = std::env::var("BITGEUL_CORPUS_SHARD").ok().and_then(|v| {
-        let (i, n) = v.split_once('/')?;
-        Some((i.parse().ok()?, n.parse().ok()?)).filter(|(i, n)| *n > 0 && i < n)
-    });
+    let shard = shard();
     let files: Vec<(usize, PathBuf)> = files
         .into_iter()
         .enumerate()
@@ -387,17 +490,21 @@ fn corpus_save_scenarios() {
         .filter(|(i, _)| shard.is_none_or(|(k, n)| i % n == k))
         .collect();
     let range_end = files.last().map_or(skip, |(i, _)| i + 1);
-    let doc_secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(300) as u64;
-    let use_pyhwp = pyhwp_available();
-    eprintln!(
-        "hwp {total_found}개 중 순번 {skip}..{range_end}(나눔 {shard:?}) {}개를 돌림. pyhwp {}",
-        files.len(),
-        if use_pyhwp { "있음" } else { "없음: pyhwp 확인 건너뜀" }
-    );
-    let tmp = tempfile::tempdir().expect("임시 폴더");
+    (files, total_found, skip, range_end)
+}
 
+/// 문서 하나를 돌릴 거리: 찍을 이름(순번), 바이트.
+struct GateDoc {
+    label: String,
+    bytes: Vec<u8>,
+}
+
+/// 문서마다 따로 스레드에서 시나리오를 돌리고 요약을 찍는다. 실패 목록을 돌려준다.
+fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec<String> {
+    let doc_secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(300) as u64;
+    let tmp = tempfile::tempdir().expect("임시 폴더");
     let started = Instant::now();
-    let mut docs = 0usize;
+    let mut count = 0usize;
     let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
     let mut doc_timeouts = 0usize;
     let mut doc_panics = 0usize;
@@ -408,42 +515,39 @@ fn corpus_save_scenarios() {
     let mut pyhwp: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
 
-    for (idx, path) in &files {
-        let idx = *idx;
-        let Ok(bytes) = std::fs::read(path) else {
-            *skipped.entry("읽기 실패").or_default() += 1;
-            continue;
-        };
-        docs += 1;
+    for (n, doc) in docs.into_iter().enumerate() {
+        let label = doc.label;
+        let bytes = doc.bytes;
+        count += 1;
         let (tx, rx) = mpsc::channel();
-        let doc_tmp = tmp.path().join(idx.to_string());
+        let doc_tmp = tmp.path().join(n.to_string());
         let _ = std::fs::create_dir_all(&doc_tmp);
         let t = Instant::now();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(move || run_doc(bytes, doc_tmp, use_pyhwp));
+            let r = std::panic::catch_unwind(move || run_doc(bytes, doc_tmp, use_pyhwp, hwpx));
             let _ = tx.send(r);
         });
         let r = match rx.recv_timeout(Duration::from_secs(doc_secs)) {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => {
                 doc_panics += 1;
-                failures.push(format!("#{idx}: 패닉"));
-                eprintln!("#{idx}: 패닉");
+                failures.push(format!("{label}: 패닉"));
+                eprintln!("{label}: 패닉");
                 continue;
             }
             Err(_) => {
                 // 그 스레드는 버린다(끝까지 돌지만 결과는 보지 않는다).
                 doc_timeouts += 1;
-                eprintln!("#{idx}: 시간 초과({doc_secs}초)");
+                eprintln!("{label}: 시간 초과({doc_secs}초)");
                 continue;
             }
         };
         if let Some(why) = r.skipped {
             *skipped.entry(why).or_default() += 1;
-            eprintln!("#{idx}: 건너뜀({why})");
+            eprintln!("{label}: 건너뜀({why})");
             continue;
         }
-        let mut line = format!("#{idx} {}쪽 {}ms:", r.pages, t.elapsed().as_millis());
+        let mut line = format!("{label} {}쪽 {}ms:", r.pages, t.elapsed().as_millis());
         let mut doc_failed = false;
         for (name, o) in SCENARIOS.iter().zip(&r.scenarios) {
             let key = match o {
@@ -458,7 +562,7 @@ fn corpus_save_scenarios() {
             match o {
                 Outcome::Fail(why) => {
                     doc_failed = true;
-                    failures.push(format!("#{idx} {name}: {why}"));
+                    failures.push(format!("{label} {}쪽 {name}: {why}", r.pages));
                     line.push_str(&format!(" {name}=실패({why})"));
                 }
                 Outcome::EditRejected(why) => line.push_str(&format!(" {name}=거절({why})")),
@@ -484,21 +588,92 @@ fn corpus_save_scenarios() {
         }
     }
 
-    eprintln!("==== 표본 관문 요약 ({}초) ====", started.elapsed().as_secs());
-    eprintln!("돌린 문서 {docs} (찾은 hwp {total_found}, 순번 {skip}..{range_end}, 나눔 {shard:?})");
+    eprintln!("==== {title} 요약 ({}초) ====", started.elapsed().as_secs());
+    eprintln!("돌린 문서 {count}");
     eprintln!("문서 통과 {doc_pass}, 문서 실패 {doc_fail}, 시간 초과 {doc_timeouts}, 패닉 {doc_panics}");
     eprintln!("건너뜀 {:?}", skipped);
     eprintln!("rhwp 왕복 차이 문서 {roundtrip_docs}");
     for (name, m) in &per {
         eprintln!("  {name}: {m:?}");
     }
-    if use_pyhwp {
-        eprintln!("pyhwp(명령 10개 뒤 저장) {pyhwp:?}");
-    } else {
-        eprintln!("pyhwp: 건너뜀(hwp5proc 없음)");
+    if !hwpx {
+        if use_pyhwp {
+            eprintln!("pyhwp(명령 10개 뒤 저장) {pyhwp:?}");
+        } else {
+            eprintln!("pyhwp: 건너뜀(hwp5proc 없음)");
+        }
     }
     for f in &failures {
         eprintln!("실패 {f}");
     }
+    failures
+}
+
+fn corpus_docs(dir: &Path, ext: &str) -> Vec<GateDoc> {
+    let (files, total_found, skip, range_end) = corpus_files(dir, ext);
+    eprintln!("{ext} {total_found}개 중 순번 {skip}..{range_end}(나눔 {:?}) {}개를 돌림", shard(), files.len());
+    files
+        .into_iter()
+        .filter_map(|(i, p)| std::fs::read(p).ok().map(|bytes| GateDoc { label: format!("#{i}"), bytes }))
+        .collect()
+}
+
+#[test]
+#[ignore = "표본 관문: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn corpus_save_scenarios() {
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else {
+        eprintln!("BITGEUL_CORPUS_DIR 없음: 건너뜀");
+        return;
+    };
+    let use_pyhwp = pyhwp_available();
+    eprintln!("pyhwp {}", if use_pyhwp { "있음" } else { "없음: pyhwp 확인 건너뜀" });
+    let failures = run_gate("표본 관문(hwp)", corpus_docs(Path::new(&dir), "hwp"), false, use_pyhwp);
+    assert!(failures.is_empty(), "실패 {}건", failures.len());
+}
+
+/// testkit이 만드는 hwpx 전부(픽스처 폴더의 hwpx, 편집 시험 문서, 개체 문서를 hwpx로 내보낸 것).
+fn testkit_hwpx_docs() -> Vec<GateDoc> {
+    use bitgeul_core::testkit::{
+        cell_object_fixture, edit_fixture_hwpx, object_fixture, write_fixture_dir, EditFixture, ObjectKind,
+    };
+    let dir = tempfile::tempdir().expect("임시 폴더");
+    let mut docs: Vec<Vec<u8>> = write_fixture_dir(dir.path())
+        .expect("픽스처 폴더")
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "hwpx"))
+        .filter_map(|p| std::fs::read(p).ok())
+        .collect();
+    for k in [
+        EditFixture::Plain { pages: 3 },
+        EditFixture::LongParagraph,
+        EditFixture::Table,
+        EditFixture::Footnote,
+        EditFixture::HeaderFooter,
+        EditFixture::TwoSections,
+    ] {
+        docs.push(edit_fixture_hwpx(k));
+    }
+    let to_hwpx = |b: Vec<u8>| rhwp::DocumentCore::from_bytes(&b).ok()?.export_hwpx_native().ok();
+    docs.extend([ObjectKind::Table, ObjectKind::Picture].into_iter().filter_map(|k| to_hwpx(object_fixture(k))));
+    docs.extend(to_hwpx(cell_object_fixture()));
+    docs.into_iter().enumerate().map(|(i, bytes)| GateDoc { label: format!("k{i}"), bytes }).collect()
+}
+
+/// HWPX 보존 저장 관문(T10): testkit hwpx 전부 + 표본 hwpx 전부를 hwp와 같은 시나리오 7개로 고쳐 저장한다.
+/// 계획의 관문 시나리오는 넣기·나누기·칸 넣기이고, 나머지 넷도 같은 기준으로 본다.
+/// 열 때 검사(`precheck`)에 걸리는 문서는 보기만 열리므로 "건너뜀(열 때 거름)"으로 센다.
+/// `BITGEUL_CORPUS_DIR`가 없으면 testkit 문서만 돌린다. 나눠 돌릴 때(SHARD) testkit 문서는 0번 조각만 돌린다.
+#[test]
+#[ignore = "HWPX 관문: --ignored로 돌린다(표본은 BITGEUL_CORPUS_DIR)"]
+fn corpus_hwpx_gate() {
+    let mut docs = Vec::new();
+    if shard().is_none_or(|(i, _)| i == 0) && env_usize("BITGEUL_CORPUS_SKIP").unwrap_or(0) == 0 {
+        docs.extend(testkit_hwpx_docs());
+    }
+    match std::env::var_os("BITGEUL_CORPUS_DIR") {
+        Some(dir) => docs.extend(corpus_docs(Path::new(&dir), "hwpx")),
+        None => eprintln!("BITGEUL_CORPUS_DIR 없음: testkit hwpx만 돌림"),
+    }
+    let failures = run_gate("HWPX 관문", docs, true, false);
     assert!(failures.is_empty(), "실패 {}건", failures.len());
 }

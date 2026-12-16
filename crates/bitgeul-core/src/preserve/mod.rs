@@ -6,6 +6,7 @@
 //! rhwp 자체 저장(R1)으로 물러서는 길은 없다. `merge`·`verify`는 파일을 쓰지 않는다(바이트만 돌려준다).
 
 pub mod hwp;
+pub mod hwpx;
 pub mod records;
 pub mod verify;
 
@@ -28,7 +29,7 @@ pub enum BaseFormat {
 /// 보존 단위 하나의 해시.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnitHash {
-    /// 단위 바이트 전체.
+    /// 단위 바이트 전체(hwpx는 rhwp가 다시 매기는 문단 `id` 값만 뺀다).
     pub full: [u8; 32],
     /// 줄 배치(PARA_LINE_SEG, PARA_HEADER 16..18 / `<hp:linesegarray>`)를 뺀 해시.
     pub masked: [u8; 32],
@@ -43,7 +44,8 @@ pub struct PreserveBase {
     pub orig_sha256: [u8; 32],
     /// 구역마다 R0' 단위 해시(구역 번호 순).
     pub sections: Vec<Vec<UnitHash>>,
-    /// R0'의 풀린 DocInfo 레코드 스트림(hwp). DocInfo 레코드 맞추기에 쓴다.
+    /// R0'의 머리 정보: hwp는 풀린 DocInfo 레코드 스트림(레코드 맞추기에 쓴다),
+    /// hwpx는 `Contents/header.xml` 바이트(R1의 것과 같아야 저장한다).
     pub docinfo_r0: Vec<u8>,
 }
 
@@ -67,8 +69,10 @@ impl PreserveBase {
                 let (sections, docinfo_r0) = hwp::capture(r0)?;
                 Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0 })
             }
-            // HWPX 보존 병합은 T10이 채운다.
-            BaseFormat::Hwpx => Err(PreserveError::Unsupported),
+            BaseFormat::Hwpx => {
+                let (sections, docinfo_r0) = hwpx::capture(r0)?;
+                Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0 })
+            }
         }
     }
 }
@@ -151,12 +155,25 @@ pub fn merge(
     journal: &EditJournal,
     opt: &PreserveOptions,
 ) -> Result<(Vec<u8>, MergeReport), PreserveError> {
-    match base.format {
-        BaseFormat::Hwp => {
-            // cfb·flate2가 이상한 입력에 패닉하더라도 저장 스레드를 죽이지 않는다.
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hwp::merge(base, r1, journal, opt)))
-                .unwrap_or_else(|_| Err(PreserveError::Parse("병합 중 패닉".into())))
-        }
-        BaseFormat::Hwpx => Err(PreserveError::Unsupported),
-    }
+    // cfb·flate2·zip·XML 훑기가 이상한 입력에 패닉하더라도 저장 스레드를 죽이지 않는다.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match base.format {
+        BaseFormat::Hwp => hwp::merge(base, r1, journal, opt),
+        BaseFormat::Hwpx => hwpx::merge(base, r1, journal, opt),
+    }))
+    .unwrap_or_else(|_| Err(PreserveError::Parse("병합 중 패닉".into())))
+}
+
+/// 열 때 검사: 원본 O만 보고 이 문서가 보존 병합의 입력이 될 수 있는지 답한다(싸게: 구역을 풀거나 해시를 재지 않는다).
+/// - hwp: cfb로 열린다, FileHeader를 읽는다, 암호·배포용 비트 없음, `/ViewText` 없음(이 셋은 `Unsupported`),
+///   `/DocInfo`와 `/BodyText/Section0`이 있다.
+/// - hwpx: zip이 열린다, content.hpf에 구역이 있다, `Contents/header.xml`과 구역 XML 항목이 있다,
+///   구역 XML 뿌리에 문단 이름공간 접두어가 있다.
+///
+/// `merge`는 같은 조건을 다시 본다(이중 안전). 패닉하지 않는다.
+pub fn precheck(format: BaseFormat, orig: &[u8]) -> Result<(), PreserveError> {
+    std::panic::catch_unwind(|| match format {
+        BaseFormat::Hwp => hwp::precheck(orig),
+        BaseFormat::Hwpx => hwpx::precheck(orig),
+    })
+    .unwrap_or_else(|_| Err(PreserveError::Parse("열 때 검사 중 패닉".into())))
 }

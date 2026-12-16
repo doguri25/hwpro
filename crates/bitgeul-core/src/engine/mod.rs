@@ -36,6 +36,7 @@ pub use journal::{EditJournal, JournalSnapshot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
+use crate::preserve::{self, BaseFormat, PreserveError};
 use crate::protocol::{
     Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     TextPos,
@@ -126,8 +127,8 @@ impl DocEngine {
             budget: RhwpCacheBudget::default(),
             svg_cap: MAX_PAGE_SVG_BYTES,
             trims: 0,
+            editability: editability_of(format, distribution, &bytes),
             original: bytes,
-            editability: editability_of(format, distribution),
             revision: 0,
             journal: EditJournal::new(section_count),
             r0: None,
@@ -461,6 +462,13 @@ impl DocEngine {
         self.r0.as_deref()
     }
 
+    /// 시험용: 고칠 수 있음으로 바꾼다(`HWPX_EDITABLE`이 false일 때 hwpx 보존 저장 시험·관문이 쓴다).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn force_editable_for_test(&mut self) {
+        self.editability = Editability { editable: true, reason: None };
+    }
+
     /// 시험용: 다음 `apply`에서 명령 `n`개를 실행한 뒤 rhwp 실패를 흉내 낸다(한 번만).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
@@ -499,14 +507,24 @@ fn collect_pages(core: &DocumentCore) -> Result<Vec<PageBox>, EngineError> {
     Ok(pages)
 }
 
-/// 형식으로 고칠 수 있는지 정한다. 원본 보존 저장이 HWP5 CFB와 HWPX만 되므로 HWP 3.0·HML은 보기만.
-fn editability_of(format: DocFormat, distribution: bool) -> Editability {
-    let reason = match format {
-        _ if distribution => Some(NotEditableReason::Distribution),
-        DocFormat::Hwp => None,
-        DocFormat::Hwpx if HWPX_EDITABLE => None,
-        DocFormat::Hwpx => Some(NotEditableReason::HwpxNotReady),
-        DocFormat::Hwp3 | DocFormat::Hml => Some(NotEditableReason::OldFormat),
+/// 고칠 수 있는지 정한다. 원본 보존 저장이 HWP5 CFB와 HWPX만 되므로 HWP 3.0·HML은 보기만.
+/// 고칠 수 있는 형식이면 원본만 보는 열 때 검사(`preserve::precheck`)로, 열리고 고쳐지는데 저장만 안 되는
+/// 문서를 미리 보기만으로 연다: 본문이 `/ViewText`에 있는 hwp는 배포용과 같은 이유, 그 밖은 `NotPreservable`.
+fn editability_of(format: DocFormat, distribution: bool, original: &[u8]) -> Editability {
+    let base = match format {
+        _ if distribution => Err(NotEditableReason::Distribution),
+        DocFormat::Hwp => Ok(BaseFormat::Hwp),
+        DocFormat::Hwpx if HWPX_EDITABLE => Ok(BaseFormat::Hwpx),
+        DocFormat::Hwpx => Err(NotEditableReason::HwpxNotReady),
+        DocFormat::Hwp3 | DocFormat::Hml => Err(NotEditableReason::OldFormat),
+    };
+    let reason = match base {
+        Err(r) => Some(r),
+        Ok(f) => match preserve::precheck(f, original) {
+            Ok(()) => None,
+            Err(PreserveError::Unsupported) if f == BaseFormat::Hwp => Some(NotEditableReason::Distribution),
+            Err(_) => Some(NotEditableReason::NotPreservable),
+        },
     };
     Editability { editable: reason.is_none(), reason }
 }

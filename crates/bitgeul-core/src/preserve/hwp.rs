@@ -5,7 +5,7 @@
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, graft_layout, header_attr, parse_recs,
@@ -24,6 +24,27 @@ const DOCINFO_ALIGN_MAX_CELLS: usize = 4_000_000;
 
 fn perr(s: impl Into<String>) -> PreserveError {
     PreserveError::Parse(s.into())
+}
+
+/// 열 때 검사(`preserve::precheck`). 스트림을 풀지 않는다: 디렉터리와 FileHeader만 읽는다.
+pub(crate) fn precheck(orig: &[u8]) -> Result<(), PreserveError> {
+    let mut c = cfb::CompoundFile::open(Cursor::new(orig)).map_err(|e| perr(format!("CFB 열기: {e}")))?;
+    let mut fh = Vec::new();
+    c.open_stream("/FileHeader")
+        .map_err(|e| perr(format!("FileHeader 열기: {e}")))?
+        .take(256)
+        .read_to_end(&mut fh)
+        .map_err(|e| perr(format!("FileHeader 읽기: {e}")))?;
+    let a = fh.get(36..40).ok_or_else(|| perr("FileHeader가 짧음"))?;
+    let attr = u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+    let view_text = c.read_storage("/ViewText").is_ok_and(|mut e| e.any(|x| x.is_stream()));
+    if attr & (ATTR_PASSWORD | ATTR_DISTRIBUTION) != 0 || view_text {
+        return Err(PreserveError::Unsupported);
+    }
+    if !c.is_stream("/DocInfo") || !c.is_stream("/BodyText/Section0") {
+        return Err(perr("DocInfo나 BodyText/Section0이 없음"));
+    }
+    Ok(())
 }
 
 /// R0' 바이트 → (구역마다 단위 해시, 풀린 DocInfo).
