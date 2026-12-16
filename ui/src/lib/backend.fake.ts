@@ -16,6 +16,7 @@ import type {
   Caret,
   CaretRect,
   CmdError,
+  DocCatalog,
   DocId,
   ErrorCode,
   DocStatus,
@@ -27,6 +28,7 @@ import type {
   FindRange,
   FindRects,
   FindResult,
+  FormatState,
   Motion,
   Moved,
   OpenStage,
@@ -586,6 +588,7 @@ export class FakeBackend implements AppBackend {
       caret: { pos: caret, rect: this.rectOf(caret) },
       pageCount: this.pagesOf(e).length,
       picture,
+      skipped: 0,
     };
   }
 
@@ -822,6 +825,11 @@ export class FakeBackend implements AppBackend {
         w.pics.splice(i, 1);
         return at0(p.para, p.offset);
       }
+      // 모양 명령은 T9가 가짜 모양 모형으로 채운다. 그때까지는 핵심부의 컴파일 자리와 같이 거절한다.
+      case 'FormatChars':
+      case 'FormatParas':
+      case 'ApplyStyle':
+        throw fail('BAD_POSITION');
     }
   }
 
@@ -854,6 +862,10 @@ export class FakeBackend implements AppBackend {
       case 'SetPicture':
       case 'DeletePicture':
         return at0(c.target.para, 0);
+      case 'FormatChars':
+      case 'FormatParas':
+      case 'ApplyStyle':
+        return { ...c.start, cell: [] };
     }
   }
 
@@ -1209,6 +1221,17 @@ export class FakeBackend implements AppBackend {
         pages: pages.map((page) => ({ page, pictures: items.filter((it) => it.page === page) })),
       };
     });
+  }
+
+  // ---- M3d 글자·문단 모양과 스타일: T9가 채운다. 그때까지는 NOT_READY만 낸다. ----
+  async docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState> {
+    this.record('doc_format', { docId, start, end });
+    throw fail('NOT_READY');
+  }
+
+  async docCatalog(docId: DocId): Promise<DocCatalog> {
+    this.record('doc_catalog', { docId });
+    throw fail('NOT_READY');
   }
 
   async pictureDialog(docId: DocId): Promise<PicPutResult> {

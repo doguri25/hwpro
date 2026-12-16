@@ -106,5 +106,77 @@
       "cell": [],
       "control": 0
     }
+  },
+  {
+    "kind": "FormatChars",
+    "start": {
+      "section": 0,
+      "para": 2,
+      "offset": 1,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 2,
+      "offset": 5,
+      "cell": []
+    },
+    "props": {
+      "font": null,
+      "size": null,
+      "bold": true,
+      "italic": null,
+      "underline": null,
+      "color": null,
+      "spacing": null,
+      "ratio": null
+    }
+  },
+  {
+    "kind": "FormatParas",
+    "start": {
+      "section": 0,
+      "para": 2,
+      "offset": 0,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 4,
+      "offset": 3,
+      "cell": []
+    },
+    "props": {
+      "align": "center",
+      "lineSpacing": {
+        "kind": "fixed",
+        "value": 2000
+      },
+      "indent": null,
+      "marginLeft": null,
+      "marginRight": null,
+      "spaceBefore": null,
+      "spaceAfter": null,
+      "head": {
+        "kind": "bullet",
+        "value": 1
+      }
+    }
+  },
+  {
+    "kind": "ApplyStyle",
+    "start": {
+      "section": 0,
+      "para": 2,
+      "offset": 0,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 2,
+      "offset": 0,
+      "cell": []
+    },
+    "style": 2
   }
 ]

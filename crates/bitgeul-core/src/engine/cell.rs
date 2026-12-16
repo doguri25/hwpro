@@ -230,6 +230,10 @@ pub(crate) fn exec(
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
+        // 모양 명령은 T2가 `engine/format.rs`에서 실행한다(칸 길 포함). 여기까지 오지 않는다.
+        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
+            Err(EngineError::bad_position())
+        }
     }
 }
 

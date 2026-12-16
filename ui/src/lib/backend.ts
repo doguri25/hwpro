@@ -9,6 +9,7 @@ import {
   type Caret,
   type CaretRect,
   type CmdError,
+  type DocCatalog,
   type DocId,
   type DocSummary,
   type EditCmd,
@@ -18,6 +19,7 @@ import {
   type FindRange,
   type FindRects,
   type FindResult,
+  type FormatState,
   type Motion,
   type Moved,
   type PagePictures,
@@ -158,6 +160,9 @@ export function createBackend(): AppBackend {
     // ---- M3c 그림 넣기 ----
     picPut: (docId: DocId, bytes: Uint8Array) => call<PicInfo>('pic_put', { docId, dataB64: toBase64(bytes) }),
     docPictures: (docId: DocId, pages: number[]) => call<PagePictures>('doc_pictures', { docId, pages }),
+    // ---- M3d 글자·문단 모양과 스타일 ----
+    docFormat: (docId: DocId, start: TextPos, end: TextPos) => call<FormatState>('doc_format', { docId, start, end }),
+    docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     pictureDialog: async (docId: DocId) => {
       if (!isTauri()) return { ...EMPTY_PUT };
       return invokeTauri<PicPutResult>('picture_dialog', { docId });

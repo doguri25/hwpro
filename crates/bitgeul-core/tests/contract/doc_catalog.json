@@ -1,0 +1,24 @@
+{
+  "docId": "d1",
+  "revision": 7,
+  "styles": [
+    {
+      "id": 0,
+      "name": "바탕글"
+    },
+    {
+      "id": 2,
+      "name": "본문"
+    }
+  ],
+  "fonts": [
+    "함초롬바탕",
+    "맑은 고딕"
+  ],
+  "colors": [
+    "#c00000"
+  ],
+  "bullet": null,
+  "numbering": 1,
+  "fontAddable": true
+}

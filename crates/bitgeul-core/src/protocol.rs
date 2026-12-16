@@ -68,11 +68,22 @@ pub enum ErrorCode {
     PictureTooLarge,
     /// 그림을 넣으면 쪽을 그릴 수 없어 넣기를 되돌렸음.
     PictureUnrenderable,
+    // 글자·문단 모양과 스타일(M3d)
+    /// 글꼴 이름이 문서에도 고정 목록(`FIXED_FONTS`)에도 없음.
+    FontNotFound,
+    /// 이 문서에는 새 글꼴을 넣을 수 없음(hwpx 머리 구성이 바뀔 문서).
+    FontNotAllowed,
+    /// 문서에 글머리표 모양이 없음.
+    NoBullet,
+    /// 문서에 번호 모양이 없음.
+    NoNumbering,
+    /// 그런 스타일이 없음.
+    StyleNotFound,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 27] = [
+    pub const ALL: [ErrorCode; 32] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -100,6 +111,11 @@ impl ErrorCode {
         ErrorCode::PictureFormat,
         ErrorCode::PictureTooLarge,
         ErrorCode::PictureUnrenderable,
+        ErrorCode::FontNotFound,
+        ErrorCode::FontNotAllowed,
+        ErrorCode::NoBullet,
+        ErrorCode::NoNumbering,
+        ErrorCode::StyleNotFound,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -132,6 +148,11 @@ impl ErrorCode {
             ErrorCode::PictureFormat => 24,
             ErrorCode::PictureTooLarge => 25,
             ErrorCode::PictureUnrenderable => 26,
+            ErrorCode::FontNotFound => 27,
+            ErrorCode::FontNotAllowed => 28,
+            ErrorCode::NoBullet => 29,
+            ErrorCode::NoNumbering => 30,
+            ErrorCode::StyleNotFound => 31,
         }
     }
 }
@@ -247,6 +268,13 @@ impl CmdError {
             }
             ErrorCode::PictureTooLarge => "그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.",
             ErrorCode::PictureUnrenderable => "이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.",
+            ErrorCode::FontNotFound => "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.",
+            ErrorCode::FontNotAllowed => {
+                "이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요."
+            }
+            ErrorCode::NoBullet => "이 문서에는 글머리표 모양이 없습니다.",
+            ErrorCode::NoNumbering => "이 문서에는 번호 모양이 없습니다.",
+            ErrorCode::StyleNotFound => "그런 스타일이 없습니다. 목록에서 골라 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -363,6 +391,233 @@ pub enum EditCmd {
     },
     #[serde(rename_all = "camelCase")]
     DeletePicture { target: PicRef },
+    /// `start..end`(`DeleteRange`와 같은 범위 규칙)의 글에 글자 모양을 입힌다(M3d).
+    #[serde(rename_all = "camelCase")]
+    FormatChars { start: TextPos, end: TextPos, props: CharProps },
+    /// `start..end`가 걸친 문단 전부에 문단 모양을 입힌다(M3d).
+    #[serde(rename_all = "camelCase")]
+    FormatParas { start: TextPos, end: TextPos, props: ParaProps },
+    /// `start..end`가 걸친 문단 전부에 문서에 있는 문단 스타일을 입힌다(M3d).
+    #[serde(rename_all = "camelCase")]
+    ApplyStyle { start: TextPos, end: TextPos, style: u32 },
+}
+
+// ---- M3d 글자·문단 모양과 스타일 ----
+
+/// 크기(HWPUNIT, 1pt = 100) 범위.
+pub const SIZE_MIN_HU: u32 = 100;
+pub const SIZE_MAX_HU: u32 = 409_600;
+/// 자간(%) 범위.
+pub const SPACING_MIN: i32 = -50;
+pub const SPACING_MAX: i32 = 50;
+/// 장평(%) 범위.
+pub const RATIO_MIN: u32 = 50;
+pub const RATIO_MAX: u32 = 200;
+/// 줄 간격(%) 최대.
+pub const LINE_PCT_MAX: u32 = 500;
+/// 들여쓰기(HU) 절댓값 최대. 음수는 내어쓰기.
+pub const INDENT_MAX_HU: i32 = 20_000;
+/// 왼·오른 여백, 문단 위·아래 간격(HU) 최대.
+pub const MARGIN_MAX_HU: i32 = 20_000;
+/// 수준 최대(rhwp `paraLevel`은 0~6).
+pub const LEVEL_MAX: u8 = 7;
+/// `DocCatalog.colors`의 최대 개수.
+pub const USED_COLORS_MAX: usize = 4;
+/// 문서에 없어도 고를 수 있는 고정 글꼴 목록.
+pub const FIXED_FONTS: [&str; 10] = [
+    "함초롬바탕",
+    "함초롬돋움",
+    "맑은 고딕",
+    "바탕",
+    "돋움",
+    "굴림",
+    "궁서",
+    "휴먼명조",
+    "HY헤드라인M",
+    "HY견고딕",
+];
+
+/// 바꿀 값만 Some. 모두 None이면 BAD_ARGS.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharProps {
+    pub font: Option<String>,
+    pub size: Option<u32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub color: Option<String>,
+    pub spacing: Option<i32>,
+    pub ratio: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+    Justify,
+    Distribute,
+    Split,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum LineSpacing {
+    Percent(u32),
+    Fixed(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum HeadSet {
+    Off,
+    Bullet(u16),
+    Number(u16),
+    Level(u8),
+}
+
+/// 바꿀 값만 Some. 모두 None이면 BAD_ARGS.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParaProps {
+    pub align: Option<Align>,
+    pub line_spacing: Option<LineSpacing>,
+    pub indent: Option<i32>,
+    pub margin_left: Option<i32>,
+    pub margin_right: Option<i32>,
+    pub space_before: Option<i32>,
+    pub space_after: Option<i32>,
+    pub head: Option<HeadSet>,
+}
+
+/// 범위의 글자 값. 섞이면 None(JSON null).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharMix {
+    pub font: Option<String>,
+    pub size: Option<u32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub color: Option<String>,
+    pub spacing: Option<i32>,
+    pub ratio: Option<u32>,
+}
+
+/// 범위 첫 글자의 온전한 글자 값.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharVals {
+    pub font: String,
+    pub size: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: String,
+    pub spacing: i32,
+    pub ratio: u32,
+}
+
+/// 읽을 때의 줄 간격. `Minimum`·`SpaceOnly`는 `Other`(값 없음)이고 명령으로는 만들지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum LineSpacingVal {
+    Percent(u32),
+    Fixed(u32),
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HeadKind {
+    None,
+    Bullet,
+    Number,
+    Outline,
+}
+
+/// 범위의 문단 값. 섞이면 None(JSON null).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParaMix {
+    pub align: Option<Align>,
+    pub line_spacing: Option<LineSpacingVal>,
+    pub indent: Option<i32>,
+    pub margin_left: Option<i32>,
+    pub margin_right: Option<i32>,
+    pub space_before: Option<i32>,
+    pub space_after: Option<i32>,
+    pub head: Option<HeadKind>,
+    pub level: Option<u8>,
+}
+
+/// 범위 첫 문단의 온전한 문단 값(`ParaMix`와 같은 이름, Option 없음).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParaVals {
+    pub align: Align,
+    pub line_spacing: LineSpacingVal,
+    pub indent: i32,
+    pub margin_left: i32,
+    pub margin_right: i32,
+    pub space_before: i32,
+    pub space_after: i32,
+    pub head: HeadKind,
+    pub level: u8,
+}
+
+/// `doc_format`의 결과.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatState {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub chars: CharMix,
+    pub chars_first: CharVals,
+    pub paras: ParaMix,
+    pub paras_first: ParaVals,
+    pub style: Option<u32>,
+    /// 범위의 문단이 모두 잠김(또는 보기 전용).
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleItem {
+    pub id: u32,
+    pub name: String,
+}
+
+/// `doc_catalog`의 결과. 수정 번호마다 한 번 계산한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocCatalog {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub styles: Vec<StyleItem>,
+    pub fonts: Vec<String>,
+    pub colors: Vec<String>,
+    pub bullet: Option<u16>,
+    pub numbering: Option<u16>,
+    pub font_addable: bool,
+}
+
+/// `doc_format`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatArgs {
+    pub doc_id: DocId,
+    pub start: TextPos,
+    pub end: TextPos,
+}
+
+/// `doc_catalog`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogArgs {
+    pub doc_id: DocId,
 }
 
 // ---- M3c 그림 넣기 ----
@@ -583,6 +838,8 @@ pub struct EditResult {
     pub page_count: u32,
     /// 그림 명령이면 그 그림, 지우기·글 명령이면 None. JSON에는 늘 키가 있고 null일 수 있다.
     pub picture: Option<PicRef>,
+    /// 잠겨서 건너뛴 문단 수(모양 명령). JSON에는 늘 키가 있다.
+    pub skipped: u32,
 }
 
 /// 선택 사각형 하나. 쪽 px@96dpi.

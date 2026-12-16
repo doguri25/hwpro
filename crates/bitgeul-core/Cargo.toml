@@ -155,3 +155,27 @@ required-features = ["testkit"]
 [[test]]
 name = "unlock_gate"
 required-features = ["testkit"]
+
+[[test]]
+name = "format_edit"
+required-features = ["testkit"]
+
+[[test]]
+name = "format_style"
+required-features = ["testkit"]
+
+[[test]]
+name = "format_state"
+required-features = ["testkit"]
+
+[[test]]
+name = "format_save_hwp"
+required-features = ["testkit"]
+
+[[test]]
+name = "format_save_hwpx"
+required-features = ["testkit"]
+
+[[test]]
+name = "format_verify"
+required-features = ["testkit"]

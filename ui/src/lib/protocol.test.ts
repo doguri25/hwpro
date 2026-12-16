@@ -10,6 +10,7 @@ import {
   isCaret,
   isCmdError,
   isCmdErrorStrict,
+  isDocCatalog,
   isDocList,
   isDocSummary,
   isEditCmd,
@@ -18,6 +19,7 @@ import {
   isEditResult,
   isErrorCodeContract,
   isFileReport,
+  isFormatState,
   isMoved,
   isPageSvg,
   isPagesInfo,
@@ -46,7 +48,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 8 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 11 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -54,6 +56,8 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['find_rects', isFindRects],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
+  ['format_state', isFormatState],
+  ['doc_catalog', isDocCatalog],
   ['selection', isSelection],
   ['moved', (v) => Array.isArray(v) && v.length > 0 && v.every(isMoved)],
   ['save_states', (v) => Array.isArray(v) && v.length === 5 && v.every(isSaveState)],
@@ -171,7 +175,7 @@ describe('여분 필드', () => {
     expect(isCmdError({ code: 'NOT_READY' })).toBe(false);
   });
   test('PART_LOCKED(잠긴 문단)는 아는 오류 코드다', () => {
-    expect(ERROR_CODES.at(-4)).toBe('PART_LOCKED'); // 그 뒤는 M3c 그림 코드 셋
+    expect(ERROR_CODES[23]).toBe('PART_LOCKED'); // 그 뒤는 M3c 그림 코드 셋, M3d 모양 코드 다섯
     expect(isCmdError({ code: 'PART_LOCKED', message: 'x' })).toBe(true);
   });
   test('오류 코드 계약: 코드 목록이 어긋나면 거절', () => {
@@ -230,7 +234,7 @@ describe('M2 편집·저장 타입', () => {
     expect(isCaret({ pos, rect })).toBe(true);
     expect(isCaret({ pos, rect: null })).toBe(true);
     expect(isCaret({ pos })).toBe(false);
-    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2, picture: null })).toBe(true);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2, picture: null, skipped: 0 })).toBe(true);
     expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null } })).toBe(false);
     expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2 })).toBe(false); // picture 키가 없음
     const sel = { anchor: pos, focus: cellPos, rects: [{ page: 0, x: 1, y: 2, width: 3, height: 4 }] };
@@ -358,8 +362,7 @@ describe('그림 계약', () => {
   });
 
   test('오류 코드 목록에 그림 코드 셋이 끝에 있다', () => {
-    expect(ERROR_CODES).toHaveLength(27);
-    expect(ERROR_CODES.slice(-3)).toEqual(['PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE']);
+    expect(ERROR_CODES.slice(24, 27)).toEqual(['PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE']);
   });
 
   test('가짜 백엔드의 새 메서드(없는 문서는 UNKNOWN_DOC, 파일 고르기는 빈 결과)', async () => {
@@ -408,5 +411,75 @@ describe('그림 백엔드 호출', () => {
     await expect(b.pictureDialog('d1')).resolves.toEqual({ put: [], failed: [] });
     await expect(b.picturesFromDrop('d1', 1)).resolves.toEqual({ put: [], failed: [] });
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('모양 계약', () => {
+  const find = (n: string) => files[Object.keys(files).find((p) => p.endsWith(`/${n}`)) as string] as any;
+  const formatStateJson = find('format_state.json');
+  const docCatalogJson = find('doc_catalog.json');
+  const editResultJson = find('edit_result.json');
+  const P = { section: 0, para: 2, offset: 0, cell: [] };
+
+  test('format contract files pass guards', () => {
+    expect(isFormatState(formatStateJson)).toBe(true);
+    expect(isDocCatalog(docCatalogJson)).toBe(true);
+    expect(isEditCmd({ kind: 'ApplyStyle', start: P, end: P })).toBe(false); // style 없음
+    expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { align: 'middle' } })).toBe(false);
+    expect(isEditResult({ ...editResultJson, skipped: undefined })).toBe(false);
+  });
+
+  test('모양 명령 가드는 빠진 키를 받고 모르는 키·잘못된 값을 거절한다', () => {
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: true } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: true, size: null } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: 1 } })).toBe(false);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { strike: true } })).toBe(false);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P })).toBe(false);
+    expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { head: { kind: 'off' } } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { head: { kind: 'bullet' } } })).toBe(false);
+    expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { lineSpacing: { kind: 'fixed', value: 2000 } } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { lineSpacing: { kind: 'other' } } })).toBe(false);
+    expect(isEditCmd({ kind: 'ApplyStyle', start: P, end: P, style: 2 })).toBe(true);
+    expect(isEditCmd({ kind: 'ApplyStyle', start: P, end: P, style: -1 })).toBe(false);
+  });
+
+  test('지금 값·카탈로그 가드는 모양이 다르면 거절한다', () => {
+    expect(isFormatState({ ...formatStateJson, locked: 0 })).toBe(false);
+    expect(isFormatState({ ...formatStateJson, extra: 1 })).toBe(false);
+    expect(isFormatState({ ...formatStateJson, charsFirst: { ...formatStateJson.charsFirst, bold: null } })).toBe(false); // first는 섞이지 않는다
+    expect(isFormatState({ ...formatStateJson, chars: { ...formatStateJson.chars, bold: null } })).toBe(true);
+    expect(isFormatState({ ...formatStateJson, paras: { ...formatStateJson.paras, lineSpacing: { kind: 'other' } } })).toBe(true);
+    expect(isFormatState({ ...formatStateJson, paras: { ...formatStateJson.paras, head: 'list' } })).toBe(false);
+    expect(isDocCatalog({ ...docCatalogJson, fontAddable: undefined })).toBe(false);
+    expect(isDocCatalog({ ...docCatalogJson, styles: [{ id: 0 }] })).toBe(false);
+  });
+
+  test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
+    expect(ERROR_CODES).toHaveLength(32);
+    expect(ERROR_CODES.slice(-5)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
+  });
+
+  test('가짜 백엔드의 새 메서드는 NOT_READY만 낸다', async () => {
+    const b = new FakeBackend();
+    await expect(b.docFormat('d1', P, P)).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.docCatalog('d1')).rejects.toMatchObject({ code: 'NOT_READY' });
+  });
+
+  test('docFormat·docCatalog는 doc_format·doc_catalog로 보낸다', async () => {
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({}) };
+    });
+    try {
+      await createBackend().docFormat('d1', P, P);
+      await createBackend().docCatalog('d1');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent[0].url.endsWith('/cmd/doc_format')).toBe(true);
+    expect(sent[0].body).toEqual({ docId: 'd1', start: P, end: P });
+    expect(sent[1].url.endsWith('/cmd/doc_catalog')).toBe(true);
+    expect(sent[1].body).toEqual({ docId: 'd1' });
   });
 });
