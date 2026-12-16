@@ -1,6 +1,6 @@
 // 덧그림 층 좌표 계산. 쪽 좌표(px@96dpi, 쪽 왼쪽 위가 0,0)와 스크롤 내용 좌표 사이의 순수 함수.
 // 뷰포트 좌표가 아니다: 스크롤 위치를 빼고 더하는 일은 부르는 쪽이 한다.
-import type { CaretRect, SelRect } from '../protocol';
+import type { CaretRect, PicItem, SelRect } from '../protocol';
 import type { Slot } from '../view/layout';
 
 /** 쪽이 스크롤 내용 안에 놓인 자리(화면 px). width·height는 확대가 적용된 쪽 크기: 있어야 쪽 안 판정·자르기가 된다. */
@@ -74,6 +74,14 @@ export function selBoxes(
 }
 
 export interface Box { left: number; top: number; width: number; height: number }
+
+/** 그림 하나(쪽 px)의 화면 네모(스크롤 내용 px). 그 쪽이 배치되지 않았으면 null. */
+export function picBox(places: PagePlace[], item: Pick<PicItem, 'page' | 'x' | 'y' | 'width' | 'height'>): Box | null {
+  const p = find(places, item.page);
+  if (!p) return null;
+  const s = toScreen(p, item.x, item.y);
+  return { left: s.x, top: s.y, width: item.width * p.scale, height: item.height * p.scale };
+}
 
 /** 찾은 곳 하나의 화면 네모들과, 바뀔 글을 붙일 자리(마지막 네모 오른쪽 끝). 배치되지 않은 쪽의 네모는 빠지고, 보이는 쪽이 없으면 boxes 빈 열. */
 export function matchBoxes(

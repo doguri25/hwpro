@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   caretBox,
   matchBoxes,
+  picBox,
   placesFrom,
   scrollToReveal,
   selBoxes,
@@ -124,5 +125,19 @@ describe('matchBoxes', () => {
   });
   it('no visible page gives no boxes and no tail', () => {
     expect(matchBoxes(places2, [{ page: 9, x: 0, y: 0, width: 1, height: 1 }])).toEqual({ boxes: [], tail: null });
+  });
+});
+
+describe('picBox', () => {
+  const item = {
+    at: { section: 0, para: 0, cell: [], control: 0 }, anchor: { section: 0, para: 0, offset: 0, cell: [] },
+    page: 1, x: 100, y: 200, width: 160, height: 120, placement: 'wrap' as const, z: 1, natural: null, locked: false,
+  };
+  it('maps a picture to the scroll content box of its page', () => {
+    const places = twoPages(0.5);
+    expect(picBox(places, item)).toEqual({ left: 50 + 50, top: places[1].top + 100, width: 80, height: 60 });
+  });
+  it('is null when the page is not placed', () => {
+    expect(picBox(twoPages(1).slice(0, 1), item)).toBeNull();
   });
 });

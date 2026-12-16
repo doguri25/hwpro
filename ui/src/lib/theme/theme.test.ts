@@ -35,3 +35,44 @@ describe('theme find colors', () => {
     }
   });
 });
+
+describe('theme picture colors', () => {
+  const lum = (hex: string) => {
+    const n = parseInt(hex.slice(1), 16);
+    const lin = (c: number) => {
+      const x = c / 255;
+      return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const names = ['--pic-edge', '--pic-handle', '--pic-handle-edge', '--pic-preview', '--pic-locked'];
+
+  test('picture overlay colors come from theme tokens', () => {
+    for (const k of themeKeys) expect(Object.keys(cssVars(k))).toEqual(expect.arrayContaining(names));
+  });
+  test('frame and handles read on white paper and on dark pictures', () => {
+    for (const k of themeKeys) {
+      const v = cssVars(k);
+      for (const n of ['--pic-edge', '--pic-handle', '--pic-handle-edge']) expect(v[n]).toMatch(/^#[0-9A-Fa-f]{6}$/);
+      // 테두리 색은 흰 종이 위에서, 손잡이 속(밝은 색)은 어두운 그림 위에서 보인다. 둘은 서로 갈린다.
+      expect(contrast(v['--pic-edge'], '#FFFFFF')).toBeGreaterThan(3);
+      expect(contrast(v['--pic-handle-edge'], '#FFFFFF')).toBeGreaterThan(3);
+      expect(contrast(v['--pic-handle'], '#000000')).toBeGreaterThan(3);
+      expect(contrast(v['--pic-handle'], v['--pic-handle-edge'])).toBeGreaterThan(3);
+    }
+  });
+  test('preview and locked frame are translucent so the document stays readable', () => {
+    for (const k of themeKeys) {
+      const v = cssVars(k);
+      for (const n of ['--pic-preview', '--pic-locked']) {
+        const a = Number(/rgba\([^)]*,\s*([\d.]+)\)$/.exec(v[n])?.[1]);
+        expect(a).toBeGreaterThan(0);
+        expect(a).toBeLessThan(n === '--pic-preview' ? 0.4 : 0.9);
+      }
+    }
+  });
+});
