@@ -3,22 +3,78 @@
 //! 처음 손댈 때(`touch`) 항등 지도로 만들고, 우리 명령으로만 갱신한다(나누기: 뒤 반쪽 None 끼움,
 //! 합치기·여러 문단 지우기: 사라진 문단 지움, 칸 편집: 바꾸지 않음). 손대지 않은 구역은 `None`이다.
 //! 저장(T7 `preserve::merge`)이 이 지도로 고치지 않은 문단을 원본 바이트로 되돌린다.
+//!
+//! 표 칸 목록(`ListKey`)마다도 같은 모양의 지도("지금 칸 문단 → 원본 칸 문단")를 둔다(M3a T4).
+//! 열쇠는 모두 **원본** 번호로 잡는다(품은 최상위 문단, 바깥 칸 길의 문단 번호도 원본). 그래야 이웃 문단을
+//! 나눠 번호가 밀리거나 바깥 칸 문단이 나뉘어도 같은 목록을 가리킨다. 손대지 않은 목록은 지도가 없고
+//! 항등으로 본다. 칸 지도는 구역 지도와 같은 길로(`snapshot`·`restore`) 되살아난다.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use crate::protocol::{CellStep, TextPos};
+
+/// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
+/// `control`·`cell`은 품은 문단의 몇째 컨트롤의 몇째 칸인가.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ListKey {
+    pub section: u32,
+    pub para: u32,
+    pub outer: Vec<CellStep>,
+    pub control: u32,
+    pub cell: u32,
+}
+
+impl PartialOrd for ListKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// `CellStep`이 `Ord`가 아니라 `derive` 대신 필드 순서(구역, 문단, 바깥 길, 컨트롤, 칸)로 견준다.
+impl Ord for ListKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let steps = |k: &ListKey| k.outer.iter().map(|s| (s.control, s.cell, s.para)).collect::<Vec<_>>();
+        (self.section, self.para)
+            .cmp(&(other.section, other.para))
+            .then_with(|| steps(self).cmp(&steps(other)))
+            .then_with(|| (self.control, self.cell).cmp(&(other.control, other.cell)))
+    }
+}
+
+/// 지금 자리의 원본.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// 원본 문단(최상위 번호와 칸 길, 칸 길의 `para`도 원본 번호).
+    Orig { para: u32, cell: Vec<CellStep> },
+    /// 길 어디선가 이번에 생긴 문단이다.
+    New,
+    /// 지도 밖 번호다.
+    Unknown,
+}
+
+/// 칸 목록 하나의 지도: 지금 칸 문단마다 원본 칸 문단 번호(None = 새 문단).
+type ListMap = Vec<Option<u32>>;
 
 /// 구역마다 `None`(손대지 않음) 또는 지금 문단마다의 원본 번호.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditJournal {
     sections: Vec<Option<Vec<Option<u32>>>>,
+    /// 손댄 칸 목록의 지도.
+    lists: BTreeMap<ListKey, ListMap>,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct JournalSnapshot {
     entries: Vec<(u32, Option<Vec<Option<u32>>>)>,
+    /// 그 구역들의 칸 목록 지도.
+    lists: Vec<(ListKey, ListMap)>,
 }
 
 impl EditJournal {
     pub fn new(section_count: usize) -> Self {
-        EditJournal { sections: vec![None; section_count] }
+        EditJournal { sections: vec![None; section_count], lists: BTreeMap::new() }
     }
 
     fn slot(&mut self, section: u32) -> &mut Option<Vec<Option<u32>>> {
@@ -84,13 +140,139 @@ impl EditJournal {
             }
             entries.push((s, self.sections.get(s as usize).cloned().flatten()));
         }
-        JournalSnapshot { entries }
+        let lists = self
+            .lists
+            .iter()
+            .filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.section))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        JournalSnapshot { entries, lists }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
     pub fn restore(&mut self, s: &JournalSnapshot) {
         for (section, map) in &s.entries {
             *self.slot(*section) = map.clone();
+            self.lists.retain(|k, _| k.section != *section);
+        }
+        for (k, v) in &s.lists {
+            self.lists.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// 지금 (최상위 문단, 칸 길) → 원본. 길 어디서든 새 문단이면 `New`, 지도 밖이면 `Unknown`.
+    /// 손대지 않은 구역·목록은 항등으로 본다.
+    pub fn origin(&self, section: u32, para: u32, cell: &[CellStep]) -> Origin {
+        let top = match self.sections.get(section as usize).and_then(|m| m.as_deref()) {
+            None => para,
+            Some(map) => match map.get(para as usize) {
+                None => return Origin::Unknown,
+                Some(None) => return Origin::New,
+                Some(Some(o)) => *o,
+            },
+        };
+        let mut orig: Vec<CellStep> = Vec::with_capacity(cell.len());
+        for step in cell {
+            let key = ListKey {
+                section,
+                para: top,
+                outer: orig.clone(),
+                control: step.control,
+                cell: step.cell,
+            };
+            let p = match self.lists.get(&key) {
+                None => step.para,
+                Some(map) => match map.get(step.para as usize) {
+                    None => return Origin::Unknown,
+                    Some(None) => return Origin::New,
+                    Some(Some(o)) => *o,
+                },
+            };
+            orig.push(CellStep { control: step.control, cell: step.cell, para: p });
+        }
+        Origin::Orig { para: top, cell: orig }
+    }
+
+    /// 칸 목록 지도(지금 칸 문단 → 원본 칸 문단). 손대지 않은 목록은 `None`.
+    pub fn cell_list(&self, key: &ListKey) -> Option<&[Option<u32>]> {
+        self.lists.get(key).map(Vec::as_slice)
+    }
+
+    /// 병합용: 지도가 있으면 그것(길이가 `r1_len`이고 원본 번호가 `r0_len` 안에서 차례대로 늘 때만),
+    /// 없으면 `r0_len == r1_len`일 때 항등. 길이·순서가 맞지 않으면 `None`.
+    pub fn list_map(&self, key: &ListKey, r0_len: u32, r1_len: u32) -> Option<Vec<Option<u32>>> {
+        let Some(map) = self.lists.get(key) else {
+            return (r0_len == r1_len).then(|| (0..r0_len).map(Some).collect());
+        };
+        if map.len() != r1_len as usize {
+            return None;
+        }
+        let mut next = 0u32;
+        for o in map.iter().flatten() {
+            if *o < next || *o >= r0_len {
+                return None;
+            }
+            next = *o + 1;
+        }
+        Some(map.clone())
+    }
+
+    /// `at`가 있는 칸 목록의 열쇠. 품은 문단이 새 문단이거나 지도 밖이면 `None`.
+    fn list_key(&self, at: &TextPos) -> Option<ListKey> {
+        let (last, holder) = at.cell.split_last()?;
+        match self.origin(at.section, at.para, holder) {
+            Origin::Orig { para, cell } => Some(ListKey {
+                section: at.section,
+                para,
+                outer: cell,
+                control: last.control,
+                cell: last.cell,
+            }),
+            _ => None,
+        }
+    }
+
+    /// 칸 명령이 rhwp를 부르기 **전** 그 목록의 지도를 항등으로 만든다(이미 있으면 그대로).
+    /// `at`은 지금 자리(칸 길 마지막 단계가 그 목록), `list_len`은 지금 목록의 문단 수.
+    pub(crate) fn cell_touch(&mut self, at: &TextPos, list_len: u32) {
+        if let Some(key) = self.list_key(at) {
+            self.lists.entry(key).or_insert_with(|| (0..list_len).map(Some).collect());
+        }
+    }
+
+    fn list_mut(&mut self, at: &TextPos) -> Option<&mut ListMap> {
+        let key = self.list_key(at)?;
+        self.lists.get_mut(&key)
+    }
+
+    /// 칸 문단 `at`을 나눴다: 다음 자리에 새 문단(None)을 끼운다.
+    pub(crate) fn cell_split(&mut self, at: &TextPos) {
+        let Some(p) = at.cell.last().map(|s| s.para as usize) else { return };
+        if let Some(map) = self.list_mut(at) {
+            let i = (p + 1).min(map.len());
+            map.insert(i, None);
+        }
+    }
+
+    /// 칸 문단 `at`을 앞 문단에 합쳤다: `at` 자리를 지운다.
+    pub(crate) fn cell_join(&mut self, at: &TextPos) {
+        let Some(p) = at.cell.last().map(|s| s.para as usize) else { return };
+        if let Some(map) = self.list_mut(at) {
+            if p < map.len() {
+                map.remove(p);
+            }
+        }
+    }
+
+    /// `from`부터 칸 문단 `to_para`까지 걸친 지우기: `from` 다음 ..= `to_para` 자리를 지운다.
+    pub(crate) fn cell_remove(&mut self, from: &TextPos, to_para: u32) {
+        let Some(p) = from.cell.last().map(|s| s.para as usize) else { return };
+        if let Some(map) = self.list_mut(from) {
+            let start = (p + 1).min(map.len());
+            let end = (to_para as usize + 1).min(map.len());
+            if start < end {
+                map.drain(start..end);
+            }
         }
     }
 }
@@ -99,5 +281,91 @@ impl JournalSnapshot {
     /// 사본에 든 구역 번호들.
     pub fn sections(&self) -> impl Iterator<Item = u32> + '_ {
         self.entries.iter().map(|(s, _)| *s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(control: u32, cell: u32, para: u32) -> CellStep {
+        CellStep { control, cell, para }
+    }
+
+    fn pos(para: u32, cell: Vec<CellStep>) -> TextPos {
+        TextPos { section: 0, para, offset: 0, cell }
+    }
+
+    fn key(para: u32) -> ListKey {
+        ListKey { section: 0, para, outer: Vec::new(), control: 0, cell: 0 }
+    }
+
+    /// 구역 0 지도 [Some(0), None, Some(1)] (원본 문단 1이 지금 2번), 그 문단의 칸 0 지도 [0, None, 1, 2].
+    fn journal() -> EditJournal {
+        let mut j = EditJournal::new(1);
+        j.touch(0, 2);
+        j.split(0, 0);
+        assert_eq!(j.section(0), Some(&[Some(0), None, Some(1)][..]));
+        let at = pos(2, vec![st(0, 0, 0)]);
+        j.cell_touch(&at, 3);
+        j.cell_split(&at);
+        j
+    }
+
+    #[test]
+    fn origin_follows_top_and_cell_maps() {
+        let j = journal();
+        assert_eq!(j.cell_list(&key(1)), Some(&[Some(0), None, Some(1), Some(2)][..]));
+        assert_eq!(j.origin(0, 2, &[st(0, 0, 3)]), Origin::Orig { para: 1, cell: vec![st(0, 0, 2)] });
+        assert_eq!(j.origin(0, 2, &[st(0, 0, 1)]), Origin::New);
+        assert_eq!(j.origin(0, 1, &[st(0, 0, 0)]), Origin::New, "새 최상위 문단 안");
+        assert_eq!(j.origin(0, 9, &[]), Origin::Unknown);
+        assert_eq!(j.origin(0, 2, &[st(0, 0, 9)]), Origin::Unknown, "칸 지도 밖");
+        assert_eq!(j.origin(0, 2, &[]), Origin::Orig { para: 1, cell: vec![] });
+        // 손대지 않은 칸 목록·구역은 항등.
+        assert_eq!(j.origin(0, 2, &[st(0, 1, 5)]), Origin::Orig { para: 1, cell: vec![st(0, 1, 5)] });
+        assert_eq!(j.origin(3, 4, &[st(1, 2, 3)]), Origin::Orig { para: 4, cell: vec![st(1, 2, 3)] });
+    }
+
+    #[test]
+    fn list_map_identity_and_mismatch() {
+        let mut j = EditJournal::new(1);
+        let k = key(1);
+        assert_eq!(j.list_map(&k, 3, 3), Some(vec![Some(0), Some(1), Some(2)]));
+        assert_eq!(j.list_map(&k, 3, 4), None);
+        let at = pos(1, vec![st(0, 0, 0)]);
+        j.cell_touch(&at, 3);
+        j.cell_split(&at);
+        assert_eq!(j.list_map(&k, 3, 4), Some(vec![Some(0), None, Some(1), Some(2)]));
+        assert_eq!(j.list_map(&k, 3, 3), None, "지도 길이가 R1과 다름");
+        assert_eq!(j.list_map(&k, 2, 4), None, "원본 번호가 R0 밖");
+    }
+
+    #[test]
+    fn nested_key_uses_original_outer_path() {
+        let mut j = journal();
+        // 바깥 칸 0의 문단 1(지금 2번, 원본 1) 안 표의 칸 0을 나눈다.
+        let at = pos(2, vec![st(0, 0, 2), st(0, 0, 0)]);
+        j.cell_touch(&at, 1);
+        j.cell_split(&at);
+        let k = ListKey { section: 0, para: 1, outer: vec![st(0, 0, 1)], control: 0, cell: 0 };
+        assert_eq!(j.cell_list(&k), Some(&[Some(0), None][..]));
+    }
+
+    #[test]
+    fn snapshot_restore_roundtrips_cell_maps() {
+        let mut j = journal();
+        let a = j.snapshot(&[0]);
+        let at = pos(2, vec![st(0, 0, 0)]);
+        j.cell_join(&at);
+        assert_eq!(j.cell_list(&key(1)), Some(&[None, Some(1), Some(2)][..]));
+        j.restore(&a);
+        assert_eq!(j.cell_list(&key(1)), Some(&[Some(0), None, Some(1), Some(2)][..]));
+        // 손대기 전 사본으로 되돌리면 지도가 사라진다.
+        let fresh = EditJournal::new(1);
+        let before = fresh.snapshot(&[0]);
+        j.restore(&before);
+        assert_eq!(j.cell_list(&key(1)), None);
+        assert_eq!(j.section(0), None);
     }
 }

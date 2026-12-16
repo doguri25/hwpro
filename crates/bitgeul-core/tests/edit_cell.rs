@@ -4,6 +4,7 @@
 //! 칸 글·문단 수·글자 모양 구간은 rhwp 문서 모형을 직접 읽어 확인한다.
 #![cfg(feature = "testkit")]
 
+use bitgeul_core::engine::journal::{ListKey, Origin};
 use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
@@ -474,4 +475,138 @@ fn cell_split_and_join_keep_objects() {
     cell_round_trip(&[delete(cp(0, 0, 2), cp(0, 1, 0))], |e| {
         assert_eq!(cell_snap(e).0[0], vec![s("칸1", &[('T', 2)])]);
     });
+}
+
+// ---- 칸 목록 편집 지도(M3a T4) ----
+
+/// 최상위 문단 `para`의 첫째 컨트롤, 칸 `cell`의 목록 열쇠(원본 번호, 바깥 길 없음).
+fn key(para: u32, cell: u32) -> ListKey {
+    ListKey { section: 0, para, outer: Vec::new(), control: 0, cell }
+}
+
+fn list(e: &DocEngine, k: &ListKey) -> Option<Vec<Option<u32>>> {
+    e.journal().cell_list(k).map(<[Option<u32>]>::to_vec)
+}
+
+#[test]
+fn cell_split_join_update_cell_map() {
+    let mut e = table();
+    assert_eq!(list(&e, &key(1, 0)), None, "손대기 전");
+    e.apply(&[split(cp(0, 0, 1))], 0).unwrap();
+    assert_eq!(e.journal().cell_list(&key(1, 0)), Some(&[Some(0), None, Some(1), Some(2)][..]));
+    assert_eq!(list(&e, &key(1, 1)), None, "다른 칸 목록은 그대로");
+    e.apply(&[join(cp(0, 1, 0))], 0).unwrap();
+    assert_eq!(e.journal().cell_list(&key(1, 0)), Some(&[Some(0), Some(1), Some(2)][..]));
+}
+
+#[test]
+fn cell_insert_delete_replace_touch_map_only() {
+    let mut e = table();
+    e.apply(&[insert(cp(1, 0, 1), "가")], 0).unwrap();
+    assert_eq!(list(&e, &key(1, 1)), Some(vec![Some(0)]));
+    e.apply(&[delete(cp(2, 0, 0), cp(2, 0, 1))], 0).unwrap();
+    assert_eq!(list(&e, &key(1, 2)), Some(vec![Some(0)]));
+    e.apply(
+        &[EditCmd::ReplaceRange { start: cp(3, 0, 0), end: cp(3, 0, 1), text: "셀".into(), expect: "칸".into() }],
+        0,
+    )
+    .unwrap();
+    assert_eq!(list(&e, &key(1, 3)), Some(vec![Some(0)]));
+    assert_eq!(e.journal().origin(0, 1, &[step(3, 0)]), Origin::Orig { para: 1, cell: vec![step(3, 0)] });
+}
+
+#[test]
+fn cell_split_undo_redo_restores_cell_map() {
+    let mut e = table();
+    e.apply(&[split(cp(0, 0, 1))], 0).unwrap();
+    let a = list(&e, &key(1, 0));
+    assert_eq!(a, Some(vec![Some(0), None, Some(1), Some(2)]));
+    e.undo(0).unwrap().unwrap();
+    assert_eq!(texts(&e, 0).len(), 3);
+    assert_eq!(list(&e, &key(1, 0)), None, "처음 지도로(손대지 않음)");
+    e.redo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), a);
+    // 넣기 셋을 사이에 끼워도 같다.
+    e.apply(&[insert(cp(0, 1, 0), "가")], 100_000).unwrap();
+    e.apply(&[insert(cp(0, 1, 1), "나")], 200_000).unwrap();
+    e.apply(&[insert(cp(0, 1, 2), "다")], 300_000).unwrap();
+    assert_eq!(list(&e, &key(1, 0)), a);
+    e.undo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), a);
+    e.redo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), a);
+    // 나누기를 되돌리고(Reinsert 아닌 Join) 합치기를 되돌려도(Split) 지도가 따라간다.
+    e.apply(&[join(cp(0, 1, 0))], 400_000).unwrap();
+    let b = list(&e, &key(1, 0));
+    assert_eq!(b, Some(vec![Some(0), Some(1), Some(2)]));
+    e.undo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), a);
+    e.redo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), b);
+}
+
+#[test]
+fn cell_delete_across_paragraphs_removes_entries() {
+    let mut e = table();
+    // 칸 0 문단 0의 1 ~ 문단 1의 0: 문단 1이 합쳐져 사라진다.
+    e.apply(&[delete(cp(0, 0, 1), cp(0, 1, 0))], 0).unwrap();
+    assert_eq!(list(&e, &key(1, 0)), Some(vec![Some(0), Some(2)]));
+    e.undo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), None);
+    e.redo(0).unwrap().unwrap();
+    assert_eq!(list(&e, &key(1, 0)), Some(vec![Some(0), Some(2)]));
+    // 문단 경계만 지우면 합치기로 바뀌어 같은 결과다.
+    let mut e = table();
+    e.apply(&[delete(cp(0, 0, 2), cp(0, 1, 0))], 0).unwrap();
+    assert_eq!(list(&e, &key(1, 0)), Some(vec![Some(0), Some(2)]));
+}
+
+#[test]
+fn cell_map_keyed_by_original_top_paragraph() {
+    let mut e = table();
+    // 본문 문단 0을 나눠 표 문단이 지금 2가 된다.
+    let top = TextPos { section: 0, para: 0, offset: 2, cell: Vec::new() };
+    e.apply(&[split(top)], 0).unwrap();
+    let at = TextPos { section: 0, para: 2, offset: 1, cell: vec![step(0, 0)] };
+    e.apply(&[split(at)], 100_000).unwrap();
+    assert_eq!(list(&e, &key(1, 0)), Some(vec![Some(0), None, Some(1), Some(2)]));
+    assert_eq!(list(&e, &key(2, 0)), None);
+    assert_eq!(
+        e.journal().origin(0, 2, &[step(0, 3)]),
+        Origin::Orig { para: 1, cell: vec![step(0, 2)] }
+    );
+    assert_eq!(e.journal().origin(0, 2, &[step(0, 1)]), Origin::New);
+    assert_eq!(e.journal().origin(0, 1, &[step(0, 0)]), Origin::New, "새 최상위 문단 안");
+}
+
+#[test]
+fn nested_cell_split_uses_original_outer_path() {
+    let mut e = table();
+    e.apply(&[split(nested(1))], 0).unwrap();
+    let k = ListKey { section: 0, para: 1, outer: vec![step(0, 1)], control: 0, cell: 0 };
+    assert_eq!(list(&e, &k), Some(vec![Some(0), None]));
+    assert_eq!(list(&e, &key(1, 0)), None, "바깥 칸 목록은 손대지 않음");
+    // 바깥 칸 문단 0을 나눠 안쪽 표 문단이 2번이 된 뒤 안칸을 또 나눠도 같은 열쇠다.
+    e.apply(&[split(cp(0, 0, 1))], 100_000).unwrap();
+    let inner = TextPos { section: 0, para: 1, offset: 1, cell: vec![step(0, 2), step(0, 1)] };
+    e.apply(&[split(inner)], 200_000).unwrap();
+    assert_eq!(list(&e, &k), Some(vec![Some(0), None, None]));
+    assert_eq!(list(&e, &key(1, 0)), Some(vec![Some(0), None, Some(1), Some(2)]));
+}
+
+#[test]
+fn failed_batch_restores_cell_map() {
+    // 처음 손대는 목록.
+    let mut e = table();
+    e.fail_after_for_test(1);
+    e.apply(&[split(cp(0, 0, 1)), insert(cp(0, 1, 0), "가")], 0).unwrap_err();
+    assert_eq!(list(&e, &key(1, 0)), None);
+    assert_eq!(texts(&e, 0).len(), 3);
+    // 이미 지도가 있는 목록.
+    let mut e = table();
+    e.apply(&[split(cp(0, 0, 1))], 0).unwrap();
+    let a = list(&e, &key(1, 0));
+    e.fail_after_for_test(1);
+    e.apply(&[join(cp(0, 1, 0)), insert(cp(0, 0, 0), "가")], 100_000).unwrap_err();
+    assert_eq!(list(&e, &key(1, 0)), a);
 }
