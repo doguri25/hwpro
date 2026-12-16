@@ -6,7 +6,8 @@
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { keyAction, type KeyAction } from './lib/keys';
-  import { confirmExit, onDragHover, onExitBlocked, type ExitBlocked } from './lib/native';
+  import { confirmExit, onDragHover, onExitBlocked, onExitSettle, type ExitBlocked } from './lib/native';
+  import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
   import DocView, { type ViewState } from './lib/view/DocView.svelte';
@@ -105,10 +106,16 @@
     if (closeAsk && !store.tabs.some((t) => t.docId === closeAsk?.docId)) closeAsk = null;
   });
 
-  /** 지금 보이는 탭이면 편집기의 조합 확정·대기 줄 비우기를 기다리는 함수. */
-  function settleFor(docId: string): (() => Promise<void>) | undefined {
-    const v = docView;
-    return docId === store.activeId && v ? () => v.settle() : undefined;
+  /**
+   * 저장·닫기·되돌리기 전에 그 문서의 화면 쪽 고침을 모두 핵심부에 보내는 함수: 지금 보이는 탭이면 편집기의 조합 확정·
+   * 대기 줄 비우기를, 어느 탭이든 내려간 편집 세션(탭을 바꿀 때 남은 고침을 보내는 중)이 다 보내기를 기다린다.
+   */
+  function settleFor(docId: string, force = true): () => Promise<void> {
+    const v = docId === store.activeId ? docView : undefined;
+    return async () => {
+      await v?.settle(force);
+      await drained(docId);
+    };
   }
 
   /** 잃지 않는 닫기: 알약 ×, Mod+W가 모두 여기로 온다. 물어야 하면 그 탭으로 옮기고 닫기 확인 카드를 연다. */
@@ -150,7 +157,8 @@
     const t = tab;
     if (!t) return;
     try {
-      const r = await store.saveNow(t.docId, settleFor(t.docId));
+      // 지금 저장은 조합 확정을 입력기에 맡긴다(힘주지 않음: DocView.settle).
+      const r = await store.saveNow(t.docId, settleFor(t.docId, false));
       if (r === 'viewOnly') onbar();
     } catch (e) {
       onerr(e);
@@ -188,7 +196,8 @@
 
   async function revertOriginal(docId: string) {
     try {
-      await store.revertOriginal(docId);
+      // 되돌리기는 문서를 다시 연다: 그 전에 남은 고침을 모두 보내 둔다(다시 연 문서에 옛 고침이 들어가지 않게).
+      await store.revertOriginal(docId, settleFor(docId));
     } catch (e) {
       onerr(e);
     }
@@ -276,10 +285,12 @@
     // 쪽 보기 스크롤 상자가 초점을 받았을 때 스스로 처리한 키(확대·PageUp/Down)는 다시 하지 않는다.
     if (e.defaultPrevented) return;
     if (e.isComposing) {
-      // 조합 중 Mod+S: 기본 동작(브라우저 저장 창)을 막고 저장한다(저장 전에 조합을 확정한다).
-      if (keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, isComposing: false }, isMac) === 'save') {
+      // 조합 중 Mod+S·Mod+W: 기본 동작(브라우저 저장 창·탭 닫기)을 막고 저장하거나 닫는다. 둘 다 먼저 조합을 확정한다(settleFor).
+      const a = keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, isComposing: false }, isMac);
+      if (a === 'save' || (a === 'close' && tab)) {
         e.preventDefault();
-        void saveNow();
+        if (a === 'save') void saveNow();
+        else if (tab) void requestClose(tab.docId);
       }
       return;
     }
@@ -309,6 +320,8 @@
       () => (connError = true),
     );
     const offDrag = onDragHover((over) => (dragging = over));
+    // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 보이는 보기의 조합 확정·줄 비우기, 내려간 세션들이 다 보내기.
+    const offSettle = onExitSettle(() => [async () => void (await docView?.settleForExit()), drainedAll]);
     const offExit = onExitBlocked((p) => {
       const first = p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
       if (first) store.activate(first.docId);
@@ -330,6 +343,7 @@
     return () => {
       offDrag();
       offExit();
+      offSettle();
       store.dispose();
       clearTimeout(noticeTimer);
     };

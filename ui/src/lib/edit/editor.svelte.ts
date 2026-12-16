@@ -1,5 +1,10 @@
 // 편집 세션: 문서 하나의 커서·선택·조합과 의도 줄. 의도는 보낼 때 최신 커서·선택으로 명령이 되고,
 // 요청은 하나씩만 난다. 결과마다 수정 번호와 커서를 갱신해 부르는 쪽(DocView)에 알린다.
+//
+// 내려가기(dispose: 탭 바꾸기·보기 다시 만들기·닫기): 줄에 남은 고침(글 넣기·지우기·나누기·합치기·붙여넣기·되돌리기)과
+// 조합 중이던 글(확정으로)은 버리지 않고 끝까지 핵심부에 보낸다. 화면 상태(커서·선택·미리 보이기)와 알림 콜백은 더
+// 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
+// 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretRect, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
 import { IntentQueue, type Intent } from './intentQueue';
@@ -15,7 +20,31 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 /** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
-const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo']);
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe']);
+
+/** 내려가서 남은 고침을 보내는 중인 세션들의 "다 보냄" 약속(문서별). */
+const draining = new Map<DocId, Set<Promise<void>>>();
+
+function track(docId: DocId, p: Promise<void>): void {
+  let set = draining.get(docId);
+  if (!set) draining.set(docId, (set = new Set()));
+  set.add(p);
+  void p.then(() => {
+    set.delete(p);
+    if (set.size === 0 && draining.get(docId) === set) draining.delete(docId);
+  });
+}
+
+/** 이 문서의 내려간 세션들이 남은 고침을 다 보낼 때 풀린다(없으면 바로). 오류로 끝나도 풀린다. */
+export function drained(docId: DocId): Promise<void> {
+  const set = draining.get(docId);
+  return set ? Promise.all([...set]).then(() => {}) : Promise.resolve();
+}
+
+/** 모든 문서의 내려간 세션이 다 보낼 때 풀린다. */
+export function drainedAll(): Promise<void> {
+  return Promise.all([...draining.values()].flatMap((set) => [...set])).then(() => {});
+}
 
 function samePos(a: TextPos, b: TextPos): boolean {
   return (
@@ -95,6 +124,14 @@ export class EditorSession {
   private running = false;
   private idleWaiters: (() => void)[] = [];
   private disposed = false;
+  /** 내려간 뒤의 커서·선택(화면 상태는 건드리지 않고 다음 명령의 위치만 이어 간다). */
+  private ghostCaret: Caret | null = null;
+  private ghostSel: Selection | null = null;
+  /**
+   * 같은 문서의 내려간 세션이 아직 보내는 중이면 그것이 끝날 때까지 첫 요청을 미룬다(옛 고침과 새 고침이 섞이지 않게).
+   * 받은 원본으로 되돌리기는 이와 따로, 되돌리기 전에 남은 고침을 모두 보낸다(App의 settleFor).
+   */
+  private gate: Promise<void> | null = null;
   // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
   private markSeq = 0;
   private markPainted = 0;
@@ -108,7 +145,39 @@ export class EditorSession {
     private now: () => number = () => performance.now(),
     /** 고침이 거절됐을 때(문서는 그대로). 세션은 미리 보기·조합 칸을 치우고 커서를 다시 맞춘 뒤 이어서 받는다. */
     private onRejected: (e: BackendError) => void = () => {},
-  ) {}
+  ) {
+    if (draining.has(docId)) {
+      this.gate = drained(docId).then(() => {
+        this.gate = null;
+        this.pump();
+      });
+    }
+  }
+
+  /** 줄이 비었고 날고 있는 요청도 없다. */
+  get quiet(): boolean {
+    return !this.running && this.queue.size === 0 && this.gate === null;
+  }
+
+  /**
+   * 복사할 선택 글을 지금 바로 줄 수 있으면 그 글(복사·잘라내기 사건 안에서 동기로 쓴다). 줄에 선택 넓히기가 남아 있거나
+   * 날고 있으면(옛 선택일 수 있다), 선택이 없거나 글을 아직(또는 너무 커서) 갖고 있지 않으면 null.
+   */
+  copyTextNow(): string | null {
+    return this.quiet && this.hasSelection ? this.selectionText : null;
+  }
+
+  /**
+   * 지금 줄에 있는 의도가 모두 끝난 때의 선택 글(그 뒤에 온 누르기·글쇠는 끼지 않는다). 선택이 없으면 null.
+   * 글을 갖고 있지 않으면(너무 큰 선택) 핵심부에 묻는다.
+   */
+  copyText(): Promise<string | null> {
+    if (this.disposed) return Promise.resolve(null);
+    return new Promise((done) => {
+      this.queue.push({ kind: 'probe', done });
+      this.pump();
+    });
+  }
 
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
@@ -145,14 +214,25 @@ export class EditorSession {
     return new Promise((r) => this.idleWaiters.push(r));
   }
 
-  /** 문서 보기를 닫을 때. 이후 결과는 버린다. */
+  /**
+   * 문서 보기를 내릴 때. 이후 새 의도는 받지 않지만, 줄에 남은 고침과 조합 중이던 글(확정으로, settle()과 같은 결과)은
+   * 끝까지 보낸다. 화면 상태와 콜백은 더 바꾸지 않는다. 다 보내는 것은 `drained(docId)`로 기다린다.
+   */
   dispose(): void {
+    if (this.disposed) return;
+    // 조합 중 글: 줄 끝의 조합 갱신을 확정 글로 바꾼다(IntentQueue.push가 끝의 compose를 버린다). 칸이 이미 없어졌어도
+    // 핵심부 문서에는 글이 남는다. 늦게 온 compositionend는 아래 disposed 때문에 받지 않으므로 두 번 들어가지 않는다.
+    if (this.composing !== '') this.queue.push({ kind: 'type', text: this.composing });
+    this.ghostCaret = this.caret;
+    this.ghostSel = this.selection;
     this.disposed = true;
-    this.flushIdle();
+    track(this.docId, this.idle());
+    this.pump();
   }
 
   /** 쪽 그림이 그려지면 불린다. 그 수정 번호까지 들어간 글은 미리 보이기에서 뺀다. */
   setPaperRevision(page: number, rev: number): void {
+    if (this.disposed) return;
     if ((this.paperRev.get(page) ?? -1) >= rev) return;
     this.paperRev.set(page, rev);
     // `bitgeul:paper:<n>`: 그 글이 든 수정 번호의 커서 쪽 그림이 붙은 때.
@@ -181,7 +261,7 @@ export class EditorSession {
   }
 
   private pump(): void {
-    if (this.running || this.disposed) return;
+    if (this.running || this.gate) return;
     const i = this.queue.take();
     if (!i) {
       this.flushIdle();
@@ -190,8 +270,13 @@ export class EditorSession {
     this.running = true;
     void this.resolve(i)
       .catch(async (e: unknown) => {
-        if (this.disposed) return;
         const err = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
+        if (this.disposed) {
+          // 내려간 뒤: 알리지 않는다. 문서가 닫혔거나 엔진이 죽었으면 남은 줄을 버리고 끝낸다. 거절이면 조합 칸만 비우고 잇는다.
+          if (FATAL.has(err.code)) this.queue.clear();
+          else await this.leaveSlot().catch(() => this.clearSlot());
+          return;
+        }
         // 치명 오류와, 문서를 고치지 않는 길(커서 옮기기·누르기)의 실패는 지금처럼 error에 남긴다.
         if (FATAL.has(err.code) || NAVIGATION.has(i.kind)) {
           this.error = err;
@@ -203,7 +288,7 @@ export class EditorSession {
       .finally(() => {
         this.queue.done();
         this.running = false;
-        this.refreshPreview();
+        if (!this.disposed) this.refreshPreview();
         this.pump();
       });
   }
@@ -257,18 +342,26 @@ export class EditorSession {
 
   /** 순서대로 정렬한 선택 범위. 비었으면 null. */
   private selRange(): { from: TextPos; to: TextPos } | null {
-    const s = this.selection;
+    const s = this.disposed ? this.ghostSel : this.selection;
     if (!s || samePos(s.anchor, s.focus)) return null;
     return comparePos(s.anchor, s.focus) <= 0 ? { from: s.anchor, to: s.focus } : { from: s.focus, to: s.anchor };
   }
 
   /** 명령의 기준 위치: 조합 칸이 차 있으면 조합 기준점(임시 글이 없는 문서 기준), 아니면 커서. */
   private here(): TextPos {
-    return this.composeAnchor ?? this.caret?.pos ?? DOC_START;
+    return this.composeAnchor ?? (this.disposed ? this.ghostCaret : this.caret)?.pos ?? DOC_START;
   }
 
   /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
   async resolve(i: Intent): Promise<void> {
+    if (i.kind === 'probe') {
+      const r = this.disposed ? null : this.selRange();
+      if (!r) return i.done(null);
+      if (this.selectionText !== null) return i.done(this.selectionText);
+      return this.backend.docText(this.docId, r.from, r.to).then(i.done, () => i.done(null));
+    }
+    // 내려간 뒤의 커서 옮기기·누르기는 버린다(조합 칸에 남은 임시 글만 비운다).
+    if (this.disposed && NAVIGATION.has(i.kind)) return this.leaveSlot();
     const sel = this.selRange();
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
     const at = sel ? sel.from : this.here();
@@ -277,8 +370,12 @@ export class EditorSession {
         return this.edit([...erase, { kind: 'InsertText', at, text: i.text }], i.text);
       case 'enter':
         return this.edit([...erase, { kind: 'SplitParagraph', at }]);
-      case 'paste':
-        return this.edit([...erase, ...textToCmds(at, i.text)]);
+      case 'paste': {
+        // later는 줄에서 이 붙여넣기보다 앞선 복사 물음이 푸는 약속이라 여기서는 이미 풀려 있다.
+        const text = i.later ? ((await i.later) ?? i.text) : i.text;
+        if (text === '') return;
+        return this.edit([...erase, ...textToCmds(at, text)]);
+      }
       case 'cut':
       case 'eraseSelection':
         return this.edit(erase);
@@ -339,10 +436,10 @@ export class EditorSession {
     const upto = this.markSeq;
     const r = await this.backend.docEdit(this.docId, cmds);
     this.lastRtt = this.now() - t0;
-    if (this.disposed) return;
-    if (typed !== undefined && upto > this.markPainted) this.markRevs.push({ upto, rev: r.revision, page: r.caret.rect?.page ?? null });
     this.clearSlot();
     this.applyResult(r, true);
+    if (this.disposed) return;
+    if (typed !== undefined && upto > this.markPainted) this.markRevs.push({ upto, rev: r.revision, page: r.caret.rect?.page ?? null });
     // 넣은 글은 그 수정 번호의 종이가 그려질 때까지 미리 보인다.
     if (typed !== undefined && cmds.length === 1) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
   }
@@ -350,8 +447,9 @@ export class EditorSession {
   private async compose(text: string): Promise<void> {
     if (this.composeAnchor === null) {
       if (text === '') return;
-      this.composeAnchor = this.caret?.pos ?? DOC_START;
-      this.composeAnchorRect = this.caret?.rect ?? null;
+      const c = this.disposed ? this.ghostCaret : this.caret;
+      this.composeAnchor = c?.pos ?? DOC_START;
+      this.composeAnchorRect = c?.rect ?? null;
     }
     const live = this.lastRtt <= COMPOSE_LIVE_MAX_MS;
     if (!live && !(text === '' && this.slotFilled)) {
@@ -363,7 +461,6 @@ export class EditorSession {
     const t0 = this.now();
     const r = await this.backend.docCompose(this.docId, anchor, text);
     this.lastRtt = this.now() - t0;
-    if (this.disposed) return;
     this.slotFilled = text !== '';
     this.slotShown = text !== '' ? { rev: r.revision, text, after: r.caret.rect } : null;
     if (text === '') this.composeAnchor = null;
@@ -375,7 +472,7 @@ export class EditorSession {
     if (this.slotFilled && this.composeAnchor) {
       const r = await this.backend.docCompose(this.docId, this.composeAnchor, '');
       this.clearSlot();
-      if (!this.disposed) this.applyResult(r, false);
+      this.applyResult(r, false);
     }
     this.clearSlot();
   }
@@ -388,6 +485,12 @@ export class EditorSession {
   }
 
   private applyResult(r: EditResult, edited: boolean): void {
+    if (this.disposed) {
+      // 화면은 이미 내려갔다: 다음 명령의 위치만 이어 간다.
+      this.ghostCaret = r.caret;
+      this.ghostSel = null;
+      return;
+    }
     this.revision = r.revision;
     this.caret = r.caret;
     this.preferredX = null;

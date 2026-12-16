@@ -30,6 +30,42 @@ export async function confirmExit(): Promise<void> {
   await invoke('exit_confirmed');
 }
 
+/**
+ * 앱을 끝내기 전에(창이 살아 있을 때) Rust가 화면에 "마무리"를 시키는 이벤트. 페이로드: `{ token }`.
+ * 화면은 조합 확정·편집 줄 비우기와 내려간 편집 세션이 다 보내기를 기다린 뒤 `exit_settled { token }`으로 답한다.
+ * Rust는 답을 5초까지 기다리고 그 뒤 남은 저장으로 간다(답이 없어도 앱은 끝난다).
+ */
+export const EXIT_SETTLE = 'bitgeul://exit-settle';
+
+/** 끝내기 마무리 하나: 단계를 차례로 기다리고(오류는 삼킨다) 반드시 한 번 답한다. 답 보내기 실패도 삼킨다. */
+export async function answerExitSettle(
+  token: number,
+  steps: (() => Promise<void>)[],
+  reply: (token: number) => Promise<unknown>,
+): Promise<void> {
+  try {
+    for (const step of steps) {
+      try {
+        await step();
+      } catch {
+        // 한 단계가 실패해도 다음 단계와 답은 간다.
+      }
+    }
+  } finally {
+    await reply(token).catch(() => {});
+  }
+}
+
+/** 끝내기 마무리 이벤트를 듣는다. `steps`는 이벤트마다 불러 그때의 단계를 받는다. 브라우저에서는 아무 일도 없다. */
+export function onExitSettle(steps: () => (() => Promise<void>)[]): () => void {
+  if (!isTauri()) return () => {};
+  return subscribe(() =>
+    listen<{ token: number }>(EXIT_SETTLE, (ev) => {
+      void answerExitSettle(ev.payload.token, steps(), (token) => invoke('exit_settled', { token }));
+    }),
+  );
+}
+
 /** 끌어 놓기 이벤트 종류가 "창 위에 있음"인지. 알 수 없는 종류는 null(바꾸지 않음). */
 export function hoverOf(type: string): boolean | null {
   if (type === 'enter' || type === 'over') return true;

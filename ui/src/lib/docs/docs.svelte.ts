@@ -16,7 +16,7 @@ export type CloseOutcome = { kind: 'closed' } | { kind: 'busy' } | { kind: 'ask'
 /** 지금 저장의 결과. `viewOnly`면 위쪽이 "보기만" 이유를 보인다. */
 export type SaveNowOutcome = 'done' | 'viewOnly' | 'skipped';
 
-/** 편집기가 조합을 확정하고 대기 줄이 빌 때까지 기다리는 함수(지금 보이는 탭에만 있다). */
+/** 화면 쪽 고침(조합 중 글·편집 대기 줄·내려간 편집 세션)을 모두 핵심부에 보낼 때까지 기다리는 함수. */
 export type Settle = () => Promise<void>;
 
 export class DocsStore {
@@ -204,8 +204,12 @@ export class DocsStore {
     this.armSavePoll();
   };
 
-  /** 받은 원본으로 되돌린다. 돌아온 요약(다시 여는 중 → 준비)으로 같은 탭을 갱신한다. 실패는 던진다. */
-  revertOriginal = async (docId: DocId): Promise<void> => {
+  /**
+   * 받은 원본으로 되돌린다. 돌아온 요약(다시 여는 중 → 준비)으로 같은 탭을 갱신한다. 실패는 던진다.
+   * `settle`(화면에 남은 고침 보내기)을 먼저 기다린다: 되돌린 뒤 옛 고침이 다시 연 문서에 들어가면 안 된다.
+   */
+  revertOriginal = async (docId: DocId, settle?: Settle): Promise<void> => {
+    await settle?.();
     try {
       this.applySummary(await this.backend.docRevertOriginal(docId), true);
     } catch (e) {

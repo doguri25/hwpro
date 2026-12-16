@@ -13,6 +13,7 @@ import {
   paperText,
   pillState,
   screenState,
+  slowEdits,
   tabs,
   test,
   workCopy,
@@ -200,6 +201,29 @@ test("another tab's close button moves to that tab and asks there", async ({ pag
   await expect(closeCard(page)).toBeVisible();
   await closeCard(page).getByRole('button', { name: '취소' }).click();
   await expect(tabs(page)).toHaveCount(2);
+});
+
+test("closing a hidden tab right after typing there saves before closing", async ({ page, request, theme }) => {
+  const a = await workCopy(request, 'four-pages.hwp', 'closehidden');
+  const b = await workCopy(request, 'edit-long.hwp', 'closehidden');
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(tabs(page)).toHaveCount(2);
+  const nameA = path_name(a);
+  const nameB = path_name(b);
+  await page.getByRole('tab', { name: nameA }).click();
+  await expect(page.getByRole('tab', { name: nameA })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
+  await clickGlyph(page, '험');
+  await expect(editBox(page)).toBeFocused();
+  await slowEdits(page, 150);
+  await page.keyboard.type('abcdefghij', { delay: 0 });
+  await page.getByRole('tab', { name: nameB }).click();
+  await closeBtn(page, nameA).click({ force: true });
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(page.getByRole('tab', { name: nameB })).toHaveAttribute('aria-selected', 'true');
+  await expect(closeCard(page)).toHaveCount(0);
+  await expect.poll(async () => (await cmd<Summary[]>(request, 'doc_list')).map((d) => path_name(d.name))).toEqual([nameB]);
+  expect(await para0(request, a)).toBe('빛글 시험abcdefghij 1-1');
 });
 
 test('hwpx: typing autosaves and the saved file holds the text', async ({ page, request, theme }) => {

@@ -290,6 +290,25 @@ describe('revertOriginal · saveAs', () => {
     expect(store.tabs[0].pages).not.toBeNull();
   });
 
+  test('revertOriginal waits for settle (remaining edits) before reverting', async () => {
+    const a = fake.addEditable('a.hwp', ['원본']);
+    fake.setOriginalKept(a.docId, true);
+    await store.start();
+    const order: string[] = [];
+    let release!: () => void;
+    const p = store.revertOriginal(a.docId, async () => {
+      order.push('settle');
+      await new Promise<void>((r) => (release = r));
+      order.push('settled');
+    });
+    await Promise.resolve();
+    expect(fake.calls.some((c) => c.name === 'doc_revert_original')).toBe(false);
+    release();
+    await p;
+    expect(order).toEqual(['settle', 'settled']);
+    expect(fake.calls.some((c) => c.name === 'doc_revert_original')).toBe(true);
+  });
+
   test('revertOriginal failure shows the failed card for that tab only', async () => {
     const a = fake.addEditable('a.hwp', ['가']); // originalKept false → NO_ORIGINAL
     await store.start();
