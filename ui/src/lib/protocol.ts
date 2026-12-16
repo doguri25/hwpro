@@ -109,6 +109,7 @@ export const SAVE_REASON_TEXT: Record<SaveReason, string> = {
 // ---- M3d 글자·문단 모양과 스타일 ----
 export const SIZE_MIN_HU = 100, SIZE_MAX_HU = 409_600, SPACING_MIN = -50, SPACING_MAX = 50,
   RATIO_MIN = 50, RATIO_MAX = 200, LINE_PCT_MAX = 500, INDENT_MAX_HU = 20_000, MARGIN_MAX_HU = 20_000, LEVEL_MAX = 7;
+export const USED_COLORS_MAX = 4;
 export const FIXED_FONTS = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '바탕', '돋움', '굴림', '궁서', '휴먼명조', 'HY헤드라인M', 'HY견고딕'] as const;
 export interface CharProps { font?: string | null; size?: number | null; bold?: boolean | null; italic?: boolean | null;
   underline?: boolean | null; color?: string | null; spacing?: number | null; ratio?: number | null }

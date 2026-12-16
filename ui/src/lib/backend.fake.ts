@@ -3,6 +3,7 @@ import { BackendError, type AppBackend } from './backend';
 import {
   FIND_MAX_MATCHES,
   FIXED_FONTS,
+  USED_COLORS_MAX,
   FIND_QUERY_MAX_CHARS,
   FIND_RECTS_MAX,
   HU_PER_PX,
@@ -186,7 +187,6 @@ const STYLES: { id: number; name: string; para: ParaVals; size: number; bold: bo
   { id: 1, name: '제목 1', para: { ...DEFAULT_PARA, align: 'left', spaceBefore: 1000, spaceAfter: 500 }, size: 1600, bold: true },
   { id: 2, name: '제목 2', para: { ...DEFAULT_PARA, align: 'left', spaceBefore: 500 }, size: 1300, bold: true },
 ];
-const USED_COLORS_MAX = 4;
 const ALIGNS: ReadonlySet<string> = new Set(['left', 'center', 'right', 'justify', 'distribute', 'split']);
 const DEFAULT_CFG: FormatCfg = { bullet: 1, numbering: 1, fontAddable: true };
 
