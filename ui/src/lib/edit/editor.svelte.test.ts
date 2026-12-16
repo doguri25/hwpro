@@ -260,6 +260,55 @@ describe('EditorSession', () => {
   });
 });
 
+describe('EditorSession: 선택한 채 화살표', () => {
+  test('왼쪽은 선택의 앞 끝으로, 오른쪽은 뒤 끝으로 접는다(한 칸 더 가지 않는다)', async () => {
+    const { s } = setup(['hello world'], 0, () => 0);
+    place(s, 0, 2);
+    for (let n = 0; n < 3; n++) s.dispatch({ kind: 'move', motion: 'right', extend: true }); // 선택 2~5, 커서 5
+    s.dispatch({ kind: 'move', motion: 'left', extend: false });
+    await s.idle();
+    expect(s.selection).toBeNull();
+    expect(s.caret?.pos).toEqual(pos(0, 2));
+    expect(s.caret?.rect).not.toBeNull();
+
+    place(s, 0, 5);
+    for (let n = 0; n < 2; n++) s.dispatch({ kind: 'move', motion: 'left', extend: true }); // 선택 3~5, 커서 3
+    s.dispatch({ kind: 'move', motion: 'right', extend: false });
+    await s.idle();
+    expect(s.selection).toBeNull();
+    expect(s.caret?.pos).toEqual(pos(0, 5));
+    expect(s.caret?.rect).not.toBeNull();
+
+    // 커서가 이미 그 끝에 있어도 한 칸 더 가지 않는다.
+    place(s, 0, 2);
+    for (let n = 0; n < 3; n++) s.dispatch({ kind: 'move', motion: 'right', extend: true }); // 커서 5
+    s.dispatch({ kind: 'move', motion: 'right', extend: false });
+    await s.idle();
+    expect(s.caret?.pos).toEqual(pos(0, 5));
+    // 선택이 풀린 뒤의 화살표는 평소처럼 한 칸 옮긴다.
+    s.dispatch({ kind: 'move', motion: 'right', extend: false });
+    await s.idle();
+    expect(s.caret?.pos).toEqual(pos(0, 6));
+  });
+
+  test('위는 선택의 앞 끝에서, 아래는 뒤 끝에서 옮긴다', async () => {
+    const { s } = setup(['hello', 'world', 'again'], 0, () => 0);
+    place(s, 1, 1);
+    for (let n = 0; n < 2; n++) s.dispatch({ kind: 'move', motion: 'right', extend: true }); // 선택 1:1~1:3, 커서 1:3
+    s.dispatch({ kind: 'move', motion: 'up', extend: false });
+    await s.idle();
+    expect(s.selection).toBeNull();
+    expect(s.caret?.pos).toEqual(pos(0, 1));
+
+    place(s, 1, 3);
+    for (let n = 0; n < 2; n++) s.dispatch({ kind: 'move', motion: 'left', extend: true }); // 선택 1:1~1:3, 커서 1:1
+    s.dispatch({ kind: 'move', motion: 'down', extend: false });
+    await s.idle();
+    expect(s.selection).toBeNull();
+    expect(s.caret?.pos).toEqual(pos(2, 3));
+  });
+});
+
 describe('EditorSession: 고침 거절', () => {
   function setupR(paras: string[]) {
     const fake = new FakeBackend({ clock: () => 0 });

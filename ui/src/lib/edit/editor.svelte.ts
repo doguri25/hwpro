@@ -405,9 +405,25 @@ export class EditorSession {
         return this.compose(i.text);
       case 'move': {
         await this.leaveSlot();
-        const from = this.caret?.pos ?? DOC_START;
+        const here = this.caret?.pos ?? DOC_START;
+        // 선택한 채 누른 화살표(넓히기 아님): 왼쪽·오른쪽은 선택의 앞·뒤 끝으로 접기만 하고(한 칸 더 가지 않는다),
+        // 위·아래는 그 끝에서 옮긴다. 줄·문서 처음/끝은 커서에서 옮긴다.
+        const held = i.extend ? null : this.selRange();
+        if (held && (i.motion === 'left' || i.motion === 'right')) {
+          const pos = i.motion === 'left' ? held.from : held.to;
+          const rect = samePos(pos, here) ? (this.caret?.rect ?? null) : await this.backend.docCaret(this.docId, pos);
+          if (this.disposed) return;
+          this.preferredX = null;
+          this.caret = { pos, rect };
+          this.setSelection(null);
+          return;
+        }
+        const edge = held && i.motion === 'up' ? held.from : held && i.motion === 'down' ? held.to : null;
+        const from = edge ?? here;
         const vertical = i.motion === 'up' || i.motion === 'down';
-        const m = await this.backend.docMove(this.docId, from, i.motion, vertical ? this.preferredX : null);
+        // 커서가 아닌 끝에서 떠나면 기억한 가로 자리는 맞지 않는다.
+        const keepX = vertical && samePos(from, here);
+        const m = await this.backend.docMove(this.docId, from, i.motion, keepX ? this.preferredX : null);
         if (this.disposed) return;
         this.preferredX = vertical ? m.preferredX : null;
         if (i.extend) return this.selectTo(this.selection?.anchor ?? from, m.pos, m.rect);
