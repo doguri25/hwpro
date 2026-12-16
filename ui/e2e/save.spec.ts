@@ -157,6 +157,8 @@ test('close card: cancel keeps the tab, discard closes and leaves the file', asy
   const name = path_name(path);
   await openForEdit(page, theme, path);
   await typeAtFirst(page, 'abc');
+  // 알약이 "저장할 곳 필요"로 바뀌며 닫기 단추 자리가 밀린다. 바뀐 뒤에 누른다(아래 숨은 탭 시험과 같다).
+  await expect(pillState(page)).toHaveText('저장할 곳 필요');
 
   await closeBtn(page, name).click({ force: true });
   const card = closeCard(page);

@@ -19,10 +19,8 @@ use crate::protocol::{
 #[derive(Debug, Clone)]
 pub(crate) struct PicEntry {
     pub info: PicInfo,
-    #[allow(dead_code)] // T3(넣기)이 쓴다.
     pub bytes: Arc<[u8]>,
     /// rhwp에 주는 확장자(형식에서 정한다).
-    #[allow(dead_code)] // T3(넣기)이 쓴다.
     pub ext: &'static str,
 }
 
@@ -89,7 +87,6 @@ impl PictureStore {
         Ok(info)
     }
 
-    #[allow(dead_code)] // T3(넣기)이 쓴다.
     pub(crate) fn get(&self, name: &str) -> Option<&PicEntry> {
         self.entries.iter().find(|e| e.info.name == name)
     }

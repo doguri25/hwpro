@@ -9,7 +9,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::picture_store::sniff;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{
-    EditCmd, ErrorCode, PicFormat, PicInfo, TextPos, PICTURE_MAX_BYTES, PICTURE_STORE_SPARE,
+    EditCmd, ErrorCode, PicFormat, PicInfo, Placement, TextPos, PICTURE_MAX_BYTES, PICTURE_STORE_SPARE,
 };
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
@@ -98,7 +98,27 @@ fn store_keeps_spare_and_history_names() {
     assert_eq!(kept.len(), PICTURE_STORE_SPARE);
     assert!(kept.contains(&names[2]), "다시 올린 그림은 가장 최근이라 남는다");
     assert!(!kept.contains(&names[3]), "그 대신 가장 오래된 것이 빠진다");
-    // (기록이 가리키는 이름을 지키는 부분은 T3이 넣기 명령을 만들 때 이 시험에 더한다.)
+
+    // 기록이 가리키는 이름은 9번째 이후에도 남는다(M3c T3).
+    let mut e = DocEngine::open(&hwp_fixture(1)).unwrap();
+    let a = e.put_picture(png_bytes(40, 30)).unwrap().name;
+    let at = TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() };
+    let ins = EditCmd::InsertPicture { at: at.clone(), name: a.clone(), width: None, height: None, placement: Placement::Inline };
+    e.apply(&[ins], 0).unwrap();
+    for i in 1..=PICTURE_STORE_SPARE as u32 + 1 {
+        e.put_picture(png_bytes(i, 2)).unwrap();
+    }
+    let kept = e.picture_store_names_for_test();
+    assert!(kept.contains(&a), "되돌리기 기록이 가리키는 이름");
+    assert_eq!(kept.len(), PICTURE_STORE_SPARE + 1);
+    // 되돌린 뒤에도 다시 하기 기록이 가리키므로 남는다.
+    e.undo(1000).unwrap().expect("되돌리기");
+    assert!(e.picture_store_names_for_test().contains(&a), "다시 하기 기록이 가리키는 이름");
+    // 새 고침이 다시 하기를 버리면 그 이름도 여유분 밖이라 빠진다.
+    e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 2000).unwrap();
+    let kept = e.picture_store_names_for_test();
+    assert!(!kept.contains(&a), "기록에서 사라진 이름은 여유분 규칙을 따른다");
+    assert_eq!(kept.len(), PICTURE_STORE_SPARE);
 }
 
 #[test]

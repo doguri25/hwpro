@@ -297,16 +297,21 @@ pub fn object_fixture(kind: ObjectKind) -> Vec<u8> {
 /// - hwp: 그림(gso) CTRL_HEADER 몸을 옛 판 길이(44바이트)로 줄인다. rhwp는 읽은 뒤 46바이트로 다시 쓴다(조사 1-2 #5).
 /// - hwpx: `pic` 안 `hc:img` 요소를 `hp:imgRect` 앞으로 옮긴다. rhwp는 읽은 뒤 `imgRect` → … → `img` 차례로 다시 쓴다(조사 1-3 #3).
 pub fn inner_object_fixture(hwpx: bool) -> Vec<u8> {
+    picture_heads_differ(&build_object(ObjectKind::Picture), hwpx, &[1, 2, 3, 4])
+}
+
+/// 구역 0의 최상위 문단 `which`(오름차순, 문단마다 그림 하나)의 그림 머리만 rhwp가 다르게 쓰게 한 문서
+/// (손잡이는 `inner_object_fixture` 주석). 그 문단 단위는 통째로 열리지 않는다.
+fn picture_heads_differ(doc: &DocumentCore, hwpx: bool, which: &[usize]) -> Vec<u8> {
     use crate::preserve::hwpx::top_units;
     use crate::preserve::records::{parse_recs, units, TAG_CTRL_HEADER};
 
-    let doc = build_object(ObjectKind::Picture);
     if hwpx {
         return rewrite_hwpx_section0(&doc.export_hwpx_native().expect("hwpx 내보내기"), |x, pfx| {
             let img = "<hc:img ";
             let rect = format!("<{pfx}:imgRect>");
             let units = top_units(x, pfx).expect("단위");
-            for r in units[1..=4].iter().rev() {
+            for r in which.iter().map(|&i| &units[i]).rev() {
                 let u = x[r.clone()].to_string();
                 let a = u.find(img).expect("img 요소");
                 let end = a + u[a..].find("/>").expect("img 끝") + 2;
@@ -322,7 +327,7 @@ pub fn inner_object_fixture(hwpx: bool) -> Vec<u8> {
         let us = units(&recs);
         // 뒤에서부터 줄여 앞 레코드의 자리가 밀리지 않게 한다.
         let mut cut: Vec<_> = Vec::new();
-        for u in &us[1..=4] {
+        for u in which.iter().map(|&i| &us[i]) {
             let r = recs
                 .iter()
                 .find(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_CTRL_HEADER && sec[r.body..r.end].starts_with(b" osg"))
@@ -353,6 +358,53 @@ pub fn cell_object_fixture() -> Vec<u8> {
     put_picture(&mut doc, 1, 1, &[(0, 2, 0)]);
     put_picture(&mut doc, 1, 2, &[(0, 3, 0)]);
     doc.export_hwp_native().expect("hwp 내보내기")
+}
+
+// ---- 그림 명령(M3c T3) 시험 문서 ----
+
+/// `picture_fixture`에서 표를 품은 최상위 문단.
+pub const PICTURE_FIXTURE_TABLE_PARA: u32 = 6;
+
+/// 그림 명령 시험 문서(1쪽, 구역 0). `hwpx`면 hwpx로 내보낸다.
+/// - 문단 0~5: `object_fixture(ObjectKind::Picture)`와 같다(문단 1~4에 떠 있는 그림 하나씩, 묶음 번호 1~4, 문단 5 "파하").
+/// - 문단 6: 2×2 표(컨트롤 0). 칸 0~3에 칸 문단 하나씩 "칸1"~"칸4". 칸 1의 글 처음(0)에 떠 있는 그림(컨트롤 0, 묶음 번호 5).
+/// - 문단 7: "표 뒤 문단".
+/// - 문단 8부터 끝까지: "채움 {n}". 끝 문단은 1쪽 맨 아래 줄이다(한 문단 더 넣으면 쪽이 는다).
+pub fn picture_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = build_object(ObjectKind::Picture);
+    let t = PICTURE_FIXTURE_TABLE_PARA as usize;
+    doc.split_paragraph_native(0, t - 1, 2, None).expect("문단 나누기");
+    doc.create_table_native(0, t, 0, 2, 2).expect("표 만들기");
+    for (cell, text) in ["칸1", "칸2", "칸3", "칸4"].iter().enumerate() {
+        doc.insert_text_in_cell_by_path(0, t, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    put_picture(&mut doc, t, 0, &[(0, 1, 0)]);
+    doc.insert_text_native(0, t + 1, 0, "표 뒤 문단").expect("표 뒤 글");
+    for n in 1.. {
+        let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+        let len = doc.get_paragraph_length_native(0, last).expect("문단 길이");
+        doc.split_paragraph_native(0, last, len, None).expect("문단 나누기");
+        let text = format!("채움 {n}");
+        doc.insert_text_native(0, last + 1, 0, &text).expect("채움 글");
+        if doc.page_count() > 1 {
+            doc.delete_text_native(0, last + 1, 0, text.chars().count()).expect("채움 지우기");
+            doc.merge_paragraph_native(0, last + 1).expect("합치기");
+            break;
+        }
+    }
+    assert_eq!(doc.page_count(), 1, "1쪽 문서");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 잠긴 단위의 그림과 열린 단위의 그림이 든 문서. 문단 번호·글·그림은 `object_fixture(ObjectKind::Picture)`와 같다
+/// (문단 1~4의 그림 묶음 번호 1~4). 문단 2의 그림 머리만 rhwp가 다르게 쓴다(`inner_object_fixture`와 같은 손잡이)
+/// → 문단 2 단위는 통째로 열리지 않고(M2 규칙으로 잠김, 단위 안 병합이면 `Inner`), 문단 1·3·4는 열린다.
+pub fn locked_picture_fixture(hwpx: bool) -> Vec<u8> {
+    picture_heads_differ(&build_object(ObjectKind::Picture), hwpx, &[2])
 }
 
 /// `EditFixture::Table`의 바깥 표(구역 0 문단 1, 컨트롤 0)에 캡션(문단 하나, 글 "표 제목")을 단 문서.
