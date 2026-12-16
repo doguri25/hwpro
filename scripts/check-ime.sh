@@ -166,14 +166,14 @@ s11() { xdotool type --delay 15 dkssudgktpdy; xdotool key space; sleep 0.5; }
 # 빠르게 친 뒤 0.2초 만에 창 닫기(S11보다 빠르게): 화면 줄에 남은 고침과 끝 글자까지 저장된 뒤 닫히는가.
 s12() { xdotool type --delay 15 dkssudgktpdy; xdotool key space; }
 # 선택을 넓히자마자 복사(Shift+← 세 번 곧바로 Ctrl+C): 줄이 빈 뒤의 선택 글이 체계 클립보드에 들어가는가(xclip이 있으면 본다),
-# 그리고 선택 끝으로 옮겨 붙이면 그 글이 들어가는가.
+# 그리고 오른쪽 화살표로 선택 뒤 끝에 접은 뒤 붙이면 그 글이 들어가는가.
 s13() { xdotool type --delay 120 gksrmf; xdotool key space; sleep 1
         xdotool key shift+Left shift+Left shift+Left ctrl+c; sleep 1.5
         if command -v xclip >/dev/null; then
           local clip; clip="$(timeout 3 xclip -o -selection clipboard 2>/dev/null)"
           if [ "$clip" = "한글 " ]; then echo "[통과] S13-클립보드: '$clip'"; else echo "[실패] S13-클립보드: '$clip' (기대 '한글 ')"; FAILS=$((FAILS+1)); fi
         fi
-        xdotool key Right Right Right ctrl+v; sleep 1; }
+        xdotool key Right ctrl+v; sleep 1; }
 
 run_scene S1 s1 "한글"
 run_scene S3 s3 "하"
