@@ -653,3 +653,35 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(editCalls(fake)).toHaveLength(0);
   });
 });
+
+describe('EditorSession pictures (M3c)', () => {
+  function png(w: number, h: number): Uint8Array {
+    const b = new Uint8Array(33);
+    b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    const v = new DataView(b.buffer);
+    v.setUint32(16, w);
+    v.setUint32(20, h);
+    return b;
+  }
+
+  test('applyBatch returns the picture of the result', async () => {
+    const { fake, id, s } = setup(['가나다'], 0);
+    const info = await fake.picPut(id, png(10, 10));
+    const r = await s.applyBatch([{ kind: 'InsertPicture', at: pos(0, 1), name: info.name, width: null, height: null, placement: 'inline' }]);
+    expect(r?.picture).toEqual({ section: 0, para: 0, cell: [], control: 0 });
+    const t = await s.applyBatch([{ kind: 'InsertText', at: pos(0, 0), text: 'x' }]);
+    expect(t?.picture).toBeNull();
+  });
+
+  test('caretAt puts the caret at a position and drops the selection', async () => {
+    const { s } = setup(['가나다', '라마'], 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    await s.idle();
+    expect(s.hasSelection).toBe(true);
+    await s.caretAt(pos(1, 1));
+    expect(s.caret?.pos).toEqual(pos(1, 1));
+    expect(s.caret?.rect).not.toBeNull();
+    expect(s.hasSelection).toBe(false);
+  });
+});

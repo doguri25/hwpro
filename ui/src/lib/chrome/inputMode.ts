@@ -3,6 +3,7 @@
 //  - "/" 로 시작하면 명령(command)
 //  - 따옴표로 시작하면 찾기(find)
 import { FIND_GUIDE, REPLACE_GUIDE, REPLACE_LABEL } from '../find/findText';
+import { COMMAND_PLACEHOLDER } from '../picture/pictureText';
 
 export type InputMode = 'edit' | 'command' | 'find';
 
@@ -34,7 +35,7 @@ export const modeInfo: Record<InputMode, { label: string; placeholder: string; g
   },
   command: {
     label: '명령',
-    placeholder: '명령을 적으세요 (/인쇄 /pdf /쪽 /원문)',
+    placeholder: COMMAND_PLACEHOLDER,
     guide: '명령입니다. Enter로 실행합니다.',
   },
   find: {

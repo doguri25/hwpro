@@ -1,0 +1,84 @@
+<script lang="ts">
+  // 그림 고르기의 덧그림 층 묶음: 테·손잡이(PictureOverlay), 그림 도구 띠(ContextTool), 고를 때 읽어 주는 글.
+  // 문서 보기(DocView)가 편집면 위에 하나 둔다. 도구에서 나가면(Esc·지우기) `onexit`으로 편집면에 초점을 돌려준다.
+  import ContextTool from '../chrome/ContextTool.svelte';
+  import type { Rect } from '../chrome/contextTool';
+  import type { EditorSession } from '../edit/editor.svelte';
+  import { picBox, type PagePlace } from '../edit/geometry';
+  import type { PicRef } from '../protocol';
+  import PictureOverlay from './PictureOverlay.svelte';
+  import { samePicRef, type PictureSession } from './pictureSession.svelte';
+  import { HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, TOOL_LABEL, handleLabel } from './pictureText';
+  import { pictureAction, pictureTools } from './pictureTools';
+
+  let {
+    places,
+    session,
+    editor,
+    view,
+    onexit,
+    onlocked,
+  }: {
+    places: PagePlace[];
+    session: PictureSession;
+    editor: EditorSession;
+    /** 보이는 영역(스크롤 내용 px). 도구 띠를 이 안에 둔다. */
+    view: Rect;
+    /** 도구에서 나갈 때(Esc, 지우기 뒤). */
+    onexit: () => void;
+    /** 잠긴 그림을 새로 골랐을 때 한 번. */
+    onlocked?: () => void;
+  } = $props();
+
+  const labels = {
+    handles: Object.fromEntries(HANDLE_IDS.map((h) => [h, handleLabel(h)])) as Record<(typeof HANDLE_IDS)[number], string>,
+    locked: LOCKED_ANNOUNCE,
+  };
+
+  let tool = $state<ReturnType<typeof ContextTool>>();
+  let live = $state('');
+
+  const item = $derived(session.selected);
+  const anchor = $derived(item ? picBox(places, item) : null);
+  const showTool = $derived(!!item && !item.locked && !session.drag && anchor !== null);
+  const items = $derived(item ? pictureTools(item) : []);
+
+  // 새 그림을 골랐을 때 한 번 알린다(같은 그림의 목록이 다시 와도 다시 읽지 않는다).
+  let announced: PicRef | null = null;
+  $effect(() => {
+    const it = session.selected;
+    if (!it) {
+      announced = null;
+      return;
+    }
+    if (announced && samePicRef(announced, it.at)) return;
+    announced = it.at;
+    if (it.locked) {
+      live = LOCKED_ANNOUNCE;
+      onlocked?.();
+    } else live = SELECTED_ANNOUNCE;
+  });
+
+  /** Tab으로 도구에 들어온다. 도구가 떠 있지 않으면 false. */
+  export function focusTool(): boolean {
+    if (!showTool || !tool) return false;
+    tool.focusFirst();
+    return true;
+  }
+
+  function onpick(id: string) {
+    const a = pictureAction(id);
+    if ('placement' in a) void session.setPlacement(editor, a.placement);
+    else if ('natural' in a) void session.natural(editor);
+    else {
+      void session.remove(editor);
+      onexit();
+    }
+  }
+</script>
+
+<PictureOverlay {places} {session} {editor} {labels} />
+{#if showTool && anchor}
+  <ContextTool bind:this={tool} {anchor} {view} label={TOOL_LABEL} {items} {onpick} {onexit} />
+{/if}
+<p class="sr-only" aria-live="polite" data-testid="picture-live">{live}</p>

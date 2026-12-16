@@ -1,5 +1,5 @@
 // 그림 넣기·고르기에 쓰는 화면 글귀 표(계획서 "글귀" 표 그대로). 핵심부 문구는 CmdError.message가 같은 글을 준다.
-// 맥락 도구의 항목 글귀(`글자처럼` 따위)는 지금 picture/pictureTools.ts가 가진 것을 쓰고, 여기엔 같은 글을 표로만 둔다(T13이 넘겨 쓴다).
+// 맥락 도구의 항목 글귀(`글자처럼` 따위)도 여기 한 곳에 두고 picture/pictureTools.ts가 가져다 쓴다.
 import type { ErrorCode } from '../protocol';
 
 export const PICTURE_FORMAT_TEXT = '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.';

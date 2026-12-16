@@ -228,6 +228,26 @@ export class EditorSession {
     requestAnimationFrame(() => performance.mark(`bitgeul:overlay:${n}`));
   }
 
+  /**
+   * 커서를 글 자리 `pos`에 놓고 선택을 거둔다(그림 고르기를 Esc로 풀 때: 그림의 글 자리로). 줄에 먼저 온 의도가
+   * 끝난 뒤에 묻고, 그 사이 다른 의도가 커서를 옮겼으면 그것을 따른다. 묻기가 실패하면 그대로 둔다.
+   */
+  async caretAt(pos: TextPos): Promise<void> {
+    if (this.disposed) return;
+    await this.idle();
+    const before = this.caret;
+    let rect: CaretRect | null;
+    try {
+      rect = await this.backend.docCaret(this.docId, pos);
+    } catch {
+      return;
+    }
+    if (this.disposed || this.caret !== before || !this.quiet) return;
+    this.preferredX = null;
+    this.caret = { pos, rect };
+    this.setSelection(null);
+  }
+
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
   idle(): Promise<void> {
     if (!this.running && this.queue.size === 0) return Promise.resolve();

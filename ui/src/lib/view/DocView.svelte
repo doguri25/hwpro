@@ -28,7 +28,13 @@
   import EditSurface from '../edit/EditSurface.svelte';
   import FindOverlay from '../find/FindOverlay.svelte';
   import type { FindSession } from '../find/findSession.svelte';
-  import { caretBox, matchBoxes, placesFrom, scrollToReveal, type PagePlace } from '../edit/geometry';
+  import { caretBox, matchBoxes, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
+  import type { TextPos } from '../protocol';
+  import { PictureSession } from '../picture/pictureSession.svelte';
+  import PictureLayer from '../picture/PictureLayer.svelte';
+  import { insertAndSelect, pictureGate, type PictureSource } from '../picture/pictureRoutes';
+  import { isPictureCandidate } from '../picture/bytes';
+  import { LOCKED_ANNOUNCE } from '../picture/pictureText';
 
   let {
     backend,
@@ -38,6 +44,7 @@
     onEdited,
     onEditRejected,
     find = null,
+    onnotice,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -50,12 +57,15 @@
     onEditRejected?: (e: BackendError) => void;
     /** 이 탭의 찾기 세션. 있으면 찾은 곳을 종이 위에 덧그린다(보기만 문서도). */
     find?: FindSession | null;
+    /** 그림 넣기·고르기가 알릴 글(넣지 못한 그림, 잠긴 그림). 위쪽이 알림으로 띄운다. */
+    onnotice?: (msg: string) => void;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
   let vw = $state(0);
   let vh = $state(0);
   let scrollTop = $state(untrack(() => tab.view.scrollTop));
+  let scrollLeft = $state(0);
 
   // 편집으로 쪽 수가 바뀌면 여기서 다시 받은 쪽 정보를 쓴다(탭의 쪽 정보는 위쪽 소유라 고치지 않는다).
   let livePages = $state.raw<PageBox[] | null>(null);
@@ -129,6 +139,8 @@
   // 편집할 수 있는 준비된 문서에서만 세션을 만든다. 글쇠·숨은 입력칸은 T16이 붙인다.
   const editable = $derived(tab.status.state === 'ready' && tab.status.editable.editable);
   let editor = $state.raw<EditorSession | null>(null);
+  /** 이 탭의 그림 고르기(편집 세션과 함께 생기고 내려간다). */
+  let pictures = $state.raw<PictureSession | null>(null);
   let editFocused = $state(false);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -151,18 +163,96 @@
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
     editor = s;
+    const ps = new PictureSession(be, docId);
+    pictures = ps;
     // 처음 커서는 문서 처음. 세션 상태를 읽으므로 이 효과가 그것에 매이지 않게 한다.
     untrack(() => s.dispatch({ kind: 'move', motion: 'docStart', extend: false }));
     return () => {
+      ps.select(null);
+      if (pictures === ps) pictures = null;
       s.dispose();
       if (editor === s) editor = null;
     };
   });
 
+  // ---- 그림 ----
+  // 보이는 쪽이 바뀌거나 문서가 고쳐지면(수정 번호) 그 둘레 쪽의 그림 목록을 묻는다.
+  $effect(() => {
+    const ps = pictures;
+    const ed = editor;
+    if (!ps || !ed || !range) return;
+    const rev = ed.revision;
+    const visible: number[] = [];
+    for (let pos = range.first; pos <= range.last; pos++) {
+      const idx = layout.slots[pos]?.index;
+      if (idx !== undefined) visible.push(idx);
+    }
+    untrack(() => ps.want(visible, rev));
+  });
+
+  /** 도구 띠를 둘 보이는 영역(스크롤 내용 px). */
+  const viewRect = $derived({ left: scrollLeft, top: scrollTop, width: vw, height: vh });
+
+  const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
+
+  async function insertSrc(ed: EditorSession, at: TextPos, src: PictureSource): Promise<void> {
+    try {
+      const msg = await insertAndSelect(backend, ed, pictures, tab.docId, at, src);
+      if (msg) onnotice?.(msg);
+    } catch (e) {
+      onnotice?.(e instanceof Error ? e.message : '그림을 넣지 못했습니다.');
+    }
+  }
+
+  /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
+  export async function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
+    const ed = editor;
+    if (!ed || !scroller) return;
+    const r = scroller.getBoundingClientRect();
+    const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
+    let at: TextPos | null = null;
+    if (p) {
+      try {
+        at = (await backend.docHit(tab.docId, p.page, p.x, p.y))?.pos ?? null;
+      } catch {
+        at = null;
+      }
+    }
+    if (editor !== ed) return;
+    await ed.idle();
+    await insertSrc(ed, at ?? ed.caret?.pos ?? DOC_START, src);
+  }
+
+  /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
+  export async function insertAtCaret(src: PictureSource): Promise<void> {
+    const ed = editor;
+    if (!ed) return;
+    await ed.idle();
+    if (editor !== ed) return;
+    await insertSrc(ed, ed.caret?.pos ?? DOC_START, src);
+  }
+
+  /** 웹 끌어 놓기(개발 길): 종이 위에 놓은 파일 가운데 그림 후보가 있으면 받는다. 앱에서는 Rust가 받아 이 사건이 오지 않는다. */
+  function ondragover(e: DragEvent) {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = editor ? 'copy' : 'none';
+  }
+
+  function ondrop(e: DragEvent) {
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (!files.some((f) => isPictureCandidate(f.name, f.type))) return;
+    e.preventDefault();
+    const g = pictureGate(tab);
+    if ('notice' in g) return void onnotice?.(g.notice);
+    void dropAt(e.clientX, e.clientY, files);
+  }
+
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
   export function editSession(): EditorSession | null { return editor; }
 
   let surface = $state<ReturnType<typeof EditSurface>>();
+  let pictureLayer = $state<ReturnType<typeof PictureLayer>>();
   /** 앱 끝내기 마무리에서 입력이 그쳤다고 볼 시간과 기다리는 한도(Rust는 마무리 답을 5초까지 기다린다). */
   const EXIT_INPUT_QUIET_MS = 300;
   const EXIT_INPUT_MAX_MS = 3000;
@@ -276,6 +366,7 @@
   function onscroll() {
     if (!scroller) return;
     scrollTop = scroller.scrollTop;
+    scrollLeft = scroller.scrollLeft;
     // 스크롤이 멈추면 한 번 더 알려 탭이 보던 자리를 기억하게 한다.
     clearTimeout(idleTimer);
     idleTimer = setTimeout(emit, 150);
@@ -387,6 +478,8 @@
   bind:clientHeight={vh}
   {onscroll}
   {onkeydown}
+  {ondragover}
+  {ondrop}
   tabindex="0"
   role="document"
   aria-label="문서 쪽 보기"
@@ -414,7 +507,30 @@
         preview={editor.preview}
         showCaret={!editor.hasSelection && editFocused}
       />
-      <EditSurface bind:this={surface} {editor} {backend} docId={tab.docId} {places} {scroller} {isMac} bind:focused={editFocused} />
+      {#if pictures}
+        <PictureLayer
+          bind:this={pictureLayer}
+          {places}
+          session={pictures}
+          {editor}
+          view={viewRect}
+          onexit={() => surface?.focusInput()}
+          onlocked={() => onnotice?.(LOCKED_ANNOUNCE)}
+        />
+      {/if}
+      <EditSurface
+        bind:this={surface}
+        {editor}
+        {backend}
+        docId={tab.docId}
+        {places}
+        {scroller}
+        {isMac}
+        bind:focused={editFocused}
+        {pictures}
+        ontool={() => pictureLayer?.focusTool()}
+        onpictures={(files) => void insertAtCaret(files)}
+      />
     {/if}
   </div>
 </div>

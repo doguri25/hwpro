@@ -6,7 +6,8 @@
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { keyAction, type KeyAction } from './lib/keys';
-  import { confirmExit, onDragHover, onExitBlocked, onExitSettle, type ExitBlocked } from './lib/native';
+  import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
+  import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
@@ -37,6 +38,8 @@
   let innerWidth = $state(1440);
   let docView = $state<ReturnType<typeof DocView>>();
   let bar = $state<ReturnType<typeof InputBar>>();
+  /** 브라우저 길의 `/그림`이 여는 숨긴 파일 칸(앱은 Rust 파일 고르기를 쓴다). */
+  let pictureInput = $state<HTMLInputElement>();
   /** 입력 막대가 보이는 화면인가(준비된 문서의 쪽 보기). 알림이 막대를 가리지 않게 자리를 올린다. */
   const barShown = $derived(!!store.active && store.active.status.state === 'ready' && !!store.active.pages);
   /** 닫기 확인 카드를 연 탭과 "시간이 넘었는가". */
@@ -299,6 +302,35 @@
     }
   }
 
+  /** 입력 막대의 명령(`/그림` 따위). 실행한 명령이면 막대를 비우고 문서로 돌아간다. */
+  async function runCommand(text: string) {
+    const t = tab;
+    try {
+      const done = await barCommand(text, t, {
+        inApp: isTauri(),
+        backend,
+        view: docView,
+        pickFiles: () => pictureInput?.click(),
+        say: (m) => say(m, 5000),
+      });
+      if (done && t) {
+        t.view.bar = '';
+        if (store.activeId === t.docId) focusViewSoon();
+      }
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  /** 숨긴 파일 칸에서 고른 그림들을 커서 자리에 넣는다. */
+  function onPicturesPicked() {
+    const input = pictureInput;
+    if (!input) return;
+    const files = [...(input.files ?? [])];
+    input.value = '';
+    if (files.length > 0) void docView?.insertAtCaret(files);
+  }
+
   function say(msg: string, ms = 3000) {
     notice = msg;
     clearTimeout(noticeTimer);
@@ -406,6 +438,10 @@
       () => (connError = true),
     );
     const offDrag = onDragHover((over) => (dragging = over));
+    // 앱 끌어 놓기의 그림 묶음: 문서가 없거나 보기만이면 알리기만, 아니면 놓은 점에 넣는다.
+    const offPictures = onPicturesDropped((p) => {
+      void picturesDropped(p, store.active, backend, docView, (m) => say(m, 5000)).catch(onerr);
+    });
     // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 보이는 보기의 조합 확정·줄 비우기, 내려간 세션들이 다 보내기.
     const offSettle = onExitSettle(() => [async () => void (await docView?.settleForExit()), drainedAll]);
     const offExit = onExitBlocked((p) => {
@@ -428,6 +464,7 @@
       });
     return () => {
       offDrag();
+      offPictures();
       offExit();
       offSettle();
       store.dispose();
@@ -475,9 +512,9 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} />
       {/key}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 
@@ -494,6 +531,16 @@
       oncancel={() => (exitAsk = null)}
     />
   {/if}
+
+  <input
+    bind:this={pictureInput}
+    type="file"
+    multiple
+    accept="image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp"
+    hidden
+    data-testid="picture-input"
+    onchange={onPicturesPicked}
+  />
 
   <p class="note glass card" class:on={notice !== ''} class:above={barShown} role="status" aria-live="polite">{notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>

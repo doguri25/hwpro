@@ -1,0 +1,128 @@
+import { describe, expect, test, vi } from 'vitest';
+import { FakeBackend } from '../backend.fake';
+import { EditorSession } from '../edit/editor.svelte';
+import { NOT_EDITABLE_TEXT, type DocStatus, type NotEditableReason, type TextPos } from '../protocol';
+import { PictureSession } from './pictureSession.svelte';
+import { NO_DOC_TEXT, PICTURE_FORMAT_TEXT, unknownCommandText } from './pictureText';
+import { barCommand, insertAndSelect, pictureGate, picturesDropped } from './pictureRoutes';
+
+const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
+
+function png(w: number, h: number, salt = 0): Uint8Array {
+  const b = new Uint8Array(33 + salt);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const v = new DataView(b.buffer);
+  v.setUint32(16, w);
+  v.setUint32(20, h);
+  return b;
+}
+
+const ready = (editable: boolean, reason: NotEditableReason | null = null): DocStatus => ({
+  state: 'ready', pageCount: 1, revision: 0, editable: { editable, reason }, save: { state: 'saved' }, originalKept: false,
+});
+
+function view() {
+  return { dropAt: vi.fn(async () => {}), insertAtCaret: vi.fn(async () => {}) };
+}
+
+describe('pictureGate', () => {
+  test('no doc, view-only, editable', () => {
+    expect(pictureGate(null)).toEqual({ notice: NO_DOC_TEXT });
+    expect(pictureGate({ docId: 'd', status: { state: 'failed', error: { code: 'ENGINE_GONE', message: 'x' } } })).toEqual({ notice: NO_DOC_TEXT });
+    expect(pictureGate({ docId: 'd', status: ready(false, 'DISTRIBUTION') })).toEqual({ notice: NOT_EDITABLE_TEXT.DISTRIBUTION });
+    expect(pictureGate({ docId: 'd', status: ready(false) })).toEqual({ notice: '이 문서는 보기만 됩니다.' });
+    expect(pictureGate({ docId: 'd', status: ready(true) })).toEqual({ docId: 'd' });
+  });
+});
+
+describe('picturesDropped', () => {
+  test('pictures dropped without doc shows notice', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const said: string[] = [];
+    const v = view();
+    await picturesDropped({ dropId: 3, x: 10, y: 20, count: 1 }, null, fake, v, (m) => said.push(m));
+    expect(said).toEqual([NO_DOC_TEXT]);
+    expect(fake.calls.some((c) => c.name === 'pictures_from_drop')).toBe(false);
+    expect(v.dropAt).not.toHaveBeenCalled();
+  });
+
+  test('view-only doc: drop shows not-editable notice and no upload', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const said: string[] = [];
+    const v = view();
+    await picturesDropped({ dropId: 3, x: 10, y: 20, count: 2 }, { docId: 'd', status: ready(false, 'DISTRIBUTION') }, fake, v, (m) => said.push(m));
+    expect(said).toEqual([NOT_EDITABLE_TEXT.DISTRIBUTION]);
+    expect(fake.calls.some((c) => c.name === 'pictures_from_drop' || c.name === 'pic_put')).toBe(false);
+    expect(v.dropAt).not.toHaveBeenCalled();
+  });
+
+  test('editable doc: takes the drop once and hands it to the view at the drop point', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const v = view();
+    await picturesDropped({ dropId: 7, x: 10, y: 20, count: 1 }, { docId: 'd', status: ready(true) }, fake, v, () => {});
+    expect(fake.calls.filter((c) => c.name === 'pictures_from_drop')).toEqual([{ name: 'pictures_from_drop', args: { docId: 'd', dropId: 7 } }]);
+    expect(v.dropAt).toHaveBeenCalledWith(10, 20, { put: [], failed: [] });
+  });
+});
+
+describe('barCommand', () => {
+  test('/그림 in browser opens hidden file input; unknown command shows notice', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const said: string[] = [];
+    const pickFiles = vi.fn();
+    const v = view();
+    const tab = { docId: 'd', status: ready(true) };
+    const deps = { inApp: false, backend: fake, view: v, pickFiles, say: (m: string) => said.push(m) };
+    expect(await barCommand('그림', tab, deps)).toBe(true);
+    expect(pickFiles).toHaveBeenCalledTimes(1);
+    expect(fake.calls.some((c) => c.name === 'picture_dialog')).toBe(false);
+    expect(await barCommand('표', tab, deps)).toBe(false);
+    expect(said).toEqual([unknownCommandText('표')]);
+  });
+
+  test('/그림 in app asks the picture dialog and inserts at caret', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const v = view();
+    const pickFiles = vi.fn();
+    await barCommand('그림', { docId: 'd', status: ready(true) }, { inApp: true, backend: fake, view: v, pickFiles, say: () => {} });
+    expect(fake.calls.filter((c) => c.name === 'picture_dialog')).toHaveLength(1);
+    expect(v.insertAtCaret).toHaveBeenCalledWith({ put: [], failed: [] });
+    expect(pickFiles).not.toHaveBeenCalled();
+  });
+
+  test('/그림 without doc or on view-only doc only notices', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const said: string[] = [];
+    const pickFiles = vi.fn();
+    const deps = { inApp: false, backend: fake, view: view(), pickFiles, say: (m: string) => said.push(m) };
+    await barCommand('그림', null, deps);
+    await barCommand('그림', { docId: 'd', status: ready(false, 'DISTRIBUTION') }, deps);
+    expect(said).toEqual([NO_DOC_TEXT, NOT_EDITABLE_TEXT.DISTRIBUTION]);
+    expect(pickFiles).not.toHaveBeenCalled();
+  });
+});
+
+describe('insertAndSelect', () => {
+  const at: TextPos = { section: 0, para: 0, offset: 1, cell: [] };
+
+  test('inserts files at the point and selects the last one', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가나다']).docId;
+    const ed = new EditorSession(fake, id, () => {});
+    const s = new PictureSession(fake, id);
+    const files = [new File([png(10, 10) as BlobPart], 'a.png'), new File([png(20, 10, 1) as BlobPart], 'b.png')];
+    expect(await insertAndSelect(fake, ed, s, id, at, files)).toBeNull();
+    s.want([0], ed.revision);
+    await wait();
+    expect(s.selected?.at).toEqual({ section: 0, para: 0, cell: [], control: 1 });
+  });
+
+  test('put result failures become the notice', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가나다']).docId;
+    const ed = new EditorSession(fake, id, () => {});
+    const info = await fake.picPut(id, png(10, 10));
+    const msg = await insertAndSelect(fake, ed, null, id, at, { put: [info], failed: [{ name: 'x.webp', code: 'PICTURE_FORMAT' }] });
+    expect(msg).toBe(`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. ${PICTURE_FORMAT_TEXT}`);
+  });
+});

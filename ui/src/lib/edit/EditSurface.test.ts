@@ -5,6 +5,11 @@ import { FakeBackend } from '../backend.fake';
 import { EditorSession } from './editor.svelte';
 import EditSurface from './EditSurface.svelte';
 import type { PagePlace } from './geometry';
+import type { EditCmd, Placement } from '../protocol';
+import { PictureSession } from '../picture/pictureSession.svelte';
+import PictureLayer from '../picture/PictureLayer.svelte';
+import { insertAndSelect } from '../picture/pictureRoutes';
+import { HANDLE_IDS, TOOL_ITEM_TEXT, TOOL_LABEL, handleLabel } from '../picture/pictureText';
 
 const places: PagePlace[] = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
 let cleanup: (() => void)[] = [];
@@ -304,5 +309,207 @@ describe('EditSurface', () => {
     t2.blur();
     expect(focused).toBe(false);
     void ta; void scroller;
+  });
+});
+
+// ---- M3c 그림 고르기·글쇠·붙여 넣기 (화면 잇기) ----
+describe('EditSurface pictures', () => {
+  const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
+  const pos = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] });
+  function png(w: number, h: number, salt = 0): Uint8Array {
+    const b = new Uint8Array(33 + salt);
+    b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    const v = new DataView(b.buffer);
+    v.setUint32(16, w);
+    v.setUint32(20, h);
+    return b;
+  }
+  function pointer(target: EventTarget, type: string, x: number, y: number, init: MouseEventInit = {}) {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, ...init }));
+  }
+  const editCmds = (fake: FakeBackend): EditCmd[][] =>
+    fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+
+  /** 둘째 문단(1, 2) 자리에 160×120 그림 하나가 든 문서와 편집면·덧그림 층. */
+  async function setupPic(placement: Placement = 'wrap') {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['첫째 문단 글', '둘째 문단 글', '셋째']).docId;
+    const info = await fake.picPut(id, png(160, 120));
+    const editor = new EditorSession(fake, id, () => {});
+    await editor.applyBatch([{ kind: 'InsertPicture', at: pos(1, 2), name: info.name, width: null, height: null, placement }]);
+    editor.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await editor.idle();
+    const pictures = new PictureSession(fake, id);
+    const refresh = async () => {
+      pictures.want([0], editor.revision);
+      await wait();
+      flushSync();
+    };
+    await refresh();
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const notices: string[] = [];
+    let layer: { focusTool(): boolean } | undefined;
+    const layerComp = mount(PictureLayer, {
+      target: scroller,
+      props: {
+        places, session: pictures, editor,
+        view: { left: 0, top: 0, width: 794, height: 1123 },
+        onexit: () => surface.focusInput(),
+        onlocked: () => notices.push('locked'),
+      },
+    });
+    layer = layerComp as unknown as { focusTool(): boolean };
+    const surface = mount(EditSurface, {
+      target: scroller,
+      props: {
+        editor, backend: fake, docId: id, places, scroller, isMac: false, pictures,
+        ontool: () => layer?.focusTool(),
+        onpictures: (files: File[]) => {
+          void insertAndSelect(fake, editor, pictures, id, editor.caret!.pos, files).then((m) => m && notices.push(m));
+        },
+      },
+    }) as unknown as { focusInput(): void };
+    flushSync();
+    cleanup.push(() => void unmount(surface), () => void unmount(layerComp), () => editor.dispose());
+    const ta = scroller.querySelector('textarea')!;
+    const it = pictures.items.get(0)![0];
+    return { fake, id, editor, pictures, scroller, ta, it, refresh, notices };
+  }
+
+  test('click on picture selects it without moving caret', async () => {
+    const { fake, editor, pictures, scroller, it } = await setupPic();
+    const before = editor.caret;
+    const hits = fake.calls.filter((c) => c.name === 'doc_hit').length;
+    pointer(scroller, 'pointerdown', it.x + 10, it.y + 10);
+    pointer(window, 'pointerup', it.x + 10, it.y + 10);
+    await editor.idle();
+    flushSync();
+    expect(pictures.selected?.at).toEqual(it.at);
+    expect(editor.caret).toBe(before);
+    expect(fake.calls.filter((c) => c.name === 'doc_hit').length).toBe(hits);
+    expect(scroller.querySelector('[data-testid="pic-frame"]')).not.toBeNull();
+    // 그림 밖을 누르면 고르기가 풀리고 글 자리로 간다.
+    pointer(scroller, 'pointerdown', 75, 75);
+    pointer(window, 'pointerup', 75, 75);
+    await editor.idle();
+    expect(pictures.selected).toBeNull();
+    expect(fake.calls.filter((c) => c.name === 'doc_hit').length).toBe(hits + 1);
+  });
+
+  test('Delete removes selected picture; undo brings it back selected-less', async () => {
+    const { fake, editor, pictures, ta, it, refresh } = await setupPic();
+    pictures.select(it.at);
+    flushSync();
+    const e = key(ta, 'Delete');
+    expect(e.defaultPrevented).toBe(true);
+    await wait();
+    await editor.idle();
+    expect(editCmds(fake).at(-1)).toEqual([{ kind: 'DeletePicture', target: it.at }]);
+    await refresh();
+    expect(pictures.items.get(0)).toEqual([]);
+    expect(pictures.selected).toBeNull();
+    key(ta, 'z', { ctrlKey: true });
+    await editor.idle();
+    await refresh();
+    expect(pictures.items.get(0)).toHaveLength(1);
+    expect(pictures.selected).toBeNull();
+  });
+
+  test('Esc puts caret at picture anchor', async () => {
+    const { editor, pictures, ta, it } = await setupPic();
+    pictures.select(it.at);
+    flushSync();
+    const e = key(ta, 'Escape');
+    expect(e.defaultPrevented).toBe(true);
+    await wait();
+    await editor.idle();
+    expect(pictures.selected).toBeNull();
+    expect(editor.caret?.pos).toEqual(it.anchor);
+  });
+
+  test('typing clears picture selection and types at caret', async () => {
+    const { fake, id, editor, pictures, ta, it } = await setupPic();
+    pictures.select(it.at);
+    flushSync();
+    typed(ta, 'a');
+    await editor.idle();
+    expect(pictures.selected).toBeNull();
+    expect(fake.textOf(id)[0]).toBe('a첫째 문단 글');
+  });
+
+  test('Tab enters tool, Enter on 둘러싸기 sends SetPicture placement wrap', async () => {
+    const { fake, editor, pictures, scroller, ta, it } = await setupPic('inline');
+    pictures.select(it.at);
+    flushSync();
+    ta.focus();
+    const e = key(ta, 'Tab');
+    expect(e.defaultPrevented).toBe(true);
+    flushSync();
+    const bar = scroller.querySelector('[role="toolbar"]') as HTMLElement;
+    expect(bar.getAttribute('aria-label')).toBe(TOOL_LABEL);
+    const btns = [...bar.querySelectorAll('button')];
+    expect(document.activeElement).toBe(btns[0]);
+    expect(btns[0].textContent?.trim()).toBe(TOOL_ITEM_TEXT.inline);
+    key(btns[0], 'ArrowRight');
+    flushSync();
+    expect(document.activeElement?.textContent?.trim()).toBe(TOOL_ITEM_TEXT.wrap);
+    key(document.activeElement as HTMLElement, 'Enter');
+    await wait();
+    await editor.idle();
+    expect(editCmds(fake).at(-1)).toEqual([
+      { kind: 'SetPicture', target: it.at, width: null, height: null, natural: false, dx: 0, dy: 0, placement: 'wrap' },
+    ]);
+    // Esc는 도구에서 그림 고르기로, 한 번 더 누르면 고르기를 푼다.
+    key(document.activeElement as HTMLElement, 'Escape');
+    expect(document.activeElement).toBe(ta);
+    await wait();
+    flushSync();
+    expect(pictures.selected).not.toBeNull();
+    key(ta, 'Escape');
+    await wait();
+    expect(pictures.selected).toBeNull();
+  });
+
+  test('handles get the labels of the text table', async () => {
+    const { pictures, scroller, it } = await setupPic();
+    pictures.select(it.at);
+    flushSync();
+    const labels = [...scroller.querySelectorAll('[data-handle]')].map((h) => h.getAttribute('aria-label'));
+    expect(labels).toEqual(HANDLE_IDS.map(handleLabel));
+  });
+
+  test('selecting a locked picture tells once and shows no tool', async () => {
+    const { fake, id, pictures, scroller, it, refresh, notices, editor } = await setupPic();
+    fake.lockParagraph(id, 1);
+    pictures.want([0], editor.revision + 100);
+    await refresh();
+    pointer(scroller, 'pointerdown', it.x + 10, it.y + 10);
+    pointer(window, 'pointerup', it.x + 10, it.y + 10);
+    flushSync();
+    expect(pictures.selected?.locked).toBe(true);
+    expect(notices).toEqual(['locked']);
+    expect(scroller.querySelector('[role="toolbar"]')).toBeNull();
+  });
+
+  test('paste with picture only inserts at caret and selects it', async () => {
+    const { fake, editor, pictures, ta, refresh } = await setupPic();
+    const file = new File([png(40, 30, 1) as BlobPart], 'p.png', { type: 'image/png' });
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', {
+      value: {
+        getData: () => '',
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }],
+        files: [file],
+      },
+    });
+    ta.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    await wait(30);
+    await editor.idle();
+    const ins = editCmds(fake).at(-1)!;
+    expect(ins[0]).toMatchObject({ kind: 'InsertPicture', at: pos(0, 0) });
+    await refresh();
+    expect(pictures.selected?.at).toEqual({ section: 0, para: 0, cell: [], control: 0 });
   });
 });
