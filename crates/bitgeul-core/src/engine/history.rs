@@ -113,7 +113,7 @@ impl UndoStack {
             && all_inserts(&items)
             && self.undo.last().is_some_and(|top| {
                 top.all_inserts()
-                    && top.items.last().map(|a| &a.caret) == Some(edit::start_pos(&items[0].forward))
+                    && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&items[0].forward))
                     && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS
             });
         self.after_history = false;

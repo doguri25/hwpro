@@ -16,6 +16,9 @@ flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.11"
 unicode-segmentation = "1"
+# M3c 그림 넣기: 그림 머리(형식·픽셀 크기) 읽기와 화면부가 보내는 base64 풀기. 둘 다 rhwp가 쓰는 판이라 잠금 파일에 있다.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+base64 = "0.23"
 
 [target.'cfg(unix)'.dependencies]
 # 리눅스: malloc_trim(0)으로 쪽 캐시를 비운 뒤 메모리를 운영체제에 돌려준다. 맥: 예제의 getrusage.
@@ -28,6 +31,26 @@ tempfile = "3"
 [features]
 # rhwp로 시험 문서를 만드는 testkit 모듈. 통합 시험·개발 서버가 켠다.
 testkit = []
+
+[[test]]
+name = "picture_store"
+required-features = ["testkit"]
+
+[[test]]
+name = "picture_edit"
+required-features = ["testkit"]
+
+[[test]]
+name = "picture_pages"
+required-features = ["testkit"]
+
+[[test]]
+name = "hwpx_picture_save"
+required-features = ["testkit"]
+
+[[test]]
+name = "picture_verify"
+required-features = ["testkit"]
 
 [[test]]
 name = "engine_open"

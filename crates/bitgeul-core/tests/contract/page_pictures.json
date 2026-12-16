@@ -1,0 +1,37 @@
+{
+  "docId": "d1",
+  "revision": 4,
+  "pages": [
+    {
+      "page": 0,
+      "pictures": [
+        {
+          "at": {
+            "section": 0,
+            "para": 3,
+            "cell": [],
+            "control": 0
+          },
+          "anchor": {
+            "section": 0,
+            "para": 3,
+            "offset": 2,
+            "cell": []
+          },
+          "page": 0,
+          "x": 100.0,
+          "y": 200.0,
+          "width": 160.0,
+          "height": 120.0,
+          "placement": "wrap",
+          "z": 1,
+          "natural": [
+            640,
+            480
+          ],
+          "locked": false
+        }
+      ]
+    }
+  ]
+}

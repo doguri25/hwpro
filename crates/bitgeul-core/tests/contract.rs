@@ -8,8 +8,9 @@ use bitgeul_core::protocol::{
     not_editable_message, save_reason_message, Caret, CaretRect, CellStep, CmdError, DocFormat,
     DocStatus, DocSummary, EditCmd, EditResult, Editability, ErrorCode, FileReport, FindArgs,
     FindMatch, FindRange, FindRects, FindRectsArgs, FindResult, Moved,
-    NotEditableReason, OpenStage, PageBox, PageSvg, PagesInfo, SaveReason, SaveState, SelRect,
-    Selection, TextPos,
+    NotEditableReason, OpenStage, PageBox, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
+    PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
+    SaveReason, SaveState, SelRect, Selection, TextPos,
 };
 use bitgeul_core::AppInfo;
 use serde::Serialize;
@@ -95,7 +96,59 @@ fn edit_cmds() -> Vec<EditCmd> {
             text: "검사".into(),
             expect: "시험".into(),
         },
+        EditCmd::InsertPicture {
+            at: body(3, 2),
+            name: "ab".repeat(32),
+            width: None,
+            height: None,
+            placement: Placement::Inline,
+        },
+        EditCmd::SetPicture {
+            target: pic_ref(),
+            width: Some(9000),
+            height: Some(6750),
+            natural: false,
+            dx: 750,
+            dy: -1500,
+            placement: None,
+        },
+        EditCmd::DeletePicture { target: pic_ref() },
     ]
+}
+/// 본문 문단 3의 첫 컨트롤.
+fn pic_ref() -> PicRef {
+    PicRef { section: 0, para: 3, cell: vec![], control: 0 }
+}
+fn pic_info() -> PicInfo {
+    PicInfo { name: "ab".repeat(32), format: PicFormat::Png, width_px: 640, height_px: 480, bytes: 1234 }
+}
+fn page_pictures() -> PagePictures {
+    PagePictures {
+        doc_id: "d1".into(),
+        revision: 4,
+        pages: vec![PagePics {
+            page: 0,
+            pictures: vec![PicItem {
+                at: pic_ref(),
+                anchor: body(3, 2),
+                page: 0,
+                x: 100.0,
+                y: 200.0,
+                width: 160.0,
+                height: 120.0,
+                placement: Placement::Wrap,
+                z: 1,
+                natural: Some([640, 480]),
+                locked: false,
+            }],
+        }],
+    }
+}
+fn pic_put_result() -> PicPutResult {
+    PicPutResult {
+        put: vec![pic_info()],
+        failed: vec![PicPutFailure { name: "그림.webp".into(), code: ErrorCode::PictureFormat }],
+    }
 }
 fn find_result() -> FindResult {
     FindResult {
@@ -137,6 +190,7 @@ fn edit_result() -> EditResult {
         revision: 7,
         caret: Caret { pos: cell_pos(), rect: Some(caret_rect()) },
         page_count: 2,
+        picture: None,
     }
 }
 fn selection() -> Selection {
@@ -209,6 +263,9 @@ fn cases() -> Vec<(&'static str, String)> {
         ("find_rects.json", j(&find_rects())),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
+        ("pic_info.json", j(&pic_info())),
+        ("page_pictures.json", j(&page_pictures())),
+        ("pic_put_result.json", j(&pic_put_result())),
         ("selection.json", j(&selection())),
         ("moved.json", j(&moved_list())),
         ("save_states.json", j(&save_states())),
@@ -281,7 +338,16 @@ fn edit_cmds_roundtrip() {
     let kinds: Vec<&str> = file.as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
     assert_eq!(
         kinds,
-        ["InsertText", "DeleteRange", "SplitParagraph", "JoinWithPrevious", "ReplaceRange"]
+        [
+            "InsertText",
+            "DeleteRange",
+            "SplitParagraph",
+            "JoinWithPrevious",
+            "ReplaceRange",
+            "InsertPicture",
+            "SetPicture",
+            "DeletePicture"
+        ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
 
@@ -383,10 +449,20 @@ fn error_codes_json_lists_all() {
         .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
-    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤 끝에 붙는다.
+    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋은 맨 끝에 붙는다.
     assert_eq!(
-        &codes[codes.len() - 6..],
-        ["NOT_EDITABLE", "BAD_POSITION", "EDIT_FAILED", "NO_ORIGINAL", "WRITE_FAILED", "PART_LOCKED"]
+        &codes[codes.len() - 9..],
+        [
+            "NOT_EDITABLE",
+            "BAD_POSITION",
+            "EDIT_FAILED",
+            "NO_ORIGINAL",
+            "WRITE_FAILED",
+            "PART_LOCKED",
+            "PICTURE_FORMAT",
+            "PICTURE_TOO_LARGE",
+            "PICTURE_UNRENDERABLE"
+        ]
     );
     assert_eq!(codes[17], "FORBIDDEN", "옛 코드 순서는 그대로");
     let messages = [
@@ -434,4 +510,76 @@ fn find_args_shapes() {
     assert!(serde_json::from_str::<FindArgs>(r#"{"docId":"d1"}"#).is_err());
     let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험"}"#).unwrap();
     assert_eq!(f.query, "시험");
+}
+
+#[test]
+fn picture_cmds_roundtrip() {
+    let cmds: Vec<EditCmd> = serde_json::from_value(stored("edit_cmds.json")).unwrap();
+    assert!(cmds
+        .iter()
+        .any(|c| matches!(c, EditCmd::InsertPicture { width: None, placement: Placement::Inline, .. })));
+    assert!(cmds.iter().any(|c| matches!(c, EditCmd::SetPicture { dx: 750, dy: -1500, natural: false, .. })));
+    assert!(cmds.iter().any(|c| matches!(c, EditCmd::DeletePicture { .. })));
+    assert_eq!(serde_json::to_value(&cmds).unwrap(), stored("edit_cmds.json"));
+    // placement가 없는 SetPicture는 읽지 않는다(null은 되고 키가 없으면 안 된다는 뜻은 아니다: Option은 없어도 읽힌다).
+    let none: EditCmd = serde_json::from_str(
+        r#"{"kind":"SetPicture","target":{"section":0,"para":0,"cell":[],"control":0},"width":null,"height":null,"natural":true,"dx":0,"dy":0}"#,
+    )
+    .unwrap();
+    assert!(matches!(none, EditCmd::SetPicture { placement: None, natural: true, .. }));
+}
+
+#[test]
+fn page_pictures_matches_json() {
+    let file = stored("page_pictures.json");
+    let v: PagePictures = serde_json::from_value(file.clone()).unwrap();
+    let it = &v.pages[0].pictures[0];
+    assert_eq!(it.placement, Placement::Wrap);
+    assert_eq!(it.natural, Some([640, 480]));
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    assert_eq!(v, page_pictures());
+    let i: PicInfo = serde_json::from_value(stored("pic_info.json")).unwrap();
+    assert_eq!(i, pic_info());
+    let r: PicPutResult = serde_json::from_value(stored("pic_put_result.json")).unwrap();
+    assert_eq!(r, pic_put_result());
+}
+
+#[test]
+fn edit_result_has_picture_key() {
+    let file = stored("edit_result.json");
+    assert!(file.as_object().unwrap().contains_key("picture"), "picture 키는 늘 있다");
+    assert!(file["picture"].is_null());
+    let mut with = edit_result();
+    with.picture = Some(pic_ref());
+    let v = serde_json::to_value(&with).unwrap();
+    assert_eq!(v["picture"], serde_json::json!({"section":0,"para":3,"cell":[],"control":0}));
+    let back: EditResult = serde_json::from_value(v).unwrap();
+    assert_eq!(back, with);
+}
+
+#[test]
+fn error_codes_include_pictures() {
+    assert_eq!(ErrorCode::ALL.len(), 27);
+    assert_eq!(
+        CmdError::new(ErrorCode::PictureFormat).message,
+        "이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다."
+    );
+    assert_eq!(CmdError::new(ErrorCode::PictureTooLarge).message, "그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.");
+    assert_eq!(
+        CmdError::new(ErrorCode::PictureUnrenderable).message,
+        "이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다."
+    );
+    assert_eq!(serde_json::to_value(ErrorCode::PictureFormat).unwrap(), "PICTURE_FORMAT");
+    assert_eq!(serde_json::to_value(ErrorCode::PictureTooLarge).unwrap(), "PICTURE_TOO_LARGE");
+    assert_eq!(serde_json::to_value(ErrorCode::PictureUnrenderable).unwrap(), "PICTURE_UNRENDERABLE");
+}
+
+#[test]
+fn pic_put_args_shape() {
+    assert!(serde_json::from_str::<PicPutArgs>(r#"{"docId":"d1"}"#).is_err());
+    let a: PicPutArgs = serde_json::from_str(r#"{"docId":"d1","dataB64":"iVA="}"#).unwrap();
+    assert_eq!((a.doc_id.as_str(), a.data_b64.as_str()), ("d1", "iVA="));
+    let p: PicturesArgs = serde_json::from_str(r#"{"docId":"d1","pages":[0,1]}"#).unwrap();
+    assert_eq!(p.pages, [0, 1]);
+    assert!(serde_json::from_str::<PicturesArgs>(r#"{"docId":"d1"}"#).is_err());
 }

@@ -94,5 +94,17 @@
   {
     "code": "PART_LOCKED",
     "message": "이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다."
+  },
+  {
+    "code": "PICTURE_FORMAT",
+    "message": "이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다."
+  },
+  {
+    "code": "PICTURE_TOO_LARGE",
+    "message": "그림이 너무 큽니다. 20MB까지 넣을 수 있습니다."
+  },
+  {
+    "code": "PICTURE_UNRENDERABLE",
+    "message": "이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다."
   }
 ]

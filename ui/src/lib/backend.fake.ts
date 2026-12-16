@@ -23,8 +23,11 @@ import type {
   Moved,
   OpenStage,
   PageBox,
+  PagePictures,
   PageSvg,
   PagesInfo,
+  PicInfo,
+  PicPutResult,
   SaveState,
   Selection,
   SelRect,
@@ -439,6 +442,7 @@ export class FakeBackend implements AppBackend {
       revision: m.revision,
       caret: { pos: caret, rect: this.rectOf(caret) },
       pageCount: this.pagesOf(e).length,
+      picture: null,
     };
   }
 
@@ -515,6 +519,11 @@ export class FakeBackend implements AppBackend {
         paras[c.start.para] = ch.join('');
         return at0(c.start.para, c.start.offset + cpLen(c.text));
       }
+      // 그림 명령은 T8이 그림 모형으로 채운다. 그 전에는 핵심부 T1처럼 거절한다.
+      case 'InsertPicture':
+      case 'SetPicture':
+      case 'DeletePicture':
+        throw fail('BAD_POSITION');
     }
   }
 
@@ -528,6 +537,11 @@ export class FakeBackend implements AppBackend {
         return { ...c.to, cell: [] };
       case 'ReplaceRange':
         return { ...c.start, cell: [] };
+      case 'InsertPicture':
+        return { ...c.at, cell: [] };
+      case 'SetPicture':
+      case 'DeletePicture':
+        return at0(c.target.para, 0);
     }
   }
 
@@ -829,6 +843,27 @@ export class FakeBackend implements AppBackend {
       else if (m.save.state === 'pending' || m.save.state === 'saving') m.save = { state: 'saved' };
     }
     return this.summary(e, false);
+  }
+
+  // ---- M3c 그림 넣기 (T8이 그림 모형으로 채운다. 그 전에는 아직 준비되지 않은 것으로 답한다) ----
+  async picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo> {
+    this.record('pic_put', { docId, bytes: bytes.length });
+    throw fail('NOT_READY');
+  }
+
+  async docPictures(docId: DocId, pages: number[]): Promise<PagePictures> {
+    this.record('doc_pictures', { docId, pages });
+    throw fail('NOT_READY');
+  }
+
+  async pictureDialog(docId: DocId): Promise<PicPutResult> {
+    this.record('picture_dialog', { docId });
+    return { put: [], failed: [] };
+  }
+
+  async picturesFromDrop(docId: DocId, dropId: number): Promise<PicPutResult> {
+    this.record('pictures_from_drop', { docId, dropId });
+    return { put: [], failed: [] };
   }
 
   async saveAsDialog(docId: DocId): Promise<DocSummary | null> {

@@ -69,5 +69,42 @@
     },
     "text": "검사",
     "expect": "시험"
+  },
+  {
+    "kind": "InsertPicture",
+    "at": {
+      "section": 0,
+      "para": 3,
+      "offset": 2,
+      "cell": []
+    },
+    "name": "abababababababababababababababababababababababababababababababab",
+    "width": null,
+    "height": null,
+    "placement": "inline"
+  },
+  {
+    "kind": "SetPicture",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "width": 9000,
+    "height": 6750,
+    "natural": false,
+    "dx": 750,
+    "dy": -1500,
+    "placement": null
+  },
+  {
+    "kind": "DeletePicture",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    }
   }
 ]

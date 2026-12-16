@@ -19,7 +19,7 @@ use super::caret::{cmp_pos, same_container};
 use super::cell;
 use super::error::EngineError;
 use super::journal::EditJournal;
-use crate::protocol::{EditCmd, TextPos};
+use crate::protocol::{EditCmd, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
 #[derive(Debug, Clone, PartialEq)]
@@ -60,25 +60,37 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
     move |e| EngineError::edit_failed(format!("{what}: {e}"))
 }
 
-/// 명령에 든 위치들.
-pub(crate) fn positions(cmd: &EditCmd) -> Vec<&TextPos> {
+/// 그림 자리를 품은 문단의 글 자리(글자 0). 그림 명령의 위치 검사·잠금 질문이 쓴다(`PicRef`는 칸 길을
+/// 가진 문단 번호가 아니라 최상위 문단 번호를 품는다).
+pub(crate) fn pic_para_pos(r: &PicRef) -> TextPos {
+    TextPos { section: r.section, para: r.para, offset: 0, cell: vec![] }
+}
+
+/// 명령에 든 위치들. 그림 명령 중 `PicRef`를 든 것은 그 그림을 품은 최상위 문단의 처음(`pic_para_pos`).
+pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
     match cmd {
         EditCmd::InsertText { at, .. }
         | EditCmd::SplitParagraph { at }
-        | EditCmd::JoinWithPrevious { at } => vec![at],
-        EditCmd::DeleteRange { from, to } => vec![from, to],
-        EditCmd::ReplaceRange { start, end, .. } => vec![start, end],
+        | EditCmd::JoinWithPrevious { at }
+        | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
+        EditCmd::DeleteRange { from, to } => vec![from.clone(), to.clone()],
+        EditCmd::ReplaceRange { start, end, .. } => vec![start.clone(), end.clone()],
+        EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => {
+            vec![pic_para_pos(target)]
+        }
     }
 }
 
 /// 명령이 시작하는 위치(되돌린 뒤 커서·묶기 비교에 쓴다).
-pub(crate) fn start_pos(cmd: &EditCmd) -> &TextPos {
+pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
     match cmd {
         EditCmd::InsertText { at, .. }
         | EditCmd::SplitParagraph { at }
-        | EditCmd::JoinWithPrevious { at } => at,
-        EditCmd::DeleteRange { from, .. } => from,
-        EditCmd::ReplaceRange { start, .. } => start,
+        | EditCmd::JoinWithPrevious { at }
+        | EditCmd::InsertPicture { at, .. } => at.clone(),
+        EditCmd::DeleteRange { from, .. } => from.clone(),
+        EditCmd::ReplaceRange { start, .. } => start.clone(),
+        EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => pic_para_pos(target),
     }
 }
 
@@ -100,11 +112,19 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::ReplaceRange { .. } => false,
         EditCmd::SplitParagraph { .. } => false,
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => false,
     }
 }
 
 /// 문서를 보지 않는 검사. 틀리면 `BAD_POSITION`.
 pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
+    // 그림 명령은 T3이 열기 전까지 모두 거절한다(동작은 M3b 그대로).
+    if matches!(
+        cmd,
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. }
+    ) {
+        return Err(EngineError::bad_position());
+    }
     is_cell_cmd(cmd)?;
     match cmd {
         EditCmd::InsertText { text, .. } => {
@@ -134,6 +154,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
                 return Err(EngineError::bad_position());
             }
         }
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
+            return Err(EngineError::bad_position());
+        }
     }
     Ok(())
 }
@@ -144,7 +167,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     if is_cell_cmd(cmd)? {
         return cell::validate(core, cmd);
     }
-    for p in positions(cmd) {
+    for p in &positions(cmd) {
         let (_, len) = container_len(core, p)?;
         if p.offset > len {
             return Err(EngineError::bad_position());
@@ -214,7 +237,7 @@ fn at(pos: &TextPos, para: u32, offset: u32) -> TextPos {
 }
 
 fn noop(cmd: &EditCmd) -> Applied {
-    let p = start_pos(cmd).clone();
+    let p = start_pos(cmd);
     Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: p.clone() }, caret: p }
 }
 
@@ -331,6 +354,10 @@ pub(crate) fn exec(
             }
             journal.join(p.section, p.para);
             Ok(Applied { forward: cmd.clone(), undo, caret })
+        }
+        // T3이 `engine/picture.rs`에서 실행한다. 지금은 `precheck`가 먼저 거절해 여기까지 오지 않는다.
+        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
+            Err(EngineError::bad_position())
         }
     }
 }
