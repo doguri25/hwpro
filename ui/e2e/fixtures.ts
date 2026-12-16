@@ -2,7 +2,7 @@
 // - 장면마다 처음에 개발 서버의 열린 문서를 모두 닫는다(서버 상태를 장면끼리 나눠 쓰므로).
 // - CSP 위반(`securitypolicyviolation`과 콘솔의 CSP 오류)과 잡히지 않은 스크립트 오류를 모아 장면 끝에서 0건을 확인한다.
 // - 화면 밖으로 나가는 요청을 모은다(화면 주소·개발 서버 주소 밖이면 안 된다).
-import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 import { DEV_URL, WEB_URL } from './env';
 
 export type Theme = 'aurora' | 'holo';
@@ -27,7 +27,195 @@ interface Summary {
   name: string;
 }
 
-export const test = base.extend<{ theme: Theme; clean: void; guard: Guard }>({
+// ---- 실패 진단 ----
+// 장면이 실패했을 때만 표준 출력(과 testInfo 첨부)에 남긴다. 통과하는 장면에는 아무것도 찍지 않는다.
+// 모으다 난 오류가 장면의 원래 실패를 가리지 않게 모든 읽기를 try로 감싼다.
+
+/** 이 장면에서 `workCopy`가 만든 파일 경로(실패 때 저장된 글을 읽는 데 쓴다). */
+let sceneWorkPaths: string[] = [];
+
+const DIAG = '[실패 진단]';
+const DIAG_TEXT_MAX = 200;
+const DIAG_LAST = 10;
+const DIAG_CMDS = 8;
+
+const clip = (t: string, n = DIAG_TEXT_MAX): string => {
+  const one = t.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n)}…(${one.length}자)` : one;
+};
+const pathOf = (u: string): string => {
+  try {
+    return new URL(u).pathname;
+  } catch {
+    return clip(u, 80);
+  }
+};
+const lastN = <T>(a: T[], n = DIAG_LAST): T[] => a.slice(Math.max(0, a.length - n));
+
+/** 읽기 하나가 멈춰도 장면 정리가 막히지 않게 시간을 건다. */
+async function guarded<T>(read: () => Promise<T>, ms = 3000): Promise<T | null> {
+  try {
+    return await Promise.race([read(), new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+  } catch {
+    return null;
+  }
+}
+
+interface Diag {
+  /** 실패 진단 줄을 만들어 돌려준다(통과한 장면이면 빈 배열). */
+  report(info: TestInfo): Promise<string[]>;
+}
+
+function startDiag(page: Page, request: APIRequestContext): Diag {
+  const failed: string[] = [];
+  const bad: string[] = [];
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  interface Cmd {
+    name: string;
+    status: string;
+  }
+  const cmds: Cmd[] = [];
+  const byReq = new Map<unknown, Cmd>();
+  const isDev = (u: string) => u.startsWith(DEV_URL + '/');
+  const safe = (f: () => void) => {
+    try {
+      f();
+    } catch {
+      /* 진단 모으기는 장면을 건드리지 않는다 */
+    }
+  };
+  page.on('request', (r) =>
+    safe(() => {
+      if (!isDev(r.url())) return;
+      const c: Cmd = { name: `${r.method()} ${pathOf(r.url()).replace(/^\/cmd\//, '')}`, status: '응답 없음' };
+      cmds.push(c);
+      byReq.set(r, c);
+      if (cmds.length > 200) cmds.shift();
+    }),
+  );
+  page.on('response', (r) =>
+    safe(() => {
+      const c = byReq.get(r.request());
+      if (c) c.status = String(r.status());
+      if (r.status() >= 400) bad.push(`${r.status()} ${r.request().method()} ${pathOf(r.url())}`);
+    }),
+  );
+  page.on('requestfailed', (r) =>
+    safe(() => {
+      const why = r.failure()?.errorText ?? '까닭 모름';
+      const c = byReq.get(r);
+      if (c) c.status = `실패(${why})`;
+      failed.push(`${r.method()} ${pathOf(r.url())} — ${why}`);
+    }),
+  );
+  page.on('console', (m) =>
+    safe(() => {
+      if (m.type() === 'error') consoleErrors.push(clip(m.text()));
+    }),
+  );
+  page.on('pageerror', (e) => safe(() => pageErrors.push(clip(e.message))));
+
+  const screenLines = async (): Promise<string[] | null> =>
+    guarded(() =>
+      // 글자를 찾는 방식은 `paperText`·`glyphBox`와 같다: 쪽 그림(svg)의 text 요소. 같은 가로줄의 글자를 이어 줄로 만든다.
+      page.evaluate(() => {
+        const svg = document.querySelector('.scroller .slot[data-page="0"] svg');
+        if (!svg) return ['(첫 쪽 그림이 없다)'];
+        const lines: { y: number; t: string }[] = [];
+        for (const el of svg.querySelectorAll('text')) {
+          const y = Math.round(el.getBoundingClientRect().top / 4);
+          const last = lines[lines.length - 1];
+          if (last && last.y === y) last.t += el.textContent ?? '';
+          else lines.push({ y, t: el.textContent ?? '' });
+        }
+        return lines.slice(0, 4).map((l) => l.t);
+      }),
+    );
+
+  const focusInfo = async (): Promise<string | null> =>
+    guarded(() =>
+      page.evaluate(() => {
+        const a = document.activeElement as HTMLElement | null;
+        if (!a) return '없음';
+        const label = a.getAttribute('aria-label') ?? '';
+        const kind = label === '입력 막대' ? '입력 막대' : label === '문서 편집' ? '편집면(숨은 입력칸)' : a === document.body ? '문서 본문(초점 없음)' : '그 밖';
+        return `태그=${a.tagName.toLowerCase()} 역할=${a.getAttribute('role') ?? '없음'} 이름표=${label || '없음'} 종류=${kind} 연결됨=${a.isConnected}`;
+      }),
+    );
+
+  const screenInfo = async (): Promise<string[] | null> =>
+    guarded(() =>
+      page.evaluate(() => {
+        const out: string[] = [];
+        const screen = document.querySelector('.screen');
+        out.push(`화면 상태 data-state=${screen?.getAttribute('data-state') ?? '없음'}`);
+        for (const el of document.querySelectorAll('p.note, [role="alert"], [role="status"], .err')) {
+          const t = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+          if (t) out.push(`알림 ${el.tagName.toLowerCase()}${el.className ? '.' + String(el.className).split(/\s+/)[0] : ''}: ${t}`);
+        }
+        for (const el of document.querySelectorAll('[role="tab"]')) {
+          const t = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+          out.push(`탭 ${el.getAttribute('aria-selected') === 'true' ? '(현재) ' : ''}${t}`);
+        }
+        const st = document.querySelector('.pill.current .state');
+        if (st) out.push(`저장 상태 글: ${(st.textContent ?? '').trim()}`);
+        return out;
+      }),
+    );
+
+  return {
+    async report(info) {
+      if (info.status === info.expectedStatus || info.status === 'skipped' || info.status === 'interrupted') return [];
+      const L: string[] = [];
+      const add = (s: string) => L.push(`${DIAG} ${clip(s, 400)}`);
+      try {
+        add(`장면: ${info.titlePath.slice(1).join(' > ')} (${info.status})`);
+        const closed = page.isClosed();
+        if (closed) add('페이지가 이미 닫혀 있어 화면 항목은 읽지 못함');
+        if (!closed) {
+          const lines = await screenLines();
+          if (!lines) add('화면에 그려진 글: 읽지 못함');
+          else {
+            add(`화면에 그려진 글(첫 쪽 앞 ${lines.length}줄)`);
+            lines.forEach((t, i) => add(`  화면 ${i}: ${clip(t)}`));
+          }
+        }
+        if (sceneWorkPaths.length === 0) add('저장된 파일의 글: 이 장면은 workCopy를 쓰지 않아 파일 경로를 모름');
+        for (const path of sceneWorkPaths.slice(0, 2)) {
+          const rep = await guarded(() => inspectFile(request, path), 5000);
+          if (!rep) add(`저장된 파일 ${path}: 읽지 못함`);
+          else {
+            add(`저장된 파일 ${path} (크기 ${rep.size}, ${rep.pageCount}쪽, 문단 ${rep.paragraphs.length}개)`);
+            rep.paragraphs.slice(0, 3).forEach((t, i) => add(`  파일 ${i}: ${clip(t)}`));
+          }
+        }
+        if (!closed) {
+          const f = await focusInfo();
+          add(`초점: ${f ?? '읽지 못함'}`);
+          const si = await screenInfo();
+          if (!si) add('알림·탭 상태: 읽지 못함');
+          else si.forEach((t) => add(t));
+        }
+        add(`실패한 요청 ${failed.length}건${failed.length ? ' (마지막 10개)' : ''}`);
+        lastN(failed).forEach((t) => add(`  ${t}`));
+        add(`4xx·5xx 응답 ${bad.length}건${bad.length ? ' (마지막 10개)' : ''}`);
+        lastN(bad).forEach((t) => add(`  ${t}`));
+        add(`콘솔 오류 ${consoleErrors.length}건${consoleErrors.length ? ' (마지막 10개)' : ''}`);
+        lastN(consoleErrors).forEach((t) => add(`  ${t}`));
+        add(`pageerror ${pageErrors.length}건${pageErrors.length ? ' (마지막 10개)' : ''}`);
+        lastN(pageErrors).forEach((t) => add(`  ${t}`));
+        add(`개발 서버 요청 ${cmds.length}건 중 마지막 ${Math.min(DIAG_CMDS, cmds.length)}개(본문 없음)`);
+        lastN(cmds, DIAG_CMDS).forEach((c) => add(`  ${c.name} → ${c.status}`));
+      } catch (e) {
+        L.push(`${DIAG} 진단 모으기 중단: ${clip(String(e), 200)}`);
+      }
+      return L.slice(0, 40);
+    },
+  };
+}
+
+export const test = base.extend<{ theme: Theme; clean: void; guard: Guard; diag: void }>({
   theme: ['aurora', { option: true }],
 
   clean: [
@@ -39,8 +227,33 @@ export const test = base.extend<{ theme: Theme; clean: void; guard: Guard }>({
     { auto: true },
   ],
 
+  // guard보다 먼저 만들어져 guard의 끝 확인(CSP·스크립트 오류) 뒤에 정리된다. 그래서 그 실패도 장면 실패로 본다.
+  diag: [
+    async ({ page, request }, use, testInfo) => {
+      sceneWorkPaths = [];
+      let d: Diag | null = null;
+      try {
+        d = startDiag(page, request);
+      } catch {
+        /* 진단을 못 켜도 장면은 그대로 돈다 */
+      }
+      await use();
+      if (!d) return;
+      try {
+        const lines = await d.report(testInfo);
+        if (lines.length === 0) return;
+        const text = lines.join('\n');
+        console.log(text);
+        await testInfo.attach('실패-진단', { body: text, contentType: 'text/plain' }).catch(() => {});
+      } catch {
+        /* 진단이 장면의 원래 실패를 가리면 안 된다 */
+      }
+    },
+    { auto: true },
+  ],
+
   guard: [
-    async ({ page }, use) => {
+    async ({ page, diag: _diag }, use) => {
       const csp: string[] = [];
       const pageErrors: string[] = [];
       const urls: string[] = [];
@@ -123,6 +336,7 @@ export async function workCopy(request: APIRequestContext, src: string, scene: s
   const dst = `${top}/${scene}-${n}${ext}`;
   await cmd(request, 'dev_alter_file', { path: dst, op: 'remove' }).catch(() => {});
   await cmd(request, 'dev_copy_fixture', { src, dst });
+  sceneWorkPaths.push(dst);
   return dst;
 }
 
