@@ -96,6 +96,13 @@ function build(t: Tokens): Record<string, string> {
   v['--line-op'] = String(t.lineOp);
   v['--mark-a'] = t.mark[0];
   v['--mark-b'] = t.mark[1];
+  // 찾은 곳 덧그림: 종이(흰색) 위에서 본문 글이 읽히도록 반투명. 줄·새 글 글자는 어두운 onGrad.
+  v['--find-match'] = rgba(t.mark[1], 0.3);
+  v['--find-current'] = rgba(t.mark[0], 0.6);
+  v['--find-current-edge'] = t.mark[1];
+  v['--find-strike'] = rgba(t.onGrad, 0.8);
+  v['--find-new-bg'] = '#FFFFFF';
+  v['--find-new-fg'] = t.onGrad;
   v['--ring-base'] = rgba(t.ringBase[0], t.ringBase[1]);
   v['--body-size'] = `${t.bodySize}px`;
   v['--lights'] = t.lights.map(lightLayer).join(', ');
@@ -116,12 +123,17 @@ function build(t: Tokens): Record<string, string> {
   return v;
 }
 
+/** 테마 하나의 CSS 변수 전부(`applyTheme`이 루트에 거는 것과 같다). */
+export function cssVars(key: ThemeKey): Record<string, string> {
+  return (cache[key] ??= build(T[key]));
+}
+
 const cache: Partial<Record<ThemeKey, Record<string, string>>> = {};
 let applied: string[] = [];
 
 export function applyTheme(key: ThemeKey): void {
   const root = document.documentElement;
-  const vars = (cache[key] ??= build(T[key]));
+  const vars = cssVars(key);
   for (const name of applied) if (!(name in vars)) root.style.removeProperty(name);
   for (const [k, val] of Object.entries(vars)) root.style.setProperty(k, val);
   applied = Object.keys(vars);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   caretBox,
+  matchBoxes,
   placesFrom,
   scrollToReveal,
   selBoxes,
@@ -96,5 +97,32 @@ describe('scrollToReveal', () => {
   });
   it('never goes negative', () => {
     expect(scrollToReveal(100, 800, 10, 20)).toBe(0);
+  });
+});
+
+describe('matchBoxes', () => {
+  const places2: PagePlace[] = [
+    { page: 0, left: 10, top: 20, scale: 2, width: 800, height: 1100 },
+    { page: 1, left: 10, top: 1200, scale: 2, width: 800, height: 1100 },
+  ];
+  it('boxes on two pages', () => {
+    const r = matchBoxes(places2, [
+      { page: 0, x: 500, y: 1080, width: 40, height: 20 },
+      { page: 1, x: 72, y: 72, width: 30, height: 20 },
+    ]);
+    expect(r.boxes).toHaveLength(2);
+    expect(r.boxes[1]).toEqual({ left: 10 + 72 * 2, top: 1200 + 72 * 2, width: 60, height: 40 });
+    expect(r.tail).toEqual({ left: r.boxes[1].left + r.boxes[1].width, top: r.boxes[1].top, height: r.boxes[1].height });
+  });
+  it('boxes skip pages not laid out', () => {
+    const r = matchBoxes(places2.slice(0, 1), [
+      { page: 0, x: 5, y: 5, width: 10, height: 10 },
+      { page: 3, x: 5, y: 5, width: 10, height: 10 },
+    ]);
+    expect(r.boxes).toHaveLength(1);
+    expect(r.tail).toEqual({ left: r.boxes[0].left + r.boxes[0].width, top: r.boxes[0].top, height: r.boxes[0].height });
+  });
+  it('no visible page gives no boxes and no tail', () => {
+    expect(matchBoxes(places2, [{ page: 9, x: 0, y: 0, width: 1, height: 1 }])).toEqual({ boxes: [], tail: null });
   });
 });

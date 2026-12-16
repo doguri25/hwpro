@@ -73,6 +73,18 @@ export function selBoxes(
   return out;
 }
 
+export interface Box { left: number; top: number; width: number; height: number }
+
+/** 찾은 곳 하나의 화면 네모들과, 바뀔 글을 붙일 자리(마지막 네모 오른쪽 끝). 배치되지 않은 쪽의 네모는 빠지고, 보이는 쪽이 없으면 boxes 빈 열. */
+export function matchBoxes(
+  places: PagePlace[],
+  rects: SelRect[],
+): { boxes: Box[]; tail: { left: number; top: number; height: number } | null } {
+  const boxes = selBoxes(places, rects);
+  const last = boxes[boxes.length - 1];
+  return { boxes, tail: last ? { left: last.left + last.width, top: last.top, height: last.height } : null };
+}
+
 /** 커서(top~top+height)가 보이는 칸에서 margin 안쪽에 들게 하는 새 scrollTop. 이미 보이면 null. */
 export function scrollToReveal(
   viewTop: number,
