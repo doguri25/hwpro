@@ -1,5 +1,5 @@
 // 편집: 누르고 치기, 나누기·합치기, 선택 바꾸기, 끌어 선택, 복사·붙여넣기, 되돌리기, 이동 글쇠, 빠르게 치기,
-// 표 칸, 머리말, 한글 상태 단축키, 표를 지키는 지우기, 고침 거절 알림, 잠긴 부분 알림.
+// 표 칸, 전에는 잠겼던 표 칸, 머리말, 한글 상태 단축키, 표를 지키는 지우기, 고침 거절 알림, 잠긴 부분 알림.
 // 장면마다 시험 문서의 사본(work/…)을 열고, 저장된 파일을 다시 열어(dev_inspect_file) 문단 글로 확인한다.
 // 모두 선택(Ctrl+A)과 끌어 선택 중 자동 스크롤은 M2에 없다(장면 없음).
 import type { APIRequestContext, Page } from '@playwright/test';
@@ -321,3 +321,33 @@ test('a document whose paragraphs are all locked turns view-only at the first ed
   expect(await paperText(page)).toContain('빛글시험1-1');
   expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
 });
+
+// ---- 전에는 잠겼던 표(edit-inner.*: 문단 1 = 2×2 표, 칸 머리만 rhwp가 다르게 씀, 칸4만 참으로 잠김) ----
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: a cell in a table that used to be locked takes text and saves`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `edit-inner.${ext}`, `inner-${ext}`);
+    await openForEdit(page, theme, path);
+    await clickGlyph(page, '2'); // "칸2" 끝
+    await page.keyboard.type('가');
+    await expect.poll(async () => (await fileParas(request, path)).includes('칸2가'), { message: '칸 글' }).toBe(true);
+    await expect(pillState(page)).toHaveText('저장됨');
+    // 저장된 파일을 백엔드가 다시 열어 읽은 문단 글에 고친 글이 남아 있고, 이웃 칸과 표 밖 글은 그대로다.
+    const paras = await fileParas(request, path);
+    expect(paras[0]).toBe('표 앞 문단');
+    expect(paras).toContain('칸1');
+    expect(paras).toContain('칸4');
+  });
+
+  test(`${ext}: a truly locked cell still shows the locked notice`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `edit-inner.${ext}`, `inner-locked-${ext}`);
+    await openForEdit(page, theme, path);
+    const before = await inspectFile(request, path);
+    await clickGlyph(page, '4'); // "칸4" 끝(이 칸 문단만 참으로 잠김)
+    await page.keyboard.type('x');
+    await expect(notice(page)).toHaveText(LOCKED);
+    await expect(notice(page)).toHaveClass(/\bon\b/);
+    await settled(page);
+    expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
+    await expect(pillState(page)).toHaveText('저장됨');
+  });
+}
