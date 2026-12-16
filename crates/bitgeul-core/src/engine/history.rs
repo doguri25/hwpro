@@ -70,8 +70,21 @@ impl Group {
     }
 }
 
+/// 이어 친 글인가: 넣기만, 또는 넣기 바로 뒤에 그 넣은 글만 덮는 글자 모양(다음 글 모양, T15)이 붙은 것.
+/// 넣은 글 밖을 덮거나 넣기 없이 온 모양 명령, 그 밖의 명령이 섞이면 아니다.
 fn all_inserts(items: &[Applied]) -> bool {
-    items.iter().all(|a| matches!(a.forward, EditCmd::InsertText { .. }))
+    // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령 하나가 쓰면 비운다.
+    let mut last: Option<(&TextPos, u32)> = None;
+    items.iter().all(|a| match &a.forward {
+        EditCmd::InsertText { at, text } => {
+            last = Some((at, text.chars().count() as u32));
+            true
+        }
+        EditCmd::FormatChars { start, end, .. } => last.take().is_some_and(|(at, n)| {
+            start == at && *end == TextPos { offset: at.offset.saturating_add(n), ..at.clone() }
+        }),
+        _ => false,
+    })
 }
 
 fn discard_items(core: &mut DocumentCore, items: &[Applied]) {
@@ -105,7 +118,7 @@ impl UndoStack {
     }
 
     /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
-    /// 연달아 친 글자(모두 넣기, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
+    /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다.
     pub fn record(
         &mut self,

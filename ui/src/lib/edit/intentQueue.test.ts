@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { IntentQueue } from './intentQueue';
+import { IntentQueue, typeCmds } from './intentQueue';
+import type { EditCmd, TextPos } from '../protocol';
 
 describe('IntentQueue', () => {
   test('merges type intents while one is in flight', () => {
@@ -117,5 +118,33 @@ describe('IntentQueue', () => {
     q.clear();
     expect(got).toEqual([[null, null]]);
     expect(q.size).toBe(0);
+  });
+
+  test('type intents merge only when their next-glyph format is the same', () => {
+    const q = new IntentQueue();
+    q.push({ kind: 'undo' });
+    q.take();
+    q.push({ kind: 'type', text: '가', pending: { bold: true } });
+    q.push({ kind: 'type', text: '나', pending: { bold: true } });
+    q.push({ kind: 'type', text: '다' });
+    q.push({ kind: 'type', text: '라', pending: { italic: true } });
+    q.done();
+    expect(q.take()).toEqual({ kind: 'type', text: '가나', pending: { bold: true } });
+    q.done();
+    expect(q.take()).toEqual({ kind: 'type', text: '다' });
+    q.done();
+    expect(q.take()).toEqual({ kind: 'type', text: '라', pending: { italic: true } });
+    expect(q.pendingText()).toBe('라');
+  });
+
+  test('typeCmds: pending adds FormatChars over just the inserted text', () => {
+    const p = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+    const erase: EditCmd[] = [{ kind: 'DeleteRange', from: p(0, 1), to: p(0, 3) }];
+    expect(typeCmds([], p(0, 2), '한글', null)).toEqual([{ kind: 'InsertText', at: p(0, 2), text: '한글' }]);
+    expect(typeCmds(erase, p(0, 1), '한글', { bold: false, size: 1400 })).toEqual([
+      ...erase,
+      { kind: 'InsertText', at: p(0, 1), text: '한글' },
+      { kind: 'FormatChars', start: p(0, 1), end: p(0, 3), props: { bold: false, size: 1400 } },
+    ]);
   });
 });

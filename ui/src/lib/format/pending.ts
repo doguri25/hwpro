@@ -1,0 +1,68 @@
+// 다음 글 모양(계획 "화면 모형" — 다음 글 모양, T15): 선택 없이 낸 글자 명령은 문서에 보내지 않고 쌓아 두었다가,
+// 다음에 친 글(글쇠·조합 확정)을 넣을 때 그 글만 덮는 `FormatChars`로 함께 보낸다(묶음 하나, 되돌리기 한 번).
+// 쌓인 값은 편집 세션(문서·탭마다 하나)이 들고, 우리가 친 글로 커서가 옮겨 가는 동안만 남는다.
+import type { CharProps, CharVals, EditCmd, FormatState, TextPos } from '../protocol';
+import { announceText } from './formatText';
+import { colorName } from './units';
+
+const KEYS = ['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio'] as const satisfies readonly (keyof CharProps & keyof CharVals)[];
+
+/** 값이 있는 항목만 남긴 사본. 없으면 null. */
+function clean(p: CharProps | null | undefined): Partial<CharVals> | null {
+  if (!p) return null;
+  const out: Record<string, unknown> = {};
+  for (const k of KEYS) if (p[k] != null) out[k] = p[k];
+  return Object.keys(out).length > 0 ? (out as Partial<CharVals>) : null;
+}
+
+/**
+ * 쌓기: 뒤에 온 값이 같은 항목을 덮고, 다른 항목은 남는다. 끔(`false`)도 남긴다: 핵심부에서 친 글은 앞 글자의 모양을
+ * 물려받으므로 굵은 글 뒤에서 "굵게 끔"이면 `bold:false`를 꼭 보내야 한다. 값이 하나도 없으면 null.
+ */
+export function stackPending(cur: CharProps | null, add: CharProps): CharProps | null {
+  return clean({ ...clean(cur), ...clean(add) });
+}
+
+/** 같은 다음 글 모양인가(키 차례·null 항목은 따지지 않는다). 의도 줄이 친 글을 합칠 때 쓴다. */
+export function samePending(a: CharProps | null | undefined, b: CharProps | null | undefined): boolean {
+  const x = clean(a);
+  const y = clean(b);
+  if (x === null || y === null) return x === y;
+  return KEYS.every((k) => x[k] === y[k]);
+}
+
+/**
+ * 커서 자리의 지금 값 위에 쌓인 값을 얹는다. 켜고 끄기(쌓인 켬 위에서 다시 누르면 끔)와 단계 명령(쌓인 크기에서
+ * 한 칸)의 기준이 된다. 쌓인 값이 없으면 받은 값 그대로, 지금 값을 모르면 null.
+ */
+export function withPending(state: FormatState | null, p: CharProps | null): FormatState | null {
+  const q = clean(p);
+  if (state === null || q === null) return state;
+  return { ...state, chars: { ...state.chars, ...q }, charsFirst: { ...state.charsFirst, ...q } };
+}
+
+/**
+ * 풀기 규칙: 이 의도 뒤에도 다음 글 모양이 남는가. 우리가 친 글(`type`, 조합 확정도 `type`으로 온다)과 조합 중 글,
+ * 문서를 건드리지 않는 물음만 남는다. 다른 커서 옮기기·누르기·선택·되돌리기·다시 하기·나누기·지우기·붙여넣기·
+ * 바깥 묶음(모두 바꾸기·그림)은 푼다. 문서(탭)를 바꾸면 편집 세션이 새로 서므로 따로 풀 것이 없다.
+ */
+export function keepsPending(kind: string): boolean {
+  return kind === 'type' || kind === 'compose' || kind === 'probe';
+}
+
+/** `at`에 넣은 글 `text`만 덮는 글자 모양 명령. 핵심부의 길이는 글자(스칼라) 수다(서로게이트 쌍은 한 글자). */
+export function pendingCmd(at: TextPos, text: string, props: CharProps): EditCmd {
+  const start: TextPos = { ...at, cell: at.cell.map((c) => ({ ...c })) };
+  const end: TextPos = { ...start, cell: start.cell.map((c) => ({ ...c })), offset: at.offset + Array.from(text).length };
+  return { kind: 'FormatChars', start, end, props };
+}
+
+/** 글자 모양 하나를 고른 읽어 주기 글(글자 도구). 첫 값만 읽는다. */
+export function charPropsSay(p: CharProps): string {
+  if (p.bold != null) return announceText.toggle('굵게', p.bold);
+  if (p.italic != null) return announceText.toggle('기울임', p.italic);
+  if (p.underline != null) return announceText.toggle('밑줄', p.underline);
+  if (p.size != null) return announceText.size(p.size);
+  if (p.color != null) return announceText.value('색', colorName(p.color) ?? p.color);
+  return '';
+}

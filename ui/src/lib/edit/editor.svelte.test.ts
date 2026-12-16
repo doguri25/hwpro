@@ -887,3 +887,178 @@ describe('EditorSession formatRange and EditSurface signals (M3d)', () => {
     }
   });
 });
+
+describe('EditorSession next-glyph format (M3d T15)', () => {
+  const sentCmds = (fake: FakeBackend) => editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+
+  test('ctrl+b with caret then type', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.idle();
+    expect(s.addPending({ bold: true })).toBe(true);
+    expect(s.pending).toEqual({ bold: true });
+    s.dispatch({ kind: 'type', text: 'x' });
+    await s.idle();
+    expect(sentCmds(fake)).toEqual([
+      [
+        { kind: 'InsertText', at: pos(0, 2), text: 'x' },
+        { kind: 'FormatChars', start: pos(0, 2), end: pos(0, 3), props: { bold: true } },
+      ],
+    ]);
+    expect(fake.textOf(id)).toEqual(['abx']);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 3))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.bold).toBe(false);
+    expect(s.caret?.pos).toEqual(pos(0, 3));
+    // 되돌리기 한 번에 글과 모양이 함께 사라진다.
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['ab']);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.bold).toBe(false);
+  });
+
+  test('pending survives own typing, dropped on click', async () => {
+    const { fake, id, s } = setup(['ab', 'cd'], 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await s.idle();
+    s.addPending({ italic: true });
+    s.dispatch({ kind: 'type', text: '가' });
+    await s.idle();
+    expect(s.pending).toEqual({ italic: true });
+    s.dispatch({ kind: 'type', text: '나' });
+    await s.idle();
+    expect(s.pending).toEqual({ italic: true });
+    expect(sentCmds(fake).map((c) => c.map((x) => x.kind))).toEqual([
+      ['InsertText', 'FormatChars'],
+      ['InsertText', 'FormatChars'],
+    ]);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.italic).toBe(true);
+    // 누르기(다른 자리로 커서 옮기기)면 풀린다. 그 뒤 친 글은 모양 없이 들어간다.
+    place(s, 1, 1);
+    expect(s.pending).toBeNull();
+    s.dispatch({ kind: 'type', text: '다' });
+    await s.idle();
+    expect(sentCmds(fake).at(-1)).toEqual([{ kind: 'InsertText', at: pos(1, 1), text: '다' }]);
+    expect(fake.textOf(id)).toEqual(['가나ab', 'c다d']);
+    // 화살표·선택도 푼다.
+    for (const i of [
+      { kind: 'move', motion: 'left', extend: false },
+      { kind: 'move', motion: 'left', extend: true },
+      { kind: 'enter' },
+      { kind: 'backspace' },
+    ] as const) {
+      s.addPending({ bold: true });
+      s.dispatch(i);
+      expect(s.pending, i.kind).toBeNull();
+    }
+    await s.idle();
+  });
+
+  test('pending dropped on tab switch and undo', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.idle();
+    s.addPending({ bold: true });
+    s.dispatch({ kind: 'undo' });
+    expect(s.pending).toBeNull();
+    s.dispatch({ kind: 'redo' });
+    await s.idle();
+    // 탭 바꾸기: 편집 세션이 내려가고 돌아오면 새 세션이다. 다음 글 모양은 문서마다·세션마다 따로다.
+    s.addPending({ bold: true });
+    s.dispose();
+    await drained(id);
+    const back = new EditorSession(fake, id, () => {});
+    expect(back.pending).toBeNull();
+    back.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    back.dispatch({ kind: 'type', text: 'x' });
+    await back.idle();
+    expect(sentCmds(fake).at(-1)).toEqual([{ kind: 'InsertText', at: pos(0, 2), text: 'x' }]);
+    // 다른 문서의 세션은 이 문서의 다음 글 모양을 보지 않는다.
+    const other = fake.addEditable('b.hwp', ['']).docId;
+    const s2 = new EditorSession(fake, other, () => {});
+    back.addPending({ italic: true });
+    expect(s2.pending).toBeNull();
+    back.dispose();
+    s2.dispose();
+  });
+
+  test('selection or other edits refuse/drop pending; paragraph format keeps it', async () => {
+    const { fake, s } = setup(['abcd'], 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    await s.idle();
+    expect(s.addPending({ bold: true })).toBe(false);
+    expect(s.pending).toBeNull();
+    s.dispatch({ kind: 'move', motion: 'right', extend: false });
+    await s.idle();
+    s.addPending({ bold: true });
+    await s.format({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { align: 'center' } });
+    expect(s.pending).toEqual({ bold: true });
+    await s.applyBatch([{ kind: 'InsertText', at: pos(0, 0), text: 'z' }]);
+    expect(s.pending).toBeNull();
+    s.addPending({ bold: true });
+    await s.caretAt(pos(0, 0));
+    expect(s.pending).toBeNull();
+    expect(editCalls(fake).length).toBe(2);
+  });
+
+  test('pending off after inherited bold still sends bold:false', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: true });
+    await s.format({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 0), props: { bold: true } });
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.idle();
+    // 굵게 켬 → 끔: 굵은 글 뒤라 친 글이 굵게를 물려받으므로 끔을 꼭 보낸다.
+    s.addPending({ bold: true });
+    s.addPending({ bold: false });
+    expect(s.pending).toEqual({ bold: false });
+    s.dispatch({ kind: 'type', text: 'c' });
+    await s.idle();
+    expect(sentCmds(fake).at(-1)).toEqual([
+      { kind: 'InsertText', at: pos(0, 2), text: 'c' },
+      { kind: 'FormatChars', start: pos(0, 2), end: pos(0, 3), props: { bold: false } },
+    ]);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 3))).chars.bold).toBe(false);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.bold).toBe(true);
+  });
+
+  test('ime commit carries pending', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['ab']).docId;
+    const s = new EditorSession(fake, id, () => {});
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await s.idle();
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const places = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
+    const comp = mount(EditSurface, { target: scroller, props: { editor: s, backend: fake, docId: id, places, scroller, isMac: false } });
+    flushSync();
+    try {
+      s.addPending({ bold: true });
+      const ta = scroller.querySelector('textarea')!;
+      ta.focus();
+      ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '하' }));
+      ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '한' }));
+      await s.idle();
+      // 조합 중(임시 글)에는 다음 글 모양이 남아 있다.
+      expect(s.pending).toEqual({ bold: true });
+      ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+      await s.idle();
+      expect(sentCmds(fake)).toEqual([
+        [
+          { kind: 'InsertText', at: pos(0, 0), text: '한' },
+          { kind: 'FormatChars', start: pos(0, 0), end: pos(0, 1), props: { bold: true } },
+        ],
+      ]);
+      expect(fake.committedTextOf(id)).toEqual(['한ab']);
+      expect((await fake.docFormat(id, pos(0, 0), pos(0, 1))).chars.bold).toBe(true);
+      expect((await fake.docFormat(id, pos(0, 1), pos(0, 3))).chars.bold).toBe(false);
+      expect(s.pending).toEqual({ bold: true });
+    } finally {
+      unmount(comp);
+      s.dispose();
+      scroller.remove();
+    }
+  });
+});

@@ -8,7 +8,7 @@
 use std::io::{Cursor, Read};
 
 use bitgeul_core::engine::{DocEngine, UndoView};
-use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::ParaMeta;
@@ -433,4 +433,71 @@ fn join_after_end_object_undoes_exactly() {
     assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Split { at: pos(2, 4) });
     e.undo(100).unwrap().expect("되돌림");
     assert_eq!((content(&e), controls(&e)), start);
+}
+
+fn color(start: (u32, u32), end: (u32, u32), hex: &str) -> EditCmd {
+    EditCmd::FormatChars {
+        start: pos(start.0, start.1),
+        end: pos(end.0, end.1),
+        props: CharProps { color: Some(hex.to_string()), ..CharProps::default() },
+    }
+}
+
+/// 다음 글 모양(T15): 넣기 + 그 글만 덮는 글자 모양은 이어 친 글이다(1초 안이면 한 묶음).
+#[test]
+fn insert_with_format_coalesces() {
+    let mut e = plain();
+    let start = content(&e);
+    // 앞 글자 색을 물려받은 뒤 다른 색을 입히므로 모양 명령이 매번 실제로 바뀐다(기록에 든다).
+    for (k, (t, hex)) in [(0u64, "#ff0000"), (300, "#00ff00"), (900, "#0000ff")].into_iter().enumerate() {
+        let k = k as u32;
+        e.apply(&[insert(1, k, "가"), color((1, k), (1, k + 1), hex)], t).unwrap();
+        assert_eq!(e.last_applied_for_test().len(), 2, "넣기와 모양 둘 다 기록({k})");
+    }
+    assert_ne!(content(&e), start);
+    let r = e.undo(1000).unwrap().expect("되돌림");
+    assert_eq!(content(&e), start, "모양 붙은 넣기 셋은 한 묶음");
+    assert_eq!(r.caret.pos, pos(1, 0));
+    assert!(e.undo(1100).unwrap().is_none());
+    // 모양 없는 넣기 뒤에 모양 붙은 넣기가 와도 이어 친 글이다.
+    let mut e = plain();
+    e.apply(&[insert(1, 0, "가")], 0).unwrap();
+    e.apply(&[insert(1, 1, "나"), color((1, 1), (1, 2), "#ff0000")], 300).unwrap();
+    e.apply(&[insert(1, 2, "다")], 600).unwrap();
+    e.undo(700).unwrap().expect("되돌림");
+    assert_eq!(content(&e), start);
+    assert!(e.undo(800).unwrap().is_none());
+}
+
+/// 넣은 글 밖까지 덮는 모양, 다른 자리의 모양, 모양만 있는 요청은 이어 친 글이 아니다.
+#[test]
+fn format_not_covering_insert_does_not_coalesce() {
+    let mut e = plain();
+    let start = content(&e);
+    e.apply(&[insert(1, 0, "가"), color((1, 0), (1, 1), "#ff0000")], 0).unwrap();
+    let one = content(&e);
+    // 넣은 "나"(1..2)보다 넓게(0..2) 덮는다.
+    e.apply(&[insert(1, 1, "나"), color((1, 0), (1, 2), "#00ff00")], 100).unwrap();
+    let two = content(&e);
+    // 다른 문단을 덮는다.
+    e.apply(&[insert(1, 2, "다"), color((2, 0), (2, 3), "#0000ff")], 200).unwrap();
+    let three = content(&e);
+    // 앞 묶음이 이어 친 글이 아니므로 그 뒤 넣기도 따로다.
+    e.apply(&[insert(1, 3, "라")], 300).unwrap();
+    let four = content(&e);
+    // 모양만 있는 요청(넣기 없음)도 이어 친 글이 아니다.
+    e.apply(&[color((1, 0), (1, 4), "#808080")], 400).unwrap();
+    e.apply(&[insert(1, 4, "마"), color((1, 4), (1, 5), "#ff0000")], 500).unwrap();
+    e.undo(600).unwrap().expect("되돌림");
+    e.undo(610).unwrap().expect("되돌림");
+    assert_eq!(content(&e), four);
+    e.undo(620).unwrap().expect("되돌림");
+    assert_eq!(content(&e), three);
+    e.undo(630).unwrap().expect("되돌림");
+    assert_eq!(content(&e), two);
+    e.undo(640).unwrap().expect("되돌림");
+    assert_eq!(content(&e), one);
+    e.undo(650).unwrap().expect("되돌림");
+    assert_eq!(content(&e), start);
+    assert!(e.undo(660).unwrap().is_none());
 }
