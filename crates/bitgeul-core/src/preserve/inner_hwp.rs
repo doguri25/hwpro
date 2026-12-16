@@ -15,13 +15,22 @@
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
 //! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B).
 //!
+//! ③ 확장 컨트롤 덧붙은 값(`merge_unit_with`의 `ext`, 기준이 `CaptureOptions::ext_payload`로 만들어졌을 때만): 문단 자기
+//! 부분이 O ≠ B이지만 PARA_TEXT의 8단위 컨트롤 글자 덧붙은 값(`records::ext_payloads`)을 가리면 같을 때, (나) 대신 R 자기
+//! 부분에 O의 덧붙은 값을 같은 차례·같은 코드 자리에 되심어 쓴다(R 틀). O와 R의 코드 열이 다르면 거절("덧붙은 값").
+//! 덧붙은 값을 가린 비교는 이 갈래에만 쓴다(규칙 1·2·(가)·(나)·목록의 "O = B 하위 나무째"는 가리지 않는다).
+//!
 //! 잠금 지도의 `text`·`whole`은 보지 않는다(나무만 보고 판단한다. 지도는 컨트롤·목록의 모형 순번을 찾는 데만 쓴다).
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`).
 
 use std::ops::Range;
 
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
-use super::records::{graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG};
+use super::hwp::mask_ext_payloads;
+use super::records::{
+    ext_payloads, graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
+    TAG_PARA_TEXT,
+};
 use super::tree::{hwp_tree, same_shape, Item, Node};
 use super::{EditedLineSeg, LayoutPolicy, PreserveError, PreserveOptions};
 use crate::engine::journal::ListKey;
@@ -35,6 +44,7 @@ const W_SPLIT: Why = "나눔·합침 자리";
 const W_MAP: Why = "목록 지도";
 const W_CAPTION: Why = "캡션";
 const W_TREE: Why = "나무";
+const W_EXT: Why = "덧붙은 값";
 
 /// LIST_HEADER 몸의 문단 수(u16).
 const LIST_COUNT: Range<usize> = 0..2;
@@ -45,12 +55,25 @@ const LINE_COUNT: Range<usize> = 16..18;
 
 /// O 단위·기준의 Inner·R1 단위 → 병합한 단위 바이트. 마디 규칙을 못 따르면 `InnerConflict`.
 /// `opt.edited_lineseg`가 Keep이 아니면 `Unsupported`.
+#[allow(dead_code)]
 pub(crate) fn merge_unit(
     o: &[u8],
     inner: &InnerUnit,
     r1: &[u8],
     at: UnitAt<'_>,
     opt: &PreserveOptions,
+) -> Result<Vec<u8>, PreserveError> {
+    merge_unit_with(o, inner, r1, at, opt, false)
+}
+
+/// `merge_unit`에 ③(`ext`: 기준이 덧붙은 값을 가려 글을 열었다)을 더한 것. `ext`가 거짓이면 `merge_unit`과 같다.
+pub(crate) fn merge_unit_with(
+    o: &[u8],
+    inner: &InnerUnit,
+    r1: &[u8],
+    at: UnitAt<'_>,
+    opt: &PreserveOptions,
+    ext: bool,
 ) -> Result<Vec<u8>, PreserveError> {
     if opt.edited_lineseg != EditedLineSeg::Keep {
         return Err(PreserveError::Unsupported);
@@ -64,7 +87,7 @@ pub(crate) fn merge_unit(
     if !same_shape(&ot, &bt) {
         return Err(conflict(W_TREE));
     }
-    let m = Merger { o, b, r: r1, at, layout: opt.layout };
+    let m = Merger { o, b, r: r1, at, layout: opt.layout, ext };
     let (out, _) = m.para(&ot, &bt, &rt, Some(&inner.root), &[]).map_err(conflict)?;
     // 짜 맞춘 단위가 다시 나무로 서야 한다(레코드 level 열·문단 머리).
     if hwp_tree(&out).is_none() {
@@ -82,6 +105,8 @@ struct Merger<'a> {
     r: &'a [u8],
     at: UnitAt<'a>,
     layout: LayoutPolicy,
+    /// ③ 덧붙은 값 되심기.
+    ext: bool,
 }
 
 /// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).
@@ -127,6 +152,12 @@ fn same_masked(x: &[u8], y: &[u8]) -> bool {
     matches!((masked(x), masked(y)), (Some(a), Some(b)) if a == b)
 }
 
+/// 두 자기 부분(가린 레코드 열)이 덧붙은 값까지 가려 같은가(③). PARA_TEXT를 못 풀면 거짓.
+fn ext_eq(a: Vec<MaskedRec>, b: Vec<MaskedRec>) -> bool {
+    let (mut a, mut b) = (a, b);
+    mask_ext_payloads(&mut a).is_some() && mask_ext_payloads(&mut b).is_some() && a == b
+}
+
 /// 바로 아래 자식의 수·종류·라벨·캡션 표시가 같은가.
 fn same_children(x: &Node, y: &Node) -> bool {
     x.children().count() == y.children().count()
@@ -153,6 +184,8 @@ enum Side {
     R,
     /// O 틀에 조각마다 바꾼 바이트(줄 배치 이식, 허용 필드 변화량).
     Patched(Vec<Vec<u8>>),
+    /// R 틀에 조각마다 바꾼 바이트(③ 덧붙은 값 되심기).
+    RPatched(Vec<Vec<u8>>),
 }
 
 /// 허용 필드 하나: 레코드 태그, 몸 안 자리, 변화량을 더하는가(아니면 O 값을 둔다).
@@ -201,10 +234,46 @@ impl Merger<'_> {
             }
         } else if om == bm {
             Side::R
+        } else if self.ext && ext_eq(om, bm) {
+            Side::RPatched(self.reinject(o, r)?)
         } else {
             return Err(W_OWN);
         };
         Ok((self.assemble(o, r, side, kids, false)?, grew))
+    }
+
+    /// ③ R 자기 조각마다 PARA_TEXT의 덧붙은 값을 O 것으로 바꾼 것. 문단의 모든 PARA_TEXT를 차례로 이은 코드 열이
+    /// O와 R에서 같아야 한다(아니면 "덧붙은 값").
+    fn reinject(&self, o: &Node, r: &Node) -> Result<Vec<Vec<u8>>, Why> {
+        let mut want: Vec<(u16, Vec<u8>)> = Vec::new();
+        for it in own_items(self.o, o)? {
+            for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
+                let body = it.get(x.body..x.end).ok_or(W_TREE)?;
+                for (c, rg) in ext_payloads(body).ok_or(W_EXT)? {
+                    want.push((c, body.get(rg).ok_or(W_EXT)?.to_vec()));
+                }
+            }
+        }
+        let mut want = want.into_iter();
+        let mut out = Vec::new();
+        for it in own_items(self.r, r)? {
+            let mut v = it.to_vec();
+            for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
+                let body = it.get(x.body..x.end).ok_or(W_TREE)?;
+                for (c, rg) in ext_payloads(body).ok_or(W_EXT)? {
+                    let (wc, wv) = want.next().ok_or(W_EXT)?;
+                    if wc != c || wv.len() != rg.len() {
+                        return Err(W_EXT);
+                    }
+                    v.get_mut(x.body + rg.start..x.body + rg.end).ok_or(W_EXT)?.copy_from_slice(&wv);
+                }
+            }
+            out.push(v);
+        }
+        if want.next().is_some() {
+            return Err(W_EXT);
+        }
+        Ok(out)
     }
 
     /// O 자기 조각마다 R 줄 배치를 이식한 것. 조각 수·레코드 배치가 다르면 `None`(O를 둔다).
@@ -347,11 +416,11 @@ impl Merger<'_> {
     /// 목록(`list`)은 자기 조각(머리) 뒤에 자식(문단)을 모두 잇는다(R 문단 수가 O와 다를 수 있다).
     fn assemble(&self, o: &Node, r: &Node, side: Side, kids: Vec<Vec<u8>>, list: bool) -> Result<Vec<u8>, Why> {
         let (tmpl, buf) = match side {
-            Side::R => (r, self.r),
+            Side::R | Side::RPatched(_) => (r, self.r),
             _ => (o, self.o),
         };
         let patched = match side {
-            Side::Patched(p) => Some(p),
+            Side::Patched(p) | Side::RPatched(p) => Some(p),
             _ => None,
         };
         let mut out = Vec::new();

@@ -23,6 +23,10 @@
 //! 않는다: 병합은 R1 조각을 `Fixer`로 O 항목 id로 바꿔 쓰는데, 이 검사는 `Fixer`를 다시 만들지 않는다(접두어는 토큰열이
 //! 이미 보지 않는다).
 //!
+//! ③ 확장 컨트롤 덧붙은 값(기준이 `CaptureOptions::ext_payload`로 만들어졌을 때, hwp만): 문단 마디의 자기 부분이 O ≠ R0'이지만
+//! PARA_TEXT 덧붙은 값을 가리면 O = R0'인 마디(③이 실제로 쓰인 마디)에서만, 병합본 자기 부분 = R1(덧붙은 값 가림)이고
+//! 병합본 덧붙은 값(코드와 바이트) = O 것이면 받는다. 덧붙은 값을 가린 비교는 그 밖 어디에도 쓰지 않는다.
+//!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`. 그래도 안에서 난 패닉은 `Structure{0, 0}`).
 
 use std::io::Cursor;
@@ -34,9 +38,10 @@ use super::hwpx::{norm_tokens, para_prefix, read_text, root_namespaces, section_
 use super::inner_hwpx::{drop_run_seams, own_toks};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::records::{
-    cfb_streams, compressed, header_attr, parse_recs, plain, section_names, units, TAG_CTRL_HEADER, TAG_LIST_HEADER,
-    TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
+    cfb_streams, compressed, ext_payloads, header_attr, parse_recs, plain, section_names, units, TAG_CTRL_HEADER,
+    TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
+use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
 use super::{BaseFormat, PreserveBase, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey};
@@ -160,6 +165,10 @@ trait Trees {
     fn own_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who, fields: bool) -> bool;
     /// 하위 나무째 같은가.
     fn span_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who) -> bool;
+    /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
+    fn ext_own_ok(&self, _n: Four<'_>) -> bool {
+        false
+    }
 }
 
 /// 같은 자리의 네 마디.
@@ -193,6 +202,8 @@ impl<'n> Four<'n> {
 struct Walk<'a, T> {
     t: &'a T,
     at: UnitAt<'a>,
+    /// ③(기준의 `ext_payload`): 문단 자기 부분에 `Trees::ext_own_ok`도 받는다.
+    ext: bool,
 }
 
 impl<T: Trees> Walk<'_, T> {
@@ -216,7 +227,7 @@ impl<T: Trees> Walk<'_, T> {
         if self.t.span_eq(n.o, Who::O, n.b, Who::B) && self.t.span_eq(n.x, Who::X, n.r, Who::R) {
             return true;
         }
-        if !n.same_kids() || !self.own_ok(n, false) {
+        if !n.same_kids() || !(self.own_ok(n, false) || (self.ext && self.t.ext_own_ok(n))) {
             return false;
         }
         n.kids().enumerate().all(|(t, c)| {
@@ -356,7 +367,10 @@ fn hwp_eq(a: &[u8], b: &[u8]) -> bool {
     matches!((hwp_masked(a), hwp_masked(b)), (Some(p), Some(q)) if p == q)
 }
 
-struct HwpUnits;
+struct HwpUnits {
+    /// ③ 기준이 덧붙은 값을 가려 글을 열었다.
+    ext: bool,
+}
 
 impl Units for HwpUnits {
     type Buf = [u8];
@@ -375,7 +389,7 @@ impl Units for HwpUnits {
         let b: &[u8] = &inner.r0;
         let (Some(ot), Some(bt)) = (hwp_tree(o), hwp_tree(b)) else { return Ok(false) };
         let t = HwpTrees { bufs: [o, b, r, x] };
-        Ok(Walk { t: &t, at }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
+        Ok(Walk { t: &t, at, ext: self.ext }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
     }
 }
 
@@ -421,6 +435,32 @@ impl Trees for HwpTrees<'_> {
             _ => false,
         }
     }
+
+    fn ext_own_ok(&self, n: Four<'_>) -> bool {
+        let own = |a: &Node, w: Who| hwp_own(self.buf(w), a, false);
+        let (Some(o), Some(b), Some(r), Some(x)) = (own(n.o, Who::O), own(n.b, Who::B), own(n.r, Who::R), own(n.x, Who::X))
+        else {
+            return false;
+        };
+        if o == b {
+            // ③이 쓰인 마디가 아니다(그 마디는 `own_ok`가 본다).
+            return false;
+        }
+        let pay = |v: &[MaskedRec]| -> Option<Vec<(u16, Vec<u8>)>> {
+            let mut out = Vec::new();
+            for (_, _, body) in v.iter().filter(|(t, _, _)| *t == TAG_PARA_TEXT) {
+                for (c, rg) in ext_payloads(body)? {
+                    out.push((c, body.get(rg)?.to_vec()));
+                }
+            }
+            Some(out)
+        };
+        let same_pay = matches!((pay(&x), pay(&o)), (Some(p), Some(q)) if p == q);
+        let masked = |mut v: Vec<MaskedRec>| mask_ext_payloads(&mut v).map(|()| v);
+        same_pay
+            && matches!((masked(o), masked(b)), (Some(p), Some(q)) if p == q)
+            && matches!((masked(x), masked(r)), (Some(p), Some(q)) if p == q)
+    }
 }
 
 fn hwp_sections(
@@ -456,7 +496,7 @@ fn hwp_sections(
         let (Some(o), Some(x), Some(r)) = (cut(&ob, &uo), cut(&xb, &ux), cut(&rb, &ur)) else { return Err(st) };
         let sec = Sec { o, x, r, nop, nrp };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
-        check_section(&HwpUnits, section, &sec, locks, journal)?;
+        check_section(&HwpUnits { ext: base.options.ext_payload }, section, &sec, locks, journal)?;
     }
     Ok(())
 }
@@ -516,7 +556,7 @@ impl Units for HwpxUnits {
         let Ok(b) = std::str::from_utf8(&inner.r0) else { return Ok(false) };
         let (Some(ot), Some(bt)) = (hwpx_tree(o), hwpx_tree(b)) else { return Ok(false) };
         let t = HwpxTrees { bufs: [o, b, r, x] };
-        Ok(Walk { t: &t, at }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
+        Ok(Walk { t: &t, at, ext: false }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
     }
 }
 
