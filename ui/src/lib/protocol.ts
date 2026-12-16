@@ -40,7 +40,7 @@ export interface SelRect { page: number; x: number; y: number; width: number; he
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null }
-export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY';
+export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }
 export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
   | 'VERIFY_FAILED' | 'MERGE_FAILED' | 'WRITE_FAILED' | 'ARCHIVE_FAILED';
@@ -55,6 +55,7 @@ export const NOT_EDITABLE_TEXT: Record<NotEditableReason, string> = {
   DISTRIBUTION: '배포용 문서라 고칠 수 없습니다.',
   OLD_FORMAT: '이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다.',
   HWPX_NOT_READY: 'hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다.',
+  NOT_PRESERVABLE: '이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다.',
 };
 
 /** 저장 이유의 문구. 핵심부 `protocol::save_reason_message`와 같은 표. */
@@ -240,7 +241,7 @@ export function isErrorCodeContract(v: unknown): v is CmdError[] {
 
 // ---- M2 편집·저장 가드(모두 엄격) ----
 
-const NOT_EDITABLE_REASONS: readonly string[] = ['DISTRIBUTION', 'OLD_FORMAT', 'HWPX_NOT_READY'];
+const NOT_EDITABLE_REASONS: readonly string[] = ['DISTRIBUTION', 'OLD_FORMAT', 'HWPX_NOT_READY', 'NOT_PRESERVABLE'];
 const SAVE_REASONS: readonly string[] = [
   'READ_ONLY', 'CHANGED_ON_DISK', 'TEMP_FOLDER', 'MISSING', 'NO_LOCATION',
   'VERIFY_FAILED', 'MERGE_FAILED', 'WRITE_FAILED', 'ARCHIVE_FAILED',
