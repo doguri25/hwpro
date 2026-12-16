@@ -534,7 +534,7 @@ fn insert_same_picture_twice() {
     e.redo(4100).unwrap().unwrap();
     let snap = e.export_for_save().unwrap();
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
-    verify(&out, &snap.r1, &snap.text).expect("검증");
+    verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
 }
 
 #[test]
@@ -769,7 +769,7 @@ fn delete_refused_when_renumber_hits_locked_unit() {
         e.apply(&[del(pr(3, vec![], 0))], 0).unwrap();
         let snap = e.export_for_save().unwrap();
         let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
-        verify(&out, &snap.r1, &snap.text).expect("검증");
+        verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
         let again = DocumentCore::from_bytes(&out).unwrap();
         assert!(matches!(again.document().sections[0].paragraphs[3].controls.first(), None | Some(Control::SectionDef(_)) | Some(Control::ColumnDef(_))) || !again.document().sections[0].paragraphs[3].controls.iter().any(|c| matches!(c, Control::Picture(_))));
         // 같은 바이트의 그림이 번호를 함께 쓰면 정리되지 않으므로 막지 않는다(새로 넣은 그림 둘은 묶음이 따로라 해당 없음).
@@ -807,7 +807,7 @@ fn picture_in_open_unit_keeps_cell_edits_open() {
     while e.redo(10_000).unwrap().is_some() {}
     let snap = e.export_for_save().unwrap();
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
-    verify(&out, &snap.r1, &snap.text).expect("검증");
+    verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
 }
 
 

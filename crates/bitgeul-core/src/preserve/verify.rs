@@ -2,11 +2,15 @@
 //!
 //! 다시 열기는 메모리를 문서 하나만큼 더 쓰므로 앱 전체에서 한 번에 하나(`VERIFY_SLOT`)만 하고,
 //! 보존본을 열어 재고 닫은 뒤 R1을 연다(둘을 같이 들지 않는다).
+//! 그림은 수와 참조 바이트의 SHA-256을 `picture_walk` 순서로 견준다(M3c T6).
 
 use std::sync::Mutex;
 use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
 use rhwp::document_core::DocumentCore;
+use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 
@@ -30,6 +34,8 @@ pub enum VerifyFailure {
     PageCount { preserved: u32, r1: u32 },
     /// `index`번째 글(`text_walk` 순서)이 다름. 글 수가 다르면 짧은 쪽 길이.
     Text { index: usize },
+    /// `index`번째 그림(`picture_walk` 순서)의 바이트 해시가 다름. 그림 수가 다르면 짧은 쪽 길이.
+    Pictures { index: usize },
     /// 병합한 단위의 나무 모양이 R1과 다름, hwp LIST_HEADER 문단 수 ≠ 실제 수, 레코드 level 열이 틀림.
     Structure { section: u32, unit: u32 },
     /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치 말고), 또는 잠긴 단위가 O가 아님.
@@ -62,13 +68,56 @@ fn walk_para(para: &Paragraph, out: &mut Vec<String>) {
     }
 }
 
+/// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
+pub type PictureHash = Option<[u8; 32]>;
+
+/// 본문·표 칸(재귀) 문단의 `Control::Picture`마다 지문을 `text_walk`와 같은 순서로. 도형 안 그림은 세지 않는다.
+pub fn picture_walk(core: &DocumentCore) -> Vec<PictureHash> {
+    let doc = core.document();
+    let mut out = Vec::new();
+    for section in &doc.sections {
+        for para in &section.paragraphs {
+            pictures_in_para(&doc.bin_data_content, para, &mut out);
+        }
+    }
+    out
+}
+
+fn pictures_in_para(contents: &[BinDataContent], para: &Paragraph, out: &mut Vec<PictureHash>) {
+    for control in &para.controls {
+        match control {
+            Control::Picture(pic) => out.push(picture_hash(contents, pic.image_attr.bin_data_id)),
+            Control::Table(table) => {
+                for cell in &table.cells {
+                    for p in &cell.paragraphs {
+                        pictures_in_para(contents, p, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// rhwp `model::bin_data::content_index`와 같은 규칙: 먼저 1부터의 순번, 없으면 저장 id.
+fn picture_hash(contents: &[BinDataContent], id: u16) -> PictureHash {
+    let index = usize::from(id.checked_sub(1)?);
+    let content = contents.get(index).or_else(|| contents.iter().find(|c| c.id == id))?;
+    Some(Sha256::digest(content.data.load_shared()).into())
+}
+
 /// 바이트를 rhwp로 연다. 열지 못하거나 패닉하면 `None`.
 fn open(bytes: &[u8]) -> Option<DocumentCore> {
     std::panic::catch_unwind(|| DocumentCore::from_bytes(bytes)).ok()?.ok()
 }
 
 /// `VERIFY_SLOT`을 잡고 보존본 → R1 순서로 하나씩 열고 닫는다.
-pub fn verify(preserved: &[u8], r1: &[u8], expected: &[String]) -> Result<VerifyReport, VerifyFailure> {
+pub fn verify(
+    preserved: &[u8],
+    r1: &[u8],
+    expected: &[String],
+    expected_pictures: &[PictureHash],
+) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
     let page_count = {
@@ -76,6 +125,9 @@ pub fn verify(preserved: &[u8], r1: &[u8], expected: &[String]) -> Result<Verify
         let got = text_walk(&core);
         if let Some(index) = first_mismatch(&got, expected) {
             return Err(VerifyFailure::Text { index });
+        }
+        if let Some(index) = first_mismatch(&picture_walk(&core), expected_pictures) {
+            return Err(VerifyFailure::Pictures { index });
         }
         core.page_count()
     };
@@ -87,7 +139,7 @@ pub fn verify(preserved: &[u8], r1: &[u8], expected: &[String]) -> Result<Verify
     Ok(VerifyReport { page_count, r1_page_count, ms })
 }
 
-fn first_mismatch(got: &[String], want: &[String]) -> Option<usize> {
+fn first_mismatch<T: PartialEq>(got: &[T], want: &[T]) -> Option<usize> {
     if let Some(i) = got.iter().zip(want).position(|(a, b)| a != b) {
         return Some(i);
     }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::DocEngine;
-use crate::preserve::{text_walk, PreserveBase};
+use crate::preserve::{picture_walk, text_walk, PictureHash, PreserveBase};
 use crate::protocol::DocFormat;
 
 /// 저장 스레드로 넘기는 한 벌.
@@ -22,6 +22,8 @@ pub struct SaveSnapshot {
     pub journal: EditJournal,
     /// 검증용 문단 글(`preserve::text_walk`).
     pub text: Vec<String>,
+    /// 검증용 그림 지문(`preserve::picture_walk`).
+    pub pictures: Vec<PictureHash>,
     pub format: DocFormat,
 }
 
@@ -68,6 +70,7 @@ impl DocEngine {
             r1,
             journal: self.journal.clone(),
             text: text_walk(&self.core),
+            pictures: picture_walk(&self.core),
             format: self.format,
         })
     }

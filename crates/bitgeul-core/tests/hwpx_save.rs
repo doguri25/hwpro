@@ -47,7 +47,7 @@ fn save(e: &mut DocEngine) -> (SaveSnapshot, Vec<u8>, MergeReport) {
 }
 
 fn verify_ok(snap: &SaveSnapshot, out: &[u8]) {
-    let r = verify(out, &snap.r1, &snap.text).expect("검증");
+    let r = verify(out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
     assert_eq!(r.page_count, r.r1_page_count);
 }
 
