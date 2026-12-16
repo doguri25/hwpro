@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 사용법: scripts/measure-app-edit.sh <앱 실행 파일> <문서.hwp>... [횟수는 MEASURE_RUNS, 기본 3]
+# 글쇠 간격(ms)은 MEASURE_TYPE_DELAY(기본 30). 사람이 치는 빠르기(100~150)로도 재서 글쇠가 밀리는 몫을 가른다.
 # 실제 앱(WebKitGTK)에서 글자 50개를 30ms 간격으로 친 뒤(xdotool type --delay 30), 마지막 글자부터 파일에 그 글이
 # 저장될 때까지의 시간을 잰다(M2 T18, docs/dev/M2-측정.md. PRD 자동 저장 2초).
 #   - 가상 화면(xvfb 1440x900)과 D-Bus 세션 안에서 돈다(measure-app.sh와 같은 방식). 띄운 앱은 pid로만 끈다.
@@ -67,7 +68,7 @@ for SRC in "$@"; do
     eval "$(xdotool getwindowgeometry --shell "$W")"
     xdotool mousemove --window "$W" $((WIDTH / 2)) 230 click 1
     sleep 1
-    xdotool type --delay 30 "$TEXT"
+    xdotool type --delay "${MEASURE_TYPE_DELAY:-30}" "$TEXT"
     T_END="$(now)"
     T_SAVED=""
     for _ in $(seq 1 400); do

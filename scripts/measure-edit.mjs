@@ -10,6 +10,7 @@
 //            cargo run -p bitgeul-core --features testkit --example make_fixtures -- <시험 문서 폴더>
 //            (기본 폴더 target/fixtures. long-120.hwp도 이것이 만든다)
 // 포트: MEASURE_WEB_PORT(기본 5483), MEASURE_DEV_PORT(기본 9097). 시험 문서 폴더: MEASURE_FIXTURE_DIR.
+// 글쇠 간격(ms): MEASURE_TYPE_DELAY(기본 30. 사람이 치는 빠르기는 100~150).
 // 실행 파일: MEASURE_DEVSERVER(기본 $CARGO_TARGET_DIR 또는 target 아래 release/bitgeul-devserver). 띄운 서버는 pid로만 끈다.
 // 한계: 헤드리스 크로미움 수치다. 실제 앱(WebKitGTK)의 그리기와 다르다. 크로미움은 창이 보이지 않아도 rAF를 돌린다.
 import { spawn } from 'node:child_process';
@@ -35,7 +36,7 @@ const webUrl = `http://127.0.0.1:${webPort}`;
 const devUrl = `http://127.0.0.1:${devPort}`;
 const DOCS = ['four-pages.hwp', 'long-120.hwp'];
 const CHARS = 50;
-const DELAY = 30;
+const DELAY = Number(process.env.MEASURE_TYPE_DELAY ?? 30);
 
 const children = [];
 function start(cmd, args, opts) {
