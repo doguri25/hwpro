@@ -785,16 +785,49 @@ describe('FakeBackend 모양 모형', () => {
     await expect(fake.docEdit(id, [fc('없는글꼴')])).rejects.toMatchObject({ code: 'FONT_NOT_FOUND' });
     fake.configureFormat(id, { fontAddable: false });
     await expect(fake.docEdit(id, [fc('궁서')])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
-    // 문서에 이미 있는 글꼴은 된다
-    await fake.docEdit(id, [fc('함초롬바탕'), bold(pos(0, 0), pos(0, 1))]);
+    // 글꼴을 바꿀 수 없는 문서는 문서에 이미 있는 글꼴도 막는다(핵심부 규칙, 조율자 결정)
+    await expect(fake.docEdit(id, [fc('함초롬바탕'), bold(pos(0, 0), pos(0, 1))])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
+    // 막힌 문서에서는 없는 이름도 FONT_NOT_FOUND보다 FONT_NOT_ALLOWED가 먼저다
+    await expect(fake.docEdit(id, [fc('없는글꼴')])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
+    expect(await rev(fake, id)).toBe(0);
+    expect((await fake.docCatalog(id)).fontAddable).toBe(false);
     fake.configureFormat(id, { fontAddable: true });
     await fake.docEdit(id, [fc('궁서')]);
     expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.font).toBe('궁서');
-    // 한 번 들어온 글꼴은 막혀도 쓸 수 있다
+    // 다시 막으면 한 번 들어온 글꼴도 바꿀 수 없다
     fake.configureFormat(id, { fontAddable: false });
+    await expect(fake.docEdit(id, [fc('궁서')])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
     await expect(fake.docEdit(id, [fc('굴림')])).rejects.toMatchObject({ code: 'FONT_NOT_ALLOWED' });
-    await fake.docEdit(id, [fc('궁서'), fc('궁서')]);
-    expect((await fake.docCatalog(id)).fontAddable).toBe(false);
+    expect(await rev(fake, id)).toBe(1);
+  });
+
+  test('check order follows the core: range, values, position, lock, document', async () => {
+    const { fake, id } = setup(['가나', '다라']);
+    const fc = (s: TextPos, e: TextPos, props: CharProps): EditCmd => ({ kind: 'FormatChars', start: s, end: e, props });
+    const code = async (c: EditCmd) => {
+      try {
+        await fake.docEdit(id, [c]);
+        return 'ok';
+      } catch (e) {
+        return (e as { code: string }).code;
+      }
+    };
+    // ② 범위 규칙(거꾸로)이 ③ 값보다 먼저
+    expect(await code(fc(pos(1, 0), pos(0, 1), { size: 1 }))).toBe('BAD_POSITION');
+    // ③ 값이 ④ 문서 위치보다 먼저
+    expect(await code(fc(pos(0, 0), pos(5, 0), { size: 1 }))).toBe('BAD_ARGS');
+    expect(await code(fc(pos(0, 0), pos(5, 0), { bold: true }))).toBe('BAD_POSITION');
+    // ③ 값이 ⑤ 잠금보다 먼저, ⑤ 잠금이 ⑥ 글꼴·스타일보다 먼저
+    fake.lockParagraph(id, 1);
+    expect(await code(fc(pos(1, 0), pos(1, 2), { size: 1 }))).toBe('BAD_ARGS');
+    expect(await code(fc(pos(1, 0), pos(1, 2), { font: '없는글꼴' }))).toBe('PART_LOCKED');
+    expect(await code({ kind: 'ApplyStyle', start: pos(1, 0), end: pos(1, 0), style: 9 })).toBe('PART_LOCKED');
+    fake.configureFormat(id, { bullet: null });
+    expect(await code({ kind: 'FormatParas', start: pos(1, 0), end: pos(1, 0), props: { head: { kind: 'bullet', value: 1 } } })).toBe('PART_LOCKED');
+    expect(await code({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { head: { kind: 'bullet', value: 1 } } })).toBe('NO_BULLET');
+    // 입힐 글이 없는 빈 범위는 글꼴을 보지 않는다(같은 값)
+    expect(await code(fc(pos(0, 1), pos(0, 1), { font: '없는글꼴' }))).toBe('ok');
+    expect(await rev(fake, id)).toBe(0);
   });
 
   test('bullet, number and level', async () => {

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import InputBar from './InputBar.svelte';
 import { FIND_GUIDE, REPLACE_GUIDE } from '../find/findText';
+import { commandItems } from '../format/formatCmds';
+import { FORMAT_TEXT } from '../format/formatText';
 
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -126,5 +128,93 @@ describe('InputBar 찾기·바꾸기', () => {
     expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
     (comp as unknown as { focus: (s?: boolean) => void }).focus(true);
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 3]);
+  });
+});
+
+describe('InputBar 명령 목록 (M3d)', () => {
+  const items = [
+    ...commandItems(null, null, '/'),
+    { id: 'picture', name: '그림' },
+  ];
+  const rowNames = (root: HTMLElement) =>
+    [...root.querySelectorAll('[role="option"]')].map((o) => o.querySelector('.name')?.textContent);
+
+  function bar(value: string, extra: Record<string, unknown> = {}) {
+    const picks: string[] = [];
+    const s = setup({ value, items, onpick: (it: { id: string }) => picks.push(it.id), ...extra });
+    return { ...s, picks };
+  }
+
+  test('slash opens list, typing filters, enter runs picked', () => {
+    const { target, input, key, spy, picks } = bar('/');
+    const list = target.querySelector('[role="listbox"]') as HTMLElement;
+    expect(list).not.toBeNull();
+    expect(list.getAttribute('aria-label')).toBe(FORMAT_TEXT.listLabel);
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+    expect(input.getAttribute('aria-controls')).toBe(list.id);
+    expect(input.getAttribute('role')).toBe('combobox');
+    const first = input.getAttribute('aria-activedescendant')!;
+    expect(target.querySelector(`[id="${first}"]`)?.getAttribute('aria-selected')).toBe('true');
+    expect(rowNames(target)).toContain('/그림');
+    // 거르기: 막대 글이 바뀌면 목록이 따라 거른다.
+    input.value = '/가';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(rowNames(target)).toEqual(['/가운데']);
+    key({ key: 'ArrowDown' });
+    const e = key({ key: 'Enter' });
+    expect(e.defaultPrevented).toBe(true);
+    expect(picks).toEqual(['cmd:가운데']);
+    expect(spy.submits).toEqual([]);
+  });
+
+  test('enter with no matching row submits the bar', () => {
+    const { key, spy, picks, target } = bar('/없는명령');
+    expect(target.querySelector('[role="listbox"]')).toBeNull();
+    key({ key: 'Enter' });
+    expect(picks).toEqual([]);
+    expect(spy.submits).toEqual(['/없는명령']);
+  });
+
+  test('alt+t scope shows paragraph commands only', () => {
+    const { target } = bar('/', { scope: 'para' });
+    const names = rowNames(target);
+    expect(names).toContain('/가운데');
+    expect(names).toContain('/줄간격');
+    expect(names).toContain('/글머리표');
+    expect(names).not.toContain('/굵게');
+    expect(names).not.toContain('/크기');
+    expect(names).not.toContain('/그림');
+  });
+
+  test('esc closes list first, second esc leaves bar', () => {
+    const { target, input, key, spy } = bar('/');
+    const e1 = key({ key: 'Escape' });
+    expect(e1.defaultPrevented).toBe(true);
+    expect(target.querySelector('[role="listbox"]')).toBeNull();
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+    expect(spy.escapes).toBe(0);
+    key({ key: 'Escape' });
+    expect(spy.escapes).toBe(1);
+    // 글을 고치면 다시 뜬다.
+    input.value = '/굵';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(rowNames(target)).toEqual(['/굵게']);
+  });
+
+  test('no list outside command mode; composing keys are left to the input', () => {
+    const a = bar('"찾기');
+    expect(a.target.querySelector('[role="listbox"]')).toBeNull();
+    expect(a.input.getAttribute('aria-expanded')).toBeNull();
+    const b = bar('/');
+    const e = b.key({ key: 'ArrowDown', isComposing: true });
+    expect(e.defaultPrevented).toBe(false);
+  });
+
+  test('placeholder is the format text', () => {
+    const { input } = bar('/');
+    expect(input.placeholder).toBe(FORMAT_TEXT.placeholder);
   });
 });

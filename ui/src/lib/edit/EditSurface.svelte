@@ -21,6 +21,9 @@
     pictures = null,
     ontool,
     onpictures,
+    dragging = $bindable(false),
+    typing = $bindable(false),
+    selectionEnd = $bindable(null),
   }: {
     editor: EditorSession;
     backend: Backend;
@@ -37,6 +40,12 @@
     ontool?: () => void;
     /** 글 없이 그림 파일만 붙여 넣었을 때. 커서 자리에 넣는 것은 부르는 쪽이 한다. */
     onpictures?: (files: File[]) => void;
+    /** 종이 위를 끌어 고르는 중(누른 채 움직였다). 글자 도구가 숨는다. */
+    dragging?: boolean;
+    /** 글을 치는 중(글·조합·붙여넣기·지우기). 커서를 옮기거나 누르면 풀린다. 글자 도구가 숨는다. */
+    typing?: boolean;
+    /** 선택이 있을 때 그 끝(focus) 자리의 네모(스크롤 내용 px). 글자 도구의 닻. 선택이 없으면 null. */
+    selectionEnd?: { left: number; top: number; width: number; height: number } | null;
   } = $props();
 
   let ta = $state<HTMLTextAreaElement>();
@@ -44,6 +53,10 @@
   const tracker = new PointerTracker();
 
   const box = $derived(editor.caret?.rect ? caretBox(places, editor.caret.rect) : null);
+  $effect(() => {
+    const b = editor.hasSelection ? box : null;
+    selectionEnd = b ? { left: b.left, top: b.top, width: 1, height: b.height } : null;
+  });
 
   /** 확정 글이 들어간 횟수(commitComposition이 입력기가 확정을 보냈는지 보는 데 쓴다). */
   let commits = 0;
@@ -124,7 +137,10 @@
   }
 
   function run(o: ImeOut, key?: KeyboardEvent): void {
-    if (o.o === 'compose' || o.o === 'commit' || o.o === 'type' || o.o === 'paste') dropPicture();
+    if (o.o === 'compose' || o.o === 'commit' || o.o === 'type' || o.o === 'paste') {
+      dropPicture();
+      typing = true;
+    }
     switch (o.o) {
       case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
       case 'commit':
@@ -138,6 +154,7 @@
         if (it === null || it === 'copy' || it.kind === 'cut') break;
         key.preventDefault();
         key.stopPropagation();
+        typing = it.kind !== 'move' && it.kind !== 'undo' && it.kind !== 'redo';
         editor.dispatch(it);
         break;
       }
@@ -278,15 +295,22 @@
         }
         dropPicture();
       }
+      typing = false;
       const i = tracker.down(p.x, p.y, e.shiftKey, places);
       if (i) editor.dispatch(i);
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
       const i = tracker.move(p.x, p.y, places);
-      if (i) editor.dispatch(i);
+      if (i) {
+        dragging = true;
+        editor.dispatch(i);
+      }
     };
-    const up = () => tracker.up();
+    const up = () => {
+      tracker.up();
+      dragging = false;
+    };
     // 초점·글 선택이 종이로 옮겨 가지 않게 mousedown의 기본 동작을 막는다(pointerdown을 막으면 이 사건이 오지 않는 쪽이 있다).
     const nofocus = (e: MouseEvent) => {
       if (onPaper(e, el)) e.preventDefault();

@@ -5,8 +5,14 @@
 <script lang="ts">
   // 입력 막대: 아래쪽 한 줄 입력. 첫 글자로 방식(고치기·명령·찾기)을 가려 겉모습과 안내를 바꾼다.
   // variant="ask"는 입력 대신 물음과 단추 둘을 보여 주는 모양(처음 켰을 때의 한 줄 물음).
-  import { detectMode, modeInfo, replaceInfo, stripPrefix, type InputMode } from './inputMode';
+  // 명령 방식(`/`)이면 막대 위에 명령 목록(CommandList)을 띄운다. 초점은 입력칸에 남고 ↑↓·Home·End·Enter·Esc를 목록에 넘긴다.
+  // 목록의 내용(항목)은 부르는 쪽이 `items`로 준다. Esc는 먼저 목록을 닫고, 목록이 없을 때 막대를 떠난다.
+  import { untrack } from 'svelte';
+  import { detectMode, modeInfo, replaceInfo, scopeItems, stripPrefix, type CommandScope, type InputMode } from './inputMode';
   import { parseFindQuery } from '../find/findQuery';
+  import CommandList from './CommandList.svelte';
+  import { filterItems, type CommandItem } from './commandList';
+  import { FORMAT_TEXT } from '../format/formatText';
 
   let {
     value = $bindable(''),
@@ -19,6 +25,9 @@
     live = '',
     onstep,
     onescape,
+    items = [],
+    scope = 'all',
+    onpick,
   }: {
     value?: string;
     onsubmit?: (e: { mode: InputMode; text: string; raw: string }) => void;
@@ -35,6 +44,12 @@
     onstep?: (dir: 1 | -1) => void;
     /** Esc. */
     onescape?: () => void;
+    /** 명령 방식에서 목록에 보일 항목(걸러 내기는 막대 글로 목록이 한다). */
+    items?: CommandItem[];
+    /** `para`면 문단 명령만(Alt+T). */
+    scope?: CommandScope;
+    /** 목록에서 줄을 골랐을 때(Enter·누르기). */
+    onpick?: (item: CommandItem) => void;
   } = $props();
 
   const mode = $derived(detectMode(value));
@@ -42,7 +57,31 @@
   const info = $derived(modeInfo[mode]);
   const guide = $derived(replacing ? replaceInfo.guide : info.guide);
   const hintId = 'bar-hint';
+  const listId = 'bar-command-list';
   let input = $state<HTMLInputElement>();
+  let barEl = $state<HTMLElement>();
+  let list = $state<ReturnType<typeof CommandList>>();
+  let activeId = $state<string | null>(null);
+  /** Esc로 목록을 닫았다. 막대 글이 바뀌면 다시 연다. */
+  let closed = $state(false);
+  let seen = untrack(() => value);
+  $effect(() => {
+    if (value === seen) return;
+    seen = value;
+    closed = false;
+  });
+  const scoped = $derived(scopeItems(items, scope));
+  const listOpen = $derived(variant === 'input' && mode === 'command' && !closed && filterItems(scoped, value).length > 0);
+  let vw = $state(0);
+  let vh = $state(0);
+  let anchor = $state({ left: 0, top: 0, width: 0, height: 0 });
+  // 목록은 화면 좌표(position: fixed)로 막대 위에 둔다. 열릴 때와 창 크기가 바뀔 때 막대 자리를 잰다.
+  $effect(() => {
+    if (!listOpen || !barEl) return;
+    void [vw, vh];
+    const r = barEl.getBoundingClientRect();
+    anchor = { left: r.left, top: r.top, width: r.width, height: r.height };
+  });
 
   /** 막대에 초점. `selectAll`이면 글 전체를 고르고, 아니면 커서를 끝에 둔다. */
   export function focus(selectAll = false): void {
@@ -65,6 +104,7 @@
   function onkeydown(e: KeyboardEvent) {
     // 한글 조합 중의 Enter·Esc는 글자를 끝맺거나 조합을 거두는 키다. 막대 동작으로 쓰지 않는다.
     if (e.isComposing || e.keyCode === 229) return;
+    if (listOpen && list?.handleKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       enter(e.shiftKey ? -1 : 1);
@@ -75,7 +115,24 @@
   }
 </script>
 
-<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode}>
+<svelte:window bind:innerWidth={vw} bind:innerHeight={vh} />
+
+{#if listOpen}
+  <CommandList
+    bind:this={list}
+    bind:activeId
+    id={listId}
+    items={scoped}
+    query={value}
+    {anchor}
+    view={{ left: 0, top: 0, width: vw, height: vh }}
+    label={FORMAT_TEXT.listLabel}
+    onpick={(it) => onpick?.(it)}
+    onclose={() => (closed = true)}
+  />
+{/if}
+
+<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} bind:this={barEl}>
   <div class="ring"></div>
   <div class="inner">
     {#if variant === 'ask'}
@@ -103,6 +160,11 @@
         placeholder={placeholder && mode === 'edit' ? placeholder : info.placeholder}
         aria-label="입력 막대"
         aria-describedby={hintId}
+        role={mode === 'command' ? 'combobox' : undefined}
+        aria-autocomplete={mode === 'command' ? 'list' : undefined}
+        aria-expanded={mode === 'command' ? listOpen : undefined}
+        aria-controls={listOpen ? listId : undefined}
+        aria-activedescendant={listOpen && activeId ? activeId : undefined}
         autocomplete="off"
         spellcheck="false"
       />

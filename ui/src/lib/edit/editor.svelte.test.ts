@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import EditSurface from './EditSurface.svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, drained, drainedAll, EditorSession } from './editor.svelte';
@@ -683,5 +685,205 @@ describe('EditorSession pictures (M3c)', () => {
     expect(s.caret?.pos).toEqual(pos(1, 1));
     expect(s.caret?.rect).not.toBeNull();
     expect(s.hasSelection).toBe(false);
+  });
+});
+
+describe('EditorSession format (M3d)', () => {
+  const cellPos = (para: number, offset: number): TextPos => ({ section: 0, para: 0, offset, cell: [{ control: 0, cell: 1, para }] });
+  const bold: EditCmd = { kind: 'FormatChars', start: pos(0, 0), end: pos(0, 0), props: { bold: true } };
+  const sentFormat = (fake: FakeBackend) =>
+    editCalls(fake)
+      .map((c) => (c.args as { cmds: EditCmd[] }).cmds)
+      .flat()
+      .filter((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle');
+
+  test('format sends the current selection (not the given range) and keeps the selection', async () => {
+    const { fake, id, s } = setup(['가나다라'], 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'right', extend: false });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    const r = await s.format(bold);
+    expect(r?.revision).toBe(1);
+    expect(sentFormat(fake)).toEqual([{ ...bold, start: pos(0, 1), end: pos(0, 3) }]);
+    expect((await fake.docFormat(id, pos(0, 1), pos(0, 3))).chars.bold).toBe(true);
+    // 모양은 글을 옮기지 않으니 선택은 그대로 남는다(다음 모양을 이어 입힐 수 있게).
+    expect(s.hasSelection).toBe(true);
+    expect(s.selection?.anchor).toEqual(pos(0, 1));
+    expect(s.selection?.focus).toEqual(pos(0, 3));
+    expect(s.caret?.pos).toEqual(pos(0, 3));
+    expect(s.selection?.rects.length).toBeGreaterThan(0);
+    expect(s.selectionText).toBe('나다');
+  });
+
+  test('format sends clamped selection, in document order', async () => {
+    const { fake, s } = setup(['가나다라', '마바'], 0);
+    // 뒤에서 앞으로 고른 선택: 보낼 때는 문서 차례로.
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    s.dispatch({ kind: 'move', motion: 'up', extend: true });
+    await s.idle();
+    const anchor = s.selection!.anchor;
+    const focus = s.selection!.focus;
+    expect(anchor.para).toBe(1);
+    await s.format({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { align: 'center' } });
+    const [c] = sentFormat(fake) as Extract<EditCmd, { kind: 'FormatParas' }>[];
+    expect(c.start).toEqual(focus);
+    expect(c.end).toEqual(anchor);
+  });
+
+  test('selection clamped to cell before format', async () => {
+    // 칸 안에서 시작해 칸 밖까지 끈 선택(가짜 백엔드는 칸이 없으므로 고르기·편집만 흉내 낸다).
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가나다라']).docId;
+    const sent: EditCmd[][] = [];
+    const cellEnd = cellPos(0, 4);
+    const be = Object.create(fake) as FakeBackend;
+    be.docSelect = async (_d, anchor) => ({ anchor, focus: cellEnd, rects: [{ page: 0, x: 0, y: 0, width: 10, height: 10 }] });
+    be.docCaret = async () => ({ page: 0, x: 0, y: 0, height: 10 });
+    be.docText = async () => '나다라';
+    be.docEdit = async (docId, cmds) => {
+      sent.push(cmds);
+      return { docId, revision: 1, caret: { pos: cellEnd, rect: null }, pageCount: 1, picture: null, skipped: 0 };
+    };
+    const s = new EditorSession(be, id, () => {});
+    s.selection = { anchor: cellPos(0, 1), focus: pos(0, 2), rects: [] };
+    await s.format(bold);
+    expect(sent).toEqual([[{ ...bold, start: cellPos(0, 1), end: cellEnd }]]);
+    expect(s.selection?.focus).toEqual(cellEnd);
+  });
+
+  test('paragraph format with caret only uses the caret', async () => {
+    const { fake, s } = setup(['가나', '다라'], 0);
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.format({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { align: 'right' } });
+    const [c] = sentFormat(fake) as Extract<EditCmd, { kind: 'FormatParas' }>[];
+    expect(c.start).toEqual(pos(1, 2));
+    expect(c.end).toEqual(pos(1, 2));
+    expect(s.hasSelection).toBe(false);
+  });
+
+  test('format waits for queued typing first', async () => {
+    const { fake, id, s } = setup(['ab'], 5);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'type', text: 'x' });
+    await s.format({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { align: 'center' } });
+    const kinds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds.map((x) => x.kind));
+    expect(kinds).toEqual([['InsertText'], ['FormatParas']]);
+    expect(fake.textOf(id)).toEqual(['xab']);
+  });
+
+  test('rejected format reports and returns null', async () => {
+    const { fake, id } = setup(['가나'], 0);
+    const seen: string[] = [];
+    const s2 = new EditorSession(fake, id, () => {}, undefined, (e) => seen.push(e.code));
+    s2.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s2.dispatch({ kind: 'move', motion: 'right', extend: true });
+    fake.rejectNextEdit('PART_LOCKED');
+    expect(await s2.format(bold)).toBeNull();
+    expect(seen).toEqual(['PART_LOCKED']);
+  });
+
+  test('disposed session does not format', async () => {
+    const { fake, s } = setup(['가나'], 0);
+    s.dispose();
+    expect(await s.format(bold)).toBeNull();
+    expect(editCalls(fake)).toHaveLength(0);
+  });
+});
+
+describe('EditorSession format during composition (M3d)', () => {
+  test('ctrl+b during composition commits then formats, text once', async () => {
+    // 앱의 길: 조합 중 모양 단축키 → 편집면의 확정(힘준 commitComposition: 입력기가 확정하지 않으면 조합 글을 넣는다) → format.
+    // 선택 없이 낸 글자 명령(굵게)은 "다음 글 모양"(T15)이라 여기서는 문단 명령으로 차례를 본다.
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['ab']).docId;
+    const s = new EditorSession(fake, id, () => {});
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await s.idle();
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const places = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
+    const comp = mount(EditSurface, { target: scroller, props: { editor: s, backend: fake, docId: id, places, scroller, isMac: false } });
+    const surface = comp as unknown as { commitComposition(force?: boolean): void };
+    flushSync();
+    try {
+      const ta = scroller.querySelector('textarea')!;
+      ta.focus();
+      ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '한' }));
+      await s.idle();
+      surface.commitComposition(true);
+      await s.format({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { align: 'center' } });
+      // 입력기가 늦게 같은 확정을 보내도 두 번 들어가지 않는다.
+      ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+      await s.idle();
+      const cmds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds.map((x) => x.kind));
+      expect(cmds).toEqual([['InsertText'], ['FormatParas']]);
+      expect(fake.committedTextOf(id)).toEqual(['한ab']);
+      expect((await fake.docFormat(id, pos(0, 0), pos(0, 0))).paras.align).toBe('center');
+    } finally {
+      unmount(comp);
+      s.dispose();
+      scroller.remove();
+    }
+  });
+});
+
+describe('EditorSession formatRange and EditSurface signals (M3d)', () => {
+  test('formatRange: sorted selection, else caret', async () => {
+    const { s } = setup(['가나다'], 0);
+    expect(s.formatRange()).toBeNull();
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.idle();
+    expect(s.formatRange()).toEqual({ start: pos(0, 3), end: pos(0, 3) });
+    s.dispatch({ kind: 'move', motion: 'left', extend: true });
+    s.dispatch({ kind: 'move', motion: 'left', extend: true });
+    await s.idle();
+    expect(s.formatRange()).toEqual({ start: pos(0, 1), end: pos(0, 3) });
+  });
+
+  test('surface reports selection end box, typing and dragging', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가나다라']).docId;
+    const s = new EditorSession(fake, id, () => {});
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await s.idle();
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const places = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
+    const seen: { typing: boolean; dragging: boolean; end: { left: number; top: number; width: number; height: number } | null } = {
+      typing: false,
+      dragging: false,
+      end: null,
+    };
+    const props = {
+      editor: s, backend: fake, docId: id, places, scroller, isMac: false,
+      get typing() { return seen.typing; }, set typing(v: boolean) { seen.typing = v; },
+      get dragging() { return seen.dragging; }, set dragging(v: boolean) { seen.dragging = v; },
+      get selectionEnd() { return seen.end; }, set selectionEnd(v) { seen.end = v; },
+    };
+    const comp = mount(EditSurface, { target: scroller, props });
+    flushSync();
+    try {
+      const ta = scroller.querySelector('textarea')!;
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+      await s.idle();
+      flushSync();
+      expect(seen.end).toEqual({ left: FAKE_MODEL.originX + FAKE_MODEL.charWidth, top: FAKE_MODEL.originY, width: 1, height: FAKE_MODEL.lineHeight });
+      expect(seen.typing).toBe(false);
+      ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true }));
+      flushSync();
+      expect(seen.typing).toBe(true);
+      await s.idle();
+      flushSync();
+      expect(seen.end).toBeNull();
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+      flushSync();
+      expect(seen.typing).toBe(false);
+    } finally {
+      unmount(comp);
+      s.dispose();
+      scroller.remove();
+    }
   });
 });

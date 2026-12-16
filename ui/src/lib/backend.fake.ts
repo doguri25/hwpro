@@ -983,8 +983,8 @@ export class FakeBackend implements AppBackend {
     }
   }
 
-  /** 글자 모양 값 검사: 모두 비면 BAD_ARGS, 범위 밖도 BAD_ARGS. 글꼴은 문서 글꼴 표까지 본다. */
-  private checkCharProps(p: CharProps, w: Work): void {
+  /** 글자 모양 값 검사(문서를 보지 않는다): 모두 비면 BAD_ARGS, 범위 밖도 BAD_ARGS. 글꼴 이름은 `checkDoc`이 본다. */
+  private checkCharProps(p: CharProps): void {
     const keys = (['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio'] as const).filter((k) => p[k] != null);
     if (keys.length === 0) throw fail('BAD_ARGS');
     if (p.size != null && !inRange(p.size, SIZE_MIN_HU, SIZE_MAX_HU)) throw fail('BAD_ARGS');
@@ -992,18 +992,11 @@ export class FakeBackend implements AppBackend {
     if (p.ratio != null && !inRange(p.ratio, RATIO_MIN, RATIO_MAX)) throw fail('BAD_ARGS');
     for (const k of ['bold', 'italic', 'underline'] as const) if (p[k] != null && typeof p[k] !== 'boolean') throw fail('BAD_ARGS');
     if (p.color != null && !(typeof p.color === 'string' && /^#[0-9a-f]{6}$/.test(p.color))) throw fail('BAD_ARGS');
-    if (p.font != null) {
-      if (typeof p.font !== 'string' || p.font === '') throw fail('BAD_ARGS');
-      if (p.font !== BASE_FONT && !(FIXED_FONTS as readonly string[]).includes(p.font)) throw fail('FONT_NOT_FOUND');
-      if (!w.fonts.has(p.font)) {
-        if (!w.cfg.fontAddable) throw fail('FONT_NOT_ALLOWED');
-        w.fonts.add(p.font);
-      }
-    }
+    if (p.font != null && (typeof p.font !== 'string' || p.font === '')) throw fail('BAD_ARGS');
   }
 
-  /** 문단 모양 값 검사. 글머리표·번호는 문서에 그 모양이 있어야 한다. */
-  private checkParaProps(p: ParaProps, w: Work): void {
+  /** 문단 모양 값 검사(문서를 보지 않는다). 글머리표·번호 모양이 문서에 있는지는 `checkDoc`이 본다. */
+  private checkParaProps(p: ParaProps): void {
     const keys = (['align', 'lineSpacing', 'indent', 'marginLeft', 'marginRight', 'spaceBefore', 'spaceAfter', 'head'] as const).filter(
       (k) => p[k] != null,
     );
@@ -1024,8 +1017,6 @@ export class FakeBackend implements AppBackend {
         if (!inRange(h.value, 0, LEVEL_MAX - 1)) throw fail('BAD_ARGS');
       } else if (h.kind === 'bullet' || h.kind === 'number') {
         if (!inRange(h.value, 0, 0xffff)) throw fail('BAD_ARGS');
-        if (h.kind === 'bullet' && w.cfg.bullet === null) throw fail('NO_BULLET');
-        if (h.kind === 'number' && w.cfg.numbering === null) throw fail('NO_NUMBERING');
       } else if (h.kind !== 'off') {
         throw fail('BAD_ARGS');
       }
@@ -1033,17 +1024,39 @@ export class FakeBackend implements AppBackend {
   }
 
   /**
-   * 모양 명령 하나. 순서: 값 검사(BAD_ARGS·글꼴·목록·스타일 오류) → 범위 검사(BAD_POSITION) → 잠긴 문단 걸러 내기.
-   * 잠긴 문단은 빼고 실행하며 `w.skipped`에 센다. 열린 문단이 하나도 없으면 PART_LOCKED. 칠 곳이 없으면(빈 구간뿐) 아무것도 안 한다.
+   * 문서를 보는 검사(잠금을 거른 뒤, 바꾸기 전). 글꼴을 바꿀 수 없는 문서(`fontAddable` false)면 글꼴 바꾸기 전부가
+   * FONT_NOT_ALLOWED다(문서에 있는 이름이어도). 바꿀 수 있으면 문서 글꼴·고정 목록에 없는 이름이 FONT_NOT_FOUND이고,
+   * 문서에 없던 고정 목록 글꼴은 문서에 들어온다. 글머리표·번호 모양이 없으면 NO_BULLET·NO_NUMBERING, 없는 스타일은 STYLE_NOT_FOUND.
+   */
+  private checkDoc(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' }>): void {
+    if (c.kind === 'FormatChars') {
+      const font = c.props.font;
+      if (font == null) return;
+      if (!w.cfg.fontAddable) throw fail('FONT_NOT_ALLOWED');
+      if (!w.fonts.has(font) && !(FIXED_FONTS as readonly string[]).includes(font)) throw fail('FONT_NOT_FOUND');
+      w.fonts.add(font);
+    } else if (c.kind === 'FormatParas') {
+      const h = c.props.head;
+      if (h?.kind === 'bullet' && w.cfg.bullet === null) throw fail('NO_BULLET');
+      if (h?.kind === 'number' && w.cfg.numbering === null) throw fail('NO_NUMBERING');
+    } else if (!STYLES.some((x) => x.id === c.style)) {
+      throw fail('STYLE_NOT_FOUND');
+    }
+  }
+
+  /**
+   * 모양 명령 하나. 검사 차례는 핵심부와 같다: ① 고칠 수 있는 문서(docEdit가 먼저 본다) ② 범위 규칙(같은 그릇, start ≤ end:
+   * BAD_POSITION) ③ 값(BAD_ARGS) ④ 문서 위치(BAD_POSITION) ⑤ 잠금(모두 잠김 PART_LOCKED, 일부면 건너뛰고 `w.skipped`에 센다)
+   * ⑥ 문서를 보는 검사(`checkDoc`) ⑦ 실행. 칠 곳이 없으면(빈 구간뿐) ⑤·⑥ 없이 아무것도 안 한다.
    */
   private applyFormat(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' }>, locks: Set<number> | undefined): TextPos {
-    if (c.kind === 'FormatChars') this.checkCharProps(c.props, w);
-    else if (c.kind === 'FormatParas') this.checkParaProps(c.props, w);
-    else if (!STYLES.some((x) => x.id === c.style)) throw fail('STYLE_NOT_FOUND');
-    this.checkPos(c.start, w.paras);
-    this.checkPos(c.end, w.paras);
     const { start, end } = c;
+    if (JSON.stringify(start.cell) !== JSON.stringify(end.cell) || start.section !== end.section) throw fail('BAD_POSITION');
     if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
+    if (c.kind === 'FormatChars') this.checkCharProps(c.props);
+    else if (c.kind === 'FormatParas') this.checkParaProps(c.props);
+    this.checkPos(start, w.paras);
+    this.checkPos(end, w.paras);
     const caret = at0(end.para, end.offset);
     const targets: { para: number; s: number; e: number }[] = [];
     for (let p = start.para; p <= end.para; p++) {
@@ -1059,6 +1072,7 @@ export class FakeBackend implements AppBackend {
     if (targets.length === 0) return caret;
     const open = targets.filter((t) => !locks?.has(t.para));
     if (open.length === 0) throw fail('PART_LOCKED');
+    this.checkDoc(w, c);
     w.skipped += targets.length - open.length;
     for (const t of open) {
       const sh = w.shapes[t.para];

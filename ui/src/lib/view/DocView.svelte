@@ -35,6 +35,9 @@
   import { insertAndSelect, pictureGate, type PictureSource } from '../picture/pictureRoutes';
   import { isPictureCandidate } from '../picture/bytes';
   import { LOCKED_ANNOUNCE } from '../picture/pictureText';
+  import CharTool from '../format/CharTool.svelte';
+  import type { FormatSession } from '../format/formatSession.svelte';
+  import type { CharProps } from '../protocol';
 
   let {
     backend,
@@ -45,6 +48,8 @@
     onEditRejected,
     find = null,
     onnotice,
+    fmt = null,
+    onformat,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -59,6 +64,10 @@
     find?: FindSession | null;
     /** 그림 넣기·고르기가 알릴 글(넣지 못한 그림, 잠긴 그림). 위쪽이 알림으로 띄운다. */
     onnotice?: (msg: string) => void;
+    /** 이 탭의 지금 값 세션(M3d). 있으면 글을 고를 때 글자 도구를 띄운다. */
+    fmt?: FormatSession | null;
+    /** 글자 도구에서 고른 모양. 고른 범위에 입히는 것은 위쪽이 한다. */
+    onformat?: (props: CharProps) => void;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -253,6 +262,22 @@
 
   let surface = $state<ReturnType<typeof EditSurface>>();
   let pictureLayer = $state<ReturnType<typeof PictureLayer>>();
+  let charTool = $state<ReturnType<typeof CharTool>>();
+  /** 편집면이 알리는 끌기·치기·선택 끝 네모(글자 도구가 쓴다). */
+  let dragging = $state(false);
+  let typing = $state(false);
+  let selectionEnd = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  /** Alt+L: 글자 도구로 들어간다(뜰 수 없으면 아무 일도 없다). */
+  export function focusCharTool(): void {
+    charTool?.focusFirst();
+  }
+
+  /** 초점이 이 문서 보기(편집면·쪽 보기) 안에 있고 맥락 도구 안은 아니다. 모양 단축키는 이때만 듣는다. */
+  export function hasFocus(): boolean {
+    const a = document.activeElement;
+    return !!scroller && !!a && scroller.contains(a) && !a.closest('[role="toolbar"]');
+  }
   /** 앱 끝내기 마무리에서 입력이 그쳤다고 볼 시간과 기다리는 한도(Rust는 마무리 답을 5초까지 기다린다). */
   const EXIT_INPUT_QUIET_MS = 300;
   const EXIT_INPUT_MAX_MS = 3000;
@@ -518,8 +543,25 @@
           onlocked={() => onnotice?.(LOCKED_ANNOUNCE)}
         />
       {/if}
+      {#if fmt && onformat && !pictures?.selected}
+        <CharTool
+          bind:this={charTool}
+          state={fmt.state}
+          catalog={fmt.catalog}
+          anchor={selectionEnd}
+          view={viewRect}
+          {dragging}
+          {typing}
+          {editable}
+          {onformat}
+          onexit={() => surface?.focusInput()}
+        />
+      {/if}
       <EditSurface
         bind:this={surface}
+        bind:dragging
+        bind:typing
+        bind:selectionEnd
         {editor}
         {backend}
         docId={tab.docId}

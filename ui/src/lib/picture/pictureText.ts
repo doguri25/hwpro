@@ -1,6 +1,7 @@
 // 그림 넣기·고르기에 쓰는 화면 글귀 표(계획서 "글귀" 표 그대로). 핵심부 문구는 CmdError.message가 같은 글을 준다.
 // 맥락 도구의 항목 글귀(`글자처럼` 따위)도 여기 한 곳에 두고 picture/pictureTools.ts가 가져다 쓴다.
 import type { ErrorCode } from '../protocol';
+import { FORMAT_TEXT } from '../format/formatText';
 
 export const PICTURE_FORMAT_TEXT = '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.';
 export const PICTURE_TOO_LARGE_TEXT = '그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.';
@@ -19,7 +20,8 @@ export const TOOL_ITEM_TEXT = {
 export const SELECTED_ANNOUNCE = '그림을 골랐습니다. Tab으로 그림 도구, Delete로 지우기, Esc로 돌아가기.';
 export const LOCKED_ANNOUNCE = '잠긴 그림입니다. 고칠 수 없습니다.';
 
-export const COMMAND_PLACEHOLDER = '명령을 적으세요 (/그림 /인쇄 /pdf /쪽 /원문)';
+/** 막대 명령 방식의 안내 글. M3d부터 모양 명령이 앞에 오는 글(`FORMAT_TEXT.placeholder`) 하나를 같이 쓴다. */
+export const COMMAND_PLACEHOLDER = FORMAT_TEXT.placeholder;
 
 /** 손잡이 여덟(왼쪽 위부터 시계 방향). */
 export type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';

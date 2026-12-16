@@ -102,6 +102,32 @@ describe('barCommand', () => {
   });
 });
 
+describe('barCommand format (M3d)', () => {
+  test('/굵게 goes to the format runner, never to the picture path', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const said: string[] = [];
+    const pickFiles = vi.fn();
+    const v = view();
+    const ran: [string, string][] = [];
+    const format = vi.fn(async (name: string, arg: string) => {
+      ran.push([name, arg]);
+      return name === '굵게';
+    });
+    const deps = { inApp: true, backend: fake, view: v, pickFiles, say: (m: string) => said.push(m), format };
+    const tab = { docId: 'd', status: ready(true) };
+    expect(await barCommand('굵게', tab, deps)).toBe(true);
+    expect(await barCommand('/글꼴 맑은 고딕', tab, deps)).toBe(false);
+    expect(ran).toEqual([['굵게', ''], ['글꼴', '맑은 고딕']]);
+    expect(pickFiles).not.toHaveBeenCalled();
+    expect(v.insertAtCaret).not.toHaveBeenCalled();
+    expect(fake.calls.some((c) => c.name === 'picture_dialog')).toBe(false);
+    // 모양 실행기가 없으면 아무 일도 하지 않는다(그림 창을 열지 않는다)
+    expect(await barCommand('굵게', tab, { ...deps, format: undefined })).toBe(false);
+    expect(pickFiles).not.toHaveBeenCalled();
+    expect(said).toEqual([]);
+  });
+});
+
 describe('insertAndSelect', () => {
   const at: TextPos = { section: 0, para: 0, offset: 1, cell: [] };
 
