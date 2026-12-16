@@ -34,6 +34,9 @@ pub(crate) enum Undo {
     Split { at: TextPos, meta: ParaMeta },
     /// rhwp 문단 조각(`capture_delete_range_native`)으로 되살리기. 복원은 전체 재조판이라 비싸다.
     Fragment { section: u32, frag: u32 },
+    /// 바꾼 글 되돌리기: `[start, end)`(새 글)를 `old.text`로 바꾸고 `old.runs`를 입힌다(조각 없음).
+    /// `old.next_meta`는 늘 None이다.
+    Unreplace { start: TextPos, end: TextPos, old: Piece },
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,
@@ -115,8 +118,16 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
                 return Err(EngineError::bad_position());
             }
         }
-        // T2가 채운다. 그때까지는 거절한다.
-        EditCmd::ReplaceRange { .. } => return Err(EngineError::bad_position()),
+        EditCmd::ReplaceRange { start, end, text, .. } => {
+            // 한 문단(같은 컨테이너, 같은 가장 안쪽 문단) 안의 비지 않은 범위만. 새 글 규칙은 넣기와 같다.
+            if !same_container(start, end)
+                || leaf(start) != leaf(end)
+                || start.offset >= end.offset
+                || text.chars().any(|c| c.is_control() && c != '\t')
+            {
+                return Err(EngineError::bad_position());
+            }
+        }
         EditCmd::SplitParagraph { .. } => {}
         EditCmd::JoinWithPrevious { at } => {
             if at.offset != 0 {
@@ -138,6 +149,33 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         if p.offset > len {
             return Err(EngineError::bad_position());
         }
+    }
+    if let EditCmd::ReplaceRange { start, end, expect, .. } = cmd {
+        let para = &core.document().sections[start.section as usize].paragraphs[start.para as usize];
+        check_replace(para, start.offset, end.offset, expect)?;
+    }
+    Ok(())
+}
+
+/// 가장 안쪽 문단 번호(본문이면 최상위 문단, 칸이면 마지막 `CellStep.para`).
+fn leaf(p: &TextPos) -> u32 {
+    p.cell.last().map_or(p.para, |s| s.para)
+}
+
+/// 문단 글 `[a, b)`(스칼라 순번). 범위를 넘으면 있는 데까지.
+pub(crate) fn range_text(p: &Paragraph, a: u32, b: u32) -> String {
+    p.text.chars().skip(a as usize).take(b.saturating_sub(a) as usize).collect()
+}
+
+/// `[start, end)` 안쪽(양 끝 제외)에 컨트롤이 붙어 있는가. 바꾸면 그 개체가 지워질 수 있다.
+pub(crate) fn control_inside(p: &Paragraph, start: u32, end: u32) -> bool {
+    positions_of(p).iter().any(|&at| (start as usize) < at && at < end as usize)
+}
+
+/// 바꾸기 범위의 지금 문서 검사: 글이 `expect`와 글자 그대로 같고 안쪽에 컨트롤이 없다. 틀리면 `BAD_POSITION`.
+pub(crate) fn check_replace(p: &Paragraph, start: u32, end: u32, expect: &str) -> Result<(), EngineError> {
+    if range_text(p, start, end) != expect || control_inside(p, start, end) {
+        return Err(EngineError::bad_position());
     }
     Ok(())
 }
@@ -245,8 +283,25 @@ pub(crate) fn exec(
             journal.remove(from.section, from.para, to.para);
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
-        // T2가 채운다. precheck가 이미 거절하므로 여기까지 오지 않는다.
-        EditCmd::ReplaceRange { .. } => Err(EngineError::bad_position()),
+        EditCmd::ReplaceRange { start, end, text, .. } => {
+            let (sec, para) = (s(start), start.para as usize);
+            let (a, b) = (start.offset, end.offset);
+            // 옛 글·구간은 rhwp를 부르기 전에 잡는다(조각은 쓰지 않는다).
+            let old_text = range_text(&core.document().sections[sec].paragraphs[para], a, b);
+            let old_runs = core
+                .get_char_shape_runs_native(sec, para, a as usize, b as usize)
+                .map_err(rhwp_err("바꿀 글자 모양 구간"))?;
+            touch(core, journal, start.section)?;
+            core.replace_text_inheriting_char_shapes_native(sec, para, a as usize, (b - a) as usize, text)
+                .map_err(rhwp_err("바꾸기"))?;
+            let caret = at(start, start.para, a + text.chars().count() as u32);
+            let old = Piece { text: old_text, runs: old_runs, next_meta: None };
+            Ok(Applied {
+                forward: cmd.clone(),
+                undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old },
+                caret,
+            })
+        }
         EditCmd::SplitParagraph { at: p } => {
             touch(core, journal, p.section)?;
             core.split_paragraph_native(s(p), p.para as usize, p.offset as usize, None)
@@ -531,12 +586,13 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
     match u {
         Undo::Delete { from, .. } => Some(from),
         Undo::Reinsert { at, .. } | Undo::Join { at } | Undo::Split { at, .. } => Some(at),
+        Undo::Unreplace { start, .. } => Some(start),
         Undo::Fragment { .. } => None,
     }
 }
 
 /// 역연산 하나를 실행하고 그 뒤 커서를 돌려준다(Delete → from, Reinsert → 되살린 글 끝,
-/// Join → 합친 자리, Split → 나눈 자리, Fragment → 되살린 첫 문단 처음).
+/// Join → 합친 자리, Split → 나눈 자리, Fragment → 되살린 첫 문단 처음, Unreplace → 옛 글 끝).
 ///
 /// 편집 지도는 할 수 있는 만큼만 따라간다: Reinsert가 다시 만든 문단과 Fragment가 되살린 문단은
 /// 원본 번호를 모르므로(None이거나 그대로) 되돌리기(T5)·실패 되돌리기(`apply`)는 이것을 부른 뒤
@@ -621,6 +677,35 @@ pub(crate) fn exec_undo(
             journal.split(p.section, p.para);
             Ok(p.clone())
         }
+        Undo::Unreplace { start, end, old } => {
+            let (sec, para) = (start.section as usize, start.para as usize);
+            if end.para != start.para || end.offset < start.offset {
+                return Err(EngineError::edit_failed("되돌리기: 바꾼 글 범위가 한 문단이 아님"));
+            }
+            let n = old.text.chars().count() as u32;
+            touch(core, journal, start.section)?;
+            // 새 글을 옛 글로 바꾼 뒤(메모 범위도 바꾸기 규칙대로 따라간다) 옛 구간을 그대로 입힌다.
+            core.replace_text_inheriting_char_shapes_native(
+                sec,
+                para,
+                start.offset as usize,
+                (end.offset - start.offset) as usize,
+                &old.text,
+            )
+            .map_err(rhwp_err("되돌리기: 바꾸기"))?;
+            let shaped = !core.document().sections[sec].paragraphs[para].char_shapes.is_empty();
+            if n > 0 && shaped {
+                core.set_char_shape_runs_native(
+                    sec,
+                    para,
+                    start.offset as usize,
+                    (start.offset + n) as usize,
+                    &old.runs,
+                )
+                .map_err(rhwp_err("되돌리기: 글자 모양"))?;
+            }
+            Ok(at(start, start.para, start.offset + n))
+        }
         Undo::Fragment { section, frag } => {
             let json = core
                 .restore_delete_fragment_native(*frag)
@@ -663,6 +748,7 @@ pub enum UndoView {
     Join { at: TextPos },
     Split { at: TextPos },
     Fragment { section: u32 },
+    Unreplace { start: TextPos, end: TextPos, old: PieceView },
 }
 
 #[cfg(feature = "testkit")]
@@ -693,6 +779,11 @@ impl Applied {
             Undo::Join { at } => UndoView::Join { at: at.clone() },
             Undo::Split { at, .. } => UndoView::Split { at: at.clone() },
             Undo::Fragment { section, .. } => UndoView::Fragment { section: *section },
+            Undo::Unreplace { start, end, old } => UndoView::Unreplace {
+                start: start.clone(),
+                end: end.clone(),
+                old: PieceView { text: old.text.clone(), runs: old.runs.clone(), next_meta: false },
+            },
         };
         AppliedView { forward: self.forward.clone(), undo, caret: self.caret.clone() }
     }
