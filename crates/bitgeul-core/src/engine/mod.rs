@@ -14,6 +14,7 @@ pub(crate) mod cell;
 mod compose;
 pub(crate) mod edit;
 pub mod error;
+pub mod find;
 pub mod history;
 pub mod journal;
 pub mod pages;
@@ -84,6 +85,8 @@ pub struct DocEngine {
     /// 시험용: 마지막 `apply`가 실행한 명령(할 일 없는 명령 제외).
     #[cfg(feature = "testkit")]
     last_applied: Vec<AppliedView>,
+    /// 찾기의 쪽 길잡이 표(수정 번호마다 한 번 만든다, `find.rs`).
+    page_index: find::PageIndex,
 }
 
 impl fmt::Debug for DocEngine {
@@ -148,6 +151,7 @@ impl DocEngine {
             fail_after: None,
             #[cfg(feature = "testkit")]
             last_applied: Vec::new(),
+            page_index: find::PageIndex::default(),
         })
     }
 

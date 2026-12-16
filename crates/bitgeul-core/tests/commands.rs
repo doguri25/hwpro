@@ -675,3 +675,77 @@ fn doc_flush_returns_summary() {
     let _ = std::fs::remove_file(root().join(&dst));
     let _ = std::fs::remove_dir_all(&data);
 }
+
+// ---------- 찾기(M3b T3) ----------
+
+#[test]
+fn doc_find_roundtrip() {
+    let c = core();
+    let s = open(&c, "four-pages.hwp");
+    settled(&c, &s.doc_id);
+    let id = s.doc_id.as_str();
+    let r = ok(&c, "doc_find", json!({ "docId": id, "query": "시험" }));
+    assert_eq!(r["docId"], id);
+    assert_eq!(r["total"], 40);
+    assert_eq!(r["truncated"], false);
+    assert_eq!(r["revision"], 0);
+    let m = &r["matches"][0];
+    assert_eq!(m["start"], body(0, 3));
+    assert_eq!(m["end"], body(0, 5));
+    assert_eq!(m["text"], "시험");
+    assert_eq!(m["page"], 0);
+    assert_eq!(m["lastPage"], 0);
+    assert_eq!(m["locked"], false);
+
+    let ranges = json!([{ "start": m["start"], "end": m["end"] }, { "start": body(99, 0), "end": body(99, 1) }]);
+    let rects = ok(&c, "doc_find_rects", json!({ "docId": id, "ranges": ranges }));
+    assert_eq!(rects["docId"], id);
+    assert_eq!(rects["revision"], 0);
+    assert_eq!(rects["rects"][0][0]["page"], 0);
+    assert_eq!(rects["rects"][1], json!([]));
+
+    // 찾은 자리를 그대로 바꾸기에 넣는다.
+    let cmd = json!({ "kind": "ReplaceRange", "start": m["start"], "end": m["end"], "text": "검사", "expect": m["text"] });
+    assert_eq!(ok(&c, "doc_edit", json!({ "docId": id, "cmds": [cmd] }))["revision"], 1);
+    assert_eq!(ok(&c, "doc_find", json!({ "docId": id, "query": "시험" }))["total"], 39);
+    assert_eq!(err(&c, "doc_find", json!({ "docId": "d999", "query": "가" })).code, ErrorCode::UnknownDoc);
+    assert_eq!(err(&c, "doc_find", json!({ "docId": id })).code, ErrorCode::BadArgs);
+    assert_eq!(err(&c, "doc_find_rects", json!({ "docId": id })).code, ErrorCode::BadArgs);
+}
+
+#[test]
+fn doc_find_rejects_long_query() {
+    let c = core();
+    let s = open(&c, "four-pages.hwp");
+    settled(&c, &s.doc_id);
+    let long = "가".repeat(257);
+    let e = err(&c, "doc_find", json!({ "docId": s.doc_id, "query": long }));
+    assert_eq!(e.code, ErrorCode::BadArgs);
+    // 256자는 된다.
+    let r = ok(&c, "doc_find", json!({ "docId": s.doc_id, "query": "가".repeat(256) }));
+    assert_eq!(r["total"], 0);
+}
+
+#[test]
+fn doc_find_rects_rejects_65() {
+    let c = core();
+    let s = open(&c, "four-pages.hwp");
+    settled(&c, &s.doc_id);
+    let one = json!({ "start": body(0, 0), "end": body(0, 1) });
+    let e = err(&c, "doc_find_rects", json!({ "docId": s.doc_id, "ranges": vec![one.clone(); 65] }));
+    assert_eq!(e.code, ErrorCode::BadArgs);
+    let r = ok(&c, "doc_find_rects", json!({ "docId": s.doc_id, "ranges": vec![one; 64] }));
+    assert_eq!(r["rects"].as_array().unwrap().len(), 64);
+}
+
+#[test]
+fn doc_find_status_after_view_only_switch() {
+    let c = core();
+    let x = open(&c, "all-locked.hwpx");
+    let v = settled(&c, &x.doc_id);
+    assert_eq!(v["status"]["editable"]["editable"], true);
+    let r = ok(&c, "doc_find", json!({ "docId": x.doc_id, "query": "시험" }));
+    assert!(r["matches"].as_array().unwrap().iter().all(|m| m["locked"] == true));
+    let v = ok(&c, "doc_status", json!({ "docId": x.doc_id }));
+    assert_eq!(v["status"]["editable"], json!({ "editable": false, "reason": "NOT_PRESERVABLE" }));
+}
