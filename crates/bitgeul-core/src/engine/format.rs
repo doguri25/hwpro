@@ -179,14 +179,14 @@ pub(crate) fn targets(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<Target>,
     }
 }
 
-/// 이 문서에서 글꼴을 바꿔도 되는가. T5/T6가 `PreserveBase.font_addable`로 바꿀 때까지의 자리(늘 true).
-/// 시험은 `set_font_addable_for_test`로 이 스레드에서만 바꿔 끼운다.
-pub(crate) fn base_font_addable() -> bool {
+/// 이 문서에서 글꼴을 바꿔도 되는가. `base`는 그 문서의 `PreserveBase.font_addable`(hwp는 늘 참)이다.
+/// 시험은 `set_font_addable_for_test`로 이 스레드에서만 바꿔 끼울 수 있고, 끼워 두었으면 그 값이 앞선다.
+pub(crate) fn base_font_addable(base: bool) -> bool {
     #[cfg(feature = "testkit")]
     if let Some(v) = FONT_ADDABLE_FOR_TEST.with(std::cell::Cell::get) {
         return v;
     }
-    true
+    base
 }
 
 #[cfg(feature = "testkit")]
@@ -207,19 +207,19 @@ pub(crate) fn font_known(core: &DocumentCore, name: &str) -> bool {
         || core.document().doc_info.font_faces.first().is_some_and(|l| l.iter().any(|f| f.name == name))
 }
 
-/// 문서를 보는 검사(바꾸기 전). 글꼴을 바꿀 수 없는 문서(`!base_font_addable()`)면 글꼴 바꾸기 전부가
+/// 문서를 보는 검사(바꾸기 전). 글꼴을 바꿀 수 없는 문서(`font_addable`이 거짓)면 글꼴 바꾸기 전부가
 /// `FONT_NOT_ALLOWED`다(문서에 있는 이름이어도: hwpx fontface의 빈 언어 칸에 rhwp가 같은 이름을 새로 넣어
 /// 머리 병합이 거절된다, T6 확인). 바꿀 수 있으면 글꼴 후보에 없을 때 `FONT_NOT_FOUND`.
 /// 스타일은 문서의 문단 스타일이어야 하고(`STYLE_NOT_FOUND`), 글머리표·번호는 문서에 그 모양이 있어야 한다
 /// (`NO_BULLET`·`NO_NUMBERING`, `style.rs`).
-fn check_doc(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+fn check_doc(core: &DocumentCore, cmd: &EditCmd, font_addable: bool) -> Result<(), EngineError> {
     match cmd {
         EditCmd::ApplyStyle { style, .. } => return style::check_style(core, *style),
         EditCmd::FormatParas { props: ParaProps { head: Some(h), .. }, .. } => return style::check_head(core, *h),
         _ => {}
     }
     if let EditCmd::FormatChars { props: CharProps { font: Some(name), .. }, .. } = cmd {
-        if !base_font_addable() {
+        if !base_font_addable(font_addable) {
             return Err(EngineError::new(ErrorCode::FontNotAllowed, format!("글꼴을 바꿀 수 없는 문서: {name}")));
         }
         if !font_known(core, name) {
@@ -309,7 +309,7 @@ fn path_of(pos: &TextPos) -> Vec<(usize, usize, usize)> {
 }
 
 /// `pos`가 가리키는 문단(본문 또는 칸 길 끝). 없으면 `BAD_POSITION`.
-fn paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a Paragraph, EngineError> {
+pub(crate) fn paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a Paragraph, EngineError> {
     if !pos.cell.is_empty() {
         return cell::cell_paragraph(core, pos);
     }
@@ -404,12 +404,13 @@ fn caret_of(cmd: &EditCmd) -> TextPos {
 }
 
 /// 이어진 문단 무리 하나에 모양 명령을 입힌다(잠금은 부르는 쪽이 이미 걸렀다). 무리가 비면 할 일이 없다.
-/// 결과 `Applied.forward`는 이 무리만 덮는 명령, 역연산은 `Undo::Restyle`.
+/// `font_addable`은 그 문서의 `PreserveBase.font_addable`이다. 결과 `Applied.forward`는 이 무리만 덮는 명령, 역연산은 `Undo::Restyle`.
 pub(crate) fn exec_targets(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
     cmd: &EditCmd,
     targets: &[Target],
+    font_addable: bool,
 ) -> Result<(Applied, Executed), EngineError> {
     let forward = forward_of(cmd, targets);
     let caret = caret_of(&forward);
@@ -417,7 +418,7 @@ pub(crate) fn exec_targets(
         let undo = Undo::Restyle { saves: Vec::new() };
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
     };
-    check_doc(core, cmd)?;
+    check_doc(core, cmd, font_addable)?;
     let shared = match cmd {
         EditCmd::FormatChars { props, .. } => char_json(props),
         EditCmd::FormatParas { props, .. } => Value::Object(para_keys(props)).to_string(),
@@ -461,7 +462,8 @@ pub(crate) fn exec_plain(
 ) -> Result<Applied, EngineError> {
     precheck(cmd)?;
     let all = targets(core, cmd)?;
-    exec_targets(core, journal, cmd, &all).map(|(a, _)| a)
+    // 다시 하기·되맞추기: 이미 받은 명령이므로 글꼴 검사는 `true`로 지나간다.
+    exec_targets(core, journal, cmd, &all, true).map(|(a, _)| a)
 }
 
 /// 잡아 둔 값으로 되살린다(거꾸로 차례, 지금 값과 다른 것만).

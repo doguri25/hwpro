@@ -54,7 +54,7 @@
   - 글꼴은 문서 `font_faces`에 있거나 고정 목록(아래)에 있는 이름만 받는다.
   - 목록 밖 이름은 `FONT_NOT_FOUND`다.
 - **저장 때 거절될 것은 편집 때 막는다.** 아래 둘은 `doc_catalog`가 미리 알리고, 명령은 오류 코드로 거절한다. 기준은 모두 `PreserveBase`를 만들 때 계산해 둔다.
-  - hwpx에서 새 글꼴이 fontface 구성을 바꿀 문서: `fontAddable == false`, 명령은 `FONT_NOT_ALLOWED`
+  - 글꼴을 바꿀 수 없는 문서(hwpx에서 글꼴을 바꾸면 fontface 구성이 바뀌어 저장이 거절될 문서): `fontAddable == false`, 글꼴 바꾸기는 문서에 있는 글꼴이든 없는 글꼴이든 모두 `FONT_NOT_ALLOWED`
   - 글머리표·번호 모양이 없는 문서: 명령은 `NO_BULLET`·`NO_NUMBERING`
 - **받은 파일 보호**는 M2 그대로다. 저장 거절은 `SaveReason::MergeFailed`·`VerifyFailed`로 간다.
 - **글자 스타일(`style_type == 1`)은 목록에 넣지 않는다.** rhwp가 문단 전체에 입혀 한컴과 다르기 때문이다(formatting.rs:2472-2493). id가 255를 넘는 스타일도 넣지 않는다(`as u8`).
@@ -147,7 +147,7 @@
   5. 만든 O'를 출력 머리로 쓴다. 단위 병합의 `check_header_refs`·Inner 병합도 O' 기준으로 돈다.
   6. `allow`는 값이다. `pub const HEADER_APPEND_M3D: &[&str] = &["charPr", "paraPr", "font"]`. M3e가 `borderFill`을 더한다.
   7. `MergeReport.header_appended: Vec<(String, u32)>`(표, 개수)
-- **편집 때 막기**: `PreserveBase`를 만들 때 hwpx면 `font_addable`을 정한다. O·R0'의 fontface 언어 칸 구성이 같고, 7개 언어 칸이 모두 있으면 참이다. 정확한 조건은 T6 Step 1이 새 글꼴 "표 구성 다름" 11건을 testkit으로 다시 만들어 정하고, 이 절을 고친다.
+- **편집 때 막기**: `PreserveBase`를 만들 때 hwpx면 `font_addable`을 정한다(hwp는 늘 참). T6이 확정한 조건: O·R0'의 fontface 언어 구성과 언어마다 글꼴 id 열이 같고, 일곱 언어가 다 있고, O fontface가 빈 꼴이 아니어야 참이다. 거짓이면 글꼴 바꾸기 전부를 `FONT_NOT_ALLOWED`로 막는다. 빈 언어 칸이 있으면 rhwp가 문서에 있는 글꼴 이름도 그 칸에 새로 넣어 R1에 fontface가 새로 생기고 머리 병합이 거절하기 때문이다.
 - **검증** (T7)
   - 저장 스냅숏에 `format_walk(core)`를 담는다. 문단마다 글 차례로 다음을 적는다.
     - 구간마다 `글꼴(한글)|크기|굵게|기울임|밑줄|색|자간(한글)|장평(한글)`
@@ -295,7 +295,7 @@ pub struct CatalogArgs { pub doc_id: DocId }                                    
 
 // 오류 문구(CmdError::new)
 ErrorCode::FontNotFound => "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.",
-ErrorCode::FontNotAllowed => "이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요.",
+ErrorCode::FontNotAllowed => "이 문서에서는 글꼴을 바꿀 수 없습니다. 글꼴을 바꾸면 원본 서식대로 저장할 수 없기 때문입니다.",
 ErrorCode::NoBullet => "이 문서에는 글머리표 모양이 없습니다.",
 ErrorCode::NoNumbering => "이 문서에는 번호 모양이 없습니다.",
 ErrorCode::StyleNotFound => "그런 스타일이 없습니다. 목록에서 골라 주세요.",
@@ -618,7 +618,7 @@ M3a·M3c 뒤의 모양을 다시 읽고 맞출 것(`apply`·`lock_queries`·`che
   - `check_char_props`·`check_para_props`
   - `exec_format`: 문단 나누기·잠금 걸러 내기·`ParaSave` 잡기·rhwp 부르기
   - `undo_restyle`, `Executed`
-  - 글꼴 이름 검사: 카탈로그 글꼴 후보에 없으면 `FONT_NOT_FOUND`, 문서에 없는데 `!font_addable`이면 `FONT_NOT_ALLOWED`. `font_addable`은 T5/T6 전에는 `true`로 둔 자리 함수 `base_font_addable()`다.
+  - 글꼴 이름 검사(T2): `font_addable`이 거짓이면 글꼴 바꾸기 전부(문서에 있는 이름이어도)가 `FONT_NOT_ALLOWED`, 참이면 카탈로그 글꼴 후보에 없을 때 `FONT_NOT_FOUND`. `font_addable`은 그 문서의 `PreserveBase.font_addable`이다(T4가 `base_font_addable(base)`로 이었다).
 - Modify: `src/engine/edit.rs`(`precheck`·`exec`·`exec_undo`·`discard_undo`·`undo_pos`·`AppliedView`의 모양 갈래)
 - Modify: `src/engine/mod.rs`(`exec_one` 모양 갈래, `Executed::Unchanged`면 기록·수정 번호·`after_change` 없음, `skipped` 모으기)
 - Modify: `src/engine/cell.rs`(칸 갈래는 format.rs로 보냄)

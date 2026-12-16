@@ -24,6 +24,7 @@ pub mod picture_store;
 pub(crate) mod pictures;
 pub mod save;
 pub mod style;
+pub(crate) mod format_state;
 
 use std::fmt;
 use std::sync::Arc;
@@ -112,6 +113,8 @@ pub struct DocEngine {
     page_index: find::PageIndex,
     /// 그림 표(M3c). 올린 그림 바이트를 이름(SHA-256)으로 둔다. 엔진과 함께 버린다.
     pictures: picture_store::PictureStore,
+    /// `doc_catalog` 결과 캐시(수정 번호마다 한 번 계산한다, `format_state.rs`).
+    catalog: format_state::CatalogCache,
 }
 
 impl fmt::Debug for DocEngine {
@@ -179,6 +182,7 @@ impl DocEngine {
             last_applied: Vec::new(),
             page_index: find::PageIndex::default(),
             pictures: picture_store::PictureStore::default(),
+            catalog: format_state::CatalogCache::default(),
         })
     }
 
@@ -487,7 +491,7 @@ impl DocEngine {
         self.injected_failure(index)?;
         let mut applied: Vec<Applied> = Vec::with_capacity(groups.len());
         for g in &groups {
-            match format::exec_targets(&mut self.core, &mut self.journal, cmd, g) {
+            match format::exec_targets(&mut self.core, &mut self.journal, cmd, g, base.font_addable) {
                 Ok((a, format::Executed::Changed)) => applied.push(a),
                 Ok((_, format::Executed::Unchanged)) => {}
                 Err(e) => {

@@ -1,0 +1,423 @@
+//! 지금 모양 값 묻기: `doc_format`(범위의 값)과 `doc_catalog`(스타일·글꼴·쓰인 색·번호·글머리표 유무).
+//!
+//! - 글자 값은 문단의 글자 모양 구간(`char_shapes`)에서 모양 id 집합을 모으고, id마다 `CharShape`를 한 번만 풀어
+//!   값으로 바꾼다. 글자마다 rhwp에 묻지 않는다(120쪽 전체 범위도 구간 수만큼만 든다).
+//! - 값마다 모두 같으면 그 값, 다르면 None이다. `first`는 범위 첫 글자(첫 문단)의 온전한 값이다.
+//!   빈 범위(커서)는 커서 앞 글자(오프셋 0이면 첫 글자)의 모양이다.
+//! - 읽는 값은 rhwp 모형 그대로다(`doc_info.char_shapes`·`para_shapes`). 쓰는 쪽(`format.rs`)이 raw 값을 그대로
+//!   주므로 읽어도 같은 수가 나온다(여백·들여쓰기·문단 간격은 raw HWPUNIT).
+//! - 카탈로그는 수정 번호마다 한 번 계산해 엔진에 둔다(`CatalogCache`).
+
+use std::collections::HashMap;
+
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
+use rhwp::DocumentCore;
+
+use super::caret::{cmp_pos, same_container};
+use super::edit;
+use super::error::EngineError;
+use super::format::{self, paragraph};
+use super::style;
+use super::DocEngine;
+use crate::preserve::Need;
+use crate::protocol::{
+    Align, CharMix, CharVals, DocCatalog, FormatState, HeadKind, LineSpacingVal, ParaMix, ParaVals, TextPos,
+    FIXED_FONTS, USED_COLORS_MAX,
+};
+
+/// 수정 번호마다 한 번 계산한 카탈로그와 계산한 횟수(시험에서 읽는다).
+#[derive(Debug, Default)]
+pub(crate) struct CatalogCache {
+    cached: Option<(u64, DocCatalog)>,
+    builds: u32,
+}
+
+impl CatalogCache {
+    pub(crate) fn builds(&self) -> u32 {
+        self.builds
+    }
+}
+
+fn css(color: u32) -> String {
+    format!("#{:02x}{:02x}{:02x}", color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF)
+}
+
+fn char_vals(core: &DocumentCore, cs: &CharShape) -> CharVals {
+    let doc_info = &core.document().doc_info;
+    let font = doc_info
+        .font_faces
+        .first()
+        .and_then(|l| l.get(usize::from(cs.font_ids[0])))
+        .map(|f| f.name.clone())
+        .unwrap_or_default();
+    CharVals {
+        font,
+        size: u32::try_from(cs.base_size).unwrap_or(0),
+        bold: cs.bold,
+        italic: cs.italic,
+        underline: !matches!(cs.underline_type, UnderlineType::None),
+        color: css(cs.text_color),
+        spacing: i32::from(cs.spacings[0]),
+        ratio: u32::from(cs.ratios[0]),
+    }
+}
+
+fn mix_of(vals: &[&CharVals]) -> CharMix {
+    let Some(first) = vals.first() else {
+        return CharMix { font: None, size: None, bold: None, italic: None, underline: None, color: None, spacing: None, ratio: None };
+    };
+    // 값마다 모두 같을 때만 그 값.
+    fn same<T: PartialEq + Clone>(vals: &[&CharVals], get: impl Fn(&CharVals) -> T) -> Option<T> {
+        let v = get(vals[0]);
+        vals.iter().all(|c| get(c) == v).then_some(v)
+    }
+    let _ = first;
+    CharMix {
+        font: same(vals, |c| c.font.clone()),
+        size: same(vals, |c| c.size),
+        bold: same(vals, |c| c.bold),
+        italic: same(vals, |c| c.italic),
+        underline: same(vals, |c| c.underline),
+        color: same(vals, |c| c.color.clone()),
+        spacing: same(vals, |c| c.spacing),
+        ratio: same(vals, |c| c.ratio),
+    }
+}
+
+/// 문단 `p`의 글자 `[s, e)`가 쓰는 모양 id(문서 차례, 겹침 없음). 글자가 없는 문단·빈 구간은 빈 열.
+fn shape_ids(p: &Paragraph, s: usize, e: usize) -> Vec<u32> {
+    let e = e.min(p.char_offsets.len());
+    if s >= e {
+        return Vec::new();
+    }
+    if p.char_shapes.is_empty() {
+        return vec![0];
+    }
+    let mut out: Vec<u32> = Vec::new();
+    for (i, r) in p.char_shapes.iter().enumerate() {
+        // 첫 구간 앞의 글자는 첫 구간의 모양이다(rhwp `char_shape_runs`와 같다).
+        let lo = if i == 0 { 0 } else { p.char_offsets.partition_point(|&o| o < r.start_pos) };
+        let hi = p.char_shapes.get(i + 1).map_or(p.char_offsets.len(), |n| p.char_offsets.partition_point(|&o| o < n.start_pos));
+        if lo < e && hi > s && lo < hi && !out.contains(&r.char_shape_id) {
+            out.push(r.char_shape_id);
+        }
+    }
+    out
+}
+
+/// 커서 자리(글자 `offset` 앞)의 모양 id: 앞 글자, 맨 앞이면 첫 글자. 글자가 없는 문단은 첫 구간의 모양.
+fn caret_shape_id(p: &Paragraph, offset: usize) -> u32 {
+    let len = p.char_offsets.len();
+    if len == 0 {
+        return p.char_shapes.first().map_or(0, |r| r.char_shape_id);
+    }
+    let at = offset.saturating_sub(1).min(len - 1);
+    shape_ids(p, at, at + 1).first().copied().unwrap_or(0)
+}
+
+fn align_of(a: Alignment) -> Align {
+    match a {
+        Alignment::Left => Align::Left,
+        Alignment::Center => Align::Center,
+        Alignment::Right => Align::Right,
+        Alignment::Justify => Align::Justify,
+        Alignment::Distribute => Align::Distribute,
+        Alignment::Split => Align::Split,
+    }
+}
+
+fn para_vals(ps: &ParaShape) -> ParaVals {
+    let line_spacing = match ps.line_spacing_type {
+        LineSpacingType::Percent => LineSpacingVal::Percent(u32::try_from(ps.line_spacing).unwrap_or(0)),
+        LineSpacingType::Fixed => LineSpacingVal::Fixed(u32::try_from(ps.line_spacing).unwrap_or(0)),
+        LineSpacingType::SpaceOnly | LineSpacingType::Minimum => LineSpacingVal::Other,
+    };
+    ParaVals {
+        align: align_of(ps.alignment),
+        line_spacing,
+        indent: ps.indent,
+        margin_left: ps.margin_left,
+        margin_right: ps.margin_right,
+        space_before: ps.spacing_before,
+        space_after: ps.spacing_after,
+        head: match ps.head_type {
+            HeadType::None => HeadKind::None,
+            HeadType::Bullet => HeadKind::Bullet,
+            HeadType::Number => HeadKind::Number,
+            HeadType::Outline => HeadKind::Outline,
+        },
+        level: ps.para_level,
+    }
+}
+
+fn para_mix(vals: &[&ParaVals]) -> ParaMix {
+    fn same<T: PartialEq + Clone>(vals: &[&ParaVals], get: impl Fn(&ParaVals) -> T) -> Option<T> {
+        let v = get(vals[0]);
+        vals.iter().all(|c| get(c) == v).then_some(v)
+    }
+    if vals.is_empty() {
+        return ParaMix {
+            align: None,
+            line_spacing: None,
+            indent: None,
+            margin_left: None,
+            margin_right: None,
+            space_before: None,
+            space_after: None,
+            head: None,
+            level: None,
+        };
+    }
+    ParaMix {
+        align: same(vals, |c| c.align),
+        line_spacing: same(vals, |c| c.line_spacing),
+        indent: same(vals, |c| c.indent),
+        margin_left: same(vals, |c| c.margin_left),
+        margin_right: same(vals, |c| c.margin_right),
+        space_before: same(vals, |c| c.space_before),
+        space_after: same(vals, |c| c.space_after),
+        head: same(vals, |c| c.head),
+        level: same(vals, |c| c.level),
+    }
+}
+
+/// 문단 `leaf`번(같은 그릇)의 자리, 글자 0.
+fn at_para(start: &TextPos, leaf: u32) -> TextPos {
+    let mut q = TextPos { offset: 0, ..start.clone() };
+    match q.cell.last_mut() {
+        Some(s) => s.para = leaf,
+        None => q.para = leaf,
+    }
+    q
+}
+
+fn leaf_of(p: &TextPos) -> u32 {
+    p.cell.last().map_or(p.para, |s| s.para)
+}
+
+/// 문단 값의 첫 글자 값과 다른 구간(`[s,e)`)이 쓰는 글자 모양 값 계산에 쓰는 표(id → 값).
+struct CharTable<'a> {
+    core: &'a DocumentCore,
+    memo: HashMap<u32, CharVals>,
+}
+
+impl<'a> CharTable<'a> {
+    fn get(&mut self, id: u32) -> CharVals {
+        if let Some(v) = self.memo.get(&id) {
+            return v.clone();
+        }
+        let cs = self.core.document().doc_info.char_shapes.get(id as usize);
+        let v = match cs {
+            Some(cs) => char_vals(self.core, cs),
+            None => char_vals(self.core, &CharShape::default()),
+        };
+        self.memo.insert(id, v.clone());
+        v
+    }
+}
+
+impl DocEngine {
+    /// 범위 `start..end`의 글자·문단 값. 그릇이 다르거나 `start > end`이거나 자리가 문서 밖이면 `BAD_POSITION`.
+    /// 보기 전용 문서도 답한다(`locked`가 참). 고칠 수 있는 문서는 병합 기준을 먼저 만들어 잠금을 묻는다
+    /// (못 만들면 보기 전용으로 바뀌고 `locked`는 참). 결과의 `doc_id`는 비워 둔다.
+    pub fn format_state(&mut self, start: &TextPos, end: &TextPos) -> Result<FormatState, EngineError> {
+        if !same_container(start, end) || cmp_pos(start, end).is_gt() {
+            return Err(EngineError::bad_position());
+        }
+        for p in [start, end] {
+            let (_, len) = edit::container_len(&self.core, p)?;
+            if p.offset > len {
+                return Err(EngineError::bad_position());
+            }
+        }
+        let (first, last) = (leaf_of(start), leaf_of(end));
+        let mut table = CharTable { core: &self.core, memo: HashMap::new() };
+        let mut ids: Vec<u32> = Vec::new();
+        let mut para_ids: Vec<u16> = Vec::new();
+        let mut styles: Vec<u8> = Vec::new();
+        let mut positions: Vec<TextPos> = Vec::new();
+        for leaf in first..=last {
+            let pos = at_para(start, leaf);
+            let p = paragraph(table.core, &pos)?;
+            let s = if leaf == first { start.offset as usize } else { 0 };
+            let e = if leaf == last { end.offset as usize } else { p.char_offsets.len() };
+            let range_ids = shape_ids(p, s, e);
+            for id in range_ids {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            if leaf == first && ids.is_empty() && (start == end || leaf == last) {
+                // 커서(빈 범위)는 앞 글자의 모양.
+                ids.push(caret_shape_id(p, s));
+            }
+            if !para_ids.contains(&p.para_shape_id) {
+                para_ids.push(p.para_shape_id);
+            }
+            if !styles.contains(&p.style_id) {
+                styles.push(p.style_id);
+            }
+            positions.push(pos);
+        }
+        if ids.is_empty() {
+            // 글자가 하나도 없는 여러 문단: 첫 문단 처음의 모양.
+            let p = paragraph(table.core, &positions[0])?;
+            ids.push(caret_shape_id(p, 0));
+        }
+        let vals: Vec<CharVals> = ids.iter().map(|&id| table.get(id)).collect();
+        let refs: Vec<&CharVals> = vals.iter().collect();
+        let chars = mix_of(&refs);
+        let chars_first = vals[0].clone();
+        let default_ps = ParaShape::default();
+        let pvals: Vec<ParaVals> = para_ids
+            .iter()
+            .map(|&id| para_vals(self.core.document().doc_info.para_shapes.get(usize::from(id)).unwrap_or(&default_ps)))
+            .collect();
+        let prefs: Vec<&ParaVals> = pvals.iter().collect();
+        let paras = para_mix(&prefs);
+        let paras_first = pvals[0].clone();
+        let style = (styles.len() == 1).then(|| u32::from(styles[0]));
+        let locked = self.range_locked(&positions);
+        Ok(FormatState { doc_id: String::new(), revision: self.revision, chars, chars_first, paras, paras_first, style, locked })
+    }
+
+    /// 범위의 문단이 모두 잠겼는가(보기 전용이면 참).
+    fn range_locked(&mut self, positions: &[TextPos]) -> bool {
+        if !self.editability.editable {
+            return true;
+        }
+        let Ok(base) = self.ensure_base() else {
+            return true;
+        };
+        #[cfg(feature = "testkit")]
+        if self.skip_locks {
+            return false;
+        }
+        positions.iter().all(|p| self.pos_locked(&base, p, Need::Text))
+    }
+
+    /// 문서의 스타일·글꼴 후보·쓰인 색·번호·글머리표 유무. 수정 번호마다 한 번 계산한다. `doc_id`는 비워 둔다.
+    pub fn catalog(&mut self) -> Result<DocCatalog, EngineError> {
+        if let Some((rev, c)) = &self.catalog.cached {
+            if *rev == self.revision {
+                return Ok(c.clone());
+            }
+        }
+        let font_addable = self.catalog_font_addable();
+        let core = &self.core;
+        let mut fonts: Vec<String> = Vec::new();
+        if let Some(l) = core.document().doc_info.font_faces.first() {
+            for f in l {
+                if !fonts.contains(&f.name) {
+                    fonts.push(f.name.clone());
+                }
+            }
+        }
+        for f in FIXED_FONTS {
+            if !fonts.iter().any(|n| n == f) {
+                fonts.push(f.to_string());
+            }
+        }
+        let cat = DocCatalog {
+            doc_id: String::new(),
+            revision: self.revision,
+            styles: style::para_styles(core),
+            fonts,
+            colors: used_colors(core),
+            bullet: style::first_bullet(core),
+            numbering: style::first_numbering(core),
+            font_addable,
+        };
+        self.catalog.builds += 1;
+        self.catalog.cached = Some((self.revision, cat.clone()));
+        Ok(cat)
+    }
+
+    /// 이 문서가 글꼴을 바꿀 수 있는가: 그 문서의 `PreserveBase.font_addable`. hwp는 기준이 없어도 참이고,
+    /// 고칠 수 없는 문서는 값을 볼 뿐이라 참이다. hwpx는 기준을 먼저 만든다(못 만들면 참).
+    fn catalog_font_addable(&mut self) -> bool {
+        let v = if let Some(b) = self.save_slot.base() {
+            b.font_addable
+        } else if self.editability.editable && self.format == crate::protocol::DocFormat::Hwpx {
+            self.ensure_base().map_or(true, |b| b.font_addable)
+        } else {
+            true
+        };
+        format::base_font_addable(v)
+    }
+
+    /// 시험용: 카탈로그를 계산한 횟수.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn catalog_builds_for_test(&self) -> u32 {
+        self.catalog.builds()
+    }
+}
+
+/// 본문(표 칸 안 포함) 글에 쓰인 색을 많이 쓴 차례로 최대 `USED_COLORS_MAX`개. 검정은 뺀다.
+fn used_colors(core: &DocumentCore) -> Vec<String> {
+    let mut by_shape: HashMap<u32, usize> = HashMap::new();
+    let mut order: Vec<u32> = Vec::new();
+    let mut count = |p: &Paragraph| {
+        for id in shape_ids(p, 0, p.char_offsets.len()) {
+            // 문단 안 모양별 글자 수를 센다.
+            let n = chars_of(p, id);
+            if by_shape.insert(id, by_shape.get(&id).copied().unwrap_or(0) + n).is_none() {
+                order.push(id);
+            }
+        }
+    };
+    for sec in &core.document().sections {
+        for p in &sec.paragraphs {
+            walk(p, &mut count);
+        }
+    }
+    let mut by_color: Vec<(String, usize)> = Vec::new();
+    for id in order {
+        let Some(cs) = core.document().doc_info.char_shapes.get(id as usize) else { continue };
+        let c = css(cs.text_color);
+        let n = by_shape.get(&id).copied().unwrap_or(0);
+        match by_color.iter_mut().find(|(k, _)| *k == c) {
+            Some((_, m)) => *m += n,
+            None => by_color.push((c, n)),
+        }
+    }
+    by_color.retain(|(c, _)| c != "#000000");
+    // 많이 쓴 차례(같으면 먼저 나온 것).
+    by_color.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    by_color.into_iter().take(USED_COLORS_MAX).map(|(c, _)| c).collect()
+}
+
+/// 문단 `p`에서 모양 `id`를 쓰는 글자 수.
+fn chars_of(p: &Paragraph, id: u32) -> usize {
+    let len = p.char_offsets.len();
+    if p.char_shapes.is_empty() {
+        return if id == 0 { len } else { 0 };
+    }
+    let mut n = 0;
+    for (i, r) in p.char_shapes.iter().enumerate() {
+        if r.char_shape_id != id {
+            continue;
+        }
+        let lo = if i == 0 { 0 } else { p.char_offsets.partition_point(|&o| o < r.start_pos) };
+        let hi = p.char_shapes.get(i + 1).map_or(len, |nx| p.char_offsets.partition_point(|&o| o < nx.start_pos));
+        n += hi.saturating_sub(lo);
+    }
+    n
+}
+
+/// 문단과 그 안 표 칸의 문단을 문서 차례로 돌린다.
+fn walk(p: &Paragraph, f: &mut impl FnMut(&Paragraph)) {
+    f(p);
+    for c in &p.controls {
+        if let Control::Table(t) = c {
+            for cell in &t.cells {
+                for q in &cell.paragraphs {
+                    walk(q, f);
+                }
+            }
+        }
+    }
+}
