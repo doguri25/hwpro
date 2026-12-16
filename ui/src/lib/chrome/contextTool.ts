@@ -10,6 +10,10 @@ export interface ToolItem {
   pressed?: boolean;
   disabled?: boolean;
   danger?: boolean;
+  /** 견본 색(`#rrggbb`). 있으면 글 앞에 작은 동그라미로 그린다. */
+  swatch?: string;
+  /** 눌림이 섞여 있다(`aria-pressed="mixed"`). `pressed`보다 앞선다. */
+  mixed?: boolean;
 }
 
 /**
@@ -55,4 +59,25 @@ export function nextIndex(
     if (on(k)) return k;
   }
   return i;
+}
+
+/** 둘째 줄을 오가는 자리: `row` 0은 첫 줄, 1은 둘째 줄. `main`은 둘째 줄을 열기 전 첫 줄 자리(돌아올 곳). */
+export interface ToolPos {
+  row: 0 | 1;
+  i: number;
+  main: number;
+}
+
+/**
+ * ↓는 둘째 줄의 첫 켜진 항목으로 들어가고, ↑는 첫 줄의 `main` 자리로 돌아온다.
+ * 갈 곳이 없으면(둘째 줄이 비었거나 모두 꺼짐, 이미 그 줄) `null`이다.
+ */
+export function nextIndex2(sub: ToolItem[], at: ToolPos, key: 'ArrowDown' | 'ArrowUp'): ToolPos | null {
+  if (key === 'ArrowDown') {
+    if (at.row === 1) return null;
+    const i = nextIndex(sub, -1, 'Home');
+    return sub[i] && !sub[i].disabled ? { row: 1, i, main: at.i } : null;
+  }
+  if (at.row === 0) return null;
+  return { row: 0, i: at.main, main: at.main };
 }
