@@ -1,1 +1,426 @@
-//! T6가 채운다.
+//! M3d hwpx 머리 덧붙이기 병합(T6). `cargo test -p bitgeul-core --all-features --test format_save_hwpx`
+//!
+//! 모양 명령(T2)을 기다리지 않고 `core_mut_for_test`로 rhwp를 바로 불러 모양을 바꾼다. 그래서 편집 지도는 비어 있고
+//! (항등 지도), 바뀐 단위는 해시가 R0'와 달라 R1 단위로 들어간다. 기준은 고치기 **전에** `ensure_base_for_test`로 만든다.
+#![cfg(feature = "testkit")]
+
+use std::io::{Cursor, Read, Write};
+
+use bitgeul_core::engine::{DocEngine, SaveSnapshot};
+use bitgeul_core::preserve::{
+    merge, verify, verify_units, CaptureOptions, MergeReport, PreserveError, PreserveOptions, HEADER_APPEND_M3D,
+};
+use bitgeul_core::protocol::{CellStep, EditCmd, NotEditableReason, TextPos};
+use bitgeul_core::testkit::{hwpx_fixture, inner_hwpx_fixture};
+use rhwp::DocumentCore;
+
+const HEADER: &str = "Contents/header.xml";
+/// testkit 문단 0 "빛글 시험 1-1"의 길이.
+const LEN: usize = 9;
+const SECTION: &str = "Contents/section0.xml";
+
+// ---- 도우미 ----
+
+fn open(bytes: &[u8]) -> DocEngine {
+    let mut e = DocEngine::open(bytes).expect("열기");
+    if e.editability().reason == Some(NotEditableReason::HwpxNotReady) {
+        e.force_editable_for_test();
+    }
+    assert!(e.editability().editable, "고칠 수 있어야 한다: {:?}", e.editability());
+    e
+}
+
+/// 열고 기준을 만든 뒤 `f`로 rhwp 모형을 바로 고친다.
+fn edited(o: &[u8], f: impl FnOnce(&mut DocumentCore)) -> DocEngine {
+    let mut e = open(o);
+    e.ensure_base_for_test().expect("기준");
+    f(e.core_mut_for_test());
+    e
+}
+
+fn try_save(e: &mut DocEngine) -> (SaveSnapshot, Result<(Vec<u8>, MergeReport), PreserveError>) {
+    let snap = e.export_for_save().expect("내보내기");
+    let got = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
+    (snap, got)
+}
+
+/// 저장 길 전부(병합 → 단위 검사 → 검증)가 통과해야 한다.
+fn save(e: &mut DocEngine) -> (SaveSnapshot, Vec<u8>, MergeReport) {
+    let (snap, got) = try_save(e);
+    let (out, report) = got.expect("병합");
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
+    let v = verify(&out, &snap.r1, &snap.text, &snap.pictures).expect("검증");
+    assert_eq!(v.page_count, v.r1_page_count);
+    (snap, out, report)
+}
+
+/// zip 항목: (이름, 푼 바이트).
+fn entries(b: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut z = zip::ZipArchive::new(Cursor::new(b)).expect("zip");
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut d = Vec::new();
+            f.read_to_end(&mut d).unwrap();
+            (f.name().unwrap().into_owned(), d)
+        })
+        .collect()
+}
+
+fn entry(b: &[u8], name: &str) -> String {
+    let d = entries(b).into_iter().find(|e| e.0 == name).unwrap_or_else(|| panic!("{name} 없음")).1;
+    String::from_utf8(d).expect("UTF-8")
+}
+
+/// 푼 바이트가 O와 다른 항목 이름.
+fn changed(o: &[u8], x: &[u8]) -> Vec<String> {
+    let (eo, ex) = (entries(o), entries(x));
+    assert_eq!(
+        eo.iter().map(|e| &e.0).collect::<Vec<_>>(),
+        ex.iter().map(|e| &e.0).collect::<Vec<_>>(),
+        "항목 이름·차례가 같아야 한다"
+    );
+    eo.iter().zip(&ex).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0.clone()).collect()
+}
+
+/// 항목 하나만 `f`로 바꾼 zip(다른 항목은 그대로, 같은 차례).
+fn with_entry(b: &[u8], name: &str, f: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (n, d) in entries(b) {
+        let method = if n == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        w.start_file(n.as_str(), zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+        let d = if n == name { f(&String::from_utf8(d).unwrap()).into_bytes() } else { d };
+        w.write_all(&d).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn json(s: &str) -> serde_json::Value {
+    serde_json::from_str(s).unwrap_or_else(|e| panic!("JSON {e}: {s}"))
+}
+
+fn char_props(b: &[u8], para: usize, offset: usize) -> serde_json::Value {
+    let e = DocEngine::open(b).expect("다시 열기");
+    json(&e.core_for_test().get_char_properties_at_native(0, para, offset).expect("글자 속성"))
+}
+
+fn para_props(b: &[u8], para: usize) -> serde_json::Value {
+    let e = DocEngine::open(b).expect("다시 열기");
+    json(&e.core_for_test().get_para_properties_at_native(0, para).expect("문단 속성"))
+}
+
+/// `<…:{el} ` 여는 태그 수(접두어 무관).
+fn count_el(x: &str, el: &str) -> usize {
+    x.match_indices(&format!(":{el} ")).filter(|(i, _)| x[..*i].rfind('<').is_some_and(|p| !x[p..*i].contains(['>', '/', ' ']))).count()
+}
+
+/// 머리 글에서 `<…:{el} … id="{id}"` 요소 하나(여는 태그부터 짝 닫는 태그까지, 같은 이름이 안에 겹치지 않는다고 본다).
+fn element(x: &str, el: &str, id: &str) -> String {
+    if let Some(at) = x.find(&format!(":{el} id=\"{id}\"")) {
+        let start = x[..at].rfind('<').unwrap();
+        let name = &x[start + 1..at + 1 + el.len()];
+        let head_end = start + x[start..].find('>').unwrap();
+        if x.as_bytes()[head_end - 1] == b'/' {
+            return x[start..=head_end].to_string();
+        }
+        let close = format!("</{name}>");
+        let end = head_end + x[head_end..].find(&close).unwrap() + close.len();
+        return x[start..end].to_string();
+    }
+    panic!("{el} id={id} 없음");
+}
+
+/// 끼운 곳 밖의 바이트는 O 그대로: O 머리를 앞뒤로 나눠 O'가 그 둘로 시작·끝나고 가운데에 끼운 것뿐인지 대략 본다
+/// (끼운 자리가 여럿이면 O'에서 끼운 조각들을 빼면 O가 된다).
+fn remove_all(x: &str, pieces: &[String]) -> String {
+    let mut s = x.to_string();
+    for p in pieces {
+        let at = s.find(p.as_str()).unwrap_or_else(|| panic!("끼운 조각이 없음: {p}"));
+        s.replace_range(at..at + p.len(), "");
+    }
+    s
+}
+
+// ---- 시험 ----
+
+/// 굵게·크기·색·가운데·줄 간격 각각: 저장 ok, 다시 열어 값, 바뀐 zip 항목은 header.xml과 구역 하나,
+/// 머리는 O에 덧붙인 것뿐이다.
+#[test]
+fn bold_size_color_center_line_save_hwpx() {
+    let o = hwpx_fixture(1);
+    type Edit = fn(&mut DocumentCore);
+    type Check = fn(&[u8]);
+    let cases: [(&str, Edit, Check, &str); 5] = [
+        (
+            "굵게",
+            |c| {
+                c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+            },
+            |b| {
+                assert_eq!(char_props(b, 0, 0)["bold"], true);
+                assert_eq!(char_props(b, 0, 3)["bold"], false);
+            },
+            "charPr",
+        ),
+        (
+            "크기",
+            |c| {
+                c.apply_char_format_native(0, 0, 0, 2, r#"{"fontSize":2000}"#).unwrap();
+            },
+            |b| assert_eq!(char_props(b, 0, 0)["fontSize"], 2000),
+            "charPr",
+        ),
+        (
+            "색",
+            |c| {
+                c.apply_char_format_native(0, 0, 0, 2, r##"{"textColor":"#ff0000"}"##).unwrap();
+            },
+            |b| {
+                let v = char_props(b, 0, 0);
+                assert_eq!(v["textColor"].as_str().map(str::to_lowercase).as_deref(), Some("#ff0000"), "{v}");
+            },
+            "charPr",
+        ),
+        (
+            "가운데",
+            |c| {
+                c.apply_para_format_native(0, 0, r#"{"alignment":"center"}"#).unwrap();
+            },
+            |b| assert_eq!(para_props(b, 0)["alignment"], "center"),
+            "paraPr",
+        ),
+        (
+            "줄 간격",
+            |c| {
+                c.apply_para_format_native(0, 0, r#"{"lineSpacing":200,"lineSpacingType":"Percent"}"#).unwrap();
+            },
+            |b| assert_eq!(para_props(b, 0)["lineSpacing"].as_f64(), Some(200.0)),
+            "paraPr",
+        ),
+    ];
+    for (name, edit, check, table) in cases {
+        let mut e = edited(&o, edit);
+        let (_, out, report) = save(&mut e);
+        check(&out);
+        assert_eq!(changed(&o, &out), vec![HEADER.to_string(), SECTION.to_string()], "{name}");
+        assert_eq!(report.header_appended, vec![(table.to_string(), 1)], "{name}");
+        assert!(!report.docinfo_original, "{name}");
+        assert_eq!(report.rewritten, 1, "{name}: 고친 단위 하나");
+        // 덧붙인 요소 하나를 빼면 O 머리(수 속성만 다름).
+        let (ho, hx) = (entry(&o, HEADER), entry(&out, HEADER));
+        let n = count_el(&ho, table);
+        assert_eq!(count_el(&hx, table), n + 1, "{name}");
+        let added = element(&hx, table, &n.to_string());
+        let cnt = |h: &str, c: usize| h.replacen(&format!("itemCnt=\"{c}\""), "itemCnt=\"#\"", 1);
+        let container = if table == "charPr" { "charProperties" } else { "paraProperties" };
+        let fix = |h: &str, c: usize| {
+            let p = h.find(&format!(":{container} itemCnt=\"{c}\"")).unwrap();
+            format!("{}{}", &h[..p], cnt(&h[p..], c))
+        };
+        assert_eq!(fix(&remove_all(&hx, &[added]), n + 1), fix(&ho, n), "{name}: 끼운 곳 밖은 O 그대로");
+    }
+}
+
+/// O의 기준 요소 표현(rhwp가 다르게 쓰는 `shadeColor="none"`)을 덧붙인 요소가 따른다.
+#[test]
+fn appended_charpr_follows_o_representation() {
+    let o0 = hwpx_fixture(1);
+    let o = with_entry(&o0, HEADER, |h| h.replace("shadeColor=\"#FFFFFFFF\"", "shadeColor=\"none\""));
+    assert!(entry(&o, HEADER).contains("shadeColor=\"none\""));
+    let mut e = edited(&o, |c| {
+        c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    });
+    let (snap, out, _) = save(&mut e);
+    let r1h = entry(&snap.r1, HEADER);
+    let hx = entry(&out, HEADER);
+    let n = count_el(&entry(&o, HEADER), "charPr");
+    let added = element(&hx, "charPr", &n.to_string());
+    assert!(added.contains("shadeColor=\"none\""), "{added}");
+    assert!(added.contains(":bold/>"), "{added}");
+    assert!(element(&r1h, "charPr", &n.to_string()).contains("shadeColor=\"#FFFFFFFF\""), "R1은 rhwp 표현");
+    assert_eq!(char_props(&out, 0, 0)["bold"], true);
+}
+
+/// testkit 문서는 일곱 언어 fontface가 다 있어 새 글꼴을 받는다: 저장 ok, 언어마다 font 하나, fontCnt 하나 늘어남.
+#[test]
+fn new_font_save_hwpx_or_refused_at_edit() {
+    let o = hwpx_fixture(1);
+    let mut e = open(&o);
+    let base = e.ensure_base_for_test().expect("기준");
+    assert!(base.font_addable, "testkit hwpx는 새 글꼴을 받아야 한다");
+    e.core_mut_for_test().apply_char_format_native(0, 0, 0, 2, r#"{"fontName":"빛글새글꼴"}"#).unwrap();
+    let (_, out, report) = save(&mut e);
+    let v = char_props(&out, 0, 0);
+    assert_eq!(v["fontFamily"], "빛글새글꼴", "{v}");
+    let mut tables: Vec<String> = report.header_appended.iter().map(|(t, _)| t.clone()).collect();
+    tables.sort();
+    let mut want: Vec<String> = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"]
+        .iter()
+        .map(|l| format!("font#{l}"))
+        .chain(["charPr".to_string()])
+        .collect();
+    want.sort();
+    assert_eq!(tables, want);
+    let hx = entry(&out, HEADER);
+    assert_eq!(hx.matches("face=\"빛글새글꼴\"").count(), 7);
+    assert_eq!(hx.matches("fontCnt=\"3\"").count(), 7, "언어마다 fontCnt 2 → 3");
+    // 편집 때 막기(FONT_NOT_ALLOWED)는 모양 명령(T2)이 `font_addable`을 읽어 한다. 여기서는 막아야 할 문서를
+    // 저장이 거절하는지(받은 파일을 망치지 않는지)만 본다: `new_font_table_shape_probe`.
+}
+
+/// 길 찾기: 새 글꼴에서 "표 구성 다름"이 나는 조건. O 머리에서 fontface 하나(LATIN)를 빼면 rhwp 모형의 그 언어 칸이
+/// 비고, 글꼴 이름을 주면 rhwp(`find_or_register_font_ids`)가 빈 칸에도 그 글꼴을 넣어 R1에 fontface가 새로 생긴다
+/// (표 구성 다름). 문서에 있는 글꼴 이름이어도 같다(빈 칸에는 없으므로). 그래서 `font_addable`은
+/// "O·R0' fontface 구성(언어)과 글꼴 id 열이 같고 일곱 언어가 다 있다"이고, 거짓이면 글꼴 바꾸기는 모두 저장이 거절한다.
+#[test]
+fn new_font_table_shape_probe() {
+    let o0 = hwpx_fixture(1);
+    let drop_latin = |h: &str| {
+        let s = h.find("<hh:fontface lang=\"LATIN\"").unwrap();
+        let e = s + h[s..].find("</hh:fontface>").unwrap() + "</hh:fontface>".len();
+        let mut h = format!("{}{}", &h[..s], &h[e..]);
+        h = h.replacen("<hh:fontfaces itemCnt=\"7\"", "<hh:fontfaces itemCnt=\"6\"", 1);
+        h
+    };
+    let o = with_entry(&o0, HEADER, drop_latin);
+    let mut e = open(&o);
+    let base = e.ensure_base_for_test().expect("기준");
+    assert!(!base.font_addable, "언어 하나가 빠진 문서는 새 글꼴을 받지 않는다");
+    // 새 글꼴: R1 fontface 구성이 R0'와 다르다 → 저장 거절.
+    e.core_mut_for_test().apply_char_format_native(0, 0, 0, 2, r#"{"fontName":"빛글새글꼴"}"#).unwrap();
+    let (snap, got) = try_save(&mut e);
+    let r1h = entry(&snap.r1, HEADER);
+    assert!(r1h.contains("lang=\"LATIN\""), "rhwp가 빈 언어 칸에도 새 글꼴을 넣어 fontface가 생긴다");
+    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    // 다른 언어 칸에 있는 글꼴 이름도 빈 LATIN 칸에 새로 들어가 거절된다.
+    let mut e = edited(&o, |c| {
+        c.apply_char_format_native(0, 0, 0, 2, r#"{"fontName":"함초롬돋움"}"#).unwrap();
+    });
+    let (snap, got) = try_save(&mut e);
+    assert!(entry(&snap.r1, HEADER).contains("lang=\"LATIN\""));
+    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    // 글꼴을 바꾸지 않는 모양(굵게)은 받는다.
+    let mut e = edited(&o, |c| {
+        c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    });
+    let (_, out, _) = save(&mut e);
+    assert_eq!(char_props(&out, 0, 0)["bold"], true);
+}
+
+/// 굵게 → 되돌리기 → 저장은 받은 바이트 그대로다(쓰이지 않는 덧붙은 charPr은 넣지 않는다).
+#[test]
+fn format_undo_save_equals_original_hwpx() {
+    let o = hwpx_fixture(1);
+    let mut e = open(&o);
+    e.ensure_base_for_test().expect("기준");
+    let c = e.core_mut_for_test();
+    let runs = c.get_char_shape_runs_native(0, 0, 0, LEN).expect("구간");
+    c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    c.apply_para_format_native(0, 0, r#"{"alignment":"center"}"#).unwrap();
+    assert_ne!(c.get_char_shape_runs_native(0, 0, 0, LEN).unwrap(), runs);
+    // 되돌리기(Undo::Restyle과 같은 길): 구간과 문단 모양 id를 되살린다.
+    c.set_char_shape_runs_native(0, 0, 0, LEN, &runs).expect("구간 되살리기");
+    let o_shape = DocEngine::open(&o).unwrap().core_for_test().document().sections[0].paragraphs[0].para_shape_id;
+    c.set_para_shape_id_native(0, 0, o_shape).expect("문단 모양 되살리기");
+    let (snap, out, report) = save(&mut e);
+    assert_ne!(entry(&snap.r1, HEADER), entry(&o, HEADER), "R1 머리에는 덧붙은 모양이 남아 있다");
+    assert!(report.header_appended.is_empty(), "{report:?}");
+    assert!(out == o, "되돌린 뒤 저장은 받은 바이트 그대로");
+}
+
+/// 굵게 → 되돌리기 → 같은 문단에 글 넣기: R1 머리에는 쓰이지 않는 charPr만 남고(넣을 것 없음), 고친 단위가 쓰는
+/// 참조는 O 머리로 본다. 저장 ok, 머리는 O 그대로.
+#[test]
+fn undo_then_text_edit_saves_with_original_header() {
+    let o = hwpx_fixture(1);
+    let mut e = open(&o);
+    e.ensure_base_for_test().expect("기준");
+    let c = e.core_mut_for_test();
+    let runs = c.get_char_shape_runs_native(0, 0, 0, LEN).unwrap();
+    c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    c.set_char_shape_runs_native(0, 0, 0, LEN, &runs).unwrap();
+    let at = TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() };
+    e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).expect("글 넣기");
+    let (snap, out, report) = save(&mut e);
+    assert_ne!(entry(&snap.r1, HEADER), entry(&o, HEADER));
+    assert!(report.header_appended.is_empty() && report.docinfo_original, "{report:?}");
+    assert_eq!(changed(&o, &out), vec![SECTION.to_string()]);
+}
+
+/// 덧붙인 id를 참조하는 문단은 받고, 머리 어디에도 없는 id를 참조하면 거절한다.
+#[test]
+fn header_refs_checked_against_augmented() {
+    let o = hwpx_fixture(1);
+    let mut e = edited(&o, |c| {
+        c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    });
+    let (snap, got) = try_save(&mut e);
+    got.expect("덧붙인 id 참조는 받는다");
+    let n = count_el(&entry(&o, HEADER), "charPr");
+    let r1 = entry(&snap.r1, SECTION);
+    let at = format!("charPrIDRef=\"{n}\"");
+    assert!(r1.contains(&at));
+    let bad = with_entry(&snap.r1, SECTION, |x| x.replacen(&at, "charPrIDRef=\"99\"", 1));
+    let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
+    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+}
+
+/// 쓰이지 않는 덧붙은 요소 뒤에 쓰이는 요소가 오면(되돌린 굵게 뒤에 기울임) 둘 다 넣는다(번호를 지킨다).
+#[test]
+fn unused_middle_appended_kept_for_numbering() {
+    let o = hwpx_fixture(1);
+    let mut e = open(&o);
+    e.ensure_base_for_test().expect("기준");
+    let c = e.core_mut_for_test();
+    let runs = c.get_char_shape_runs_native(0, 0, 0, LEN).unwrap();
+    c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    c.set_char_shape_runs_native(0, 0, 0, LEN, &runs).unwrap();
+    c.apply_char_format_native(0, 0, 0, 2, r#"{"italic":true}"#).unwrap();
+    let (_, out, report) = save(&mut e);
+    assert_eq!(report.header_appended, vec![("charPr".to_string(), 2)]);
+    let v = char_props(&out, 0, 0);
+    assert_eq!((v["bold"].clone(), v["italic"].clone()), (false.into(), true.into()), "{v}");
+}
+
+/// 덧붙이기 허용 밖의 표(borderFill)나 표 밖이 바뀐 R1은 거절한다.
+#[test]
+fn not_allowed_table_or_outside_change_refused() {
+    assert_eq!(HEADER_APPEND_M3D, &["charPr", "paraPr", "font"]);
+    let o = hwpx_fixture(1);
+    let mut e = edited(&o, |c| {
+        c.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#).unwrap();
+    });
+    let snap = e.export_for_save().unwrap();
+    let h = entry(&snap.r1, HEADER);
+    // borderFill 하나 덧붙음.
+    let bf = element(&h, "borderFill", "1").replacen("id=\"1\"", "id=\"99\"", 1);
+    let p = h.find("</hh:borderFills>").unwrap();
+    let bad = with_entry(&snap.r1, HEADER, |x| {
+        let mut x = x.to_string();
+        x.insert_str(p, &bf);
+        x
+    });
+    let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
+    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    // 표 밖(beginNum)이 바뀜.
+    let bad = with_entry(&snap.r1, HEADER, |x| x.replacen("page=\"1\"", "page=\"2\"", 1));
+    let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
+    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+}
+
+/// M3a Inner 단위(표 머리를 rhwp가 다르게 씀)의 열린 칸 문단에 굵게 → 머리 덧붙이기와 단위 안 병합이 같이 돈다.
+#[test]
+fn inner_unit_with_augmented_header() {
+    let o = inner_hwpx_fixture();
+    let mut e = open(&o);
+    e.set_capture_options_for_test(CaptureOptions { inner: true, top_text: false, ext_payload: false });
+    let at = TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: 0, para: 0 }] };
+    e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).expect("칸에 넣기");
+    e.core_mut_for_test().apply_char_format_in_cell_by_path(0, 1, &[(0, 0, 0)], 0, 2, r#"{"bold":true}"#).unwrap();
+    let (_, out, report) = save(&mut e);
+    assert_eq!(report.inner, 1, "{report:?}");
+    assert_eq!(report.header_appended, vec![("charPr".to_string(), 1)]);
+    let mut e2 = DocEngine::open(&out).unwrap();
+    let v = json(&e2.core_mut_for_test().get_cell_char_properties_at_by_path(0, 1, &[(0, 0, 0)], 0).unwrap());
+    assert_eq!(v["bold"], true, "{v}");
+}

@@ -7,6 +7,7 @@
 
 pub mod hwp;
 pub mod hwpx;
+pub mod hwpx_header;
 mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
@@ -57,7 +58,7 @@ pub struct PreserveBase {
     /// 구역마다 R0' 단위 해시(구역 번호 순).
     pub sections: Vec<Vec<UnitHash>>,
     /// R0'의 머리 정보: hwp는 풀린 DocInfo 레코드 스트림(레코드 맞추기에 쓴다),
-    /// hwpx는 `Contents/header.xml` 바이트(R1의 것과 같아야 저장한다).
+    /// hwpx는 `Contents/header.xml` 바이트(R1의 것과 다르면 덧붙기만 받는다, `hwpx_header`).
     pub docinfo_r0: Vec<u8>,
     /// 구역마다 O 단위마다 잠금(rhwp가 그 단위를 충실히 다시 쓰지 못하거나, 저장이 거절할 참조를 가지면 `Locked`).
     /// `Locked` 단위는 고칠 수 없고, 병합이 그 단위를 R1 단위로 바꾸거나 빼려 하면 `Locked`로 거절한다.
@@ -67,6 +68,8 @@ pub struct PreserveBase {
     pub options: CaptureOptions,
     /// 구역마다 문단 단위 수(hwp: 앞쪽 PARA_HEADER 단위, hwpx: 모든 단위). 문단 번호 `i < paras[k]`가 단위 `i`다.
     pub paras: Vec<usize>,
+    /// 새 글꼴을 넣어도 저장이 받는가(hwp는 늘 참, hwpx는 `hwpx_header::font_addable`). 거짓이면 모양 명령이 거절한다.
+    pub font_addable: bool,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -110,12 +113,12 @@ impl PreserveBase {
         let orig_sha256: [u8; 32] = Sha256::digest(&orig[..]).into();
         let o = orig.clone();
         let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
-            BaseFormat::Hwp => hwp::capture(&o, r0, model, opt),
-            BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt),
+            BaseFormat::Hwp => hwp::capture(&o, r0, model, opt).map(|c| (c, true)),
+            BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt).map(|c| (c, hwpx_header::font_addable(&o, r0))),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
-        let Captured { sections, docinfo_r0, locks, paras } = captured;
-        Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0, locks, options: opt, paras })
+        let (Captured { sections, docinfo_r0, locks, paras }, font_addable) = captured;
+        Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0, locks, options: opt, paras, font_addable })
     }
 
     /// 구역 `section`의 원본 문단 `para`의 잠금. 모르는 번호(구역·문단 밖)는 `&UnitLock::Locked`.
@@ -209,7 +212,12 @@ pub struct MergeReport {
     pub inner: u32,
     /// R1에만 있어 출력에 더한 묶음 항목(hwpx: 새 그림 바이트, 출력 zip 경로). 이것은 `dropped_streams`에 넣지 않는다.
     pub added_items: Vec<String>,
+    /// hwpx 머리에 덧붙인 요소: (표, 개수). 표는 `charPr`·`paraPr`·`font#{언어}`.
+    pub header_appended: Vec<(String, u32)>,
 }
+
+/// hwpx 머리(header.xml)에서 끝에 덧붙기를 받는 표(M3d). M3e가 `borderFill`을 더한다.
+pub const HEADER_APPEND_M3D: &[&str] = &["charPr", "paraPr", "font"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreserveError {
