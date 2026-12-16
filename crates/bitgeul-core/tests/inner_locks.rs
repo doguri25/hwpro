@@ -1,17 +1,22 @@
 //! M3a 단위 안 잠금: 단위 나무와 모형 순번 짝(T2), 기준의 단위 안 지도(T3).
 #![cfg(feature = "testkit")]
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::ops::Range;
+use std::sync::Arc;
 
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain, section_names, unit_slices};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, pair, same_shape, Item, Kind, Node};
-use bitgeul_core::preserve::{CtrlShape, ModelShape, ParaShape};
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::{
+    BaseFormat, CaptureOptions, CtrlShape, ModelShape, Need, ParaShape, PreserveBase, UnitLock,
+};
+use bitgeul_core::protocol::CellStep;
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, caption_table_fixture, cell_object_fixture, edit_fixture, edit_fixture_hwpx,
-    hwp_fixture, hwpx_fixture, locked_hwp_fixture, locked_hwpx_fixture, object_fixture, refuse_fixture,
-    EditFixture, ObjectKind,
+    hwp_fixture, hwpx_fixture, inner_hwp_fixture, inner_hwpx_fixture, locked_hwp_fixture, locked_hwpx_fixture,
+    long_table_fixture, object_fixture, refuse_fixture, EditFixture, ObjectKind, LONG_TABLE_ROWS,
 };
 use rhwp::DocumentCore;
 
@@ -357,4 +362,216 @@ fn every_fixture_unit_tree_covers_bytes() {
         }
     }
     assert!(count > 50, "본 단위 수 {count}");
+}
+
+// ---- T3: 기준의 단위 안 지도 ----
+
+fn on() -> CaptureOptions {
+    CaptureOptions { inner: true, top_text: false, ext_payload: false }
+}
+
+fn step(control: u32, cell: u32, para: u32) -> CellStep {
+    CellStep { control, cell, para }
+}
+
+/// 열어 `opt`로 기준을 만든다(문단이 모두 잠긴 문서도 기준을 돌려받게 잠김 검사를 건너뛴다).
+fn base_with(o: &[u8], opt: CaptureOptions) -> Arc<PreserveBase> {
+    let mut e = DocEngine::open(o).expect("열기");
+    e.set_capture_options_for_test(opt);
+    e.force_skip_locks_for_test();
+    e.ensure_base_for_test().expect("기준")
+}
+
+fn base_on(o: &[u8]) -> Arc<PreserveBase> {
+    base_with(o, on())
+}
+
+/// `inner_*_fixture`를 `on()`으로 본 기준: 표 단위만 Inner, 칸4만 참으로 잠김, 안쪽 표 머리가 달라 그 품은 문단은
+/// 통째가 아님, 뿌리 글은 ② 꺼짐이라 잠김.
+fn assert_inner_fixture(b: &PreserveBase, what: &str) {
+    assert!(matches!(b.unit_lock(0, 1), UnitLock::Inner(_)), "{what}: 단위 1 Inner, {b:?}");
+    assert!(b.unit_open(0, 0) && b.unit_open(0, 2), "{what}: 표 밖 문단은 Open");
+    assert!(!b.unit_open(0, 1), "{what}");
+    assert!(!b.lock_at(0, 1, &[step(0, 0, 0)], Need::Text), "{what}: 칸1");
+    assert!(!b.lock_at(0, 1, &[step(0, 0, 0)], Need::Whole), "{what}: 칸1 통째");
+    for c in [1, 2] {
+        assert!(!b.lock_at(0, 1, &[step(0, c, 0)], Need::Text), "{what}: 칸{}", c + 1);
+    }
+    assert!(!b.lock_at(0, 1, &[step(0, 0, 2)], Need::Text), "{what}: 칸 0 빈 문단");
+    assert!(b.lock_at(0, 1, &[step(0, 3, 0)], Need::Text), "{what}: 칸4는 참으로 잠김");
+    assert!(b.lock_at(0, 1, &[step(0, 3, 0)], Need::Whole), "{what}: 칸4 통째");
+    assert!(!b.lock_at(0, 1, &[step(0, 0, 1), step(0, 0, 0)], Need::Text), "{what}: 안칸(겹친 표)");
+    assert!(b.lock_at(0, 1, &[step(0, 0, 1)], Need::Whole), "{what}: 안쪽 표 머리가 달라 통째는 아님");
+    assert!(!b.lock_at(0, 1, &[step(0, 0, 1)], Need::Text), "{what}: 안쪽 표를 품은 문단의 글");
+    assert!(b.lock_at(0, 1, &[], Need::Text), "{what}: ② 꺼짐");
+    assert!(b.lock_at(0, 1, &[], Need::Whole), "{what}: 뿌리는 통째가 아님");
+    assert!(b.lock_at(0, 1, &[step(0, 4, 0)], Need::Text), "{what}: 범위 밖 칸");
+    assert!(b.lock_at(0, 1, &[step(1, 0, 0)], Need::Text), "{what}: 없는 컨트롤");
+    assert!(b.inner_r0_bytes() > 0, "{what}");
+    assert!(!b.all_locked(), "{what}");
+}
+
+#[test]
+fn inner_hwp_fixture_is_inner() {
+    let b = base_on(&inner_hwp_fixture());
+    assert_inner_fixture(&b, "hwp");
+    // hwp Inner.r0은 풀린 R0' 단위 바이트: 나무가 서고 단위 1의 모양이다.
+    let UnitLock::Inner(u) = b.unit_lock(0, 1) else { unreachable!() };
+    let t = hwp_tree(&u.r0).expect("R0' 단위 나무");
+    assert!(t.children().next().is_some_and(Node::is_table));
+}
+
+#[test]
+fn inner_hwpx_fixture_is_inner() {
+    let b = base_on(&inner_hwpx_fixture());
+    assert_inner_fixture(&b, "hwpx");
+    // hwpx Inner.r0은 O 꼴로 고친 R0' 단위 XML(O와 같은 접두어 `hp:`).
+    let UnitLock::Inner(u) = b.unit_lock(0, 1) else { unreachable!() };
+    let x = std::str::from_utf8(&u.r0).expect("UTF-8");
+    assert!(x.starts_with("<hp:p ") && x.contains("칸4"));
+    assert!(hwpx_tree(x).is_some());
+}
+
+#[test]
+fn inner_off_is_m2() {
+    for (what, o) in [("hwp", inner_hwp_fixture()), ("hwpx", inner_hwpx_fixture())] {
+        let b = base_with(&o, CaptureOptions::OFF);
+        assert!(matches!(b.unit_lock(0, 1), UnitLock::Locked), "{what}");
+        assert!(b.unit_open(0, 0) && b.unit_open(0, 2), "{what}");
+        for c in 0..4 {
+            assert!(b.lock_at(0, 1, &[step(0, c, 0)], Need::Text), "{what}: 칸 {c}");
+        }
+        assert!(b.lock_at(0, 1, &[step(0, 0, 1), step(0, 0, 0)], Need::Text), "{what}: 안칸");
+        assert_eq!(b.inner_r0_bytes(), 0, "{what}");
+    }
+}
+
+/// `xmlns:hc`의 URI를 바꾼 그림 hwpx(`hwpx_save.rs`의 `hwpx_missing_namespace_in_original_is_refused`와 같은 손질).
+fn picture_hwpx_without_core_ns() -> Vec<u8> {
+    let core = "http://www.hancom.co.kr/hwpml/2011/core";
+    let o = DocumentCore::from_bytes(&object_fixture(ObjectKind::Picture)).expect("열기").export_hwpx_native().expect("hwpx");
+    let paths = section_paths(&o).expect("구역 경로");
+    let mut z = zip::ZipArchive::new(Cursor::new(&o[..])).expect("zip");
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let name = z.by_index_raw(i).expect("항목").name().expect("이름").into_owned();
+        if !paths.iter().any(|p| p.trim_start_matches('/') == name) {
+            w.raw_copy_file(z.by_index_raw(i).expect("항목")).expect("옮기기");
+            continue;
+        }
+        let mut x = String::new();
+        z.by_index(i).expect("구역").read_to_string(&mut x).expect("구역 읽기");
+        assert!(x.contains(&format!("xmlns:hc=\"{core}\"")), "시험 준비: hc 선언");
+        let x = x.replace(&format!("xmlns:hc=\"{core}\""), "xmlns:hc=\"urn:x-other\"");
+        w.start_file(name, zip::write::SimpleFileOptions::default()).expect("구역 쓰기");
+        w.write_all(x.as_bytes()).expect("구역 쓰기");
+    }
+    w.finish().expect("zip 쓰기").into_inner()
+}
+
+#[test]
+fn testkit_locked_fixtures_stay_locked() {
+    for (what, o) in [("hwp", locked_hwp_fixture()), ("hwpx", locked_hwpx_fixture())] {
+        let b = base_on(&o);
+        assert!(matches!(b.unit_lock(0, 1), UnitLock::Locked), "{what}: 최상위 문단 자기 부분이 달라 열 칸 문단이 없음");
+        assert!(b.unit_open(0, 0), "{what}");
+        assert_eq!(b.inner_r0_bytes(), 0, "{what}");
+    }
+    assert!(base_on(&all_locked_hwpx_fixture()).all_locked());
+    let b = base_on(&picture_hwpx_without_core_ns());
+    assert!(matches!(b.unit_lock(0, 1), UnitLock::Locked), "그림 단위: 조각 고치기 실패");
+    assert!(b.unit_open(0, 0));
+}
+
+#[test]
+fn caption_table_cells_are_open() {
+    for hwpx in [false, true] {
+        let b = base_on(&caption_table_fixture(hwpx));
+        match b.unit_lock(0, 1) {
+            UnitLock::Open => {}
+            UnitLock::Inner(_) => {
+                for c in 0..4 {
+                    assert!(!b.lock_at(0, 1, &[step(0, c, 0)], Need::Text), "hwpx={hwpx}: 칸 {c}");
+                }
+            }
+            UnitLock::Locked => panic!("hwpx={hwpx}: 캡션 표 단위가 잠김"),
+        }
+    }
+}
+
+#[test]
+fn open_units_are_unchanged_by_inner() {
+    let docs = [
+        ("hwp_fixture(2)", hwp_fixture(2)),
+        ("hwpx_fixture(2)", hwpx_fixture(2)),
+        ("edit_fixture(Table)", edit_fixture(EditFixture::Table)),
+        ("edit_fixture_hwpx(Table)", edit_fixture_hwpx(EditFixture::Table)),
+    ];
+    for (what, o) in docs {
+        let a = base_on(&o);
+        let b = base_with(&o, CaptureOptions::OFF);
+        assert_eq!(a.locks, b.locks, "{what}");
+        assert!(a.locks.iter().flatten().all(|l| matches!(l, UnitLock::Open)), "{what}: 모두 Open");
+        assert_eq!(a.options, on());
+        assert_eq!(b.options, CaptureOptions::OFF);
+    }
+}
+
+#[test]
+fn model_mismatch_locks_table() {
+    for (fmt, o) in [(BaseFormat::Hwp, inner_hwp_fixture()), (BaseFormat::Hwpx, inner_hwpx_fixture())] {
+        let mut e = DocEngine::open(&o).expect("열기");
+        e.keep_r0_for_test();
+        e.set_capture_options_for_test(on());
+        let good = e.ensure_base_for_test().expect("기준");
+        assert!(matches!(good.unit_lock(0, 1), UnitLock::Inner(_)), "{fmt:?}: 시험 준비");
+        let r0 = e.r0_for_test().expect("R0'").to_vec();
+        let model = ModelShape::of(e.core_for_test());
+        let orig: Arc<[u8]> = Arc::from(&o[..]);
+
+        let same = PreserveBase::capture_with(fmt, orig.clone(), &r0, Some(&model), on()).expect("기준");
+        assert_eq!(same.locks, good.locks, "{fmt:?}: 같은 입력이면 같은 지도");
+
+        // 표 칸 수를 하나 줄인 모형 → 짝 없음 → 열린 글 없음 → Locked.
+        let mut fewer = model.clone();
+        match fewer.sections[0][1].controls.get_mut(0) {
+            Some(CtrlShape::Table { cells }) => {
+                cells.pop();
+            }
+            _ => panic!("{fmt:?}: 문단 1 컨트롤 0이 표가 아님"),
+        }
+        let b = PreserveBase::capture_with(fmt, orig.clone(), &r0, Some(&fewer), on()).expect("기준");
+        assert!(matches!(b.unit_lock(0, 1), UnitLock::Locked), "{fmt:?}: 칸 수가 다른 모형");
+        assert!(b.lock_at(0, 1, &[step(0, 0, 0)], Need::Text), "{fmt:?}");
+        assert!(b.unit_open(0, 0) && b.unit_open(0, 2), "{fmt:?}");
+
+        // 모형이 없으면 짝을 못 지어 Inner가 생기지 않는다.
+        let b = PreserveBase::capture_with(fmt, orig.clone(), &r0, None, on()).expect("기준");
+        assert!(matches!(b.unit_lock(0, 1), UnitLock::Locked), "{fmt:?}: 모형 없음");
+        assert_eq!(b.inner_r0_bytes(), 0);
+
+        // 구역·문단이 모자란 모형도 패닉 없이 Locked.
+        let b = PreserveBase::capture_with(fmt, orig, &r0, Some(&ModelShape::default()), on()).expect("기준");
+        assert!(matches!(b.unit_lock(0, 1), UnitLock::Locked), "{fmt:?}: 빈 모형");
+    }
+}
+
+#[test]
+fn long_table_fixture_spans_pages() {
+    for hwpx in [false, true] {
+        let o = long_table_fixture(hwpx);
+        let e = DocEngine::open(&o).expect("열기");
+        assert!(e.page_count() >= 2, "hwpx={hwpx}: 쪽 수 {}", e.page_count());
+        let cells = &e.core_for_test().document().sections[0].paragraphs[1].controls;
+        let Some(rhwp::model::control::Control::Table(t)) = cells.first() else { panic!("표 문단") };
+        let rows = usize::from(LONG_TABLE_ROWS);
+        assert_eq!(t.cells.len(), rows * 2, "hwpx={hwpx}");
+        assert_eq!(t.cells[rows * 2 - 1].paragraphs[0].text, format!("행{rows}-2"), "hwpx={hwpx}");
+        let b = base_on(&o);
+        assert!(matches!(b.unit_lock(0, 1), UnitLock::Inner(_)), "hwpx={hwpx}: {b:?}");
+        for c in [0, 1, rows as u32, rows as u32 * 2 - 1] {
+            assert!(!b.lock_at(0, 1, &[step(0, c, 0)], Need::Text), "hwpx={hwpx}: 칸 {c}");
+        }
+        assert!(b.lock_at(0, 1, &[], Need::Text), "hwpx={hwpx}");
+    }
 }

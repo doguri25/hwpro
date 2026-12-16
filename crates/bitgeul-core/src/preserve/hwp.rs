@@ -10,9 +10,12 @@ use std::io::{Cursor, Read, Write};
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, graft_layout, header_attr, parse_recs,
     plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER,
+    TAG_PARA_LINE_SEG,
 };
+use super::locks::root_lock;
+use super::tree::{hwp_tree, Node};
 use super::{
-    inner_hwp, Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions,
+    inner_hwp, CaptureOptions, Captured, InnerUnit, ModelShape, ParaShape, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions,
     UnitAt, UnitHash, UnitLock,
 };
 use crate::engine::journal::EditJournal;
@@ -50,7 +53,14 @@ pub(crate) fn precheck(orig: &[u8]) -> Result<(), PreserveError> {
 
 /// O·R0' 바이트 → 기준(구역마다 R0' 단위 해시, 풀린 R0' DocInfo, O 단위마다 잠김, 문단 단위 수).
 /// 잠김: O 단위와 R0' 단위가 전체 해시로도, 줄 배치를 뺀 해시로도 다르다(rhwp가 그 단위를 충실히 다시 쓰지 못함).
-pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError> {
+/// 그런 문단 단위는 `opt.inner`이고 `model`(R0'를 만든 모형의 모양)이 있으면 단위 안 지도를 만들어 본다
+/// (`inner_lock`, 열 칸 문단이 있으면 `Inner`). 지도를 못 만들면 그 단위만 잠김이다.
+pub(crate) fn capture(
+    orig: &[u8],
+    r0: &[u8],
+    model: Option<&ModelShape>,
+    opt: CaptureOptions,
+) -> Result<Captured, PreserveError> {
     let s = cfb_streams(r0)?;
     let comp = compressed(&s)?;
     let docinfo = plain(&s, "/DocInfo", comp)?;
@@ -77,15 +87,65 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
             return Err(PreserveError::UnitCount { section: k as u32 });
         }
         let mut locks = Vec::with_capacity(uo.len());
-        for (u, h) in uo.iter().zip(&hashes) {
-            let ho = unit_hash(&ob[u.start..u.end])?;
-            locks.push(if ho.full != h.full && ho.masked != h.masked { UnitLock::Locked } else { UnitLock::Open });
+        for (i, ((u, v), h)) in uo.iter().zip(&ur).zip(&hashes).enumerate() {
+            let (ou, ru) = (&ob[u.start..u.end], &b[v.start..v.end]);
+            let ho = unit_hash(ou)?;
+            if ho.full == h.full || ho.masked == h.masked {
+                locks.push(UnitLock::Open);
+                continue;
+            }
+            // 문단 단위만 모형 문단과 짝이 있다(뒤쪽 문단 아닌 단위는 늘 잠김).
+            let shape = model.filter(|_| opt.inner && i < paras).and_then(|m| m.sections.get(k)?.get(i));
+            locks.push(shape.and_then(|m| inner_lock(ou, ru, m, opt)).unwrap_or(UnitLock::Locked));
         }
         out.sections.push(hashes);
         out.locks.push(locks);
         out.paras.push(paras);
     }
     Ok(out)
+}
+
+/// O 단위 `o`와 R0' 단위 `r`(풀린 레코드 바이트)의 단위 안 지도. 두 나무를 세울 수 없거나 모양이 다르거나
+/// 열린 글이 없으면 `None`. 자기 부분·하위 나무 비교는 줄 배치를 가린다(`masked`).
+fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Option<UnitLock> {
+    let (to, tb) = (hwp_tree(o)?, hwp_tree(r)?);
+    let mut eq = |x: &Node, y: &Node| {
+        let own = |n: &Node, u: &[u8]| -> Option<Vec<MaskedRec>> {
+            let mut v = Vec::new();
+            for rg in n.own() {
+                v.extend(masked(u.get(rg.clone())?)?);
+            }
+            Some(v)
+        };
+        let text = matches!((own(x, o), own(y, r)), (Some(a), Some(b)) if a == b);
+        let whole = text
+            && matches!((o.get(x.span()).and_then(masked), r.get(y.span()).and_then(masked)), (Some(a), Some(b)) if a == b);
+        (text, whole)
+    };
+    let root = root_lock(&to, &tb, model, opt, &mut eq)?;
+    Some(UnitLock::Inner(Box::new(InnerUnit { r0: r.into(), root })))
+}
+
+/// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).
+type MaskedRec = (u16, u16, Vec<u8>);
+
+/// 레코드 열을 줄 배치를 가려 읽는다: PARA_LINE_SEG는 빼고 PARA_HEADER 몸 16..18(줄 수)은 0으로 본다
+/// (`unit_hash`의 masked와 같은 가림). 레코드를 못 풀면 `None`.
+fn masked(b: &[u8]) -> Option<Vec<MaskedRec>> {
+    let recs = parse_recs(b).ok()?;
+    Some(
+        recs.iter()
+            .filter(|x| x.tag != TAG_PARA_LINE_SEG)
+            .map(|x| {
+                let mut body = b[x.body..x.end].to_vec();
+                if x.tag == TAG_PARA_HEADER && body.len() >= 18 {
+                    body[16] = 0;
+                    body[17] = 0;
+                }
+                (x.tag, x.level, body)
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn merge(
