@@ -317,6 +317,7 @@ fn save_states_match_json() {
         (NotEditableReason::Distribution, "DISTRIBUTION", "배포용 문서라 고칠 수 없습니다."),
         (NotEditableReason::OldFormat, "OLD_FORMAT", "이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다."),
         (NotEditableReason::HwpxNotReady, "HWPX_NOT_READY", "hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다."),
+        (NotEditableReason::NotPreservable, "NOT_PRESERVABLE", "이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다."),
     ];
     for (r, name, text) in not_editable {
         assert_eq!(serde_json::to_value(r).unwrap(), name);

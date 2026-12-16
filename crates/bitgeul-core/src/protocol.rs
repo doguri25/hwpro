@@ -399,6 +399,8 @@ pub enum NotEditableReason {
     Distribution,
     OldFormat,
     HwpxNotReady,
+    /// 열 때 검사(`preserve::precheck`)에서 원본 보존 저장의 입력이 될 수 없다고 본 문서.
+    NotPreservable,
 }
 
 /// 저장 상태. `Saved` 저장됨(고친 것 없음 포함), `Pending` 고치는 중(저장 대기), `Saving` 저장 중,
@@ -438,6 +440,9 @@ pub fn not_editable_message(r: NotEditableReason) -> &'static str {
         }
         NotEditableReason::HwpxNotReady => {
             "hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다."
+        }
+        NotEditableReason::NotPreservable => {
+            "이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다."
         }
     }
 }

@@ -1,0 +1,1059 @@
+//! HWPX(zip + XML) 보존 병합(계획서 Task 10, 조사 3절).
+//!
+//! 보존 단위는 구역 XML(`Contents/sectionN.xml`)의 최상위 `<hp:p>` 요소 하나다(표·글상자 안 문단은 그 안에 든다).
+//! 규칙은 HWP와 같다: R1 단위의 해시가 R0' 단위와 같으면 O 단위, 줄 배치(`<hp:linesegarray>`)만 다르면 O 단위에
+//! R1의 줄 배치를 끼움, 아니면 R1 단위. 구역 XML은 O의 첫 단위 앞·끝 단위 뒤를 그대로 둔다.
+//! 출력 zip은 O의 항목을 원래 순서·압축 그대로 `raw_copy_file`로 옮기고, 다시 짠 구역 XML만 원래 압축 방식으로 쓴다.
+//! R1에만 있는 항목(`META-INF/rhwp-*` 등)은 버린다. 머리 정보(`Contents/header.xml`)는 늘 O 것이고,
+//! R1의 것이 R0'와 다르면(서식이 바뀜) `HeaderChanged`로 거절한다.
+//!
+//! rhwp는 `<hp:p id="…">`를 문서 전체 일련번호로 다시 매기므로(나누기 한 번이면 뒤 문단 번호가 모두 밀린다)
+//! 단위 해시는 문단 `id` 값을 보지 않는다. 문단 `id`는 내용이 아니고 한컴 문서에서도 겹친다.
+//!
+//! R1에서 가져오는 조각(고친 단위, 이식한 줄 배치)은 O에 맞게 고쳐 넣고, 확신이 서지 않으면 거절한다:
+//! - 이름공간 접두어는 O 구역 뿌리에서 같은 URI의 접두어로 바꾼다(한컴 문서는 `hp` 대신 `ns1` 등을 쓰기도 한다).
+//!   그런 접두어가 없거나 조각 안에 이름공간 선언이 있으면 거절.
+//! - 묶음 항목 참조(`binaryItemIDRef`, 바탕쪽 `idRef`)는 R1에서 가리키는 바이트와 같은 바이트의 O 항목 id로 바꾼다
+//!   (rhwp는 `image{n}`으로 다시 매긴다). 그런 항목이 없으면 거절. 경로 참조(`chartIDRef`)는 O와 R1 바이트가 같아야 한다.
+//! - 머리 정보 참조(`charPrIDRef` 등)의 표는 O와 R1에서 `id` 열이 같거나, rhwp가 O 요소를 `id` 자리에 놓은 것이
+//!   확실하고(O에 빈 번호가 있어 R1이 그 자리를 메운 경우) 쓰는 번호가 O에 있어야 한다.
+//! - 문서 안 교차 참조(누름틀 `fieldBegin id`·`beginIDRef`, 글상자 연결 등)는 바뀐 O 단위에 있던 값만 쓴다.
+//! - 바뀐 O 단위에 변경 추적 표지가 없다.
+//!
+//! 문단 사이 O 원문은 빈칸과 주석만 허용하고, 원본에서 이웃한 두 단위 사이면 그대로 둔다.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{Cursor, Read, Write};
+use std::ops::Range;
+
+use sha2::{Digest, Sha256};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+use super::{EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitHash};
+use crate::engine::journal::EditJournal;
+
+pub const HEADER_XML: &str = "Contents/header.xml";
+pub const CONTENT_HPF: &str = "Contents/content.hpf";
+/// 문단 이름공간(OWPML 2011).
+pub const NS_PARAGRAPH: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
+/// 묶음 항목 하나를 읽는 상한(zip 폭탄 막이). rhwp가 여는 문서는 이보다 훨씬 작다.
+const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+/// 구역 뿌리 요소를 찾으려고 읽는 앞부분 상한(열 때 검사).
+const ROOT_PEEK_BYTES: u64 = 256 * 1024;
+
+/// 머리 정보 참조 속성 → 머리 정보에서 그 `id`가 붙는 요소(접두어 없는 이름).
+const HEADER_REFS: &[(&str, &str)] = &[
+    ("charPrIDRef", "charPr"),
+    ("paraPrIDRef", "paraPr"),
+    ("styleIDRef", "style"),
+    ("borderFillIDRef", "borderFill"),
+    ("tabPrIDRef", "tabPr"),
+    ("numberingIDRef", "numbering"),
+    ("outlineShapeIDRef", "numbering"),
+    ("bulletIDRef", "bullet"),
+    ("memoShapeIDRef", "memoPr"),
+];
+/// 묶음 항목을 매니페스트 `id`로 가리키는 속성.
+const MANIFEST_REFS: &[&str] = &["binaryItemIDRef", "idRef"];
+/// 묶음 항목을 경로로 가리키는 속성.
+const PATH_REFS: &[&str] = &["chartIDRef"];
+/// 변경 추적 표지(요소 이름, 접두어 없이).
+const TRACK_MARKS: &[&str] = &["insertBegin", "insertEnd", "deleteBegin", "deleteEnd"];
+
+fn perr(s: impl Into<String>) -> PreserveError {
+    PreserveError::Parse(s.into())
+}
+
+// ---- XML 훑기(요소 경계만 본다. 해석기가 아니다) ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagKind {
+    Open,
+    Close,
+    Empty,
+}
+
+/// 태그 하나: 원문 `[start, end)`(`<`부터 `>`까지), 이름 `[start+1|2, name_end)`.
+#[derive(Debug, Clone, Copy)]
+struct Tag {
+    start: usize,
+    end: usize,
+    name: (usize, usize),
+    kind: TagKind,
+}
+
+impl Tag {
+    fn name<'a>(&self, x: &'a str) -> &'a str {
+        &x[self.name.0..self.name.1]
+    }
+}
+
+fn find_from(x: &str, from: usize, pat: &str) -> Result<usize, PreserveError> {
+    x.get(from..)
+        .and_then(|r| r.find(pat))
+        .map(|p| from + p)
+        .ok_or_else(|| perr(format!("XML: `{pat}`가 닫히지 않음({from})")))
+}
+
+/// 요소 태그들(주석·CDATA·처리 지시·DOCTYPE은 건너뜀). 따옴표 안의 `>`는 태그 끝이 아니다.
+fn scan_tags(x: &str) -> Result<Vec<Tag>, PreserveError> {
+    let b = x.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(p) = memchr(b'<', b, i) {
+        i = p;
+        let rest = &x[i..];
+        if rest.starts_with("<!--") {
+            i = find_from(x, i + 4, "-->")? + 3;
+            continue;
+        }
+        if rest.starts_with("<![CDATA[") {
+            i = find_from(x, i + 9, "]]>")? + 3;
+            continue;
+        }
+        if rest.starts_with("<?") {
+            i = find_from(x, i + 2, "?>")? + 2;
+            continue;
+        }
+        if rest.starts_with("<!") {
+            i = find_from(x, i + 2, ">")? + 1;
+            continue;
+        }
+        let close = rest.starts_with("</");
+        let name_start = i + if close { 2 } else { 1 };
+        let mut j = name_start;
+        while j < b.len() && !b[j].is_ascii_whitespace() && b[j] != b'>' && b[j] != b'/' {
+            j += 1;
+        }
+        if j == name_start {
+            return Err(perr(format!("XML: 이름 없는 태그({i})")));
+        }
+        let name = (name_start, j);
+        let mut quote: Option<u8> = None;
+        while j < b.len() {
+            match (quote, b[j]) {
+                (None, b'"' | b'\'') => quote = Some(b[j]),
+                (Some(q), c) if c == q => quote = None,
+                (None, b'>') => break,
+                _ => {}
+            }
+            j += 1;
+        }
+        if j >= b.len() {
+            return Err(perr(format!("XML: 태그가 닫히지 않음({i})")));
+        }
+        let kind = if close {
+            TagKind::Close
+        } else if b[j - 1] == b'/' {
+            TagKind::Empty
+        } else {
+            TagKind::Open
+        };
+        out.push(Tag { start: i, end: j + 1, name, kind });
+        i = j + 1;
+    }
+    Ok(out)
+}
+
+fn memchr(c: u8, b: &[u8], from: usize) -> Option<usize> {
+    b.get(from..)?.iter().position(|x| *x == c).map(|p| from + p)
+}
+
+/// 태그 안 속성들: (이름 범위, 값 범위). 범위는 `x` 기준.
+fn attr_spans(x: &str, t: &Tag) -> Vec<(Range<usize>, Range<usize>)> {
+    let b = x.as_bytes();
+    let mut out = Vec::new();
+    let mut i = t.name.1;
+    let end = t.end - 1;
+    while i < end {
+        while i < end && (b[i].is_ascii_whitespace() || b[i] == b'/') {
+            i += 1;
+        }
+        let ns = i;
+        while i < end && b[i] != b'=' && !b[i].is_ascii_whitespace() && b[i] != b'/' {
+            i += 1;
+        }
+        if ns == i {
+            break;
+        }
+        let name = ns..i;
+        while i < end && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end || b[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < end && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end || (b[i] != b'"' && b[i] != b'\'') {
+            break;
+        }
+        let q = b[i];
+        let vs = i + 1;
+        let Some(ve) = memchr(q, &b[..end], vs) else { break };
+        out.push((name, vs..ve));
+        i = ve + 1;
+    }
+    out
+}
+
+/// 태그 안 속성들: (이름, 값 범위). 범위는 `x` 기준.
+fn attrs(x: &str, t: &Tag) -> Vec<(String, Range<usize>)> {
+    attr_spans(x, t).into_iter().map(|(n, v)| (x[n].to_string(), v)).collect()
+}
+
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+fn prefix(name: &str) -> Option<&str> {
+    name.split_once(':').map(|(p, _)| p)
+}
+
+/// 첫 요소(뿌리)의 이름공간 선언: 접두어 → URI. 뿌리 태그까지만 훑으므로 뒤가 잘린 앞부분에도 쓴다.
+fn root_namespaces(x: &str) -> Result<BTreeMap<String, String>, PreserveError> {
+    let mut from = 0usize;
+    let p = loop {
+        let p = memchr(b'<', x.as_bytes(), from).ok_or_else(|| perr("XML: 뿌리 요소가 없음"))?;
+        let rest = &x[p..];
+        from = if rest.starts_with("<!--") {
+            find_from(x, p + 4, "-->")? + 3
+        } else if rest.starts_with("<?") {
+            find_from(x, p + 2, "?>")? + 2
+        } else if rest.starts_with("<!") {
+            find_from(x, p + 2, ">")? + 1
+        } else {
+            break p;
+        };
+    };
+    let head = &x[..root_tag_end(x, p)?];
+    let tags = scan_tags(head)?;
+    let root = tags.iter().find(|t| t.kind != TagKind::Close).ok_or_else(|| perr("XML: 뿌리 요소가 없음"))?;
+    Ok(attrs(head, root)
+        .into_iter()
+        .filter_map(|(n, v)| n.strip_prefix("xmlns:").map(|p| (p.to_string(), head[v].to_string())))
+        .collect())
+}
+
+fn root_tag_end(x: &str, p: usize) -> Result<usize, PreserveError> {
+    let b = x.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (j, c) in b.iter().enumerate().skip(p) {
+        match (quote, *c) {
+            (None, b'"' | b'\'') => quote = Some(*c),
+            (Some(q), c) if c == q => quote = None,
+            (None, b'>') => return Ok(j + 1),
+            _ => {}
+        }
+    }
+    Err(perr("XML: 뿌리 태그가 닫히지 않음"))
+}
+
+/// 구역 XML의 문단 요소 이름(`hp:p`의 `hp` 자리는 문서마다 다를 수 있다).
+fn para_prefix(ns: &BTreeMap<String, String>) -> Result<String, PreserveError> {
+    ns.iter()
+        .find(|(_, uri)| uri.as_str() == NS_PARAGRAPH)
+        .map(|(p, _)| p.clone())
+        .ok_or_else(|| perr("구역 XML에 문단 이름공간 접두어가 없음"))
+}
+
+/// 구역 XML 뿌리에 선언된 문단 이름공간 접두어(보통 `hp`).
+pub fn section_prefix(x: &str) -> Result<String, PreserveError> {
+    para_prefix(&root_namespaces(x)?)
+}
+
+/// content.hpf가 가리키는 구역 XML 경로들(rhwp가 읽는 순서).
+pub fn section_paths(hwpx: &[u8]) -> Result<Vec<String>, PreserveError> {
+    Ok(package(&mut open_zip(hwpx)?)?.sections)
+}
+
+/// 최상위 문단 단위들의 `[start, end)`. 문단 이름은 `{pfx}:p`.
+pub fn top_units(x: &str, pfx: &str) -> Result<Vec<Range<usize>>, PreserveError> {
+    let p_name = format!("{pfx}:p");
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for t in scan_tags(x)? {
+        if t.name(x) != p_name {
+            continue;
+        }
+        match t.kind {
+            TagKind::Open => {
+                if depth == 0 {
+                    start = t.start;
+                }
+                depth += 1;
+            }
+            TagKind::Empty => {
+                if depth == 0 {
+                    out.push(t.start..t.end);
+                }
+            }
+            TagKind::Close => {
+                depth = depth.checked_sub(1).ok_or_else(|| perr("XML: 짝 없는 문단 닫힘"))?;
+                if depth == 0 {
+                    out.push(start..t.end);
+                }
+            }
+        }
+    }
+    if depth != 0 {
+        return Err(perr("XML: 문단이 닫히지 않음"));
+    }
+    Ok(out)
+}
+
+/// 단위 안 줄 배치 요소(`{pfx}:linesegarray`)들의 범위.
+fn lineseg_spans(u: &str, tags: &[Tag], pfx: &str) -> Result<Vec<Range<usize>>, PreserveError> {
+    let name = format!("{pfx}:linesegarray");
+    let mut out = Vec::new();
+    let mut open: Option<usize> = None;
+    for t in tags.iter().filter(|t| t.name(u) == name) {
+        match (t.kind, open) {
+            (TagKind::Empty, None) => out.push(t.start..t.end),
+            (TagKind::Open, None) => open = Some(t.start),
+            (TagKind::Close, Some(s)) => {
+                out.push(s..t.end);
+                open = None;
+            }
+            _ => return Err(perr("XML: 줄 배치 요소가 겹치거나 짝이 없음")),
+        }
+    }
+    if open.is_some() {
+        return Err(perr("XML: 줄 배치 요소가 닫히지 않음"));
+    }
+    Ok(out)
+}
+
+/// 문단 시작 태그들의 `id` 값 범위.
+fn para_id_spans(u: &str, tags: &[Tag], pfx: &str) -> Vec<Range<usize>> {
+    let name = format!("{pfx}:p");
+    tags.iter()
+        .filter(|t| t.kind != TagKind::Close && t.name(u) == name)
+        .filter_map(|t| attrs(u, t).into_iter().find(|(n, _)| n == "id").map(|(_, r)| r))
+        .collect()
+}
+
+/// 이어진 두 글자 묶음(`<hp:run …>`)의 시작 태그가 글자 그대로 같으면 그 경계(`</hp:run><hp:run …>`) 범위.
+/// rhwp는 나눈 문단을 다시 합쳐도 묶음을 둘로 둔다(같은 글자 모양이 이어짐). 뜻은 한 묶음과 같다.
+fn run_seams(u: &str, tags: &[Tag], pfx: &str) -> Vec<Range<usize>> {
+    let name = format!("{pfx}:run");
+    let mut out = Vec::new();
+    let mut open_text: Option<&str> = None;
+    for (i, t) in tags.iter().enumerate() {
+        if t.name(u) != name {
+            continue;
+        }
+        match t.kind {
+            TagKind::Open => open_text = Some(&u[t.start..t.end]),
+            TagKind::Empty => open_text = None,
+            TagKind::Close => {
+                if let (Some(next), Some(prev)) = (tags.get(i + 1), open_text) {
+                    let same = next.kind == TagKind::Open
+                        && next.name(u) == name
+                        && next.start == t.end
+                        && &u[next.start..next.end] == prev;
+                    if same {
+                        out.push(t.start..next.end);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `skip` 범위(정렬, 겹치지 않음)를 뺀 글에서 이어진 글 조각 경계(`</hp:t><hp:t>`)를 지운 것의 해시.
+fn hash_without(u: &str, skip: &[Range<usize>], pfx: &str) -> [u8; 32] {
+    let mut s = String::with_capacity(u.len());
+    let mut at = 0usize;
+    for r in skip {
+        s.push_str(&u[at..r.start]);
+        at = r.end;
+    }
+    s.push_str(&u[at..]);
+    let seam = format!("</{pfx}:t><{pfx}:t>");
+    Sha256::digest(s.replace(&seam, "").as_bytes()).into()
+}
+
+/// 단위 해시. full = 문단 `id` 값과, 뜻이 같은 묶음 경계(같은 시작 태그로 이어진 `<hp:run>`, 이어진 `<hp:t>`)를 뺀 것.
+/// masked = 거기에 줄 배치 요소를 통째로(있고 없음까지) 뺀 것.
+pub fn unit_hash(u: &str, pfx: &str) -> Result<UnitHash, PreserveError> {
+    let tags = scan_tags(u)?;
+    let segs = lineseg_spans(u, &tags, pfx)?;
+    let inside_seg = |r: &Range<usize>| segs.iter().any(|s| s.start <= r.start && r.end <= s.end);
+    let mut plain: Vec<Range<usize>> = para_id_spans(u, &tags, pfx);
+    plain.extend(run_seams(u, &tags, pfx));
+    plain.sort_by_key(|r| r.start);
+    let full = hash_without(u, &plain, pfx);
+    let mut both: Vec<Range<usize>> = plain.into_iter().filter(|r| !inside_seg(r)).collect();
+    both.extend(segs);
+    both.sort_by_key(|r| r.start);
+    Ok(UnitHash { full, masked: hash_without(u, &both, pfx) })
+}
+
+// ---- zip ----
+
+type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+fn open_zip(b: &[u8]) -> Result<Zip<'_>, PreserveError> {
+    ZipArchive::new(Cursor::new(b)).map_err(|e| perr(format!("zip 열기: {e}")))
+}
+
+fn entry_index(z: &Zip<'_>, name: &str) -> Option<usize> {
+    let n = name.trim_start_matches("./").trim_start_matches('/');
+    z.index_for_name(n)
+}
+
+fn read_entry_limited(z: &mut Zip<'_>, name: &str, limit: u64) -> Result<Vec<u8>, PreserveError> {
+    let i = entry_index(z, name).ok_or_else(|| perr(format!("묶음에 {name}가 없음")))?;
+    let f = z.by_index(i).map_err(|e| perr(format!("{name} 열기: {e}")))?;
+    let mut v = Vec::new();
+    let mut f = f.take(limit + 1);
+    f.read_to_end(&mut v).map_err(|e| perr(format!("{name} 읽기: {e}")))?;
+    Ok(v)
+}
+
+fn read_entry(z: &mut Zip<'_>, name: &str) -> Result<Vec<u8>, PreserveError> {
+    let v = read_entry_limited(z, name, MAX_ENTRY_BYTES)?;
+    if v.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(perr(format!("{name}가 너무 큼")));
+    }
+    Ok(v)
+}
+
+fn read_text(z: &mut Zip<'_>, name: &str) -> Result<String, PreserveError> {
+    String::from_utf8(read_entry(z, name)?).map_err(|_| perr(format!("{name}가 UTF-8이 아님")))
+}
+
+/// content.hpf에서 읽은 것: 구역 XML 경로(rhwp가 읽는 순서), 매니페스트 id → 경로.
+struct Package {
+    sections: Vec<String>,
+    items: HashMap<String, String>,
+}
+
+fn package(z: &mut Zip<'_>) -> Result<Package, PreserveError> {
+    let hpf = read_text(z, CONTENT_HPF)?;
+    let info = rhwp::parser::hwpx::content::parse_content_hpf(&hpf)
+        .map_err(|e| perr(format!("content.hpf: {e}")))?;
+    if info.section_files.is_empty() {
+        return Err(perr("content.hpf에 구역이 없음"));
+    }
+    let mut items = HashMap::new();
+    for t in scan_tags(&hpf)? {
+        if t.kind == TagKind::Close || local(t.name(&hpf)) != "item" {
+            continue;
+        }
+        let a = attrs(&hpf, &t);
+        let get = |k: &str| a.iter().find(|(n, _)| n == k).map(|(_, r)| hpf[r.clone()].to_string());
+        if let (Some(id), Some(href)) = (get("id"), get("href")) {
+            items.insert(id, href);
+        }
+    }
+    Ok(Package { sections: info.section_files, items })
+}
+
+// ---- 열 때 검사 ----
+
+/// 원본만 보고 보존 병합의 입력이 될 수 있는지(열 때, 싸게): zip이 열린다, content.hpf에 구역이 있다,
+/// `Contents/header.xml`과 구역 XML 항목이 있다, 구역 XML 뿌리에 문단 이름공간 접두어가 선언돼 있다
+/// (뿌리 태그만 읽고 구역 전체는 풀지 않는다).
+pub(crate) fn precheck(orig: &[u8]) -> Result<(), PreserveError> {
+    let mut z = open_zip(orig)?;
+    let pkg = package(&mut z)?;
+    entry_index(&z, HEADER_XML).ok_or_else(|| perr("header.xml이 없음"))?;
+    for s in &pkg.sections {
+        let head = read_entry_limited(&mut z, s, ROOT_PEEK_BYTES)?;
+        // 잘린 앞부분이라 UTF-8 끝이 깨졌을 수 있다. 뿌리 태그까지만 본다.
+        let text = match std::str::from_utf8(&head) {
+            Ok(t) => t,
+            Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        };
+        para_prefix(&root_namespaces(text)?)?;
+    }
+    Ok(())
+}
+
+// ---- 기준 ----
+
+/// R0' 바이트 → (구역마다 단위 해시, R0'의 header.xml).
+pub(crate) fn capture(r0: &[u8]) -> Result<(Vec<Vec<UnitHash>>, Vec<u8>), PreserveError> {
+    let mut z = open_zip(r0)?;
+    let pkg = package(&mut z)?;
+    let header = read_entry(&mut z, HEADER_XML)?;
+    let mut sections = Vec::with_capacity(pkg.sections.len());
+    for s in &pkg.sections {
+        let x = read_text(&mut z, s)?;
+        let pfx = para_prefix(&root_namespaces(&x)?)?;
+        let hashes = top_units(&x, &pfx)?
+            .into_iter()
+            .map(|r| unit_hash(&x[r], &pfx))
+            .collect::<Result<Vec<_>, _>>()?;
+        sections.push(hashes);
+    }
+    Ok((sections, header))
+}
+
+// ---- 병합 ----
+
+/// 다시 짠 구역 하나에서 R1에서 가져온 조각과 버린 O 단위.
+#[derive(Default)]
+struct Taken {
+    /// 고친 단위(R1, O에 맞게 고친 뒤).
+    rewritten: Vec<String>,
+    /// 출력에 그대로 들지 않은 O 단위.
+    replaced: Vec<String>,
+}
+
+/// R1 조각을 O 안에서 같은 뜻이 되게 고친다: 이름공간 접두어를 O 구역 뿌리에서 같은 URI의 접두어로,
+/// 묶음 항목 id(`binaryItemIDRef` 등)를 같은 바이트를 가진 O 항목의 id로. 그럴 수 없으면 거절한다.
+struct Fixer<'o, 'r> {
+    oz: Zip<'o>,
+    rz: Zip<'r>,
+    o_pkg: Package,
+    r_pkg: Package,
+    /// R1 접두어 → O 접두어(구역마다 다시 정한다).
+    prefixes: BTreeMap<String, String>,
+    /// R1 항목 id → O 항목 id.
+    items: BTreeMap<String, String>,
+    /// O 항목 (id, 바이트 해시), id 순. 처음 쓸 때 만든다.
+    o_digests: Option<Vec<(String, [u8; 32])>>,
+    /// 같은 바이트임을 확인한 경로 참조 값.
+    paths: BTreeSet<String>,
+}
+
+impl Fixer<'_, '_> {
+    fn set_prefixes(&mut self, o_ns: &BTreeMap<String, String>, r_ns: &BTreeMap<String, String>) {
+        self.prefixes.clear();
+        for (p, uri) in r_ns {
+            let q = if o_ns.get(p) == Some(uri) {
+                Some(p.clone())
+            } else {
+                o_ns.iter().find(|(_, u)| *u == uri).map(|(q, _)| q.clone())
+            };
+            if let Some(q) = q {
+                self.prefixes.insert(p.clone(), q);
+            }
+        }
+    }
+
+    fn prefix_for(&self, p: &str) -> Result<String, PreserveError> {
+        self.prefixes.get(p).cloned().ok_or(PreserveError::Unsupported)
+    }
+
+    fn item_for(&mut self, v: &str) -> Result<String, PreserveError> {
+        if let Some(o) = self.items.get(v) {
+            return Ok(o.clone());
+        }
+        let r_path = self.r_pkg.items.get(v).ok_or(PreserveError::Unsupported)?.clone();
+        let rb = read_entry(&mut self.rz, &r_path).map_err(|_| PreserveError::Unsupported)?;
+        let same_id = match self.o_pkg.items.get(v).cloned() {
+            Some(o_path) => read_entry(&mut self.oz, &o_path).is_ok_and(|ob| ob == rb),
+            None => false,
+        };
+        let found = if same_id {
+            v.to_string()
+        } else {
+            if self.o_digests.is_none() {
+                let mut ids: Vec<(String, String)> =
+                    self.o_pkg.items.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+                ids.sort();
+                let mut d = Vec::with_capacity(ids.len());
+                for (id, path) in ids {
+                    if let Ok(b) = read_entry(&mut self.oz, &path) {
+                        d.push((id, Sha256::digest(&b).into()));
+                    }
+                }
+                self.o_digests = Some(d);
+            }
+            let want: [u8; 32] = Sha256::digest(&rb).into();
+            let id = self
+                .o_digests
+                .iter()
+                .flatten()
+                .find(|(_, h)| *h == want)
+                .map(|(id, _)| id.clone())
+                .ok_or(PreserveError::Unsupported)?;
+            // 속성 값에 그대로 넣으므로 특수 문자가 든 id는 쓰지 않는다.
+            if id.is_empty() || id.contains(['"', '\'', '<', '>', '&']) {
+                return Err(PreserveError::Unsupported);
+            }
+            id
+        };
+        self.items.insert(v.to_string(), found.clone());
+        Ok(found)
+    }
+
+    fn check_path(&mut self, v: &str) -> Result<(), PreserveError> {
+        if self.paths.contains(v) {
+            return Ok(());
+        }
+        match (read_entry(&mut self.oz, v), read_entry(&mut self.rz, v)) {
+            (Ok(a), Ok(b)) if a == b => {
+                self.paths.insert(v.to_string());
+                Ok(())
+            }
+            _ => Err(PreserveError::Unsupported),
+        }
+    }
+
+    /// R1 조각 하나를 O에 맞게 고친다.
+    fn fix(&mut self, f: &str) -> Result<String, PreserveError> {
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        for t in scan_tags(f)? {
+            if let Some(p) = prefix(t.name(f)) {
+                let q = self.prefix_for(p)?;
+                if q != p {
+                    edits.push((t.name.0..t.name.0 + p.len(), q));
+                }
+            }
+            if t.kind == TagKind::Close {
+                continue;
+            }
+            for (nr, vr) in attr_spans(f, &t) {
+                let n = &f[nr.clone()];
+                // 조각 안 이름공간 선언은 다루지 않는다.
+                if n == "xmlns" || n.starts_with("xmlns:") {
+                    return Err(PreserveError::Unsupported);
+                }
+                if let Some(p) = prefix(n) {
+                    if p != "xml" {
+                        let q = self.prefix_for(p)?;
+                        if q != p {
+                            edits.push((nr.start..nr.start + p.len(), q));
+                        }
+                    }
+                }
+                let (a, v) = (local(n), &f[vr.clone()]);
+                if v.is_empty() {
+                    continue;
+                }
+                if MANIFEST_REFS.contains(&a) {
+                    let o = self.item_for(v)?;
+                    if o != v {
+                        edits.push((vr, o));
+                    }
+                } else if PATH_REFS.contains(&a) {
+                    self.check_path(v)?;
+                }
+            }
+        }
+        edits.sort_by_key(|(r, _)| r.start);
+        let mut out = String::with_capacity(f.len() + edits.len() * 4);
+        let mut at = 0usize;
+        for (r, s) in edits {
+            out.push_str(&f[at..r.start]);
+            out.push_str(&s);
+            at = r.end;
+        }
+        out.push_str(&f[at..]);
+        Ok(out)
+    }
+}
+
+/// 빈칸과 XML 주석뿐인지(문단 사이에 두어도 뜻이 없는 것).
+fn blank_or_comments(s: &str) -> bool {
+    let mut s = s.trim_start();
+    while let Some(rest) = s.strip_prefix("<!--") {
+        match rest.find("-->") {
+            Some(e) => s = rest[e + 3..].trim_start(),
+            None => return false,
+        }
+    }
+    s.is_empty()
+}
+
+pub(crate) fn merge(
+    base: &PreserveBase,
+    r1: &[u8],
+    journal: &EditJournal,
+    opt: &PreserveOptions,
+) -> Result<(Vec<u8>, MergeReport), PreserveError> {
+    // 줄 배치 빼기·bit 31 지우기는 HWP 한컴 꾸러미 전용이다.
+    if opt.edited_lineseg != EditedLineSeg::Keep {
+        return Err(PreserveError::Unsupported);
+    }
+    let mut oz = open_zip(&base.orig)?;
+    let mut rz = open_zip(r1)?;
+    let o_pkg = package(&mut oz)?;
+    let r_pkg = package(&mut rz)?;
+
+    // 머리 정보: R1이 R0'와 같아야 한다(글만 고쳤다). 출력은 O 것.
+    let r_header = read_entry(&mut rz, HEADER_XML)?;
+    if r_header != base.docinfo_r0 {
+        return Err(PreserveError::HeaderChanged);
+    }
+    let n = base.sections.len();
+    if r_pkg.sections.len() > n {
+        return Err(PreserveError::NewSection);
+    }
+    // rhwp는 header의 secCnt만큼 앞 구역만 읽는다. 그 뒤 O 구역은 손대지 않고 둔다.
+    if r_pkg.sections.len() != n || o_pkg.sections.len() < n {
+        return Err(perr(format!(
+            "구역 수: O {}, 기준 {n}, R1 {}",
+            o_pkg.sections.len(),
+            r_pkg.sections.len()
+        )));
+    }
+
+    let mut fx = Fixer {
+        oz,
+        rz,
+        o_pkg,
+        r_pkg,
+        prefixes: BTreeMap::new(),
+        items: BTreeMap::new(),
+        o_digests: None,
+        paths: BTreeSet::new(),
+    };
+    let mut report = MergeReport { docinfo_original: true, ..MergeReport::default() };
+    let mut replace: BTreeMap<String, String> = BTreeMap::new();
+    let mut taken = Taken::default();
+    for k in 0..n {
+        let r_path = fx.r_pkg.sections[k].clone();
+        let rx = read_text(&mut fx.rz, &r_path)?;
+        let r_ns = root_namespaces(&rx)?;
+        let r_pfx = para_prefix(&r_ns)?;
+        let ur = top_units(&rx, &r_pfx)?;
+        let map = journal.section(k as u32);
+        // 손대지 않은 구역이고 R1 단위가 R0'와 모두 같으면(문단 id만 밀린 것 포함) O 구역 그대로.
+        if map.is_none() && ur.len() == base.sections[k].len() {
+            let same = ur
+                .iter()
+                .zip(&base.sections[k])
+                .map(|(r, h)| unit_hash(&rx[r.clone()], &r_pfx).map(|x| x.full == h.full))
+                .collect::<Result<Vec<bool>, _>>()?;
+            if same.iter().all(|s| *s) {
+                continue;
+            }
+        }
+        let o_path = fx.o_pkg.sections[k].clone();
+        let ox = read_text(&mut fx.oz, &o_path)?;
+        let o_ns = root_namespaces(&ox)?;
+        let o_pfx = para_prefix(&o_ns)?;
+        fx.set_prefixes(&o_ns, &r_ns);
+        let merged = merge_section(
+            k as u32,
+            Side { x: &ox, pfx: &o_pfx },
+            &base.sections[k],
+            Side { x: &rx, pfx: &r_pfx },
+            map,
+            opt,
+            &mut report,
+            &mut taken,
+            &mut fx,
+        )?;
+        if merged != ox {
+            replace.insert(o_path, merged);
+        }
+    }
+
+    let o_names: BTreeSet<String> =
+        fx.oz.file_names().filter_map(|n| n.ok().map(|c| c.into_owned())).collect();
+    report.dropped_streams = fx
+        .rz
+        .file_names()
+        .filter_map(|n| n.ok().map(|c| c.into_owned()))
+        .filter(|n| !o_names.contains(n))
+        .collect();
+
+    if replace.is_empty() {
+        return Ok((base.orig.to_vec(), report));
+    }
+    if !taken.rewritten.is_empty() {
+        let o_header = read_text(&mut fx.oz, HEADER_XML)?;
+        let r_header = String::from_utf8(r_header).map_err(|_| perr("R1 header.xml이 UTF-8이 아님"))?;
+        check_header_refs(&taken.rewritten, &o_header, &r_header)?;
+        check_cross_refs(&taken.rewritten, &taken.replaced)?;
+        for u in &taken.replaced {
+            let tags = scan_tags(u)?;
+            if tags.iter().any(|t| TRACK_MARKS.contains(&local(t.name(u)))) {
+                return Err(PreserveError::Unsupported);
+            }
+        }
+    }
+    write_zip(&mut fx.oz, &replace).map(|out| (out, report))
+}
+
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    x: &'a str,
+    pfx: &'a str,
+}
+
+/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도.
+#[allow(clippy::too_many_arguments)]
+fn merge_section(
+    section: u32,
+    o: Side<'_>,
+    h0: &[UnitHash],
+    r: Side<'_>,
+    map: Option<&[Option<u32>]>,
+    opt: &PreserveOptions,
+    report: &mut MergeReport,
+    taken: &mut Taken,
+    fx: &mut Fixer<'_, '_>,
+) -> Result<String, PreserveError> {
+    let uo = top_units(o.x, o.pfx)?;
+    let ur = top_units(r.x, r.pfx)?;
+    if uo.len() != h0.len() || uo.is_empty() || ur.is_empty() {
+        return Err(PreserveError::UnitCount { section });
+    }
+    // 단위 사이 원문은 빈칸·주석뿐이어야 한다(그 밖의 것을 잃지 않게).
+    for w in uo.windows(2) {
+        if !blank_or_comments(&o.x[w[0].end..w[1].start]) {
+            return Err(perr(format!("구역 {section}: 문단 사이에 다른 것이 있음")));
+        }
+    }
+    for w in ur.windows(2) {
+        if !r.x[w[0].end..w[1].start].trim().is_empty() {
+            return Err(perr(format!("구역 {section}: R1 문단 사이에 다른 것이 있음")));
+        }
+    }
+    let identity: Vec<Option<u32>>;
+    let map = match map {
+        Some(m) => m,
+        None => {
+            identity = (0..uo.len() as u32).map(Some).collect();
+            &identity
+        }
+    };
+    if map.len() != ur.len() {
+        return Err(PreserveError::UnitCount { section });
+    }
+    let mut last: Option<u32> = None;
+    for oi in map.iter().flatten() {
+        if *oi as usize >= uo.len() {
+            return Err(PreserveError::UnitCount { section });
+        }
+        if last.is_some_and(|l| l >= *oi) {
+            return Err(perr(format!("구역 {section} 편집 지도의 원본 번호가 늘어나지 않음")));
+        }
+        last = Some(*oi);
+    }
+
+    let mut used = vec![false; uo.len()];
+    let mut out = String::with_capacity(o.x.len().max(r.x.len()));
+    out.push_str(&o.x[..uo[0].start]);
+    for (i, m) in map.iter().enumerate() {
+        let r_unit = &r.x[ur[i].clone()];
+        let mut from_o = false;
+        let piece: String = match m {
+            Some(oi) => {
+                let oi = *oi as usize;
+                let o_unit = &o.x[uo[oi].clone()];
+                let h = unit_hash(r_unit, r.pfx)?;
+                if h.full == h0[oi].full {
+                    report.kept += 1;
+                    from_o = true;
+                    o_unit.to_string()
+                } else if h.masked == h0[oi].masked {
+                    from_o = true;
+                    match (opt.layout, graft(o_unit, o.pfx, r_unit, r.pfx, fx)?) {
+                        (LayoutPolicy::Graft, Some(g)) => {
+                            report.grafted += 1;
+                            g
+                        }
+                        // 이식할 수 없으면 원본 줄 배치를 둔다. 글은 같다.
+                        _ => {
+                            report.kept += 1;
+                            o_unit.to_string()
+                        }
+                    }
+                } else {
+                    report.rewritten += 1;
+                    let fixed = fx.fix(r_unit)?;
+                    taken.rewritten.push(fixed.clone());
+                    fixed
+                }
+            }
+            None => {
+                report.rewritten += 1;
+                let fixed = fx.fix(r_unit)?;
+                taken.rewritten.push(fixed.clone());
+                fixed
+            }
+        };
+        if i > 0 {
+            // 원본에서 이웃한 단위 사이면 O 원문(주석 포함), 아니면 R1의 사이 빈칸.
+            let gap = match (map[i - 1], *m) {
+                (Some(a), Some(b)) if b == a + 1 => &o.x[uo[a as usize].end..uo[b as usize].start],
+                _ => &r.x[ur[i - 1].end..ur[i].start],
+            };
+            out.push_str(gap);
+        }
+        if let (true, Some(oi)) = (from_o, m) {
+            used[*oi as usize] = true;
+        }
+        out.push_str(&piece);
+    }
+    out.push_str(&o.x[uo[uo.len() - 1].end..]);
+    for (oi, u) in used.iter().zip(&uo) {
+        if !oi {
+            taken.replaced.push(o.x[u.clone()].to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// O 단위의 줄 배치 요소들을 R1 단위의 것(O에 맞게 고친 것)으로 차례로 바꾼다. 수가 다르거나 O에 없으면 `None`.
+fn graft(
+    o: &str,
+    o_pfx: &str,
+    r: &str,
+    r_pfx: &str,
+    fx: &mut Fixer<'_, '_>,
+) -> Result<Option<String>, PreserveError> {
+    let so = lineseg_spans(o, &scan_tags(o)?, o_pfx)?;
+    let sr = lineseg_spans(r, &scan_tags(r)?, r_pfx)?;
+    if so.is_empty() || so.len() != sr.len() {
+        return Ok(None);
+    }
+    let mut out = String::with_capacity(o.len() + r.len() / 4);
+    let mut at = 0usize;
+    for (a, b) in so.iter().zip(&sr) {
+        out.push_str(&o[at..a.start]);
+        out.push_str(&fx.fix(&r[b.clone()])?);
+        at = a.end;
+    }
+    out.push_str(&o[at..]);
+    Ok(Some(out))
+}
+
+/// 머리 정보 표마다(접두어 없는 이름) `id` 값 열.
+fn header_id_tables(h: &str) -> Result<BTreeMap<String, Vec<String>>, PreserveError> {
+    let wanted: BTreeSet<&str> = HEADER_REFS.iter().map(|(_, e)| *e).collect();
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for t in scan_tags(h)? {
+        if t.kind == TagKind::Close {
+            continue;
+        }
+        let name = local(t.name(h));
+        if !wanted.contains(name) {
+            continue;
+        }
+        if let Some((_, r)) = attrs(h, &t).into_iter().find(|(n, _)| n == "id") {
+            out.entry(name.to_string()).or_default().push(h[r].to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// rhwp가 O 표를 `id` 자리에 놓았다(빈 번호는 기본값으로 메움)고 알 수 있고, 고친 단위가 쓰는 번호가 모두
+/// O에 있는 번호인지. O `id`는 늘어나는 수 열, R1은 0이나 1부터 O의 마지막 번호까지 빈틈없는 열이어야 한다.
+/// (O 번호가 빈틈없으면 R1과 같아야 하므로 여기 오지 않는다. 빈틈이 있으면 차례로 놓았을 때와 길이가 달라 가려진다.)
+fn placed_by_id(o: &[String], r: &[String], used: &BTreeSet<String>) -> bool {
+    let num = |v: &[String]| v.iter().map(|s| s.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    let (Some(o), Some(r)) = (num(o), num(r)) else { return false };
+    let (Some(&o0), Some(&r0)) = (o.first(), r.first()) else { return false };
+    o.windows(2).all(|w| w[0] < w[1])
+        && r0 <= 1
+        && r.windows(2).all(|w| w[1] == w[0] + 1)
+        && r.last() == o.last()
+        && o0 >= r0
+        && used.iter().all(|u| u.parse::<u64>().is_ok_and(|u| o.binary_search(&u).is_ok()))
+}
+
+/// 고친 단위가 쓰는 머리 정보 참조는 O와 R1에서 같은 요소를 가리켜야 한다: 표의 `id` 열이 같거나,
+/// rhwp가 O 요소를 `id` 자리에 그대로 놓은 것이 확실하고 쓰는 번호가 O에 있어야 한다.
+fn check_header_refs(rewritten: &[String], o_header: &str, r_header: &str) -> Result<(), PreserveError> {
+    let mut used: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for u in rewritten {
+        for t in scan_tags(u)?.iter().filter(|t| t.kind != TagKind::Close) {
+            for (n, v) in attrs(u, t) {
+                if let Some((_, e)) = HEADER_REFS.iter().find(|(a, _)| *a == local(&n)) {
+                    used.entry(e).or_default().insert(u[v].to_string());
+                }
+            }
+        }
+    }
+    if used.is_empty() {
+        return Ok(());
+    }
+    let (o, r) = (header_id_tables(o_header)?, header_id_tables(r_header)?);
+    for (t, vals) in used {
+        let (ot, rt) = (o.get(t), r.get(t));
+        if ot == rt {
+            continue;
+        }
+        match (ot, rt) {
+            (Some(a), Some(b)) if placed_by_id(a, b, &vals) => {}
+            _ => return Err(PreserveError::HeaderChanged),
+        }
+    }
+    Ok(())
+}
+
+/// 문서 안 교차 참조 값(모르는 `…IDRef`, 누름틀 시작 `id`)의 모음. 빈 값은 가리키는 것이 없어 뺀다.
+fn cross_refs(units: &[String]) -> Result<BTreeMap<(String, String), usize>, PreserveError> {
+    let mut out: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for u in units {
+        for t in scan_tags(u)?.iter().filter(|t| t.kind != TagKind::Close) {
+            let el = local(t.name(u)).to_string();
+            for (n, v) in attrs(u, t) {
+                let a = local(&n);
+                if u[v.clone()].is_empty() {
+                    continue;
+                }
+                let known = HEADER_REFS.iter().any(|(h, _)| *h == a)
+                    || MANIFEST_REFS.contains(&a)
+                    || PATH_REFS.contains(&a);
+                let cross = (a.ends_with("IDRef") && !known) || (el == "fieldBegin" && a == "id");
+                if cross {
+                    *out.entry((format!("{el}@{a}"), u[v].to_string())).or_default() += 1;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 고친 단위들의 교차 참조 값은 바뀐 O 단위들에 있던 것이어야 한다(같은 값이 같은 수 이하로).
+/// 지우기로 참조가 줄어드는 것은 R1과 같은 결과다. 새 값이나 늘어난 값은 rhwp가 번호를 다시 매긴 것일 수 있어 거절.
+fn check_cross_refs(rewritten: &[String], replaced: &[String]) -> Result<(), PreserveError> {
+    let (a, b) = (cross_refs(rewritten)?, cross_refs(replaced)?);
+    if a.iter().all(|(k, n)| b.get(k).is_some_and(|m| m >= n)) {
+        Ok(())
+    } else {
+        Err(PreserveError::Unsupported)
+    }
+}
+
+
+/// O 항목을 순서·압축 그대로 옮기고 `replace`에 든 구역만 새로 쓴다.
+fn write_zip(oz: &mut Zip<'_>, replace: &BTreeMap<String, String>) -> Result<Vec<u8>, PreserveError> {
+    let zerr = |e: zip::result::ZipError| perr(format!("zip 쓰기: {e}"));
+    let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut done = 0usize;
+    for i in 0..oz.len() {
+        let f = oz.by_index_raw(i).map_err(zerr)?;
+        let name = f.name().map_err(zerr)?.into_owned();
+        match replace.get(&name).or_else(|| replace.get(&format!("./{name}"))) {
+            Some(data) => {
+                let mut opts = SimpleFileOptions::default().compression_method(f.compression());
+                if let Some(t) = f.last_modified() {
+                    opts = opts.last_modified_time(t);
+                }
+                if let Some(m) = f.unix_mode() {
+                    opts = opts.unix_permissions(m);
+                }
+                if data.len() as u64 >= u32::MAX as u64 {
+                    opts = opts.large_file(true);
+                }
+                drop(f);
+                zw.start_file(name, opts).map_err(zerr)?;
+                zw.write_all(data.as_bytes()).map_err(|e| perr(format!("zip 쓰기: {e}")))?;
+                done += 1;
+            }
+            None => zw.raw_copy_file(f).map_err(zerr)?,
+        }
+    }
+    if done != replace.len() {
+        return Err(perr("다시 쓸 구역 항목을 찾지 못함"));
+    }
+    zw.set_raw_comment(oz.comment().into()).map_err(zerr)?;
+    Ok(zw.finish().map_err(zerr)?.into_inner())
+}
