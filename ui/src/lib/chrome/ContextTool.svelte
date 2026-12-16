@@ -165,6 +165,7 @@
             class:danger={it.danger}
             class:on={it.pressed && !it.mixed}
             class:mixed={it.mixed}
+            class:readout={it.readout}
             tabindex={row === r && i === (r === 0 ? active : active2) ? 0 : -1}
             aria-pressed={it.mixed ? 'mixed' : it.pressed === undefined ? undefined : it.pressed}
             aria-disabled={it.disabled ? 'true' : undefined}
@@ -233,8 +234,15 @@
   }
   .item.mixed { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); }
   .item.danger { color: var(--warn); }
-  .item[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+  .item[aria-disabled='true']:not(.readout) { opacity: 0.45; cursor: default; }
   .item[aria-disabled='true']:hover { background: transparent; }
+  /* 읽기 칸: 누를 수 없을 뿐 읽어야 하는 값이므로 흐리지 않고 글자색 그대로 둔다(대비 4.5:1 이상). */
+  .item.readout {
+    color: var(--text);
+    cursor: default;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
   .item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   @media (prefers-reduced-motion: reduce) { .item { transition: none; } }
   :global([data-effects='plain']) .item,

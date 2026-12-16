@@ -47,6 +47,8 @@
   let innerWidth = $state(1440);
   let docView = $state<ReturnType<typeof DocView>>();
   let bar = $state<ReturnType<typeof InputBar>>();
+  /** 입력 막대에 초점이 있다(글자 도구는 그동안 숨는다). */
+  let barFocused = $state(false);
   /** 브라우저 길의 `/그림`이 여는 숨긴 파일 칸(앱은 Rust 파일 고르기를 쓴다). */
   let pictureInput = $state<HTMLInputElement>();
   /** 입력 막대가 보이는 화면인가(준비된 문서의 쪽 보기). 알림이 막대를 가리지 않게 자리를 올린다. */
@@ -757,9 +759,9 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} />
       {/key}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 

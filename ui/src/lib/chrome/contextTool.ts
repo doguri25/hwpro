@@ -12,12 +12,17 @@ export interface ToolItem {
   danger?: boolean;
   /** 견본 색(`#rrggbb`). 있으면 글 앞에 작은 동그라미로 그린다. */
   swatch?: string;
+  /** 누를 수 없는 읽기 칸(지금 크기 따위). `disabled`와 함께 쓰며, 꺼진 버튼의 흐림 대신 또렷한 읽기 모양으로 그린다. */
+  readout?: boolean;
   /** 눌림이 섞여 있다(`aria-pressed="mixed"`). `pressed`보다 앞선다. */
   mixed?: boolean;
 }
 
+/** 맥락 도구와 보이는 영역 가장자리 사이에 남기는 여백(px). */
+export const EDGE_MARGIN = 8;
+
 /**
- * 고른 네모 위에 띠를 둔다. 위에 자리가 없으면 아래, 가로는 보이는 영역 안으로 자른다.
+ * 고른 네모 위에 띠를 둔다. 위에 자리가 없으면 아래, 가로는 보이는 영역 안쪽 `edge`px 여백 안으로 민다.
  * `anchor`·`view`는 같은 좌표계(스크롤 내용 px). 돌려주는 left/top도 그 좌표계.
  */
 export function placeTool(
@@ -25,14 +30,15 @@ export function placeTool(
   tool: { width: number; height: number },
   view: Rect,
   gap = 8,
+  edge = EDGE_MARGIN,
 ): { left: number; top: number; below: boolean } {
   const above = anchor.top - gap - tool.height;
   const below = above < view.top;
   const top = below ? anchor.top + anchor.height + gap : above;
   const center = anchor.left + anchor.width / 2 - tool.width / 2;
-  const maxLeft = view.left + view.width - tool.width;
-  // 띠가 영역보다 넓으면 왼쪽 끝에 붙인다.
-  const left = Math.max(view.left, Math.min(center, maxLeft));
+  const maxLeft = view.left + view.width - edge - tool.width;
+  // 띠가 영역보다 넓으면 왼쪽 여백에 붙인다.
+  const left = Math.max(view.left + edge, Math.min(center, maxLeft));
   return { left, top, below };
 }
 
