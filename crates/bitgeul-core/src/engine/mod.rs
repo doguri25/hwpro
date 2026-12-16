@@ -43,6 +43,7 @@ use crate::protocol::{
     TextPos,
 };
 use edit::Applied;
+use journal::Origin;
 
 /// 배포용 HWP5 문서를 보기로 열지(정할 것 U1). 사용자 답이 오기 전까지 PRD대로 열지 않는다.
 pub const ALLOW_DISTRIBUTION_VIEW: bool = false;
@@ -491,8 +492,8 @@ impl DocEngine {
         built
     }
 
-    /// 명령이 건드리는 최상위 문단이 원본의 잠긴 단위면 `PART_LOCKED`. 편집 지도로 원본 번호를 찾는다
-    /// (새 문단은 막지 않는다). 할 일 없는 명령은 보지 않는다.
+    /// 명령이 묻는 자리(`lock_queries`) 가운데 하나라도 그만큼 열려 있지 않으면 `PART_LOCKED`.
+    /// 편집 지도로 원본 번호를 찾는다(새 문단은 막지 않는다). 할 일 없는 명령은 보지 않는다.
     pub(crate) fn check_locks(&self, base: &PreserveBase, cmd: &EditCmd) -> Result<(), EngineError> {
         if edit::is_noop(cmd) {
             return Ok(());
@@ -501,26 +502,31 @@ impl DocEngine {
         if self.skip_locks {
             return Ok(());
         }
-        let (section, paras) = touched_paras(cmd);
-        for p in paras {
-            let pos = TextPos { section, para: p, offset: 0, cell: Vec::new() };
-            if self.pos_locked(base, &pos, Need::Text) {
-                // 오류에는 원본 번호를 싣는다(지도 밖 번호면 지금 번호).
-                let o = self.orig_para(section, p).ok().flatten().unwrap_or(p);
-                return Err(EngineError::part_locked(section, o));
+        for (pos, need) in lock_queries(&self.core, cmd)? {
+            if self.pos_locked(base, &pos, need) {
+                // 오류에는 원본 최상위 번호를 싣는다(지도 밖 번호면 지금 번호).
+                let o = self.orig_para(pos.section, pos.para).ok().flatten().unwrap_or(pos.para);
+                return Err(EngineError::part_locked(pos.section, o));
             }
         }
         Ok(())
     }
 
-    /// 자리 하나를 지금 고칠 수 없는가(잠긴 원본 단위). 칸 자리는 품은 최상위 문단으로 본다(칸 길은 T5가 따라간다).
-    /// 편집 지도로 원본 번호를 찾고(새 문단은 잠기지 않음), 지도 밖 번호는 잠김으로 본다.
-    /// 잠금 알갱이를 바꾸는 작업은 이 함수 속만 바꾼다.
+    /// 자리 하나가 지금 `need`만큼 열려 있지 않은가. 편집 지도로 칸 길까지 원본 자리를 찾고(`journal.origin`),
+    /// 길 어디서든 새 문단이면 열림, 지도 밖이면 잠김, 원본 자리면 기준의 잠금 지도(`lock_at`)를 따른다.
+    /// 최상위 문단이 원본의 통째 열린(Open) 단위면 칸 길을 보지 않고 열림(M2와 같다: 칸 목록 지도가
+    /// 어긋나도 열린 단위 안을 막지 않는다). 잠금 알갱이를 바꾸는 작업은 이 함수 속만 바꾼다.
     pub(crate) fn pos_locked(&self, base: &PreserveBase, pos: &TextPos, need: Need) -> bool {
         match self.orig_para(pos.section, pos.para) {
-            Err(()) => true,
-            Ok(None) => false,
-            Ok(Some(o)) => base.lock_at(pos.section, o, &[], need),
+            Err(()) => return true,
+            Ok(None) => return false,
+            Ok(Some(o)) if base.unit_open(pos.section, o) => return false,
+            Ok(Some(_)) => {}
+        }
+        match self.journal.origin(pos.section, pos.para, &pos.cell) {
+            Origin::New => false,
+            Origin::Unknown => true,
+            Origin::Orig { para, cell } => base.lock_at(pos.section, para, &cell, need),
         }
     }
 
@@ -660,21 +666,93 @@ impl DocEngine {
     }
 }
 
-/// 명령이 건드리는 (구역, 최상위 문단들). 칸 안이면 그 칸을 품은 최상위 문단 하나.
-/// 넣기·나누기: 그 문단. 범위 지우기: 처음부터 끝 문단까지. 앞과 합치기: 그 문단과 앞 문단.
-fn touched_paras(cmd: &EditCmd) -> (u32, Vec<u32>) {
+/// 명령이 묻는 (지금 자리, 열림). `check_locks`가 하나씩 `pos_locked`로 묻는다(계획 "규약 — 엔진" 표).
+///
+/// 글만 바꾸는 명령(넣기, 컨트롤 자리를 지우지 않는 한 문단 지우기·바꾸기)은 그 문단의 `Text`, 그 밖
+/// (나누기, 합치기, 여러 문단 지우기, 컨트롤 자리를 품은 지우기·바꾸기)은 걸린 문단마다 `Whole`.
+/// 컨트롤 순번을 미는 지우기와 컨트롤을 옮기는 나누기·합치기는 편집 지도가 다시 매기지 않으므로 `Whole`로 막는다.
+/// 칸 명령의 문단은 같은 목록(칸 길 마지막 단계)의 칸 문단이다. 위치 검사를 마친 명령만 온다.
+fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need)>, EngineError> {
+    let one = |p: &TextPos, need: Need| Ok(vec![(p.clone(), need)]);
     match cmd {
-        EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } => (at.section, vec![at.para]),
-        EditCmd::DeleteRange { from, to } if from.cell.is_empty() => {
-            (from.section, (from.para..=to.para.max(from.para)).collect())
+        EditCmd::InsertText { at, .. } => one(at, Need::Text),
+        EditCmd::SplitParagraph { at } => one(at, Need::Whole),
+        EditCmd::ReplaceRange { start, end, .. } => {
+            // 안쪽 컨트롤은 이미 `BAD_POSITION`이다. rhwp 지우기는 `[a, b)` 첫 자리의 컨트롤이 차지한
+            // 글자도 함께 지울 수 있어(`delete_text_at_removing_owned_controls`) 그 자리도 보수적으로 본다.
+            let need = if deletes_control(para_at(core, start)?, start.offset, end.offset) {
+                Need::Whole
+            } else {
+                Need::Text
+            };
+            one(start, need)
         }
-        EditCmd::DeleteRange { from, .. } => (from.section, vec![from.para]),
-        EditCmd::ReplaceRange { start, .. } => (start.section, vec![start.para]),
-        EditCmd::JoinWithPrevious { at } if at.cell.is_empty() && at.para > 0 => {
-            (at.section, vec![at.para - 1, at.para])
+        EditCmd::DeleteRange { from, to } => {
+            let (a, b) = (leaf(from), leaf(to));
+            if a == b {
+                let need = if deletes_control(para_at(core, from)?, from.offset, to.offset) {
+                    Need::Whole
+                } else {
+                    Need::Text
+                };
+                return one(from, need);
+            }
+            Ok((a..=b).map(|p| (with_leaf(from, p), Need::Whole)).collect())
         }
-        EditCmd::JoinWithPrevious { at } => (at.section, vec![at.para]),
+        EditCmd::JoinWithPrevious { at } => {
+            let mut v = Vec::with_capacity(2);
+            if let Some(prev) = leaf(at).checked_sub(1) {
+                v.push((with_leaf(at, prev), Need::Whole));
+            }
+            v.push((at.clone(), Need::Whole));
+            Ok(v)
+        }
     }
+}
+
+/// 가장 안쪽 문단 번호(본문이면 최상위 문단, 칸이면 마지막 칸 단계의 문단).
+fn leaf(p: &TextPos) -> u32 {
+    p.cell.last().map_or(p.para, |s| s.para)
+}
+
+/// 같은 목록의 문단 `para`, 글자 0.
+fn with_leaf(p: &TextPos, para: u32) -> TextPos {
+    let mut q = TextPos { offset: 0, ..p.clone() };
+    match q.cell.last_mut() {
+        Some(s) => s.para = para,
+        None => q.para = para,
+    }
+    q
+}
+
+/// `pos`가 가리키는 문단(본문이면 최상위 문단, 칸이면 칸 길 끝의 칸 문단). 없으면 `BAD_POSITION`.
+fn para_at<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a rhwp::model::paragraph::Paragraph, EngineError> {
+    use rhwp::model::control::Control;
+    let mut p = core
+        .document()
+        .sections
+        .get(pos.section as usize)
+        .and_then(|s| s.paragraphs.get(pos.para as usize))
+        .ok_or_else(EngineError::bad_position)?;
+    for step in &pos.cell {
+        let Some(Control::Table(t)) = p.controls.get(step.control as usize) else {
+            return Err(EngineError::bad_position());
+        };
+        p = t
+            .cells
+            .get(step.cell as usize)
+            .and_then(|c| c.paragraphs.get(step.para as usize))
+            .ok_or_else(EngineError::bad_position)?;
+    }
+    Ok(p)
+}
+
+/// 한 문단 `[a, b)`를 지우면 컨트롤이 지워질 수 있는가. rhwp 지우기 규칙(`a <= at < b`, 범위가 문단 끝까지면
+/// 끝 자리 `at == b`도)을 보수적으로 쓴다(edit.rs `plan_protected_delete` 주석). 자리를 모르는 컨트롤은 글 끝에 둔다.
+fn deletes_control(p: &rhwp::model::paragraph::Paragraph, a: u32, b: u32) -> bool {
+    let (a, b) = (a as usize, b as usize);
+    let len = p.text.chars().count();
+    a < b && edit::positions_of(p).into_iter().any(|at| a <= at && (at < b || (at == b && b >= len)))
 }
 
 /// 쪽 정보 전부. 하나라도 못 읽으면 그 쪽 번호를 담은 오류.

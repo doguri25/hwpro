@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::CaptureOptions;
 use bitgeul_core::protocol::{CellStep, EditCmd, FindMatch, FindRange, TextPos, FIND_MAX_MATCHES};
 use bitgeul_core::testkit::{
-    all_locked_hwpx_fixture, edit_fixture, hwpx_fixture, locked_hwp_fixture, object_fixture,
-    EditFixture, ObjectKind,
+    all_locked_hwpx_fixture, edit_fixture, hwpx_fixture, inner_hwp_fixture, locked_hwp_fixture,
+    object_fixture, EditFixture, ObjectKind,
 };
 
 fn open(bytes: &[u8]) -> DocEngine {
@@ -171,6 +172,25 @@ fn locked_and_view_only_marked() {
     assert!(r.matches.iter().all(|m| m.locked));
     assert!(!all.editability().editable);
     assert!(all.find("시험").unwrap().matches.iter().all(|m| m.locked));
+}
+
+#[test]
+fn find_marks_follow_cell_locks() {
+    // 단위 안 병합을 켜면 잠김 표시가 칸 문단까지 내려간다: 칸4만 잠기고, 안쪽 칸("안칸")은 열린다.
+    let mut e = open(&inner_hwp_fixture());
+    e.set_capture_options_for_test(CaptureOptions { inner: true, top_text: false, ext_payload: false });
+    let r = e.find("칸").unwrap();
+    let marks: Vec<(Vec<CellStep>, bool)> = r.matches.iter().map(|m| (m.start.cell.clone(), m.locked)).collect();
+    assert_eq!(
+        marks,
+        vec![
+            (vec![step(0, 0, 0)], false),
+            (vec![step(0, 0, 1), step(0, 0, 0)], false),
+            (vec![step(0, 1, 0)], false),
+            (vec![step(0, 2, 0)], false),
+            (vec![step(0, 3, 0)], true),
+        ]
+    );
 }
 
 #[test]
