@@ -169,6 +169,11 @@ impl DocShared {
         self.changed.notify_all();
     }
 
+    /// `Ready`에 적힌 고칠 수 있음이 엔진 값과 다른가(첫 고침에서 보기만으로 바뀐 경우).
+    fn editability_stale(&self, engine: &DocEngine) -> bool {
+        matches!(&*self.lock(), Phase::Ready { editable, .. } if *editable != engine.editability())
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
@@ -489,11 +494,12 @@ fn finish_save(id: &str, engine: &mut DocEngine, shared: &DocShared, side: &Save
     }
 }
 
-/// 문서가 바뀌었으면(수정 번호가 `before`와 다르면) 관리자가 보는 `Ready`(쪽 상자·수정 번호)를 새로 적고,
+/// 문서가 바뀌었으면(수정 번호가 `before`와 다르면) 또는 고칠 수 있음이 바뀌었으면(첫 고침에서 보기만으로)
+/// 관리자가 보는 `Ready`(쪽 상자·수정 번호·고칠 수 있음)를 새로 적고,
 /// 저장 상태(`Pending`)를 적은 뒤 저장 일정 스레드를 깨운다.
 /// 답을 보내기 **전에** 부른다: 답을 받은 쪽이 곧바로 `doc_status`·`doc_pages`를 물어도 새 값이 보인다.
 fn publish(shared: &DocShared, engine: &DocEngine, before: u64, side: &SaveSide) {
-    if engine.revision() != before && !shared.is_closed() {
+    if (engine.revision() != before || shared.editability_stale(engine)) && !shared.is_closed() {
         shared.set(Phase::ready(engine));
     }
     let editable = engine.editability().editable;

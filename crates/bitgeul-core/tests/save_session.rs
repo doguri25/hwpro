@@ -17,7 +17,7 @@ use bitgeul_core::preserve::records::{compressed, cfb_streams, plain, unit_hash,
 use bitgeul_core::preserve::{text_walk, VERIFY_SLOT};
 use bitgeul_core::protocol::{DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::hwp_fixture;
+use bitgeul_core::testkit::{all_locked_hwpx_fixture, hwp_fixture, locked_hwpx_fixture};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -632,13 +632,14 @@ fn flush_unknown_doc() {
     assert_eq!(t.m.flush("d999", LONG).unwrap_err(), ErrorCode::UnknownDoc);
 }
 
-/// 보기 전용(지금은 hwpx)·여는 중·열지 못한 문서는 지금 요약을 바로 준다.
+/// 보기 전용(첫 고침에서 보기만으로 바뀐 hwpx)·여는 중·열지 못한 문서는 지금 요약을 바로 준다.
 #[test]
 fn flush_view_only_doc_returns_status() {
     let t = env();
     let p = t.dir.path().join("x.hwpx");
-    std::fs::write(&p, bitgeul_core::testkit::hwpx_fixture(1)).unwrap();
+    std::fs::write(&p, all_locked_hwpx_fixture()).unwrap();
     let id = t.open(&p);
+    assert_eq!(t.m.edit(&id, vec![EditCmd::SplitParagraph { at: pos(0, 0) }]).unwrap_err(), ErrorCode::NotEditable);
     let s = t.m.flush(&id, LONG).unwrap();
     assert!(
         matches!(&s.status, DocStatus::Ready { editable, save: SaveState::Saved, .. } if !editable.editable),
@@ -719,4 +720,57 @@ fn at_risk_lists_attention_docs() {
     assert_eq!(risky.len(), 1, "{risky:?}");
     assert_eq!(risky[0].doc_id, b);
     assert_eq!(risky[0].name, "ro.hwp");
+}
+
+// ---------- hwpx(T10b) ----------
+
+/// hwpx를 문서 관리자로 열어 고치면 자동 저장이 원본 보존 병합으로 쓰고, 다시 열면 고친 글이 보인다.
+/// 잠긴 문단을 고치면 `PART_LOCKED`이고 문서·파일·저장 상태는 그대로다.
+#[test]
+fn hwpx_autosave_is_preserved_merge_and_locked_unit_is_refused() {
+    use bitgeul_core::preserve::hwpx::{section_prefix, top_units};
+
+    let t = env();
+    let o = locked_hwpx_fixture();
+    let path = t.dir.path().join("a.hwpx");
+    std::fs::write(&path, &o).unwrap();
+    let id = t.open(&path);
+    match t.m.status(&id).unwrap().status {
+        DocStatus::Ready { editable, .. } => assert!(editable.editable, "hwpx는 고칠 수 있다"),
+        other => panic!("{other:?}"),
+    }
+    // 잠긴 문단 1.
+    let locked = vec![EditCmd::InsertText { at: pos(1, 0), text: "가".into() }];
+    assert_eq!(t.m.edit(&id, locked.clone()).unwrap_err(), ErrorCode::PartLocked);
+    assert_eq!(save_state(&t.m, &id), SaveState::Saved, "거절된 고침은 저장할 것을 만들지 않는다");
+    assert_eq!(t.m.wait_saved(&id, SHORT).unwrap(), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), o, "파일 그대로");
+
+    t.insert(&id, 2, 0, "고침 ");
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    assert_ne!(saved, o);
+    assert!(file_text(&path)[2].starts_with("고침 "), "다시 열면 고친 글");
+    // 보존 병합: 고친 문단 2 말고는 O 단위 그대로(잠긴 문단 1 포함), 머리 정보도 O 것.
+    let xml = |b: &[u8], name: &str| {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(b)).unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut s).unwrap();
+        s
+    };
+    assert_eq!(xml(&saved, "Contents/header.xml"), xml(&o, "Contents/header.xml"));
+    let (ox, sx) = (xml(&o, "Contents/section0.xml"), xml(&saved, "Contents/section0.xml"));
+    let pfx = section_prefix(&ox).unwrap();
+    let (ou, su) = (top_units(&ox, &pfx).unwrap(), top_units(&sx, &pfx).unwrap());
+    assert_eq!(ou.len(), su.len());
+    for (i, (a, b)) in ou.iter().zip(&su).enumerate() {
+        if i != 2 {
+            assert_eq!(ox[a.clone()], sx[b.clone()], "단위 {i}");
+        }
+    }
+    // 저장 뒤에도 잠긴 문단은 거절하고 파일은 그대로.
+    assert_eq!(t.m.edit(&id, locked).unwrap_err(), ErrorCode::PartLocked);
+    assert_eq!(t.m.wait_saved(&id, SHORT).unwrap(), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
 }

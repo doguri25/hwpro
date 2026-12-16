@@ -1,7 +1,7 @@
 //! 조합 칸(문서 안 임시 글). T2는 자리만 만들고 T6가 채운다.
 //!
 //! 이 파일의 `impl DocEngine` 메서드는 `DocEngine`의 공개 API다(시그니처는 계획서 그대로).
-//! T6가 쓸 `DocEngine` 도구(engine/mod.rs): `ensure_editable()`, `ensure_r0()`, `begin_batch()`,
+//! T6가 쓸 `DocEngine` 도구(engine/mod.rs): `ensure_editable()`, `ensure_base()`, `check_locks()`, `begin_batch()`,
 //! `end_batch()`, `after_change()`, `edit_result(caret)`, 필드 `composition`.
 //! 약속: `apply`·`undo`·`redo`는 시작할 때 `clear_composition()`을 부른다(이미 연결됨).
 //! 임시 글은 되돌리기 기록·편집 지도에 넣지 않는다(`journal.touch`도 하지 않는다).
@@ -74,7 +74,8 @@ impl DocEngine {
                 return Ok(self.edit_result(at.clone()));
             }
         }
-        self.ensure_r0()?;
+        let base = self.ensure_base()?;
+        self.check_locks(&base, &cmd)?;
         self.begin_batch()?;
         let result = self.swap_composition(&cmd, at, text);
         if let Err(e) = self.end_batch() {

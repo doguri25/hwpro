@@ -339,10 +339,10 @@ fn error_codes_json_lists_all() {
         .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
-    // 새 코드 5개는 옛 코드 뒤 끝에 붙는다.
+    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤 끝에 붙는다.
     assert_eq!(
-        &codes[codes.len() - 5..],
-        ["NOT_EDITABLE", "BAD_POSITION", "EDIT_FAILED", "NO_ORIGINAL", "WRITE_FAILED"]
+        &codes[codes.len() - 6..],
+        ["NOT_EDITABLE", "BAD_POSITION", "EDIT_FAILED", "NO_ORIGINAL", "WRITE_FAILED", "PART_LOCKED"]
     );
     assert_eq!(codes[17], "FORBIDDEN", "옛 코드 순서는 그대로");
     let messages = [
@@ -351,6 +351,10 @@ fn error_codes_json_lists_all() {
         (ErrorCode::EditFailed, "이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다."),
         (ErrorCode::NoOriginal, "받은 원본을 보관함에서 찾을 수 없습니다."),
         (ErrorCode::WriteFailed, "파일을 쓰지 못했습니다. 디스크 공간과 권한을 확인해 주세요."),
+        (
+            ErrorCode::PartLocked,
+            "이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.",
+        ),
     ];
     for (code, text) in messages {
         assert_eq!(CmdError::new(code).message, text);

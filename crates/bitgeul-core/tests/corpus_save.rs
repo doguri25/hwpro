@@ -9,6 +9,11 @@
 //!
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번(정렬한 경로 순)과 숫자만 찍는다.
 //!
+//! T10b: 시나리오 대상은 잠기지 않은 문단에서만 고른다(`PreserveBase::is_locked`). 글 조건에 맞는 문단은 있는데 모두
+//! 잠겼으면 "모두 잠김"으로 "대상 없음"과 따로 센다. 기준을 만들 수 없거나 문단이 모두 잠겨 첫 고침에서 보기만으로
+//! 바뀌는 문서는 "건너뜀(보기만으로 바뀜)". 시나리오 "잠긴 단위"는 잠긴 문단에 넣기를 해 `PART_LOCKED`를 받고,
+//! 그 뒤 저장한 바이트가 원본과 같아야 통과다.
+//!
 //! 시나리오 통과 기준: (1*) 고치지 않은 단위 보존(줄 배치만 다른 것 허용), DocInfo = O, 새 스트림 없음,
 //! 레코드 아닌 스트림 같음, `verify` 통과. R1 자신을 다시 연 쪽 수가 메모리 쪽 수와 다르면 "rhwp 왕복 차이"로
 //! 따로 세고 실패로 치지 않는다. 배포용·HWP 3.0·열기 실패는 건너뜀. 엔진이 아직 못 하는 시나리오
@@ -22,13 +27,15 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bitgeul_core::engine::{DocEngine, EngineError};
+use bitgeul_core::preserve::PreserveBase;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain, section_names, unit_hash, unit_slices};
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units, unit_hash as xml_unit_hash};
 use bitgeul_core::preserve::{merge, precheck, verify, BaseFormat, PreserveError, PreserveOptions, VerifyFailure};
-use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, NotEditableReason, TextPos};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NotEditableReason, TextPos};
 use rhwp::model::control::Control;
 
-const SCENARIOS: [&str; 7] = ["넣기", "범위 지우기", "나누기", "합치기", "칸 넣기", "명령 10개", "넣기3·undo1"];
+const SCENARIOS: [&str; 8] =
+    ["넣기", "범위 지우기", "나누기", "합치기", "칸 넣기", "명령 10개", "넣기3·undo1", "잠긴 단위"];
 const PYHWP_SECS: u64 = 60;
 
 fn env_usize(name: &str) -> Option<usize> {
@@ -55,6 +62,8 @@ enum Outcome {
     NotYet,
     /// 대상 문단·표가 없음.
     NoTarget,
+    /// 글 조건에 맞는 대상은 있는데 모두 잠김(T10b).
+    AllLocked,
     /// 보존 병합 대상이 아닌 문서(`PreserveError::Unsupported`: 본문이 `/ViewText`에 있음 등). 저장은 거절된다.
     NotPreservable,
     /// 편집 명령이 거절됨(보존 층 밖).
@@ -92,36 +101,101 @@ fn is_unsupported(e: &EngineError) -> bool {
     e.code == u.code && e.detail == u.detail
 }
 
-/// 본문 대상: 첫 문단이 아니고 글이 6자 이상인 문단들의 가운데(스파이크 m2a와 같은 규칙), 그 앞의 다른 문단 하나.
-fn body_targets(e: &DocEngine) -> Option<(Target, Option<Target>)> {
+/// 대상 찾기 결과.
+#[derive(Clone, Copy)]
+enum Pick<T> {
+    Found(T),
+    /// 조건에 맞는 것이 없음.
+    None,
+    /// 조건에 맞는 것은 있는데 모두 잠김.
+    AllLocked,
+}
+
+/// 본문 대상: 첫 문단이 아니고 글이 6자 이상이며 그 문단과 앞 문단이 잠기지 않은 문단들의 가운데(스파이크 m2a와
+/// 같은 규칙에 잠김 조건을 더함), 그 앞의 다른 (잠기지 않은) 문단 하나.
+fn body_targets(e: &DocEngine, base: &PreserveBase) -> Pick<(Target, Option<Target>)> {
     let mut cands = Vec::new();
+    let mut any = false;
     for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
         for (p, para) in sec.paragraphs.iter().enumerate() {
             let n = para.text.chars().count();
             if n > 5 && p > 0 {
-                cands.push(Target { sec: s as u32, para: p as u32, len: n as u32 });
+                any = true;
+                let (s, p) = (s as u32, p as u32);
+                if !base.is_locked(s, p) && !base.is_locked(s, p - 1) {
+                    cands.push(Target { sec: s, para: p, len: n as u32 });
+                }
             }
         }
     }
-    let main = *cands.get(cands.len() / 2)?;
+    let Some(main) = cands.get(cands.len() / 2).copied() else {
+        return if any { Pick::AllLocked } else { Pick::None };
+    };
     let other = cands[..cands.len() / 2].iter().rev().find(|t| t.sec == main.sec && t.para + 1 < main.para).copied();
-    Some((main, other))
+    Pick::Found((main, other))
 }
 
-/// 표 대상: 첫 표의 칸 0 문단 0.
-fn table_target(e: &DocEngine) -> Option<(u32, u32, u32)> {
+/// 표 대상: 잠기지 않은 문단에 든 첫 표의 칸 0 문단 0.
+fn table_target(e: &DocEngine, base: &PreserveBase) -> Pick<(u32, u32, u32)> {
+    let mut any = false;
     for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
         for (p, para) in sec.paragraphs.iter().enumerate() {
             for (ci, c) in para.controls.iter().enumerate() {
                 if let Control::Table(t) = c {
                     if t.cells.first().is_some_and(|c| !c.paragraphs.is_empty()) {
-                        return Some((s as u32, p as u32, ci as u32));
+                        any = true;
+                        if !base.is_locked(s as u32, p as u32) {
+                            return Pick::Found((s as u32, p as u32, ci as u32));
+                        }
                     }
                 }
             }
         }
     }
+    if any {
+        Pick::AllLocked
+    } else {
+        Pick::None
+    }
+}
+
+/// 잠긴 문단 하나(구역, 문단): 첫 잠긴 최상위 문단.
+fn locked_target(e: &DocEngine, base: &PreserveBase) -> Option<(u32, u32)> {
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for p in 0..sec.paragraphs.len() {
+            let (s, p) = (s as u32, p as u32);
+            if base.paras.get(s as usize).is_some_and(|n| (p as usize) < *n) && base.is_locked(s, p) {
+                return Some((s, p));
+            }
+        }
+    }
     None
+}
+
+/// "잠긴 단위" 시나리오: 잠긴 문단에 넣기 → `PART_LOCKED`, 문서 그대로, 그 뒤 저장한 바이트 = O.
+fn locked_scenario(o: &[u8], at: Option<(u32, u32)>) -> Outcome {
+    let Some((s, p)) = at else { return Outcome::NoTarget };
+    let mut e = match DocEngine::open(o) {
+        Ok(e) => e,
+        Err(err) => return Outcome::Fail(format!("다시 열기 {:?}", err.code)),
+    };
+    match e.apply(&[ins(s, p, 0, "가")], 0) {
+        Ok(_) => return Outcome::Fail("잠긴 문단이 고쳐짐".into()),
+        Err(err) if err.code == ErrorCode::PartLocked => {}
+        Err(err) => return Outcome::Fail(format!("잠긴 문단 거절 코드 {:?}", err.code)),
+    }
+    if e.revision() != 0 {
+        return Outcome::Fail("거절 뒤 수정 번호가 바뀜".into());
+    }
+    let snap = match e.export_for_save() {
+        Ok(x) => x,
+        Err(err) => return Outcome::Fail(format!("내보내기 {:?}", err.code)),
+    };
+    match merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
+        Ok((out, _)) if out == o => Outcome::Pass,
+        Ok(_) => Outcome::Fail("거절 뒤 저장 ≠ O".into()),
+        Err(err) => Outcome::Fail(format!("병합 {err:?}").chars().take(80).collect()),
+    }
 }
 
 struct Saved {
@@ -317,7 +391,7 @@ fn pyhwp_available() -> bool {
     Command::new("hwp5proc").arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
 }
 
-fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool, hwpx: bool) -> DocResult {
+fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool) -> DocResult {
     let mut r = DocResult::default();
     let e = match DocEngine::open(&bytes) {
         Ok(e) => e,
@@ -331,6 +405,8 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool, hwpx: bool) -> DocResu
         }
     };
     r.pages = e.page_count();
+    // 확장자와 실제 형식이 다를 수 있다(`.hwp` 이름의 hwpx). 검사는 실제 형식으로 한다.
+    let hwpx = e.format() == DocFormat::Hwpx;
     if hwpx {
         // 열 때 검사(HWPX_EDITABLE이 켜져 있으면 엔진이 이미 한 것과 같다)에 걸린 문서는 보기만 열린다.
         if let Err(err) = precheck(BaseFormat::Hwpx, &bytes) {
@@ -346,18 +422,35 @@ fn run_doc(bytes: Vec<u8>, tmp: PathBuf, use_pyhwp: bool, hwpx: bool) -> DocResu
         r.skipped = Some("고칠 수 없음(옛 형식 등)");
         return r;
     }
-    let targets = body_targets(&e);
-    let table = table_target(&e);
+    // 첫 고침 때와 같이 병합 기준을 만든다. 못 만들거나 문단이 모두 잠기면 보기만으로 바뀐다.
+    let mut e = e;
+    if ready {
+        e.force_editable_for_test();
+    }
+    let base = match e.ensure_base_for_test() {
+        Ok(b) => b,
+        Err(_) => {
+            r.skipped = Some("보기만으로 바뀜(기준 없음·모두 잠김)");
+            return r;
+        }
+    };
+    let targets = body_targets(&e, &base);
+    let table = table_target(&e, &base);
+    let locked = locked_target(&e, &base);
     drop(e);
     let mut ten_out = None;
     for name in SCENARIOS {
         let (outcome, out, roundtrip) = match (name, targets) {
-            ("칸 넣기", _) => match targets {
-                Some((t, o)) => scenario(&bytes, hwpx, name, t, o, table),
-                None => scenario(&bytes, hwpx, name, Target { sec: 0, para: 1, len: 0 }, None, table),
+            ("잠긴 단위", _) => (locked_scenario(&bytes, locked), None, false),
+            ("칸 넣기", _) => match (table, targets) {
+                (Pick::Found(tb), Pick::Found((t, o))) => scenario(&bytes, hwpx, name, t, o, Some(tb)),
+                (Pick::Found(tb), _) => scenario(&bytes, hwpx, name, Target { sec: 0, para: 1, len: 0 }, None, Some(tb)),
+                (Pick::AllLocked, _) => (Outcome::AllLocked, None, false),
+                (Pick::None, _) => (Outcome::NoTarget, None, false),
             },
-            (_, Some((t, o))) => scenario(&bytes, hwpx, name, t, o, table),
-            (_, None) => (Outcome::NoTarget, None, false),
+            (_, Pick::Found((t, o))) => scenario(&bytes, hwpx, name, t, o, None),
+            (_, Pick::AllLocked) => (Outcome::AllLocked, None, false),
+            (_, Pick::None) => (Outcome::NoTarget, None, false),
         };
         r.roundtrip_diff |= roundtrip;
         if name == "명령 10개" {
@@ -524,7 +617,7 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
         let _ = std::fs::create_dir_all(&doc_tmp);
         let t = Instant::now();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(move || run_doc(bytes, doc_tmp, use_pyhwp, hwpx));
+            let r = std::panic::catch_unwind(move || run_doc(bytes, doc_tmp, use_pyhwp));
             let _ = tx.send(r);
         });
         let r = match rx.recv_timeout(Duration::from_secs(doc_secs)) {
@@ -554,6 +647,7 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
                 Outcome::Pass => "통과",
                 Outcome::NotYet => "아직 안 됨",
                 Outcome::NoTarget => "대상 없음",
+                Outcome::AllLocked => "모두 잠김",
                 Outcome::NotPreservable => "보존 대상 아님",
                 Outcome::EditRejected(_) => "편집 거절",
                 Outcome::Fail(_) => "실패",
@@ -569,6 +663,7 @@ fn run_gate(title: &str, docs: Vec<GateDoc>, hwpx: bool, use_pyhwp: bool) -> Vec
                 Outcome::Pass => line.push_str(" ✓"),
                 Outcome::NotYet => line.push_str(" ·"),
                 Outcome::NoTarget => line.push_str(" -"),
+                Outcome::AllLocked => line.push_str(" L"),
                 Outcome::NotPreservable => line.push_str(" ×"),
             }
         }
@@ -631,7 +726,7 @@ fn corpus_save_scenarios() {
     assert!(failures.is_empty(), "실패 {}건", failures.len());
 }
 
-/// testkit이 만드는 hwpx 전부(픽스처 폴더의 hwpx, 편집 시험 문서, 개체 문서를 hwpx로 내보낸 것).
+/// testkit이 만드는 hwpx 전부(픽스처 폴더의 hwpx, 편집 시험 문서, 개체 문서를 hwpx로 내보낸 것, 잠긴 문단 문서).
 fn testkit_hwpx_docs() -> Vec<GateDoc> {
     use bitgeul_core::testkit::{
         cell_object_fixture, edit_fixture_hwpx, object_fixture, write_fixture_dir, EditFixture, ObjectKind,
@@ -656,6 +751,9 @@ fn testkit_hwpx_docs() -> Vec<GateDoc> {
     let to_hwpx = |b: Vec<u8>| rhwp::DocumentCore::from_bytes(&b).ok()?.export_hwpx_native().ok();
     docs.extend([ObjectKind::Table, ObjectKind::Picture].into_iter().filter_map(|k| to_hwpx(object_fixture(k))));
     docs.extend(to_hwpx(cell_object_fixture()));
+    // 잠긴 문단이 든 문서(T10b): 하나만 잠긴 것, 모두 잠긴 것(보기만으로 바뀜).
+    docs.push(bitgeul_core::testkit::locked_hwpx_fixture());
+    docs.push(bitgeul_core::testkit::all_locked_hwpx_fixture());
     docs.into_iter().enumerate().map(|(i, bytes)| GateDoc { label: format!("k{i}"), bytes }).collect()
 }
 

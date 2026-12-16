@@ -13,8 +13,10 @@ use bitgeul_core::preserve::hwpx::{top_units, unit_hash};
 use bitgeul_core::preserve::{
     merge, precheck, verify, BaseFormat, MergeReport, PreserveBase, PreserveError, PreserveOptions,
 };
-use bitgeul_core::protocol::{CellStep, EditCmd, NotEditableReason, TextPos};
-use bitgeul_core::testkit::{edit_fixture_hwpx, hwpx_fixture, object_fixture, EditFixture, ObjectKind};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, NotEditableReason, TextPos};
+use bitgeul_core::testkit::{
+    edit_fixture_hwpx, hwpx_fixture, locked_hwpx_fixture, object_fixture, EditFixture, ObjectKind,
+};
 use rhwp::model::control::Control;
 use rhwp::DocumentCore;
 
@@ -436,7 +438,8 @@ fn hwpx_other_prefix_original_gets_its_own_prefix() {
     assert_eq!(out, o);
 }
 
-/// R1이 쓰는 접두어의 URI가 O 뿌리에 없으면 거절한다(그림 단위는 `hc:`를 쓴다).
+/// R1이 쓰는 접두어의 URI가 O 뿌리에 없으면 그 단위는 잠기고(고칠 때 `PART_LOCKED`), 저장 병합도 거절한다
+/// (그림 단위는 `hc:`를 쓴다).
 #[test]
 fn hwpx_missing_namespace_in_original_is_refused() {
     let core = "http://www.hancom.co.kr/hwpml/2011/core";
@@ -445,11 +448,21 @@ fn hwpx_missing_namespace_in_original_is_refused() {
         x.replace(&format!("xmlns:hc=\"{core}\""), "xmlns:hc=\"urn:x-other\"")
     });
     let mut e = open(&o);
-    e.apply(&[insert(pos(1, 0), "앞")], 0).unwrap();
-    let snap = e.export_for_save().unwrap();
+    assert_eq!(e.apply(&[insert(pos(1, 0), "앞")], 0).unwrap_err().code, ErrorCode::PartLocked);
+    assert_eq!(e.revision(), 0);
+    let base = e.base_for_test().expect("기준은 첫 고침 때 만든다");
+    assert!(base.locked[0][1], "그림 단위가 잠김");
+    assert!(!base.locked[0][0], "글만 든 단위는 잠기지 않음");
+    // 다른 문단은 고칠 수 있다.
+    e.apply(&[insert(pos(0, 0), "가")], 0).unwrap();
+    // 저장 병합(이중 안전): 엔진을 거치지 않고 그림 단위를 고친 R1을 넣어도 거절한다.
+    let mut e2 = open(&o);
+    e2.force_skip_locks_for_test();
+    e2.apply(&[insert(pos(1, 0), "앞")], 0).unwrap();
+    let snap = e2.export_for_save().unwrap();
     assert!(units(&snap.r1, 0)[1].contains("<hc:"), "시험 준비: 그림 단위가 hc를 쓴다");
     let got = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
-    assert_eq!(got.unwrap_err(), PreserveError::Unsupported);
+    assert_eq!(got.unwrap_err(), PreserveError::Locked { section: 0 });
 }
 
 /// 문단 사이 주석은 원본에서 이웃한 단위 사이라면(고친 단위 둘레 포함) 남는다.
@@ -550,10 +563,17 @@ fn hwpx_reordered_header_ids_are_refused() {
     let h = String::from_utf8(entry(&o, "Contents/header.xml")).unwrap();
     assert!(h.find("<hh:charPr id=\"1\"").unwrap() < h.find("<hh:charPr id=\"0\"").unwrap(), "시험 준비");
     let mut e = open(&o);
+    // 모든 문단이 그 글자 모양을 써서 모두 잠긴다: 첫 고침에서 보기만으로 바뀐다.
+    assert_eq!(e.apply(&[insert(pos(2, 0), "가")], 0).unwrap_err().code, ErrorCode::NotEditable);
+    assert_eq!(e.editability().reason, Some(NotEditableReason::NotPreservable));
+    assert_eq!(e.revision(), 0);
+    // 저장 병합도(이중 안전) 거절한다.
+    let mut e = open(&o);
+    e.force_skip_locks_for_test();
     e.apply(&[insert(pos(2, 0), "가")], 0).unwrap();
     let snap = e.export_for_save().unwrap();
     let got = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
-    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    assert_eq!(got.unwrap_err(), PreserveError::Locked { section: 0 });
 }
 
 fn object_hwpx(kind: ObjectKind) -> Vec<u8> {
@@ -697,4 +717,35 @@ fn hwpx_second_save_reuses_base() {
     assert_eq!(report.rewritten, 2);
     let (ou, xu) = (units(&o, 0), units(&out, 0));
     assert_eq!(assert_untouched_preserved(&ou, &xu, &identity(ou.len()), &[3, 15]), ou.len() - 2);
+}
+
+// ---- 잠긴 단위(T10b) ----
+
+/// 문단 1이 잠긴 hwpx: 그 문단을 건드리는 명령은 `PART_LOCKED`, 다른 문단은 고쳐지고 저장에서 잠긴 단위는 O 그대로.
+#[test]
+fn locked_hwpx_paragraph_is_refused_and_kept() {
+    let o = locked_hwpx_fixture();
+    let mut e = open(&o);
+    let join = |p| EditCmd::JoinWithPrevious { at: pos(p, 0) };
+    for cmds in [
+        vec![insert(pos(1, 0), "가")],
+        vec![EditCmd::SplitParagraph { at: pos(1, 1) }],
+        vec![join(1)],
+        vec![join(2)],
+        vec![EditCmd::DeleteRange { from: pos(0, 1), to: pos(2, 1) }],
+        vec![insert(pos(0, 0), "앞"), insert(pos(1, 0), "가")],
+    ] {
+        let err = e.apply(&cmds, 0).expect_err("잠긴 문단");
+        assert_eq!(err.code, ErrorCode::PartLocked, "{cmds:?}");
+        assert_eq!(e.revision(), 0, "{cmds:?}: 문서는 그대로");
+    }
+    assert_eq!(e.compose(&pos(1, 0), "가").unwrap_err().code, ErrorCode::PartLocked);
+    e.apply(&[insert(pos(0, 0), "앞"), insert(pos(2, 0), "뒤")], 0).unwrap();
+    let (snap, out, report) = save(&mut e);
+    verify_ok(&snap, &out);
+    assert_eq!(report.rewritten, 2);
+    let (ou, xu) = (units(&o, 0), units(&out, 0));
+    assert_eq!(xu[1], ou[1], "잠긴 단위는 O 그대로");
+    assert!(xu[1].contains("charStyleIDRef"));
+    assert!(xu[0].contains("앞") && xu[2].contains("뒤"));
 }

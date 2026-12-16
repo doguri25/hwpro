@@ -348,5 +348,34 @@ describe('EditorSession: 고침 거절', () => {
       expect(rejected.length).toBe(0);
     }
   });
+
+  test('PART_LOCKED(잠긴 문단)는 핵심부 문구 그대로 거절로 알리고, 다른 문단은 이어서 고친다', async () => {
+    const { fake, id, s, rejected } = setupR(['abc', 'def']);
+    fake.rejectNextEdit('PART_LOCKED');
+    s.dispatch({ kind: 'type', text: 'y' });
+    await s.idle();
+    expect(rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
+    expect(rejected[0].message).toBe('이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.');
+    expect(s.error).toBeNull();
+    expect(s.preview).toBe('');
+    expect(fake.textOf(id)).toEqual(['abc', 'def']);
+    place(s, 1, 0);
+    s.dispatch({ kind: 'type', text: 'z' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abc', 'zdef']);
+  });
+
+  test('첫 고침에서 보기만으로 바뀌면 NOT_EDITABLE을 거절로 알린다(문서는 그대로)', async () => {
+    const { fake, id, s, rejected } = setupR(['abc']);
+    fake.switchViewOnlyOnNextEdit(id);
+    s.dispatch({ kind: 'type', text: 'y' });
+    await s.idle();
+    expect(rejected.map((e) => e.code)).toEqual(['NOT_EDITABLE']);
+    expect(rejected[0].message).toBe('이 문서는 아직 고칠 수 없습니다.');
+    expect(s.error).toBeNull();
+    expect(fake.textOf(id)).toEqual(['abc']);
+    const st = (await fake.docStatus(id)).status;
+    expect(st.state === 'ready' && st.editable).toEqual({ editable: false, reason: 'NOT_PRESERVABLE' });
+  });
 });
 

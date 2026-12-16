@@ -303,6 +303,7 @@ fn journal_restored_on_undo() {
 #[test]
 fn undo_split_join_bytes() {
     let mut e = plain();
+    e.keep_r0_for_test();
     let start = content(&e);
     let m1 = meta(&e, 1);
     e.apply(&[EditCmd::SplitParagraph { at: pos(1, 3) }], 0).unwrap();

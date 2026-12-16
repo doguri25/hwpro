@@ -178,6 +178,23 @@ export class DocsStore {
     }
   };
 
+  /**
+   * 고침이 거절됐다고 알린다(문서는 그대로). NOT_EDITABLE이면 핵심부가 첫 고침에서 문서를 보기만(NOT_PRESERVABLE)으로
+   * 바꿨을 수 있다: doc_status를 다시 물어 탭 상태(알약 "보기만", 편집 세션)가 따르게 한다. 다른 코드(PART_LOCKED 등)는
+   * 문서 상태가 그대로라 묻지 않는다.
+   */
+  editRejected = async (docId: DocId, code: ErrorCode): Promise<void> => {
+    if (code !== 'NOT_EDITABLE' || !this.tab(docId)) return;
+    try {
+      const s = await this.backend.docStatus(docId);
+      const t = this.tab(docId);
+      if (!t || this.disposed) return;
+      t.status = s.status;
+    } catch (e) {
+      this.onError(docId, e);
+    }
+  };
+
   /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. */
   markEdited = (docId: DocId, revision?: number): void => {
     const t = this.tab(docId);

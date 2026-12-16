@@ -1,5 +1,5 @@
 // 편집: 누르고 치기, 나누기·합치기, 선택 바꾸기, 끌어 선택, 복사·붙여넣기, 되돌리기, 이동 글쇠, 빠르게 치기,
-// 표 칸, 머리말, 한글 상태 단축키, 표를 지키는 지우기, 고침 거절 알림.
+// 표 칸, 머리말, 한글 상태 단축키, 표를 지키는 지우기, 고침 거절 알림, 잠긴 부분 알림.
 // 장면마다 시험 문서의 사본(work/…)을 열고, 저장된 파일을 다시 열어(dev_inspect_file) 문단 글로 확인한다.
 // 모두 선택(Ctrl+A)과 끌어 선택 중 자동 스크롤은 M2에 없다(장면 없음).
 import type { APIRequestContext, Page } from '@playwright/test';
@@ -267,4 +267,43 @@ test('a refused edit shows the notice and the next typing goes in', async ({ pag
   await page.keyboard.type('Q');
   await expect.poll(async () => (await fileParas(request, path)).includes('자Q차카타'), { message: '이어서 친 글' }).toBe(true);
   expect(await paperCells(page)).toBe(4);
+});
+
+
+// ---- 잠긴 부분(edit-locked.*: 1쪽 10문단 가운데 문단 1 "빛글 시험 1-2"만 잠김) ----
+const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: typing in a locked paragraph is refused with a notice, other paragraphs still take text`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `edit-locked.${ext}`, `locked-${ext}`);
+    await openForEdit(page, theme, path);
+    const before = await inspectFile(request, path);
+    await clickGlyph(page, '험', { nth: 1 });
+    await page.keyboard.type('x');
+    await expect(notice(page)).toHaveText(LOCKED);
+    await expect(notice(page)).toHaveClass(/\bon\b/);
+    await settled(page);
+    expect(await paperText(page)).toContain('빛글시험1-2');
+    expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
+    await expect(pillState(page)).toHaveText('저장됨');
+
+    await clickGlyph(page, '험');
+    await page.keyboard.type('Q');
+    await expectPara(request, path, 0, '빛글 시험Q 1-1');
+    expect((await fileParas(request, path))[1]).toBe(P(1, 2));
+    await expect(pillState(page)).toHaveText('저장됨');
+  });
+}
+
+test('a document whose paragraphs are all locked turns view-only at the first edit', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'edit-all-locked.hwpx', 'alllocked');
+  await openForEdit(page, theme, path);
+  const before = await inspectFile(request, path);
+  await clickGlyph(page, '험');
+  await page.keyboard.type('x');
+  await expect(notice(page)).toHaveText('이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다.');
+  await expect(pillState(page)).toHaveText('보기만');
+  await expect(editBox(page)).toHaveCount(0);
+  expect(await paperText(page)).toContain('빛글시험1-1');
+  expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
 });

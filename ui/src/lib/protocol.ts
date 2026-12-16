@@ -12,6 +12,7 @@ export const ERROR_CODES = [
   'ENGINE_PANIC', 'RENDER_FAILED', 'PAGE_OUT_OF_RANGE', 'UNKNOWN_DOC', 'NOT_READY', 'ENGINE_GONE',
   'BAD_ARGS', 'UNKNOWN_COMMAND', 'FORBIDDEN',
   'NOT_EDITABLE', 'BAD_POSITION', 'EDIT_FAILED', 'NO_ORIGINAL', 'WRITE_FAILED',
+  'PART_LOCKED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
