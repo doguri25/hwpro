@@ -451,8 +451,8 @@ fn hwpx_missing_namespace_in_original_is_refused() {
     assert_eq!(e.apply(&[insert(pos(1, 0), "앞")], 0).unwrap_err().code, ErrorCode::PartLocked);
     assert_eq!(e.revision(), 0);
     let base = e.base_for_test().expect("기준은 첫 고침 때 만든다");
-    assert!(base.locked[0][1], "그림 단위가 잠김");
-    assert!(!base.locked[0][0], "글만 든 단위는 잠기지 않음");
+    assert!(!base.unit_open(0, 1), "그림 단위가 잠김");
+    assert!(base.unit_open(0, 0), "글만 든 단위는 잠기지 않음");
     // 다른 문단은 고칠 수 있다.
     e.apply(&[insert(pos(0, 0), "가")], 0).unwrap();
     // 저장 병합(이중 안전): 엔진을 거치지 않고 그림 단위를 고친 R1을 넣어도 거절한다.

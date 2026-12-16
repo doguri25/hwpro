@@ -12,7 +12,8 @@ use super::records::{
     plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER,
 };
 use super::{
-    Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitHash,
+    inner_hwp, Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions,
+    UnitAt, UnitHash, UnitLock,
 };
 use crate::engine::journal::EditJournal;
 
@@ -61,7 +62,7 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
     if names.len() != o_names.len() {
         return Err(perr(format!("구역 수: O {}, R0' {}", o_names.len(), names.len())));
     }
-    let mut out = Captured { sections: Vec::new(), docinfo_r0: docinfo, locked: Vec::new(), paras: Vec::new() };
+    let mut out = Captured { sections: Vec::new(), docinfo_r0: docinfo, locks: Vec::new(), paras: Vec::new() };
     for (k, (name, o_name)) in names.iter().zip(&o_names).enumerate() {
         let b = plain(&s, name, comp)?;
         let ur = units(&parse_recs(&b)?);
@@ -75,13 +76,13 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
         if leading_paragraphs(&ur, k as u32)? != paras {
             return Err(PreserveError::UnitCount { section: k as u32 });
         }
-        let mut locked = Vec::with_capacity(uo.len());
+        let mut locks = Vec::with_capacity(uo.len());
         for (u, h) in uo.iter().zip(&hashes) {
             let ho = unit_hash(&ob[u.start..u.end])?;
-            locked.push(ho.full != h.full && ho.masked != h.masked);
+            locks.push(if ho.full != h.full && ho.masked != h.masked { UnitLock::Locked } else { UnitLock::Open });
         }
         out.sections.push(hashes);
-        out.locked.push(locked);
+        out.locks.push(locks);
         out.paras.push(paras);
     }
     Ok(out)
@@ -135,9 +136,9 @@ pub(crate) fn merge(
         let merged = merge_section(
             k as u32,
             &ob,
-            Base { hashes: &base.sections[k], locked: base.locked.get(k).map(Vec::as_slice).unwrap_or(&[]) },
+            Base { hashes: &base.sections[k], locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]) },
             &rb,
-            journal.section(k as u32),
+            journal,
             opt,
             &mut report,
         )?;
@@ -188,34 +189,34 @@ fn leading_paragraphs(us: &[Unit], section: u32) -> Result<usize, PreserveError>
     Ok(n)
 }
 
-/// 구역 하나의 기준: R0' 단위 해시와 O 단위 잠김.
+/// 구역 하나의 기준: R0' 단위 해시와 O 단위 잠금.
 struct Base<'a> {
     hashes: &'a [UnitHash],
-    locked: &'a [bool],
+    locks: &'a [UnitLock],
 }
 
-/// 구역 스트림 하나 병합. `map`이 `None`(손대지 않은 구역)이면 항등 지도로 본다.
+/// 구역 스트림 하나 병합. 편집 지도가 `None`(손대지 않은 구역)이면 항등 지도로 본다.
 /// 잠긴 O 단위를 R1 단위로 바꾸거나 빼야 하면 `Locked`(이중 안전).
 fn merge_section(
     section: u32,
     o: &[u8],
     base: Base<'_>,
     r: &[u8],
-    map: Option<&[Option<u32>]>,
+    journal: &EditJournal,
     opt: &PreserveOptions,
     report: &mut MergeReport,
 ) -> Result<Vec<u8>, PreserveError> {
     let h0 = base.hashes;
     let uo = units(&parse_recs(o)?);
     let ur = units(&parse_recs(r)?);
-    if uo.len() != h0.len() || base.locked.len() != uo.len() {
+    if uo.len() != h0.len() || base.locks.len() != uo.len() {
         // O와 R0'의 단위 수가 다르면 짝을 지을 수 없다.
         return Err(PreserveError::UnitCount { section });
     }
     let nop = leading_paragraphs(&uo, section)?;
     let nrp = leading_paragraphs(&ur, section)?;
     let identity: Vec<Option<u32>>;
-    let map = match map {
+    let map = match journal.section(section) {
         Some(m) => m,
         None => {
             identity = (0..nop as u32).map(Some).collect();
@@ -267,11 +268,20 @@ fn merge_section(
                         }
                     }
                 } else {
-                    if base.locked[oi] {
-                        return Err(PreserveError::Locked { section });
+                    match &base.locks[oi] {
+                        UnitLock::Open => {
+                            report.rewritten += 1;
+                            edited(&r_unit, opt.edited_lineseg)?
+                        }
+                        UnitLock::Locked => return Err(PreserveError::Locked { section }),
+                        UnitLock::Inner(inner) => {
+                            let at = UnitAt { section, para: oi as u32, journal };
+                            let merged = inner_hwp::merge_unit(&o_unit, inner, &r_unit, at, opt)?;
+                            used[oi] = true;
+                            report.inner += 1;
+                            merged
+                        }
                     }
-                    report.rewritten += 1;
-                    edited(&r_unit, opt.edited_lineseg)?
                 }
             }
             None => {
@@ -282,7 +292,7 @@ fn merge_section(
         out.extend_from_slice(&picked);
     }
     // 출력에 그대로(또는 줄 배치만 바꿔) 들지 않은 잠긴 O 단위가 있으면 거절한다.
-    if used.iter().zip(base.locked).any(|(u, l)| !u && *l) {
+    if used.iter().zip(base.locks).any(|(u, l)| !u && !matches!(l, UnitLock::Open)) {
         return Err(PreserveError::Locked { section });
     }
     Ok(out)

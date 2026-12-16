@@ -1,0 +1,189 @@
+//! 단위 잠금 지도(M3a). 잠금 지도의 타입과 그 지도를 따라 내려가는 `lock_at`, rhwp 모형의 모양(`ModelShape`).
+//!
+//! 단위 하나(최상위 문단)는 `Open`(M2 규칙으로 통째 고칠 수 있음), `Locked`(고칠 수 없음), `Inner`(단위 머리는
+//! 원본 바이트로 두고, 칸 문단 지도가 가리키는 문단만 고칠 수 있음) 가운데 하나다.
+//! 칸 문단 지도는 rhwp 모형 순번(`TextPos.cell`의 `CellStep`)으로 찾는다.
+
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::DocumentCore;
+
+use crate::engine::journal::EditJournal;
+use crate::protocol::CellStep;
+
+/// 기준 만들기 선택지. `OFF`면 M2와 같다(rhwp가 다르게 쓰는 단위는 통째로 잠김).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureOptions {
+    /// 단위 안 병합(M3a ①). 끄면 `Inner`를 만들지 않는다.
+    pub inner: bool,
+    /// ② 개체를 품은 최상위 문단 자기 글을 연다(`inner`일 때만).
+    pub top_text: bool,
+    /// ③ hwp 확장 컨트롤 글자의 덧붙은 값만 다른 문단 글을 연다(`inner`일 때만, hwpx는 무시).
+    pub ext_payload: bool,
+}
+
+impl CaptureOptions {
+    pub const OFF: CaptureOptions = CaptureOptions { inner: false, top_text: false, ext_payload: false };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnitLock {
+    Open,
+    Locked,
+    Inner(Box<InnerUnit>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InnerUnit {
+    /// R0' 단위. hwp: 풀린 구역 스트림의 그 단위 레코드 바이트. hwpx: 그 단위 XML을 `Fixer::fix`로 O 꼴로 고친 UTF-8.
+    pub r0: Box<[u8]>,
+    /// 최상위 문단(단위 뿌리)의 지도.
+    pub root: ParaLock,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParaLock {
+    /// 자기 글을 고칠 수 있다(자기 부분 O = R0', 줄 배치 가림. ③이면 덧붙은 값도 가림). 뿌리는 `top_text`일 때만.
+    pub text: bool,
+    /// 통째로 바꿀 수 있다(하위 나무 전체 O = R0', 줄 배치 가림). 뿌리는 늘 false.
+    pub whole: bool,
+    /// 모형 `Paragraph::controls` 순번마다: 짝지은 표면 `Some`, 아니면 `None`(그 안은 잠김).
+    pub controls: Vec<Option<TableLock>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableLock {
+    /// 나무에서 이 문단 마디의 몇째 컨트롤 마디인가.
+    pub tree: u32,
+    /// 모형 `Table::cells` 순번마다.
+    pub cells: Vec<CellLock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellLock {
+    /// 그 컨트롤 마디의 몇째 목록 마디인가(캡션 목록도 센 순번).
+    pub tree: u32,
+    /// 원본 칸 문단 순번마다.
+    pub paras: Vec<ParaLock>,
+}
+
+/// 잠금 검사가 묻는 열림.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Text,
+    Whole,
+}
+
+/// R0'를 만든 rhwp 모형의 모양(순번 짝에 쓴다).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelShape {
+    pub sections: Vec<Vec<ParaShape>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParaShape {
+    pub controls: Vec<CtrlShape>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CtrlShape {
+    /// 표. `cells[칸][칸 문단]`.
+    Table { cells: Vec<Vec<ParaShape>> },
+    Other,
+}
+
+impl ModelShape {
+    /// 구역 → 최상위 문단 → 컨트롤(표면 칸마다 칸 문단의 `ParaShape`, 재귀).
+    pub fn of(core: &DocumentCore) -> ModelShape {
+        ModelShape {
+            sections: core
+                .document()
+                .sections
+                .iter()
+                .map(|s| s.paragraphs.iter().map(para_shape).collect())
+                .collect(),
+        }
+    }
+}
+
+fn para_shape(p: &Paragraph) -> ParaShape {
+    ParaShape {
+        controls: p
+            .controls
+            .iter()
+            .map(|c| match c {
+                Control::Table(t) => CtrlShape::Table {
+                    cells: t.cells.iter().map(|cell| cell.paragraphs.iter().map(para_shape).collect()).collect(),
+                },
+                _ => CtrlShape::Other,
+            })
+            .collect(),
+    }
+}
+
+/// 병합·검사가 단위 하나를 다룰 때의 자리.
+// `para`·`journal`은 T6·T7(단위 안 병합)이 읽는다. 그때까지 자리만 있다.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub(crate) struct UnitAt<'a> {
+    pub section: u32,
+    /// 원본 최상위 문단.
+    pub para: u32,
+    pub journal: &'a EditJournal,
+}
+
+impl ParaLock {
+    /// 칸 길 `cell`을 따라 내려가 그 문단의 지도. 길 중간이 `None`이거나 범위 밖이면 `None`.
+    pub(crate) fn descend(&self, cell: &[CellStep]) -> Option<&ParaLock> {
+        let mut cur = self;
+        for s in cell {
+            cur = cur
+                .controls
+                .get(s.control as usize)?
+                .as_ref()?
+                .cells
+                .get(s.cell as usize)?
+                .paras
+                .get(s.para as usize)?;
+        }
+        Some(cur)
+    }
+
+    /// 이 문단이나 그 아래 칸 문단 가운데 글을 고칠 수 있는 곳이 있는가.
+    pub(crate) fn any_text(&self) -> bool {
+        self.text
+            || self
+                .controls
+                .iter()
+                .flatten()
+                .any(|t| t.cells.iter().any(|c| c.paras.iter().any(ParaLock::any_text)))
+    }
+
+    /// 이 문단이 `need`를 만족하게 열려 있는가.
+    pub(crate) fn opens(&self, need: Need) -> bool {
+        match need {
+            Need::Text => self.text,
+            Need::Whole => self.whole,
+        }
+    }
+}
+
+impl UnitLock {
+    /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길).
+    pub(crate) fn locked_at(&self, cell: &[CellStep], need: Need) -> bool {
+        match self {
+            UnitLock::Open => false,
+            UnitLock::Locked => true,
+            UnitLock::Inner(u) => !u.root.descend(cell).is_some_and(|p| p.opens(need)),
+        }
+    }
+
+    /// 고칠 수 있는 곳이 있는가(Open이거나 Inner의 어느 문단 글이 열림).
+    pub(crate) fn editable(&self) -> bool {
+        match self {
+            UnitLock::Open => true,
+            UnitLock::Locked => false,
+            UnitLock::Inner(u) => u.root.any_text(),
+        }
+    }
+}

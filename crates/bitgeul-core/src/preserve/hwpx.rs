@@ -30,7 +30,10 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::{Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitHash};
+use super::{
+    inner_hwpx, Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitAt,
+    UnitHash, UnitLock,
+};
 use crate::engine::journal::EditJournal;
 
 pub const HEADER_XML: &str = "Contents/header.xml";
@@ -68,7 +71,7 @@ fn perr(s: impl Into<String>) -> PreserveError {
 // ---- XML 훑기(요소 경계만 본다. 해석기가 아니다) ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TagKind {
+pub(super) enum TagKind {
     Open,
     Close,
     Empty,
@@ -76,15 +79,15 @@ enum TagKind {
 
 /// 태그 하나: 원문 `[start, end)`(`<`부터 `>`까지), 이름 `[start+1|2, name_end)`.
 #[derive(Debug, Clone, Copy)]
-struct Tag {
-    start: usize,
-    end: usize,
-    name: (usize, usize),
-    kind: TagKind,
+pub(super) struct Tag {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) name: (usize, usize),
+    pub(super) kind: TagKind,
 }
 
 impl Tag {
-    fn name<'a>(&self, x: &'a str) -> &'a str {
+    pub(super) fn name<'a>(&self, x: &'a str) -> &'a str {
         &x[self.name.0..self.name.1]
     }
 }
@@ -97,7 +100,7 @@ fn find_from(x: &str, from: usize, pat: &str) -> Result<usize, PreserveError> {
 }
 
 /// 요소 태그들(주석·CDATA·처리 지시·DOCTYPE은 건너뜀). 따옴표 안의 `>`는 태그 끝이 아니다.
-fn scan_tags(x: &str) -> Result<Vec<Tag>, PreserveError> {
+pub(super) fn scan_tags(x: &str) -> Result<Vec<Tag>, PreserveError> {
     let b = x.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -161,7 +164,7 @@ fn memchr(c: u8, b: &[u8], from: usize) -> Option<usize> {
 }
 
 /// 태그 안 속성들: (이름 범위, 값 범위). 범위는 `x` 기준.
-fn attr_spans(x: &str, t: &Tag) -> Vec<(Range<usize>, Range<usize>)> {
+pub(super) fn attr_spans(x: &str, t: &Tag) -> Vec<(Range<usize>, Range<usize>)> {
     let b = x.as_bytes();
     let mut out = Vec::new();
     let mut i = t.name.1;
@@ -205,16 +208,16 @@ fn attrs(x: &str, t: &Tag) -> Vec<(String, Range<usize>)> {
     attr_spans(x, t).into_iter().map(|(n, v)| (x[n].to_string(), v)).collect()
 }
 
-fn local(name: &str) -> &str {
+pub(super) fn local(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-fn prefix(name: &str) -> Option<&str> {
+pub(super) fn prefix(name: &str) -> Option<&str> {
     name.split_once(':').map(|(p, _)| p)
 }
 
 /// 첫 요소(뿌리)의 이름공간 선언: 접두어 → URI. 뿌리 태그까지만 훑으므로 뒤가 잘린 앞부분에도 쓴다.
-fn root_namespaces(x: &str) -> Result<BTreeMap<String, String>, PreserveError> {
+pub(super) fn root_namespaces(x: &str) -> Result<BTreeMap<String, String>, PreserveError> {
     let mut from = 0usize;
     let p = loop {
         let p = memchr(b'<', x.as_bytes(), from).ok_or_else(|| perr("XML: 뿌리 요소가 없음"))?;
@@ -253,7 +256,7 @@ fn root_tag_end(x: &str, p: usize) -> Result<usize, PreserveError> {
 }
 
 /// 구역 XML의 문단 요소 이름(`hp:p`의 `hp` 자리는 문서마다 다를 수 있다).
-fn para_prefix(ns: &BTreeMap<String, String>) -> Result<String, PreserveError> {
+pub(super) fn para_prefix(ns: &BTreeMap<String, String>) -> Result<String, PreserveError> {
     ns.iter()
         .find(|(_, uri)| uri.as_str() == NS_PARAGRAPH)
         .map(|(p, _)| p.clone())
@@ -307,7 +310,7 @@ pub fn top_units(x: &str, pfx: &str) -> Result<Vec<Range<usize>>, PreserveError>
 }
 
 /// 단위 안 줄 배치 요소(`{pfx}:linesegarray`)들의 범위.
-fn lineseg_spans(u: &str, tags: &[Tag], pfx: &str) -> Result<Vec<Range<usize>>, PreserveError> {
+pub(super) fn lineseg_spans(u: &str, tags: &[Tag], pfx: &str) -> Result<Vec<Range<usize>>, PreserveError> {
     let name = format!("{pfx}:linesegarray");
     let mut out = Vec::new();
     let mut open: Option<usize> = None;
@@ -404,7 +407,7 @@ pub fn unit_hash(u: &str, pfx: &str) -> Result<UnitHash, PreserveError> {
 // 경우는 `attr_value_eq`의 수 규칙뿐이다.
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(super) enum Tok {
     Open(String, Vec<(String, String)>),
     Close(String),
     Text(String),
@@ -493,7 +496,7 @@ fn push_text(toks: &mut Vec<Tok>, s: String) {
 }
 
 /// 단위 하나의 정규화 토큰열.
-fn norm_tokens(u: &str) -> Result<Vec<Tok>, PreserveError> {
+pub(super) fn norm_tokens(u: &str) -> Result<Vec<Tok>, PreserveError> {
     let tags = scan_tags(u)?;
     let mut toks = Vec::with_capacity(tags.len());
     let mut skip = 0usize; // 줄 배치 요소 안 깊이
@@ -639,7 +642,7 @@ fn attr_value_eq(a: &str, b: &str) -> bool {
     }
 }
 
-fn tok_eq(a: &Tok, b: &Tok) -> bool {
+pub(super) fn tok_eq(a: &Tok, b: &Tok) -> bool {
     match (a, b) {
         (Tok::Open(n, x), Tok::Open(m, y)) => {
             n == m
@@ -688,12 +691,12 @@ fn read_entry(z: &mut Zip<'_>, name: &str) -> Result<Vec<u8>, PreserveError> {
     Ok(v)
 }
 
-fn read_text(z: &mut Zip<'_>, name: &str) -> Result<String, PreserveError> {
+pub(super) fn read_text(z: &mut Zip<'_>, name: &str) -> Result<String, PreserveError> {
     String::from_utf8(read_entry(z, name)?).map_err(|_| perr(format!("{name}가 UTF-8이 아님")))
 }
 
 /// content.hpf에서 읽은 것: 구역 XML 경로(rhwp가 읽는 순서), 매니페스트 id → 경로.
-struct Package {
+pub(super) struct Package {
     sections: Vec<String>,
     items: HashMap<String, String>,
 }
@@ -769,7 +772,7 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
         o_digests: None,
         paths: BTreeSet::new(),
     };
-    let mut out = Captured { sections: Vec::with_capacity(n), docinfo_r0: Vec::new(), locked: Vec::new(), paras: Vec::new() };
+    let mut out = Captured { sections: Vec::with_capacity(n), docinfo_r0: Vec::new(), locks: Vec::new(), paras: Vec::new() };
     for k in 0..n {
         let r_path = fx.r_pkg.sections[k].clone();
         let rx = read_text(&mut fx.rz, &r_path)?;
@@ -785,13 +788,14 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
             return Err(PreserveError::UnitCount { section: k as u32 });
         }
         fx.set_prefixes(&o_ns, &r_ns);
-        let mut locked = Vec::with_capacity(uo.len());
+        let mut locks = Vec::with_capacity(uo.len());
         for (a, b) in uo.iter().zip(&ur) {
-            locked.push(unit_locked(&ox[a.clone()], &rx[b.clone()], &mut fx, &tables)?);
+            let locked = unit_locked(&ox[a.clone()], &rx[b.clone()], &mut fx, &tables)?;
+            locks.push(if locked { UnitLock::Locked } else { UnitLock::Open });
         }
         out.sections.push(hashes);
         out.paras.push(uo.len());
-        out.locked.push(locked);
+        out.locks.push(locks);
     }
     out.docinfo_r0 = header;
     Ok(out)
@@ -821,32 +825,32 @@ fn unit_locked(o: &str, r: &str, fx: &mut Fixer<'_, '_>, tables: &(Tables, Table
 
 /// 다시 짠 구역 하나에서 R1에서 가져온 조각과 버린 O 단위.
 #[derive(Default)]
-struct Taken {
+pub(super) struct Taken {
     /// 고친 단위(R1, O에 맞게 고친 뒤).
-    rewritten: Vec<String>,
+    pub(super) rewritten: Vec<String>,
     /// 출력에 그대로 들지 않은 O 단위.
-    replaced: Vec<String>,
+    pub(super) replaced: Vec<String>,
 }
 
 /// R1 조각을 O 안에서 같은 뜻이 되게 고친다: 이름공간 접두어를 O 구역 뿌리에서 같은 URI의 접두어로,
 /// 묶음 항목 id(`binaryItemIDRef` 등)를 같은 바이트를 가진 O 항목의 id로. 그럴 수 없으면 거절한다.
-struct Fixer<'o, 'r> {
-    oz: Zip<'o>,
-    rz: Zip<'r>,
-    o_pkg: Package,
-    r_pkg: Package,
+pub(super) struct Fixer<'o, 'r> {
+    pub(super) oz: Zip<'o>,
+    pub(super) rz: Zip<'r>,
+    pub(super) o_pkg: Package,
+    pub(super) r_pkg: Package,
     /// R1 접두어 → O 접두어(구역마다 다시 정한다).
-    prefixes: BTreeMap<String, String>,
+    pub(super) prefixes: BTreeMap<String, String>,
     /// R1 항목 id → O 항목 id.
-    items: BTreeMap<String, String>,
+    pub(super) items: BTreeMap<String, String>,
     /// O 항목 (id, 바이트 해시), id 순. 처음 쓸 때 만든다.
-    o_digests: Option<Vec<(String, [u8; 32])>>,
+    pub(super) o_digests: Option<Vec<(String, [u8; 32])>>,
     /// 같은 바이트임을 확인한 경로 참조 값.
-    paths: BTreeSet<String>,
+    pub(super) paths: BTreeSet<String>,
 }
 
 impl Fixer<'_, '_> {
-    fn set_prefixes(&mut self, o_ns: &BTreeMap<String, String>, r_ns: &BTreeMap<String, String>) {
+    pub(super) fn set_prefixes(&mut self, o_ns: &BTreeMap<String, String>, r_ns: &BTreeMap<String, String>) {
         self.prefixes.clear();
         for (p, uri) in r_ns {
             let q = if o_ns.get(p) == Some(uri) {
@@ -921,7 +925,7 @@ impl Fixer<'_, '_> {
     }
 
     /// R1 조각 하나를 O에 맞게 고친다.
-    fn fix(&mut self, f: &str) -> Result<String, PreserveError> {
+    pub(super) fn fix(&mut self, f: &str) -> Result<String, PreserveError> {
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         for t in scan_tags(f)? {
             if let Some(p) = prefix(t.name(f)) {
@@ -1058,9 +1062,10 @@ pub(crate) fn merge(
         let merged = merge_section(
             k as u32,
             Side { x: &ox, pfx: &o_pfx },
-            (&base.sections[k], base.locked.get(k).map(Vec::as_slice).unwrap_or(&[])),
+            (&base.sections[k], base.locks.get(k).map(Vec::as_slice).unwrap_or(&[])),
             Side { x: &rx, pfx: &r_pfx },
             map,
+            journal,
             opt,
             &mut report,
             &mut taken,
@@ -1104,24 +1109,25 @@ struct Side<'a> {
     pfx: &'a str,
 }
 
-/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도. `base`는 (R0' 단위 해시, O 단위 잠김).
+/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도. `base`는 (R0' 단위 해시, O 단위 잠금).
 /// 잠긴 O 단위를 R1 단위로 바꾸거나 빼야 하면 `Locked`(이중 안전).
 #[allow(clippy::too_many_arguments)]
 fn merge_section(
     section: u32,
     o: Side<'_>,
-    base: (&[UnitHash], &[bool]),
+    base: (&[UnitHash], &[UnitLock]),
     r: Side<'_>,
     map: Option<&[Option<u32>]>,
+    journal: &EditJournal,
     opt: &PreserveOptions,
     report: &mut MergeReport,
     taken: &mut Taken,
     fx: &mut Fixer<'_, '_>,
 ) -> Result<String, PreserveError> {
-    let (h0, locked) = base;
+    let (h0, locks) = base;
     let uo = top_units(o.x, o.pfx)?;
     let ur = top_units(r.x, r.pfx)?;
-    if uo.len() != h0.len() || locked.len() != uo.len() || uo.is_empty() || ur.is_empty() {
+    if uo.len() != h0.len() || locks.len() != uo.len() || uo.is_empty() || ur.is_empty() {
         return Err(PreserveError::UnitCount { section });
     }
     // 단위 사이 원문은 빈칸·주석뿐이어야 한다(그 밖의 것을 잃지 않게).
@@ -1186,13 +1192,26 @@ fn merge_section(
                         }
                     }
                 } else {
-                    if locked[oi] {
-                        return Err(PreserveError::Locked { section });
+                    match &locks[oi] {
+                        UnitLock::Open => {
+                            report.rewritten += 1;
+                            let fixed = fx.fix(r_unit)?;
+                            taken.rewritten.push(fixed.clone());
+                            fixed
+                        }
+                        UnitLock::Locked => return Err(PreserveError::Locked { section }),
+                        UnitLock::Inner(inner) => {
+                            // R1 단위를 O 꼴로 고친 뒤 세 갈래로 병합한다. 병합본·O 단위는 머리 참조·교차 참조 검사를 받는다.
+                            let fixed = fx.fix(r_unit)?;
+                            let at = UnitAt { section, para: oi as u32, journal };
+                            let merged = inner_hwpx::merge_unit(o_unit, inner, &fixed, at, opt)?;
+                            report.inner += 1;
+                            from_o = true;
+                            taken.rewritten.push(merged.clone());
+                            taken.replaced.push(o_unit.to_string());
+                            merged
+                        }
                     }
-                    report.rewritten += 1;
-                    let fixed = fx.fix(r_unit)?;
-                    taken.rewritten.push(fixed.clone());
-                    fixed
                 }
             }
             None => {
@@ -1216,7 +1235,7 @@ fn merge_section(
         out.push_str(&piece);
     }
     out.push_str(&o.x[uo[uo.len() - 1].end..]);
-    if used.iter().zip(locked).any(|(u, l)| !u && *l) {
+    if used.iter().zip(locks).any(|(u, l)| !u && !matches!(l, UnitLock::Open)) {
         return Err(PreserveError::Locked { section });
     }
     for (oi, u) in used.iter().zip(&uo) {

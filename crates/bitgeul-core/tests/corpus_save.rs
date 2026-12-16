@@ -9,7 +9,7 @@
 //!
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번(정렬한 경로 순)과 숫자만 찍는다.
 //!
-//! T10b: 시나리오 대상은 잠기지 않은 문단에서만 고른다(`PreserveBase::is_locked`). 글 조건에 맞는 문단은 있는데 모두
+//! T10b: 시나리오 대상은 잠기지 않은 문단에서만 고른다(`PreserveBase::unit_open`). 글 조건에 맞는 문단은 있는데 모두
 //! 잠겼으면 "모두 잠김"으로 "대상 없음"과 따로 센다. 기준을 만들 수 없거나 문단이 모두 잠겨 첫 고침에서 보기만으로
 //! 바뀌는 문서는 "건너뜀(보기만으로 바뀜)". 시나리오 "잠긴 단위"는 잠긴 문단에 넣기를 해 `PART_LOCKED`를 받고,
 //! 그 뒤 저장한 바이트가 원본과 같아야 통과다.
@@ -122,7 +122,7 @@ fn body_targets(e: &DocEngine, base: &PreserveBase) -> Pick<(Target, Option<Targ
             if n > 5 && p > 0 {
                 any = true;
                 let (s, p) = (s as u32, p as u32);
-                if !base.is_locked(s, p) && !base.is_locked(s, p - 1) {
+                if base.unit_open(s, p) && base.unit_open(s, p - 1) {
                     cands.push(Target { sec: s, para: p, len: n as u32 });
                 }
             }
@@ -144,7 +144,7 @@ fn table_target(e: &DocEngine, base: &PreserveBase) -> Pick<(u32, u32, u32)> {
                 if let Control::Table(t) = c {
                     if t.cells.first().is_some_and(|c| !c.paragraphs.is_empty()) {
                         any = true;
-                        if !base.is_locked(s as u32, p as u32) {
+                        if base.unit_open(s as u32, p as u32) {
                             return Pick::Found((s as u32, p as u32, ci as u32));
                         }
                     }
@@ -164,7 +164,7 @@ fn locked_target(e: &DocEngine, base: &PreserveBase) -> Option<(u32, u32)> {
     for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
         for p in 0..sec.paragraphs.len() {
             let (s, p) = (s as u32, p as u32);
-            if base.paras.get(s as usize).is_some_and(|n| (p as usize) < *n) && base.is_locked(s, p) {
+            if base.paras.get(s as usize).is_some_and(|n| (p as usize) < *n) && !base.unit_open(s, p) {
                 return Some((s, p));
             }
         }
