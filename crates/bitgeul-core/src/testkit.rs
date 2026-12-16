@@ -249,15 +249,8 @@ fn put_picture(doc: &mut DocumentCore, para: usize, offset: usize, cell: &[(usiz
     r.expect("그림 넣기");
 }
 
-/// 1쪽, 구역 0에 문단 6개. 개체(`kind`)는 모두 컨트롤 0이고 글자처럼 취급하지 않는다.
-/// 개체 위치는 `Paragraph::control_text_positions()` 값이다.
-/// - 문단 0: "첫 문단"(구역·단 정의 컨트롤 0·1).
-/// - 문단 1: "가나다라", 개체가 글 끝(4).
-/// - 문단 2: "마바사아", 개체가 글 처음(0).
-/// - 문단 3: "자차카타", 개체가 글 가운데(2).
-/// - 문단 4: 글 없음, 개체 하나(0).
-/// - 문단 5: "파하"(개체 없음).
-pub fn object_fixture(kind: ObjectKind) -> Vec<u8> {
+/// `object_fixture`의 모형(내보내기 전).
+fn build_object(kind: ObjectKind) -> DocumentCore {
     let mut doc = blank();
     doc.insert_text_native(0, 0, 0, "첫 문단").expect("글 넣기");
     doc.split_paragraph_native(0, 0, 4, None).expect("문단 나누기");
@@ -282,7 +275,70 @@ pub fn object_fixture(kind: ObjectKind) -> Vec<u8> {
     }
     let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
     doc.insert_text_native(0, last, 0, "파하").expect("글 넣기");
-    doc.export_hwp_native().expect("hwp 내보내기")
+    doc
+}
+
+/// 1쪽, 구역 0에 문단 6개. 개체(`kind`)는 모두 컨트롤 0이고 글자처럼 취급하지 않는다.
+/// 개체 위치는 `Paragraph::control_text_positions()` 값이다.
+/// - 문단 0: "첫 문단"(구역·단 정의 컨트롤 0·1).
+/// - 문단 1: "가나다라", 개체가 글 끝(4).
+/// - 문단 2: "마바사아", 개체가 글 처음(0).
+/// - 문단 3: "자차카타", 개체가 글 가운데(2).
+/// - 문단 4: 글 없음, 개체 하나(0).
+/// - 문단 5: "파하"(개체 없음).
+pub fn object_fixture(kind: ObjectKind) -> Vec<u8> {
+    build_object(kind).export_hwp_native().expect("hwp 내보내기")
+}
+
+/// `object_fixture(ObjectKind::Picture)`에서 그림 컨트롤 머리만 rhwp가 다르게 쓰게 한 문서(문단 번호·글은 같다, 그림 문단은 1~4).
+/// M2 규칙으로는 그림 문단 단위가 통째로 잠기고, `top_text`가 켜지면 문단 자기 글이 열린다. 개체(그림) 자체는 늘 잠긴다.
+///
+/// 손잡이(둘 다 `inner_object_fixture_is_inner` 시험이 확인한다):
+/// - hwp: 그림(gso) CTRL_HEADER 몸을 옛 판 길이(44바이트)로 줄인다. rhwp는 읽은 뒤 46바이트로 다시 쓴다(조사 1-2 #5).
+/// - hwpx: `pic` 안 `hc:img` 요소를 `hp:imgRect` 앞으로 옮긴다. rhwp는 읽은 뒤 `imgRect` → … → `img` 차례로 다시 쓴다(조사 1-3 #3).
+pub fn inner_object_fixture(hwpx: bool) -> Vec<u8> {
+    use crate::preserve::hwpx::top_units;
+    use crate::preserve::records::{parse_recs, units, TAG_CTRL_HEADER};
+
+    let doc = build_object(ObjectKind::Picture);
+    if hwpx {
+        return rewrite_hwpx_section0(&doc.export_hwpx_native().expect("hwpx 내보내기"), |x, pfx| {
+            let img = "<hc:img ";
+            let rect = format!("<{pfx}:imgRect>");
+            let units = top_units(x, pfx).expect("단위");
+            for r in units[1..=4].iter().rev() {
+                let u = x[r.clone()].to_string();
+                let a = u.find(img).expect("img 요소");
+                let end = a + u[a..].find("/>").expect("img 끝") + 2;
+                let b = u.find(&rect).expect("imgRect 요소");
+                assert!(b < a, "imgRect가 img보다 앞(rhwp가 쓰는 차례)");
+                let moved = format!("{}{}{}{}", &u[..b], &u[a..end], &u[b..a], &u[end..]);
+                x.replace_range(r.clone(), &moved);
+            }
+        });
+    }
+    rewrite_hwp_section0(doc.export_hwp_native().expect("hwp 내보내기"), |sec| {
+        let recs = parse_recs(&sec).expect("레코드");
+        let us = units(&recs);
+        // 뒤에서부터 줄여 앞 레코드의 자리가 밀리지 않게 한다.
+        let mut cut: Vec<_> = Vec::new();
+        for u in &us[1..=4] {
+            let r = recs
+                .iter()
+                .find(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_CTRL_HEADER && sec[r.body..r.end].starts_with(b" osg"))
+                .expect("그림 CTRL_HEADER");
+            assert_eq!(r.end - r.body, 46, "rhwp가 쓰는 그림 머리 길이");
+            cut.push((r.start, r.body, r.end, r.tag, r.level));
+        }
+        let mut out = sec.clone();
+        for (start, body, end, tag, level) in cut.into_iter().rev() {
+            let head = u32::from(tag) | (u32::from(level) << 10) | (44 << 20);
+            let mut piece = head.to_le_bytes().to_vec();
+            piece.extend_from_slice(&sec[body..body + 44]);
+            out.splice(start..end, piece);
+        }
+        out
+    })
 }
 
 /// `EditFixture::Table`에서 칸 문단에 개체를 붙인 문서. 최상위 문단 3개(문단 1 = 2×2 표, 컨트롤 0).

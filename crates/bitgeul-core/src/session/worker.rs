@@ -68,6 +68,9 @@ pub(crate) enum Job {
     /// 시험용 걸쇠: 들어왔다고 알리고 풀어 줄 때까지(또는 걸쇠가 버려질 때까지) 작업 스레드를 붙잡는다.
     #[cfg(any(test, feature = "testkit"))]
     BlockForTest { entered: SyncSender<()>, release: Receiver<()> },
+    /// 시험용: 작업 스레드 안에서 엔진을 직접 만진다(기준 바꿔 넣기 등).
+    #[cfg(any(test, feature = "testkit"))]
+    EngineForTest(Box<dyn FnOnce(&mut DocEngine) + Send>, Reply<()>),
 }
 
 impl Job {
@@ -122,6 +125,10 @@ impl Job {
             }
             #[cfg(any(test, feature = "testkit"))]
             Job::BlockForTest { .. } => {}
+            #[cfg(any(test, feature = "testkit"))]
+            Job::EngineForTest(_, reply) => {
+                let _ = reply.send(Err(err()));
+            }
         }
     }
 }
@@ -468,6 +475,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::CacheStatsForTest(reply) => {
                 run_job(id, &mut engine, shared, reply, |e| Ok(e.cache_stats()))
             }
+            #[cfg(any(test, feature = "testkit"))]
+            Job::EngineForTest(f, reply) => run_job(id, &mut engine, shared, reply, |e| {
+                f(e);
+                Ok(())
+            }),
             #[cfg(any(test, feature = "testkit"))]
             Job::BlockForTest { entered, release } => {
                 let _ = entered.send(());
