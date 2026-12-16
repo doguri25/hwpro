@@ -28,7 +28,8 @@ use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    ErrorCode, Motion, Moved, OpenStage, PageBox, SaveState, Selection, TextPos,
+    ErrorCode, FindRange, FindRects, FindResult, Motion, Moved, OpenStage, PageBox, SaveState,
+    Selection, TextPos,
 };
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
@@ -274,6 +275,18 @@ impl DocManager {
 
     pub fn text(&self, id: &str, from: TextPos, to: TextPos) -> Result<String, ErrorCode> {
         self.call(id, None, |reply| Job::Text { from, to, reply })
+    }
+
+    // ---- M3b 찾기 ----
+
+    /// 찾기. 조합 칸을 비우고, 고칠 수 있는 문서면 병합 기준을 먼저 만든다(못 만들면 보기만으로 바뀐다).
+    pub fn find(&self, id: &str, query: String) -> Result<FindResult, ErrorCode> {
+        self.call(id, None, |reply| Job::Find { query, reply })
+    }
+
+    /// 찾은 곳 네모. 맞지 않는 범위는 빈 열.
+    pub fn find_rects(&self, id: &str, ranges: Vec<FindRange>) -> Result<FindRects, ErrorCode> {
+        self.call(id, None, |reply| Job::FindRects { ranges, reply })
     }
 
     // ---- M2 저장(T9) ----

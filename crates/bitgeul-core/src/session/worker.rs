@@ -2,7 +2,7 @@
 //!
 //! 흐름: 열기 자리 받기 → 읽기(`Reading`) → 조판(`Layout`, `DocEngine::open_owned`) → 자리 돌려주기 →
 //! `Ready`로 바꾸고 `Job` 수신 고리. 열기와 작업 하나하나를 `catch_unwind`로 감싼다.
-//! 문서를 바꾸는 작업(편집·되돌리기·조합)이 끝나면 수정 번호가 바뀌었을 때 `Ready`(쪽 상자·수정 번호)를 새로 적는다.
+//! 문서를 바꾸는 작업(편집·되돌리기·조합)과 찾기(조합을 비우거나 보기만으로 바뀔 수 있다)가 끝나면 수정 번호가 바뀌었을 때 `Ready`(쪽 상자·수정 번호)를 새로 적는다.
 //! 패닉하면 그 문서만 `Failed{EnginePanic}`이 되고 엔진을 버리고 스레드가 끝난다.
 //! 스택 넘침은 `catch_unwind`로 못 잡으므로 스택을 크게 잡는다(`WORKER_STACK_BYTES`).
 //!
@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::protocol::{
-    Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, Motion, Moved,
-    OpenStage, PageBox, Selection, TextPos,
+    Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
+    FindResult, Motion, Moved, OpenStage, PageBox, Selection, TextPos,
 };
 
 use super::gate::OpenGate;
@@ -52,6 +52,10 @@ pub(crate) enum Job {
     Select { anchor: TextPos, focus: TextPos, reply: Reply<Selection> },
     Move { pos: TextPos, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
+    /// 찾기(M3b). 조합 칸을 비우거나 기준을 만들다 보기만으로 바뀔 수 있어 편집처럼 상태를 새로 적는다.
+    Find { query: String, reply: Reply<FindResult> },
+    /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
+    FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
     /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
     ExportForSave { ticket: SaveTicket, dest: Dest, force: bool, reply: Option<SaveReply> },
     /// 마지막 작업. `save`면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다.
@@ -93,6 +97,12 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Text { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Find { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::FindRects { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportForSave { ticket, reply, .. } => {
@@ -421,6 +431,20 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |e| e.move_caret(&pos, motion, preferred_x))
             }
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
+            Job::Find { query, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.find(&query).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::FindRects { ranges, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                e.find_rects(&ranges).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                })
+            }),
             Job::ExportForSave { ticket, dest, force, reply } => {
                 if force && !clear_composition(id, &mut engine, shared, side) {
                     drop(ticket);

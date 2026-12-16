@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use crate::config::CoreConfig;
 use crate::protocol::{
-    CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, HitArgs, MoveArgs, OpenPathArgs, PageArgs,
-    PageBox, PageSvg, PagesInfo, PosArgs, RangeArgs, SelectArgs,
+    CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, HitArgs, MoveArgs,
+    OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PosArgs, RangeArgs, SelectArgs,
+    FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX,
 };
 use crate::session::{default_config, DocManager};
 
@@ -123,6 +124,20 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         "doc_text" => {
             let a: RangeArgs = parse(args)?;
             json(&core.docs.text(&a.doc_id, a.from, a.to).map_err(CmdError::new)?)
+        }
+        "doc_find" => {
+            let a: FindArgs = parse(args)?;
+            if a.query.chars().count() > FIND_QUERY_MAX_CHARS {
+                return Err(CmdError::new(ErrorCode::BadArgs));
+            }
+            json(&core.docs.find(&a.doc_id, a.query).map_err(CmdError::new)?)
+        }
+        "doc_find_rects" => {
+            let a: FindRectsArgs = parse(args)?;
+            if a.ranges.len() > FIND_RECTS_MAX {
+                return Err(CmdError::new(ErrorCode::BadArgs));
+            }
+            json_short(&core.docs.find_rects(&a.doc_id, a.ranges).map_err(CmdError::new)?)
         }
         "doc_close" => {
             let a: DocArgs = parse(args)?;
