@@ -1,5 +1,6 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AppBackend } from './backend';
+import { FIND_MAX_MATCHES, FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX } from './protocol';
 import type {
   AlterOp,
   AppInfo,
@@ -97,6 +98,7 @@ const MESSAGES = {
   BAD_POSITION: '커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.',
   EDIT_FAILED: '이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.',
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
+  BAD_ARGS: '요청이 맞지 않습니다.',
   PART_LOCKED: '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.',
 } as const;
 
@@ -117,6 +119,11 @@ export class FakeBackend implements AppBackend {
   private flushOutcomes = new Map<DocId, SaveState>();
   /** 다음 doc_flush 하나를 이 code로 실패시킨다. */
   private flushRejects = new Map<DocId, ErrorCode>();
+
+  /** 잠근 문단(시험 손잡이 `lockParagraph`). */
+  private locked = new Map<DocId, Set<number>>();
+  /** doc_find를 부른 수. */
+  private findCounts = new Map<DocId, number>();
 
   private clock: () => number;
   private entries: Entry[] = [];
@@ -208,6 +215,19 @@ export class FakeBackend implements AppBackend {
   /** 다음 doc_flush 하나를 `code`로 실패시킨다. */
   rejectNextFlush(docId: DocId, code: ErrorCode): void {
     this.flushRejects.set(docId, code);
+  }
+
+  /** 그 문단을 지나는 찾은 곳은 locked, 그 문단을 건드리는 편집은 PART_LOCKED(핵심부의 잠김 흉내). */
+  lockParagraph(docId: DocId, para: number): void {
+    this.model(docId);
+    const set = this.locked.get(docId) ?? new Set<number>();
+    set.add(para);
+    this.locked.set(docId, set);
+  }
+
+  /** doc_find를 부른 수. */
+  findCalls(docId: DocId): number {
+    return this.findCounts.get(docId) ?? 0;
   }
 
   setOriginalKept(docId: DocId, v: boolean): void {
@@ -434,11 +454,15 @@ export class FakeBackend implements AppBackend {
   }
 
   /** 명령 하나를 문단 배열(복사본)에 적용하고 결과 커서를 돌려준다. */
-  private applyCmd(paras: string[], c: EditCmd): TextPos {
+  private applyCmd(paras: string[], c: EditCmd, locks: Set<number> | undefined): TextPos {
+    const guard = (...ps: number[]) => {
+      if (locks && ps.some((p) => locks.has(p))) throw fail('PART_LOCKED');
+    };
     switch (c.kind) {
       case 'InsertText': {
         this.checkPos(c.at, paras);
         if (/[\r\n]/.test(c.text)) throw fail('EDIT_FAILED');
+        guard(c.at.para);
         const ch = cp(paras[c.at.para]);
         ch.splice(c.at.offset, 0, c.text);
         paras[c.at.para] = ch.join('');
@@ -450,6 +474,7 @@ export class FakeBackend implements AppBackend {
         const f = c.from;
         const t = c.to;
         if (f.para > t.para || (f.para === t.para && f.offset > t.offset)) throw fail('BAD_POSITION');
+        guard(...Array.from({ length: t.para - f.para + 1 }, (_, i) => f.para + i));
         if (f.para === t.para) {
           const ch = cp(paras[f.para]);
           ch.splice(f.offset, t.offset - f.offset);
@@ -464,6 +489,7 @@ export class FakeBackend implements AppBackend {
       }
       case 'SplitParagraph': {
         this.checkPos(c.at, paras);
+        guard(c.at.para);
         const ch = cp(paras[c.at.para]);
         paras.splice(c.at.para, 1, ch.slice(0, c.at.offset).join(''), ch.slice(c.at.offset).join(''));
         return at0(c.at.para + 1, 0);
@@ -472,13 +498,23 @@ export class FakeBackend implements AppBackend {
         this.checkPos(c.at, paras);
         if (c.at.offset !== 0) throw fail('BAD_POSITION');
         if (c.at.para === 0) return at0(0, 0);
+        guard(c.at.para - 1, c.at.para);
         const prevLen = cpLen(paras[c.at.para - 1]);
         paras.splice(c.at.para - 1, 2, paras[c.at.para - 1] + paras[c.at.para]);
         return at0(c.at.para - 1, prevLen);
       }
-      case 'ReplaceRange':
-        // T5가 채운다. 그때까지는 거절한다.
-        throw fail('BAD_POSITION');
+      case 'ReplaceRange': {
+        this.checkPos(c.start, paras);
+        this.checkPos(c.end, paras);
+        if (c.start.para !== c.end.para || c.start.offset >= c.end.offset) throw fail('BAD_POSITION');
+        if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(c.text)) throw fail('BAD_POSITION');
+        const ch = cp(paras[c.start.para]);
+        if (ch.slice(c.start.offset, c.end.offset).join('') !== c.expect) throw fail('BAD_POSITION');
+        guard(c.start.para);
+        ch.splice(c.start.offset, c.end.offset - c.start.offset, c.text);
+        paras[c.start.para] = ch.join('');
+        return at0(c.start.para, c.start.offset + cpLen(c.text));
+      }
     }
   }
 
@@ -507,7 +543,8 @@ export class FakeBackend implements AppBackend {
       if (cmds.length === 0) throw fail('EDIT_FAILED');
       const work = [...m.paragraphs];
       let caret = at0(0, 0);
-      for (const c of cmds) caret = this.applyCmd(work, c);
+      const locks = this.locked.get(docId);
+      for (const c of cmds) caret = this.applyCmd(work, c, locks);
       // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
       this.clearCompose(m);
       m.undo.push({ before: m.paragraphs, after: work, caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret });
@@ -660,13 +697,101 @@ export class FakeBackend implements AppBackend {
     });
   }
 
-  // T5가 채운다. 그때까지는 거절한다.
-  async docFind(_docId: DocId, _query: string): Promise<FindResult> {
-    throw fail('NOT_READY');
+  /** 접기: 소문자가 글자 하나면 그것, 아니면 그대로(길이가 변하지 않는다). */
+  private fold(c: string): string {
+    const l = c.toLowerCase();
+    return cp(l).length === 1 ? l : c;
   }
 
-  async docFindRects(_docId: DocId, _ranges: FindRange[]): Promise<FindRects> {
-    throw fail('NOT_READY');
+  /** 문단의 글자 묶음 경계(스칼라 번호). */
+  private boundaries(chars: string[]): Set<number> {
+    const set = new Set<number>([0]);
+    let n = 0;
+    for (const seg of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(chars.join(''))) {
+      n += cpLen(seg.segment);
+      set.add(n);
+    }
+    return set;
+  }
+
+  private checkRange(r: FindRange, paras: string[]): boolean {
+    const { start: s, end: t } = r;
+    return (
+      s.section === 0 && t.section === 0 && s.cell.length === 0 && t.cell.length === 0 &&
+      Number.isInteger(s.para) && s.para === t.para && s.para >= 0 && s.para < paras.length &&
+      Number.isInteger(s.offset) && Number.isInteger(t.offset) &&
+      s.offset >= 0 && s.offset < t.offset && t.offset <= cpLen(paras[s.para])
+    );
+  }
+
+  async docFind(docId: DocId, query: string): Promise<FindResult> {
+    this.record('doc_find', { docId, query });
+    this.findCounts.set(docId, (this.findCounts.get(docId) ?? 0) + 1);
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const q = cp(query);
+    if (q.length > FIND_QUERY_MAX_CHARS) throw fail('BAD_ARGS');
+    const m = e.model;
+    if (!m) return { docId, revision: 0, total: 0, truncated: false, matches: [] };
+    // apply처럼 조합 칸을 먼저 비운다(위치를 임시 글 없는 문서 기준으로 맞춘다).
+    if (this.clearCompose(m)) m.revision++;
+    const result: FindResult = { docId, revision: m.revision, total: 0, truncated: false, matches: [] };
+    if (q.length === 0 || /[\r\n]/.test(query)) return result;
+    const fq = q.map((c) => this.fold(c));
+    const locks = this.locked.get(docId);
+    const per = FAKE_MODEL.parasPerPage;
+    m.paragraphs.forEach((text, para) => {
+      const chars = cp(text);
+      const folded = chars.map((c) => this.fold(c));
+      const bounds = this.boundaries(chars);
+      for (let i = 0; i + fq.length <= folded.length; ) {
+        let ok = true;
+        for (let k = 0; k < fq.length; k++) {
+          if (folded[i + k] !== fq[k]) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) {
+          i++;
+          continue;
+        }
+        const end = i + fq.length;
+        if (bounds.has(i) && bounds.has(end)) {
+          result.total++;
+          if (result.matches.length < FIND_MAX_MATCHES) {
+            result.matches.push({
+              start: at0(para, i),
+              end: at0(para, end),
+              text: chars.slice(i, end).join(''),
+              page: Math.floor(para / per),
+              lastPage: Math.floor(para / per),
+              locked: m.viewOnly !== undefined || (locks?.has(para) ?? false),
+            });
+          }
+        }
+        i = end;
+      }
+    });
+    result.truncated = result.total > result.matches.length;
+    return result;
+  }
+
+  async docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects> {
+    this.record('doc_find_rects', { docId, ranges });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    if (ranges.length > FIND_RECTS_MAX) throw fail('BAD_ARGS');
+    const m = e.model;
+    if (!m) return { docId, revision: 0, rects: ranges.map(() => []) };
+    const rects = ranges.map((r): SelRect[] => {
+      if (!this.checkRange(r, m.paragraphs)) return [];
+      const a = this.rectOf(r.start);
+      return [{ page: a.page, x: a.x, y: a.y, width: (r.end.offset - r.start.offset) * FAKE_MODEL.charWidth, height: a.height }];
+    });
+    return { docId, revision: m.revision, rects };
   }
 
   async docRevertOriginal(docId: DocId): Promise<DocSummary> {
