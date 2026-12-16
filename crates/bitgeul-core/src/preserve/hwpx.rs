@@ -30,9 +30,11 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::locks::root_lock;
+use super::tree::{hwpx_tree, Item, Node};
 use super::{
-    inner_hwpx, Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitAt,
-    UnitHash, UnitLock,
+    inner_hwpx, CaptureOptions, Captured, EditedLineSeg, InnerUnit, LayoutPolicy, MergeReport, ModelShape, ParaShape,
+    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock,
 };
 use crate::engine::journal::EditJournal;
 
@@ -657,8 +659,7 @@ pub(super) fn tok_eq(a: &Tok, b: &Tok) -> bool {
 
 /// 두 단위의 정규화 토큰열이 같은가.
 fn same_norm(o: &str, r: &str) -> Result<bool, PreserveError> {
-    let (a, b) = (norm_tokens(o)?, norm_tokens(r)?);
-    Ok(a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| tok_eq(x, y)))
+    Ok(toks_eq(&norm_tokens(o)?, &norm_tokens(r)?))
 }
 
 // ---- zip ----
@@ -749,7 +750,14 @@ pub(crate) fn precheck(orig: &[u8]) -> Result<(), PreserveError> {
 /// O와 R0'의 구역 수나 구역의 단위 수가 다르면 오류. O 단위가 잠기는 것은(`unit_locked`):
 /// 변경 추적 표지가 있다, R0' 단위를 O에 맞게 고칠 수 없다(접두어·묶음 항목·경로 참조), 고친 R0' 단위의
 /// 정규화 토큰열이 O 단위와 다르다, 또는 그 머리 정보 참조·교차 참조를 저장이 받지 않는다.
-pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError> {
+/// 정규화 토큰열만 다른 단위는 `opt.inner`이고 `model`(R0'를 만든 모형의 모양)이 있으면 단위 안 지도를 만들어 본다
+/// (`inner_lock`, 열 칸 문단이 있으면 `Inner`, `Inner.r0`은 O 꼴로 고친 R0' 단위). 그 밖은 잠김이다.
+pub(crate) fn capture(
+    orig: &[u8],
+    r0: &[u8],
+    model: Option<&ModelShape>,
+    opt: CaptureOptions,
+) -> Result<Captured, PreserveError> {
     let mut oz = open_zip(orig)?;
     let mut rz = open_zip(r0)?;
     let o_pkg = package(&mut oz)?;
@@ -789,9 +797,17 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
         }
         fx.set_prefixes(&o_ns, &r_ns);
         let mut locks = Vec::with_capacity(uo.len());
-        for (a, b) in uo.iter().zip(&ur) {
-            let locked = unit_locked(&ox[a.clone()], &rx[b.clone()], &mut fx, &tables)?;
-            locks.push(if locked { UnitLock::Locked } else { UnitLock::Open });
+        for (i, (a, b)) in uo.iter().zip(&ur).enumerate() {
+            // 단위 안 지도는 모형 문단이 있을 때만 만든다(없으면 짝을 못 짓는다).
+            let shape = model.filter(|_| opt.inner).and_then(|m| m.sections.get(k)?.get(i));
+            let o_unit = &ox[a.clone()];
+            locks.push(match unit_verdict(o_unit, &rx[b.clone()], &mut fx, &tables, shape.is_some())? {
+                Verdict::Open => UnitLock::Open,
+                Verdict::Locked => UnitLock::Locked,
+                Verdict::Differs(fixed) => {
+                    shape.and_then(|m| inner_lock(o_unit, &fixed, m, opt)).unwrap_or(UnitLock::Locked)
+                }
+            });
         }
         out.sections.push(hashes);
         out.paras.push(uo.len());
@@ -803,22 +819,78 @@ pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError>
 
 type Tables = BTreeMap<String, Vec<String>>;
 
-/// O 단위 `o`(R0' 단위 `r`과 짝)가 잠겼는가. 단위 안을 해석하지 못하면 잠김.
-fn unit_locked(o: &str, r: &str, fx: &mut Fixer<'_, '_>, tables: &(Tables, Tables)) -> Result<bool, PreserveError> {
-    let Ok(tags) = scan_tags(o) else { return Ok(true) };
+/// O 단위 하나의 판정(`unit_verdict`).
+enum Verdict {
+    /// 고친 R0' 단위가 O와 같은 뜻이고 참조도 받는다(M2의 열림).
+    Open,
+    /// 변경 추적 표지, 조각 고치기 실패, 머리 정보·교차 참조 거절, 단위를 해석하지 못함.
+    Locked,
+    /// 다른 까닭은 없고 정규화 토큰열만 다르다. 값은 O 꼴로 고친 R0' 단위(단위 안 지도를 만들어 본다).
+    Differs(String),
+}
+
+/// O 단위 `o`(R0' 단위 `r`과 짝)의 판정. 단위 안을 해석하지 못하면 잠김. `inner`가 거짓이면 M2와 같이
+/// 정규화 토큰열이 다를 때 곧바로 `Locked`(참조 검사를 하지 않는다).
+fn unit_verdict(
+    o: &str,
+    r: &str,
+    fx: &mut Fixer<'_, '_>,
+    tables: &(Tables, Tables),
+    inner: bool,
+) -> Result<Verdict, PreserveError> {
+    let Ok(tags) = scan_tags(o) else { return Ok(Verdict::Locked) };
     if tags.iter().any(|t| TRACK_MARKS.contains(&local(t.name(o)))) {
-        return Ok(true);
+        return Ok(Verdict::Locked);
     }
     // R0' 단위를 저장이 쓰는 꼴(O 접두어·O 항목 id)로 고친 뒤 O와 비교한다(rhwp가 다시 매긴 그림 id 등은 다름이 아니다).
-    let Ok(fixed) = fx.fix(r) else { return Ok(true) };
-    if !same_norm(o, &fixed).unwrap_or(false) {
-        return Ok(true);
+    let Ok(fixed) = fx.fix(r) else { return Ok(Verdict::Locked) };
+    let same = same_norm(o, &fixed).unwrap_or(false);
+    if !same && !inner {
+        return Ok(Verdict::Locked);
     }
     let fixed = [fixed];
-    if !header_refs_ok(&used_header_refs(&fixed)?, &tables.0, &tables.1) {
-        return Ok(true);
+    // 토큰열이 다른 단위는 참조를 풀지 못해도 문서 전체를 거절하지 않고 그 단위만 잠근다.
+    let refs_ok = if same {
+        header_refs_ok(&used_header_refs(&fixed)?, &tables.0, &tables.1)
+    } else {
+        used_header_refs(&fixed).is_ok_and(|u| header_refs_ok(&u, &tables.0, &tables.1))
+    };
+    if !refs_ok || check_cross_refs(&fixed, &[o.to_string()]).is_err() {
+        return Ok(Verdict::Locked);
     }
-    Ok(check_cross_refs(&fixed, &[o.to_string()]).is_err())
+    let [fixed] = fixed;
+    Ok(if same { Verdict::Open } else { Verdict::Differs(fixed) })
+}
+
+/// O 단위 XML `o`와 O 꼴로 고친 R0' 단위 `b`의 단위 안 지도. 두 나무를 세울 수 없거나 모양이 다르거나 열린 글이
+/// 없으면 `None`. 자기 부분은 자식 자리를 빈 표지로 바꾼 글의 정규화 토큰열로, 하위 나무는 그 범위의 정규화
+/// 토큰열로 견준다(줄 배치·문단 `id`·접두어를 보지 않는다).
+fn inner_lock(o: &str, b: &str, model: &ParaShape, opt: CaptureOptions) -> Option<UnitLock> {
+    let (to, tb) = (hwpx_tree(o)?, hwpx_tree(b)?);
+    let mut eq = |x: &Node, y: &Node| {
+        let text = matches!((own_tokens(x, o), own_tokens(y, b)), (Some(p), Some(q)) if toks_eq(&p, &q));
+        let whole = text
+            && matches!((o.get(x.span()), b.get(y.span())), (Some(p), Some(q)) if same_norm(p, q).unwrap_or(false));
+        (text, whole)
+    };
+    let root = root_lock(&to, &tb, model, opt, &mut eq)?;
+    Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root })))
+}
+
+/// 마디 자기 부분의 정규화 토큰열. 자식 마디 자리는 빈 표지 요소 하나로 둔다(자식 차례를 지킨다).
+fn own_tokens(n: &Node, x: &str) -> Option<Vec<Tok>> {
+    let mut s = String::new();
+    for it in &n.items {
+        match it {
+            Item::Own(r) => s.push_str(x.get(r.clone())?),
+            Item::Child(_) => s.push_str("<_hole/>"),
+        }
+    }
+    norm_tokens(&s).ok()
+}
+
+fn toks_eq(a: &[Tok], b: &[Tok]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| tok_eq(x, y))
 }
 
 // ---- 병합 ----

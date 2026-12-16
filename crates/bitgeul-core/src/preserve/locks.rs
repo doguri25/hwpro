@@ -8,6 +8,7 @@ use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
+use super::tree::{pair, same_shape, Node, PairPara, PairTable};
 use crate::engine::journal::EditJournal;
 use crate::protocol::CellStep;
 
@@ -186,4 +187,63 @@ impl UnitLock {
             UnitLock::Inner(u) => u.root.any_text(),
         }
     }
+}
+
+// ---- 지도 만들기(T3) ----
+
+/// 같은 모양인 O·R0' 문단 마디와 짝으로 지도를 만든다. `eq(o, b)` = (자기 부분 같음, 하위 나무째 같음).
+/// 짝지은 표 안은 칸 문단마다 재귀한다. 나무에서 짝의 순번을 찾지 못하면 그 표는 `None`(잠김).
+pub(crate) fn para_lock(
+    o: &Node,
+    b: &Node,
+    pair: &PairPara,
+    eq: &mut dyn FnMut(&Node, &Node) -> (bool, bool),
+) -> ParaLock {
+    let (text, whole) = eq(o, b);
+    let controls = pair.controls.iter().map(|t| t.as_ref().and_then(|t| table_lock(o, b, t, eq))).collect();
+    ParaLock { text, whole: whole && text, controls }
+}
+
+fn table_lock(
+    o: &Node,
+    b: &Node,
+    t: &PairTable,
+    eq: &mut dyn FnMut(&Node, &Node) -> (bool, bool),
+) -> Option<TableLock> {
+    let oc = o.children().nth(t.tree as usize)?;
+    let bc = b.children().nth(t.tree as usize)?;
+    let mut cells = Vec::with_capacity(t.cells.len());
+    for c in &t.cells {
+        let ol = oc.children().nth(c.tree as usize)?;
+        let bl = bc.children().nth(c.tree as usize)?;
+        if ol.children().count() != c.paras.len() || bl.children().count() != c.paras.len() {
+            return None;
+        }
+        let paras = c.paras.iter().zip(ol.children().zip(bl.children())).map(|(p, (x, y))| para_lock(x, y, p, eq)).collect();
+        cells.push(CellLock { tree: c.tree, paras });
+    }
+    Some(TableLock { tree: t.tree, cells })
+}
+
+/// 지도에 글을 고칠 수 있는 문단이 하나라도 있는가.
+pub(crate) fn has_open_text(p: &ParaLock) -> bool {
+    p.any_text()
+}
+
+/// 단위 하나(O·R0' 뿌리 문단 마디)의 `Inner` 뿌리 지도. 두 나무의 모양이 다르거나 열린 글이 없으면 `None`(Locked).
+/// 순번 짝은 R0' 나무와 모형으로 짓는다. 뿌리는 통째가 아니고(통째로 같으면 Open이다), 글은 `top_text`일 때만 연다.
+pub(crate) fn root_lock(
+    o: &Node,
+    b: &Node,
+    model: &ParaShape,
+    opt: CaptureOptions,
+    eq: &mut dyn FnMut(&Node, &Node) -> (bool, bool),
+) -> Option<ParaLock> {
+    if !same_shape(o, b) {
+        return None;
+    }
+    let mut root = para_lock(o, b, &pair(b, model), eq);
+    root.whole = false;
+    root.text = root.text && opt.top_text;
+    has_open_text(&root).then_some(root)
 }

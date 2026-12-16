@@ -109,11 +109,9 @@ impl PreserveBase {
     ) -> Result<PreserveBase, PreserveError> {
         let orig_sha256: [u8; 32] = Sha256::digest(&orig[..]).into();
         let o = orig.clone();
-        // 단위 안 지도는 T3가 만든다(그때까지 `Inner`는 생기지 않는다).
-        let _ = (model, opt);
         let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
-            BaseFormat::Hwp => hwp::capture(&o, r0),
-            BaseFormat::Hwpx => hwpx::capture(&o, r0),
+            BaseFormat::Hwp => hwp::capture(&o, r0, model, opt),
+            BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
         let Captured { sections, docinfo_r0, locks, paras } = captured;

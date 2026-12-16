@@ -333,28 +333,45 @@ pub fn caption_table_fixture(hwpx: bool) -> Vec<u8> {
 /// 잠기는 까닭: 그 문단의 PARA_HEADER 몸을 옛 판 길이(22바이트, 끝의 2바이트 없음)로 줄였다. rhwp는 읽은 뒤
 /// 24바이트로 다시 쓰므로 O 단위와 R0' 단위가 전체 해시로도 줄 배치를 뺀 해시로도 다르다(표본에서 본 22→24 차이).
 pub fn locked_hwp_fixture() -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, units};
+
+    rewrite_hwp_section0(hwp_fixture(1), |sec| {
+        let recs = parse_recs(&sec).expect("레코드");
+        let start = units(&recs)[1].start;
+        shrink_para_header(&sec, start)
+    })
+}
+
+/// hwp 구역 0 스트림(풀린 레코드)을 `f`로 고친 문서. 원본 압축 플래그대로 다시 싼다.
+fn rewrite_hwp_section0(o: Vec<u8>, f: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     use std::io::{Cursor, Write};
 
-    use crate::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_PARA_HEADER};
+    use crate::preserve::records::{cfb_streams, compressed, deflate, plain};
 
-    let o = hwp_fixture(1);
     let s = cfb_streams(&o).expect("시험 문서 CFB");
     let comp = compressed(&s).expect("압축 플래그");
-    let sec = plain(&s, "/BodyText/Section0", comp).expect("Section0");
-    let recs = parse_recs(&sec).expect("레코드");
-    let u = units(&recs)[1];
-    let r = recs.iter().find(|r| r.start == u.start).expect("단위 1 첫 레코드");
+    let out = f(plain(&s, "/BodyText/Section0", comp).expect("Section0"));
+    let data = if comp { deflate(&out) } else { out };
+    let mut c = cfb::CompoundFile::open(Cursor::new(o)).expect("CFB 열기");
+    c.create_stream("/BodyText/Section0").expect("Section0 쓰기").write_all(&data).expect("Section0 쓰기");
+    c.flush().expect("CFB 쓰기");
+    c.into_inner().into_inner()
+}
+
+/// 스트림 `sec`의 `at`에서 시작하는 PARA_HEADER(몸 24바이트)를 옛 판 길이 22바이트로 줄인다.
+/// rhwp는 읽은 뒤 24바이트로 다시 쓰므로 그 문단 자기 부분이 R0'에서 달라진다.
+fn shrink_para_header(sec: &[u8], at: usize) -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, TAG_PARA_HEADER};
+
+    let recs = parse_recs(sec).expect("레코드");
+    let r = recs.iter().find(|r| r.start == at).expect("문단 머리 레코드");
     assert!(r.tag == TAG_PARA_HEADER && r.end - r.body == 24, "PARA_HEADER 24바이트");
     let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (22 << 20);
     let mut out = sec[..r.start].to_vec();
     out.extend_from_slice(&head.to_le_bytes());
     out.extend_from_slice(&sec[r.body..r.body + 22]);
     out.extend_from_slice(&sec[r.end..]);
-    let data = if comp { deflate(&out) } else { out };
-    let mut c = cfb::CompoundFile::open(Cursor::new(o)).expect("CFB 열기");
-    c.create_stream("/BodyText/Section0").expect("Section0 쓰기").write_all(&data).expect("Section0 쓰기");
-    c.flush().expect("CFB 쓰기");
-    c.into_inner().into_inner()
+    out
 }
 
 /// 구역 0 문단 1이 잠긴 1쪽 hwpx(`hwpx_fixture(1)`과 글이 같다).
@@ -373,13 +390,32 @@ pub fn all_locked_hwpx_fixture() -> Vec<u8> {
 
 /// 구역 0에서 `which(문단 번호)`인 최상위 문단의 첫 `<hp:t>`에 `charStyleIDRef="0"`을 붙인다.
 fn lock_hwpx_paras(o: &[u8], which: impl Fn(usize) -> bool) -> Vec<u8> {
+    use crate::preserve::hwpx::top_units;
+
+    rewrite_hwpx_section0(o, |x, pfx| {
+        let open = format!("<{pfx}:t>");
+        let units = top_units(x, pfx).expect("단위");
+        // 뒤에서부터 고쳐 앞 단위의 자리가 밀리지 않게 한다.
+        for (k, u) in units.iter().enumerate().rev() {
+            if !which(k) {
+                continue;
+            }
+            let at = u.start + x[u.clone()].find(&open).expect("문단의 글 조각");
+            x.replace_range(at..at + open.len(), &format!("<{pfx}:t charStyleIDRef=\"0\">"));
+        }
+    })
+}
+
+/// hwpx 구역 0 XML을 `f(XML, 문단 접두어)`로 고친 문서. 다른 항목은 그대로 옮긴다.
+fn rewrite_hwpx_section0(o: &[u8], f: impl FnOnce(&mut String, &str)) -> Vec<u8> {
     use std::io::{Cursor, Read, Write};
 
-    use crate::preserve::hwpx::{section_paths, section_prefix, top_units};
+    use crate::preserve::hwpx::{section_paths, section_prefix};
 
     let path = section_paths(o).expect("구역 경로").remove(0);
     let mut z = zip::ZipArchive::new(Cursor::new(o)).expect("zip 열기");
     let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut f = Some(f);
     for i in 0..z.len() {
         let name = z.by_index_raw(i).expect("항목").name().expect("이름").into_owned();
         if name != path.trim_start_matches('/') {
@@ -389,21 +425,194 @@ fn lock_hwpx_paras(o: &[u8], which: impl Fn(usize) -> bool) -> Vec<u8> {
         let mut x = String::new();
         z.by_index(i).expect("구역").read_to_string(&mut x).expect("구역 읽기");
         let pfx = section_prefix(&x).expect("접두어");
-        let open = format!("<{pfx}:t>");
-        let units = top_units(&x, &pfx).expect("단위");
-        // 뒤에서부터 고쳐 앞 단위의 자리가 밀리지 않게 한다.
-        for (k, u) in units.iter().enumerate().rev() {
-            if !which(k) {
-                continue;
-            }
-            let at = u.start + x[u.clone()].find(&open).expect("문단의 글 조각");
-            x.replace_range(at..at + open.len(), &format!("<{pfx}:t charStyleIDRef=\"0\">"));
+        if let Some(f) = f.take() {
+            f(&mut x, &pfx);
         }
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         w.start_file(name, opts).expect("구역 쓰기");
         w.write_all(x.as_bytes()).expect("구역 쓰기");
     }
     w.finish().expect("zip 쓰기").into_inner()
+}
+
+// ---- 단위 안 잠금(M3a T3) 시험 문서 ----
+//
+// "머리만 다른 표": rhwp가 표 머리(목록 머리)를 원본과 다르게 다시 쓰고 칸 문단은 그대로 쓰는 표 문단 단위.
+// M2 규칙으로는 단위가 통째로 잠기고, 단위 안 지도(`CaptureOptions::inner`)로는 칸 문단 글이 열린다.
+
+/// hwp 표 머리 손잡이: 칸 LIST_HEADER 속성(몸 2..6, u32)의 비트 25. rhwp는 칸 목록 속성을 글 방향·줄바꿈·세로
+/// 정렬 비트만으로 다시 짜므로(rhwp `serializer/control.rs` `write_cell_list`) R0'에서 이 비트가 0이 된다.
+const HWP_CELL_LIST_MARK: u32 = 1 << 25;
+
+/// 스트림 `sec`의 단위 `unit` 안 모든 LIST_HEADER 속성에 `HWP_CELL_LIST_MARK`를 켠다(크기는 그대로).
+fn mark_hwp_cell_lists(sec: &mut [u8], unit: usize) {
+    use crate::preserve::records::{parse_recs, units, TAG_LIST_HEADER};
+
+    let recs = parse_recs(sec).expect("레코드");
+    let u = units(&recs)[unit];
+    let mut n = 0;
+    for r in recs.iter().filter(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_LIST_HEADER) {
+        assert!(r.end - r.body >= 6, "LIST_HEADER 몸");
+        let a = r.body + 2..r.body + 6;
+        let v = u32::from_le_bytes(sec[a.clone()].try_into().expect("4바이트")) | HWP_CELL_LIST_MARK;
+        sec[a].copy_from_slice(&v.to_le_bytes());
+        n += 1;
+    }
+    assert!(n > 0, "단위 {unit}에 목록 머리가 없음");
+}
+
+/// `edit_fixture(Table)`의 표 머리만 rhwp가 다르게 쓰게 하고 칸4 하나만 참으로 잠근 hwp.
+///
+/// - 모든 칸 LIST_HEADER(안쪽 표 칸 포함) 속성의 비트 25를 켠다(`HWP_CELL_LIST_MARK`, rhwp는 다시 쓸 때 버린다).
+///   그래서 구역 0 문단 1(표 단위)은 M2 규칙으로 잠기고, 칸 문단들은 O = R0'라 단위 안 지도로 열린다.
+///   안쪽 표의 칸 목록 머리도 달라 안쪽 표를 품은 칸 0 문단 1은 통째(`whole`)가 아니다.
+/// - 칸 3 문단 0("칸4")의 PARA_HEADER를 22바이트로 줄인다(`locked_hwp_fixture`와 같은 손질). 그 칸 문단만 참으로 잠긴다.
+///
+/// 문단·칸 번호는 `EditFixture::Table`과 같다.
+pub fn inner_hwp_fixture() -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, units};
+    use crate::preserve::tree::hwp_tree;
+
+    rewrite_hwp_section0(edit_fixture(EditFixture::Table), |mut sec| {
+        mark_hwp_cell_lists(&mut sec, 1);
+        let u = units(&parse_recs(&sec).expect("레코드"))[1];
+        let root = hwp_tree(&sec[u.start..u.end]).expect("표 단위 나무");
+        let at = root
+            .children()
+            .next()
+            .and_then(|t| t.children().nth(3))
+            .and_then(|l| l.children().next())
+            .and_then(|p| p.own().next())
+            .expect("칸 3 문단 0의 머리")
+            .start;
+        shrink_para_header(&sec, u.start + at)
+    })
+}
+
+/// hwpx 표 머리 손잡이: 단위 XML `u`의 칸 목록(`tc` 바로 아래 `subList`)마다 `textWidth`를 그 칸의 글 너비
+/// (`cellSz@width` − `cellMargin@left` − `cellMargin@right`)로 쓴다.
+///
+/// 계획이 적은 후보를 차례로 rhwp 0.9.2로 시험해 골랐다(`edit_fixture_hwpx(Table)` 표 단위를 고쳐 열고 다시 쓴 단위가
+/// 원본과 같은지): ① `tc`의 `cellMargin` 값(이미 0이 아님, 다른 값으로 바꿔도 rhwp가 그대로 씀), ② `cellSz@width`
+/// (그대로 씀), ③ `tc` 속성(OWPML `tc` 속성 `name`·`header`·`hasMargin`·`protect`·`editable`·`dirty`·
+/// `borderFillIDRef`를 rhwp가 모두 읽어 그대로 씀; 표 `sz@height`·칸 `cellSz@height`도 그대로)는 모두 원본과 같게
+/// 다시 써서 손잡이가 되지 못했다. 칸 목록 머리 `subList`의 `textWidth`·`textHeight`·`hasTextRef`·`linkListIDRef`는
+/// rhwp가 읽지 않고 기본값(0)으로 다시 쓴다. 그 가운데 hwp 손잡이(칸 LIST_HEADER 속성)와 같은 자리(칸 목록 머리)이고
+/// 값이 뜻을 가질 수 있는 `textWidth`를 골랐다. 차이는 목록 머리에만 있어 칸 문단 글은 O = R0'다.
+fn mark_hwpx_cell_lists(u: &str, pfx: &str) -> String {
+    #[derive(Default)]
+    struct Frame {
+        text_width: Option<std::ops::Range<usize>>,
+        width: Option<i64>,
+        margin: i64,
+    }
+    // 태그 이름 `<{pfx}:{name}` 뒤 속성 `name="값"`의 값 범위(`u` 안).
+    let attr = |tag_at: usize, name: &str| -> Option<std::ops::Range<usize>> {
+        let end = tag_at + u[tag_at..].find('>')?;
+        let key = format!(" {name}=\"");
+        let s = tag_at + u[tag_at..end].find(&key)? + key.len();
+        Some(s..s + u[s..end].find('"')?)
+    };
+    let num = |r: Option<std::ops::Range<usize>>| r.and_then(|r| u[r].parse::<i64>().ok());
+    let names = ["tc", "subList", "cellSz", "cellMargin"];
+    let mut marks: Vec<(usize, &str, bool)> = Vec::new();
+    for n in names {
+        for open in [format!("<{pfx}:{n} "), format!("<{pfx}:{n}>")] {
+            marks.extend(u.match_indices(&open).map(|(i, _)| (i, n, true)));
+        }
+        if n == "tc" {
+            marks.extend(u.match_indices(&format!("</{pfx}:tc>")).map(|(i, _)| (i, n, false)));
+        }
+    }
+    marks.sort();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (at, n, open) in marks {
+        match (n, open) {
+            ("tc", true) => stack.push(Frame::default()),
+            ("tc", false) => {
+                let f = stack.pop().expect("tc 짝");
+                let r = f.text_width.expect("칸 목록의 textWidth");
+                edits.push((r, (f.width.expect("cellSz@width") - f.margin).to_string()));
+            }
+            ("subList", _) => {
+                if let Some(f) = stack.last_mut().filter(|f| f.text_width.is_none()) {
+                    f.text_width = attr(at, "textWidth");
+                }
+            }
+            ("cellSz", _) => {
+                if let Some(f) = stack.last_mut() {
+                    f.width = num(attr(at, "width"));
+                }
+            }
+            (_, _) => {
+                if let Some(f) = stack.last_mut() {
+                    f.margin = num(attr(at, "left")).unwrap_or(0) + num(attr(at, "right")).unwrap_or(0);
+                }
+            }
+        }
+    }
+    assert!(!edits.is_empty(), "칸이 없는 단위");
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut out = u.to_string();
+    for (r, v) in edits {
+        out.replace_range(r, &v);
+    }
+    out
+}
+
+/// hwpx 구역 0의 최상위 문단 `unit`에 표 머리 손잡이(`mark_hwpx_cell_lists`)를 단다. `more`는 그 단위 XML을 더 고친다.
+fn mark_hwpx_table_unit(o: &[u8], unit: usize, more: impl FnOnce(String, &str) -> String) -> Vec<u8> {
+    use crate::preserve::hwpx::top_units;
+
+    rewrite_hwpx_section0(o, |x, pfx| {
+        let r = top_units(x, pfx).expect("단위").swap_remove(unit);
+        let marked = more(mark_hwpx_cell_lists(&x[r.clone()], pfx), pfx);
+        x.replace_range(r, &marked);
+    })
+}
+
+/// `edit_fixture_hwpx(Table)`의 표 머리만 rhwp가 다르게 쓰게 하고 칸4 하나만 참으로 잠근 hwpx.
+///
+/// - 표 머리 손잡이(`mark_hwpx_cell_lists`): 모든 칸 목록(안쪽 표 칸 포함) `subList@textWidth`를 칸 글 너비로 쓴다.
+///   rhwp는 이 속성을 읽지 않고 0으로 다시 쓴다(고른 까닭은 그 함수 주석).
+/// - 칸 3 문단 0("칸4")의 첫 `<hp:t>`에 `charStyleIDRef="0"`(`locked_hwpx_fixture`와 같은 손질). 그 칸 문단만 참으로 잠긴다.
+///
+/// 문단·칸 번호는 `EditFixture::Table`과 같다.
+pub fn inner_hwpx_fixture() -> Vec<u8> {
+    mark_hwpx_table_unit(&edit_fixture_hwpx(EditFixture::Table), 1, |u, pfx| {
+        let open = format!("<{pfx}:t>칸4<");
+        assert_eq!(u.matches(&open).count(), 1, "칸4 글 조각 하나");
+        u.replacen(&open, &format!("<{pfx}:t charStyleIDRef=\"0\">칸4<"), 1)
+    })
+}
+
+/// `long_table_fixture`의 행 수. 계획은 40행이었으나 rhwp 0.9.2 조판으로 40행은 한 쪽에 들어가 60행으로 했다.
+pub const LONG_TABLE_ROWS: u16 = 60;
+
+/// 쪽을 넘는 표 문서(2쪽). 구역 0에 최상위 문단 3개: 문단 0 "표 앞 문단", 문단 1 = `LONG_TABLE_ROWS`행×2열 표
+/// (컨트롤 0, 칸 순번은 행 순서, 칸마다 칸 문단 하나 "행{r}-{c}", r·c는 1부터), 문단 2 "표 뒤 문단". 표 머리만 다르게 했다(hwp는
+/// `inner_hwp_fixture`, hwpx는 `inner_hwpx_fixture`와 같은 손잡이. 칸 문단은 모두 열린다). `hwpx`면 hwpx.
+pub fn long_table_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["표 앞 문단", ""]);
+    doc.create_table_native(0, 1, 0, LONG_TABLE_ROWS, 2).expect("표 만들기");
+    for r in 0..usize::from(LONG_TABLE_ROWS) {
+        for c in 0..2 {
+            let text = format!("행{}-{}", r + 1, c + 1);
+            doc.insert_text_in_cell_by_path(0, 1, &[(0, r * 2 + c, 0)], 0, &text).expect("칸 글");
+        }
+    }
+    let after = doc.get_paragraph_count_native(0).expect("문단 수");
+    doc.insert_text_native(0, after - 1, 0, "표 뒤 문단").expect("표 뒤 글");
+    if hwpx {
+        mark_hwpx_table_unit(&doc.export_hwpx_native().expect("hwpx 내보내기"), 1, |u, _| u)
+    } else {
+        rewrite_hwp_section0(doc.export_hwp_native().expect("hwp 내보내기"), |mut sec| {
+            mark_hwp_cell_lists(&mut sec, 1);
+            sec
+        })
+    }
 }
 
 /// `object_fixture(ObjectKind::Table)`의 문단 2(글 "마바사아", 표가 글 처음)의 글자 2 자리에 각주를 더한 문서.
