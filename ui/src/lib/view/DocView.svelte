@@ -158,11 +158,23 @@
   export function editSession(): EditorSession | null { return editor; }
 
   let surface = $state<ReturnType<typeof EditSurface>>();
+  /** 앱 끝내기 마무리에서 입력이 그쳤다고 볼 시간과 기다리는 한도(Rust는 마무리 답을 5초까지 기다린다). */
+  const EXIT_INPUT_QUIET_MS = 300;
+  const EXIT_INPUT_MAX_MS = 3000;
 
-  /** 저장·닫기 전에: 입력기 조합을 확정하게 하고 편집 대기 줄이 빌 때까지 기다린다. */
-  export async function settle(): Promise<void> {
-    surface?.commitComposition();
+  /**
+   * 저장·닫기 전에: 입력기 조합을 확정하게 하고 편집 대기 줄이 빌 때까지 기다린다.
+   * `force`(닫기·되돌리기·앱 끝내기): 입력기가 확정을 보내지 않아도 조합 글을 확정으로 넣는다(EditSurface.commitComposition).
+   */
+  export async function settle(force = false): Promise<void> {
+    surface?.commitComposition(force);
     await editor?.idle();
+  }
+
+  /** 앱을 끝내기 전 마무리: 입력기가 늦게 넘기는 글쇠가 그칠 때까지(길어도 3초) 기다린 뒤 힘준 settle. */
+  export async function settleForExit(): Promise<void> {
+    await surface?.waitInputQuiet(EXIT_INPUT_QUIET_MS, EXIT_INPUT_MAX_MS);
+    await settle(true);
   }
 
   // 편집 쪽의 치명 오류(엔진이 멈춤·문서가 없어짐)는 쪽 오류와 같은 길로 올려 탭을 실패 카드로 바꾸게 한다.

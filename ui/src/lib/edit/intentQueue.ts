@@ -5,11 +5,14 @@ import type { Motion } from '../protocol';
 export type Intent =
   | { kind: 'type'; text: string } | { kind: 'compose'; text: string }
   | { kind: 'enter' } | { kind: 'backspace' } | { kind: 'delete' }
-  | { kind: 'paste'; text: string } | { kind: 'cut' } | { kind: 'eraseSelection' }
+  /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
+  | { kind: 'paste'; text: string; later?: Promise<string | null> } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
   | { kind: 'place'; page: number; x: number; y: number; extend: boolean }
-  | { kind: 'extendTo'; page: number; x: number; y: number };
+  | { kind: 'extendTo'; page: number; x: number; y: number }
+  /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
+  | { kind: 'probe'; done: (text: string | null) => void };
 
 export class IntentQueue {
   private items: Intent[] = [];
@@ -34,6 +37,13 @@ export class IntentQueue {
     }
     this.flying = i;
     return i;
+  }
+
+  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). 기다리던 물음은 null로 답한다. */
+  clear(): void {
+    const dropped = this.items;
+    this.items = [];
+    for (const i of dropped) if (i.kind === 'probe') i.done(null);
   }
 
   /** 날던 요청이 끝났다. */

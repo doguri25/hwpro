@@ -3,13 +3,17 @@
 import type { APIRequestContext, CDPSession, Page } from '@playwright/test';
 import {
   clickGlyph,
+  cmd,
   editBox,
   expect,
   inspectFile,
+  openDocs,
   openForEdit,
+  paperSvg,
   paperCells,
   paperText,
   pillState,
+  slowEdits,
   test,
   workCopy,
 } from './fixtures';
@@ -136,6 +140,44 @@ test('ctrl+s while composing commits the composition and saves', async ({ page, 
   await page.keyboard.press('Control+s');
   await expect(pillState(page)).toHaveText('저장됨');
   await expectPara(request, path, 0, '빛글 시험하 1-1');
+  expect((await paras(request, path))[0]).toBe('빛글 시험하 1-1');
+  await s.detach();
+});
+
+test('switching tabs while composing commits the composition once into the first document', async ({ page, request, theme }) => {
+  const a = await workCopy(request, 'four-pages.hwp', 'ime-switch');
+  const b = await workCopy(request, 'edit-long.hwp', 'ime-switch');
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  const nameA = a.slice(a.lastIndexOf('/') + 1);
+  const nameB = b.slice(b.lastIndexOf('/') + 1);
+  await page.getByRole('tab', { name: nameA }).click();
+  await expect(page.getByRole('tab', { name: nameA })).toHaveAttribute('aria-selected', 'true');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await clickGlyph(page, '험');
+  await expect(editBox(page)).toBeFocused();
+  await slowEdits(page, 150);
+  const s = await ime(page);
+  await compose(s, 'ㅎ');
+  await compose(s, '하');
+  await page.getByRole('tab', { name: nameB }).click();
+  await expect(page.getByRole('tab', { name: nameB })).toHaveAttribute('aria-selected', 'true');
+  await expectPara(request, a, 0, '빛글 시험하 1-1');
+  // 한 번만(늦게 온 확정이 또 들어가지 않는다): 잠시 뒤에도 그대로.
+  await page.waitForTimeout(500);
+  expect((await paras(request, a))[0]).toBe('빛글 시험하 1-1');
+  await s.detach();
+});
+
+test('ctrl+w while composing commits once, saves and closes', async ({ page, request, theme }) => {
+  const path = await openFour(page, request, theme, 'ime-close');
+  await slowEdits(page, 150);
+  const s = await ime(page);
+  await compose(s, 'ㅎ');
+  await compose(s, '하');
+  await page.keyboard.press('Control+w');
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect.poll(() => cmd<unknown[]>(request, 'doc_list')).toEqual([]);
   expect((await paras(request, path))[0]).toBe('빛글 시험하 1-1');
   await s.detach();
 });

@@ -11,12 +11,14 @@ import {
   expect,
   inspectFile,
   notice,
+  openDocs,
   openForEdit,
   paperCells,
   paperSvg,
   paperText,
   pillState,
   settled,
+  slowEdits,
   test,
   workCopy,
 } from './fixtures';
@@ -95,25 +97,37 @@ test('drag selects and typing replaces it', async ({ page, request, theme }) => 
 test('ctrl+c then ctrl+v elsewhere pastes the copied text', async ({ page, request, theme }) => {
   const path = await openFour(page, request, theme, 'copy');
   await clickGlyph(page, '빛', { side: 'before' });
-  await page.keyboard.press('Shift+ArrowRight');
-  await page.keyboard.press('Shift+ArrowRight');
-  // 선택이 '글'까지 넓어진 뒤에 복사한다. 첫 Shift+→의 선택('빛')이 그려진 채 누르면 그 선택을 복사한다.
-  // 선택 글을 아직 받지 못했으면 화면은 비동기 길(navigator.clipboard)로 쓰므로 그 권한도 준다.
+  // 선택 넓히기가 아직 줄에 있거나 날고 있으면 화면은 줄이 빈 뒤의 선택 글을 비동기 길(navigator.clipboard)로 쓰므로
+  // 그 권한을 준다. 기다리지 않고 곧바로 복사한다(옛 선택 '빛'이 나가면 안 된다).
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  const glyphRight = await paperSvg(page).evaluate((svg) => {
-    const t = [...svg.querySelectorAll('text')].find((n) => n.textContent === '글');
-    return t ? t.getBoundingClientRect().right : NaN;
-  });
-  await expect
-    .poll(() =>
-      page.locator('.overlay .sel').evaluateAll((els) => Math.max(...els.map((e) => e.getBoundingClientRect().right))),
-    )
-    .toBeGreaterThanOrEqual(glyphRight - 2);
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
   await page.keyboard.press('Control+c');
   await clickGlyph(page, '험', { nth: 1 });
   await page.keyboard.press('Control+v');
   await expectPara(request, path, 1, '빛글 시험빛글 1-2');
   expect((await fileParas(request, path))[0]).toBe(P(1, 1));
+});
+
+test('switching tabs right after fast typing keeps all 40 characters in the first document', async ({ page, request, theme }) => {
+  const a = await workCopy(request, 'four-pages.hwp', 'fastswitch');
+  const b = await workCopy(request, 'edit-long.hwp', 'fastswitch');
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  const nameA = a.slice(a.lastIndexOf('/') + 1);
+  const nameB = b.slice(b.lastIndexOf('/') + 1);
+  await page.getByRole('tab', { name: nameA }).click();
+  await expect(page.getByRole('tab', { name: nameA })).toHaveAttribute('aria-selected', 'true');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await expect(editBox(page)).toBeAttached();
+  const text = 'abcdefghijklmnopqrstuvwxyz0123456789ABCD';
+  await clickGlyph(page, '빛', { side: 'before' });
+  await expect(editBox(page)).toBeFocused();
+  // 고침 요청을 늦춰 탭을 바꿀 때 글이 아직 줄에 남아 있게 한다.
+  await slowEdits(page, 150);
+  await page.keyboard.type(text, { delay: 0 });
+  await page.getByRole('tab', { name: nameB }).click();
+  await expectPara(request, a, 0, text + P(1, 1));
 });
 
 test('pasting two lines adds one paragraph', async ({ page, request, theme }) => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, TextPos } from '../protocol';
-import { COMPOSE_LIVE_MAX_MS, EditorSession } from './editor.svelte';
+import { COMPOSE_LIVE_MAX_MS, drained, drainedAll, EditorSession } from './editor.svelte';
 import type { BackendError } from '../backend';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -379,3 +379,134 @@ describe('EditorSession: 고침 거절', () => {
   });
 });
 
+
+describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () => {
+  test('글 세 번(첫 요청이 나는 동안 둘이 줄에) → dispose → 세 글이 순서대로 들어가고 화면 상태는 그대로', async () => {
+    const { fake, id, s, revs } = setup(['ab'], 30, () => 0);
+    s.dispatch({ kind: 'type', text: 'x' });
+    s.dispatch({ kind: 'type', text: 'y' });
+    s.dispatch({ kind: 'type', text: 'z' });
+    expect(fake.inFlight).toBe(1);
+    const caret = s.caret;
+    const preview = s.preview;
+    const revision = s.revision;
+    s.dispose();
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['xyzab']);
+    expect(revs).toEqual([]);
+    expect(s.caret).toBe(caret);
+    expect(s.preview).toBe(preview);
+    expect(s.revision).toBe(revision);
+  });
+
+  test('내려간 뒤의 나누기·글 넣기는 앞선 결과의 커서로 이어진다', async () => {
+    const { fake, id, s } = setup(['ab'], 30, () => 0);
+    s.dispatch({ kind: 'type', text: 'x' });
+    s.dispatch({ kind: 'enter' });
+    s.dispatch({ kind: 'type', text: 'y' });
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    s.dispatch({ kind: 'backspace' });
+    s.dispose();
+    await s.idle();
+    // 커서 옮기기는 버리고, 지우기는 앞선 결과의 커서(y 뒤)에서.
+    expect(fake.textOf(id)).toEqual(['x', 'ab']);
+    expect(fake.calls.filter((c) => c.name === 'doc_move' || c.name === 'doc_hit').length).toBeLessThanOrEqual(1);
+  });
+
+  test('조합 중 dispose: 조합 글이 한 번 확정으로 들어간다(빠른 문서)', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    s.dispatch({ kind: 'compose', text: '한' });
+    s.dispose();
+    // 입력칸이 없어지며 늦게 온 확정(compositionend)은 받지 않는다(두 번 들어가지 않게).
+    s.dispatch({ kind: 'type', text: '한' });
+    await s.idle();
+    expect(fake.committedTextOf(id)).toEqual(['한ab']);
+    expect(fake.composingOf(id)).toBeNull();
+  });
+
+  test('조합 중 dispose: 느린 문서(조합을 보내지 않던 때)도 한 번 확정으로 들어간다', async () => {
+    const { fake, id, s } = setup(['ab'], 80);
+    s.dispatch({ kind: 'type', text: 'x' });
+    await s.idle();
+    s.dispatch({ kind: 'compose', text: '하' });
+    s.dispatch({ kind: 'compose', text: '한' });
+    s.dispose();
+    await s.idle();
+    expect(fake.committedTextOf(id)).toEqual(['x한ab']);
+    expect(fake.composingOf(id)).toBeNull();
+  });
+
+  test('내려간 세션의 "다 보냄" 약속은 줄이 빈 뒤 풀리고, UNKNOWN_DOC이 나도 풀린다', async () => {
+    const { fake, id, s } = setup(['ab'], 20, () => 0);
+    s.dispatch({ kind: 'type', text: 'x' });
+    s.dispatch({ kind: 'type', text: 'y' });
+    s.dispose();
+    let done = false;
+    const p = drained(id).then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    await p;
+    expect(fake.textOf(id)).toEqual(['xyab']);
+    await drainedAll();
+
+    const b = setup(['ab'], 20, () => 0);
+    b.fake.rejectNextEdit('UNKNOWN_DOC');
+    b.s.dispatch({ kind: 'type', text: 'x' });
+    b.s.dispatch({ kind: 'type', text: 'y' });
+    b.s.dispose();
+    await drained(b.id);
+    await drainedAll();
+    expect(b.s.error).toBeNull();
+  });
+
+  test('같은 문서의 새 세션은 옛 세션이 다 보낸 뒤 첫 요청을 보낸다', async () => {
+    const { fake, id, s } = setup([''], 20, () => 0);
+    s.dispatch({ kind: 'type', text: 'a' });
+    s.dispatch({ kind: 'type', text: 'b' });
+    s.dispose();
+    const s2 = new EditorSession(fake, id, () => {}, () => 0);
+    s2.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    s2.dispatch({ kind: 'type', text: 'c' });
+    await s2.idle();
+    expect(fake.textOf(id)).toEqual(['abc']);
+    const order = fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: { text?: string }[] }).cmds[0].text);
+    expect(order).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('EditorSession: 복사할 글', () => {
+  test('줄이 비지 않았을 때 복사하면 줄이 빈 뒤의 선택 글', async () => {
+    const { s } = setup(['hello'], 30, () => 0);
+    place(s, 0, 1);
+    await s.idle();
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    await s.idle();
+    expect(s.selectionText).toBe('e');
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    // 아직 옛 선택('e')을 들고 있다: 동기 길로 쓰면 안 된다.
+    expect(s.copyTextNow()).toBeNull();
+    expect(await s.copyText()).toBe('el');
+    await s.idle();
+    expect(s.copyTextNow()).toBe('el');
+  });
+
+  test('복사 뒤에 온 누르기는 복사할 글에 끼지 않는다(복사 때까지의 줄만 기다린다)', async () => {
+    const { s } = setup(['hello'], 30, () => 0);
+    place(s, 0, 1);
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    const p = s.copyText();
+    place(s, 0, 4);
+    expect(await p).toBe('el');
+    await s.idle();
+    expect(s.hasSelection).toBe(false);
+  });
+
+  test('선택이 없으면 null', async () => {
+    const { s } = setup(['hello'], 30, () => 0);
+    place(s, 0, 1);
+    expect(await s.copyText()).toBeNull();
+  });
+});

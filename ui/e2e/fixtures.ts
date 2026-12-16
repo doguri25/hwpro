@@ -198,3 +198,14 @@ export async function cdpKey(
   await s.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   await s.detach();
 }
+
+/**
+ * 화면이 핵심부에 보내는 고침 요청(doc_edit·doc_compose)을 `ms`만큼 늦춘다(느린 문서처럼). 편집 대기 줄에 글이 남아 있는
+ * 동안 탭을 바꾸거나 닫는 장면이 개발 서버가 빨라서 우연히 통과하지 않게 한다.
+ */
+export async function slowEdits(page: Page, ms: number): Promise<void> {
+  await page.route(/\/cmd\/doc_(edit|compose)$/, async (route) => {
+    await new Promise((r) => setTimeout(r, ms));
+    await route.continue().catch(() => {});
+  });
+}

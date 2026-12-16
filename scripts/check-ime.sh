@@ -9,7 +9,7 @@
 # 다른 작업의 vite가 떠 있으면 엉뚱한 화면을, 없으면 빈 창을 띄운다. 다른 실행 파일은 CHECK_IME_APP=<경로>.
 # 시험 문서는 target/check-ime/ 아래에 둔다(/tmp 아래는 임시 폴더 규칙에 걸려 저장되지 않는다).
 # 앱 데이터는 target/check-ime/data 로 따로 둔다. 띄운 프로세스는 pid로만 끈다.
-# 환경 변수: CHECK_IME_DISPLAY(화면 번호, 기본 83), CHECK_IME_APP(앱 실행 파일)
+# 환경 변수: CHECK_IME_DISPLAY(화면 번호, 기본 83), CHECK_IME_APP(앱 실행 파일), CHECK_IME_ONLY(그 장면만, 예: S13)
 set -u
 
 IM="${1:-}"
@@ -140,11 +140,13 @@ check() { # 이름 기대글...  (문서 전체 문단 글에 기대글이 모�
 }
 
 # 글쇠는 두벌식 자판 위치다: gksrmf = 한글, gk = 하, ql = 비, dkssudgktpdy = 안녕하세요.
+# 글쇠를 넣은 뒤 닫기까지 기다리는 시간(초)은 SCENE_WAIT(기본 0.5)로 바꾼다.
 run_scene() { # 이름 글쇠넣는함수 기대글...
   local name="$1" fn="$2"; shift 2
+  if [ -n "${CHECK_IME_ONLY:-}" ] && [ "$CHECK_IME_ONLY" != "$name" ]; then return; fi
   open_app || { FAILS=$((FAILS+1)); close_app; return; }
   "$fn"
-  sleep 0.5
+  sleep "${SCENE_WAIT:-0.5}"
   close_app
   check "$name" "$@"
 }
@@ -161,6 +163,17 @@ s9() { xdotool type --delay 120 gk; sleep 0.3; xdotool key ctrl+s; sleep 2
 s10() { xdotool type --delay 120 ql; }
 # 빠르게 친 뒤 0.5초 만에 창 닫기: 화면이 아직 보내지 못한 고침까지 저장된 뒤 닫히는가.
 s11() { xdotool type --delay 15 dkssudgktpdy; xdotool key space; sleep 0.5; }
+# 빠르게 친 뒤 0.2초 만에 창 닫기(S11보다 빠르게): 화면 줄에 남은 고침과 끝 글자까지 저장된 뒤 닫히는가.
+s12() { xdotool type --delay 15 dkssudgktpdy; xdotool key space; }
+# 선택을 넓히자마자 복사(Shift+← 세 번 곧바로 Ctrl+C): 줄이 빈 뒤의 선택 글이 체계 클립보드에 들어가는가(xclip이 있으면 본다),
+# 그리고 선택 끝으로 옮겨 붙이면 그 글이 들어가는가.
+s13() { xdotool type --delay 120 gksrmf; xdotool key space; sleep 1
+        xdotool key shift+Left shift+Left shift+Left ctrl+c; sleep 1.5
+        if command -v xclip >/dev/null; then
+          local clip; clip="$(timeout 3 xclip -o -selection clipboard 2>/dev/null)"
+          if [ "$clip" = "한글 " ]; then echo "[통과] S13-클립보드: '$clip'"; else echo "[실패] S13-클립보드: '$clip' (기대 '한글 ')"; FAILS=$((FAILS+1)); fi
+        fi
+        xdotool key Right Right Right ctrl+v; sleep 1; }
 
 run_scene S1 s1 "한글"
 run_scene S3 s3 "하"
@@ -169,6 +182,8 @@ run_scene S8 s8 "안녕하세요"
 run_scene S9 s9 "하"
 run_scene S10 s10 "비"
 run_scene S11 s11 "안녕하세요"
+SCENE_WAIT=0.2 run_scene S12 s12 "안녕하세요"
+run_scene S13 s13 "한글 한글"
 
 if [ "$FAILS" -eq 0 ]; then echo "[통과] 입력기 점검($IM) 모두 통과"; exit 0; fi
 echo "[실패] 입력기 점검($IM) $FAILS건 실패 (로그: $WD)"; exit 1

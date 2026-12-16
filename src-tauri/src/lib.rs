@@ -64,7 +64,8 @@ pub fn run() {
             cmd,
             open::open_dialog,
             open::save_as_dialog,
-            exit::exit_confirmed
+            exit::exit_confirmed,
+            exit::exit_settled
         ])
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));

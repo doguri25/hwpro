@@ -3,7 +3,7 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardText, orderedRange } from './clipboard';
+  import { clipboardText } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, type PagePlace } from './geometry';
   import { initialIme, stepIme, type ImeOut, type InputEv } from './imeMachine';
@@ -35,8 +35,38 @@
 
   const box = $derived(editor.caret?.rect ? caretBox(places, editor.caret.rect) : null);
 
+  /** 확정 글이 들어간 횟수(commitComposition이 입력기가 확정을 보냈는지 보는 데 쓴다). */
+  let commits = 0;
+  /** 힘준 확정으로 이미 넣은 글. 입력기가 같은 글로 늦게 확정을 보내면 버린다(다음 조합이 시작되면 잊는다). */
+  let forced: string | null = null;
+
+  /** 마지막 입력 사건(글쇠·입력기·붙여넣기)이 온 때. */
+  let lastInputAt = 0;
+
+  /**
+   * 입력 사건이 `quietMs` 동안 오지 않을 때까지(길어도 `maxMs`) 기다린다. 앱 끝내기 마무리가 쓴다: 실제 입력기(ibus)는 글쇠를
+   * 늦게 넘겨서, 빠르게 친 직후 창을 닫으면 끝 글자들이 아직 입력기 쪽에 있다(check-ime S11·S12).
+   */
+  export async function waitInputQuiet(quietMs: number, maxMs: number): Promise<void> {
+    const start = performance.now();
+    for (;;) {
+      const now = performance.now();
+      const left = Math.min(quietMs - (now - lastInputAt), maxMs - (now - start));
+      if (left <= 0) return;
+      await new Promise((r) => setTimeout(r, left));
+    }
+  }
+
   /** 입력기 사건 하나를 상태 기계에 넣고 나온 일을 한다. */
   function feed(ev: InputEv, native?: Event): void {
+    if (ev.t !== 'blur') lastInputAt = performance.now();
+    if (ev.t === 'compositionstart') forced = null;
+    else if (ev.t === 'compositionend' && forced !== null && ev.data === forced) {
+      forced = null;
+      ime = initialIme();
+      if (ta) ta.value = '';
+      return;
+    }
     const r = stepIme(ime, ev);
     ime = r.s;
     if (r.preventDefault) native?.preventDefault();
@@ -47,7 +77,7 @@
     switch (o.o) {
       case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
       case 'commit':
-      case 'type': editor.dispatch({ kind: 'type', text: o.text }); break;
+      case 'type': commits++; editor.dispatch({ kind: 'type', text: o.text }); break;
       case 'paste': editor.dispatch({ kind: 'paste', text: o.text }); break;
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
@@ -63,11 +93,24 @@
     }
   }
 
-  /** 입력기가 조합 중이면 확정하게 한다(입력칸에서 초점을 뺐다가 돌려준다. 확정 글은 compositionend로 들어온다). */
-  export function commitComposition(): void {
+  /**
+   * 입력기가 조합 중이면 확정하게 한다(입력칸에서 초점을 뺐다가 돌려준다. 확정 글은 compositionend로 들어온다).
+   * `force`(닫기·앱 끝내기): 그래도 확정이 오지 않으면(WebKitGTK+ibus는 초점을 빼도 확정하지 않거나 취소한다) 세션이 아는
+   * 조합 글을 직접 확정으로 넣고, 입력기가 같은 글로 늦게 보내는 확정은 버린다. 지금 저장(Ctrl+S)은 힘주지 않는다
+   * (그 글쇠에서 입력기가 먼저 확정하고, 조합이 이어지는 입력기에서 글이 두 번 들어갈 수 있어서).
+   */
+  export function commitComposition(force = false): void {
     if (!ime.composing || !ta) return;
+    const pending = editor.composing;
+    const before = commits;
     ta.blur();
     ta.focus({ preventScroll: true });
+    if (!force || commits !== before || pending === '') return;
+    forced = pending;
+    ime = initialIme();
+    ta.value = '';
+    commits++;
+    editor.dispatch({ kind: 'type', text: pending });
   }
 
   /**
@@ -75,6 +118,7 @@
    * 입력기 몫으로 버리므로, 조합 중이 아니고 Ctrl/Cmd가 눌린 229는 곧바로 글쇠 의도로 읽는다(글자는 e.code로).
    */
   function onkeydown(e: KeyboardEvent): void {
+    lastInputAt = performance.now();
     if (!e.isComposing && !ime.composing && e.keyCode === 229 && (e.ctrlKey || e.metaKey)) {
       run({ o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
       return;
@@ -87,25 +131,52 @@
     feed({ t: 'input', inputType, isComposing }, e);
   }
 
+  /**
+   * 복사·잘라내기. 줄이 비었고 선택 글을 이미 갖고 있으면 사건 안에서 바로 넣는다(동기 길). 선택 넓히기가 아직 줄에 있거나
+   * 날고 있으면(Shift+→ 직후 Ctrl+C) 지금 가진 글은 옛 선택의 것이므로, 줄이 빈 뒤의 선택 글을 비동기 길
+   * (navigator.clipboard)로 쓴다. 잘라내기는 복사가 끝난 뒤, 그동안 선택이 바뀌지 않았을 때만 지운다.
+   */
   function onclip(e: ClipboardEvent, cut: boolean): void {
-    const sel = editor.selection;
-    if (!editor.hasSelection || !sel) return;
-    e.preventDefault();
-    const text = editor.selectionText;
-    if (text !== null && e.clipboardData) {
-      e.clipboardData.setData('text/plain', text);
+    const now = editor.copyTextNow();
+    if (now !== null && e.clipboardData) {
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', now);
       if (cut) editor.dispatch({ kind: 'cut' });
       return;
     }
-    // 아직 못 받았거나 너무 큰 선택: 글을 받은 뒤 쓴다. 그동안 선택이 바뀌었으면 자르지 않는다.
-    const { from, to } = orderedRange(sel.anchor, sel.focus);
-    void backend
-      .docText(docId, from, to)
-      .then((t) => navigator.clipboard.writeText(t))
-      .then(() => {
-        if (cut && editor.selection === sel) editor.dispatch({ kind: 'cut' });
+    // 줄이 비었는데 선택이 없으면 복사할 것이 없다.
+    if (editor.quiet && !editor.hasSelection) return;
+    e.preventDefault();
+    const text = editor.copyText();
+    copying = text;
+    void text
+      .then(async (t) => {
+        if (t === null) return;
+        const sel = editor.selection;
+        await navigator.clipboard.writeText(t);
+        if (cut && sel !== null && editor.selection === sel) editor.dispatch({ kind: 'cut' });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (copying === text) copying = null;
+      });
+  }
+
+  /** 비동기 길로 클립보드에 쓰는 중인 복사의 글(쓰기가 끝나면 null). */
+  let copying: Promise<string | null> | null = null;
+
+  /**
+   * 붙여넣기. 앞선 복사가 아직 클립보드에 쓰는 중이면(Ctrl+C 곧바로 Ctrl+V) 체계 클립보드는 옛 글이므로, 그 복사의 글을
+   * 붙인다(복사 물음이 줄에서 앞서므로 차례가 지켜진다). 그 글이 없으면 사건의 글.
+   */
+  function onpaste(e: ClipboardEvent): void {
+    const later = copying;
+    if (!later) {
+      feed({ t: 'paste', text: clipboardText(e) }, e);
+      return;
+    }
+    e.preventDefault();
+    editor.dispatch({ kind: 'paste', text: clipboardText(e), later });
   }
 
   // ---- 종이 누르기·끌기 ----
@@ -195,7 +266,7 @@
   onbeforeinput={(e) => feed({ t: 'beforeinput', inputType: e.inputType, data: e.data, isComposing: e.isComposing }, e)}
   oninput={oninput}
   {onkeydown}
-  onpaste={(e) => feed({ t: 'paste', text: clipboardText(e) }, e)}
+  {onpaste}
   oncopy={(e) => onclip(e, false)}
   oncut={(e) => onclip(e, true)}
 ></textarea>
