@@ -10,16 +10,18 @@ use std::io::{Cursor, Write};
 
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::records::{
-    cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER,
-    TAG_PARA_LINE_SEG,
+    cfb_streams, compressed, deflate, ext_payloads, parse_recs, plain, units, TAG_CTRL_HEADER, TAG_LIST_HEADER,
+    TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use bitgeul_core::preserve::tree::{hwp_tree, Node};
 use bitgeul_core::preserve::{
-    merge, text_walk, verify, verify_units, CaptureOptions, LayoutPolicy, PreserveError, PreserveOptions, UnitLock,
-    VerifyFailure,
+    merge, text_walk, verify, verify_units, CaptureOptions, LayoutPolicy, Need, PreserveError, PreserveOptions,
+    UnitLock, VerifyFailure,
 };
 use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
-use bitgeul_core::testkit::{caption_table_fixture, inner_hwp_fixture, long_table_fixture, LONG_TABLE_ROWS};
+use bitgeul_core::testkit::{
+    caption_table_fixture, ext_payload_fixture, inner_hwp_fixture, long_table_fixture, LONG_TABLE_ROWS,
+};
 use rhwp::DocumentCore;
 
 // ---- 도우미 ----
@@ -593,4 +595,166 @@ fn caption_cells_edit_saves() {
     assert_eq!(ctrl_header(&xt), ctrl_header(&ot));
     let text = reopen_text(&out);
     assert!(text.contains(&"칸2가나".to_string()), "{text:?}");
+}
+
+// ---- ③ hwp 확장 컨트롤 덧붙은 값(T10) ----
+//
+// `ext_payload_fixture`: `inner_hwp_fixture`에서 칸 0 문단 1(안쪽 표를 품음)의 표 컨트롤 글자(코드 11) 예약 단위가
+// 0이 아니다(rhwp는 0으로 다시 쓴다). 그 칸 문단은 덧붙은 값만 O ≠ R0'다.
+
+const EXT: CaptureOptions = CaptureOptions { inner: true, top_text: false, ext_payload: true };
+
+/// 칸 0 문단 1(안쪽 표를 품은 칸 문단).
+const EXT_AT: [CellStep; 1] = [CellStep { control: 0, cell: 0, para: 1 }];
+
+fn on_ext(o: &[u8]) -> DocEngine {
+    let mut e = DocEngine::open(o).expect("열기");
+    e.set_capture_options_for_test(EXT);
+    e
+}
+
+/// 칸 0 문단 1 마디.
+fn ext_para(u: &U) -> &Node {
+    outer(u).children().next().and_then(|l| l.children().nth(1)).expect("칸 0 문단 1")
+}
+
+/// 문단 마디의 PARA_TEXT 레코드 (단위 안 몸 범위).
+fn para_text_body(u: &U, p: &Node) -> std::ops::Range<usize> {
+    p.own()
+        .find_map(|r| {
+            let x = *parse_recs(&u.b[r.clone()]).ok()?.first()?;
+            (x.tag == TAG_PARA_TEXT).then(|| r.start + x.body..r.start + x.end)
+        })
+        .expect("PARA_TEXT")
+}
+
+/// 문단의 덧붙은 값들 (코드, 바이트).
+fn payloads(u: &U, p: &Node) -> Vec<(u16, Vec<u8>)> {
+    let body = &u.b[para_text_body(u, p)];
+    ext_payloads(body).expect("덧붙은 값").into_iter().map(|(c, r)| (c, body[r].to_vec())).collect()
+}
+
+/// 문단 PARA_TEXT 몸에서 덧붙은 값을 0으로 가린 것.
+fn text_without_payloads(u: &U, p: &Node) -> Vec<u8> {
+    let mut body = u.b[para_text_body(u, p)].to_vec();
+    for (_, r) in ext_payloads(&body).expect("덧붙은 값") {
+        body[r].fill(0);
+    }
+    body
+}
+
+#[test]
+fn ext_payloads_parses_and_rejects_cut() {
+    let units_of = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|u| u.to_le_bytes()).collect() };
+    let mut v = vec![0xAC00u16];
+    v.extend([4, 1, 2, 3, 4, 5, 6, 4]);
+    v.extend([9, 7, 7, 7, 7, 7, 7, 9]);
+    v.extend([0x41, 13]);
+    let body = units_of(&v);
+    assert_eq!(ext_payloads(&body), Some(vec![(4, 4..16), (9, 20..32)]));
+    assert_eq!(ext_payloads(&units_of(&[0x41, 10, 13, 24, 0])), Some(vec![]), "한 단위 컨트롤·보통 글자");
+    assert_eq!(ext_payloads(&body[..30]), None, "8단위가 잘림");
+    assert_eq!(ext_payloads(&body[..body.len() - 1]), None, "홀수 길이");
+}
+
+#[test]
+fn ext_payload_paragraph_opens_only_with_option() {
+    // 손잡이가 없으면 그 칸 문단은 ①만으로 열린다(잠김의 까닭은 덧붙은 값뿐).
+    let mut plain = on(&inner_hwp_fixture());
+    assert!(!plain.ensure_base_for_test().unwrap().lock_at(0, 1, &EXT_AT, Need::Text));
+
+    let o = ext_payload_fixture();
+    let base = on(&o).ensure_base_for_test().expect("기준");
+    assert!(base.lock_at(0, 1, &EXT_AT, Need::Text), "inner만이면 잠김");
+    assert!(!base.lock_at(0, 1, &[step(1, 0)], Need::Text), "다른 칸은 열림");
+    let base = on_ext(&o).ensure_base_for_test().expect("기준");
+    assert!(!base.lock_at(0, 1, &EXT_AT, Need::Text), "ext_payload면 글이 열림");
+    assert!(base.lock_at(0, 1, &EXT_AT, Need::Whole), "통째는 덧붙은 값을 가리지 않는다");
+    assert!(base.lock_at(0, 1, &[step(3, 0)], Need::Text), "칸4는 그대로 잠김");
+}
+
+#[test]
+fn ext_payload_is_reinjected_on_save() {
+    let o = ext_payload_fixture();
+    let mut e = on_ext(&o);
+    e.apply(&[insert(cp(0, 1, 0), "가")], 0).expect("덧붙은 값 문단에 넣기");
+    let (snap, out) = save(&mut e);
+    let (ot, rt, xt) = (unit(&o, 1), tree_of(unit_of(&snap.r1, 1)), unit(&out, 1));
+    let (op, rp, xp) = (ext_para(&ot), ext_para(&rt), ext_para(&xt));
+    let want = payloads(&ot, op);
+    assert!(want.iter().any(|(c, v)| *c == 11 && v.iter().any(|b| *b != 0)), "O 덧붙은 값은 0이 아님");
+    assert_ne!(payloads(&rt, rp), want, "R1 덧붙은 값은 rhwp가 0으로 쓴 것");
+    assert_eq!(payloads(&xt, xp), want, "병합본 덧붙은 값 = O");
+    assert_eq!(text_without_payloads(&xt, xp), text_without_payloads(&rt, rp), "병합본 글 = R1");
+    assert_ne!(text_without_payloads(&xt, xp), text_without_payloads(&ot, op));
+    // 글을 넣은 칸 문단의 줄 배치가 바뀌어 바깥 표 머리는 높이 규칙대로(`assert_table_header`).
+    assert_table_header([&ot, &r0_unit(&snap, 1), &rt, &xt], outer, "바깥");
+    assert_eq!(own_bytes(&xt, inner_table(&xt)), own_bytes(&ot, inner_table(&ot)), "안쪽 표 머리 O");
+    for k in 1..4 {
+        assert_eq!(cell_own(&xt, k), cell_own(&ot, k), "칸 {k} = O");
+    }
+    assert_eq!(merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).unwrap().1.inner, 1);
+}
+
+#[test]
+fn ext_payload_outside_o_is_caught() {
+    // 병합본의 그 문단 덧붙은 값을 R1 것(0)으로 되돌리면 단위 검사가 `Outside`로 막는다.
+    let o = ext_payload_fixture();
+    let mut e = on_ext(&o);
+    e.apply(&[insert(cp(0, 1, 0), "가")], 0).expect("넣기");
+    let (snap, out) = save(&mut e);
+    let mut sec = section0(&out);
+    let u = units(&parse_recs(&sec).unwrap())[1];
+    let xt = tree_of(sec[u.start..u.end].to_vec());
+    let body = para_text_body(&xt, ext_para(&xt));
+    for (_, r) in ext_payloads(&xt.b[body.clone()]).unwrap() {
+        let at = u.start + body.start;
+        sec[at + r.start + 4..at + r.end].fill(0);
+    }
+    let bad = with_section0(&out, &sec);
+    assert_eq!(
+        verify_units(&snap.base, &bad, &snap.r1, &snap.journal),
+        Err(VerifyFailure::Outside { section: 0, unit: 1 })
+    );
+}
+
+#[test]
+fn ext_payload_off_refuses_payload_paragraph() {
+    // ③이 꺼져 있으면(잠김 검사를 건너뛰어도) 병합은 그 문단을 받지 않는다(M3a ① 그대로).
+    let o = ext_payload_fixture();
+    let mut e = on(&o);
+    e.force_skip_locks_for_test();
+    e.apply(&[insert(cp(0, 1, 0), "가")], 0).expect("잠김 검사 건너뛰고 넣기");
+    let snap = e.export_for_save().unwrap();
+    let err = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).unwrap_err();
+    assert_eq!(err, PreserveError::InnerConflict { section: 0, why: "자기 부분" });
+}
+
+#[test]
+fn ext_payload_whole_paragraph_ops_stay_locked() {
+    let o = ext_payload_fixture();
+    let mut e = on_ext(&o);
+    let err = e.apply(&[split(cp(0, 1, 0))], 0).unwrap_err();
+    assert_eq!(err.code, bitgeul_core::protocol::ErrorCode::PartLocked, "나누기는 통째가 필요");
+}
+
+#[test]
+fn ext_payload_code_order_mismatch_is_refused() {
+    // R1 그 문단의 표 컨트롤 글자 코드(11)를 손으로 12로 바꾼다(앞뒤 두 자리) → 코드 열이 O와 달라 거절.
+    let o = ext_payload_fixture();
+    let mut e = on_ext(&o);
+    e.apply(&[insert(cp(0, 1, 0), "가")], 0).expect("넣기");
+    let snap = e.export_for_save().unwrap();
+    let mut sec = section0(&snap.r1);
+    let u = units(&parse_recs(&sec).unwrap())[1];
+    let rt = tree_of(sec[u.start..u.end].to_vec());
+    let body = para_text_body(&rt, ext_para(&rt));
+    let pl = ext_payloads(&rt.b[body.clone()]).unwrap();
+    let (_, r) = pl.iter().find(|(c, _)| *c == 11).expect("코드 11");
+    let at = u.start + body.start;
+    sec[at + r.start - 2..at + r.start].copy_from_slice(&12u16.to_le_bytes());
+    sec[at + r.end..at + r.end + 2].copy_from_slice(&12u16.to_le_bytes());
+    let r1 = with_section0(&snap.r1, &sec);
+    let err = merge(&snap.base, &r1, &snap.journal, &PreserveOptions::default()).unwrap_err();
+    assert_eq!(err, PreserveError::InnerConflict { section: 0, why: "덧붙은 값" });
 }

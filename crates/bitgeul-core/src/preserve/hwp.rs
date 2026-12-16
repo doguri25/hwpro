@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use super::records::{
-    align, cfb_streams, clear_line_seg_bit31, compressed, deflate, graft_layout, header_attr, parse_recs,
-    plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER,
-    TAG_PARA_LINE_SEG,
+    align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, header_attr,
+    parse_recs, plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
+    TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::root_lock;
 use super::tree::{hwp_tree, Node};
@@ -115,6 +115,10 @@ fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Opt
             for rg in n.own() {
                 v.extend(masked(u.get(rg.clone())?)?);
             }
+            // ③: 글(`text`) 비교에서만 확장 컨트롤 글자의 덧붙은 값을 가린다(`whole`은 가리지 않는다).
+            if opt.ext_payload {
+                mask_ext_payloads(&mut v)?;
+            }
             Some(v)
         };
         let text = matches!((own(x, o), own(y, r)), (Some(a), Some(b)) if a == b);
@@ -127,7 +131,18 @@ fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Opt
 }
 
 /// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).
-type MaskedRec = (u16, u16, Vec<u8>);
+pub(crate) type MaskedRec = (u16, u16, Vec<u8>);
+
+/// 가린 레코드 열에서 PARA_TEXT 몸의 확장 컨트롤 글자 덧붙은 값(`records::ext_payloads`)을 0으로 본다(③).
+/// PARA_TEXT 몸을 풀지 못하면(홀수 길이, 잘린 8단위) `None`.
+pub(crate) fn mask_ext_payloads(v: &mut [MaskedRec]) -> Option<()> {
+    for (_, _, body) in v.iter_mut().filter(|(t, _, _)| *t == TAG_PARA_TEXT) {
+        for (_, r) in ext_payloads(body)? {
+            body.get_mut(r)?.fill(0);
+        }
+    }
+    Some(())
+}
 
 /// 레코드 열을 줄 배치를 가려 읽는다: PARA_LINE_SEG는 빼고 PARA_HEADER 몸 16..18(줄 수)은 0으로 본다
 /// (`unit_hash`의 masked와 같은 가림). 레코드를 못 풀면 `None`.
@@ -196,7 +211,11 @@ pub(crate) fn merge(
         let merged = merge_section(
             k as u32,
             &ob,
-            Base { hashes: &base.sections[k], locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]) },
+            Base {
+                hashes: &base.sections[k],
+                locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]),
+                ext: base.options.ext_payload,
+            },
             &rb,
             journal,
             opt,
@@ -253,6 +272,8 @@ fn leading_paragraphs(us: &[Unit], section: u32) -> Result<usize, PreserveError>
 struct Base<'a> {
     hashes: &'a [UnitHash],
     locks: &'a [UnitLock],
+    /// ③ 기준이 덧붙은 값을 가려 글을 열었다(`CaptureOptions::ext_payload`). 단위 안 병합이 덧붙은 값을 되심는다.
+    ext: bool,
 }
 
 /// 구역 스트림 하나 병합. 편집 지도가 `None`(손대지 않은 구역)이면 항등 지도로 본다.
@@ -336,7 +357,7 @@ fn merge_section(
                         UnitLock::Locked => return Err(PreserveError::Locked { section }),
                         UnitLock::Inner(inner) => {
                             let at = UnitAt { section, para: oi as u32, journal };
-                            let merged = inner_hwp::merge_unit(&o_unit, inner, &r_unit, at, opt)?;
+                            let merged = inner_hwp::merge_unit_with(&o_unit, inner, &r_unit, at, opt, base.ext)?;
                             used[oi] = true;
                             report.inner += 1;
                             merged

@@ -545,6 +545,39 @@ pub fn inner_hwp_fixture() -> Vec<u8> {
     })
 }
 
+/// `inner_hwp_fixture`에서 칸 0 문단 1(안쪽 표를 품음)의 PARA_TEXT 안 표 컨트롤 글자(코드 11) 예약 단위를 0 아닌 값으로
+/// 바꾼 hwp(③ 확장 컨트롤 덧붙은 값). rhwp는 예약 단위(넷째~일곱째 단위)를 0으로 다시 쓰므로(rhwp `serializer/body_text.rs`
+/// `push_extended_ctrl`) 그 칸 문단은 덧붙은 값만 다르다. 바꾼 값은 넷째 단위 `0x1234`(컨트롤 id 둘째·셋째 단위는 그대로).
+/// 문단·칸 번호와 글은 `inner_hwp_fixture`와 같다.
+pub fn ext_payload_fixture() -> Vec<u8> {
+    use crate::preserve::records::{ext_payloads, parse_recs, units, TAG_PARA_TEXT};
+    use crate::preserve::tree::hwp_tree;
+
+    rewrite_hwp_section0(inner_hwp_fixture(), |mut sec| {
+        let u = units(&parse_recs(&sec).expect("레코드"))[1];
+        let root = hwp_tree(&sec[u.start..u.end]).expect("표 단위 나무");
+        let para = root
+            .children()
+            .next()
+            .and_then(|t| t.children().next())
+            .and_then(|l| l.children().nth(1))
+            .expect("칸 0 문단 1");
+        let text = para
+            .own()
+            .map(|r| u.start + r.start..u.start + r.end)
+            .find_map(|r| parse_recs(&sec[r.clone()]).ok()?.first().filter(|x| x.tag == TAG_PARA_TEXT).map(|x| (r.start, *x)))
+            .expect("칸 0 문단 1의 PARA_TEXT");
+        let (at, rec) = text;
+        let body = at + rec.body..at + rec.end;
+        let pl = ext_payloads(&sec[body.clone()]).expect("덧붙은 값");
+        let (_, r) = pl.iter().find(|(c, _)| *c == 11).expect("표 컨트롤 글자(11)");
+        let reserved = body.start + r.start + 4;
+        assert_eq!(sec[reserved..reserved + 8], [0; 8], "rhwp가 쓴 예약 단위는 0");
+        sec[reserved..reserved + 2].copy_from_slice(&0x1234u16.to_le_bytes());
+        sec
+    })
+}
+
 /// hwpx 표 머리 손잡이: 단위 XML `u`의 칸 목록(`tc` 바로 아래 `subList`)마다 `textWidth`를 그 칸의 글 너비
 /// (`cellSz@width` − `cellMargin@left` − `cellMargin@right`)로 쓴다.
 ///

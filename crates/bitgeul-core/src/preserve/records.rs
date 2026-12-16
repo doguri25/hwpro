@@ -246,6 +246,36 @@ pub fn clear_line_seg_bit31(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
     Ok(out)
 }
 
+/// 8단위(16바이트) 컨트롤 글자 코드인가: 1..=9, 11, 12, 14..=23. 나머지 32 아래 코드(0, 10, 13, 24..=31)는 한 단위.
+fn is_wide_ctrl(c: u16) -> bool {
+    matches!(c, 1..=9 | 11 | 12 | 14..=23)
+}
+
+/// PARA_TEXT 몸에서 8단위 컨트롤 글자(코드 1..=9, 11, 12, 14..=23)마다 (코드, 덧붙은 값 바이트 자리 = 둘째~일곱째 단위).
+/// 차례대로. 몸이 짝수 길이가 아니거나 8단위가 잘리면 None.
+pub fn ext_payloads(body: &[u8]) -> Option<Vec<(u16, std::ops::Range<usize>)>> {
+    if !body.len().is_multiple_of(2) {
+        return None;
+    }
+    let n = body.len() / 2;
+    let unit = |i: usize| -> Option<u16> { body.get(2 * i..2 * i + 2).map(|b| u16::from_le_bytes([b[0], b[1]])) };
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        let c = unit(i)?;
+        if is_wide_ctrl(c) {
+            if i + 8 > n {
+                return None;
+            }
+            out.push((c, 2 * (i + 1)..2 * (i + 7)));
+            i += 8;
+        } else {
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
 /// a, b의 최장 공통 부분열 짝(앞뒤 공통 부분을 먼저 잘라 가운데만 DP).
 /// b의 각 원소에 대해 짝지은 a 순번(Some) 또는 None. 가운데 표가 `max_cells`를 넘으면 `None`.
 pub fn align<T: PartialEq>(a: &[T], b: &[T], max_cells: usize) -> Option<Vec<Option<usize>>> {

@@ -124,3 +124,7 @@ required-features = ["testkit"]
 [[test]]
 name = "inner_verify"
 required-features = ["testkit"]
+
+[[test]]
+name = "ext_payload_gate"
+required-features = ["testkit"]
