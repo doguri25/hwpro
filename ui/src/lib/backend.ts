@@ -15,6 +15,9 @@ import {
   type EditResult,
   type ErrorCode,
   type FileReport,
+  type FindRange,
+  type FindRects,
+  type FindResult,
   type Motion,
   type Moved,
   type PageSvg,
@@ -128,6 +131,9 @@ export function createBackend(): AppBackend {
       call<Moved>('doc_move', { docId, pos, motion, preferredX }),
     docText: (docId: DocId, from: TextPos, to: TextPos) => call<string>('doc_text', { docId, from, to }),
     docRevertOriginal: (docId: DocId) => call<DocSummary>('doc_revert_original', { docId }),
+    docFind: (docId: DocId, query: string) => call<FindResult>('doc_find', { docId, query }),
+    docFindRects: (docId: DocId, ranges: FindRange[]) =>
+      call<FindRects>('doc_find_rects', { docId, ranges }),
     docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
     saveAsDialog: async (docId: DocId) => {
       if (!isTauri()) return null;

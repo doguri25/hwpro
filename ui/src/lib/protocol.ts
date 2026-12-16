@@ -33,12 +33,21 @@ export type EditCmd =
   | { kind: 'InsertText'; at: TextPos; text: string }
   | { kind: 'DeleteRange'; from: TextPos; to: TextPos }
   | { kind: 'SplitParagraph'; at: TextPos }
-  | { kind: 'JoinWithPrevious'; at: TextPos };
+  | { kind: 'JoinWithPrevious'; at: TextPos }
+  | { kind: 'ReplaceRange'; start: TextPos; end: TextPos; text: string; expect: string };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 export interface Caret { pos: TextPos; rect: CaretRect | null }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
+// ---- M3b 찾기·바꾸기 ----
+export const FIND_MAX_MATCHES = 2000;
+export const FIND_RECTS_MAX = 64;
+export const FIND_QUERY_MAX_CHARS = 256;
+export interface FindMatch { start: TextPos; end: TextPos; text: string; page: number | null; lastPage: number | null; locked: boolean }
+export interface FindResult { docId: DocId; revision: number; total: number; truncated: boolean; matches: FindMatch[] }
+export interface FindRange { start: TextPos; end: TextPos }
+export interface FindRects { docId: DocId; revision: number; rects: SelRect[][] }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null }
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
@@ -102,6 +111,9 @@ export interface Backend {
   docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved>;
   docText(docId: DocId, from: TextPos, to: TextPos): Promise<string>;
   docRevertOriginal(docId: DocId): Promise<DocSummary>;
+  // ---- M3b 찾기·바꾸기 ----
+  docFind(docId: DocId, query: string): Promise<FindResult>;
+  docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -280,6 +292,14 @@ export function isEditCmd(v: unknown): v is EditCmd {
     case 'SplitParagraph':
     case 'JoinWithPrevious':
       return hasExactKeys(v, ['kind', 'at']) && isTextPos(v.at);
+    case 'ReplaceRange':
+      return (
+        hasExactKeys(v, ['kind', 'start', 'end', 'text', 'expect']) &&
+        isTextPos(v.start) &&
+        isTextPos(v.end) &&
+        isStr(v.text) &&
+        isStr(v.expect)
+      );
     default:
       return false;
   }
@@ -336,6 +356,47 @@ export function isSelection(v: unknown): v is Selection {
     isTextPos(v.focus) &&
     Array.isArray(v.rects) &&
     v.rects.every(isSelRect)
+  );
+}
+
+function isPageHint(v: unknown): v is number | null {
+  return v === null || isUint(v);
+}
+
+function isFindMatch(v: unknown): v is FindMatch {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['start', 'end', 'text', 'page', 'lastPage', 'locked']) &&
+    isTextPos(v.start) &&
+    isTextPos(v.end) &&
+    isStr(v.text) &&
+    isPageHint(v.page) &&
+    isPageHint(v.lastPage) &&
+    typeof v.locked === 'boolean'
+  );
+}
+
+export function isFindResult(v: unknown): v is FindResult {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'total', 'truncated', 'matches']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.total) &&
+    typeof v.truncated === 'boolean' &&
+    Array.isArray(v.matches) &&
+    v.matches.every(isFindMatch)
+  );
+}
+
+export function isFindRects(v: unknown): v is FindRects {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'rects']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    Array.isArray(v.rects) &&
+    v.rects.every((r) => Array.isArray(r) && r.every(isSelRect))
   );
 }
 

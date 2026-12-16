@@ -1,0 +1,26 @@
+{
+  "docId": "d1",
+  "revision": 3,
+  "total": 2501,
+  "truncated": true,
+  "matches": [
+    {
+      "start": {
+        "section": 0,
+        "para": 4,
+        "offset": 3,
+        "cell": []
+      },
+      "end": {
+        "section": 0,
+        "para": 4,
+        "offset": 5,
+        "cell": []
+      },
+      "text": "시험",
+      "page": 0,
+      "lastPage": 0,
+      "locked": false
+    }
+  ]
+}

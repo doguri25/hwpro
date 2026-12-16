@@ -175,6 +175,8 @@ pub(crate) fn exec(
             }
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
+        // T2가 채운다. precheck가 이미 거절하므로 여기까지 오지 않는다.
+        EditCmd::ReplaceRange { .. } => Err(EngineError::bad_position()),
         EditCmd::SplitParagraph { at: p } => {
             touch(core, journal, p.section)?;
             core.split_paragraph_in_cell_by_path(

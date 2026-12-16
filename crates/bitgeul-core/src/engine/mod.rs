@@ -607,6 +607,7 @@ fn touched_paras(cmd: &EditCmd) -> (u32, Vec<u32>) {
             (from.section, (from.para..=to.para.max(from.para)).collect())
         }
         EditCmd::DeleteRange { from, .. } => (from.section, vec![from.para]),
+        EditCmd::ReplaceRange { start, .. } => (start.section, vec![start.para]),
         EditCmd::JoinWithPrevious { at } if at.cell.is_empty() && at.para > 0 => {
             (at.section, vec![at.para - 1, at.para])
         }

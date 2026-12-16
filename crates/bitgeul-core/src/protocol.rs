@@ -320,6 +320,73 @@ pub enum EditCmd {
     /// `at.offset`은 0이어야 한다. 컨테이너 첫 문단이면 아무것도 하지 않는다.
     #[serde(rename_all = "camelCase")]
     JoinWithPrevious { at: TextPos },
+    /// 한 문단 안 `[start, end)`를 `text`로 바꾼다. `expect`는 그 범위의 지금 글(어긋나면 BAD_POSITION).
+    #[serde(rename_all = "camelCase")]
+    ReplaceRange { start: TextPos, end: TextPos, text: String, expect: String },
+}
+
+/// 찾은 곳 목록의 상한. 넘으면 `truncated`이고 `total`은 실제 수.
+pub const FIND_MAX_MATCHES: usize = 2000;
+/// `doc_find_rects` 한 번에 물을 수 있는 범위 수.
+pub const FIND_RECTS_MAX: usize = 64;
+/// 찾을 말 길이 상한(스칼라 수).
+pub const FIND_QUERY_MAX_CHARS: usize = 256;
+
+/// `doc_find`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindArgs {
+    pub doc_id: DocId,
+    pub query: String,
+}
+
+/// 찾은 곳 하나.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindMatch {
+    pub start: TextPos,
+    pub end: TextPos,
+    /// 찾은 자리의 지금 글(찾을 말과 대소문자가 다를 수 있다). `ReplaceRange.expect`로 그대로 돌려보낸다.
+    pub text: String,
+    pub page: Option<u32>,
+    pub last_page: Option<u32>,
+    pub locked: bool,
+}
+
+/// `doc_find`의 결과.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindResult {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub total: u32,
+    pub truncated: bool,
+    pub matches: Vec<FindMatch>,
+}
+
+/// 네모를 물을 범위.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindRange {
+    pub start: TextPos,
+    pub end: TextPos,
+}
+
+/// `doc_find_rects`의 인자. `ranges`는 0~64개.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindRectsArgs {
+    pub doc_id: DocId,
+    pub ranges: Vec<FindRange>,
+}
+
+/// `doc_find_rects`의 결과. 범위마다 네모 열(맞지 않는 범위는 `[]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindRects {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub rects: Vec<Vec<SelRect>>,
 }
 
 /// 커서 사각형. 쪽 px@96dpi.

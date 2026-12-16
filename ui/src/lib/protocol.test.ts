@@ -12,6 +12,8 @@ import {
   isDocList,
   isDocSummary,
   isEditCmd,
+  isFindRects,
+  isFindResult,
   isEditResult,
   isErrorCodeContract,
   isFileReport,
@@ -40,7 +42,9 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 4 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 5 && v.every(isEditCmd)],
+  ['find_result', isFindResult],
+  ['find_rects', isFindRects],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['selection', isSelection],
@@ -211,6 +215,8 @@ describe('M2 편집·저장 타입', () => {
     expect(isEditCmd({ kind: 'InsertText', at: pos })).toBe(false);
     expect(isEditCmd({ kind: 'SplitParagraph', at: pos, text: '' })).toBe(false);
     expect(isEditCmd({ kind: 'Replace', at: pos })).toBe(false);
+    expect(isEditCmd({ kind: 'ReplaceRange', start: pos, end: pos, text: 'a', expect: 'b' })).toBe(true);
+    expect(isEditCmd({ kind: 'ReplaceRange', start: pos, end: pos, text: 'a' })).toBe(false); // expect 없음
   });
 
   test('결과 타입', () => {
@@ -280,5 +286,26 @@ describe('가짜 백엔드와 새 규약', () => {
     expect(fake.calls.map((c) => c.name).slice(-5)).toEqual([
       'doc_edit', 'doc_undo', 'doc_move', 'dev_inspect_file', 'save_as_dialog',
     ]);
+  });
+});
+
+describe('찾기 계약', () => {
+  const find = (n: string) => files[Object.keys(files).find((p) => p.endsWith(`/${n}`)) as string] as any;
+  const resultJson = find('find_result.json');
+  const rectsJson = find('find_rects.json');
+  test('find contract files pass guards', () => {
+    expect(isFindResult(resultJson)).toBe(true);
+    expect(isFindRects(rectsJson)).toBe(true);
+    expect(isFindResult({ ...resultJson, matches: [{ ...resultJson.matches[0], lastPage: undefined }] })).toBe(false);
+    expect(isFindResult({ ...resultJson, matches: [{ ...resultJson.matches[0], page: null, lastPage: null }] })).toBe(true);
+    expect(isFindResult({ ...resultJson, truncated: 1 })).toBe(false);
+    expect(isFindRects({ ...rectsJson, rects: [[{ page: 0 }]] })).toBe(false);
+    const cmds = find('edit_cmds.json') as { kind: string }[];
+    expect(isEditCmd(cmds.find((c) => c.kind === 'ReplaceRange'))).toBe(true);
+  });
+  test('가짜 백엔드는 아직 찾기를 거절한다', async () => {
+    const b = new FakeBackend();
+    await expect(b.docFind('d1', 'a')).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.docFindRects('d1', [])).rejects.toMatchObject({ code: 'NOT_READY' });
   });
 });
