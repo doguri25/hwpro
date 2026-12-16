@@ -151,3 +151,7 @@ required-features = ["testkit"]
 [[test]]
 name = "ext_payload_gate"
 required-features = ["testkit"]
+
+[[test]]
+name = "unlock_gate"
+required-features = ["testkit"]
