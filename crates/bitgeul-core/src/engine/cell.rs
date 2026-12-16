@@ -2,8 +2,9 @@
 //!
 //! `edit::validate`·`edit::exec`·`edit::exec_undo`·`edit::container_len`은 위치에 `cell`이 있으면
 //! (명령의 모든 위치가 칸 안일 때) 여기로 넘긴다. 칸 안 명령의 정규화·결과 커서·역연산 규칙은
-//! 본문과 같다(계획서 "편집 모형", T3 Interfaces). 편집 지도는 `journal.touch`만 한다
-//! (칸 편집은 최상위 문단 수를 바꾸지 않는다).
+//! 본문과 같다(계획서 "편집 모형", T3 Interfaces). 구역 편집 지도는 `journal.touch`만 한다
+//! (칸 편집은 최상위 문단 수를 바꾸지 않는다). 칸 목록 지도는 rhwp를 부르기 전에 `cell_touch`로
+//! 항등으로 만들고, 나누기·합치기·여러 문단 지우기(와 그 역연산)가 `cell_split`·`cell_join`·`cell_remove`로 따라간다.
 //! `Undo::Fragment`(부모 문단 조각) 되돌리기는 본문 길(`edit::exec_undo`)이 한다.
 //!
 //! 위치의 `offset`은 칸 문단 `text`의 스칼라 순번이고 rhwp `*_in_cell_by_path`의 `char_offset`과
@@ -78,14 +79,16 @@ fn cell_para_of(pos: &TextPos) -> u32 {
     pos.cell.last().map_or(0, |s| s.para)
 }
 
-fn touch(core: &DocumentCore, journal: &mut EditJournal, section: u32) -> Result<(), EngineError> {
+/// rhwp를 부르기 전에 구역 지도와 `pos`가 있는 칸 목록의 지도를 처음이면 항등으로 만든다.
+fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPos) -> Result<(), EngineError> {
     let count = core
         .document()
         .sections
-        .get(section as usize)
+        .get(pos.section as usize)
         .map(|s| s.paragraphs.len())
         .ok_or_else(EngineError::bad_position)?;
-    journal.touch(section, count as u32);
+    journal.touch(pos.section, count as u32);
+    journal.cell_touch(pos, para_count(core, pos)?);
     Ok(())
 }
 
@@ -115,7 +118,7 @@ pub(crate) fn exec(
     match cmd {
         EditCmd::InsertText { at: p, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
-            touch(core, journal, p.section)?;
+            touch(core, journal, p)?;
             core.insert_text_in_cell_by_path(
                 p.section as usize,
                 p.para as usize,
@@ -151,7 +154,7 @@ pub(crate) fn exec(
                 true,
             )?;
             let undo = capture_delete(core, from, to)?;
-            touch(core, journal, from.section)?;
+            touch(core, journal, from)?;
             let deleted = match &plan {
                 None => core
                     .delete_range_in_cell_by_path(
@@ -176,11 +179,13 @@ pub(crate) fn exec(
                 }
                 return Err(e);
             }
+            // 여러 칸 문단에 걸친 지우기는 `from` 다음 ..= `to` 문단을 없앤다.
+            journal.cell_remove(from, tp);
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
         EditCmd::ReplaceRange { start, end, text, .. } => exec_replace(core, journal, start, end, text),
         EditCmd::SplitParagraph { at: p } => {
-            touch(core, journal, p.section)?;
+            touch(core, journal, p)?;
             core.split_paragraph_in_cell_by_path(
                 p.section as usize,
                 p.para as usize,
@@ -189,6 +194,7 @@ pub(crate) fn exec(
                 None,
             )
             .map_err(rhwp_err("칸 나누기"))?;
+            journal.cell_split(p);
             let next = at(p, cell_para_of(p) + 1, 0);
             Ok(Applied { forward: cmd.clone(), undo: Undo::Join { at: next.clone() }, caret: next })
         }
@@ -210,13 +216,14 @@ pub(crate) fn exec(
             } else {
                 Undo::Split { at: caret.clone(), meta }
             };
-            touch(core, journal, p.section)?;
+            touch(core, journal, p)?;
             let (sec, parent) = (p.section as usize, p.para as usize);
             let merged = core.merge_paragraph_in_cell_by_path(sec, parent, &path_of(p));
             if let Err(e) = merged {
                 edit::discard_undo(core, &undo);
                 return Err(rhwp_err("칸 합치기")(e));
             }
+            journal.cell_join(p);
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
     }
@@ -243,7 +250,7 @@ pub(crate) fn exec_replace(
         .map_err(rhwp_err("바꿀 글자 모양 구간"))?;
     let n = text.chars().count() as u32;
     let new_runs = if shaped { inherit_runs(&old_runs, a, n)? } else { None };
-    touch(core, journal, start.section)?;
+    touch(core, journal, start)?;
     core.delete_text_in_cell_by_path(sec, parent, &path, a as usize, (b - a) as usize)
         .map_err(rhwp_err("칸 바꾸기: 지우기"))?;
     let filled = fill_replacement(core, start, text, new_runs.as_deref());
@@ -443,7 +450,7 @@ pub(crate) fn exec_undo(
             if cell_para_of(from) != cell_para_of(to) || to.offset < from.offset {
                 return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 칸 문단이 아님"));
             }
-            touch(core, journal, from.section)?;
+            touch(core, journal, from)?;
             core.delete_text_in_cell_by_path(
                 from.section as usize,
                 from.para as usize,
@@ -456,7 +463,7 @@ pub(crate) fn exec_undo(
         }
         Undo::Reinsert { at: start, pieces } => {
             let (sec, parent) = (start.section as usize, start.para as usize);
-            touch(core, journal, start.section)?;
+            touch(core, journal, start)?;
             let mut cur = start.clone();
             for piece in pieces {
                 let n = piece.text.chars().count() as u32;
@@ -489,6 +496,7 @@ pub(crate) fn exec_undo(
                         Some(meta.clone()),
                     )
                     .map_err(rhwp_err("되돌리기: 칸 나누기"))?;
+                    journal.cell_split(&cur);
                     cur = at(&cur, cell_para_of(&cur) + 1, 0);
                 }
             }
@@ -497,13 +505,14 @@ pub(crate) fn exec_undo(
         Undo::Join { at: p } => {
             let prev = cell_para_of(p).checked_sub(1).ok_or_else(EngineError::bad_position)?;
             let prev_len = text_len(cell_paragraph(core, &at(p, prev, 0))?);
-            touch(core, journal, p.section)?;
+            touch(core, journal, p)?;
             core.merge_paragraph_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p))
                 .map_err(rhwp_err("되돌리기: 칸 합치기"))?;
+            journal.cell_join(p);
             Ok(at(p, prev, prev_len))
         }
         Undo::Split { at: p, meta } => {
-            touch(core, journal, p.section)?;
+            touch(core, journal, p)?;
             core.split_paragraph_in_cell_by_path(
                 p.section as usize,
                 p.para as usize,
@@ -512,6 +521,7 @@ pub(crate) fn exec_undo(
                 Some(meta.clone()),
             )
             .map_err(rhwp_err("되돌리기: 칸 나누기"))?;
+            journal.cell_split(p);
             Ok(p.clone())
         }
         Undo::Unreplace { start, end, old } => {
@@ -520,7 +530,7 @@ pub(crate) fn exec_undo(
             }
             let (sec, parent, path) = (start.section as usize, start.para as usize, path_of(start));
             let n = old.text.chars().count() as u32;
-            touch(core, journal, start.section)?;
+            touch(core, journal, start)?;
             if end.offset > start.offset {
                 core.delete_text_in_cell_by_path(
                     sec,
