@@ -69,7 +69,8 @@ describe.each([
 
   test('window shortcuts pass through', () => {
     const events: K[] = [
-      k('w', mod(mac)), k('W', mod(mac)), k('o', mod(mac)),
+      k('w', mod(mac)), k('W', mod(mac)), k('o', mod(mac)), k('s', mod(mac)),
+      k('ㅈ', { ...mod(mac), code: 'KeyW' }), k('ㄴ', { ...mod(mac), code: 'KeyS' }), k('Process', { ...mod(mac), code: 'KeyO' }),
       k('1', mod(mac)), k('9', mod(mac)), k('0', mod(mac)),
       k('=', mod(mac)), k('+', { ...mod(mac), shiftKey: true }), k('-', mod(mac)), k('_', { ...mod(mac), shiftKey: true }),
       k('Tab', { ctrlKey: true }), k('Tab', { ctrlKey: true, shiftKey: true }),
@@ -79,5 +80,18 @@ describe.each([
       // 같은 사건을 keyAction은 실제로 받는다(맥의 Ctrl+Tab·Cmd+키 모두).
       expect(keyAction({ ...e, isComposing: false }, mac), JSON.stringify(e)).not.toBeNull();
     }
+  });
+
+  test('한글 입력 상태: 자모·Process로 와도 code로 받는다', () => {
+    expect(editIntent(k('ㅋ', { ...mod(mac), code: 'KeyZ' }), mac)).toEqual({ kind: 'undo' });
+    expect(editIntent(k('Process', { ...mod(mac), code: 'KeyZ' }), mac)).toEqual({ kind: 'undo' });
+    expect(editIntent(k('ㅋ', { ...mod(mac), shiftKey: true, code: 'KeyZ' }), mac)).toEqual({ kind: 'redo' });
+    expect(editIntent(k('ㅊ', { ...mod(mac), code: 'KeyC' }), mac)).toBe('copy');
+    expect(editIntent(k('ㅌ', { ...mod(mac), code: 'KeyX' }), mac)).toEqual({ kind: 'cut' });
+    expect(editIntent(k('ㅛ', { ctrlKey: true, code: 'KeyY' }), mac)).toEqual(mac ? null : { kind: 'redo' });
+    // key가 ASCII면 key가 이긴다(드보락): z 글쇠가 W 자리에 있어도 되돌리기다.
+    expect(editIntent(k('z', { ...mod(mac), code: 'KeyW' }), mac)).toEqual({ kind: 'undo' });
+    // Mod 없는 자모는 글쇠 의도가 아니다(입력기 몫).
+    expect(editIntent(k('ㅋ', { code: 'KeyZ' }), mac)).toBeNull();
   });
 });

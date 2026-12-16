@@ -1,12 +1,11 @@
+mod exit;
 mod ime;
 mod open;
 
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
@@ -14,8 +13,7 @@ use bitgeul_core::protocol::{CmdError, ErrorCode};
 use serde_json::Value;
 use tauri::Manager;
 
-/// 앱을 끝낼 때 남은 저장을 기다리는 한도.
-const EXIT_FLUSH: Duration = Duration::from_secs(60);
+use exit::{ExitGate, Phase, EXIT_FLUSH};
 
 /// 앱 데이터 폴더(우분투 `~/.local/share/kr.bitgeul.editor/`, 맥 `~/Library/Application Support/kr.bitgeul.editor/`)에
 /// 보관함을 두고, 기본 임시 폴더 규칙(메일 첨부 등은 그 자리에 저장하지 않음)을 쓴다.
@@ -62,9 +60,15 @@ pub fn run() {
             focus_main(app);
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![cmd, open::open_dialog, open::save_as_dialog])
+        .invoke_handler(tauri::generate_handler![
+            cmd,
+            open::open_dialog,
+            open::save_as_dialog,
+            exit::exit_confirmed
+        ])
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));
+            app.manage(Arc::new(ExitGate::default()));
             // 시작 인자로 온 문서. 화면이 아직 없어도 `DocManager`에 들어가고, 화면이 `doc_list`로 가져간다.
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -73,30 +77,40 @@ pub fn run() {
             ime::enable_preedit(app.handle());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 if let Some(core) = window.try_state::<Arc<Core>>() {
                     open::open_paths(window.app_handle(), &core, paths.clone());
                 }
             }
+            // 창 닫기: 남은 저장을 끝내고, 저장할 곳 필요·문제인 문서가 있으면 화면에 묻는다(exit.rs).
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if let Some(gate) = window.try_state::<Arc<ExitGate>>() {
+                    if gate.inner().request(window.app_handle(), true) {
+                        api.prevent_close();
+                    }
+                }
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
-    // 앱 종료: 처음 한 번은 막고(남은 저장을 끝낸 뒤 스스로 끝낸다), 그 뒤 요청(우리의 exit 포함)은 막지 않는다.
-    let flushing = AtomicBool::new(false);
+    // 앱 끝내기: 창 닫기와 같은 문지기(exit.rs). 창이 이미 없으면(마지막 창이 사라진 뒤) 묻지 않고 저장만 한 뒤 끝낸다.
     app.run(move |app, event| {
-        if let tauri::RunEvent::ExitRequested { api, .. } = &event {
-            if !flushing.swap(true, Ordering::SeqCst) {
-                api.prevent_exit();
-                let app = app.clone();
-                std::thread::spawn(move || {
-                    if let Some(core) = app.try_state::<Arc<Core>>() {
-                        if !core.docs.flush_all(EXIT_FLUSH) {
-                            eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
-                        }
-                    }
-                    app.exit(0);
-                });
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+            let window_alive = code.is_some() && app.get_webview_window("main").is_some();
+            match app.try_state::<Arc<ExitGate>>() {
+                Some(gate) if gate.inner().request(app, window_alive) => api.prevent_exit(),
+                _ => {}
+            }
+        }
+        // 막지 못하는 끝내기(맥 Cmd+Q의 terminate: 등)는 여기로 바로 온다. 문지기를 거치지 않았으면 남은 저장만 한다.
+        if let tauri::RunEvent::Exit = &event {
+            let skipped = app.try_state::<Arc<ExitGate>>().is_none_or(|g| g.phase() == Phase::Idle);
+            if let (true, Some(core)) = (skipped, app.try_state::<Arc<Core>>()) {
+                if !core.docs.flush_all(EXIT_FLUSH) {
+                    eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
+                }
             }
         }
         // macOS: Finder에서 문서를 더블클릭하거나 Dock에 놓았을 때.

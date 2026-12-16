@@ -25,6 +25,15 @@ import {
 
 export type { AppInfo } from './protocol';
 
+/**
+ * 화면이 쓰는 백엔드: 규약의 `Backend`에 T18a의 명령을 더한 것.
+ * (`protocol.ts`는 다른 작업이 고치는 중이라 여기 둔다. 합칠 때 `Backend`로 옮긴다.)
+ */
+export interface AppBackend extends Backend {
+  /** 지금 저장하고 저장 상태가 가라앉을 때까지(핵심부 한도 15초) 기다린 요약. */
+  docFlush(docId: DocId): Promise<DocSummary>;
+}
+
 const DEV_URL: string = import.meta.env.VITE_BITGEUL_DEV_URL ?? 'http://127.0.0.1:8787';
 
 /** Tauri와 개발 서버의 실패를 같은 모양으로 만든다. */
@@ -88,7 +97,7 @@ async function call<T>(name: string, args: unknown = null): Promise<T> {
   return body as T;
 }
 
-export function createBackend(): Backend {
+export function createBackend(): AppBackend {
   return {
     appInfo: () => call<AppInfo>('app_info'),
     docList: () => call<DocSummary[]>('doc_list'),
@@ -119,6 +128,7 @@ export function createBackend(): Backend {
       call<Moved>('doc_move', { docId, pos, motion, preferredX }),
     docText: (docId: DocId, from: TextPos, to: TextPos) => call<string>('doc_text', { docId, from, to }),
     docRevertOriginal: (docId: DocId) => call<DocSummary>('doc_revert_original', { docId }),
+    docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
     saveAsDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
       return invokeTauri<DocSummary | null>('save_as_dialog', { docId });
@@ -134,6 +144,6 @@ export function createBackend(): Backend {
   };
 }
 
-export const backend: Backend = createBackend();
+export const backend: AppBackend = createBackend();
 
 export const appInfo = () => backend.appInfo();

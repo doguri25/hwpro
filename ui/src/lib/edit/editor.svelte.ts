@@ -12,6 +12,11 @@ const SELECTION_TEXT_MAX = 1 << 20;
 
 const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 
+/** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
+const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
+/** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo']);
+
 function samePos(a: TextPos, b: TextPos): boolean {
   return (
     a.section === b.section &&
@@ -56,7 +61,11 @@ export class EditorSession {
   preview = $state('');
   /** 비지 않은 선택의 글(복사용). 1MiB를 넘거나 선택이 없으면 null. */
   selectionText = $state<string | null>(null);
-  /** 마지막 요청 오류. 다음 요청이 성공해도 지우지 않는다(보여 줄지는 부르는 쪽이 정한다). */
+  /**
+   * 마지막 오류: 치명 오류(ENGINE_GONE·ENGINE_PANIC·UNKNOWN_DOC, 문서를 더 쓸 수 없음)와 커서 옮기기·누르기의 실패.
+   * 다음 요청이 성공해도 지우지 않는다. 고침 요청이 거절된 것(EDIT_FAILED·BAD_POSITION 등, 문서는 그대로)은
+   * 여기 남기지 않고 `onRejected`로 알린다.
+   */
   error = $state.raw<BackendError | null>(null);
   /** 미리 보이는 글이 시작하는 자리(그려진 종이 기준). 없으면 커서 자리. */
   private base = $state.raw<CaretRect | null>(null);
@@ -93,6 +102,8 @@ export class EditorSession {
     /** 수정 번호가 바뀔 때마다. edited는 문서를 실제로 고친 요청(편집·되돌리기·다시 하기)일 때 true, 조합 갱신이면 false. */
     private onRevision: (rev: number, pageCount: number, edited: boolean) => void,
     private now: () => number = () => performance.now(),
+    /** 고침이 거절됐을 때(문서는 그대로). 세션은 미리 보기·조합 칸을 치우고 커서를 다시 맞춘 뒤 이어서 받는다. */
+    private onRejected: (e: BackendError) => void = () => {},
   ) {}
 
   /** 줄에 넣고 돌린다. */
@@ -159,8 +170,16 @@ export class EditorSession {
     }
     this.running = true;
     void this.resolve(i)
-      .catch((e: unknown) => {
-        if (!this.disposed) this.error = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
+      .catch(async (e: unknown) => {
+        if (this.disposed) return;
+        const err = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
+        // 치명 오류와, 문서를 고치지 않는 길(커서 옮기기·누르기)의 실패는 지금처럼 error에 남긴다.
+        if (FATAL.has(err.code) || NAVIGATION.has(i.kind)) {
+          this.error = err;
+          return;
+        }
+        await this.recover();
+        if (!this.disposed) this.onRejected(err);
       })
       .finally(() => {
         this.queue.done();
@@ -168,6 +187,47 @@ export class EditorSession {
         this.refreshPreview();
         this.pump();
       });
+  }
+
+  /**
+   * 거절 뒤: 문서는 그대로다. 미리 보이던 글·조합 칸을 치우고(핵심부 칸에 임시 글이 있으면 비운다)
+   * 커서 사각형을 문서에 다시 묻고 선택을 거둔다(커서는 선택의 focus 자리). 여기서 난 오류는 삼킨다(다음 요청이 다시 알린다).
+   */
+  private async recover(): Promise<void> {
+    this.pieces = [];
+    this.composing = '';
+    this.base = null;
+    try {
+      if (this.slotFilled && this.composeAnchor) {
+        const r = await this.backend.docCompose(this.docId, this.composeAnchor, '');
+        this.clearSlot();
+        if (!this.disposed) this.applyResult(r, false);
+      }
+    } catch {
+      // 칸 비우기도 실패: 다음 편집이 칸을 비운다.
+    }
+    this.clearSlot();
+    if (this.disposed) return;
+    try {
+      const pos = this.caret?.pos ?? DOC_START;
+      const rect = await this.backend.docCaret(this.docId, pos);
+      if (this.disposed) return;
+      this.caret = { pos, rect };
+      // 선택은 거둔다: 남겨 두면 다음 글쇠가 같은 지우기를 다시 보내 또 거절된다. 커서는 선택의 focus 자리.
+      this.setSelection(null);
+    } catch {
+      // 지금 커서 자리가 문서에 맞지 않다: 문서 처음으로.
+      try {
+        const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
+        if (!this.disposed) {
+          this.caret = { pos: m.pos, rect: m.rect };
+          this.setSelection(null);
+        }
+      } catch {
+        // 그대로 둔다.
+      }
+    }
+    this.preferredX = null;
   }
 
   private flushIdle(): void {

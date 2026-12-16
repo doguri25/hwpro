@@ -6,7 +6,7 @@
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { keyAction, type KeyAction } from './lib/keys';
-  import { onDragHover } from './lib/native';
+  import { confirmExit, onDragHover, onExitBlocked, type ExitBlocked } from './lib/native';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
   import DocView, { type ViewState } from './lib/view/DocView.svelte';
@@ -15,10 +15,12 @@
   import Welcome from './lib/chrome/Welcome.svelte';
   import OpeningCard from './lib/chrome/OpeningCard.svelte';
   import OpenError from './lib/chrome/OpenError.svelte';
+  import ExitCard from './lib/chrome/ExitCard.svelte';
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
-  import { attentionNotice, cardLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
+  import { attentionNotice, cardLines, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
   import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
+  import type { BackendError } from './lib/backend';
 
   const store = new DocsStore(backend);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -32,6 +34,12 @@
   let connError = $state(false);
   let innerWidth = $state(1440);
   let docView = $state<ReturnType<typeof DocView>>();
+  /** 입력 막대가 보이는 화면인가(준비된 문서의 쪽 보기). 알림이 막대를 가리지 않게 자리를 올린다. */
+  const barShown = $derived(!!store.active && store.active.status.state === 'ready' && !!store.active.pages);
+  /** 닫기 확인 카드를 연 탭과 "시간이 넘었는가". */
+  let closeAsk = $state<{ docId: string; timedOut: boolean } | null>(null);
+  /** 끝내기 확인 카드(Rust가 끝내기를 멈추고 알린 문서들). */
+  let exitAsk = $state<ExitBlocked['docs'] | null>(null);
   /** 문서마다 화면에 보이는 쪽 번호(무대 큰 글자용). */
   let pageNumbers = $state<Record<string, number>>({});
 
@@ -63,7 +71,13 @@
     store.tabs.map((t) => {
       const current = t.docId === store.activeId;
       const saveText = savePillStatus(t.status);
-      const status = t.status.state !== 'ready' ? openPillStatus(t.status) : current || needsAttention(t.status) ? saveText : undefined;
+      const status = store.isClosing(t.docId)
+        ? '저장하는 중…'
+        : t.status.state !== 'ready'
+          ? openPillStatus(t.status)
+          : current || needsAttention(t.status)
+            ? saveText
+            : undefined;
       const lines = cardLines(t.status);
       return {
         id: t.docId,
@@ -77,6 +91,75 @@
       };
     }),
   );
+
+  // 닫기 확인 카드의 글(탭의 지금 상태로). 탭이 사라지면 카드도 거둔다.
+  const closeCard = $derived.by(() => {
+    const ask = closeAsk;
+    if (!ask) return null;
+    const t = store.tabs.find((x) => x.docId === ask.docId);
+    if (!t) return null;
+    const l = closeLines(t.status, ask.timedOut);
+    return { id: t.docId, title: l.title, detail: l.detail, canSaveAs: l.canSaveAs && isTauri() };
+  });
+  $effect(() => {
+    if (closeAsk && !store.tabs.some((t) => t.docId === closeAsk?.docId)) closeAsk = null;
+  });
+
+  /** 지금 보이는 탭이면 편집기의 조합 확정·대기 줄 비우기를 기다리는 함수. */
+  function settleFor(docId: string): (() => Promise<void>) | undefined {
+    const v = docView;
+    return docId === store.activeId && v ? () => v.settle() : undefined;
+  }
+
+  /** 잃지 않는 닫기: 알약 ×, Mod+W가 모두 여기로 온다. 물어야 하면 그 탭으로 옮기고 닫기 확인 카드를 연다. */
+  async function requestClose(docId: string) {
+    try {
+      const r = await store.requestClose(docId, settleFor(docId));
+      if (r.kind === 'ask') {
+        store.activate(docId);
+        closeAsk = { docId, timedOut: r.timedOut };
+      } else if (r.kind === 'closed' && closeAsk?.docId === docId) {
+        closeAsk = null;
+      }
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  async function closeSaveAs(docId: string) {
+    try {
+      await store.saveAs(docId);
+    } catch (e) {
+      onerr(e);
+      return;
+    }
+    const t = store.tabs.find((x) => x.docId === docId);
+    if (t?.status.state === 'ready' && t.status.save.state === 'saved') {
+      closeAsk = null;
+      await store.close(docId).catch(onerr);
+    }
+  }
+
+  function closeDiscard(docId: string) {
+    closeAsk = null;
+    void store.close(docId).catch(onerr);
+  }
+
+  /** 지금 저장(Ctrl/Cmd+S). 보기 전용이면 입력 막대와 같은 문구, 준비 안 된 탭이면 아무 일도 없다. */
+  async function saveNow() {
+    const t = tab;
+    if (!t) return;
+    try {
+      const r = await store.saveNow(t.docId, settleFor(t.docId));
+      if (r === 'viewOnly') onbar();
+    } catch (e) {
+      onerr(e);
+    }
+  }
+
+  function onEditRejected(e: BackendError) {
+    say(e.message, 5000);
+  }
 
   // 저장 상태가 문제·저장할 곳 필요로 바뀌면 보이지 않는 알림 영역에 한 번 읽히게 한다.
   let live = $state('');
@@ -160,7 +243,12 @@
     if (a === 'open') { void openDialog(); return true; }
     if (a === 'close') {
       if (!tab) return false;
-      void store.close(tab.docId);
+      void requestClose(tab.docId);
+      return true;
+    }
+    // 지금 저장: 브라우저 저장 창이 뜨지 않게 늘 기본 동작을 막는다.
+    if (a === 'save') {
+      void saveNow();
       return true;
     }
     if (typeof a === 'object') {
@@ -179,7 +267,15 @@
 
   function onkeydown(e: KeyboardEvent) {
     // 쪽 보기 스크롤 상자가 초점을 받았을 때 스스로 처리한 키(확대·PageUp/Down)는 다시 하지 않는다.
-    if (e.defaultPrevented || e.isComposing) return;
+    if (e.defaultPrevented) return;
+    if (e.isComposing) {
+      // 조합 중 Mod+S: 기본 동작(브라우저 저장 창)을 막고 저장한다(저장 전에 조합을 확정한다).
+      if (keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, isComposing: false }, isMac) === 'save') {
+        e.preventDefault();
+        void saveNow();
+      }
+      return;
+    }
     const a = keyAction(e, isMac);
     if (a !== null) {
       if (run(a)) e.preventDefault();
@@ -206,6 +302,12 @@
       () => (connError = true),
     );
     const offDrag = onDragHover((over) => (dragging = over));
+    const offExit = onExitBlocked((p) => {
+      const first = p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
+      if (first) store.activate(first.docId);
+      closeAsk = null;
+      exitAsk = p.docs;
+    });
     store
       .start()
       .catch(() => (connError = true))
@@ -220,6 +322,7 @@
       });
     return () => {
       offDrag();
+      offExit();
       store.dispose();
       clearTimeout(noticeTimer);
     };
@@ -239,11 +342,15 @@
         currentId={store.activeId}
         onselect={(id) => { store.activate(id); focusViewSoon(); }}
         onnew={() => void openDialog()}
-        onclose={(id) => void store.close(id)}
+        onclose={(id) => void requestClose(id)}
         onrevert={revertOriginal}
         onsaveas={saveAs}
         hint="Ctrl + Tab으로 다음 문서"
         alwaysNew
+        closeAsk={closeCard}
+        onclosesaveas={closeSaveAs}
+        onclosediscard={closeDiscard}
+        onclosecancel={() => (closeAsk = null)}
       />
     {:else}
       <div class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
@@ -260,13 +367,27 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} onEdited={() => store.markEdited(tab.docId)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} onEdited={(rev) => store.markEdited(tab.docId, rev)} {onEditRejected} />
       {/key}
       <InputBar bind:value={barText} onsubmit={onbar} />
     {/if}
   {/if}
 
-  <p class="note" role="status" aria-live="polite">{notice}</p>
+  {#if exitAsk}
+    <ExitCard
+      names={exitAsk.map((d) => d.name)}
+      ondiscard={async () => {
+        try {
+          await confirmExit();
+        } catch (e) {
+          onerr(e);
+        }
+      }}
+      oncancel={() => (exitAsk = null)}
+    />
+  {/if}
+
+  <p class="note glass card" class:on={notice !== ''} class:above={barShown} role="status" aria-live="polite">{notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">
@@ -281,7 +402,16 @@
   .pill { height: 34px; padding: 0 17px 0 15px; border-radius: 17px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
   .pill b { color: var(--text); font-size: 14px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--grad-diag); margin-right: 2px; }
-  .note { position: absolute; left: 0; right: 0; bottom: 14px; margin: 0; min-height: 16px; text-align: center; font-size: 12px; color: var(--sub); z-index: 4; pointer-events: none; }
-  :global([data-theme='aurora']) .note { color: rgba(255, 255, 255, 0.82); }
+  /* 알림: 가운데 아래의 작은 유리 알약. 문서가 열려 입력 막대가 있으면 그 위에 뜬다(종이 위에서도 읽히게 바탕을 둔다). */
+  .note {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    margin: 0; padding: 8px 16px; border-radius: 18px;
+    max-width: min(720px, calc(100vw - 48px)); width: max-content;
+    text-align: center; font-size: 13px; line-height: 1.45; color: var(--text);
+    z-index: 5; pointer-events: none; opacity: 0; transition: opacity 0.16s;
+  }
+  .note.on { opacity: 1; }
+  .note.above { bottom: 112px; }
+  @media (prefers-reduced-motion: reduce) { .note { transition: none; } }
   .ver { position: absolute; right: 12px; bottom: 6px; font-size: 10px; color: var(--sub); opacity: 0.5; z-index: 1; pointer-events: none; }
 </style>

@@ -1,13 +1,35 @@
 // 창 전체 단축키 해석. 키 이벤트를 하나의 동작으로 바꾸는 순수 함수(화면과 무관).
-export type KeyAction = 'next' | 'prev' | 'close' | 'open' | { index: number } | 'zoomIn' | 'zoomOut' | 'zoomReset';
+export type KeyAction =
+  | 'next'
+  | 'prev'
+  | 'close'
+  | 'open'
+  | 'save'
+  | { index: number }
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'zoomReset';
+
+/**
+ * 단축키 글자. `key`가 ASCII 글자·숫자 하나면 그것(소문자). 아니면 `code`가 `KeyA`~`KeyZ`·`Digit0`~`Digit9`일 때
+ * 그 글자(한글 입력 상태에서는 `key`가 'ㅋ'·'Process'로 온다). 그 밖은 null.
+ * `key`가 ASCII면 `key`가 이긴다 — 드보락 같은 배열을 존중한다.
+ */
+export function shortcutLetter(e: { key: string; code?: string }): string | null {
+  if (/^[A-Za-z0-9]$/.test(e.key)) return e.key.toLowerCase();
+  const m = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code ?? '');
+  if (!m) return null;
+  return (m[1] ?? m[2]).toLowerCase();
+}
 
 /**
  * Ctrl+Tab 다음, Ctrl+Shift+Tab 앞(맥도 Ctrl: Cmd+Tab은 운영체제 몫),
- * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, = + - _ 0 확대·축소·기본.
+ * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, S 지금 저장, = + - _ 0 확대·축소·기본.
  * 한글 조합 중이면 null. Cmd/Ctrl은 맥이면 Cmd, 아니면 Ctrl만 뜻한다.
+ * 글자 단축키는 `shortcutLetter`로 읽는다(한글 입력 상태에서도 먹는다). 확대 글쇠는 `key`만 본다.
  */
 export function keyAction(
-  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing'>,
+  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing'> & { code?: string },
   isMac: boolean,
 ): KeyAction | null {
   if (e.isComposing) return null;
@@ -25,10 +47,12 @@ export function keyAction(
   if (e.key === '-' || e.key === '_') return 'zoomOut';
 
   if (e.shiftKey) return null;
-  if (e.key === '0') return 'zoomReset';
-  if (e.key >= '1' && e.key <= '9' && e.key.length === 1) return { index: Number(e.key) - 1 };
-  const k = e.key.toLowerCase();
+  const k = shortcutLetter(e);
+  if (k === null) return null;
+  if (k === '0') return 'zoomReset';
+  if (k >= '1' && k <= '9') return { index: Number(k) - 1 };
   if (k === 'w') return 'close';
   if (k === 'o') return 'open';
+  if (k === 's') return 'save';
   return null;
 }

@@ -624,3 +624,35 @@ fn dev_save_as_and_revert_are_wired() {
     assert_eq!(err(&c, "doc_revert_original", json!({ "docId": "d999" })).code, ErrorCode::UnknownDoc);
     let _ = std::fs::remove_file(root().join(&dst));
 }
+
+#[test]
+fn doc_flush_returns_summary() {
+    // 기본 임시 폴더 규칙은 시험 폴더(임시 폴더 안)를 "그 자리에 저장하지 않음"으로 본다. 규칙 없이 만든다.
+    let data = std::env::temp_dir().join(format!("bitgeul-flush-data-{}", std::process::id()));
+    let mut cfg = bitgeul_core::config::CoreConfig::new(data.clone());
+    cfg.fixture_root = Some(root().to_path_buf());
+    let c = Core::with_config(cfg);
+    let dst = format!("work/flush-{}.hwp", std::process::id());
+    ok(&c, "dev_copy_fixture", json!({ "src": "four-pages.hwp", "dst": dst }));
+    let s = open(&c, &dst);
+    settled(&c, &s.doc_id);
+    // 고친 것이 없으면 바로 저장됨.
+    let r = ok(&c, "doc_flush", json!({ "docId": s.doc_id }));
+    assert_eq!(r["docId"], s.doc_id.as_str());
+    assert_eq!(r["status"]["save"]["state"], "saved");
+    let cmd = json!({ "kind": "InsertText", "at": body(0, 0), "text": "지금 " });
+    ok(&c, "doc_edit", json!({ "docId": s.doc_id, "cmds": [cmd] }));
+    let r = ok(&c, "doc_flush", json!({ "docId": s.doc_id }));
+    let back: DocSummary = serde_json::from_value(r.clone()).expect("DocSummary 모양");
+    assert_eq!(back.doc_id, s.doc_id);
+    assert_eq!(r["status"]["save"]["state"], "saved", "{r}");
+    assert_eq!(r["status"]["revision"], 1);
+    let f = ok(&c, "dev_inspect_file", json!({ "path": dst }));
+    assert_eq!(f["paragraphs"][0], "지금 빛글 시험 1-1");
+    assert_eq!(err(&c, "doc_flush", json!({})).code, ErrorCode::BadArgs);
+    assert_eq!(err(&c, "doc_flush", Value::Null).code, ErrorCode::BadArgs);
+    assert_eq!(err(&c, "doc_flush", json!({ "docId": "d999" })).code, ErrorCode::UnknownDoc);
+    ok(&c, "doc_close", json!({ "docId": s.doc_id }));
+    let _ = std::fs::remove_file(root().join(&dst));
+    let _ = std::fs::remove_dir_all(&data);
+}

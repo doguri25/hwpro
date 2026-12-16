@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { keyAction } from './keys';
+import { keyAction, shortcutLetter } from './keys';
 
 type E = Parameters<typeof keyAction>[0];
 const ev = (key: string, o: Partial<E> = {}): E => ({
@@ -72,5 +72,49 @@ describe('keyAction: 그 밖', () => {
     expect(keyAction(ev('Tab', { ctrlKey: true, isComposing: true }), other)).toBeNull();
     expect(keyAction(ev('w', { ctrlKey: true, isComposing: true }), other)).toBeNull();
     expect(keyAction(ev('=', { metaKey: true, isComposing: true }), mac)).toBeNull();
+  });
+});
+
+describe('shortcutLetter: 한글 입력 상태에서는 e.code로 물러선다', () => {
+  test('ASCII 글자·숫자 key는 그대로(소문자)', () => {
+    expect(shortcutLetter({ key: 'W' })).toBe('w');
+    expect(shortcutLetter({ key: 's', code: 'KeyS' })).toBe('s');
+    expect(shortcutLetter({ key: '3', code: 'Digit3' })).toBe('3');
+  });
+  test('key가 ASCII면 key가 이긴다(드보락 등 배열 존중)', () => {
+    expect(shortcutLetter({ key: 'z', code: 'KeyW' })).toBe('z');
+  });
+  test('자모·Process면 code의 글자', () => {
+    expect(shortcutLetter({ key: 'ㅋ', code: 'KeyZ' })).toBe('z');
+    expect(shortcutLetter({ key: 'Process', code: 'KeyZ' })).toBe('z');
+    expect(shortcutLetter({ key: 'ㄴ', code: 'KeyS' })).toBe('s');
+    expect(shortcutLetter({ key: 'Process', code: 'Digit0' })).toBe('0');
+  });
+  test('그 밖은 null', () => {
+    expect(shortcutLetter({ key: 'ㅋ' })).toBeNull();
+    expect(shortcutLetter({ key: 'Enter', code: 'Enter' })).toBeNull();
+    expect(shortcutLetter({ key: 'ㅋ', code: 'Numpad1' })).toBeNull();
+    expect(shortcutLetter({ key: '=', code: 'Equal' })).toBeNull();
+  });
+});
+
+describe('keyAction: 지금 저장과 한글 입력 상태', () => {
+  test('Mod+S는 save(Shift 없이)', () => {
+    expect(keyAction(ev('s', { ctrlKey: true }), other)).toBe('save');
+    expect(keyAction(ev('S', { metaKey: true }), mac)).toBe('save');
+    expect(keyAction(ev('s', { ctrlKey: true, shiftKey: true }), other)).toBeNull();
+    expect(keyAction(ev('s', { metaKey: true }), other)).toBeNull();
+    expect(keyAction(ev('s'), other)).toBeNull();
+  });
+  test('자모로 와도 code로 동작한다', () => {
+    expect(keyAction(ev('ㅈ', { code: 'KeyW', ctrlKey: true }), other)).toBe('close');
+    expect(keyAction(ev('ㅐ', { code: 'KeyO', ctrlKey: true }), other)).toBe('open');
+    expect(keyAction(ev('ㄴ', { code: 'KeyS', ctrlKey: true }), other)).toBe('save');
+    expect(keyAction(ev('Process', { code: 'KeyS', metaKey: true }), mac)).toBe('save');
+    expect(keyAction(ev('Process', { code: 'Digit2', ctrlKey: true }), other)).toEqual({ index: 1 });
+    expect(keyAction(ev('Process', { code: 'Digit0', ctrlKey: true }), other)).toBe('zoomReset');
+  });
+  test('key가 ASCII면 code를 보지 않는다', () => {
+    expect(keyAction(ev('z', { code: 'KeyW', ctrlKey: true }), other)).toBeNull();
   });
 });

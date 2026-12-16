@@ -204,6 +204,39 @@ describe('저장 상태 폴링', () => {
     expect(statusCalls().length).toBe(n);
   });
 
+  test('묻는 사이에 더 고쳤으면 앞선 수정 번호의 "저장됨"은 받지 않고 계속 묻는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    const saveOf = () => (store.tabs[0].status.state === 'ready' ? store.tabs[0].status.save.state : null);
+    const rev0 = store.tabs[0].status.state === 'ready' ? store.tabs[0].status.revision : -1;
+    // 화면은 rev0+1까지 고친 것을 안다. 핵심부의 답은 아직 rev0의 "저장됨"(낡은 답)이다.
+    store.markEdited(a.docId, rev0 + 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(statusCalls().length).toBe(1);
+    expect(saveOf()).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(statusCalls().length).toBe(2); // 멈추지 않는다
+    // 핵심부가 그 수정 번호까지 저장하고 나면 받는다.
+    await fake.docEdit(a.docId, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: 'x' }]);
+    fake.setSaveState(a.docId, { state: 'saved' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(saveOf()).toBe('saved');
+  });
+
+  test('받은 원본으로 되돌리면 수정 번호 기억을 지운다(새 문서의 "저장됨"을 낡았다고 버리지 않는다)', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    store.markEdited(a.docId, 99);
+    fake.setOriginalKept(a.docId, true);
+    await store.revertOriginal(a.docId);
+    await vi.advanceTimersByTimeAsync(500);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    store.markEdited(a.docId);
+    fake.setSaveState(a.docId, { state: 'saved' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.save.state).toBe('saved');
+  });
+
   test('a doc that starts out not saved is polled without markEdited', async () => {
     const a = fake.addEditable('a.hwp', ['가']);
     fake.setSaveState(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
@@ -305,5 +338,190 @@ describe('BackendError', () => {
       code: 'ENCRYPTED',
       message: '암호가 걸린 문서입니다.',
     });
+  });
+});
+
+describe('saveNow (Ctrl+S)', () => {
+  const flushCalls = () => fake.calls.filter((c) => c.name === 'doc_flush');
+
+  test('고친 문서를 지금 저장하고 돌아온 요약으로 탭을 갱신한다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    const order: string[] = [];
+    const r = await store.saveNow(a.docId, async () => {
+      order.push('settle');
+    });
+    expect(r).toBe('done');
+    expect(order).toEqual(['settle']);
+    expect(flushCalls().map((c) => c.args)).toEqual([{ docId: a.docId }]);
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.save.state).toBe('saved');
+  });
+
+  test('조합 확정(settle)이 끝난 뒤에 doc_flush를 부른다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    let release!: () => void;
+    const p = store.saveNow(a.docId, () => new Promise<void>((r) => (release = r)));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(flushCalls().length).toBe(0);
+    release();
+    await p;
+    expect(flushCalls().length).toBe(1);
+  });
+
+  test('보기 전용 문서는 부르지 않고 viewOnly', async () => {
+    const v = fake.add(doc('v.hwpx'));
+    await store.start();
+    expect(await store.saveNow(v.docId)).toBe('viewOnly');
+    expect(flushCalls().length).toBe(0);
+  });
+
+  test('준비 안 된 문서는 아무 일도 없다', async () => {
+    const o = fake.add(doc('o.hwp', { openMs: 5000 }));
+    await store.start();
+    expect(await store.saveNow(o.docId)).toBe('skipped');
+    expect(await store.saveNow('d999')).toBe('skipped');
+    expect(flushCalls().length).toBe(0);
+  });
+
+  test('주의 상태가 돌아오면 탭이 그 상태가 된다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    fake.setFlushOutcome(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
+    await store.start();
+    await store.saveNow(a.docId);
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.save).toEqual({ state: 'needsLocation', reason: 'READ_ONLY' });
+  });
+});
+
+describe('requestClose (잃지 않는 닫기)', () => {
+  const flushCalls = () => fake.calls.filter((c) => c.name === 'doc_flush');
+  const closeCalls = () => fake.calls.filter((c) => c.name === 'doc_close');
+
+  test('저장됨·보기 전용·여는 중·열지 못함은 바로 닫는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    const v = fake.add(doc('v.hwpx'));
+    const o = fake.add(doc('o.hwp', { openMs: 5000 }));
+    const f = fake.add(doc('f.hwp', { error: { code: 'CORRUPT', message: '깨짐' } }));
+    await store.start();
+    for (const id of [a.docId, v.docId, o.docId, f.docId]) {
+      expect(await store.requestClose(id)).toEqual({ kind: 'closed' });
+    }
+    expect(store.tabs.length).toBe(0);
+    // 고칠 수 있는 문서는 화면이 "저장됨"으로 알아도 닫기 전에 핵심부에 한 번 묻는다(고친 것이 없으면 바로 답한다).
+    expect(flushCalls().map((c) => c.args)).toEqual([{ docId: a.docId }]);
+    expect(closeCalls().length).toBe(4);
+  });
+
+  test('화면은 저장됨으로 알지만 핵심부에 저장 안 된 고침이 있고 저장하지 못하면 닫지 않고 묻는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    // 화면이 모르는 사이(상태를 묻는 사이에 고침)에 핵심부는 고치는 중이고, 그 자리에는 저장할 수 없다.
+    fake.setSaveState(a.docId, { state: 'pending' });
+    fake.setFlushOutcome(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'ask', timedOut: false });
+    expect(store.tabs.length).toBe(1);
+    expect(closeCalls().length).toBe(0);
+  });
+
+  test('고치는 중이면 확정 → 지금 저장 → 저장됨이면 닫는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    const order: string[] = [];
+    const r = await store.requestClose(a.docId, async () => {
+      order.push('settle');
+    });
+    expect(r).toEqual({ kind: 'closed' });
+    expect(order).toEqual(['settle']);
+    expect(flushCalls().length).toBe(1);
+    expect(store.tabs.length).toBe(0);
+  });
+
+  test('저장됨으로 보여도 편집기 줄에 남은 고침이 있으면(settle 뒤 고치는 중) 저장하고 닫는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    const r = await store.requestClose(a.docId, async () => {
+      // 날고 있던 편집의 답이 와서 위쪽이 고친 것을 안다.
+      fake.setSaveState(a.docId, { state: 'pending' });
+      store.markEdited(a.docId);
+    });
+    expect(r).toEqual({ kind: 'closed' });
+    expect(flushCalls().length).toBe(1);
+    expect(store.tabs.length).toBe(0);
+  });
+
+  test('저장하는 동안 그 탭은 닫는 중이고, 다시 눌러도 겹쳐 돌지 않는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'saving' });
+    await store.start();
+    fake.setLatency(500);
+    const first = store.requestClose(a.docId);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(store.isClosing(a.docId)).toBe(true);
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'busy' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await first).toEqual({ kind: 'closed' });
+    expect(store.isClosing(a.docId)).toBe(false);
+    expect(flushCalls().length).toBe(1);
+  });
+
+  test('저장 뒤 주의 상태면 닫지 않고 묻는다(시간 넘김 아님)', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    fake.setFlushOutcome(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
+    await store.start();
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'ask', timedOut: false });
+    expect(store.tabs.length).toBe(1);
+    expect(closeCalls().length).toBe(0);
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.save.state).toBe('needsLocation');
+  });
+
+  test('이미 주의 상태면 저장을 다시 하지 않고 묻는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'problem', reason: 'WRITE_FAILED' });
+    await store.start();
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'ask', timedOut: false });
+    expect(flushCalls().length).toBe(0);
+  });
+
+  test('한도가 지나 아직 저장 중이거나 오류면 시간 넘김으로 묻는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    fake.setFlushOutcome(a.docId, { state: 'saving' });
+    await store.start();
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'ask', timedOut: true });
+    expect(store.tabs.length).toBe(1);
+
+    const b = fake.addEditable('b.hwp', ['나']);
+    store.add([await fake.docStatus(b.docId)]);
+    fake.setSaveState(b.docId, { state: 'pending' });
+    store.markEdited(b.docId);
+    fake.rejectNextFlush(b.docId, 'ENGINE_GONE');
+    expect(await store.requestClose(b.docId)).toEqual({ kind: 'ask', timedOut: true });
+    expect(store.tabs.some((t) => t.docId === b.docId)).toBe(true);
+  });
+
+  test('저장 중 문서가 사라졌으면(UNKNOWN_DOC) 탭만 치운다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    fake.rejectNextFlush(a.docId, 'UNKNOWN_DOC');
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'closed' });
+    expect(store.tabs.length).toBe(0);
+  });
+});
+
+describe('pageError: 편집 쪽의 치명 오류', () => {
+  test('UNKNOWN_DOC은 탭을 치운다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    await fake.docClose(a.docId);
+    await store.pageError(a.docId, 'UNKNOWN_DOC');
+    expect(store.tabs.length).toBe(0);
   });
 });

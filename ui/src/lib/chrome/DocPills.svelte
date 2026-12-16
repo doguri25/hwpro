@@ -16,6 +16,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import SaveCard from './SaveCard.svelte';
+  import CloseCard from './CloseCard.svelte';
 
   // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새로 만들기를 알린다.
   
@@ -30,6 +31,10 @@
     hint,
     previewId,
     alwaysNew = false,
+    closeAsk = null,
+    onclosesaveas,
+    onclosediscard,
+    onclosecancel,
   }: {
     docs: PillDoc[];
     currentId: string | null;
@@ -43,7 +48,20 @@
     previewId?: string;
     /** 문서가 하나여도 "+"를 보인다(문서를 더 열 길이 이것뿐일 때). */
     alwaysNew?: boolean;
+    /** 닫기 확인 카드를 그 알약 아래에 연다(저장되지 않은 고침이 있는 탭을 닫으려 할 때). */
+    closeAsk?: { id: string; title: string; detail: string; canSaveAs: boolean } | null;
+    onclosesaveas?: (id: string) => void | Promise<void>;
+    onclosediscard?: (id: string) => void;
+    onclosecancel?: (id: string) => void;
   } = $props();
+
+  /** 알약의 이름 단추들(닫기 확인을 취소하면 초점을 돌려 놓는다). */
+  const mainBtns = $state<Record<string, HTMLButtonElement | null>>({});
+
+  function cancelClose(id: string) {
+    onclosecancel?.(id);
+    void tick().then(() => mainBtns[id]?.focus());
+  }
 
   let hoverId = $state<string | null>(null);
   const shownId = $derived(previewId ?? hoverId);
@@ -55,6 +73,11 @@
   // 지금 문서가 바뀌거나 닫히면 카드도 닫는다.
   $effect(() => {
     if (cardId !== null && (cardId !== currentId || !docs.some((d) => d.id === cardId && d.save))) cardId = null;
+  });
+
+  // 닫기 확인 카드가 열리면 저장 카드는 거둔다(한 자리에 카드 하나).
+  $effect(() => {
+    if (closeAsk) cardId = null;
   });
 
   function toggleCard(id: string) {
@@ -86,6 +109,7 @@
       >
         <button
           class="main"
+          bind:this={mainBtns[d.id]}
           role="tab"
           aria-selected={current}
           tabindex={current ? 0 : -1}
@@ -112,7 +136,17 @@
           <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
         </button>
       </div>
-      {#if cardId === d.id && d.save}
+      {#if closeAsk && closeAsk.id === d.id}
+        <CloseCard
+          id="close-card-{d.id}"
+          title={closeAsk.title}
+          detail={closeAsk.detail}
+          canSaveAs={closeAsk.canSaveAs && !!onclosesaveas}
+          onsaveas={() => onclosesaveas?.(d.id)}
+          ondiscard={() => onclosediscard?.(d.id)}
+          oncancel={() => cancelClose(d.id)}
+        />
+      {:else if cardId === d.id && d.save}
         <SaveCard
           id="save-card-{d.id}"
           title={d.save.title}

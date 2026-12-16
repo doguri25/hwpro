@@ -1,6 +1,6 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
-import { BackendError } from '../backend';
-import type { Backend, DocId, DocStatus, DocSummary, ErrorCode, PageBox } from '../protocol';
+import { BackendError, type AppBackend } from '../backend';
+import type { DocId, DocStatus, DocSummary, ErrorCode, PageBox } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -10,12 +10,24 @@ export interface DocTab {
   view: { zoom: number | null; scrollTop: number; page: number };
 }
 
+/** 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다). */
+export type CloseOutcome = { kind: 'closed' } | { kind: 'busy' } | { kind: 'ask'; timedOut: boolean };
+
+/** 지금 저장의 결과. `viewOnly`면 위쪽이 "보기만" 이유를 보인다. */
+export type SaveNowOutcome = 'done' | 'viewOnly' | 'skipped';
+
+/** 편집기가 조합을 확정하고 대기 줄이 빌 때까지 기다리는 함수(지금 보이는 탭에만 있다). */
+export type Settle = () => Promise<void>;
+
 export class DocsStore {
   tabs = $state<DocTab[]>([]);
   activeId = $state<DocId | null>(null);
   readonly active = $derived(this.tabs.find((t) => t.docId === this.activeId) ?? null);
 
-  private backend: Backend;
+  /** 닫으려고 저장을 기다리는 중인 문서(알약이 "저장하는 중…"을 보인다). */
+  closingIds = $state<DocId[]>([]);
+
+  private backend: AppBackend;
   private pollMs: number;
   private timers = new Map<DocId, ReturnType<typeof setTimeout>>();
   private off: (() => void) | null = null;
@@ -24,8 +36,10 @@ export class DocsStore {
   /** 저장 상태 묻기: 저장되지 않은 문서가 있을 때만 걸리는 타이머 하나. */
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveMs = 1000;
+  /** 편집 쪽이 알려 준 문서별 마지막 수정 번호(낡은 "저장됨" 답을 가리는 데 쓴다). 다시 열면 지운다. */
+  private editedRev = new Map<DocId, number>();
 
-  constructor(backend: Backend, opts: { pollMs?: number } = {}) {
+  constructor(backend: AppBackend, opts: { pollMs?: number } = {}) {
     this.backend = backend;
     this.pollMs = opts.pollMs ?? 100;
   }
@@ -72,17 +86,86 @@ export class DocsStore {
     }
   };
 
+  /**
+   * 지금 저장(Ctrl/Cmd+S). 준비 안 된 탭이면 아무 일도 없고(`skipped`), 보기 전용이면 `viewOnly`.
+   * `settle`(편집기의 조합 확정·대기 줄 비우기)을 먼저 기다린 뒤 `doc_flush`를 부르고 돌아온 요약으로 탭을 갱신한다.
+   * 실패는 던진다(문서가 사라졌으면 탭을 치운다).
+   */
+  saveNow = async (docId: DocId, settle?: Settle): Promise<SaveNowOutcome> => {
+    const t = this.tab(docId);
+    if (!t || t.status.state !== 'ready') return 'skipped';
+    if (!t.status.editable.editable) return 'viewOnly';
+    await settle?.();
+    try {
+      this.applySummary(await this.backend.docFlush(docId), false);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+    return 'done';
+  };
+
+  isClosing = (docId: DocId): boolean => this.closingIds.includes(docId);
+
+  /**
+   * 잃지 않는 닫기(알약 ×, Mod+W). 준비 안 됨·보기 전용·저장됨이면 바로 닫는다. 고치는 중·저장 중이면 조합을 확정하고
+   * 지금 저장을 기다려 저장됨이면 닫는다. 저장할 곳 필요·문제(저장 뒤 그리 됐거나 처음부터)면 닫지 않고 `ask`,
+   * 기다려도 아직 고치는 중·저장 중이거나 오류면 `ask{timedOut:true}`. 이미 기다리는 중인 탭이면 `busy`.
+   */
+  requestClose = async (docId: DocId, settle?: Settle): Promise<CloseOutcome> => {
+    const t = this.tab(docId);
+    if (!t) return { kind: 'closed' };
+    if (this.isClosing(docId)) return { kind: 'busy' };
+    const first = t.status;
+    if (first.state !== 'ready' || !first.editable.editable) {
+      await this.close(docId);
+      return { kind: 'closed' };
+    }
+
+    this.closingIds.push(docId);
+    let failed = false;
+    try {
+      // 편집기 줄에 남은 고침(아직 답이 오지 않은 편집)이 있을 수 있어 "저장됨"을 믿기 전에 먼저 확정·비우기를 기다린다.
+      await settle?.();
+      const st = this.tab(docId)?.status;
+      if (!st) return { kind: 'closed' };
+      if (st.state === 'ready' && (st.save.state === 'needsLocation' || st.save.state === 'problem')) {
+        return { kind: 'ask', timedOut: false };
+      }
+      // 화면이 아는 "저장됨"은 낡았을 수 있다(상태를 묻는 사이에 고친 경우). 닫기 전에는 늘 핵심부에 묻는다.
+      // 고친 것이 없으면 `doc_flush`는 바로 답한다.
+      this.applySummary(await this.backend.docFlush(docId), false);
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'UNKNOWN_DOC') {
+        this.removeTab(docId);
+        return { kind: 'closed' };
+      }
+      failed = true;
+    } finally {
+      this.closingIds = this.closingIds.filter((x) => x !== docId);
+    }
+    const now = this.tab(docId)?.status;
+    if (!now) return { kind: 'closed' };
+    if (!failed && now.state === 'ready' && now.save.state === 'saved') {
+      await this.close(docId);
+      return { kind: 'closed' };
+    }
+    const attention = now.state === 'ready' && (now.save.state === 'needsLocation' || now.save.state === 'problem');
+    return { kind: 'ask', timedOut: failed || !attention };
+  };
+
   activate = (docId: DocId): void => {
     if (this.tabs.some((t) => t.docId === docId)) this.activeId = docId;
   };
 
   /**
-   * 쪽 하나를 그리다 난 오류를 알린다. 엔진이 죽었다는 오류(ENGINE_PANIC·ENGINE_GONE)면 핵심부는 이미 문서를 failed로
+   * 쪽 하나를 그리다(또는 편집하다) 난 오류를 알린다. 엔진이 죽었다는 오류(ENGINE_PANIC·ENGINE_GONE)나 문서가 없어졌다는
+   * 오류(UNKNOWN_DOC: 다시 물으면 탭이 치워진다)면 핵심부는 이미 문서를 failed로
    * 바꿨으므로 doc_status를 한 번만 다시 물어 탭 상태에 반영한다(열기 실패 카드가 뜬다). 문서당 한 번.
    * PAGE_OUT_OF_RANGE·RENDER_FAILED 같은 쪽 하나의 문제는 그 쪽에만 표시하고 여기서는 아무것도 하지 않는다.
    */
   pageError = async (docId: DocId, code: ErrorCode): Promise<void> => {
-    if (code !== 'ENGINE_PANIC' && code !== 'ENGINE_GONE') return;
+    if (code !== 'ENGINE_PANIC' && code !== 'ENGINE_GONE' && code !== 'UNKNOWN_DOC') return;
     if (this.askedFatal.has(docId) || !this.tab(docId)) return;
     this.askedFatal.add(docId);
     try {
@@ -96,9 +179,10 @@ export class DocsStore {
   };
 
   /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. */
-  markEdited = (docId: DocId): void => {
+  markEdited = (docId: DocId, revision?: number): void => {
     const t = this.tab(docId);
     if (!t || t.status.state !== 'ready') return;
+    if (revision !== undefined) this.editedRev.set(docId, Math.max(revision, this.editedRev.get(docId) ?? 0));
     if (t.status.save.state === 'saved') t.status.save = { state: 'pending' };
     this.armSavePoll();
   };
@@ -155,6 +239,7 @@ export class DocsStore {
     const i = this.tabs.findIndex((t) => t.docId === docId);
     if (i < 0) return;
     this.stopPoll(docId);
+    this.editedRev.delete(docId);
     const wasActive = this.activeId === docId;
     this.tabs.splice(i, 1);
     if (wasActive) {
@@ -171,6 +256,7 @@ export class DocsStore {
     if (reload) {
       t.pages = null;
       this.askedFatal.delete(s.docId);
+      this.editedRev.delete(s.docId);
     }
     this.afterStatus(s.docId);
   }
@@ -199,7 +285,14 @@ export class DocsStore {
           const t = this.tab(docId);
           if (!t || this.disposed) return;
           // 여는 중 폴링과 겹치지 않게, 준비된 문서의 상태만 이 길로 받는다.
-          if (t.status.state === 'ready') t.status = s.status;
+          if (t.status.state !== 'ready') return;
+          // 묻는 사이에 더 고쳤으면 이 "저장됨"은 앞선 수정 번호의 것이다. 받으면 알약이 거짓으로 "저장됨"이 되고
+          // 묻기도 멈춘다. 버리고 다음 묻기를 기다린다.
+          const stale =
+            s.status.state === 'ready' &&
+            s.status.save.state === 'saved' &&
+            s.status.revision < (this.editedRev.get(docId) ?? 0);
+          if (!stale) t.status = s.status;
         } catch (e) {
           this.onError(docId, e);
         }

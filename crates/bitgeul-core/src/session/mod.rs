@@ -293,6 +293,88 @@ impl DocManager {
         Ok(h.save.state().0)
     }
 
+    /// 지금 저장(`doc_flush`, Ctrl+S·탭 닫기 전). 저장 안 된 고침이 있으면 조용한 시간을 기다리지 않고 바로 저장하게 하고,
+    /// 저장 상태가 `Saved`·`NeedsLocation`·`Problem`으로 가라앉거나 `timeout`이 지날 때까지 기다린 뒤 요약을 준다.
+    /// - 고친 것이 없거나 이미 `NeedsLocation`·`Problem`이면(다음 편집 전에는 다시 해 보지 않는다) 바로 답한다.
+    /// - 여는 중·열지 못한·보기 전용 문서는 지금 요약을 바로 준다. 없는 문서는 `UnknownDoc`.
+    /// - 조합 중(임시 글이 문서 안에 있음)이면 저장하지 못하므로 기다리지 않고 지금 상태(`Pending`)를 준다.
+    ///   조합 칸은 비우지 않는다(화면이 조합을 먼저 확정하고 부른다).
+    ///
+    /// 문서 관리 잠금은 요약을 만들 때만 짧게 쥔다(기다리는 동안에는 저장 상태 잠금의 조건 변수만 쓴다).
+    pub fn flush(&self, id: &str, timeout: Duration) -> Result<DocSummary, ErrorCode> {
+        let deadline = Instant::now() + timeout;
+        let h = match self.handle(id, None) {
+            Ok(h) => h,
+            Err(ErrorCode::UnknownDoc) => return Err(ErrorCode::UnknownDoc),
+            // 여는 중·실패·스레드 없음: 할 일이 없다.
+            Err(_) => return self.status(id),
+        };
+        let left = || deadline.saturating_duration_since(Instant::now());
+        // 한 바퀴에 저장 하나. 저장이 끝난 사이 더 고친 것이 있으면 한 번 더 한다(한도 안에서).
+        loop {
+            let (state, in_flight, composing, need, revision) = {
+                let g = h.save.lock();
+                (g.state, g.in_flight, g.composing, g.editable && g.dirty() && g.blocked_at.is_none(), g.revision)
+            };
+            let settled = !matches!(state, SaveState::Pending | SaveState::Saving);
+            if (settled && in_flight == 0) || left().is_zero() {
+                break;
+            }
+            if in_flight > 0 {
+                // 진행 중인 저장(일정 스레드가 청했거나 앞서 보낸 것)이 끝나기를 기다린다.
+                if !h.save.wait_until(left(), |g| g.in_flight == 0) {
+                    break;
+                }
+                continue;
+            }
+            if composing || !need {
+                // 조합 중이거나(저장할 수 없다) 보기 전용·이미 막힘: 지금 상태 그대로.
+                break;
+            }
+            let (tx, rx) = sync_channel(1);
+            let ticket = h.save.ticket();
+            h.send(Job::ExportForSave { ticket, dest: Dest::InPlace, force: false, reply: Some(tx) })?;
+            match rx.recv_timeout(left()) {
+                Ok(Err(SaveFail::Gone)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return match gone_code(&h.shared) {
+                        ErrorCode::UnknownDoc => Err(ErrorCode::UnknownDoc),
+                        _ => self.status(id),
+                    };
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                Ok(_) => {}
+            }
+            let still_pending = {
+                let g = h.save.lock();
+                g.in_flight == 0 && g.state == SaveState::Pending && g.revision == revision
+            };
+            if still_pending {
+                // 작업 스레드가 내보내지 않고 답했다(그사이 조합이 시작됨 등). 같은 일을 되풀이하지 않는다.
+                break;
+            }
+        }
+        self.status(id)
+    }
+
+    /// 앱을 끝내기 전 확인용: 준비된 문서 가운데 저장 상태가 `NeedsLocation`·`Problem`인 것(연 순서).
+    /// 고치는 중·저장 중인 문서는 넣지 않는다(끝내기가 먼저 `flush_all`로 저장한다).
+    pub fn at_risk(&self) -> Vec<DocSummary> {
+        self.lock()
+            .docs
+            .iter()
+            .map(|e| e.summary(false))
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    DocStatus::Ready {
+                        save: SaveState::NeedsLocation { .. } | SaveState::Problem { .. },
+                        ..
+                    }
+                )
+            })
+            .collect()
+    }
+
     /// 저장 상태가 `Pending`·`Saving`이 아니게 될 때까지(또는 `timeout`까지) 기다리고 그때의 상태를 준다.
     /// 부르면 저장 일정 스레드를 한 번 깨운다(시험이 시계를 돌린 뒤 바로 보게).
     pub fn wait_saved(&self, id: &str, timeout: Duration) -> Result<SaveState, ErrorCode> {

@@ -18,6 +18,9 @@ use crate::protocol::{
 };
 use crate::session::{default_config, DocManager};
 
+/// `doc_flush`가 저장이 가라앉기를 기다리는 한도. 넘으면 그때의 요약(보통 저장 중)을 준다.
+pub const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// 명령이 쓰는 핵심부 상태. 요청마다 스레드를 써도 되도록 `Sync`다(`Arc<Core>`로 나눠 쓴다).
 pub struct Core {
     pub docs: DocManager,
@@ -130,6 +133,10 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: OpenPathArgs = parse(args)?;
             let path = resolve_fixture_path(core.fixture_root.as_deref(), &a.path)?;
             json(&core.docs.open_path(&path))
+        }
+        "doc_flush" => {
+            let a: DocArgs = parse(args)?;
+            json(&core.docs.flush(&a.doc_id, FLUSH_WAIT).map_err(CmdError::new)?)
         }
         "doc_revert_original" => {
             let a: DocArgs = parse(args)?;
