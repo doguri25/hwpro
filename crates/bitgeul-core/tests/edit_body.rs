@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use bitgeul_core::engine::journal::EditJournal;
 use bitgeul_core::engine::{DocEngine, UndoView};
-use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, NotEditableReason, TextPos};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::{edit_fixture, hwp_fixture, hwpx_fixture, EditFixture};
 
 fn plain(pages: u32) -> DocEngine {
@@ -335,6 +335,7 @@ fn insert_and_split_undo_records() {
 #[test]
 fn r0_captured_once_before_first_change() {
     let mut e = plain(2);
+    e.keep_r0_for_test();
     let before = texts(&e);
     assert!(e.r0_for_test().is_none());
     e.apply(&[insert(1, 0, "가"), EditCmd::SplitParagraph { at: pos(2, 2) }], 0).unwrap();
@@ -345,8 +346,10 @@ fn r0_captured_once_before_first_change() {
     assert_eq!(e.r0_for_test().unwrap(), r0.as_slice(), "R0'는 한 번만 만든다");
 }
 
+/// hwp와 hwpx(`HWPX_EDITABLE`, T10b에서 켬)는 고칠 수 있다. 기준은 첫 고침 때 만든다.
 #[test]
-fn hwpx_and_old_formats_not_editable() {
+fn hwp_and_hwpx_editable() {
+    const { assert!(bitgeul_core::engine::HWPX_EDITABLE) };
     let hwp = DocEngine::open(&hwp_fixture(1)).unwrap();
     let ed = hwp.editability();
     assert!(ed.editable);
@@ -354,11 +357,13 @@ fn hwpx_and_old_formats_not_editable() {
 
     let mut x = DocEngine::open(&hwpx_fixture(1)).unwrap();
     let ed = x.editability();
-    assert!(!ed.editable);
-    assert_eq!(ed.reason, Some(NotEditableReason::HwpxNotReady));
-    assert_eq!(x.apply(&[insert(0, 0, "가")], 0).unwrap_err().code, ErrorCode::NotEditable);
-    assert_eq!(x.revision(), 0);
-    assert!(x.r0_for_test().is_none());
+    assert!(ed.editable);
+    assert_eq!(ed.reason, None);
+    assert!(x.base_for_test().is_none());
+    x.apply(&[insert(0, 0, "가")], 0).unwrap();
+    assert_eq!(x.revision(), 1);
+    assert!(x.base_for_test().is_some());
+    assert!(x.r0_for_test().is_none(), "R0' 바이트는 기준을 만든 뒤 버린다");
 }
 
 #[test]

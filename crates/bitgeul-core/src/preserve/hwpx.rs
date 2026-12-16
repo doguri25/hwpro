@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::{EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitHash};
+use super::{Captured, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitHash};
 use crate::engine::journal::EditJournal;
 
 pub const HEADER_XML: &str = "Contents/header.xml";
@@ -395,6 +395,269 @@ pub fn unit_hash(u: &str, pfx: &str) -> Result<UnitHash, PreserveError> {
     Ok(UnitHash { full, masked: hash_without(u, &both, pfx) })
 }
 
+// ---- 정규화 토큰열(잠김 판정) ----
+//
+// O 단위와 R0' 단위가 "뜻이 같은가"를 엄격하게 본다. 토큰은 여는 태그(접두어 뺀 이름 + 이름순 속성들),
+// 닫는 태그, 글. 빈 요소는 여는 태그 + 닫는 태그. 빼는 것: `xmlns*` 속성, 문단 `p@id`, 줄 배치 요소
+// (`linesegarray`)와 그 안. 속성 없는 `t`는 태그만 빼고 글을 이어 붙인다(속성 있는 `t`는 둔다).
+// `t` 밖의 빈칸뿐인 글은 뺀다. 글과 속성 값은 참조를 푼 뒤 비교한다. 속성 값이 글자로 다르면 같은 것으로 보는
+// 경우는 `attr_value_eq`의 수 규칙뿐이다.
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Open(String, Vec<(String, String)>),
+    Close(String),
+    Text(String),
+}
+
+/// XML 참조(`&amp; &lt; &gt; &quot; &apos; &#N; &#xN;`)를 푼다. 모르는 참조는 글자 그대로 둔다.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(p) = rest.find('&') {
+        out.push_str(&rest[..p]);
+        let after = &rest[p..];
+        let decoded = after.find(';').and_then(|e| {
+            let name = &after[1..e];
+            let c = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => {
+                    let n = if let Some(h) = name.strip_prefix("#x") {
+                        (!h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                            .then(|| u32::from_str_radix(h, 16).ok())
+                            .flatten()
+                    } else if let Some(d) = name.strip_prefix('#') {
+                        (!d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.parse::<u32>().ok()).flatten()
+                    } else {
+                        None
+                    };
+                    n.and_then(char::from_u32)
+                }
+            };
+            c.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &after[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 태그 사이 원문의 글: 주석·처리 지시는 빼고, CDATA는 글자 그대로, 나머지는 참조를 푼다.
+fn text_of(raw: &str) -> Result<String, PreserveError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while let Some(p) = memchr(b'<', raw.as_bytes(), i) {
+        out.push_str(&unescape(&raw[i..p]));
+        let rest = &raw[p..];
+        i = if let Some(c) = rest.strip_prefix("<![CDATA[") {
+            let e = c.find("]]>").ok_or_else(|| perr("XML: CDATA가 닫히지 않음"))?;
+            out.push_str(&c[..e]);
+            p + 9 + e + 3
+        } else if rest.starts_with("<!--") {
+            find_from(raw, p + 4, "-->")? + 3
+        } else if rest.starts_with("<?") {
+            find_from(raw, p + 2, "?>")? + 2
+        } else {
+            return Err(perr("XML: 태그 사이에 알 수 없는 `<`"));
+        };
+    }
+    out.push_str(&unescape(&raw[i..]));
+    Ok(out)
+}
+
+fn is_xml_space(s: &str) -> bool {
+    s.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
+fn push_text(toks: &mut Vec<Tok>, s: String) {
+    if s.is_empty() {
+        return;
+    }
+    match toks.last_mut() {
+        Some(Tok::Text(t)) => t.push_str(&s),
+        _ => toks.push(Tok::Text(s)),
+    }
+}
+
+/// 단위 하나의 정규화 토큰열.
+fn norm_tokens(u: &str) -> Result<Vec<Tok>, PreserveError> {
+    let tags = scan_tags(u)?;
+    let mut toks = Vec::with_capacity(tags.len());
+    let mut skip = 0usize; // 줄 배치 요소 안 깊이
+    let mut t_dropped: Vec<bool> = Vec::new(); // 열린 `t`마다 태그를 뺐는가
+    let mut at = 0usize;
+    for t in &tags {
+        let raw = &u[at..t.start];
+        at = t.end;
+        if skip == 0 && !raw.is_empty() {
+            let text = text_of(raw)?;
+            if !t_dropped.is_empty() || !is_xml_space(&text) {
+                push_text(&mut toks, text);
+            }
+        }
+        let name = local(t.name(u));
+        if name == "linesegarray" {
+            match t.kind {
+                TagKind::Open => skip += 1,
+                TagKind::Close => {
+                    skip = skip.checked_sub(1).ok_or_else(|| perr("XML: 짝 없는 줄 배치 닫힘"))?;
+                }
+                TagKind::Empty => {}
+            }
+            continue;
+        }
+        if skip > 0 {
+            continue;
+        }
+        let attrs_of = || -> Vec<(String, String)> {
+            let mut a: Vec<(String, String)> = attr_spans(u, t)
+                .into_iter()
+                .filter_map(|(nr, vr)| {
+                    let n = &u[nr];
+                    if n == "xmlns" || n.starts_with("xmlns:") || (name == "p" && local(n) == "id") {
+                        return None;
+                    }
+                    Some((local(n).to_string(), unescape(&u[vr])))
+                })
+                .collect();
+            a.sort();
+            a
+        };
+        match t.kind {
+            TagKind::Open => {
+                let a = attrs_of();
+                if name == "t" {
+                    t_dropped.push(a.is_empty());
+                    if !a.is_empty() {
+                        toks.push(Tok::Open(name.to_string(), a));
+                    }
+                } else {
+                    toks.push(Tok::Open(name.to_string(), a));
+                }
+            }
+            TagKind::Close => {
+                if name == "t" {
+                    let dropped = t_dropped.pop().ok_or_else(|| perr("XML: 짝 없는 글 닫힘"))?;
+                    if !dropped {
+                        toks.push(Tok::Close(name.to_string()));
+                    }
+                } else {
+                    toks.push(Tok::Close(name.to_string()));
+                }
+            }
+            TagKind::Empty => {
+                let a = attrs_of();
+                if !(name == "t" && a.is_empty()) {
+                    toks.push(Tok::Open(name.to_string(), a));
+                    toks.push(Tok::Close(name.to_string()));
+                }
+            }
+        }
+    }
+    if skip != 0 || !t_dropped.is_empty() {
+        return Err(perr("XML: 단위 안 요소가 닫히지 않음"));
+    }
+    let tail = text_of(&u[at..])?;
+    if !is_xml_space(&tail) {
+        push_text(&mut toks, tail);
+    }
+    Ok(toks)
+}
+
+/// 정수 표기(부호와 숫자).
+fn is_int(s: &str) -> bool {
+    let d = s.strip_prefix(['+', '-']).unwrap_or(s);
+    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 소수 표기(부호, 숫자, 점 하나, 숫자; 숫자가 하나는 있음).
+fn is_decimal(s: &str) -> bool {
+    let d = s.strip_prefix(['+', '-']).unwrap_or(s);
+    match d.split_once('.') {
+        Some((a, b)) => {
+            (!a.is_empty() || !b.is_empty())
+                && a.bytes().all(|c| c.is_ascii_digit())
+                && b.bytes().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// 수로 같은가: 둘 다 정수 표기면 정수로(`-0` = `0`), 하나라도 소수 표기면 둘 다 f32로. 그 밖은 false.
+fn number_eq(a: &str, b: &str) -> bool {
+    if is_int(a) && is_int(b) {
+        let norm = |s: &str| {
+            let neg = s.starts_with('-');
+            let d = s.trim_start_matches(['+', '-']).trim_start_matches('0');
+            (neg && !d.is_empty(), d.to_string())
+        };
+        return norm(a) == norm(b);
+    }
+    let numeric = |s: &str| is_int(s) || is_decimal(s);
+    if numeric(a) && numeric(b) && (is_decimal(a) || is_decimal(b)) {
+        return matches!((a.parse::<f32>(), b.parse::<f32>()), (Ok(x), Ok(y)) if x == y);
+    }
+    false
+}
+
+/// 값을 (수 부분, 단위 앞 빈칸, 단위)로 나눈다. 단위는 숫자·빈칸이 없는 글이고 빈칸은 없거나 하나.
+fn split_unit(s: &str) -> Option<(&str, &str, &str)> {
+    let n = s.find(|c: char| !(c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))).unwrap_or(s.len());
+    let (num, rest) = s.split_at(n);
+    let (sp, unit) = match rest.strip_prefix(' ') {
+        Some(u) => (" ", u),
+        None => ("", rest),
+    };
+    let ok = !num.is_empty()
+        && !unit.is_empty()
+        && !unit.chars().any(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '.'));
+    ok.then_some((num, sp, unit))
+}
+
+/// 속성 값이 같은가: 글자로 같거나, 수 규칙(`number_eq`)으로 같거나, 같은 단위 글(빈칸까지 같음)에 수 부분이 같다.
+/// u32와 음수 표기(`4294967295`와 `-1`)는 다르다.
+fn attr_value_eq(a: &str, b: &str) -> bool {
+    if a == b || number_eq(a, b) {
+        return true;
+    }
+    match (split_unit(a), split_unit(b)) {
+        (Some((x, sx, ux)), Some((y, sy, uy))) => sx == sy && ux == uy && (x == y || number_eq(x, y)),
+        _ => false,
+    }
+}
+
+fn tok_eq(a: &Tok, b: &Tok) -> bool {
+    match (a, b) {
+        (Tok::Open(n, x), Tok::Open(m, y)) => {
+            n == m
+                && x.len() == y.len()
+                && x.iter().zip(y).all(|((k1, v1), (k2, v2))| k1 == k2 && attr_value_eq(v1, v2))
+        }
+        (Tok::Close(n), Tok::Close(m)) => n == m,
+        (Tok::Text(x), Tok::Text(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// 두 단위의 정규화 토큰열이 같은가.
+fn same_norm(o: &str, r: &str) -> Result<bool, PreserveError> {
+    let (a, b) = (norm_tokens(o)?, norm_tokens(r)?);
+    Ok(a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| tok_eq(x, y)))
+}
+
 // ---- zip ----
 
 type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
@@ -479,22 +742,79 @@ pub(crate) fn precheck(orig: &[u8]) -> Result<(), PreserveError> {
 
 // ---- 기준 ----
 
-/// R0' 바이트 → (구역마다 단위 해시, R0'의 header.xml).
-pub(crate) fn capture(r0: &[u8]) -> Result<(Vec<Vec<UnitHash>>, Vec<u8>), PreserveError> {
-    let mut z = open_zip(r0)?;
-    let pkg = package(&mut z)?;
-    let header = read_entry(&mut z, HEADER_XML)?;
-    let mut sections = Vec::with_capacity(pkg.sections.len());
-    for s in &pkg.sections {
-        let x = read_text(&mut z, s)?;
-        let pfx = para_prefix(&root_namespaces(&x)?)?;
-        let hashes = top_units(&x, &pfx)?
-            .into_iter()
-            .map(|r| unit_hash(&x[r], &pfx))
-            .collect::<Result<Vec<_>, _>>()?;
-        sections.push(hashes);
+/// O·R0' 바이트 → 기준(구역마다 R0' 단위 해시, R0'의 header.xml, O 단위마다 잠김, 문단 단위 수).
+/// O와 R0'의 구역 수나 구역의 단위 수가 다르면 오류. O 단위가 잠기는 것은(`unit_locked`):
+/// 변경 추적 표지가 있다, R0' 단위를 O에 맞게 고칠 수 없다(접두어·묶음 항목·경로 참조), 고친 R0' 단위의
+/// 정규화 토큰열이 O 단위와 다르다, 또는 그 머리 정보 참조·교차 참조를 저장이 받지 않는다.
+pub(crate) fn capture(orig: &[u8], r0: &[u8]) -> Result<Captured, PreserveError> {
+    let mut oz = open_zip(orig)?;
+    let mut rz = open_zip(r0)?;
+    let o_pkg = package(&mut oz)?;
+    let r_pkg = package(&mut rz)?;
+    let header = read_entry(&mut rz, HEADER_XML)?;
+    let n = r_pkg.sections.len();
+    if o_pkg.sections.len() != n {
+        return Err(perr(format!("구역 수: O {}, R0' {n}", o_pkg.sections.len())));
     }
-    Ok((sections, header))
+    let o_header = read_text(&mut oz, HEADER_XML)?;
+    let r_header = std::str::from_utf8(&header).map_err(|_| perr("R0' header.xml이 UTF-8이 아님"))?;
+    let tables = (header_id_tables(&o_header)?, header_id_tables(r_header)?);
+    let mut fx = Fixer {
+        oz,
+        rz,
+        o_pkg,
+        r_pkg,
+        prefixes: BTreeMap::new(),
+        items: BTreeMap::new(),
+        o_digests: None,
+        paths: BTreeSet::new(),
+    };
+    let mut out = Captured { sections: Vec::with_capacity(n), docinfo_r0: Vec::new(), locked: Vec::new(), paras: Vec::new() };
+    for k in 0..n {
+        let r_path = fx.r_pkg.sections[k].clone();
+        let rx = read_text(&mut fx.rz, &r_path)?;
+        let r_ns = root_namespaces(&rx)?;
+        let r_pfx = para_prefix(&r_ns)?;
+        let ur = top_units(&rx, &r_pfx)?;
+        let hashes = ur.iter().map(|r| unit_hash(&rx[r.clone()], &r_pfx)).collect::<Result<Vec<_>, _>>()?;
+        let o_path = fx.o_pkg.sections[k].clone();
+        let ox = read_text(&mut fx.oz, &o_path)?;
+        let o_ns = root_namespaces(&ox)?;
+        let uo = top_units(&ox, &para_prefix(&o_ns)?)?;
+        if uo.len() != ur.len() {
+            return Err(PreserveError::UnitCount { section: k as u32 });
+        }
+        fx.set_prefixes(&o_ns, &r_ns);
+        let mut locked = Vec::with_capacity(uo.len());
+        for (a, b) in uo.iter().zip(&ur) {
+            locked.push(unit_locked(&ox[a.clone()], &rx[b.clone()], &mut fx, &tables)?);
+        }
+        out.sections.push(hashes);
+        out.paras.push(uo.len());
+        out.locked.push(locked);
+    }
+    out.docinfo_r0 = header;
+    Ok(out)
+}
+
+type Tables = BTreeMap<String, Vec<String>>;
+
+/// O 단위 `o`(R0' 단위 `r`과 짝)가 잠겼는가. 단위 안을 해석하지 못하면 잠김.
+fn unit_locked(o: &str, r: &str, fx: &mut Fixer<'_, '_>, tables: &(Tables, Tables)) -> Result<bool, PreserveError> {
+    let Ok(tags) = scan_tags(o) else { return Ok(true) };
+    if tags.iter().any(|t| TRACK_MARKS.contains(&local(t.name(o)))) {
+        return Ok(true);
+    }
+    // R0' 단위를 저장이 쓰는 꼴(O 접두어·O 항목 id)로 고친 뒤 O와 비교한다(rhwp가 다시 매긴 그림 id 등은 다름이 아니다).
+    let Ok(fixed) = fx.fix(r) else { return Ok(true) };
+    if !same_norm(o, &fixed).unwrap_or(false) {
+        return Ok(true);
+    }
+    let fixed = [fixed];
+    if !header_refs_ok(&used_header_refs(&fixed)?, &tables.0, &tables.1) {
+        return Ok(true);
+    }
+    Ok(check_cross_refs(&fixed, &[o.to_string()]).is_err())
 }
 
 // ---- 병합 ----
@@ -738,7 +1058,7 @@ pub(crate) fn merge(
         let merged = merge_section(
             k as u32,
             Side { x: &ox, pfx: &o_pfx },
-            &base.sections[k],
+            (&base.sections[k], base.locked.get(k).map(Vec::as_slice).unwrap_or(&[])),
             Side { x: &rx, pfx: &r_pfx },
             map,
             opt,
@@ -784,12 +1104,13 @@ struct Side<'a> {
     pfx: &'a str,
 }
 
-/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도.
+/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도. `base`는 (R0' 단위 해시, O 단위 잠김).
+/// 잠긴 O 단위를 R1 단위로 바꾸거나 빼야 하면 `Locked`(이중 안전).
 #[allow(clippy::too_many_arguments)]
 fn merge_section(
     section: u32,
     o: Side<'_>,
-    h0: &[UnitHash],
+    base: (&[UnitHash], &[bool]),
     r: Side<'_>,
     map: Option<&[Option<u32>]>,
     opt: &PreserveOptions,
@@ -797,9 +1118,10 @@ fn merge_section(
     taken: &mut Taken,
     fx: &mut Fixer<'_, '_>,
 ) -> Result<String, PreserveError> {
+    let (h0, locked) = base;
     let uo = top_units(o.x, o.pfx)?;
     let ur = top_units(r.x, r.pfx)?;
-    if uo.len() != h0.len() || uo.is_empty() || ur.is_empty() {
+    if uo.len() != h0.len() || locked.len() != uo.len() || uo.is_empty() || ur.is_empty() {
         return Err(PreserveError::UnitCount { section });
     }
     // 단위 사이 원문은 빈칸·주석뿐이어야 한다(그 밖의 것을 잃지 않게).
@@ -864,6 +1186,9 @@ fn merge_section(
                         }
                     }
                 } else {
+                    if locked[oi] {
+                        return Err(PreserveError::Locked { section });
+                    }
                     report.rewritten += 1;
                     let fixed = fx.fix(r_unit)?;
                     taken.rewritten.push(fixed.clone());
@@ -891,6 +1216,9 @@ fn merge_section(
         out.push_str(&piece);
     }
     out.push_str(&o.x[uo[uo.len() - 1].end..]);
+    if used.iter().zip(locked).any(|(u, l)| !u && *l) {
+        return Err(PreserveError::Locked { section });
+    }
     for (oi, u) in used.iter().zip(&uo) {
         if !oi {
             taken.replaced.push(o.x[u.clone()].to_string());
@@ -965,8 +1293,21 @@ fn placed_by_id(o: &[String], r: &[String], used: &BTreeSet<String>) -> bool {
 /// 고친 단위가 쓰는 머리 정보 참조는 O와 R1에서 같은 요소를 가리켜야 한다: 표의 `id` 열이 같거나,
 /// rhwp가 O 요소를 `id` 자리에 그대로 놓은 것이 확실하고 쓰는 번호가 O에 있어야 한다.
 fn check_header_refs(rewritten: &[String], o_header: &str, r_header: &str) -> Result<(), PreserveError> {
-    let mut used: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for u in rewritten {
+    let used = used_header_refs(rewritten)?;
+    if used.is_empty() {
+        return Ok(());
+    }
+    if header_refs_ok(&used, &header_id_tables(o_header)?, &header_id_tables(r_header)?) {
+        Ok(())
+    } else {
+        Err(PreserveError::HeaderChanged)
+    }
+}
+
+/// 단위들이 쓰는 머리 정보 참조: 표 이름 → 쓰는 번호들.
+fn used_header_refs(units: &[String]) -> Result<BTreeMap<&'static str, BTreeSet<String>>, PreserveError> {
+    let mut used: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    for u in units {
         for t in scan_tags(u)?.iter().filter(|t| t.kind != TagKind::Close) {
             for (n, v) in attrs(u, t) {
                 if let Some((_, e)) = HEADER_REFS.iter().find(|(a, _)| *a == local(&n)) {
@@ -975,21 +1316,14 @@ fn check_header_refs(rewritten: &[String], o_header: &str, r_header: &str) -> Re
             }
         }
     }
-    if used.is_empty() {
-        return Ok(());
-    }
-    let (o, r) = (header_id_tables(o_header)?, header_id_tables(r_header)?);
-    for (t, vals) in used {
-        let (ot, rt) = (o.get(t), r.get(t));
-        if ot == rt {
-            continue;
-        }
-        match (ot, rt) {
-            (Some(a), Some(b)) if placed_by_id(a, b, &vals) => {}
-            _ => return Err(PreserveError::HeaderChanged),
-        }
-    }
-    Ok(())
+    Ok(used)
+}
+
+fn header_refs_ok(used: &BTreeMap<&'static str, BTreeSet<String>>, o: &Tables, r: &Tables) -> bool {
+    used.iter().all(|(t, vals)| {
+        let (ot, rt) = (o.get(*t), r.get(*t));
+        ot == rt || matches!((ot, rt), (Some(a), Some(b)) if placed_by_id(a, b, vals))
+    })
 }
 
 /// 문서 안 교차 참조 값(모르는 `…IDRef`, 누름틀 시작 `id`)의 모음. 빈 값은 가리키는 것이 없어 뺀다.
@@ -1101,5 +1435,88 @@ mod tests {
         assert!(!blank_or_comments("<!-- a"));
         assert!(!blank_or_comments("<hp:x/>"));
         assert!(!blank_or_comments("text"));
+    }
+
+    fn same(a: &str, b: &str) -> bool {
+        same_norm(a, b).unwrap()
+    }
+
+    #[test]
+    fn norm_drops_ns_para_id_and_lineseg() {
+        // xmlns 속성, 문단 id, 줄 배치 요소(안까지)는 보지 않는다. 접두어도 보지 않는다.
+        assert!(same(
+            r#"<hp:p id="1" xmlns:hp="u"><hp:run charPrIDRef="0"><hp:t>가</hp:t></hp:run><hp:linesegarray><hp:lineseg a="1"/></hp:linesegarray></hp:p>"#,
+            r#"<ns1:p id="99"><ns1:run charPrIDRef="0"><ns1:t>가</ns1:t></ns1:run></ns1:p>"#,
+        ));
+        // 문단이 아닌 요소의 id는 본다.
+        assert!(!same(r#"<hp:p><hp:x id="1"/></hp:p>"#, r#"<hp:p><hp:x id="2"/></hp:p>"#));
+        // 속성 차례는 보지 않는다.
+        assert!(same(r#"<hp:p><hp:x a="1" b="2"/></hp:p>"#, r#"<hp:p><hp:x b="2" a="1"></hp:x></hp:p>"#));
+        // 속성이 빠지면 다르다.
+        assert!(!same(r#"<hp:p><hp:x a="1" b="2"/></hp:p>"#, r#"<hp:p><hp:x a="1"/></hp:p>"#));
+    }
+
+    #[test]
+    fn norm_plain_t_merges_text_but_keeps_order() {
+        // 속성 없는 t는 태그를 빼고 글을 잇는다.
+        assert!(same(
+            r#"<hp:p><hp:run><hp:t>가</hp:t><hp:t>나</hp:t></hp:run></hp:p>"#,
+            r#"<hp:p><hp:run><hp:t>가나</hp:t></hp:run></hp:p>"#,
+        ));
+        assert!(same(r#"<hp:p><hp:run><hp:t/></hp:run></hp:p>"#, r#"<hp:p><hp:run></hp:run></hp:p>"#));
+        // 속성 있는 t는 지우지 않는다.
+        assert!(!same(
+            r#"<hp:p><hp:run><hp:t charStyleIDRef="1">가</hp:t></hp:run></hp:p>"#,
+            r#"<hp:p><hp:run><hp:t>가</hp:t></hp:run></hp:p>"#,
+        ));
+        // 글과 인라인 요소의 차례를 지킨다.
+        assert!(!same(
+            r#"<hp:p><hp:run><hp:t>가<hp:tab/>나</hp:t></hp:run></hp:p>"#,
+            r#"<hp:p><hp:run><hp:t>가나<hp:tab/></hp:t></hp:run></hp:p>"#,
+        ));
+        // 글이 다르면 다르다.
+        assert!(!same(r#"<hp:p><hp:t>가</hp:t></hp:p>"#, r#"<hp:p><hp:t>나</hp:t></hp:p>"#));
+    }
+
+    #[test]
+    fn norm_whitespace_and_escapes() {
+        // t 밖 빈칸뿐인 글은 뺀다.
+        assert!(same("<hp:p>\n  <hp:run>\n<hp:t>가</hp:t>\n</hp:run>\n</hp:p>", "<hp:p><hp:run><hp:t>가</hp:t></hp:run></hp:p>"));
+        // t 안 빈칸은 글이다.
+        assert!(!same(r#"<hp:p><hp:t> 가</hp:t></hp:p>"#, r#"<hp:p><hp:t>가</hp:t></hp:p>"#));
+        // t 밖이라도 빈칸이 아닌 글은 둔다.
+        assert!(!same(r#"<hp:p><hp:x>가</hp:x></hp:p>"#, r#"<hp:p><hp:x/></hp:p>"#));
+        // 참조는 풀어서 비교한다.
+        assert!(same(r#"<hp:p><hp:t>&lt;&amp;&#44032;&#xAC00;&quot;&apos;&gt;</hp:t></hp:p>"#, "<hp:p><hp:t>&lt;&amp;가가\"'></hp:t></hp:p>"));
+        assert!(same(r#"<hp:p><hp:x a="&#49;"/></hp:p>"#, r#"<hp:p><hp:x a="1"/></hp:p>"#));
+        assert!(!same(r#"<hp:p><hp:t>&amp;</hp:t></hp:p>"#, r#"<hp:p><hp:t>&amp;amp;</hp:t></hp:p>"#));
+    }
+
+    #[test]
+    fn attr_value_rules() {
+        // 정수 표기: 수로 같으면 같다.
+        assert!(attr_value_eq("-0", "0"));
+        assert!(attr_value_eq("007", "7"));
+        assert!(attr_value_eq("+3", "3"));
+        assert!(!attr_value_eq("3", "4"));
+        // u32와 음수 표기는 다르다.
+        assert!(!attr_value_eq("4294967295", "-1"));
+        // 소수 표기가 하나라도 있으면 f32로.
+        assert!(attr_value_eq("-139.265625", "-139.26563"));
+        assert!(attr_value_eq("4", "4.0"));
+        assert!(!attr_value_eq("0.1", "0.2"));
+        // 정수끼리는 f32로 보지 않는다(f32로는 같은 두 큰 정수).
+        assert!(!attr_value_eq("16777217", "16777216"));
+        // 같은 단위 글이면 수 부분으로.
+        assert!(attr_value_eq("4 mm", "4.0 mm"));
+        assert!(attr_value_eq("10pt", "10.0pt"));
+        assert!(!attr_value_eq("4 mm", "4 cm"));
+        assert!(!attr_value_eq("4 mm", "4mm"));
+        assert!(!attr_value_eq("4 mm", "5 mm"));
+        // 수가 아닌 값은 글자 그대로.
+        assert!(attr_value_eq("LEFT", "LEFT"));
+        assert!(!attr_value_eq("LEFT", "left"));
+        assert!(!attr_value_eq("1e2", "100"));
+        assert!(!attr_value_eq("", "0"));
     }
 }

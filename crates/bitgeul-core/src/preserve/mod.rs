@@ -35,7 +35,8 @@ pub struct UnitHash {
     pub masked: [u8; 32],
 }
 
-/// 첫 저장 때 R0' 바이트로 만들고 문서가 닫힐 때까지 들고 있는 병합 기준(R0' 바이트는 버린다).
+/// 첫 고침(또는 고치지 않고 한 첫 저장) 때 O와 R0' 바이트로 만들고 문서가 닫힐 때까지 들고 있는 병합 기준
+/// (R0' 바이트는 버린다).
 #[derive(Clone)]
 pub struct PreserveBase {
     pub format: BaseFormat,
@@ -47,6 +48,11 @@ pub struct PreserveBase {
     /// R0'의 머리 정보: hwp는 풀린 DocInfo 레코드 스트림(레코드 맞추기에 쓴다),
     /// hwpx는 `Contents/header.xml` 바이트(R1의 것과 같아야 저장한다).
     pub docinfo_r0: Vec<u8>,
+    /// 구역마다 O 단위마다 잠김 여부(rhwp가 그 단위를 충실히 다시 쓰지 못하거나, 저장이 거절할 참조를 가짐).
+    /// 잠긴 단위는 고칠 수 없고, 병합이 그 단위를 R1 단위로 바꾸거나 빼려 하면 `Locked`로 거절한다.
+    pub locked: Vec<Vec<bool>>,
+    /// 구역마다 문단 단위 수(hwp: 앞쪽 PARA_HEADER 단위, hwpx: 모든 단위). 문단 번호 `i < paras[k]`가 단위 `i`다.
+    pub paras: Vec<usize>,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -56,25 +62,47 @@ impl fmt::Debug for PreserveBase {
             .field("orig_len", &self.orig.len())
             .field("sections", &self.sections.iter().map(Vec::len).collect::<Vec<_>>())
             .field("docinfo_r0_len", &self.docinfo_r0.len())
+            .field("locked", &self.locked.iter().map(|v| v.iter().filter(|l| **l).count()).collect::<Vec<_>>())
             .finish()
     }
 }
 
 impl PreserveBase {
-    /// R0' 바이트(`engine::base::capture_r0`)로 기준을 만든다.
+    /// O와 R0' 바이트(`engine::base::capture_r0`)로 기준을 만든다: R0' 단위 해시와, O 단위마다 잠김 여부.
+    /// O와 R0'의 구역 수나 어느 구역의 단위 수가 다르면 오류(짝을 지을 수 없다). 패닉하지 않는다.
     pub fn capture(format: BaseFormat, orig: Arc<[u8]>, r0: &[u8]) -> Result<PreserveBase, PreserveError> {
         let orig_sha256: [u8; 32] = Sha256::digest(&orig[..]).into();
-        match format {
-            BaseFormat::Hwp => {
-                let (sections, docinfo_r0) = hwp::capture(r0)?;
-                Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0 })
-            }
-            BaseFormat::Hwpx => {
-                let (sections, docinfo_r0) = hwpx::capture(r0)?;
-                Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0 })
-            }
+        let o = orig.clone();
+        let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
+            BaseFormat::Hwp => hwp::capture(&o, r0),
+            BaseFormat::Hwpx => hwpx::capture(&o, r0),
+        }))
+        .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
+        let Captured { sections, docinfo_r0, locked, paras } = captured;
+        Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0, locked, paras })
+    }
+
+    /// 구역 `section`의 원본 문단 `para`가 잠겼는가. 모르는 번호(구역·문단 밖)는 잠긴 것으로 본다.
+    pub fn is_locked(&self, section: u32, para: u32) -> bool {
+        let (s, p) = (section as usize, para as usize);
+        match (self.locked.get(s), self.paras.get(s)) {
+            (Some(l), Some(n)) if p < *n => l.get(p).copied().unwrap_or(true),
+            _ => true,
         }
     }
+
+    /// 문단 단위가 하나도 고칠 수 없는가(모두 잠김이거나 문단이 없음).
+    pub fn all_locked(&self) -> bool {
+        self.locked.iter().zip(&self.paras).all(|(l, n)| l.iter().take(*n).all(|x| *x))
+    }
+}
+
+/// 형식별 `capture`가 돌려주는 것.
+pub(crate) struct Captured {
+    pub sections: Vec<Vec<UnitHash>>,
+    pub docinfo_r0: Vec<u8>,
+    pub locked: Vec<Vec<bool>>,
+    pub paras: Vec<usize>,
 }
 
 /// 손대지 않은 문단인데 줄 배치만 달라졌을 때.
@@ -132,6 +160,8 @@ pub enum PreserveError {
     HeaderChanged,
     /// 보존 병합을 할 수 없는 문서(암호·배포용·본문이 `/ViewText`에 있음, 아직 안 되는 형식).
     Unsupported,
+    /// 잠긴 O 단위(`PreserveBase::locked`)를 R1 단위로 바꾸거나 빼야 하는 병합(이중 안전, 고칠 때 이미 막는다).
+    Locked { section: u32 },
 }
 
 impl fmt::Display for PreserveError {
@@ -142,6 +172,7 @@ impl fmt::Display for PreserveError {
             PreserveError::UnitCount { section } => write!(f, "보존 병합: 구역 {section}의 단위 수가 맞지 않음"),
             PreserveError::HeaderChanged => write!(f, "보존 병합: 문서 정보가 맞출 수 없게 바뀜"),
             PreserveError::Unsupported => write!(f, "보존 병합: 지원하지 않는 문서"),
+            PreserveError::Locked { section } => write!(f, "보존 병합: 구역 {section}의 잠긴 단위를 바꾸려 함"),
         }
     }
 }

@@ -1,5 +1,5 @@
 // 저장: 자동 저장과 알약 상태, 저장할 곳 필요(읽기 전용·다른 프로그램이 바꿈·임시 폴더), 다른 곳에 저장,
-// 받은 원본으로 되돌리기, 지금 저장(Ctrl+S), 잃지 않는 닫기(확인 카드), hwpx 보기만.
+// 받은 원본으로 되돌리기, 지금 저장(Ctrl+S), 잃지 않는 닫기(확인 카드), hwpx 자동 저장.
 // 개발 서버는 조용한 시간 200ms(BITGEUL_SAVE_QUIET_MS)로 돈다. 장면마다 시험 문서의 사본(work/…)을 연다.
 import type { APIRequestContext, Page } from '@playwright/test';
 import {
@@ -202,20 +202,15 @@ test("another tab's close button moves to that tab and asks there", async ({ pag
   await expect(tabs(page)).toHaveCount(2);
 });
 
-// HWPX_EDITABLE이 켜지면 이 장면을 바꾼다.
-test('hwpx opens view-only and typing does not go in', async ({ page, request, theme }) => {
-  const path = await workCopy(request, 'edit-table.hwpx', 'hwpx');
-  const before = await inspectFile(request, path);
-  await openDocs(page, theme, [path], { effects: 'plain' });
-  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
-  await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
-  await expect(pillState(page)).toHaveText('보기만');
-  await expect(page.getByRole('textbox', { name: '문서 편집' })).toHaveCount(0);
-  const text = await paperText(page);
-  await clickGlyph(page, '앞');
-  await page.keyboard.type('xyz');
-  await page.keyboard.press('Control+s');
-  await expect(page.locator('p.note')).toHaveText('hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다.');
-  expect(await paperText(page)).toBe(text);
-  expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
+test('hwpx: typing autosaves and the saved file holds the text', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', 'hwpx');
+  await openForEdit(page, theme, path);
+  await expect(pillState(page)).toHaveText('저장됨');
+  await typeAtFirst(page, 'abc');
+  await expect(pillState(page)).toHaveText('고치는 중');
+  await expect(pillState(page)).toHaveText('저장됨');
+  const after = await inspectFile(request, path);
+  expect(after.paragraphs[0]).toBe('빛글 시험abc 1-1');
+  expect(after.paragraphs[1]).toBe('빛글 시험 1-2');
+  expect(after.pageCount).toBe(4);
 });

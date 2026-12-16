@@ -159,6 +159,10 @@ describe('여분 필드', () => {
     expect(isCmdError({ code: 'NOPE', message: 'x' })).toBe(false);
     expect(isCmdError({ code: 'NOT_READY' })).toBe(false);
   });
+  test('PART_LOCKED(잠긴 문단)는 아는 오류 코드다', () => {
+    expect(ERROR_CODES.at(-1)).toBe('PART_LOCKED');
+    expect(isCmdError({ code: 'PART_LOCKED', message: 'x' })).toBe(true);
+  });
   test('오류 코드 계약: 코드 목록이 어긋나면 거절', () => {
     const full = ERROR_CODES.map((code) => ({ code, message: 'x' }));
     expect(isErrorCodeContract(full)).toBe(true);

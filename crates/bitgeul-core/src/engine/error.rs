@@ -38,6 +38,11 @@ impl EngineError {
         Self::new(ErrorCode::NotEditable, "고칠 수 없는 문서")
     }
 
+    /// 잠긴 문단을 고치려 함(`PART_LOCKED`).
+    pub fn part_locked(section: u32, para: u32) -> Self {
+        Self::new(ErrorCode::PartLocked, format!("잠긴 문단: 구역 {section} 원본 문단 {para}"))
+    }
+
     /// 아직 지원하지 않는 위치·동작. 화면부에는 `BAD_POSITION`으로 간다.
     pub fn unsupported() -> Self {
         Self::new(ErrorCode::BadPosition, "지원하지 않는 위치·동작")

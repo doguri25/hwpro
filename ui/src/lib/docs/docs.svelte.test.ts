@@ -525,3 +525,27 @@ describe('pageError: 편집 쪽의 치명 오류', () => {
     expect(store.tabs.length).toBe(0);
   });
 });
+
+describe('editRejected: 고침 거절 뒤 상태 다시 묻기', () => {
+  test('NOT_EDITABLE이면 doc_status를 다시 물어 탭이 보기만(NOT_PRESERVABLE)을 따른다', async () => {
+    const a = fake.addEditable('a.hwpx', ['가']);
+    await store.start();
+    expect(store.tabs[0].status).toMatchObject({ state: 'ready', editable: { editable: true, reason: null } });
+    fake.switchViewOnlyOnNextEdit(a.docId);
+    await expect(fake.docEdit(a.docId, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: 'x' }])).rejects.toMatchObject({
+      code: 'NOT_EDITABLE',
+    });
+    await store.editRejected(a.docId, 'NOT_EDITABLE');
+    expect(store.tabs[0].status).toMatchObject({ state: 'ready', editable: { editable: false, reason: 'NOT_PRESERVABLE' } });
+  });
+
+  test('PART_LOCKED 등 다른 거절은 다시 묻지 않는다(문서 상태는 그대로)', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    const before = fake.calls.filter((c) => c.name === 'doc_status').length;
+    await store.editRejected(a.docId, 'PART_LOCKED');
+    await store.editRejected(a.docId, 'EDIT_FAILED');
+    expect(fake.calls.filter((c) => c.name === 'doc_status').length).toBe(before);
+    expect(store.tabs[0].status).toMatchObject({ state: 'ready', editable: { editable: true } });
+  });
+});

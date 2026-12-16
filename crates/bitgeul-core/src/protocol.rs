@@ -59,11 +59,13 @@ pub enum ErrorCode {
     EditFailed,
     NoOriginal,
     WriteFailed,
+    /// 고치려는 문단이 잠김(rhwp가 원본 서식대로 다시 쓰지 못하는 단위). 문서의 다른 부분은 고칠 수 있다.
+    PartLocked,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 23] = [
+    pub const ALL: [ErrorCode; 24] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -87,6 +89,7 @@ impl ErrorCode {
         ErrorCode::EditFailed,
         ErrorCode::NoOriginal,
         ErrorCode::WriteFailed,
+        ErrorCode::PartLocked,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -115,6 +118,7 @@ impl ErrorCode {
             ErrorCode::EditFailed => 20,
             ErrorCode::NoOriginal => 21,
             ErrorCode::WriteFailed => 22,
+            ErrorCode::PartLocked => 23,
         }
     }
 }
@@ -221,6 +225,9 @@ impl CmdError {
             ErrorCode::NoOriginal => "받은 원본을 보관함에서 찾을 수 없습니다.",
             ErrorCode::WriteFailed => {
                 "파일을 쓰지 못했습니다. 디스크 공간과 권한을 확인해 주세요."
+            }
+            ErrorCode::PartLocked => {
+                "이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다."
             }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)

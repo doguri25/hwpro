@@ -10,6 +10,7 @@ import type {
   DocId,
   ErrorCode,
   DocStatus,
+  NotEditableReason,
   DocSummary,
   EditCmd,
   EditResult,
@@ -47,6 +48,10 @@ interface EditModel {
   redo: Snapshot[];
   save: SaveState;
   originalKept: boolean;
+  /** 첫 고침에서 보기만으로 바뀐 문서(핵심부의 NOT_PRESERVABLE 전환 흉내). */
+  viewOnly?: NotEditableReason;
+  /** 다음 doc_edit에서 보기만으로 바뀐다(`switchViewOnlyOnNextEdit`). */
+  viewOnlyNext?: boolean;
 }
 
 interface Snapshot {
@@ -89,6 +94,7 @@ const MESSAGES = {
   BAD_POSITION: '커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.',
   EDIT_FAILED: '이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.',
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
+  PART_LOCKED: '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.',
 } as const;
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
@@ -186,6 +192,11 @@ export class FakeBackend implements AppBackend {
     this.editRejects.push(code);
   }
 
+  /** 다음 doc_edit에서 핵심부처럼 문서를 보기만(NOT_PRESERVABLE)으로 바꾸고 NOT_EDITABLE로 거절한다. */
+  switchViewOnlyOnNextEdit(docId: DocId): void {
+    this.model(docId).viewOnlyNext = true;
+  }
+
   /** doc_flush가 남길 저장 상태를 정한다. */
   setFlushOutcome(docId: DocId, s: SaveState): void {
     this.flushOutcomes.set(docId, s);
@@ -265,7 +276,7 @@ export class FakeBackend implements AppBackend {
       state: 'ready',
       pageCount: this.pagesOf(e).length,
       revision: m?.revision ?? 0,
-      editable: { editable: m !== undefined, reason: null },
+      editable: { editable: m !== undefined && !m.viewOnly, reason: m?.viewOnly ?? null },
       save: m?.save ?? { state: 'saved' },
       originalKept: m?.originalKept ?? false,
     };
@@ -478,6 +489,11 @@ export class FakeBackend implements AppBackend {
 
   async docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult> {
     return this.request('doc_edit', { docId, cmds }, docId, (e, m) => {
+      if (m.viewOnlyNext) {
+        m.viewOnlyNext = false;
+        m.viewOnly = 'NOT_PRESERVABLE';
+      }
+      if (m.viewOnly) throw fail('NOT_EDITABLE');
       const reject = this.editRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
       if (cmds.length === 0) throw fail('EDIT_FAILED');

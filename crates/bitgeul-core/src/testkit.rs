@@ -299,6 +299,86 @@ pub fn cell_object_fixture() -> Vec<u8> {
     doc.export_hwp_native().expect("hwp 내보내기")
 }
 
+// ---- 잠긴 단위가 든 시험 문서(T10b) ----
+
+/// 구역 0 문단 1이 잠긴 1쪽 hwp(`hwp_fixture(1)`과 글이 같다).
+///
+/// 잠기는 까닭: 그 문단의 PARA_HEADER 몸을 옛 판 길이(22바이트, 끝의 2바이트 없음)로 줄였다. rhwp는 읽은 뒤
+/// 24바이트로 다시 쓰므로 O 단위와 R0' 단위가 전체 해시로도 줄 배치를 뺀 해시로도 다르다(표본에서 본 22→24 차이).
+pub fn locked_hwp_fixture() -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    use crate::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_PARA_HEADER};
+
+    let o = hwp_fixture(1);
+    let s = cfb_streams(&o).expect("시험 문서 CFB");
+    let comp = compressed(&s).expect("압축 플래그");
+    let sec = plain(&s, "/BodyText/Section0", comp).expect("Section0");
+    let recs = parse_recs(&sec).expect("레코드");
+    let u = units(&recs)[1];
+    let r = recs.iter().find(|r| r.start == u.start).expect("단위 1 첫 레코드");
+    assert!(r.tag == TAG_PARA_HEADER && r.end - r.body == 24, "PARA_HEADER 24바이트");
+    let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (22 << 20);
+    let mut out = sec[..r.start].to_vec();
+    out.extend_from_slice(&head.to_le_bytes());
+    out.extend_from_slice(&sec[r.body..r.body + 22]);
+    out.extend_from_slice(&sec[r.end..]);
+    let data = if comp { deflate(&out) } else { out };
+    let mut c = cfb::CompoundFile::open(Cursor::new(o)).expect("CFB 열기");
+    c.create_stream("/BodyText/Section0").expect("Section0 쓰기").write_all(&data).expect("Section0 쓰기");
+    c.flush().expect("CFB 쓰기");
+    c.into_inner().into_inner()
+}
+
+/// 구역 0 문단 1이 잠긴 1쪽 hwpx(`hwpx_fixture(1)`과 글이 같다).
+///
+/// 잠기는 까닭: 그 문단의 글 조각 `<hp:t>`에 글자 스타일 참조 `charStyleIDRef="0"`을 붙였다. rhwp는 이 속성을
+/// 읽지 않고 다시 쓸 때 빼므로 O 단위와 R0' 단위의 정규화 토큰열이 다르다(표본에서 본 차이).
+pub fn locked_hwpx_fixture() -> Vec<u8> {
+    lock_hwpx_paras(&hwpx_fixture(1), |i| i == 1)
+}
+
+/// 모든 문단이 잠긴 1쪽 hwpx. 잠기는 까닭은 `locked_hwpx_fixture`와 같다(모든 문단의 첫 `<hp:t>`).
+/// 첫 고침에서 보기만(`NOT_PRESERVABLE`)으로 바뀐다.
+pub fn all_locked_hwpx_fixture() -> Vec<u8> {
+    lock_hwpx_paras(&hwpx_fixture(1), |_| true)
+}
+
+/// 구역 0에서 `which(문단 번호)`인 최상위 문단의 첫 `<hp:t>`에 `charStyleIDRef="0"`을 붙인다.
+fn lock_hwpx_paras(o: &[u8], which: impl Fn(usize) -> bool) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+
+    use crate::preserve::hwpx::{section_paths, section_prefix, top_units};
+
+    let path = section_paths(o).expect("구역 경로").remove(0);
+    let mut z = zip::ZipArchive::new(Cursor::new(o)).expect("zip 열기");
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let name = z.by_index_raw(i).expect("항목").name().expect("이름").into_owned();
+        if name != path.trim_start_matches('/') {
+            w.raw_copy_file(z.by_index_raw(i).expect("항목")).expect("항목 옮기기");
+            continue;
+        }
+        let mut x = String::new();
+        z.by_index(i).expect("구역").read_to_string(&mut x).expect("구역 읽기");
+        let pfx = section_prefix(&x).expect("접두어");
+        let open = format!("<{pfx}:t>");
+        let units = top_units(&x, &pfx).expect("단위");
+        // 뒤에서부터 고쳐 앞 단위의 자리가 밀리지 않게 한다.
+        for (k, u) in units.iter().enumerate().rev() {
+            if !which(k) {
+                continue;
+            }
+            let at = u.start + x[u.clone()].find(&open).expect("문단의 글 조각");
+            x.replace_range(at..at + open.len(), &format!("<{pfx}:t charStyleIDRef=\"0\">"));
+        }
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        w.start_file(name, opts).expect("구역 쓰기");
+        w.write_all(x.as_bytes()).expect("구역 쓰기");
+    }
+    w.finish().expect("zip 쓰기").into_inner()
+}
+
 /// `object_fixture(ObjectKind::Table)`의 문단 2(글 "마바사아", 표가 글 처음)의 글자 2 자리에 각주를 더한 문서.
 /// 끝에 표가 있는 문단 1의 끝(4)부터 문단 3의 글자 1까지 지우면 경계의 표를 지켜야 하는데 사이 문단에
 /// 각주가 있어 고침이 거절된다(`EDIT_FAILED`, 문서 그대로. `tests/edit_body.rs`
@@ -312,9 +392,17 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// 브라우저 길 시험(e2e)만 쓰는 시험 문서를 더한다(`write_fixture_dir`의 목록과 수는 그대로 둔다).
 /// - `edit-objects.hwp`: `object_fixture(ObjectKind::Table)` — 표를 지키는 지우기 장면.
 /// - `edit-refuse.hwp`: `refuse_fixture()` — 고침 거절 알림 장면.
+/// - `edit-locked.hwp`·`edit-locked.hwpx`: 문단 1이 잠긴 문서 — 잠긴 부분 알림 장면.
+/// - `edit-all-locked.hwpx`: 문단이 모두 잠긴 문서 — 첫 고침에서 보기만으로 바뀌는 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
-    let files = [("edit-objects.hwp", object_fixture(ObjectKind::Table)), ("edit-refuse.hwp", refuse_fixture())];
+    let files = [
+        ("edit-objects.hwp", object_fixture(ObjectKind::Table)),
+        ("edit-refuse.hwp", refuse_fixture()),
+        ("edit-locked.hwp", locked_hwp_fixture()),
+        ("edit-locked.hwpx", locked_hwpx_fixture()),
+        ("edit-all-locked.hwpx", all_locked_hwpx_fixture()),
+    ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
         let path = dir.join(name);

@@ -12,7 +12,7 @@ use std::time::Duration;
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{hwpx_fixture, write_fixture_dir};
+use bitgeul_core::testkit::{all_locked_hwpx_fixture, hwpx_fixture, locked_hwpx_fixture, write_fixture_dir};
 use serde_json::{json, Value};
 
 const SETTLE: Duration = Duration::from_secs(20);
@@ -26,6 +26,9 @@ fn root() -> &'static Path {
         write_fixture_dir(&dir).unwrap();
         // 같은 파일을 가리키는 폴더 안 링크, 폴더 밖 파일, 밖을 가리키는 링크들.
         std::fs::write(dir.join("slow.hwpx"), hwpx_fixture(1)).unwrap();
+        // 문단 1이 잠긴 hwpx, 문단이 모두 잠긴 hwpx(첫 고침에서 보기만으로 바뀜).
+        std::fs::write(dir.join("locked.hwpx"), locked_hwpx_fixture()).unwrap();
+        std::fs::write(dir.join("all-locked.hwpx"), all_locked_hwpx_fixture()).unwrap();
         let outside = dir
             .parent()
             .unwrap()
@@ -218,7 +221,7 @@ fn open_then_pages_then_svg() {
             "state": "ready",
             "pageCount": 4,
             "revision": 0,
-            "editable": { "editable": false, "reason": "HWPX_NOT_READY" },
+            "editable": { "editable": true, "reason": null },
             "save": { "state": "saved" },
             "originalKept": false,
         }));
@@ -415,7 +418,7 @@ fn slow_open_becomes_ready_after_release() {
             "state": "ready",
             "pageCount": 1,
             "revision": 0,
-            "editable": { "editable": false, "reason": "HWPX_NOT_READY" },
+            "editable": { "editable": true, "reason": null },
             "save": { "state": "saved" },
             "originalKept": false,
         }));
@@ -481,12 +484,28 @@ fn doc_edit_roundtrip() {
 #[test]
 fn doc_edit_refusals() {
     let c = core();
-    let x = open(&c, "four-pages.hwpx");
-    settled(&c, &x.doc_id);
     let cmd = json!({ "kind": "SplitParagraph", "at": body(0, 0) });
+    // 잠긴 문단: PART_LOCKED, 문서와 상태는 그대로.
+    let l = open(&c, "locked.hwpx");
+    settled(&c, &l.doc_id);
+    let locked = json!({ "kind": "InsertText", "at": body(1, 0), "text": "가" });
+    let e = err(&c, "doc_edit", json!({ "docId": l.doc_id, "cmds": [locked] }));
+    assert_eq!(e.code, ErrorCode::PartLocked);
+    assert_eq!(e.message, "이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.");
+    let v = ok(&c, "doc_status", json!({ "docId": l.doc_id }));
+    assert_eq!(v["status"]["revision"], 0);
+    assert_eq!(v["status"]["editable"], json!({ "editable": true, "reason": null }));
+    // 문단이 모두 잠긴 문서: 첫 고침에서 보기만으로 바뀌고 NOT_EDITABLE. 상태도 곧바로 따른다.
+    let x = open(&c, "all-locked.hwpx");
+    settled(&c, &x.doc_id);
     let e = err(&c, "doc_edit", json!({ "docId": x.doc_id, "cmds": [cmd.clone()] }));
     assert_eq!(e.code, ErrorCode::NotEditable);
     assert_eq!(e.message, "이 문서는 아직 고칠 수 없습니다.");
+    let v = ok(&c, "doc_status", json!({ "docId": x.doc_id }));
+    assert_eq!(v["status"]["editable"], json!({ "editable": false, "reason": "NOT_PRESERVABLE" }));
+    assert_eq!(v["status"]["revision"], 0);
+    let e = err(&c, "doc_edit", json!({ "docId": x.doc_id, "cmds": [cmd.clone()] }));
+    assert_eq!(e.code, ErrorCode::NotEditable);
     assert_eq!(
         err(&c, "doc_edit", json!({ "docId": "d999", "cmds": [cmd.clone()] })).code,
         ErrorCode::UnknownDoc

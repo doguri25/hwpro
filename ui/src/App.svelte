@@ -157,8 +157,15 @@
     }
   }
 
-  function onEditRejected(e: BackendError) {
+  async function onEditRejected(docId: string, e: BackendError) {
     say(e.message, 5000);
+    // 첫 고침에서 보기만으로 바뀌었을 수 있다(NOT_EDITABLE): 탭 상태를 다시 물어 알약·편집 세션이 따르게 한다.
+    await store.editRejected(docId, e.code);
+    // 보기만으로 바뀌었으면 그 이유를 알린다("아직 고칠 수 없습니다"보다 까닭이 드러나게).
+    const st = store.tabs.find((t) => t.docId === docId)?.status;
+    if (e.code === 'NOT_EDITABLE' && st?.state === 'ready' && !st.editable.editable && st.editable.reason) {
+      say(NOT_EDITABLE_TEXT[st.editable.reason], 5000);
+    }
   }
 
   // 저장 상태가 문제·저장할 곳 필요로 바뀌면 보이지 않는 알림 영역에 한 번 읽히게 한다.
@@ -367,7 +374,7 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} onEdited={(rev) => store.markEdited(tab.docId, rev)} {onEditRejected} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} onEdited={(rev) => store.markEdited(tab.docId, rev)} onEditRejected={(e) => void onEditRejected(tab.docId, e)} />
       {/key}
       <InputBar bind:value={barText} onsubmit={onbar} />
     {/if}

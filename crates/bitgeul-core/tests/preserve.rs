@@ -20,7 +20,7 @@ use bitgeul_core::preserve::{
     PreserveOptions, VerifyFailure,
 };
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{edit_fixture, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, locked_hwp_fixture, EditFixture};
 
 // ---- 도구 ----
 
@@ -490,6 +490,7 @@ fn compressed_original_stays_compressed() {
 fn clean_units_take_original_bytes_even_when_o_differs_from_r0() {
     let fixture = plain_fixture(2);
     let mut e = open(&fixture);
+    e.keep_r0_for_test();
     e.apply(&[insert(pos(5, 0), "가")], 0).unwrap();
     let r0 = e.r0_for_test().expect("R0'").to_vec();
     let snap = e.export_for_save().unwrap();
@@ -686,4 +687,82 @@ fn precheck_agrees_with_merge_on_view_text() {
     assert_eq!(bitgeul_core::preserve::precheck(BaseFormat::Hwp, &with_view), Err(PreserveError::Unsupported));
     let no_body = rebuild(&o, &[("/BodyText/Section0", None)]);
     assert!(matches!(bitgeul_core::preserve::precheck(BaseFormat::Hwp, &no_body), Err(PreserveError::Parse(_))));
+}
+
+// ---- 잠긴 단위(T10b) ----
+
+fn para_texts(e: &DocEngine) -> Vec<String> {
+    e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.text.clone()).collect()
+}
+
+fn locked_code(e: &mut DocEngine, cmds: &[EditCmd]) -> ErrorCode {
+    let (rev, before) = (e.revision(), para_texts(e));
+    let err = e.apply(cmds, 0).expect_err("잠긴 문단은 고칠 수 없다");
+    assert_eq!(e.revision(), rev, "{cmds:?}: 문서는 그대로");
+    assert_eq!(para_texts(e), before, "{cmds:?}: 글은 그대로");
+    err.code
+}
+
+/// 문단 1이 잠긴 hwp: 그 문단을 건드리는 명령은 모두 `PART_LOCKED`, 다른 문단은 고쳐지고 저장에서 잠긴 단위는 O 바이트.
+#[test]
+fn locked_hwp_paragraph_is_refused_and_kept() {
+    let o = locked_hwp_fixture();
+    let mut e = open(&o);
+    assert!(e.editability().editable);
+    assert!(e.base_for_test().is_none(), "기준은 첫 고침 때 만든다");
+    for cmds in [
+        vec![insert(pos(1, 0), "가")],
+        vec![split(pos(1, 2))],
+        vec![join(pos(1, 0))],
+        vec![join(pos(2, 0))],
+        vec![delete(pos(0, 1), pos(2, 1))],
+        vec![delete(pos(1, 0), pos(1, 2))],
+        // 둘째 명령에서 걸리면 첫 명령도 되돌린다.
+        vec![insert(pos(0, 0), "앞"), insert(pos(1, 0), "가")],
+    ] {
+        assert_eq!(locked_code(&mut e, &cmds), ErrorCode::PartLocked, "{cmds:?}");
+    }
+    let base = e.base_for_test().expect("기준");
+    assert_eq!(base.locked[0].iter().filter(|l| **l).count(), 1);
+    assert!(base.locked[0][1]);
+    // 조합도 막는다.
+    assert_eq!(e.compose(&pos(1, 0), "가").unwrap_err().code, ErrorCode::PartLocked);
+    assert!(!e.is_composing());
+
+    // 다른 문단은 된다. 문단 0 끝에서 나누면 새 문단(지도 None)은 고칠 수 있고, 잠긴 문단은 2로 밀린다.
+    e.apply(&[insert(pos(0, 0), "앞")], 0).unwrap();
+    let len0 = para_texts(&e)[0].chars().count() as u32;
+    e.apply(&[split(pos(0, len0))], 0).unwrap();
+    e.apply(&[insert(pos(1, 0), "새 문단")], 0).unwrap();
+    assert_eq!(locked_code(&mut e, &[insert(pos(2, 0), "가")]), ErrorCode::PartLocked);
+    e.apply(&[insert(pos(3, 0), "뒤")], 0).unwrap();
+    // 되돌리기·다시 하기는 막지 않는다.
+    e.undo(10_000).unwrap().expect("되돌림");
+    e.redo(20_000).unwrap().expect("다시 함");
+
+    let (snap, out, _) = save(&mut e);
+    verify_ok(&snap, &out);
+    let (ou, xu) = (section_units(&o, 0), section_units(&out, 0));
+    // 잠긴 단위는 O 바이트(위 문단이 늘어 줄 배치만 R1 것을 이식할 수 있다).
+    assert!(same_outside_layout(&xu[2], &ou[1]), "잠긴 단위는 O 바이트 그대로");
+    assert!(DocEngine::open(&out).is_ok());
+}
+
+/// 저장 병합의 이중 안전: 잠김 검사를 건너뛰어 잠긴 문단을 고치면 병합이 `Locked`로 거절한다.
+#[test]
+fn locked_hwp_unit_rewrite_is_refused_by_merge() {
+    let o = locked_hwp_fixture();
+    let mut e = open(&o);
+    e.force_skip_locks_for_test();
+    e.apply(&[insert(pos(1, 0), "가")], 0).unwrap();
+    let snap = e.export_for_save().unwrap();
+    let got = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
+    assert_eq!(got.unwrap_err(), PreserveError::Locked { section: 0 });
+    // 잠긴 문단을 지워도(빠진 O 단위) 거절한다.
+    let mut e = open(&o);
+    e.force_skip_locks_for_test();
+    e.apply(&[join(pos(2, 0)), join(pos(1, 0))], 0).unwrap();
+    let snap = e.export_for_save().unwrap();
+    let got = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
+    assert_eq!(got.unwrap_err(), PreserveError::Locked { section: 0 });
 }

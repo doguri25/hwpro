@@ -36,7 +36,7 @@ pub use journal::{EditJournal, JournalSnapshot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
-use crate::preserve::{self, BaseFormat, PreserveError};
+use crate::preserve::{self, BaseFormat, PreserveBase, PreserveError};
 use crate::protocol::{
     Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     TextPos,
@@ -49,8 +49,8 @@ pub const ALLOW_DISTRIBUTION_VIEW: bool = false;
 /// 쪽 SVG 하나의 상한(32MiB). 넘으면 캐시에 넣지 않고 `RenderFailed`(정할 것 C7, 표본 최대 24.6MB).
 pub const MAX_PAGE_SVG_BYTES: usize = 32 * 1024 * 1024;
 
-/// hwpx 문서를 고칠 수 있는가. T10이 보존 저장 관문을 통과하면 true로 바꾼다.
-pub const HWPX_EDITABLE: bool = false;
+/// hwpx 문서를 고칠 수 있는가(T10b에서 켬). 끄면 hwpx는 다시 `HWPX_NOT_READY`로 보기만 된다(끄는 스위치).
+pub const HWPX_EDITABLE: bool = true;
 
 pub struct DocEngine {
     core: DocumentCore,
@@ -67,10 +67,14 @@ pub struct DocEngine {
     /// 수정 번호. 열 때 0, 문서가 바뀔 때마다 +1(`after_change`).
     revision: u64,
     journal: EditJournal,
-    /// 원본 기준 R0' 바이트. 첫 변경 직전에 만들고, 첫 저장(T7)이 `PreserveBase`로 바꾸며 가져간다.
+    /// 시험용: 기준을 만들 때 쓴 R0' 바이트(`keep_r0_for_test`를 불렀을 때만 남긴다. 제품에서는 늘 버린다).
+    #[cfg(feature = "testkit")]
     r0: Option<Vec<u8>>,
-    /// R0'를 이미 만들었는가(`r0`를 저장이 가져간 뒤에도 true로 남아 다시 만들지 않는다).
-    r0_captured: bool,
+    #[cfg(feature = "testkit")]
+    keep_r0: bool,
+    /// 시험용: 잠김 검사를 건너뛴다(저장 병합의 이중 안전을 시험한다).
+    #[cfg(feature = "testkit")]
+    skip_locks: bool,
     history: history::UndoStack,
     composition: Option<compose::Composition>,
     save_slot: save::SaveSlot,
@@ -131,8 +135,12 @@ impl DocEngine {
             original: bytes,
             revision: 0,
             journal: EditJournal::new(section_count),
+            #[cfg(feature = "testkit")]
             r0: None,
-            r0_captured: false,
+            #[cfg(feature = "testkit")]
+            keep_r0: false,
+            #[cfg(feature = "testkit")]
+            skip_locks: false,
             history: history::UndoStack::default(),
             composition: None,
             save_slot: save::SaveSlot::default(),
@@ -251,8 +259,9 @@ impl DocEngine {
     /// 편집 요청 하나를 rhwp 배치 하나로 실행한다(계획서 "편집 모형").
     ///
     /// 순서: 고칠 수 있는지 → 조합 칸 비우기 → 문서를 보지 않는 검사(모든 명령) + 첫 명령 위치 검사 →
-    /// (모두 할 일 없는 명령이면 여기서 그대로 답함) → R0' 없으면 만들기 → `begin_batch` →
-    /// 명령마다 [위치 검사(둘째부터) → 실행] → `end_batch` → 되돌리기 기록 → `after_change` → 결과 커서.
+    /// (모두 할 일 없는 명령이면 여기서 그대로 답함) → 병합 기준 없으면 만들기(`ensure_base`) → `begin_batch` →
+    /// 명령마다 [위치 검사(둘째부터) → 잠김 검사 → 실행] → `end_batch` → 되돌리기 기록 → `after_change` → 결과 커서.
+    /// 잠긴 문단을 건드리는 명령은 `PART_LOCKED`(중간이면 앞 명령을 되돌린다).
     /// 뒤 명령의 위치는 앞 명령 결과 위에서 해석되므로 둘째 명령부터는 실행 직전에 검사한다.
     /// 중간에 실패하면 실행한 명령을 거꾸로 되돌리고 `end_batch` 뒤 그 오류(`BAD_POSITION`·`EDIT_FAILED`)로 답한다.
     /// 결과의 `doc_id`는 비어 있다(문서 관리자가 채운다).
@@ -273,7 +282,7 @@ impl DocEngine {
             let last = edit::start_pos(cmds.last().unwrap_or(first)).clone();
             return Ok(self.edit_result(last));
         }
-        self.ensure_r0()?;
+        let base = self.ensure_base()?;
 
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
@@ -285,7 +294,7 @@ impl DocEngine {
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
         for (i, cmd) in cmds.iter().enumerate() {
-            match self.exec_one(i, cmd) {
+            match self.exec_one(i, cmd, &base) {
                 Ok(applied) => {
                     caret = applied.caret.clone();
                     if !edit::is_noop(&applied.forward) {
@@ -320,11 +329,12 @@ impl DocEngine {
         Ok(self.edit_result(caret))
     }
 
-    /// 요청 안의 명령 하나: 위치 검사(둘째부터) → (시험 고리) → 실행.
-    fn exec_one(&mut self, index: usize, cmd: &EditCmd) -> Result<Applied, EngineError> {
+    /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
+    fn exec_one(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Applied, EngineError> {
         if index > 0 {
             edit::validate(&self.core, cmd)?;
         }
+        self.check_locks(base, cmd)?;
         #[cfg(feature = "testkit")]
         if let Some(n) = self.fail_after {
             if index >= n {
@@ -414,11 +424,78 @@ impl DocEngine {
         }
     }
 
-    /// R0'가 없으면 지금(문서를 바꾸기 직전) 만든다. 한 번만.
-    pub(crate) fn ensure_r0(&mut self) -> Result<(), EngineError> {
-        if !self.r0_captured {
-            self.r0 = Some(base::capture_r0(&mut self.core, self.format)?);
-            self.r0_captured = true;
+    /// 병합 기준이 없으면 지금(문서를 바꾸기 직전) R0'를 만들어 O와 함께 기준(`PreserveBase`)을 만들고
+    /// R0' 바이트는 버린다. 한 번만. 기준을 만들 수 없거나 문단이 모두 잠겼으면 이 문서를 보기만
+    /// (`NOT_PRESERVABLE`)으로 바꾸고 `NOT_EDITABLE`로 답한다(문서는 그대로다).
+    pub(crate) fn ensure_base(&mut self) -> Result<Arc<PreserveBase>, EngineError> {
+        let built = match self.save_slot.base() {
+            Some(b) => Ok(b),
+            None => self.build_base().map(Arc::new),
+        };
+        #[cfg(feature = "testkit")]
+        let usable = |b: &PreserveBase| self.skip_locks || !b.all_locked();
+        #[cfg(not(feature = "testkit"))]
+        let usable = |b: &PreserveBase| !b.all_locked();
+        match built {
+            Ok(b) if usable(&b) => {
+                self.save_slot.set_base(b.clone());
+                Ok(b)
+            }
+            Ok(_) => Err(self.not_preservable("문단이 모두 잠김")),
+            Err(e) => Err(self.not_preservable(&e.detail)),
+        }
+    }
+
+    /// 이 문서를 보기만으로 바꾸고 `NOT_EDITABLE` 오류를 돌려준다.
+    fn not_preservable(&mut self, why: &str) -> EngineError {
+        eprintln!("빛글: 원본 보존 기준을 쓸 수 없어 보기만으로 바꿈: {why}");
+        self.editability = Editability { editable: false, reason: Some(NotEditableReason::NotPreservable) };
+        EngineError::not_editable()
+    }
+
+    /// R0'를 만들고(`base::capture_r0`) O와 함께 기준을 만든다. 상태는 바꾸지 않는다(시험용 R0' 보관 말고).
+    pub(crate) fn build_base(&mut self) -> Result<PreserveBase, EngineError> {
+        let base_format = match self.format {
+            DocFormat::Hwp => BaseFormat::Hwp,
+            DocFormat::Hwpx => BaseFormat::Hwpx,
+            DocFormat::Hwp3 | DocFormat::Hml => return Err(EngineError::not_editable()),
+        };
+        let r0 = base::capture_r0(&mut self.core, self.format)?;
+        let built = PreserveBase::capture(base_format, self.original.clone(), &r0)
+            .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
+        #[cfg(feature = "testkit")]
+        if self.keep_r0 && self.r0.is_none() {
+            self.r0 = Some(r0);
+        }
+        built
+    }
+
+    /// 명령이 건드리는 최상위 문단이 원본의 잠긴 단위면 `PART_LOCKED`. 편집 지도로 원본 번호를 찾는다
+    /// (새 문단은 막지 않는다). 할 일 없는 명령은 보지 않는다.
+    pub(crate) fn check_locks(&self, base: &PreserveBase, cmd: &EditCmd) -> Result<(), EngineError> {
+        if edit::is_noop(cmd) {
+            return Ok(());
+        }
+        #[cfg(feature = "testkit")]
+        if self.skip_locks {
+            return Ok(());
+        }
+        let (section, paras) = touched_paras(cmd);
+        let map = self.journal.section(section);
+        for p in paras {
+            let orig = match map {
+                None => Some(p),
+                Some(m) => match m.get(p as usize) {
+                    Some(o) => *o,
+                    // 지도 밖 번호는 어느 단위인지 모른다: 잠긴 것으로 본다.
+                    None => return Err(EngineError::part_locked(section, p)),
+                },
+            };
+            if let Some(o) = orig {
+                if base.is_locked(section, o) {
+                    return Err(EngineError::part_locked(section, o));
+                }
+            }
         }
         Ok(())
     }
@@ -455,11 +532,41 @@ impl DocEngine {
         &self.core
     }
 
-    /// 시험용: 만들어 둔 R0' 바이트.
+    /// 시험용: 기준을 만들 때 쓴 R0' 바이트(`keep_r0_for_test`를 먼저 불렀을 때만).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub fn r0_for_test(&self) -> Option<&[u8]> {
         self.r0.as_deref()
+    }
+
+    /// 시험용: 기준을 만들 때 R0' 바이트를 버리지 않고 남긴다(`r0_for_test`).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn keep_r0_for_test(&mut self) {
+        self.keep_r0 = true;
+    }
+
+    /// 시험용: 잠김 검사(와 문단이 모두 잠겼을 때 보기만으로 바꾸기)를 건너뛴다(저장 병합이 잠긴 단위를
+    /// 거절하는지 시험한다).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn force_skip_locks_for_test(&mut self) {
+        self.skip_locks = true;
+    }
+
+    /// 시험용: 첫 고침 때와 같이 병합 기준을 만든다(`ensure_base`, 실패하면 보기만으로 바뀐다). 관문·측정이 쓴다.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn ensure_base_for_test(&mut self) -> Result<Arc<PreserveBase>, EngineError> {
+        self.ensure_editable()?;
+        self.ensure_base()
+    }
+
+    /// 시험용: 만들어 둔 병합 기준.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn base_for_test(&self) -> Option<Arc<PreserveBase>> {
+        self.save_slot.base()
     }
 
     /// 시험용: 고칠 수 있음으로 바꾼다(`HWPX_EDITABLE`이 false일 때 hwpx 보존 저장 시험·관문이 쓴다).
@@ -488,6 +595,22 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn after_change_for_test(&mut self) {
         self.after_change();
+    }
+}
+
+/// 명령이 건드리는 (구역, 최상위 문단들). 칸 안이면 그 칸을 품은 최상위 문단 하나.
+/// 넣기·나누기: 그 문단. 범위 지우기: 처음부터 끝 문단까지. 앞과 합치기: 그 문단과 앞 문단.
+fn touched_paras(cmd: &EditCmd) -> (u32, Vec<u32>) {
+    match cmd {
+        EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } => (at.section, vec![at.para]),
+        EditCmd::DeleteRange { from, to } if from.cell.is_empty() => {
+            (from.section, (from.para..=to.para.max(from.para)).collect())
+        }
+        EditCmd::DeleteRange { from, .. } => (from.section, vec![from.para]),
+        EditCmd::JoinWithPrevious { at } if at.cell.is_empty() && at.para > 0 => {
+            (at.section, vec![at.para - 1, at.para])
+        }
+        EditCmd::JoinWithPrevious { at } => (at.section, vec![at.para]),
     }
 }
 
