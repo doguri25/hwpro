@@ -459,10 +459,10 @@ describe('모양 계약', () => {
     expect(ERROR_CODES.slice(-5)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
-  test('가짜 백엔드의 새 메서드는 NOT_READY만 낸다', async () => {
+  test('가짜 백엔드의 새 메서드는 없는 문서에 UNKNOWN_DOC을 낸다(T9가 NOT_READY 자리를 채웠다)', async () => {
     const b = new FakeBackend();
-    await expect(b.docFormat('d1', P, P)).rejects.toMatchObject({ code: 'NOT_READY' });
-    await expect(b.docCatalog('d1')).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.docFormat('d1', P, P)).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    await expect(b.docCatalog('d1')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
   });
 
   test('docFormat·docCatalog는 doc_format·doc_catalog로 보낸다', async () => {

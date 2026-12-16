@@ -17,7 +17,7 @@ const items: ToolItem[] = [
   { id: 'd', label: '지우기', danger: true },
 ];
 
-function setup() {
+function setup(extra: Record<string, unknown> = {}) {
   const picks: string[] = [];
   let exits = 0;
   const target = document.createElement('div');
@@ -31,13 +31,14 @@ function setup() {
       items,
       onpick: (id: string) => picks.push(id),
       onexit: () => exits++,
+      ...extra,
     },
   });
   flushSync();
   cleanup.push(() => void unmount(comp));
   const bar = target.querySelector('[role="toolbar"]') as HTMLElement;
   const btns = [...bar.querySelectorAll('button')] as HTMLButtonElement[];
-  return { comp: comp as unknown as { focusFirst(): void }, bar, btns, picks, exits: () => exits };
+  return { comp: comp as unknown as { focusFirst(): void; focusSub(): void; focusItem(id: string): void }, bar, btns, picks, exits: () => exits };
 }
 const key = (el: Element, k: string) => {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
@@ -92,5 +93,88 @@ describe('ContextTool', () => {
     document.body.addEventListener('pointerdown', () => up++);
     bar.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     expect(up).toBe(0);
+  });
+});
+
+describe('ContextTool 둘째 줄·견본·섞임', () => {
+  const sub: ToolItem[] = [
+    { id: 's1', label: '검정', swatch: '#000000' },
+    { id: 's2', label: '빨강', swatch: '#ff0000' },
+    { id: 's3', label: '돌아가기' },
+  ];
+  const row = (bar: HTMLElement, n: number) => bar.querySelectorAll('[data-row]')[n] as HTMLElement;
+
+  test('mixed item gets aria-pressed mixed', () => {
+    const { btns } = setup({ items: [{ id: 'x', label: '굵게', pressed: false, mixed: true }, { id: 'y', label: '기울임' }] });
+    expect(btns[0].getAttribute('aria-pressed')).toBe('mixed');
+    expect(btns[1].getAttribute('aria-pressed')).toBeNull();
+  });
+
+  test('swatch is drawn as a dot with that color, hidden from readers', () => {
+    const { bar } = setup({ sub });
+    const dots = [...bar.querySelectorAll('.swatch')] as HTMLElement[];
+    expect(dots.length).toBe(2);
+    expect(dots[1].style.background).not.toBe('');
+    expect(dots[0].getAttribute('aria-hidden')).toBe('true');
+    expect(row(bar, 1).querySelectorAll('button').length).toBe(3);
+  });
+
+  test('arrow down enters sub row, up returns, arrows move inside, Enter picks sub item', () => {
+    const { comp, bar, picks, exits } = setup({ sub });
+    comp.focusFirst();
+    const main = [...row(bar, 0).querySelectorAll('button')] as HTMLButtonElement[];
+    const subs = [...row(bar, 1).querySelectorAll('button')] as HTMLButtonElement[];
+    key(main[0], 'ArrowDown');
+    expect(document.activeElement).toBe(subs[0]);
+    expect(bar.querySelectorAll('button[tabindex="0"]').length).toBe(1);
+    key(subs[0], 'ArrowRight');
+    expect(document.activeElement).toBe(subs[1]);
+    key(subs[1], 'End');
+    expect(document.activeElement).toBe(subs[2]);
+    key(subs[2], 'ArrowRight');
+    expect(document.activeElement).toBe(subs[0]);
+    key(subs[0], 'Enter');
+    expect(picks).toEqual(['s1']);
+    key(subs[0], 'ArrowUp');
+    expect(document.activeElement).toBe(main[0]);
+    key(main[0], 'ArrowDown');
+    key(subs[0], 'Escape');
+    expect(exits()).toBe(1);
+  });
+
+  test('arrow down without sub row does nothing', () => {
+    const { comp, btns } = setup();
+    comp.focusFirst();
+    key(btns[0], 'ArrowDown');
+    expect(document.activeElement).toBe(btns[0]);
+  });
+
+  test('focusSub and focusItem', () => {
+    const { comp, bar } = setup({ sub });
+    comp.focusSub();
+    expect(document.activeElement).toBe(row(bar, 1).querySelector('button'));
+    comp.focusItem('b');
+    expect(document.activeElement?.getAttribute('data-id')).toBe('b');
+  });
+
+  test('keepFocus: pointerdown default is prevented and the editing surface keeps focus', () => {
+    const surface = document.createElement('div');
+    surface.tabIndex = 0;
+    document.body.append(surface);
+    surface.focus();
+    const { btns, picks } = setup({ keepFocus: true });
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true });
+    btns[0].dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    btns[0].click();
+    expect(document.activeElement).toBe(surface);
+    expect(picks).toEqual(['a']);
+  });
+
+  test('without keepFocus pointerdown default is left alone', () => {
+    const { btns } = setup();
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true });
+    btns[0].dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { nextIndex, placeTool, type ToolItem } from './contextTool';
+import { nextIndex, nextIndex2, placeTool, type ToolItem } from './contextTool';
 
 const view = { left: 0, top: 100, width: 800, height: 600 };
 const tool = { width: 200, height: 36 };
@@ -34,5 +34,19 @@ describe('nextIndex', () => {
   test('stays when nothing is enabled or list is empty', () => {
     expect(nextIndex(items([true, true]), 1, 'ArrowRight')).toBe(1);
     expect(nextIndex([], 0, 'End')).toBe(0);
+  });
+});
+
+describe('nextIndex2', () => {
+  const sub = items([true, false, false]);
+  test('down enters the first enabled sub item, up returns to main', () => {
+    expect(nextIndex2(sub, { row: 0, i: 6, main: 6 }, 'ArrowDown')).toEqual({ row: 1, i: 1, main: 6 });
+    expect(nextIndex2(sub, { row: 1, i: 2, main: 6 }, 'ArrowUp')).toEqual({ row: 0, i: 6, main: 6 });
+  });
+  test('nowhere to go gives null', () => {
+    expect(nextIndex2([], { row: 0, i: 0, main: 0 }, 'ArrowDown')).toBeNull();
+    expect(nextIndex2(items([true, true]), { row: 0, i: 0, main: 0 }, 'ArrowDown')).toBeNull();
+    expect(nextIndex2(sub, { row: 1, i: 1, main: 0 }, 'ArrowDown')).toBeNull();
+    expect(nextIndex2(sub, { row: 0, i: 0, main: 0 }, 'ArrowUp')).toBeNull();
   });
 });

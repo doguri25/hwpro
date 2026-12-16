@@ -127,3 +127,16 @@ describe('keyAction: 찾기', () => {
     expect(keyAction(ev('f', { metaKey: true }), other)).toBeNull();
   });
 });
+
+describe('keyAction: 모양 단축키는 가로채지 않는다', () => {
+  test('Ctrl/Cmd+B·I·U, Ctrl+Shift+L/C/R/M, Alt+Shift+E 등은 null', () => {
+    for (const m of [mac, other]) {
+      const mod = m ? { metaKey: true } : { ctrlKey: true };
+      for (const k of ['b', 'i', 'u']) expect(keyAction(ev(k, mod), m)).toBeNull();
+      for (const k of ['L', 'C', 'R', 'M']) expect(keyAction(ev(k, { ...mod, shiftKey: true }), m)).toBeNull();
+      expect(keyAction(ev('E', { shiftKey: true }), m)).toBeNull();
+      expect(keyAction(ev('l'), m)).toBeNull();
+      expect(keyAction(ev('F6'), m)).toBeNull();
+    }
+  });
+});

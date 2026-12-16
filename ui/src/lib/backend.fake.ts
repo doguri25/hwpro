@@ -2,12 +2,23 @@
 import { BackendError, type AppBackend } from './backend';
 import {
   FIND_MAX_MATCHES,
+  FIXED_FONTS,
   FIND_QUERY_MAX_CHARS,
   FIND_RECTS_MAX,
   HU_PER_PX,
+  INDENT_MAX_HU,
+  LEVEL_MAX,
+  LINE_PCT_MAX,
+  MARGIN_MAX_HU,
   PICTURE_MAX_BYTES,
   PICTURE_MIN_PX,
   PICTURES_PAGES_MAX,
+  RATIO_MAX,
+  RATIO_MIN,
+  SIZE_MAX_HU,
+  SIZE_MIN_HU,
+  SPACING_MAX,
+  SPACING_MIN,
 } from './protocol';
 import type {
   AlterOp,
@@ -15,12 +26,16 @@ import type {
   Backend,
   Caret,
   CaretRect,
+  CharProps,
+  CharVals,
   CmdError,
   DocCatalog,
   DocId,
   ErrorCode,
   DocStatus,
   NotEditableReason,
+  ParaProps,
+  ParaVals,
   DocSummary,
   EditCmd,
   EditResult,
@@ -58,10 +73,33 @@ export interface FakeDoc {
   svg?: (page: number) => string;
 }
 
+/** 문단 하나의 모양. 값 객체는 바꾸지 않고 새로 만들어 갈아 끼운다(되돌리기 기록이 배열만 얕게 복사해 쓴다). */
+interface FakeParaShape {
+  /** 글자(스칼라)마다 하나. 길이는 문단 글자 수와 같다. */
+  chars: CharVals[];
+  /** 빈 문단·문단 끝에 새로 칠 글자가 물려받는 모양. */
+  tail: CharVals;
+  para: ParaVals;
+  style: number;
+}
+
+/** 문서마다 달라질 수 있는 목록 설정(시험 손잡이 `configureFormat`). */
+interface FormatCfg {
+  bullet: number | null;
+  numbering: number | null;
+  fontAddable: boolean;
+}
+
 /** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
 interface EditModel {
   /** 임시 글이 없는 문서. */
   paragraphs: string[];
+  /** 문단마다 글자·문단 모양과 스타일(`paragraphs`와 같은 길이). */
+  shapes: FakeParaShape[];
+  initialShapes: FakeParaShape[];
+  /** 문서 글꼴 표에 있는 이름. */
+  fonts: Set<string>;
+  cfg: FormatCfg;
   /** 문서 안의 그림(문서 순서). */
   pics: FakePic[];
   initial: string[];
@@ -95,6 +133,11 @@ interface FakePic {
 /** 한 번의 doc_edit가 적용되는 작업 사본. */
 interface Work {
   paras: string[];
+  shapes: FakeParaShape[];
+  fonts: Set<string>;
+  cfg: FormatCfg;
+  /** 잠겨서 건너뛴 문단 수(요청 전체). */
+  skipped: number;
   pics: FakePic[];
   picture: PicRef | null;
 }
@@ -104,6 +147,8 @@ interface Snapshot {
   after: string[];
   picsBefore: FakePic[];
   picsAfter: FakePic[];
+  shapesBefore: FakeParaShape[];
+  shapesAfter: FakeParaShape[];
   caretBefore: TextPos;
   caretAfter: TextPos;
 }
@@ -126,6 +171,41 @@ export const FAKE_MODEL = {
   originY: 72,
 } as const;
 
+/** 문서 한글 글꼴(카탈로그 글꼴 후보의 맨 앞). */
+const BASE_FONT = '함초롬바탕';
+const DEFAULT_CHAR: CharVals = {
+  font: BASE_FONT, size: 1000, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100,
+};
+const DEFAULT_PARA: ParaVals = {
+  align: 'justify', lineSpacing: { kind: 'percent', value: 160 }, indent: 0, marginLeft: 0, marginRight: 0,
+  spaceBefore: 0, spaceAfter: 0, head: 'none', level: 0,
+};
+/** 시험 문서의 문단 스타일 셋. 스타일을 입히면 문단 모양과 글자 크기·굵기가 이 값으로 바뀐다(머리 종류·수준은 그대로). */
+const STYLES: { id: number; name: string; para: ParaVals; size: number; bold: boolean }[] = [
+  { id: 0, name: '본문', para: DEFAULT_PARA, size: 1000, bold: false },
+  { id: 1, name: '제목 1', para: { ...DEFAULT_PARA, align: 'left', spaceBefore: 1000, spaceAfter: 500 }, size: 1600, bold: true },
+  { id: 2, name: '제목 2', para: { ...DEFAULT_PARA, align: 'left', spaceBefore: 500 }, size: 1300, bold: true },
+];
+const USED_COLORS_MAX = 4;
+const ALIGNS: ReadonlySet<string> = new Set(['left', 'center', 'right', 'justify', 'distribute', 'split']);
+const DEFAULT_CFG: FormatCfg = { bullet: 1, numbering: 1, fontAddable: true };
+
+const newShape = (n: number): FakeParaShape => ({
+  chars: Array.from({ length: n }, () => DEFAULT_CHAR), tail: DEFAULT_CHAR, para: DEFAULT_PARA, style: 0,
+});
+const cloneShapes = (s: FakeParaShape[]): FakeParaShape[] => s.map((x) => ({ ...x, chars: [...x.chars] }));
+const inRange = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+/** 값마다 모두 같으면 그 값, 다르면 null. */
+function mixOf<T extends object>(list: T[]): { [K in keyof T]: T[K] | null } {
+  const out: Record<string, unknown> = {};
+  const first = list[0];
+  for (const k of Object.keys(first) as (keyof T & string)[]) {
+    const a = JSON.stringify(first[k]);
+    out[k] = list.every((x) => JSON.stringify(x[k]) === a) ? first[k] : null;
+  }
+  return out as { [K in keyof T]: T[K] | null };
+}
+
 const cp = (s: string): string[] => Array.from(s);
 const cpLen = (s: string): number => cp(s).length;
 const at0 = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -143,6 +223,11 @@ const MESSAGES = {
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
   BAD_ARGS: '요청이 맞지 않습니다.',
   PART_LOCKED: '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.',
+  FONT_NOT_FOUND: '그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.',
+  FONT_NOT_ALLOWED: '이 문서에는 이 글꼴을 새로 넣을 수 없습니다. 문서에 있는 글꼴을 골라 주세요.',
+  NO_BULLET: '이 문서에는 글머리표 모양이 없습니다.',
+  NO_NUMBERING: '이 문서에는 번호 모양이 없습니다.',
+  STYLE_NOT_FOUND: '그런 스타일이 없습니다. 목록에서 골라 주세요.',
   PICTURE_FORMAT: '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.',
   PICTURE_TOO_LARGE: '그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.',
   PICTURE_UNRENDERABLE: '이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.',
@@ -292,6 +377,10 @@ export class FakeBackend implements AppBackend {
       startedAt: this.clock(),
       model: {
         paragraphs: [...initial],
+        shapes: initial.map((t) => newShape(cpLen(t))),
+        initialShapes: initial.map((t) => newShape(cpLen(t))),
+        fonts: new Set([BASE_FONT]),
+        cfg: { ...DEFAULT_CFG },
         pics: [],
         initial,
         revision: 0,
@@ -304,6 +393,40 @@ export class FakeBackend implements AppBackend {
     };
     this.entries.push(entry);
     return this.summary(entry, false);
+  }
+
+  /**
+   * 모양 시험용 문서: 첫 문단은 제목 1 스타일, 둘째 문단에 쓴 색 둘(#c00000·#0000ff), 넷째 문단은 잠김.
+   * 스타일 셋·글머리표·번호는 모든 편집 문서가 갖고 있다.
+   */
+  addFormatSample(name: string): DocSummary {
+    const doc = this.addEditable(name, [
+      '제목 문단', '본문 첫째 문단입니다. 색과 굵기를 시험합니다.', '둘째 본문 문단입니다.', '잠긴 문단입니다.', '마지막 문단입니다.',
+    ]);
+    const m = this.model(doc.docId);
+    const head = STYLES[1];
+    m.shapes[0] = {
+      chars: m.shapes[0].chars.map((c) => ({ ...c, size: head.size, bold: true })),
+      tail: { ...DEFAULT_CHAR, size: head.size, bold: true }, para: head.para, style: head.id,
+    };
+    const second = m.shapes[1].chars;
+    for (let i = 0; i < second.length; i++) {
+      if (i < 2) second[i] = { ...second[i], color: '#c00000' };
+      else if (i >= 5 && i < 7) second[i] = { ...second[i], color: '#0000ff' };
+    }
+    m.initialShapes = cloneShapes(m.shapes);
+    this.lockParagraph(doc.docId, 3);
+    return doc;
+  }
+
+  /** 글머리표·번호 모양 id(null이면 문서에 없음)와 새 글꼴 허용 여부를 바꾼다. */
+  configureFormat(docId: DocId, patch: Partial<FormatCfg>): void {
+    Object.assign(this.model(docId).cfg, patch);
+  }
+
+  /** 그 문단이 잠겼는가(`lockParagraph`). */
+  isLocked(docId: DocId, para: number): boolean {
+    return this.locked.get(docId)?.has(para) ?? false;
   }
 
   /** 문단 배열(임시 글 없음). 조합 중이면 임시 글이 들어간 지금 문서는 `textOf`. */
@@ -580,15 +703,19 @@ export class FakeBackend implements AppBackend {
     };
   }
 
-  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null): EditResult {
+  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null, skipped = 0): EditResult {
     m.revision++;
+    return this.result(e, m, caret, picture, skipped);
+  }
+
+  private result(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null, skipped: number): EditResult {
     return {
       docId: e.docId,
       revision: m.revision,
       caret: { pos: caret, rect: this.rectOf(caret) },
       pageCount: this.pagesOf(e).length,
       picture,
-      skipped: 0,
+      skipped,
     };
   }
 
@@ -690,6 +817,12 @@ export class FakeBackend implements AppBackend {
         paras[c.at.para] = ch.join('');
         const n = cpLen(c.text);
         const { para, offset } = c.at;
+        {
+          // 친 글은 앞 글자의 모양을 물려받는다(맨 앞이면 뒤 글자, 빈 문단이면 문단 끝 모양).
+          const sh = w.shapes[para];
+          const v = sh.chars[offset - 1] ?? sh.chars[offset] ?? sh.tail;
+          sh.chars.splice(offset, 0, ...Array.from({ length: n }, () => v));
+        }
         this.movePics(w, (p) => (p.para === para && p.offset >= offset ? { para, offset: p.offset + n } : { para: p.para, offset: p.offset }));
         return at0(c.at.para, c.at.offset + n);
       }
@@ -704,6 +837,7 @@ export class FakeBackend implements AppBackend {
           const ch = cp(paras[f.para]);
           ch.splice(f.offset, t.offset - f.offset);
           paras[f.para] = ch.join('');
+          w.shapes[f.para].chars.splice(f.offset, t.offset - f.offset);
           this.movePics(w, (p) => {
             if (p.para !== f.para || p.offset <= f.offset) return { para: p.para, offset: p.offset };
             if (p.offset < t.offset) return null;
@@ -714,6 +848,10 @@ export class FakeBackend implements AppBackend {
           const head = cp(paras[f.para]).slice(0, f.offset).join('');
           const tail = cp(paras[t.para]).slice(t.offset).join('');
           paras.splice(f.para, t.para - f.para + 1, head + tail);
+          const fs = w.shapes[f.para];
+          w.shapes.splice(f.para, t.para - f.para + 1, {
+            ...fs, chars: [...fs.chars.slice(0, f.offset), ...w.shapes[t.para].chars.slice(t.offset)],
+          });
           const gone = t.para - f.para;
           this.movePics(w, (p) => {
             if (p.para < f.para) return { para: p.para, offset: p.offset };
@@ -731,6 +869,10 @@ export class FakeBackend implements AppBackend {
         const ch = cp(paras[c.at.para]);
         paras.splice(c.at.para, 1, ch.slice(0, c.at.offset).join(''), ch.slice(c.at.offset).join(''));
         const { para, offset } = c.at;
+        {
+          const sh = w.shapes[para];
+          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset) });
+        }
         this.movePics(w, (p) => {
           if (p.para < para) return { para: p.para, offset: p.offset };
           if (p.para === para) return p.offset >= offset ? { para: para + 1, offset: p.offset - offset } : { para, offset: p.offset };
@@ -746,6 +888,10 @@ export class FakeBackend implements AppBackend {
         const prevLen = cpLen(paras[c.at.para - 1]);
         paras.splice(c.at.para - 1, 2, paras[c.at.para - 1] + paras[c.at.para]);
         const q = c.at.para;
+        {
+          const a = w.shapes[q - 1];
+          w.shapes.splice(q - 1, 2, { ...a, chars: [...a.chars, ...w.shapes[q].chars] });
+        }
         this.movePics(w, (p) => {
           if (p.para < q) return { para: p.para, offset: p.offset };
           if (p.para === q) return { para: q - 1, offset: p.offset + prevLen };
@@ -763,6 +909,11 @@ export class FakeBackend implements AppBackend {
         guard(c.start.para);
         ch.splice(c.start.offset, c.end.offset - c.start.offset, c.text);
         paras[c.start.para] = ch.join('');
+        {
+          const sh = w.shapes[c.start.para];
+          const v = sh.chars[c.start.offset] ?? sh.tail;
+          sh.chars.splice(c.start.offset, c.end.offset - c.start.offset, ...Array.from({ length: cpLen(c.text) }, () => v));
+        }
         const delta = cpLen(c.text) - (c.end.offset - c.start.offset);
         const { start, end } = c;
         this.movePics(w, (p) => {
@@ -825,12 +976,125 @@ export class FakeBackend implements AppBackend {
         w.pics.splice(i, 1);
         return at0(p.para, p.offset);
       }
-      // 모양 명령은 T9가 가짜 모양 모형으로 채운다. 그때까지는 핵심부의 컴파일 자리와 같이 거절한다.
       case 'FormatChars':
       case 'FormatParas':
       case 'ApplyStyle':
-        throw fail('BAD_POSITION');
+        return this.applyFormat(w, c, locks);
     }
+  }
+
+  /** 글자 모양 값 검사: 모두 비면 BAD_ARGS, 범위 밖도 BAD_ARGS. 글꼴은 문서 글꼴 표까지 본다. */
+  private checkCharProps(p: CharProps, w: Work): void {
+    const keys = (['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio'] as const).filter((k) => p[k] != null);
+    if (keys.length === 0) throw fail('BAD_ARGS');
+    if (p.size != null && !inRange(p.size, SIZE_MIN_HU, SIZE_MAX_HU)) throw fail('BAD_ARGS');
+    if (p.spacing != null && !inRange(p.spacing, SPACING_MIN, SPACING_MAX)) throw fail('BAD_ARGS');
+    if (p.ratio != null && !inRange(p.ratio, RATIO_MIN, RATIO_MAX)) throw fail('BAD_ARGS');
+    for (const k of ['bold', 'italic', 'underline'] as const) if (p[k] != null && typeof p[k] !== 'boolean') throw fail('BAD_ARGS');
+    if (p.color != null && !(typeof p.color === 'string' && /^#[0-9a-f]{6}$/.test(p.color))) throw fail('BAD_ARGS');
+    if (p.font != null) {
+      if (typeof p.font !== 'string' || p.font === '') throw fail('BAD_ARGS');
+      if (p.font !== BASE_FONT && !(FIXED_FONTS as readonly string[]).includes(p.font)) throw fail('FONT_NOT_FOUND');
+      if (!w.fonts.has(p.font)) {
+        if (!w.cfg.fontAddable) throw fail('FONT_NOT_ALLOWED');
+        w.fonts.add(p.font);
+      }
+    }
+  }
+
+  /** 문단 모양 값 검사. 글머리표·번호는 문서에 그 모양이 있어야 한다. */
+  private checkParaProps(p: ParaProps, w: Work): void {
+    const keys = (['align', 'lineSpacing', 'indent', 'marginLeft', 'marginRight', 'spaceBefore', 'spaceAfter', 'head'] as const).filter(
+      (k) => p[k] != null,
+    );
+    if (keys.length === 0) throw fail('BAD_ARGS');
+    if (p.align != null && !ALIGNS.has(p.align)) throw fail('BAD_ARGS');
+    const ls = p.lineSpacing;
+    if (ls != null) {
+      const ok = ls.kind === 'percent' ? inRange(ls.value, 0, LINE_PCT_MAX) : ls.kind === 'fixed' && inRange(ls.value, 0, SIZE_MAX_HU);
+      if (!ok) throw fail('BAD_ARGS');
+    }
+    if (p.indent != null && !inRange(p.indent, -INDENT_MAX_HU, INDENT_MAX_HU)) throw fail('BAD_ARGS');
+    for (const k of ['marginLeft', 'marginRight', 'spaceBefore', 'spaceAfter'] as const) {
+      if (p[k] != null && !inRange(p[k], 0, MARGIN_MAX_HU)) throw fail('BAD_ARGS');
+    }
+    const h = p.head;
+    if (h != null) {
+      if (h.kind === 'level') {
+        if (!inRange(h.value, 0, LEVEL_MAX - 1)) throw fail('BAD_ARGS');
+      } else if (h.kind === 'bullet' || h.kind === 'number') {
+        if (!inRange(h.value, 0, 0xffff)) throw fail('BAD_ARGS');
+        if (h.kind === 'bullet' && w.cfg.bullet === null) throw fail('NO_BULLET');
+        if (h.kind === 'number' && w.cfg.numbering === null) throw fail('NO_NUMBERING');
+      } else if (h.kind !== 'off') {
+        throw fail('BAD_ARGS');
+      }
+    }
+  }
+
+  /**
+   * 모양 명령 하나. 순서: 값 검사(BAD_ARGS·글꼴·목록·스타일 오류) → 범위 검사(BAD_POSITION) → 잠긴 문단 걸러 내기.
+   * 잠긴 문단은 빼고 실행하며 `w.skipped`에 센다. 열린 문단이 하나도 없으면 PART_LOCKED. 칠 곳이 없으면(빈 구간뿐) 아무것도 안 한다.
+   */
+  private applyFormat(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' }>, locks: Set<number> | undefined): TextPos {
+    if (c.kind === 'FormatChars') this.checkCharProps(c.props, w);
+    else if (c.kind === 'FormatParas') this.checkParaProps(c.props, w);
+    else if (!STYLES.some((x) => x.id === c.style)) throw fail('STYLE_NOT_FOUND');
+    this.checkPos(c.start, w.paras);
+    this.checkPos(c.end, w.paras);
+    const { start, end } = c;
+    if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
+    const caret = at0(end.para, end.offset);
+    const targets: { para: number; s: number; e: number }[] = [];
+    for (let p = start.para; p <= end.para; p++) {
+      const len = w.shapes[p].chars.length;
+      const s = p === start.para ? start.offset : 0;
+      const e = p === end.para ? end.offset : len;
+      if (c.kind === 'FormatChars') {
+        if (e > s) targets.push({ para: p, s, e });
+      } else {
+        targets.push({ para: p, s: 0, e: len });
+      }
+    }
+    if (targets.length === 0) return caret;
+    const open = targets.filter((t) => !locks?.has(t.para));
+    if (open.length === 0) throw fail('PART_LOCKED');
+    w.skipped += targets.length - open.length;
+    for (const t of open) {
+      const sh = w.shapes[t.para];
+      if (c.kind === 'FormatChars') {
+        const pr = c.props;
+        const next = (v: CharVals): CharVals => ({
+          font: pr.font ?? v.font, size: pr.size ?? v.size, bold: pr.bold ?? v.bold, italic: pr.italic ?? v.italic,
+          underline: pr.underline ?? v.underline, color: pr.color ?? v.color, spacing: pr.spacing ?? v.spacing, ratio: pr.ratio ?? v.ratio,
+        });
+        for (let i = t.s; i < t.e; i++) sh.chars[i] = next(sh.chars[i]);
+      } else if (c.kind === 'FormatParas') {
+        const pr = c.props;
+        const v = sh.para;
+        let head = v.head;
+        let level = v.level;
+        const h = pr.head;
+        if (h?.kind === 'off') head = 'none';
+        else if (h?.kind === 'bullet') head = 'bullet';
+        else if (h?.kind === 'number') head = 'number';
+        else if (h?.kind === 'level' && v.head !== 'none') level = h.value; // 머리가 없는 문단은 건너뛴다(세지 않는다)
+        sh.para = {
+          align: pr.align ?? v.align,
+          lineSpacing: pr.lineSpacing ? { kind: pr.lineSpacing.kind, value: pr.lineSpacing.value } : v.lineSpacing,
+          indent: pr.indent ?? v.indent, marginLeft: pr.marginLeft ?? v.marginLeft, marginRight: pr.marginRight ?? v.marginRight,
+          spaceBefore: pr.spaceBefore ?? v.spaceBefore, spaceAfter: pr.spaceAfter ?? v.spaceAfter, head, level,
+        };
+      } else if (sh.style !== c.style) {
+        const st = STYLES.find((x) => x.id === c.style)!;
+        const look = (v: CharVals): CharVals => ({ ...v, size: st.size, bold: st.bold });
+        sh.chars = sh.chars.map(look);
+        sh.tail = look(sh.tail);
+        sh.para = { ...st.para, head: sh.para.head, level: sh.para.level };
+        sh.style = st.id;
+      }
+    }
+    return caret;
   }
 
   /** 떠 있는 그림의 오프셋을 쪽 안으로 자른다(저장되는 값 자체를 맞춘다). */
@@ -883,22 +1147,34 @@ export class FakeBackend implements AppBackend {
         const code = this.pictureRejects.shift();
         if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
       }
-      const work: Work = { paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null };
+      const work: Work = {
+        paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null,
+        shapes: cloneShapes(m.shapes), fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
+      };
       let caret = at0(0, 0);
       const locks = this.locked.get(docId);
       const store = this.pictureStore.get(docId);
       for (const c of cmds) caret = this.applyCmd(work, c, locks, (name) => store?.get(name));
       // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
-      this.clearCompose(m);
+      const cleared = this.clearCompose(m);
+      m.fonts = work.fonts;
+      // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
+      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle');
+      if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics]) === JSON.stringify([m.paragraphs, m.shapes, m.pics])) {
+        if (cleared) m.revision++;
+        return this.result(e, m, caret, null, work.skipped);
+      }
       m.undo.push({
         before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
+        shapesBefore: m.shapes, shapesAfter: work.shapes,
         caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
       });
       m.redo = [];
       m.paragraphs = work.paras;
       m.pics = work.pics;
+      m.shapes = work.shapes;
       this.markPending(m);
-      return this.bump(e, m, caret, work.picture);
+      return this.bump(e, m, caret, work.picture, work.skipped);
     });
   }
 
@@ -913,6 +1189,7 @@ export class FakeBackend implements AppBackend {
       m.redo.push(snap);
       m.paragraphs = snap.before;
       m.pics = snap.picsBefore;
+      m.shapes = snap.shapesBefore;
       this.markPending(m);
       return this.bump(e, m, snap.caretBefore);
     });
@@ -929,6 +1206,7 @@ export class FakeBackend implements AppBackend {
       m.undo.push(snap);
       m.paragraphs = snap.after;
       m.pics = snap.picsAfter;
+      m.shapes = snap.shapesAfter;
       this.markPending(m);
       return this.bump(e, m, snap.caretAfter);
     });
@@ -1154,6 +1432,8 @@ export class FakeBackend implements AppBackend {
     if (!m.originalKept) throw fail('NO_ORIGINAL');
     // 같은 문서 번호로 원본을 다시 연다: 수정 번호는 0부터, 되돌리기 기록은 비운다.
     m.paragraphs = [...m.initial];
+    m.shapes = cloneShapes(m.initialShapes);
+    m.fonts = new Set([BASE_FONT]);
     m.pics = [];
     m.compose = null;
     m.undo = [];
@@ -1223,15 +1503,72 @@ export class FakeBackend implements AppBackend {
     });
   }
 
-  // ---- M3d 글자·문단 모양과 스타일: T9가 채운다. 그때까지는 NOT_READY만 낸다. ----
+  // ---- M3d 글자·문단 모양과 스타일 ----
+  // 질의는 보기 전용·편집 모형 없는 문서에도 답한다(값 보기). 그런 문서는 늘 locked다.
   async docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState> {
     this.record('doc_format', { docId, start, end });
-    throw fail('NOT_READY');
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const m = e.model;
+    if (!m) {
+      return {
+        docId, revision: 0, chars: { ...DEFAULT_CHAR }, charsFirst: { ...DEFAULT_CHAR }, paras: { ...DEFAULT_PARA },
+        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: true,
+      };
+    }
+    this.checkPos(start, m.paragraphs);
+    this.checkPos(end, m.paragraphs);
+    if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
+    const vals: CharVals[] = [];
+    for (let p = start.para; p <= end.para; p++) {
+      const sh = m.shapes[p];
+      const s = p === start.para ? start.offset : 0;
+      const t = p === end.para ? end.offset : sh.chars.length;
+      for (let i = s; i < t; i++) vals.push(sh.chars[i]);
+    }
+    if (vals.length === 0) {
+      // 빈 범위(커서)는 커서 앞 글자, 오프셋 0이면 그 글자다.
+      const sh = m.shapes[start.para];
+      vals.push(sh.chars[start.offset - 1] ?? sh.chars[start.offset] ?? sh.tail);
+    }
+    const shapes = m.shapes.slice(start.para, end.para + 1);
+    const locks = this.locked.get(docId);
+    const styles = new Set(shapes.map((x) => x.style));
+    return {
+      docId,
+      revision: m.revision,
+      chars: mixOf(vals),
+      charsFirst: { ...vals[0] },
+      paras: mixOf(shapes.map((x) => x.para)),
+      parasFirst: { ...shapes[0].para },
+      style: styles.size === 1 ? shapes[0].style : null,
+      locked: m.viewOnly !== undefined || shapes.every((_, i) => locks?.has(start.para + i)),
+    };
   }
 
   async docCatalog(docId: DocId): Promise<DocCatalog> {
     this.record('doc_catalog', { docId });
-    throw fail('NOT_READY');
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const m = e.model;
+    const counts = new Map<string, number>();
+    for (const sh of m?.shapes ?? []) {
+      for (const c of sh.chars) if (c.color !== DEFAULT_CHAR.color) counts.set(c.color, (counts.get(c.color) ?? 0) + 1);
+    }
+    const colors = [...counts].sort((x, y) => y[1] - x[1]).slice(0, USED_COLORS_MAX).map(([c]) => c);
+    const cfg = m?.cfg ?? DEFAULT_CFG;
+    return {
+      docId,
+      revision: m?.revision ?? 0,
+      styles: STYLES.map((x) => ({ id: x.id, name: x.name })),
+      fonts: [BASE_FONT, ...FIXED_FONTS.filter((f) => f !== BASE_FONT)],
+      colors,
+      bullet: cfg.bullet,
+      numbering: cfg.numbering,
+      fontAddable: cfg.fontAddable,
+    };
   }
 
   async pictureDialog(docId: DocId): Promise<PicPutResult> {
