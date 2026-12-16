@@ -6,6 +6,8 @@
 //! - 실행(`exec_targets`)은 이어진 문단 무리 하나를 한 번에 한다: 문서를 보는 검사(글꼴) → 문단마다
 //!   `ParaSave` 잡기 → 편집 지도 `touch` → rhwp 부르기(본문 `*_native`, 칸 `*_by_path`) → 잡아 둔 것과
 //!   견주어 `Executed`. rhwp 호출이 중간에 실패하면 이미 바꾼 문단을 되살리고 오류로 답한다.
+//! - 본문 문단 모양·스타일을 여러 문단에 줄 때는 문단마다 구역을 작은 창으로 줄여 rhwp를 부르고 무리 끝에 구역을
+//!   한 번만 다시 짠다(`Window`). rhwp 본문 문단 모양·스타일 호출은 배치 안에서도 문단마다 구역 전체를 다시 짠다.
 //! - 잠긴 문단은 `DocEngine`(engine/mod.rs `exec_format`)이 걸러 낸다. 걸러 낸 자리에서 무리가 끊기므로
 //!   열린 무리마다 `Applied` 하나다. 무리의 `forward`는 그 무리만 덮는 명령이어서 다시 하기(앞 명령을
 //!   다시 실행)도 잠긴 문단을 건드리지 않는다.
@@ -615,6 +617,210 @@ fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> 
     .map_err(rhwp_err("모양 입히기"))
 }
 
+/// 본문 문단 모양·스타일을 문단마다 부를 때 구역을 작은 창으로 줄여 부르는 길.
+///
+/// rhwp `apply_para_format_native`(document_core/commands/formatting.rs:1752)와 `apply_style_native`(같은 파일
+/// :2441)는 배치 안에서도 문단마다 `rebuild_section`(구역 전체 다시 짜기 + 쪽 나누기, queries/rendering.rs:9055)을
+/// 부른다. 그래서 N문단이면 구역 전체를 N번 다시 짠다. 창은 그 호출 동안 구역의 문단 목록을 그 호출이 모형 값을
+/// 정할 때 읽는 문단만으로 바꿔 끼워, 다시 짜기를 창 크기로 줄이고 명령 끝에 구역을 한 번 맞춘다(`finish`).
+///
+/// 창에 넣는 문단(rhwp 0.9.2 소스로 확인):
+/// - `0..=col`: 첫 단 정의를 가진 문단까지(`find_initial_column_def`가 앞에서부터 찾는다).
+/// - `lo..=k`: 대상 `i` 앞의 마지막 줄 있는 문단 `lo`(`recalculate_section_vpos`가 앞 문단으로 읽는 것)부터
+///   `i` 뒤 첫 줄 있는 문단 `k`까지.
+///
+/// 창 밖 뒤 문단의 세로 자리는 rhwp `recalculate_section_vpos`(renderer/composer/line_breaking.rs:7734)가
+/// 바뀌지 않은 문단에 하는 이어 밀기를 그대로 따라 한다(`carry_vpos`). `k` 다음부터는 앞 문단이 대상이 아니므로
+/// 그 갈래만 탄다. 창 안 호출의 스타일 다시 풀기(`rebuild_resolved_styles`)가 번호 문자열(`numbering_marker`)을
+/// 창만 보고 다시 매기므로 창 문단의 것은 호출 뒤 되돌려 놓는다(명령 끝 `finish`가 문서 전체로 다시 매긴다).
+///
+/// 창을 쓰지 않고 구역 그대로 부르는 경우:
+/// - 원고지 구역(`cell_grid`): `fit_body_paragraph`가 구역 모든 문단의 줄 간격을 맞춘다.
+/// - 스타일·머리 명령에서 대상 문단에 이미 머리(글머리표·번호·개요)가 있을 때: 스타일은 문서 전체에서 같은
+///   스타일 문단을 찾고(`find_reference_para_shape_for_style`, formatting.rs:2220), 번호 문자열은 앞 문단들의 머리
+///   바뀜을 따라 달라진다. 이때는 그때까지 창으로 바꾼 것을 먼저 구역 전체로 맞춘다.
+struct Window {
+    section: u32,
+    /// 창에 늘 넣는 앞 문단 수(`0..keep`).
+    keep: usize,
+    /// 창으로 부른 뒤 아직 구역 전체를 다시 맞추지 않았다.
+    dirty: bool,
+}
+
+/// 줄 한 개의 세로 전진량(rhwp `recalculate_section_vpos`의 `seg_advance`와 같은 셈).
+fn seg_advance(ls: &LineSeg) -> i32 {
+    let height = if ls.line_height > ls.text_height && ls.text_height > 0 { ls.text_height } else { ls.line_height };
+    height.saturating_add(ls.line_spacing)
+}
+
+fn seg_end(p: &Paragraph) -> Option<i32> {
+    p.line_segs.last().map(|ls| ls.vertical_pos.saturating_add(seg_advance(ls)))
+}
+
+/// rhwp `recalculate_section_vpos`가 대상도 대상 바로 뒤도 아닌 문단에 하는 일(리셋 감지, 줄 없는 문단 건너뛰기,
+/// 여러 쪽 문단의 첫 쪽만 밀기)을 `paras`에 이어 한다. 들어오는 상태는 바로 앞 줄 있는 문단을 처리한 뒤의 값이다:
+/// `next_vpos`(밀린 뒤 끝), `orig_prev_end`(밀리기 전 끝), `prev_delta`(그 문단의 꼬리 이동량).
+fn carry_vpos(paras: &mut [Paragraph], mut next_vpos: i32, mut orig_prev_end: Option<i32>, mut prev_delta: i32) {
+    let mut skipped_unlined = false;
+    for p in paras {
+        if prev_delta == 0 && !skipped_unlined && orig_prev_end == Some(next_vpos) {
+            // 더 밀 것이 없다(뒤 문단은 모두 이동량 0이 된다).
+            return;
+        }
+        let Some(first) = p.line_segs.first() else {
+            skipped_unlined = true;
+            continue;
+        };
+        let current_start = first.vertical_pos;
+        let is_original = first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
+        let is_reset = is_original && orig_prev_end.is_some_and(|bound| current_start < bound);
+        let delta = if is_reset {
+            0
+        } else if skipped_unlined {
+            orig_prev_end.map_or(0, |end| next_vpos - end)
+        } else {
+            prev_delta
+        };
+        let orig_end = seg_end(p);
+        let mut tail_delta = delta;
+        if delta != 0 {
+            let mut saved_line_end: Option<i32> = None;
+            for seg in &mut p.line_segs {
+                if is_original
+                    && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                    && saved_line_end.is_some_and(|end| seg.vertical_pos < end)
+                {
+                    tail_delta = 0;
+                    break;
+                }
+                saved_line_end = Some(seg.vertical_pos.saturating_add(seg_advance(seg)));
+                seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
+            }
+        }
+        if let Some(end) = orig_end {
+            next_vpos = end.saturating_add(tail_delta);
+        }
+        orig_prev_end = orig_end;
+        prev_delta = tail_delta;
+        skipped_unlined = false;
+    }
+}
+
+impl Window {
+    /// 본문 문단의 문단 모양·스타일 명령이고 원고지 구역이 아니면 창을 쓴다.
+    fn new(core: &DocumentCore, cmd: &EditCmd, first: &TextPos) -> Option<Window> {
+        if !style::format_window_enabled()
+            || !first.cell.is_empty()
+            || !matches!(cmd, EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. })
+        {
+            return None;
+        }
+        let sec = core.document().sections.get(first.section as usize)?;
+        if sec.section_def.cell_grid().is_some() {
+            return None;
+        }
+        let col = sec
+            .paragraphs
+            .iter()
+            .position(|p| p.controls.iter().any(|c| matches!(c, Control::ColumnDef(_))))
+            .unwrap_or(0);
+        Some(Window { section: first.section, keep: col + 1, dirty: false })
+    }
+
+    /// 이 문단은 구역 그대로 불러야 하는가(머리 있는 문단에 스타일·머리 명령).
+    fn needs_full(core: &DocumentCore, cmd: &EditCmd, p: &Paragraph) -> bool {
+        let head_cmd = match cmd {
+            EditCmd::ApplyStyle { .. } => true,
+            EditCmd::FormatParas { props, .. } => props.head.is_some(),
+            _ => true,
+        };
+        head_cmd
+            && core
+                .document()
+                .doc_info
+                .para_shapes
+                .get(usize::from(p.para_shape_id))
+                .is_none_or(|s| s.head_type != rhwp::model::style::HeadType::None)
+    }
+
+    /// 지금까지 창으로 바꾼 것을 구역 전체로 다시 맞춘다(스타일 풀기·번호 문자열·문단 조합, 쪽 나누기는 배치 끝).
+    fn settle(&mut self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        if self.dirty {
+            self.dirty = false;
+            core.refresh_section_native(self.section as usize).map_err(rhwp_err("모양 입히기: 구역 다시 맞추기"))?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        self.settle(core)
+    }
+
+    /// 본문 문단 `t` 하나에 명령을 입힌다(창 또는 구역 그대로).
+    fn apply(&mut self, core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> Result<(), EngineError> {
+        let (s, i) = (self.section as usize, t.pos.para as usize);
+        let sec = core.document().sections.get(s).ok_or_else(EngineError::bad_position)?;
+        let p = sec.paragraphs.get(i).ok_or_else(EngineError::bad_position)?;
+        if Self::needs_full(core, cmd, p) {
+            self.settle(core)?;
+            return apply_one(core, cmd, t, json);
+        }
+        let lined = |p: &Paragraph| !p.line_segs.is_empty();
+        let n = sec.paragraphs.len();
+        let lo = sec.paragraphs[..i].iter().rposition(lined).unwrap_or(i);
+        let k = sec.paragraphs[i + 1..].iter().position(lined).map(|d| i + 1 + d);
+        let hi = k.map_or(n, |k| k + 1);
+        // 창 문단 번호(구역 차례). 앞 `keep`개와 `lo..hi`가 겹치면 이어 붙인다.
+        let slots: Vec<usize> = if lo <= self.keep { (0..hi).collect() } else { (0..self.keep).chain(lo..hi).collect() };
+        let i_w = slots.iter().position(|&x| x == i).ok_or_else(EngineError::bad_position)?;
+        let k_before = k.and_then(|k| {
+            let p = &sec.paragraphs[k];
+            Some((seg_end(p)?, p.line_segs.last()?.vertical_pos, p.line_segs.len()))
+        });
+
+        // 창으로 바꿔 끼운다: 구역 문단 목록을 통째로 꺼내 창 문단만 옮겨 담는다(나머지 자리는 빈 문단).
+        let doc = core.document_mut();
+        let section = doc.sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
+        let mut all = std::mem::take(&mut section.paragraphs);
+        let window: Vec<Paragraph> = slots.iter().map(|&x| std::mem::take(&mut all[x])).collect();
+        let markers: Vec<_> = window.iter().map(|p| p.numbering_marker.clone()).collect();
+        section.paragraphs = window;
+        self.dirty = true;
+        let tw = Target { pos: TextPos { para: i_w as u32, ..t.pos.clone() }, span: t.span };
+        let done = apply_one(core, cmd, &tw, json);
+
+        // 되돌려 끼운다(실패했어도).
+        let section = core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
+        let window = std::mem::take(&mut section.paragraphs);
+        let count_ok = window.len() == slots.len();
+        for ((&x, mut p), m) in slots.iter().zip(window).zip(markers) {
+            p.numbering_marker = m;
+            all[x] = p;
+        }
+        if let (Some(k), Some((end_before, last_before, segs_before))) = (k, k_before) {
+            let pk = &all[k];
+            match pk.line_segs.last() {
+                Some(last) if pk.line_segs.len() == segs_before => {
+                    let tail = last.vertical_pos.saturating_sub(last_before);
+                    if tail != 0 {
+                        carry_vpos(&mut all[hi..], end_before.saturating_add(tail), Some(end_before), tail);
+                    }
+                }
+                // 대상 뒤 문단은 줄 수가 바뀌지 않는다(세로 자리만 민다). 그래도 바뀌었으면 거절한다.
+                _ => {
+                    section.paragraphs = all;
+                    return done.and(Err(EngineError::edit_failed("모양 입히기: 뒤 문단 줄 수가 바뀜")));
+                }
+            }
+        }
+        section.paragraphs = all;
+        if !count_ok {
+            return done.and(Err(EngineError::edit_failed("모양 입히기: 문단 수가 바뀜")));
+        }
+        done
+    }
+}
+
 /// 이어진 문단 무리(`targets`, 비지 않음)만 덮는 명령. 글자 명령은 첫 문단 `span.0`부터 끝 문단 `span.1`까지.
 fn forward_of(cmd: &EditCmd, targets: &[Target]) -> EditCmd {
     let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
@@ -672,10 +878,24 @@ pub(crate) fn exec_targets(
     touch(core, journal, &first.pos)?;
     // 대상은 한 그릇 안의 이어진 문단이다: 본문이면 최상위 문단 first..=last, 칸이면 그 칸을 품은 최상위 문단 하나.
     let pending = Pending::begin(core, first.pos.section, first.pos.para as usize, last.pos.para as usize)?;
+    // 부를 문단이 둘 이상일 때만 창을 쓴다(하나면 구역을 한 번 다시 짜는 것은 같다).
+    let mut window = if jobs.iter().flatten().count() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     for (t, job) in targets.iter().zip(&jobs) {
         let Some(json) = job else { continue };
-        if let Err(e) = apply_one(core, cmd, t, json) {
+        let done = match window.as_mut() {
+            Some(w) => w.apply(core, cmd, t, json),
+            None => apply_one(core, cmd, t, json),
+        };
+        if let Err(e) = done {
             // 이미 바꾼 문단(일부 바뀌었을 수 있다)과 그 때문에 줄 배치가 바뀐 문단을 입히기 전으로 되살린다.
+            if let Err(re) = pending.finish(core).put(core) {
+                eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
+            }
+            return Err(e);
+        }
+    }
+    if let Some(w) = window {
+        if let Err(e) = w.finish(core) {
             if let Err(re) = pending.finish(core).put(core) {
                 eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
             }

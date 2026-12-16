@@ -199,3 +199,7 @@ required-features = ["testkit"]
 [[test]]
 name = "format_gate"
 required-features = ["testkit"]
+
+[[test]]
+name = "format_batch"
+required-features = ["testkit"]
