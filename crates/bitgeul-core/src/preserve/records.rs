@@ -1,0 +1,399 @@
+//! HWP5 레코드 스트림과 CFB 도구(스파이크 `spikes/m2-preserve/src/preserve.rs`에서 옮겨 정리).
+//!
+//! 레코드 머리 4바이트: 태그 10비트, level 10비트, 크기 12비트(0xfff면 뒤 4바이트가 크기).
+//! 보존 단위 = level 0 레코드 하나와 그 뒤 level>0 레코드 묶음. 본문에서는 최상위 문단 하나.
+//! 여기 함수는 모두 패닉하지 않고 잘못된 입력을 `PreserveError::Parse`로 돌려준다.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+
+use sha2::{Digest, Sha256};
+
+use super::{PreserveError, UnitHash};
+
+pub const TAG_DOCUMENT_PROPERTIES: u16 = 16;
+pub const TAG_PARA_HEADER: u16 = 66;
+pub const TAG_PARA_LINE_SEG: u16 = 69;
+/// PARA_HEADER 몸에서 줄 수(u16)가 놓인 자리.
+const LINE_COUNT_AT: std::ops::Range<usize> = 16..18;
+/// PARA_LINE_SEG 항목 하나의 크기.
+const LINE_SEG_ITEM: usize = 36;
+
+/// 레코드 하나의 자리(스트림 안 바이트 위치).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rec {
+    pub tag: u16,
+    pub level: u16,
+    /// 머리 시작.
+    pub start: usize,
+    /// 몸 시작.
+    pub body: usize,
+    /// 몸 끝(다음 레코드 시작).
+    pub end: usize,
+}
+
+/// 보존 단위 하나: 스트림 안 `[start, end)`, 첫 레코드 태그.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub start: usize,
+    pub end: usize,
+    pub tag: u16,
+}
+
+fn parse_err(what: impl Into<String>) -> PreserveError {
+    PreserveError::Parse(what.into())
+}
+
+/// 풀린 레코드 스트림을 레코드 열로 자른다. 머리가 잘렸거나 크기가 스트림을 넘으면 `Parse`.
+pub fn parse_recs(b: &[u8]) -> Result<Vec<Rec>, PreserveError> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let start = i;
+        let head = b.get(i..i + 4).ok_or_else(|| parse_err(format!("레코드 머리가 잘림({start})")))?;
+        let h = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+        i += 4;
+        let tag = (h & 0x3ff) as u16;
+        let level = ((h >> 10) & 0x3ff) as u16;
+        let mut size = (h >> 20) as usize;
+        if size == 0xfff {
+            let ext = b.get(i..i + 4).ok_or_else(|| parse_err(format!("레코드 확장 크기가 잘림({start})")))?;
+            size = u32::from_le_bytes([ext[0], ext[1], ext[2], ext[3]]) as usize;
+            i += 4;
+        }
+        let end = i.checked_add(size).filter(|e| *e <= b.len()).ok_or_else(|| {
+            parse_err(format!("레코드 크기 {size}가 스트림 끝을 넘음({start}, 스트림 {}B)", b.len()))
+        })?;
+        out.push(Rec { tag, level, start, body: i, end });
+        i = end;
+    }
+    Ok(out)
+}
+
+/// level 0 레코드마다 새 단위. 첫 레코드가 level>0이어도 단위 하나로 시작한다.
+pub fn units(recs: &[Rec]) -> Vec<Unit> {
+    let mut out: Vec<Unit> = Vec::new();
+    for r in recs {
+        match out.last_mut() {
+            Some(last) if r.level != 0 => last.end = r.end,
+            _ => out.push(Unit { start: r.start, end: r.end, tag: r.tag }),
+        }
+    }
+    out
+}
+
+/// 스트림을 단위 바이트 조각들로.
+pub fn unit_slices(b: &[u8]) -> Result<Vec<&[u8]>, PreserveError> {
+    Ok(units(&parse_recs(b)?).into_iter().map(|u| &b[u.start..u.end]).collect())
+}
+
+/// raw deflate 풀기.
+pub fn inflate(b: &[u8]) -> Result<Vec<u8>, PreserveError> {
+    let mut d = flate2::read::DeflateDecoder::new(b);
+    let mut v = Vec::new();
+    d.read_to_end(&mut v).map_err(|e| parse_err(format!("압축 풀기: {e}")))?;
+    Ok(v)
+}
+
+/// raw deflate 묶기.
+pub fn deflate(b: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    // Vec에 쓰는 것이라 실패하지 않는다.
+    let _ = e.write_all(b);
+    e.finish().unwrap_or_default()
+}
+
+/// CFB의 모든 스트림(이름 → 바이트). 이름은 `/DocInfo`, `/BodyText/Section0`처럼 앞에 `/`가 붙는다.
+pub fn cfb_streams(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, PreserveError> {
+    let mut c = cfb::CompoundFile::open(Cursor::new(bytes)).map_err(|e| parse_err(format!("CFB 열기: {e}")))?;
+    let paths: Vec<std::path::PathBuf> =
+        c.walk().filter(|e| e.is_stream()).map(|e| e.path().to_path_buf()).collect();
+    let mut out = BTreeMap::new();
+    for p in paths {
+        let mut s = c.open_stream(&p).map_err(|e| parse_err(format!("CFB 스트림 열기: {e}")))?;
+        let mut v = Vec::new();
+        s.read_to_end(&mut v).map_err(|e| parse_err(format!("CFB 스트림 읽기: {e}")))?;
+        out.insert(p.to_string_lossy().replace('\\', "/"), v);
+    }
+    Ok(out)
+}
+
+/// FileHeader 속성(바이트 36..40).
+pub fn header_attr(streams: &BTreeMap<String, Vec<u8>>) -> Result<u32, PreserveError> {
+    let h = streams.get("/FileHeader").ok_or_else(|| parse_err("FileHeader 없음"))?;
+    let a = h.get(36..40).ok_or_else(|| parse_err("FileHeader가 짧음"))?;
+    Ok(u32::from_le_bytes([a[0], a[1], a[2], a[3]]))
+}
+
+/// FileHeader 속성 비트 0(압축).
+pub fn compressed(streams: &BTreeMap<String, Vec<u8>>) -> Result<bool, PreserveError> {
+    Ok(header_attr(streams)? & 1 == 1)
+}
+
+pub fn is_record_stream(name: &str) -> bool {
+    name == "/DocInfo" || section_index(name).is_some()
+}
+
+/// `/BodyText/SectionN`의 N.
+pub fn section_index(name: &str) -> Option<usize> {
+    let n = name.strip_prefix("/BodyText/Section")?;
+    if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
+}
+
+/// 풀린 레코드 스트림(압축이면 풀어서). 스트림이 없으면 `Parse`.
+pub fn plain(streams: &BTreeMap<String, Vec<u8>>, name: &str, comp: bool) -> Result<Vec<u8>, PreserveError> {
+    let raw = streams.get(name).ok_or_else(|| parse_err(format!("{name} 스트림 없음")))?;
+    if comp {
+        inflate(raw)
+    } else {
+        Ok(raw.clone())
+    }
+}
+
+/// 구역 스트림들(번호 순). 번호가 0부터 이어지지 않으면 `Parse`.
+pub fn section_names(streams: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, PreserveError> {
+    let mut idx: Vec<usize> = streams.keys().filter_map(|n| section_index(n)).collect();
+    idx.sort_unstable();
+    for (want, got) in idx.iter().enumerate() {
+        if want != *got {
+            return Err(parse_err(format!("구역 스트림 번호가 이어지지 않음({got})")));
+        }
+    }
+    Ok(idx.into_iter().map(|i| format!("/BodyText/Section{i}")).collect())
+}
+
+/// 단위 해시. full = 단위 바이트 전체, masked = 줄 배치(PARA_LINE_SEG 레코드 통째, PARA_HEADER 16..18)를 뺀 것.
+/// PARA_LINE_SEG는 있고 없음도 보지 않는다: 한컴이 줄 배치 없이 쓴 문단(다시 열 때 계산)을 rhwp는 줄 배치를
+/// 붙여 쓰는데, 글이 같으면 손대지 않은 문단으로 봐야 한다.
+pub fn unit_hash(unit: &[u8]) -> Result<UnitHash, PreserveError> {
+    let full: [u8; 32] = Sha256::digest(unit).into();
+    let mut m = Sha256::new();
+    for r in parse_recs(unit)? {
+        if r.tag == TAG_PARA_LINE_SEG {
+            continue;
+        }
+        m.update(r.tag.to_le_bytes());
+        m.update(r.level.to_le_bytes());
+        let body = &unit[r.body..r.end];
+        m.update((body.len() as u32).to_le_bytes());
+        if r.tag == TAG_PARA_HEADER && body.len() >= LINE_COUNT_AT.end {
+            m.update(&body[..LINE_COUNT_AT.start]);
+            m.update(&body[LINE_COUNT_AT.end..]);
+        } else {
+            m.update(body);
+        }
+    }
+    Ok(UnitHash { full, masked: m.finalize().into() })
+}
+
+/// O 단위에 R1 단위의 줄 배치(PARA_LINE_SEG 레코드 통째, PARA_HEADER 줄 수)를 끼운다.
+/// 두 단위의 레코드 배치(태그·level 열)가 다르면 `None`.
+pub fn graft_layout(o: &[u8], r1: &[u8]) -> Option<Vec<u8>> {
+    let (ro, rr) = (parse_recs(o).ok()?, parse_recs(r1).ok()?);
+    if ro.len() != rr.len() || ro.iter().zip(&rr).any(|(x, y)| x.tag != y.tag || x.level != y.level) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(o.len().max(r1.len()));
+    for (x, y) in ro.iter().zip(&rr) {
+        let (ob, rb) = (&o[x.body..x.end], &r1[y.body..y.end]);
+        if x.tag == TAG_PARA_LINE_SEG {
+            out.extend_from_slice(&r1[y.start..y.end]);
+        } else if x.tag == TAG_PARA_HEADER && ob.len() >= LINE_COUNT_AT.end && ob.len() == rb.len() {
+            out.extend_from_slice(&o[x.start..x.body + LINE_COUNT_AT.start]);
+            out.extend_from_slice(&rb[LINE_COUNT_AT]);
+            out.extend_from_slice(&o[x.body + LINE_COUNT_AT.end..x.end]);
+        } else {
+            out.extend_from_slice(&o[x.start..x.end]);
+        }
+    }
+    Some(out)
+}
+
+/// 최상위 문단의 줄 배치를 뺀다: level 1 PARA_LINE_SEG를 지우고 level 0 PARA_HEADER 줄 수를 0으로(한컴 꾸러미 C).
+pub fn strip_line_seg(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
+    let mut out = Vec::with_capacity(unit.len());
+    for x in parse_recs(unit)? {
+        if x.tag == TAG_PARA_LINE_SEG && x.level == 1 {
+            continue;
+        }
+        if x.tag == TAG_PARA_HEADER && x.level == 0 && x.end - x.body >= LINE_COUNT_AT.end {
+            out.extend_from_slice(&unit[x.start..x.body + LINE_COUNT_AT.start]);
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&unit[x.body + LINE_COUNT_AT.end..x.end]);
+        } else {
+            out.extend_from_slice(&unit[x.start..x.end]);
+        }
+    }
+    Ok(out)
+}
+
+/// 최상위 문단 줄 배치 항목마다 tag의 bit 31(rhwp가 스스로 계산했다는 표지)을 지운다(한컴 꾸러미 D).
+pub fn clear_line_seg_bit31(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
+    let mut out = unit.to_vec();
+    for x in parse_recs(unit)?.iter().filter(|x| x.tag == TAG_PARA_LINE_SEG && x.level == 1) {
+        let n = (x.end - x.body) / LINE_SEG_ITEM;
+        for i in 0..n {
+            out[x.body + i * LINE_SEG_ITEM + LINE_SEG_ITEM - 1] &= 0x7f;
+        }
+    }
+    Ok(out)
+}
+
+/// a, b의 최장 공통 부분열 짝(앞뒤 공통 부분을 먼저 잘라 가운데만 DP).
+/// b의 각 원소에 대해 짝지은 a 순번(Some) 또는 None. 가운데 표가 `max_cells`를 넘으면 `None`.
+pub fn align<T: PartialEq>(a: &[T], b: &[T], max_cells: usize) -> Option<Vec<Option<usize>>> {
+    let mut pre = 0;
+    while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+        suf += 1;
+    }
+    let am = &a[pre..a.len() - suf];
+    let bm = &b[pre..b.len() - suf];
+    let mut res: Vec<Option<usize>> = vec![None; b.len()];
+    for (i, r) in res.iter_mut().enumerate().take(pre) {
+        *r = Some(i);
+    }
+    for k in 0..suf {
+        res[b.len() - 1 - k] = Some(a.len() - 1 - k);
+    }
+    if am.is_empty() || bm.is_empty() {
+        return Some(res);
+    }
+    let (n, m) = (am.len(), bm.len());
+    if (n + 1).saturating_mul(m + 1) > max_cells {
+        return None;
+    }
+    let w = m + 1;
+    let mut dp = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * w + j] = if am[i] == bm[j] {
+                dp[(i + 1) * w + j + 1] + 1
+            } else {
+                dp[(i + 1) * w + j].max(dp[i * w + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if am[i] == bm[j] {
+            res[pre + j] = Some(pre + i);
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    Some(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(tag: u16, level: u16, body: &[u8]) -> Vec<u8> {
+        let h = (tag as u32) | ((level as u32) << 10) | ((body.len() as u32) << 20);
+        let mut v = h.to_le_bytes().to_vec();
+        v.extend_from_slice(body);
+        v
+    }
+
+    #[test]
+    fn parse_and_units() {
+        let mut s = rec(TAG_PARA_HEADER, 0, &[0; 22]);
+        s.extend(rec(67, 1, b"ab"));
+        s.extend(rec(TAG_PARA_HEADER, 0, &[1; 22]));
+        let r = parse_recs(&s).unwrap();
+        assert_eq!(r.len(), 3);
+        let u = units(&r);
+        assert_eq!(u.len(), 2);
+        assert_eq!(u[0].end, u[1].start);
+        assert_eq!(u[1].end, s.len());
+    }
+
+    #[test]
+    fn extended_size_and_overrun() {
+        let body = vec![7u8; 5000];
+        let mut s = ((TAG_PARA_HEADER as u32) | (0xfff << 20)).to_le_bytes().to_vec();
+        s.extend((body.len() as u32).to_le_bytes());
+        s.extend(&body);
+        assert_eq!(parse_recs(&s).unwrap()[0].end, s.len());
+        // 크기가 스트림을 넘는다.
+        assert!(matches!(parse_recs(&s[..s.len() - 1]), Err(PreserveError::Parse(_))));
+        // 머리가 잘림.
+        assert!(matches!(parse_recs(&s[..2]), Err(PreserveError::Parse(_))));
+        // 확장 크기가 잘림.
+        assert!(matches!(parse_recs(&s[..6]), Err(PreserveError::Parse(_))));
+        // 확장 크기가 아주 큼(넘침 없이 거절).
+        let mut big = ((TAG_PARA_HEADER as u32) | (0xfff << 20)).to_le_bytes().to_vec();
+        big.extend(u32::MAX.to_le_bytes());
+        assert!(parse_recs(&big).is_err());
+    }
+
+    #[test]
+    fn masked_hash_ignores_layout_only() {
+        let mut hdr = vec![0u8; 22];
+        let mut a = rec(TAG_PARA_HEADER, 0, &hdr);
+        a.extend(rec(TAG_PARA_LINE_SEG, 1, &[1; 36]));
+        hdr[16] = 2;
+        let mut b = rec(TAG_PARA_HEADER, 0, &hdr);
+        b.extend(rec(TAG_PARA_LINE_SEG, 1, &[2; 72]));
+        let (ha, hb) = (unit_hash(&a).unwrap(), unit_hash(&b).unwrap());
+        assert_ne!(ha.full, hb.full);
+        assert_eq!(ha.masked, hb.masked);
+        let g = graft_layout(&a, &b).unwrap();
+        assert_eq!(g, b);
+        // 글이 다르면 masked도 다르다.
+        let mut c = rec(TAG_PARA_HEADER, 0, &hdr);
+        c.extend(rec(67, 1, b"x"));
+        assert_ne!(unit_hash(&c).unwrap().masked, ha.masked);
+        assert!(graft_layout(&a, &c).is_none());
+        // 줄 배치 레코드가 아예 없는 단위도 masked는 같다(이식은 못 한다).
+        let mut d = rec(TAG_PARA_HEADER, 0, &[0u8; 22]);
+        d.extend(rec(67, 1, b"x"));
+        let mut d2 = d.clone();
+        d2.extend(rec(TAG_PARA_LINE_SEG, 1, &[3; 36]));
+        assert_eq!(unit_hash(&d).unwrap().masked, unit_hash(&d2).unwrap().masked);
+        assert!(graft_layout(&d, &d2).is_none());
+    }
+
+    #[test]
+    fn strip_and_bit31() {
+        let mut hdr = vec![0u8; 22];
+        hdr[16] = 1;
+        let mut seg = [0u8; 36];
+        seg[35] = 0x80;
+        let mut u = rec(TAG_PARA_HEADER, 0, &hdr);
+        u.extend(rec(TAG_PARA_LINE_SEG, 1, &seg));
+        let s = strip_line_seg(&u).unwrap();
+        let r = parse_recs(&s).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(s[r[0].body + 16], 0);
+        let c = clear_line_seg_bit31(&u).unwrap();
+        assert_eq!(c[c.len() - 1], 0);
+    }
+
+    #[test]
+    fn align_basic() {
+        let a = [1, 2, 3, 4];
+        let b = [1, 9, 3, 4];
+        assert_eq!(align(&a, &b, 100).unwrap(), vec![Some(0), None, Some(2), Some(3)]);
+        let b2 = [1, 2, 5, 3, 4];
+        assert_eq!(align(&a, &b2, 100).unwrap(), vec![Some(0), Some(1), None, Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn section_name_parse() {
+        assert_eq!(section_index("/BodyText/Section12"), Some(12));
+        assert_eq!(section_index("/BodyText/Section"), None);
+        assert_eq!(section_index("/BodyText/Section1x"), None);
+    }
+}

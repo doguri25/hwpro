@@ -1,1 +1,162 @@
-//! HWP·HWPX 원본 보존 병합과 저장본 검증. T7(HWP)·T10(HWPX)이 채운다.
+//! HWP·HWPX 원본 보존 병합과 저장본 검증. T7(HWP)·T10(HWPX).
+//!
+//! 저장 설계 3(계획서): 구역마다 R1 단위 i의 원본 o = journal[i]. o가 있고 R1[i]의 해시 = R0'[o].full → O[o];
+//! masked 해시가 같으면 O[o]에 R1의 줄 배치만 이식; 아니면 R1[i]. o가 None → R1[i].
+//! 확신이 서지 않으면(새 구역 스트림, 단위 수 불일치, 레코드 파싱 실패, 머리 정보 변화) 추측하지 않고 거절한다.
+//! rhwp 자체 저장(R1)으로 물러서는 길은 없다. `merge`·`verify`는 파일을 쓰지 않는다(바이트만 돌려준다).
+
+pub mod hwp;
+pub mod records;
+pub mod verify;
+
+use std::fmt;
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
+
+use crate::engine::journal::EditJournal;
+
+pub use verify::{text_walk, verify, VerifyFailure, VerifyReport, VERIFY_SLOT};
+
+/// 보존 병합의 원본 형식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseFormat {
+    Hwp,
+    Hwpx,
+}
+
+/// 보존 단위 하나의 해시.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitHash {
+    /// 단위 바이트 전체.
+    pub full: [u8; 32],
+    /// 줄 배치(PARA_LINE_SEG, PARA_HEADER 16..18 / `<hp:linesegarray>`)를 뺀 해시.
+    pub masked: [u8; 32],
+}
+
+/// 첫 저장 때 R0' 바이트로 만들고 문서가 닫힐 때까지 들고 있는 병합 기준(R0' 바이트는 버린다).
+#[derive(Clone)]
+pub struct PreserveBase {
+    pub format: BaseFormat,
+    /// 받은 원본 O.
+    pub orig: Arc<[u8]>,
+    pub orig_sha256: [u8; 32],
+    /// 구역마다 R0' 단위 해시(구역 번호 순).
+    pub sections: Vec<Vec<UnitHash>>,
+    /// R0'의 풀린 DocInfo 레코드 스트림(hwp). DocInfo 레코드 맞추기에 쓴다.
+    pub docinfo_r0: Vec<u8>,
+}
+
+impl fmt::Debug for PreserveBase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreserveBase")
+            .field("format", &self.format)
+            .field("orig_len", &self.orig.len())
+            .field("sections", &self.sections.iter().map(Vec::len).collect::<Vec<_>>())
+            .field("docinfo_r0_len", &self.docinfo_r0.len())
+            .finish()
+    }
+}
+
+impl PreserveBase {
+    /// R0' 바이트(`engine::base::capture_r0`)로 기준을 만든다.
+    pub fn capture(format: BaseFormat, orig: Arc<[u8]>, r0: &[u8]) -> Result<PreserveBase, PreserveError> {
+        let orig_sha256: [u8; 32] = Sha256::digest(&orig[..]).into();
+        match format {
+            BaseFormat::Hwp => {
+                let (sections, docinfo_r0) = hwp::capture(r0)?;
+                Ok(PreserveBase { format, orig, orig_sha256, sections, docinfo_r0 })
+            }
+            // HWPX 보존 병합은 T10이 채운다.
+            BaseFormat::Hwpx => Err(PreserveError::Unsupported),
+        }
+    }
+}
+
+/// 손대지 않은 문단인데 줄 배치만 달라졌을 때.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutPolicy {
+    /// R1의 줄 배치를 O 단위에 이식한다(기본, 조사 2.3 채택안).
+    #[default]
+    Graft,
+    /// O 단위를 그대로 둔다(한컴 꾸러미 E).
+    KeepOriginal,
+}
+
+/// R1에서 가져오는(고친) 단위의 줄 배치.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditedLineSeg {
+    /// rhwp 계산값 그대로(기본).
+    #[default]
+    Keep,
+    /// 최상위 문단 PARA_LINE_SEG를 빼고 줄 수 0(한컴 꾸러미 C 전용).
+    Strip,
+    /// 최상위 문단 줄 배치 tag의 bit 31을 지움(한컴 꾸러미 D 전용).
+    ClearBit31,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PreserveOptions {
+    pub layout: LayoutPolicy,
+    pub edited_lineseg: EditedLineSeg,
+}
+
+/// 병합 결과 셈. 단위 수는 다시 짠 구역(R1이 O와 다른 구역)만 센다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeReport {
+    /// O 단위를 그대로 쓴 수.
+    pub kept: u32,
+    /// O 단위에 R1 줄 배치를 이식한 수.
+    pub grafted: u32,
+    /// R1 단위를 쓴 수(고친 문단·새 문단).
+    pub rewritten: u32,
+    /// 출력 DocInfo가 O와 바이트까지 같은가.
+    pub docinfo_original: bool,
+    /// R1에만 있어 뺀 스트림(`/RhwpLineSegTags` 등).
+    pub dropped_streams: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreserveError {
+    /// 레코드·CFB·압축을 풀지 못함, 지도가 이상함.
+    Parse(String),
+    /// R1에 O에 없던 구역 스트림이 생김.
+    NewSection,
+    /// 편집 지도 길이·원본 번호가 R1·O 단위 수와 맞지 않음.
+    UnitCount { section: u32 },
+    /// 머리 정보(DocInfo 레코드 구성)가 맞출 수 없게 바뀜.
+    HeaderChanged,
+    /// 보존 병합을 할 수 없는 문서(암호·배포용·본문이 `/ViewText`에 있음, 아직 안 되는 형식).
+    Unsupported,
+}
+
+impl fmt::Display for PreserveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PreserveError::Parse(s) => write!(f, "보존 병합: 해석 실패({s})"),
+            PreserveError::NewSection => write!(f, "보존 병합: 새 구역 스트림이 생김"),
+            PreserveError::UnitCount { section } => write!(f, "보존 병합: 구역 {section}의 단위 수가 맞지 않음"),
+            PreserveError::HeaderChanged => write!(f, "보존 병합: 문서 정보가 맞출 수 없게 바뀜"),
+            PreserveError::Unsupported => write!(f, "보존 병합: 지원하지 않는 문서"),
+        }
+    }
+}
+
+impl std::error::Error for PreserveError {}
+
+/// O·R0'(기준)·R1을 편집 지도로 병합한 파일 바이트. 파일을 쓰지 않는다. 패닉하지 않는다(안에서 난 패닉도 `Parse`).
+pub fn merge(
+    base: &PreserveBase,
+    r1: &[u8],
+    journal: &EditJournal,
+    opt: &PreserveOptions,
+) -> Result<(Vec<u8>, MergeReport), PreserveError> {
+    match base.format {
+        BaseFormat::Hwp => {
+            // cfb·flate2가 이상한 입력에 패닉하더라도 저장 스레드를 죽이지 않는다.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hwp::merge(base, r1, journal, opt)))
+                .unwrap_or_else(|_| Err(PreserveError::Parse("병합 중 패닉".into())))
+        }
+        BaseFormat::Hwpx => Err(PreserveError::Unsupported),
+    }
+}

@@ -1,0 +1,267 @@
+//! HWP5(CFB) 보존 병합(계획서 "저장 설계" 3, 조사 2.3 채택안).
+//!
+//! 출력은 O의 CFB를 열어 DocInfo와 바뀐 `/BodyText/SectionN`만 갈아 쓴 것이다(O의 압축 플래그대로).
+//! R1에만 있는 스트림은 `/BinData/*`만 더하고 나머지(`/RhwpLineSegTags` 등)는 뺀다.
+//! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Write};
+
+use super::records::{
+    align, cfb_streams, clear_line_seg_bit31, compressed, deflate, graft_layout, header_attr, parse_recs,
+    plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER,
+};
+use super::{
+    EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions, UnitHash,
+};
+use crate::engine::journal::EditJournal;
+
+/// FileHeader 속성: 암호(bit 1), 배포용(bit 2). 둘 다 보존 병합 대상이 아니다.
+const ATTR_PASSWORD: u32 = 1 << 1;
+const ATTR_DISTRIBUTION: u32 = 1 << 2;
+/// DocInfo 레코드 맞추기 표의 상한(u32 칸 수). 글만 고친 문서는 다른 곳이 몇 레코드뿐이다.
+const DOCINFO_ALIGN_MAX_CELLS: usize = 4_000_000;
+
+fn perr(s: impl Into<String>) -> PreserveError {
+    PreserveError::Parse(s.into())
+}
+
+/// R0' 바이트 → (구역마다 단위 해시, 풀린 DocInfo).
+pub(crate) fn capture(r0: &[u8]) -> Result<(Vec<Vec<UnitHash>>, Vec<u8>), PreserveError> {
+    let s = cfb_streams(r0)?;
+    let comp = compressed(&s)?;
+    let docinfo = plain(&s, "/DocInfo", comp)?;
+    parse_recs(&docinfo)?;
+    let mut sections = Vec::new();
+    for name in section_names(&s)? {
+        let b = plain(&s, &name, comp)?;
+        let recs = parse_recs(&b)?;
+        let hashes = units(&recs)
+            .into_iter()
+            .map(|u| unit_hash(&b[u.start..u.end]))
+            .collect::<Result<Vec<_>, _>>()?;
+        sections.push(hashes);
+    }
+    Ok((sections, docinfo))
+}
+
+pub(crate) fn merge(
+    base: &PreserveBase,
+    r1: &[u8],
+    journal: &EditJournal,
+    opt: &PreserveOptions,
+) -> Result<(Vec<u8>, MergeReport), PreserveError> {
+    let o = cfb_streams(&base.orig)?;
+    let r = cfb_streams(r1)?;
+    let attr_o = header_attr(&o)?;
+    // 본문이 `/ViewText`에 있는 문서(배포용 비트가 없어도 rhwp는 그쪽을 읽는다)는 BodyText를 고쳐도 소용없다.
+    if attr_o & (ATTR_PASSWORD | ATTR_DISTRIBUTION) != 0 || o.keys().any(|n| n.starts_with("/ViewText/")) {
+        return Err(PreserveError::Unsupported);
+    }
+    let comp_o = attr_o & 1 == 1;
+    let comp_r = compressed(&r)?;
+
+    // 새 구역 스트림(구역 더하기)은 하지 않는다.
+    if r.keys().any(|n| n.starts_with("/BodyText/") && !o.contains_key(n)) {
+        return Err(PreserveError::NewSection);
+    }
+    let o_sections = section_names(&o)?;
+    if o_sections.len() != base.sections.len() {
+        return Err(perr(format!("원본 구역 {}개, 기준 구역 {}개", o_sections.len(), base.sections.len())));
+    }
+    if let Some(missing) = o_sections.iter().find(|n| !r.contains_key(*n)) {
+        return Err(perr(format!("R1에 {missing}가 없음")));
+    }
+
+    let mut report = MergeReport::default();
+    let mut replace: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    let o_di = plain(&o, "/DocInfo", comp_o)?;
+    let r_di = plain(&r, "/DocInfo", comp_r)?;
+    let di = merge_docinfo(&o_di, &base.docinfo_r0, &r_di)?;
+    report.docinfo_original = di == o_di;
+    if !report.docinfo_original {
+        replace.insert("/DocInfo".to_string(), di);
+    }
+
+    for (k, name) in o_sections.iter().enumerate() {
+        let ob = plain(&o, name, comp_o)?;
+        let rb = plain(&r, name, comp_r)?;
+        if ob == rb {
+            continue;
+        }
+        let merged = merge_section(k as u32, &ob, &base.sections[k], &rb, journal.section(k as u32), opt, &mut report)?;
+        if merged != ob {
+            replace.insert(name.clone(), merged);
+        }
+    }
+
+    let mut added: Vec<(&String, &Vec<u8>)> = Vec::new();
+    for (n, v) in &r {
+        if o.contains_key(n) {
+            continue;
+        }
+        if n.starts_with("/BinData/") {
+            added.push((n, v));
+        } else {
+            report.dropped_streams.push(n.clone());
+        }
+    }
+    if replace.is_empty() && added.is_empty() {
+        return Ok((base.orig.to_vec(), report));
+    }
+
+    let io = |e: std::io::Error| perr(format!("CFB 쓰기: {e}"));
+    let mut c = cfb::CompoundFile::open(Cursor::new(base.orig.to_vec())).map_err(io)?;
+    for (name, body) in &replace {
+        let data = if comp_o { deflate(body) } else { body.clone() };
+        let mut s = c.create_stream(name).map_err(io)?;
+        s.write_all(&data).map_err(io)?;
+    }
+    for (name, data) in added {
+        if !c.exists("/BinData") {
+            c.create_storage("/BinData").map_err(io)?;
+        }
+        let mut s = c.create_stream(name).map_err(io)?;
+        s.write_all(data).map_err(io)?;
+    }
+    c.flush().map_err(io)?;
+    Ok((c.into_inner().into_inner(), report))
+}
+
+/// 앞쪽 문단 단위 수. 문단 단위(PARA_HEADER로 시작)는 모두 앞에 몰려 있어야 한다.
+fn leading_paragraphs(us: &[Unit], section: u32) -> Result<usize, PreserveError> {
+    let n = us.iter().take_while(|u| u.tag == TAG_PARA_HEADER).count();
+    if us[n..].iter().any(|u| u.tag == TAG_PARA_HEADER) {
+        return Err(PreserveError::UnitCount { section });
+    }
+    Ok(n)
+}
+
+/// 구역 스트림 하나 병합. `map`이 `None`(손대지 않은 구역)이면 항등 지도로 본다.
+fn merge_section(
+    section: u32,
+    o: &[u8],
+    h0: &[UnitHash],
+    r: &[u8],
+    map: Option<&[Option<u32>]>,
+    opt: &PreserveOptions,
+    report: &mut MergeReport,
+) -> Result<Vec<u8>, PreserveError> {
+    let uo = units(&parse_recs(o)?);
+    let ur = units(&parse_recs(r)?);
+    if uo.len() != h0.len() {
+        // O와 R0'의 단위 수가 다르면 짝을 지을 수 없다.
+        return Err(PreserveError::UnitCount { section });
+    }
+    let nop = leading_paragraphs(&uo, section)?;
+    let nrp = leading_paragraphs(&ur, section)?;
+    let identity: Vec<Option<u32>>;
+    let map = match map {
+        Some(m) => m,
+        None => {
+            identity = (0..nop as u32).map(Some).collect();
+            &identity
+        }
+    };
+    if map.len() != nrp || ur.len() - nrp != uo.len() - nop {
+        return Err(PreserveError::UnitCount { section });
+    }
+    let mut last: Option<u32> = None;
+    for o_idx in map.iter().flatten() {
+        if *o_idx as usize >= nop {
+            return Err(PreserveError::UnitCount { section });
+        }
+        if last.is_some_and(|l| l >= *o_idx) {
+            return Err(perr(format!("구역 {section} 편집 지도의 원본 번호가 늘어나지 않음")));
+        }
+        last = Some(*o_idx);
+    }
+
+    let slice = |b: &'_ [u8], u: &Unit| -> Vec<u8> { b[u.start..u.end].to_vec() };
+    let mut out = Vec::with_capacity(r.len().max(o.len()));
+    // 문단 단위는 지도대로, 문단 아닌 꼬리 단위는 같은 순번의 O 단위와 짝짓는다.
+    let tail = (0..ur.len() - nrp).map(|t| (nrp + t, Some((nop + t) as u32)));
+    let pairs = map.iter().copied().enumerate().chain(tail);
+    for (i, o_idx) in pairs {
+        let r_unit = slice(r, &ur[i]);
+        let picked = match o_idx {
+            Some(oi) => {
+                let oi = oi as usize;
+                let o_unit = slice(o, &uo[oi]);
+                let h = unit_hash(&r_unit)?;
+                if h.full == h0[oi].full {
+                    report.kept += 1;
+                    o_unit
+                } else if h.masked == h0[oi].masked {
+                    match (opt.layout, graft_layout(&o_unit, &r_unit)) {
+                        (LayoutPolicy::Graft, Some(g)) => {
+                            report.grafted += 1;
+                            g
+                        }
+                        // 이식할 수 없으면(레코드 배치가 다름) 원본 줄 배치를 둔다. 글은 같다.
+                        _ => {
+                            report.kept += 1;
+                            o_unit
+                        }
+                    }
+                } else {
+                    report.rewritten += 1;
+                    edited(&r_unit, opt.edited_lineseg)?
+                }
+            }
+            None => {
+                report.rewritten += 1;
+                edited(&r_unit, opt.edited_lineseg)?
+            }
+        };
+        out.extend_from_slice(&picked);
+    }
+    Ok(out)
+}
+
+fn edited(unit: &[u8], how: EditedLineSeg) -> Result<Vec<u8>, PreserveError> {
+    match how {
+        EditedLineSeg::Keep => Ok(unit.to_vec()),
+        EditedLineSeg::Strip => strip_line_seg(unit),
+        EditedLineSeg::ClearBit31 => clear_line_seg_bit31(unit),
+    }
+}
+
+/// 두 레코드 열이 문서 속성(태그 16) 몸 말고는 같은가.
+fn same_but_props(a: &[u8], ra: &[Rec], b: &[u8], rb: &[Rec]) -> bool {
+    ra.len() == rb.len()
+        && ra.iter().zip(rb).all(|(x, y)| {
+            a[x.start..x.end] == b[y.start..y.end] || (x.tag == TAG_DOCUMENT_PROPERTIES && y.tag == x.tag)
+        })
+}
+
+/// DocInfo: R1이 O나 R0'와 문서 속성(태그 16)만 다르면 O 그대로. 아니면 R0'↔R1 레코드 맞추기로 같은 레코드는 O,
+/// 다른 레코드는 R1, 태그 16은 늘 O. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
+fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<Vec<u8>, PreserveError> {
+    let ro = parse_recs(o)?;
+    let rr = parse_recs(r1)?;
+    let r0r = parse_recs(r0)?;
+    // R1이 O나 R0'(기준)와 태그 16만 다르면 DocInfo는 바뀌지 않은 것이다 → O 그대로.
+    // (O와 R0'의 레코드 순서·level이 달라도 이 경우는 맞출 필요가 없다.)
+    if same_but_props(o, &ro, r1, &rr) || same_but_props(r0, &r0r, r1, &rr) {
+        return Ok(o.to_vec());
+    }
+    if ro.len() != r0r.len() || ro.iter().zip(&r0r).any(|(a, b)| a.tag != b.tag || a.level != b.level) {
+        return Err(PreserveError::HeaderChanged);
+    }
+    let so: Vec<&[u8]> = ro.iter().map(|x| &o[x.start..x.end]).collect();
+    let s0: Vec<&[u8]> = r0r.iter().map(|x| &r0[x.start..x.end]).collect();
+    let s1: Vec<&[u8]> = rr.iter().map(|x| &r1[x.start..x.end]).collect();
+    let al = align(&s0, &s1, DOCINFO_ALIGN_MAX_CELLS).ok_or(PreserveError::HeaderChanged)?;
+    let o_props = ro.iter().position(|x| x.tag == TAG_DOCUMENT_PROPERTIES);
+    let mut out = Vec::with_capacity(r1.len().max(o.len()));
+    for (k, m) in al.iter().enumerate() {
+        match (m, o_props) {
+            (Some(j), _) => out.extend_from_slice(so[*j]),
+            (None, Some(op)) if rr[k].tag == TAG_DOCUMENT_PROPERTIES => out.extend_from_slice(so[op]),
+            (None, _) => out.extend_from_slice(s1[k]),
+        }
+    }
+    Ok(out)
+}
