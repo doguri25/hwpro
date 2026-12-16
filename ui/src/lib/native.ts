@@ -107,3 +107,19 @@ export function onDragHover(cb: (over: boolean) => void): () => void {
     }),
   );
 }
+
+/** Rust가 그림 묶음을 받았을 때(앱 끌어 놓기) 오는 이벤트. 좌표는 창 논리 px, 경로는 오지 않는다. */
+export const PICTURES_DROPPED = 'bitgeul://pictures-dropped';
+
+export interface PicturesDropped {
+  dropId: number;
+  x: number;
+  y: number;
+  count: number;
+}
+
+/** 그림을 놓았을 때 알린다. 브라우저에서는 아무 일도 없다. 해제 함수를 돌려준다. */
+export function onPicturesDropped(cb: (p: PicturesDropped) => void): () => void {
+  if (!isTauri()) return () => {};
+  return subscribe(() => listen<PicturesDropped>(PICTURES_DROPPED, (ev) => cb(ev.payload)));
+}
