@@ -1,6 +1,14 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AppBackend } from './backend';
-import { FIND_MAX_MATCHES, FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX } from './protocol';
+import {
+  FIND_MAX_MATCHES,
+  FIND_QUERY_MAX_CHARS,
+  FIND_RECTS_MAX,
+  HU_PER_PX,
+  PICTURE_MAX_BYTES,
+  PICTURE_MIN_PX,
+  PICTURES_PAGES_MAX,
+} from './protocol';
 import type {
   AlterOp,
   AppInfo,
@@ -26,8 +34,12 @@ import type {
   PagePictures,
   PageSvg,
   PagesInfo,
+  PicFormat,
   PicInfo,
+  PicItem,
   PicPutResult,
+  PicRef,
+  Placement,
   SaveState,
   Selection,
   SelRect,
@@ -48,6 +60,8 @@ export interface FakeDoc {
 interface EditModel {
   /** 임시 글이 없는 문서. */
   paragraphs: string[];
+  /** 문서 안의 그림(문서 순서). */
+  pics: FakePic[];
   initial: string[];
   revision: number;
   compose: { at: TextPos; text: string } | null;
@@ -61,9 +75,33 @@ interface EditModel {
   viewOnlyNext?: boolean;
 }
 
+/** 가짜 그림 하나. `para`·`offset`이 글 자리, 같은 문단 안의 컨트롤 순번은 배열 순서(안정 정렬). */
+interface FakePic {
+  para: number;
+  offset: number;
+  name: string;
+  info: PicInfo;
+  /** HWPUNIT. */
+  width: number;
+  height: number;
+  placement: Placement;
+  /** 떠 있는 그림의 글 자리 기준 오프셋(HWPUNIT). 글자처럼이면 0. */
+  dx: number;
+  dy: number;
+}
+
+/** 한 번의 doc_edit가 적용되는 작업 사본. */
+interface Work {
+  paras: string[];
+  pics: FakePic[];
+  picture: PicRef | null;
+}
+
 interface Snapshot {
   before: string[];
   after: string[];
+  picsBefore: FakePic[];
+  picsAfter: FakePic[];
   caretBefore: TextPos;
   caretAfter: TextPos;
 }
@@ -103,9 +141,95 @@ const MESSAGES = {
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
   BAD_ARGS: '요청이 맞지 않습니다.',
   PART_LOCKED: '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.',
+  PICTURE_FORMAT: '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.',
+  PICTURE_TOO_LARGE: '그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.',
+  PICTURE_UNRENDERABLE: '이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.',
 } as const;
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
+
+const PICTURE_MAX_SIDE_PX = 30000;
+const PICTURE_MIN_HU = PICTURE_MIN_PX * HU_PER_PX;
+/** 종이 글 너비(px): 쪽 너비에서 양쪽 여백을 뺀 것. */
+const TEXT_WIDTH_PX = FAKE_MODEL.pageWidth - 2 * FAKE_MODEL.originX;
+
+/** SHA-256(16진 64글자). 그림 이름은 바이트 해시다(핵심부와 같은 규칙). */
+function sha256Hex(data: Uint8Array): string {
+  const K = new Uint32Array(64);
+  for (let i = 0, n = 2; i < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+    if (prime) K[i++] = Math.floor((n ** (1 / 3) % 1) * 2 ** 32);
+  }
+  const H = new Uint32Array(8);
+  for (let i = 0, n = 2; i < 8; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+    if (prime) H[i++] = Math.floor((n ** 0.5 % 1) * 2 ** 32);
+  }
+  const padded = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, Math.floor((data.length * 8) / 2 ** 32));
+  dv.setUint32(padded.length - 4, (data.length * 8) >>> 0);
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  return Array.from(H, (x) => x.toString(16).padStart(8, '0')).join('');
+}
+
+/** 머리에서 형식과 픽셀 크기를 읽는다. 못 읽으면 null. */
+function sniffPicture(b: Uint8Array): { format: PicFormat; w: number; h: number } | null {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const has = (...sig: number[]) => sig.every((x, i) => b[i] === x);
+  if (b.length >= 24 && has(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) {
+    return { format: 'png', w: v.getUint32(16), h: v.getUint32(20) };
+  }
+  if (b.length >= 10 && has(0x47, 0x49, 0x46, 0x38) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) {
+    return { format: 'gif', w: v.getUint16(6, true), h: v.getUint16(8, true) };
+  }
+  if (b.length >= 26 && has(0x42, 0x4d)) {
+    if (v.getUint32(14, true) === 12) return { format: 'bmp', w: v.getUint16(18, true), h: v.getUint16(20, true) };
+    return { format: 'bmp', w: Math.abs(v.getInt32(18, true)), h: Math.abs(v.getInt32(22, true)) };
+  }
+  if (b.length >= 4 && has(0xff, 0xd8)) {
+    let i = 2;
+    while (i + 4 <= b.length) {
+      if (b[i] !== 0xff) return null;
+      const m = b[i + 1];
+      if (m === 0xff) {
+        i++;
+        continue;
+      }
+      if (m === 0xd8 || (m >= 0xd0 && m <= 0xd7) || m === 0x01) {
+        i += 2;
+        continue;
+      }
+      const len = v.getUint16(i + 2);
+      if ((m === 0xc0 || m === 0xc1 || m === 0xc2) && i + 9 <= b.length) {
+        return { format: 'jpeg', w: v.getUint16(i + 7), h: v.getUint16(i + 5) };
+      }
+      if (len < 2) return null;
+      i += 2 + len;
+    }
+  }
+  return null;
+}
 
 export class FakeBackend implements AppBackend {
   /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
@@ -118,6 +242,10 @@ export class FakeBackend implements AppBackend {
   private latencyMs = 0;
   /** 다음 doc_edit 하나를 이 code로 거절한다(문서는 그대로). */
   private editRejects: ErrorCode[] = [];
+  /** 그림 명령이 든 다음 doc_edit 하나를 이 code로 거절한다(`failNextPicture`). */
+  private pictureRejects: ErrorCode[] = [];
+  /** 문서마다 올린 그림(이름 → 정보). */
+  private pictureStore = new Map<DocId, Map<string, PicInfo>>();
   /** doc_flush가 남길 저장 상태(없으면 고치는 중·저장 중 → 저장됨). */
   private flushOutcomes = new Map<DocId, SaveState>();
   /** 다음 doc_flush 하나를 이 code로 실패시킨다. */
@@ -162,6 +290,7 @@ export class FakeBackend implements AppBackend {
       startedAt: this.clock(),
       model: {
         paragraphs: [...initial],
+        pics: [],
         initial,
         revision: 0,
         compose: null,
@@ -203,6 +332,11 @@ export class FakeBackend implements AppBackend {
   /** 다음 doc_edit 하나를 `code`로 거절한다(문서·조합 칸은 그대로). */
   rejectNextEdit(code: ErrorCode): void {
     this.editRejects.push(code);
+  }
+
+  /** 그림 명령(넣기·바꾸기·지우기)이 든 다음 doc_edit 하나를 `code`로 거절한다(문서는 그대로). */
+  failNextPicture(code: ErrorCode): void {
+    this.pictureRejects.push(code);
   }
 
   /** 다음 doc_edit에서 핵심부처럼 문서를 보기만(NOT_PRESERVABLE)으로 바꾸고 NOT_EDITABLE로 거절한다. */
@@ -279,7 +413,15 @@ export class FakeBackend implements AppBackend {
         return `<text x="${FAKE_MODEL.originX}" y="${y}" font-size="16" xml:space="preserve">${esc(t)}</text>`;
       })
       .join('');
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}</svg>`;
+    const pics = m.pics
+      .map((p, i) => ({ p, rect: this.picRect(m.pics, i) }))
+      .filter((x) => x.rect.page === page)
+      .map(
+        (x) =>
+          `<rect data-picture="${x.p.name.slice(0, 8)}" x="${x.rect.x}" y="${x.rect.y}" width="${x.rect.width}" height="${x.rect.height}" fill="#d0d8e8" stroke="#789"/>`,
+      )
+      .join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}${pics}</svg>`;
   }
 
   private find(docId: DocId): Entry {
@@ -364,6 +506,7 @@ export class FakeBackend implements AppBackend {
     this.record('doc_close', { docId });
     this.find(docId);
     this.entries = this.entries.filter((x) => x.docId !== docId);
+    this.pictureStore.delete(docId);
   }
 
   async openDialog(): Promise<DocSummary[]> {
@@ -435,14 +578,14 @@ export class FakeBackend implements AppBackend {
     };
   }
 
-  private bump(e: Entry, m: EditModel, caret: TextPos): EditResult {
+  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null): EditResult {
     m.revision++;
     return {
       docId: e.docId,
       revision: m.revision,
       caret: { pos: caret, rect: this.rectOf(caret) },
       pageCount: this.pagesOf(e).length,
-      picture: null,
+      picture,
     };
   }
 
@@ -457,11 +600,83 @@ export class FakeBackend implements AppBackend {
     if (m.save.state === 'saved') m.save = { state: 'pending' };
   }
 
-  /** 명령 하나를 문단 배열(복사본)에 적용하고 결과 커서를 돌려준다. */
-  private applyCmd(paras: string[], c: EditCmd, locks: Set<number> | undefined): TextPos {
+  /** 그림의 글 자리 기준 쪽 네모(px). 떠 있는 그림은 오프셋을 더하고 쪽 안으로 자른다. */
+  private picRect(pics: FakePic[], i: number): { page: number; x: number; y: number; width: number; height: number } {
+    const p = pics[i];
+    const base = this.rectOf(at0(p.para, p.offset));
+    const width = p.width / HU_PER_PX;
+    const height = p.height / HU_PER_PX;
+    let x = base.x;
+    let y = base.y;
+    if (p.placement !== 'inline') {
+      x = Math.max(0, Math.min(base.x + p.dx / HU_PER_PX, FAKE_MODEL.pageWidth - width));
+      y = Math.max(0, Math.min(base.y + p.dy / HU_PER_PX, FAKE_MODEL.pageHeight - height));
+    }
+    return { page: base.page, x, y, width, height };
+  }
+
+  /** 그림의 같은 문단 안 컨트롤 순번(배열 순서). */
+  private refOf(pics: FakePic[], i: number): PicRef {
+    let control = 0;
+    for (let k = 0; k < i; k++) if (pics[k].para === pics[i].para) control++;
+    return { section: 0, para: pics[i].para, cell: [], control };
+  }
+
+  /** 문서 순서(문단·글 자리, 같으면 넣은 순서)로 맞춘다. */
+  private sortPics(pics: FakePic[]): void {
+    const order = new Map(pics.map((p, i) => [p, i]));
+    pics.sort((x, y) => x.para - y.para || x.offset - y.offset || order.get(x)! - order.get(y)!);
+  }
+
+  /** `target`이 가리키는 그림의 배열 번호. 없으면 BAD_POSITION. */
+  private picIndex(w: Work, t: PicRef): number {
+    if (t.section !== 0 || t.cell.length !== 0 || !Number.isInteger(t.para) || !Number.isInteger(t.control) || t.control < 0) {
+      throw fail('BAD_POSITION');
+    }
+    let n = 0;
+    for (let i = 0; i < w.pics.length; i++) {
+      if (w.pics[i].para !== t.para) continue;
+      if (n === t.control) return i;
+      n++;
+    }
+    throw fail('BAD_POSITION');
+  }
+
+  /** 원래 크기(HU). 종이 글 너비보다 크면 비율을 지켜 그 너비로 줄이고 키우지 않는다. */
+  private defaultSize(info: PicInfo): { width: number; height: number } {
+    const scale = info.widthPx > TEXT_WIDTH_PX ? TEXT_WIDTH_PX / info.widthPx : 1;
+    return {
+      width: Math.max(1, Math.round(info.widthPx * scale * HU_PER_PX)),
+      height: Math.max(1, Math.round(info.heightPx * scale * HU_PER_PX)),
+    };
+  }
+
+  /** 크기 두 값이 함께 있거나 함께 없어야 하고, 있으면 가장 작은 크기 이상이어야 한다. */
+  private checkSize(width: number | null, height: number | null): void {
+    if ((width === null) !== (height === null)) throw fail('BAD_ARGS');
+    if (width === null || height === null) return;
+    if (!Number.isInteger(width) || !Number.isInteger(height)) throw fail('BAD_ARGS');
+    if (width < PICTURE_MIN_HU || height < PICTURE_MIN_HU) throw fail('BAD_POSITION');
+  }
+
+  /** 글 편집이 그림 자리를 따라 옮기는 규칙. `keep`이 null을 내면 그림도 함께 지워진다. */
+  private movePics(w: Work, keep: (p: FakePic) => { para: number; offset: number } | null): void {
+    const out: FakePic[] = [];
+    for (const p of w.pics) {
+      const np = keep(p);
+      if (np) out.push({ ...p, ...np });
+    }
+    w.pics = out;
+    this.sortPics(w.pics);
+  }
+
+  /** 명령 하나를 작업 사본(문단·그림)에 적용하고 결과 커서를 돌려준다. */
+  private applyCmd(w: Work, c: EditCmd, locks: Set<number> | undefined, info: (name: string) => PicInfo | undefined): TextPos {
+    const paras = w.paras;
     const guard = (...ps: number[]) => {
       if (locks && ps.some((p) => locks.has(p))) throw fail('PART_LOCKED');
     };
+    w.picture = null;
     switch (c.kind) {
       case 'InsertText': {
         this.checkPos(c.at, paras);
@@ -470,7 +685,10 @@ export class FakeBackend implements AppBackend {
         const ch = cp(paras[c.at.para]);
         ch.splice(c.at.offset, 0, c.text);
         paras[c.at.para] = ch.join('');
-        return at0(c.at.para, c.at.offset + cpLen(c.text));
+        const n = cpLen(c.text);
+        const { para, offset } = c.at;
+        this.movePics(w, (p) => (p.para === para && p.offset >= offset ? { para, offset: p.offset + n } : { para: p.para, offset: p.offset }));
+        return at0(c.at.para, c.at.offset + n);
       }
       case 'DeleteRange': {
         this.checkPos(c.from, paras);
@@ -483,11 +701,24 @@ export class FakeBackend implements AppBackend {
           const ch = cp(paras[f.para]);
           ch.splice(f.offset, t.offset - f.offset);
           paras[f.para] = ch.join('');
+          this.movePics(w, (p) => {
+            if (p.para !== f.para || p.offset <= f.offset) return { para: p.para, offset: p.offset };
+            if (p.offset < t.offset) return null;
+            return { para: p.para, offset: p.offset - (t.offset - f.offset) };
+          });
         } else {
           // 문단 경계 하나(p의 끝 → p+1의 처음)도 여기서 합치기와 같은 결과가 된다.
           const head = cp(paras[f.para]).slice(0, f.offset).join('');
           const tail = cp(paras[t.para]).slice(t.offset).join('');
           paras.splice(f.para, t.para - f.para + 1, head + tail);
+          const gone = t.para - f.para;
+          this.movePics(w, (p) => {
+            if (p.para < f.para) return { para: p.para, offset: p.offset };
+            if (p.para === f.para) return p.offset > f.offset ? null : { para: p.para, offset: p.offset };
+            if (p.para < t.para) return null;
+            if (p.para === t.para) return p.offset < t.offset ? null : { para: f.para, offset: f.offset + p.offset - t.offset };
+            return { para: p.para - gone, offset: p.offset };
+          });
         }
         return at0(f.para, f.offset);
       }
@@ -496,6 +727,12 @@ export class FakeBackend implements AppBackend {
         guard(c.at.para);
         const ch = cp(paras[c.at.para]);
         paras.splice(c.at.para, 1, ch.slice(0, c.at.offset).join(''), ch.slice(c.at.offset).join(''));
+        const { para, offset } = c.at;
+        this.movePics(w, (p) => {
+          if (p.para < para) return { para: p.para, offset: p.offset };
+          if (p.para === para) return p.offset >= offset ? { para: para + 1, offset: p.offset - offset } : { para, offset: p.offset };
+          return { para: p.para + 1, offset: p.offset };
+        });
         return at0(c.at.para + 1, 0);
       }
       case 'JoinWithPrevious': {
@@ -505,6 +742,12 @@ export class FakeBackend implements AppBackend {
         guard(c.at.para - 1, c.at.para);
         const prevLen = cpLen(paras[c.at.para - 1]);
         paras.splice(c.at.para - 1, 2, paras[c.at.para - 1] + paras[c.at.para]);
+        const q = c.at.para;
+        this.movePics(w, (p) => {
+          if (p.para < q) return { para: p.para, offset: p.offset };
+          if (p.para === q) return { para: q - 1, offset: p.offset + prevLen };
+          return { para: p.para - 1, offset: p.offset };
+        });
         return at0(c.at.para - 1, prevLen);
       }
       case 'ReplaceRange': {
@@ -517,14 +760,83 @@ export class FakeBackend implements AppBackend {
         guard(c.start.para);
         ch.splice(c.start.offset, c.end.offset - c.start.offset, c.text);
         paras[c.start.para] = ch.join('');
+        const delta = cpLen(c.text) - (c.end.offset - c.start.offset);
+        const { start, end } = c;
+        this.movePics(w, (p) => {
+          if (p.para !== start.para || p.offset <= start.offset) return { para: p.para, offset: p.offset };
+          if (p.offset < end.offset) return null;
+          return { para: p.para, offset: p.offset + delta };
+        });
         return at0(c.start.para, c.start.offset + cpLen(c.text));
       }
-      // 그림 명령은 T8이 그림 모형으로 채운다. 그 전에는 핵심부 T1처럼 거절한다.
-      case 'InsertPicture':
-      case 'SetPicture':
-      case 'DeletePicture':
-        throw fail('BAD_POSITION');
+      case 'InsertPicture': {
+        this.checkPos(c.at, paras);
+        const pic = info(c.name);
+        if (!pic) throw fail('BAD_ARGS');
+        this.checkSize(c.width, c.height);
+        guard(c.at.para);
+        const size = c.width !== null && c.height !== null ? { width: c.width, height: c.height } : this.defaultSize(pic);
+        w.pics.push({
+          para: c.at.para, offset: c.at.offset, name: c.name, info: pic,
+          width: size.width, height: size.height, placement: c.placement, dx: 0, dy: 0,
+        });
+        this.sortPics(w.pics);
+        // 같은 글 자리에서는 방금 넣은 것이 뒤에 온다(안정 정렬).
+        let last = -1;
+        w.pics.forEach((p, i) => {
+          if (p.name === c.name && p.para === c.at.para && p.offset === c.at.offset) last = i;
+        });
+        w.picture = this.refOf(w.pics, last);
+        this.clampPic(w.pics, last);
+        return at0(c.at.para, c.at.offset);
+      }
+      case 'SetPicture': {
+        const i = this.picIndex(w, c.target);
+        guard(c.target.para);
+        const p = w.pics[i];
+        if (c.natural && (c.width !== null || c.height !== null)) throw fail('BAD_ARGS');
+        this.checkSize(c.width, c.height);
+        if (!Number.isInteger(c.dx) || !Number.isInteger(c.dy)) throw fail('BAD_ARGS');
+        if (c.natural) Object.assign(p, this.defaultSize(p.info));
+        else if (c.width !== null && c.height !== null) {
+          p.width = c.width;
+          p.height = c.height;
+        }
+        if (c.placement !== null && c.placement !== p.placement) {
+          p.placement = c.placement;
+          p.dx = 0;
+          p.dy = 0;
+        }
+        if (p.placement !== 'inline') {
+          p.dx += c.dx;
+          p.dy += c.dy;
+        }
+        this.clampPic(w.pics, i);
+        w.picture = this.refOf(w.pics, i);
+        return at0(p.para, p.offset);
+      }
+      case 'DeletePicture': {
+        const i = this.picIndex(w, c.target);
+        guard(c.target.para);
+        const p = w.pics[i];
+        w.pics.splice(i, 1);
+        return at0(p.para, p.offset);
+      }
     }
+  }
+
+  /** 떠 있는 그림의 오프셋을 쪽 안으로 자른다(저장되는 값 자체를 맞춘다). */
+  private clampPic(pics: FakePic[], i: number): void {
+    const p = pics[i];
+    if (p.placement === 'inline') {
+      p.dx = 0;
+      p.dy = 0;
+      return;
+    }
+    const base = this.rectOf(at0(p.para, p.offset));
+    const r = this.picRect(pics, i);
+    p.dx = Math.round((r.x - base.x) * HU_PER_PX);
+    p.dy = Math.round((r.y - base.y) * HU_PER_PX);
   }
 
   private caretBeforeOf(c: EditCmd): TextPos {
@@ -555,17 +867,26 @@ export class FakeBackend implements AppBackend {
       const reject = this.editRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
       if (cmds.length === 0) throw fail('EDIT_FAILED');
-      const work = [...m.paragraphs];
+      if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
+        const code = this.pictureRejects.shift();
+        if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
+      }
+      const work: Work = { paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null };
       let caret = at0(0, 0);
       const locks = this.locked.get(docId);
-      for (const c of cmds) caret = this.applyCmd(work, c, locks);
+      const store = this.pictureStore.get(docId);
+      for (const c of cmds) caret = this.applyCmd(work, c, locks, (name) => store?.get(name));
       // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
       this.clearCompose(m);
-      m.undo.push({ before: m.paragraphs, after: work, caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret });
+      m.undo.push({
+        before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
+        caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
+      });
       m.redo = [];
-      m.paragraphs = work;
+      m.paragraphs = work.paras;
+      m.pics = work.pics;
       this.markPending(m);
-      return this.bump(e, m, caret);
+      return this.bump(e, m, caret, work.picture);
     });
   }
 
@@ -579,6 +900,7 @@ export class FakeBackend implements AppBackend {
       }
       m.redo.push(snap);
       m.paragraphs = snap.before;
+      m.pics = snap.picsBefore;
       this.markPending(m);
       return this.bump(e, m, snap.caretBefore);
     });
@@ -594,6 +916,7 @@ export class FakeBackend implements AppBackend {
       }
       m.undo.push(snap);
       m.paragraphs = snap.after;
+      m.pics = snap.picsAfter;
       this.markPending(m);
       return this.bump(e, m, snap.caretAfter);
     });
@@ -819,6 +1142,7 @@ export class FakeBackend implements AppBackend {
     if (!m.originalKept) throw fail('NO_ORIGINAL');
     // 같은 문서 번호로 원본을 다시 연다: 수정 번호는 0부터, 되돌리기 기록은 비운다.
     m.paragraphs = [...m.initial];
+    m.pics = [];
     m.compose = null;
     m.undo = [];
     m.redo = [];
@@ -845,15 +1169,46 @@ export class FakeBackend implements AppBackend {
     return this.summary(e, false);
   }
 
-  // ---- M3c 그림 넣기 (T8이 그림 모형으로 채운다. 그 전에는 아직 준비되지 않은 것으로 답한다) ----
+  // ---- M3c 그림 넣기 ----
   async picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo> {
-    this.record('pic_put', { docId, bytes: bytes.length });
-    throw fail('NOT_READY');
+    return this.request('pic_put', { docId, bytes: bytes.length }, docId, () => {
+      if (bytes.length > PICTURE_MAX_BYTES) throw fail('PICTURE_TOO_LARGE');
+      const sn = sniffPicture(bytes);
+      if (!sn || sn.w === 0 || sn.h === 0 || sn.w > PICTURE_MAX_SIDE_PX || sn.h > PICTURE_MAX_SIDE_PX) throw fail('PICTURE_FORMAT');
+      const name = sha256Hex(bytes);
+      const store = this.pictureStore.get(docId) ?? new Map<string, PicInfo>();
+      this.pictureStore.set(docId, store);
+      let info = store.get(name);
+      if (!info) {
+        info = { name, format: sn.format, widthPx: sn.w, heightPx: sn.h, bytes: bytes.length };
+        store.set(name, info);
+      }
+      return { ...info };
+    });
   }
 
   async docPictures(docId: DocId, pages: number[]): Promise<PagePictures> {
-    this.record('doc_pictures', { docId, pages });
-    throw fail('NOT_READY');
+    return this.request('doc_pictures', { docId, pages }, docId, (_e, m) => {
+      if (pages.length > PICTURES_PAGES_MAX) throw fail('BAD_ARGS');
+      const locks = this.locked.get(docId);
+      const items = m.pics.map((p, i): PicItem => {
+        const r = this.picRect(m.pics, i);
+        return {
+          at: this.refOf(m.pics, i),
+          anchor: at0(p.para, p.offset),
+          page: r.page, x: r.x, y: r.y, width: r.width, height: r.height,
+          placement: p.placement,
+          z: p.placement === 'inline' ? 0 : p.placement === 'wrap' ? 1 : 2,
+          natural: [p.info.widthPx, p.info.heightPx],
+          locked: m.viewOnly !== undefined || (locks?.has(p.para) ?? false),
+        };
+      });
+      return {
+        docId,
+        revision: m.revision,
+        pages: pages.map((page) => ({ page, pictures: items.filter((it) => it.page === page) })),
+      };
+    });
   }
 
   async pictureDialog(docId: DocId): Promise<PicPutResult> {

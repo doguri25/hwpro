@@ -362,10 +362,10 @@ describe('그림 계약', () => {
     expect(ERROR_CODES.slice(-3)).toEqual(['PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE']);
   });
 
-  test('가짜 백엔드의 새 메서드는 T8 전까지 NOT_READY', async () => {
+  test('가짜 백엔드의 새 메서드(없는 문서는 UNKNOWN_DOC, 파일 고르기는 빈 결과)', async () => {
     const b = new FakeBackend();
-    await expect(b.picPut('d1', new Uint8Array([1]))).rejects.toMatchObject({ code: 'NOT_READY' });
-    await expect(b.docPictures('d1', [0])).rejects.toMatchObject({ code: 'NOT_READY' });
+    await expect(b.picPut('d1', new Uint8Array([1]))).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    await expect(b.docPictures('d1', [0])).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
     await expect(b.pictureDialog('d1')).resolves.toEqual({ put: [], failed: [] });
     await expect(b.picturesFromDrop('d1', 1)).resolves.toEqual({ put: [], failed: [] });
   });
