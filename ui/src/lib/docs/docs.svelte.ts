@@ -7,6 +7,8 @@ export interface DocTab {
   name: string;
   status: DocStatus;
   pages: PageBox[] | null;
+  /** 편집으로 바뀐 지금 쪽 수(편집 응답에서 온다). null이면 `pages`(문서를 연 때의 값)를 따른다. */
+  livePageCount: number | null;
   /** bar: 이 탭의 입력 막대 글(탭을 바꾸면 그 탭의 글이 돌아온다). */
   view: { zoom: number | null; scrollTop: number; page: number; bar: string };
 }
@@ -70,6 +72,7 @@ export class DocsStore {
           name: s.name,
           status: s.status,
           pages: null,
+          livePageCount: null,
           view: { zoom: null, scrollTop: 0, page: 0, bar: '' },
         });
         this.afterStatus(s.docId);
@@ -223,6 +226,12 @@ export class DocsStore {
     }
   };
 
+  /** 편집 응답이 알려 준 지금 쪽 수를 탭에 둔다(쪽 수 표시용). */
+  setPageCount = (docId: DocId, count: number): void => {
+    const t = this.tab(docId);
+    if (t) t.livePageCount = count;
+  };
+
   /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. */
   markEdited = (docId: DocId, revision?: number): void => {
     const t = this.tab(docId);
@@ -305,6 +314,7 @@ export class DocsStore {
     t.status = s.status;
     if (reload) {
       t.pages = null;
+      t.livePageCount = null;
       this.askedFatal.delete(s.docId);
       this.editedRev.delete(s.docId);
       this.findAsked.delete(s.docId);
@@ -392,7 +402,10 @@ export class DocsStore {
     try {
       const info = await this.backend.docPages(docId);
       const t = this.tab(docId);
-      if (t) t.pages = info.pages;
+      if (t) {
+        t.pages = info.pages;
+        t.livePageCount = null;
+      }
     } catch (e) {
       this.onError(docId, e);
     }

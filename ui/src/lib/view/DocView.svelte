@@ -45,6 +45,7 @@
     onview,
     onpageerror,
     onEdited,
+    onPageCount,
     onEditRejected,
     find = null,
     onnotice,
@@ -59,6 +60,8 @@
     onpageerror?: (code: ErrorCode) => void;
     /** 편집으로 문서가 바뀔 때마다(커서 이동·선택·조합 갱신은 아님). 위쪽이 저장 상태를 "고치는 중"으로 둔다. */
     onEdited?: (revision: number) => void;
+    /** 편집 응답이 알려 준 지금 쪽 수(쪽 수 표시용). */
+    onPageCount?: (count: number) => void;
     /** 고침이 거절됐을 때(문서는 그대로, 핵심부 문구가 든 오류). 위쪽이 알림을 띄운다. */
     onEditRejected?: (e: BackendError) => void;
     /** 이 탭의 찾기 세션. 있으면 찾은 곳을 종이 위에 덧그린다(보기만 문서도). */
@@ -163,6 +166,7 @@
     let pagesAsked = 0;
     const s = new EditorSession(be, docId, (rev, pageCount, edited) => {
       queue?.invalidateAll(rev);
+      onPageCount?.(pageCount);
       if (pageCount !== untrack(() => pages.length)) {
         const ask = ++pagesAsked;
         be.docPages(docId).then(

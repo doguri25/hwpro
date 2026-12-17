@@ -45,6 +45,18 @@ describe('DocsStore', () => {
     expect(fake.calls.filter((c) => c.name === 'doc_pages').length).toBe(1);
   });
 
+  test('편집으로 쪽 수가 바뀌면 탭의 지금 쪽 수가 따라가고, 다시 열면 처음 값으로 돌아온다', async () => {
+    const a = fake.add(doc('a.hwp', { pages: pages(3) }));
+    await store.start();
+    expect(store.tabs[0].livePageCount).toBeNull();
+    store.setPageCount(a.docId, 5);
+    expect(store.tabs[0].livePageCount).toBe(5);
+    store.setPageCount(a.docId, 2);
+    expect(store.tabs[0].livePageCount).toBe(2);
+    store.setPageCount('없는 문서', 9); // 없는 탭은 조용히 넘어간다
+    expect(store.tabs.length).toBe(1);
+  });
+
   test('existing focuses instead of adding', async () => {
     const a = fake.add(doc('a.hwp'));
     fake.add(doc('b.hwp'));

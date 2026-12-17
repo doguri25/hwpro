@@ -11,6 +11,7 @@
   import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
+  import { shownPage } from './lib/stage/pageTotal';
   import DocView, { type ViewState } from './lib/view/DocView.svelte';
   import DocPills from './lib/chrome/DocPills.svelte';
   import InputBar from './lib/chrome/InputBar.svelte';
@@ -177,8 +178,8 @@
   const glyphs = $derived.by<Glyph[]>(() => {
     if (!tab) return [{ text: '빛글', size: 430, left: -32, top: 575, vertical: true, lineHeight: 270 }];
     if (tab.status.state === 'ready') {
-      const total = tab.pages?.length ?? tab.status.pageCount;
-      return stageGlyphs(tab.name, pageNumbers[tab.docId] ?? tab.view.page + 1, total).map(fitPageGlyph);
+      const total = tab.livePageCount ?? tab.pages?.length ?? tab.status.pageCount;
+      return stageGlyphs(tab.name, shownPage(pageNumbers[tab.docId] ?? tab.view.page + 1, total), total).map(fitPageGlyph);
     }
     // 여는 중·실패: 쪽 글자는 아직 뜻이 없으니 이름만.
     return stageGlyphs(tab.name, 1, 1).filter((g) => g.vertical);
@@ -758,7 +759,7 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} />
       {/key}
       <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}

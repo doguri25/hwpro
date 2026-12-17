@@ -13,6 +13,7 @@ import {
   notice,
   openDocs,
   openForEdit,
+  pageGlyph,
   paperCells,
   paperSvg,
   paperText,
@@ -351,3 +352,22 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(pillState(page)).toHaveText('저장됨');
   });
 }
+
+test('줄을 많이 넣어 쪽이 늘면 쪽 수 표시의 N이 따라 늘고, 되돌리면 다시 준다', async ({ page, request, theme }) => {
+  await openFour(page, request, theme, 'pagecount');
+  await expect(pageGlyph(page)).toHaveText('1/4');
+  await clickGlyph(page, '험');
+  for (let i = 0; i < 60; i++) await page.keyboard.press('Enter');
+  await expect.poll(async () => Number(((await pageGlyph(page).textContent()) ?? '').split('/')[1])).toBeGreaterThan(4);
+  // 되돌리기를 거듭해 처음 쪽 수로 돌아온다.
+  await expect
+    .poll(
+      async () => {
+        const t = (await pageGlyph(page).textContent()) ?? '';
+        if (t !== '1/4') await page.keyboard.press('Control+z');
+        return t;
+      },
+      { timeout: 30_000, intervals: [100] },
+    )
+    .toBe('1/4');
+});
