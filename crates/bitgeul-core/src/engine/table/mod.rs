@@ -118,10 +118,10 @@ pub(crate) fn exec_table(
         | EditCmd::TableInsertCol { .. }
         | EditCmd::TableDeleteRows { .. }
         | EditCmd::TableDeleteCols { .. } => rows::exec(core, journal, cmd),
+        EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
         // T4~T7이 채운다.
         EditCmd::TableMerge { .. }
         | EditCmd::TableSplit { .. }
-        | EditCmd::TableMoveLine { .. }
         | EditCmd::TableFill { .. }
         | EditCmd::TableBorder { .. }
         | EditCmd::TableCreate { .. }
@@ -202,6 +202,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
             in_range(range)
         }
         EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
+        EditCmd::TableMoveLine { line, .. } => (1..=cols).contains(line),
         _ => true,
     };
     if ok {

@@ -72,7 +72,12 @@ pub(super) fn exec(
         EditCmd::TableInsertCol { table, col, right } => {
             let (col, right) = (*col, *right);
             let new_col = if right { col + 1 } else { col };
-            run(core, journal, cmd, table, |core, at| insert_col(core, at, col, right), |_| (0, new_col))?
+            // 넣은 뒤 표가 놓일 자리보다 넓으면 맞춘다(T5). 같은 명령·같은 되돌리기 안이다.
+            let op = |core: &mut DocumentCore, at: &TableAt| {
+                insert_col(core, at, col, right)?;
+                super::width::fit_to_place(core, table)
+            };
+            run(core, journal, cmd, table, op, |_| (0, new_col))?
         }
         EditCmd::TableDeleteRows { table, top, bottom } => {
             let (top, bottom) = (*top, *bottom);

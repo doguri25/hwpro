@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use super::error::EngineError;
 use super::picture::anchor_of;
+use super::place;
 use super::DocEngine;
 use crate::preserve::PreserveBase;
 use crate::protocol::{
@@ -76,39 +77,15 @@ fn resolve_table<'a>(core: &'a DocumentCore, r: &TableRef) -> Option<&'a Table> 
     }
 }
 
-/// 칸의 실제 안 여백(왼쪽 + 오른쪽, HU). 칸이 따로 정하지 않았으면 표 기본.
-fn side_padding(table: &Table, cell: &rhwp::model::table::Cell) -> u32 {
-    let pad = if cell.apply_inner_margin { &cell.padding } else { &table.padding };
-    (i32::from(pad.left).max(0) + i32::from(pad.right).max(0)) as u32
-}
-
-/// 쪽 `page` 정보의 단 너비 가운데 가장 좁은 것(px). 못 읽으면 None.
-fn column_width_px(core: &DocumentCore, page: u32) -> Option<f32> {
-    let v: Value = serde_json::from_str(&core.get_page_info_native(page).ok()?).ok()?;
-    let min = v
-        .get("columns")?
-        .as_array()?
-        .iter()
-        .filter_map(|c| c.get("width")?.as_f64())
-        .filter(|w| w.is_finite() && *w > 0.0)
-        .fold(f64::INFINITY, f64::min);
-    min.is_finite().then_some(min as f32)
-}
-
-/// 표 `at`가 놓일 자리 너비(px). 본문은 그 쪽의 단 너비, 칸 안은 품은 칸의 너비 − 안 여백.
+/// 표 `at`가 놓일 자리 너비(px). 본문은 그 쪽의 단 너비, 칸 안은 품은 칸의 너비 − 안 여백(`place`, M3e T5).
 fn place_width(core: &DocumentCore, at: &TableRef, page: u32) -> Option<f32> {
-    if at.cell.is_empty() {
-        return column_width_px(core, page);
-    }
-    let mut p = core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?;
-    let mut width = None;
-    for s in &at.cell {
-        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
-        let cell = t.cells.get(s.cell as usize)?;
-        width = Some((i64::from(cell.width) - i64::from(side_padding(t, cell))).max(0) as f32 / HU_PER_PX as f32);
-        p = cell.paragraphs.get(s.para as usize)?;
-    }
-    width
+    let hu = if at.cell.is_empty() {
+        place::column_width_hu(core, page)?
+    } else {
+        let host = TextPos { section: at.section, para: at.para, offset: 0, cell: at.cell.clone() };
+        place::place_width(core, &host).ok()?
+    };
+    Some(hu as f32 / HU_PER_PX as f32)
 }
 
 /// 칸 하나의 항목. 모형 칸을 못 찾으면 None.

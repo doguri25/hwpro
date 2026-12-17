@@ -20,6 +20,7 @@ pub mod history;
 pub mod journal;
 pub mod pages;
 pub(crate) mod picture;
+pub(crate) mod place;
 pub mod picture_store;
 pub(crate) mod pictures;
 pub(crate) mod table;
