@@ -9,18 +9,142 @@
 <script lang="ts">
   // 고른 칸을 종이 위에 덧칠한다. 쪽마다 그 쪽에 실린 칸 네모만 칠하고(쪽 넘는 표는 두 쪽에 나뉘어 칠해진다),
   // 고르기·풀기를 읽어 준다. 종이 SVG는 건드리지 않는다. 덧그림 층(스크롤 내용 좌표, inset 0) 안에 두고 눌림은 받지 않는다.
+  // 금 끌기: 잠기지 않은 표의 세로 금마다 좁은 손잡이(col-resize)를 두고, 그 손잡이만 눌림을 받는다. 끄는 동안 미리 보기 선과
+  // 두 이웃 칸의 새 너비 딱지(mm)를 보이고, 놓으면 `onLineDrop`에 명령 하나를 넘긴다. 끄는 사이 수정 번호가 바뀌었으면
+  // 보내지 않고 목록을 다시 묻는다.
   import { toScreen, type PagePlace } from '../edit/geometry';
-  import type { TableSession } from './tableSession.svelte';
+  import type { EditCmd, TableRef } from '../protocol';
+  import { lines } from './grid';
+  import { LINE_TOL, clamp, mmText, newWidths, toCmd, type LineTable } from './lineDrag';
+  import { sameTableRef, type TableSession } from './tableSession.svelte';
 
   let {
     places,
     session,
     labels = TABLE_OVERLAY_TEXT,
+    onLineDrop,
+    revision = () => session.revision,
   }: {
     places: PagePlace[];
     session: TableSession;
     labels?: { chosen: (rows: number, cols: number) => string; cleared: string };
+    /** 금을 놓았을 때 보낼 `TableMoveLine`. 없으면 금 손잡이를 두지 않는다. */
+    onLineDrop?: (cmd: EditCmd) => void;
+    /** 문서 수정 번호(편집 세션). 끌기 시작과 놓을 때를 견준다. */
+    revision?: () => number;
   } = $props();
+
+  let layer = $state<HTMLElement | null>(null);
+
+  /** 손잡이: 잠기지 않은 표의 세로 금(배치된 쪽만). */
+  const handles = $derived.by(() => {
+    const out: { key: string; at: TableRef; page: number; line: number; left: number; top: number; width: number; height: number }[] = [];
+    if (!onLineDrop) return out;
+    for (const p of places) {
+      (session.items.get(p.page) ?? []).forEach((t, k) => {
+        if (t.locked) return;
+        for (const l of lines(t)) {
+          const s = toScreen(p, l.x, l.top);
+          const width = Math.max(6, 2 * LINE_TOL * p.scale);
+          out.push({ key: `${p.page}:${k}:${l.line}`, at: t.at, page: p.page, line: l.line, left: s.x - width / 2, top: s.y, width, height: (l.bottom - l.top) * p.scale });
+        }
+      });
+    }
+    return out;
+  });
+
+  /** 끄는 중인 금. */
+  let drag = $state<{ table: LineTable; line: number; dx: number } | null>(null);
+
+  /** 미리 보기 선(그 표가 실린 배치된 쪽마다)과 딱지. */
+  const preview = $derived.by(() => {
+    const d = drag;
+    if (!d) return null;
+    const segs: { page: number; left: number; top: number; height: number }[] = [];
+    for (const p of places)
+      for (const t of session.items.get(p.page) ?? []) {
+        if (!sameTableRef(t.at, d.table.at)) continue;
+        const l = lines(t).find((q) => q.line === d.line);
+        if (!l) continue;
+        const s = toScreen(p, l.x + d.dx, l.top);
+        segs.push({ page: p.page, left: s.x, top: s.y, height: (l.bottom - l.top) * p.scale });
+      }
+    const w = newWidths(d.table, d.line, d.dx);
+    const label = [w.left, w.right].filter((v): v is number => v !== null).map(mmText).join(' · ');
+    return { segs, label };
+  });
+
+  function toPagePx(e: MouseEvent, page: number): { x: number; y: number } | null {
+    const p = places.find((q) => q.page === page);
+    if (!p || !layer) return null;
+    const r = layer.getBoundingClientRect();
+    return { x: (e.clientX - r.left - p.left) / p.scale, y: (e.clientY - r.top - p.top) / p.scale };
+  }
+
+  let stopDrag: (() => void) | null = null;
+
+  function begin(e: PointerEvent, h: { at: TableRef; page: number; line: number }) {
+    if (e.button !== 0 || !onLineDrop) return;
+    const g = session.grid(h.at);
+    const item = session.byRef(h.at)[0];
+    const start = toPagePx(e, h.page);
+    if (!g || !item || !start) return;
+    e.preventDefault();
+    const table: LineTable = { ...g, at: item.at, x: item.x, placeW: item.placeW };
+    const rev = revision();
+    const page = h.page;
+    drag = { table, line: h.line, dx: 0 };
+    const onmove = (ev: PointerEvent) => {
+      const q = toPagePx(ev, page);
+      if (q && drag) drag = { ...drag, dx: clamp(table, h.line, q.x - start.x) };
+    };
+    const onup = (ev: PointerEvent) => {
+      onmove(ev);
+      const dx = drag?.dx ?? 0;
+      finish();
+      if (revision() !== rev) {
+        session.reload();
+        return;
+      }
+      const cmd = toCmd(table, h.line, dx);
+      if (cmd) onLineDrop?.(cmd);
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', onmove);
+      window.removeEventListener('pointerup', onup);
+      window.removeEventListener('pointercancel', finish);
+      drag = null;
+      stopDrag = null;
+    };
+    stopDrag?.();
+    window.addEventListener('pointermove', onmove);
+    window.addEventListener('pointerup', onup);
+    window.addEventListener('pointercancel', finish);
+    stopDrag = finish;
+  }
+
+  // 내려가면 끄는 중이던 것을 버린다.
+  $effect(() => () => stopDrag?.());
+
+  /** 눌림이 편집면으로 올라가지 않게 요소에 직접 단다(PictureOverlay `guard`와 같은 까닭). */
+  function guard(h: { at: TableRef; page: number; line: number }) {
+    return (node: HTMLElement) => {
+      const down = (e: Event) => {
+        e.stopPropagation();
+        begin(e as PointerEvent, h);
+      };
+      const keepFocus = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      node.addEventListener('pointerdown', down);
+      node.addEventListener('mousedown', keepFocus);
+      return () => {
+        node.removeEventListener('pointerdown', down);
+        node.removeEventListener('mousedown', keepFocus);
+      };
+    };
+  }
 
   const boxes = $derived.by(() => {
     const out: { page: number; left: number; top: number; width: number; height: number }[] = [];
@@ -51,7 +175,7 @@
   });
 </script>
 
-<div class="table-layer">
+<div class="table-layer" bind:this={layer}>
   {#each boxes as b, i (i)}
     <div
       class="table-cell-sel"
@@ -63,6 +187,36 @@
       style:height="{b.height}px"
     ></div>
   {/each}
+  {#each handles as h (h.key)}
+    <div
+      class="table-line-handle"
+      data-testid="table-line-handle"
+      data-line={h.line}
+      data-page={h.page}
+      style:left="{h.left}px"
+      style:top="{h.top}px"
+      style:width="{h.width}px"
+      style:height="{h.height}px"
+      style:cursor="col-resize"
+      {@attach guard(h)}
+    ></div>
+  {/each}
+  {#if preview}
+    {#each preview.segs as g, i (i)}
+      <div
+        class="table-line-preview"
+        data-testid="table-line-preview"
+        style:left="{g.left}px"
+        style:top="{g.top}px"
+        style:height="{g.height}px"
+      ></div>
+    {/each}
+    {#if preview.segs[0] && preview.label}
+      <div class="table-line-label" data-testid="table-line-label" style:left="{preview.segs[0].left}px" style:top="{preview.segs[0].top}px">
+        {preview.label}
+      </div>
+    {/if}
+  {/if}
 </div>
 <p class="sr-only" aria-live="polite" data-testid="table-live">{live}</p>
 
@@ -72,6 +226,29 @@
     inset: 0;
     pointer-events: none;
     overflow: visible;
+  }
+  .table-line-handle {
+    position: absolute;
+    pointer-events: auto;
+    touch-action: none;
+  }
+  .table-line-preview {
+    position: absolute;
+    width: 0;
+    border-left: 1.5px dashed var(--pic-edge, #1a5cff);
+    pointer-events: none;
+  }
+  .table-line-label {
+    position: absolute;
+    transform: translate(-50%, calc(-100% - 4px));
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    line-height: 16px;
+    white-space: nowrap;
+    color: var(--pic-handle, #fff);
+    background: var(--pic-edge, #1a5cff);
+    pointer-events: none;
   }
   .table-cell-sel {
     position: absolute;
