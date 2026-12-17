@@ -4,7 +4,7 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::{DocEngine, UndoView};
-use bitgeul_core::preserve::table_walk;
+use bitgeul_core::preserve::{table_walk, UnitLock};
 use bitgeul_core::protocol::{
     CellStep, EditCmd, EditResult, ErrorCode, PicRef, TableRef, TextPos, HU_PER_PX, NEW_TABLE_SIDE_GAP_HU,
 };
@@ -139,6 +139,13 @@ fn seg_end(p: &Paragraph) -> Option<i32> {
 
 fn first_vpos(p: &Paragraph) -> Option<i32> {
     p.line_segs.first().map(|s| s.vertical_pos)
+}
+
+/// 문단 `i`(줄 있는 문단)의 줄 끝과 그 뒤 첫 줄 있는 문단의 첫 줄 세로 자리. 줄 없는 문단(hwpx 빈 문단)은 건너뛴다.
+fn flow_at(ps: &[Paragraph], i: usize) -> Option<(i32, i32)> {
+    let end = seg_end(&ps[i])?;
+    let next = ps.get(i + 1..)?.iter().find_map(first_vpos)?;
+    Some((end, next))
 }
 
 /// `table_fixture2`의 문단 1("표 앞 문단") 끝에서 나눠 빈 문단 2를 만든다(큰 표는 문단 3이 된다).
@@ -383,8 +390,8 @@ fn delete_undo_bytes() {
     }
 }
 
-/// 표를 지운 뒤 뒤 문단의 저장 줄 세로 자리가 앞 문단 줄 끝에 이어진다(rhwp 지우기 계열이 되밀지 않는 경우 보정,
-/// `engine/picture.rs` `shift_after_delete`와 같은 뜻). 지우기 전에 이어져 있던 곳만 본다.
+/// 표를 지운 뒤 뒤 문단의 저장 줄 세로 자리가 표를 품은 문단의 줄 끝을 따라간다(rhwp 지우기 계열이 되밀지 않는 경우
+/// 보정, `engine/picture.rs` `shift_after_delete`와 같은 뜻). 그 뒤 문단 사이 간격은 그대로다.
 #[test]
 fn delete_keeps_following_vpos_flow() {
     for hwpx in [false, true] {
@@ -393,14 +400,21 @@ fn delete_keeps_following_vpos_flow() {
             let host = t.para as usize;
             let flowed = |core: &DocumentCore| {
                 let ps = paras(core);
-                (host..ps.len() - 1).map(|i| (seg_end(&ps[i]), first_vpos(&ps[i + 1]))).collect::<Vec<_>>()
+                (host..ps.len() - 1).map(|i| flow_at(ps, i)).collect::<Vec<_>>()
             };
             let before = flowed(e.core_for_test());
             apply1(&mut e, EditCmd::TableDelete { table: t.clone() });
             let after = flowed(e.core_for_test());
-            for (i, ((be, bn), (ae, an))) in before.iter().zip(&after).enumerate() {
-                if be == bn {
-                    assert_eq!(ae, an, "문단 {} 뒤 줄이 이어진다 hwpx={hwpx} {t:?}", host + i);
+            // 표를 품은 문단의 줄 끝이 움직인 만큼 뒤 첫 줄도 움직인다.
+            match (before[0], after[0]) {
+                (Some((be, bn)), Some((ae, an))) => {
+                    assert_eq!(an - bn, ae - be, "뒤 문단이 줄 끝을 따라간다 hwpx={hwpx} {t:?}")
+                }
+                (b, a) => assert_eq!(b.is_some(), a.is_some(), "줄 있음이 그대로 hwpx={hwpx} {t:?}"),
+            }
+            for (i, (b, a)) in before.iter().zip(&after).enumerate().skip(1) {
+                if let (Some((be, bn)), Some((ae, an))) = (b, a) {
+                    assert_eq!(an - ae, bn - be, "문단 {} 뒤 간격 그대로 hwpx={hwpx} {t:?}", host + i);
                 }
             }
             // 넣기 전 상태로: 되돌리면 줄 자리도 처음과 같다.
@@ -421,8 +435,11 @@ fn create_then_delete_vpos_flow() {
         apply1(&mut e, EditCmd::TableDelete { table: t_at(2, 0) });
         let ps = paras(e.core_for_test());
         for i in 1..4 {
-            assert_eq!(seg_end(&ps[i]), first_vpos(&ps[i + 1]), "문단 {i} 뒤 hwpx={hwpx}");
+            if let Some((end, next)) = flow_at(ps, i) {
+                assert_eq!(end, next, "문단 {i} 뒤 hwpx={hwpx}");
+            }
         }
+        assert!(flow_at(ps, 1).is_some());
     }
 }
 
@@ -463,11 +480,20 @@ fn side_effect_check_skipped_without_locks() {
     assert_eq!(e.side_effect_stats_for_test().0, m0 + 2);
 }
 
+/// 기준의 문단 3 단위(잠긴 표, 지금 판에서는 Inner)를 `Locked`로 바꾼다. Inner 단위 머리 글이 바뀌면 병합은 원본 머리를
+/// 두고 받으므로(검증이 잡는다) 병합 거절을 보려면 통째로 잠긴 단위가 있어야 한다.
+fn lock_unit3(e: &mut DocEngine) {
+    let mut base = (*e.ensure_base_for_test().unwrap()).clone();
+    base.locks[0][3] = UnitLock::Locked;
+    e.replace_base_for_test(base);
+}
+
 #[test]
 fn side_effect_locked_rolls_back() {
     for hwpx in [false, true] {
         for cmd in [EditCmd::TableDelete { table: t_at(5, 0) }, EditCmd::TableCreate { at: body(4, 0), rows: 2, cols: 2 }] {
             let mut e = DocEngine::open(&locked_table_fixture(hwpx)).unwrap();
+            lock_unit3(&mut e);
             // 다시 하기 목록에 하나를 둔다.
             apply1(&mut e, EditCmd::InsertText { at: body(6, 0), text: "가".into() });
             e.undo(5).unwrap().expect("되돌림");
@@ -494,10 +520,17 @@ fn side_effect_locked_rolls_back() {
 fn hwpx_create_delete_model() {
     let mut e = DocEngine::open(&table_fixture2(true)).unwrap();
     let c0 = table_count(e.core_for_test());
+    // 글 처음(문단 1)에 넣으면 그 앞에 표 문단과 빈 문단이 들어 뒤 문단이 둘 밀린다.
     apply1(&mut e, EditCmd::TableCreate { at: body(1, 0), rows: 2, cols: 3 });
-    apply1(&mut e, EditCmd::TableCreate { at: main_cell0(0), rows: 1, cols: 2 });
+    let shift = |mut p: TextPos| {
+        p.para += 2;
+        p
+    };
+    apply1(&mut e, EditCmd::TableCreate { at: shift(main_cell0(0)), rows: 1, cols: 2 });
     assert_eq!(table_count(e.core_for_test()), c0 + 2);
-    apply1(&mut e, EditCmd::TableDelete { table: inner_t() });
+    let mut inner = inner_t();
+    inner.para += 2;
+    apply1(&mut e, EditCmd::TableDelete { table: inner });
     assert_eq!(table_count(e.core_for_test()), c0 + 1);
     journal_matches(&e);
     let back = reopen(&e, true);

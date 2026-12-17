@@ -1,1 +1,289 @@
-//! 표 명령 (create): T3~T7이 채운다(M3e T2는 빈 자리).
+//! 새 표·표 지우기와 연산 때 막기(M3e T7).
+//!
+//! - 새 표(`TableCreate`): 놓일 자리 너비 `W`(`place::place_width`)에서 `NEW_TABLE_SIDE_GAP_HU`를 뺀 너비를 칸 수로
+//!   고르게 나눈다(나머지는 마지막 칸). 칸 하나가 최소 너비(새 표 안 여백 510 + 510 + `CELL_MIN_TEXT_HU`)보다 좁으면
+//!   `TABLE_TOO_NARROW`이고 문서는 그대로다. 본문은 rhwp `create_table_with_options_native`(`Absolute` 너비), 칸 안은
+//!   `create_table_in_cell_by_path_native`(같은 너비, 글자처럼 취급)다. 결과 커서는 새 표 (0,0) 칸 첫 자리.
+//!   본문 새 표는 최상위 문단 수를 바꾼다(빈 문단이면 +1, 표만 든 문단 끝이면 +2, 글 가운데면 앞 글·표·빈 문단·뒤 글로 +3).
+//!   지도는 `Guard::map`이 그만큼 나누기로 적는다.
+//! - 표 지우기(`TableDelete`): 본문은 `delete_table_control_native`, 칸 안은 `delete_cell_table_control_by_path_native`.
+//!   문단 수는 그대로다. 결과 커서는 표가 있던 문단의 그 컨트롤 글 자리(지우기 전 자리).
+//!   지운 뒤 뒤 문단 저장 줄 세로 자리가 앞 문단 줄 끝에 이어지게 민다(`shift_after`, M3c 그림 지우기와 같은 보정).
+//! - 연산 때 미리 막기(`DocEngine::side_effect_check`): 기준에 `Locked`·`Inner` 단위가 있으면 실행 뒤 R1을 내보내
+//!   병합을 돌려 본다. `Locked`·`InnerConflict`면 `SIDE_EFFECT_LOCKED`(`apply`가 실행 전 사본으로 되돌린다).
+//!   다른 병합 오류는 여기서 막지 않는다(저장이 다룬다).
+
+use rhwp::document_core::{TableColumnWidths, TableCreationOptions};
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::DocumentCore;
+use serde_json::{json, Value};
+
+use super::{cell_start, resolve, rhwp_refused, run, Guard, TableAt};
+use crate::engine::edit::{self, Applied};
+use crate::engine::error::EngineError;
+use crate::engine::format;
+use crate::engine::journal::EditJournal;
+use crate::engine::place::place_width;
+use crate::engine::DocEngine;
+use crate::preserve::shape_use::TrimGuard;
+use crate::preserve::{self, PreserveBase, PreserveError, PreserveOptions, UnitLock};
+use crate::protocol::{
+    CellSel, CellStep, DocFormat, EditCmd, ErrorCode, TableRef, TextPos, CELL_MIN_TEXT_HU, NEW_TABLE_SIDE_GAP_HU,
+};
+
+/// 새 표 칸의 왼쪽·오른쪽 안 여백 합(rhwp 새 표 기본 510 + 510).
+const NEW_CELL_PAD_HU: u32 = 1_020;
+
+/// 새 표 자리 검사(`table::validate`가 부른다, 잠금 검사 전): 자리가 문서 안이 아니면 `BAD_POSITION`.
+pub(crate) fn validate_at(core: &DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+    let (_, len) = edit::container_len(core, at)?;
+    if at.offset > len {
+        return Err(EngineError::bad_position());
+    }
+    Ok(())
+}
+
+/// 고른 칸 너비: `W − 566`을 `cols`로 나눈 몫, 나머지는 마지막 칸. 몫이 최소 너비보다 작으면 `TABLE_TOO_NARROW`.
+fn even_widths(place: u32, cols: u16) -> Result<Vec<u32>, EngineError> {
+    let cols = u32::from(cols.max(1));
+    let total = place.saturating_sub(NEW_TABLE_SIDE_GAP_HU);
+    let each = total / cols;
+    if each < NEW_CELL_PAD_HU + CELL_MIN_TEXT_HU {
+        return Err(EngineError::new(ErrorCode::TableTooNarrow, format!("새 표 칸 너비 {each} HU")));
+    }
+    let mut v = vec![each; cols as usize];
+    if let Some(last) = v.last_mut() {
+        *last += total % cols;
+    }
+    Ok(v)
+}
+
+fn json_u32(v: &Value, key: &str) -> Option<u32> {
+    v.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
+/// `TableCreate` 실행.
+pub(crate) fn exec_create(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+) -> Result<(Applied, Option<CellSel>), EngineError> {
+    let EditCmd::TableCreate { at, rows, cols } = cmd else {
+        return Err(EngineError::bad_position());
+    };
+    let widths = even_widths(place_width(core, at)?, *cols)?;
+    let guard = Guard::begin(core, journal, at.section, at.para)?;
+    let made = create(core, at, *rows, *cols, &widths);
+    let new_ref = match made {
+        Ok(r) => r,
+        Err(e) => {
+            guard.abort(core, journal);
+            return Err(e);
+        }
+    };
+    if let Err(e) = guard.map(core, journal) {
+        guard.abort(core, journal);
+        return Err(e);
+    }
+    let undo = guard.finish(core);
+    let caret = match resolve(core, &new_ref) {
+        Ok(t) => cell_start(&new_ref, &t.grid, 0, 0),
+        Err(_) => at.clone(),
+    };
+    Ok((Applied { forward: cmd.clone(), undo, caret }, None))
+}
+
+/// rhwp로 새 표를 만들고 그 표 자리를 돌려준다.
+fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &[u32]) -> Result<TableRef, EngineError> {
+    let (s, p, off) = (at.section as usize, at.para as usize, at.offset as usize);
+    if at.cell.is_empty() {
+        let opts = TableCreationOptions { column_widths: Some(TableColumnWidths::Absolute(widths.to_vec())), ..Default::default() };
+        let out = core.create_table_with_options_native(s, p, off, rows, cols, &opts).map_err(rhwp_refused("새 표"))?;
+        let v: Value = serde_json::from_str(&out).map_err(|e| EngineError::edit_failed(format!("새 표 결과: {e}")))?;
+        let (Some(para), Some(control)) = (json_u32(&v, "paraIdx"), json_u32(&v, "controlIdx")) else {
+            return Err(EngineError::edit_failed("새 표 결과에 자리 없음"));
+        };
+        Ok(TableRef { section: at.section, para, cell: Vec::new(), control })
+    } else {
+        let path: Vec<(usize, usize, usize)> =
+            at.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect();
+        let out = core
+            .create_table_in_cell_by_path_native(s, p, &path, off, rows, cols, Some(widths), None, true)
+            .map_err(rhwp_refused("칸 안 새 표"))?;
+        let v: Value = serde_json::from_str(&out).map_err(|e| EngineError::edit_failed(format!("새 표 결과: {e}")))?;
+        let (Some(cell_para), Some(control)) = (json_u32(&v, "cellParaIdx"), json_u32(&v, "controlIdx")) else {
+            return Err(EngineError::edit_failed("칸 안 새 표 결과에 자리 없음"));
+        };
+        let mut cell = at.cell.clone();
+        if let Some(last) = cell.last_mut() {
+            last.para = cell_para;
+        }
+        Ok(TableRef { section: at.section, para: at.para, cell, control })
+    }
+}
+
+/// 표를 품은 문단(본문이면 최상위 문단, 칸 안이면 칸 길 끝 문단).
+fn host_para<'a>(core: &'a DocumentCore, r: &TableRef) -> Option<&'a Paragraph> {
+    let mut p = core.document().sections.get(r.section as usize)?.paragraphs.get(r.para as usize)?;
+    for s in &r.cell {
+        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
+        p = t.cells.get(s.cell as usize)?.paragraphs.get(s.para as usize)?;
+    }
+    Some(p)
+}
+
+/// `TableDelete` 실행.
+pub(crate) fn exec_delete(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+) -> Result<(Applied, Option<CellSel>), EngineError> {
+    let EditCmd::TableDelete { table } = cmd else {
+        return Err(EngineError::bad_position());
+    };
+    // 결과 커서: 지우기 전 그 컨트롤의 글 자리(지운 뒤에는 그 자리가 다음 글자다).
+    let offset = host_para(core, table)
+        .and_then(|p| edit::positions_of(p).get(table.control as usize).copied())
+        .unwrap_or(0) as u32;
+    let caret = TextPos { section: table.section, para: table.para, offset, cell: table.cell.clone() };
+    let applied = run(core, journal, cmd, table, |core, at| delete(core, at, table), |_| (0, 0))?;
+    Ok((Applied { caret, ..applied }, None))
+}
+
+fn delete(core: &mut DocumentCore, at: &TableAt, r: &TableRef) -> Result<(), EngineError> {
+    let (s, p) = (r.section as usize, r.para as usize);
+    let end_before = top_end(core, r);
+    if at.in_body() {
+        core.delete_table_control_native(s, p, at.control()).map_err(rhwp_refused("표 지우기"))?;
+    } else {
+        let steps: Vec<Value> = r
+            .cell
+            .iter()
+            .map(|c: &CellStep| json!({"controlIndex": c.control, "cellIndex": c.cell, "cellParaIndex": c.para}))
+            .collect();
+        core.delete_cell_table_control_by_path_native(s, p, &Value::Array(steps).to_string(), r.control as usize)
+            .map_err(rhwp_refused("칸 안 표 지우기"))?;
+    }
+    shift_after(core, r, end_before)
+}
+
+/// 표를 품은 최상위 문단의 저장 줄 끝.
+fn top_end(core: &DocumentCore, r: &TableRef) -> Option<i32> {
+    format::seg_end(core.document().sections.get(r.section as usize)?.paragraphs.get(r.para as usize)?)
+}
+
+/// 지운 뒤 최상위 문단 줄 끝이 바뀌었는데 뒤 문단이 따라오지 않았으면 그만큼 민다(rhwp 칸 안 지우기는 뒤 최상위
+/// 문단의 세로 자리를 다시 맞추지 않는다. `picture::shift_after_delete`와 같은 셈).
+fn shift_after(core: &mut DocumentCore, r: &TableRef, end_before: Option<i32>) -> Result<(), EngineError> {
+    let (Some(before), Some(after)) = (end_before, top_end(core, r)) else { return Ok(()) };
+    let delta = after.saturating_sub(before);
+    let Some(sec) = core.document_mut().sections.get_mut(r.section as usize) else { return Ok(()) };
+    let Some(rest) = sec.paragraphs.get_mut(r.para as usize + 1..) else { return Ok(()) };
+    // rhwp가 이미 밀었으면(본문 지우기는 `recalculate_section_vpos`를 부른다) 뒤 문단 첫 줄이 줄 끝에 붙어 있다.
+    let next = rest.iter().find_map(|p| p.line_segs.first().map(|s| s.vertical_pos));
+    if delta == 0 || next == Some(after) {
+        return Ok(());
+    }
+    format::carry_vpos(rest, after, Some(before), delta);
+    core.refresh_section_native(r.section as usize).map_err(rhwp_refused("표 지우기: 구역 다시 맞추기"))
+}
+
+// ---- 연산 때 미리 막기 ----
+
+/// 기준에 `Locked`·`Inner` 단위가 있는가(없으면 부작용 검사를 하지 않는다).
+pub(crate) fn needs_check(base: &PreserveBase) -> bool {
+    #[cfg(feature = "testkit")]
+    if FORCE_CHECK.with(std::cell::Cell::get) {
+        return true;
+    }
+    base.locks.iter().flatten().any(|l| !matches!(l, UnitLock::Open))
+}
+
+impl DocEngine {
+    /// 새 표·표 지우기를 실행한 뒤(`end_batch` 뒤, 기록 전): R1을 내보내 병합을 돌려 본다. 잠긴 단위가 바뀌어
+    /// 병합이 `Locked`·`InnerConflict`로 거절하면 `SIDE_EFFECT_LOCKED`. 내보내기 실패·다른 병합 오류는 막지 않는다.
+    pub(crate) fn side_effect_check(&mut self, base: &PreserveBase) -> Result<(), EngineError> {
+        let started = std::time::Instant::now();
+        #[cfg(feature = "testkit")]
+        self.side_effect_hook(base);
+        let r1 = {
+            let doc = TrimGuard::new(&mut self.core, base.o_counts.as_ref());
+            match self.format {
+                DocFormat::Hwpx => doc.export_hwpx_native(),
+                _ => doc.export_hwp_native(),
+            }
+        };
+        let verdict = match r1 {
+            Ok(r1) => match preserve::merge(base, &r1, &self.journal, &PreserveOptions::default()) {
+                Err(PreserveError::Locked { section }) => {
+                    Err(EngineError::new(ErrorCode::SideEffectLocked, format!("잠긴 단위가 바뀜(구역 {section})")))
+                }
+                Err(PreserveError::InnerConflict { section, why }) => {
+                    Err(EngineError::new(ErrorCode::SideEffectLocked, format!("단위 안 충돌(구역 {section}, {why})")))
+                }
+                _ => Ok(()),
+            },
+            Err(e) => {
+                eprintln!("빛글: 표 부작용 검사 내보내기 실패(막지 않음): {e}");
+                Ok(())
+            }
+        };
+        let us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        #[cfg(feature = "testkit")]
+        CHECKS.with(|c| {
+            let (n, _) = c.get();
+            c.set((n + 1, us));
+        });
+        #[cfg(not(feature = "testkit"))]
+        let _ = us;
+        verdict
+    }
+
+    /// 시험 고리: `force_side_effect_for_test`면 병합 전에 첫 잠긴 단위(`Locked`, 없으면 `Inner`) 문단을 고친다(지금 번호
+    /// = 원본 번호로 본다) 처음에 글자 하나를 넣는다(Inner 단위면 칸 밖 자기 부분이 바뀐다).
+    #[cfg(feature = "testkit")]
+    fn side_effect_hook(&mut self, base: &PreserveBase) {
+        if !FORCE_SIDE.with(|c| c.replace(false)) {
+            return;
+        }
+        let first = |want: fn(&UnitLock) -> bool| {
+            base.locks.iter().zip(&base.paras).enumerate().find_map(|(s, (locks, n))| {
+                locks.iter().take(*n).position(want).map(|p| (s, p))
+            })
+        };
+        let found = first(|l| matches!(l, UnitLock::Locked)).or_else(|| first(|l| matches!(l, UnitLock::Inner(_))));
+        let Some((s, p)) = found else { return };
+        let done = self.core.insert_text_native(s, p, 0, "부").map(drop);
+        if let Err(e) = done {
+            eprintln!("빛글: 부작용 시험 고리 실패: {e}");
+        }
+    }
+}
+
+// ---- 시험 고리 ----
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// 다음 부작용 검사가 병합 전에 잠긴 문단 하나를 고친다(한 번).
+    static FORCE_SIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 잠김이 없어도 부작용 검사를 한다(측정).
+    static FORCE_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// (부작용 검사 수, 마지막 검사 시간 µs).
+    static CHECKS: std::cell::Cell<(u32, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) fn force_side_effect_for_test() {
+    FORCE_SIDE.with(|c| c.set(true));
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) fn force_check_for_test() {
+    FORCE_CHECK.with(|c| c.set(true));
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) fn checks_for_test() -> (u32, u64) {
+    CHECKS.with(std::cell::Cell::get)
+}

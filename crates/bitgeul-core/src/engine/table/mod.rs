@@ -5,8 +5,7 @@
 //! (`forget_cell_lists`, 문단 수 차이) → `Guard::finish`(되돌리기 고르기) → 결과 커서·`cells`.
 //! rhwp가 거절하면 `Guard::abort`가 사본으로 되돌리고 `BAD_ARGS`(rhwp 글은 로그)로 답한다.
 //! 문서를 보지 않는 값 검사(`precheck`)와 표 자리·좌표 검사(`validate`)도 여기서 한다.
-//! 명령별 실행은 하위 모듈이 한다(T3 `rows`, T4 `merge`, T5 `width`, T6 `paint`, T7 `create`). 아직 없는 명령은
-//! `BAD_ARGS "아직"`이다.
+//! 명령별 실행은 하위 모듈이 한다(T3 `rows`, T4 `merge`, T5 `width`, T6 `paint`, T7 `create`).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -121,9 +120,8 @@ pub(crate) fn exec_table(
         EditCmd::TableMerge { .. } | EditCmd::TableSplit { .. } => merge::exec(core, journal, cmd),
         EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
         EditCmd::TableFill { .. } | EditCmd::TableBorder { .. } => paint::exec(core, journal, cmd),
-        // T7이 채운다.
-        EditCmd::TableCreate { .. }
-        | EditCmd::TableDelete { .. } => Err(bad_args("아직")),
+        EditCmd::TableCreate { .. } => create::exec_create(core, journal, cmd),
+        EditCmd::TableDelete { .. } => create::exec_delete(core, journal, cmd),
         _ => Err(EngineError::bad_position()),
     }
 }
@@ -185,8 +183,11 @@ pub(crate) fn resolve(core: &DocumentCore, r: &TableRef) -> Result<TableAt, Engi
 }
 
 /// 표 자리와 좌표가 지금 문서에 맞는가(`edit::validate`가 부른다, 잠금 검사 전). 아니면 `BAD_POSITION`.
-/// 새 표(`TableCreate`)의 자리 검사는 T7이 한다.
+/// 새 표(`TableCreate`)는 그 글 자리가 문서 안인가(`create::validate_at`).
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    if let EditCmd::TableCreate { at, .. } = cmd {
+        return create::validate_at(core, at);
+    }
     let Some(r) = table_of(cmd) else { return Ok(()) };
     let at = resolve(core, r)?;
     let (rows, cols) = (at.grid.rows, at.grid.cols);
