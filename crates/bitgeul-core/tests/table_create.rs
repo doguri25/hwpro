@@ -223,7 +223,7 @@ fn create_in_cell() {
         assert_eq!(para_count(&e), n0);
         journal_matches(&e);
         // 새 표는 칸 0의 글 뒤 문단(칸 문단 1)에 든다.
-        let step = r.caret.pos.cell[0].clone();
+        let step = r.caret.pos.cell[0];
         assert_eq!((step.control, step.cell), (0, 0));
         let new_t = PicRef { section: 0, para: TABLE2_MAIN_PARA, cell: vec![step], control: r.caret.pos.cell[1].control };
         let t = table(e.core_for_test(), &new_t);
@@ -501,7 +501,7 @@ fn side_effect_locked_rolls_back() {
             let w0 = table_walk(e.core_for_test());
             let rev = e.revision();
             e.force_side_effect_for_test();
-            let err = e.apply(&[cmd.clone()], 10).expect_err("부작용 막기");
+            let err = e.apply(std::slice::from_ref(&cmd), 10).expect_err("부작용 막기");
             assert_eq!(err.code, ErrorCode::SideEffectLocked, "hwpx={hwpx} {cmd:?} {}", err.detail);
             assert_eq!(e.revision(), rev, "수정 번호 그대로");
             assert_eq!(table_walk(e.core_for_test()), w0);
