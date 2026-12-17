@@ -543,7 +543,13 @@ describe('표 계약', () => {
     await expect(b.docEdit(id, [del, ins])).rejects.toMatchObject({ code: 'BAD_ARGS' });
     await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 0, cols: 3 }])).rejects.toMatchObject({ code: 'TABLE_SIZE' });
     await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 3, cols: 21 }])).rejects.toMatchObject({ code: 'TABLE_SIZE' });
-    await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 3, cols: 4 }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    // 없는 자리(para 5)는 BAD_POSITION, 있는 자리(para 1)에는 3×4 표가 만들어진다.
+    await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 3, cols: 4 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    const made = await b.docEdit(id, [{ kind: 'TableCreate', at: { ...P, para: 1 }, rows: 3, cols: 4 }]);
+    expect(made.revision).toBeGreaterThan(t.revision);
+    const after = (await b.tables(id, [0])).pages[0].tables;
+    expect(after.length).toBe(1);
+    expect([after[0].rows, after[0].cols]).toEqual([3, 4]);
     await expect(b.docEdit(id, [{ kind: 'TableMerge', table: R, range: { top: 2, left: 0, bottom: 1, right: 0 } }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
   });
 
