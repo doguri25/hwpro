@@ -155,6 +155,7 @@ impl DocEngine {
         let pages = collect_pages(&core)
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
         let section_count = core.document().sections.len();
+        let orig_len = bytes.len();
 
         Ok(DocEngine {
             core,
@@ -175,7 +176,7 @@ impl DocEngine {
             keep_r0: false,
             #[cfg(feature = "testkit")]
             skip_locks: false,
-            history: history::UndoStack::default(),
+            history: history::UndoStack::with_snapshot_cap(history::snapshot_cap(orig_len)),
             composition: None,
             save_slot: save::SaveSlot::default(),
             #[cfg(feature = "testkit")]
@@ -365,11 +366,13 @@ impl DocEngine {
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
         let mut skipped = 0u32;
+        let mut cells = None;
         for (i, cmd) in cmds.iter().enumerate() {
             match self.exec_one(i, cmd, &base) {
                 Ok(step) => {
                     caret = step.caret;
                     skipped += step.skipped;
+                    cells = step.cells;
                     done.extend(step.applied);
                 }
                 Err(e) => {
@@ -427,6 +430,7 @@ impl DocEngine {
         let mut r = self.edit_result(caret);
         r.picture = picture;
         r.skipped = skipped;
+        r.cells = cells;
         Ok(r)
     }
 
@@ -441,14 +445,14 @@ impl DocEngine {
         }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
-        let a = if table::is_table_cmd(cmd) {
-            table::exec_table(&mut self.core, cmd)?
+        let (a, cells) = if table::is_table_cmd(cmd) {
+            table::exec_table(&mut self.core, &mut self.journal, cmd)?
         } else {
-            picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?
+            (picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?, None)
         };
         let caret = a.caret.clone();
         let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
-        Ok(Step { applied, caret, skipped: 0 })
+        Ok(Step { applied, caret, skipped: 0, cells })
     }
 
     /// 시험 고리: `fail_after_for_test(n)`이면 명령 n개를 실행한 뒤 실패를 흉내 낸다(한 번만).
@@ -514,7 +518,7 @@ impl DocEngine {
                 }
             }
         }
-        Ok(Step { applied, caret: edit::positions(cmd).pop().unwrap_or_else(|| edit::start_pos(cmd)), skipped })
+        Ok(Step { applied, caret: edit::positions(cmd).pop().unwrap_or_else(|| edit::start_pos(cmd)), skipped, cells: None })
     }
 
     /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
@@ -737,6 +741,27 @@ impl DocEngine {
         }
     }
 
+    /// 시험용: 되돌리기 기록이 들 수 있는 문서 사본 수 상한을 바꾼다(M3e, 지금 기록에도 곧바로 맞춘다).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn set_snapshot_cap_for_test(&mut self, cap: usize) {
+        self.history.set_snapshot_cap(&mut self.core, cap);
+    }
+
+    /// 시험용: 이 스레드의 다음 표 명령 `n`개가 실행 중 DocInfo 테두리·배경을 하나 덧붙이게 한다(사본 되돌리기 길).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn grow_docinfo_on_table_cmds_for_test(&mut self, n: u32) {
+        table::grow_docinfo_for_test(n);
+    }
+
+    /// 시험용: 되돌리기 기록(되돌릴 묶음·다시 할 묶음)이 든 문서 사본 번호들(오래된 것부터).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn snapshot_ids_for_test(&self) -> Vec<u32> {
+        self.history.snapshot_ids()
+    }
+
     /// 시험용: rhwp 문서를 직접 읽는다.
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
@@ -853,6 +878,8 @@ struct Step {
     applied: Vec<Applied>,
     caret: TextPos,
     skipped: u32,
+    /// 표 명령이 고른 칸(`EditResult.cells`).
+    cells: Option<crate::protocol::CellSel>,
 }
 
 /// 명령이 묻는 (지금 자리, 열림). `check_locks`가 하나씩 `pos_locked`로 묻는다(계획 "규약 — 엔진" 표).

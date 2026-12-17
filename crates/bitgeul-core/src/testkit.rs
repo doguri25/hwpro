@@ -816,6 +816,153 @@ pub fn long_table_fixture(hwpx: bool) -> Vec<u8> {
     }
 }
 
+// ---- M3e 표 고치기 시험 문서(T3) ----
+
+/// 모형 표(구역 0 문단 `para` 컨트롤 0)의 (줄, 칸)을 덮는 칸 순번.
+fn model_cell(doc: &DocumentCore, para: usize, path: &[(usize, usize, usize)], row: u16, col: u16) -> usize {
+    use rhwp::model::control::Control;
+
+    let mut p = &doc.document().sections[0].paragraphs[para];
+    for &(c, cell, cp) in path {
+        let Some(Control::Table(t)) = p.controls.get(c) else { panic!("표가 아님") };
+        p = &t.cells[cell].paragraphs[cp];
+    }
+    let Some(Control::Table(t)) = p.controls.first() else { panic!("표가 아님") };
+    t.cells
+        .iter()
+        .position(|c| c.row <= row && row < c.row + c.row_span && c.col <= col && col < c.col + c.col_span)
+        .expect("격자 칸")
+}
+
+/// 구역 0 문단 `para`의 표(컨트롤 0)에 칸마다 `text(줄, 칸)`을 넣는다(합친 칸은 왼쪽 위 좌표로 한 번).
+fn fill_table(doc: &mut DocumentCore, para: usize, text: impl Fn(u16, u16) -> String) {
+    use rhwp::model::control::Control;
+
+    let Some(Control::Table(t)) = doc.document().sections[0].paragraphs[para].controls.first() else {
+        panic!("표가 아님")
+    };
+    let cells: Vec<(usize, u16, u16)> = t.cells.iter().enumerate().map(|(i, c)| (i, c.row, c.col)).collect();
+    for (i, r, c) in cells {
+        doc.insert_text_in_cell_by_path(0, para, &[(0, i, 0)], 0, &text(r, c)).expect("칸 글");
+    }
+}
+
+/// 문단 `para` 끝에서 나누고 새 문단(그다음 번호)에 `text`를 넣는다.
+fn push_after(doc: &mut DocumentCore, para: usize, text: &str) {
+    let len = doc.get_paragraph_length_native(0, para).expect("문단 길이");
+    doc.split_paragraph_native(0, para, len, None).expect("문단 나누기");
+    doc.insert_text_native(0, para + 1, 0, text).expect("글 넣기");
+}
+
+/// `table_fixture2`의 구역 첫 문단 표의 컨트롤 순번(문단 0).
+pub const TABLE2_FIRST_CONTROL: u32 = 2;
+/// `table_fixture2`의 본문 큰 표 자리(구역 0 문단 2, 컨트롤 0).
+pub const TABLE2_MAIN_PARA: u32 = 2;
+/// `table_fixture2`의 안쪽 2×2 표를 품은 큰 표 칸 (줄, 칸).
+pub const TABLE2_INNER_HOST: (u16, u16) = (3, 3);
+
+/// M3e 줄·칸 시험 문서. 구역 0에 최상위 문단 5개(1쪽).
+///
+/// - 문단 0: 구역 첫 문단 표. 컨트롤 0·1 = 구역·단 정의, 컨트롤 2(`TABLE2_FIRST_CONTROL`) = 2×2 표, 칸 글 "첫{줄}{칸}".
+/// - 문단 1: "표 앞 문단".
+/// - 문단 2(`TABLE2_MAIN_PARA`): 4×4 표(컨트롤 0). 세로로 합친 칸 (1,0)–(2,0)(row_span 2), 가로로 합친 칸
+///   (0,2)–(0,3)(col_span 2). 칸 글 "칸{줄}{칸}"(합친 칸은 왼쪽 위 좌표). 칸 (3,3)(`TABLE2_INNER_HOST`)의 칸 문단 1이
+///   안쪽 2×2 표(그 문단의 컨트롤 0, 칸 글 "안{줄}{칸}"), 칸 문단 2는 빈 문단이다.
+/// - 문단 3: "표 뒤 문단".
+/// - 문단 4: 2×2 표(문서 마지막 문단, 컨트롤 0). 칸 글 "끝{줄}{칸}".
+///
+/// 큰 표 칸 순번(14칸): 0 (0,0), 1 (0,1), 2 (0,2)·cs2, 3 (1,0)·rs2, 4~6 (1,1)~(1,3), 7~9 (2,1)~(2,3), 10~13 (3,0)~(3,3).
+/// 안쪽 표는 칸 13의 칸 문단 1이다(`cell: [{control:0, cell:13, para:1}]`, 컨트롤 0).
+///
+/// 칸 순번은 합친 뒤의 모형 순번이라 좌표로 찾는다(시험은 `cell_at`·모형을 읽는다). `hwpx`면 hwpx로 내보낸다.
+pub fn table_fixture2(hwpx: bool) -> Vec<u8> {
+    let mut doc = blank();
+    // 문단 0(빈 문단)을 표로 바꾸면 아래에 빈 문단이 하나 생긴다.
+    doc.create_table_native(0, 0, 0, 2, 2).expect("첫 문단 표");
+    let first_ctrl = TABLE2_FIRST_CONTROL as usize;
+    let cells = 4;
+    for i in 0..cells {
+        let (r, c) = (i / 2, i % 2);
+        doc.insert_text_in_cell_by_path(0, 0, &[(first_ctrl, i, 0)], 0, &format!("첫{r}{c}")).expect("첫 표 글");
+    }
+    doc.insert_text_native(0, 1, 0, "표 앞 문단").expect("글");
+    push_after(&mut doc, 1, "");
+    doc.create_table_native(0, 2, 0, 4, 4).expect("큰 표");
+    doc.merge_table_cells_native(0, 2, 0, 1, 0, 2, 0).expect("세로 합치기");
+    doc.merge_table_cells_native(0, 2, 0, 0, 2, 0, 3).expect("가로 합치기");
+    fill_table(&mut doc, 2, |r, c| format!("칸{r}{c}"));
+    let host = model_cell(&doc, 2, &[], TABLE2_INNER_HOST.0, TABLE2_INNER_HOST.1);
+    doc.create_table_in_cell_by_path_native(0, 2, &[(0, host, 0)], 3, 2, 2, None, None, false).expect("안쪽 표");
+    for i in 0..4 {
+        let (r, c) = (i / 2, i % 2);
+        doc.insert_text_in_cell_by_path(0, 2, &[(0, host, 1), (0, i, 0)], 0, &format!("안{r}{c}")).expect("안쪽 글");
+    }
+    doc.insert_text_native(0, 3, 0, "표 뒤 문단").expect("글");
+    push_after(&mut doc, 3, "");
+    doc.create_table_native(0, 4, 0, 2, 2).expect("끝 표");
+    fill_table(&mut doc, 4, |r, c| format!("끝{r}{c}"));
+    // 표 아래 생긴 빈 문단을 표 문단에 합쳐 표 문단을 문서 마지막 문단으로 둔다.
+    let n = doc.get_paragraph_count_native(0).expect("문단 수");
+    if n > 5 {
+        doc.merge_paragraph_native(0, 5).expect("끝 빈 문단 합치기");
+    }
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 큰 표 문서: 문단 0 "표 앞 문단", 문단 1 = `rows`줄×10칸 표(컨트롤 0, 칸 글 "{줄}-{칸}"), 문단 2 "표 뒤 문단".
+pub fn big_table_fixture(hwpx: bool, rows: u16) -> Vec<u8> {
+    let mut doc = blank();
+    doc.begin_batch_native().expect("묶음 시작");
+    push_paragraphs(&mut doc, &["표 앞 문단", ""]);
+    doc.create_table_native(0, 1, 0, rows, 10).expect("표 만들기");
+    fill_table(&mut doc, 1, |r, c| format!("{r}-{c}"));
+    let after = doc.get_paragraph_count_native(0).expect("문단 수");
+    doc.insert_text_native(0, after - 1, 0, "표 뒤 문단").expect("표 뒤 글");
+    doc.end_batch_native().expect("묶음 끝");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 잠김 표 문서. 구역 0에 최상위 문단 7개.
+///
+/// - 문단 0~2: `EditFixture::Table`과 같다(문단 1 = 2×2 표, 칸 0 문단 1에 안쪽 1×1 표). 문단 1은 표 머리 손잡이
+///   (`inner_hwp_fixture`·`inner_hwpx_fixture`와 같은 것)로 Inner 단위다.
+/// - 문단 3: 2×2 표(컨트롤 0, 칸 글 "잠{줄}{칸}"). 단위가 잠겼다(hwp는 문단 머리를 22바이트로, hwpx는 첫 `<hp:t>`에
+///   `charStyleIDRef`).
+/// - 문단 4: "가운데".
+/// - 문단 5: 2×2 표(컨트롤 0, 칸 글 "열{줄}{칸}"). 손대지 않아 통째로 열린 단위다.
+/// - 문단 6: "끝".
+pub fn locked_table_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = build_edit(EditFixture::Table);
+    push_after(&mut doc, 2, "");
+    doc.create_table_native(0, 3, 0, 2, 2).expect("잠글 표");
+    fill_table(&mut doc, 3, |r, c| format!("잠{r}{c}"));
+    doc.insert_text_native(0, 4, 0, "가운데").expect("글");
+    push_after(&mut doc, 4, "");
+    doc.create_table_native(0, 5, 0, 2, 2).expect("열린 표");
+    fill_table(&mut doc, 5, |r, c| format!("열{r}{c}"));
+    doc.insert_text_native(0, 6, 0, "끝").expect("글");
+    if hwpx {
+        let x = mark_hwpx_table_unit(&doc.export_hwpx_native().expect("hwpx 내보내기"), 1, |u, _| u);
+        lock_hwpx_paras(&x, |i| i == 3)
+    } else {
+        use crate::preserve::records::{parse_recs, units};
+
+        rewrite_hwp_section0(doc.export_hwp_native().expect("hwp 내보내기"), |mut sec| {
+            mark_hwp_cell_lists(&mut sec, 1);
+            let start = units(&parse_recs(&sec).expect("레코드"))[3].start;
+            shrink_para_header(&sec, start)
+        })
+    }
+}
+
 /// `object_fixture(ObjectKind::Table)`의 문단 2(글 "마바사아", 표가 글 처음)의 글자 2 자리에 각주를 더한 문서.
 /// 끝에 표가 있는 문단 1의 끝(4)부터 문단 3의 글자 1까지 지우면 경계의 표를 지켜야 하는데 사이 문단에
 /// 각주가 있어 고침이 거절된다(`EDIT_FAILED`, 문서 그대로. `tests/edit_body.rs`
