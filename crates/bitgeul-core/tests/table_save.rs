@@ -7,7 +7,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain};
 use bitgeul_core::preserve::{merge, project_rows, table_walk, verify, verify_units, PreserveOptions, TableMap};
 use bitgeul_core::protocol::{BorderKind, CellAt, CellRange, CellStep, EditCmd, PicRef, TableRef, TextPos};
-use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, table_fixture2, TABLE2_MAIN_PARA};
+use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, table_fixture2, TABLE2_FIRST_CONTROL, TABLE2_MAIN_PARA};
 use rhwp::DocumentCore;
 use std::io::{Cursor, Read};
 
@@ -24,6 +24,15 @@ fn main_t() -> TableRef {
 /// 큰 표 칸 13의 칸 문단 1의 안쪽 2×2 표.
 fn inner_t() -> TableRef {
     PicRef { section: 0, para: TABLE2_MAIN_PARA, cell: vec![CellStep { control: 0, cell: 13, para: 1 }], control: 0 }
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: Vec::new() }
+}
+
+/// 큰 표 칸 0(0,0) 칸 문단 0의 글 자리.
+fn main_cell0(offset: u32) -> TextPos {
+    TextPos { section: 0, para: TABLE2_MAIN_PARA, offset, cell: vec![CellStep { control: 0, cell: 0, para: 0 }] }
 }
 
 fn last_t() -> TableRef {
@@ -317,11 +326,15 @@ fn all_ops() -> Vec<(EditCmd, Option<EditCmd>)> {
         (border(main_t(), rg(1, 1, 2, 2), BorderKind::None), None),
         (border(main_t(), rg(0, 0, 3, 3), BorderKind::Outside), Some(border(main_t(), rg(0, 0, 3, 3), BorderKind::None))),
         (EditCmd::TableMerge { table: inner_t(), range: rg(0, 0, 1, 1) }, None),
+        // 새 표·표 지우기(T7): 본문과 칸 안.
+        (EditCmd::TableCreate { at: body(1, 2), rows: 2, cols: 2 }, None),
+        (EditCmd::TableCreate { at: main_cell0(0), rows: 2, cols: 3 }, None),
+        (EditCmd::TableDelete { table: last_t() }, None),
+        (EditCmd::TableDelete { table: inner_t() }, None),
     ]
 }
 
-/// 연산마다(hwp·hwpx): 연산 → 되돌리기 → 저장 바이트가 손대지 않은 저장(= O 바이트)과 같다.
-/// 새 표·표 지우기(T7)는 그 명령이 들어온 뒤 T10이 더한다.
+/// 연산마다(hwp·hwpx): 연산 → 되돌리기 → 저장 바이트가 손대지 않은 저장(= O 바이트)과 같다. 새 표·표 지우기(T7) 포함.
 #[test]
 fn each_op_undo_save_equals_original() {
     for hwpx in [false, true] {
@@ -499,4 +512,103 @@ fn hwp_new_table_and_delete_save() {
     c.delete_table_control_native(0, 4, ci).expect("표 지우기");
     let out = assert_saves(&mut e, false, "표 지우기");
     assert_eq!(table_walk(&DocumentCore::from_bytes(&out).unwrap()).len(), 3);
+}
+
+// ---- 새 표·표 지우기 명령 뒤 저장(T7 + T9) ----
+
+/// 엔진 명령으로 새 표(본문 글 가운데·빈 문단·문서 끝, 칸 안)를 넣고 저장: hwp·hwpx 모두 저장되고 다시 연 표가 R1과 같다.
+#[test]
+fn engine_create_then_save_equals_r1() {
+    for hwpx in [false, true] {
+        let n0 = table_walk(&DocumentCore::from_bytes(&table_fixture2(hwpx)).unwrap()).len();
+        let cmds = [
+            EditCmd::TableCreate { at: body(1, 2), rows: 2, cols: 2 },
+            EditCmd::TableCreate { at: body(1, 0), rows: 3, cols: 4 },
+            EditCmd::TableCreate { at: main_cell0(0), rows: 2, cols: 3 },
+        ];
+        for cmd in &cmds {
+            let mut e = engine(hwpx);
+            apply(&mut e, cmd);
+            let out = assert_saves(&mut e, hwpx, &format!("{cmd:?}"));
+            let d = DocumentCore::from_bytes(&out).unwrap();
+            assert_eq!(table_walk(&d).len(), n0 + 1, "hwpx={hwpx} {cmd:?}: 새 표 하나");
+            assert_eq!(d.page_count(), DocumentCore::from_bytes(&r1_bytes(&e, hwpx)).unwrap().page_count());
+        }
+        // 문서 끝(표만 든 마지막 문단 끝)과, 새 표 둘(두 번째는 첫 새 표의 칸 안).
+        let mut e = engine(hwpx);
+        let len = e.core_for_test().get_paragraph_length_native(0, 4).unwrap() as u32;
+        apply(&mut e, &EditCmd::TableCreate { at: body(4, len), rows: 2, cols: 2 });
+        let r = e.apply(&[EditCmd::TableCreate { at: body(1, 0), rows: 2, cols: 2 }], 0).expect("새 표");
+        apply(&mut e, &EditCmd::TableCreate { at: r.caret.pos.clone(), rows: 1, cols: 2 });
+        let out = assert_saves(&mut e, hwpx, "끝·겹친 새 표");
+        assert_eq!(table_walk(&DocumentCore::from_bytes(&out).unwrap()).len(), n0 + 3, "hwpx={hwpx}");
+    }
+}
+
+/// 엔진 명령으로 표를 지우고 저장(본문 표, 칸 안 표, 구역 첫 문단 표): 저장되고 R1과 같다.
+#[test]
+fn engine_delete_then_save_equals_r1() {
+    for hwpx in [false, true] {
+        let n0 = table_walk(&DocumentCore::from_bytes(&table_fixture2(hwpx)).unwrap()).len();
+        // 지우는 표와 그 안의 표 수(큰 표는 안쪽 표를 품는다).
+        let cmds = [
+            (EditCmd::TableDelete { table: last_t() }, 1),
+            (EditCmd::TableDelete { table: inner_t() }, 1),
+            (EditCmd::TableDelete { table: main_t() }, 2),
+            (EditCmd::TableDelete { table: t_at(0, TABLE2_FIRST_CONTROL) }, 1),
+        ];
+        for (cmd, gone) in &cmds {
+            let mut e = engine(hwpx);
+            apply(&mut e, cmd);
+            let out = assert_saves(&mut e, hwpx, &format!("{cmd:?}"));
+            let d = DocumentCore::from_bytes(&out).unwrap();
+            assert_eq!(table_walk(&d).len(), n0 - gone, "hwpx={hwpx} {cmd:?}");
+            assert_eq!(d.page_count(), DocumentCore::from_bytes(&r1_bytes(&e, hwpx)).unwrap().page_count());
+        }
+        // 새 표를 넣고 다른 표를 지운 뒤 저장.
+        let mut e = engine(hwpx);
+        apply(&mut e, &EditCmd::TableCreate { at: body(1, 2), rows: 2, cols: 2 });
+        apply(&mut e, &EditCmd::TableDelete { table: t_at(4 + 3, 0) });
+        let out = assert_saves(&mut e, hwpx, "새 표 + 지우기");
+        assert_eq!(table_walk(&DocumentCore::from_bytes(&out).unwrap()).len(), n0, "hwpx={hwpx}");
+    }
+}
+
+/// 칸 안 2×2를 통째로 합친 표를 저장해 다시 열면(hwpx는 줄 투영으로 받는다) 합친 칸·안쪽 표·바깥 표의 높이와
+/// 쪽 수, 문단 줄 자리가 R1을 다시 연 것과 같다(숨은 줄이 빠져도 보이는 배치가 같다).
+#[test]
+fn hidden_row_merge_layout_same_as_r1() {
+    let inner_path = r#"[{"controlIndex":0,"cellIndex":13,"cellParaIndex":1},{"controlIndex":0}]"#;
+    let main_cell13 = |c: &DocumentCore| -> (u32, u32, u32) {
+        let p = &c.document().sections[0].paragraphs[TABLE2_MAIN_PARA as usize];
+        let rhwp::model::control::Control::Table(t) = &p.controls[0] else { panic!("큰 표") };
+        let host = t.cells.iter().find(|x| (x.row, x.col) == (3, 3)).unwrap();
+        let rhwp::model::control::Control::Table(it) = &host.paragraphs[1].controls[0] else { panic!("안쪽 표") };
+        (host.height, it.cells[0].height, it.common.height)
+    };
+    let segs = |c: &DocumentCore| -> Vec<Vec<(i32, i32)>> {
+        c.document().sections[0].paragraphs.iter().map(|p| p.line_segs.iter().map(|s| (s.vertical_pos, s.line_height)).collect()).collect()
+    };
+    for hwpx in [false, true] {
+        let mut e = engine(hwpx);
+        apply(&mut e, &EditCmd::TableMerge { table: inner_t(), range: rg(0, 0, 1, 1) });
+        let out = saved(&mut e).unwrap_or_else(|w| panic!("hwpx={hwpx}: 저장 거절 {w}"));
+        let d = DocumentCore::from_bytes(&out).unwrap();
+        let r1 = DocumentCore::from_bytes(&r1_bytes(&e, hwpx)).unwrap();
+        eprintln!("hwpx={hwpx} 높이(바깥 칸, 합친 칸, 안쪽 표) 저장본 {:?} R1 {:?}", main_cell13(&d), main_cell13(&r1));
+        assert_eq!(main_cell13(&d), main_cell13(&r1), "hwpx={hwpx}: 합친 칸·표 높이");
+        assert_eq!(d.page_count(), r1.page_count(), "hwpx={hwpx}: 쪽 수");
+        assert_eq!(segs(&d), segs(&r1), "hwpx={hwpx}: 문단 줄 자리");
+        // 그린 칸 자리(쪽·x·y·w·h). 줄 번호·줄 걸침은 hwpx에서 투영이라 다르다(R1 rowSpan 2, 저장본 1).
+        let bb = |c: &DocumentCore| -> Vec<Vec<String>> {
+            let v: serde_json::Value =
+                serde_json::from_str(&c.get_table_cell_bboxes_by_path_native(0, TABLE2_MAIN_PARA as usize, inner_path).unwrap()).unwrap();
+            let keys = ["cellIdx", "col", "colSpan", "pageIndex", "x", "y", "w", "h"];
+            v.as_array().unwrap().iter().map(|x| keys.iter().map(|k| x[*k].to_string()).collect()).collect()
+        };
+        assert!(!bb(&r1).is_empty());
+        assert_eq!(bb(&d), bb(&r1), "hwpx={hwpx}: 안쪽 표 칸 자리(그린 것)");
+        let mb = |c: &DocumentCore| c.get_table_cell_bboxes_at_page_native(0, TABLE2_MAIN_PARA as usize, 0, 0).unwrap();
+        assert_eq!(mb(&d), mb(&r1), "hwpx={hwpx}: 큰 표 칸 자리(그린 것)");
+    }
 }
