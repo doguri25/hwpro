@@ -66,6 +66,13 @@ import type {
   SaveState,
   Selection,
   SelRect,
+  CellAt,
+  CellRange,
+  CellSel,
+  CellStep,
+  TableCellBox,
+  TableItem,
+  TableRef,
   TextPos,
 } from './protocol';
 
@@ -108,6 +115,8 @@ interface EditModel {
   cfg: FormatCfg;
   /** 문서 안의 그림(문서 순서). */
   pics: FakePic[];
+  /** 본문 표(문단 번호 순서). 칸 안 표는 칸의 `inner`에 든다. */
+  tables: FakeTable[];
   initial: string[];
   revision: number;
   compose: { at: TextPos; text: string } | null;
@@ -146,6 +155,9 @@ interface Work {
   skipped: number;
   pics: FakePic[];
   picture: PicRef | null;
+  tables: FakeTable[];
+  /** 이 요청의 표 명령이 남긴 칸 선택(없으면 null). */
+  cells: CellSel | null;
 }
 
 interface Snapshot {
@@ -153,6 +165,8 @@ interface Snapshot {
   after: string[];
   picsBefore: FakePic[];
   picsAfter: FakePic[];
+  tablesBefore: FakeTable[];
+  tablesAfter: FakeTable[];
   shapesBefore: FakeParaShape[];
   shapesAfter: FakeParaShape[];
   caretBefore: TextPos;
@@ -329,6 +343,116 @@ function sniffPicture(b: Uint8Array): { format: PicFormat; w: number; h: number 
   return null;
 }
 
+// ---- M3e 표 모형 ----
+/** 칸 안 여백(왼쪽·오른쪽 각각, HU). 핵심부 새 표 기본 여백과 같다. */
+const CELL_MARGIN_HU = 510;
+const CELL_MIN_TEXT_HU = 1_000;
+const NEW_TABLE_SIDE_GAP_HU = 566;
+/** 최소 칸 너비(HU): 안 여백 + 글자 하나. */
+const CELL_MIN_HU = CELL_MIN_TEXT_HU + 2 * CELL_MARGIN_HU;
+/** 줄 높이 기본값과 칸 안 표 둘레 틈(px). */
+const ROW_PX = 24;
+const CELL_PAD_PX = 4;
+
+/** 가짜 칸 하나. 격자 좌표와 너비(HU), 글, 배경, 네 변(위·아래·왼·오른) 선 여부, 칸 안 표들. */
+interface FakeCell {
+  row: number;
+  col: number;
+  rowSpan: number;
+  colSpan: number;
+  width: number;
+  text: string;
+  fill: string | null;
+  sides: [boolean, boolean, boolean, boolean];
+  inner: FakeTable[];
+}
+/** 가짜 표. `para`·`offset`은 본문 표의 글 자리다(칸 안 표는 쓰지 않는다). 칸은 줄 우선 차례다. */
+interface FakeTable {
+  para: number;
+  offset: number;
+  rows: number;
+  cols: number;
+  cells: FakeCell[];
+}
+
+const cloneTables = (t: FakeTable[]): FakeTable[] => JSON.parse(JSON.stringify(t)) as FakeTable[];
+const sortCells = (t: FakeTable): void => {
+  t.cells.sort((a, b) => a.row - b.row || a.col - b.col);
+};
+const newCell = (row: number, col: number, width: number): FakeCell => ({
+  row, col, rowSpan: 1, colSpan: 1, width, text: '', fill: null, sides: [true, true, true, true], inner: [],
+});
+/** 줄 수 × 칸 수 표. 전체 너비를 칸 수로 고르게 나누고 나머지는 마지막 칸이 갖는다. */
+function makeTable(para: number, offset: number, rows: number, cols: number, total: number): FakeTable {
+  const per = Math.floor(total / cols);
+  const cells: FakeCell[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) cells.push(newCell(r, c, c === cols - 1 ? total - per * (cols - 1) : per));
+  }
+  return { para, offset, rows, cols, cells };
+}
+const covers = (c: FakeCell, r: number, k: number): boolean => c.row <= r && r < c.row + c.rowSpan && c.col <= k && k < c.col + c.colSpan;
+const coverOf = (t: FakeTable, r: number, k: number): FakeCell | undefined => t.cells.find((c) => covers(c, r, k));
+
+/** 세로 금마다 HU 자리(길이 cols+1). `skip` 칸은 셈에서 뺀다. 알 수 없는 금은 이웃 사이를 고르게 나눠 채운다. */
+function colLines(t: FakeTable, skip?: FakeCell): number[] {
+  const lines: (number | undefined)[] = Array.from({ length: t.cols + 1 }, () => undefined);
+  lines[0] = 0;
+  for (let again = true; again; ) {
+    again = false;
+    for (const c of t.cells) {
+      if (c === skip) continue;
+      const a = lines[c.col];
+      const b = lines[c.col + c.colSpan];
+      if (a !== undefined && b === undefined) {
+        lines[c.col + c.colSpan] = a + c.width;
+        again = true;
+      } else if (b !== undefined && a === undefined) {
+        lines[c.col] = b - c.width;
+        again = true;
+      }
+    }
+  }
+  const out: number[] = [];
+  for (let i = 0; i <= t.cols; i++) {
+    const v = lines[i];
+    if (v !== undefined) {
+      out.push(v);
+      continue;
+    }
+    const prev = out[i - 1];
+    let j = i + 1;
+    while (j <= t.cols && lines[j] === undefined) j++;
+    const next = lines[j];
+    out.push(next !== undefined ? Math.round(prev + (next - prev) / (j - i + 1)) : prev + (i >= 2 ? out[i - 1] - out[i - 2] : 0) || prev + CELL_MIN_HU);
+  }
+  return out;
+}
+
+/** 줄마다 높이(px). 칸 안 표가 든 한 줄 칸은 그 표 높이만큼 키운다. */
+function rowHeights(t: FakeTable): number[] {
+  const h = Array.from({ length: t.rows }, () => ROW_PX);
+  for (const c of t.cells) {
+    if (c.rowSpan === 1 && c.inner.length > 0) h[c.row] = Math.max(h[c.row], innerHeight(c) + 2 * CELL_PAD_PX);
+  }
+  return h;
+}
+const innerHeight = (c: FakeCell): number => c.inner.reduce((s, x) => s + rowHeights(x).reduce((a, b) => a + b, 0), 0);
+
+/** 표 하나가 놓인 모습(쪽 px). 바깥 표가 먼저, 칸 안 표가 그 뒤다. */
+interface PlacedTable {
+  t: FakeTable;
+  ref: TableRef;
+  depth: number;
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  placeW: number;
+  boxes: TableCellBox[];
+}
+
 export class FakeBackend implements AppBackend {
   /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
   calls: { name: string; args: unknown }[] = [];
@@ -393,6 +517,7 @@ export class FakeBackend implements AppBackend {
         fonts: new Set([BASE_FONT]),
         cfg: { ...DEFAULT_CFG },
         pics: [],
+        tables: [],
         initial,
         revision: 0,
         compose: null,
@@ -557,7 +682,7 @@ export class FakeBackend implements AppBackend {
           `<rect data-picture="${x.p.name.slice(0, 8)}" x="${x.rect.x}" y="${x.rect.y}" width="${x.rect.width}" height="${x.rect.height}" fill="#d0d8e8" stroke="#789"/>`,
       )
       .join('');
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}${pics}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}${pics}${this.tableSvg(m, page)}</svg>`;
   }
 
   private find(docId: DocId): Entry {
@@ -704,7 +829,9 @@ export class FakeBackend implements AppBackend {
     }
   }
 
-  private rectOf(p: TextPos): CaretRect {
+  private rectOf(p: TextPos, m?: EditModel): CaretRect {
+    const inCell = m && p.cell.length > 0 ? this.cellCaretRect(m, p) : null;
+    if (inCell) return inCell;
     const per = FAKE_MODEL.parasPerPage;
     return {
       page: Math.floor(p.para / per),
@@ -714,20 +841,20 @@ export class FakeBackend implements AppBackend {
     };
   }
 
-  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null, skipped = 0): EditResult {
+  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null, skipped = 0, cells: CellSel | null = null): EditResult {
     m.revision++;
-    return this.result(e, m, caret, picture, skipped);
+    return this.result(e, m, caret, picture, skipped, cells);
   }
 
-  private result(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null, skipped: number): EditResult {
+  private result(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null, skipped: number, cells: CellSel | null = null): EditResult {
     return {
       docId: e.docId,
       revision: m.revision,
-      caret: { pos: caret, rect: this.rectOf(caret) },
+      caret: { pos: caret, rect: this.rectOf(caret, m) },
       pageCount: this.pagesOf(e).length,
       picture,
       skipped,
-      cells: null,
+      cells,
     };
   }
 
@@ -801,6 +928,446 @@ export class FakeBackend implements AppBackend {
     if (width < PICTURE_MIN_HU || height < PICTURE_MIN_HU) throw fail('BAD_POSITION');
   }
 
+  // ---- M3e 표 모형 ----
+
+  /** 표 하나의 자리를 찾는다. 본문 표의 `control`은 같은 문단 안 표 순번이고, 칸 안 표는 칸 길을 따라간다. 못 찾으면 BAD_POSITION. */
+  private tableAt(tables: FakeTable[], ref: TableRef): { t: FakeTable; list: FakeTable[]; owner: FakeCell | null } {
+    const ints = [ref.section, ref.para, ref.control, ...ref.cell.flatMap((s) => [s.control, s.cell, s.para])];
+    if (ref.section !== 0 || ints.some((n) => !Number.isInteger(n) || n < 0)) throw fail('BAD_POSITION');
+    let list = tables.filter((t) => t.para === ref.para);
+    let owner: FakeCell | null = null;
+    for (const step of ref.cell) {
+      const cell = list[step.control]?.cells[step.cell];
+      if (!cell) throw fail('BAD_POSITION');
+      owner = cell;
+      list = cell.inner;
+    }
+    const t = list[ref.control];
+    if (!t) throw fail('BAD_POSITION');
+    return { t, list, owner };
+  }
+
+  /** 글 자리의 칸 길이 가리키는 칸(칸 안 표를 만들 자리). 길이 비었으면 null, 못 찾으면 BAD_POSITION. */
+  private cellAt(tables: FakeTable[], para: number, steps: CellStep[]): FakeCell | null {
+    let list = tables.filter((t) => t.para === para);
+    let owner: FakeCell | null = null;
+    for (const step of steps) {
+      if (![step.control, step.cell, step.para].every((n) => Number.isInteger(n) && n >= 0)) throw fail('BAD_POSITION');
+      const cell = list[step.control]?.cells[step.cell];
+      if (!cell) throw fail('BAD_POSITION');
+      owner = cell;
+      list = cell.inner;
+    }
+    return owner;
+  }
+
+  /** 본문 표의 표 참조(같은 문단 안 순번을 센다). */
+  private bodyRef(tables: FakeTable[], t: FakeTable): TableRef {
+    return { section: 0, para: t.para, cell: [], control: tables.filter((x) => x.para === t.para).indexOf(t) };
+  }
+
+  /** 칸 하나의 글 자리 길. */
+  private cellSteps(ref: TableRef, t: FakeTable, cell: FakeCell, para = 0): CellStep[] {
+    return [...ref.cell, { control: ref.control, cell: t.cells.indexOf(cell), para }];
+  }
+
+  private cellStart(ref: TableRef, t: FakeTable, cell: FakeCell): TextPos {
+    return { section: 0, para: ref.para, offset: 0, cell: this.cellSteps(ref, t, cell) };
+  }
+
+  /** 모든 표를 쪽 px로 놓는다. 본문 표는 앵커 문단 줄 바로 아래에서 시작한다. */
+  private placeTables(tables: FakeTable[]): PlacedTable[] {
+    const out: PlacedTable[] = [];
+    for (const t of tables) {
+      const base = this.rectOf(at0(t.para, t.offset));
+      this.placeOne(out, t, this.bodyRef(tables, t), base.page, FAKE_MODEL.originX, base.y + FAKE_MODEL.lineHeight, TEXT_WIDTH_PX, 0);
+    }
+    return out;
+  }
+
+  private placeOne(out: PlacedTable[], t: FakeTable, ref: TableRef, page: number, x0: number, y0: number, placeW: number, depth: number): void {
+    const lines = colLines(t);
+    const hs = rowHeights(t);
+    const ys: number[] = [0];
+    for (const h of hs) ys.push(ys[ys.length - 1] + h);
+    const boxes: TableCellBox[] = t.cells.map((c) => {
+      const paras = c.text.split('\n');
+      const steps = this.cellSteps(ref, t, c);
+      const last = [...steps.slice(0, -1), { ...steps[steps.length - 1], para: paras.length - 1 }];
+      return {
+        row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan,
+        x: x0 + lines[c.col] / HU_PER_PX, y: y0 + ys[c.row],
+        w: (lines[c.col + c.colSpan] - lines[c.col]) / HU_PER_PX, h: ys[c.row + c.rowSpan] - ys[c.row],
+        minW: CELL_MIN_HU / HU_PER_PX,
+        start: { section: 0, para: ref.para, offset: 0, cell: steps },
+        end: { section: 0, para: ref.para, offset: cpLen(paras[paras.length - 1]), cell: last },
+      };
+    });
+    out.push({ t, ref, depth, page, x: x0, y: y0, w: lines[t.cols] / HU_PER_PX, h: ys[t.rows], placeW, boxes });
+    t.cells.forEach((c, i) => {
+      let iy = boxes[i].y + CELL_PAD_PX;
+      c.inner.forEach((inner, k) => {
+        const innerRef: TableRef = { section: 0, para: ref.para, cell: this.cellSteps(ref, t, c), control: k };
+        this.placeOne(out, inner, innerRef, page, boxes[i].x + CELL_PAD_PX, iy, Math.max(0, (c.width - 2 * CELL_MARGIN_HU) / HU_PER_PX), depth + 1);
+        iy += rowHeights(inner).reduce((a, b) => a + b, 0);
+      });
+    });
+  }
+
+  /** 표 칸의 글 자리 네모(커서). 못 찾으면 null. */
+  private cellCaretRect(m: EditModel, pos: TextPos): CaretRect | null {
+    if (pos.cell.length === 0 || pos.section !== 0) return null;
+    for (const p of this.placeTables(m.tables)) {
+      const last = pos.cell[pos.cell.length - 1];
+      const same =
+        p.ref.para === pos.para && p.ref.control === last.control && JSON.stringify(p.ref.cell) === JSON.stringify(pos.cell.slice(0, -1));
+      const box = same ? p.boxes[last.cell] : undefined;
+      if (box) return { page: p.page, x: box.x + 4 + pos.offset * FAKE_MODEL.charWidth, y: box.y + 2 + last.para * FAKE_MODEL.lineHeight, height: FAKE_MODEL.lineHeight };
+    }
+    return null;
+  }
+
+  private tableSvg(m: EditModel, page: number): string {
+    return this.placeTables(m.tables)
+      .filter((p) => p.page === page)
+      .flatMap((p) =>
+        p.t.cells.map((c, i) => {
+          const b = p.boxes[i];
+          const [top, bottom, left, right] = c.sides;
+          const edge = (on: boolean, x1: number, y1: number, x2: number, y2: number) =>
+            on ? `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#000"/>` : '';
+          return (
+            `<g data-table-cell="${p.depth}:${c.row}:${c.col}">` +
+            `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${c.fill ?? 'none'}"/>` +
+            edge(top, b.x, b.y, b.x + b.w, b.y) + edge(bottom, b.x, b.y + b.h, b.x + b.w, b.y + b.h) +
+            edge(left, b.x, b.y, b.x, b.y + b.h) + edge(right, b.x + b.w, b.y, b.x + b.w, b.y + b.h) +
+            (c.text ? `<text x="${b.x + 4}" y="${b.y + 16}" font-size="14" xml:space="preserve">${esc(c.text.split('\n')[0])}</text>` : '') +
+            '</g>'
+          );
+        }),
+      )
+      .join('');
+  }
+
+  /** 시험이 표 모양을 들여다보는 손잡이. 못 찾으면 BAD_POSITION. */
+  tableState(docId: DocId, ref: TableRef): { rows: number; cols: number; cells: { row: number; col: number; rowSpan: number; colSpan: number; width: number; text: string; fill: string | null; sides: boolean[]; inner: number }[] } {
+    const { t } = this.tableAt(this.model(docId).tables, ref);
+    return {
+      rows: t.rows, cols: t.cols,
+      cells: t.cells.map((c) => ({ row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan, width: c.width, text: c.text, fill: c.fill, sides: [...c.sides], inner: c.inner.length })),
+    };
+  }
+
+  /** 본문 표의 표 참조 목록(문서 순서). 시험·화면 개발용 손잡이. */
+  tableRefs(docId: DocId): TableRef[] {
+    const m = this.model(docId);
+    return m.tables.map((t) => this.bodyRef(m.tables, t));
+  }
+
+  /** 표 시험 문서: 둘째 문단(번호 1)에 3×3 표(첫 줄 앞 두 칸이 합쳐짐). 칸 글은 `A`·`B1`… 식이다. */
+  addTableSample(name: string): DocSummary {
+    const doc = this.addEditable(name, ['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단입니다.']);
+    const m = this.model(doc.docId);
+    const t = makeTable(1, 0, 3, 3, TEXT_WIDTH_PX * HU_PER_PX - NEW_TABLE_SIDE_GAP_HU);
+    const [a, b] = [coverOf(t, 0, 0)!, coverOf(t, 0, 1)!];
+    a.colSpan = 2;
+    a.width += b.width;
+    t.cells.splice(t.cells.indexOf(b), 1);
+    const names = ['합침', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
+    t.cells.forEach((c, i) => (c.text = names[i] ?? ''));
+    m.tables.push(t);
+    return doc;
+  }
+
+  /** 칸 안 표 시험 문서: 둘째 문단(번호 1)에 2×2 표, 그 (1,1) 칸 안에 2×2 표. */
+  addNestedTableSample(name: string): DocSummary {
+    const doc = this.addEditable(name, ['표 앞 문단입니다.', '', '', '', '', '', '', '', '표 뒤 문단입니다.']);
+    const m = this.model(doc.docId);
+    const t = makeTable(1, 0, 2, 2, TEXT_WIDTH_PX * HU_PER_PX - NEW_TABLE_SIDE_GAP_HU);
+    t.cells.forEach((c, i) => (c.text = ['가', '나', '다', ''][i]));
+    const host = coverOf(t, 1, 1)!;
+    const inner = makeTable(0, 0, 2, 2, host.width - 2 * CELL_MARGIN_HU);
+    inner.cells.forEach((c, i) => (c.text = ['1', '2', '3', '4'][i]));
+    host.inner.push(inner);
+    m.tables.push(t);
+    return doc;
+  }
+
+  /** 놓일 자리 너비(HU): 본문은 종이 글 너비, 칸 안은 칸 너비에서 안 여백을 뺀 것. */
+  private placeWidth(owner: FakeCell | null): number {
+    return owner ? owner.width - 2 * CELL_MARGIN_HU : TEXT_WIDTH_PX * HU_PER_PX;
+  }
+
+  /** 범위가 표 안인가(아니면 BAD_POSITION). */
+  private inTable(t: FakeTable, r: CellRange): void {
+    const ok = [r.top, r.left, r.bottom, r.right].every((n) => Number.isInteger(n) && n >= 0) && r.bottom < t.rows && r.right < t.cols;
+    if (!ok) throw fail('BAD_POSITION');
+  }
+
+  private pointIn(t: FakeTable, at: CellAt): FakeCell {
+    if (!Number.isInteger(at.row) || !Number.isInteger(at.col) || at.row < 0 || at.col < 0 || at.row >= t.rows || at.col >= t.cols) throw fail('BAD_POSITION');
+    const c = coverOf(t, at.row, at.col);
+    if (!c) throw fail('BAD_POSITION');
+    return c;
+  }
+
+  private selOf(ref: TableRef, range: CellRange): CellSel {
+    return { table: ref, range: { ...range } };
+  }
+
+  /** 표 명령 하나를 작업 사본에 적용하고 결과 커서를 돌려준다. 오류는 모두 던지기 전에 사본을 바꾸지 않는다(사본은 요청마다 새로 만든다). */
+  private applyTable(w: Work, c: Extract<EditCmd, { kind: `Table${string}` }>, locks: Set<number> | undefined): TextPos {
+    const guard = (p: number) => {
+      if (locks?.has(p)) throw fail('PART_LOCKED');
+    };
+    if (c.kind === 'TableCreate') {
+      this.checkPos({ ...c.at, cell: [], offset: c.at.cell.length > 0 ? 0 : c.at.offset }, w.paras);
+      const owner = this.cellAt(w.tables, c.at.para, c.at.cell);
+      guard(c.at.para);
+      const total = this.placeWidth(owner) - NEW_TABLE_SIDE_GAP_HU;
+      if (Math.floor(total / c.cols) < CELL_MIN_HU) throw fail('TABLE_TOO_NARROW');
+      if (owner) {
+        const t = makeTable(c.at.para, 0, c.rows, c.cols, total);
+        owner.inner.push(t);
+        const ref: TableRef = { section: 0, para: c.at.para, cell: c.at.cell.map((s) => ({ ...s })), control: owner.inner.length - 1 };
+        return this.cellStart(ref, t, t.cells[0]);
+      }
+      const t = makeTable(c.at.para, c.at.offset, c.rows, c.cols, total);
+      w.tables.push(t);
+      w.tables.sort((x, y) => x.para - y.para || x.offset - y.offset);
+      return this.cellStart(this.bodyRef(w.tables, t), t, t.cells[0]);
+    }
+    const ref = c.table;
+    const { t, list, owner } = this.tableAt(w.tables, ref);
+    guard(ref.para);
+    const start = (cell: FakeCell | undefined): TextPos => this.cellStart(ref, t, cell ?? t.cells[0]);
+    switch (c.kind) {
+      case 'TableInsertRow': {
+        if (!Number.isInteger(c.row) || c.row < 0 || c.row >= t.rows) throw fail('BAD_POSITION');
+        const n = c.below ? c.row + 1 : c.row;
+        const lines = colLines(t);
+        for (const cell of t.cells) {
+          if (cell.row >= n) cell.row++;
+          else if (cell.row + cell.rowSpan > n) cell.rowSpan++;
+        }
+        t.rows++;
+        for (let k = 0; k < t.cols; k++) if (!coverOf(t, n, k)) t.cells.push(newCell(n, k, lines[k + 1] - lines[k]));
+        sortCells(t);
+        return start(coverOf(t, n, 0));
+      }
+      case 'TableInsertCol': {
+        if (!Number.isInteger(c.col) || c.col < 0 || c.col >= t.cols) throw fail('BAD_POSITION');
+        const n = c.right ? c.col + 1 : c.col;
+        const before = colLines(t);
+        const newW = Math.max(1, before[c.col + 1] - before[c.col]);
+        for (const cell of t.cells) {
+          if (cell.col >= n) cell.col++;
+          else if (cell.col + cell.colSpan > n) {
+            cell.colSpan++;
+            cell.width += newW;
+          }
+        }
+        t.cols++;
+        for (let r = 0; r < t.rows; r++) if (!coverOf(t, r, n)) t.cells.push(newCell(r, n, newW));
+        sortCells(t);
+        // 표가 놓일 자리보다 넓어지면 금 자리를 모두 같은 비율로 줄인다(하나라도 최소보다 좁아지면 전체 거절).
+        const lines = colLines(t);
+        const total = lines[t.cols];
+        const room = this.placeWidth(owner);
+        if (total > room) {
+          const scaled = lines.map((x) => Math.round((x * room) / total));
+          const widths = t.cells.map((cell) => scaled[cell.col + cell.colSpan] - scaled[cell.col]);
+          if (widths.some((x) => x < CELL_MIN_HU)) throw fail('TABLE_TOO_NARROW');
+          t.cells.forEach((cell, i) => (cell.width = widths[i]));
+        }
+        return start(coverOf(t, 0, n));
+      }
+      case 'TableDeleteRows': {
+        if (!Number.isInteger(c.top) || c.top < 0 || c.bottom >= t.rows) throw fail('BAD_POSITION');
+        const k = c.bottom - c.top + 1;
+        if (k >= t.rows) throw fail('LAST_ROW');
+        t.cells = t.cells.filter((cell) => {
+          const s = cell.row;
+          const ov = Math.max(0, Math.min(s + cell.rowSpan - 1, c.bottom) - Math.max(s, c.top) + 1);
+          if (ov === 0) {
+            if (s > c.bottom) cell.row -= k;
+            return true;
+          }
+          if (ov === cell.rowSpan) return false;
+          cell.rowSpan -= ov;
+          if (s >= c.top) cell.row = c.top;
+          return true;
+        });
+        t.rows -= k;
+        return start(coverOf(t, c.top < t.rows ? c.top : c.top - 1, 0));
+      }
+      case 'TableDeleteCols': {
+        if (!Number.isInteger(c.left) || c.left < 0 || c.right >= t.cols) throw fail('BAD_POSITION');
+        const k = c.right - c.left + 1;
+        if (k >= t.cols) throw fail('LAST_COL');
+        const lines = colLines(t);
+        t.cells = t.cells.filter((cell) => {
+          const s = cell.col;
+          const e = s + cell.colSpan - 1;
+          const ov = Math.max(0, Math.min(e, c.right) - Math.max(s, c.left) + 1);
+          if (ov === 0) {
+            if (s > c.right) cell.col -= k;
+            return true;
+          }
+          if (ov === cell.colSpan) return false;
+          cell.width -= lines[Math.min(e, c.right) + 1] - lines[Math.max(s, c.left)];
+          cell.colSpan -= ov;
+          if (s >= c.left) cell.col = c.left;
+          return true;
+        });
+        t.cols -= k;
+        return start(coverOf(t, 0, c.left < t.cols ? c.left : c.left - 1));
+      }
+      case 'TableMerge': {
+        const r = c.range;
+        this.inTable(t, r);
+        if (r.top === r.bottom && r.left === r.right) throw fail('BAD_ARGS');
+        const hit = t.cells.filter((x) => x.row <= r.bottom && x.row + x.rowSpan - 1 >= r.top && x.col <= r.right && x.col + x.colSpan - 1 >= r.left);
+        const inside = (x: FakeCell) => x.row >= r.top && x.row + x.rowSpan - 1 <= r.bottom && x.col >= r.left && x.col + x.colSpan - 1 <= r.right;
+        if (!hit.every(inside)) throw fail('CELLS_NOT_RECT');
+        if (hit.length === 1) throw fail('BAD_ARGS');
+        const first = hit[0];
+        const merged: FakeCell = {
+          row: r.top, col: r.left, rowSpan: r.bottom - r.top + 1, colSpan: r.right - r.left + 1,
+          width: hit.filter((x) => x.row === r.top).reduce((s, x) => s + x.width, 0),
+          text: hit.map((x) => x.text).filter((x) => x !== '').join('\n'),
+          fill: first.fill, sides: [...first.sides], inner: hit.flatMap((x) => x.inner),
+        };
+        t.cells = [...t.cells.filter((x) => !hit.includes(x)), merged];
+        sortCells(t);
+        w.cells = this.selOf(ref, r);
+        return start(merged);
+      }
+      case 'TableSplit': {
+        const cell = this.pointIn(t, c.at);
+        const { row, col, rowSpan: rs, colSpan: cs } = cell;
+        const lines = colLines(t, cell);
+        const ws = (n: number): number[] => {
+          // n개로 나눌 때 부분 너비(HU). 합은 칸 너비와 같다.
+          let out: number[];
+          if (n <= cs) {
+            const base = Math.floor(cs / n);
+            const rem = cs % n;
+            let at = col;
+            out = Array.from({ length: n }, (_, j) => {
+              const span = base + (j < rem ? 1 : 0);
+              const v = lines[at + span] - lines[at];
+              at += span;
+              return v;
+            });
+          } else {
+            const per = Math.floor(cell.width / n);
+            out = Array.from({ length: n }, () => per);
+          }
+          out[n - 1] += cell.width - out.reduce((a, b) => a + b, 0);
+          return out;
+        };
+        const spans = (n: number, have: number): number[] => {
+          if (n > have) return Array.from({ length: n }, () => 1);
+          const base = Math.floor(have / n);
+          return Array.from({ length: n }, (_, j) => base + (j < have % n ? 1 : 0));
+        };
+        if (c.into === null && rs === 1 && cs === 1) throw fail('BAD_ARGS');
+        const [R, C] = c.into ?? [rs, cs];
+        const rowSpans = c.into === null ? Array.from({ length: rs }, () => 1) : spans(R, rs);
+        const colSpans = c.into === null ? Array.from({ length: cs }, () => 1) : spans(C, cs);
+        const widths = c.into === null ? (() => {
+          const out = Array.from({ length: cs }, (_, j) => lines[col + j + 1] - lines[col + j]);
+          out[cs - 1] += cell.width - out.reduce((a, b) => a + b, 0);
+          return out;
+        })() : ws(C);
+        if (widths.some((x) => x < CELL_MIN_HU)) throw fail('TABLE_TOO_NARROW');
+        // 칸 수가 모자라면 격자를 키운다: 이 칸 아래(오른쪽) 경계를 넘거나 닿는 다른 칸은 늘리고, 그 뒤 칸은 민다.
+        const growRows = c.into !== null && R > rs ? R - rs : 0;
+        const growCols = c.into !== null && C > cs ? C - cs : 0;
+        const rb = row + rs;
+        const cb = col + cs;
+        for (const o of t.cells) {
+          if (o === cell) continue;
+          if (growRows) {
+            if (o.row >= rb) o.row += growRows;
+            else if (o.row + o.rowSpan >= rb) o.rowSpan += growRows;
+          }
+          if (growCols) {
+            if (o.col >= cb) o.col += growCols;
+            else if (o.col + o.colSpan >= cb) o.colSpan += growCols;
+          }
+        }
+        t.rows += growRows;
+        t.cols += growCols;
+        const parts: FakeCell[] = [];
+        let rr = row;
+        rowSpans.forEach((rsp, i) => {
+          let cc = col;
+          colSpans.forEach((csp, j) => {
+            const part = newCell(rr, cc, widths[j]);
+            part.rowSpan = rsp;
+            part.colSpan = csp;
+            if (i === 0 && j === 0) Object.assign(part, { text: cell.text, fill: cell.fill, sides: cell.sides, inner: cell.inner });
+            parts.push(part);
+            cc += csp;
+          });
+          rr += rsp;
+        });
+        t.cells = [...t.cells.filter((x) => x !== cell), ...parts];
+        sortCells(t);
+        const range: CellRange = { top: row, left: col, bottom: row + rs + growRows - 1, right: col + cs + growCols - 1 };
+        w.cells = this.selOf(ref, range);
+        return start(parts[0]);
+      }
+      case 'TableMoveLine': {
+        if (!Number.isInteger(c.line) || c.line < 1 || c.line > t.cols || !Number.isInteger(c.delta)) throw fail('BAD_POSITION');
+        if (c.delta === 0) return start(t.cells[0]);
+        const next = new Map<FakeCell, number>();
+        for (const cell of t.cells) {
+          if (cell.col + cell.colSpan === c.line) next.set(cell, cell.width + c.delta);
+          else if (c.line < t.cols && cell.col === c.line) next.set(cell, cell.width - c.delta);
+        }
+        if ([...next.values()].some((x) => x < CELL_MIN_HU)) throw fail('TABLE_TOO_NARROW');
+        for (const [cell, v] of next) cell.width = v;
+        return start(t.cells[0]);
+      }
+      case 'TableFill': {
+        this.inTable(t, c.range);
+        const hit = t.cells.filter((x) => x.row <= c.range.bottom && x.row + x.rowSpan - 1 >= c.range.top && x.col <= c.range.right && x.col + x.colSpan - 1 >= c.range.left);
+        for (const cell of hit) cell.fill = c.color;
+        w.cells = this.selOf(ref, c.range);
+        return start(coverOf(t, c.range.top, c.range.left));
+      }
+      case 'TableBorder': {
+        const r = c.range;
+        this.inTable(t, r);
+        const hit = t.cells.filter((x) => x.row <= r.bottom && x.row + x.rowSpan - 1 >= r.top && x.col <= r.right && x.col + x.colSpan - 1 >= r.left);
+        for (const cell of hit) {
+          if (c.border === 'all') cell.sides = [true, true, true, true];
+          else if (c.border === 'none') cell.sides = [false, false, false, false];
+          else {
+            const s = cell.sides;
+            cell.sides = [
+              s[0] || cell.row === r.top, s[1] || cell.row + cell.rowSpan - 1 === r.bottom,
+              s[2] || cell.col === r.left, s[3] || cell.col + cell.colSpan - 1 === r.right,
+            ];
+          }
+        }
+        w.cells = this.selOf(ref, r);
+        return start(coverOf(t, r.top, r.left));
+      }
+      case 'TableDelete': {
+        const arr = owner ? list : w.tables;
+        arr.splice(arr.indexOf(t), 1);
+        if (owner) return { section: 0, para: ref.para, offset: 0, cell: ref.cell.map((s) => ({ ...s })) };
+        return at0(t.para, t.offset);
+      }
+      default:
+        throw fail('BAD_ARGS');
+    }
+  }
+
   /** 글 편집이 그림 자리를 따라 옮기는 규칙. `keep`이 null을 내면 그림도 함께 지워진다. */
   private movePics(w: Work, keep: (p: FakePic) => { para: number; offset: number } | null): void {
     const out: FakePic[] = [];
@@ -810,6 +1377,12 @@ export class FakeBackend implements AppBackend {
     }
     w.pics = out;
     this.sortPics(w.pics);
+    // 본문 표도 글 자리를 따라 옮긴다(앵커가 지워지면 표도 지워진다).
+    w.tables = w.tables.flatMap((t) => {
+      const np = keep({ para: t.para, offset: t.offset } as FakePic);
+      return np ? [{ ...t, ...np }] : [];
+    });
+    w.tables.sort((x, y) => x.para - y.para || x.offset - y.offset);
   }
 
   /** 명령 하나를 작업 사본(문단·그림)에 적용하고 결과 커서를 돌려준다. */
@@ -993,8 +1566,8 @@ export class FakeBackend implements AppBackend {
       case 'ApplyStyle':
         return this.applyFormat(w, c, locks);
       default:
-        // 표 명령(M3e): 모형은 T11이 만든다. 그 전에는 자리에서 BAD_ARGS.
-        throw fail('BAD_ARGS');
+        // 표 명령(M3e): 혼자 오고 값 검사는 `checkTableCmds`가 마쳤다.
+        return this.applyTable(w, c, locks);
     }
   }
 
@@ -1201,12 +1774,30 @@ export class FakeBackend implements AppBackend {
     }
   }
 
-  /** 쪽 표 목록. T2는 빈 목록이다(모형은 T11). */
+  /** 쪽 표 목록: 쪽마다 그 쪽의 표(바깥 표가 먼저). 없는 쪽은 빈 목록이다. */
   async tables(docId: DocId, pages: number[]): Promise<DocTables> {
     return this.request('doc_tables', { docId, pages }, docId, (_e, m) => {
       if (pages.length > TABLES_PAGES_MAX) throw fail('BAD_ARGS');
       const seen = [...new Set(pages)];
-      return { docId, revision: m.revision, pages: seen.map((page) => ({ page, tables: [] })) };
+      const locks = this.locked.get(docId);
+      const placed = this.placeTables(m.tables);
+      return {
+        docId,
+        revision: m.revision,
+        pages: seen.map((page) => ({
+          page,
+          tables: placed
+            .filter((p) => p.page === page)
+            .map((p): TableItem => ({
+              at: p.ref,
+              anchor: p.depth === 0 ? at0(p.ref.para, p.t.offset) : { section: 0, para: p.ref.para, offset: 0, cell: p.ref.cell },
+              page: p.page, x: p.x, y: p.y, w: p.w, h: p.h,
+              rows: p.t.rows, cols: p.t.cols, depth: p.depth, placeW: p.placeW,
+              locked: m.viewOnly !== undefined || (locks?.has(p.ref.para) ?? false),
+              cells: p.boxes,
+            })),
+        })),
+      };
     });
   }
 
@@ -1220,13 +1811,17 @@ export class FakeBackend implements AppBackend {
       const reject = this.editRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
       if (cmds.length === 0) throw fail('EDIT_FAILED');
+      // 표 명령과 그림 명령이 섞이면 그림 검사가 먼저라 BAD_POSITION이다(핵심부 `apply`와 같은 차례).
+      // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
+      const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture';
+      if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
       this.checkTableCmds(cmds);
       if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
         const code = this.pictureRejects.shift();
         if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
       }
       const work: Work = {
-        paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null,
+        paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
         shapes: cloneShapes(m.shapes), fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
       };
       let caret = at0(0, 0);
@@ -1242,17 +1837,24 @@ export class FakeBackend implements AppBackend {
         if (cleared) m.revision++;
         return this.result(e, m, caret, null, work.skipped);
       }
+      // 표 명령인데 아무것도 바뀌지 않았으면(같은 값 채우기, 0 옮기기 …) 기록·수정 번호·저장 표시 모두 그대로다.
+      if (cmds[0].kind.startsWith('Table') && JSON.stringify(work.tables) === JSON.stringify(m.tables)) {
+        if (cleared) m.revision++;
+        return this.result(e, m, caret, null, 0, work.cells);
+      }
       m.undo.push({
         before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
+        tablesBefore: m.tables, tablesAfter: work.tables,
         shapesBefore: m.shapes, shapesAfter: work.shapes,
         caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
       });
       m.redo = [];
       m.paragraphs = work.paras;
       m.pics = work.pics;
+      m.tables = work.tables;
       m.shapes = work.shapes;
       this.markPending(m);
-      return this.bump(e, m, caret, work.picture, work.skipped);
+      return this.bump(e, m, caret, work.picture, work.skipped, work.cells);
     });
   }
 
@@ -1267,6 +1869,7 @@ export class FakeBackend implements AppBackend {
       m.redo.push(snap);
       m.paragraphs = snap.before;
       m.pics = snap.picsBefore;
+      m.tables = snap.tablesBefore;
       m.shapes = snap.shapesBefore;
       this.markPending(m);
       return this.bump(e, m, snap.caretBefore);
@@ -1284,6 +1887,7 @@ export class FakeBackend implements AppBackend {
       m.undo.push(snap);
       m.paragraphs = snap.after;
       m.pics = snap.picsAfter;
+      m.tables = snap.tablesAfter;
       m.shapes = snap.shapesAfter;
       this.markPending(m);
       return this.bump(e, m, snap.caretAfter);
@@ -1317,6 +1921,12 @@ export class FakeBackend implements AppBackend {
 
   async docCaret(docId: DocId, pos: TextPos): Promise<CaretRect | null> {
     return this.request('doc_caret', { docId, pos }, docId, (_e, m) => {
+      if (pos.cell.length > 0) {
+        // 표 칸 안 자리(표 시험): 칸이 있으면 그 칸 안 자리 네모다.
+        const r = this.cellCaretRect(m, pos);
+        if (!r) throw fail('BAD_POSITION');
+        return r;
+      }
       this.checkPos(pos, this.effective(m));
       return this.rectOf(pos);
     });

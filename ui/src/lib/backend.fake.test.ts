@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from './backend.fake';
 import { FIXED_FONTS } from './protocol';
-import type { CharProps, EditCmd, ParaProps, TextPos } from './protocol';
+import type { CharProps, EditCmd, ParaProps, TableRef, TextPos } from './protocol';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const ins = (para: number, offset: number, text: string): EditCmd => ({ kind: 'InsertText', at: pos(para, offset), text });
@@ -926,5 +926,313 @@ describe('FakeBackend 모양 모형', () => {
     expect((await fake.docCatalog(id)).colors).toHaveLength(2);
     expect((await fake.docFormat(id, pos(0, 0), pos(0, 1))).chars.bold).toBe(true);
     expect((await fake.docStatus(id)).status).toMatchObject({ revision: 0 });
+  });
+});
+
+describe('FakeBackend 표 모형 (M3e)', () => {
+  const T0 = { section: 0, para: 1, cell: [], control: 0 };
+  const range = (top: number, left: number, bottom: number, right: number) => ({ top, left, bottom, right });
+  const sample = () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    return { fake, id: fake.addTableSample('t.hwp').docId };
+  };
+  const rowTotals = (fake: FakeBackend, id: string, ref: TableRef = T0) => {
+    const st = fake.tableState(id, ref);
+    return Array.from({ length: st.rows }, (_, r) =>
+      st.cells.filter((c) => c.row <= r && r < c.row + c.rowSpan).reduce((s, c) => s + c.width, 0),
+    );
+  };
+  const listOf = async (fake: FakeBackend, id: string, pages = [0]) => (await fake.tables(id, pages)).pages[0].tables;
+
+  test('sample doc has a 3x3 table with one merged cell', async () => {
+    const { fake, id } = sample();
+    const st = fake.tableState(id, T0);
+    expect([st.rows, st.cols, st.cells.length]).toEqual([3, 3, 8]);
+    expect(st.cells.filter((c) => c.colSpan > 1 || c.rowSpan > 1)).toHaveLength(1);
+    expect(fake.tableRefs(id)).toEqual([T0]);
+    const nested = new FakeBackend({ clock: () => 0 });
+    const nid = nested.addNestedTableSample('n.hwp').docId;
+    const items = await listOf(nested, nid);
+    expect(items.map((x) => x.depth)).toEqual([0, 1]);
+    expect(items[1].at.cell).toEqual([{ control: 0, cell: 3, para: 0 }]);
+  });
+
+  test('fake insert row / delete rows / last row', async () => {
+    const { fake, id } = sample();
+    let r = await fake.docEdit(id, [{ kind: 'TableInsertRow', table: T0, row: 0, below: true }]);
+    expect(fake.tableState(id, T0).rows).toBe(4);
+    expect(r.revision).toBe(1);
+    expect(r.cells).toBeNull();
+    // 새 줄 1의 첫 칸(칸 번호 2)에서 시작한다.
+    expect(r.caret.pos).toMatchObject({ para: 1, offset: 0, cell: [{ control: 0, cell: 2, para: 0 }] });
+    expect(rowTotals(fake, id)).toEqual(Array(4).fill(rowTotals(fake, id)[0]));
+    r = await fake.docEdit(id, [{ kind: 'TableDeleteRows', table: T0, top: 1, bottom: 2 }]);
+    expect(fake.tableState(id, T0).rows).toBe(2);
+    expect(fake.tableState(id, T0).cells.filter((c) => c.row === 1).map((c) => c.text)).toEqual(['G', 'H', 'I']);
+    const rev = r.revision;
+    await expect(fake.docEdit(id, [{ kind: 'TableDeleteRows', table: T0, top: 0, bottom: 1 }])).rejects.toMatchObject({ code: 'LAST_ROW' });
+    await expect(fake.docEdit(id, [{ kind: 'TableDeleteCols', table: T0, left: 0, right: 2 }])).rejects.toMatchObject({ code: 'LAST_COL' });
+    expect((await fake.docStatus(id)).status).toMatchObject({ revision: rev });
+    await expect(fake.docEdit(id, [{ kind: 'TableDeleteRows', table: T0, top: 1, bottom: 5 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+  });
+
+  test('insert row inside a vertical merge grows the merge; delete anchor row keeps the cell', async () => {
+    const { fake, id } = sample();
+    await fake.docEdit(id, [{ kind: 'TableMerge', table: T0, range: range(1, 0, 2, 0) }]);
+    expect(fake.tableState(id, T0).cells.find((c) => c.rowSpan === 2)).toBeTruthy();
+    await fake.docEdit(id, [{ kind: 'TableInsertRow', table: T0, row: 1, below: true }]);
+    expect(fake.tableState(id, T0).cells.find((c) => c.rowSpan > 1)).toMatchObject({ row: 1, rowSpan: 3 });
+    await fake.docEdit(id, [{ kind: 'TableDeleteRows', table: T0, top: 1, bottom: 1 }]);
+    expect(fake.tableState(id, T0).cells.find((c) => c.rowSpan > 1)).toMatchObject({ row: 1, rowSpan: 2 });
+  });
+
+  test('insert col keeps others; delete cols through a horizontal merge', async () => {
+    const { fake, id } = sample();
+    const before = rowTotals(fake, id)[0];
+    await fake.docEdit(id, [{ kind: 'TableInsertCol', table: T0, col: 0, right: true }]);
+    const st = fake.tableState(id, T0);
+    expect(st.cols).toBe(4);
+    // 합친 칸(0,0)-(0,1) 사이에 새 금이 끼어 칸 수가 3으로 늘고 너비가 같이 는다.
+    expect(st.cells.find((c) => c.text === '합침')).toMatchObject({ colSpan: 3 });
+    expect(rowTotals(fake, id).every((x) => x === rowTotals(fake, id)[0])).toBe(true);
+    expect(rowTotals(fake, id)[0]).toBeGreaterThan(before);
+    await fake.docEdit(id, [{ kind: 'TableDeleteCols', table: T0, left: 1, right: 1 }]);
+    expect(fake.tableState(id, T0).cols).toBe(3);
+    expect(fake.tableState(id, T0).cells.find((c) => c.text === '합침')).toMatchObject({ colSpan: 2 });
+    expect(rowTotals(fake, id)[1]).toBe(rowTotals(fake, id)[0]);
+  });
+
+  test('insert col fits to the place width, or refuses with TABLE_TOO_NARROW', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가', '나']).docId;
+    await fake.docEdit(id, [{ kind: 'TableCreate', at: pos(1, 0), rows: 1, cols: 20 }]);
+    const ref = fake.tableRefs(id)[0];
+    await fake.docEdit(id, [{ kind: 'TableInsertCol', table: ref, col: 0, right: true }]);
+    expect(rowTotals(fake, id, ref)[0]).toBeLessThanOrEqual(650 * 75);
+    let narrow = false;
+    for (let i = 0; i < 12 && !narrow; i++) {
+      const rev = (await fake.docStatus(id)).status;
+      try {
+        await fake.docEdit(id, [{ kind: 'TableInsertCol', table: ref, col: 0, right: true }]);
+      } catch (e) {
+        narrow = true;
+        expect(e).toMatchObject({ code: 'TABLE_TOO_NARROW' });
+        expect((await fake.docStatus(id)).status).toEqual(rev);
+      }
+    }
+    expect(narrow).toBe(true);
+  });
+
+  test('fake merge not rect', async () => {
+    const { fake, id } = sample();
+    // 합친 칸(0,0)-(0,1)을 반만 걸치는 범위
+    await expect(fake.docEdit(id, [{ kind: 'TableMerge', table: T0, range: range(0, 1, 1, 1) }])).rejects.toMatchObject({ code: 'CELLS_NOT_RECT' });
+    await expect(fake.docEdit(id, [{ kind: 'TableMerge', table: T0, range: range(1, 1, 1, 1) }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    expect((await fake.docStatus(id)).status).toMatchObject({ revision: 0 });
+    const r = await fake.docEdit(id, [{ kind: 'TableMerge', table: T0, range: range(1, 0, 2, 1) }]);
+    expect(r.cells).toEqual({ table: T0, range: range(1, 0, 2, 1) });
+    expect(fake.tableState(id, T0).cells.find((c) => c.rowSpan === 2 && c.colSpan === 2)).toMatchObject({ text: 'D\nE\nG\nH' });
+    expect(r.caret.pos.cell).toHaveLength(1);
+  });
+
+  test('split: unmerge, into counts, too narrow, bad args', async () => {
+    const { fake, id } = sample();
+    let r = await fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 0, col: 1 }, into: null }]);
+    expect(fake.tableState(id, T0).cells).toHaveLength(9);
+    expect(r.cells).toEqual({ table: T0, range: range(0, 0, 0, 1) });
+    await expect(fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 0, col: 0 }, into: null }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    r = await fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 1, col: 1 }, into: [2, 1] }]);
+    let st = fake.tableState(id, T0);
+    expect([st.rows, st.cols, st.cells.length]).toEqual([4, 3, 10]);
+    expect(r.cells).toEqual({ table: T0, range: range(1, 1, 2, 1) });
+    expect(rowTotals(fake, id).every((x) => x === rowTotals(fake, id)[0])).toBe(true);
+    r = await fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 0, col: 2 }, into: [1, 2] }]);
+    st = fake.tableState(id, T0);
+    expect([st.rows, st.cols]).toEqual([4, 4]);
+    expect(rowTotals(fake, id).every((x) => x === rowTotals(fake, id)[0])).toBe(true);
+    const rev = (await fake.docStatus(id)).status;
+    await expect(fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 3, col: 0 }, into: [1, 10] }])).rejects.toMatchObject({ code: 'TABLE_TOO_NARROW' });
+    await expect(fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 3, col: 0 }, into: [11, 1] }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    expect((await fake.docStatus(id)).status).toEqual(rev);
+  });
+
+  test('split a merged cell into counts', async () => {
+    const { fake, id } = sample();
+    await fake.docEdit(id, [{ kind: 'TableMerge', table: T0, range: range(1, 0, 2, 1) }]);
+    await fake.docEdit(id, [{ kind: 'TableSplit', table: T0, at: { row: 1, col: 1 }, into: [2, 2] }]);
+    const st = fake.tableState(id, T0);
+    expect(st.cells).toHaveLength(8);
+    expect(st.cells.every((c) => c.rowSpan === 1 && c.colSpan === 1)).toBe(false);
+    expect([st.rows, st.cols]).toEqual([3, 3]);
+  });
+
+  test('fake move line keeps total width', async () => {
+    const { fake, id } = sample();
+    const total = rowTotals(fake, id)[0];
+    const r = await fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 1, delta: 750 }]);
+    expect(r.cells).toBeNull();
+    expect(rowTotals(fake, id)).toEqual([total, total, total]);
+    const st = fake.tableState(id, T0);
+    // 금 1을 가로지르는 합친 칸은 그대로다.
+    expect(st.cells.find((c) => c.text === '합침')!.width).toBe(total - st.cells.find((c) => c.text === 'C')!.width);
+    const d = st.cells.find((c) => c.text === 'D')!;
+    expect(d.width).toBe(Math.floor(total / 3) + 750);
+    expect(st.cells.find((c) => c.text === 'E')!.width).toBe(Math.floor(total / 3) - 750);
+    const rev = (await fake.docStatus(id)).status;
+    await expect(fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 1, delta: -30000 }])).rejects.toMatchObject({ code: 'TABLE_TOO_NARROW' });
+    // 오른쪽 끝 금은 표 너비를 바꾼다. 0은 할 일이 없다.
+    await fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 3, delta: -500 }]);
+    expect(rowTotals(fake, id)).toEqual([total - 500, total - 500, total - 500]);
+    const rev2 = (await fake.docStatus(id)).status;
+    await fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 2, delta: 0 }]);
+    expect((await fake.docStatus(id)).status).toEqual(rev2);
+    expect(rev).not.toEqual(rev2);
+    await expect(fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 4, delta: 1 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+  });
+
+  test('fill and border: values, cells selection, noop', async () => {
+    const { fake, id } = sample();
+    let r = await fake.docEdit(id, [{ kind: 'TableFill', table: T0, range: range(1, 0, 1, 1), color: '#fff2cc' }]);
+    expect(r.cells).toEqual({ table: T0, range: range(1, 0, 1, 1) });
+    expect(fake.tableState(id, T0).cells.filter((c) => c.fill === '#fff2cc').map((c) => c.text)).toEqual(['D', 'E']);
+    const rev = r.revision;
+    r = await fake.docEdit(id, [{ kind: 'TableFill', table: T0, range: range(1, 0, 1, 1), color: '#fff2cc' }]);
+    expect(r.revision).toBe(rev);
+    await fake.docEdit(id, [{ kind: 'TableFill', table: T0, range: range(1, 0, 1, 1), color: null }]);
+    expect(fake.tableState(id, T0).cells.every((c) => c.fill === null)).toBe(true);
+    await fake.docEdit(id, [{ kind: 'TableBorder', table: T0, range: range(1, 1, 1, 1), border: 'none' }]);
+    expect(fake.tableState(id, T0).cells.find((c) => c.text === 'E')!.sides).toEqual([false, false, false, false]);
+    r = await fake.docEdit(id, [{ kind: 'TableBorder', table: T0, range: range(1, 1, 1, 1), border: 'outside' }]);
+    expect(fake.tableState(id, T0).cells.find((c) => c.text === 'E')!.sides).toEqual([true, true, true, true]);
+    expect(r.cells).toEqual({ table: T0, range: range(1, 1, 1, 1) });
+    await expect(fake.docEdit(id, [{ kind: 'TableFill', table: T0, range: range(0, 0, 3, 0), color: null }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docEdit(id, [{ kind: 'TableFill', table: T0, range: range(0, 0, 0, 0), color: 'red' }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+  });
+
+  test('fake create 3x4 and delete', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['앞', '뒤']).docId;
+    await expect(fake.docEdit(id, [{ kind: 'TableCreate', at: pos(1, 0), rows: 0, cols: 3 }])).rejects.toMatchObject({ code: 'TABLE_SIZE' });
+    await expect(fake.docEdit(id, [{ kind: 'TableCreate', at: pos(1, 0), rows: 3, cols: 21 }])).rejects.toMatchObject({ code: 'TABLE_SIZE' });
+    const r = await fake.docEdit(id, [{ kind: 'TableCreate', at: pos(1, 0), rows: 3, cols: 4 }]);
+    const ref = fake.tableRefs(id)[0];
+    expect(ref).toEqual({ section: 0, para: 1, cell: [], control: 0 });
+    const st = fake.tableState(id, ref);
+    expect([st.rows, st.cols, st.cells.length]).toEqual([3, 4, 12]);
+    expect(rowTotals(fake, id, ref)[0]).toBe(650 * 75 - 566);
+    expect(r.cells).toBeNull();
+    expect(r.caret.pos).toMatchObject({ para: 1, cell: [{ control: 0, cell: 0, para: 0 }] });
+    const d = await fake.docEdit(id, [{ kind: 'TableDelete', table: ref }]);
+    expect(fake.tableRefs(id)).toEqual([]);
+    expect(d.caret.pos).toEqual(pos(1, 0));
+    await expect(fake.docEdit(id, [{ kind: 'TableDelete', table: ref }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+  });
+
+  test('nested table: create inside a cell, row ops by path, delete', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addNestedTableSample('n.hwp').docId;
+    const inner = { section: 0, para: 1, cell: [{ control: 0, cell: 3, para: 0 }], control: 0 };
+    expect(fake.tableState(id, inner).rows).toBe(2);
+    await fake.docEdit(id, [{ kind: 'TableInsertRow', table: inner, row: 1, below: true }]);
+    expect(fake.tableState(id, inner).rows).toBe(3);
+    // 칸 안에 새 표. 좁은 칸에는 20칸을 넣을 수 없다.
+    const at = { section: 0, para: 1, offset: 0, cell: [{ control: 0, cell: 0, para: 0 }] };
+    await expect(fake.docEdit(id, [{ kind: 'TableCreate', at, rows: 1, cols: 20 }])).rejects.toMatchObject({ code: 'TABLE_TOO_NARROW' });
+    const r = await fake.docEdit(id, [{ kind: 'TableCreate', at, rows: 2, cols: 2 }]);
+    const made = { section: 0, para: 1, cell: [{ control: 0, cell: 0, para: 0 }], control: 0 };
+    expect(fake.tableState(id, made).cells).toHaveLength(4);
+    expect(r.caret.pos.cell).toEqual([{ control: 0, cell: 0, para: 0 }, { control: 0, cell: 0, para: 0 }]);
+    // 바깥 줄을 넣어도 안쪽 표는 따라간다(칸 번호는 밀린다).
+    await fake.docEdit(id, [{ kind: 'TableInsertRow', table: T0, row: 0, below: false }]);
+    expect(fake.tableState(id, { ...inner, cell: [{ control: 0, cell: 5, para: 0 }] }).rows).toBe(3);
+    await expect(fake.docEdit(id, [{ kind: 'TableInsertRow', table: inner, row: 0, below: true }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await fake.docEdit(id, [{ kind: 'TableDelete', table: { ...inner, cell: [{ control: 0, cell: 5, para: 0 }] } }]);
+    expect((await listOf(fake, id)).map((x) => x.depth)).toEqual([0, 1]);
+  });
+
+  test('fake tables boxes inside table box', async () => {
+    const { fake, id } = sample();
+    const [item] = await listOf(fake, id);
+    expect(item).toMatchObject({ at: T0, rows: 3, cols: 3, depth: 0, locked: false, page: 0 });
+    expect(item.anchor).toEqual(pos(1, 0));
+    expect(item.cells).toHaveLength(8);
+    expect(item.placeW).toBe(650);
+    for (const c of item.cells) {
+      expect(c.x).toBeGreaterThanOrEqual(item.x);
+      expect(c.y).toBeGreaterThanOrEqual(item.y);
+      expect(c.x + c.w).toBeLessThanOrEqual(item.x + item.w + 1e-6);
+      expect(c.y + c.h).toBeLessThanOrEqual(item.y + item.h + 1e-6);
+      expect(c.minW).toBeCloseTo(2020 / 75);
+      expect(c.start.cell).toHaveLength(1);
+      expect(c.end.offset).toBeGreaterThanOrEqual(0);
+    }
+    // 표는 앵커 문단 줄 아래에서 시작한다.
+    expect(item.y).toBeGreaterThan(FAKE_MODEL.originY + FAKE_MODEL.lineHeight);
+    expect((await fake.tables(id, [0, 0, 1])).pages.map((p) => [p.page, p.tables.length])).toEqual([[0, 1], [1, 0]]);
+    expect((await fake.tables(id, [])).pages).toEqual([]);
+    await expect(fake.tables(id, Array.from({ length: 9 }, (_, i) => i))).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    // 칸 안 표는 바깥 표 칸 안에 들어간다.
+    const nested = new FakeBackend({ clock: () => 0 });
+    const nid = nested.addNestedTableSample('n.hwp').docId;
+    const [outer, inner] = await listOf(nested, nid);
+    const host = outer.cells[3];
+    expect(inner.x).toBeGreaterThanOrEqual(host.x);
+    expect(inner.y).toBeGreaterThanOrEqual(host.y);
+    expect(inner.x + inner.w).toBeLessThanOrEqual(host.x + host.w);
+    expect(inner.y + inner.h).toBeLessThanOrEqual(host.y + host.h);
+    expect(inner.placeW).toBeCloseTo((host.w * 75 - 1020) / 75);
+    // 놓인 문단이 잠기면 locked.
+    fake.lockParagraph(id, 1);
+    expect((await listOf(fake, id))[0].locked).toBe(true);
+  });
+
+  test('table commands lock, ref and mix rules', async () => {
+    const { fake, id } = sample();
+    await expect(fake.docEdit(id, [{ kind: 'TableDelete', table: { ...T0, control: 1 } }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docEdit(id, [{ kind: 'TableDelete', table: { ...T0, para: 0 } }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    // 둘 이상이거나 글 명령과 섞이면 BAD_ARGS, 그림 명령과 섞이면 그림 규칙이 먼저라 BAD_POSITION(핵심부 `apply`와 같다).
+    const del: EditCmd = { kind: 'TableDelete', table: T0 };
+    await expect(fake.docEdit(id, [del, del])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docEdit(id, [del, ins(0, 0, 'x')])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docEdit(id, [del, { kind: 'DeletePicture', target: ref(0) }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docEdit(id, [{ kind: 'DeletePicture', target: ref(0) }, del])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    expect((await fake.docStatus(id)).status).toMatchObject({ revision: 0 });
+    fake.lockParagraph(id, 1);
+    await expect(fake.docEdit(id, [del])).rejects.toMatchObject({ code: 'PART_LOCKED' });
+    await expect(fake.docEdit(id, [{ kind: 'TableCreate', at: pos(1, 0), rows: 1, cols: 1 }])).rejects.toMatchObject({ code: 'PART_LOCKED' });
+    expect(fake.tableRefs(id)).toHaveLength(1);
+  });
+
+  test('fake undo restores table', async () => {
+    const { fake, id } = sample();
+    const snap = () => JSON.stringify(fake.tableState(id, T0));
+    const first = snap();
+    await fake.docEdit(id, [{ kind: 'TableInsertRow', table: T0, row: 2, below: true }]);
+    const second = snap();
+    expect(second).not.toBe(first);
+    await fake.docEdit(id, [{ kind: 'TableDelete', table: T0 }]);
+    expect(fake.tableRefs(id)).toEqual([]);
+    let r = await fake.docUndo(id);
+    expect(snap()).toBe(second);
+    expect(r!.caret.pos.para).toBe(1);
+    r = await fake.docUndo(id);
+    expect(snap()).toBe(first);
+    r = await fake.docRedo(id);
+    expect(snap()).toBe(second);
+    await fake.docRedo(id);
+    expect(fake.tableRefs(id)).toEqual([]);
+    // 표 명령 뒤 글 편집은 표 자리를 따라간다.
+    await fake.docUndo(id);
+    await fake.docEdit(id, [{ kind: 'SplitParagraph', at: pos(0, 1) }]);
+    expect(fake.tableRefs(id)[0].para).toBe(2);
+  });
+
+  test('doc caret works inside a table cell', async () => {
+    const { fake, id } = sample();
+    const [item] = await listOf(fake, id);
+    const rect = await fake.docCaret(id, item.cells[3].start);
+    expect(rect!.x).toBeGreaterThan(item.cells[3].x);
+    expect(rect!.y).toBeGreaterThanOrEqual(item.cells[3].y);
+    await expect(fake.docCaret(id, { ...item.cells[0].start, cell: [{ control: 0, cell: 99, para: 0 }] })).rejects.toMatchObject({ code: 'BAD_POSITION' });
   });
 });
