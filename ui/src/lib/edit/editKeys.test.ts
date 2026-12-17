@@ -26,6 +26,10 @@ describe.each([
   test('tab in a table cell makes no tab character (table path takes it)', () => {
     expect(editIntent(k('Tab'), mac, { inCell: true })).toBeNull();
     expect(editIntent(k('Tab'), mac, { inCell: false })).toEqual({ kind: 'type', text: '\t' });
+    // 칸 안 F5는 표 정보가 아직 없어도 브라우저로 보내지 않는다. 칸 밖 F5·Shift+F5는 그대로 둔다.
+    expect(editIntent(k('F5'), mac, { inCell: true })).toBe('swallow');
+    expect(editIntent(k('F5'), mac, { inCell: false })).toBeNull();
+    expect(editIntent(k('F5', { shiftKey: true }), mac, { inCell: true })).toBeNull();
     // 다른 글쇠는 칸 안에서도 같다.
     expect(editIntent(k('Enter'), mac, { inCell: true })).toEqual({ kind: 'enter' });
   });

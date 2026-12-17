@@ -549,6 +549,35 @@ describe('EditSurface tables', () => {
     return { fake, editor, tables, t, box, scroller, ta, edits };
   }
 
+  test('caret in a cell before the table list arrives: F5 is swallowed, Alt+Insert opens the list (e2e)', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addTableSample('t.hwp').docId;
+    const editor = new EditorSession(fake, id, () => {});
+    const loaded = new TableSession(fake, id);
+    loaded.want([0], editor.revision);
+    await wait();
+    const t = loaded.items.get(0)![0];
+    await editor.caretAt(cellAt(loaded.grid(t.at)!, 1, 1)!.start);
+    // 화면의 표 세션은 아직 아무 표도 모른다(줄을 막 넣어 목록을 다시 묻는 중 따위).
+    const tables = new TableSession(fake, id);
+    const lists: string[] = [];
+    const host: TableHost = { editor, tables, say: () => {}, rejected: () => {}, openList: (g) => lists.push(g) };
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const comp = mount(EditSurface, {
+      target: scroller,
+      props: { editor, backend: fake, docId: id, places, scroller, isMac: false, tables, ontablekey: (it: TableIntent) => tableKey(host, it) },
+    });
+    flushSync();
+    cleanup.push(() => void unmount(comp), () => editor.dispose());
+    const ta = scroller.querySelector('textarea')!;
+    expect(key(ta, 'F5').defaultPrevented).toBe(true);
+    expect(key(ta, 'Insert', { altKey: true }).defaultPrevented).toBe(true);
+    await wait();
+    expect(lists).toEqual(['insert']);
+    expect(fake.calls.filter((c) => c.name === 'doc_edit')).toEqual([]);
+  });
+
   test('tab moves to next cell instead of typing a tab', async () => {
     const { editor, box, ta, edits } = await setupTable();
     const e = key(ta, 'Tab');
