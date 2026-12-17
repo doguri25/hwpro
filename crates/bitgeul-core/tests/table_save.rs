@@ -5,7 +5,7 @@
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain};
-use bitgeul_core::preserve::{merge, table_walk, verify, verify_units, PreserveOptions};
+use bitgeul_core::preserve::{merge, project_rows, table_walk, verify, verify_units, PreserveOptions, TableMap};
 use bitgeul_core::protocol::{BorderKind, CellAt, CellRange, CellStep, EditCmd, PicRef, TableRef, TextPos};
 use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::DocumentCore;
@@ -79,12 +79,20 @@ fn apply(e: &mut DocEngine, cmd: &EditCmd) {
     e.apply(std::slice::from_ref(cmd), 10_000).expect("표 명령");
 }
 
-/// 저장되고, 다시 연 표 지도가 R1과 같다.
+/// 표 지도를 줄 투영으로(`project_rows`, 숨은 줄 격자).
+fn projected(core: &DocumentCore) -> Vec<TableMap> {
+    table_walk(core).iter().map(project_rows).collect()
+}
+
+/// 저장되고, 다시 연 표 지도가 R1과 같다. 숨은 줄이 없으면 투영 없이도 같다.
 fn assert_saves(e: &mut DocEngine, hwpx: bool, what: &str) -> Vec<u8> {
     let out = saved(e).unwrap_or_else(|why| panic!("hwpx={hwpx} {what}: 저장 거절 {why}"));
     let d = DocumentCore::from_bytes(&out).expect("다시 열기");
     let r1 = DocumentCore::from_bytes(&r1_bytes(e, hwpx)).expect("R1 다시 열기");
-    assert_eq!(table_walk(&d), table_walk(&r1), "hwpx={hwpx} {what}: 저장한 표가 R1과 같다");
+    assert_eq!(projected(&d), projected(&r1), "hwpx={hwpx} {what}: 저장한 표가 R1과 같다(줄 투영)");
+    if projected(&r1) == table_walk(&r1) {
+        assert_eq!(table_walk(&d), table_walk(&r1), "hwpx={hwpx} {what}: 숨은 줄 없는 표는 그대로 같다");
+    }
     out
 }
 
@@ -336,4 +344,46 @@ fn each_op_undo_save_equals_original() {
             assert!(got == o, "hwpx={hwpx} {cmd:?}: 되돌린 뒤 저장 바이트가 O와 같다");
         }
     }
+}
+
+// ---- 숨은 줄 격자 ----
+
+/// 칸 안 2×2 표를 통째로 합치면 R1 표는 줄 2개(둘째 줄은 칸이 시작하지 않는 숨은 줄)다. rhwp hwpx 쓰개는 숨은 줄을
+/// `META-INF/rhwp-table-row-grids.json`에 따로 적는다. 보존 저장은 O에 없는 그 항목을 넣지 않는다. 그래서 저장본을 다시
+/// 열면 줄 1개 표(한컴이 읽는 투영)이고, 검증은 투영으로 견줘 받는다. hwp는 숨은 줄을 그대로 쓴다.
+#[test]
+fn hidden_row_grid_saved_as_projection() {
+    const GRID: &str = "META-INF/rhwp-table-row-grids.json";
+    for hwpx in [false, true] {
+        let mut e = engine(hwpx);
+        apply(&mut e, &EditCmd::TableMerge { table: inner_t(), range: rg(0, 0, 1, 1) });
+        let r1 = DocumentCore::from_bytes(&r1_bytes(&e, hwpx)).unwrap();
+        let inner = |c: &DocumentCore| table_walk(c).into_iter().find(|t| t.path.contains('>')).expect("안쪽 표");
+        assert_eq!((inner(&r1).rows, inner(&r1).cells.len()), (2, 1), "R1은 숨은 줄이 있는 2줄 표(시험 전제)");
+        let out = assert_saves(&mut e, hwpx, "안쪽 표 통째 합치기");
+        let d = DocumentCore::from_bytes(&out).unwrap();
+        let got = inner(&d);
+        if hwpx {
+            assert!(entries(&r1_bytes(&e, true)).iter().any(|x| x.0 == GRID), "R1에는 곁 항목이 있다(시험 전제)");
+            assert!(!entries(&out).iter().any(|x| x.0 == GRID), "저장본에는 O에 없던 곁 항목을 넣지 않는다");
+            assert_eq!((got.rows, got.cells[0].row_span), (1, 1), "다시 연 표는 투영(줄 1개)");
+        } else {
+            assert_eq!(got, inner(&r1), "hwp는 숨은 줄 그대로");
+        }
+        assert_eq!(project_rows(&got), project_rows(&inner(&r1)));
+    }
+}
+
+/// 투영은 칸이 시작하는 줄을 지우지 않는다: 보이는 줄이 빠진 저장본은 여전히 다르다.
+#[test]
+fn projection_keeps_visible_rows() {
+    let d = DocumentCore::from_bytes(&table_fixture2(false)).unwrap();
+    let w = table_walk(&d);
+    for t in &w {
+        assert_eq!(&project_rows(t), t, "{}: 숨은 줄 없는 표는 투영해도 같다", t.path);
+    }
+    let mut cut = w[1].clone();
+    cut.cells.retain(|c| c.row != 3);
+    cut.rows -= 1;
+    assert_ne!(project_rows(&cut), project_rows(&w[1]), "보이는 줄이 빠지면 다르다");
 }

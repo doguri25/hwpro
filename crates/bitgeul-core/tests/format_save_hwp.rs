@@ -24,13 +24,11 @@ use rhwp::model::style::{Bullet, Numbering};
 
 const TAG_ID_MAPPINGS: u16 = 17;
 const TAG_FACE_NAME: u16 = 19;
-const TAG_BORDER_FILL: u16 = 20;
 const TAG_CHAR_SHAPE: u16 = 21;
 const TAG_TAB_DEF: u16 = 22;
 const TAG_PARA_SHAPE: u16 = 25;
-/// ID_MAPPINGS 몸의 u32 자리: 글자 모양 수, 테두리 수.
+/// ID_MAPPINGS 몸의 u32 자리: 글자 모양 수, 탭 정의 수.
 const IDM_CHAR: usize = 9;
-const IDM_BORDER: usize = 8;
 const IDM_TAB_DEF: usize = 10;
 
 // ---- 도우미 ----
