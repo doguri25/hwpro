@@ -6,7 +6,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{merge, verify, CaptureOptions, Need, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{
-    cell_object_fixture, inner_hwp_fixture, inner_hwpx_fixture, locked_picture_fixture, object_fixture, picture_fixture,
+    cell_object_fixture, e2e_pictures_fixture, inner_hwp_fixture, inner_hwpx_fixture, locked_picture_fixture, object_fixture, picture_fixture,
     png_bytes, ObjectKind, PICTURE_FIXTURE_TABLE_PARA,
 };
 use rhwp::model::control::Control;
@@ -935,3 +935,42 @@ fn set_picture_same_size_is_not_recorded() {
     assert_eq!(e.revision(), rev, "문서가 바뀌지 않았다");
 }
 
+/// 최상위 문단마다 줄 세로 자리.
+fn vpos(e: &DocEngine) -> Vec<Vec<i32>> {
+    e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.line_segs.iter().map(|l| l.vertical_pos).collect()).collect()
+}
+
+/// 제품 결함(M3c): hwpx에서 새 그림을 넣고 (되돌리기가 아니라) 지우면 문서가 받은 파일과 같아지는데,
+/// 보존 저장의 검증이 쪽 수(preserved 2, r1 1)로 거절됐다. hwp에서는 통과했다. 두 형식 모두 저장이 통과하고,
+/// 저장본을 다시 열면 그림 수·쪽 수가 받은 문서와 같아야 한다.
+#[test]
+fn insert_then_delete_new_picture_saves_like_original() {
+    for hwpx in [false, true] {
+        let o = e2e_pictures_fixture(hwpx);
+        let o_pages = DocumentCore::from_bytes(&o).unwrap().page_count();
+        let o_pics = picture_count(&open(&o));
+        let mut e = open(&o);
+        let name = e.put_picture(png_bytes(120, 90)).unwrap().name;
+        let r = e.apply(&[ins(body(0, 6), &name, None, Placement::Inline)], 0).unwrap();
+        let at = r.picture.expect("넣은 그림");
+        let inserted = vpos(&e);
+        assert_eq!(picture_count(&e), o_pics + 1);
+        e.apply(&[del(at)], 1000).unwrap();
+        assert_eq!(picture_count(&e), o_pics);
+        // 지운 뒤 뒤 문단들의 줄 세로 자리는 받은 문서로 돌아온다(rhwp 지우기는 뒤 문단을 다시 밀지 않았다).
+        let deleted = vpos(&e);
+        assert_eq!(deleted, vpos(&open(&o)), "지운 뒤 줄 세로 자리 = 받은 문서(hwpx={hwpx})");
+        // 지우기 되돌리기·다시 하기도 줄 세로 자리가 그때 그대로다.
+        e.undo(2000).unwrap().unwrap();
+        assert_eq!(vpos(&e), inserted, "되돌리면 넣은 때 자리(hwpx={hwpx})");
+        e.redo(3000).unwrap().unwrap();
+        assert_eq!(vpos(&e), deleted, "다시 하면 지운 때 자리(hwpx={hwpx})");
+        assert_eq!(e.core_for_test().page_count(), o_pages, "지운 뒤 엔진 쪽 수 = 받은 문서(hwpx={hwpx})");
+        let snap = e.export_for_save().unwrap();
+        let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+        verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).unwrap_or_else(|f| panic!("검증(hwpx={hwpx}): {f:?}"));
+        let again = DocumentCore::from_bytes(&out).unwrap();
+        assert_eq!(again.page_count(), o_pages, "저장본 쪽 수 = 받은 문서(hwpx={hwpx})");
+        assert_eq!(picture_count(&open(&out)), o_pics, "저장본 그림 수 = 받은 문서(hwpx={hwpx})");
+    }
+}
