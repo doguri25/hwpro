@@ -1,0 +1,80 @@
+// 표 명령·도구의 화면 글귀(계획서 "글귀" 표와 "입력 막대 명령" 표를 글자 그대로). 핵심부 문구는 `CmdError.message`가 같은 글을 준다.
+import type { ErrorCode } from '../protocol';
+
+export const TABLE_TEXT = {
+  notInTable: '표 안에 커서를 두고 다시 해 주세요.',
+  needSelection: '합칠 칸을 먼저 고르세요.',
+  sizeArg: '표 크기는 3x4처럼 적어 주세요.',
+  colorArg: '색은 노랑·연두·하늘·분홍·회색이나 #rrggbb로 적어 주세요.',
+  borderArg: '테두리는 모두·바깥·없음 가운데 하나로 적어 주세요.',
+  splitArg: '나누기는 2x1처럼 적어 주세요.',
+  /** 계획에 글이 없는 곳(합치지 않은 칸을 `/나누기`만 쳤을 때). */
+  notMerged: '합친 칸이 아닙니다. 나누려면 /나누기 2x1처럼 적어 주세요.',
+  /** 계획에 글이 없는 곳(커서가 없는 문서에서 `/표`). */
+  noCaret: '표를 넣을 곳에 커서를 두고 다시 해 주세요.',
+  // 핵심부 문구와 글자 그대로
+  cellsNotRect: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
+  lastRow: '표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
+  lastCol: '표의 칸을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
+  tableSize: '표는 1x1부터 200x20까지 만들 수 있습니다.',
+  tooNarrow: '칸이 너무 좁아져서 할 수 없습니다.',
+  sideEffect: '고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.',
+  // 화면 글귀
+  oneRow: '표에 줄이 하나뿐이라 지울 수 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
+  oneCol: '표에 칸이 하나뿐이라 지울 수 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
+  deleteSideEffect: '이 표를 지우면 고칠 수 없는 다른 곳이 바뀌어 그대로 두었습니다.',
+  createSideEffect: '여기에 표를 넣으면 고칠 수 없는 다른 곳이 바뀌어 넣지 않았습니다.',
+  locked: '이 표는 원본 서식을 지키려고 잠겨 있습니다.',
+  toolLabel: '표 도구',
+} as const;
+
+/** 배경 색 이름 다섯(명령 표 그대로). `#rgb`는 받지 않는다. */
+export const FILL_COLORS: readonly { name: string; hex: string }[] = [
+  { name: '노랑', hex: '#fff2cc' },
+  { name: '연두', hex: '#e2efda' },
+  { name: '하늘', hex: '#ddebf7' },
+  { name: '분홍', hex: '#fce4d6' },
+  { name: '회색', hex: '#d9d9d9' },
+];
+
+/** 읽어 주기(aria-live) 글. */
+export const announceText = {
+  rowInserted: '줄 넣음',
+  rowsDeleted: (n: number): string => (n > 1 ? `줄 ${n}개 지움` : '줄 지움'),
+  colInserted: '칸 넣음',
+  colsDeleted: (n: number): string => (n > 1 ? `칸 ${n}개 지움` : '칸 지움'),
+  merged: (n: number): string => `칸 ${n}개 합침`,
+  split: '칸 나눔',
+  widthChanged: '칸 너비 바꿈',
+  fillChanged: '배경 바꿈',
+  borderChanged: '테두리 바꿈',
+  created: '표 넣음',
+  deleted: '표 지움',
+  selected: (rows: number, cols: number): string => `칸 ${rows}줄 ${cols}칸 고름`,
+  selectionCleared: '칸 고르기 풀림',
+} as const;
+
+/**
+ * 핵심부 오류 코드의 화면 글. 줄(칸)이 하나뿐인 표의 `LAST_ROW`·`LAST_COL`과 표 지우기·넣기의 `SIDE_EFFECT_LOCKED`는
+ * 화면 글귀로 바꾸고, 나머지는 핵심부 문구와 같다. 표 쪽 코드가 아니면 null(`PART_LOCKED` 따위는 부르는 쪽이 기존 길로).
+ */
+export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: number; cols?: number } = {}): string | null {
+  switch (code) {
+    case 'CELLS_NOT_RECT':
+      return TABLE_TEXT.cellsNotRect;
+    case 'LAST_ROW':
+      return ctx.rows === 1 ? TABLE_TEXT.oneRow : TABLE_TEXT.lastRow;
+    case 'LAST_COL':
+      return ctx.cols === 1 ? TABLE_TEXT.oneCol : TABLE_TEXT.lastCol;
+    case 'TABLE_SIZE':
+      return TABLE_TEXT.tableSize;
+    case 'TABLE_TOO_NARROW':
+      return TABLE_TEXT.tooNarrow;
+    case 'SIDE_EFFECT_LOCKED':
+      if (ctx.cmdKind === 'TableDelete') return TABLE_TEXT.deleteSideEffect;
+      if (ctx.cmdKind === 'TableCreate') return TABLE_TEXT.createSideEffect;
+      return TABLE_TEXT.sideEffect;
+    default:
+      return null;
+  }
+}

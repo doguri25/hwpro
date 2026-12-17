@@ -1,0 +1,76 @@
+import { describe, expect, test } from 'vitest';
+import type { CellSel, TableCellBox, TableItem, TextPos } from '../protocol';
+import { pickTableTool, tableTools } from './tableTools';
+import { TABLE_TEXT } from './tableText';
+
+const AT = { section: 0, para: 1, cell: [], control: 0 };
+const pos = (cell: number): TextPos => ({ section: 0, para: 1, offset: 0, cell: [{ control: 0, cell, para: 0 }] });
+const box = (row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 2 + col): TableCellBox => ({
+  row, col, rowSpan, colSpan, x: 0, y: 0, w: 1, h: 1, minW: 1, start: pos(idx), end: pos(idx),
+});
+const item = (locked = false): TableItem => ({
+  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked,
+  cells: [box(0, 0, 1, 2, 0), box(1, 0, 1, 1, 2), box(1, 1, 1, 1, 3)],
+});
+const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });
+const labels = (xs: { label: string }[]) => xs.map((x) => x.label);
+
+describe('tableTools', () => {
+  test('caret: five items; merged cell adds 나누기', () => {
+    const plain = tableTools({ table: item(), selection: null, caret: pos(2), open: 'main' });
+    expect(labels(plain.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경']);
+    expect(plain.sub).toEqual([]);
+    const merged = tableTools({ table: item(), selection: null, caret: pos(0), open: 'main' });
+    expect(labels(merged.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '나누기']);
+  });
+  test('selection: 합치기 배경 테두리 줄 지우기 칸 지우기; 합치기 off for one cell', () => {
+    const many = tableTools({ table: item(), selection: sel(1, 0, 1, 1), caret: null, open: 'main' });
+    expect(labels(many.items)).toEqual(['합치기', '배경', '테두리', '줄 지우기', '칸 지우기']);
+    expect(many.items[0].disabled).toBeFalsy();
+    const one = tableTools({ table: item(), selection: sel(1, 0, 1, 0), caret: null, open: 'main' });
+    expect(one.items[0].disabled).toBe(true);
+  });
+  test('background sub row has five swatches + 없음 + 돌아가기', () => {
+    const t = tableTools({ table: item(), selection: null, caret: pos(2), open: 'fill' });
+    expect(t.items.find((i) => i.id === 'fill')?.pressed).toBe(true);
+    expect(labels(t.sub)).toEqual(['노랑', '연두', '하늘', '분홍', '회색', '없음', '돌아가기']);
+    expect(t.sub.slice(0, 5).map((s) => s.swatch)).toEqual(['#fff2cc', '#e2efda', '#ddebf7', '#fce4d6', '#d9d9d9']);
+    expect(t.sub[5].swatch).toBeUndefined();
+  });
+  test('border sub row', () => {
+    const t = tableTools({ table: item(), selection: sel(0, 0, 1, 1), caret: null, open: 'border' });
+    expect(t.items.find((i) => i.id === 'border')?.pressed).toBe(true);
+    expect(labels(t.sub)).toEqual(['모든 선', '바깥 선', '선 없음', '돌아가기']);
+  });
+  test('locked shows only the lock line, no sub row', () => {
+    const t = tableTools({ table: item(true), selection: null, caret: pos(2), open: 'fill' });
+    expect(t.items).toHaveLength(1);
+    expect(t.items[0]).toMatchObject({ label: TABLE_TEXT.locked, disabled: true, readout: true });
+    expect(t.sub).toEqual([]);
+  });
+  test('item ids are unique and pickTableTool maps each one', () => {
+    for (const open of ['main', 'fill', 'border'] as const) {
+      const ts = [
+        tableTools({ table: item(), selection: null, caret: pos(0), open }),
+        tableTools({ table: item(), selection: sel(0, 0, 1, 1), caret: null, open }),
+      ];
+      for (const t of ts) {
+        const ids = [...t.items, ...t.sub].map((i) => i.id);
+        for (const id of ids) expect(() => pickTableTool(id)).not.toThrow();
+      }
+    }
+    expect(pickTableTool('rowBelow')).toEqual({ name: '줄아래' });
+    expect(pickTableTool('colRight')).toEqual({ name: '칸오른쪽' });
+    expect(pickTableTool('delRows')).toEqual({ name: '줄지우기' });
+    expect(pickTableTool('delCols')).toEqual({ name: '칸지우기' });
+    expect(pickTableTool('merge')).toEqual({ name: '합치기' });
+    expect(pickTableTool('split')).toEqual({ name: '나누기', into: null });
+    expect(pickTableTool('fill')).toBe('openFill');
+    expect(pickTableTool('border')).toBe('openBorder');
+    expect(pickTableTool('back')).toBe('back');
+    expect(pickTableTool('fill:#fff2cc')).toEqual({ name: '배경', color: '#fff2cc' });
+    expect(pickTableTool('fill:none')).toEqual({ name: '배경', color: null });
+    expect(pickTableTool('border:outside')).toEqual({ name: '테두리', border: 'outside' });
+    expect(() => pickTableTool('zzz')).toThrow();
+  });
+});

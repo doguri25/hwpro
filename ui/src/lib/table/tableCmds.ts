@@ -1,0 +1,214 @@
+// 표 명령의 내용: 명령 표(이름·인자 안내·무리)와 입력 막대 글·도구 항목을 `EditCmd`로 만드는 계산.
+// 틀(걸러 내기·목록)은 chrome/commandList가 맡고, 화면 글귀는 `tableText`.
+import {
+  SPLIT_MAX,
+  TABLE_MAX_COLS,
+  TABLE_MAX_ROWS,
+  type BorderKind,
+  type CellRange,
+  type CellSel,
+  type EditCmd,
+  type TableCellBox,
+  type TableItem,
+  type TextPos,
+} from '../protocol';
+import type { CommandItem } from '../chrome/commandList';
+import { FILL_COLORS, TABLE_TEXT, announceText } from './tableText';
+
+export type TableGroup = 'insert' | 'delete';
+
+export interface TableCmdDef {
+  /** 앞의 `/` 없는 이름. */
+  name: string;
+  /** 인자 안내. 있으면 고르면 막대에 `/이름 `을 채운다(인자가 꼭 필요하지 않은 `/나누기`도 그렇다). */
+  guide?: string;
+  /** Alt+Insert(넣기)·Alt+Delete(지우기) 목록에 보이는 무리. */
+  group?: TableGroup;
+}
+
+/** 명령 표(계획서 "입력 막대 명령" 순서 그대로). */
+export const TABLE_COMMANDS: readonly TableCmdDef[] = [
+  { name: '표', guide: '3x4' },
+  { name: '줄위', group: 'insert' },
+  { name: '줄아래', group: 'insert' },
+  { name: '칸왼쪽', group: 'insert' },
+  { name: '칸오른쪽', group: 'insert' },
+  { name: '줄지우기', group: 'delete' },
+  { name: '칸지우기', group: 'delete' },
+  { name: '합치기' },
+  { name: '나누기', guide: '2x1' },
+  { name: '배경', guide: '노랑·#rrggbb·없음' },
+  { name: '테두리', guide: '모두·바깥·없음' },
+  { name: '표지우기', group: 'delete' },
+];
+
+const NAMES = new Set(TABLE_COMMANDS.map((c) => c.name));
+export const isTableCmdName = (name: string): boolean => NAMES.has(name);
+
+/** 목록 줄 번호표 앞머리(`tbl:줄위`). 모양 명령은 `cmd:`·`arg:`다. */
+const ID_PREFIX = 'tbl:';
+
+export type TableCmd =
+  | { name: '표'; rows: number; cols: number }
+  | { name: '줄위' | '줄아래' | '칸왼쪽' | '칸오른쪽' | '줄지우기' | '칸지우기' | '합치기' | '표지우기' }
+  | { name: '나누기'; into: [number, number] | null }
+  | { name: '배경'; color: string | null }
+  | { name: '테두리'; border: BorderKind };
+
+/** `3x4`·`3X4`·`3×4`(사이 공백 허용). */
+function parseDims(arg: string): [number, number] | null {
+  const m = /^(\d{1,6})\s*[xX×]\s*(\d{1,6})$/.exec(arg.trim());
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+const BORDER_BY_NAME: Record<string, BorderKind> = { 모두: 'all', 바깥: 'outside', 없음: 'none' };
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+/** 이름과 인자(앞뒤 공백 없음)로 표 명령을 읽는다. 표 명령이 아니면 null. */
+export function parseTableCmdParts(name: string, arg: string): TableCmd | { error: string } | null {
+  if (!isTableCmdName(name)) return null;
+  switch (name) {
+    case '표': {
+      const d = parseDims(arg);
+      if (!d) return { error: TABLE_TEXT.sizeArg };
+      const [rows, cols] = d;
+      if (rows < 1 || cols < 1 || rows > TABLE_MAX_ROWS || cols > TABLE_MAX_COLS) return { error: TABLE_TEXT.tableSize };
+      return { name, rows, cols };
+    }
+    case '나누기': {
+      if (arg === '') return { name, into: null };
+      const d = parseDims(arg);
+      if (!d || d[0] < 1 || d[1] < 1 || d[0] > SPLIT_MAX || d[1] > SPLIT_MAX) return { error: TABLE_TEXT.splitArg };
+      return { name, into: d };
+    }
+    case '배경': {
+      if (arg === '없음') return { name, color: null };
+      const named = FILL_COLORS.find((c) => c.name === arg);
+      if (named) return { name, color: named.hex };
+      if (HEX.test(arg)) return { name, color: arg.toLowerCase() };
+      return { error: TABLE_TEXT.colorArg };
+    }
+    case '테두리': {
+      const b = BORDER_BY_NAME[arg];
+      return b ? { name, border: b } : { error: TABLE_TEXT.borderArg };
+    }
+    default:
+      return { name } as TableCmd;
+  }
+}
+
+/** 막대 글(앞의 `/`는 있어도 없어도 된다)을 읽는다. 표 명령이 아니면 null. */
+export function parseTableCmd(text: string): TableCmd | { error: string } | null {
+  const t = text.trim().replace(/^\//, '').trim();
+  const m = /^(\S*)\s*([\s\S]*)$/.exec(t);
+  return parseTableCmdParts(m?.[1] ?? '', (m?.[2] ?? '').trim());
+}
+
+export interface TableCtx {
+  /** 커서(없을 수 있다). */
+  caret: TextPos | null;
+  /** 칸 선택(없을 수 있다). 다른 표의 것이면 쓰지 않는다. */
+  selection: CellSel | null;
+  /** 커서를 품은 가장 안쪽 표. 표 밖이면 null(`/표`만 된다). */
+  table: TableItem | null;
+}
+
+/** 커서가 든 칸. 칸 걸음의 마지막 `para`만 빼고 같은 칸이다. 표 칸 안이 아니면 null. */
+export function cursorCell(table: TableItem, caret: TextPos | null): TableCellBox | null {
+  if (!caret) return null;
+  const a = caret.cell;
+  return (
+    table.cells.find((c) => {
+      const b = c.start.cell;
+      if (a.length !== b.length || a.length === 0) return false;
+      if (c.start.section !== caret.section || c.start.para !== caret.para) return false;
+      return a.every((s, i) => s.control === b[i].control && s.cell === b[i].cell && (i === a.length - 1 || s.para === b[i].para));
+    }) ?? null
+  );
+}
+
+const sameRef = (a: CellSel['table'], b: CellSel['table']): boolean =>
+  a.section === b.section &&
+  a.para === b.para &&
+  a.control === b.control &&
+  a.cell.length === b.cell.length &&
+  a.cell.every((s, i) => s.control === b.cell[i].control && s.cell === b.cell[i].cell && s.para === b.cell[i].para);
+
+export type EditBuild = { cmd: EditCmd; say: string } | { error: string };
+
+const cellRange = (c: TableCellBox): CellRange => ({ top: c.row, left: c.col, bottom: c.row + c.rowSpan - 1, right: c.col + c.colSpan - 1 });
+
+/** 표 명령을 `EditCmd`로. 표 밖·칸 선택 없음 같은 막힘은 `{error}`(화면 글귀)다. */
+export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
+  if (cmd.name === '표') {
+    if (!ctx.caret) return { error: TABLE_TEXT.noCaret };
+    return { cmd: { kind: 'TableCreate', at: ctx.caret, rows: cmd.rows, cols: cmd.cols }, say: announceText.created };
+  }
+  const table = ctx.table;
+  if (!table) return { error: TABLE_TEXT.notInTable };
+  const ref = table.at;
+  const sel = ctx.selection && sameRef(ctx.selection.table, ref) ? ctx.selection.range : null;
+  const cell = cursorCell(table, ctx.caret);
+  // 칸 선택도 커서 칸도 없으면 어느 칸인지 모른다.
+  const here: CellRange | null = sel ?? (cell ? cellRange(cell) : null);
+  if (cmd.name === '표지우기') return { cmd: { kind: 'TableDelete', table: ref }, say: announceText.deleted };
+  if (!here) return { error: TABLE_TEXT.notInTable };
+  switch (cmd.name) {
+    case '줄위':
+      return { cmd: { kind: 'TableInsertRow', table: ref, row: here.top, below: false }, say: announceText.rowInserted };
+    case '줄아래':
+      return { cmd: { kind: 'TableInsertRow', table: ref, row: here.bottom, below: true }, say: announceText.rowInserted };
+    case '칸왼쪽':
+      return { cmd: { kind: 'TableInsertCol', table: ref, col: here.left, right: false }, say: announceText.colInserted };
+    case '칸오른쪽':
+      return { cmd: { kind: 'TableInsertCol', table: ref, col: here.right, right: true }, say: announceText.colInserted };
+    case '줄지우기': {
+      if (table.rows === 1) return { error: TABLE_TEXT.oneRow };
+      if (here.top <= 0 && here.bottom >= table.rows - 1) return { error: TABLE_TEXT.lastRow };
+      return {
+        cmd: { kind: 'TableDeleteRows', table: ref, top: here.top, bottom: here.bottom },
+        say: announceText.rowsDeleted(here.bottom - here.top + 1),
+      };
+    }
+    case '칸지우기': {
+      if (table.cols === 1) return { error: TABLE_TEXT.oneCol };
+      if (here.left <= 0 && here.right >= table.cols - 1) return { error: TABLE_TEXT.lastCol };
+      return {
+        cmd: { kind: 'TableDeleteCols', table: ref, left: here.left, right: here.right },
+        say: announceText.colsDeleted(here.right - here.left + 1),
+      };
+    }
+    case '합치기': {
+      if (!sel) return { error: TABLE_TEXT.needSelection };
+      const n = (sel.bottom - sel.top + 1) * (sel.right - sel.left + 1);
+      return { cmd: { kind: 'TableMerge', table: ref, range: sel }, say: announceText.merged(n) };
+    }
+    case '나누기': {
+      // 선택이 있으면 그 왼쪽 위 칸, 아니면 커서 칸.
+      const at = { row: here.top, col: here.left };
+      if (cmd.into === null) {
+        const box = table.cells.find((c) => c.row === at.row && c.col === at.col);
+        if (!box || (box.rowSpan === 1 && box.colSpan === 1)) return { error: TABLE_TEXT.notMerged };
+      }
+      return { cmd: { kind: 'TableSplit', table: ref, at, into: cmd.into }, say: announceText.split };
+    }
+    case '배경':
+      return { cmd: { kind: 'TableFill', table: ref, range: here, color: cmd.color }, say: announceText.fillChanged };
+    case '테두리':
+      return { cmd: { kind: 'TableBorder', table: ref, range: here, border: cmd.border }, say: announceText.borderChanged };
+  }
+}
+
+/**
+ * 목록에서 고른 줄이 할 일. 인자 안내가 없는 명령은 `run`, 있는 명령은 막대에 `/이름 `을 채우라는 `fill`이다.
+ * 표 명령 줄이 아니면 null.
+ */
+export function pickTableItem(item: CommandItem): { run: { name: string; arg: string } } | { fill: string } | null {
+  if (!item.id.startsWith(ID_PREFIX)) return null;
+  const name = item.id.slice(ID_PREFIX.length);
+  const def = TABLE_COMMANDS.find((d) => d.name === name);
+  if (!def) return null;
+  return def.guide === undefined ? { run: { name, arg: '' } } : { fill: `/${name} ` };
+}
+
+export const tableItemId = (name: string): string => ID_PREFIX + name;
