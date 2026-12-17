@@ -94,6 +94,17 @@
     else input.setSelectionRange(input.value.length, input.value.length);
   }
 
+  /**
+   * 명령 방식으로 열고 목록을 보인다(Alt+Insert·Alt+Delete의 표 넣기·지우기 목록, 표 글쇠 S의 `/나누기 `).
+   * 막대 글을 `text`로 바꾸고, Esc로 닫혀 있던 목록을 다시 열고, 초점을 준다(커서는 끝).
+   */
+  export function openList(text = '/'): void {
+    value = text;
+    seen = text;
+    closed = false;
+    focus();
+  }
+
   function submit() {
     const raw = value;
     if (!raw.trim()) return;

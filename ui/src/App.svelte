@@ -8,6 +8,8 @@
   import { keyAction, type KeyAction } from './lib/keys';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
+  import { tableCommandItems } from './lib/chrome/commands';
+  import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
@@ -154,9 +156,14 @@
   $effect(() => {
     const raw = tab?.view.bar ?? '';
     const id = tab?.docId ?? null;
-    if (detectMode(raw) !== 'command' || id !== scopeDoc) barScope = 'all';
+    if (detectMode(raw) !== 'command' || id !== scopeDoc) {
+      barScope = 'all';
+      tableList = null;
+    }
     scopeDoc = id;
   });
+  /** Alt+Insert·Alt+Delete로 연 표 넣기·지우기 목록. 막대가 명령 방식을 벗어나거나 탭이 바뀌면 처음으로. */
+  let tableList = $state<TableGroup | null>(null);
   const CANDIDATES = /^\s*\/?\s*(글꼴|색|스타일)\s/;
   /** 막대 명령 목록의 줄: 모양 명령(지금 값) + `/그림`. 글꼴을 바꿀 수 없는 문서면 글꼴 줄을, 보기만 문서면 모든 줄을 끈다. */
   const barItems = $derived.by<CommandItem[]>(() => {
@@ -171,7 +178,9 @@
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
       !editable || (noFont && (it.id === 'cmd:글꼴' || it.id.startsWith('arg:글꼴:'))) ? { ...it, disabled: true } : it,
     );
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true });
+    const tableRows = (g?: TableGroup) => tableCommandItems(g).map((it) => (editable ? it : { ...it, disabled: true }));
+    if (tableList) return tableRows(tableList);
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows());
     return rows;
   });
 
@@ -401,6 +410,7 @@
         pickFiles: () => pictureInput?.click(),
         say: (m) => say(m, 5000),
         format: runFormat,
+        table: runTableCmd,
       });
       if (done && t) leaveBar(t);
     } catch (e) {
@@ -419,6 +429,22 @@
     const t = tab;
     if (!t) return;
     if (item.id === 'picture') return void runCommand('그림');
+    const tp = pickTableItem(item);
+    if (tp) {
+      if ('fill' in tp) {
+        t.view.bar = tp.fill;
+        tableList = null;
+        await tick();
+        bar?.focus();
+        return;
+      }
+      try {
+        if (await runTableCmd(tp.run.name, tp.run.arg)) leaveBar(t);
+      } catch (e) {
+        onerr(e);
+      }
+      return;
+    }
     const p = pickItem(item);
     if (!p) return;
     if ('fill' in p) {
@@ -432,6 +458,28 @@
     } catch (e) {
       onerr(e);
     }
+  }
+
+  // ---- 표 명령 실행 ----
+  /** 막대·목록의 표 명령. 고칠 수 없는 문서면 그 이유를 알린다. 결과·오류 글귀는 문서 보기가 알림으로 올린다. 실행했으면 true. */
+  async function runTableCmd(name: string, arg: string): Promise<boolean> {
+    const st = tab?.status;
+    if (!tab || st?.state !== 'ready') return false;
+    if (!st.editable.editable) {
+      onbar();
+      return false;
+    }
+    return (await docView?.runTableCommand(name, arg)) ?? false;
+  }
+
+  /** 표 글쇠가 여는 막대: S(여러 칸 나누기)는 `/나누기 `를 채우고, Alt+Insert·Alt+Delete는 넣기·지우기 목록만. */
+  async function openTableBar(text: string, group: TableGroup | null) {
+    const t = tab;
+    if (!t) return;
+    t.view.bar = text;
+    await tick();
+    tableList = group;
+    bar?.openList(text);
   }
 
   // ---- 모양 명령 실행 ----
@@ -759,7 +807,7 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} />
       {/key}
       <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}

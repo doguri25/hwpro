@@ -84,11 +84,36 @@ export class TableSession {
     if (missing.length > 0) void this.fetch(missing, this.gen, false);
   }
 
-  /** 원하는 쪽 전부를 다시 묻고, 오면 목록을 통째로 바꾼다(금 끌기를 버린 뒤 등). */
+  /** 통째로 다시 묻는 요청이 오가는 중인가. */
+  private reloading = false;
+  /** 오가는 중에 다시 묻기를 또 원했다(끝나면 마지막 것만 한 번 더 묻는다). */
+  private reloadAgain = false;
+
+  /**
+   * 원하는 쪽 전부를 다시 묻고, 오면 목록을 통째로 바꾼다(금 끌기를 버린 뒤 등). 앞 요청이 오가는 중이면 새로 보내지 않고,
+   * 그것이 끝난 뒤 그때의 원하는 쪽으로 한 번만 다시 묻는다(치는 동안 요청이 줄줄이 쌓이지 않게. 앞 답은 세대가 달라 버린다).
+   */
   reload(): void {
     this.gen++;
     this.asking.clear();
-    void this.fetch(this.wanted, this.gen, true);
+    if (this.reloading) {
+      this.reloadAgain = true;
+      return;
+    }
+    void this.runReload();
+  }
+
+  private async runReload(): Promise<void> {
+    this.reloading = true;
+    try {
+      await this.fetch(this.wanted, this.gen, true);
+    } finally {
+      this.reloading = false;
+      if (this.reloadAgain) {
+        this.reloadAgain = false;
+        void this.runReload();
+      }
+    }
   }
 
   private async fetch(pages: number[], gen: number, replace: boolean): Promise<void> {

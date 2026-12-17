@@ -1,0 +1,240 @@
+// 표 고치기를 화면에 잇는 갈래(문서 보기·편집면·앱이 부른다): 표 도구를 띄울지, 표 명령 보내기와 결과 받기,
+// 한컴 글쇠 의도 처리, 금 끌기 결과 보내기. 부품을 모른다: 편집 세션·표 세션과 알림 고리(`TableHost`)만 받는다.
+import type { BackendError } from '../backend';
+import type { EditorSession } from '../edit/editor.svelte';
+import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
+import { cellAt, type Grid } from './grid';
+import { parseTableCmdParts, toEdit, type TableCmd, type TableGroup } from './tableCmds';
+import type { TableIntent } from './tableKeys';
+import { sameTableRef, type TableSession } from './tableSession.svelte';
+import { announceText, tableErrorText } from './tableText';
+
+/** 표 갈래가 쓰는 것(탭마다 하나. 문서 보기가 만든다). */
+export interface TableHost {
+  editor: EditorSession;
+  tables: TableSession;
+  /** 글귀 알림(읽어 주기·오류 글). */
+  say: (msg: string) => void;
+  /** 표 글귀가 없는 거절(잠김 따위): 다른 고침 거절과 같은 길로 알린다. */
+  rejected: (e: BackendError) => void;
+  /** 입력 막대를 명령 방식으로 열고 글을 채운다(`/나누기 `). */
+  openBar?: (text: string) => void;
+  /** 입력 막대를 명령 방식으로 열고 넣기·지우기 목록만 보인다(Alt+Insert·Alt+Delete). */
+  openList?: (group: TableGroup) => void;
+}
+
+/** 표의 쪽 조각 하나에 모든 쪽의 칸을 모은 것(도구·명령이 표 전체를 보게). 물은 쪽에 없으면 null. */
+export function wholeTable(tables: TableSession, ref: TableRef): TableItem | null {
+  const part = tables.byRef(ref)[0];
+  const g = tables.grid(ref);
+  return part && g ? { ...part, cells: g.cells } : null;
+}
+
+/** 커서를 품은 가장 안쪽 표(모든 쪽의 칸을 모은 것). 표 밖이거나 그 표를 아직 모르면 null. */
+export function caretTable(tables: TableSession, caret: TextPos | null): TableItem | null {
+  const c = caret ? tables.cellOf(caret) : null;
+  return c ? wholeTable(tables, c.table) : null;
+}
+
+/** 표 도구가 다룰 표: 칸 선택이 있으면 그 표, 없으면 커서를 품은 표. 둘 다 없으면 null. */
+export function toolTarget(tables: TableSession, caret: TextPos | null): { table: TableItem; selection: CellSel | null } | null {
+  const sel = tables.selection;
+  if (sel) {
+    const t = wholeTable(tables, sel.table);
+    if (t) return { table: t, selection: sel };
+  }
+  const t = caretTable(tables, caret);
+  return t ? { table: t, selection: null } : null;
+}
+
+/**
+ * 표 도구를 띄우는가. 앞섬은 그림 > 글자 > 표다(그림이 골라졌거나 글 선택이 있으면 그쪽 도구가 뜬다).
+ * 치는 중·끄는 중·입력 막대에 초점이 있을 때도 숨긴다.
+ */
+export function toolVisible(s: {
+  picture: boolean;
+  textSel: boolean;
+  typing: boolean;
+  dragging: boolean;
+  suspended: boolean;
+  target: boolean;
+}): boolean {
+  return s.target && !s.picture && !s.textSel && !s.typing && !s.dragging && !s.suspended;
+}
+
+/** 도구 띠의 닻: 표가 실린 쪽 조각 가운데 칸 선택의 닻 칸이나 커서 칸이 실린 것(없으면 첫 조각). 쪽 px. */
+export function toolAnchorPart(tables: TableSession, table: TableRef, at: CellAt | null): TableItem | null {
+  const parts = tables.byRef(table);
+  if (at) {
+    const p = parts.find((t) => t.cells.some((c) => c.row === at.row && c.col === at.col));
+    if (p) return p;
+  }
+  return parts[0] ?? null;
+}
+
+/**
+ * 표 명령 하나를 혼자 보낸다. 거절이면 표 글귀(줄 하나뿐 표·좁아짐·부작용 따위)로 알리고, 표 글귀가 없는 거절(잠김 등)은
+ * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받고(없으면 옛 선택을 버린다), 금 옮기기는 커서와
+ * 칸 선택을 지킨다. 보냈으면 true.
+ */
+export async function sendTable(host: TableHost, cmd: EditCmd, say: string | null, size: { rows?: number; cols?: number } = {}): Promise<boolean> {
+  const ed = host.editor;
+  const before = ed.caret?.pos ?? null;
+  const out = await ed.tryBatch([cmd]);
+  if (out.error) {
+    const text = tableErrorText(out.error.code, { cmdKind: cmd.kind, ...size });
+    if (text) host.say(text);
+    else host.rejected(out.error);
+    return false;
+  }
+  if (!out.result) return false;
+  if (cmd.kind === 'TableMoveLine') {
+    // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 너비만 바뀌어 그대로다).
+    if (before) await ed.caretAt(before);
+  } else host.tables.adopt(out.result.cells);
+  if (say) host.say(say);
+  return true;
+}
+
+/** 막대·도구·글쇠의 표 명령: 줄에 앞서 온 입력이 끝난 차례의 커서·칸 선택으로 명령을 만들어 보낸다. 보냈으면 true. */
+export async function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
+  const ed = host.editor;
+  await ed.idle();
+  const caret = ed.caret?.pos ?? null;
+  const sel = host.tables.selection;
+  const table = (sel ? wholeTable(host.tables, sel.table) : null) ?? caretTable(host.tables, caret);
+  const b = toEdit(cmd, { caret, selection: sel, table });
+  if ('error' in b) {
+    host.say(b.error);
+    return false;
+  }
+  return sendTable(host, b.cmd, b.say, { rows: table?.rows, cols: table?.cols });
+}
+
+/** 입력 막대의 표 명령(`/표 3x4` → name `표`, arg `3x4`). 실행했으면 true(막대를 비운다). 표 명령이 아니면 false. */
+export async function runBar(host: TableHost, name: string, arg: string): Promise<boolean> {
+  const c = parseTableCmdParts(name, arg);
+  if (c === null) return false;
+  if ('error' in c) {
+    host.say(c.error);
+    return false;
+  }
+  return runTable(host, c);
+}
+
+/** 금 끌기를 놓았다: `TableMoveLine` 하나를 보낸다(되돌리기 한 번). */
+export function lineDrop(host: TableHost, cmd: EditCmd): Promise<boolean> {
+  return sendTable(host, cmd, announceText.widthChanged);
+}
+
+/** 칸 선택의 칸마다 글 지우기(묶음 하나, 되돌리기 한 번). 빈 칸은 건너뛴다. */
+export function clearCellsCmds(grid: Grid, range: CellRange): EditCmd[] {
+  const out: EditCmd[] = [];
+  const cells = grid.cells
+    .filter((c) => c.row <= range.bottom && c.row + c.rowSpan - 1 >= range.top && c.col <= range.right && c.col + c.colSpan - 1 >= range.left)
+    .sort((a, b) => a.row - b.row || a.col - b.col);
+  for (const c of cells) {
+    const s = c.start;
+    const e = c.end;
+    const empty = s.para === e.para && s.offset === e.offset && JSON.stringify(s.cell) === JSON.stringify(e.cell);
+    if (!empty) out.push({ kind: 'DeleteRange', from: s, to: e });
+  }
+  return out;
+}
+
+/** 줄 우선 차례의 다음(1)·앞(-1) 칸. 없으면 null. */
+export function stepCell(grid: Grid, cell: TableCellBox, dir: 1 | -1): TableCellBox | null {
+  const order = [...grid.cells].sort((a, b) => a.row - b.row || a.col - b.col);
+  const i = order.findIndex((c) => c.row === cell.row && c.col === cell.col);
+  return i < 0 ? null : (order[i + dir] ?? null);
+}
+
+/** 커서 칸(가장 안쪽 표). */
+function caretCell(host: TableHost): { table: TableRef; grid: Grid; box: TableCellBox } | null {
+  const caret = host.editor.caret?.pos ?? null;
+  const c = caret ? host.tables.cellOf(caret) : null;
+  const g = c ? host.tables.grid(c.table) : null;
+  const box = c && g ? cellAt(g, c.at.row, c.at.col) : null;
+  return c && g && box ? { table: c.table, grid: g, box } : null;
+}
+
+/** 글 선택을 거두고 커서만 남긴다(칸 선택과 글 선택은 배타). */
+function dropTextSelection(host: TableHost): Promise<void> {
+  const ed = host.editor;
+  const pos = ed.caret?.pos;
+  return ed.hasSelection && pos ? ed.caretAt(pos) : Promise.resolve();
+}
+
+/**
+ * 한컴 글쇠 의도(`tableIntent`)를 한다. 받았으면 그 일이 끝나는 약속을, 받지 않았으면 false(그 글쇠는 지금 길로 간다).
+ * `releaseAndType`은 칸 선택만 풀고 false다(글자는 커서 칸에 들어간다).
+ */
+export function tableKey(host: TableHost, it: TableIntent): Promise<void> | false {
+  const { tables, editor: ed } = host;
+  const done = (p: Promise<unknown> = Promise.resolve()) => p.then(() => {});
+  switch (it.kind) {
+    case 'nextCell':
+    case 'prevCell': {
+      const c = caretCell(host);
+      if (!c) return false;
+      const next = stepCell(c.grid, c.box, it.kind === 'nextCell' ? 1 : -1);
+      if (next) return done(ed.caretAt(next.start));
+      // 마지막 칸 Tab: 아래에 줄을 넣는다(결과 커서는 새 줄 첫 칸). 첫 칸 Shift+Tab은 그대로.
+      return it.kind === 'nextCell' ? done(runTable(host, { name: '줄아래' })) : done();
+    }
+    case 'insertRowBelow':
+      return done(runTable(host, { name: '줄아래' }));
+    case 'selectCell': {
+      const caret = ed.caret?.pos ?? null;
+      const c = caret ? tables.cellOf(caret) : null;
+      if (!c) return false;
+      tables.selectCell(c.table, c.at);
+      return done(dropTextSelection(host));
+    }
+    case 'moveSel':
+    case 'extendSel':
+      tables.key(it.dir, it.kind === 'extendSel');
+      return done();
+    case 'clearSel': {
+      const a = tables.clear();
+      const g = a ? tables.grid(a.table) : null;
+      const box = a && g ? cellAt(g, a.at.row, a.at.col) : null;
+      return done(box ? ed.caretAt(box.start) : undefined);
+    }
+    case 'merge':
+      return done(runTable(host, { name: '합치기' }));
+    case 'split': {
+      const sel = tables.selection;
+      const g = sel ? tables.grid(sel.table) : null;
+      if (!sel || !g) return done();
+      const r = sel.range;
+      const box = cellAt(g, r.top, r.left);
+      const single = !!box && box.row === r.top && box.col === r.left && box.row + box.rowSpan - 1 === r.bottom && box.col + box.colSpan - 1 === r.right;
+      if (single && box && (box.rowSpan > 1 || box.colSpan > 1)) return done(runTable(host, { name: '나누기', into: null }));
+      host.openBar?.('/나누기 ');
+      return done();
+    }
+    case 'clearCells': {
+      const sel = tables.selection;
+      const g = sel ? tables.grid(sel.table) : null;
+      const cmds = sel && g ? clearCellsCmds(g, sel.range) : [];
+      if (cmds.length === 0) return done();
+      // 칸 선택은 그대로 둔다(지운 칸들을 이어서 칠하거나 고칠 수 있게).
+      return done(ed.applyBatch(cmds));
+    }
+    case 'openInsertList':
+      host.openList?.('insert');
+      return done();
+    case 'openDeleteList':
+      host.openList?.('delete');
+      return done();
+    case 'releaseAndType':
+      tables.clear();
+      return false;
+  }
+}
+
+/** 두 칸 선택이 같은가. */
+export const sameSel = (a: CellSel | null, b: CellSel | null): boolean =>
+  a === b ||
+  (!!a && !!b && sameTableRef(a.table, b.table) && a.range.top === b.range.top && a.range.left === b.range.left && a.range.bottom === b.range.bottom && a.range.right === b.range.right);

@@ -239,6 +239,25 @@ export class EditorSession {
     });
   }
 
+  /** 거절을 `onRejected`로 알리지 않고 부르는 쪽에 돌려줄 묶음(`tryBatch`). */
+  private silent = new WeakSet<Intent>();
+
+  /**
+   * `applyBatch`와 같되 거절을 알리지 않고 돌려준다(표 명령: 오류 코드에 따라 화면 글귀로 바꾼다). 거절 뒤 정리(recover)는
+   * 같다. 성공이면 `result`, 거절이면 `error`, 내려간 세션·빈 묶음은 둘 다 null.
+   */
+  tryBatch(cmds: EditCmd[]): Promise<{ result: EditResult | null; error: BackendError | null }> {
+    if (this.disposed || cmds.length === 0) return Promise.resolve({ result: null, error: null });
+    return new Promise((resolve) => {
+      this.endComposing();
+      const i: Intent = { kind: 'batch', cmds, done: (result, error) => resolve({ result, error }) };
+      this.silent.add(i);
+      this.queue.push(i);
+      this.refreshPreview();
+      this.pump();
+    });
+  }
+
   /** 모양의 지금 값을 물을 범위: 선택이 있으면 문서 차례로 정렬한 선택, 없으면 커서(둘이 같다). 커서도 없으면 null. */
   formatRange(): { start: TextPos; end: TextPos } | null {
     const r = this.disposed ? null : this.selRange();
@@ -471,7 +490,7 @@ export class EditorSession {
       return;
     }
     await this.recover();
-    if (!this.disposed) this.onRejected(err);
+    if (!this.disposed && !this.silent.has(i)) this.onRejected(err);
   }
 
   /**

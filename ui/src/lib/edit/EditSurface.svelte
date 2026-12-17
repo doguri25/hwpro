@@ -9,6 +9,9 @@
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import { PointerTracker } from './pointer';
+  import type { TableSession } from '../table/tableSession.svelte';
+  import { tableIntent, type TableIntent } from '../table/tableKeys';
+  import { untrack } from 'svelte';
 
   let {
     editor,
@@ -24,6 +27,8 @@
     dragging = $bindable(false),
     typing = $bindable(false),
     selectionEnd = $bindable(null),
+    tables = null,
+    ontablekey,
   }: {
     editor: EditorSession;
     backend: Backend;
@@ -46,6 +51,10 @@
     typing?: boolean;
     /** 선택이 있을 때 그 끝(focus) 자리의 네모(스크롤 내용 px). 글자 도구의 닻. 선택이 없으면 null. */
     selectionEnd?: { left: number; top: number; width: number; height: number } | null;
+    /** 표 칸 고르기(편집 가능한 문서). 있으면 칸을 넘는 끌기가 칸 선택이 되고, 한컴 표 글쇠를 `ontablekey`로 넘긴다. */
+    tables?: TableSession | null;
+    /** 표 글쇠 의도. 받았으면 그 일이 끝나는 약속, 받지 않았으면 false(지금 길로 간다). */
+    ontablekey?: (it: TableIntent) => Promise<void> | false;
   } = $props();
 
   let ta = $state<HTMLTextAreaElement>();
@@ -120,6 +129,45 @@
     return false;
   }
 
+  /** 칸을 넘는 끌기로 칸 선택을 만드는 중. */
+  let cellDragging = false;
+  /** 칸 선택으로 바뀐 끌기의 글 선택을 거두는 중(줄에 남은 끌기 의도가 늦게 글 선택을 만들어도 칸 선택을 풀지 않는다). */
+  let collapsing = false;
+
+  /** 커서가 아는 표의 칸 안인가(표 세션이 그 표를 안다). */
+  function caretInKnownCell(): boolean {
+    const pos = editor.caret?.pos;
+    return !!tables && !!pos && tables.cellOf(pos) !== null;
+  }
+
+  /**
+   * 한컴 표 글쇠(`tableIntent`). 받았으면 true. 칸 선택 중에는 칸 안으로 친다(Alt+Insert·Alt+Delete).
+   * 글자로 선택을 푸는 경우(`releaseAndType`)는 false라 그 글쇠는 지금 길로 들어간다.
+   */
+  function tableKey(e: KeyboardEvent): boolean {
+    if (!tables || !ontablekey) return false;
+    const cellSel = tables.selection !== null;
+    const it = tableIntent(e, { inCell: cellSel || caretInKnownCell(), cellSel, composing: e.isComposing || ime.composing });
+    if (!it) return false;
+    const r = ontablekey(it);
+    if (r === false) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    typing = it.kind === 'clearCells';
+    void r;
+    return true;
+  }
+
+  // 글 선택이 새로 생기면(누르기·Shift+화살표·모두 고르기 따위) 칸 선택을 푼다. 칸을 넘는 끌기 중에 남은 글 선택은 그대로 둔다.
+  let hadTextSel = false;
+  $effect(() => {
+    const now = editor.hasSelection;
+    untrack(() => {
+      if (now && !hadTextSel && !cellDragging && !collapsing && tables?.selection) tables.clear();
+    });
+    hadTextSel = now;
+  });
+
   /** 입력기 사건 하나를 상태 기계에 넣고 나온 일을 한다. */
   function feed(ev: InputEv, native?: Event): void {
     if (ev.t !== 'blur') lastInputAt = performance.now();
@@ -149,7 +197,7 @@
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
         if (!key) break;
-        const it = editIntent(key, isMac);
+        const it = editIntent(key, isMac, { inCell: (editor.caret?.pos.cell.length ?? 0) > 0 });
         // 복사·잘라내기는 copy·cut 사건이 클립보드에 넣는다(여기서 막으면 사건이 오지 않는다).
         if (it === null || it === 'copy' || it.kind === 'cut') break;
         key.preventDefault();
@@ -188,6 +236,7 @@
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
     if (pictureKey(e)) return;
+    if (tableKey(e)) return;
     if (!e.isComposing && !ime.composing && e.keyCode === 229 && (e.ctrlKey || e.metaKey)) {
       run({ o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
       return;
@@ -297,18 +346,41 @@
       }
       typing = false;
       const i = tracker.down(p.x, p.y, e.shiftKey, places);
+      // 글 커서를 놓으며 칸 선택을 푼다. 누른 점이 든 표를 기억해 끌기가 칸을 넘는지 본다.
+      if (tables) {
+        tables.clear();
+        if (i) tables.press(i.page, i.x, i.y);
+        cellDragging = false;
+      }
       if (i) editor.dispatch(i);
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
       const i = tracker.move(p.x, p.y, places);
-      if (i) {
-        dragging = true;
-        editor.dispatch(i);
+      if (!i) return;
+      dragging = true;
+      if (tables?.dragTo(i.page, i.x, i.y) === 'cells') {
+        // 칸 선택으로 바뀌었다: 끌던 글 선택은 거둔다(누른 자리에 커서). 글 선택 끌기는 더 보내지 않는다.
+        if (!cellDragging) {
+          cellDragging = true;
+          collapsing = true;
+          // 줄에 남은 누르기·끌기가 끝난 뒤의 선택 닻(누른 자리)으로 거둔다.
+          void editor
+            .idle()
+            .then(() => {
+              const at = editor.selection?.anchor ?? editor.caret?.pos;
+              return at ? editor.caretAt(at) : undefined;
+            })
+            .finally(() => (collapsing = false));
+        }
+        return;
       }
+      editor.dispatch(i);
     };
     const up = () => {
       tracker.up();
+      tables?.release();
+      cellDragging = false;
       dragging = false;
     };
     // 초점·글 선택이 종이로 옮겨 가지 않게 mousedown의 기본 동작을 막는다(pointerdown을 막으면 이 사건이 오지 않는 쪽이 있다).

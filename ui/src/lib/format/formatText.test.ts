@@ -30,7 +30,7 @@ describe('글귀 표 그대로', () => {
     expect(FORMAT_TEXT.mixed).toBe('여러 값');
     expect(FORMAT_TEXT.listLabel).toBe('명령 목록');
     expect(FORMAT_TEXT.toolLabel).toBe('글자 도구');
-    expect(FORMAT_TEXT.placeholder).toBe('명령을 적으세요 (/굵게 /크기 /스타일 /그림 …)');
+    expect(FORMAT_TEXT.placeholder).toBe('명령을 적으세요 (/굵게 /크기 /스타일 /그림 /표 …)');
     expect(unknownCommandText('표')).toBe('아직 없는 명령입니다: /표');
   });
   test('aria-live announces', () => {

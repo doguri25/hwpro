@@ -1,0 +1,253 @@
+import { describe, expect, test } from 'vitest';
+import type { BackendError } from '../backend';
+import { FakeBackend } from '../backend.fake';
+import { EditorSession } from '../edit/editor.svelte';
+import type { EditCmd, TextPos } from '../protocol';
+import { cellAt } from './grid';
+import { TableSession } from './tableSession.svelte';
+import { TABLE_TEXT, announceText } from './tableText';
+import { tableTools } from './tableTools';
+import { lineDrop, runBar, runTable, tableKey, toolTarget, toolVisible, type TableHost } from './tableRoutes';
+
+const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
+const outside: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
+
+async function setup(opts: { lock?: boolean; fake?: FakeBackend } = {}) {
+  const fake = opts.fake ?? new FakeBackend({ clock: () => 0 });
+  const docId = fake.addTableSample('t.hwp').docId;
+  if (opts.lock) fake.lockParagraph(docId, 1);
+  const rejected: BackendError[] = [];
+  const editor = new EditorSession(fake, docId, () => {}, undefined, (e) => rejected.push(e));
+  const tables = new TableSession(fake, docId);
+  tables.want([0], editor.revision);
+  await wait();
+  const said: string[] = [];
+  const bars: string[] = [];
+  const lists: string[] = [];
+  const host: TableHost = {
+    editor,
+    tables,
+    say: (m) => said.push(m),
+    rejected: (e) => rejected.push(e),
+    openBar: (t) => bars.push(t),
+    openList: (g) => lists.push(g),
+  };
+  const t = tables.items.get(0)![0];
+  const box = (r: number, c: number) => cellAt(tables.grid(t.at)!, r, c)!;
+  /** 목록을 다시 묻는다(문서 보기가 수정 번호를 보고 하는 일). */
+  const refresh = async () => {
+    tables.want([0], editor.revision);
+    await wait();
+  };
+  await editor.caretAt(box(1, 1).start);
+  const edits = () => fake.calls.filter((c) => c.name === 'doc_edit' && (c.args as { docId: string }).docId === docId).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+  return { fake, docId, editor, tables, host, said, bars, lists, rejected, t, box, refresh, edits };
+}
+
+describe('table tool visibility', () => {
+  const base = { picture: false, textSel: false, typing: false, dragging: false, suspended: false, target: true };
+
+  test('tool shows for caret in cell, hides while typing', async () => {
+    const { tables, editor, t } = await setup();
+    const tgt = toolTarget(tables, editor.caret!.pos)!;
+    expect(tgt.table.at).toEqual(t.at);
+    expect(tgt.selection).toBeNull();
+    expect(toolVisible(base)).toBe(true);
+    expect(toolVisible({ ...base, typing: true })).toBe(false);
+    expect(toolVisible({ ...base, dragging: true })).toBe(false);
+    expect(toolVisible({ ...base, suspended: true })).toBe(false);
+    expect(toolVisible({ ...base, target: false })).toBe(false);
+    await editor.caretAt(outside);
+    expect(toolTarget(tables, editor.caret!.pos)).toBeNull();
+  });
+
+  test('text selection wins over table tool, picture wins over both', async () => {
+    const { tables, editor, t } = await setup();
+    expect(toolVisible({ ...base, textSel: true })).toBe(false);
+    expect(toolVisible({ ...base, picture: true })).toBe(false);
+    // 칸 선택이면 커서가 표 밖이어도 그 표의 선택 도구다.
+    await editor.caretAt(outside);
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    const tgt = toolTarget(tables, editor.caret!.pos)!;
+    expect(tgt.selection?.range).toEqual({ top: 1, left: 0, bottom: 1, right: 1 });
+    expect(tableTools({ table: tgt.table, selection: tgt.selection, caret: null, open: 'main' }).items[0].id).toBe('merge');
+  });
+});
+
+describe('table routes', () => {
+  test('selection follows result after delete', async () => {
+    const { host, tables, editor, t, said, edits } = await setup();
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    expect(await runTable(host, { name: '합치기' })).toBe(true);
+    expect(edits().at(-1)).toEqual([{ kind: 'TableMerge', table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } }]);
+    expect(tables.selection).toEqual({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    expect(said.at(-1)).toBe(announceText.merged(2));
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 2, right: 2 } });
+    expect(await runTable(host, { name: '줄지우기' })).toBe(true);
+    expect(edits().at(-1)).toEqual([{ kind: 'TableDeleteRows', table: t.at, top: 1, bottom: 2 }]);
+    // 결과에 칸 선택이 없으면 옛 선택을 버리고 결과 커서를 쓴다.
+    expect(tables.selection).toBeNull();
+    expect(editor.caret!.pos.cell).toHaveLength(1);
+    expect(editor.hasSelection).toBe(false);
+    expect(said.at(-1)).toBe(announceText.rowsDeleted(2));
+  });
+
+  test('tab moves to next cell, last cell adds row', async () => {
+    const { host, editor, box, edits, refresh, t } = await setup();
+    const p = tableKey(host, { kind: 'nextCell' });
+    expect(p).not.toBe(false);
+    await p;
+    expect(editor.caret!.pos).toEqual(box(1, 2).start);
+    await (tableKey(host, { kind: 'prevCell' }) as Promise<void>);
+    expect(editor.caret!.pos).toEqual(box(1, 1).start);
+    // 줄 처음 칸의 앞 칸은 앞 줄의 마지막 칸, 첫 칸의 앞은 그대로.
+    await editor.caretAt(box(1, 0).start);
+    await (tableKey(host, { kind: 'prevCell' }) as Promise<void>);
+    expect(editor.caret!.pos).toEqual(box(0, 2).start);
+    await editor.caretAt(box(0, 0).start);
+    await (tableKey(host, { kind: 'prevCell' }) as Promise<void>);
+    expect(editor.caret!.pos).toEqual(box(0, 0).start);
+    const before = edits().length;
+    await editor.caretAt(box(2, 2).start);
+    await (tableKey(host, { kind: 'nextCell' }) as Promise<void>);
+    expect(edits().slice(before)).toEqual([[{ kind: 'TableInsertRow', table: t.at, row: 2, below: true }]]);
+    await refresh();
+    expect(host.tables.grid(t.at)!.rows).toBe(4);
+    // 새 줄 첫 칸.
+    expect(editor.caret!.pos).toEqual(box(3, 0).start);
+  });
+
+  test('f5 selects the caret cell, esc puts caret at anchor', async () => {
+    const { host, tables, editor, t, box } = await setup();
+    await (tableKey(host, { kind: 'selectCell' }) as Promise<void>);
+    expect(tables.selection).toEqual({ table: t.at, range: { top: 1, left: 1, bottom: 1, right: 1 } });
+    await (tableKey(host, { kind: 'extendSel', dir: 'down' }) as Promise<void>);
+    expect(tables.selection!.range).toEqual({ top: 1, left: 1, bottom: 2, right: 1 });
+    await (tableKey(host, { kind: 'moveSel', dir: 'left' }) as Promise<void>);
+    expect(tables.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 0 });
+    await editor.caretAt(box(2, 2).start);
+    await (tableKey(host, { kind: 'clearSel' }) as Promise<void>);
+    expect(tables.selection).toBeNull();
+    expect(editor.caret!.pos).toEqual(box(1, 0).start);
+  });
+
+  test('merge and split keys', async () => {
+    const { host, tables, t, bars, edits } = await setup();
+    tables.adopt({ table: t.at, range: { top: 0, left: 0, bottom: 0, right: 1 } });
+    // 합친 칸 하나: 풀기.
+    await (tableKey(host, { kind: 'split' }) as Promise<void>);
+    expect(edits().at(-1)).toEqual([{ kind: 'TableSplit', table: t.at, at: { row: 0, col: 0 }, into: null }]);
+    // 여러 칸: 막대에 `/나누기 `를 넣어 연다.
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    await (tableKey(host, { kind: 'split' }) as Promise<void>);
+    expect(bars).toEqual(['/나누기 ']);
+    await (tableKey(host, { kind: 'merge' }) as Promise<void>);
+    expect(edits().at(-1)).toEqual([{ kind: 'TableMerge', table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } }]);
+  });
+
+  test('delete key with cellSel sends DeleteRange per cell in one batch', async () => {
+    const { host, tables, t, box, edits } = await setup();
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 2, right: 1 } });
+    const before = edits().length;
+    await (tableKey(host, { kind: 'clearCells' }) as Promise<void>);
+    const sent = edits().slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual([
+      { kind: 'DeleteRange', from: box(1, 0).start, to: box(1, 0).end },
+      { kind: 'DeleteRange', from: box(1, 1).start, to: box(1, 1).end },
+      { kind: 'DeleteRange', from: box(2, 0).start, to: box(2, 0).end },
+      { kind: 'DeleteRange', from: box(2, 1).start, to: box(2, 1).end },
+    ]);
+    // 칸 선택은 그대로다.
+    expect(tables.selection!.range).toEqual({ top: 1, left: 0, bottom: 2, right: 1 });
+  });
+
+  test('insert / delete lists open on alt keys', async () => {
+    const { host, lists } = await setup();
+    await (tableKey(host, { kind: 'openInsertList' }) as Promise<void>);
+    await (tableKey(host, { kind: 'openDeleteList' }) as Promise<void>);
+    expect(lists).toEqual(['insert', 'delete']);
+  });
+
+  test('release and type clears the selection and lets the key through', async () => {
+    const { host, tables, t } = await setup();
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    expect(tableKey(host, { kind: 'releaseAndType' })).toBe(false);
+    expect(tables.selection).toBeNull();
+  });
+
+  test('line drop sends TableMoveLine once, undo once', async () => {
+    const { host, editor, box, edits, refresh, t, said } = await setup();
+    const w0 = [box(1, 0).w, box(1, 1).w];
+    const before = edits().length;
+    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 })).toBe(true);
+    expect(edits().slice(before)).toEqual([[{ kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }]]);
+    expect(said.at(-1)).toBe(announceText.widthChanged);
+    // 금 옮기기 뒤에도 커서는 그 칸에 남는다.
+    expect(editor.caret!.pos).toEqual(box(1, 1).start);
+    await refresh();
+    expect(box(1, 0).w).toBeCloseTo(w0[0] + 10);
+    expect(box(1, 1).w).toBeCloseTo(w0[1] - 10);
+    editor.dispatch({ kind: 'undo' });
+    await editor.idle();
+    await refresh();
+    expect(box(1, 0).w).toBeCloseTo(w0[0]);
+    expect(box(1, 1).w).toBeCloseTo(w0[1]);
+  });
+
+  test('tab switch mid-op keeps sessions apart', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await setup({ fake });
+    const b = await setup({ fake });
+    fake.setLatency(20);
+    a.tables.adopt({ table: a.t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    const op = runTable(a.host, { name: '합치기' });
+    // 결과를 받기 전에 다른 문서에서 칸을 고른다.
+    b.tables.adopt({ table: b.t.at, range: { top: 2, left: 2, bottom: 2, right: 2 } });
+    const revB = b.editor.revision;
+    expect(await op).toBe(true);
+    expect(a.edits()).toHaveLength(1);
+    expect(b.edits()).toHaveLength(0);
+    expect(a.tables.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 1 });
+    expect(b.tables.selection!.range).toEqual({ top: 2, left: 2, bottom: 2, right: 2 });
+    expect(b.editor.revision).toBe(revB);
+    expect(b.said).toEqual([]);
+  });
+
+  test('locked table: tool lock line, command → 잠김 알림', async () => {
+    const { host, tables, editor, said, rejected } = await setup({ lock: true });
+    const tgt = toolTarget(tables, editor.caret!.pos)!;
+    expect(tgt.table.locked).toBe(true);
+    expect(tableTools({ table: tgt.table, selection: null, caret: editor.caret!.pos, open: 'main' }).items).toEqual([
+      { id: 'locked', label: TABLE_TEXT.locked, disabled: true, readout: true },
+    ]);
+    expect(await runTable(host, { name: '줄아래' })).toBe(false);
+    // 잠김은 표 글귀가 아니라 기존 길(편집 거절 알림)로 간다.
+    expect(rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
+    expect(said).toEqual([]);
+  });
+
+  test('/표 3x4 inserts at caret, announces 표 넣음', async () => {
+    const { host, editor, said, edits } = await setup();
+    await editor.caretAt(outside);
+    const before = edits().length;
+    expect(await runBar(host, '표', '3x4')).toBe(true);
+    expect(edits().slice(before)).toEqual([[{ kind: 'TableCreate', at: outside, rows: 3, cols: 4 }]]);
+    expect(said.at(-1)).toBe(announceText.created);
+    // 인자 오류와 표 밖 명령은 보내지 않고 글귀만.
+    expect(await runBar(host, '표', '0x1')).toBe(false);
+    expect(said.at(-1)).toBe(TABLE_TEXT.tableSize);
+    await editor.caretAt(outside);
+    expect(await runBar(host, '줄위', '')).toBe(false);
+    expect(said.at(-1)).toBe(TABLE_TEXT.notInTable);
+    expect(edits()).toHaveLength(before + 1);
+  });
+
+  test('one-row delete shows the one-row text from the core code', async () => {
+    const { host, fake, said, rejected } = await setup();
+    fake.rejectNextEdit('TABLE_TOO_NARROW');
+    expect(await runTable(host, { name: '칸오른쪽' })).toBe(false);
+    expect(said.at(-1)).toBe(TABLE_TEXT.tooNarrow);
+    expect(rejected).toEqual([]);
+  });
+});
