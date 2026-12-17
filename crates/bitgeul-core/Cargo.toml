@@ -215,3 +215,7 @@ required-features = ["testkit"]
 [[test]]
 name = "table_width"
 required-features = ["testkit"]
+
+[[test]]
+name = "table_paint"
+required-features = ["testkit"]

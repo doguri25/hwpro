@@ -119,11 +119,10 @@ pub(crate) fn exec_table(
         | EditCmd::TableDeleteRows { .. }
         | EditCmd::TableDeleteCols { .. } => rows::exec(core, journal, cmd),
         EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
+        EditCmd::TableFill { .. } | EditCmd::TableBorder { .. } => paint::exec(core, journal, cmd),
         // T4~T7이 채운다.
         EditCmd::TableMerge { .. }
         | EditCmd::TableSplit { .. }
-        | EditCmd::TableFill { .. }
-        | EditCmd::TableBorder { .. }
         | EditCmd::TableCreate { .. }
         | EditCmd::TableDelete { .. } => Err(bad_args("아직")),
         _ => Err(EngineError::bad_position()),

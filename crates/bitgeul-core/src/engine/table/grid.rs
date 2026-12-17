@@ -22,7 +22,7 @@ pub(crate) struct GridCell {
 impl GridCell {
     /// 격자 점 (r, c)를 덮는가.
     pub(crate) fn covers(&self, r: u16, c: u16) -> bool {
-        self.row <= r && r < self.row + self.row_span.max(1) && self.col <= c && c < self.col + self.col_span.max(1)
+        self.row <= r && r < self.row.saturating_add(self.row_span.max(1)) && self.col <= c && c < self.col.saturating_add(self.col_span.max(1))
     }
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn cell_at(grid: &Grid, r: u16, c: u16) -> Option<usize> {
 #[allow(dead_code)] // T4·T5·T8이 쓴다(T3은 자리만 만든다).
 pub(crate) fn is_rect(grid: &Grid, range: &CellRange) -> bool {
     grid.cells.iter().all(|g| {
-        let (r1, c1) = (g.row + g.row_span - 1, g.col + g.col_span - 1);
+        let (r1, c1) = (g.row.saturating_add(g.row_span) - 1, g.col.saturating_add(g.col_span) - 1);
         let meets = g.row <= range.bottom && range.top <= r1 && g.col <= range.right && range.left <= c1;
         let inside = range.top <= g.row && r1 <= range.bottom && range.left <= g.col && c1 <= range.right;
         !meets || inside
@@ -82,12 +82,12 @@ pub(crate) fn col_lines(grid: &Grid) -> Vec<Option<u32>> {
         *l = Some(0);
     }
     for r in 0..grid.rows {
-        let mut row: Vec<&GridCell> = grid.cells.iter().filter(|g| g.row <= r && r < g.row + g.row_span).collect();
+        let mut row: Vec<&GridCell> = grid.cells.iter().filter(|g| g.row <= r && r < g.row.saturating_add(g.row_span)).collect();
         row.sort_by_key(|g| g.col);
         let mut x = 0u32;
         for g in row {
             x = x.saturating_add(g.width);
-            let k = usize::from(g.col + g.col_span);
+            let k = usize::from(g.col.saturating_add(g.col_span));
             if k > cols {
                 continue;
             }
