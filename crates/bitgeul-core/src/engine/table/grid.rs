@@ -61,7 +61,6 @@ pub(crate) fn cell_at(grid: &Grid, r: u16, c: u16) -> Option<usize> {
 }
 
 /// 범위를 반만 걸친 합친 칸이 없는가(범위 안 칸이 모두 범위 안에 통째로 든다).
-#[allow(dead_code)] // T4·T5·T8이 쓴다(T3은 자리만 만든다).
 pub(crate) fn is_rect(grid: &Grid, range: &CellRange) -> bool {
     grid.cells.iter().all(|g| {
         let (r1, c1) = (g.row.saturating_add(g.row_span) - 1, g.col.saturating_add(g.col_span) - 1);

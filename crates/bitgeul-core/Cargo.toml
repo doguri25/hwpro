@@ -213,9 +213,17 @@ name = "table_query"
 required-features = ["testkit"]
 
 [[test]]
+name = "table_verify"
+required-features = ["testkit"]
+
+[[test]]
 name = "table_width"
 required-features = ["testkit"]
 
 [[test]]
 name = "table_paint"
+required-features = ["testkit"]
+
+[[test]]
+name = "table_merge"
 required-features = ["testkit"]
