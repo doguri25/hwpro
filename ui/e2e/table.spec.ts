@@ -41,6 +41,8 @@ interface Scene {
 async function setup(page: Page, request: APIRequestContext, theme: 'aurora' | 'holo', file: string, scene: string): Promise<Scene> {
   const path = await workCopy(request, file, scene);
   await openForEdit(page, theme, path);
+  // 처음 커서(문서 처음)가 올 때까지: 새로 띄운 개발 서버의 첫 문서는 첫 커서 옮기기가 오래 걸릴 수 있고, 그동안의 누르기는 줄에서 기다린다.
+  await expect(page.locator('.overlay .caret')).toBeAttached({ timeout: 30_000 });
   const name = path.slice(path.lastIndexOf('/') + 1);
   return { path, docId: await docIdByName(request, name) };
 }
