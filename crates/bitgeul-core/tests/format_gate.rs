@@ -204,6 +204,7 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::Pictures { .. } => "Pictures",
         VerifyFailure::Format { .. } => "Format",
         VerifyFailure::Refs => "Refs",
+        VerifyFailure::Tables { what, .. } => return format!("Tables:{what}"),
         VerifyFailure::Structure { .. } => "Structure",
         VerifyFailure::Outside { .. } => "Outside",
     }

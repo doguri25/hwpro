@@ -4,6 +4,7 @@
 //! 보존본을 열어 재고 닫은 뒤 R1을 연다(둘을 같이 들지 않는다).
 //! 그림은 수와 참조 바이트의 SHA-256을 `picture_walk` 순서로 견준다(M3c T6).
 //! 모양은 모양 번호가 아니라 풀어 낸 값(`format_walk`)을 견주고, 모양 참조가 개수 범위 안인지 본다(M3d T7).
+//! 표는 보존본과 R1을 다시 연 `table_walk`(표 지도)를 견준다. 테두리·배경은 번호가 아니라 풀어 낸 값이다(M3e T1).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -43,6 +44,9 @@ pub enum VerifyFailure {
     Format { index: usize },
     /// 문단·글자 구간·스타일·모양이 가리키는 모양 번호(글자·문단 모양, 스타일, 글꼴, 번호·글머리표)가 개수 범위 밖.
     Refs,
+    /// `index`번째 표(`table_walk` 순서)의 지도가 R1과 다름. `what`은 `"수"`·`"줄칸"`·`"칸자리"`·`"크기"`·`"테두리"`·`"배경"`·`"글"`
+    /// 가운데 하나다. 표 수가 다르면 `index`는 짧은 쪽 길이다.
+    Tables { index: usize, what: &'static str },
     /// 병합한 단위의 나무 모양이 R1과 다름, hwp LIST_HEADER 문단 수 ≠ 실제 수, 레코드 level 열이 틀림.
     Structure { section: u32, unit: u32 },
     /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치 말고), 또는 잠긴 단위가 O가 아님.
@@ -328,6 +332,118 @@ fn picture_hash(contents: &[BinDataContent], id: u16) -> PictureHash {
     Some(Sha256::digest(content.data.load_shared()).into())
 }
 
+/// 테두리 한 변: (선 종류, 굵기 번호, 색).
+pub type Side = (u8, u8, u32);
+
+/// 표 칸 하나의 지도. 테두리·배경은 `border_fill_id`를 DocInfo에서 풀어 낸 값이다(번호가 아니다).
+/// 높이(`common.height`)와 칸 `height`는 견주지 않는다. rhwp가 열 때 내용에 맞춰 다시 정하는 값이라(표본 hwp #687: 파일 282 → 연 값 46519)
+/// 근거가 못 된다. 파일의 높이는 `verify_units`가 지킨다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellMap {
+    pub row: u16,
+    pub col: u16,
+    pub row_span: u16,
+    pub col_span: u16,
+    pub width: u32,
+    pub height: u32,
+    /// 왼쪽, 오른쪽, 위, 아래.
+    pub border: [Side; 4],
+    /// 단색 배경색(0xRRGGBB 아래 24비트). 단색이 아니면 `None`.
+    pub fill: Option<u32>,
+    /// 칸 문단 글을 줄바꿈으로 이은 것.
+    pub text: String,
+}
+
+/// 표 하나의 지도.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableMap {
+    /// 자리: 본문 표는 `구역:문단.컨트롤`, 칸 안 표는 바깥 자리 뒤에 `>칸순번:문단.컨트롤`을 잇는다.
+    pub path: String,
+    pub rows: u16,
+    pub cols: u16,
+    pub cells: Vec<CellMap>,
+}
+
+fn cell_map(core: &DocumentCore, cell: &rhwp::model::table::Cell) -> CellMap {
+    let fills = &core.document().doc_info.border_fills;
+    let bf = usize::from(cell.border_fill_id).checked_sub(1).and_then(|i| fills.get(i));
+    let side = |i: usize| bf.and_then(|b| b.borders.get(i)).map_or((0, 0, 0), |l| (l.line_type as u8, l.width, l.color));
+    let fill = bf.and_then(|b| match (b.fill.fill_type, &b.fill.solid) {
+        (rhwp::model::style::FillType::Solid, Some(s)) => Some(s.background_color & 0x00FF_FFFF),
+        _ => None,
+    });
+    let text = cell.paragraphs.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+    CellMap {
+        row: cell.row,
+        col: cell.col,
+        row_span: cell.row_span,
+        col_span: cell.col_span,
+        width: cell.width,
+        height: cell.height,
+        border: [side(0), side(1), side(2), side(3)],
+        fill,
+        text,
+    }
+}
+
+fn tables_in_para(core: &DocumentCore, para: &Paragraph, path: &str, out: &mut Vec<TableMap>) {
+    for (ci, control) in para.controls.iter().enumerate() {
+        let Control::Table(table) = control else { continue };
+        let here = format!("{path}.{ci}");
+        out.push(TableMap {
+            path: here.clone(),
+            rows: table.row_count,
+            cols: table.col_count,
+            cells: table.cells.iter().map(|c| cell_map(core, c)).collect(),
+        });
+        for (k, cell) in table.cells.iter().enumerate() {
+            for (pi, p) in cell.paragraphs.iter().enumerate() {
+                tables_in_para(core, p, &format!("{here}>{k}:{pi}"), out);
+            }
+        }
+    }
+}
+
+/// 본문·표 칸(재귀)의 표마다 지도를 문서 차례(바깥 표, 그 칸 안 표들, 다음 표)로. 범위는 `text_walk`와 같다.
+pub fn table_walk(core: &DocumentCore) -> Vec<TableMap> {
+    let mut out = Vec::new();
+    for (si, section) in core.document().sections.iter().enumerate() {
+        for (pi, para) in section.paragraphs.iter().enumerate() {
+            tables_in_para(core, para, &format!("{si}:{pi}"), &mut out);
+        }
+    }
+    out
+}
+
+/// 두 표 지도 열을 견줘 처음 다른 곳을 `(표 순번, 까닭)`으로. 같으면 `None`.
+fn first_table_diff(got: &[TableMap], want: &[TableMap]) -> Option<(usize, &'static str)> {
+    if got.len() != want.len() {
+        return Some((got.len().min(want.len()), "수"));
+    }
+    for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        if (a.rows, a.cols, a.cells.len()) != (b.rows, b.cols, b.cells.len()) {
+            return Some((i, "줄칸"));
+        }
+        for (x, y) in a.cells.iter().zip(&b.cells) {
+            let what = if (x.row, x.col, x.row_span, x.col_span) != (y.row, y.col, y.row_span, y.col_span) {
+                "칸자리"
+            } else if x.width != y.width {
+                "크기"
+            } else if x.border != y.border {
+                "테두리"
+            } else if x.fill != y.fill {
+                "배경"
+            } else if x.text != y.text {
+                "글"
+            } else {
+                continue;
+            };
+            return Some((i, what));
+        }
+    }
+    None
+}
+
 /// 바이트를 rhwp로 연다. 열지 못하거나 패닉하면 `None`.
 fn open(bytes: &[u8]) -> Option<DocumentCore> {
     std::panic::catch_unwind(|| DocumentCore::from_bytes(bytes)).ok()?.ok()
@@ -359,9 +475,15 @@ pub fn verify(
         if let Some(index) = first_mismatch(&format_walk(&core), &expected_shapes.lines) {
             return Err(VerifyFailure::Format { index });
         }
-        core.page_count()
+        (core.page_count(), table_walk(&core))
     };
-    let r1_page_count = open(r1).ok_or(VerifyFailure::DoesNotOpen)?.page_count();
+    let (page_count, preserved_tables) = page_count;
+    let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
+    let r1_page_count = r1_core.page_count();
+    if let Some((index, what)) = first_table_diff(&preserved_tables, &table_walk(&r1_core)) {
+        return Err(VerifyFailure::Tables { index, what });
+    }
+    drop(r1_core);
     if page_count != r1_page_count {
         return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
     }
