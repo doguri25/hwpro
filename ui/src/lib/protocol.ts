@@ -15,6 +15,7 @@ export const ERROR_CODES = [
   'PART_LOCKED',
   'PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE',
   'FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND',
+  'CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -44,10 +45,26 @@ export type EditCmd =
   // ---- M3d 글자·문단 모양과 스타일 ----
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
-  | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number };
+  | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number }
+  // ---- M3e 표 고치기 (표 명령은 `docEdit`의 cmds에 혼자 온다) ----
+  | { kind: 'TableInsertRow'; table: TableRef; row: number; below: boolean }
+  | { kind: 'TableInsertCol'; table: TableRef; col: number; right: boolean }
+  | { kind: 'TableDeleteRows'; table: TableRef; top: number; bottom: number }
+  | { kind: 'TableDeleteCols'; table: TableRef; left: number; right: number }
+  | { kind: 'TableMerge'; table: TableRef; range: CellRange }
+  /** into null = 합침 풀기, [줄, 칸] = 그만큼 나누기. */
+  | { kind: 'TableSplit'; table: TableRef; at: CellAt; into: [number, number] | null }
+  /** line: 세로 금 순번(1..=cols), delta: HU(+ 오른쪽). */
+  | { kind: 'TableMoveLine'; table: TableRef; line: number; delta: number }
+  /** color: "#rrggbb" 또는 null(배경 없애기). */
+  | { kind: 'TableFill'; table: TableRef; range: CellRange; color: string | null }
+  /** 태그가 `kind`라서 이 명령의 테두리 종류 열쇠는 `border`다(핵심부 `TableBorder.kind`의 직렬화 이름). */
+  | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind }
+  | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
+  | { kind: 'TableDelete'; table: TableRef };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 export interface Caret { pos: TextPos; rect: CaretRect | null }
-export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number }
+export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
 // ---- M3c 그림 넣기 ----
@@ -64,6 +81,19 @@ export interface PicItem {
   placement: Placement; z: number; natural: [number, number] | null; locked: boolean;
 }
 export interface PagePictures { docId: DocId; revision: number; pages: { page: number; pictures: PicItem[] }[] }
+// ---- M3e 표 고치기 ----
+export type TableRef = PicRef;
+export interface CellAt { row: number; col: number }
+export interface CellRange { top: number; left: number; bottom: number; right: number }
+export type BorderKind = 'all' | 'outside' | 'none';
+export interface CellSel { table: TableRef; range: CellRange }
+export interface TableCellBox { row: number; col: number; rowSpan: number; colSpan: number;
+  x: number; y: number; w: number; h: number; minW: number; start: TextPos; end: TextPos }
+export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: number; y: number; w: number; h: number;
+  rows: number; cols: number; depth: number; placeW: number; locked: boolean; cells: TableCellBox[] }
+export interface DocTables { docId: string; revision: number; pages: { page: number; tables: TableItem[] }[] }
+export const TABLE_MAX_ROWS = 200, TABLE_MAX_COLS = 20, SPLIT_MAX = 10;
+export const TABLES_PAGES_MAX = 8;
 export interface PicPutResult { put: PicInfo[]; failed: { name: string; code: ErrorCode }[] }
 // ---- M3b 찾기·바꾸기 ----
 export const FIND_MAX_MATCHES = 2000;
@@ -165,6 +195,8 @@ export interface Backend {
   // ---- M3c 그림 넣기 ----
   picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo>; // base64로 바꿔 pic_put
   docPictures(docId: DocId, pages: number[]): Promise<PagePictures>;
+  // ---- M3e 표 고치기 ----
+  tables(docId: DocId, pages: number[]): Promise<DocTables>;
   // ---- M3d 글자·문단 모양과 스타일 ----
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
@@ -341,6 +373,12 @@ export function isTextPos(v: unknown): v is TextPos {
   );
 }
 
+const isCellAt = (v: unknown): v is CellAt => isRec(v) && hasExactKeys(v, ['row', 'col']) && isUint(v.row) && isUint(v.col);
+const isCellRange = (v: unknown): v is CellRange =>
+  isRec(v) && hasExactKeys(v, ['top', 'left', 'bottom', 'right']) && isUint(v.top) && isUint(v.left) && isUint(v.bottom) && isUint(v.right);
+const isBorderKind = (v: unknown): v is BorderKind => v === 'all' || v === 'outside' || v === 'none';
+const isCellSel = (v: unknown): v is CellSel => isRec(v) && hasExactKeys(v, ['table', 'range']) && isPicRef(v.table) && isCellRange(v.range);
+
 function isPlacement(v: unknown): v is Placement {
   return isStr(v) && PLACEMENTS.includes(v);
 }
@@ -488,6 +526,33 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isParaProps(v.props);
     case 'ApplyStyle':
       return hasExactKeys(v, ['kind', 'start', 'end', 'style']) && isTextPos(v.start) && isTextPos(v.end) && isUint(v.style);
+    case 'TableInsertRow':
+      return hasExactKeys(v, ['kind', 'table', 'row', 'below']) && isPicRef(v.table) && isUint(v.row) && isBool(v.below);
+    case 'TableInsertCol':
+      return hasExactKeys(v, ['kind', 'table', 'col', 'right']) && isPicRef(v.table) && isUint(v.col) && isBool(v.right);
+    case 'TableDeleteRows':
+      return hasExactKeys(v, ['kind', 'table', 'top', 'bottom']) && isPicRef(v.table) && isUint(v.top) && isUint(v.bottom);
+    case 'TableDeleteCols':
+      return hasExactKeys(v, ['kind', 'table', 'left', 'right']) && isPicRef(v.table) && isUint(v.left) && isUint(v.right);
+    case 'TableMerge':
+      return hasExactKeys(v, ['kind', 'table', 'range']) && isPicRef(v.table) && isCellRange(v.range);
+    case 'TableSplit':
+      return (
+        hasExactKeys(v, ['kind', 'table', 'at', 'into']) &&
+        isPicRef(v.table) &&
+        isCellAt(v.at) &&
+        (v.into === null || (Array.isArray(v.into) && v.into.length === 2 && isUint(v.into[0]) && isUint(v.into[1])))
+      );
+    case 'TableMoveLine':
+      return hasExactKeys(v, ['kind', 'table', 'line', 'delta']) && isPicRef(v.table) && isUint(v.line) && isInt(v.delta);
+    case 'TableFill':
+      return hasExactKeys(v, ['kind', 'table', 'range', 'color']) && isPicRef(v.table) && isCellRange(v.range) && (v.color === null || isStr(v.color));
+    case 'TableBorder':
+      return hasExactKeys(v, ['kind', 'table', 'range', 'border']) && isPicRef(v.table) && isCellRange(v.range) && isBorderKind(v.border);
+    case 'TableCreate':
+      return hasExactKeys(v, ['kind', 'at', 'rows', 'cols']) && isTextPos(v.at) && isUint(v.rows) && isUint(v.cols);
+    case 'TableDelete':
+      return hasExactKeys(v, ['kind', 'table']) && isPicRef(v.table);
     default:
       return false;
   }
@@ -516,13 +581,14 @@ export function isCaret(v: unknown): v is Caret {
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped']) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isCaret(v.caret) &&
     isUint(v.pageCount) &&
     (v.picture === null || isPicRef(v.picture)) &&
-    isUint(v.skipped)
+    isUint(v.skipped) &&
+    (v.cells === null || isCellSel(v.cells))
   );
 }
 
@@ -679,6 +745,38 @@ export function isPagePictures(v: unknown): v is PagePictures {
     v.pages.every(
       (p) => isRec(p) && hasExactKeys(p, ['page', 'pictures']) && isUint(p.page) && Array.isArray(p.pictures) && p.pictures.every(isPicItem),
     )
+  );
+}
+
+function isTableCellBox(v: unknown): v is TableCellBox {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['row', 'col', 'rowSpan', 'colSpan', 'x', 'y', 'w', 'h', 'minW', 'start', 'end']) &&
+    isUint(v.row) && isUint(v.col) && isUint(v.rowSpan) && isUint(v.colSpan) &&
+    isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) && isNum(v.minW) &&
+    isTextPos(v.start) && isTextPos(v.end)
+  );
+}
+
+function isTableItem(v: unknown): v is TableItem {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'cells']) &&
+    isPicRef(v.at) && isTextPos(v.anchor) && isUint(v.page) &&
+    isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) &&
+    isUint(v.rows) && isUint(v.cols) && isUint(v.depth) && isNum(v.placeW) && isBool(v.locked) &&
+    Array.isArray(v.cells) && v.cells.every(isTableCellBox)
+  );
+}
+
+export function isDocTables(v: unknown): v is DocTables {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'pages']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    Array.isArray(v.pages) &&
+    v.pages.every((p) => isRec(p) && hasExactKeys(p, ['page', 'tables']) && isUint(p.page) && Array.isArray(p.tables) && p.tables.every(isTableItem))
   );
 }
 

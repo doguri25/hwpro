@@ -2,7 +2,7 @@
 // - 장면마다 처음에 개발 서버의 열린 문서를 모두 닫는다(서버 상태를 장면끼리 나눠 쓰므로).
 // - CSP 위반(`securitypolicyviolation`과 콘솔의 CSP 오류)과 잡히지 않은 스크립트 오류를 모아 장면 끝에서 0건을 확인한다.
 // - 화면 밖으로 나가는 요청을 모은다(화면 주소·개발 서버 주소 밖이면 안 된다).
-import { expect, test as base, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type Page, type Request as PwRequest, type TestInfo } from '@playwright/test';
 import type { FormatState } from '../src/lib/protocol';
 import { deflateSync } from 'node:zlib';
 import { DEV_URL, WEB_URL } from './env';
@@ -76,7 +76,22 @@ function startDiag(page: Page, request: APIRequestContext): Diag {
   interface Cmd {
     name: string;
     status: string;
+    /** 요청이 나간 때(Date.now). 응답이 오면 걸린 시간을 status에 붙인다. */
+    t0: number;
   }
+  /** 쪽 그림 요청이면 어느 문서·몇 쪽인지(응답 없이 끝난 요청이 어느 쪽인지 가리려고). 본문의 다른 값은 옮기지 않는다. */
+  const argsOf = (r: PwRequest): string => {
+    try {
+      const a = JSON.parse(r.postData() ?? 'null') as { docId?: unknown; page?: unknown } | null;
+      if (!a || typeof a !== 'object') return '';
+      const parts: string[] = [];
+      if (typeof a.docId === 'string') parts.push(`doc=${a.docId}`);
+      if (typeof a.page === 'number') parts.push(`page=${a.page}`);
+      return parts.length ? ` (${parts.join(' ')})` : '';
+    } catch {
+      return '';
+    }
+  };
   const cmds: Cmd[] = [];
   const byReq = new Map<unknown, Cmd>();
   const isDev = (u: string) => u.startsWith(DEV_URL + '/');
@@ -90,7 +105,11 @@ function startDiag(page: Page, request: APIRequestContext): Diag {
   page.on('request', (r) =>
     safe(() => {
       if (!isDev(r.url())) return;
-      const c: Cmd = { name: `${r.method()} ${pathOf(r.url()).replace(/^\/cmd\//, '')}`, status: '응답 없음' };
+      const c: Cmd = {
+        name: `${r.method()} ${pathOf(r.url()).replace(/^\/cmd\//, '')}${argsOf(r)}`,
+        status: '응답 없음',
+        t0: Date.now(),
+      };
       cmds.push(c);
       byReq.set(r, c);
       if (cmds.length > 200) cmds.shift();
@@ -99,7 +118,7 @@ function startDiag(page: Page, request: APIRequestContext): Diag {
   page.on('response', (r) =>
     safe(() => {
       const c = byReq.get(r.request());
-      if (c) c.status = String(r.status());
+      if (c) c.status = `${r.status()} (${Date.now() - c.t0}ms)`;
       if (r.status() >= 400) bad.push(`${r.status()} ${r.request().method()} ${pathOf(r.url())}`);
     }),
   );
@@ -162,6 +181,14 @@ function startDiag(page: Page, request: APIRequestContext): Diag {
         }
         const st = document.querySelector('.pill.current .state');
         if (st) out.push(`저장 상태 글: ${(st.textContent ?? '').trim()}`);
+        // 쪽 칸마다 그림이 붙었는지(빈 종이가 그림 없음인지, 그림은 있는데 글이 없는지 가린다).
+        const slots = [...document.querySelectorAll('.scroller .slot')];
+        out.push(`쪽 칸 ${slots.length}개${slots.length > 6 ? ' (앞 6개)' : ''}`);
+        for (const el of slots.slice(0, 6)) {
+          const svg = el.querySelector('svg');
+          const err = el.querySelector('.err') ? ' 오류글=있음' : '';
+          out.push(`  칸 data-page=${el.getAttribute('data-page')} 그림=${svg ? `있음(text ${svg.querySelectorAll('text').length}개)` : '없음'}${err}`);
+        }
         return out;
       }),
     );
@@ -207,8 +234,11 @@ function startDiag(page: Page, request: APIRequestContext): Diag {
         lastN(consoleErrors).forEach((t) => add(`  ${t}`));
         add(`pageerror ${pageErrors.length}건${pageErrors.length ? ' (마지막 10개)' : ''}`);
         lastN(pageErrors).forEach((t) => add(`  ${t}`));
-        add(`개발 서버 요청 ${cmds.length}건 중 마지막 ${Math.min(DIAG_CMDS, cmds.length)}개(본문 없음)`);
-        lastN(cmds, DIAG_CMDS).forEach((c) => add(`  ${c.name} → ${c.status}`));
+        add(`개발 서버 요청 ${cmds.length}건 중 마지막 ${Math.min(DIAG_CMDS, cmds.length)}개(쪽 그림은 문서·쪽 번호만)`);
+        const now = Date.now();
+        lastN(cmds, DIAG_CMDS).forEach((c) =>
+          add(`  ${c.name} → ${c.status}${c.status === '응답 없음' ? ` (나간 지 ${now - c.t0}ms)` : ''}`),
+        );
       } catch (e) {
         L.push(`${DIAG} 진단 모으기 중단: ${clip(String(e), 200)}`);
       }

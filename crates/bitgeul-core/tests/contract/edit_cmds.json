@@ -178,5 +178,174 @@
       "cell": []
     },
     "style": 2
+  },
+  {
+    "kind": "TableInsertRow",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "row": 1,
+    "below": true
+  },
+  {
+    "kind": "TableInsertCol",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "col": 0,
+    "right": false
+  },
+  {
+    "kind": "TableDeleteRows",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "top": 1,
+    "bottom": 2
+  },
+  {
+    "kind": "TableDeleteCols",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "left": 0,
+    "right": 0
+  },
+  {
+    "kind": "TableMerge",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    }
+  },
+  {
+    "kind": "TableSplit",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "at": {
+      "row": 0,
+      "col": 1
+    },
+    "into": null
+  },
+  {
+    "kind": "TableSplit",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "at": {
+      "row": 0,
+      "col": 1
+    },
+    "into": [
+      2,
+      1
+    ]
+  },
+  {
+    "kind": "TableMoveLine",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "line": 2,
+    "delta": -750
+  },
+  {
+    "kind": "TableFill",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "color": "#fff2cc"
+  },
+  {
+    "kind": "TableFill",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "color": null
+  },
+  {
+    "kind": "TableBorder",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "border": "outside"
+  },
+  {
+    "kind": "TableCreate",
+    "at": {
+      "section": 0,
+      "para": 5,
+      "offset": 0,
+      "cell": []
+    },
+    "rows": 3,
+    "cols": 4
+  },
+  {
+    "kind": "TableDelete",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    }
   }
 ]

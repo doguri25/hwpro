@@ -79,11 +79,24 @@ pub enum ErrorCode {
     NoNumbering,
     /// 그런 스타일이 없음.
     StyleNotFound,
+    // 표 고치기(M3e)
+    /// 고른 칸이 네모 모양이 아니거나 합친 칸을 반만 걸침(합치기).
+    CellsNotRect,
+    /// 표의 줄을 모두 지우려 함.
+    LastRow,
+    /// 표의 칸을 모두 지우려 함.
+    LastCol,
+    /// 새 표 크기가 1x1~200x20 밖.
+    TableSize,
+    /// 칸이 최소 너비보다 좁아지게 됨(나누기·금 옮기기).
+    TableTooNarrow,
+    /// 표 지우기·새 표가 잠긴 다른 문단까지 바꿔 되돌렸음.
+    SideEffectLocked,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 32] = [
+    pub const ALL: [ErrorCode; 38] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -116,6 +129,12 @@ impl ErrorCode {
         ErrorCode::NoBullet,
         ErrorCode::NoNumbering,
         ErrorCode::StyleNotFound,
+        ErrorCode::CellsNotRect,
+        ErrorCode::LastRow,
+        ErrorCode::LastCol,
+        ErrorCode::TableSize,
+        ErrorCode::TableTooNarrow,
+        ErrorCode::SideEffectLocked,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -153,6 +172,12 @@ impl ErrorCode {
             ErrorCode::NoBullet => 29,
             ErrorCode::NoNumbering => 30,
             ErrorCode::StyleNotFound => 31,
+            ErrorCode::CellsNotRect => 32,
+            ErrorCode::LastRow => 33,
+            ErrorCode::LastCol => 34,
+            ErrorCode::TableSize => 35,
+            ErrorCode::TableTooNarrow => 36,
+            ErrorCode::SideEffectLocked => 37,
         }
     }
 }
@@ -275,6 +300,12 @@ impl CmdError {
             ErrorCode::NoBullet => "이 문서에는 글머리표 모양이 없습니다.",
             ErrorCode::NoNumbering => "이 문서에는 번호 모양이 없습니다.",
             ErrorCode::StyleNotFound => "그런 스타일이 없습니다. 목록에서 골라 주세요.",
+            ErrorCode::CellsNotRect => "네모 모양으로 고른 칸만 합칠 수 있습니다.",
+            ErrorCode::LastRow => "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.",
+            ErrorCode::LastCol => "표의 칸을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.",
+            ErrorCode::TableSize => "표는 1x1부터 200x20까지 만들 수 있습니다.",
+            ErrorCode::TableTooNarrow => "칸이 너무 좁아져서 할 수 없습니다.",
+            ErrorCode::SideEffectLocked => "고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -400,6 +431,38 @@ pub enum EditCmd {
     /// `start..end`가 걸친 문단 전부에 문서에 있는 문단 스타일을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     ApplyStyle { start: TextPos, end: TextPos, style: u32 },
+    // ---- M3e 표 고치기 (표 명령은 `cmds`에 혼자 온다) ----
+    #[serde(rename_all = "camelCase")]
+    TableInsertRow { table: TableRef, row: u16, below: bool },
+    #[serde(rename_all = "camelCase")]
+    TableInsertCol { table: TableRef, col: u16, right: bool },
+    #[serde(rename_all = "camelCase")]
+    TableDeleteRows { table: TableRef, top: u16, bottom: u16 },
+    #[serde(rename_all = "camelCase")]
+    TableDeleteCols { table: TableRef, left: u16, right: u16 },
+    #[serde(rename_all = "camelCase")]
+    TableMerge { table: TableRef, range: CellRange },
+    /// `into` None = 합침 풀기, Some([줄, 칸]) = 그만큼 나누기.
+    #[serde(rename_all = "camelCase")]
+    TableSplit { table: TableRef, at: CellAt, into: Option<[u16; 2]> },
+    /// `line`: 세로 금 순번(1..=cols), `delta`: HU(+ 오른쪽).
+    #[serde(rename_all = "camelCase")]
+    TableMoveLine { table: TableRef, line: u16, delta: i32 },
+    /// `color`: "#rrggbb" 또는 None(배경 없애기).
+    #[serde(rename_all = "camelCase")]
+    TableFill { table: TableRef, range: CellRange, color: Option<String> },
+    /// 태그가 `kind`라서 이 필드의 JSON 열쇠는 `border`다(같으면 serde가 거절한다).
+    #[serde(rename_all = "camelCase")]
+    TableBorder {
+        table: TableRef,
+        range: CellRange,
+        #[serde(rename = "border")]
+        kind: BorderKind,
+    },
+    #[serde(rename_all = "camelCase")]
+    TableCreate { at: TextPos, rows: u16, cols: u16 },
+    #[serde(rename_all = "camelCase")]
+    TableDelete { table: TableRef },
 }
 
 // ---- M3d 글자·문단 모양과 스타일 ----
@@ -731,6 +794,115 @@ pub struct PagePictures {
     pub pages: Vec<PagePics>,
 }
 
+// ---- M3e 표 고치기 ----
+
+pub const TABLE_MAX_ROWS: u16 = 200;
+pub const TABLE_MAX_COLS: u16 = 20;
+pub const SPLIT_MAX: u16 = 10;
+pub const CELL_MIN_TEXT_HU: u32 = 1_000;
+pub const NEW_TABLE_SIDE_GAP_HU: u32 = 566;
+pub const TABLES_PAGES_MAX: usize = 8;
+
+/// 표 자리. M3c `PicRef`와 같은 꼴(section, para, cell, control).
+pub type TableRef = PicRef;
+
+/// 표 안 칸 하나의 격자 좌표.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellAt {
+    pub row: u16,
+    pub col: u16,
+}
+
+/// 양끝 포함. top ≤ bottom, left ≤ right가 아니면 BAD_ARGS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellRange {
+    pub top: u16,
+    pub left: u16,
+    pub bottom: u16,
+    pub right: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BorderKind {
+    All,
+    Outside,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellSel {
+    pub table: TableRef,
+    pub range: CellRange,
+}
+
+/// `doc_tables`의 인자. `pages`는 0~8개.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TablesArgs {
+    pub doc_id: DocId,
+    pub pages: Vec<u32>,
+}
+
+/// 쪽 위 칸 하나. 쪽 px@96dpi(이 쪽에 보이는 부분).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableCellBox {
+    pub row: u16,
+    pub col: u16,
+    pub row_span: u16,
+    pub col_span: u16,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// 최소 칸 너비 px.
+    pub min_w: f32,
+    /// 칸 첫 글 자리.
+    pub start: TextPos,
+    /// 칸 마지막 문단 끝.
+    pub end: TextPos,
+}
+
+/// 쪽 위 표 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableItem {
+    pub at: TableRef,
+    /// 표 컨트롤의 글 자리.
+    pub anchor: TextPos,
+    pub page: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub rows: u16,
+    pub cols: u16,
+    /// 0 = 본문 표, 1 = 칸 안 표, …
+    pub depth: u8,
+    /// 놓일 자리 너비 px(오른쪽 끝 금 끌기 상한).
+    pub place_w: f32,
+    pub locked: bool,
+    pub cells: Vec<TableCellBox>,
+}
+
+/// 한 쪽의 표 목록. 바깥 표가 먼저.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageTables {
+    pub page: u32,
+    pub tables: Vec<TableItem>,
+}
+
+/// `doc_tables`의 결과.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocTables {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub pages: Vec<PageTables>,
+}
+
 /// 올리지 못한 그림 하나. `name`은 파일 이름(경로 아님).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -840,6 +1012,8 @@ pub struct EditResult {
     pub picture: Option<PicRef>,
     /// 잠겨서 건너뛴 문단 수(모양 명령). JSON에는 늘 키가 있다.
     pub skipped: u32,
+    /// 표 명령이 정한 칸 선택(합치기 뒤 합친 칸 등), 그 밖에는 None. JSON에는 늘 키가 있고 null일 수 있다.
+    pub cells: Option<CellSel>,
 }
 
 /// 선택 사각형 하나. 쪽 px@96dpi.

@@ -234,6 +234,8 @@ pub(crate) fn exec(
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
             super::format::exec_plain(core, journal, cmd)
         }
+        // 표 명령(M3e)은 `table::exec_table`이 실행한다. 여기로 오지 않는다.
+        _ => Err(EngineError::bad_position()),
     }
 }
 

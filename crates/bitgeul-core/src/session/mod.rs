@@ -28,7 +28,7 @@ use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, ErrorCode, FindRange, FindRects, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
+    DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
     SaveState, Selection, TextPos,
 };
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -312,6 +312,11 @@ impl DocManager {
     /// 쪽 그림 목록. 고칠 수 있는 문서면 병합 기준을 먼저 만든다(못 만들면 보기만으로 바뀌고 모두 잠김).
     pub fn pictures(&self, id: &str, pages: Vec<u32>) -> Result<PagePictures, ErrorCode> {
         self.call(id, None, |reply| Job::Pictures { pages, reply })
+    }
+
+    /// 쪽 표 목록(M3e). 그림 목록과 같은 꼴이다.
+    pub fn tables(&self, id: &str, pages: Vec<u32>) -> Result<DocTables, ErrorCode> {
+        self.call(id, None, |reply| Job::Tables { pages, reply })
     }
 
     /// 경로의 그림을 올린다(Tauri 끌어 놓기·파일 고르기 길만 부른다). 파일은 부른 스레드에서 읽고

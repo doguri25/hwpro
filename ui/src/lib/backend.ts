@@ -22,6 +22,7 @@ import {
   type FormatState,
   type Motion,
   type Moved,
+  type DocTables,
   type PagePictures,
   type PageSvg,
   type PagesInfo,
@@ -160,6 +161,8 @@ export function createBackend(): AppBackend {
     // ---- M3c 그림 넣기 ----
     picPut: (docId: DocId, bytes: Uint8Array) => call<PicInfo>('pic_put', { docId, dataB64: toBase64(bytes) }),
     docPictures: (docId: DocId, pages: number[]) => call<PagePictures>('doc_pictures', { docId, pages }),
+    // ---- M3e 표 고치기 ----
+    tables: (docId: DocId, pages: number[]) => call<DocTables>('doc_tables', { docId, pages }),
     // ---- M3d 글자·문단 모양과 스타일 ----
     docFormat: (docId: DocId, start: TextPos, end: TextPos) => call<FormatState>('doc_format', { docId, start, end }),
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),

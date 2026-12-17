@@ -15,7 +15,7 @@ use crate::config::CoreConfig;
 use crate::protocol::{
     CatalogArgs, CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
     OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
-    FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX,
+    FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
 use crate::session::{default_config, DocManager};
 
@@ -152,6 +152,13 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
             json_short(&core.docs.pictures(&a.doc_id, a.pages).map_err(CmdError::new)?)
+        }
+        "doc_tables" => {
+            let a: TablesArgs = parse(args)?;
+            if a.pages.len() > TABLES_PAGES_MAX {
+                return Err(CmdError::new(ErrorCode::BadArgs));
+            }
+            json_short(&core.docs.tables(&a.doc_id, a.pages).map_err(CmdError::new)?)
         }
         "doc_format" => {
             let a: FormatArgs = parse(args)?;

@@ -17,6 +17,7 @@ import {
   isFindRects,
   isFindResult,
   isEditResult,
+  isDocTables,
   isErrorCodeContract,
   isFileReport,
   isFormatState,
@@ -48,10 +49,11 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 11 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 24 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
+  ['doc_tables', isDocTables],
   ['find_result', isFindResult],
   ['find_rects', isFindRects],
   ['text_pos_cell', isTextPos],
@@ -234,7 +236,8 @@ describe('M2 편집·저장 타입', () => {
     expect(isCaret({ pos, rect })).toBe(true);
     expect(isCaret({ pos, rect: null })).toBe(true);
     expect(isCaret({ pos })).toBe(false);
-    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2, picture: null, skipped: 0 })).toBe(true);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2, picture: null, skipped: 0, cells: null })).toBe(true);
+    expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2, picture: null, skipped: 0 })).toBe(false); // cells 키가 없음
     expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null } })).toBe(false);
     expect(isEditResult({ docId: 'd1', revision: 1, caret: { pos, rect: null }, pageCount: 2 })).toBe(false); // picture 키가 없음
     const sel = { anchor: pos, focus: cellPos, rects: [{ page: 0, x: 1, y: 2, width: 3, height: 4 }] };
@@ -455,8 +458,8 @@ describe('모양 계약', () => {
   });
 
   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
-    expect(ERROR_CODES).toHaveLength(32);
-    expect(ERROR_CODES.slice(-5)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
+    expect(ERROR_CODES).toHaveLength(38);
+    expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
   test('가짜 백엔드의 새 메서드는 없는 문서에 UNKNOWN_DOC을 낸다(T9가 NOT_READY 자리를 채웠다)', async () => {
@@ -481,5 +484,81 @@ describe('모양 계약', () => {
     expect(sent[0].body).toEqual({ docId: 'd1', start: P, end: P });
     expect(sent[1].url.endsWith('/cmd/doc_catalog')).toBe(true);
     expect(sent[1].body).toEqual({ docId: 'd1' });
+  });
+});
+
+describe('표 계약', () => {
+  const find = (n: string) => files[Object.keys(files).find((p) => p.endsWith(`/${n}`)) as string] as any;
+  const R = { section: 0, para: 3, cell: [], control: 0 };
+  const range = { top: 0, left: 1, bottom: 1, right: 2 };
+  const P = { section: 0, para: 5, offset: 0, cell: [] };
+
+  test('table types match contract', () => {
+    const tablesJson = find('doc_tables.json');
+    expect(isDocTables(tablesJson)).toBe(true);
+    const item = tablesJson.pages[0].tables[0];
+    expect(item.cells[0].minW).toBe(13.5);
+    expect(isDocTables({ ...tablesJson, extra: 1 })).toBe(false);
+    expect(isDocTables({ ...tablesJson, pages: [{ page: 0, tables: [{ ...item, placeW: undefined }] }] })).toBe(false);
+    expect(isDocTables({ ...tablesJson, pages: [{ page: 0, tables: [{ ...item, cells: [{ ...item.cells[0], minW: 'x' }] }] }] })).toBe(false);
+    expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range } })).toBe(true);
+    expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
+    expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
+    const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
+    expect(codes).toHaveLength(38);
+    expect(codes.slice(-6)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
+  });
+
+  test('표 명령 가드는 열한 변형을 받고 모양이 다르면 거절한다', () => {
+    const cmds = find('edit_cmds.json') as { kind: string }[];
+    const kinds = new Set(cmds.map((c) => c.kind).filter((k) => k.startsWith('Table')));
+    expect(kinds.size).toBe(11);
+    expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: null })).toBe(true);
+    expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2, 1] })).toBe(true);
+    expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2] })).toBe(false);
+    expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 } })).toBe(false); // into 키 없음
+    expect(isEditCmd({ kind: 'TableBorder', table: R, range, border: 'outside' })).toBe(true);
+    expect(isEditCmd({ kind: 'TableBorder', table: R, range, border: 'thick' })).toBe(false);
+    expect(isEditCmd({ kind: 'TableBorder', table: R, range, kind2: 'all' })).toBe(false);
+    expect(isEditCmd({ kind: 'TableFill', table: R, range, color: null })).toBe(true);
+    expect(isEditCmd({ kind: 'TableFill', table: R, range })).toBe(false);
+    expect(isEditCmd({ kind: 'TableMoveLine', table: R, line: 2, delta: -750 })).toBe(true);
+    expect(isEditCmd({ kind: 'TableMoveLine', table: R, line: 2, delta: 0.5 })).toBe(false);
+    expect(isEditCmd({ kind: 'TableCreate', at: P, rows: 3, cols: 4 })).toBe(true);
+    expect(isEditCmd({ kind: 'TableCreate', at: P, rows: -1, cols: 4 })).toBe(false);
+    expect(isEditCmd({ kind: 'TableDelete', table: R })).toBe(true);
+    expect(isEditCmd({ kind: 'TableInsertRow', table: R, row: 1 })).toBe(false);
+  });
+
+  test('가짜 백엔드: 쪽 표 목록은 비어 있고, 표 명령은 혼자·크기·순서를 본다', async () => {
+    const b = new FakeBackend();
+    await expect(b.tables('d1', [0])).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    const id = b.addEditable('a.hwp', ['안녕', '세상']).docId;
+    const t = await b.tables(id, [0, 3, 0]);
+    expect(t.pages.map((p) => p.page)).toEqual([0, 3]);
+    expect(t.pages.every((p) => p.tables.length === 0)).toBe(true);
+    await expect(b.tables(id, [0, 1, 2, 3, 4, 5, 6, 7, 8])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    const ins = { kind: 'InsertText', at: P, text: 'a' } as const;
+    const del = { kind: 'TableDelete', table: R } as const;
+    await expect(b.docEdit(id, [del, ins])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 0, cols: 3 }])).rejects.toMatchObject({ code: 'TABLE_SIZE' });
+    await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 3, cols: 21 }])).rejects.toMatchObject({ code: 'TABLE_SIZE' });
+    await expect(b.docEdit(id, [{ kind: 'TableCreate', at: P, rows: 3, cols: 4 }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(b.docEdit(id, [{ kind: 'TableMerge', table: R, range: { top: 2, left: 0, bottom: 1, right: 0 } }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+  });
+
+  test('tables는 doc_tables로 보낸다', async () => {
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({}) };
+    });
+    try {
+      await createBackend().tables('d1', [0, 1]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent[0].url.endsWith('/cmd/doc_tables')).toBe(true);
+    expect(sent[0].body).toEqual({ docId: 'd1', pages: [0, 1] });
   });
 });
