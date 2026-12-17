@@ -21,6 +21,7 @@ use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::EditJournal;
 use super::picture;
+use super::table;
 use crate::protocol::{EditCmd, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
@@ -90,6 +91,12 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         EditCmd::FormatChars { start, end, .. }
         | EditCmd::FormatParas { start, end, .. }
         | EditCmd::ApplyStyle { start, end, .. } => vec![start.clone(), end.clone()],
+        // 표 명령(M3e): 표를 품은 최상위 문단의 처음. 새 표는 넣을 자리.
+        EditCmd::TableCreate { at, .. } => vec![at.clone()],
+        _ => match table::table_of(cmd) {
+            Some(t) => vec![pic_para_pos(t)],
+            None => Vec::new(),
+        },
     }
 }
 
@@ -106,6 +113,8 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         EditCmd::FormatChars { start, .. }
         | EditCmd::FormatParas { start, .. }
         | EditCmd::ApplyStyle { start, .. } => start.clone(),
+        EditCmd::TableCreate { at, .. } => at.clone(),
+        _ => table::table_of(cmd).map(pic_para_pos).unwrap_or(TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }),
     }
 }
 
@@ -131,6 +140,8 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => false,
+        // 표 명령은 모두 문서를 바꾼다(같은 값 판단은 T3 이후 각 연산이 한다).
+        _ => false,
     }
 }
 
@@ -172,6 +183,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
             format::precheck(cmd)?;
         }
+        // 표 명령(M3e): 범위 순서·크기 같은 문서를 보지 않는 값 검사는 `BAD_ARGS`·`TABLE_SIZE`(`table::precheck`).
+        _ => table::precheck(cmd)?,
     }
     Ok(())
 }
@@ -179,6 +192,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
 /// 지금 문서에 맞는지까지 본다. 틀리면 `BAD_POSITION`.
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     precheck(cmd)?;
+    if table::is_table_cmd(cmd) {
+        // 표 자리·잠금 검사는 `table::exec_table`이 한다(T3). 여기서는 값 검사까지만.
+        return Ok(());
+    }
     if let Some(target) = picture::target_of(cmd) {
         // 바꾸기·지우기는 그 자리가 그림이어야 한다(칸 길도 여기서 본다).
         picture::resolve(core, target)?;
@@ -386,6 +403,8 @@ pub(crate) fn exec(
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
             format::exec_plain(core, journal, cmd)
         }
+        // 표 명령(M3e)은 `table::exec_table`이 실행한다. 여기로 오지 않는다.
+        _ => Err(EngineError::bad_position()),
     }
 }
 

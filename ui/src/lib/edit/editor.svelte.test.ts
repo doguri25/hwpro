@@ -743,7 +743,7 @@ describe('EditorSession format (M3d)', () => {
     be.docText = async () => '나다라';
     be.docEdit = async (docId, cmds) => {
       sent.push(cmds);
-      return { docId, revision: 1, caret: { pos: cellEnd, rect: null }, pageCount: 1, picture: null, skipped: 0 };
+      return { docId, revision: 1, caret: { pos: cellEnd, rect: null }, pageCount: 1, picture: null, skipped: 0, cells: null };
     };
     const s = new EditorSession(be, id, () => {});
     s.selection = { anchor: cellPos(0, 1), focus: pos(0, 2), rects: [] };

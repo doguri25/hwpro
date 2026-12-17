@@ -33,6 +33,10 @@ tempfile = "3"
 testkit = []
 
 [[test]]
+name = "table_rows"
+required-features = ["testkit"]
+
+[[test]]
 name = "picture_store"
 required-features = ["testkit"]
 

@@ -14,6 +14,10 @@ import {
   PICTURE_MAX_BYTES,
   PICTURE_MIN_PX,
   PICTURES_PAGES_MAX,
+  TABLES_PAGES_MAX,
+  TABLE_MAX_COLS,
+  TABLE_MAX_ROWS,
+  SPLIT_MAX,
   RATIO_MAX,
   RATIO_MIN,
   SIZE_MAX_HU,
@@ -49,6 +53,7 @@ import type {
   Moved,
   OpenStage,
   PageBox,
+  DocTables,
   PagePictures,
   PageSvg,
   PagesInfo,
@@ -231,6 +236,12 @@ const MESSAGES = {
   PICTURE_FORMAT: '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.',
   PICTURE_TOO_LARGE: '그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.',
   PICTURE_UNRENDERABLE: '이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.',
+  CELLS_NOT_RECT: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
+  LAST_ROW: '표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
+  LAST_COL: '표의 칸을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
+  TABLE_SIZE: '표는 1x1부터 200x20까지 만들 수 있습니다.',
+  TABLE_TOO_NARROW: '칸이 너무 좁아져서 할 수 없습니다.',
+  SIDE_EFFECT_LOCKED: '고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.',
 } as const;
 
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
@@ -716,6 +727,7 @@ export class FakeBackend implements AppBackend {
       pageCount: this.pagesOf(e).length,
       picture,
       skipped,
+      cells: null,
     };
   }
 
@@ -980,6 +992,9 @@ export class FakeBackend implements AppBackend {
       case 'FormatParas':
       case 'ApplyStyle':
         return this.applyFormat(w, c, locks);
+      default:
+        // 표 명령(M3e): 모형은 T11이 만든다. 그 전에는 자리에서 BAD_ARGS.
+        throw fail('BAD_ARGS');
     }
   }
 
@@ -1144,7 +1159,55 @@ export class FakeBackend implements AppBackend {
       case 'FormatParas':
       case 'ApplyStyle':
         return { ...c.start, cell: [] };
+      case 'TableCreate':
+        return { ...c.at, cell: [] };
+      default:
+        return at0(c.table.para, 0);
     }
+  }
+
+  /** 표 명령의 문서를 보지 않는 검사(핵심부 `table::precheck`와 같다): 혼자 오기·범위 순서·나누기 수는 BAD_ARGS, 새 표 크기는 TABLE_SIZE. */
+  private checkTableCmds(cmds: EditCmd[]): void {
+    const isTable = (c: EditCmd) => c.kind.startsWith('Table');
+    if (!cmds.some(isTable)) return;
+    if (cmds.length > 1) throw fail('BAD_ARGS');
+    const c = cmds[0];
+    const ordered = (r: { top: number; left: number; bottom: number; right: number }) => r.top <= r.bottom && r.left <= r.right;
+    switch (c.kind) {
+      case 'TableDeleteRows':
+        if (c.top > c.bottom) throw fail('BAD_ARGS');
+        break;
+      case 'TableDeleteCols':
+        if (c.left > c.right) throw fail('BAD_ARGS');
+        break;
+      case 'TableMerge':
+      case 'TableBorder':
+        if (!ordered(c.range)) throw fail('BAD_ARGS');
+        break;
+      case 'TableFill':
+        if (!ordered(c.range) || (c.color !== null && !/^#[0-9a-fA-F]{6}$/.test(c.color))) throw fail('BAD_ARGS');
+        break;
+      case 'TableSplit':
+        if (c.into !== null) {
+          const [n, m] = c.into;
+          if (n < 1 || m < 1 || n > SPLIT_MAX || m > SPLIT_MAX || (n === 1 && m === 1)) throw fail('BAD_ARGS');
+        }
+        break;
+      case 'TableCreate':
+        if (c.rows < 1 || c.cols < 1 || c.rows > TABLE_MAX_ROWS || c.cols > TABLE_MAX_COLS) throw fail('TABLE_SIZE');
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** 쪽 표 목록. T2는 빈 목록이다(모형은 T11). */
+  async tables(docId: DocId, pages: number[]): Promise<DocTables> {
+    return this.request('doc_tables', { docId, pages }, docId, (_e, m) => {
+      if (pages.length > TABLES_PAGES_MAX) throw fail('BAD_ARGS');
+      const seen = [...new Set(pages)];
+      return { docId, revision: m.revision, pages: seen.map((page) => ({ page, tables: [] })) };
+    });
   }
 
   async docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult> {
@@ -1157,6 +1220,7 @@ export class FakeBackend implements AppBackend {
       const reject = this.editRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
       if (cmds.length === 0) throw fail('EDIT_FAILED');
+      this.checkTableCmds(cmds);
       if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
         const code = this.pictureRejects.shift();
         if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });

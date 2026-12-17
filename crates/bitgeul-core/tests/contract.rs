@@ -13,6 +13,7 @@ use bitgeul_core::protocol::{
     NotEditableReason, OpenStage, PageBox, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
+    BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
 };
 use bitgeul_core::AppInfo;
 use serde::Serialize;
@@ -131,7 +132,65 @@ fn edit_cmds() -> Vec<EditCmd> {
             },
         },
         EditCmd::ApplyStyle { start: body(2, 0), end: body(2, 0), style: 2 },
+        EditCmd::TableInsertRow { table: tbl_ref(), row: 1, below: true },
+        EditCmd::TableInsertCol { table: tbl_ref(), col: 0, right: false },
+        EditCmd::TableDeleteRows { table: tbl_ref(), top: 1, bottom: 2 },
+        EditCmd::TableDeleteCols { table: tbl_ref(), left: 0, right: 0 },
+        EditCmd::TableMerge { table: tbl_ref(), range: tbl_range() },
+        EditCmd::TableSplit { table: tbl_ref(), at: CellAt { row: 0, col: 1 }, into: None },
+        EditCmd::TableSplit { table: tbl_ref(), at: CellAt { row: 0, col: 1 }, into: Some([2, 1]) },
+        EditCmd::TableMoveLine { table: tbl_ref(), line: 2, delta: -750 },
+        EditCmd::TableFill { table: tbl_ref(), range: tbl_range(), color: Some("#fff2cc".into()) },
+        EditCmd::TableFill { table: tbl_ref(), range: tbl_range(), color: None },
+        EditCmd::TableBorder { table: tbl_ref(), range: tbl_range(), kind: BorderKind::Outside },
+        EditCmd::TableCreate { at: body(5, 0), rows: 3, cols: 4 },
+        EditCmd::TableDelete { table: tbl_ref() },
     ]
+}
+fn tbl_ref() -> TableRef {
+    PicRef { section: 0, para: 3, cell: vec![], control: 0 }
+}
+fn tbl_range() -> CellRange {
+    CellRange { top: 0, left: 1, bottom: 1, right: 2 }
+}
+fn doc_tables() -> DocTables {
+    DocTables {
+        doc_id: "d1".into(),
+        revision: 4,
+        pages: vec![
+            PageTables {
+                page: 0,
+                tables: vec![TableItem {
+                    at: tbl_ref(),
+                    anchor: body(3, 0),
+                    page: 0,
+                    x: 100.0,
+                    y: 200.0,
+                    w: 400.0,
+                    h: 80.5,
+                    rows: 1,
+                    cols: 2,
+                    depth: 0,
+                    place_w: 600.0,
+                    locked: false,
+                    cells: vec![TableCellBox {
+                        row: 0,
+                        col: 0,
+                        row_span: 1,
+                        col_span: 1,
+                        x: 100.0,
+                        y: 200.0,
+                        w: 200.0,
+                        h: 80.5,
+                        min_w: 13.5,
+                        start: cell_pos(),
+                        end: cell_pos(),
+                    }],
+                }],
+            },
+            PageTables { page: 1, tables: vec![] },
+        ],
+    }
 }
 fn char_vals(bold: bool) -> CharVals {
     CharVals {
@@ -280,6 +339,7 @@ fn edit_result() -> EditResult {
         page_count: 2,
         picture: None,
         skipped: 0,
+        cells: None,
     }
 }
 fn selection() -> Selection {
@@ -357,6 +417,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("pic_info.json", j(&pic_info())),
         ("page_pictures.json", j(&page_pictures())),
         ("pic_put_result.json", j(&pic_put_result())),
+        ("doc_tables.json", j(&doc_tables())),
         ("selection.json", j(&selection())),
         ("moved.json", j(&moved_list())),
         ("save_states.json", j(&save_states())),
@@ -440,7 +501,20 @@ fn edit_cmds_roundtrip() {
             "DeletePicture",
             "FormatChars",
             "FormatParas",
-            "ApplyStyle"
+            "ApplyStyle",
+            "TableInsertRow",
+            "TableInsertCol",
+            "TableDeleteRows",
+            "TableDeleteCols",
+            "TableMerge",
+            "TableSplit",
+            "TableSplit",
+            "TableMoveLine",
+            "TableFill",
+            "TableFill",
+            "TableBorder",
+            "TableCreate",
+            "TableDelete"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -543,8 +617,8 @@ fn error_codes_json_lists_all() {
         .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
-    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, 맨 끝에 M3d 코드 다섯이 붙는다.
-    let end = codes.len() - 5;
+    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, 맨 끝에 M3e 코드 여섯이 붙는다.
+    let end = codes.len() - 11;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -752,7 +826,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 32);
+    assert_eq!(ErrorCode::ALL.len(), 38);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -783,4 +857,66 @@ fn format_args_shapes() {
     let c: CatalogArgs = serde_json::from_str(r#"{"docId":"d2"}"#).unwrap();
     assert_eq!(c.doc_id, "d2");
     assert!(serde_json::from_str::<CatalogArgs>(r#"{}"#).is_err());
+}
+
+#[test]
+fn doc_tables_matches_json() {
+    let file = stored("doc_tables.json");
+    let v: DocTables = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    assert_eq!(v, doc_tables());
+    let c = &v.pages[0].tables[0].cells[0];
+    assert_eq!((c.row_span, c.col_span), (1, 1));
+    assert!(file["pages"][0]["tables"][0].as_object().unwrap().contains_key("placeW"));
+    assert!(file["pages"][0]["tables"][0]["cells"][0].as_object().unwrap().contains_key("minW"));
+    let a: TablesArgs = serde_json::from_str(r#"{"docId":"d1","pages":[0,2]}"#).unwrap();
+    assert_eq!((a.doc_id.as_str(), a.pages.as_slice()), ("d1", [0u32, 2].as_slice()));
+    assert!(serde_json::from_str::<TablesArgs>(r#"{"docId":"d1"}"#).is_err());
+}
+
+#[test]
+fn table_cmds_in_contract_file() {
+    let cmds: Vec<EditCmd> = serde_json::from_value(stored("edit_cmds.json")).unwrap();
+    assert!(cmds.iter().any(|c| matches!(c, EditCmd::TableSplit { into: None, .. })));
+    assert!(cmds.iter().any(|c| matches!(c, EditCmd::TableSplit { into: Some([2, 1]), .. })));
+    assert!(cmds.iter().any(|c| matches!(c, EditCmd::TableFill { color: None, .. })));
+    let file = stored("edit_cmds.json");
+    let split = file.as_array().unwrap().iter().find(|c| c["kind"] == "TableSplit").unwrap();
+    assert!(split["into"].is_null(), "into None은 null로 나간다");
+    let border = file.as_array().unwrap().iter().find(|c| c["kind"] == "TableBorder").unwrap();
+    assert_eq!(border["border"], "outside");
+    assert_eq!(serde_json::to_value(BorderKind::All).unwrap(), "all");
+    assert_eq!(serde_json::to_value(BorderKind::None).unwrap(), "none");
+}
+
+#[test]
+fn edit_result_has_cells_key() {
+    let file = stored("edit_result.json");
+    assert!(file.as_object().unwrap().contains_key("cells"), "cells 키는 늘 있다");
+    assert!(file["cells"].is_null());
+    let mut with = edit_result();
+    with.cells = Some(CellSel { table: tbl_ref(), range: tbl_range() });
+    let v = serde_json::to_value(&with).unwrap();
+    assert_eq!(
+        v["cells"],
+        serde_json::json!({"table":{"section":0,"para":3,"cell":[],"control":0},"range":{"top":0,"left":1,"bottom":1,"right":2}})
+    );
+    let back: EditResult = serde_json::from_value(v).unwrap();
+    assert_eq!(back, with);
+}
+
+#[test]
+fn error_codes_include_tables() {
+    assert_eq!(ErrorCode::ALL.len(), 38);
+    for (code, name, msg) in [
+        (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
+        (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
+        (ErrorCode::LastCol, "LAST_COL", "표의 칸을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
+        (ErrorCode::TableSize, "TABLE_SIZE", "표는 1x1부터 200x20까지 만들 수 있습니다."),
+        (ErrorCode::TableTooNarrow, "TABLE_TOO_NARROW", "칸이 너무 좁아져서 할 수 없습니다."),
+        (ErrorCode::SideEffectLocked, "SIDE_EFFECT_LOCKED", "고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다."),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), name);
+        assert_eq!(CmdError::new(code).message, msg);
+    }
 }

@@ -22,6 +22,8 @@ pub mod pages;
 pub(crate) mod picture;
 pub mod picture_store;
 pub(crate) mod pictures;
+pub(crate) mod table;
+pub(crate) mod table_query;
 pub mod save;
 pub mod style;
 pub(crate) mod format_state;
@@ -328,6 +330,10 @@ impl DocEngine {
         if cmds.len() > 1 && cmds.iter().any(picture::is_picture_cmd) {
             return Err(EngineError::bad_position());
         }
+        // 표 명령도 혼자 온다(M3e). 다른 명령과 섞이거나 둘이 오면 `BAD_ARGS`.
+        if cmds.len() > 1 && cmds.iter().any(table::is_table_cmd) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "표 명령은 혼자 와야 함"));
+        }
         for cmd in cmds {
             edit::precheck(cmd)?;
         }
@@ -435,7 +441,11 @@ impl DocEngine {
         }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
-        let a = picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?;
+        let a = if table::is_table_cmd(cmd) {
+            table::exec_table(&mut self.core, cmd)?
+        } else {
+            picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?
+        };
         let caret = a.caret.clone();
         let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
         Ok(Step { applied, caret, skipped: 0 })
@@ -723,6 +733,7 @@ impl DocEngine {
             page_count: self.page_count(),
             picture: None,
             skipped: 0,
+            cells: None,
         }
     }
 
@@ -901,6 +912,9 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
             .into_iter()
             .map(|t| (top_para(&t.pos), Need::Whole))
             .collect()),
+        // 표 명령(M3e)도 표를 품은(새 표는 넣을) 최상위 문단 하나를 통째로 묻는다(칸 안 표도 품은 최상위 문단으로).
+        _ if table::is_table_cmd(cmd) => Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect()),
+        _ => Err(EngineError::unsupported()),
     }
 }
 

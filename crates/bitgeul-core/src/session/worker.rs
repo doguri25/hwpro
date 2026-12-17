@@ -25,7 +25,7 @@ use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, Selection, TextPos,
+    DocCatalog, DocTables, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, Selection, TextPos,
 };
 
 use super::gate::OpenGate;
@@ -58,6 +58,7 @@ pub(crate) enum Job {
     PutPicture { bytes: Vec<u8>, reply: Reply<PicInfo> },
     /// 쪽 그림 목록(M3c). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     Pictures { pages: Vec<u32>, reply: Reply<PagePictures> },
+    Tables { pages: Vec<u32>, reply: Reply<DocTables> },
     /// 지금 모양 값(M3d). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
     /// 문서 카탈로그(M3d). hwpx는 병합 기준을 먼저 만들 수 있어 상태를 새로 적는다.
@@ -126,6 +127,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Pictures { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Tables { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportForSave { ticket, reply, .. } => {
@@ -474,6 +478,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::Pictures { pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.pictures(&pages).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::Tables { pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.tables(&pages).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });
