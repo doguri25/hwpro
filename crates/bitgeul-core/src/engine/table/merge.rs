@@ -129,7 +129,7 @@ fn exec_split(
         Some([n, m]) => split_into(core, t, row, col, n, m),
     };
     let a = run(core, journal, cmd, table, op, |_| (row, col))?;
-    let range = CellRange { top: row, left: col, bottom: row + rows - 1, right: col + cols - 1 };
+    let range = CellRange { top: row, left: col, bottom: row.saturating_add(rows).saturating_sub(1), right: col.saturating_add(cols).saturating_sub(1) };
     Ok((a, sel(table, range)))
 }
 

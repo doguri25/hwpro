@@ -34,7 +34,7 @@ fn check_min(table: &Table, idx: usize, width: u32, new: i64) -> Result<(), Engi
 fn line_updates(table: &Table, grid: &Grid, line: u16, delta: i32) -> Result<Vec<(usize, i32)>, EngineError> {
     let mut out = Vec::new();
     for g in &grid.cells {
-        let d = if g.col + g.col_span == line {
+        let d = if g.col.saturating_add(g.col_span) == line {
             delta
         } else if line < grid.cols && g.col == line {
             -delta
@@ -63,7 +63,7 @@ fn resize(core: &mut DocumentCore, at: &TableAt, updates: &[(usize, i32)]) -> Re
 
 /// 칸마다 (왼쪽 끝, 오른쪽 끝) HU 자리: 칸의 첫 줄에서 왼쪽에 있는 칸 너비의 합부터. 표 너비는 줄 합 가운데 가장 큰 것.
 fn spans(grid: &Grid) -> (Vec<(u64, u64)>, u64) {
-    let row_cells = |r: u16| grid.cells.iter().filter(move |g| g.row <= r && r < g.row + g.row_span);
+    let row_cells = |r: u16| grid.cells.iter().filter(move |g| g.row <= r && r < g.row.saturating_add(g.row_span));
     let total = (0..grid.rows).map(|r| row_cells(r).map(|g| u64::from(g.width)).sum::<u64>()).max().unwrap_or(0);
     let edges = grid
         .cells
