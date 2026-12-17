@@ -129,6 +129,10 @@ name = "m3d_hancom"
 required-features = ["testkit"]
 
 [[example]]
+name = "m3e_hancom"
+required-features = ["testkit"]
+
+[[example]]
 name = "m3c_hancom"
 required-features = ["testkit"]
 
