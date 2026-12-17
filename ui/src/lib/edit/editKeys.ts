@@ -7,8 +7,11 @@ type KeyEv = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'a
 
 const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
-/** Mod는 맥이면 Cmd, 아니면 Ctrl(Mod+S 지금 저장도 창 단축키라 null). 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻. */
-export function editIntent(e: KeyEv, isMac: boolean): Intent | 'copy' | null {
+/**
+ * Mod는 맥이면 Cmd, 아니면 Ctrl(Mod+S 지금 저장도 창 단축키라 null). 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻.
+ * `inCell`(커서가 표 칸 안)이면 Tab은 표 길(다음 칸, table/tableKeys)의 몫이라 탭 글자를 만들지 않는다(칸 안 탭 글자는 넣지 않는다).
+ */
+export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } = {}): Intent | 'copy' | null {
   if (e.altKey) return null;
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const other = isMac ? e.ctrlKey : e.metaKey;
@@ -20,7 +23,7 @@ export function editIntent(e: KeyEv, isMac: boolean): Intent | 'copy' | null {
       case 'Enter': return { kind: 'enter' };
       case 'Backspace': return { kind: 'backspace' };
       case 'Delete': return { kind: 'delete' };
-      case 'Tab': return shiftKey ? null : { kind: 'type', text: '\t' };
+      case 'Tab': return shiftKey || ctx.inCell ? null : { kind: 'type', text: '\t' };
       case 'Home': return { kind: 'move', motion: 'lineStart', extend: shiftKey };
       case 'End': return { kind: 'move', motion: 'lineEnd', extend: shiftKey };
     }

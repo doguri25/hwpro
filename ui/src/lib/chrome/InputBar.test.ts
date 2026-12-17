@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import InputBar from './InputBar.svelte';
 import { FIND_GUIDE, REPLACE_GUIDE } from '../find/findText';
 import { commandItems } from '../format/formatCmds';
+import { tableCommandItems } from './commands';
 import { FORMAT_TEXT } from '../format/formatText';
 
 let cleanup: (() => void)[] = [];
@@ -244,5 +245,19 @@ describe('InputBar 초점 알림', () => {
     input.blur();
     flushSync();
     expect(focused).toBe(false);
+  });
+});
+
+describe('InputBar openList', () => {
+  test('opens the command list with the given text and focus (Alt+Insert / Alt+Delete hook)', () => {
+    const items = tableCommandItems('insert');
+    const { target, input, comp } = setup({ value: '', items });
+    expect(target.querySelector('[role="listbox"]')).toBeNull();
+    (comp as unknown as { openList(text?: string): void }).openList('/');
+    flushSync();
+    expect(input.value).toBe('/');
+    expect(document.activeElement).toBe(input);
+    const list = target.querySelector('[role="listbox"]') as HTMLElement;
+    expect([...list.querySelectorAll('[role="option"]')].map((o) => o.textContent?.trim().split(/\s+/)[0])).toEqual(['/줄위', '/줄아래', '/칸왼쪽', '/칸오른쪽']);
   });
 });

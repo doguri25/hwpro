@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import type { PagePlace } from '../edit/geometry';
-import type { Backend, DocTables, TableCellBox, TableRef } from '../protocol';
+import type { Backend, DocTables, EditCmd, TableCellBox, TableRef } from '../protocol';
 import TableOverlay from './TableOverlay.svelte';
 import { TableSession } from './tableSession.svelte';
 
@@ -106,5 +106,94 @@ describe('TableOverlay', () => {
     s.adopt(null);
     flushSync();
     expect(parent.querySelector('[data-testid="table-live"]')!.textContent).toBe('off');
+  });
+
+  describe('line drag', () => {
+    const flat: PagePlace[] = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
+    const pointer = (target: EventTarget, type: string, x: number, y: number) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+
+    async function setup(lock = false) {
+      const fake = new FakeBackend({ clock: () => 0 });
+      const docId = fake.addTableSample('t.hwp').docId;
+      if (lock) fake.lockParagraph(docId, 1);
+      const s = new TableSession(fake, docId);
+      s.want([0], 0);
+      await wait();
+      const sent: EditCmd[] = [];
+      let rev = 0;
+      const parent = mountOverlay(s, { places: flat, onLineDrop: (c: EditCmd) => sent.push(c), revision: () => rev });
+      return { fake, s, parent, sent, bump: () => rev++, t: s.items.get(0)![0] };
+    }
+    const handles = (parent: HTMLElement) => [...parent.querySelectorAll<HTMLElement>('[data-testid="table-line-handle"]')];
+
+    test('handles sit on vertical lines with col-resize cursor', async () => {
+      const { parent, t } = await setup();
+      const hs = handles(parent);
+      expect(hs.map((h) => h.dataset.line)).toEqual(['1', '2', '3']);
+      expect(hs.every((h) => h.style.cursor === 'col-resize')).toBe(true);
+      // 가운데가 금 자리(오른쪽 끝 금은 표 오른쪽).
+      const right = hs[2];
+      expect(parseFloat(right.style.left) + parseFloat(right.style.width) / 2).toBeCloseTo(t.x + t.w);
+    });
+
+    test('drag previews line and widths, drops one TableMoveLine', async () => {
+      const { parent, sent, t } = await setup();
+      const h = handles(parent)[1];
+      const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
+      const y = t.y + 5;
+      let parentDown = 0;
+      parent.addEventListener('pointerdown', () => parentDown++);
+      pointer(h, 'pointerdown', x, y);
+      expect(parentDown).toBe(0);
+      pointer(window, 'pointermove', x + 20, y);
+      flushSync();
+      const preview = parent.querySelector<HTMLElement>('[data-testid="table-line-preview"]')!;
+      expect(preview).not.toBeNull();
+      expect(parseFloat(preview.style.left)).toBeCloseTo(x + 20);
+      const label = parent.querySelector<HTMLElement>('[data-testid="table-line-label"]')!;
+      expect(label.textContent).toMatch(/^\d+\.\dmm · \d+\.\dmm$/);
+      pointer(window, 'pointerup', x + 20, y);
+      flushSync();
+      expect(parent.querySelector('[data-testid="table-line-preview"]')).toBeNull();
+      expect(sent).toEqual([{ kind: 'TableMoveLine', table: t.at, line: 2, delta: 1500 }]);
+    });
+
+    test('small move sends nothing', async () => {
+      const { parent, sent, t } = await setup();
+      const h = handles(parent)[0];
+      const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
+      pointer(h, 'pointerdown', x, t.y + 5);
+      pointer(window, 'pointermove', x + 2, t.y + 5);
+      pointer(window, 'pointerup', x + 2, t.y + 5);
+      expect(sent).toEqual([]);
+    });
+
+    test('drag commit is dropped when revision moved', async () => {
+      const { parent, sent, t, fake, bump } = await setup();
+      const h = handles(parent)[0];
+      const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
+      const before = fake.calls.filter((c) => c.name === 'doc_tables').length;
+      pointer(h, 'pointerdown', x, t.y + 5);
+      pointer(window, 'pointermove', x + 30, t.y + 5);
+      bump();
+      pointer(window, 'pointerup', x + 30, t.y + 5);
+      await wait();
+      expect(sent).toEqual([]);
+      // 보내지 않고 목록을 다시 묻는다.
+      expect(fake.calls.filter((c) => c.name === 'doc_tables').length).toBeGreaterThan(before);
+    });
+
+    test('locked table shows no resize cursor', async () => {
+      const { parent } = await setup(true);
+      expect(handles(parent)).toHaveLength(0);
+    });
+
+    test('no drop hook, no handles', async () => {
+      const s = new TableSession(splitBackend, 'd');
+      s.want([0], 1);
+      await wait();
+      expect(handles(mountOverlay(s))).toHaveLength(0);
+    });
   });
 });

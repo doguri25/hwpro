@@ -38,6 +38,14 @@
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
+  import ContextTool from '../chrome/ContextTool.svelte';
+  import { picBox } from '../edit/geometry';
+  import { TableSession } from '../table/tableSession.svelte';
+  import TableOverlay from '../table/TableOverlay.svelte';
+  import { tableTools, pickTableTool } from '../table/tableTools';
+  import type { TableGroup } from '../table/tableCmds';
+  import { TABLE_TEXT, announceText } from '../table/tableText';
+  import { lineDrop, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
     backend,
@@ -52,6 +60,8 @@
     fmt = null,
     onformat,
     toolSuspended = false,
+    onopenbar,
+    ontablelist,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -74,6 +84,10 @@
     onformat?: (props: CharProps) => void;
     /** 입력 막대에 초점이 있어 글자 도구를 숨긴다. */
     toolSuspended?: boolean;
+    /** 표 글쇠 S(여러 칸 나누기): 입력 막대를 명령 방식으로 열고 글을 채운다. */
+    onopenbar?: (text: string) => void;
+    /** Alt+Insert·Alt+Delete: 입력 막대를 명령 방식으로 열고 표 넣기·지우기 목록만 보인다. */
+    ontablelist?: (group: TableGroup) => void;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -156,6 +170,8 @@
   let editor = $state.raw<EditorSession | null>(null);
   /** 이 탭의 그림 고르기(편집 세션과 함께 생기고 내려간다). */
   let pictures = $state.raw<PictureSession | null>(null);
+  /** 이 탭의 표 목록과 칸 선택(편집 세션과 함께 생기고 내려간다). */
+  let tables = $state.raw<TableSession | null>(null);
   let editFocused = $state(false);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -181,11 +197,15 @@
     editor = s;
     const ps = new PictureSession(be, docId);
     pictures = ps;
+    const ts = new TableSession(be, docId);
+    tables = ts;
     // 처음 커서는 문서 처음. 세션 상태를 읽으므로 이 효과가 그것에 매이지 않게 한다.
     untrack(() => s.dispatch({ kind: 'move', motion: 'docStart', extend: false }));
     return () => {
       ps.select(null);
       if (pictures === ps) pictures = null;
+      ts.clear();
+      if (tables === ts) tables = null;
       s.dispose();
       if (editor === s) editor = null;
     };
@@ -205,6 +225,96 @@
     }
     untrack(() => ps.want(visible, rev));
   });
+
+  // ---- 표 ----
+  // 그림과 같이: 보이는 쪽이 바뀌거나 문서가 고쳐지면 그 둘레 쪽의 표 목록을 묻는다.
+  $effect(() => {
+    const ts = tables;
+    const ed = editor;
+    if (!ts || !ed || !range) return;
+    const rev = ed.revision;
+    const visible: number[] = [];
+    for (let pos = range.first; pos <= range.last; pos++) {
+      const idx = layout.slots[pos]?.index;
+      if (idx !== undefined) visible.push(idx);
+    }
+    untrack(() => ts.want(visible, rev));
+  });
+
+  /** 표 갈래가 쓰는 것(편집 세션·표 세션과 알림 고리). */
+  const tableHost = $derived<TableHost | null>(
+    editor && tables
+      ? {
+          editor,
+          tables,
+          say: (m) => onnotice?.(m),
+          rejected: (e) => onEditRejected?.(e),
+          openBar: (t) => onopenbar?.(t),
+          openList: (g) => ontablelist?.(g),
+        }
+      : null,
+  );
+  const TABLE_LABELS = { chosen: announceText.selected, cleared: announceText.selectionCleared };
+
+  /** 입력 막대의 표 명령(`/표 3x4` 따위). 실행했으면 true. 편집할 수 없으면 false. */
+  export async function runTableCommand(name: string, arg: string): Promise<boolean> {
+    const h = tableHost;
+    return h ? runBar(h, name, arg) : false;
+  }
+
+  let tableTool = $state<ReturnType<typeof ContextTool>>();
+  /** 표 도구의 둘째 줄(배경·테두리). 다룰 표나 칸 선택이 바뀌면 첫 줄로. */
+  let tableOpen = $state<'main' | 'fill' | 'border'>('main');
+  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.caret?.pos ?? null) : null);
+  const tableTargetKey = $derived(tableTarget ? JSON.stringify([tableTarget.table.at, tableTarget.selection?.range ?? null]) : '');
+  $effect(() => {
+    void tableTargetKey;
+    untrack(() => (tableOpen = 'main'));
+  });
+  /** 도구 띠의 닻: 표 네모(쪽 넘는 표는 칸 선택의 닻 칸이나 커서 칸이 실린 쪽 조각). 화면 밖이면 null. */
+  const tableAnchor = $derived.by(() => {
+    const tgt = tableTarget;
+    const ts = tables;
+    if (!tgt || !ts) return null;
+    const caret = editor?.caret?.pos ?? null;
+    const at = tgt.selection ? ts.anchor : caret ? (ts.cellOf(caret)?.at ?? null) : null;
+    const part = toolAnchorPart(ts, tgt.table.at, at);
+    const box = part ? picBox(places, { page: part.page, x: part.x, y: part.y, width: part.w, height: part.h }) : null;
+    if (!box) return null;
+    const v = viewRect;
+    const seen = box.left < v.left + v.width && box.left + box.width > v.left && box.top < v.top + v.height && box.top + box.height > v.top;
+    return seen ? box : null;
+  });
+  const tableToolShown = $derived.by(
+    () =>
+      tableAnchor !== null &&
+      toolVisible({
+        picture: !!pictures?.selected,
+        textSel: !!editor?.hasSelection,
+        typing,
+        dragging,
+        suspended: toolSuspended,
+        target: tableTarget !== null,
+      }),
+  );
+  const tableToolItems = $derived(
+    tableTarget
+      ? tableTools({ table: tableTarget.table, selection: tableTarget.selection, caret: editor?.caret?.pos ?? null, open: tableOpen })
+      : { items: [], sub: [] },
+  );
+
+  function onTablePick(id: string) {
+    const h = tableHost;
+    if (!h || id === 'locked') return;
+    const a = pickTableTool(id);
+    if (a === 'openFill') tableOpen = tableOpen === 'fill' ? 'main' : 'fill';
+    else if (a === 'openBorder') tableOpen = tableOpen === 'border' ? 'main' : 'border';
+    else if (a === 'back') tableOpen = 'main';
+    else {
+      tableOpen = 'main';
+      void runTable(h, a);
+    }
+  }
 
   /** 도구 띠를 둘 보이는 영역(스크롤 내용 px). */
   const viewRect = $derived({ left: scrollLeft, top: scrollTop, width: vw, height: vh });
@@ -275,9 +385,10 @@
   let typing = $state(false);
   let selectionEnd = $state<{ left: number; top: number; width: number; height: number } | null>(null);
 
-  /** Alt+L: 글자 도구로 들어간다(뜰 수 없으면 아무 일도 없다). */
+  /** Alt+L: 맥락 도구로 들어간다. 표 도구가 떠 있으면 그것, 아니면 글자 도구(뜰 수 없으면 아무 일도 없다). */
   export function focusCharTool(): void {
-    charTool?.focusFirst();
+    if (tableToolShown && tableTool) tableTool.focusFirst();
+    else charTool?.focusFirst();
   }
 
   /** 초점이 이 문서 보기(편집면·쪽 보기) 안에 있고 맥락 도구 안은 아니다. 모양 단축키는 이때만 듣는다. */
@@ -545,6 +656,30 @@
         preview={editor.preview}
         showCaret={!editor.hasSelection && editFocused}
       />
+      {#if tables}
+        <TableOverlay
+          {places}
+          session={tables}
+          labels={TABLE_LABELS}
+          onLineDrop={(c) => {
+            if (tableHost) void lineDrop(tableHost, c);
+          }}
+          revision={() => editor?.revision ?? -1}
+        />
+        {#if tableToolShown && tableAnchor}
+          <ContextTool
+            bind:this={tableTool}
+            anchor={tableAnchor}
+            view={viewRect}
+            label={TABLE_TEXT.toolLabel}
+            items={tableToolItems.items}
+            sub={tableToolItems.sub}
+            keepFocus
+            onpick={onTablePick}
+            onexit={() => surface?.focusInput()}
+          />
+        {/if}
+      {/if}
       {#if pictures}
         <PictureLayer
           bind:this={pictureLayer}
@@ -584,6 +719,8 @@
         {isMac}
         bind:focused={editFocused}
         {pictures}
+        {tables}
+        ontablekey={(it) => (tableHost ? tableKey(tableHost, it) : false)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
       />
