@@ -23,6 +23,13 @@ describe.each([
     expect(editIntent(k('Tab', { ctrlKey: true }), mac)).toBeNull();
   });
 
+  test('tab in a table cell makes no tab character (table path takes it)', () => {
+    expect(editIntent(k('Tab'), mac, { inCell: true })).toBeNull();
+    expect(editIntent(k('Tab'), mac, { inCell: false })).toEqual({ kind: 'type', text: '\t' });
+    // 다른 글쇠는 칸 안에서도 같다.
+    expect(editIntent(k('Enter'), mac, { inCell: true })).toEqual({ kind: 'enter' });
+  });
+
   test('arrows move and shift extends', () => {
     const names = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as const;
     for (const [key, motion] of Object.entries(names)) {

@@ -611,6 +611,36 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(fake.textOf(id)).toEqual(['Xbc']);
   });
 
+  test('tryBatch hands a rejection back without reporting it', async () => {
+    const { fake, id, s, rejected } = setupB(['abc']);
+    fake.rejectNextEdit('PART_LOCKED');
+    const out = await s.tryBatch(swap(0, 0, 1, 'X'));
+    expect(out.result).toBeNull();
+    expect(out.error?.code).toBe('PART_LOCKED');
+    expect(rejected).toEqual([]);
+    expect(fake.textOf(id)).toEqual(['abc']);
+    const ok = await s.tryBatch(swap(0, 0, 1, 'X'));
+    expect(ok.error).toBeNull();
+    expect(ok.result?.revision).toBe(s.revision);
+    // 보통 묶음의 거절은 지금처럼 알린다.
+    fake.rejectNextEdit('PART_LOCKED');
+    expect(await s.applyBatch(swap(0, 0, 1, 'Y'))).toBeNull();
+    expect(rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
+  });
+
+  test('applyBatch returns the cells of a table result', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addTableSample('t.hwp').docId;
+    const s = new EditorSession(fake, id, () => {});
+    const table = { section: 0, para: 1, cell: [], control: 0 };
+    const range = { top: 1, left: 0, bottom: 2, right: 1 };
+    const r = await s.applyBatch([{ kind: 'TableFill', table, range, color: '#fff2cc' }]);
+    expect(r?.cells).toEqual({ table, range });
+    expect(s.caret?.pos.cell.length).toBe(1);
+    const t = await s.applyBatch([{ kind: 'TableInsertRow', table, row: 0, below: true }]);
+    expect(t?.cells).toBeNull();
+  });
+
   test('batch does not erase the selection first', async () => {
     const { fake, id, s } = setupB(['abcdef']);
     place(s, 0, 1);
