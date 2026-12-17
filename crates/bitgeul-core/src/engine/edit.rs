@@ -159,14 +159,14 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => false,
-        // 표 명령은 모두 문서를 바꾼다(같은 값 판단은 각 연산이 실행 때 한다).
+        // 금을 옮기지 않는 금 옮기기는 할 일이 없다(M3e T5). 다른 표 명령은 모두 문서를 바꾼다.
+        EditCmd::TableMoveLine { delta, .. } => *delta == 0,
         EditCmd::TableInsertRow { .. }
         | EditCmd::TableInsertCol { .. }
         | EditCmd::TableDeleteRows { .. }
         | EditCmd::TableDeleteCols { .. }
         | EditCmd::TableMerge { .. }
         | EditCmd::TableSplit { .. }
-        | EditCmd::TableMoveLine { .. }
         | EditCmd::TableFill { .. }
         | EditCmd::TableBorder { .. }
         | EditCmd::TableCreate { .. }

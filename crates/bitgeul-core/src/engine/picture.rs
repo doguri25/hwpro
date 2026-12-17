@@ -22,6 +22,7 @@ use super::error::EngineError;
 use super::format;
 use super::journal::EditJournal;
 use super::picture_store::PictureStore;
+use super::place::{self, page_range};
 use super::DocEngine;
 use crate::protocol::{CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 
@@ -143,69 +144,10 @@ pub(crate) fn fit_size(width_px: u32, height_px: u32, max: Option<u32>) -> (u32,
     }
 }
 
-/// 최상위 문단 `(section, para)`가 놓인 쪽의 길잡이(첫 쪽 후보, 끝 쪽 후보). 쪽마다 첫 문단(`get_position_of_page_native`)을
-/// 이분 탐색한다. 못 읽으면 (0, 0).
-fn page_range(core: &DocumentCore, section: u32, para: u32) -> (u32, u32) {
-    let count = core.page_count();
-    let start = |i: u32| -> Option<(u32, u32)> {
-        let v: Value = serde_json::from_str(&core.get_position_of_page_native(i as usize).ok()?).ok()?;
-        Some((u32::try_from(v.get("sec")?.as_u64()?).ok()?, u32::try_from(v.get("para")?.as_u64()?).ok()?))
-    };
-    let key = (section, para);
-    // 첫 문단이 `key` 이하인 쪽 수(쪽 차례로 늘어난다).
-    let (mut lo, mut hi) = (0u32, count);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        match start(mid) {
-            Some(s) if s <= key => lo = mid + 1,
-            Some(_) => hi = mid,
-            None => return (0, 0),
-        }
-    }
-    let last = lo.saturating_sub(1);
-    // 그 쪽이 이 문단으로 시작하면 문단이 앞 쪽에서 이어졌을 수 있다.
-    let first = if last > 0 && start(last) == Some(key) { last - 1 } else { last };
-    (first, last)
-}
-
-/// 쪽 `page` 정보의 단 너비 가운데 가장 좁은 것(HU). 못 읽으면 None.
-fn column_width_hu(core: &DocumentCore, page: u32) -> Option<u32> {
-    let v: Value = serde_json::from_str(&core.get_page_info_native(page).ok()?).ok()?;
-    let min = v
-        .get("columns")?
-        .as_array()?
-        .iter()
-        .filter_map(|c| c.get("width")?.as_f64())
-        .filter(|w| w.is_finite() && *w > 0.0)
-        .fold(f64::INFINITY, f64::min);
-    min.is_finite().then(|| (min * f64::from(HU_PER_PX)).round() as u32)
-}
-
-/// 칸 길 끝 칸의 글 너비(칸 너비 − 왼쪽·오른쪽 안 여백, HU). 못 찾으면 None.
-fn cell_width_hu(core: &DocumentCore, at: &TextPos) -> Option<u32> {
-    let mut p = core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?;
-    let mut width = None;
-    for s in &at.cell {
-        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
-        let cell = t.cells.get(s.cell as usize)?;
-        let pad = if cell.apply_inner_margin { &cell.padding } else { &t.padding };
-        let inner = i64::from(cell.width) - i64::from(pad.left) - i64::from(pad.right);
-        width = Some(inner.clamp(0, i64::from(u32::MAX)) as u32);
-        p = cell.paragraphs.get(s.para as usize)?;
-    }
-    width
-}
-
 /// 기본 크기(계획 "명령 실행"): 원래 크기(픽셀 × 75), 놓일 자리 너비보다 넓으면 그 너비로 줄인다.
 /// 본문은 그 문단이 놓인 쪽의 단 너비, 칸은 칸 너비 − 안 여백.
 pub(crate) fn default_size(core: &DocumentCore, at: &TextPos, width_px: u32, height_px: u32) -> (u32, u32) {
-    let max = if at.cell.is_empty() {
-        let (first, _) = page_range(core, at.section, at.para);
-        column_width_hu(core, first)
-    } else {
-        cell_width_hu(core, at)
-    };
-    fit_size(width_px, height_px, max)
+    fit_size(width_px, height_px, place::place_width(core, at).ok())
 }
 
 /// 모형 그림의 원래 픽셀 크기. 묶음 바이트 머리를 읽고(PNG·JPEG·GIF·BMP 등 `image`가 읽는 것), 못 읽으면

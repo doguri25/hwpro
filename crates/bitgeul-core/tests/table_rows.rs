@@ -287,6 +287,13 @@ fn start_of(tr: &TableRef, idx: usize) -> TextPos {
     TextPos { section: tr.section, para: tr.para, offset: 0, cell }
 }
 
+/// 칸 넣기 뒤 너비 맞추기(M3e T5)가 일어나지 않게 큰 표를 좁힌다. 칸 1을 8000 HU 좁히고(금 2), 마지막 금을
+/// 2000 HU 왼쪽으로 옮긴다. 그러면 칸 1 너비의 새 칸을 넣어도 표가 놓일 자리 안에 든다.
+fn make_room(e: &mut DocEngine) {
+    apply1(e, EditCmd::TableMoveLine { table: main_t(), line: 2, delta: -8000 });
+    apply1(e, EditCmd::TableMoveLine { table: main_t(), line: 4, delta: -2000 });
+}
+
 fn row_cmds() -> Vec<EditCmd> {
     vec![
         EditCmd::TableInsertRow { table: main_t(), row: 1, below: true },
@@ -316,6 +323,7 @@ fn insert_row_below_and_reopen() {
 #[test]
 fn insert_col_right_keeps_other_cells() {
     let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+    make_room(&mut e);
     let before = cells_of(table(e.core_for_test(), &main_t()));
     let r = apply1(&mut e, EditCmd::TableInsertCol { table: main_t(), col: 1, right: true });
     let t = table(e.core_for_test(), &main_t());
@@ -653,6 +661,9 @@ fn delete_row_restores_following_vpos() {
             ),
         ] {
             let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+            if matches!(ins, EditCmd::TableInsertCol { .. }) {
+                make_room(&mut e);
+            }
             let v0 = vpos(e.core_for_test());
             let w0 = walk(e.core_for_test());
             apply1(&mut e, ins.clone());

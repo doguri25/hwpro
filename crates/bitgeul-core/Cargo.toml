@@ -211,3 +211,7 @@ required-features = ["testkit"]
 [[test]]
 name = "table_query"
 required-features = ["testkit"]
+
+[[test]]
+name = "table_width"
+required-features = ["testkit"]
