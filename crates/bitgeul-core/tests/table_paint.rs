@@ -1,0 +1,596 @@
+//! 칸 배경·테두리(M3e T6): `TableFill`·`TableBorder`, 테두리 선 고르기(`common_line`), 사본·조각 되돌리기.
+//! `cargo test -p bitgeul-core --all-features --test table_paint`
+#![cfg(feature = "testkit")]
+
+use bitgeul_core::engine::{DocEngine, UndoView};
+use bitgeul_core::protocol::{BorderKind, CellRange, CellSel, CellStep, EditCmd, EditResult, PicRef, TableRef, TextPos};
+use bitgeul_core::testkit::{big_table_fixture, table_fixture2, TABLE2_MAIN_PARA};
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::{BorderFill, FillType};
+use rhwp::model::table::Table;
+use rhwp::DocumentCore;
+
+// ---- 자리 ----
+
+fn main_t() -> TableRef {
+    PicRef { section: 0, para: TABLE2_MAIN_PARA, cell: Vec::new(), control: 0 }
+}
+
+/// 큰 표 칸 13(3,3)의 칸 문단 1에 든 안쪽 2×2 표.
+fn inner_t() -> TableRef {
+    PicRef { section: 0, para: TABLE2_MAIN_PARA, cell: vec![CellStep { control: 0, cell: 13, para: 1 }], control: 0 }
+}
+
+/// 문서 끝 2×2 표(문단 4).
+fn last_t() -> TableRef {
+    PicRef { section: 0, para: 4, cell: Vec::new(), control: 0 }
+}
+
+fn rg(top: u16, left: u16, bottom: u16, right: u16) -> CellRange {
+    CellRange { top, left, bottom, right }
+}
+
+fn table<'a>(core: &'a DocumentCore, r: &TableRef) -> &'a Table {
+    let mut p: &Paragraph = &core.document().sections[r.section as usize].paragraphs[r.para as usize];
+    for s in &r.cell {
+        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { panic!("칸 길이 표가 아님") };
+        p = &t.cells[s.cell as usize].paragraphs[s.para as usize];
+    }
+    match p.controls.get(r.control as usize) {
+        Some(Control::Table(t)) => t,
+        _ => panic!("표가 아님"),
+    }
+}
+
+fn idx_at(t: &Table, r: u16, c: u16) -> usize {
+    t.cells
+        .iter()
+        .position(|x| x.row <= r && r < x.row + x.row_span && x.col <= c && c < x.col + x.col_span)
+        .expect("격자 칸")
+}
+
+fn start_of(tr: &TableRef, idx: usize) -> TextPos {
+    let mut cell = tr.cell.clone();
+    cell.push(CellStep { control: tr.control, cell: idx as u32, para: 0 });
+    TextPos { section: tr.section, para: tr.para, offset: 0, cell }
+}
+
+// ---- 칸 칠 지문 ----
+
+/// 변 하나: (선 종류 번호, 굵기 번호, 색 0xBBGGRR).
+type Side = (u8, u8, u32);
+/// 배경: None = 없음, Some("#rrggbb") = 단색, Some("other") = 그 밖.
+type FillV = Option<String>;
+/// 칸 칠: (줄, 칸, 합친 줄, 합친 칸, 너비, 배경, [왼, 오, 위, 아래]).
+type CellPaint = (u16, u16, u16, u16, u32, FillV, [Side; 4]);
+
+const NO_SIDE: Side = (0, 0, 0);
+const DEFAULT_LINE: Side = (1, 1, 0);
+
+fn bf_of(core: &DocumentCore, id: u16) -> Option<&BorderFill> {
+    if id == 0 {
+        None
+    } else {
+        core.document().doc_info.border_fills.get(usize::from(id) - 1)
+    }
+}
+
+fn css(c: u32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff)
+}
+
+fn fill_v(bf: Option<&BorderFill>) -> FillV {
+    let bf = bf?;
+    match bf.fill.fill_type {
+        FillType::None => None,
+        FillType::Solid => match bf.fill.solid {
+            Some(s) if s.background_color >> 24 != 0 => None,
+            Some(s) => Some(css(s.background_color)),
+            None => None,
+        },
+        _ => Some("other".into()),
+    }
+}
+
+fn sides(bf: Option<&BorderFill>) -> [Side; 4] {
+    let Some(bf) = bf else { return [NO_SIDE; 4] };
+    let one = |i: usize| {
+        let b = bf.borders[i];
+        let t = b.line_type as u8;
+        if t == 0 {
+            NO_SIDE
+        } else {
+            (t, b.width, b.color & 0x00ff_ffff)
+        }
+    };
+    [one(0), one(1), one(2), one(3)]
+}
+
+fn paint_of(core: &DocumentCore, t: &Table) -> Vec<CellPaint> {
+    t.cells
+        .iter()
+        .map(|c| {
+            let bf = bf_of(core, c.border_fill_id);
+            (c.row, c.col, c.row_span, c.col_span, c.width, fill_v(bf), sides(bf))
+        })
+        .collect()
+}
+
+fn cell_paint(core: &DocumentCore, tr: &TableRef, r: u16, c: u16) -> CellPaint {
+    let t = table(core, tr);
+    paint_of(core, t)[idx_at(t, r, c)].clone()
+}
+
+/// 표 하나: (길, 줄 수, 칸 수, 칸 칠, 칸 글).
+type TablePaint = (String, u16, u16, Vec<CellPaint>, Vec<Vec<String>>);
+type Out = Vec<TablePaint>;
+
+/// 구역 0의 모든 표(칸 안 표 포함)의 칸 칠과 칸 글.
+fn walk(core: &DocumentCore) -> Out {
+    fn visit(core: &DocumentCore, p: &Paragraph, at: String, out: &mut Out) {
+        for (ci, c) in p.controls.iter().enumerate() {
+            if let Control::Table(t) = c {
+                let here = format!("{at}/{ci}");
+                let texts = t.cells.iter().map(|c| c.paragraphs.iter().map(|p| p.text.clone()).collect()).collect();
+                out.push((here.clone(), t.row_count, t.col_count, paint_of(core, t), texts));
+                for (k, cell) in t.cells.iter().enumerate() {
+                    for (cp, q) in cell.paragraphs.iter().enumerate() {
+                        visit(core, q, format!("{here}.{k}.{cp}"), out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, p) in core.document().sections[0].paragraphs.iter().enumerate() {
+        visit(core, p, format!("{i}"), &mut out);
+    }
+    out
+}
+
+/// 시험 쪽 셈: 표의 모든 칸 네 변에서 가장 많이 쓰인 선(종류 0 제외, 같으면 먼저 만난 것). 없으면 실선 0.12mm 검정.
+fn common(core: &DocumentCore, tr: &TableRef) -> Side {
+    let mut seen: Vec<(Side, usize)> = Vec::new();
+    for p in paint_of(core, table(core, tr)) {
+        for s in p.6 {
+            if s.0 == 0 {
+                continue;
+            }
+            match seen.iter_mut().find(|(x, _)| *x == s) {
+                Some((_, n)) => *n += 1,
+                None => seen.push((s, 1)),
+            }
+        }
+    }
+    let mut best: Option<(Side, usize)> = None;
+    for (s, n) in seen {
+        if best.is_none_or(|(_, m)| n > m) {
+            best = Some((s, n));
+        }
+    }
+    best.map_or(DEFAULT_LINE, |(s, _)| s)
+}
+
+// ---- 엔진 ----
+
+fn export(e: &DocEngine, hwpx: bool) -> Vec<u8> {
+    let core = e.core_for_test();
+    if hwpx {
+        core.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        core.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+fn reopen(e: &DocEngine, hwpx: bool) -> DocumentCore {
+    DocumentCore::from_bytes(&export(e, hwpx)).expect("다시 열기")
+}
+
+fn apply_at(e: &mut DocEngine, cmd: EditCmd, now: u64) -> EditResult {
+    e.apply(&[cmd], now).expect("표 명령")
+}
+
+fn apply1(e: &mut DocEngine, cmd: EditCmd) -> EditResult {
+    apply_at(e, cmd, 0)
+}
+
+fn fill(t: TableRef, range: CellRange, color: Option<&str>) -> EditCmd {
+    EditCmd::TableFill { table: t, range, color: color.map(str::to_owned) }
+}
+
+fn border(t: TableRef, range: CellRange, kind: BorderKind) -> EditCmd {
+    EditCmd::TableBorder { table: t, range, kind }
+}
+
+fn in_range(p: &CellPaint, r: &CellRange) -> bool {
+    let (r1, c1) = (p.0 + p.2 - 1, p.1 + p.3 - 1);
+    p.0 <= r.bottom && r.top <= r1 && p.1 <= r.right && r.left <= c1
+}
+
+// ---- 배경 ----
+
+#[test]
+fn fill_range_and_reopen() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+        let w0 = walk(e.core_for_test());
+        let p0 = paint_of(e.core_for_test(), table(e.core_for_test(), &main_t()));
+        let range = rg(1, 1, 2, 2);
+        let r = apply1(&mut e, fill(main_t(), range, Some("#FFF2CC")));
+        assert_eq!(r.cells, Some(CellSel { table: main_t(), range }), "hwpx={hwpx}");
+        let t = table(e.core_for_test(), &main_t());
+        assert_eq!(r.caret.pos, start_of(&main_t(), idx_at(t, 1, 1)), "hwpx={hwpx}: 범위 왼쪽 위 칸 첫 자리");
+        for d in [e.core_for_test(), &reopen(&e, hwpx)] {
+            let p1 = paint_of(d, table(d, &main_t()));
+            assert_eq!(p1.len(), p0.len());
+            for (a, b) in p0.iter().zip(&p1) {
+                if in_range(a, &range) {
+                    assert_eq!(b.5.as_deref(), Some("#fff2cc"), "hwpx={hwpx} {a:?}");
+                    let mut want = a.clone();
+                    want.5 = b.5.clone();
+                    assert_eq!(*b, want, "hwpx={hwpx}: 배경만 바뀐다");
+                } else {
+                    assert_eq!(a, b, "hwpx={hwpx}: 범위 밖 칸은 그대로");
+                }
+            }
+        }
+        // 다른 표와 칸 글은 그대로.
+        let w1 = walk(e.core_for_test());
+        for (a, b) in w0.iter().zip(&w1) {
+            assert_eq!(a.4, b.4, "칸 글");
+            if a.0 != "2/0" {
+                assert_eq!(a, b, "다른 표 그대로");
+            }
+        }
+        assert_eq!(walk(&reopen(&e, hwpx)), w1, "hwpx={hwpx}: 다시 연 문서가 모형과 같다");
+    }
+}
+
+#[test]
+fn fill_none_clears() {
+    let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+    let p0 = paint_of(e.core_for_test(), table(e.core_for_test(), &main_t()));
+    apply1(&mut e, fill(main_t(), rg(0, 0, 3, 3), Some("#ddebf7")));
+    for p in paint_of(e.core_for_test(), table(e.core_for_test(), &main_t())) {
+        assert_eq!(p.5.as_deref(), Some("#ddebf7"));
+    }
+    let r = apply1(&mut e, fill(main_t(), rg(1, 1, 2, 2), None));
+    assert_eq!(r.cells.map(|c| c.range), Some(rg(1, 1, 2, 2)));
+    let p2 = paint_of(e.core_for_test(), table(e.core_for_test(), &main_t()));
+    for (a, b) in p0.iter().zip(&p2) {
+        if in_range(a, &rg(1, 1, 2, 2)) {
+            assert_eq!(b.5, None, "{a:?}");
+        } else {
+            assert_eq!(b.5.as_deref(), Some("#ddebf7"), "{a:?}");
+        }
+        assert_eq!(a.6, b.6, "테두리 그대로");
+    }
+    let d = reopen(&e, false);
+    assert_eq!(paint_of(&d, table(&d, &main_t())), p2);
+}
+
+#[test]
+fn fill_same_is_noop() {
+    let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+    let w0 = walk(e.core_for_test());
+    apply1(&mut e, fill(main_t(), rg(0, 0, 1, 1), Some("#fce4d6")));
+    let rev = e.revision();
+    let w1 = walk(e.core_for_test());
+    let bf = e.core_for_test().document().doc_info.border_fills.len();
+    apply_at(&mut e, fill(main_t(), rg(0, 0, 1, 1), Some("#FCE4D6")), 10_000);
+    assert_eq!(e.revision(), rev, "같은 색 다시: 수정 번호 그대로");
+    assert_eq!(walk(e.core_for_test()), w1);
+    assert_eq!(e.core_for_test().document().doc_info.border_fills.len(), bf);
+    // 배경 없는 칸에 없애기도 할 일이 없다.
+    apply_at(&mut e, fill(main_t(), rg(3, 0, 3, 3), None), 20_000);
+    assert_eq!(e.revision(), rev);
+    // 기록도 하지 않았다: 되돌리기 한 번이면 처음.
+    e.undo(30_000).unwrap().expect("되돌림");
+    assert_eq!(walk(e.core_for_test()), w0);
+    // 같은 테두리도 할 일이 없다(처음 표는 모든 변이 같은 선).
+    let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+    let rev = e.revision();
+    apply1(&mut e, border(last_t(), rg(0, 0, 1, 1), BorderKind::All));
+    assert_eq!(e.revision(), rev, "이미 같은 테두리");
+}
+
+// ---- 테두리 ----
+
+#[test]
+fn border_all_outside_none() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+        let range = rg(1, 1, 2, 2);
+        let l = common(e.core_for_test(), &main_t());
+        // None: 범위 칸 네 변이 모두 없다.
+        let r = apply1(&mut e, border(main_t(), range, BorderKind::None));
+        assert_eq!(r.cells, Some(CellSel { table: main_t(), range }));
+        for (rr, cc) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+            assert_eq!(cell_paint(e.core_for_test(), &main_t(), rr, cc).6, [NO_SIDE; 4], "hwpx={hwpx} ({rr},{cc})");
+        }
+        assert_eq!(common(e.core_for_test(), &main_t()), l, "남은 선이 아직 가장 많다");
+        // Outside: 가장자리 칸의 바깥 변만 L. 안쪽 변은 처음 값(없음) 그대로.
+        apply1(&mut e, border(main_t(), range, BorderKind::Outside));
+        let s = |rr, cc| cell_paint(e.core_for_test(), &main_t(), rr, cc).6;
+        assert_eq!(s(1, 1), [l, NO_SIDE, l, NO_SIDE], "hwpx={hwpx}: 왼 위");
+        assert_eq!(s(1, 2), [NO_SIDE, l, l, NO_SIDE], "hwpx={hwpx}: 오른 위");
+        assert_eq!(s(2, 1), [l, NO_SIDE, NO_SIDE, l], "hwpx={hwpx}: 왼 아래");
+        assert_eq!(s(2, 2), [NO_SIDE, l, NO_SIDE, l], "hwpx={hwpx}: 오른 아래");
+        // All: 범위 칸 네 변이 모두 L.
+        apply1(&mut e, border(main_t(), range, BorderKind::All));
+        for (rr, cc) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+            assert_eq!(cell_paint(e.core_for_test(), &main_t(), rr, cc).6, [l; 4], "hwpx={hwpx} ({rr},{cc})");
+        }
+        assert_eq!(walk(&reopen(&e, hwpx)), walk(e.core_for_test()), "hwpx={hwpx}: 다시 연 문서가 모형과 같다");
+    }
+}
+
+#[test]
+fn border_on_merged_cell_edges() {
+    // 합친 칸을 반만 걸친 범위: 걸친 칸을 통째로 칠한다(Outside는 그 칸의 바깥 변이 범위 가장자리에 걸치면 칠한다).
+    let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+    apply1(&mut e, border(main_t(), rg(0, 0, 3, 3), BorderKind::None));
+    apply1(&mut e, border(main_t(), rg(1, 0, 1, 1), BorderKind::Outside));
+    let l = DEFAULT_LINE;
+    // (1,0)–(2,0) 세로 합친 칸: 왼·위는 범위 가장자리, 아래는 범위 아래 가장자리(1)를 넘어 걸치므로 칠한다.
+    assert_eq!(cell_paint(e.core_for_test(), &main_t(), 1, 0).6, [l, NO_SIDE, l, l]);
+    assert_eq!(cell_paint(e.core_for_test(), &main_t(), 1, 1).6, [NO_SIDE, l, l, l]);
+}
+
+#[test]
+fn border_neighbors_share_edges() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+        // 모든 칸에 배경을 칠하고 선을 모두 없앤 뒤(이웃 칸 값이 범위 칸과 다르게) 바깥 테두리를 친다.
+        apply1(&mut e, fill(main_t(), rg(0, 0, 3, 3), Some("#e2efda")));
+        apply1(&mut e, border(main_t(), rg(0, 0, 3, 3), BorderKind::None));
+        let range = rg(1, 1, 2, 2);
+        let p0 = paint_of(e.core_for_test(), table(e.core_for_test(), &main_t()));
+        apply1(&mut e, border(main_t(), range, BorderKind::Outside));
+        let p1 = paint_of(e.core_for_test(), table(e.core_for_test(), &main_t()));
+        let l = DEFAULT_LINE;
+        // 범위 밖 이웃: 범위와 맞닿은 변만 L이 되고, 다른 세 변·너비·배경은 그대로.
+        // (칸, 바뀌는 변): (0,1) 아래, (0,2)cs2 아래(가로로 (1,2)와 맞닿음), (1,0)rs2 오른, (1,3) 왼, (2,3) 왼, (3,1) 위, (3,2) 위.
+        let shared: [((u16, u16), usize); 7] =
+            [((0, 1), 3), ((0, 2), 3), ((1, 0), 1), ((1, 3), 0), ((2, 3), 0), ((3, 1), 2), ((3, 2), 2)];
+        let t = table(e.core_for_test(), &main_t());
+        for (a, b) in p0.iter().zip(&p1) {
+            let mut want = a.clone();
+            if in_range(a, &range) {
+                let (r1, c1) = (a.0 + a.2 - 1, a.1 + a.3 - 1);
+                if a.1 == range.left {
+                    want.6[0] = l;
+                }
+                if c1 == range.right {
+                    want.6[1] = l;
+                }
+                if a.0 == range.top {
+                    want.6[2] = l;
+                }
+                if r1 == range.bottom {
+                    want.6[3] = l;
+                }
+            } else if let Some((_, side)) = shared.iter().find(|((r, c), _)| idx_at(t, *r, *c) == idx_at(t, a.0, a.1)) {
+                want.6[*side] = l;
+            }
+            assert_eq!(*b, want, "hwpx={hwpx}: 칸 ({},{})", a.0, a.1);
+        }
+    }
+}
+
+#[test]
+fn common_line_default() {
+    // 선이 하나도 없는 표 → 실선 0.12mm(굵기 번호 1) 검정.
+    for t in [last_t(), inner_t()] {
+        let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+        apply1(&mut e, border(t.clone(), rg(0, 0, 1, 1), BorderKind::None));
+        assert_eq!(common(e.core_for_test(), &t), DEFAULT_LINE, "시험 쪽 셈도 기본");
+        apply1(&mut e, border(t.clone(), rg(0, 0, 0, 0), BorderKind::All));
+        assert_eq!(cell_paint(e.core_for_test(), &t, 0, 0).6, [DEFAULT_LINE; 4], "{t:?}");
+    }
+}
+
+// ---- 되돌리기 ----
+
+#[test]
+fn paint_undo_uses_snapshot_and_bytes() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+        let b0 = export(&e, hwpx);
+        let w0 = walk(e.core_for_test());
+        let n0 = e.core_for_test().document().doc_info.border_fills.len();
+        // 새 배경 정의가 늘어난다 → 사본.
+        apply_at(&mut e, fill(main_t(), rg(1, 1, 2, 2), Some("#fff2cc")), 0);
+        let n1 = e.core_for_test().document().doc_info.border_fills.len();
+        assert!(n1 > n0, "hwpx={hwpx}: 테두리·배경 정의가 늘었다");
+        assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Snapshot, "hwpx={hwpx}");
+        e.undo(10_000).unwrap().expect("되돌림");
+        assert_eq!(e.core_for_test().document().doc_info.border_fills.len(), n0);
+        assert_eq!(walk(e.core_for_test()), w0, "hwpx={hwpx}");
+        assert!(export(&e, hwpx) == b0, "hwpx={hwpx}: 사본으로 되돌린 뒤 바이트가 처음과 같다");
+        // 이미 있는 정의를 다시 쓰면 DocInfo가 그대로 → 조각.
+        apply_at(&mut e, fill(main_t(), rg(1, 1, 1, 1), Some("#fff2cc")), 20_000);
+        let b1 = export(&e, hwpx);
+        let w1 = walk(e.core_for_test());
+        let n1 = e.core_for_test().document().doc_info.border_fills.len();
+        apply_at(&mut e, fill(main_t(), rg(1, 2, 1, 2), Some("#fff2cc")), 30_000);
+        assert_eq!(e.core_for_test().document().doc_info.border_fills.len(), n1, "hwpx={hwpx}: 같은 정의를 다시 쓴다");
+        assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Fragment { section: 0 }, "hwpx={hwpx}");
+        e.undo(40_000).unwrap().expect("되돌림");
+        assert_eq!(walk(e.core_for_test()), w1, "hwpx={hwpx}");
+        assert!(export(&e, hwpx) == b1, "hwpx={hwpx}: 조각으로 되돌린 뒤 바이트가 그 앞과 같다");
+        // 테두리도 같다.
+        let b2 = export(&e, hwpx);
+        apply_at(&mut e, border(main_t(), rg(0, 0, 0, 1), BorderKind::None), 50_000);
+        e.undo(60_000).unwrap().expect("되돌림");
+        assert!(export(&e, hwpx) == b2, "hwpx={hwpx}: 테두리 되돌린 뒤 바이트");
+    }
+}
+
+#[test]
+fn mixed_undo_redo_chain() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+        let b0 = export(&e, hwpx);
+        let w0 = walk(e.core_for_test());
+        let r = apply_at(&mut e, EditCmd::TableInsertRow { table: main_t(), row: 1, below: true }, 0);
+        apply_at(&mut e, EditCmd::InsertText { at: r.caret.pos, text: "새칸".into() }, 10_000);
+        let r = apply_at(&mut e, fill(main_t(), rg(2, 1, 2, 2), Some("#d9d9d9")), 20_000);
+        assert_eq!(e.last_applied_for_test()[0].undo, UndoView::Snapshot);
+        apply_at(&mut e, EditCmd::InsertText { at: r.caret.pos, text: "회색".into() }, 30_000);
+        let w4 = walk(e.core_for_test());
+        let b4 = export(&e, hwpx);
+        let mut now = 40_000;
+        let mut step = |e: &mut DocEngine, undo: bool| {
+            now += 10_000;
+            let r = if undo { e.undo(now) } else { e.redo(now) };
+            r.unwrap().expect("한 걸음");
+        };
+        for _ in 0..4 {
+            step(&mut e, true);
+        }
+        assert_eq!(walk(e.core_for_test()), w0, "hwpx={hwpx}: 처음");
+        for _ in 0..4 {
+            step(&mut e, false);
+        }
+        assert_eq!(walk(e.core_for_test()), w4, "hwpx={hwpx}: 다시 한 뒤");
+        assert!(export(&e, hwpx) == b4, "hwpx={hwpx}: 다시 한 뒤 바이트");
+        for _ in 0..4 {
+            step(&mut e, true);
+        }
+        assert_eq!(walk(e.core_for_test()), w0, "hwpx={hwpx}");
+        assert!(export(&e, hwpx) == b0, "hwpx={hwpx}: 처음과 바이트가 같다");
+    }
+}
+
+// ---- 칸 안 표·hwpx ----
+
+#[test]
+fn nested_paint() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+        let outer0 = paint_of(e.core_for_test(), table(e.core_for_test(), &main_t()));
+        let inner0 = paint_of(e.core_for_test(), table(e.core_for_test(), &inner_t()));
+        let r = apply1(&mut e, fill(inner_t(), rg(0, 0, 1, 1), Some("#e2efda")));
+        assert_eq!(r.cells, Some(CellSel { table: inner_t(), range: rg(0, 0, 1, 1) }));
+        assert_eq!(r.caret.pos, start_of(&inner_t(), 0));
+        apply1(&mut e, border(inner_t(), rg(0, 0, 0, 1), BorderKind::None));
+        let inner1 = paint_of(e.core_for_test(), table(e.core_for_test(), &inner_t()));
+        for (a, b) in inner0.iter().zip(&inner1) {
+            assert_eq!(b.5.as_deref(), Some("#e2efda"), "hwpx={hwpx}");
+            assert_eq!(a.4, b.4, "너비 그대로");
+            if a.0 == 0 {
+                assert_eq!(b.6, [NO_SIDE; 4], "hwpx={hwpx}: 위 줄 선 없음");
+            } else {
+                // 아래 줄은 위 줄과 맞닿은 위 변만 바뀐다.
+                assert_eq!([b.6[0], b.6[1], b.6[3]], [a.6[0], a.6[1], a.6[3]], "hwpx={hwpx}");
+                assert_eq!(b.6[2], NO_SIDE, "hwpx={hwpx}: 공유 변");
+            }
+        }
+        assert_eq!(
+            paint_of(e.core_for_test(), table(e.core_for_test(), &main_t())),
+            outer0,
+            "hwpx={hwpx}: 바깥 표 칸은 그대로"
+        );
+        let d = reopen(&e, hwpx);
+        assert_eq!(paint_of(&d, table(&d, &inner_t())), inner1, "hwpx={hwpx}: 다시 열어도 같다");
+        // 되돌리면 처음.
+        e.undo(10_000).unwrap().expect("되돌림");
+        e.undo(20_000).unwrap().expect("되돌림");
+        assert_eq!(paint_of(e.core_for_test(), table(e.core_for_test(), &inner_t())), inner0);
+    }
+}
+
+#[test]
+fn hwpx_paint_model() {
+    let mut e = DocEngine::open(&table_fixture2(true)).unwrap();
+    apply1(&mut e, fill(last_t(), rg(0, 0, 0, 1), Some("#fce4d6")));
+    apply1(&mut e, border(last_t(), rg(1, 0, 1, 1), BorderKind::None));
+    let p = paint_of(e.core_for_test(), table(e.core_for_test(), &last_t()));
+    let l = DEFAULT_LINE;
+    for c in &p {
+        if c.0 == 0 {
+            assert_eq!(c.5.as_deref(), Some("#fce4d6"));
+            // 위 줄은 아래 변만 없어졌다(아래 줄과 맞닿음).
+            assert_eq!(c.6[3], NO_SIDE);
+            assert_eq!(c.6[2], l);
+        } else {
+            assert_eq!(c.5, None);
+            assert_eq!(c.6, [NO_SIDE; 4]);
+        }
+    }
+    let d = reopen(&e, true);
+    assert_eq!(paint_of(&d, table(&d, &last_t())), p, "hwpx R1을 다시 열어도 같다");
+}
+
+#[test]
+#[ignore = "측정: cargo test --test table_paint -- --ignored paint_big_table_timing --nocapture"]
+fn paint_big_table_timing() {
+    use std::time::Instant;
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&big_table_fixture(hwpx, 300)).unwrap();
+        e.ensure_base_for_test().expect("기준");
+        let t = PicRef { section: 0, para: 1, cell: Vec::new(), control: 0 };
+        let t1 = Instant::now();
+        apply1(&mut e, fill(t.clone(), rg(0, 0, 299, 9), Some("#fff2cc")));
+        eprintln!("big table hwpx={hwpx}: 전체 배경 {:?}", t1.elapsed());
+        let t2 = Instant::now();
+        apply_at(&mut e, border(t.clone(), rg(0, 0, 299, 9), BorderKind::None), 10_000);
+        eprintln!("big table hwpx={hwpx}: 테두리 없애기 {:?}", t2.elapsed());
+        let t3 = Instant::now();
+        e.undo(20_000).unwrap().expect("되돌림");
+        e.undo(30_000).unwrap().expect("되돌림");
+        eprintln!("big table hwpx={hwpx}: 되돌리기 둘 {:?}", t3.elapsed());
+    }
+}
+
+// ---- 저장(T9 전): 칠한 뒤 제품 저장 길은 거절하거나, 저장했다면 다시 연 표가 R1과 같다 ----
+
+fn save_engine(hwpx: bool) -> DocEngine {
+    let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+    if !e.editability().editable {
+        e.force_editable_for_test();
+    }
+    e.ensure_base_for_test().expect("기준");
+    e
+}
+
+fn saved(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
+    let snap = e.export_for_save().map_err(|x| format!("내보내기 {:?}", x.code))?;
+    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|x| format!("병합 {x:?}"))?;
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|x| format!("단위 검사 {x:?}"))?;
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|x| format!("검증 {x:?}"))?;
+    Ok(out)
+}
+
+#[test]
+fn save_after_paint_is_r1_or_refused() {
+    let cmds = [
+        fill(main_t(), rg(1, 1, 2, 2), Some("#fff2cc")),
+        border(main_t(), rg(1, 1, 2, 2), BorderKind::None),
+        border(main_t(), rg(0, 0, 3, 3), BorderKind::Outside),
+        fill(inner_t(), rg(0, 0, 1, 1), Some("#ddebf7")),
+        border(last_t(), rg(0, 0, 0, 0), BorderKind::None),
+    ];
+    for hwpx in [false, true] {
+        for cmd in &cmds {
+            let mut e = save_engine(hwpx);
+            // Outside만으로는 할 일이 없으니 선을 먼저 없앤다.
+            if matches!(cmd, EditCmd::TableBorder { kind: BorderKind::Outside, .. }) {
+                apply1(&mut e, border(main_t(), rg(0, 0, 3, 3), BorderKind::None));
+            }
+            apply_at(&mut e, cmd.clone(), 10_000);
+            match saved(&mut e) {
+                Ok(out) => {
+                    let d = DocumentCore::from_bytes(&out).expect("다시 열기");
+                    let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
+                    assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
+                    eprintln!("저장됨: hwpx={hwpx} {cmd:?}");
+                }
+                Err(why) => eprintln!("거절: hwpx={hwpx} {cmd:?}: {why}"),
+            }
+        }
+    }
+}
