@@ -26,10 +26,12 @@ const TAG_ID_MAPPINGS: u16 = 17;
 const TAG_FACE_NAME: u16 = 19;
 const TAG_BORDER_FILL: u16 = 20;
 const TAG_CHAR_SHAPE: u16 = 21;
+const TAG_TAB_DEF: u16 = 22;
 const TAG_PARA_SHAPE: u16 = 25;
 /// ID_MAPPINGS 몸의 u32 자리: 글자 모양 수, 테두리 수.
 const IDM_CHAR: usize = 9;
 const IDM_BORDER: usize = 8;
+const IDM_TAB_DEF: usize = 10;
 
 // ---- 도우미 ----
 
@@ -458,12 +460,12 @@ fn docinfo_non_append_change_is_header_changed() {
     recs.insert(k + 1, dup);
     bump_idm(&mut recs, IDM_CHAR, 1);
     refused(&recs, "무리 가운데");
-    // 허용 밖 태그(BORDER_FILL)를 무리 끝에 덧붙임.
+    // 허용 밖 태그(TAB_DEF)를 무리 끝에 덧붙임. BORDER_FILL은 M3e가 허용 태그로 더했다(`tests/table_save.rs`).
     let mut recs = good.clone();
-    let b = last(TAG_BORDER_FILL);
+    let b = last(TAG_TAB_DEF);
     let dup = recs[b].clone();
     recs.insert(b + 1, dup);
-    bump_idm(&mut recs, IDM_BORDER, 1);
+    bump_idm(&mut recs, IDM_TAB_DEF, 1);
     refused(&recs, "허용 밖 태그");
     // 덧붙였는데 ID_MAPPINGS 수가 맞지 않음.
     let mut recs = good.clone();

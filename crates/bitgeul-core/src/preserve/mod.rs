@@ -257,6 +257,8 @@ pub struct MergeReport {
 
 /// hwpx 머리(header.xml)에서 끝에 덧붙기를 받는 표(M3d). M3e가 `borderFill`을 더한다.
 pub const HEADER_APPEND_M3D: &[&str] = &["charPr", "paraPr", "font"];
+/// hwpx 머리에서 끝에 덧붙기를 받는 표(M3e): M3d 것에 표 칸 배경·테두리(`borderFill`)를 더한다. 저장은 이것을 쓴다.
+pub const HEADER_APPEND_M3E: &[&str] = &["charPr", "paraPr", "font", "borderFill"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreserveError {
