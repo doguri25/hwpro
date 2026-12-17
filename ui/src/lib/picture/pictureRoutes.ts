@@ -91,10 +91,17 @@ export async function barCommand(
     say: (msg: string) => void;
     /** 모양 명령 실행(App이 잇는다). 실행했으면 true(막대를 비울 것). */
     format?: (name: string, arg: string) => Promise<boolean>;
+    /** 표 명령 실행(T16이 잇는다). 이어지기 전에는 아직 없는 명령으로 알린다. */
+    table?: (name: string, arg: string) => Promise<boolean>;
   },
 ): Promise<boolean> {
   const c = parseCommand(text);
   if (c.kind === 'format') return deps.format ? deps.format(c.name, c.arg) : false;
+  if (c.kind === 'table') {
+    if (deps.table) return deps.table(c.name, c.arg);
+    deps.say(unknownCommandText(c.name));
+    return false;
+  }
   if (c.kind === 'unknown') {
     if (c.name !== '') deps.say(unknownCommandText(c.name));
     return false;

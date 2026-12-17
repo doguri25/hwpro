@@ -1,11 +1,12 @@
 import { expect, test } from 'vitest';
-import { parseCommand } from './commands';
+import { parseCommand, tableCommandItems } from './commands';
+import { filterItems } from './commandList';
 
 test('parseCommand', () => {
   expect(parseCommand('그림')).toEqual({ kind: 'picture' });
   expect(parseCommand(' /그림 ')).toEqual({ kind: 'picture' });
-  expect(parseCommand('표')).toEqual({ kind: 'unknown', name: '표' });
-  expect(parseCommand('표 3x3')).toEqual({ kind: 'unknown', name: '표' });
+  // 표는 M3e부터 알려진 명령이다(아래 시험).
+  expect(parseCommand('없는명령 3x3')).toEqual({ kind: 'unknown', name: '없는명령' });
   expect(parseCommand('')).toEqual({ kind: 'unknown', name: '' });
 });
 
@@ -32,4 +33,26 @@ test('every format command name is found, near misses are unknown', () => {
   }
   expect(parseCommand('/굵')).toEqual({ kind: 'unknown', name: '굵' });
   expect(parseCommand('/굵게요')).toEqual({ kind: 'unknown', name: '굵게요' });
+});
+
+test('parseCommand finds table commands and keeps the argument', () => {
+  expect(parseCommand('표')).toEqual({ kind: 'table', name: '표', arg: '' });
+  expect(parseCommand('/표 3x4')).toEqual({ kind: 'table', name: '표', arg: '3x4' });
+  expect(parseCommand(' /배경  #12ab34 ')).toEqual({ kind: 'table', name: '배경', arg: '#12ab34' });
+  expect(parseCommand('/나누기 2x1')).toEqual({ kind: 'table', name: '나누기', arg: '2x1' });
+  for (const n of ['줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '표지우기']) {
+    expect(parseCommand(`/${n}`)).toMatchObject({ kind: 'table', name: n });
+  }
+  expect(parseCommand('/표지')).toEqual({ kind: 'unknown', name: '표지' });
+});
+
+test('command list: 표 무리, insert and delete filters', () => {
+  const all = tableCommandItems();
+  expect(all.map((i) => i.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '표지우기']);
+  expect(all.every((i) => i.id.startsWith('tbl:'))).toBe(true);
+  expect(all.find((i) => i.name === '표')?.hint).toBe('3x4');
+  expect(tableCommandItems('insert').map((i) => i.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);
+  expect(tableCommandItems('delete').map((i) => i.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
+  // 틀의 걸러 내기와 함께 쓴다
+  expect(filterItems(tableCommandItems('insert'), '/줄').map((i) => i.name)).toEqual(['줄위', '줄아래']);
 });

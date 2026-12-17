@@ -1,0 +1,268 @@
+import { describe, expect, test } from 'vitest';
+import { FakeBackend } from '../backend.fake';
+import type { Backend, DocTables, TableCellBox, TableItem, TableRef } from '../protocol';
+import { TableSession } from './tableSession.svelte';
+
+const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function sample(nested = false) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const docId = (nested ? fake.addNestedTableSample('t.hwp') : fake.addTableSample('t.hwp')).docId;
+  const s = new TableSession(fake, docId);
+  s.want([0], 0);
+  await wait();
+  return { fake, docId, s };
+}
+
+const center = (c: TableCellBox) => ({ x: c.x + c.w / 2, y: c.y + c.h / 2 });
+const tableCalls = (fake: FakeBackend) => fake.calls.filter((c) => c.name === 'doc_tables');
+
+const ref0: TableRef = { section: 0, para: 1, cell: [], control: 0 };
+const pos = { section: 0, para: 1, offset: 0, cell: [] };
+
+function box(row: number, col: number, y: number, rowSpan = 1, colSpan = 1): TableCellBox {
+  return { row, col, rowSpan, colSpan, x: 100 + col * 100, y, w: colSpan * 100, h: 20 * rowSpan, minW: 20, start: pos, end: pos };
+}
+
+function piece(page: number, cells: TableCellBox[], over: Partial<TableItem> = {}): TableItem {
+  return {
+    at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false, cells, ...over,
+  };
+}
+
+/** 쪽마다 정해 둔 답을 내는 백엔드. `hold`가 있으면 그 요청은 풀어 줄 때까지 기다린다. */
+class StubBackend {
+  calls: number[][] = [];
+  answer: (pages: number[]) => DocTables;
+  hold: ((go: () => void) => void) | null = null;
+  constructor(answer: (pages: number[]) => DocTables) {
+    this.answer = answer;
+  }
+  async tables(_docId: string, pages: number[]): Promise<DocTables> {
+    this.calls.push(pages);
+    const r = this.answer(pages);
+    const h = this.hold;
+    if (h) await new Promise<void>((go) => h(go));
+    return r;
+  }
+}
+
+/** 0쪽에 0·1줄, 1쪽에 1·2줄(1줄은 두 쪽에 모두 실린다). */
+function splitDoc(revision = 1) {
+  return (pages: number[]): DocTables => ({
+    docId: 'd',
+    revision,
+    pages: pages.map((page) => ({
+      page,
+      tables:
+        page === 0 ? [piece(0, [box(0, 0, 900), box(0, 1, 900), box(1, 0, 920), box(1, 1, 920)])]
+        : page === 1 ? [piece(1, [box(1, 0, 40), box(1, 1, 40), box(2, 0, 60), box(2, 1, 60)])]
+        : [],
+    })),
+  });
+}
+
+describe('TableSession', () => {
+  test('want asks visible pages ±1, again only on new revision', async () => {
+    const { fake, s } = await sample();
+    expect(tableCalls(fake).map((c) => (c.args as { pages: number[] }).pages)).toEqual([[0, 1]]);
+    expect(s.items.get(0)).toHaveLength(1);
+    s.want([0], 0);
+    await wait();
+    expect(tableCalls(fake)).toHaveLength(1);
+    s.want([0], 1);
+    await wait();
+    expect(tableCalls(fake)).toHaveLength(2);
+  });
+
+  test('hit finds deepest table cell', async () => {
+    const { s } = await sample(true);
+    const list = s.items.get(0)!;
+    const outer = list.find((t) => t.depth === 0)!;
+    const inner = list.find((t) => t.depth === 1)!;
+    const p = center(inner.cells[0]);
+    const h = s.hit(0, p.x, p.y)!;
+    expect(h.table.depth).toBe(1);
+    expect(h.cell).toMatchObject({ row: 0, col: 0 });
+    const q = center(outer.cells[0]);
+    expect(s.hit(0, q.x, q.y)!.table.depth).toBe(0);
+    expect(s.hit(0, 1, 1)).toBeNull();
+    expect(s.hit(5, q.x, q.y)).toBeNull();
+  });
+
+  test('drag across cells becomes cell selection, same cell stays text', async () => {
+    const { s } = await sample();
+    const t = s.items.get(0)![0];
+    const c10 = t.cells.find((c) => c.row === 1 && c.col === 0)!;
+    const c21 = t.cells.find((c) => c.row === 2 && c.col === 1)!;
+    s.press(0, c10.x + 2, c10.y + 2);
+    expect(s.dragTo(0, c10.x + c10.w - 2, c10.y + c10.h - 2)).toBe('text');
+    expect(s.selection).toBeNull();
+    const p = center(c21);
+    expect(s.dragTo(0, p.x, p.y)).toBe('cells');
+    expect(s.selection).toEqual({ table: t.at, range: { top: 1, left: 0, bottom: 2, right: 1 } });
+    expect(s.anchor).toEqual({ row: 1, col: 0 });
+    // 위 줄의 합친 칸까지 끌면 범위가 합친 칸을 덮는다.
+    const c02 = t.cells.find((c) => c.row === 0 && c.col === 2)!;
+    const q = center(c02);
+    s.dragTo(0, q.x, q.y);
+    expect(s.selection!.range).toEqual({ top: 0, left: 0, bottom: 1, right: 2 });
+    // 누른 칸으로 돌아오면 한 칸짜리 칸 선택으로 남는다.
+    s.dragTo(0, c10.x + 2, c10.y + 2);
+    expect(s.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 0 });
+    s.release();
+    expect(s.dragTo(0, p.x, p.y)).toBeNull();
+  });
+
+  test('drag outside any table keeps text selection', async () => {
+    const { s } = await sample();
+    const t = s.items.get(0)![0];
+    s.press(0, 1, 1);
+    const p = center(t.cells[0]);
+    expect(s.dragTo(0, p.x, p.y)).toBe('text');
+    expect(s.selection).toBeNull();
+  });
+
+  test('drag inner to outer table lifts to outer', async () => {
+    const { s } = await sample(true);
+    const list = s.items.get(0)!;
+    const outer = list.find((t) => t.depth === 0)!;
+    const inner = list.find((t) => t.depth === 1)!;
+    const a = center(inner.cells[0]);
+    s.press(0, a.x, a.y);
+    const b = center(inner.cells[3]);
+    expect(s.dragTo(0, b.x, b.y)).toBe('cells');
+    expect(s.selection).toEqual({ table: inner.at, range: { top: 0, left: 0, bottom: 1, right: 1 } });
+    const c = center(outer.cells[0]);
+    expect(s.dragTo(0, c.x, c.y)).toBe('cells');
+    // 안쪽 표는 바깥 (1,1) 칸에 들어 있다 → 바깥 표 (0,0)-(1,1)
+    expect(s.selection).toEqual({ table: outer.at, range: { top: 0, left: 0, bottom: 1, right: 1 } });
+    expect(s.anchor).toEqual({ row: 1, col: 1 });
+    // 바깥 (1,1) 칸 안, 안쪽 표 밖으로 돌아오면 같은 칸이라 한 칸 선택
+    const host = outer.cells.find((x) => x.row === 1 && x.col === 1)!;
+    s.dragTo(0, host.x + host.w - 2, host.y + host.h - 2);
+    expect(s.selection).toEqual({ table: outer.at, range: { top: 1, left: 1, bottom: 1, right: 1 } });
+  });
+
+  test('arrow moves single cell, shift+arrow extends from anchor', async () => {
+    const { s } = await sample();
+    const t = s.items.get(0)![0];
+    expect(s.key('down', false)).toBe(false); // 선택이 없으면 가져가지 않는다
+    s.selectCell(t.at, { row: 1, col: 0 });
+    expect(s.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 0 });
+    expect(s.key('up', false)).toBe(true);
+    expect(s.selection!.range).toEqual({ top: 0, left: 0, bottom: 0, right: 1 }); // 합친 칸
+    expect(s.anchor).toEqual({ row: 0, col: 0 });
+    s.key('down', false);
+    expect(s.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 0 });
+    s.key('right', true);
+    expect(s.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 1 });
+    s.key('down', true);
+    expect(s.selection!.range).toEqual({ top: 1, left: 0, bottom: 2, right: 1 });
+    expect(s.anchor).toEqual({ row: 1, col: 0 });
+    s.key('up', true);
+    expect(s.selection!.range).toEqual({ top: 1, left: 0, bottom: 1, right: 1 });
+    // 여러 칸 선택에서 화살표 → 닻 칸에서 한 칸 옮김
+    s.key('down', true);
+    s.key('right', false);
+    expect(s.selection!.range).toEqual({ top: 1, left: 1, bottom: 1, right: 1 });
+  });
+
+  test('clear returns anchor, adopt takes result cells, cellOf maps caret', async () => {
+    const { s } = await sample();
+    const t = s.items.get(0)![0];
+    s.adopt({ table: t.at, range: { top: 1, left: 1, bottom: 2, right: 2 } });
+    expect(s.anchor).toEqual({ row: 1, col: 1 });
+    expect(s.clear()).toEqual({ table: t.at, at: { row: 1, col: 1 } });
+    expect(s.selection).toBeNull();
+    expect(s.clear()).toBeNull();
+    const c = t.cells.find((x) => x.row === 2 && x.col === 1)!;
+    expect(s.cellOf(c.start)).toEqual({ table: t.at, at: { row: 2, col: 1 } });
+    expect(s.cellOf({ section: 0, para: 0, offset: 0, cell: [] })).toBeNull();
+    s.adopt(null);
+    expect(s.selection).toBeNull();
+  });
+
+  test('selection paints on both pages', async () => {
+    const stub = new StubBackend(splitDoc());
+    const s = new TableSession(stub as unknown as Backend, 'd');
+    s.want([0], 1);
+    await wait();
+    expect(s.byRef(ref0)).toHaveLength(2);
+    expect(s.grid(ref0)!.cells).toHaveLength(6); // 두 쪽에 실린 1줄은 한 번만
+    s.selectCell(ref0, { row: 0, col: 0 });
+    s.key('down', true);
+    s.key('down', true);
+    expect(s.selection!.range).toEqual({ top: 0, left: 0, bottom: 2, right: 0 });
+    const boxes = s.boxes();
+    expect(boxes.filter((b) => b.page === 0).map((b) => b.y)).toEqual([900, 920]);
+    expect(boxes.filter((b) => b.page === 1).map((b) => b.y)).toEqual([40, 60]);
+    expect(boxes.every((b) => b.x === 100 && b.w === 100)).toBe(true);
+  });
+
+  test('stale table ref dropped on revision', async () => {
+    let tables: TableItem[] = [piece(0, [box(0, 0, 0), box(0, 1, 0), box(1, 0, 20), box(1, 1, 20), box(2, 0, 40), box(2, 1, 40)])];
+    let rev = 1;
+    const stub = new StubBackend((pages) => ({ docId: 'd', revision: rev, pages: pages.map((page) => ({ page, tables: page === 0 ? tables : [] })) }));
+    const s = new TableSession(stub as unknown as Backend, 'd');
+    s.want([0], 1);
+    await wait();
+    s.adopt({ table: ref0, range: { top: 1, left: 0, bottom: 2, right: 1 } });
+    // 같은 표가 남아 있으면 다시 찾아 그대로 둔다(줄이 합쳐졌으면 넓힌다).
+    rev = 2;
+    tables = [piece(0, [box(0, 0, 0), box(0, 1, 0), box(1, 0, 20, 2), box(1, 1, 20), box(2, 1, 40)])];
+    s.want([0], 2);
+    await wait();
+    expect(s.selection).toEqual({ table: ref0, range: { top: 1, left: 0, bottom: 2, right: 1 } });
+    s.adopt({ table: ref0, range: { top: 2, left: 1, bottom: 2, right: 1 } });
+    // 줄이 줄어 선택이 표 밖이면 버린다.
+    rev = 3;
+    tables = [piece(0, [box(0, 0, 0), box(0, 1, 0)], { rows: 1 })];
+    s.want([0], 3);
+    await wait();
+    expect(s.selection).toBeNull();
+    // 표가 사라지면 버린다.
+    s.adopt({ table: ref0, range: { top: 0, left: 0, bottom: 0, right: 0 } });
+    rev = 4;
+    tables = [];
+    s.want([0], 4);
+    await wait();
+    expect(s.selection).toBeNull();
+    expect(s.anchor).toBeNull();
+  });
+
+  test('old answer ignored', async () => {
+    let rev = 5;
+    const stub = new StubBackend((pages) => ({
+      docId: 'd',
+      revision: rev,
+      pages: pages.map((page) => ({ page, tables: page === 0 ? [piece(0, [box(0, 0, 0)], { rows: rev, cols: 1 })] : [] })),
+    }));
+    const s = new TableSession(stub as unknown as Backend, 'd');
+    // 첫 요청은 붙잡아 둔다.
+    let late: (() => void) | null = null;
+    stub.hold = (go) => (late = go);
+    s.want([0], 5);
+    await wait();
+    // 둘째 요청(새 수정 번호)은 바로 답한다.
+    stub.hold = null;
+    rev = 6;
+    s.want([0], 6);
+    await wait();
+    expect(s.revision).toBe(6);
+    expect(s.items.get(0)![0].rows).toBe(6);
+    // 늦게 온 첫 답(수정 번호 5)은 버린다.
+    late!();
+    await wait();
+    expect(s.revision).toBe(6);
+    expect(s.items.get(0)![0].rows).toBe(6);
+  });
+
+  test('fetch failure is quiet', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const s = new TableSession(fake, 'nope');
+    s.want([0], 0);
+    await wait();
+    expect(s.items.size).toBe(0);
+  });
+});
