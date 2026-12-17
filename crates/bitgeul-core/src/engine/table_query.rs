@@ -1,11 +1,191 @@
-//! `doc_tables`: 쪽 위 표와 칸 네모(M3e). T2는 빈 목록만 돌려주고 T8이 채운다.
+//! `doc_tables`: 쪽 위 표와 칸 네모(M3e T8, 계획서 Task 8). 화면은 보이는 쪽이 바뀔 때마다·편집할 때마다 묻는다.
+//!
+//! - 목록은 rhwp 쪽 개체 목록(`get_page_control_layout_native`)의 `table` 항목에서 만든다. 머리말·꼬리말·바탕쪽 표시가
+//!   있거나, 자리 번호가 없거나, 칸 길이 표 칸으로 풀리지 않거나(글상자 안), 가리키는 컨트롤이 `Control::Table`이
+//!   아니면 뺀다. 바깥 표가 안쪽 표보다 먼저 온다(rhwp 목록 차례).
+//! - 칸은 목록 항목의 `row`·`col`로 모형 칸을 찾는다(항목의 `cellIdx`는 자식 차례라 모형 칸 번호와 다를 수 있다).
+//!   모형에서 찾지 못한 칸은 뺀다. 쪽을 넘는 표는 쪽마다 그 쪽에 보이는 칸만 싣는다.
+//! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 표가 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
+//!   바뀌고 모두 참) 표를 품은 최상위 문단이 통째로 열려 있는지(`Need::Whole`) 묻는다. 표 없는 쪽만 묻는 동안에는
+//!   기준을 만들지 않는다.
+//! - 단위: 자리·크기는 쪽 px, 안 여백·칸 너비는 HU를 `HU_PER_PX`(75)로 나눈다.
+
+use std::collections::HashMap;
+
+use rhwp::model::control::Control;
+use rhwp::model::table::Table;
+use rhwp::DocumentCore;
+use serde_json::Value;
 
 use super::error::EngineError;
+use super::picture::anchor_of;
 use super::DocEngine;
-use crate::protocol::{DocTables, PageTables};
+use crate::preserve::PreserveBase;
+use crate::protocol::{
+    CellStep, DocTables, PageTables, TableCellBox, TableItem, TableRef, TextPos, CELL_MIN_TEXT_HU, HU_PER_PX,
+};
+
+/// 쪽 하나에 싣는 표 수의 상한.
+pub const TABLES_PER_PAGE_MAX: usize = 200;
+
+fn num(v: &Value, k: &str) -> Option<u32> {
+    v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+}
+
+fn num16(v: &Value, k: &str) -> Option<u16> {
+    v.get(k).and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok())
+}
+
+fn float(v: &Value, k: &str) -> Option<f32> {
+    v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x as f32)
+}
+
+/// 쪽 개체 목록 항목의 표 자리. 표 항목이 아니거나 목록에 넣지 않는 자리면 None(칸 길이 표 칸으로 풀리는지는 모형으로
+/// 따로 본다).
+fn table_ref_of(c: &Value) -> Option<TableRef> {
+    if c.get("type")?.as_str()? != "table" || c.get("headerFooter").is_some() {
+        return None;
+    }
+    let section = num(c, "secIdx")?;
+    let control = num(c, "controlIdx")?;
+    match c.get("cellPath").and_then(Value::as_array) {
+        None => Some(TableRef { section, para: num(c, "paraIdx")?, cell: Vec::new(), control }),
+        Some(path) => {
+            let cell = path
+                .iter()
+                .map(|e| Some(CellStep { control: num(e, "controlIndex")?, cell: num(e, "cellIndex")?, para: num(e, "cellParaIndex")? }))
+                .collect::<Option<Vec<_>>>()?;
+            if cell.is_empty() {
+                return None;
+            }
+            Some(TableRef { section, para: num(c, "parentParaIdx")?, cell, control })
+        }
+    }
+}
+
+/// `r`이 가리키는 표. 문단·칸·컨트롤이 없거나 `Control::Table`이 아니면 None.
+fn resolve_table<'a>(core: &'a DocumentCore, r: &TableRef) -> Option<&'a Table> {
+    let mut p = core.document().sections.get(r.section as usize)?.paragraphs.get(r.para as usize)?;
+    for s in &r.cell {
+        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
+        p = t.cells.get(s.cell as usize)?.paragraphs.get(s.para as usize)?;
+    }
+    match p.controls.get(r.control as usize) {
+        Some(Control::Table(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// 칸의 실제 안 여백(왼쪽 + 오른쪽, HU). 칸이 따로 정하지 않았으면 표 기본.
+fn side_padding(table: &Table, cell: &rhwp::model::table::Cell) -> u32 {
+    let pad = if cell.apply_inner_margin { &cell.padding } else { &table.padding };
+    (i32::from(pad.left).max(0) + i32::from(pad.right).max(0)) as u32
+}
+
+/// 쪽 `page` 정보의 단 너비 가운데 가장 좁은 것(px). 못 읽으면 None.
+fn column_width_px(core: &DocumentCore, page: u32) -> Option<f32> {
+    let v: Value = serde_json::from_str(&core.get_page_info_native(page).ok()?).ok()?;
+    let min = v
+        .get("columns")?
+        .as_array()?
+        .iter()
+        .filter_map(|c| c.get("width")?.as_f64())
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    min.is_finite().then_some(min as f32)
+}
+
+/// 표 `at`가 놓일 자리 너비(px). 본문은 그 쪽의 단 너비, 칸 안은 품은 칸의 너비 − 안 여백.
+fn place_width(core: &DocumentCore, at: &TableRef, page: u32) -> Option<f32> {
+    if at.cell.is_empty() {
+        return column_width_px(core, page);
+    }
+    let mut p = core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?;
+    let mut width = None;
+    for s in &at.cell {
+        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
+        let cell = t.cells.get(s.cell as usize)?;
+        width = Some((i64::from(cell.width) - i64::from(side_padding(t, cell))).max(0) as f32 / HU_PER_PX as f32);
+        p = cell.paragraphs.get(s.para as usize)?;
+    }
+    width
+}
+
+/// 칸 하나의 항목. 모형 칸을 못 찾으면 None.
+fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16), usize>) -> Option<TableCellBox> {
+    let (row, col) = (num16(c, "row")?, num16(c, "col")?);
+    let idx = *by_pos.get(&(row, col))?;
+    let model = table.cells.get(idx)?;
+    let (x, y, w, h) = (float(c, "x")?, float(c, "y")?, float(c, "w")?, float(c, "h")?);
+    let mut path = at.cell.clone();
+    path.push(CellStep { control: at.control, cell: u32::try_from(idx).ok()?, para: 0 });
+    let start = TextPos { section: at.section, para: at.para, offset: 0, cell: path.clone() };
+    let last_para = model.paragraphs.len().checked_sub(1)?;
+    path.last_mut()?.para = u32::try_from(last_para).ok()?;
+    let end_offset = model.paragraphs.get(last_para)?.text.chars().count();
+    let end = TextPos { section: at.section, para: at.para, offset: u32::try_from(end_offset).ok()?, cell: path };
+    let min_w = (side_padding(table, model) + CELL_MIN_TEXT_HU) as f32 / HU_PER_PX as f32;
+    Some(TableCellBox {
+        row,
+        col,
+        row_span: num16(c, "rowSpan").unwrap_or(1),
+        col_span: num16(c, "colSpan").unwrap_or(1),
+        x,
+        y,
+        w,
+        h,
+        min_w,
+        start,
+        end,
+    })
+}
+
+/// 쪽 `page`의 표 목록. `locked`는 모두 참으로 채운다(부른 쪽이 기준을 만든 뒤 고친다). 쪽 밖이면 빈 목록.
+fn page_items(core: &DocumentCore, page: u32) -> Vec<TableItem> {
+    let mut out = Vec::new();
+    if page >= core.page_count() {
+        return out;
+    }
+    let Some(json) = core.get_page_control_layout_native(page).ok() else { return out };
+    let Ok(v) = serde_json::from_str::<Value>(&json) else { return out };
+    let Some(controls) = v.get("controls").and_then(Value::as_array) else { return out };
+    for c in controls {
+        if out.len() >= TABLES_PER_PAGE_MAX {
+            break;
+        }
+        let Some(at) = table_ref_of(c) else { continue };
+        let Some(table) = resolve_table(core, &at) else { continue };
+        let (Some(x), Some(y), Some(w), Some(h)) = (float(c, "x"), float(c, "y"), float(c, "w"), float(c, "h")) else { continue };
+        let by_pos: HashMap<(u16, u16), usize> = table.cells.iter().enumerate().map(|(i, m)| ((m.row, m.col), i)).collect();
+        let cells: Vec<TableCellBox> = c
+            .get("cells")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|cc| cell_box(cc, &at, table, &by_pos)).collect())
+            .unwrap_or_default();
+        let anchor = anchor_of(core, &at);
+        let place_w = place_width(core, &at, page).unwrap_or(w);
+        let depth = u8::try_from(at.cell.len()).unwrap_or(u8::MAX);
+        out.push(TableItem {
+            at,
+            anchor,
+            page,
+            x,
+            y,
+            w,
+            h,
+            rows: table.row_count,
+            cols: table.col_count,
+            depth,
+            place_w,
+            locked: true,
+            cells,
+        });
+    }
+    out
+}
 
 impl DocEngine {
-    /// `pages`(0~8개)의 쪽 표 목록. 쪽마다 표가 없으면 빈 목록, 같은 쪽을 거듭 주면 한 번만 싣는다. 결과의 `doc_id`는 비워 둔다.
+    /// `pages`(0~8개)의 쪽 표 목록. 쪽 밖은 빈 목록, 같은 쪽을 거듭 주면 한 번만 싣는다. 결과의 `doc_id`는 비워 둔다.
     pub fn tables(&mut self, pages: &[u32]) -> Result<DocTables, EngineError> {
         let mut seen: Vec<u32> = Vec::new();
         let mut result = Vec::new();
@@ -14,8 +194,53 @@ impl DocEngine {
                 continue;
             }
             seen.push(page);
-            result.push(PageTables { page, tables: Vec::new() });
+            result.push(PageTables { page, tables: page_items(&self.core, page) });
+        }
+        // 잠금: 보기 전용이면 모두 참 그대로. 고칠 수 있고 표가 하나라도 있을 때만 기준을 만든다(표 없는 쪽만 보는
+        // 동안에는 기준을 만들지 않는다). 기준을 못 만들면 이 문서는 보기 전용으로 바뀌고 모두 잠김이다.
+        if self.editability.editable && result.iter().any(|p| !p.tables.is_empty()) {
+            if let Ok(base) = self.ensure_base() {
+                let base: &PreserveBase = &base;
+                for item in result.iter_mut().flat_map(|p| p.tables.iter_mut()) {
+                    item.locked = self.picture_locked(base, &item.at);
+                }
+            }
         }
         Ok(DocTables { doc_id: String::new(), revision: self.revision, pages: result })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn table_ref_of_filters_items() {
+        let body = json!({"type":"table","secIdx":0,"paraIdx":3,"controlIdx":1});
+        assert_eq!(table_ref_of(&body), Some(TableRef { section: 0, para: 3, cell: vec![], control: 1 }));
+        // 머리말·꼬리말 표시, 다른 종류, 자리 번호 없음, 빈 칸 길은 뺀다.
+        let hf = json!({"type":"table","secIdx":0,"paraIdx":0,"controlIdx":0,"headerFooter":{"kind":"header","outerParaIdx":0,"outerControlIdx":0}});
+        assert_eq!(table_ref_of(&hf), None);
+        assert_eq!(table_ref_of(&json!({"type":"image","secIdx":0,"paraIdx":0,"controlIdx":0})), None);
+        assert_eq!(table_ref_of(&json!({"type":"table","secIdx":0})), None);
+        assert_eq!(table_ref_of(&json!({"type":"table","secIdx":0,"controlIdx":0,"parentParaIdx":1,"cellPath":[]})), None);
+        let nested = json!({"type":"table","secIdx":0,"controlIdx":2,"parentParaIdx":6,
+            "cellPath":[{"controlIndex":0,"cellIndex":1,"cellParaIndex":0}]});
+        let r = table_ref_of(&nested).unwrap();
+        assert_eq!((r.para, r.control, r.cell.len()), (6, 2, 1));
+    }
+
+    /// 보기 전용 문서는 표가 모두 잠김이고, 병합 기준을 만들지 않는다.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn view_only_marks_every_table_locked() {
+        use crate::protocol::{Editability, NotEditableReason};
+        use crate::testkit::{edit_fixture, EditFixture};
+        let mut e = DocEngine::open(&edit_fixture(EditFixture::Table)).unwrap();
+        e.editability = Editability { editable: false, reason: Some(NotEditableReason::NotPreservable) };
+        let r = e.tables(&[0]).unwrap();
+        assert_eq!(r.pages[0].tables.len(), 2);
+        assert!(r.pages[0].tables.iter().all(|t| t.locked));
     }
 }
