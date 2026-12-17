@@ -7,7 +7,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain};
 use bitgeul_core::preserve::{merge, project_rows, table_walk, verify, verify_units, PreserveOptions, TableMap};
 use bitgeul_core::protocol::{BorderKind, CellAt, CellRange, CellStep, EditCmd, PicRef, TableRef, TextPos};
-use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
+use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::DocumentCore;
 use std::io::{Cursor, Read};
 
@@ -386,4 +386,117 @@ fn projection_keeps_visible_rows() {
     cut.cells.retain(|c| c.row != 3);
     cut.rows -= 1;
     assert_ne!(project_rows(&cut), project_rows(&w[1]), "보이는 줄이 빠지면 다르다");
+}
+
+/// hwp: 표 단위는 R1에서 가져오지만, 손대지 않은 칸의 저장된 높이(파일 값)는 rhwp가 모형에 그대로 들고 있어 저장본에도
+/// 그대로 남는다(O 칸 높이를 일부러 내용과 맞지 않는 50으로 고친 문서). 다른 칸에 배경을 칠한 뒤 저장한다.
+#[test]
+fn hwp_untouched_cell_stored_height_kept() {
+    use bitgeul_core::preserve::records::{deflate, unit_slices};
+    use std::io::Write;
+    let o0 = table_fixture2(false);
+    let s = cfb_streams(&o0).unwrap();
+    let comp = compressed(&s).unwrap();
+    let mut sec = plain(&s, "/BodyText/Section0", comp).unwrap();
+    // 큰 표(문단 2) 첫 칸 머리의 높이(몸 18..22)를 282로.
+    let starts: Vec<usize> = {
+        let us = unit_slices(&sec).unwrap();
+        let mut at = 0;
+        us.iter().map(|u| { let a = at; at += u.len(); a }).collect()
+    };
+    let u2 = starts[2];
+    let recs = parse_recs(&sec[u2..]).unwrap();
+    let r = recs.iter().find(|x| x.tag == 72 && x.level == 2).unwrap();
+    let h0 = u32::from_le_bytes(sec[u2 + r.body + 20..u2 + r.body + 24].try_into().unwrap());
+    sec[u2 + r.body + 20..u2 + r.body + 24].copy_from_slice(&50u32.to_le_bytes());
+    let data = if comp { deflate(&sec) } else { sec.clone() };
+    let mut c = cfb::CompoundFile::open(Cursor::new(o0.clone())).unwrap();
+    c.create_stream("/BodyText/Section0").unwrap().write_all(&data).unwrap();
+    c.flush().unwrap();
+    let o = c.into_inner().into_inner();
+    let mut e = DocEngine::open(&o).unwrap();
+    if !e.editability().editable { e.force_editable_for_test(); }
+    e.ensure_base_for_test().unwrap();
+    let model_h = {
+        let p = &e.core_for_test().document().sections[0].paragraphs[2];
+        match &p.controls[0] { rhwp::model::control::Control::Table(t) => t.cells[0].height, _ => 0 }
+    };
+    apply(&mut e, &fill(main_t(), rg(1, 1, 1, 1), Some("#fff2cc")));
+    let out = saved(&mut e);
+    let got = out.as_ref().map(|out| {
+        let s = cfb_streams(out).unwrap();
+        let sx = plain(&s, "/BodyText/Section0", compressed(&s).unwrap()).unwrap();
+        let us = unit_slices(&sx).unwrap();
+        let rr = parse_recs(us[2]).unwrap();
+        let r = rr.iter().find(|x| x.tag == 72 && x.level == 2).unwrap();
+        u32::from_le_bytes(us[2][r.body + 20..r.body + 24].try_into().unwrap())
+    });
+    assert_ne!(h0, 50, "시험 전제: 원래 높이는 50이 아니다");
+    assert_eq!(model_h, 50, "rhwp가 연 모형도 파일 값");
+    assert_eq!(got.expect("저장"), 50, "손대지 않은 칸의 저장된 높이가 그대로");
+}
+
+// ---- 새 표(T7 전: rhwp를 바로 부른다) ----
+
+/// 문단 `para` 끝을 두 번 나눠(편집 지도가 아는 빈 문단 둘) 앞 빈 문단에 rhwp로 2×2 새 표를 만든다. rhwp가 표 아래에
+/// 빈 문단을 하나 더 두면 그것을 다음 빈 문단에 합쳐 문단 수를 편집 지도와 맞춘다. 새 표의 문단 번호를 돌려준다.
+fn new_table_raw(e: &mut DocEngine, para: u32) -> u32 {
+    let end = {
+        let p = &e.core_for_test().document().sections[0].paragraphs[para as usize];
+        p.text.chars().count() as u32
+    };
+    for k in 0..2 {
+        let at = TextPos { section: 0, para: para + k, offset: if k == 0 { end } else { 0 }, cell: Vec::new() };
+        e.apply(&[EditCmd::SplitParagraph { at }], 0).expect("나누기");
+    }
+    let c = e.core_mut_for_test();
+    let n0 = c.document().sections[0].paragraphs.len();
+    c.create_table_native(0, (para + 1) as usize, 0, 2, 2).expect("새 표");
+    let n1 = c.document().sections[0].paragraphs.len();
+    for _ in n0..n1 {
+        c.merge_paragraph_native(0, (para + 3) as usize).expect("빈 문단 합치기");
+    }
+    assert_eq!(c.document().sections[0].paragraphs.len(), n0, "문단 수를 편집 지도와 맞춤");
+    para + 1
+}
+
+/// 올-실선 테두리가 없는 문서(표 없는 hwpx)에 새 표: rhwp가 borderFill을 덧붙이고 새 칸 `subList`에 빈 연결 목록
+/// 참조를 쓴다. 저장되고 R1과 같다(조사 D2-2의 27건 꼴).
+#[test]
+fn hwpx_new_table_without_solid_border() {
+    let o = hwpx_fixture(1);
+    let mut e = DocEngine::open(&o).unwrap();
+    e.ensure_base_for_test().expect("기준");
+    let at = new_table_raw(&mut e, 0);
+    let r1 = r1_bytes(&e, true);
+    let (on, _) = border_fills(&entry(&o, HEADER));
+    assert!(border_fills(&entry(&r1, HEADER)).0 > on, "R1에 borderFill이 덧붙었다(시험 전제)");
+    let out = assert_saves(&mut e, true, "새 표");
+    let d = DocumentCore::from_bytes(&out).unwrap();
+    assert_eq!(table_walk(&d).len(), 1, "새 표 하나");
+    assert!(table_walk(&d)[0].path.starts_with(&format!("0:{at}.")));
+    assert!(border_fills(&entry(&out, HEADER)).0 > on, "쓰이는 borderFill이 들어감");
+}
+
+#[test]
+fn hwp_new_table_and_delete_save() {
+    // 새 표.
+    let mut e = DocEngine::open(&hwp_fixture(1)).unwrap();
+    e.ensure_base_for_test().expect("기준");
+    new_table_raw(&mut e, 0);
+    let out = assert_saves(&mut e, false, "새 표");
+    assert_eq!(table_walk(&DocumentCore::from_bytes(&out).unwrap()).len(), 1);
+    // 표 지우기(본문 표, 칸 안 표).
+    let mut e = engine(false);
+    let at = TextPos { section: 0, para: 4, offset: 0, cell: Vec::new() };
+    e.apply(&[EditCmd::InsertText { at, text: "나".into() }], 0).unwrap();
+    let c = e.core_mut_for_test();
+    let ci = c.document().sections[0].paragraphs[4]
+        .controls
+        .iter()
+        .position(|x| matches!(x, rhwp::model::control::Control::Table(_)))
+        .expect("끝 표");
+    c.delete_table_control_native(0, 4, ci).expect("표 지우기");
+    let out = assert_saves(&mut e, false, "표 지우기");
+    assert_eq!(table_walk(&DocumentCore::from_bytes(&out).unwrap()).len(), 3);
 }
