@@ -1,0 +1,122 @@
+// 표 격자 계산(순수 함수). 칸은 (줄, 칸) 격자 좌표로 가리키고, 합친 칸은 왼쪽 위 칸이 대표한다.
+// 쪽을 넘는 표는 쪽마다 칸 네모가 따로 오므로, 부르는 쪽이 쪽 조각들의 칸을 모아(`TableSession.grid`) 넘긴다.
+import type { CellAt, CellRange, TableCellBox } from '../protocol';
+
+export type Dir = 'left' | 'right' | 'up' | 'down';
+
+/** 격자 계산에 드는 것만. `TableItem`이 그대로 들어간다. */
+export interface Grid {
+  rows: number;
+  cols: number;
+  cells: TableCellBox[];
+}
+
+/** 세로 금 하나(쪽 px). line은 1..=cols(오른쪽 끝 금이 cols). */
+export interface Line {
+  line: number;
+  x: number;
+  top: number;
+  bottom: number;
+}
+
+const covers = (c: TableCellBox, row: number, col: number) =>
+  row >= c.row && row < c.row + c.rowSpan && col >= c.col && col < c.col + c.colSpan;
+
+/** 두 점을 양끝으로 하는 범위. */
+export function rangeOf(a: CellAt, b: CellAt): CellRange {
+  return { top: Math.min(a.row, b.row), left: Math.min(a.col, b.col), bottom: Math.max(a.row, b.row), right: Math.max(a.col, b.col) };
+}
+
+/** (row, col)을 덮는 칸(합친 칸이면 그 칸). 격자 밖이거나 칸 네모가 없으면 null. */
+export function cellAt(table: Grid, row: number, col: number): TableCellBox | null {
+  if (row < 0 || col < 0 || row >= table.rows || col >= table.cols) return null;
+  return table.cells.find((c) => covers(c, row, col)) ?? null;
+}
+
+/** 범위에 걸친 합친 칸을 모두 덮도록 넓힌다(한컴과 같다). 더 넓어지지 않을 때까지 되풀이한다. */
+export function expand(table: Grid, range: CellRange): CellRange {
+  const r = { ...range };
+  for (;;) {
+    let grew = false;
+    for (const c of table.cells) {
+      const bottom = c.row + c.rowSpan - 1;
+      const right = c.col + c.colSpan - 1;
+      if (c.row > r.bottom || bottom < r.top || c.col > r.right || right < r.left) continue;
+      if (c.row < r.top) (r.top = c.row), (grew = true);
+      if (c.col < r.left) (r.left = c.col), (grew = true);
+      if (bottom > r.bottom) (r.bottom = bottom), (grew = true);
+      if (right > r.right) (r.right = right), (grew = true);
+    }
+    if (!grew) return r;
+  }
+}
+
+function step(at: CellAt, dir: Dir): CellAt {
+  switch (dir) {
+    case 'up':
+      return { row: at.row - 1, col: at.col };
+    case 'down':
+      return { row: at.row + 1, col: at.col };
+    case 'left':
+      return { row: at.row, col: at.col - 1 };
+    case 'right':
+      return { row: at.row, col: at.col + 1 };
+  }
+}
+
+const inside = (t: Grid, at: CellAt) => at.row >= 0 && at.col >= 0 && at.row < t.rows && at.col < t.cols;
+
+/**
+ * 한 칸짜리 선택을 dir 쪽 이웃 칸으로 옮긴다. 범위의 그 쪽 가장자리 너머 칸(위·아래는 왼쪽 열, 왼쪽·오른쪽은 위 줄)이다.
+ * 표 끝이면 그대로(넓힌 범위) 돌려준다.
+ */
+export function move(table: Grid, range: CellRange, dir: Dir): CellRange {
+  const from: CellAt =
+    dir === 'up' ? { row: range.top - 1, col: range.left }
+    : dir === 'down' ? { row: range.bottom + 1, col: range.left }
+    : dir === 'left' ? { row: range.top, col: range.left - 1 }
+    : { row: range.top, col: range.right + 1 };
+  if (!inside(table, from)) return expand(table, range);
+  return expand(table, rangeOf(from, from));
+}
+
+/**
+ * 닻은 두고 끝을 dir 쪽으로 한 칸 옮긴다. 합친 칸 때문에 넓힌 범위가 그대로면 바뀔 때까지(또는 표 끝까지) 더 간다.
+ * 표 끝이면 끝과 범위를 그대로 돌려준다.
+ */
+export function extend(table: Grid, anchor: CellAt, end: CellAt, dir: Dir): { end: CellAt; range: CellRange } {
+  const now = expand(table, rangeOf(anchor, end));
+  let e = end;
+  for (;;) {
+    const next = step(e, dir);
+    if (!inside(table, next)) return { end, range: now };
+    e = next;
+    const r = expand(table, rangeOf(anchor, e));
+    if (r.top !== now.top || r.left !== now.left || r.bottom !== now.bottom || r.right !== now.right) return { end: e, range: r };
+  }
+}
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/**
+ * 세로 금(쪽 px). `col + colSpan`이 같은 칸들의 오른쪽 x(같은 줄이 아니면 가운뎃값)와 그 칸들의 위·아래 끝이다.
+ * 그 자리에서 끝나는 칸이 없으면(모두 합친 칸이 덮으면) 그 금은 없다. 왼쪽 끝 금은 넣지 않는다.
+ */
+export function lines(table: Grid): Line[] {
+  const out: Line[] = [];
+  for (let line = 1; line <= table.cols; line++) {
+    const cs = table.cells.filter((c) => c.col + c.colSpan === line);
+    if (cs.length === 0) continue;
+    out.push({
+      line,
+      x: median(cs.map((c) => c.x + c.w)),
+      top: Math.min(...cs.map((c) => c.y)),
+      bottom: Math.max(...cs.map((c) => c.y + c.h)),
+    });
+  }
+  return out;
+}
