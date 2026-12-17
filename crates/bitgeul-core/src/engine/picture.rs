@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
+use super::format;
 use super::journal::EditJournal;
 use super::picture_store::PictureStore;
 use super::DocEngine;
@@ -384,6 +385,34 @@ fn delete(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
     }
 }
 
+/// 본문 그림이면 그 최상위 문단의 저장 줄 끝(세로 자리 + 전진량, HWPUNIT). 칸 그림·줄 없는 문단은 `None`.
+fn body_end(core: &DocumentCore, r: &PicRef) -> Option<i32> {
+    if !r.cell.is_empty() {
+        return None;
+    }
+    format::seg_end(core.document().sections.get(r.section as usize)?.paragraphs.get(r.para as usize)?)
+}
+
+/// 본문 그림을 지운 뒤 뒤 문단들의 줄 세로 자리를 그 문단의 줄 끝이 바뀐 만큼 민다.
+///
+/// rhwp `delete_picture_control_native`(object_ops/picture.rs:1465)는 그 문단의 줄만 다시 재고
+/// (`reflow_paragraph_line_segs_after_control_delete`) 뒤 문단의 세로 자리(`recalculate_section_vpos`)는 다시 맞추지
+/// 않는다. 넣기·크기 바꾸기(`set_picture_properties_native`)는 맞추므로, 글자처럼 놓인 그림을 넣고 지우면 뒤 문단이
+/// 넣었을 때 자리에 남는다. 엔진 화면은 다시 조판해 문제가 없어 보이지만 저장 줄이 틀려, hwpx 보존 병합이 이 줄
+/// 배치를 O 단위에 끼우면 다시 연 문서가 쪽이 늘었다(M3c 결함: `PageCount { preserved: 2, r1: 1 }`).
+/// 미는 셈은 모양 명령 창(`format::carry_vpos`, rhwp `recalculate_section_vpos`의 이어 밀기)과 같다.
+fn shift_after_delete(core: &mut DocumentCore, r: &PicRef, end_before: Option<i32>) -> Result<(), EngineError> {
+    let (Some(before), Some(after)) = (end_before, body_end(core, r)) else { return Ok(()) };
+    let delta = after.saturating_sub(before);
+    if delta == 0 {
+        return Ok(());
+    }
+    let Some(sec) = core.document_mut().sections.get_mut(r.section as usize) else { return Ok(()) };
+    let Some(rest) = sec.paragraphs.get_mut(r.para as usize + 1..) else { return Ok(()) };
+    format::carry_vpos(rest, after, Some(before), delta);
+    core.refresh_section_native(r.section as usize).map_err(rhwp_err("그림 지우기: 구역 다시 맞추기"))
+}
+
 /// 배치 바꾸기 속성(계획 "배치 표"). `from`이 글자처럼이고 `to`가 떠 있는 배치면 지금 쪽 위 자리를 오프셋으로 준다
 /// (본문: 쪽 기준, 쪽 개체 목록 네모 x·y px × 75. 칸: 기준은 그대로, 오프셋 0). 오프셋을 준 값을 돌려준다.
 fn placement_props(
@@ -494,7 +523,11 @@ pub(crate) fn exec_cmd(
             resolve(core, target)?;
             let caret = anchor_of(core, target);
             let (frag, marks) = capture(core, target.section, target.para)?;
-            if let Err(e) = touch(core, journal, target.section, target.para).and_then(|()| delete(core, target)) {
+            let end_before = body_end(core, target);
+            if let Err(e) = touch(core, journal, target.section, target.para)
+                .and_then(|()| delete(core, target))
+                .and_then(|()| shift_after_delete(core, target, end_before))
+            {
                 core.discard_delete_fragment_native(frag);
                 return Err(e);
             }

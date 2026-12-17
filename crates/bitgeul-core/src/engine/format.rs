@@ -653,14 +653,14 @@ fn seg_advance(ls: &LineSeg) -> i32 {
     height.saturating_add(ls.line_spacing)
 }
 
-fn seg_end(p: &Paragraph) -> Option<i32> {
+pub(super) fn seg_end(p: &Paragraph) -> Option<i32> {
     p.line_segs.last().map(|ls| ls.vertical_pos.saturating_add(seg_advance(ls)))
 }
 
 /// rhwp `recalculate_section_vpos`가 대상도 대상 바로 뒤도 아닌 문단에 하는 일(리셋 감지, 줄 없는 문단 건너뛰기,
 /// 여러 쪽 문단의 첫 쪽만 밀기)을 `paras`에 이어 한다. 들어오는 상태는 바로 앞 줄 있는 문단을 처리한 뒤의 값이다:
 /// `next_vpos`(밀린 뒤 끝), `orig_prev_end`(밀리기 전 끝), `prev_delta`(그 문단의 꼬리 이동량).
-fn carry_vpos(paras: &mut [Paragraph], mut next_vpos: i32, mut orig_prev_end: Option<i32>, mut prev_delta: i32) {
+pub(super) fn carry_vpos(paras: &mut [Paragraph], mut next_vpos: i32, mut orig_prev_end: Option<i32>, mut prev_delta: i32) {
     let mut skipped_unlined = false;
     for p in paras {
         if prev_delta == 0 && !skipped_unlined && orig_prev_end == Some(next_vpos) {

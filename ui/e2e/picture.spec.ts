@@ -232,16 +232,19 @@ for (const ext of ['hwp', 'hwpx']) {
     expect((await savedState(page, request, s)).pictures).toHaveLength(4);
   });
 
-  // 제품 결함(M3c): hwpx에서 방금 넣은 그림을 지우면(문서가 받은 파일과 같아진 상태) 자동 저장이 `VERIFY_FAILED`(쪽 수 preserved 2, r1 1)로
-  // 거절돼 알약이 "문제"에 머문다. 지운 뒤 0.25초 넘게 가만히 있으면 재현된다(되돌리면 다음 저장은 통과). 고쳐질 때까지 hwpx는 fixme.
-  const deleteNew = ext === 'hwpx' ? test.fixme : test;
-  deleteNew(`${ext}: delete removes a new picture and undo brings it back`, async ({ page, request, theme }) => {
+  // 지운 뒤 자동 저장도 통과해야 한다: hwpx에서 방금 넣은 그림을 지우면 자동 저장이 `VERIFY_FAILED`(쪽 수 preserved 2, r1 1)로
+  // 거절되던 결함(M3c)은 고쳤다 — rhwp 그림 지우기가 뒤 문단의 줄 세로 자리를 되밀지 않던 것을 엔진이 민다
+  // (핵심부 시험 `picture_edit::insert_then_delete_new_picture_saves_like_original`).
+  test(`${ext}: delete removes a new picture and undo brings it back`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, ext, 'pic-delete');
     const made = await dropNew(page, request, s, png(120, 90));
     await expect(frame(page)).toBeVisible();
     await page.keyboard.press('Delete');
     await expect.poll(async () => (await list(request, s)).length).toBe(3);
     await expect(frame(page)).toHaveCount(0);
+    // 지운 문서(받은 파일과 같은 내용)도 자동 저장이 통과한다(알약이 "문제"에 머물지 않는다).
+    // 다시 열어 보기는 장면 끝에서 한다(`savedState`가 문서를 다시 열면 이 장면의 문서가 닫힌다).
+    await expect(pillState(page)).toHaveText('저장됨');
     await editBox(page).focus();
     await page.keyboard.press('Control+z');
     await expect.poll(async () => (await list(request, s)).length).toBe(4);
