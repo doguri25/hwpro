@@ -1,0 +1,458 @@
+// 표 고치기(M3e): 표 도구로 줄·칸 넣기·지우기, 칸 끌어 고르기와 합치기(M)·나누기(S, /나누기 2x1), 세로 금 끌기와 되돌리기,
+// 배경·테두리, /표 3x4(본문·칸 안), /표지우기와 되돌리기, 한컴 글쇠, 칸 안 표, 잠긴 표, 되돌리기·다시 하기 뒤 저장. hwp·hwpx 둘 다.
+// 시험 문서 tables.*(testkit `table_fixture2`): 문단 0 = 구역 첫 문단 2×2 표("첫rc"), 문단 1 "표 앞 문단",
+// 문단 2 = 4×4 큰 표("칸rc", 세로 합친 칸 (1,0)–(2,0), 가로 합친 칸 (0,2)–(0,3), 칸 (3,3) 안에 2×2 표 "안rc"), 문단 3 "표 뒤 문단",
+// 문단 4 = 2×2 끝 표("끝rc"). tables-locked.*(`locked_table_fixture`): 문단 3 = 잠긴 2×2 표("잠rc"), 문단 5 = 열린 2×2 표("열rc").
+// 확인은 핵심부의 표 목록(doc_tables)과 화면(도구·덧그림·알림), 저장된 파일을 다시 연 표 목록으로 한다.
+import type { APIRequestContext, Page } from '@playwright/test';
+import {
+  clickGlyph,
+  docIdByName,
+  docTablesAll,
+  editBox,
+  expect,
+  notice,
+  openForEdit,
+  pagePoint,
+  paperSvg,
+  paperText,
+  pillState,
+  reopenTables,
+  test,
+  workCopy,
+  type TableCellEntry,
+  type TableEntry,
+} from './fixtures';
+
+const LOCKED_LINE = '이 표는 원본 서식을 지키려고 잠겨 있습니다.';
+const LOCKED_EDIT = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
+
+const tool = (page: Page) => page.getByRole('toolbar', { name: '표 도구' });
+const toolBtn = (page: Page, name: string) => tool(page).getByRole('button', { name, exact: true });
+const bar = (page: Page) => page.getByLabel('입력 막대');
+const live = (page: Page) => page.getByTestId('table-live');
+const cellSel = (page: Page) => page.getByTestId('table-cell-sel');
+
+interface Scene {
+  path: string;
+  docId: string;
+}
+
+async function setup(page: Page, request: APIRequestContext, theme: 'aurora' | 'holo', file: string, scene: string): Promise<Scene> {
+  const path = await workCopy(request, file, scene);
+  await openForEdit(page, theme, path);
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return { path, docId: await docIdByName(request, name) };
+}
+
+const all = async (request: APIRequestContext, s: Scene) => (await docTablesAll(request, s.docId)).tables;
+const revision = async (request: APIRequestContext, s: Scene) => (await docTablesAll(request, s.docId)).revision;
+
+/** 본문 문단 `para`의 표(쪽 넘는 표면 첫 조각). */
+function bodyTable(list: TableEntry[], para: number): TableEntry {
+  const t = list.find((x) => x.at.para === para && x.at.cell.length === 0);
+  if (!t) throw new Error(`문단 ${para}에 본문 표가 없다`);
+  return t;
+}
+/** 칸 안 표(첫 것). */
+function innerTable(list: TableEntry[]): TableEntry {
+  const t = list.find((x) => x.depth > 0);
+  if (!t) throw new Error('칸 안 표가 없다');
+  return t;
+}
+function cellOf(t: TableEntry, row: number, col: number): TableCellEntry {
+  const c = t.cells.find((x) => x.row <= row && row < x.row + x.rowSpan && x.col <= col && col < x.col + x.colSpan);
+  if (!c) throw new Error(`칸 (${row},${col})이 없다`);
+  return c;
+}
+/** 표 모양(줄·칸 수와 칸 격자). 다시 연 문서와 견준다. */
+const shape = (t: TableEntry) => ({
+  rows: t.rows,
+  cols: t.cols,
+  cells: t.cells.map((c) => [c.row, c.col, c.rowSpan, c.colSpan, Math.round(c.w)]),
+});
+
+/** 칸 (row, col) 가운데의 화면 점. */
+async function cellPoint(page: Page, t: TableEntry, row: number, col: number): Promise<{ x: number; y: number }> {
+  const c = cellOf(t, row, col);
+  return pagePoint(page, { x: c.x + c.w / 2, y: c.y + c.h / 2 }, t.page);
+}
+
+/** 칸을 눌러 커서를 둔다. 표 도구가 뜰 때까지(표 목록이 아직 안 왔으면 다시 누른다). */
+async function clickCell(page: Page, t: TableEntry, row: number, col: number): Promise<void> {
+  const p = await cellPoint(page, t, row, col);
+  await expect(async () => {
+    await page.mouse.click(p.x, p.y);
+    await expect(tool(page)).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+}
+
+/** 칸에서 칸으로 끌어 칸 선택을 만든다. */
+async function dragCells(page: Page, t: TableEntry, from: [number, number], to: [number, number]): Promise<void> {
+  const a = await cellPoint(page, t, from[0], from[1]);
+  const b = await cellPoint(page, t, to[0], to[1]);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
+  await page.mouse.move(b.x, b.y, { steps: 4 });
+  await page.mouse.up();
+}
+
+/** 입력 막대 명령 하나. */
+async function barCmd(page: Page, text: string): Promise<void> {
+  await bar(page).fill(text);
+  await bar(page).press('Enter');
+}
+
+/** `act`를 하고 문서 수정 번호가 오를 때까지 기다린다(같은 알림 글이 이어질 때 앞 것과 가르려고). */
+async function changes(request: APIRequestContext, s: Scene, act: () => Promise<void>): Promise<void> {
+  const before = await revision(request, s);
+  await act();
+  await expect.poll(() => revision(request, s)).toBeGreaterThan(before);
+}
+
+/** 쪽 그림에 이 색(#rrggbb)이 쓰였는가(칸 배경). */
+const paintsColor = (page: Page, hex: string) =>
+  paperSvg(page).evaluate((svg, h) => svg.outerHTML.toLowerCase().includes(h.toLowerCase()), hex);
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: context tool: insert/delete rows and cols`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-tool-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    expect([(await main()).rows, (await main()).cols]).toEqual([4, 4]);
+    // 칸 (0,1)에 커서를 두면 커서 도구가 뜬다.
+    await clickCell(page, await main(), 0, 1);
+    await expect(toolBtn(page, '줄 넣기')).toBeVisible();
+    await expect(toolBtn(page, '합치기')).toHaveCount(0);
+    await toolBtn(page, '줄 넣기').click();
+    await expect.poll(async () => (await main()).rows).toBe(5);
+    await expect(notice(page)).toHaveText('줄 넣음');
+    // 초점은 편집면에 남는다(도구는 초점을 가져가지 않는다).
+    await expect(editBox(page)).toBeFocused();
+    await clickCell(page, await main(), 0, 1);
+    await toolBtn(page, '칸 넣기').click();
+    await expect.poll(async () => (await main()).cols).toBe(5);
+    await expect(notice(page)).toHaveText('칸 넣음');
+    // 칸 넣기로 놓일 자리보다 넓어지면 모든 칸을 줄여 자리 안에 둔다.
+    const wide = await main();
+    expect(wide.w).toBeLessThanOrEqual(wide.placeW + 1);
+    await clickCell(page, await main(), 0, 1);
+    await toolBtn(page, '줄 지우기').click();
+    await expect.poll(async () => (await main()).rows).toBe(4);
+    await expect(notice(page)).toHaveText('줄 지움');
+    await clickCell(page, await main(), 0, 1);
+    await toolBtn(page, '칸 지우기').click();
+    await expect.poll(async () => (await main()).cols).toBe(4);
+    await expect(notice(page)).toHaveText('칸 지움');
+    // 저장되고 다시 열어도 같은 표다.
+    const now = shape(await main());
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
+  });
+
+  test(`${ext}: drag cells, merge (M) and split (S, /나누기 2x1)`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-merge-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    await clickCell(page, await main(), 1, 1);
+    await dragCells(page, await main(), [1, 1], [2, 2]);
+    await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
+    await expect(cellSel(page)).toHaveCount(1);
+    // 칸 선택 도구: 합치기가 켜져 있다.
+    await expect(toolBtn(page, '합치기')).toBeVisible();
+    await expect(toolBtn(page, '합치기')).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(editBox(page)).toBeFocused();
+    await page.keyboard.press('m');
+    await expect.poll(async () => {
+      const c = cellOf(await main(), 1, 1);
+      return [c.row, c.col, c.rowSpan, c.colSpan];
+    }).toEqual([1, 1, 2, 2]);
+    await expect(notice(page)).toHaveText('칸 4개 합침');
+    // 합친 칸 글은 왼쪽 위 칸 끝에 줄 우선으로 모인다.
+    expect(await paperText(page)).toContain('칸11칸12칸21칸22');
+    // 결과 칸 선택은 합친 칸 하나다. S는 합침을 푼다.
+    await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
+    await page.keyboard.press('s');
+    await expect.poll(async () => cellOf(await main(), 1, 1).rowSpan).toBe(1);
+    await expect(notice(page)).toHaveText('칸 나눔');
+    expect((await main()).cells.filter((c) => c.row >= 1 && c.row <= 2 && c.col >= 1 && c.col <= 2)).toHaveLength(4);
+    // 합치지 않은 칸 하나를 고르고 S면 입력 막대에 `/나누기 `가 열린다.
+    await page.keyboard.press('Escape');
+    await expect(cellSel(page)).toHaveCount(0);
+    await clickCell(page, await main(), 0, 1);
+    await page.keyboard.press('F5');
+    await expect(cellSel(page)).toHaveCount(1);
+    await page.keyboard.press('s');
+    await expect(bar(page)).toBeFocused();
+    await expect(bar(page)).toHaveValue('/나누기 ');
+    await bar(page).fill('/나누기 2x1');
+    await bar(page).press('Enter');
+    await expect.poll(async () => (await main()).rows).toBe(5);
+    await expect(notice(page)).toHaveText('칸 나눔');
+    const now = shape(await main());
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
+  });
+
+  test(`${ext}: drag column line, undo once`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-line-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    const before = await main();
+    const c00 = cellOf(before, 0, 0);
+    const c01 = cellOf(before, 0, 1);
+    // 금 1(칸 0과 칸 1 사이)의 화면 점.
+    const at = await pagePoint(page, { x: c00.x + c00.w, y: c00.y + c00.h / 2 }, before.page);
+    const k = (await pagePoint(page, { x: 100, y: 0 })).x - (await pagePoint(page, { x: 0, y: 0 })).x;
+    await expect(page.getByTestId('table-line-handle').first()).toBeAttached();
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 15, at.y, { steps: 3 });
+    await page.mouse.move(at.x + 30, at.y, { steps: 3 });
+    // 끄는 동안 미리 보기 선과 새 너비 딱지(mm).
+    await expect(page.getByTestId('table-line-preview').first()).toBeVisible();
+    await expect(page.getByTestId('table-line-label')).toContainText('mm');
+    await page.mouse.up();
+    await expect(notice(page)).toHaveText('칸 너비 바꿈');
+    const dx = 30 / (k / 100);
+    await expect.poll(async () => Math.round(cellOf(await main(), 0, 0).w)).toBe(Math.round(c00.w + dx));
+    const after = await main();
+    // 이웃 칸만 줄고 표 너비와 다른 칸은 그대로다.
+    expect(cellOf(after, 0, 1).w).toBeCloseTo(c01.w - dx, 0);
+    expect(after.w).toBeCloseTo(before.w, 0);
+    expect(cellOf(after, 3, 3).w).toBeCloseTo(cellOf(before, 3, 3).w, 1);
+    // 되돌리기 한 번이면 처음 너비.
+    await editBox(page).focus();
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => Math.round(cellOf(await main(), 0, 0).w)).toBe(Math.round(c00.w));
+    expect(shape(await main())).toEqual(shape(before));
+  });
+
+  test(`${ext}: background swatch and border all/outside/none`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-paint-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    expect(await paintsColor(page, '#fff2cc')).toBe(false);
+    await clickCell(page, await main(), 1, 1);
+    await toolBtn(page, '배경').click();
+    await expect(toolBtn(page, '노랑')).toBeVisible();
+    await expect(toolBtn(page, '돌아가기')).toBeVisible();
+    await changes(request, s, () => toolBtn(page, '노랑').click());
+    await expect(notice(page)).toHaveText('배경 바꿈');
+    await expect.poll(() => paintsColor(page, '#fff2cc')).toBe(true);
+    // 배경 없애기.
+    await clickCell(page, await main(), 1, 1);
+    await toolBtn(page, '배경').click();
+    await changes(request, s, () => toolBtn(page, '없음').click());
+    await expect.poll(() => paintsColor(page, '#fff2cc')).toBe(false);
+    // 칸 선택에 테두리 셋.
+    await dragCells(page, await main(), [1, 1], [2, 2]);
+    await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
+    for (const name of ['모든 선', '바깥 선', '선 없음']) {
+      await toolBtn(page, '테두리').click();
+      await changes(request, s, () => toolBtn(page, name).click());
+      await expect(notice(page)).toHaveText('테두리 바꿈');
+    }
+    // 표 모양(줄·칸·너비)은 그대로이고, 저장해 다시 열어도 같다.
+    const now = shape(await main());
+    expect([now.rows, now.cols]).toEqual([4, 4]);
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
+  });
+
+  test(`${ext}: /표 3x4 in body and in cell`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-create-${ext}`);
+    const before = await all(request, s);
+    const tops = (l: TableEntry[]) => l.filter((t) => t.depth === 0);
+    // 본문: "표 앞 문단"(문단 1) 끝에 커서.
+    await clickGlyph(page, '앞');
+    await page.keyboard.press('End');
+    await barCmd(page, '/표 3x4');
+    await expect(notice(page)).toHaveText('표 넣음');
+    await expect.poll(async () => tops(await all(request, s)).length).toBe(tops(before).length + 1);
+    const made = tops(await all(request, s)).find((t) => t.rows === 3 && t.cols === 4);
+    expect(made, '새 3×4 표').toBeTruthy();
+    // 새 표는 놓일 자리에서 566HU(약 7.5px)를 뺀 너비다.
+    expect(made!.w).toBeLessThan(made!.placeW);
+    expect(made!.w).toBeGreaterThan(made!.placeW - 20);
+    // 칸 안: 큰 표 칸 (0,0)에 커서를 두고 /표 2x3.
+    const big = (await all(request, s)).find((t) => t.depth === 0 && t.rows === 4 && t.cols === 4 && t.cells.some((c) => c.rowSpan === 2))!;
+    await clickCell(page, big, 0, 0);
+    await barCmd(page, '/표 2x3');
+    await expect(notice(page)).toHaveText('표 넣음');
+    await expect.poll(async () => (await all(request, s)).filter((t) => t.depth === 1 && t.rows === 2 && t.cols === 3).length).toBe(1);
+    const inner = (await all(request, s)).find((t) => t.depth === 1 && t.rows === 2 && t.cols === 3)!;
+    expect(inner.at.cell.length).toBe(1);
+    // 표 크기 밖은 글귀로 알리고 문서는 그대로.
+    const rev = await revision(request, s);
+    await barCmd(page, '/표 0x4');
+    await expect(notice(page)).toHaveText(/표/);
+    await page.waitForTimeout(300);
+    expect(await revision(request, s)).toBe(rev);
+    const shapes = (await all(request, s)).map(shape);
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect((await reopenTables(request, s.path)).map(shape)).toEqual(shapes);
+  });
+
+  test(`${ext}: /표지우기 and undo`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-delete-${ext}`);
+    const before = await all(request, s);
+    await clickCell(page, bodyTable(before, 4), 0, 0);
+    await barCmd(page, '/표지우기');
+    await expect(notice(page)).toHaveText('표 지움');
+    await expect.poll(async () => (await all(request, s)).length).toBe(before.length - 1);
+    expect((await all(request, s)).some((t) => t.at.para === 4 && t.depth === 0)).toBe(false);
+    expect(await paperText(page)).not.toContain('끝00');
+    // 지운 문서도 저장된다.
+    await expect(pillState(page)).toHaveText('저장됨');
+    await editBox(page).focus();
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await all(request, s)).length).toBe(before.length);
+    expect(shape(bodyTable(await all(request, s), 4))).toEqual(shape(bodyTable(before, 4)));
+    expect(await paperText(page)).toContain('끝00');
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect((await reopenTables(request, s.path)).map(shape)).toEqual(before.map(shape));
+  });
+
+  test(`${ext}: hancom keys: tab, shift+tab, ctrl+enter, f5 + shift+arrow, delete, alt+insert`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-keys-${ext}`);
+    const last = () => all(request, s).then((l) => bodyTable(l, 4));
+    await clickCell(page, await last(), 0, 0);
+    // Tab: 다음 칸 첫 자리. Shift+Tab: 앞 칸.
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('A');
+    await expect.poll(() => paperText(page)).toContain('A끝01');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.type('B');
+    await expect.poll(() => paperText(page)).toContain('B끝00');
+    // 칸 안 Tab은 탭 글자를 넣지 않는다.
+    expect(await paperText(page)).not.toContain('\t');
+    // F5: 지금 칸 고르기. Shift+→: 넓히기. Delete: 고른 칸 글 지우기(선택은 그대로).
+    await page.keyboard.press('F5');
+    await expect(live(page)).toHaveText('칸 1줄 1칸 고름');
+    await page.keyboard.press('Shift+ArrowRight');
+    await expect(live(page)).toHaveText('칸 1줄 2칸 고름');
+    await page.keyboard.press('Delete');
+    await expect.poll(() => paperText(page)).not.toContain('끝01');
+    expect(await paperText(page)).not.toContain('끝00');
+    expect(await paperText(page)).toContain('끝10');
+    await expect(cellSel(page)).toHaveCount(1);
+    // Esc: 선택을 풀고 커서는 닻 칸.
+    await page.keyboard.press('Escape');
+    await expect(live(page)).toHaveText('칸 고르기 풀림');
+    await expect(cellSel(page)).toHaveCount(0);
+    // 닻 칸 (0,0)에서 Tab 셋이면 마지막 칸, 한 번 더면 아래에 줄을 넣는다.
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Tab');
+    await page.keyboard.type('C');
+    await expect.poll(() => paperText(page)).toContain('C끝11');
+    await page.keyboard.press('Tab');
+    await expect.poll(async () => (await last()).rows).toBe(3);
+    // Ctrl+Enter: 아래에 줄 넣기.
+    await page.keyboard.press('Control+Enter');
+    await expect.poll(async () => (await last()).rows).toBe(4);
+    // Alt+Insert: 넣기 목록만 든 명령 막대.
+    await page.keyboard.press('Alt+Insert');
+    const listBox = page.getByTestId('command-list');
+    await expect(listBox).toBeVisible();
+    await expect(listBox.getByRole('option')).toHaveCount(4);
+    await expect(listBox.getByRole('option').first()).toContainText('줄위');
+    await page.keyboard.press('Escape');
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(shape(bodyTable(await reopenTables(request, s.path), 4))).toMatchObject({ rows: 4, cols: 2 });
+  });
+
+  test(`${ext}: nested table ops`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-nested-${ext}`);
+    const before = await all(request, s);
+    const inner = () => all(request, s).then(innerTable);
+    const outer = () => all(request, s).then((l) => bodyTable(l, 2));
+    expect([(await inner()).rows, (await inner()).cols, (await inner()).depth]).toEqual([2, 2, 1]);
+    await clickCell(page, await inner(), 0, 0);
+    await toolBtn(page, '줄 넣기').click();
+    await expect.poll(async () => (await inner()).rows).toBe(3);
+    // 안쪽 표 줄 넣기는 바깥 표 격자를 바꾸지 않는다.
+    expect((await outer()).cells.map((c) => [c.row, c.col, c.rowSpan, c.colSpan])).toEqual(
+      bodyTable(before, 2).cells.map((c) => [c.row, c.col, c.rowSpan, c.colSpan]),
+    );
+    await clickCell(page, await inner(), 0, 0);
+    await toolBtn(page, '칸 넣기').click();
+    await expect.poll(async () => (await inner()).cols).toBe(3);
+    // 안쪽 표는 바깥 칸 자리 안에 머문다.
+    expect((await inner()).w).toBeLessThanOrEqual((await inner()).placeW + 1);
+    // 안쪽 표 칸 끌어 고르고 합치기.
+    await dragCells(page, await inner(), [0, 0], [1, 1]);
+    await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
+    await page.keyboard.press('m');
+    await expect.poll(async () => cellOf(await inner(), 0, 0).rowSpan).toBe(2);
+    // 바깥 표 줄 넣기는 안쪽 표 자리(칸 번호)를 밀어낸다. 화면은 새 목록으로 안쪽 표를 다시 찾는다.
+    await page.keyboard.press('Escape');
+    await clickCell(page, await outer(), 0, 1);
+    await toolBtn(page, '줄 넣기').click();
+    await expect.poll(async () => (await outer()).rows).toBe(5);
+    expect((await inner()).at.cell[0].cell).not.toBe(innerTable(before).at.cell[0].cell);
+    // 되돌리기 넷이면 처음 표들.
+    await editBox(page).focus();
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await all(request, s)).map(shape)).toEqual(before.map(shape));
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect((await reopenTables(request, s.path)).map(shape)).toEqual(before.map(shape));
+  });
+
+  test(`${ext}: locked table shows lock line and refuses`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables-locked.${ext}`, `tbl-locked-${ext}`);
+    const locked = () => all(request, s).then((l) => bodyTable(l, 3));
+    const open = () => all(request, s).then((l) => bodyTable(l, 5));
+    expect((await locked()).locked).toBe(true);
+    expect((await open()).locked).toBe(false);
+    // 잠긴 표: 도구는 자물쇠 한 줄뿐, 금 손잡이도 없다.
+    await clickCell(page, await locked(), 0, 0);
+    await expect(toolBtn(page, LOCKED_LINE)).toBeVisible();
+    await expect(toolBtn(page, '줄 넣기')).toHaveCount(0);
+    const lt = await locked();
+    const lineAt = await pagePoint(page, { x: cellOf(lt, 0, 0).x + cellOf(lt, 0, 0).w, y: cellOf(lt, 0, 0).y + 2 }, lt.page);
+    const handleHit = await page.evaluate(
+      (p) => document.elementsFromPoint(p.x, p.y).some((e) => e.getAttribute('data-testid') === 'table-line-handle'),
+      lineAt,
+    );
+    expect(handleHit).toBe(false);
+    // 막대 명령은 잠김 알림으로 거절되고 표는 그대로.
+    const rev = await revision(request, s);
+    await barCmd(page, '/줄아래');
+    await expect(notice(page)).toHaveText(LOCKED_EDIT);
+    expect((await locked()).rows).toBe(2);
+    expect(await revision(request, s)).toBe(rev);
+    // 열린 표는 고쳐진다.
+    await clickCell(page, await open(), 0, 0);
+    await toolBtn(page, '줄 넣기').click();
+    await expect.poll(async () => (await open()).rows).toBe(3);
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(bodyTable(await reopenTables(request, s.path), 5).rows).toBe(3);
+  });
+
+  test(`${ext}: undo/redo chain then save and reopen shows same table`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-chain-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    const start = await all(request, s);
+    // 줄 넣기(조각) → 새 칸에 글 → 배경(사본) → 글.
+    await clickCell(page, await main(), 0, 1);
+    await toolBtn(page, '줄 넣기').click();
+    await expect.poll(async () => (await main()).rows).toBe(5);
+    await page.keyboard.type('Q');
+    await expect.poll(() => paperText(page)).toContain('Q');
+    await changes(request, s, () => barCmd(page, '/배경 노랑'));
+    await expect.poll(() => paintsColor(page, '#fff2cc')).toBe(true);
+    await editBox(page).focus();
+    await page.keyboard.type('R');
+    await expect.poll(() => paperText(page)).toContain('QR');
+    const done = await all(request, s);
+    // 되돌리기 넷 → 처음. 다시 하기 넷 → 다 한 모양. 되돌리기 넷 → 처음.
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await all(request, s)).map(shape)).toEqual(start.map(shape));
+    await expect.poll(() => paperText(page)).not.toContain('Q');
+    expect(await paintsColor(page, '#fff2cc')).toBe(false);
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Control+Shift+z');
+    await expect.poll(async () => (await all(request, s)).map(shape)).toEqual(done.map(shape));
+    await expect.poll(() => paperText(page)).toContain('QR');
+    await expect.poll(() => paintsColor(page, '#fff2cc')).toBe(true);
+    // 다시 한 모양을 저장해 다시 열면 같은 표.
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect((await reopenTables(request, s.path)).map(shape)).toEqual(done.map(shape));
+  });
+}
