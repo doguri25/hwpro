@@ -119,7 +119,7 @@ pub(crate) fn common_line(doc: &DocInfo, table: &Table) -> Side {
 /// 범위와 겹치는 칸(줄 우선 모형 차례).
 fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl Iterator<Item = &'a GridCell> + 'a {
     cells.iter().filter(move |g| {
-        let (r1, c1) = (g.row + g.row_span - 1, g.col + g.col_span - 1);
+        let (r1, c1) = (g.row.saturating_add(g.row_span).saturating_sub(1), g.col.saturating_add(g.col_span).saturating_sub(1));
         g.row <= r.bottom && r.top <= r1 && g.col <= r.right && r.left <= c1
     })
 }
@@ -188,7 +188,7 @@ fn wanted(kind: BorderKind, line: Side, g: &GridCell, r: &CellRange) -> [Option<
         BorderKind::All => [Some(line); 4],
         BorderKind::None => [Some(Side::NONE); 4],
         BorderKind::Outside => {
-            let (r1, c1) = (g.row + g.row_span - 1, g.col + g.col_span - 1);
+            let (r1, c1) = (g.row.saturating_add(g.row_span).saturating_sub(1), g.col.saturating_add(g.col_span).saturating_sub(1));
             let edge = [g.col <= r.left, c1 >= r.right, g.row <= r.top, r1 >= r.bottom];
             edge.map(|e| e.then_some(line))
         }

@@ -97,10 +97,10 @@ fn create_size_checked() {
     for (r, c) in [(0, 3), (201, 1), (3, 21), (3, 0)] {
         assert_eq!(err_code(&mut e, &[create(r, c)]), ErrorCode::TableSize, "{r}x{c}");
     }
-    // 크기가 맞는 것은 이 Task에서는 자리에서 BAD_ARGS("아직").
+    // 크기가 맞는 것은 만들어진다(M3e T7. T2 때는 자리에서 BAD_ARGS "아직"이었다).
     for (r, c) in [(1, 1), (200, 20)] {
-        let err = e.apply(&[create(r, c)], 0).expect_err("아직");
-        assert_eq!((err.code, err.detail.as_str()), (ErrorCode::BadArgs, "아직"), "{r}x{c}");
+        let mut e = DocEngine::open(&edit_fixture(EditFixture::Table)).unwrap();
+        e.apply(&[create(r, c)], 0).unwrap_or_else(|err| panic!("{r}x{c}: {err:?}"));
     }
 }
 
