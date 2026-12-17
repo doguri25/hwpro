@@ -10,6 +10,10 @@ import { PictureSession } from '../picture/pictureSession.svelte';
 import PictureLayer from '../picture/PictureLayer.svelte';
 import { insertAndSelect } from '../picture/pictureRoutes';
 import { HANDLE_IDS, TOOL_ITEM_TEXT, TOOL_LABEL, handleLabel } from '../picture/pictureText';
+import { cellAt } from '../table/grid';
+import type { TableIntent } from '../table/tableKeys';
+import { tableKey, type TableHost } from '../table/tableRoutes';
+import { TableSession } from '../table/tableSession.svelte';
 
 const places: PagePlace[] = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
 let cleanup: (() => void)[] = [];
@@ -511,5 +515,94 @@ describe('EditSurface pictures', () => {
     expect(ins[0]).toMatchObject({ kind: 'InsertPicture', at: pos(0, 0) });
     await refresh();
     expect(pictures.selected?.at).toEqual({ section: 0, para: 0, cell: [], control: 0 });
+  });
+});
+
+describe('EditSurface tables', () => {
+  const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
+  function pointer(target: EventTarget, type: string, x: number, y: number) {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+  }
+
+  async function setupTable() {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addTableSample('t.hwp').docId;
+    const editor = new EditorSession(fake, id, () => {});
+    const tables = new TableSession(fake, id);
+    tables.want([0], editor.revision);
+    await wait();
+    const t = tables.items.get(0)![0];
+    const box = (r: number, c: number) => cellAt(tables.grid(t.at)!, r, c)!;
+    await editor.caretAt(box(1, 1).start);
+    const said: string[] = [];
+    const host: TableHost = { editor, tables, say: (m) => said.push(m), rejected: () => {} };
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const comp = mount(EditSurface, {
+      target: scroller,
+      props: { editor, backend: fake, docId: id, places, scroller, isMac: false, tables, ontablekey: (it: TableIntent) => tableKey(host, it) },
+    });
+    flushSync();
+    cleanup.push(() => void unmount(comp), () => editor.dispose());
+    const ta = scroller.querySelector('textarea')!;
+    const edits = () => fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+    return { fake, editor, tables, t, box, scroller, ta, edits };
+  }
+
+  test('tab moves to next cell instead of typing a tab', async () => {
+    const { editor, box, ta, edits } = await setupTable();
+    const e = key(ta, 'Tab');
+    expect(e.defaultPrevented).toBe(true);
+    await wait();
+    await editor.idle();
+    expect(editor.caret!.pos).toEqual(box(1, 2).start);
+    expect(edits()).toEqual([]);
+  });
+
+  test('f5 selects the cell, arrows move it, typing releases it', async () => {
+    const { tables, t, ta } = await setupTable();
+    expect(key(ta, 'F5').defaultPrevented).toBe(true);
+    await wait();
+    expect(tables.selection).toEqual({ table: t.at, range: { top: 1, left: 1, bottom: 1, right: 1 } });
+    key(ta, 'ArrowRight');
+    expect(tables.selection!.range).toEqual({ top: 1, left: 2, bottom: 1, right: 2 });
+    key(ta, 'ArrowUp', { shiftKey: true });
+    expect(tables.selection!.range).toEqual({ top: 0, left: 2, bottom: 1, right: 2 });
+    // 글자: 선택을 풀고 지금 길(입력)로 간다.
+    expect(key(ta, 'a').defaultPrevented).toBe(false);
+    expect(tables.selection).toBeNull();
+  });
+
+  test('delete key with cellSel sends DeleteRange per cell in one batch', async () => {
+    const { tables, t, ta, edits, box } = await setupTable();
+    tables.adopt({ table: t.at, range: { top: 2, left: 0, bottom: 2, right: 1 } });
+    expect(key(ta, 'Delete').defaultPrevented).toBe(true);
+    await wait();
+    expect(edits()).toEqual([
+      [
+        { kind: 'DeleteRange', from: box(2, 0).start, to: box(2, 0).end },
+        { kind: 'DeleteRange', from: box(2, 1).start, to: box(2, 1).end },
+      ],
+    ]);
+  });
+
+  test('drag across cells becomes cell selection and drops the text selection', async () => {
+    const { editor, tables, t, box, scroller } = await setupTable();
+    const a = box(1, 0);
+    const b = box(2, 1);
+    pointer(scroller, 'pointerdown', a.x + 3, a.y + 3);
+    // 같은 칸 안 끌기는 글 선택 그대로.
+    pointer(window, 'pointermove', a.x + 10, a.y + 4);
+    expect(tables.selection).toBeNull();
+    pointer(window, 'pointermove', b.x + 5, b.y + 5);
+    pointer(window, 'pointerup', b.x + 5, b.y + 5);
+    await wait();
+    await editor.idle();
+    expect(tables.selection).toEqual({ table: t.at, range: { top: 1, left: 0, bottom: 2, right: 1 } });
+    expect(editor.hasSelection).toBe(false);
+    // 다시 누르면 칸 선택이 풀린다.
+    pointer(scroller, 'pointerdown', a.x + 3, a.y + 3);
+    pointer(window, 'pointerup', a.x + 3, a.y + 3);
+    expect(tables.selection).toBeNull();
   });
 });
