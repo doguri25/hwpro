@@ -223,7 +223,3 @@ required-features = ["testkit"]
 [[test]]
 name = "table_paint"
 required-features = ["testkit"]
-
-[[test]]
-name = "table_merge"
-required-features = ["testkit"]
