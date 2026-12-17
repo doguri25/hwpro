@@ -420,7 +420,7 @@ fn unused_middle_appended_kept_for_numbering() {
     assert_eq!((v["bold"].clone(), v["italic"].clone()), (false.into(), true.into()), "{v}");
 }
 
-/// 덧붙이기 허용 밖의 표(borderFill)나 표 밖이 바뀐 R1은 거절한다.
+/// 덧붙이기 허용 밖의 표(tabPr. borderFill은 M3e가 허용 표로 더했다)나 표 밖이 바뀐 R1은 거절한다.
 #[test]
 fn not_allowed_table_or_outside_change_refused() {
     assert_eq!(HEADER_APPEND_M3D, &["charPr", "paraPr", "font"]);
@@ -430,12 +430,18 @@ fn not_allowed_table_or_outside_change_refused() {
     });
     let snap = e.export_for_save().unwrap();
     let h = entry(&snap.r1, HEADER);
-    // borderFill 하나 덧붙음.
-    let bf = element(&h, "borderFill", "1").replacen("id=\"1\"", "id=\"99\"", 1);
-    let p = h.find("</hh:borderFills>").unwrap();
+    // tabPr 하나 덧붙음(수 속성도 맞춤).
+    let bf = element(&h, "tabPr", "0").replacen("id=\"0\"", "id=\"99\"", 1);
+    let p = h.find("</hh:tabProperties>").unwrap();
     let bad = with_entry(&snap.r1, HEADER, |x| {
         let mut x = x.to_string();
         x.insert_str(p, &bf);
+        // tabProperties의 itemCnt를 하나 올린다(수가 틀려서가 아니라 허용 밖 표라서 거절되는지 본다).
+        let at = x.find("<hh:tabProperties ").unwrap();
+        let v = at + x[at..].find("itemCnt=\"").unwrap() + "itemCnt=\"".len();
+        let end = v + x[v..].find('"').unwrap();
+        let n: usize = x[v..end].parse().unwrap();
+        x.replace_range(v..end, &(n + 1).to_string());
         x
     });
     let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
