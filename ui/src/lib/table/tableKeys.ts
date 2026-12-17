@@ -1,0 +1,76 @@
+// 한컴 표 글쇠 → 표 의도. 표에 없는 글쇠는 null로 둬서 지금 길(editIntent·keyAction)로 간다.
+// Ctrl+Tab은 앱 탭 바꾸기(keys.ts)라 어떤 경우에도 가져가지 않는다. 맥의 ⌘ 글쇠(⌘S 저장 등)도 가져가지 않는다.
+import type { Motion } from '../protocol';
+
+type KeyEv = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { code?: string };
+
+export type Dir = Extract<Motion, 'left' | 'right' | 'up' | 'down'>;
+
+export type TableIntent =
+  | { kind: 'nextCell' }
+  | { kind: 'prevCell' }
+  | { kind: 'insertRowBelow' }
+  | { kind: 'selectCell' }
+  | { kind: 'moveSel'; dir: Dir }
+  | { kind: 'extendSel'; dir: Dir }
+  | { kind: 'clearSel' }
+  | { kind: 'merge' }
+  | { kind: 'split' }
+  | { kind: 'clearCells' }
+  | { kind: 'openInsertList' }
+  | { kind: 'openDeleteList' }
+  | { kind: 'releaseAndType' };
+
+export type TableKeyState = {
+  /** 커서가 표 칸 안. */
+  inCell: boolean;
+  /** 칸 선택이 있다. */
+  cellSel: boolean;
+  /** 한글 조합 중(조합이 이미 시작돼 있다). */
+  composing: boolean;
+};
+
+const DIRS: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+
+export function tableIntent(e: KeyEv, state: TableKeyState): TableIntent | null {
+  const { inCell, cellSel, composing } = state;
+  if (composing) return null;
+  if (!inCell && !cellSel) return null;
+  const { key, shiftKey } = e;
+  const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
+
+  // Alt+Insert·Alt+Delete: 칸 안에서 넣기·지우기 목록. 칸 선택 중에도 칸 안이다.
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !shiftKey && inCell) {
+    if (key === 'Insert') return { kind: 'openInsertList' };
+    if (key === 'Delete') return { kind: 'openDeleteList' };
+    return null;
+  }
+
+  if (cellSel) {
+    if (!bare) return null;
+    const dir = DIRS[key];
+    if (dir) return shiftKey ? { kind: 'extendSel', dir } : { kind: 'moveSel', dir };
+    switch (key) {
+      case 'Escape': return shiftKey ? null : { kind: 'clearSel' };
+      case 'Delete':
+      case 'Backspace': return shiftKey ? null : { kind: 'clearCells' };
+    }
+    // M·S는 한글 입력 상태에서도 e.code로 읽는다(key가 'ㅡ'·'ㄴ'·'Process'로 온다).
+    if (!shiftKey) {
+      if (e.code === 'KeyM') return { kind: 'merge' };
+      if (e.code === 'KeyS') return { kind: 'split' };
+    }
+    // 그 밖의 글자·조합 시작: 선택을 풀고 커서 칸에 입력.
+    if (key.length === 1 || key === 'Process') return { kind: 'releaseAndType' };
+    return null;
+  }
+
+  // 아래는 칸 안, 칸 선택 없음.
+  if (key === 'Tab') {
+    if (!bare) return null;
+    return shiftKey ? { kind: 'prevCell' } : { kind: 'nextCell' };
+  }
+  if (key === 'Enter') return e.ctrlKey && !e.metaKey && !e.altKey && !shiftKey ? { kind: 'insertRowBelow' } : null;
+  if (key === 'F5') return bare && !shiftKey ? { kind: 'selectCell' } : null;
+  return null;
+}
