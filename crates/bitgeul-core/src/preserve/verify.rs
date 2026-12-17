@@ -415,12 +415,37 @@ pub fn table_walk(core: &DocumentCore) -> Vec<TableMap> {
     out
 }
 
-/// 두 표 지도 열을 견줘 처음 다른 곳을 `(표 순번, 까닭)`으로. 같으면 `None`.
+/// 표 지도의 줄 투영: 어느 칸도 시작하지 않는 줄(위 칸이 모두 덮어 가로 금이 없는 숨은 줄)을 빼고 줄 번호·줄 수·
+/// 줄 걸침을 다시 센다. 칸의 자리·너비·테두리·배경·글은 그대로다.
+///
+/// rhwp hwpx 쓰개는 그런 숨은 줄을 한컴이 읽는 표에서 빼고(실제 칸 경계만 투영) 원래 격자를 자기만 읽는 곁 항목
+/// (`META-INF/rhwp-table-row-grids.json`)에 따로 적는다. 보존 병합은 O에 없던 그 항목을 넣지 않으므로(한컴이 버리는
+/// rhwp 사설 정보), 저장본을 다시 열면 숨은 줄이 없는 투영 표가 된다. 숨은 줄은 칸 높이 말고는 보이는 것이 없고 칸
+/// 높이는 견주지 않으므로, 견주기는 양쪽 다 투영으로 한다(M3e T9).
+pub fn project_rows(t: &TableMap) -> TableMap {
+    let starts: std::collections::BTreeSet<u16> = t.cells.iter().map(|c| c.row).collect();
+    if starts.len() == usize::from(t.rows) {
+        return t.clone();
+    }
+    let rank = |r: u16| starts.range(..r).count() as u16;
+    let cells = t
+        .cells
+        .iter()
+        .map(|c| {
+            let end = c.row.saturating_add(c.row_span.max(1));
+            CellMap { row: rank(c.row), row_span: rank(end) - rank(c.row), ..c.clone() }
+        })
+        .collect();
+    TableMap { path: t.path.clone(), rows: starts.len() as u16, cols: t.cols, cells }
+}
+
+/// 두 표 지도 열을 견줘 처음 다른 곳을 `(표 순번, 까닭)`으로. 같으면 `None`. 줄은 투영(`project_rows`)으로 견준다.
 fn first_table_diff(got: &[TableMap], want: &[TableMap]) -> Option<(usize, &'static str)> {
     if got.len() != want.len() {
         return Some((got.len().min(want.len()), "수"));
     }
     for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        let (a, b) = (&project_rows(a), &project_rows(b));
         if (a.rows, a.cols, a.cells.len()) != (b.rows, b.cols, b.cells.len()) {
             return Some((i, "줄칸"));
         }
