@@ -120,6 +120,22 @@ describe('IntentQueue', () => {
     expect(q.size).toBe(0);
   });
 
+  test('clear answers dropped format commands with null; type does not merge across a format command', () => {
+    const q = new IntentQueue();
+    q.push({ kind: 'type', text: '가' });
+    const got: unknown[] = [];
+    q.push({ kind: 'format', build: async () => null, done: (r) => got.push(r) });
+    q.push({ kind: 'type', text: '나' });
+    expect(q.take()).toEqual({ kind: 'type', text: '가' });
+    q.done();
+    expect(q.take()?.kind).toBe('format');
+    q.done();
+    q.push({ kind: 'format', build: async () => null, done: (r) => got.push(r) });
+    q.clear();
+    expect(got).toEqual([null]);
+    expect(q.take()).toBeNull();
+  });
+
   test('type intents merge only when their next-glyph format is the same', () => {
     const q = new IntentQueue();
     q.push({ kind: 'undo' });

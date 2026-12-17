@@ -450,38 +450,42 @@
 
   /**
    * 명령을 만들 때의 지금 값: 세션 값은 150ms 늦을 수 있으므로 그 범위를 바로 묻는다(못 물으면 세션 값). 커서만 있으면
-   * 쌓인 다음 글 모양을 얹는다(쌓인 굵게 켬 위에서 다시 굵게면 끔, 쌓인 크기에서 한 칸).
+   * 그 차례의 다음 글 모양을 얹는다(쌓인 굵게 켬 위에서 다시 굵게면 끔, 쌓인 크기에서 한 칸).
    */
-  async function stateFor(docId: string, sel: FormatSel, f: FormatSession, ed: EditorSession): Promise<FormatState | null> {
+  async function stateFor(docId: string, sel: FormatSel, f: FormatSession, pending: CharProps | null): Promise<FormatState | null> {
     let state: FormatState | null;
     try {
       state = await backend.docFormat(docId, sel.start, sel.end);
     } catch {
       state = f.state;
     }
-    return isEmptySel(sel) ? withPending(state, ed.pending) : state;
+    return isEmptySel(sel) ? withPending(state, pending) : state;
   }
 
   /**
-   * 만든 결과를 실행하고 알린다. 오류 글·읽어 주기·건너뛴 잠긴 문단은 알림(aria-live)으로, 핵심부 거절은 편집 세션이
-   * 문구 그대로 알린다(onEditRejected). 실행했으면(또는 다음 글 모양으로 받았으면) true.
+   * 모양 명령을 누른 차례대로 실행하고 알린다. `build`는 편집 세션의 의도 줄에서 제 차례가 왔을 때의 범위와 다음 글
+   * 모양으로 명령을 만든다(앞서 친 글·앞 모양 명령이 끝난 뒤, 뒤에 친 글은 그동안 기다린다). 선택 없이 낸 글자 명령은
+   * 문서에 보내지 않고 다음 글 모양으로 쌓인다(T15). 오류 글·읽어 주기·건너뛴 잠긴 문단은 알림(aria-live)으로, 핵심부
+   * 거절은 편집 세션이 문구 그대로 알린다(onEditRejected). 실행했으면(또는 다음 글 모양으로 받았으면) true.
    */
-  async function applyBuilt(b: BuildResult | null, ed: EditorSession, f: FormatSession): Promise<boolean> {
-    if (!b) return false;
+  async function applyFormat(
+    ed: EditorSession,
+    f: FormatSession,
+    build: (sel: FormatSel, pending: CharProps | null) => Promise<BuildResult | null>,
+  ): Promise<boolean> {
+    const out = await ed.formatWith(build);
+    if (!out) return false;
+    const b = out.step;
     if ('error' in b) {
       say(b.error, 5000);
       return false;
     }
-    // 선택 없이 낸 글자 명령: 문서에 보내지 않고 다음 글 모양으로 쌓는다(T15). 다음에 친 글에 함께 입힌다.
-    // 그 사이 선택이 생겼으면 받지 않는다(그 선택에 다시 내면 바로 입는다).
     if ('pending' in b) {
-      if (!ed.addPending(b.pending)) return false;
-      if (b.say) say(b.say, 4000);
-      return true;
+      if (out.ok && b.say) say(b.say, 4000);
+      return out.ok;
     }
-    const r = await ed.format(b.cmd);
-    if (!r) return false;
-    const msg = f.say(r, b.say);
+    if (!out.result) return false;
+    const msg = f.say(out.result, b.say);
     if (msg) say(msg, 4000);
     return true;
   }
@@ -491,20 +495,19 @@
     const g = formatTarget();
     if (!g) return false;
     const { ed, f, docId } = g;
-    await ed.idle();
-    const sel = ed.formatRange();
-    if (!sel) return false;
-    const [state, catalog] = await Promise.all([stateFor(docId, sel, f, ed), f.ensureCatalog(ed.revision)]);
-    const cat: DocCatalog | null = catalog ?? f.catalog;
-    // 글꼴을 바꿀 수 없는 문서: 핵심부가 거절할 것을 미리 알린다(문구는 핵심부와 같다).
-    if (name === '글꼴' && cat?.fontAddable === false) {
-      say(FORMAT_TEXT.fontNotAllowed, 5000);
-      return false;
-    }
-    return applyBuilt(buildCmd(name, arg, sel, state, cat), ed, f);
+    return applyFormat(ed, f, async (sel, pending) => {
+      const [state, catalog] = await Promise.all([stateFor(docId, sel, f, pending), f.ensureCatalog(ed.revision)]);
+      const cat: DocCatalog | null = catalog ?? f.catalog;
+      // 글꼴을 바꿀 수 없는 문서: 핵심부가 거절할 것을 미리 알린다(문구는 핵심부와 같다).
+      if (name === '글꼴' && cat?.fontAddable === false) return { error: FORMAT_TEXT.fontNotAllowed };
+      return buildCmd(name, arg, sel, state, cat);
+    });
   }
 
-  /** 모양 단축키. 조합 중이었으면 먼저 확정하고(지금 확정 길: 편집면 commitComposition) 그다음 입힌다. */
+  /**
+   * 모양 단축키. 조합 중이었으면 먼저 확정하고(지금 확정 길: 편집면 commitComposition, 확정 글은 바로 줄에 들어간다)
+   * 그 뒤 차례로 입힌다. 기다리지 않고 바로 줄에 넣으므로 단축키 뒤에 곧바로 친 글·누른 단축키도 그 차례를 지킨다.
+   */
   async function runAction(a: FormatAction, composing: boolean) {
     const t = tab;
     if (!t) return;
@@ -519,13 +522,10 @@
     const g = formatTarget();
     if (!g) return;
     const { ed, f, docId } = g;
-    if (composing) await docView?.settle(true);
-    else await ed.idle();
-    const sel = ed.formatRange();
-    if (!sel) return;
-    const state = await stateFor(docId, sel, f, ed);
+    // settle은 확정 글을 곧바로(첫 기다림 전에) 줄에 넣는다. 줄이 비기를 기다리지 않는다: 모양 명령도 줄에서 차례를 지킨다.
+    if (composing) void docView?.settle(true);
     try {
-      await applyBuilt(actionCmd(a, sel, state, f.catalog), ed, f);
+      await applyFormat(ed, f, async (sel, pending) => actionCmd(a, sel, await stateFor(docId, sel, f, pending), f.catalog));
     } catch (e) {
       onerr(e);
     }
@@ -553,12 +553,11 @@
   async function onCharTool(props: CharProps) {
     const g = formatTarget();
     if (!g) return;
-    const sel = g.ed.formatRange();
-    if (!sel) return;
     const say = charPropsSay(props);
-    const b: BuildResult = isEmptySel(sel) ? { pending: props, say } : { cmd: { kind: 'FormatChars', start: sel.start, end: sel.end, props }, say };
     try {
-      await applyBuilt(b, g.ed, g.f);
+      await applyFormat(g.ed, g.f, async (sel): Promise<BuildResult> =>
+        isEmptySel(sel) ? { pending: props, say } : { cmd: { kind: 'FormatChars', start: sel.start, end: sel.end, props }, say },
+      );
     } catch (e) {
       onerr(e);
     }

@@ -64,8 +64,8 @@ describe('다음 글 모양: 지금 값 위에 얹기', () => {
 });
 
 describe('다음 글 모양: 풀기 규칙', () => {
-  test('친 글·조합·물음만 남기고 그 밖의 의도는 푼다', () => {
-    for (const k of ['type', 'compose', 'probe'] as const) expect(keepsPending(k)).toBe(true);
+  test('친 글·조합·물음·모양 명령만 남기고 그 밖의 의도는 푼다', () => {
+    for (const k of ['type', 'compose', 'probe', 'format'] as const) expect(keepsPending(k)).toBe(true);
     for (const k of ['move', 'place', 'extendTo', 'undo', 'redo', 'enter', 'backspace', 'delete', 'paste', 'cut', 'eraseSelection', 'batch'] as const) {
       expect(keepsPending(k)).toBe(false);
     }

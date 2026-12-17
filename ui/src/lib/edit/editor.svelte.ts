@@ -8,7 +8,7 @@
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretRect, CharProps, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
-import { IntentQueue, typeCmds, type Intent } from './intentQueue';
+import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent } from './intentQueue';
 import { textToCmds } from './textCmds';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
@@ -100,7 +100,8 @@ export class EditorSession {
   /**
    * 다음 글 모양(T15): 선택 없이 낸 글자 명령을 쌓아 둔 값. 다음에 친 글(글쇠·조합 확정)에 함께 입힌다. 우리가 친 글로
    * 커서가 옮겨 가는 동안은 남고, 그 밖의 까닭(다른 커서 옮기기·누르기·선택·되돌리기 등, `keepsPending`)이면 풀린다.
-   * 세션이 문서(탭)마다 따로이므로 문서를 바꾸면 새 세션에서 비어 있다. 없으면 null.
+   * 쌓기·풀기·친 글에 싣기는 모두 의도가 줄에서 제 차례에 실행될 때 일어난다(누른 차례). 그래서 이 값은 줄에 앞서
+   * 들어온 의도까지 실행된 때의 것이다. 세션이 문서(탭)마다 따로이므로 문서를 바꾸면 새 세션에서 비어 있다. 없으면 null.
    */
   pending = $state.raw<CharProps | null>(null);
   /** 미리 보이는 글이 시작하는 자리(그려진 종이 기준). 없으면 커서 자리. */
@@ -189,22 +190,17 @@ export class EditorSession {
   }
 
   /**
-   * 다음 글 모양에 글자 모양을 쌓는다(뒤에 온 값이 같은 항목을 덮는다). 선택이 있거나(그때는 선택에 바로 입힌다)
-   * 내려간 세션이면 받지 않고 false.
+   * 다음 글 모양에 글자 모양을 쌓는다(뒤에 온 값이 같은 항목을 덮는다). 줄에 먼저 온 의도가 끝난 차례에 쌓으므로 그
+   * 뒤에 친 글부터 입는다. 그 차례에 선택이 있거나(그때는 선택에 바로 입힌다) 내려간 세션이면 받지 않고 false.
    */
-  addPending(props: CharProps): boolean {
-    if (this.disposed || this.hasSelection) return false;
-    this.pending = stackPending(this.pending, props);
-    return true;
+  async addPending(props: CharProps): Promise<boolean> {
+    const out = await this.formatWith(async () => ({ pending: props }));
+    return out?.ok ?? false;
   }
 
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
     if (this.disposed) return;
-    // 다음 글 모양: 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가
-    // 옮겨 가는 의도면 푼다. 의도가 줄에 들어오는 때에 정하므로 "굵게 → 가 → 누르기 → 나"에서 "나"는 모양이 없다.
-    if (!keepsPending(i.kind)) this.pending = null;
-    else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'compose') {
       // 선택 위에서 조합을 시작하면 먼저 선택을 지운다.
       if (this.composing === '' && this.composeAnchor === null && this.hasSelection) this.queue.push({ kind: 'eraseSelection' });
@@ -233,13 +229,7 @@ export class EditorSession {
    * `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null.
    */
   applyBatch(cmds: EditCmd[]): Promise<EditResult | null> {
-    // 바깥 묶음(모두 바꾸기·그림 넣기 따위)은 커서를 다른 까닭으로 옮기므로 다음 글 모양을 푼다.
-    if (!this.disposed) this.pending = null;
-    return this.batch(cmds);
-  }
-
-  /** 묶음을 줄에 넣는다(다음 글 모양은 건드리지 않는다: 커서만 있을 때의 문단 모양·스타일 명령도 이 길이다). */
-  private batch(cmds: EditCmd[]): Promise<EditResult | null> {
+    // 바깥 묶음(모두 바꾸기·그림 넣기 따위)은 커서를 다른 까닭으로 옮기므로 제 차례에 다음 글 모양을 푼다(keepsPending).
     if (this.disposed || cmds.length === 0) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.endComposing();
@@ -258,18 +248,44 @@ export class EditorSession {
   }
 
   /**
-   * 모양 명령 하나(`FormatChars`·`FormatParas`·`ApplyStyle`)를 보낸다. 줄에 먼저 온 입력이 끝난 뒤의 선택으로 범위를
-   * 다시 맞춘다(넘긴 `start`·`end`는 쓰지 않는다). 선택은 M2 규칙대로 한 그릇 안으로 자르고(`docSelect`) 문서 차례로
-   * 보내며, 선택이 없으면 커서 자리다. 모양은 글을 옮기지 않으므로 결과를 받아도 선택을 거두지 않는다: 다음 모양을 이어
-   * 입힐 수 있고, 글자 도구가 닫혔다 다시 뜨지 않는다(커서 네모도 그대로 두어 도구가 움직이지 않는다). 크기·글꼴이 바뀌어
-   * 선택 네모가 달라질 수 있어 선택 네모만 다시 묻는다. 거절이면 다른 고침 거절과 같이 `onRejected`로 알리고 null.
-   * 모양 명령이 아니면 보내지 않고 null.
+   * 모양 명령 하나(`FormatChars`·`FormatParas`·`ApplyStyle`)를 보낸다. 넘긴 `start`·`end`는 쓰지 않고 줄 차례의 범위로
+   * 다시 맞춘다(`formatWith`). 모양 명령이 아니면 보내지 않고 null. 거절이면 `onRejected`로 알리고 null.
    */
   async format(cmd: EditCmd): Promise<EditResult | null> {
-    // 모양 명령만 받는다(그 밖의 명령은 범위를 다시 맞출 수 없다).
-    if (this.disposed || (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle')) return null;
-    await this.idle();
-    if (this.disposed) return null;
+    if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle') return null;
+    return (await this.formatWith(async () => ({ cmd })))?.result ?? null;
+  }
+
+  /**
+   * 모양 명령(단축키·막대·글자 도구)을 누른 차례대로 실행한다. 의도 줄에 넣어, 먼저 온 의도가 모두 끝난 차례에
+   * `build`가 그때의 범위와 다음 글 모양으로 명령을 만든다(지금 값 묻기도 그 안에서 한다). 그동안 뒤에 온 글쇠·누르기·
+   * 다음 모양 명령은 줄에서 기다린다. 그래서 "굵게 → 곧바로 친 글"은 글자마다 굵고, 잇달아 누른 모양 명령은 각각 앞
+   * 명령이 끝난 뒤의 선택에 들어가며, 굵게 뒤에 누른 자리는 굵게가 끝난 뒤에 옮겨 간다(낡은 선택에 입히지 않는다).
+   *
+   * 범위: 선택은 M2 규칙대로 한 그릇 안으로 자르고(`docSelect`) 문서 차례로 정렬하며, 없으면 커서 자리다. 만든 것이
+   * - `pending`(선택 없는 글자 명령): 다음 글 모양에 쌓는다. 그 차례에 선택이 있으면 받지 않는다.
+   * - `cmd`(모양 명령): 범위를 맞춰 보낸다. 모양은 글을 옮기지 않으므로 결과를 받아도 선택을 거두지 않는다: 다음 모양을
+   *   이어 입힐 수 있고, 글자 도구가 닫혔다 다시 뜨지 않는다(커서 네모도 그대로 두어 도구가 움직이지 않는다). 크기·글꼴이
+   *   바뀌어 선택 네모가 달라질 수 있어 선택 네모만 다시 묻는다.
+   * - `error`: 보내지 않고 그대로 돌려준다(부르는 쪽이 알린다).
+   * 내려간 세션·커서도 선택도 없음·`build`가 null이면 null. 고침이 거절되면 `onRejected`로 알리고 null.
+   * `build`가 던진 오류는 그대로 던진다.
+   */
+  formatWith<S extends FormatStep>(
+    build: (range: { start: TextPos; end: TextPos }, pending: CharProps | null) => Promise<S | null>,
+  ): Promise<FormatOutcome<S> | null> {
+    if (this.disposed) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      const done = (r: FormatOutcome | null, e?: unknown) => (e !== undefined ? reject(e) : resolve(r as FormatOutcome<S> | null));
+      this.queue.push({ kind: 'format', build: build as FormatBuild, done });
+      this.pump();
+    });
+  }
+
+  /** 줄 차례가 온 모양 명령(`formatWith`). 이 요청이 날고 있는 동안 다른 의도는 실행되지 않는다. */
+  private async formatTurn(i: Extract<Intent, { kind: 'format' }>): Promise<void> {
+    // 내려간 뒤의 모양 명령은 버린다(화면에서 낸 것이라 그 화면이 없다).
+    if (this.disposed) return i.done(null);
     const held = this.selection;
     let range: { from: TextPos; to: TextPos };
     let keep: Selection | null = null;
@@ -279,34 +295,56 @@ export class EditorSession {
         s = await this.backend.docSelect(this.docId, held.anchor, held.focus);
       } catch (e) {
         if (!this.disposed && e instanceof BackendError) this.onRejected(e);
-        return null;
+        return i.done(null);
       }
-      // 묻는 사이 선택이 바뀌었으면(누르기·글쇠) 그 뜻을 따르고 이 명령은 버린다.
-      if (this.disposed || this.selection !== held) return null;
+      if (this.disposed) return i.done(null);
       range = comparePos(s.anchor, s.focus) <= 0 ? { from: s.anchor, to: s.focus } : { from: s.focus, to: s.anchor };
       if (!samePos(s.anchor, s.focus)) keep = samePos(s.anchor, held.anchor) && samePos(s.focus, held.focus) ? held : s;
     } else {
+      if (!this.caret && this.composeAnchor === null) return i.done(null);
       const at = this.here();
       range = { from: at, to: at };
     }
+    let step: FormatStep | null;
+    try {
+      step = await i.build({ start: range.from, end: range.to }, this.pending);
+    } catch (e) {
+      return i.done(null, e);
+    }
+    if (!step || this.disposed) return i.done(null);
+    if ('error' in step) return i.done({ step, ok: false, result: null });
+    if ('pending' in step) {
+      // 선택 없이 낸 글자 명령: 문서에 보내지 않고 다음 글 모양으로 쌓는다(T15). 그 차례에 선택이 있으면 받지 않는다.
+      if (keep || this.hasSelection) return i.done({ step, ok: false, result: null });
+      this.pending = stackPending(this.pending, step.pending);
+      return i.done({ step, ok: true, result: null });
+    }
+    const cmd = step.cmd;
+    if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle') return i.done({ step, ok: false, result: null });
     const cmds: EditCmd[] = [{ ...cmd, start: range.from, end: range.to }];
     const text = keep === held ? this.selectionText : null;
     this.hold = keep ? { cmds, sel: keep, text } : null;
-    const r = await this.batch(cmds);
-    if (this.hold?.cmds === cmds) this.hold = null;
-    const kept = this.selection;
-    if (!r || !keep || this.disposed || kept !== keep) return r;
+    let r: EditResult;
     try {
-      const fresh = await this.backend.docSelect(this.docId, keep.anchor, keep.focus);
-      if (!this.disposed && this.selection === kept) this.selection = fresh;
-      if (text === null && this.selection === fresh) {
-        const t = await this.backend.docText(this.docId, range.from, range.to);
-        if (!this.disposed && this.selection === fresh) this.selectionText = new TextEncoder().encode(t).length > SELECTION_TEXT_MAX ? null : t;
-      }
-    } catch {
-      // 네모를 다시 얻지 못하면 앞 네모를 그대로 둔다(모양은 이미 들어갔다).
+      // 거절이면 던진다: pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null)로 답한다.
+      r = await this.send(cmds);
+    } finally {
+      if (this.hold?.cmds === cmds) this.hold = null;
     }
-    return r;
+    const kept = this.selection;
+    if (keep && !this.disposed && kept === keep) {
+      try {
+        const fresh = await this.backend.docSelect(this.docId, keep.anchor, keep.focus);
+        if (!this.disposed && this.selection === kept) this.selection = fresh;
+        if (text === null && this.selection === fresh) {
+          const t = await this.backend.docText(this.docId, range.from, range.to);
+          if (!this.disposed && this.selection === fresh) this.selectionText = new TextEncoder().encode(t).length > SELECTION_TEXT_MAX ? null : t;
+        }
+      } catch {
+        // 네모를 다시 얻지 못하면 앞 네모를 그대로 둔다(모양은 이미 들어갔다).
+      }
+    }
+    i.done({ step, ok: true, result: r });
   }
 
   /** `bitgeul:intent:<n>`, 다음 그리기 뒤 `bitgeul:overlay:<n>`(덧그림에 미리 보이는 글이 그려진 때). */
@@ -324,8 +362,9 @@ export class EditorSession {
    */
   async caretAt(pos: TextPos): Promise<void> {
     if (this.disposed) return;
-    this.pending = null;
+    // 줄에 먼저 온 의도(친 글)가 다음 글 모양을 다 쓴 뒤에 푼다.
     await this.idle();
+    this.pending = null;
     const before = this.caret;
     let rect: CaretRect | null;
     try {
@@ -353,7 +392,8 @@ export class EditorSession {
     if (this.disposed) return;
     // 조합 중 글: 줄 끝의 조합 갱신을 확정 글로 바꾼다(IntentQueue.push가 끝의 compose를 버린다). 칸이 이미 없어졌어도
     // 핵심부 문서에는 글이 남는다. 늦게 온 compositionend는 아래 disposed 때문에 받지 않으므로 두 번 들어가지 않는다.
-    if (this.composing !== '') this.queue.push(this.pending ? { kind: 'type', text: this.composing, pending: this.pending } : { kind: 'type', text: this.composing });
+    // 다음 글 모양은 제 차례에 싣는다(resolve).
+    if (this.composing !== '') this.queue.push({ kind: 'type', text: this.composing });
     this.ghostCaret = this.caret;
     this.ghostSel = this.selection;
     this.disposed = true;
@@ -406,6 +446,7 @@ export class EditorSession {
           await this.fail(i, err);
         } finally {
           if (i.kind === 'batch') i.done(null, err);
+          else if (i.kind === 'format') i.done(null);
         }
       })
       .finally(() => {
@@ -496,6 +537,13 @@ export class EditorSession {
 
   /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
   async resolve(i: Intent): Promise<void> {
+    // 다음 글 모양(T15)은 의도가 제 차례에 실행될 때 정한다(누른 차례): 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만
+    // 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가 옮겨 가는 의도면 푼다. 모양 명령(`format`)은 제 차례에 쌓는다. 그래서
+    // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
+    if (!keepsPending(i.kind)) {
+      if (!this.disposed) this.pending = null;
+    } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
+    if (i.kind === 'format') return this.formatTurn(i);
     if (i.kind === 'batch') {
       // 실패는 pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null, 오류)로 답한다.
       i.done(await this.send(i.cmds), null);

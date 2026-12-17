@@ -61,8 +61,8 @@ async function expectSaved<T>(
 }
 
 /**
- * 글쇠를 누르고 그 명령이 끝나 알림(읽어 주기 글)이 뜰 때까지 기다린다. 앞 명령이 끝나기 전에 다음 글쇠를 누르면
- * 편집 세션이 바쁜 동안의 모양 단축키는 버려지므로(`ed.format`이 null), 글쇠마다 끝을 기다려 누른다.
+ * 글쇠를 누르고 그 명령이 끝나 알림(읽어 주기 글)이 뜰 때까지 기다린다. 알림 글귀까지 확인하려고 글쇠마다 끝을
+ * 기다린다(잇달아 눌러도 누른 차례대로 들어가는 것은 아래 「three shortcuts…」 장면이 본다).
  */
 async function press(page: Page, combo: string, says: string): Promise<void> {
   await page.keyboard.press(combo);
@@ -156,9 +156,8 @@ test('command list: alt+t lists paragraph commands only, ctrl+f then / runs /굵
   expect((await fmt(request, path, P0)).chars.size).toBe(1400);
 });
 
-// 제품 결함 의심: 모양 단축키 둘을 앞 명령이 끝나기 전에 잇달아 누르면 뒤 것이 알림 없이 버려진다(`ed.format`이 "묻는 사이 선택이 바뀌었으면
-// 이 명령은 버린다"로 null, ui/src/lib/edit/editor.svelte.ts `format`). 결함이 고쳐지면 fixme를 뗀다.
-test.fixme('three shortcuts pressed back to back all apply', async ({ page, request, theme }) => {
+// 모양 단축키를 앞 명령이 끝나기 전에 잇달아 눌러도 모두 들어간다(모양 명령도 편집 세션의 의도 줄에서 누른 차례를 지킨다).
+test('three shortcuts pressed back to back all apply', async ({ page, request, theme }) => {
   const path = await openFormat(page, request, theme, 'format.hwp', 'fmt-rapid');
   await selectLine(page, '첫');
   await page.keyboard.press('Control+b');
@@ -275,10 +274,9 @@ test('locked paragraphs in the range are skipped and the notice says how many', 
   expect((await fmt(request, path, whole(1))).chars.bold, '잠긴 문단 1').toBe(false);
 });
 
-// 제품 결함 의심: 커서만 있을 때 Ctrl+B 바로 뒤에 글을 치면(글쇠 사이 수 ms) 앞의 글자 몇 개가 굵지 않다. 다음 글 모양(`pending`)은 단축키의
-// 비동기 일(`runAction`: ed.idle → docFormat → addPending)이 끝나야 쌓이는데 그 전에 친 글은 모양 없이 들어간다(무작위로 0~3글자).
-// 위 장면은 알림("굵게 켬")을 기다린 뒤 친다. 결함이 고쳐지면 fixme를 뗀다.
-test.fixme('caret bold then type right away: every letter is bold', async ({ page, request, theme }) => {
+// 커서만 있을 때 Ctrl+B 바로 뒤에 친 글도 글자마다 굵다: 단축키의 지금 값 묻기가 끝날 때까지 친 글은 의도 줄에서 기다렸다가
+// 다음 글 모양을 싣고 들어간다. 아래 장면은 알림("굵게 켬")을 기다린 뒤 친다.
+test('caret bold then type right away: every letter is bold', async ({ page, request, theme }) => {
   const path = await openFormat(page, request, theme, 'format.hwp', 'fmt-pending-fast');
   await clickGlyph(page, '글');
   await expect(editBox(page)).toBeFocused();
