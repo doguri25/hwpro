@@ -231,7 +231,7 @@ describe('TableSession', () => {
     expect(s.anchor).toBeNull();
   });
 
-  test('old answer ignored', async () => {
+  test('reload while one is in flight asks once more with the last revision', async () => {
     let rev = 5;
     const stub = new StubBackend((pages) => ({
       docId: 'd',
@@ -244,17 +244,43 @@ describe('TableSession', () => {
     stub.hold = (go) => (late = go);
     s.want([0], 5);
     await wait();
-    // 둘째 요청(새 수정 번호)은 바로 답한다.
+    expect(stub.calls.length).toBe(1);
+    // 오가는 동안 수정 번호가 여러 번 바뀌어도(치는 중) 새 요청은 보내지 않는다.
     stub.hold = null;
-    rev = 6;
+    rev = 8;
+    s.want([0], 6);
+    s.want([0], 7);
+    s.want([0], 8);
+    await wait();
+    expect(stub.calls.length).toBe(1);
+    // 첫 답이 오면 그것은 버리고(옛 세대) 마지막 것만 한 번 더 묻는다.
+    late!();
+    await wait();
+    expect(stub.calls.length).toBe(2);
+    expect(s.revision).toBe(8);
+    expect(s.items.get(0)![0].rows).toBe(8);
+  });
+
+  test('old answer ignored', async () => {
+    const stub = new StubBackend((pages) => ({
+      docId: 'd',
+      revision: 6,
+      pages: pages.map((page) => ({ page, tables: page === 0 ? [piece(0, [box(0, 0, 0)], { rows: 6, cols: 1 })] : [] })),
+    }));
+    const s = new TableSession(stub as unknown as Backend, 'd');
     s.want([0], 6);
     await wait();
     expect(s.revision).toBe(6);
-    expect(s.items.get(0)![0].rows).toBe(6);
-    // 늦게 온 첫 답(수정 번호 5)은 버린다.
-    late!();
+    // 모르는 쪽을 묻는 길(통째로가 아님)에서 낮은 수정 번호 답이 늦게 와도 버린다.
+    stub.answer = (pages) => ({
+      docId: 'd',
+      revision: 5,
+      pages: pages.map((page) => ({ page, tables: page === 3 ? [piece(3, [box(0, 0, 0)], { rows: 5, cols: 1 })] : [] })),
+    });
+    s.want([3], 6);
     await wait();
     expect(s.revision).toBe(6);
+    expect(s.items.has(3)).toBe(false);
     expect(s.items.get(0)![0].rows).toBe(6);
   });
 

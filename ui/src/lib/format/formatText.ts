@@ -20,7 +20,7 @@ export const FORMAT_TEXT = {
   listLabel: '명령 목록',
   toolLabel: '글자 도구',
   /** 막대 placeholder(명령 방식). 입력 막대를 잇는 쪽(T14)이 `inputMode.ts`에 건다. */
-  placeholder: '명령을 적으세요 (/굵게 /크기 /스타일 /그림 …)',
+  placeholder: '명령을 적으세요 (/굵게 /크기 /스타일 /그림 /표 …)',
 } as const;
 
 /** 여백·문단 간격의 범위 밖 글. `label`은 `왼쪽 여백`·`오른쪽 여백`·`문단 위 간격`·`문단 아래 간격`. */
