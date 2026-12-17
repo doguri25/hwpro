@@ -436,6 +436,12 @@ fn not_allowed_table_or_outside_change_refused() {
     let bad = with_entry(&snap.r1, HEADER, |x| {
         let mut x = x.to_string();
         x.insert_str(p, &bf);
+        // tabProperties의 itemCnt를 하나 올린다(수가 틀려서가 아니라 허용 밖 표라서 거절되는지 본다).
+        let at = x.find("<hh:tabProperties ").unwrap();
+        let v = at + x[at..].find("itemCnt=\"").unwrap() + "itemCnt=\"".len();
+        let end = v + x[v..].find('"').unwrap();
+        let n: usize = x[v..end].parse().unwrap();
+        x.replace_range(v..end, &(n + 1).to_string());
         x
     });
     let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
