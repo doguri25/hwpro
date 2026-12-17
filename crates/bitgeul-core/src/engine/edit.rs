@@ -19,7 +19,7 @@ use super::caret::{cmp_pos, same_container};
 use super::cell;
 use super::error::EngineError;
 use super::format::{self, Saves};
-use super::journal::EditJournal;
+use super::journal::{EditJournal, JournalSnapshot};
 use super::picture;
 use super::table;
 use crate::protocol::{EditCmd, PicRef, TextPos};
@@ -47,6 +47,10 @@ pub(crate) enum Undo {
     /// 모양 명령 되돌리기(M3d, `format.rs`): 명령 **전에** 잡은 문단마다의 글자 모양 구간·문단 모양 id·스타일 id.
     /// 거꾸로 차례로 지금 값과 다른 것만 되살린다. 문단들은 한 그릇 안의 이어진 무리다.
     Restyle { saves: Saves },
+    /// 표 명령 되돌리기(M3e, `table::Guard`): 명령 **전에** 잡은 문서 사본(`save_snapshot_native`)과 그때의 지도.
+    /// 실행 뒤 최상위 문단 수나 DocInfo 지문이 바뀐 표 명령만 이것을 쓴다(그 밖은 `Fragment`). 되돌리면 사본을
+    /// 되살리고 지도를 되살린 뒤 사본을 버린다.
+    Snapshot { id: u32, journal: JournalSnapshot },
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,
@@ -93,10 +97,16 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::ApplyStyle { start, end, .. } => vec![start.clone(), end.clone()],
         // 표 명령(M3e): 표를 품은 최상위 문단의 처음. 새 표는 넣을 자리.
         EditCmd::TableCreate { at, .. } => vec![at.clone()],
-        _ => match table::table_of(cmd) {
-            Some(t) => vec![pic_para_pos(t)],
-            None => Vec::new(),
-        },
+        EditCmd::TableInsertRow { table, .. }
+        | EditCmd::TableInsertCol { table, .. }
+        | EditCmd::TableDeleteRows { table, .. }
+        | EditCmd::TableDeleteCols { table, .. }
+        | EditCmd::TableMerge { table, .. }
+        | EditCmd::TableSplit { table, .. }
+        | EditCmd::TableMoveLine { table, .. }
+        | EditCmd::TableFill { table, .. }
+        | EditCmd::TableBorder { table, .. }
+        | EditCmd::TableDelete { table } => vec![pic_para_pos(table)],
     }
 }
 
@@ -114,7 +124,16 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::FormatParas { start, .. }
         | EditCmd::ApplyStyle { start, .. } => start.clone(),
         EditCmd::TableCreate { at, .. } => at.clone(),
-        _ => table::table_of(cmd).map(pic_para_pos).unwrap_or(TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }),
+        EditCmd::TableInsertRow { table, .. }
+        | EditCmd::TableInsertCol { table, .. }
+        | EditCmd::TableDeleteRows { table, .. }
+        | EditCmd::TableDeleteCols { table, .. }
+        | EditCmd::TableMerge { table, .. }
+        | EditCmd::TableSplit { table, .. }
+        | EditCmd::TableMoveLine { table, .. }
+        | EditCmd::TableFill { table, .. }
+        | EditCmd::TableBorder { table, .. }
+        | EditCmd::TableDelete { table } => pic_para_pos(table),
     }
 }
 
@@ -140,8 +159,18 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => false,
-        // 표 명령은 모두 문서를 바꾼다(같은 값 판단은 T3 이후 각 연산이 한다).
-        _ => false,
+        // 표 명령은 모두 문서를 바꾼다(같은 값 판단은 각 연산이 실행 때 한다).
+        EditCmd::TableInsertRow { .. }
+        | EditCmd::TableInsertCol { .. }
+        | EditCmd::TableDeleteRows { .. }
+        | EditCmd::TableDeleteCols { .. }
+        | EditCmd::TableMerge { .. }
+        | EditCmd::TableSplit { .. }
+        | EditCmd::TableMoveLine { .. }
+        | EditCmd::TableFill { .. }
+        | EditCmd::TableBorder { .. }
+        | EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. } => false,
     }
 }
 
@@ -184,7 +213,17 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             format::precheck(cmd)?;
         }
         // 표 명령(M3e): 범위 순서·크기 같은 문서를 보지 않는 값 검사는 `BAD_ARGS`·`TABLE_SIZE`(`table::precheck`).
-        _ => table::precheck(cmd)?,
+        EditCmd::TableInsertRow { .. }
+        | EditCmd::TableInsertCol { .. }
+        | EditCmd::TableDeleteRows { .. }
+        | EditCmd::TableDeleteCols { .. }
+        | EditCmd::TableMerge { .. }
+        | EditCmd::TableSplit { .. }
+        | EditCmd::TableMoveLine { .. }
+        | EditCmd::TableFill { .. }
+        | EditCmd::TableBorder { .. }
+        | EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. } => table::precheck(cmd)?,
     }
     Ok(())
 }
@@ -193,8 +232,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     precheck(cmd)?;
     if table::is_table_cmd(cmd) {
-        // 표 자리·잠금 검사는 `table::exec_table`이 한다(T3). 여기서는 값 검사까지만.
-        return Ok(());
+        // 표 자리·좌표(`BAD_POSITION`)는 잠금 검사 전에 본다. 잠금은 `check_locks`, 명령별 검사는 `exec_table`.
+        return table::validate(core, cmd);
     }
     if let Some(target) = picture::target_of(cmd) {
         // 바꾸기·지우기는 그 자리가 그림이어야 한다(칸 길도 여기서 본다).
@@ -403,8 +442,18 @@ pub(crate) fn exec(
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
             format::exec_plain(core, journal, cmd)
         }
-        // 표 명령(M3e)은 `table::exec_table`이 실행한다. 여기로 오지 않는다.
-        _ => Err(EngineError::bad_position()),
+        // 표 명령(M3e)은 `table::exec_table`이 실행한다(지도·되돌리기 틀이 다르다). 여기로 오지 않는다.
+        EditCmd::TableInsertRow { .. }
+        | EditCmd::TableInsertCol { .. }
+        | EditCmd::TableDeleteRows { .. }
+        | EditCmd::TableDeleteCols { .. }
+        | EditCmd::TableMerge { .. }
+        | EditCmd::TableSplit { .. }
+        | EditCmd::TableMoveLine { .. }
+        | EditCmd::TableFill { .. }
+        | EditCmd::TableBorder { .. }
+        | EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. } => table::exec_table(core, journal, cmd).map(|(a, _)| a),
     }
 }
 
@@ -661,7 +710,7 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Reinsert { at, .. } | Undo::Join { at } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
         Undo::Restyle { saves } => saves.first().map(|s| &s.at),
-        Undo::Fragment { .. } | Undo::PicRestore { .. } => None,
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } => None,
     }
 }
 
@@ -800,6 +849,13 @@ pub(crate) fn exec_undo(
         }
         Undo::PicRestore { .. } => picture::exec_undo(core, journal, u),
         Undo::Restyle { saves } => format::undo_restyle(core, journal, saves),
+        Undo::Snapshot { id, journal: before } => {
+            // 문서를 통째로 되살린다. 커서는 부르는 쪽이 정한다(기록은 묶음의 `caret_before`).
+            core.restore_snapshot_native(*id).map_err(rhwp_err("되돌리기: 표 명령 전 사본"))?;
+            journal.restore(before);
+            core.discard_snapshot_native(*id);
+            Ok(TextPos { section: before.sections().next().unwrap_or(0), para: 0, offset: 0, cell: Vec::new() })
+        }
     }
 }
 
@@ -807,6 +863,7 @@ pub(crate) fn exec_undo(
 pub(crate) fn discard_undo(core: &mut DocumentCore, u: &Undo) {
     match u {
         Undo::Fragment { frag, .. } | Undo::PicRestore { frag, .. } => core.discard_delete_fragment_native(*frag),
+        Undo::Snapshot { id, .. } => core.discard_snapshot_native(*id),
         _ => {}
     }
 }
@@ -836,6 +893,8 @@ pub enum UndoView {
     PicRemove { target: PicRef },
     /// 모양 명령 되돌리기: 잡아 둔 문단들의 처음 자리.
     Restyle { paras: Vec<TextPos> },
+    /// 표 명령 되돌리기 중 문서 사본(M3e).
+    Snapshot,
 }
 
 #[cfg(feature = "testkit")]
@@ -874,6 +933,7 @@ impl Applied {
             Undo::PicRestore { inserted: Some(target), .. } => UndoView::PicRemove { target: target.clone() },
             Undo::PicRestore { section, inserted: None, .. } => UndoView::Fragment { section: *section },
             Undo::Restyle { saves } => UndoView::Restyle { paras: saves.iter().map(|s| s.at.clone()).collect() },
+            Undo::Snapshot { .. } => UndoView::Snapshot,
         };
         AppliedView { forward: self.forward.clone(), undo, caret: self.caret.clone() }
     }

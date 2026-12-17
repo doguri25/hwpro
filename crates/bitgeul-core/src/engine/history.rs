@@ -10,7 +10,10 @@
 //!   바로 `None`으로 답한다.
 //! - 지도: 역연산 실행(`edit::exec_undo`) 뒤 `journal.restore(&group.before)`(undo) /
 //!   `journal.restore(&group.after)`(redo)로 맞춘다(`exec_undo`는 지도를 정확히 되살리지 못한다).
-//! - 기록에서 빠지는 `Undo::Fragment`·`Undo::PicRestore`(그림 명령 전 조각)는 `edit::discard_undo`로 rhwp 저장소에서 버린다.
+//! - 기록에서 빠지는 `Undo::Fragment`·`Undo::PicRestore`(그림 명령 전 조각)·`Undo::Snapshot`(표 명령 전 문서 사본, M3e)은
+//!   `edit::discard_undo`로 rhwp 저장소에서 버린다.
+//! - 문서 사본은 문서를 통째로 복제하므로 사본 수 상한을 문서 크기로 정한다(`snapshot_cap`). 넘으면 조각 상한과 같이
+//!   가장 오래된 묶음부터 버린다.
 //! - 명령을 다시 실행할 때(다시 하기, 실패 뒤 다시 맞추기)는 `picture::exec_cmd`를 쓴다(그림 넣기는 그림 표의 바이트를 쓴다).
 //!   그래서 `undo`·`redo`는 그림 표(`pics`)를 받는다.
 //!
@@ -40,12 +43,29 @@ pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
 pub const COALESCE_MS: u64 = 1000;
 
-#[derive(Debug, Default)]
+/// 되돌리기 기록의 문서 사본에 쓸 메모리 어림 상한(M3e).
+pub const UNDO_SNAPSHOT_BUDGET: usize = 256 << 20;
+/// 사본 하나 ≈ 받은 파일 길이 × 이 값이라는 어림(T10이 재서 고친다).
+pub const UNDO_SNAPSHOT_EST_FACTOR: usize = 3;
+pub const UNDO_SNAPSHOTS_MIN: usize = 2;
+/// rhwp 사본 저장소 상한(`MAX_SNAPSHOTS = 100`)보다 작다.
+pub const UNDO_SNAPSHOTS_MAX: usize = 32;
+
+/// 받은 원본 길이 `orig_len`(바이트)인 문서에서 되돌리기 기록이 들 수 있는 문서 사본 수.
+/// 1MB 문서는 32개, 10MB는 8개, 50MB는 2개다.
+pub fn snapshot_cap(orig_len: usize) -> usize {
+    (UNDO_SNAPSHOT_BUDGET / orig_len.max(1).saturating_mul(UNDO_SNAPSHOT_EST_FACTOR))
+        .clamp(UNDO_SNAPSHOTS_MIN, UNDO_SNAPSHOTS_MAX)
+}
+
+#[derive(Debug)]
 pub(crate) struct UndoStack {
     undo: Vec<Group>,
     redo: Vec<Group>,
     /// 마지막 동작이 되돌리기·다시 하기였는가. 그 뒤 첫 기록은 앞 묶음에 붙이지 않는다.
     after_history: bool,
+    /// 되돌릴 묶음이 들 수 있는 문서 사본 수(`snapshot_cap`).
+    snapshot_cap: usize,
     /// 시험용: 다음 undo/redo에서 명령 n개를 처리한 뒤 실패를 흉내 낸다(한 번만).
     #[cfg(test)]
     fail_after: Option<usize>,
@@ -60,9 +80,19 @@ pub(crate) struct Group {
     pub last_ms: u64,
 }
 
+impl Default for UndoStack {
+    fn default() -> Self {
+        Self::with_snapshot_cap(UNDO_SNAPSHOTS_MAX)
+    }
+}
+
 impl Group {
     fn fragments(&self) -> usize {
         self.items.iter().filter(|a| matches!(a.undo, Undo::Fragment { .. } | Undo::PicRestore { .. })).count()
+    }
+
+    fn snapshots(&self) -> usize {
+        self.items.iter().filter(|a| matches!(a.undo, Undo::Snapshot { .. })).count()
     }
 
     fn all_inserts(&self) -> bool {
@@ -109,6 +139,39 @@ fn as_edit_failed(e: EngineError) -> EngineError {
 }
 
 impl UndoStack {
+    /// 빈 기록. 문서 사본은 `cap`개까지 든다.
+    pub(crate) fn with_snapshot_cap(cap: usize) -> Self {
+        UndoStack {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            after_history: false,
+            snapshot_cap: cap,
+            #[cfg(test)]
+            fail_after: None,
+        }
+    }
+
+    /// 사본 수 상한을 바꾸고 지금 기록에 맞춘다(넘치면 오래된 묶음을 버린다).
+    #[cfg(feature = "testkit")]
+    pub(crate) fn set_snapshot_cap(&mut self, core: &mut DocumentCore, cap: usize) {
+        self.snapshot_cap = cap;
+        self.enforce_limits(core);
+    }
+
+    /// 기록(되돌릴 묶음, 다시 할 묶음 차례)이 든 문서 사본 번호들.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn snapshot_ids(&self) -> Vec<u32> {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .flat_map(|g| g.items.iter())
+            .filter_map(|a| match a.undo {
+                Undo::Snapshot { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// 되돌리기·다시 하기 기록의 `InsertPicture`가 가리키는 그림 이름(그림 표가 늘 둔다, M3c).
     pub(crate) fn picture_names(&self) -> impl Iterator<Item = &PicName> {
         self.undo.iter().chain(self.redo.iter()).flat_map(|g| g.items.iter()).filter_map(|a| match &a.forward {
@@ -154,10 +217,12 @@ impl UndoStack {
         self.enforce_limits(core);
     }
 
-    /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각은 `discard`).
+    /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`).
     fn enforce_limits(&mut self, core: &mut DocumentCore) {
         while !self.undo.is_empty()
-            && (self.undo.len() > UNDO_MAX_GROUPS || self.fragments() > UNDO_MAX_FRAGMENTS)
+            && (self.undo.len() > UNDO_MAX_GROUPS
+                || self.fragments() > UNDO_MAX_FRAGMENTS
+                || self.snapshots() > self.snapshot_cap)
         {
             let oldest = self.undo.remove(0);
             discard_items(core, &oldest.items);
@@ -301,6 +366,11 @@ impl UndoStack {
     /// 기록이 들고 있는(rhwp 저장소에 살아 있는) 문단 조각 수. 되돌릴 묶음의 것만 센다.
     pub fn fragments(&self) -> usize {
         self.undo.iter().map(Group::fragments).sum()
+    }
+
+    /// 되돌릴 묶음이 든 문서 사본 수(M3e). 다시 할 묶음의 사본은 되돌릴 때 이미 소비됐다.
+    pub fn snapshots(&self) -> usize {
+        self.undo.iter().map(Group::snapshots).sum()
     }
 }
 

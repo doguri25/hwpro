@@ -235,7 +235,17 @@ pub(crate) fn exec(
             super::format::exec_plain(core, journal, cmd)
         }
         // 표 명령(M3e)은 `table::exec_table`이 실행한다. 여기로 오지 않는다.
-        _ => Err(EngineError::bad_position()),
+        EditCmd::TableInsertRow { .. }
+        | EditCmd::TableInsertCol { .. }
+        | EditCmd::TableDeleteRows { .. }
+        | EditCmd::TableDeleteCols { .. }
+        | EditCmd::TableMerge { .. }
+        | EditCmd::TableSplit { .. }
+        | EditCmd::TableMoveLine { .. }
+        | EditCmd::TableFill { .. }
+        | EditCmd::TableBorder { .. }
+        | EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. } => Err(EngineError::bad_position()),
     }
 }
 
@@ -568,8 +578,8 @@ pub(crate) fn exec_undo(
             }
             Ok(at(start, cell_para_of(start), start.offset + n))
         }
-        // 조각·그림 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
-        Undo::Fragment { .. } | Undo::PicRestore { .. } => {
+        // 조각·그림·표 사본 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } => {
             Err(EngineError::unsupported())
         }
         // 모양 역연산은 칸 길도 `format.rs`가 되돌린다.

@@ -22,7 +22,7 @@ use super::picture::anchor_of;
 use super::DocEngine;
 use crate::preserve::PreserveBase;
 use crate::protocol::{
-    CellStep, DocTables, PageTables, TableCellBox, TableItem, TableRef, TextPos, CELL_MIN_TEXT_HU, HU_PER_PX,
+    CellStep, DocTables, PageTables, TableCellBox, TableItem, TableRef, TextPos, HU_PER_PX,
 };
 
 /// 쪽 하나에 싣는 표 수의 상한.
@@ -124,7 +124,7 @@ fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16)
     path.last_mut()?.para = u32::try_from(last_para).ok()?;
     let end_offset = model.paragraphs.get(last_para)?.text.chars().count();
     let end = TextPos { section: at.section, para: at.para, offset: u32::try_from(end_offset).ok()?, cell: path };
-    let min_w = (side_padding(table, model) + CELL_MIN_TEXT_HU) as f32 / HU_PER_PX as f32;
+    let min_w = super::table::grid::min_width(table, model) as f32 / HU_PER_PX as f32;
     Some(TableCellBox {
         row,
         col,

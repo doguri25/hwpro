@@ -1,14 +1,24 @@
 //! 표 명령(M3e): 줄·칸 넣기·지우기, 합치기·나누기, 금 옮기기, 배경·테두리, 새 표·표 지우기.
 //!
-//! 이 파일은 T2가 만든 자리다. 모든 표 명령은 아직 `BAD_ARGS "아직"`으로 답한다(T3~T7이 채운다).
-//! 문서를 보지 않는 값 검사(`precheck`)는 여기서 끝낸다.
+//! 표 명령 처리 차례(계획 "표 모형", T3): `resolve`(표 찾기, `BAD_POSITION`) → 잠금 질의(`DocEngine::check_locks`의
+//! 표 갈래) → 명령별 검사 → `Guard::begin`(조각·사본·문단 수·DocInfo 지문, 지도 `touch`) → rhwp 부르기 → 지도 갱신
+//! (`forget_cell_lists`, 문단 수 차이) → `Guard::finish`(되돌리기 고르기) → 결과 커서·`cells`.
+//! rhwp가 거절하면 `Guard::abort`가 사본으로 되돌리고 `BAD_ARGS`(rhwp 글은 로그)로 답한다.
+//! 문서를 보지 않는 값 검사(`precheck`)와 표 자리·좌표 검사(`validate`)도 여기서 한다.
+//! 명령별 실행은 하위 모듈이 한다(T3 `rows`, T4 `merge`, T5 `width`, T6 `paint`, T7 `create`). 아직 없는 명령은
+//! `BAD_ARGS "아직"`이다.
 
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
-use super::edit::Applied;
+use super::edit::{Applied, Undo};
 use super::error::EngineError;
+use super::journal::{EditJournal, JournalSnapshot};
 use crate::protocol::{
-    CellRange, EditCmd, ErrorCode, TableRef, SPLIT_MAX, TABLE_MAX_COLS, TABLE_MAX_ROWS,
+    CellRange, CellSel, CellStep, EditCmd, ErrorCode, TableRef, TextPos, SPLIT_MAX, TABLE_MAX_COLS,
+    TABLE_MAX_ROWS,
 };
 
 pub(crate) mod create;
@@ -96,7 +106,291 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     }
 }
 
-/// 표 명령 실행. T3~T7이 명령별로 채운다. 그 전에는 모두 `BAD_ARGS "아직"`이다.
-pub(crate) fn exec_table(_core: &mut DocumentCore, _cmd: &EditCmd) -> Result<Applied, EngineError> {
-    Err(bad_args("아직"))
+/// 표 명령 실행(`DocEngine::exec_one`·되돌리기 기록의 다시 하기). `validate`와 잠금 검사를 지난 명령만 온다.
+/// 결과의 둘째 값은 화면이 고를 칸(`EditResult.cells`).
+pub(crate) fn exec_table(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+) -> Result<(Applied, Option<CellSel>), EngineError> {
+    match cmd {
+        EditCmd::TableInsertRow { .. }
+        | EditCmd::TableInsertCol { .. }
+        | EditCmd::TableDeleteRows { .. }
+        | EditCmd::TableDeleteCols { .. } => rows::exec(core, journal, cmd),
+        // T4~T7이 채운다.
+        EditCmd::TableMerge { .. }
+        | EditCmd::TableSplit { .. }
+        | EditCmd::TableMoveLine { .. }
+        | EditCmd::TableFill { .. }
+        | EditCmd::TableBorder { .. }
+        | EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. } => Err(bad_args("아직")),
+        _ => Err(EngineError::bad_position()),
+    }
+}
+
+// ---- 표 찾기 ----
+
+/// 찾은 표. `path`는 rhwp 경로(칸 길 + 마지막에 `(표 컨트롤, 0, 0)`), `grid`는 지금 격자.
+#[derive(Debug, Clone)]
+pub(crate) struct TableAt {
+    pub section: u32,
+    pub para: u32,
+    pub path: Vec<(usize, usize, usize)>,
+    pub grid: grid::Grid,
+}
+
+impl TableAt {
+    /// 본문 표인가(칸 안 표가 아닌가).
+    pub(crate) fn in_body(&self) -> bool {
+        self.path.len() == 1
+    }
+
+    /// 본문 표의 컨트롤 순번(칸 안 표면 경로 마지막 단계의 컨트롤).
+    pub(crate) fn control(&self) -> usize {
+        self.path.last().map_or(0, |s| s.0)
+    }
+}
+
+/// `TableRef`가 가리키는 모형 표. 문단·칸·컨트롤이 없거나 표가 아니면 `BAD_POSITION`.
+pub(crate) fn model<'a>(core: &'a DocumentCore, r: &TableRef) -> Result<&'a Table, EngineError> {
+    let mut p: &Paragraph = core
+        .document()
+        .sections
+        .get(r.section as usize)
+        .and_then(|s| s.paragraphs.get(r.para as usize))
+        .ok_or_else(EngineError::bad_position)?;
+    for step in &r.cell {
+        let Some(Control::Table(t)) = p.controls.get(step.control as usize) else {
+            return Err(EngineError::bad_position());
+        };
+        p = t
+            .cells
+            .get(step.cell as usize)
+            .and_then(|c| c.paragraphs.get(step.para as usize))
+            .ok_or_else(EngineError::bad_position)?;
+    }
+    match p.controls.get(r.control as usize) {
+        Some(Control::Table(t)) => Ok(t),
+        _ => Err(EngineError::bad_position()),
+    }
+}
+
+/// 표를 찾아 경로와 격자를 만든다.
+pub(crate) fn resolve(core: &DocumentCore, r: &TableRef) -> Result<TableAt, EngineError> {
+    let table = model(core, r)?;
+    let mut path: Vec<(usize, usize, usize)> =
+        r.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).collect();
+    path.push((r.control as usize, 0, 0));
+    Ok(TableAt { section: r.section, para: r.para, path, grid: grid::grid_of(table) })
+}
+
+/// 표 자리와 좌표가 지금 문서에 맞는가(`edit::validate`가 부른다, 잠금 검사 전). 아니면 `BAD_POSITION`.
+/// 새 표(`TableCreate`)의 자리 검사는 T7이 한다.
+pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    let Some(r) = table_of(cmd) else { return Ok(()) };
+    let at = resolve(core, r)?;
+    let (rows, cols) = (at.grid.rows, at.grid.cols);
+    let in_range = |g: &CellRange| g.bottom < rows && g.right < cols;
+    let ok = match cmd {
+        EditCmd::TableInsertRow { row, .. } => *row < rows,
+        EditCmd::TableInsertCol { col, .. } => *col < cols,
+        EditCmd::TableDeleteRows { bottom, .. } => *bottom < rows,
+        EditCmd::TableDeleteCols { right, .. } => *right < cols,
+        EditCmd::TableMerge { range, .. } | EditCmd::TableFill { range, .. } | EditCmd::TableBorder { range, .. } => {
+            in_range(range)
+        }
+        EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(EngineError::bad_position())
+    }
+}
+
+/// 칸 (r, c)를 덮는 칸의 첫 글 자리(칸 문단 0, 글자 0). 격자 밖이면 표를 품은 최상위 문단 처음.
+pub(crate) fn cell_start(table: &TableRef, grid: &grid::Grid, r: u16, c: u16) -> TextPos {
+    let mut pos = TextPos { section: table.section, para: table.para, offset: 0, cell: table.cell.clone() };
+    if let Some(idx) = grid::cell_at(grid, r, c) {
+        pos.cell.push(CellStep { control: table.control, cell: idx as u32, para: 0 });
+    } else {
+        pos.cell.clear();
+    }
+    pos
+}
+
+// ---- 되돌리기 잡기 ----
+
+/// DocInfo 지문: 테두리·글자 모양·문단 모양·글꼴 수와 DocInfo raw 더러움. 실행 앞뒤가 다르면 사본으로 되돌린다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DocInfoMark {
+    border_fills: usize,
+    char_shapes: usize,
+    para_shapes: usize,
+    fonts: usize,
+    raw_dirty: bool,
+    raw_present: bool,
+}
+
+impl DocInfoMark {
+    pub(crate) fn of(core: &DocumentCore) -> DocInfoMark {
+        let d = &core.document().doc_info;
+        DocInfoMark {
+            border_fills: d.border_fills.len(),
+            char_shapes: d.char_shapes.len(),
+            para_shapes: d.para_shapes.len(),
+            fonts: d.font_faces.iter().map(Vec::len).sum(),
+            raw_dirty: d.raw_stream_dirty,
+            raw_present: d.raw_stream.is_some(),
+        }
+    }
+}
+
+/// 표 명령 하나의 되돌리기 잡기. 실행 **전에** 최상위 문단 조각과 문서 사본을 둘 다 잡고(지도 `touch`도 한다),
+/// 실행 뒤 `finish`가 하나를 고르고 다른 하나를 버린다. 실패면 `abort`가 사본으로 되돌린다.
+#[derive(Debug)]
+pub(crate) struct Guard {
+    section: u32,
+    top: u32,
+    frag: u32,
+    snap: u32,
+    count: u32,
+    mark: DocInfoMark,
+    journal: JournalSnapshot,
+}
+
+fn para_count(core: &DocumentCore, section: u32) -> Result<u32, EngineError> {
+    core.get_paragraph_count_native(section as usize)
+        .map(|n| n as u32)
+        .map_err(|e| EngineError::edit_failed(format!("문단 수: {e}")))
+}
+
+impl Guard {
+    pub(crate) fn begin(
+        core: &mut DocumentCore,
+        journal: &mut EditJournal,
+        section: u32,
+        top: u32,
+    ) -> Result<Guard, EngineError> {
+        let count = para_count(core, section)?;
+        let mark = DocInfoMark::of(core);
+        let snapshot = journal.snapshot(&[section]);
+        let frag = core
+            .capture_delete_range_native(section as usize, top as usize, top as usize)
+            .map_err(|e| EngineError::edit_failed(format!("조각 잡기: {e}")))?;
+        let snap = core.save_snapshot_native();
+        journal.touch(section, count);
+        Ok(Guard { section, top, frag, snap, count, mark, journal: snapshot })
+    }
+
+    /// rhwp를 부른 뒤 지도를 맞춘다: 그 최상위 문단의 칸 목록 지도를 버리고(칸 순번이 바뀐다), 최상위 문단 수가
+    /// 늘었으면 그만큼 나누기, 줄었으면 그 뒤 문단 지우기로 적는다(새 표·표 지우기만 해당).
+    pub(crate) fn map(&self, core: &DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
+        journal.forget_cell_lists(self.section, self.top);
+        let now = para_count(core, self.section)?;
+        if now > self.count {
+            for _ in 0..now - self.count {
+                journal.split(self.section, self.top);
+            }
+        } else if now < self.count {
+            journal.remove(self.section, self.top, self.top + (self.count - now));
+        }
+        Ok(())
+    }
+
+    /// 실행 뒤: 최상위 문단 수와 DocInfo 지문이 그대로면 조각(`Undo::Fragment`), 아니면 사본(`Undo::Snapshot`).
+    pub(crate) fn finish(self, core: &mut DocumentCore) -> Undo {
+        let same = para_count(core, self.section).ok() == Some(self.count) && DocInfoMark::of(core) == self.mark;
+        if same {
+            core.discard_snapshot_native(self.snap);
+            Undo::Fragment { section: self.section, frag: self.frag }
+        } else {
+            core.discard_delete_fragment_native(self.frag);
+            Undo::Snapshot { id: self.snap, journal: self.journal }
+        }
+    }
+
+    /// 실패: 사본으로 문서를 되돌리고 지도를 되살린 뒤 조각·사본을 버린다.
+    pub(crate) fn abort(self, core: &mut DocumentCore, journal: &mut EditJournal) {
+        if let Err(e) = core.restore_snapshot_native(self.snap) {
+            eprintln!("빛글: 실패한 표 명령 되살리기 실패: {e}");
+        }
+        journal.restore(&self.journal);
+        core.discard_snapshot_native(self.snap);
+        core.discard_delete_fragment_native(self.frag);
+    }
+}
+
+/// rhwp 거절을 `BAD_ARGS`로(rhwp 글은 로그에 남긴다).
+pub(crate) fn rhwp_refused(what: &'static str) -> impl Fn(rhwp::HwpError) -> EngineError {
+    move |e| {
+        eprintln!("빛글: 표 명령 rhwp 거절({what}): {e}");
+        EngineError::new(ErrorCode::BadArgs, format!("{what}: {e}"))
+    }
+}
+
+/// 표 명령 하나의 틀: 찾기 → `Guard::begin` → `op` → 지도 → `finish` → 결과 커서(`caret`이 실행 뒤 격자에서 (줄, 칸)을 고른다).
+/// `op`가 실패하면 `abort`하고 그 오류로 답한다.
+pub(crate) fn run(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+    table: &TableRef,
+    op: impl FnOnce(&mut DocumentCore, &TableAt) -> Result<(), EngineError>,
+    caret: impl FnOnce(&grid::Grid) -> (u16, u16),
+) -> Result<Applied, EngineError> {
+    let at = resolve(core, table)?;
+    let guard = Guard::begin(core, journal, table.section, table.para)?;
+    if let Err(e) = op(core, &at) {
+        guard.abort(core, journal);
+        return Err(e);
+    }
+    #[cfg(feature = "testkit")]
+    grow_docinfo_if_hooked(core);
+    if let Err(e) = guard.map(core, journal) {
+        guard.abort(core, journal);
+        return Err(e);
+    }
+    let undo = guard.finish(core);
+    let pos = match resolve(core, table) {
+        Ok(now) => {
+            let (r, c) = caret(&now.grid);
+            cell_start(table, &now.grid, r, c)
+        }
+        Err(_) => TextPos { section: table.section, para: table.para, offset: 0, cell: Vec::new() },
+    };
+    Ok(Applied { forward: cmd.clone(), undo, caret: pos })
+}
+
+// ---- 시험 고리 ----
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// 다음 표 명령 실행 때 DocInfo `border_fills`를 하나 늘린다(사본 되돌리기 길을 시험한다).
+    static GROW_DOCINFO: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 시험 고리: 이 스레드의 다음 표 명령 `n`개가 rhwp를 부른 뒤 테두리·배경 하나를 덧붙이게 한다.
+#[cfg(feature = "testkit")]
+pub(crate) fn grow_docinfo_for_test(n: u32) {
+    GROW_DOCINFO.with(|c| c.set(n));
+}
+
+#[cfg(feature = "testkit")]
+fn grow_docinfo_if_hooked(core: &mut DocumentCore) {
+    let hooked = GROW_DOCINFO.with(|c| {
+        let n = c.get();
+        c.set(n.saturating_sub(1));
+        n > 0
+    });
+    if hooked {
+        let d = &mut core.document_mut().doc_info;
+        if let Some(bf) = d.border_fills.first().cloned() {
+            d.border_fills.push(bf);
+            d.raw_stream_dirty = true;
+        }
+    }
 }
