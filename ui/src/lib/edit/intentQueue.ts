@@ -17,7 +17,24 @@ export type Intent =
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
   /** 명령 묶음(모두 바꾸기): 줄 순서대로 한 요청으로 보낸다. 선택은 지우지 않는다. 거절이면 `done(null, 오류)`, 줄이 버려지면 `done(null, null)`. */
-  | { kind: 'batch'; cmds: EditCmd[]; done: (r: EditResult | null, e: BackendError | null) => void };
+  | { kind: 'batch'; cmds: EditCmd[]; done: (r: EditResult | null, e: BackendError | null) => void }
+  /**
+   * 모양 명령(단축키·막대·글자 도구): 줄에서 제 차례가 오면 그때의 범위와 다음 글 모양으로 `build`가 명령을 만들고
+   * (지금 값 묻기도 그 안에서), 세션이 보내거나 다음 글 모양으로 쌓는다. 그동안 뒤에 온 글쇠·누르기는 줄에서 기다린다.
+   * 답은 `done`: 만든 것과 결과. 줄이 버려지거나 고침이 거절되면 `done(null)`, `build`가 던지면 `done(null, 오류)`.
+   */
+  | { kind: 'format'; build: FormatBuild; done: (r: FormatOutcome | null, e?: unknown) => void };
+
+/** 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. */
+export type FormatStep = { cmd: EditCmd } | { pending: CharProps } | { error: string };
+/** 줄 차례의 범위(선택은 한 그릇 안으로 자르고 문서 차례로 정렬한 것, 없으면 커서)와 그때의 다음 글 모양으로 만든다. */
+export type FormatBuild = (range: { start: TextPos; end: TextPos }, pending: CharProps | null) => Promise<FormatStep | null>;
+/** 모양 명령의 끝: `ok`는 보냈거나(그 결과 `result`) 다음 글 모양으로 받았다는 뜻. 오류 글·받지 않은 것은 false. */
+export interface FormatOutcome<S extends FormatStep = FormatStep> {
+  step: S;
+  ok: boolean;
+  result: EditResult | null;
+}
 
 export class IntentQueue {
   private items: Intent[] = [];
@@ -48,13 +65,14 @@ export class IntentQueue {
     return i;
   }
 
-  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). 기다리던 물음·묶음은 null로 답한다. */
+  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). 기다리던 물음·묶음·모양 명령은 null로 답한다. */
   clear(): void {
     const dropped = this.items;
     this.items = [];
     for (const i of dropped) {
       if (i.kind === 'probe') i.done(null);
       else if (i.kind === 'batch') i.done(null, null);
+      else if (i.kind === 'format') i.done(null);
     }
   }
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import EditSurface from './EditSurface.svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
-import type { EditCmd, TextPos } from '../protocol';
+import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, drained, drainedAll, EditorSession } from './editor.svelte';
 import type { BackendError } from '../backend';
 
@@ -895,7 +895,7 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     const { fake, id, s } = setup(['ab'], 0);
     s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
     await s.idle();
-    expect(s.addPending({ bold: true })).toBe(true);
+    expect(await s.addPending({ bold: true })).toBe(true);
     expect(s.pending).toEqual({ bold: true });
     s.dispatch({ kind: 'type', text: 'x' });
     await s.idle();
@@ -946,19 +946,21 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
       { kind: 'enter' },
       { kind: 'backspace' },
     ] as const) {
-      s.addPending({ bold: true });
+      // 선택이 남아 있으면(앞의 넓히기 뒤) 받지 않는다. 받았으면 이 의도가 제 차례에 푼다.
+      expect(await s.addPending({ bold: true }), i.kind).toBe(!s.hasSelection);
       s.dispatch(i);
+      await s.idle();
       expect(s.pending, i.kind).toBeNull();
     }
-    await s.idle();
   });
 
   test('pending dropped on tab switch and undo', async () => {
     const { fake, id, s } = setup(['ab'], 0);
     s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
     await s.idle();
-    s.addPending({ bold: true });
+    await s.addPending({ bold: true });
     s.dispatch({ kind: 'undo' });
+    await s.idle();
     expect(s.pending).toBeNull();
     s.dispatch({ kind: 'redo' });
     await s.idle();
@@ -986,7 +988,7 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
     s.dispatch({ kind: 'move', motion: 'right', extend: true });
     await s.idle();
-    expect(s.addPending({ bold: true })).toBe(false);
+    expect(await s.addPending({ bold: true })).toBe(false);
     expect(s.pending).toBeNull();
     s.dispatch({ kind: 'move', motion: 'right', extend: false });
     await s.idle();
@@ -1009,8 +1011,8 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
     await s.idle();
     // 굵게 켬 → 끔: 굵은 글 뒤라 친 글이 굵게를 물려받으므로 끔을 꼭 보낸다.
-    s.addPending({ bold: true });
-    s.addPending({ bold: false });
+    void s.addPending({ bold: true });
+    await s.addPending({ bold: false });
     expect(s.pending).toEqual({ bold: false });
     s.dispatch({ kind: 'type', text: 'c' });
     await s.idle();
@@ -1060,5 +1062,121 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
       s.dispose();
       scroller.remove();
     }
+  });
+});
+
+describe('EditorSession format keeps the pressed order (M3d)', () => {
+  const sentCmds = (fake: FakeBackend) => editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+  const chars = (props: Extract<EditCmd, { kind: 'FormatChars' }>['props']): EditCmd => ({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 0), props });
+
+  test('format commands sent back to back all apply, each on the selection the one before left', async () => {
+    // 단축키 셋을 잇달아: 앞 모양 명령의 고침 답이 온 바로 그때(선택 네모를 다시 묻기 전) 다음 모양 명령이 온다.
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가나다라', '마바']).docId;
+    fake.setLatency(5);
+    const be = Object.create(fake) as FakeBackend;
+    const s = new EditorSession(be, id, () => {});
+    const next: (() => Promise<EditResult | null>)[] = [
+      () => s.format(chars({ italic: true })),
+      () => s.format({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props: { align: 'center' } }),
+    ];
+    const later: Promise<EditResult | null>[] = [];
+    be.docEdit = async (docId, cmds) => {
+      const r = await fake.docEdit(docId, cmds);
+      const press = next.shift();
+      if (press) later.push(press());
+      return r;
+    };
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'lineEnd', extend: true });
+    const first = await s.format(chars({ bold: true }));
+    await s.idle();
+    // 둘째가 버려지면 셋째는 눌리지 않는다(고침이 없으니). 끝날 때까지 몇 번만 기다린다.
+    for (let k = 0; k < 10 && later.length < 2; k++) {
+      await Promise.all(later);
+      await s.idle();
+    }
+    const rs = [first, ...(await Promise.all(later))];
+    await s.idle();
+    expect(rs.map((r) => r !== null)).toEqual([true, true, true]);
+    const st = await fake.docFormat(id, pos(0, 0), pos(0, 4));
+    expect([st.chars.bold, st.chars.italic, st.paras.align]).toEqual([true, true, 'center']);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars.bold).toBe(false);
+    expect(s.selection?.anchor).toEqual(pos(0, 0));
+    expect(s.selection?.focus).toEqual(pos(0, 4));
+  });
+
+  test('text typed while the format query is out wears the next-glyph format, every letter', async () => {
+    // 단축키의 지금 값 묻기(docFormat)가 끝나기 전에 글쇠가 온다.
+    const { fake, id, s } = setup(['ab'], 5);
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.idle();
+    const asked: (string | null)[] = [];
+    const done = s.formatWith(async (r, pending) => {
+      const st = await fake.docFormat(id, r.start, r.end);
+      asked.push(JSON.stringify(pending));
+      return { pending: { bold: !(pending?.bold ?? st.chars.bold) } };
+    });
+    for (const ch of 'xyz') s.dispatch({ kind: 'type', text: ch });
+    const out = await done;
+    await s.idle();
+    expect(out?.ok).toBe(true);
+    expect(asked).toEqual(['null']);
+    expect(fake.textOf(id)).toEqual(['abxyz']);
+    expect(sentCmds(fake)).toEqual([
+      [
+        { kind: 'InsertText', at: pos(0, 2), text: 'xyz' },
+        { kind: 'FormatChars', start: pos(0, 2), end: pos(0, 5), props: { bold: true } },
+      ],
+    ]);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 5))).chars.bold).toBe(true);
+  });
+
+  test('pressed order: text before the shortcut stays plain, a click after it drops the pending', async () => {
+    const { fake, id, s } = setup(['ab', 'cd'], 5);
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    s.dispatch({ kind: 'type', text: 'x' });
+    const on = s.addPending({ bold: true });
+    s.dispatch({ kind: 'type', text: 'y' });
+    place(s, 0, 0);
+    s.dispatch({ kind: 'type', text: 'z' });
+    expect(await on).toBe(true);
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['zab', 'cdxy']);
+    expect(sentCmds(fake).map((c) => c.map((x) => x.kind))).toEqual([['InsertText'], ['InsertText', 'FormatChars'], ['InsertText']]);
+    expect((await fake.docFormat(id, pos(1, 3), pos(1, 4))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(1, 2), pos(1, 3))).chars.bold).toBe(false);
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 1))).chars.bold).toBe(false);
+    expect(s.pending).toBeNull();
+  });
+
+  test('a click after the shortcut does not steal it: the shortcut wears the selection it was pressed on', async () => {
+    const { fake, id, s } = setup(['가나다라'], 5);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    const r = s.format(chars({ bold: true }));
+    place(s, 0, 4);
+    expect(await r).not.toBeNull();
+    await s.idle();
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(0, 2), pos(0, 4))).chars.bold).toBe(false);
+    expect(s.hasSelection).toBe(false);
+    expect(s.caret?.pos).toEqual(pos(0, 4));
+  });
+
+  test('a click before the shortcut wins: the shortcut sees the caret it left', async () => {
+    const { s } = setup(['가나다라'], 5);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    s.dispatch({ kind: 'move', motion: 'right', extend: true });
+    place(s, 0, 3);
+    const seen: unknown[] = [];
+    const out = await s.formatWith(async (r) => {
+      seen.push(r);
+      return { pending: { bold: true } };
+    });
+    expect(seen).toEqual([{ start: pos(0, 3), end: pos(0, 3) }]);
+    expect(out?.ok).toBe(true);
+    expect(s.pending).toEqual({ bold: true });
   });
 });
