@@ -12,9 +12,8 @@
 //! 3. O 머리 글에서 그 표 마지막 요소 바로 뒤에 끼우고 수 속성을 올린다. R1 조각의 접두어는 O의 같은 URI 접두어로 바꾼다.
 //!    나머지 바이트는 O 그대로다.
 //! 4. 덧붙은 요소 가운데 R1이 쓰는 마지막 것까지만 넣는다(뒤에서 이어져 쓰이지 않는 것은 뺀다). 가운데 쓰이지 않는
-//!    것은 번호를 지키려고 넣는다. 쓰임: `charPr`·`paraPr`·`borderFill`은 R1 본문과 머리의 참조, 글꼴은 남는 `charPr`의
-//!    `fontRef`. 그 밖의 허용 표는 모두 넣는다. `borderFill`(M3e 표 칸 배경·테두리)은 배경을 두 번 바꾸면 가운데 것이
-//!    쓰이지 않는 구멍이 흔하다. 쓰이지 않는 정의는 보이는 것을 바꾸지 않으므로 쓰이는 가장 큰 번호까지 모두 넣는다.
+//!    것은 번호를 지키려고 넣는다. 쓰임: `charPr`·`paraPr`는 R1 본문과 머리의 참조, 글꼴은 남는 `charPr`의 `fontRef`.
+//!    그 밖의 허용 표는 모두 넣는다.
 //!
 //! 바깥 바이트를 읽으므로 색인 대신 `get`을 쓰고 패닉하지 않는다.
 
@@ -510,10 +509,9 @@ impl Differ<'_, '_> {
 // ---- 쓰임 ----
 
 /// 머리 정보 참조 속성 → 표.
-const REFS: &[(&str, &str)] =
-    &[("charPrIDRef", "charPr"), ("paraPrIDRef", "paraPr"), ("borderFillIDRef", "borderFill")];
+const REFS: &[(&str, &str)] = &[("charPrIDRef", "charPr"), ("paraPrIDRef", "paraPr")];
 
-/// R1 머리 안에서 `charPr`·`paraPr`·`borderFill`을 가리키는 값(스타일, 글자 모양의 테두리 등).
+/// R1 머리 안에서 `charPr`·`paraPr`를 가리키는 값(스타일 등).
 fn header_internal_refs(d: &Doc<'_>, used: &mut BTreeMap<String, BTreeSet<String>>) {
     for i in 0..d.els.len() {
         for (k, (_, v, _)) in d.attrs(i) {
@@ -533,7 +531,7 @@ fn keep_len(r1: &Doc<'_>, new: &[usize], used: Option<&BTreeSet<String>>) -> usi
 // ---- 공개 ----
 
 /// O 머리 `o`, R0' 머리 `r0`, R1 머리 `r1`로 O'를 만든다. `used`는 R1 본문(구역 XML 전부)이 쓰는 머리 참조
-/// (표 이름 → 번호들, `charPr`·`paraPr`·`borderFill`을 본다). `allow`는 덧붙기를 받는 표(`HEADER_APPEND_M3E`).
+/// (표 이름 → 번호들, `charPr`·`paraPr`를 본다). `allow`는 덧붙기를 받는 표(`HEADER_APPEND_M3D`).
 pub fn augment_header(
     o: &str,
     r0: &str,
@@ -560,12 +558,12 @@ pub fn augment_header(
         }
     }
 
-    // 넣을 수: charPr·paraPr·borderFill은 쓰임, 글꼴은 남는 charPr의 fontRef, 그 밖은 모두.
+    // 넣을 수: charPr·paraPr는 쓰임, 글꼴은 남는 charPr의 fontRef, 그 밖은 모두.
     let mut used_all: BTreeMap<String, BTreeSet<String>> =
         used.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
     header_internal_refs(&d1, &mut used_all);
     let mut keep: BTreeMap<String, usize> = BTreeMap::new();
-    for t in ["charPr", "paraPr", "borderFill"] {
+    for t in ["charPr", "paraPr"] {
         if let Some(new) = added.get(t) {
             keep.insert(t.to_string(), keep_len(&d1, new, used_all.get(t)));
         }

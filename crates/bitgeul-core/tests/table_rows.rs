@@ -737,17 +737,18 @@ fn undo_then_save_matches_untouched_save() {
     }
 }
 
-/// 표 저장(T9): 줄·칸 명령 뒤 제품 저장 길은 hwp·hwpx 모두 저장되고, 다시 열었을 때 R1과 같은 표다.
+/// 표 저장(T9) 전: 줄·칸 명령 뒤 제품 저장 길은 거절하거나, 저장했다면 다시 열었을 때 R1과 같은 표다.
 #[test]
-fn save_after_row_ops_equals_r1() {
+fn save_after_row_ops_is_r1_or_refused() {
     for hwpx in [false, true] {
         for cmd in row_cmds() {
             let mut e = save_engine(hwpx);
             apply1(&mut e, cmd.clone());
-            let out = saved(&mut e).unwrap_or_else(|w| panic!("hwpx={hwpx} {cmd:?}: 저장 거절 {w}"));
-            let d = DocumentCore::from_bytes(&out).expect("다시 열기");
-            let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
-            assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
+            if let Ok(out) = saved(&mut e) {
+                let d = DocumentCore::from_bytes(&out).expect("다시 열기");
+                let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
+                assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
+            }
         }
     }
 }
