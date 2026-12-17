@@ -13,6 +13,11 @@ export type Intent =
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
   | { kind: 'place'; page: number; x: number; y: number; extend: boolean }
+  /**
+   * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
+   * 커서로 자리를 정한다(null이면 옮기지 않는다). 끝나면(버려져도) `done`.
+   */
+  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); done: () => void }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
@@ -73,6 +78,7 @@ export class IntentQueue {
       if (i.kind === 'probe') i.done(null);
       else if (i.kind === 'batch') i.done(null, null);
       else if (i.kind === 'format') i.done(null);
+      else if (i.kind === 'goto') i.done();
     }
   }
 

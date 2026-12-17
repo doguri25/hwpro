@@ -117,6 +117,18 @@ describe('table routes', () => {
     expect(editor.caret!.pos).toEqual(box(3, 0).start);
   });
 
+  test('quick tabs without waiting each move one cell, typed text lands in the last one (e2e)', async () => {
+    const { host, editor, box, edits } = await setup();
+    // 앞 Tab이 커서를 옮기는 중에 다음 Tab과 글자가 온다.
+    const a = tableKey(host, { kind: 'nextCell' }) as Promise<void>;
+    const b = tableKey(host, { kind: 'nextCell' }) as Promise<void>;
+    editor.dispatch({ kind: 'type', text: 'Z' });
+    await Promise.all([a, b]);
+    await editor.idle();
+    // 글은 두 칸 뒤 칸 첫 자리에 들어간다.
+    expect(edits().at(-1)).toEqual([{ kind: 'InsertText', at: box(2, 0).start, text: 'Z' }]);
+  });
+
   test('f5 selects the caret cell, esc puts caret at anchor', async () => {
     const { host, tables, editor, t, box } = await setup();
     await (tableKey(host, { kind: 'selectCell' }) as Promise<void>);

@@ -156,7 +156,8 @@ for (const ext of ['hwp', 'hwpx']) {
     await clickCell(page, await main(), 1, 1);
     await dragCells(page, await main(), [1, 1], [2, 2]);
     await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
-    await expect(cellSel(page)).toHaveCount(1);
+    // 덧그림은 고른 칸마다 네모 하나.
+    await expect(cellSel(page)).toHaveCount(4);
     // 칸 선택 도구: 합치기가 켜져 있다.
     await expect(toolBtn(page, '합치기')).toBeVisible();
     await expect(toolBtn(page, '합치기')).not.toHaveAttribute('aria-disabled', 'true');
@@ -168,7 +169,7 @@ for (const ext of ['hwp', 'hwpx']) {
     }).toEqual([1, 1, 2, 2]);
     await expect(notice(page)).toHaveText('칸 4개 합침');
     // 합친 칸 글은 왼쪽 위 칸 끝에 줄 우선으로 모인다.
-    expect(await paperText(page)).toContain('칸11칸12칸21칸22');
+    await expect.poll(() => paperText(page)).toContain('칸11칸12칸21칸22');
     // 결과 칸 선택은 합친 칸 하나다. S는 합침을 푼다.
     await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
     await page.keyboard.press('s');
@@ -245,7 +246,8 @@ for (const ext of ['hwp', 'hwpx']) {
     // 칸 선택에 테두리 셋.
     await dragCells(page, await main(), [1, 1], [2, 2]);
     await expect(live(page)).toHaveText('칸 2줄 2칸 고름');
-    for (const name of ['모든 선', '바깥 선', '선 없음']) {
+    // 시험 문서 칸은 모두 실선이라 '모든 선'부터면 바뀌는 것이 없다(할 일 없음은 기록되지 않는다). 없앤 뒤 바깥, 모두 차례로.
+    for (const name of ['선 없음', '바깥 선', '모든 선']) {
       await toolBtn(page, '테두리').click();
       await changes(request, s, () => toolBtn(page, name).click());
       await expect(notice(page)).toHaveText('테두리 바꿈');
@@ -333,7 +335,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => paperText(page)).not.toContain('끝01');
     expect(await paperText(page)).not.toContain('끝00');
     expect(await paperText(page)).toContain('끝10');
-    await expect(cellSel(page)).toHaveCount(1);
+    await expect(cellSel(page)).toHaveCount(2);
     // Esc: 선택을 풀고 커서는 닻 칸.
     await page.keyboard.press('Escape');
     await expect(live(page)).toHaveText('칸 고르기 풀림');
@@ -438,7 +440,9 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => paperText(page)).toContain('Q');
     await changes(request, s, () => barCmd(page, '/배경 노랑'));
     await expect.poll(() => paintsColor(page, '#fff2cc')).toBe(true);
+    // 배경 뒤 커서는 범위 왼쪽 위 칸 첫 자리다(결과 커서 규약). 줄 끝으로 가서 친다.
     await editBox(page).focus();
+    await page.keyboard.press('End');
     await page.keyboard.type('R');
     await expect.poll(() => paperText(page)).toContain('QR');
     const done = await all(request, s);

@@ -147,7 +147,10 @@
   function tableKey(e: KeyboardEvent): boolean {
     if (!tables || !ontablekey) return false;
     const cellSel = tables.selection !== null;
-    const it = tableIntent(e, { inCell: cellSel || caretInKnownCell(), cellSel, composing: e.isComposing || ime.composing });
+    // 넣기·지우기 목록(Alt+Insert·Alt+Delete)은 표 정보가 아직 실리지 않은 칸(줄을 막 넣은 새 칸 따위)에서도 연다.
+    // 목록에서 고른 명령은 제 차례의 표 정보로 만든다(runTable).
+    const anyCell = e.altKey && (editor.caret?.pos.cell.length ?? 0) > 0;
+    const it = tableIntent(e, { inCell: cellSel || anyCell || caretInKnownCell(), cellSel, composing: e.isComposing || ime.composing });
     if (!it) return false;
     const r = ontablekey(it);
     if (r === false) return false;
@@ -199,7 +202,13 @@
         if (!key) break;
         const it = editIntent(key, isMac, { inCell: (editor.caret?.pos.cell.length ?? 0) > 0 });
         // 복사·잘라내기는 copy·cut 사건이 클립보드에 넣는다(여기서 막으면 사건이 오지 않는다).
-        if (it === null || it === 'copy' || it.kind === 'cut') break;
+        if (it === null || it === 'copy') break;
+        if (it === 'swallow') {
+          key.preventDefault();
+          key.stopPropagation();
+          break;
+        }
+        if (it.kind === 'cut') break;
         key.preventDefault();
         key.stopPropagation();
         typing = it.kind !== 'move' && it.kind !== 'undo' && it.kind !== 'redo';
