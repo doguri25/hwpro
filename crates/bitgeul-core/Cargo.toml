@@ -37,6 +37,10 @@ name = "table_rows"
 required-features = ["testkit"]
 
 [[test]]
+name = "table_create"
+required-features = ["testkit"]
+
+[[test]]
 name = "picture_store"
 required-features = ["testkit"]
 
@@ -226,4 +230,8 @@ required-features = ["testkit"]
 
 [[test]]
 name = "table_merge"
+required-features = ["testkit"]
+
+[[test]]
+name = "table_save"
 required-features = ["testkit"]

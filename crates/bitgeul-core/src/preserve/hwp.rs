@@ -31,16 +31,18 @@ const ATTR_DISTRIBUTION: u32 = 1 << 2;
 const TAG_ID_MAPPINGS: u16 = 17;
 const TAG_BIN_DATA: u16 = 18;
 const TAG_FACE_NAME: u16 = 19;
+const TAG_BORDER_FILL: u16 = 20;
 const TAG_CHAR_SHAPE: u16 = 21;
 const TAG_PARA_SHAPE: u16 = 25;
-/// DocInfo에서 끝에 덧붙기를 받는 태그: 글꼴·글자 모양·문단 모양(M3d). hwpx `HEADER_APPEND_M3D`와 같은 뜻이다
-/// (M3e가 BORDER_FILL을 더한다). 그림 묶음(BIN_DATA) 무리는 따로 맞춘다(`merge_docinfo`).
-const DOCINFO_APPEND: &[u16] = &[TAG_FACE_NAME, TAG_CHAR_SHAPE, TAG_PARA_SHAPE];
+/// DocInfo에서 끝에 덧붙기를 받는 태그: 글꼴·글자 모양·문단 모양(M3d), 테두리·배경(M3e). hwpx `HEADER_APPEND_M3E`와
+/// 같은 뜻이다. 그림 묶음(BIN_DATA) 무리는 따로 맞춘다(`merge_docinfo`).
+const DOCINFO_APPEND: &[u16] = &[TAG_FACE_NAME, TAG_BORDER_FILL, TAG_CHAR_SHAPE, TAG_PARA_SHAPE];
 /// 그림 묶음 무리 맞추기 표의 상한(u32 칸 수).
 const BIN_ALIGN_MAX_CELLS: usize = 4_000_000;
-/// ID_MAPPINGS 몸의 u32 자리: 묶음, 글꼴 7칸(1..8), 글자 모양, 문단 모양.
+/// ID_MAPPINGS 몸의 u32 자리: 묶음, 글꼴 7칸(1..8), 테두리·배경, 글자 모양, 문단 모양.
 const IDM_BIN: usize = 0;
 const IDM_FONTS: usize = 1;
+const IDM_BORDER: usize = 8;
 const IDM_CHAR: usize = 9;
 const IDM_PARA: usize = 13;
 /// FACE_NAME 언어를 ID_MAPPINGS로 가를 수 없을 때의 언어 칸(덧붙기를 받지 않는다).
@@ -554,6 +556,7 @@ fn appended_name(k: GroupKey) -> Option<String> {
     match k.0 {
         TAG_CHAR_SHAPE => Some("charPr".into()),
         TAG_PARA_SHAPE => Some("paraPr".into()),
+        TAG_BORDER_FILL => Some("borderFill".into()),
         TAG_FACE_NAME => LANGS.get(k.1 as usize).map(|l| format!("font#{l}")),
         _ => None,
     }
@@ -659,6 +662,7 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), 
     let fonts: Option<usize> = idm.get(IDM_FONTS..IDM_FONTS + 7).map(|c| c.iter().sum());
     let ok = idm.get(IDM_BIN) == Some(&count(TAG_BIN_DATA))
         && fonts == Some(count(TAG_FACE_NAME))
+        && idm.get(IDM_BORDER) == Some(&count(TAG_BORDER_FILL))
         && idm.get(IDM_CHAR) == Some(&count(TAG_CHAR_SHAPE))
         && idm.get(IDM_PARA) == Some(&count(TAG_PARA_SHAPE));
     if !ok {

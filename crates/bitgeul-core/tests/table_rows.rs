@@ -97,10 +97,10 @@ fn create_size_checked() {
     for (r, c) in [(0, 3), (201, 1), (3, 21), (3, 0)] {
         assert_eq!(err_code(&mut e, &[create(r, c)]), ErrorCode::TableSize, "{r}x{c}");
     }
-    // 크기가 맞는 것은 이 Task에서는 자리에서 BAD_ARGS("아직").
+    // 크기가 맞는 것은 만들어진다(M3e T7. T2 때는 자리에서 BAD_ARGS "아직"이었다).
     for (r, c) in [(1, 1), (200, 20)] {
-        let err = e.apply(&[create(r, c)], 0).expect_err("아직");
-        assert_eq!((err.code, err.detail.as_str()), (ErrorCode::BadArgs, "아직"), "{r}x{c}");
+        let mut e = DocEngine::open(&edit_fixture(EditFixture::Table)).unwrap();
+        e.apply(&[create(r, c)], 0).unwrap_or_else(|err| panic!("{r}x{c}: {err:?}"));
     }
 }
 
@@ -737,18 +737,17 @@ fn undo_then_save_matches_untouched_save() {
     }
 }
 
-/// 표 저장(T9) 전: 줄·칸 명령 뒤 제품 저장 길은 거절하거나, 저장했다면 다시 열었을 때 R1과 같은 표다.
+/// 표 저장(T9): 줄·칸 명령 뒤 제품 저장 길은 hwp·hwpx 모두 저장되고, 다시 열었을 때 R1과 같은 표다.
 #[test]
-fn save_after_row_ops_is_r1_or_refused() {
+fn save_after_row_ops_equals_r1() {
     for hwpx in [false, true] {
         for cmd in row_cmds() {
             let mut e = save_engine(hwpx);
             apply1(&mut e, cmd.clone());
-            if let Ok(out) = saved(&mut e) {
-                let d = DocumentCore::from_bytes(&out).expect("다시 열기");
-                let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
-                assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
-            }
+            let out = saved(&mut e).unwrap_or_else(|w| panic!("hwpx={hwpx} {cmd:?}: 저장 거절 {w}"));
+            let d = DocumentCore::from_bytes(&out).expect("다시 열기");
+            let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
+            assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
         }
     }
 }

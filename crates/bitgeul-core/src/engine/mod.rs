@@ -362,8 +362,18 @@ impl DocEngine {
         sections.dedup();
         let before = self.journal.snapshot(&sections);
         let caret_before = edit::start_pos(first);
+        // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
+        // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).
+        let side_snap = (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. })
+            && table::create::needs_check(&base))
+        .then(|| self.core.save_snapshot_native());
 
-        self.begin_batch()?;
+        if let Err(e) = self.begin_batch() {
+            if let Some(id) = side_snap {
+                self.core.discard_snapshot_native(id);
+            }
+            return Err(e);
+        }
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
         let mut skipped = 0u32;
@@ -377,6 +387,9 @@ impl DocEngine {
                     done.extend(step.applied);
                 }
                 Err(e) => {
+                    if let Some(id) = side_snap {
+                        self.core.discard_snapshot_native(id);
+                    }
                     let rolled_back = self.roll_back(&done, &before);
                     if let Err(end) = self.end_batch() {
                         eprintln!("빛글: 실패 되돌리기 뒤 배치 끝내기 실패: {}", end.detail);
@@ -392,6 +405,24 @@ impl DocEngine {
         if let Err(e) = self.end_batch() {
             // 명령은 모두 들어갔다. 조판만 실패한 것이라 기록은 남기고 로그만 한다.
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
+        }
+        if let Some(id) = side_snap {
+            let checked = if done.is_empty() { Ok(()) } else { self.side_effect_check(&base) };
+            if let Err(e) = checked {
+                // 실행 전 사본으로 문서를 되돌리고 지도도 되돌린다. 기록·수정 번호·다시 하기 목록은 그대로다.
+                for a in &done {
+                    edit::discard_undo(&mut self.core, &a.undo);
+                }
+                let restored = self.core.restore_snapshot_native(id);
+                self.core.discard_snapshot_native(id);
+                self.journal.restore(&before);
+                if let Err(r) = restored {
+                    eprintln!("빛글: 부작용 막기 되살리기 실패: {r}");
+                    self.after_change();
+                }
+                return Err(e);
+            }
+            self.core.discard_snapshot_native(id);
         }
 
         #[cfg(feature = "testkit")]
@@ -754,6 +785,27 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn grow_docinfo_on_table_cmds_for_test(&mut self, n: u32) {
         table::grow_docinfo_for_test(n);
+    }
+
+    /// 시험용: 이 스레드의 다음 부작용 검사(새 표·표 지우기)가 병합 전에 첫 잠긴 단위 문단을 고치게 한다(M3e T7).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn force_side_effect_for_test(&mut self) {
+        table::create::force_side_effect_for_test();
+    }
+
+    /// 시험용: 이 스레드에서 잠김이 없어도 새 표·표 지우기 뒤 부작용 검사를 하게 한다(측정).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn force_side_effect_check_for_test(&mut self) {
+        table::create::force_check_for_test();
+    }
+
+    /// 시험용: 이 스레드의 (부작용 검사 수, 마지막 검사 시간 µs).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn side_effect_stats_for_test(&self) -> (u32, u64) {
+        table::create::checks_for_test()
     }
 
     /// 시험용: 되돌리기 기록(되돌릴 묶음·다시 할 묶음)이 든 문서 사본 번호들(오래된 것부터).

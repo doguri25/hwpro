@@ -38,7 +38,7 @@ use super::locks::root_lock;
 use super::tree::{hwpx_tree, Item, Node};
 use super::{
     inner_hwpx, CaptureOptions, Captured, EditedLineSeg, InnerUnit, LayoutPolicy, MergeReport, ModelShape, ParaShape,
-    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock, HEADER_APPEND_M3D,
+    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock, HEADER_APPEND_M3E,
 };
 use crate::engine::journal::EditJournal;
 
@@ -67,6 +67,8 @@ const HEADER_REFS: &[(&str, &str)] = &[
 const MANIFEST_REFS: &[&str] = &["binaryItemIDRef", "idRef"];
 /// 묶음 항목을 경로로 가리키는 속성.
 const PATH_REFS: &[&str] = &["chartIDRef"];
+/// `subList`의 연결 목록 참조. 값 "0"은 이어진 목록이 없다는 뜻이라 교차 참조로 세지 않는다(`cross_refs`).
+const LINK_LIST_REFS: &[&str] = &["linkListIDRef", "linkListNextIDRef"];
 /// 변경 추적 표지(요소 이름, 접두어 없이).
 const TRACK_MARKS: &[&str] = &["insertBegin", "insertEnd", "deleteBegin", "deleteEnd"];
 
@@ -1176,7 +1178,7 @@ pub(crate) fn merge(
             r_sections.push(read_text(&mut rz, p)?);
         }
         let used = used_header_refs(&r_sections)?;
-        let aug = augment_header(&o_header, r0, r1h, &used, HEADER_APPEND_M3D).map_err(|_| PreserveError::HeaderChanged)?;
+        let aug = augment_header(&o_header, r0, r1h, &used, HEADER_APPEND_M3E).map_err(|_| PreserveError::HeaderChanged)?;
         if aug.header != o_header {
             augmented = Some((aug.header, aug.appended));
         }
@@ -1599,7 +1601,10 @@ fn cross_refs(units: &[String]) -> Result<BTreeMap<(String, String), usize>, Pre
                     || MANIFEST_REFS.contains(&a)
                     || PATH_REFS.contains(&a);
                 let cross = (a.ends_with("IDRef") && !known) || (el == "fieldBegin" && a == "id");
-                if cross {
+                // rhwp가 새 칸(줄·칸 넣기, 나누기, 새 표)의 `subList`에 쓰는 빈 연결 목록 참조("0" = 이어진 목록 없음)는
+                // 가리키는 것이 없다. 다른 값이나 다른 요소는 지금처럼 센다(M3e T9).
+                let empty_link = el == "subList" && LINK_LIST_REFS.contains(&a) && &u[v.clone()] == "0";
+                if cross && !empty_link {
                     *out.entry((format!("{el}@{a}"), u[v].to_string())).or_default() += 1;
                 }
             }
@@ -1912,5 +1917,20 @@ mod tests {
         assert!(!attr_value_eq("LEFT", "left"));
         assert!(!attr_value_eq("1e2", "100"));
         assert!(!attr_value_eq("", "0"));
+    }
+
+    /// 새 칸 `subList`의 빈 연결 목록 참조("0")는 세지 않는다. 다른 값, 다른 요소의 "0"은 지금처럼 센다(M3e T9).
+    #[test]
+    fn linklist_zero_on_sublist_not_counted() {
+        let u = |s: &str| vec![s.to_string()];
+        let zero = r#"<hp:subList id="" linkListIDRef="0" linkListNextIDRef="0"/>"#;
+        assert!(cross_refs(&u(zero)).unwrap().is_empty());
+        assert_eq!(check_cross_refs(&u(zero), &[]), Ok(()), "빈 연결 목록만 있는 새 칸은 받는다");
+        let seven = r#"<hp:subList linkListIDRef="7" linkListNextIDRef="0"/>"#;
+        let got = cross_refs(&u(seven)).unwrap();
+        assert_eq!(got.get(&("subList@linkListIDRef".to_string(), "7".to_string())), Some(&1), "0 아닌 값은 센다");
+        assert_eq!(check_cross_refs(&u(seven), &[]), Err(PreserveError::Unsupported), "새 0 아닌 연결은 거절 그대로");
+        let other = r#"<hp:other linkListIDRef="0"/>"#;
+        assert_eq!(cross_refs(&u(other)).unwrap().len(), 1, "subList 밖 요소의 0은 센다");
     }
 }
