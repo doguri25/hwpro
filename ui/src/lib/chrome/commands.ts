@@ -1,5 +1,7 @@
-// 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds).
+// 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds),
+// 기록 부채(`/기록`)는 M3g.
 import { isFormatCmdName } from '../format/formatCmds';
+import { HISTORY_TEXT } from '../history/historyText';
 import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
 import type { CommandItem } from './commandList';
 import { NEW_DOC_TEXT } from './newDocText';
@@ -8,6 +10,7 @@ export type BarCommand =
   | { kind: 'picture' }
   | { kind: 'newDoc'; format: 'hwpx' | 'hwp' }
   | { kind: 'open' }
+  | { kind: 'history' }
   | { kind: 'format'; name: string; arg: string }
   | { kind: 'table'; name: string; arg: string }
   | { kind: 'unknown'; name: string };
@@ -27,6 +30,8 @@ export function parseCommand(text: string): BarCommand {
     return { kind: 'unknown', name: t };
   }
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
+  // 기록 부채 펼치기. 인자를 받지 않는다.
+  if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
   if (isFormatCmdName(name)) return { kind: 'format', name, arg: (m?.[2] ?? '').trim() };
   if (isTableCmdName(name)) return { kind: 'table', name, arg: (m?.[2] ?? '').trim() };
   return { kind: 'unknown', name };
@@ -48,4 +53,12 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
     { id: 'newDoc', name: '새문서', hint: NEW_DOC_TEXT.commandHint, keys: mac ? 'Cmd+N' : 'Ctrl+N' },
     { id: 'open', name: '열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
   ];
+}
+
+/**
+ * 명령 목록의 기록 줄(`/기록`: 지금 탭의 기록 부채 펼치기). 문서를 고치지 않으므로 보기 전용·잠긴 문서에서도 켜져 있고,
+ * 지난 모습이 없어도 켜져 있다(펼치면 빈 상태를 보인다). 여는 글쇠는 두지 않는다(계획 "정해 둔 것").
+ */
+export function historyCommandItems(): CommandItem[] {
+  return [{ id: 'history', name: HISTORY_TEXT.commandName, hint: HISTORY_TEXT.commandHint }];
 }

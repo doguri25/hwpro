@@ -1224,3 +1224,61 @@ describe('EditorSession format keeps the pressed order (M3d)', () => {
     expect(s.pending).toEqual({ bold: true });
   });
 });
+
+describe('EditorSession onUndoEmpty (M3g 돌아간 뒤 Ctrl+Z 이어 받기)', () => {
+  test('되돌릴 것이 없고 onUndoEmpty가 true를 주면 그것만 한다', async () => {
+    const { fake, id, s, revs } = setup(['ab'], 0, () => 0);
+    place(s, 0, 1);
+    await s.idle();
+    const caret = s.caret;
+    const rev = s.revision;
+    const seen = revs.length;
+    let calls = 0;
+    s.onUndoEmpty = () => {
+      calls++;
+      return true;
+    };
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(calls).toBe(1);
+    expect(fake.textOf(id)).toEqual(['ab']);
+    expect(s.revision).toBe(rev);
+    expect(revs.length).toBe(seen);
+    expect(s.caret).toEqual(caret);
+    expect(editCalls(fake)).toHaveLength(0);
+    // 다시 하기가 빈 때는 부르지 않는다.
+    s.dispatch({ kind: 'redo' });
+    await s.idle();
+    expect(calls).toBe(1);
+  });
+
+  test('되돌릴 것이 있으면 onUndoEmpty를 부르지 않는다', async () => {
+    const { fake, id, s } = setup(['ab'], 0, () => 0);
+    let calls = 0;
+    s.onUndoEmpty = () => {
+      calls++;
+      return true;
+    };
+    place(s, 0, 2);
+    s.dispatch({ kind: 'type', text: 'c' });
+    await s.idle();
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['ab']);
+    expect(calls).toBe(0);
+    // 이제 비었다: 그때는 부른다.
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(calls).toBe(1);
+  });
+
+  test('onUndoEmpty가 없거나 false면 지금처럼 아무 일도 없다', async () => {
+    const { fake, id, s } = setup(['ab'], 0, () => 0);
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    s.onUndoEmpty = () => false;
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['ab']);
+  });
+});

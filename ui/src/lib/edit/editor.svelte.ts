@@ -143,6 +143,11 @@ export class EditorSession {
    * 받은 원본으로 되돌리기는 이와 따로, 되돌리기 전에 남은 고침을 모두 보낸다(App의 settleFor).
    */
   private gate: Promise<void> | null = null;
+  /**
+   * 되돌리기를 물었는데 핵심부에 되돌릴 것이 없을 때(`doc_undo`가 null) 부른다(M3g: 지난 모습으로 돌아간 뒤 Ctrl/Cmd+Z는
+   * 그 돌아가기를 되돌린다). true를 주면 그 일을 받은 것이다. 위쪽(App)이 단다.
+   */
+  onUndoEmpty: (() => boolean) | null = null;
   /** 모양 명령(`format`)이 보낸 묶음과 그때의 선택: 그 결과를 반영할 때 선택을 거두지 않는다. */
   private hold: { cmds: EditCmd[]; sel: Selection; text: string | null } | null = null;
   // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
@@ -654,6 +659,7 @@ export class EditorSession {
         this.lastRtt = this.now() - t0;
         this.clearSlot();
         if (r) this.applyResult(r, true);
+        else if (i.kind === 'undo' && !this.disposed) this.onUndoEmpty?.();
         return;
       }
       case 'compose':

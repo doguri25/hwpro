@@ -84,6 +84,11 @@
     if (closeAsk) cardId = null;
   });
 
+  /** 그 문서(지금 문서)의 저장 카드를 연다(M3g: 저장 상태 때문에 돌아가기가 막혔을 때 App이 부른다). */
+  export function openCard(id: string): void {
+    cardId = id;
+  }
+
   function toggleCard(id: string) {
     cardId = cardId === id ? null : id;
   }

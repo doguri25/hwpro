@@ -770,6 +770,7 @@
         ontablekey={(it) => (tableHost ? tableKey(tableHost, it) : false)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
+        blocked={!!fan?.open}
       />
     {/if}
   </div>
