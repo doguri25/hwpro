@@ -31,23 +31,23 @@ export function fanWindow(n: number, focus: number, count: number): { first: num
   return { first, last: first + c - 1 };
 }
 
-/** 펼친 부채의 첫 장 각도(도). 겹친 종이의 마지막 각도보다 크다. */
-const FAN_FIRST_ANGLE = 12;
-/** 펼친 부채의 가장 바깥 장 각도(도). */
-const FAN_LAST_ANGLE = 60;
-/** 장마다 오른쪽으로 비켜나는 정도(종이 폭의 비율). */
-const FAN_STEP_X = 0.08;
-/** 장마다 아래로 내려가는 정도(종이 폭의 비율). */
-const FAN_STEP_Y = 0.02;
+/** 펼친 부채의 첫 장 각도(도). 겹친 종이의 마지막 각도보다 크다(겹친 종이가 이어서 펼쳐지는 모양). */
+const FAN_FIRST_ANGLE = 10;
+/** 펼친 부채의 가장 바깥 장 각도(도). 종이 안 축소 그림이 읽히도록 크게 눕히지 않는다(T11이 화면을 보고 정함). */
+const FAN_LAST_ANGLE = 22;
+/** 장마다 오른쪽으로 비켜나는 정도(종이 폭의 비율). 1보다 작아 이웃한 장이 조금씩 겹친다. */
+export const FAN_STEP_X = 0.56;
+/** 장마다 아래로 내려가는 정도(종이 폭의 비율). 바깥 장일수록 조금씩 내려 부채꼴이 된다. */
+const FAN_STEP_Y = 0.035;
 
 /**
  * 펼친 부채에서 창 안 `i`번째 장(0 = 종이에 가장 가까움 = 가장 최근)의 자세. `count`는 창 안 장수.
- * `angle`은 오른쪽 아래 축(겹친 종이와 같은 축)으로 기울이는 각도(도), `dx`·`dy`는 종이 폭에 곱할 비율.
- * 값은 시안과 견주어 T11이 고칠 수 있다(차례·단조로움만 약속한다).
+ * `angle`은 장을 기울이는 각도(도, 시계 방향), `dx`·`dy`는 종이 폭에 곱할 비율(첫 장의 자리에서 잰 것).
+ * 값은 시안과 견주어 고칠 수 있다(차례·단조로움만 약속한다).
  */
 export function sheetPose(i: number, count: number): { angle: number; dx: number; dy: number } {
   const step = count > 1 ? (FAN_LAST_ANGLE - FAN_FIRST_ANGLE) / (count - 1) : 0;
-  return { angle: FAN_FIRST_ANGLE + i * step, dx: FAN_STEP_X * (i + 1), dy: FAN_STEP_Y * (i + 1) };
+  return { angle: FAN_FIRST_ANGLE + i * step, dx: FAN_STEP_X * i, dy: FAN_STEP_Y * i };
 }
 
 /** `i`번째 장의 채움·테두리 변수 번호: 0..2는 `--fan-fill-i`·`--fan-stroke-i`, 그 뒤는 2번 값. */
