@@ -26,6 +26,8 @@ export const ERROR_CODES = [
   'WIPE_BLOCKED',
   // 첫 바퀴 D3: AI 요청 중 문서가 바뀜, 사용자가 그만둠.
   'AI_STALE', 'AI_CANCELLED',
+  // 첫 바퀴 E2: 받을 음성 모델이 아직 정해지지 않음.
+  'MODEL_UNAVAILABLE',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

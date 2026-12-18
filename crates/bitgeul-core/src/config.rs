@@ -3,6 +3,7 @@
 //! 첫 바퀴 P0이 비밀 값 저장소(`secret`), 바깥 프로그램 실행기(`runner`), 캐시 폴더(`cache_dir`)를 더했다.
 //! 첫 바퀴 D3이 AI 제공자 자리(`ai`)를 더했다.
 //! 첫 바퀴 E1이 녹음기(`recorder`: 소리 공급자를 만드는 자리 + 녹음 상태)를 더했다.
+//! 첫 바퀴 E2가 전사기 공장 자리와 음성 모델 내려받기 상태(`stt`)를 더했다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::rec::Recorder;
 use crate::runner::{CmdRunner, SystemRunner};
 use crate::secret::{MemoryStore, SecretStore};
+use crate::stt::Stt;
 
 /// 자동 저장 시간. 고친 뒤 `quiet_ms` 동안 조용하면 저장하고, 계속 고치는 중이면 처음 고친 때부터
 /// `max_interval_ms`마다 저장한다.
@@ -52,6 +54,11 @@ pub struct CoreConfig {
     /// 상태를 함께 쥐는 까닭: 모두 제거(`wipe`)가 문서 관리자의 설정만 보고 녹음 중인지 알아야 한다.
     /// 설정을 복제하면 같은 녹음기를 나눠 쓴다.
     pub recorder: Arc<Recorder>,
+    /// 전사기 공장 자리와 음성 모델 내려받기 상태(E2). 기본(`Stt::new()`): 음성 모델 파일이 있고 `stt-whisper` 기능이
+    /// 켜져 있으면 whisper, 아니면 전사기 없음(녹음만 되고 줄은 빈 목록). 모델 상수는 `stt::model::MODEL`.
+    /// 시험·개발 서버는 가짜 전사기를 넣는다: `cfg.stt = Arc::new(Stt::new().with_factory(FakeTranscriber::factory([...])))`.
+    /// 설정을 복제하면 같은 내려받기 상태를 나눠 쓴다(모두 제거가 받는 중인 것을 멈춘다).
+    pub stt: Arc<Stt>,
 }
 
 impl CoreConfig {
@@ -71,6 +78,7 @@ impl CoreConfig {
             clock: Arc::new(SystemClock),
             save: SaveTiming::default(),
             recorder: Arc::new(Recorder::no_mic()),
+            stt: Arc::new(Stt::new()),
         }
     }
 }
@@ -88,6 +96,7 @@ impl std::fmt::Debug for CoreConfig {
             .field("secret_available", &self.secret.available())
             .field("ai_provider_set", &self.ai.is_some())
             .field("recording", &self.recorder.is_recording())
+            .field("stt", &self.stt)
             .finish()
     }
 }

@@ -37,6 +37,8 @@ const MARKER_TEXT: &[u8] = "빛글 앱 데이터 폴더 표식입니다. 빛글�
 
 /// 열린 문서 저장을 기다리는 한도.
 const FLUSH_WAIT: Duration = Duration::from_secs(30);
+/// 음성 모델 받기를 그만두게 하고 끝나기를 기다리는 한도(E2).
+const MODEL_CANCEL_WAIT: Duration = Duration::from_secs(10);
 /// 세션을 닫고(마지막 저장) 작업 스레드가 끝나기를 기다리는 한도.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
@@ -74,8 +76,8 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// | `history` | 받은 원본 보관 `archive.rs`(`history/index.json`, `history/<id>/original`, `before-revert-*`), 지난 모습 `history/store.rs`(`versions.jsonl`, `packs/`) |
 /// | `untitled` | 이름 없는 새 문서 `session/untitled.rs` |
 /// | `recordings` | 녹음 `rec/store.rs`(E1) `recordings/<recId>/{audio.wav, meta.json}`, 전사·요약(E2·E3)도 같은 폴더 |
-/// | `models` | (앞으로) 음성 모델 E2 |
-/// | `cache` | `CoreConfig::cache_dir`의 기본 자리(`data_dir/cache`): (앞으로) 인쇄 임시 PDF B2 `cache/print/`, 모델 내려받기 단계 파일 E2 |
+/// | `models` | 음성 모델 `stt/model.rs`(E2) `models/<file>`(해시가 맞은 것만) |
+/// | `cache` | `CoreConfig::cache_dir`의 기본 자리(`data_dir/cache`): (앞으로) 인쇄 임시 PDF B2 `cache/print/`, 모델 내려받기 단계 파일 E2 `cache/downloads/` |
 /// | `logs` | (앞으로) 오류 기록(기술문서 "앱 데이터가 놓이는 곳": 우분투는 데이터 폴더의 `logs`). 지금은 파일로 남기지 않는다 |
 /// | `settings.json` | (앞으로) 설정 파일. 지금은 없다 |
 const DATA_ENTRIES: &[(&str, WipeKind)] = &[
@@ -435,6 +437,10 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
     if !docs.close_all(CLOSE_WAIT) {
         return Err(ErrorCode::WipeBlocked);
     }
+
+    // 음성 모델을 받는 중이면 그만두게 한다(E2). 그만두게 한 뒤에는 늦게 끝나도 `models/`에 옮기지 않으므로
+    // 끝나기를 잠깐만 기다리고 지우기를 이어 간다(남은 단계 파일은 받기 스레드가 지운다).
+    cfg.stt.cancel_download(MODEL_CANCEL_WAIT);
 
     // 보안 저장소의 키. 닿지 못해도 멈추지 않는다.
     let keys_removed = cfg.secret.delete(SecretKey::Anthropic).is_ok();
