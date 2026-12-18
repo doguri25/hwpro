@@ -264,6 +264,10 @@ required-features = ["testkit"]
 name = "history_save"
 required-features = ["testkit"]
 
+[[test]]
+name = "history_view"
+required-features = ["testkit"]
+
 [[example]]
 name = "history_perf"
 required-features = ["testkit"]

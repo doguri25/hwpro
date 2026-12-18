@@ -11,6 +11,7 @@
 //!   잠금 순서는 `save` 모듈 머리글에 적었다.
 
 pub mod gate;
+pub(crate) mod preview;
 pub(crate) mod save;
 pub(crate) mod untitled;
 pub mod worker;
@@ -29,9 +30,10 @@ use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
-    SaveState, Selection, TextPos,
+    DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryEntry, HistoryList,
+    HistorySvg, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, SaveState, Selection, TextPos,
 };
+use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
 
@@ -41,6 +43,8 @@ pub struct DocManager {
     hook: Option<OpenHook>,
     alive: Arc<AtomicUsize>,
     ctx: Arc<SaveCtx>,
+    /// 지난 모습 미리 보기(M3g). 관리자마다 스레드 하나, 엔진 하나.
+    preview: Preview,
 }
 
 #[derive(Default)]
@@ -65,6 +69,16 @@ struct Entry {
     /// 작업 스레드로 가는 길. 놓으면 스레드가 끝난다. 스레드가 없으면(열기 전 실패) `None`.
     jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// 기록을 볼 문서의 값(세션 잠금 아래에서 복사한 것).
+struct HistoryTarget {
+    /// 문서 번호와 받은 원본 해시. 없으면 기록이 없다(새 문서).
+    info: Option<ArchiveInfo>,
+    /// 받은 원본이 보관돼 있다.
+    kept: bool,
+    /// 지금 파일 지문의 해시(마지막에 읽거나 쓴 것).
+    now_sha: Option<[u8; 32]>,
 }
 
 /// 준비된 문서 하나에 일을 보낼 손잡이.
@@ -158,9 +172,11 @@ impl DocManager {
     }
 
     fn build(cfg: Arc<CoreConfig>, hook: Option<OpenHook>) -> Self {
+        let gate = OpenGate::new(OPEN_SLOTS);
         DocManager {
             inner: Mutex::new(Inner::default()),
-            gate: OpenGate::new(OPEN_SLOTS),
+            preview: Preview::start(gate.clone(), hook.clone()),
+            gate,
             hook,
             alive: Arc::new(AtomicUsize::new(0)),
             ctx: SaveCtx::start(cfg),
@@ -574,6 +590,7 @@ impl DocManager {
             return Err(ErrorCode::NoOriginal);
         };
         let original = self.ctx.archive.read_original(&info.id).map_err(|_| ErrorCode::NoOriginal)?;
+        self.preview.drop_doc(id);
 
         // 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
         let (old, new_shared, new_save) = {
@@ -640,6 +657,139 @@ impl DocManager {
             eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
         }
         Ok(())
+    }
+
+    // ---- M3g 지난 모습 ----
+
+    /// 기록을 볼 문서의 것. 세션 잠금은 값을 복사할 때만 쥔다(파일은 잠금 밖에서).
+    fn history_target(&self, id: &str) -> Result<HistoryTarget, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let g = h.save.lock();
+        if g.new_doc {
+            return Ok(HistoryTarget { info: None, kept: false, now_sha: None });
+        }
+        Ok(HistoryTarget {
+            info: g.archive.clone(),
+            kept: g.original_kept,
+            now_sha: g.expect.as_ref().map(|s| s.sha256),
+        })
+    }
+
+    /// 받은 원본 파일의 수정 시각(ms)과 크기. 없으면 `None`.
+    fn original_meta(&self, aid: &crate::archive::ArchiveId) -> Option<(u64, u64)> {
+        if !crate::archive::valid_id(aid) {
+            return None;
+        }
+        let path = self.ctx.cfg.data_dir.join("history").join(aid).join("original");
+        let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+        let at_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64);
+        Some((at_ms, meta.len()))
+    }
+
+    /// 기록 부채의 목록: 새것부터, 맨 끝이 받은 원본(0번). 기록이 없으면(새 문서·처음 저장 전) 빈 목록.
+    /// `current`는 지금 파일 지문과 해시가 같은 가장 새 모습 하나(받은 원본 포함). `readable`은 묶음이 모두
+    /// 있고 길이가 닿는가(해시 확인은 읽을 때). 없는 문서 `UNKNOWN_DOC`, 여는 중 `NOT_READY`.
+    pub fn history_list(&self, id: &str) -> Result<HistoryList, ErrorCode> {
+        let HistoryTarget { info, kept, now_sha } = self.history_target(id)?;
+        let mut entries = Vec::new();
+        if let Some(info) = info {
+            let original = if kept { self.original_meta(&info.id) } else { None };
+            let _g = crate::history::doc_guard(&info.id);
+            let lines = self.ctx.history.versions(&info.id);
+            for line in lines.iter().rev() {
+                let crate::history::store::LineKind::Version { at_ms, sources, .. } = &line.kind else {
+                    continue;
+                };
+                entries.push((
+                    line.sha256,
+                    HistoryEntry {
+                        version: line.n,
+                        at_ms: *at_ms,
+                        size: line.size,
+                        sources: sources.clone(),
+                        original: false,
+                        readable: self.ctx.history.packs_present(&info.id, line),
+                        current: false,
+                    },
+                ));
+            }
+            drop(_g);
+            if let Some((at_ms, size)) = original {
+                entries.push((
+                    info.orig_sha,
+                    HistoryEntry {
+                        version: 0,
+                        at_ms,
+                        size,
+                        sources: Vec::new(),
+                        original: true,
+                        readable: true,
+                        current: false,
+                    },
+                ));
+            }
+            // 줄은 파일 차례(번호 오름차순)다. 혹시 어긋나도 새것부터 놓는다(0번은 맨 끝).
+            entries.sort_by_key(|e| std::cmp::Reverse(e.1.version));
+            if let Some(sha) = now_sha {
+                if let Some(e) = entries.iter_mut().find(|(s, _)| *s == sha) {
+                    e.1.current = true;
+                }
+            }
+        }
+        Ok(HistoryList { doc_id: id.to_string(), entries: entries.into_iter().map(|(_, e)| e).collect() })
+    }
+
+    /// 지난 모습 `version`의 `page`쪽 SVG(미리 보기 스레드가 읽기 전용 엔진으로 그린다). 문서 세션은 건드리지 않는다.
+    /// 없는 모습 `BAD_ARGS`, 읽거나 열 수 없음 `HISTORY_UNREADABLE`, 쪽이 넘침 `PAGE_OUT_OF_RANGE`,
+    /// 기다림이 `PREVIEW_WAIT`를 넘음 `NOT_READY`.
+    pub fn history_page_svg(&self, id: &str, version: u32, page: u32) -> Result<HistorySvg, ErrorCode> {
+        let HistoryTarget { info, kept, .. } = self.history_target(id)?;
+        let Some(info) = info else { return Err(ErrorCode::BadArgs) };
+        if version == 0 && !kept {
+            return Err(ErrorCode::BadArgs);
+        }
+        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version };
+        let aid = info.id;
+        let store = &self.ctx.history;
+        let bytes = move || {
+            let _g = crate::history::doc_guard(&aid);
+            store.read(&aid, version)
+        };
+        let (svg, page_count) = self.preview.page_svg(key, bytes, page)?;
+        Ok(HistorySvg { doc_id: id.to_string(), version, page, page_count, svg })
+    }
+
+    /// 부채를 접었다: 그 문서의 미리 보기 엔진을 내린다. 없는 문서도 할 일이 없을 뿐이다.
+    pub fn history_close(&self, id: &str) {
+        self.preview.drop_doc(id);
+    }
+
+    /// 시험용: 미리 보기가 지난 모습을 연(열기를 시도한) 횟수.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn preview_opens_for_test(&self) -> u64 {
+        self.preview.opens_for_test()
+    }
+
+    /// 시험용: 미리 보기 엔진을 든 문서(앞서 보낸 미리 보기 일이 끝난 뒤의 값).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn preview_engine_doc_for_test(&self) -> Option<DocId> {
+        self.preview.engine_doc_for_test()
+    }
+
+    /// 시험용: 미리 보기의 다음 열기에서 패닉한다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn preview_panic_next_for_test(&self) {
+        self.preview.panic_next_for_test()
+    }
+
+    /// 시험용: 미리 보기 답을 기다리는 한도(`PREVIEW_WAIT`)를 바꾼다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn set_preview_wait_for_test(&self, wait: Duration) {
+        self.preview.set_wait_for_test(wait)
     }
 
     /// 앱 종료용: 모든 문서의 조합 칸을 비우고 대기분을 저장하게 한 뒤, 진행 중인 저장과 닫는 중인 문서의
@@ -832,6 +982,8 @@ impl DocManager {
         let entry = inner.docs.remove(pos);
         self.retire(&mut inner, entry, true);
         inner.reap();
+        drop(inner);
+        self.preview.drop_doc(id);
         Ok(())
     }
 
@@ -1114,7 +1266,9 @@ impl Drop for DocManager {
     fn drop(&mut self) {
         for e in &self.lock().docs {
             e.shared.close();
+            self.preview.drop_doc(&e.id);
         }
+        self.preview.stop();
         self.ctx.shutdown();
     }
 }
