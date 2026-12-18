@@ -173,7 +173,8 @@ jobs:
               exit 1
               ;;
           esac
-          pnpm tauri build --target universal-apple-darwin --bundles dmg
+          # app도 같이 고른다: dmg만 고르면 Tauri가 dmg를 만든 뒤 .app을 지워서 아래 서명 확인이 볼 것이 없다.
+          pnpm tauri build --target universal-apple-darwin --bundles app,dmg
 
       - name: 서명 확인과 실행 요약
         run: |
