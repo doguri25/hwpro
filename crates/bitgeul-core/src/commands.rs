@@ -262,11 +262,16 @@ fn resolve_fixture_path(root: Option<&Path>, rel: &str) -> Result<PathBuf, CmdEr
 #[cfg(feature = "testkit")]
 mod dev {
     use super::*;
-    use crate::protocol::{AlterOp, DevAlterArgs, DevCopyArgs, DevPathArgs, DevSaveAsArgs, FileReport};
+    use crate::protocol::{
+        AlterOp, DevAlterArgs, DevCopyArgs, DevPathArgs, DevSaveAsArgs, FileReport, UntitledFileReport,
+    };
 
     pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError> {
         let root = core.fixture_root.as_deref().ok_or_else(forbidden)?;
         match name {
+            "dev_restart" => restart(core),
+            "dev_untitled_files" => untitled_files(core),
+            "dev_untitled_reset" => untitled_reset(core),
             "dev_copy_fixture" => {
                 let a: DevCopyArgs = parse(args)?;
                 let src = resolve_fixture_path(Some(root), &a.src)?;
@@ -297,6 +302,56 @@ mod dev {
 
     fn forbidden() -> CmdError {
         CmdError::new(ErrorCode::Forbidden)
+    }
+
+    /// 끝내기 저장을 기다리는 가장 긴 시간(개발 전용).
+    const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// 앱을 끄고 다시 켬을 흉내 낸다(서버는 다시 띄우지 않는다): 끝내기 저장 → 모든 문서를 닫음 →
+    /// 작업 스레드가 끝나기를 기다림(이름 없는 파일 지우기는 스레드가 끝나기 전에 한다) → 되살리기.
+    /// 되살린 문서의 요약 목록을 준다.
+    fn restart(core: &Core) -> Result<Value, CmdError> {
+        if !core.docs.flush_all(RESTART_WAIT) {
+            return Err(CmdError::new(ErrorCode::WriteFailed));
+        }
+        for s in core.docs.list() {
+            let _ = core.docs.close(&s.doc_id);
+        }
+        core.docs.join_closed_for_test();
+        json(&core.docs.restore_untitled())
+    }
+
+    /// 이름 없는 폴더의 파일 이름과 내용 보고. 경로는 담지 않는다. 폴더 경로는 `untitled::dir`에서만 얻는다.
+    fn untitled_files(core: &Core) -> Result<Value, CmdError> {
+        let list = crate::session::untitled::list(core.docs.config_for_dev());
+        let mut out = Vec::new();
+        for (path, _, _, _) in list {
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+            out.push(UntitledFileReport { file_name, file: inspect(&path)? });
+        }
+        json(&out)
+    }
+
+    /// 이름 없는 문서(`newDoc.untitled`)를 모두 버리고 끝나기를 기다린 뒤, 이름 없는 폴더 바로 안의 보통 파일을 지운다.
+    /// 받은 문서·이름을 정한 문서는 건드리지 않는다. 폴더 밖·하위 폴더·심볼릭 링크는 지우지 않는다.
+    fn untitled_reset(core: &Core) -> Result<Value, CmdError> {
+        for s in core.docs.list() {
+            if s.new_doc.is_some_and(|n| n.untitled) {
+                // 그사이 닫혀 없어졌어도 괜찮다.
+                let _ = core.docs.discard(&s.doc_id);
+            }
+        }
+        core.docs.join_closed_for_test();
+        let dir = crate::session::untitled::dir(core.docs.config_for_dev());
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let path = ent.path();
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                    std::fs::remove_file(&path).map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
+                }
+            }
+        }
+        Ok(Value::Null)
     }
 
     /// 쓰는 경로: 첫 성분이 `tops` 가운데 하나인 픽스처 폴더 안 상대 경로. 부모 폴더를 만들고,

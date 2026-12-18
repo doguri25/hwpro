@@ -916,6 +916,12 @@ impl DocManager {
         self.lock().find(id).map(|e| e.shared.queued.load(Ordering::SeqCst)).unwrap_or(0)
     }
 
+    /// 개발 명령(`dev_*`)용: 이 관리자의 설정(이름 없는 폴더 위치를 `untitled::dir`로 얻는다).
+    #[cfg(feature = "testkit")]
+    pub(crate) fn config_for_dev(&self) -> &CoreConfig {
+        &self.ctx.cfg
+    }
+
     /// 시험용: 닫은 문서의 스레드가 모두 끝날 때까지 기다린다(join).
     /// 여는 중에 닫은 문서는 rhwp가 돌아와야 끝나므로 시험이 고리를 먼저 풀어야 한다.
     #[cfg(any(test, feature = "testkit"))]

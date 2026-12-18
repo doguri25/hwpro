@@ -831,3 +831,14 @@ it('명령 목록에 새문서와 열기가 있다', () => { /* commandItems(..)
 - **`NeedsLocation(ChangedOnDisk)`**: 받은 문서와 같다(새 번호로 옮기지 않는다). 이름 정하기로 풀고, 그때 그 자리의 남의 파일은 지문이 달라 지우지 않는다(`needs_location_untitled_is_fixed_by_save_as_and_file_is_left`).
 - **알려진 틈 셋**(자료를 잃지 않는다고 봤다): ① 번호 경쟁으로 다른 파일 둘이 같은 번호면 되살릴 때 같은 이름의 탭 둘(이름만 겹침). ② 손대지 않은 닫는 중 문서가 `finished` 뒤·지우기 전에 되살리기가 같은 파일을 열면 곧 지워져 그 탭의 다음 저장이 `Missing` → 상태 문제(글은 메모리에 있고 끝내기 목록에 든다, 지워진 파일은 빈 문서였다). 실제 앱은 시작 때 한 번만 되살리므로 닫는 중 문서가 없고, `dev_restart`도 join 뒤에 부른다. ③ 이름 정하기 직전에 내보낸 자동 저장 하나가 이름 정하기 뒤 새 자리로 쓰이며 `check_place`를 한 번 건너뛴다(지문 확인은 한다).
 - **T4가 알 것**: 시작 때 `open_paths(인자)` 다음 `restore_untitled()`를 **한 번** 부른다(두 번째 실행이 넘긴 경로를 열 때는 부르지 않는다). `dev_restart` = `flush_all` → 모든 문서 `close` → `join_closed_for_test()` → `restore_untitled()`(시험 `Env::restart`와 같은 차례). `dev_untitled_reset` = 이름 없는 문서마다 `discard` → join → 폴더 파일 지우기, `summary.new_doc`의 `untitled`로 가린다. 끝내기는 지금 `flush_all` → `at_risk` 그대로(손대지 않은 이름 없는 문서는 `Saved`라 빠지고, 고쳐 저장된 것도 빠진다).
+
+## T4가 정한 것
+
+- **개발 명령 셋**(testkit 빌드에만, 개발 서버 `POST /cmd/<이름>`, 인자 `{}`, 픽스처 폴더가 없으면 `FORBIDDEN`):
+  - `dev_restart` → 되살린 `DocSummary[]`. 차례: `flush_all`(30초, 넘으면 `WRITE_FAILED`) → 모든 문서 `close` → join → `restore_untitled()`. 받은 문서와 손대지 않은 새 문서는 사라지고 고친 이름 없는 문서만 남는다. 요약은 여는 중(`opening`)일 수 있으니 `doc_list`를 다시 읽는다.
+  - `dev_untitled_files` → `[{ fileName, file: { size, sha256, pageCount, paragraphs } }]`. 이름 모양은 `{만든 ms}-{번호}.hwpx|hwp`, 차례는 `(만든 ms, 번호)`. 경로는 담지 않는다. 링크는 빠지고, 읽지 못하는 파일이 하나라도 있으면 명령 전체가 오류다.
+  - `dev_untitled_reset` → `null`. 이름 없는 문서(`newDoc.untitled`)마다 `discard`한 뒤 join하고, 이름 없는 폴더 바로 안의 보통 파일만 지운다. 하위 폴더와 링크는 그대로 두고, 받은 문서와 이름 정한 새 문서도 그대로다.
+- **자료 폴더 격리**: 개발 서버의 자료 폴더는 `BITGEUL_DATA_DIR`이다. 없으면 `<임시>/bitgeul-dev-data-<pid>`라 실행끼리 섞이지 않는다. e2e는 `<픽스처>/data`를 쓰고, 이름 없는 폴더는 그 아래 `untitled/`다. 서버가 뜰 때 한 번 되살리므로 **e2e는 시작할 때 `dev_untitled_reset`을 한 번 부른다**(앞 실행이 남긴 이름 없는 문서가 탭으로 나온다).
+- **시작 차례**: Tauri 셋업의 `startup_docs`는 실행 인자 문서를 먼저 열고, 그다음 `restore_untitled()`를 한 번 부른다. 합친 목록은 `DOCS_ADDED`로 알린다. single-instance의 두 번째 실행 넘김은 `open_paths`만 쓰고 되살리지 않는다. 개발 서버는 `make_core`에서 코어를 만든 직후 되살린다.
+- **화면이 받는 길**: 셋업은 화면이 뜨기 전에 돌아서, `DOCS_ADDED`는 보통 받는 쪽이 없다. 화면은 `DocsStore.start()`에서 사건을 먼저 구독하고 `doc_list`로 목록을 가져온다. `add`가 `docId`로 겹침을 걸러 사건과 목록이 둘 다 와도 탭은 하나다. 현재 탭과 "되살림 n개" 알림은 `doc_list` 목록으로 정한다.
+- `exit.rs`는 주석만 바꿨다. `config_for_dev()`(`session/mod.rs`)는 testkit 전용이다.
