@@ -241,6 +241,8 @@ impl ExitGate {
                 if !core.docs.flush_all(EXIT_FLUSH) {
                     eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
                 }
+                // 이름 없는 문서(M3f)는 따로 다루지 않는다: 고쳐서 저장된 것은 `at_risk`에 없고(다음 시작에 되살아난다),
+                // 손대지 않은 것은 `flush_all`/닫기가 파일을 지운다(핵심부 시험 `at_risk_skips_saved_untitled`).
                 core.docs.at_risk()
             }
             None => Vec::new(),

@@ -33,12 +33,15 @@ struct Env {
 
 fn env_roots(roots: impl FnOnce(&Path) -> Vec<PathBuf>) -> Env {
     let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new(1_765_843_200_000));
     let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    // 개발 명령(`dev_*`)은 픽스처 폴더가 있어야 열린다. 이 시험은 그 폴더 안 파일은 쓰지 않는다.
+    cfg.fixture_root = Some(work.path().to_path_buf());
     cfg.clock = clock.clone();
     cfg.save = SaveTiming { quiet_ms: QUIET, max_interval_ms: MAX_INTERVAL };
     cfg.temp_roots = roots(data.path());
-    Env { core: Core::with_config(cfg), clock, data, work: tempfile::tempdir().unwrap() }
+    Env { core: Core::with_config(cfg), clock, data, work }
 }
 
 fn env() -> Env {
@@ -949,4 +952,115 @@ fn restore_skips_symlinks() {
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].name, "새 문서 1");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+}
+
+// ---------- 개발 명령(M3f T4) ----------
+
+fn summaries(v: Value) -> Vec<DocSummary> {
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn dev_restart_reopens_edited_and_drops_pristine() {
+    let t = env();
+    let a = t.new_doc();
+    t.insert(&a.doc_id, "하나");
+    let b = t.new_doc(); // 손대지 않음
+    t.wait_ready(&b.doc_id);
+    let recv = t.core.docs.open_bytes("a.hwp", bitgeul_core::testkit::hwp_fixture(1));
+    t.wait_ready(&recv.doc_id);
+    let restored = summaries(t.raw("dev_restart", json!({})).unwrap_or_else(|e| panic!("dev_restart 실패: {e:?}")));
+    let names: Vec<&str> = restored.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["새 문서 1"]);
+    assert_eq!(restored[0].new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+    let list = t.core.docs.list();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].doc_id, restored[0].doc_id);
+    assert_eq!(t.text(&restored[0].doc_id), "하나");
+    assert_eq!(t.untitled_files().len(), 1);
+}
+
+#[test]
+fn dev_restart_flushes_pending_edit_first() {
+    // 조용한 시간이 지나기 전의 고침도 `dev_restart`가 먼저 저장한다.
+    let t = env();
+    let a = t.new_doc();
+    t.insert(&a.doc_id, "대기");
+    let restored = summaries(t.raw("dev_restart", json!({})).unwrap());
+    assert_eq!(restored.len(), 1);
+    assert_eq!(t.text(&restored[0].doc_id), "대기");
+}
+
+#[test]
+fn dev_untitled_files_reports_names_only() {
+    let t = env();
+    assert_eq!(t.raw("dev_untitled_files", json!({})).unwrap(), json!([]));
+    let a = t.new_doc();
+    t.insert(&a.doc_id, "글");
+    t.flush(&a.doc_id);
+    let v = t.raw("dev_untitled_files", json!({})).unwrap();
+    let list = v.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    let name = list[0]["fileName"].as_str().unwrap();
+    assert_eq!(name, FIRST_FILE);
+    assert!(!name.contains('/') && !name.contains('\\'));
+    let file = &list[0]["file"];
+    assert!(file["size"].as_u64().unwrap() > 0);
+    assert_eq!(file["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(file["paragraphs"][0], "글");
+    // 경로가 새지 않는다: 직렬화한 글에 폴더 이름이 없다.
+    let dump = v.to_string();
+    assert!(!dump.contains(t.data.path().to_str().unwrap()), "{dump}");
+}
+
+#[test]
+fn dev_untitled_reset_closes_and_clears() {
+    let t = env();
+    let a = t.new_doc();
+    t.insert(&a.doc_id, "하나");
+    t.flush(&a.doc_id);
+    let b = t.new_doc();
+    t.insert(&b.doc_id, "둘");
+    t.flush(&b.doc_id);
+    // 이름을 정한 새 문서와 받은 문서는 남는다.
+    let c = t.new_doc();
+    t.insert(&c.doc_id, "셋");
+    let dest = t.work_path("named.hwpx");
+    t.save_as(&c.doc_id, &dest);
+    let recv = t.core.docs.open_bytes("a.hwp", bitgeul_core::testkit::hwp_fixture(1));
+    t.wait_ready(&recv.doc_id);
+    // 폴더 안의 하위 폴더·링크는 건드리지 않는다.
+    let dir = t.untitled_dir();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub").join("keep.txt"), b"k").unwrap();
+    let outside = t.work_path("outside.txt");
+    std::fs::write(&outside, b"o").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, dir.join("link.txt")).unwrap();
+
+    assert_eq!(t.raw("dev_untitled_reset", json!({})).unwrap(), Value::Null);
+    let ids: Vec<String> = t.core.docs.list().into_iter().map(|s| s.doc_id).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.contains(&c.doc_id) && ids.contains(&recv.doc_id));
+    let mut left = t.untitled_files();
+    left.sort();
+    #[cfg(unix)]
+    assert_eq!(left, ["link.txt", "sub"]);
+    #[cfg(not(unix))]
+    assert_eq!(left, ["sub"]);
+    assert_eq!(std::fs::read(dir.join("sub").join("keep.txt")).unwrap(), b"k");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"o");
+    assert!(dest.is_file());
+    // 이름 없는 문서가 없을 때 다시 불러도 괜찮다.
+    assert_eq!(t.raw("dev_untitled_reset", json!({})).unwrap(), Value::Null);
+}
+
+#[test]
+fn dev_untitled_commands_need_fixture_root() {
+    let data = tempfile::tempdir().unwrap();
+    let core = Core::with_config(CoreConfig::new(data.path().to_path_buf()));
+    for name in ["dev_restart", "dev_untitled_files", "dev_untitled_reset"] {
+        let e = dispatch(&core, name, json!({})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden, "{name}");
+    }
 }

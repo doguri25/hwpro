@@ -8,6 +8,8 @@
 //! - 디버그 빌드 전용 시험 훅: `BITGEUL_TEST_OPEN_DELAY_MS=<ms>`가 있으면 이름이 `slow-`로 시작하는 문서만
 //!   열기 직전에 그만큼 기다린다(브라우저 길 시험의 "느린 문서 열기·취소"용). 릴리스 빌드에는 들어가지 않는다.
 //! - 저장(T9): 보관함 데이터 폴더는 `BITGEUL_DATA_DIR`(없으면 `<임시 폴더>/bitgeul-dev-data-<pid>`).
+//!   이 자료 폴더 안 `untitled/`의 이름 없는 문서는 서버가 뜰 때 한 번 되살린다(M3f). 환경 변수가 없으면 프로세스마다 새
+//!   임시 폴더라 실행끼리 섞이지 않는다(e2e는 `BITGEUL_DATA_DIR`을 픽스처 폴더 아래로 정해 준다).
 //!   임시 폴더 규칙은 `[<픽스처>/mail-tmp]`만(브라우저 길 시험이 "메일 첨부"를 흉내 낸다).
 //!   디버그 빌드에서 `BITGEUL_SAVE_QUIET_MS=<ms>`가 있으면 자동 저장의 조용한 시간을 그 값으로(e2e는 200).
 //!   `dev_*` 명령은 픽스처 폴더의 `work/`·`mail-tmp/` 아래만 쓴다.
@@ -210,8 +212,18 @@ fn make_config(dir: PathBuf) -> CoreConfig {
 }
 
 /// 핵심부 상태. 디버그 빌드에서는 시험 훅이 켜져 있으면 문서 관리자에 단다.
+/// 만든 뒤 자료 폴더(위 `data_dir`)의 이름 없는 문서를 한 번 되살린다(앱 시작과 같은 차례, M3f).
 fn make_core(dir: PathBuf) -> Core {
-    let cfg = make_config(dir);
+    make_core_from(make_config(dir))
+}
+
+fn make_core_from(cfg: CoreConfig) -> Core {
+    let core = build_core(cfg);
+    core.docs.restore_untitled();
+    core
+}
+
+fn build_core(cfg: CoreConfig) -> Core {
     #[cfg(debug_assertions)]
     if let Some(hook) = open_delay_hook() {
         let fixture_root = cfg.fixture_root.clone();
@@ -325,6 +337,34 @@ mod tests {
         assert_eq!(cfg.fixture_root.as_deref(), Some(dir.as_path()));
         assert!(dir.join("work").is_dir() && dir.join("mail-tmp").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_restores_untitled_docs_from_data_dir() {
+        use bitgeul_core::protocol::{EditCmd, TextPos};
+        let base = std::env::temp_dir().join(format!("bitgeul-devboot-{}", std::process::id()));
+        let (fix, data) = (base.join("fix"), base.join("data"));
+        let cfg = || {
+            let mut c = make_config(fix.clone());
+            c.data_dir = data.clone();
+            c
+        };
+        let first = Core::with_config(cfg());
+        let s = first.docs.new_doc(bitgeul_core::protocol::DocFormat::Hwpx).unwrap();
+        first.docs.wait_settled(&s.doc_id, std::time::Duration::from_secs(30)).unwrap();
+        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+        first.docs.edit(&s.doc_id, vec![EditCmd::InsertText { at, text: "남음".into() }]).unwrap();
+        assert!(first.docs.flush_all(std::time::Duration::from_secs(30)));
+        drop(first);
+        // 다시 시작: 같은 자료 폴더면 되살아 있고, 다른 자료 폴더면 비어 있다.
+        let second = make_core_from(cfg());
+        let list = second.docs.list();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].name, "새 문서 1");
+        let mut other = cfg();
+        other.data_dir = base.join("other-data");
+        assert!(make_core_from(other).docs.list().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn req<'a>(host: Option<&'a str>, origin: Option<&'a str>, method: &'a str, url: &'a str, body: &'a str) -> Req<'a> {

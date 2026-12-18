@@ -12,7 +12,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
 use serde_json::Value;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use exit::{ExitGate, Phase, EXIT_FLUSH};
 
@@ -36,6 +36,14 @@ async fn cmd(
     tauri::async_runtime::spawn_blocking(move || dispatch(&core, &name, args.unwrap_or(Value::Null)))
         .await
         .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
+}
+
+/// 시작할 때 문서를 여는 차례: 실행 인자로 온 문서를 먼저, 그다음 이름 없는 폴더의 문서를 되살린다(한 번만).
+/// 두 번째 실행에서 넘어온 인자(single-instance)에는 쓰지 않는다 — 이미 되살린 뒤다.
+fn startup_docs(core: &Core, paths: &[std::path::PathBuf]) -> Vec<bitgeul_core::protocol::DocSummary> {
+    let mut docs = open::open_paths_in_core(core, paths);
+    docs.extend(core.docs.restore_untitled());
+    docs
 }
 
 /// 주 창을 앞으로 가져온다(두 번째 실행·열기 뒤).
@@ -78,7 +86,11 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
             let core = app.state::<Arc<Core>>();
-            open::open_paths(app.handle(), &core, open::paths_from_args(&args, &cwd));
+            // 인자 문서 → 이름 없는 문서 차례(화면이 `doc_list`로 가져가는 순서가 된다).
+            let opened = startup_docs(&core, &open::paths_from_args(&args, &cwd));
+            if !opened.is_empty() {
+                let _ = app.emit(open::DOCS_ADDED, &opened);
+            }
             ime::enable_preedit(app.handle());
             Ok(())
         })
@@ -134,4 +146,38 @@ pub fn run() {
             focus_main(app);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitgeul_core::protocol::{DocFormat, EditCmd, TextPos};
+    use bitgeul_core::testkit::write_fixture_dir;
+    use std::time::Duration;
+
+    #[test]
+    fn startup_order_args_then_untitled() {
+        let base = std::env::temp_dir().join(format!("bitgeul-startup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data = base.join("data");
+        let files = write_fixture_dir(&base.join("fix")).unwrap();
+        let four = files.iter().find(|p| p.ends_with("four-pages.hwpx")).unwrap().clone();
+        // 이전 실행: 글을 쓴 이름 없는 문서 하나를 남기고 끝낸다.
+        let first = Core::with_config(CoreConfig::new(data.clone()));
+        let s = first.docs.new_doc(DocFormat::Hwpx).unwrap();
+        first.docs.wait_settled(&s.doc_id, Duration::from_secs(30)).unwrap();
+        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+        first.docs.edit(&s.doc_id, vec![EditCmd::InsertText { at, text: "남음".into() }]).unwrap();
+        assert!(first.docs.flush_all(Duration::from_secs(30)));
+        drop(first);
+        // 이번 실행: 인자 문서 뒤에 이름 없는 문서가 이어진다.
+        let core = Core::with_config(CoreConfig::new(data));
+        let docs = startup_docs(&core, &[four]);
+        let names: Vec<&str> = docs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["four-pages.hwpx", "새 문서 1"]);
+        assert_eq!(core.docs.list().len(), 2);
+        // 두 번째 실행에서 넘어온 인자는 `open_paths_in_core`만 쓰므로 되살리지 않는다(이미 열려 있어 겹치지도 않는다).
+        assert_eq!(core.docs.restore_untitled().len(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
