@@ -539,3 +539,34 @@ fn nothing_to_prune_within_a_day() {
     assert_eq!(t.versions(&aid).len(), 2);
     assert_eq!(hist(&t.m, &id), (3, false));
 }
+
+#[test]
+fn history_panic_keeps_save() {
+    // 저장이 성공한 뒤의 남기기(덧붙이기·솎아 내기)가 패닉해도 저장은 `Saved`이고 표시만 선다(T7).
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    let aid = id_of(original());
+    t.insert(&id, 0, 0, "하나");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(hist(&t.m, &id), (2, false));
+    let first = std::fs::read(&path).unwrap();
+
+    t.m.panic_next_history_for_test();
+    t.insert(&id, 0, 0, "둘");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved, "기록 쪽 패닉은 저장을 막지 않는다");
+    let second = std::fs::read(&path).unwrap();
+    assert_ne!(second, first, "파일은 새 바이트");
+    assert_eq!(hist(&t.m, &id), (2, true), "기록 수는 그대로, 남기지 못함 표시");
+    assert_eq!(t.versions(&aid).len(), 1);
+    // 문서 번호 잠금이 막히지 않았다: 목록을 읽을 수 있다.
+    assert_eq!(t.m.history_list(&id).unwrap().entries.len(), 2);
+
+    // 그다음 저장은 정상으로 남기고 수가 맞는다.
+    t.insert(&id, 0, 0, "셋");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(hist(&t.m, &id), (3, false));
+    let v = t.versions(&aid);
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[1].sha256, sha(&std::fs::read(&path).unwrap()));
+}

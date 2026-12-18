@@ -451,6 +451,9 @@ pub(crate) struct SaveCtx {
     save_tx: Mutex<Option<Sender<SaveTask>>>,
     exports: AtomicU64,
     wakeups: AtomicU64,
+    /// 시험용: 다음 지난 모습 남기기에서 패닉한다(`keep_locked`가 잡는다).
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) panic_next_history: std::sync::atomic::AtomicBool,
 }
 
 impl SaveCtx {
@@ -466,6 +469,8 @@ impl SaveCtx {
             save_tx: Mutex::new(Some(tx)),
             exports: AtomicU64::new(0),
             wakeups: AtomicU64::new(0),
+            #[cfg(any(test, feature = "testkit"))]
+            panic_next_history: std::sync::atomic::AtomicBool::new(false),
         });
         let c = ctx.clone();
         if let Err(e) = std::thread::Builder::new().name("save-scheduler".into()).spawn(move || c.schedule_loop()) {
@@ -974,7 +979,8 @@ fn save_one(
                 eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
             }
         }
-        // 지난 모습 남기기: `ARCHIVE_LOCK`을 놓은 뒤, 세션 잠금 밖에서 문서 번호 잠금 아래.
+        // 지난 모습 남기기: `ARCHIVE_LOCK`을 놓은 뒤, 세션 잠금 밖에서 문서 번호 잠금 아래. 안에서 난 패닉은
+        // `keep_locked`가 잡는다(파일은 이미 바뀌었다: 저장은 `Saved`, `history_failed`만 선다).
         history = Some(keep_version(ctx, &info.id, &back, &stamp.sha256, sources));
         doc.update(|g| g.archive = Some(info));
     }
@@ -983,18 +989,49 @@ fn save_one(
 
 /// 저장본 하나를 지난 모습으로 남기고(출처가 비었으면 직접 고침) 쌓인 것을 솎아 낸다. 같은 `doc_guard` 안에서
 /// 덧붙이기 → 솎아 내기 → 기록 수 다시 읽기를 차례로 한다(끼어드는 덧붙이기가 없다). 실패는 로그 한 줄만 —
-/// 저장은 이미 성공했다(솎아 내기가 실패해도 덧붙인 모습은 그대로다).
-fn keep_version(
+/// 파일 쓰기는 이미 성공했다(솎아 내기가 실패해도 덧붙인 모습은 그대로다). 저장 스레드와 돌아가기(관리자)가 부른다.
+/// 세션 잠금 1~4와 `ARCHIVE_LOCK`을 쥐지 않은 채 부른다.
+pub(crate) fn keep_version(
     ctx: &SaveCtx,
     id: &ArchiveId,
     bytes: &[u8],
     sha: &[u8; 32],
     sources: &BTreeSet<HistorySource>,
 ) -> HistoryKept {
+    let _g = history::doc_guard(id);
+    keep_locked(ctx, id, bytes, sha, sources)
+}
+
+/// `keep_version`의 몸통. 부르는 쪽이 `doc_guard(id)`를 쥐고 있다. 안에서 난 패닉은 여기서 잡아 남기기 실패로
+/// 돌려준다(로그 한 줄). 잠금은 부른 쪽이 그대로 쥐고 있다가 보통 길로 놓는다.
+pub(crate) fn keep_locked(
+    ctx: &SaveCtx,
+    id: &ArchiveId,
+    bytes: &[u8],
+    sha: &[u8; 32],
+    sources: &BTreeSet<HistorySource>,
+) -> HistoryKept {
+    catch_unwind(AssertUnwindSafe(|| keep_unguarded(ctx, id, bytes, sha, sources))).unwrap_or_else(|_| {
+        eprintln!("빛글: 지난 모습 남기기 중 패닉");
+        HistoryKept { appended: Err(ErrorCode::WriteFailed), count: None }
+    })
+}
+
+/// 덧붙이기 → 솎아 내기 → 수 다시 읽기(잠금은 부른 쪽이 쥐고, 패닉은 `keep_locked`가 잡는다).
+fn keep_unguarded(
+    ctx: &SaveCtx,
+    id: &ArchiveId,
+    bytes: &[u8],
+    sha: &[u8; 32],
+    sources: &BTreeSet<HistorySource>,
+) -> HistoryKept {
+    #[cfg(any(test, feature = "testkit"))]
+    if ctx.panic_next_history.swap(false, Ordering::SeqCst) {
+        panic!("시험: 지난 모습 남기기 중 패닉");
+    }
     let sources: Vec<HistorySource> =
         if sources.is_empty() { vec![HistorySource::Typed] } else { sources.iter().copied().collect() };
     let now = ctx.now();
-    let _g = history::doc_guard(id);
     let appended = ctx.history.append(id, bytes, sha, now, &sources);
     match &appended {
         Err(code) => eprintln!("빛글: 지난 모습 남기기 실패: {code:?}"),

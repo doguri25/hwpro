@@ -297,15 +297,15 @@ mod tests {
         assert!(open_delay_hook().is_none(), "0이면 훅이 없다");
         std::env::set_var("BITGEUL_TEST_OPEN_DELAY_MS", "abc");
         assert!(open_delay_hook().is_none(), "숫자가 아니면 훅이 없다");
-        std::env::set_var("BITGEUL_TEST_OPEN_DELAY_MS", "120");
+        std::env::set_var("BITGEUL_TEST_OPEN_DELAY_MS", "1000");
         let hook = open_delay_hook().expect("훅");
         std::env::remove_var("BITGEUL_TEST_OPEN_DELAY_MS");
         let t = Instant::now();
         hook("four-pages.hwpx");
-        assert!(t.elapsed() < Duration::from_millis(100), "slow- 아닌 이름은 기다리지 않는다");
+        assert!(t.elapsed() < Duration::from_millis(800), "slow- 아닌 이름은 기다리지 않는다");
         let t = Instant::now();
         hook("slow-four-pages.hwpx");
-        assert!(t.elapsed() >= Duration::from_millis(120), "slow- 이름은 기다린다");
+        assert!(t.elapsed() >= Duration::from_millis(1000), "slow- 이름은 기다린다");
     }
 
     fn core() -> Core {
