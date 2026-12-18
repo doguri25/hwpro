@@ -1259,6 +1259,62 @@ impl DocManager {
         &self.ctx.cfg
     }
 
+    /// 개발 명령용: 그 문서 기록 폴더의 수만 센다(경로·번호는 내보내지 않는다). 기록이 없으면(새 문서 등) 모두 0.
+    /// 폴더는 `doc_guard` 아래에서만 읽고, 세션 잠금은 `history_target`이 값을 복사할 때만 쥐었다 놓는다.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn history_files_for_dev(&self, id: &str) -> Result<crate::protocol::HistoryFilesReport, ErrorCode> {
+        let HistoryTarget { info, .. } = self.history_target(id)?;
+        let mut r = crate::protocol::HistoryFilesReport { lines: 0, packs: 0, pack_bytes: 0, has_original: false };
+        let Some(info) = info else { return Ok(r) };
+        if !crate::archive::valid_id(&info.id) {
+            return Ok(r);
+        }
+        let dir = self.ctx.cfg.data_dir.join("history").join(&info.id);
+        let _g = crate::history::doc_guard(&info.id);
+        r.lines = u32::try_from(self.ctx.history.versions(&info.id).len()).unwrap_or(u32::MAX);
+        r.has_original = std::fs::metadata(dir.join("original")).is_ok_and(|m| m.is_file());
+        if let Ok(rd) = std::fs::read_dir(dir.join("packs")) {
+            for ent in rd.flatten() {
+                let Ok(meta) = ent.metadata() else { continue };
+                if meta.is_file() && ent.file_name().to_str().is_some_and(|n| n.ends_with(".pack")) {
+                    r.packs = r.packs.saturating_add(1);
+                    r.pack_bytes = r.pack_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+        Ok(r)
+    }
+
+    /// 개발 명령용: 그 문서의 모든 모습 줄 시각을 `ms`만큼 앞당기고(0 밑으로는 내려가지 않는다) 곧바로 솎아 낸 뒤,
+    /// 기록 수를 `keep_version`과 같은 규칙으로 다시 읽어 적는다. 그 문서의 미리 보기 엔진도 내린다(솎아 낸 모습이
+    /// 캐시에 남지 않게). 줄을 읽을 수 없거나 비었으면 아무것도 고치지 않는다.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn history_shift_for_dev(&self, id: &str, ms: u64) -> Result<(), ErrorCode> {
+        use crate::history::store::LineKind;
+        let h = self.handle(id, None)?;
+        let HistoryTarget { info, kept, .. } = self.history_target(id)?;
+        let Some(info) = info else { return Ok(()) };
+        let count = {
+            let _g = crate::history::doc_guard(&info.id);
+            let mut lines = self.ctx.history.lines(&info.id);
+            if lines.is_empty() {
+                return Ok(());
+            }
+            for l in &mut lines {
+                if let LineKind::Version { at_ms, .. } = &mut l.kind {
+                    *at_ms = at_ms.saturating_sub(ms);
+                }
+            }
+            self.ctx.history.rewrite(&info.id, &lines)?;
+            self.ctx.history.prune(&info.id, self.ctx.now())?;
+            self.ctx.history.count(&info.id, kept)
+        };
+        // 세션 잠금은 기록 폴더 작업이 끝난 뒤 값 하나를 적을 때만.
+        h.save.lock().history_count = count;
+        self.preview.drop_doc(id);
+        Ok(())
+    }
+
     /// 시험용: 닫은 문서의 스레드가 모두 끝날 때까지 기다린다(join).
     /// 여는 중에 닫은 문서는 rhwp가 돌아와야 끝나므로 시험이 고리를 먼저 풀어야 한다.
     #[cfg(any(test, feature = "testkit"))]

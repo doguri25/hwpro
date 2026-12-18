@@ -1079,3 +1079,45 @@ it('글과 단추 하나, 단추를 누르면 onaction 뒤 사라진다, role=st
 - 이 규칙은 masked 해시가 같은 단위에만 걸린다. 글이 다른 단위는 예전 갈래 그대로다.
 - **새 편집 명령을 만들 때**: rhwp를 부르기 전에 그 구역(칸이면 구역과 칸 목록 둘 다)을 `touch`해야 한다. 안 하면 이 규칙이 그 구역의 줄 배치를 받은 것으로 되돌린다(글은 잃지 않지만 쪽 수 검증에서 저장이 거절될 수 있다).
 - 남은 것(따로 조사): 칸에 넣고 되돌린 뒤 칸 스타일을 입히면 표본 둘에서 쪽 수 검증 실패, 되돌리기 자체가 `EDIT_FAILED`인 표본 셋. `docs/dev/M3-측정.md`.
+
+## T6이 정한 것 (견주기)
+
+- 문단 글(`DocEngine::para_texts`): 구역마다 최상위 문단 하나가 한 줄이다. 줄 = 자기 글 + 표 칸 문단마다 `\u{1F}` + 칸 글(칸 안 표는 재귀, `text_walk`와 같은 차례). 구역 사이에 `"\u{1E}"` 한 줄. 글 안의 `\u{1E}`·`\u{1F}`는 `\u{FFFD}`로 바꾼다. 그림·글상자·머리말 글은 넣지 않는다.
+- 한도: `DIFF_TIME_MS` 300, `DIFF_MAX_D` 2000, `DIFF_MAX_MARKS` 500. 넘으면 오류가 아니라 `too_many: true`(수 0, `marks` 빈 열)로 답한다.
+- `marks` 좌표는 지금 문서의 문단 처음 위치(쪽 좌표)다. 지움은 바로 뒤 지금 문단의 처음 위치·높이 0. 이웃한 같은 종류는 한 띠로 합치고 수는 문단 수로 센다.
+- `Job::HistoryDiff`는 문서를 바꾸지 않는다(수정 번호·저장 상태·되돌리기 기록 그대로).
+- 문단 글 캐시는 부른 쪽 `Preview.texts`에 마지막 열쇠 하나. `drop_doc`·`stop`에서 비운다.
+- 알려진 한계: 모양만 바뀐 문단·그림만 바꾼 것은 못 잡는다. 표가 든 문단의 띠 높이는 보통 한 줄이다. 300ms 한도는 견주기(Myers)만 덮고 자리 재기(띠 500개까지)는 덮지 않는다 — 큰 문서에서 그동안 편집 입력이 밀릴 수 있다(뒷정리 과제).
+
+## T7이 정한 것 (돌아가기)
+
+- 차례: 새 문서 `BAD_ARGS`(받은 원본 되돌리기는 `NO_ORIGINAL`)·보기 전용 `NOT_EDITABLE` → `save_now` → 저장 상태가 `NeedsLocation`·`Problem`이거나 고친 것이 남았으면 `RESTORE_BLOCKED` → 모습 읽기(없음 `BAD_ARGS`, 못 읽음 `HISTORY_UNREADABLE`) → 자리가 읽기 전용·없음이거나 지문이 `expect`와 다르면 `RESTORE_BLOCKED` → `before` 남김 → (받은 원본 되돌리기면 `before-revert-<ms>`) → 옛 스레드 끝냄 → 쓰기 → 다시 읽어 견줌 → 기록 줄 → 같은 `docId`로 다시 엶 → `preview.drop_doc`.
+- 계획과 달리한 것: 임시 폴더 자리는 막지 않는다(읽기 전용·없음만 막는다. 임시 폴더에서 고친 문서는 저장 상태가 `NeedsLocation`이라 앞에서 막힌다). `save_now` 뒤에도 고친 것이 남으면 거절한다. `before`를 못 남기면 돌아가지 않고 `WRITE_FAILED`다. 0번(받은 원본) 바이트도 해시를 본다.
+- `before`는 돌아가기 직전 파일과 바이트가 같은 모습 번호다. `restore(before)`가 "되돌리기"다.
+- 돌아간 뒤: `Ready`면 `save: saved`, `revision` 0, 되돌리기 기록 빔. `historyCount`는 보통 +1(남기지 못했던 `before`를 먼저 남겼으면 +2). `history_list`의 `current`는 새 줄(출처 restore/revert) 하나다.
+- 기록 쪽 패닉: `keep_version` → `keep_locked`(`catch_unwind`) → 몸통. 잡히면 `history_failed = true`, 저장은 `Saved`. `doc_guard`는 오염돼도 풀어 쓴다.
+- 실제 핵심부의 검사 차례는 가짜 백엔드(T9)와 다르다: 실제는 `NOT_EDITABLE`·저장 상태 거절이 모습 읽기보다 먼저다. e2e 작업자가 가짜를 실제에 맞춘다.
+
+## 화면 다듬기(T13 앞부분)가 정한 것
+
+- 편집 면의 클릭 예외는 부채 손잡이(`data-fan-handle`)에만 걸린다.
+- 가짜 `docRevertOriginal`도 `NO_ORIGINAL` → `RESTORE_BLOCKED` 차례로 거절한다(`refuseBlockedRestore`). 화면은 `blockedNotice`로 알리고 저장 카드를 다시 연다.
+- 돌아간 뒤 알림이 떠 있는 동안 종이에서 **Shift+Tab**을 누르면 `되돌리기` 단추로 간다(Tab은 탭 글자 입력이라 건드리지 않는다). 알림이 사라질 때 초점이 알림 안에 있었으면 편집 면으로 돌려준다.
+- 부채가 열린 동안 알림은 위쪽에 뜬다(`.note.onfan`).
+- `/기록`은 `App.svelte`의 `runCommand`가 `barCommand`보다 먼저 가른다(고칠 것 없었음).
+
+## T8이 정한 것 (개발 명령)
+
+- 세 명령 모두 기존 `dev_*`와 같은 문 뒤에 있다(`testkit` 기능 + 픽스처 폴더가 없으면 `FORBIDDEN`). 인자 구조체는 `commands.rs`의 `dev` 모듈 안에 둔다(`protocol.rs`에 넣지 않는다).
+- `dev_history_files {docId}` → `{lines, packs, packBytes, hasOriginal}`. 수와 참거짓뿐이고 경로·번호·파일 이름은 없다. `lines`는 받은 원본을 뺀 모습 줄 수.
+- `dev_history_shift {docId, ms}` → `null`. 모든 모습 줄의 시각을 `ms`만큼 앞당기고(0 밑으로 내려가지 않음) 같은 자리에서 솎아 낸 뒤 `history_count`를 새로 적고 미리 보기 캐시를 비운다. 줄이 비었거나 읽을 수 없으면 아무것도 고치지 않는다. 화면은 `Ready`를 다시 받지 않으므로 e2e는 `docStatus`를 다시 부르거나 부채를 접었다 편다.
+- `dev_rename_file {path, to}` → `null`. 두 경로 모두 `work/` 안만. 덮어쓰기는 `FORBIDDEN`, 원본이 없거나 보통 파일이 아니면 `NOT_FOUND`.
+
+## T7을 합치며 본 것
+
+- 받은 원본 되돌리기도 이제 저장 상태가 `Problem`·`NeedsLocation`이면 `RESTORE_BLOCKED`로 거절한다(전에는 저장 실패를 넘기고 되돌렸다). 가짜 백엔드의 `docRevertOriginal`도 같은 차례로 맞춘다.
+- 알려진 틈: `restore_inner`에서 `save_now`가 끝난 뒤 옛 작업 스레드를 물릴 때까지 들어온 편집은 말없이 버려질 수 있었다. 화면이 부채가 펼쳐진 동안 편집을 막아 드물지만, 핵심부가 스스로 막도록 따로 고친다(물리기 직전에 수정 번호를 다시 견줘 다르면 `RESTORE_BLOCKED`).
+
+## 방향 바꿈 (2026-12-18)
+
+사용자가 "기능 하나를 완벽하게 하기보다 전체를 어느 정도 완성하고 기능을 더한다"로 방향을 정했다. 그래서 이 계획의 남은 일은 얇게 마무리한다: T13의 화면 시험은 핵심 장면 몇 개만 쓰고, 뒷정리 조사(견주기 자리 재기의 시간 예산, 칸에 넣고 되돌린 뒤 칸 스타일을 주면 쪽 수 검증이 실패하는 문서, 되돌리기 자체가 실패하는 문서)는 두 번째 바퀴로 넘긴다. 다음 계획: `2026-12-18-breadth-first-pass.md`.

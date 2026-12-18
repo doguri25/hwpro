@@ -283,9 +283,25 @@ fn resolve_fixture_path(root: Option<&Path>, rel: &str) -> Result<PathBuf, CmdEr
 #[cfg(feature = "testkit")]
 mod dev {
     use super::*;
+    use serde::Deserialize;
     use crate::protocol::{
         AlterOp, DevAlterArgs, DevCopyArgs, DevPathArgs, DevSaveAsArgs, FileReport, UntitledFileReport,
     };
+
+    /// `dev_history_shift`의 인자: 기록 줄 시각을 앞당길 밀리초.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DevShiftArgs {
+        doc_id: String,
+        ms: u64,
+    }
+
+    /// `dev_rename_file`의 인자(둘 다 픽스처 폴더 기준, `work/` 아래).
+    #[derive(Deserialize)]
+    struct DevRenameArgs {
+        path: String,
+        to: String,
+    }
 
     pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError> {
         let root = core.fixture_root.as_deref().ok_or_else(forbidden)?;
@@ -310,6 +326,29 @@ mod dev {
                 let a: DevAlterArgs = parse(args)?;
                 let path = writable(root, &a.path, &["work", "mail-tmp"])?;
                 alter(&path, a.op).map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
+                Ok(Value::Null)
+            }
+            "dev_history_files" => {
+                let a: DocArgs = parse(args)?;
+                json(&core.docs.history_files_for_dev(&a.doc_id).map_err(CmdError::new)?)
+            }
+            "dev_history_shift" => {
+                let a: DevShiftArgs = parse(args)?;
+                core.docs.history_shift_for_dev(&a.doc_id, a.ms).map_err(CmdError::new)?;
+                Ok(Value::Null)
+            }
+            "dev_rename_file" => {
+                let a: DevRenameArgs = parse(args)?;
+                // 두 경로 모두 `work/` 아래만. 이미 있는 이름으로 덮어쓰지 않는다.
+                let from = writable(root, &a.path, &["work"])?;
+                let to = writable(root, &a.to, &["work"])?;
+                if !std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
+                    return Err(CmdError::new(ErrorCode::NotFound));
+                }
+                if std::fs::symlink_metadata(&to).is_ok() {
+                    return Err(forbidden());
+                }
+                std::fs::rename(&from, &to).map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
                 Ok(Value::Null)
             }
             "dev_save_as" => {

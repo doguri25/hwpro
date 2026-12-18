@@ -753,3 +753,183 @@ fn doc_find_status_after_view_only_switch() {
     let v = ok(&c, "doc_status", json!({ "docId": x.doc_id }));
     assert_eq!(v["status"]["editable"], json!({ "editable": false, "reason": "NOT_PRESERVABLE" }));
 }
+
+// ---------- 지난 모습 개발 명령(M3g T8) ----------
+
+/// 기록 시험용 핵심부: 시험마다 따로 만든 데이터·픽스처·문서 폴더, 손으로 가는 시계.
+struct Hist {
+    core: Core,
+    clock: Arc<bitgeul_core::clock::ManualClock>,
+    fixture: tempfile::TempDir,
+    docs: tempfile::TempDir,
+    _data: tempfile::TempDir,
+}
+
+const HQUIET: u64 = 50;
+const NOW0: u64 = 1_800_000_000_000;
+const DAY: u64 = 86_400_000;
+
+fn hist_core(with_fixture: bool) -> Hist {
+    use bitgeul_core::config::{CoreConfig, SaveTiming};
+    let fixture = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let clock = Arc::new(bitgeul_core::clock::ManualClock::new(NOW0));
+    let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    cfg.clock = clock.clone();
+    cfg.save = SaveTiming { quiet_ms: HQUIET, max_interval_ms: 200 };
+    cfg.temp_roots = Vec::new();
+    if with_fixture {
+        cfg.fixture_root = Some(fixture.path().to_path_buf());
+    }
+    Hist { core: Core::with_config(cfg), clock, fixture, docs, _data: data }
+}
+
+impl Hist {
+    /// 문서를 열어 `n`번 고치고 저장한다(모습 n개 + 받은 원본). 문서 번호를 준다.
+    fn saved(&self, n: usize) -> String {
+        let path = self.docs.path().join("a.hwp");
+        std::fs::write(&path, bitgeul_core::testkit::hwp_fixture(4)).unwrap();
+        let s = self.core.docs.open_path(&path);
+        self.core.docs.wait_settled(&s.doc_id, SETTLE).unwrap();
+        for i in 0..n {
+            let at = bitgeul_core::protocol::TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+            let text = format!("글{i}");
+            self.core
+                .docs
+                .edit(&s.doc_id, vec![bitgeul_core::protocol::EditCmd::InsertText { at, text }])
+                .expect("편집");
+            self.clock.advance(HQUIET + 10);
+            self.core.docs.wait_saved(&s.doc_id, SETTLE).unwrap();
+        }
+        s.doc_id
+    }
+
+    fn files(&self, id: &str) -> Value {
+        ok(&self.core, "dev_history_files", json!({ "docId": id }))
+    }
+
+    fn history_count(&self, id: &str) -> u64 {
+        ok(&self.core, "doc_status", json!({ "docId": id }))["status"]["historyCount"].as_u64().unwrap()
+    }
+}
+
+#[test]
+fn dev_history_files_reports_counts_only() {
+    let h = hist_core(true);
+    let id = h.saved(3);
+    let r = h.files(&id);
+    assert_eq!(r["lines"], 3);
+    assert!((1..=3).contains(&r["packs"].as_u64().unwrap()), "{r}");
+    assert!(r["packBytes"].as_u64().unwrap() > 0);
+    assert_eq!(r["hasOriginal"], true);
+    // 응답의 키는 이 넷뿐이고 값은 수·참거짓뿐이다(경로·번호·파일 이름이 없다).
+    let obj = r.as_object().unwrap();
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["hasOriginal", "lines", "packBytes", "packs"]);
+    assert!(obj.values().all(|v| v.is_u64() || v.is_boolean()), "{r}");
+    let text = r.to_string();
+    assert!(!text.contains('/') && !text.contains("history") && !text.contains(".pack"), "{text}");
+}
+
+#[test]
+fn dev_history_files_without_history_is_empty_and_unknown_doc_fails() {
+    let h = hist_core(true);
+    let id = h.saved(0);
+    let r = h.files(&id);
+    assert_eq!((r["lines"].as_u64(), r["packs"].as_u64(), r["packBytes"].as_u64()), (Some(0), Some(0), Some(0)));
+    assert_eq!(err(&h.core, "dev_history_files", json!({ "docId": "없는문서" })).code, ErrorCode::UnknownDoc);
+}
+
+#[test]
+fn dev_history_shift_then_prunes() {
+    let h = hist_core(true);
+    let id = h.saved(5);
+    assert_eq!(h.files(&id)["lines"], 5);
+    assert_eq!(h.history_count(&id), 6);
+    assert_eq!(ok(&h.core, "dev_history_shift", json!({ "docId": id, "ms": 40 * DAY })), Value::Null);
+    // 40일 앞당기면 모두 같은 날 → 마지막 하나만 남는다(받은 원본 + 1).
+    let r = h.files(&id);
+    assert_eq!(r["lines"], 1, "{r}");
+    assert_eq!(r["hasOriginal"], true);
+    assert_eq!(h.history_count(&id), 2, "수가 곧바로 새 값이다");
+    // 남은 모습은 읽힌다(바이트 해시 확인 포함): 목록 한 줄 + 원본.
+    let list = ok(&h.core, "history_list", json!({ "docId": id }));
+    let entries = list["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e["readable"] == true));
+    let kept = entries[0]["version"].as_u64().unwrap();
+    assert_eq!(kept, 5);
+    assert!(entries[0]["atMs"].as_u64().unwrap() <= NOW0 - 39 * DAY);
+    ok(&h.core, "history_page_svg", json!({ "docId": id, "version": kept, "page": 0 }));
+    // 솎아 낸 모습은 더는 읽을 수 없다.
+    assert_eq!(
+        err(&h.core, "history_page_svg", json!({ "docId": id, "version": 2, "page": 0 })).code,
+        ErrorCode::BadArgs
+    );
+}
+
+#[test]
+fn dev_history_shift_saturates_at_zero() {
+    let h = hist_core(true);
+    let id = h.saved(2);
+    ok(&h.core, "dev_history_shift", json!({ "docId": id, "ms": u64::MAX }));
+    let list = ok(&h.core, "history_list", json!({ "docId": id }));
+    let e = list["entries"].as_array().unwrap();
+    // 모두 0시각 → 같은 날 하나만 남고(마지막 것), 그 시각은 0.
+    assert_eq!(e[0]["atMs"], 0);
+    assert_eq!(h.files(&id)["lines"], 1);
+}
+
+#[test]
+fn dev_rename_file_stays_in_work() {
+    let h = hist_core(true);
+    let root = h.fixture.path().to_path_buf();
+    std::fs::write(root.join("original.hwp"), b"fixture").unwrap();
+    ok(&h.core, "dev_copy_fixture", json!({ "src": "original.hwp", "dst": "work/a.hwp" }));
+    ok(&h.core, "dev_copy_fixture", json!({ "src": "original.hwp", "dst": "work/c.hwp" }));
+    assert_eq!(ok(&h.core, "dev_rename_file", json!({ "path": "work/a.hwp", "to": "work/b.hwp" })), Value::Null);
+    assert!(!root.join("work/a.hwp").exists() && root.join("work/b.hwp").is_file());
+    // 이미 있는 이름으로 덮어쓰지 않는다. 없는 파일은 NOT_FOUND.
+    assert_eq!(
+        err(&h.core, "dev_rename_file", json!({ "path": "work/b.hwp", "to": "work/c.hwp" })).code,
+        ErrorCode::Forbidden
+    );
+    assert!(root.join("work/b.hwp").is_file() && root.join("work/c.hwp").is_file());
+    assert_eq!(
+        err(&h.core, "dev_rename_file", json!({ "path": "work/없음.hwp", "to": "work/d.hwp" })).code,
+        ErrorCode::NotFound
+    );
+    // 어느 쪽이든 work/ 밖이면 FORBIDDEN이고 아무것도 옮겨지지 않는다.
+    for (path, to) in [
+        ("work/b.hwp", "../out.hwp"),
+        ("work/b.hwp", "out.hwp"),
+        ("work/b.hwp", "mail-tmp/b.hwp"),
+        ("work/b.hwp", "work/../out.hwp"),
+        ("work/b.hwp", "/tmp/out.hwp"),
+        ("original.hwp", "work/x.hwp"),
+        ("../original.hwp", "work/x.hwp"),
+        ("work/../original.hwp", "work/x.hwp"),
+        ("/etc/passwd", "work/x.hwp"),
+    ] {
+        let e = err(&h.core, "dev_rename_file", json!({ "path": path, "to": to }));
+        assert_eq!(e.code, ErrorCode::Forbidden, "{path} -> {to}");
+    }
+    assert!(root.join("original.hwp").is_file() && root.join("work/b.hwp").is_file());
+    assert!(!root.join("work/x.hwp").exists() && !root.parent().unwrap().join("out.hwp").exists());
+    // 인자가 틀리면 BAD_ARGS.
+    assert_eq!(err(&h.core, "dev_rename_file", json!({ "path": "work/b.hwp" })).code, ErrorCode::BadArgs);
+}
+
+#[test]
+fn dev_history_needs_fixture_root() {
+    let h = hist_core(false);
+    for (name, args) in [
+        ("dev_history_files", json!({ "docId": "d1" })),
+        ("dev_history_shift", json!({ "docId": "d1", "ms": 1 })),
+        ("dev_rename_file", json!({ "path": "work/a.hwp", "to": "work/b.hwp" })),
+    ] {
+        assert_eq!(err(&h.core, name, args).code, ErrorCode::Forbidden, "{name}");
+    }
+}
