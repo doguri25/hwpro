@@ -777,3 +777,9 @@ it('명령 목록에 새문서와 열기가 있다', () => { /* commandItems(..)
 - `Entry::summary`의 `new_doc`은 지금 늘 `None`이다. T2가 채운다.
 - `ext_of`는 hwp 밖 형식을 모두 `hwpx`로 적는다. 이름 없는 문서는 hwp·hwpx만 만들므로 T2는 `doc_new`에서 형식을 먼저 거른다(`blank_bytes`도 `BAD_ARGS`).
 - `next_number`는 열린 번호·파일 번호를 모두 피한 가장 작은 N(선형 탐색, `u32` 끝까지 차면 `u32::MAX`).
+
+## 조율자가 정한 것 (T1 뒤)
+
+- **새 문서 만들기 실패 글**: 핵심부 코드는 `EDIT_FAILED` 그대로 둔다(새 코드 없음). 화면은 `doc_new`가 실패하면 오류 코드와 상관없이 `NEW_DOC_TEXT.createFailed`(`'새 문서를 만들지 못했습니다.'`)를 알림으로 보인다. `EDIT_FAILED`의 기존 문구("이 고침을 적용하지 못했습니다…")는 이 자리에 보이지 않게 한다. 글귀는 **T7**이 `ui/src/lib/chrome/newDocText.ts`에 더하고 `DocsStore.newDoc`의 실패 길에서 쓴다(시험 포함). T5의 가짜 `doc_new`는 실패를 흉내 낼 길을 하나 둔다(T7 시험용).
+- **심볼릭 링크**: 이름 없는 폴더의 심볼릭 링크는 따라가지 않는다. **T3**가 `untitled::list`를 `symlink_metadata`로 일반 파일만 고르게 고친다(링크는 목록에서 빼고 지우지 않는다. 시험 포함). `fsio::is_plain_file`은 고치지 않는다(다른 쓰임이 있다).
+- **빈 문서 쪽 값 견줌**(정수 HU로 반올림한 기대값, 쪽 크기 ±4HU·여백 ±1HU)은 그대로 둔다.
