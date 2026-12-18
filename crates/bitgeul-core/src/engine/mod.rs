@@ -672,7 +672,7 @@ impl DocEngine {
         let base_format = match self.format {
             DocFormat::Hwp => BaseFormat::Hwp,
             DocFormat::Hwpx => BaseFormat::Hwpx,
-            DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown => return Err(EngineError::not_editable()),
+            DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => return Err(EngineError::not_editable()),
         };
         let r0 = base::capture_r0(&mut self.core, self.format)?;
         // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).
@@ -1078,7 +1078,7 @@ fn editability_of(format: DocFormat, distribution: bool, original: &[u8]) -> Edi
         DocFormat::Hwp => Ok(BaseFormat::Hwp),
         DocFormat::Hwpx if HWPX_EDITABLE => Ok(BaseFormat::Hwpx),
         DocFormat::Hwpx => Err(NotEditableReason::HwpxNotReady),
-        DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown => Err(NotEditableReason::OldFormat),
+        DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => Err(NotEditableReason::OldFormat),
     };
     let reason = match base {
         Err(r) => Some(r),

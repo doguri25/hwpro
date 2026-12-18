@@ -751,6 +751,7 @@ fn save_loop(ctx: &SaveCtx, rx: Receiver<SaveTask>) {
         let outcome = catch_unwind(AssertUnwindSafe(|| match &snap {
             SaveBody::Hancom(snap) => save_one(ctx, &doc, snap, &dest, &sources),
             SaveBody::Markdown(snap) => super::source::save_markdown(ctx, &doc, snap, &dest),
+            SaveBody::Odt(snap) => super::source::save_odt(ctx, &doc, snap, &dest),
         }))
             .unwrap_or_else(|_| {
                 eprintln!("빛글: 저장 중 패닉");

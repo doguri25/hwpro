@@ -17,6 +17,8 @@ pub enum DocFormat {
     /// 마크다운(.md·.markdown, 첫 바퀴 C3). 확장자로 고르고 화면에는 `"md"`로 간다.
     #[serde(rename = "md")]
     Markdown,
+    /// ODT(.odt, 첫 바퀴 F3). 확장자로 고르고 화면에는 `"odt"`로 간다.
+    Odt,
 }
 
 /// 쪽 하나의 크기와 번호. 크기는 px@96dpi.

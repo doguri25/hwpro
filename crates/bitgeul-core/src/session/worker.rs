@@ -374,7 +374,7 @@ fn open(
     }
     shared.set(Phase::Opening(OpenStage::Reading));
     // 형식 갈래는 rhwp의 형식 판별보다 앞에서 이름(확장자)으로 고른다.
-    let markdown = super::source::wants_markdown(match &source {
+    let open_as = super::source::open_as(match &source {
         Source::Path(path) => path.as_os_str(),
         Source::Bytes(_) => std::ffi::OsStr::new(name),
         Source::Blank(_) => std::ffi::OsStr::new(""),
@@ -417,8 +417,8 @@ fn open(
         if shared.is_closed() {
             return Err(OpenFail::Cancelled);
         }
-        // 원본 바이트는 엔진(한컴)이나 원문 지도(마크다운)가 들고 있는다. 읽은 Vec은 여기서 놓는다.
-        super::source::open(markdown, bytes).map(|(e, kind)| (e, kind, sha)).map_err(OpenFail::Error)
+        // 원본 바이트는 엔진(한컴)이나 원문 지도(마크다운·ODT)가 들고 있는다. 읽은 Vec은 여기서 놓는다.
+        super::source::open(open_as, bytes).map(|(e, kind)| (e, kind, sha)).map_err(OpenFail::Error)
     }));
     // 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
     drop(permit);

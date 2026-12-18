@@ -987,6 +987,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 ///   문서 끝 표).
 /// - `tables-locked.hwp`·`tables-locked.hwpx`: `locked_table_fixture(false/true)` — 잠긴 표(문단 3)와 열린 표(문단 5) 장면.
 /// - `md-sample.md`: `md_sample()` — 마크다운 장면(제목, 문단 둘, 목록, 표, 코드 덩어리).
+/// - `odt-sample.odt`: `odt_sample()` — ODT 열기·고치기·저장 장면(첫 바퀴 F3).
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1008,6 +1009,7 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("tables-locked.hwp", locked_table_fixture(false)),
         ("tables-locked.hwpx", locked_table_fixture(true)),
         ("md-sample.md", md_sample()),
+        ("odt-sample.odt", odt_sample()),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1270,4 +1272,22 @@ pub fn make_odt(paras: &[&str]) -> Vec<u8> {
         body.push_str("</text:p>");
     }
     make_odt_with_content(&odt_content_xml(&body))
+}
+
+/// `odt_sample`의 블록(= 엔진 최상위 문단) 글, 차례대로. 넷째(표)는 잠긴 조각이다.
+pub const ODT_SAMPLE_TEXTS: [&str; 5] =
+    ["빛글 ODT 예", "첫 문단입니다.", "앞 글 굵은 글 뒤 글", "칸 글", "마지막 문단입니다."];
+
+/// 시험·e2e용 ODT 예(첫 바퀴 F3): 제목 하나, 문단 셋(둘째는 `text:span`이 가운데에 섞임), 그 사이에 표 하나(잠김).
+pub fn odt_sample() -> Vec<u8> {
+    let body = concat!(
+        "<text:sequence-decls><text:sequence-decl text:display-outline-level=\"0\" text:name=\"Table\"/></text:sequence-decls>",
+        "<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"1\">빛글 ODT 예</text:h>",
+        "<text:p text:style-name=\"Standard\">첫 문단입니다.</text:p>",
+        "<text:p text:style-name=\"Standard\">앞 글 <text:span text:style-name=\"T1\">굵은 글</text:span> 뒤 글</text:p>",
+        "<table:table table:name=\"표1\"><table:table-column/><table:table-row><table:table-cell>",
+        "<text:p text:style-name=\"Standard\">칸 글</text:p></table:table-cell></table:table-row></table:table>",
+        "<text:p text:style-name=\"Standard\">마지막 문단입니다.</text:p>",
+    );
+    make_odt_with_content(&odt_content_xml(body))
 }
