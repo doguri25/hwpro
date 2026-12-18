@@ -18,7 +18,7 @@ pub mod worker;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -52,6 +52,8 @@ pub struct DocManager {
     ctx: Arc<SaveCtx>,
     /// 지난 모습 미리 보기(M3g). 관리자마다 스레드 하나, 엔진 하나.
     preview: Preview,
+    /// AI 요청 스레드(첫 바퀴 D3). 처음 쓸 때 띄운다.
+    ai: AiLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
     #[cfg(any(test, feature = "testkit"))]
     fail_next_write: std::sync::atomic::AtomicBool,
@@ -199,6 +201,7 @@ impl DocManager {
             hook,
             alive: Arc::new(AtomicUsize::new(0)),
             ctx: SaveCtx::start(cfg),
+            ai: AiLane::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testkit"))]
@@ -1662,5 +1665,114 @@ impl DocManager {
             all &= d.wait_until(deadline.saturating_duration_since(Instant::now()), |g| g.finished);
         }
         all
+    }
+}
+
+// ---- 첫 바퀴 D3: AI 문맥과 AI 스레드 ----
+
+/// AI 요청에 줄 문맥. 그 문서의 작업 스레드에서 읽는다(`DocManager::ai_context`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiContext {
+    /// 고른 범위의 문단과 앞뒤 한 문단(문서 차례). 글은 컨트롤을 뺀 문단 글(`TextPos::offset`과 같은 단위).
+    pub paras: Vec<crate::ai::ParaText>,
+    /// 문서 차례로 놓은 고른 범위. `to`는 `from`의 컨테이너(본문 구역 하나 또는 칸 하나) 안으로 잘렸다.
+    pub from: TextPos,
+    pub to: TextPos,
+    /// 읽을 때의 수정 번호. 답이 왔을 때 다르면 제안을 버린다(`AI_STALE`).
+    pub revision: u64,
+}
+
+type AiJob = Box<dyn FnOnce() + Send>;
+
+/// 관리자의 AI 스레드 하나. 요청은 들어온 차례로 하나씩 한다. 문서 작업 스레드와 따로라 AI가 답을 기다리는 동안에도
+/// 문서 고치기·그리기는 막히지 않는다. 관리자가 버려지면 보내는 길이 끊겨 스레드도 (하던 요청을 마치고) 끝난다.
+#[derive(Default)]
+struct AiLane {
+    tx: Mutex<Option<Sender<AiJob>>>,
+    /// 맡은 요청 번호(1부터 늘어난다).
+    issued: AtomicU64,
+    /// 이 번호까지의 요청은 그만뒀다(아직 시작하지 않았으면 보내지 않고, 답이 와도 버린다).
+    cancelled: Arc<AtomicU64>,
+}
+
+impl AiLane {
+    fn submit(&self, job: AiJob) -> Result<(), ErrorCode> {
+        let mut g = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            let (tx, rx) = channel::<AiJob>();
+            std::thread::Builder::new()
+                .name("bitgeul-ai".into())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .map_err(|_| ErrorCode::EngineGone)?;
+            *g = Some(tx);
+        }
+        g.as_ref().ok_or(ErrorCode::EngineGone)?.send(job).map_err(|_| ErrorCode::EngineGone)
+    }
+}
+
+impl DocManager {
+    /// AI 문맥: 고른 범위(`from`·`to`, 차례는 상관없다)의 문단과 앞뒤 한 문단의 글, 그때의 수정 번호.
+    /// 그 문서의 작업 스레드에서 읽는다(문서를 바꾸지 않는다). 칸 안 선택은 그 칸의 문단만 준다.
+    /// 없는 자리면 `BadPosition`.
+    pub fn ai_context(&self, id: &str, from: TextPos, to: TextPos) -> Result<AiContext, ErrorCode> {
+        self.call(id, None, |reply| Job::AiContext { from, to, reply })
+    }
+
+    /// 고치기 제안(`ai_suggest`). 문맥을 읽고 → AI 스레드에 요청을 넘기고 → 답을 기다린다. 기다리는 동안 다른 명령
+    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 보내지 않고 `NotEditable`. 그만뒀으면(`ai_cancel`)
+    /// 답을 버리고 `AiCancelled`, 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
+    pub fn ai_suggest(
+        &self,
+        id: &str,
+        from: TextPos,
+        to: TextPos,
+        prompt: String,
+        provider: Arc<dyn crate::ai::AiProvider>,
+    ) -> Result<crate::ai::SuggestResp, ErrorCode> {
+        let h = self.handle(id, None)?;
+        if let Phase::Ready { editable, .. } = h.shared.phase() {
+            if !editable.editable {
+                return Err(ErrorCode::NotEditable);
+            }
+        }
+        let ctx = self.ai_context(id, from, to)?;
+        let ticket = self.ai.issued.fetch_add(1, Ordering::SeqCst) + 1;
+        let cancelled = self.ai.cancelled.clone();
+        let req = crate::ai::SuggestReq { paras: ctx.paras, from: ctx.from, to: ctx.to, prompt };
+        let (reply, answer) = sync_channel(1);
+        self.ai.submit(Box::new(move || {
+            let r = if cancelled.load(Ordering::SeqCst) >= ticket {
+                Err(ErrorCode::AiCancelled)
+            } else {
+                // 제공자의 패닉은 이 요청만 실패로 둔다(스레드는 다음 요청을 받는다).
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.suggest(&req)))
+                    .unwrap_or(Err(ErrorCode::AiRefused))
+            };
+            let _ = reply.send(r);
+        }))?;
+        let r = answer.recv().unwrap_or(Err(ErrorCode::EngineGone));
+        if self.ai.cancelled.load(Ordering::SeqCst) >= ticket {
+            return Err(ErrorCode::AiCancelled);
+        }
+        let resp = r?;
+        if h.shared.is_closed() {
+            return Err(ErrorCode::UnknownDoc);
+        }
+        match h.shared.phase() {
+            Phase::Ready { revision, .. } if revision == ctx.revision => Ok(resp),
+            Phase::Ready { .. } => Err(ErrorCode::AiStale),
+            Phase::Opening(_) => Err(ErrorCode::NotReady),
+            Phase::Failed(code) => Err(code),
+        }
+    }
+
+    /// 진행 중이거나 줄에 선 AI 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다.
+    pub fn ai_cancel(&self) {
+        let n = self.ai.issued.load(Ordering::SeqCst);
+        self.ai.cancelled.fetch_max(n, Ordering::SeqCst);
     }
 }

@@ -726,6 +726,29 @@ impl DocEngine {
         }
         Ok(out)
     }
+
+    /// AI 문맥(첫 바퀴 D3): 고른 범위의 문단과 그 앞뒤 한 문단의 글(컨트롤을 뺀 문단 글, `TextPos::offset`과 같은 단위).
+    /// `to`는 `text`처럼 `from`의 컨테이너(본문 구역 하나 또는 칸 하나) 안으로 자른다. 돌려주는 범위는 문서 차례(앞, 뒤).
+    pub fn ai_paras(
+        &self,
+        from: &TextPos,
+        to: &TextPos,
+    ) -> Result<(Vec<crate::ai::ParaText>, TextPos, TextPos), EngineError> {
+        let to = clamp_to_container(&self.core, from, to)?;
+        let (start, end) = if cmp_pos(from, &to).is_le() { (from.clone(), to) } else { (to, from.clone()) };
+        let paras = container(&self.core, &start)?;
+        let lo = leaf(&start).saturating_sub(1);
+        let hi = (leaf(&end) + 1).min(u32::try_from(paras.len()).unwrap_or(u32::MAX).saturating_sub(1));
+        let mut out = Vec::with_capacity((hi - lo + 1) as usize);
+        for k in lo..=hi {
+            let p = paras.get(k as usize).ok_or_else(EngineError::bad_position)?;
+            out.push(crate::ai::ParaText {
+                at: crate::ai::ParaRef::of(&with_leaf(&start, k, 0)),
+                text: p.text.clone(),
+            });
+        }
+        Ok((out, start, end))
+    }
 }
 
 #[cfg(test)]

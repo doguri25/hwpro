@@ -29,6 +29,7 @@
     items = [],
     scope = 'all',
     onpick,
+    busy = false,
   }: {
     value?: string;
     /** 입력칸에 초점이 있다(명령 목록이 열려 있어도 초점은 입력칸에 남는다). */
@@ -53,6 +54,8 @@
     scope?: CommandScope;
     /** 목록에서 줄을 골랐을 때(Enter·누르기). */
     onpick?: (item: CommandItem) => void;
+    /** 처리 중(AI가 답을 찾는 중, 첫 바퀴 D3): 고리가 `gather` 빛으로 흐른다. */
+    busy?: boolean;
   } = $props();
 
   const mode = $derived(detectMode(value));
@@ -146,7 +149,7 @@
   />
 {/if}
 
-<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} bind:this={barEl}>
+<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} aria-busy={busy} bind:this={barEl}>
   <div class="ring"></div>
   <div class="inner">
     {#if variant === 'ask'}
@@ -221,6 +224,12 @@
   .ring::before, .ring::after { content: ''; position: absolute; border-radius: 40px; background: var(--ring); z-index: -1; }
   .ring::before { inset: -8px; opacity: 0.3; }
   .ring::after { inset: -15px; opacity: 0.12; }
+  /* 처리 중: 고리를 테마의 gather 두 빛으로 바꾸고 천천히 흘린다(움직임을 줄이면 멈춘 빛). */
+  .bar[data-busy] { --ring: linear-gradient(100deg, var(--gather-a), var(--gather-b), var(--gather-a)); --halo: color-mix(in srgb, var(--gather-b) 45%, transparent); }
+  .bar[data-busy] .ring { background-size: 200% 100%; animation: gather-flow 1.6s linear infinite; }
+  @keyframes gather-flow { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { .bar[data-busy] .ring { animation: none; } }
+  :global([data-effects='plain']) .bar[data-busy] .ring { animation: none; }
   .bar:focus-within .ring { box-shadow: 0 0 0 3px var(--accent), 0 0 38px 4px var(--halo); }
   .inner {
     position: absolute;

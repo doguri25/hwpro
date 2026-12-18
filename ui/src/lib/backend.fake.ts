@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AppBackend, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiSuggestion, type AppBackend, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import {
   FIND_MAX_MATCHES,
@@ -2809,6 +2809,39 @@ export class FakeBackend implements AppBackend {
       throw new BackendError({ code: 'KEY_STORE_UNAVAILABLE', message: '운영체제 보안 저장소를 쓸 수 없어 키를 저장하지 못했습니다.' });
     }
     this.secretSaved = false;
+  }
+
+  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 글 뒤에 " (고침)"을 붙이는 제안 하나). ----
+  /** 다음 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
+  aiRejects: ErrorCode[] = [];
+  private aiSeq = 0;
+
+  async aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion> {
+    // 요청 말은 기록하지 않는다(문서 글·요청 말을 남기지 않는 규칙과 같게).
+    return this.request('ai_suggest', { docId, from, to }, docId, (_e, m) => {
+      if (m.viewOnly) throw fail('NOT_EDITABLE');
+      if (prompt.trim() === '') throw fail('BAD_ARGS');
+      const reject = this.aiRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+      const paras = this.effective(m);
+      this.checkPos(from, paras);
+      this.checkPos(to, paras);
+      const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
+      // 첫 고른 문단의 고른 글(핵심부 가짜 제공자와 같다).
+      const ch = cp(paras[a.para]);
+      const end = b.para === a.para ? b.offset : ch.length;
+      const find = ch.slice(a.offset, end).join('');
+      if (find === '') throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
+      return {
+        id: `ai-${++this.aiSeq}`,
+        changes: [{ start: { ...a, cell: [] }, end: { ...a, offset: end, cell: [] }, find, replace: `${find} (고침)`, reason: '가짜 제안' }],
+        note: '가짜 제공자의 제안입니다.',
+      };
+    });
+  }
+
+  async aiCancel(): Promise<void> {
+    this.record('ai_cancel', null);
   }
 
   // ---- 첫 바퀴 A3 모두 제거: 가짜는 아무 파일도 지우지 않는다. 키 "있다/없다"만 지운다. ----

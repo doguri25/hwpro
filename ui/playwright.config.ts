@@ -15,6 +15,8 @@ const devserverEnv: Record<string, string> = {
   BITGEUL_SAVE_QUIET_MS: String(SAVE_QUIET_MS),
   // 보관함(받은 원본)은 시험 문서 폴더 아래에 둔다(프로세스마다 새 임시 폴더를 만들지 않게).
   BITGEUL_DATA_DIR: DATA_DIR,
+  // 말로 고치기(첫 바퀴 D3): 소켓을 만들지 않는 가짜 AI 제공자(고른 글 뒤에 " (고침)").
+  BITGEUL_AI_FAKE: '1',
 };
 if (process.env.BITGEUL_FIXTURE_DIR) devserverEnv.BITGEUL_FIXTURE_DIR = FIXTURE_DIR;
 
@@ -38,8 +40,8 @@ export default defineConfig<{ theme: Theme }>({
   },
   projects: [
     { name: 'aurora', use: { theme: 'aurora' } },
-    // 홀로그램 테마는 열기·실패 화면만 한 번 더 본다.
-    { name: 'holo', use: { theme: 'holo' }, testMatch: '**/open.spec.ts' },
+    // 홀로그램 테마는 열기·실패 화면과 AI 제안 카드만 한 번 더 본다.
+    { name: 'holo', use: { theme: 'holo' }, testMatch: ['**/open.spec.ts', '**/ai.spec.ts'] },
   ],
   webServer: [
     {

@@ -8,8 +8,11 @@
   import PdfCard from '../export/PdfCard.svelte';
   import PrintCard from '../export/PrintCard.svelte';
   import type { ExportDeps, Printer } from '../export/types';
+  import AiCard from '../ai/AiCard.svelte';
+  import type { AiSession } from '../ai/aiSession.svelte';
 
-  let { onfocusreturn }: { onfocusreturn?: () => void } = $props();
+  // D3: 말로 고치기 세션(App이 만든다)과 지금 탭. 제안 카드는 지금 탭의 제안일 때만 보인다.
+  let { onfocusreturn, ai = null, activeDocId = null }: { onfocusreturn?: () => void; ai?: AiSession | null; activeDocId?: string | null } = $props();
 
   let settingsOpen = $state(false);
   let settingsView = $state<ReturnType<typeof SettingsIsland>>();
@@ -69,4 +72,7 @@
 {/if}
 {#if print}
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
+{/if}
+{#if ai?.shown && ai.shown.docId === activeDocId}
+  {#key ai.shown}<AiCard resp={ai.shown.resp} onaccept={() => void ai.accept().then(() => onfocusreturn?.())} ondismiss={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
 {/if}

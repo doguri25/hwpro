@@ -182,7 +182,8 @@ fn quiet_ms_from_env() -> Option<u64> {
     std::env::var("BITGEUL_SAVE_QUIET_MS").ok()?.parse().ok().filter(|&m| m > 0)
 }
 
-/// 개발 서버 설정: 픽스처 폴더, 데이터 폴더, 임시 폴더 규칙 `[<픽스처>/mail-tmp]`, (디버그) 조용한 시간.
+/// 개발 서버 설정: 픽스처 폴더, 데이터 폴더, 임시 폴더 규칙 `[<픽스처>/mail-tmp]`, (디버그) 조용한 시간,
+/// `BITGEUL_AI_FAKE=1`이면 가짜 AI 제공자.
 fn make_config(dir: PathBuf) -> CoreConfig {
     let mut cfg = CoreConfig::new(data_dir());
     for sub in ["work", "mail-tmp"] {
@@ -190,6 +191,10 @@ fn make_config(dir: PathBuf) -> CoreConfig {
     }
     cfg.temp_roots = vec![dir.join("mail-tmp")];
     cfg.fixture_root = Some(dir);
+    // 화면 시험(e2e)용 가짜 AI 제공자: 고른 글 뒤에 " (고침)"을 붙이는 제안 하나(소켓을 만들지 않는다).
+    if std::env::var_os("BITGEUL_AI_FAKE").is_some_and(|v| v == "1") {
+        cfg.ai = Some(Arc::new(bitgeul_core::ai::fake::FakeProvider::append_to_selection(" (고침)")));
+    }
     #[cfg(debug_assertions)]
     if let Some(ms) = quiet_ms_from_env() {
         cfg.save.quiet_ms = ms;

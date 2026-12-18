@@ -144,11 +144,16 @@ pub enum ErrorCode {
     // 모두 제거(첫 바퀴 P0이 미리 넣음)
     /// 모두 제거를 지금 할 수 없음(열린 문서·저장 중 등).
     WipeBlocked,
+    // AI 도움(첫 바퀴 D3)
+    /// AI 요청 중 문서가 바뀌어 제안을 버림.
+    AiStale,
+    /// 사용자가 AI 요청을 그만둠(답이 와도 버림).
+    AiCancelled,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 61] = [
+    pub const ALL: [ErrorCode; 63] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -210,6 +215,8 @@ impl ErrorCode {
         ErrorCode::ModelDownloadFailed,
         ErrorCode::ModelHashMismatch,
         ErrorCode::WipeBlocked,
+        ErrorCode::AiStale,
+        ErrorCode::AiCancelled,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -276,6 +283,8 @@ impl ErrorCode {
             ErrorCode::ModelDownloadFailed => 58,
             ErrorCode::ModelHashMismatch => 59,
             ErrorCode::WipeBlocked => 60,
+            ErrorCode::AiStale => 61,
+            ErrorCode::AiCancelled => 62,
         }
     }
 }
@@ -459,6 +468,8 @@ impl CmdError {
             ErrorCode::ModelDownloadFailed => "음성 모델을 받지 못했습니다. 연결을 확인하고 다시 해 주세요.",
             ErrorCode::ModelHashMismatch => "받은 음성 모델이 올바르지 않아 쓰지 않았습니다. 다시 받아 주세요.",
             ErrorCode::WipeBlocked => "지금은 지울 수 없습니다. 열린 문서를 모두 닫고 다시 해 주세요.",
+            ErrorCode::AiStale => "문서가 바뀌어 제안을 버렸습니다.",
+            ErrorCode::AiCancelled => "그만두었습니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

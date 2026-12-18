@@ -242,5 +242,13 @@
   {
     "code": "WIPE_BLOCKED",
     "message": "지금은 지울 수 없습니다. 열린 문서를 모두 닫고 다시 해 주세요."
+  },
+  {
+    "code": "AI_STALE",
+    "message": "문서가 바뀌어 제안을 버렸습니다."
+  },
+  {
+    "code": "AI_CANCELLED",
+    "message": "그만두었습니다."
   }
 ]
