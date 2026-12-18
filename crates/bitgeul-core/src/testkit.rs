@@ -986,6 +986,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `tables.hwp`·`tables.hwpx`: `table_fixture2(false/true)` — 표 고치기 장면(구역 첫 문단 표, 합친 칸과 칸 안 표가 든 4×4 표,
 ///   문서 끝 표).
 /// - `tables-locked.hwp`·`tables-locked.hwpx`: `locked_table_fixture(false/true)` — 잠긴 표(문단 3)와 열린 표(문단 5) 장면.
+/// - `md-sample.md`: `md_sample()` — 마크다운 장면(제목, 문단 둘, 목록, 표, 코드 덩어리).
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1006,6 +1007,7 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("tables.hwpx", table_fixture2(true)),
         ("tables-locked.hwp", locked_table_fixture(false)),
         ("tables-locked.hwpx", locked_table_fixture(true)),
+        ("md-sample.md", md_sample()),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1014,6 +1016,29 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         written.push(path);
     }
     Ok(written)
+}
+
+/// 마크다운 장면용 짧은 글(직접 쓴 것, 이름·주소는 지어낸 것). 제목, 문단 둘, 목록, 표 하나, 코드 덩어리 하나.
+pub fn md_sample() -> Vec<u8> {
+    "# 모임 안내\n\
+\n\
+이번 달 독서 모임은 둘째 주 토요일에 엽니다. 장소는 가상의 한빛 작은도서관입니다.\n\
+\n\
+참석하실 분은 미리 알려 주세요. 준비물은 읽은 책 한 권입니다.\n\
+\n\
+- 첫째 모임 안내\n\
+- 둘째 자리 정하기\n\
+\n\
+| 이름 | 맡은 일 |\n\
+| --- | --- |\n\
+| 가람 | 장소 |\n\
+| 나래 | 간식 |\n\
+\n\
+```\n\
+print(\"모임 시작\")\n\
+```\n"
+        .as_bytes()
+        .to_vec()
 }
 
 // ---- M3c 그림 시험 바이트. 저장소에 그림 파일을 두지 않고 `image` 인코더로 만든다. ----
