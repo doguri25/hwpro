@@ -1,0 +1,109 @@
+//! AI 도움(첫 바퀴 D2): 고른 글을 "이렇게 고쳐 달라"고 보내고 **제안**만 받아 검증한다.
+//!
+//! 흐름(기술문서 "AI 계층"): 고른 문단과 앞뒤 한 문단에 번호표를 붙인다([`context`]) → 개인정보를 자리표로
+//! 가린다([`mask`]) → Claude Messages API로 보낸다([`request`], 네트워크는 `crate::net`만) → 답의 자리표를
+//! 되돌리고 번호표·`find`를 검증한다([`validate`]) → [`SuggestResp`].
+//! 이 모듈은 **문서를 고치지 않는다.** 제안을 받아 `ReplaceRange` 묶음으로 바꿔 반영하는 일은 다음 과제(D3)다.
+//!
+//! 제공자는 [`AiProvider`] 트레잇 하나로 다룬다: 실제 [`ClaudeProvider`], 시험·개발 서버용 `fake::FakeProvider`(testkit).
+//! 두 제공자 모두 같은 [`pipeline`]을 거치므로 가림·검증·위치 계산은 가짜 제공자에서도 똑같이 돈다.
+
+pub mod context;
+#[cfg(any(test, feature = "testkit"))]
+pub mod fake;
+pub mod mask;
+pub mod request;
+pub mod validate;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{ErrorCode, TextPos};
+
+pub use context::ParaRef;
+pub use request::ClaudeProvider;
+
+/// 문단 하나의 글. `text`는 `TextPos::offset`과 같은 단위의 글이어야 한다:
+/// **컨트롤을 뺀 문단 글**(유니코드 스칼라 순번이 곧 offset). D3의 `DocManager::ai_context`가 만든다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParaText {
+    pub at: ParaRef,
+    pub text: String,
+}
+
+/// 제안 요청. `paras`는 문서 차례대로, 고른 범위의 문단과 (있다면) 그 앞뒤 문단을 담는다
+/// (더 많이 줘도 된다 — 고른 문단과 앞뒤 한 문단만 보낸다). `from`·`to`는 고른 범위(`from` ≤ `to`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuggestReq {
+    pub paras: Vec<ParaText>,
+    pub from: TextPos,
+    pub to: TextPos,
+    /// 사용자가 입력 막대에 적은 말("더 공손하게").
+    pub prompt: String,
+}
+
+/// 검증을 통과한 변경 하나. `start`·`end`는 한 문단 안 `[start, end)`이고 그 범위의 지금 글이 `find`다
+/// (`EditCmd::ReplaceRange { start, end, text: replace, expect: find }`로 바로 바꿀 수 있다).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestChange {
+    pub start: TextPos,
+    pub end: TextPos,
+    pub find: String,
+    pub replace: String,
+    pub reason: String,
+}
+
+/// 제안. 같은 문단의 변경끼리 겹치지 않는다(문서 차례대로 정렬).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestResp {
+    pub id: String,
+    pub changes: Vec<SuggestChange>,
+    pub note: String,
+}
+
+/// AI 제공자. 실패는 `ErrorCode`뿐이다(키·문서 글·응답 원문을 싣지 않는다).
+/// 녹음 요약(`summarize`)은 E3가 더한다.
+pub trait AiProvider: Send + Sync {
+    /// 고른 글을 고치는 제안을 받는다. 네트워크가 필요한 제공자는 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
+    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode>;
+}
+
+/// 보낼 지시문 두 갈래. `user`의 문서 글은 이미 가려져 있다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub system: &'static str,
+    pub user: String,
+}
+
+/// 모든 제공자가 거치는 길: 문맥 고르기 → 가림 → `ask`(모델의 답 글을 돌려준다) → 검증.
+/// `ask`는 문맥이 올바를 때만 불린다.
+pub fn pipeline(
+    req: &SuggestReq,
+    ask: impl FnOnce(&Prompt) -> Result<String, ErrorCode>,
+) -> Result<SuggestResp, ErrorCode> {
+    let ctx = context::build(&req.paras, &req.from, &req.to)?;
+    // 문단 글, 고른 글, 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표).
+    let mut sources: Vec<&str> = ctx.sent.iter().map(|s| s.text.as_str()).collect();
+    let selected = ctx.selected_text();
+    sources.push(&selected);
+    sources.push(&req.prompt);
+    let (mut masked, mapping) = mask::apply_all(&sources);
+    let masked_prompt = masked.pop().unwrap_or_default();
+    let masked_sel = masked.pop().unwrap_or_default();
+    let prompt = Prompt {
+        system: context::SYSTEM,
+        user: context::render(&ctx, &masked, &masked_sel, &masked_prompt),
+    };
+    let answer = ask(&prompt)?;
+    let (changes, note) = validate::check(&answer, &ctx, &mapping)?;
+    Ok(SuggestResp { id: next_id(), changes, note })
+}
+
+fn next_id() -> String {
+    static N: AtomicU64 = AtomicU64::new(1);
+    format!("ai-{}", N.fetch_add(1, Ordering::Relaxed))
+}

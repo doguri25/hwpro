@@ -1,0 +1,252 @@
+//! Claude Messages API 요청(공식 Rust SDK `anthropic`, 기본 기능 끔).
+//!
+//! - 요청 모양은 SDK가 만든다: `POST /v1/messages`, `anthropic-version: 2026-10-21`(SDK 상수),
+//!   키는 SDK 규약대로 `authorization: Bearer …`, `anthropic-beta: server-side-fallback-2026-07-01`,
+//!   몸 `{ model: "claude-opus-5-5", max_tokens: 16000, system: [{ text, cache_control }], messages: [user],
+//!   output_config: { effort: "low", format: { type: "json_schema", schema } }, fallbacks: "default" }`.
+//!   `thinking`은 보내지 않는다(이 모델은 끌 수 없고, 깊이는 effort로만 정한다).
+//! - 전송은 [`NetTransport`]가 `crate::net::send`로만 한다(허용 목록·넘겨받기 없음·크기 한도·시간 제한).
+//!   SDK의 재시도·넘겨받기는 0으로 끄고, SDK 자체 시간 제한은 두지 않는다(`net`이 전체 시간을 잰다).
+//! - SDK는 비동기라 이 파일의 작은 [`block_on`]으로 부른다. 전송이 그 자리에서 끝나므로 런타임이 필요 없다.
+//! - **키:** 요청 직전에 `SecretStore`에서 읽고, 요청이 끝나면 키를 담은 `Secret`과 SDK 클라이언트를 바로 버린다.
+//!   키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 키는 `Debug`·오류·로그 어디에도 싣지 않는다
+//!   (SDK의 `Debug`는 키를 가리지만, 우리는 클라이언트를 아예 밖으로 내보내지 않는다).
+//! - 실패 대응: 연결 실패 `AI_OFFLINE`, 시간 초과 `AI_TIMEOUT`, 401·403 `AI_KEY_INVALID`,
+//!   `stop_reason`이 `refusal`·`max_tokens`면 `AI_REFUSED`, 응답이 크기 한도를 넘거나 400·3xx·형식이 틀리면 `AI_REFUSED`,
+//!   429·5xx(서비스 쪽 사정)는 `AI_OFFLINE`, 허용 목록 밖 주소는 `FORBIDDEN`.
+
+use std::future::{Future, IntoFuture};
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskCx, Poll, Wake, Waker};
+use std::time::Duration;
+
+use anthropic::transport::{self, AttemptOptions, Body, HttpClient, TransportError};
+use anthropic::types::beta::messages::{
+    BetaCacheControlEphemeral, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam,
+    BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
+};
+
+use super::{pipeline, AiProvider, Prompt, SuggestReq, SuggestResp};
+use crate::net::{self, Limits, NetError, NetPolicy};
+use crate::protocol::ErrorCode;
+use crate::secret::{SecretKey, SecretStore};
+
+/// 기본 모델(기술문서 "요청 설정").
+pub const MODEL: &str = "claude-opus-5-5";
+/// 답 길이 한도.
+pub const MAX_TOKENS: i64 = 16000;
+/// 거절 대비 베타 머리.
+pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// 고치기 시간 제한.
+pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(30);
+const BASE_URL: &str = "https://api.anthropic.com";
+
+/// Claude 제공자. 키는 들고 있지 않고 요청마다 저장소에서 읽는다.
+pub struct ClaudeProvider {
+    secret: Arc<dyn SecretStore>,
+    net: NetPolicy,
+    base_url: String,
+    timeout: Duration,
+    max_bytes: u64,
+}
+
+impl std::fmt::Debug for ClaudeProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeProvider")
+            .field("base_url", &self.base_url)
+            .field("timeout", &self.timeout)
+            .field("max_bytes", &self.max_bytes)
+            .field("secret_available", &self.secret.available())
+            .finish()
+    }
+}
+
+impl ClaudeProvider {
+    /// 앱 제공자: 허용 목록은 `NetPolicy::app()`, 주소는 `https://api.anthropic.com`.
+    pub fn new(secret: Arc<dyn SecretStore>) -> Self {
+        ClaudeProvider {
+            secret,
+            net: NetPolicy::app(),
+            base_url: BASE_URL.to_owned(),
+            timeout: SUGGEST_TIMEOUT,
+            max_bytes: net::DEFAULT_MAX_BYTES,
+        }
+    }
+
+    /// 시험용: 보낼 주소를 바꾼다. 허용 목록은 그대로라 목록 밖 주소는 `FORBIDDEN`이 된다.
+    #[cfg(feature = "testkit")]
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = base_url.trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// 시험용: 가짜 서버(`http://127.0.0.1:<포트>`)로 보낸다. 다른 꼴이면 `None`.
+    #[cfg(feature = "testkit")]
+    pub fn with_test_server(self, base_url: &str) -> Option<Self> {
+        let net = NetPolicy::with_test_base(base_url)?;
+        Some(ClaudeProvider { net, ..self.with_base_url(base_url) })
+    }
+
+    /// 시험용: 시간 제한을 바꾼다.
+    #[cfg(feature = "testkit")]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// 시험용: 응답 크기 한도를 바꾼다.
+    #[cfg(feature = "testkit")]
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    fn ask(&self, prompt: &Prompt) -> Result<String, ErrorCode> {
+        let url = format!("{}/v1/messages", self.base_url);
+        // 1. 주소 검사(연결 전).
+        self.net.check(&url).map_err(|_| ErrorCode::Forbidden)?;
+        // 2. 키(연결 전). 없거나 비었으면 보내지 않는다.
+        let key = self.secret.get(SecretKey::Anthropic)?.ok_or(ErrorCode::AiNoKey)?;
+        if key.expose().trim().is_empty() {
+            return Err(ErrorCode::AiNoKey);
+        }
+        let last = Arc::new(Mutex::new(None));
+        let transport = NetTransport {
+            policy: self.net.clone(),
+            limits: Limits { timeout: self.timeout, max_bytes: self.max_bytes },
+            last: last.clone(),
+        };
+        let client = anthropic::Client::builder()
+            .base_url(self.base_url.clone())
+            .api_key(key.expose().trim())
+            .http_client(transport)
+            .async_sleep(transport::sleep_fn(|_| std::future::ready(())))
+            .timeout(None)
+            .max_retries(0)
+            .max_redirects(0)
+            .build()
+            .map_err(|_| ErrorCode::AiRefused)?;
+        drop(key);
+        let result = block_on(client.beta().messages().create(params(prompt)).into_future());
+        drop(client);
+        let outcome = *last.lock().unwrap_or_else(|e| e.into_inner());
+        let message = match result {
+            Ok(m) => m,
+            Err(_) => {
+                return Err(match outcome {
+                    Some(Err(e)) => net_code(e),
+                    Some(Ok(status)) => status_code(status),
+                    None => ErrorCode::AiOffline,
+                })
+            }
+        };
+        match message.stop_reason {
+            Some(BetaStopReason::EndTurn) => {}
+            // 거절(대체 모델까지 거절)·잘림·그 밖의 멈춤은 제안을 만들지 않는다.
+            _ => return Err(ErrorCode::AiRefused),
+        }
+        // 대체 모델이 이어받았으면(`fallback` 블록) 그 앞 글은 거절한 모델의 것이라 버리고 뒤 글만 쓴다.
+        let mut text = String::new();
+        for block in &message.content {
+            match block {
+                BetaContentBlock::Text(t) => text.push_str(&t.text),
+                b if b.kind() == "fallback" => text.clear(),
+                _ => {}
+            }
+        }
+        Ok(text)
+    }
+}
+
+impl AiProvider for ClaudeProvider {
+    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+        pipeline(req, |p| self.ask(p))
+    }
+}
+
+/// 요청 몸.
+fn params(prompt: &Prompt) -> MessageCreateParams {
+    let system = BetaTextBlockParam::new(prompt.system).cache_control(BetaCacheControlEphemeral::new());
+    MessageCreateParams::new(MODEL, [BetaMessageParam::user(prompt.user.clone())], MAX_TOKENS)
+        .system(vec![system])
+        .output_config(
+            BetaOutputConfig::new()
+                .effort(BetaEffortLevel::Low)
+                .format(BetaJsonOutputFormat::new(super::validate::schema())),
+        )
+        .add_beta(FALLBACK_BETA)
+        .fallbacks(BetaFallbacksParam::Default)
+}
+
+fn net_code(e: NetError) -> ErrorCode {
+    match e {
+        NetError::Forbidden => ErrorCode::Forbidden,
+        NetError::Offline | NetError::Failed => ErrorCode::AiOffline,
+        NetError::Timeout => ErrorCode::AiTimeout,
+        NetError::TooLarge => ErrorCode::AiRefused,
+    }
+}
+
+fn status_code(status: u16) -> ErrorCode {
+    match status {
+        401 | 403 => ErrorCode::AiKeyInvalid,
+        429 | 500..=599 => ErrorCode::AiOffline,
+        _ => ErrorCode::AiRefused,
+    }
+}
+
+/// SDK의 전송을 `crate::net`으로 잇는다. 마지막 결과(상태 또는 `NetError`)를 남겨 오류 코드를 고른다.
+struct NetTransport {
+    policy: NetPolicy,
+    limits: Limits,
+    last: Arc<Mutex<Option<Result<u16, NetError>>>>,
+}
+
+impl std::fmt::Debug for NetTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetTransport").field("limits", &self.limits).finish()
+    }
+}
+
+impl HttpClient for NetTransport {
+    fn send(
+        &self,
+        request: transport::http::Request<Body>,
+        _options: AttemptOptions,
+    ) -> impl Future<Output = Result<transport::http::Response<Body>, TransportError>> + Send {
+        let policy = self.policy.clone();
+        let limits = self.limits;
+        let last = self.last.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let bytes = body.bytes().await.map_err(TransportError::other)?;
+            let req = net::http::Request::from_parts(parts, bytes.to_vec());
+            let got = net::send(&policy, req, limits);
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(got.as_ref().map(|r| r.status().as_u16()).map_err(|e| *e));
+            match got {
+                Ok(resp) => Ok(resp.map(Body::from)),
+                Err(e) => Err(TransportError::other(e)),
+            }
+        }
+    }
+}
+
+/// 런타임 없이 미래 값 하나를 끝까지 돌린다(전송이 그 자리에서 끝나므로 대개 한 번에 끝난다).
+fn block_on<F: Future>(fut: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = TaskCx::from_waker(&waker);
+    let mut fut = pin!(fut);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
