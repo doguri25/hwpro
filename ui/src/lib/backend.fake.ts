@@ -714,7 +714,7 @@ export class FakeBackend implements AppBackend {
   private summary(e: Entry, existing: boolean): DocSummary {
     const m = /\.([a-z0-9]+)$/i.exec(e.doc.name)?.[1]?.toLowerCase();
     const format = m === 'hwp' || m === 'hwpx' || m === 'hwp3' || m === 'hml' ? m : null;
-    return { docId: e.docId, name: e.doc.name, format, status: this.status(e), existing };
+    return { docId: e.docId, name: e.doc.name, format, status: this.status(e), existing, newDoc: null };
   }
 
   private record(name: string, args: unknown) {

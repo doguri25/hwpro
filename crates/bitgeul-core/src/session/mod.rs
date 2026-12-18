@@ -12,6 +12,7 @@
 
 pub mod gate;
 pub(crate) mod save;
+pub(crate) mod untitled;
 pub mod worker;
 
 use std::path::{Path, PathBuf};
@@ -111,7 +112,8 @@ impl Entry {
             }
             Phase::Failed(code) => (None, DocStatus::Failed { error: CmdError::new(code) }),
         };
-        DocSummary { doc_id: self.id.clone(), name: self.name.clone(), format, status, existing }
+        // 새 문서 표시는 M3f T2가 채운다.
+        DocSummary { doc_id: self.id.clone(), name: self.name.clone(), format, status, existing, new_doc: None }
     }
 }
 

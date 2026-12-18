@@ -103,6 +103,7 @@ describe('타입 가드', () => {
     format: 'hwp',
     status: READY,
     existing: false,
+    newDoc: null,
   };
   test('accepts valid DocSummary', () => {
     expect(isDocSummary(ok)).toBe(true);
@@ -138,6 +139,24 @@ describe('타입 가드', () => {
   });
 });
 
+describe('새 문서 표시(M3f)', () => {
+  const base = {
+    docId: 'd1',
+    name: '새 문서 1',
+    format: 'hwpx',
+    status: READY,
+    existing: false,
+  };
+  test('isDocSummary는 newDoc null과 정확한 객체만 받는다', () => {
+    expect(isDocSummary({ ...base, newDoc: null })).toBe(true);
+    expect(isDocSummary({ ...base, newDoc: { untitled: true, blank: false } })).toBe(true);
+    expect(isDocSummary(base)).toBe(false); // 키 없음
+    expect(isDocSummary({ ...base, newDoc: { untitled: true } })).toBe(false);
+    expect(isDocSummary({ ...base, newDoc: { untitled: 1, blank: false } })).toBe(false);
+    expect(isDocSummary({ ...base, newDoc: { untitled: true, blank: false, extra: 1 } })).toBe(false);
+  });
+});
+
 describe('여분 필드', () => {
   const err = { code: 'NOT_READY', message: 'x' };
   const ok = {
@@ -146,6 +165,7 @@ describe('여분 필드', () => {
     format: 'hwp',
     status: READY,
     existing: false,
+    newDoc: null,
   };
   test('엄격한 가드는 어느 층의 여분 필드도 거절한다', () => {
     expect(isCmdErrorStrict({ ...err, extra: 1 })).toBe(false);
@@ -193,7 +213,7 @@ describe('M2 편집·저장 타입', () => {
   const pos = { section: 0, para: 1, offset: 2, cell: [] };
   const cellPos = { ...pos, cell: [{ control: 0, cell: 1, para: 0 }] };
   const rect = { page: 0, x: 1.5, y: 2, height: 18 };
-  const ok = { docId: 'd1', name: 'a.hwp', format: 'hwp', existing: false };
+  const ok = { docId: 'd1', name: 'a.hwp', format: 'hwp', existing: false, newDoc: null };
 
   test('isDocStatus는 옛 ready 모양({state, pageCount})을 거절한다', () => {
     expect(isDocSummary({ ...ok, status: { state: 'ready', pageCount: 3 } })).toBe(false);

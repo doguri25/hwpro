@@ -206,6 +206,32 @@ pub struct DocSummary {
     pub status: DocStatus,
     /// 이미 열린 같은 파일이라 새로 만들지 않았으면 true.
     pub existing: bool,
+    /// 이 앱에서 만든 문서면 Some. 받은 문서는 None.
+    pub new_doc: Option<NewDocInfo>,
+}
+
+/// 이 앱에서 만든 새 문서의 표시(M3f).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewDocInfo {
+    /// 아직 이름을 정하지 않았다(자리 = 이름 없는 폴더).
+    pub untitled: bool,
+    /// 만든 뒤 손대지 않았다(고쳤다가 모두 되돌린 것 포함). 되살린 문서는 false.
+    pub blank: bool,
+}
+
+/// `doc_new`의 인자. `format`이 없으면 hwpx.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocNewArgs {
+    pub format: Option<DocFormat>,
+}
+
+/// `doc_discard`의 인자.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocDiscardArgs {
+    pub doc_id: DocId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1158,6 +1184,15 @@ pub struct FileReport {
     pub paragraphs: Vec<String>,
 }
 
+/// `dev_untitled_files`의 항목(개발 전용). 이름 없는 폴더의 파일 이름과 그 내용 보고. 경로는 담지 않는다.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UntitledFileReport {
+    pub file_name: String,
+    pub file: FileReport,
+}
+
 /// `doc_edit`의 인자. `cmds`는 1개 이상.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1273,9 +1308,11 @@ mod tests {
             format: None,
             status: DocStatus::Opening { elapsed_ms: 12, stage: OpenStage::Layout },
             existing: false,
+            new_doc: None,
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["docId"], "d1");
+        assert_eq!(v["newDoc"], serde_json::Value::Null);
         assert_eq!(v["format"], serde_json::Value::Null);
         assert_eq!(v["status"]["state"], "opening");
         assert_eq!(v["status"]["elapsedMs"], 12);

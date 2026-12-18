@@ -15,5 +15,6 @@
     },
     "originalKept": false
   },
-  "existing": false
+  "existing": false,
+  "newDoc": null
 }

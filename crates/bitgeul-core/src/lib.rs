@@ -1,6 +1,7 @@
 //! 빛글 핵심부. 화면(GUI) 의존성이 없다. rhwp 문서 엔진을 `engine`에서 감싼다.
 
 pub mod archive;
+pub mod blank;
 pub mod clock;
 pub mod commands;
 pub mod config;

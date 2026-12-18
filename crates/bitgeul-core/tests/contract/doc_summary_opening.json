@@ -7,5 +7,6 @@
     "elapsedMs": 1500,
     "stage": "layout"
   },
-  "existing": false
+  "existing": false,
+  "newDoc": null
 }
