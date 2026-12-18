@@ -1562,3 +1562,56 @@ impl WorkerLatch {
         let _ = self.release.send(());
     }
 }
+
+// ---- 첫 바퀴 B1: PDF 내보내기 ----
+
+impl DocManager {
+    /// 지금 화면의 문서(저장하지 않은 고침 포함)를 문서 파일 **옆**에 `<이름>.pdf`로 쓴다(`pdf_export`).
+    /// 같은 이름이 있으면 덮지 않고 `<이름> (2).pdf`, `(3)`…. 쓰기는 같은 폴더 임시 파일 → 다시 읽어 확인 → 이름 바꾸기.
+    /// `range`는 쪽 범위 글(`pages_range::parse`, `None`·빈 글이면 모든 쪽).
+    ///
+    /// 둘 곳이 없으면(이름 없는 새 문서, 바이트로 연 문서, 임시 폴더의 문서, 폴더가 없거나 쓸 수 없음) 파일을 만들지 않고
+    /// `Ok(None)` — 화면이 "다른 곳에…"(`export_pdf_to`)로 보낸다. 쪽 범위가 맞지 않으면 `PageRange`,
+    /// PDF가 망가졌거나 쪽을 빠뜨렸으면 `PdfFailed`(파일 없음). 문서 파일·수정 번호·저장 상태·되돌리기·지난 모습은 그대로다.
+    pub fn export_pdf(&self, id: &str, range: Option<&str>) -> Result<Option<crate::engine::pdf::PdfWritten>, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let Some((dir, stem)) = self.pdf_beside(&h.save) else {
+            return Ok(None);
+        };
+        let out = self.render_pdf(id, range)?;
+        crate::engine::pdf::write_beside(&dir, &stem, &out)
+    }
+
+    /// 정해 준 경로에 PDF를 쓴다(Rust 안에서만 부른다 — 앱의 PDF 저장 대화 상자가 고른 자리, B4 `pdf_save_dialog`).
+    /// 확장자가 `.pdf`면 그 경로에 쓴다(있으면 덮는다 — 대화 상자가 이미 물었다). 아니면 `.pdf`를 붙이고 겹치면 `(2)`….
+    /// 폴더가 없거나 쓸 수 없으면 `WriteFailed`, 문서 파일 자신을 가리키면 `WriteFailed`. 그 밖의 오류는 `export_pdf`와 같다.
+    pub fn export_pdf_to(&self, id: &str, target: &Path, range: Option<&str>) -> Result<crate::engine::pdf::PdfWritten, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let own = h.save.location().map(|l| l.canonical);
+        let out = self.render_pdf(id, range)?;
+        crate::engine::pdf::write_to(target, own.as_deref(), &out)
+    }
+
+    /// 작업 스레드에서 PDF 바이트를 만든다(문서를 바꾸지 않는다).
+    fn render_pdf(&self, id: &str, range: Option<&str>) -> Result<crate::engine::pdf::PdfOut, ErrorCode> {
+        let range = range.map(str::to_string);
+        self.call(id, None, |reply| Job::ExportPdf { range, reply })
+    }
+
+    /// 문서 옆 자리: (폴더, 확장자 뺀 이름). 이름 없는 문서·자리 없는 문서·임시 폴더의 문서는 `None`.
+    fn pdf_beside(&self, save: &SaveDoc) -> Option<(PathBuf, String)> {
+        if save.lock().untitled.is_some() {
+            return None;
+        }
+        let loc = save.location()?;
+        if fsio::check_place(&loc.canonical, &self.ctx.cfg.temp_roots) == fsio::WritePlace::TempFolder {
+            return None;
+        }
+        let dir = loc.canonical.parent()?;
+        if !dir.is_dir() {
+            return None;
+        }
+        let stem = loc.canonical.file_stem()?.to_string_lossy().into_owned();
+        (!stem.is_empty()).then(|| (dir.to_path_buf(), stem))
+    }
+}
