@@ -25,9 +25,11 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
+use crate::history;
 use crate::protocol::{
     Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, DocTables, FindResult, FormatState, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, Selection, TextPos,
+    DocCatalog, DocTables, FindResult, FormatState, HistorySource, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
+    Selection, TextPos,
 };
 
 use super::gate::OpenGate;
@@ -394,6 +396,11 @@ fn open(
             // 새 문서(M3f)는 받은 원본이 없다: 보관함을 보지 않는다.
             let new_doc = side.doc.lock().new_doc;
             let archived = (!new_doc).then(|| side.ctx.archive_info(sha));
+            // 기록 부채에 놓일 모습 수(M3g). 세션 잠금 밖에서 문서 번호 잠금 아래 읽는다. 새 문서는 0.
+            let history_count = archived.as_ref().map_or(0, |(info, kept)| {
+                let _g = history::doc_guard(&info.id);
+                side.ctx.history.count(&info.id, *kept)
+            });
             let (editable, revision) = (engine.editability().editable, engine.revision());
             side.doc.update(|g| {
                 let (info, kept) = match archived {
@@ -402,6 +409,8 @@ fn open(
                 };
                 g.archive = info;
                 g.original_kept = kept;
+                g.history_count = history_count;
+                g.history_failed = false;
                 g.editable = editable;
                 g.revision = revision;
                 g.saved_revision = revision;
@@ -451,21 +460,31 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }
             Job::Edit { cmds, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.apply(&cmds, now()).map(|r| with_id(r, id));
+                // 찾아 바꾸기만 `ReplaceRange`를 보낸다. 그 밖의 편집은 직접 고침.
+                let source = if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceRange { .. })) {
+                    HistorySource::Replace
+                } else {
+                    HistorySource::Typed
+                };
+                note_source(e, revision, side, source);
                 publish(shared, e, revision, side);
                 r
             }),
             Job::Undo(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.undo(now()).map(|r| r.map(|r| with_id(r, id)));
+                note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
                 r
             }),
             Job::Redo(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.redo(now()).map(|r| r.map(|r| with_id(r, id)));
+                note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
                 r
             }),
             Job::Compose { at, text, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.compose(&at, &text).map(|r| with_id(r, id));
+                note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
                 r
             }),
@@ -635,6 +654,13 @@ fn publish(shared: &DocShared, engine: &DocEngine, before: u64, side: &SaveSide)
     let mut g = side.doc.lock();
     if g.new_doc {
         g.touched = engine.journal().is_touched();
+    }
+}
+
+/// 편집 작업이 문서를 바꿨으면(수정 번호가 `before`와 다르면) 지난 모습의 출처를 더한다(`publish` 전에, 메모리만).
+fn note_source(engine: &DocEngine, before: u64, side: &SaveSide, source: HistorySource) {
+    if engine.revision() != before {
+        side.doc.add_source(source);
     }
 }
 

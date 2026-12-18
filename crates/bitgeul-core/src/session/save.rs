@@ -16,7 +16,10 @@
 //!   실제로 겹쳐 잡는 곳은 1→2(명부 넣고 빼기), 1→3(요약·같은 파일 가리기), 1→4(요약)뿐이다.
 //! - 1~4를 쥔 채 채널 답을 기다리거나 파일을 읽고 쓰지 않는다. 조건 변수 기다림은 그 잠금 하나만 쥔다.
 //! - `ARCHIVE_LOCK`(보관함 색인 읽고-고쳐-쓰기)과 `preserve::VERIFY_SLOT`은 1~4 어느 것도 쥐지 않은 채로만 잡는 끝 잠금이다.
+//! - `history::doc_guard`(문서 번호마다의 기록 폴더 잠금, M3g)도 끝 잠금이다. 저장 스레드는 `ARCHIVE_LOCK`을 놓은 뒤
+//!   (`note_saved` 다음) 잡고, 작업 스레드는 열 때 기록 수를 읽으려고 1~4 밖에서 잡는다.
 
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,8 +33,9 @@ use crate::archive::{archive_id, Archive, ArchiveId};
 use crate::config::CoreConfig;
 use crate::engine::{DocEngine, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, FileIdentity, StageError, WritePlace};
+use crate::history::{self, store::Appended, store::HistoryStore};
 use crate::preserve::{self, PreserveOptions};
-use crate::protocol::{ErrorCode, NewDocInfo, SaveReason, SaveState};
+use crate::protocol::{ErrorCode, HistorySource, NewDocInfo, SaveReason, SaveState};
 
 use super::untitled::{self, Removal, UntitledSlot};
 use super::worker::{DocShared, Job};
@@ -105,6 +109,13 @@ pub(crate) struct SaveInner {
     /// 지우기 표시(M3f): 작업 스레드가 끝나면(`finished`) 이름 없는 파일을 지운다(`take_marked_removal`).
     /// 버리기(관리자)와 손대지 않은 문서의 닫기(작업 스레드)가 단다.
     pub remove_untitled: bool,
+    /// 아직 지난 모습에 적지 않은 편집의 출처(M3g). 작업 스레드가 편집 뒤에 더하고, 내보낼 때 `SaveTask`로 옮기고,
+    /// 저장이 실패하면 되돌려 합친다.
+    pub sources: BTreeSet<HistorySource>,
+    /// 기록 부채에 놓일 모습 수(받은 원본 포함)의 사본. 열 때 작업 스레드가 읽고, 저장마다 `apply_outcome`이 고친다.
+    pub history_count: u32,
+    /// 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false).
+    pub history_failed: bool,
     #[cfg(any(test, feature = "testkit"))]
     pub force_verify_failure: bool,
 }
@@ -173,6 +184,9 @@ impl SaveDoc {
                 born_blank: false,
                 touched: false,
                 remove_untitled: false,
+                sources: BTreeSet::new(),
+                history_count: 0,
+                history_failed: false,
                 #[cfg(any(test, feature = "testkit"))]
                 force_verify_failure: false,
             }),
@@ -195,6 +209,17 @@ impl SaveDoc {
     pub(crate) fn state(&self) -> (SaveState, bool) {
         let g = self.lock();
         (g.state, g.original_kept)
+    }
+
+    /// 요약에 보일 기록 칸: (기록 수, 남기지 못함).
+    pub(crate) fn history_state(&self) -> (u32, bool) {
+        let g = self.lock();
+        (g.history_count, g.history_failed)
+    }
+
+    /// 작업 스레드: 편집 하나가 문서를 바꿨으면 그 출처를 더한다(메모리만).
+    pub(crate) fn add_source(&self, source: HistorySource) {
+        self.lock().sources.insert(source);
     }
 
     pub(crate) fn location(&self) -> Option<Location> {
@@ -358,12 +383,15 @@ pub(crate) struct SaveTask {
     /// 내보내기 직전의 상태(다른 곳에 저장이 실패하면 되돌린다).
     pub prev_state: SaveState,
     pub reply: Option<SaveReply>,
+    /// 이 저장에 담긴 편집의 출처(`SaveInner.sources`에서 옮겼다). 실패하면 되돌려 합친다.
+    pub sources: BTreeSet<HistorySource>,
 }
 
 /// 저장 한 번의 결과.
 #[derive(Debug)]
 pub(crate) enum SaveOutcome {
-    Saved { stamp: DiskStamp, revision: u64 },
+    /// `history`: 지난 모습을 남긴 결과. 새 문서는 남기지 않아 `None`.
+    Saved { stamp: DiskStamp, revision: u64, history: Option<Result<Appended, ErrorCode>> },
     NeedsLocation(SaveReason),
     Problem(SaveReason),
 }
@@ -407,6 +435,8 @@ struct Sched {
 pub(crate) struct SaveCtx {
     pub cfg: Arc<CoreConfig>,
     pub archive: Archive,
+    /// 지난 모습 저장소(상태 없음). 부르는 쪽이 `history::doc_guard`를 쥔다.
+    pub history: HistoryStore,
     sched: Mutex<Sched>,
     wake: Condvar,
     save_tx: Mutex<Option<Sender<SaveTask>>>,
@@ -420,6 +450,7 @@ impl SaveCtx {
         let (tx, rx) = channel();
         let ctx = Arc::new(SaveCtx {
             archive: Archive::new(cfg.data_dir.clone()),
+            history: HistoryStore::new(&cfg.data_dir),
             cfg,
             sched: Mutex::new(Sched::default()),
             wake: Condvar::new(),
@@ -659,17 +690,21 @@ pub(crate) fn export_job(
             return;
         }
     };
-    let prev_state = doc.update(|g| {
+    let (prev_state, sources) = doc.update(|g| {
         let prev = g.state;
         g.state = SaveState::Saving;
         g.dirty_since = None;
-        prev
+        // 이 한 벌에 담긴 편집의 출처. 이 뒤의 편집은 새 집합에 쌓인다.
+        (prev, std::mem::take(&mut g.sources))
     });
-    let task = SaveTask { ticket, snap, dest, prev_state, reply };
+    let task = SaveTask { ticket, snap, dest, prev_state, reply, sources };
     if let Err(task) = ctx.send_task(task) {
         // 저장 스레드가 없다(관리자가 사라지는 중).
-        let SaveTask { ticket, reply, prev_state, .. } = *task;
-        ticket.finish(|g| g.state = prev_state);
+        let SaveTask { ticket, reply, prev_state, sources, .. } = *task;
+        ticket.finish(|g| {
+            g.state = prev_state;
+            g.sources.extend(sources);
+        });
         answer(&reply, Err(SaveFail::Gone));
     }
 }
@@ -694,9 +729,9 @@ fn fail_export(ticket: SaveTicket, dest: &Dest, reply: &Option<SaveReply>) {
 fn save_loop(ctx: &SaveCtx, rx: Receiver<SaveTask>) {
     for task in rx.iter() {
         // 병합·검증은 안에서 패닉을 잡는다. 그 밖의 패닉도 이 스레드를 죽이지 않게 한 번 더 감싼다.
-        let SaveTask { ticket, snap, dest, prev_state, reply } = task;
+        let SaveTask { ticket, snap, dest, prev_state, reply, sources } = task;
         let doc = ticket.doc().clone();
-        let outcome = catch_unwind(AssertUnwindSafe(|| save_one(ctx, &doc, &snap, &dest)))
+        let outcome = catch_unwind(AssertUnwindSafe(|| save_one(ctx, &doc, &snap, &dest, &sources)))
             .unwrap_or_else(|_| {
                 eprintln!("빛글: 저장 중 패닉");
                 SaveOutcome::Problem(SaveReason::WriteFailed)
@@ -705,7 +740,7 @@ fn save_loop(ctx: &SaveCtx, rx: Receiver<SaveTask>) {
             None => Ok(()),
             Some(r) => Err(SaveFail::Reason(r)),
         };
-        apply_outcome(ctx, ticket, &dest, outcome, prev_state);
+        apply_outcome(ctx, ticket, &dest, outcome, prev_state, sources);
         if let Some(tx) = reply {
             let _ = tx.send(result);
         }
@@ -713,7 +748,14 @@ fn save_loop(ctx: &SaveCtx, rx: Receiver<SaveTask>) {
 }
 
 /// 결과를 문서 상태에 적는다. 더 고친 것이 남았으면 일정 스레드를 깨운다.
-fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOutcome, prev_state: SaveState) {
+fn apply_outcome(
+    ctx: &SaveCtx,
+    ticket: SaveTicket,
+    dest: &Dest,
+    outcome: SaveOutcome,
+    prev_state: SaveState,
+    sources: BTreeSet<HistorySource>,
+) {
     let doc = ticket.doc().clone();
     // 바꿔 넣은 뒤의 식별자(같은 파일 가리기용). 파일을 보므로 잠금 밖에서 잰다.
     let new_location = match (&outcome, dest) {
@@ -736,11 +778,24 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
     // 이름 정하기(이름 없는 문서의 다른 곳에 저장)가 성공했을 때 지울 옛 이름 없는 파일.
     let mut left_untitled: Option<Removal> = None;
     ticket.finish(|g| match outcome {
-        SaveOutcome::Saved { stamp, revision } => {
+        SaveOutcome::Saved { stamp, revision, history } => {
             g.expect = Some(stamp);
             // 새 문서는 받은 원본이 없다(보관하지 않았다).
             if !g.new_doc {
+                if !g.original_kept {
+                    // 이번에 받은 원본을 처음 보관했다: 0번 모습이 생겼다.
+                    g.history_count = g.history_count.saturating_add(1);
+                }
                 g.original_kept = true;
+            }
+            match history {
+                Some(Ok(Appended::Added { .. })) => {
+                    g.history_count = g.history_count.saturating_add(1);
+                    g.history_failed = false;
+                }
+                Some(Ok(Appended::Same)) => g.history_failed = false,
+                Some(Err(_)) => g.history_failed = true,
+                None => {}
             }
             g.saved_revision = g.saved_revision.max(revision);
             g.blocked_at = None;
@@ -757,14 +812,18 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
             }
             g.state = if g.in_flight > 0 { SaveState::Saving } else { SaveState::Saved };
         }
-        _ => match dest {
-            Dest::InPlace => {
-                g.state = state;
-                g.blocked_at = Some(g.revision);
+        _ => {
+            // 저장하지 못한 편집의 출처는 다음 저장으로 넘긴다.
+            g.sources.extend(sources);
+            match dest {
+                Dest::InPlace => {
+                    g.state = state;
+                    g.blocked_at = Some(g.revision);
+                }
+                // 다른 곳에 저장이 실패해도 문서의 자리·상태는 그대로다(실패는 부른 쪽이 받는다).
+                Dest::SaveAs { .. } => g.state = prev_state,
             }
-            // 다른 곳에 저장이 실패해도 문서의 자리·상태는 그대로다(실패는 부른 쪽이 받는다).
-            Dest::SaveAs { .. } => g.state = prev_state,
-        },
+        }
     });
     // 잠금 밖에서, 우리 파일일 때만 지운다(누가 바꿔 놓았으면 남긴다). 저장 스레드는 하나라 앞선 저장은 모두 끝났다.
     if let Some(r) = left_untitled {
@@ -777,9 +836,16 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
     }
 }
 
-/// 저장 한 번: 병합 → 임시 파일 → 다시 읽기 → 검증 → 지문 확인 → (처음이면) 원본 보관 → 바꿔 넣기 → 색인.
-/// 어느 단계에서 멈춰도 대상 파일은 그대로이고 임시 파일은 `Staged`가 버려지며 지워진다.
-fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> SaveOutcome {
+/// 저장 한 번: 병합 → 임시 파일 → 다시 읽기 → 검증 → 지문 확인 → (처음이면) 원본 보관 → 바꿔 넣기 → 색인 →
+/// 지난 모습 남기기. 어느 단계에서 멈춰도 대상 파일은 그대로이고 임시 파일은 `Staged`가 버려지며 지워진다.
+/// 지난 모습 남기기는 바꿔 넣기가 성공한 뒤에만 하고, 실패해도 저장은 성공이다(`history_failed`만 남는다).
+fn save_one(
+    ctx: &SaveCtx,
+    doc: &SaveDoc,
+    snap: &SaveSnapshot,
+    dest: &Dest,
+    sources: &BTreeSet<HistorySource>,
+) -> SaveOutcome {
     use SaveOutcome::{NeedsLocation, Problem};
     let (location, expect, archive, kept, new_doc, untitled) = {
         let g = doc.lock();
@@ -843,7 +909,7 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
         eprintln!("빛글: 저장본 검증 실패: {f:?}");
         return Problem(SaveReason::VerifyFailed);
     }
-    drop(back);
+    // `back`(검증한 바이트 = 쓴 바이트)은 바꿔 넣은 뒤 지난 모습으로 남기려고 들고 있는다.
     if force_fail {
         return Problem(SaveReason::VerifyFailed);
     }
@@ -881,6 +947,7 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
         Err(CommitError::Missing) => return NeedsLocation(SaveReason::Missing),
         Err(CommitError::Io(_)) => return Problem(SaveReason::WriteFailed),
     };
+    let mut history = None;
     if let Some(info) = info {
         {
             let _g = archive_guard();
@@ -889,9 +956,29 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
                 eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
             }
         }
+        // 지난 모습 남기기: `ARCHIVE_LOCK`을 놓은 뒤, 세션 잠금 밖에서 문서 번호 잠금 아래.
+        history = Some(keep_version(ctx, &info.id, &back, &stamp.sha256, sources));
         doc.update(|g| g.archive = Some(info));
     }
-    SaveOutcome::Saved { stamp, revision: snap.revision }
+    SaveOutcome::Saved { stamp, revision: snap.revision, history }
+}
+
+/// 저장본 하나를 지난 모습으로 남긴다(출처가 비었으면 직접 고침). 실패는 로그 한 줄만 — 저장은 이미 성공했다.
+fn keep_version(
+    ctx: &SaveCtx,
+    id: &ArchiveId,
+    bytes: &[u8],
+    sha: &[u8; 32],
+    sources: &BTreeSet<HistorySource>,
+) -> Result<Appended, ErrorCode> {
+    let sources: Vec<HistorySource> =
+        if sources.is_empty() { vec![HistorySource::Typed] } else { sources.iter().copied().collect() };
+    let _g = history::doc_guard(id);
+    let r = ctx.history.append(id, bytes, sha, ctx.now(), &sources);
+    if let Err(code) = &r {
+        eprintln!("빛글: 지난 모습 남기기 실패: {code:?}");
+    }
+    r
 }
 
 /// 다른 곳에 저장할 대상 경로: 형식의 확장자를 붙이고, 있는 파일이면 링크를 따라간 실제 경로,

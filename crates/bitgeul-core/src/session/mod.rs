@@ -99,6 +99,7 @@ impl Entry {
             ),
             Phase::Ready { format, pages, revision, editable } => {
                 let (save, original_kept) = self.save.state();
+                let (history_count, history_failed) = self.save.history_state();
                 (
                     Some(format),
                     DocStatus::Ready {
@@ -107,9 +108,8 @@ impl Entry {
                         editable,
                         save,
                         original_kept,
-                        // 기록은 T3가 `SaveInner`의 사본으로 채운다.
-                        history_count: 0,
-                        history_failed: false,
+                        history_count,
+                        history_failed,
                     },
                 )
             }
