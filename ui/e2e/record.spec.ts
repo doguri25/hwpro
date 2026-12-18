@@ -1,5 +1,5 @@
 // 녹음 패널(첫 바퀴 E3a) 연기 한 장면: 문서 → `/녹음` → 패널이 뜨고 지난 시간이 늘어남 → 멈추기 → "녹음을 저장했습니다".
-// 개발 서버는 사인파 원천이라 마이크 없이 된다. 받아 적은 글이 흐르는 것은 여기서 보지 않는다(전사는 따로 붙는다).
+// 개발 서버는 사인파 원천에 가짜 전사기(`BITGEUL_STT_FAKE=1`)라 마이크와 모델 없이 된다. 첫 줄은 5초 조각이 찬 뒤에 온다.
 // `BITGEUL_SHOT_DIR`가 있으면 패널이 뜬 화면을 남긴다.
 import type { Page } from '@playwright/test';
 import { expect, openForEdit, test, workCopy } from './fixtures';
@@ -18,6 +18,9 @@ test('record_start_panel_stop', async ({ page, request, theme }) => {
   await expect(page.getByTestId('rec-chip')).toContainText('녹음 중');
   // 지난 시간이 늘어난다(1초마다 받는다).
   await expect(panel.getByTestId('rec-clock')).not.toHaveText('00:00');
+  // 받아 적은 첫 줄(5초 조각 하나가 찬 뒤).
+  await expect(panel.locator('.line').first()).toBeVisible({ timeout: 20_000 });
+  await expect(panel.locator('.line').first()).toContainText('회의를 시작하겠습니다.');
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/rec-panel-${theme}.png` });
 
