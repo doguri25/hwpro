@@ -3,11 +3,13 @@ import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
 import { HISTORY_TEXT } from '../history/historyText';
-import type { DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocInfo, PageBox } from '../protocol';
+import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocInfo, PageBox } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
   name: string;
+  /** 문서 형식(요약에서 옮김). 형식별로 되는 일은 `docCaps`가 정한다. */
+  format: DocFormat | null;
   status: DocStatus;
   /** 이 앱에서 만든 문서면 있다(요약에서 옮김, 요약을 받을 때마다 갱신). 받은 문서는 null. */
   newDoc: NewDocInfo | null;
@@ -120,6 +122,7 @@ export class DocsStore {
         this.tabs.push({
           docId: s.docId,
           name: s.name,
+          format: s.format,
           status: s.status,
           newDoc: s.newDoc,
           pages: null,
@@ -524,6 +527,7 @@ export class DocsStore {
   private take(t: DocTab, s: DocSummary) {
     t.status = s.status;
     t.newDoc = s.newDoc;
+    if (s.format !== null) t.format = s.format;
     if (s.status.state !== 'ready') return;
     const was = this.histFailed.get(t.docId) ?? false;
     const now = s.status.historyFailed;
@@ -570,7 +574,22 @@ export class DocsStore {
     }
   }
 
+  /**
+   * 형식은 문서가 다 열려야 알려진다(여는 중의 요약은 null). 준비가 되면 목록에서 한 번 알아 와 탭에 옮긴다.
+   * 쪽 그림이 뜨기 전에 알아 두므로, 형식별로 되는 일(`docCaps`)은 글을 고칠 수 있게 되기 전에 정해져 있다. 실패해도 조용히 둔다(한글 문서와 같게 본다).
+   */
+  private async learnFormat(docId: DocId) {
+    try {
+      const s = (await this.backend.docList()).find((x) => x.docId === docId);
+      const t = this.tab(docId);
+      if (t && s && s.format !== null) t.format = s.format;
+    } catch {
+      // 목록을 못 받아도 쪽 보기는 이어 간다.
+    }
+  }
+
   private async loadPages(docId: DocId) {
+    if (this.tab(docId)?.format === null) await this.learnFormat(docId);
     try {
       const info = await this.backend.docPages(docId);
       const t = this.tab(docId);

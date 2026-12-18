@@ -976,7 +976,7 @@ export class FakeBackend implements AppBackend {
 
   private summary(e: Entry, existing: boolean): DocSummary {
     const m = /\.([a-z0-9]+)$/i.exec(e.doc.name)?.[1]?.toLowerCase();
-    const format = e.newDoc && !m ? e.newDoc.format : m === 'hwp' || m === 'hwpx' || m === 'hwp3' || m === 'hml' ? m : null;
+    const format = e.newDoc && !m ? e.newDoc.format : m === 'hwp' || m === 'hwpx' || m === 'hwp3' || m === 'hml' || m === 'md' ? m : m === 'odt' ? ('odt' as DocSummary['format']) /* ODT 형식 값은 protocol.ts에 들어오면 이 캐스트를 뺀다 */ : null;
     let newDoc: DocSummary['newDoc'] = null;
     if (e.newDoc) {
       newDoc = { untitled: e.newDoc.untitled, blank: e.model ? this.isPristine(e.model) : true };

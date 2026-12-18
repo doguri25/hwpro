@@ -1,6 +1,7 @@
 <script lang="ts">
   // 처음 켰을 때의 화면 내용: 왼쪽 소개, 가운데 놓는 자리(문서 열기·새 문서), 오른쪽 안내 석 장.
   import { NEW_DOC_TEXT } from './newDocText';
+  import { OPENABLE_TEXT } from './openText';
 
   let { onopen, onnew, dragging = false }: { onopen?: () => void; onnew?: () => void; dragging?: boolean } = $props();
 </script>
@@ -29,7 +30,7 @@
     <i class="l"></i><i class="r"></i><i class="mid"></i><i class="beam"></i>
   </div>
   <h2>문서를 여기에 놓으세요</h2>
-  <p>hwp, hwpx를 받은 모습 그대로 엽니다</p>
+  <p>{OPENABLE_TEXT}</p>
   <div class="acts">
     <button class="open" onclick={() => onopen?.()}>문서 열기</button>
     <button class="new" onclick={() => onnew?.()}>{NEW_DOC_TEXT.welcomeButton}</button>

@@ -41,7 +41,7 @@ export default defineConfig<{ theme: Theme }>({
   projects: [
     { name: 'aurora', use: { theme: 'aurora' } },
     // 홀로그램 테마는 열기·실패 화면과 AI 제안 카드만 한 번 더 본다.
-    { name: 'holo', use: { theme: 'holo' }, testMatch: ['**/open.spec.ts', '**/ai.spec.ts'] },
+    { name: 'holo', use: { theme: 'holo' }, testMatch: ['**/open.spec.ts', '**/ai.spec.ts', '**/markdown.spec.ts'] },
   ],
   webServer: [
     {
