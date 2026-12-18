@@ -11,6 +11,8 @@
   import { docCommandItems, historyCommandItems, isFeatureCommand, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
+  import { RecSession } from './lib/rec/recSession.svelte';
+  import { fmtClock } from './lib/rec/recText';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
@@ -499,6 +501,8 @@
 
   // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
   const ai = new AiSession(backend, (text, ms) => say(text, ms));
+  // 첫 바퀴 E3a 녹음: 세션 하나(녹음은 한 번에 하나). 패널은 FeatureLayer가 그린다.
+  const rec = new RecSession(backend, (text, ms) => say(text, ms));
   // 다른 탭으로 가면 띄운 제안을 닫는다(제안은 그 탭의 그때 글에만 맞다).
   $effect(() => {
     const id = tab?.docId ?? null;
@@ -909,6 +913,7 @@
       backend,
       view: docView,
       layer: featureLayer,
+      rec,
       inApp: isTauri(),
       isMac,
       say,
@@ -1119,7 +1124,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 
@@ -1138,7 +1143,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

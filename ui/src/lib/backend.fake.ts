@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiSuggestion, type AppBackend, type ModelStatus, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStatus, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import {
   FIND_MAX_MATCHES,
@@ -2888,6 +2888,62 @@ export class FakeBackend implements AppBackend {
     this.record('model_delete', null);
     this.voiceModel = { ...this.voiceModel, present: false, downloading: false, received: 0 };
     return { ...this.voiceModel };
+  }
+
+  // ---- 첫 바퀴 E3a 녹음: 녹음 중이면 `ms`가 시험 시계만큼 늘고, 시험이 줄을 밀어 넣는다. ----
+  private recNow: { recId: string; docId: DocId; startedAt: number } | null = null;
+  private recLinesList: RecLine[] = [];
+  private recSeq = 0;
+  private recDone: RecInfo[] = [];
+  /** 녹음 시계(밀리초). 시험이 `recClock = () => …`로 바꾼다. */
+  recClock: () => number = () => Date.now();
+  /** 다음 `recStart` 하나를 이 코드로 거절한다(시험 손잡이). */
+  recRejects: ErrorCode[] = [];
+
+  /** 시험 손잡이: 받아 적은 줄을 하나 더한다(전사기가 준 것처럼). */
+  pushRecLine(line: RecLine): void {
+    this.recLinesList.push({ ...line });
+  }
+
+  private recMs(): number {
+    return this.recNow ? Math.max(0, this.recClock() - this.recNow.startedAt) : 0;
+  }
+
+  async recStart(docId: DocId): Promise<{ recId: string }> {
+    this.record('rec_start', { docId });
+    this.find(docId);
+    const reject = this.recRejects.shift();
+    if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
+    if (this.recNow) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    const recId = `rec-${++this.recSeq}`;
+    this.recNow = { recId, docId, startedAt: this.recClock() };
+    this.recLinesList = [];
+    return { recId };
+  }
+
+  async recStop(): Promise<RecInfo> {
+    this.record('rec_stop', {});
+    const r = this.recNow;
+    if (!r) throw fail('BAD_ARGS');
+    const info: RecInfo = { recId: r.recId, docId: r.docId, ms: this.recMs(), hasTranscript: this.recLinesList.length > 0 };
+    this.recNow = null;
+    this.recDone.push(info);
+    return info;
+  }
+
+  async recStatus(since?: number): Promise<RecStatus> {
+    this.record('rec_status', since === undefined ? {} : { since });
+    return {
+      recording: this.recNow !== null,
+      recId: this.recNow?.recId ?? null,
+      ms: this.recMs(),
+      lines: this.recLinesList.slice(since ?? 0).map((l) => ({ ...l })),
+    };
+  }
+
+  async recList(docId: DocId): Promise<RecInfo[]> {
+    this.record('rec_list', { docId });
+    return this.recDone.filter((r) => r.docId === docId).map((r) => ({ ...r }));
   }
 
   async devCopyFixture(src: string, dst: string): Promise<void> {
