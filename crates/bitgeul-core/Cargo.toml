@@ -312,6 +312,10 @@ required-features = ["testkit"]
 name = "md_map"
 
 [[test]]
+name = "md_save"
+required-features = ["testkit"]
+
+[[test]]
 name = "ai_flow"
 required-features = ["testkit"]
 

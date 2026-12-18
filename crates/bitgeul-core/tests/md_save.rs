@@ -1,0 +1,616 @@
+//! 첫 바퀴 C3: 마크다운 세션 연결과 저장. 고친 말단 조각의 범위만 새 글로 바꿔 끼우고, 쓰기 전에 검증하고,
+//! 어긋나면 파일을 그대로 둔다. 사용자가 고치지 않은 바이트는 한 바이트도 바뀌지 않는다.
+//! `cargo test -p bitgeul-core --all-features --test md_save`
+//!
+//! 시계는 `ManualClock`이라 자동 저장은 돌지 않는다. 저장은 `save_now`(강제)로만 한다.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bitgeul_core::archive::archive_id;
+use bitgeul_core::clock::ManualClock;
+use bitgeul_core::config::{CoreConfig, SaveTiming};
+use bitgeul_core::markdown::{self, Eol, FragKind, MdEdits, SourceMap, Span};
+use bitgeul_core::protocol::{
+    CharProps, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, ParaProps, SaveReason, SaveState, TextPos,
+};
+use bitgeul_core::session::DocManager;
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+const LONG: Duration = Duration::from_secs(60);
+
+struct Env {
+    m: DocManager,
+    dir: TempDir,
+    data: TempDir,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    cfg.clock = clock;
+    cfg.save = SaveTiming { quiet_ms: 50, max_interval_ms: 200 };
+    cfg.temp_roots = Vec::new();
+    Env { m: DocManager::with_config(Arc::new(cfg)), dir, data }
+}
+
+impl Env {
+    fn put(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.dir.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    fn open(&self, path: &Path) -> String {
+        let s = self.m.open_path(path);
+        let s = self.m.wait_settled(&s.doc_id, LONG).unwrap();
+        assert!(matches!(s.status, DocStatus::Ready { .. }), "Ready여야 한다: {s:?}");
+        assert_eq!(s.format, Some(DocFormat::Markdown));
+        s.doc_id
+    }
+
+    fn edit(&self, id: &str, cmds: Vec<EditCmd>) -> Result<(), ErrorCode> {
+        self.m.edit(id, cmds).map(|_| ())
+    }
+
+    fn save(&self, id: &str) -> SaveState {
+        self.m.save_now(id).unwrap()
+    }
+
+    /// 지금 최상위 문단 글.
+    fn texts(&self, id: &str) -> Vec<String> {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        self.m
+            .engine_for_test(id, move |e| {
+                *o.lock().unwrap() = e.para_texts().into_iter().map(|r| r.2).collect();
+            })
+            .unwrap();
+        let v = out.lock().unwrap().clone();
+        v
+    }
+
+    fn summary(&self, id: &str) -> DocSummary {
+        self.m.status(id).unwrap()
+    }
+}
+
+fn revision(s: &DocSummary) -> u64 {
+    match s.status {
+        DocStatus::Ready { revision, .. } => revision,
+        ref other => panic!("Ready여야 한다: {other:?}"),
+    }
+}
+
+fn pos(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn sample(name: &str) -> Vec<u8> {
+    std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/md_samples").join(name)).unwrap()
+}
+
+fn samples() -> Vec<(String, Vec<u8>)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/md_samples");
+    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+        .collect();
+    out.sort();
+    assert!(out.len() >= 20);
+    out
+}
+
+fn crlf(b: &[u8]) -> Vec<u8> {
+    String::from_utf8(b.to_vec()).unwrap().replace('\n', "\r\n").into_bytes()
+}
+
+fn bom(b: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xEF, 0xBB, 0xBF];
+    v.extend_from_slice(b);
+    v
+}
+
+fn no_final_newline(b: &[u8]) -> Vec<u8> {
+    let mut v = b.to_vec();
+    while matches!(v.last(), Some(b'\n' | b'\r')) {
+        v.pop();
+    }
+    v
+}
+
+/// 블록(= 엔진 최상위 문단) 번호와 그 조각.
+fn block(map: &SourceMap, text: &str) -> (u32, bitgeul_core::markdown::Frag) {
+    let blocks = map.blocks();
+    let i = blocks.iter().position(|b| b.text == text).unwrap_or_else(|| panic!("블록 {text:?}: {blocks:#?}"));
+    let Span::Frag(f) = &map.spans[blocks[i].frag] else { unreachable!() };
+    (i as u32, f.clone())
+}
+
+fn char_len(s: &str) -> u32 {
+    s.chars().count() as u32
+}
+
+/// `a`와 `b`가 같은 앞부분·뒷부분을 갖고 가운데만 다르다고 할 때, 바뀐 범위(`a` 기준).
+fn changed_range(a: &[u8], b: &[u8]) -> std::ops::Range<usize> {
+    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suf = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+    let suf = suf.min(a.len() - pre).min(b.len() - pre);
+    pre..a.len() - suf
+}
+
+// ---------- 시험 ----------
+
+#[test]
+fn open_save_untouched_is_byte_identical() {
+    // 쓰기 함수: 예 전부와 CRLF·BOM·끝 줄바꿈 없음 변형에서, 고친 것 없이 쓰면 원문 그대로이고 검증을 지난다.
+    for (name, bytes) in samples() {
+        for (label, b) in [
+            ("원문", bytes.clone()),
+            ("CRLF", crlf(&bytes)),
+            ("BOM", bom(&bytes)),
+            ("끝 줄바꿈 없음", no_final_newline(&bytes)),
+        ] {
+            let map = SourceMap::parse(&b).unwrap();
+            let out = markdown::write(&map, &MdEdits::default()).unwrap();
+            assert_eq!(out, b, "{name} {label}");
+            markdown::verify(&map, &out, &MdEdits::default()).unwrap_or_else(|f| panic!("{name} {label}: {f:?}"));
+        }
+    }
+    // 세션: 열고 강제 저장해도, 다른 곳에 저장(늘 쓴다)해도 바이트가 같다.
+    let e = env();
+    for (name, bytes) in samples() {
+        let path = e.put(&name, &bytes);
+        let id = e.open(&path);
+        assert_eq!(e.save(&id), SaveState::Saved, "{name}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}: 강제 저장");
+        let other = e.dir.path().join(format!("사본-{name}"));
+        e.m.save_as(&id, &other).unwrap_or_else(|c| panic!("{name}: 다른 곳에 저장 {c:?}"));
+        assert_eq!(std::fs::read(&other).unwrap(), bytes, "{name}: 다른 곳에 저장");
+        e.m.close(&id).unwrap();
+    }
+}
+
+#[test]
+fn edit_one_para_changes_only_that_range() {
+    let e = env();
+    let orig = sample("01-reply-draft.md");
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let text = "수신: 가상시 보기구청 총무과장";
+    let (para, f) = block(&map, text);
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(para, char_len(text)), text: " 귀하".into() }]).unwrap();
+    assert_eq!(e.texts(&id)[para as usize], format!("{text} 귀하"));
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    let r = changed_range(&orig, &saved);
+    assert!(r.start >= f.range.start && r.end <= f.range.end, "바뀐 범위 {r:?}가 조각 {:?} 안", f.range);
+    assert_eq!(&saved[..f.range.start], &orig[..f.range.start]);
+    assert_eq!(&saved[f.range.start + format!("{text} 귀하").len()..], &orig[f.range.end..]);
+    // 다시 파싱하면 그 조각의 글이 화면 글이다.
+    let again = SourceMap::parse(&saved).unwrap();
+    assert!(again.blocks().iter().any(|b| b.text == format!("{text} 귀하")));
+}
+
+#[test]
+fn escape_new_markdown_chars() {
+    let e = env();
+    let orig = sample("20-short.md");
+    let path = e.put("짧은.md", &orig);
+    let id = e.open(&path);
+    let typed = " *별* _밑_ `코드` [링크](주소) <b>굵게</b> a&b | 칸 ~~취소~~ # 끝 ";
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, char_len("짧은 메모 한 줄.")), text: typed.into() }])
+        .unwrap();
+    // 새 문단: 줄 앞에서 뜻을 갖는 글들.
+    let lines = ["# 제목 아님", "- 목록 아님", "1. 번호 아님", "> 인용 아님", "---", "    네 칸 들여쓰기"];
+    let mut cmds = Vec::new();
+    for (k, l) in lines.iter().enumerate() {
+        let p = k as u32;
+        let end = if k == 0 { char_len("짧은 메모 한 줄.") + char_len(typed) } else { char_len(lines[k - 1]) };
+        cmds.push(EditCmd::SplitParagraph { at: pos(p, end) });
+        cmds.push(EditCmd::InsertText { at: pos(p + 1, 0), text: (*l).into() });
+    }
+    e.edit(&id, cmds).unwrap();
+    let screen = e.texts(&id);
+    assert_eq!(screen.len(), 1 + lines.len());
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    let map = SourceMap::parse(&saved).unwrap();
+    let got: Vec<String> = map.blocks().into_iter().map(|b| b.text).collect();
+    assert_eq!(got, screen, "다시 파싱한 글 = 화면 글\n{}", String::from_utf8_lossy(&saved));
+    assert!(map.blocks().iter().all(|b| b.kind == FragKind::Para), "모두 문단이어야 한다: {:?}", map.blocks());
+    // 다시 열어도 같은 글이다.
+    e.m.close(&id).unwrap();
+    let id = e.open(&path);
+    assert_eq!(e.texts(&id), screen);
+}
+
+#[test]
+fn crlf_doc_keeps_crlf() {
+    let e = env();
+    let orig = crlf(&sample("01-reply-draft.md"));
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let text = "붙임 자료는 두 가지입니다.";
+    let (para, _) = block(&map, text);
+    e.edit(
+        &id,
+        vec![
+            EditCmd::InsertText { at: pos(para, 0), text: "다음 ".into() },
+            EditCmd::SplitParagraph { at: pos(para, char_len("다음 붙임 자료는")) },
+        ],
+    )
+    .unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    assert_ne!(saved, orig);
+    let lone_lf = saved.iter().enumerate().filter(|(i, b)| **b == b'\n' && (*i == 0 || saved[i - 1] != b'\r')).count();
+    assert_eq!(lone_lf, 0, "LF만 쓴 줄이 없어야 한다: {:?}", String::from_utf8_lossy(&saved));
+    let again = SourceMap::parse(&saved).unwrap();
+    assert_eq!(again.eol, Eol::Crlf);
+    let texts: Vec<String> = again.blocks().into_iter().map(|b| b.text).collect();
+    assert!(texts.contains(&"다음 붙임 자료는".to_string()) && texts.contains(&" 두 가지입니다.".to_string()), "{texts:?}");
+}
+
+#[test]
+fn format_cmd_refused() {
+    let e = env();
+    let path = e.put("짧은.md", &sample("20-short.md"));
+    let id = e.open(&path);
+    let before = revision(&e.summary(&id));
+    let bold = CharProps { bold: Some(true), ..Default::default() };
+    let r = e.edit(&id, vec![EditCmd::FormatChars { start: pos(0, 0), end: pos(0, 2), props: bold.clone() }]);
+    assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
+    let center = ParaProps { align: Some(bitgeul_core::protocol::Align::Center), ..Default::default() };
+    let r = e.edit(&id, vec![EditCmd::FormatParas { start: pos(0, 0), end: pos(0, 0), props: center }]);
+    assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
+    let r = e.edit(&id, vec![EditCmd::TableCreate { at: pos(0, 0), rows: 2, cols: 2 }]);
+    assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
+    // 글 넣기와 섞여 와도 묶음 전체를 거절한다.
+    let r = e.edit(
+        &id,
+        vec![
+            EditCmd::InsertText { at: pos(0, 0), text: "가".into() },
+            EditCmd::FormatChars { start: pos(0, 0), end: pos(0, 1), props: bold },
+        ],
+    );
+    assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
+    assert_eq!(revision(&e.summary(&id)), before);
+    assert_eq!(e.texts(&id), vec!["짧은 메모 한 줄.".to_string()]);
+}
+
+#[test]
+fn locked_table_row_refused() {
+    let e = env();
+    let orig = sample("04-table-notice.md");
+    let path = e.put("표.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let row = map.blocks().iter().position(|b| b.kind == FragKind::TableRow).unwrap() as u32;
+    let before = revision(&e.summary(&id));
+    for cmds in [
+        vec![EditCmd::InsertText { at: pos(row, 0), text: "가".into() }],
+        vec![EditCmd::SplitParagraph { at: pos(row, 1) }],
+        // 앞 문단(고칠 수 있음)에서 표 행까지 걸친 지우기.
+        vec![EditCmd::DeleteRange { from: pos(row - 1, 0), to: pos(row, 1) }],
+        // 표 행 다음 문단을 표 행에 합치기.
+        vec![EditCmd::JoinWithPrevious { at: pos(row + 1, 0) }],
+    ] {
+        assert_eq!(e.edit(&id, cmds.clone()), Err(ErrorCode::PartLocked), "{cmds:?}");
+    }
+    assert_eq!(revision(&e.summary(&id)), before);
+    // 조합 글도 잠긴 조각에는 넣지 않는다.
+    assert_eq!(e.m.compose(&id, pos(row, 0), "ㄱ".into()).map(|_| ()), Err(ErrorCode::PartLocked));
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+}
+
+#[test]
+fn verify_failure_keeps_file() {
+    // 검증 함수: 안 고친 조각이 바뀐 출력, 글이 다른 출력, 줄 끝이 다른 출력을 모두 거절한다.
+    let orig = sample("01-reply-draft.md");
+    let map = SourceMap::parse(&orig).unwrap();
+    let none = MdEdits::default();
+    let tampered = String::from_utf8(orig.clone()).unwrap().replace("끝.", "끝!");
+    assert!(markdown::verify(&map, tampered.as_bytes(), &none).is_err());
+    assert!(markdown::verify(&map, &crlf(&orig), &none).is_err());
+    let (_, f) = block(&map, "끝.");
+    let frag = map.spans.iter().position(|s| matches!(s, Span::Frag(x) if x.range == f.range)).unwrap();
+    let edits = MdEdits { edited: vec![(frag, "끝입니다.".into())], ..Default::default() };
+    let out = markdown::write(&map, &edits).unwrap();
+    markdown::verify(&map, &out, &edits).unwrap();
+    let wrong = MdEdits { edited: vec![(frag, "다른 글".into())], ..Default::default() };
+    assert!(markdown::verify(&map, &out, &wrong).is_err());
+    // 이스케이프가 모자라 조각이 바뀌면 걸린다(손으로 막지 않은 출력).
+    let raw = String::from_utf8(orig.clone()).unwrap().replace("끝.", "# 끝.");
+    assert!(markdown::verify(&map, raw.as_bytes(), &MdEdits { edited: vec![(frag, "# 끝.".into())], ..Default::default() }).is_err());
+
+    // 세션: 검증이 어긋나면 파일은 그대로, 저장 상태는 문제(검증 실패).
+    let e = env();
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    e.m.force_verify_failure_for_test(&id).unwrap();
+    let (para, _) = block(&map, "끝.");
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(para, 0), text: "이상 ".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Problem { reason: SaveReason::VerifyFailed });
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+    // 거두면 다음 편집 뒤 저장된다.
+    e.m.clear_verify_failure_for_test(&id).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(para, 0), text: "-".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert!(String::from_utf8(std::fs::read(&path).unwrap()).unwrap().contains("\\-이상 끝."));
+}
+
+#[test]
+fn split_para_adds_fragment_and_reparses() {
+    let e = env();
+    let orig = sample("01-reply-draft.md");
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let (p, _) = block(&map, "붙임 자료는 두 가지입니다.");
+    let (li, _) = block(&map, "행사 일정표 1부");
+    let (h, _) = block(&map, "협조 요청에 대한 회신(초안)");
+    // 뒤 문단부터 고쳐 앞 번호가 밀리지 않게 한다.
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(li, char_len("행사 일정표 1부")) }]).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(li + 1, 0), text: "회의 자료 2부".into() }]).unwrap();
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(p, char_len("붙임 자료는")) }]).unwrap();
+    // 제목 앞에서 Enter: 빈 문단은 마크다운에 없으므로 제목 조각은 그대로다.
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(h, 0) }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(saved.starts_with("# 협조 요청에 대한 회신(초안)\n"), "{saved}");
+    assert!(saved.contains("붙임 자료는\n\n 두 가지입니다.") || saved.contains("붙임 자료는\n\n&#32;두 가지입니다."), "{saved}");
+    assert!(saved.contains("- 행사 일정표 1부\n- 회의 자료 2부\n- 참석자 명단 1부"), "{saved}");
+    let again = SourceMap::parse(saved.as_bytes()).unwrap();
+    let texts: Vec<String> = again.blocks().into_iter().map(|b| b.text).collect();
+    let screen: Vec<String> = e.texts(&id).into_iter().filter(|t| !t.is_empty()).collect();
+    assert_eq!(texts, screen);
+    let (_, nf) = block(&again, "회의 자료 2부");
+    assert!(matches!(nf.kind, FragKind::ListItemPara { .. }), "새 목록 항목: {nf:?}");
+}
+
+#[test]
+fn join_and_multi_para_delete_accepted() {
+    let e = env();
+    let orig = sample("01-reply-draft.md");
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let (a, _) = block(&map, "귀 기관의 협조 요청 문서와 관련입니다.");
+    let (c, _) = block(&map, "문의는 담당자 김가상에게 하시기 바랍니다.");
+    let (last, _) = block(&map, "끝.");
+    // 마지막 문단 글을 모두 지운다 → 조각과 그 줄을 지운다.
+    e.edit(&id, vec![EditCmd::DeleteRange { from: pos(last, 0), to: pos(last, 2) }]).unwrap();
+    // 둘째 번호 항목을 첫째에 합치고(문단 합치기), 셋째의 앞부분부터 지운다(여러 문단 지우기는 없음: 둘째가 사라졌다).
+    e.edit(&id, vec![EditCmd::JoinWithPrevious { at: pos(a + 1, 0) }]).unwrap();
+    e.edit(&id, vec![EditCmd::DeleteRange { from: pos(a, 5), to: pos(c - 1, 3) }]).unwrap();
+    let screen: Vec<String> = e.texts(&id).into_iter().filter(|t| !t.is_empty()).collect();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    let again = SourceMap::parse(&saved).unwrap();
+    let texts: Vec<String> = again.blocks().into_iter().map(|b| b.text).collect();
+    assert_eq!(texts, screen, "{}", String::from_utf8_lossy(&saved));
+    let s = String::from_utf8(saved).unwrap();
+    assert!(s.ends_with("- 참석자 명단 1부\n"), "끝 줄바꿈 유무를 지킨다: {s:?}");
+    assert!(s.starts_with("# 협조 요청에 대한 회신(초안)\n\n수신: 가상시 보기구청 총무과장\n\n1. 귀 기관"), "{s}");
+}
+
+#[test]
+fn undo_then_save_restores_original_bytes() {
+    let e = env();
+    let orig = sample("02-minutes.md");
+    let path = e.put("회의.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let editable = map
+        .blocks()
+        .into_iter()
+        .position(|b| matches!(&map.spans[b.frag], Span::Frag(f) if f.editable))
+        .unwrap() as u32;
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(editable, 0), text: "고침 ".into() }]).unwrap();
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(editable, 2) }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert_ne!(std::fs::read(&path).unwrap(), orig);
+    while e.m.undo(&id).unwrap().is_some() {}
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+    // 다시 하기 뒤 저장하면 고친 모습으로 돌아간다.
+    e.m.redo(&id).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert_ne!(std::fs::read(&path).unwrap(), orig);
+}
+
+#[test]
+fn refused_edit_leaves_engine_untouched() {
+    let e = env();
+    let orig = sample("04-table-notice.md");
+    let path = e.put("표.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let row = map.blocks().iter().position(|b| b.kind == FragKind::TableRow).unwrap() as u32;
+    let (p, _) = block(&map, "아래 표를 보고 신청하시기 바랍니다.");
+    let texts = e.texts(&id);
+    let before = revision(&e.summary(&id));
+    // 앞 명령은 받을 수 있고 뒤 명령이 잠긴 조각을 건드린다: 앞 명령도 하지 않는다.
+    let r = e.edit(
+        &id,
+        vec![
+            EditCmd::InsertText { at: pos(p, 0), text: "먼저 ".into() },
+            EditCmd::SplitParagraph { at: pos(p, 2) },
+            // 나누기로 표 행이 한 칸 밀렸다.
+            EditCmd::InsertText { at: pos(row + 1, 0), text: "가".into() },
+        ],
+    );
+    assert_eq!(r, Err(ErrorCode::PartLocked));
+    assert_eq!(e.texts(&id), texts);
+    assert_eq!(revision(&e.summary(&id)), before);
+    assert_eq!(e.m.undo(&id).unwrap(), None, "되돌릴 것이 없어야 한다");
+    // 같은 묶음에서 밀린 번호를 따라간다: 나누기로 생긴 새 문단(p + 1)에는 넣을 수 있다.
+    e.edit(
+        &id,
+        vec![EditCmd::SplitParagraph { at: pos(p, 2) }, EditCmd::InsertText { at: pos(p + 1, 0), text: "가".into() }],
+    )
+    .unwrap();
+}
+
+#[test]
+fn bom_and_no_final_newline_kept() {
+    let e = env();
+    let orig = bom(&no_final_newline(&sample("01-reply-draft.md")));
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let (last, _) = block(&map, "끝.");
+    let (first, _) = block(&map, "협조 요청에 대한 회신(초안)");
+    e.edit(
+        &id,
+        vec![
+            EditCmd::InsertText { at: pos(last, 2), text: " 고맙습니다".into() },
+            EditCmd::SplitParagraph { at: pos(last, char_len("끝. 고맙습니다")) },
+            EditCmd::InsertText { at: pos(last + 1, 0), text: "덧붙임".into() },
+            EditCmd::InsertText { at: pos(first, 0), text: "다시 ".into() },
+        ],
+    )
+    .unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    assert!(saved.starts_with(&[0xEF, 0xBB, 0xBF]), "BOM");
+    assert!(saved.starts_with("\u{feff}# 다시 협조".as_bytes()));
+    assert!(saved.ends_with("끝. 고맙습니다\n\n덧붙임".as_bytes()), "{:?}", String::from_utf8_lossy(&saved));
+    let again = SourceMap::parse(&saved).unwrap();
+    assert!(again.bom && !again.final_newline);
+}
+
+#[test]
+fn md_keeps_original_but_no_history() {
+    let e = env();
+    let orig = sample("20-short.md");
+    let path = e.put("짧은.md", &orig);
+    let id = e.open(&path);
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "새 ".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "또 ".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    match e.summary(&id).status {
+        DocStatus::Ready { original_kept, history_count, history_failed, .. } => {
+            assert!(original_kept, "받은 원본은 보관한다");
+            assert_eq!(history_count, 0, "지난 모습은 남기지 않는다");
+            assert!(!history_failed);
+        }
+        other => panic!("{other:?}"),
+    }
+    // 보관한 원본은 받은 md 바이트다.
+    let sha: [u8; 32] = Sha256::digest(&orig).into();
+    let kept = e.data.path().join("history").join(archive_id(&sha)).join("original");
+    assert_eq!(std::fs::read(&kept).unwrap(), orig);
+    let dir = e.data.path().join("history").join(archive_id(&sha));
+    assert!(!dir.join("versions.jsonl").exists() && !dir.join("packs").exists(), "기록 줄·묶음이 없어야 한다");
+    assert!(e.m.history_list(&id).unwrap().entries.is_empty());
+    assert_eq!(e.m.history_restore(&id, 0).map(|_| ()), Err(ErrorCode::BadArgs));
+    assert_eq!(e.m.revert_original(&id).map(|_| ()), Err(ErrorCode::NoOriginal));
+    assert_eq!(e.m.history_diff(&id, 0).map(|_| ()), Err(ErrorCode::BadArgs));
+    // 저장한 파일을 다시 열면 받은 원본을 알아본다(보관함 색인은 원문 md 바이트 기준).
+    e.m.close(&id).unwrap();
+    let id = e.open(&path);
+    match e.summary(&id).status {
+        DocStatus::Ready { original_kept, history_count, .. } => {
+            assert!(original_kept);
+            assert_eq!(history_count, 0);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn saved_file_is_never_hwpx() {
+    let e = env();
+    let orig = sample("05-tech-memo.md");
+    let path = e.put("메모.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let p = map
+        .blocks()
+        .into_iter()
+        .position(|b| matches!(&map.spans[b.frag], Span::Frag(f) if f.editable))
+        .unwrap() as u32;
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(p, 0), text: "가".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    assert!(!saved.starts_with(b"PK"), "zip(hwpx)이면 안 된다");
+    assert!(std::str::from_utf8(&saved).is_ok(), "UTF-8 글이어야 한다");
+    assert_eq!(saved.len(), orig.len() + "가".len());
+    // 다른 곳에 저장도 마크다운으로, 확장자는 md.
+    let other = e.dir.path().join("사본");
+    let s = e.m.save_as(&id, &other).unwrap();
+    assert_eq!(s.name, "사본.md");
+    let copied = std::fs::read(e.dir.path().join("사본.md")).unwrap();
+    assert_eq!(copied, saved);
+    // 읽기만 하는 명령: 쪽 그리기, 찾기, PDF 내보내기.
+    assert!(e.m.render_svg(&id, 0).unwrap().contains("<svg"));
+    assert!(e.m.find(&id, "가".into()).unwrap().total >= 1);
+    let pdf = e.m.export_pdf_to(&id, &e.dir.path().join("메모.pdf"), None).unwrap();
+    assert!(pdf.pages >= 1);
+}
+
+#[test]
+fn second_save_uses_new_map() {
+    let e = env();
+    let orig = sample("01-reply-draft.md");
+    let path = e.put("회신.md", &orig);
+    let id = e.open(&path);
+    let map = SourceMap::parse(&orig).unwrap();
+    let (a, _) = block(&map, "수신: 가상시 보기구청 총무과장");
+    let (b, _) = block(&map, "끝.");
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(a, 3) }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let first = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(first.contains("수신:\n\n&#32;가상시"), "{first}");
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(b + 1, 2), text: " 이상".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let second = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    // 둘째 저장은 첫 저장 바이트에서 '끝.' 줄만 바뀐다.
+    let r = changed_range(first.as_bytes(), second.as_bytes());
+    assert_eq!(&first[r.clone()], "", "{r:?}");
+    assert!(second.ends_with("끝. 이상\n"), "{second}");
+    let want = String::from_utf8(orig).unwrap().replace("수신: 가상", "수신:\n\n&#32;가상").replace("끝.\n", "끝. 이상\n");
+    assert_eq!(second, want);
+    // 고친 것 없이 다시 강제 저장해도 그대로다.
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "가".into() }]).unwrap();
+    e.m.undo(&id).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert_eq!(String::from_utf8(std::fs::read(&path).unwrap()).unwrap(), want);
+}
+
+#[test]
+fn external_change_detected_for_md() {
+    let e = env();
+    let orig = sample("20-short.md");
+    let path = e.put("짧은.md", &orig);
+    let id = e.open(&path);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&path, "바깥에서 고친 글.\n").unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "안에서 ".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk });
+    assert_eq!(std::fs::read(&path).unwrap(), "바깥에서 고친 글.\n".as_bytes());
+}
+
+#[test]
+fn non_utf8_md_fails_to_open() {
+    let e = env();
+    let path = e.put("깨짐.md", &[0x23, 0x20, 0xFF, 0xFE, 0x0A]);
+    let s = e.m.open_path(&path);
+    let s = e.m.wait_settled(&s.doc_id, LONG).unwrap();
+    match s.status {
+        DocStatus::Failed { error } => assert_eq!(error.code, ErrorCode::NotUtf8),
+        other => panic!("{other:?}"),
+    }
+}
