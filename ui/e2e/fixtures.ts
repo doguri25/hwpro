@@ -252,6 +252,9 @@ export const test = base.extend<{ theme: Theme; clean: void; guard: Guard; diag:
 
   clean: [
     async ({ request }, use) => {
+      // 이름 없는 문서(M3f)는 닫으면 고친 것이 이름 없는 폴더에 남아 다음 장면의 번호가 밀린다. 그래서 먼저 버리고 폴더를 비운다.
+      // 개발 서버는 뜰 때 그 폴더를 되살리므로 지난 실행이 남긴 문서도 첫 장면 전에 여기서 치워진다.
+      await cmd(request, 'dev_untitled_reset', {});
       const docs = await cmd<Summary[]>(request, 'doc_list');
       for (const d of docs) await cmd(request, 'doc_close', { docId: d.docId });
       await use();
@@ -680,6 +683,24 @@ export async function pagePoint(page: Page, px: { x: number; y: number }, index 
 export async function picCenter(page: Page, p: Pick<PicEntry, 'x' | 'y' | 'width' | 'height' | 'page'>): Promise<{ x: number; y: number }> {
   return pagePoint(page, { x: p.x + p.width / 2, y: p.y + p.height / 2 }, p.page);
 }
+
+// ---- M3f 새 문서 장면의 도우미 ----
+
+export interface UntitledFile {
+  /** 파일 이름만(`{만든ms}-{번호}.hwpx|hwp`). 경로는 주지 않는다. */
+  fileName: string;
+  file: FileReport;
+}
+
+/** 빈 새 문서를 화면 밖에서 만든다(`doc_new`). 화면은 새로 고침해야 탭으로 본다. */
+export const newDocCmd = (request: APIRequestContext, format: 'hwpx' | 'hwp' = 'hwpx') =>
+  cmd<Summary & { newDoc: { untitled: boolean; blank: boolean } | null }>(request, 'doc_new', { format });
+
+/** 이름 없는 폴더의 파일(만든 시각·번호 차례)과 다시 연 내용. */
+export const untitledFiles = (request: APIRequestContext) => cmd<UntitledFile[]>(request, 'dev_untitled_files', {});
+
+/** 앱을 껐다 켬을 흉내 낸다(`dev_restart`): 모든 문서를 닫고 고친 이름 없는 문서만 되살린다. 화면은 새로 고침해야 따른다. */
+export const restart = (request: APIRequestContext) => cmd<Summary[]>(request, 'dev_restart', {});
 
 // ---- M3e 표 장면의 도우미 ----
 
