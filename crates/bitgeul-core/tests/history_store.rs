@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use bitgeul_core::archive::{archive_id, Archive, ArchiveId};
 use bitgeul_core::fsio::append_line;
 use bitgeul_core::history::store::{Appended, HistoryStore, LineKind, Seg, VersionLine};
+use bitgeul_core::history::prune::{PruneReport, DAY_MS, KEEP_MAX};
 use bitgeul_core::history::{doc_guard, try_doc_guard};
 use bitgeul_core::protocol::ErrorCode;
 use bitgeul_core::protocol::HistorySource::{Replace, Typed};
@@ -601,5 +602,229 @@ fn concurrent_appends_keep_lines_whole() {
     assert_eq!(ns, (1..=20).collect::<Vec<u32>>());
     for n in ns {
         assert!(e.s.read(&id, n).is_ok());
+    }
+}
+
+// ---- M3g T4: 솎아 내기 ----
+
+/// 시험 "지금"(밀리초). 날 경계에서 떨어진 한낮.
+const NOW: u64 = (20_000 * DAY_MS) + DAY_MS / 2;
+/// NOW보다 40일 앞 날의 한낮.
+const OLD: u64 = NOW - 40 * DAY_MS;
+
+impl Env {
+    fn prune(&self, id: &ArchiveId, now: u64) -> PruneReport {
+        let _g = doc_guard(id);
+        self.s.prune(id, now).unwrap()
+    }
+    /// 어느 모습 줄의 `segs`가 가리키는 묶음 번호들.
+    fn used_packs(&self, id: &ArchiveId) -> std::collections::BTreeSet<u32> {
+        self.s
+            .lines(id)
+            .iter()
+            .flat_map(|l| match &l.kind {
+                LineKind::Version { segs, .. } => segs.iter().map(|s| s.pack).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+    /// `packs/`에 있는 묶음 번호들.
+    fn pack_files(&self, id: &ArchiveId) -> std::collections::BTreeSet<u32> {
+        match fs::read_dir(self.doc_dir(id).join("packs")) {
+            Ok(rd) => rd
+                .flatten()
+                .filter_map(|e| e.file_name().to_str()?.strip_suffix(".pack")?.parse().ok())
+                .collect(),
+            Err(_) => Default::default(),
+        }
+    }
+    fn assert_all_readable(&self, id: &ArchiveId) {
+        for l in self.s.versions(id) {
+            assert!(self.s.read(id, l.n).is_ok(), "모습 {}을 읽지 못함", l.n);
+        }
+    }
+}
+
+#[test]
+fn prune_rewrites_and_collects_unused_packs() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    for k in 1..=10u8 {
+        e.add(&id, &big_doc(k), OLD + k as u64);
+    }
+    for k in 11..=13u8 {
+        e.add(&id, &big_doc(k), NOW - (14 - k as u64) * 1000);
+    }
+    assert_eq!(e.pack_files(&id).len(), 13);
+    let r = e.prune(&id, NOW);
+    assert_eq!(r, PruneReport { removed_lines: 9, removed_packs: 9 });
+    assert_eq!(version_numbers(&e.s, &id), vec![10, 11, 12, 13]);
+    assert_eq!(e.s.count(&id, true), 5);
+    e.assert_all_readable(&id);
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+    // 아무도 안 쓰는 묶음 파일이 없다.
+    assert_eq!(e.pack_files(&id), e.used_packs(&id).into_iter().filter(|p| *p != 0).collect());
+    // 할 일이 없으면 아무것도 하지 않는다.
+    assert_eq!(e.prune(&id, NOW), PruneReport::default());
+}
+
+#[test]
+fn pruned_version_pack_kept_as_pack_only_line() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    // 1~4는 모두 새 조각, 5는 2와 같은 바이트라 조각을 묶음 2에서 가져온다(새 묶음 없음).
+    for (k, doc) in [1u8, 2, 3, 4, 2].into_iter().enumerate() {
+        e.add(&id, &big_doc(doc), OLD + k as u64);
+    }
+    e.add(&id, &big_doc(9), NOW);
+    assert!(e.used_packs(&id).contains(&2));
+    assert!(!e.pack(&id, 5).exists());
+    let r = e.prune(&id, NOW);
+    assert_eq!(r.removed_lines, 4);
+    assert_eq!(version_numbers(&e.s, &id), vec![5, 6]);
+    let lines = e.s.lines(&id);
+    let only: Vec<u32> = lines.iter().filter(|l| l.kind == LineKind::PackOnly).map(|l| l.n).collect();
+    assert_eq!(only, vec![2]);
+    // 목록·기록 수에는 없고, 묶음 파일은 남고, 뒤 모습은 읽힌다.
+    assert_eq!(e.s.count(&id, true), 3);
+    assert!(e.pack(&id, 2).exists());
+    for gone in [1, 3, 4] {
+        assert!(!e.pack(&id, gone).exists());
+    }
+    assert_eq!(e.s.read(&id, 5).unwrap(), big_doc(2));
+    e.assert_all_readable(&id);
+    // 줄 차례: 원본 줄이 맨 앞, 이어서 n 오름차순.
+    assert_eq!(lines.iter().map(|l| l.n).collect::<Vec<_>>(), vec![0, 2, 5, 6]);
+    // 묶음만 줄의 조각은 이어 덧붙일 때 겹침 색인에 그대로 들어간다(새 묶음이 안 생긴다).
+    e.add(&id, &big_doc(2), NOW + 1000);
+    assert!(!e.pack(&id, 7).exists(), "묶음 2의 조각을 다시 써야 한다");
+    // 쓰는 모습(5·7)이 남는 한 묶음 2와 그 묶음만 줄은 산다. 6은 같은 날 마지막이 아니라 빠진다.
+    let later = NOW + 100 * DAY_MS;
+    e.add(&id, &big_doc(8), later);
+    e.prune(&id, later);
+    assert_eq!(version_numbers(&e.s, &id), vec![5, 7, 8]);
+    assert!(e.pack(&id, 2).exists());
+    assert_eq!(e.s.lines(&id).iter().filter(|l| l.kind == LineKind::PackOnly).count(), 1);
+    e.assert_all_readable(&id);
+}
+
+#[test]
+fn prune_never_touches_original() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    for k in 1..=6u8 {
+        e.add(&id, &big_doc(k), OLD + k as u64);
+    }
+    e.add(&id, &big_doc(7), NOW);
+    let before = e.s.lines(&id).into_iter().next().unwrap();
+    assert_eq!(before.kind, LineKind::Original);
+    let orig_path = e.doc_dir(&id).join("original");
+    let meta_before = fs::metadata(&orig_path).unwrap().modified().unwrap();
+    e.prune(&id, NOW);
+    assert_eq!(e.s.lines(&id).into_iter().next().unwrap(), before);
+    assert_eq!(fs::read(&orig_path).unwrap(), orig);
+    assert_eq!(fs::metadata(&orig_path).unwrap().modified().unwrap(), meta_before);
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+    // 줄이 모두 오래돼도(날마다 마지막 하나) 가장 최근 줄은 남고 원본도 그대로.
+    e.prune(&id, NOW + 1000 * DAY_MS);
+    assert_eq!(version_numbers(&e.s, &id), vec![6, 7]);
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+}
+
+#[test]
+fn prune_caps_at_keep_max_and_keeps_latest() {
+    let e = store();
+    let id = id_of(b"cap");
+    // 하루에 260줄(오늘): 최근 200줄만 남는다. 조각은 겹치게 5가지 문서를 돌린다.
+    let docs: Vec<Vec<u8>> = (1..=5u8).map(big_doc).collect();
+    for k in 0..(KEEP_MAX + 60) {
+        e.add(&id, &docs[k % 5], NOW - 1000 + k as u64);
+    }
+    let r = e.prune(&id, NOW);
+    assert_eq!(r.removed_lines, 60);
+    let ns = version_numbers(&e.s, &id);
+    assert_eq!(ns.len(), KEEP_MAX);
+    assert_eq!(ns.last(), Some(&((KEEP_MAX + 60) as u32)));
+    e.assert_all_readable(&id);
+    // 다음 번호는 계속 이어진다.
+    e.add(&id, &big_doc(77), NOW);
+    assert_eq!(version_numbers(&e.s, &id).last(), Some(&((KEEP_MAX + 61) as u32)));
+}
+
+#[test]
+fn prune_and_append_interleave_keep_all_kept_readable() {
+    let e = std::sync::Arc::new(store());
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    let appender = {
+        let (e, id) = (e.clone(), id.clone());
+        std::thread::spawn(move || {
+            for k in 0..50u64 {
+                // 조각이 겹치도록 5가지 문서를 돌린다(이웃은 서로 다르다).
+                e.add(&id, &big_doc(1 + (k % 5) as u8), OLD + k);
+            }
+        })
+    };
+    let pruner = {
+        let (e, id) = (e.clone(), id.clone());
+        std::thread::spawn(move || {
+            for k in 0..50u64 {
+                // 시계를 밀며 솎아 낸다.
+                e.prune(&id, NOW + k * 1000);
+            }
+        })
+    };
+    appender.join().unwrap();
+    pruner.join().unwrap();
+    e.prune(&id, NOW + 60_000);
+    e.assert_all_readable(&id);
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+    // 마지막 모습은 늘 남는다.
+    assert_eq!(version_numbers(&e.s, &id).last(), Some(&50));
+    // 고아 묶음이 없다: 남은 모습이 쓰는 것뿐.
+    let used: std::collections::BTreeSet<u32> = e.used_packs(&id).into_iter().filter(|p| *p != 0).collect();
+    assert_eq!(e.pack_files(&id), used);
+    // 거둘 것이 남지 않았다.
+    let _g = doc_guard(&id);
+    assert_eq!(e.s.collect_packs(&id).unwrap(), 0);
+}
+
+#[test]
+fn prune_leaves_orphan_pack_alone_until_needed_and_then_collects_it() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    e.add(&id, &big_doc(1), OLD);
+    e.add(&id, &big_doc(2), OLD + 1);
+    e.add(&id, &big_doc(3), NOW);
+    // 줄 없는 묶음(쓰다 꺼짐)을 만든다.
+    fs::write(e.pack(&id, 9), b"orphan").unwrap();
+    let r = e.prune(&id, NOW);
+    assert_eq!(r.removed_lines, 1);
+    assert_eq!(r.removed_packs, 2); // 묶음 1과 고아 9
+    assert!(!e.pack(&id, 9).exists());
+    e.assert_all_readable(&id);
+}
+
+#[test]
+fn prune_on_missing_history_is_noop() {
+    let e = store();
+    let id = id_of(b"none");
+    assert_eq!(e.prune(&id, NOW), PruneReport::default());
+    assert!(e.prune_bad_id().is_err());
+}
+
+impl Env {
+    fn prune_bad_id(&self) -> Result<PruneReport, ErrorCode> {
+        let bad: ArchiveId = "../x".into();
+        self.s.prune(&bad, NOW)
     }
 }
