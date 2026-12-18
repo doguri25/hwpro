@@ -1,0 +1,68 @@
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`)과
+// 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
+// 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
+// 여는 함수를 `FeatureLayerApi`에 더한다.
+import type { KeyAction } from '../keys';
+import type { AppBackend } from '../backend';
+import type { DocId, DocStatus } from '../protocol';
+import type { FeatureCommand } from '../chrome/commands';
+import type DocView from '../view/DocView.svelte';
+
+export const FEATURE_TEXT = {
+  notReady: '아직 준비 중입니다.',
+} as const;
+
+/** `FeatureLayer.svelte`가 내보내는 함수들. 기능 과제가 자기 카드를 여는 함수를 여기와 그 파일에 함께 더한다. */
+export interface FeatureLayerApi {
+  openSettings(): void;
+  closeSettings(): void;
+  isSettingsOpen(): boolean;
+}
+
+/** `runFeature`가 받는 것. App이 부를 때마다 새로 만든다(지금 탭·보기가 바뀌므로). */
+export interface FeatureCtx {
+  /** 지금 탭. 문서가 없으면 null. `status.state === 'ready'`인지는 기능이 본다. */
+  tab: { docId: DocId; name: string; status: DocStatus } | null;
+  /** 핵심부 명령(기능 과제가 메서드를 더한다). */
+  backend: AppBackend;
+  /** 지금 문서 보기(DocView). 쪽 보기가 없으면 undefined. `/쪽`(B4)이 여기서 모두 보기를 부른다. */
+  view: ReturnType<typeof DocView> | undefined;
+  /** 카드 층. 그리기 전이면 undefined. */
+  layer: FeatureLayerApi | undefined;
+  /** Tauri 앱 안인가(브라우저 개발 서버면 false — 대화 상자·OS 기능이 없다). */
+  inApp: boolean;
+  isMac: boolean;
+  /** 가운데 아래 알림 한 줄. */
+  say: (msg: string, ms?: number) => void;
+  /** 초점을 종이로 돌린다. */
+  focusDoc: () => void;
+}
+
+/** 기능 글쇠를 기능 명령으로. 기능 글쇠가 아니면 null. */
+export function keyFeature(a: KeyAction): FeatureCommand | null {
+  if (a === 'pdf') return { kind: 'pdf', arg: '' };
+  if (a === 'print') return { kind: 'print', arg: '' };
+  if (a === 'record') return { kind: 'record', arg: '' };
+  return null;
+}
+
+/**
+ * 기능 명령 하나를 실행한다. 명령을 마쳐 막대를 비워도 되면 true, 아니면(아직 준비 중·인자 오류) false.
+ * 아직 없는 기능은 "아직 준비 중입니다." 알림만 낸다.
+ */
+export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<boolean> {
+  switch (cmd.kind) {
+    case 'settings':
+      ctx.layer?.openSettings();
+      return ctx.layer !== undefined;
+    case 'pdf': // B4
+    case 'print': // B4
+    case 'pages': // B4: ctx.view의 모두 보기
+    case 'wipe': // A3: 설정 섬의 모두 제거 구역
+    case 'record': // E3
+    case 'summary': // E3
+    case 'voiceModel': // E3·E2
+      ctx.say(FEATURE_TEXT.notReady);
+      return false;
+  }
+}

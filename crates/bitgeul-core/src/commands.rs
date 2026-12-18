@@ -1,5 +1,7 @@
 //! 화면이 부르는 명령의 단일 정의. Tauri 앱과 개발 서버가 둘 다 `dispatch`를 쓴다.
 //! 새 명령은 `dispatch`의 match에만 추가하면 두 곳에 함께 생긴다.
+//! 첫 바퀴 기능(PDF·인쇄, 마크다운, AI, 녹음, 설정)의 명령은 이 파일이 아니라 `commands/<기능>.rs`의
+//! `dispatch`에 더한다. 이 파일의 match에 없는 이름은 마지막 갈래가 `commands/ext.rs`로 넘긴다.
 //!
 //! 오류는 문자열이 아니라 `CmdError { code, message }`다. 문구는 규약 표(`CmdError::new`)에서만 나가고,
 //! rhwp 원문 오류는 응답에 들어가지 않는다.
@@ -18,6 +20,14 @@ use crate::protocol::{
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
 use crate::session::{default_config, DocManager};
+
+// 기능별 명령 모듈(첫 바퀴 P0). 이름 머리로 나누는 규칙은 `ext.rs`에 있다.
+mod ai;
+mod export;
+mod ext;
+mod md;
+mod rec;
+mod settings;
 
 /// `doc_flush`가 저장이 가라앉기를 기다리는 한도. 넘으면 그때의 요약(보통 저장 중)을 준다.
 pub const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -46,6 +56,14 @@ impl Core {
     pub fn with_config(cfg: CoreConfig) -> Self {
         let fixture_root = cfg.fixture_root.clone();
         Core { docs: DocManager::with_config(Arc::new(cfg)), fixture_root }
+    }
+}
+
+impl Core {
+    /// 이 핵심부의 설정(문서 관리자와 같은 것). 기능 명령(`commands/<기능>.rs`)이 비밀 값 저장소(`secret`)·
+    /// 바깥 프로그램 실행기(`runner`)·캐시 폴더(`cache_dir`)를 여기서 읽는다.
+    pub fn config(&self) -> &CoreConfig {
+        self.docs.config()
     }
 }
 
@@ -223,7 +241,9 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         #[cfg(feature = "testkit")]
         name if name.starts_with("dev_") => dev::dispatch(core, name, args),
-        _ => Err(CmdError::new(ErrorCode::UnknownCommand)),
+        // 기능별 명령(`pdf_*`·`print_*`·`doc_print`·`md_*`·`ai_*`·`secret_*`·`rec_*`·`model_*`·`wipe_*`·`settings_*`).
+        // 어느 모듈도 받지 않으면 모르는 명령이다.
+        name => ext::dispatch(core, name, args).unwrap_or_else(|| Err(CmdError::new(ErrorCode::UnknownCommand))),
     }
 }
 

@@ -1287,6 +1287,11 @@ impl DocManager {
         self.lock().find(id).map(|e| e.shared.queued.load(Ordering::SeqCst)).unwrap_or(0)
     }
 
+    /// 이 관리자의 설정. 기능 명령이 비밀 값 저장소·실행기·캐시 폴더를 읽는다(`Core::config`).
+    pub fn config(&self) -> &CoreConfig {
+        &self.ctx.cfg
+    }
+
     /// 개발 명령(`dev_*`)용: 이 관리자의 설정(이름 없는 폴더 위치를 `untitled::dir`로 얻는다).
     #[cfg(feature = "testkit")]
     pub(crate) fn config_for_dev(&self) -> &CoreConfig {

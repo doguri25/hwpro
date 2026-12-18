@@ -96,11 +96,59 @@ pub enum ErrorCode {
     HistoryUnreadable,
     /// 저장할 수 없는 상태(자리 필요·문제·바깥에서 바뀜)라 돌아가지 않음.
     RestoreBlocked,
+    // PDF·인쇄(첫 바퀴 P0이 미리 넣음)
+    /// PDF를 만들지 못했음(파일을 만들지 않았음).
+    PdfFailed,
+    /// 쪽 범위 글을 읽을 수 없거나 문서에 없는 쪽을 가리킴.
+    PageRange,
+    /// 쓸 수 있는 프린터가 없음(인쇄 명령이 없음·실패·0대).
+    NoPrinter,
+    /// 인쇄 명령이 실패함.
+    PrintFailed,
+    // 마크다운(첫 바퀴 P0이 미리 넣음)
+    /// 마크다운 파일이 UTF-8이 아님.
+    NotUtf8,
+    /// 마크다운 문서에 적을 수 없는 고침(모양 명령 등).
+    MdEditUnsupported,
+    // ODT(첫 바퀴 P0이 미리 넣음)
+    /// ODT 묶음에 암호 정보가 있음.
+    OdtEncrypted,
+    /// ODT 문서에 적을 수 없는 고침(모양 명령 등).
+    OdtEditUnsupported,
+    // AI 도움(첫 바퀴 P0이 미리 넣음)
+    /// AI 키가 없음(보내기 전에 거름).
+    AiNoKey,
+    /// AI 서버가 키를 받지 않음(401·403).
+    AiKeyInvalid,
+    /// AI 서버에 연결하지 못함.
+    AiOffline,
+    /// AI가 요청을 거절했거나 답이 잘림.
+    AiRefused,
+    /// AI 제안을 문서 자리에 맞추지 못함.
+    AiNotFound,
+    /// AI 응답 시간 초과.
+    AiTimeout,
+    /// 운영체제 보안 저장소를 쓸 수 없음.
+    KeyStoreUnavailable,
+    // 녹음·음성 모델(첫 바퀴 P0이 미리 넣음)
+    /// 녹음 장치가 없거나 권한이 없음.
+    NoMic,
+    /// 이미 녹음 중.
+    RecBusy,
+    /// 음성 모델 파일이 없음.
+    ModelMissing,
+    /// 음성 모델 내려받기 실패.
+    ModelDownloadFailed,
+    /// 받은 음성 모델의 SHA-256이 맞지 않음.
+    ModelHashMismatch,
+    // 모두 제거(첫 바퀴 P0이 미리 넣음)
+    /// 모두 제거를 지금 할 수 없음(열린 문서·저장 중 등).
+    WipeBlocked,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 40] = [
+    pub const ALL: [ErrorCode; 61] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -141,6 +189,27 @@ impl ErrorCode {
         ErrorCode::SideEffectLocked,
         ErrorCode::HistoryUnreadable,
         ErrorCode::RestoreBlocked,
+        ErrorCode::PdfFailed,
+        ErrorCode::PageRange,
+        ErrorCode::NoPrinter,
+        ErrorCode::PrintFailed,
+        ErrorCode::NotUtf8,
+        ErrorCode::MdEditUnsupported,
+        ErrorCode::OdtEncrypted,
+        ErrorCode::OdtEditUnsupported,
+        ErrorCode::AiNoKey,
+        ErrorCode::AiKeyInvalid,
+        ErrorCode::AiOffline,
+        ErrorCode::AiRefused,
+        ErrorCode::AiNotFound,
+        ErrorCode::AiTimeout,
+        ErrorCode::KeyStoreUnavailable,
+        ErrorCode::NoMic,
+        ErrorCode::RecBusy,
+        ErrorCode::ModelMissing,
+        ErrorCode::ModelDownloadFailed,
+        ErrorCode::ModelHashMismatch,
+        ErrorCode::WipeBlocked,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -186,6 +255,27 @@ impl ErrorCode {
             ErrorCode::SideEffectLocked => 37,
             ErrorCode::HistoryUnreadable => 38,
             ErrorCode::RestoreBlocked => 39,
+            ErrorCode::PdfFailed => 40,
+            ErrorCode::PageRange => 41,
+            ErrorCode::NoPrinter => 42,
+            ErrorCode::PrintFailed => 43,
+            ErrorCode::NotUtf8 => 44,
+            ErrorCode::MdEditUnsupported => 45,
+            ErrorCode::OdtEncrypted => 46,
+            ErrorCode::OdtEditUnsupported => 47,
+            ErrorCode::AiNoKey => 48,
+            ErrorCode::AiKeyInvalid => 49,
+            ErrorCode::AiOffline => 50,
+            ErrorCode::AiRefused => 51,
+            ErrorCode::AiNotFound => 52,
+            ErrorCode::AiTimeout => 53,
+            ErrorCode::KeyStoreUnavailable => 54,
+            ErrorCode::NoMic => 55,
+            ErrorCode::RecBusy => 56,
+            ErrorCode::ModelMissing => 57,
+            ErrorCode::ModelDownloadFailed => 58,
+            ErrorCode::ModelHashMismatch => 59,
+            ErrorCode::WipeBlocked => 60,
         }
     }
 }
@@ -348,6 +438,27 @@ impl CmdError {
             ErrorCode::RestoreBlocked => {
                 "저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요."
             }
+            ErrorCode::PdfFailed => "PDF를 만들지 못했습니다. 파일은 그대로입니다.",
+            ErrorCode::PageRange => "쪽 범위를 확인해 주세요. 예: 1-3, 5",
+            ErrorCode::NoPrinter => "프린터가 없습니다. PDF로 저장해 보세요.",
+            ErrorCode::PrintFailed => "인쇄하지 못했습니다. 프린터 상태를 확인해 주세요.",
+            ErrorCode::NotUtf8 => "UTF-8이 아닌 글자가 있어 열 수 없습니다. UTF-8로 저장한 마크다운만 엽니다.",
+            ErrorCode::MdEditUnsupported => "마크다운으로 적을 수 없는 서식입니다.",
+            ErrorCode::OdtEncrypted => "암호가 걸린 ODT 문서라 열 수 없습니다.",
+            ErrorCode::OdtEditUnsupported => "ODT 원본 서식대로 적을 수 없는 고침입니다. 문서는 고치기 전 그대로입니다.",
+            ErrorCode::AiNoKey => "설정에서 API 키를 넣으세요.",
+            ErrorCode::AiKeyInvalid => "API 키를 확인하세요.",
+            ErrorCode::AiOffline => "연결할 수 없습니다. 문서는 그대로입니다.",
+            ErrorCode::AiRefused => "이 요청은 처리하지 못했습니다. 문서는 그대로입니다.",
+            ErrorCode::AiNotFound => "고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.",
+            ErrorCode::AiTimeout => "응답이 너무 늦어 그만두었습니다. 문서는 그대로입니다.",
+            ErrorCode::KeyStoreUnavailable => "운영체제 보안 저장소를 쓸 수 없어 키를 저장하지 못했습니다.",
+            ErrorCode::NoMic => "마이크를 찾을 수 없습니다. 마이크 연결과 권한을 확인해 주세요.",
+            ErrorCode::RecBusy => "이미 녹음 중입니다.",
+            ErrorCode::ModelMissing => "음성 모델이 없습니다. /음성모델로 받을 수 있습니다.",
+            ErrorCode::ModelDownloadFailed => "음성 모델을 받지 못했습니다. 연결을 확인하고 다시 해 주세요.",
+            ErrorCode::ModelHashMismatch => "받은 음성 모델이 올바르지 않아 쓰지 않았습니다. 다시 받아 주세요.",
+            ErrorCode::WipeBlocked => "지금은 지울 수 없습니다. 열린 문서를 모두 닫고 다시 해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
