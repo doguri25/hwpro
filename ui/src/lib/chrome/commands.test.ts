@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseCommand, tableCommandItems } from './commands';
+import { docCommandItems, parseCommand, tableCommandItems } from './commands';
 import { filterItems } from './commandList';
 
 test('parseCommand', () => {
@@ -55,4 +55,24 @@ test('command list: 표 무리, insert and delete filters', () => {
   expect(tableCommandItems('delete').map((i) => i.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
   // 틀의 걸러 내기와 함께 쓴다
   expect(filterItems(tableCommandItems('insert'), '/줄').map((i) => i.name)).toEqual(['줄위', '줄아래']);
+});
+
+test('새문서·열기 명령 읽기', () => {
+  expect(parseCommand('새문서')).toEqual({ kind: 'newDoc', format: 'hwpx' });
+  expect(parseCommand('/새문서 hwp')).toEqual({ kind: 'newDoc', format: 'hwp' });
+  expect(parseCommand('새문서 hwp')).toEqual({ kind: 'newDoc', format: 'hwp' });
+  expect(parseCommand('새문서 hwpx')).toEqual({ kind: 'newDoc', format: 'hwpx' });
+  expect(parseCommand('새문서 odt')).toEqual({ kind: 'unknown', name: '새문서 odt' });
+  expect(parseCommand('열기')).toEqual({ kind: 'open' });
+  expect(parseCommand('/열기')).toEqual({ kind: 'open' });
+  expect(parseCommand('열기 무엇')).toEqual({ kind: 'unknown', name: '열기 무엇' });
+});
+
+test('명령 목록에 새문서와 열기가 있고 켜져 있다', () => {
+  const win = docCommandItems();
+  expect(win.map((i) => i.id)).toEqual(['newDoc', 'open']);
+  expect(win.map((i) => i.keys)).toEqual(['Ctrl+N', 'Ctrl+O']);
+  expect(win.every((i) => !i.disabled)).toBe(true);
+  expect(docCommandItems({ mac: true }).map((i) => i.keys)).toEqual(['Cmd+N', 'Cmd+O']);
+  expect(filterItems(win, '새').map((i) => i.id)).toEqual(['newDoc']);
 });

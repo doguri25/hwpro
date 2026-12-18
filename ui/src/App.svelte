@@ -8,7 +8,7 @@
   import { keyAction, type KeyAction } from './lib/keys';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { tableCommandItems } from './lib/chrome/commands';
+  import { docCommandItems, tableCommandItems } from './lib/chrome/commands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
@@ -23,6 +23,7 @@
   import ExitCard from './lib/chrome/ExitCard.svelte';
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
   import { attentionNotice, cardLines, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
+  import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
   import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import type { BackendError } from './lib/backend';
@@ -38,7 +39,8 @@
   import type { EditorSession } from './lib/edit/editor.svelte';
   import type { CharProps, DocCatalog, FormatState } from './lib/protocol';
 
-  const store = new DocsStore(backend);
+  // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수)은 화면 알림 줄로 보인다.
+  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
   let started = $state(false);
@@ -56,8 +58,13 @@
   let pictureInput = $state<HTMLInputElement>();
   /** 입력 막대가 보이는 화면인가(준비된 문서의 쪽 보기). 알림이 막대를 가리지 않게 자리를 올린다. */
   const barShown = $derived(!!store.active && store.active.status.state === 'ready' && !!store.active.pages);
-  /** 닫기 확인 카드를 연 탭과 "시간이 넘었는가". */
-  let closeAsk = $state<{ docId: string; timedOut: boolean } | null>(null);
+  /**
+   * 닫기 확인 카드를 연 탭과 "시간이 넘었는가". 이름 없는 새 문서(M3f)면 `untitled`(`failed`: 되살리다 열지 못함 —
+   * 이름 정하기 없이 버리기·취소만).
+   */
+  let closeAsk = $state<{ docId: string; timedOut: boolean; untitled?: { failed: boolean } } | null>(null);
+  /** 새 문서를 만들고 아직 종이에 초점을 주지 않은 탭(준비되어 쪽 보기가 뜨면 한 번 초점을 준다). */
+  let focusNewId = $state<string | null>(null);
   /** 끝내기 확인 카드(Rust가 끝내기를 멈추고 알린 문서들). */
   let exitAsk = $state<ExitBlocked['docs'] | null>(null);
   /** 문서마다 화면에 보이는 쪽 번호(무대 큰 글자용). */
@@ -180,7 +187,8 @@
     );
     const tableRows = (g?: TableGroup) => tableCommandItems(g).map((it) => (editable ? it : { ...it, disabled: true }));
     if (tableList) return tableRows(tableList);
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows());
+    // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows(), ...docCommandItems({ mac: isMac }));
     return rows;
   });
 
@@ -197,7 +205,7 @@
   const pills = $derived(
     store.tabs.map((t) => {
       const current = t.docId === store.activeId;
-      const saveText = savePillStatus(t.status);
+      const saveText = savePillStatus(t.status, t.newDoc);
       const status = store.isClosing(t.docId)
         ? '저장하는 중…'
         : t.status.state !== 'ready'
@@ -205,7 +213,7 @@
           : current || needsAttention(t.status)
             ? saveText
             : undefined;
-      const lines = cardLines(t.status);
+      const lines = cardLines(t.status, t.newDoc);
       return {
         id: t.docId,
         name: t.name,
@@ -213,7 +221,7 @@
         detail: openPillStatus(t.status),
         save:
           current && t.status.state === 'ready'
-            ? { ...lines, canSaveAs: lines.canSaveAs && isTauri(), attention: needsAttention(t.status) }
+            ? { ...lines, canSaveAs: lines.canSaveAs && (isTauri() || !!t.newDoc?.untitled), attention: needsAttention(t.status) }
             : undefined,
       };
     }),
@@ -225,6 +233,18 @@
     if (!ask) return null;
     const t = store.tabs.find((x) => x.docId === ask.docId);
     if (!t) return null;
+    if (ask.untitled) {
+      // 이름 없는 문서: 이름 정하기(브라우저에서도 보이고, 누르면 앱에서만 된다고 알린다)·버리기·취소.
+      const u = closeLines(t.status, { untitled: true, failed: ask.untitled.failed });
+      return {
+        id: t.docId,
+        title: u.title,
+        detail: u.detail,
+        canSaveAs: u.saveLabel !== null,
+        saveLabel: u.saveLabel ?? undefined,
+        discardLabel: u.discardLabel,
+      };
+    }
     const l = closeLines(t.status, ask.timedOut);
     return { id: t.docId, title: l.title, detail: l.detail, canSaveAs: l.canSaveAs && isTauri() };
   });
@@ -250,7 +270,7 @@
       const r = await store.requestClose(docId, settleFor(docId));
       if (r.kind === 'ask') {
         store.activate(docId);
-        closeAsk = { docId, timedOut: r.timedOut };
+        closeAsk = 'untitled' in r ? { docId, timedOut: r.timedOut, untitled: { failed: r.failed } } : { docId, timedOut: r.timedOut };
       } else if (r.kind === 'closed' && closeAsk?.docId === docId) {
         closeAsk = null;
       }
@@ -260,6 +280,21 @@
   }
 
   async function closeSaveAs(docId: string) {
+    if (closeAsk?.docId === docId && closeAsk.untitled) {
+      // 이름 정하기: 이름을 정했으면(이제 이름 있는 저장된 문서) 그 탭을 닫는다. 취소했으면 카드를 그대로 둔다.
+      let named: boolean;
+      try {
+        named = await nameDoc(docId);
+      } catch (e) {
+        onerr(e);
+        return;
+      }
+      if (named) {
+        closeAsk = null;
+        await store.close(docId).catch(onerr);
+      }
+      return;
+    }
     try {
       await store.saveAs(docId);
     } catch (e) {
@@ -273,10 +308,50 @@
     }
   }
 
-  function closeDiscard(docId: string) {
+  async function closeDiscard(docId: string) {
+    if (closeAsk?.docId === docId && closeAsk.untitled) {
+      // 버리기: 이름 없는 파일을 지우고 탭을 뺀다. 실패하면 카드를 두고 알린다.
+      try {
+        await store.discard(docId);
+        closeAsk = null;
+      } catch (e) {
+        onerr(e);
+      }
+      return;
+    }
     closeAsk = null;
     void store.close(docId).catch(onerr);
   }
+
+  /**
+   * 이름 정하기(이름 없는 문서의 "다른 곳에 저장"). 브라우저(개발 서버)에는 저장할 곳을 고르는 창이 없으므로 알리고
+   * false — 앱에서 사용자가 창을 닫은 것(알림 없음)과 `isTauri()`로 가른다. 이름을 정했으면 true. 실패는 던진다.
+   */
+  async function nameDoc(docId: string): Promise<boolean> {
+    if (!isTauri()) {
+      say(NEW_DOC_TEXT.browserNoDialog, 5000);
+      return false;
+    }
+    return store.saveAs(docId);
+  }
+
+  /** 새 문서('+' 알약·첫 화면·Ctrl/Cmd+N·Alt+N): 새 탭으로 만들고, 준비되면 종이에 초점을 준다. 실패 글은 저장소가 알린다. */
+  async function newDoc(format?: 'hwpx' | 'hwp') {
+    const before = new Set(store.tabs.map((t) => t.docId));
+    await store.newDoc(format);
+    const id = store.activeId;
+    if (id !== null && !before.has(id)) focusNewId = id;
+  }
+  $effect(() => {
+    const id = focusNewId;
+    if (id === null) return;
+    const t = store.tabs.find((x) => x.docId === id);
+    // 탭이 사라졌거나 다른 탭으로 옮겼으면 그만둔다(그 탭에 돌아와도 초점을 빼앗지 않는다).
+    if (!t || store.activeId !== id || t.status.state === 'failed') return void (focusNewId = null);
+    if (t.status.state !== 'ready' || !t.pages || !docView) return;
+    focusNewId = null;
+    focusViewSoon();
+  });
 
   /** 지금 저장(Ctrl/Cmd+S). 보기 전용이면 입력 막대와 같은 문구, 준비 안 된 탭이면 아무 일도 없다. */
   async function saveNow() {
@@ -331,7 +406,8 @@
 
   async function saveAs(docId: string) {
     try {
-      await store.saveAs(docId);
+      if (store.tabs.find((t) => t.docId === docId)?.newDoc?.untitled) await nameDoc(docId);
+      else await store.saveAs(docId);
     } catch (e) {
       onerr(e);
     }
@@ -411,6 +487,8 @@
         say: (m) => say(m, 5000),
         format: runFormat,
         table: runTableCmd,
+        newDoc,
+        open: openDialog,
       });
       if (done && t) leaveBar(t);
     } catch (e) {
@@ -429,6 +507,8 @@
     const t = tab;
     if (!t) return;
     if (item.id === 'picture') return void runCommand('그림');
+    if (item.id === 'newDoc') return void runCommand('새문서');
+    if (item.id === 'open') return void runCommand('열기');
     const tp = pickTableItem(item);
     if (tp) {
       if ('fill' in tp) {
@@ -675,8 +755,11 @@
       if (barShown) void startFind();
       return true;
     }
-    // 새 문서 글쇠: T8이 잇는다(그 전까지는 아무것도 하지 않고 기본 동작도 막지 않는다).
-    if (typeof a === 'object' && 'kind' in a) return false;
+    // 새 문서(Mod+N·Alt+N): 브라우저의 새 창(Ctrl+N)·맥 Option+N 죽은 글쇠가 가지 않게 늘 기본 동작을 막는다.
+    if (typeof a === 'object' && 'kind' in a) {
+      void newDoc();
+      return true;
+    }
     if (typeof a === 'object') {
       if (store.tabs.length === 0) return false;
       store.activateIndex(a.index);
@@ -699,6 +782,13 @@
       if (formatShortcut(e, true)) return;
       // 조합 중 Mod+S·Mod+W: 기본 동작(브라우저 저장 창·탭 닫기)을 막고 저장하거나 닫는다. 둘 다 먼저 조합을 확정한다(settleFor).
       const a = keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, isComposing: false }, isMac);
+      // 조합 중 Mod+N: 브라우저 새 창을 막고, 조합 글을 확정해 줄에 넣은 뒤(모양 단축키와 같은 길) 새 문서를 만든다.
+      if (a !== null && typeof a === 'object' && 'kind' in a) {
+        e.preventDefault();
+        void docView?.settle(true);
+        void newDoc();
+        return;
+      }
       if (a === 'save' || (a === 'close' && tab)) {
         e.preventDefault();
         if (a === 'save') void saveNow();
@@ -714,9 +804,13 @@
     if (formatShortcut(e, false)) return;
     if (!tab || e.ctrlKey || e.metaKey || e.altKey) return;
     const st = tab.status.state;
-    if (e.key === 'Escape' && (st === 'opening' || st === 'failed')) {
+    if (e.key === 'Escape' && st === 'opening') {
       e.preventDefault();
       void store.close(tab.docId);
+    } else if (e.key === 'Escape' && st === 'failed') {
+      // 열지 못한 탭 닫기도 잃지 않는 닫기 길로: 되살리다 열지 못한 이름 없는 문서면 버리기·취소를 묻는다.
+      e.preventDefault();
+      void requestClose(tab.docId);
     } else if (e.key === 'Enter' && st === 'failed') {
       // 단추나 입력칸에 초점이 있으면 그쪽 Enter가 먼저다. 초점이 비었을 때만 받는다.
       const t = e.target;
@@ -783,7 +877,7 @@
         docs={pills}
         currentId={store.activeId}
         onselect={(id) => { store.activate(id); focusViewSoon(); }}
-        onnew={() => void openDialog()}
+        onnew={() => void newDoc()}
         onclose={(id) => void requestClose(id)}
         onrevert={revertOriginal}
         onsaveas={saveAs}
@@ -800,13 +894,13 @@
   </header>
 
   {#if !tab}
-    {#if started}<Welcome onopen={() => void openDialog()} {dragging} />{/if}
+    {#if started}<Welcome onopen={() => void openDialog()} onnew={() => void newDoc()} {dragging} />{/if}
   {:else}
     {@const st = tab.status}
     {#if st.state === 'opening'}
       <OpeningCard name={tab.name} elapsedMs={st.elapsedMs} stage={st.stage} oncancel={() => void store.close(tab.docId)} />
     {:else if st.state === 'failed'}
-      <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void store.close(tab.docId)} />
+      <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
         <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} />

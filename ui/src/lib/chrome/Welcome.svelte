@@ -1,6 +1,8 @@
 <script lang="ts">
-  // 처음 켰을 때의 화면 내용: 왼쪽 소개, 가운데 놓는 자리, 오른쪽 안내 석 장.
-  let { onopen, dragging = false }: { onopen?: () => void; dragging?: boolean } = $props();
+  // 처음 켰을 때의 화면 내용: 왼쪽 소개, 가운데 놓는 자리(문서 열기·새 문서), 오른쪽 안내 석 장.
+  import { NEW_DOC_TEXT } from './newDocText';
+
+  let { onopen, onnew, dragging = false }: { onopen?: () => void; onnew?: () => void; dragging?: boolean } = $props();
 </script>
 
 <div class="hero">
@@ -28,7 +30,10 @@
   </div>
   <h2>문서를 여기에 놓으세요</h2>
   <p>hwp, hwpx를 받은 모습 그대로 엽니다</p>
-  <button class="open" onclick={() => onopen?.()}>문서 열기</button>
+  <div class="acts">
+    <button class="open" onclick={() => onopen?.()}>문서 열기</button>
+    <button class="new" onclick={() => onnew?.()}>{NEW_DOC_TEXT.welcomeButton}</button>
+  </div>
 </div>
 
 <div class="stack">
@@ -82,15 +87,16 @@
   h2 { position: absolute; left: 0; right: 0; top: 440px; margin: 0; font-size: 25px; font-weight: 700; letter-spacing: -0.4px; }
   .drop p { position: absolute; left: 0; right: 0; top: 489px; margin: 0; font-size: 14px; color: var(--sub); }
   :global([data-theme='aurora']) .drop p { color: rgba(255, 255, 255, 0.82); }
-  .open {
+  .acts { position: absolute; left: 0; right: 0; top: 532px; display: flex; justify-content: center; gap: 10px; }
+  .open, .new {
     all: unset; box-sizing: border-box;
-    position: absolute; left: 50%; top: 532px; margin-left: -46px;
     width: 93px; height: 38px; border-radius: 14px;
     display: grid; place-items: center;
-    background: var(--grad); color: var(--on-grad);
     font-size: 14px; font-weight: 700; cursor: pointer;
   }
-  .open:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  .open { background: var(--grad); color: var(--on-grad); }
+  .new { background: var(--glass-pill); color: var(--text); box-shadow: inset 0 0 0 1px var(--keycap); }
+  .open:focus-visible, .new:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 
   .stack { position: absolute; right: 53px; top: 197px; width: 340px; z-index: 3; }
   .s.glass { position: absolute; left: 0; right: 0; border-radius: 22px; }

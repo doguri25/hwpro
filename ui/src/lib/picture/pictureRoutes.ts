@@ -93,6 +93,10 @@ export async function barCommand(
     format?: (name: string, arg: string) => Promise<boolean>;
     /** 표 명령 실행(T16이 잇는다). 이어지기 전에는 아직 없는 명령으로 알린다. */
     table?: (name: string, arg: string) => Promise<boolean>;
+    /** `/새문서`(App의 newDoc). 문서를 고치는 명령이 아니라 문서 상태와 무관하게 실행한다. */
+    newDoc?: (format: 'hwpx' | 'hwp') => Promise<void>;
+    /** `/열기`(App의 openDialog). */
+    open?: () => Promise<void>;
   },
 ): Promise<boolean> {
   const c = parseCommand(text);
@@ -101,6 +105,12 @@ export async function barCommand(
     if (deps.table) return deps.table(c.name, c.arg);
     deps.say(unknownCommandText(c.name));
     return false;
+  }
+  if (c.kind === 'newDoc' || c.kind === 'open') {
+    if (c.kind === 'newDoc' ? !deps.newDoc : !deps.open) return false;
+    if (c.kind === 'newDoc') await deps.newDoc?.(c.format);
+    else await deps.open?.();
+    return true;
   }
   if (c.kind === 'unknown') {
     if (c.name !== '') deps.say(unknownCommandText(c.name));

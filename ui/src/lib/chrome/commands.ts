@@ -2,9 +2,12 @@
 import { isFormatCmdName } from '../format/formatCmds';
 import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
 import type { CommandItem } from './commandList';
+import { NEW_DOC_TEXT } from './newDocText';
 
 export type BarCommand =
   | { kind: 'picture' }
+  | { kind: 'newDoc'; format: 'hwpx' | 'hwp' }
+  | { kind: 'open' }
   | { kind: 'format'; name: string; arg: string }
   | { kind: 'table'; name: string; arg: string }
   | { kind: 'unknown'; name: string };
@@ -15,6 +18,15 @@ export function parseCommand(text: string): BarCommand {
   const m = /^(\S*)\s*([\s\S]*)$/.exec(t);
   const name = m?.[1] ?? '';
   if (name === '그림') return { kind: 'picture' };
+  const rest = (m?.[2] ?? '').trim();
+  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`만 받는다. 열기는 인자를 받지 않는다.
+  if (name === '새문서') {
+    const f = rest.toLowerCase();
+    if (f === '' || f === 'hwpx') return { kind: 'newDoc', format: 'hwpx' };
+    if (f === 'hwp') return { kind: 'newDoc', format: 'hwp' };
+    return { kind: 'unknown', name: t };
+  }
+  if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
   if (isFormatCmdName(name)) return { kind: 'format', name, arg: (m?.[2] ?? '').trim() };
   if (isTableCmdName(name)) return { kind: 'table', name, arg: (m?.[2] ?? '').trim() };
   return { kind: 'unknown', name };
@@ -27,4 +39,13 @@ export function tableCommandItems(group?: TableGroup): CommandItem[] {
     name: d.name,
     hint: d.guide,
   }));
+}
+
+/** 명령 목록의 문서 줄(`/새문서`·`/열기`). 문서를 고치는 명령이 아니라서 잠긴 문서·보기 전용·칸 선택 중에도 켜져 있다. 맥은 `Cmd+N`·`Cmd+O`(M3d 모양 명령의 표기와 같다). */
+export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
+  const mac = opts.mac ?? false;
+  return [
+    { id: 'newDoc', name: '새문서', hint: NEW_DOC_TEXT.commandHint, keys: mac ? 'Cmd+N' : 'Ctrl+N' },
+    { id: 'open', name: '열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
+  ];
 }

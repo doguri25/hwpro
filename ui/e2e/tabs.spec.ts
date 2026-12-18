@@ -69,7 +69,9 @@ test('ctrl+1 and ctrl+2 pick tabs by number, plus button is present', async ({ p
   await page.keyboard.press('Control+2');
   await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(pageGlyph(page)).toHaveText('1/1');
-  await expect(page.getByRole('button', { name: '문서 열기' }).first()).toBeVisible();
+  // '+' 알약은 새 문서(M3f). 문서 열기는 Ctrl/Cmd+O·끌어다 놓기·첫 화면 `문서 열기`로 한다(이 장면은 ?open=으로 연다).
+  await expect(page.getByRole('button', { name: '새 문서', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '문서 열기', exact: true })).toHaveCount(0);
 });
 
 test('closing with the pill x button removes the tab', async ({ page, theme }) => {

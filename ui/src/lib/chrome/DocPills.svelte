@@ -9,7 +9,7 @@
     /** 마우스를 올렸을 때 뜨는 카드의 둘째 줄. */
     detail?: string;
     /** 있으면 상태 글이 단추가 되어 눌렀을 때 저장 카드가 열린다(지금 문서만 쓴다). */
-    save?: { title: string; detail: string | null; canRevert: boolean; canSaveAs: boolean; attention: boolean };
+    save?: { title: string; detail: string | null; canRevert: boolean; canSaveAs: boolean; attention: boolean; saveLabel?: string };
   }
 </script>
 
@@ -17,8 +17,9 @@
   import { tick } from 'svelte';
   import SaveCard from './SaveCard.svelte';
   import CloseCard from './CloseCard.svelte';
+  import { NEW_DOC_TEXT } from './newDocText';
 
-  // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새로 만들기를 알린다.
+  // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새 문서 만들기('+')를 알린다.
   
   let {
     docs,
@@ -46,10 +47,13 @@
     hint?: string;
     /** 촬영·시험용: 이 문서의 미리 보기 카드를 늘 띄운다. */
     previewId?: string;
-    /** 문서가 하나여도 "+"를 보인다(문서를 더 열 길이 이것뿐일 때). */
+    /** 문서가 하나여도 "+"(새 문서)를 보인다. */
     alwaysNew?: boolean;
-    /** 닫기 확인 카드를 그 알약 아래에 연다(저장되지 않은 고침이 있는 탭을 닫으려 할 때). */
-    closeAsk?: { id: string; title: string; detail: string; canSaveAs: boolean } | null;
+    /**
+     * 닫기 확인 카드를 그 알약 아래에 연다(저장되지 않은 고침이 있는 탭을 닫으려 할 때).
+     * 단추 글이 없으면 지금 글(`다른 곳에 저장`·`저장하지 않고 닫기`). 이름 없는 새 문서는 `이름 정하기`·`버리기`.
+     */
+    closeAsk?: { id: string; title: string; detail: string; canSaveAs: boolean; saveLabel?: string; discardLabel?: string } | null;
     onclosesaveas?: (id: string) => void | Promise<void>;
     onclosediscard?: (id: string) => void;
     onclosecancel?: (id: string) => void;
@@ -142,6 +146,8 @@
           title={closeAsk.title}
           detail={closeAsk.detail}
           canSaveAs={closeAsk.canSaveAs && !!onclosesaveas}
+          saveLabel={closeAsk.saveLabel}
+          discardLabel={closeAsk.discardLabel}
           onsaveas={() => onclosesaveas?.(d.id)}
           ondiscard={() => onclosediscard?.(d.id)}
           oncancel={() => cancelClose(d.id)}
@@ -154,6 +160,7 @@
           attention={d.save.attention}
           canRevert={d.save.canRevert && !!onrevert}
           canSaveAs={d.save.canSaveAs && !!onsaveas}
+          saveLabel={d.save.saveLabel}
           anchor={statusBtn}
           onrevert={() => onrevert?.(d.id)}
           onsaveas={() => onsaveas?.(d.id)}
@@ -170,7 +177,7 @@
       {/if}
       </div>
     {/each}
-    {#if docs.length > 1 || alwaysNew}<button class="pill glass plus" aria-label="문서 열기" onclick={() => onnew?.()}>
+    {#if docs.length > 1 || alwaysNew}<button class="pill glass plus" aria-label={NEW_DOC_TEXT.pillAria} onclick={() => onnew?.()}>
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
     </button>{/if}
   </div>

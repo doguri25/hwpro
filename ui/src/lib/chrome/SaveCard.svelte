@@ -10,6 +10,7 @@
     attention = false,
     canRevert,
     canSaveAs,
+    saveLabel = '다른 곳에 저장',
     anchor,
     onrevert,
     onsaveas,
@@ -21,6 +22,8 @@
     attention?: boolean;
     canRevert: boolean;
     canSaveAs: boolean;
+    /** 저장 단추 글(없으면 지금 글). 이름 없는 새 문서는 `이름 정하기`. */
+    saveLabel?: string;
     /** 이 카드를 연 상태 단추. 이것을 누르는 것은 "바깥"이 아니다(단추가 스스로 여닫는다). */
     anchor?: HTMLElement | null;
     onrevert?: () => void | Promise<void>;
@@ -78,7 +81,7 @@
     </div>
   {:else if canRevert || canSaveAs}
     <div class="btns">
-      {#if canSaveAs}<button class="ok" disabled={busy} onclick={() => void run(onsaveas)}>다른 곳에 저장</button>{/if}
+      {#if canSaveAs}<button class="ok" disabled={busy} onclick={() => void run(onsaveas)}>{saveLabel}</button>{/if}
       {#if canRevert}<button class="no" disabled={busy} onclick={() => void ask()}>받은 원본으로 되돌리기</button>{/if}
     </div>
   {/if}
