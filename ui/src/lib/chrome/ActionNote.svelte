@@ -8,6 +8,7 @@
     action,
     onaction,
     ondone,
+    onfocusreturn,
     ms = 8000,
     above = false,
   }: {
@@ -18,6 +19,8 @@
     onaction: () => void;
     /** 사라졌다(단추·시간). */
     ondone?: () => void;
+    /** 사라질 때 초점이 이 알림 안에 있었다: 초점을 돌려줄 곳(편집 면)을 부르는 쪽이 정한다. */
+    onfocusreturn?: () => void;
     /** 스스로 사라지기까지(ms). */
     ms?: number;
     /** 입력 막대가 보이는 화면: 막대를 가리지 않게 위로 올린다(글 알림과 같다). */
@@ -25,11 +28,29 @@
   } = $props();
 
   let shown = $state(true);
+  let box = $state<HTMLElement>();
+  let btn = $state<HTMLButtonElement>();
+
+  /** 키보드로 단추에 닿게 한다(편집 면에서 Shift+Tab 길). 단추가 있으면 true. */
+  export function focus(): boolean {
+    if (!shown || !btn) return false;
+    btn.focus();
+    return true;
+  }
 
   function finish() {
     if (!shown) return;
+    // 초점이 알림 안에 있으면 사라지며 문서 밖으로 떨어지지 않게 돌려준다.
+    const had = !!box && box.contains(document.activeElement);
     shown = false;
     ondone?.();
+    if (had) onfocusreturn?.();
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    e.preventDefault();
+    finish();
   }
 
   function press() {
@@ -45,9 +66,9 @@
 </script>
 
 {#if shown}
-  <div class="anote glass card" class:above role="status" aria-live="polite" data-testid="action-note">
+  <div bind:this={box} class="anote glass card" class:above role="status" aria-live="polite" data-testid="action-note">
     <span class="text">{text}</span>
-    <button type="button" onclick={press}>{action}</button>
+    <button bind:this={btn} type="button" onclick={press} {onkeydown}>{action}</button>
   </div>
 {/if}
 

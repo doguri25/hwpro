@@ -1,0 +1,113 @@
+//! 견주기의 문단 글(M3g T6, 계획서 "견주는 글"). 구역마다 최상위 문단 하나가 한 줄이다: 그 문단 글 뒤에
+//! 그 문단 표 칸 문단 글들을 `preserve::text_walk`와 같은 차례(칸 안 표는 재귀)로 `\u{1F}`를 앞에 붙여 잇는다.
+//! 칸 문단은 따로 줄이 없다(표 칸을 고치면 표가 든 문단이 바뀐다).
+//!
+//! - 글 안의 `\u{1E}`·`\u{1F}`는 `\u{FFFD}`로 바꾼다. 그래서 글 줄은 구역 경계 줄(`\u{1E}` 하나)이나 칸 구분과
+//!   같아질 수 없다(지난 모습 바이트는 믿지 않는 입력이다).
+//! - 그림·글상자·머리말 같은 다른 개체의 글은 넣지 않는다(문단 글에 없는 개체는 견주지 못한다 — 알려진 한계).
+
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+
+use super::DocEngine;
+
+/// 칸 글 구분.
+pub(crate) const CELL_SEP: char = '\u{1F}';
+/// 구역 경계 줄의 글자(`history::diff::SECTION_BREAK`).
+pub(crate) const SECTION_SEP: char = '\u{1E}';
+
+/// 최상위 문단 한 줄과 자리.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParaRow {
+    pub section: u32,
+    pub para: u32,
+    /// 최상위 문단 자기 글의 길이(유니코드 스칼라 수 = 문단 끝 `TextPos.offset`).
+    pub own_len: u32,
+    pub text: String,
+}
+
+impl DocEngine {
+    /// 구역·최상위 문단마다 (구역, 문단, 견주는 글). 문서 차례.
+    pub fn para_texts(&self) -> Vec<(u32, u32, String)> {
+        self.para_rows().into_iter().map(|r| (r.section, r.para, r.text)).collect()
+    }
+
+    /// `para_texts`와 같고 문단 자기 글 길이도 준다(견주기 자리 재기).
+    pub(crate) fn para_rows(&self) -> Vec<ParaRow> {
+        let mut out = Vec::new();
+        for (si, section) in self.core.document().sections.iter().enumerate() {
+            for (pi, para) in section.paragraphs.iter().enumerate() {
+                let mut text = String::with_capacity(para.text.len());
+                push_clean(&mut text, &para.text);
+                fold_cells(para, &mut text);
+                out.push(ParaRow {
+                    section: u32::try_from(si).unwrap_or(u32::MAX),
+                    para: u32::try_from(pi).unwrap_or(u32::MAX),
+                    own_len: u32::try_from(para.text.chars().count()).unwrap_or(u32::MAX),
+                    text,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// 문단의 표 칸 문단 글을 `text_walk` 차례로 잇는다(칸 안 표는 재귀).
+fn fold_cells(para: &Paragraph, out: &mut String) {
+    for control in &para.controls {
+        if let Control::Table(table) = control {
+            for cell in &table.cells {
+                for p in &cell.paragraphs {
+                    out.push(CELL_SEP);
+                    push_clean(out, &p.text);
+                    fold_cells(p, out);
+                }
+            }
+        }
+    }
+}
+
+/// 구분 글자를 바꿔 넣는다.
+fn push_clean(out: &mut String, text: &str) {
+    out.extend(text.chars().map(|c| if c == CELL_SEP || c == SECTION_SEP { '\u{FFFD}' } else { c }));
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use super::*;
+    use crate::testkit::{hwp_fixture, long_table_fixture, LONG_TABLE_ROWS};
+
+    #[test]
+    fn table_cells_fold_into_their_paragraph() {
+        let e = DocEngine::open(&long_table_fixture(false)).unwrap();
+        let rows = e.para_texts();
+        // 최상위 문단 셋뿐: 칸 문단은 따로 줄이 없다.
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!((rows[0].0, rows[0].1, rows[0].2.as_str()), (0, 0, "표 앞 문단"));
+        assert_eq!((rows[2].0, rows[2].1, rows[2].2.as_str()), (0, 2, "표 뒤 문단"));
+        let (s, p, text) = &rows[1];
+        assert_eq!((*s, *p), (0, 1));
+        let cells: Vec<&str> = text.split(CELL_SEP).skip(1).collect();
+        assert_eq!(cells.len(), usize::from(LONG_TABLE_ROWS) * 2);
+        assert_eq!(&cells[..3], &["행1-1", "행1-2", "행2-1"]);
+        let rows2 = e.para_rows();
+        assert_eq!(rows2[0].own_len, 6, "표 앞 문단");
+    }
+
+    #[test]
+    fn plain_paragraphs_are_one_row_each() {
+        let e = DocEngine::open(&hwp_fixture(2)).unwrap();
+        let rows = e.para_texts();
+        assert_eq!(rows.len(), 20);
+        assert_eq!(rows[0].2, "빛글 시험 1-1");
+        assert_eq!(rows[19].2, "빛글 시험 2-10");
+        assert!(rows.iter().all(|r| r.0 == 0));
+    }
+
+    #[test]
+    fn separators_in_text_are_replaced() {
+        let mut s = String::new();
+        push_clean(&mut s, "가\u{1E}나\u{1F}다");
+        assert_eq!(s, "가\u{FFFD}나\u{FFFD}다");
+    }
+}

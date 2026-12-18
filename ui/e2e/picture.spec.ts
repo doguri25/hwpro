@@ -13,11 +13,11 @@ import {
   editBox,
   expect,
   glyphBox,
+  glyphCount,
   inspectFile,
   notice,
   openForEdit,
   pasteFiles,
-  paperSvg,
   picCenter,
   pagePoint,
   pillState,
@@ -294,7 +294,7 @@ for (const ext of ['hwp', 'hwpx']) {
     const s = await setup(page, request, theme, ext, 'pic-pages');
     expect(await docPageCount(request, s.docId)).toBe(1);
     // 마지막 줄("채움 n")의 글자 '채'에 키 큰 그림을 놓는다. 쪽이 가득 찬 문서라 쪽이 는다.
-    const n = await paperSvg(page).evaluate((svg) => [...svg.querySelectorAll('text')].filter((t) => t.textContent === '채').length);
+    const n = await glyphCount(page, '채');
     const g = await glyphBox(page, '채', { nth: n - 1 });
     await dropFiles(page, [png(100, 300, 'tall.png')], { x: g.x + g.w / 2, y: g.y + g.h / 2 });
     await expect.poll(async () => docPageCount(request, s.docId)).toBe(2);

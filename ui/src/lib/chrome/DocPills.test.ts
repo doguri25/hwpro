@@ -91,4 +91,36 @@ describe('DocPills 새 문서', () => {
     expect(texts).toContain('이름 정하기');
     expect(texts).not.toContain('다른 곳에 저장');
   });
+
+  test('받은 원본으로 되돌리기가 막혀도(RESTORE_BLOCKED) 단추 뒤 닫힌 저장 카드를 openCard로 다시 연다', async () => {
+    const docs = [
+      { id: 'a', name: '가.hwpx', status: '문제', save: { title: '저장할 수 없음', detail: null, canRevert: true, canSaveAs: true, attention: true } },
+    ];
+    const target = document.createElement('div');
+    document.body.append(target);
+    let pills: { openCard(id: string): void } | undefined;
+    const comp = mount(DocPills, {
+      target,
+      props: {
+        docs,
+        currentId: 'a',
+        onsaveas: () => {},
+        // App.revertOriginal과 같은 모양: 던지지 않고 알린 뒤 카드가 닫힌 다음에 연다.
+        onrevert: () => {
+          setTimeout(() => pills?.openCard('a'), 0);
+        },
+      },
+    });
+    pills = comp as unknown as { openCard(id: string): void };
+    cleanup.push(() => void unmount(comp));
+    flushSync();
+    (target.querySelector('button.state') as HTMLButtonElement).click();
+    flushSync();
+    button(target, '받은 원본으로 되돌리기')!.click();
+    flushSync();
+    button(target, '되돌리기')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    flushSync();
+    expect(target.querySelector('.savecard')).not.toBeNull();
+  });
 });

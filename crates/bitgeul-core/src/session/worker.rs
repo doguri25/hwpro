@@ -28,7 +28,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, DocTables, FindResult, FormatState, HistorySource, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
+    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
     Selection, TextPos,
 };
 
@@ -69,6 +69,8 @@ pub(crate) enum Job {
     Catalog(Reply<DocCatalog>),
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
+    /// 지난 모습의 견주는 줄과 지금 문서를 견준다(M3g). 문서를 바꾸지 않는다. 답의 `version`은 부른 쪽이 채운다.
+    HistoryDiff { past: Arc<Vec<String>>, reply: Reply<HistoryDiff> },
     /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
     ExportForSave { ticket: SaveTicket, dest: Dest, force: bool, reply: Option<SaveReply> },
     /// 마지막 작업. `save`면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다.
@@ -119,6 +121,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::FindRects { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::HistoryDiff { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::FormatState { reply, .. } => {
@@ -512,6 +517,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     r.doc_id = id.to_string();
                     r
                 })
+            }),
+            Job::HistoryDiff { past, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let mut d = crate::history::diff::diff_engine(e, &past);
+                d.doc_id = id.to_string();
+                Ok(d)
             }),
             Job::Pictures { pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.pictures(&pages).map(|mut r| {

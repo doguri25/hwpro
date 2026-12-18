@@ -198,9 +198,28 @@ describe('FakeBackend 편집 모형', () => {
     expect((await fake.docStatus(id)).status).toMatchObject({
       save: { state: 'problem', reason: 'READ_ONLY' }, originalKept: true,
     });
+    // 저장할 수 없는 상태(problem)에서는 받은 원본으로 되돌리기도 막힌다(지난 모습으로 돌아가기와 같은 규칙).
+    await expect(fake.docRevertOriginal(id)).rejects.toMatchObject({ code: 'RESTORE_BLOCKED' });
+    expect(fake.textOf(id)).toEqual(['x안녕', '세상']);
+    fake.setSaveState(id, { state: 'pending' });
     const back = await fake.docRevertOriginal(id);
     expect(back.docId).toBe(id);
     expect(fake.textOf(id)).toEqual(['안녕', '세상']);
+  });
+
+  test('docRevertOriginal은 historyRestore와 같은 거절 규칙: NO_ORIGINAL이 먼저, 막히면 아무것도 바꾸지 않는다', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    fake.setSaveState(id, { state: 'needsLocation', reason: 'NO_LOCATION' });
+    // 보관된 원본이 없으면 NO_ORIGINAL이 앞선다.
+    await expect(fake.docRevertOriginal(id)).rejects.toMatchObject({ code: 'NO_ORIGINAL' });
+    fake.setOriginalKept(id, true);
+    const listed = (await fake.historyList(id)).entries.map((x) => x.version);
+    await expect(fake.docRevertOriginal(id)).rejects.toMatchObject({ code: 'RESTORE_BLOCKED' });
+    fake.setSaveState(id, { state: 'problem', reason: 'CHANGED_ON_DISK' });
+    await expect(fake.docRevertOriginal(id)).rejects.toMatchObject({ code: 'RESTORE_BLOCKED' });
+    expect(fake.textOf(id)).toEqual(['가나']);
+    expect((await fake.historyList(id)).entries.map((x) => x.version)).toEqual(listed);
   });
 
   test('calls record names in start order', async () => {

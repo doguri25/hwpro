@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::config::CoreConfig;
 use crate::protocol::{
     CatalogArgs, CmdError, ComposeArgs, DocArgs, DocDiscardArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
-    HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
+    HistoryArgs, HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
 use crate::session::{default_config, DocManager};
@@ -207,6 +207,10 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         "history_page_svg" => {
             let a: HistoryPageArgs = parse(args)?;
             json(&core.docs.history_page_svg(&a.doc_id, a.version, a.page).map_err(CmdError::new)?)
+        }
+        "history_diff" => {
+            let a: HistoryArgs = parse(args)?;
+            json(&core.docs.history_diff(&a.doc_id, a.version).map_err(CmdError::new)?)
         }
         "history_close" => {
             let a: DocArgs = parse(args)?;

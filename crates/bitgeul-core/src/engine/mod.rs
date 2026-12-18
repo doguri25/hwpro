@@ -19,6 +19,7 @@ pub(crate) mod format;
 pub mod history;
 pub mod journal;
 pub mod pages;
+pub(crate) mod para_text;
 pub(crate) mod picture;
 pub(crate) mod place;
 pub mod picture_store;

@@ -9,6 +9,7 @@ import {
   cmd,
   editBox,
   expect,
+  glyphBox,
   inspectFile,
   notice,
   openDocs,
@@ -78,11 +79,11 @@ test('shift+right three times then X replaces the selection', async ({ page, req
 
 test('drag selects and typing replaces it', async ({ page, request, theme }) => {
   const path = await openFour(page, request, theme, 'drag');
-  const box = async (ch: string) =>
-    paperSvg(page).evaluate((svg, c) => {
-      const r = [...svg.querySelectorAll('text')].find((t) => t.textContent === c)!.getBoundingClientRect();
-      return { x: r.left, y: r.top + r.height / 2, w: r.width };
-    }, ch);
+  // 글자 네모는 매번 지금 붙어 있는 쪽 그림에서 읽는다(glyphBox: 옛 svg가 떨어졌어도 다시 찾는다).
+  const box = async (ch: string) => {
+    const r = await glyphBox(page, ch);
+    return { x: r.x, y: r.y + r.h / 2, w: r.w };
+  };
   const a = await box('빛');
   const b = await box('험');
   await page.mouse.move(a.x + 1, a.y);
@@ -194,10 +195,7 @@ test('click in a table cell and type', async ({ page, request, theme }) => {
 test('clicking the header gives no caret there and typing does not go into it', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'edit-header.hwp', 'header');
   await openForEdit(page, theme, path);
-  const head = await paperSvg(page).evaluate((svg) => {
-    const r = [...svg.querySelectorAll('text')].find((t) => t.textContent === '머')!.getBoundingClientRect();
-    return { top: r.top, bottom: r.bottom };
-  });
+  const head = await glyphBox(page, '머').then((r) => ({ top: r.y, bottom: r.y + r.h }));
   await clickGlyph(page, '머');
   await page.keyboard.type('Q');
   await expectPara(request, path, 0, 'Q본문 첫 문단');
@@ -205,10 +203,9 @@ test('clicking the header gives no caret there and typing does not go into it', 
   const caret = await page.locator('.overlay .caret').boundingBox();
   if (caret) expect(caret.y >= head.bottom || caret.y + caret.height <= head.top).toBe(true);
   // 종이에 그려진 Q는 본문 줄(머리말 줄 아래)에 있다.
-  const qTop = () =>
-    paperSvg(page).evaluate((svg) => [...svg.querySelectorAll('text')].find((t) => t.textContent === 'Q')?.getBoundingClientRect().top ?? null);
+  const qTop = () => glyphBox(page, 'Q').then((r) => r.y, () => null);
   await expect.poll(qTop).not.toBeNull();
-  expect(await qTop()).toBeGreaterThanOrEqual(head.bottom);
+  await expect.poll(async () => (await qTop()) ?? -1).toBeGreaterThanOrEqual(head.bottom);
   expect(await paperText(page)).toContain('머리말글');
 });
 

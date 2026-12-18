@@ -13,6 +13,7 @@ afterEach(() => {
 
 function setup(extra: Record<string, unknown> = {}) {
   const log: string[] = [];
+  let api: { focus(): boolean } | undefined;
   const target = document.createElement('div');
   document.body.append(target);
   const comp = mount(ActionNote, {
@@ -25,9 +26,10 @@ function setup(extra: Record<string, unknown> = {}) {
       ...extra,
     },
   });
+  api = comp as unknown as { focus(): boolean };
   flushSync();
   cleanup.push(() => void unmount(comp));
-  return { target, log };
+  return { target, log, focus: () => api!.focus() };
 }
 
 describe('ActionNote', () => {
@@ -63,5 +65,49 @@ describe('ActionNote', () => {
   test('단추는 누를 수 있고(pointer-events) 움직임은 reduced-motion에서 없다(소스)', () => {
     expect(source).toMatch(/pointer-events:\s*auto/);
     expect(source).toMatch(/prefers-reduced-motion:\s*reduce/);
+  });
+
+  test('focus()로 단추에 닿는다(편집 면에서 Shift+Tab 길). 사라진 뒤에는 false', () => {
+    const { target, focus } = setup();
+    expect(focus()).toBe(true);
+    expect(document.activeElement).toBe(target.querySelector('button'));
+    (target.querySelector('button') as HTMLButtonElement).click();
+    flushSync();
+    expect(focus()).toBe(false);
+  });
+
+  test('단추에 초점이 있을 때 Esc로 닫으면 초점을 돌려 달라고 알리고 onaction은 부르지 않는다', () => {
+    const log: string[] = [];
+    const { target, focus } = setup({ onfocusreturn: () => log.push('return') });
+    focus();
+    target.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    flushSync();
+    expect(target.querySelector('[role="status"]')).toBeNull();
+    expect(log).toEqual(['return']);
+  });
+
+  test('8초 뒤 사라질 때 초점이 안에 있으면 돌려 달라고 알리고, 밖에 있으면 알리지 않는다', () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = setup({ onfocusreturn: () => log.push('return') });
+    a.focus();
+    vi.advanceTimersByTime(8_000);
+    flushSync();
+    expect(log).toEqual(['return']);
+    const b = setup({ onfocusreturn: () => log.push('return2') });
+    (document.activeElement as HTMLElement | null)?.blur();
+    vi.advanceTimersByTime(8_000);
+    flushSync();
+    expect(b.target.querySelector('[role="status"]')).toBeNull();
+    expect(log).toEqual(['return']);
+  });
+
+  test('단추를 눌러 닫아도 초점을 돌려 달라고 알린다', () => {
+    const log: string[] = [];
+    const { target, focus } = setup({ onfocusreturn: () => log.push('return') });
+    focus();
+    target.querySelector('button')!.click();
+    flushSync();
+    expect(log).toEqual(['return']);
   });
 });
