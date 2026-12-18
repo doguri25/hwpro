@@ -13,6 +13,7 @@
 pub mod gate;
 pub(crate) mod preview;
 pub(crate) mod save;
+pub(crate) mod source;
 pub(crate) mod untitled;
 pub mod worker;
 
@@ -537,6 +538,7 @@ impl DocManager {
         let ext = match h.format {
             DocFormat::Hwp => "hwp",
             DocFormat::Hwpx => "hwpx",
+            DocFormat::Markdown => "md",
             DocFormat::Hwp3 | DocFormat::Hml => return Err(ErrorCode::NotEditable),
         };
         let target = save::save_as_target(path, ext).ok_or(ErrorCode::WriteFailed)?;
@@ -598,6 +600,10 @@ impl DocManager {
     /// 새 문서이거나 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 그 밖의 거절(`NotEditable`·
     /// `RestoreBlocked`)과 쓰기 실패(`WriteFailed`, 지금 파일을 다시 연다)는 돌아가기와 같다.
     pub fn revert_original(&self, id: &str) -> Result<DocSummary, ErrorCode> {
+        // 마크다운은 지난 모습을 남기지 않는다(G5): 되돌리기도 하지 않는다.
+        if self.handle(id, None)?.format == DocFormat::Markdown {
+            return Err(ErrorCode::NoOriginal);
+        }
         self.restore_inner(id, 0, HistorySource::Revert).map(|r| r.summary)
     }
 
@@ -610,6 +616,10 @@ impl DocManager {
     /// `HistoryUnreadable`. 쓰기에 실패하면 파일은 그대로이고 지금 파일로 다시 열고 `WriteFailed`.
     /// 파일 쓰기가 성공했으면 기록 줄을 못 남겨도 성공이다(`history_failed`만 선다).
     pub fn history_restore(&self, id: &str, version: u32) -> Result<HistoryRestored, ErrorCode> {
+        // 마크다운은 지난 모습이 없다(G5, 기록 목록이 빈 것과 같이 없는 모습).
+        if self.handle(id, None)?.format == DocFormat::Markdown {
+            return Err(ErrorCode::BadArgs);
+        }
         self.restore_inner(id, version, HistorySource::Restore)
     }
 
@@ -864,7 +874,8 @@ impl DocManager {
     fn history_target(&self, id: &str) -> Result<HistoryTarget, ErrorCode> {
         let h = self.handle(id, None)?;
         let g = h.save.lock();
-        if g.new_doc {
+        // 새 문서와 마크다운(G5)은 기록이 없다.
+        if g.new_doc || h.format == DocFormat::Markdown {
             return Ok(HistoryTarget { info: None, kept: false, now_sha: None });
         }
         Ok(HistoryTarget {

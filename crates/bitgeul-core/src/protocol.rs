@@ -14,6 +14,9 @@ pub enum DocFormat {
     Hwpx,
     Hwp3,
     Hml,
+    /// 마크다운(.md·.markdown, 첫 바퀴 C3). 확장자로 고르고 화면에는 `"md"`로 간다.
+    #[serde(rename = "md")]
+    Markdown,
 }
 
 /// 쪽 하나의 크기와 번호. 크기는 px@96dpi.

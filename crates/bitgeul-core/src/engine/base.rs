@@ -28,6 +28,6 @@ pub(crate) fn capture_r0(core: &mut DocumentCore, format: DocFormat) -> Result<V
         DocFormat::Hwpx => core
             .export_hwpx_native()
             .map_err(|e| EngineError::edit_failed(format!("R0' 만들기(hwpx): {e}"))),
-        DocFormat::Hwp3 | DocFormat::Hml => Err(EngineError::not_editable()),
+        DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown => Err(EngineError::not_editable()),
     }
 }

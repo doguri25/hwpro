@@ -37,6 +37,7 @@ use crate::history::{self, store::Appended, store::HistoryStore};
 use crate::preserve::{self, PreserveOptions};
 use crate::protocol::{ErrorCode, HistorySource, NewDocInfo, SaveReason, SaveState};
 
+use super::source::{SaveBody, SourceKind};
 use super::untitled::{self, Removal, UntitledSlot};
 use super::worker::{DocShared, Job};
 
@@ -378,7 +379,8 @@ pub(crate) type SaveReply = SyncSender<Result<(), SaveFail>>;
 /// 저장 스레드로 가는 일.
 pub(crate) struct SaveTask {
     pub ticket: SaveTicket,
-    pub snap: SaveSnapshot,
+    /// 한컴 문서는 `SaveSnapshot`, 마크다운은 문단 글 한 벌(`session::source`).
+    pub snap: SaveBody,
     pub dest: Dest,
     /// 내보내기 직전의 상태(다른 곳에 저장이 실패하면 되돌린다).
     pub prev_state: SaveState,
@@ -638,6 +640,7 @@ impl SaveCtx {
 /// 저장할 것이 있고 자리가 맞으면 내보내 저장 스레드로 넘긴다. 아니면 표를 닫고 답한다.
 pub(crate) fn export_job(
     ctx: &SaveCtx,
+    kind: &SourceKind,
     engine: &mut DocEngine,
     ticket: SaveTicket,
     dest: Dest,
@@ -691,7 +694,7 @@ pub(crate) fn export_job(
             return;
         }
     }
-    let snap = match catch_unwind(AssertUnwindSafe(|| engine.export_for_save())) {
+    let snap = match catch_unwind(AssertUnwindSafe(|| super::source::export(kind, engine))) {
         Ok(Ok(snap)) => snap,
         Ok(Err(e)) => {
             eprintln!("빛글: 저장 내보내기 실패: {:?} ({})", e.code, e.detail);
@@ -745,7 +748,10 @@ fn save_loop(ctx: &SaveCtx, rx: Receiver<SaveTask>) {
         // 병합·검증은 안에서 패닉을 잡는다. 그 밖의 패닉도 이 스레드를 죽이지 않게 한 번 더 감싼다.
         let SaveTask { ticket, snap, dest, prev_state, reply, sources } = task;
         let doc = ticket.doc().clone();
-        let outcome = catch_unwind(AssertUnwindSafe(|| save_one(ctx, &doc, &snap, &dest, &sources)))
+        let outcome = catch_unwind(AssertUnwindSafe(|| match &snap {
+            SaveBody::Hancom(snap) => save_one(ctx, &doc, snap, &dest, &sources),
+            SaveBody::Markdown(snap) => super::source::save_markdown(ctx, &doc, snap, &dest),
+        }))
             .unwrap_or_else(|_| {
                 eprintln!("빛글: 저장 중 패닉");
                 SaveOutcome::Problem(SaveReason::WriteFailed)
@@ -802,7 +808,8 @@ fn apply_outcome(
             };
             // 새 문서는 받은 원본이 없다(보관하지 않았다).
             if !g.new_doc {
-                if !g.original_kept && reread.is_none() {
+                // 지난 모습을 남기지 않는 형식(마크다운, `history: None`)은 0번 모습도 세지 않는다.
+                if !g.original_kept && reread.is_none() && history.is_some() {
                     // 이번에 받은 원본을 처음 보관했다: 0번 모습이 생겼다.
                     g.history_count = g.history_count.saturating_add(1);
                 }

@@ -1,7 +1,9 @@
 //! 마크다운(.md·.markdown). rhwp가 다루지 않으므로 핵심부의 작은 모듈이 맡는다.
 //! 원칙은 "고치지 않은 곳은 받은 바이트 그대로"다(기술문서 "마크다운 처리").
-//! 첫 바퀴 C1은 원문 지도(`map`)까지다. 저장·문서 짓기는 다른 과제가 잇는다.
+//! 첫 바퀴: 원문 지도(`map`, C1), 고친 조각만 바꿔 끼우는 쓰기와 검증(`write`, C3). 세션 연결은 `session::source`.
 
 pub mod map;
+pub mod write;
 
 pub use map::{Block, Eol, Frag, FragKind, SourceMap, Span, MAX_MD_BYTES};
+pub use write::{escape, verify, write, MdEdits, VerifyFail};

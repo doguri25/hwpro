@@ -33,6 +33,7 @@ use crate::protocol::{
 };
 
 use super::gate::OpenGate;
+use super::source::SourceKind;
 use super::save::{export_job, Dest, SaveCtx, SaveDoc, SaveFail, SaveReply, SaveTicket, CLOSE_WAIT};
 
 /// 작업 스레드 스택(64MiB). rhwp는 표 안 표 같은 깊은 구조를 재귀로 연다. 가상 주소만 잡고 실제로는 쓴 만큼만 든다.
@@ -194,9 +195,10 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
-    fn ready(engine: &DocEngine) -> Phase {
+    fn ready(engine: &DocEngine, side: &SaveSide) -> Phase {
         Phase::Ready {
-            format: engine.format(),
+            // 마크다운 문서의 엔진은 지은 hwpx다. 화면에는 원문 형식을 보인다(`session::source`).
+            format: side.kind().format().unwrap_or_else(|| engine.format()),
             pages: engine.pages().to_vec(),
             revision: engine.revision(),
             editable: engine.editability(),
@@ -309,6 +311,14 @@ pub(crate) struct WorkerSpec {
 struct SaveSide<'a> {
     doc: &'a Arc<SaveDoc>,
     ctx: &'a SaveCtx,
+    /// 열린 문서의 원문 형식(열 때 한 번 적는다).
+    src: std::cell::OnceCell<SourceKind>,
+}
+
+impl SaveSide<'_> {
+    fn kind(&self) -> &SourceKind {
+        self.src.get().unwrap_or(&super::source::HANCOM)
+    }
 }
 
 pub(crate) fn spawn(spec: WorkerSpec) -> std::io::Result<JoinHandle<()>> {
@@ -327,7 +337,7 @@ fn run(spec: WorkerSpec) {
             eprintln!("빛글: 문서 {id}: 닫는 중인 같은 파일의 저장을 기다리다 시간이 다 됨");
         }
     }
-    let side = SaveSide { doc: &save, ctx: &ctx };
+    let side = SaveSide { doc: &save, ctx: &ctx, src: SourceKind::cell() };
     if let Some(engine) = open(&id, &name, source, &shared, &gate, hook.as_ref(), &side) {
         serve(&id, engine, &jobs, &shared, &side);
     }
@@ -363,6 +373,12 @@ fn open(
         return None;
     }
     shared.set(Phase::Opening(OpenStage::Reading));
+    // 형식 갈래는 rhwp의 형식 판별보다 앞에서 이름(확장자)으로 고른다.
+    let markdown = super::source::wants_markdown(match &source {
+        Source::Path(path) => path.as_os_str(),
+        Source::Bytes(_) => std::ffi::OsStr::new(name),
+        Source::Blank(_) => std::ffi::OsStr::new(""),
+    });
     let result = catch_unwind(AssertUnwindSafe(|| {
         let (bytes, sha) = match source {
             Source::Path(path) => {
@@ -401,26 +417,28 @@ fn open(
         if shared.is_closed() {
             return Err(OpenFail::Cancelled);
         }
-        // 원본 바이트는 엔진이 들고 있는다(저장의 보존 병합·보관함). 읽은 Vec은 여기서 놓는다.
-        let owned: Arc<[u8]> = Arc::from(bytes);
-        DocEngine::open_owned(owned).map(|e| (e, sha)).map_err(OpenFail::Error)
+        // 원본 바이트는 엔진(한컴)이나 원문 지도(마크다운)가 들고 있는다. 읽은 Vec은 여기서 놓는다.
+        super::source::open(markdown, bytes).map(|(e, kind)| (e, kind, sha)).map_err(OpenFail::Error)
     }));
     // 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
     drop(permit);
 
     match result {
-        Ok(Ok((engine, _))) if shared.is_closed() => {
+        Ok(Ok((engine, _, _))) if shared.is_closed() => {
             // 여는 중에 닫혔다: 결과를 버린다(정할 것 C1).
             drop_quietly(engine);
             None
         }
-        Ok(Ok((engine, sha))) => {
+        Ok(Ok((engine, kind, sha))) => {
+            let _ = side.src.set(kind);
             // 보관함에 이 문서의 받은 원본이 있는지. 첫 `Ready` 요약에 바로 보이게 먼저 적는다.
             // 새 문서(M3f)는 받은 원본이 없다: 보관함을 보지 않는다.
             let new_doc = side.doc.lock().new_doc;
             let archived = (!new_doc).then(|| side.ctx.archive_info(sha));
             // 기록 부채에 놓일 모습 수(M3g). 세션 잠금 밖에서 문서 번호 잠금 아래 읽는다. 새 문서는 0.
-            let history_count = archived.as_ref().map_or(0, |(info, kept)| {
+            // 마크다운은 지난 모습을 남기지 않는다(받은 원본 보관만, G5).
+            let text_source = side.kind().format().is_some();
+            let history_count = archived.as_ref().filter(|_| !text_source).map_or(0, |(info, kept)| {
                 let _g = history::doc_guard(&info.id);
                 side.ctx.history.count(&info.id, *kept)
             });
@@ -439,7 +457,7 @@ fn open(
                 g.revision = revision;
                 g.saved_revision = revision;
             });
-            shared.set(Phase::ready(&engine));
+            shared.set(Phase::ready(&engine, side));
             Some(engine)
         }
         Ok(Err(OpenFail::Cancelled)) => None,
@@ -490,7 +508,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |e| Ok((e.render_svg(page)?, e.revision())))
             }
             Job::Edit { cmds, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.apply(&cmds, now()).map(|r| with_id(r, id));
+                // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
+                let r = super::source::check_edit(side.kind(), e, &cmds)
+                    .and_then(|()| e.apply(&cmds, now()))
+                    .map(|r| with_id(r, id));
                 // 찾아 바꾸기만 `ReplaceRange`를 보낸다. 그 밖의 편집은 직접 고침.
                 let source = if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceRange { .. })) {
                     HistorySource::Replace
@@ -514,7 +535,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 r
             }),
             Job::Compose { at, text, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.compose(&at, &text).map(|r| with_id(r, id));
+                let r = super::source::check_compose(side.kind(), e, &at, &text)
+                    .and_then(|()| e.compose(&at, &text))
+                    .map(|r| with_id(r, id));
                 note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
                 r
@@ -592,7 +615,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     }
                     true
                 } else {
-                    export_job(side.ctx, &mut engine, ticket, dest, reply);
+                    export_job(side.ctx, side.kind(), &mut engine, ticket, dest, reply);
                     false
                 }
             }
@@ -684,7 +707,7 @@ fn finish_save(id: &str, engine: &mut DocEngine, shared: &DocShared, side: &Save
     }
     let dirty = side.doc.lock().dirty();
     if dirty && engine.editability().editable {
-        export_job(side.ctx, engine, side.doc.ticket(), Dest::InPlace, None);
+        export_job(side.ctx, side.kind(), engine, side.doc.ticket(), Dest::InPlace, None);
     }
 }
 
@@ -694,7 +717,7 @@ fn finish_save(id: &str, engine: &mut DocEngine, shared: &DocShared, side: &Save
 /// 답을 보내기 **전에** 부른다: 답을 받은 쪽이 곧바로 `doc_status`·`doc_pages`를 물어도 새 값이 보인다.
 fn publish(shared: &DocShared, engine: &DocEngine, before: u64, side: &SaveSide) {
     if (engine.revision() != before || shared.editability_stale(engine)) && !shared.is_closed() {
-        shared.set(Phase::ready(engine));
+        shared.set(Phase::ready(engine, side));
     }
     let editable = engine.editability().editable;
     if side.doc.note_change(engine.revision(), engine.is_composing(), editable, side.ctx.now()) {
