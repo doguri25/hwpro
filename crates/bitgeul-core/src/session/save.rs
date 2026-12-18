@@ -31,8 +31,9 @@ use crate::config::CoreConfig;
 use crate::engine::{DocEngine, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, FileIdentity, StageError, WritePlace};
 use crate::preserve::{self, PreserveOptions};
-use crate::protocol::{ErrorCode, SaveReason, SaveState};
+use crate::protocol::{ErrorCode, NewDocInfo, SaveReason, SaveState};
 
+use super::untitled::UntitledSlot;
 use super::worker::{DocShared, Job};
 
 /// 보관함 쓰기(색인 읽고-고쳐-쓰기 포함)는 프로세스 안에서 한 번에 하나(같은 데이터 폴더를 쓰는 관리자가 여럿이어도).
@@ -91,6 +92,16 @@ pub(crate) struct SaveInner {
     pub closing: bool,
     /// 작업 스레드가 끝났고 남은 저장도 없다.
     pub finished: bool,
+    /// 이 앱에서 만든 새 문서(M3f): 받은 원본이 없다. 보관(`history/`)·`keep_original`·`note_saved`를 건너뛰고
+    /// `original_kept`는 늘 false다.
+    pub new_doc: bool,
+    /// 이름을 정하지 않은 새 문서의 자리. `Some`이면 저장 자리 판정(`check_place`)을 건너뛰고, 아직 `location`이
+    /// 없으면(처음 저장 전) 이 경로에 새 파일로 쓴다(그 자리에 무엇이 있으면 덮어쓰지 않는다).
+    pub untitled: Option<UntitledSlot>,
+    /// `doc_new`로 만들었다(되살린 문서는 false).
+    pub born_blank: bool,
+    /// 일지에 손댄 곳이 있다(작업 스레드가 편집 뒤 `journal.is_touched()`로 적는다). 새 문서만 적는다.
+    pub touched: bool,
     #[cfg(any(test, feature = "testkit"))]
     pub force_verify_failure: bool,
 }
@@ -98,6 +109,11 @@ pub(crate) struct SaveInner {
 impl SaveInner {
     pub(crate) fn dirty(&self) -> bool {
         self.revision != self.saved_revision
+    }
+
+    /// 요약에 보일 새 문서 표시. 받은 문서는 `None`.
+    pub(crate) fn new_doc_info(&self) -> Option<NewDocInfo> {
+        self.new_doc.then(|| NewDocInfo { untitled: self.untitled.is_some(), blank: self.born_blank && !self.touched })
     }
 
     /// 진행 중인 저장이 없을 때의 정직한 상태.
@@ -133,6 +149,10 @@ impl SaveDoc {
                 blocked_at: None,
                 closing: false,
                 finished: false,
+                new_doc: false,
+                untitled: None,
+                born_blank: false,
+                touched: false,
                 #[cfg(any(test, feature = "testkit"))]
                 force_verify_failure: false,
             }),
@@ -552,9 +572,9 @@ pub(crate) fn export_job(
         answer(&reply, Err(SaveFail::NotEditable));
         return;
     }
-    let (dirty, location) = {
+    let (dirty, location, untitled) = {
         let g = doc.lock();
-        (g.dirty(), g.location.clone())
+        (g.dirty(), g.location.clone(), g.untitled.is_some())
     };
     if let Dest::InPlace = dest {
         if !dirty {
@@ -563,6 +583,9 @@ pub(crate) fn export_job(
             return;
         }
         let place = match &location {
+            // 이름 없는 자리(M3f)는 앱 자료 폴더 안이다. 임시 폴더 규칙에 걸리지 않게 판정을 건너뛴다
+            // (자리가 맞는지는 `save_one`의 지문 확인이 그대로 본다).
+            _ if untitled => None,
             None => Some(SaveReason::NoLocation),
             Some(loc) => match fsio::check_place(&loc.canonical, &ctx.cfg.temp_roots) {
                 WritePlace::Ok => None,
@@ -654,16 +677,26 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
         (SaveOutcome::Saved { .. }, Dest::SaveAs { target, .. }) => {
             fsio::current_identity(target).map(|identity| Location { canonical: target.clone(), identity })
         }
-        (SaveOutcome::Saved { .. }, Dest::InPlace) => doc.location().and_then(|loc| {
-            fsio::current_identity(&loc.canonical).map(|identity| Location { canonical: loc.canonical, identity })
-        }),
+        (SaveOutcome::Saved { .. }, Dest::InPlace) => {
+            // 이름 없는 문서의 첫 저장이면 아직 자리가 없다: 막 만든 이름 없는 파일이 자리가 된다.
+            let canonical = {
+                let g = doc.lock();
+                g.location.as_ref().map(|loc| loc.canonical.clone()).or_else(|| g.untitled.as_ref().map(|u| u.path.clone()))
+            };
+            canonical.and_then(|canonical| {
+                fsio::current_identity(&canonical).map(|identity| Location { canonical, identity })
+            })
+        }
         _ => None,
     };
     let state = outcome.state();
     ticket.finish(|g| match outcome {
         SaveOutcome::Saved { stamp, revision } => {
             g.expect = Some(stamp);
-            g.original_kept = true;
+            // 새 문서는 받은 원본이 없다(보관하지 않았다).
+            if !g.new_doc {
+                g.original_kept = true;
+            }
             g.saved_revision = g.saved_revision.max(revision);
             g.blocked_at = None;
             if let Some(loc) = new_location {
@@ -691,9 +724,16 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
 /// 어느 단계에서 멈춰도 대상 파일은 그대로이고 임시 파일은 `Staged`가 버려지며 지워진다.
 fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> SaveOutcome {
     use SaveOutcome::{NeedsLocation, Problem};
-    let (location, expect, archive, kept) = {
+    let (location, expect, archive, kept, new_doc, untitled) = {
         let g = doc.lock();
-        (g.location.clone(), g.expect.clone(), g.archive.clone(), g.original_kept)
+        (
+            g.location.clone(),
+            g.expect.clone(),
+            g.archive.clone(),
+            g.original_kept,
+            g.new_doc,
+            g.untitled.as_ref().map(|u| u.path.clone()),
+        )
     };
     #[cfg(any(test, feature = "testkit"))]
     let force_fail = doc.lock().force_verify_failure;
@@ -706,7 +746,12 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
                 // 연 파일의 지문이 없다(읽은 뒤 바로 사라짐 등): 덮어쓰지 않는다.
                 None => return NeedsLocation(SaveReason::ChangedOnDisk),
             },
-            None => return NeedsLocation(SaveReason::NoLocation),
+            // 이름 없는 문서의 첫 저장: 이름 없는 파일을 새로 만든다. 지문이 없으니 아래에서 그 자리에
+            // 무엇이 있으면 덮어쓰지 않는다(ChangedOnDisk).
+            None => match untitled {
+                Some(path) => (path, expect),
+                None => return NeedsLocation(SaveReason::NoLocation),
+            },
         },
         Dest::SaveAs { target, expect } => (target.clone(), expect.clone()),
     };
@@ -759,11 +804,14 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
         }
         None => {}
     }
-    let info = archive.unwrap_or_else(|| ArchiveInfo {
-        id: archive_id(&snap.base.orig_sha256),
-        orig_sha: snap.base.orig_sha256,
+    // 새 문서(M3f)는 받은 원본이 없다: 보관·색인을 하지 않는다.
+    let info = (!new_doc).then(|| {
+        archive.unwrap_or_else(|| ArchiveInfo {
+            id: archive_id(&snap.base.orig_sha256),
+            orig_sha: snap.base.orig_sha256,
+        })
     });
-    if !kept {
+    if let (Some(info), false) = (&info, kept) {
         let _g = archive_guard();
         if let Err(code) = ctx.archive.keep_original(&info.id, &snap.base.orig) {
             eprintln!("빛글: 받은 원본 보관 실패: {code:?}");
@@ -776,14 +824,16 @@ fn save_one(ctx: &SaveCtx, doc: &SaveDoc, snap: &SaveSnapshot, dest: &Dest) -> S
         Err(CommitError::Missing) => return NeedsLocation(SaveReason::Missing),
         Err(CommitError::Io(_)) => return Problem(SaveReason::WriteFailed),
     };
-    {
-        let _g = archive_guard();
-        // 색인을 못 적어도 파일은 이미 바르게 바뀌었다. 다음에 열 때 원본을 못 찾을 수 있을 뿐이다.
-        if let Err(code) = ctx.archive.note_saved(&info.id, &info.orig_sha, &stamp.sha256, ctx.now()) {
-            eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
+    if let Some(info) = info {
+        {
+            let _g = archive_guard();
+            // 색인을 못 적어도 파일은 이미 바르게 바뀌었다. 다음에 열 때 원본을 못 찾을 수 있을 뿐이다.
+            if let Err(code) = ctx.archive.note_saved(&info.id, &info.orig_sha, &stamp.sha256, ctx.now()) {
+                eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
+            }
         }
+        doc.update(|g| g.archive = Some(info));
     }
-    doc.update(|g| g.archive = Some(info));
     SaveOutcome::Saved { stamp, revision: snap.revision }
 }
 

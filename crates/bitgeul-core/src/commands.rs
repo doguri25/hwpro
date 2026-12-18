@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::config::CoreConfig;
 use crate::protocol::{
-    CatalogArgs, CmdError, ComposeArgs, DocArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
+    CatalogArgs, CmdError, ComposeArgs, DocArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
     OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
@@ -172,6 +172,15 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: DocArgs = parse(args)?;
             core.docs.close(&a.doc_id).map_err(CmdError::new)?;
             Ok(Value::Null)
+        }
+        "doc_new" => {
+            let a: DocNewArgs = parse(args)?;
+            // 형식을 먼저 거른다(이름 없는 문서는 hwp·hwpx뿐).
+            let format = match a.format.unwrap_or(DocFormat::Hwpx) {
+                f @ (DocFormat::Hwp | DocFormat::Hwpx) => f,
+                _ => return Err(CmdError::new(ErrorCode::BadArgs)),
+            };
+            json(&core.docs.new_doc(format)?)
         }
         "doc_open_path" => {
             let a: OpenPathArgs = parse(args)?;

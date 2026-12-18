@@ -112,8 +112,8 @@ impl Entry {
             }
             Phase::Failed(code) => (None, DocStatus::Failed { error: CmdError::new(code) }),
         };
-        // 새 문서 표시는 M3f T2가 채운다.
-        DocSummary { doc_id: self.id.clone(), name: self.name.clone(), format, status, existing, new_doc: None }
+        let new_doc = self.save.lock().new_doc_info();
+        DocSummary { doc_id: self.id.clone(), name: self.name.clone(), format, status, existing, new_doc }
     }
 }
 
@@ -199,6 +199,51 @@ impl DocManager {
         let mut inner = self.lock();
         inner.reap();
         self.start(&mut inner, name.to_string(), None, Source::Bytes(bytes))
+    }
+
+    /// 새 문서를 만든다(M3f). 바로 돌아온다: 여는 중 요약(`새 문서 N`, `newDoc.untitled`·`blank`).
+    /// 빈 문서 바이트는 작업 스레드가 만들어 받은 원본처럼 연다. 이름 없는 파일은 처음 자동 저장할 때 생긴다.
+    /// hwp·hwpx 밖 형식은 `BAD_ARGS`, 이름 없는 폴더를 못 만들면 `WRITE_FAILED`.
+    pub fn new_doc(&self, format: DocFormat) -> Result<DocSummary, CmdError> {
+        if !matches!(format, DocFormat::Hwp | DocFormat::Hwpx) {
+            return Err(CmdError::new(ErrorCode::BadArgs));
+        }
+        // 폴더 만들기·목록 읽기는 잠금 밖에서. 경로는 정규화해 둔다(저장 자리·같은 파일 가리기가 정규화 경로를 쓴다).
+        let dir = untitled::ensure_dir(&self.ctx.cfg)?;
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        let on_disk: Vec<u32> = untitled::list(&self.ctx.cfg).into_iter().map(|(_, _, n, _)| n).collect();
+        let created_ms = self.ctx.now();
+
+        let mut inner = self.lock();
+        inner.reap();
+        inner.closing.retain(|d| !d.lock().finished);
+        // 열린 이름 없는 문서의 번호, 그리고 닫는 중이지만 아직 이름 없는 파일에 쓸 것이 남은 문서의 번호.
+        let open: Vec<u32> = inner
+            .docs
+            .iter()
+            .map(|e| &e.save)
+            .chain(inner.closing.iter())
+            .filter_map(|d| {
+                let g = d.lock();
+                let busy = !g.closing || g.dirty() || g.in_flight > 0;
+                g.untitled.as_ref().filter(|_| busy).map(|u| u.number)
+            })
+            .collect();
+        let number = untitled::next_number(&open, &on_disk);
+        let slot = untitled::UntitledSlot {
+            path: dir.join(untitled::file_name(created_ms, number, format)),
+            number,
+            created_ms,
+        };
+        let save = SaveDoc::new(None);
+        save.update(|g| {
+            g.new_doc = true;
+            g.untitled = Some(slot);
+            g.born_blank = true;
+            g.touched = false;
+        });
+        // 같은 잠금 안에서 등록한다(이 등록이 번호를 잡는다).
+        Ok(self.start_with(&mut inner, untitled::display_name(number), save, Source::Blank(format)))
     }
 
     /// 연 순서대로.
@@ -500,6 +545,10 @@ impl DocManager {
     /// 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 쓰기에 실패하면 지금 파일을 다시 열고 `WriteFailed`.
     pub fn revert_original(&self, id: &str) -> Result<DocSummary, ErrorCode> {
         let h = self.handle(id, None)?;
+        // 새 문서(M3f)는 받은 원본이 없다.
+        if h.save.lock().new_doc {
+            return Err(ErrorCode::NoOriginal);
+        }
         match self.save_now(id) {
             Ok(_) => {}
             Err(code @ (ErrorCode::UnknownDoc | ErrorCode::NotReady)) => return Err(code),
@@ -780,10 +829,14 @@ impl DocManager {
         location: Option<Location>,
         source: Source,
     ) -> DocSummary {
+        self.start_with(inner, name, SaveDoc::new(location), source)
+    }
+
+    /// `start`와 같고 저장 상태를 미리 만들어 받는다(새 문서 표시를 단 것).
+    fn start_with(&self, inner: &mut Inner, name: String, save: Arc<SaveDoc>, source: Source) -> DocSummary {
         inner.next_id += 1;
         let id = format!("d{}", inner.next_id);
         let shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
-        let save = SaveDoc::new(location);
         let (jobs, thread) = self.spawn_worker(inner, &id, &name, &shared, &save, source);
         let entry = Entry { id, name, started: Instant::now(), shared, save, jobs, thread };
         let summary = entry.summary(false);
@@ -808,7 +861,7 @@ impl DocManager {
                 .iter()
                 .find(|d| d.location().is_some_and(|loc| &loc.canonical == canonical))
                 .cloned(),
-            Source::Bytes(_) => None,
+            Source::Bytes(_) | Source::Blank(_) => None,
         };
         let (tx, rx) = channel();
         let spec = WorkerSpec {

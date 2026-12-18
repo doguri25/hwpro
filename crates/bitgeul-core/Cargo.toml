@@ -241,5 +241,5 @@ name = "table_save"
 required-features = ["testkit"]
 
 [[test]]
-name = "table_gate"
+name = "new_doc"
 required-features = ["testkit"]
