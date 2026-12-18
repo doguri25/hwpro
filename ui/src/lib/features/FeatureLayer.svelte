@@ -5,6 +5,9 @@
   // 카드가 닫히면 `onfocusreturn`으로 초점을 종이에 돌려준다.
   import SettingsIsland from '../settings/SettingsIsland.svelte';
   import { SETTINGS_SECTIONS } from '../settings/sections';
+  import PdfCard from '../export/PdfCard.svelte';
+  import PrintCard from '../export/PrintCard.svelte';
+  import type { ExportDeps, Printer } from '../export/types';
 
   let { onfocusreturn }: { onfocusreturn?: () => void } = $props();
 
@@ -27,8 +30,43 @@
   export function isSettingsOpen(): boolean {
     return settingsOpen;
   }
+
+  // ---- B4: PDF·인쇄 카드. 둘은 한 자리를 쓰므로 하나가 열리면 다른 하나는 닫힌다. ----
+  let pdf = $state<{ deps: ExportDeps } | null>(null);
+  let print = $state<{ deps: ExportDeps; printers: readonly Printer[] } | null>(null);
+  let pdfView = $state<ReturnType<typeof PdfCard>>();
+  let printView = $state<ReturnType<typeof PrintCard>>();
+
+  /** `/pdf`: PDF 카드를 연다. 이미 열려 있으면 초점만 카드로 옮긴다. */
+  export function openPdf(deps: ExportDeps): void {
+    print = null;
+    if (pdf && pdf.deps.docId === deps.docId) pdfView?.focus();
+    else pdf = { deps };
+  }
+
+  /** `/인쇄`: 인쇄 카드를 연다(프린터 목록은 부른 쪽이 이미 받아 왔다). */
+  export function openPrint(deps: ExportDeps, printers: readonly Printer[]): void {
+    pdf = null;
+    if (print && print.deps.docId === deps.docId) printView?.focus();
+    else print = { deps, printers };
+  }
+
+  /** PDF·인쇄 카드를 닫고 초점을 종이로 돌린다. */
+  export function closeExport(): void {
+    if (!pdf && !print) return;
+    pdf = null;
+    print = null;
+    onfocusreturn?.();
+  }
 </script>
 
 {#if settingsOpen}
   <SettingsIsland bind:this={settingsView} sections={SETTINGS_SECTIONS} onclose={closeSettings} />
+{/if}
+
+{#if pdf}
+  {#key pdf}<PdfCard bind:this={pdfView} deps={pdf.deps} onclose={closeExport} />{/key}
+{/if}
+{#if print}
+  {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
 {/if}

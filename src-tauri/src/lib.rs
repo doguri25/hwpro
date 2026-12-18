@@ -1,6 +1,7 @@
 mod exit;
 mod ime;
 mod open;
+mod pdf_place;
 mod pictures;
 mod secret_os;
 
@@ -75,6 +76,7 @@ pub fn run() {
             cmd,
             open::open_dialog,
             open::save_as_dialog,
+            pdf_place::pdf_save_dialog,
             pictures::picture_dialog,
             pictures::pictures_from_drop,
             exit::exit_confirmed,
