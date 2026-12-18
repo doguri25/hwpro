@@ -72,6 +72,7 @@
     <button
       type="button"
       class="handle"
+      data-fan-handle
       aria-label={HISTORY_TEXT.fanName}
       title={HISTORY_TEXT.fanName}
       {onclick}

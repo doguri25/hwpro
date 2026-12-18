@@ -342,8 +342,8 @@
     const el = scroller;
     if (!el) return;
     const down = (e: PointerEvent) => {
-      // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 스크롤 상자 안의 단추(겹친 종이 손잡이)는 종이가 아니다.
-      if (blocked || (e.target instanceof Element && e.target.closest('button'))) return;
+      // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
+      if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
       if (!onPaper(e, el)) return;
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing) ta?.blur();

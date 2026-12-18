@@ -455,6 +455,18 @@ export async function glyphBox(
   return box;
 }
 
+/** 쪽 그림에서 `ch` 글자가 몇 번 나오는가(지금 붙어 있는 svg를 다시 찾아 읽는다). */
+export async function glyphCount(page: Page, ch: string, index = 0): Promise<number> {
+  return paperSvg(page, index).evaluate(
+    (el, a) => {
+      const svg = el.isConnected ? el : document.querySelector(a.sel);
+      if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
+      return [...svg.querySelectorAll('text')].filter((t) => t.textContent === a.ch).length;
+    },
+    { ch, sel: paperSel(index) },
+  );
+}
+
 /**
  * 쪽 그림에서 `ch` 글자(`nth`번째, 0부터)의 오른쪽 끝(`side: 'after'`)이나 왼쪽 끝(`'before'`)을 누른다.
  * `extend`면 Shift를 누른 채로.

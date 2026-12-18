@@ -2503,7 +2503,7 @@ export class FakeBackend implements AppBackend {
     const m = e.model;
     if (!m) throw fail('BAD_ARGS');
     if (m.viewOnly) throw fail('NOT_EDITABLE');
-    if (m.save.state === 'needsLocation' || m.save.state === 'problem') throw fail('RESTORE_BLOCKED');
+    this.refuseBlockedRestore(m);
     // 고친 것이 아직 저장 전이면 먼저 저장한다. 돌아가기 직전 모습은 그 저장본(또는 마지막 모습)이다.
     if (m.save.state === 'pending' || m.save.state === 'saving') {
       m.save = { state: 'saved' };
@@ -2516,6 +2516,11 @@ export class FakeBackend implements AppBackend {
     return { summary: this.summary(e, false), before, targetAtMs: target.atMs };
   }
 
+  /** 돌아가기·받은 원본 되돌리기의 공통 거절: 저장할 수 없는 상태(위치 필요·문제, 바깥에서 바뀜 포함)면 RESTORE_BLOCKED. */
+  private refuseBlockedRestore(m: { save: { state: string } }): void {
+    if (m.save.state === 'needsLocation' || m.save.state === 'problem') throw fail('RESTORE_BLOCKED');
+  }
+
   async docRevertOriginal(docId: DocId): Promise<DocSummary> {
     const probe = this.entries.find((x) => x.docId === docId);
     if (!probe?.model) this.refuse('doc_revert_original', { docId });
@@ -2525,6 +2530,8 @@ export class FakeBackend implements AppBackend {
     const m = e.model;
     if (!m) throw fail('NOT_EDITABLE');
     if (!m.originalKept) throw fail('NO_ORIGINAL');
+    // 받은 원본으로 되돌리기도 지난 모습으로 돌아가기(0번)와 같은 거절 규칙을 탄다.
+    this.refuseBlockedRestore(m);
     // 고친 것이 아직 저장 전이면 먼저 저장한다(그 저장본도 지난 모습이다).
     if (m.save.state === 'pending' || m.save.state === 'saving') {
       m.save = { state: 'saved' };

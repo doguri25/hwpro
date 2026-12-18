@@ -789,19 +789,28 @@ describe('EditSurface blocked', () => {
     expect(dropped).toBe(1);
   });
 
-  test('스크롤 상자 안의 단추(겹친 종이 손잡이)를 누르면 커서를 옮기지 않는다', async () => {
+  test('겹친 종이 손잡이(data-fan-handle)를 누르면 커서를 옮기지 않고, 다른 button은 예전 규칙대로 간다', async () => {
     const { fake, editor, scroller } = await setupBlocked(['ab'], false);
-    const btn = document.createElement('button');
-    scroller.append(btn);
-    const hits = fake.calls.filter((c) => c.name === 'doc_hit').length;
-    pointer(btn, 'pointerdown', 75, 75);
+    const hits = () => fake.calls.filter((c) => c.name === 'doc_hit').length;
+    const handle = document.createElement('button');
+    handle.setAttribute('data-fan-handle', '');
+    scroller.append(handle);
+    const h0 = hits();
+    pointer(handle, 'pointerdown', 75, 75);
     pointer(window, 'pointerup', 75, 75);
     await editor.idle();
-    expect(fake.calls.filter((c) => c.name === 'doc_hit').length).toBe(hits);
+    expect(hits()).toBe(h0);
+    // 손잡이 표시가 없는 다른 button은 이 예외에 기대지 않는다: 누르면 종이처럼 간다.
+    const other = document.createElement('button');
+    scroller.append(other);
+    pointer(other, 'pointerdown', 75, 75);
+    pointer(window, 'pointerup', 75, 75);
+    await editor.idle();
+    expect(hits()).toBe(h0 + 1);
     // 종이를 누르면 지금처럼 간다.
     pointer(scroller, 'pointerdown', 75, 75);
     pointer(window, 'pointerup', 75, 75);
     await editor.idle();
-    expect(fake.calls.filter((c) => c.name === 'doc_hit').length).toBe(hits + 1);
+    expect(hits()).toBe(h0 + 2);
   });
 });

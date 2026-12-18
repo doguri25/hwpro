@@ -61,6 +61,7 @@
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
   /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
   let actionNote = $state<{ id: number; docId: string; text: string } | null>(null);
+  let actionNoteView = $state<ReturnType<typeof ActionNote>>();
   let actionSeq = 0;
   /** 펼친 부채의 시각 글 기준 시각(펼칠 때 잰다). */
   let fanNow = $state(Date.now());
@@ -415,7 +416,8 @@
       // 되돌리기는 문서를 다시 연다: 그 전에 남은 고침을 모두 보내 둔다(다시 연 문서에 옛 고침이 들어가지 않게).
       await store.revertOriginal(docId, settleFor(docId));
     } catch (e) {
-      onerr(e);
+      // 저장할 수 없는 상태면 돌아가기와 같이(문구 + 저장 카드). 카드는 단추가 끝나며 닫히므로 그 뒤에 다시 연다.
+      blockedNotice(docId, e, true);
     }
   }
 
@@ -772,8 +774,18 @@
 
   function fanError(docId: string, e: unknown) {
     if (e instanceof BackendError && e.code === 'HISTORY_UNREADABLE') return say(HISTORY_TEXT.unreadable, 5000);
+    blockedNotice(docId, e, false);
+  }
+
+  /** 오류를 알리고, 저장 상태 때문에 막혔으면(RESTORE_BLOCKED) 그 탭 저장 카드를 연다. `afterCardClose`면 카드가 닫힌 다음 틱에 연다. */
+  function blockedNotice(docId: string, e: unknown, afterCardClose: boolean) {
     onerr(e);
-    if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED' && store.activeId === docId) void tick().then(() => pillsView?.openCard(docId));
+    if (!(e instanceof BackendError && e.code === 'RESTORE_BLOCKED')) return;
+    const open = () => {
+      if (store.activeId === docId) pillsView?.openCard(docId);
+    };
+    if (afterCardClose) setTimeout(open, 0);
+    else void tick().then(open);
   }
 
   /** 부채가 알린 것: 돌아간 뒤는 `되돌리기` 단추가 달린 알림(8초), 그 밖은 글만. */
@@ -892,6 +904,12 @@
         if (a === 'save') void saveNow();
         else if (tab) void requestClose(tab.docId);
       }
+      return;
+    }
+    // 돌아간 뒤 알림이 떠 있는 동안 종이에서 Shift+Tab은 그 알림의 되돌리기 단추로 간다(Tab은 탭 글자·표 칸 이동이라 건드리지 않는다).
+    // 표 칸 안 Shift+Tab(앞 칸)은 표 길이 먼저 받아 defaultPrevented로 위에서 걸러진다.
+    if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && actionNote && !barFocused && docView?.hasFocus() && actionNoteView?.focus()) {
+      e.preventDefault();
       return;
     }
     const a = keyAction(e, isMac);
@@ -1037,9 +1055,9 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote text={n.text} action={HISTORY_TEXT.undo} above={barShown} onaction={() => void undoRestore(n.docId)} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} />
+    <ActionNote bind:this={actionNoteView} text={n.text} action={HISTORY_TEXT.undo} above={barShown} onaction={() => void undoRestore(n.docId)} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
   {/each}
-  <p class="note glass card" class:on={notice !== ''} class:above={barShown} role="status" aria-live="polite">{notice}</p>
+  <p class="note glass card" class:on={notice !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">
@@ -1064,6 +1082,8 @@
   }
   .note.on { opacity: 1; }
   .note.above { bottom: 112px; }
+  /* 부채가 펼쳐진 동안은 받침판이 막대 바로 위까지 내려와 아래에서는 겹친다: 받침판 위 가장자리 위(탭 줄 높이)에 둔다. */
+  .note.onfan { bottom: auto; top: 18px; }
   @media (prefers-reduced-motion: reduce) { .note { transition: none; } }
   .ver { position: absolute; right: 12px; bottom: 6px; font-size: 10px; color: var(--sub); opacity: 0.5; z-index: 1; pointer-events: none; }
 </style>
