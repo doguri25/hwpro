@@ -89,7 +89,7 @@ describe('runFeature', () => {
   });
 
   test('아직 없는 기능은 "아직 준비 중입니다." 알림만 내고 막대를 비우지 않는다', async () => {
-    for (const kind of ['record', 'summary'] as const) {
+    for (const kind of ['summary'] as const) {
       const { c, said, layer } = ctx();
       expect(await runFeature({ kind, arg: '' }, c)).toBe(false);
       expect(said).toEqual([FEATURE_TEXT.notReady]);
@@ -125,5 +125,36 @@ describe('runFeature', () => {
     expect(said).toEqual([]);
     expect(wipeRun).not.toHaveBeenCalled();
     expect(await runFeature({ kind: 'wipe', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
+  });
+});
+
+describe('/녹음 (E3a)', () => {
+  const ready = { docId: 'd1', name: '가.hwp', status: { state: 'ready' } } as unknown as NonNullable<FeatureCtx['tab']>;
+  function rec(state: 'idle' | 'recording' | 'starting' = 'idle') {
+    return { state, start: vi.fn(async () => true), stop: vi.fn(async () => true) };
+  }
+
+  test('녹음 중이 아니면 지금 탭 문서로 시작한다', async () => {
+    const r = rec();
+    const { c, said } = ctx({ tab: ready, rec: r });
+    expect(await runFeature({ kind: 'record', arg: '' }, c)).toBe(true);
+    expect(r.start).toHaveBeenCalledWith('d1');
+    expect(said).toEqual([]);
+  });
+
+  test('녹음 중이면 멈춘다', async () => {
+    const r = rec('recording');
+    const { c } = ctx({ tab: ready, rec: r });
+    expect(await runFeature({ kind: 'record', arg: '' }, c)).toBe(true);
+    expect(r.stop).toHaveBeenCalled();
+    expect(r.start).not.toHaveBeenCalled();
+  });
+
+  test('문서가 없으면 "먼저 문서를 여세요."', async () => {
+    const r = rec();
+    const { c, said } = ctx({ rec: r });
+    expect(await runFeature({ kind: 'record', arg: '' }, c)).toBe(false);
+    expect(said).toEqual(['먼저 문서를 여세요.']);
+    expect(r.start).not.toHaveBeenCalled();
   });
 });
