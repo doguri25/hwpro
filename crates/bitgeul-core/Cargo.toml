@@ -257,6 +257,10 @@ name = "rhwp_owned_save"
 required-features = ["testkit"]
 
 [[test]]
+name = "undo_bytes"
+required-features = ["testkit"]
+
+[[test]]
 name = "history_store"
 required-features = ["testkit"]
 

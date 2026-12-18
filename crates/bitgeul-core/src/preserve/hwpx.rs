@@ -1381,6 +1381,7 @@ fn merge_section(
         last = Some(*oi);
     }
 
+    let layout = super::untouched_layout(section, journal, opt);
     let mut used = vec![false; uo.len()];
     let mut out = String::with_capacity(o.x.len().max(r.x.len()));
     out.push_str(&o.x[..uo[0].start]);
@@ -1398,7 +1399,12 @@ fn merge_section(
                     o_unit.to_string()
                 } else if h.masked == h0[oi].masked {
                     from_o = true;
-                    match (opt.layout, graft(o_unit, o.pfx, r_unit, r.pfx, fx)?) {
+                    // 이식하지 않을 때는 `graft`를 부르지 않는다(`Fixer`에 R1 조각을 들이지 않게).
+                    let grafted = match layout {
+                        LayoutPolicy::Graft => graft(o_unit, o.pfx, r_unit, r.pfx, fx)?,
+                        LayoutPolicy::KeepOriginal => None,
+                    };
+                    match (layout, grafted) {
                         (LayoutPolicy::Graft, Some(g)) => {
                             report.grafted += 1;
                             g

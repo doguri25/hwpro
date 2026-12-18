@@ -1,7 +1,8 @@
 //! HWP·HWPX 원본 보존 병합과 저장본 검증. T7(HWP)·T10(HWPX).
 //!
 //! 저장 설계 3(계획서): 구역마다 R1 단위 i의 원본 o = journal[i]. o가 있고 R1[i]의 해시 = R0'[o].full → O[o];
-//! masked 해시가 같으면 O[o]에 R1의 줄 배치만 이식; 아니면 R1[i]. o가 None → R1[i].
+//! masked 해시가 같으면 O[o]에 R1의 줄 배치만 이식(편집 지도가 손대지 않은 구역은 이식하지 않고 O[o], `untouched_layout`);
+//! 아니면 R1[i]. o가 None → R1[i].
 //! 확신이 서지 않으면(새 구역 스트림, 단위 수 불일치, 레코드 파싱 실패, 머리 정보 변화) 추측하지 않고 거절한다.
 //! rhwp 자체 저장(R1)으로 물러서는 길은 없다. `merge`·`verify`는 파일을 쓰지 않는다(바이트만 돌려준다).
 
@@ -196,6 +197,21 @@ pub enum LayoutPolicy {
     Graft,
     /// O 단위를 그대로 둔다(한컴 꾸러미 E).
     KeepOriginal,
+}
+
+/// 구역 하나의 "줄 배치만 다른 단위" 규칙. 편집 지도가 손대지 않은 구역(`EditJournal::section_untouched`)은
+/// `KeepOriginal`이고, 그 밖은 `opt.layout`이다.
+///
+/// 까닭: 이식은 고친 문단 뒤의 손대지 않은 문단이 밀려 줄 위치가 바뀐 것을 받아 주려는 것이다. 구역은 새 쪽에서
+/// 시작하므로 손대지 않은 구역의 줄 배치는 바뀔 까닭이 없다. 그런데 rhwp는 고친 뒤 다시 잰 줄 배치를 되돌린 뒤에도
+/// 모형에 남겨 두어(글은 되살아나도), 넣고 되돌린 구역의 R1 줄 배치가 R0'(열 때 줄 배치)와 달라진다. 그것을 이식하면
+/// 고친 것이 없는데 받은 바이트와 달라졌다. 줄 배치 말고도 다른 단위는 이 규칙과 상관없이 예전 갈래(잠김 거절·R1)를 탄다.
+pub(crate) fn untouched_layout(section: u32, journal: &EditJournal, opt: &PreserveOptions) -> LayoutPolicy {
+    if journal.section_untouched(section) {
+        LayoutPolicy::KeepOriginal
+    } else {
+        opt.layout
+    }
 }
 
 /// R1에서 가져오는(고친) 단위의 줄 배치.
