@@ -12,6 +12,7 @@ pub mod fsio;
 pub mod net;
 pub mod history;
 pub mod markdown;
+pub mod odt;
 pub mod pages_range;
 pub mod preserve;
 pub mod print;

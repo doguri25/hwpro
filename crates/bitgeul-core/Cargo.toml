@@ -314,3 +314,7 @@ name = "md_map"
 [[test]]
 name = "ai_flow"
 required-features = ["testkit"]
+
+[[test]]
+name = "odt_read"
+required-features = ["testkit"]

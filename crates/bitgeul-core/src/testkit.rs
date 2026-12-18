@@ -1166,3 +1166,83 @@ pub fn locked_format_fixture(hwpx: bool) -> Vec<u8> {
         sec
     })
 }
+
+// ---- ODT(첫 바퀴 F1) ----
+
+/// 시험용 ODT `content.xml`: 이름공간을 선언한 뿌리와 `office:body > office:text` 안에 `body`를 그대로 넣는다.
+pub fn odt_content_xml(body: &str) -> String {
+    format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<office:document-content",
+            " xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"",
+            " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\"",
+            " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"",
+            " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"",
+            " xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\"",
+            " xmlns:xlink=\"http://www.w3.org/1999/xlink\"",
+            " office:version=\"1.3\">",
+            "<office:automatic-styles/>",
+            "<office:body><office:text>{}</office:text></office:body>",
+            "</office:document-content>"
+        ),
+        body
+    )
+}
+
+/// 시험용 ODT 묶음: `mimetype`(첫 항목·무압축), `META-INF/manifest.xml`, `content.xml`, `styles.xml`.
+pub fn make_odt_parts(mimetype: &str, manifest: &str, content: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    use zip::write::SimpleFileOptions;
+    use zip::CompressionMethod;
+
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let styles = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"",
+        " office:version=\"1.3\"><office:styles/></office:document-styles>"
+    );
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let entries: [(&str, &str, SimpleFileOptions); 4] = [
+        ("mimetype", mimetype, stored),
+        ("META-INF/manifest.xml", manifest, deflated),
+        ("content.xml", content, deflated),
+        ("styles.xml", styles, deflated),
+    ];
+    for (name, body, opts) in entries {
+        w.start_file(name, opts).expect("ODT 항목");
+        w.write_all(body.as_bytes()).expect("ODT 항목 쓰기");
+    }
+    w.finish().expect("ODT 묶음").into_inner()
+}
+
+/// 시험용 ODT `manifest.xml`(암호 정보 없음).
+pub const ODT_MANIFEST: &str = concat!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+    "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">",
+    "<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/>",
+    "<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>",
+    "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>",
+    "</manifest:manifest>"
+);
+
+/// `content.xml` 글을 그대로 넣은 ODT 묶음.
+pub fn make_odt_with_content(xml: &str) -> Vec<u8> {
+    make_odt_parts(crate::odt::ODT_MIME, ODT_MANIFEST, xml)
+}
+
+/// 문단 글로 짓는 최소 ODT. 본문 앞에 LibreOffice처럼 `text:sequence-decls`를 둔다(보일 글 없음).
+pub fn make_odt(paras: &[&str]) -> Vec<u8> {
+    let mut body = String::from(
+        "<text:sequence-decls><text:sequence-decl text:display-outline-level=\"0\" text:name=\"Figure\"/></text:sequence-decls>",
+    );
+    for p in paras {
+        let esc = p.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        body.push_str("<text:p text:style-name=\"Standard\">");
+        body.push_str(&esc);
+        body.push_str("</text:p>");
+    }
+    make_odt_with_content(&odt_content_xml(&body))
+}
