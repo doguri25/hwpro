@@ -178,6 +178,8 @@ interface Entry {
   doc: FakeDoc;
   startedAt: number;
   model?: EditModel;
+  /** 이 앱에서 만든 문서면 있다(M3f). `number`는 `새 문서 N`의 N. */
+  newDoc?: { untitled: boolean; number: number; format: 'hwpx' | 'hwp' };
 }
 
 /** 편집 모형의 수치. 뒤 작업자가 좌표를 계산할 때 쓴다. */
@@ -472,6 +474,10 @@ export class FakeBackend implements AppBackend {
   private flushOutcomes = new Map<DocId, SaveState>();
   /** 다음 doc_flush 하나를 이 code로 실패시킨다. */
   private flushRejects = new Map<DocId, ErrorCode>();
+  /** 다음 doc_new들을 이 code로 실패시킨다(`failNextDocNew`). */
+  private docNewRejects: ErrorCode[] = [];
+  /** 닫았지만 파일이 남은 이름 없는 문서의 번호(핵심부의 untitled 폴더 파일 번호 모형). */
+  private leftoverNumbers = new Set<number>();
 
   /** 잠근 문단(시험 손잡이 `lockParagraph`). */
   private locked = new Map<DocId, Set<number>>();
@@ -595,6 +601,11 @@ export class FakeBackend implements AppBackend {
     this.editRejects.push(code);
   }
 
+  /** 다음 doc_new 하나를 `code`로 실패시킨다(핵심부의 `EDIT_FAILED`와 같은 코드가 기본). 문서는 만들어지지 않는다. */
+  failNextDocNew(code: ErrorCode = 'EDIT_FAILED'): void {
+    this.docNewRejects.push(code);
+  }
+
   /** 그림 명령(넣기·바꾸기·지우기)이 든 다음 doc_edit 하나를 `code`로 거절한다(문서는 그대로). */
   failNextPicture(code: ErrorCode): void {
     this.pictureRejects.push(code);
@@ -713,8 +724,23 @@ export class FakeBackend implements AppBackend {
 
   private summary(e: Entry, existing: boolean): DocSummary {
     const m = /\.([a-z0-9]+)$/i.exec(e.doc.name)?.[1]?.toLowerCase();
-    const format = m === 'hwp' || m === 'hwpx' || m === 'hwp3' || m === 'hml' ? m : null;
-    return { docId: e.docId, name: e.doc.name, format, status: this.status(e), existing, newDoc: null };
+    const format = e.newDoc && !m ? e.newDoc.format : m === 'hwp' || m === 'hwpx' || m === 'hwp3' || m === 'hml' ? m : null;
+    let newDoc: DocSummary['newDoc'] = null;
+    if (e.newDoc) {
+      newDoc = { untitled: e.newDoc.untitled, blank: e.model ? this.isPristine(e.model) : true };
+    }
+    return { docId: e.docId, name: e.doc.name, format, status: this.status(e), existing, newDoc };
+  }
+
+  /** 만든 뒤 손대지 않았다(고쳤다가 모두 되돌린 것 포함). */
+  private isPristine(m: EditModel): boolean {
+    return (
+      m.pics.length === 0 &&
+      m.tables.length === 0 &&
+      m.paragraphs.length === m.initial.length &&
+      m.paragraphs.every((t, i) => t === m.initial[i]) &&
+      JSON.stringify(m.shapes) === JSON.stringify(m.initialShapes)
+    );
   }
 
   private record(name: string, args: unknown) {
@@ -765,7 +791,37 @@ export class FakeBackend implements AppBackend {
 
   async docClose(docId: DocId): Promise<void> {
     this.record('doc_close', { docId });
-    this.find(docId);
+    const e = this.find(docId);
+    // 고친 이름 없는 문서는 저장하고 파일을 남긴다. 손대지 않은 것(되돌린 것 포함)은 파일이 없다.
+    if (e.newDoc?.untitled && e.model && !this.isPristine(e.model)) this.leftoverNumbers.add(e.newDoc.number);
+    this.entries = this.entries.filter((x) => x.docId !== docId);
+    this.pictureStore.delete(docId);
+  }
+
+  // ---- M3f 새 문서 ----
+
+  /** 빈 문서를 새 탭으로 만든다. 번호는 열린 이름 없는 문서와 남은 파일 번호를 모두 피한 가장 작은 번호. */
+  async docNew(format: 'hwpx' | 'hwp' = 'hwpx'): Promise<DocSummary> {
+    this.record('doc_new', { format });
+    if (this.latencyMs > 0) await this.sleep();
+    const reject = this.docNewRejects.shift();
+    if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
+    if (format !== 'hwpx' && format !== 'hwp') throw fail('BAD_ARGS');
+    const used = new Set<number>(this.leftoverNumbers);
+    for (const x of this.entries) if (x.newDoc?.untitled) used.add(x.newDoc.number);
+    let number = 1;
+    while (used.has(number)) number++;
+    const doc = this.addEditable(`새 문서 ${number}`, ['']);
+    const entry = this.find(doc.docId);
+    entry.newDoc = { untitled: true, number, format };
+    return this.summary(entry, false);
+  }
+
+  /** 이름 없는 문서를 저장 없이 닫고 파일도 지운다. 받은 문서·이름을 정한 문서는 BAD_ARGS. */
+  async docDiscard(docId: DocId): Promise<void> {
+    this.record('doc_discard', { docId });
+    const e = this.find(docId);
+    if (!e.newDoc?.untitled) throw fail('BAD_ARGS');
     this.entries = this.entries.filter((x) => x.docId !== docId);
     this.pictureStore.delete(docId);
   }
@@ -2287,6 +2343,21 @@ export class FakeBackend implements AppBackend {
   }
 
   async devSaveAs(docId: DocId, path: string): Promise<DocSummary> {
-    this.refuse('dev_save_as', { docId, path });
+    const probe = this.entries.find((x) => x.docId === docId);
+    // 받은 문서는 지금처럼 거절한다. 이름 없는 새 문서만 이름을 정할 수 있다.
+    if (!probe?.newDoc?.untitled || !probe.model) this.refuse('dev_save_as', { docId, path });
+    this.record('dev_save_as', { docId, path });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    const base = path.split(/[\\/]/).pop() ?? '';
+    if (base === '') throw fail('BAD_ARGS');
+    e.doc.name = base;
+    if (e.newDoc) {
+      const ext = /\.(hwpx|hwp)$/i.exec(base)?.[1]?.toLowerCase();
+      if (ext === 'hwp' || ext === 'hwpx') e.newDoc.format = ext;
+      e.newDoc.untitled = false; // 이름 없는 파일을 지웠다: 번호가 돌아온다
+    }
+    if (e.model) e.model.save = { state: 'saved' };
+    return this.summary(e, false);
   }
 }

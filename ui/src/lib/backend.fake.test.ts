@@ -1236,3 +1236,139 @@ describe('FakeBackend 표 모형 (M3e)', () => {
     await expect(fake.docCaret(id, { ...item.cells[0].start, cell: [{ control: 0, cell: 99, para: 0 }] })).rejects.toMatchObject({ code: 'BAD_POSITION' });
   });
 });
+
+describe('FakeBackend 새 문서 모형 (M3f)', () => {
+  test('doc_new는 새 문서 1, 2를 만들고 newDoc을 단다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    const b = await fake.docNew('hwp');
+    expect([a.name, b.name]).toEqual(['새 문서 1', '새 문서 2']);
+    expect(a.format).toBe('hwpx');
+    expect(b.format).toBe('hwp');
+    expect(a.newDoc).toEqual({ untitled: true, blank: true });
+    expect(a.existing).toBe(false);
+    expect(fake.textOf(a.docId)).toEqual(['']);
+    const st = await fake.docStatus(a.docId);
+    expect(st.status).toMatchObject({ state: 'ready', editable: { editable: true }, originalKept: false });
+    await expect(fake.docRevertOriginal(a.docId)).rejects.toMatchObject({ code: 'NO_ORIGINAL' });
+  });
+
+  test('doc_new는 hwpx·hwp 밖의 형식을 BAD_ARGS로 거절한다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    await expect(fake.docNew('hwp3' as unknown as 'hwp')).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    expect(await fake.docList()).toEqual([]);
+  });
+
+  test('고치면 blank가 false가 되고 모두 되돌리면 다시 true', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const s = await fake.docNew();
+    await fake.docEdit(s.docId, [ins(0, 0, '가')]);
+    expect((await fake.docStatus(s.docId)).newDoc).toEqual({ untitled: true, blank: false });
+    await fake.docUndo(s.docId);
+    expect((await fake.docStatus(s.docId)).newDoc).toEqual({ untitled: true, blank: true });
+  });
+
+  test('손대지 않은 새 문서를 닫으면 번호가 돌아온다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    await fake.docClose(a.docId);
+    expect((await fake.docNew()).name).toBe('새 문서 1');
+  });
+
+  test('고친 이름 없는 문서를 닫으면 남은 파일로 치고 번호를 피한다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    const b = await fake.docNew();
+    await fake.docEdit(a.docId, [ins(0, 0, '가')]);
+    await fake.docClose(a.docId);
+    await fake.docClose(b.docId); // 손대지 않음: 파일 없음
+    expect((await fake.docNew()).name).toBe('새 문서 2');
+    expect((await fake.docNew()).name).toBe('새 문서 3');
+  });
+
+  test('고쳤다가 모두 되돌린 뒤 닫으면 파일이 없다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    await fake.docEdit(a.docId, [ins(0, 0, '가')]);
+    await fake.docUndo(a.docId);
+    await fake.docClose(a.docId);
+    expect((await fake.docNew()).name).toBe('새 문서 1');
+  });
+
+  test('열린 번호와 남은 파일 번호를 모두 피한 가장 작은 번호', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    const b = await fake.docNew();
+    const c = await fake.docNew();
+    await fake.docEdit(b.docId, [ins(0, 0, '나')]);
+    await fake.docClose(b.docId); // 2 파일 남음
+    await fake.docClose(c.docId); // 3 없음
+    expect(a.name).toBe('새 문서 1');
+    expect((await fake.docNew()).name).toBe('새 문서 3');
+  });
+
+  test('doc_discard는 이름 없는 문서를 닫고 파일도 남기지 않는다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    await fake.docEdit(a.docId, [ins(0, 0, '가')]);
+    await fake.docDiscard(a.docId);
+    await expect(fake.docStatus(a.docId)).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    expect((await fake.docNew()).name).toBe('새 문서 1');
+  });
+
+  test('doc_discard는 이름 없는 문서만 받는다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const recv = fake.addEditable('a.hwp', ['가']);
+    await expect(fake.docDiscard(recv.docId)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docDiscard('nope')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    expect(await fake.docList()).toHaveLength(1);
+    const a = await fake.docNew();
+    await fake.devSaveAs(a.docId, '/x/이름.hwpx');
+    await expect(fake.docDiscard(a.docId)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    expect(await fake.docList()).toHaveLength(2);
+  });
+
+  test('이름을 정하면 untitled가 false가 되고 이름이 바뀐다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew();
+    await fake.docEdit(a.docId, [ins(0, 0, '가')]);
+    const r = await fake.devSaveAs(a.docId, '/work/이름.hwpx');
+    expect(r.name).toBe('이름.hwpx');
+    expect(r.newDoc).toEqual({ untitled: false, blank: false });
+    expect(r.format).toBe('hwpx');
+    expect((await fake.docStatus(a.docId)).status).toMatchObject({ originalKept: false, save: { state: 'saved' } });
+    // 옛 번호는 돌아온다(이름 없는 파일을 지웠다)
+    expect((await fake.docNew()).name).toBe('새 문서 1');
+    await expect(fake.docRevertOriginal(a.docId)).rejects.toMatchObject({ code: 'NO_ORIGINAL' });
+  });
+
+  test('손대지 않은 새 문서도 이름을 정할 수 있다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const a = await fake.docNew('hwp');
+    const r = await fake.devSaveAs(a.docId, '/work/빈.hwp');
+    expect(r.name).toBe('빈.hwp');
+    expect(r.newDoc).toEqual({ untitled: false, blank: true });
+  });
+
+  test('받은 문서의 devSaveAs는 지금처럼 거절한다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const recv = fake.addEditable('a.hwp', ['가']);
+    await expect(fake.devSaveAs(recv.docId, '/x/b.hwp')).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+  });
+
+  test('failNextDocNew는 다음 doc_new 하나만 EDIT_FAILED로 실패시킨다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    fake.failNextDocNew();
+    await expect(fake.docNew()).rejects.toMatchObject({ code: 'EDIT_FAILED' });
+    expect(await fake.docList()).toEqual([]);
+    expect((await fake.docNew()).name).toBe('새 문서 1');
+    fake.failNextDocNew('BAD_ARGS');
+    await expect(fake.docNew()).rejects.toMatchObject({ code: 'BAD_ARGS' });
+  });
+
+  test('받은 문서의 요약은 newDoc이 null이다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const recv = fake.addEditable('a.hwp', ['가']);
+    expect(recv.newDoc).toBeNull();
+  });
+});
