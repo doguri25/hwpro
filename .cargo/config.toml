@@ -1,0 +1,7 @@
+# 첫 바퀴 E2: whisper.cpp(ggml)를 배포용으로 빌드한다. whisper-rs-sys의 build.rs는 GGML_*로 시작하는 환경 변수를
+# cmake 정의로 넘긴다. GGML_NATIVE를 끄지 않으면 `-march=native`가 들어가 빌드한 기계에만 있는 명령(AVX-512 등)이
+# 섞여 다른 컴퓨터에서 죽는다. 끄면 x86-64는 SSE4.2·AVX·AVX2·BMI2·FMA·F16C(2013년 Haswell 이후)까지만 쓰고
+# AVX-512는 쓰지 않는다. arm64(맥)는 이 값과 무관하게 NEON 기본.
+# 주의: build.rs가 이 변수의 바뀜을 보지 않으므로, 이미 빌드한 폴더는 whisper-rs-sys 빌드 결과를 지워야 다시 적용된다.
+[env]
+GGML_NATIVE = "OFF"

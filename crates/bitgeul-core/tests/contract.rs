@@ -732,6 +732,8 @@ fn error_codes_all_have_korean_message() {
             "MODEL_DOWNLOAD_FAILED", "MODEL_HASH_MISMATCH", "WIPE_BLOCKED",
             // 첫 바퀴 D3
             "AI_STALE", "AI_CANCELLED",
+            // 첫 바퀴 E2
+            "MODEL_UNAVAILABLE",
         ]
     );
     for (code, text) in [
@@ -745,6 +747,7 @@ fn error_codes_all_have_korean_message() {
         (ErrorCode::AiNotFound, "고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요."),
         (ErrorCode::AiStale, "문서가 바뀌어 제안을 버렸습니다."),
         (ErrorCode::AiCancelled, "그만두었습니다."),
+        (ErrorCode::ModelUnavailable, "음성 모델 받기는 아직 준비 중입니다."),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -765,8 +768,8 @@ fn error_codes_json_lists_all() {
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, 맨 끝에 D3 코드 둘이 붙는다. 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
-    let end = codes.len() - 13 - 21 - 2;
+    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, 맨 끝에 E2 코드 하나가 붙는다. 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
+    let end = codes.len() - 13 - 21 - 2 - 1;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -974,7 +977,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 63);
+    assert_eq!(ErrorCode::ALL.len(), 64);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1055,7 +1058,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 63);
+    assert_eq!(ErrorCode::ALL.len(), 64);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1141,7 +1144,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 63);
+    assert_eq!(ErrorCode::ALL.len(), 64);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

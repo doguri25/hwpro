@@ -1,10 +1,12 @@
 // `/설정` 섬의 구역 목록. 첫 바퀴 P0은 빈 목록만 둔다. 기능 과제가 한 줄씩 더한다:
 //   A3: { id: 'wipe', title: '빛글과 데이터 모두 제거', component: WipeSection }
 //   D1: { id: 'key', title: 'API 키', component: KeySection }
-//   E2: { id: 'model', title: '음성 모델', component: ModelSection }
+//   E2: { id: 'model', title: '음성 모델', component: ModelSection } (넣음)
 // 구역 컴포넌트는 props 없이 그려진다(필요한 것은 스스로 `backend`에서 읽는다). 경로는 보이지 않는다(이름·크기만).
 import type { Component } from 'svelte';
 import KeySection from './KeySection.svelte';
+import ModelSection from './ModelSection.svelte';
+import { MODEL_TEXT } from './modelText';
 import { KEY_TEXT } from './keyText';
 import WipeSection from './WipeSection.svelte';
 import { WIPE_TEXT } from './wipeText';
@@ -19,6 +21,7 @@ export interface SettingsSection {
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'key', title: KEY_TEXT.title, component: KeySection },
+  { id: 'model', title: MODEL_TEXT.title, component: ModelSection },
   { id: 'wipe', title: WIPE_TEXT.title, component: WipeSection },
 ];
 

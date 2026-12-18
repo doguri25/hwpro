@@ -82,6 +82,28 @@ export interface AppBackend extends Backend {
   wipePlan(): Promise<WipePlan>;
   /** 빛글 데이터를 지운다(`wipe_run`). 지금 지울 수 없으면 `WIPE_BLOCKED`. 문서 파일은 지우지 않는다. */
   wipeRun(): Promise<WipeDone>;
+  // ---- 첫 바퀴 E2 음성 모델 (경로는 오지 않는다: 있음·크기·받은 바이트만) ----
+  /** 음성 모델 상태(`model_status`). */
+  modelStatus(): Promise<ModelStatus>;
+  /** 뒤에서 받기 시작하고 바로 돌아온다(`model_download`). 모델이 아직 정해지지 않았으면 `MODEL_UNAVAILABLE`. */
+  modelDownload(): Promise<ModelStatus>;
+  /** 받는 중이면 그만두고, 받아 둔 모델을 지운다(`model_delete`). */
+  modelDelete(): Promise<ModelStatus>;
+}
+
+/** `model_status`의 답(첫 바퀴 E2). */
+export interface ModelStatus {
+  /** 해시가 맞은 모델 파일이 있다. */
+  present: boolean;
+  /** 있으면 그 크기, 없으면 받을 크기(모델이 정해지지 않았으면 0). */
+  bytes: number;
+  /** 받는 중이면 지금까지 받은 바이트. */
+  received: number;
+  downloading: boolean;
+  /** 받을 모델이 정해져 있다(거짓이면 "아직 준비 중"). */
+  available: boolean;
+  /** 마지막 받기가 실패한 까닭. */
+  error: ErrorCode | null;
 }
 
 /** 첫 출시가 받는 키 제공자. */
@@ -292,6 +314,10 @@ export function createBackend(): AppBackend {
     // ---- 첫 바퀴 A3 모두 제거 ----
     wipePlan: () => call<WipePlan>('wipe_plan', {}),
     wipeRun: () => call<WipeDone>('wipe_run', {}),
+    // ---- 첫 바퀴 E2 음성 모델 ----
+    modelStatus: () => call<ModelStatus>('model_status', {}),
+    modelDownload: () => call<ModelStatus>('model_download', {}),
+    modelDelete: () => call<ModelStatus>('model_delete', {}),
     // ---- 첫 바퀴 B4 PDF·인쇄 ----
     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),
     pdfSaveDialog: async (docId: DocId, range?: string) => {
