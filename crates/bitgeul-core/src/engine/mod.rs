@@ -20,6 +20,8 @@ pub(crate) mod format;
 pub mod history;
 pub mod journal;
 pub mod pages;
+/// PDF 만들기(첫 바퀴 B1).
+pub mod pdf;
 pub(crate) mod para_text;
 pub(crate) mod picture;
 pub(crate) mod place;

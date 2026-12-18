@@ -77,12 +77,14 @@ mod tests {
         let core = Core::new();
         // 아직 아무 모듈도 받지 않는 기능 이름, 머리가 없는 이름, 빈 이름, `doc_print` 모두 모르는 명령이다.
         for name in [
-            "pdf_export", "print_list", "doc_print", "md_nope", "ai_suggest", "secret_status", "rec_start",
+            "print_list", "doc_print", "md_nope", "ai_suggest", "secret_status", "rec_start",
             "model_status", "wipe_plan", "settings_get", "zzz", "", "doc_nope",
         ] {
             let e = super::super::dispatch(&core, name, Value::Null).unwrap_err();
             assert_eq!(e.code, ErrorCode::UnknownCommand, "{name}");
         }
+        // B1: `pdf_export`는 export가 받는다(인자가 없으면 BAD_ARGS).
+        assert_eq!(super::super::dispatch(&core, "pdf_export", Value::Null).unwrap_err().code, ErrorCode::BadArgs);
         // 기존 명령은 그대로 기존 갈래가 받는다.
         assert_eq!(super::super::dispatch(&core, "app_info", Value::Null).unwrap()["name"], "빛글");
     }

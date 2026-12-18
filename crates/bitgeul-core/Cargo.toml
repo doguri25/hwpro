@@ -284,6 +284,10 @@ required-features = ["testkit"]
 name = "build_blocks"
 required-features = ["testkit"]
 
+[[test]]
+name = "pdf_export"
+required-features = ["testkit"]
+
 [[example]]
 name = "history_perf"
 required-features = ["testkit"]
