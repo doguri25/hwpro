@@ -26,9 +26,13 @@ import {
   SPACING_MIN,
 } from './protocol';
 import type {
+  DiffKind,
+  DiffMark,
   HistoryDiff,
+  HistoryEntry,
   HistoryList,
   HistoryRestored,
+  HistorySource,
   HistorySvg,
   AlterOp,
   AppInfo,
@@ -132,6 +136,79 @@ interface EditModel {
   viewOnly?: NotEditableReason;
   /** 다음 doc_edit에서 보기만으로 바뀐다(`switchViewOnlyOnNextEdit`). */
   viewOnlyNext?: boolean;
+  /** 지난 모습 기록(M3g). 처음 쓸 때 만든다. */
+  hist?: Hist;
+}
+
+/** 지난 모습 하나. 0번은 받은 원본이다. 모형은 문단 글만 든다. */
+interface FakeVersion {
+  version: number;
+  atMs: number;
+  paras: string[];
+  sources: HistorySource[];
+  readable: boolean;
+}
+
+/** 문서 하나의 기록. `versions`는 오래된 것부터, 받은 원본이 있으면 맨 앞이다. */
+interface Hist {
+  versions: FakeVersion[];
+  /** 다음 모습 번호(늘기만 한다). */
+  next: number;
+  /** 지금 파일에 든 문단 글(마지막으로 열거나 저장한 것). `current` 표시의 기준. */
+  disk: string[];
+  /** 저장되지 않은 고침의 출처. */
+  pending: Set<HistorySource>;
+  /** 마지막 저장에서 기록을 남기지 못했다. */
+  failed: boolean;
+}
+
+const SOURCE_ORDER: HistorySource[] = ['typed', 'replace', 'restore', 'revert', 'ai', 'check'];
+const sortSources = (s: Iterable<HistorySource>): HistorySource[] => {
+  const set = new Set(s);
+  return SOURCE_ORDER.filter((x) => set.has(x));
+};
+const sameParas = (a: string[], b: string[]): boolean => a.length === b.length && a.every((t, i) => t === b[i]);
+
+/** 견주기 한도: 칸 수(문단 수 곱)와 띠 수. 넘으면 `tooMany`. */
+const DIFF_MAX_CELLS = 4_000_000;
+const DIFF_MAX_MARKS = 500;
+/** 가짜 쪽 좌표: 한 쪽 안에서 문단 i → y = 40 + 24*i, 높이 24. */
+const DIFF_ORIGIN_Y = 40;
+const DIFF_ROW = 24;
+
+/** 문단 글 견주기(LCS). 같은 자리에서 맞선 빠짐·더함은 짝지어 `changed`로 센다. 한도를 넘으면 null. */
+function diffParas(past: string[], now: string[]): { kind: DiffKind; para: number; n: number }[] | null {
+  const a = past.length;
+  const b = now.length;
+  if ((a + 1) * (b + 1) > DIFF_MAX_CELLS) return null;
+  const w = b + 1;
+  const t = new Uint32Array((a + 1) * w);
+  for (let i = a - 1; i >= 0; i--) {
+    for (let j = b - 1; j >= 0; j--) {
+      t[i * w + j] = past[i] === now[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+    }
+  }
+  const matches: [number, number][] = [];
+  for (let i = 0, j = 0; i < a && j < b; ) {
+    if (past[i] === now[j]) matches.push([i++, j++]);
+    else if (t[(i + 1) * w + j] >= t[i * w + j + 1]) i++;
+    else j++;
+  }
+  matches.push([a, b]);
+  const items: { kind: DiffKind; para: number; n: number }[] = [];
+  let pp = 0;
+  let pn = 0;
+  for (const [mi, mj] of matches) {
+    const removed = mi - pp;
+    const added = mj - pn;
+    const pair = Math.min(removed, added);
+    for (let k = 0; k < pair; k++) items.push({ kind: 'changed', para: pn + k, n: 1 });
+    for (let k = pair; k < added; k++) items.push({ kind: 'added', para: pn + k, n: 1 });
+    if (removed > pair) items.push({ kind: 'removed', para: Math.max(0, Math.min(mj, b - 1)), n: removed - pair });
+    pp = mi + 1;
+    pn = mj + 1;
+  }
+  return items;
 }
 
 /** 가짜 그림 하나. `para`·`offset`이 글 자리, 같은 문단 안의 컨트롤 순번은 배열 순서(안정 정렬). */
@@ -494,6 +571,13 @@ export class FakeBackend implements AppBackend {
   /** doc_find를 부른 수. */
   private findCounts = new Map<DocId, number>();
 
+  /** 다음 지난 모습 남기기들을 실패시킬 수(`failNextHistory`). */
+  private historyFails = 0;
+  /** 쪽 그림(history_page_svg)이 늦어지는 시간(ms, `slowThumbs`). */
+  private thumbMs = 0;
+  /** 정해 두면 새 모습의 시각이 항상 이 값이다(`setHistoryClock`). */
+  private historyClockMs: number | null = null;
+
   private clock: () => number;
   private entries: Entry[] = [];
   private nextId = 1;
@@ -672,6 +756,137 @@ export class FakeBackend implements AppBackend {
     this.model(docId).originalKept = v;
   }
 
+  // ---- M3g 지난 모습 시험 손잡이 ----
+
+  /** 다음 지난 모습 남기기 하나를 실패시킨다(저장은 성공, `historyFailed` true). 여러 번 부르면 그만큼 쌓인다. */
+  failNextHistory(): void {
+    this.historyFails++;
+  }
+
+  /** 그 모습을 읽을 수 없게 한다(쪽 그림·견주기·돌아가기가 HISTORY_UNREADABLE). 없는 모습이면 던진다. */
+  markUnreadable(docId: DocId, version: number): void {
+    const v = this.versionsOf(this.find(docId)).find((x) => x.version === version);
+    if (!v) throw new Error(`없는 모습입니다: ${docId} ${version}`);
+    v.readable = false;
+  }
+
+  /** 이후 남기는 모습(받은 원본 포함)의 시각을 ms로 고정한다. 다시 부르면 바뀐다. 안 부르면 생성자 시계. */
+  setHistoryClock(ms: number): void {
+    this.historyClockMs = ms;
+  }
+
+  /** 이후 history_page_svg 응답을 ms만큼 늦춘다(0이면 끈다). 다른 명령은 그대로. */
+  slowThumbs(ms: number): void {
+    this.thumbMs = ms;
+  }
+
+  private histNow(): number {
+    return this.historyClockMs ?? this.clock();
+  }
+
+  /** 이 문서가 기록을 남기는가: 편집 모형이 있는 받은 문서. 이 앱에서 만든 새 문서는 그 세션에서 남기지 않는다. */
+  private keepsHistory(e: Entry): boolean {
+    return e.model !== undefined && e.newDoc === undefined;
+  }
+
+  private histOf(m: EditModel): Hist {
+    m.hist ??= { versions: [], next: 1, disk: [...m.initial], pending: new Set(), failed: false };
+    return m.hist;
+  }
+
+  /** 받은 원본이 보관돼 있으면 0번 모습을 만든다(없을 때만). */
+  private ensureOriginal(m: EditModel): void {
+    const h = this.histOf(m);
+    if (m.originalKept && h.versions[0]?.version !== 0) {
+      h.versions.unshift({ version: 0, atMs: this.histNow(), paras: [...m.initial], sources: [], readable: true });
+    }
+  }
+
+  /** 지금 문서의 모습들(오래된 것부터). 기록을 안 남기는 문서는 빈 열. */
+  private versionsOf(e: Entry): FakeVersion[] {
+    if (!e.model || !this.keepsHistory(e)) return [];
+    this.ensureOriginal(e.model);
+    return this.histOf(e.model).versions;
+  }
+
+  /** 모습 하나를 덧붙인다. 마지막 모습과 글이 같으면 만들지 않고, 실패 주입이 있으면 `failed`만 켠다. */
+  private appendVersion(m: EditModel, paras: string[], sources: Iterable<HistorySource>): void {
+    m.originalKept = true;
+    this.ensureOriginal(m);
+    const h = this.histOf(m);
+    const last = h.versions[h.versions.length - 1];
+    if (last && sameParas(last.paras, paras)) {
+      h.failed = false;
+      return;
+    }
+    if (this.historyFails > 0) {
+      this.historyFails--;
+      h.failed = true;
+      return;
+    }
+    h.failed = false;
+    h.versions.push({ version: h.next++, atMs: this.histNow(), paras: [...paras], sources: sortSources(sources), readable: true });
+  }
+
+  /** 저장이 성공했다: 받은 원본을 보관하고 지금 글을 지난 모습으로 남긴다(새 문서는 남기지 않는다). */
+  private recordSave(e: Entry, m: EditModel): void {
+    if (!this.keepsHistory(e)) return;
+    const h = this.histOf(m);
+    const src: HistorySource[] = h.pending.size > 0 ? [...h.pending] : ['typed'];
+    h.pending.clear();
+    h.disk = [...m.paragraphs];
+    this.appendVersion(m, m.paragraphs, src);
+  }
+
+  private noteSource(m: EditModel, s: HistorySource): void {
+    this.histOf(m).pending.add(s);
+  }
+
+  private historyCountOf(e: Entry): number {
+    return this.versionsOf(e).length;
+  }
+
+  /** 열 수 있는 모습인지 거른다: 없는 모습 BAD_ARGS, 읽을 수 없음 HISTORY_UNREADABLE. */
+  private pickVersion(e: Entry, version: number): FakeVersion {
+    const v = this.versionsOf(e).find((x) => x.version === version);
+    if (!v) throw fail('BAD_ARGS');
+    if (!v.readable) throw fail('HISTORY_UNREADABLE');
+    return v;
+  }
+
+  /** 지난 모습의 쪽 수: 한 쪽에 문단 20개. */
+  private histPageCount(paras: string[]): number {
+    return Math.max(1, Math.ceil(paras.length / FAKE_MODEL.parasPerPage));
+  }
+
+  private histSvg(paras: string[], page: number): string {
+    const per = FAKE_MODEL.parasPerPage;
+    const texts = paras
+      .slice(page * per, page * per + per)
+      .map((t, i) => {
+        const y = FAKE_MODEL.originY + i * FAKE_MODEL.lineHeight + FAKE_MODEL.lineHeight * 0.8;
+        return `<text x="${FAKE_MODEL.originX}" y="${y}" font-size="16" xml:space="preserve">${esc(t)}</text>`;
+      })
+      .join('');
+    const { pageWidth: w, pageHeight: h } = FAKE_MODEL;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#fff"/>${texts}</svg>`;
+  }
+
+  /** 모습의 글로 문서를 같은 번호로 다시 연 것처럼 바꾼다(수정 번호 0, 되돌리기 기록 비움, 저장됨). */
+  private reopenWith(m: EditModel, paras: string[]): void {
+    m.paragraphs = [...paras];
+    m.shapes = paras.map((t) => newShape(cpLen(t)));
+    m.fonts = new Set([BASE_FONT]);
+    m.pics = [];
+    m.tables = [];
+    m.compose = null;
+    m.undo = [];
+    m.redo = [];
+    m.revision = 0;
+    m.save = { state: 'saved' };
+    this.histOf(m).disk = [...paras];
+  }
+
   private model(docId: DocId): EditModel {
     const m = this.find(docId).model;
     if (!m) throw new Error(`편집 가능한 문서가 아닙니다: ${docId}`);
@@ -748,8 +963,8 @@ export class FakeBackend implements AppBackend {
       editable: { editable: m !== undefined && !m.viewOnly, reason: m?.viewOnly ?? null },
       save: m?.save ?? { state: 'saved' },
       originalKept: m?.originalKept ?? false,
-      historyCount: 0,
-      historyFailed: false,
+      historyCount: m ? this.historyCountOf(e) : 0,
+      historyFailed: m?.hist?.failed ?? false,
     };
   }
 
@@ -1948,6 +2163,7 @@ export class FakeBackend implements AppBackend {
       m.tables = work.tables;
       m.shapes = work.shapes;
       this.markPending(m);
+      this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
       return this.bump(e, m, caret, work.picture, work.skipped, work.cells);
     });
   }
@@ -1966,6 +2182,7 @@ export class FakeBackend implements AppBackend {
       m.tables = snap.tablesBefore;
       m.shapes = snap.shapesBefore;
       this.markPending(m);
+      this.noteSource(m, 'typed');
       return this.bump(e, m, snap.caretBefore);
     });
   }
@@ -1984,6 +2201,7 @@ export class FakeBackend implements AppBackend {
       m.tables = snap.tablesAfter;
       m.shapes = snap.shapesAfter;
       this.markPending(m);
+      this.noteSource(m, 'typed');
       return this.bump(e, m, snap.caretAfter);
     });
   }
@@ -2203,21 +2421,99 @@ export class FakeBackend implements AppBackend {
     return { docId, revision: m.revision, rects };
   }
 
-  // ---- M3g 지난 모습: 자리만 둔다(T9가 채운다) ----
-  async historyList(_docId: DocId): Promise<HistoryList> {
-    throw unknownCommand();
+  // ---- M3g 지난 모습 ----
+  async historyList(docId: DocId): Promise<HistoryList> {
+    this.record('history_list', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const vs = this.versionsOf(e);
+    const disk = e.model?.hist?.disk ?? [];
+    let current = -1;
+    for (let i = vs.length - 1; i >= 0 && current < 0; i--) if (sameParas(vs[i].paras, disk)) current = i;
+    const entries: HistoryEntry[] = vs
+      .map((v, i): HistoryEntry => ({
+        version: v.version,
+        atMs: v.atMs,
+        size: new TextEncoder().encode(v.paras.join('\n')).length,
+        sources: [...v.sources],
+        original: v.version === 0,
+        readable: v.readable,
+        current: i === current,
+      }))
+      .reverse();
+    return { docId, entries };
   }
-  async historyPageSvg(_docId: DocId, _version: number, _page: number): Promise<HistorySvg> {
-    throw unknownCommand();
+
+  async historyPageSvg(docId: DocId, version: number, page: number): Promise<HistorySvg> {
+    this.record('history_page_svg', { docId, version, page });
+    if (this.latencyMs > 0) await this.sleep();
+    if (this.thumbMs > 0) await new Promise((r) => setTimeout(r, this.thumbMs));
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const v = this.pickVersion(e, version);
+    const pageCount = this.histPageCount(v.paras);
+    if (!Number.isInteger(page) || page < 0 || page >= pageCount) throw fail('PAGE_OUT_OF_RANGE');
+    return { docId, version, page, pageCount, svg: this.histSvg(v.paras, page) };
   }
-  async historyDiff(_docId: DocId, _version: number): Promise<HistoryDiff> {
-    throw unknownCommand();
+
+  async historyDiff(docId: DocId, version: number): Promise<HistoryDiff> {
+    this.record('history_diff', { docId, version });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const v = this.pickVersion(e, version);
+    const m = e.model;
+    if (!m) throw fail('BAD_ARGS');
+    const base = { docId, version, revision: m.revision };
+    const items = diffParas(v.paras, m.paragraphs);
+    const per = FAKE_MODEL.parasPerPage;
+    // 이웃한 같은 종류(같은 쪽)는 한 띠로 합친다. 수는 문단 수로 센다.
+    const bands: { kind: DiffKind; para: number; n: number }[] = [];
+    for (const it of items ?? []) {
+      const prev = bands[bands.length - 1];
+      if (prev && it.kind !== 'removed' && prev.kind === it.kind && prev.para + prev.n === it.para && Math.floor(prev.para / per) === Math.floor(it.para / per)) {
+        prev.n += it.n;
+      } else bands.push({ ...it });
+    }
+    if (!items || bands.length > DIFF_MAX_MARKS) {
+      return { ...base, tooMany: true, added: 0, changed: 0, removed: 0, marks: [] };
+    }
+    const count = (k: DiffKind) => (items.filter((x) => x.kind === k).reduce((s, x) => s + x.n, 0));
+    const marks: DiffMark[] = bands.map((b) => ({
+      kind: b.kind,
+      at: at0(b.para, 0),
+      page: Math.floor(b.para / per),
+      y: DIFF_ORIGIN_Y + DIFF_ROW * (b.para % per),
+      height: b.kind === 'removed' ? 0 : DIFF_ROW * b.n,
+    }));
+    return { ...base, tooMany: false, added: count('added'), changed: count('changed'), removed: count('removed'), marks };
   }
-  async historyClose(_docId: DocId): Promise<void> {
-    throw unknownCommand();
+
+  async historyClose(docId: DocId): Promise<void> {
+    this.record('history_close', { docId });
   }
-  async historyRestore(_docId: DocId, _version: number): Promise<HistoryRestored> {
-    throw unknownCommand();
+
+  async historyRestore(docId: DocId, version: number): Promise<HistoryRestored> {
+    this.record('history_restore', { docId, version });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const target = this.pickVersion(e, version);
+    const m = e.model;
+    if (!m) throw fail('BAD_ARGS');
+    if (m.viewOnly) throw fail('NOT_EDITABLE');
+    if (m.save.state === 'needsLocation' || m.save.state === 'problem') throw fail('RESTORE_BLOCKED');
+    // 고친 것이 아직 저장 전이면 먼저 저장한다. 돌아가기 직전 모습은 그 저장본(또는 마지막 모습)이다.
+    if (m.save.state === 'pending' || m.save.state === 'saving') {
+      m.save = { state: 'saved' };
+      this.recordSave(e, m);
+    }
+    const vs = this.versionsOf(e);
+    const before = vs[vs.length - 1].version;
+    this.reopenWith(m, target.paras);
+    this.appendVersion(m, target.paras, ['restore']);
+    return { summary: this.summary(e, false), before, targetAtMs: target.atMs };
   }
 
   async docRevertOriginal(docId: DocId): Promise<DocSummary> {
@@ -2229,6 +2525,11 @@ export class FakeBackend implements AppBackend {
     const m = e.model;
     if (!m) throw fail('NOT_EDITABLE');
     if (!m.originalKept) throw fail('NO_ORIGINAL');
+    // 고친 것이 아직 저장 전이면 먼저 저장한다(그 저장본도 지난 모습이다).
+    if (m.save.state === 'pending' || m.save.state === 'saving') {
+      m.save = { state: 'saved' };
+      this.recordSave(e, m);
+    }
     // 같은 문서 번호로 원본을 다시 연다: 수정 번호는 0부터, 되돌리기 기록은 비운다.
     m.paragraphs = [...m.initial];
     m.shapes = cloneShapes(m.initialShapes);
@@ -2239,6 +2540,10 @@ export class FakeBackend implements AppBackend {
     m.redo = [];
     m.revision = 0;
     m.save = { state: 'saved' };
+    if (this.keepsHistory(e)) {
+      this.histOf(m).disk = [...m.initial];
+      this.appendVersion(m, m.initial, ['revert']);
+    }
     return this.summary(e, false);
   }
 
@@ -2253,9 +2558,12 @@ export class FakeBackend implements AppBackend {
     const e = this.find(docId);
     const m = e.model;
     if (m && this.status(e).state === 'ready' && m.compose === null) {
+      const wasPending = m.save.state === 'pending' || m.save.state === 'saving';
       const out = this.flushOutcomes.get(docId);
       if (out) m.save = out;
       else if (m.save.state === 'pending' || m.save.state === 'saving') m.save = { state: 'saved' };
+      // 저장이 성공했다(고친 것이 있었다): 받은 원본을 보관하고 이 저장본을 지난 모습으로 남긴다.
+      if (wasPending && (m.save.state as SaveState['state']) === 'saved') this.recordSave(e, m);
     }
     return this.summary(e, false);
   }
