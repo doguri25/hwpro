@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import type { Backend, DocTables, TableCellBox, TableItem, TableRef } from '../protocol';
 import { TableSession } from './tableSession.svelte';
@@ -290,5 +291,32 @@ describe('TableSession', () => {
     s.want([0], 0);
     await wait();
     expect(s.items.size).toBe(0);
+  });
+
+  test('whenKnown: waits for the reload that brings the cell, gives up when current info lacks it, on failure or late', async () => {
+    const { fake, docId, s } = await sample();
+    const cell = s.items.get(0)![0].cells[0].start;
+    // 이미 알면 곧바로.
+    expect(await s.whenKnown(cell, 0)).toBe(true);
+    // 표 밖 자리는 기다리지 않는다.
+    expect(await s.whenKnown(pos, 99)).toBe(false);
+    const unknown = { ...cell, cell: [{ ...cell.cell[0], cell: 999 }] };
+    // 이 수정 번호의 목록이 이미 있는데도 모르면 기다리지 않는다.
+    expect(await s.whenKnown(unknown, s.revision)).toBe(false);
+    // 더 새 수정 번호의 목록을 기다리다가 늦으면 버린다.
+    expect(await s.whenKnown(unknown, s.revision + 1, 30)).toBe(false);
+    // 목록을 모르는 새 세션: 다시 읽으면 안다.
+    const t = new TableSession(fake, docId);
+    const known = t.whenKnown(cell, 0);
+    t.want([0], 0);
+    expect(await known).toBe(true);
+    // 묻기가 실패하면(문서 닫힘 따위) 버린다.
+    const u = new TableSession(fake, docId);
+    const gone = u.whenKnown(cell, 0);
+    (fake as unknown as { tables: Backend['tables'] }).tables = async () => {
+      throw new BackendError({ code: 'UNKNOWN_DOC', message: '닫힘' });
+    };
+    u.want([0], 0);
+    expect(await gone).toBe(false);
   });
 });

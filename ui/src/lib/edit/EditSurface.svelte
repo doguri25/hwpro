@@ -134,23 +134,17 @@
   /** 칸 선택으로 바뀐 끌기의 글 선택을 거두는 중(줄에 남은 끌기 의도가 늦게 글 선택을 만들어도 칸 선택을 풀지 않는다). */
   let collapsing = false;
 
-  /** 커서가 아는 표의 칸 안인가(표 세션이 그 표를 안다). */
-  function caretInKnownCell(): boolean {
-    const pos = editor.caret?.pos;
-    return !!tables && !!pos && tables.cellOf(pos) !== null;
-  }
-
   /**
    * 한컴 표 글쇠(`tableIntent`). 받았으면 true. 칸 선택 중에는 칸 안으로 친다(Alt+Insert·Alt+Delete).
    * 글자로 선택을 푸는 경우(`releaseAndType`)는 false라 그 글쇠는 지금 길로 들어간다.
+   * 커서가 칸 안이면 표 세션이 그 표를 아직 몰라도(줄을 막 넣어 표 정보를 다시 읽는 중 따위) 받는다: 그 글쇠는 줄에서 제
+   * 차례에 표 정보가 실리기를 기다렸다가 그때의 표 정보로 돈다(tableRoutes). 끝내 오지 않으면 조용히 버린다.
    */
   function tableKey(e: KeyboardEvent): boolean {
     if (!tables || !ontablekey) return false;
     const cellSel = tables.selection !== null;
-    // 넣기·지우기 목록(Alt+Insert·Alt+Delete)은 표 정보가 아직 실리지 않은 칸(줄을 막 넣은 새 칸 따위)에서도 연다.
-    // 목록에서 고른 명령은 제 차례의 표 정보로 만든다(runTable).
-    const anyCell = e.altKey && (editor.caret?.pos.cell.length ?? 0) > 0;
-    const it = tableIntent(e, { inCell: cellSel || anyCell || caretInKnownCell(), cellSel, composing: e.isComposing || ime.composing });
+    const inCell = (editor.caret?.pos.cell.length ?? 0) > 0;
+    const it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing: e.isComposing || ime.composing });
     if (!it) return false;
     const r = ontablekey(it);
     if (r === false) return false;

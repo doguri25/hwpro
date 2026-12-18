@@ -129,6 +129,40 @@ describe('table routes', () => {
     expect(edits().at(-1)).toEqual([{ kind: 'InsertText', at: box(2, 0).start, text: 'Z' }]);
   });
 
+  test('two quick tabs in the last cell add one row and move into it once the new list arrives', async () => {
+    const { host, editor, tables, box, edits, t } = await setup();
+    await editor.caretAt(box(2, 2).start);
+    const before = edits().length;
+    const a = tableKey(host, { kind: 'nextCell' }) as Promise<void>;
+    const b = tableKey(host, { kind: 'nextCell' }) as Promise<void>;
+    editor.dispatch({ kind: 'type', text: 'Z' });
+    await a;
+    // 문서 보기가 하듯 고쳐진 뒤 목록을 다시 묻는다.
+    tables.want([0], editor.revision);
+    await b;
+    await editor.idle();
+    expect(edits().slice(before)).toEqual([
+      [{ kind: 'TableInsertRow', table: t.at, row: 2, below: true }],
+      [{ kind: 'InsertText', at: box(3, 1).start, text: 'Z' }],
+    ]);
+  });
+
+  test('ctrl+enter pressed while the row insert is still flying inserts below the new row (table list late)', async () => {
+    const { host, editor, tables, box, edits, t, fake } = await setup();
+    await editor.caretAt(box(2, 2).start);
+    fake.setLatency(20);
+    const before = edits().length;
+    const a = tableKey(host, { kind: 'nextCell' }) as Promise<void>;
+    const b = tableKey(host, { kind: 'insertRowBelow' }) as Promise<void>;
+    await a;
+    tables.want([0], editor.revision);
+    await b;
+    expect(edits().slice(before)).toEqual([
+      [{ kind: 'TableInsertRow', table: t.at, row: 2, below: true }],
+      [{ kind: 'TableInsertRow', table: t.at, row: 3, below: true }],
+    ]);
+  });
+
   test('f5 selects the caret cell, esc puts caret at anchor', async () => {
     const { host, tables, editor, t, box } = await setup();
     await (tableKey(host, { kind: 'selectCell' }) as Promise<void>);

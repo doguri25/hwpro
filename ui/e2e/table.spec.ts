@@ -462,3 +462,21 @@ for (const ext of ['hwp', 'hwpx']) {
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(done.map(shape));
   });
 }
+
+// 줄을 넣은 직후(새 줄의 표 정보를 다시 읽는 중) 기다림 없이 연달아 누른 표 글쇠도 빠지지 않고 차례대로 돈다.
+test('hwpx: table keys pressed right after a row insert without waiting all land in order', async ({ page, request, theme }) => {
+  const s = await setup(page, request, theme, 'tables.hwpx', 'tbl-keys-rush-hwpx');
+  const last = () => all(request, s).then((l) => bodyTable(l, 4));
+  const t0 = await last();
+  await clickCell(page, t0, t0.rows - 1, t0.cols - 1);
+  // 마지막 칸 Tab(줄 넣기) → 곧바로 Ctrl+Enter(그 아래 줄) → Tab(새 줄 둘째 칸) → 글.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Q');
+  await expect.poll(async () => (await last()).rows).toBe(t0.rows + 2);
+  await expect.poll(() => paperText(page)).toContain('Q');
+  expect(await paperText(page)).not.toContain('\t');
+  await expect(pillState(page)).toHaveText('저장됨');
+  expect(shape(bodyTable(await reopenTables(request, s.path), 4))).toMatchObject({ rows: t0.rows + 2, cols: t0.cols });
+});

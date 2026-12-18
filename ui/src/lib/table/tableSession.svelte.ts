@@ -34,6 +34,9 @@ const inBox = (c: { x: number; y: number; w: number; h: number }, x: number, y: 
 
 const sameRange = (a: CellRange, b: CellRange) => a.top === b.top && a.left === b.left && a.bottom === b.bottom && a.right === b.right;
 
+/** 칸의 표 정보를 기다리는 가장 긴 때(ms). 이보다 늦으면 그 글쇠는 버린다(줄이 오래 멈추지 않게). */
+export const KNOWN_WAIT_MS = 2000;
+
 const touches = (c: TableCellBox, r: CellRange) =>
   c.row <= r.bottom && c.row + c.rowSpan - 1 >= r.top && c.col <= r.right && c.col + c.colSpan - 1 >= r.left;
 
@@ -112,7 +115,7 @@ export class TableSession {
       if (this.reloadAgain) {
         this.reloadAgain = false;
         void this.runReload();
-      }
+      } else this.settle(false);
     }
   }
 
@@ -126,7 +129,11 @@ export class TableSession {
       got = await Promise.all(chunks.map((c) => this.backend.tables(this.docId, c)));
     } catch (e) {
       quiet(e);
-      if (gen === this.gen) for (const p of pages) this.asking.delete(p);
+      if (gen === this.gen) {
+        for (const p of pages) this.asking.delete(p);
+        // 문서가 닫히는 중 따위: 기다리던 글쇠는 버린다.
+        this.settle(true);
+      }
       return;
     }
     if (gen !== this.gen) return;
@@ -140,6 +147,43 @@ export class TableSession {
     }
     this.items = next;
     if (replace) this.resolve();
+    this.settle(false);
+  }
+
+  // ---- 표 정보 기다리기 ----
+
+  private waiters: { pos: TextPos; rev: number; done: (ok: boolean) => void }[] = [];
+
+  /**
+   * 칸 안 글 자리 `pos`의 표를 알 때까지 기다린다(줄을 막 넣어 목록을 다시 묻는 중 따위). 알면 true. 편집 세션 수정 번호
+   * `rev`까지의 목록이 왔는데도(오가는 요청 없이) 모르거나, 묻기가 실패하거나, `maxMs`가 지나면 false.
+   */
+  whenKnown(pos: TextPos, rev: number, maxMs = KNOWN_WAIT_MS): Promise<boolean> {
+    if (this.cellOf(pos)) return Promise.resolve(true);
+    if (pos.cell.length === 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const w = {
+        pos,
+        rev,
+        done: (ok: boolean) => {
+          clearTimeout(timer);
+          this.waiters = this.waiters.filter((x) => x !== w);
+          resolve(ok);
+        },
+      };
+      const timer = setTimeout(() => w.done(false), maxMs);
+      this.waiters.push(w);
+      this.settle(false);
+    });
+  }
+
+  /** 기다리는 것들을 푼다: 표를 알게 됐으면 true, 실패했거나 최신 목록에도 없으면 false. 아직이면 그대로 둔다. */
+  private settle(failed: boolean): void {
+    const busy = this.reloading || this.asking.size > 0;
+    for (const w of [...this.waiters]) {
+      if (this.cellOf(w.pos)) w.done(true);
+      else if (failed || (!busy && this.revision >= w.rev)) w.done(false);
+    }
   }
 
   /** 목록을 통째로 받은 뒤 칸 선택을 다시 잡는다. 표가 없거나 범위가 표 밖이면 버린다. */

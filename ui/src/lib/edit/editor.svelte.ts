@@ -21,7 +21,7 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 /** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
-const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto']);
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn']);
 
 /** 내려가서 남은 고침을 보내는 중인 세션들의 "다 보냄" 약속(문서별). */
 const draining = new Map<DocId, Set<Promise<void>>>();
@@ -132,6 +132,9 @@ export class EditorSession {
   private running = false;
   private idleWaiters: (() => void)[] = [];
   private disposed = false;
+  /** 내려가면 풀린다(제 차례의 일이 기다리던 것을 그만 기다린다). */
+  private markGone: () => void = () => {};
+  private readonly gone = new Promise<void>((r) => (this.markGone = r));
   /** 내려간 뒤의 커서·선택(화면 상태는 건드리지 않고 다음 명령의 위치만 이어 간다). */
   private ghostCaret: Caret | null = null;
   private ghostSel: Selection | null = null;
@@ -390,6 +393,20 @@ export class EditorSession {
     });
   }
 
+  /**
+   * 제 차례의 일(표 글쇠 따위). 줄 차례가 오면 그때의 커서로 `ready`를 기다린 뒤(그동안 뒤에 온 글쇠·글은 줄에서 기다린다)
+   * `act`를 부른다. `act`가 넣은 의도(`caretAt`·`tryBatch` 따위)는 뒤에 온 의도보다 먼저, 넣은 차례대로 돈다(`act` 안에서
+   * 그것들을 기다리면 안 된다: 이 일이 끝나야 돈다). `ready`가 실패하거나 세션이 내려가면 `act`는 부르지 않는다.
+   * 이 일이 끝나면(버려져도) 풀린다.
+   */
+  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    return new Promise((done) => {
+      this.queue.push({ kind: 'turn', ready, act, done });
+      this.pump();
+    });
+  }
+
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
   idle(): Promise<void> {
     if (!this.running && this.queue.size === 0) return Promise.resolve();
@@ -409,6 +426,7 @@ export class EditorSession {
     this.ghostCaret = this.caret;
     this.ghostSel = this.selection;
     this.disposed = true;
+    this.markGone();
     track(this.docId, this.idle());
     this.pump();
   }
@@ -566,6 +584,19 @@ export class EditorSession {
       if (!r) return i.done(null);
       if (this.selectionText !== null) return i.done(this.selectionText);
       return this.backend.docText(this.docId, r.from, r.to).then(i.done, () => i.done(null));
+    }
+    if (i.kind === 'turn') {
+      try {
+        await this.leaveSlot();
+        if (this.disposed) return;
+        let ok = true;
+        await Promise.race([i.ready(this.caret?.pos ?? null), this.gone]).catch(() => (ok = false));
+        if (!ok || this.disposed) return;
+        this.queue.front(() => i.act(this.caret?.pos ?? null));
+      } finally {
+        i.done();
+      }
+      return;
     }
     if (i.kind === 'goto') {
       try {

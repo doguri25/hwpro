@@ -18,6 +18,11 @@ export type Intent =
    * 커서로 자리를 정한다(null이면 옮기지 않는다). 끝나면(버려져도) `done`.
    */
   | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); done: () => void }
+  /**
+   * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
+   * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. 끝나면(버려져도) `done`.
+   */
+  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; done: () => void }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
@@ -44,8 +49,14 @@ export interface FormatOutcome<S extends FormatStep = FormatStep> {
 export class IntentQueue {
   private items: Intent[] = [];
   private flying: Intent | null = null;
+  /** 앞에 세우는 중이면 다음 의도가 설 자리(`front`), 아니면 -1. */
+  private frontAt = -1;
 
   push(i: Intent): void {
+    if (this.frontAt >= 0) {
+      this.items.splice(this.frontAt++, 0, i);
+      return;
+    }
     const last = this.items.at(-1);
     // compose는 마지막 것만, compose 뒤의 type은 그 compose를 버린다(편집이 조합 칸을 비운다), 끌기는 마지막 자리만.
     if (last && last.kind === 'compose' && (i.kind === 'compose' || i.kind === 'type')) this.items.pop();
@@ -78,7 +89,17 @@ export class IntentQueue {
       if (i.kind === 'probe') i.done(null);
       else if (i.kind === 'batch') i.done(null, null);
       else if (i.kind === 'format') i.done(null);
-      else if (i.kind === 'goto') i.done();
+      else if (i.kind === 'goto' || i.kind === 'turn') i.done();
+    }
+  }
+
+  /** `f` 안에서 넣은 의도를 줄 맨 앞에 넣은 차례대로 세운다(제 차례의 일이 낸 의도가 뒤에 온 입력보다 먼저 돈다). */
+  front(f: () => void): void {
+    this.frontAt = 0;
+    try {
+      f();
+    } finally {
+      this.frontAt = -1;
     }
   }
 
