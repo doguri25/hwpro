@@ -14,7 +14,7 @@ import {
   notice,
   openForEdit,
   pagePoint,
-  paperSvg,
+  paperHas,
   paperText,
   pillState,
   reopenTables,
@@ -80,10 +80,10 @@ async function cellPoint(page: Page, t: TableEntry, row: number, col: number): P
   return pagePoint(page, { x: c.x + c.w / 2, y: c.y + c.h / 2 }, t.page);
 }
 
-/** 칸을 눌러 커서를 둔다. 표 도구가 뜰 때까지(표 목록이 아직 안 왔으면 다시 누른다). */
+/** 칸을 눌러 커서를 둔다. 표 도구가 뜰 때까지(표 목록이 아직 안 왔으면 다시 누른다. 누를 점도 그때마다 다시 잰다). */
 async function clickCell(page: Page, t: TableEntry, row: number, col: number): Promise<void> {
-  const p = await cellPoint(page, t, row, col);
   await expect(async () => {
+    const p = await cellPoint(page, t, row, col);
     await page.mouse.click(p.x, p.y);
     await expect(tool(page)).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 10_000 });
@@ -114,8 +114,7 @@ async function changes(request: APIRequestContext, s: Scene, act: () => Promise<
 }
 
 /** 쪽 그림에 이 색(#rrggbb)이 쓰였는가(칸 배경). */
-const paintsColor = (page: Page, hex: string) =>
-  paperSvg(page).evaluate((svg, h) => svg.outerHTML.toLowerCase().includes(h.toLowerCase()), hex);
+const paintsColor = (page: Page, hex: string) => paperHas(page, hex);
 
 for (const ext of ['hwp', 'hwpx']) {
   test(`${ext}: context tool: insert/delete rows and cols`, async ({ page, request, theme }) => {
@@ -303,14 +302,15 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(notice(page)).toHaveText('표 지움');
     await expect.poll(async () => (await all(request, s)).length).toBe(before.length - 1);
     expect((await all(request, s)).some((t) => t.at.para === 4 && t.depth === 0)).toBe(false);
-    expect(await paperText(page)).not.toContain('끝00');
+    // 쪽 그림은 표 목록과 따로 온다(핵심부 목록이 먼저 바뀌어도 화면은 그 수정 번호의 그림이 올 때 바뀐다).
+    await expect.poll(() => paperText(page)).not.toContain('끝00');
     // 지운 문서도 저장된다.
     await expect(pillState(page)).toHaveText('저장됨');
     await editBox(page).focus();
     await page.keyboard.press('Control+z');
     await expect.poll(async () => (await all(request, s)).length).toBe(before.length);
     expect(shape(bodyTable(await all(request, s), 4))).toEqual(shape(bodyTable(before, 4)));
-    expect(await paperText(page)).toContain('끝00');
+    await expect.poll(() => paperText(page)).toContain('끝00');
     await expect(pillState(page)).toHaveText('저장됨');
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(before.map(shape));
   });

@@ -1372,3 +1372,272 @@ describe('FakeBackend 새 문서 모형 (M3f)', () => {
     expect(recv.newDoc).toBeNull();
   });
 });
+
+describe('FakeBackend 지난 모습 모형 (M3g)', () => {
+  const rep = (para: number, from: number, to: number, text: string, expect: string): EditCmd => ({
+    kind: 'ReplaceRange', start: pos(para, from), end: pos(para, to), text, expect,
+  });
+  const count = async (fake: FakeBackend, id: string) => {
+    const st = (await fake.docStatus(id)).status;
+    return st.state === 'ready' ? st.historyCount : -1;
+  };
+
+  test('받은 문서를 고쳐 저장할 때마다 모습이 하나씩 는다', async () => {
+    const { fake, id } = setup(['가', '나']);
+    expect(await count(fake, id)).toBe(0);
+    expect((await fake.historyList(id)).entries).toEqual([]);
+    await fake.docEdit(id, [ins(0, 1, 'A')]);
+    await fake.docFlush(id);
+    expect(await count(fake, id)).toBe(2);
+    await fake.docEdit(id, [ins(0, 2, 'B')]);
+    await fake.docFlush(id);
+    expect(await count(fake, id)).toBe(3);
+    const { entries } = await fake.historyList(id);
+    expect(entries.map((x) => x.version)).toEqual([2, 1, 0]);
+    expect(entries.map((x) => x.original)).toEqual([false, false, true]);
+    expect(entries[2].sources).toEqual([]);
+    expect(entries[0].sources).toEqual(['typed']);
+    expect(entries.every((x) => x.readable)).toBe(true);
+    expect(entries.map((x) => x.current)).toEqual([true, false, false]);
+    expect((await fake.docStatus(id)).status).toMatchObject({ originalKept: true, historyFailed: false });
+    // 바뀌지 않은 저장은 모습을 만들지 않는다.
+    await fake.docFlush(id);
+    expect(await count(fake, id)).toBe(3);
+  });
+
+  test('시각은 setHistoryClock으로 정하고 0번은 처음 보관한 때', async () => {
+    const { fake, id } = setup(['가']);
+    fake.setHistoryClock(1000);
+    await fake.docEdit(id, [ins(0, 1, 'a')]);
+    await fake.docFlush(id);
+    fake.setHistoryClock(5000);
+    await fake.docEdit(id, [ins(0, 2, 'b')]);
+    await fake.docFlush(id);
+    expect((await fake.historyList(id)).entries.map((x) => x.atMs)).toEqual([5000, 1000, 1000]);
+  });
+
+  test('찾아 바꾸기 고침은 replace 출처, 둘이 섞이면 둘 다', async () => {
+    const { fake, id } = setup(['가나다']);
+    await fake.docEdit(id, [rep(0, 0, 1, '하', '가')]);
+    await fake.docFlush(id);
+    await fake.docEdit(id, [rep(0, 1, 2, '하', '나')]);
+    await fake.docEdit(id, [ins(0, 0, 'x')]);
+    await fake.docFlush(id);
+    const e = (await fake.historyList(id)).entries;
+    expect(e[1].sources).toEqual(['replace']);
+    expect(e[0].sources).toEqual(['typed', 'replace']);
+  });
+
+  test('쪽 그림은 그 모습의 문단 글을 늘어놓는다', async () => {
+    const { fake, id } = setup(['가', '나']);
+    await fake.docEdit(id, [ins(0, 1, '다')]);
+    await fake.docFlush(id);
+    const old = await fake.historyPageSvg(id, 0, 0);
+    expect(old).toMatchObject({ docId: id, version: 0, page: 0, pageCount: 1 });
+    expect(old.svg).toContain('<svg');
+    expect(old.svg).toContain('>가<');
+    expect(old.svg).not.toContain('가다');
+    expect((await fake.historyPageSvg(id, 1, 0)).svg).toContain('가다');
+    await expect(fake.historyPageSvg(id, 0, 1)).rejects.toMatchObject({ code: 'PAGE_OUT_OF_RANGE' });
+    await expect(fake.historyPageSvg(id, 9, 0)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+  });
+
+  test('historyDiff는 문단 글로 견주고 지금 문서 자리를 준다', async () => {
+    // 가짜 쪽 좌표: 문단 i → y = 40 + 24*i (한 쪽 안), 높이 24.
+    const { fake, id } = setup(['가', '나', '다', '라']);
+    await fake.docEdit(id, [ins(0, 1, '1')]);
+    await fake.docFlush(id);
+    // 지금 문서: 0번 모습 대비 문단 0 바뀜, 문단 1 지움, 문단 끝에 새 문단.
+    await fake.docEdit(id, [{ kind: 'DeleteRange', from: pos(1, 0), to: pos(2, 0) }]);
+    await fake.docEdit(id, [{ kind: 'SplitParagraph', at: pos(2, 1) }]);
+    await fake.docEdit(id, [ins(3, 0, '마')]);
+    const d = await fake.historyDiff(id, 0);
+    expect(fake.textOf(id)).toEqual(['가1', '다', '라', '마']);
+    expect(d).toMatchObject({ docId: id, version: 0, tooMany: false, revision: 4 });
+    expect([d.added, d.changed, d.removed]).toEqual([1, 1, 1]);
+    // 문서 차례: 0 바뀜, 1 앞 지움(나), 3 더함
+    expect(d.marks.map((m) => m.kind)).toEqual(['changed', 'removed', 'added']);
+    expect(d.marks[0]).toMatchObject({ page: 0, y: 40, height: 24, at: pos(0, 0) });
+    expect(d.marks[1]).toMatchObject({ page: 0, y: 40 + 24, height: 0, at: pos(1, 0) });
+    expect(d.marks[2]).toMatchObject({ page: 0, y: 40 + 24 * 3, height: 24, at: pos(3, 0) });
+    // 지금과 같은 모습과는 다른 곳이 없다.
+    await fake.docFlush(id);
+    const same = await fake.historyDiff(id, (await fake.historyList(id)).entries[0].version);
+    expect([same.added, same.changed, same.removed, same.marks.length]).toEqual([0, 0, 0, 0]);
+    await expect(fake.historyDiff(id, 99)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+  });
+
+  test('historyDiff는 이웃한 같은 종류를 한 띠로 합치고 문단 수로 센다', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, 'x')]);
+    await fake.docFlush(id);
+    await fake.docEdit(id, [{ kind: 'SplitParagraph', at: pos(0, 2) }, { kind: 'SplitParagraph', at: pos(1, 0) }]);
+    const d = await fake.historyDiff(id, 1);
+    expect([d.added, d.changed, d.removed]).toEqual([2, 0, 0]);
+    expect(d.marks).toHaveLength(1);
+    expect(d.marks[0]).toMatchObject({ kind: 'added', y: 40 + 24, height: 48 });
+  });
+
+  test('historyRestore는 그 글로 바꾸고 before를 준다, 다시 before로 가면 되돌아온다', async () => {
+    const { fake, id } = setup(['가']);
+    fake.setHistoryClock(100);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id); // v1 = 가나
+    fake.setHistoryClock(200);
+    await fake.docEdit(id, [ins(0, 2, '다')]); // 저장 안 된 고침(가나다)
+    const r = await fake.historyRestore(id, 0);
+    // 저장 안 된 고침은 먼저 저장되어 v2 가 된다 → before 2.
+    expect(r.before).toBe(2);
+    expect(r.targetAtMs).toBe(100);
+    expect(r.summary.docId).toBe(id);
+    expect(fake.textOf(id)).toEqual(['가']);
+    expect(r.summary.status).toMatchObject({ state: 'ready', revision: 0, save: { state: 'saved' }, historyCount: 4 });
+    let e = (await fake.historyList(id)).entries;
+    expect(e.map((x) => x.version)).toEqual([3, 2, 1, 0]);
+    expect(e[0].sources).toEqual(['restore']);
+    expect(e[0].current).toBe(true);
+    expect(e[3].current).toBe(false);
+    const back = await fake.historyRestore(id, r.before);
+    expect(fake.textOf(id)).toEqual(['가나다']);
+    expect(back.before).toBe(3);
+    e = (await fake.historyList(id)).entries;
+    expect(e[0]).toMatchObject({ version: 4, sources: ['restore'], current: true });
+    // 지금과 같은 모습으로 돌아가면 새 모습을 만들지 않는다.
+    const same = await fake.historyRestore(id, 4);
+    expect(same.before).toBe(4);
+    expect((await fake.historyList(id)).entries).toHaveLength(5);
+  });
+
+  test('docRevertOriginal은 revert 출처로 같은 기록에 남긴다', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id);
+    await fake.docEdit(id, [ins(0, 2, '다')]); // 저장 전
+    await fake.docRevertOriginal(id);
+    expect(fake.textOf(id)).toEqual(['가']);
+    const e = (await fake.historyList(id)).entries;
+    expect(e.map((x) => x.version)).toEqual([3, 2, 1, 0]);
+    expect(e[0]).toMatchObject({ sources: ['revert'], current: true });
+    expect(e[1].sources).toEqual(['typed']);
+    // 받은 그대로로 다시 돌아가기를 눌러도 쌓이지 않는다.
+    await fake.docRevertOriginal(id);
+    expect((await fake.historyList(id)).entries).toHaveLength(4);
+  });
+
+  test('새 문서는 빈 목록이고 historyRestore는 BAD_ARGS', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const doc = await fake.docNew('hwpx');
+    await fake.docEdit(doc.docId, [ins(0, 0, '글')]);
+    await fake.docFlush(doc.docId);
+    expect((await fake.historyList(doc.docId)).entries).toEqual([]);
+    expect(await count(fake, doc.docId)).toBe(0);
+    await expect(fake.historyRestore(doc.docId, 0)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.historyRestore(doc.docId, 1)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    // 이름을 정해 저장해도 그 세션은 그대로다.
+    await fake.devSaveAs(doc.docId, '/work/x.hwpx');
+    expect((await fake.historyList(doc.docId)).entries).toEqual([]);
+  });
+
+  test('없는 문서·보기 전용 문서·닫기', async () => {
+    const { fake, id } = setup();
+    await expect(fake.historyList('nope')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    await expect(fake.historyClose('nope')).resolves.toBeUndefined();
+    await expect(fake.historyClose(id)).resolves.toBeUndefined();
+    expect(fake.calls.map((c) => c.name)).toContain('history_close');
+    const view = fake.add({ name: 'v.hwp', pages: [{ index: 0, width: 794, height: 1123, pageNumber: 1 }] });
+    expect((await fake.historyList(view.docId)).entries).toEqual([]);
+    await expect(fake.historyRestore(view.docId, 0)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+  });
+
+  test('읽을 수 없는 모습은 readable false, 쪽 그림·견주기·돌아가기 모두 HISTORY_UNREADABLE', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id);
+    fake.markUnreadable(id, 0);
+    const e = (await fake.historyList(id)).entries;
+    expect(e.map((x) => x.readable)).toEqual([true, false]);
+    await expect(fake.historyPageSvg(id, 0, 0)).rejects.toMatchObject({ code: 'HISTORY_UNREADABLE' });
+    await expect(fake.historyDiff(id, 0)).rejects.toMatchObject({ code: 'HISTORY_UNREADABLE' });
+    await expect(fake.historyRestore(id, 0)).rejects.toMatchObject({ code: 'HISTORY_UNREADABLE' });
+    expect(fake.textOf(id)).toEqual(['가나']);
+    await expect(fake.historyPageSvg(id, 1, 0)).resolves.toMatchObject({ version: 1 });
+    expect(() => fake.markUnreadable(id, 42)).toThrow();
+  });
+
+  test('failNextHistory 뒤 저장은 saved이고 historyFailed true, 다음 저장에 false', async () => {
+    const { fake, id } = setup(['가']);
+    fake.failNextHistory();
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    const r = await fake.docFlush(id);
+    expect(r.status).toMatchObject({ state: 'ready', save: { state: 'saved' }, historyFailed: true });
+    expect((await fake.historyList(id)).entries.filter((x) => !x.original)).toHaveLength(0);
+    await fake.docEdit(id, [ins(0, 2, '다')]);
+    const r2 = await fake.docFlush(id);
+    expect(r2.status).toMatchObject({ save: { state: 'saved' }, historyFailed: false });
+    const e = (await fake.historyList(id)).entries;
+    expect(e.map((x) => x.version)).toEqual([1, 0]);
+    expect(e[0].sources).toEqual(['typed']);
+  });
+
+  test('저장 상태가 needsLocation·problem이면 historyRestore는 RESTORE_BLOCKED', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id);
+    fake.setSaveState(id, { state: 'needsLocation', reason: 'READ_ONLY' });
+    await expect(fake.historyRestore(id, 0)).rejects.toMatchObject({ code: 'RESTORE_BLOCKED' });
+    fake.setSaveState(id, { state: 'problem', reason: 'READ_ONLY' });
+    await expect(fake.historyRestore(id, 0)).rejects.toMatchObject({ code: 'RESTORE_BLOCKED' });
+    expect(fake.textOf(id)).toEqual(['가나']);
+    expect((await fake.historyList(id)).entries).toHaveLength(2);
+  });
+
+  test('보기 전용으로 바뀐 문서의 historyRestore는 NOT_EDITABLE', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id);
+    fake.switchViewOnlyOnNextEdit(id);
+    await expect(fake.docEdit(id, [ins(0, 0, 'x')])).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+    await expect(fake.historyRestore(id, 0)).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+  });
+
+  test('slowThumbs는 쪽 그림만 늦춘다', async () => {
+    vi.useFakeTimers();
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id);
+    fake.slowThumbs(50);
+    let done = false;
+    const p = fake.historyPageSvg(id, 0, 0).then((r) => {
+      done = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(49);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await p).version).toBe(0);
+    fake.slowThumbs(0);
+    await expect(fake.historyList(id)).resolves.toBeTruthy();
+  });
+
+  test('setOriginalKept로 받은 원본이 있는 문서는 0번이 목록에 있다', async () => {
+    const { fake, id } = setup(['가']);
+    fake.setOriginalKept(id, true);
+    const e = (await fake.historyList(id)).entries;
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatchObject({ version: 0, original: true, current: true, sources: [] });
+    expect(await count(fake, id)).toBe(1);
+  });
+
+  test('모든 기록 명령이 부른 이름을 남긴다', async () => {
+    const { fake, id } = setup(['가']);
+    await fake.docEdit(id, [ins(0, 1, '나')]);
+    await fake.docFlush(id);
+    fake.calls.length = 0;
+    await fake.historyList(id);
+    await fake.historyPageSvg(id, 0, 0);
+    await fake.historyDiff(id, 0);
+    await fake.historyRestore(id, 0);
+    await fake.historyClose(id);
+    expect(fake.calls.map((c) => c.name)).toEqual(['history_list', 'history_page_svg', 'history_diff', 'history_restore', 'history_close']);
+  });
+});

@@ -862,3 +862,175 @@ describe('createBackend 새 문서 명령', () => {
     ]);
   });
 });
+
+describe('기록 부채 (M3g)', () => {
+  const at = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] as never[] });
+  const ins = (para: number, offset: number, text: string) => ({ kind: 'InsertText' as const, at: at(para, offset), text });
+  let notices: string[];
+  let fanNotices: { docId: string; text: string }[];
+
+  beforeEach(() => {
+    store.dispose();
+    notices = [];
+    fanNotices = [];
+    store = new DocsStore(fake, {
+      onNotice: (t) => notices.push(t),
+      onFanNotice: (docId, n) => fanNotices.push({ docId, text: n.text }),
+    });
+  });
+
+  /** 받은 문서를 열고 `saves`번 고쳐 저장한다. */
+  const opened = async (name: string, saves: number) => {
+    const s = fake.addEditable(name, ['가', '나']);
+    for (let i = 0; i < saves; i++) {
+      await fake.docEdit(s.docId, [ins(0, 0, String(i))]);
+      await fake.docFlush(s.docId);
+    }
+    return s.docId;
+  };
+  const closes = () => fake.calls.filter((c) => c.name === 'history_close');
+
+  test('탭마다 HistoryFan이 있고 없는 탭은 null', async () => {
+    const a = await opened('a.hwp', 1);
+    const b = await opened('b.hwp', 1);
+    await store.start();
+    const fa = store.fan(a);
+    const fb = store.fan(b);
+    expect(fa).not.toBeNull();
+    expect(fb).not.toBeNull();
+    expect(fa).not.toBe(fb);
+    expect(fa?.docId).toBe(a);
+    expect(store.fan(a)).toBe(fa);
+    expect(store.fan('없는 문서')).toBeNull();
+  });
+
+  test('탭을 바꾸면 앞 탭의 부채가 접힌다', async () => {
+    const a = await opened('a.hwp', 2);
+    const b = await opened('b.hwp', 1);
+    await store.start();
+    store.activate(a);
+    const fa = store.fan(a)!;
+    await fa.openFan();
+    expect(fa.open).toBe(true);
+    store.activate(b);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fa.open).toBe(false);
+    expect(closes()).toHaveLength(1);
+    // 같은 탭을 다시 고르는 것은 바꾸기가 아니다.
+    await fa.openFan();
+    store.activate(a);
+    store.activate(a);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fa.open).toBe(true);
+    // 다음·앞 탭 글쇠로 바꿔도 접힌다.
+    store.next();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fa.open).toBe(false);
+  });
+
+  test('closing_tab_with_open_fan_cleans_up', async () => {
+    const a = await opened('a.hwp', 2);
+    await store.start();
+    const fa = store.fan(a)!;
+    await fa.openFan();
+    await store.close(a);
+    expect(closes()).toHaveLength(1);
+    expect(store.fan(a)).toBeNull();
+    expect(fa.open).toBe(false);
+    // 접힌 탭을 닫으면 history_close를 더 부르지 않는다(이미 내렸다).
+    const b = await opened('b.hwp', 1);
+    store.add([(await fake.docStatus(b))]);
+    await store.close(b);
+    expect(closes()).toHaveLength(1);
+    expect(store.fan(b)).toBeNull();
+  });
+
+  test('historyFailed가 처음 오를 때만 알린다', async () => {
+    const a = await opened('a.hwp', 1);
+    await store.start();
+    const edit = async (t: string) => {
+      await fake.docEdit(a, [ins(0, 0, t)]);
+      store.markEdited(a);
+      await store.saveNow(a);
+    };
+    fake.failNextHistory();
+    await edit('x');
+    expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.historyFailed).toBe(true);
+    expect(notices).toEqual(['지난 모습을 남기지 못했습니다. 문서는 저장됐습니다.']);
+    // 계속 true인 동안(상태 묻기로 같은 값을 받아도) 또 알리지 않는다.
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS * 3);
+    await store.saveNow(a);
+    expect(notices).toHaveLength(1);
+    // 다음 성공에 false로 내려갔다가 다시 오르면 또 한 번.
+    await edit('y');
+    expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.historyFailed).toBe(false);
+    expect(notices).toHaveLength(1);
+    fake.failNextHistory();
+    await edit('z');
+    expect(notices).toHaveLength(2);
+  });
+
+  test('restoreTo는 settle을 기다리고 돌아간 요약으로 탭을 갱신한다', async () => {
+    const a = await opened('a.hwp', 2);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const fa = store.fan(a)!;
+    await fa.openFan();
+    let settled = false;
+    const r = await store.restoreTo(a, 1, async () => {
+      settled = true;
+    });
+    expect(settled).toBe(true);
+    expect(r.before).toBe(2);
+    expect(fake.textOf(a)).toEqual(['0가', '나']);
+    expect(fa.open).toBe(false);
+    expect(fa.lastRestore).toEqual({ before: 2, atMs: r.targetAtMs });
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.historyCount).toBe(4);
+    expect(store.tabs[0].pages).not.toBeNull();
+    expect(fanNotices).toEqual([{ docId: a, text: expect.stringMatching(/모습으로 돌아갔습니다\.$/) }]);
+    // 편집이 생기면 되돌리기 거리가 사라진다.
+    store.markEdited(a);
+    expect(fa.lastRestore).toBeNull();
+    expect(await store.undoRestore(a)).toBeNull();
+  });
+
+  test('undoRestore는 before로 돌아가고 탭을 갱신한다', async () => {
+    const a = await opened('a.hwp', 2);
+    await store.start();
+    await store.restoreTo(a, 0);
+    expect(fake.textOf(a)).toEqual(['가', '나']);
+    let settled = false;
+    const u = await store.undoRestore(a, async () => {
+      settled = true;
+    });
+    expect(settled).toBe(true);
+    expect(u).not.toBeNull();
+    expect(fake.textOf(a)).toEqual(['10가', '나']);
+    expect(store.fan(a)!.lastRestore).toBeNull();
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.historyCount).toBe(5);
+  });
+
+  test('restoreTo 실패(RESTORE_BLOCKED)는 던지고 부채는 열린 채', async () => {
+    const a = await opened('a.hwp', 2);
+    await store.start();
+    const fa = store.fan(a)!;
+    await fa.openFan();
+    await fa.select(1);
+    fake.setSaveState(a, { state: 'needsLocation', reason: 'READ_ONLY' });
+    await expect(store.restoreTo(a, 1)).rejects.toMatchObject({ code: 'RESTORE_BLOCKED' });
+    expect(fa.open).toBe(true);
+    expect(fa.selected).toBe(1);
+    expect(store.tabs).toHaveLength(1);
+  });
+
+  test('restoreTo에서 문서가 사라졌으면(UNKNOWN_DOC) 탭을 치우고 던진다', async () => {
+    const a = await opened('a.hwp', 1);
+    await store.start();
+    await fake.docClose(a);
+    await expect(store.restoreTo(a, 0)).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    expect(store.tabs).toHaveLength(0);
+    expect(store.fan(a)).toBeNull();
+  });
+});

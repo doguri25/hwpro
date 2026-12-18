@@ -1,7 +1,9 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
 import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
-import type { DocId, DocStatus, DocSummary, ErrorCode, NewDocInfo, PageBox } from '../protocol';
+import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
+import { HISTORY_TEXT } from '../history/historyText';
+import type { DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocInfo, PageBox } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -41,7 +43,17 @@ export const SAVE_POLL_MS = 250;
 
 export class DocsStore {
   tabs = $state<DocTab[]>([]);
-  activeId = $state<DocId | null>(null);
+  #activeId = $state<DocId | null>(null);
+  /** 지금 탭. 바뀌면 앞 탭의 기록 부채를 접는다. */
+  get activeId(): DocId | null {
+    return this.#activeId;
+  }
+  set activeId(id: DocId | null) {
+    const prev = this.#activeId;
+    if (prev === id) return;
+    this.#activeId = id;
+    if (prev !== null) void this.fans.get(prev)?.close();
+  }
   readonly active = $derived(this.tabs.find((t) => t.docId === this.activeId) ?? null);
 
   /** 닫으려고 저장을 기다리는 중인 문서(알약이 "저장하는 중…"을 보인다). */
@@ -61,13 +73,28 @@ export class DocsStore {
   /** 첫 찾기 결과 뒤 상태를 다시 물은 문서(탭마다 한 번). 다시 열면 지운다. */
   private findAsked = new Set<DocId>();
 
-  /** 사용자에게 보일 알림 글(새 문서 만들기 실패, 되살린 수). 위쪽이 알림 줄에 보인다. */
-  private onNotice: (text: string) => void;
+  /** 탭마다 기록 부채 상태(M3g). 탭을 만들 때 생기고 탭을 치울 때 접고 버린다. */
+  private fans = new Map<DocId, HistoryFan>();
+  /** 탭마다 마지막으로 본 `historyFailed`(준비된 상태에서만 바꾼다: 다시 여는 동안 내려간 것으로 치지 않는다). */
+  private histFailed = new Map<DocId, boolean>();
 
-  constructor(backend: AppBackend, opts: { pollMs?: number; onNotice?: (text: string) => void } = {}) {
+  /** 사용자에게 보일 알림 글(새 문서 만들기 실패, 되살린 수, 지난 모습 남기기 실패). 위쪽이 알림 줄에 보인다. */
+  private onNotice: (text: string) => void;
+  /** 기록 부채의 알림(돌아간 뒤의 `되돌리기` 단추 등). 없으면 글만 `onNotice`로 보낸다. */
+  private onFanNotice: (docId: DocId, n: FanNotice) => void;
+
+  constructor(
+    backend: AppBackend,
+    opts: {
+      pollMs?: number;
+      onNotice?: (text: string) => void;
+      onFanNotice?: (docId: DocId, n: FanNotice) => void;
+    } = {},
+  ) {
     this.backend = backend;
     this.pollMs = opts.pollMs ?? 100;
     this.onNotice = opts.onNotice ?? (() => {});
+    this.onFanNotice = opts.onFanNotice ?? ((_docId, n) => this.onNotice(n.text));
   }
 
   /**
@@ -99,6 +126,7 @@ export class DocsStore {
           livePageCount: null,
           view: { zoom: null, scrollTop: 0, page: 0, bar: '' },
         });
+        this.fans.set(s.docId, this.makeFan(s.docId));
         this.afterStatus(s.docId);
       }
       // 새로 열렸거나, 이미 열린 같은 파일이면 그 탭을 앞으로 가져온다.
@@ -301,10 +329,11 @@ export class DocsStore {
     if (t) t.livePageCount = count;
   };
 
-  /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. */
+  /** 편집 쪽이 문서를 고쳤다고 알린다: 저장 상태를 "고치는 중"으로 두고 저장 상태 묻기를 건다. 돌아가기를 되돌릴 거리는 지운다. */
   markEdited = (docId: DocId, revision?: number): void => {
     const t = this.tab(docId);
     if (!t || t.status.state !== 'ready') return;
+    this.fans.get(docId)?.edited();
     if (revision !== undefined) this.editedRev.set(docId, Math.max(revision, this.editedRev.get(docId) ?? 0));
     if (t.status.save.state === 'saved') t.status.save = { state: 'pending' };
     this.armSavePoll();
@@ -318,6 +347,45 @@ export class DocsStore {
     await settle?.();
     try {
       this.applySummary(await this.backend.docRevertOriginal(docId), true);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
+  /** 그 탭의 기록 부채 상태. 없는 탭이면 null. */
+  fan = (docId: DocId): HistoryFan | null => this.fans.get(docId) ?? null;
+
+  /**
+   * 지난 모습으로 돌아간다. `settle`(화면에 남은 고침 보내기)을 먼저 기다린다(`revertOriginal`과 같다).
+   * 성공하면 그 탭의 부채를 접고 `lastRestore`를 두며(되돌리기 단추·Ctrl+Z), 돌아온 요약(다시 여는 중 → 준비)으로 탭을 갱신한다.
+   * 실패는 던진다(부채는 열린 채, 문서가 사라졌으면(UNKNOWN_DOC) 탭을 치운다).
+   */
+  restoreTo = async (docId: DocId, version: number, settle?: Settle): Promise<HistoryRestored> => {
+    await settle?.();
+    const fan = this.fans.get(docId);
+    try {
+      const r = fan ? await fan.restoreTo(version) : await this.backend.historyRestore(docId, version);
+      this.applySummary(r.summary, true);
+      return r;
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
+  /**
+   * 마지막 돌아가기를 되돌린다(그 탭 부채의 `lastRestore.before`로 돌아간다). 되돌릴 것이 없으면 null(settle도 부르지 않는다).
+   * 성공하면 요약으로 탭을 갱신한다. 실패는 던진다.
+   */
+  undoRestore = async (docId: DocId, settle?: Settle): Promise<HistoryRestored | null> => {
+    const fan = this.fans.get(docId);
+    if (!fan?.lastRestore) return null;
+    await settle?.();
+    try {
+      const r = await fan.undoRestore();
+      if (r) this.applySummary(r.summary, true);
+      return r;
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;
@@ -356,6 +424,8 @@ export class DocsStore {
     this.off = null;
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    for (const f of this.fans.values()) void f.close();
+    this.fans.clear();
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = null;
   };
@@ -373,6 +443,11 @@ export class DocsStore {
     this.stopPoll(docId);
     this.editedRev.delete(docId);
     this.findAsked.delete(docId);
+    this.histFailed.delete(docId);
+    // 펼친 채 닫히면 부채 상태를 버리고 미리 보기를 내린다(history_close).
+    const fan = this.fans.get(docId);
+    this.fans.delete(docId);
+    void fan?.close();
     const wasActive = this.activeId === docId;
     this.tabs.splice(i, 1);
     if (wasActive) {
@@ -442,10 +517,27 @@ export class DocsStore {
     this.timers.delete(docId);
   }
 
-  /** 받은 요약의 상태와 새 문서 표시(`blank`는 고칠 때마다 바뀐다)를 탭에 옮긴다. */
+  /**
+   * 받은 요약의 상태와 새 문서 표시(`blank`는 고칠 때마다 바뀐다)를 탭에 옮긴다.
+   * 지난 모습 남기기 실패(`historyFailed`)가 false에서 true로 오르는 때 한 번 알린다(내려갔다 다시 오르면 또).
+   */
   private take(t: DocTab, s: DocSummary) {
     t.status = s.status;
     t.newDoc = s.newDoc;
+    if (s.status.state !== 'ready') return;
+    const was = this.histFailed.get(t.docId) ?? false;
+    const now = s.status.historyFailed;
+    this.histFailed.set(t.docId, now);
+    if (now && !was && !this.disposed) this.onNotice(HISTORY_TEXT.saveFailed);
+  }
+
+  private makeFan(docId: DocId): HistoryFan {
+    return new HistoryFan(this.backend, docId, {
+      page: () => this.tab(docId)?.view.page ?? 0,
+      onNotice: (n) => {
+        if (!this.disposed) this.onFanNotice(docId, n);
+      },
+    });
   }
 
   private tab(docId: DocId): DocTab | undefined {

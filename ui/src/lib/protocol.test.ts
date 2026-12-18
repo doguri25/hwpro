@@ -681,10 +681,4 @@ describe('M3g 지난 모습 규약', () => {
       { docId: 'd1', version: 0 },
     ]);
   });
-
-  test('가짜 백엔드는 기록 메서드를 아직 UNKNOWN_COMMAND로 답한다(T9가 채운다)', async () => {
-    const f = new FakeBackend();
-    await expect(f.historyList('d1')).rejects.toMatchObject({ code: 'UNKNOWN_COMMAND' });
-    await expect(f.historyClose('d1')).rejects.toMatchObject({ code: 'UNKNOWN_COMMAND' });
-  });
 });

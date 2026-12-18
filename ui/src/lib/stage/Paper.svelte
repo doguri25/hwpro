@@ -2,6 +2,7 @@
   // 종이: A4 비율(210:297). 안쪽은 snippet으로 받는다(나중에 핵심부가 준 쪽 그림(SVG)이 들어갈 자리).
   // 종이 안은 480px 폭을 기준으로 그린 값을 --u 배율로 곱해 쓴다: calc(12 * var(--u)).
   import type { Snippet } from 'svelte';
+  import { STACK_ANGLES, STACK_PIVOT } from '../history/fanLayout';
 
   let {
     children,
@@ -17,9 +18,10 @@
     label?: string;
   } = $props();
 
-  // 시안에서 잰 값: 오른쪽 아래 모서리를 축으로 기울인 각도와, 축이 종이 밑변에서 내려간 정도(480px 폭 기준)
-  const ANGLES = [3.4, 6.1, 8.6];
-  const PIVOT = [11, 24, 36];
+  // 시안에서 잰 값: 오른쪽 아래 모서리를 축으로 기울인 각도와, 축이 종이 밑변에서 내려간 정도(480px 폭 기준).
+  // 실제 쪽 보기의 겹친 종이와 같은 값이라 fanLayout에 둔다.
+  const ANGLES = STACK_ANGLES;
+  const PIVOT = STACK_PIVOT;
 </script>
 
 <div class="wrap">
