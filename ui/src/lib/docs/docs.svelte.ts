@@ -1,11 +1,14 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
 import { BackendError, type AppBackend } from '../backend';
-import type { DocId, DocStatus, DocSummary, ErrorCode, PageBox } from '../protocol';
+import { NEW_DOC_TEXT } from '../chrome/newDocText';
+import type { DocId, DocStatus, DocSummary, ErrorCode, NewDocInfo, PageBox } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
   name: string;
   status: DocStatus;
+  /** 이 앱에서 만든 문서면 있다(요약에서 옮김, 요약을 받을 때마다 갱신). 받은 문서는 null. */
+  newDoc: NewDocInfo | null;
   pages: PageBox[] | null;
   /** 편집으로 바뀐 지금 쪽 수(편집 응답에서 온다). null이면 `pages`(문서를 연 때의 값)를 따른다. */
   livePageCount: number | null;
@@ -13,8 +16,16 @@ export interface DocTab {
   view: { zoom: number | null; scrollTop: number; page: number; bar: string };
 }
 
-/** 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다). */
-export type CloseOutcome = { kind: 'closed' } | { kind: 'busy' } | { kind: 'ask'; timedOut: boolean };
+/**
+ * 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다).
+ * 이름 없는 문서(M3f)의 `ask`는 `untitled: true`를 단다: `failed`면 되살리다 열지 못한 문서(버리기·취소만),
+ * 아니면 고친 이름 없는 문서(이름 정하기·버리기·취소). 받은 문서의 `ask`에는 이 키가 없다.
+ */
+export type CloseOutcome =
+  | { kind: 'closed' }
+  | { kind: 'busy' }
+  | { kind: 'ask'; timedOut: boolean }
+  | { kind: 'ask'; timedOut: boolean; untitled: true; failed: boolean };
 
 /** 지금 저장의 결과. `viewOnly`면 위쪽이 "보기만" 이유를 보인다. */
 export type SaveNowOutcome = 'done' | 'viewOnly' | 'skipped';
@@ -50,17 +61,29 @@ export class DocsStore {
   /** 첫 찾기 결과 뒤 상태를 다시 물은 문서(탭마다 한 번). 다시 열면 지운다. */
   private findAsked = new Set<DocId>();
 
-  constructor(backend: AppBackend, opts: { pollMs?: number } = {}) {
+  /** 사용자에게 보일 알림 글(새 문서 만들기 실패, 되살린 수). 위쪽이 알림 줄에 보인다. */
+  private onNotice: (text: string) => void;
+
+  constructor(backend: AppBackend, opts: { pollMs?: number; onNotice?: (text: string) => void } = {}) {
     this.backend = backend;
     this.pollMs = opts.pollMs ?? 100;
+    this.onNotice = opts.onNotice ?? (() => {});
   }
 
+  /**
+   * 처음 목록을 불러 탭을 만든다. 현재 탭은 받은 문서(`newDoc === null`) 중 마지막 것(인자로 연 문서),
+   * 없으면 첫 이름 없는 문서. 되살린 이름 없는 문서(손댄 것)가 있으면 그 수를 알린다.
+   */
   start = async (): Promise<void> => {
     // 이벤트를 먼저 받아 두고 목록을 불러, 그 사이에 생긴 문서를 놓치지 않는다.
     this.off = this.backend.onDocsAdded((docs) => this.add(docs));
     const list = await this.backend.docList();
     if (this.disposed) return;
     this.add(list);
+    const pick = list.findLast((s) => s.newDoc === null) ?? list.find((s) => s.newDoc?.untitled);
+    if (pick && this.tab(pick.docId)) this.activeId = pick.docId;
+    const restored = list.filter((s) => s.newDoc?.untitled && !s.newDoc.blank).length;
+    if (restored > 0) this.onNotice(NEW_DOC_TEXT.restored(restored));
   };
 
   add = (summaries: DocSummary[]): void => {
@@ -71,6 +94,7 @@ export class DocsStore {
           docId: s.docId,
           name: s.name,
           status: s.status,
+          newDoc: s.newDoc,
           pages: null,
           livePageCount: null,
           view: { zoom: null, scrollTop: 0, page: 0, bar: '' },
@@ -85,6 +109,37 @@ export class DocsStore {
   openDialog = async (): Promise<void> => {
     const docs = await this.backend.openDialog();
     this.add(docs);
+  };
+
+  /**
+   * 빈 문서를 새 탭으로 만들어 끝에 더하고 고른다. 받은 요약은 열기와 같은 길(`add`: opening이면 묻기 → ready면 쪽)을 탄다.
+   * 실패하면 탭을 만들지 않고 현재 탭도 그대로 두며, 오류 코드와 상관없이 `createFailed` 글을 알린다(던지지 않는다).
+   */
+  newDoc = async (format?: 'hwpx' | 'hwp'): Promise<void> => {
+    let s: DocSummary;
+    try {
+      s = await this.backend.docNew(format);
+    } catch {
+      if (!this.disposed) this.onNotice(NEW_DOC_TEXT.createFailed);
+      return;
+    }
+    if (this.disposed) return;
+    this.add([s]);
+    this.activeId = s.docId;
+  };
+
+  /**
+   * 이름 없는 문서를 저장하지 않고 닫는다(`doc_discard`가 그 파일을 지운다). 성공하면 탭을 뺀다.
+   * 실패하면 탭을 남기고 던진다(문서가 이미 없으면(UNKNOWN_DOC) 다른 명령처럼 탭을 치운다).
+   */
+  discard = async (docId: DocId): Promise<void> => {
+    try {
+      await this.backend.docDiscard(docId);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+    this.removeTab(docId);
   };
 
   close = async (docId: DocId): Promise<void> => {
@@ -123,12 +178,17 @@ export class DocsStore {
    * 잃지 않는 닫기(알약 ×, Mod+W). 준비 안 됨·보기 전용·저장됨이면 바로 닫는다. 고치는 중·저장 중이면 조합을 확정하고
    * 지금 저장을 기다려 저장됨이면 닫는다. 저장할 곳 필요·문제(저장 뒤 그리 됐거나 처음부터)면 닫지 않고 `ask`,
    * 기다려도 아직 고치는 중·저장 중이거나 오류면 `ask{timedOut:true}`. 이미 기다리는 중인 탭이면 `busy`.
+   * 이름 없는 문서(M3f): 되살리다 열지 못했으면 `ask{untitled, failed:true}`. 준비된 것은 확정·지금 저장 뒤 손대지
+   * 않았으면(`blank`) 묻지 않고 닫고, 손댔으면(저장됐어도) `ask{untitled, failed:false}`.
    */
   requestClose = async (docId: DocId, settle?: Settle): Promise<CloseOutcome> => {
     const t = this.tab(docId);
     if (!t) return { kind: 'closed' };
     if (this.isClosing(docId)) return { kind: 'busy' };
     const first = t.status;
+    if (first.state === 'failed' && t.newDoc?.untitled) {
+      return { kind: 'ask', timedOut: false, untitled: true, failed: true };
+    }
     if (first.state !== 'ready' || !first.editable.editable) {
       await this.close(docId);
       return { kind: 'closed' };
@@ -141,7 +201,8 @@ export class DocsStore {
       await settle?.();
       const st = this.tab(docId)?.status;
       if (!st) return { kind: 'closed' };
-      if (st.state === 'ready' && (st.save.state === 'needsLocation' || st.save.state === 'problem')) {
+      const untitled = this.tab(docId)?.newDoc?.untitled === true;
+      if (!untitled && st.state === 'ready' && (st.save.state === 'needsLocation' || st.save.state === 'problem')) {
         return { kind: 'ask', timedOut: false };
       }
       // 화면이 아는 "저장됨"은 낡았을 수 있다(상태를 묻는 사이에 고친 경우). 닫기 전에는 늘 핵심부에 묻는다.
@@ -156,8 +217,16 @@ export class DocsStore {
     } finally {
       this.closingIds = this.closingIds.filter((x) => x !== docId);
     }
-    const now = this.tab(docId)?.status;
-    if (!now) return { kind: 'closed' };
+    const after = this.tab(docId);
+    if (!after) return { kind: 'closed' };
+    if (after.newDoc?.untitled) {
+      if (!failed && after.newDoc.blank) {
+        await this.close(docId);
+        return { kind: 'closed' };
+      }
+      return { kind: 'ask', timedOut: failed, untitled: true, failed: false };
+    }
+    const now = after.status;
     if (!failed && now.state === 'ready' && now.save.state === 'saved') {
       await this.close(docId);
       return { kind: 'closed' };
@@ -184,7 +253,7 @@ export class DocsStore {
       const s = await this.backend.docStatus(docId);
       const t = this.tab(docId);
       if (!t || this.disposed) return;
-      t.status = s.status;
+      this.take(t, s);
     } catch (e) {
       this.onError(docId, e);
     }
@@ -201,7 +270,7 @@ export class DocsStore {
       const s = await this.backend.docStatus(docId);
       const t = this.tab(docId);
       if (!t || this.disposed) return;
-      t.status = s.status;
+      this.take(t, s);
     } catch (e) {
       this.onError(docId, e);
     }
@@ -220,7 +289,7 @@ export class DocsStore {
       const s = await this.backend.docStatus(docId);
       const now = this.tab(docId);
       if (!now || this.disposed || now.status.state !== 'ready') return;
-      now.status = s.status;
+      this.take(now, s);
     } catch (e) {
       this.onError(docId, e);
     }
@@ -255,11 +324,16 @@ export class DocsStore {
     }
   };
 
-  /** "다른 곳에 저장". 선택을 취소했거나 브라우저(null)면 아무것도 하지 않는다. */
-  saveAs = async (docId: DocId): Promise<void> => {
+  /**
+   * "다른 곳에 저장"(이름 없는 문서는 "이름 정하기"). 선택을 취소했거나 브라우저(null)면 아무것도 하지 않고 false.
+   * 저장했으면 돌아온 요약(이름·`newDoc`)으로 탭을 갱신하고 true. 실패는 던진다(탭·`newDoc`은 그대로).
+   */
+  saveAs = async (docId: DocId): Promise<boolean> => {
     try {
       const s = await this.backend.saveAsDialog(docId);
-      if (s) this.applySummary(s, false);
+      if (!s) return false;
+      this.applySummary(s, false);
+      return true;
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;
@@ -311,7 +385,7 @@ export class DocsStore {
     const t = this.tab(s.docId);
     if (!t || this.disposed) return;
     t.name = s.name;
-    t.status = s.status;
+    this.take(t, s);
     if (reload) {
       t.pages = null;
       t.livePageCount = null;
@@ -353,7 +427,7 @@ export class DocsStore {
             s.status.state === 'ready' &&
             s.status.save.state === 'saved' &&
             s.status.revision < (this.editedRev.get(docId) ?? 0);
-          if (!stale) t.status = s.status;
+          if (!stale) this.take(t, s);
         } catch (e) {
           this.onError(docId, e);
         }
@@ -366,6 +440,12 @@ export class DocsStore {
     const t = this.timers.get(docId);
     if (t !== undefined) clearTimeout(t);
     this.timers.delete(docId);
+  }
+
+  /** 받은 요약의 상태와 새 문서 표시(`blank`는 고칠 때마다 바뀐다)를 탭에 옮긴다. */
+  private take(t: DocTab, s: DocSummary) {
+    t.status = s.status;
+    t.newDoc = s.newDoc;
   }
 
   private tab(docId: DocId): DocTab | undefined {
@@ -391,7 +471,7 @@ export class DocsStore {
       const s = await this.backend.docStatus(docId);
       const t = this.tab(docId);
       if (!t || this.disposed) return;
-      t.status = s.status;
+      this.take(t, s);
       this.afterStatus(docId);
     } catch (e) {
       this.onError(docId, e);

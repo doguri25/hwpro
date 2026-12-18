@@ -620,3 +620,245 @@ describe('찾기 잇기: 탭마다 막대 글, 첫 찾기 뒤 상태 다시 묻�
     expect(fake.calls.filter((c) => c.name === 'doc_status').length).toBe(before);
   });
 });
+
+describe('새 문서 (M3f)', () => {
+  const ins = (text: string) => [{ kind: 'InsertText' as const, at: { section: 0, para: 0, offset: 0, cell: [] }, text }];
+  const closeCalls = () => fake.calls.filter((c) => c.name === 'doc_close');
+  let notices: string[];
+
+  beforeEach(() => {
+    store.dispose();
+    notices = [];
+    store = new DocsStore(fake, { onNotice: (t) => notices.push(t) });
+  });
+
+  test('newDoc은 새 탭을 끝에 더하고 고른다', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    await store.newDoc();
+    expect(store.tabs.length).toBe(2);
+    expect(store.tabs[0].docId).toBe(a.docId);
+    const t = store.tabs[1];
+    expect(store.activeId).toBe(t.docId);
+    expect(t.name).toBe('새 문서 1');
+    expect(t.newDoc).toEqual({ untitled: true, blank: true });
+    expect(fake.calls.find((c) => c.name === 'doc_new')?.args).toEqual({ format: 'hwpx' });
+    await store.newDoc('hwp');
+    expect(fake.calls.filter((c) => c.name === 'doc_new').map((c) => c.args)).toEqual([{ format: 'hwpx' }, { format: 'hwp' }]);
+    expect(store.active?.name).toBe('새 문서 2');
+    expect(notices).toEqual([]);
+  });
+
+  test('newDoc은 열기와 같은 규칙(같은 opening 길)을 탄다', async () => {
+    await store.start();
+    fake.setDocNewOpenMs(300);
+    await store.newDoc();
+    const t = store.tabs[0];
+    expect(t.status.state).toBe('opening');
+    expect(store.activeId).toBe(t.docId);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.tabs[0].status.state).toBe('ready');
+    expect(store.tabs[0].pages).not.toBeNull();
+    expect(store.tabs[0].newDoc).toEqual({ untitled: true, blank: true });
+  });
+
+  test('만들기에 실패하면 탭이 생기지 않고 활성 탭도 그대로이며 만들기 실패 글을 알린다(오류 코드와 상관없이)', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    fake.failNextDocNew();
+    await store.newDoc();
+    expect(store.tabs.map((t) => t.docId)).toEqual([a.docId]);
+    expect(store.activeId).toBe(a.docId);
+    expect(notices).toEqual(['새 문서를 만들지 못했습니다.']);
+    fake.failNextDocNew('WRITE_FAILED');
+    await store.newDoc();
+    expect(store.tabs.length).toBe(1);
+    expect(notices).toEqual(['새 문서를 만들지 못했습니다.', '새 문서를 만들지 못했습니다.']);
+    expect(notices.join('')).not.toContain('고침');
+  });
+
+  test('requestClose_blank_untitled_closes', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    expect(await store.requestClose(id)).toEqual({ kind: 'closed' });
+    expect(store.tabs.length).toBe(0);
+    expect(closeCalls().map((c) => c.args)).toEqual([{ docId: id }]);
+  });
+
+  test('고쳤다가 모두 되돌린 이름 없는 문서도 묻지 않고 닫는다', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    await fake.docEdit(id, ins('가'));
+    store.markEdited(id);
+    await fake.docUndo(id);
+    expect(await store.requestClose(id)).toEqual({ kind: 'closed' });
+    expect(closeCalls().length).toBe(1);
+  });
+
+  test('고친 이름 없는 문서 닫기는 묻는다', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    await fake.docEdit(id, ins('가'));
+    store.markEdited(id);
+    const order: string[] = [];
+    const r = await store.requestClose(id, async () => {
+      order.push('settle');
+    });
+    expect(r).toEqual({ kind: 'ask', timedOut: false, untitled: true, failed: false });
+    expect(order).toEqual(['settle']);
+    expect(closeCalls().length).toBe(0);
+    expect(store.tabs.length).toBe(1);
+    expect(store.tabs[0].newDoc).toEqual({ untitled: true, blank: false });
+    // 자동 저장이 이미 끝나 "저장됨"이어도 이름이 없으면 묻는다.
+    const st = store.tabs[0].status;
+    expect(st.state === 'ready' && st.save.state).toBe('saved');
+    expect(await store.requestClose(id)).toEqual({ kind: 'ask', timedOut: false, untitled: true, failed: false });
+  });
+
+  test('requestClose_failed_untitled_asks_discard_only', async () => {
+    fake.addRestoredUntitled({ error: { code: 'CORRUPT', message: '깨짐' } });
+    await store.start();
+    const id = store.tabs[0].docId;
+    expect(store.tabs[0].status.state).toBe('failed');
+    expect(await store.requestClose(id)).toEqual({ kind: 'ask', timedOut: false, untitled: true, failed: true });
+    expect(closeCalls().length).toBe(0);
+    expect(store.tabs.length).toBe(1);
+  });
+
+  test('이름을 정한 새 문서는 받은 문서처럼 닫는다', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    await fake.docEdit(id, ins('가'));
+    fake.saveAsDialog = (docId) => fake.devSaveAs(docId, '/어딘가/보고서.hwpx');
+    expect(await store.saveAs(id)).toBe(true);
+    expect(store.tabs[0].name).toBe('보고서.hwpx');
+    expect(store.tabs[0].newDoc).toEqual({ untitled: false, blank: false });
+    expect(await store.requestClose(id)).toEqual({ kind: 'closed' });
+  });
+
+  test('버리기는 doc_discard를 부르고 탭을 뺀다', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[1].docId;
+    await fake.docEdit(id, ins('가'));
+    await store.discard(id);
+    expect(fake.calls.filter((c) => c.name === 'doc_discard').map((c) => c.args)).toEqual([{ docId: id }]);
+    expect(closeCalls().length).toBe(0);
+    expect(store.tabs.map((t) => t.docId)).toEqual([a.docId]);
+    expect(store.activeId).toBe(a.docId);
+  });
+
+  test('버리기가 실패하면 탭을 남기고 오류를 던진다', async () => {
+    const a = fake.add(doc('a.hwp'));
+    await store.start();
+    await expect(store.discard(a.docId)).rejects.toMatchObject({ name: 'BackendError', code: 'BAD_ARGS' });
+    expect(store.tabs.map((t) => t.docId)).toEqual([a.docId]);
+  });
+
+  test('되살리다 열지 못한 이름 없는 문서도 버릴 수 있다', async () => {
+    fake.addRestoredUntitled({ error: { code: 'CORRUPT', message: '깨짐' } });
+    await store.start();
+    await store.discard(store.tabs[0].docId);
+    expect(store.tabs.length).toBe(0);
+  });
+
+  test('이름 정하기 실패(취소·브라우저)면 탭과 newDoc 그대로', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    await fake.docEdit(id, ins('가'));
+    store.markEdited(id);
+    const before = { name: store.tabs[0].name, newDoc: { ...store.tabs[0].newDoc } };
+    expect(await store.saveAs(id)).toBe(false); // 가짜·브라우저는 null(취소와 같다)
+    expect(store.tabs[0].name).toBe(before.name);
+    expect(store.tabs[0].newDoc).toEqual(before.newDoc);
+    fake.saveAsDialog = async () => {
+      throw new BackendError({ code: 'WRITE_FAILED', message: '쓰지 못함' });
+    };
+    await expect(store.saveAs(id)).rejects.toBeInstanceOf(BackendError);
+    expect(store.tabs.length).toBe(1);
+    expect(store.tabs[0].name).toBe('새 문서 1');
+    expect(store.tabs[0].newDoc?.untitled).toBe(true);
+  });
+
+  test('고친 뒤 저장 상태를 물으면 newDoc.blank도 따라간다', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    await fake.docEdit(id, ins('가'));
+    store.markEdited(id);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS);
+    expect(store.tabs[0].newDoc).toEqual({ untitled: true, blank: false });
+  });
+
+  test('start: 인자 문서가 현재 탭이고 이름 없는 문서는 뒤에 붙는다', async () => {
+    const arg = fake.add(doc('인자.hwp'));
+    fake.addRestoredUntitled();
+    fake.addRestoredUntitled();
+    await store.start();
+    expect(names()).toEqual(['인자.hwp', '새 문서 1', '새 문서 2']);
+    expect(store.activeId).toBe(arg.docId);
+    expect(notices).toEqual(['이름을 정하지 않은 문서 2개를 다시 열었습니다.']);
+  });
+
+  test('start: 인자 문서가 없으면 첫 되살린 문서가 현재 탭', async () => {
+    const first = fake.addRestoredUntitled();
+    fake.addRestoredUntitled({ error: { code: 'CORRUPT', message: '깨짐' } });
+    await store.start();
+    expect(store.activeId).toBe(first.docId);
+    expect(notices).toEqual(['이름을 정하지 않은 문서 2개를 다시 열었습니다.']);
+  });
+
+  test('start: 되살린 것이 없으면 알림 없음', async () => {
+    const a = fake.add(doc('a.hwp'));
+    const b = fake.add(doc('b.hwp'));
+    await store.start();
+    expect(store.activeId).toBe(b.docId);
+    expect(store.activeId).not.toBe(a.docId);
+    expect(notices).toEqual([]);
+    store.dispose();
+    store = new DocsStore(new FakeBackend(), { onNotice: (t) => notices.push(t) });
+    await store.start();
+    expect(store.activeId).toBeNull();
+    expect(notices).toEqual([]);
+  });
+
+  test('화면은 경로를 다루지 않는다: 탭·알림 어디에도 이름 없는 파일 경로가 없다', async () => {
+    fake.addRestoredUntitled();
+    await store.start();
+    await store.newDoc();
+    const text = JSON.stringify(store.tabs) + notices.join('');
+    expect(text).not.toMatch(/untitled\/|\.hwpx\b|[\\/]/);
+  });
+});
+
+describe('createBackend 새 문서 명령', () => {
+  test('doc_new·doc_discard를 규약의 인자 모양으로 부른다', async () => {
+    const bodies: { url: string; body: unknown }[] = [];
+    const summary = {
+      docId: 'd1', name: '새 문서 1', format: 'hwpx', existing: false,
+      status: { state: 'opening', elapsedMs: 0, stage: 'queued' }, newDoc: { untitled: true, blank: true },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        bodies.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify(url.endsWith('/doc_new') ? summary : null), { status: 200 });
+      }),
+    );
+    const b = createBackend();
+    expect(await b.docNew()).toEqual(summary);
+    await b.docNew('hwp');
+    await b.docDiscard('d1');
+    expect(bodies.map((x) => [x.url.split('/cmd/')[1], x.body])).toEqual([
+      ['doc_new', {}],
+      ['doc_new', { format: 'hwp' }],
+      ['doc_discard', { docId: 'd1' }],
+    ]);
+  });
+});

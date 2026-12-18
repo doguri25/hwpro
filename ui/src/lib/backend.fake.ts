@@ -478,6 +478,8 @@ export class FakeBackend implements AppBackend {
   private docNewRejects: ErrorCode[] = [];
   /** 닫았지만 파일이 남은 이름 없는 문서의 번호(핵심부의 untitled 폴더 파일 번호 모형). */
   private leftoverNumbers = new Set<number>();
+  /** doc_new가 만든 문서가 여는 중으로 머무는 시간(ms). 핵심부는 `opening`을 주고 뒤에 ready가 된다(`setDocNewOpenMs`). */
+  private docNewOpenMs = 0;
 
   /** 잠근 문단(시험 손잡이 `lockParagraph`). */
   private locked = new Map<DocId, Set<number>>();
@@ -604,6 +606,25 @@ export class FakeBackend implements AppBackend {
   /** 다음 doc_new 하나를 `code`로 실패시킨다(핵심부의 `EDIT_FAILED`와 같은 코드가 기본). 문서는 만들어지지 않는다. */
   failNextDocNew(code: ErrorCode = 'EDIT_FAILED'): void {
     this.docNewRejects.push(code);
+  }
+
+  /** 이후 doc_new가 만든 문서가 ms 동안 여는 중(`opening`)이게 한다(핵심부의 doc_new 모습). 0이면 곧바로 ready. */
+  setDocNewOpenMs(ms: number): void {
+    this.docNewOpenMs = ms;
+  }
+
+  /**
+   * 시작 때 되살린 이름 없는 문서(고친 채 남은 파일)를 연 것처럼 등록한다. `blank`는 false.
+   * `error`를 주면 되살리다 열지 못한(failed) 문서가 된다.
+   */
+  addRestoredUntitled(opts: { error?: CmdError } = {}): DocSummary {
+    const number = this.freeNumber();
+    const doc = this.addEditable(`새 문서 ${number}`, ['되살린 글']);
+    const entry = this.find(doc.docId);
+    if (entry.model) entry.model.initial = [''];
+    if (opts.error) entry.doc.error = opts.error;
+    entry.newDoc = { untitled: true, number, format: 'hwpx' };
+    return this.summary(entry, false);
   }
 
   /** 그림 명령(넣기·바꾸기·지우기)이 든 다음 doc_edit 하나를 `code`로 거절한다(문서는 그대로). */
@@ -807,14 +828,21 @@ export class FakeBackend implements AppBackend {
     const reject = this.docNewRejects.shift();
     if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
     if (format !== 'hwpx' && format !== 'hwp') throw fail('BAD_ARGS');
+    const number = this.freeNumber();
+    const doc = this.addEditable(`새 문서 ${number}`, ['']);
+    const entry = this.find(doc.docId);
+    entry.newDoc = { untitled: true, number, format };
+    if (this.docNewOpenMs > 0) entry.doc.openMs = this.docNewOpenMs;
+    return this.summary(entry, false);
+  }
+
+  /** 열린 이름 없는 문서 번호와 남은 파일 번호를 모두 피한 가장 작은 번호. */
+  private freeNumber(): number {
     const used = new Set<number>(this.leftoverNumbers);
     for (const x of this.entries) if (x.newDoc?.untitled) used.add(x.newDoc.number);
     let number = 1;
     while (used.has(number)) number++;
-    const doc = this.addEditable(`새 문서 ${number}`, ['']);
-    const entry = this.find(doc.docId);
-    entry.newDoc = { untitled: true, number, format };
-    return this.summary(entry, false);
+    return number;
   }
 
   /** 이름 없는 문서를 저장 없이 닫고 파일도 지운다. 받은 문서·이름을 정한 문서는 BAD_ARGS. */
