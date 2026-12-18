@@ -13,7 +13,7 @@ on:
         default: ""
         type: string
       mac_runner:
-        description: "맥 빌드 기계. 애플 실리콘 기계 배정이 밀리면 인텔 기계(macos-15-intel)를 고릅니다. 어느 쪽이든 겸용 dmg를 만듭니다."
+        description: "맥 빌드 기계. 애플 실리콘 기계 배정이 밀리면 인텔 기계(macos-15-intel)를 고릅니다. 어느 쪽에서 만들어도 애플 실리콘용 dmg입니다."
         required: false
         default: macos-latest
         type: choice
@@ -97,7 +97,7 @@ jobs:
           retention-days: 30
 
   mac:
-    name: 맥 dmg(겸용)
+    name: 맥 dmg(애플 실리콘)
     runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
     timeout-minutes: 90
     steps:
@@ -115,11 +115,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-universal
+          key: release-arm64
 
       - name: 화면 꾸러미 설치
         run: pnpm -C ui install --frozen-lockfile
@@ -152,7 +152,8 @@ jobs:
 
       # 서명 이름(APPLE_SIGNING_IDENTITY)은 넣지 않아도 된다: 비어 있으면 Tauri가 인증서에서 찾는다.
       # 인증서가 있을 때만 APPLE_* 값을 넘기고, 없으면 임시 서명(-)만 쓴다. 공증 값이 없으면 공증 변수는 비워 둔다.
-      - name: 앱 묶음 만들기(dmg, 애플 실리콘·인텔 겸용)
+      # 맥은 애플 실리콘(M1 이후)만 지원한다. 인텔 맥용은 만들지 않는다.
+      - name: 앱 묶음 만들기(dmg, 애플 실리콘)
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -189,12 +190,12 @@ jobs:
               ;;
           esac
           # app도 같이 고른다: dmg만 고르면 Tauri가 dmg를 만든 뒤 .app을 지워서 아래 서명 확인이 볼 것이 없다.
-          pnpm tauri build --target universal-apple-darwin --bundles app,dmg
+          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
 
       - name: 서명 확인과 실행 요약
         run: |
           set +x
-          base=target/universal-apple-darwin/release/bundle
+          base=target/aarch64-apple-darwin/release/bundle
           app=$(ls -d "$base"/macos/*.app | head -n 1)
           dmg=$(ls "$base"/dmg/*.dmg | head -n 1)
           {
@@ -240,7 +241,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: bitgeul-release-macos
-          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 30
 
@@ -283,7 +284,7 @@ jobs:
             cp -- "$deb" "out/bitgeul_${ver}_ubuntu${u}_amd64.deb"
           done
           dmg="$(ls dist/bitgeul-release-macos/*.dmg | head -n 1)"
-          cp -- "$dmg" "out/bitgeul_${ver}_macos_universal.dmg"
+          cp -- "$dmg" "out/bitgeul_${ver}_macos_arm64.dmg"
           (cd out && sha256sum -- *.deb *.dmg > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: 사전 공개(pre-release)로 게시
