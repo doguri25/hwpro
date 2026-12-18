@@ -86,6 +86,16 @@ mod tests {
         }
         // B1: `pdf_export`는 export가 받는다(인자가 없으면 BAD_ARGS).
         assert_eq!(super::super::dispatch(&core, "pdf_export", Value::Null).unwrap_err().code, ErrorCode::BadArgs);
+        // B2: `doc_print`도 export가 받는다(인자가 없으면 BAD_ARGS — 바깥 프로그램을 부르기 전에 멈춘다).
+        assert_eq!(super::super::dispatch(&core, "doc_print", Value::Null).unwrap_err().code, ErrorCode::BadArgs);
+        // B2: `print_list`는 export가 받는다. 실행기에 답이 없으면(lpstat 없음) NO_PRINTER. 실제 lpstat은 부르지 않는다.
+        let data = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::CoreConfig::new(data.path().to_path_buf());
+        let fake = std::sync::Arc::new(crate::runner::FakeRunner::new(Vec::new()));
+        cfg.runner = fake.clone();
+        let printing = Core::with_config(cfg);
+        assert_eq!(super::super::dispatch(&printing, "print_list", Value::Null).unwrap_err().code, ErrorCode::NoPrinter);
+        assert_eq!(fake.calls().len(), 1);
         // 기존 명령은 그대로 기존 갈래가 받는다.
         assert_eq!(super::super::dispatch(&core, "app_info", Value::Null).unwrap()["name"], "빛글");
     }

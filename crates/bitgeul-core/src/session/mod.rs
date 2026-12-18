@@ -1614,4 +1614,12 @@ impl DocManager {
         let stem = loc.canonical.file_stem()?.to_string_lossy().into_owned();
         (!stem.is_empty()).then(|| (dir.to_path_buf(), stem))
     }
+
+    /// 첫 바퀴 B2(인쇄): 지금 화면의 문서(저장하지 않은 고침 포함)를 `target`(인쇄 임시 PDF, `.pdf`로 끝나고
+    /// 부르는 쪽이 0600으로 자리를 잡아 둔 파일)에 덮어 쓰고 쪽 수를 돌려준다. 쓰기는 B1과 같은 단계 쓰기
+    /// (임시 파일 → 다시 읽어 확인 → 바꿔 넣기, 권한은 `target`을 따른다). 이름 없는 문서도 된다.
+    /// 문서 파일·수정 번호·저장 상태는 그대로다. 오류는 `export_pdf_to`와 같다.
+    pub(crate) fn export_pdf_for_print(&self, id: &str, range: Option<&str>, target: &Path) -> Result<u32, ErrorCode> {
+        self.export_pdf_to(id, target, range).map(|w| w.pages)
+    }
 }
