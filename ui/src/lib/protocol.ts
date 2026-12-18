@@ -24,6 +24,8 @@ export const ERROR_CODES = [
   'AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_REFUSED', 'AI_NOT_FOUND', 'AI_TIMEOUT', 'KEY_STORE_UNAVAILABLE',
   'NO_MIC', 'REC_BUSY', 'MODEL_MISSING', 'MODEL_DOWNLOAD_FAILED', 'MODEL_HASH_MISMATCH',
   'WIPE_BLOCKED',
+  // 첫 바퀴 D3: AI 요청 중 문서가 바뀜, 사용자가 그만둠.
+  'AI_STALE', 'AI_CANCELLED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

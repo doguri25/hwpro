@@ -17,7 +17,7 @@
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, ErrorCode, PageBox } from '../protocol';
+  import type { Backend, ErrorCode, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -28,6 +28,7 @@
   import Overlay from '../edit/Overlay.svelte';
   import EditSurface from '../edit/EditSurface.svelte';
   import FindOverlay from '../find/FindOverlay.svelte';
+  import AiMarks from '../ai/AiMarks.svelte';
   import type { FindSession } from '../find/findSession.svelte';
   import { caretBox, matchBoxes, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
   import type { TextPos } from '../protocol';
@@ -69,6 +70,7 @@
     historyCount = 0,
     fan = null,
     onfanopen,
+    aiMarks = [],
   }: {
     backend: Backend;
     tab: DocTab;
@@ -101,6 +103,8 @@
     fan?: HistoryFan | null;
     /** 겹친 종이 가장자리를 누르거나 끌었다(펼치기는 위쪽이 한다). */
     onfanopen?: () => void;
+    /** AI 제안의 바뀔 곳 네모(첫 바퀴 D3, 찾기 덧그림과 같은 자리 계산). */
+    aiMarks?: SelRect[][];
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -818,6 +822,9 @@
     {/each}
     {#if find}
       <FindOverlay {places} session={find} />
+    {/if}
+    {#if aiMarks.length > 0}
+      <AiMarks {places} rects={aiMarks} />
     {/if}
     {#if markDiff && mode !== 'grid'}
       <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} />

@@ -72,6 +72,11 @@ export interface AppBackend extends Backend {
   secretSet(provider: SecretProvider, key: string): Promise<void>;
   /** 저장된 키를 지운다(`secret_delete`). */
   secretDelete(provider: SecretProvider): Promise<void>;
+  // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 보내지 않는다: 핵심부가 고른 범위의 글을 읽는다) ----
+  /** 고른 범위를 요청 말대로 고치는 제안(`ai_suggest`). 키가 없으면 `AI_NO_KEY`, 그사이 문서가 바뀌면 `AI_STALE`. */
+  aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
+  /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. */
+  aiCancel(): Promise<void>;
   // ---- 첫 바퀴 A3 모두 제거 (경로는 오지 않는다: 종류·개수·크기만) ----
   /** 지울 것의 목록과 크기(`wipe_plan`). 아무것도 지우지 않는다. */
   wipePlan(): Promise<WipePlan>;
@@ -81,6 +86,22 @@ export interface AppBackend extends Backend {
 
 /** 첫 출시가 받는 키 제공자. */
 export type SecretProvider = 'anthropic';
+
+/** AI 제안의 바뀔 곳 하나. `start`·`end`는 한 문단 안 범위이고 그 범위의 지금 글이 `find`다. */
+export interface AiChange {
+  start: TextPos;
+  end: TextPos;
+  find: string;
+  replace: string;
+  reason: string;
+}
+
+/** `ai_suggest`의 답. */
+export interface AiSuggestion {
+  id: string;
+  changes: AiChange[];
+  note: string;
+}
 
 /** `secret_status`의 답. */
 export interface SecretStatus {
@@ -261,6 +282,12 @@ export function createBackend(): AppBackend {
     },
     secretDelete: async (provider: SecretProvider) => {
       await call<unknown>('secret_delete', { provider });
+    },
+    // ---- 첫 바퀴 D3 말로 고치기 ----
+    aiSuggest: (docId: DocId, from: TextPos, to: TextPos, prompt: string) =>
+      call<AiSuggestion>('ai_suggest', { docId, from, to, prompt }),
+    aiCancel: async () => {
+      await call<unknown>('ai_cancel', {});
     },
     // ---- 첫 바퀴 A3 모두 제거 ----
     wipePlan: () => call<WipePlan>('wipe_plan', {}),

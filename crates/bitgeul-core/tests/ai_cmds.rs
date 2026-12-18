@@ -1,0 +1,162 @@
+//! 첫 바퀴 D3: 말로 고치기 명령(`ai_suggest`·`ai_cancel`)과 관리자의 AI 스레드.
+//! 제공자는 `CoreConfig::ai`에 꽂은 가짜만 쓴다(소켓 없음). 키는 넣지 않거나 가짜 값만 쓴다.
+//! `cargo test -p bitgeul-core --all-features --test ai_cmds`
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bitgeul_core::ai::fake::FakeProvider;
+use bitgeul_core::ai::{AiProvider, SuggestReq, SuggestResp};
+use bitgeul_core::commands::{dispatch, Core};
+use bitgeul_core::config::CoreConfig;
+use bitgeul_core::protocol::{CellStep, CmdError, ErrorCode, TextPos};
+use bitgeul_core::secret::MemoryStore;
+use bitgeul_core::testkit::{edit_fixture, EditFixture};
+use serde_json::{json, Value};
+
+const SETTLE: Duration = Duration::from_secs(20);
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    core: Arc<Core>,
+    id: String,
+}
+
+/// 표 문서(`EditFixture::Table`)를 연 코어. 문단 0 "표 앞 문단", 문단 1 표, 문단 2 "표 뒤 문단".
+fn env(ai: Option<Arc<dyn AiProvider>>) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = CoreConfig::new(tmp.path().to_path_buf());
+    cfg.secret = Arc::new(MemoryStore::new());
+    cfg.ai = ai;
+    let core = Core::with_config(cfg);
+    let s = core.docs.open_bytes("ai.hwp", edit_fixture(EditFixture::Table));
+    core.docs.wait_settled(&s.doc_id, SETTLE).unwrap();
+    Env { _tmp: tmp, core: Arc::new(core), id: s.doc_id }
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: Vec::new() }
+}
+
+fn suggest(core: &Core, id: &str, from: &TextPos, to: &TextPos) -> Result<Value, CmdError> {
+    dispatch(core, "ai_suggest", json!({ "docId": id, "from": from, "to": to, "prompt": "더 공손하게" }))
+}
+
+fn revision(core: &Core, id: &str) -> u64 {
+    let v = dispatch(core, "doc_status", json!({ "docId": id })).unwrap();
+    v["status"]["revision"].as_u64().unwrap()
+}
+
+/// 부를 때마다 들어왔다고 알리고, 풀어 줄 때까지 붙잡은 뒤 안쪽 제공자에게 넘긴다.
+struct Gate {
+    inner: FakeProvider,
+    entered: Mutex<Sender<()>>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl AiProvider for Gate {
+    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv_timeout(SETTLE);
+        self.inner.suggest(req)
+    }
+}
+
+fn gate() -> (Arc<Gate>, Receiver<()>, Sender<()>) {
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    let g = Arc::new(Gate {
+        inner: FakeProvider::append_to_selection(" (고침)"),
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+    });
+    (g, entered_rx, release_tx)
+}
+
+#[test]
+fn ai_suggest_with_fake_returns_ranges() {
+    let e = env(Some(Arc::new(FakeProvider::append_to_selection(" (고침)"))));
+    // 거꾸로 고른 범위도 문서 차례로 맞춘다: "앞 문단"(문단 0, 2..6).
+    let v = suggest(&e.core, &e.id, &body(0, 6), &body(0, 2)).unwrap();
+    let ch = &v["changes"][0];
+    assert_eq!(ch["find"], "앞 문단");
+    assert_eq!(ch["replace"], "앞 문단 (고침)");
+    assert_eq!(ch["start"], json!(body(0, 2)));
+    assert_eq!(ch["end"], json!(body(0, 6)));
+    assert_eq!(v["changes"].as_array().unwrap().len(), 1);
+    assert!(v["id"].as_str().unwrap().starts_with("ai-"));
+
+    // 받은 범위를 그대로 `ReplaceRange`(expect = find)로 보내면 한 번에 바뀌고, 되돌리기 한 번에 돌아온다.
+    let before = dispatch(&e.core, "doc_text", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 5) })).unwrap();
+    let cmds = json!([{ "kind": "ReplaceRange", "start": ch["start"], "end": ch["end"], "text": ch["replace"], "expect": ch["find"] }]);
+    dispatch(&e.core, "doc_edit", json!({ "docId": e.id, "cmds": cmds })).unwrap();
+    let after = dispatch(&e.core, "doc_text", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 11) })).unwrap();
+    assert_eq!(after, "표 앞 문단 (고침)");
+    dispatch(&e.core, "doc_undo", json!({ "docId": e.id })).unwrap();
+    let back = dispatch(&e.core, "doc_text", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 5) })).unwrap();
+    assert_eq!(back, before);
+
+    // 칸 안 선택: 칸 1 "칸2"의 앞 글자 하나. 번호표가 칸 길을 갖고 범위도 그 칸 문단이다.
+    let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 1, para: 0 }] };
+    let v = suggest(&e.core, &e.id, &cell(0), &cell(1)).unwrap();
+    assert_eq!(v["changes"][0]["find"], "칸");
+    assert_eq!(v["changes"][0]["start"], json!(cell(0)));
+    assert_eq!(v["changes"][0]["end"], json!(cell(1)));
+
+    // 빈 요청 말은 보내지 않는다.
+    let r = dispatch(&e.core, "ai_suggest", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": "  " }));
+    assert_eq!(r.unwrap_err().code, ErrorCode::BadArgs);
+}
+
+#[test]
+fn ai_suggest_no_key_is_ai_no_key() {
+    // 제공자 자리가 비었고(앱과 같음) 키가 없다: 실제 제공자는 소켓을 만들기 전에 거절한다.
+    let e = env(None);
+    let err = suggest(&e.core, &e.id, &body(0, 0), &body(0, 2)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::AiNoKey);
+    // 문서는 그대로다.
+    assert_eq!(revision(&e.core, &e.id), 0);
+}
+
+#[test]
+fn ai_suggest_stale_when_doc_edited_meanwhile() {
+    let (g, entered, release) = gate();
+    let e = env(Some(g));
+    let (core, id) = (e.core.clone(), e.id.clone());
+    let t = std::thread::spawn(move || suggest(&core, &id, &body(2, 0), &body(2, 2)));
+    entered.recv_timeout(SETTLE).expect("제공자에 닿음");
+    // 기다리는 동안 다른 문단을 고친다.
+    let cmds = json!([{ "kind": "InsertText", "at": body(0, 0), "text": "가" }]);
+    dispatch(&e.core, "doc_edit", json!({ "docId": e.id, "cmds": cmds })).unwrap();
+    release.send(()).unwrap();
+    let err = t.join().unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::AiStale);
+    assert_eq!(err.message, "문서가 바뀌어 제안을 버렸습니다.");
+}
+
+#[test]
+fn doc_edit_not_blocked_while_ai_pending() {
+    let (g, entered, release) = gate();
+    let e = env(Some(g));
+    let (core, id) = (e.core.clone(), e.id.clone());
+    let t = std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)));
+    entered.recv_timeout(SETTLE).expect("제공자에 닿음");
+    // AI가 붙잡혀 있는 동안 고치기·글 읽기·그리기가 끝난다(작업 스레드가 막히지 않았다).
+    let cmds = json!([{ "kind": "InsertText", "at": body(2, 0), "text": "새 " }]);
+    dispatch(&e.core, "doc_edit", json!({ "docId": e.id, "cmds": cmds })).unwrap();
+    let txt = dispatch(&e.core, "doc_text", json!({ "docId": e.id, "from": body(2, 0), "to": body(2, 2) })).unwrap();
+    assert_eq!(txt, "새 ");
+    dispatch(&e.core, "page_svg", json!({ "docId": e.id, "page": 0 })).unwrap();
+    // 그만두면 답이 와도 버린다.
+    dispatch(&e.core, "ai_cancel", json!({})).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(t.join().unwrap().unwrap_err().code, ErrorCode::AiCancelled);
+    // 그만둔 뒤 새 요청은 다시 된다(AI 스레드가 살아 있다).
+    let (core, id) = (e.core.clone(), e.id.clone());
+    let t = std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)));
+    entered.recv_timeout(SETTLE).expect("두 번째 요청");
+    release.send(()).unwrap();
+    let v = t.join().unwrap().unwrap();
+    assert_eq!(v["changes"][0]["find"], "표");
+}

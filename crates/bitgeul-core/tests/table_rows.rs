@@ -106,8 +106,9 @@ fn create_size_checked() {
 
 #[test]
 fn error_codes_are_38() {
-    // M3g가 뒤에 둘을 더해 40개, 첫 바퀴 P0이 스물하나를 더해 61개가 됐다. 표 코드 여섯은 그대로 32..38 자리다.
-    assert_eq!(ErrorCode::ALL.len(), 61);
+    // M3g가 뒤에 둘을 더해 40개, 첫 바퀴 P0이 스물하나를 더해 61개, 첫 바퀴 D3이 둘(AI_STALE, AI_CANCELLED)을 더해
+    // 63개가 됐다. 표 코드 여섯은 그대로 32..38 자리다.
+    assert_eq!(ErrorCode::ALL.len(), 63);
     assert_eq!(
         &ErrorCode::ALL[32..38],
         [

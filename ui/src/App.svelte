@@ -10,6 +10,7 @@
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { docCommandItems, historyCommandItems, isFeatureCommand, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
+  import { AiSession } from './lib/ai/aiSession.svelte';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
@@ -465,6 +466,8 @@
   }
 
   function onescape() {
+    // AI가 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
+    if (ai.cancel()) return;
     if (tab) tab.view.bar = '';
     find?.clear();
     focusViewSoon();
@@ -485,6 +488,26 @@
       s.clear();
       if (store.activeId === t.docId) focusViewSoon();
     }
+  }
+
+  // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
+  const ai = new AiSession(backend, (text, ms) => say(text, ms));
+  // 다른 탭으로 가면 띄운 제안을 닫는다(제안은 그 탭의 그때 글에만 맞다).
+  $effect(() => {
+    const id = tab?.docId ?? null;
+    if (untrack(() => ai.shown) && untrack(() => ai.shown?.docId) !== id) ai.dismiss();
+  });
+
+  /** 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다. */
+  async function aiEnter(text: string) {
+    const t = tab;
+    const st = t?.status;
+    const ed = docView?.editSession() ?? null;
+    if (!t || st?.state !== 'ready' || !st.editable.editable || !ed) return onbar();
+    const r = ed.formatRange();
+    const range = ed.hasSelection && r ? { from: r.start, to: r.end } : null;
+    const o = await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false) });
+    if (o === 'shown') t.view.bar = '';
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
@@ -1064,12 +1087,12 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} />
       {/key}
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 
@@ -1088,7 +1111,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

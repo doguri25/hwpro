@@ -93,6 +93,8 @@ pub(crate) enum Job {
     /// PDF 만들기(첫 바퀴 B1). `range`는 쪽 범위 글(`None`·빈 글이면 모든 쪽, `pages_range::parse`).
     /// 지금 엔진의 문서(저장하지 않은 고침 포함)를 그린다. 문서·수정 번호·저장 상태를 바꾸지 않는다.
     ExportPdf { range: Option<String>, reply: Reply<crate::engine::pdf::PdfOut> },
+    /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글, 그때의 수정 번호. 문서를 바꾸지 않는다.
+    AiContext { from: TextPos, to: TextPos, reply: Reply<super::AiContext> },
 }
 
 impl Job {
@@ -170,6 +172,9 @@ impl Job {
             Job::BlockForTest { .. } => {}
             #[cfg(any(test, feature = "testkit"))]
             Job::EngineForTest(_, reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::AiContext { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportPdf { reply, .. } => {
@@ -622,6 +627,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let pages = crate::pages_range::parse(range.as_deref().unwrap_or(""), e.page_count())
                     .map_err(|code| EngineError::new(code, "쪽 범위가 맞지 않음"))?;
                 e.export_pdf(&pages).map_err(|code| EngineError::new(code, "PDF 만들기"))
+            }),
+            Job::AiContext { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let (paras, from, to) = e.ai_paras(&from, &to)?;
+                Ok(super::AiContext { paras, from, to, revision: e.revision() })
             }),
         };
         if panicked {

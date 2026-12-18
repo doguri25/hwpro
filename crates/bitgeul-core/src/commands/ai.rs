@@ -10,22 +10,41 @@
 //!   거절은 `BAD_ARGS`이고 넣은 글을 되비추지 않는다. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
 //! - `secret_delete { provider }` → `{ saved: false }`. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
+//!
+//! 말로 고치기(D3):
+//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason }], note }`.
+//!   화면은 문서 글을 보내지 않는다 — 핵심부가 그 문서의 작업 스레드에서 고른 문단과 앞뒤 문단을 읽고(`DocManager::ai_context`),
+//!   요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
+//!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 요청 중 문서가 바뀌면 `AI_STALE`,
+//!   `ai_cancel`로 그만두면 `AI_CANCELLED`, 고칠 수 없는 문서면 보내지 않고 `NOT_EDITABLE`.
+//! - `ai_cancel {}` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
+//! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 아니면 `BAD_ARGS`. 문서 글·요청 말·키는 로그에 찍지 않는다.
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Core;
-use crate::protocol::{CmdError, ErrorCode};
+use crate::ai::{AiProvider, ClaudeProvider};
+use crate::protocol::{CmdError, ErrorCode, TextPos};
 use crate::secret::{wipe, SecretKey};
 
 /// 키 길이 상한(글자 수, 앞뒤 공백을 지운 뒤).
 pub const SECRET_KEY_MAX_CHARS: usize = 512;
+/// 요청 말 길이 상한(글자 수, 앞뒤 공백을 지운 뒤).
+pub const PROMPT_MAX_CHARS: usize = 2000;
 
 pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Value, CmdError>> {
     Some(match name {
         "secret_status" => secret_status(core, args),
         "secret_set" => secret_set(core, args),
         "secret_delete" => secret_delete(core, args),
+        "ai_suggest" => ai_suggest(core, args),
+        "ai_cancel" => {
+            core.docs.ai_cancel();
+            Ok(Value::Null)
+        }
         _ => return None,
     })
 }
@@ -117,6 +136,36 @@ fn secret_delete(core: &Core, args: Value) -> Result<Value, CmdError> {
     }
     store.delete(k).map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
     super::json(&Saved { saved: false })
+}
+
+/// `ai_suggest`의 인자. 요청 말은 `Debug`에 싣지 않는다.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SuggestArgs {
+    doc_id: String,
+    from: TextPos,
+    to: TextPos,
+    prompt: String,
+}
+
+/// 쓸 제공자: 설정에 꽂힌 것(시험·개발 서버의 가짜), 없으면 실제 Claude 제공자(키는 요청 때 저장소에서 읽는다).
+fn provider(core: &Core) -> Arc<dyn AiProvider> {
+    let cfg = core.config();
+    cfg.ai.clone().unwrap_or_else(|| Arc::new(ClaudeProvider::new(cfg.secret.clone())))
+}
+
+fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: SuggestArgs = super::parse(args)?;
+    let prompt = a.prompt.trim();
+    let n = prompt.chars().count();
+    if n == 0 || n > PROMPT_MAX_CHARS {
+        return Err(CmdError::new(ErrorCode::BadArgs));
+    }
+    let resp = core
+        .docs
+        .ai_suggest(&a.doc_id, a.from, a.to, prompt.to_owned(), provider(core))
+        .map_err(CmdError::new)?;
+    super::json(&resp)
 }
 
 /// 앞뒤 공백을 지운 키: 1~512자, 제어 문자(줄바꿈·탭 등)가 없다.

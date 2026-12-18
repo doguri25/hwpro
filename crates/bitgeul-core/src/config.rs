@@ -1,10 +1,12 @@
 //! 핵심부 설정. 데이터 폴더, 개발용 픽스처 폴더, 임시 폴더 규칙, 시계, 저장 시간.
 //! T1이 만들고 T9가 `Core::with_config`·`DocManager::with_config`에 연결했다.
 //! 첫 바퀴 P0이 비밀 값 저장소(`secret`), 바깥 프로그램 실행기(`runner`), 캐시 폴더(`cache_dir`)를 더했다.
+//! 첫 바퀴 D3이 AI 제공자 자리(`ai`)를 더했다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::ai::AiProvider;
 use crate::clock::{Clock, SystemClock};
 use crate::runner::{CmdRunner, SystemRunner};
 use crate::secret::{MemoryStore, SecretStore};
@@ -35,6 +37,9 @@ pub struct CoreConfig {
     pub save: SaveTiming,
     /// 비밀 값(API 키) 저장소. 기본은 `MemoryStore`(앱은 D1에서 OS 보안 저장소를 넣는다).
     pub secret: Arc<dyn SecretStore>,
+    /// AI 제공자. 기본 `None`이면 쓸 때마다 `ClaudeProvider::new(secret)`을 만든다(앱).
+    /// 시험과 개발 서버(`BITGEUL_AI_FAKE=1`)는 여기에 `ai::fake::FakeProvider`를 넣는다.
+    pub ai: Option<Arc<dyn AiProvider>>,
     /// 바깥 프로그램 실행기. 기본은 `SystemRunner`(시험은 `FakeRunner`).
     pub runner: Arc<dyn CmdRunner>,
     /// 다시 만들 수 있는 것(내려받는 중인 파일·임시 PDF 따위)을 두는 폴더. 기본 `data_dir/cache`.
@@ -50,6 +55,7 @@ impl CoreConfig {
         CoreConfig {
             cache_dir: data_dir.join("cache"),
             secret: Arc::new(MemoryStore::new()),
+            ai: None,
             runner: Arc::new(SystemRunner),
             data_dir,
             fixture_root: None,
@@ -71,6 +77,7 @@ impl std::fmt::Debug for CoreConfig {
             .field("cache_dir", &self.cache_dir)
             // 저장소는 값을 내보내지 않는다. 쓸 수 있는지만 보인다.
             .field("secret_available", &self.secret.available())
+            .field("ai_provider_set", &self.ai.is_some())
             .finish()
     }
 }
@@ -89,6 +96,7 @@ mod tests {
         assert_eq!(c.save, SaveTiming { quiet_ms: 1500, max_interval_ms: 30000 });
         assert_eq!(c.cache_dir, PathBuf::from("/data/cache"));
         assert!(c.secret.available());
+        assert!(c.ai.is_none());
     }
 
     #[test]
