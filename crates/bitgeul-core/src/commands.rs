@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::config::CoreConfig;
 use crate::protocol::{
     CatalogArgs, CmdError, ComposeArgs, DocArgs, DocDiscardArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
-    OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
+    HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
 use crate::session::{default_config, DocManager};
@@ -199,6 +199,19 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         "doc_revert_original" => {
             let a: DocArgs = parse(args)?;
             json(&core.docs.revert_original(&a.doc_id).map_err(CmdError::new)?)
+        }
+        "history_list" => {
+            let a: DocArgs = parse(args)?;
+            json(&core.docs.history_list(&a.doc_id).map_err(CmdError::new)?)
+        }
+        "history_page_svg" => {
+            let a: HistoryPageArgs = parse(args)?;
+            json(&core.docs.history_page_svg(&a.doc_id, a.version, a.page).map_err(CmdError::new)?)
+        }
+        "history_close" => {
+            let a: DocArgs = parse(args)?;
+            core.docs.history_close(&a.doc_id);
+            Ok(Value::Null)
         }
         #[cfg(feature = "testkit")]
         name if name.starts_with("dev_") => dev::dispatch(core, name, args),

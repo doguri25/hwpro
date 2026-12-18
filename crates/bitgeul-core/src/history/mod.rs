@@ -6,6 +6,7 @@
 //! 쥔 채 잡지 않고, 쥔 채 그것들을 잡지 않는다. 저장소 함수는 스스로 잠그지 않는다.
 
 pub mod chunk;
+pub mod prune;
 pub mod store;
 
 use std::collections::HashMap;

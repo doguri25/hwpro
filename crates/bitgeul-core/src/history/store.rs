@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::chunk::chunk_bounds;
+use super::prune::{needs_prune, plan_keep, PruneReport};
 use crate::archive::{hex, valid_id, ArchiveId};
 use crate::fsio;
 use crate::protocol::{ErrorCode, HistorySource};
@@ -413,6 +414,44 @@ impl HistoryStore {
         }
         let bytes: Vec<u8> = lines.iter().flat_map(|l| l.encode()).collect();
         fsio::write_atomic(&path, &bytes)
+    }
+
+    /// 솎아 낸다: 모습 줄 가운데 `plan_keep`이 남기지 않은 줄을 뺀다. 빠진 줄의 묶음을 남은 모습이 아직
+    /// 쓰면 그 줄은 "묶음만" 줄로 줄여 남기고(목록·기록 수에는 없고 겹침 색인에는 있다), 아니면 줄을 뺀다.
+    /// 줄이 줄었으면 `versions.jsonl`을 고쳐 쓰고, 이어서 `collect_packs`로 안 쓰는 묶음을 지운다.
+    /// 받은 원본(`original`과 그 줄)은 건드리지 않는다. 모습 줄이 `KEEP_MAX`를 넘지 않고 가장 오래된 줄도
+    /// `KEEP_DAYS` 안이면 아무것도 하지 않는다. 부르는 쪽이 `doc_guard`를 쥔다.
+    pub fn prune(&self, id: &ArchiveId, now_ms: u64) -> Result<PruneReport, ErrorCode> {
+        let dir = self.doc_dir(id)?;
+        let lines = self.load(&dir)?;
+        let versions: Vec<VersionLine> =
+            lines.iter().filter(|l| matches!(l.kind, LineKind::Version { .. })).cloned().collect();
+        if !needs_prune(&versions, now_ms) {
+            return Ok(PruneReport::default());
+        }
+        let keep: HashSet<u32> = plan_keep(&versions, now_ms).into_iter().collect();
+        let used: HashSet<u32> =
+            versions.iter().filter(|l| keep.contains(&l.n)).flat_map(|l| l.segs().iter().map(|s| s.pack)).collect();
+        let mut removed_lines = 0u32;
+        let mut out: Vec<VersionLine> = Vec::with_capacity(lines.len());
+        for l in lines {
+            match l.kind {
+                LineKind::Version { .. } if keep.contains(&l.n) => out.push(l),
+                LineKind::Version { .. } => {
+                    removed_lines += 1;
+                    if used.contains(&l.n) && !l.new.is_empty() {
+                        out.push(VersionLine { kind: LineKind::PackOnly, ..l });
+                    }
+                }
+                // 원본 줄과 이미 있던 묶음만 줄은 그대로(안 쓰게 된 묶음만 줄은 `collect_packs`가 뺀다).
+                LineKind::Original | LineKind::PackOnly => out.push(l),
+            }
+        }
+        if removed_lines > 0 {
+            self.write_lines(&dir, &out)?;
+        }
+        let removed_packs = self.collect_packs(id)?;
+        Ok(PruneReport { removed_lines, removed_packs })
     }
 
     /// 어느 모습 줄의 `segs`도 가리키지 않는 묶음(`<n>.pack` 이름의 보통 파일만)을 지운다. 그런 n의

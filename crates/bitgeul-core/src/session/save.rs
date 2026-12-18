@@ -17,7 +17,7 @@
 //! - 1~4를 쥔 채 채널 답을 기다리거나 파일을 읽고 쓰지 않는다. 조건 변수 기다림은 그 잠금 하나만 쥔다.
 //! - `ARCHIVE_LOCK`(보관함 색인 읽고-고쳐-쓰기)과 `preserve::VERIFY_SLOT`은 1~4 어느 것도 쥐지 않은 채로만 잡는 끝 잠금이다.
 //! - `history::doc_guard`(문서 번호마다의 기록 폴더 잠금, M3g)도 끝 잠금이다. 저장 스레드는 `ARCHIVE_LOCK`을 놓은 뒤
-//!   (`note_saved` 다음) 잡고, 작업 스레드는 열 때 기록 수를 읽으려고 1~4 밖에서 잡는다.
+//!   (`note_saved` 다음) 잡아 그 안에서 덧붙이기·솎아 내기·기록 수 읽기를 하고, 작업 스레드는 열 때 기록 수를 읽으려고 1~4 밖에서 잡는다.
 
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -387,11 +387,20 @@ pub(crate) struct SaveTask {
     pub sources: BTreeSet<HistorySource>,
 }
 
+/// 지난 모습을 남긴 결과(저장 스레드가 `doc_guard` 안에서 덧붙이고 솎아 낸 뒤 만든다).
+#[derive(Debug)]
+pub(crate) struct HistoryKept {
+    /// 덧붙이기 결과.
+    pub appended: Result<Appended, ErrorCode>,
+    /// 덧붙이고 솎아 낸 뒤 줄을 다시 읽은 기록 수(받은 원본 포함). 덧붙이기가 실패했으면 읽지 않아 `None`.
+    pub count: Option<u32>,
+}
+
 /// 저장 한 번의 결과.
 #[derive(Debug)]
 pub(crate) enum SaveOutcome {
     /// `history`: 지난 모습을 남긴 결과. 새 문서는 남기지 않아 `None`.
-    Saved { stamp: DiskStamp, revision: u64, history: Option<Result<Appended, ErrorCode>> },
+    Saved { stamp: DiskStamp, revision: u64, history: Option<HistoryKept> },
     NeedsLocation(SaveReason),
     Problem(SaveReason),
 }
@@ -780,21 +789,30 @@ fn apply_outcome(
     ticket.finish(|g| match outcome {
         SaveOutcome::Saved { stamp, revision, history } => {
             g.expect = Some(stamp);
+            // 덧붙이기가 성공했으면 기록 수는 저장 스레드가 잠금 안에서 줄을 다시 읽은 값이다(같은 번호를 두 탭이
+            // 쓰거나 솎아 내도 맞는다). 아니면(덧붙이기 실패) 더하기로 어림한다.
+            let reread = match &history {
+                Some(HistoryKept { appended: Ok(_), count: Some(c) }) => Some(*c),
+                _ => None,
+            };
             // 새 문서는 받은 원본이 없다(보관하지 않았다).
             if !g.new_doc {
-                if !g.original_kept {
+                if !g.original_kept && reread.is_none() {
                     // 이번에 받은 원본을 처음 보관했다: 0번 모습이 생겼다.
                     g.history_count = g.history_count.saturating_add(1);
                 }
                 g.original_kept = true;
             }
             match history {
-                Some(Ok(Appended::Added { .. })) => {
-                    g.history_count = g.history_count.saturating_add(1);
+                Some(HistoryKept { appended: Ok(appended), .. }) => {
+                    match (reread, appended) {
+                        (Some(c), _) => g.history_count = c,
+                        (None, Appended::Added { .. }) => g.history_count = g.history_count.saturating_add(1),
+                        (None, Appended::Same) => {}
+                    }
                     g.history_failed = false;
                 }
-                Some(Ok(Appended::Same)) => g.history_failed = false,
-                Some(Err(_)) => g.history_failed = true,
+                Some(HistoryKept { appended: Err(_), .. }) => g.history_failed = true,
                 None => {}
             }
             g.saved_revision = g.saved_revision.max(revision);
@@ -963,22 +981,32 @@ fn save_one(
     SaveOutcome::Saved { stamp, revision: snap.revision, history }
 }
 
-/// 저장본 하나를 지난 모습으로 남긴다(출처가 비었으면 직접 고침). 실패는 로그 한 줄만 — 저장은 이미 성공했다.
+/// 저장본 하나를 지난 모습으로 남기고(출처가 비었으면 직접 고침) 쌓인 것을 솎아 낸다. 같은 `doc_guard` 안에서
+/// 덧붙이기 → 솎아 내기 → 기록 수 다시 읽기를 차례로 한다(끼어드는 덧붙이기가 없다). 실패는 로그 한 줄만 —
+/// 저장은 이미 성공했다(솎아 내기가 실패해도 덧붙인 모습은 그대로다).
 fn keep_version(
     ctx: &SaveCtx,
     id: &ArchiveId,
     bytes: &[u8],
     sha: &[u8; 32],
     sources: &BTreeSet<HistorySource>,
-) -> Result<Appended, ErrorCode> {
+) -> HistoryKept {
     let sources: Vec<HistorySource> =
         if sources.is_empty() { vec![HistorySource::Typed] } else { sources.iter().copied().collect() };
+    let now = ctx.now();
     let _g = history::doc_guard(id);
-    let r = ctx.history.append(id, bytes, sha, ctx.now(), &sources);
-    if let Err(code) = &r {
-        eprintln!("빛글: 지난 모습 남기기 실패: {code:?}");
+    let appended = ctx.history.append(id, bytes, sha, now, &sources);
+    match &appended {
+        Err(code) => eprintln!("빛글: 지난 모습 남기기 실패: {code:?}"),
+        Ok(_) => {
+            if let Err(code) = ctx.history.prune(id, now) {
+                eprintln!("빛글: 지난 모습 솎아 내기 실패: {code:?}");
+            }
+        }
     }
-    r
+    // 받은 원본을 보관한 문서만 여기에 온다(`info`가 있을 때): 0번 모습이 있다.
+    let count = appended.is_ok().then(|| ctx.history.count(id, true));
+    HistoryKept { appended, count }
 }
 
 /// 다른 곳에 저장할 대상 경로: 형식의 확장자를 붙이고, 있는 파일이면 링크를 따라간 실제 경로,

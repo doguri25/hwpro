@@ -488,3 +488,54 @@ fn packs_are_shared_across_small_edits() {
     let ratio = packs as f64 / total as f64;
     assert!(ratio < 0.5, "묶음 {packs} / 저장본 합 {total} = {ratio:.3}");
 }
+
+// ---------- M3g T4: 솎아 내기 ----------
+
+const DAY_MS: u64 = 86_400_000;
+
+#[test]
+fn prune_after_save_uses_config_clock() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    let aid = id_of(original());
+    // 시계가 같은 날(UTC)인 동안 세 번 저장한다: 모습 1~3, 기록 수 4(받은 원본 포함).
+    for w in ["하나", "둘", "셋"] {
+        t.insert(&id, 0, 0, w);
+        assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    }
+    assert_eq!(hist(&t.m, &id), (4, false));
+    // 31일 뒤 한 번 더 저장하면 옛 날의 세 줄이 마지막 하나로 줄고(2, 3 가운데 3), 새 줄이 붙는다.
+    t.clock.advance(31 * DAY_MS);
+    t.insert(&id, 0, 0, "넷");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let v = t.versions(&aid);
+    assert_eq!(v.iter().map(|l| l.n).collect::<Vec<_>>(), vec![3, 4]);
+    // 지워진 모습의 묶음은 남은 모습이 쓰지 않으면 없다. 남은 모습은 모두 읽힌다.
+    assert_eq!(t.read(&aid, 4), std::fs::read(&path).unwrap());
+    assert!(!t.read(&aid, 3).is_empty());
+    // 받은 원본(0번)은 그대로.
+    assert_eq!(t.read(&aid, 0), original());
+    // 기록 수는 줄을 다시 읽은 값: 원본 + 모습 둘.
+    assert_eq!(hist(&t.m, &id), (3, false));
+    // 다음 저장은 번호가 이어진다.
+    t.insert(&id, 0, 0, "다섯");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(t.versions(&aid).iter().map(|l| l.n).collect::<Vec<_>>(), vec![3, 4, 5]);
+    assert_eq!(hist(&t.m, &id), (4, false));
+}
+
+#[test]
+fn nothing_to_prune_within_a_day() {
+    // 같은 날 안의 몇 줄은 솎아 내지 않는다.
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    let aid = id_of(original());
+    for w in ["하나", "둘"] {
+        t.insert(&id, 0, 0, w);
+        assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    }
+    assert_eq!(t.versions(&aid).len(), 2);
+    assert_eq!(hist(&t.m, &id), (3, false));
+}
