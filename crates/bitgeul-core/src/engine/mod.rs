@@ -8,6 +8,7 @@
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
 mod base;
+mod build;
 pub mod cache;
 pub mod caret;
 pub(crate) mod cell;
@@ -38,6 +39,7 @@ use rhwp::{DocumentCore, HwpError};
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub use cache::CacheStats;
+pub use build::{BuildBlock, ParaLink};
 pub use cache::{RhwpCacheBudget, SvgCache};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
