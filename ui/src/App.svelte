@@ -8,7 +8,7 @@
   import { keyAction, type KeyAction } from './lib/keys';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { docCommandItems, tableCommandItems } from './lib/chrome/commands';
+  import { docCommandItems, historyCommandItems, parseCommand, tableCommandItems } from './lib/chrome/commands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
@@ -21,12 +21,16 @@
   import OpeningCard from './lib/chrome/OpeningCard.svelte';
   import OpenError from './lib/chrome/OpenError.svelte';
   import ExitCard from './lib/chrome/ExitCard.svelte';
+  import ActionNote from './lib/chrome/ActionNote.svelte';
+  import HistoryFanView from './lib/history/HistoryFanView.svelte';
+  import { HISTORY_TEXT } from './lib/history/historyText';
+  import type { FanNotice } from './lib/history/historyFan.svelte';
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
   import { attentionNotice, cardLines, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
   import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
-  import type { BackendError } from './lib/backend';
+  import { BackendError } from './lib/backend';
   import type { FindSession } from './lib/find/findSession.svelte';
   import { FindSessions, replaceAll, replaceNotice, startFindValue } from './lib/find/findSessions.svelte';
   import { detectMode, type CommandScope } from './lib/chrome/inputMode';
@@ -39,8 +43,9 @@
   import type { EditorSession } from './lib/edit/editor.svelte';
   import type { CharProps, DocCatalog, FormatState } from './lib/protocol';
 
-  // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수)은 화면 알림 줄로 보인다.
-  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000) });
+  // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수, 지난 모습 남기기 실패)은 화면 알림 줄로 보인다.
+  // 기록 부채의 돌아간 알림은 `되돌리기` 단추가 달린 알림으로(onFanNotice).
+  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
   let started = $state(false);
@@ -52,6 +57,13 @@
   let innerWidth = $state(1440);
   let docView = $state<ReturnType<typeof DocView>>();
   let bar = $state<ReturnType<typeof InputBar>>();
+  let pillsView = $state<ReturnType<typeof DocPills>>();
+  let fanView = $state<ReturnType<typeof HistoryFanView>>();
+  /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
+  let actionNote = $state<{ id: number; docId: string; text: string } | null>(null);
+  let actionSeq = 0;
+  /** 펼친 부채의 시각 글 기준 시각(펼칠 때 잰다). */
+  let fanNow = $state(Date.now());
   /** 입력 막대에 초점이 있다(글자 도구는 그동안 숨는다). */
   let barFocused = $state(false);
   /** 브라우저 길의 `/그림`이 여는 숨긴 파일 칸(앱은 Rust 파일 고르기를 쓴다). */
@@ -84,6 +96,8 @@
   }
 
   const tab = $derived(store.active);
+  /** 지금 탭의 기록 부채(M3g). 펼쳐진 동안 편집면은 입력을 막고, 창 글쇠보다 먼저 부채가 글쇠를 받는다. */
+  const fan = $derived(tab ? store.fan(tab.docId) : null);
 
   // ---- 찾기·바꾸기: 탭마다 세션 하나(막대 글은 tab.view.bar). 탭이 닫히면 내리고, 다시 열면 새로 만든다. ----
   const finds = new FindSessions(backend, (id) => (id === store.activeId ? (docView?.editSession()?.caret?.pos ?? null) : null));
@@ -188,7 +202,8 @@
     const tableRows = (g?: TableGroup) => tableCommandItems(g).map((it) => (editable ? it : { ...it, disabled: true }));
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows(), ...docCommandItems({ mac: isMac }));
+    // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows(), ...docCommandItems({ mac: isMac }), ...historyCommandItems());
     return rows;
   });
 
@@ -478,6 +493,13 @@
   /** 입력 막대의 명령(`/그림`, `/굵게` 따위). 실행한 명령이면 막대를 비우고 문서로 돌아간다. */
   async function runCommand(text: string) {
     const t = tab;
+    // `/기록`: 막대를 비우고 지금 탭의 기록 부채를 펼친다(초점은 부채가 가장 최근 종이로 가져간다).
+    if (parseCommand(text).kind === 'history') {
+      if (!t) return;
+      t.view.bar = '';
+      await openFan(t.docId);
+      return;
+    }
     try {
       const done = await barCommand(text, t, {
         inApp: isTauri(),
@@ -509,6 +531,7 @@
     if (item.id === 'picture') return void runCommand('그림');
     if (item.id === 'newDoc') return void runCommand('새문서');
     if (item.id === 'open') return void runCommand('열기');
+    if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     const tp = pickTableItem(item);
     if (tp) {
       if ('fill' in tp) {
@@ -701,7 +724,80 @@
     if (files.length > 0) void docView?.insertAtCaret(files);
   }
 
+  // ---- 기록 부채(M3g) ----
+  /** 그 탭(지금 탭)의 기록 부채를 펼친다. 목록을 못 받아 접혔으면(알림은 부채가 냈다) 종이로 초점을 돌린다. */
+  async function openFan(docId: string) {
+    const f = store.fan(docId);
+    if (!f || store.activeId !== docId) return;
+    fanNow = Date.now();
+    await f.openFan();
+    if (!f.open && store.activeId === docId) focusViewSoon();
+  }
+
+  /** 부채를 접고 종이(편집면)로 초점을 돌린다(`닫기`·Esc·끌어 접기). */
+  function closeFan() {
+    void fan?.close();
+    focusViewSoon();
+  }
+
+  /**
+   * `이 모습으로 돌아가기`: 남은 고침을 보낸 뒤 돌아간다. 성공하면 부채가 접히고(저장소) 다시 연 종이에 초점, 알림은
+   * `fanNotice`가 띄운다. 저장 상태 때문에 막혔으면(RESTORE_BLOCKED) 부채를 연 채 문구를 알리고 그 탭 저장 카드를 연다.
+   */
+  async function restoreFan(docId: string) {
+    const f = store.fan(docId);
+    const v = f?.selected ?? null;
+    if (!f || v === null) return;
+    try {
+      await store.restoreTo(docId, v, settleFor(docId));
+      // 돌아가면 문서를 다시 연다: 준비되어 쪽 보기가 다시 뜨면 종이에 초점(새 문서와 같은 길).
+      if (store.activeId === docId) focusNewId = docId;
+    } catch (e) {
+      fanError(docId, e);
+    }
+  }
+
+  /** 알림의 `되돌리기`와 돌아간 뒤 Ctrl/Cmd+Z: 마지막 돌아가기를 되돌린다. 되돌릴 것이 없으면 false. */
+  function undoRestore(docId: string): boolean {
+    if (!store.fan(docId)?.lastRestore) return false;
+    if (actionNote?.docId === docId) actionNote = null;
+    void store
+      .undoRestore(docId, settleFor(docId))
+      .then((r) => {
+        if (r && store.activeId === docId) focusNewId = docId;
+      })
+      .catch((e: unknown) => fanError(docId, e));
+    return true;
+  }
+
+  function fanError(docId: string, e: unknown) {
+    if (e instanceof BackendError && e.code === 'HISTORY_UNREADABLE') return say(HISTORY_TEXT.unreadable, 5000);
+    onerr(e);
+    if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED' && store.activeId === docId) void tick().then(() => pillsView?.openCard(docId));
+  }
+
+  /** 부채가 알린 것: 돌아간 뒤는 `되돌리기` 단추가 달린 알림(8초), 그 밖은 글만. */
+  function fanNotice(docId: string, n: FanNotice) {
+    if (n.kind === 'restored') {
+      clearTimeout(noticeTimer);
+      notice = '';
+      actionNote = { id: ++actionSeq, docId, text: n.text };
+    } else {
+      say(n.text, 5000);
+    }
+  }
+
+  // 편집 세션에 Ctrl/Cmd+Z 이어 받기를 단다: 핵심부에 되돌릴 것이 없고 이 탭에 마지막 돌아가기가 있으면 그것을 되돌린다.
+  $effect(() => {
+    const ed = editorNow();
+    const id = tab?.docId;
+    if (!ed || !id) return;
+    ed.onUndoEmpty = () => undoRestore(id);
+  });
+
   function say(msg: string, ms = 3000) {
+    // 한 자리에 알림 하나: 새 글 알림이 오면 단추 알림은 거둔다(Ctrl/Cmd+Z는 그대로 된다).
+    actionNote = null;
     notice = msg;
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice = ''), ms);
@@ -777,6 +873,8 @@
   function onkeydown(e: KeyboardEvent) {
     // 쪽 보기 스크롤 상자가 초점을 받았을 때 스스로 처리한 키(확대·PageUp/Down)는 다시 하지 않는다.
     if (e.defaultPrevented) return;
+    // 기록 부채가 펼쳐져 있으면 창 글쇠보다 먼저 부채가 받는다(입력 막대에 초점이 있으면 막대가 받는다).
+    if (fan?.open && !barFocused && fanView?.handleKey(e)) return;
     if (e.isComposing) {
       // 조합 중 모양 단축키: 조합을 먼저 확정하고 입힌다(runAction).
       if (formatShortcut(e, true)) return;
@@ -879,6 +977,7 @@
         onselect={(id) => { store.activate(id); focusViewSoon(); }}
         onnew={() => void newDoc()}
         onclose={(id) => void requestClose(id)}
+        bind:this={pillsView}
         onrevert={revertOriginal}
         onsaveas={saveAs}
         hint="Ctrl + Tab으로 다음 문서"
@@ -903,8 +1002,11 @@
       <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} />
       {/key}
+      {#if fan?.open}
+        <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
+      {/if}
       <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : onbar())} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
@@ -933,6 +1035,10 @@
     onchange={onPicturesPicked}
   />
 
+  <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
+  {#each actionNote ? [actionNote] : [] as n (n.id)}
+    <ActionNote text={n.text} action={HISTORY_TEXT.undo} above={barShown} onaction={() => void undoRestore(n.docId)} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} />
+  {/each}
   <p class="note glass card" class:on={notice !== ''} class:above={barShown} role="status" aria-live="polite">{notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 

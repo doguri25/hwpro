@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { docCommandItems, parseCommand, tableCommandItems } from './commands';
+import { docCommandItems, historyCommandItems, parseCommand, tableCommandItems } from './commands';
 import { filterItems } from './commandList';
 
 test('parseCommand', () => {
@@ -75,4 +75,19 @@ test('명령 목록에 새문서와 열기가 있고 켜져 있다', () => {
   expect(win.every((i) => !i.disabled)).toBe(true);
   expect(docCommandItems({ mac: true }).map((i) => i.keys)).toEqual(['Cmd+N', 'Cmd+O']);
   expect(filterItems(win, '새').map((i) => i.id)).toEqual(['newDoc']);
+});
+
+test('기록 명령', () => {
+  expect(parseCommand('/기록')).toEqual({ kind: 'history' });
+  expect(parseCommand(' 기록 ')).toEqual({ kind: 'history' });
+  expect(parseCommand('기록 무엇')).toEqual({ kind: 'unknown', name: '기록 무엇' });
+  expect(parseCommand('/기록요')).toEqual({ kind: 'unknown', name: '기록요' });
+});
+
+test('명령 목록에 기록 줄이 있다', () => {
+  const items = historyCommandItems();
+  expect(items).toEqual([{ id: 'history', name: '기록', hint: '지난 모습 펼치기' }]);
+  expect(items.every((i) => !i.disabled)).toBe(true);
+  // `/기`까지 치면 기록 줄이 맨 위(이름 앞부분 맞춤), `열기`는 가운데 포함이라 그 뒤.
+  expect(filterItems([...docCommandItems(), ...items], '/기').map((i) => i.id)).toEqual(['history', 'open']);
 });

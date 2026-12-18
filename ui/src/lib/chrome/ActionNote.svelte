@@ -1,0 +1,77 @@
+<script lang="ts">
+  // 단추 하나가 달린 알림(M3g: 돌아간 뒤 `… 모습으로 돌아갔습니다.` + `되돌리기`). 글만 있는 알림(App의 `say`)과 같은 자리·모양이고
+  // 정한 시간(기본 8초)이 지나거나 단추를 누르면 사라진다. 다시 띄우려면 부르는 쪽이 새로 그린다({#key}).
+  import { onMount } from 'svelte';
+
+  let {
+    text,
+    action,
+    onaction,
+    ondone,
+    ms = 8000,
+    above = false,
+  }: {
+    text: string;
+    /** 단추 글. */
+    action: string;
+    /** 단추를 눌렀다(사라지기 전에 부른다). */
+    onaction: () => void;
+    /** 사라졌다(단추·시간). */
+    ondone?: () => void;
+    /** 스스로 사라지기까지(ms). */
+    ms?: number;
+    /** 입력 막대가 보이는 화면: 막대를 가리지 않게 위로 올린다(글 알림과 같다). */
+    above?: boolean;
+  } = $props();
+
+  let shown = $state(true);
+
+  function finish() {
+    if (!shown) return;
+    shown = false;
+    ondone?.();
+  }
+
+  function press() {
+    if (!shown) return;
+    onaction();
+    finish();
+  }
+
+  onMount(() => {
+    const t = setTimeout(finish, ms);
+    return () => clearTimeout(t);
+  });
+</script>
+
+{#if shown}
+  <div class="anote glass card" class:above role="status" aria-live="polite" data-testid="action-note">
+    <span class="text">{text}</span>
+    <button type="button" onclick={press}>{action}</button>
+  </div>
+{/if}
+
+<style>
+  /* App의 글 알림(.note)과 같은 자리·모양. 단추를 누를 수 있게 이 상자만 눌림을 받는다. */
+  .anote {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 12px;
+    margin: 0; padding: 6px 6px 6px 16px; border-radius: 20px;
+    max-width: min(720px, calc(100vw - 48px)); width: max-content;
+    font-size: 13px; line-height: 1.45; color: var(--text);
+    z-index: 7; pointer-events: auto;
+    animation: anote-in 0.16s ease-out;
+  }
+  .anote.above { bottom: 112px; }
+  .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button {
+    flex: none; height: 28px; padding: 0 14px; border-radius: 14px;
+    border: 1px solid var(--accent); background: transparent; color: var(--text);
+    font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @keyframes anote-in { from { opacity: 0; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .anote { animation: none; } }
+  :global([data-effects='plain']) .anote { animation: none; }
+</style>

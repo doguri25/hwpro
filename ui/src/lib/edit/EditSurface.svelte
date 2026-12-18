@@ -29,6 +29,7 @@
     selectionEnd = $bindable(null),
     tables = null,
     ontablekey,
+    blocked = false,
   }: {
     editor: EditorSession;
     backend: Backend;
@@ -55,6 +56,11 @@
     tables?: TableSession | null;
     /** 표 글쇠 의도. 받았으면 그 일이 끝나는 약속, 받지 않았으면 false(지금 길로 간다). */
     ontablekey?: (it: TableIntent) => Promise<void> | false;
+    /**
+     * 기록 부채가 펼쳐져 있다(M3g): 글자 넣기·조합·붙여넣기·잘라내기·끌어 놓기·종이 누르기를 문서로 보내지 않는다.
+     * 글쇠는 막지 않고 그대로 올려 보낸다(창 글쇠 처리 앞에서 부채가 받는다).
+     */
+    blocked?: boolean;
   } = $props();
 
   let ta = $state<HTMLTextAreaElement>();
@@ -238,6 +244,7 @@
    */
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
+    if (blocked) return;
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
     if (!e.isComposing && !ime.composing && e.keyCode === 229 && (e.ctrlKey || e.metaKey)) {
@@ -248,6 +255,10 @@
   }
 
   function oninput(e: Event): void {
+    if (blocked) {
+      if (ta) ta.value = '';
+      return;
+    }
     const { inputType, isComposing } = e as unknown as InputEvent;
     feed({ t: 'input', inputType, isComposing }, e);
   }
@@ -258,6 +269,8 @@
    * (navigator.clipboard)로 쓴다. 잘라내기는 복사가 끝난 뒤, 그동안 선택이 바뀌지 않았을 때만 지운다.
    */
   function onclip(e: ClipboardEvent, cut: boolean): void {
+    // 부채가 펼쳐진 동안 잘라내기는 문서를 고치므로 막는다(복사는 그대로).
+    if (blocked && cut) return void e.preventDefault();
     const now = editor.copyTextNow();
     if (now !== null && e.clipboardData) {
       e.preventDefault();
@@ -291,6 +304,7 @@
    * 붙인다(복사 물음이 줄에서 앞서므로 차례가 지켜진다). 그 글이 없으면 사건의 글.
    */
   function onpaste(e: ClipboardEvent): void {
+    if (blocked) return void e.preventDefault();
     // 글 없이 그림 파일만 있으면 그림으로 넣는다(글이 있으면 지금처럼 글).
     const files = pictures && onpictures ? clipboardPictures(e) : [];
     if (files.length > 0) {
@@ -328,6 +342,8 @@
     const el = scroller;
     if (!el) return;
     const down = (e: PointerEvent) => {
+      // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 스크롤 상자 안의 단추(겹친 종이 손잡이)는 종이가 아니다.
+      if (blocked || (e.target instanceof Element && e.target.closest('button'))) return;
       if (!onPaper(e, el)) return;
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing) ta?.blur();
@@ -390,6 +406,12 @@
     const nofocus = (e: MouseEvent) => {
       if (onPaper(e, el)) e.preventDefault();
     };
+    // 부채가 펼쳐진 동안의 끌어 놓기(그림 넣기)는 아래(쪽 보기)로 내려보내지 않는다.
+    const nodrop = (e: DragEvent) => {
+      if (!blocked) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
     // 스크롤 상자가 직접 초점을 받으면(탭을 연 직후 등) 입력칸으로 넘긴다. PageUp/PageDown은 입력칸에서 올라와 그대로 듣는다.
     const refocus = (e: FocusEvent) => {
       if (e.target === el) ta?.focus({ preventScroll: true });
@@ -397,6 +419,7 @@
     el.addEventListener('pointerdown', down);
     el.addEventListener('mousedown', nofocus);
     el.addEventListener('focusin', refocus);
+    el.addEventListener('drop', nodrop, true);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
@@ -407,6 +430,7 @@
       el.removeEventListener('pointerdown', down);
       el.removeEventListener('mousedown', nofocus);
       el.removeEventListener('focusin', refocus);
+      el.removeEventListener('drop', nodrop, true);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
@@ -434,10 +458,10 @@
     focused = false;
     feed({ t: 'blur' });
   }}
-  oncompositionstart={() => feed({ t: 'compositionstart' })}
-  oncompositionupdate={(e) => feed({ t: 'compositionupdate', data: e.data }, e)}
-  oncompositionend={(e) => feed({ t: 'compositionend', data: e.data }, e)}
-  onbeforeinput={(e) => feed({ t: 'beforeinput', inputType: e.inputType, data: e.data, isComposing: e.isComposing }, e)}
+  oncompositionstart={() => !blocked && feed({ t: 'compositionstart' })}
+  oncompositionupdate={(e) => !blocked && feed({ t: 'compositionupdate', data: e.data }, e)}
+  oncompositionend={(e) => (blocked ? ta && (ta.value = '') : feed({ t: 'compositionend', data: e.data }, e))}
+  onbeforeinput={(e) => (blocked ? e.preventDefault() : feed({ t: 'beforeinput', inputType: e.inputType, data: e.data, isComposing: e.isComposing }, e))}
   oninput={oninput}
   {onkeydown}
   {onpaste}

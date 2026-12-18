@@ -718,3 +718,90 @@ describe('EditSurface tables', () => {
     expect(tables.selection).toBeNull();
   });
 });
+
+// ---- M3g 기록 부채가 펼쳐진 동안(blocked) ----
+describe('EditSurface blocked', () => {
+  function pointer(target: EventTarget, type: string, x: number, y: number) {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+  }
+  async function setupBlocked(paras: string[], blocked: boolean) {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', paras).docId;
+    const editor = new EditorSession(fake, id, () => {});
+    editor.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await editor.idle();
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const comp = mount(EditSurface, { target: scroller, props: { editor, backend: fake, docId: id, places, scroller, isMac: false, blocked } });
+    flushSync();
+    cleanup.push(() => void unmount(comp), () => editor.dispose());
+    const ta = scroller.querySelector('textarea')!;
+    return { fake, id, editor, scroller, ta };
+  }
+  const sent = (fake: FakeBackend) => fake.calls.filter((c) => c.name === 'doc_edit' || c.name === 'doc_compose' || c.name === 'doc_hit').length;
+
+  test('blocked면 글자 넣기·붙여넣기·끌어 놓기를 보내지 않는다', async () => {
+    const { fake, id, editor, scroller, ta } = await setupBlocked(['ab'], true);
+    const before = sent(fake);
+    // 글자 넣기: 막고 문서로 보내지 않는다.
+    const t = typed(ta, 'x');
+    expect(t.defaultPrevented).toBe(true);
+    // 조합도 문서로 가지 않는다.
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '하' }));
+    ta.dispatchEvent(new CompositionEvent('compositionend', { data: '하' }));
+    // 편집 글쇠(Enter·Backspace)는 막지 않고(창이 부채로 넘긴다) 문서로도 보내지 않는다.
+    const enter = key(ta, 'Enter');
+    const back = key(ta, 'Backspace');
+    expect(enter.defaultPrevented).toBe(false);
+    expect(back.defaultPrevented).toBe(false);
+    // 붙여넣기·잘라내기
+    const p = clip('paste', { 'text/plain': '붙임' });
+    ta.dispatchEvent(p.e);
+    expect(p.e.defaultPrevented).toBe(true);
+    const c = clip('cut');
+    ta.dispatchEvent(c.e);
+    expect(c.e.defaultPrevented).toBe(true);
+    // 끌어 놓기: 스크롤 상자의 놓기(그림 넣기)는 아래로 내려가지 않는다.
+    let dropped = 0;
+    scroller.addEventListener('drop', () => dropped++);
+    const page = document.createElement('div');
+    scroller.append(page);
+    const d = new Event('drop', { bubbles: true, cancelable: true });
+    page.dispatchEvent(d);
+    expect(d.defaultPrevented).toBe(true);
+    expect(dropped).toBe(0);
+    // 종이 누르기도 커서를 옮기지 않는다.
+    pointer(scroller, 'pointerdown', 75, 75);
+    pointer(window, 'pointerup', 75, 75);
+    await editor.idle();
+    expect(sent(fake)).toBe(before);
+    expect(fake.textOf(id)).toEqual(['ab']);
+  });
+
+  test('blocked가 아니면 놓기는 그대로 아래로 간다', async () => {
+    const { scroller } = await setupBlocked(['ab'], false);
+    let dropped = 0;
+    scroller.addEventListener('drop', () => dropped++);
+    const page = document.createElement('div');
+    scroller.append(page);
+    page.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    expect(dropped).toBe(1);
+  });
+
+  test('스크롤 상자 안의 단추(겹친 종이 손잡이)를 누르면 커서를 옮기지 않는다', async () => {
+    const { fake, editor, scroller } = await setupBlocked(['ab'], false);
+    const btn = document.createElement('button');
+    scroller.append(btn);
+    const hits = fake.calls.filter((c) => c.name === 'doc_hit').length;
+    pointer(btn, 'pointerdown', 75, 75);
+    pointer(window, 'pointerup', 75, 75);
+    await editor.idle();
+    expect(fake.calls.filter((c) => c.name === 'doc_hit').length).toBe(hits);
+    // 종이를 누르면 지금처럼 간다.
+    pointer(scroller, 'pointerdown', 75, 75);
+    pointer(window, 'pointerup', 75, 75);
+    await editor.idle();
+    expect(fake.calls.filter((c) => c.name === 'doc_hit').length).toBe(hits + 1);
+  });
+});
