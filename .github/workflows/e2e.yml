@@ -49,6 +49,10 @@ jobs:
       - name: 크로미움 설치
         run: pnpm -C ui exec playwright install --with-deps chromium
 
+      # PDF 내보내기 장면은 글자를 글꼴째 넣는 것을 본다. 한글 글꼴이 없으면 글자가 그림으로 들어가 알림 글이 달라진다.
+      - name: 한글 글꼴 설치
+        run: sudo apt-get install -y fonts-noto-cjk
+
       # 시험 설정(webServer)이 `cargo run`으로 띄우므로 미리 만들어 둔다. 디버그 빌드여야 열기 지연 훅이 들어 있다.
       - name: 개발 서버 빌드
         run: cargo build -p bitgeul-devserver
