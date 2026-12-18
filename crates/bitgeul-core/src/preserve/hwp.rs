@@ -402,6 +402,7 @@ fn merge_section(
     }
 
     let slice = |b: &'_ [u8], u: &Unit| -> Vec<u8> { b[u.start..u.end].to_vec() };
+    let layout = super::untouched_layout(section, journal, opt);
     let mut used = vec![false; uo.len()];
     let mut out = Vec::with_capacity(r.len().max(o.len()));
     // 문단 단위는 지도대로, 문단 아닌 꼬리 단위는 같은 순번의 O 단위와 짝짓는다.
@@ -420,7 +421,7 @@ fn merge_section(
                     o_unit
                 } else if h.masked == h0[oi].masked {
                     used[oi] = true;
-                    match (opt.layout, graft_layout(&o_unit, &r_unit)) {
+                    match (layout, graft_layout(&o_unit, &r_unit)) {
                         (LayoutPolicy::Graft, Some(g)) => {
                             report.grafted += 1;
                             g

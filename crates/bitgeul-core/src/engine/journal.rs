@@ -126,6 +126,13 @@ impl EditJournal {
         self.sections.get(s as usize).and_then(|m| m.as_deref())
     }
 
+    /// 구역 `s`를 우리 명령이 손대지 않았는가: 구역 지도가 없고(`touch` 전이거나 되돌리기로 손대기 전으로 돌아감)
+    /// 그 구역의 칸 목록 지도도 없다. 모든 편집 명령은 rhwp를 부르기 전에 그 구역을 `touch`하므로(칸 명령은 구역도
+    /// 함께), 참이면 그 구역의 모형은 열 때(또는 되돌린 뒤 손대기 전) 그대로라는 뜻이다(조판이 다시 잰 줄 배치 말고).
+    pub fn section_untouched(&self, s: u32) -> bool {
+        self.section(s).is_none() && !self.lists.keys().any(|k| k.section == s)
+    }
+
     /// 한 번이라도 손댄 구역이 있는가.
     pub fn is_touched(&self) -> bool {
         self.sections.iter().any(Option::is_some)
