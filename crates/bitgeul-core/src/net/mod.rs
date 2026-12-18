@@ -12,6 +12,8 @@
 //!   거절은 **연결 전에** 한다(소켓을 만들지 않는다).
 //! - **넘겨받기(redirect)는 따라가지 않는다.** 3xx 응답은 그대로 돌려주고 부르는 쪽이 실패로 본다
 //!   (AI 요청에서는 SDK의 넘겨받기도 0회로 끈다). 따라가면 허용 목록 밖으로 나갈 수 있기 때문이다.
+//!   예외: 음성 모델 받기([`get_to_file`], E2)는 공개 모델 저장소가 내려받는 곳으로 넘겨 보내므로 **직접** 따라가되
+//!   최대 3번, 매번 새 주소를 허용 목록으로 다시 본다(라이브러리의 자동 따라가기는 여전히 끈다).
 //! - **시스템 프록시 환경 변수(`HTTPS_PROXY`·`ALL_PROXY`·`HTTP_PROXY`, `NO_PROXY`)는 따른다.** 회사망처럼 프록시를
 //!   거쳐야만 밖으로 나가는 사용자 환경 설정이고, 프록시에게는 허용 목록 안의 주소로만 연결을 부탁하므로
 //!   허용 목록의 뜻에 어긋나지 않는다. 시험의 127.0.0.1 주소는 프록시를 거치지 않는다.
@@ -27,7 +29,9 @@ pub use ureq::http;
 
 /// Claude API 호스트.
 pub const AI_HOST: &str = "api.anthropic.com";
-/// 음성 모델을 받는 호스트. G3: 주소와 SHA-256을 직접 확인하기 전에는 비워 둔다(E2가 채운다).
+/// 음성 모델을 받는 호스트. G3: 주소와 SHA-256을 직접 확인하기 전에는 비워 둔다.
+/// E2: 모델 내려받기는 이 상수가 아니라 `stt::model::MODEL`의 `hosts`(넘겨 보내는 호스트까지)로 [`NetPolicy::for_hosts`]를
+/// 만들어 쓴다(AI 요청의 허용 목록과 섞지 않는다). 그래서 이 상수는 `None`으로 둔다.
 pub const MODEL_HOST: Option<&str> = None;
 /// 응답 몸 크기 기본 한도.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -66,6 +70,8 @@ impl std::error::Error for NetError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetPolicy {
     hosts: Vec<&'static str>,
+    /// 넘겨 보내기(redirect)로 간 주소에만 더 받는 호스트 끝(`.hf.co` 꼴, [`get_to_file`]만 쓴다). 처음 주소에는 쓰지 않는다.
+    redirect_suffixes: Vec<&'static str>,
     /// 시험용 가짜 서버 `127.0.0.1:<포트>`(testkit에서만 생긴다).
     test_authority: Option<String>,
 }
@@ -86,12 +92,34 @@ impl NetPolicy {
         if let Some(h) = MODEL_HOST {
             hosts.push(h);
         }
-        NetPolicy { hosts, test_authority: None }
+        NetPolicy { hosts, redirect_suffixes: Vec::new(), test_authority: None }
+    }
+
+    /// 정해 준 호스트들만 여는 허용 목록(음성 모델 내려받기: `stt::model::ModelSpec.hosts`, 첫 바퀴 E2).
+    /// 빈 목록이면 아무 데도 나가지 않는다.
+    pub fn for_hosts(hosts: &[&'static str]) -> Self {
+        NetPolicy { hosts: hosts.to_vec(), redirect_suffixes: Vec::new(), test_authority: None }
+    }
+
+    /// 넘겨 보내기로 간 주소에 한해 호스트가 `suffix`(예: `.hf.co`)로 끝나도 받는다(음성 모델 내려받기, 조율자 결정).
+    /// `suffix`는 `.`으로 시작해야 하고, 앞에 붙는 이름은 소문자·숫자·`-`로 된 낱말들이어야 한다([`host_matches_suffix`]).
+    pub fn with_redirect_suffixes(mut self, suffixes: &[&'static str]) -> Self {
+        self.redirect_suffixes = suffixes.iter().copied().filter(|s| s.starts_with('.') && s.len() > 1).collect();
+        self
     }
 
     /// 허용 목록의 호스트들.
     pub fn hosts(&self) -> &[&'static str] {
         &self.hosts
+    }
+
+    /// 이 허용 목록에 시험용 가짜 서버 하나를 더한다(꼴은 [`NetPolicy::with_test_base`]와 같다).
+    #[cfg(feature = "testkit")]
+    pub fn plus_test_base(self, base: &str) -> Option<Self> {
+        let mut p = NetPolicy::with_test_base(base)?;
+        p.hosts = self.hosts;
+        p.redirect_suffixes = self.redirect_suffixes;
+        Some(p)
     }
 
     /// 앱 허용 목록에 시험용 가짜 서버 하나를 더한다. `base`는 `http://127.0.0.1:<포트>`(끝 `/`는 있어도 된다)만 받고,
@@ -118,6 +146,20 @@ impl NetPolicy {
     }
 
     fn route(&self, url: &str) -> Result<Route, NetError> {
+        self.route_with(url, false)
+    }
+
+    /// 넘겨 보내기로 간 주소: 정확한 허용 호스트에 더해 `redirect_suffixes`로 끝나는 https 호스트도 받는다.
+    fn route_redirect(&self, url: &str) -> Result<Route, NetError> {
+        self.route_with(url, true)
+    }
+
+    fn host_ok(&self, host: &str, redirected: bool) -> bool {
+        self.hosts.contains(&host)
+            || (redirected && self.redirect_suffixes.iter().any(|sfx| host_matches_suffix(host, sfx)))
+    }
+
+    fn route_with(&self, url: &str, redirected: bool) -> Result<Route, NetError> {
         // 공백·제어 글자·역빗금·비 ASCII는 파서마다 다르게 읽힐 수 있어 통째로 거절한다.
         if url.is_empty() || url.len() > 8192 || !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\')
         {
@@ -135,7 +177,7 @@ impl NetPolicy {
         let ok = match route {
             // 공개 호스트: 사용자 정보·포트 없이 이름이 정확히 같아야 한다.
             Route::Public => {
-                !authority.contains(['@', ':', '%', '[', ']']) && self.hosts.contains(&authority)
+                !authority.contains(['@', ':', '%', '[', ']']) && self.host_ok(authority, redirected)
             }
             Route::Loopback => self.test_authority.as_deref() == Some(authority),
         };
@@ -148,7 +190,7 @@ impl NetPolicy {
             Route::Public => {
                 uri.scheme_str() == Some("https")
                     && uri.port().is_none()
-                    && uri.host().is_some_and(|h| self.hosts.contains(&h))
+                    && uri.host().is_some_and(|h| self.host_ok(h, redirected))
             }
             Route::Loopback => {
                 uri.scheme_str() == Some("http")
@@ -217,6 +259,139 @@ pub fn post_json(
     Ok((resp.status().as_u16(), resp.into_body()))
 }
 
+/// 큰 파일 받기(`get_to_file`)의 한도.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchLimits {
+    /// 몸 크기 한도(바이트). 넘으면 끊고 `TooLarge`.
+    pub max_bytes: u64,
+    /// 연결(이름 풀이·TCP·TLS) 한도.
+    pub connect_timeout: Duration,
+    /// 읽기 한 번이 기다리는 한도(이만큼 아무것도 오지 않으면 멈춘 것으로 보고 `Timeout`).
+    pub stall_timeout: Duration,
+}
+
+/// 넘겨 보내기(redirect)를 따라가는 최대 횟수(`get_to_file`만).
+pub const MAX_REDIRECTS: u32 = 3;
+
+/// 주소 하나를 GET으로 받아 `dst`에 쓴다(음성 모델 내려받기, 첫 바퀴 E2). 받은 바이트 수를 돌려준다.
+///
+/// - 허용 목록 밖이면 연결 전에 `Forbidden`.
+/// - 넘겨 보내기(301·302·303·307·308)는 **직접** 따라가되 최대 [`MAX_REDIRECTS`]번이고, 매번 새 주소를 허용 목록으로
+///   다시 본다(목록 밖이면 그 주소로 연결하기 전에 `Forbidden`). 그보다 많으면 `Failed`.
+/// - 200이 아니면 `Failed`. 몸이 `max_bytes`를 넘으면(알린 길이든 실제 길이든) 끊고 `TooLarge`.
+/// - `progress(받은 바이트)`가 `false`를 주면 그만두고 `Failed`(부르는 쪽이 그만두기 깃발로 가른다).
+/// - 이어 받기는 하지 않는다(두 번째 바퀴). 오류에는 주소를 싣지 않는다.
+pub fn get_to_file(
+    policy: &NetPolicy,
+    url: &str,
+    dst: &mut dyn std::io::Write,
+    limits: FetchLimits,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<u64, NetError> {
+    let mut cur = url.to_string();
+    let mut hops = 0u32;
+    loop {
+        // 처음 주소는 정확한 허용 호스트만, 넘겨 보낸 주소는 호스트 끝 규칙까지.
+        let route = if hops == 0 { policy.route(&cur)? } else { policy.route_redirect(&cur)? };
+        let loopback = route == Route::Loopback;
+        // 요청마다 새 에이전트·새 머리: 쿠키·인증 머리·사용자 정보를 싣지 않는다(ureq 쿠키 기능은 꺼져 있다).
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .save_redirect_history(false)
+            .http_status_as_error(false)
+            .https_only(!loopback)
+            .proxy(if loopback { None } else { ureq::Proxy::try_from_env() })
+            .timeout_resolve(Some(limits.connect_timeout))
+            .timeout_connect(Some(limits.connect_timeout))
+            .timeout_per_read(Some(limits.stall_timeout))
+            .timeout_per_write(Some(limits.stall_timeout))
+            .build()
+            .into();
+        let req = http::Request::builder().method("GET").uri(cur.as_str()).body(()).map_err(|_| NetError::Failed)?;
+        let resp = agent.run(req).map_err(map_err)?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hops >= MAX_REDIRECTS {
+                return Err(NetError::Failed);
+            }
+            hops += 1;
+            let loc = resp
+                .headers()
+                .get(http::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or(NetError::Failed)?;
+            cur = resolve_location(&cur, loc).ok_or(NetError::Forbidden)?;
+            continue;
+        }
+        if status != 200 {
+            return Err(NetError::Failed);
+        }
+        let declared = resp
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        if declared.is_some_and(|n| n > limits.max_bytes) {
+            return Err(NetError::TooLarge);
+        }
+        let (_, mut body) = resp.into_parts();
+        let mut reader = body.with_config().limit(limits.max_bytes).reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total: u64 = 0;
+        loop {
+            let n = match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(map_err(ureq::Error::from(e))),
+            };
+            total += n as u64;
+            if total > limits.max_bytes {
+                return Err(NetError::TooLarge);
+            }
+            dst.write_all(&buf[..n]).map_err(|_| NetError::Failed)?;
+            if !progress(total) {
+                return Err(NetError::Failed);
+            }
+        }
+        return Ok(total);
+    }
+}
+
+/// 호스트가 `suffix`(`.`으로 시작, 예: `.hf.co`)로 끝나고 그 앞이 비지 않은 올바른 이름(소문자·숫자·`-`, 낱말 끝에 `-` 없음)인가.
+/// `us.aws.cdn.hf.co` 받음, `hf.co`·`evil-hf.co`·`xhf.co`·`hf.co.evil.com`·`.hf.co` 거절.
+pub fn host_matches_suffix(host: &str, suffix: &str) -> bool {
+    if !suffix.starts_with('.') || suffix.len() < 2 || host.len() > 253 {
+        return false;
+    }
+    let Some(head) = host.strip_suffix(suffix) else { return false };
+    !head.is_empty()
+        && head.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// 넘겨 보내기 주소를 지금 주소에 맞춰 푼다. 절대 주소(`https://…`), 스킴 생략(`//호스트/…`), 절대 경로(`/…`)만 받는다.
+fn resolve_location(base: &str, loc: &str) -> Option<String> {
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return Some(loc.to_string());
+    }
+    let (scheme, rest) = base.split_once("://")?;
+    if let Some(r) = loc.strip_prefix("//") {
+        return Some(format!("{scheme}://{r}"));
+    }
+    if loc.starts_with('/') {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        return Some(format!("{scheme}://{}{loc}", &rest[..end]));
+    }
+    None
+}
+
 fn map_err(e: ureq::Error) -> NetError {
     use std::io::ErrorKind;
     match e {
@@ -274,6 +449,36 @@ mod tests {
         ] {
             assert_eq!(p.check(bad), Err(NetError::Forbidden), "{bad}");
         }
+    }
+
+    #[test]
+    fn redirect_host_suffix_rule() {
+        for ok in ["us.aws.cdn.hf.co", "cdn-lfs.hf.co", "a.b-c.hf.co"] {
+            assert!(host_matches_suffix(ok, ".hf.co"), "{ok}");
+        }
+        for bad in ["hf.co", "evil-hf.co", "xhf.co", "hf.co.evil.com", ".hf.co", "a..hf.co", "-a.hf.co", "A.hf.co", "a_b.hf.co", ""] {
+            assert!(!host_matches_suffix(bad, ".hf.co"), "{bad}");
+        }
+        let p = NetPolicy::for_hosts(&["huggingface.co"]).with_redirect_suffixes(&[".hf.co"]);
+        // 처음 주소는 정확한 호스트만.
+        assert_eq!(p.check("https://huggingface.co/x"), Ok(()));
+        assert_eq!(p.check("https://us.aws.cdn.hf.co/x"), Err(NetError::Forbidden));
+        // 넘겨 보낸 주소는 끝 규칙까지, 그래도 https·포트 없음·사용자 정보 없음.
+        assert_eq!(p.route_redirect("https://us.aws.cdn.hf.co/x?sig=1").map(|_| ()), Ok(()));
+        assert_eq!(p.route_redirect("https://huggingface.co/y").map(|_| ()), Ok(()));
+        for bad in [
+            "http://us.aws.cdn.hf.co/x",
+            "https://us.aws.cdn.hf.co:443/x",
+            "https://u@us.aws.cdn.hf.co/x",
+            "https://hf.co.evil.com/x",
+            "https://evil-hf.co/x",
+            "https://xhf.co/x",
+            "https://api.anthropic.com/v1/messages",
+        ] {
+            assert_eq!(p.route_redirect(bad).map(|_| ()), Err(NetError::Forbidden), "{bad}");
+        }
+        // AI 허용 목록에는 끝 규칙이 없다.
+        assert_eq!(NetPolicy::app().route_redirect("https://us.aws.cdn.hf.co/x").map(|_| ()), Err(NetError::Forbidden));
     }
 
     #[cfg(feature = "testkit")]

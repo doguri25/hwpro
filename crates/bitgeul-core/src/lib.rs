@@ -21,6 +21,7 @@ pub mod rec;
 pub mod runner;
 pub mod secret;
 pub mod session;
+pub mod stt;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod wipe;

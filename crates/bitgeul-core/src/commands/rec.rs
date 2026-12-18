@@ -6,11 +6,22 @@
 //! 녹음(E1, 규칙은 `crate::rec`):
 //! - `rec_start { docId }` → `{ recId }`. 없는 문서 `UNKNOWN_DOC`, 이미 녹음 중 `REC_BUSY`, 장치 없음·권한 거절 `NO_MIC`.
 //! - `rec_stop {}` → `RecInfo { recId, docId, ms, hasTranscript }`. 녹음 중이 아니면 `BAD_ARGS`.
-//! - `rec_status { since? }` → `{ recording, recId, ms, lines: [{ startMs, endMs, text }] }`. E1에서 `lines`는 늘 빈 목록(전사는 E2).
+//! - `rec_status { since? }` → `{ recording, recId, ms, lines: [{ startMs, endMs, text }] }`. `lines`는 `since`번째 줄부터
+//!   (앞서 받은 줄 수를 넘기면 새 줄만, 없으면 0). 전사기가 없으면 늘 빈 목록.
 //! - `rec_list { docId }` → `[RecInfo]`(그 문서 번호에 이어진 녹음, 오래된 것부터). 문서 번호가 없는 새 문서는 빈 목록.
+//!
+//! 전사(E2, 규칙은 `crate::rec`·`crate::stt`): `rec_start` 때 `CoreConfig::stt`의 공장이 전사기를 만들 수 있으면
+//! (기본: 음성 모델 파일이 있고 `stt-whisper`가 켜짐) 전사 스레드를 띄운다. 없으면 녹음만 한다.
+//!
+//! 음성 모델(E2, 규칙은 `crate::stt::model`):
+//! - `model_status {}` → `{ present, bytes, received, downloading, available, error }`.
+//! - `model_download {}` → 같은 모양. 뒤에서 받기 시작하고 바로 돌아온다(이미 받는 중이면 그대로 `downloading: true`,
+//!   이미 있으면 받지 않는다). 모델이 정해지지 않았으면 `MODEL_UNAVAILABLE`. 실패는 다음 `model_status`의 `error`로.
+//! - `model_delete {}` → 같은 모양. 받는 중이면 그만두게 하고, 받아 둔 모델 파일을 지운다.
 //!
 //! 답에 경로가 없다.
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::Core;
@@ -24,8 +35,20 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
             let cfg = core.config();
             cfg.recorder.stop(&cfg.data_dir).map_err(CmdError::new).and_then(|i| super::json(&i))
         }
-        "rec_status" => super::json(&core.config().recorder.status()),
+        "rec_status" => rec_status(core, args),
         "rec_list" => rec_list(core, args),
+        "model_status" => {
+            let cfg = core.config();
+            super::json(&cfg.stt.status(&cfg.data_dir))
+        }
+        "model_download" => {
+            let cfg = core.config();
+            cfg.stt.download(&cfg.data_dir, &cfg.cache_dir).map_err(CmdError::new).and_then(|s| super::json(&s))
+        }
+        "model_delete" => {
+            let cfg = core.config();
+            cfg.stt.delete(&cfg.data_dir).map_err(CmdError::new).and_then(|s| super::json(&s))
+        }
         _ => return None,
     })
 }
@@ -34,11 +57,24 @@ fn rec_start(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: DocArgs = super::parse(args)?;
     let archive = core.docs.archive_id(&a.doc_id).map_err(CmdError::new)?;
     let cfg = core.config();
+    let load = cfg.stt.transcriber_load(&cfg.data_dir);
     let rec_id = cfg
         .recorder
-        .start(&cfg.data_dir, &a.doc_id, archive, cfg.clock.now_ms(), None)
+        .start_transcribed(&cfg.data_dir, &a.doc_id, archive, cfg.clock.now_ms(), load)
         .map_err(CmdError::new)?;
     Ok(serde_json::json!({ "recId": rec_id }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StatusArgs {
+    #[serde(default)]
+    since: u32,
+}
+
+fn rec_status(core: &Core, args: Value) -> Result<Value, CmdError> {
+    // `{}`·`null` 모두 받는다.
+    let a: StatusArgs = if args.is_null() { StatusArgs::default() } else { super::parse(args)? };
+    super::json(&core.config().recorder.status(a.since as usize))
 }
 
 fn rec_list(core: &Core, args: Value) -> Result<Value, CmdError> {

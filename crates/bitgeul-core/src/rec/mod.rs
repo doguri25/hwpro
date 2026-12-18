@@ -13,20 +13,25 @@
 //! - 문서 작업 스레드·문서 관리자 잠금과는 아무것도 나누지 않는다.
 //! - 전사(E2)는 [`Recorder::start`]의 `tap`으로 5초 조각([`Chunk`], 16kHz 한 채널 f32)을 받아 간다.
 //!   쓰기 스레드가 보내기만 하므로(제한 없는 통로) 전사가 밀려도 녹음은 멈추지 않는다.
+//! - **전사 스레드**(E2, [`Recorder::start_transcribed`]에 전사기를 넘겼을 때 녹음마다 하나): 전사기를 만들고(모델 읽기),
+//!   조각을 차례로 전사해 줄을 녹음 상태에 쌓는다(`rec_status`의 `lines`). 밀리면 통로에 쌓인 조각을 따라잡는다.
+//!   녹음이 멈추고 남은 조각까지 끝나면 `transcript.json`을 쓴다. 전사가 실패하거나 멈춰도(패닉 포함) 녹음·소리 파일은
+//!   그대로다(줄만 빠진다). 전사기를 만들지 못하면 통로를 닫는다(쓰기 스레드가 보내기를 그만둔다).
 
 pub mod resample;
 pub mod store;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::archive::ArchiveId;
 use crate::protocol::ErrorCode;
+use crate::stt::TranscriberLoad;
 use resample::{to_i16, Resampler};
 pub use store::RecId;
 
@@ -36,6 +41,9 @@ pub const SAMPLE_RATE: u32 = 16_000;
 pub const FLUSH_EVERY: Duration = Duration::from_secs(5);
 /// 전사 조각 하나의 표본 수(5초).
 pub const CHUNK_SAMPLES: usize = SAMPLE_RATE as usize * 5;
+/// `rec_stop`이 남은 조각의 전사를 기다리는 한도. 넘으면 기다리지 않고 돌아오고, 전사 스레드가 끝나는 대로
+/// `transcript.json`을 쓴다(그동안 모두 제거는 녹음 중으로 보고 막는다).
+pub const STOP_TRANSCRIBE_WAIT: Duration = Duration::from_secs(20);
 
 /// 소리 콜백: (사이사이 섞인 표본 -1..1, 빠르기 Hz, 채널 수). 소리 스레드에서 불린다.
 pub type AudioSink = Box<dyn FnMut(&[f32], u32, u16) + Send>;
@@ -134,8 +142,8 @@ pub struct Chunk {
     pub pcm: Vec<f32>,
 }
 
-/// 전사 한 줄(E2가 채운다. E1에서는 늘 빈 목록).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// 전사 한 줄(E2). 시각은 녹음 시작부터(ms).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecLine {
     pub start_ms: u64,
@@ -165,6 +173,21 @@ pub struct RecInfo {
     pub has_transcript: bool,
 }
 
+/// `transcript.json`(E2가 쓰고 E3 요약이 읽는다). 경로 없음.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transcript {
+    pub version: u32,
+    pub lines: Vec<RecLine>,
+}
+
+/// 녹음 한 건의 전사를 읽는다(없거나 읽지 못하면 `None`).
+pub fn read_transcript(data_dir: &std::path::Path, rec_id: &str) -> Option<Transcript> {
+    let dir = store::rec_dir(data_dir, rec_id)?;
+    let bytes = std::fs::read(dir.join(store::TRANSCRIPT_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// 소리 콜백과 쓰기 스레드가 나누는 것.
 struct Shared {
     /// 16kHz 한 채널 표본. 쓰기 스레드가 바꿔치기로 비운다.
@@ -187,17 +210,23 @@ struct Active {
     /// 떨어뜨리면 쓰기 스레드가 남은 것을 쓰고 닫는다.
     wake: Sender<()>,
     writer: JoinHandle<Result<u64, ErrorCode>>,
+    /// 전사 줄(전사 스레드가 쌓는다). 전사기가 없으면 늘 빈 목록.
+    lines: Arc<Mutex<Vec<RecLine>>>,
+    /// 전사 스레드(전사기가 있을 때만).
+    transcriber: Option<JoinHandle<()>>,
 }
 
 /// 녹음 상태 하나(핵심부마다 하나, `CoreConfig::recorder`). 한 번에 녹음 하나.
 pub struct Recorder {
     open: AudioOpener,
     active: Mutex<Option<Active>>,
+    /// 아직 끝나지 않은 전사 스레드 수(멈춘 뒤 마무리하는 것 포함).
+    transcribing: Arc<AtomicUsize>,
 }
 
 impl Recorder {
     pub fn new(open: AudioOpener) -> Self {
-        Recorder { open, active: Mutex::new(None) }
+        Recorder { open, active: Mutex::new(None), transcribing: Arc::new(AtomicUsize::new(0)) }
     }
 
     /// 장치 없음(기본값).
@@ -209,9 +238,9 @@ impl Recorder {
         self.active.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 녹음 중인가(모두 제거가 본다).
+    /// 녹음 중인가(모두 제거가 본다). 멈춘 뒤 남은 조각을 전사하는 중이어도 참이다(녹음 폴더에 아직 쓴다).
     pub fn is_recording(&self) -> bool {
-        self.slot().is_some()
+        self.slot().is_some() || self.transcribing.load(Ordering::SeqCst) > 0
     }
 
     /// 녹음을 시작한다. 이미 녹음 중이면 `REC_BUSY`, 장치가 없으면 `NO_MIC`(폴더를 만들지 않는다).
@@ -224,6 +253,31 @@ impl Recorder {
         archive: Option<ArchiveId>,
         now_ms: u64,
         tap: Option<Sender<Chunk>>,
+    ) -> Result<RecId, ErrorCode> {
+        self.start_inner(data_dir, doc_id, archive, now_ms, tap, None)
+    }
+
+    /// 녹음을 시작하고, `load`가 있으면 전사 스레드 하나를 띄워 5초 조각마다 전사한다(E2, `rec_start`가 부른다).
+    /// `load`가 없으면(전사기 없음) [`Recorder::start`]와 같다.
+    pub fn start_transcribed(
+        &self,
+        data_dir: &std::path::Path,
+        doc_id: &str,
+        archive: Option<ArchiveId>,
+        now_ms: u64,
+        load: Option<TranscriberLoad>,
+    ) -> Result<RecId, ErrorCode> {
+        self.start_inner(data_dir, doc_id, archive, now_ms, None, load)
+    }
+
+    fn start_inner(
+        &self,
+        data_dir: &std::path::Path,
+        doc_id: &str,
+        archive: Option<ArchiveId>,
+        now_ms: u64,
+        tap: Option<Sender<Chunk>>,
+        load: Option<TranscriberLoad>,
     ) -> Result<RecId, ErrorCode> {
         let mut slot = self.slot();
         if slot.is_some() {
@@ -254,6 +308,14 @@ impl Recorder {
             frames: AtomicU64::new(0),
         });
         let (wake, rx) = mpsc::channel::<()>();
+        // 전사기가 있으면 조각 통로를 만든다(받는 쪽은 녹음이 시작된 뒤 전사 스레드가 가져간다).
+        let (tap, chunks) = match load {
+            Some(_) => {
+                let (tx, rx) = mpsc::channel::<Chunk>();
+                (Some(tx), Some(rx))
+            }
+            None => (tap, None),
+        };
         let writer = {
             let shared = shared.clone();
             let dir = dir.clone();
@@ -283,7 +345,33 @@ impl Recorder {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
         }
-        *slot = Some(Active { rec_id: rec_id.clone(), doc_id: doc_id.to_string(), source, shared, wake, writer });
+        let lines: Arc<Mutex<Vec<RecLine>>> = Arc::new(Mutex::new(Vec::new()));
+        let transcriber = match (load, chunks) {
+            (Some(load), Some(chunks)) => {
+                let lines = lines.clone();
+                let dir = dir.clone();
+                let guard = Pending::new(&self.transcribing);
+                // 띄우지 못하면 통로가 닫혀 쓰기 스레드가 보내기를 그만둔다(녹음은 그대로).
+                std::thread::Builder::new()
+                    .name("bitgeul-rec-transcribe".into())
+                    .spawn(move || {
+                        let _guard = guard;
+                        transcribe_loop(load, &chunks, &lines, &dir);
+                    })
+                    .ok()
+            }
+            _ => None,
+        };
+        *slot = Some(Active {
+            rec_id: rec_id.clone(),
+            doc_id: doc_id.to_string(),
+            source,
+            shared,
+            wake,
+            writer,
+            lines,
+            transcriber,
+        });
         Ok(rec_id)
     }
 
@@ -293,19 +381,31 @@ impl Recorder {
         let Some(mut a) = slot.take() else { return Err(ErrorCode::BadArgs) };
         a.source.stop();
         drop(a.wake);
-        let ms = a.writer.join().unwrap_or(Err(ErrorCode::WriteFailed))?;
+        let ms = a.writer.join().unwrap_or(Err(ErrorCode::WriteFailed));
+        // 쓰기 스레드가 끝나며 마지막 조각을 보내고 통로를 닫았다. 전사 스레드가 남은 것을 마치기를 잠깐 기다린다.
+        if let Some(t) = a.transcriber.take() {
+            let deadline = Instant::now() + STOP_TRANSCRIBE_WAIT;
+            while !t.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
+        let ms = ms?;
         let has_transcript = store::rec_dir(data_dir, &a.rec_id).is_some_and(|d| store::has_transcript(&d));
         Ok(RecInfo { rec_id: a.rec_id, doc_id: a.doc_id, ms, has_transcript })
     }
 
-    pub fn status(&self) -> RecStatus {
+    /// 지금 녹음 상태. `lines`는 `since`번째 줄부터(앞서 받은 줄 수를 넘기면 새 줄만 온다).
+    pub fn status(&self, since: usize) -> RecStatus {
         let slot = self.slot();
         match slot.as_ref() {
             Some(a) => RecStatus {
                 recording: true,
                 rec_id: Some(a.rec_id.clone()),
                 ms: frames_to_ms(a.shared.frames.load(Ordering::Relaxed)),
-                lines: Vec::new(),
+                lines: a.lines.lock().unwrap_or_else(|e| e.into_inner()).iter().skip(since).cloned().collect(),
             },
             None => RecStatus { recording: false, rec_id: None, ms: 0, lines: Vec::new() },
         }
@@ -331,6 +431,66 @@ impl std::fmt::Debug for Recorder {
 
 fn frames_to_ms(frames: u64) -> u64 {
     frames * 1000 / SAMPLE_RATE as u64
+}
+
+/// 살아 있는 전사 스레드 수를 세는 표(떨어질 때 하나 줄인다 — 패닉으로 끝나도).
+struct Pending(Arc<AtomicUsize>);
+
+impl Pending {
+    fn new(n: &Arc<AtomicUsize>) -> Self {
+        n.fetch_add(1, Ordering::SeqCst);
+        Pending(n.clone())
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 전사 스레드: 전사기를 만들고 조각을 차례로 전사한다. 통로가 닫히면(녹음 멈춤) `transcript.json`을 쓴다.
+/// 소리·글·경로를 기록으로 남기지 않는다.
+fn transcribe_loop(
+    load: TranscriberLoad,
+    chunks: &mpsc::Receiver<Chunk>,
+    lines: &Mutex<Vec<RecLine>>,
+    dir: &std::path::Path,
+) {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let Ok(Ok(mut t)) = catch_unwind(AssertUnwindSafe(load)) else {
+        // 전사기를 만들지 못했다: 통로를 닫는다(받는 쪽이 사라지면 쓰기 스레드가 보내기를 그만둔다). 전사 파일은 쓰지 않는다.
+        return;
+    };
+    let mut alive = true;
+    while let Ok(chunk) = chunks.recv() {
+        if !alive {
+            continue;
+        }
+        let chunk_end = chunk.start_ms + frames_to_ms(chunk.pcm.len() as u64);
+        match catch_unwind(AssertUnwindSafe(|| t.transcribe(&chunk.pcm))) {
+            Ok(Ok(segs)) => {
+                let mut ls = lines.lock().unwrap_or_else(|e| e.into_inner());
+                for s in segs {
+                    let text = s.text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let start_ms = (chunk.start_ms + s.start_ms).min(chunk_end);
+                    let end_ms = (chunk.start_ms + s.end_ms).clamp(start_ms, chunk_end);
+                    ls.push(RecLine { start_ms, end_ms, text: text.to_string() });
+                }
+            }
+            // 이 조각의 줄만 빠진다.
+            Ok(Err(_)) => {}
+            // 전사기가 망가졌다: 남은 조각은 버리고(녹음은 그대로) 지금까지의 줄만 남긴다.
+            Err(_) => alive = false,
+        }
+    }
+    let transcript = Transcript { version: 1, lines: lines.lock().unwrap_or_else(|e| e.into_inner()).clone() };
+    if let Ok(bytes) = serde_json::to_vec_pretty(&transcript) {
+        let _ = store::write_private(&dir.join(store::TRANSCRIPT_FILE), &bytes);
+    }
 }
 
 /// 쓰기 스레드: 5초마다(또는 멈출 때) 버퍼를 가져가 쓰고 내려쓴다. 끝나면 머리를 고쳐 닫고 메타를 적는다. 돌려주는 값은 길이(ms).

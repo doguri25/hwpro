@@ -108,9 +108,18 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       if (!ctx.view) return false;
       await ctx.view.showAll();
       return true;
+    case 'voiceModel': {
+      // E2: 설정 섬을 열고 "음성 모델" 구역에 초점을 둔다(구역에서 Enter로 받는다).
+      if (!ctx.layer) return false;
+      ctx.layer.openSettings();
+      await tick();
+      const section = document.querySelector<HTMLElement>('[data-testid="model-section"]');
+      section?.scrollIntoView?.({ block: 'nearest' });
+      section?.focus({ preventScroll: true });
+      return true;
+    }
     case 'record': // E3
     case 'summary': // E3
-    case 'voiceModel': // E3·E2
       ctx.say(FEATURE_TEXT.notReady);
       return false;
   }

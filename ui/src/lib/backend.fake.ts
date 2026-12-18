@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiSuggestion, type AppBackend, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiSuggestion, type AppBackend, type ModelStatus, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import {
   FIND_MAX_MATCHES,
@@ -2864,6 +2864,30 @@ export class FakeBackend implements AppBackend {
     const keysRemoved = this.secretAvailable;
     if (keysRemoved) this.secretSaved = false;
     return { removedBytes: 0, keysRemoved, leftover: 0 };
+  }
+
+  // ---- 첫 바퀴 E2 음성 모델: 앱과 같이 받을 모델이 정해져 있고(약 550MB) 아직 없다. 시험은 `voiceModel`을 바꿔 다른 상태를 만든다. ----
+  /** 시험 손잡이. `available`이 참이면 `modelDownload`가 곧바로 받은 것으로 친다. */
+  voiceModel: ModelStatus = { present: false, bytes: 574_041_195, received: 0, downloading: false, available: true, error: null };
+
+  async modelStatus(): Promise<ModelStatus> {
+    this.record('model_status', null);
+    return { ...this.voiceModel };
+  }
+
+  async modelDownload(): Promise<ModelStatus> {
+    this.record('model_download', null);
+    if (!this.voiceModel.available) {
+      throw new BackendError({ code: 'MODEL_UNAVAILABLE', message: '음성 모델 받기는 아직 준비 중입니다.' });
+    }
+    if (!this.voiceModel.present && !this.voiceModel.downloading) this.voiceModel = { ...this.voiceModel, present: true, error: null };
+    return { ...this.voiceModel };
+  }
+
+  async modelDelete(): Promise<ModelStatus> {
+    this.record('model_delete', null);
+    this.voiceModel = { ...this.voiceModel, present: false, downloading: false, received: 0 };
+    return { ...this.voiceModel };
   }
 
   async devCopyFixture(src: string, dst: string): Promise<void> {

@@ -250,5 +250,9 @@
   {
     "code": "AI_CANCELLED",
     "message": "그만두었습니다."
+  },
+  {
+    "code": "MODEL_UNAVAILABLE",
+    "message": "음성 모델 받기는 아직 준비 중입니다."
   }
 ]
