@@ -796,3 +796,15 @@ it('명령 목록에 새문서와 열기가 있다', () => { /* commandItems(..)
 - **호출하는 쪽이 `newDoc`을 넘겨야 글이 바뀐다**: 지금 `App.svelte`·`DemoApp.svelte`는 `pillStatus(t.status)`·`cardLines(t.status)`·`closeLines(t.status, timedOut)`만 부른다 — T8이 `Doc.newDoc`을 넘기고 닫기 카드에 새 문서 글·단추 글을 잇는다.
 - **글쇠**: `KeyAction`에 `{ kind: 'newDoc' }`. Mod+N(Shift·Alt 없음)과 Alt+N(`code === 'KeyN'`, Ctrl·Meta·Shift 없음). 맥 규칙은 M3d 모양 글쇠(`format/shortcuts.ts`의 Option+L·Option+T)와 같다: 맥에서도 Option+N을 켜고, Option이 `key`를 바꾸므로 `code`로만 본다. `isComposing`이면 `keyAction`이 null. `App.svelte`의 조합 중 길은 `altKey` 없이 `keyAction`을 부르고 save·close만 처리하므로 조합 중에는 새 문서가 생기지 않는다(T8이 조합 중 Mod+N을 받으려면 이 길에 더한다).
 - `App.svelte`의 `run()`에 임시 줄 `if (typeof a === 'object' && 'kind' in a) return false;`(아무것도 하지 않고 기본 동작도 막지 않음 — 그래서 지금은 브라우저 Ctrl+N·맥 Option+N 죽은 글쇠가 그대로 간다). `{ index }`는 `kind`가 없어 이 줄에 걸리지 않는다. **T8이 이 줄을 새 문서 만들기로 바꾸고 `preventDefault`한다.**
+
+## T2가 정한 것
+
+- **새 필드**(`SaveInner`): `new_doc`(이 앱에서 만듦 — 보관·`archive_info`·`keep_original`·`note_saved`를 건너뛰고 `archive`는 `None`, `original_kept`는 늘 false), `untitled: Option<UntitledSlot>`(이름 없는 자리. `Some`이면 `export_job`이 `check_place`를 건너뛴다), `born_blank`(`doc_new`로 만듦, 되살린 것은 false), `touched`(일꾼 `publish`가 새 문서일 때만 `journal().is_touched()`로 적는다. 고쳤다가 모두 되돌리면 다시 false — `touched_follows_undo_to_blank`). **pristine = `new_doc && born_blank && !touched`**, 요약의 `blank`도 같은 식(`SaveInner::new_doc_info`).
+- **`location`은 첫 저장 전 `None`**(계획과 다름: `Location`에 파일 식별자가 필요하다). `save_one`은 `location`이 없고 `untitled`가 있으면 `slot.path`에 새 파일로 쓴다(`expect` 없음 → 그 자리에 무엇이든 있으면 `symlink_metadata`로 보고 `ChangedOnDisk`, 링크를 따라 쓰지 않는다). 첫 저장 뒤 `apply_outcome`(InPlace)이 `slot.path`의 식별자로 `location`을 채우고, 그 뒤 저장은 받은 문서와 같은 지문 확인 길이다. 저장 길(병합→`verify_units`→단계 쓰기→다시 읽기→`verify`→지문→commit)은 새 문서도 모두 지난다.
+- **번호**: 파일 번호는 잠금 밖 `untitled::list`, 열린 번호는 `inner` 잠금 아래에서 — 열린 이름 없는 문서 전부 + 닫는 중이지만 아직 쓸 것이 남은(`dirty` 또는 `in_flight > 0`) 문서. 같은 잠금 안에서 `start_with`로 등록한다. `start_with(inner, name, save, source)`는 `start`와 같고 미리 표시를 단 `SaveDoc`을 받는다(T3 되살리기도 쓸 수 있다).
+- **(e) 경쟁**: `doc_new` 둘이 동시에 와도 번호는 잠금 안에서 정하고 등록하므로 열린 문서끼리 같은 번호는 없다. 남는 틈: 목록을 읽은 뒤·잠금을 잡기 전에 닫는 중 문서가 첫 파일을 쓰고 끝나면(`finished`) 그 번호를 다시 줄 수 있다 → 이름 `새 문서 N`이 폴더의 파일 번호와 겹친다. 만든 시각(ms)이 다르면 파일은 따로이고, 같으면 새 문서의 첫 저장이 `ChangedOnDisk`로 멈춘다(덮어쓰지 않음). 자료 잃음은 없다.
+- **경로 정규화**: slot 경로 = `canonicalize(untitled::ensure_dir)` + 파일 이름. `untitled::list`는 정규화하지 않은 `dir(cfg).join(name)`을 준다 — T3가 열린 문서의 slot과 목록 경로를 견줄 때(되살리기 두 번·지우기) 둘 다 정규화하거나 파일 이름으로 견준다.
+- **T3가 할 것**: SaveAs 성공 갈래(`apply_outcome`의 `Dest::SaveAs`)에서 `untitled = None`으로 바꾸고 이름 없는 파일을 잠금 밖에서 지운다(`new_doc`은 true로 둔다 — `original_kept` false·`NO_ORIGINAL` 유지). 이름 없는 문서가 `NeedsLocation(ChangedOnDisk)`에 걸린 뒤의 길(다음 자동 저장도 같은 자리로 다시 시도하는지)도 T3가 정한다.
+- `revert_original`은 새 문서면 `save_now`도 하지 않고 바로 `NO_ORIGINAL`.
+- `doc_new` 형식 거르기는 `commands.rs`와 `DocManager::new_doc` 둘 다 한다(hwp·hwpx 밖 `BAD_ARGS`). 폴더를 못 만들면 `WRITE_FAILED`, 빈 문서 바이트 실패는 일꾼의 열기 실패(Failed 탭, `EDIT_FAILED`).
+- `Entry::summary`가 `SaveDoc`을 잠근다(`inner` 아래 1→3). `untitled.rs`의 `#![allow(dead_code)]`는 아직 남았다(T3).

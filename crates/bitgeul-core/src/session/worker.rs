@@ -243,6 +243,8 @@ impl DocShared {
 pub(crate) enum Source {
     Path(PathBuf),
     Bytes(Vec<u8>),
+    /// 새 문서(M3f): rhwp 빈 문서를 이 형식으로 내보낸 바이트를 `Bytes`와 같은 길로 연다.
+    Blank(DocFormat),
 }
 
 /// 살아 있는 작업 스레드 수를 센다. 스레드가 끝나며(패닉 포함) 줄인다.
@@ -355,6 +357,12 @@ fn open(
                 let sha: [u8; 32] = Sha256::digest(&bytes).into();
                 (bytes, sha)
             }
+            Source::Blank(format) => {
+                let bytes = crate::blank::blank_bytes(format)
+                    .map_err(|e| OpenFail::Error(EngineError::new(e.code, "빈 문서 만들기")))?;
+                let sha: [u8; 32] = Sha256::digest(&bytes).into();
+                (bytes, sha)
+            }
         };
         shared.set(Phase::Opening(OpenStage::Layout));
         if let Some(hook) = hook {
@@ -379,10 +387,16 @@ fn open(
         }
         Ok(Ok((engine, sha))) => {
             // 보관함에 이 문서의 받은 원본이 있는지. 첫 `Ready` 요약에 바로 보이게 먼저 적는다.
-            let (info, kept) = side.ctx.archive_info(sha);
+            // 새 문서(M3f)는 받은 원본이 없다: 보관함을 보지 않는다.
+            let new_doc = side.doc.lock().new_doc;
+            let archived = (!new_doc).then(|| side.ctx.archive_info(sha));
             let (editable, revision) = (engine.editability().editable, engine.revision());
             side.doc.update(|g| {
-                g.archive = Some(info);
+                let (info, kept) = match archived {
+                    Some((info, kept)) => (Some(info), kept),
+                    None => (None, false),
+                };
+                g.archive = info;
                 g.original_kept = kept;
                 g.editable = editable;
                 g.revision = revision;
@@ -600,6 +614,11 @@ fn publish(shared: &DocShared, engine: &DocEngine, before: u64, side: &SaveSide)
     let editable = engine.editability().editable;
     if side.doc.note_change(engine.revision(), engine.is_composing(), editable, side.ctx.now()) {
         side.ctx.kick();
+    }
+    // 새 문서(M3f): 손댄 곳이 남았는가(고쳤다가 모두 되돌리면 다시 false). 파일 IO 없음.
+    let mut g = side.doc.lock();
+    if g.new_doc {
+        g.touched = engine.journal().is_touched();
     }
 }
 
