@@ -9,6 +9,8 @@
 //! 차례 % n == k만), `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초), `BITGEUL_GATE_MAX_PAGES`(이 쪽 수를
 //! 넘는 문서는 "큰 문서"로 건너뜀, 기본 0 = 없음), `BITGEUL_GATE_FRESH`(`1`이면 연산마다 문서를 새로 연다. 기본은 되돌린
 //! 뒤 저장이 받은 바이트와 같으면 그 문서를 이어 쓴다).
+//! `BITGEUL_GATE_ONLY`(쉼표로 나눈 형식별 정렬 순번 목록)가 있으면 간격·나눔보다 앞서 그 순번의 문서만 돈다. 이때는 받음 수
+//! 문턱을 보지 않는다.
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 형식과 순번, 숫자만 찍는다. 저장본은 메모리에서만 다룬다.
 //!
 //! 대상: 표 명령 잠금 질문(`Need::Whole`)이 열린 첫 최상위 표. 새 표만 표와 상관없이, 통째로 열린 첫 최상위 문단
@@ -115,11 +117,22 @@ fn fresh_each() -> bool {
     std::env::var("BITGEUL_GATE_FRESH").is_ok_and(|v| v == "1")
 }
 
+/// `BITGEUL_GATE_ONLY`: 쉼표로 나눈 순번 목록(없거나 비면 `None`).
+fn only() -> Option<Vec<usize>> {
+    let v = std::env::var("BITGEUL_GATE_ONLY").ok()?;
+    let list: Vec<usize> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (!list.is_empty()).then_some(list)
+}
+
 /// 고른 문서: (형식별 정렬 순번, 경로).
 fn sampled(dir: &Path, ext: &str) -> Vec<(usize, PathBuf)> {
     let mut files = Vec::new();
     collect(dir, ext, &mut files);
     files.sort();
+    if let Some(list) = only() {
+        let mut files: Vec<Option<PathBuf>> = files.into_iter().map(Some).collect();
+        return list.into_iter().filter_map(|i| files.get_mut(i)?.take().map(|p| (i, p))).collect();
+    }
     let st = stride();
     let sh = shard();
     files
@@ -696,7 +709,14 @@ fn ok_count(sum: &Summary, op: &str) -> usize {
 fn run_format(dir: &Path, ext: &'static str) -> Summary {
     let doc_secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(300) as u64;
     let docs = sampled(dir, ext);
-    eprintln!("{ext}: 고른 문서 {}개(간격 {}, 나눔 {:?}, 연산마다 새로 열기 {})", docs.len(), stride(), shard(), fresh_each());
+    eprintln!(
+        "{ext}: 고른 문서 {}개(간격 {}, 나눔 {:?}, 고른 순번 {:?}, 연산마다 새로 열기 {})",
+        docs.len(),
+        stride(),
+        shard(),
+        only(),
+        fresh_each()
+    );
     let mut sum = Summary::default();
     let started = Instant::now();
     for (i, path) in docs {
@@ -750,7 +770,7 @@ fn gate(ext: &'static str, goal: &[(&str, usize)]) {
         return;
     };
     // 문턱은 나누지 않고 쪽 수 한도 없이, 조사와 같은 간격 10이나 전부(간격 1)를 돌렸을 때만 본다.
-    let full = shard().is_none() && max_pages() == 0 && matches!(stride(), 1 | 10);
+    let full = only().is_none() && shard().is_none() && max_pages() == 0 && matches!(stride(), 1 | 10);
     let sum = run_format(Path::new(&dir), ext);
     let mut below = Vec::new();
     for (op, g) in goal {
@@ -780,7 +800,7 @@ fn gate(ext: &'static str, goal: &[(&str, usize)]) {
         }
     }
     if !full {
-        eprintln!("문턱: 나눔·쪽 수 한도가 있거나 간격이 1·10이 아니라 받음 수 문턱은 보지 않음");
+        eprintln!("문턱: 고른 순번·나눔·쪽 수 한도가 있거나 간격이 1·10이 아니라 받음 수 문턱은 보지 않음");
     }
     eprintln!("고치지 않고 저장해도 받은 바이트와 다른 문서 {}건 {:?}", sum.unedited_differs.len(), sum.unedited_differs);
     // 시간을 넘긴 문서는 결과에 들지 않는다(받음 수가 그만큼 준다). 실패로 치지는 않지만 끝에 한 번 더 찍는다.
@@ -806,6 +826,31 @@ fn gate_table_ops_hwp() {
 #[ignore = "표 관문(hwpx): BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
 fn gate_table_ops_hwpx() {
     gate("hwpx", GOAL_HWPX);
+}
+
+/// 받은 hwp에 rhwp 줄 배치 표지 스트림(`/RhwpLineSegTags`)이 있는 문서의 순번만 찍는다(저장 고침이 영향을 주는 문서).
+/// `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test table_gate list_tagged_hwp -- --ignored --nocapture`
+#[test]
+#[ignore = "표지 있는 hwp 순번 찍기: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn list_tagged_hwp() {
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else {
+        eprintln!("BITGEUL_CORPUS_DIR 없음: 건너뜀");
+        return;
+    };
+    let mut files = Vec::new();
+    collect(Path::new(&dir), "hwp", &mut files);
+    files.sort();
+    let (mut tagged, mut unreadable) = (Vec::new(), 0usize);
+    for (i, p) in files.iter().enumerate() {
+        match std::fs::read(p).ok().and_then(|b| cfb_streams(&b).ok()) {
+            Some(s) if s.contains_key("/RhwpLineSegTags") => tagged.push(i),
+            Some(_) => {}
+            None => unreadable += 1,
+        }
+    }
+    eprintln!("hwp {}개 중 표지 있음 {}개, 스트림 읽기 실패 {}개", files.len(), tagged.len(), unreadable);
+    let list: Vec<String> = tagged.iter().map(|i| i.to_string()).collect();
+    eprintln!("표지 있는 순번: {}", list.join(","));
 }
 
 // ---- testkit으로 틀 돌리기 ----

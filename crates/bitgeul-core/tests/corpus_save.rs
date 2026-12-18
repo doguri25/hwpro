@@ -4,7 +4,8 @@
 //! (hwp만: `corpus_save_scenarios`, hwpx만: `corpus_hwpx_gate`)
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 바로 통과), `BITGEUL_CORPUS_SKIP`(앞에서 N개 건너뜀),
-//! `BITGEUL_CORPUS_LIMIT`(N개만), `BITGEUL_CORPUS_SHARD`(`i/n`: 순번 % n == i만), `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초).
+//! `BITGEUL_CORPUS_LIMIT`(N개만), `BITGEUL_CORPUS_SHARD`(`i/n`: 순번 % n == i만), `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초),
+//! `BITGEUL_GATE_ONLY`(쉼표로 나눈 순번 목록: 있으면 SKIP·LIMIT·SHARD보다 앞서 그 순번의 문서만 돈다).
 //! `hwp5proc`(pyhwp)가 `PATH`에 있으면 "명령 10개 뒤 저장" 결과를 `hwp5proc xml`로 열어 본다(60초 한도).
 //!
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번(정렬한 경로 순)과 숫자만 찍는다.
@@ -629,6 +630,13 @@ fn corpus_files(dir: &Path, ext: &str) -> (Vec<(usize, PathBuf)>, usize, usize, 
     collect(dir, ext, &mut files);
     files.sort();
     let total_found = files.len();
+    if let Some(v) = std::env::var("BITGEUL_GATE_ONLY").ok().filter(|v| v.split(',').any(|x| x.trim().parse::<usize>().is_ok())) {
+        let list: Vec<usize> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let mut files: Vec<Option<PathBuf>> = files.into_iter().map(Some).collect();
+        let picked: Vec<(usize, PathBuf)> = list.into_iter().filter_map(|i| files.get_mut(i)?.take().map(|p| (i, p))).collect();
+        let range_end = picked.last().map_or(0, |(i, _)| i + 1);
+        return (picked, total_found, 0, range_end);
+    }
     let skip = env_usize("BITGEUL_CORPUS_SKIP").unwrap_or(0).min(files.len());
     let shard = shard();
     let files: Vec<(usize, PathBuf)> = files
