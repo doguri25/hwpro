@@ -10,6 +10,9 @@
 # 첫 바퀴 P0: ureq의 요청 입구(함수)도 막는다. 지금은 우리 크레이트 어느 것도 ureq를 직접 의존하지 않아 아무 일도 하지 않고,
 # D2가 `bitgeul-core::net`에 HTTP 클라이언트를 들이면 그 모듈만 `#[allow(clippy::disallowed_methods, clippy::disallowed_types)]`로 푼다.
 # D2가 다른 클라이언트(G1: 공식 `anthropic` 크레이트)를 고르면 그 입구를 여기에 한 줄씩 더한다.
+# D2(G1 결정): 공식 `anthropic` SDK를 기본 기능을 끈 채(reqwest·tokio 없음) 들였다. 그 SDK에는 자체 전송이 없어 혼자서는
+# 소켓을 열 수 없고, 전송은 `ai/request.rs`의 NetTransport가 `net::send`로만 한다. 그래서 SDK 쪽 입구는 막을 것이 없다.
+# ureq는 D2가 직접 의존으로 더했으므로 아래 규칙이 이제 실제로 듣는다(`net/mod.rs`만 `#![allow]`).
 disallowed-methods = [
   { path = "rhwp::renderer::native_webfonts::prepare", reason = "M1 앱은 네트워크를 쓰지 않는다(웹 글꼴 내려받기 입구)" },
   { path = "ureq::get", reason = "네트워크는 bitgeul-core::net만" },
@@ -23,4 +26,5 @@ disallowed-methods = [
 ]
 disallowed-types = [
   { path = "ureq::Agent", reason = "네트워크는 bitgeul-core::net만" },
+  { path = "ureq::Proxy", reason = "네트워크는 bitgeul-core::net만" },
 ]
