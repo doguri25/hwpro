@@ -545,7 +545,7 @@ fn paint_big_table_timing() {
     }
 }
 
-// ---- 저장(T9 전): 칠한 뒤 제품 저장 길은 거절하거나, 저장했다면 다시 연 표가 R1과 같다 ----
+// ---- 저장(T9): 칠한 뒤 제품 저장 길은 hwp·hwpx 모두 저장되고, 다시 연 표가 R1과 같다 ----
 
 fn save_engine(hwpx: bool) -> DocEngine {
     let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
@@ -566,7 +566,7 @@ fn saved(e: &mut DocEngine) -> Result<Vec<u8>, String> {
 }
 
 #[test]
-fn save_after_paint_is_r1_or_refused() {
+fn save_after_paint_equals_r1() {
     let cmds = [
         fill(main_t(), rg(1, 1, 2, 2), Some("#fff2cc")),
         border(main_t(), rg(1, 1, 2, 2), BorderKind::None),
@@ -582,15 +582,10 @@ fn save_after_paint_is_r1_or_refused() {
                 apply1(&mut e, border(main_t(), rg(0, 0, 3, 3), BorderKind::None));
             }
             apply_at(&mut e, cmd.clone(), 10_000);
-            match saved(&mut e) {
-                Ok(out) => {
-                    let d = DocumentCore::from_bytes(&out).expect("다시 열기");
-                    let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
-                    assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
-                    eprintln!("저장됨: hwpx={hwpx} {cmd:?}");
-                }
-                Err(why) => eprintln!("거절: hwpx={hwpx} {cmd:?}: {why}"),
-            }
+            let out = saved(&mut e).unwrap_or_else(|why| panic!("hwpx={hwpx} {cmd:?}: 저장 거절 {why}"));
+            let d = DocumentCore::from_bytes(&out).expect("다시 열기");
+            let r1 = DocumentCore::from_bytes(&export(&e, hwpx)).expect("R1 다시 열기");
+            assert_eq!(walk(&d), walk(&r1), "hwpx={hwpx} {cmd:?}: 저장한 표가 R1과 같다");
         }
     }
 }
