@@ -783,3 +783,16 @@ it('명령 목록에 새문서와 열기가 있다', () => { /* commandItems(..)
 - **새 문서 만들기 실패 글**: 핵심부 코드는 `EDIT_FAILED` 그대로 둔다(새 코드 없음). 화면은 `doc_new`가 실패하면 오류 코드와 상관없이 `NEW_DOC_TEXT.createFailed`(`'새 문서를 만들지 못했습니다.'`)를 알림으로 보인다. `EDIT_FAILED`의 기존 문구("이 고침을 적용하지 못했습니다…")는 이 자리에 보이지 않게 한다. 글귀는 **T7**이 `ui/src/lib/chrome/newDocText.ts`에 더하고 `DocsStore.newDoc`의 실패 길에서 쓴다(시험 포함). T5의 가짜 `doc_new`는 실패를 흉내 낼 길을 하나 둔다(T7 시험용).
 - **심볼릭 링크**: 이름 없는 폴더의 심볼릭 링크는 따라가지 않는다. **T3**가 `untitled::list`를 `symlink_metadata`로 일반 파일만 고르게 고친다(링크는 목록에서 빼고 지우지 않는다. 시험 포함). `fsio::is_plain_file`은 고치지 않는다(다른 쓰임이 있다).
 - **빈 문서 쪽 값 견줌**(정수 HU로 반올림한 기대값, 쪽 크기 ±4HU·여백 ±1HU)은 그대로 둔다.
+
+## T5·T6가 정한 것
+
+- **가짜 메서드**(`ui/src/lib/backend.fake.ts`): `docNew(format: 'hwpx' | 'hwp' = 'hwpx'): Promise<DocSummary>`, `docDiscard(docId): Promise<void>`. 이름 정하기는 기존 `devSaveAs(docId, path)`를 쓴다 — 이름 없는 새 문서만 받고(받은 문서·이름 정한 새 문서는 지금처럼 `NOT_EDITABLE`), 성공하면 이름은 경로 끝, `newDoc.untitled = false`, 저장 상태 `saved`, 번호가 돌아온다. 없는 문서는 `UNKNOWN_DOC`(규약 표의 `DOC_NOT_FOUND`는 `ErrorCode`에 없다 — T3도 `UNKNOWN_DOC`).
+- 가짜 번호: 열린 이름 없는 문서 번호와 "남은 파일" 번호(고친 채 닫은 이름 없는 문서)를 모두 피한 가장 작은 수. `blank`는 문단·문단 모양이 처음과 같고 그림·표가 없을 때 참(되돌리기로 돌아오면 다시 참). 손대지 않은 것을 닫으면 남은 파일이 없다. `docRevertOriginal`은 새 문서에 `NO_ORIGINAL`.
+- 실패 흉내: `fake.failNextDocNew(code = 'EDIT_FAILED')` — 다음 `docNew` 하나만 그 코드로 실패하고 문서를 만들지 않는다(`rejectNextEdit`·`failNextPicture`와 같은 틀).
+- 가짜 `docNew`는 요약을 곧바로 `ready`로 준다. 핵심부는 `opening`을 주고 뒤에 ready가 된다 — **T7은 둘 다 다뤄야 한다.**
+- `Backend` 인터페이스·실제 `backend.ts`에는 `docNew`·`docDiscard`가 아직 없다(T7이 더한다). 가짜에는 되살리기(`restore_untitled`·`dev_restart`) 흉내가 없다 — T7·T8이 필요하면 더한다.
+- **글**(`ui/src/lib/chrome/saveText.ts`): `pillStatus(s, newDoc?: NewDocInfo | null)` — `newDoc.untitled`이고 `saved`일 때만 `새 문서 · 자동 저장됨`. `cardLines(s, newDoc?)` — `newDoc`이 있으면 `canRevert: false`, 이름 없는 문서는 `canSaveAs: true`와 `saveLabel: '이름 정하기'`(받은 문서·이름 정한 문서에는 `saveLabel` 키가 없다). `closeLines(s, { untitled: true, failed?: boolean })` → `{ title, detail, saveLabel: string | null, discardLabel }`(`failed`면 `saveLabel: null`). 기존 `closeLines(s, timedOut: boolean)`은 그대로(오버로드).
+- `CloseCard` props `saveLabel?`(기본 `다른 곳에 저장`)·`discardLabel?`(기본 `저장하지 않고 닫기`). 저장 단추 숨기기는 `canSaveAs = false`.
+- **호출하는 쪽이 `newDoc`을 넘겨야 글이 바뀐다**: 지금 `App.svelte`·`DemoApp.svelte`는 `pillStatus(t.status)`·`cardLines(t.status)`·`closeLines(t.status, timedOut)`만 부른다 — T8이 `Doc.newDoc`을 넘기고 닫기 카드에 새 문서 글·단추 글을 잇는다.
+- **글쇠**: `KeyAction`에 `{ kind: 'newDoc' }`. Mod+N(Shift·Alt 없음)과 Alt+N(`code === 'KeyN'`, Ctrl·Meta·Shift 없음). 맥 규칙은 M3d 모양 글쇠(`format/shortcuts.ts`의 Option+L·Option+T)와 같다: 맥에서도 Option+N을 켜고, Option이 `key`를 바꾸므로 `code`로만 본다. `isComposing`이면 `keyAction`이 null. `App.svelte`의 조합 중 길은 `altKey` 없이 `keyAction`을 부르고 save·close만 처리하므로 조합 중에는 새 문서가 생기지 않는다(T8이 조합 중 Mod+N을 받으려면 이 길에 더한다).
+- `App.svelte`의 `run()`에 임시 줄 `if (typeof a === 'object' && 'kind' in a) return false;`(아무것도 하지 않고 기본 동작도 막지 않음 — 그래서 지금은 브라우저 Ctrl+N·맥 Option+N 죽은 글쇠가 그대로 간다). `{ index }`는 `kind`가 없어 이 줄에 걸리지 않는다. **T8이 이 줄을 새 문서 만들기로 바꾸고 `preventDefault`한다.**

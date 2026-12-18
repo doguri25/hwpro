@@ -9,7 +9,8 @@ export type KeyAction =
   | { index: number }
   | 'zoomIn'
   | 'zoomOut'
-  | 'zoomReset';
+  | 'zoomReset'
+  | { kind: 'newDoc' };
 
 /**
  * 단축키 글자. `key`가 ASCII 글자·숫자 하나면 그것(소문자). 아니면 `code`가 `KeyA`~`KeyZ`·`Digit0`~`Digit9`일 때
@@ -25,12 +26,12 @@ export function shortcutLetter(e: { key: string; code?: string }): string | null
 
 /**
  * Ctrl+Tab 다음, Ctrl+Shift+Tab 앞(맥도 Ctrl: Cmd+Tab은 운영체제 몫),
- * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, S 지금 저장, F 찾기(Shift 없이), = + - _ 0 확대·축소·기본.
+ * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, N 새 문서(Shift 없이; Alt+N도 새 문서), S 지금 저장, F 찾기(Shift 없이), = + - _ 0 확대·축소·기본.
  * 한글 조합 중이면 null. Cmd/Ctrl은 맥이면 Cmd, 아니면 Ctrl만 뜻한다.
  * 글자 단축키는 `shortcutLetter`로 읽는다(한글 입력 상태에서도 먹는다). 확대 글쇠는 `key`만 본다.
  */
 export function keyAction(
-  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing'> & { code?: string },
+  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing'> & { code?: string; altKey?: boolean },
   isMac: boolean,
 ): KeyAction | null {
   if (e.isComposing) return null;
@@ -39,6 +40,9 @@ export function keyAction(
     if (!e.ctrlKey || e.metaKey) return null;
     return e.shiftKey ? 'prev' : 'next';
   }
+
+  // Alt+N(맥은 Option+N)도 새 문서. mac Option은 key를 바꾸므로 code로만 본다. Alt+Shift+N(자간 좁게)은 모양 글쇠 몫이다.
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) return e.code === 'KeyN' ? { kind: 'newDoc' } : null;
 
   const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (!mod) return null;
@@ -56,5 +60,6 @@ export function keyAction(
   if (k === 'o') return 'open';
   if (k === 's') return 'save';
   if (k === 'f') return 'find';
+  if (k === 'n') return e.altKey ? null : { kind: 'newDoc' };
   return null;
 }
