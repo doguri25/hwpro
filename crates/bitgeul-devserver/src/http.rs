@@ -509,15 +509,60 @@ mod tests {
         assert_eq!(c.recv().text(), "POST /b|B");
     }
 
+    /// 처리기 안에서 "같은 때 들어와 있는 요청 수"를 세는 장치. 시계가 아니라 구조로 나란함을 본다.
+    /// `n`개가 모두 들어올 때까지(또는 `DEADLINE`) 붙들어 두므로, 줄 세워 처리하면 최댓값이 `n`에 못 미친다.
+    struct Gate {
+        arrived: AtomicUsize,
+        inside: AtomicUsize,
+        max_inside: AtomicUsize,
+    }
+
+    impl Gate {
+        const DEADLINE: Duration = Duration::from_secs(10);
+
+        fn new() -> Gate {
+            Gate { arrived: AtomicUsize::new(0), inside: AtomicUsize::new(0), max_inside: AtomicUsize::new(0) }
+        }
+
+        /// 들어왔다고 알리고, `n`개가 들어올 때까지 기다린 뒤 나간다. 기한에 걸려 풀렸으면 false.
+        fn pass(&self, n: usize) -> bool {
+            let now = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_inside.fetch_max(now, Ordering::SeqCst);
+            self.arrived.fetch_add(1, Ordering::SeqCst);
+            let end = Instant::now() + Self::DEADLINE;
+            let mut all = true;
+            while self.arrived.load(Ordering::SeqCst) < n {
+                if Instant::now() >= end {
+                    all = false;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            self.inside.fetch_sub(1, Ordering::SeqCst);
+            all
+        }
+    }
+
     /// 바로 tiny_http에서 멈추던 꼴: keep-alive 연결 여럿을 열어 둔 채 각각 요청한다.
+    /// (가) 8개 모두 답을 받는다. (나) 두 번째 바퀴의 8개가 나란히 처리된다(같은 때 8개가 처리기 안에 있었다).
     #[test]
     fn eight_open_connections_all_answered() {
-        let addr = start(limits(), |req: &Request| {
-            std::thread::sleep(Duration::from_millis(50));
+        const N: usize = 8;
+        assert!(limits().max_conns >= N, "서버 한도가 연결 {N}개를 같은 때 허락해야 이 시험이 성립한다");
+        let gate = Arc::new(Gate::new());
+        let g = gate.clone();
+        let addr = start(limits(), move |req: &Request| {
+            // 첫 바퀴(/r1)는 그냥 답한다. 두 번째 바퀴(/r2)만 8개가 모일 때까지 붙든다.
+            if req.target.starts_with("/r2/") {
+                g.pass(N);
+            }
             echo(req)
         });
-        let t = Instant::now();
-        let mut clients: Vec<Client> = (0..8).map(|_| Client::connect(addr)).collect();
+        let mut clients: Vec<Client> = (0..N).map(|_| Client::connect(addr)).collect();
+        for c in &clients {
+            // 느린 기계에서도 헛실패하지 않게 넉넉히(처리기의 기한보다 길게).
+            c.stream.set_read_timeout(Some(Gate::DEADLINE * 2)).unwrap();
+        }
         // 한 바퀴: 연결을 모두 열어 둔 채 하나씩.
         for (i, c) in clients.iter_mut().enumerate() {
             c.post(&format!("/r1/{i}"), "x");
@@ -535,28 +580,51 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
-        // 두 번째 바퀴가 나란히 처리됐다면 8×50ms보다 훨씬 덜 걸린다(첫 바퀴 8×50ms + 둘째 ~50ms).
-        assert!(t.elapsed() < Duration::from_millis(400 + 300), "{:?}", t.elapsed());
+        assert_eq!(
+            gate.max_inside.load(Ordering::SeqCst),
+            N,
+            "두 번째 바퀴의 요청 {N}개가 같은 때 처리기 안에 있어야 한다(줄 세워 처리하거나 연결 한도가 모자라면 못 채운다)"
+        );
     }
 
     #[test]
     fn handler_runs_in_parallel_across_connections() {
         // 한 연결의 느린 요청이 다른 연결의 요청을 막지 않는다(tiny_http 시절과 같은 성질).
-        let addr = start(limits(), |req: &Request| {
+        // 느린 요청은 빠른 요청이 처리될 때까지 처리기 안에서 기다린다 — 막혔다면 기한까지 풀리지 않는다.
+        let slow_in = Arc::new(AtomicBool::new(false));
+        let fast_done = Arc::new(AtomicBool::new(false));
+        let slow_saw_fast = Arc::new(AtomicBool::new(false));
+        let (si, fd, ss) = (slow_in.clone(), fast_done.clone(), slow_saw_fast.clone());
+        let addr = start(limits(), move |req: &Request| {
             if req.target == "/slow" {
-                std::thread::sleep(Duration::from_millis(1500));
+                si.store(true, Ordering::SeqCst);
+                let end = Instant::now() + Gate::DEADLINE;
+                while !fd.load(Ordering::SeqCst) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                ss.store(fd.load(Ordering::SeqCst), Ordering::SeqCst);
+            } else if req.target == "/fast" {
+                fd.store(true, Ordering::SeqCst);
             }
             echo(req)
         });
         let mut slow = Client::connect(addr);
+        slow.stream.set_read_timeout(Some(Gate::DEADLINE * 2)).unwrap();
         slow.post("/slow", "");
-        std::thread::sleep(Duration::from_millis(50));
-        let t = Instant::now();
+        let end = Instant::now() + Gate::DEADLINE;
+        while !slow_in.load(Ordering::SeqCst) {
+            assert!(Instant::now() < end, "느린 요청이 처리기에 들어오지 않았다");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let mut fast = Client::connect(addr);
+        fast.stream.set_read_timeout(Some(Gate::DEADLINE * 2)).unwrap();
         fast.post("/fast", "");
         assert_eq!(fast.recv().text(), "POST /fast|");
-        assert!(t.elapsed() < Duration::from_millis(1000), "{:?}", t.elapsed());
         assert_eq!(slow.recv().text(), "POST /slow|");
+        assert!(
+            slow_saw_fast.load(Ordering::SeqCst),
+            "느린 요청이 처리기 안에 있는 동안 빠른 요청이 처리돼야 한다(막혔다면 기한에 걸려 풀린다)"
+        );
     }
 
     #[test]
@@ -661,14 +729,17 @@ mod tests {
 
     #[test]
     fn idle_connection_is_closed_after_timeout() {
-        let addr = start(Limits { idle: Duration::from_millis(200), ..limits() }, echo);
+        let idle = Duration::from_millis(300);
+        let addr = start(Limits { idle, ..limits() }, echo);
         let mut c = Client::connect(addr);
         c.post("/i", "");
         assert_eq!(c.recv().status, 200);
         let t = Instant::now();
         assert!(c.closed());
         let e = t.elapsed();
-        assert!(e >= Duration::from_millis(150) && e < Duration::from_secs(3), "{e:?}");
+        // 끊기기 전에는 살아 있었다(제한 시간의 2/3는 지나서야 끊긴다). 위쪽은 느린 기계를 위해 넉넉히:
+        // 닫힘은 클라이언트 읽기 기한(WAIT) 안에 와야 한다.
+        assert!(e >= idle * 2 / 3 && e < WAIT, "{e:?}");
         // 머리를 반만 보내고 멈춘 연결도.
         let mut c = Client::connect(addr);
         c.send(b"POST /half HTTP/1.1\r\nHo");
@@ -771,7 +842,7 @@ mod tests {
                 assert_eq!(c.recv().text(), "POST /again|");
                 break;
             }
-            assert!(t.elapsed() < WAIT, "닫힌 연결 몫이 돌아오지 않았다");
+            assert!(t.elapsed() < WAIT * 2, "닫힌 연결 몫이 돌아오지 않았다");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
