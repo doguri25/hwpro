@@ -680,3 +680,64 @@ export async function pagePoint(page: Page, px: { x: number; y: number }, index 
 export async function picCenter(page: Page, p: Pick<PicEntry, 'x' | 'y' | 'width' | 'height' | 'page'>): Promise<{ x: number; y: number }> {
   return pagePoint(page, { x: p.x + p.width / 2, y: p.y + p.height / 2 }, p.page);
 }
+
+// ---- M3e 표 장면의 도우미 ----
+
+export interface TableCellEntry {
+  row: number;
+  col: number;
+  rowSpan: number;
+  colSpan: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minW: number;
+}
+export interface TableEntry {
+  at: PicRef;
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rows: number;
+  cols: number;
+  depth: number;
+  placeW: number;
+  locked: boolean;
+  cells: TableCellEntry[];
+}
+
+/** 문서의 모든 쪽 표 목록(핵심부 `doc_tables` 그대로, 쪽 번호 오름차순·쪽 안 목록 차례)과 수정 번호. */
+export async function docTablesAll(request: APIRequestContext, docId: string): Promise<{ revision: number; tables: TableEntry[] }> {
+  const info = await cmd<{ pageCount: number }>(request, 'doc_pages', { docId });
+  const pages = Array.from({ length: info.pageCount }, (_, i) => i);
+  const out: TableEntry[] = [];
+  let revision = 0;
+  for (let i = 0; i < pages.length; i += 8) {
+    const r = await cmd<{ revision: number; pages: { page: number; tables: Omit<TableEntry, 'page'>[] }[] }>(request, 'doc_tables', {
+      docId,
+      pages: pages.slice(i, i + 8),
+    });
+    revision = r.revision;
+    for (const pg of r.pages) for (const t of pg.tables) out.push({ ...t, page: pg.page });
+  }
+  return { revision, tables: out };
+}
+
+/**
+ * 저장된 파일을 닫았다 다시 열어 표 목록을 읽는다(화면이 열어 둔 같은 이름 문서는 먼저 닫는다).
+ * 호출 전에 알약이 '저장됨'인 것을 본 상태여야 한다.
+ */
+export async function reopenTables(request: APIRequestContext, path: string): Promise<TableEntry[]> {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  for (const d of await cmd<Summary[]>(request, 'doc_list')) if (d.name === name) await cmd(request, 'doc_close', { docId: d.docId });
+  const s = await cmd<Summary & { status: { state: string } }>(request, 'doc_open_path', { path });
+  await expect
+    .poll(async () => (await cmd<(Summary & { status: { state: string } })[]>(request, 'doc_list')).find((d) => d.docId === s.docId)?.status.state, {
+      message: '다시 연 문서가 준비되기',
+    })
+    .toBe('ready');
+  return (await docTablesAll(request, s.docId)).tables;
+}

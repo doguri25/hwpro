@@ -10,8 +10,9 @@ const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right',
 /**
  * Mod는 맥이면 Cmd, 아니면 Ctrl(Mod+S 지금 저장도 창 단축키라 null). 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻.
  * `inCell`(커서가 표 칸 안)이면 Tab은 표 길(다음 칸, table/tableKeys)의 몫이라 탭 글자를 만들지 않는다(칸 안 탭 글자는 넣지 않는다).
+ * 'swallow'는 아무 일도 하지 않고 기본 동작만 막는다는 뜻(칸 안 F5).
  */
-export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } = {}): Intent | 'copy' | null {
+export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } = {}): Intent | 'copy' | 'swallow' | null {
   if (e.altKey) return null;
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const other = isMac ? e.ctrlKey : e.metaKey;
@@ -24,6 +25,8 @@ export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } =
       case 'Backspace': return { kind: 'backspace' };
       case 'Delete': return { kind: 'delete' };
       case 'Tab': return shiftKey || ctx.inCell ? null : { kind: 'type', text: '\t' };
+      // 칸 안 F5는 칸 고르기(표 길)다. 표 정보가 아직 실리지 않아 표 길이 받지 못한 순간에도 브라우저(새로 고침)로 보내지 않는다.
+      case 'F5': return ctx.inCell && !shiftKey ? 'swallow' : null;
       case 'Home': return { kind: 'move', motion: 'lineStart', extend: shiftKey };
       case 'End': return { kind: 'move', motion: 'lineEnd', extend: shiftKey };
     }

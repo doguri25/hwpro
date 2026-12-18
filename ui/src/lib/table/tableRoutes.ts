@@ -149,9 +149,9 @@ export function stepCell(grid: Grid, cell: TableCellBox, dir: 1 | -1): TableCell
   return i < 0 ? null : (order[i + dir] ?? null);
 }
 
-/** 커서 칸(가장 안쪽 표). */
-function caretCell(host: TableHost): { table: TableRef; grid: Grid; box: TableCellBox } | null {
-  const caret = host.editor.caret?.pos ?? null;
+/** 커서 칸(가장 안쪽 표). `at`을 주면 그 자리의 칸. */
+function caretCell(host: TableHost, at: TextPos | null = host.editor.caret?.pos ?? null): { table: TableRef; grid: Grid; box: TableCellBox } | null {
+  const caret = at;
   const c = caret ? host.tables.cellOf(caret) : null;
   const g = c ? host.tables.grid(c.table) : null;
   const box = c && g ? cellAt(g, c.at.row, c.at.col) : null;
@@ -175,12 +175,21 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
   switch (it.kind) {
     case 'nextCell':
     case 'prevCell': {
-      const c = caretCell(host);
-      if (!c) return false;
-      const next = stepCell(c.grid, c.box, it.kind === 'nextCell' ? 1 : -1);
-      if (next) return done(ed.caretAt(next.start));
-      // 마지막 칸 Tab: 아래에 줄을 넣는다(결과 커서는 새 줄 첫 칸). 첫 칸 Shift+Tab은 그대로.
-      return it.kind === 'nextCell' ? done(runTable(host, { name: '줄아래' })) : done();
+      if (!caretCell(host)) return false;
+      const dir = it.kind === 'nextCell' ? 1 : -1;
+      // 옮길 칸은 줄 차례의 커서로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게 Tab을 여러 번),
+      // 뒤에 친 글은 옮긴 칸에 들어가야 한다.
+      let added: Promise<unknown> = Promise.resolve();
+      return done(
+        ed.caretAt((here) => {
+          const c = caretCell(host, here);
+          const next = c ? stepCell(c.grid, c.box, dir) : null;
+          if (next) return next.start;
+          // 마지막 칸 Tab: 아래에 줄을 넣는다(결과 커서는 새 줄 첫 칸. 이 옮기기가 끝난 차례에 보낸다). 첫 칸 Shift+Tab은 그대로.
+          if (c && dir === 1) added = runTable(host, { name: '줄아래' });
+          return null;
+        }).then(() => added),
+      );
     }
     case 'insertRowBelow':
       return done(runTable(host, { name: '줄아래' }));

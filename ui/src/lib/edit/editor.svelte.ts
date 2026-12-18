@@ -21,7 +21,7 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 /** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
-const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe']);
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto']);
 
 /** 내려가서 남은 고침을 보내는 중인 세션들의 "다 보냄" 약속(문서별). */
 const draining = new Map<DocId, Set<Promise<void>>>();
@@ -376,25 +376,18 @@ export class EditorSession {
   }
 
   /**
-   * 커서를 글 자리 `pos`에 놓고 선택을 거둔다(그림 고르기를 Esc로 풀 때: 그림의 글 자리로). 줄에 먼저 온 의도가
-   * 끝난 뒤에 묻고, 그 사이 다른 의도가 커서를 옮겼으면 그것을 따른다. 묻기가 실패하면 그대로 둔다.
+   * 커서를 글 자리 `pos`에 놓고 선택을 거둔다(그림 고르기를 Esc로 풀 때: 그림의 글 자리로, 표 칸 Tab 따위). 줄 차례에
+   * 돈다: 먼저 온 의도가 끝난 뒤에 옮기고, 뒤에 온 의도는 옮긴 자리에서 돈다. `pos`가 함수면 그 차례의 커서로 자리를
+   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다.
    */
-  async caretAt(pos: TextPos): Promise<void> {
-    if (this.disposed) return;
-    // 줄에 먼저 온 의도(친 글)가 다음 글 모양을 다 쓴 뒤에 푼다.
-    await this.idle();
-    this.pending = null;
-    const before = this.caret;
-    let rect: CaretRect | null;
-    try {
-      rect = await this.backend.docCaret(this.docId, pos);
-    } catch {
-      return;
-    }
-    if (this.disposed || this.caret !== before || !this.quiet) return;
-    this.preferredX = null;
-    this.caret = { pos, rect };
-    this.setSelection(null);
+  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null)): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    // 줄 차례에 옮긴다: 앞서 온 의도(친 글)가 끝난 뒤에 옮기고, 옮기는 동안 뒤에 친 글은 옮긴 자리에 들어간다
+    // (표 칸 Tab 바로 뒤에 친 글이 앞 칸에 들어가던 것을 막는다).
+    return new Promise((done) => {
+      this.queue.push({ kind: 'goto', pos, done });
+      this.pump();
+    });
   }
 
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
@@ -573,6 +566,22 @@ export class EditorSession {
       if (!r) return i.done(null);
       if (this.selectionText !== null) return i.done(this.selectionText);
       return this.backend.docText(this.docId, r.from, r.to).then(i.done, () => i.done(null));
+    }
+    if (i.kind === 'goto') {
+      try {
+        await this.leaveSlot();
+        if (this.disposed) return;
+        const to = typeof i.pos === 'function' ? i.pos(this.caret?.pos ?? null) : i.pos;
+        if (!to) return;
+        const rect = await this.backend.docCaret(this.docId, to);
+        if (this.disposed) return;
+        this.preferredX = null;
+        this.caret = { pos: to, rect };
+        this.setSelection(null);
+      } finally {
+        i.done();
+      }
+      return;
     }
     // 내려간 뒤의 커서 옮기기·누르기는 버린다(조합 칸에 남은 임시 글만 비운다).
     if (this.disposed && NAVIGATION.has(i.kind)) return this.leaveSlot();

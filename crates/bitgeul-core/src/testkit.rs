@@ -982,6 +982,10 @@ pub fn refuse_fixture() -> Vec<u8> {
 ///   (문단 1 = 2×2 표, 칸 머리만 rhwp가 다르게 쓴다. 칸4만 참으로 잠겨 있다).
 /// - `format.hwp`·`format.hwpx`: `format_fixture(false/true)` — 글자·문단 모양 장면(표 칸 포함).
 /// - `format-locked.hwp`·`format-locked.hwpx`: `locked_format_fixture(false/true)` — 홀수 문단이 잠긴 문서(건너뛴 알림 장면).
+/// - `pictures.hwp`·`pictures.hwpx`: `e2e_pictures_fixture(false/true)` — 그림 장면.
+/// - `tables.hwp`·`tables.hwpx`: `table_fixture2(false/true)` — 표 고치기 장면(구역 첫 문단 표, 합친 칸과 칸 안 표가 든 4×4 표,
+///   문서 끝 표).
+/// - `tables-locked.hwp`·`tables-locked.hwpx`: `locked_table_fixture(false/true)` — 잠긴 표(문단 3)와 열린 표(문단 5) 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -998,6 +1002,10 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("format-locked.hwpx", locked_format_fixture(true)),
         ("pictures.hwp", e2e_pictures_fixture(false)),
         ("pictures.hwpx", e2e_pictures_fixture(true)),
+        ("tables.hwp", table_fixture2(false)),
+        ("tables.hwpx", table_fixture2(true)),
+        ("tables-locked.hwp", locked_table_fixture(false)),
+        ("tables-locked.hwpx", locked_table_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {

@@ -716,6 +716,20 @@ describe('EditorSession pictures (M3c)', () => {
     expect(s.caret?.rect).not.toBeNull();
     expect(s.hasSelection).toBe(false);
   });
+
+  test('text typed right after caretAt goes to the new position (M3e: Tab then type)', async () => {
+    const { fake, id, s } = setup(['가나다', '라마'], 0);
+    s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await s.idle();
+    // 옮기기를 기다리지 않고 바로 친다(e2e에서 Shift+Tab 뒤 글이 앞 칸에 들어가던 경우).
+    const moved = s.caretAt(pos(1, 1));
+    s.dispatch({ kind: 'type', text: 'x' });
+    await moved;
+    await s.idle();
+    expect(await fake.docText(id, pos(1, 0), pos(1, 3))).toBe('라x마');
+    expect(await fake.docText(id, pos(0, 0), pos(0, 3))).toBe('가나다');
+    expect(s.caret?.pos).toEqual(pos(1, 2));
+  });
 });
 
 describe('EditorSession format (M3d)', () => {
