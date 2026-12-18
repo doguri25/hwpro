@@ -376,3 +376,23 @@ fn flush_failure_blocks_wipe() {
     assert!(t.data.join(MARKER_NAME).is_file());
     assert!(secret_saved(&*t.store));
 }
+
+#[test]
+fn wipe_blocked_while_recording() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("app").join("data");
+    let mut cfg = CoreConfig::new(data.clone());
+    cfg.clock = Arc::new(ManualClock::new(1_000_000));
+    cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(16_000, 1)));
+    let t = Env { core: Core::with_config(cfg), tmp, data, store: Arc::new(MemoryStore::new()) };
+    let (id, _path) = open_doc(&t);
+    dispatch(&t.core, "rec_start", json!({ "docId": id })).unwrap();
+    let p = plan(&t);
+    assert_eq!(p["blocked"], true);
+    assert_eq!(p["reason"], "recording");
+    assert_eq!(run(&t).unwrap_err(), ErrorCode::WipeBlocked);
+    assert!(t.data.join("recordings").is_dir(), "녹음 중인 폴더는 그대로");
+    // 멈추면 막힘이 풀린다.
+    dispatch(&t.core, "rec_stop", json!({})).unwrap();
+    assert_eq!(plan(&t)["blocked"], false);
+}

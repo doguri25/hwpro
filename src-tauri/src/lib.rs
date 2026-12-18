@@ -1,3 +1,4 @@
+mod audio;
 mod exit;
 mod ime;
 mod open;
@@ -24,6 +25,7 @@ fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
     let mut cfg = CoreConfig::new(app.path().app_data_dir()?);
     cfg.temp_roots = bitgeul_core::fsio::default_temp_roots();
     cfg.secret = Arc::new(secret_os::OsStore::new());
+    cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(audio::CpalSource::opener()));
     Ok(Core::with_config(cfg))
 }
 

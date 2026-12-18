@@ -195,6 +195,7 @@ fn make_config(dir: PathBuf) -> CoreConfig {
     if std::env::var_os("BITGEUL_AI_FAKE").is_some_and(|v| v == "1") {
         cfg.ai = Some(Arc::new(bitgeul_core::ai::fake::FakeProvider::append_to_selection(" (고침)")));
     }
+    cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(48_000, 1)));
     #[cfg(debug_assertions)]
     if let Some(ms) = quiet_ms_from_env() {
         cfg.save.quiet_ms = ms;
