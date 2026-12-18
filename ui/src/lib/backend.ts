@@ -62,6 +62,11 @@ export interface AppBackend extends Backend {
   secretSet(provider: SecretProvider, key: string): Promise<void>;
   /** 저장된 키를 지운다(`secret_delete`). */
   secretDelete(provider: SecretProvider): Promise<void>;
+  // ---- 첫 바퀴 A3 모두 제거 (경로는 오지 않는다: 종류·개수·크기만) ----
+  /** 지울 것의 목록과 크기(`wipe_plan`). 아무것도 지우지 않는다. */
+  wipePlan(): Promise<WipePlan>;
+  /** 빛글 데이터를 지운다(`wipe_run`). 지금 지울 수 없으면 `WIPE_BLOCKED`. 문서 파일은 지우지 않는다. */
+  wipeRun(): Promise<WipeDone>;
 }
 
 /** 첫 출시가 받는 키 제공자. */
@@ -71,6 +76,28 @@ export type SecretProvider = 'anthropic';
 export interface SecretStatus {
   saved: boolean;
   available: boolean;
+}
+
+/** 모두 제거가 지우는 것의 종류(`wipe_plan`). */
+export type WipeKind = 'history' | 'untitled' | 'recordings' | 'models' | 'cache' | 'logs' | 'settings' | 'keys';
+
+/** `wipe_plan`의 답. 경로가 없다. */
+export interface WipePlan {
+  items: { kind: WipeKind; count: number; bytes: number }[];
+  /** 이름을 정하지 않은 문서 수. */
+  untitledDocs: number;
+  blocked: boolean;
+  /** 막힌 까닭(막히지 않았으면 null). */
+  reason: 'untitled' | 'recording' | 'folder' | null;
+}
+
+/** `wipe_run`의 답. */
+export interface WipeDone {
+  removedBytes: number;
+  /** 보안 저장소의 키를 지웠다(저장소에 닿지 못하면 false). */
+  keysRemoved: boolean;
+  /** 지우지 못한 항목 수(다시 하면 이어 지운다). */
+  leftover: number;
 }
 
 const DEV_URL: string = import.meta.env.VITE_BITGEUL_DEV_URL ?? 'http://127.0.0.1:8787';
@@ -225,6 +252,9 @@ export function createBackend(): AppBackend {
     secretDelete: async (provider: SecretProvider) => {
       await call<unknown>('secret_delete', { provider });
     },
+    // ---- 첫 바퀴 A3 모두 제거 ----
+    wipePlan: () => call<WipePlan>('wipe_plan', {}),
+    wipeRun: () => call<WipeDone>('wipe_run', {}),
     devCopyFixture: async (src: string, dst: string) => {
       await devCall<null>('dev_copy_fixture', { src, dst });
     },

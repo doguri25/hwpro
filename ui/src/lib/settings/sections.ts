@@ -6,6 +6,8 @@
 import type { Component } from 'svelte';
 import KeySection from './KeySection.svelte';
 import { KEY_TEXT } from './keyText';
+import WipeSection from './WipeSection.svelte';
+import { WIPE_TEXT } from './wipeText';
 
 export interface SettingsSection {
   /** 고유한 영어 낱말(시험·`aria` id에 쓴다). */
@@ -17,6 +19,7 @@ export interface SettingsSection {
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'key', title: KEY_TEXT.title, component: KeySection },
+  { id: 'wipe', title: WIPE_TEXT.title, component: WipeSection },
 ];
 
 export const SETTINGS_TEXT = {

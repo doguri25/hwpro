@@ -87,7 +87,7 @@ describe('runFeature', () => {
   });
 
   test('아직 없는 기능은 "아직 준비 중입니다." 알림만 내고 막대를 비우지 않는다', async () => {
-    for (const kind of ['pdf', 'print', 'pages', 'wipe', 'record', 'summary', 'voiceModel'] as const) {
+    for (const kind of ['pdf', 'print', 'pages', 'record', 'summary', 'voiceModel'] as const) {
       const { c, said, layer } = ctx();
       expect(await runFeature({ kind, arg: '' }, c)).toBe(false);
       expect(said).toEqual([FEATURE_TEXT.notReady]);
@@ -103,5 +103,15 @@ describe('runFeature', () => {
     expect(said).toEqual([]);
     // 층을 아직 그리지 않았으면 마치지 못한다.
     expect(await runFeature({ kind: 'settings', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
+  });
+
+  test('/모두제거는 설정 섬을 열기만 하고 지우지 않는다(A3)', async () => {
+    const wipeRun = vi.fn();
+    const { c, said, layer } = ctx({ backend: { wipeRun } as unknown as FeatureCtx['backend'] });
+    expect(await runFeature({ kind: 'wipe', arg: '' }, c)).toBe(true);
+    expect(layer.opened).toBe(1);
+    expect(said).toEqual([]);
+    expect(wipeRun).not.toHaveBeenCalled();
+    expect(await runFeature({ kind: 'wipe', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
   });
 });

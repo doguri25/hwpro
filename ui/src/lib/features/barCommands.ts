@@ -2,6 +2,7 @@
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
+import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
 import type { AppBackend } from '../backend';
 import type { DocId, DocStatus } from '../protocol';
@@ -55,10 +56,19 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     case 'settings':
       ctx.layer?.openSettings();
       return ctx.layer !== undefined;
+    case 'wipe': {
+      // A3: 설정 섬을 열고 "모두 제거" 구역에 초점을 둔다. 바로 지우지 않는다(구역에서 Enter 두 번).
+      if (!ctx.layer) return false;
+      ctx.layer.openSettings();
+      await tick();
+      const section = document.querySelector<HTMLElement>('[data-testid="wipe-section"]');
+      section?.scrollIntoView?.({ block: 'nearest' });
+      section?.focus({ preventScroll: true });
+      return true;
+    }
     case 'pdf': // B4
     case 'print': // B4
     case 'pages': // B4: ctx.view의 모두 보기
-    case 'wipe': // A3: 설정 섬의 모두 제거 구역
     case 'record': // E3
     case 'summary': // E3
     case 'voiceModel': // E3·E2
