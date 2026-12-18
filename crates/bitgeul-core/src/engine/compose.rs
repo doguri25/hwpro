@@ -175,4 +175,10 @@ impl DocEngine {
     pub fn is_composing(&self) -> bool {
         self.composition.is_some()
     }
+
+    /// 조합 중 임시 글의 자리와 길이(스칼라). 원문 형식 갈래(`session::source`, ODT)가 편집 자리 기준인
+    /// "임시 글이 없는 문단 글"을 셀 때 쓴다.
+    pub(crate) fn composition_span(&self) -> Option<(&TextPos, u32)> {
+        self.composition.as_ref().map(|c| (&c.at, c.len))
+    }
 }

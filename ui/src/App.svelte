@@ -31,6 +31,7 @@
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
   import { attentionNotice, cardLines, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
+  import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './lib/odt/odtText';
   import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import { BackendError } from './lib/backend';
@@ -391,9 +392,9 @@
   }
 
   async function onEditRejected(docId: string, e: BackendError) {
-    // 마크다운 문서의 거절은 그 형식의 말로(표·코드는 보기만, 모양은 적을 수 없음).
+    // 마크다운 문서의 거절은 그 형식의 말로(표·코드는 보기만, 모양은 적을 수 없음). 그 밖에는 ODT 문구나 핵심부가 준 말.
     const fmtOf = store.tabs.find((t) => t.docId === docId)?.format;
-    say((fmtOf === 'md' ? mdRejectText(e.code) : null) ?? e.message, 5000);
+    say((fmtOf === 'md' ? mdRejectText(e.code) : null) ?? editRejectText(e.code, e.message), 5000);
     // 첫 고침에서 보기만으로 바뀌었을 수 있다(NOT_EDITABLE): 탭 상태를 다시 물어 알약·편집 세션이 따르게 한다.
     await store.editRejected(docId, e.code);
     // 보기만으로 바뀌었으면 그 이유를 알린다("아직 고칠 수 없습니다"보다 까닭이 드러나게).
@@ -855,6 +856,16 @@
     ed.onUndoEmpty = () => undoRestore(id);
   });
 
+  // ODT를 열면 한 번 알린다(첫 바퀴 F3): 화면 배치는 다를 수 있어도 저장은 원본 그대로.
+  const odtNoticed = new Set<string>();
+  $effect(() => {
+    for (const t of store.tabs) {
+      if (t.status.state !== 'ready' || !isOdtName(t.name) || odtNoticed.has(t.docId)) continue;
+      odtNoticed.add(t.docId);
+      untrack(() => say(ODT_TEXT.openNotice, 6000));
+    }
+  });
+
   function say(msg: string, ms = 3000) {
     // 한 자리에 알림 하나: 새 글 알림이 오면 단추 알림은 거둔다(Ctrl/Cmd+Z는 그대로 된다).
     actionNote = null;
@@ -1100,7 +1111,7 @@
     {#if st.state === 'opening'}
       <OpeningCard name={tab.name} elapsedMs={st.elapsedMs} stage={st.stage} oncancel={() => void store.close(tab.docId)} />
     {:else if st.state === 'failed'}
-      <OpenError name={tab.name} message={st.error.message} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
+      <OpenError name={tab.name} message={openErrorText(st.error.code, st.error.message)} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
         <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} />
