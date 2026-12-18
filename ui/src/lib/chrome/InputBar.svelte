@@ -30,6 +30,7 @@
     scope = 'all',
     onpick,
     busy = false,
+    recording = '',
   }: {
     value?: string;
     /** 입력칸에 초점이 있다(명령 목록이 열려 있어도 초점은 입력칸에 남는다). */
@@ -56,6 +57,8 @@
     onpick?: (item: CommandItem) => void;
     /** 처리 중(AI가 답을 찾는 중, 첫 바퀴 D3): 고리가 `gather` 빛으로 흐른다. */
     busy?: boolean;
+    /** 녹음 중이면 지난 시간 글('00:12'). 비어 있으면 녹음 중이 아니다(첫 바퀴 E3a). */
+    recording?: string;
   } = $props();
 
   const mode = $derived(detectMode(value));
@@ -149,7 +152,7 @@
   />
 {/if}
 
-<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} aria-busy={busy} bind:this={barEl}>
+<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} data-recording={recording ? '' : undefined} aria-busy={busy} bind:this={barEl}>
   <div class="ring"></div>
   <div class="inner">
     {#if variant === 'ask'}
@@ -192,6 +195,7 @@
       {#if replacing}<span class="chip">{replaceInfo.label}</span>{/if}
       {#if mode === 'find' && count !== ''}<span class="chip count" data-testid="find-count">{count}</span>
       {:else if mode !== 'edit' && !replacing}<span class="chip">{info.label}</span>{/if}
+      {#if recording}<span class="chip rec" data-testid="rec-chip"><i class="rdot" aria-hidden="true"></i>녹음 중 {recording}</span>{/if}
       <button class="enter" aria-label={mode === 'find' && !replacing ? '다음 찾기' : '보내기'} onclick={() => enter(1)}>Enter</button>
     {/if}
   </div>
@@ -276,6 +280,9 @@
     background: var(--inset);
     color: var(--accent);
   }
+  .chip.rec { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rdot { width: 9px; height: 9px; border-radius: 50%; box-sizing: border-box; border: 2px solid var(--accent); }
+  .bar[data-recording] { --halo: color-mix(in srgb, var(--accent) 38%, transparent); }
   .chip.count { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .enter {
     all: unset;

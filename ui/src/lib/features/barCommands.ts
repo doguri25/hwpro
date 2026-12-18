@@ -10,11 +10,19 @@ import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
 import type { DocId, DocStatus } from '../protocol';
 import type { FeatureCommand } from '../chrome/commands';
+import { REC_TEXT } from '../rec/recText';
 import type DocView from '../view/DocView.svelte';
 
 export const FEATURE_TEXT = {
   notReady: '아직 준비 중입니다.',
 } as const;
+
+/** `/녹음`이 쓰는 녹음 세션의 몫(`RecSession`). */
+export interface RecControl {
+  readonly state: 'idle' | 'starting' | 'recording' | 'stopping' | 'done';
+  start(docId: DocId): Promise<boolean>;
+  stop(): Promise<boolean>;
+}
 
 /** `FeatureLayer.svelte`가 내보내는 함수들. 기능 과제가 자기 카드를 여는 함수를 여기와 그 파일에 함께 더한다. */
 export interface FeatureLayerApi {
@@ -40,6 +48,8 @@ export interface FeatureCtx {
   /** Tauri 앱 안인가(브라우저 개발 서버면 false — 대화 상자·OS 기능이 없다). */
   inApp: boolean;
   isMac: boolean;
+  /** 녹음 세션(E3a). 없으면 `/녹음`은 마치지 못한다. */
+  rec?: RecControl;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
@@ -118,7 +128,18 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       section?.focus({ preventScroll: true });
       return true;
     }
-    case 'record': // E3
+    case 'record': {
+      // E3a: 녹음 중이면 멈추고, 아니면 지금 탭 문서로 시작한다.
+      const rec = ctx.rec;
+      if (!rec) return false;
+      if (rec.state === 'recording') return rec.stop();
+      if (rec.state === 'starting' || rec.state === 'stopping') return false;
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(REC_TEXT.noDoc);
+        return false;
+      }
+      return rec.start(ctx.tab.docId);
+    }
     case 'summary': // E3
       ctx.say(FEATURE_TEXT.notReady);
       return false;

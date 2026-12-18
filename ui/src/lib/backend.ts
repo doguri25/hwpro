@@ -89,6 +89,15 @@ export interface AppBackend extends Backend {
   modelDownload(): Promise<ModelStatus>;
   /** 받는 중이면 그만두고, 받아 둔 모델을 지운다(`model_delete`). */
   modelDelete(): Promise<ModelStatus>;
+  // ---- 첫 바퀴 E3a 녹음 (경로는 오지 않는다. 소리는 화면으로 오지 않고 글만 온다) ----
+  /** 문서에 딸린 녹음을 시작한다(`rec_start`). 이미 녹음 중이면 `REC_BUSY`, 마이크가 없거나 권한이 없으면 `NO_MIC`. */
+  recStart(docId: DocId): Promise<{ recId: string }>;
+  /** 녹음을 멈춘다(`rec_stop`). 녹음 중이 아니면 `BAD_ARGS`. */
+  recStop(): Promise<RecInfo>;
+  /** 지금 녹음 상태와 `since`번째 줄부터의 받아 적은 줄(`rec_status`). */
+  recStatus(since?: number): Promise<RecStatus>;
+  /** 문서에 딸린 녹음 목록(`rec_list`). */
+  recList(docId: DocId): Promise<RecInfo[]>;
 }
 
 /** `model_status`의 답(첫 바퀴 E2). */
@@ -104,6 +113,29 @@ export interface ModelStatus {
   available: boolean;
   /** 마지막 받기가 실패한 까닭. */
   error: ErrorCode | null;
+}
+
+/** 녹음 하나의 요약. */
+export interface RecInfo {
+  recId: string;
+  docId: DocId;
+  ms: number;
+  hasTranscript: boolean;
+}
+
+/** 받아 적은 한 줄. */
+export interface RecLine {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+/** `rec_status`의 답. `lines`는 전사가 없는 핵심부에서는 없을 수 있다(없으면 빈 목록으로 본다). */
+export interface RecStatus {
+  recording: boolean;
+  recId?: string | null;
+  ms: number;
+  lines?: RecLine[];
 }
 
 /** 첫 출시가 받는 키 제공자. */
@@ -318,6 +350,11 @@ export function createBackend(): AppBackend {
     modelStatus: () => call<ModelStatus>('model_status', {}),
     modelDownload: () => call<ModelStatus>('model_download', {}),
     modelDelete: () => call<ModelStatus>('model_delete', {}),
+    // ---- 첫 바퀴 E3a 녹음 ----
+    recStart: (docId: DocId) => call<{ recId: string }>('rec_start', { docId }),
+    recStop: () => call<RecInfo>('rec_stop', {}),
+    recStatus: (since?: number) => call<RecStatus>('rec_status', since === undefined ? {} : { since }),
+    recList: (docId: DocId) => call<RecInfo[]>('rec_list', { docId }),
     // ---- 첫 바퀴 B4 PDF·인쇄 ----
     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),
     pdfSaveDialog: async (docId: DocId, range?: string) => {
