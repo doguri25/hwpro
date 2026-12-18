@@ -45,14 +45,15 @@ pub const COALESCE_MS: u64 = 1000;
 
 /// 되돌리기 기록의 문서 사본에 쓸 메모리 어림 상한(M3e).
 pub const UNDO_SNAPSHOT_BUDGET: usize = 256 << 20;
-/// 사본 하나 ≈ 받은 파일 길이 × 이 값이라는 어림(T10이 재서 고친다).
-pub const UNDO_SNAPSHOT_EST_FACTOR: usize = 3;
+/// 사본 하나 ≈ 받은 파일 길이 × 이 값이라는 어림. 표본에서 잰 값(docs/dev/M3-측정.md "표 고치기 (M3e)"):
+/// 1MB 넘는 문서의 비율은 0.24~6.26이라 8이면 모두 덮는다.
+pub const UNDO_SNAPSHOT_EST_FACTOR: usize = 8;
 pub const UNDO_SNAPSHOTS_MIN: usize = 2;
 /// rhwp 사본 저장소 상한(`MAX_SNAPSHOTS = 100`)보다 작다.
 pub const UNDO_SNAPSHOTS_MAX: usize = 32;
 
 /// 받은 원본 길이 `orig_len`(바이트)인 문서에서 되돌리기 기록이 들 수 있는 문서 사본 수.
-/// 1MB 문서는 32개, 10MB는 8개, 50MB는 2개다.
+/// 1MB 문서는 32개, 4MB는 8개, 10MB는 3개, 16MB부터는 2개다.
 pub fn snapshot_cap(orig_len: usize) -> usize {
     (UNDO_SNAPSHOT_BUDGET / orig_len.max(1).saturating_mul(UNDO_SNAPSHOT_EST_FACTOR))
         .clamp(UNDO_SNAPSHOTS_MIN, UNDO_SNAPSHOTS_MAX)

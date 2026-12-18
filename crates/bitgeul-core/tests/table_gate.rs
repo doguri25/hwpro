@@ -24,7 +24,9 @@
 //! 그대로이고 되돌리기가 된다. ③ 패닉 0. ④ 받은 것은 모두 되돌린 뒤 저장이 받은 바이트와 같다. 받지 못한 연산의
 //! 되돌린 뒤 저장이 다르면 순번과 함께 찍기만 한다.
 //! 문턱(어기면 실패): 받음 수 ≥ 조사 D2-2 값(`GOAL_*`). 나누지 않고 쪽 수 한도 없이 간격 10(조사와 같은 표본)이나
-//! 간격 1(전부)로 돌렸을 때만 본다. 테두리·나누기는 잰 값만 찍는다.
+//! 간격 1(전부)로 돌렸을 때만 본다. 칸 넣기는 계획이 막는 `TABLE_TOO_NARROW`를 받음과 함께 센다(`gate` 주석).
+//! 테두리·나누기는 잰 값만 찍는다. 되돌린 뒤 저장이 다르면 그 문서를 고치지 않고 저장한 것과도 견줘 따로 적는다
+//! (고치지 않고 저장해도 받은 바이트가 아닌 문서가 있다. 그래도 기준 ④ 어김으로 센다).
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
@@ -36,7 +38,8 @@ use bitgeul_core::engine::history::snapshot_cap;
 use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::preserve::records::cfb_streams;
 use bitgeul_core::preserve::{
-    merge, table_walk, text_walk, verify, verify_units, Need, PreserveError, PreserveOptions, TableMap, VerifyFailure,
+    merge, table_walk, text_walk, verify, verify_units, MergeReport, Need, PreserveError, PreserveOptions, TableMap,
+    VerifyFailure,
 };
 use bitgeul_core::protocol::{BorderKind, CellAt, CellRange, DocFormat, EditCmd, PicRef, TableRef, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
@@ -171,6 +174,9 @@ enum Revert {
     Same,
     /// 저장 ok인데 받은 바이트와 다름.
     Diff,
+    /// 받은 바이트와 다르지만 고치지 않고 저장한 것과는 같음(그 문서는 고치지 않고 저장해도 받은 바이트가 아니다).
+    /// 기준 ④는 여전히 어김이다. 표 명령 탓인지 아닌지 가르려고 따로 센다.
+    DiffAsUnedited,
     Rejected(String),
     /// 되돌리기 자체가 안 됨.
     UndoFailed(String),
@@ -182,6 +188,7 @@ impl Revert {
             Revert::None => "-".into(),
             Revert::Same => "같음".into(),
             Revert::Diff => "다름".into(),
+            Revert::DiffAsUnedited => "다름(고치지 않은 저장과 같음)".into(),
             Revert::Rejected(w) => format!("거절 {w}"),
             Revert::UndoFailed(w) => format!("되돌리기 안 됨 {w}"),
         }
@@ -194,6 +201,9 @@ struct Row {
     revert: Revert,
     /// 명령 하나의 `apply` 시간(ms). 명령을 하지 않았으면 0.
     edit_ms: f64,
+    /// 받은 것만: 엔진이 고른 되돌리기("사본"/"조각"), 병합이 R1에서 쓴 단위 수, 출력 DocInfo가 O와 다른가.
+    /// 줄·표 지우기는 문단 수가 그대로라 "사본"이면 DocInfo가 바뀐 것이다(계획 "지시와 다르게 정한 것" 5).
+    detail: Option<(&'static str, u32, bool)>,
 }
 
 #[derive(Default)]
@@ -206,6 +216,8 @@ struct DocResult {
     tables_open: usize,
     /// 고른 표(시험이 본다).
     picked: Option<TableRef>,
+    /// 고치지 않고 저장해도 받은 바이트와 다른 문서.
+    unedited_differs: bool,
 }
 
 fn merge_why(e: &PreserveError) -> String {
@@ -238,20 +250,21 @@ fn verify_why(f: &VerifyFailure) -> String {
 // ---- 저장 ----
 
 /// 제품 저장 길(파일 쓰기 빼고, `session/save.rs`와 같은 차례). Ok면 verify를 통과한 병합본.
-fn save(e: &mut DocEngine) -> Result<Vec<u8>, Outcome> {
+fn save(e: &mut DocEngine) -> Result<(Vec<u8>, MergeReport), Outcome> {
     let snap = e.export_for_save().map_err(|err| Outcome::Other(format!("내보내기 {:?}", err.code)))?;
-    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default())
+    let (out, report) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default())
         .map_err(|err| Outcome::Merge(merge_why(&err)))?;
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|f| Outcome::Verify(verify_why(&f)))?;
     let r = verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|f| Outcome::Verify(verify_why(&f)))?;
     if r.page_count != r.r1_page_count {
         return Err(Outcome::Violation("검증 ok인데 쪽 수 다름".into()));
     }
-    Ok(out)
+    Ok((out, report))
 }
 
-/// 되돌린 뒤 저장: 병합본이 받은 바이트와 같으면 같음, 다르면 검증까지 해 본다.
-fn save_reverted(e: &mut DocEngine, o: &[u8]) -> Revert {
+/// 되돌린 뒤 저장: 병합본이 받은 바이트와 같으면 같음, 다르면 검증까지 해 본다. `unedited`는 그 문서를 고치지 않고
+/// 저장한 병합본(받은 바이트와 다를 때만).
+fn save_reverted(e: &mut DocEngine, o: &[u8], unedited: Option<&[u8]>) -> Revert {
     let snap = match e.export_for_save() {
         Ok(s) => s,
         Err(err) => return Revert::Rejected(format!("내보내기 {:?}", err.code)),
@@ -262,6 +275,9 @@ fn save_reverted(e: &mut DocEngine, o: &[u8]) -> Revert {
     };
     if out == o {
         return Revert::Same;
+    }
+    if unedited == Some(out.as_slice()) {
+        return Revert::DiffAsUnedited;
     }
     if let Err(f) = verify_units(&snap.base, &out, &snap.r1, &snap.journal) {
         return Revert::Rejected(verify_why(&f));
@@ -327,20 +343,25 @@ fn create_spot(e: &mut DocEngine) -> Option<TextPos> {
     }
 }
 
+/// 칸이 덮는 마지막 줄·칸. 바깥 바이트의 걸침이 0이어도 넘치지 않게 1로 본다.
+fn last(start: u16, span: u16) -> u16 {
+    start.saturating_add(span.max(1) - 1)
+}
+
 /// 이웃한 두 칸을 덮는 네모(가로 이웃 먼저, 없으면 세로 이웃).
 fn neighbor_range(t: &Table) -> Option<CellRange> {
     let side = t.cells.iter().find_map(|a| {
         t.cells
             .iter()
-            .find(|b| b.row == a.row && b.row_span == a.row_span && b.col == a.col + a.col_span)
-            .map(|b| CellRange { top: a.row, left: a.col, bottom: a.row + a.row_span - 1, right: b.col + b.col_span - 1 })
+            .find(|b| b.row == a.row && b.row_span == a.row_span && b.col == a.col.saturating_add(a.col_span))
+            .map(|b| CellRange { top: a.row, left: a.col, bottom: last(a.row, a.row_span), right: last(b.col, b.col_span) })
     });
     side.or_else(|| {
         t.cells.iter().find_map(|a| {
             t.cells
                 .iter()
-                .find(|b| b.col == a.col && b.col_span == a.col_span && b.row == a.row + a.row_span)
-                .map(|b| CellRange { top: a.row, left: a.col, bottom: b.row + b.row_span - 1, right: a.col + a.col_span - 1 })
+                .find(|b| b.col == a.col && b.col_span == a.col_span && b.row == a.row.saturating_add(a.row_span))
+                .map(|b| CellRange { top: a.row, left: a.col, bottom: last(b.row, b.row_span), right: last(a.col, a.col_span) })
         })
     })
 }
@@ -371,7 +392,7 @@ fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&Text
         "표 지우기" => EditCmd::TableDelete { table },
         "배경" => {
             let c = t.cells.iter().min_by_key(|c| (c.row, c.col)).ok_or("빈 표")?;
-            let range = CellRange { top: c.row, left: c.col, bottom: c.row + c.row_span - 1, right: c.col + c.col_span - 1 };
+            let range = CellRange { top: c.row, left: c.col, bottom: last(c.row, c.row_span), right: last(c.col, c.col_span) };
             EditCmd::TableFill { table, range, color: Some(if alt { FILL_B } else { FILL_A }.into()) }
         }
         "금 옮기기" if cols < 2 => return Err("칸 하나"),
@@ -412,28 +433,48 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-fn attempt(e: &mut DocEngine, o: &[u8], cmd: &EditCmd, tick: &mut u64) -> (Outcome, Revert, f64) {
+type Tried = (Outcome, Revert, f64, Option<(&'static str, u32, bool)>);
+
+fn attempt(e: &mut DocEngine, o: &[u8], unedited: Option<&[u8]>, cmd: &EditCmd, tick: &mut u64) -> Tried {
     let rev0 = e.revision();
+    let before_cmd = state(e);
     *tick += 10_000;
     let t = Instant::now();
     let applied = e.apply(std::slice::from_ref(cmd), *tick);
     let edit_ms = ms(t);
+    // 거절했거나 바뀐 것이 없다는 명령은 문서(글·표 지도)를 그대로 둬야 한다. 아니면 문서를 이어 쓰는 다음 연산이 더럽혀진다.
+    let untouched = |e: &DocEngine| state(e) == before_cmd;
     if let Err(err) = applied {
-        return (Outcome::EditRejected(format!("{:?}", err.code)), Revert::None, edit_ms);
+        if !untouched(e) {
+            return (Outcome::Violation(format!("편집 거절 {:?} 뒤 문서 바뀜", err.code)), Revert::None, edit_ms, None);
+        }
+        return (Outcome::EditRejected(format!("{:?}", err.code)), Revert::None, edit_ms, None);
     }
     if e.revision() == rev0 {
-        return (Outcome::Unchanged, Revert::None, edit_ms);
+        if !untouched(e) {
+            return (Outcome::Violation("수정 번호 그대로인데 문서 바뀜".into()), Revert::None, edit_ms, None);
+        }
+        return (Outcome::Unchanged, Revert::None, edit_ms, None);
     }
+    let undo_kind = match e.last_applied_for_test().first().map(|x| &x.undo) {
+        Some(UndoView::Snapshot) => "사본",
+        Some(UndoView::Fragment { .. }) => "조각",
+        _ => "그 밖",
+    };
     let before = state(e);
+    let mut detail = None;
     let outcome = match save(e) {
-        Ok(_) => Outcome::Ok,
+        Ok((_, rep)) => {
+            detail = Some((undo_kind, rep.rewritten, !rep.docinfo_original));
+            Outcome::Ok
+        }
         // ② 저장 거절 뒤 문서 그대로.
         Err(_) if state(e) != before => Outcome::Violation("거절 뒤 문서 바뀜".into()),
         Err(why) => why,
     };
     *tick += 10_000;
     let revert = match e.undo(*tick) {
-        Ok(Some(_)) => save_reverted(e, o),
+        Ok(Some(_)) => save_reverted(e, o, unedited),
         Ok(None) => Revert::UndoFailed("되돌릴 것 없음".into()),
         Err(err) => Revert::UndoFailed(format!("{:?}", err.code)),
     };
@@ -444,23 +485,24 @@ fn attempt(e: &mut DocEngine, o: &[u8], cmd: &EditCmd, tick: &mut u64) -> (Outco
         }
         _ => outcome,
     };
-    (outcome, revert, edit_ms)
+    (outcome, revert, edit_ms, detail)
 }
 
 /// 연산 하나: 첫 값으로 바뀐 것이 없거나 칸이 너무 좁아지면 다른 값으로 한 번 더.
 fn run_op(
     e: &mut DocEngine,
     o: &[u8],
+    unedited: Option<&[u8]>,
     op: &str,
     table: Option<&TableRef>,
     spot: Option<&TextPos>,
     tick: &mut u64,
-) -> (Outcome, Revert, f64) {
+) -> Tried {
     let cmd = match command(e, op, table, spot, false) {
         Ok(c) => c,
-        Err(why) => return (Outcome::Skip(why.into()), Revert::None, 0.0),
+        Err(why) => return (Outcome::Skip(why.into()), Revert::None, 0.0, None),
     };
-    let first = attempt(e, o, &cmd, tick);
+    let first = attempt(e, o, unedited, &cmd, tick);
     let retry = match &first.0 {
         Outcome::Unchanged => true,
         Outcome::EditRejected(c) => c == "TableTooNarrow",
@@ -470,7 +512,7 @@ fn run_op(
         return first;
     }
     match command(e, op, table, spot, true) {
-        Ok(cmd) => attempt(e, o, &cmd, tick),
+        Ok(cmd) => attempt(e, o, unedited, &cmd, tick),
         Err(_) => first,
     }
 }
@@ -494,6 +536,13 @@ fn run_doc(o: &[u8]) -> DocResult {
     (r.tables, r.tables_open) = (total, open);
     let spot = create_spot(&mut first);
     r.picked = table.clone();
+    // 고치지 않고 저장한 병합본이 받은 바이트와 다른 문서(새로 연 엔진으로 본다). 그런 문서의 기준 ④ 어김을 가른다.
+    let unedited = open_editable(o).ok().and_then(|mut e| {
+        let snap = e.export_for_save().ok()?;
+        let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).ok()?;
+        (out != o).then_some(out)
+    });
+    r.unedited_differs = unedited.is_some();
     let fresh = fresh_each();
     let mut cur = Some(first);
     let mut tick = 0u64;
@@ -505,26 +554,26 @@ fn run_doc(o: &[u8]) -> DocResult {
                 match open_editable(o) {
                     Ok(x) => x,
                     Err(why) => {
-                        r.rows.push(Row { op, outcome: Outcome::Other(why), revert: Revert::None, edit_ms: 0.0 });
+                        r.rows.push(Row { op, outcome: Outcome::Other(why), revert: Revert::None, edit_ms: 0.0, detail: None });
                         continue;
                     }
                 }
             }
         };
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_op(&mut eng, o, op, table.as_ref(), spot.as_ref(), &mut tick)
+            run_op(&mut eng, o, unedited.as_deref(), op, table.as_ref(), spot.as_ref(), &mut tick)
         }));
-        let (outcome, revert, edit_ms) = res.unwrap_or((Outcome::Violation("패닉".into()), Revert::None, 0.0));
+        let (outcome, revert, edit_ms, detail) = res.unwrap_or((Outcome::Violation("패닉".into()), Revert::None, 0.0, None));
         // 되돌린 뒤 받은 바이트로 돌아오지 않았으면(또는 패닉) 다음 연산은 새로 연 문서에서.
         if !fresh && matches!(revert, Revert::Same | Revert::None) && !matches!(outcome, Outcome::Violation(_)) {
             cur = Some(eng);
         }
-        r.rows.push(Row { op, outcome, revert, edit_ms });
+        r.rows.push(Row { op, outcome, revert, edit_ms, detail });
     }
     let after: [u8; 32] = Sha256::digest(o).into();
     if after != digest {
         let outcome = Outcome::Violation("받은 바이트 바뀜".into());
-        r.rows.push(Row { op: "받은 바이트", outcome, revert: Revert::None, edit_ms: 0.0 });
+        r.rows.push(Row { op: "받은 바이트", outcome, revert: Revert::None, edit_ms: 0.0, detail: None });
     }
     r
 }
@@ -548,7 +597,13 @@ struct Summary {
     same_of_ok: BTreeMap<&'static str, usize>,
     /// 연산 → 명령 시간(ms, 명령을 한 것만).
     edit_ms: BTreeMap<&'static str, Vec<f64>>,
+    /// 받은 것만: 연산 → 되돌리기 갈래 수, R1에서 쓴 단위 수의 분포, 출력 DocInfo가 O와 다른 수.
+    undo_kind: Counts,
+    rewritten: BTreeMap<&'static str, BTreeMap<u32, usize>>,
+    docinfo_changed: BTreeMap<&'static str, usize>,
     violations: Vec<String>,
+    /// 고치지 않고 저장해도 받은 바이트와 다른 문서(순번).
+    unedited_differs: Vec<String>,
     /// 받지 못한 연산인데 되돌린 뒤 저장이 받은 바이트로 돌아오지 않음(찍기만 한다).
     notes: Vec<String>,
 }
@@ -573,6 +628,9 @@ fn tally(sum: &mut Summary, ext: &str, i: usize, r: &DocResult) {
     sum.reopened += r.reopened;
     sum.tables += r.tables;
     sum.tables_open += r.tables_open;
+    if r.unedited_differs {
+        sum.unedited_differs.push(label.clone());
+    }
     for row in &r.rows {
         let k = row.outcome.key();
         *sum.per.entry(row.op).or_default().entry(k.clone()).or_default() += 1;
@@ -580,8 +638,17 @@ fn tally(sum: &mut Summary, ext: &str, i: usize, r: &DocResult) {
         if row.edit_ms > 0.0 {
             sum.edit_ms.entry(row.op).or_default().push(row.edit_ms);
         }
-        // 기계용 줄: 형식, 순번, 연산, 결과, 되돌린 뒤, 명령 시간.
-        eprintln!("ROW\t{ext}\t{i}\t{}\t{k}\t{}\t{:.1}", row.op, row.revert.key(), row.edit_ms);
+        let mut more = String::new();
+        if let Some((kind, rw, di)) = row.detail {
+            *sum.undo_kind.entry(row.op).or_default().entry(kind.into()).or_default() += 1;
+            *sum.rewritten.entry(row.op).or_default().entry(rw).or_default() += 1;
+            if di {
+                *sum.docinfo_changed.entry(row.op).or_default() += 1;
+            }
+            more = format!("\t{kind}\t단위 {rw}\tDocInfo {}", if di { "다름" } else { "같음" });
+        }
+        // 기계용 줄: 형식, 순번, 연산, 결과, 되돌린 뒤, 명령 시간(받은 것은 되돌리기 갈래, R1에서 쓴 단위 수, DocInfo).
+        eprintln!("ROW\t{ext}\t{i}\t{}\t{k}\t{}\t{:.1}{more}", row.op, row.revert.key(), row.edit_ms);
         match (&row.outcome, &row.revert) {
             (Outcome::Violation(w), _) => sum.violations.push(format!("{label} {}: {w}", row.op)),
             (Outcome::Ok, Revert::Same) => *sum.same_of_ok.entry(row.op).or_default() += 1,
@@ -611,6 +678,14 @@ fn print_summary(ext: &str, sum: &Summary, secs: u64) {
             median(t),
             max_of(t)
         );
+        if got > 0 {
+            eprintln!(
+                "    받은 것: 되돌리기 {:?} | R1에서 쓴 단위 수 {:?} | 출력 DocInfo가 O와 다름 {}",
+                sum.undo_kind.get(op),
+                sum.rewritten.get(op),
+                sum.docinfo_changed.get(op).copied().unwrap_or(0)
+            );
+        }
     }
 }
 
@@ -679,9 +754,18 @@ fn gate(ext: &'static str, goal: &[(&str, usize)]) {
     let sum = run_format(Path::new(&dir), ext);
     let mut below = Vec::new();
     for (op, g) in goal {
-        let got = ok_count(&sum, op);
+        // 칸 넣기: 조사는 rhwp만 불러 놓일 자리보다 넓은 표도 받았다. 제품은 그때 모든 칸을 같은 비율로 줄이고 칸이
+        // 너무 좁아지면 `TABLE_TOO_NARROW`로 막는다(계획 Global Constraints, Task 5). 그 거절은 조사 때 받은 문서이므로
+        // 문턱에서는 받음과 함께 센다(따로 찍는다). 다른 편집 거절은 세지 않는다.
+        let narrow = if *op == "칸 넣기" {
+            sum.per.get(op).and_then(|m| m.get("편집 TableTooNarrow").copied()).unwrap_or(0)
+        } else {
+            0
+        };
+        let got = ok_count(&sum, op) + narrow;
         let note = if got < *g { " (문턱 못 미침)" } else { "" };
-        eprintln!("문턱 {ext} {op}: 조사 값 {g} / 잰 값 {got}{note}");
+        let by = if narrow > 0 { format!(" (받음 {} + 계획이 막는 TableTooNarrow {narrow})", got - narrow) } else { String::new() };
+        eprintln!("문턱 {ext} {op}: 조사 값 {g} / 잰 값 {got}{by}{note}");
         if full && got < *g {
             below.push(format!("{ext} {op}: {got} < {g}"));
         }
@@ -698,6 +782,9 @@ fn gate(ext: &'static str, goal: &[(&str, usize)]) {
     if !full {
         eprintln!("문턱: 나눔·쪽 수 한도가 있거나 간격이 1·10이 아니라 받음 수 문턱은 보지 않음");
     }
+    eprintln!("고치지 않고 저장해도 받은 바이트와 다른 문서 {}건 {:?}", sum.unedited_differs.len(), sum.unedited_differs);
+    // 시간을 넘긴 문서는 결과에 들지 않는다(받음 수가 그만큼 준다). 실패로 치지는 않지만 끝에 한 번 더 찍는다.
+    eprintln!("시간 넘김 {}건 {:?}", sum.timeouts.len(), sum.timeouts);
     eprintln!("받지 못한 연산의 되돌린 뒤 저장이 받은 바이트로 돌아오지 않음 {}건", sum.notes.len());
     for n in &sum.notes {
         eprintln!("알림 {n}");
@@ -961,7 +1048,7 @@ fn snapshot_cost(label: &str, o: &[u8]) -> Result<(), String> {
     let cell = {
         let t = model(&e, &table).ok_or("표를 못 찾음")?;
         let c = t.cells.iter().min_by_key(|c| (c.row, c.col)).ok_or("빈 표")?;
-        CellRange { top: c.row, left: c.col, bottom: c.row + c.row_span - 1, right: c.col + c.col_span - 1 }
+        CellRange { top: c.row, left: c.col, bottom: last(c.row, c.row_span), right: last(c.col, c.col_span) }
     };
     let fill = |k: usize| EditCmd::TableFill {
         table: table.clone(),
@@ -1081,3 +1168,4 @@ fn big_table_timing() {
         None => eprintln!("BITGEUL_CORPUS_DIR 없음: 표본 문서(가장 큰 문서·그림 많은 문서)의 사본 크기는 재지 않음"),
     }
 }
+
