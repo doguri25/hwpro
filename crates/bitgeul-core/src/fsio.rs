@@ -485,6 +485,41 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), ErrorCode> {
     })
 }
 
+/// 기록 줄 덧붙이기: 파일 끝에 `line`을 한 줄로 붙이고 fsync한다. 없으면 만든다(유닉스 0600).
+/// 파일 끝이 `\n`이 아니면(쓰다 꺼진 반 줄) `\n`을 먼저 넣어 새 줄이 붙지 않게 하고, `line` 끝에
+/// `\n`이 없으면 붙인다. 쓰기는 한 번의 `write_all`.
+pub fn append_line(path: &Path, line: &[u8]) -> Result<(), ErrorCode> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path).map_err(|_| ErrorCode::WriteFailed)?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err(ErrorCode::WriteFailed);
+    }
+    let len = file.seek(SeekFrom::End(0)).map_err(|_| ErrorCode::WriteFailed)?;
+    let mut buf = Vec::with_capacity(line.len() + 2);
+    if len > 0 {
+        file.seek(SeekFrom::Start(len - 1)).map_err(|_| ErrorCode::WriteFailed)?;
+        let mut last = [0u8; 1];
+        file.read_exact(&mut last).map_err(|_| ErrorCode::WriteFailed)?;
+        if last[0] != b'\n' {
+            buf.push(b'\n');
+        }
+    }
+    buf.extend_from_slice(line);
+    if line.last() != Some(&b'\n') {
+        buf.push(b'\n');
+    }
+    // append 모드라 쓰기는 늘 파일 끝에 붙는다(읽느라 옮긴 자리와 상관없다).
+    file.write_all(&buf).map_err(|_| ErrorCode::WriteFailed)?;
+    sync_file(&file).map_err(|_| ErrorCode::WriteFailed)
+}
+
 /// 보관함이 쓰는 폴더 만들기: 없는 폴더를 모두 만들고 유닉스에서는 0700.
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), ErrorCode> {
     let mut b = std::fs::DirBuilder::new();

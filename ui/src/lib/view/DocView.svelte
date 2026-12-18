@@ -45,6 +45,9 @@
   import { tableTools, pickTableTool } from '../table/tableTools';
   import type { TableGroup } from '../table/tableCmds';
   import { TABLE_TEXT, announceText } from '../table/tableText';
+  import FanStack from '../history/FanStack.svelte';
+  import ChangeMarks from '../history/ChangeMarks.svelte';
+  import type { HistoryFan } from '../history/historyFan.svelte';
   import { lineDrop, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
@@ -62,6 +65,9 @@
     toolSuspended = false,
     onopenbar,
     ontablelist,
+    historyCount = 0,
+    fan = null,
+    onfanopen,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -88,6 +94,12 @@
     onopenbar?: (text: string) => void;
     /** Alt+Insert·Alt+Delete: 입력 막대를 명령 방식으로 열고 표 넣기·지우기 목록만 보인다. */
     ontablelist?: (group: TableGroup) => void;
+    /** 이 문서의 지난 모습 수(M3g). 0보다 크면 지금 쪽 뒤에 겹친 종이(최대 3장)를 그린다. */
+    historyCount?: number;
+    /** 이 탭의 기록 부채 상태. 펼쳐져 있으면 겹친 종이 대신, 고른 모습과 다른 곳을 쪽 왼쪽 바깥 빛 띠로 그린다. */
+    fan?: HistoryFan | null;
+    /** 겹친 종이 가장자리를 누르거나 끌었다(펼치기는 위쪽이 한다). */
+    onfanopen?: () => void;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -115,6 +127,23 @@
   /** 덧그림·누르기가 쓰는 쪽 자리(스크롤 내용 좌표). */
   const places = $derived<PagePlace[]>(placesFrom(layout.slots, zoom));
   const curNumber = $derived((pages[curIndex]?.index === curIndex ? pages[curIndex] : pages.find((p) => p.index === curIndex))?.pageNumber ?? curIndex + 1);
+
+  // ---- 기록 부채(M3g) ----
+  /** 겹친 종이를 놓을 지금 쪽 상자. 부채가 펼쳐져 있거나 지난 모습이 없으면 null. */
+  const stackPlace = $derived(historyCount > 0 && !fan?.open ? (places.find((p) => p.page === curIndex) ?? null) : null);
+  /** 겹친 종이가 쪽 밖으로 삐져나오는 여유(쪽 폭 비율). 이 밖은 잘라 스크롤 폭을 늘리지 않는다. */
+  const STACK_ROOM = 0.25;
+  /** 바뀐 곳 빛 띠: 펼친 부채에서 고른 모습의 견주기 답이 지금 수정 번호와 같을 때만. 보이는 쪽 것만. */
+  const markDiff = $derived.by(() => {
+    const d = fan?.open ? fan.diff : null;
+    if (!d || fan?.selected !== d.version) return null;
+    // 지금 수정 번호: 편집 세션이 아는 것과 탭 상태가 아는 것 가운데 새것(편집 세션은 첫 편집 전까지 0이다).
+    const st = tab.status;
+    const now = Math.max(editor?.revision ?? -1, st.state === 'ready' ? st.revision : -1);
+    if (now >= 0 && d.revision !== now) return null;
+    return d;
+  });
+  const visiblePlaces = $derived(positions.map((pos) => places[pos]).filter((p) => p !== undefined));
 
   // 문서 글꼴을 쪽 그림이 오기 전에 읽기 시작한다(종이가 뜨는 때. 이미 읽혔으면 아무 일도 없다).
   preloadDocFonts();
@@ -634,6 +663,21 @@
   aria-label="문서 쪽 보기"
 >
   <div class="canvas" style:width="{layout.totalWidth}px" style:height="{layout.totalHeight}px">
+    {#if stackPlace && stackPlace.width && stackPlace.height}
+      {@const room = stackPlace.width * STACK_ROOM}
+      <!-- 지금 쪽 뒤의 겹친 종이(쪽보다 먼저 두어 쪽 뒤에 그려진다). 바깥 상자는 삐져나온 만큼만 보이게 자른다. -->
+      <div
+        class="fan-clip"
+        style:left="{stackPlace.left}px"
+        style:top="{stackPlace.top - room}px"
+        style:width="{Math.max(0, Math.min(stackPlace.width + room, layout.totalWidth - stackPlace.left))}px"
+        style:height="{stackPlace.height + room * 2}px"
+      >
+        <div class="fan-page" style:top="{room}px" style:width="{stackPlace.width}px" style:height="{stackPlace.height}px">
+          <FanStack count={historyCount} onopen={() => onfanopen?.()} />
+        </div>
+      </div>
+    {/if}
     {#each positions as pos (layout.slots[pos].index)}
       {@const slot = layout.slots[pos]}
       <PageSlot
@@ -647,6 +691,9 @@
     {/each}
     {#if find}
       <FindOverlay {places} session={find} />
+    {/if}
+    {#if markDiff}
+      <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} />
     {/if}
     {#if editor}
       <Overlay
@@ -740,4 +787,6 @@
     scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
   }
   .canvas { position: relative; }
+  .fan-clip { position: absolute; overflow: clip; pointer-events: none; }
+  .fan-page { position: absolute; left: 0; }
 </style>

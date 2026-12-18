@@ -16,7 +16,7 @@ pub fn archive_id(orig_sha256: &[u8; 32]) -> ArchiveId {
     hex(&orig_sha256[..16])
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -25,7 +25,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// 번호가 경로 조각으로 안전한지(32자 16진). 아니면 보관함 밖으로 나갈 수 있다.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
