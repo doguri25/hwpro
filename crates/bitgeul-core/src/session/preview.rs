@@ -1,8 +1,9 @@
 //! 지난 모습 미리 보기(M3g). 관리자마다 스레드 하나("history-preview")가 지난 모습 바이트를 읽기 전용
-//! `DocEngine`으로 열어 쪽 SVG를 그린다(견주기의 문단 글은 T6).
+//! `DocEngine`으로 열어 쪽 SVG와 견주기의 문단 글(T6)을 낸다.
 //!
 //! - 문서 편집 세션과 따로다: 문서의 엔진·수정 번호·저장 상태·내보내기 일정을 건드리지 않는다.
-//! - 캐시는 엔진 **하나**(마지막에 연 열쇠). 다른 열쇠가 오면 옛 엔진을 먼저 버리고 연다.
+//! - 캐시는 엔진 **하나**(마지막에 연 열쇠). 다른 열쇠가 오면 옛 엔진을 먼저 버리고 연다. 문단 글은 부른 쪽에
+//!   마지막 열쇠 하나만 둔다(같은 모습을 다시 견주면 스레드에 묻지도, 바이트를 읽지도 않는다).
 //! - 지난 모습 바이트는 디스크에서 읽은 믿지 않는 입력이다. 열기·그리기는 `catch_unwind`로 가두고, 패닉·열기
 //!   실패는 그 열쇠를 "못 엶"으로 기억해 같은 것을 되풀이해 열지 않는다(`HISTORY_UNREADABLE`).
 //! - 열기는 문서 열기와 같은 `OpenGate` 자리를 받아 한다. 부른 쪽은 `PREVIEW_WAIT`까지 기다리고 넘으면
@@ -93,13 +94,15 @@ pub(crate) struct Preview {
     shared: Arc<Shared>,
     /// 스레드로 가는 길. 처음 쓸 때·스레드가 죽었을 때 띄운다. 놓으면 스레드가 끝난다.
     jobs: Mutex<Option<Sender<Job>>>,
+    /// 마지막 열쇠의 견주는 문단 글(`history::diff::past_rows`).
+    texts: Mutex<Option<(PreviewKey, Arc<Vec<String>>)>>,
 }
 
 impl Preview {
     /// 미리 보기를 만든다. 스레드는 처음 요청 때 띄운다. 열기 고리(시험용)는 문서 열기와 같은 것을
     /// `history:v{n}` 이름으로 부른다.
     pub fn start(gate: OpenGate, hook: Option<OpenHook>) -> Preview {
-        Preview { gate, hook, shared: Arc::new(Shared::default()), jobs: Mutex::new(None) }
+        Preview { gate, hook, shared: Arc::new(Shared::default()), jobs: Mutex::new(None), texts: Mutex::new(None) }
     }
 
     fn lock_jobs(&self) -> MutexGuard<'_, Option<Sender<Job>>> {
@@ -212,8 +215,34 @@ impl Preview {
         })
     }
 
-    /// 그 문서 것이면 엔진을 내린다(탭 닫기·`history_close`·되돌리기).
+    /// 그 모습의 견주는 줄(구역 경계 줄 포함, `history::diff::past_rows`). 마지막 열쇠 하나는 부른 쪽에 둔다.
+    pub fn para_texts(
+        &self,
+        key: PreviewKey,
+        bytes: impl FnOnce() -> Result<Vec<u8>, ErrorCode>,
+    ) -> Result<Arc<Vec<String>>, ErrorCode> {
+        if let Some((k, texts)) = self.lock_texts().as_ref() {
+            if *k == key {
+                return Ok(texts.clone());
+            }
+        }
+        let texts = self.run(key.clone(), bytes, |e| Ok(Arc::new(crate::history::diff::past_rows(e))))?;
+        *self.lock_texts() = Some((key, texts.clone()));
+        Ok(texts)
+    }
+
+    fn lock_texts(&self) -> MutexGuard<'_, Option<(PreviewKey, Arc<Vec<String>>)>> {
+        self.texts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 그 문서 것이면 엔진과 문단 글을 내린다(탭 닫기·`history_close`·되돌리기).
     pub fn drop_doc(&self, doc_id: &str) {
+        {
+            let mut texts = self.lock_texts();
+            if texts.as_ref().is_some_and(|(k, _)| k.doc_id == doc_id) {
+                *texts = None;
+            }
+        }
         let jobs = self.lock_jobs();
         if let Some(tx) = jobs.as_ref() {
             let _ = tx.send(Job::DropDoc(doc_id.to_string()));
@@ -222,6 +251,7 @@ impl Preview {
 
     /// 스레드를 멈추게 한다(관리자 `Drop`). 기다리지 않는다: 하던 열기를 끝내고 엔진을 버린 뒤 끝난다.
     pub fn stop(&self) {
+        self.lock_texts().take();
         self.lock_jobs().take();
     }
 

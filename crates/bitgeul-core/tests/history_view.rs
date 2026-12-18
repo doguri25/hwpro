@@ -1,4 +1,4 @@
-//! M3g T5: 미리 보기 스레드와 지난 모습 목록·쪽 그림.
+//! M3g T5: 미리 보기 스레드와 지난 모습 목록·쪽 그림. T6: 견주기(`history_diff`).
 //! `cargo test -p bitgeul-core --all-features --test history_view`
 //!
 //! 시간은 `ManualClock`으로만 돌린다(`tests/history_save.rs`와 같은 도우미 모양). 파일은 시험마다 만든 임시 폴더에만 쓴다.
@@ -16,8 +16,8 @@ use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::history::doc_guard;
 use bitgeul_core::history::store::{Appended, HistoryStore, LineKind, VersionLine};
 use bitgeul_core::protocol::{
-    DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, HistoryList, HistorySource, HistorySvg, SaveState,
-    TextPos,
+    CellStep, CharProps, DiffKind, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, HistoryDiff, HistoryList,
+    HistorySource, HistorySvg, SaveState, TextPos,
 };
 use bitgeul_core::session::{DocManager, OpenHook};
 use bitgeul_core::testkit::hwp_fixture;
@@ -542,5 +542,215 @@ fn commands_round_trip() {
     let e = dispatch(&core, "history_page_svg", json!({ "docId": doc, "version": 1, "page": 99 })).unwrap_err();
     assert_eq!(e.code, ErrorCode::PageOutOfRange);
     let e = dispatch(&core, "history_list", json!({ "docId": "d999" })).unwrap_err();
+    assert_eq!(e.code, ErrorCode::UnknownDoc);
+}
+
+// ---------- 견주기 (T6) ----------
+
+fn status_revision(m: &DocManager, id: &str) -> u64 {
+    doc_state(m, id).0
+}
+
+#[test]
+fn diff_counts_and_marks_point_at_now() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "하나");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved); // 모습 1
+    // 둘째 문단 고침, 넷째 자리에 문단 더함(문단 3 처음에서 나누고 새 문단에 글).
+    t.insert(&id, 1, 0, "고침");
+    t.m.edit(&id, vec![EditCmd::SplitParagraph { at: pos(3, 0) }]).unwrap();
+    t.insert(&id, 3, 0, "새 문단");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved); // 모습 2
+
+    let d = t.m.history_diff(&id, 1).unwrap();
+    assert_eq!((d.doc_id.as_str(), d.version), (id.as_str(), 1));
+    assert!(!d.too_many);
+    assert_eq!((d.added, d.changed, d.removed), (1, 1, 0), "{d:?}");
+    assert_eq!(d.revision, status_revision(&t.m, &id), "견준 때 지금 수정 번호");
+    assert_eq!(d.marks.len(), 2, "{d:?}");
+    let m0 = &d.marks[0];
+    assert_eq!(m0.kind, DiffKind::Changed);
+    assert_eq!(m0.at, pos(1, 0));
+    assert_eq!(m0.page, 0);
+    assert!(m0.y > 0.0 && m0.height > 0.0, "{m0:?}");
+    let m1 = &d.marks[1];
+    assert_eq!(m1.kind, DiffKind::Added);
+    assert_eq!(m1.at, pos(3, 0));
+    assert_eq!(m1.page, 0);
+    assert!(m1.y > m0.y && m1.height > 0.0, "문서 차례: {m1:?}");
+    // 지금 문서의 자리와 같다.
+    let r = t.m.caret(&id, pos(1, 0)).unwrap().unwrap();
+    assert_eq!((m0.page, m0.y), (r.page, r.y));
+
+    // 같은 모습을 다시 견주면 열지도 읽지도 않는다(문단 글 캐시).
+    let opens = t.m.preview_opens_for_test();
+    assert_eq!(t.m.history_diff(&id, 1).unwrap(), d);
+    assert_eq!(t.m.preview_opens_for_test(), opens);
+}
+
+#[test]
+fn removed_mark_points_at_next_para_with_no_height() {
+    let t = env();
+    let (id, _) = t.saved(&["하나"]);
+    // 문단 5를 지운다(문단 4 끝 ~ 문단 5 끝을 지워 잇는다). 글은 "빛글 시험 1-5"·"빛글 시험 1-6"(9글자).
+    t.m.edit(&id, vec![EditCmd::DeleteRange { from: pos(4, 9), to: pos(5, 9) }]).unwrap();
+    let d = t.m.history_diff(&id, 1).unwrap();
+    assert_eq!((d.added, d.changed, d.removed), (0, 0, 1), "{d:?}");
+    assert_eq!(d.marks.len(), 1);
+    let m = &d.marks[0];
+    assert_eq!(m.kind, DiffKind::Removed);
+    assert_eq!(m.at, pos(5, 0), "바로 뒤 지금 문단의 처음");
+    assert_eq!(m.height, 0.0);
+    assert!(m.y > 0.0);
+}
+
+#[test]
+fn neighbouring_changes_fold_into_one_band() {
+    let t = env();
+    let (id, _) = t.saved(&["하나"]);
+    for p in 2..5 {
+        t.insert(&id, p, 0, "고침");
+    }
+    let d = t.m.history_diff(&id, 1).unwrap();
+    assert_eq!((d.added, d.changed, d.removed), (0, 3, 0), "수는 문단 수로");
+    assert_eq!(d.marks.len(), 1, "이웃한 같은 종류는 한 띠: {d:?}");
+    let first = t.m.caret(&id, pos(2, 0)).unwrap().unwrap();
+    let last = t.m.caret(&id, pos(4, 0)).unwrap().unwrap();
+    assert_eq!(d.marks[0].at, pos(2, 0));
+    assert!(d.marks[0].height >= last.y + last.height - first.y - 0.5, "{:?}", d.marks[0]);
+}
+
+#[test]
+fn diff_with_current_version_is_same() {
+    let t = env();
+    let (id, _) = t.saved(&["하나", "둘"]);
+    let top = t.m.history_list(&id).unwrap().entries[0].version;
+    let before = doc_state(&t.m, &id);
+    let exports = t.m.exports_requested_for_test();
+    let d = t.m.history_diff(&id, top).unwrap();
+    assert_eq!((d.added, d.changed, d.removed, d.too_many), (0, 0, 0, false), "{d:?}");
+    assert!(d.marks.is_empty());
+    assert_eq!(d.version, top);
+    // 받은 원본과 견주면 첫 문단이 바뀜.
+    let d0 = t.m.history_diff(&id, 0).unwrap();
+    assert_eq!((d0.added, d0.changed, d0.removed), (0, 1, 0), "{d0:?}");
+    assert_eq!(d0.marks[0].at, pos(0, 0));
+    // 견주기는 읽기만 한다.
+    assert_eq!(doc_state(&t.m, &id), before, "수정 번호·저장 상태 그대로");
+    assert_eq!(t.m.exports_requested_for_test(), exports, "내보내기 일정 그대로");
+    assert!(t.m.undo(&id).unwrap().is_some(), "되돌리기 기록 그대로");
+}
+
+#[test]
+fn cell_edit_marks_table_paragraph() {
+    let t = env();
+    let path = t.dir.path().join("t.hwp");
+    std::fs::write(&path, bitgeul_core::testkit::long_table_fixture(false)).unwrap();
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "앞");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let in_cell = TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: 3, para: 0 }] };
+    t.m.edit(&id, vec![EditCmd::InsertText { at: in_cell, text: "칸고침".into() }]).unwrap();
+    let d = t.m.history_diff(&id, 1).unwrap();
+    assert_eq!((d.added, d.changed, d.removed), (0, 1, 0), "{d:?}");
+    assert_eq!(d.marks.len(), 1);
+    assert_eq!(d.marks[0].kind, DiffKind::Changed);
+    assert_eq!(d.marks[0].at, pos(1, 0), "표가 든 문단(cell [])");
+}
+
+#[test]
+fn format_only_change_is_not_detected() {
+    let t = env();
+    let (id, _) = t.saved(&["하나"]);
+    let r0 = status_revision(&t.m, &id);
+    let props = CharProps { bold: Some(true), ..Default::default() };
+    t.m.edit(&id, vec![EditCmd::FormatChars { start: pos(0, 0), end: pos(0, 2), props }]).unwrap();
+    assert!(status_revision(&t.m, &id) > r0, "모양은 바뀌었다");
+    let d = t.m.history_diff(&id, 1).unwrap();
+    // 알려진 한계: 문단 글 기준이라 모양만 바뀐 문단은 잡지 못한다.
+    assert_eq!((d.added, d.changed, d.removed), (0, 0, 0), "{d:?}");
+    assert!(d.marks.is_empty());
+}
+
+#[test]
+fn diff_of_unreadable_version() {
+    let t = env();
+    let (id, _) = t.saved(&["하나"]);
+    let aid = id_of(original());
+    // 해시는 맞지만 rhwp가 못 여는 바이트.
+    let cut = original()[..original().len() / 3].to_vec();
+    let n = t.append_raw(&aid, &cut);
+    assert_eq!(err(t.m.history_diff(&id, n)), ErrorCode::HistoryUnreadable);
+    // 묶음이 없는 모습.
+    let mut b = original().to_vec();
+    b.extend_from_slice("꼬리".as_bytes());
+    let k = t.append_raw(&aid, &b);
+    std::fs::remove_file(t.history_dir(&aid).join("packs").join(format!("{k}.pack"))).unwrap();
+    assert_eq!(err(t.m.history_diff(&id, k)), ErrorCode::HistoryUnreadable);
+    // 없는 모습·없는 문서·새 문서.
+    assert_eq!(err(t.m.history_diff(&id, 99)), ErrorCode::BadArgs);
+    assert_eq!(err(t.m.history_diff("d999", 1)), ErrorCode::UnknownDoc);
+    let s = t.m.new_doc(DocFormat::Hwp).unwrap();
+    ready(&t.m, &s.doc_id);
+    assert_eq!(err(t.m.history_diff(&s.doc_id, 0)), ErrorCode::BadArgs);
+    // 문서는 그대로 쓴다.
+    assert!(t.m.history_diff(&id, 1).is_ok());
+    t.insert(&id, 0, 0, "셋");
+}
+
+#[test]
+fn big_doc_diff_is_bounded() {
+    let t = env();
+    // 지금 문서: 250쪽(문단 2500). 지난 모습: 4쪽(문단 40) — 거의 모든 문단이 다르다.
+    let big = hwp_fixture(250);
+    let path = t.dir.path().join("big.hwp");
+    std::fs::write(&path, &big).unwrap();
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "하나");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let n = t.append_raw(&id_of(&big), original());
+    // 지난 모습 열기(조판)는 미리 보기의 일이라 먼저 열어 둔다.
+    t.m.history_page_svg(&id, n, 0).unwrap();
+    let started = Instant::now();
+    let d = t.m.history_diff(&id, n).unwrap();
+    let took = started.elapsed();
+    assert!(d.too_many, "{:?}", (d.added, d.changed, d.removed));
+    assert_eq!((d.added, d.changed, d.removed), (0, 0, 0));
+    assert!(d.marks.is_empty());
+    assert!(took < Duration::from_secs(2), "견주기 {took:?}");
+    // 받은 원본(큰 문서)과는 한 문단만 다르다.
+    let started = Instant::now();
+    let d0 = t.m.history_diff(&id, 0).unwrap();
+    assert!(!d0.too_many);
+    assert_eq!((d0.added, d0.changed, d0.removed), (0, 1, 0));
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+#[test]
+fn diff_command_round_trip() {
+    let t = env();
+    let (_, path) = t.saved(&["하나"]);
+    let core = Core { docs: DocManager::with_config(Arc::new(config(t.data.path(), &t.clock))), fixture_root: None };
+    let s = core.docs.open_path(&path);
+    ready(&core.docs, &s.doc_id);
+    let doc = s.doc_id;
+    let v = dispatch(&core, "history_diff", json!({ "docId": doc, "version": 0 })).unwrap();
+    let d: HistoryDiff = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!((d.version, d.changed), (0, 1));
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["added", "changed", "docId", "marks", "removed", "revision", "tooMany", "version"]);
+    let mut mk: Vec<&str> = v["marks"][0].as_object().unwrap().keys().map(String::as_str).collect();
+    mk.sort_unstable();
+    assert_eq!(mk, vec!["at", "height", "kind", "page", "y"]);
+    assert_eq!(v["marks"][0]["kind"], json!("changed"));
+    for args in [json!({ "docId": doc }), json!({ "docId": doc, "version": -1 }), json!({ "version": 1 })] {
+        assert_eq!(dispatch(&core, "history_diff", args).unwrap_err().code, ErrorCode::BadArgs);
+    }
+    let e = dispatch(&core, "history_diff", json!({ "docId": doc, "version": 7 })).unwrap_err();
+    assert_eq!(e.code, ErrorCode::BadArgs);
+    let e = dispatch(&core, "history_diff", json!({ "docId": "d999", "version": 1 })).unwrap_err();
     assert_eq!(e.code, ErrorCode::UnknownDoc);
 }

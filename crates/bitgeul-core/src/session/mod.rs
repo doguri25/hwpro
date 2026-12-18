@@ -30,7 +30,7 @@ use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryEntry, HistoryList,
+    DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
     HistorySvg, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, SaveState, Selection, TextPos,
 };
 use preview::{Preview, PreviewKey};
@@ -761,6 +761,28 @@ impl DocManager {
         };
         let (svg, page_count) = self.preview.page_svg(key, bytes, page)?;
         Ok(HistorySvg { doc_id: id.to_string(), version, page, page_count, svg })
+    }
+
+    /// 지난 모습 `version`과 지금 문서를 문단 글로 견준다. 지난 모습의 글은 미리 보기 스레드가, 지금 글과 자리는
+    /// 문서 작업 스레드가 낸다. 문서의 수정 번호·저장 상태·되돌리기 기록은 그대로다. 한도(`DIFF_TIME_MS`·
+    /// `DIFF_MAX_D`)를 넘으면 `too_many`(수 0, 빈 `marks`). 오류는 `history_page_svg`와 같다(쪽 넘침만 없다).
+    pub fn history_diff(&self, id: &str, version: u32) -> Result<HistoryDiff, ErrorCode> {
+        let HistoryTarget { info, kept, .. } = self.history_target(id)?;
+        let Some(info) = info else { return Err(ErrorCode::BadArgs) };
+        if version == 0 && !kept {
+            return Err(ErrorCode::BadArgs);
+        }
+        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version };
+        let aid = info.id;
+        let store = &self.ctx.history;
+        let bytes = move || {
+            let _g = crate::history::doc_guard(&aid);
+            store.read(&aid, version)
+        };
+        let past = self.preview.para_texts(key, bytes)?;
+        let mut diff = self.call(id, None, |reply| Job::HistoryDiff { past, reply })?;
+        diff.version = version;
+        Ok(diff)
     }
 
     /// 부채를 접었다: 그 문서의 미리 보기 엔진을 내린다. 없는 문서도 할 일이 없을 뿐이다.
