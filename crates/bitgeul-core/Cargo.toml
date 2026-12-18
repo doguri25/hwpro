@@ -293,6 +293,10 @@ required-features = ["testkit"]
 [[test]]
 name = "secret_cmds"
 
+[[test]]
+name = "print"
+required-features = ["testkit"]
+
 [[example]]
 name = "history_perf"
 required-features = ["testkit"]

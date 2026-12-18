@@ -12,6 +12,7 @@ pub mod history;
 pub mod markdown;
 pub mod pages_range;
 pub mod preserve;
+pub mod print;
 pub mod protocol;
 pub mod runner;
 pub mod secret;
