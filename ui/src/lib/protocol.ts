@@ -2,7 +2,7 @@
 // Rust 쪽과 한 글자도 다르지 않게 유지한다.
 
 export type DocId = string;
-export type DocFormat = 'hwp' | 'hwpx' | 'hwp3' | 'hml' | 'md';
+export type DocFormat = 'hwp' | 'hwpx' | 'hwp3' | 'hml' | 'md' | 'odt';
 export type OpenStage = 'queued' | 'reading' | 'layout';
 // 오류 코드 목록이 곧 타입이다(목록 하나만 고치면 된다). 핵심부 `ErrorCode::ALL`과 같은 순서이고,
 // `error_codes.json` 계약 시험이 두 목록이 정확히 같은지 확인한다.
@@ -251,7 +251,7 @@ export interface Backend {
 // 관대(lenient): 필요한 필드만 본다. 실행 중 화면(`backend.ts`)이 핵심부 오류를 알아볼 때 쓰는
 // `isCmdError`뿐이다. 핵심부가 오류 객체에 필드를 더해도 화면이 오류를 "내부 오류"로 잘못 읽지 않게 한다.
 
-const FORMATS: readonly string[] = ['hwp', 'hwpx', 'hwp3', 'hml', 'md'];
+const FORMATS: readonly string[] = ['hwp', 'hwpx', 'hwp3', 'hml', 'md', 'odt'];
 const STAGES: readonly string[] = ['queued', 'reading', 'layout'];
 const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
