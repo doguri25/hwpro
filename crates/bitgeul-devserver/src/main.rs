@@ -4,7 +4,7 @@
 //! - `Host` 머리가 `127.0.0.1:<포트>`나 `localhost:<포트>`가 아니면 403(DNS 되묶기 방어).
 //! - `Origin`이 있으면 localhost·127.0.0.1만 받는다. 다른 출처는 CORS 머리 없이 403(요청도 실행하지 않는다).
 //! - `doc_open_path`는 `BITGEUL_FIXTURE_DIR`(없으면 `target/fixtures`에 시험 문서를 만들어 쓴다) 안의 파일만 연다.
-//! - 요청마다 스레드를 쓰고, 핵심부 상태(`Core`)는 `Arc`로 나눈다.
+//! - 연결마다 스레드를 쓰고(`http.rs`), 핵심부 상태(`Core`)는 `Arc`로 나눈다. 연결끼리의 요청은 나란히 처리된다.
 //! - 디버그 빌드 전용 시험 훅: `BITGEUL_TEST_OPEN_DELAY_MS=<ms>`가 있으면 이름이 `slow-`로 시작하는 문서만
 //!   열기 직전에 그만큼 기다린다(브라우저 길 시험의 "느린 문서 열기·취소"용). 릴리스 빌드에는 들어가지 않는다.
 //! - 저장(T9): 보관함 데이터 폴더는 `BITGEUL_DATA_DIR`(없으면 `<임시 폴더>/bitgeul-dev-data-<pid>`).
@@ -14,7 +14,9 @@
 //!   디버그 빌드에서 `BITGEUL_SAVE_QUIET_MS=<ms>`가 있으면 자동 저장의 조용한 시간을 그 값으로(e2e는 200).
 //!   `dev_*` 명령은 픽스처 폴더의 `work/`·`mail-tmp/` 아래만 쓴다.
 
-use std::io::Read;
+mod http;
+
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -22,7 +24,6 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
 use serde_json::Value;
-use tiny_http::{Header, Request, Response, Server};
 
 /// 요청 본문 상한(32MiB). 명령 인자는 작지만 그림 올리기(`pic_put`)는 base64로 20MB 그림(약 27MB)을 싣는다.
 const MAX_BODY: u64 = 32 * 1024 * 1024;
@@ -60,7 +61,7 @@ pub fn origin_allowed(origin: &str) -> bool {
     }
 }
 
-/// 요청에서 라우팅에 필요한 것만 뽑은 모양(시험하기 쉽게 tiny_http와 떼어 둔다).
+/// 요청에서 라우팅에 필요한 것만 뽑은 모양(시험하기 쉽게 HTTP 받기 고리와 떼어 둔다).
 pub struct Req<'a> {
     pub method: &'a str,
     pub url: &'a str,
@@ -110,39 +111,24 @@ pub fn route(core: &Core, port: u16, req: &Req) -> Reply {
     Reply { status, body, allow_origin }
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
-}
-
-fn handle(core: &Core, port: u16, mut req: Request) {
-    let find = |req: &Request, name: &'static str| {
-        req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
-    };
-    let host = find(&req, "Host");
-    let origin = find(&req, "Origin");
-    let method = req.method().as_str().to_string();
-    let url = req.url().to_string();
-    let mut raw = String::new();
-    // 본문은 상한까지만 읽는다. UTF-8이 아니면 읽기가 실패해 빈 본문이 된다(인자 오류로 이어진다).
-    if req.as_reader().take(MAX_BODY).read_to_string(&mut raw).is_err() {
-        raw = "\u{0}".into();
-    }
+fn handle(core: &Core, port: u16, req: &http::Request) -> http::Response {
+    // 본문이 상한을 넘거나 UTF-8이 아니면 깨진 본문으로 넘긴다(인자 오류로 이어진다).
+    let raw = if req.body_too_large { "\u{0}" } else { std::str::from_utf8(&req.body).unwrap_or("\u{0}") };
     let reply = route(
         core,
         port,
-        &Req { method: &method, url: &url, host: host.as_deref(), origin: origin.as_deref(), body: &raw },
+        &Req { method: &req.method, url: &req.target, host: req.header("Host"), origin: req.header("Origin"), body: raw },
     );
-    let mut resp = Response::from_string(reply.body)
-        .with_status_code(reply.status)
-        .with_header(header("Content-Type", "application/json; charset=utf-8"));
+    let mut resp = http::Response::new(reply.status, reply.body)
+        .with_header("Content-Type", "application/json; charset=utf-8");
     if let Some(o) = reply.allow_origin {
         resp = resp
-            .with_header(header("Access-Control-Allow-Origin", &o))
-            .with_header(header("Access-Control-Allow-Methods", "POST, OPTIONS"))
-            .with_header(header("Access-Control-Allow-Headers", "Content-Type"))
-            .with_header(header("Vary", "Origin"));
+            .with_header("Access-Control-Allow-Origin", &o)
+            .with_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            .with_header("Access-Control-Allow-Headers", "Content-Type")
+            .with_header("Vary", "Origin");
     }
-    let _ = req.respond(resp);
+    resp
 }
 
 /// 시험 문서 폴더. 환경 변수가 있으면 그것, 없으면 작업 공간의 `target/fixtures`에 만들어 쓴다.
@@ -239,14 +225,11 @@ fn main() {
     let port: u16 =
         std::env::var("BITGEUL_DEV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8787);
     let addr = format!("127.0.0.1:{port}");
-    let server = Server::http(&addr).expect("포트를 열 수 없습니다");
+    let listener = TcpListener::bind(&addr).expect("포트를 열 수 없습니다");
     let dir = fixture_dir();
     let core = Arc::new(make_core(dir.clone()));
     println!("bitgeul-devserver: http://{addr} (문서 폴더: {})", dir.display());
-    for req in server.incoming_requests() {
-        let core = core.clone();
-        std::thread::spawn(move || handle(&core, port, req));
-    }
+    http::serve(listener, http::Limits::new(MAX_BODY), move |req| handle(&core, port, req));
 }
 
 #[cfg(test)]
