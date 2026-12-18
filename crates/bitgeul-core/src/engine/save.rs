@@ -6,7 +6,10 @@
 //! hwp 내보내기(R1)는 기준보다 뒤에 덧붙은 꼬리 모양 가운데 쓰이지 않는 것을 잠시 뗀 문서로 한다(M3d,
 //! `preserve::shape_use::TrimGuard`). 내보낸 뒤 도로 붙이므로 살아 있는 모형·되돌리기 기록은 그대로다.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+
+use rhwp::DocumentCore;
 
 use super::error::EngineError;
 use super::journal::EditJournal;
@@ -65,8 +68,9 @@ impl DocEngine {
             }
         };
         let r1 = {
-            // 꼬리를 뗀 동안만 내보낸다(놓을 때 되붙는다, 실패해도).
-            let doc = TrimGuard::new(&mut self.core, base.o_counts.as_ref());
+            // hwp는 rhwp 줄 배치 표지도(`TagsHidden`), 꼬리도 내보내는 동안만 뗀다(놓을 때 되붙는다, 실패해도).
+            let mut hidden = TagsHidden::new(&mut self.core, self.format == DocFormat::Hwp);
+            let doc = TrimGuard::new(&mut hidden, base.o_counts.as_ref());
             match self.format {
                 DocFormat::Hwpx => doc.export_hwpx_native(),
                 _ => doc.export_hwp_native(),
@@ -83,5 +87,69 @@ impl DocEngine {
             shapes: format_expect(&self.core),
             format: self.format,
         })
+    }
+}
+
+/// rhwp 줄 배치 표지 스트림 이름(rhwp `model/line_seg_tags.rs`의 `HWP_STREAM`).
+const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
+
+/// 내보내는 동안 모형의 추가 스트림에서 rhwp 줄 배치 표지를 떼어 두는 보호자. 놓을 때 제자리에 되붙인다(실패·패닉에도).
+/// 표지가 없으면(한/글이 쓴 문서) 아무것도 하지 않는다.
+///
+/// 까닭: rhwp는 원본 구역 바이트(raw)가 남아 있고 이 표지가 그 바이트를 인증하는 구역을 "rhwp가 줄 캐시를 가진
+/// 구역"으로 보고(`owns_section_line_cache`), 내보낼 때 그 구역 표 칸 줄 배치를 지금 글자 크기로 다시 재서 raw 대신
+/// 모형으로 다시 쓴다(rhwp `export_hwp_native`의 `managed_line_cache_updates`). R0'(`base::capture_r0`)는 raw를 뗀
+/// 채로 내보내 이 갱신을 타지 않으므로, 손대지 않은 구역(또는 되돌리기로 raw가 되살아난 구역)에서 R0'와 R1의 칸 줄
+/// 배치가 달라지고 병합이 R1 줄 배치를 이식해 받은 바이트와 달라졌다. 표지를 뗀 동안에는 그런 구역이 raw 그대로 나가
+/// O와 같고(병합이 건너뜀), 고친 구역(raw 없음)은 원래도 이 갱신을 타지 않으므로 R1이 그대로다.
+/// 표지가 없으면 `document_mut`도 부르지 않는다(미뤄 둔 칸 줄 자리를 정리하는 부수 효과가 있어, 한/글이 쓴 문서의
+/// 지금 저장 결과를 바이트 하나 바꾸지 않으려고).
+struct TagsHidden<'a> {
+    core: &'a mut DocumentCore,
+    /// (원래 자리, 스트림).
+    tags: Vec<(usize, (String, Vec<u8>))>,
+}
+
+impl<'a> TagsHidden<'a> {
+    fn new(core: &'a mut DocumentCore, hide: bool) -> TagsHidden<'a> {
+        let mut tags = Vec::new();
+        if hide && core.document().extra_streams.iter().any(|(n, _)| n == LINE_SEG_TAGS) {
+            let streams = &mut core.document_mut().extra_streams;
+            let mut i = 0;
+            while i < streams.len() {
+                if streams[i].0 == LINE_SEG_TAGS {
+                    tags.push((i + tags.len(), streams.remove(i)));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        TagsHidden { core, tags }
+    }
+}
+
+impl Deref for TagsHidden<'_> {
+    type Target = DocumentCore;
+
+    fn deref(&self) -> &DocumentCore {
+        self.core
+    }
+}
+
+impl DerefMut for TagsHidden<'_> {
+    fn deref_mut(&mut self) -> &mut DocumentCore {
+        self.core
+    }
+}
+
+impl Drop for TagsHidden<'_> {
+    fn drop(&mut self) {
+        if self.tags.is_empty() {
+            return;
+        }
+        let streams = &mut self.core.document_mut().extra_streams;
+        for (at, s) in self.tags.drain(..) {
+            streams.insert(at.min(streams.len()), s);
+        }
     }
 }
