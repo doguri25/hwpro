@@ -1027,3 +1027,40 @@ it('글과 단추 하나, 단추를 누르면 onaction 뒤 사라진다, role=st
 - `HistoryFanView`가 내보내는 메서드: `handleKey(e): boolean`, `focusSheet()`. 닫은 뒤 초점은 부른 쪽이 돌린다. 창 크기로 `fan.visible`을 스스로 정한다.
 - 빈 목록일 때 `닫기` 단추 하나를 둔다. Tab 돌기는 컴포넌트 안에서 직접 한다(돌아가기 → 닫기 → 종이).
 - `DocView`의 빛 띠는 `max(editor.revision, tab.status.revision)`이 견준 때의 수정 번호와 같을 때만 그린다.
+
+## T3이 정한 것 (저장 길에 잇기)
+
+- 출처 차례는 계약(`tests/contract`)대로 `["typed","replace"]`다(계획 주석의 차례와 반대). `SaveInner.sources`는 `BTreeSet<HistorySource>`라 차례가 늘 같다.
+- 남기기(`keep_version`)는 `note_saved` 뒤, `ARCHIVE_LOCK` 밖에서 `history::doc_guard` 아래 한 번 돈다. 실패는 `history_failed = true`만 남기고 저장 결과(`Saved`)는 그대로다.
+- 문서를 열 때 기록 수를 한 번 읽어 `Ready.historyCount`에 싣는다. 새 문서는 만든 그 세션에서 0이다.
+- 남기기 추가 시간(이 기계, release): 1MB 문서 처음 3.9~9.0ms·그 뒤 1.5~1.9ms, 10MB 문서 처음 56.7~59.5ms·그 뒤 18.9~19.9ms. 묶음 크기 ÷ 저장본 20개 합 0.001~0.020. `docs/dev/M3-측정.md` 끝 절.
+- 알려진 것(T7에서 고침): `keep_version` 호출이 따로 `catch_unwind`로 싸여 있지 않다. 기록 쪽에서 패닉하면 성공한 저장이 `Problem(WriteFailed)`로 보일 수 있다. T7이 싸고(로그 + `history_failed = true`, 저장은 `Saved`) 시험을 붙인다.
+
+## T4가 정한 것 (솎아 내기)
+
+- "도는 조건"(`needs_prune`)은 `save.rs`가 아니라 `HistoryStore::prune` 안에 있다. 부르는 쪽은 덧붙인 뒤 같은 `doc_guard` 안에서 늘 `prune(id, ctx.now())`를 부르면 된다.
+- `SaveOutcome::Saved { history: Option<HistoryKept> }`, `HistoryKept { appended: Result<Appended, ErrorCode>, count: Option<u32> }`. `apply_outcome`은 `count`가 `Some`이면 그 값으로 바꾼다(더하기가 아니다).
+- 솎아 낸 모습의 묶음을 남은 모습이 쓰면 그 줄은 "묶음만 줄"로 남는다. 그래서 **모습 번호는 듬성듬성해질 수 있다**(목록·부채는 번호가 이어진다고 가정하지 않는다).
+- 차례: jsonl을 원자적으로 고쳐 쓴 뒤에 묶음 파일을 지운다.
+
+## T5가 정한 것 (미리 보기 스레드)
+
+- 스레드 이름 `history-preview`, 엔진은 한 번에 하나(`PreviewKey { doc_id, archive, version }`). 열기·그리기는 `catch_unwind`. 패닉·열기 실패는 그 열쇠를 "못 엶"으로 기억한다. 스레드가 죽었으면 다음 요청이 새로 띄운다. 기다림 `PREVIEW_WAIT` 20초 → `NOT_READY`.
+- `Preview::run<T>(key, bytes, f)`는 먼저 바이트 없이 묻고 "없음"일 때만 `bytes()`를 부른 쪽 스레드에서 부른다(`doc_guard`는 그 읽기 동안만).
+- `history_list`의 0번(받은 원본)은 `readable`이 늘 true, `at_ms`는 보관한 원본 파일의 수정 시각이다. `current`는 줄 sha가 지금 파일 지문 sha와 같은 가장 새 것 하나.
+- `close`·`revert_original`·`Drop`에서 `preview.drop_doc`. `Drop`은 `preview.stop()`도 부른다.
+- 문단 글 뽑기(`para_texts`)는 T6 몫으로 넘겼다.
+- 확인 못 한 것: 큰 문서 여는 시간, 그리기 도중 패닉 길의 시험(코드만 있다).
+
+## T12가 정한 것 (잇기)
+
+- `/기록`은 `chrome/commands.ts`의 `{kind:'history'}`. 부채가 열려 있으면 `fanView.handleKey`가 `keyAction`보다 먼저 받는다. 편집 면은 `EditSurface`의 `blocked`(= `fan.open`)로 막는다.
+- 돌아간 뒤 알림은 `ActionNote`(`role=status`, `data-testid="action-note"`, 8초, "되돌리기" 단추). Ctrl/Cmd+Z는 편집기의 되돌릴 것이 비었을 때 `ed.onUndoEmpty`로 이어져 `store.undoRestore`를 부른다.
+- `RESTORE_BLOCKED`면 부채는 열린 채 알림을 띄우고 `DocPills.openCard(id)`로 저장 카드를 연다.
+- 알려진 것(T13에서 고침): `EditSurface`의 pointerdown 예외가 스크롤 상자 안 모든 `button`에 걸린다 → 부채 손잡이로 좁힌다. 종이에서 Tab으로 알림 단추에 닿는 길, `barCommand('기록')`이 그림 길로 흐를 수 있는 것, 오류 알림과 받침판 아래 끝의 겹침.
+
+## T4·T5를 합치며 본 것 (2026-12-18)
+
+- 미리 보기 캐시의 열쇠는 (문서, 보관 번호, 모습 번호)뿐이다. 솎아 낸 모습이 캐시에 남아 있으면 탭을 닫거나 다른 모습을 열 때까지 그대로 그려진다. 모습 번호는 다시 쓰이지 않으므로 다른 내용이 나오지는 않는다. 알려진 한계로 둔다(목록에는 더 나오지 않고, 돌아가기는 읽기에서 `HISTORY_UNREADABLE`로 끝난다).
+- `original_meta`는 보관한 원본 파일의 시각을 `doc_guard` 없이 읽는다. 그 파일은 바뀌지 않으므로 그대로 둔다.
+- `doc_guard`를 쥔 채 미리 보기 스레드의 답을 기다리는 길은 없다. 저장 쪽 `keep_version`이 미리 보기 때문에 막히는 시간은 지난 모습 하나를 읽는 동안뿐이다.
