@@ -9,6 +9,7 @@ pub mod engine;
 pub mod env;
 pub mod fsio;
 pub mod history;
+pub mod markdown;
 pub mod pages_range;
 pub mod preserve;
 pub mod protocol;
