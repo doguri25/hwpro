@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::config::CoreConfig;
 use crate::protocol::{
-    CatalogArgs, CmdError, ComposeArgs, DocArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
+    CatalogArgs, CmdError, ComposeArgs, DocArgs, DocDiscardArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
     OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
@@ -181,6 +181,11 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
                 _ => return Err(CmdError::new(ErrorCode::BadArgs)),
             };
             json(&core.docs.new_doc(format)?)
+        }
+        "doc_discard" => {
+            let a: DocDiscardArgs = parse(args)?;
+            core.docs.discard(&a.doc_id)?;
+            Ok(Value::Null)
         }
         "doc_open_path" => {
             let a: OpenPathArgs = parse(args)?;

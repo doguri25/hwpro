@@ -10,6 +10,8 @@
 //! 저장 자리를 판정하고 한 벌을 내보내 저장 스레드로 넘긴다(저장이 끝나기를 기다리지 않는다).
 //! `Finish`(닫기)가 오면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다. 스레드가 끝나기 전에 넘긴 저장이 모두
 //! 끝나기를 기다렸다가 `finished`를 적는다(같은 파일을 다시 여는 문서와 `join`이 이것을 기다린다).
+//! 이름 없는 문서(M3f)에 지우기 표시가 있으면 `finished`를 적고 잠금을 놓은 뒤 그 파일을 지운다
+//! (마지막 쓰기가 끝난 뒤라 늦은 자동 저장이 다시 만들지 않는다).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -310,6 +312,8 @@ fn run(spec: WorkerSpec) {
         eprintln!("빛글: 문서 {id}: 남은 저장을 기다리다 시간이 다 됨");
     }
     save.update(|g| g.finished = true);
+    // 버리기·손대지 않은 이름 없는 문서의 닫기(M3f). 표시가 없으면 아무것도 하지 않는다. 잠금 밖에서 지운다.
+    save.remove_if_marked();
 }
 
 enum OpenFail {
@@ -595,6 +599,18 @@ fn clear_composition(id: &str, engine: &mut DocEngine, shared: &DocShared, side:
 /// 닫기: 조합 칸을 비우고, 고친 것이 남았으면 그 자리에 저장하도록 넘긴다(자리 판정·실패는 같은 길).
 fn finish_save(id: &str, engine: &mut DocEngine, shared: &DocShared, side: &SaveSide) {
     if !clear_composition(id, engine, shared, side) {
+        return;
+    }
+    // 손대지 않은 이름 없는 새 문서(M3f): 저장하지 않고, 스레드가 끝나면 파일을 지우게 표시한다
+    // (닫기 전에 보낸 편집을 모두 한 뒤에 본다). 받은 문서는 이 갈래를 타지 않는다.
+    let pristine = side.doc.update(|g| {
+        let p = g.pristine_untitled();
+        if p {
+            g.remove_untitled = true;
+        }
+        p
+    });
+    if pristine {
         return;
     }
     let dirty = side.doc.lock().dirty();

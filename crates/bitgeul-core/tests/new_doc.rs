@@ -1,4 +1,4 @@
-//! 새 문서 만들기·이름 없는 자리·자동 저장(M3f T2).
+//! 새 문서 만들기·이름 없는 자리·자동 저장(M3f T2), 닫기·버리기·이름 정하기·되살리기·끝내기(M3f T3).
 //! `cargo test -p bitgeul-core --all-features --test new_doc`
 //!
 //! 자료 폴더는 시험마다 따로 만든 임시 폴더다. 시간은 `ManualClock`으로만 돌린다(`save_session.rs`와 같은 틀).
@@ -27,6 +27,8 @@ struct Env {
     core: Core,
     clock: Arc<ManualClock>,
     data: TempDir,
+    /// 이름 정하기(다른 곳에 저장)의 대상 폴더.
+    work: TempDir,
 }
 
 fn env_roots(roots: impl FnOnce(&Path) -> Vec<PathBuf>) -> Env {
@@ -36,7 +38,7 @@ fn env_roots(roots: impl FnOnce(&Path) -> Vec<PathBuf>) -> Env {
     cfg.clock = clock.clone();
     cfg.save = SaveTiming { quiet_ms: QUIET, max_interval_ms: MAX_INTERVAL };
     cfg.temp_roots = roots(data.path());
-    Env { core: Core::with_config(cfg), clock, data }
+    Env { core: Core::with_config(cfg), clock, data, work: tempfile::tempdir().unwrap() }
 }
 
 fn env() -> Env {
@@ -171,6 +173,44 @@ impl Env {
 
     fn close(&self, id: &str) {
         self.raw("doc_close", json!({ "docId": id })).unwrap();
+    }
+
+    /// 닫은 문서의 작업 스레드가 모두 끝나기를 기다린다(파일 지우기는 스레드가 끝나기 전에 한다).
+    fn wait_closed(&self) {
+        self.core.docs.join_closed_for_test();
+    }
+
+    fn work_path(&self, name: &str) -> PathBuf {
+        self.work.path().join(name)
+    }
+
+    fn save_as(&self, id: &str, dest: &Path) -> DocSummary {
+        self.core.docs.save_as(id, dest).unwrap_or_else(|e| panic!("이름 정하기 실패: {e:?}"))
+    }
+
+    /// 대상 파일을 다시 열어 문단 글.
+    fn reopen_path_text(&self, path: &Path) -> String {
+        let bytes = std::fs::read(path).unwrap();
+        let e = DocEngine::open(&bytes).expect("저장한 파일이 열려야 한다");
+        text_walk(e.core_for_test()).join("\n")
+    }
+
+    /// 앱을 끄고 다시 켬을 흉내 낸다: 끝내기 저장 → 모두 닫음 → 끝나기를 기다림 → 되살리기.
+    fn restart(&self) -> Vec<DocSummary> {
+        assert!(self.core.docs.flush_all(LONG));
+        for s in self.core.docs.list() {
+            self.close(&s.doc_id);
+        }
+        self.wait_closed();
+        self.core.docs.restore_untitled()
+    }
+
+    fn discard(&self, id: &str) {
+        self.raw("doc_discard", json!({ "docId": id })).unwrap_or_else(|e| panic!("버리기 실패: {e:?}"));
+    }
+
+    fn slot(&self, file: &str) -> PathBuf {
+        self.untitled_dir().join(file)
     }
 }
 
@@ -397,4 +437,516 @@ fn doc_new_fails_when_dir_cannot_be_made() {
     let e = dispatch(&core, "doc_new", json!({})).unwrap_err();
     assert_eq!(e.code, ErrorCode::WriteFailed);
     assert!(core.docs.list().is_empty());
+}
+
+// ───────────────────────── M3f T3: 닫기·버리기·이름 정하기·되살리기·끝내기 ─────────────────────────
+
+const FIRST_FILE: &str = "1765843200000-1.hwpx";
+
+/// 깨진 바이트(문서로 열리지 않는다).
+const BROKEN: &[u8] = b"this is not a hangul document";
+
+#[test]
+fn close_untouched_leaves_no_file() {
+    let t = env();
+    let s = t.new_doc();
+    t.wait_ready(&s.doc_id);
+    t.close(&s.doc_id);
+    t.wait_closed();
+    assert!(t.untitled_files().is_empty());
+}
+
+#[test]
+fn close_after_undo_to_blank_deletes_file() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    assert_eq!(t.untitled_files().len(), 1);
+    t.undo(&s.doc_id);
+    assert!(t.summary(&s.doc_id).new_doc.unwrap().blank);
+    t.close(&s.doc_id);
+    t.wait_closed();
+    assert!(t.untitled_files().is_empty());
+}
+
+#[test]
+fn close_edited_keeps_saved_file() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    // 조용한 시간 전에 닫아도 닫기가 저장한다.
+    t.close(&s.doc_id);
+    t.wait_closed();
+    let f = t.untitled_files();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(t.reopen_text(&f[0]), "가");
+}
+
+#[test]
+fn discard_deletes_file_after_worker_finishes() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    t.insert(&s.doc_id, "나"); // 저장 안 한 고침이 있어도
+    t.discard(&s.doc_id);
+    t.wait_closed();
+    assert!(t.untitled_files().is_empty());
+    assert!(t.core.docs.list().is_empty());
+    assert_eq!(t.call_err("doc_discard", json!({ "docId": s.doc_id })), ErrorCode::UnknownDoc);
+    // 늦은 자동 저장이 파일을 다시 만들지 않는다.
+    t.clock.advance(MAX_INTERVAL * 2);
+    t.core.docs.save_tick_for_test();
+    assert!(t.untitled_files().is_empty());
+}
+
+#[test]
+fn discard_while_autosave_in_flight_waits_then_deletes() {
+    // 작업 스레드를 붙잡아 자동 저장이 줄에 있는 동안 버린다 → 그 저장이 끝난 뒤에 지운다.
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    assert_eq!(t.untitled_files().len(), 1);
+    t.insert(&s.doc_id, "나");
+    let latch = t.core.docs.block_worker_for_test(&s.doc_id).unwrap();
+    t.clock.advance(QUIET + 10);
+    // 일정 스레드가 먼저 청했을 수도 있다. 어느 쪽이든 저장 하나가 걸쇠 뒤 줄에 있다.
+    t.core.docs.save_tick_for_test();
+    t.discard(&s.doc_id);
+    assert_eq!(t.untitled_files().len(), 1, "작업 스레드가 끝나기 전에는 지우지 않는다");
+    latch.release();
+    t.wait_closed();
+    assert!(t.untitled_files().is_empty());
+}
+
+#[test]
+fn discard_received_doc_is_bad_args() {
+    let t = env();
+    assert_eq!(t.call_err("doc_discard", json!({ "docId": "d999" })), ErrorCode::UnknownDoc);
+    assert_eq!(t.call_err("doc_discard", json!({})), ErrorCode::BadArgs);
+    let r = t.core.docs.open_bytes("a.hwp", bitgeul_core::testkit::hwp_fixture(1));
+    t.wait_ready(&r.doc_id);
+    assert_eq!(t.call_err("doc_discard", json!({ "docId": r.doc_id })), ErrorCode::BadArgs);
+    assert!(t.core.docs.status(&r.doc_id).is_ok(), "받은 문서는 그대로 열려 있다");
+    // 이름을 정한 새 문서도 버릴 수 없다.
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    let dest = t.work_path("이름.hwpx");
+    t.save_as(&s.doc_id, &dest);
+    assert_eq!(t.call_err("doc_discard", json!({ "docId": s.doc_id })), ErrorCode::BadArgs);
+    assert!(t.core.docs.status(&s.doc_id).is_ok());
+    assert!(dest.exists());
+}
+
+#[test]
+fn save_as_moves_untitled_to_normal() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    assert_eq!(t.untitled_files().len(), 1);
+    let dest = t.work_path("이름.hwpx");
+    t.save_as(&s.doc_id, &dest);
+    assert!(t.untitled_files().is_empty());
+    let sum = t.summary(&s.doc_id);
+    assert_eq!(sum.name, "이름.hwpx");
+    assert_eq!(sum.new_doc, Some(NewDocInfo { untitled: false, blank: false }));
+    assert!(!sum.ready().original_kept);
+    assert!(!t.history_dir_exists());
+    t.insert(&s.doc_id, "나");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    assert_eq!(t.reopen_path_text(&dest), "가나");
+    assert!(t.untitled_files().is_empty());
+    assert!(!t.history_dir_exists());
+    assert_eq!(t.call_err("doc_revert_original", json!({ "docId": s.doc_id })), ErrorCode::NoOriginal);
+    // 이름 정한 문서는 보통 문서다: 닫아도 대상 파일은 남는다.
+    t.close(&s.doc_id);
+    t.wait_closed();
+    assert_eq!(t.reopen_path_text(&dest), "가나");
+}
+
+#[test]
+fn save_as_untouched_new_doc_works() {
+    let t = env();
+    let s = t.new_doc();
+    t.wait_ready(&s.doc_id);
+    let dest = t.work_path("빈.hwpx");
+    let sum = t.save_as(&s.doc_id, &dest);
+    assert_eq!(sum.name, "빈.hwpx");
+    assert!(!sum.new_doc.unwrap().untitled);
+    assert!(dest.exists());
+    assert_eq!(t.reopen_path_text(&dest), "");
+    assert!(t.untitled_files().is_empty());
+    // 손대지 않았어도 이름을 정했으니 닫아도 대상 파일을 지우지 않는다.
+    t.close(&s.doc_id);
+    t.wait_closed();
+    assert!(dest.exists());
+    assert!(t.untitled_files().is_empty());
+}
+
+#[test]
+fn save_as_failure_keeps_untitled_file() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    let before = t.untitled_files();
+    assert_eq!(before, vec![FIRST_FILE.to_string()]);
+
+    let keeps = |t: &Env| {
+        assert_eq!(t.untitled_files(), before);
+        assert_eq!(t.reopen_text(FIRST_FILE), "가");
+        let sum = t.summary(&s.doc_id);
+        assert_eq!(sum.name, "새 문서 1");
+        assert_eq!(sum.new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+        assert_eq!(sum.ready().save, SaveState::Saved);
+    };
+    // 없는 폴더(저장 길에 들어가기 전에 실패).
+    let missing = t.work_path("없는 폴더").join("이름.hwpx");
+    assert_eq!(t.core.docs.save_as(&s.doc_id, &missing).unwrap_err(), ErrorCode::WriteFailed);
+    keeps(&t);
+    // 저장 길 한가운데(검증)에서 실패: 대상 파일은 생기지 않는다.
+    let dest = t.work_path("이름.hwpx");
+    t.core.docs.force_verify_failure_for_test(&s.doc_id).unwrap();
+    assert_eq!(t.core.docs.save_as(&s.doc_id, &dest).unwrap_err(), ErrorCode::WriteFailed);
+    assert!(!dest.exists());
+    keeps(&t);
+    // 다음 고침은 그 이름 없는 파일에 저장된다.
+    t.core.docs.clear_verify_failure_for_test(&s.doc_id).unwrap();
+    t.insert(&s.doc_id, "나");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    assert_eq!(t.untitled_files(), before);
+    assert_eq!(t.reopen_text(FIRST_FILE), "가나");
+}
+
+#[test]
+fn save_as_waits_autosave_then_moves() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    // 자동 저장을 작업 스레드 줄에 붙잡아 둔다(in_flight).
+    let latch = t.core.docs.block_worker_for_test(&s.doc_id).unwrap();
+    t.clock.advance(QUIET + 10);
+    // 일정 스레드가 먼저 청했을 수도 있다. 어느 쪽이든 저장 하나가 걸쇠 뒤 줄에 있다.
+    t.core.docs.save_tick_for_test();
+    let dest = t.work_path("이름.hwpx");
+    let sum = std::thread::scope(|sc| {
+        let h = sc.spawn(|| t.core.docs.save_as(&s.doc_id, &dest));
+        std::thread::sleep(Duration::from_millis(50));
+        latch.release();
+        h.join().unwrap()
+    })
+    .unwrap();
+    assert_eq!(sum.name, "이름.hwpx");
+    assert_eq!(t.reopen_path_text(&dest), "가");
+    assert!(t.untitled_files().is_empty());
+    // 그 뒤 자동 저장은 새 자리로만 간다. 옛 파일은 다시 생기지 않는다.
+    t.insert(&s.doc_id, "나");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    t.clock.advance(MAX_INTERVAL * 2);
+    t.core.docs.save_tick_for_test();
+    assert_eq!(t.reopen_path_text(&dest), "가나");
+    assert!(t.untitled_files().is_empty());
+}
+
+#[test]
+fn save_as_hint_has_no_dir_for_untitled() {
+    let t = env();
+    let s = t.new_doc();
+    t.wait_ready(&s.doc_id);
+    let (name, dir) = t.core.docs.save_as_hint(&s.doc_id).unwrap();
+    assert_eq!(name, "새 문서 1.hwpx");
+    assert!(dir.is_none());
+    // 고쳐 저장한 뒤에도(자리가 이름 없는 폴더) 폴더를 주지 않는다.
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    let (name, dir) = t.core.docs.save_as_hint(&s.doc_id).unwrap();
+    assert_eq!(name, "새 문서 1.hwpx");
+    assert!(dir.is_none());
+    let h = t.call("doc_new", json!({ "format": "hwp" }));
+    t.wait_ready(&h.doc_id);
+    assert_eq!(t.core.docs.save_as_hint(&h.doc_id).unwrap().0, "새 문서 2.hwp");
+    // 이름을 정한 뒤에는 그 폴더.
+    let dest = t.work_path("이름.hwpx");
+    t.save_as(&s.doc_id, &dest);
+    let (name, dir) = t.core.docs.save_as_hint(&s.doc_id).unwrap();
+    assert_eq!(name, "이름.hwpx");
+    assert_eq!(dir, Some(std::fs::canonicalize(t.work.path()).unwrap()));
+}
+
+#[test]
+fn at_risk_skips_saved_untitled() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert!(t.core.docs.flush_all(LONG));
+    assert_eq!(t.save_state(&s.doc_id), SaveState::Saved);
+    assert!(t.core.docs.at_risk().is_empty(), "고쳐 저장된 이름 없는 문서는 위험하지 않다(다음에 되살아난다)");
+    // 저장이 문제면 있다.
+    t.core.docs.force_verify_failure_for_test(&s.doc_id).unwrap();
+    t.insert(&s.doc_id, "나");
+    assert!(t.core.docs.flush_all(LONG));
+    assert_eq!(t.save_state(&s.doc_id), SaveState::Problem { reason: SaveReason::VerifyFailed });
+    let risky = t.core.docs.at_risk();
+    assert_eq!(risky.len(), 1);
+    assert_eq!(risky[0].doc_id, s.doc_id);
+}
+
+#[test]
+fn flush_all_drops_pristine_untitled() {
+    let t = env();
+    // 고쳤다가 되돌린(파일 있음) 문서.
+    let a = t.new_doc();
+    t.insert(&a.doc_id, "가");
+    assert_eq!(t.quiet_save(&a.doc_id), SaveState::Saved);
+    t.undo(&a.doc_id);
+    // 고친 문서.
+    let b = t.new_doc();
+    t.insert(&b.doc_id, "나");
+    // 손대지 않은 문서(파일 없음).
+    let c = t.new_doc();
+    t.wait_ready(&c.doc_id);
+    assert!(t.core.docs.flush_all(LONG));
+    let files = t.untitled_files();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("-2.hwpx"), "{files:?}");
+    assert_eq!(t.reopen_text(&files[0]), "나");
+    assert!(t.core.docs.at_risk().is_empty());
+    assert_eq!(t.save_state(&a.doc_id), SaveState::Saved);
+    // 끝내기가 취소되어 앱이 계속되면: 다시 고친 것은 이름 없는 자리에 새로 저장된다.
+    t.insert(&a.doc_id, "다");
+    assert_eq!(t.quiet_save(&a.doc_id), SaveState::Saved);
+    assert_eq!(t.untitled_files().len(), 2);
+    assert_eq!(t.reopen_text(FIRST_FILE), "다");
+}
+
+#[test]
+fn restore_opens_files_in_creation_order_with_same_names() {
+    let t = env();
+    let mut ids = Vec::new();
+    for (i, text) in ["하나", "둘", "셋"].iter().enumerate() {
+        let s = t.new_doc();
+        assert_eq!(s.name, format!("새 문서 {}", i + 1));
+        t.insert(&s.doc_id, text);
+        ids.push(s.doc_id);
+        t.clock.advance(1); // 만든 시각이 다르다
+    }
+    // 2를 먼저 닫는다(번호 차례와 연 차례가 같지 않아도 만든 시각 차례로 되살린다).
+    t.close(&ids[1]);
+    let restored = t.restart();
+    let names: Vec<&str> = restored.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["새 문서 1", "새 문서 2", "새 문서 3"]);
+    for (s, text) in restored.iter().zip(["하나", "둘", "셋"]) {
+        assert_eq!(s.new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+        assert!(t.wait_ready(&s.doc_id).editable);
+        assert_eq!(t.text(&s.doc_id), text);
+        assert_eq!(t.summary(&s.doc_id).new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+    }
+    assert_eq!(t.core.docs.list().len(), 3);
+    // 고치면 같은 파일에 저장된다(새 파일을 만들지 않는다).
+    let before = t.untitled_files();
+    assert_eq!(before.len(), 3);
+    t.insert(&restored[0].doc_id, "더");
+    assert_eq!(t.quiet_save(&restored[0].doc_id), SaveState::Saved);
+    assert_eq!(t.untitled_files(), before);
+    assert_eq!(t.reopen_text(FIRST_FILE), "하나더");
+    // 되살린 문서는 언제나 고친 문서다: 손대지 않고 닫아도 파일이 남는다.
+    t.close(&restored[1].doc_id);
+    t.wait_closed();
+    assert_eq!(t.untitled_files(), before);
+    assert!(!t.history_dir_exists());
+}
+
+#[test]
+fn restore_twice_opens_once() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    let first = t.restart();
+    assert_eq!(first.len(), 1);
+    t.wait_ready(&first[0].doc_id);
+    assert!(t.core.docs.restore_untitled().is_empty());
+    assert_eq!(t.core.docs.list().len(), 1);
+}
+
+#[test]
+fn restore_broken_file_keeps_it() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    t.close(&s.doc_id);
+    t.wait_closed();
+    let broken = t.slot("1765843200001-2.hwpx");
+    std::fs::write(&broken, BROKEN).unwrap();
+    let restored = t.core.docs.restore_untitled();
+    assert_eq!(restored.len(), 2);
+    assert_eq!(restored[0].name, "새 문서 1");
+    assert_eq!(restored[1].name, "새 문서 2");
+    assert!(t.wait_ready(&restored[0].doc_id).editable);
+    let bad = t.core.docs.wait_settled(&restored[1].doc_id, LONG).unwrap();
+    assert!(matches!(bad.status, DocStatus::Failed { .. }), "{bad:?}");
+    assert_eq!(bad.new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+    assert_eq!(std::fs::read(&broken).unwrap(), BROKEN, "깨진 파일은 그대로");
+    assert_eq!(t.text(&restored[0].doc_id), "가");
+}
+
+#[test]
+fn discard_failed_restored_doc_deletes_file() {
+    let t = env();
+    t.core.docs.new_doc(DocFormat::Hwpx).unwrap(); // 폴더를 만든다
+    for s in t.core.docs.list() {
+        t.close(&s.doc_id);
+    }
+    t.wait_closed();
+    let broken = t.slot("5-1.hwpx");
+    std::fs::write(&broken, BROKEN).unwrap();
+    let r = t.core.docs.restore_untitled();
+    assert_eq!(r.len(), 1);
+    let bad = t.core.docs.wait_settled(&r[0].doc_id, LONG).unwrap();
+    assert!(matches!(bad.status, DocStatus::Failed { .. }), "{bad:?}");
+    assert_eq!(bad.new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+    // 닫기는 파일을 남긴다.
+    t.close(&r[0].doc_id);
+    t.wait_closed();
+    assert!(broken.exists());
+    // 다시 되살린 뒤 버리면 지운다.
+    let r = t.core.docs.restore_untitled();
+    assert_eq!(r.len(), 1);
+    t.core.docs.wait_settled(&r[0].doc_id, LONG).unwrap();
+    t.discard(&r[0].doc_id);
+    t.wait_closed();
+    assert!(!broken.exists());
+    assert!(t.core.docs.restore_untitled().is_empty());
+    assert!(t.core.docs.list().is_empty());
+}
+
+#[test]
+fn restore_ignores_and_removes_stage_leftovers() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    t.close(&s.doc_id);
+    t.wait_closed();
+    let leftover = t.slot(".1765843200000-1.hwpx.bitgeul-1-1.tmp");
+    std::fs::write(&leftover, b"half").unwrap();
+    let r = t.core.docs.restore_untitled();
+    assert_eq!(r.len(), 1);
+    assert!(!leftover.exists());
+    assert_eq!(t.text(&r[0].doc_id), "가");
+    assert_eq!(t.untitled_files(), vec![FIRST_FILE.to_string()]);
+}
+
+#[test]
+fn new_number_skips_restored() {
+    let t = env();
+    for _ in 0..3 {
+        let s = t.new_doc();
+        t.insert(&s.doc_id, "가");
+    }
+    // 2는 손대지 않은 것으로 되돌려 닫는다(파일이 지워진다).
+    let two = t.core.docs.list().into_iter().find(|s| s.name == "새 문서 2").unwrap();
+    t.undo(&two.doc_id);
+    let restored = t.restart();
+    let names: Vec<&str> = restored.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["새 문서 1", "새 문서 3"]);
+    let n = t.new_doc();
+    assert_eq!(n.name, "새 문서 2");
+    let m = t.new_doc();
+    assert_eq!(m.name, "새 문서 4");
+}
+
+#[test]
+fn needs_location_untitled_is_fixed_by_save_as_and_file_is_left() {
+    // 이름 없는 파일을 밖에서 바꿈 → 자동 저장이 NeedsLocation(ChangedOnDisk) → 이름 정하기 성공 →
+    // 바뀐 파일은 그대로 남고(우리 것이 아니다) 문서는 보통 문서가 된다.
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    let slot = t.slot(FIRST_FILE);
+    std::fs::write(&slot, b"someone else").unwrap();
+    t.insert(&s.doc_id, "나");
+    let want = SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk };
+    assert_eq!(t.quiet_save(&s.doc_id), want);
+    // 받은 문서와 같다: 새 번호로 옮기지 않고, 다음 편집 전에는 다시 해 보지 않는다.
+    t.clock.advance(MAX_INTERVAL * 2);
+    t.core.docs.save_tick_for_test();
+    assert_eq!(t.save_state(&s.doc_id), want);
+    assert_eq!(t.untitled_files(), vec![FIRST_FILE.to_string()]);
+    assert_eq!(t.summary(&s.doc_id).name, "새 문서 1");
+    assert_eq!(t.core.docs.at_risk().len(), 1);
+    let dest = t.work_path("이름.hwpx");
+    let sum = t.save_as(&s.doc_id, &dest);
+    assert_eq!(sum.new_doc, Some(NewDocInfo { untitled: false, blank: false }));
+    assert_eq!(sum.ready().save, SaveState::Saved);
+    assert_eq!(t.reopen_path_text(&dest), "가나");
+    assert_eq!(std::fs::read(&slot).unwrap(), b"someone else", "남의 파일은 지우지 않는다");
+    assert!(t.core.docs.at_risk().is_empty());
+}
+
+#[test]
+fn discard_leaves_file_changed_by_someone_else() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    let slot = t.slot(FIRST_FILE);
+    std::fs::write(&slot, b"someone else").unwrap();
+    t.discard(&s.doc_id);
+    t.wait_closed();
+    assert_eq!(std::fs::read(&slot).unwrap(), b"someone else");
+}
+
+#[test]
+fn close_pristine_leaves_file_changed_by_someone_else() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+    t.undo(&s.doc_id);
+    let slot = t.slot(FIRST_FILE);
+    std::fs::write(&slot, b"someone else").unwrap();
+    t.close(&s.doc_id);
+    t.wait_closed();
+    assert_eq!(std::fs::read(&slot).unwrap(), b"someone else");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_at_slot_is_not_followed_on_first_save() {
+    let t = env();
+    let s = t.new_doc();
+    t.wait_ready(&s.doc_id);
+    let other = t.work_path("남의 파일.hwpx");
+    std::fs::write(&other, b"other").unwrap();
+    let slot = t.slot(FIRST_FILE);
+    std::os::unix::fs::symlink(&other, &slot).unwrap();
+    t.insert(&s.doc_id, "가");
+    assert_eq!(t.quiet_save(&s.doc_id), SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk });
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+    assert!(std::fs::symlink_metadata(&slot).unwrap().file_type().is_symlink());
+    // 버려도 링크·대상 모두 그대로(한 번도 쓰지 않았다).
+    t.discard(&s.doc_id);
+    t.wait_closed();
+    assert!(std::fs::symlink_metadata(&slot).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_skips_symlinks() {
+    let t = env();
+    let s = t.new_doc();
+    t.insert(&s.doc_id, "가");
+    t.close(&s.doc_id);
+    t.wait_closed();
+    // 진짜 파일을 가리키는 링크를 다른 번호로 둔다: 되살리지도 지우지도 않는다.
+    let link = t.slot("9-9.hwpx");
+    std::os::unix::fs::symlink(t.slot(FIRST_FILE), &link).unwrap();
+    let r = t.core.docs.restore_untitled();
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].name, "새 문서 1");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
 }
