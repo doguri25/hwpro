@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 // mount가 되려면 vitest 설정에 resolve.conditions: ['browser']가 있어야 한다(없으면 서버판 svelte로 풀린다).
 import { flushSync, mount, unmount } from 'svelte';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { EditorSession } from './editor.svelte';
 import EditSurface from './EditSurface.svelte';
@@ -576,6 +577,88 @@ describe('EditSurface tables', () => {
     await wait();
     expect(lists).toEqual(['insert']);
     expect(fake.calls.filter((c) => c.name === 'doc_edit')).toEqual([]);
+  });
+
+  /**
+   * 마지막 칸 Tab으로 줄을 넣고, 문서 보기가 하듯 표 목록을 다시 묻되 그 답을 `release()`까지 붙잡아 둔다
+   * (큰 표에서 목록 다시 읽기가 늦는 때). 커서는 새 줄 첫 칸(표 세션이 아직 모르는 칸)에 있다.
+   */
+  async function afterRowAdd() {
+    const s = await setupTable();
+    const { fake, editor, tables, box, ta } = s;
+    await editor.caretAt(box(2, 2).start);
+    key(ta, 'Tab');
+    await wait();
+    await editor.idle();
+    const real = fake.tables.bind(fake);
+    let open!: () => void;
+    let shut!: (e: unknown) => void;
+    const gate = new Promise<void>((r, j) => ((open = r), (shut = j)));
+    fake.tables = async (docId, pages) => {
+      await gate;
+      return real(docId, pages);
+    };
+    tables.want([0], editor.revision);
+    expect(tables.cellOf(editor.caret!.pos)).toBeNull();
+    const release = async () => {
+      open();
+      await wait(30);
+      await editor.idle();
+    };
+    return { ...s, release, fail: (e: unknown) => shut(e) };
+  }
+
+  test('ctrl+enter right after a row insert, before the new table list arrives, inserts a row once it arrives (e2e)', async () => {
+    const { editor, tables, t, ta, edits, release } = await afterRowAdd();
+    const before = edits().length;
+    expect(key(ta, 'Enter', { ctrlKey: true }).defaultPrevented).toBe(true);
+    await wait(30);
+    // 표 정보가 오기 전에는 보내지 않는다.
+    expect(edits()).toHaveLength(before);
+    await release();
+    expect(edits().slice(before)).toEqual([[{ kind: 'TableInsertRow', table: t.at, row: 3, below: true }]]);
+    tables.want([0], editor.revision);
+    await wait();
+    expect(tables.grid(t.at)!.rows).toBe(5);
+  });
+
+  test('tab, typed text, tab while the table list is late keep their order', async () => {
+    const { editor, box, ta, edits, release } = await afterRowAdd();
+    const before = edits().length;
+    expect(key(ta, 'Tab').defaultPrevented).toBe(true);
+    typed(ta, 'A');
+    expect(key(ta, 'Tab').defaultPrevented).toBe(true);
+    await wait(30);
+    expect(edits()).toHaveLength(before);
+    await release();
+    // 새 줄(3번 줄) 첫 칸 → 둘째 칸에 A → 셋째 칸. 탭 글자는 들어가지 않는다.
+    expect(edits().slice(before)).toEqual([[{ kind: 'InsertText', at: box(3, 1).start, text: 'A' }]]);
+    expect(editor.caret!.pos).toEqual(box(3, 2).start);
+  });
+
+  test('a table key is dropped quietly when the table list never comes; later typing still goes in', async () => {
+    const { editor, ta, edits, fail } = await afterRowAdd();
+    const at = editor.caret!.pos;
+    const before = edits().length;
+    expect(key(ta, 'Tab').defaultPrevented).toBe(true);
+    expect(key(ta, 'Enter', { ctrlKey: true }).defaultPrevented).toBe(true);
+    typed(ta, 'B');
+    fail(new BackendError({ code: 'UNKNOWN_DOC', message: '닫힘' }));
+    await wait(30);
+    await editor.idle();
+    // 칸 옮기기·줄 넣기는 버려지고 글만 그 자리에 들어간다.
+    expect(edits().slice(before)).toEqual([[{ kind: 'InsertText', at, text: 'B' }]]);
+  });
+
+  test('outside a table tab still types a tab and ctrl+enter is left alone', async () => {
+    const { editor, ta, edits } = await setupTable();
+    const outside = { section: 0, para: 0, offset: 0, cell: [] };
+    await editor.caretAt(outside);
+    expect(key(ta, 'Enter', { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(key(ta, 'Tab').defaultPrevented).toBe(true);
+    await wait();
+    await editor.idle();
+    expect(edits()).toEqual([[{ kind: 'InsertText', at: outside, text: '\t' }]]);
   });
 
   test('tab moves to next cell instead of typing a tab', async () => {

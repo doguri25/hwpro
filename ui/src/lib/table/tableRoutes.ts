@@ -96,19 +96,40 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
   return true;
 }
 
-/** 막대·도구·글쇠의 표 명령: 줄에 앞서 온 입력이 끝난 차례의 커서·칸 선택으로 명령을 만들어 보낸다. 보냈으면 true. */
-export async function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
-  const ed = host.editor;
-  await ed.idle();
-  const caret = ed.caret?.pos ?? null;
+/**
+ * 커서(`here`)가 칸 안인데 표 세션이 그 표를 아직 모르면(줄을 막 넣어 목록을 다시 묻는 중 따위) 알 때까지 기다린다.
+ * 표 밖이거나 이미 알면 곧바로 풀린다. 끝내 모르면(문서 닫힘·오류·늦음) 그냥 풀리고, 부르는 쪽이 그때 표를 찾지 못해 버린다.
+ */
+export function cellReady(host: TableHost, here: TextPos | null): Promise<unknown> {
+  if (!here || here.cell.length === 0 || host.tables.cellOf(here)) return Promise.resolve();
+  return host.tables.whenKnown(here, host.editor.revision);
+}
+
+/** 지금의 커서·칸 선택·표 정보로 표 명령을 만들어 보낸다(제 차례의 일 안에서 부른다). 보냈으면 true. */
+function sendNow(host: TableHost, cmd: TableCmd): Promise<boolean> {
+  const caret = host.editor.caret?.pos ?? null;
   const sel = host.tables.selection;
   const table = (sel ? wholeTable(host.tables, sel.table) : null) ?? caretTable(host.tables, caret);
   const b = toEdit(cmd, { caret, selection: sel, table });
   if ('error' in b) {
     host.say(b.error);
-    return false;
+    return Promise.resolve(false);
   }
   return sendTable(host, b.cmd, b.say, { rows: table?.rows, cols: table?.cols });
+}
+
+/**
+ * 막대·도구·글쇠의 표 명령: 줄에서 제 차례가 오면(앞서 온 입력이 끝난 뒤) 그때의 커서·칸 선택·표 정보로 명령을 만들어
+ * 보낸다. 그 차례에 커서 칸의 표를 아직 모르면 표 정보가 올 때까지 기다린다(그동안 뒤에 온 입력은 줄에서 기다린다).
+ * 보냈으면 true.
+ */
+export async function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
+  let sent: Promise<boolean> = Promise.resolve(false);
+  await host.editor.inTurn(
+    (here) => cellReady(host, here),
+    () => (sent = sendNow(host, cmd)),
+  );
+  return sent;
 }
 
 /** 입력 막대의 표 명령(`/표 3x4` → name `표`, arg `3x4`). 실행했으면 true(막대를 비운다). 표 명령이 아니면 false. */
@@ -158,6 +179,9 @@ function caretCell(host: TableHost, at: TextPos | null = host.editor.caret?.pos 
   return c && g && box ? { table: c.table, grid: g, box } : null;
 }
 
+/** 칸 안 글 자리인가(표 세션이 그 표를 아는지는 묻지 않는다). */
+const inCell = (pos: TextPos | undefined): boolean => !!pos && pos.cell.length > 0;
+
 /** 글 선택을 거두고 커서만 남긴다(칸 선택과 글 선택은 배타). */
 function dropTextSelection(host: TableHost): Promise<void> {
   const ed = host.editor;
@@ -175,30 +199,46 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
   switch (it.kind) {
     case 'nextCell':
     case 'prevCell': {
-      if (!caretCell(host)) return false;
+      if (!inCell(ed.caret?.pos)) return false;
       const dir = it.kind === 'nextCell' ? 1 : -1;
-      // 옮길 칸은 줄 차례의 커서로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게 Tab을 여러 번),
-      // 뒤에 친 글은 옮긴 칸에 들어가야 한다.
-      let added: Promise<unknown> = Promise.resolve();
+      // 옮길 칸은 줄 차례의 커서와 그때의 표 정보로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게
+      // Tab을 여러 번), 줄을 막 넣었으면 새 칸의 표 정보가 올 때까지 기다린다. 뒤에 친 글은 옮긴 칸에 들어간다.
+      let after: Promise<unknown> = Promise.resolve();
       return done(
-        ed.caretAt((here) => {
-          const c = caretCell(host, here);
-          const next = c ? stepCell(c.grid, c.box, dir) : null;
-          if (next) return next.start;
-          // 마지막 칸 Tab: 아래에 줄을 넣는다(결과 커서는 새 줄 첫 칸. 이 옮기기가 끝난 차례에 보낸다). 첫 칸 Shift+Tab은 그대로.
-          if (c && dir === 1) added = runTable(host, { name: '줄아래' });
-          return null;
-        }).then(() => added),
+        ed
+          .inTurn(
+            (here) => cellReady(host, here),
+            (here) => {
+              const c = caretCell(host, here);
+              // 표 정보가 끝내 오지 않았거나 커서가 표 밖이면 버린다.
+              if (!c) return;
+              const next = stepCell(c.grid, c.box, dir);
+              if (next) after = ed.caretAt(next.start);
+              // 마지막 칸 Tab: 아래에 줄을 넣는다(결과 커서는 새 줄 첫 칸). 첫 칸 Shift+Tab은 그대로.
+              else if (dir === 1) after = sendNow(host, { name: '줄아래' });
+            },
+          )
+          .then(() => after),
       );
     }
     case 'insertRowBelow':
       return done(runTable(host, { name: '줄아래' }));
     case 'selectCell': {
-      const caret = ed.caret?.pos ?? null;
-      const c = caret ? tables.cellOf(caret) : null;
-      if (!c) return false;
-      tables.selectCell(c.table, c.at);
-      return done(dropTextSelection(host));
+      if (!inCell(ed.caret?.pos)) return false;
+      let after: Promise<unknown> = Promise.resolve();
+      return done(
+        ed
+          .inTurn(
+            (here) => cellReady(host, here),
+            (here) => {
+              const c = here ? tables.cellOf(here) : null;
+              if (!c) return;
+              tables.selectCell(c.table, c.at);
+              after = dropTextSelection(host);
+            },
+          )
+          .then(() => after),
+      );
     }
     case 'moveSel':
     case 'extendSel':

@@ -808,3 +808,14 @@ it('명령 목록에 새문서와 열기가 있다', () => { /* commandItems(..)
 - `revert_original`은 새 문서면 `save_now`도 하지 않고 바로 `NO_ORIGINAL`.
 - `doc_new` 형식 거르기는 `commands.rs`와 `DocManager::new_doc` 둘 다 한다(hwp·hwpx 밖 `BAD_ARGS`). 폴더를 못 만들면 `WRITE_FAILED`, 빈 문서 바이트 실패는 일꾼의 열기 실패(Failed 탭, `EDIT_FAILED`).
 - `Entry::summary`가 `SaveDoc`을 잠근다(`inner` 아래 1→3). `untitled.rs`의 `#![allow(dead_code)]`는 아직 남았다(T3).
+
+## T7·T8·T9가 정한 것
+
+- **저장소**(`DocsStore`): 생성자 `new DocsStore(backend, { pollMs?, onNotice? })` — `onNotice`는 새 문서 만들기 실패(`NEW_DOC_TEXT.createFailed`, 오류 코드와 상관없이)와 되살린 수(`restored(n)`)를 알린다(App은 알림 줄 5초). `newDoc(format?)`은 던지지 않는다(실패면 탭을 만들지 않고 현재 탭 그대로). `discard(id)`는 실패하면 던지고 탭을 남긴다(`UNKNOWN_DOC`이면 탭을 치운 뒤 던짐). `saveAs(id)`는 `Promise<boolean>`(취소·브라우저 null이면 false). `DocTab.newDoc`은 요약을 받을 때마다 갱신된다(`blank`가 고칠 때마다 바뀐다). `start()`는 받은 문서(`newDoc === null`) 중 마지막 것, 없으면 첫 이름 없는 문서를 고르고, `untitled && !blank`인 수를 알린다.
+- **`requestClose`의 이름 없는 갈래**: 열지 못한(failed) 이름 없는 문서는 곧바로 `{ kind: 'ask', timedOut: false, untitled: true, failed: true }`(`doc_flush`를 부르지 않음). 준비된 이름 없는 문서는 "저장할 곳 필요·문제면 미리 묻기"를 건너뛰고 늘 정착·`doc_flush` 뒤 최신 `blank`로 가른다: 손대지 않았으면 묻지 않고 `doc_close`, 손댔으면(저장됐어도) `{ kind: 'ask', timedOut, untitled: true, failed: false }`. 받은 문서의 `ask`에는 `untitled` 키가 없다. 열지 못한 받은 문서는 전처럼 곧바로 닫힌다(OpenError `닫기`·Esc도 이제 `requestClose`를 거친다).
+- **App**: `newDoc(format?)`('+' 알약·첫 화면·Ctrl/Cmd+N·Alt/Option+N·`/새문서`) — 새 탭이 ready가 되고 쪽이 실리면 종이에 한 번 초점(`focusNewId`; 그 사이 다른 탭으로 가거나 탭이 사라지거나 failed면 그만둔다). 조합 중 Mod+N은 조합을 확정(`settle(true)`)하고 만든다. `nameDoc(docId)`는 이름 정하기(알약 저장 카드·닫기 카드): `isTauri()`가 false(브라우저·개발 서버)면 `saveAs`를 부르지 않고 `NEW_DOC_TEXT.browserNoDialog`만 알린다 — e2e의 이름 정하기는 `devSaveAs`로 한다. 닫기 카드에서 이름을 정했으면(true) 그 탭을 닫고, 취소면 카드가 남는다. `버리기` 실패는 카드를 두고 오류를 알린다.
+- **시험에서 잡을 이름**: '+' 알약과 첫 화면 단추 둘 다 `getByRole('button', { name: '새 문서', exact: true })`(첫 화면 `문서 열기`는 그대로, '+'는 더 이상 `문서 열기`가 아니다). 닫기 카드 `role="alertdialog"`·id `close-card-<docId>`·단추 `이름 정하기`·`버리기`·`취소`(열지 못한 것은 `버리기`·`취소`뿐). 저장 카드 `section[aria-label="저장 상태"]`·id `save-card-<docId>`, 이름 없는 문서의 저장 단추 `이름 정하기`(브라우저에서도 보인다), 되돌리기 줄 없음. 알림 `p.note[role=status]`. 탭 `role=tab`. 알약 글 `새 문서 · 자동 저장됨`(저장됨일 때만).
+- **저장 상태가 문제인 이름 없는 문서**: `pillStatus`·`cardLines`는 `saved` 밖의 상태를 받은 문서와 같은 글(`저장할 곳 필요`·`문제`와 이유)로 보이고, 알약 강조(`needsAttention`)도 같다. 저장 카드에는 `이름 정하기`가 늘 있다. 닫기 카드는 상태와 상관없이 이름 없는 문서 글(`이름을 정하지 않은 문서입니다`)이다.
+- **명령**: `/새문서`(인자 없음·`hwpx`·`hwp`, 대소문자 무시)·`/열기`(인자 없음). 다른 인자는 모르는 명령으로 알리기만 한다. 명령 목록 줄 `newDoc`·`open`은 잠긴·보기 전용 문서에서도 켜져 있다. 글쇠 표기는 M3d 규약(`keyLabel`)대로 맥 `Cmd+N`·`Cmd+O`, 그 밖 `Ctrl+N`·`Ctrl+O`. `/열기`는 대화 상자를 취소해도 막대를 비운다. 첫 화면(문서 없음)에는 명령 막대가 없다.
+- 끝내기 카드는 핵심부가 준 목록을 그대로 보인다(이름 없는 문서를 화면이 따로 거르지 않는다).
+- **T10이 알 것**: 가짜 `setDocNewOpenMs(ms)`(doc_new가 그동안 opening)·`addRestoredUntitled({ error? })`(되살린 이름 없는 문서, `error`면 failed). 새 문서를 실제 핵심부로 만드는 길은 아직 아무도 돌려 보지 않았다(T7~T9는 가짜와 컴포넌트 시험만).

@@ -41,6 +41,11 @@ export type { AppInfo } from './protocol';
 export interface AppBackend extends Backend {
   /** 지금 저장하고 저장 상태가 가라앉을 때까지(핵심부 한도 15초) 기다린 요약. */
   docFlush(docId: DocId): Promise<DocSummary>;
+  // ---- M3f 새 문서 ----
+  /** 빈 문서를 새 탭으로 만든다(`doc_new`, 형식이 없으면 hwpx). 핵심부는 `opening` 요약을 주고 뒤에 ready가 된다. */
+  docNew(format?: 'hwpx' | 'hwp'): Promise<DocSummary>;
+  /** 이름 없는 문서를 저장하지 않고 닫고 그 파일을 지운다(`doc_discard`). 되살리다 열지 못한 것도 받는다. */
+  docDiscard(docId: DocId): Promise<void>;
   // ---- M3c 그림 넣기 (경로를 다루는 Tauri 전용 명령) ----
   /** 그림 고르기 창을 열어 고른 파일을 올린다. 브라우저는 `{ put: [], failed: [] }`(화면이 input 길을 쓴다). */
   pictureDialog(docId: DocId): Promise<PicPutResult>;
@@ -158,6 +163,11 @@ export function createBackend(): AppBackend {
     docFindRects: (docId: DocId, ranges: FindRange[]) =>
       call<FindRects>('doc_find_rects', { docId, ranges }),
     docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
+    // ---- M3f 새 문서 ----
+    docNew: (format?: 'hwpx' | 'hwp') => call<DocSummary>('doc_new', format === undefined ? {} : { format }),
+    docDiscard: async (docId: DocId) => {
+      await call<null>('doc_discard', { docId });
+    },
     // ---- M3c 그림 넣기 ----
     picPut: (docId: DocId, bytes: Uint8Array) => call<PicInfo>('pic_put', { docId, dataB64: toBase64(bytes) }),
     docPictures: (docId: DocId, pages: number[]) => call<PagePictures>('doc_pictures', { docId, pages }),

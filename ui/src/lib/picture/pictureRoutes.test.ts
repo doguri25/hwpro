@@ -80,6 +80,27 @@ describe('barCommand', () => {
     expect(said).toEqual([unknownCommandText('표')]);
   });
 
+  test('/새문서·/열기는 문서 상태와 상관없이 실행하고 막대를 비우게 한다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const newDoc = vi.fn(async () => {});
+    const open = vi.fn(async () => {});
+    const said: string[] = [];
+    const deps = { inApp: true, backend: fake, view: view(), pickFiles: vi.fn(), say: (m: string) => said.push(m), newDoc, open };
+    // 보기 전용 문서에서도 낼 수 있다.
+    const locked = { docId: 'd', status: ready(false, 'DISTRIBUTION') };
+    expect(await barCommand('새문서', locked, deps)).toBe(true);
+    expect(await barCommand('/새문서 hwp', locked, deps)).toBe(true);
+    expect(newDoc.mock.calls).toEqual([['hwpx'], ['hwp']]);
+    expect(await barCommand('열기', locked, deps)).toBe(true);
+    expect(open).toHaveBeenCalledTimes(1);
+    // 알 수 없는 인자는 실행하지 않고 알린다.
+    expect(await barCommand('새문서 odt', locked, deps)).toBe(false);
+    expect(await barCommand('열기 무엇', locked, deps)).toBe(false);
+    expect(newDoc).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(said).toEqual([unknownCommandText('새문서 odt'), unknownCommandText('열기 무엇')]);
+  });
+
   test('/그림 in app asks the picture dialog and inserts at caret', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const v = view();

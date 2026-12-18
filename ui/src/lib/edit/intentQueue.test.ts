@@ -18,6 +18,25 @@ describe('IntentQueue', () => {
     expect(q.size).toBe(0);
   });
 
+  test('front puts intents pushed inside it ahead of waiting ones, in push order', () => {
+    const q = new IntentQueue();
+    q.push({ kind: 'undo' });
+    q.take();
+    q.push({ kind: 'type', text: '뒤' });
+    q.front(() => {
+      q.push({ kind: 'enter' });
+      q.push({ kind: 'delete' });
+    });
+    q.push({ kind: 'backspace' });
+    q.done();
+    expect([q.take(), (q.done(), q.take()), (q.done(), q.take()), (q.done(), q.take())]).toEqual([
+      { kind: 'enter' },
+      { kind: 'delete' },
+      { kind: 'type', text: '뒤' },
+      { kind: 'backspace' },
+    ]);
+  });
+
   test('compose replaced by later compose', () => {
     const q = new IntentQueue();
     q.push({ kind: 'undo' });
