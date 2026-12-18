@@ -384,17 +384,46 @@ export const pillState = (page: Page) => page.locator('.pill.current .state');
 export const editBox = (page: Page) => page.getByRole('textbox', { name: '문서 편집' });
 /** 알림 줄(고침 거절·보기만 이유 등). */
 export const notice = (page: Page) => page.locator('p.note');
+/** 쪽 그림(svg)을 찾는 CSS 고르개. */
+export const paperSel = (index = 0) => `.scroller .slot[data-page="${index}"] svg`;
 /** 쪽 그림(svg). */
-export const paperSvg = (page: Page, index = 0) => page.locator(`.scroller .slot[data-page="${index}"] svg`).first();
+export const paperSvg = (page: Page, index = 0) => page.locator(paperSel(index)).first();
+
+/*
+ * 쪽 그림에서 읽는 도우미는 모두 "지금 붙어 있는" svg를 읽는다. 로케이터의 evaluate는 요소를 찾고 나서 따로 돌리므로, 그 사이에
+ * 새 수정 번호의 쪽 그림이 와서 옛 svg가 떨어져 나가면 떨어진 요소(네모가 모두 0, 옛 글)를 읽는다(누를 점이 화면 (0,0)이 된 까닭).
+ * 그래서 페이지 안에서 붙어 있는지 보고, 떨어졌으면 고르개로 지금 것을 다시 찾는다(한 번의 페이지 안 호출이라 그 사이에 바뀌지 않는다).
+ * 페이지 안 함수는 CSP 때문에 문자열로 넘길 수 없어 도우미마다 같은 두 줄을 둔다.
+ */
 
 /** 쪽 그림의 글자를 차례로 이은 글(rhwp는 글자마다 text 요소 하나). */
 export async function paperText(page: Page, index = 0): Promise<string> {
-  return paperSvg(page, index).evaluate((svg) => [...svg.querySelectorAll('text')].map((t) => t.textContent ?? '').join(''));
+  return paperSvg(page, index).evaluate((el, sel) => {
+    const svg = el.isConnected ? el : document.querySelector(sel);
+    if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
+    return [...svg.querySelectorAll('text')].map((t) => t.textContent ?? '').join('');
+  }, paperSel(index));
 }
 
 /** 쪽 그림의 표 칸 수(rhwp는 칸마다 `cell-clip` 자르기 경로를 둔다). */
 export async function paperCells(page: Page, index = 0): Promise<number> {
-  return paperSvg(page, index).evaluate((svg) => svg.querySelectorAll('clipPath[id*="cell-clip"]').length);
+  return paperSvg(page, index).evaluate((el, sel) => {
+    const svg = el.isConnected ? el : document.querySelector(sel);
+    if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
+    return svg.querySelectorAll('clipPath[id*="cell-clip"]').length;
+  }, paperSel(index));
+}
+
+/** 쪽 그림 마크업(소문자)에 `needle`이 있는가(칸 배경색 따위). */
+export async function paperHas(page: Page, needle: string, index = 0): Promise<boolean> {
+  return paperSvg(page, index).evaluate(
+    (el, a) => {
+      const svg = el.isConnected ? el : document.querySelector(a.sel);
+      if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
+      return svg.outerHTML.toLowerCase().includes(a.needle.toLowerCase());
+    },
+    { sel: paperSel(index), needle },
+  );
 }
 
 /** 시험 문서를 열고 고칠 수 있는 쪽 보기가 뜰 때까지 기다린다(첫 쪽 그림과 숨은 입력칸). */
@@ -413,12 +442,14 @@ export async function glyphBox(
 ): Promise<{ x: number; y: number; w: number; h: number }> {
   const { nth = 0, index = 0 } = opts;
   const box = await paperSvg(page, index).evaluate(
-    (svg, a) => {
+    (el, a) => {
+      const svg = el.isConnected ? el : document.querySelector(a.sel);
+      if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
       const hits = [...svg.querySelectorAll('text')].filter((t) => t.textContent === a.ch);
       const r = hits[a.nth]?.getBoundingClientRect();
       return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
     },
-    { ch, nth },
+    { ch, nth, sel: paperSel(index) },
   );
   if (!box) throw new Error(`쪽 그림에 '${ch}'(${nth})가 없다`);
   return box;
@@ -669,12 +700,13 @@ export async function reopenPictures(request: APIRequestContext, path: string): 
 
 /** 쪽 `index`의 쪽 px 점을 화면 점으로(쪽 그림 네모의 배율로). */
 export async function pagePoint(page: Page, px: { x: number; y: number }, index = 0): Promise<{ x: number; y: number }> {
-  const svg = paperSvg(page, index);
-  const r = await svg.evaluate((el) => {
-    const b = el.getBoundingClientRect();
-    const vb = (el as SVGSVGElement).viewBox?.baseVal;
+  const r = await paperSvg(page, index).evaluate((el, sel) => {
+    const svg = el.isConnected ? el : document.querySelector(sel);
+    if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
+    const b = svg.getBoundingClientRect();
+    const vb = (svg as SVGSVGElement).viewBox?.baseVal;
     return { left: b.left, top: b.top, width: b.width, vw: vb && vb.width > 0 ? vb.width : 793.7 };
-  });
+  }, paperSel(index));
   const s = r.width / r.vw;
   return { x: r.left + px.x * s, y: r.top + px.y * s };
 }
