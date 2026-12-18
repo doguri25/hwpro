@@ -1,0 +1,26 @@
+{
+  "summary": {
+    "docId": "d1",
+    "name": "공문.hwpx",
+    "format": "hwpx",
+    "status": {
+      "state": "ready",
+      "pageCount": 4,
+      "revision": 3,
+      "editable": {
+        "editable": false,
+        "reason": "HWPX_NOT_READY"
+      },
+      "save": {
+        "state": "saved"
+      },
+      "originalKept": false,
+      "historyCount": 0,
+      "historyFailed": false
+    },
+    "existing": false,
+    "newDoc": null
+  },
+  "before": 4,
+  "targetAtMs": 1765843200000
+}

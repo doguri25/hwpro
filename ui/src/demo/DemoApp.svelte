@@ -82,7 +82,7 @@
   // ---- ?demo=save: 다섯 저장 상태와 보기만 문서의 알약(&s=saved|pending|saving|needs|problem|view 하나만, &keep=1 원본 보관) ----
   const keep = params.get('keep') === '1';
   const ready = (over: Partial<Extract<DocStatus, { state: 'ready' }>>): DocStatus => ({
-    state: 'ready', pageCount: 4, revision: 3, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: keep, ...over,
+    state: 'ready', pageCount: 4, revision: 3, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: keep, historyCount: 0, historyFailed: false, ...over,
   });
   const saveScenes: { key: string; name: string; status: DocStatus }[] = [
     { key: 'saved', name: '운영 계획.hwp', status: ready({}) },

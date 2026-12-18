@@ -92,11 +92,15 @@ pub enum ErrorCode {
     TableTooNarrow,
     /// 표 지우기·새 표가 잠긴 다른 문단까지 바꿔 되돌렸음.
     SideEffectLocked,
+    /// 지난 모습의 바이트를 읽을 수 없음(묶음이 없거나 짧거나 바뀜, 미리 보기 엔진이 열지 못함).
+    HistoryUnreadable,
+    /// 저장할 수 없는 상태(자리 필요·문제·바깥에서 바뀜)라 돌아가지 않음.
+    RestoreBlocked,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 38] = [
+    pub const ALL: [ErrorCode; 40] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -135,6 +139,8 @@ impl ErrorCode {
         ErrorCode::TableSize,
         ErrorCode::TableTooNarrow,
         ErrorCode::SideEffectLocked,
+        ErrorCode::HistoryUnreadable,
+        ErrorCode::RestoreBlocked,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -178,6 +184,8 @@ impl ErrorCode {
             ErrorCode::TableSize => 35,
             ErrorCode::TableTooNarrow => 36,
             ErrorCode::SideEffectLocked => 37,
+            ErrorCode::HistoryUnreadable => 38,
+            ErrorCode::RestoreBlocked => 39,
         }
     }
 }
@@ -248,6 +256,10 @@ pub enum DocStatus {
         save: SaveState,
         /// 이 문서의 받은 원본이 보관함에 있으면 true.
         original_kept: bool,
+        /// 기록 부채에 놓일 모습 수(받은 원본 포함). 없으면 0.
+        history_count: u32,
+        /// 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false).
+        history_failed: bool,
     },
     Failed { error: CmdError },
 }
@@ -332,6 +344,10 @@ impl CmdError {
             ErrorCode::TableSize => "표는 1x1부터 200x20까지 만들 수 있습니다.",
             ErrorCode::TableTooNarrow => "칸이 너무 좁아져서 할 수 없습니다.",
             ErrorCode::SideEffectLocked => "고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.",
+            ErrorCode::HistoryUnreadable => "이 모습은 읽을 수 없습니다.",
+            ErrorCode::RestoreBlocked => {
+                "저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요."
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -1296,6 +1312,127 @@ pub struct DevSaveAsArgs {
     pub path: String,
 }
 
+// ---- M3g 지난 모습과 기록 부채 ----
+
+/// 지난 모습이 생긴 까닭. `Ai`·`Check`는 값만 정의하고 아직 쓰지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistorySource {
+    Typed,
+    Replace,
+    Restore,
+    Revert,
+    Ai,
+    Check,
+}
+
+/// 지난 모습 하나. 모습 번호 `0` = 받은 원본, `1..` = 기록 줄의 번호.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub version: u32,
+    /// 0번은 처음 보관한 때(original 파일의 수정 시각, 못 읽으면 0).
+    pub at_ms: u64,
+    pub size: u64,
+    /// 정렬·중복 없음. 0번은 빈 열.
+    pub sources: Vec<HistorySource>,
+    /// `version == 0`.
+    pub original: bool,
+    /// 모습이 기대는 묶음이 모두 있고 길이가 넉넉하다(해시 확인은 읽을 때).
+    pub readable: bool,
+    /// 지금 문서 파일과 같은 해시(맨 위 하나만).
+    pub current: bool,
+}
+
+/// 새것부터, 맨 끝이 0번.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryList {
+    pub doc_id: DocId,
+    pub entries: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySvg {
+    pub doc_id: DocId,
+    pub version: u32,
+    pub page: u32,
+    pub page_count: u32,
+    pub svg: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffKind {
+    Added,
+    Changed,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffMark {
+    pub kind: DiffKind,
+    pub at: TextPos,
+    pub page: u32,
+    pub y: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDiff {
+    pub doc_id: DocId,
+    pub version: u32,
+    /// 견준 때 지금 문서의 수정 번호.
+    pub revision: u64,
+    /// 한도를 넘어 줄여 답함(`marks`는 빈 열, 수는 0).
+    pub too_many: bool,
+    pub added: u32,
+    pub changed: u32,
+    pub removed: u32,
+    /// 문서 차례, 최대 `DIFF_MAX_MARKS`.
+    pub marks: Vec<DiffMark>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRestored {
+    /// 같은 `docId`, 보통 여는 중.
+    pub summary: DocSummary,
+    /// 돌아가기 직전의 모습 번호(되돌리기 단추가 이 번호로 돌아간다).
+    pub before: u32,
+    /// 돌아간 모습의 시각(알림 글).
+    pub target_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryArgs {
+    pub doc_id: DocId,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPageArgs {
+    pub doc_id: DocId,
+    pub version: u32,
+    pub page: u32,
+}
+
+/// 시험·개발 서버용: 기록 폴더의 수만 알린다(경로·번호는 담지 않는다). `lines` = 목록에 나오는 줄 수.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFilesReport {
+    pub lines: u32,
+    pub packs: u32,
+    pub pack_bytes: u64,
+    pub has_original: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1323,6 +1460,8 @@ mod tests {
             editable: Editability { editable: true, reason: None },
             save: SaveState::Pending,
             original_kept: true,
+            history_count: 2,
+            history_failed: false,
         })
         .unwrap();
         assert_eq!(
@@ -1334,6 +1473,8 @@ mod tests {
                 "editable": {"editable": true, "reason": null},
                 "save": {"state": "pending"},
                 "originalKept": true,
+                "historyCount": 2,
+                "historyFailed": false,
             })
         );
         let f = serde_json::to_value(DocStatus::Failed { error: CmdError::new(ErrorCode::Encrypted) })

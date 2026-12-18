@@ -106,9 +106,10 @@ fn create_size_checked() {
 
 #[test]
 fn error_codes_are_38() {
-    assert_eq!(ErrorCode::ALL.len(), 38);
+    // M3g가 뒤에 둘을 더해 40개가 됐다. 표 코드 여섯은 그대로 32..38 자리다.
+    assert_eq!(ErrorCode::ALL.len(), 40);
     assert_eq!(
-        &ErrorCode::ALL[32..],
+        &ErrorCode::ALL[32..38],
         [
             ErrorCode::CellsNotRect,
             ErrorCode::LastRow,

@@ -224,6 +224,8 @@ fn open_then_pages_then_svg() {
             "editable": { "editable": true, "reason": null },
             "save": { "state": "saved" },
             "originalKept": false,
+            "historyCount": 0,
+            "historyFailed": false,
         }));
     assert_eq!(done["format"], "hwpx");
     // 경로는 화면부로 가지 않는다.
@@ -421,6 +423,8 @@ fn slow_open_becomes_ready_after_release() {
             "editable": { "editable": true, "reason": null },
             "save": { "state": "saved" },
             "originalKept": false,
+            "historyCount": 0,
+            "historyFailed": false,
         }));
 }
 

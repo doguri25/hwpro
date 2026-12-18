@@ -107,6 +107,9 @@ impl Entry {
                         editable,
                         save,
                         original_kept,
+                        // 기록은 T3가 `SaveInner`의 사본으로 채운다.
+                        history_count: 0,
+                        history_failed: false,
                     },
                 )
             }

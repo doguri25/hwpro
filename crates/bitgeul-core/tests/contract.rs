@@ -14,6 +14,8 @@ use bitgeul_core::protocol::{
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
+    DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
+    HistorySource, HistorySvg,
 };
 use bitgeul_core::AppInfo;
 use serde::Serialize;
@@ -53,6 +55,8 @@ fn ready_status() -> DocStatus {
         editable: Editability { editable: false, reason: Some(NotEditableReason::HwpxNotReady) },
         save: SaveState::Saved,
         original_kept: false,
+        history_count: 0,
+        history_failed: false,
     }
 }
 fn ready() -> DocSummary {
@@ -385,6 +389,63 @@ fn file_report() -> FileReport {
     }
 }
 
+/// M3g 지난 모습 목록: 3번(직접 고침+찾아 바꾸기, 지금 문서와 같음)과 받은 원본(0번).
+fn history_list() -> HistoryList {
+    HistoryList {
+        doc_id: "d1".into(),
+        entries: vec![
+            HistoryEntry {
+                version: 3,
+                at_ms: 1_765_843_200_000,
+                size: 123_456,
+                sources: vec![HistorySource::Typed, HistorySource::Replace],
+                original: false,
+                readable: true,
+                current: true,
+            },
+            HistoryEntry {
+                version: 0,
+                at_ms: 1_765_000_000_000,
+                size: 98_304,
+                sources: vec![],
+                original: true,
+                readable: true,
+                current: false,
+            },
+        ],
+    }
+}
+fn history_svg() -> HistorySvg {
+    HistorySvg {
+        doc_id: "d1".into(),
+        version: 3,
+        page: 0,
+        page_count: 2,
+        svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"793.7\" height=\"1122.5\"><text x=\"1\" y=\"2\">빛</text></svg>".into(),
+    }
+}
+fn history_diff() -> HistoryDiff {
+    HistoryDiff {
+        doc_id: "d1".into(),
+        version: 3,
+        revision: 5,
+        too_many: false,
+        added: 0,
+        changed: 1,
+        removed: 0,
+        marks: vec![DiffMark {
+            kind: DiffKind::Changed,
+            at: body(2, 0),
+            page: 0,
+            y: 120.5,
+            height: 16.0,
+        }],
+    }
+}
+fn history_restored() -> HistoryRestored {
+    HistoryRestored { summary: ready(), before: 4, target_at_ms: 1_765_843_200_000 }
+}
+
 fn cases() -> Vec<(&'static str, String)> {
     let j = |v: &dyn ErasedSer| v.json();
     vec![
@@ -430,6 +491,10 @@ fn cases() -> Vec<(&'static str, String)> {
         ("selection.json", j(&selection())),
         ("moved.json", j(&moved_list())),
         ("save_states.json", j(&save_states())),
+        ("history_list.json", j(&history_list())),
+        ("history_svg.json", j(&history_svg())),
+        ("history_diff.json", j(&history_diff())),
+        ("history_restored.json", j(&history_restored())),
         ("file_report.json", j(&file_report())),
         // 모든 오류 코드와 사용자 문구(선언 순서). 코드를 더하거나 문구를 바꾸면 이 파일도 바뀌어야 한다.
         (
@@ -561,7 +626,10 @@ fn ready_summary_has_edit_fields() {
     assert_eq!(status["originalKept"], false);
     let mut keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["editable", "originalKept", "pageCount", "revision", "save", "state"]);
+    assert_eq!(
+        keys,
+        ["editable", "historyCount", "historyFailed", "originalKept", "pageCount", "revision", "save", "state"]
+    );
     let back: DocSummary = serde_json::from_value(v).unwrap();
     assert_eq!(back, ready());
     // 옛 모양(pageCount만)은 더 읽히지 않는다.
@@ -645,8 +713,8 @@ fn error_codes_json_lists_all() {
         .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
-    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, 맨 끝에 M3e 코드 여섯이 붙는다.
-    let end = codes.len() - 11;
+    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, 맨 끝에 M3g 코드 둘이 붙는다.
+    let end = codes.len() - 13;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -854,7 +922,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 38);
+    assert_eq!(ErrorCode::ALL.len(), 40);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -935,7 +1003,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 38);
+    assert_eq!(ErrorCode::ALL.len(), 40);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -947,4 +1015,118 @@ fn error_codes_include_tables() {
         assert_eq!(serde_json::to_value(code).unwrap(), name);
         assert_eq!(CmdError::new(code).message, msg);
     }
+}
+
+#[test]
+fn ready_status_has_history_fields() {
+    let v = stored("doc_summary_ready.json");
+    assert_eq!(v["status"]["historyCount"], 0);
+    assert_eq!(v["status"]["historyFailed"], false);
+    for f in ["doc_summary_existing.json", "doc_summary_new_untitled.json"] {
+        let v = stored(f);
+        assert_eq!(v["status"]["historyCount"], 0, "{f}");
+        assert_eq!(v["status"]["historyFailed"], false, "{f}");
+    }
+    for item in stored("doc_list.json").as_array().unwrap() {
+        if item["status"]["state"] == "ready" {
+            assert_eq!(item["status"]["historyCount"], 0);
+            assert_eq!(item["status"]["historyFailed"], false);
+        }
+    }
+    // 두 칸 중 하나라도 빠진 옛 모양은 더 읽히지 않는다.
+    let old = r#"{"state":"ready","pageCount":4,"revision":0,"editable":{"editable":true,"reason":null},"save":{"state":"saved"},"originalKept":false}"#;
+    assert!(serde_json::from_str::<DocStatus>(old).is_err());
+}
+
+#[test]
+fn history_list_matches_contract() {
+    let v = stored("history_list.json");
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "docId": "d1",
+            "entries": [
+                {"version": 3, "atMs": 1_765_843_200_000u64, "size": 123_456, "sources": ["typed", "replace"],
+                 "original": false, "readable": true, "current": true},
+                {"version": 0, "atMs": 1_765_000_000_000u64, "size": 98_304, "sources": [],
+                 "original": true, "readable": true, "current": false},
+            ]
+        })
+    );
+    let back: HistoryList = serde_json::from_value(v).unwrap();
+    assert_eq!(back, history_list());
+}
+
+#[test]
+fn history_svg_matches_contract() {
+    let v = stored("history_svg.json");
+    assert_eq!(v["pageCount"], 2);
+    assert_eq!(v["version"], 3);
+    let back: HistorySvg = serde_json::from_value(v).unwrap();
+    assert_eq!(back, history_svg());
+}
+
+#[test]
+fn history_diff_matches_contract() {
+    let v = stored("history_diff.json");
+    assert_eq!(v["tooMany"], false);
+    assert_eq!(v["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(v["marks"][0]["kind"], "changed");
+    assert_eq!(v["marks"][0]["at"], serde_json::json!({"section":0,"para":2,"offset":0,"cell":[]}));
+    let back: HistoryDiff = serde_json::from_value(v).unwrap();
+    assert_eq!(back, history_diff());
+}
+
+#[test]
+fn history_restored_matches_contract() {
+    let v = stored("history_restored.json");
+    assert_eq!(v["before"], 4);
+    assert_eq!(v["targetAtMs"], 1_765_843_200_000u64);
+    assert_eq!(v["summary"]["docId"], "d1");
+    let back: HistoryRestored = serde_json::from_value(v).unwrap();
+    assert_eq!(back, history_restored());
+}
+
+#[test]
+fn error_codes_has_40_in_order() {
+    assert_eq!(ErrorCode::ALL.len(), 40);
+    assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
+    assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
+    assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);
+    for (code, name, msg) in [
+        (ErrorCode::HistoryUnreadable, "HISTORY_UNREADABLE", "이 모습은 읽을 수 없습니다."),
+        (
+            ErrorCode::RestoreBlocked,
+            "RESTORE_BLOCKED",
+            "저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.",
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), name);
+        assert_eq!(CmdError::new(code).message, msg);
+    }
+}
+
+#[test]
+fn history_source_serializes_lowercase() {
+    assert_eq!(serde_json::to_string(&HistorySource::Replace).unwrap(), "\"replace\"");
+    for (s, name) in [
+        (HistorySource::Typed, "typed"),
+        (HistorySource::Replace, "replace"),
+        (HistorySource::Restore, "restore"),
+        (HistorySource::Revert, "revert"),
+        (HistorySource::Ai, "ai"),
+        (HistorySource::Check, "check"),
+    ] {
+        assert_eq!(serde_json::to_value(s).unwrap(), name);
+    }
+    assert!(serde_json::from_str::<HistorySource>("\"x\"").is_err());
+}
+
+#[test]
+fn history_args_shapes() {
+    let a: HistoryArgs = serde_json::from_str(r#"{"docId":"d1","version":3}"#).unwrap();
+    assert_eq!((a.doc_id.as_str(), a.version), ("d1", 3));
+    let p: HistoryPageArgs = serde_json::from_str(r#"{"docId":"d1","version":0,"page":2}"#).unwrap();
+    assert_eq!((p.doc_id.as_str(), p.version, p.page), ("d1", 0, 2));
+    assert!(serde_json::from_str::<HistoryArgs>(r#"{"docId":"d1"}"#).is_err());
 }

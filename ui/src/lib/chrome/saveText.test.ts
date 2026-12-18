@@ -11,6 +11,8 @@ function ready(save: SaveState, over: Partial<{ editable: boolean; reason: 'DIST
     editable: { editable: over.editable ?? true, reason: over.reason ?? null },
     save,
     originalKept: over.originalKept ?? false,
+    historyCount: 0,
+    historyFailed: false,
   };
 }
 

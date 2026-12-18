@@ -16,13 +16,20 @@ export const ERROR_CODES = [
   'PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE',
   'FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND',
   'CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED',
+  'HISTORY_UNREADABLE', 'RESTORE_BLOCKED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
 export interface AppInfo { name: string; version: string }
 export type DocStatus =
   | { state: 'opening'; elapsedMs: number; stage: OpenStage }
-  | { state: 'ready'; pageCount: number; revision: number; editable: Editability; save: SaveState; originalKept: boolean }
+  | {
+      state: 'ready'; pageCount: number; revision: number; editable: Editability; save: SaveState; originalKept: boolean;
+      /** 기록 부채에 놓일 모습 수(받은 원본 포함). 없으면 0. */
+      historyCount: number;
+      /** 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false). */
+      historyFailed: boolean;
+    }
   | { state: 'failed'; error: CmdError };
 /** 이 앱에서 만든 새 문서의 표시(M3f). */
 export interface NewDocInfo { untitled: boolean; blank: boolean }
@@ -173,6 +180,16 @@ export const SAVE_STATE_LABEL: Record<SaveState['state'], string> = {
   problem: '문제',
 };
 
+// ---- M3g 지난 모습과 기록 부채 ----
+export type HistorySource = 'typed' | 'replace' | 'restore' | 'revert' | 'ai' | 'check';
+export interface HistoryEntry { version: number; atMs: number; size: number; sources: HistorySource[]; original: boolean; readable: boolean; current: boolean }
+export interface HistoryList { docId: DocId; entries: HistoryEntry[] }
+export interface HistorySvg { docId: DocId; version: number; page: number; pageCount: number; svg: string }
+export type DiffKind = 'added' | 'changed' | 'removed';
+export interface DiffMark { kind: DiffKind; at: TextPos; page: number; y: number; height: number }
+export interface HistoryDiff { docId: DocId; version: number; revision: number; tooMany: boolean; added: number; changed: number; removed: number; marks: DiffMark[] }
+export interface HistoryRestored { summary: DocSummary; before: number; targetAtMs: number }
+
 export interface Backend {
   appInfo(): Promise<AppInfo>;
   docList(): Promise<DocSummary[]>;
@@ -194,6 +211,12 @@ export interface Backend {
   docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved>;
   docText(docId: DocId, from: TextPos, to: TextPos): Promise<string>;
   docRevertOriginal(docId: DocId): Promise<DocSummary>;
+  // ---- M3g 지난 모습(모습 번호 0 = 받은 원본) ----
+  historyList(docId: DocId): Promise<HistoryList>;
+  historyPageSvg(docId: DocId, version: number, page: number): Promise<HistorySvg>;
+  historyDiff(docId: DocId, version: number): Promise<HistoryDiff>;
+  historyClose(docId: DocId): Promise<void>;
+  historyRestore(docId: DocId, version: number): Promise<HistoryRestored>;
   // ---- M3b 찾기·바꾸기 ----
   docFind(docId: DocId, query: string): Promise<FindResult>;
   docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
@@ -271,12 +294,14 @@ function isDocStatus(v: unknown): v is DocStatus {
       );
     case 'ready':
       return (
-        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept']) &&
+        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept', 'historyCount', 'historyFailed']) &&
         isUint(v.pageCount) &&
         isUint(v.revision) &&
         isEditability(v.editable) &&
         isSaveState(v.save) &&
-        typeof v.originalKept === 'boolean'
+        typeof v.originalKept === 'boolean' &&
+        isUint(v.historyCount) &&
+        typeof v.historyFailed === 'boolean'
       );
     case 'failed':
       return hasExactKeys(v, ['state', 'error']) && isCmdErrorStrict(v.error);
@@ -810,5 +835,86 @@ export function isPicPutResult(v: unknown): v is PicPutResult {
         isStr(f.code) &&
         (ERROR_CODES as readonly string[]).includes(f.code),
     )
+  );
+}
+
+// ---- M3g 가드(모두 엄격) ----
+
+const HISTORY_SOURCES: readonly string[] = ['typed', 'replace', 'restore', 'revert', 'ai', 'check'];
+const DIFF_KINDS: readonly string[] = ['added', 'changed', 'removed'];
+
+function isHistoryEntry(v: unknown): v is HistoryEntry {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['version', 'atMs', 'size', 'sources', 'original', 'readable', 'current']) &&
+    isUint(v.version) &&
+    isUint(v.atMs) &&
+    isUint(v.size) &&
+    Array.isArray(v.sources) &&
+    v.sources.every((s) => isStr(s) && HISTORY_SOURCES.includes(s)) &&
+    typeof v.original === 'boolean' &&
+    typeof v.readable === 'boolean' &&
+    typeof v.current === 'boolean'
+  );
+}
+
+export function isHistoryList(v: unknown): v is HistoryList {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'entries']) &&
+    isStr(v.docId) &&
+    Array.isArray(v.entries) &&
+    v.entries.every(isHistoryEntry)
+  );
+}
+
+export function isHistorySvg(v: unknown): v is HistorySvg {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'version', 'page', 'pageCount', 'svg']) &&
+    isStr(v.docId) &&
+    isUint(v.version) &&
+    isUint(v.page) &&
+    isUint(v.pageCount) &&
+    isStr(v.svg)
+  );
+}
+
+function isDiffMark(v: unknown): v is DiffMark {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['kind', 'at', 'page', 'y', 'height']) &&
+    isStr(v.kind) &&
+    DIFF_KINDS.includes(v.kind) &&
+    isTextPos(v.at) &&
+    isUint(v.page) &&
+    isNum(v.y) &&
+    isNum(v.height)
+  );
+}
+
+export function isHistoryDiff(v: unknown): v is HistoryDiff {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'version', 'revision', 'tooMany', 'added', 'changed', 'removed', 'marks']) &&
+    isStr(v.docId) &&
+    isUint(v.version) &&
+    isUint(v.revision) &&
+    typeof v.tooMany === 'boolean' &&
+    isUint(v.added) &&
+    isUint(v.changed) &&
+    isUint(v.removed) &&
+    Array.isArray(v.marks) &&
+    v.marks.every(isDiffMark)
+  );
+}
+
+export function isHistoryRestored(v: unknown): v is HistoryRestored {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['summary', 'before', 'targetAtMs']) &&
+    isDocSummary(v.summary) &&
+    isUint(v.before) &&
+    isUint(v.targetAtMs)
   );
 }
