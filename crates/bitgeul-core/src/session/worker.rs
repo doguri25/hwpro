@@ -415,7 +415,8 @@ fn open(
                 g.archive = info;
                 g.original_kept = kept;
                 g.history_count = history_count;
-                g.history_failed = false;
+                // `history_failed`는 새 `SaveDoc`의 값(false) 그대로 둔다. 돌아가기가 줄을 못 남겼으면
+                // 다시 열기 전에 true로 적어 둔다(T7).
                 g.editable = editable;
                 g.revision = revision;
                 g.saved_revision = revision;

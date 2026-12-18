@@ -16,6 +16,7 @@ pub(crate) mod save;
 pub(crate) mod untitled;
 pub mod worker;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender};
@@ -31,11 +32,17 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistorySvg, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, SaveState, Selection, TextPos,
+    HistoryRestored, HistorySource, HistorySvg, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, SaveState, Selection, TextPos,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
+
+/// 바이트의 SHA-256.
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
 
 pub struct DocManager {
     inner: Mutex<Inner>,
@@ -45,6 +52,9 @@ pub struct DocManager {
     ctx: Arc<SaveCtx>,
     /// 지난 모습 미리 보기(M3g). 관리자마다 스레드 하나, 엔진 하나.
     preview: Preview,
+    /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
+    #[cfg(any(test, feature = "testkit"))]
+    fail_next_write: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -180,6 +190,8 @@ impl DocManager {
             hook,
             alive: Arc::new(AtomicUsize::new(0)),
             ctx: SaveCtx::start(cfg),
+            #[cfg(any(test, feature = "testkit"))]
+            fail_next_write: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -567,30 +579,118 @@ impl DocManager {
         Ok((name, dir))
     }
 
-    /// 받은 원본으로 되돌린다: 대기분을 먼저 저장하고, 지금 파일을 보관함에 `before-revert-<ms>`로 남긴 뒤
-    /// 원본을 같은 원자적 쓰기로 넣고 같은 `docId`로 다시 연다(돌려주는 요약은 보통 여는 중).
-    /// 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 쓰기에 실패하면 지금 파일을 다시 열고 `WriteFailed`.
+    /// 받은 원본으로 되돌린다: 지난 모습 0번으로 돌아가기(`history_restore`)와 같은 길이고, 지금 파일을
+    /// 보관함에 `before-revert-<ms>`로도 남기며 기록 줄의 출처는 `Revert`다. 돌려주는 요약은 보통 여는 중.
+    /// 새 문서이거나 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 그 밖의 거절(`NotEditable`·
+    /// `RestoreBlocked`)과 쓰기 실패(`WriteFailed`, 지금 파일을 다시 연다)는 돌아가기와 같다.
     pub fn revert_original(&self, id: &str) -> Result<DocSummary, ErrorCode> {
+        self.restore_inner(id, 0, HistorySource::Revert).map(|r| r.summary)
+    }
+
+    /// 지난 모습 `version`으로 돌아간다(M3g): 대기분을 먼저 저장하고, 지금 파일이 기록 맨 위와 다르면 먼저
+    /// 남긴 뒤(`before`), 옛 작업 스레드를 저장 없이 끝내고 그 모습 바이트를 원자적으로 쓰고(바이트 그대로),
+    /// 기록에 출처 `Restore` 줄을 하나 더하고 같은 `docId`로 다시 연다(돌려주는 요약은 보통 여는 중).
+    ///
+    /// 거절(아무것도 바꾸지 않는다): 새 문서·없는 모습 `BadArgs`, 보기 전용 `NotEditable`, 저장 상태가 자리 필요·문제이거나
+    /// 저장하지 못한 고침이 남았거나 파일이 바깥에서 바뀌었거나 없거나 읽기 전용 `RestoreBlocked`, 모습을 읽을 수 없음
+    /// `HistoryUnreadable`. 쓰기에 실패하면 파일은 그대로이고 지금 파일로 다시 열고 `WriteFailed`.
+    /// 파일 쓰기가 성공했으면 기록 줄을 못 남겨도 성공이다(`history_failed`만 선다).
+    pub fn history_restore(&self, id: &str, version: u32) -> Result<HistoryRestored, ErrorCode> {
+        self.restore_inner(id, version, HistorySource::Restore)
+    }
+
+    /// 돌아가기·되돌리기의 몸통. `source`가 `Revert`면 받은 원본 되돌리기(`version`은 0).
+    ///
+    /// 잠금 차례: 세션 잠금(1~4)은 값을 복사하거나 항목을 바꿔 끼울 때만 짧게 쥔다. 기록 폴더(`doc_guard`)는
+    /// 읽기·덧붙이기 동안만 쥐고 놓는다 — 옛 작업 스레드가 끝나기(`finished`, 그 스레드의 남은 저장과
+    /// `keep_version` 포함)를 기다리는 동안에는 아무 잠금도 쥐지 않는다. 파일은 잠금 밖에서 다룬다.
+    fn restore_inner(&self, id: &str, version: u32, source: HistorySource) -> Result<HistoryRestored, ErrorCode> {
+        let revert = source == HistorySource::Revert;
         let h = self.handle(id, None)?;
-        // 새 문서(M3f)는 받은 원본이 없다.
+        // 새 문서(M3f)는 받은 원본도 기록도 없다.
         if h.save.lock().new_doc {
-            return Err(ErrorCode::NoOriginal);
+            return Err(if revert { ErrorCode::NoOriginal } else { ErrorCode::BadArgs });
         }
-        match self.save_now(id) {
-            Ok(_) => {}
-            Err(code @ (ErrorCode::UnknownDoc | ErrorCode::NotReady)) => return Err(code),
-            // 되돌리면 어차피 버리는 편집이다. 저장 실패는 되돌리기를 막지 않는다.
-            Err(_) => {}
+        if !matches!(h.shared.phase(), Phase::Ready { editable, .. } if editable.editable) {
+            return Err(ErrorCode::NotEditable);
         }
-        let (kept, info, location) = {
+        // 대기분을 먼저 저장한다(진행 중인 자동 저장도 끝나기를 기다린다). 그 고침은 기록 줄이 되어 `before`가 된다.
+        let state = self.save_now(id)?;
+        let (kept, info, location, expect, dirty) = {
             let g = h.save.lock();
-            (g.original_kept, g.archive.clone(), g.location.clone())
+            (g.original_kept, g.archive.clone(), g.location.clone(), g.expect.clone(), g.dirty())
         };
-        let (Some(info), Some(location), true) = (info, location, kept) else {
+        if revert && !(kept && info.is_some() && location.is_some()) {
             return Err(ErrorCode::NoOriginal);
+        }
+        if matches!(state, SaveState::NeedsLocation { .. } | SaveState::Problem { .. }) || dirty {
+            return Err(ErrorCode::RestoreBlocked);
+        }
+        let Some(info) = info else { return Err(ErrorCode::BadArgs) };
+        if version == 0 && !kept {
+            return Err(ErrorCode::BadArgs);
+        }
+        let (Some(location), Some(expect)) = (location, expect) else {
+            return Err(ErrorCode::RestoreBlocked);
         };
-        let original = self.ctx.archive.read_original(&info.id).map_err(|_| ErrorCode::NoOriginal)?;
-        self.preview.drop_doc(id);
+
+        // 그 모습의 바이트(해시를 확인한 것). 잠금 1~4 밖, 문서 번호 잠금 아래.
+        let (bytes, line_at) = {
+            let _g = crate::history::doc_guard(&info.id);
+            let bytes = self.ctx.history.read(&info.id, version);
+            let at = match (&bytes, version) {
+                (Ok(_), 1..) => self.ctx.history.versions(&info.id).iter().find(|l| l.n == version).and_then(|l| {
+                    match &l.kind {
+                        crate::history::store::LineKind::Version { at_ms, .. } => Some(*at_ms),
+                        _ => None,
+                    }
+                }),
+                _ => None,
+            };
+            (bytes, at)
+        };
+        let bytes = match bytes {
+            // 받은 원본(0번)은 줄이 아니라 보관 파일이다: 열 때 잰 원본 해시와 같아야 쓴다.
+            Ok(b) if version == 0 && sha256(&b) != info.orig_sha => Err(ErrorCode::HistoryUnreadable),
+            other => other,
+        };
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(_) if revert => return Err(ErrorCode::NoOriginal),
+            Err(code) => return Err(code),
+        };
+        let target_at_ms = match version {
+            0 => self.original_meta(&info.id).map_or(0, |(at, _)| at),
+            _ => line_at.unwrap_or(0),
+        };
+
+        // 지금 파일: 자리(없음·읽기 전용이면 거절)와 지문(마지막에 읽거나 쓴 것과 같아야 한다).
+        let target = location.canonical.clone();
+        // 임시 폴더 자리는 막지 않는다: 그런 문서는 고치면 저장 상태가 이미 자리 필요(위에서 거절)이고,
+        // 고치지 않은 채 거기서 저장한 것(다른 곳에 저장)은 그 자리에 쓸 수 있다.
+        if matches!(
+            fsio::check_place(&target, &self.ctx.cfg.temp_roots),
+            fsio::WritePlace::ReadOnly | fsio::WritePlace::Missing
+        ) {
+            return Err(ErrorCode::RestoreBlocked);
+        }
+        let current = fsio::read_plain(&target).map_err(|_| ErrorCode::RestoreBlocked)?;
+        let stamp = fsio::stamp_bytes(&target, &current).map_err(|_| ErrorCode::RestoreBlocked)?;
+        if stamp != expect {
+            return Err(ErrorCode::RestoreBlocked);
+        }
+
+        // 돌아가기 직전 모습. 기록 맨 위가 지금 파일이 아니면(남기기 실패했던 것) 먼저 남긴다. 못 남기면 지금 파일이
+        // 어디에도 없게 되므로 돌아가지 않는다.
+        let before = self.note_before(&info, kept, &current, &stamp.sha256)?;
+        if revert {
+            let _g = save::archive_guard();
+            self.ctx
+                .archive
+                .keep_before_revert(&info.id, &current, self.ctx.now())
+                .map_err(|_| ErrorCode::WriteFailed)?;
+        }
+        drop(current);
 
         // 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
         let (old, new_shared, new_save) = {
@@ -616,47 +716,107 @@ impl DocManager {
             self.retire(&mut inner, old, false);
             (old_save, new_shared, new_save)
         };
+        // 잠금 없이 기다린다: 옛 스레드의 남은 저장(저장 스레드의 `keep_version`이 `doc_guard`를 잡는다)이 끝나야 한다.
         old.wait_until(CLOSE_WAIT, |g| g.finished);
-        let written = self.write_original(&info, &location.canonical, &original);
+        let written = self.write_version(&target, &bytes, &expect);
+        if let Ok(stamp) = &written {
+            {
+                let _g = save::archive_guard();
+                if let Err(code) = self.ctx.archive.note_saved(&info.id, &info.orig_sha, &stamp.sha256, self.ctx.now())
+                {
+                    eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
+                }
+            }
+            let kept = save::keep_version(&self.ctx, &info.id, &bytes, &stamp.sha256, &BTreeSet::from([source]));
+            if kept.appended.is_err() {
+                // 다시 연 문서가 처음부터 표시를 보이게 작업 스레드를 띄우기 전에 적는다.
+                new_save.update(|g| g.history_failed = true);
+            }
+        }
 
-        let mut inner = self.lock();
-        let Some(pos) = inner.docs.iter().position(|e| Arc::ptr_eq(&e.save, &new_save)) else {
-            // 그사이 닫혔다.
-            return Err(ErrorCode::UnknownDoc);
+        let summary = {
+            let mut inner = self.lock();
+            let Some(pos) = inner.docs.iter().position(|e| Arc::ptr_eq(&e.save, &new_save)) else {
+                // 그사이 닫혔다.
+                return Err(ErrorCode::UnknownDoc);
+            };
+            let name = inner.docs[pos].name.clone();
+            let source = Source::Path(location.canonical.clone());
+            let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, &new_shared, &new_save, source);
+            let entry = &mut inner.docs[pos];
+            entry.jobs = jobs;
+            entry.thread = thread;
+            entry.summary(false)
         };
-        let name = inner.docs[pos].name.clone();
-        let source = Source::Path(location.canonical.clone());
-        let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, &new_shared, &new_save, source);
-        let entry = &mut inner.docs[pos];
-        entry.jobs = jobs;
-        entry.thread = thread;
+        self.preview.drop_doc(id);
         written?;
-        Ok(entry.summary(false))
+        Ok(HistoryRestored { summary, before, target_at_ms })
     }
 
-    /// 되돌리기의 파일 쓰기: 지금 파일 보관 → 원본 바꿔 넣기(읽은 지문 확인) → 색인.
-    fn write_original(&self, info: &ArchiveInfo, target: &Path, original: &[u8]) -> Result<(), ErrorCode> {
-        let now = self.ctx.now();
-        let current = match fsio::read_plain(target) {
-            Ok(b) => Some(b),
-            Err(ErrorCode::NotFound) => None,
-            Err(_) => return Err(ErrorCode::WriteFailed),
+    /// 돌아가기 직전 모습의 번호. 기록 맨 위 줄(없으면 받은 원본)이 지금 파일과 같으면 그 번호, 아니면 지금 파일을
+    /// 출처 `Typed`로 남기고 그 번호(덧붙이기·솎아 내기·수 다시 읽기는 저장과 같은 길). 못 남기면 `WriteFailed`.
+    fn note_before(
+        &self,
+        info: &ArchiveInfo,
+        kept: bool,
+        current: &[u8],
+        sha: &[u8; 32],
+    ) -> Result<u32, ErrorCode> {
+        use crate::history::store::{Appended, LineKind};
+        let _g = crate::history::doc_guard(&info.id);
+        let top = |store: &crate::history::store::HistoryStore| {
+            store
+                .versions(&info.id)
+                .iter()
+                .rev()
+                .find(|l| matches!(l.kind, LineKind::Version { .. }))
+                .map(|l| (l.n, l.sha256))
         };
-        let expect = match &current {
-            Some(b) => Some(fsio::stamp_bytes(target, b).map_err(|_| ErrorCode::WriteFailed)?),
-            None => None,
-        };
-        if let Some(cur) = &current {
-            let _g = save::archive_guard();
-            self.ctx.archive.keep_before_revert(&info.id, cur, now).map_err(|_| ErrorCode::WriteFailed)?;
+        match top(&self.ctx.history) {
+            Some((n, s)) if &s == sha => return Ok(n),
+            None if kept && &info.orig_sha == sha => return Ok(0),
+            _ => {}
         }
-        let staged = fsio::stage(target, original).map_err(|_| ErrorCode::WriteFailed)?;
-        let stamp = staged.commit(expect.as_ref()).map_err(|_| ErrorCode::WriteFailed)?;
-        let _g = save::archive_guard();
-        if let Err(code) = self.ctx.archive.note_saved(&info.id, &info.orig_sha, &stamp.sha256, now) {
-            eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
+        let kept_line = save::keep_locked(&self.ctx, &info.id, current, sha, &BTreeSet::from([HistorySource::Typed]));
+        match kept_line.appended {
+            Ok(Appended::Added { n }) => Ok(n),
+            // 맨 위와 같았다(그사이 같은 번호를 쓰는 다른 문서가 같은 바이트를 남겼다).
+            Ok(Appended::Same) => Ok(top(&self.ctx.history).map_or(0, |(n, _)| n)),
+            Err(code) => {
+                eprintln!("빛글: 돌아가기 전 지금 모습을 남기지 못함: {code:?}");
+                Err(ErrorCode::WriteFailed)
+            }
         }
-        Ok(())
+    }
+
+    /// 돌아가기의 파일 쓰기: 단계 쓰기 → 다시 읽어 같은지 → 바꿔 넣기(`expect` 지문 확인). 어디서 멈춰도 대상 파일은
+    /// 그대로이고 임시 파일은 지워진다.
+    fn write_version(&self, target: &Path, bytes: &[u8], expect: &fsio::DiskStamp) -> Result<fsio::DiskStamp, ErrorCode> {
+        let staged = fsio::stage(target, bytes).map_err(|_| ErrorCode::WriteFailed)?;
+        #[cfg(any(test, feature = "testkit"))]
+        if self.fail_next_write.swap(false, Ordering::SeqCst) {
+            drop(staged);
+            return Err(ErrorCode::WriteFailed);
+        }
+        let back = staged.read_back().map_err(|_| ErrorCode::WriteFailed)?;
+        if back != bytes {
+            eprintln!("빛글: 돌아가기 단계 파일을 다시 읽은 바이트가 다름");
+            return Err(ErrorCode::WriteFailed);
+        }
+        drop(back);
+        staged.commit(Some(expect)).map_err(|_| ErrorCode::WriteFailed)
+    }
+
+    /// 시험용: 다음 돌아가기의 파일 쓰기(단계 파일을 만든 뒤, 바꿔 넣기 전)를 실패시킨다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn fail_next_version_write_for_test(&self) {
+        self.fail_next_write.store(true, Ordering::SeqCst);
+    }
+
+    /// 시험용: 다음 지난 모습 남기기(저장 뒤·돌아가기 뒤)에서 패닉한다(잡혀서 남기기 실패가 된다).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn panic_next_history_for_test(&self) {
+        self.ctx.panic_next_history.store(true, Ordering::SeqCst);
     }
 
     // ---- M3g 지난 모습 ----

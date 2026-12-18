@@ -73,3 +73,23 @@ pub fn try_doc_guard(id: &ArchiveId) -> Option<HistoryGuard> {
     }
     Some(HistoryGuard { slot })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 쥔 채 패닉한 스레드가 있어도 다음 잡기가 막히지 않는다(놓기는 풀리면서 하고, 안쪽 잠금의 독은 걷어 쓴다).
+    #[test]
+    fn panic_while_held_does_not_block_next() {
+        let id: ArchiveId = "0123456789abcdef0123456789abcdef".to_string();
+        let other = id.clone();
+        let joined = std::thread::spawn(move || {
+            let _g = doc_guard(&other);
+            panic!("시험: 쥔 채 패닉");
+        })
+        .join();
+        assert!(joined.is_err());
+        drop(doc_guard(&id));
+        assert!(try_doc_guard(&id).is_some());
+    }
+}
