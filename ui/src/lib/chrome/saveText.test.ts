@@ -116,3 +116,48 @@ describe('exitNames: 끝내기 확인 카드의 이름 줄', () => {
     expect(exitNames(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c 외 2개');
   });
 });
+
+describe('새 문서(M3f)', () => {
+  const untitled = { untitled: true, blank: false };
+  const named = { untitled: false, blank: false };
+  test('이름 없는 문서가 저장되면 알약은 새 문서 · 자동 저장됨, 다른 상태는 그대로', () => {
+    expect(pillStatus(ready({ state: 'saved' }), untitled)).toBe('새 문서 · 자동 저장됨');
+    expect(pillStatus(ready({ state: 'pending' }), untitled)).toBe('고치는 중');
+    expect(pillStatus(ready({ state: 'saving' }), untitled)).toBe('저장 중');
+    expect(pillStatus(ready({ state: 'problem', reason: 'WRITE_FAILED' }), untitled)).toBe('문제');
+    expect(pillStatus(ready({ state: 'saved' }), named)).toBe('저장됨');
+    expect(pillStatus(ready({ state: 'saved' }), null)).toBe('저장됨');
+    expect(pillStatus({ state: 'opening', elapsedMs: 1, stage: 'queued' }, untitled)).toBeUndefined();
+  });
+  test('새 문서 카드는 되돌리기 줄이 없고 저장 단추는 이름 정하기', () => {
+    const c = cardLines(ready({ state: 'saved' }, { originalKept: true }), untitled);
+    expect(c.canRevert).toBe(false);
+    expect(c.canSaveAs).toBe(true);
+    expect(c.saveLabel).toBe('이름 정하기');
+    expect(c.title).toBe('새 문서 · 자동 저장됨');
+  });
+  test('이름을 정한 새 문서 카드: 되돌리기 없음, 저장 단추 글은 지금 글(saveLabel 없음)', () => {
+    const c = cardLines(ready({ state: 'saved' }, { originalKept: true }), named);
+    expect(c).toEqual({ title: '저장됨', detail: null, canRevert: false, canSaveAs: false });
+    expect(c.saveLabel).toBeUndefined();
+  });
+  test('받은 문서(newDoc 없음)의 카드 글은 그대로', () => {
+    expect(cardLines(ready({ state: 'saved' }, { originalKept: true }), null)).toEqual({ title: '저장됨', detail: null, canRevert: true, canSaveAs: false });
+  });
+  test('이름 없는 문서 닫기 글', () => {
+    expect(closeLines(ready({ state: 'saved' }), { untitled: true })).toEqual({
+      title: '이름을 정하지 않은 문서입니다',
+      detail: '닫으면 이 문서를 다시 열 수 없습니다. 저장할 곳을 정할까요?',
+      saveLabel: '이름 정하기',
+      discardLabel: '버리기',
+    });
+  });
+  test('열지 못한 이름 없는 문서 닫기 글에는 이름 정하기가 없다', () => {
+    expect(closeLines({ state: 'failed', error: { code: 'CORRUPT', message: 'x' } }, { untitled: true, failed: true })).toEqual({
+      title: '이 문서를 열지 못했습니다',
+      detail: '자동 저장해 둔 파일을 읽을 수 없습니다. 버리면 그 파일을 지웁니다.',
+      saveLabel: null,
+      discardLabel: '버리기',
+    });
+  });
+});

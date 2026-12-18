@@ -140,3 +140,26 @@ describe('keyAction: 모양 단축키는 가로채지 않는다', () => {
     }
   });
 });
+
+describe('keyAction: 새 문서', () => {
+  test('Ctrl+N, Cmd+N, Alt+N은 새 문서(한글 입력 상태에서도 code로)', () => {
+    expect(keyAction(ev('n', { code: 'KeyN', ctrlKey: true }), other)).toEqual({ kind: 'newDoc' });
+    expect(keyAction(ev('n', { code: 'KeyN', metaKey: true }), mac)).toEqual({ kind: 'newDoc' });
+    expect(keyAction(ev('ㅜ', { code: 'KeyN', ctrlKey: true }), other)).toEqual({ kind: 'newDoc' });
+    expect(keyAction(ev('ㅜ', { code: 'KeyN', altKey: true }), other)).toEqual({ kind: 'newDoc' });
+    expect(keyAction(ev('˜', { code: 'KeyN', altKey: true }), mac)).toEqual({ kind: 'newDoc' });
+  });
+  test('Alt+Shift+N(자간 좁게)·Ctrl+Shift+N·Ctrl+Alt+N은 새 문서가 아니다', () => {
+    expect(keyAction(ev('N', { code: 'KeyN', altKey: true, shiftKey: true }), other)).toBeNull();
+    expect(keyAction(ev('N', { code: 'KeyN', ctrlKey: true, shiftKey: true }), other)).toBeNull();
+    expect(keyAction(ev('n', { code: 'KeyN', ctrlKey: true, altKey: true }), other)).toBeNull();
+    expect(keyAction(ev('n', { code: 'KeyN', metaKey: true, altKey: true }), mac)).toBeNull();
+  });
+  test('맥에서 Ctrl+N, 비맥에서 Meta+N은 무시. 조합 중이면 null. N 없는 Alt는 null', () => {
+    expect(keyAction(ev('n', { code: 'KeyN', ctrlKey: true }), mac)).toBeNull();
+    expect(keyAction(ev('n', { code: 'KeyN', metaKey: true }), other)).toBeNull();
+    expect(keyAction(ev('n', { code: 'KeyN', ctrlKey: true, isComposing: true }), other)).toBeNull();
+    expect(keyAction(ev('x', { code: 'KeyX', altKey: true }), other)).toBeNull();
+    expect(keyAction(ev('n', { code: 'KeyN' }), other)).toBeNull();
+  });
+});

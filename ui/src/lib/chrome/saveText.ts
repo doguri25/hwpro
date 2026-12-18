@@ -1,29 +1,48 @@
 // 알약의 저장 상태 글과 작은 카드의 줄을 만드는 순수 함수들.
-import { NOT_EDITABLE_TEXT, SAVE_REASON_TEXT, SAVE_STATE_LABEL, type DocStatus, type SaveState } from '../protocol';
+import { NOT_EDITABLE_TEXT, SAVE_REASON_TEXT, SAVE_STATE_LABEL, type DocStatus, type NewDocInfo, type SaveState } from '../protocol';
+import { NEW_DOC_TEXT } from './newDocText';
 
 export interface CardLines {
   title: string;
   detail: string | null;
   canRevert: boolean;
   canSaveAs: boolean;
+  /** 이름 없는 새 문서일 때만: 저장 단추 글(`이름 정하기`). 받은 문서는 없다. */
+  saveLabel?: string;
 }
 
-/** 준비된 문서의 알약 글: 저장 상태, 고칠 수 없으면 "보기만". 아직 열리지 않았거나 열지 못한 문서는 undefined. */
-export function pillStatus(s: DocStatus): string | undefined {
+/**
+ * 준비된 문서의 알약 글: 저장 상태, 고칠 수 없으면 "보기만". 아직 열리지 않았거나 열지 못한 문서는 undefined.
+ * 이름 없는 새 문서(`newDoc.untitled`)가 저장된 상태면 `새 문서 · 자동 저장됨`(다른 상태 글은 그대로).
+ */
+export function pillStatus(s: DocStatus, newDoc?: NewDocInfo | null): string | undefined {
   if (s.state !== 'ready') return undefined;
   if (!s.editable.editable) return '보기만';
+  if (newDoc?.untitled && s.save.state === 'saved') return NEW_DOC_TEXT.pillSaved;
   return SAVE_STATE_LABEL[s.save.state];
 }
 
 const reasonOf = (save: SaveState): string | null =>
   save.state === 'needsLocation' || save.state === 'problem' ? SAVE_REASON_TEXT[save.reason] : null;
 
-/** 알약 아래 카드: 제목(상태 글), 이유 문구, 되돌리기·다른 곳 저장을 보일지. */
-export function cardLines(s: DocStatus): CardLines {
+/**
+ * 알약 아래 카드: 제목(상태 글), 이유 문구, 되돌리기·다른 곳 저장을 보일지.
+ * `newDoc`을 주면 새 문서 규칙: 되돌리기 줄 없음(받은 원본이 없다), 이름 없는 문서는 저장 단추가 `이름 정하기`.
+ */
+export function cardLines(s: DocStatus, newDoc?: NewDocInfo | null): CardLines {
   const none: CardLines = { title: '', detail: null, canRevert: false, canSaveAs: false };
   if (s.state !== 'ready') return none;
   if (!s.editable.editable) {
     return { title: '보기만', detail: s.editable.reason ? NOT_EDITABLE_TEXT[s.editable.reason] : null, canRevert: false, canSaveAs: false };
+  }
+  if (newDoc) {
+    return {
+      title: pillStatus(s, newDoc) ?? SAVE_STATE_LABEL[s.save.state],
+      detail: reasonOf(s.save),
+      canRevert: false,
+      canSaveAs: newDoc.untitled || s.save.state === 'needsLocation' || (s.save.state === 'problem' && s.save.reason === 'WRITE_FAILED'),
+      ...(newDoc.untitled ? { saveLabel: NEW_DOC_TEXT.name } : {}),
+    };
   }
   return {
     title: SAVE_STATE_LABEL[s.save.state],
@@ -53,11 +72,33 @@ export interface CloseLines {
   canSaveAs: boolean;
 }
 
+/** 이름 없는 새 문서를 닫을 때의 확인 카드 글. `failed`면 되살리다 열지 못한 문서(이름 정하기 없음). */
+export interface UntitledCloseOpts {
+  untitled: true;
+  failed?: boolean;
+}
+
+export interface UntitledCloseLines {
+  title: string;
+  detail: string;
+  /** null이면 저장 단추를 보이지 않는다. */
+  saveLabel: string | null;
+  discardLabel: string;
+}
+
 /**
  * 저장 안 된 고침이 있는 탭을 닫으려 할 때의 확인 카드. `timedOut`이면(또는 아직 고치는 중·저장 중이면)
  * 이유 대신 "저장이 아직 끝나지 않았습니다."와 "사라질 수 있습니다."를 쓴다. 다른 곳에 저장은 `cardLines`와 같은 조건.
  */
-export function closeLines(s: DocStatus, timedOut: boolean): CloseLines {
+export function closeLines(s: DocStatus, timedOut: boolean): CloseLines;
+export function closeLines(s: DocStatus, opts: UntitledCloseOpts): UntitledCloseLines;
+export function closeLines(s: DocStatus, arg: boolean | UntitledCloseOpts): CloseLines | UntitledCloseLines {
+  if (typeof arg === 'object') {
+    return arg.failed
+      ? { title: NEW_DOC_TEXT.failedTitle, detail: NEW_DOC_TEXT.failedBody, saveLabel: null, discardLabel: NEW_DOC_TEXT.discard }
+      : { title: NEW_DOC_TEXT.closeTitle, detail: NEW_DOC_TEXT.closeBody, saveLabel: NEW_DOC_TEXT.name, discardLabel: NEW_DOC_TEXT.discard };
+  }
+  const timedOut = arg;
   const title = '저장되지 않은 고침이 있습니다';
   const reason = s.state === 'ready' ? reasonOf(s.save) : null;
   if (timedOut || reason === null) {

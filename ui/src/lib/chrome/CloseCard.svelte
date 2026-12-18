@@ -10,6 +10,8 @@
     title,
     detail,
     canSaveAs,
+    saveLabel = '다른 곳에 저장',
+    discardLabel = '저장하지 않고 닫기',
     onsaveas,
     ondiscard,
     oncancel,
@@ -18,6 +20,10 @@
     title: string;
     detail: string;
     canSaveAs: boolean;
+    /** 저장 단추 글(없으면 지금 글). 숨기려면 `canSaveAs = false`. */
+    saveLabel?: string;
+    /** 버리고 닫는 단추 글(없으면 지금 글). */
+    discardLabel?: string;
     onsaveas?: () => void | Promise<void>;
     ondiscard?: () => void;
     oncancel?: () => void;
@@ -65,8 +71,8 @@
   <h3 id="{id}-title">{title}</h3>
   <p class="detail" id="{id}-detail">{detail}</p>
   <div class="btns">
-    {#if canSaveAs}<button class="ok" bind:this={saveBtn} disabled={busy} onclick={() => void saveAs()}>다른 곳에 저장</button>{/if}
-    <button class="no danger" disabled={busy} onclick={() => ondiscard?.()}>저장하지 않고 닫기</button>
+    {#if canSaveAs}<button class="ok" bind:this={saveBtn} disabled={busy} onclick={() => void saveAs()}>{saveLabel}</button>{/if}
+    <button class="no danger" disabled={busy} onclick={() => ondiscard?.()}>{discardLabel}</button>
     <button class="no" bind:this={cancelBtn} disabled={busy} onclick={() => oncancel?.()}>취소</button>
   </div>
 </div>

@@ -675,6 +675,8 @@
       if (barShown) void startFind();
       return true;
     }
+    // 새 문서 글쇠: T8이 잇는다(그 전까지는 아무것도 하지 않고 기본 동작도 막지 않는다).
+    if (typeof a === 'object' && 'kind' in a) return false;
     if (typeof a === 'object') {
       if (store.tabs.length === 0) return false;
       store.activateIndex(a.index);
