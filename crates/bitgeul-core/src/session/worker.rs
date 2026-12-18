@@ -75,6 +75,10 @@ pub(crate) enum Job {
     ExportForSave { ticket: SaveTicket, dest: Dest, force: bool, reply: Option<SaveReply> },
     /// 마지막 작업. `save`면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다.
     Finish { save: bool },
+    /// 돌아가기·되돌리기(M3g)가 옛 스레드를 물리기 전에 보낸다. 지금 수정 번호가 `saved`(저장한 것)이고 조합 중이
+    /// 아니면 봉하고 `true`: 그 뒤 이 스레드는 `Finish` 말고 모든 일(편집 포함)을 `NotReady`로 거절한다.
+    /// 그 사이 편집이 있었으면 봉하지 않고 `false`(문서는 그대로 쓴다).
+    Seal { saved: u64, reply: SyncSender<bool> },
     #[cfg(any(test, feature = "testkit"))]
     PanicForTest(Reply<()>),
     /// 시험용: 쪽 캐시 상태를 읽는다.
@@ -148,6 +152,9 @@ impl Job {
                 }
             }
             Job::Finish { .. } => {}
+            Job::Seal { reply, .. } => {
+                let _ = reply.send(false);
+            }
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
                 let _ = reply.send(Err(err()));
@@ -440,6 +447,8 @@ fn open(
 
 /// 수신 고리. `Finish`가 오거나 보내는 쪽이 모두 사라지면 끝난다.
 fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared, side: &SaveSide) {
+    // 돌아가기·되돌리기가 봉했다(`Job::Seal`): 물리는 `Finish`만 기다린다.
+    let mut sealed = false;
     for job in jobs.iter() {
         shared.queued.fetch_sub(1, Ordering::SeqCst);
         let job = match job {
@@ -448,6 +457,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     finish_save(id, &mut engine, shared, side);
                 }
                 break;
+            }
+            // 봉한 뒤의 일은 편집도 하지 않는다(곧 다시 열 문서라 하면 말없이 사라진다). 거절은 부른 쪽이 안다.
+            job if sealed => {
+                job.refuse(ErrorCode::NotReady);
+                continue;
             }
             // 닫은 뒤에도 닫기 전에 보낸 편집은 한다(마지막 글자를 잃지 않게). 닫기의 저장이 그 뒤에 온다.
             job @ (Job::Edit { .. } | Job::Undo(_) | Job::Redo(_)) => job,
@@ -572,6 +586,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 }
             }
             Job::Finish { .. } => unreachable!("위에서 처리"),
+            Job::Seal { saved, reply } => {
+                sealed = engine.revision() == saved && !engine.is_composing();
+                let _ = reply.send(sealed);
+                false
+            }
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
                 run_job(id, &mut engine, shared, reply, |_| -> Result<(), EngineError> {
