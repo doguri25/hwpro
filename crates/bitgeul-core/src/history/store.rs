@@ -255,6 +255,9 @@ impl HistoryStore {
 
     /// 저장본 하나를 모습으로 남긴다. 쓰는 차례: (원본 줄이 없으면 원본 줄) → 새 조각이 있으면
     /// `packs/<n>.pack`(원자적 쓰기) → 모습 줄 덧붙이기. 부르는 쪽이 `doc_guard`를 쥔다.
+    /// 줄은 끝의 `\n`까지 있어야 쓰인 것이다: `\n` 없는 꼬리(온전한 JSON이어도)는 읽을 때 없는 것으로
+    /// 보고(다음 번호도 그 꼬리를 세지 않는다), 덧붙일 때 `fsio::append_line`이 잘라 낸다. 그래서 꼬리의
+    /// 번호와 묶음을 새 모습이 다시 써도 같은 번호 줄이 둘이 되지 않는다.
     pub fn append(
         &self,
         id: &ArchiveId,
@@ -491,7 +494,7 @@ fn pack_number(name: &str) -> Option<u32> {
     (n > 0 && digits.bytes().all(|b| b.is_ascii_digit()) && n.to_string() == digits).then_some(n)
 }
 
-/// 바이트를 줄 단위로 읽는다. `\n`으로 끝나지 않는 마지막 조각(쓰다 꺼짐)은 버린다. 읽히지 않거나
+/// 바이트를 줄 단위로 읽는다. `\n`으로 끝나지 않는 마지막 조각(쓰다 꺼짐)은 온전한 JSON이어도 버린다. 읽히지 않거나
 /// `n`이 앞 줄보다 크지 않은 줄은 건너뛴다(로그 한 줄). 원본 줄은 맨 앞에서만 받는다.
 fn parse_lines(bytes: &[u8]) -> Vec<VersionLine> {
     let mut out: Vec<VersionLine> = Vec::new();

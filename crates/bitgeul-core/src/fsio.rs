@@ -486,8 +486,10 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), ErrorCode> {
 }
 
 /// 기록 줄 덧붙이기: 파일 끝에 `line`을 한 줄로 붙이고 fsync한다. 없으면 만든다(유닉스 0600).
-/// 파일 끝이 `\n`이 아니면(쓰다 꺼진 반 줄) `\n`을 먼저 넣어 새 줄이 붙지 않게 하고, `line` 끝에
-/// `\n`이 없으면 붙인다. 쓰기는 한 번의 `write_all`.
+/// 줄은 끝의 `\n`까지 디스크에 있어야 쓰인 것이다. 그래서 파일 끝이 `\n`이 아니면(쓰다 꺼진 꼬리 —
+/// 온전한 JSON이어도) 그 꼬리를 잘라 낸 뒤(마지막 `\n` 바로 뒤까지, `\n`이 없으면 길이 0) 붙인다.
+/// `line` 끝에 `\n`이 없으면 붙인다. 쓰기는 한 번의 `write_all`. 유닉스에서는 링크를 따라가지 않는다
+/// (`O_NOFOLLOW`, 링크면 `WriteFailed`). 잘라 내기와 덧붙이기 사이의 배타는 부르는 쪽 잠금이 맡는다.
 pub fn append_line(path: &Path, line: &[u8]) -> Result<(), ErrorCode> {
     use std::io::{Seek, SeekFrom, Write};
     let mut opts = std::fs::OpenOptions::new();
@@ -495,29 +497,45 @@ pub fn append_line(path: &Path, line: &[u8]) -> Result<(), ErrorCode> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(path).map_err(|_| ErrorCode::WriteFailed)?;
     if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
         return Err(ErrorCode::WriteFailed);
     }
     let len = file.seek(SeekFrom::End(0)).map_err(|_| ErrorCode::WriteFailed)?;
-    let mut buf = Vec::with_capacity(line.len() + 2);
-    if len > 0 {
-        file.seek(SeekFrom::Start(len - 1)).map_err(|_| ErrorCode::WriteFailed)?;
-        let mut last = [0u8; 1];
-        file.read_exact(&mut last).map_err(|_| ErrorCode::WriteFailed)?;
-        if last[0] != b'\n' {
-            buf.push(b'\n');
-        }
+    let keep = whole_lines_len(&mut file, len).map_err(|_| ErrorCode::WriteFailed)?;
+    if keep < len {
+        file.set_len(keep).map_err(|_| ErrorCode::WriteFailed)?;
     }
+    let mut buf = Vec::with_capacity(line.len() + 1);
     buf.extend_from_slice(line);
     if line.last() != Some(&b'\n') {
         buf.push(b'\n');
     }
-    // append 모드라 쓰기는 늘 파일 끝에 붙는다(읽느라 옮긴 자리와 상관없다).
+    // append 모드라 쓰기는 늘 (잘라 낸 뒤의) 파일 끝에 붙는다(읽느라 옮긴 자리와 상관없다).
     file.write_all(&buf).map_err(|_| ErrorCode::WriteFailed)?;
     sync_file(&file).map_err(|_| ErrorCode::WriteFailed)
+}
+
+/// 길이 `len`인 파일에서 마지막 `\n`까지의 길이(그 `\n` 포함). `\n`이 없으면 0. 끝에서부터 조금씩 읽는다.
+fn whole_lines_len(file: &mut File, len: u64) -> std::io::Result<u64> {
+    use std::io::{Seek, SeekFrom};
+    const STEP: u64 = 4096;
+    let mut end = len;
+    let mut block = vec![0u8; STEP as usize];
+    while end > 0 {
+        let start = end.saturating_sub(STEP);
+        // end - start ≤ STEP = block 길이.
+        let part = &mut block[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(part)?;
+        if let Some(i) = part.iter().rposition(|&b| b == b'\n') {
+            return Ok(start + i as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 /// 보관함이 쓰는 폴더 만들기: 없는 폴더를 모두 만들고 유닉스에서는 0700.

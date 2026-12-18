@@ -227,8 +227,11 @@ fn append_after_torn_line_starts_new_line() {
     assert_eq!(e.add(&id, &big_doc(3), 3), Appended::Added { n: 3 });
     assert_eq!(version_numbers(&e.s, &id), vec![1, 2, 3]);
     assert_eq!(e.s.read(&id, 3).unwrap(), big_doc(3));
+    // 반 줄은 잘려 나가고 남지 않는다.
     let text = fs::read_to_string(e.jsonl(&id)).unwrap();
-    assert!(text.contains("{\"v\":1,\"n\":3,\n{\"v\":1,\"n\":3,\"atMs\":3"));
+    assert!(!text.contains("{\"v\":1,\"n\":3,\n"));
+    assert!(text.ends_with('\n'));
+    assert_eq!(text.matches("\"n\":3,").count(), 1);
 }
 
 #[test]
@@ -540,10 +543,24 @@ fn append_line_fsyncs_and_adds_newline() {
     append_line(&p, b"{\"a\":1}").unwrap();
     append_line(&p, b"{\"a\":2}\n").unwrap();
     assert_eq!(fs::read(&p).unwrap(), b"{\"a\":1}\n{\"a\":2}\n");
-    // 끝이 \n이 아니면(쓰다 꺼짐) 줄바꿈을 먼저 넣는다.
+    // 끝이 \n이 아니면(쓰다 꺼짐) 그 꼬리를 잘라 낸 뒤 붙인다(줄은 끝의 \n까지 있어야 쓰인 것).
     fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"a\":").unwrap();
     append_line(&p, b"{\"a\":3}").unwrap();
-    assert_eq!(fs::read(&p).unwrap(), b"{\"a\":1}\n{\"a\":2}\n{\"a\":\n{\"a\":3}\n");
+    assert_eq!(fs::read(&p).unwrap(), b"{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n");
+    // 온전한 JSON이어도 \n이 없으면 꼬리다.
+    fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"a\":4}").unwrap();
+    append_line(&p, b"{\"a\":5}").unwrap();
+    assert_eq!(fs::read(&p).unwrap(), b"{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n{\"a\":5}\n");
+    // \n이 하나도 없으면 통째로 꼬리다. 4096바이트보다 긴 꼬리도 끝까지 찾는다.
+    let t = tmp.path().join("t.jsonl");
+    fs::write(&t, vec![b'z'; 10_000]).unwrap();
+    append_line(&t, b"y").unwrap();
+    assert_eq!(fs::read(&t).unwrap(), b"y\n");
+    let mut long = b"a\n".to_vec();
+    long.extend(vec![b'z'; 9_000]);
+    fs::write(&t, &long).unwrap();
+    append_line(&t, b"y").unwrap();
+    assert_eq!(fs::read(&t).unwrap(), b"a\ny\n");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -827,4 +844,213 @@ impl Env {
         let bad: ArchiveId = "../x".into();
         self.s.prune(&bad, NOW)
     }
+}
+
+// ── 줄바꿈 없이 끊긴 꼬리: "줄은 끝의 `\n`까지 디스크에 있어야 쓰인 것이다" ──
+
+impl Env {
+    /// 파일 끝 `k`바이트를 잘라 낸다(쓰다 꺼짐 흉내).
+    fn chop(&self, id: &ArchiveId, k: u64) {
+        let p = self.jsonl(id);
+        let len = file_len(&p);
+        fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(len.saturating_sub(k)).unwrap();
+    }
+    fn jsonl_bytes(&self, id: &ArchiveId) -> Vec<u8> {
+        fs::read(self.jsonl(id)).unwrap()
+    }
+    /// 파일 안 모든 줄(꼬리 포함)의 `"n":` 값. 중복을 보려고 쓴다.
+    fn raw_ns(&self, id: &ArchiveId) -> Vec<u32> {
+        self.jsonl_bytes(id)
+            .split(|&b| b == b'\n')
+            .filter_map(|l| serde_json::from_slice::<serde_json::Value>(l).ok())
+            .filter_map(|v| v.get("n")?.as_u64())
+            .map(|n| n as u32)
+            .collect()
+    }
+}
+
+#[test]
+fn whole_json_without_newline_is_not_written() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    e.add(&id, &big_doc(1), 1);
+    e.add(&id, &big_doc(2), 2);
+    assert_eq!(e.add(&id, &big_doc(3), 3), Appended::Added { n: 3 });
+    assert!(e.pack(&id, 3).exists());
+    // 모습 3 줄의 끝 `\n`만 못 쓰고 꺼졌다.
+    e.chop(&id, 1);
+    assert_ne!(e.jsonl_bytes(&id).last(), Some(&b'\n'));
+    assert_eq!(version_numbers(&e.s, &id), vec![1, 2]);
+    assert_eq!(e.s.lines(&id).len(), 3); // 원본 줄 + 1, 2
+    assert_eq!(e.s.count(&id, true), 3);
+    assert_eq!(e.s.read(&id, 3), Err(ErrorCode::BadArgs));
+
+    // 다음 덧붙이기: 꼬리는 잘려 나가고 새 모습이 번호 3을 정확히 하나 갖는다.
+    let fresh = big_doc(9);
+    assert_eq!(e.add(&id, &fresh, 4), Appended::Added { n: 3 });
+    assert_eq!(e.raw_ns(&id).iter().filter(|&&n| n == 3).count(), 1);
+    assert_eq!(version_numbers(&e.s, &id), vec![1, 2, 3]);
+    assert_eq!(e.s.read(&id, 3).unwrap(), fresh);
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+    assert_eq!(e.s.read(&id, 1).unwrap(), big_doc(1));
+    assert_eq!(e.s.read(&id, 2).unwrap(), big_doc(2));
+    assert_eq!(e.jsonl_bytes(&id).last(), Some(&b'\n'));
+    // 그 뒤로도 번호가 이어진다.
+    assert_eq!(e.add(&id, &big_doc(4), 5), Appended::Added { n: 4 });
+    assert_eq!(e.s.read(&id, 3).unwrap(), fresh);
+}
+
+#[test]
+fn torn_json_tail_is_cut_without_leaving_garbage() {
+    let e = store();
+    let id = id_of(b"torn3");
+    e.add(&id, &big_doc(1), 1);
+    e.add(&id, &big_doc(2), 2);
+    let before = e.jsonl_bytes(&id);
+    fs::OpenOptions::new().append(true).open(e.jsonl(&id)).unwrap().write_all(b"{\"v\":1,\"n\":3,").unwrap();
+    assert_eq!(e.add(&id, &big_doc(3), 3), Appended::Added { n: 3 });
+    let after = e.jsonl_bytes(&id);
+    assert!(after.starts_with(&before));
+    // 덧붙인 것은 온전한 한 줄뿐이다.
+    let rest = &after[before.len()..];
+    assert_eq!(rest.iter().filter(|&&b| b == b'\n').count(), 1);
+    assert!(rest.starts_with(b"{\"v\":1,\"n\":3,\"atMs\":3"));
+    assert_eq!(e.s.read(&id, 3).unwrap(), big_doc(3));
+}
+
+#[test]
+fn tail_only_file_is_empty_history_and_next_append_writes_original_first() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    e.add(&id, &big_doc(1), 1);
+    // 첫 줄(원본 줄)을 쓰다 꺼진 것처럼: `\n`이 하나도 없는 꼬리만 남긴다.
+    let first_nl = e.jsonl_bytes(&id).iter().position(|&b| b == b'\n').unwrap() as u64;
+    let len = file_len(&e.jsonl(&id));
+    e.chop(&id, len - first_nl);
+    assert!(!e.jsonl_bytes(&id).contains(&b'\n'));
+    assert!(e.s.lines(&id).is_empty());
+    assert_eq!(e.s.count(&id, true), 1);
+    // 다음 덧붙이기는 원본 줄부터 온전히 쓴다.
+    assert_eq!(e.add(&id, &big_doc(2), 2), Appended::Added { n: 1 });
+    let lines = e.s.lines(&id);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].kind, LineKind::Original);
+    assert_eq!(e.raw_ns(&id), vec![0, 1]);
+    assert_eq!(e.s.read(&id, 1).unwrap(), big_doc(2));
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+    assert_eq!(e.jsonl_bytes(&id).last(), Some(&b'\n'));
+}
+
+#[test]
+fn prune_with_tail_keeps_all_readable() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    for k in 0..(KEEP_MAX as u64 + 5) {
+        e.add(&id, &big_doc(1 + (k % 7) as u8), OLD + k * 1000);
+    }
+    let last = *version_numbers(&e.s, &id).last().unwrap();
+    // 마지막 줄의 `\n`만 빠졌다.
+    e.chop(&id, 1);
+    assert_eq!(version_numbers(&e.s, &id).last(), Some(&(last - 1)));
+    let r = e.prune(&id, NOW);
+    assert!(r.removed_lines > 0);
+    e.assert_all_readable(&id);
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+    // 고쳐 쓴 파일에는 꼬리가 없다.
+    assert_eq!(e.jsonl_bytes(&id).last(), Some(&b'\n'));
+    assert!(!e.raw_ns(&id).contains(&last));
+    // 이어서 덧붙여도 모두 읽힌다.
+    let fresh = big_doc(200);
+    let Appended::Added { n } = e.add(&id, &fresh, NOW) else { panic!("덧붙지 않음") };
+    assert_eq!(e.s.read(&id, n).unwrap(), fresh);
+    e.assert_all_readable(&id);
+}
+
+#[test]
+fn prune_without_rewrite_leaves_tail_harmless() {
+    // 솎을 것이 없을 때(`write_lines`를 부르지 않음)도 꼬리는 무시되고 다음 덧붙이기가 자른다.
+    let e = store();
+    let id = id_of(b"tailprune");
+    e.add(&id, &big_doc(1), NOW - 1000);
+    e.add(&id, &big_doc(2), NOW - 500);
+    e.chop(&id, 1);
+    e.prune(&id, NOW);
+    assert_eq!(version_numbers(&e.s, &id), vec![1]);
+    e.assert_all_readable(&id);
+    assert_eq!(e.add(&id, &big_doc(3), NOW), Appended::Added { n: 2 });
+    assert_eq!(e.raw_ns(&id), vec![1, 2]);
+    assert_eq!(e.s.read(&id, 2).unwrap(), big_doc(3));
+}
+
+#[test]
+fn repeated_crashes_never_duplicate_or_lose_bytes() {
+    let e = store();
+    let orig = big_doc(0);
+    let id = id_of(&orig);
+    e.keep_original(&id, &orig);
+    let mut written: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
+    let mut rng: u64 = 0x5eed;
+    for k in 0..24u64 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let doc = big_doc((k as u8).wrapping_mul(13).wrapping_add(1));
+        if let Appended::Added { n } = e.add(&id, &doc, 1 + k) {
+            written.insert(n, doc);
+        }
+        // 꺼짐 흉내: 셋 중 하나는 `\n`만, 셋 중 하나는 여러 바이트(JSON 덜 끝남), 나머지는 그대로.
+        match rng % 3 {
+            0 => e.chop(&id, 1),
+            1 => e.chop(&id, 2 + rng % 40),
+            _ => {}
+        }
+        let ns: Vec<u32> = e.s.lines(&id).iter().map(|l| l.n).collect();
+        let mut sorted = ns.clone();
+        sorted.dedup();
+        assert_eq!(ns, sorted, "읽은 줄 번호가 겹친다");
+    }
+    // 덧붙이기 한 번 더(꼬리 정리).
+    let last_doc = big_doc(250);
+    let Appended::Added { n } = e.add(&id, &last_doc, 100) else { panic!("덧붙지 않음") };
+    written.insert(n, last_doc);
+    let raw = e.raw_ns(&id);
+    let mut uniq = raw.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(raw.len(), uniq.len(), "파일 안 줄 번호가 겹친다: {raw:?}");
+    assert_eq!(e.jsonl_bytes(&id).last(), Some(&b'\n'));
+    let versions = e.s.versions(&id);
+    assert!(!versions.is_empty());
+    for l in versions {
+        assert_eq!(e.s.read(&id, l.n).as_ref(), Ok(written.get(&l.n).unwrap()), "모습 {}", l.n);
+    }
+    assert_eq!(e.s.read(&id, 0).unwrap(), orig);
+}
+
+#[cfg(unix)]
+#[test]
+fn append_line_refuses_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("target.txt");
+    fs::write(&target, b"keep").unwrap();
+    let link = tmp.path().join("versions.jsonl");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert_eq!(append_line(&link, b"x"), Err(ErrorCode::WriteFailed));
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    // 저장소로도: versions.jsonl이 링크면 덧붙이기가 실패하고 가리키는 파일은 그대로다.
+    let e = store();
+    let id = id_of(b"link");
+    fs::create_dir_all(e.doc_dir(&id)).unwrap();
+    let other = e.data.join("other.jsonl");
+    fs::write(&other, b"other").unwrap();
+    std::os::unix::fs::symlink(&other, e.jsonl(&id)).unwrap();
+    let _g = doc_guard(&id);
+    assert!(e.s.append(&id, &big_doc(1), &sha(&big_doc(1)), 1, &[Typed]).is_err());
+    assert_eq!(fs::read(&other).unwrap(), b"other");
 }
