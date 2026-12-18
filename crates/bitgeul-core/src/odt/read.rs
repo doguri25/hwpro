@@ -7,8 +7,9 @@
 //! - 구간을 차례로 이으면 `content.xml` 바이트와 정확히 같다. 열 때마다 검사하고 어긋나면 `CORRUPT`.
 //!
 //! 조각 종류: `text:p` → `P`, `text:h` → `H{level}`(`text:outline-level`, 없거나 틀리면 1, 1~6으로 맞춤), 그 밖은 `Locked`.
-//! `editable`은 `P`·`H`의 안쪽이 글·`text:span`(겹쳐도 됨)·`text:s`·`text:tab`·`text:line-break`(셋은 빈 요소)뿐일 때만.
-//! 주석·처리 지시가 안쪽에 있어도 잠근다(바꿔 끼우면 사라지므로).
+//! `editable`은 `P`·`H`의 안쪽이 글·`text:span`(겹쳐도 됨)·`text:s`·`text:tab`(둘은 빈 요소)뿐일 때만.
+//! 주석·처리 지시가 안쪽에 있어도 잠근다(바꿔 끼우면 사라지므로). `text:line-break`가 든 조각도 잠근다 — 공용 블록 짓기가
+//! 줄바꿈을 공백으로 바꿔 보이므로, 그 글을 그대로 저장하면 줄바꿈이 사라진다(첫 바퀴 F2 조율자 결정).
 //!
 //! 화면 글(`plain_text`) — ODF 1.2 6.1.2 "White Space Characters"를 따른다:
 //! 1. 문단(`text:p`·`text:h`) 안 글의 공백 글자(공백·탭·CR·LF, 숫자 참조로 쓴 것 포함)가 이어지면 공백 하나로 본다.
@@ -70,8 +71,8 @@ const DECLS: &[&str] = &[
     "table:dde-links",
 ];
 
-/// `editable` 문단 안에 와도 되는 요소.
-const INLINE_OK: &[&str] = &["text:span", "text:s", "text:tab", "text:line-break"];
+/// `editable` 문단 안에 와도 되는 요소(`text:line-break`는 화면 글은 내지만 잠근다).
+const INLINE_OK: &[&str] = &["text:span", "text:s", "text:tab"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragKind {

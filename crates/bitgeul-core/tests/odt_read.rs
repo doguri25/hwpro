@@ -101,10 +101,27 @@ fn span_and_space_text_flattened() {
     ));
     let f = shown(&map);
     assert_eq!(f[0].plain_text, "가   나다라\t마\n바 ");
-    assert!(f[0].editable);
+    // `text:line-break`가 든 조각은 잠근다(첫 바퀴 F2 조율자 결정 1).
+    assert!(!f[0].editable);
     assert_eq!(f[1].plain_text, "앞 뒤");
     assert_eq!(f[2].plain_text, "가 나");
     assert_eq!(f[3].plain_text, "  가");
+}
+
+#[test]
+fn line_break_para_is_locked() {
+    // 공용 블록 짓기가 줄바꿈을 공백으로 바꿔 보이므로, 줄바꿈이 든 조각은 고치지 못하게 잠근다(글은 보인다).
+    let map = map_body(concat!(
+        "<text:p>윗줄<text:line-break/>아랫줄</text:p>",
+        "<text:h text:outline-level=\"1\"><text:span text:style-name=\"T1\">가<text:line-break/></text:span>나</text:h>",
+        "<text:p>줄바꿈 없음</text:p>",
+    ));
+    let f = shown(&map);
+    let editable: Vec<bool> = f.iter().map(|f| f.editable).collect();
+    assert_eq!(editable, [false, false, true]);
+    assert_eq!(f[0].kind, FragKind::P);
+    assert_eq!(f[0].plain_text, "윗줄\n아랫줄");
+    assert_eq!(f[1].kind, FragKind::H { level: 1 });
 }
 
 #[test]

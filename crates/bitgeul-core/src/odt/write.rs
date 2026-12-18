@@ -1,0 +1,683 @@
+//! ODT 쓰기와 검증(첫 바퀴 F2). 고친 조각만 바꿔 끼우고 `content.xml`의 나머지 바이트와 다른 zip 항목은 그대로 둔다.
+//!
+//! 조각 하나를 고칠 때(`plan_frag`):
+//! - 조각 안쪽을 "글 노드"로 나눈다. 글 노드는 같은 부모 요소 안에서 이어지는 글·CDATA·`text:s`·`text:tab`이다
+//!   (`text:span`의 여는·닫는 태그가 노드를 가른다).
+//! - 원래 화면 글과 새 글의 같은 앞머리·같은 꼬리를 뺀 "바뀐 구간"을 찾고, 그 구간을 맡은 글 노드 **하나**의 바이트만
+//!   새로 쓴다. 다른 노드와 `text:span`·속성 바이트는 그대로다. 안쪽이 노드 하나뿐이면(글만 있거나 span 하나가 감쌈)
+//!   그 노드 = 안쪽 글 전체를 다시 쓰는 셈이다. 빈 구간에 끼워 넣기는 맞닿은 노드 가운데 왼쪽 것(없으면 오른쪽)에 붙인다.
+//! - 노드 하나로 새 글을 만들 수 없으면(바뀐 구간이 노드 둘 이상에 걸침) `ODT_EDIT_UNSUPPORTED`로 거절한다.
+//! - 새로 쓴 노드는 ODF 공백 규칙(`read.rs` 머리 주석)대로 다시 읽어 새 글과 같아지는지 **쓰기 전에** 흉내 내어
+//!   확인한다(`collapse`). 같지 않으면 거절한다. `can_edit`도 같은 판단을 문서를 짓지 않고 한다.
+//!
+//! 글 쓰기: XML 이스케이프(`& < >`), 낱 공백은 앞뒤가 보이는 글자일 때만 그대로, 그 밖의 공백(이어진 공백, 노드 머리·꼬리)은
+//! `text:s`(`text:c`), 탭은 `text:tab`, 줄바꿈은 `text:line-break`(다시 열면 그 문단은 잠긴다 — `read.rs`).
+//! XML에 쓸 수 없는 글자(탭·줄바꿈 밖의 제어 문자, CR, U+FFFE·U+FFFF)는 거절한다.
+//!
+//! zip(`write`): 원래 차례대로, `content.xml` 밖의 항목은 `raw_copy_file`(압축된 바이트·항목 머리 그대로, `mimetype`은 첫 항목·
+//! 무압축 그대로), `content.xml`만 원래 압축 방식·시각·권한·덧붙임 필드로 새로 쓴다. 고친 조각이 없으면 받은 바이트를 그대로 돌려준다.
+//!
+//! 검증(`verify`)과 묶음(`save`): 다시 읽은 지도에서 안 고친 조각·빈틈 바이트가 같고, 고친 조각의 글이 화면 글과 같고,
+//! 다른 항목의 원래 바이트·차례가 같고, `mimetype`이 첫 항목·무압축으로 남았는지 본다. `save`는 검증이 실패하면 바이트를
+//! 돌려주지 않는다 — 부르는 쪽(F3)은 파일을 쓰지 않는다.
+
+use std::collections::HashSet;
+use std::io::{Cursor, Read, Write};
+use std::ops::Range;
+
+use zip::write::FullFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+use super::read::{Frag, FragKind, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
+use super::scan::{decode_text, local, EvKind, Walker};
+use crate::protocol::ErrorCode;
+
+/// Zip64 덧붙임 필드 머리 번호. 쓰는 쪽이 새 크기로 따로 만든다.
+const ZIP64_EXTRA_ID: u16 = 0x0001;
+
+/// `save`가 거절한 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveError {
+    /// 쓰기 전에 거절함(잠긴 조각 `PART_LOCKED`, 적을 수 없는 고침 `ODT_EDIT_UNSUPPORTED`, 지도와 원본이 다름 `CORRUPT`,
+    /// 한도 `TOO_LARGE`, zip 쓰기 실패 `WRITE_FAILED`).
+    Refused(ErrorCode),
+    /// 저장본을 다시 읽어 보니 기대와 다름(`SaveReason::VerifyFailed`로 알린다).
+    VerifyFailed(VerifyMismatch),
+}
+
+/// 검증에서 어긋난 곳(로그용 짧은 이름. 문서 글은 넣지 않는다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyMismatch(pub &'static str);
+
+/// 고친 조각을 바꿔 끼우고 검증까지 한다. 성공하면 디스크에 쓸 바이트, 실패하면 아무것도 돌려주지 않는다.
+/// `edited`는 (`map.spans` 안 조각 자리, 새 화면 글).
+pub fn save(orig: &[u8], map: &OdtMap, edited: &[(usize, String)]) -> Result<Vec<u8>, SaveError> {
+    let out = write(orig, map, edited).map_err(SaveError::Refused)?;
+    if out.as_slice() == orig {
+        return Ok(out);
+    }
+    verify(map, orig, &out, edited).map_err(SaveError::VerifyFailed)?;
+    Ok(out)
+}
+
+/// 조각 `frag`(`map.spans` 안 자리)의 글을 `new_text`로 바꿔 원본 서식대로 적을 수 있는가. 문서를 짓지 않는다.
+/// 잠긴 조각·조각이 아닌 자리는 거짓. 글이 같으면 참.
+pub fn can_edit(map: &OdtMap, frag: usize, new_text: &str) -> bool {
+    plan_frag(map, frag, new_text).is_ok()
+}
+
+/// 고친 조각을 바꿔 끼운 `.odt` 바이트. 검증은 하지 않는다(`save`를 쓴다).
+/// - 조각이 아닌 자리, 같은 자리 두 번, 적을 수 없는 고침 → `ODT_EDIT_UNSUPPORTED`. 잠긴 조각 → `PART_LOCKED`.
+/// - `map`이 `orig`에서 읽은 것이 아님, 항목 이름 겹침 → `CORRUPT`. 한도 → `TOO_LARGE`.
+pub fn write(orig: &[u8], map: &OdtMap, edited: &[(usize, String)]) -> Result<Vec<u8>, ErrorCode> {
+    let mut seen = HashSet::new();
+    let mut repl: Vec<(usize, Vec<u8>)> = Vec::new();
+    for (i, text) in edited {
+        if !seen.insert(*i) {
+            return Err(ErrorCode::OdtEditUnsupported);
+        }
+        if let Some(bytes) = plan_frag(map, *i, text)? {
+            repl.push((*i, bytes));
+        }
+    }
+    if repl.is_empty() {
+        return Ok(orig.to_vec());
+    }
+    repl.sort_by_key(|(i, _)| *i);
+
+    let xml = map.content_xml();
+    let mut content = Vec::with_capacity(xml.len() + 64);
+    let mut next = repl.iter().peekable();
+    for (i, span) in map.spans.iter().enumerate() {
+        match next.peek() {
+            Some((j, bytes)) if *j == i => {
+                content.extend_from_slice(bytes);
+                next.next();
+            }
+            _ => content.extend_from_slice(map.slice(span)),
+        }
+    }
+    if content.len() as u64 > MAX_CONTENT_BYTES {
+        return Err(ErrorCode::TooLarge);
+    }
+    let out = rezip(orig, map, &content)?;
+    if out.len() as u64 > crate::fsio::MAX_FILE_BYTES {
+        return Err(ErrorCode::TooLarge);
+    }
+    Ok(out)
+}
+
+/// 저장본 `out`을 다시 읽어 원본(`orig_map`·`orig`)과 기대(`expect`)에 맞는지 본다.
+pub fn verify(
+    orig_map: &OdtMap,
+    orig: &[u8],
+    out: &[u8],
+    expect: &[(usize, String)],
+) -> Result<(), VerifyMismatch> {
+    let bad = VerifyMismatch;
+    let out_map = OdtMap::parse(out).map_err(|_| bad("다시 열 수 없음"))?;
+    if out_map.spans.len() != orig_map.spans.len() {
+        return Err(bad("조각 수"));
+    }
+    if orig_map.mimetype_first_stored && !out_map.mimetype_first_stored {
+        return Err(bad("mimetype 자리"));
+    }
+    if out_map.content.index != orig_map.content.index || out_map.content.compression != orig_map.content.compression
+    {
+        return Err(bad("content.xml 항목"));
+    }
+    for (i, (a, b)) in orig_map.spans.iter().zip(&out_map.spans).enumerate() {
+        match (a, b) {
+            (Span::Gap(_), Span::Gap(_)) => {
+                if orig_map.slice(a) != out_map.slice(b) {
+                    return Err(bad("빈틈 바이트"));
+                }
+            }
+            (Span::Frag(fa), Span::Frag(fb)) => {
+                let want = expect.iter().find(|(j, _)| *j == i).map(|(_, t)| t);
+                match want {
+                    Some(t) if *t != fa.plain_text => {
+                        if fb.plain_text != *t || fb.kind != fa.kind || fb.qname != fa.qname {
+                            return Err(bad("고친 조각 글"));
+                        }
+                        let open_same = fa.empty_element
+                            || orig_map.content_xml().get(fa.open_tag.clone())
+                                == out_map.content_xml().get(fb.open_tag.clone());
+                        if !open_same {
+                            return Err(bad("고친 조각 여는 태그"));
+                        }
+                    }
+                    _ => {
+                        if fa.hash != fb.hash {
+                            return Err(bad("안 고친 조각 바이트"));
+                        }
+                    }
+                }
+            }
+            _ => return Err(bad("구간 종류")),
+        }
+    }
+    same_other_entries(orig, out, orig_map.content.index).map_err(bad)
+}
+
+// ---- 조각 고치기 ----
+
+/// 글 노드 안의 낱 글자. `Soft`는 원문 글(공백 글자는 공백 규칙을 받음), `Hard`는 `text:s`·`text:tab`·`text:line-break`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Item {
+    Soft(char),
+    Hard(char),
+}
+
+struct Node {
+    /// `content.xml` 안 바이트 범위.
+    bytes: Range<usize>,
+    /// `Inner::items` 안 범위.
+    items: Range<usize>,
+}
+
+struct Inner {
+    /// (글자, 노드 번호).
+    items: Vec<(Item, usize)>,
+    nodes: Vec<Node>,
+}
+
+/// 조각 하나의 새 바이트. 글이 같으면 `None`.
+fn plan_frag(map: &OdtMap, i: usize, new_text: &str) -> Result<Option<Vec<u8>>, ErrorCode> {
+    let f = map.frag(i).ok_or(ErrorCode::OdtEditUnsupported)?;
+    if !f.editable || f.kind == FragKind::Locked {
+        return Err(ErrorCode::PartLocked);
+    }
+    if new_text == f.plain_text {
+        return Ok(None);
+    }
+    if !new_text.chars().all(writable) {
+        return Err(ErrorCode::OdtEditUnsupported);
+    }
+    // 조각 바이트만 본다(고칠 때마다 부르므로 문서 전체를 훑지 않는다).
+    let xml = map.content_xml();
+    let src = xml
+        .get(f.range.clone())
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .ok_or(ErrorCode::Corrupt)?;
+    let inner = scan_inner(src, f.range.start)?;
+    let (old, owners) = collapse(&inner.items);
+    if old.iter().collect::<String>() != f.plain_text {
+        // 우리 흉내가 읽기와 다르게 본다 — 고쳐 쓰면 무엇이 바뀔지 장담할 수 없다.
+        return Err(ErrorCode::OdtEditUnsupported);
+    }
+    let new: Vec<char> = new_text.chars().collect();
+    let prefix = text_prefix(&f.qname);
+
+    if inner.nodes.is_empty() {
+        // 안쪽에 글이 없다(빈 문단, 빈 span뿐). 새 글을 통째로 넣는다.
+        let (enc, items) = encode(&new, false, false, prefix);
+        let sim: Vec<(Item, usize)> = items.into_iter().map(|it| (it, 0)).collect();
+        if collapse(&sim).0 != new {
+            return Err(ErrorCode::OdtEditUnsupported);
+        }
+        return Ok(Some(insert_into_empty(xml, f, &enc)));
+    }
+
+    for n in candidates(&inner, &old, &owners, &new) {
+        if let Some(enc) = try_node(&inner, &old, &owners, &new, n, prefix) {
+            let node = &inner.nodes[n];
+            let mut out = Vec::with_capacity(f.range.len() + enc.len());
+            out.extend_from_slice(&xml[f.range.start..node.bytes.start]);
+            out.extend_from_slice(enc.as_bytes());
+            out.extend_from_slice(&xml[node.bytes.end..f.range.end]);
+            return Ok(Some(out));
+        }
+    }
+    Err(ErrorCode::OdtEditUnsupported)
+}
+
+/// XML 1.0 글로 쓸 수 있고 우리가 적을 줄 아는 글자인가.
+fn writable(c: char) -> bool {
+    !matches!(c, '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// 조각 요소 이름의 접두어(`text:p` → `text`). 기본 이름공간이면 빈 글.
+fn text_prefix(qname: &str) -> &str {
+    qname.split_once(':').map_or("", |(p, _)| p)
+}
+
+/// 조각 안쪽을 글 노드로 나눈다. `src`는 조각 바이트, `base`는 그 시작 자리. 고칠 수 있는 조각(F1 `editable`)만 온다.
+fn scan_inner(src: &str, base: usize) -> Result<Inner, ErrorCode> {
+    let mut w = Walker::new(src);
+    let mut items: Vec<(Item, usize)> = Vec::new();
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut open = false;
+    let unsupported = ErrorCode::OdtEditUnsupported;
+
+    while let Some(ev) = w.next_ev().map_err(|_| ErrorCode::Corrupt)? {
+        if ev.depth == 0 {
+            // 조각 자신의 여는·닫는 태그.
+            continue;
+        }
+        let at = base + ev.range.start..base + ev.range.end;
+        let mut add: Vec<Item> = Vec::new();
+        match &ev.kind {
+            EvKind::Text => {
+                let mut s = String::new();
+                decode_text(&src[ev.range.clone()], &mut s)?;
+                add.extend(s.chars().map(Item::Soft));
+            }
+            EvKind::CData { inner } => add.extend(src[inner.clone()].chars().map(Item::Soft)),
+            EvKind::Open { name, attrs, empty, .. } => match local(name) {
+                "span" => {
+                    open = false;
+                    continue;
+                }
+                "s" if *empty => {
+                    let n = attrs
+                        .iter()
+                        .find(|(k, _)| local(k) == "c")
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, MAX_SPACE_RUN);
+                    add.extend(std::iter::repeat_n(Item::Hard(' '), n));
+                }
+                "tab" if *empty => add.push(Item::Hard('\t')),
+                _ => return Err(unsupported),
+            },
+            EvKind::Close { name, .. } => {
+                if local(name) == "span" {
+                    open = false;
+                    continue;
+                }
+                return Err(unsupported);
+            }
+            EvKind::Comment | EvKind::Pi | EvKind::Doctype => return Err(unsupported),
+        }
+        if !open {
+            nodes.push(Node { bytes: at.clone(), items: items.len()..items.len() });
+            open = true;
+        }
+        let idx = nodes.len() - 1;
+        let node = &mut nodes[idx];
+        node.bytes.end = at.end;
+        items.extend(add.into_iter().map(|it| (it, idx)));
+        node.items.end = items.len();
+    }
+    Ok(Inner { items, nodes })
+}
+
+fn is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
+/// 문단 하나의 글자들을 ODF 공백 규칙대로 읽은 화면 글(`read.rs`의 `Collect`와 같은 규칙)과 글자마다 맡은 노드.
+/// 미뤄 둔 공백 하나는 그 공백 줄을 연 노드가 맡는다.
+fn collapse(items: &[(Item, usize)]) -> (Vec<char>, Vec<usize>) {
+    let mut out = Vec::new();
+    let mut owners = Vec::new();
+    let mut started = false;
+    let mut pending: Option<usize> = None;
+    for &(it, n) in items {
+        let c = match it {
+            Item::Soft(c) if is_ws(c) => {
+                if started && pending.is_none() {
+                    pending = Some(n);
+                }
+                continue;
+            }
+            Item::Soft(c) | Item::Hard(c) => c,
+        };
+        if let Some(p) = pending.take() {
+            out.push(' ');
+            owners.push(p);
+        }
+        started = true;
+        out.push(c);
+        owners.push(n);
+    }
+    (out, owners)
+}
+
+/// 바뀐 구간을 맡을 수 있는 노드 차례. 구간을 맡은 노드들, 그다음 왼쪽·오른쪽 이웃.
+/// 빈 구간(끼워 넣기)은 왼쪽 노드를 먼저 본다.
+fn candidates(inner: &Inner, old: &[char], owners: &[usize], new: &[char]) -> Vec<usize> {
+    if old.is_empty() {
+        return (0..inner.nodes.len()).collect();
+    }
+    let p = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let room = (old.len() - p).min(new.len() - p);
+    let s = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let oe = old.len() - s;
+    let mut order: Vec<usize> = Vec::new();
+    let mut push = |n: usize| {
+        if !order.contains(&n) {
+            order.push(n);
+        }
+    };
+    if oe == p {
+        if p > 0 {
+            push(owners[p - 1]);
+        }
+        if p < old.len() {
+            push(owners[p]);
+        }
+    } else {
+        for &n in &owners[p..oe] {
+            push(n);
+        }
+        if p > 0 {
+            push(owners[p - 1]);
+        }
+        if oe < old.len() {
+            push(owners[oe]);
+        }
+    }
+    order
+}
+
+/// 노드 `n` 하나만 새로 써서 새 글을 만들 수 있으면 그 노드의 새 바이트.
+fn try_node(
+    inner: &Inner,
+    old: &[char],
+    owners: &[usize],
+    new: &[char],
+    n: usize,
+    prefix: &str,
+) -> Option<String> {
+    // 노드 n이 맡은 글자 범위(맡은 것이 없으면 그 자리의 빈 범위). 맡은 노드 번호는 글 차례대로 늘어난다.
+    let ns = owners.iter().take_while(|&&o| o < n).count();
+    let ne = ns + owners[ns..].iter().take_while(|&&o| o == n).count();
+    let left = &old[..ns];
+    let right = &old[ne..];
+    let node = &inner.nodes[n];
+    let before = &inner.items[..node.items.start];
+    let after = &inner.items[node.items.end..];
+
+    for lcut in 0..=usize::from(left.last() == Some(&' ')) {
+        for rcut in 0..=usize::from(right.first() == Some(&' ')) {
+            let lp = &left[..left.len() - lcut];
+            let rp = &right[rcut..];
+            if lp.len() + rp.len() > new.len() || !new.starts_with(lp) || !new.ends_with(rp) {
+                continue;
+            }
+            let x = &new[lp.len()..new.len() - rp.len()];
+            // 그대로 적은 공백(원문에 가까운 꼴)을 먼저 해 보고, 읽기가 어긋나면 `text:s`로.
+            let lead_opts: &[bool] = if x.first() == Some(&' ') { &[true, false] } else { &[false] };
+            let trail_opts: &[bool] = if x.last() == Some(&' ') { &[true, false] } else { &[false] };
+            for &lead in lead_opts {
+                for &trail in trail_opts {
+                    let (enc, items) = encode(x, lead, trail, prefix);
+                    let mut sim = Vec::with_capacity(before.len() + items.len() + after.len());
+                    sim.extend_from_slice(before);
+                    sim.extend(items.into_iter().map(|it| (it, n)));
+                    sim.extend_from_slice(after);
+                    if collapse(&sim).0 == new {
+                        return Some(enc);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 글을 ODT 글 노드 바이트로 적는다. `lead_soft`·`trail_soft`가 참이면 머리·꼬리의 낱 공백을 `text:s` 대신 그대로 적는다
+/// (이웃 노드의 공백과 하나로 읽히게 해야 할 때).
+fn encode(x: &[char], lead_soft: bool, trail_soft: bool, prefix: &str) -> (String, Vec<Item>) {
+    let el = |name: &str| {
+        if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}:{name}")
+        }
+    };
+    let mut out = String::with_capacity(x.len() + 16);
+    let mut items = Vec::with_capacity(x.len());
+    let mut i = 0;
+    while i < x.len() {
+        let c = x[i];
+        if c == ' ' {
+            let j = i + x[i..].iter().take_while(|&&c| c == ' ').count();
+            let k = j - i;
+            let inside = i > 0 && j < x.len() && !is_ws(x[i - 1]) && !is_ws(x[j]);
+            let soft = k == 1 && (inside || (i == 0 && lead_soft) || (j == x.len() && trail_soft));
+            if soft {
+                out.push(' ');
+                items.push(Item::Soft(' '));
+            } else if prefix.is_empty() {
+                // 기본 이름공간이면 `text:c`를 붙일 접두어가 없다 — 낱 `s`를 여럿 쓴다.
+                for _ in 0..k {
+                    out.push_str("<s/>");
+                }
+                items.extend(std::iter::repeat_n(Item::Hard(' '), k));
+            } else {
+                let mut left = k;
+                while left > 0 {
+                    let run = left.min(MAX_SPACE_RUN);
+                    if run == 1 {
+                        out.push_str(&format!("<{}/>", el("s")));
+                    } else {
+                        out.push_str(&format!("<{} {}=\"{run}\"/>", el("s"), el("c")));
+                    }
+                    left -= run;
+                }
+                items.extend(std::iter::repeat_n(Item::Hard(' '), k));
+            }
+            i = j;
+            continue;
+        }
+        match c {
+            '\t' => {
+                out.push_str(&format!("<{}/>", el("tab")));
+                items.push(Item::Hard('\t'));
+            }
+            '\n' => {
+                out.push_str(&format!("<{}/>", el("line-break")));
+                items.push(Item::Hard('\n'));
+            }
+            '&' => {
+                out.push_str("&amp;");
+                items.push(Item::Soft(c));
+            }
+            '<' => {
+                out.push_str("&lt;");
+                items.push(Item::Soft(c));
+            }
+            '>' => {
+                out.push_str("&gt;");
+                items.push(Item::Soft(c));
+            }
+            _ => {
+                out.push(c);
+                items.push(Item::Soft(c));
+            }
+        }
+        i += 1;
+    }
+    (out, items)
+}
+
+/// 글 노드가 없는 조각에 글을 넣는다. 빈 요소(`<text:p/>`)는 여닫는 태그로 풀어 쓴다.
+fn insert_into_empty(b: &[u8], f: &Frag, enc: &str) -> Vec<u8> {
+    if f.empty_element {
+        let tag = &b[f.open_tag.clone()];
+        let head = tag.strip_suffix(b"/>").unwrap_or(tag).trim_ascii_end();
+        let mut out = Vec::with_capacity(tag.len() + enc.len() + f.qname.len() + 4);
+        out.extend_from_slice(head);
+        out.push(b'>');
+        out.extend_from_slice(enc.as_bytes());
+        out.extend_from_slice(format!("</{}>", f.qname).as_bytes());
+        return out;
+    }
+    let at = f.outer_span.as_ref().map_or(f.inner_range.end, |s| s.open.end);
+    let mut out = Vec::with_capacity(f.range.len() + enc.len());
+    out.extend_from_slice(&b[f.range.start..at]);
+    out.extend_from_slice(enc.as_bytes());
+    out.extend_from_slice(&b[at..f.range.end]);
+    out
+}
+
+// ---- zip ----
+
+type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+/// 항목 이름이 겹치지 않는가(이름 바이트로). 항목 수 한도도 본다.
+fn check_names(z: &mut Zip<'_>) -> Result<(), ErrorCode> {
+    if z.len() > MAX_ZIP_ENTRIES {
+        return Err(ErrorCode::Corrupt);
+    }
+    let mut names = HashSet::new();
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i).map_err(|_| ErrorCode::Corrupt)?;
+        if !names.insert(f.name_raw().to_vec()) {
+            return Err(ErrorCode::Corrupt);
+        }
+    }
+    Ok(())
+}
+
+/// 원래 차례대로 항목을 옮기고 `content.xml`만 새로 쓴다.
+fn rezip(orig: &[u8], map: &OdtMap, content: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+    let mut z = ZipArchive::new(Cursor::new(orig)).map_err(|_| ErrorCode::Corrupt)?;
+    check_names(&mut z)?;
+    let ci = map.content.index;
+    // 지도가 이 원본에서 읽은 것인지: 같은 자리의 `content.xml`을 풀어 지도의 바이트와 견준다.
+    {
+        let f = z.by_index(ci).map_err(|_| ErrorCode::Corrupt)?;
+        if f.name_raw() != CONTENT_XML.as_bytes() || f.size() > MAX_CONTENT_BYTES {
+            return Err(ErrorCode::Corrupt);
+        }
+        let mut v = Vec::new();
+        f.take(MAX_CONTENT_BYTES + 1).read_to_end(&mut v).map_err(|_| ErrorCode::Corrupt)?;
+        if v != map.content_xml() {
+            return Err(ErrorCode::Corrupt);
+        }
+    }
+
+    let werr = |_| ErrorCode::WriteFailed;
+    let mut zw = ZipWriter::new(Cursor::new(Vec::with_capacity(orig.len() + content.len() / 4)));
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i).map_err(|_| ErrorCode::Corrupt)?;
+        if i != ci {
+            zw.raw_copy_file(f).map_err(werr)?;
+            continue;
+        }
+        let opts = content_options(&f, content.len())?;
+        let name = f.name().map_err(|_| ErrorCode::Corrupt)?.into_owned();
+        drop(f);
+        zw.start_file(name, opts).map_err(werr)?;
+        zw.write_all(content).map_err(|_| ErrorCode::WriteFailed)?;
+    }
+    zw.set_raw_comment(z.comment().into()).map_err(werr)?;
+    Ok(zw.finish().map_err(werr)?.into_inner())
+}
+
+/// 새로 쓰는 `content.xml` 항목의 머리: 원래 압축 방식·시각·권한·주석·덧붙임 필드(Zip64는 쓰는 쪽이 새로 만든다).
+fn content_options<R: Read>(
+    f: &zip::read::ZipFile<'_, R>,
+    len: usize,
+) -> Result<FullFileOptions<'static, 'static>, ErrorCode> {
+    let mut opts = f
+        .options()
+        .large_file(len as u64 >= u32::MAX as u64 || f.compressed_size().max(f.size()) >= u32::MAX as u64)
+        .into_full_options();
+    if !f.comment().is_empty() {
+        opts = opts.with_file_comment(f.comment());
+    }
+    if let Some(extra) = f.extra_data() {
+        let mut rest = extra.as_slice();
+        while rest.len() >= 4 {
+            let id = u16::from_le_bytes([rest[0], rest[1]]);
+            let n = usize::from(u16::from_le_bytes([rest[2], rest[3]]));
+            let Some(data) = rest.get(4..4 + n) else {
+                break;
+            };
+            if id != ZIP64_EXTRA_ID {
+                opts.add_extra_field(id, data, false).map_err(|_| ErrorCode::WriteFailed)?;
+            }
+            rest = &rest[4 + n..];
+        }
+    }
+    Ok(opts)
+}
+
+/// `content.xml`(자리 `ci`) 밖의 항목이 이름·차례·압축된 바이트·머리 값까지 같은가.
+fn same_other_entries(orig: &[u8], out: &[u8], ci: usize) -> Result<(), &'static str> {
+    let mut a = ZipArchive::new(Cursor::new(orig)).map_err(|_| "원본 zip")?;
+    let mut b = ZipArchive::new(Cursor::new(out)).map_err(|_| "저장본 zip")?;
+    if a.len() != b.len() {
+        return Err("항목 수");
+    }
+    if a.comment() != b.comment() {
+        return Err("zip 주석");
+    }
+    let mut names = HashSet::new();
+    for i in 0..a.len() {
+        let fa = a.by_index_raw(i).map_err(|_| "원본 항목")?;
+        let fb = b.by_index_raw(i).map_err(|_| "저장본 항목")?;
+        if fa.name_raw() != fb.name_raw() {
+            return Err("항목 이름·차례");
+        }
+        if !names.insert(fb.name_raw().to_vec()) {
+            return Err("항목 이름 겹침");
+        }
+        if fa.compression() != fb.compression() {
+            return Err("항목 압축");
+        }
+        if i == ci {
+            // 새로 쓴 항목. 시각은 원래 값이 zip 날짜로 맞지 않으면 쓰는 쪽이 기본값으로 바꾸므로 견주지 않는다.
+            continue;
+        }
+        if fa.last_modified() != fb.last_modified() || fa.unix_mode() != fb.unix_mode() {
+            return Err("항목 머리");
+        }
+        if fa.crc32() != fb.crc32() || fa.compressed_size() != fb.compressed_size() || fa.size() != fb.size() {
+            return Err("항목 크기");
+        }
+        drop((fa, fb));
+        let (ra, rb) = (raw_bytes(&mut a, i)?, raw_bytes(&mut b, i)?);
+        if ra != rb {
+            return Err("항목 바이트");
+        }
+    }
+    Ok(())
+}
+
+fn raw_bytes(z: &mut Zip<'_>, i: usize) -> Result<Vec<u8>, &'static str> {
+    let f = z.by_index_raw(i).map_err(|_| "항목 읽기")?;
+    let mut v = Vec::new();
+    f.take(crate::fsio::MAX_FILE_BYTES + 1)
+        .read_to_end(&mut v)
+        .map_err(|_| "항목 읽기")?;
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn soft(s: &str) -> Vec<(Item, usize)> {
+        s.chars().map(|c| (Item::Soft(c), 0)).collect()
+    }
+
+    #[test]
+    fn collapse_follows_odf_rules() {
+        let (out, _) = collapse(&soft("  가  \n 나 "));
+        assert_eq!(out.iter().collect::<String>(), "가 나");
+    }
+
+    #[test]
+    fn encode_roundtrips_alone() {
+        for x in ["가 나", "  앞", "뒤  ", "a  b\tc", " ", "x\ny", "<&>"] {
+            let chars: Vec<char> = x.chars().collect();
+            let (_, items) = encode(&chars, false, false, "text");
+            let sim: Vec<(Item, usize)> = items.into_iter().map(|i| (i, 0)).collect();
+            assert_eq!(collapse(&sim).0, chars, "{x:?}");
+        }
+        let (enc, _) = encode(&"a   b".chars().collect::<Vec<_>>(), false, false, "t");
+        assert_eq!(enc, "a<t:s t:c=\"3\"/>b");
+    }
+}
