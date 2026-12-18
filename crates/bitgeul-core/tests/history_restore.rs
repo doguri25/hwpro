@@ -567,3 +567,82 @@ fn history_restore_command() {
     let e = dispatch(&core, "history_restore", json!({ "docId": s.doc_id, "version": 77 })).unwrap_err();
     assert_eq!(e.code, ErrorCode::BadArgs);
 }
+
+// ---------- 저장 뒤·물리기 전의 틈 ----------
+
+const GAP: &str = "끼어듦";
+
+/// 돌아가기·되돌리기의 "저장이 끝난 뒤 옛 작업 스레드를 물리기 전" 자리에서 편집 하나를 넣게 한다.
+fn edit_in_gap(t: &Env, id: &str) {
+    let id = id.to_string();
+    t.m.on_restore_gap_for_test(move |m| {
+        m.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: GAP.into() }]).expect("틈의 편집");
+    });
+}
+
+#[test]
+fn restore_refuses_when_edit_lands_after_save() {
+    let t = env();
+    let (path, id, files) = t.three();
+    edit_in_gap(&t, &id);
+    assert_eq!(t.m.history_restore(&id, 1).unwrap_err(), ErrorCode::RestoreBlocked);
+    assert_eq!(std::fs::read(&path).unwrap(), files[2], "파일 그대로");
+    assert!(tmp_files(t.dir.path()).is_empty());
+    // 문서는 그대로 열려 있고 틈의 편집이 살아 있다.
+    ready(&t.m, &id);
+    assert_eq!(t.first_word(&id, GAP.chars().count() as u32), GAP);
+    // 돌아가기 직전 모습은 기록 맨 위(모습 3)와 같아 새 줄이 생기지 않았다.
+    assert_eq!(t.versions().len(), 3);
+    // 저장하면 그 편집이 파일에 들어간다.
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    assert_ne!(saved, files[2], "틈의 편집이 저장됐다");
+    assert_eq!(t.read(4), saved);
+    // 다시 돌아가기는 된다. 그 편집은 직전 모습(4)으로 남아 되찾을 수 있다.
+    let r = t.restore(&id, 1);
+    assert_eq!(r.before, 4);
+    assert_eq!(std::fs::read(&path).unwrap(), files[0]);
+    t.restore(&id, r.before);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(t.first_word(&id, GAP.chars().count() as u32), GAP);
+}
+
+#[test]
+fn revert_refuses_when_edit_lands_after_save() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    t.save_word(&id, &path, "하나");
+    let last = t.save_word(&id, &path, "둘");
+    edit_in_gap(&t, &id);
+    assert_eq!(t.m.revert_original(&id).unwrap_err(), ErrorCode::RestoreBlocked);
+    assert_eq!(std::fs::read(&path).unwrap(), last, "파일 그대로");
+    assert!(tmp_files(t.dir.path()).is_empty());
+    ready(&t.m, &id);
+    assert_eq!(t.first_word(&id, GAP.chars().count() as u32), GAP);
+    assert_eq!(t.versions().len(), 2, "기록 줄 그대로");
+    // 되돌리기 전 파일 보관(before-revert)은 남을 수 있다. 남았다면 그때의 파일(= 지금 파일)이다.
+    let kept: Vec<PathBuf> = std::fs::read_dir(t.history_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("before-revert-"))
+        .collect();
+    assert!(kept.len() <= 1, "{kept:?}");
+    for p in &kept {
+        assert_eq!(std::fs::read(p).unwrap(), last);
+    }
+    // 저장하면 그 편집이 파일에 들어간다.
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    assert_ne!(saved, last, "틈의 편집이 저장됐다");
+    assert_eq!(t.read(3), saved);
+    // 다시 되돌리기는 된다.
+    let s = t.m.revert_original(&id).unwrap();
+    assert_eq!(s.doc_id, id);
+    ready(&t.m, &id);
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    let v = t.versions();
+    assert_eq!(v.iter().map(|l| l.n).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+    assert_eq!(sources(&v[3]), vec![HistorySource::Revert]);
+}

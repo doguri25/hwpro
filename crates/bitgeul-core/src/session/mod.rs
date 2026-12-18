@@ -55,7 +55,14 @@ pub struct DocManager {
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
     #[cfg(any(test, feature = "testkit"))]
     fail_next_write: std::sync::atomic::AtomicBool,
+    /// 시험용: 다음 돌아가기·되돌리기의 "저장 뒤·옛 스레드 물리기 전" 자리에서 한 번 불린다.
+    #[cfg(any(test, feature = "testkit"))]
+    restore_gap_hook: Mutex<Option<RestoreGapHook>>,
 }
+
+/// 시험용 돌아가기 틈 고리.
+#[cfg(any(test, feature = "testkit"))]
+type RestoreGapHook = Box<dyn FnOnce(&DocManager) + Send>;
 
 #[derive(Default)]
 struct Inner {
@@ -192,6 +199,8 @@ impl DocManager {
             ctx: SaveCtx::start(cfg),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(any(test, feature = "testkit"))]
+            restore_gap_hook: Mutex::new(None),
         }
     }
 
@@ -604,6 +613,10 @@ impl DocManager {
     /// 잠금 차례: 세션 잠금(1~4)은 값을 복사하거나 항목을 바꿔 끼울 때만 짧게 쥔다. 기록 폴더(`doc_guard`)는
     /// 읽기·덧붙이기 동안만 쥐고 놓는다 — 옛 작업 스레드가 끝나기(`finished`, 그 스레드의 남은 저장과
     /// `keep_version` 포함)를 기다리는 동안에는 아무 잠금도 쥐지 않는다. 파일은 잠금 밖에서 다룬다.
+    ///
+    /// 저장 뒤 틈: 옛 스레드를 물리기 전에 `Job::Seal`을 보낸다. 작업 스레드는 일을 하나씩 차례로 하므로 봉함보다
+    /// 먼저 온 편집은 견주기 전에 이미 했고(수정 번호가 저장한 것과 달라 `RestoreBlocked`), 뒤에 온 편집은 봉한
+    /// 스레드가 `NotReady`로 거절한다. 견줌과 봉함이 한 일이라 그 사이 틈이 없고, 말없이 버려지는 편집이 없다.
     fn restore_inner(&self, id: &str, version: u32, source: HistorySource) -> Result<HistoryRestored, ErrorCode> {
         let revert = source == HistorySource::Revert;
         let h = self.handle(id, None)?;
@@ -616,9 +629,9 @@ impl DocManager {
         }
         // 대기분을 먼저 저장한다(진행 중인 자동 저장도 끝나기를 기다린다). 그 고침은 기록 줄이 되어 `before`가 된다.
         let state = self.save_now(id)?;
-        let (kept, info, location, expect, dirty) = {
+        let (kept, info, location, expect, dirty, saved) = {
             let g = h.save.lock();
-            (g.original_kept, g.archive.clone(), g.location.clone(), g.expect.clone(), g.dirty())
+            (g.original_kept, g.archive.clone(), g.location.clone(), g.expect.clone(), g.dirty(), g.saved_revision)
         };
         if revert && !(kept && info.is_some() && location.is_some()) {
             return Err(ErrorCode::NoOriginal);
@@ -691,6 +704,20 @@ impl DocManager {
                 .map_err(|_| ErrorCode::WriteFailed)?;
         }
         drop(current);
+
+        #[cfg(any(test, feature = "testkit"))]
+        if let Some(hook) = self.restore_gap_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            hook(self);
+        }
+
+        // 저장 뒤에 편집이 들어왔으면 돌아가지 않는다(그 편집을 잃지 않게). 견줌과 봉함은 작업 스레드의 한 일이다.
+        let (tx, rx) = sync_channel(1);
+        h.send(Job::Seal { saved, reply: tx })?;
+        match rx.recv() {
+            Ok(true) => {}
+            Ok(false) => return Err(ErrorCode::RestoreBlocked),
+            Err(_) => return Err(gone_code(&h.shared)),
+        }
 
         // 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
         let (old, new_shared, new_save) = {
@@ -811,6 +838,13 @@ impl DocManager {
     #[cfg(any(test, feature = "testkit"))]
     pub fn fail_next_version_write_for_test(&self) {
         self.fail_next_write.store(true, Ordering::SeqCst);
+    }
+
+    /// 시험용: 다음 돌아가기·되돌리기에서 저장이 끝나고 옛 작업 스레드를 물리기 전에 `hook`을 한 번 부른다
+    /// (잠금 없이, 그 틈에 편집을 넣어 보려고).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn on_restore_gap_for_test(&self, hook: impl FnOnce(&DocManager) + Send + 'static) {
+        *self.restore_gap_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
     }
 
     /// 시험용: 다음 지난 모습 남기기(저장 뒤·돌아가기 뒤)에서 패닉한다(잡혀서 남기기 실패가 된다).
