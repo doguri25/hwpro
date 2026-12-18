@@ -699,6 +699,53 @@ fn save_states_match_json() {
     }
 }
 
+/// 모든 오류 코드가 한국어 문구를 갖고(규약 오류 셋 밖은 "내부 오류"가 아니다), 계약 파일의 목록과 같다.
+/// 화면 쪽은 `protocol.test.ts`의 같은 이름 시험이 같은 계약 파일을 `ERROR_CODES`와 견준다.
+#[test]
+fn error_codes_all_have_korean_message() {
+    let hangul = |s: &str| s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    for code in ErrorCode::ALL {
+        let m = CmdError::new(code).message;
+        assert!(hangul(&m), "{code:?}: {m}");
+        let internal = matches!(code, ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden);
+        assert_eq!(m.starts_with("내부 오류"), internal, "{code:?}: {m}");
+    }
+    let file = stored("error_codes.json");
+    let stored: Vec<(String, String)> = file
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["code"].as_str().unwrap().to_owned(), e["message"].as_str().unwrap().to_owned()))
+        .collect();
+    let fresh: Vec<(String, String)> = ErrorCode::ALL
+        .iter()
+        .map(|c| (serde_json::to_value(c).unwrap().as_str().unwrap().to_owned(), CmdError::new(*c).message))
+        .collect();
+    assert_eq!(stored, fresh);
+    // 첫 바퀴 P0 코드(뒤 스물하나)와 계획이 정한 문구.
+    assert_eq!(
+        &stored[40..].iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+        &[
+            "PDF_FAILED", "PAGE_RANGE", "NO_PRINTER", "PRINT_FAILED", "NOT_UTF8", "MD_EDIT_UNSUPPORTED",
+            "ODT_ENCRYPTED", "ODT_EDIT_UNSUPPORTED", "AI_NO_KEY", "AI_KEY_INVALID", "AI_OFFLINE", "AI_REFUSED",
+            "AI_NOT_FOUND", "AI_TIMEOUT", "KEY_STORE_UNAVAILABLE", "NO_MIC", "REC_BUSY", "MODEL_MISSING",
+            "MODEL_DOWNLOAD_FAILED", "MODEL_HASH_MISMATCH", "WIPE_BLOCKED",
+        ]
+    );
+    for (code, text) in [
+        (ErrorCode::PdfFailed, "PDF를 만들지 못했습니다. 파일은 그대로입니다."),
+        (ErrorCode::NoPrinter, "프린터가 없습니다. PDF로 저장해 보세요."),
+        (ErrorCode::MdEditUnsupported, "마크다운으로 적을 수 없는 서식입니다."),
+        (ErrorCode::AiNoKey, "설정에서 API 키를 넣으세요."),
+        (ErrorCode::AiKeyInvalid, "API 키를 확인하세요."),
+        (ErrorCode::AiOffline, "연결할 수 없습니다. 문서는 그대로입니다."),
+        (ErrorCode::AiRefused, "이 요청은 처리하지 못했습니다. 문서는 그대로입니다."),
+        (ErrorCode::AiNotFound, "고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요."),
+    ] {
+        assert_eq!(CmdError::new(code).message, text);
+    }
+}
+
 #[test]
 fn error_codes_json_lists_all() {
     let file = stored("error_codes.json");
@@ -713,8 +760,9 @@ fn error_codes_json_lists_all() {
         .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
-    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, 맨 끝에 M3g 코드 둘이 붙는다.
-    let end = codes.len() - 13;
+    // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
+    // 맨 끝에 첫 바퀴 P0 코드 스물하나가 붙는다. 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
+    let end = codes.len() - 13 - 21;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -922,7 +970,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 40);
+    assert_eq!(ErrorCode::ALL.len(), 61);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1003,7 +1051,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 40);
+    assert_eq!(ErrorCode::ALL.len(), 61);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1089,7 +1137,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 40);
+    assert_eq!(ErrorCode::ALL.len(), 61);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

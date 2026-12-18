@@ -104,6 +104,20 @@ describe('계약 JSON', () => {
     expect(codes).toEqual([...ERROR_CODES]);
     expect(new Set(codes).size).toBe(codes.length);
   });
+
+  // 핵심부 contract.rs의 같은 이름 시험과 짝: 두 목록이 같고 모든 코드에 한국어 문구가 있다.
+  test.runIf(!!errorFile)('error_codes_all_have_korean_message', () => {
+    const list = errorFile![1] as { code: string; message: string }[];
+    expect(list.map((e) => e.code)).toEqual([...ERROR_CODES]);
+    expect(isErrorCodeContract(list)).toBe(true);
+    for (const e of list) expect(e.message, e.code).toMatch(/[가-힣]/);
+    expect(list.slice(40).map((e) => e.code)).toEqual([
+      'PDF_FAILED', 'PAGE_RANGE', 'NO_PRINTER', 'PRINT_FAILED', 'NOT_UTF8', 'MD_EDIT_UNSUPPORTED',
+      'ODT_ENCRYPTED', 'ODT_EDIT_UNSUPPORTED', 'AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_REFUSED',
+      'AI_NOT_FOUND', 'AI_TIMEOUT', 'KEY_STORE_UNAVAILABLE', 'NO_MIC', 'REC_BUSY', 'MODEL_MISSING',
+      'MODEL_DOWNLOAD_FAILED', 'MODEL_HASH_MISMATCH', 'WIPE_BLOCKED',
+    ]);
+  });
 });
 
 describe('타입 가드', () => {
@@ -489,7 +503,7 @@ describe('모양 계약', () => {
   });
 
   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
-    expect(ERROR_CODES).toHaveLength(40); // 뒤 둘은 M3g 기록 코드
+    expect(ERROR_CODES).toHaveLength(61); // 그 뒤 둘은 M3g 기록 코드, 맨 뒤 스물하나는 첫 바퀴 P0 코드
     expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
@@ -536,7 +550,7 @@ describe('표 계약', () => {
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
     expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
     const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
-    expect(codes).toHaveLength(40);
+    expect(codes).toHaveLength(61); // M3g 둘·첫 바퀴 P0 스물하나가 뒤에 붙었다
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 
@@ -616,9 +630,9 @@ describe('M3g 지난 모습 규약', () => {
   });
 
   test('오류 코드 끝에 기록 코드 둘이 이 차례로 있다', () => {
-    expect(ERROR_CODES.slice(38)).toEqual(['HISTORY_UNREADABLE', 'RESTORE_BLOCKED']);
+    expect(ERROR_CODES.slice(38, 40)).toEqual(['HISTORY_UNREADABLE', 'RESTORE_BLOCKED']);
     expect(isCmdError({ code: 'RESTORE_BLOCKED', message: 'x' })).toBe(true);
-    const codes = (find('error_codes.json') as { code: string; message: string }[]).slice(38);
+    const codes = (find('error_codes.json') as { code: string; message: string }[]).slice(38, 40);
     expect(codes).toEqual([
       { code: 'HISTORY_UNREADABLE', message: '이 모습은 읽을 수 없습니다.' },
       { code: 'RESTORE_BLOCKED', message: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.' },

@@ -10,7 +10,11 @@ export type KeyAction =
   | 'zoomIn'
   | 'zoomOut'
   | 'zoomReset'
-  | { kind: 'newDoc' };
+  | { kind: 'newDoc' }
+  // 첫 바퀴 기능 글쇠(P0). App이 `features/barCommands.ts`의 `runFeature`로 넘긴다.
+  | 'pdf'
+  | 'print'
+  | 'record';
 
 /**
  * 단축키 글자. `key`가 ASCII 글자·숫자 하나면 그것(소문자). 아니면 `code`가 `KeyA`~`KeyZ`·`Digit0`~`Digit9`일 때
@@ -27,6 +31,8 @@ export function shortcutLetter(e: { key: string; code?: string }): string | null
 /**
  * Ctrl+Tab 다음, Ctrl+Shift+Tab 앞(맥도 Ctrl: Cmd+Tab은 운영체제 몫),
  * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, N 새 문서(Shift 없이; Alt+N도 새 문서), S 지금 저장, F 찾기(Shift 없이), = + - _ 0 확대·축소·기본.
+ * 첫 바퀴 기능: Cmd/Ctrl+Shift+E PDF 내보내기, Cmd/Ctrl+P 인쇄, Cmd/Ctrl+Alt(맥 Option)+R 녹음.
+ * 모양 글쇠(Ctrl+Shift+L·C·R·M, Alt+Shift+…, Ctrl+B·I·U)·표 글쇠·편집 글쇠(Z·Y·C·X)와 겹치지 않는다.
  * 한글 조합 중이면 null. Cmd/Ctrl은 맥이면 Cmd, 아니면 Ctrl만 뜻한다.
  * 글자 단축키는 `shortcutLetter`로 읽는다(한글 입력 상태에서도 먹는다). 확대 글쇠는 `key`만 본다.
  */
@@ -51,7 +57,12 @@ export function keyAction(
   if (e.key === '=' || e.key === '+') return 'zoomIn';
   if (e.key === '-' || e.key === '_') return 'zoomOut';
 
-  if (e.shiftKey) return null;
+  // 녹음: Mod+Alt+R. 맥 Option은 key를 바꾸므로 code로만 본다.
+  if (e.altKey) {
+    if (!e.shiftKey && e.code === 'KeyR') return 'record';
+  }
+
+  if (e.shiftKey) return !e.altKey && shortcutLetter(e) === 'e' ? 'pdf' : null;
   const k = shortcutLetter(e);
   if (k === null) return null;
   if (k === '0') return 'zoomReset';
@@ -60,6 +71,7 @@ export function keyAction(
   if (k === 'o') return 'open';
   if (k === 's') return 'save';
   if (k === 'f') return 'find';
+  if (k === 'p') return e.altKey ? null : 'print';
   if (k === 'n') return e.altKey ? null : { kind: 'newDoc' };
   return null;
 }

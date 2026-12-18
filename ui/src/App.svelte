@@ -8,7 +8,9 @@
   import { keyAction, type KeyAction } from './lib/keys';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { docCommandItems, historyCommandItems, parseCommand, tableCommandItems } from './lib/chrome/commands';
+  import { docCommandItems, historyCommandItems, isFeatureCommand, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
+  import FeatureLayer from './lib/features/FeatureLayer.svelte';
+  import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
@@ -59,6 +61,7 @@
   let bar = $state<ReturnType<typeof InputBar>>();
   let pillsView = $state<ReturnType<typeof DocPills>>();
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
+  let featureLayer = $state<ReturnType<typeof FeatureLayer>>();
   /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
   let actionNote = $state<{ id: number; docId: string; text: string } | null>(null);
   let actionNoteView = $state<ReturnType<typeof ActionNote>>();
@@ -502,6 +505,12 @@
       await openFan(t.docId);
       return;
     }
+    // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
+    const fc = parseCommand(text);
+    if (isFeatureCommand(fc)) {
+      if (await feature(fc) && t) t.view.bar = '';
+      return;
+    }
     try {
       const done = await barCommand(text, t, {
         inApp: isTauri(),
@@ -843,7 +852,37 @@
     pageNumbers[docId] = v.pageNumber;
   }
 
+  // ---- 첫 바퀴 기능(P0) ----
+  function featureCtx(): FeatureCtx {
+    return {
+      tab: tab ? { docId: tab.docId, name: tab.name, status: tab.status } : null,
+      backend,
+      view: docView,
+      layer: featureLayer,
+      inApp: isTauri(),
+      isMac,
+      say,
+      focusDoc: focusViewSoon,
+    };
+  }
+
+  /** 기능 명령 하나를 실행한다(막대·글쇠 공용). 마쳤으면 true. */
+  async function feature(c: FeatureCommand): Promise<boolean> {
+    try {
+      return await runFeature(c, featureCtx());
+    } catch (e) {
+      onerr(e);
+      return false;
+    }
+  }
+
   function run(a: KeyAction): boolean {
+    // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R): 브라우저 인쇄 창 따위가 뜨지 않게 늘 기본 동작을 막는다.
+    const fk = keyFeature(a);
+    if (fk) {
+      void feature(fk);
+      return true;
+    }
     if (a === 'next') { store.next(); focusViewSoon(); return store.tabs.length > 1; }
     if (a === 'prev') { store.prev(); focusViewSoon(); return store.tabs.length > 1; }
     if (a === 'open') { void openDialog(); return true; }
@@ -897,6 +936,11 @@
         e.preventDefault();
         void docView?.settle(true);
         void newDoc();
+        return;
+      }
+      // 조합 중 기능 글쇠: 끼어들지 않고(조합을 깨지 않음) 브라우저 기본 동작(인쇄 창 등)만 막는다.
+      if (a !== null && keyFeature(a)) {
+        e.preventDefault();
         return;
       }
       if (a === 'save' || (a === 'close' && tab)) {
@@ -1042,6 +1086,9 @@
       oncancel={() => (exitAsk = null)}
     />
   {/if}
+
+  <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} />
 
   <input
     bind:this={pictureInput}

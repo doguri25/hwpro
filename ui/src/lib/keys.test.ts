@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { keyAction, shortcutLetter } from './keys';
+import { formatKey } from './format/shortcuts';
+import { editIntent } from './edit/editKeys';
 
 type E = Parameters<typeof keyAction>[0];
 const ev = (key: string, o: Partial<E> = {}): E => ({
@@ -161,5 +163,64 @@ describe('keyAction: 새 문서', () => {
     expect(keyAction(ev('n', { code: 'KeyN', ctrlKey: true, isComposing: true }), other)).toBeNull();
     expect(keyAction(ev('x', { code: 'KeyX', altKey: true }), other)).toBeNull();
     expect(keyAction(ev('n', { code: 'KeyN' }), other)).toBeNull();
+  });
+});
+
+describe('keyAction: 첫 바퀴 기능 글쇠', () => {
+  test('key_action_pdf_print_record', () => {
+    for (const m of [mac, other]) {
+      const mod = m ? { metaKey: true } : { ctrlKey: true };
+      // PDF: Mod+Shift+E(한글 입력 상태에서도 code로), 인쇄: Mod+P, 녹음: Mod+Alt(Option)+R(code로만).
+      expect(keyAction(ev('E', { ...mod, shiftKey: true, code: 'KeyE' }), m)).toBe('pdf');
+      expect(keyAction(ev('ㄸ', { ...mod, shiftKey: true, code: 'KeyE' }), m)).toBe('pdf');
+      expect(keyAction(ev('p', { ...mod, code: 'KeyP' }), m)).toBe('print');
+      expect(keyAction(ev('ㅔ', { ...mod, code: 'KeyP' }), m)).toBe('print');
+      expect(keyAction(ev(m ? '®' : 'r', { ...mod, altKey: true, code: 'KeyR' }), m)).toBe('record');
+      // 조합 중에는 끼어들지 않는다.
+      expect(keyAction(ev('p', { ...mod, code: 'KeyP', isComposing: true }), m)).toBeNull();
+      expect(keyAction(ev('E', { ...mod, shiftKey: true, code: 'KeyE', isComposing: true }), m)).toBeNull();
+      expect(keyAction(ev('r', { ...mod, altKey: true, code: 'KeyR', isComposing: true }), m)).toBeNull();
+      // 이웃 조합은 아니다: Shift 붙은 P, Alt 붙은 P·Shift+E, Shift 붙은 녹음, 모디파이어 없는 Alt+R, Alt+Shift+E(글자 크게).
+      expect(keyAction(ev('P', { ...mod, shiftKey: true, code: 'KeyP' }), m)).toBeNull();
+      expect(keyAction(ev('p', { ...mod, altKey: true, code: 'KeyP' }), m)).toBeNull();
+      expect(keyAction(ev('E', { ...mod, altKey: true, shiftKey: true, code: 'KeyE' }), m)).toBeNull();
+      expect(keyAction(ev('R', { ...mod, altKey: true, shiftKey: true, code: 'KeyR' }), m)).toBeNull();
+      expect(keyAction(ev('r', { altKey: true, code: 'KeyR' }), m)).toBeNull();
+      expect(keyAction(ev('E', { altKey: true, shiftKey: true, code: 'KeyE' }), m)).toBeNull();
+      // 다른 플랫폼의 모디파이어로는 아니다.
+      const wrong = m ? { ctrlKey: true } : { metaKey: true };
+      expect(keyAction(ev('p', { ...wrong, code: 'KeyP' }), m)).toBeNull();
+      expect(keyAction(ev('E', { ...wrong, shiftKey: true, code: 'KeyE' }), m)).toBeNull();
+      // 새 글쇠는 모양·편집 글쇠가 쓰지 않는다(겹치지 않음).
+      const fresh = [
+        ev('E', { ...mod, shiftKey: true, code: 'KeyE' }),
+        ev('p', { ...mod, code: 'KeyP' }),
+        ev('r', { ...mod, altKey: true, code: 'KeyR' }),
+      ];
+      for (const e of fresh) {
+        expect(formatKey({ ...e, altKey: e.altKey ?? false }, m)).toBeNull();
+        expect(editIntent({ ...e, altKey: e.altKey ?? false }, m)).toBeNull();
+      }
+      // 기존 글쇠는 그대로다.
+      expect(keyAction(ev('s', { ...mod, code: 'KeyS' }), m)).toBe('save');
+      expect(keyAction(ev('f', { ...mod, code: 'KeyF' }), m)).toBe('find');
+      expect(keyAction(ev('w', { ...mod, code: 'KeyW' }), m)).toBe('close');
+      expect(keyAction(ev('o', { ...mod, code: 'KeyO' }), m)).toBe('open');
+      expect(keyAction(ev('n', { ...mod, code: 'KeyN' }), m)).toEqual({ kind: 'newDoc' });
+      expect(keyAction(ev('3', { ...mod, code: 'Digit3' }), m)).toEqual({ index: 2 });
+      expect(keyAction(ev('=', mod), m)).toBe('zoomIn');
+      expect(keyAction(ev('_', { ...mod, shiftKey: true }), m)).toBe('zoomOut');
+      expect(keyAction(ev('0', mod), m)).toBe('zoomReset');
+      expect(keyAction(ev('Tab', { ctrlKey: true }), m)).toBe('next');
+      for (const k of ['L', 'C', 'R', 'M']) {
+        expect(keyAction(ev(k, { ...mod, shiftKey: true, code: `Key${k}` }), m)).toBeNull();
+        expect(formatKey({ ...ev(k, { ...mod, shiftKey: true, code: `Key${k}` }), altKey: false }, m)).toEqual({
+          t: 'align',
+          value: { L: 'left', C: 'center', R: 'right', M: 'justify' }[k],
+        });
+      }
+      expect(formatKey({ ...ev('E', { altKey: true, shiftKey: true, code: 'KeyE' }), altKey: true }, m)).toEqual({ t: 'step', key: 'size', by: 100 });
+      expect(formatKey({ ...ev('b', { ...mod, code: 'KeyB' }), altKey: false }, m)).toEqual({ t: 'toggle', key: 'bold' });
+    }
   });
 });

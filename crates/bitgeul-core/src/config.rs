@@ -1,10 +1,13 @@
 //! 핵심부 설정. 데이터 폴더, 개발용 픽스처 폴더, 임시 폴더 규칙, 시계, 저장 시간.
 //! T1이 만들고 T9가 `Core::with_config`·`DocManager::with_config`에 연결했다.
+//! 첫 바퀴 P0이 비밀 값 저장소(`secret`), 바깥 프로그램 실행기(`runner`), 캐시 폴더(`cache_dir`)를 더했다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::clock::{Clock, SystemClock};
+use crate::runner::{CmdRunner, SystemRunner};
+use crate::secret::{MemoryStore, SecretStore};
 
 /// 자동 저장 시간. 고친 뒤 `quiet_ms` 동안 조용하면 저장하고, 계속 고치는 중이면 처음 고친 때부터
 /// `max_interval_ms`마다 저장한다.
@@ -30,14 +33,24 @@ pub struct CoreConfig {
     pub temp_roots: Vec<PathBuf>,
     pub clock: Arc<dyn Clock>,
     pub save: SaveTiming,
+    /// 비밀 값(API 키) 저장소. 기본은 `MemoryStore`(앱은 D1에서 OS 보안 저장소를 넣는다).
+    pub secret: Arc<dyn SecretStore>,
+    /// 바깥 프로그램 실행기. 기본은 `SystemRunner`(시험은 `FakeRunner`).
+    pub runner: Arc<dyn CmdRunner>,
+    /// 다시 만들 수 있는 것(내려받는 중인 파일·임시 PDF 따위)을 두는 폴더. 기본 `data_dir/cache`.
+    pub cache_dir: PathBuf,
 }
 
 impl CoreConfig {
     /// 기본 설정. 시계는 `SystemClock`, 저장 시간은 기본값, 픽스처 폴더 없음, `temp_roots`는 빈 목록.
     /// 앱(Tauri)과 `Core::new`는 `temp_roots`에 `fsio::default_temp_roots()`를 넣는다(`session::default_config`).
     /// 시험은 빈 목록 그대로 쓰거나 시험 폴더를 넣는다.
+    /// 비밀 값 저장소는 `MemoryStore`, 실행기는 `SystemRunner`, 캐시 폴더는 `data_dir/cache`.
     pub fn new(data_dir: PathBuf) -> Self {
         CoreConfig {
+            cache_dir: data_dir.join("cache"),
+            secret: Arc::new(MemoryStore::new()),
+            runner: Arc::new(SystemRunner),
             data_dir,
             fixture_root: None,
             temp_roots: Vec::new(),
@@ -55,6 +68,9 @@ impl std::fmt::Debug for CoreConfig {
             .field("temp_roots", &self.temp_roots)
             .field("now_ms", &self.clock.now_ms())
             .field("save", &self.save)
+            .field("cache_dir", &self.cache_dir)
+            // 저장소는 값을 내보내지 않는다. 쓸 수 있는지만 보인다.
+            .field("secret_available", &self.secret.available())
             .finish()
     }
 }
@@ -71,6 +87,8 @@ mod tests {
         assert_eq!(c.fixture_root, None);
         assert!(c.temp_roots.is_empty());
         assert_eq!(c.save, SaveTiming { quiet_ms: 1500, max_interval_ms: 30000 });
+        assert_eq!(c.cache_dir, PathBuf::from("/data/cache"));
+        assert!(c.secret.available());
     }
 
     #[test]

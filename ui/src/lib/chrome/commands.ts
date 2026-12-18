@@ -1,5 +1,6 @@
 // 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds),
-// 기록 부채(`/기록`)는 M3g.
+// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`)은 P0이
+// 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
@@ -13,7 +14,29 @@ export type BarCommand =
   | { kind: 'history' }
   | { kind: 'format'; name: string; arg: string }
   | { kind: 'table'; name: string; arg: string }
+  | FeatureCommand
   | { kind: 'unknown'; name: string };
+
+/** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel';
+/** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
+export type FeatureCommand = { kind: FeatureKind; arg: string };
+
+/** 입력 막대 이름 → 기능 종류. 모양·표 명령 이름과 겹치지 않는다(`bar_command_parses_new_names`가 지킨다). */
+export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
+  pdf: 'pdf',
+  인쇄: 'print',
+  쪽: 'pages',
+  설정: 'settings',
+  모두제거: 'wipe',
+  녹음: 'record',
+  요약: 'summary',
+  음성모델: 'voiceModel',
+};
+
+export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
+  return Object.values(FEATURE_NAMES).includes(c.kind as FeatureKind);
+}
 
 /** 명령 글(앞의 `/`는 있어도 없어도 된다)을 읽는다. 이름은 첫 낱말, 인자는 그 뒤(앞뒤 공백만 지우고 가운데 공백은 지킨다). */
 export function parseCommand(text: string): BarCommand {
@@ -32,6 +55,9 @@ export function parseCommand(text: string): BarCommand {
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
   // 기록 부채 펼치기. 인자를 받지 않는다.
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
+  // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
+  const feature = Object.hasOwn(FEATURE_NAMES, name.toLowerCase()) ? FEATURE_NAMES[name.toLowerCase()] : undefined;
+  if (feature) return { kind: feature, arg: rest };
   if (isFormatCmdName(name)) return { kind: 'format', name, arg: (m?.[2] ?? '').trim() };
   if (isTableCmdName(name)) return { kind: 'table', name, arg: (m?.[2] ?? '').trim() };
   return { kind: 'unknown', name };

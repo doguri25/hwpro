@@ -11,6 +11,8 @@ pub mod fsio;
 pub mod history;
 pub mod preserve;
 pub mod protocol;
+pub mod runner;
+pub mod secret;
 pub mod session;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;

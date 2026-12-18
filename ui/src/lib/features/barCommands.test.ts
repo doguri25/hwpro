@@ -1,0 +1,107 @@
+import { describe, expect, test, vi } from 'vitest';
+import { FEATURE_NAMES, isFeatureCommand, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { FORMAT_COMMANDS } from '../format/formatCmds';
+import { TABLE_COMMANDS } from '../table/tableCmds';
+import { HISTORY_TEXT } from '../history/historyText';
+import { FEATURE_TEXT, keyFeature, runFeature, type FeatureCtx, type FeatureLayerApi } from './barCommands';
+
+function ctx(over: Partial<FeatureCtx> = {}) {
+  const said: string[] = [];
+  const layer: FeatureLayerApi & { opened: number } = {
+    opened: 0,
+    openSettings() { this.opened++; },
+    closeSettings() {},
+    isSettingsOpen() { return this.opened > 0; },
+  };
+  const c: FeatureCtx = {
+    tab: null,
+    backend: {} as FeatureCtx['backend'],
+    view: undefined,
+    layer,
+    inApp: false,
+    isMac: false,
+    say: (m) => void said.push(m),
+    focusDoc: vi.fn(),
+    ...over,
+  };
+  return { c, said, layer };
+}
+
+describe('기능 명령 읽기', () => {
+  test('bar_command_parses_new_names', () => {
+    const want: [string, FeatureCommand['kind']][] = [
+      ['/pdf', 'pdf'],
+      ['/인쇄', 'print'],
+      ['/쪽', 'pages'],
+      ['/설정', 'settings'],
+      ['/모두제거', 'wipe'],
+      ['/녹음', 'record'],
+      ['/요약', 'summary'],
+      ['/음성모델', 'voiceModel'],
+    ];
+    for (const [text, kind] of want) {
+      const c = parseCommand(text);
+      expect(c, text).toEqual({ kind, arg: '' });
+      expect(isFeatureCommand(c)).toBe(true);
+      // 앞의 `/` 없이도, 뒤 공백이 있어도 같다.
+      expect(parseCommand(` ${text.slice(1)}  `)).toEqual({ kind, arg: '' });
+    }
+    // 인자는 그대로 넘긴다(풀기는 각 기능이 한다).
+    expect(parseCommand('/pdf 1-3, 5')).toEqual({ kind: 'pdf', arg: '1-3, 5' });
+    expect(parseCommand('/인쇄  2부 ')).toEqual({ kind: 'print', arg: '2부' });
+    expect(parseCommand('/PDF')).toEqual({ kind: 'pdf', arg: '' });
+    // 비슷한 이름은 기능이 아니다.
+    expect(parseCommand('/pdfx').kind).toBe('unknown');
+    expect(parseCommand('/설정하기').kind).toBe('unknown');
+    expect(isFeatureCommand(parseCommand('/굵게'))).toBe(false);
+    expect(isFeatureCommand({ kind: 'unknown', name: 'pdf' })).toBe(false);
+  });
+
+  test('기존 명령 이름과 겹치지 않고, 기존 명령은 그대로 읽힌다', () => {
+    const old = new Set([
+      ...FORMAT_COMMANDS.map((c) => c.name),
+      ...TABLE_COMMANDS.map((c) => c.name),
+      '그림', '새문서', '열기', HISTORY_TEXT.commandName,
+    ]);
+    for (const n of Object.keys(FEATURE_NAMES)) expect(old.has(n), n).toBe(false);
+    expect(parseCommand('/굵게')).toEqual({ kind: 'format', name: '굵게', arg: '' });
+    expect(parseCommand('/표 3x4')).toEqual({ kind: 'table', name: '표', arg: '3x4' });
+    expect(parseCommand('/그림')).toEqual({ kind: 'picture' });
+    expect(parseCommand('/새문서 hwp')).toEqual({ kind: 'newDoc', format: 'hwp' });
+    expect(parseCommand('/열기')).toEqual({ kind: 'open' });
+    expect(parseCommand(`/${HISTORY_TEXT.commandName}`)).toEqual({ kind: 'history' });
+    expect(parseCommand('/없는명령')).toEqual({ kind: 'unknown', name: '없는명령' });
+  });
+});
+
+describe('runFeature', () => {
+  test('글쇠는 같은 기능 명령으로 간다', () => {
+    expect(keyFeature('pdf')).toEqual({ kind: 'pdf', arg: '' });
+    expect(keyFeature('print')).toEqual({ kind: 'print', arg: '' });
+    expect(keyFeature('record')).toEqual({ kind: 'record', arg: '' });
+    for (const a of ['save', 'find', 'open', 'close', 'next', 'prev', 'zoomIn', 'zoomOut', 'zoomReset'] as const) {
+      expect(keyFeature(a)).toBeNull();
+    }
+    expect(keyFeature({ index: 0 })).toBeNull();
+    expect(keyFeature({ kind: 'newDoc' })).toBeNull();
+  });
+
+  test('아직 없는 기능은 "아직 준비 중입니다." 알림만 내고 막대를 비우지 않는다', async () => {
+    for (const kind of ['pdf', 'print', 'pages', 'wipe', 'record', 'summary', 'voiceModel'] as const) {
+      const { c, said, layer } = ctx();
+      expect(await runFeature({ kind, arg: '' }, c)).toBe(false);
+      expect(said).toEqual([FEATURE_TEXT.notReady]);
+      expect(FEATURE_TEXT.notReady).toBe('아직 준비 중입니다.');
+      expect(layer.opened).toBe(0);
+    }
+  });
+
+  test('/설정은 설정 섬을 연다', async () => {
+    const { c, said, layer } = ctx();
+    expect(await runFeature({ kind: 'settings', arg: '' }, c)).toBe(true);
+    expect(layer.opened).toBe(1);
+    expect(said).toEqual([]);
+    // 층을 아직 그리지 않았으면 마치지 못한다.
+    expect(await runFeature({ kind: 'settings', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
+  });
+});
