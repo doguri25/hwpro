@@ -290,6 +290,9 @@ required-features = ["testkit"]
 name = "pdf_export"
 required-features = ["testkit"]
 
+[[test]]
+name = "secret_cmds"
+
 [[example]]
 name = "history_perf"
 required-features = ["testkit"]

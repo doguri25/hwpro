@@ -4,6 +4,8 @@
 //   E2: { id: 'model', title: '음성 모델', component: ModelSection }
 // 구역 컴포넌트는 props 없이 그려진다(필요한 것은 스스로 `backend`에서 읽는다). 경로는 보이지 않는다(이름·크기만).
 import type { Component } from 'svelte';
+import KeySection from './KeySection.svelte';
+import { KEY_TEXT } from './keyText';
 
 export interface SettingsSection {
   /** 고유한 영어 낱말(시험·`aria` id에 쓴다). */
@@ -13,7 +15,9 @@ export interface SettingsSection {
   component: Component;
 }
 
-export const SETTINGS_SECTIONS: SettingsSection[] = [];
+export const SETTINGS_SECTIONS: SettingsSection[] = [
+  { id: 'key', title: KEY_TEXT.title, component: KeySection },
+];
 
 export const SETTINGS_TEXT = {
   title: '설정',

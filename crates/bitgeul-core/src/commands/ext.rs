@@ -75,10 +75,11 @@ mod tests {
     #[test]
     fn ext_unknown_name_is_unknown_command() {
         let core = Core::new();
-        // 아직 아무 모듈도 받지 않는 기능 이름, 머리가 없는 이름, 빈 이름, `doc_print` 모두 모르는 명령이다.
+        // 기능 머리마다 없는 이름 하나(`*_nope`), 머리가 없는 이름, 빈 이름 모두 모르는 명령이다.
+        // 기능 과제가 명령을 더해도 이 목록은 고치지 않는다(실제 명령 이름을 넣지 않는다).
         for name in [
-            "print_list", "doc_print", "md_nope", "ai_suggest", "secret_status", "rec_start",
-            "model_status", "wipe_plan", "settings_get", "zzz", "", "doc_nope",
+            "pdf_nope", "print_nope", "md_nope", "ai_nope", "secret_nope", "rec_nope",
+            "model_nope", "wipe_nope", "settings_nope", "zzz", "", "doc_nope",
         ] {
             let e = super::super::dispatch(&core, name, Value::Null).unwrap_err();
             assert_eq!(e.code, ErrorCode::UnknownCommand, "{name}");

@@ -55,6 +55,22 @@ export interface AppBackend extends Backend {
   pictureDialog(docId: DocId): Promise<PicPutResult>;
   /** Rust가 들고 있는 끌어 놓은 그림 묶음(`dropId`)을 올린다. 브라우저는 빈 결과. */
   picturesFromDrop(docId: DocId, dropId: number): Promise<PicPutResult>;
+  // ---- 첫 바퀴 D1 키 보관 (키는 넘기기만 하고 돌려받지 않는다) ----
+  /** 키가 저장돼 있는지와 보안 저장소를 쓸 수 있는지(`secret_status`). 값·길이는 오지 않는다. */
+  secretStatus(provider: SecretProvider): Promise<SecretStatus>;
+  /** 키를 보안 저장소에 넣는다(`secret_set`). 실패해도 오류에 키가 실리지 않는다. */
+  secretSet(provider: SecretProvider, key: string): Promise<void>;
+  /** 저장된 키를 지운다(`secret_delete`). */
+  secretDelete(provider: SecretProvider): Promise<void>;
+}
+
+/** 첫 출시가 받는 키 제공자. */
+export type SecretProvider = 'anthropic';
+
+/** `secret_status`의 답. */
+export interface SecretStatus {
+  saved: boolean;
+  available: boolean;
 }
 
 const DEV_URL: string = import.meta.env.VITE_BITGEUL_DEV_URL ?? 'http://127.0.0.1:8787';
@@ -200,6 +216,14 @@ export function createBackend(): AppBackend {
     saveAsDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
       return invokeTauri<DocSummary | null>('save_as_dialog', { docId });
+    },
+    // ---- 첫 바퀴 D1 키 보관 ----
+    secretStatus: (provider: SecretProvider) => call<SecretStatus>('secret_status', { provider }),
+    secretSet: async (provider: SecretProvider, key: string) => {
+      await call<unknown>('secret_set', { provider, key });
+    },
+    secretDelete: async (provider: SecretProvider) => {
+      await call<unknown>('secret_delete', { provider });
     },
     devCopyFixture: async (src: string, dst: string) => {
       await devCall<null>('dev_copy_fixture', { src, dst });

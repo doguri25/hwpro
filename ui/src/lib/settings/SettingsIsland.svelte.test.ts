@@ -1,8 +1,21 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import FeatureLayer from '../features/FeatureLayer.svelte';
 import SettingsIsland from './SettingsIsland.svelte';
-import { SETTINGS_TEXT } from './sections';
+import { SETTINGS_SECTIONS, SETTINGS_TEXT } from './sections';
+
+// 구역(D1 키 등)이 열릴 때 실제 개발 서버에 묻지 않게 백엔드를 막아 둔다.
+vi.mock('../backend', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../backend')>();
+  return {
+    ...real,
+    backend: {
+      secretStatus: async () => ({ saved: false, available: true }),
+      secretSet: async () => {},
+      secretDelete: async () => {},
+    },
+  };
+});
 
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -37,7 +50,8 @@ describe('설정 섬', () => {
     expect(island.getAttribute('role')).toBe('dialog');
     expect(island.contains(document.activeElement)).toBe(true);
     expect(island.textContent).toContain(SETTINGS_TEXT.title);
-    expect(island.textContent).toContain('아직 설정할 것이 없습니다.');
+    // 구역이 생겼다(D1부터): 목록의 제목이 차례로 보인다. 빈 목록의 한 줄 안내는 아래 시험이 따로 본다.
+    expect([...island.querySelectorAll('section h3')].map((h) => h.textContent)).toEqual(SETTINGS_SECTIONS.map((s) => s.title));
     const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     island.dispatchEvent(esc);
     flushSync();
@@ -59,6 +73,15 @@ describe('설정 섬', () => {
     target.querySelector<HTMLButtonElement>(`button[aria-label="${SETTINGS_TEXT.close}"]`)!.click();
     flushSync();
     expect(api.isSettingsOpen()).toBe(false);
+  });
+
+  test('구역이 없으면 한 줄 안내', () => {
+    const target = document.createElement('div');
+    document.body.append(target);
+    const comp = mount(SettingsIsland, { target, props: { sections: [] } });
+    flushSync();
+    cleanup.push(() => void unmount(comp));
+    expect(target.textContent).toContain('아직 설정할 것이 없습니다.');
   });
 
   test('구역이 있으면 제목과 함께 차례로 그린다', () => {
