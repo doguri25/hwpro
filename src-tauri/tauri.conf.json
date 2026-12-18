@@ -32,11 +32,16 @@
       "dmg"
     ],
     "icon": [
-      "icons/icon.png"
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns"
     ],
     "category": "Productivity",
-    "shortDescription": "한글 문서를 열어 보는 워드프로세서",
-    "longDescription": "빛글(가칭)은 맥과 우분투에서 쓰는 워드프로세서입니다. hwp, hwpx 문서를 열어 봅니다.",
+    "shortDescription": "한글 문서를 열고 고치는 워드프로세서",
+    "longDescription": "빛글(가칭)은 맥과 우분투에서 쓰는 워드프로세서입니다. hwp, hwpx 문서를 열고 고쳐서 받은 서식 그대로 저장합니다.",
     "fileAssociations": [
       {
         "ext": [

@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="100 100 824 824">
+  <title>빛글 — 빛 틈 (틀 없는 판, 우분투)</title>
+  <!--
+    빛 틈: 어두운 판 한가운데 세로로 난 가는 틈에서 빛이 새어 나온다. 그 틈은 글 쓰는 커서이기도 하다.
+    색은 docs/design/tokens.json 오로라 테마(bg #070B1A, grad #22E3C4 / #7A5CFF / #F04BC0, mark #B8FFF0 / #C9B0FF).
+    틀 없는 판: bitgeul.svg의 824×824 판만 잘라(viewBox) 캔버스를 가득 채운다. 맥 틀의 바깥 여백·그림자는 없다.
+    어두운 프로그램 목록에서도 판 경계가 보이게 가장자리 선을 맥 판보다 밝게 둔다.
+    그림 내용(<g id="art">)은 bitgeul.svg와 같다. 하나를 고치면 다른 하나도 고친다.
+  -->
+  <defs>
+    <clipPath id="body">
+      <rect x="100" y="100" width="824" height="824" rx="150" ry="150"/>
+    </clipPath>
+
+
+    <!-- 틈 바로 둘레의 빛 무리 -->
+    <filter id="bloom" x="-200%" y="-10%" width="500%" height="120%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+
+    <!-- 바탕의 깊이: 틈 뒤쪽이 조금 더 깊고 가장자리는 가라앉는다 -->
+    <radialGradient id="bg" cx="512" cy="540" r="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0E1640"/>
+      <stop offset="0.45" stop-color="#070B1A"/>
+      <stop offset="1" stop-color="#03050D"/>
+    </radialGradient>
+
+    <!-- 위는 청록, 아래로 내려가며 보라 -->
+    <linearGradient id="aurora" x1="0" y1="150" x2="0" y2="874" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22E3C4"/>
+      <stop offset="0.42" stop-color="#3FB8E6"/>
+      <stop offset="0.7" stop-color="#7A5CFF"/>
+      <stop offset="1" stop-color="#B44BFF"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="230" x2="0" y2="794" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#B8FFF0"/>
+      <stop offset="1" stop-color="#C9B0FF"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="206" x2="0" y2="818" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E9FFFA" stop-opacity="0.2"/>
+      <stop offset="0.14" stop-color="#E9FFFA"/>
+      <stop offset="0.5" stop-color="#FFFFFF"/>
+      <stop offset="0.86" stop-color="#F1EAFF"/>
+      <stop offset="1" stop-color="#F1EAFF" stop-opacity="0.2"/>
+    </linearGradient>
+    <linearGradient id="hair" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22E3C4" stop-opacity="0"/>
+      <stop offset="0.3" stop-color="#22E3C4" stop-opacity="0.55"/>
+      <stop offset="0.7" stop-color="#7A5CFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7A5CFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#B8FFF0" stop-opacity="0.38"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#C9B0FF" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- 번짐의 꼴: 가로로는 빨리 꺼지고 세로로는 틈을 따라 길게 간다(타원 가면) -->
+    <radialGradient id="fallWide" cx="512" cy="512" r="1" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(512 512) scale(300 430) translate(-512 -512)">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="0.35" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="0.7" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="fallMid" cx="512" cy="512" r="1" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(512 512) scale(104 360) translate(-512 -512)">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="fallInner" cx="512" cy="512" r="1" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(512 512) scale(56 330) translate(-512 -512)">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="mWide" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect x="0" y="0" width="1024" height="1024" fill="url(#fallWide)"/>
+    </mask>
+    <mask id="mMid" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect x="0" y="0" width="1024" height="1024" fill="url(#fallMid)"/>
+    </mask>
+    <mask id="mInner" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect x="0" y="0" width="1024" height="1024" fill="url(#fallInner)"/>
+    </mask>
+  </defs>
+
+
+  <g id="art" clip-path="url(#body)">
+    <!-- 바탕 -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+    <!-- 넓은 번짐: 판 위로 오로라가 길게 깔린다 -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#aurora)" opacity="0.5" mask="url(#mWide)"/>
+    <!-- 가운데 번짐 -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#aurora)" opacity="0.9" mask="url(#mMid)"/>
+    <!-- 틈 둘레의 밝은 띠 -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#inner)" opacity="0.95" mask="url(#mInner)"/>
+    <!-- 판 끝까지 이어지는 실금: 틈은 가운데서만 벌어진다 -->
+    <rect x="508" y="100" width="8" height="824" fill="url(#hair)"/>
+    <!-- 틈(커서) -->
+    <path d="M512 206C521 252 533 296 533 352L533 672C533 728 521 772 512 818C503 772 491 728 491 672L491 352C491 296 503 252 512 206Z" fill="#FFFFFF" opacity="0.75" filter="url(#bloom)"/>
+    <path d="M512 206C521 252 533 296 533 352L533 672C533 728 521 772 512 818C503 772 491 728 491 672L491 352C491 296 503 252 512 206Z" fill="url(#core)"/>
+    <!-- 판 가장자리 -->
+    <rect x="103" y="103" width="818" height="818" rx="147" ry="147" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  </g>
+</svg>

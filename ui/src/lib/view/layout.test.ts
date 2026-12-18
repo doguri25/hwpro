@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest';
 import type { PageBox } from '../protocol';
 import {
   BOTTOM_PAD,
+  GRID_GAP,
   PAGE_GAP,
+  SPREAD_GAP,
   TOP_PAD,
   ZOOM_MAX,
   ZOOM_MIN,
   clampZoom,
   currentPage,
   defaultZoom,
+  gridColumns,
   layoutPages,
   visibleRange,
   zoomAround,
@@ -152,5 +155,124 @@ describe('zoom', () => {
     const r = zoomAround({ zoom: 1, scrollTop: 0, scrollLeft: 0 }, 0.25, { x: 10, y: 10 });
     expect(r.scrollTop).toBeGreaterThanOrEqual(0);
     expect(r.scrollLeft).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('layoutPages modes', () => {
+  const numbered = (n: number): PageBox[] =>
+    Array.from({ length: n }, (_, i) => ({ index: i, width: A4W, height: A4H, pageNumber: i + 10 }));
+
+  it('default_mode_is_single', () => {
+    const pages = a4(5);
+    expect(layoutPages(pages, 0.7, 1300)).toEqual(layoutPages(pages, 0.7, 1300, 'single'));
+    // 한 쪽 보기의 칸에는 줄 정보(rowBottom)가 없다: 기존 소비자가 보던 모양 그대로.
+    expect(layoutPages(pages, 1, 1200).slots.every((s) => s.rowBottom === undefined)).toBe(true);
+  });
+
+  it('double_pairs_pages', () => {
+    const { slots, totalHeight, totalWidth } = layoutPages(a4(5), 0.4, 1400, 'double');
+    const w = A4W * 0.4;
+    const h = A4H * 0.4;
+    expect(slots.map((s) => s.index)).toEqual([0, 1, 2, 3, 4]);
+    // 0·1이 한 줄, 2·3이 한 줄, 4는 혼자 왼쪽 자리.
+    expect(slots[0].top).toBe(TOP_PAD);
+    expect(slots[1].top).toBe(slots[0].top);
+    expect(slots[2].top).toBeCloseTo(TOP_PAD + h + PAGE_GAP, 6);
+    expect(slots[3].top).toBe(slots[2].top);
+    expect(slots[4].top).toBeCloseTo(TOP_PAD + 2 * (h + PAGE_GAP), 6);
+    expect(slots[4].left).toBe(slots[0].left);
+    // 두 쪽이 가운데 틈을 마주 보고, 펼침면은 창 가운데에 온다.
+    expect(slots[1].left - (slots[0].left + w)).toBeCloseTo(SPREAD_GAP, 6);
+    expect(slots[0].left + w + SPREAD_GAP / 2).toBeCloseTo(1400 / 2, 6);
+    expect(slots[2].left).toBeCloseTo(slots[0].left, 6);
+    expect(totalWidth).toBe(1400);
+    expect(totalHeight).toBeCloseTo(TOP_PAD + 3 * h + 2 * PAGE_GAP + BOTTOM_PAD, 6);
+  });
+
+  it('double_widens_canvas_when_spread_does_not_fit', () => {
+    const { slots, totalWidth } = layoutPages(a4(2), 1, 900, 'double');
+    expect(totalWidth).toBeCloseTo(2 * A4W + SPREAD_GAP + 48, 6);
+    expect(slots[0].left).toBeCloseTo(24, 6);
+  });
+
+  it('grid_fits_width', () => {
+    const zoom = 0.2;
+    const vw = 1200;
+    const w = A4W * zoom;
+    const cols = gridColumns(a4(30), zoom, vw);
+    expect(cols).toBeGreaterThan(2);
+    // 한 줄에 cols쪽, 더 놓으면 넘친다.
+    expect(cols * w + (cols - 1) * GRID_GAP).toBeLessThanOrEqual(vw - 48 + 1e-6);
+    expect((cols + 1) * w + cols * GRID_GAP).toBeGreaterThan(vw - 48);
+    const { slots, totalWidth } = layoutPages(a4(30), zoom, vw, 'grid');
+    expect(totalWidth).toBe(vw);
+    const firstRow = slots.filter((s) => s.top === slots[0].top);
+    expect(firstRow).toHaveLength(cols);
+    for (const s of slots) {
+      expect(s.left).toBeGreaterThanOrEqual(24 - 1e-6);
+      expect(s.left + s.width).toBeLessThanOrEqual(vw - 24 + 1e-6);
+    }
+    // 둘째 줄은 첫째 줄 아래, 같은 가로 칸에 겹치지 않게.
+    expect(slots[cols].top).toBeCloseTo(slots[0].top + A4H * zoom + PAGE_GAP, 6);
+    expect(slots[cols].left).toBeCloseTo(slots[0].left, 6);
+    for (let i = 1; i < cols; i++) expect(slots[i].left).toBeGreaterThanOrEqual(slots[i - 1].left + w);
+  });
+
+  it('grid_has_at_least_one_column_and_few_pages_are_centered', () => {
+    expect(gridColumns(a4(3), 1, 300)).toBe(1);
+    const { slots } = layoutPages(a4(2), 0.2, 1200, 'grid');
+    const w = A4W * 0.2;
+    const used = 2 * w + GRID_GAP;
+    expect(slots[0].left).toBeCloseTo((1200 - used) / 2, 6);
+  });
+
+  it('page_numbers_same_in_all_modes', () => {
+    const pages = numbered(7);
+    for (const mode of ['single', 'double', 'grid'] as const) {
+      const { slots } = layoutPages(pages, 0.25, 1300, mode);
+      expect(slots.map((s) => s.index)).toEqual(pages.map((p) => p.index));
+      // 칸 크기는 쪽 크기×확대 그대로: 쪽 나눔(쪽 크기)이 보기마다 같다.
+      for (const s of slots) {
+        expect(s.width).toBeCloseTo(A4W * 0.25, 6);
+        expect(s.height).toBeCloseTo(A4H * 0.25, 6);
+      }
+    }
+  });
+
+  it('empty_pages_in_every_mode', () => {
+    for (const mode of ['single', 'double', 'grid'] as const) {
+      const r = layoutPages([], 1, 1000, mode);
+      expect(r.slots).toEqual([]);
+      expect(r.totalWidth).toBe(1000);
+      expect(r.totalHeight).toBe(TOP_PAD + BOTTOM_PAD);
+    }
+  });
+
+  it('visible_range_and_current_page_work_by_row', () => {
+    const { slots } = layoutPages(a4(40), 0.2, 1200, 'grid');
+    const rowTops = [...new Set(slots.map((s) => s.top))];
+    expect(rowTops.length).toBeGreaterThan(2);
+    // 둘째 줄이 화면 가운데에 오게: 현재 쪽은 그 줄(왼쪽부터)에 있다.
+    const vh = 100;
+    const st = rowTops[1] + 20 - vh / 2;
+    const cur = currentPage(slots, st, vh);
+    expect(slots[cur].top).toBe(rowTops[1]);
+    // 보이는 범위는 줄 단위로 넓어도 화면 밖 줄을 빼먹지 않는다.
+    const r = visibleRange(slots, rowTops[1] + 20, vh, 0)!;
+    expect(slots[r.first].top).toBe(rowTops[1]);
+    expect(slots[r.last].top).toBe(rowTops[1]);
+    expect(r.last - r.first + 1).toBe(slots.filter((s) => s.top === rowTops[1]).length);
+  });
+
+  it('double_row_with_mixed_heights_keeps_tall_page_visible', () => {
+    const pages: PageBox[] = [
+      { index: 0, width: 600, height: 1000, pageNumber: 1 },
+      { index: 1, width: 600, height: 300, pageNumber: 2 },
+      { index: 2, width: 600, height: 300, pageNumber: 3 },
+    ];
+    const { slots } = layoutPages(pages, 1, 1400, 'double');
+    // 줄 높이는 큰 쪽 기준: 작은 쪽 아래로 스크롤해도 큰 쪽(0)이 보이는 범위에 남는다.
+    const r = visibleRange(slots, slots[0].top + 500, 200, 0)!;
+    expect(r.first).toBe(0);
   });
 });

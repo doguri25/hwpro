@@ -20,6 +20,7 @@
   import type { Backend, ErrorCode, PageBox } from '../protocol';
   import type { BackendError } from '../backend';
   import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
+  import { fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
   import { preloadDocFonts } from '../theme/preloadDocFonts';
@@ -119,7 +120,13 @@
   // 사용자가 정한 확대(null이면 창 너비에 맞춘 기본 확대를 따라간다). 탭에는 쓰지 않고 onview로 알린다(탭은 위쪽 소유).
   let userZoom = $state<number | null>(untrack(() => tab.view.zoom));
   const zoom = $derived(userZoom ?? (pages.length > 0 && vw > 0 ? defaultZoom(pages[0], vw) : 1));
-  const layout = $derived(layoutPages(pages, zoom, vw));
+  // 보기 방식(한 쪽·두 쪽·모두 보기): 확대와 창 너비의 비로 저절로 정해진다(단추 없음). 탭에는 따로 두지 않는다 —
+  // 확대(`tab.view.zoom`)가 탭마다 기억되므로 탭으로 돌아오면 같은 확대에서 같은 방식이 다시 정해진다.
+  let mode = $state<ViewMode>('single');
+  /** 모두 보기에 들어서기 직전의 한 쪽 보기 확대(쪽을 눌러 돌아올 때 되돌린다). 없으면 창에 맞춘다. */
+  let lastSingleZoom: number | null = null;
+  const layout = $derived(layoutPages(pages, zoom, vw, mode));
+  const ratio = $derived(fitRatio(pages, zoom, vw));
   const range = $derived(vw > 0 && vh > 0 ? visibleRange(layout.slots, scrollTop, vh, 1) : null);
   const positions = $derived(range ? Array.from({ length: range.last - range.first + 1 }, (_, i) => range.first + i) : []);
   const wantKey = $derived(range ? wantOrder(layout.slots, range.first, range.last, scrollTop, vh).join(',') : '');
@@ -130,7 +137,7 @@
 
   // ---- 기록 부채(M3g) ----
   /** 겹친 종이를 놓을 지금 쪽 상자. 부채가 펼쳐져 있거나 지난 모습이 없으면 null. */
-  const stackPlace = $derived(historyCount > 0 && !fan?.open ? (places.find((p) => p.page === curIndex) ?? null) : null);
+  const stackPlace = $derived(mode === 'single' && historyCount > 0 && !fan?.open ? (places.find((p) => p.page === curIndex) ?? null) : null);
   /** 겹친 종이가 쪽 밖으로 삐져나오는 여유(쪽 폭 비율). 이 밖은 잘라 스크롤 폭을 늘리지 않는다. */
   const STACK_ROOM = 0.25;
   /** 바뀐 곳 빛 띠: 펼친 부채에서 고른 모습의 견주기 답이 지금 수정 번호와 같을 때만. 보이는 쪽 것만. */
@@ -144,6 +151,24 @@
     return d;
   });
   const visiblePlaces = $derived(positions.map((pos) => places[pos]).filter((p) => p !== undefined));
+
+  /** 보기 방식을 바꾼다. */
+  function setMode(next: ViewMode): void {
+    if (next === mode) return;
+    mode = next;
+  }
+  $effect(() => {
+    const r = ratio;
+    const user = userZoom;
+    const z = zoom;
+    untrack(() => {
+      // 창에 맞춘 기본 확대를 따라가는 중이면 늘 한 쪽 보기(기본 확대는 쪽 너비가 창의 56%라서 원래 한 쪽이다).
+      const next = user === null ? 'single' : nextMode(mode, r);
+      if (next === 'grid' && mode !== 'grid' && lastSingleZoom === null) lastSingleZoom = z;
+      if (mode === 'single' && next === 'single') lastSingleZoom = z;
+      setMode(next);
+    });
+  });
 
   // 문서 글꼴을 쪽 그림이 오기 전에 읽기 시작한다(종이가 뜨는 때. 이미 읽혔으면 아무 일도 없다).
   preloadDocFonts();
@@ -245,7 +270,7 @@
   $effect(() => {
     const ps = pictures;
     const ed = editor;
-    if (!ps || !ed || !range) return;
+    if (!ps || !ed || !range || mode === 'grid') return;
     const rev = ed.revision;
     const visible: number[] = [];
     for (let pos = range.first; pos <= range.last; pos++) {
@@ -260,7 +285,7 @@
   $effect(() => {
     const ts = tables;
     const ed = editor;
-    if (!ts || !ed || !range) return;
+    if (!ts || !ed || !range || mode === 'grid') return;
     const rev = ed.revision;
     const visible: number[] = [];
     for (let pos = range.first; pos <= range.last; pos++) {
@@ -362,7 +387,7 @@
   /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
   export async function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
     const ed = editor;
-    if (!ed || !scroller) return;
+    if (!ed || !scroller || mode === 'grid') return;
     const r = scroller.getBoundingClientRect();
     const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
     let at: TextPos | null = null;
@@ -381,7 +406,7 @@
   /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
   export async function insertAtCaret(src: PictureSource): Promise<void> {
     const ed = editor;
-    if (!ed) return;
+    if (!ed || mode === 'grid') return;
     await ed.idle();
     if (editor !== ed) return;
     await insertSrc(ed, ed.caret?.pos ?? DOC_START, src);
@@ -391,13 +416,14 @@
   function ondragover(e: DragEvent) {
     if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = editor ? 'copy' : 'none';
+    e.dataTransfer.dropEffect = editor && mode !== 'grid' ? 'copy' : 'none';
   }
 
   function ondrop(e: DragEvent) {
     const files = [...(e.dataTransfer?.files ?? [])];
     if (!files.some((f) => isPictureCandidate(f.name, f.type))) return;
     e.preventDefault();
+    if (mode === 'grid') return;
     const g = pictureGate(tab);
     if ('notice' in g) return void onnotice?.(g.notice);
     void dropAt(e.clientX, e.clientY, files);
@@ -569,21 +595,42 @@
     const a = anchor ?? { x: vw / 2, y: vh / 2 };
     const oldTop = scroller.scrollTop;
     const oldLeft = scroller.scrollLeft;
-    // 세로: 앵커가 놓인 쪽 안의 비율을 지킨다(쪽 사이 틈과 위아래 여백은 확대와 무관한 상수라서 단순 비례로는 어긋난다).
-    const docY = oldTop + a.y;
-    const slots = layout.slots;
-    let k = 0;
-    for (let i = 0; i < slots.length; i++) {
-      if (slots[i].top <= docY) k = i;
-      else break;
+    // 이 확대에서의 보기 방식. 확대를 직접 정했으니 창에 맞춤을 벗어난 것으로 본다.
+    const oldMode = mode;
+    const newMode = nextMode(oldMode, fitRatio(pages, to, vw));
+    const newLayout = layoutPages(pages, to, vw, newMode);
+    let newTop: number;
+    let newLeft: number;
+    if (oldMode === 'single' && newMode === 'single') {
+      // 한 쪽 보기 안의 확대(기존 계산 그대로).
+      // 세로: 앵커가 놓인 쪽 안의 비율을 지킨다(쪽 사이 틈과 위아래 여백은 확대와 무관한 상수라서 단순 비례로는 어긋난다).
+      const docY = oldTop + a.y;
+      const slots = layout.slots;
+      let k = 0;
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i].top <= docY) k = i;
+        else break;
+      }
+      const frac = slots[k].height > 0 ? (docY - slots[k].top) / slots[k].height : 0;
+      const next2 = newLayout.slots[k];
+      newTop = Math.max(0, next2.top + frac * next2.height - a.y);
+      // 가로: 쪽은 가운데 정렬이라 문서 가운데로부터의 거리가 확대에 비례한다.
+      const midX = oldLeft + a.x - (layout.totalWidth / 2);
+      newLeft = Math.max(0, newLayout.totalWidth / 2 + (midX * to) / from - a.x);
+    } else {
+      // 보기 방식이 바뀌거나 두 쪽·모두 보기 안의 확대: 앵커 아래의 쪽 점이 제자리에 남게 한다.
+      const at = toPage(places, oldLeft + a.x, oldTop + a.y);
+      const slot = at ? newLayout.slots.find((s) => s.index === at.page) : undefined;
+      if (at && slot) {
+        newTop = Math.max(0, slot.top + at.y * to - a.y);
+        newLeft = Math.max(0, slot.left + at.x * to - a.x);
+      } else {
+        newTop = 0;
+        newLeft = 0;
+      }
     }
-    const ratio = slots[k].height > 0 ? (docY - slots[k].top) / slots[k].height : 0;
-    const next2 = layoutPages(pages, to, vw).slots[k];
-    const newTop = Math.max(0, next2.top + ratio * next2.height - a.y);
-    // 가로: 쪽은 가운데 정렬이라 문서 가운데로부터의 거리가 확대에 비례한다.
-    const midX = oldLeft + a.x - (layout.totalWidth / 2);
-    const newTotalW = layoutPages(pages, to, vw).totalWidth;
-    const newLeft = Math.max(0, newTotalW / 2 + (midX * to) / from - a.x);
+    if (oldMode === 'single') lastSingleZoom = from;
+    mode = newMode;
     userZoom = to;
     await tick();
     if (!scroller) return;
@@ -599,9 +646,65 @@
     if (pages.length === 0 || vw <= 0) return;
     await setZoom(defaultZoom(pages[0], vw));
     userZoom = null; // 다시 창에 맞춤(창 크기가 바뀌면 따라간다)
+    mode = 'single';
     emit();
   }
   export function focus(): void { scroller?.focus({ preventScroll: true }); }
+
+  // ---- 모두 보기 ----
+  /** `index`쪽이 화면 가운데에 오게 스크롤한다(쪽이 화면보다 크면 위쪽을 맞춘다). 배치는 `lay`(새 확대·방식의 것)를 쓴다. */
+  async function centerPage(lay: ReturnType<typeof layoutPages>, index: number): Promise<void> {
+    await tick();
+    const slot = lay.slots.find((s) => s.index === index);
+    if (!scroller || !slot) return;
+    const top = slot.height >= vh - 48 ? slot.top - 24 : slot.top + slot.height / 2 - vh / 2;
+    scroller.scrollTop = Math.max(0, top);
+    scroller.scrollLeft = Math.max(0, slot.left + slot.width / 2 - vw / 2);
+    scrollTop = scroller.scrollTop;
+    scrollLeft = scroller.scrollLeft;
+    emit();
+  }
+
+  /** 모두 보기로 간다(`/쪽`·큰 쪽 번호). 보던 쪽이 격자에서 화면 가운데에 온다. 이미 모두 보기면 아무 일도 없다. */
+  export async function showAll(): Promise<void> {
+    if (pages.length === 0 || vw <= 0 || mode === 'grid') return;
+    const here = curIndex;
+    lastSingleZoom = mode === 'single' ? zoom : (lastSingleZoom ?? zoom);
+    const to = clampZoom(zoomForRatio(pages, vw, GRID_FIT_RATIO));
+    mode = 'grid';
+    userZoom = to;
+    await centerPage(layoutPages(pages, to, vw, 'grid'), here);
+  }
+
+  /** 모두 보기에서 쪽을 눌렀다: 그 쪽을 한 쪽 보기로 화면 가운데에 놓는다. 확대는 모두 보기에 들어오기 전 값(없거나 너무 작으면 창에 맞춘 값). */
+  async function leaveGrid(index: number): Promise<void> {
+    if (pages.length === 0 || vw <= 0) return;
+    // 한 쪽 보기가 유지되려면 쪽 너비가 창의 TO_SINGLE 넘게 차지해야 한다. 모자라면 창에 맞춘 확대로 간다.
+    const fit = defaultZoom(pages[0], vw);
+    const keep = lastSingleZoom !== null && fitRatio(pages, lastSingleZoom, vw) > TO_SINGLE;
+    const to = keep ? clampZoom(lastSingleZoom as number) : fit;
+    mode = 'single';
+    userZoom = keep ? to : null;
+    await centerPage(layoutPages(pages, to, vw, 'single'), index);
+  }
+
+  /** 모두 보기에서 누른 곳의 쪽. 쪽 밖(틈·여백)이면 null. */
+  function pageAt(e: MouseEvent): number | null {
+    if (!scroller) return null;
+    const r = scroller.getBoundingClientRect();
+    const x = e.clientX - r.left + scroller.scrollLeft;
+    const y = e.clientY - r.top + scroller.scrollTop;
+    for (const p of places) {
+      if (x >= p.left && x <= p.left + (p.width ?? 0) && y >= p.top && y <= p.top + (p.height ?? 0)) return p.page;
+    }
+    return null;
+  }
+
+  function onclick(e: MouseEvent) {
+    if (mode !== 'grid' || e.button !== 0) return;
+    const hit = pageAt(e);
+    if (hit !== null) void leaveGrid(hit);
+  }
 
   // Ctrl(맥은 Meta)+휠. 트랙패드 핀치도 ctrlKey가 붙은 wheel로 온다(WebKitGTK는 T16에서 확인).
   $effect(() => {
@@ -637,6 +740,8 @@
       return;
     }
     if (e.altKey) return;
+    // 모두 보기에서는 글쇠 입력을 받지 않는다. Enter만 지금 쪽으로 돌아가는 길로 쓴다(마우스 없이도 돌아올 수 있게).
+    if (mode === 'grid' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void leaveGrid(curIndex); return; }
     if (e.key === 'PageDown') { e.preventDefault(); scrollByPage(1); }
     else if (e.key === 'PageUp') { e.preventDefault(); scrollByPage(-1); }
   }
@@ -656,11 +761,13 @@
   bind:clientHeight={vh}
   {onscroll}
   {onkeydown}
+  {onclick}
   {ondragover}
   {ondrop}
   tabindex="0"
   role="document"
   aria-label="문서 쪽 보기"
+  data-view-mode={mode}
 >
   <div class="canvas" style:width="{layout.totalWidth}px" style:height="{layout.totalHeight}px">
     {#if stackPlace && stackPlace.width && stackPlace.height}
@@ -692,10 +799,10 @@
     {#if find}
       <FindOverlay {places} session={find} />
     {/if}
-    {#if markDiff}
+    {#if markDiff && mode !== 'grid'}
       <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} />
     {/if}
-    {#if editor}
+    {#if editor && mode !== 'grid'}
       <Overlay
         {places}
         caret={editor.overlayCaret}

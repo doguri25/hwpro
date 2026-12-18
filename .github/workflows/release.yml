@@ -1,0 +1,233 @@
+name: 묶음 만들기(서명)
+
+# 사람이 손으로 돌리는 묶음 길. 결과는 실행 화면 아래쪽 Artifacts까지만 올린다(Release·태그·공개 배포 없음).
+# - 맥: 저장소 Secrets에 인증서가 있으면 Developer ID로 서명하고(공증 값까지 있으면 공증도), 없으면 임시 서명(ad-hoc)으로 끝까지 통과한다.
+# - 우분투: deb에 SHA256SUMS를 붙이고, GPG 비밀 키가 있으면 SHA256SUMS.asc(분리 서명)도 붙인다.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: 우분투 ${{ matrix.ubuntu }} deb
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 리눅스 시스템 꾸러미
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.ubuntu }}
+
+      - name: 화면 꾸러미 설치
+        run: pnpm -C ui install --frozen-lockfile
+
+      - name: 앱 묶음 만들기(deb)
+        run: pnpm tauri build --bundles deb
+
+      # 비밀 값은 환경 변수로만 넘긴다(명령 인자·출력 없음). 키가 없으면 SHA256SUMS만 만든다.
+      - name: SHA256SUMS 만들기, GPG 키가 있으면 서명
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: scripts/sign-deb.sh target/release/bundle/deb
+
+      - name: 실행 요약 적기
+        run: |
+          cd target/release/bundle/deb
+          {
+            echo "### 우분투 ${{ matrix.ubuntu }} deb (${GITHUB_SHA::7})"
+            if [ -f SHA256SUMS.asc ]; then
+              echo "GPG 분리 서명(SHA256SUMS.asc)이 붙었습니다. 확인: \`gpg --verify SHA256SUMS.asc SHA256SUMS\`"
+            else
+              echo "GPG 키가 없어 서명하지 않았습니다. SHA256SUMS만 붙었습니다."
+            fi
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitgeul-release-ubuntu-${{ matrix.ubuntu }}
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/deb/SHA256SUMS
+            target/release/bundle/deb/SHA256SUMS.asc
+          if-no-files-found: error
+          retention-days: 30
+
+  mac:
+    name: 맥 dmg(겸용)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-universal
+
+      - name: 화면 꾸러미 설치
+        run: pnpm -C ui install --frozen-lockfile
+
+      # 서명·공증 값이 있는지 셸에서 판정한다(비밀 값은 if:에 바로 못 쓴다). 값은 echo하지 않고 환경 변수·파일로만 다룬다.
+      - name: 서명 준비
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +x
+          mode=adhoc
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            mode=signed
+            if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+              mode=notarized
+              key_path="$RUNNER_TEMP/bitgeul-notary-key.p8"
+              (umask 077; printf '%s' "$APPLE_API_KEY_P8" > "$key_path")
+              echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+            elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              mode=notarized
+            fi
+          fi
+          echo "SIGN_MODE=$mode" >> "$GITHUB_ENV"
+
+      # 서명 이름(APPLE_SIGNING_IDENTITY)은 넣지 않아도 된다: 비어 있으면 Tauri가 인증서에서 찾는다.
+      # 인증서가 있을 때만 APPLE_* 값을 넘기고, 없으면 임시 서명(-)만 쓴다. 공증 값이 없으면 공증 변수는 비워 둔다.
+      - name: 앱 묶음 만들기(dmg, 애플 실리콘·인텔 겸용)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NOTARY_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NOTARY_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +x
+          # 판정이 서명 준비 단계와 같도록 SIGN_MODE만 따른다
+          unset APPLE_API_ISSUER APPLE_API_KEY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          case "$SIGN_MODE" in
+            adhoc)
+              unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_PATH
+              export APPLE_SIGNING_IDENTITY="-"
+              ;;
+            signed)
+              unset APPLE_API_KEY_PATH
+              if [ -n "$SECRET_SIGNING_IDENTITY" ]; then export APPLE_SIGNING_IDENTITY="$SECRET_SIGNING_IDENTITY"; else unset APPLE_SIGNING_IDENTITY; fi
+              ;;
+            notarized)
+              if [ -n "$SECRET_SIGNING_IDENTITY" ]; then export APPLE_SIGNING_IDENTITY="$SECRET_SIGNING_IDENTITY"; else unset APPLE_SIGNING_IDENTITY; fi
+              if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+                export APPLE_API_ISSUER="$NOTARY_API_ISSUER" APPLE_API_KEY="$NOTARY_API_KEY"
+              else
+                export APPLE_ID="$NOTARY_APPLE_ID" APPLE_PASSWORD="$NOTARY_APPLE_PASSWORD" APPLE_TEAM_ID="$NOTARY_TEAM_ID"
+              fi
+              ;;
+            *)
+              echo "::error::알 수 없는 서명 방식입니다."
+              exit 1
+              ;;
+          esac
+          pnpm tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: 서명 확인과 실행 요약
+        run: |
+          set +x
+          base=target/universal-apple-darwin/release/bundle
+          app=$(ls -d "$base"/macos/*.app | head -n 1)
+          dmg=$(ls "$base"/dmg/*.dmg | head -n 1)
+          {
+            echo "### 맥 dmg (${GITHUB_SHA::7})"
+            case "$SIGN_MODE" in
+              adhoc) echo "**임시 서명판 — 처음 열 때 '그래도 열기'가 필요합니다.**" ;;
+              signed) echo "**서명했지만 공증하지 않음** — Developer ID로 서명했습니다. 공증 값이 없어 처음 열 때 경고가 뜰 수 있습니다." ;;
+              notarized) echo "**Developer ID 서명 + 공증판**" ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # 실패하면 이 단계(잡)가 실패한다. 공증 딱지는 Tauri가 앱(.app)에 붙이므로 stapler는 앱을 본다.
+          codesign --verify --deep --strict --verbose=2 "$app" 2> "$RUNNER_TEMP/codesign.txt"
+          {
+            echo "- codesign --verify --deep --strict: 통과"
+            echo '```'
+            cat "$RUNNER_TEMP/codesign.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$SIGN_MODE" = notarized ]; then
+            spctl -a -vv "$app" 2> "$RUNNER_TEMP/spctl.txt"
+            xcrun stapler validate "$app" > "$RUNNER_TEMP/stapler.txt" 2>&1
+            {
+              echo "- spctl -a -vv: 통과"
+              echo '```'
+              cat "$RUNNER_TEMP/spctl.txt"
+              echo '```'
+              echo "- xcrun stapler validate: 통과"
+              echo '```'
+              cat "$RUNNER_TEMP/stapler.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          {
+            echo "SHA256:"
+            echo '```'
+            (cd "$(dirname "$dmg")" && shasum -a 256 -- "$(basename "$dmg")")
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitgeul-release-macos
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 공증 키 파일 지우기
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/bitgeul-notary-key.p8"
