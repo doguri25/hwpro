@@ -55,7 +55,7 @@ pub async fn open_dialog(
         let picked = app
             .dialog()
             .file()
-            .add_filter("한글 문서", &["hwp", "hwpx"])
+            .add_filter("문서", &["hwp", "hwpx", "md", "markdown", "odt"])
             .blocking_pick_files();
         let paths: Vec<PathBuf> = picked
             .unwrap_or_default()
@@ -66,6 +66,17 @@ pub async fn open_dialog(
     })
     .await
     .map_err(|_| CmdError::new(ErrorCode::EngineGone))
+}
+
+/// 저장 대화 상자의 확장자 필터. 지금 이름의 확장자가 마크다운·ODT면 그 형식만 보이게 한다
+/// (맥은 필터에 없는 확장자를 붙여 `.md`가 `.hwp`로 바뀔 수 있다). 그 밖에는 한글 문서 둘.
+fn save_filter(name: &str) -> (&'static str, &'static [&'static str]) {
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("md" | "markdown") => ("마크다운 문서", &["md", "markdown"]),
+        Some("odt") => ("ODT 문서", &["odt"]),
+        _ => ("한글 문서", &["hwp", "hwpx"]),
+    }
 }
 
 /// 다른 곳에 저장 대화 상자(`save_as_dialog { docId }`). 지금 이름을 채우고, 임시 폴더가 아니면 지금 폴더에서 시작한다.
@@ -80,7 +91,8 @@ pub async fn save_as_dialog(
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
-        let mut dialog = app.dialog().file().add_filter("한글 문서", &["hwp", "hwpx"]).set_file_name(name);
+        let (label, exts) = save_filter(&name);
+        let mut dialog = app.dialog().file().add_filter(label, exts).set_file_name(name);
         if let Some(dir) = dir {
             dialog = dialog.set_directory(dir);
         }
@@ -111,6 +123,15 @@ mod tests {
             Path::new("/home/u"),
         );
         assert_eq!(got, vec![PathBuf::from("/home/u/a.hwp"), PathBuf::from("/abs/b.hwpx")]);
+    }
+
+    #[test]
+    fn save_filter_follows_the_name_extension() {
+        assert_eq!(save_filter("메모.md").1, &["md", "markdown"]);
+        assert_eq!(save_filter("메모.MARKDOWN").1, &["md", "markdown"]);
+        assert_eq!(save_filter("a.odt").1, &["odt"]);
+        assert_eq!(save_filter("a.hwpx").1, &["hwp", "hwpx"]);
+        assert_eq!(save_filter("새 문서 1").1, &["hwp", "hwpx"]);
     }
 
     #[test]

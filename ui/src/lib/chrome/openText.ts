@@ -32,3 +32,6 @@ export function pillStatus(s: DocStatus): string {
 export function openingStageText(stage: OpenStage): string {
   return stage === 'queued' ? '차례를 기다리는 중' : stage === 'reading' ? '파일을 읽는 중' : '쪽을 나누는 중';
 }
+
+/** 열 수 있는 형식 안내(환영 화면의 놓는 자리 아래 줄). hwp·hwpx는 받은 모습 그대로, 마크다운·ODT는 글을 고칠 수 있다. */
+export const OPENABLE_TEXT = 'hwp, hwpx를 받은 모습 그대로 엽니다. 마크다운(md)·ODT도 열 수 있습니다';

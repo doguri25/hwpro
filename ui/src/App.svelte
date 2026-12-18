@@ -39,6 +39,8 @@
   import { detectMode, type CommandScope } from './lib/chrome/inputMode';
   import type { CommandItem } from './lib/chrome/commandList';
   import { formatKey, type FormatAction } from './lib/format/shortcuts';
+  import { docCaps } from './lib/format/docCaps';
+  import { mdRejectText } from './lib/markdown/mdText';
   import { FormatSession } from './lib/format/formatSession.svelte';
   import { actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatSel } from './lib/format/formatCmds';
   import { FORMAT_TEXT } from './lib/format/formatText';
@@ -132,7 +134,7 @@
   let fmt = $state.raw<FormatSession | null>(null);
   $effect(() => {
     const t = tab;
-    if (!t || t.status.state !== 'ready' || !t.pages) return void (fmt = null);
+    if (!t || t.status.state !== 'ready' || !t.pages || !docCaps(t.format).format) return void (fmt = null);
     const pages = t.pages;
     untrack(() => {
       let had = formats.get(t.docId);
@@ -208,7 +210,7 @@
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows(), ...docCommandItems({ mac: isMac }), ...historyCommandItems());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []));
     return rows;
   });
 
@@ -234,6 +236,8 @@
             ? saveText
             : undefined;
       const lines = cardLines(t.status, t.newDoc);
+      // 지난 모습을 남기지 않는 형식은 받은 원본이 보관돼 있어도 되돌리기를 보이지 않는다.
+      if (!docCaps(t.format).history) lines.canRevert = false;
       return {
         id: t.docId,
         name: t.name,
@@ -387,7 +391,9 @@
   }
 
   async function onEditRejected(docId: string, e: BackendError) {
-    say(e.message, 5000);
+    // 마크다운 문서의 거절은 그 형식의 말로(표·코드는 보기만, 모양은 적을 수 없음).
+    const fmtOf = store.tabs.find((t) => t.docId === docId)?.format;
+    say((fmtOf === 'md' ? mdRejectText(e.code) : null) ?? e.message, 5000);
     // 첫 고침에서 보기만으로 바뀌었을 수 있다(NOT_EDITABLE): 탭 상태를 다시 물어 알약·편집 세션이 따르게 한다.
     await store.editRejected(docId, e.code);
     // 보기만으로 바뀌었으면 그 이유를 알린다("아직 고칠 수 없습니다"보다 까닭이 드러나게).
@@ -525,6 +531,7 @@
     if (parseCommand(text).kind === 'history') {
       if (!t) return;
       t.view.bar = '';
+      if (!docCaps(t.format).history) return void say(docCaps(t.format).historyNote, 5000);
       await openFan(t.docId);
       return;
     }
@@ -629,6 +636,12 @@
       onbar();
       return null;
     }
+    // 모양을 적을 수 없는 형식(마크다운·ODT): 문서에 보내지 않고 알림 한 줄만.
+    const caps = docCaps(t.format);
+    if (!caps.format) {
+      say(caps.note, 5000);
+      return null;
+    }
     const ed = editorNow();
     const f = fmt;
     return ed && f && f.docId === t.docId ? { ed, f, docId: t.docId } : null;
@@ -697,7 +710,10 @@
   async function runAction(a: FormatAction, composing: boolean) {
     const t = tab;
     if (!t) return;
-    if (a.t === 'tool') return void docView?.focusCharTool();
+    if (a.t === 'tool') {
+      const caps = docCaps(t.format);
+      return void (caps.format ? docView?.focusCharTool() : say(caps.note, 5000));
+    }
     if (a.t === 'bar') {
       t.view.bar = a.text;
       await tick();

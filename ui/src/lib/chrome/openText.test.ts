@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { eulReul, failedTitle, openingStageText, pillStatus } from './openText';
+import { eulReul, failedTitle, OPENABLE_TEXT, openingStageText, pillStatus } from './openText';
 
 describe('eulReul: 받침을 보고 을/를', () => {
   test('한글: 받침 있으면 을, 없으면 를', () => {
@@ -68,5 +68,13 @@ describe('openingStageText', () => {
     expect(openingStageText('queued')).toBe('차례를 기다리는 중');
     expect(openingStageText('reading')).toBe('파일을 읽는 중');
     expect(openingStageText('layout')).toBe('쪽을 나누는 중');
+  });
+});
+
+describe('열 수 있는 형식 안내', () => {
+  test('마크다운과 ODT를 함께 적는다', () => {
+    expect(OPENABLE_TEXT).toContain('hwpx');
+    expect(OPENABLE_TEXT).toContain('마크다운');
+    expect(OPENABLE_TEXT).toContain('ODT');
   });
 });
