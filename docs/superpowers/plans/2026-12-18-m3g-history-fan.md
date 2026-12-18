@@ -861,7 +861,7 @@ it('restoreTo 실패(RESTORE_BLOCKED)는 던지고 부채는 열린 채', async 
 ## Task 11: 부채 화면
 
 **Files:**
-- 새로: `ui/src/lib/history/FanStack.svelte`(닫힌 부채: 겹친 종이와 끌기·누르기 손잡이), `ui/src/lib/history/HistoryFan.svelte`(펼친 부채), `ui/src/lib/history/ChangeMarks.svelte`(바깥 여백 빛 띠), 각 시험(`*.svelte.test.ts`)
+- 새로: `ui/src/lib/history/FanStack.svelte`(닫힌 부채: 겹친 종이와 끌기·누르기 손잡이), `ui/src/lib/history/HistoryFanView.svelte`(펼친 부채. 계획 때 이름은 `HistoryFan.svelte`였으나 `historyFan.svelte.ts`와 대소문자만 달라 바꿨다), `ui/src/lib/history/ChangeMarks.svelte`(바깥 여백 빛 띠), 각 시험(`*.svelte.test.ts`)
 - 고침: `ui/src/lib/view/DocView.svelte`(지금 쪽 뒤에 `FanStack`, 쪽 층 위에 `ChangeMarks`, 새 props `historyCount`·`fan`·`onfanopen`)
 
 **Interfaces:**
@@ -982,3 +982,48 @@ it('글과 단추 하나, 단추를 누르면 onaction 뒤 사라진다, role=st
 - **시안과 견줄 것**: Penpot '펼친 기록 부채'(테마별 한 장)와 T13이 찍은 두 테마 화면을 견준다 — 부채꼴 각도·장수, 종이 채움·테두리(`fan*`), 시각 글 자리, 출처 점 색, 고른 종이 아래 단추 자리, 빛 띠. 다르면 T11 값만 고친다.
 - 한컴 꾸러미를 사람이 한컴에서 연다(경고 없이 열리는지).
 - 맥에서 10MB 문서 첫 기록 시간(묶음·줄 `F_FULLFSYNC` 두 번)을 한 번 잰다(T3 측정은 리눅스).
+
+---
+
+## 조율자가 검토하며 정한 것 (2026-12-18)
+
+- 펼친 부채 컴포넌트 파일 이름은 `HistoryFanView.svelte`다. 본문 T11·T12에서 "`HistoryFan` 컴포넌트"라고 한 것은 모두 이 파일을 가리킨다(상태 클래스 `HistoryFan`은 `historyFan.svelte.ts` 그대로).
+- 펼친 부채는 창 전체를 덮는 층 위, 오른쪽 받침판(`--glass-bar`)에 그린다. 받침판이 지금 종이의 오른쪽 일부를 덮는 것을 받아들였다(밝은 배경에서 시각 글이 읽히지 않아서). 바뀐 곳 빛 띠는 왼쪽 여백이라 가려지지 않는다.
+- 가짜 백엔드의 `docRevertOriginal`에는 `RESTORE_BLOCKED`가 없다(기존 시험이 `problem` 상태에서 되돌리기 성공을 기대한다). 실제 핵심부(T7)의 동작이 정해진 뒤 T13이 가짜를 맞춘다.
+- e2e에서 쪽 그림을 한 번만 읽는 자리(`edit.spec.ts`, `picture.spec.ts`)는 T13이 `paperText`·`paperHas`로 바꾼다.
+- 개발 서버는 직접 만든 작은 HTTP 서버(`crates/bitgeul-devserver/src/http.rs`)로 바뀌었다. T8은 그 위에서 `handle`에 명령을 더한다.
+
+## T2가 정한 것 (기록 저장소)
+
+- `history::chunk`·`history::store`와 그 안의 타입·함수, `history::doc_guard`, `fsio::append_line`은 `pub`이다(계획은 `pub(crate)`. 통합 시험이 써야 하고, 쓰는 곳이 생기기 전에는 dead_code가 된다).
+- 더한 것: `history::try_doc_guard(id) -> Option<HistoryGuard>`, `store::MAX_JSONL_BYTES`(64MiB. 넘으면 `lines()`는 빈 열, `append`·`collect_packs`는 오류를 내고 아무것도 지우지 않는다).
+- **저장소 함수는 스스로 잠그지 않는다.** 부르는 쪽이 `history::doc_guard(&id)`를 쥔 채 `append`·`rewrite`·`collect_packs`·`read`·`lines`·`count`를 부른다. 끝 잠금이므로 세션 잠금 1~4와 `ARCHIVE_LOCK`을 놓은 뒤 잡는다.
+- `append(id, bytes, &sha, at_ms, &sources)`: 원본 줄을 먼저 쓴다. 마지막 모습 줄(없으면 `original`)과 해시가 같으면 `Appended::Same`. 원본 줄이 없는데 다른 줄이 이미 있으면 jsonl 전체를 원자적으로 고쳐 써 원본 줄을 맨 앞에 끼운다. 출처는 정렬하고 중복을 없앤다.
+- 오류: 번호 잘못 `BadArgs`, jsonl 한도 초과·읽기 실패 `HistoryUnreadable`, 쓰기 실패·번호 넘침 `WriteFailed`. `read(id, 0)`은 `original`이 없으면 `BadArgs`.
+- 다음 번호는 파일의 가장 큰 `n` + 1이다(묶음만 줄 포함). 솎아 내기는 가장 최근 줄을 늘 남긴다.
+- `rewrite(id, keep)`는 `keep`을 그대로 쓴다(원본 줄을 남기려면 `keep`에 넣는다). `collect_packs`는 쓰이지 않는 묶음만 줄도 빼고, 이름이 정확히 `<n>.pack`(n ≥ 1)인 보통 파일만 지운다.
+- `fsio::append_line`: 줄 끝에 `\n`이 없으면 붙이고, 파일 끝이 `\n`이 아니면 앞에 `\n`을 먼저 넣는다. `write_all` 한 번 뒤 fsync.
+
+## T9가 정한 것 (가짜 백엔드)
+
+- 시험 훅: `failNextHistory()`, `markUnreadable(docId, version)`, `setHistoryClock(ms)`, `slowThumbs(ms)`.
+- 모습은 `docFlush`가 고친 것을 `saved`로 바꿀 때만 생긴다. 첫 저장에서 받은 원본(0번)이 먼저 생긴다(열기 직후 `historyCount` 0, 첫 저장 뒤 2). 마지막 모습과 글이 같으면 남기지 않는다.
+- `historyRestore` 검사 차례: 없는 모습 `BAD_ARGS` → `HISTORY_UNREADABLE` → 보기 전용 `NOT_EDITABLE` → 저장 상태 `needsLocation`·`problem`이면 `RESTORE_BLOCKED`.
+- 견주기 띠 좌표(`y = 40 + 24*(i%20)`)는 가짜 `rectOf` 좌표와 다르다. 시험은 좌표 값에 기대지 않는다.
+
+## T10이 정한 것 (부채 상태)
+
+- `HistoryFan`에 더한 칸: `docId`, `loading`, `focus`, `empty`, `focusIndex`, `window`, `visible`(기본 7), `thumbPage`, `thumbsBusy`, 메서드 `restoreTo(version)`. 생성자 opts `now?: () => number`.
+- `DocsStore` 생성자 opts `onFanNotice?: (docId, FanNotice) => void`(없으면 글만 `onNotice`로). 돌아가기 알림은 `HistoryFan`이 `{kind:'restored', text, undo:true}`로 낸다.
+- `DocsStore.activeId`는 getter/setter다(탭이 바뀌는 모든 길에서 앞 탭 부채를 접으려고).
+- `fanOpacity(i)`는 불투명도가 아니라 테마 변수 번호(`min(i, 2)`)를 준다. `visibleCount`는 `floor(너비/160)`을 5~9 안에 둔다.
+- 축소 그림은 한 번에 하나씩. 지금 쪽이 그 모습 쪽 수를 넘으면 `PAGE_OUT_OF_RANGE` 뒤 0쪽으로 쪽 수를 알아내 마지막 쪽을 다시 묻는다.
+
+## T11이 정한 것 (부채 화면)
+
+- `sheetPose`: 각도 10°→22°, `dx = FAN_STEP_X(0.56)·i`, `dy = 0.035·i`. `fanGeometry(w, h, count, aspect)`를 `HistoryFanView.svelte`의 module script가 내보낸다.
+- 종이 틀의 비는 초점에 가장 가까운 축소 그림의 viewBox에서 읽는다(`svgAspect`, 0.4~2.5로 자름. 오기 전에는 A4 세로). 한 부채 안의 틀은 모두 같은 비다.
+- 고른 종이·초점 종이의 틀은 뒤가 비치지 않는다(`--glass-solid` 위에 채움).
+- `HistoryFanView`가 내보내는 메서드: `handleKey(e): boolean`, `focusSheet()`. 닫은 뒤 초점은 부른 쪽이 돌린다. 창 크기로 `fan.visible`을 스스로 정한다.
+- 빈 목록일 때 `닫기` 단추 하나를 둔다. Tab 돌기는 컴포넌트 안에서 직접 한다(돌아가기 → 닫기 → 종이).
+- `DocView`의 빛 띠는 `max(editor.revision, tab.status.revision)`이 견준 때의 수정 번호와 같을 때만 그린다.
