@@ -1,0 +1,26 @@
+{
+  "docId": "d1",
+  "entries": [
+    {
+      "version": 3,
+      "atMs": 1765843200000,
+      "size": 123456,
+      "sources": [
+        "typed",
+        "replace"
+      ],
+      "original": false,
+      "readable": true,
+      "current": true
+    },
+    {
+      "version": 0,
+      "atMs": 1765000000000,
+      "size": 98304,
+      "sources": [],
+      "original": true,
+      "readable": true,
+      "current": false
+    }
+  ]
+}

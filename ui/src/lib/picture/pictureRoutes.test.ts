@@ -18,7 +18,7 @@ function png(w: number, h: number, salt = 0): Uint8Array {
 }
 
 const ready = (editable: boolean, reason: NotEditableReason | null = null): DocStatus => ({
-  state: 'ready', pageCount: 1, revision: 0, editable: { editable, reason }, save: { state: 'saved' }, originalKept: false,
+  state: 'ready', pageCount: 1, revision: 0, editable: { editable, reason }, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
 });
 
 function view() {

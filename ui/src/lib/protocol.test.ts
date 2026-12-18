@@ -21,6 +21,10 @@ import {
   isErrorCodeContract,
   isFileReport,
   isFormatState,
+  isHistoryDiff,
+  isHistoryList,
+  isHistoryRestored,
+  isHistorySvg,
   isMoved,
   isPageSvg,
   isPagesInfo,
@@ -64,6 +68,10 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['moved', (v) => Array.isArray(v) && v.length > 0 && v.every(isMoved)],
   ['save_states', (v) => Array.isArray(v) && v.length === 5 && v.every(isSaveState)],
   ['file_report', isFileReport],
+  ['history_list', isHistoryList],
+  ['history_svg', isHistorySvg],
+  ['history_diff', isHistoryDiff],
+  ['history_restored', isHistoryRestored],
 ];
 
 const READY = {
@@ -73,6 +81,8 @@ const READY = {
   editable: { editable: false, reason: null },
   save: { state: 'saved' },
   originalKept: false,
+  historyCount: 0,
+  historyFailed: false,
 } as const;
 
 describe('계약 JSON', () => {
@@ -227,6 +237,7 @@ describe('M2 편집·저장 타입', () => {
           editable: { editable: false, reason: 'HWPX_NOT_READY' },
           save: { state: 'needsLocation', reason: 'TEMP_FOLDER' },
           originalKept: true,
+          historyCount: 2,
         },
       }),
     ).toBe(true);
@@ -478,7 +489,7 @@ describe('모양 계약', () => {
   });
 
   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
-    expect(ERROR_CODES).toHaveLength(38);
+    expect(ERROR_CODES).toHaveLength(40); // 뒤 둘은 M3g 기록 코드
     expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
@@ -525,8 +536,8 @@ describe('표 계약', () => {
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
     expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
     const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
-    expect(codes).toHaveLength(38);
-    expect(codes.slice(-6)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
+    expect(codes).toHaveLength(40);
+    expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 
   test('표 명령 가드는 열한 변형을 받고 모양이 다르면 거절한다', () => {
@@ -586,5 +597,94 @@ describe('표 계약', () => {
     }
     expect(sent[0].url.endsWith('/cmd/doc_tables')).toBe(true);
     expect(sent[0].body).toEqual({ docId: 'd1', pages: [0, 1] });
+  });
+});
+
+describe('M3g 지난 모습 규약', () => {
+  const find = (n: string) => files[Object.keys(files).find((p) => p.endsWith(`/${n}`)) as string] as any;
+  const base = { docId: 'd1', name: 'a.hwp', format: 'hwp', existing: false, newDoc: null };
+  const withReady = (over: Record<string, unknown>) => ({ ...base, status: { ...READY, ...over } });
+
+  test('ready 상태는 historyCount·historyFailed를 꼭 가진다', () => {
+    expect(isDocSummary(withReady({ historyCount: 2, historyFailed: false }))).toBe(true);
+    expect(isDocSummary(withReady({ historyCount: 2, historyFailed: undefined }))).toBe(false);
+    const { historyFailed: _f, ...noFailed } = READY;
+    expect(isDocSummary({ ...base, status: noFailed })).toBe(false);
+    expect(isDocSummary(withReady({ historyCount: '2', historyFailed: false }))).toBe(false);
+    expect(isDocSummary(withReady({ historyCount: -1, historyFailed: false }))).toBe(false);
+    expect(isDocSummary(withReady({ historyCount: 1, historyFailed: 'no' }))).toBe(false);
+  });
+
+  test('오류 코드 끝에 기록 코드 둘이 이 차례로 있다', () => {
+    expect(ERROR_CODES.slice(38)).toEqual(['HISTORY_UNREADABLE', 'RESTORE_BLOCKED']);
+    expect(isCmdError({ code: 'RESTORE_BLOCKED', message: 'x' })).toBe(true);
+    const codes = (find('error_codes.json') as { code: string; message: string }[]).slice(38);
+    expect(codes).toEqual([
+      { code: 'HISTORY_UNREADABLE', message: '이 모습은 읽을 수 없습니다.' },
+      { code: 'RESTORE_BLOCKED', message: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.' },
+    ]);
+  });
+
+  test('isHistoryList는 모르는 출처를 거른다', () => {
+    const list = find('history_list.json');
+    expect(isHistoryList(list)).toBe(true);
+    expect(list.entries[0].sources).toEqual(['typed', 'replace']);
+    const bad = (sources: unknown) => ({ ...list, entries: [{ ...list.entries[0], sources }, list.entries[1]] });
+    expect(isHistoryList(bad(['typed', 'x']))).toBe(false);
+    expect(isHistoryList(bad(['typed', 'ai', 'check', 'restore', 'revert', 'replace']))).toBe(true);
+    expect(isHistoryList({ ...list, extra: 1 })).toBe(false);
+    expect(isHistoryList({ ...list, entries: [{ ...list.entries[0], readable: 1 }] })).toBe(false);
+    expect(isHistoryList({ ...list, entries: [{ ...list.entries[0], atMs: -1 }] })).toBe(false);
+  });
+
+  test('isHistorySvg·isHistoryDiff·isHistoryRestored는 모양이 다르면 거절한다', () => {
+    const svg = find('history_svg.json');
+    expect(isHistorySvg(svg)).toBe(true);
+    expect(isHistorySvg({ ...svg, pageCount: '2' })).toBe(false);
+    expect(isHistorySvg({ ...svg, extra: 1 })).toBe(false);
+    const diff = find('history_diff.json');
+    expect(isHistoryDiff(diff)).toBe(true);
+    expect(diff.marks[0].kind).toBe('changed');
+    expect(isHistoryDiff({ ...diff, marks: [{ ...diff.marks[0], kind: 'moved' }] })).toBe(false);
+    expect(isHistoryDiff({ ...diff, marks: [{ ...diff.marks[0], at: { section: 0 } }] })).toBe(false);
+    expect(isHistoryDiff({ ...diff, tooMany: 0 })).toBe(false);
+    const done = find('history_restored.json');
+    expect(isHistoryRestored(done)).toBe(true);
+    expect(isHistoryRestored({ ...done, before: -1 })).toBe(false);
+    expect(isHistoryRestored({ ...done, summary: { ...done.summary, status: { state: 'ready' } } })).toBe(false);
+  });
+
+  test('실제 백엔드는 history_* 다섯 명령으로 보낸다', async () => {
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => null };
+    });
+    try {
+      const b = createBackend();
+      await b.historyList('d1');
+      await b.historyPageSvg('d1', 3, 1);
+      await b.historyDiff('d1', 3);
+      await b.historyClose('d1');
+      await b.historyRestore('d1', 0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent.map((x) => x.url.split('/cmd/')[1])).toEqual([
+      'history_list', 'history_page_svg', 'history_diff', 'history_close', 'history_restore',
+    ]);
+    expect(sent.map((x) => x.body)).toEqual([
+      { docId: 'd1' },
+      { docId: 'd1', version: 3, page: 1 },
+      { docId: 'd1', version: 3 },
+      { docId: 'd1' },
+      { docId: 'd1', version: 0 },
+    ]);
+  });
+
+  test('가짜 백엔드는 기록 메서드를 아직 UNKNOWN_COMMAND로 답한다(T9가 채운다)', async () => {
+    const f = new FakeBackend();
+    await expect(f.historyList('d1')).rejects.toMatchObject({ code: 'UNKNOWN_COMMAND' });
+    await expect(f.historyClose('d1')).rejects.toMatchObject({ code: 'UNKNOWN_COMMAND' });
   });
 });

@@ -150,5 +150,13 @@
   {
     "code": "SIDE_EFFECT_LOCKED",
     "message": "고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다."
+  },
+  {
+    "code": "HISTORY_UNREADABLE",
+    "message": "이 모습은 읽을 수 없습니다."
+  },
+  {
+    "code": "RESTORE_BLOCKED",
+    "message": "저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요."
   }
 ]

@@ -20,6 +20,10 @@ import {
   type FindRects,
   type FindResult,
   type FormatState,
+  type HistoryDiff,
+  type HistoryList,
+  type HistoryRestored,
+  type HistorySvg,
   type Motion,
   type Moved,
   type DocTables,
@@ -159,6 +163,15 @@ export function createBackend(): AppBackend {
       call<Moved>('doc_move', { docId, pos, motion, preferredX }),
     docText: (docId: DocId, from: TextPos, to: TextPos) => call<string>('doc_text', { docId, from, to }),
     docRevertOriginal: (docId: DocId) => call<DocSummary>('doc_revert_original', { docId }),
+    // ---- M3g 지난 모습 ----
+    historyList: (docId: DocId) => call<HistoryList>('history_list', { docId }),
+    historyPageSvg: (docId: DocId, version: number, page: number) =>
+      call<HistorySvg>('history_page_svg', { docId, version, page }),
+    historyDiff: (docId: DocId, version: number) => call<HistoryDiff>('history_diff', { docId, version }),
+    historyClose: async (docId: DocId) => {
+      await call<null>('history_close', { docId });
+    },
+    historyRestore: (docId: DocId, version: number) => call<HistoryRestored>('history_restore', { docId, version }),
     docFind: (docId: DocId, query: string) => call<FindResult>('doc_find', { docId, query }),
     docFindRects: (docId: DocId, ranges: FindRange[]) =>
       call<FindRects>('doc_find_rects', { docId, ranges }),

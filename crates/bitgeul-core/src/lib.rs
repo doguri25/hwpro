@@ -8,6 +8,7 @@ pub mod config;
 pub mod engine;
 pub mod env;
 pub mod fsio;
+pub mod history;
 pub mod preserve;
 pub mod protocol;
 pub mod session;

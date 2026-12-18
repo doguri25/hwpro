@@ -26,6 +26,10 @@ import {
   SPACING_MIN,
 } from './protocol';
 import type {
+  HistoryDiff,
+  HistoryList,
+  HistoryRestored,
+  HistorySvg,
   AlterOp,
   AppInfo,
   Backend,
@@ -258,8 +262,12 @@ const MESSAGES = {
   TABLE_SIZE: '표는 1x1부터 200x20까지 만들 수 있습니다.',
   TABLE_TOO_NARROW: '칸이 너무 좁아져서 할 수 없습니다.',
   SIDE_EFFECT_LOCKED: '고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.',
+  HISTORY_UNREADABLE: '이 모습은 읽을 수 없습니다.',
+  RESTORE_BLOCKED: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.',
 } as const;
 
+const unknownCommand = () =>
+  new BackendError({ code: 'UNKNOWN_COMMAND', message: '내부 오류입니다(코드: UNKNOWN_COMMAND).' });
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
 
 const PICTURE_MAX_SIDE_PX = 30000;
@@ -740,6 +748,8 @@ export class FakeBackend implements AppBackend {
       editable: { editable: m !== undefined && !m.viewOnly, reason: m?.viewOnly ?? null },
       save: m?.save ?? { state: 'saved' },
       originalKept: m?.originalKept ?? false,
+      historyCount: 0,
+      historyFailed: false,
     };
   }
 
@@ -2191,6 +2201,23 @@ export class FakeBackend implements AppBackend {
       return [{ page: a.page, x: a.x, y: a.y, width: (r.end.offset - r.start.offset) * FAKE_MODEL.charWidth, height: a.height }];
     });
     return { docId, revision: m.revision, rects };
+  }
+
+  // ---- M3g 지난 모습: 자리만 둔다(T9가 채운다) ----
+  async historyList(_docId: DocId): Promise<HistoryList> {
+    throw unknownCommand();
+  }
+  async historyPageSvg(_docId: DocId, _version: number, _page: number): Promise<HistorySvg> {
+    throw unknownCommand();
+  }
+  async historyDiff(_docId: DocId, _version: number): Promise<HistoryDiff> {
+    throw unknownCommand();
+  }
+  async historyClose(_docId: DocId): Promise<void> {
+    throw unknownCommand();
+  }
+  async historyRestore(_docId: DocId, _version: number): Promise<HistoryRestored> {
+    throw unknownCommand();
   }
 
   async docRevertOriginal(docId: DocId): Promise<DocSummary> {

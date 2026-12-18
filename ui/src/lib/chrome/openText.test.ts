@@ -56,6 +56,8 @@ describe('pillStatus', () => {
         editable: { editable: false, reason: null },
         save: { state: 'saved' },
         originalKept: false,
+        historyCount: 0,
+        historyFailed: false,
       }),
     ).toBe('4쪽');
   });

@@ -13,7 +13,9 @@
     "save": {
       "state": "saved"
     },
-    "originalKept": false
+    "originalKept": false,
+    "historyCount": 0,
+    "historyFailed": false
   },
   "existing": false,
   "newDoc": {
