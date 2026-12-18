@@ -2,14 +2,73 @@
 //! 새 명령은 `dispatch`에 `match name { "이름" => Some(…), _ => None }` 꼴로 더한다
 //! (설정·비밀 값 저장소·실행기·캐시 폴더는 `core.config()`, 인자는 `super::parse`, 결과는 `super::json`/`super::json_short`, 오류는 `CmdError::new(ErrorCode::…)`).
 //! 자기 이름이 아니면 `None`을 돌려준다 — 그러면 `UNKNOWN_COMMAND`가 된다.
+//!
+//! 녹음(E1, 규칙은 `crate::rec`):
+//! - `rec_start { docId }` → `{ recId }`. 없는 문서 `UNKNOWN_DOC`, 이미 녹음 중 `REC_BUSY`, 장치 없음·권한 거절 `NO_MIC`.
+//! - `rec_stop {}` → `RecInfo { recId, docId, ms, hasTranscript }`. 녹음 중이 아니면 `BAD_ARGS`.
+//! - `rec_status { since? }` → `{ recording, recId, ms, lines: [{ startMs, endMs, text }] }`. E1에서 `lines`는 늘 빈 목록(전사는 E2).
+//! - `rec_list { docId }` → `[RecInfo]`(그 문서 번호에 이어진 녹음, 오래된 것부터). 문서 번호가 없는 새 문서는 빈 목록.
+//!
+//! 답에 경로가 없다.
 
 use serde_json::Value;
 
 use super::Core;
-use crate::protocol::CmdError;
+use crate::protocol::{CmdError, DocArgs};
+use crate::rec::{store, RecInfo};
 
 pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Value, CmdError>> {
-    // 아직 명령이 없다.
-    let _ = (core, name, args);
-    None
+    Some(match name {
+        "rec_start" => rec_start(core, args),
+        "rec_stop" => {
+            let cfg = core.config();
+            cfg.recorder.stop(&cfg.data_dir).map_err(CmdError::new).and_then(|i| super::json(&i))
+        }
+        "rec_status" => super::json(&core.config().recorder.status()),
+        "rec_list" => rec_list(core, args),
+        _ => return None,
+    })
+}
+
+fn rec_start(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: DocArgs = super::parse(args)?;
+    let archive = core.docs.archive_id(&a.doc_id).map_err(CmdError::new)?;
+    let cfg = core.config();
+    let rec_id = cfg
+        .recorder
+        .start(&cfg.data_dir, &a.doc_id, archive, cfg.clock.now_ms(), None)
+        .map_err(CmdError::new)?;
+    Ok(serde_json::json!({ "recId": rec_id }))
+}
+
+fn rec_list(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: DocArgs = super::parse(args)?;
+    let Some(archive) = core.docs.archive_id(&a.doc_id).map_err(CmdError::new)? else {
+        return super::json(&Vec::<RecInfo>::new());
+    };
+    let list: Vec<RecInfo> = store::list(&core.config().data_dir, &archive)
+        .into_iter()
+        .map(|(m, has_transcript)| RecInfo { rec_id: m.rec_id, doc_id: a.doc_id.clone(), ms: m.ms, has_transcript })
+        .collect();
+    super::json(&list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ErrorCode;
+
+    #[test]
+    fn unknown_rec_names_fall_through() {
+        let core = Core::new();
+        assert!(dispatch(&core, "rec_nope", Value::Null).is_none());
+        // 장치 없음이 기본: 없는 문서를 먼저 거른다.
+        let e = dispatch(&core, "rec_start", serde_json::json!({ "docId": "nope" })).unwrap().unwrap_err();
+        assert_eq!(e.code, ErrorCode::UnknownDoc);
+        let e = dispatch(&core, "rec_stop", Value::Null).unwrap().unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadArgs);
+        let s = dispatch(&core, "rec_status", Value::Null).unwrap().unwrap();
+        assert_eq!(s["recording"], false);
+        assert_eq!(s["lines"], serde_json::json!([]));
+    }
 }

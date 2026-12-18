@@ -885,6 +885,11 @@ impl DocManager {
         })
     }
 
+    /// 문서 번호(받은 원본의 보관함 번호). 새 문서·아직 모르면 `None`. 녹음(E1)이 메타에 적는다.
+    pub fn archive_id(&self, id: &str) -> Result<Option<crate::archive::ArchiveId>, ErrorCode> {
+        Ok(self.history_target(id)?.info.map(|i| i.id))
+    }
+
     /// 받은 원본 파일의 수정 시각(ms)과 크기. 없으면 `None`.
     fn original_meta(&self, aid: &crate::archive::ArchiveId) -> Option<(u64, u64)> {
         if !crate::archive::valid_id(aid) {

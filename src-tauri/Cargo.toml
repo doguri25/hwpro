@@ -19,6 +19,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 # API 키를 OS 보안 저장소에(src/secret_os.rs). 기본 기능 v1: 맥 키체인, 리눅스 Secret Service(zbus, 순수 Rust — 시스템 꾸러미 없음).
 keyring = "4.2"
+# 녹음 마이크 입력(src/audio.rs, 첫 바퀴 E1). Apache-2.0. 리눅스는 ALSA(libasound2-dev), 맥은 CoreAudio.
+cpal = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # 한글 조합 미리보기를 켜는 데만 쓴다(src/ime.rs). Cargo.lock에 이미 있는 판.

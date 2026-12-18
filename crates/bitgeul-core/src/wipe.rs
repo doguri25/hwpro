@@ -73,7 +73,7 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// |---|---|
 /// | `history` | 받은 원본 보관 `archive.rs`(`history/index.json`, `history/<id>/original`, `before-revert-*`), 지난 모습 `history/store.rs`(`versions.jsonl`, `packs/`) |
 /// | `untitled` | 이름 없는 새 문서 `session/untitled.rs` |
-/// | `recordings` | (앞으로) 녹음 E1 `recordings/<recId>/…` |
+/// | `recordings` | 녹음 `rec/store.rs`(E1) `recordings/<recId>/{audio.wav, meta.json}`, 전사·요약(E2·E3)도 같은 폴더 |
 /// | `models` | (앞으로) 음성 모델 E2 |
 /// | `cache` | `CoreConfig::cache_dir`의 기본 자리(`data_dir/cache`): (앞으로) 인쇄 임시 PDF B2 `cache/print/`, 모델 내려받기 단계 파일 E2 |
 /// | `logs` | (앞으로) 오류 기록(기술문서 "앱 데이터가 놓이는 곳": 우분투는 데이터 폴더의 `logs`). 지금은 파일로 남기지 않는다 |
@@ -137,9 +137,9 @@ pub struct WipeDone {
     pub leftover: u32,
 }
 
-/// 녹음 중인가. **아직 녹음 기능이 없어 늘 거짓이다.** 녹음(E1)이 들어오면 여기 한 곳에서 녹음 상태를 본다.
-fn recording_active(_docs: &DocManager) -> bool {
-    false
+/// 녹음 중인가(E1: 설정이 쥔 녹음기). 녹음 중에는 `recordings/`의 소리 파일이 열려 있으므로 막는다.
+fn recording_active(docs: &DocManager) -> bool {
+    docs.config().recorder.is_recording()
 }
 
 // ---- 표식 ----

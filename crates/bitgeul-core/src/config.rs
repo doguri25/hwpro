@@ -2,12 +2,14 @@
 //! T1이 만들고 T9가 `Core::with_config`·`DocManager::with_config`에 연결했다.
 //! 첫 바퀴 P0이 비밀 값 저장소(`secret`), 바깥 프로그램 실행기(`runner`), 캐시 폴더(`cache_dir`)를 더했다.
 //! 첫 바퀴 D3이 AI 제공자 자리(`ai`)를 더했다.
+//! 첫 바퀴 E1이 녹음기(`recorder`: 소리 공급자를 만드는 자리 + 녹음 상태)를 더했다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ai::AiProvider;
 use crate::clock::{Clock, SystemClock};
+use crate::rec::Recorder;
 use crate::runner::{CmdRunner, SystemRunner};
 use crate::secret::{MemoryStore, SecretStore};
 
@@ -44,6 +46,12 @@ pub struct CoreConfig {
     pub runner: Arc<dyn CmdRunner>,
     /// 다시 만들 수 있는 것(내려받는 중인 파일·임시 PDF 따위)을 두는 폴더. 기본 `data_dir/cache`.
     pub cache_dir: PathBuf,
+    /// 녹음기(E1). 녹음마다 소리 공급자를 새로 만드는 자리(`rec::AudioOpener`)와 지금 녹음 상태를 함께 쥔다.
+    /// 기본은 장치 없음(`Recorder::no_mic()` → `NO_MIC`). 앱은 `CpalSource`, 시험·개발 서버는 `SineSource`를 넣는다:
+    /// `cfg.recorder = Arc::new(Recorder::new(SineSource::opener(48_000, 2)))`.
+    /// 상태를 함께 쥐는 까닭: 모두 제거(`wipe`)가 문서 관리자의 설정만 보고 녹음 중인지 알아야 한다.
+    /// 설정을 복제하면 같은 녹음기를 나눠 쓴다.
+    pub recorder: Arc<Recorder>,
 }
 
 impl CoreConfig {
@@ -62,6 +70,7 @@ impl CoreConfig {
             temp_roots: Vec::new(),
             clock: Arc::new(SystemClock),
             save: SaveTiming::default(),
+            recorder: Arc::new(Recorder::no_mic()),
         }
     }
 }
@@ -78,6 +87,7 @@ impl std::fmt::Debug for CoreConfig {
             // 저장소는 값을 내보내지 않는다. 쓸 수 있는지만 보인다.
             .field("secret_available", &self.secret.available())
             .field("ai_provider_set", &self.ai.is_some())
+            .field("recording", &self.recorder.is_recording())
             .finish()
     }
 }
@@ -97,6 +107,7 @@ mod tests {
         assert_eq!(c.cache_dir, PathBuf::from("/data/cache"));
         assert!(c.secret.available());
         assert!(c.ai.is_none());
+        assert!(!c.recorder.is_recording());
     }
 
     #[test]
