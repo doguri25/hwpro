@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AppBackend } from './backend';
+import { BackendError, type AppBackend, type SecretProvider, type SecretStatus } from './backend';
 import {
   FIND_MAX_MATCHES,
   FIXED_FONTS,
@@ -2698,6 +2698,42 @@ export class FakeBackend implements AppBackend {
   async saveAsDialog(docId: DocId): Promise<DocSummary | null> {
     this.record('save_as_dialog', { docId });
     return null;
+  }
+
+  // ---- 첫 바퀴 D1 키 보관: "있다/없다"만 든다. 키 값은 들지도, `calls`에 적지도 않는다. ----
+  private secretSaved = false;
+  private secretAvailable = true;
+
+  /** 보안 저장소를 쓸 수 없는 컴퓨터처럼 만든다(시험 손잡이). */
+  setSecretStoreAvailable(available: boolean): void {
+    this.secretAvailable = available;
+    if (!available) this.secretSaved = false;
+  }
+
+  async secretStatus(provider: SecretProvider): Promise<SecretStatus> {
+    this.record('secret_status', { provider });
+    return { saved: this.secretAvailable && this.secretSaved, available: this.secretAvailable };
+  }
+
+  async secretSet(provider: SecretProvider, key: string): Promise<void> {
+    this.record('secret_set', { provider });
+    const k = key.trim();
+    // 핵심부와 같은 규칙: 1~512자, 제어 문자 없음. 거절 글에 키를 싣지 않는다.
+    if (provider !== 'anthropic' || k.length === 0 || [...k].length > 512 || /[\u0000-\u001f\u007f-\u009f]/.test(k)) {
+      throw new BackendError({ code: 'BAD_ARGS', message: '내부 오류입니다(코드: BAD_ARGS).' });
+    }
+    if (!this.secretAvailable) {
+      throw new BackendError({ code: 'KEY_STORE_UNAVAILABLE', message: '운영체제 보안 저장소를 쓸 수 없어 키를 저장하지 못했습니다.' });
+    }
+    this.secretSaved = true;
+  }
+
+  async secretDelete(provider: SecretProvider): Promise<void> {
+    this.record('secret_delete', { provider });
+    if (!this.secretAvailable) {
+      throw new BackendError({ code: 'KEY_STORE_UNAVAILABLE', message: '운영체제 보안 저장소를 쓸 수 없어 키를 저장하지 못했습니다.' });
+    }
+    this.secretSaved = false;
   }
 
   async devCopyFixture(src: string, dst: string): Promise<void> {

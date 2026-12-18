@@ -2,14 +2,153 @@
 //! 새 명령은 `dispatch`에 `match name { "이름" => Some(…), _ => None }` 꼴로 더한다
 //! (설정·비밀 값 저장소·실행기·캐시 폴더는 `core.config()`, 인자는 `super::parse`, 결과는 `super::json`/`super::json_short`, 오류는 `CmdError::new(ErrorCode::…)`).
 //! 자기 이름이 아니면 `None`을 돌려준다 — 그러면 `UNKNOWN_COMMAND`가 된다.
+//!
+//! 키 보관(D1):
+//! - `secret_status { provider }` → `{ saved, available }`. 값·길이·앞뒤 글자는 주지 않는다.
+//!   저장소에 닿지 못하면 오류가 아니라 `{ saved: false, available: false }`.
+//! - `secret_set { provider, key }` → `{ saved: true }`. 키는 앞뒤 공백을 지운 뒤 1~512자, 제어 문자(줄바꿈 포함)가 없어야 한다.
+//!   거절은 `BAD_ARGS`이고 넣은 글을 되비추지 않는다. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
+//! - `secret_delete { provider }` → `{ saved: false }`. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
+//! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Core;
-use crate::protocol::CmdError;
+use crate::protocol::{CmdError, ErrorCode};
+use crate::secret::{wipe, SecretKey};
+
+/// 키 길이 상한(글자 수, 앞뒤 공백을 지운 뒤).
+pub const SECRET_KEY_MAX_CHARS: usize = 512;
 
 pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Value, CmdError>> {
-    // 아직 명령이 없다.
-    let _ = (core, name, args);
-    None
+    Some(match name {
+        "secret_status" => secret_status(core, args),
+        "secret_set" => secret_set(core, args),
+        "secret_delete" => secret_delete(core, args),
+        _ => return None,
+    })
+}
+
+/// `secret_status`·`secret_delete`의 인자. 값이 없으니 `Debug`를 붙여도 된다.
+#[derive(Debug, Deserialize)]
+struct ProviderArgs {
+    provider: String,
+}
+
+/// `secret_set`의 인자. `Debug`는 키를 가린다. 버릴 때 키 자리를 덮는다.
+#[derive(Deserialize)]
+struct SetArgs {
+    provider: String,
+    key: String,
+}
+
+impl std::fmt::Debug for SetArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetArgs").field("provider", &self.provider).field("key", &"••••••••").finish()
+    }
+}
+
+impl Drop for SetArgs {
+    fn drop(&mut self) {
+        wipe(&mut self.key);
+    }
+}
+
+#[derive(Serialize)]
+struct Status {
+    saved: bool,
+    available: bool,
+}
+
+#[derive(Serialize)]
+struct Saved {
+    saved: bool,
+}
+
+fn provider_key(provider: &str) -> Result<SecretKey, CmdError> {
+    match provider {
+        "anthropic" => Ok(SecretKey::Anthropic),
+        _ => Err(CmdError::new(ErrorCode::BadArgs)),
+    }
+}
+
+fn secret_status(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: ProviderArgs = super::parse(args)?;
+    let k = provider_key(&a.provider)?;
+    let store = &core.config().secret;
+    // 값은 "있는가"만 보고 곧바로 버린다(`Secret`이 버릴 때 덮는다).
+    let status = if !store.available() {
+        Status { saved: false, available: false }
+    } else {
+        match store.get(k) {
+            Ok(v) => Status { saved: v.is_some(), available: true },
+            Err(_) => Status { saved: false, available: false },
+        }
+    };
+    super::json(&status)
+}
+
+fn secret_set(core: &Core, args: Value) -> Result<Value, CmdError> {
+    // `parse`의 오류는 serde 원문을 버리고 `BAD_ARGS`만 준다(넣은 글이 오류에 실리지 않는다).
+    // 인자 `Value` 안의 키 사본은 `parse`가 가져가며 `SetArgs`로 옮겨진다.
+    let a: SetArgs = super::parse(args)?;
+    let k = provider_key(&a.provider)?;
+    let key = a.key.trim();
+    if !key_shape_ok(key) {
+        return Err(CmdError::new(ErrorCode::BadArgs));
+    }
+    let store = &core.config().secret;
+    if !store.available() {
+        return Err(CmdError::new(ErrorCode::KeyStoreUnavailable));
+    }
+    store.set(k, key).map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
+    // 받은 키는 여기서 바로 버린다(`SetArgs`의 `Drop`이 덮는다).
+    drop(a);
+    super::json(&Saved { saved: true })
+}
+
+fn secret_delete(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: ProviderArgs = super::parse(args)?;
+    let k = provider_key(&a.provider)?;
+    let store = &core.config().secret;
+    if !store.available() {
+        return Err(CmdError::new(ErrorCode::KeyStoreUnavailable));
+    }
+    store.delete(k).map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
+    super::json(&Saved { saved: false })
+}
+
+/// 앞뒤 공백을 지운 키: 1~512자, 제어 문자(줄바꿈·탭 등)가 없다.
+fn key_shape_ok(key: &str) -> bool {
+    let n = key.chars().count();
+    (1..=SECRET_KEY_MAX_CHARS).contains(&n) && !key.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAKE: &str = "test-key-not-real";
+
+    #[test]
+    fn key_shape_limits() {
+        assert!(key_shape_ok(FAKE));
+        assert!(!key_shape_ok(""));
+        assert!(!key_shape_ok("test-key\nnot-real"));
+        assert!(!key_shape_ok("test-key\tnot-real"));
+        assert!(key_shape_ok(&"a".repeat(SECRET_KEY_MAX_CHARS)));
+        assert!(!key_shape_ok(&"a".repeat(SECRET_KEY_MAX_CHARS + 1)));
+        // 글자 수로 센다(바이트가 아니다).
+        assert!(key_shape_ok(&"가".repeat(SECRET_KEY_MAX_CHARS)));
+    }
+
+    #[test]
+    fn set_args_debug_hides_key() {
+        let a: SetArgs =
+            serde_json::from_value(serde_json::json!({ "provider": "anthropic", "key": FAKE })).unwrap();
+        let shown = format!("{a:?} {a:#?}");
+        assert!(!shown.contains(FAKE), "{shown}");
+        assert!(shown.contains("anthropic"));
+    }
 }

@@ -2,6 +2,7 @@ mod exit;
 mod ime;
 mod open;
 mod pictures;
+mod secret_os;
 
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -21,6 +22,7 @@ use exit::{ExitGate, Phase, EXIT_FLUSH};
 fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
     let mut cfg = CoreConfig::new(app.path().app_data_dir()?);
     cfg.temp_roots = bitgeul_core::fsio::default_temp_roots();
+    cfg.secret = Arc::new(secret_os::OsStore::new());
     Ok(Core::with_config(cfg))
 }
 
