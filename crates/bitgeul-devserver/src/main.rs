@@ -183,7 +183,7 @@ fn quiet_ms_from_env() -> Option<u64> {
 }
 
 /// 개발 서버 설정: 픽스처 폴더, 데이터 폴더, 임시 폴더 규칙 `[<픽스처>/mail-tmp]`, (디버그) 조용한 시간,
-/// `BITGEUL_AI_FAKE=1`이면 가짜 AI 제공자.
+/// `BITGEUL_AI_FAKE=1`이면 가짜 AI 제공자, `BITGEUL_STT_FAKE=1`이면 가짜 전사기.
 fn make_config(dir: PathBuf) -> CoreConfig {
     let mut cfg = CoreConfig::new(data_dir());
     for sub in ["work", "mail-tmp"] {
@@ -196,6 +196,11 @@ fn make_config(dir: PathBuf) -> CoreConfig {
         cfg.ai = Some(Arc::new(bitgeul_core::ai::fake::FakeProvider::append_to_selection(" (고침)")));
     }
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(48_000, 1)));
+    // 화면 시험(e2e)용 가짜 전사기: 5초 조각마다 정해 둔 글 한 줄(모델 파일을 보지 않는다).
+    if std::env::var_os("BITGEUL_STT_FAKE").is_some_and(|v| v == "1") {
+        use bitgeul_core::stt::fake::{FakeTranscriber, SAMPLE_LINES};
+        cfg.stt = Arc::new(bitgeul_core::stt::Stt::new().with_factory(FakeTranscriber::factory(SAMPLE_LINES.iter().copied())));
+    }
     #[cfg(debug_assertions)]
     if let Some(ms) = quiet_ms_from_env() {
         cfg.save.quiet_ms = ms;

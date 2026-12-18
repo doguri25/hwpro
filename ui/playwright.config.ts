@@ -17,6 +17,8 @@ const devserverEnv: Record<string, string> = {
   BITGEUL_DATA_DIR: DATA_DIR,
   // 말로 고치기(첫 바퀴 D3): 소켓을 만들지 않는 가짜 AI 제공자(고른 글 뒤에 " (고침)").
   BITGEUL_AI_FAKE: '1',
+  // 녹음 길 시험: 가짜 전사기가 5초 조각마다 정해 둔 글 한 줄을 돌려준다(모델 없이).
+  BITGEUL_STT_FAKE: '1',
 };
 if (process.env.BITGEUL_FIXTURE_DIR) devserverEnv.BITGEUL_FIXTURE_DIR = FIXTURE_DIR;
 
