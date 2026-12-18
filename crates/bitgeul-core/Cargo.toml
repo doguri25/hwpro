@@ -318,3 +318,7 @@ required-features = ["testkit"]
 [[test]]
 name = "odt_read"
 required-features = ["testkit"]
+
+[[test]]
+name = "wipe"
+required-features = ["testkit"]

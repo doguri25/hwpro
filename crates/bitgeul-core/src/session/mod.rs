@@ -189,6 +189,8 @@ impl DocManager {
     }
 
     fn build(cfg: Arc<CoreConfig>, hook: Option<OpenHook>) -> Self {
+        // 데이터 폴더를 새로 만들 때(없거나 비어 있을 때)만 표식을 둔다 — 모두 제거(A3)는 표식이 있는 폴더만 지운다.
+        crate::wipe::ensure_marker(&cfg);
         let gate = OpenGate::new(OPEN_SLOTS);
         DocManager {
             inner: Mutex::new(Inner::default()),
@@ -1621,5 +1623,44 @@ impl DocManager {
     /// 문서 파일·수정 번호·저장 상태는 그대로다. 오류는 `export_pdf_to`와 같다.
     pub(crate) fn export_pdf_for_print(&self, id: &str, range: Option<&str>, target: &Path) -> Result<u32, ErrorCode> {
         self.export_pdf_to(id, target, range).map(|w| w.pages)
+    }
+
+    // ---- 첫 바퀴 A3: 모두 제거 ----
+
+    /// 이름을 정하지 않은 문서 수: 열린 이름 없는 문서 가운데 손댄 것(되살린 것 포함) + 이름 없는 폴더에만 있는 파일.
+    /// 손대지 않은 빈 새 문서는 세지 않는다(닫거나 끝낼 때 저장하지 않고 지운다).
+    pub fn untitled_unsaved_count(&self) -> u32 {
+        let on_disk = untitled::list(&self.ctx.cfg);
+        let inner = self.lock();
+        let mut open_files: Vec<std::ffi::OsString> = Vec::new();
+        let mut count = 0u32;
+        for e in &inner.docs {
+            let g = e.save.lock();
+            if let Some(u) = g.untitled.as_ref() {
+                if let Some(n) = u.path.file_name() {
+                    open_files.push(n.to_os_string());
+                }
+                if !g.pristine_untitled() {
+                    count += 1;
+                }
+            }
+        }
+        let only_on_disk = on_disk.iter().filter(|(p, ..)| p.file_name().is_none_or(|n| !open_files.iter().any(|o| o == n))).count();
+        count.saturating_add(only_on_disk as u32)
+    }
+
+    /// 모든 문서를 닫고(남은 저장을 하고) 닫는 문서의 작업 스레드가 모두 끝나기를 `timeout`까지 기다린다. 다 끝났으면 true.
+    pub fn close_all(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let ids: Vec<DocId> = self.lock().docs.iter().map(|e| e.id.clone()).collect();
+        for id in &ids {
+            let _ = self.close(id);
+        }
+        let closing = self.lock().closing.clone();
+        let mut all = true;
+        for d in &closing {
+            all &= d.wait_until(deadline.saturating_duration_since(Instant::now()), |g| g.finished);
+        }
+        all
     }
 }

@@ -13,6 +13,8 @@ vi.mock('../backend', async (importOriginal) => {
       secretStatus: async () => ({ saved: false, available: true }),
       secretSet: async () => {},
       secretDelete: async () => {},
+      wipePlan: async () => ({ items: [], untitledDocs: 0, blocked: false, reason: null }),
+      wipeRun: async () => ({ removedBytes: 0, keysRemoved: true, leftover: 0 }),
     },
   };
 });
