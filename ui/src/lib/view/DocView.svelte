@@ -20,7 +20,7 @@
   import type { Backend, ErrorCode, PageBox } from '../protocol';
   import type { BackendError } from '../backend';
   import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
-  import { fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
+  import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
   import { preloadDocFonts } from '../theme/preloadDocFonts';
@@ -451,6 +451,10 @@
     const a = document.activeElement;
     return !!scroller && !!a && scroller.contains(a) && !a.closest('[role="toolbar"]');
   }
+  /** 모양 단축키를 받을 수 있나: 문서 보기에 초점이 있고 모두 보기(보기 전용)가 아닐 때. */
+  export function canFormat(): boolean {
+    return acceptsFormatKeys(mode) && hasFocus();
+  }
   /** 앱 끝내기 마무리에서 입력이 그쳤다고 볼 시간과 기다리는 한도(Rust는 마무리 답을 5초까지 기다린다). */
   const EXIT_INPUT_QUIET_MS = 300;
   const EXIT_INPUT_MAX_MS = 3000;
@@ -668,6 +672,9 @@
   /** 모두 보기로 간다(`/쪽`·큰 쪽 번호). 보던 쪽이 격자에서 화면 가운데에 온다. 이미 모두 보기면 아무 일도 없다. */
   export async function showAll(): Promise<void> {
     if (pages.length === 0 || vw <= 0 || mode === 'grid') return;
+    // 한글 조합 중이던 글을 먼저 확정해 줄에 넣는다(모두 보기에는 입력칸이 없어 조합이 끊기기 때문).
+    await settle(true);
+    if (pages.length === 0 || vw <= 0 || (mode as ViewMode) === 'grid') return;
     const here = curIndex;
     lastSingleZoom = mode === 'single' ? zoom : (lastSingleZoom ?? zoom);
     const to = clampZoom(zoomForRatio(pages, vw, GRID_FIT_RATIO));
@@ -700,8 +707,21 @@
     return null;
   }
 
+  /** 종이 쪽이 아닌 바탕을 눌렀는데 그 자리가 뒤 무대의 큰 쪽 번호("1/3") 안인가. */
+  function onBigPageNumber(e: MouseEvent): boolean {
+    const t = e.target as HTMLElement | null;
+    if (t !== scroller && !t?.classList.contains('canvas')) return false;
+    const g = document.querySelector('.stage .glyph:not(.vertical)')?.getBoundingClientRect();
+    return !!g && e.clientX >= g.left && e.clientX <= g.right && e.clientY >= g.top && e.clientY <= g.bottom;
+  }
+
   function onclick(e: MouseEvent) {
-    if (mode !== 'grid' || e.button !== 0) return;
+    if (e.button !== 0) return;
+    // 화면 아래 큰 쪽 번호를 누르면 `/쪽`과 같이 모두 보기로 간다.
+    if (mode !== 'grid') {
+      if (onBigPageNumber(e)) void showAll();
+      return;
+    }
     const hit = pageAt(e);
     if (hit !== null) void leaveGrid(hit);
   }

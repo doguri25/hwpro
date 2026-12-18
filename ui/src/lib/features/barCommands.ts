@@ -5,6 +5,9 @@
 import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
 import type { AppBackend } from '../backend';
+import { BackendError } from '../backend';
+import { EXPORT_TEXT } from '../export/exportText';
+import type { ExportDeps, Printer } from '../export/types';
 import type { DocId, DocStatus } from '../protocol';
 import type { FeatureCommand } from '../chrome/commands';
 import type DocView from '../view/DocView.svelte';
@@ -18,6 +21,10 @@ export interface FeatureLayerApi {
   openSettings(): void;
   closeSettings(): void;
   isSettingsOpen(): boolean;
+  /** B4: PDF 카드(`/pdf`). */
+  openPdf(deps: ExportDeps): void;
+  /** B4: 인쇄 카드(`/인쇄`). 프린터 목록은 미리 받아 온 것. */
+  openPrint(deps: ExportDeps, printers: readonly Printer[]): void;
 }
 
 /** `runFeature`가 받는 것. App이 부를 때마다 새로 만든다(지금 탭·보기가 바뀌므로). */
@@ -37,6 +44,15 @@ export interface FeatureCtx {
   say: (msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
   focusDoc: () => void;
+}
+
+/** PDF·인쇄 카드가 쓸 것. 준비된 문서가 없으면 알림 한 줄을 내고 null. */
+function exportDeps(ctx: FeatureCtx): ExportDeps | null {
+  if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+    ctx.say(EXPORT_TEXT.noDoc);
+    return null;
+  }
+  return { backend: ctx.backend, docId: ctx.tab.docId, name: ctx.tab.name, inApp: ctx.inApp, say: ctx.say };
 }
 
 /** 기능 글쇠를 기능 명령으로. 기능 글쇠가 아니면 null. */
@@ -66,9 +82,32 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       section?.focus({ preventScroll: true });
       return true;
     }
-    case 'pdf': // B4
-    case 'print': // B4
-    case 'pages': // B4: ctx.view의 모두 보기
+    case 'pdf': {
+      const deps = exportDeps(ctx);
+      if (!deps || !ctx.layer) return false;
+      ctx.layer.openPdf(deps);
+      return true;
+    }
+    case 'print': {
+      const deps = exportDeps(ctx);
+      if (!deps || !ctx.layer) return false;
+      let printers: Printer[];
+      try {
+        printers = (await ctx.backend.printList()).printers;
+      } catch (e) {
+        if (!(e instanceof BackendError) || e.code !== 'NO_PRINTER') throw e;
+        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드.
+        ctx.say(EXPORT_TEXT.noPrinter, 5000);
+        ctx.layer.openPdf(deps);
+        return true;
+      }
+      ctx.layer.openPrint(deps, printers);
+      return true;
+    }
+    case 'pages': // B4: 모두 보기
+      if (!ctx.view) return false;
+      await ctx.view.showAll();
+      return true;
     case 'record': // E3
     case 'summary': // E3
     case 'voiceModel': // E3·E2

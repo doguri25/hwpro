@@ -29,6 +29,11 @@ export function nextMode(prev: ViewMode, r: number): ViewMode {
   return m;
 }
 
+/** 모양 글쇠(Mod+B 등)를 받아도 되는 보기인가. 모두 보기는 보기 전용이라 보이지 않는 선택에 모양이 들어가지 않게 막는다. */
+export function acceptsFormatKeys(mode: ViewMode): boolean {
+  return mode !== 'grid';
+}
+
 /** 쪽 가운데 가장 넓은 쪽의 너비(문서 px). 쪽이 없으면 0. */
 export function widestPage(pages: PageBox[]): number {
   let w = 0;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PageBox } from '../protocol';
-import { fitRatio, nextMode, widestPage, zoomForRatio, type ViewMode } from './viewMode';
+import { acceptsFormatKeys, fitRatio, nextMode, widestPage, zoomForRatio, type ViewMode } from './viewMode';
 
 describe('nextMode', () => {
   it('next_mode_hysteresis', () => {
@@ -52,5 +52,13 @@ describe('ratio helpers', () => {
     expect(fitRatio(pages, 0.5, 1100)).toBeCloseTo(0.5, 9);
     expect(zoomForRatio(pages, 1100, 0.15)).toBeCloseTo(0.15, 9);
     expect(fitRatio([], 1, 1000)).toBeNaN();
+  });
+});
+
+describe('모양 글쇠와 보기 방식', () => {
+  it('grid_mode_blocks_format_shortcut: 모두 보기에서는 모양 글쇠를 받지 않는다', () => {
+    expect(acceptsFormatKeys('single')).toBe(true);
+    expect(acceptsFormatKeys('double')).toBe(true);
+    expect(acceptsFormatKeys('grid')).toBe(false);
   });
 });

@@ -29,6 +29,9 @@ mod md;
 mod rec;
 mod settings;
 
+/// 앱(`src-tauri`)의 PDF 저장 대화 상자가 `pdf_export`와 같은 JSON을 돌려주도록 응답 타입만 내보낸다(B4).
+pub use export::export_types::PdfExported;
+
 /// `doc_flush`가 저장이 가라앉기를 기다리는 한도. 넘으면 그때의 요약(보통 저장 중)을 준다.
 pub const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 

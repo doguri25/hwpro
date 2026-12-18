@@ -12,6 +12,8 @@ function ctx(over: Partial<FeatureCtx> = {}) {
     openSettings() { this.opened++; },
     closeSettings() {},
     isSettingsOpen() { return this.opened > 0; },
+    openPdf() {},
+    openPrint() {},
   };
   const c: FeatureCtx = {
     tab: null,
@@ -87,7 +89,7 @@ describe('runFeature', () => {
   });
 
   test('아직 없는 기능은 "아직 준비 중입니다." 알림만 내고 막대를 비우지 않는다', async () => {
-    for (const kind of ['pdf', 'print', 'pages', 'record', 'summary', 'voiceModel'] as const) {
+    for (const kind of ['record', 'summary', 'voiceModel'] as const) {
       const { c, said, layer } = ctx();
       expect(await runFeature({ kind, arg: '' }, c)).toBe(false);
       expect(said).toEqual([FEATURE_TEXT.notReady]);

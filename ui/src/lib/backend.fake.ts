@@ -1,5 +1,6 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AppBackend, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import {
   FIND_MAX_MATCHES,
   FIXED_FONTS,
@@ -333,6 +334,11 @@ const MESSAGES = {
   PICTURE_FORMAT: '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.',
   PICTURE_TOO_LARGE: '그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.',
   PICTURE_UNRENDERABLE: '이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.',
+  PDF_FAILED: 'PDF를 만들지 못했습니다. 파일은 그대로입니다.',
+  PAGE_RANGE: '쪽 범위를 확인해 주세요. 예: 1-3, 5',
+  NO_PRINTER: '프린터가 없습니다. PDF로 저장해 보세요.',
+  PRINT_FAILED: '인쇄하지 못했습니다. 프린터 상태를 확인해 주세요.',
+  WRITE_FAILED: '파일을 쓰지 못했습니다.',
   CELLS_NOT_RECT: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
   LAST_ROW: '표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
   LAST_COL: '표의 칸을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
@@ -2698,6 +2704,75 @@ export class FakeBackend implements AppBackend {
   async saveAsDialog(docId: DocId): Promise<DocSummary | null> {
     this.record('save_as_dialog', { docId });
     return null;
+  }
+
+  // ---- 첫 바퀴 B4 PDF·인쇄: 정해 둔 답을 돌려주고, 시험이 답·오류를 바꾼다. 파일은 만들지 않는다. ----
+  /** `pdfExport`의 다음 답(`setPdfAnswer`). 기본은 문서 이름 + `.pdf`, 4쪽. */
+  private pdfAnswer: PdfExported | null = null;
+  /** `pdfSaveDialog`의 다음 답: 값이면 그 답, null이면 취소(`setPdfDialogAnswer`). */
+  private pdfDialogAnswer: PdfExported | null = null;
+  private pdfRejects: ErrorCode[] = [];
+  private printerList: Printers | null = { printers: [{ name: 'Office_Laser', isDefault: true }, { name: 'Color_Inkjet', isDefault: false }] };
+  private printRejects: ErrorCode[] = [];
+
+  /** 다음 `pdfExport`들의 답을 정한다(null이면 기본 답). */
+  setPdfAnswer(a: PdfExported | null): void {
+    this.pdfAnswer = a;
+  }
+
+  /** `pdfSaveDialog`의 답을 정한다(null이면 사용자가 취소한 것). */
+  setPdfDialogAnswer(a: PdfExported | null): void {
+    this.pdfDialogAnswer = a;
+  }
+
+  /** 다음 `pdfExport`·`pdfSaveDialog` 하나를 이 code로 실패시킨다. */
+  failNextPdf(code: ErrorCode): void {
+    this.pdfRejects.push(code);
+  }
+
+  /** 프린터 목록을 정한다(null이면 `NO_PRINTER`). */
+  setPrinters(list: Printers | null): void {
+    this.printerList = list;
+  }
+
+  /** 다음 `docPrint` 하나를 이 code로 실패시킨다. */
+  failNextPrint(code: ErrorCode): void {
+    this.printRejects.push(code);
+  }
+
+  private takePdfReject(): void {
+    const code = this.pdfRejects.shift();
+    if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
+  }
+
+  private defaultPdfAnswer(docId: DocId): PdfExported {
+    const e = this.find(docId);
+    return { name: `${e.doc.name.replace(/\.[A-Za-z0-9]{1,5}$/, '')}.pdf`, pages: 4, textAsPaths: [], needsPlace: false };
+  }
+
+  async pdfExport(docId: DocId, range?: string): Promise<PdfExported> {
+    this.record('pdf_export', range === undefined ? { docId } : { docId, range });
+    this.takePdfReject();
+    return { ...(this.pdfAnswer ?? this.defaultPdfAnswer(docId)) };
+  }
+
+  async pdfSaveDialog(docId: DocId, range?: string): Promise<PdfExported | null> {
+    this.record('pdf_save_dialog', range === undefined ? { docId } : { docId, range });
+    this.takePdfReject();
+    return this.pdfDialogAnswer ? { ...this.pdfDialogAnswer } : null;
+  }
+
+  async printList(): Promise<Printers> {
+    this.record('print_list', {});
+    if (!this.printerList || this.printerList.printers.length === 0) throw fail('NO_PRINTER');
+    return { printers: this.printerList.printers.map((p) => ({ ...p })) };
+  }
+
+  async docPrint(docId: DocId, printer: string, opts: PrintOptions): Promise<PrintSent> {
+    this.record('doc_print', { docId, printer, ...(opts.range === undefined ? {} : { range: opts.range }), copies: opts.copies, duplex: opts.duplex });
+    const code = this.printRejects.shift();
+    if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
+    return { job: `${printer}-12` };
   }
 
   // ---- 첫 바퀴 D1 키 보관: "있다/없다"만 든다. 키 값은 들지도, `calls`에 적지도 않는다. ----

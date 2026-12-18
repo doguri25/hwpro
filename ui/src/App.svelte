@@ -702,7 +702,7 @@
     const k = { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: false };
     const a = formatKey(k, isMac);
     const t = tab;
-    if (!a || !t || t.status.state !== 'ready' || !docView?.hasFocus()) return false;
+    if (!a || !t || t.status.state !== 'ready' || !docView?.canFormat()) return false;
     e.preventDefault();
     if (!t.status.editable.editable) {
       onbar();
