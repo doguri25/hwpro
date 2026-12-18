@@ -24,7 +24,12 @@ export type DocStatus =
   | { state: 'opening'; elapsedMs: number; stage: OpenStage }
   | { state: 'ready'; pageCount: number; revision: number; editable: Editability; save: SaveState; originalKept: boolean }
   | { state: 'failed'; error: CmdError };
-export interface DocSummary { docId: DocId; name: string; format: DocFormat | null; status: DocStatus; existing: boolean }
+/** 이 앱에서 만든 새 문서의 표시(M3f). */
+export interface NewDocInfo { untitled: boolean; blank: boolean }
+export interface DocSummary {
+  docId: DocId; name: string; format: DocFormat | null;
+  status: DocStatus; existing: boolean; newDoc: NewDocInfo | null;
+}
 export interface PageBox { index: number; width: number; height: number; pageNumber: number }
 export interface PagesInfo { docId: DocId; pageCount: number; pages: PageBox[] }
 export interface PageSvg { docId: DocId; page: number; rev: number; svg: string }
@@ -280,15 +285,25 @@ function isDocStatus(v: unknown): v is DocStatus {
   }
 }
 
+export function isNewDocInfo(v: unknown): v is NewDocInfo {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['untitled', 'blank']) &&
+    typeof v.untitled === 'boolean' &&
+    typeof v.blank === 'boolean'
+  );
+}
+
 export function isDocSummary(v: unknown): v is DocSummary {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'name', 'format', 'status', 'existing']) &&
+    hasExactKeys(v, ['docId', 'name', 'format', 'status', 'existing', 'newDoc']) &&
     isStr(v.docId) &&
     isStr(v.name) &&
     (v.format === null || (isStr(v.format) && FORMATS.includes(v.format))) &&
     isDocStatus(v.status) &&
-    typeof v.existing === 'boolean'
+    typeof v.existing === 'boolean' &&
+    (v.newDoc === null || isNewDocInfo(v.newDoc))
   );
 }
 

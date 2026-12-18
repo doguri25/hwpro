@@ -9,7 +9,7 @@ use bitgeul_core::protocol::{
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
-    LineSpacingVal, Moved, ParaMix, ParaProps, ParaVals, StyleItem,
+    LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, OpenStage, PageBox, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
@@ -30,6 +30,7 @@ fn summary(name: &str, format: Option<DocFormat>, status: DocStatus, existing: b
         format,
         status,
         existing,
+        new_doc: None,
     }
 }
 
@@ -66,6 +67,13 @@ fn failed() -> DocSummary {
         },
         false,
     )
+}
+/// 이 앱에서 만든 이름 없는 새 문서(M3f). 받은 문서는 `newDoc: null`.
+fn new_untitled() -> DocSummary {
+    DocSummary {
+        new_doc: Some(NewDocInfo { untitled: true, blank: true }),
+        ..summary("새 문서 1", Some(DocFormat::Hwpx), ready_status(), false)
+    }
 }
 fn existing() -> DocSummary {
     summary("공문.hwpx", Some(DocFormat::Hwpx), ready_status(), true)
@@ -384,6 +392,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("doc_summary_ready.json", j(&ready())),
         ("doc_summary_failed.json", j(&failed())),
         ("doc_summary_existing.json", j(&existing())),
+        ("doc_summary_new_untitled.json", j(&new_untitled())),
         (
             "pages_info.json",
             j(&PagesInfo {
@@ -557,6 +566,25 @@ fn ready_summary_has_edit_fields() {
     assert_eq!(back, ready());
     // 옛 모양(pageCount만)은 더 읽히지 않는다.
     assert!(serde_json::from_str::<DocStatus>(r#"{"state":"ready","pageCount":4}"#).is_err());
+}
+
+#[test]
+fn doc_summary_new_untitled_matches_contract() {
+    let v = stored("doc_summary_new_untitled.json");
+    assert_eq!(v["newDoc"], serde_json::json!({"untitled": true, "blank": true}));
+    let back: DocSummary = serde_json::from_value(v).unwrap();
+    assert_eq!(back, new_untitled());
+}
+
+#[test]
+fn doc_summary_received_has_null_new_doc() {
+    for f in ["doc_summary_opening.json", "doc_summary_ready.json", "doc_summary_failed.json", "doc_summary_existing.json"] {
+        let v = stored(f);
+        assert_eq!(v.get("newDoc"), Some(&Value::Null), "{f}");
+    }
+    for item in stored("doc_list.json").as_array().unwrap() {
+        assert_eq!(item.get("newDoc"), Some(&Value::Null));
+    }
 }
 
 #[test]

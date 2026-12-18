@@ -1,0 +1,23 @@
+{
+  "docId": "d1",
+  "name": "새 문서 1",
+  "format": "hwpx",
+  "status": {
+    "state": "ready",
+    "pageCount": 4,
+    "revision": 3,
+    "editable": {
+      "editable": false,
+      "reason": "HWPX_NOT_READY"
+    },
+    "save": {
+      "state": "saved"
+    },
+    "originalKept": false
+  },
+  "existing": false,
+  "newDoc": {
+    "untitled": true,
+    "blank": true
+  }
+}

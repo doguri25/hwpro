@@ -16,7 +16,8 @@
       },
       "originalKept": false
     },
-    "existing": false
+    "existing": false,
+    "newDoc": null
   },
   {
     "docId": "d1",
@@ -27,7 +28,8 @@
       "elapsedMs": 1500,
       "stage": "layout"
     },
-    "existing": false
+    "existing": false,
+    "newDoc": null
   },
   {
     "docId": "d1",
@@ -40,6 +42,7 @@
         "message": "암호가 걸린 문서입니다. 암호를 넣어 여는 기능은 다음 판에 들어갑니다."
       }
     },
-    "existing": false
+    "existing": false,
+    "newDoc": null
   }
 ]

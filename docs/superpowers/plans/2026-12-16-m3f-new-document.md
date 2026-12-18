@@ -765,3 +765,15 @@ it('명령 목록에 새문서와 열기가 있다', () => { /* commandItems(..)
 
 - 한컴 꾸러미를 사람이 한컴에서 연다(Alt+N·Ctrl+N이 한컴에서 무엇인지도 그때 확인해 README 글쇠 설명을 맞춘다).
 - 맥·윈도에서 앱을 껐다 켜 이름 없는 문서가 되살아나는지 손으로 한 번 본다(자료 폴더 위치 확인).
+
+## T1가 정한 것
+
+- **빈 문서 쪽 값**: rhwp 0.9.2 빈 문서(hwp·hwpx 같음)는 가로 59528·세로 84186·위 5668·아래 4252·왼 8504·오른 8504 HU. 계획의 mm를 정수 HU로 반올림한 값과 세로가 3HU(0.01mm), 위 여백이 1HU 어긋난다. `blank_page_is_a4_with_hancom_margins`는 쪽 크기 ±4HU·여백 ±1HU로 견준다(`#[ignore]` 없음). 한컴 새 문서와 같은지는 T10 꾸러미로 사람이 확인.
+- **`blank_bytes`의 rhwp 실패 코드**: 규약의 `INTERNAL`은 `ErrorCode`에 없다. 핵심부가 입력 탓이 아닌 rhwp 내보내기 실패에 쓰는 `EDIT_FAILED`(`engine/save.rs:75`, `engine/base.rs:25`·`:29`)로 맞췄다. `ENGINE_PANIC`은 일꾼 패닉에만 쓴다. 단 `EDIT_FAILED` 문구("이 고침을 적용하지 못했습니다…")는 새 문서 만들기 실패에 어색하다 — T2가 `doc_new` 실패를 화면에 보일 때 다시 볼 것.
+- `session/untitled.rs` 맨 위 `#![allow(dead_code)]`는 T2·T3가 모든 함수를 쓰면 지운다.
+- `parse_file_name`은 ASCII 숫자만 받는다(부호·빈 칸·넘침 거절). 앞자리 0(`01-1.hwpx`)은 받는다 — `file_name`으로 다시 만들면 이름이 달라지므로 T3 되살리기는 **목록이 준 경로**를 그대로 쓴다(이름을 다시 만들지 않는다).
+- `untitled::list`는 `fsio::is_plain_file`(= `std::fs::metadata`, 심볼릭 링크를 **따라감**)로 고른다: 폴더는 건너뛰지만 일반 파일을 가리키는 링크는 목록에 든다. 폴더가 0700이라 남이 링크를 둘 수는 없다. T3가 되살릴 때 `symlink_metadata`로 링크를 건너뛸지 정한다. `remove_quietly`는 링크 자체만 지운다(대상을 지우지 않음).
+- `untitled::list`는 `untitled` 폴더 바로 아래만 읽고(재귀 없음) 지우는 것은 `.`으로 시작하고 `.bitgeul-`를 담고 `.tmp`로 끝나는 이름뿐이다. `remove_quietly`는 받은 경로를 검사하지 않으므로 부르는 쪽이 `list`나 `UntitledSlot`의 경로만 넘긴다.
+- `Entry::summary`의 `new_doc`은 지금 늘 `None`이다. T2가 채운다.
+- `ext_of`는 hwp 밖 형식을 모두 `hwpx`로 적는다. 이름 없는 문서는 hwp·hwpx만 만들므로 T2는 `doc_new`에서 형식을 먼저 거른다(`blank_bytes`도 `BAD_ARGS`).
+- `next_number`는 열린 번호·파일 번호를 모두 피한 가장 작은 N(선형 탐색, `u32` 끝까지 차면 `u32::MAX`).
