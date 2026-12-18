@@ -229,6 +229,7 @@ impl DocManager {
                 g.untitled.as_ref().filter(|_| busy).map(|u| u.number)
             })
             .collect();
+        // 알려진 한계: 목록을 읽은 뒤·이 잠금 전에 닫는 중 문서가 첫 파일을 쓰고 끝나면 그 번호를 다시 줄 수 있다(파일은 덮어쓰지 않는다).
         let number = untitled::next_number(&open, &on_disk);
         let slot = untitled::UntitledSlot {
             path: dir.join(untitled::file_name(created_ms, number, format)),
@@ -531,6 +532,13 @@ impl DocManager {
             let e = inner.find(id)?;
             (e.name.clone(), e.save.clone())
         };
+        // 이름 없는 문서(M3f): 대화 상자가 이름 없는 폴더를 가리키지 않게 폴더를 주지 않고, 이름은 `새 문서 N.{확장자}`.
+        let slot_ext = save.lock().untitled.as_ref().map(|u| {
+            u.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "hwpx".to_string())
+        });
+        if let Some(ext) = slot_ext {
+            return Ok((format!("{name}.{ext}"), None));
+        }
         let dir = save.location().and_then(|loc| {
             match fsio::check_place(&loc.canonical, &self.ctx.cfg.temp_roots) {
                 fsio::WritePlace::TempFolder | fsio::WritePlace::Missing => None,
@@ -658,7 +666,8 @@ impl DocManager {
         for h in &open {
             let need = {
                 let g = h.save.lock();
-                g.editable && (g.dirty() || g.composing)
+                // 손대지 않은 이름 없는 새 문서(M3f)는 저장하지 않는다(아래에서 파일을 지운다).
+                g.editable && (g.dirty() || g.composing) && !g.pristine_untitled()
             };
             if need {
                 let ticket = h.save.ticket();
@@ -674,13 +683,108 @@ impl DocManager {
         for d in &closing {
             all &= d.wait_until(left(), |g| g.finished);
         }
+        // 손대지 않은 이름 없는 새 문서(M3f): 저장할 것이 없다고 적고, 남은 이름 없는 파일(고쳤다가 모두
+        // 되돌린 것)을 잠금 밖에서 지운다(우리 파일일 때만). 끝내기가 취소되어 다시 고치면 그 자리에 새로 쓴다.
+        for h in &open {
+            let plan = h.save.update(|g| {
+                if g.in_flight > 0 || !g.pristine_untitled() {
+                    return None;
+                }
+                g.saved_revision = g.revision;
+                g.dirty_since = None;
+                g.blocked_at = None;
+                g.state = SaveState::Saved;
+                g.removal()
+            });
+            let Some(plan) = plan else { continue };
+            if untitled::remove_ours(&plan) {
+                h.save.update(|g| {
+                    if plan.known.is_some() && g.location.as_ref().map(|loc| loc.identity) == plan.known {
+                        g.location = None;
+                        g.expect = None;
+                    }
+                });
+            }
+        }
         all
+    }
+
+    /// 버리기(M3f, `doc_discard`): 이름 없는 문서를 저장하지 않고 닫고, 작업 스레드가 끝나면(마지막 쓰기 뒤)
+    /// 그 이름 없는 파일을 지운다(우리 파일일 때만). 되살리다 열지 못한(Failed) 이름 없는 문서도 받는다.
+    /// 없는 문서는 `UNKNOWN_DOC`, 이름 없는 문서가 아니면(받은 문서·이름 정한 새 문서) `BAD_ARGS`(문서는 그대로).
+    pub fn discard(&self, id: &DocId) -> Result<(), CmdError> {
+        let save = {
+            let mut inner = self.lock();
+            let pos = inner.docs.iter().position(|e| &e.id == id).ok_or_else(|| CmdError::new(ErrorCode::UnknownDoc))?;
+            let untitled = inner.docs.get(pos).is_some_and(|e| e.save.lock().untitled.is_some());
+            if !untitled {
+                return Err(CmdError::new(ErrorCode::BadArgs));
+            }
+            let entry = inner.docs.remove(pos);
+            let save = entry.save.clone();
+            // 끝내러 보내기 전에 단다: 스레드가 먼저 끝나도 표시를 본다.
+            save.update(|g| g.remove_untitled = true);
+            self.retire(&mut inner, entry, false);
+            inner.reap();
+            save
+        };
+        // 작업 스레드가 이미 끝났으면(열지 못한 문서 등) 여기서 지운다. 아직이면 스레드가 끝나며 지운다(한 번만).
+        save.remove_if_marked();
+        Ok(())
+    }
+
+    /// 앱을 시작할 때(M3f): 이름 없는 폴더의 파일을 만든 시각 차례로 연다. 이름은 파일 번호의 `새 문서 N`,
+    /// `newDoc {untitled: true, blank: false}`. 이미 열린 이름 없는 파일(파일 이름으로 견준다)은 건너뛰므로
+    /// 두 번 불러도 한 번만 연다. 깨진 파일은 열기 실패(Failed) 탭이 되고 파일은 그대로다. 연 차례대로 요약을 준다.
+    pub fn restore_untitled(&self) -> Vec<DocSummary> {
+        // 목록 읽기(남은 임시 파일 지우기 포함)·정규화는 잠금 밖에서.
+        let listed = untitled::list(&self.ctx.cfg);
+        if listed.is_empty() {
+            return Vec::new();
+        }
+        let dir = untitled::dir(&self.ctx.cfg);
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+
+        let mut inner = self.lock();
+        inner.reap();
+        let open: Vec<std::ffi::OsString> = inner
+            .docs
+            .iter()
+            .filter_map(|e| e.save.lock().untitled.as_ref().and_then(|u| u.path.file_name().map(|n| n.to_os_string())))
+            .collect();
+        let mut out = Vec::new();
+        for (path, created_ms, number, _) in listed {
+            let Some(file) = path.file_name() else { continue };
+            if open.iter().any(|n| n == file) {
+                continue;
+            }
+            // 목록이 준 파일 이름을 그대로 쓴다(이름을 다시 지어내지 않는다).
+            let slot = untitled::UntitledSlot { path: dir.join(file), number, created_ms };
+            let source = Source::Path(slot.path.clone());
+            let save = SaveDoc::new(None);
+            save.update(|g| {
+                g.new_doc = true;
+                g.untitled = Some(slot);
+                g.born_blank = false;
+                g.touched = false;
+            });
+            // 자리(`location`)와 지문은 작업 스레드가 열 때 읽은 파일로 채운다(그 뒤 저장은 받은 문서와 같은 길).
+            out.push(self.start_with(&mut inner, untitled::display_name(number), save, source));
+        }
+        out
     }
 
     /// 시험용: 다음 저장의 검증을 실패로 바꿔치기한다(엔진·검증 코드는 그대로).
     #[cfg(any(test, feature = "testkit"))]
     pub fn force_verify_failure_for_test(&self, id: &str) -> Result<(), ErrorCode> {
         self.handle(id, None)?.save.update(|g| g.force_verify_failure = true);
+        Ok(())
+    }
+
+    /// 시험용: `force_verify_failure_for_test`를 거둔다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn clear_verify_failure_for_test(&self, id: &str) -> Result<(), ErrorCode> {
+        self.handle(id, None)?.save.update(|g| g.force_verify_failure = false);
         Ok(())
     }
 

@@ -33,7 +33,7 @@ use crate::fsio::{self, CommitError, DiskStamp, FileIdentity, StageError, WriteP
 use crate::preserve::{self, PreserveOptions};
 use crate::protocol::{ErrorCode, NewDocInfo, SaveReason, SaveState};
 
-use super::untitled::UntitledSlot;
+use super::untitled::{self, Removal, UntitledSlot};
 use super::worker::{DocShared, Job};
 
 /// 보관함 쓰기(색인 읽고-고쳐-쓰기 포함)는 프로세스 안에서 한 번에 하나(같은 데이터 폴더를 쓰는 관리자가 여럿이어도).
@@ -102,6 +102,9 @@ pub(crate) struct SaveInner {
     pub born_blank: bool,
     /// 일지에 손댄 곳이 있다(작업 스레드가 편집 뒤 `journal.is_touched()`로 적는다). 새 문서만 적는다.
     pub touched: bool,
+    /// 지우기 표시(M3f): 작업 스레드가 끝나면(`finished`) 이름 없는 파일을 지운다(`take_marked_removal`).
+    /// 버리기(관리자)와 손대지 않은 문서의 닫기(작업 스레드)가 단다.
+    pub remove_untitled: bool,
     #[cfg(any(test, feature = "testkit"))]
     pub force_verify_failure: bool,
 }
@@ -114,6 +117,22 @@ impl SaveInner {
     /// 요약에 보일 새 문서 표시. 받은 문서는 `None`.
     pub(crate) fn new_doc_info(&self) -> Option<NewDocInfo> {
         self.new_doc.then(|| NewDocInfo { untitled: self.untitled.is_some(), blank: self.born_blank && !self.touched })
+    }
+
+    /// 손대지 않은 이름 없는 새 문서(`doc_new`로 만든 뒤 손댄 곳이 없다 — 고쳤다가 모두 되돌린 것 포함).
+    /// 닫거나 끝낼 때 저장하지 않고 이름 없는 파일을 지운다.
+    pub(crate) fn pristine_untitled(&self) -> bool {
+        self.new_doc && self.born_blank && !self.touched && self.untitled.is_some()
+    }
+
+    /// 이름 없는 파일을 지울 계획(파일은 보지 않는다). 이름 없는 문서가 아니면 `None`.
+    pub(crate) fn removal(&self) -> Option<Removal> {
+        let slot = self.untitled.as_ref()?;
+        Some(Removal {
+            path: slot.path.clone(),
+            known: self.location.as_ref().map(|loc| loc.identity),
+            restored: !self.born_blank,
+        })
     }
 
     /// 진행 중인 저장이 없을 때의 정직한 상태.
@@ -153,6 +172,7 @@ impl SaveDoc {
                 untitled: None,
                 born_blank: false,
                 touched: false,
+                remove_untitled: false,
                 #[cfg(any(test, feature = "testkit"))]
                 force_verify_failure: false,
             }),
@@ -179,6 +199,29 @@ impl SaveDoc {
 
     pub(crate) fn location(&self) -> Option<Location> {
         self.lock().location.clone()
+    }
+
+    /// 지우기 표시가 있고 작업 스레드가 끝났으면(남은 저장 없음) 표시를 떼고 지울 계획을 준다(한 번만).
+    /// 부른 쪽이 잠금 밖에서 `untitled::remove_ours`로 지운다. 작업 스레드와 관리자가 둘 다 불러도 하나만 받는다.
+    pub(crate) fn take_marked_removal(&self) -> Option<Removal> {
+        let mut g = self.lock();
+        if !(g.remove_untitled && g.finished) {
+            return None;
+        }
+        g.remove_untitled = false;
+        if g.in_flight > 0 {
+            // 기다림 한도가 지나 끝났다: 아직 쓰는 중일 수 있으니 지우지 않는다(다음 시작에 되살아난다).
+            eprintln!("빛글: 저장이 끝나지 않아 이름 없는 파일을 지우지 않습니다");
+            return None;
+        }
+        g.removal()
+    }
+
+    /// `take_marked_removal` 뒤 지운다(잠금 밖).
+    pub(crate) fn remove_if_marked(&self) {
+        if let Some(r) = self.take_marked_removal() {
+            untitled::remove_ours(&r);
+        }
     }
 
     /// `done`이 참이 될 때까지(또는 시간이 다 될 때까지) 기다린다. 참이 되었으면 true.
@@ -690,6 +733,8 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
         _ => None,
     };
     let state = outcome.state();
+    // 이름 정하기(이름 없는 문서의 다른 곳에 저장)가 성공했을 때 지울 옛 이름 없는 파일.
+    let mut left_untitled: Option<Removal> = None;
     ticket.finish(|g| match outcome {
         SaveOutcome::Saved { stamp, revision } => {
             g.expect = Some(stamp);
@@ -699,6 +744,14 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
             }
             g.saved_revision = g.saved_revision.max(revision);
             g.blocked_at = None;
+            if let (Dest::SaveAs { .. }, true) = (dest, g.untitled.is_some()) {
+                // 이름 없는 자리를 떠난다(성공이 확정된 여기서만). 지울 계획은 옛 자리의 지문으로 만들고
+                // `untitled`를 비운다. 새 자리의 식별자를 못 읽었으면 자리를 비운다(옛 이름 없는 파일로 돌아가지 않게).
+                // 지문을 모르면(한 번도 쓰지 않음) 지울 것이 없다.
+                left_untitled = g.removal().map(|r| Removal { restored: false, ..r });
+                g.untitled = None;
+                g.location = None;
+            }
             if let Some(loc) = new_location {
                 g.location = Some(loc);
             }
@@ -713,6 +766,10 @@ fn apply_outcome(ctx: &SaveCtx, ticket: SaveTicket, dest: &Dest, outcome: SaveOu
             Dest::SaveAs { .. } => g.state = prev_state,
         },
     });
+    // 잠금 밖에서, 우리 파일일 때만 지운다(누가 바꿔 놓았으면 남긴다). 저장 스레드는 하나라 앞선 저장은 모두 끝났다.
+    if let Some(r) = left_untitled {
+        untitled::remove_ours(&r);
+    }
     // `settle`이 Saved/Pending을 정한 뒤: 더 고친 것이 남았으면 다음 저장 때를 잡도록 깨운다.
     let pending = doc.lock().state == SaveState::Pending;
     if pending {
