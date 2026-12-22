@@ -396,6 +396,24 @@ fn selection_covers_the_letters() {
     });
 }
 
+/// 선택 네모는 처음과 끝에 붙은 개체를 덮지 않는다. 그 개체는 지워도 남아야 한다.
+#[test]
+fn objects_at_the_edges_survive_delete() {
+    for (place, hwpx) in PLACES {
+        for kind in [Note, Inline] {
+            for (a, b) in [(2u32, 4u32), (0, 2), (4, 6)] {
+                let what = format!("{place:?} hwpx {hwpx} {kind:?} {a}..{b}");
+                let mut e = doc(place, hwpx, &[("가나다라마바", &[(a, kind), (b, kind)])]);
+                let p = pos(place, 0, 0);
+                e.apply(&[EditCmd::DeleteRange { from: at(&p, a), to: at(&p, b) }], 0).unwrap();
+                let left = paragraph(&e, &p);
+                assert_eq!((left.text.chars().count(), left.controls.len()), (4, 2), "{what}");
+                assert_eq!(left.control_text_positions(), [a as usize; 2], "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn find_boxes_cover_the_match() {
     every(&PAIR, |e, p, text, _, what| {
