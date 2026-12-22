@@ -2,9 +2,9 @@
 // 부품을 모른다: 문서 보기는 `PictureView`로, 알림은 `say`로 받는다.
 import type { AppBackend } from '../backend';
 import { parseCommand } from '../chrome/commands';
-import { ZONE_TEXT } from '../edit/zoneText';
+import { refusedIn } from '../edit/zoneText';
 import type { PicturesDropped } from '../native';
-import { NOT_EDITABLE_TEXT, type Backend, type DocId, type DocStatus, type ErrorCode, type NewDocFormat, type PicPutResult, type TextPos } from '../protocol';
+import { NOT_EDITABLE_TEXT, type Backend, type CaretZone, type DocId, type DocStatus, type ErrorCode, type NewDocFormat, type PicPutResult, type TextPos } from '../protocol';
 import { insertFiles, insertPictures, outcomeNotice, type InsertOutcome, type PictureEditor } from './insert';
 import type { PictureSession } from './pictureSession.svelte';
 import { NO_DOC_TEXT, pictureErrorText, unknownCommandText } from './pictureText';
@@ -18,8 +18,8 @@ export interface PictureView {
   dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void>;
   /** 커서 자리에 넣는다. */
   insertAtCaret(src: PictureSource): Promise<void>;
-  /** 커서가 머리말·꼬리말 안인가(아직 그림을 넣을 수 없다). */
-  inZone?(): boolean;
+  /** 커서가 든 머리말·꼬리말·각주(아직 그림을 넣을 수 없다). 본문이면 null. */
+  inZone?(): CaretZone | null;
 }
 
 const VIEW_ONLY_TEXT = '이 문서는 보기만 됩니다.';
@@ -125,8 +125,9 @@ export async function barCommand(
     return true;
   }
   // 고르게 해 놓고 거절하지 않는다.
-  if (deps.view.inZone?.()) {
-    deps.say(ZONE_TEXT.picture);
+  const zone = deps.view.inZone?.();
+  if (zone) {
+    deps.say(refusedIn(zone, 'picture'));
     return false;
   }
   if (!deps.inApp) {

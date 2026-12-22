@@ -2,7 +2,7 @@
 // 한컴 글쇠 의도 처리, 금 끌기 결과 보내기. 부품을 모른다: 편집 세션·표 세션과 알림 고리(`TableHost`)만 받는다.
 import type { BackendError } from '../backend';
 import type { EditorSession } from '../edit/editor.svelte';
-import { ZONE_TEXT } from '../edit/zoneText';
+import { refusedIn } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, type Grid } from './grid';
 import { parseTableCmdParts, toEdit, type TableCmd, type TableGroup } from './tableCmds';
@@ -102,15 +102,16 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
  * 표 밖이거나 이미 알면 곧바로 풀린다. 끝내 모르면(문서 닫힘·오류·늦음) 그냥 풀리고, 부르는 쪽이 그때 표를 찾지 못해 버린다.
  */
 export function cellReady(host: TableHost, here: TextPos | null): Promise<unknown> {
-  // 머리말·꼬리말 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다.
+  // 머리말·꼬리말·각주 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다.
   if (!here || here.cell.length === 0 || host.editor.zoneKind || host.tables.cellOf(here)) return Promise.resolve();
   return host.tables.whenKnown(here, host.editor.revision);
 }
 
-/** 커서가 머리말·꼬리말이면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 고칠 수 없다. */
+/** 커서가 머리말·꼬리말·각주면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 고칠 수 없다. */
 function refusedInZone(host: TableHost): boolean {
-  if (!host.editor.zoneKind) return false;
-  host.say(ZONE_TEXT.table);
+  const zone = host.editor.zoneKind;
+  if (!zone) return false;
+  host.say(refusedIn(zone, 'table'));
   return true;
 }
 

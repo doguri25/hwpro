@@ -10,7 +10,7 @@
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
-  import { ZONE_TEXT } from './lib/edit/zoneText';
+  import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
@@ -181,7 +181,7 @@
     const ed = editorNow();
     void ed?.selection;
     void ed?.caret;
-    // 아직 만들지 않은 머리말·꼬리말에는 물을 글이 없다(커서는 본문의 것이다).
+    // 아직 만들지 않은 머리말·꼬리말에는 물을 글이 없다(커서는 본문의 것이다). 각주면 `formatRange`가 null이라 묻지 않는다.
     const sel = ed?.zone?.exists === false ? null : (ed?.formatRange() ?? null);
     const rev = ed?.revision ?? 0;
     untrack(() => f.refresh(sel, rev));
@@ -216,14 +216,14 @@
     const raw = t?.view.bar ?? '';
     if (!t || detectMode(raw) !== 'command') return [];
     const canEdit = t.status.state === 'ready' && t.status.editable.editable;
-    // 머리말·꼬리말 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
+    // 머리말·꼬리말·각주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
     // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).
     const ed = editorNow();
     const state = ed && !ed.hasSelection ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
     const about = (id: string, name: string) => id === `cmd:${name}` || id.startsWith(`arg:${name}:`);
-    const noShape = !canEdit || ed?.zone?.exists === false;
+    const noShape = !canEdit || ed?.zone?.exists === false || ed?.zoneKind === 'footnote';
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
       noShape || (noFont && about(it.id, '글꼴')) || (ed?.zoneKind && about(it.id, '스타일')) ? { ...it, disabled: true } : it,
     );
@@ -594,7 +594,7 @@
     }
     await settleFor(t.docId, false)();
     if (ed.zoneKind) {
-      say(ZONE_TEXT.summary, 5000);
+      say(refusedIn(ed.zoneKind, 'summary'), 5000);
       return false;
     }
     const r = await insertLines(ed, backend, t.docId, text);
@@ -616,7 +616,7 @@
     const st = t?.status;
     const ed = docView?.editSession() ?? null;
     if (!t || st?.state !== 'ready' || !st.editable.editable || !ed) return onbar();
-    if (ed.zoneKind) return void say(ZONE_TEXT.ai, 5000);
+    if (ed.zoneKind) return void say(refusedIn(ed.zoneKind, 'ai'), 5000);
     const r = ed.formatRange();
     const range = ed.hasSelection && r ? { from: r.start, to: r.end } : null;
     const o = await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false) });

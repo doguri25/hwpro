@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import type { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
-import { ZONE_TEXT } from '../edit/zoneText';
+import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import type { EditCmd, TextPos } from '../protocol';
 import { cellAt } from './grid';
 import { TableSession } from './tableSession.svelte';
@@ -45,7 +45,7 @@ async function setup(opts: { lock?: boolean; fake?: FakeBackend } = {}) {
   return { fake, docId, editor, tables, host, said, bars, lists, rejected, t, box, refresh, edits };
 }
 
-describe('머리말·꼬리말 안(N5)', () => {
+describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
   test('표 명령은 기다리지 않고 까닭을 말하고, 칸 글쇠는 받지 않는다', async () => {
     const { fake, docId, editor, host, said, edits } = await setup();
     fake.setMargin(docId, 'header', { paras: ['머리말'] });
@@ -56,6 +56,18 @@ describe('머리말·꼬리말 안(N5)', () => {
     for (const kind of ['nextCell', 'prevCell', 'selectCell'] as const) expect(tableKey(host, { kind })).toBe(false);
     expect(edits()).toEqual([]);
     expect(editor.zone?.which).toBe('header');
+  });
+
+  test('각주 안에서도 표 명령은 각주의 말로 까닭을 말하고, 칸 글쇠는 받지 않는다', async () => {
+    const { fake, docId, editor, host, said, edits } = await setup();
+    fake.setNotes(docId, [{ mark: { para: 0, offset: 0 }, paras: ['  각주 글'] }]);
+    await editor.caretAt({ section: 0, para: 0, offset: 3, cell: [{ control: 100, cell: 0, para: 0 }] });
+    expect(editor.zoneKind).toBe('footnote');
+    expect(await runBar(host, '표', '3x4')).toBe(false);
+    expect(await runTable(host, { name: '줄아래' })).toBe(false);
+    expect(said).toEqual([NOTE_TEXT.table, NOTE_TEXT.table]);
+    for (const kind of ['nextCell', 'prevCell', 'selectCell'] as const) expect(tableKey(host, { kind })).toBe(false);
+    expect(edits()).toEqual([]);
   });
 });
 

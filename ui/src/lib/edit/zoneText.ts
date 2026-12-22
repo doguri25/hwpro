@@ -1,7 +1,7 @@
-// 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
-import type { Caret, MarginKind, ZoneInfo } from '../protocol';
+// 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)과 각주(N6 ①)의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
+import type { Caret, CaretZone, MarginKind, ZoneInfo } from '../protocol';
 
-/** 커서가 표 칸 안인가. 머리말·꼬리말 자리도 `cell`이 한 걸음 있어 `cell`만으로는 표 칸과 가를 수 없다. */
+/** 커서가 표 칸 안인가. 머리말·꼬리말·각주 자리도 `cell`이 한 걸음 있어 `cell`만으로는 표 칸과 가를 수 없다. */
 export const inTableCell = (c: Caret | null | undefined): boolean => !!c && !c.zone && c.pos.cell.length > 0;
 
 export const MARGIN_NAMES: Readonly<Record<MarginKind, string>> = { header: '머리말', footer: '꼬리말' };
@@ -58,6 +58,25 @@ export const ZONE_TEXT = {
   noDoc: '머리말·꼬리말을 고칠 문서를 먼저 여세요.',
   viewOnly: '이 문서는 보기만 됩니다.',
 } as const;
+
+export const NOTE_TEXT = {
+  label: '각주',
+  /** 읽기 도구에 한 번. */
+  entered: '각주. Esc로 본문에 돌아갑니다.',
+  // ---- 그 안에서 아직 안 되는 일 ----
+  table: '각주에는 아직 표를 넣을 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
+  picture: '각주에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  style: '각주의 글자와 문단 모양은 아직 바꿀 수 없습니다.',
+  pageBreak: '각주에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
+  pageSetup: '각주에서는 용지를 바꿀 수 없습니다. Esc로 본문에 나온 뒤 바꾸세요.',
+  pageNumber: '각주에서는 쪽 번호를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  ai: '각주의 글은 아직 AI로 고칠 수 없습니다.',
+  summary: '각주에는 녹음 글을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+} as const;
+
+/** 머리말·꼬리말이나 각주 안에서 안 되는 일의 까닭. */
+export const refusedIn = (z: CaretZone, what: 'table' | 'picture' | 'style' | 'pageBreak' | 'pageSetup' | 'ai' | 'summary'): string =>
+  (z === 'footnote' ? NOTE_TEXT : ZONE_TEXT)[what];
 
 /**
  * 띠 한 줄: 무엇에 들어와 있고, 고치면 어디까지 바뀌는가. 아직 없음 > 고칠 수 없음 > 감춤 > 이어받음 > 적용 쪽 가운데 하나만

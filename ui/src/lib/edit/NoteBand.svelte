@@ -1,0 +1,92 @@
+<script lang="ts">
+  // 각주에 커서가 있는 동안의 덧그림: 그 각주의 왼쪽에 얇은 금과 "각주" 이름표. 본문은 흐리지 않고 누르기도 막지 않는다.
+  import type { Backend, DocId, TextPos } from '../protocol';
+  import type { EditorSession } from './editor.svelte';
+  import type { PagePlace } from './geometry';
+  import { noteMarks, type NoteMark } from './noteBand';
+  import { NOTE_TEXT } from './zoneText';
+
+  let { places, editor, backend, docId }: {
+    /** 보이는 쪽들의 자리. */
+    places: PagePlace[];
+    editor: EditorSession;
+    backend: Pick<Backend, 'docMove' | 'docSelect'>;
+    docId: DocId;
+  } = $props();
+
+  /** 치는 동안에는 묻지 않는다: 잠깐 멈추면 늘어난 줄까지 다시 잰다. */
+  const QUIET_MS = 150;
+
+  /** 커서가 든 각주(처음 자리)를 글로 적은 것. 각주 밖이면 빈 글. */
+  const note = $derived.by(() => {
+    const c = editor.caret;
+    return c?.zone === 'footnote' ? JSON.stringify({ ...c.pos, offset: 0, cell: [{ ...c.pos.cell[0], para: 0 }] }) : '';
+  });
+  let shown = $state.raw<{ note: string; marks: NoteMark[] } | null>(null);
+
+  $effect(() => {
+    void editor.revision;
+    const my = note;
+    if (my === '') {
+      shown = null;
+      return;
+    }
+    let stale = false;
+    const ask = async () => {
+      const a = await backend.docMove(docId, JSON.parse(my) as TextPos, 'docStart', null);
+      const b = await backend.docMove(docId, a.pos, 'docEnd', null);
+      const s = await backend.docSelect(docId, a.pos, b.pos);
+      if (!stale) shown = { note: my, marks: noteMarks(a.rect, s.rects) };
+    };
+    // 못 물으면 앞의 것을 그대로 둔다(그사이 각주가 없어졌으면 커서가 곧 나온다).
+    const t = setTimeout(() => void ask().catch(() => {}), shown?.note === my ? QUIET_MS : 0);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  });
+
+  const bars = $derived(
+    (shown?.note === note ? shown.marks : []).flatMap((m, i) => {
+      const p = places.find((q) => q.page === m.page);
+      return p ? [{ i, left: p.left + m.x * p.scale, top: p.top + m.top * p.scale, height: m.height * p.scale }] : [];
+    }),
+  );
+</script>
+
+<div class="layer" aria-hidden="true">
+  {#each bars as b (b.i)}
+    <div class="bar" data-testid="note-band" style:left="{b.left}px" style:top="{b.top}px" style:height="{b.height}px">
+      {#if b.i === 0}<span>{NOTE_TEXT.label}</span>{/if}
+    </div>
+  {/each}
+</div>
+<!-- 읽기 도구에는 들어갈 때 한 번. 상자는 늘 있고 글만 바뀌어야 읽는다. -->
+<p class="note-say sr-only" role="status">{note === '' ? '' : NOTE_TEXT.entered}</p>
+
+<style>
+  .layer { position: absolute; inset: 0; pointer-events: none; }
+  /* 종이는 어느 테마에서나 희다. */
+  .bar {
+    position: absolute;
+    width: 2px;
+    margin-left: -2px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--pic-edge) 75%, transparent);
+    animation: fade 0.18s ease-out;
+  }
+  span {
+    position: absolute;
+    top: 0;
+    right: 7px;
+    color: var(--pic-edge);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  @keyframes fade { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .bar { animation: none; }
+  }
+</style>

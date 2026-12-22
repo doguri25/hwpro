@@ -13,7 +13,7 @@ import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type Forma
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, shiftControls, type Made } from './zoneDraft';
-import { inTableCell, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
+import { inTableCell, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -143,9 +143,11 @@ export class EditorSession {
 
   /** 들어온 머리말(꼬리말)에 대해 핵심부가 준 것. 커서가 나가면 뜻이 없다(`zone`으로 읽는다). */
   private zoneInfo = $state.raw<ZoneInfo | null>(null);
-  /** 마지막 본문 자리(머리말에 들어가 있는 동안은 들어오기 전 자리). */
+  /** 마지막 본문 자리(머리말에 들어가 있는 동안은 들어오기 전 자리, 각주면 그 번호가 달린 자리). */
   private back: TextPos | null = null;
-  /** 머리말에서 본문으로 돌아오며 놓은 커서. 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다). */
+  /** `back`을 물어 둔 각주. 각주 밖이면 null. */
+  private note: TextPos | null = null;
+  /** 머리말·각주에서 본문으로 돌아오며 놓은 커서. 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다). */
   returned: Caret | null = null;
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
   placed: Caret | null = null;
@@ -172,7 +174,7 @@ export class EditorSession {
     return this.draft ?? (z && this.caret?.zone === z.which ? z : null);
   }
 
-  /** 들어가 있는 여백(핵심부에 상태를 묻기 전에도 안다). 본문이나 표 칸이면 null. */
+  /** 들어가 있는 여백이나 각주(핵심부에 상태를 묻기 전에도 안다). 본문이나 표 칸이면 null. 각주에는 `zone`이 없다. */
   get zoneKind(): CaretZone | null {
     return this.draft?.which ?? this.caret?.zone ?? null;
   }
@@ -310,7 +312,7 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'enterZone', page, which, at, after, done }));
   }
 
-  /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. 본문이면 아무 일도 없다. */
+  /** 머리말·꼬리말에서는 들어오기 전 본문 자리로, 각주에서는 그 번호가 달린 본문 자리로 나온다. 본문이면 아무 일도 없다. */
   leaveZone(): Promise<void> {
     if (this.disposed) return Promise.resolve();
     return new Promise((done) => this.dispatch({ kind: 'leaveZone', done }));
@@ -398,8 +400,12 @@ export class EditorSession {
     });
   }
 
-  /** 모양의 지금 값을 물을 범위: 선택이 있으면 문서 차례로 정렬한 선택, 없으면 커서(둘이 같다). 커서도 없으면 null. */
+  /**
+   * 모양의 지금 값을 물을 범위: 선택이 있으면 문서 차례로 정렬한 선택, 없으면 커서(둘이 같다). 커서도 없거나 각주면(모양을 아직
+   * 묻지도 바꾸지도 못한다) null.
+   */
   formatRange(): { start: TextPos; end: TextPos } | null {
+    if (this.zoneKind === 'footnote') return null;
     const r = this.disposed ? null : this.selRange();
     if (r) return { start: r.from, end: r.to };
     const c = this.disposed ? null : this.caret;
@@ -447,6 +453,10 @@ export class EditorSession {
     if (this.disposed) return i.done(null);
     if (this.draft) {
       this.onNote?.(ZONE_TEXT.notYet(this.draft.which));
+      return i.done(null);
+    }
+    if (this.zoneKind === 'footnote') {
+      this.onNote?.(refusedIn('footnote', 'style'));
       return i.done(null);
     }
     const held = this.selection;
@@ -722,7 +732,7 @@ export class EditorSession {
     return { pos: m.pos, rect: m.rect };
   }
 
-  /** 본문 자리 `pos`에 커서를 놓는다(머리말에서 나오기). */
+  /** 본문 자리 `pos`에 커서를 놓는다(머리말·각주에서 나오기). */
   private async toBody(pos: TextPos | null = this.back): Promise<void> {
     const c = await this.bodyCaret(pos);
     if (this.disposed) return;
@@ -750,7 +760,9 @@ export class EditorSession {
     const c = this.caret;
     if (this.disposed || !c) return;
     const which = c.zone;
-    if (which !== 'header' && which !== 'footer') {
+    if (which === 'footnote') return this.syncNote(c, stale);
+    this.note = null;
+    if (which === undefined) {
       this.zoneInfo = null;
       this.back = c.pos;
       return;
@@ -762,6 +774,17 @@ export class EditorSession {
     if (!z || !mine(z)) return this.toBody();
     this.zoneInfo = z;
     if (this.made?.both) this.made.split = !!z.oddEven;
+  }
+
+  /** 각주에 막 들어섰으면 나올 자리를 묻는다: 본문에서 각주까지 고르면 핵심부가 그 번호가 달린 자리에서 자른다. */
+  private async syncNote(c: Caret, stale: boolean): Promise<void> {
+    this.zoneInfo = null;
+    if (!stale && this.note && sameList(this.note, c.pos)) return;
+    const host = { section: c.pos.section, para: c.pos.para, offset: 0, cell: [] };
+    const s = await this.backend.docSelect(this.docId, host, c.pos).catch(() => null);
+    if (this.disposed || this.caret !== c) return;
+    this.note = c.pos;
+    this.back = s?.focus ?? host;
   }
 
   /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
@@ -1037,6 +1060,27 @@ export class EditorSession {
     this.setSelection(null);
   }
 
+  /**
+   * 각주에서 끌기: 그 각주 안에 머문다. 밖으로 끌면 그쪽 끝까지 고른다. 본문에서 시작해 각주 위로 끌었으면 고른 것을 그대로 둔다
+   * (`hit`은 끈 자리의 글).
+   */
+  private async extendInNote(i: Extract<Intent, { kind: 'place' | 'extendTo' }>, hit: Caret | null): Promise<void> {
+    const c = this.caret;
+    if (c?.zone !== 'footnote') return;
+    let to = hit && sameList(hit.pos, c.pos) ? hit : null;
+    if (!to) {
+      const r = c.rect;
+      if (!r) return;
+      const y = (i.page - r.page) * 1e6 + i.y;
+      if (y >= r.y && y <= r.y + r.height) return;
+      const m = await this.backend.docMove(this.docId, c.pos, y < r.y ? 'docStart' : 'docEnd', null);
+      if (this.disposed) return;
+      to = this.caretFrom(m.pos, m.rect, m.zone);
+    }
+    this.preferredX = null;
+    return this.selectTo(this.selection?.anchor ?? c.pos, to);
+  }
+
   private flushIdle(): void {
     const w = this.idleWaiters;
     this.idleWaiters = [];
@@ -1164,7 +1208,7 @@ export class EditorSession {
       case 'pageBreak': {
         if (at.cell.length > 0) {
           await this.leaveSlot();
-          if (!this.disposed) this.onNote?.(this.caret?.zone ? ZONE_TEXT.pageBreak : PAGE_BREAK_TEXT.inCell);
+          if (!this.disposed) this.onNote?.(this.caret?.zone ? refusedIn(this.caret.zone, 'pageBreak') : PAGE_BREAK_TEXT.inCell);
           return i.done?.(false);
         }
         const r = await this.send([...erase, { kind: 'PageBreak', at, on: true }]);
@@ -1262,6 +1306,7 @@ export class EditorSession {
         if (z && (extend || same)) return this.placeInZone(z, i, extend);
         const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
         if (this.disposed) return;
+        if (extend && (hit?.zone || this.caret?.zone === 'footnote')) return this.extendInNote(i, hit);
         // 머리말에 있다가 글이 없는 곳을 눌렀다: 들어오기 전 본문 자리로 나온다.
         if (!hit) return this.draft ? this.leaveDraft() : z ? this.toBody() : undefined;
         this.draft = null;

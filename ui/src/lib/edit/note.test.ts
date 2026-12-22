@@ -1,0 +1,191 @@
+// 이미 있는 각주의 글 고치기(N6 ①): 편집 세션의 규칙. 화면 쪽은 view/DocView.note.test.ts.
+import { afterEach, describe, expect, test } from 'vitest';
+import type { BackendError } from '../backend';
+import { FakeBackend, FAKE_MODEL, type FakeNote } from '../backend.fake';
+import type { EditCmd, TextPos } from '../protocol';
+import { EditorSession } from './editor.svelte';
+import { inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT } from './zoneText';
+
+const body = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+const inNote = (note: number, host: number, para: number, offset: number): TextPos => ({
+  section: 0, para: host, offset, cell: [{ control: 100 + note, cell: 0, para }],
+});
+let live: EditorSession[] = [];
+afterEach(() => {
+  live.forEach((s) => s.dispose());
+  live = [];
+});
+
+/** 본문 문단 0의 글자 1과 문단 1의 글자 2에 각주. 둘째 각주는 두 문단이다. */
+const NOTES: FakeNote[] = [
+  { mark: { para: 0, offset: 1 }, paras: ['  첫 각주'] },
+  { mark: { para: 1, offset: 2 }, paras: ['  둘째', '이어서'] },
+];
+const FOOT = FAKE_MODEL.pageHeight - FAKE_MODEL.originY;
+/** 각주 줄 셋의 y(위에서부터). */
+const Y = [3, 2, 1].map((n) => FOOT - n * FAKE_MODEL.lineHeight + 5);
+const X = (col: number) => FAKE_MODEL.originX + col * FAKE_MODEL.charWidth + 1;
+
+async function setup(notes = NOTES) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
+  fake.setNotes(id, notes);
+  const rejected: BackendError[] = [];
+  const said: string[] = [];
+  const s = new EditorSession(fake, id, () => {}, undefined, (e) => rejected.push(e));
+  s.onNote = (m) => said.push(m);
+  live.push(s);
+  await s.caretAt(body(0, 3));
+  const press = async (col: number, row: number, extend = false) => {
+    s.dispatch({ kind: 'place', page: 0, x: X(col), y: Y[row], extend });
+    await s.idle();
+  };
+  const send = async (...is: Parameters<EditorSession['dispatch']>[0][]) => {
+    is.forEach((i) => s.dispatch(i));
+    await s.idle();
+  };
+  return { fake, id, s, rejected, said, press, send, text: (i: number) => fake.marginTextOf(id, `note${i}`) };
+}
+
+describe('들어가고 나오기', () => {
+  test('한 번 누르면 그 각주에 커서가 선다. 머리말의 띠·정리·표 칸 일은 딸려 오지 않는다', async () => {
+    const { fake, s, press } = await setup();
+    await press(3, 1);
+    expect(s.caret).toMatchObject({ zone: 'footnote', pos: inNote(1, 1, 0, 3) });
+    expect([s.zoneKind, s.zone, s.zonePage, s.inCell, inTableCell(s.caret), s.formatRange()]).toEqual(['footnote', null, null, false, false, null]);
+    expect(fake.calls.some((c) => c.name === 'doc_zone')).toBe(false);
+  });
+
+  test('나오면 본문의 그 각주 번호 자리다. 다른 각주로 옮겨 갔으면 옮겨 간 각주의 것이다', async () => {
+    const { s, press } = await setup();
+    await press(3, 0);
+    await s.leaveZone();
+    expect([s.caret?.pos, s.zoneKind]).toEqual([body(0, 1), null]);
+    await press(3, 0);
+    await press(1, 2);
+    expect(s.caret?.pos).toEqual(inNote(1, 1, 1, 1));
+    await s.leaveZone();
+    expect(s.caret?.pos).toEqual(body(1, 2));
+    expect(s.returned).toBe(s.caret);
+  });
+
+  test('나와서 이어 치면 본문에 들어간다', async () => {
+    const { fake, id, s, press, send, text } = await setup();
+    await press(5, 1);
+    await send({ kind: 'type', text: '!' });
+    await s.leaveZone();
+    await send({ kind: 'type', text: '끝' });
+    expect([text(1)[0], fake.textOf(id)]).toEqual(['  둘째!', ['가나다', '라마끝바']]);
+  });
+
+  test('각주에서 머리말로 갔다 나오면 그 각주의 번호로 돌아온다', async () => {
+    const { fake, id, s, press } = await setup();
+    fake.setMargin(id, 'header', { paras: ['머리말'] });
+    await press(3, 1);
+    expect(await s.enterZone(0, 'header')).toBe('in');
+    await s.leaveZone();
+    expect(s.caret?.pos).toEqual(body(1, 2));
+  });
+});
+
+describe('그 안에서 고치기', () => {
+  test('치기·조합·Enter·붙여넣기·지우기·되돌리기가 본문과 같은 길로 간다', async () => {
+    const { s, press, send, text, rejected } = await setup();
+    await press(0, 0); // 번호를 눌러도 그 뒤다
+    expect(s.caret?.pos.offset).toBe(2);
+    await send({ kind: 'type', text: 'A' }, { kind: 'compose', text: '하' });
+    await send({ kind: 'compose', text: '한' });
+    await send({ kind: 'type', text: '한' });
+    expect(text(0)).toEqual(['  A한첫 각주']);
+    await send({ kind: 'enter' });
+    expect(text(0)).toEqual(['  A한', '첫 각주']);
+    await send({ kind: 'backspace' }, { kind: 'backspace' });
+    expect(text(0)).toEqual(['  A첫 각주']);
+    await send({ kind: 'paste', text: '가\n나' });
+    expect(text(0)).toEqual(['  A가', '나첫 각주']);
+    for (let i = 0; i < 8; i++) await send({ kind: 'undo' });
+    expect(text(0)).toEqual(['  첫 각주']);
+    expect([text(1), rejected]).toEqual([['  둘째', '이어서'], []]);
+    expect(s.zoneKind).toBe('footnote');
+  });
+
+  test('번호는 지워지지 않는다: 맨 앞의 Backspace는 아무 일도 없고, 모두 골라 지워도 남는다', async () => {
+    const { fake, s, press, send, text, rejected } = await setup();
+    await press(2, 1);
+    const edits = () => fake.calls.filter((c) => c.name === 'doc_edit').length;
+    await send({ kind: 'backspace' });
+    expect(edits()).toBe(0);
+    await send({ kind: 'selectAll' });
+    expect(s.selectionText).toBe('둘째\n이어서');
+    await send({ kind: 'backspace' });
+    expect(text(1)).toEqual(['  ']);
+    await send({ kind: 'backspace' }, { kind: 'type', text: '새 글' });
+    expect([text(1), rejected]).toEqual([['  새 글'], []]);
+  });
+
+  test('화살표는 각주 안에서만 움직인다', async () => {
+    const { s, press, send } = await setup();
+    await press(3, 1);
+    for (const motion of ['up', 'up', 'left', 'left', 'lineStart', 'docStart'] as const) await send({ kind: 'move', motion, extend: false });
+    expect(s.caret?.pos).toEqual(inNote(1, 1, 0, 2));
+    for (const motion of ['down', 'down', 'docEnd', 'right'] as const) await send({ kind: 'move', motion, extend: false });
+    expect(s.caret?.pos).toEqual(inNote(1, 1, 1, 3));
+  });
+});
+
+describe('끌기', () => {
+  test('각주 밖으로 끌면 그쪽 끝까지만 고르고, 커서는 각주에 남는다', async () => {
+    const { s, press, send, rejected } = await setup();
+    await press(3, 1);
+    await send({ kind: 'extendTo', page: 0, x: X(1), y: 80 }); // 본문
+    expect([s.selectionText, s.zoneKind]).toEqual(['둘', 'footnote']);
+    await send({ kind: 'extendTo', page: 0, x: X(2), y: Y[0] }); // 앞 각주
+    expect(s.selectionText).toBe('둘');
+    await send({ kind: 'extendTo', page: 0, x: X(2), y: Y[2] });
+    expect(s.selectionText).toBe('째\n이어');
+    await send({ kind: 'extendTo', page: 0, x: X(2), y: FOOT + 30 }); // 글이 없는 아래
+    expect(s.selectionText).toBe('째\n이어서');
+    expect([s.selection?.anchor, s.error, rejected]).toEqual([inNote(1, 1, 0, 3), null, []]);
+  });
+
+  test('본문에서 시작해 각주 위로 끌면 고른 것이 그대로다', async () => {
+    const { s, send, press } = await setup();
+    await send({ kind: 'place', page: 0, x: X(0), y: 75, extend: false }, { kind: 'extendTo', page: 0, x: X(2), y: 95 });
+    expect(s.selectionText).toBe('가나다\n라마');
+    await press(3, 1, true);
+    expect([s.selectionText, s.zoneKind]).toEqual(['가나다\n라마', null]);
+  });
+});
+
+describe('아직 안 되는 일', () => {
+  test('모양 명령과 쪽 나누기는 핵심부에 묻지 않고 까닭을 말한다', async () => {
+    const { fake, s, press, send, said, rejected } = await setup();
+    await press(3, 1);
+    await send({ kind: 'selectAll' });
+    const before = fake.calls.length;
+    let built = 0;
+    const cmd = (kind: 'FormatChars' | 'ApplyStyle') => ({ kind, start: body(0, 0), end: body(0, 0), props: { bold: true }, style: 1 }) as unknown as EditCmd;
+    expect(await s.formatWith(async () => (built++, { cmd: cmd('FormatChars') }))).toBeNull();
+    expect(await s.format(cmd('ApplyStyle'))).toBeNull();
+    expect(await s.addPending({ bold: true })).toBe(false);
+    expect(await s.pageBreak()).toBe(false);
+    expect([built, fake.calls.length, s.pending, rejected]).toEqual([0, before, null, []]);
+    expect(said).toEqual([NOTE_TEXT.style, NOTE_TEXT.style, NOTE_TEXT.style, NOTE_TEXT.pageBreak]);
+    expect(s.selectionText).toBe('둘째\n이어서');
+  });
+
+  test('각주와 머리말은 저마다의 말로 까닭을 말한다', () => {
+    for (const what of ['table', 'picture', 'style', 'pageBreak', 'pageSetup', 'ai', 'summary'] as const) {
+      expect(refusedIn('footnote', what)).toMatch(/^각주/);
+      expect([refusedIn('header', what), refusedIn('footer', what)]).toEqual([ZONE_TEXT[what], ZONE_TEXT[what]]);
+    }
+  });
+
+  test('잠긴 각주를 고치면 거절이 알려지고 커서는 각주에 남는다', async () => {
+    const { s, send, text, rejected } = await setup([{ ...NOTES[0], locked: true }]);
+    s.dispatch({ kind: 'place', page: 0, x: X(3), y: Y[2], extend: false });
+    await send({ kind: 'type', text: '가' });
+    expect(rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
+    expect([text(0), s.zoneKind, s.caret?.pos.offset]).toEqual([['  첫 각주'], 'footnote', 3]);
+  });
+});
