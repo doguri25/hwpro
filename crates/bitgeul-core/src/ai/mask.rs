@@ -121,6 +121,18 @@ pub fn apply_all(texts: &[&str]) -> (Vec<String>, Mapping) {
 
 /// 자리표를 원래 값으로 되돌린다. 보낸 적 없는 자리표(원문에 글자로 있던 것은 빼고)가 있으면 `Err`.
 pub fn unmask(m: &Mapping, s: &str) -> Result<String, UnknownPlaceholder> {
+    let (out, all_known) = unmask_known(m, s);
+    if all_known {
+        Ok(out)
+    } else {
+        Err(UnknownPlaceholder)
+    }
+}
+
+/// 아는 자리표만 원래 값으로 되돌리고 모르는 자리표는 글자 그대로 둔다(녹음 요약: 항목을 버리지 않고 "근거 없음"으로 둔다).
+/// 둘째 값은 모두 아는 자리표였는가.
+pub fn unmask_known(m: &Mapping, s: &str) -> (String, bool) {
+    let mut all_known = true;
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(k) = rest.find('〔') {
@@ -131,9 +143,8 @@ pub fn unmask(m: &Mapping, s: &str) -> Result<String, UnknownPlaceholder> {
                 let tok = &tail[..e + '〕'.len_utf8()];
                 if let Some(v) = m.get(tok) {
                     out.push_str(v);
-                } else if is_placeholder(tok) && !m.reserved.iter().any(|r| r == tok) {
-                    return Err(UnknownPlaceholder);
                 } else {
+                    all_known &= !is_placeholder(tok) || m.reserved.iter().any(|r| r == tok);
                     out.push_str(tok);
                 }
                 rest = &tail[tok.len()..];
@@ -145,7 +156,7 @@ pub fn unmask(m: &Mapping, s: &str) -> Result<String, UnknownPlaceholder> {
         }
     }
     out.push_str(rest);
-    Ok(out)
+    (out, all_known)
 }
 
 /// `〔<종류><숫자>〕` 꼴인가.
@@ -333,6 +344,7 @@ mod tests {
         assert_eq!(m.len(), 1);
         assert_eq!(unmask(&m, "〔전화2〕와 〔전화1〕").unwrap(), "010-1234-5678와 〔전화1〕");
         assert_eq!(unmask(&m, "〔전화3〕"), Err(UnknownPlaceholder));
+        assert_eq!(unmask_known(&m, "〔전화3〕, 〔전화2〕"), ("〔전화3〕, 010-1234-5678".to_owned(), false));
         assert!(!format!("{m:?}").contains("5678"));
     }
 

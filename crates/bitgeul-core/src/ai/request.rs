@@ -5,6 +5,7 @@
 //!   몸 `{ model: "claude-opus-5-5", max_tokens: 16000, system: [{ text, cache_control }], messages: [user],
 //!   output_config: { effort: "low", format: { type: "json_schema", schema } }, fallbacks: "default" }`.
 //!   `thinking`은 보내지 않는다(이 모델은 끌 수 없고, 깊이는 effort로만 정한다).
+//! - 녹음 요약은 같은 몸에서 틀(schema)·생각 깊이(`effort: "medium"`)·시간 제한([`SUMMARY_TIMEOUT`])만 다르다([`Shape`]).
 //! - 전송은 [`NetTransport`]가 `crate::net::send`로만 한다(허용 목록·넘겨받기 없음·크기 한도·시간 제한).
 //!   SDK의 재시도·넘겨받기는 0으로 끄고, SDK 자체 시간 제한은 두지 않는다(`net`이 전체 시간을 잰다).
 //! - SDK는 비동기라 이 파일의 작은 [`block_on`]으로 부른다. 전송이 그 자리에서 끝나므로 런타임이 필요 없다.
@@ -27,7 +28,7 @@ use anthropic::types::beta::messages::{
     BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
 };
 
-use super::{pipeline, AiProvider, Prompt, SuggestReq, SuggestResp};
+use super::{pipeline, summary, validate, AiProvider, Prompt, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
 use crate::secret::{SecretKey, SecretStore};
@@ -40,6 +41,8 @@ pub const MAX_TOKENS: i64 = 16000;
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 /// 고치기 시간 제한.
 pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 녹음 요약 시간 제한(긴 글을 한 번에 받는다).
+pub const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
 const BASE_URL: &str = "https://api.anthropic.com";
 
 /// Claude 제공자. 키는 들고 있지 않고 요청마다 저장소에서 읽는다.
@@ -48,7 +51,15 @@ pub struct ClaudeProvider {
     net: NetPolicy,
     base_url: String,
     timeout: Duration,
+    summary_timeout: Duration,
     max_bytes: u64,
+}
+
+/// 요청마다 다른 것: 답의 틀, 생각 깊이, 시간 제한. 나머지(모델·대체 규칙·답 길이·네트워크 길)는 모든 요청이 같다.
+struct Shape {
+    schema: serde_json::Value,
+    effort: BetaEffortLevel,
+    timeout: Duration,
 }
 
 impl std::fmt::Debug for ClaudeProvider {
@@ -56,6 +67,7 @@ impl std::fmt::Debug for ClaudeProvider {
         f.debug_struct("ClaudeProvider")
             .field("base_url", &self.base_url)
             .field("timeout", &self.timeout)
+            .field("summary_timeout", &self.summary_timeout)
             .field("max_bytes", &self.max_bytes)
             .field("secret_available", &self.secret.available())
             .finish()
@@ -70,6 +82,7 @@ impl ClaudeProvider {
             net: NetPolicy::app(),
             base_url: BASE_URL.to_owned(),
             timeout: SUGGEST_TIMEOUT,
+            summary_timeout: SUMMARY_TIMEOUT,
             max_bytes: net::DEFAULT_MAX_BYTES,
         }
     }
@@ -88,10 +101,11 @@ impl ClaudeProvider {
         Some(ClaudeProvider { net, ..self.with_base_url(base_url) })
     }
 
-    /// 시험용: 시간 제한을 바꾼다.
+    /// 시험용: 시간 제한을 바꾼다(고치기·요약 모두).
     #[cfg(feature = "testkit")]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self.summary_timeout = timeout;
         self
     }
 
@@ -102,7 +116,7 @@ impl ClaudeProvider {
         self
     }
 
-    fn ask(&self, prompt: &Prompt) -> Result<String, ErrorCode> {
+    fn ask(&self, prompt: &Prompt, shape: Shape) -> Result<String, ErrorCode> {
         let url = format!("{}/v1/messages", self.base_url);
         // 1. 주소 검사(연결 전).
         self.net.check(&url).map_err(|_| ErrorCode::Forbidden)?;
@@ -114,7 +128,7 @@ impl ClaudeProvider {
         let last = Arc::new(Mutex::new(None));
         let transport = NetTransport {
             policy: self.net.clone(),
-            limits: Limits { timeout: self.timeout, max_bytes: self.max_bytes },
+            limits: Limits { timeout: shape.timeout, max_bytes: self.max_bytes },
             last: last.clone(),
         };
         let client = anthropic::Client::builder()
@@ -128,7 +142,7 @@ impl ClaudeProvider {
             .build()
             .map_err(|_| ErrorCode::AiRefused)?;
         drop(key);
-        let result = block_on(client.beta().messages().create(params(prompt)).into_future());
+        let result = block_on(client.beta().messages().create(params(prompt, shape)).into_future());
         drop(client);
         let outcome = *last.lock().unwrap_or_else(|e| e.into_inner());
         let message = match result {
@@ -143,7 +157,7 @@ impl ClaudeProvider {
         };
         match message.stop_reason {
             Some(BetaStopReason::EndTurn) => {}
-            // 거절(대체 모델까지 거절)·잘림·그 밖의 멈춤은 제안을 만들지 않는다.
+            // 거절(대체 모델까지 거절)·잘림·그 밖의 멈춤은 제안·요약을 만들지 않는다.
             _ => return Err(ErrorCode::AiRefused),
         }
         // 대체 모델이 이어받았으면(`fallback` 블록) 그 앞 글은 거절한 모델의 것이라 버리고 뒤 글만 쓴다.
@@ -161,19 +175,27 @@ impl ClaudeProvider {
 
 impl AiProvider for ClaudeProvider {
     fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
-        pipeline(req, |p| self.ask(p))
+        pipeline(req, |p| {
+            self.ask(p, Shape { schema: validate::schema(), effort: BetaEffortLevel::Low, timeout: self.timeout })
+        })
+    }
+
+    fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
+        summary::pipeline(req, |p| {
+            self.ask(p, Shape { schema: summary::schema(), effort: BetaEffortLevel::Medium, timeout: self.summary_timeout })
+        })
     }
 }
 
 /// 요청 몸.
-fn params(prompt: &Prompt) -> MessageCreateParams {
+fn params(prompt: &Prompt, shape: Shape) -> MessageCreateParams {
     let system = BetaTextBlockParam::new(prompt.system).cache_control(BetaCacheControlEphemeral::new());
     MessageCreateParams::new(MODEL, [BetaMessageParam::user(prompt.user.clone())], MAX_TOKENS)
         .system(vec![system])
         .output_config(
             BetaOutputConfig::new()
-                .effort(BetaEffortLevel::Low)
-                .format(BetaJsonOutputFormat::new(super::validate::schema())),
+                .effort(shape.effort)
+                .format(BetaJsonOutputFormat::new(shape.schema)),
         )
         .add_beta(FALLBACK_BETA)
         .fallbacks(BetaFallbacksParam::Default)

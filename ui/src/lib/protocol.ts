@@ -28,6 +28,8 @@ export const ERROR_CODES = [
   'AI_STALE', 'AI_CANCELLED',
   // 첫 바퀴 E2: 받을 음성 모델이 아직 정해지지 않음.
   'MODEL_UNAVAILABLE',
+  // 첫 바퀴 E3: 요약할 받아 적은 글이 없음, 앞서 보낸 요약이 아직 돌고 있음.
+  'NO_TRANSCRIPT', 'AI_BUSY',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

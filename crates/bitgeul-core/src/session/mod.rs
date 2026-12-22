@@ -55,6 +55,8 @@ pub struct DocManager {
     preview: Preview,
     /// AI 요청 스레드(첫 바퀴 D3). 처음 쓸 때 띄운다.
     ai: AiLane,
+    /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
+    pub(crate) summary: crate::ai::summary::SummaryLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
     #[cfg(any(test, feature = "testkit"))]
     fail_next_write: std::sync::atomic::AtomicBool,
@@ -203,6 +205,7 @@ impl DocManager {
             alive: Arc::new(AtomicUsize::new(0)),
             ctx: SaveCtx::start(cfg),
             ai: AiLane::default(),
+            summary: Default::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testkit"))]
@@ -1758,9 +1761,14 @@ impl DocManager {
                 return Err(ErrorCode::NotEditable);
             }
         }
-        let ctx = self.ai_context(id, from, to)?;
+        // 번호표는 문맥을 읽기 **앞에서** 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
         let ticket = self.ai.issued.fetch_add(1, Ordering::SeqCst) + 1;
         let cancelled = self.ai.cancelled.clone();
+        let ctx = self.ai_context(id, from, to);
+        if cancelled.load(Ordering::SeqCst) >= ticket {
+            return Err(ErrorCode::AiCancelled);
+        }
+        let ctx = ctx?;
         let req = crate::ai::SuggestReq { paras: ctx.paras, from: ctx.from, to: ctx.to, prompt };
         let (reply, answer) = sync_channel(1);
         self.ai.submit(Box::new(move || {
@@ -1789,7 +1797,7 @@ impl DocManager {
         }
     }
 
-    /// 진행 중이거나 줄에 선 AI 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다.
+    /// 진행 중이거나 줄에 선 고치기 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다. 녹음 요약은 그대로 둔다.
     pub fn ai_cancel(&self) {
         let n = self.ai.issued.load(Ordering::SeqCst);
         self.ai.cancelled.fetch_max(n, Ordering::SeqCst);

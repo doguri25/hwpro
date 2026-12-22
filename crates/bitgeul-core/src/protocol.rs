@@ -157,11 +157,16 @@ pub enum ErrorCode {
     // 녹음·음성 모델(첫 바퀴 E2)
     /// 받을 음성 모델이 아직 정해지지 않음(주소·해시를 확인하기 전).
     ModelUnavailable,
+    // 녹음 요약(첫 바퀴 E3)
+    /// 요약할 전사가 없거나 비었음(보내지 않는다).
+    NoTranscript,
+    /// 앞서 보낸 요약 요청이 아직 돌고 있음(동시에 하나).
+    AiBusy,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 64] = [
+    pub const ALL: [ErrorCode; 66] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -226,6 +231,8 @@ impl ErrorCode {
         ErrorCode::AiStale,
         ErrorCode::AiCancelled,
         ErrorCode::ModelUnavailable,
+        ErrorCode::NoTranscript,
+        ErrorCode::AiBusy,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -295,6 +302,8 @@ impl ErrorCode {
             ErrorCode::AiStale => 61,
             ErrorCode::AiCancelled => 62,
             ErrorCode::ModelUnavailable => 63,
+            ErrorCode::NoTranscript => 64,
+            ErrorCode::AiBusy => 65,
         }
     }
 }
@@ -481,6 +490,8 @@ impl CmdError {
             ErrorCode::AiStale => "문서가 바뀌어 제안을 버렸습니다.",
             ErrorCode::AiCancelled => "그만두었습니다.",
             ErrorCode::ModelUnavailable => "음성 모델 받기는 아직 준비 중입니다.",
+            ErrorCode::NoTranscript => "받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.",
+            ErrorCode::AiBusy => "앞서 보낸 요약이 아직 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

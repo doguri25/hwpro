@@ -1,5 +1,6 @@
 // 녹음 세션(첫 바퀴 E3a): 시작·멈춤과, 녹음 중 1초마다 `rec_status`로 지난 시간과 새 줄을 받아 쌓는다.
-// 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 이 컴퓨터 안에서 패널에만 보이고 밖으로 보내지 않는다.
+// 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 패널에만 보이고, 사용자가 "요약하기"(E3)를 눌렀을 때만
+// 핵심부가 가려서 AI로 보낸다.
 import { BackendError, type RecInfo, type RecLine, type RecStatus } from '../backend';
 import type { DocId } from '../protocol';
 import { REC_TEXT, fmtClock, recStartErrorText } from './recText';
@@ -20,18 +21,18 @@ export interface ConsentStore {
 
 const CONSENT_KEY = 'bitgeul.rec.consent';
 
-export function localConsentStore(): ConsentStore {
+export function localConsentStore(key = CONSENT_KEY): ConsentStore {
   return {
     seen() {
       try {
-        return localStorage.getItem(CONSENT_KEY) === '1';
+        return localStorage.getItem(key) === '1';
       } catch {
         return false;
       }
     },
     markSeen() {
       try {
-        localStorage.setItem(CONSENT_KEY, '1');
+        localStorage.setItem(key, '1');
       } catch {
         /* 저장하지 못하면 다음에 또 보일 뿐이다 */
       }

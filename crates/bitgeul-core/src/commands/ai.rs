@@ -17,8 +17,17 @@
 //!   요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
 //!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 요청 중 문서가 바뀌면 `AI_STALE`,
 //!   `ai_cancel`로 그만두면 `AI_CANCELLED`, 고칠 수 없는 문서면 보내지 않고 `NOT_EDITABLE`.
-//! - `ai_cancel {}` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
+//! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
+//!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.
 //! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 아니면 `BAD_ARGS`. 문서 글·요청 말·키는 로그에 찍지 않는다.
+//!
+//! 녹음 요약(E3, 규칙은 `crate::ai::summary`):
+//! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
+//!   todos: [{ text, owner?, due?, sources, grounded }] }`. 받아 적은 글만 가려서 보낸다(소리는 보내지 않는다).
+//!   같은 전사로 만들어 둔 `summary.json`이 있고 `again`이 아니면 보내지 않고 그것을 준다(키가 없어도 된다).
+//! - 거절: 번호 꼴이 틀리면 `BAD_ARGS`(경로를 짜기 전), 지금 녹음 중인 것이면 `REC_BUSY`, 받아 적은 글이 없으면 `NO_TRANSCRIPT`,
+//!   20만 자를 넘으면 `BAD_ARGS`, 앞 요약이 아직 돌고 있으면 `AI_BUSY`, 그만뒀으면 `AI_CANCELLED`, 나머지는 고치기와 같다.
+//! - 저장이 안 돼도(그사이 폴더가 지워짐 등) 답은 준다. 지워진 폴더를 다시 만들지 않는다.
 
 use std::sync::Arc;
 
@@ -26,8 +35,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Core;
-use crate::ai::{AiProvider, ClaudeProvider};
+use crate::ai::{summary, AiProvider, ClaudeProvider, SummaryReq};
 use crate::protocol::{CmdError, ErrorCode, TextPos};
+use crate::rec::{read_transcript, store};
 use crate::secret::{wipe, SecretKey};
 
 /// 키 길이 상한(글자 수, 앞뒤 공백을 지운 뒤).
@@ -41,10 +51,8 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "secret_set" => secret_set(core, args),
         "secret_delete" => secret_delete(core, args),
         "ai_suggest" => ai_suggest(core, args),
-        "ai_cancel" => {
-            core.docs.ai_cancel();
-            Ok(Value::Null)
-        }
+        "ai_summarize" => ai_summarize(core, args),
+        "ai_cancel" => ai_cancel(core, args),
         _ => return None,
     })
 }
@@ -166,6 +174,59 @@ fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
         .ai_suggest(&a.doc_id, a.from, a.to, prompt.to_owned(), provider(core))
         .map_err(CmdError::new)?;
     super::json(&resp)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CancelArgs {
+    #[serde(default)]
+    target: Option<String>,
+}
+
+fn ai_cancel(core: &Core, args: Value) -> Result<Value, CmdError> {
+    // `{}`·`null` 모두 받는다.
+    let a: CancelArgs = if args.is_null() { CancelArgs::default() } else { super::parse(args)? };
+    match a.target.as_deref() {
+        None | Some("suggest") => core.docs.ai_cancel(),
+        Some("summary") => core.docs.summary.cancel(),
+        Some(_) => return Err(CmdError::new(ErrorCode::BadArgs)),
+    }
+    Ok(Value::Null)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SummarizeArgs {
+    rec_id: String,
+    #[serde(default)]
+    again: bool,
+}
+
+fn ai_summarize(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: SummarizeArgs = super::parse(args)?;
+    super::json(&summarize(core, a).map_err(CmdError::new)?)
+}
+
+fn summarize(core: &Core, a: SummarizeArgs) -> Result<summary::SummaryResp, ErrorCode> {
+    let cfg = core.config();
+    // 번호 꼴을 보고 나서야 경로를 짠다(`rec_dir`가 `valid_rec_id`를 거친다).
+    let dir = store::rec_dir(&cfg.data_dir, &a.rec_id).ok_or(ErrorCode::BadArgs)?;
+    let lane = &core.docs.summary;
+    let ticket = lane.ticket();
+    if cfg.recorder.status(usize::MAX).rec_id.as_deref() == Some(a.rec_id.as_str()) {
+        return Err(ErrorCode::RecBusy);
+    }
+    let lines = read_transcript(&cfg.data_dir, &a.rec_id).ok_or(ErrorCode::NoTranscript)?.lines;
+    summary::check_size(&lines)?;
+    let req = SummaryReq { rec_id: a.rec_id, lines };
+    if !a.again {
+        if let Some(saved) = summary::load(&dir, &req) {
+            return Ok(saved);
+        }
+    }
+    let resp = lane.run(ticket, req.clone(), provider(core))?;
+    // 저장은 덤이다: 못 해도(그사이 폴더가 지워짐 등) 답은 준다.
+    let _ = summary::save(&dir, &req, &resp);
+    Ok(resp)
 }
 
 /// 앞뒤 공백을 지운 키: 1~512자, 제어 문자(줄바꿈·탭 등)가 없다.

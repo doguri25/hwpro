@@ -4,24 +4,29 @@
 // 여는 함수를 `FeatureLayerApi`에 더한다.
 import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
-import type { AppBackend } from '../backend';
+import type { AppBackend, RecInfo } from '../backend';
 import { BackendError } from '../backend';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
 import type { DocId, DocStatus } from '../protocol';
 import type { FeatureCommand } from '../chrome/commands';
 import { REC_TEXT } from '../rec/recText';
+import { SUMMARY_TEXT } from '../rec/summaryText';
 import type DocView from '../view/DocView.svelte';
 
-export const FEATURE_TEXT = {
-  notReady: '아직 준비 중입니다.',
-} as const;
-
-/** `/녹음`이 쓰는 녹음 세션의 몫(`RecSession`). */
+/** `/녹음`·`/요약`이 쓰는 녹음 세션의 몫(`RecSession`). */
 export interface RecControl {
   readonly state: 'idle' | 'starting' | 'recording' | 'stopping' | 'done';
+  /** 멈춘 녹음(패널에 떠 있는 것). */
+  readonly info?: RecInfo | null;
   start(docId: DocId): Promise<boolean>;
   stop(): Promise<boolean>;
+}
+
+/** `/요약`이 쓰는 요약 세션의 몫(`SummarySession`). */
+export interface SummaryControl {
+  /** 요약 카드를 연다. 답을 기다리지 않는다. */
+  request(recId: string): void;
 }
 
 /** `FeatureLayer.svelte`가 내보내는 함수들. 기능 과제가 자기 카드를 여는 함수를 여기와 그 파일에 함께 더한다. */
@@ -50,6 +55,8 @@ export interface FeatureCtx {
   isMac: boolean;
   /** 녹음 세션(E3a). 없으면 `/녹음`은 마치지 못한다. */
   rec?: RecControl;
+  /** 녹음 요약 세션(E3). 없으면 `/요약`은 마치지 못한다. */
+  summary?: SummaryControl;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
@@ -74,8 +81,7 @@ export function keyFeature(a: KeyAction): FeatureCommand | null {
 }
 
 /**
- * 기능 명령 하나를 실행한다. 명령을 마쳐 막대를 비워도 되면 true, 아니면(아직 준비 중·인자 오류) false.
- * 아직 없는 기능은 "아직 준비 중입니다." 알림만 낸다.
+ * 기능 명령 하나를 실행한다. 명령을 마쳐 막대를 비워도 되면 true, 아니면(할 수 없음·인자 오류) false.
  */
 export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<boolean> {
   switch (cmd.kind) {
@@ -140,8 +146,34 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       return rec.start(ctx.tab.docId);
     }
-    case 'summary': // E3
-      ctx.say(FEATURE_TEXT.notReady);
-      return false;
+    case 'summary': {
+      // E3: 패널에 멈춘 녹음이 있으면 그것, 없으면 이 문서에서 가장 나중에 녹음한(받아 적은 글이 있는) 것. 카드만 열고 기다리지 않는다.
+      const { rec, summary } = ctx;
+      if (!summary) return false;
+      if (rec && rec.state !== 'idle' && rec.state !== 'done') {
+        ctx.say(SUMMARY_TEXT.stopFirst, 5000);
+        return false;
+      }
+      let target = rec?.state === 'done' ? (rec.info ?? null) : null;
+      if (!target) {
+        if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+          ctx.say(REC_TEXT.noDoc);
+          return false;
+        }
+        // 목록은 오래된 것부터다.
+        const list = await ctx.backend.recList(ctx.tab.docId);
+        if (list.length === 0) {
+          ctx.say(SUMMARY_TEXT.noRecording, 5000);
+          return false;
+        }
+        target = list.filter((r) => r.hasTranscript).at(-1) ?? null;
+      }
+      if (!target?.hasTranscript) {
+        ctx.say(SUMMARY_TEXT.noTranscript, 6000);
+        return false;
+      }
+      summary.request(target.recId);
+      return true;
+    }
   }
 }

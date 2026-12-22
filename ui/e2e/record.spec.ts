@@ -1,10 +1,21 @@
 // 녹음 패널(첫 바퀴 E3a) 연기 한 장면: 문서 → `/녹음` → 패널이 뜨고 지난 시간이 늘어남 → 멈추기 → "녹음을 저장했습니다".
+// 요약(E3b) 두 장면: 멈추기 → 요약하기 → 카드 → 문서에 넣기 → 되돌리기 한 번, 그리고 녹음한 탭을 닫아도 패널이 남아 멈추고
+// 다른 탭(마크다운)에 넣을 수 있음. AI는 개발 서버의 가짜 제공자(`BITGEUL_AI_FAKE=1`)가 늘 같은 요약을 준다.
 // 개발 서버는 사인파 원천에 가짜 전사기(`BITGEUL_STT_FAKE=1`)라 마이크와 모델 없이 된다. 첫 줄은 5초 조각이 찬 뒤에 온다.
 // `BITGEUL_SHOT_DIR`가 있으면 패널이 뜬 화면을 남긴다.
 import type { Page } from '@playwright/test';
-import { expect, openForEdit, test, workCopy } from './fixtures';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { FIXTURE_DIR } from './env';
+import { clickGlyph, cmd, editBox, expect, inspectFile, openDocs, openForEdit, paperSvg, paperText, tabs, test, workCopy } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
+const recPanel = (page: Page) => page.getByRole('region', { name: '녹음', exact: true });
+const sumCard = (page: Page) => page.getByTestId('summary-card');
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
+};
 
 test('record_start_panel_stop', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwpx', `rec-${theme}`);
@@ -12,7 +23,7 @@ test('record_start_panel_stop', async ({ page, request, theme }) => {
 
   await bar(page).fill('/녹음');
   await bar(page).press('Enter');
-  const panel = page.getByRole('region', { name: '녹음' });
+  const panel = recPanel(page);
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId('rec-consent')).toHaveText('녹음은 이 컴퓨터에만 저장됩니다. 소리는 밖으로 보내지 않습니다.');
   await expect(page.getByTestId('rec-chip')).toContainText('녹음 중');
@@ -29,4 +40,108 @@ test('record_start_panel_stop', async ({ page, request, theme }) => {
   await expect(page.getByTestId('rec-chip')).toHaveCount(0);
   await panel.getByRole('button', { name: /닫기/ }).click();
   await expect(panel).toBeHidden();
+});
+
+/** 가짜 제공자의 요약이 문서에 들어가는 꼴(근거 없는 할 일 "회의실 다시 알아보기"는 빠진다). */
+const INSERTED = [
+  '요약',
+  '다음 주 발표를 어떻게 준비할지 이야기했습니다.',
+  '결정 사항',
+  '- 발표 자료는 한 사람이 모아서 정리한다',
+  '할 일',
+  '- 발표 자료 초안 만들기 (담당: 총무, 기한: 금요일)',
+];
+
+test('record_transcribe_summarize_insert', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', `sum-${theme}`);
+  const before = (await inspectFile(request, path)).paragraphs;
+  expect(before[0].startsWith('빛글')).toBe(true);
+  await openForEdit(page, theme, path);
+  // 줄 가운데에 커서를 둔다: 앞뒤 글과 엉키지 않아야 한다.
+  await clickGlyph(page, '빛');
+  await expect(editBox(page)).toBeFocused();
+
+  await bar(page).fill('/녹음');
+  await bar(page).press('Enter');
+  const panel = recPanel(page);
+  await expect(panel.locator('.line').nth(1)).toBeVisible({ timeout: 30_000 }); // 두 줄(5초 조각 둘)
+  // 녹음 중에는 요약할 수 없다.
+  await expect(panel.getByRole('button', { name: '요약하기' })).toHaveCount(0);
+
+  await panel.getByRole('button', { name: '멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+  await expect(panel.getByTestId('summary-notice')).toContainText('받아 적은 글만 AI로 보냅니다.');
+  await expect(panel.getByRole('button', { name: '요약하기' })).toBeFocused();
+  await shot(page, `summary-before-${theme}`);
+  await page.keyboard.press('Enter');
+
+  const card = sumCard(page);
+  await expect(card).toHaveAttribute('data-phase', 'shown');
+  await expect(card).toContainText('담당: 총무, 기한: 금요일');
+  await expect(card.locator('li').last()).toContainText('근거를 찾지 못함');
+  await expect(card.getByTestId('summary-skip')).toHaveText('근거를 찾지 못한 항목 1개는 넣지 않습니다.');
+  await expect(card.getByRole('button', { name: '문서에 넣기' })).toBeFocused();
+  // 카드와 패널은 함께 떠도 겹치지 않는다.
+  const [c, p] = [(await card.boundingBox())!, (await panel.boundingBox())!];
+  expect(c.y + c.height).toBeLessThanOrEqual(p.y);
+  await shot(page, `summary-card-${theme}`);
+  // 근거 시각을 누르면 패널의 그 줄이 밝아진다.
+  await card.locator('button.src').first().click();
+  await expect(panel.locator('.line.lit')).toHaveCount(1);
+
+  await card.getByRole('button', { name: '문서에 넣기' }).click();
+  await expect(card).toBeHidden();
+  const squash = (t: string) => t.replace(/\s+/g, '');
+  await expect.poll(async () => squash(await paperText(page))).toContain(squash(INSERTED.join('')));
+  await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual(['빛', ...INSERTED, before[0].slice(1), ...before.slice(1)]);
+  await shot(page, `summary-inserted-${theme}`);
+
+  // 되돌리기 한 번에 모두 사라진다.
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual(before);
+  expect(squash(await paperText(page))).not.toContain('결정사항');
+});
+
+test('record_survives_tab_close_then_summary_into_markdown', async ({ page, request, theme }) => {
+  const rec = await workCopy(request, 'four-pages.hwpx', `sumtab-${theme}`);
+  const md = await workCopy(request, 'md-sample.md', `sumtab-md-${theme}`);
+  const bytes = () => readFileSync(join(FIXTURE_DIR, md)).toString('utf8');
+  const before = bytes();
+  await openDocs(page, theme, [md, rec], { effects: 'plain' });
+  await expect(tabs(page)).toHaveCount(2);
+  const name = (p: string) => p.split('/').at(-1)!;
+  await page.getByRole('tab', { name: new RegExp(name(rec).replaceAll('.', '\\.')) }).click();
+  await expect(editBox(page)).toBeAttached();
+  await bar(page).fill('/녹음');
+  await bar(page).press('Enter');
+  const panel = recPanel(page);
+  await expect(panel.locator('.line').first()).toBeVisible({ timeout: 20_000 });
+
+  // 녹음한 문서의 탭을 닫아도 녹음은 이어지고 패널에서 멈출 수 있다.
+  await page.getByRole('button', { name: `${name(rec)} 닫기` }).click();
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(panel.locator('.line').nth(1)).toBeVisible({ timeout: 20_000 });
+  await panel.getByRole('button', { name: '멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+
+  await panel.getByRole('button', { name: '요약하기' }).click();
+  const card = sumCard(page);
+  await expect(card).toHaveAttribute('data-phase', 'shown');
+  // 마크다운에서도 그 자리에 글로 들어가고 나머지 바이트는 그대로다("- "는 막아 써서 목록이 되지 않는다).
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await clickGlyph(page, '권');
+  await card.getByRole('button', { name: '문서에 넣기' }).click();
+  await expect(card).toBeHidden();
+  const list = await cmd<{ docId: string }[]>(request, 'doc_list');
+  expect(list).toHaveLength(1);
+  await cmd(request, 'doc_flush', { docId: list[0].docId });
+  const [head, tail] = before.split('책 한 권입니다.');
+  await expect.poll(bytes).toContain('\\- 발표 자료 초안 만들기');
+  const after = bytes();
+  expect(after.startsWith(`${head}책 한 권`)).toBe(true);
+  expect(after.endsWith(`입니다.${tail}`)).toBe(true);
+  await page.keyboard.press('Control+z');
+  await cmd(request, 'doc_flush', { docId: list[0].docId });
+  await expect.poll(bytes).toBe(before);
 });
