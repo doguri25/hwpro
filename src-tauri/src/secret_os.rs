@@ -93,4 +93,23 @@ mod tests {
         assert_eq!(describe(&Error::BadEncoding(fake)), "BadEncoding");
         assert_eq!(describe(&Error::NoDefaultStore), "NoDefaultStore");
     }
+
+    /// 세션 버스가 없으면(답하지 않아 버린 경우 포함) 키 저장·읽기는 멈추지 않고 오류로 답한다.
+    /// 저장소 연결은 처음 한 번이라 이 시험만 `OsStore`를 쓴다. 실제 저장소에는 닿지 않는다.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_session_bus_answers_with_error() {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null/bitgeul-no-bus");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let s = OsStore::new();
+            let k = SecretKey::Anthropic;
+            let got = s.get(k).map(|v| v.is_some());
+            let _ = tx.send((s.available(), got, s.set(k, "test-key-not-real")));
+        });
+        let (available, got, set) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("멈춤");
+        assert!(!available);
+        assert_eq!(got, Err(ErrorCode::KeyStoreUnavailable));
+        assert_eq!(set, Err(ErrorCode::KeyStoreUnavailable));
+    }
 }

@@ -65,6 +65,9 @@ fn focus_main(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     bitgeul_core::env::scrub_rhwp_env();
+    // 답하지 않는 세션 버스는 GTK·single-instance를 끝없이 기다리게 한다. 스레드가 생기기 전에 본다.
+    #[cfg(target_os = "linux")]
+    bitgeul_core::env::drop_silent_session_bus();
     let app = tauri::Builder::default()
         // single-instance는 다른 플러그인보다 먼저 등록한다(플러그인 문서).
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
