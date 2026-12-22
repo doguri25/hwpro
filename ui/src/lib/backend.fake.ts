@@ -3,6 +3,7 @@ import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, 
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { encodeWav } from './rec/wavPcm';
 import {
+  BODY_MIN_HU,
   FIND_MAX_MATCHES,
   FIXED_FONTS,
   USED_COLORS_MAX,
@@ -13,6 +14,7 @@ import {
   LEVEL_MAX,
   LINE_PCT_MAX,
   MARGIN_MAX_HU,
+  PAGE_MAX_HU,
   PICTURE_MAX_BYTES,
   PICTURE_MIN_PX,
   PICTURES_PAGES_MAX,
@@ -63,6 +65,7 @@ import type {
   CheckFinding,
   CheckResult,
   FormatState,
+  PageSetup,
   Motion,
   Moved,
   OpenStage,
@@ -122,6 +125,13 @@ interface FormatCfg {
   fontAddable: boolean;
 }
 
+/** 용지와 여백 값(구역은 하나뿐이다). 쪽 그림의 크기에는 비치지 않는다. */
+type FakePage = Pick<PageSetup, 'width' | 'height' | 'landscape' | 'margins'>;
+const A4: FakePage = {
+  width: 59528, height: 84188, landscape: false,
+  margins: { left: 8504, right: 8504, top: 5668, bottom: 4252, header: 4252, footer: 4252, gutter: 0 },
+};
+
 /** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
 interface EditModel {
   /** 임시 글이 없는 문서. */
@@ -129,6 +139,7 @@ interface EditModel {
   /** 문단마다 글자·문단 모양과 스타일(`paragraphs`와 같은 길이). */
   shapes: FakeParaShape[];
   initialShapes: FakeParaShape[];
+  page: FakePage;
   /** 문서 글꼴 표에 있는 이름. */
   fonts: Set<string>;
   cfg: FormatCfg;
@@ -241,6 +252,7 @@ interface FakePic {
 interface Work {
   paras: string[];
   shapes: FakeParaShape[];
+  page: FakePage;
   fonts: Set<string>;
   cfg: FormatCfg;
   /** 잠겨서 건너뛴 문단 수(요청 전체). */
@@ -261,6 +273,8 @@ interface Snapshot {
   tablesAfter: FakeTable[];
   shapesBefore: FakeParaShape[];
   shapesAfter: FakeParaShape[];
+  pageBefore: FakePage;
+  pageAfter: FakePage;
   caretBefore: TextPos;
   caretAfter: TextPos;
 }
@@ -640,6 +654,7 @@ export class FakeBackend implements AppBackend {
         paragraphs: [...initial],
         shapes: initial.map((t) => newShape(cpLen(t))),
         initialShapes: initial.map((t) => newShape(cpLen(t))),
+        page: A4,
         fonts: new Set([BASE_FONT]),
         cfg: { ...DEFAULT_CFG },
         pics: [],
@@ -1846,6 +1861,19 @@ export class FakeBackend implements AppBackend {
         }
         return at0(0, 0);
       }
+      case 'SetPage': {
+        const g = c.margins;
+        if (c.section !== 0) throw fail('BAD_POSITION');
+        const [w0, h0] = c.landscape ? [c.height, c.width] : [c.width, c.height];
+        const ok =
+          Object.values(g).every((v) => v >= 0) &&
+          [c.width, c.height].every((v) => v >= 0 && v <= PAGE_MAX_HU) &&
+          w0 - g.left - g.right - g.gutter >= BODY_MIN_HU &&
+          h0 - g.top - g.bottom - g.header - g.footer >= BODY_MIN_HU;
+        if (!ok) throw fail('BAD_ARGS');
+        w.page = { width: c.width, height: c.height, landscape: c.landscape, margins: { ...g } };
+        return at0(0, 0);
+      }
       case 'JoinWithPrevious': {
         this.checkPos(c.at, paras);
         if (c.at.offset !== 0) throw fail('BAD_POSITION');
@@ -2101,6 +2129,8 @@ export class FakeBackend implements AppBackend {
       case 'JoinWithPrevious':
       case 'PageBreak':
         return { ...c.at, cell: [] };
+      case 'SetPage':
+        return at0(0, 0);
       case 'DeleteRange':
         return { ...c.to, cell: [] };
       case 'ReplaceRange':
@@ -2206,7 +2236,7 @@ export class FakeBackend implements AppBackend {
       }
       const work: Work = {
         paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
-        shapes: cloneShapes(m.shapes), fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
+        shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
       };
       let caret = at0(0, 0);
       const locks = this.locked.get(docId);
@@ -2216,8 +2246,8 @@ export class FakeBackend implements AppBackend {
       const cleared = this.clearCompose(m);
       m.fonts = work.fonts;
       // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
-      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber');
-      if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics]) === JSON.stringify([m.paragraphs, m.shapes, m.pics])) {
+      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
+      if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
         if (cleared) m.revision++;
         return this.result(e, m, caret, null, work.skipped);
       }
@@ -2230,6 +2260,7 @@ export class FakeBackend implements AppBackend {
         before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
         tablesBefore: m.tables, tablesAfter: work.tables,
         shapesBefore: m.shapes, shapesAfter: work.shapes,
+        pageBefore: m.page, pageAfter: work.page,
         caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
       });
       m.redo = [];
@@ -2237,6 +2268,7 @@ export class FakeBackend implements AppBackend {
       m.pics = work.pics;
       m.tables = work.tables;
       m.shapes = work.shapes;
+      m.page = work.page;
       this.markPending(m);
       this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
       return this.bump(e, m, caret, work.picture, work.skipped, work.cells);
@@ -2256,6 +2288,7 @@ export class FakeBackend implements AppBackend {
       m.pics = snap.picsBefore;
       m.tables = snap.tablesBefore;
       m.shapes = snap.shapesBefore;
+      m.page = snap.pageBefore;
       this.markPending(m);
       this.noteSource(m, 'typed');
       return this.bump(e, m, snap.caretBefore);
@@ -2275,6 +2308,7 @@ export class FakeBackend implements AppBackend {
       m.pics = snap.picsAfter;
       m.tables = snap.tablesAfter;
       m.shapes = snap.shapesAfter;
+      m.page = snap.pageAfter;
       this.markPending(m);
       this.noteSource(m, 'typed');
       return this.bump(e, m, snap.caretAfter);
@@ -2651,6 +2685,7 @@ export class FakeBackend implements AppBackend {
     // 같은 문서 번호로 원본을 다시 연다: 수정 번호는 0부터, 되돌리기 기록은 비운다.
     m.paragraphs = [...m.initial];
     m.shapes = cloneShapes(m.initialShapes);
+    m.page = A4;
     m.fonts = new Set([BASE_FONT]);
     m.pics = [];
     m.compose = null;
@@ -2726,6 +2761,18 @@ export class FakeBackend implements AppBackend {
         pages: pages.map((page) => ({ page, pictures: items.filter((it) => it.page === page) })),
       };
     });
+  }
+
+  // ---- N4 용지 ----
+  async docPageSetup(docId: DocId, section: number): Promise<PageSetup> {
+    this.record('doc_page_setup', { docId, section });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    if (section !== 0) throw fail('BAD_POSITION');
+    const m = e.model;
+    const page = m?.page ?? A4;
+    return { docId, revision: m?.revision ?? 0, section, ...page, margins: { ...page.margins }, locked: !m || m.viewOnly !== undefined };
   }
 
   // ---- M3d 글자·문단 모양과 스타일 ----

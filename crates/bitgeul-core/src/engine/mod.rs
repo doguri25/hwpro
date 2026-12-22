@@ -23,6 +23,7 @@ pub mod history;
 pub mod journal;
 pub(crate) mod page_break;
 pub(crate) mod page_number;
+pub(crate) mod page_setup;
 pub mod pages;
 /// PDF 만들기(첫 바퀴 B1).
 pub mod pdf;
@@ -501,6 +502,9 @@ impl DocEngine {
         }
         if matches!(cmd, EditCmd::SetPageNumber { .. }) {
             return self.exec_page_number(index, cmd, base);
+        }
+        if matches!(cmd, EditCmd::SetPage { .. }) {
+            return self.exec_page_setup(index, cmd, base);
         }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
@@ -1157,6 +1161,8 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
             .into_iter()
             .map(|t| (top_para(&t.pos), Need::Whole))
             .collect()),
+        // 용지(N4): 문단이 아니라 구역의 용지 값을 묻는다(`exec_page_setup`).
+        EditCmd::SetPage { .. } => Ok(Vec::new()),
         // 쪽 나누기(N1): 표시만 바꾸면 그 문단 글 자리, 문단을 나누면 통째. 할 일이 없으면 묻지 않는다.
         EditCmd::PageBreak { at, on } => {
             Ok(page_break::lock_need(core, at, *on)?.map(|need| (at.clone(), need)).into_iter().collect())

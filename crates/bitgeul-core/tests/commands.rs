@@ -553,6 +553,11 @@ fn edit_and_query_commands_are_wired() {
     // 할 일이 없으면 null(되돌리기 기록이 비었거나 아직 없는 기능).
     assert_eq!(ok(&c, "doc_undo", json!({ "docId": id })), Value::Null);
     assert_eq!(ok(&c, "doc_redo", json!({ "docId": id })), Value::Null);
+    // 지금 용지(N4): 값과 수정 번호를 주고, 없는 구역은 거절한다.
+    let page = ok(&c, "doc_page_setup", json!({ "docId": id, "section": 0 }));
+    assert_eq!((&page["docId"], &page["revision"], &page["locked"]), (&json!(id), &json!(0), &json!(false)));
+    assert!(page["width"].as_i64().unwrap() > 0 && page["margins"]["gutter"].is_i64(), "{page}");
+    assert_eq!(err(&c, "doc_page_setup", json!({ "docId": id, "section": 9 })).code, ErrorCode::BadPosition);
     // 질의 명령은 모두 연결되어 있다: 성공하거나 규약 안의 오류로 답한다(UNKNOWN_COMMAND가 아니다).
     for (name, args) in [
         ("doc_hit", json!({ "docId": id, "page": 0, "x": 100.0, "y": 100.0 })),

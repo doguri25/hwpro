@@ -980,6 +980,8 @@ pub enum HeadDiff {
     TableHead,
     /// 첫 문단 글이 다르다: 통째로 잠긴다(`locked_hwp_fixture`·`locked_hwpx_fixture`와 같은 손질).
     Locked,
+    /// 용지 정의를 틀림없이 읽을 수 없다(hwpx: 제본 글자가 rhwp가 모르는 것, hwp: PAGE_DEF 몸이 36바이트): 용지 값을 심지 못한다.
+    PageDef,
 }
 
 /// `head_fixture`의 최상위 문단 수(표가 있으면 문단 0이 표 문단).
@@ -1015,6 +1017,11 @@ pub fn head_fixture(hwpx: bool, diff: HeadDiff) -> Vec<u8> {
             }),
             HeadDiff::TableHead => mark_hwpx_table_unit(&x, 0, |u, _| u),
             HeadDiff::Locked => lock_hwpx_paras(&x, |i| i == 0),
+            HeadDiff::PageDef => rewrite_hwpx_section0(&x, |x, _| {
+                let at = x.find(" gutterType=\"").expect("제본") + 13;
+                let end = at + x[at..].find('"').expect("속성 끝");
+                x.replace_range(at..end, "LEFT_AND_RIGHT");
+            }),
             HeadDiff::SecdHead => panic!("hwp 전용 차이"),
         }
     } else {
@@ -1027,6 +1034,7 @@ pub fn head_fixture(hwpx: bool, diff: HeadDiff) -> Vec<u8> {
                 sec
             }),
             HeadDiff::Locked => rewrite_hwp_section0(o, |sec| shrink_para_header(&sec, 0)),
+            HeadDiff::PageDef => rewrite_hwp_section0(o, |sec| shrink_page_def(&sec)),
             HeadDiff::GridAttr | HeadDiff::TabStop => panic!("hwpx 전용 차이"),
         }
     }
@@ -1120,15 +1128,27 @@ fn clear_synth_lines(doc: &mut DocumentCore) {
 
 /// 스트림 첫 단위의 구역 정의 컨트롤 머리(CTRL_HEADER `secd`) 몸을 28바이트로 줄인다.
 fn shrink_secd(sec: &[u8]) -> Vec<u8> {
-    use crate::preserve::records::{parse_recs, TAG_CTRL_HEADER};
+    use crate::preserve::records::TAG_CTRL_HEADER;
+
+    shrink_first(sec, 28, |r, body| r.tag == TAG_CTRL_HEADER && body.starts_with(b"dces"))
+}
+
+/// 스트림 첫 용지 정의(PAGE_DEF)의 몸 40바이트를 36바이트로 줄인다(속성 칸이 없다).
+fn shrink_page_def(sec: &[u8]) -> Vec<u8> {
+    shrink_first(sec, 36, |r, _| r.tag == crate::preserve::records::TAG_PAGE_DEF)
+}
+
+/// 스트림에서 `f`인 첫 레코드의 몸을 앞 `len`바이트만 남긴다.
+fn shrink_first(sec: &[u8], len: usize, f: impl Fn(&crate::preserve::records::Rec, &[u8]) -> bool) -> Vec<u8> {
+    use crate::preserve::records::parse_recs;
 
     let recs = parse_recs(sec).expect("레코드");
-    let r = recs.iter().find(|r| r.tag == TAG_CTRL_HEADER && sec[r.body..].starts_with(b"dces")).expect("구역 정의");
-    assert!(r.end - r.body > 28, "구역 정의 머리가 28바이트보다 길다: {}", r.end - r.body);
-    let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (28 << 20);
+    let r = recs.iter().find(|r| f(r, &sec[r.body..r.end])).expect("줄일 레코드");
+    assert!(r.end - r.body > len, "몸이 {len}바이트보다 길다: {}", r.end - r.body);
+    let head = u32::from(r.tag) | (u32::from(r.level) << 10) | ((len as u32) << 20);
     let mut out = sec[..r.start].to_vec();
     out.extend_from_slice(&head.to_le_bytes());
-    out.extend_from_slice(&sec[r.body..r.body + 28]);
+    out.extend_from_slice(&sec[r.body..r.body + len]);
     out.extend_from_slice(&sec[r.end..]);
     out
 }

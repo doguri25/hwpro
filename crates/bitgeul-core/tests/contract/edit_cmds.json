@@ -364,5 +364,21 @@
     "pos": 5,
     "style": 0,
     "dash": true
+  },
+  {
+    "kind": "SetPage",
+    "section": 0,
+    "width": 59528,
+    "height": 84188,
+    "landscape": true,
+    "margins": {
+      "left": 7087,
+      "right": 7087,
+      "top": 5668,
+      "bottom": 4252,
+      "header": 4252,
+      "footer": 4252,
+      "gutter": 0
+    }
   }
 ]

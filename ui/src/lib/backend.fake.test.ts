@@ -26,6 +26,33 @@ describe('FakeBackend 편집 모형', () => {
     await expect(fake.docEdit(old.docId, [ins(0, 0, 'x')])).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
   });
 
+  test('용지: 지금 값, 바꾸기·되돌리기·다시 하기, 같은 값은 기록하지 않음, 거절(N4)', async () => {
+    const { fake, id } = setup();
+    const before = await fake.docPageSetup(id, 0);
+    expect(before).toMatchObject({ docId: id, revision: 0, section: 0, width: 59528, height: 84188, landscape: false, locked: false });
+    const cmd = (over: Partial<Extract<EditCmd, { kind: 'SetPage' }>>): EditCmd => ({
+      kind: 'SetPage', section: 0, width: before.width, height: before.height, landscape: before.landscape, margins: before.margins, ...over,
+    });
+    const same = await fake.docEdit(id, [cmd({})]);
+    expect(same.revision).toBe(0);
+    expect(await fake.docUndo(id)).toBeNull();
+    const margins = { ...before.margins, left: 7087, right: 7087 };
+    const r = await fake.docEdit(id, [cmd({ landscape: true, margins })]);
+    expect(r.revision).toBe(1);
+    expect(await fake.docPageSetup(id, 0)).toMatchObject({ revision: 1, landscape: true, margins });
+    await fake.docUndo(id);
+    expect(await fake.docPageSetup(id, 0)).toMatchObject({ landscape: false, margins: before.margins });
+    await fake.docRedo(id);
+    expect(await fake.docPageSetup(id, 0)).toMatchObject({ landscape: true, margins });
+    for (const bad of [{ width: -1 }, { width: 1417324 }, { margins: { ...margins, left: 80000 } }, { height: 20000 }]) {
+      await expect(fake.docEdit(id, [cmd({ landscape: false, ...bad })])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    }
+    await expect(fake.docEdit(id, [cmd({ section: 1 })])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docPageSetup(id, 1)).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    const old = fake.add({ name: 'b.hwp', pages: [{ index: 0, width: 794, height: 1123, pageNumber: 1 }] });
+    expect((await fake.docPageSetup(old.docId, 0)).locked).toBe(true);
+  });
+
   test('insert and split change text', async () => {
     const { fake, id } = setup();
     const r1 = await fake.docEdit(id, [ins(0, 1, 'ab')]);

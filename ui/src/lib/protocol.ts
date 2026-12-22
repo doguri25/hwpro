@@ -73,6 +73,8 @@ export type EditCmd =
   | { kind: 'PageBreak'; at: TextPos; on: boolean }
   /** 쪽 번호(혼자 온다): `pos` 0 없애기, 1~3 위(왼쪽·가운데·오른쪽), 4~6 아래, 7~10 바깥·안쪽. `style` 번호 모양(0 = 1·2·3), `dash` 양옆 줄표. */
   | { kind: 'SetPageNumber'; section: number; pos: number; style: number; dash: boolean }
+  /** 용지와 여백: 구역 하나의 값을 모두 준다(바꾸지 않을 값은 `docPageSetup`이 준 것 그대로). 값의 뜻은 `PageSetup`과 같다. */
+  | { kind: 'SetPage'; section: number; width: number; height: number; landscape: boolean; margins: PageMargins }
   // ---- M3c 그림 넣기 (그림 명령은 `docEdit`의 cmds에 혼자 온다) ----
   | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
   | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
@@ -206,6 +208,16 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   pageBreak: boolean }
 /** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
+/** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
+export interface PageMargins { left: number; right: number; top: number; bottom: number; header: number; footer: number; gutter: number }
+/** 구역 하나의 지금 용지와 여백(HWPUNIT). 폭·높이는 세로로 놓았을 때의 크기이고 가로면 서로 바꿔 쓴다. */
+export interface PageSetup { docId: DocId; revision: number; section: number; width: number; height: number; landscape: boolean;
+  margins: PageMargins;
+  /** 바꿀 수 없다(보기만 하는 문서이거나, 원본에 용지 값을 심거나 본문 줄을 새 폭에 맞출 수 없는 구역). */
+  locked: boolean }
+/** 용지 폭·높이의 최대(5m)와 본문 폭·높이의 최소(30mm). 벗어나면 `BAD_ARGS`. */
+export const PAGE_MAX_HU = 1417323;
+export const BODY_MIN_HU = 8504;
 export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
   colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
 /** 알약의 저장 상태 글. */
@@ -271,6 +283,7 @@ export interface Backend {
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
+  docPageSetup(docId: DocId, section: number): Promise<PageSetup>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -546,6 +559,26 @@ export function isFormatState(v: unknown): v is FormatState {
   );
 }
 
+function isPageMargins(v: unknown): v is PageMargins {
+  const keys = ['left', 'right', 'top', 'bottom', 'header', 'footer', 'gutter'];
+  return isRec(v) && hasExactKeys(v, keys) && keys.every((k) => isInt(v[k]));
+}
+
+export function isPageSetup(v: unknown): v is PageSetup {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'section', 'width', 'height', 'landscape', 'margins', 'locked']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.section) &&
+    isUint(v.width) &&
+    isUint(v.height) &&
+    isBool(v.landscape) &&
+    isPageMargins(v.margins) &&
+    isBool(v.locked)
+  );
+}
+
 export function isDocCatalog(v: unknown): v is DocCatalog {
   return (
     isRec(v) &&
@@ -601,6 +634,15 @@ export function isEditCmd(v: unknown): v is EditCmd {
         isPageNumberPos(v.pos) &&
         isPageNumberStyle(v.style) &&
         isBool(v.dash)
+      );
+    case 'SetPage':
+      return (
+        hasExactKeys(v, ['kind', 'section', 'width', 'height', 'landscape', 'margins']) &&
+        isUint(v.section) &&
+        isInt(v.width) &&
+        isInt(v.height) &&
+        isBool(v.landscape) &&
+        isPageMargins(v.margins)
       );
     case 'ReplaceRange':
       return (

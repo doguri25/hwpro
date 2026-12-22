@@ -677,7 +677,53 @@ pub enum EditCmd {
         #[serde(skip)]
         para: Option<u32>,
     },
+    /// 용지와 여백(N4). 구역 하나의 값을 모두 준다(바꾸지 않을 값은 `doc_page_setup`이 준 것 그대로). `width`·`height`는 세로로
+    /// 놓았을 때의 크기이고 가로(`landscape`)면 서로 바꿔 쓴다. 음수, 5m를 넘는 용지, 본문 폭이나 높이가 30mm보다 작아지는
+    /// 값은 `BAD_ARGS`. 원본에 심을 수 없는 구역이면 `PART_LOCKED`. 지금과 같은 값이면 아무것도 하지 않는다.
+    #[serde(rename_all = "camelCase")]
+    SetPage { section: u32, width: i32, height: i32, landscape: bool, margins: PageMargins },
 }
+
+/// 용지 여백(HWPUNIT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageMargins {
+    pub left: i32,
+    pub right: i32,
+    pub top: i32,
+    pub bottom: i32,
+    pub header: i32,
+    pub footer: i32,
+    /// 제본 여백.
+    pub gutter: i32,
+}
+
+/// `doc_page_setup`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSetupArgs {
+    pub doc_id: DocId,
+    pub section: u32,
+}
+
+/// 구역 하나의 지금 용지와 여백(`doc_page_setup`의 결과). 값의 뜻은 `EditCmd::SetPage`와 같다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSetup {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub section: u32,
+    pub width: i32,
+    pub height: i32,
+    pub landscape: bool,
+    pub margins: PageMargins,
+    /// 바꿀 수 없다(보기만 하는 문서이거나, 원본에 용지 값을 심거나 본문 줄을 새 폭에 맞출 수 없는 구역).
+    pub locked: bool,
+}
+
+/// 용지 폭·높이의 최대(5m)와 본문 폭·높이의 최소(30mm). HWPUNIT.
+pub const PAGE_MAX_HU: i32 = 1_417_323;
+pub const BODY_MIN_HU: i32 = 8504;
 
 // ---- M3d 글자·문단 모양과 스타일 ----
 

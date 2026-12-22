@@ -89,6 +89,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::PageBreak { at, .. }
         | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } => vec![start_pos(cmd)],
+        EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
         EditCmd::DeleteRange { from, to } => vec![from.clone(), to.clone()],
         EditCmd::ReplaceRange { start, end, .. } => vec![start.clone(), end.clone()],
         EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => {
@@ -122,6 +123,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::InsertPicture { at, .. } => at.clone(),
         // 구역 처음(N2).
         EditCmd::SetPageNumber { section, .. } => TextPos { section: *section, para: 0, offset: 0, cell: vec![] },
+        EditCmd::SetPage { section, .. } => super::page_setup::section_start(*section),
         EditCmd::DeleteRange { from, .. } => from.clone(),
         EditCmd::ReplaceRange { start, .. } => start.clone(),
         EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => pic_para_pos(target),
@@ -162,8 +164,8 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
         EditCmd::SetPicture { .. } => picture::is_noop(cmd),
         EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
-        // 이미 그런 상태인지는 문서를 봐야 안다(`page_break::exec`·`page_number::exec`가 `None`으로 답한다).
-        EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } => false,
+        // 이미 그런 상태인지는 문서를 봐야 안다(`page_break`·`page_number`·`page_setup`의 `exec`가 `None`으로 답한다).
+        EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => false,
         // 금을 옮기지 않는 금 옮기기는 할 일이 없다(M3e T5). 다른 표 명령은 모두 문서를 바꾼다.
@@ -210,6 +212,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::SplitParagraph { .. } => {}
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
+        EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
         EditCmd::JoinWithPrevious { at } => {
             if at.offset != 0 {
                 return Err(EngineError::bad_position());
@@ -450,6 +453,7 @@ pub(crate) fn exec(
         // 다시 하기만 여기로 온다(처음은 `DocEngine::exec_page_break`). 할 일이 있던 명령만 기록에 남는다.
         EditCmd::PageBreak { .. } => Ok(super::page_break::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd))),
         EditCmd::SetPageNumber { .. } => Ok(super::page_number::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd))),
+        EditCmd::SetPage { .. } => Ok(super::page_setup::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd))),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())

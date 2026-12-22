@@ -1,7 +1,7 @@
 //! 표본 관문: 남의 hwp 표본마다 시나리오 7개로 고친 뒤 보존 저장(T7), hwpx는 testkit hwpx + 표본 hwpx(T10).
 //!
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test corpus_save -- --ignored --nocapture`
-//! (hwp만: `corpus_save_scenarios`, hwpx만: `corpus_hwpx_gate`)
+//! (hwp만: `corpus_save_scenarios`, hwpx만: `corpus_hwpx_gate`, 용지 바꾸기: `corpus_page_setup`)
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 바로 통과), `BITGEUL_CORPUS_SKIP`(앞에서 N개 건너뜀),
 //! `BITGEUL_CORPUS_LIMIT`(N개만), `BITGEUL_CORPUS_SHARD`(`i/n`: 순번 % n == i만), `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초),
@@ -849,6 +849,193 @@ fn corpus_hwpx_gate() {
     }
     let failures = run_gate("HWPX 관문", docs, true, false);
     assert!(failures.is_empty(), "실패 {}건", failures.len());
+}
+
+// ---- 용지 바꾸기(두 번째 바퀴 N3·N4) ----
+
+/// 왼쪽·오른쪽 여백에서 뺄 만큼(5mm).
+const NARROWER_HU: i32 = 1417;
+/// 쪽 그림을 화면과 견줄 쪽 수의 한도(문서마다 앞에서부터).
+const DRAWN_PAGES: u32 = 40;
+
+/// 글자가 세로로 이보다 많이(px, 약 한 줄) 움직이면 화면과 다르다고 본다.
+const LINE_PX: f64 = 20.0;
+
+/// 문서 하나에서 모든 구역의 왼쪽·오른쪽 여백을 5mm씩 좁게 바꿔 저장한 결과.
+#[derive(Debug, Default)]
+struct PageRun {
+    /// 저장까지 가지 못한 까닭(갈래). 통과면 `None`.
+    refused: Option<String>,
+    /// 잠겨서 바꾸지 못한 구역, 바꾼 구역.
+    locked: u32,
+    changed: u32,
+    pages: u32,
+    /// 다시 연 저장본이 화면과 다른 것(갈래마다 한 줄).
+    differs: Vec<String>,
+    /// 화면과 글자의 세로 자리가 가장 많이 어긋난 만큼(px).
+    drift: f64,
+}
+
+/// 쪽 그림의 글자마다 (글자, x, y).
+fn glyphs(svg: &str) -> Vec<(&str, f64, f64)> {
+    let num = |t: &str, k: &str| -> Option<f64> { t.split_once(k)?.1.split('"').next()?.parse().ok() };
+    svg.split("<text ")
+        .skip(1)
+        .filter_map(|t| {
+            let text = t.split_once('>')?.1.split('<').next()?;
+            Some((text, num(t, "x=\"").unwrap_or(0.0), num(t, "y=\"").unwrap_or(0.0)))
+        })
+        .collect()
+}
+
+fn run_page(bytes: Vec<u8>) -> PageRun {
+    use bitgeul_core::preserve::{note_walk, page_walk, verify_units};
+    use bitgeul_core::protocol::PageMargins;
+
+    let mut out = PageRun::default();
+    let refuse = |mut out: PageRun, why: String| {
+        out.refused = Some(why);
+        out
+    };
+    let mut e = match DocEngine::open(&bytes) {
+        Ok(e) => e,
+        Err(_) => return refuse(out, "열리지 않음".into()),
+    };
+    if !e.editability().editable || e.ensure_base_for_test().is_err() {
+        return refuse(out, "보기만".into());
+    }
+    out.pages = e.page_count();
+    for section in 0..e.core_for_test().document().sections.len() as u32 {
+        let Ok(p) = e.page_setup(section) else { return refuse(out, "용지 값을 못 읽음".into()) };
+        let less = |v: i32| (v - NARROWER_HU).max(0);
+        let margins = PageMargins { left: less(p.margins.left), right: less(p.margins.right), ..p.margins };
+        let cmd = EditCmd::SetPage { section, width: p.width, height: p.height, landscape: p.landscape, margins };
+        match e.apply(&[cmd], 0) {
+            Ok(_) => out.changed += 1,
+            Err(x) if x.code == ErrorCode::PartLocked => out.locked += 1,
+            Err(x) => return refuse(out, format!("명령 {:?}", x.code)),
+        }
+    }
+    if out.changed == 0 {
+        return refuse(out, "모든 구역이 잠김".into());
+    }
+    let snap = match e.export_for_save() {
+        Ok(s) => s,
+        Err(x) => return refuse(out, format!("내보내기 {:?}", x.code)),
+    };
+    let x = match merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
+        Ok((x, _)) => x,
+        Err(PreserveError::InnerConflict { why, .. }) => return refuse(out, format!("병합 InnerConflict {why}")),
+        Err(PreserveError::Locked { .. }) => return refuse(out, "병합 Locked".into()),
+        Err(_) => return refuse(out, "병합 그 밖".into()),
+    };
+    let kind = |v: VerifyFailure| format!("{v:?}").split([' ', '(', '{']).next().unwrap_or_default().to_string();
+    if let Err(v) = verify_units(&snap.base, &x, &snap.r1, &snap.journal) {
+        return refuse(out, format!("단위 검사 {}", kind(v)));
+    }
+    if let Err(v) = verify(&x, &snap.r1, &snap.text, &snap.pictures, &snap.shapes) {
+        return refuse(out, format!("검증 {}", kind(v)));
+    }
+    let Ok(mut re) = DocEngine::open(&x) else { return refuse(out, "저장본이 열리지 않음".into()) };
+    if page_walk(re.core_for_test()) != page_walk(e.core_for_test()) {
+        out.differs.push("용지".into());
+    }
+    if note_walk(re.core_for_test()) != note_walk(e.core_for_test()) {
+        out.differs.push("머리말·각주".into());
+    }
+    let mut r1 = DocEngine::open(&snap.r1).ok();
+    let (diff, drift) = unlike(&mut e, &mut re);
+    out.drift = drift;
+    if let Some(d) = diff {
+        // rhwp가 내보낸 것(R1)을 다시 열어도 화면과 다른가: 다르면 병합이 아니라 rhwp의 왕복 차이다.
+        let r1 = match r1.as_mut().map(|r| unlike(&mut e, r).0) {
+            None => "R1이 열리지 않음",
+            Some(None) => "R1은 화면과 같음",
+            Some(Some(_)) => "R1도 화면과 다름",
+        };
+        out.differs.push(format!("{d}({r1})"));
+    }
+    out
+}
+
+/// 저장본을 다시 연 `b`가 화면 `a`와 어디서 처음 달라지는가(쪽 수, 쪽마다 글자 차례와 자리), 그 전까지 글자의 세로 자리가
+/// 가장 많이 어긋난 만큼(px).
+fn unlike(a: &mut DocEngine, b: &mut DocEngine) -> (Option<String>, f64) {
+    let mut drift = 0.0;
+    if a.page_count() != b.page_count() {
+        return (Some(format!("쪽 수 {} 대 {}", a.page_count(), b.page_count())), drift);
+    }
+    for p in 0..a.page_count().min(DRAWN_PAGES) {
+        let (Ok(x), Ok(y)) = (a.render_svg(p), b.render_svg(p)) else { continue };
+        let (x, y) = (glyphs(&x), glyphs(&y));
+        if x.len() != y.len() || x.iter().zip(&y).any(|(m, n)| m.0 != n.0) {
+            return (Some(format!("{p}쪽의 글(글자 {} 대 {})", x.len(), y.len())), drift);
+        }
+        if x.iter().zip(&y).any(|(m, n)| (m.1 - n.1).abs() > 0.5) {
+            return (Some(format!("{p}쪽의 가로 자리")), drift);
+        }
+        drift = x.iter().zip(&y).map(|(m, n)| (m.2 - n.2).abs()).fold(drift, f64::max);
+        if drift > LINE_PX {
+            return (Some(format!("{p}쪽의 세로 자리")), drift);
+        }
+    }
+    (None, drift)
+}
+
+/// 표본마다 모든 구역의 왼쪽·오른쪽 여백을 5mm씩 좁게 바꿔 저장하고, 통과한 저장본을 다시 열어 화면과 견준다. 거절은 갈래마다
+/// 세기만 한다.
+#[test]
+#[ignore = "용지 바꾸기 표본: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn corpus_page_setup() {
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else {
+        eprintln!("BITGEUL_CORPUS_DIR 없음: 건너뜀");
+        return;
+    };
+    let secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(300) as u64;
+    let mut differs = 0usize;
+    for ext in ["hwp", "hwpx"] {
+        let (mut pass, mut partly, mut drifted) = (0usize, 0usize, 0usize);
+        let mut why: BTreeMap<String, usize> = BTreeMap::new();
+        for doc in corpus_docs(Path::new(&dir), ext) {
+            let (tx, rx) = mpsc::channel();
+            let bytes = doc.bytes;
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    let _ = tx.send(std::panic::catch_unwind(move || run_page(bytes)));
+                })
+                .expect("스레드");
+            let r = match rx.recv_timeout(Duration::from_secs(secs)) {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) => PageRun { refused: Some("패닉".into()), ..PageRun::default() },
+                Err(_) => PageRun { refused: Some("시간 초과".into()), ..PageRun::default() },
+            };
+            eprintln!(
+                "{} {}쪽 바꾼 구역 {} 잠긴 구역 {}: {} 어긋남 {:.2}px",
+                doc.label,
+                r.pages,
+                r.changed,
+                r.locked,
+                r.refused.clone().unwrap_or_else(|| if r.differs.is_empty() { "통과".into() } else { r.differs.join(", ") }),
+                r.drift
+            );
+            match r.refused {
+                Some(w) => *why.entry(w).or_default() += 1,
+                None => {
+                    pass += 1;
+                    partly += usize::from(r.locked > 0);
+                    drifted += usize::from(r.drift > 1.0);
+                    differs += usize::from(!r.differs.is_empty());
+                    if !r.differs.is_empty() {
+                        *why.entry("통과했지만 화면과 다름".into()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("==== 용지 바꾸기({ext}) 요약 ====");
+        eprintln!("통과 {pass}(일부 구역만 {partly}, 글자가 세로로 1px 넘게 움직임 {drifted}), 나머지 {why:?}");
+    }
+    assert_eq!(differs, 0, "통과했는데 화면과 다른 문서");
 }
 
 /// 레코드 아닌 스트림 비교의 표지 예외(가짜 바이트).

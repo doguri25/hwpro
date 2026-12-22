@@ -11,7 +11,7 @@ use bitgeul_core::protocol::{
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
-    NotEditableReason, OpenStage, PageBox, PageNumberState, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
+    NotEditableReason, OpenStage, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSetupArgs, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
@@ -161,10 +161,26 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableDelete { table: tbl_ref() },
         EditCmd::PageBreak { at: body(2, 3), on: true },
         EditCmd::SetPageNumber { section: 0, pos: 5, style: 0, dash: true, para: None },
+        EditCmd::SetPage { section: 0, width: 59528, height: 84188, landscape: true, margins: page_margins() },
     ]
 }
 fn page_number_state() -> PageNumberState {
     PageNumberState { doc_id: "d1".into(), revision: 4, section: 0, pos: 5, style: 0, dash: true, locked: false }
+}
+fn page_margins() -> PageMargins {
+    PageMargins { left: 7087, right: 7087, top: 5668, bottom: 4252, header: 4252, footer: 4252, gutter: 0 }
+}
+fn page_setup() -> PageSetup {
+    PageSetup {
+        doc_id: "d1".into(),
+        revision: 4,
+        section: 1,
+        width: 59528,
+        height: 84188,
+        landscape: false,
+        margins: page_margins(),
+        locked: false,
+    }
 }
 fn tbl_ref() -> TableRef {
     PicRef { section: 0, para: 3, cell: vec![], control: 0 }
@@ -539,6 +555,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("edit_result.json", j(&edit_result())),
         ("format_state.json", j(&format_state())),
         ("page_number_state.json", j(&page_number_state())),
+        ("page_setup.json", j(&page_setup())),
         ("doc_catalog.json", j(&doc_catalog())),
         ("pic_info.json", j(&pic_info())),
         ("page_pictures.json", j(&page_pictures())),
@@ -647,7 +664,8 @@ fn edit_cmds_roundtrip() {
             "TableCreate",
             "TableDelete",
             "PageBreak",
-            "SetPageNumber"
+            "SetPageNumber",
+            "SetPage"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -1024,6 +1042,22 @@ fn format_cmds_roundtrip() {
         r#"{"kind":"ApplyStyle","start":{"section":0,"para":0,"offset":0,"cell":[]},"end":{"section":0,"para":0,"offset":0,"cell":[]}}"#
     )
     .is_err());
+}
+
+#[test]
+fn page_setup_matches_json() {
+    let file = stored("page_setup.json");
+    assert_eq!(serde_json::to_value(page_setup()).unwrap(), file);
+    let v: PageSetup = serde_json::from_value(file).unwrap();
+    assert_eq!(v, page_setup());
+    let a: PageSetupArgs = serde_json::from_str(r#"{"docId":"d1","section":1}"#).unwrap();
+    assert_eq!(a, PageSetupArgs { doc_id: "d1".into(), section: 1 });
+    // 여백이 하나라도 빠지면 읽지 않는다. 음수는 읽고 나서 `BAD_ARGS`로 거절한다.
+    let mut cmd = serde_json::to_value(edit_cmds().pop().unwrap()).unwrap();
+    cmd["margins"]["gutter"] = serde_json::json!(-1);
+    assert!(serde_json::from_value::<EditCmd>(cmd.clone()).is_ok());
+    cmd["margins"].as_object_mut().unwrap().remove("gutter");
+    assert!(serde_json::from_value::<EditCmd>(cmd).is_err());
 }
 
 #[test]

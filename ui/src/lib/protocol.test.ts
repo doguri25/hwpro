@@ -22,6 +22,7 @@ import {
   isErrorCodeContract,
   isFileReport,
   isFormatState,
+  isPageSetup,
   isHistoryDiff,
   isHistoryList,
   isHistoryRestored,
@@ -56,7 +57,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 26 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 27 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -68,6 +69,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['edit_result', isEditResult],
   ['format_state', isFormatState],
   ['page_number_state', isPageNumberState],
+  ['page_setup', isPageSetup],
   ['doc_catalog', isDocCatalog],
   ['selection', isSelection],
   ['moved', (v) => Array.isArray(v) && v.length > 0 && v.every(isMoved)],
@@ -523,6 +525,33 @@ describe('모양 계약', () => {
     const pages = find('pages_info.json') as { pages: { footerTop: number; height: number }[] };
     for (const p of pages.pages) expect(p.footerTop).toBeLessThan(p.height);
     expect(isPagesInfo({ ...pages, pages: [{ ...pages.pages[0], footerTop: '1' }] })).toBe(false);
+  });
+
+  test('용지 명령과 지금 용지(N4)', async () => {
+    const cmd = (find('edit_cmds.json') as { kind: string }[]).find((c) => c.kind === 'SetPage') as any;
+    expect(isEditCmd(cmd)).toBe(true);
+    expect(isEditCmd({ ...cmd, width: -1 })).toBe(true); // 음수는 핵심부가 `BAD_ARGS`로 거절한다
+    expect(isEditCmd({ ...cmd, width: 1.5 })).toBe(false);
+    expect(isEditCmd({ ...cmd, landscape: 1 })).toBe(false);
+    expect(isEditCmd({ ...cmd, margins: { ...cmd.margins, gutter: undefined } })).toBe(false);
+    expect(isEditCmd({ ...cmd, binding: 0 })).toBe(false);
+    const setup = find('page_setup.json');
+    expect(isPageSetup(setup)).toBe(true);
+    expect(isPageSetup({ ...setup, locked: undefined })).toBe(false);
+    expect(isPageSetup({ ...setup, margins: { ...setup.margins, inner: 0 } })).toBe(false);
+
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({}) };
+    });
+    try {
+      await createBackend().docPageSetup('d1', 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent[0].url.endsWith('/cmd/doc_page_setup')).toBe(true);
+    expect(sent[0].body).toEqual({ docId: 'd1', section: 1 });
   });
 
   test('모양 명령 가드는 빠진 키를 받고 모르는 키·잘못된 값을 거절한다', () => {

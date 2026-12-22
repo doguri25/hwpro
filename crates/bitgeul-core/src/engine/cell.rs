@@ -239,7 +239,7 @@ pub(crate) fn exec(
             Err(EngineError::bad_position())
         }
         // 칸 안에서는 쪽을 나눌 수 없다(`page_break::precheck`가 먼저 거절한다).
-        EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } => Err(EngineError::not_editable()),
+        EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => Err(EngineError::not_editable()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
             super::format::exec_plain(core, journal, cmd)

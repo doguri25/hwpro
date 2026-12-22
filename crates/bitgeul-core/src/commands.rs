@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::config::CoreConfig;
 use crate::protocol::{
     CatalogArgs, CmdError, ComposeArgs, DocArgs, DocDiscardArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
-    HistoryArgs, HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
+    HistoryArgs, HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PageSetupArgs, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX,
 };
 use crate::session::{default_config, DocManager};
@@ -190,6 +190,10 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         "doc_page_number" => {
             let a: PageArgs = parse(args)?;
             json(&core.docs.page_number(&a.doc_id, a.page).map_err(CmdError::new)?)
+        }
+        "doc_page_setup" => {
+            let a: PageSetupArgs = parse(args)?;
+            json(&core.docs.page_setup(&a.doc_id, a.section).map_err(CmdError::new)?)
         }
         "doc_catalog" => {
             let a: CatalogArgs = parse(args)?;
