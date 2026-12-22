@@ -99,6 +99,8 @@ export interface AppBackend extends Backend {
   recStop(): Promise<RecInfo>;
   /** 지금 녹음 상태와 `since`번째 줄부터의 받아 적은 줄(`rec_status`). */
   recStatus(since?: number): Promise<RecStatus>;
+  /** 최근 100ms의 목소리 크기(`rec_level`, 0~1). 녹음 중이 아니면 0. 빛 무대가 녹음 중에만 초당 10번 묻는다. */
+  recLevel(): Promise<{ level: number }>;
   /** 문서에 딸린 녹음 목록(`rec_list`). */
   recList(docId: DocId): Promise<RecInfo[]>;
 }
@@ -394,6 +396,7 @@ export function createBackend(): AppBackend {
     recStart: (docId: DocId) => call<{ recId: string }>('rec_start', { docId }),
     recStop: () => call<RecInfo>('rec_stop', {}),
     recStatus: (since?: number) => call<RecStatus>('rec_status', since === undefined ? {} : { since }),
+    recLevel: () => call<{ level: number }>('rec_level', {}),
     recList: (docId: DocId) => call<RecInfo[]>('rec_list', { docId }),
     // ---- 첫 바퀴 B4 PDF·인쇄 ----
     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),

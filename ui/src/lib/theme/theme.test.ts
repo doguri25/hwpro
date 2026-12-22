@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { cssVars, themeKeys } from './theme';
+import { cssVars, themeKeys, tokens } from './theme';
 
 describe('theme find colors', () => {
   test('find colors come from theme tokens', () => {
@@ -72,6 +72,37 @@ describe('theme picture colors', () => {
         const a = Number(/rgba\([^)]*,\s*([\d.]+)\)$/.exec(v[n])?.[1]);
         expect(a).toBeGreaterThan(0);
         expect(a).toBeLessThan(n === '--pic-preview' ? 0.4 : 0.9);
+      }
+    }
+  });
+});
+
+// 유리는 뒤를 흐리게 하지 않는다(backdrop-filter 없음). 불투명도만으로 어떤 빛 위에서도 글자가 읽혀야 한다.
+describe('glass stays readable over the moving light', () => {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const lin = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = (c: number[]) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  const ratio = (a: number[], b: number[]) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const over = (top: string, alpha: number, under: number[]) => rgb(top).map((c, i) => c * alpha + under[i] * (1 - alpha));
+
+  test.each(themeKeys)('%s: text, sub, accent >= 4.5 on card, pill, dimmed pill and inset', (k) => {
+    const t = tokens[k];
+    // 무대에 놓일 수 있는 모든 색: 바탕, 빛 덩어리, 띠, 장막, 웅덩이, 흰 빛줄기.
+    const lights = [t.bg, '#FFFFFF', ...t.lights.map((l) => l[4]), ...t.ribbons.flatMap((r) => r.colors), ...(t.curtains?.colors ?? []), ...t.gather.colors];
+    // 소리 가닥(녹음)은 막대 높이에만 있어 카드 안쪽 칸의 뒤에는 오지 않는다.
+    for (const c of [...lights, ...t.waves]) {
+      for (const a of [t.glassCard, t.glassPill]) {
+        for (const ink of [t.text, t.sub, t.accent]) expect(ratio(rgb(ink), over(t.glass, a, rgb(c))), `${ink} / ${c} / ${a}`).toBeGreaterThanOrEqual(4.5);
+      }
+      // 지금 문서가 아닌 알약(DocPills): 유리를 92%로 옅게 하고 이름은 sub 색.
+      expect(ratio(rgb(t.sub), over(t.glass, t.glassPill * 0.92, rgb(c))), `알약 ${c}`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const c of lights) {
+      for (const ink of [t.text, t.sub, t.accent]) {
+        expect(ratio(rgb(ink), over(t.inset, t.insetOp, over(t.glass, t.glassCard, rgb(c)))), `안쪽 칸 ${ink} / ${c}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

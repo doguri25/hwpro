@@ -25,6 +25,7 @@ interface Tokens {
   gather: { colors: string[]; blur: number; op: number };
   rayOp: number[]; lineOp: number;
   ringBase: [string, number];
+  waves: string[];
   bodySize: number;
 }
 

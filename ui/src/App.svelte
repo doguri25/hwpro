@@ -1111,7 +1111,14 @@
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
 <svelte:window bind:innerWidth {onkeydown} ondragover={(e) => e.preventDefault()} ondrop={(e) => e.preventDefault()} />
 
-<Stage {glyphs} />
+<Stage
+  {glyphs}
+  docId={store.activeId}
+  saved={tab?.status.state !== 'ready' || tab.status.save.state === 'saved'}
+  busy={ai.asking || summary.busy}
+  recording={rec.recording}
+  askVoice={() => backend.recLevel().then((r) => r.level)}
+/>
 
 <div class="screen" data-state={!tab ? 'empty' : tab.status.state}>
   <header class="top">

@@ -23,7 +23,9 @@
 //!   조각을 차례로 전사해 줄을 녹음 상태에 쌓는다(`rec_status`의 `lines`). 밀리면 통로에 쌓인 조각을 따라잡는다.
 //!   녹음이 멈추고 남은 조각까지 끝나면 `transcript.json`을 쓴다. 전사가 실패하거나 멈춰도(패닉 포함) 녹음·소리 파일은
 //!   그대로다(줄만 빠진다). 전사기를 만들지 못하면 통로를 닫는다(쓰기 스레드가 보내기를 그만둔다).
+//! - **목소리 크기**([`level`])는 소리 콜백이 원자 값에 적고 [`Recorder::level`]이 읽기만 한다(잠금 없음).
 
+pub mod level;
 pub mod resample;
 pub mod store;
 
@@ -38,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use crate::archive::ArchiveId;
 use crate::protocol::ErrorCode;
 use crate::stt::TranscriberLoad;
+use level::{Level, Meter};
 use resample::{to_i16, Resampler};
 pub use store::RecId;
 
@@ -271,6 +274,8 @@ pub struct Recorder {
     state: Mutex<State>,
     /// 아직 끝나지 않은 전사 스레드들의 녹음 번호(멈춘 뒤 마무리하는 것 포함).
     transcribing: Transcribing,
+    /// 목소리 크기. 소리 콜백이 적고 `rec_level`이 읽는다(상태 잠금과 상관없다).
+    level: Arc<Level>,
     /// `stop`이 남은 전사를 기다리는 한도([`STOP_TRANSCRIBE_WAIT`], 시험은 줄인다).
     stop_wait: Duration,
 }
@@ -340,6 +345,7 @@ impl Recorder {
             open,
             state: Mutex::new(State { phase: Phase::Idle, last: None, holds: 0 }),
             transcribing: Transcribing::default(),
+            level: Arc::default(),
             stop_wait: STOP_TRANSCRIBE_WAIT,
         }
     }
@@ -480,12 +486,14 @@ impl Recorder {
             let shared = shared.clone();
             let mut resampler = Resampler::new(SAMPLE_RATE);
             let mut scratch: Vec<f32> = Vec::with_capacity(4096);
+            let mut meter = Meter::new(self.level.clone());
             Box::new(move |input: &[f32], rate: u32, channels: u16| {
                 scratch.clear();
                 resampler.push(input, rate, channels, &mut scratch);
                 if scratch.is_empty() {
                     return;
                 }
+                meter.push(&scratch);
                 shared.lock().extend_from_slice(&scratch);
                 shared.frames.fetch_add(scratch.len() as u64, Ordering::Relaxed);
             })
@@ -542,6 +550,7 @@ impl Recorder {
             }
         };
         a.source.stop();
+        self.level.clear();
         drop(a.wake);
         let ms = a.writer.join().unwrap_or(Err(ErrorCode::WriteFailed));
         // 쓰기 스레드가 끝나며 마지막 조각을 보내고 통로를 닫았다. 전사 스레드가 남은 것을 마치기를 잠깐 기다린다.
@@ -559,6 +568,11 @@ impl Recorder {
         let rec_id = a.live.rec_id;
         let has_transcript = store::rec_dir(data_dir, &rec_id).is_some_and(|d| store::has_transcript(&d));
         Ok(RecInfo { rec_id, doc_id: a.doc_id, ms, has_transcript })
+    }
+
+    /// 최근 100ms의 목소리 크기(0~1, 로그). 녹음 중이 아니면 0. 어떤 잠금도 기다리지 않는다.
+    pub fn level(&self) -> f32 {
+        self.level.get()
     }
 
     /// 지금 녹음 상태(늘 바로 답한다). `lines`는 `since`번째 줄부터(앞서 받은 줄 수를 넘기면 새 줄만 온다).
@@ -793,6 +807,14 @@ mod tests {
         fn stop(&mut self) {
             AudioSource::stop(&mut self.1);
         }
+    }
+
+    #[test]
+    fn level_is_read_without_the_state_lock() {
+        let r = Recorder::new(SineSource::opener(16_000, 1));
+        let held = r.state();
+        assert_eq!(r.level(), 0.0, "상태 잠금을 누가 쥐고 있어도 바로 답한다");
+        drop(held);
     }
 
     fn slow_recorder(gate: &Arc<Gate>) -> Arc<Recorder> {

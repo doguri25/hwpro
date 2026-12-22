@@ -13,6 +13,8 @@
 //!   다음 녹음이 시작될 때까지 준다. 한 번도 녹음하지 않았으면 `recId: null`과 빈 목록.
 //!   `transcribing`은 그 녹음의 전사가 아직 도는가다. 멈춘 뒤에도 참이면(`rec_stop`은 20초까지만 기다린다) 이어서 물어야
 //!   늦은 줄을 받는다. 거짓이 된 답의 `lines`가 마지막이고, 그때는 받아 적은 글도 파일에 있다.
+//! - `rec_level {}` → `{ level }`(0~1). 최근 100ms의 목소리 크기를 로그로 편 값, 녹음 중이 아니면 0. 원자 값을 읽기만 한다
+//!   (화면이 녹음 중에 초당 10번 묻는다).
 //! - `rec_list { docId }` → `[RecInfo]`(그 문서 번호에 이어진 녹음, 오래된 것부터). 문서 번호가 없는 새 문서는 빈 목록.
 //!
 //! 전사(E2, 규칙은 `crate::rec`·`crate::stt`): `rec_start` 때 `CoreConfig::stt`의 공장이 전사기를 만들 수 있으면
@@ -41,6 +43,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
             cfg.recorder.stop(&cfg.data_dir).map_err(CmdError::new).and_then(|i| super::json(&i))
         }
         "rec_status" => rec_status(core, args),
+        "rec_level" => Ok(serde_json::json!({ "level": core.config().recorder.level() })),
         "rec_list" => rec_list(core, args),
         "model_status" => {
             let cfg = core.config();
@@ -111,5 +114,6 @@ mod tests {
         let s = dispatch(&core, "rec_status", Value::Null).unwrap().unwrap();
         assert_eq!(s["recording"], false);
         assert_eq!(s["lines"], serde_json::json!([]));
+        assert_eq!(dispatch(&core, "rec_level", Value::Null).unwrap().unwrap(), serde_json::json!({ "level": 0.0 }));
     }
 }

@@ -2995,6 +2995,14 @@ export class FakeBackend implements AppBackend {
     };
   }
 
+  /** 시험 손잡이: 녹음 중의 목소리 크기. */
+  recVoice = 0;
+
+  async recLevel(): Promise<{ level: number }> {
+    this.record('rec_level', {});
+    return { level: this.recNow ? this.recVoice : 0 };
+  }
+
   async recList(docId: DocId): Promise<RecInfo[]> {
     this.record('rec_list', { docId });
     return this.recDone.filter((r) => r.docId === docId).map((r) => ({ ...r }));

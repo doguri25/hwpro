@@ -11,9 +11,12 @@ const MSG = {
   EMPTY_FILE: '빈 파일입니다. 내용이 없어 열 수 없습니다.',
 };
 
+// 이 장면만 전체 효과로 연다: 움직이는 빛 무대가 두 테마에서 실제로 켜지는지 함께 본다. 나머지는 정지로 열어 빛의 몫을 빼고 돈다.
 test('opens four-pages.hwpx and shows page 1', async ({ page, theme, guard }) => {
   await openDocs(page, theme, ['four-pages.hwpx']);
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+  // 캔버스가 켜졌다(느린 기계에서는 스스로 낮춰 calm·still이 된다. css면 셰이더가 만들어지지 않은 것이다).
+  await expect(page.locator('.stage')).toHaveAttribute('data-light', /^(full|calm|still)$/);
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   // 첫 쪽 종이에 글자가 있다(SVG <text>).
   const paper = page.locator('.scroller .slot[data-page="0"]');
@@ -33,21 +36,21 @@ test('opens four-pages.hwpx and shows page 1', async ({ page, theme, guard }) =>
 });
 
 test('opens the hwp variant too', async ({ page, theme }) => {
-  await openDocs(page, theme, ['four-pages.hwp']);
+  await openDocs(page, theme, ['four-pages.hwp'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
   await expect(pageGlyph(page)).toHaveText('1/4');
   await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
 });
 
 test('opens a file with a Korean name', async ({ page, theme }) => {
-  await openDocs(page, theme, ['한글 이름 문서.hwpx']);
+  await openDocs(page, theme, ['한글 이름 문서.hwpx'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
   await expect(tabs(page).first()).toContainText('한글 이름 문서.hwpx');
   await expect(pageGlyph(page)).toHaveText('1/1');
 });
 
 test('no document shows the welcome screen', async ({ page, theme }) => {
-  await page.goto(`/?theme=${theme}`);
+  await page.goto(`/?theme=${theme}&effects=plain`);
   await expect(screenState(page)).toHaveAttribute('data-state', 'empty');
   await expect(page.getByText('열린 문서가 없습니다')).toBeVisible();
   await expect(page.getByTestId('version')).toBeVisible();
@@ -55,7 +58,7 @@ test('no document shows the welcome screen', async ({ page, theme }) => {
 });
 
 test('encrypted shows error card with message', async ({ page, theme }) => {
-  await openDocs(page, theme, ['encrypted.hwpx']);
+  await openDocs(page, theme, ['encrypted.hwpx'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'failed');
   const card = page.getByRole('alert');
   await expect(card).toContainText(MSG.ENCRYPTED);
@@ -72,21 +75,21 @@ test('encrypted shows error card with message', async ({ page, theme }) => {
 });
 
 test('garbage shows unsupported', async ({ page, theme }) => {
-  await openDocs(page, theme, ['garbage.hwp']);
+  await openDocs(page, theme, ['garbage.hwp'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'failed');
   await expect(page.getByRole('alert')).toContainText(MSG.UNSUPPORTED_FORMAT);
 });
 
 test('empty shows empty', async ({ page, theme }) => {
-  await openDocs(page, theme, ['empty.hwp']);
+  await openDocs(page, theme, ['empty.hwp'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'failed');
   await expect(page.getByRole('alert')).toContainText(MSG.EMPTY_FILE);
 });
 
 test('a failed tab does not hurt the other tab', async ({ page, theme }) => {
-  await openDocs(page, theme, ['four-pages.hwpx']);
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
-  await openDocs(page, theme, ['garbage.hwp']);
+  await openDocs(page, theme, ['garbage.hwp'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'failed');
   await expect(tabs(page)).toHaveCount(2);
   await tabs(page).first().click();
@@ -101,7 +104,7 @@ test('cancel slow open', async ({ page, request, theme }) => {
   test.skip(theme !== 'aurora', '지연 훅이 자리를 쥔 채 자므로 한 번만 돈다(테마와 무관한 동작)');
   // 개발 서버(디버그 빌드)는 이름이 slow-로 시작하는 문서를 BITGEUL_TEST_OPEN_DELAY_MS만큼 늦게 연다.
   copyFileSync(join(FIXTURE_DIR, 'four-pages.hwpx'), join(FIXTURE_DIR, 'slow-four-pages.hwpx'));
-  await openDocs(page, theme, ['slow-four-pages.hwpx', 'four-pages.hwpx']);
+  await openDocs(page, theme, ['slow-four-pages.hwpx', 'four-pages.hwpx'], { effects: 'plain' });
   // 빠른 문서는 느린 문서 때문에 막히지 않고 열린다.
   const slow = tabs(page).filter({ hasText: 'slow-four-pages.hwpx' });
   const fast = tabs(page).filter({ hasText: /^(?!.*slow-).*four-pages\.hwpx/ });
@@ -131,7 +134,7 @@ test('cancel slow open', async ({ page, request, theme }) => {
 });
 
 test('CSP header matches the app CSP and blocks inline script', async ({ page, theme, guard }) => {
-  const res = await page.goto(`/?theme=${theme}`);
+  const res = await page.goto(`/?theme=${theme}&effects=plain`);
   const header = res!.headers()['content-security-policy'];
   expect(header, '브라우저 길에도 CSP 머리가 붙어야 한다').toBeTruthy();
 

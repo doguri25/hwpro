@@ -1,0 +1,78 @@
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { LightGL } from './lightGL';
+
+// 이 시험 환경(jsdom)에는 WebGL이 없다. 있는 경우는 가짜 그림판으로 본다.
+const made = vi.hoisted(() => ({ gl: null as LightGL | null }));
+vi.mock('./lightGL', async (orig) => ({ ...(await orig<typeof import('./lightGL')>()), createLightGL: () => made.gl }));
+const { default: Stage } = await import('./Stage.svelte');
+
+const fakeGL = () => ({ resize: vi.fn(), scene: vi.fn(), draw: vi.fn(), dispose: vi.fn() }) satisfies LightGL;
+const root = document.documentElement;
+let app: Record<string, unknown> | null = null;
+const show = (props: Record<string, unknown> = {}) => {
+  app = mount(Stage, { target: document.body, props: { glyphs: [{ text: '공문', size: 100 }], ...props } });
+  flushSync();
+  return document.querySelector<HTMLElement>('.stage')!;
+};
+
+beforeEach(() => {
+  root.dataset.theme = 'aurora';
+  root.dataset.effects = 'full';
+  made.gl = null;
+});
+afterEach(() => {
+  if (app) void unmount(app);
+  app = null;
+  document.body.innerHTML = '';
+});
+
+describe('물러서기', () => {
+  test('WebGL2가 없으면 멈춘 CSS 그림', () => {
+    const el = show();
+    expect(el.dataset.light).toBe('css');
+    expect(el.querySelectorAll('.lights, .ray, .ribbon')).toHaveLength(5);
+    expect(el.querySelector('.gl')!.classList.contains('on')).toBe(false);
+    expect(el.querySelector('.glyph')!.textContent).toBe('공문');
+  });
+
+  test('캔버스가 되면 CSS 그림을 빼고, 컨텍스트를 잃으면 되돌리고, 돌아오면 다시 캔버스', () => {
+    const gl = (made.gl = fakeGL());
+    const el = show();
+    expect(el.dataset.light).toBe('full');
+    expect(gl.draw).toHaveBeenCalled();
+    expect(el.querySelector('.lights, .ray')).toBeNull();
+    expect(el.querySelector('.glyph')).not.toBeNull();
+    const canvas = el.querySelector('canvas')!;
+    const lost = new Event('webglcontextlost', { cancelable: true });
+    canvas.dispatchEvent(lost);
+    flushSync();
+    expect(lost.defaultPrevented, '막지 않으면 되돌아오지 않는다').toBe(true);
+    expect(el.dataset.light).toBe('css');
+    expect(el.querySelector('.lights')).not.toBeNull();
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    flushSync();
+    expect(el.dataset.light).toBe('full');
+    expect(el.querySelector('.lights')).toBeNull();
+  });
+
+  test('정지(plain)면 캔버스를 만들지 않고, 단계를 바꾸면 따라간다', async () => {
+    root.dataset.effects = 'plain';
+    const gl = (made.gl = fakeGL());
+    const el = show();
+    expect(el.querySelector('canvas')).toBeNull();
+    expect(el.dataset.light).toBe('off');
+    root.dataset.effects = 'calm';
+    await tick();
+    flushSync();
+    expect(el.dataset.light).toBe('calm');
+    root.dataset.theme = 'holo';
+    await tick();
+    expect(gl.scene).toHaveBeenCalledTimes(2);
+    root.dataset.effects = 'plain';
+    await tick();
+    flushSync();
+    expect(el.querySelector('canvas')).toBeNull();
+    expect(gl.dispose).toHaveBeenCalled();
+  });
+});

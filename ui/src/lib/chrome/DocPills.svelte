@@ -252,7 +252,7 @@
   @keyframes attn { 50% { opacity: 0.4; } }
 
   /* 지금 문서만 밝고, 나머지는 흐리게 이름만 */
-  .pill:not(.current):not(.plus) { background: color-mix(in srgb, var(--glass-pill) 70%, transparent); }
+  .pill:not(.current):not(.plus) { background: color-mix(in srgb, var(--glass-pill) 92%, transparent); }
   .pill:not(.current):not(.plus) .name { font-weight: 700; color: var(--sub); }
   .pill:not(.current):not(.plus) .dot { opacity: 0.8; }
   .pill:not(.current):not(.plus)::before { opacity: 0.55; }
@@ -320,5 +320,4 @@
   .thumb i.w2 { width: 90%; }
   .thumb i.s { width: 56%; }
   .thumb i.w3 { width: 80%; }
-  :global([data-effects='full']) .preview { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 </style>

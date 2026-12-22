@@ -10,9 +10,9 @@ async function pills(page: import('@playwright/test').Page) {
 
 test('two docs, ctrl+tab, ctrl+w, reopen same file', async ({ page, request, theme }) => {
   // 첫 문서를 연 다음 새로 고침하며 둘째를 연다: 서버 목록(doc_list)이 먼저 오고 둘째가 뒤에 붙어 순서가 정해진다.
-  await openDocs(page, theme, ['four-pages.hwpx']);
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
-  await openDocs(page, theme, ['long-120.hwpx']);
+  await openDocs(page, theme, ['long-120.hwpx'], { effects: 'plain' });
   await expect(tabs(page)).toHaveCount(2);
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
   await expect(pageGlyph(page)).toHaveText('1/120');
@@ -47,7 +47,7 @@ test('two docs, ctrl+tab, ctrl+w, reopen same file', async ({ page, request, the
 
   // 같은 파일 다시 열기 → 알약 수 그대로(경로를 달리 써도 같은 파일).
   for (const path of ['long-120.hwpx', './long-120.hwpx']) {
-    await openDocs(page, theme, [path]);
+    await openDocs(page, theme, [path], { effects: 'plain' });
     await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
     await expect(pageGlyph(page)).toHaveText('1/120');
     await expect(tabs(page)).toHaveCount(1);
@@ -58,9 +58,9 @@ test('two docs, ctrl+tab, ctrl+w, reopen same file', async ({ page, request, the
 });
 
 test('ctrl+1 and ctrl+2 pick tabs by number, plus button is present', async ({ page, theme }) => {
-  await openDocs(page, theme, ['four-pages.hwpx']);
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
-  await openDocs(page, theme, ['한글 이름 문서.hwpx']);
+  await openDocs(page, theme, ['한글 이름 문서.hwpx'], { effects: 'plain' });
   await expect(tabs(page)).toHaveCount(2);
   await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Control+1');
@@ -75,9 +75,9 @@ test('ctrl+1 and ctrl+2 pick tabs by number, plus button is present', async ({ p
 });
 
 test('closing with the pill x button removes the tab', async ({ page, theme }) => {
-  await openDocs(page, theme, ['four-pages.hwpx']);
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
-  await openDocs(page, theme, ['한글 이름 문서.hwpx']);
+  await openDocs(page, theme, ['한글 이름 문서.hwpx'], { effects: 'plain' });
   await expect(tabs(page)).toHaveCount(2);
   await page.getByRole('button', { name: '한글 이름 문서.hwpx 닫기' }).click();
   await expect(tabs(page)).toHaveCount(1);

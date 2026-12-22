@@ -36,7 +36,6 @@
     text-align: center;
     z-index: 3;
   }
-  :global([data-effects='full']) .card { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
   .bar { height: 5px; border-radius: 3px; background: var(--inset); overflow: hidden; margin-bottom: 20px; }
   .bar i { display: block; width: 38%; height: 100%; border-radius: 3px; background: var(--grad); animation: slide 1.6s ease-in-out infinite; }
   @keyframes slide { 0% { margin-left: -38%; } 100% { margin-left: 100%; } }

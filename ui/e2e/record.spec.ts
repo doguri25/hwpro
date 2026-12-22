@@ -29,6 +29,11 @@ test('record_start_panel_stop', async ({ page, request, theme }) => {
   await expect(page.getByTestId('rec-chip')).toContainText('녹음 중');
   // 지난 시간이 늘어난다(1초마다 받는다).
   await expect(panel.getByTestId('rec-clock')).not.toHaveText('00:00');
+  // 빛 무대를 켜면 녹음 중에만 목소리 크기를 묻는다(사인파 0.3 → 약 0.92).
+  const asked = page.waitForResponse('**/cmd/rec_level');
+  await page.evaluate(() => (document.documentElement.dataset.effects = 'full'));
+  expect((await (await asked).json()).level).toBeGreaterThan(0.8);
+  await page.evaluate(() => (document.documentElement.dataset.effects = 'plain'));
   // 받아 적은 첫 줄(5초 조각 하나가 찬 뒤).
   await expect(panel.locator('.line').first()).toBeVisible({ timeout: 20_000 });
   await expect(panel.locator('.line').first()).toContainText('회의를 시작하겠습니다.');

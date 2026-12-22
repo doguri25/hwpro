@@ -17,7 +17,8 @@ button { cursor: pointer; }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
-/* 유리판: 작은 판에만 쓴다. 테두리는 ::before 고리(아로새긴 선), 뒤 흐림은 full 단계에서만. */
+/* 유리판: 작은 판에만 쓴다. 테두리는 ::before 고리(아로새긴 선). 뒤는 흐리게 하지 않는다(backdrop-filter는 우분투 웹뷰에서 느리다):
+   뒤의 빛이 이미 부드러우므로 불투명도로만 글자의 읽힘을 지킨다(theme.test.ts가 대비를 잰다). */
 .glass {
   position: relative;
   background: var(--glass-pill);
@@ -36,7 +37,6 @@ button { cursor: pointer; }
   pointer-events: none;
 }
 .glass.card { background: var(--glass-card); }
-[data-effects='full'] .glass { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 [data-effects='plain'] .glass { background: var(--glass-solid); box-shadow: none; }
 [data-theme='holo'][data-effects='plain'] .glass { background: #fff; }
 

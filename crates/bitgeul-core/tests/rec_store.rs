@@ -114,6 +114,28 @@ fn stop_finalizes_header() {
     assert_eq!(meta["sampleRate"], 16_000);
 }
 
+/// 목소리 크기(두 번째 바퀴 V1): 녹음 중에는 사인파 크기 0.3만큼, 앞뒤로는 0.
+#[test]
+fn level_follows_the_voice_only_while_recording() {
+    let t = env();
+    let (doc, _) = open_doc(&t);
+    let level = || cmd(&t, "rec_level", json!({})).unwrap()["level"].as_f64().unwrap();
+    assert_eq!(level(), 0.0, "녹음 전");
+    cmd(&t, "rec_start", json!({ "docId": doc })).unwrap();
+    // 100ms가 다 차고 바쁜 기계에서 콜백이 늦어도 값이 나올 때까지 기다린다.
+    let mut seen = 0.0f64;
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(20));
+        seen = seen.max(level());
+        if seen > 0.9 {
+            break;
+        }
+    }
+    assert!((0.90..0.95).contains(&seen), "사인파 0.3 → {seen}");
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!(level(), 0.0, "멈춘 바로 뒤");
+}
+
 #[test]
 fn busy_when_recording() {
     let t = env();

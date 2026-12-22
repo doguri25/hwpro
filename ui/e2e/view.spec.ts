@@ -212,7 +212,7 @@ test('engine panic while drawing a page turns only that tab failed', async ({ pa
     body.status = { state: 'failed', error: { code: 'ENGINE_PANIC', message: MESSAGE } };
     await route.fulfill({ response: res, json: body });
   });
-  await openDocs(page, theme, ['four-pages.hwpx', 'four-pages.hwp']);
+  await openDocs(page, theme, ['four-pages.hwpx', 'four-pages.hwp'], { effects: 'plain' });
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
   await expect(page.locator('.scroller .slot[data-page="0"] svg text').first()).toBeAttached();
   const docs = await cmd<{ docId: string; name: string }[]>(request, 'doc_list');

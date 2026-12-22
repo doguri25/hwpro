@@ -101,10 +101,10 @@
 
   .stack { position: absolute; right: 53px; top: 197px; width: 340px; z-index: 3; }
   .s.glass { position: absolute; left: 0; right: 0; border-radius: 22px; }
-  .s3 { left: 28px; right: 28px; top: 0; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 60%, var(--grad-first) 18%); }
+  .s3 { left: 28px; right: 28px; top: 0; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 88%, var(--grad-first) 12%); }
   .s2 { left: 14px; right: 14px; top: 52px; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 82%, transparent); }
   .s3 span, .s2 span { font-size: 15px; font-weight: 700; }
-  .s3 span { color: color-mix(in srgb, var(--g1) 55%, #fff); }
+  .s3 span { color: color-mix(in srgb, var(--g1) 35%, #fff); }
   :global([data-theme='holo']) .s3 { background: var(--glass-card); }
   :global([data-theme='holo']) .s3 span { color: var(--sub); }
   .s1 { top: 104px; height: 173px; padding: 17px 22px; background: var(--glass-card); }
