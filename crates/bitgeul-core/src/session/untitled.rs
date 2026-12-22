@@ -83,13 +83,14 @@ pub(crate) fn parse_file_name(name: &str) -> Option<(u64, u32, DocFormat)> {
     Some((created_ms, number, format))
 }
 
-/// `fsio` 단계 쓰기가 남긴 임시 파일 이름(`.{이름}.bitgeul-{pid}-{순번}.tmp`).
-fn is_stage_leftover(name: &str) -> bool {
-    name.starts_with('.') && name.contains(".bitgeul-") && name.ends_with(".tmp")
+/// 죽은 실행의 `fsio` 단계 쓰기가 남긴 임시 파일 이름(`.{이름}.bitgeul-{pid}-{순번}.tmp`).
+/// 지금 실행(`own` pid)의 것은 다른 문서가 저장하느라 쓰는 중일 수 있으므로 남은 것으로 치지 않는다.
+fn is_stage_leftover(name: &str, own: u32) -> bool {
+    name.starts_with('.') && name.ends_with(".tmp") && name.contains(".bitgeul-") && !name.contains(&format!(".bitgeul-{own}-"))
 }
 
 /// 폴더 안의 이름 없는 문서 파일을 `(created_ms, number)` 오름차순으로. 폴더가 없으면 빈 목록.
-/// 단계 쓰기 때 남은 임시 파일은 지운다. 모양이 안 맞는 이름·폴더는 건드리지 않고 건너뛴다.
+/// 앞선 실행이 단계 쓰기 때 남긴 임시 파일은 지운다. 모양이 안 맞는 이름·폴더는 건드리지 않고 건너뛴다.
 pub(crate) fn list(cfg: &CoreConfig) -> Vec<(PathBuf, u64, u32, DocFormat)> {
     let d = dir(cfg);
     let Ok(rd) = std::fs::read_dir(&d) else { return Vec::new() };
@@ -101,7 +102,7 @@ pub(crate) fn list(cfg: &CoreConfig) -> Vec<(PathBuf, u64, u32, DocFormat)> {
             continue;
         }
         let Some(name) = ent.file_name().to_str().map(str::to_owned) else { continue };
-        if is_stage_leftover(&name) {
+        if is_stage_leftover(&name, std::process::id()) {
             remove_quietly(&path);
             continue;
         }
@@ -197,6 +198,24 @@ mod tests {
 
     fn cfg_in(root: &Path) -> CoreConfig {
         CoreConfig::new(root.to_path_buf())
+    }
+
+    /// 목록을 읽는 동안(새 문서 만들기) 다른 이름 없는 문서가 저장되고 있을 수 있다. 그 임시 파일을 지우면 그 저장이 실패한다.
+    #[test]
+    fn listing_keeps_the_temp_file_of_a_save_in_progress() {
+        let root = std::env::temp_dir().join(format!("bitgeul-untitled-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg = cfg_in(&root);
+        let d = ensure_dir(&cfg).unwrap();
+        let target = d.join(file_name(7, 1, DocFormat::Hwpx));
+        let staged = fsio::stage(&target, "쓰는 중".as_bytes()).unwrap_or_else(|_| panic!("임시 파일을 만들지 못함"));
+        let dead = d.join(".7-2.hwpx.bitgeul-0-3.tmp");
+        std::fs::write(&dead, b"x").unwrap();
+        assert!(list(&cfg).is_empty());
+        assert!(!dead.exists(), "죽은 실행이 남긴 것은 지운다");
+        assert!(staged.commit(None).is_ok(), "쓰는 중인 것은 남는다");
+        assert_eq!(list(&cfg).len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn scratch(tag: &str) -> PathBuf {
