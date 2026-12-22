@@ -81,7 +81,12 @@ impl SaveSnapshot {
 
     /// 병합본 `bytes`(저장은 파일에서 다시 읽은 것)를 다시 열어 이 한 벌의 화면과 견준다.
     pub fn check(&self, bytes: &[u8]) -> Result<(), Refusal> {
-        preserve::verify(bytes, &self.r1, &self.text, &self.pictures, &self.shapes).map(drop).map_err(Refusal::Saved)
+        self.check_with(bytes, |_| {})
+    }
+
+    /// `check`와 같고, 다시 연 병합본을 `look`에도 보인다(`preserve::verify_with`).
+    pub(crate) fn check_with(&self, bytes: &[u8], look: impl FnOnce(&DocumentCore)) -> Result<(), Refusal> {
+        preserve::verify_with(bytes, &self.r1, &self.text, &self.pictures, &self.shapes, look).map(drop).map_err(Refusal::Saved)
     }
 }
 

@@ -2,8 +2,8 @@
 //!
 //! 고친 화면이 저장본과 달라지는 까닭 가운데 아는 것은 따로 없앴다(`zone_edit::as_saved`, `DocEngine::free_para`). 남는 것은 받은
 //! 문서마다 다른 rhwp의 줄 배치 규칙이라 미리 가릴 수 없다. 그래서 고친 문서를 파일 없이 저장해 보고(저장 스레드와 같은
-//! `SaveSnapshot::merged`·`check`) 다시 연 화면과 견준다. 다르면 부른 쪽이 되돌리고 거절한다. 만든 것에는 견주는 동안만 글을 넣어
-//! 둔다: 빈 머리말은 그려지지 않아 글이 놓일 자리가 달라져도 모른다.
+//! `SaveSnapshot::merged`와 `check`의 견주기), 그 검사가 다시 연 화면과 견준다. 다르면 부른 쪽이 되돌리고 거절한다. 만든 것에는
+//! 견주는 동안만 글을 넣어 둔다: 빈 머리말은 그려지지 않아 글이 놓일 자리가 달라져도 모른다.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -12,7 +12,6 @@ use rhwp::DocumentCore;
 use super::error::EngineError;
 use super::place::page_range;
 use super::DocEngine;
-use crate::preserve::open_core;
 
 /// 견주는 동안만 넣는 글.
 pub(super) const SAMPLE: &str = "가나다 123";
@@ -56,7 +55,8 @@ impl DocEngine {
         let run = |e: &mut DocEngine| -> Result<bool, EngineError> {
             let snap = e.export_for_save()?;
             let Ok(bytes) = snap.merged() else { return Ok(false) };
-            Ok(snap.check(&bytes).is_ok() && open_core(&bytes).is_ok_and(|saved| same_look(&e.core, &saved, section)))
+            let mut same = false;
+            Ok(snap.check_with(&bytes, |saved| same = same_look(&e.core, saved, section)).is_ok() && same)
         };
         matches!(catch_unwind(AssertUnwindSafe(|| run(self))), Ok(Ok(true)))
     }

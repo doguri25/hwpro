@@ -829,6 +829,19 @@ pub fn verify(
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
 ) -> Result<VerifyReport, VerifyFailure> {
+    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, |_| {})
+}
+
+/// `verify`와 같고, 다시 연 보존본이 견주기를 지나면 닫기 전에 `look`에도 보인다(큰 문서를 한 번 더 열지 않게). `look`은 검사의
+/// 답을 바꾸지 못한다.
+pub(crate) fn verify_with(
+    preserved: &[u8],
+    r1: &[u8],
+    expected: &[String],
+    expected_pictures: &[PictureHash],
+    expected_shapes: &FormatExpect,
+    look: impl FnOnce(&DocumentCore),
+) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
     let page_count = {
@@ -847,6 +860,7 @@ pub fn verify(
         if let Some(index) = first_mismatch(&format_walk(&core), &expected_shapes.lines) {
             return Err(VerifyFailure::Format { index });
         }
+        look(&core);
         (core.page_count(), table_walk(&core), first_layout_diff(&core, &expected_shapes.layout))
     };
     let (page_count, preserved_tables, layout_diff) = page_count;
