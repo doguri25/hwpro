@@ -111,7 +111,10 @@ case "$DOC" in
 esac
 
 # 4. 8초 동안 살아 있는지(124로 끝나면 시간 제한에 걸릴 때까지 살아 있었다는 뜻)
-xvfb-run -a timeout 8 "$BIN" >/tmp/check-deb-run.log 2>&1
+# D-Bus 세션 안에서 띄운다(실제 데스크톱과 같다). 세션 버스가 답하지 않으면 앱은 시작 단계에서 기다리기만 하는데,
+# 그래도 "살아 있음"은 통과해 버린다. 그래서 시작을 마쳤는지는 아래 4-0(표식)이 가른다.
+command -v dbus-run-session >/dev/null || { fail "dbus-run-session이 없음(dbus 설치 필요)"; exit 1; }
+dbus-run-session -- xvfb-run -a timeout 8 "$BIN" >/tmp/check-deb-run.log 2>&1
 RC=$?
 if [ "$RC" -eq 124 ]; then
   step "8초 동안 살아 있음(종료 코드 124)"
@@ -127,6 +130,7 @@ if [ -f "$MARKER" ]; then
   step "데이터 폴더 표식 있음: $MARKER"
 else
   echo "[목록] $DATA:" >&2; ls -la "$DATA" >&2 || true
+  echo "[앱의 기록 끝 20줄]" >&2; tail -20 /tmp/check-deb-run.log >&2
   fail "데이터 폴더 표식이 없음: $MARKER"; exit 1
 fi
 # 남은 자식 프로세스가 없는지(있으면 이름으로 확인만 하고 끈다)
