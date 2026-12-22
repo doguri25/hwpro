@@ -22,7 +22,10 @@
 //! - `rec_audio { recId, fromMs, ms }` → `{ wav, fromMs, ms, totalMs }`(H1). 16kHz 한 채널 16비트 WAV 조각(base64). `ms`는 1~30000으로 자르고,
 //!   파일 끝을 넘으면 있는 만큼만, `fromMs`가 끝을 넘으면 빈 조각(`ms: 0`). 번호 꼴이 아니면 `BAD_ARGS`, 녹음 중인 것이면 `REC_BUSY`,
 //!   녹음이 없으면 `NOT_FOUND`. 경로는 받지 않고 파일은 조각만 읽는다(`crate::rec::audio`).
-//! - `rec_list { docId }` → `[RecInfo]`(그 문서 번호에 이어진 녹음, 오래된 것부터). 문서 번호가 없는 새 문서는 빈 목록.
+//! - `rec_list { docId? }` → `[RecItem { recId, startedAtMs, ms, hasTranscript, hasSummary, firstText, mine }]`, **새것부터**.
+//!   `docId`를 주면 그 문서의 것만(`mine: true`), 안 주면 모든 녹음(`mine: false`). 새 문서의 녹음도 이어진다.
+//! - `rec_open { recId }` → `{ item: RecItem, lines }`(`item.mine`은 false). 없는 녹음 `NOT_FOUND`, 번호 꼴이 아니면 `BAD_ARGS`, 녹음 중인 것 `REC_BUSY`.
+//! - `rec_delete { recId }` → `{}`. 소리·글·요약을 지운다. 없는 녹음 `NOT_FOUND`, 번호 꼴이 아니면 `BAD_ARGS`, 녹음 중이거나 전사 중인 것 `REC_BUSY`.
 //!
 //! 전사(규칙은 `crate::rec::transcribe`·`crate::stt`): 녹음마다 전사 스레드가 뜬다. 음성 모델이 아직 없으면 기다리다가, 놓이면
 //! 처음 소리부터 따라잡는다. 멈춘 뒤에는 처음부터 다시 듣고 줄을 바꿔 놓는다(새 녹음을 시작하면 그만둔다).
@@ -44,7 +47,7 @@ use serde_json::Value;
 use super::Core;
 use crate::config::CoreConfig;
 use crate::protocol::{CmdError, DocArgs, ErrorCode};
-use crate::rec::{audio, store, RecInfo, VoiceAsk};
+use crate::rec::{audio, item, store, RecItem, VoiceAsk};
 
 pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Value, CmdError>> {
     Some(match name {
@@ -56,6 +59,8 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "rec_status" => rec_status(core, args),
         "rec_level" => Ok(serde_json::json!({ "level": core.config().recorder.level() })),
         "rec_list" => rec_list(core, args),
+        "rec_open" => rec_open(core, args),
+        "rec_delete" => rec_delete(core, args),
         "rec_transcribe" => rec_transcribe(core, args),
         "rec_audio" => rec_audio(core, args),
         "model_status" => {
@@ -76,12 +81,18 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
 
 fn rec_start(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: DocArgs = super::parse(args)?;
-    let archive = core.docs.archive_id(&a.doc_id).map_err(CmdError::new)?;
+    let key = core.docs.rec_key(&a.doc_id).map_err(CmdError::new)?;
     let cfg = core.config();
     let rec_id = cfg
         .recorder
-        .start_transcribed(&cfg.data_dir, &a.doc_id, archive, cfg.clock.now_ms(), voice_ask(cfg))
+        .start_transcribed(&cfg.data_dir, &a.doc_id, key.clone(), cfg.clock.now_ms(), voice_ask(cfg))
         .map_err(CmdError::new)?;
+    // 마이크를 여는 사이(맥의 첫 권한 창) 새 문서가 저장되어 번호가 바뀌었으면 따라간다.
+    if let (Some(old), Ok(Some(now))) = (key, core.docs.rec_key(&a.doc_id)) {
+        if old != now {
+            store::relink(&cfg.data_dir, &old, &now);
+        }
+    }
     Ok(serde_json::json!({ "recId": rec_id }))
 }
 
@@ -116,16 +127,44 @@ fn rec_status(core: &Core, args: Value) -> Result<Value, CmdError> {
     super::json(&core.config().recorder.status(a.since as usize))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListArgs {
+    #[serde(default)]
+    doc_id: Option<String>,
+}
+
 fn rec_list(core: &Core, args: Value) -> Result<Value, CmdError> {
-    let a: DocArgs = super::parse(args)?;
-    let Some(archive) = core.docs.archive_id(&a.doc_id).map_err(CmdError::new)? else {
-        return super::json(&Vec::<RecInfo>::new());
+    let a: ListArgs = if args.is_null() { ListArgs::default() } else { super::parse(args)? };
+    let data_dir = &core.config().data_dir;
+    let metas = match &a.doc_id {
+        Some(doc_id) => match core.docs.rec_key(doc_id).map_err(CmdError::new)? {
+            Some(key) => store::list(data_dir, &key),
+            // 아직 여는 중이라 번호를 모른다.
+            None => Vec::new(),
+        },
+        None => store::all(data_dir),
     };
-    let list: Vec<RecInfo> = store::list(&core.config().data_dir, &archive)
-        .into_iter()
-        .map(|(m, has_transcript)| RecInfo { rec_id: m.rec_id, doc_id: a.doc_id.clone(), ms: m.ms, has_transcript })
-        .collect();
-    super::json(&list)
+    let items: Vec<RecItem> = metas.iter().map(|m| item(data_dir, m, a.doc_id.is_some()).0).collect();
+    super::json(&items)
+}
+
+fn rec_open(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: RecArgs = super::parse(args)?;
+    let cfg = core.config();
+    let (_, meta) = store::find(&cfg.data_dir, &a.rec_id).map_err(CmdError::new)?;
+    if cfg.recorder.is_capturing(&a.rec_id) {
+        return Err(CmdError::new(ErrorCode::RecBusy));
+    }
+    let (item, lines) = item(&cfg.data_dir, &meta, false);
+    Ok(serde_json::json!({ "item": item, "lines": lines }))
+}
+
+fn rec_delete(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: RecArgs = super::parse(args)?;
+    let cfg = core.config();
+    cfg.recorder.delete(&cfg.data_dir, &a.rec_id).map_err(CmdError::new)?;
+    Ok(serde_json::json!({}))
 }
 
 #[derive(Debug, Deserialize)]

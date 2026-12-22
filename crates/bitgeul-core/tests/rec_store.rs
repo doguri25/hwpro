@@ -149,7 +149,7 @@ fn busy_when_recording() {
     cmd(&t, "rec_stop", json!({})).unwrap();
     let list = cmd(&t, "rec_list", json!({ "docId": doc })).unwrap();
     let ids: Vec<&str> = list.as_array().unwrap().iter().map(|i| i["recId"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["1700000000000-0", "1700000000000-1"]);
+    assert_eq!(ids, ["1700000000000-1", "1700000000000-0"], "새것부터");
     assert_eq!(again["recId"], "1700000000000-1");
     // 기본 설정(장치 없음)은 NO_MIC이고 폴더를 남기지 않는다.
     let tmp = tempfile::tempdir().unwrap();
@@ -186,10 +186,137 @@ fn meta_has_no_path() {
     assert_eq!(meta["recId"], info["recId"]);
     // 같은 문서 번호로 다시 찾는다(답에도 경로가 없다).
     let list = cmd(&t, "rec_list", json!({ "docId": doc })).unwrap();
-    assert_eq!(list, json!([info]));
+    assert_eq!(
+        list,
+        json!([{ "recId": info["recId"], "startedAtMs": 1_700_000_000_000u64, "ms": info["ms"], "hasTranscript": false,
+                 "hasSummary": false, "firstText": "", "mine": true }])
+    );
     let ans = serde_json::to_string(&list).unwrap();
     assert!(!ans.contains('/'));
     assert_eq!(store::list(&t.data, "0".repeat(32).as_str()).len(), 0);
+}
+
+fn write_lines(dir: &Path, lines: Value) {
+    std::fs::write(dir.join("transcript.json"), json!({ "version": 1, "lines": lines }).to_string()).unwrap();
+}
+
+#[test]
+fn past_recordings_are_listed_and_opened() {
+    let t = env();
+    let (doc, _) = open_doc(&t);
+    let (info, dir) = record(&t, &doc, 200);
+    let long = "가나다라마바사아자차카타파하".repeat(4);
+    write_lines(&dir, json!([{ "startMs": 0, "endMs": 10, "text": " " }, { "startMs": 10, "endMs": 20, "text": long }]));
+    std::fs::write(dir.join("summary.json"), "{}").unwrap();
+    // 다른 문서에서 한 녹음(새 문서).
+    let other = cmd(&t, "doc_new", json!({ "format": "hwpx" })).unwrap()["docId"].as_str().unwrap().to_string();
+    t.core.docs.wait_settled(&other, LONG).unwrap();
+    let (second, second_dir) = record(&t, &other, 200);
+    let ids = |args: Value| -> Vec<(String, bool)> {
+        let list = cmd(&t, "rec_list", args).unwrap();
+        list.as_array().unwrap().iter().map(|i| (i["recId"].as_str().unwrap().into(), i["mine"] == true)).collect()
+    };
+    let (a, b) = (info["recId"].as_str().unwrap().to_string(), second["recId"].as_str().unwrap().to_string());
+    assert_eq!(ids(json!({})), [(b.clone(), false), (a.clone(), false)], "모든 녹음, 새것부터");
+    assert_eq!(ids(Value::Null).len(), 2);
+    assert_eq!(ids(json!({ "docId": doc })), [(a.clone(), true)]);
+    assert_eq!(ids(json!({ "docId": other })), [(b.clone(), true)], "저장한 적 없는 새 문서의 녹음도 이어진다");
+    assert_eq!(cmd(&t, "rec_list", json!({ "docId": "nope" })).unwrap_err(), ErrorCode::UnknownDoc);
+    // 열기: 줄을 모두 주고, 목록에는 첫 글 40자만.
+    let opened = cmd(&t, "rec_open", json!({ "recId": a })).unwrap();
+    assert_eq!(opened["lines"].as_array().unwrap().len(), 2);
+    let item = &opened["item"];
+    assert_eq!((&item["hasTranscript"], &item["hasSummary"], &item["mine"]), (&json!(true), &json!(true), &json!(false)));
+    assert_eq!(item["firstText"].as_str().unwrap(), long.chars().take(40).collect::<String>());
+    // 녹음 중 앱이 꺼진 녹음: 길이는 소리 파일에서 안다.
+    let mut meta = store::read_meta(&second_dir).unwrap();
+    (meta.ms, meta.finished) = (0, false);
+    store::write_meta(&second_dir, &meta).unwrap();
+    let opened = cmd(&t, "rec_open", json!({ "recId": b })).unwrap();
+    assert_eq!((&opened["item"]["ms"], &opened["lines"]), (&second["ms"], &json!([])));
+    for (bad, code) in [("../x", ErrorCode::BadArgs), ("nope", ErrorCode::BadArgs), ("1-0", ErrorCode::NotFound)] {
+        assert_eq!(cmd(&t, "rec_open", json!({ "recId": bad })).unwrap_err(), code, "{bad}");
+        assert_eq!(cmd(&t, "rec_delete", json!({ "recId": bad })).unwrap_err(), code, "{bad}");
+    }
+}
+
+#[test]
+fn deleting_takes_only_our_files() {
+    let t = env();
+    let (doc, _) = open_doc(&t);
+    let (info, dir) = record(&t, &doc, 200);
+    let id = info["recId"].as_str().unwrap().to_string();
+    write_lines(&dir, json!([{ "startMs": 0, "endMs": 10, "text": "글" }]));
+    std::fs::write(dir.join(".transcript.json.bitgeul-1-2.tmp"), "쓰다 만 글").unwrap();
+    // 녹음 중인 것은 열지도 지우지도 못하고, 그동안 앞 녹음은 지울 수 있다.
+    let now = cmd(&t, "rec_start", json!({ "docId": doc })).unwrap()["recId"].clone();
+    assert_eq!(cmd(&t, "rec_open", json!({ "recId": now })).unwrap_err(), ErrorCode::RecBusy);
+    assert_eq!(cmd(&t, "rec_delete", json!({ "recId": now })).unwrap_err(), ErrorCode::RecBusy);
+    assert_eq!(cmd(&t, "rec_delete", json!({ "recId": id })).unwrap(), json!({}));
+    assert!(!dir.exists());
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!(cmd(&t, "rec_status", json!({})).unwrap()["recId"], now);
+    // 우리 것이 아닌 파일은 남긴다. 링크는 링크만 지운다.
+    let dir = t.data.join("recordings").join(now.as_str().unwrap());
+    std::fs::write(dir.join("내 메모.txt"), "메모").unwrap();
+    let outside = t.tmp.path().join("밖.json");
+    std::fs::write(&outside, "밖").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, dir.join("summary.json")).unwrap();
+    cmd(&t, "rec_delete", json!({ "recId": now })).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["내 메모.txt"]);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "밖");
+    assert_eq!(cmd(&t, "rec_list", json!({})).unwrap(), json!([]));
+    assert_eq!(cmd(&t, "rec_status", json!({})).unwrap()["recId"], Value::Null, "지운 녹음을 방금 녹음으로 보이지 않는다");
+    // 녹음 폴더 자리에 놓인 링크는 따라가지 않는다.
+    #[cfg(unix)]
+    {
+        let real = t.tmp.path().join("남의 폴더");
+        std::fs::create_dir(&real).unwrap();
+        let meta = store::RecMeta {
+            version: 1, rec_id: "5-0".into(), archive_id: None, started_at_ms: 5, ms: 0, sample_rate: 16_000, finished: true,
+        };
+        store::write_meta(&real, &meta).unwrap();
+        std::os::unix::fs::symlink(&real, t.data.join("recordings").join("5-0")).unwrap();
+        assert_eq!(cmd(&t, "rec_list", json!({})).unwrap(), json!([]));
+        assert_eq!(cmd(&t, "rec_delete", json!({ "recId": "5-0" })).unwrap_err(), ErrorCode::NotFound);
+        assert!(real.join("meta.json").is_file());
+    }
+}
+
+/// 새 문서에서 한 녹음은 저장할 때마다 새 파일의 번호로 옮겨 적힌다. 그 파일을 다시 열면 그 문서의 녹음이다.
+#[test]
+fn recording_of_a_new_doc_follows_its_file() {
+    use bitgeul_core::protocol::{EditCmd, TextPos};
+    let t = env();
+    let doc = cmd(&t, "doc_new", json!({ "format": "hwpx" })).unwrap()["docId"].as_str().unwrap().to_string();
+    t.core.docs.wait_settled(&doc, LONG).unwrap();
+    let type_in = |text: &str| {
+        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+        t.core.docs.edit(&doc, vec![EditCmd::InsertText { at, text: text.into() }]).unwrap();
+        assert!(t.core.docs.flush_all(LONG));
+    };
+    let (before, _) = record(&t, &doc, 150);
+    // 녹음하는 동안 저장된다.
+    let during = cmd(&t, "rec_start", json!({ "docId": doc })).unwrap()["recId"].clone();
+    type_in("첫 글");
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    let (after, _) = record(&t, &doc, 150);
+    type_in("더 쓴 글 ");
+    let want = json!([after["recId"], during, before["recId"]]);
+    let ids = |core: &Core, doc: &str| -> Value {
+        let list = dispatch(core, "rec_list", json!({ "docId": doc })).unwrap();
+        list.as_array().unwrap().iter().map(|i| i["recId"].clone()).collect()
+    };
+    assert_eq!(ids(&t.core, &doc), want);
+    // 파일을 다른 이름으로 옮겨 받은 문서처럼 연다.
+    let file = std::fs::read_dir(t.data.join("untitled")).unwrap().next().unwrap().unwrap().path();
+    let path = t.tmp.path().join("새로 연 문서.hwpx");
+    std::fs::copy(file, &path).unwrap();
+    let opened = t.core.docs.open_path(&path).doc_id;
+    t.core.docs.wait_settled(&opened, LONG).unwrap();
+    assert_eq!(ids(&t.core, &opened), want);
 }
 
 #[test]

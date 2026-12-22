@@ -27,10 +27,14 @@
 pub mod audio;
 mod cut;
 pub mod level;
+mod live;
+#[cfg(all(test, feature = "stt-whisper"))]
+mod measure;
 pub mod resample;
 pub mod store;
 pub(crate) mod talk;
 mod transcribe;
+mod words;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -205,7 +209,7 @@ pub struct RecStatus {
     pub transcribed_ms: u64,
 }
 
-/// `rec_stop`·`rec_transcribe`·`rec_list`의 한 건. `doc_id`는 이번 실행의 문서 번호이고, 모르면 빈 글이다.
+/// `rec_stop`·`rec_transcribe`의 답. `doc_id`는 이번 실행의 문서 번호이고, 모르면 빈 글이다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecInfo {
@@ -213,6 +217,47 @@ pub struct RecInfo {
     pub doc_id: String,
     pub ms: u64,
     pub has_transcript: bool,
+}
+
+/// 지난 녹음 한 건(`rec_list`·`rec_open`).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecItem {
+    pub rec_id: RecId,
+    pub started_at_ms: u64,
+    pub ms: u64,
+    pub has_transcript: bool,
+    pub has_summary: bool,
+    /// 받아 적은 첫 글(40자까지). 없으면 빈 글.
+    pub first_text: String,
+    /// 물은 문서의 녹음인가(문서를 말하지 않았으면 false).
+    pub mine: bool,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for RecItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecItem").field("rec_id", &self.rec_id).field("ms", &self.ms).field("mine", &self.mine).finish_non_exhaustive()
+    }
+}
+
+/// 지난 녹음 한 건과 그 글.
+pub fn item(data_dir: &std::path::Path, meta: &store::RecMeta, mine: bool) -> (RecItem, Vec<RecLine>) {
+    let dir = store::root(data_dir).join(&meta.rec_id);
+    let lines = read_transcript(data_dir, &meta.rec_id).map_or_else(Vec::new, |t| t.lines);
+    let first = lines.iter().map(|l| l.text.trim()).find(|t| !t.is_empty());
+    // 녹음 중 앱이 꺼졌으면 메타에 길이가 없다: 소리 파일에서 잰다.
+    let ms = if meta.finished { meta.ms } else { audio::Pcm::open(&dir).map_or(meta.ms, |(_, n)| frames_to_ms(n)) };
+    let item = RecItem {
+        rec_id: meta.rec_id.clone(),
+        started_at_ms: meta.started_at_ms,
+        ms,
+        has_transcript: first.is_some(),
+        has_summary: std::fs::symlink_metadata(dir.join(store::SUMMARY_FILE)).is_ok_and(|m| m.is_file()),
+        first_text: first.map_or_else(String::new, |t| t.chars().take(40).collect()),
+        mine,
+    };
+    (item, lines)
 }
 
 /// `transcript.json`(E2가 쓰고 E3 요약이 읽는다). 경로 없음.
@@ -622,6 +667,23 @@ impl Recorder {
         Ok(info)
     }
 
+    /// 저장된 녹음을 지운다(소리·글·요약). 없는 녹음은 `NOT_FOUND`, 아직 쓰고 있으면(녹음·전사 중, 모델 기다림) `REC_BUSY`.
+    pub fn delete(&self, data_dir: &std::path::Path, rec_id: &str) -> Result<(), ErrorCode> {
+        let (dir, _) = store::find(data_dir, rec_id)?;
+        // 지우는 동안 그 녹음을 다시 듣기 시작하지 못하게 상태를 쥔다(파일 몇 개라 잠깐이다).
+        let mut s = self.state();
+        let writing = match &s.phase {
+            Phase::Recording(Active { live, .. }) | Phase::Stopping(live) => live.rec_id == rec_id,
+            Phase::Idle | Phase::Opening => false,
+        };
+        if writing || self.jobs.has(rec_id) {
+            return Err(ErrorCode::RecBusy);
+        }
+        store::delete(&dir)?;
+        s.last.take_if(|l| l.rec_id == rec_id);
+        Ok(())
+    }
+
     /// 녹음을 멈추고 파일을 닫는다. 녹음 중이 아니면(여는 중·이미 멈추는 중 포함) `BAD_ARGS`.
     pub fn stop(&self, data_dir: &std::path::Path) -> Result<RecInfo, ErrorCode> {
         let (a, mut stopping) = {
@@ -791,11 +853,12 @@ fn write_loop(
     store::sync_audio(dir);
     meta.ms = frames_to_ms(written);
     meta.finished = true;
-    store::write_meta(dir, &meta)?;
+    let ms = meta.ms;
+    store::finish_meta(dir, meta)?;
     if failed || !closed {
         return Err(ErrorCode::WriteFailed);
     }
-    Ok(meta.ms)
+    Ok(ms)
 }
 
 #[cfg(test)]

@@ -308,6 +308,11 @@ fn dev_of(_: &Metadata) -> Option<u64> {
     None
 }
 
+/// 이 자리의 파일 시스템([`remove_tree`]의 `dev`).
+pub(crate) fn dev_at(path: &Path) -> Option<u64> {
+    dev_of(&fs::symlink_metadata(path).ok()?)
+}
+
 /// 뿌리 바로 아래 허용 이름 하나의 자리. 링크가 아니면 정규화해서 뿌리 바로 아래인지 본다. 아니면 `None`(건드리지 않는다).
 fn entry_path(root: &Root, name: &str) -> Option<PathBuf> {
     let p = root.canon.join(name);
@@ -340,7 +345,7 @@ fn measure(path: &Path, dev: Option<u64>) -> (u64, u64) {
 }
 
 /// 지운다. 모두 지웠으면(처음부터 없었으면) true. 링크는 링크만, 다른 파일 시스템은 내려가지 않고 남긴다.
-fn remove_tree(path: &Path, dev: Option<u64>, removed: &mut u64) -> bool {
+pub(crate) fn remove_tree(path: &Path, dev: Option<u64>, removed: &mut u64) -> bool {
     let m = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) => return e.kind() == std::io::ErrorKind::NotFound,

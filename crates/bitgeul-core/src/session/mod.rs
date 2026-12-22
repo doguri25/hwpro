@@ -925,6 +925,27 @@ impl DocManager {
         Ok(self.history_target(id)?.info.map(|i| i.id))
     }
 
+    /// 이 문서의 녹음을 잇는 번호. 받은 문서는 문서 번호, 새 문서는 마지막으로 저장한 파일의 번호이고 한 번도 저장하지 않았으면
+    /// 임시 번호다(저장 스레드가 저장할 때마다 새 번호로 옮겨 적는다). 아직 여는 중이라 모르면 `None`.
+    pub fn rec_key(&self, id: &str) -> Result<Option<crate::archive::ArchiveId>, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let mut g = h.save.lock();
+        if !g.new_doc {
+            return Ok(g.archive.as_ref().map(|i| i.id.clone()));
+        }
+        if g.rec_key.is_none() {
+            let sha = match &g.expect {
+                Some(e) => e.sha256,
+                None => {
+                    use sha2::{Digest, Sha256};
+                    Sha256::digest(format!("빛글 새 문서 {id} {}", self.ctx.now())).into()
+                }
+            };
+            g.rec_key = Some(crate::archive::archive_id(&sha));
+        }
+        Ok(g.rec_key.clone())
+    }
+
     /// 받은 원본 파일의 수정 시각(ms)과 크기. 없으면 `None`.
     fn original_meta(&self, aid: &crate::archive::ArchiveId) -> Option<(u64, u64)> {
         if !crate::archive::valid_id(aid) {

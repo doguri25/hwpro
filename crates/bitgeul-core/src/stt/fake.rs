@@ -23,7 +23,8 @@ pub const SAMPLE_LINES: &[&str] = &[
 
 /// [`Transcriber::transcribe`]는 조각마다 한 줄(줄의 시각은 조각 전체).
 /// [`Transcriber::hear`]는 녹음 시각을 5초 칸으로 나눠, 조각 안에서 시작하는 칸마다 한 줄이다. 그래서 어떻게 끊어 듣든
-/// (따라가며 듣든 멈춘 뒤 다시 듣든) 같은 녹음에서는 같은 글이 나온다.
+/// (따라가며 듣든 멈춘 뒤 다시 듣든) 같은 녹음에서는 같은 글이 나온다. 다만 따라가며 들을 때 아직 다 차지 않은 마지막 칸은
+/// 지난 시간만큼의 낱말만 말한다(말하는 동안 글이 자란다).
 #[derive(Debug, Clone)]
 pub struct FakeTranscriber {
     lines: Vec<String>,
@@ -37,7 +38,7 @@ pub struct FakeFactory {
     pub lines: Vec<String>,
     /// 있으면 이 이름의 음성 모델 파일이 놓일 때까지 준비되지 않은 것으로 본다(늦게 오는 모델).
     pub model_file: Option<&'static str>,
-    /// 정밀 전사가 조각마다 걸리는 시간. 0이 아니면 실시간 줄은 끝의 마침표가 빠진 거친 글이다(바뀌는 것이 보이게).
+    /// 정밀 전사가 조각마다 걸리는 시간. 0이 아니면 실시간 글은 첫 낱말의 끝 글자가 빠진 거친 글이다(바뀌는 것이 보이게).
     pub refine_takes: Duration,
 }
 
@@ -79,13 +80,19 @@ impl Transcriber for FakeTranscriber {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        let rough = how.pass == Pass::Live && !self.refine_takes.is_zero();
-        let say = |line: &String| if rough { line.trim_end_matches('.').to_string() } else { line.clone() };
+        let live = how.pass == Pass::Live;
+        let rough = live && !self.refine_takes.is_zero();
         Ok((how.at_ms.div_ceil(LINE_MS)..end.div_ceil(LINE_MS))
-            .map(|n| Seg {
-                start_ms: n * LINE_MS - how.at_ms,
-                end_ms: ((n + 1) * LINE_MS).min(end) - how.at_ms,
-                text: say(&self.lines[n as usize % self.lines.len()]),
+            .map(|n| {
+                let (from, to) = (n * LINE_MS, ((n + 1) * LINE_MS).min(end));
+                let mut words: Vec<&str> = self.lines[n as usize % self.lines.len()].split(' ').collect();
+                if live {
+                    words.truncate((words.len() as u64 * (to - from)).div_ceil(LINE_MS) as usize);
+                }
+                if rough && words[0].chars().count() > 1 {
+                    words[0] = &words[0][..words[0].char_indices().next_back().map_or(0, |(i, _)| i)];
+                }
+                Seg { start_ms: from - how.at_ms, end_ms: to - how.at_ms, text: words.join(" ") }
             })
             .collect())
     }

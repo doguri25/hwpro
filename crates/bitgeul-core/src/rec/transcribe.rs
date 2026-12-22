@@ -7,6 +7,8 @@
 //!   늦게 와도 메모리에 쌓이는 것이 없고, 처음 소리부터 이어 받아 적는다.
 //! - **정밀 전사는 이미 들은 글을 잃지 않는다.** 인식기는 긴 조각에서 말이 있는 자리를 글 없이 넘길 때가 있다. 그런 자리는
 //!   앞 줄로 메우고, 앞 줄도 없으면 짧은 조각으로 다시 듣는다([`fill`]).
+//! - 따라가는 동안의 판단은 [`live`](super::live), 말하는 구간 찾기는 [`talk`](super::talk), 결과를 견주고 줄로 묶는 일은
+//!   [`words`](super::words)가 한다.
 //! - 멈춘 뒤 정밀 전사를 하기 앞서 실시간 줄을 `transcript.json`에 써 둔다. 도중에 앱이 꺼지거나 실패·패닉해도 그 줄은 남는다.
 //! - **그만두기 셋**: `quit`(새 녹음 — 정밀 전사만 그만두고 하던 실시간 조각은 마쳐 남긴다), `halt`(앱 끄기 — 하던 조각도 끊고
 //!   지금까지의 줄을 남긴다), `seal`(모두 제거 — 그 뒤로는 아무것도 쓰지 않는다. 쓰기는 `sealed` 잠금 안에서만 하므로 `seal`이
@@ -24,7 +26,9 @@ use serde::Serialize;
 
 use super::audio::Pcm;
 use super::cut::quiet_cut;
-use super::{frames_to_ms, store, talk, RecId, RecLine, Transcript, CHUNK_SAMPLES, SAMPLE_RATE};
+use super::live::{Booth, Live};
+use super::words::Word;
+use super::{frames_to_ms, store, talk, words, RecId, RecLine, Transcript, CHUNK_SAMPLES, SAMPLE_RATE};
 use crate::protocol::ErrorCode;
 use crate::stt::{Hear, Pass, Seg, Transcriber, TranscriberLoad, Voice};
 
@@ -32,14 +36,16 @@ use crate::stt::{Hear, Pass, Seg, Transcriber, TranscriberLoad, Voice};
 pub type VoiceAsk = Box<dyn Fn() -> Voice + Send>;
 
 /// 한 번에 인식하는 가장 긴 조각(30초 — whisper의 창)과, 끊을 자리를 찾기 시작하는 곳.
-const PIECE_MAX: usize = SAMPLE_RATE as usize * 30;
-const PIECE_MIN: usize = SAMPLE_RATE as usize * 15;
+pub(super) const PIECE_MAX: usize = SAMPLE_RATE as usize * 30;
+pub(super) const PIECE_MIN: usize = SAMPLE_RATE as usize * 15;
 /// 정밀 전사가 이만큼 넘게 글 없이 넘긴 자리에 말소리가 있으면 메운다(2초).
 const GAP: usize = SAMPLE_RATE as usize * 2;
 /// 이만큼(표본) 넘게 밀리면 따라잡는 중이라고 알린다. 멈춘 때 이만큼 밀려 있으면 남은 것은 정밀 전사에 맡긴다.
-const BEHIND: u64 = CHUNK_SAMPLES as u64 * 2;
+const BEHIND: u64 = SAMPLE_RATE as u64 * 10;
 /// 모델·새 소리·그만두기를 살피는 간격.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
+/// 새 소리가 이만큼 쌓이면 바로 살핀다(0.2초).
+const LOOK_FRAMES: u64 = SAMPLE_RATE as u64 / 5;
 /// 앞 녹음의 전사가 모델을 내려놓기를 기다리는 한도(모델 둘을 함께 올리지 않으려고).
 const OTHERS_WAIT: Duration = Duration::from_secs(10);
 
@@ -323,8 +329,15 @@ fn work(job: &Job, load: TranscriberLoad) -> Result<(), ErrorCode> {
     let mut t = load()?;
     if job.follow {
         let heard = catch_unwind(AssertUnwindSafe(|| follow(job, &mut *t)));
-        // 망가졌거나 그만두었어도 지금까지의 줄은 남긴다. 말이 없던 녹음에도 쓴다(줄이 빈 파일).
-        let lines = track.text().lines.clone();
+        // 망가졌거나 그만두었어도 지금까지의 글은 남긴다(확정 전 글도 줄로). 말이 없던 녹음에도 쓴다(줄이 빈 파일).
+        let lines = {
+            let mut text = track.text();
+            if let Some(tail) = text.tail.take() {
+                let end_ms = text.upto_ms.max(tail.start_ms);
+                text.lines.push(RecLine { start_ms: tail.start_ms, end_ms, text: tail.text });
+            }
+            text.lines.clone()
+        };
         save(job, &lines);
         track.text().settled = true;
         heard.unwrap_or(Err(ErrorCode::EngineGone))?;
@@ -335,48 +348,54 @@ fn work(job: &Job, load: TranscriberLoad) -> Result<(), ErrorCode> {
     refine(job, &mut *t)
 }
 
-/// 녹음을 따라가며 조각마다 받아 적는다. 닫히면 남은 조각까지 하고 돌아온다 — 많이 밀렸으면 남은 것은 정밀 전사에 맡긴다.
+/// 녹음을 따라가며 받아 적는다(무엇을 들을지는 [`Live`]가 정한다). 닫히면 남은 소리까지 하고 돌아온다 — 많이 밀렸거나 느린
+/// 컴퓨터면 남은 것은 정밀 전사에 맡긴다.
 fn follow(job: &Job, t: &mut dyn Transcriber) -> Result<(), ErrorCode> {
-    let track = &job.track;
-    let mut pcm: Option<Pcm> = None;
-    let mut buf = Vec::new();
-    let mut pos = 0u64;
-    // 앞 조각의 인식이 그 소리보다 오래 걸렸다(느린 컴퓨터).
-    let mut slow = false;
+    let mut live = Live::new();
+    let mut booth = FileBooth { job, t, pcm: None };
     loop {
-        let (end, closed) = job.tape.wait(pos + CHUNK_SAMPLES as u64, LOOK_EVERY);
-        let lag = end - pos;
-        if track.quitting() || (closed && (lag == 0 || lag > BEHIND || slow)) {
+        let (end, closed) = job.tape.wait(live.at() + LOOK_FRAMES, LOOK_EVERY);
+        let lag = end - live.at();
+        if job.track.quitting() || (closed && (lag > BEHIND || live.slow())) {
             return Ok(());
         }
-        track.set_stage(if lag > BEHIND { Stage::Catchup } else { Stage::Live });
-        if !closed && lag < CHUNK_SAMPLES as u64 {
-            continue;
+        job.track.set_stage(if lag > BEHIND { Stage::Catchup } else { Stage::Live });
+        if !live.advance(end, closed, &mut booth, &job.track)? && closed {
+            return Ok(());
         }
-        let audio = match &mut pcm {
+    }
+}
+
+/// 녹음 파일에서 읽어 전사기로 듣는다.
+struct FileBooth<'a> {
+    job: &'a Job,
+    t: &'a mut dyn Transcriber,
+    pcm: Option<Pcm>,
+}
+
+impl Booth for FileBooth<'_> {
+    fn read(&mut self, at: u64, frames: usize, out: &mut Vec<f32>) -> Result<(), ErrorCode> {
+        if frames == 0 {
+            // 아직 한 번도 내려 쓰지 않은 파일은 머리도 없다: 열지 않는다.
+            out.clear();
+            return Ok(());
+        }
+        let pcm = match &mut self.pcm {
             Some(p) => p,
-            None => pcm.insert(Pcm::open(&job.dir)?.0),
+            None => self.pcm.insert(Pcm::open(&self.job.dir)?.0),
         };
-        // 많이 밀렸으면 긴 조각으로 따라잡는다(빠르고, 낱말이 덜 끊긴다).
-        let long = lag >= PIECE_MAX as u64;
-        audio.read(pos, if long { PIECE_MAX } else { lag.min(CHUNK_SAMPLES as u64) as usize }, &mut buf)?;
-        if long {
-            buf.truncate(quiet_cut(&buf, PIECE_MIN));
-        }
+        pcm.read(at, frames, out)
+    }
+
+    fn hear(&mut self, at: u64, pcm: &[f32]) -> (Option<Vec<Seg>>, Duration) {
         let begun = Instant::now();
-        // 실패하면 이 조각의 줄만 빠진다.
-        let segs = hear(job, t, pos, &buf, Pass::Live).unwrap_or_default();
-        slow = begun.elapsed().as_millis() as u64 > frames_to_ms(buf.len() as u64);
-        let at = pos;
-        pos += buf.len() as u64;
-        let mut text = track.text();
-        push_lines(&mut text.lines, segs, at, buf.len());
-        text.upto_ms = frames_to_ms(pos);
+        let segs = hear(self.job, self.t, at, pcm, Pass::Live).ok();
+        (segs, begun.elapsed())
     }
 }
 
 /// 정밀 전사: 처음부터 쉬는 곳에서 끊은 긴 조각으로 다시 인식하고, 다 되면 줄을 통째로 바꿔 놓는다.
-fn refine(job: &Job, t: &mut dyn Transcriber) -> Result<(), ErrorCode> {
+pub(super) fn refine(job: &Job, t: &mut dyn Transcriber) -> Result<(), ErrorCode> {
     let track = &job.track;
     let before = {
         let mut text = track.text();
@@ -385,7 +404,7 @@ fn refine(job: &Job, t: &mut dyn Transcriber) -> Result<(), ErrorCode> {
         text.lines.clone()
     };
     let total = job.tape.frames();
-    let mut lines = Vec::new();
+    let mut said = Vec::new();
     let mut pos = 0u64;
     if total > 0 {
         let mut audio = Pcm::open(&job.dir)?.0;
@@ -399,19 +418,19 @@ fn refine(job: &Job, t: &mut dyn Transcriber) -> Result<(), ErrorCode> {
             if track.quitting() {
                 return Ok(());
             }
-            let mut piece = Vec::new();
-            push_lines(&mut piece, heard?, pos, buf.len());
-            fill(job, t, &before, &mut piece, pos, &buf)?;
+            let end = pos + buf.len() as u64;
+            let piece = words::words(&heard?, frames_to_ms(pos), frames_to_ms(end));
+            let piece = fill(job, t, &before, piece, pos, &buf)?;
             if track.quitting() {
                 return Ok(());
             }
-            lines.append(&mut piece);
-            pos += buf.len() as u64;
+            said.extend(piece);
+            pos = end;
             track.text().upto_ms = frames_to_ms(pos);
         }
-        // 메운 줄은 조각의 끝에 붙었거나 앞 조각에서 시작한다.
-        lines.sort_by_key(|l| l.start_ms);
     }
+    // 조각에 걸친 문장도 한 줄이 되게 낱말을 다 모은 뒤 묶는다.
+    let lines = words::lines(&said);
     // 파일을 먼저 바꾼다: 화면이 새 줄을 보는 때에는 요약이 읽을 파일도 새것이다. 못 쓰면 앞 줄을 그대로 둔다.
     if !save(job, &lines) {
         return if track.quitting() { Ok(()) } else { Err(ErrorCode::WriteFailed) };
@@ -424,39 +443,52 @@ fn refine(job: &Job, t: &mut dyn Transcriber) -> Result<(), ErrorCode> {
 
 /// 정밀 전사가 글 없이 넘긴 말을 메운다: 그 자리에 앞 줄(`before`)이 있으면 그 줄로, 없으면 짧은 조각으로 다시 들어서.
 /// `at`은 조각(`pcm`)의 처음.
-fn fill(job: &Job, t: &mut dyn Transcriber, before: &[RecLine], piece: &mut Vec<RecLine>, at: u64, pcm: &[f32]) -> Result<(), ErrorCode> {
-    for gap in gaps(piece, at, pcm.len()) {
+fn fill(job: &Job, t: &mut dyn Transcriber, before: &[RecLine], piece: Vec<Word>, at: u64, pcm: &[f32]) -> Result<Vec<Word>, ErrorCode> {
+    let gaps = gaps(&piece, at, pcm.len());
+    let mut out = Vec::new();
+    let mut rest = piece.into_iter();
+    let mut taken = 0;
+    for (index, gap) in gaps {
+        out.extend(rest.by_ref().take(index - taken));
+        taken = index;
         if !talk::any(&pcm[gap.clone()]) {
             continue;
         }
         let ms = frames_to_ms(at + gap.start as u64)..frames_to_ms(at + gap.end as u64);
-        let kept = before.iter().filter(|l| ms.contains(&((l.start_ms + l.end_ms) / 2)));
-        let had = piece.len();
-        piece.extend(kept.cloned());
-        if piece.len() > had {
+        let had = out.len();
+        for l in before.iter().filter(|l| ms.contains(&((l.start_ms + l.end_ms) / 2))) {
+            // 앞 줄은 그대로 한 줄로 남긴다.
+            words::end_line(&mut out);
+            let (from, to) = (l.start_ms.max(ms.start), l.end_ms.min(ms.end));
+            out.extend(words::words(&[Seg { start_ms: 0, end_ms: to - from, text: l.text.clone() }], from, to));
+        }
+        if out.len() > had {
+            words::end_line(&mut out);
             continue;
         }
         let mut from = at + gap.start as u64;
         for part in pcm[gap].chunks(CHUNK_SAMPLES) {
             let heard = hear(job, t, from, part, Pass::Refine);
             if job.track.quitting() {
-                return Ok(());
+                return Ok(out);
             }
-            push_lines(piece, heard?, from, part.len());
-            from += part.len() as u64;
+            let to = from + part.len() as u64;
+            out.extend(words::words(&heard?, frames_to_ms(from), frames_to_ms(to)));
+            from = to;
         }
     }
-    Ok(())
+    out.extend(rest);
+    Ok(out)
 }
 
-/// 조각에서 줄이 없는 자리(`GAP`부터). 줄은 시각 차례다.
-fn gaps(piece: &[RecLine], at: u64, frames: usize) -> Vec<Range<usize>> {
+/// 조각에서 글이 없는 자리(`GAP`부터)와 그 앞에 있는 낱말의 수. 낱말은 시각 차례다.
+fn gaps(piece: &[Word], at: u64, frames: usize) -> Vec<(usize, Range<usize>)> {
     let place = |ms: u64| ((ms * u64::from(SAMPLE_RATE) / 1000).saturating_sub(at) as usize).min(frames);
     let mut out = Vec::new();
     let mut from = 0;
-    for (start, end) in piece.iter().map(|l| (place(l.start_ms), place(l.end_ms))).chain([(frames, frames)]) {
+    for (i, (start, end)) in piece.iter().map(|w| (place(w.start_ms), place(w.end_ms))).chain([(frames, frames)]).enumerate() {
         if start >= from + GAP {
-            out.push(from..start);
+            out.push((i, from..start));
         }
         from = from.max(end);
     }
@@ -469,18 +501,6 @@ fn hear(job: &Job, t: &mut dyn Transcriber, pos: u64, pcm: &[f32], pass: Pass) -
         Pass::Refine => &job.track.quit,
     };
     t.hear(pcm, &Hear { at_ms: frames_to_ms(pos), pass, quit })
-}
-
-/// 조각의 글을 녹음 시각의 줄로 바꿔 덧붙인다. 시각은 조각 밖으로 나가지 않는다.
-fn push_lines(lines: &mut Vec<RecLine>, segs: Vec<Seg>, at: u64, frames: usize) {
-    let (from, end) = (frames_to_ms(at), frames_to_ms(at + frames as u64));
-    for s in segs {
-        let text = s.text.trim();
-        if !text.is_empty() {
-            let start_ms = (from + s.start_ms).min(end);
-            lines.push(RecLine { start_ms, end_ms: (from + s.end_ms).clamp(start_ms, end), text: text.to_string() });
-        }
-    }
 }
 
 /// `transcript.json`을 원자적으로 바꿔 쓴다. 썼으면 true(막혔거나 못 쓰면 false).

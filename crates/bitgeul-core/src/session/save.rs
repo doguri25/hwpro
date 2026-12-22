@@ -109,6 +109,8 @@ pub(crate) struct SaveInner {
     /// 지우기 표시(M3f): 작업 스레드가 끝나면(`finished`) 이름 없는 파일을 지운다(`take_marked_removal`).
     /// 버리기(관리자)와 손대지 않은 문서의 닫기(작업 스레드)가 단다.
     pub remove_untitled: bool,
+    /// 이 문서의 녹음이 적어 둔 문서 번호(새 문서만). 저장할 때마다 새 파일의 번호로 옮겨 적는다(`rec::store::relink`).
+    pub rec_key: Option<ArchiveId>,
     /// 아직 지난 모습에 적지 않은 편집의 출처(M3g). 작업 스레드가 편집 뒤에 더하고, 내보낼 때 `SaveTask`로 옮기고,
     /// 저장이 실패하면 되돌려 합친다.
     pub sources: BTreeSet<HistorySource>,
@@ -184,6 +186,7 @@ impl SaveDoc {
                 born_blank: false,
                 touched: false,
                 remove_untitled: false,
+                rec_key: None,
                 sources: BTreeSet::new(),
                 history_count: 0,
                 history_failed: false,
@@ -990,6 +993,17 @@ fn save_one(
         // `keep_locked`가 잡는다(파일은 이미 바뀌었다: 저장은 `Saved`, `history_failed`만 선다).
         history = Some(keep_version(ctx, &info.id, &back, &stamp.sha256, sources));
         doc.update(|g| g.archive = Some(info));
+    } else {
+        // 새 문서: 녹음을 방금 쓴 파일의 번호로 옮겨 적는다. 이 파일을 나중에 열면 그 번호다.
+        let now = archive_id(&stamp.sha256);
+        let old = {
+            let g = doc.lock();
+            g.rec_key.clone().or_else(|| g.expect.as_ref().map(|e| archive_id(&e.sha256)))
+        };
+        if let Some(old) = old.filter(|old| *old != now) {
+            crate::rec::store::relink(&ctx.cfg.data_dir, &old, &now);
+        }
+        doc.update(|g| g.rec_key = Some(now));
     }
     SaveOutcome::Saved { stamp, revision: snap.revision, history }
 }

@@ -3,12 +3,14 @@
 //!
 //! - 폴더는 0700, 파일은 0600(유닉스). 링크를 따라가지 않는다(소리 파일은 `O_NOFOLLOW`·`create_new`).
 //! - `meta.json`에는 **경로를 쓰지 않는다.** 문서와는 문서 번호(`ArchiveId`, 받은 원본 해시 앞 32자)로만 잇는다.
-//!   새 문서처럼 번호가 아직 없으면 `null`(그 녹음은 문서 목록 `rec_list`에 나오지 않는다 — 첫 바퀴 한계).
+//!   이 앱에서 만든 새 문서는 받은 원본이 없어 번호가 저장할 때마다 바뀐다. 저장 스레드가 그때마다 [`relink`]로 옮겨 적으므로,
+//!   그 파일을 나중에 열어도 이어진다.
 //! - 메타·전사·요약은 `fsio::write_atomic`(임시 파일 → fsync → 바꿔 넣기). 문서 파일에는 아무것도 넣지 않는다.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -128,23 +130,82 @@ pub fn has_transcript(dir: &Path) -> bool {
     serde_json::from_slice::<super::Transcript>(&bytes).is_ok_and(|t| t.lines.iter().any(|l| !l.text.trim().is_empty()))
 }
 
-/// 이 문서 번호에 이어진 녹음들(번호 차례 = 시작 차례). 메타를 읽지 못하는 폴더는 건너뛴다.
-pub fn list(data_dir: &Path, archive: &str) -> Vec<(RecMeta, bool)> {
+/// 모든 녹음(새것부터). 메타를 읽지 못하는 폴더와 링크는 건너뛴다.
+pub fn all(data_dir: &Path) -> Vec<RecMeta> {
     let Ok(rd) = std::fs::read_dir(root(data_dir)) else { return Vec::new() };
-    let mut out: Vec<(RecMeta, bool)> = rd
-        .filter_map(|e| e.ok())
+    let mut out: Vec<RecMeta> = rd
         .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let dir = rec_dir(data_dir, &name)?;
-            let meta = read_meta(&dir)?;
-            (meta.rec_id == name && meta.archive_id.as_deref() == Some(archive)).then(|| {
-                let t = has_transcript(&dir);
-                (meta, t)
-            })
+            let name = e.ok()?.file_name().into_string().ok()?;
+            let meta = read_meta(&own_dir(data_dir, &name)?)?;
+            (meta.rec_id == name).then_some(meta)
         })
         .collect();
-    out.sort_by_key(|(m, _)| (m.started_at_ms, m.rec_id.clone()));
+    // 번호는 `<시작 ms>-<순번>`: 같은 ms에 시작한 것은 순번이 큰 것이 새것이다.
+    let turn = |id: &str| id.split_once('-').and_then(|(_, n)| n.parse::<u32>().ok());
+    out.sort_by_key(|m| std::cmp::Reverse((m.started_at_ms, turn(&m.rec_id))));
     out
+}
+
+/// 이 문서 번호에 이어진 녹음들(새것부터).
+pub fn list(data_dir: &Path, archive: &str) -> Vec<RecMeta> {
+    all(data_dir).into_iter().filter(|m| m.archive_id.as_deref() == Some(archive)).collect()
+}
+
+/// 번호가 맞고 링크가 아닌 진짜 녹음 폴더.
+fn own_dir(data_dir: &Path, id: &str) -> Option<PathBuf> {
+    rec_dir(data_dir, id).filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()))
+}
+
+/// 저장된 녹음의 폴더와 메타. 번호 꼴이 아니면 `BAD_ARGS`, 그런 녹음이 없으면 `NOT_FOUND`(`rec_audio`와 같다).
+pub fn find(data_dir: &Path, id: &str) -> Result<(PathBuf, RecMeta), ErrorCode> {
+    if !valid_rec_id(id) {
+        return Err(ErrorCode::BadArgs);
+    }
+    let dir = own_dir(data_dir, id).ok_or(ErrorCode::NotFound)?;
+    let meta = read_meta(&dir).ok_or(ErrorCode::NotFound)?;
+    Ok((dir, meta))
+}
+
+/// 메타를 읽고 고쳐 쓰는 두 곳([`relink`]·[`finish_meta`])이 서로 덮어쓰지 않게 한다.
+static META_EDIT: Mutex<()> = Mutex::new(());
+
+/// 문서 번호 `old`에 이어진 녹음을 `new`로 옮겨 적는다(새 문서를 저장해 번호가 바뀌었을 때). 못 적은 것은 그대로 남는다.
+pub fn relink(data_dir: &Path, old: &str, new: &str) {
+    let _g = META_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    for mut meta in list(data_dir, old) {
+        meta.archive_id = Some(new.to_string());
+        let _ = write_meta(&root(data_dir).join(&meta.rec_id), &meta);
+    }
+}
+
+/// 녹음을 마친 메타를 쓴다. 녹음하는 사이 문서 번호를 옮겨 적었으면([`relink`]) 그 번호를 따른다.
+pub fn finish_meta(dir: &Path, mut meta: RecMeta) -> Result<(), ErrorCode> {
+    let _g = META_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(now) = read_meta(dir) {
+        meta.archive_id = now.archive_id;
+    }
+    write_meta(dir, &meta)
+}
+
+/// 녹음 한 건을 지운다: 우리가 쓴 파일(쓰다 만 임시 파일 포함)만, 링크는 링크만. 메타를 맨 나중에 지우므로 도중에 막히면
+/// 목록에 남아 다시 지울 수 있다. 우리 것이 아닌 파일이 있으면 그 파일과 폴더는 남긴다.
+pub fn delete(dir: &Path) -> Result<(), ErrorCode> {
+    let dev = crate::wipe::dev_at(dir);
+    let mut removed = 0;
+    let mut remove = |name: &str| crate::wipe::remove_tree(&dir.join(name), dev, &mut removed);
+    let files = [AUDIO_FILE, TRANSCRIPT_FILE, SUMMARY_FILE, META_FILE];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for name in rd.filter_map(|e| e.ok()?.file_name().into_string().ok()) {
+            if name.ends_with(".tmp") && files.iter().any(|f| name.starts_with(&format!(".{f}.bitgeul-"))) {
+                remove(&name);
+            }
+        }
+    }
+    if !files.iter().all(|f| remove(f)) {
+        return Err(ErrorCode::WriteFailed);
+    }
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
 }
 
 /// 다 쓴 소리 파일을 디스크까지 내린다(멈춘 뒤 한 번).

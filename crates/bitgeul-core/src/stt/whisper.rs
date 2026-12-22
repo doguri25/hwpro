@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-use super::{Hear, Seg, Transcriber};
+use super::{Hear, Pass, Seg, Transcriber};
 use crate::protocol::ErrorCode;
-use crate::rec::talk;
+use crate::rec::{talk, SAMPLE_RATE};
 
 pub struct WhisperTranscriber {
     ctx: WhisperContext,
@@ -43,21 +43,25 @@ unsafe extern "C" fn should_quit(quit: *mut c_void) -> bool {
 
 impl Transcriber for WhisperTranscriber {
     fn transcribe(&mut self, pcm16k: &[f32]) -> Result<Vec<Seg>, ErrorCode> {
-        self.run(pcm16k, &AtomicBool::new(false))
+        self.run(pcm16k, Pass::Live, &AtomicBool::new(false))
     }
 
     fn hear(&mut self, pcm16k: &[f32], how: &Hear) -> Result<Vec<Seg>, ErrorCode> {
-        self.run(pcm16k, how.quit)
+        self.run(pcm16k, how.pass, how.quit)
     }
 }
 
 impl WhisperTranscriber {
-    fn run(&self, pcm16k: &[f32], quit: &AtomicBool) -> Result<Vec<Seg>, ErrorCode> {
+    fn run(&self, pcm16k: &[f32], pass: Pass, quit: &AtomicBool) -> Result<Vec<Seg>, ErrorCode> {
         // 말소리가 없는 조각은 돌리지 않는다(whisper는 무음과 소음에서 "감사합니다." 같은 글을 지어내고, 시간도 아낀다).
         // 평균 크기로만 가리면 작은 목소리나 긴 쉼에 묻힌 짧은 말이 통째로 빠지므로 바닥 소음에 견줘 본다.
-        if pcm16k.is_empty() || rms(pcm16k) < SILENCE_RMS || !talk::any(pcm16k) {
+        if pcm16k.is_empty() || rms(pcm16k) < SILENCE_RMS {
             return Ok(Vec::new());
         }
+        // 말의 앞뒤에 붙은 긴 쉼도 떼어 낸다: 조각이 몇 초의 쉼으로 시작하면 whisper가 뒤따르는 말까지 빈 글로 넘기곤 한다.
+        let Some(span) = talk::span(pcm16k) else { return Ok(Vec::new()) };
+        let [skipped_ms, last_ms] = [span.start, span.end].map(|n| n as u64 * 1000 / u64::from(SAMPLE_RATE));
+        let pcm16k = &pcm16k[span];
         let mut state = self.ctx.create_state().map_err(|_| ErrorCode::ModelMissing)?;
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_language(Some("ko"));
@@ -70,7 +74,10 @@ impl WhisperTranscriber {
         p.set_suppress_blank(true);
         // 인코더는 기본으로 30초 창(1500칸)을 통째로 돈다. 5초 조각이면 그 길이만큼(초당 50칸 + 여유 64칸)만 돌려
         // 이 기계(4코어)에서 조각 하나에 약 50초 걸리던 것을 줄인다(whisper.cpp의 실험 옵션 — 정확도는 사람이 확인).
-        p.set_audio_ctx(audio_ctx(pcm16k.len()));
+        // 정밀 전사는 창을 줄이지 않는다: 줄이면 같은 문장을 두 번 적곤 했다(`docs/dev/녹음-전사-측정.md`).
+        if pass == Pass::Live {
+            p.set_audio_ctx(audio_ctx(pcm16k.len()));
+        }
         // whisper-rs 0.16의 `set_abort_callback_safe`는 가리키는 것의 형이 어긋나(상자를 닫힘으로 읽는다) 쓰지 않는다.
         // SAFETY: `quit`는 아래 `full`이 돌아올 때까지 빌려 있고, 콜백은 읽기만 한다.
         unsafe {
@@ -85,9 +92,9 @@ impl WhisperTranscriber {
             if !text.chars().any(char::is_alphanumeric) || is_tag(text) {
                 continue;
             }
-            // whisper 시각은 10ms 단위.
-            let start_ms = (seg.start_timestamp().max(0) as u64) * 10;
-            let end_ms = (seg.end_timestamp().max(0) as u64) * 10;
+            // whisper 시각은 10ms 단위이고, 들려준 소리보다 뒤를 가리키기도 한다.
+            let place = |t: i64| (skipped_ms + t.max(0) as u64 * 10).min(last_ms);
+            let (start_ms, end_ms) = (place(seg.start_timestamp()), place(seg.end_timestamp()));
             out.push(Seg { start_ms, end_ms: end_ms.max(start_ms), text: text.to_string() })
         }
         Ok(out)

@@ -413,7 +413,8 @@ mod tests {
         assert_eq!(ask("model_status", Value::Null)["present"], true);
         ask("rec_stop", Value::Null);
         let st = until("다시 듣는 중", &|s| s["stage"] == "refine");
-        assert_eq!(st["lines"][0]["text"], "회의를 시작하겠습니다", "거친 글");
+        let rough = st["lines"][0]["text"].as_str().unwrap().to_string();
+        assert!(rough.starts_with("회의") && !rough.starts_with("회의를"), "거친 글: {rough}");
         let st = until("끝", &|s| s["transcribing"] == false);
         assert_eq!((&st["lines"][0]["text"], &st["rev"]), (&serde_json::json!("회의를 시작하겠습니다."), &serde_json::json!(1)));
         let _ = std::fs::remove_dir_all(&base);
