@@ -22,6 +22,7 @@
 //! 묶음 한도: 입력 256MiB(`fsio::MAX_FILE_BYTES`), 항목 수 `MAX_ZIP_ENTRIES`, 풀린 `content.xml` `MAX_CONTENT_BYTES`
 //! (넘으면 `TOO_LARGE`, 실제로 풀면서 세므로 거짓 크기를 적은 압축 폭탄도 막는다), `manifest.xml` `MAX_MANIFEST_BYTES`.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::ops::Range;
 
@@ -112,6 +113,8 @@ pub struct Frag {
     pub outer_span: Option<OuterSpan>,
     /// 종이에 블록으로 보이는가(선언 요소는 아님).
     pub shown: bool,
+    /// 문단 스타일 이름(`text:style-name`, 푼 값). 없으면 `None`.
+    pub style: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +151,19 @@ pub struct OdtMap {
     pub mimetype_first_stored: bool,
     xml: String,
     blocks: Vec<(usize, BuildBlock)>,
+    /// 본문 조각에 걸린 이름공간(접두어, URI).
+    pub(super) ns: Vec<(String, String)>,
+    /// `office:text`가 빈 요소(`<office:text/>`)인가 — 본문을 넣을 자리가 없다.
+    pub(super) no_body: bool,
+    /// 쪽·단을 나누는 문단 자동 스타일 → 부모 스타일 이름.
+    breaking: HashMap<String, Option<String>>,
+    /// `content.xml`만 바꾼 묶음을 다시 짓고 다른 항목이 그대로인지 열 때 해 보았는가. 거짓이면 고친 것을 저장할 수 없으므로
+    /// `can_edit`·`can_write`가 늘 거절한다.
+    pub(super) rewritable: bool,
 }
+
+/// 본문 스타일을 모를 때 쓰는 스타일(ODF의 기본 문단 스타일).
+pub(super) const STANDARD: &str = "Standard";
 
 impl OdtMap {
     /// `.odt` 묶음 바이트로 지도를 만든다.
@@ -157,6 +172,28 @@ impl OdtMap {
     /// - `mimetype`이 없거나 ODT 글 문서가 아님(다른 ODF 종류·서식 파일) → `UNSUPPORTED_FORMAT`.
     /// - `manifest.xml`에 `manifest:encryption-data`가 있음 → `ODT_ENCRYPTED`.
     pub fn parse(bytes: &[u8]) -> Result<OdtMap, ErrorCode> {
+        let mut map = OdtMap::read(bytes)?;
+        map.rewritable = super::write::probe(bytes, &map);
+        Ok(map)
+    }
+
+    /// 새 문단이 스타일 `name`을 이어받을 때 쓸 이름. 쪽·단을 나누는 자동 스타일이면 부모 스타일로 내린다(그대로 이어받으면
+    /// 새 문단마다 새 쪽이 시작한다).
+    pub(super) fn flowing_style(&self, name: &str) -> String {
+        let mut name = name;
+        // 부모가 서로를 가리키는 잘못된 문서에서도 끝난다.
+        for _ in 0..=self.breaking.len() {
+            match self.breaking.get(name) {
+                Some(Some(parent)) => name = parent,
+                Some(None) => return STANDARD.to_owned(),
+                None => return name.to_owned(),
+            }
+        }
+        STANDARD.to_owned()
+    }
+
+    /// `parse`에서 다시 짓기 시험만 뺀 것(저장본을 다시 읽을 때 쓴다).
+    pub(super) fn read(bytes: &[u8]) -> Result<OdtMap, ErrorCode> {
         if bytes.len() as u64 > crate::fsio::MAX_FILE_BYTES {
             return Err(ErrorCode::TooLarge);
         }
@@ -189,13 +226,17 @@ impl OdtMap {
             index: ci,
             compression,
         };
-        let (spans, blocks) = build(&xml)?;
+        let Built { spans, blocks, ns, no_body, breaking } = build(&xml)?;
         let map = OdtMap {
             spans,
             content,
             mimetype_first_stored,
             xml,
             blocks,
+            ns,
+            no_body,
+            breaking,
+            rewritable: false,
         };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
@@ -303,6 +344,7 @@ struct Building {
     qname: String,
     name: String,
     kind: FragKind,
+    style: Option<String>,
     editable: bool,
     text: Collect,
     /// 조각 바로 안의 낱말 수(닫는 태그 빼고).
@@ -314,9 +356,47 @@ struct Building {
 /// 블록과 그 조각 자리(`spans` 안).
 type Blocks = Vec<(usize, BuildBlock)>;
 
-/// 원문 지도 짓기: `content.xml` 글 → (구간, 블록).
-fn build(xml: &str) -> Result<(Vec<Span>, Blocks), ErrorCode> {
+/// `build`가 읽은 것(`OdtMap`의 같은 이름 칸).
+#[derive(Default)]
+struct Built {
+    spans: Vec<Span>,
+    blocks: Blocks,
+    ns: Vec<(String, String)>,
+    no_body: bool,
+    breaking: HashMap<String, Option<String>>,
+}
+
+/// 자동 스타일 묶음에서 쪽·단을 나누는 문단 스타일을 모은다(문서 머리의 여는 태그마다 부른다).
+/// `open`은 지금 열린 문단 스타일 (이름, 부모).
+fn note_break(
+    name: &str,
+    attrs: &[(String, String)],
+    open: &mut Option<(String, Option<String>)>,
+    breaking: &mut HashMap<String, Option<String>>,
+) {
+    let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim());
+    let breaks = match name {
+        "style:style" => {
+            *open = (get("style:family") == Some("paragraph"))
+                .then(|| get("style:name").map(|n| (n.to_owned(), get("style:parent-style-name").map(str::to_owned))))
+                .flatten();
+            get("style:master-page-name").is_some_and(|m| !m.is_empty())
+        }
+        "style:paragraph-properties" => {
+            ["fo:break-before", "fo:break-after"].iter().any(|k| get(k).is_some_and(|v| v != "auto"))
+        }
+        _ => false,
+    };
+    if let (true, Some((n, parent))) = (breaks, open.as_ref()) {
+        breaking.insert(n.clone(), parent.clone());
+    }
+}
+
+/// 원문 지도 짓기: `content.xml` 글 → 구간·블록과 쓰기에 쓸 것.
+fn build(xml: &str) -> Result<Built, ErrorCode> {
     let mut w = Walker::new(xml);
+    let mut built = Built::default();
+    let mut open_style = None;
     let mut spans: Vec<Span> = Vec::new();
     let mut blocks = Vec::new();
     // 이름 스택(뿌리부터). `office:text`의 부모가 `office:body`인지 보려고 둔다.
@@ -393,6 +473,7 @@ fn build(xml: &str) -> Result<(Vec<Span>, Blocks), ErrorCode> {
                         qname: qname.clone(),
                         name: name.clone(),
                         kind,
+                        style: attrs.iter().find(|(n, _)| n == "text:style-name").map(|(_, v)| v.clone()),
                         editable: kind != FragKind::Locked,
                         text: Collect::default(),
                         direct: 0,
@@ -426,12 +507,17 @@ fn build(xml: &str) -> Result<(Vec<Span>, Blocks), ErrorCode> {
                     && names.last().map(String::as_str) == Some("office:body");
                 if is_body_text {
                     body_done = true;
+                    built.no_body = *empty;
                     if !*empty {
+                        built.ns = w.ns_in_scope().to_vec();
                         // 머리 빈틈: 문서 처음부터 `office:text` 여는 태그 끝까지.
                         spans.push(Span::Gap(0..ev.range.end));
                         cursor = ev.range.end;
                         body_depth = Some(ev.depth + 1);
                     }
+                }
+                if !body_done && names.iter().any(|n| n == "office:automatic-styles") {
+                    note_break(name, attrs, &mut open_style, &mut built.breaking);
                 }
                 if !*empty {
                     names.push(name.clone());
@@ -453,7 +539,7 @@ fn build(xml: &str) -> Result<(Vec<Span>, Blocks), ErrorCode> {
     if cursor < xml.len() {
         spans.push(Span::Gap(cursor..xml.len()));
     }
-    Ok((spans, blocks))
+    Ok(Built { spans, blocks, ..built })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -497,6 +583,7 @@ fn push_frag(
         editable: b.editable,
         outer_span,
         shown,
+        style: b.style,
     }));
 }
 

@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Read, Write};
 
-use bitgeul_core::odt::{self, OdtMap, SaveError, Span};
+use bitgeul_core::odt::{self, OdtEdits, OdtMap, SaveError, Span};
 use bitgeul_core::protocol::ErrorCode;
 use bitgeul_core::testkit::{make_odt, make_odt_with_content, odt_content_xml};
 
@@ -11,6 +11,11 @@ fn content_of(odt: &[u8]) -> String {
     let mut v = String::new();
     z.by_name("content.xml").unwrap().read_to_string(&mut v).unwrap();
     v
+}
+
+/// 글 고치기만 든 고침.
+fn edits(edited: &[(usize, String)]) -> OdtEdits {
+    OdtEdits { edited: edited.to_vec(), ..Default::default() }
 }
 
 fn odt_body(body: &str) -> Vec<u8> {
@@ -45,7 +50,7 @@ fn save_one(orig: &[u8], at: usize, text: &str) -> Vec<u8> {
     let map = OdtMap::parse(orig).unwrap();
     let i = shown(&map)[at];
     assert!(odt::can_edit(&map, i, text));
-    let out = odt::save(orig, &map, &[(i, text.to_owned())]).expect("저장");
+    let out = odt::save(orig, &map, &edits(&[(i, text.to_owned())])).expect("저장");
     let back = OdtMap::parse(&out).expect("다시 열림");
     assert_eq!(plain(&back, shown(&back)[at]), text);
     out
@@ -55,11 +60,11 @@ fn save_one(orig: &[u8], at: usize, text: &str) -> Vec<u8> {
 fn untouched_save_is_byte_identical() {
     let orig = make_odt(&["첫 문단", "둘째 & 문단"]);
     let map = OdtMap::parse(&orig).unwrap();
-    assert_eq!(odt::write(&orig, &map, &[]).unwrap(), orig);
-    assert_eq!(odt::save(&orig, &map, &[]).unwrap(), orig);
+    assert_eq!(odt::write(&orig, &map, &edits(&[])).unwrap(), orig);
+    assert_eq!(odt::save(&orig, &map, &edits(&[])).unwrap(), orig);
     // 글이 같은 "고침"은 고친 것이 아니다.
     let same: Vec<(usize, String)> = shown(&map).into_iter().map(|i| (i, plain(&map, i))).collect();
-    assert_eq!(odt::save(&orig, &map, &same).unwrap(), orig);
+    assert_eq!(odt::save(&orig, &map, &edits(&same)).unwrap(), orig);
 }
 
 #[test]
@@ -94,7 +99,7 @@ fn edit_one_para_changes_only_its_inner() {
     // 두 조각을 한꺼번에.
     let map = OdtMap::parse(&orig).unwrap();
     let ix = shown(&map);
-    let out = odt::save(&orig, &map, &[(ix[0], "일".into()), (ix[4], "삼".into())]).unwrap();
+    let out = odt::save(&orig, &map, &edits(&[(ix[0], "일".into()), (ix[4], "삼".into())])).unwrap();
     let want = replaced(&orig, "\"P1\">하나<", "\"P1\">일<").replace("\"P4\">셋<", "\"P4\">삼<");
     assert_eq!(content_of(&out), want);
 }
@@ -110,7 +115,7 @@ fn special_chars_escaped() {
     let i = shown(&map)[0];
     for bad in ["a\u{1}b", "a\rb", "a\u{ffff}"] {
         assert!(!odt::can_edit(&map, i, bad));
-        assert_eq!(odt::write(&orig, &map, &[(i, bad.into())]), Err(ErrorCode::OdtEditUnsupported));
+        assert_eq!(odt::write(&orig, &map, &edits(&[(i, bad.into())])), Err(ErrorCode::OdtEditUnsupported));
     }
 }
 
@@ -185,11 +190,11 @@ fn verify_failure_keeps_file() {
     std::fs::write(&path, &orig).unwrap();
     let map = OdtMap::parse(&orig).unwrap();
     let ix = shown(&map);
-    let expect = vec![(ix[1], "바뀐 둘".to_owned())];
+    let expect = edits(&[(ix[1], "바뀐 둘".to_owned())]);
     let good = odt::save(&orig, &map, &expect).unwrap();
 
     // 검증이 잡아야 하는 저장본들.
-    let other_frag = odt::write(&orig, &map, &[(ix[1], "바뀐 둘".into()), (ix[2], "몰래".into())]).unwrap();
+    let other_frag = odt::write(&orig, &map, &edits(&[(ix[1], "바뀐 둘".into()), (ix[2], "몰래".into())])).unwrap();
     let styles = with_entry(&good, "styles.xml", b"<x/>");
     let content = content_of(&good).replace("하나", "하나!");
     let gap = with_entry(&good, "content.xml", content_of(&good).replace("?>\n", "?>\n ").as_bytes());
@@ -203,7 +208,7 @@ fn verify_failure_keeps_file() {
     ] {
         assert!(odt::verify(&map, &orig, &bad, &expect).is_err(), "{what}");
     }
-    assert!(odt::verify(&map, &orig, &good, &[(ix[1], "다른 기대".into())]).is_err());
+    assert!(odt::verify(&map, &orig, &good, &edits(&[(ix[1], "다른 기대".into())])).is_err());
     assert!(odt::verify(&map, &orig, &good, &expect).is_ok());
 
     // 지도가 다른 문서의 것이면 쓰기 전에 거절 — 바이트를 돌려주지 않으므로 파일을 쓰지 않는다.
@@ -256,20 +261,20 @@ fn mixed_span_cross_edit_refused() {
     // "글 굵"(span 밖과 안)을 한꺼번에 바꿈.
     let cross = "앞 X은 글 뒤 기울 끝";
     assert!(!odt::can_edit(&map, ix[0], cross));
-    assert_eq!(odt::write(&orig, &map, &[(ix[0], cross.into())]), Err(ErrorCode::OdtEditUnsupported));
+    assert_eq!(odt::write(&orig, &map, &edits(&[(ix[0], cross.into())])), Err(ErrorCode::OdtEditUnsupported));
     assert_eq!(
-        odt::save(&orig, &map, &[(ix[0], cross.into())]),
+        odt::save(&orig, &map, &edits(&[(ix[0], cross.into())])),
         Err(SaveError::Refused(ErrorCode::OdtEditUnsupported))
     );
     // 모두 지우기도 여러 노드에 걸친다.
     assert!(!odt::can_edit(&map, ix[0], ""));
     // 잠긴 조각.
     assert!(!odt::can_edit(&map, ix[1], "바꿈"));
-    assert_eq!(odt::write(&orig, &map, &[(ix[1], "바꿈".into())]), Err(ErrorCode::PartLocked));
+    assert_eq!(odt::write(&orig, &map, &edits(&[(ix[1], "바꿈".into())])), Err(ErrorCode::PartLocked));
     // 조각이 아닌 자리·같은 자리 두 번.
-    assert_eq!(odt::write(&orig, &map, &[(0, "x".into())]), Err(ErrorCode::OdtEditUnsupported));
+    assert_eq!(odt::write(&orig, &map, &edits(&[(0, "x".into())])), Err(ErrorCode::OdtEditUnsupported));
     assert_eq!(
-        odt::write(&orig, &map, &[(ix[0], "a".into()), (ix[0], "b".into())]),
+        odt::write(&orig, &map, &edits(&[(ix[0], "a".into()), (ix[0], "b".into())])),
         Err(ErrorCode::OdtEditUnsupported)
     );
 }

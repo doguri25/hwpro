@@ -1,4 +1,5 @@
-//! ODT 쓰기와 검증(첫 바퀴 F2). 고친 조각만 바꿔 끼우고 `content.xml`의 나머지 바이트와 다른 zip 항목은 그대로 둔다.
+//! ODT 쓰기와 검증(첫 바퀴 F2, O1). 고친 조각만 바꿔 끼우고 `content.xml`의 나머지 바이트와 다른 zip 항목은 그대로 둔다.
+//! 문단을 더하고 빼고 다시 묶는 규칙은 `blocks.rs`에 있다.
 //!
 //! 조각 하나를 고칠 때(`plan_frag`):
 //! - 조각 안쪽을 "글 노드"로 나눈다. 글 노드는 같은 부모 요소 안에서 이어지는 글·CDATA·`text:s`·`text:tab`이다
@@ -17,9 +18,14 @@
 //! zip(`write`): 원래 차례대로, `content.xml` 밖의 항목은 `raw_copy_file`(압축된 바이트·항목 머리 그대로, `mimetype`은 첫 항목·
 //! 무압축 그대로), `content.xml`만 원래 압축 방식·시각·권한·덧붙임 필드로 새로 쓴다. 고친 조각이 없으면 받은 바이트를 그대로 돌려준다.
 //!
-//! 검증(`verify`)과 묶음(`save`): 다시 읽은 지도에서 안 고친 조각·빈틈 바이트가 같고, 고친 조각의 글이 화면 글과 같고,
-//! 다른 항목의 원래 바이트·차례가 같고, `mimetype`이 첫 항목·무압축으로 남았는지 본다. `save`는 검증이 실패하면 바이트를
-//! 돌려주지 않는다 — 부르는 쪽(F3)은 파일을 쓰지 않는다.
+//! 검증(`verify`)과 묶음(`save`): 다시 읽은 지도에서 안 고친 조각·빈틈 바이트가 같고(문서 머리의 자동 스타일 묶음도 빈틈이라
+//! 여기서 함께 본다), 고친 조각의 글이 화면 글과 같고, 더한 문단의 자리·종류·이름·스타일·글이 기대와 같고, 뺀 조각만 없고,
+//! 다시 묶은 문단에 남은 글자의 `text:span`이 원래와 같고, `xml:id`가 늘지 않았고, 다른 항목의 원래 바이트·차례가 같고,
+//! `mimetype`이 첫 항목·무압축으로 남았는지 본다. `save`는 검증이 실패하면 바이트를 돌려주지 않는다 — 부르는 쪽(F3)은 파일을
+//! 쓰지 않는다.
+//!
+//! 미리 묻기: `can_write`(`can_edit`은 글 고치기 하나만)는 `save`가 쓰는 계획을 그대로 세워 보고 답한다. 원본 묶음이 다시 지어지지 않는
+//! 것이면(`probe`, 열 때 한 번 해 본다) 늘 거절이다. 그래서 받아 놓고 저장에서 거절하는 일이 없다.
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
@@ -28,6 +34,7 @@ use std::ops::Range;
 use zip::write::FullFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::blocks::{expected, ids, marks_match, plan, OdtEdits, Want};
 use super::read::{Frag, FragKind, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
 use super::scan::{decode_text, local, EvKind, Walker};
 use crate::protocol::ErrorCode;
@@ -49,54 +56,61 @@ pub enum SaveError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifyMismatch(pub &'static str);
 
-/// 고친 조각을 바꿔 끼우고 검증까지 한다. 성공하면 디스크에 쓸 바이트, 실패하면 아무것도 돌려주지 않는다.
-/// `edited`는 (`map.spans` 안 조각 자리, 새 화면 글).
-pub fn save(orig: &[u8], map: &OdtMap, edited: &[(usize, String)]) -> Result<Vec<u8>, SaveError> {
-    let out = write(orig, map, edited).map_err(SaveError::Refused)?;
+/// 고침을 끼우고 검증까지 한다. 성공하면 디스크에 쓸 바이트, 실패하면 아무것도 돌려주지 않는다.
+pub fn save(orig: &[u8], map: &OdtMap, edits: &OdtEdits) -> Result<Vec<u8>, SaveError> {
+    let out = write(orig, map, edits).map_err(SaveError::Refused)?;
     if out.as_slice() == orig {
         return Ok(out);
     }
-    verify(map, orig, &out, edited).map_err(SaveError::VerifyFailed)?;
+    verify(map, orig, &out, edits).map_err(SaveError::VerifyFailed)?;
     Ok(out)
 }
 
 /// 조각 `frag`(`map.spans` 안 자리)의 글을 `new_text`로 바꿔 원본 서식대로 적을 수 있는가. 문서를 짓지 않는다.
-/// 잠긴 조각·조각이 아닌 자리는 거짓. 글이 같으면 참.
+/// 잠긴 조각·조각이 아닌 자리는 거짓. 글이 같으면 참. 다른 고침과 함께라면 `can_write`로 묻는다.
 pub fn can_edit(map: &OdtMap, frag: usize, new_text: &str) -> bool {
-    plan_frag(map, frag, new_text).is_ok()
+    map.rewritable && plan_frag(map, frag, new_text).is_ok()
 }
 
-/// 고친 조각을 바꿔 끼운 `.odt` 바이트. 검증은 하지 않는다(`save`를 쓴다).
+/// 고침 묶음(글 고치기·더하기·빼기·나누기·합치기) 전체를 원본 서식대로 적을 수 있는가. 문서를 짓지 않는다.
+/// `Ok`면 이 지도의 원본에 대한 `save`가 거절하지 않는다. 잠긴 조각을 건드리면 `PART_LOCKED`, 그 밖은 `ODT_EDIT_UNSUPPORTED`.
+pub fn can_write(map: &OdtMap, edits: &OdtEdits) -> Result<(), ErrorCode> {
+    let ops = plan(map, edits)?;
+    if ops.is_empty() {
+        return Ok(());
+    }
+    if !map.rewritable {
+        return Err(ErrorCode::OdtEditUnsupported);
+    }
+    let more: usize = ops.iter().map(|o| o.bytes.len()).sum();
+    if (map.content_xml().len() + more) as u64 > MAX_CONTENT_BYTES {
+        return Err(ErrorCode::TooLarge);
+    }
+    Ok(())
+}
+
+/// 원본 묶음에서 `content.xml`만 바꿔 다시 짓고 나머지 항목이 그대로인지 해 본다. 지도를 만들 때 한 번 부른다.
+pub(super) fn probe(orig: &[u8], map: &OdtMap) -> bool {
+    rezip(orig, map, b"<x/>").is_ok_and(|out| same_other_entries(orig, &out, map.content.index).is_ok())
+}
+
+/// 고침을 끼운 `.odt` 바이트. 검증은 하지 않는다(`save`를 쓴다). 바꿀 것이 없으면 받은 바이트 그대로다.
 /// - 조각이 아닌 자리, 같은 자리 두 번, 적을 수 없는 고침 → `ODT_EDIT_UNSUPPORTED`. 잠긴 조각 → `PART_LOCKED`.
 /// - `map`이 `orig`에서 읽은 것이 아님, 항목 이름 겹침 → `CORRUPT`. 한도 → `TOO_LARGE`.
-pub fn write(orig: &[u8], map: &OdtMap, edited: &[(usize, String)]) -> Result<Vec<u8>, ErrorCode> {
-    let mut seen = HashSet::new();
-    let mut repl: Vec<(usize, Vec<u8>)> = Vec::new();
-    for (i, text) in edited {
-        if !seen.insert(*i) {
-            return Err(ErrorCode::OdtEditUnsupported);
-        }
-        if let Some(bytes) = plan_frag(map, *i, text)? {
-            repl.push((*i, bytes));
-        }
-    }
-    if repl.is_empty() {
+pub fn write(orig: &[u8], map: &OdtMap, edits: &OdtEdits) -> Result<Vec<u8>, ErrorCode> {
+    let ops = plan(map, edits)?;
+    if ops.is_empty() {
         return Ok(orig.to_vec());
     }
-    repl.sort_by_key(|(i, _)| *i);
-
     let xml = map.content_xml();
     let mut content = Vec::with_capacity(xml.len() + 64);
-    let mut next = repl.iter().peekable();
-    for (i, span) in map.spans.iter().enumerate() {
-        match next.peek() {
-            Some((j, bytes)) if *j == i => {
-                content.extend_from_slice(bytes);
-                next.next();
-            }
-            _ => content.extend_from_slice(map.slice(span)),
-        }
+    let mut cursor = 0;
+    for op in &ops {
+        content.extend_from_slice(xml.get(cursor..op.at.start).ok_or(ErrorCode::OdtEditUnsupported)?);
+        content.extend_from_slice(&op.bytes);
+        cursor = op.at.end;
     }
+    content.extend_from_slice(&xml[cursor..]);
     if content.len() as u64 > MAX_CONTENT_BYTES {
         return Err(ErrorCode::TooLarge);
     }
@@ -107,18 +121,11 @@ pub fn write(orig: &[u8], map: &OdtMap, edited: &[(usize, String)]) -> Result<Ve
     Ok(out)
 }
 
-/// 저장본 `out`을 다시 읽어 원본(`orig_map`·`orig`)과 기대(`expect`)에 맞는지 본다.
-pub fn verify(
-    orig_map: &OdtMap,
-    orig: &[u8],
-    out: &[u8],
-    expect: &[(usize, String)],
-) -> Result<(), VerifyMismatch> {
+/// 저장본 `out`을 다시 읽어 원본(`orig_map`·`orig`)과 기대(`edits`)에 맞는지 본다.
+pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
-    let out_map = OdtMap::parse(out).map_err(|_| bad("다시 열 수 없음"))?;
-    if out_map.spans.len() != orig_map.spans.len() {
-        return Err(bad("조각 수"));
-    }
+    let out_map = OdtMap::read(out).map_err(|_| bad("다시 열 수 없음"))?;
+    let (want, want_tail) = expected(orig_map, edits).map_err(|_| bad("기대를 세울 수 없음"))?;
     if orig_map.mimetype_first_stored && !out_map.mimetype_first_stored {
         return Err(bad("mimetype 자리"));
     }
@@ -126,35 +133,70 @@ pub fn verify(
     {
         return Err(bad("content.xml 항목"));
     }
-    for (i, (a, b)) in orig_map.spans.iter().zip(&out_map.spans).enumerate() {
-        match (a, b) {
-            (Span::Gap(_), Span::Gap(_)) => {
-                if orig_map.slice(a) != out_map.slice(b) {
-                    return Err(bad("빈틈 바이트"));
+    if out_map.spans.iter().filter(|s| matches!(s, Span::Frag(_))).count() != want.len() {
+        return Err(bad("조각 수"));
+    }
+    let open_tag = |m: &OdtMap, f: &Frag| m.content_xml().get(f.open_tag.clone()).map(<[u8]>::to_vec);
+    let mut want = want.into_iter();
+    // 문서 머리와 본문 첫 공백처럼 빈틈이 잇달아 오기도 한다.
+    let mut gap: Vec<u8> = Vec::new();
+    for span in &out_map.spans {
+        let Span::Frag(got) = span else {
+            gap.extend_from_slice(out_map.slice(span));
+            continue;
+        };
+        let Some((want_gap, want)) = want.next() else { return Err(bad("조각 수")) };
+        if std::mem::take(&mut gap) != want_gap {
+            return Err(bad("빈틈 바이트"));
+        }
+        match want {
+            Want::Same(f) => {
+                if f.hash != got.hash {
+                    return Err(bad("안 고친 조각 바이트"));
                 }
             }
-            (Span::Frag(fa), Span::Frag(fb)) => {
-                let want = expect.iter().find(|(j, _)| *j == i).map(|(_, t)| t);
-                match want {
-                    Some(t) if *t != fa.plain_text => {
-                        if fb.plain_text != *t || fb.kind != fa.kind || fb.qname != fa.qname {
-                            return Err(bad("고친 조각 글"));
-                        }
-                        let open_same = fa.empty_element
-                            || orig_map.content_xml().get(fa.open_tag.clone())
-                                == out_map.content_xml().get(fb.open_tag.clone());
-                        if !open_same {
-                            return Err(bad("고친 조각 여는 태그"));
-                        }
-                    }
-                    _ => {
-                        if fa.hash != fb.hash {
-                            return Err(bad("안 고친 조각 바이트"));
-                        }
-                    }
+            Want::Edited { frag: f, text, marks } => {
+                if got.plain_text != text || got.kind != f.kind || got.qname != f.qname {
+                    return Err(bad("고친 조각 글"));
+                }
+                if !f.empty_element && open_tag(orig_map, f) != open_tag(&out_map, got) {
+                    return Err(bad("고친 조각 여는 태그"));
+                }
+                if got.style != f.style {
+                    return Err(bad("고친 조각 스타일"));
+                }
+                if !marks_match(&out_map, got, &marks) {
+                    return Err(bad("고친 조각 서식"));
                 }
             }
-            _ => return Err(bad("구간 종류")),
+            Want::New { kind, qname, style, text, marks } => {
+                if got.kind != kind || got.qname != qname || !got.editable {
+                    return Err(bad("더한 조각 종류"));
+                }
+                if got.plain_text != text {
+                    return Err(bad("더한 조각 글"));
+                }
+                if got.style != style {
+                    return Err(bad("더한 조각 스타일"));
+                }
+                if !marks_match(&out_map, got, &marks) {
+                    return Err(bad("더한 조각 서식"));
+                }
+            }
+        }
+    }
+    if gap != want_tail {
+        return Err(bad("빈틈 바이트"));
+    }
+    if !edits.added.is_empty() || !edits.regrouped.is_empty() {
+        // 하나뿐이어야 하는 값이 새 문단으로 베껴지지 않았는가(원본에 이미 겹친 것은 원본 탓이다).
+        let (before, after) = (ids(orig_map), ids(&out_map));
+        let mut before = before.map_err(|_| bad("id 읽기"))?.into_iter().peekable();
+        for id in after.map_err(|_| bad("id 읽기"))? {
+            while before.next_if(|b| *b < id).is_some() {}
+            if before.next_if_eq(&id).is_none() {
+                return Err(bad("id 겹침"));
+            }
         }
     }
     same_other_entries(orig, out, orig_map.content.index).map_err(bad)
@@ -164,7 +206,7 @@ pub fn verify(
 
 /// 글 노드 안의 낱 글자. `Soft`는 원문 글(공백 글자는 공백 규칙을 받음), `Hard`는 `text:s`·`text:tab`·`text:line-break`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Item {
+pub(super) enum Item {
     Soft(char),
     Hard(char),
 }
@@ -183,7 +225,7 @@ struct Inner {
 }
 
 /// 조각 하나의 새 바이트. 글이 같으면 `None`.
-fn plan_frag(map: &OdtMap, i: usize, new_text: &str) -> Result<Option<Vec<u8>>, ErrorCode> {
+pub(super) fn plan_frag(map: &OdtMap, i: usize, new_text: &str) -> Result<Option<Vec<u8>>, ErrorCode> {
     let f = map.frag(i).ok_or(ErrorCode::OdtEditUnsupported)?;
     if !f.editable || f.kind == FragKind::Locked {
         return Err(ErrorCode::PartLocked);
@@ -232,13 +274,23 @@ fn plan_frag(map: &OdtMap, i: usize, new_text: &str) -> Result<Option<Vec<u8>>, 
     Err(ErrorCode::OdtEditUnsupported)
 }
 
+/// `text:s`가 뜻하는 공백 수(`text:c`, 없으면 1).
+pub(super) fn space_run(attrs: &[(String, String)]) -> usize {
+    attrs
+        .iter()
+        .find(|(k, _)| local(k) == "c")
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_SPACE_RUN)
+}
+
 /// XML 1.0 글로 쓸 수 있고 우리가 적을 줄 아는 글자인가.
-fn writable(c: char) -> bool {
+pub(super) fn writable(c: char) -> bool {
     !matches!(c, '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
 /// 조각 요소 이름의 접두어(`text:p` → `text`). 기본 이름공간이면 빈 글.
-fn text_prefix(qname: &str) -> &str {
+pub(super) fn text_prefix(qname: &str) -> &str {
     qname.split_once(':').map_or("", |(p, _)| p)
 }
 
@@ -269,15 +321,7 @@ fn scan_inner(src: &str, base: usize) -> Result<Inner, ErrorCode> {
                     open = false;
                     continue;
                 }
-                "s" if *empty => {
-                    let n = attrs
-                        .iter()
-                        .find(|(k, _)| local(k) == "c")
-                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, MAX_SPACE_RUN);
-                    add.extend(std::iter::repeat_n(Item::Hard(' '), n));
-                }
+                "s" if *empty => add.extend(std::iter::repeat_n(Item::Hard(' '), space_run(attrs))),
                 "tab" if *empty => add.push(Item::Hard('\t')),
                 _ => return Err(unsupported),
             },
@@ -309,7 +353,7 @@ fn is_ws(c: char) -> bool {
 
 /// 문단 하나의 글자들을 ODF 공백 규칙대로 읽은 화면 글(`read.rs`의 `Collect`와 같은 규칙)과 글자마다 맡은 노드.
 /// 미뤄 둔 공백 하나는 그 공백 줄을 연 노드가 맡는다.
-fn collapse(items: &[(Item, usize)]) -> (Vec<char>, Vec<usize>) {
+pub(super) fn collapse(items: &[(Item, usize)]) -> (Vec<char>, Vec<usize>) {
     let mut out = Vec::new();
     let mut owners = Vec::new();
     let mut started = false;
@@ -426,7 +470,7 @@ fn try_node(
 
 /// 글을 ODT 글 노드 바이트로 적는다. `lead_soft`·`trail_soft`가 참이면 머리·꼬리의 낱 공백을 `text:s` 대신 그대로 적는다
 /// (이웃 노드의 공백과 하나로 읽히게 해야 할 때).
-fn encode(x: &[char], lead_soft: bool, trail_soft: bool, prefix: &str) -> (String, Vec<Item>) {
+pub(super) fn encode(x: &[char], lead_soft: bool, trail_soft: bool, prefix: &str) -> (String, Vec<Item>) {
     let el = |name: &str| {
         if prefix.is_empty() {
             name.to_owned()

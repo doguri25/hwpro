@@ -23,10 +23,13 @@ pub const MAX_XML_DEPTH: usize = 256;
 /// 엔티티 이름·숫자 참조의 가장 긴 길이(`&` 뒤부터 `;` 앞까지).
 const MAX_REF_LEN: usize = 10;
 
+/// `text:` 이름공간.
+pub(super) const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+
 /// 표준 접두어와 이름공간 URI.
 const KNOWN_NS: &[(&str, &str)] = &[
     ("office", "urn:oasis:names:tc:opendocument:xmlns:office:1.0"),
-    ("text", "urn:oasis:names:tc:opendocument:xmlns:text:1.0"),
+    ("text", TEXT_NS),
     ("table", "urn:oasis:names:tc:opendocument:xmlns:table:1.0"),
     ("draw", "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"),
     ("style", "urn:oasis:names:tc:opendocument:xmlns:style:1.0"),
@@ -89,6 +92,16 @@ pub struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
+    /// 문서 가운데의 요소 하나만 훑는다. `ns`는 그 자리에 걸린 이름공간(`ns_in_scope`).
+    pub(super) fn with_ns(src: &'a str, ns: &[(String, String)]) -> Walker<'a> {
+        Walker { ns: ns.to_vec(), ..Walker::new(src) }
+    }
+
+    /// 지금 열린 요소들까지 걸린 이름공간(접두어, URI). 같은 접두어는 뒤의 것이 이긴다.
+    pub(super) fn ns_in_scope(&self) -> &[(String, String)] {
+        &self.ns
+    }
+
     pub fn new(src: &'a str) -> Walker<'a> {
         let pos = if src.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
         Walker {
@@ -322,6 +335,23 @@ impl<'a> Walker<'a> {
     }
 }
 
+/// 여는 태그 하나의 속성마다 (이름 범위, 이름부터 닫는 따옴표까지 범위). `Walker`가 받아들인 태그만 온다.
+pub(super) fn attr_spans(tag: &str) -> Vec<(Range<usize>, Range<usize>)> {
+    let b = tag.as_bytes();
+    let mut out = Vec::new();
+    let mut i = skip_ws(b, scan_name(b, 1));
+    loop {
+        let name = i..scan_name(b, i);
+        if name.is_empty() {
+            return out;
+        }
+        let q = skip_ws(b, skip_ws(b, name.end) + 1);
+        let Some(end) = b.get(q).and_then(|c| find_byte(b, q + 1, *c)) else { return out };
+        out.push((name.clone(), name.start..end + 1));
+        i = skip_ws(b, end + 1);
+    }
+}
+
 /// 이름(접두어 포함)의 끝. XML 이름 규칙을 다 따지지 않고, 구분 글자가 나올 때까지를 이름으로 본다.
 fn scan_name(b: &[u8], from: usize) -> usize {
     let mut i = from;
@@ -454,6 +484,14 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["a", "text:p", "text:s"]);
+    }
+
+    #[test]
+    fn attr_spans_follow_source() {
+        let tag = "<t:p a = '1>' xmlns:q=\"u\"\n b=\"가\"/>";
+        let got: Vec<(&str, &str)> = attr_spans(tag).into_iter().map(|(n, a)| (&tag[n], &tag[a])).collect();
+        assert_eq!(got, [("a", "a = '1>'"), ("xmlns:q", "xmlns:q=\"u\""), ("b", "b=\"가\"")]);
+        assert!(attr_spans("<t:p/>").is_empty() && attr_spans("<t:p >").is_empty());
     }
 
     #[test]

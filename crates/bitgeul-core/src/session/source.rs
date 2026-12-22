@@ -833,7 +833,7 @@ pub(crate) fn save_odt(ctx: &SaveCtx, doc: &SaveDoc, snap: &OdtSnap, dest: &Dest
             return Problem(SaveReason::VerifyFailed);
         }
     };
-    let bytes: Arc<[u8]> = match odt::save(&odt.orig, &odt.map, &edited) {
+    let bytes: Arc<[u8]> = match odt::save(&odt.orig, &odt.map, &odt::OdtEdits { edited, ..Default::default() }) {
         Ok(b) => Arc::from(b),
         Err(OdtSaveError::Refused(code)) => {
             eprintln!("빛글: ODT 쓰기 거절: {code:?}");
