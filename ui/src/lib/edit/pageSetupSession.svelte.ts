@@ -8,6 +8,9 @@ import type { EditorSession } from './editor.svelte';
 import { sameVals, valsOf, type PageVals } from './pageSetup';
 import { PAGE_SETUP_TEXT } from './pageSetupText';
 
+/** 답을 이만큼(ms) 기다려도 오지 않으면 바꾸는 중이라고 말한다. */
+const SLOW_MS = 1000;
+
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 
 interface Want {
@@ -31,6 +34,8 @@ export class PageSetupSession {
   private refreshed: Promise<unknown> = Promise.resolve();
   private next: Want | null = null;
   private busy = false;
+  /** 답이 늦어지고 있다(판의 알림 줄이 말한다). */
+  slow = $state(false);
 
   constructor(
     private backend: Pick<Backend, 'docPageSetup'>,
@@ -127,6 +132,11 @@ export class PageSetupSession {
 
   private async send(): Promise<void> {
     this.busy = true;
+    // 판이 닫혀 있으면(여백 금을 끈 것) 알림으로 말한다.
+    const timer = setTimeout(() => {
+      this.slow = true;
+      if (!this.panel) this.say(PAGE_SETUP_TEXT.slow);
+    }, SLOW_MS);
     try {
       for (let w = this.next; w; w = this.next) {
         this.next = null;
@@ -139,6 +149,8 @@ export class PageSetupSession {
         else if (w.wide !== null) this.warnWide(w.section, w.wide);
       }
     } finally {
+      clearTimeout(timer);
+      this.slow = false;
       this.busy = false;
     }
   }

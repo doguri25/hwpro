@@ -157,6 +157,7 @@
   const notes = $derived.by(() => {
     if (!now || !vals) return [];
     if (now.locked) return [PAGE_SETUP_TEXT.locked];
+    if (session.slow) return [PAGE_SETUP_TEXT.slow];
     return [
       PAPERS.some((p) => isPaper(vals, p)) ? '' : sizeText(vals),
       now.sections > 1 ? PAGE_SETUP_TEXT.onlySection(now.section + 1) : '',
@@ -236,7 +237,7 @@
         </div>
       </div>
     {/if}
-    {#if notes.length > 0}<p class="note" role="note">{#each notes as t (t)}<span>{t}</span>{/each}</p>{/if}
+    {#if notes.length > 0}<p class="note" role={session.slow ? 'status' : 'note'}>{#each notes as t (t)}<span>{t}</span>{/each}</p>{/if}
   </div>
 </div>
 

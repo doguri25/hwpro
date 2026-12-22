@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd } from '../protocol';
@@ -61,6 +61,37 @@ describe('용지와 여백의 값', () => {
     s.choose(s.panel!, turn(s, true));
     expect(sent()).toHaveLength(1);
     expect(said).toEqual([]);
+  });
+
+  test('답이 1초를 넘기면 바꾸는 중이라고 말하고, 답이 오면 거둔다', async () => {
+    const { s, said, editor, settled } = make();
+    await s.open(0);
+    const real = editor.tryBatch.bind(editor);
+    let go = () => {};
+    editor.tryBatch = async (cmds) => {
+      await new Promise<void>((r) => (go = r));
+      return real(cmds);
+    };
+    const wait = async (landscape: boolean) => {
+      vi.useFakeTimers();
+      const page = s.at(0)!;
+      s.choose(page, { ...s.vals(page), landscape });
+      vi.advanceTimersByTime(900);
+      expect(s.slow).toBe(false);
+      vi.advanceTimersByTime(200);
+      expect(s.slow).toBe(true);
+      vi.useRealTimers();
+      go();
+      await settled();
+      expect(s.slow).toBe(false);
+    };
+    await wait(true);
+    // 판이 열려 있으면 판이 말한다.
+    expect(said).toEqual([]);
+    await s.want([0]);
+    await s.open(null);
+    await wait(false);
+    expect(said).toEqual([PAGE_SETUP_TEXT.slow]);
   });
 
   test('기다리는 동안 겹쳐 고른 것은 마지막 것만 보낸다', async () => {
