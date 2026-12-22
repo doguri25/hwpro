@@ -67,6 +67,11 @@ jobs:
       - name: 화면 단위 시험
         run: pnpm -C ui test
 
+      # 배포 때만 도는 스크립트라, 깨진 것을 묶는 날 알게 되지 않게 여기서 본다(의존 없음)
+      - name: 배포 스크립트 시험
+        if: runner.os == 'Linux'
+        run: node --test 'scripts/**/*.test.mjs'
+
       - name: Rust 시험
         run: cargo test --workspace --all-features
 
