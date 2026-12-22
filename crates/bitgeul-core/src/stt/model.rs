@@ -333,7 +333,7 @@ fn remove_stale_parts(dir: &Path, file: &str) {
 }
 
 /// 단계 파일을 0600으로 새로 연다(있으면 비운다, 링크는 따라가지 않는다).
-fn create_stage(path: &Path) -> Result<File, ErrorCode> {
+pub(crate) fn create_stage(path: &Path) -> Result<File, ErrorCode> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -351,7 +351,7 @@ fn create_stage(path: &Path) -> Result<File, ErrorCode> {
 }
 
 /// (크기, 소문자 16진 SHA-256). 읽지 못하거나 그만두면 `None`.
-fn hash_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<(u64, String)> {
+pub(crate) fn hash_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<(u64, String)> {
     let mut f = File::open(path).ok()?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];

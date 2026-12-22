@@ -172,11 +172,24 @@ pub enum ErrorCode {
     // 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5)
     /// 머리말·꼬리말·각주(미주, 그 안의 표 포함) 안에서는 아직 되지 않는 일.
     ZoneUnsupported,
+    // 자동 업데이트(U2)
+    /// 새 버전을 확인하거나 받을 곳에 닿지 못함.
+    UpdateOffline,
+    /// 목록의 서명·꼴이나 받은 파일의 크기·SHA-256이 다름(받은 것은 지웠다).
+    UpdateRejected,
+    /// 사용자가 설치 암호 창을 닫음.
+    UpdateCancelled,
+    /// 맥: 응용 프로그램 폴더로 옮기지 않고 연 앱이라 바꿀 수 없음.
+    UpdateMoveApp,
+    /// 그 밖의 확인·받기·설치 실패.
+    UpdateFailed,
+    /// 녹음 중이라 지금은 깔지 않음.
+    UpdateBusy,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 68] = [
+    pub const ALL: [ErrorCode; 74] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -245,6 +258,12 @@ impl ErrorCode {
         ErrorCode::AiBusy,
         ErrorCode::NameTaken,
         ErrorCode::ZoneUnsupported,
+        ErrorCode::UpdateOffline,
+        ErrorCode::UpdateRejected,
+        ErrorCode::UpdateCancelled,
+        ErrorCode::UpdateMoveApp,
+        ErrorCode::UpdateFailed,
+        ErrorCode::UpdateBusy,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -318,6 +337,12 @@ impl ErrorCode {
             ErrorCode::AiBusy => 65,
             ErrorCode::NameTaken => 66,
             ErrorCode::ZoneUnsupported => 67,
+            ErrorCode::UpdateOffline => 68,
+            ErrorCode::UpdateRejected => 69,
+            ErrorCode::UpdateCancelled => 70,
+            ErrorCode::UpdateMoveApp => 71,
+            ErrorCode::UpdateFailed => 72,
+            ErrorCode::UpdateBusy => 73,
         }
     }
 }
@@ -510,6 +535,12 @@ impl CmdError {
                 "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요."
             }
             ErrorCode::ZoneUnsupported => "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.",
+            ErrorCode::UpdateOffline => "새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.",
+            ErrorCode::UpdateRejected => "받은 새 버전이 올바르지 않아 지웠습니다. 지금 버전은 그대로입니다.",
+            ErrorCode::UpdateCancelled => "그만두었습니다. 지금 버전은 그대로입니다.",
+            ErrorCode::UpdateMoveApp => "빛글을 응용 프로그램 폴더로 옮긴 뒤 다시 해 주세요.",
+            ErrorCode::UpdateFailed => "새 버전을 깔지 못했습니다. 지금 버전은 그대로입니다.",
+            ErrorCode::UpdateBusy => "녹음 중에는 새 버전을 깔 수 없습니다. 녹음을 멈춘 뒤 다시 해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

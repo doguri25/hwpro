@@ -29,6 +29,7 @@ mod ext;
 mod md;
 mod rec;
 mod settings;
+mod update;
 
 /// 앱(`src-tauri`)의 PDF 저장 대화 상자가 `pdf_export`와 같은 JSON을 돌려주도록 응답 타입만 내보낸다(B4).
 pub use export::export_types::PdfExported;

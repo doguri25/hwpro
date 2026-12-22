@@ -4,6 +4,7 @@
 //! 첫 바퀴 D3이 AI 제공자 자리(`ai`)를 더했다.
 //! 첫 바퀴 E1이 녹음기(`recorder`: 소리 공급자를 만드는 자리 + 녹음 상태)를 더했다.
 //! 첫 바퀴 E2가 전사기 공장 자리와 음성 모델 내려받기 상태(`stt`)를 더했다.
+//! U2가 자동 업데이트(`update`: 이 판이 받는 데 필요한 것, `updater`: 확인·받기 상태)를 더했다.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use crate::rec::Recorder;
 use crate::runner::{CmdRunner, SystemRunner};
 use crate::secret::{MemoryStore, SecretStore};
 use crate::stt::Stt;
+use crate::update::{UpdateConfig, Updater};
 
 /// 자동 저장 시간. 고친 뒤 `quiet_ms` 동안 조용하면 저장하고, 계속 고치는 중이면 처음 고친 때부터
 /// `max_interval_ms`마다 저장한다.
@@ -62,6 +64,10 @@ pub struct CoreConfig {
     /// 앱 식별자(`kr.bitgeul.editor`). 앱만 넣는다(기본 `None`). 데이터 폴더의 마지막 마디가 이 이름과 같으면
     /// 웹뷰가 먼저 파일을 둔 비어 있지 않은 폴더에도 모두 제거의 표식을 둔다(`wipe::ensure_marker`).
     pub own_dir_name: Option<String>,
+    /// 자동 업데이트(U2). 앱만 넣는다(`UpdateConfig::from_build`). 기본 `None`이면 업데이트 기능이 꺼져 있다(`off`).
+    pub update: Option<UpdateConfig>,
+    /// 업데이트 확인·받기 상태. 설정을 복제하면 같은 상태를 나눠 쓴다(모두 제거가 받는 중인 것을 멈춘다).
+    pub updater: Arc<Updater>,
 }
 
 impl CoreConfig {
@@ -83,6 +89,8 @@ impl CoreConfig {
             recorder: Arc::new(Recorder::no_mic()),
             stt: Arc::new(Stt::new()),
             own_dir_name: None,
+            update: None,
+            updater: Arc::new(Updater::default()),
         }
     }
 }
@@ -101,6 +109,7 @@ impl std::fmt::Debug for CoreConfig {
             .field("ai_provider_set", &self.ai.is_some())
             .field("recording", &self.recorder.is_recording())
             .field("stt", &self.stt)
+            .field("update_enabled", &self.update.is_some())
             .finish()
     }
 }
@@ -121,6 +130,7 @@ mod tests {
         assert!(c.secret.available());
         assert!(c.ai.is_none());
         assert!(!c.recorder.is_recording());
+        assert!(c.update.is_none(), "업데이트는 앱만 켠다");
     }
 
     #[test]

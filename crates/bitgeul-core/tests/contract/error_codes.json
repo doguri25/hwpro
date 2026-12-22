@@ -270,5 +270,29 @@
   {
     "code": "ZONE_UNSUPPORTED",
     "message": "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."
+  },
+  {
+    "code": "UPDATE_OFFLINE",
+    "message": "새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요."
+  },
+  {
+    "code": "UPDATE_REJECTED",
+    "message": "받은 새 버전이 올바르지 않아 지웠습니다. 지금 버전은 그대로입니다."
+  },
+  {
+    "code": "UPDATE_CANCELLED",
+    "message": "그만두었습니다. 지금 버전은 그대로입니다."
+  },
+  {
+    "code": "UPDATE_MOVE_APP",
+    "message": "빛글을 응용 프로그램 폴더로 옮긴 뒤 다시 해 주세요."
+  },
+  {
+    "code": "UPDATE_FAILED",
+    "message": "새 버전을 깔지 못했습니다. 지금 버전은 그대로입니다."
+  },
+  {
+    "code": "UPDATE_BUSY",
+    "message": "녹음 중에는 새 버전을 깔 수 없습니다. 녹음을 멈춘 뒤 다시 해 주세요."
   }
 ]

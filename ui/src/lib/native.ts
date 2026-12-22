@@ -3,7 +3,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { DocSummary } from './protocol';
+import type { DocSummary, UpdateStatus } from './protocol';
 
 /** Rust가 문서를 만들었을 때(끌어 놓기·실행 인자·두 번째 실행·macOS 열기) 오는 이벤트. */
 export const DOCS_ADDED = 'bitgeul://docs-added';
@@ -122,4 +122,19 @@ export interface PicturesDropped {
 export function onPicturesDropped(cb: (p: PicturesDropped) => void): () => void {
   if (!isTauri()) return () => {};
   return subscribe(() => listen<PicturesDropped>(PICTURES_DROPPED, (ev) => cb(ev.payload)));
+}
+
+/** 업데이트 상태가 바뀔 때마다 오는 이벤트. 페이로드: `UpdateStatus`. */
+export const UPDATE_EVENT = 'bitgeul://update';
+
+/** 업데이트 상태를 듣는다. 브라우저에서는 아무 일도 없다. 해제 함수를 돌려준다. */
+export function onUpdate(cb: (s: UpdateStatus) => void): () => void {
+  if (!isTauri()) return () => {};
+  return subscribe(() => listen<UpdateStatus>(UPDATE_EVENT, (ev) => cb(ev.payload)));
+}
+
+/** 끝내기 문지기를 거쳐 앱을 다시 켠다(저장할 곳이 필요한 문서가 있으면 Rust가 묻는다). 브라우저에서는 아무 일도 없다. */
+export async function restartApp(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('restart_app');
 }

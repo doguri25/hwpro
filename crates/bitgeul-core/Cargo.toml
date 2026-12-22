@@ -33,6 +33,9 @@ hound = "3.5"
 # 첫 바퀴 E2(G4): whisper.cpp 전사(whisper-rs 0.16 Unlicense, 속에 든 whisper.cpp는 MIT). 기능 `stt-whisper`로만 들어오고 앱만 켠다.
 # 빌드에 cmake·libclang이 필요하고, whisper.cpp 소스는 크레이트에 들어 있어 빌드 중 내려받지 않는다.
 whisper-rs = { version = "0.16", optional = true }
+# U2 자동 업데이트: 목록의 Ed25519 서명 확인(BSD-3-Clause)과 버전 견주기(MIT OR Apache-2.0). 둘 다 이미 잠금 파일에 있는 판.
+ed25519-dalek = { version = "3", default-features = false }
+semver = "1"
 
 # 맥에서는 whisper.cpp를 Metal(GPU)로 돌린다(같은 선택 의존에 기능만 더한다. 이 기계에서는 확인 못 함).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -392,4 +395,8 @@ required-features = ["testkit"]
 
 [[example]]
 name = "no_net_tour"
+required-features = ["testkit"]
+
+[[test]]
+name = "update"
 required-features = ["testkit"]

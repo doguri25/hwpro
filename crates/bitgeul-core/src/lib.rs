@@ -26,6 +26,7 @@ pub mod session;
 pub mod stt;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+pub mod update;
 pub mod wipe;
 
 use serde::{Deserialize, Serialize};

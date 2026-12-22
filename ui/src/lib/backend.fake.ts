@@ -3,6 +3,7 @@ import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, 
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { encodeWav } from './rec/wavPcm';
 import {
+  type UpdateStatus,
   BODY_MIN_HU,
   FIND_MAX_MATCHES,
   FIXED_FONTS,
@@ -3112,6 +3113,42 @@ export class FakeBackend implements AppBackend {
     const keysRemoved = this.secretAvailable;
     if (keysRemoved) this.secretSaved = false;
     return { removedBytes: 0, keysRemoved, leftover: 0 };
+  }
+
+  // ---- 자동 업데이트: 시험이 `update`(지금 상태)·`updateFound`(다음 확인의 결과)를 바꿔 상태를 만든다. ----
+  update: UpdateStatus = {
+    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null,
+  };
+  updateFound: Partial<UpdateStatus> = { phase: 'idle', error: null };
+  private updateInstallRejects: ErrorCode[] = [];
+
+  failNextUpdateInstall(code: ErrorCode): void {
+    this.updateInstallRejects.push(code);
+  }
+
+  async updateStatus(): Promise<UpdateStatus> {
+    this.record('update_status', null);
+    return { ...this.update };
+  }
+
+  async updateCheck(): Promise<UpdateStatus> {
+    this.record('update_check', null);
+    if (this.update.phase !== 'off') this.update = { ...this.update, checkedAt: this.clock(), ...this.updateFound };
+    return { ...this.update };
+  }
+
+  async updateAuto(on: boolean): Promise<UpdateStatus> {
+    this.record('update_auto', { on });
+    this.update = { ...this.update, auto: on };
+    return { ...this.update };
+  }
+
+  async updateInstall(): Promise<UpdateStatus> {
+    this.record('update_install', null);
+    const code = this.updateInstallRejects.shift();
+    if (code) throw new BackendError({ code, message: `가짜 실패(${code})` });
+    this.update = { ...this.update, phase: 'installed', error: null };
+    return { ...this.update };
   }
 
   // ---- 첫 바퀴 E2 음성 모델: 앱과 같이 받을 모델이 정해져 있고(약 550MB) 아직 없다. 시험은 `voiceModel`을 바꿔 다른 상태를 만든다. ----

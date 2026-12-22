@@ -513,3 +513,23 @@ fn marker_by_name_not_placed_through_symlink_to_other_name() {
     let _core = core_with_own_name(&link, "kr.bitgeul.editor");
     assert!(!target.join(MARKER_NAME).exists(), "링크가 가리키는 다른 이름의 폴더에는 표식을 두지 않는다");
 }
+
+// ---- 자동 업데이트(U2)가 만드는 것 ----
+
+#[test]
+fn update_files_are_in_the_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("app").join("data");
+    let cache = tmp.path().join("app").join("cache-elsewhere");
+    let mut cfg = CoreConfig::new(data.clone());
+    cfg.cache_dir = cache.clone();
+    let core = Core::with_config(cfg);
+    write(&cache.join("updates/bitgeul_0.2.0.deb"), &[0u8; 9]);
+    write(&data.join("settings.json"), b"{}");
+    write(&data.join("reopen.json"), b"{\"a\"}");
+    let p = dispatch(&core, "wipe_plan", json!({})).unwrap();
+    assert_eq!(item(&p, "cache"), (1, 9));
+    assert_eq!(item(&p, "settings"), (2, 7));
+    assert_eq!(dispatch(&core, "wipe_run", json!({})).unwrap()["leftover"], 0);
+    assert!(!cache.exists() && !data.exists());
+}

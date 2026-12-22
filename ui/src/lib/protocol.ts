@@ -34,6 +34,8 @@ export const ERROR_CODES = [
   'NAME_TAKEN',
   // 두 번째 바퀴 N5: 머리말·꼬리말·각주 안에서는 아직 되지 않는 일.
   'ZONE_UNSUPPORTED',
+  // 자동 업데이트: 닿지 못함, 서명·크기·SHA 다름, 암호 창을 닫음, 앱 자리 때문에 못 바꿈, 그 밖의 실패, 녹음 중.
+  'UPDATE_OFFLINE', 'UPDATE_REJECTED', 'UPDATE_CANCELLED', 'UPDATE_MOVE_APP', 'UPDATE_FAILED', 'UPDATE_BUSY',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -1153,4 +1155,22 @@ export function isHistoryRestored(v: unknown): v is HistoryRestored {
     isUint(v.before) &&
     isUint(v.targetAtMs)
   );
+}
+
+// ---- 자동 업데이트 (`update_status`·`update_check`·`update_auto`·`update_install`, 이벤트 `bitgeul://update`) ----
+/** `off`: 이 판은 업데이트를 받지 못한다(개발 빌드, 공개 열쇠 없음). */
+export type UpdatePhase = 'off' | 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'installed';
+export interface UpdateStatus {
+  phase: UpdatePhase;
+  current: string;
+  latest: string | null;
+  notes: string[];
+  received: number;
+  bytes: number;
+  /** 자동 업데이트 켬. */
+  auto: boolean;
+  /** 마지막으로 확인을 마친 때(ms). 이번에 켠 뒤로만. */
+  checkedAt: number | null;
+  /** 마지막 확인·받기·설치의 실패. */
+  error: ErrorCode | null;
 }

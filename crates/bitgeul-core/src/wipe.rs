@@ -39,6 +39,8 @@ const MARKER_TEXT: &[u8] = "빛글 앱 데이터 폴더 표식입니다. 빛글�
 const FLUSH_WAIT: Duration = Duration::from_secs(30);
 /// 음성 모델 받기를 그만두게 하고 끝나기를 기다리는 한도(E2).
 const MODEL_CANCEL_WAIT: Duration = Duration::from_secs(10);
+/// 새 버전 받기를 그만두게 하고 끝나기를 기다리는 한도(U2).
+const UPDATE_CANCEL_WAIT: Duration = Duration::from_secs(10);
 /// 세션을 닫고(마지막 저장) 작업 스레드가 끝나기를 기다리는 한도.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
@@ -77,9 +79,10 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// | `untitled` | 이름 없는 새 문서 `session/untitled.rs` |
 /// | `recordings` | 녹음 `rec/store.rs`(E1) `recordings/<recId>/{audio.wav, meta.json}`, 전사·요약(E2·E3)도 같은 폴더 |
 /// | `models` | 음성 모델 `stt/model.rs`(E2) `models/<file>`(해시가 맞은 것만) |
-/// | `cache` | `CoreConfig::cache_dir`의 기본 자리(`data_dir/cache`): (앞으로) 인쇄 임시 PDF B2 `cache/print/`, 모델 내려받기 단계 파일 E2 `cache/downloads/` |
+/// | `cache` | `CoreConfig::cache_dir`의 기본 자리(`data_dir/cache`): (앞으로) 인쇄 임시 PDF B2 `cache/print/`, 모델 내려받기 단계 파일 E2 `cache/downloads/`, 받은 새 버전 U2 `cache/updates/` |
 /// | `logs` | (앞으로) 오류 기록(기술문서 "앱 데이터가 놓이는 곳": 우분투는 데이터 폴더의 `logs`). 지금은 파일로 남기지 않는다 |
-/// | `settings.json` | (앞으로) 설정 파일. 지금은 없다 |
+/// | `reopen.json` | 새 버전으로 다시 켠 뒤 열 문서 경로 `update/reopen.rs`(U2). 시작할 때 한 번 읽고 지운다 |
+/// | `settings.json` | 설정 파일 `update/settings.rs`(U2, 자동 업데이트 켬·끔) |
 const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("history", WipeKind::History),
     ("untitled", WipeKind::Untitled),
@@ -87,12 +90,14 @@ const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("models", WipeKind::Models),
     ("cache", WipeKind::Cache),
     ("logs", WipeKind::Logs),
+    ("reopen.json", WipeKind::Settings),
     ("settings.json", WipeKind::Settings),
 ];
 
 /// `cache_dir`를 데이터 폴더 밖에 따로 둔 때 그 바로 아래에서 지우는 이름. 기본(`data_dir/cache`)이면 위 `cache` 한 줄이 맡는다.
-/// `print`: 인쇄 임시 PDF(B2), `downloads`: 내려받는 중인 파일(E2가 이 이름을 쓰거나 여기 한 줄 더한다).
-const CACHE_ENTRIES: &[(&str, WipeKind)] = &[("print", WipeKind::Cache), ("downloads", WipeKind::Cache)];
+/// `print`: 인쇄 임시 PDF(B2), `downloads`: 내려받는 중인 파일(E2가 이 이름을 쓰거나 여기 한 줄 더한다), `updates`: 받은 새 버전(U2).
+const CACHE_ENTRIES: &[(&str, WipeKind)] =
+    &[("print", WipeKind::Cache), ("downloads", WipeKind::Cache), ("updates", WipeKind::Cache)];
 
 /// 지울 것 한 종류.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -453,6 +458,10 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
 
     // 열린 문서를 저장한다. 다 끝내지 못했거나 저장할 곳이 필요하거나 문제가 난 문서가 있으면 멈춘다.
     if !docs.flush_all(FLUSH_WAIT) || !docs.at_risk().is_empty() || docs.untitled_unsaved_count() > 0 {
+        return Err(ErrorCode::WipeBlocked);
+    }
+    // 새 버전을 받는 중이면 그만두게 하고 받아 둔 것을 잊는다(U2). 까는 중이면 받은 파일을 쓰고 있으므로 멈춘다.
+    if !crate::update::stop_for_wipe(cfg, UPDATE_CANCEL_WAIT) {
         return Err(ErrorCode::WipeBlocked);
     }
     // 모든 세션을 닫는다(마지막 저장까지 기다린다). 그 뒤에는 데이터 폴더에 쓰는 이가 없다.

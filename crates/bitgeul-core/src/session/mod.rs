@@ -1832,3 +1832,21 @@ impl DocManager {
         self.ai.cancelled.fetch_max(n, Ordering::SeqCst);
     }
 }
+
+// ---- U2: 새 버전으로 다시 켠 뒤 열 문서 ----
+
+impl DocManager {
+    /// 열린 문서의 파일 자리(연 차례). 이름 없는 문서(다음 시작이 되살린다), 열지 못한 문서, 자리가 없는 문서는 뺀다.
+    pub(crate) fn open_files(&self) -> Vec<PathBuf> {
+        let inner = self.lock();
+        let open = inner.docs.iter().filter(|e| !matches!(e.shared.phase(), Phase::Failed(_)));
+        open.filter_map(|e| {
+            let g = e.save.lock();
+            if g.untitled.is_some() {
+                return None;
+            }
+            g.location.as_ref().map(|l| l.canonical.clone())
+        })
+        .collect()
+    }
+}

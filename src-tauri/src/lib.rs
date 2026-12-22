@@ -5,6 +5,7 @@ mod open;
 mod pdf_place;
 mod pictures;
 mod secret_os;
+mod update;
 
 use std::path::Path;
 #[cfg(target_os = "macos")]
@@ -28,6 +29,8 @@ fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
     // 우분투에서는 웹뷰가 같은 데이터 폴더를 먼저 쓴다. 폴더 이름이 앱 식별자와 같으면 비어 있지 않아도 모두 제거의 표식을 둔다.
     cfg.own_dir_name = Some(app.config().identifier.clone());
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(audio::CpalSource::opener()));
+    // 자동 업데이트. 새 버전을 깐 뒤에는 실행 파일 경로가 달라 보일 수 있으므로 켤 때 붙잡는다.
+    cfg.update = std::env::current_exe().ok().and_then(bitgeul_core::update::UpdateConfig::from_build);
     Ok(Core::with_config(cfg))
 }
 
@@ -45,10 +48,14 @@ async fn cmd(
         .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
 }
 
-/// 시작할 때 문서를 여는 차례: 실행 인자로 온 문서를 먼저, 그다음 이름 없는 폴더의 문서를 되살린다(한 번만).
+/// 시작할 때 문서를 여는 차례: 실행 인자로 온 문서를 먼저, 그다음 새 버전으로 다시 켜기 앞에 열려 있던 문서
+/// (`reopen.json`, 한 번 읽고 지운다), 그다음 이름 없는 폴더의 문서를 되살린다(한 번만).
 /// 두 번째 실행에서 넘어온 인자(single-instance)에는 쓰지 않는다 — 이미 되살린 뒤다.
 fn startup_docs(core: &Core, paths: &[std::path::PathBuf]) -> Vec<bitgeul_core::protocol::DocSummary> {
     let mut docs = open::open_paths_in_core(core, paths);
+    let again = open::open_paths_in_core(core, &bitgeul_core::update::reopen::take(&core.config().data_dir));
+    // 인자로 이미 연 문서는 두 번 알리지 않는다.
+    docs.extend(again.into_iter().filter(|d| !d.existing));
     docs.extend(core.docs.restore_untitled());
     docs
 }
@@ -87,7 +94,8 @@ pub fn run() {
             pictures::picture_dialog,
             pictures::pictures_from_drop,
             exit::exit_confirmed,
-            exit::exit_settled
+            exit::exit_settled,
+            exit::restart_app
         ])
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));
@@ -97,11 +105,12 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
             let core = app.state::<Arc<Core>>();
-            // 인자 문서 → 이름 없는 문서 차례(화면이 `doc_list`로 가져가는 순서가 된다).
+            // 인자 문서 → 다시 켜기 앞의 문서 → 이름 없는 문서 차례(화면이 `doc_list`로 가져가는 순서가 된다).
             let opened = startup_docs(&core, &open::paths_from_args(&args, &cwd));
             if !opened.is_empty() {
                 let _ = app.emit(open::DOCS_ADDED, &opened);
             }
+            update::start(app.handle(), &core);
             ime::enable_preedit(app.handle());
             Ok(())
         })
@@ -140,11 +149,14 @@ pub fn run() {
         }
         // 막지 못하는 끝내기(맥 Cmd+Q의 terminate: 등)는 여기로 바로 온다. 문지기를 거치지 않았으면 남은 저장만 한다.
         if let tauri::RunEvent::Exit = &event {
-            let skipped = app.try_state::<Arc<ExitGate>>().is_none_or(|g| g.phase() == Phase::Idle);
-            if let (true, Some(core)) = (skipped, app.try_state::<Arc<Core>>()) {
-                if !core.docs.flush_all(EXIT_FLUSH) {
+            let gate = app.try_state::<Arc<ExitGate>>();
+            let skipped = gate.as_ref().is_none_or(|g| g.phase() == Phase::Idle);
+            if let Some(core) = app.try_state::<Arc<Core>>() {
+                if skipped && !core.docs.flush_all(EXIT_FLUSH) {
                     eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
                 }
+                // 저장이 끝난 뒤: 다시 열 문서 남기기, 맥에서 새 버전으로 바꿔 넣기(update.rs).
+                update::on_exit(&core, gate.is_some_and(|g| g.restarting()));
             }
         }
         // macOS: Finder에서 문서를 더블클릭하거나 Dock에 놓았을 때.
@@ -189,6 +201,36 @@ mod tests {
         assert_eq!(core.docs.list().len(), 2);
         // 두 번째 실행에서 넘어온 인자는 `open_paths_in_core`만 쓰므로 되살리지 않는다(이미 열려 있어 겹치지도 않는다).
         assert_eq!(core.docs.restore_untitled().len(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 새 버전으로 다시 켠 시작: 인자 → 다시 열기 → 이름 없는 문서. 겹친 것과 없는 파일은 빼고, 다음 시작에는 되풀이하지 않는다.
+    #[test]
+    fn startup_reopens_documents_once_between_args_and_untitled() {
+        use bitgeul_core::update::reopen;
+        let base = std::env::temp_dir().join(format!("bitgeul-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data = base.join("data");
+        let files = write_fixture_dir(&base.join("fix")).unwrap();
+        let four = files.iter().find(|p| p.ends_with("four-pages.hwpx")).unwrap().clone();
+        let other = base.join("둘째.hwpx");
+        std::fs::copy(&four, &other).unwrap();
+        let first = Core::with_config(CoreConfig::new(data.clone()));
+        let s = first.docs.new_doc(DocFormat::Hwpx).unwrap();
+        first.docs.wait_settled(&s.doc_id, Duration::from_secs(30)).unwrap();
+        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+        first.docs.edit(&s.doc_id, vec![EditCmd::InsertText { at, text: "남음".into() }]).unwrap();
+        assert!(first.docs.flush_all(Duration::from_secs(30)));
+        drop(first);
+        reopen::save(&data, &[four.clone(), base.join("없음.hwpx"), other.clone()]).unwrap();
+        let core = Core::with_config(CoreConfig::new(data.clone()));
+        let docs = startup_docs(&core, &[four]);
+        let names: Vec<&str> = docs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["four-pages.hwpx", "둘째.hwpx", "새 문서 1"]);
+        assert!(!data.join(reopen::FILE_NAME).exists());
+        drop(core);
+        let next = Core::with_config(CoreConfig::new(data));
+        assert_eq!(startup_docs(&next, &[]).len(), 1, "이름 없는 문서만");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

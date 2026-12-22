@@ -41,6 +41,7 @@ import {
   type RecAudio,
   type Selection,
   type TextPos,
+  type UpdateStatus,
   type ZoneInfo,
 } from './protocol';
 
@@ -112,6 +113,13 @@ export interface AppBackend extends Backend {
   recList(docId: DocId): Promise<RecInfo[]>;
   /** 녹음의 `fromMs`부터 `ms`(1~30000)만큼의 소리(`rec_audio`, 두 번째 바퀴 H1). 쓰는 중이면 `REC_BUSY`, 없으면 `NOT_FOUND`. */
   recAudio(recId: string, fromMs: number, ms: number): Promise<RecAudio>;
+  // ---- 자동 업데이트 (파일 주소·경로는 오지 않는다) ----
+  updateStatus(): Promise<UpdateStatus>;
+  /** 사람이 누른 확인. 뒤에서 돌고 곧바로 답한다(새것이 있으면 받기까지). */
+  updateCheck(): Promise<UpdateStatus>;
+  updateAuto(on: boolean): Promise<UpdateStatus>;
+  /** 받은 파일을 다시 확인하고 깐다. 끝나면 `installed`. */
+  updateInstall(): Promise<UpdateStatus>;
 }
 
 /** `ai_cancel`이 그만둘 것. */
@@ -414,6 +422,11 @@ export function createBackend(): AppBackend {
     recLevel: () => call<{ level: number }>('rec_level', {}),
     recList: (docId: DocId) => call<RecInfo[]>('rec_list', { docId }),
     recAudio: (recId: string, fromMs: number, ms: number) => call<RecAudio>('rec_audio', { recId, fromMs, ms }),
+    // ---- 자동 업데이트 ----
+    updateStatus: () => call<UpdateStatus>('update_status', {}),
+    updateCheck: () => call<UpdateStatus>('update_check', {}),
+    updateAuto: (on: boolean) => call<UpdateStatus>('update_auto', { on }),
+    updateInstall: () => call<UpdateStatus>('update_install', {}),
     // ---- 첫 바퀴 B4 PDF·인쇄 ----
     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),
     pdfSaveDialog: async (docId: DocId, range?: string) => {

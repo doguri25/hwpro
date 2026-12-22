@@ -10,6 +10,7 @@
 //! | `rec_*`, `model_*` | `rec.rs` | E1·E2 |
 //! | `wipe_*`, `settings_*` | `settings.rs` | A3 |
 //! | 이름 그대로 `doc_check` | `check.rs` | K1 |
+//! | `update_*` | `update.rs` | U2 |
 //!
 //! `doc_print`(B2의 인쇄 명령)와 `doc_check`(K1의 표기 검사)는 `doc_*` 머리지만 `commands.rs`의 `doc_*` 갈래는 모두
 //! 이름 하나하나로 적혀 있고 `doc_` 머리 전체를 잡는 갈래가 없어서 여기까지 내려온다. 그래서 이 표에 **이름 그대로**
@@ -32,6 +33,7 @@ enum Family {
     Rec,
     Settings,
     Check,
+    Update,
 }
 
 /// 머리 표. 위에서부터 본다.
@@ -45,6 +47,7 @@ const ROUTES: &[(&str, Family)] = &[
     ("model_", Family::Rec),
     ("wipe_", Family::Settings),
     ("settings_", Family::Settings),
+    ("update_", Family::Update),
 ];
 
 /// 머리 밖에서 이름 그대로 받는 명령.
@@ -67,6 +70,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         Family::Rec => super::rec::dispatch(core, name, args),
         Family::Settings => super::settings::dispatch(core, name, args),
         Family::Check => super::check::dispatch(core, name, args),
+        Family::Update => super::update::dispatch(core, name, args),
     }
 }
 
@@ -82,7 +86,7 @@ mod tests {
         // 기능 과제가 명령을 더해도 이 목록은 고치지 않는다(실제 명령 이름을 넣지 않는다).
         for name in [
             "pdf_nope", "print_nope", "md_nope", "ai_nope", "secret_nope", "rec_nope",
-            "model_nope", "wipe_nope", "settings_nope", "zzz", "", "doc_nope",
+            "model_nope", "wipe_nope", "settings_nope", "update_nope", "zzz", "", "doc_nope",
         ] {
             let e = super::super::dispatch(&core, name, Value::Null).unwrap_err();
             assert_eq!(e.code, ErrorCode::UnknownCommand, "{name}");
@@ -123,6 +127,7 @@ mod tests {
         assert_eq!(route("rec_stop"), Some(Family::Rec));
         assert_eq!(route("wipe_plan"), Some(Family::Settings));
         assert_eq!(route("settings_x"), Some(Family::Settings));
+        assert_eq!(route("update_check"), Some(Family::Update));
         // 기존 이름 머리(doc_·page_·pic_·history_·app_·dev_)는 여기로 오지 않는다.
         for n in ["doc_open", "doc_printx", "page_svg", "pic_put", "history_list", "app_info", "dev_restart"] {
             assert_eq!(route(n), None, "{n}");
