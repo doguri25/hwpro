@@ -235,7 +235,7 @@ test('record_from_welcome_then_insert_transcript', async ({ page, request, theme
   await expect.poll(async () => squash(await paperText(page))).toBe('회의록');
 });
 
-/** 지난 녹음은 새 명령(`rec_open`·`rec_delete`, 문서 없는 `rec_list`)이라 여기서는 답을 지어 준다. 화면의 길(글쇠·초점·자리)만 본다. */
+/** 여러 녹음이 있는 목록의 화면 길(글쇠·초점·자리). 답은 지어 준다. 진짜 핵심부로는 아래 장면이 본다. */
 test('past_recordings_open_read_and_delete', async ({ page, request, theme }) => {
   const answer = (name: string, reply: (args: { recId?: string; docId?: string }) => unknown) =>
     page.route(`**/cmd/${name}`, async (route) => {
@@ -293,4 +293,39 @@ test('past_recordings_open_read_and_delete', async ({ page, request, theme }) =>
   await expect(list).toBeHidden();
   await expect(panel).toBeHidden();
   await expect(editBox(page)).toBeFocused();
+});
+
+// 지난 녹음을 지어낸 답 없이 끝까지: 진짜 녹음 → 목록에서 열기 → 지우기 → 핵심부에도 남지 않는다.
+test('past_recording_from_the_real_store', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', `recreal-${theme}`);
+  await openForEdit(page, theme, path);
+  await bar(page).fill('/녹음');
+  await bar(page).press('Enter');
+  const panel = recPanel(page);
+  await expect(panel.locator('.line').first()).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '녹음 멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+  await expect(panel.getByTestId('rec-finishing')).toHaveCount(0, { timeout: 30_000 });
+  const said = await panel.locator('.line .x').allTextContents();
+  await panel.getByRole('button', { name: /닫기/ }).click();
+
+  const [{ docId }] = await cmd<{ docId: string }[]>(request, 'doc_list');
+  const [mine] = await cmd<{ recId: string }[]>(request, 'rec_list', { docId });
+  await bar(page).fill('/녹음목록');
+  await bar(page).press('Enter');
+  const list = page.getByTestId('rec-list');
+  await expect(list.locator('button.item').first()).toBeFocused();
+  await expect(list.locator('button.item').first()).toContainText(said[0].slice(0, 10));
+  await page.keyboard.press('Enter');
+  await expect(list).toBeHidden();
+  await expect(panel.locator('.line .x')).toHaveText(said);
+
+  await panel.getByRole('button', { name: '지난 녹음' }).click();
+  await expect(list.locator('button.item').first()).toBeFocused();
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Enter');
+  // 같은 견본을 쓰는 다른 장면의 녹음은 남아 있을 수 있다(녹음은 받은 원본의 내용으로 문서에 이어진다).
+  for (const ask of [{}, { docId }]) {
+    await expect.poll(async () => (await cmd<{ recId: string }[]>(request, 'rec_list', ask)).map((r) => r.recId)).not.toContain(mine.recId);
+  }
 });
