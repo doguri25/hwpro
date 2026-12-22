@@ -377,6 +377,56 @@ fn flush_failure_blocks_wipe() {
     assert!(secret_saved(&*t.store));
 }
 
+/// 키를 지우는 순간(모두 제거가 한창 지우는 중)에 녹음을 시작해 보는 가짜 보안 저장소.
+struct StartsRecording {
+    recorder: Arc<bitgeul_core::rec::Recorder>,
+    data: PathBuf,
+    tried: std::sync::Mutex<Option<Result<String, ErrorCode>>>,
+}
+
+impl SecretStore for StartsRecording {
+    fn get(&self, _: SecretKey) -> Result<Option<Secret>, ErrorCode> {
+        Ok(None)
+    }
+    fn set(&self, _: SecretKey, _: &str) -> Result<(), ErrorCode> {
+        Ok(())
+    }
+    fn delete(&self, _: SecretKey) -> Result<(), ErrorCode> {
+        *self.tried.lock().unwrap() = Some(self.recorder.start(&self.data, "d1", None, 7, None));
+        Ok(())
+    }
+    fn available(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn rec_start_refused_while_wiping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("app").join("data");
+    let recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(16_000, 1)));
+    let store =
+        Arc::new(StartsRecording { recorder: recorder.clone(), data: data.clone(), tried: std::sync::Mutex::new(None) });
+    let mut cfg = CoreConfig::new(data.clone());
+    cfg.clock = Arc::new(ManualClock::new(1_000_000));
+    cfg.recorder = recorder.clone();
+    cfg.secret = store.clone();
+    let core = Core::with_config(cfg);
+    // 앞서 한 녹음이 하나 있다.
+    let rec_id = recorder.start(&data, "d1", None, 5, None).unwrap();
+    recorder.stop(&data).unwrap();
+    let done = dispatch(&core, "wipe_run", json!({})).map_err(|e| e.code).unwrap();
+    assert_eq!(*store.tried.lock().unwrap(), Some(Err(ErrorCode::RecBusy)), "지우는 동안에는 녹음을 시작하지 못한다");
+    assert_eq!(done["leftover"], 0);
+    assert!(!data.exists(), "지운 폴더에 녹음이 새로 생기지 않는다");
+    // 지운 녹음은 상태에도 남지 않는다.
+    assert_ne!(recorder.status(0).rec_id, Some(rec_id));
+    // 다 지우면 다시 시작할 수 있다.
+    let elsewhere = tmp.path().join("other");
+    recorder.start(&elsewhere, "d1", None, 9, None).unwrap();
+    recorder.stop(&elsewhere).unwrap();
+}
+
 #[test]
 fn wipe_blocked_while_recording() {
     let tmp = tempfile::tempdir().unwrap();

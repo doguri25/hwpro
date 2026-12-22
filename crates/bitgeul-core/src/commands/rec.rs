@@ -4,10 +4,13 @@
 //! 자기 이름이 아니면 `None`을 돌려준다 — 그러면 `UNKNOWN_COMMAND`가 된다.
 //!
 //! 녹음(E1, 규칙은 `crate::rec`):
-//! - `rec_start { docId }` → `{ recId }`. 없는 문서 `UNKNOWN_DOC`, 이미 녹음 중 `REC_BUSY`, 장치 없음·권한 거절 `NO_MIC`.
-//! - `rec_stop {}` → `RecInfo { recId, docId, ms, hasTranscript }`. 녹음 중이 아니면 `BAD_ARGS`.
+//! - `rec_start { docId }` → `{ recId }`. 없는 문서 `UNKNOWN_DOC`, 이미 녹음 중(여는 중·멈추는 중, 모두 제거가
+//!   지우는 중 포함) `REC_BUSY`, 장치 없음·권한 거절 `NO_MIC`.
+//! - `rec_stop {}` → `RecInfo { recId, docId, ms, hasTranscript }`. 녹음 중이 아니면(여는 중·이미 멈추는 중 포함) `BAD_ARGS`.
 //! - `rec_status { since? }` → `{ recording, recId, ms, lines: [{ startMs, endMs, text }] }`. `lines`는 `since`번째 줄부터
-//!   (앞서 받은 줄 수를 넘기면 새 줄만, 없으면 0). 전사기가 없으면 늘 빈 목록.
+//!   (앞서 받은 줄 수를 넘기면 새 줄만, 없으면 0). 전사기가 없으면 늘 빈 목록. 장치를 여는 중이거나 멈추는 중에도 바로 답한다.
+//!   멈추는 중에는 `recording: true`, 멈춘 뒤에는 `recording: false`이되 `recId`·`ms`·`lines`는 방금 녹음의 것을
+//!   다음 녹음이 시작될 때까지 준다. 한 번도 녹음하지 않았으면 `recId: null`과 빈 목록.
 //! - `rec_list { docId }` → `[RecInfo]`(그 문서 번호에 이어진 녹음, 오래된 것부터). 문서 번호가 없는 새 문서는 빈 목록.
 //!
 //! 전사(E2, 규칙은 `crate::rec`·`crate::stt`): `rec_start` 때 `CoreConfig::stt`의 공장이 전사기를 만들 수 있으면

@@ -2933,10 +2933,12 @@ export class FakeBackend implements AppBackend {
 
   async recStatus(since?: number): Promise<RecStatus> {
     this.record('rec_status', since === undefined ? {} : { since });
+    // 멈춘 뒤에는 방금 녹음의 것을 다음 녹음이 시작될 때까지 준다(핵심부와 같다).
+    const last = this.recNow ? null : this.recDone.at(-1);
     return {
       recording: this.recNow !== null,
-      recId: this.recNow?.recId ?? null,
-      ms: this.recMs(),
+      recId: this.recNow?.recId ?? last?.recId ?? null,
+      ms: last?.ms ?? this.recMs(),
       lines: this.recLinesList.slice(since ?? 0).map((l) => ({ ...l })),
     };
   }

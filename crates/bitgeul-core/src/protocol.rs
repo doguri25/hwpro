@@ -401,7 +401,7 @@ impl CmdError {
             ErrorCode::TooLarge => "파일이 너무 커서 열 수 없습니다(256MB 초과).",
             ErrorCode::EmptyFile => "빈 파일입니다. 내용이 없어 열 수 없습니다.",
             ErrorCode::UnsupportedFormat => {
-                "빛글이 아직 열 수 없는 형식입니다. 지금은 hwp와 hwpx 문서를 엽니다."
+                "빛글이 아직 열 수 없는 형식입니다. 지금은 hwp, hwpx, odt, 마크다운 문서를 엽니다."
             }
             ErrorCode::Encrypted => {
                 "암호가 걸린 문서입니다. 암호를 넣어 여는 기능은 다음 판에 들어갑니다."

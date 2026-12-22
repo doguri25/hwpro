@@ -562,6 +562,30 @@ fn saved_file_is_never_hwpx() {
 }
 
 #[test]
+fn markdown_save_as_refuses_other_extension() {
+    let e = env();
+    let orig = sample("20-short.md");
+    let path = e.put("메모.md", &orig);
+    let id = e.open(&path);
+    // 다른 형식 이름을 골라도 그 파일은 건드리지 않고 `.md`를 붙인다(hwp·hwpx·odt와 같은 방식). 이미 있는 파일은 바이트 그대로.
+    let hwpx = bitgeul_core::testkit::hwpx_fixture(1);
+    for name in ["보고서.hwpx", "보고서.hwp", "보고서.odt", "보고서.txt"] {
+        let other = e.put(name, &hwpx);
+        let s = e.m.save_as(&id, &other).unwrap();
+        assert_eq!(s.name, format!("{name}.md"));
+        assert_eq!(std::fs::read(&other).unwrap(), hwpx, "{name}은 그대로여야 한다");
+        assert_eq!(std::fs::read(e.dir.path().join(format!("{name}.md"))).unwrap(), orig);
+    }
+    // 이미 마크다운 확장자(`md`·`markdown`, 대소문자 무시)면 고른 이름 그대로.
+    // 줄기를 다르게 둔다: 맥의 파일 시스템은 대소문자만 다른 이름을 같은 파일로 본다.
+    for name in ["사본.md", "사본.markdown", "큰글자.MARKDOWN"] {
+        let s = e.m.save_as(&id, &e.dir.path().join(name)).unwrap();
+        assert_eq!(s.name, name);
+        assert_eq!(std::fs::read(e.dir.path().join(name)).unwrap(), orig, "{name}");
+    }
+}
+
+#[test]
 fn second_save_uses_new_map() {
     let e = env();
     let orig = sample("01-reply-draft.md");
