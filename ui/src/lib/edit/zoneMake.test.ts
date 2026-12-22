@@ -1,9 +1,9 @@
 // 없는 머리말·꼬리말을 치는 대로 만들고, 띠의 단추로 정리하기(N5 ⑥): 편집 세션의 규칙. 화면 쪽은 view/DocView.zone.test.ts.
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { BackendError } from '../backend';
 import { FAKE_FIELD, FakeBackend, type FakeMargin } from '../backend.fake';
 import type { EditCmd, MarginKind, TextPos } from '../protocol';
-import { drained, EditorSession } from './editor.svelte';
+import { drained, EditorSession, ZONE_SLOW_MS } from './editor.svelte';
 import type { Intent } from './intentQueue';
 import { draftCaret } from './zoneDraft';
 import { ZONE_TEXT } from './zoneText';
@@ -500,5 +500,54 @@ describe('띠의 단추', () => {
     fake.rejectNextEdit('EDIT_FAILED');
     expect(await editor.zoneTool('drop')).toBe(false);
     expect([rejected.map((e) => e.code), notes]).toEqual([['EDIT_FAILED'], []]);
+  });
+});
+
+describe('답이 늦을 때(큰 문서)', () => {
+  /** 다음 `doc_edit`의 답을 붙잡아 둔다. 돌려준 함수를 부르면 답이 온다. */
+  const holdNext = (fake: FakeBackend) => {
+    const real = fake.docEdit.bind(fake);
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    fake.docEdit = async (...a) => {
+      fake.docEdit = real;
+      await gate;
+      return real(...a);
+    };
+    return go;
+  };
+  afterEach(() => void vi.useRealTimers());
+
+  test('만드는 동안만 늦다고 알리고, 그동안 친 글도 차례로 들어간다', async () => {
+    const { fake, editor, text } = await setup();
+    await editor.enterZone(0, 'header');
+    const go = holdNext(fake);
+    vi.useFakeTimers();
+    for (const c of '가나다') editor.dispatch(type(c));
+    await vi.advanceTimersByTimeAsync(ZONE_SLOW_MS - 1);
+    expect(editor.zoneSlow).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(editor.zoneSlow).toBe(true);
+    vi.useRealTimers();
+    go();
+    await editor.idle();
+    expect(editor.zoneSlow).toBe(false);
+    expect(text()).toEqual(['가나다']);
+  });
+
+  test('쪽 번호와 지우기도 알리고, 답이 오면 알림이 사라진다', async () => {
+    const { fake, editor } = await setup({ header: { paras: ['머리'] } });
+    await editor.enterZone(0, 'header');
+    for (const id of ['page', 'drop'] as const) {
+      const go = holdNext(fake);
+      vi.useFakeTimers();
+      const done = editor.zoneTool(id);
+      await vi.advanceTimersByTimeAsync(ZONE_SLOW_MS);
+      expect(editor.zoneSlow, id).toBe(true);
+      vi.useRealTimers();
+      go();
+      await done;
+      expect(editor.zoneSlow, id).toBe(false);
+    }
   });
 });

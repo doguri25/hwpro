@@ -1210,7 +1210,7 @@
         showCaret={!editor.hasSelection && editFocused}
       />
       {#if !fan?.open}
-        <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} ontool={(id) => void zoneTool(id)} />
+        <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} slow={editor.zoneSlow} ontool={(id) => void zoneTool(id)} />
       {/if}
       {#if setups && marginsOn}
         <!-- 표의 금과 그림이 위에 온다: 겹치는 자리에서는 그것들이 먼저 잡힌다. -->

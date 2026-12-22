@@ -23,6 +23,8 @@ export const ZONE_TEXT = {
   locked: (w: MarginKind) => `원본 서식을 지키려고 이 ${MARGIN_NAMES[w]}은 고칠 수 없습니다`,
   later: (w: MarginKind) => `이 구역에는 ${MARGIN_NAMES[w]}이 여럿이라 아직 맨 앞의 것만 고칠 수 있습니다`,
   draft: '글을 치면 만들어집니다',
+  /** 저장해도 그대로인지 해 보는 중(`editor.zoneSlow`). */
+  slow: '원본 서식이 그대로인지 확인하는 중입니다. 큰 문서는 시간이 걸립니다.',
   // ---- 띠의 단추 ----
   tools: { oddEven: '홀짝 따로', firstHidden: '첫 쪽 감추기', page: '쪽 번호', pages: '전체 쪽수', drop: '지우기' } satisfies Record<ZoneToolId, string>,
   toolsName: (w: MarginKind) => `${MARGIN_NAMES[w]} 정리`,

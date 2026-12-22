@@ -18,6 +18,8 @@ import { inTableCell, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 export const COMPOSE_LIVE_MAX_MS = 40;
 /** 선택 글을 미리 받아 두는 한도(UTF-8 바이트). */
 const SELECTION_TEXT_MAX = 1 << 20;
+/** 머리말·꼬리말 만들기·정리의 답을 이만큼(ms) 기다려도 오지 않으면 확인하는 중이라고 말한다. */
+export const ZONE_SLOW_MS = 1000;
 
 const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 
@@ -149,6 +151,8 @@ export class EditorSession {
    * 자리를 보내지 않는다.
    */
   private draft = $state.raw<ZoneInfo | null>(null);
+  /** 만들기·정리의 답이 늦다: 핵심부가 저장해 보고 견주는 중이다(큰 문서). 띠가 그렇게 말한다. */
+  zoneSlow = $state(false);
   /** 이번에 들어와서 만든 것. 비운 채 나가면 치운다. */
   private made: Made | null = null;
   /** 만든 것이 사라졌다. `back`으로 돌아오면 다시 만든 것으로 친다. `pair`: 만들기와 첫 입력을 함께 되돌렸다. */
@@ -774,6 +778,17 @@ export class EditorSession {
     this.returned = this.caret;
   }
 
+  /** 만들기·정리·쪽 번호 넣기를 보내고, 답이 늦으면 띠에 알린다. 그동안 친 글은 줄에서 기다린다. */
+  private async arrange(cmds: EditCmd[]): Promise<EditResult> {
+    const timer = setTimeout(() => (this.zoneSlow = true), ZONE_SLOW_MS);
+    try {
+      return await this.backend.docEdit(this.docId, cmds);
+    } finally {
+      clearTimeout(timer);
+      this.zoneSlow = false;
+    }
+  }
+
   /**
    * 아직 없는 머리말(꼬리말)을 만들고 커서를 그 처음에 놓는다. 핵심부가 거절하면 까닭을 알리고 본문의 원래 자리로 나온다: 그 자리에
    * 치던 글은 모두 버린다(본문에 새지 않게). 만들었으면 true.
@@ -781,7 +796,7 @@ export class EditorSession {
   private async make(d: ZoneInfo): Promise<boolean> {
     let r: EditResult;
     try {
-      r = await this.backend.docEdit(this.docId, [{ kind: 'MakeZone', page: d.page, which: d.which }]);
+      r = await this.arrange([{ kind: 'MakeZone', page: d.page, which: d.which }]);
     } catch (e) {
       if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
       this.queue.dropInput();
@@ -902,7 +917,7 @@ export class EditorSession {
         : tool === 'oddEven' ? { kind: 'SplitOddEven', at: c.pos, on: !on.pressed }
         : { kind: 'HideOnFirst', section: z.section, which: z.which, on: !on.pressed };
       const page = this.zonePage ?? z.page;
-      const r = await this.backend.docEdit(this.docId, [cmd]);
+      const r = await this.arrange([cmd]);
       await this.arranged(cmd, r, z, page, c);
       return true;
     } catch (e) {
@@ -1260,7 +1275,7 @@ export class EditorSession {
   /** 편집 요청 하나를 보내고 결과(수정 번호·커서)를 반영한다. */
   private async send(cmds: EditCmd[]): Promise<EditResult> {
     const t0 = this.now();
-    const r = await this.backend.docEdit(this.docId, cmds);
+    const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds));
     this.lastRtt = this.now() - t0;
     this.clearSlot();
     if (this.made) this.made.edits++;

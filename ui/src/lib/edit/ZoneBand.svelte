@@ -11,6 +11,7 @@
     pages,
     zone,
     page,
+    slow = false,
     ontool,
   }: {
     /** 보이는 쪽들의 자리. */
@@ -20,10 +21,12 @@
     zone: ZoneInfo | null;
     /** 띠를 둘 쪽. */
     page: number | null;
+    /** 만들기·정리의 답을 오래 기다리는 중. */
+    slow?: boolean;
     ontool: (id: ZoneToolId) => void;
   } = $props();
 
-  const text = $derived(zone ? zoneBandText(zone) : '');
+  const text = $derived(!zone ? '' : slow ? ZONE_TEXT.slow : zoneBandText(zone));
   /** 보이는 쪽마다 본문(흐릴 곳)과 같은 여백(두를 곳). */
   const sheets = $derived.by(() => {
     if (!zone) return [];
