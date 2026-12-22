@@ -6,6 +6,7 @@
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
+  import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
@@ -1122,7 +1123,13 @@
 </script>
 
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
-<svelte:window bind:innerWidth {onkeydown} ondragover={(e) => e.preventDefault()} ondrop={(e) => e.preventDefault()} />
+<svelte:window
+  bind:innerWidth
+  {onkeydown}
+  ondragover={(e) => e.preventDefault()}
+  ondrop={(e) => e.preventDefault()}
+  oncontextmenu={(e) => { if (!keepsNativeMenu(e.target)) e.preventDefault(); }}
+/>
 
 <Stage
   {glyphs}

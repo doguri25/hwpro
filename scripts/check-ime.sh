@@ -174,6 +174,9 @@ s13() { xdotool type --delay 120 gksrmf; xdotool key space; sleep 1
           if [ "$clip" = "한글 " ]; then echo "[통과] S13-클립보드: '$clip'"; else echo "[실패] S13-클립보드: '$clip' (기대 '한글 ')"; FAILS=$((FAILS+1)); fi
         fi
         xdotool key Right ctrl+v; sleep 1; }
+# 조합 중에 종이의 빈 곳을 오른쪽으로 누르고 그대로 이어 친다(브라우저 메뉴가 뜨면 뒤 글쇠를 모두 삼킨다)
+s14() { xdotool type --delay 120 "gksrmf"; sleep 0.4; xdotool mousemove --window "$W" 700 420 click 3; sleep 1
+        xdotool type --delay 120 "dlqfur"; sleep 0.5; }
 
 run_scene S1 s1 "한글"
 run_scene S3 s3 "하"
@@ -184,6 +187,7 @@ run_scene S10 s10 "비"
 run_scene S11 s11 "안녕하세요"
 SCENE_WAIT=0.2 run_scene S12 s12 "안녕하세요"
 run_scene S13 s13 "한글 한글"
+run_scene S14 s14 "한글입력"
 
 if [ "$FAILS" -eq 0 ]; then echo "[통과] 입력기 점검($IM) 모두 통과"; exit 0; fi
 echo "[실패] 입력기 점검($IM) $FAILS건 실패 (로그: $WD)"; exit 1

@@ -65,6 +65,30 @@ describe('EditSurface', () => {
     expect(ta.closest('[aria-hidden="true"]')).toBeNull();
   });
 
+  test('right button on the paper keeps typing in the document and leaves the caret where it was', async () => {
+    const { ta, fake, id, editor, scroller } = await setup(['가나']);
+    const other = document.createElement('input');
+    document.body.append(other);
+    const at = { clientX: 300, clientY: 300, button: 2, bubbles: true, cancelable: true };
+    const before = editor.caret?.pos;
+    other.focus();
+    scroller.dispatchEvent(new PointerEvent('pointerdown', at));
+    const down = new MouseEvent('mousedown', at);
+    scroller.dispatchEvent(down);
+    // 기본 동작을 막아야 초점이 스크롤 상자로 옮겨 가며 조합이 끊기지 않는다.
+    expect(down.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(ta);
+    // 맥의 웹뷰는 메뉴를 띄우기 전에 누른 낱말을 골라 초점을 뺀다.
+    ta.blur();
+    scroller.dispatchEvent(new MouseEvent('contextmenu', at));
+    expect(document.activeElement).toBe(ta);
+    await editor.idle();
+    expect(editor.caret?.pos).toEqual(before);
+    typed(ta, '다');
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['다가나']);
+  });
+
   test('beforeinput insertText goes into the document', async () => {
     const { ta, fake, id, editor } = await setup(['']);
     const e = typed(ta, 'a');

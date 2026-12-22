@@ -343,7 +343,6 @@
   // ---- 종이 누르기·끌기 ----
   /** 스크롤바 위가 아닌가. */
   function onPaper(e: MouseEvent, el: HTMLElement): boolean {
-    if (e.button !== 0) return false;
     const r = el.getBoundingClientRect();
     const sbV = el.offsetWidth - el.clientWidth;
     const sbH = el.offsetHeight - el.clientHeight;
@@ -370,6 +369,8 @@
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
       if (!onPaper(e, el)) return;
+      // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다).
+      if (e.button !== 0) return void ta?.focus({ preventScroll: true });
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing) ta?.blur();
       ta?.focus({ preventScroll: true });
@@ -441,6 +442,11 @@
     const nofocus = (e: MouseEvent) => {
       if (onPaper(e, el)) e.preventDefault();
     };
+    // 맥의 웹뷰는 오른쪽을 누르면 이 사건을 보내기 전에 누른 낱말을 골라 초점을 뺀다. 빠졌을 때만 되돌려 놓는다(메뉴는 App이 막는다).
+    const menu = () => {
+      const now = document.activeElement;
+      if (!blocked && (now === null || now === document.body || now === el)) ta?.focus({ preventScroll: true });
+    };
     // 부채가 펼쳐진 동안의 끌어 놓기(그림 넣기)는 아래(쪽 보기)로 내려보내지 않는다.
     const nodrop = (e: DragEvent) => {
       if (!blocked) return;
@@ -453,6 +459,7 @@
     };
     el.addEventListener('pointerdown', down);
     el.addEventListener('mousedown', nofocus);
+    el.addEventListener('contextmenu', menu);
     el.addEventListener('focusin', refocus);
     el.addEventListener('drop', nodrop, true);
     window.addEventListener('pointermove', move);
@@ -464,6 +471,7 @@
     return () => {
       el.removeEventListener('pointerdown', down);
       el.removeEventListener('mousedown', nofocus);
+      el.removeEventListener('contextmenu', menu);
       el.removeEventListener('focusin', refocus);
       el.removeEventListener('drop', nodrop, true);
       window.removeEventListener('pointermove', move);

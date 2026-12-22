@@ -125,6 +125,35 @@ test.describe('new document', () => {
     expect(files[0].file.paragraphs).toEqual(['가나']);
   });
 
+  for (const fmt of FORMATS) {
+    test(`right button on the paper does not open the browser menu and typing goes on (${fmt})`, async ({ page, request, theme }) => {
+      await home(page, theme);
+      await page.getByRole('button', { name: '새 문서', exact: true }).click();
+      await expectNewTab(page, '새 문서 1');
+      if (fmt === 'hwp') {
+        await barCmd(page, '/새문서 hwp');
+        await expectNewTab(page, '새 문서 2');
+      }
+      await typeSaved(page, '가나');
+      // 브라우저 메뉴는 화면 밖 창이라 볼 수 없다. 사건의 기본 동작이 막혔는지로 본다.
+      await page.evaluate(() => {
+        const w = window as unknown as { menus: boolean[] };
+        w.menus = [];
+        window.addEventListener('contextmenu', (e) => setTimeout(() => w.menus.push(e.defaultPrevented)));
+      });
+      // 글자 위, 빈 종이, 종이 밖 바탕.
+      for (const at of [{ x: 118, y: 140 }, { x: 400, y: 500 }, { x: -20, y: 300 }]) {
+        const p = await pagePoint(page, at);
+        await page.mouse.click(p.x, p.y, { button: 'right' });
+        await expect(editBox(page)).toBeFocused();
+      }
+      await expect.poll(() => page.evaluate(() => (window as unknown as { menus: boolean[] }).menus)).toEqual([true, true, true]);
+      await typeSaved(page, '다라');
+      const files = await untitledFiles(request);
+      expect(files.map((f) => f.file.paragraphs)).toEqual([['가나다라']]);
+    });
+  }
+
   test('Ctrl+N and Alt+N each make one more new document', async ({ page, theme }) => {
     await home(page, theme);
     await page.getByRole('button', { name: '새 문서', exact: true }).click();
