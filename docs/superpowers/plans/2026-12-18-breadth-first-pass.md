@@ -246,7 +246,7 @@
 
 ## E. 녹음 메모·녹음 중 전사·녹음 AI 요약
 
-**첫 바퀴에 넣는 것:** `/녹음`(또는 단축키)로 시작·멈춤. 처음 한 번 녹음 안내 문구(PRD). 소리는 핵심부가 받아 16kHz 한 채널 WAV로 `recordings/<번호>/audio.wav`에 쓴다(5초마다 내려쓰기). 음성 모델이 있으면 5초 조각마다 전사해 옆 패널에 줄로 흐른다(확정·미확정 구분 없이). 모델이 없으면 "`/음성모델`로 음성 모델을 받으면 글자로 바꿉니다." `/음성모델`은 크기를 보이고 Enter로 받는다(해시 검증). 멈춘 뒤 `/요약` → 전사 글을 가려 Claude에 보내 결정·할 일·기한 카드 → "문서에 넣기"는 커서 자리에 문단으로 넣는다(편집 명령). 녹음 중에는 입력 막대가 `bars`·`waves` 토큰의 고리로 바뀌고 "녹음 중 00:12"가 늘 보인다.
+**첫 바퀴에 넣는 것:** `/녹음`(또는 단축키)로 시작·멈춤. 처음 한 번 녹음 안내 문구(PRD). 소리는 핵심부가 받아 16kHz 한 채널 WAV로 `recordings/<번호>/audio.wav`에 쓴다(5초마다 내려쓰기). 음성 모델이 있으면 5초 조각마다 전사해 옆 패널에 줄로 흐른다(확정·미확정 구분 없이). 모델이 없으면 "`/음성모델`로 음성 모델을 받으면 글자로 바꿉니다." `/음성모델`은 크기를 보이고 Enter로 받는다(해시 검증). 멈춘 뒤 `/요약` → 전사 글을 가려 Claude에 보내 결정·할 일·기한 카드 → "문서에 넣기"는 커서가 있는 문단을 가르지 않고 그 뒤에 문단으로 넣는다(편집 명령). 녹음 중에는 입력 막대가 `bars`·`waves` 토큰의 고리로 바뀌고 "녹음 중 00:12"가 늘 보인다.
 **두 번째 바퀴:** Ogg Opus 24kbps(2시간 30MB), Silero VAD·1초 다시 인식·확정 규칙, 녹음 뒤 정밀 전사, 문장 누르면 그 시각부터 듣기, 컴퓨터에 맞춘 모델 고르기(5초 시험), 이어 받기, 꺼졌을 때 녹음 되살리기, 요약 스트리밍과 근거 문장으로 가기, 낱말 목록, 화자 구분, 녹음 파일 가져오기, 외부 전사, 독 아이콘 표시, 메모 지우기 화면, 2시간 녹음 시험.
 
 ### E1. 소리 받기와 보관 (높음 · 큰 모델)
@@ -266,7 +266,7 @@
 
 ### E3. 요약과 녹음 화면 (보통 · 작은 모델)
 **Files:** 만들 것 `crates/bitgeul-core/src/ai/summary.rs`, `crates/bitgeul-core/tests/ai_summary.rs`, `ui/src/lib/rec/{RecordPanel.svelte, SummaryCard.svelte, recSession.svelte.ts, recSession.svelte.test.ts, recText.ts}`, `ui/e2e/record.spec.ts`. 고칠 것 `crates/bitgeul-core/src/commands/ai.rs`(`ai_summarize`), `ui/src/lib/features/{FeatureLayer.svelte, barCommands.ts}`(한 줄씩), `ui/src/lib/chrome/InputBar.svelte`(녹음 고리 모양 — 기존 상태에 `recording` 하나), `backend.ts`·`backend.fake.ts`(`recStart`, `recStop`, `recStatus`, `modelStatus`, `modelDownload`, `aiSummarize`), `crates/bitgeul-devserver/src/main.rs`(`SineSource`·`FakeTranscriber` 한 줄).
-**Interfaces:** `ai_summarize { recId }` → `SummaryResp { summary, decisions: [{ text, sources: ["s14"] }], todos: [{ text, owner?, due?, sources }] }` — 전사 문장에 `s<n>` 번호, D2의 가림 규칙, `effort: "medium"`, 시간 제한 5분, 없는 번호를 댄 항목은 `grounded: false`, `summary.json`에 저장. "문서에 넣기" → 화면이 커서 자리에 `InsertText`(줄마다 문단 나누기)로 한 묶음(되돌리기 한 번). 소리는 보내지 않는다.
+**Interfaces:** `ai_summarize { recId }` → `SummaryResp { summary, decisions: [{ text, sources: ["s14"] }], todos: [{ text, owner?, due?, sources }] }` — 전사 문장에 `s<n>` 번호, D2의 가림 규칙, `effort: "medium"`, 시간 제한 5분, 없는 번호를 댄 항목은 `grounded: false`, `summary.json`에 저장. "문서에 넣기" → 화면이 커서가 있는 문단 뒤에(맨 앞이면 앞, 빈 문단이면 그 문단에) `InsertText`(줄마다 문단 나누기)로 한 묶음(되돌리기 한 번). 소리는 보내지 않는다.
 **시험:** `summary_sources_checked`, `summary_masks_before_send`, `summary_saved_to_rec_folder`, 화면 `record_ring_shows_elapsed`, `first_record_shows_consent_once`. e2e 연기 1장면 `record_transcribe_summarize_insert`(개발 서버의 사인파·가짜 전사·가짜 AI).
 **새 의존:** 없음.
 
@@ -371,15 +371,17 @@
 - **맥은 애플 실리콘만:** 맥은 M1 이후(애플 실리콘)만 지원하고 인텔 맥은 지원하지 않는다. 릴리스·시험판 일감은 `aarch64-apple-darwin`만 빌드한다(위 A2 절의 "universal dmg"는 이 결정으로 바뀌었다). 최소 macOS는 13.
 - **음성 모델 받기의 넘겨 가기:** 모델 내려받기에 한해 `huggingface.co`에서 `.hf.co`로 끝나는 호스트로 넘겨 가기를 세 번까지 따른다. 다 받은 뒤 크기와 SHA-256이 맞아야 쓴다.
 
-## 첫 바퀴 진행 상황 (2026-12-18, 데모 v0.1.0-demo.1 시점)
+## 첫 바퀴 진행 상황 (2026-12-22, 첫 바퀴 끝)
 
-- **끝나서 main에 있는 것:** P0, A1~A3, B1~B4, C1~C4, D1~D3, E1, E2, E3 가운데 녹음 패널, F1~F3.
-- **남은 것:** A4(파일 연결, deb 점검 확장 — deb의 `Depends`에 `libasound2`가 빠져 있고, 우분투에서 자료 폴더 표식이 놓이지 않을 수 있는 문제도 여기서 본다), E3 가운데 녹음 요약(`ai_summarize`와 요약 카드), X1(README, 네트워크 순회 확인, deb 서명 스크립트).
-- **합치기 검토에서 나온 작은 것(두 번째 바퀴로):**
-  - 마크다운을 다른 이름으로 저장할 때 대상 확장자를 보지 않는다(`save_markdown`).
-  - `Recorder::start`가 잠금을 쥔 채 장치를 열고(맥의 첫 권한 창 동안 최대 60초), `Recorder::stop`이 잠금을 쥔 채 남은 전사를 20초까지 기다린다. 그동안 `rec_status`가 막힌다.
-  - 모두 제거의 "녹음 중인가" 확인과 `rec_start` 사이, `ai_context`와 `ai_cancel` 사이에 좁은 경합 틈이 있다.
+- **끝난 것:** 첫 바퀴의 모든 과제(P0, A1~A4, B1~B4, C1~C4, D1~D3, E1~E3, F1~F3, X1).
+- **데모 v0.1.0-demo.1(2026-12-18) 뒤에 더한 것:** 파일 연결과 설치 확인 넓히기(A4), 녹음 AI 요약(E3), 네트워크 순회 확인과 README(X1), 데모 1의 고침 묶음(녹음 잠금, 확장자를 붙인 이름으로 조용히 덮어쓰기, 말로 읽은 번호 가림).
+- **앞 검토의 작은 것 가운데 닫은 것:** 녹음을 여닫는 동안 `rec_status`가 막히던 것, 모두 제거와 녹음 시작 사이의 틈, `ai_context`와 `ai_cancel` 사이의 틈, `UNSUPPORTED_FORMAT`의 옛 글, `tests/stt.rs`의 낡은 주석. "마크다운을 다른 이름으로 저장할 때 대상 확장자를 보지 않는다"는 재현되지 않았고, 대신 조용한 덮어쓰기를 찾아 고쳤다.
+- **두 번째 바퀴로 남은 작은 것:**
   - 녹음 중에 탭을 닫아도 녹음은 이어진다(패널의 표시와 멈추기 단추는 남는다).
-  - `UNSUPPORTED_FORMAT`의 옛 글("지금은 hwp와 hwpx 문서를 엽니다"), `tests/stt.rs`의 낡은 주석("MODEL = None").
   - 한글 글꼴이 없는 컴퓨터에서는 PDF의 글자가 그림으로 들어간다(알림은 뜬다). 맥의 기본 글꼴에서 어떻게 되는지는 확인하지 못했다.
-- **CI:** GitHub의 애플 실리콘 빌드 기계 배정이 자주 밀려 `빌드와 시험`의 맥 일감이 취소되곤 한다(시험 실패가 아니다). 릴리스 일감은 `mac_runner`로 기계를 고를 수 있지만, 인텔 기계에서의 교차 빌드는 40분을 넘겼다.
+  - 큰 마크다운 열기가 문단 수에 비례해 느리다(1만 문단에 약 7초, 대부분 엔진 안).
+  - 다른 곳에 저장의 "이름이 비었는가" 확인과 마지막 이름 바꾸기 사이에 아주 짧은 틈이 있다(그 사이 생긴 같은 이름의 파일은 덮인다). "없을 때만 바꾸기"가 필요하다.
+  - 전사 글의 가림은 줄 사이에 갈린 번호, 중간에 다른 말이 낀 번호, 붙여 쓴 지역 번호를 놓친다(화면이 놓칠 수 있다고 알린다).
+  - 저장소에 허가서 파일이 없고, 묶음에 든 남의 꾸러미의 허가서 알림을 모으지 않았다.
+- **사람이 확인해야 하는 것:** 실제 맥·우분투에서의 설치와 실행, 맥의 "다음으로 열기", 진짜 마이크와 권한 창, 진짜 API 키로의 AI 요청, 진짜 프린터, 한글 입력기, 저장한 파일을 한컴 한글·LibreOffice에서 다시 열기.
+- **CI:** GitHub의 애플 실리콘 빌드 기계 배정이 자주 밀려 맥 일감이 취소되곤 한다(시험 실패가 아니다). 다시 돌리면 된다.
