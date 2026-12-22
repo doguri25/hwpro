@@ -268,7 +268,7 @@ fn put_paragraph(live: &mut Paragraph, saved: &Paragraph) {
 }
 
 /// `live` 상자에 `saved` 값을 넣는다. 안쪽 표 상자는 `live` 것을 옮겨 쓴다. `saved`에는 쓰지 않을 값이 남는다.
-fn put_table(live: &mut Table, saved: &mut Table) {
+pub(super) fn put_table(live: &mut Table, saved: &mut Table) {
     for (sc, lc) in saved.cells.iter_mut().zip(live.cells.iter_mut()) {
         for (sp, lp) in sc.paragraphs.iter_mut().zip(lc.paragraphs.iter_mut()) {
             for (n, o) in sp.controls.iter_mut().zip(lp.controls.iter_mut()) {

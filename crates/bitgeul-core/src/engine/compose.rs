@@ -11,15 +11,18 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit;
 use super::error::EngineError;
 use super::zone;
+use super::zone_edit::{self, ParasSave};
 use super::DocEngine;
 use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
+/// `saved`는 머리말·꼬리말일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Composition {
     pub at: TextPos,
     pub len: u32,
     pub text: String,
+    pub saved: Option<ParasSave>,
 }
 
 type CellPath = Vec<(usize, usize, usize)>;
@@ -32,8 +35,11 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
     move |e| EngineError::edit_failed(format!("{what}: {e}"))
 }
 
-/// `at`에 글을 넣는다(본문·칸). 편집 지도·되돌리기에는 손대지 않는다.
+/// `at`에 글을 넣는다(본문·칸·머리말). 편집 지도·되돌리기에는 손대지 않는다.
 fn put(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+    if zone_edit::is_in(core, at) {
+        return zone_edit::insert(core, at, text);
+    }
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
         core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기"))
@@ -44,8 +50,12 @@ fn put(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineEr
     }
 }
 
-/// `at`부터 `len`글자를 지운다(같은 문단 안). 글만 지운다: 같은 자리의 표·그림·구역 정의는 남는다.
-fn take(core: &mut DocumentCore, at: &TextPos, len: u32) -> Result<(), EngineError> {
+/// 임시 글을 지운다(같은 문단 안). 글만 지운다: 같은 자리의 표·그림·구역 정의는 남는다.
+fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
+    if let Some(saved) = &old.saved {
+        return saved.put(core);
+    }
+    let (at, len) = (&old.at, old.len);
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
         core.delete_text_native(s, p, o, len as usize).map(drop).map_err(rhwp_err("조합 지우기"))
@@ -111,15 +121,15 @@ impl DocEngine {
     ) -> Result<bool, (EngineError, bool)> {
         let old = self.composition.clone();
         if let Some(old) = &old {
-            take(&mut self.core, &old.at, old.len).map_err(|e| (e, true))?;
+            take(&mut self.core, old).map_err(|e| (e, true))?;
             self.composition = None;
         }
         let inserted = self.insert_new(cmd, at, text);
         match inserted {
-            Ok(()) => {
+            Ok(saved) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string() });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), saved });
                 }
                 Ok(true)
             }
@@ -140,23 +150,26 @@ impl DocEngine {
         }
     }
 
-    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, text: &str) -> Result<(), EngineError> {
+    /// 새 임시 글을 넣는다. 머리말·꼬리말이면 넣기 전의 문단 목록을 돌려준다.
+    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, text: &str) -> Result<Option<ParasSave>, EngineError> {
         if text.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         edit::validate(&self.core, cmd)?;
         #[cfg(feature = "testkit")]
         if self.fail_after.take().is_some() {
             return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
         }
-        put(&mut self.core, at, text)
+        let saved = zone_edit::is_in(&self.core, at).then(|| ParasSave::of(&self.core, at)).transpose()?;
+        put(&mut self.core, at, text)?;
+        Ok(saved)
     }
 
     /// 임시 글이 있으면 지운다(배치 하나, `after_change`). 지웠으면 true.
     pub fn clear_composition(&mut self) -> Result<bool, EngineError> {
         let Some(old) = self.composition.clone() else { return Ok(false) };
         self.begin_batch()?;
-        let result = take(&mut self.core, &old.at, old.len);
+        let result = take(&mut self.core, &old);
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);
         }

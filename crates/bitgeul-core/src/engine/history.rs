@@ -275,16 +275,19 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
-        let n = group.items.len();
+        // 여기부터 뒤가 되돌린 명령이다. 앞 사본이 덮어쓸 것(`edit::overwritten`)은 건너뛰고 그 사본과 함께 되돌린다.
+        let mut undone = group.items.len();
         for (k, a) in group.items.iter().rev().enumerate() {
+            let i = group.items.len() - 1 - k;
             let step = match self.injected_failure(k) {
                 Some(e) => Err(e),
+                None if i > 0 && edit::overwritten(&a.undo, &group.items[i - 1].undo) => continue,
                 None => edit::exec_undo(core, journal, &a.undo).map(drop),
             };
             if let Err(e) = step {
-                // 되돌린 명령(뒤에서부터 k개)을 다시 실행해 묶음 뒤 상태로 맞춘다.
+                // 되돌린 명령을 다시 실행해 묶음 뒤 상태로 맞춘다.
                 let mut ok = true;
-                for done in &group.items[n - k..] {
+                for done in &group.items[undone..] {
                     match exec_cmd(core, journal, pics, &done.forward) {
                         Ok(again) => edit::discard_undo(core, &again.undo),
                         Err(re) => {
@@ -301,6 +304,7 @@ impl UndoStack {
                 self.clear_all(core);
                 return Err(as_edit_failed(e));
             }
+            undone = i;
         }
         journal.restore(&group.before);
         let caret = group.caret_before.clone();

@@ -40,6 +40,8 @@ pub struct InnerUnit {
     pub r0: Box<[u8]>,
     /// 최상위 문단(단위 뿌리)의 지도.
     pub root: ParaLock,
+    /// 글을 고칠 수 있는 머리말·꼬리말의 모형 컨트롤 순번(`open_heads`). 병합이 하위 나무째 받는 것들이다.
+    pub heads: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,6 +92,8 @@ pub struct ParaShape {
 pub enum CtrlShape {
     /// 표. `cells[칸][칸 문단]`.
     Table { cells: Vec<Vec<ParaShape>> },
+    /// 머리말(참)이나 꼬리말(거짓).
+    HeadFoot { header: bool },
     Other,
 }
 
@@ -116,6 +120,8 @@ fn para_shape(p: &Paragraph) -> ParaShape {
                 Control::Table(t) => CtrlShape::Table {
                     cells: t.cells.iter().map(|cell| cell.paragraphs.iter().map(para_shape).collect()).collect(),
                 },
+                Control::Header(_) => CtrlShape::HeadFoot { header: true },
+                Control::Footer(_) => CtrlShape::HeadFoot { header: false },
                 _ => CtrlShape::Other,
             })
             .collect(),
@@ -168,12 +174,15 @@ impl ParaLock {
 }
 
 impl UnitLock {
-    /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길).
+    /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길). 머리말·꼬리말의 글은 컨트롤만 보고 안쪽 문단은 보지 않는다.
     pub(crate) fn locked_at(&self, cell: &[CellStep], need: Need) -> bool {
         match self {
             UnitLock::Open => false,
             UnitLock::Locked => true,
-            UnitLock::Inner(u) => !u.root.descend(cell).is_some_and(|p| p.opens(need)),
+            UnitLock::Inner(u) => match cell {
+                [step] if need == Need::Text && u.heads.contains(&step.control) => false,
+                _ => !u.root.descend(cell).is_some_and(|p| p.opens(need)),
+            },
         }
     }
 
@@ -244,4 +253,33 @@ pub(crate) fn root_lock(
     root.whole = false;
     root.text = root.text && opt.top_text;
     has_open_text(&root).then_some(root)
+}
+
+/// 뿌리 문단의 머리말·꼬리말 가운데 글을 고칠 수 있는 것(모형 컨트롤 순번). `root_lock`을 지난(모양이 같은) 두 뿌리만 온다.
+/// `kinds`는 컨트롤 마디에 든 머리말(참)·꼬리말(거짓)을 차례대로, `same`은 O와 R0' 마디가 병합이 하위 나무째 받을 만큼 같은가를
+/// 답한다. 나무와 모형은 나온 차례로 짝짓고, 차례나 수가 맞지 않으면 하나도 열지 않는다.
+pub(crate) fn open_heads(
+    o: &Node,
+    b: &Node,
+    model: &ParaShape,
+    kinds: impl Fn(&Node) -> Vec<bool>,
+    same: impl Fn(&Node, &Node) -> bool,
+) -> Vec<u32> {
+    let tree: Vec<(bool, bool)> = o
+        .children()
+        .zip(b.children())
+        .flat_map(|(x, y)| {
+            let found = kinds(y);
+            let open = !found.is_empty() && same(x, y);
+            found.into_iter().map(move |header| (header, open))
+        })
+        .collect();
+    let shapes: Vec<(u32, bool)> = (0u32..)
+        .zip(&model.controls)
+        .filter_map(|(k, c)| if let CtrlShape::HeadFoot { header } = c { Some((k, *header)) } else { None })
+        .collect();
+    if !tree.iter().map(|t| t.0).eq(shapes.iter().map(|s| s.1)) {
+        return Vec::new();
+    }
+    tree.iter().zip(&shapes).filter(|(t, _)| t.1).map(|(_, s)| s.0).collect()
 }

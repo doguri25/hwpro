@@ -6,6 +6,7 @@
 //! - `zone_ratios`: 머리말·꼬리말이 있는 문서, 한 구역에 같은 것이 둘 이상인 문서, 안쪽만 열린 첫 문단에서 머리말이 원본과 같은
 //!   비율, 첫 문단이 아닌 곳에 놓인 머리말을 rhwp가 어느 쪽부터 그리는지, 쪽 수가 많은 문서의 순번.
 //! - `paras_undo`: 컨트롤의 문단 목록만 떠 두었다가 바꿔 끼우는 되돌리기 뒤의 바이트와 화면.
+//! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `make_elsewhere`: 구역 첫 쪽의 첫 문단이 아닌 문단에 새 머리말을 놓으면 첫 쪽부터 보이는지, 저장하고 다시 열어도 같은지.
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
@@ -22,8 +23,8 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{self, cfb_streams, compressed, parse_recs, plain, section_names, units};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
-use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions, UnitLock};
-use bitgeul_core::protocol::{EditCmd, TextPos};
+use bitgeul_core::preserve::{merge, note_walk, verify, verify_units, PreserveOptions, UnitLock};
+use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::model::control::{Control, PageHide};
 use rhwp::model::document::Section;
@@ -846,6 +847,150 @@ fn paras_undo() {
         if !docs.is_empty() {
             eprintln!("  머리말·꼬리말을 고쳐 본 문서 {}", docs.len());
             print_undo(&docs);
+        }
+    }
+}
+
+// ---- 제품의 명령으로 고치고 저장하기(N5 ②) ----
+
+/// 쪽마다의 글자와 자리. 많아야 앞 40쪽이다.
+type Drawn = Vec<Vec<(String, f64, f64)>>;
+
+/// 모든 구역을 다시 조판한 뒤의 쪽 수와 글자들. 연 직후의 화면은 다시 조판만 해도 달라지는 문서가 있어 견주지 않는다.
+fn drawn(e: &mut DocEngine) -> (u32, Drawn) {
+    let core = e.core_mut_for_test();
+    for s in 0..core.document().sections.len() {
+        core.refresh_section_native(s).expect("다시 조판");
+    }
+    let num = |t: &str, k: &str| t.split_once(k).and_then(|(_, v)| v.split('"').next()?.parse().ok()).unwrap_or(0.0);
+    let page = |p| {
+        let svg = core.render_page_svg_native(p).unwrap_or_default();
+        let text = |t: &str| Some((t.split_once('>')?.1.split('<').next()?.to_string(), num(t, "x=\""), num(t, "y=\"")));
+        svg.split("<text ").skip(1).filter_map(text).collect()
+    };
+    let n = core.page_count();
+    (n, (0..n.min(40)).map(page).collect())
+}
+
+/// 두 화면이 처음 다른 곳. 자리는 0.5px까지 같다고 본다.
+fn unlike(a: &(u32, Drawn), b: &(u32, Drawn)) -> Option<&'static str> {
+    if a.0 != b.0 {
+        return Some("쪽 수");
+    }
+    let near = |x: f64, y: f64| (x - y).abs() <= 0.5;
+    a.1.iter().zip(&b.1).find_map(|(x, y)| {
+        if x.len() != y.len() || x.iter().zip(y).any(|(m, n)| m.0 != n.0) {
+            Some("글")
+        } else if x.iter().zip(y).any(|(m, n)| !near(m.1, n.1) || !near(m.2, n.2)) {
+            Some("자리")
+        } else {
+            None
+        }
+    })
+}
+
+#[derive(Default)]
+struct Edited {
+    /// 머리말·꼬리말의 수, 글자를 넣은 것, 거절한 것의 까닭.
+    spots: usize,
+    done: usize,
+    refused: Vec<String>,
+    /// 넣기와 되돌리기 하나에 걸린 시간(ms).
+    times: Vec<(f64, f64)>,
+    /// 고친 문서의 저장이 막힌 단계(손대지 않은 같은 문서와의 견줌까지).
+    blocked: Option<String>,
+    /// 저장본의 화면이 고친 화면과 다름: 다른 곳, rhwp가 내보낸 것(R1)을 다시 연 화면도 같은 곳이 다른가.
+    differs: Option<(&'static str, bool)>,
+    /// 저장본의 머리말·꼬리말·각주 글이 고친 문서와 다름.
+    text_differs: bool,
+    /// 모두 되돌린 저장본이 받은 파일과 같음.
+    restored: Option<bool>,
+}
+
+fn edit_doc(o: Vec<u8>, _hwpx: bool) -> Option<Edited> {
+    let mut e = open(&o)?;
+    let _ = e.ensure_base_for_test();
+    let mut spots: Vec<TextPos> = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            for (c, ctrl) in para.controls.iter().enumerate() {
+                if let Some((_, _, [first, ..])) = head_foot(ctrl) {
+                    let offset = first.text.chars().count().min(1) as u32;
+                    let cell = vec![CellStep { control: c as u32, cell: 0, para: 0 }];
+                    spots.push(TextPos { section: s as u32, para: p as u32, offset, cell });
+                }
+            }
+        }
+    }
+    if spots.is_empty() {
+        return None;
+    }
+    let mut out = Edited { spots: spots.len(), ..Edited::default() };
+    for at in spots {
+        let t = Instant::now();
+        // 1초 안에 이어 넣은 글은 되돌리기 하나로 묶이므로 때를 벌린다.
+        match e.apply(&[EditCmd::InsertText { at, text: "가".into() }], out.done as u64 * 10_000) {
+            Ok(_) => {
+                out.done += 1;
+                let put = ms(t);
+                let t = Instant::now();
+                e.undo(0).ok()??;
+                out.times.push((put, ms(t)));
+                e.redo(0).ok()??;
+            }
+            Err(x) => out.refused.push(format!("{:?}", x.code)),
+        }
+    }
+    if out.done == 0 {
+        return Some(out);
+    }
+    let saved = match save(&mut e) {
+        Ok(x) => x,
+        Err(at) => {
+            out.blocked = Some(format!("{at}({})", untouched(&o)?));
+            return Some(out);
+        }
+    };
+    let r1 = e.export_for_save().ok()?.r1.to_vec();
+    for _ in 0..out.done {
+        e.undo(0).ok()??;
+    }
+    out.restored = Some(save(&mut e).is_ok_and(|x| x == o));
+    for _ in 0..out.done {
+        e.redo(0).ok()??;
+    }
+    let mut again = DocEngine::open(&saved).ok()?;
+    out.text_differs = note_walk(again.core_for_test()) != note_walk(e.core_for_test());
+    let now = drawn(&mut e);
+    out.differs = unlike(&now, &drawn(&mut again)).map(|d| {
+        let same = DocEngine::open(&r1).is_ok_and(|mut r| unlike(&now, &drawn(&mut r)) == Some(d));
+        (d, same)
+    });
+    Some(out)
+}
+
+#[test]
+#[ignore = "머리말 고치기 표본: release로 --ignored"]
+fn zone_edits() {
+    for (ext, hwpx) in EXTS {
+        let docs: Vec<(usize, Edited)> = each(ext, hwpx, edit_doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+        let n = |f: fn(&Edited) -> bool| docs.iter().filter(|(_, d)| f(d)).count();
+        let sum = |f: fn(&Edited) -> usize| docs.iter().map(|(_, d)| f(d)).sum::<usize>();
+        let edited = n(|d| d.done > 0);
+        eprintln!("  머리말·꼬리말이 있는 문서 {}, 글자를 넣은 문서 {}", docs.len(), pct(edited, docs.len()));
+        eprintln!("  머리말·꼬리말 {}, 넣은 것 {}", sum(|d| d.spots), pct(sum(|d| d.done), sum(|d| d.spots)));
+        let mut why: BTreeMap<&str, usize> = BTreeMap::new();
+        docs.iter().flat_map(|(_, d)| &d.refused).for_each(|w| *why.entry(w).or_default() += 1);
+        eprintln!("  고치기 전에 거절한 것 {why:?}");
+        let passed = n(|d| d.restored.is_some());
+        eprintln!("  저장됨 {}, 저장본의 글이 다름 {}", pct(passed, edited), n(|d| d.text_differs));
+        eprintln!("  통과했는데 화면과 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}", n(|d| d.differs.is_some()), pct(n(|d| d.restored == Some(true)), passed));
+        let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
+        eprintln!("  넣기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
+        for (i, d) in &docs {
+            if d.blocked.is_some() || d.differs.is_some() || d.text_differs || d.restored == Some(false) {
+                eprintln!("    #{i}: 막힘 {:?}, 화면 {:?}, 글 다름 {}, 되돌림 {:?}", d.blocked, d.differs, d.text_differs, d.restored);
+            }
         }
     }
 }

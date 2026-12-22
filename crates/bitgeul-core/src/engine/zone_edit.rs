@@ -1,0 +1,254 @@
+//! 머리말·꼬리말의 글 고치기(두 번째 바퀴 N5 ②, docs/dev/M5-글자리-넓히기.md).
+//!
+//! - 고침과 줄 배치는 rhwp의 머리말 함수가 한다. 그 함수는 컨트롤을 (머리말인가, 적용 쪽)으로만 부르고 구역에서 맞는 **첫** 것을
+//!   고친다. 그래서 같은 이름의 뒤엣것은 `is_first`로 걸러 `zone::check`가 거절한다. 여러 문단 지우기와 바꾸기는 맞는 함수가
+//!   없어 모형의 문단을 같은 rhwp 문단 연산으로 고친 뒤 빈 글을 넣어(글은 그대로) 줄만 다시 재게 한다.
+//! - 뜻은 본문과 같다. 다른 것은 둘이다. 범위 안(두 끝에 붙은 것은 빼고)에 표·그림 같은 개체가 있으면 지우지 않고
+//!   `ZONE_UNSUPPORTED`로 거절한다(머리말의 표·그림 명령을 아직 열지 않았다). 쪽 번호 필드는 글자 하나처럼 지우되 바꾸지는 않는다.
+//! - 되돌리기는 고치기 전 문단 목록의 사본이다(`ParasSave`). 옛 값을 다시 계산하지 않으므로 줄 배치까지 그대로 돌아온다.
+//! - 편집 지도에는 구역을 손댄 것만 적는다. 저장은 컨트롤을 하위 나무째 받으므로 안쪽 문단의 지도가 필요 없다.
+
+use rhwp::model::control::Control;
+use rhwp::model::header_footer::HeaderFooterApply;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::{DocumentCore, HwpError};
+
+use super::edit::{self, Applied, EndKeep, Undo};
+use super::error::EngineError;
+use super::journal::EditJournal;
+use super::{format, zone};
+use crate::protocol::{CellStep, EditCmd, TextPos};
+
+/// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
+fn name_of(c: &Control) -> Option<(bool, u8)> {
+    let (header, apply) = match c {
+        Control::Header(h) => (true, h.apply_to),
+        Control::Footer(f) => (false, f.apply_to),
+        _ => return None,
+    };
+    let apply = match apply {
+        HeaderFooterApply::Both => 0,
+        HeaderFooterApply::Even => 1,
+        HeaderFooterApply::Odd => 2,
+    };
+    Some((header, apply))
+}
+
+/// 자리가 가리키는 머리말·꼬리말의 이름. 그 밖의 자리면 `None`.
+fn name_at(core: &DocumentCore, pos: &TextPos) -> Option<(bool, u8)> {
+    let [step] = pos.cell.as_slice() else { return None };
+    let para = core.document().sections.get(pos.section as usize)?.paragraphs.get(pos.para as usize)?;
+    name_of(para.controls.get(step.control as usize)?)
+}
+
+/// 머리말·꼬리말의 글 자리인가(그 글 명령은 이 파일이 맡는다).
+pub(crate) fn is_in(core: &DocumentCore, pos: &TextPos) -> bool {
+    name_at(core, pos).is_some()
+}
+
+/// 구역에서 이 이름의 첫 머리말·꼬리말인가. rhwp `find_header_footer_control`과 같은 차례(문단, 그 안의 컨트롤)로 본다.
+pub(crate) fn is_first(core: &DocumentCore, pos: &TextPos) -> bool {
+    let Some(name) = name_at(core, pos) else { return false };
+    let paras = &core.document().sections[pos.section as usize].paragraphs;
+    let found = paras.iter().enumerate().find_map(|(p, x)| {
+        x.controls.iter().position(|c| name_of(c) == Some(name)).map(|c| (p, c))
+    });
+    found == Some((pos.para as usize, pos.cell[0].control as usize))
+}
+
+/// 안쪽 문단 번호.
+fn leaf(p: &TextPos) -> usize {
+    p.cell.last().map_or(0, |s| s.para as usize)
+}
+
+/// 같은 머리말의 문단 `para`, 글자 `offset`.
+fn spot(p: &TextPos, para: usize, offset: usize) -> TextPos {
+    let cell = p.cell.iter().map(|s| CellStep { para: para as u32, ..*s }).collect();
+    TextPos { offset: offset as u32, cell, ..*p }
+}
+
+fn chars(p: &Paragraph) -> usize {
+    p.text.chars().count()
+}
+
+fn paras_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Vec<Paragraph>, EngineError> {
+    let bad = EngineError::bad_position;
+    let step = pos.cell.first().ok_or_else(bad)?;
+    let section = core.document_mut().sections.get_mut(pos.section as usize).ok_or_else(bad)?;
+    let para = section.paragraphs.get_mut(pos.para as usize).ok_or_else(bad)?;
+    match para.controls.get_mut(step.control as usize) {
+        Some(Control::Header(h)) => Ok(&mut h.paragraphs),
+        Some(Control::Footer(f)) => Ok(&mut f.paragraphs),
+        _ => Err(bad()),
+    }
+}
+
+/// 고치기 전 머리말·꼬리말 하나의 문단 목록(글, 글자 모양 구간, 줄 배치, 안의 개체까지).
+#[derive(Clone)]
+pub(crate) struct ParasSave {
+    /// 그 컨트롤의 처음 자리.
+    at: TextPos,
+    paras: Vec<Paragraph>,
+}
+
+impl std::fmt::Debug for ParasSave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParasSave").field("at", &self.at).field("paras", &self.paras.len()).finish()
+    }
+}
+
+impl PartialEq for ParasSave {
+    fn eq(&self, o: &Self) -> bool {
+        // rhwp `Paragraph`는 `PartialEq`가 없다. 시험 보기에만 쓰이므로 `Debug` 글로 견준다(`format::LayoutSave`와 같다).
+        self.at == o.at && format!("{:?}", self.paras) == format!("{:?}", o.paras)
+    }
+}
+
+impl Eq for ParasSave {}
+
+impl ParasSave {
+    pub(crate) fn of(core: &DocumentCore, pos: &TextPos) -> Result<ParasSave, EngineError> {
+        Ok(ParasSave { at: spot(pos, 0, 0), paras: zone::paragraphs(core, pos)?.to_vec() })
+    }
+
+    pub(crate) fn at(&self) -> &TextPos {
+        &self.at
+    }
+
+    /// 문단 목록을 되살리고 그 구역을 줄을 다시 재지 않고 다시 조판하게 한다(배치 안이면 쪽 나누기는 배치 끝에서).
+    pub(crate) fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        let live = paras_mut(core, &self.at)?;
+        let mut fresh = self.paras.clone();
+        // 표는 rhwp가 상자 주소로 기억하는 것이 있어 지금 상자에 값만 넣는다. 글 명령은 표를 지우거나 차례를 바꾸지 않는다.
+        let tables = |ps: Vec<Paragraph>| {
+            ps.into_iter().flat_map(|p| p.controls).filter_map(|c| if let Control::Table(t) = c { Some(t) } else { None })
+        };
+        let mut old = tables(std::mem::take(live));
+        for c in fresh.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::Table(saved) = c {
+                if let Some(mut kept) = old.next() {
+                    format::put_table(&mut kept, saved);
+                    *saved = kept;
+                }
+            }
+        }
+        *live = fresh;
+        let s = self.at.section as usize;
+        core.document_mut().sections[s].raw_stream = None;
+        core.refresh_section_native(s).map_err(failed("되돌리기: 머리말·꼬리말"))
+    }
+}
+
+fn failed(what: &'static str) -> impl Fn(HwpError) -> EngineError {
+    move |e| EngineError::edit_failed(format!("{what}: {e}"))
+}
+
+/// 지금 문서에 맞는지 본다. `zone::check`와 `edit::precheck`를 지난 글 명령만 온다.
+pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    let at = edit::positions(cmd);
+    let paras = zone::paragraphs(core, &at[0])?;
+    for p in &at {
+        let para = paras.get(leaf(p)).ok_or_else(EngineError::bad_position)?;
+        if p.offset as usize > chars(para) {
+            return Err(EngineError::bad_position());
+        }
+    }
+    match cmd {
+        EditCmd::ReplaceRange { start, end, expect, .. } => {
+            let para = &paras[leaf(start)];
+            edit::check_replace(para, start.offset, end.offset, expect)?;
+            let range = start.offset as usize..end.offset as usize;
+            let number = |(c, at): (&Control, usize)| matches!(c, Control::AutoNumber(_)) && range.contains(&at);
+            if para.controls.iter().zip(edit::positions_of(para)).any(number) {
+                return Err(EngineError::bad_position());
+            }
+            Ok(())
+        }
+        EditCmd::DeleteRange { from, to } if deletes_object(paras, from, to) => Err(EngineError::zone_unsupported()),
+        _ => Ok(()),
+    }
+}
+
+/// 범위를 지우면 표·그림이나, 통째로 사라질 사이 문단의 다른 개체를 함께 지우게 되는가. 범위의 두 끝에 붙은 것은 남는다
+/// (`edit::plan_protected_delete`의 안쪽과 같다). 자동 번호는 글자로 센다.
+fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
+    let ((p1, a), (p2, b)) = ((leaf(from), from.offset as usize), (leaf(to), to.offset as usize));
+    paras.iter().enumerate().take(p2 + 1).skip(p1).any(|(p, para)| {
+        let middle = p != p1 && p != p2;
+        para.controls.iter().zip(edit::positions_of(para)).any(|(c, at)| {
+            let gone = edit::is_object(c) || (middle && edit::is_split_movable(c) && !matches!(c, Control::AutoNumber(_)));
+            gone && (p > p1 || at > a) && (p < p2 || at < b)
+        })
+    })
+}
+
+/// 글을 넣는다(조합도 이것을 부른다). 빈 글이면 글은 그대로 두고 그 문단의 줄만 다시 잰다.
+pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+    let (header, apply) = name_at(core, at).ok_or_else(EngineError::bad_position)?;
+    core.insert_text_in_header_footer_native(at.section as usize, header, apply, leaf(at), at.offset as usize, text)
+        .map(drop)
+        .map_err(failed("머리말·꼬리말 넣기"))
+}
+
+/// 명령 하나를 실행한다. `validate`를 통과한 명령만 온다. 실패하면 문단 목록을 되살린다.
+pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
+    if edit::is_noop(cmd) {
+        return Ok(edit::noop(cmd));
+    }
+    let at = edit::start_pos(cmd);
+    let save = ParasSave::of(core, &at)?;
+    edit::touch(core, journal, at.section)?;
+    match change(core, &at, cmd) {
+        Ok(caret) => Ok(Applied { forward: cmd.clone(), undo: Undo::Paras(save), caret }),
+        Err(e) => {
+            if let Err(back) = save.put(core) {
+                eprintln!("빛글: 실패한 머리말 고침 되살리기 실패: {}", back.detail);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 문서를 고치고 결과 커서를 돌려준다.
+fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
+    let (header, apply) = name_at(core, at).ok_or_else(EngineError::bad_position)?;
+    let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
+    match cmd {
+        EditCmd::InsertText { text, .. } => {
+            insert(core, at, text)?;
+            Ok(spot(at, p, a + text.chars().count()))
+        }
+        EditCmd::DeleteRange { to, .. } if leaf(to) == p => {
+            core.delete_text_in_header_footer_native(s, header, apply, p, a, to.offset as usize - a)
+                .map_err(failed("머리말·꼬리말 지우기"))?;
+            Ok(at.clone())
+        }
+        EditCmd::DeleteRange { to, .. } => {
+            let paras = paras_mut(core, at)?;
+            let mut last = paras.drain(p + 1..=leaf(to)).next_back().ok_or_else(EngineError::bad_position)?;
+            last.delete_text_at_removing_owned_controls(0, to.offset as usize);
+            let first = &mut paras[p];
+            first.delete_text_at_removing_owned_controls(a, chars(first) - a);
+            first.merge_from(&last);
+            insert(core, at, "")?;
+            Ok(at.clone())
+        }
+        EditCmd::ReplaceRange { end, text, .. } => {
+            paras_mut(core, at)?[p].replace_text_inheriting_char_shapes(a, end.offset as usize - a, text);
+            insert(core, at, "")?;
+            Ok(spot(at, p, a + text.chars().count()))
+        }
+        EditCmd::SplitParagraph { .. } => {
+            let slot = edit::split_slot(&paras_mut(core, at)?[p], at.offset, EndKeep::Inline);
+            core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None)
+                .map_err(failed("머리말·꼬리말 나누기"))?;
+            Ok(spot(at, p + 1, 0))
+        }
+        EditCmd::JoinWithPrevious { .. } => {
+            let end = chars(&paras_mut(core, at)?[p - 1]);
+            core.merge_paragraph_in_header_footer_native(s, header, apply, p).map_err(failed("머리말·꼬리말 합치기"))?;
+            Ok(spot(at, p - 1, end))
+        }
+        _ => Err(EngineError::zone_unsupported()),
+    }
+}

@@ -34,7 +34,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
-use super::locks::root_lock;
+use super::locks::{open_heads, root_lock};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
 use super::{
@@ -906,7 +906,8 @@ fn inner_lock(o: &str, b: &str, model: &ParaShape, opt: CaptureOptions) -> Optio
         (text, whole)
     };
     let root = root_lock(&to, &tb, model, opt, &mut eq)?;
-    Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root })))
+    let heads = open_heads(&to, &tb, model, |n| inner_hwpx::head_kinds(n, b), |x, y| inner_hwpx::takes_whole(x, o, y, b));
+    Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root, heads })))
 }
 
 /// 마디 자기 부분의 정규화 토큰열. 자식 마디 자리는 빈 표지 요소 하나로 둔다(자식 차례를 지킨다).

@@ -156,10 +156,7 @@ impl Merger<'_> {
 
     /// 규칙 6: 정해 둔 종류이고 O = R0' 하위 나무째(줄 배치 가림)인가.
     fn plain_ctrl(&self, o: &Node, b: &Node, r: &Node) -> bool {
-        is_plain(o, self.o)
-            && is_plain(b, self.b)
-            && is_plain(r, self.r)
-            && matches!((self.o.get(o.span()), self.b.get(b.span())), (Some(x), Some(y)) if masked_eq(x, y))
+        is_plain(r, self.r) && takes_whole(o, self.o, b, self.b)
     }
 
     /// 짝지은 표 마디. `c`는 모형 컨트롤 순번.
@@ -377,20 +374,29 @@ fn check_children(o: &Node, b: &Node, r: &Node) -> bool {
 
 /// 규칙 6이 받는 종류의 컨트롤 마디인가: `secPr`이거나, 바로 아래 요소가 하나 이상이고 모두 `PLAIN_CTRLS`인 `ctrl`.
 fn is_plain(n: &Node, x: &str) -> bool {
-    match n.label.as_str() {
-        "secPr" => return true,
-        "ctrl" => {}
-        _ => return false,
-    }
-    let Some(s) = x.get(n.span()) else { return false };
-    let Ok(tags) = scan_tags(s) else { return false };
-    let (mut depth, mut seen) = (0usize, 0usize);
-    for t in &tags {
+    n.label == "secPr" || kinds(n, x).is_some_and(|k| !k.is_empty() && k.iter().all(|k| PLAIN_CTRLS.contains(k)))
+}
+
+/// 규칙 6: O와 B 마디가 정해 둔 종류이고 하위 나무째(줄 배치 가림) 같은가.
+pub(super) fn takes_whole(o: &Node, os: &str, b: &Node, bs: &str) -> bool {
+    is_plain(o, os)
+        && is_plain(b, bs)
+        && matches!((os.get(o.span()), bs.get(b.span())), (Some(x), Some(y)) if masked_eq(x, y))
+}
+
+/// `ctrl` 마디에 든 머리말(참)·꼬리말(거짓)을 차례대로.
+pub(super) fn head_kinds(n: &Node, x: &str) -> Vec<bool> {
+    let kinds = kinds(n, x).unwrap_or_default();
+    kinds.into_iter().filter(|k| matches!(*k, "header" | "footer")).map(|k| k == "header").collect()
+}
+
+/// `ctrl` 마디 바로 아래 요소들의 지역 이름. `ctrl`이 아니거나 못 읽으면 `None`.
+fn kinds<'x>(n: &Node, x: &'x str) -> Option<Vec<&'x str>> {
+    let s = x.get(n.span()).filter(|_| n.label == "ctrl")?;
+    let (mut depth, mut out) = (0usize, Vec::new());
+    for t in &scan_tags(s).ok()? {
         if t.kind != TagKind::Close && depth == 1 {
-            if !PLAIN_CTRLS.contains(&local(t.name(s))) {
-                return false;
-            }
-            seen += 1;
+            out.push(local(t.name(s)));
         }
         match t.kind {
             TagKind::Open => depth += 1,
@@ -398,7 +404,7 @@ fn is_plain(n: &Node, x: &str) -> bool {
             TagKind::Empty => {}
         }
     }
-    seen > 0
+    Some(out)
 }
 
 /// 글 둘의 정규화 토큰열(줄 배치·접두어·문단 `id`·같은 묶음 경계를 보지 않음)이 같은가. 못 풀면 다르다.

@@ -842,7 +842,7 @@ fn lock_at_walks_inner_map() {
             Some(TableLock { tree: 0, cells: vec![CellLock { tree: 0, paras: vec![open_p, locked_p] }] }),
         ],
     };
-    b.locks[0][0] = UnitLock::Inner(Box::new(InnerUnit { r0: Box::from(&b"x"[..]), root }));
+    b.locks[0][0] = UnitLock::Inner(Box::new(InnerUnit { r0: Box::from(&b"x"[..]), root, heads: Vec::new() }));
     for u in 1..b.locks[0].len() {
         b.locks[0][u] = UnitLock::Locked;
     }

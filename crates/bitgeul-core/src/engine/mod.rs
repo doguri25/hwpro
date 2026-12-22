@@ -39,6 +39,7 @@ pub mod style;
 pub(crate) mod format_state;
 /// 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5).
 pub(crate) mod zone;
+mod zone_edit;
 
 use std::fmt;
 use std::sync::Arc;
@@ -1123,8 +1124,14 @@ struct Step {
 /// (나누기, 합치기, 여러 문단 지우기, 컨트롤 자리를 품은 지우기·바꾸기)은 걸린 문단마다 `Whole`.
 /// 컨트롤 순번을 미는 지우기와 컨트롤을 옮기는 나누기·합치기는 편집 지도가 다시 매기지 않으므로 `Whole`로 막는다.
 /// 칸 명령의 문단은 같은 목록(칸 길 마지막 단계)의 칸 문단이다. 위치 검사를 마친 명령만 온다.
+///
+/// 머리말·꼬리말의 글 명령은 문단이 아니라 그 컨트롤 하나를 묻는다: 저장이 컨트롤을 하위 나무째 받아 나누기·합치기도 `Text`로 된다.
 fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need)>, EngineError> {
     let one = |p: &TextPos, need: Need| Ok(vec![(p.clone(), need)]);
+    let start = edit::start_pos(cmd);
+    if zone_edit::is_in(core, &start) {
+        return one(&start, Need::Text);
+    }
     match cmd {
         EditCmd::InsertText { at, .. } => one(at, Need::Text),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),

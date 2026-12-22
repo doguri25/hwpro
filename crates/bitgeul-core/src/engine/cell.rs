@@ -577,7 +577,7 @@ pub(crate) fn exec_undo(
             Ok(at(start, cell_para_of(start), start.offset + n))
         }
         // 조각·그림·표 사본 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
-        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } => {
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) => {
             Err(EngineError::unsupported())
         }
         // 모양 역연산은 칸 길도 `format.rs`가 되돌린다.

@@ -207,6 +207,11 @@ fn plant_numbers(o: &[u8], b: &[u8], r: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 머리말·꼬리말 마디 O와 B가 줄 배치와 번호 값 말고 같은가. 이때 그 글을 고친 것을 병합이 받는다(잠금 지도가 고치기 전에 묻는다).
+pub(super) fn same_but_numbers(o: &[u8], b: &[u8]) -> bool {
+    plant_numbers(o, b, b).is_some()
+}
+
 /// 두 자기 부분(가린 레코드 열)이 덧붙은 값까지 가려 같은가(③). PARA_TEXT를 못 풀면 거짓.
 fn ext_eq(a: Vec<MaskedRec>, b: Vec<MaskedRec>) -> bool {
     let (mut a, mut b) = (a, b);

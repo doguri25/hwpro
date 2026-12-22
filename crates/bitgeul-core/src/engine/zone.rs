@@ -4,14 +4,15 @@
 //! 그래서 이 자리를 모르는 코드는 본문을 고치지 않고 "표가 아니다"로 거절한다. 이 파일이 자리의 종류를 답하고, 어떤 명령이
 //! 되는지를 `allows` 한 곳에서 정한다. 모든 고침이 `edit::validate`의 첫 줄에서 `check`를 지난다.
 //!
-//! 커서·선택·이동·글 물음은 머리말·꼬리말을 받는다(`caret/zone.rs`). 각주의 물음과 모양 물음은 `BAD_POSITION`이다.
+//! 머리말·꼬리말은 글 명령(`zone_edit.rs`)과 커서·선택·이동·글 물음(`caret/zone.rs`)을 받는다. 각주의 물음과 모양 물음은
+//! `BAD_POSITION`이다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
 use super::error::EngineError;
-use super::{edit, picture, table};
+use super::{edit, picture, table, zone_edit};
 use crate::protocol::{CaretZone, EditCmd, PicRef, TextPos};
 
 /// 글 자리의 종류.
@@ -88,12 +89,12 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         return true;
     }
     match cmd {
-        // 글 고치기: ②에서 연다.
+        // 글 고치기: 머리말·꼬리말만 열었다. 각주는 N6에서 연다.
         EditCmd::InsertText { .. }
         | EditCmd::DeleteRange { .. }
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
-        | EditCmd::JoinWithPrevious { .. } => false,
+        | EditCmd::JoinWithPrevious { .. } => matches!(zone, Zone::Header | Zone::Footer),
         // 모양: 저장 검증을 넓힌 뒤 ⑤에서 연다.
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } => false,
         // 첫 판에서는 열지 않는다.
@@ -118,13 +119,15 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
     }
 }
 
-/// 명령의 모든 자리가 그 명령을 받는 종류인가. 아니면 `ZONE_UNSUPPORTED`(없는 자리면 `BAD_POSITION`).
+/// 명령의 모든 자리가 그 명령을 받는 종류인가. 아니면 `ZONE_UNSUPPORTED`(없는 자리면 `BAD_POSITION`). 한 구역에 종류와 적용
+/// 쪽이 같은 머리말·꼬리말이 둘 이상이면 앞엣것만 받는다(`zone_edit::is_first`).
 /// 그림·표를 가리키는 명령은 `edit::positions`가 칸 길을 떼고 품은 본문 문단만 주므로 그 길을 따로 본다.
 pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     let host = |r: &PicRef| TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
     let target = picture::target_of(cmd).or_else(|| table::table_of(cmd)).map(host);
     for pos in edit::positions(cmd).iter().chain(target.as_ref()) {
-        if !allows(zone_of(core, pos)?, cmd) {
+        let zone = zone_of(core, pos)?;
+        if !allows(zone, cmd) || (matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos)) {
             return Err(EngineError::zone_unsupported());
         }
     }

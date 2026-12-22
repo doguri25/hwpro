@@ -1,7 +1,8 @@
-//! 두 번째 바퀴 N5 ①: 머리말·꼬리말·각주의 글 자리는 알아보되 아직 하나도 고치지 못한다.
+//! 두 번째 바퀴 N5: 머리말·꼬리말·각주의 글 자리에서 아직 열지 않은 명령은 모두 거절한다.
 //! `cargo test -p bitgeul-core --all-features --test zone`
 //!
-//! 모든 편집 명령을 새 자리마다 하나씩 보내 거절되는지, 문서가 그대로인지 본다. 본문과 표 칸 커서의 json은 전과 같다.
+//! 모든 편집 명령을 새 자리마다 하나씩 보내 거절되는지, 문서가 그대로인지 본다(머리말·꼬리말에서 연 글 명령은
+//! `tests/zone_edit.rs`). 본문과 표 칸 커서의 json은 전과 같다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeSet;
@@ -29,6 +30,9 @@ const NEW: [ZoneSpot; 6] = [
     ZoneSpot::TableInHeader,
     ZoneSpot::NoteInCell,
 ];
+
+/// 글 명령(`number`가 0~4)과 조합을 연 자리.
+const TEXT_OPEN: [ZoneSpot; 2] = [ZoneSpot::Header, ZoneSpot::Footer];
 
 fn open(hwpx: bool) -> DocEngine {
     DocEngine::open(&zone_fixture(hwpx)).expect("열기")
@@ -123,6 +127,9 @@ fn every_command_is_refused_in_every_new_place() {
             let cmds = commands(&at, &pic);
             assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=22).collect(), "빠진 명령");
             for cmd in cmds {
+                if TEXT_OPEN.contains(&spot) && number(&cmd) <= 4 {
+                    continue;
+                }
                 let what = format!("{spot:?} hwpx={hwpx} {cmd:?}");
                 // 쪽 나누기만 문서를 보기 전의 "칸 안" 검사가 먼저 막는다.
                 let want = match cmd {
@@ -139,9 +146,15 @@ fn every_command_is_refused_in_every_new_place() {
         // 묶음의 둘째 명령이면 앞 명령도 되돌린다.
         for spot in NEW {
             let at = spot.find(e.core_for_test());
+            let end = TextPos { offset: 1, ..at.clone() };
+            let bold = CharProps { bold: Some(true), ..CharProps::default() };
             let two = [
                 EditCmd::InsertText { at: body.clone(), text: "앞".into() },
-                EditCmd::InsertText { at, text: "뒤".into() },
+                if TEXT_OPEN.contains(&spot) {
+                    EditCmd::FormatChars { start: at, end, props: bold }
+                } else {
+                    EditCmd::InsertText { at, text: "뒤".into() }
+                },
             ];
             assert_eq!(e.apply(&two, 0).expect_err("막음").code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
             assert_eq!((all_text(&e), no_undo(&mut e)), (text.clone(), true), "{spot:?} hwpx={hwpx}");
@@ -152,7 +165,7 @@ fn every_command_is_refused_in_every_new_place() {
 #[test]
 fn composing_is_refused_too() {
     for hwpx in [false, true] {
-        for spot in NEW {
+        for spot in NEW.into_iter().filter(|s| !TEXT_OPEN.contains(s)) {
             let mut e = open(hwpx);
             let (at, body) = (spot.find(e.core_for_test()), ZoneSpot::Body.find(e.core_for_test()));
             let text = all_text(&e);

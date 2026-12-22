@@ -3,7 +3,7 @@
 //! - 위치 검사는 두 단계다. `precheck`는 문서를 보지 않는 검사(줄바꿈 글, 합치기 offset, 범위 순서,
 //!   컨테이너 섞임), `validate`는 지금 문서에 맞는지까지 본다. 한 요청의 뒤 명령은 앞 명령 결과 위에서
 //!   해석되므로 `DocEngine::apply`가 명령마다 실행 직전에 `validate`를 부른다.
-//! - 명령의 모든 위치가 칸 안이면 `cell.rs`로 넘긴다(본문·칸이 섞이면 `BAD_POSITION`).
+//! - 명령의 모든 위치가 칸 안이면 `cell.rs`로 넘긴다(본문·칸이 섞이면 `BAD_POSITION`). 머리말·꼬리말 안이면 `zone_edit.rs`가 맡는다.
 //! - rhwp 결과 JSON은 읽지 않는다(성공·실패만). 결과 커서는 "편집 모형" 규칙으로 계산한다.
 //! - 편집 지도는 rhwp를 부르기 직전에 `touch`(처음이면 항등 지도)하고, 성공한 뒤에 갱신한다.
 //! - 개체를 지키는 지우기(T2b): 범위 경계(`from`의 글 위치 a, `to`의 글 위치 b)에 붙은 표·그림은 글 지우기로
@@ -23,6 +23,7 @@ use super::journal::{EditJournal, JournalSnapshot};
 use super::picture;
 use super::table;
 use super::zone;
+use super::zone_edit::{self, ParasSave};
 use crate::protocol::{EditCmd, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
@@ -52,6 +53,8 @@ pub(crate) enum Undo {
     /// 실행 뒤 최상위 문단 수나 DocInfo 지문이 바뀐 표 명령만 이것을 쓴다(그 밖은 `Fragment`). 되돌리면 사본을
     /// 되살리고 지도를 되살린 뒤 사본을 버린다.
     Snapshot { id: u32, journal: JournalSnapshot },
+    /// 머리말·꼬리말 글 명령 되돌리기(N5, `zone_edit.rs`): 명령 **전** 그 컨트롤의 문단 목록 사본.
+    Paras(ParasSave),
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,
@@ -254,7 +257,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         picture::resolve(core, target)?;
     }
     if is_cell_cmd(cmd)? {
-        return cell::validate(core, cmd);
+        return if zone_edit::is_in(core, &start_pos(cmd)) { zone_edit::validate(core, cmd) } else { cell::validate(core, cmd) };
     }
     for p in &positions(cmd) {
         let (_, len) = container_len(core, p)?;
@@ -325,7 +328,7 @@ fn at(pos: &TextPos, para: u32, offset: u32) -> TextPos {
     TextPos { section: pos.section, para, offset, cell: pos.cell.clone() }
 }
 
-fn noop(cmd: &EditCmd) -> Applied {
+pub(crate) fn noop(cmd: &EditCmd) -> Applied {
     let p = start_pos(cmd);
     Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: p.clone() }, caret: p }
 }
@@ -345,7 +348,7 @@ pub(crate) fn exec(
         return table::exec_table(core, journal, cmd).map(|(a, _)| a);
     }
     if is_cell_cmd(cmd)? {
-        return cell::exec(core, journal, cmd);
+        return if zone_edit::is_in(core, &start_pos(cmd)) { zone_edit::exec(core, journal, cmd) } else { cell::exec(core, journal, cmd) };
     }
     if is_noop(cmd) {
         return Ok(noop(cmd));
@@ -490,12 +493,12 @@ pub(crate) struct Protected {
 }
 
 /// 글 지우기가 함께 지우는 개체(rhwp 글자 축 범위 지우기가 지우는 종류).
-fn is_object(c: &Control) -> bool {
+pub(crate) fn is_object(c: &Control) -> bool {
     matches!(c, Control::Table(_) | Control::Picture(_))
 }
 
 /// rhwp `Paragraph::is_split_movable_control`(pub(crate))과 같은 판정.
-fn is_split_movable(c: &Control) -> bool {
+pub(crate) fn is_split_movable(c: &Control) -> bool {
     matches!(
         c,
         Control::Shape(_)
@@ -799,8 +802,14 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Reinsert { at, .. } | Undo::Join { at, .. } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
         Undo::Restyle { saves } => saves.first().map(|s| &s.at),
-        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } => None,
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) => None,
     }
+}
+
+/// `older` 바로 뒤의 명령을 되돌리는 `u`를 건너뛰어도 되는가: 둘 다 같은 머리말·꼬리말의 사본이면 더 오래된 것이 덮어쓴다.
+/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다.
+pub(crate) fn overwritten(u: &Undo, older: &Undo) -> bool {
+    matches!((u, older), (Undo::Paras(a), Undo::Paras(b)) if a.at() == b.at())
 }
 
 /// 역연산 하나를 실행하고 그 뒤 커서를 돌려준다(Delete → from, Reinsert → 되살린 글 끝,
@@ -929,6 +938,11 @@ pub(crate) fn exec_undo(
         }
         Undo::PicRestore { .. } => picture::exec_undo(core, journal, u),
         Undo::Restyle { saves } => format::undo_restyle(core, journal, saves),
+        Undo::Paras(save) => {
+            touch(core, journal, save.at().section)?;
+            save.put(core)?;
+            Ok(save.at().clone())
+        }
         Undo::Snapshot { id, journal: before } => {
             // 문서를 통째로 되살린다. 커서는 부르는 쪽이 정한다(기록은 묶음의 `caret_before`).
             core.restore_snapshot_native(*id).map_err(rhwp_err("되돌리기: 표 명령 전 사본"))?;
@@ -975,6 +989,8 @@ pub enum UndoView {
     Restyle { paras: Vec<TextPos> },
     /// 표 명령 되돌리기 중 문서 사본(M3e).
     Snapshot,
+    /// 머리말·꼬리말의 문단 목록 사본(N5).
+    Paras { at: TextPos },
 }
 
 #[cfg(feature = "testkit")]
@@ -1014,6 +1030,7 @@ impl Applied {
             Undo::PicRestore { section, inserted: None, .. } => UndoView::Fragment { section: *section },
             Undo::Restyle { saves } => UndoView::Restyle { paras: saves.iter().map(|s| s.at.clone()).collect() },
             Undo::Snapshot { .. } => UndoView::Snapshot,
+            Undo::Paras(save) => UndoView::Paras { at: save.at().clone() },
         };
         AppliedView { forward: self.forward.clone(), undo, caret: self.caret.clone() }
     }

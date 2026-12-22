@@ -16,7 +16,7 @@ use super::records::{
     header_attr, parse_recs, plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
     TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
-use super::locks::root_lock;
+use super::locks::{open_heads, root_lock};
 use super::page_def::{self, PageVals};
 use super::tree::{hwp_tree, Node};
 use super::{
@@ -163,7 +163,16 @@ fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Opt
         (text, whole)
     };
     let root = root_lock(&to, &tb, model, opt, &mut eq)?;
-    Some(UnitLock::Inner(Box::new(InnerUnit { r0: r.into(), root })))
+    let kinds = |n: &Node| match n.label.as_str() {
+        "head" => vec![true],
+        "foot" => vec![false],
+        _ => Vec::new(),
+    };
+    let same = |x: &Node, y: &Node| {
+        matches!((o.get(x.span()), r.get(y.span())), (Some(a), Some(b)) if inner_hwp::same_but_numbers(a, b))
+    };
+    let heads = open_heads(&to, &tb, model, kinds, same);
+    Some(UnitLock::Inner(Box::new(InnerUnit { r0: r.into(), root, heads })))
 }
 
 /// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).

@@ -4,8 +4,8 @@
 //! 용지 값(폭, 높이, 방향, 여백, 제본)은 첫 문단이 통째로 잠겼어도 값만 원본에 심고, 본문 폭이 바뀐 구역은 최상위 문단과 그
 //! 각주의 줄 배치를 R1에 맞춘다(hwpx는 뺀다).
 //!
-//! 머리말을 고치는 명령은 아직 없으므로 기준을 만든 뒤 모형을 직접 고쳐 저장한다(용지도 여기서는 rhwp를 직접 부른다. 명령은
-//! `tests/page_setup.rs`). 저장은 제품과 같은 길이다(내보내기 → 병합 → 단위 검사 → 검증). 문서는 `head_fixture`(심은
+//! 병합 규칙을 보는 시험은 기준을 만든 뒤 모형을 직접 고쳐 저장한다(용지도 여기서는 rhwp를 직접 부른다. 명령은
+//! `tests/page_setup.rs`). 머리말을 고치는 명령의 잠금은 끝의 시험들이 본다. 저장은 제품과 같은 길이다(내보내기 → 병합 → 단위 검사 → 검증). 문서는 `head_fixture`(심은
 //! 차이마다 하나)다.
 #![cfg(feature = "testkit")]
 
@@ -18,9 +18,9 @@ use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
     merge, note_walk, page_walk, verify, verify_units, PreserveError, PreserveOptions, UnitLock, VerifyFailure,
 };
-use bitgeul_core::protocol::{EditCmd, TextPos};
+use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::{
-    edit_fixture, edit_fixture_hwpx, head_fixture, EditFixture, HeadDiff, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
+    edit_fixture, edit_fixture_hwpx, head_fixture, EditFixture, HeadDiff, ZoneSpot, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
 };
 use rhwp::model::control::Control;
 use rhwp::DocumentCore;
@@ -1096,5 +1096,83 @@ fn the_unit_check_catches_a_changed_number() {
             let bad = with_header(&out, &with_value(&h, n, v));
             assert_eq!(check(&snap, &bad), Err(VerifyFailure::Outside { section: 0, unit: 0 }), "{d:?}: {n}째 {v}");
         }
+    }
+}
+
+// ---- 명령으로 고치기와 잠금(두 번째 바퀴 N5-2) ----
+
+/// 첫 구역 첫 문단에 든 머리말 문단 0의 자리.
+fn header_at(e: &DocEngine, offset: u32) -> TextPos {
+    let mut at = ZoneSpot::Header.find(e.core_for_test());
+    at.offset = offset;
+    at
+}
+
+fn header_cmds(e: &DocEngine) -> Vec<EditCmd> {
+    let p = |offset| header_at(e, offset);
+    vec![
+        EditCmd::InsertText { at: p(5), text: " 고침".into() },
+        EditCmd::DeleteRange { from: p(0), to: p(2) },
+        EditCmd::ReplaceRange { start: p(0), end: p(3), text: "새".into(), expect: "머리말".into() },
+        EditCmd::SplitParagraph { at: p(3) },
+    ]
+}
+
+/// 첫 문단이 안쪽만 열렸어도 머리말이 원본과 같으면(번호 값은 가린다) 명령으로 고쳐 저장되고, 되돌리면 받은 바이트다.
+#[test]
+fn header_commands_work_when_the_paragraph_is_open_only_inside() {
+    let numbered = NUMBER_DIFFS.map(|d| (false, d, numbered(d)));
+    for (x, d, o) in INNER.map(|(x, d)| (x, d, head_fixture(x, d))).into_iter().chain(numbered) {
+        let numbers = if x { 0 } else { atnos(&header_bytes(&o)).len() };
+        let what = format!("{d:?} hwpx {x} 번호 {numbers}");
+        let mut e = open(&o);
+        assert!(matches!(lock(&mut e), UnitLock::Inner(_)), "{what}");
+        for cmd in header_cmds(&e) {
+            e.apply(std::slice::from_ref(&cmd), 0).expect(&what);
+            let (_, out) = save(&mut e);
+            assert_ne!(out, o, "{what} {cmd:?}");
+            assert_eq!(note_walk(reopen(&out).core_for_test()), note_walk(e.core_for_test()), "{what} {cmd:?}");
+            if numbers > 0 {
+                assert_eq!(values(&header_bytes(&out)), KEPT, "{what} {cmd:?}: 번호 값");
+            }
+            // 나눈 뒤에는 새 문단에서도 고칠 수 있다(잠금은 머리말 하나를 통째로 본다).
+            if matches!(cmd, EditCmd::SplitParagraph { .. }) {
+                let mut q = header_at(&e, 0);
+                q.cell[0].para = 1;
+                e.apply(&[EditCmd::InsertText { at: q.clone(), text: "새 문단".into() }], 10_000).expect(&what);
+                e.apply(&[EditCmd::JoinWithPrevious { at: q }], 20_000).expect(&what);
+                save(&mut e);
+                e.undo(0).expect("되돌리기").expect("되돌릴 것");
+                e.undo(0).expect("되돌리기").expect("되돌릴 것");
+            }
+            e.undo(0).expect("되돌리기").expect("되돌릴 것");
+            assert_eq!(save(&mut e).1, o, "{what} {cmd:?}: 되돌린 저장본");
+        }
+        let at = header_at(&e, 5);
+        e.compose(&at, "ㄱ").expect(&what);
+        e.compose(&at, "").expect(&what);
+        assert_eq!(save(&mut e).1, o, "{what}: 조합 취소");
+    }
+}
+
+/// 머리말이 원본과 다르게 다시 쓰이거나 첫 문단이 통째로 잠겼으면 고치기 전에 `PART_LOCKED`다.
+#[test]
+fn header_commands_are_refused_before_the_edit_when_it_cannot_be_saved() {
+    let differs = INNER.map(|(x, d)| (x, d, header_differs(x, d)));
+    let locked = [false, true].map(|x| (x, HeadDiff::Locked, head_fixture(x, HeadDiff::Locked)));
+    for (x, d, o) in differs.into_iter().chain(locked) {
+        let what = format!("{d:?} hwpx {x}");
+        let mut e = open(&o);
+        let walk = note_walk(e.core_for_test());
+        for cmd in header_cmds(&e) {
+            assert_eq!(e.apply(std::slice::from_ref(&cmd), 0).expect_err(&what).code, ErrorCode::PartLocked, "{what} {cmd:?}");
+        }
+        let at = header_at(&e, 5);
+        assert_eq!(e.compose(&at, "ㄱ").expect_err(&what).code, ErrorCode::PartLocked, "{what}");
+        assert_eq!((note_walk(e.core_for_test()), e.revision(), e.is_composing()), (walk, 0, false), "{what}");
+        assert_eq!(save(&mut e).1, o, "{what}");
+        // 잠기지 않은 본문은 그대로 고친다.
+        e.apply(&[EditCmd::InsertText { at: TextPos { section: 0, para: 1, offset: 0, cell: vec![] }, text: "가".into() }], 0)
+            .expect(&what);
     }
 }
