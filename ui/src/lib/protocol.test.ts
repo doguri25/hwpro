@@ -71,7 +71,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['edit_result', isEditResult],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaret)],
   ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
-  ['zone_info', (v) => Array.isArray(v) && v.length === 4 && v.every(isZoneInfo)],
+  ['zone_info', (v) => Array.isArray(v) && v.length === 5 && v.every(isZoneInfo)],
   ['format_state', isFormatState],
   ['page_number_state', isPageNumberState],
   ['page_setup', isPageSetup],
@@ -574,10 +574,11 @@ describe('모양 계약', () => {
   });
 
   test('머리말·꼬리말에 들어가기(N5)', async () => {
-    const [footer, hidden, inCell, none] = find('zone_info.json');
+    const [footer, hidden, inCell, none, later] = find('zone_info.json');
     expect(footer.caret.zone).toBe('footer');
     expect([hidden.hidden, hidden.caret.rect]).toEqual([true, null]);
     expect([inCell.exists, inCell.caret, none.exists, none.caret]).toEqual([true, null, false, null]);
+    expect([footer.later, later.later, later.locked]).toEqual([false, true, true]);
     for (const bad of [{ which: 'footnote' }, { apply: 'first' }, { caret: undefined }, { rect: null }, { hidden: 0 }, { extra: 1 }]) {
       expect(isZoneInfo({ ...footer, ...bad }), JSON.stringify(bad)).toBe(false);
     }

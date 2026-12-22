@@ -131,7 +131,9 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
   /** 이 쪽에서 감춰졌다. */
   hidden: boolean;
   /** 글을 고칠 수 없다. `exists`가 거짓이면 보기만 하는 문서인지만 말한다. */
-  locked: boolean }
+  locked: boolean;
+  /** 잠긴 까닭: 그 구역에 종류와 적용 쪽이 같은 것이 앞에 또 있어 아직 앞엣것만 고친다(`locked`도 참). */
+  later: boolean }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 쪽 번호·용지의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true }
@@ -801,7 +803,7 @@ export function isCaret(v: unknown): v is Caret {
 export function isZoneInfo(v: unknown): v is ZoneInfo {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'page', 'which', 'exists', 'caret', 'rect', 'apply', 'section', 'inherited', 'hidden', 'locked']) &&
+    hasExactKeys(v, ['docId', 'revision', 'page', 'which', 'exists', 'caret', 'rect', 'apply', 'section', 'inherited', 'hidden', 'locked', 'later']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isUint(v.page) &&
@@ -813,7 +815,8 @@ export function isZoneInfo(v: unknown): v is ZoneInfo {
     isUint(v.section) &&
     isBool(v.inherited) &&
     isBool(v.hidden) &&
-    isBool(v.locked)
+    isBool(v.locked) &&
+    isBool(v.later)
   );
 }
 

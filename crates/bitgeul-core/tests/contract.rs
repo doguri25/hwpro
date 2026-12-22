@@ -460,7 +460,8 @@ fn selection_zone() -> Selection {
 fn caret_ats() -> Vec<CaretAt> {
     vec![CaretAt { rect: caret_rect(), zone: None }, CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer) }]
 }
-/// `doc_zone`의 답: 들어간 꼬리말, 앞 구역에서 이어받았지만 이 쪽에서 감춘 머리말, 표 칸 안에 놓여 못 들어가는 머리말, 없음.
+/// `doc_zone`의 답: 들어간 꼬리말, 앞 구역에서 이어받았지만 이 쪽에서 감춘 머리말, 표 칸 안에 놓여 못 들어가는 머리말, 없음,
+/// 앞에 같은 것이 또 있어 못 고치는 머리말.
 fn zone_infos() -> Vec<ZoneInfo> {
     let footer = ZoneInfo {
         doc_id: "d1".into(),
@@ -475,6 +476,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
         inherited: false,
         hidden: false,
         locked: false,
+        later: false,
     };
     let header = ZoneInfo { which: MarginKind::Header, rect: BodyBox { x: 94.5, y: 75.5, width: 604.75, height: 56.75 }, ..footer.clone() };
     let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] };
@@ -487,7 +489,8 @@ fn zone_infos() -> Vec<ZoneInfo> {
     };
     let in_cell = ZoneInfo { caret: None, apply: None, locked: true, ..header.clone() };
     let none = ZoneInfo { exists: false, section: 1, ..in_cell.clone() };
-    vec![footer, hidden, in_cell, ZoneInfo { locked: false, ..none }]
+    let later = ZoneInfo { locked: true, later: true, ..header.clone() };
+    vec![footer, hidden, in_cell, ZoneInfo { locked: false, ..none }, later]
 }
 fn moved_list() -> Vec<Moved> {
     vec![

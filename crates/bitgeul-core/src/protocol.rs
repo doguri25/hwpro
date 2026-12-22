@@ -1435,6 +1435,8 @@ pub struct ZoneInfo {
     pub hidden: bool,
     /// 글을 고칠 수 없다. `exists`가 거짓이면 보기만 하는 문서인지만 말한다.
     pub locked: bool,
+    /// 잠긴 까닭: 그 구역에 종류와 적용 쪽이 같은 것이 앞에 또 있어 아직 앞엣것만 고친다(`locked`도 참이다).
+    pub later: bool,
 }
 
 /// `doc_edit`·`doc_undo`·`doc_redo`·`doc_compose`의 결과.

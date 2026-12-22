@@ -17,6 +17,7 @@ export const ZONE_TEXT = {
   inherited: '앞 구역과 함께 바뀝니다',
   hidden: '이 쪽에서는 감춰져 있습니다',
   locked: (w: MarginKind) => `원본 서식을 지키려고 이 ${MARGIN_NAMES[w]}은 고칠 수 없습니다`,
+  later: (w: MarginKind) => `이 구역에는 ${MARGIN_NAMES[w]}이 여럿이라 아직 맨 앞의 것만 고칠 수 있습니다`,
   // ---- 그 안에서 아직 안 되는 일 ----
   table: '머리말·꼬리말에서는 아직 표를 넣거나 고칠 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
   picture: '머리말·꼬리말에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
@@ -33,7 +34,7 @@ export const ZONE_TEXT = {
 } as const;
 
 /** 띠 한 줄: 무엇에 들어와 있고, 고치면 어디까지 바뀌는가. 고칠 수 없음 > 감춤 > 이어받음 > 적용 쪽 가운데 하나만 말한다. */
-export function zoneBandText(z: Pick<ZoneInfo, 'which' | 'apply' | 'inherited' | 'hidden' | 'locked'>): string {
-  const what = z.locked ? ZONE_TEXT.locked(z.which) : z.hidden ? ZONE_TEXT.hidden : z.inherited ? ZONE_TEXT.inherited : ZONE_TEXT.apply[z.apply ?? 'both'];
+export function zoneBandText(z: Pick<ZoneInfo, 'which' | 'apply' | 'inherited' | 'hidden' | 'locked' | 'later'>): string {
+  const what = z.later ? ZONE_TEXT.later(z.which) : z.locked ? ZONE_TEXT.locked(z.which) : z.hidden ? ZONE_TEXT.hidden : z.inherited ? ZONE_TEXT.inherited : ZONE_TEXT.apply[z.apply ?? 'both'];
   return `${MARGIN_NAMES[z.which]} · ${what}`;
 }

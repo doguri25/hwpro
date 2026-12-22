@@ -22,6 +22,7 @@ use crate::engine::error::EngineError;
 use crate::engine::pages;
 use crate::engine::place::page_range;
 use crate::engine::zone::{self, Zone};
+use crate::engine::zone_edit;
 use crate::engine::DocEngine;
 use crate::protocol::{
     ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, MarginKind, Motion, SelRect, TextPos, ZoneInfo,
@@ -373,6 +374,7 @@ impl DocEngine {
             inherited: false,
             hidden: false,
             locked: !self.editability.editable,
+            later: false,
         };
         // 감춘 쪽: 감추기 컨트롤이 있으면 마디가 없고, 구역의 "첫 쪽 감추기"면 마디가 비었다.
         let source = match shown {
@@ -409,7 +411,8 @@ impl DocEngine {
             Some((pos, rect)) => (pos, Some(rect)),
             None => (start.clone(), self.margin_rect(&m, &start)),
         };
-        out.locked = !self.margin_open(&pos);
+        out.later = !zone_edit::is_first(&self.core, &pos);
+        out.locked = out.later || !self.margin_open(&pos);
         let zone = match which {
             MarginKind::Header => CaretZone::Header,
             MarginKind::Footer => CaretZone::Footer,

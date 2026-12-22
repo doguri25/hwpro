@@ -145,6 +145,8 @@ export interface FakeMargin {
   apply?: 'both' | 'odd' | 'even';
   inherited?: boolean;
   locked?: boolean;
+  /** 앞에 같은 것이 또 있어 못 고친다. */
+  later?: boolean;
   /** 감춘 쪽들(0부터). */
   hiddenOn?: number[];
   /** 표 칸 안에 놓여 들어갈 수 없다. */
@@ -2995,7 +2997,7 @@ export class FakeBackend implements AppBackend {
     const out: ZoneInfo = {
       docId, revision: m?.revision ?? 0, page, which, exists: false, caret: null,
       rect: { x: 0, y, width: box.width, height: end - y },
-      apply: null, section: 0, inherited: false, hidden: false, locked: !m || m.viewOnly !== undefined,
+      apply: null, section: 0, inherited: false, hidden: false, locked: !m || m.viewOnly !== undefined, later: false,
     };
     const z = m?.margins?.[which];
     if (!m || !z || !this.marginOn(z, page)) return out;
@@ -3012,7 +3014,7 @@ export class FakeBackend implements AppBackend {
     const caret = outerPos(which, pos);
     return {
       ...out, exists: true, caret: { pos: caret, rect: this.anyRect(m, caret), zone: which },
-      apply: z.apply ?? 'both', inherited: z.inherited ?? false, hidden, locked: out.locked || (z.locked ?? false),
+      apply: z.apply ?? 'both', inherited: z.inherited ?? false, hidden, locked: out.locked || (z.locked ?? false) || (z.later ?? false), later: z.later ?? false,
     };
   }
 

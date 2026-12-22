@@ -13,7 +13,7 @@ use bitgeul_core::preserve::records::{
     cfb_streams, compressed, parse_recs, plain, TAG_CTRL_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
 };
 use bitgeul_core::preserve::{merge, note_walk, text_walk, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{CaretZone, CellStep, EditCmd, EditResult, ErrorCode, TextPos};
+use bitgeul_core::protocol::{CaretZone, CellStep, EditCmd, EditResult, ErrorCode, MarginKind, TextPos};
 use bitgeul_core::testkit::{edit_fixture, picture_fixture, zone_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
@@ -415,6 +415,13 @@ fn the_second_of_the_same_kind_is_refused() {
         let mut e = open(&o);
         let second = nth(&e, true, 1, 0, 0);
         assert_eq!(nth_texts(&e, true, 1), ["뒤 머리말"]);
+        // 들어갈 때 이미 알린다: 뒤엣것이 걸린 쪽은 `later`이고 앞엣것이 걸린 쪽은 아니다.
+        for page in 0..3 {
+            let z = e.zone_info(page, MarginKind::Header, None).expect("묻기");
+            let is_second = z.caret.expect("자리").pos.para == second.para;
+            assert_eq!((z.later, z.locked), (is_second, is_second), "hwpx={hwpx} {page}쪽");
+        }
+        assert!(e.zone_info(2, MarginKind::Header, None).expect("묻기").later, "hwpx={hwpx} 뒤엣것이 보이는 쪽이 있다");
         let end = TextPos { offset: 1, ..second.clone() };
         for cmd in [
             insert(second.clone(), "가"),

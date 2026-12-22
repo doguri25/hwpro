@@ -36,7 +36,8 @@
     "section": 0,
     "inherited": false,
     "hidden": false,
-    "locked": false
+    "locked": false,
+    "later": false
   },
   {
     "docId": "d1",
@@ -70,7 +71,8 @@
     "section": 0,
     "inherited": true,
     "hidden": true,
-    "locked": false
+    "locked": false,
+    "later": false
   },
   {
     "docId": "d1",
@@ -89,7 +91,8 @@
     "section": 0,
     "inherited": false,
     "hidden": false,
-    "locked": true
+    "locked": true,
+    "later": false
   },
   {
     "docId": "d1",
@@ -108,6 +111,47 @@
     "section": 1,
     "inherited": false,
     "hidden": false,
-    "locked": false
+    "locked": false,
+    "later": false
+  },
+  {
+    "docId": "d1",
+    "revision": 4,
+    "page": 1,
+    "which": "header",
+    "exists": true,
+    "caret": {
+      "pos": {
+        "section": 0,
+        "para": 0,
+        "offset": 3,
+        "cell": [
+          {
+            "control": 3,
+            "cell": 0,
+            "para": 0
+          }
+        ]
+      },
+      "rect": {
+        "page": 1,
+        "x": 96.5,
+        "y": 120.25,
+        "height": 18.5
+      },
+      "zone": "footer"
+    },
+    "rect": {
+      "x": 94.5,
+      "y": 75.5,
+      "width": 604.75,
+      "height": 56.75
+    },
+    "apply": "both",
+    "section": 0,
+    "inherited": false,
+    "hidden": false,
+    "locked": true,
+    "later": true
   }
 ]
