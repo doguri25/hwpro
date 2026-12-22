@@ -7,14 +7,16 @@
       "width": 793.7,
       "height": 1122.5,
       "pageNumber": 1,
-      "footerTop": 1009.1
+      "footerTop": 1009.1,
+      "headerBottom": 113.4
     },
     {
       "index": 1,
       "width": 793.7,
       "height": 1122.5,
       "pageNumber": 2,
-      "footerTop": 1009.1
+      "footerTop": 1009.1,
+      "headerBottom": 113.4
     }
   ]
 }

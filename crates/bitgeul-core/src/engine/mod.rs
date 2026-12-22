@@ -37,6 +37,8 @@ pub(crate) mod table_query;
 pub mod save;
 pub mod style;
 pub(crate) mod format_state;
+/// 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5).
+pub(crate) mod zone;
 
 use std::fmt;
 use std::sync::Arc;
@@ -930,10 +932,11 @@ impl DocEngine {
     /// 편집 결과. 커서 사각형은 `caret_rect`(못 구하면 None). `doc_id`는 비워 둔다(문서 관리자가 채운다).
     pub(crate) fn edit_result(&mut self, pos: TextPos) -> EditResult {
         let rect = self.caret_rect(&pos).unwrap_or(None);
+        let zone = zone::caret_zone(&self.core, &pos);
         EditResult {
             doc_id: String::new(),
             revision: self.revision,
-            caret: Caret { pos, rect },
+            caret: Caret { pos, rect, zone },
             page_count: self.page_count(),
             picture: None,
             skipped: 0,

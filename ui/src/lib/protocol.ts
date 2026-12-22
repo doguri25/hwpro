@@ -32,6 +32,8 @@ export const ERROR_CODES = [
   'NO_TRANSCRIPT', 'AI_BUSY',
   // 첫 바퀴 S2: 확장자를 붙인 이름이 이미 있어 쓰지 않음.
   'NAME_TAKEN',
+  // 두 번째 바퀴 N5: 머리말·꼬리말·각주 안에서는 아직 되지 않는 일.
+  'ZONE_UNSUPPORTED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -56,7 +58,9 @@ export interface DocSummary {
 }
 export interface PageBox { index: number; width: number; height: number; pageNumber: number;
   /** 아래 여백(꼬리말 자리)이 시작하는 y. 본문은 이 위에서 끝난다. 핵심부는 늘 보낸다(없으면 아래 여백을 모르는 쪽). */
-  footerTop?: number }
+  footerTop?: number;
+  /** 위 여백(머리말 자리)이 끝나는 y. 본문은 이 아래에서 시작한다. 핵심부는 늘 보낸다(N5). */
+  headerBottom?: number }
 export interface PagesInfo { docId: DocId; pageCount: number; pages: PageBox[] }
 export interface PageSvg { docId: DocId; page: number; rev: number; svg: string }
 
@@ -100,9 +104,13 @@ export type EditCmd =
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef };
 export interface CaretRect { page: number; x: number; y: number; height: number }
-export interface Caret { pos: TextPos; rect: CaretRect | null }
+/** 본문도 표 칸도 아닌 글 자리의 종류(N5). */
+export type CaretZone = 'header' | 'footer' | 'footnote';
+export interface Caret { pos: TextPos; rect: CaretRect | null;
+  /** 커서가 머리말·꼬리말·각주 안이면 그 종류. 본문과 표 칸이면 없다. */
+  zone?: CaretZone }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
-  /** 본문 글을 옮기지 않는 되돌리기·다시 하기(쪽 번호): 커서·선택·스크롤을 그대로 둔다. */
+  /** 보던 자리를 지키는 답(용지, 쪽 번호·용지의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
@@ -312,6 +320,7 @@ const STAGES: readonly string[] = ['queued', 'reading', 'layout'];
 const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
+const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote'] satisfies CaretZone[];
 const HEAD_KINDS: readonly string[] = ['none', 'bullet', 'number', 'outline'];
 
 type Rec = Record<string, unknown>;
@@ -326,6 +335,9 @@ function hasExactKeys(v: Rec, keys: readonly string[]): boolean {
   const own = Object.keys(v);
   return own.length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(v, k));
 }
+
+/** 선택 칸 가운데 값이 있는 것(`hasExactKeys`에 더한다). */
+const given = (v: Rec, keys: readonly string[]): string[] => keys.filter((k) => v[k] !== undefined);
 
 function checkCmdError(v: unknown, strict: boolean): v is CmdError {
   return (
@@ -408,7 +420,9 @@ export function isAppInfo(v: unknown): v is AppInfo {
 function isPageBox(v: unknown): v is PageBox {
   return (
     isRec(v) &&
-    (v.footerTop === undefined ? hasExactKeys(v, ['index', 'width', 'height', 'pageNumber']) : hasExactKeys(v, ['index', 'width', 'height', 'pageNumber', 'footerTop']) && isNum(v.footerTop)) &&
+    hasExactKeys(v, ['index', 'width', 'height', 'pageNumber', ...given(v, ['footerTop', 'headerBottom'])]) &&
+    (v.footerTop === undefined || isNum(v.footerTop)) &&
+    (v.headerBottom === undefined || isNum(v.headerBottom)) &&
     isUint(v.index) &&
     isNum(v.width) &&
     isNum(v.height) &&
@@ -744,9 +758,10 @@ function isCaretRect(v: unknown): v is CaretRect {
 export function isCaret(v: unknown): v is Caret {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['pos', 'rect']) &&
+    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone'])]) &&
     isTextPos(v.pos) &&
-    (v.rect === null || isCaretRect(v.rect))
+    (v.rect === null || isCaretRect(v.rect)) &&
+    (v.zone === undefined || CARET_ZONES.includes(v.zone as string))
   );
 }
 

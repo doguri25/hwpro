@@ -33,6 +33,8 @@ pub struct PageBox {
     pub page_number: u32,
     /// 아래 여백(꼬리말 자리)이 시작하는 y. 본문은 이 위에서 끝난다(N2). 모르면 `height`.
     pub footer_top: f32,
+    /// 위 여백(머리말 자리)이 끝나는 y. 본문은 이 아래에서 시작한다(N5). 모르면 0.
+    pub header_bottom: f32,
 }
 
 /// 오류 종류. 화면부에는 `"NOT_FOUND"`처럼 간다.
@@ -167,11 +169,14 @@ pub enum ErrorCode {
     // 다른 곳에 저장(첫 바퀴 S2)
     /// 고른 이름에 확장자를 붙였더니 그 자리에 이미 무엇이 있음(덮어쓸지 묻지 않은 이름이라 쓰지 않는다).
     NameTaken,
+    // 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5)
+    /// 머리말·꼬리말·각주(미주, 그 안의 표 포함) 안에서는 아직 되지 않는 일.
+    ZoneUnsupported,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 67] = [
+    pub const ALL: [ErrorCode; 68] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -239,6 +244,7 @@ impl ErrorCode {
         ErrorCode::NoTranscript,
         ErrorCode::AiBusy,
         ErrorCode::NameTaken,
+        ErrorCode::ZoneUnsupported,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -311,6 +317,7 @@ impl ErrorCode {
             ErrorCode::NoTranscript => 64,
             ErrorCode::AiBusy => 65,
             ErrorCode::NameTaken => 66,
+            ErrorCode::ZoneUnsupported => 67,
         }
     }
 }
@@ -502,6 +509,7 @@ impl CmdError {
             ErrorCode::NameTaken => {
                 "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요."
             }
+            ErrorCode::ZoneUnsupported => "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -1318,6 +1326,18 @@ pub struct CaretRect {
 pub struct Caret {
     pub pos: TextPos,
     pub rect: Option<CaretRect>,
+    /// 커서가 머리말·꼬리말·각주 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<CaretZone>,
+}
+
+/// 본문도 표 칸도 아닌 글 자리의 종류(N5). 글 자리는 `TextPos.cell`의 첫 걸음 `{control: 그 컨트롤, cell: 0, para: 안쪽 문단}`이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaretZone {
+    Header,
+    Footer,
+    Footnote,
 }
 
 /// `doc_edit`·`doc_undo`·`doc_redo`·`doc_compose`의 결과.
@@ -1842,11 +1862,12 @@ mod tests {
                 .unwrap(),
             serde_json::json!({"state": "needsLocation", "reason": "CHANGED_ON_DISK"})
         );
-        let b = PageBox { index: 2, width: 793.7, height: 1122.5, page_number: 3, footer_top: 1009.1 };
+        let b = PageBox { index: 2, width: 793.7, height: 1122.5, page_number: 3, footer_top: 1009.1, header_bottom: 113.4 };
         let v = serde_json::to_value(b).unwrap();
         assert_eq!(v["index"], 2);
         assert_eq!(v["pageNumber"], 3);
         assert_eq!(v["footerTop"], serde_json::json!(1009.1_f32));
+        assert_eq!(v["headerBottom"], serde_json::json!(113.4_f32));
         assert!(v.get("page_number").is_none());
     }
 }

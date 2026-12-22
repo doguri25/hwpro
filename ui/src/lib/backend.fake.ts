@@ -385,6 +385,7 @@ const MESSAGES = {
   HISTORY_UNREADABLE: '이 모습은 읽을 수 없습니다.',
   RESTORE_BLOCKED: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.',
   NO_TRANSCRIPT: '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.',
+  ZONE_UNSUPPORTED: '머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.',
 } as const;
 
 const unknownCommand = () =>

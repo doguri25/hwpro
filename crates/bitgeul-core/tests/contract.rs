@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, Caret, CaretRect, CatalogArgs, CellStep,
+    CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -410,13 +410,26 @@ fn edit_result() -> EditResult {
     EditResult {
         doc_id: "d1".into(),
         revision: 7,
-        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()) },
+        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None },
         page_count: 2,
         picture: None,
         skipped: 0,
         cells: None,
         keep_caret: false,
     }
+}
+/// 머리말·꼬리말·각주 안의 커서(N5). 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
+/// 본문과 표 칸의 커서(`edit_result.json`)에는 `zone`이 아예 없다.
+fn caret_zones() -> Vec<Caret> {
+    [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote]
+        .into_iter()
+        .zip(2..)
+        .map(|(zone, control)| Caret {
+            pos: TextPos { section: 0, para: 0, offset: 3, cell: vec![CellStep { control, cell: 0, para: 0 }] },
+            rect: Some(caret_rect()),
+            zone: Some(zone),
+        })
+        .collect()
 }
 fn selection() -> Selection {
     Selection {
@@ -534,8 +547,8 @@ fn cases() -> Vec<(&'static str, String)> {
                 doc_id: "d1".into(),
                 page_count: 2,
                 pages: vec![
-                    PageBox { index: 0, width: 793.7, height: 1122.5, page_number: 1, footer_top: 1009.1 },
-                    PageBox { index: 1, width: 793.7, height: 1122.5, page_number: 2, footer_top: 1009.1 },
+                    PageBox { index: 0, width: 793.7, height: 1122.5, page_number: 1, footer_top: 1009.1, header_bottom: 113.4 },
+                    PageBox { index: 1, width: 793.7, height: 1122.5, page_number: 2, footer_top: 1009.1, header_bottom: 113.4 },
                 ],
             }),
         ),
@@ -557,6 +570,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("check_result.json", j(&check_result())),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
+        ("caret_zones.json", j(&caret_zones())),
         ("format_state.json", j(&format_state())),
         ("page_number_state.json", j(&page_number_state())),
         ("page_setup.json", j(&page_setup())),
@@ -690,6 +704,8 @@ fn edit_cmds_roundtrip() {
     assert_eq!(r, edit_result());
     let s: Selection = serde_json::from_value(stored("selection.json")).unwrap();
     assert_eq!(s, selection());
+    let c: Vec<Caret> = serde_json::from_value(stored("caret_zones.json")).unwrap();
+    assert_eq!(c, caret_zones());
     let m: Vec<Moved> = serde_json::from_value(stored("moved.json")).unwrap();
     assert_eq!(m, moved_list());
     let f: FileReport = serde_json::from_value(stored("file_report.json")).unwrap();
@@ -824,6 +840,8 @@ fn error_codes_all_have_korean_message() {
             "NO_TRANSCRIPT", "AI_BUSY",
             // 첫 바퀴 S2
             "NAME_TAKEN",
+            // 두 번째 바퀴 N5
+            "ZONE_UNSUPPORTED",
         ]
     );
     for (code, text) in [
@@ -844,6 +862,7 @@ fn error_codes_all_have_korean_message() {
             ErrorCode::NameTaken,
             "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.",
         ),
+        (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -864,9 +883,9 @@ fn error_codes_json_lists_all() {
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, 맨 끝에 S2 코드 하나가 붙는다.
+    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, 맨 끝에 N5 코드 하나가 붙는다.
     // 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
-    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1;
+    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -1107,7 +1126,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 67);
+    assert_eq!(ErrorCode::ALL.len(), 68);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1188,7 +1207,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 67);
+    assert_eq!(ErrorCode::ALL.len(), 68);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1283,7 +1302,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 67);
+    assert_eq!(ErrorCode::ALL.len(), 68);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

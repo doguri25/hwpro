@@ -43,6 +43,11 @@ impl EngineError {
         Self::new(ErrorCode::PartLocked, format!("잠긴 문단: 구역 {section} 원본 문단 {para}"))
     }
 
+    /// 머리말·꼬리말·각주 안에서는 아직 되지 않는 일(`zone.rs`).
+    pub fn zone_unsupported() -> Self {
+        Self::new(ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 자리에서 지원하지 않는 일")
+    }
+
     /// 아직 지원하지 않는 위치·동작. 화면부에는 `BAD_POSITION`으로 간다.
     pub fn unsupported() -> Self {
         Self::new(ErrorCode::BadPosition, "지원하지 않는 위치·동작")

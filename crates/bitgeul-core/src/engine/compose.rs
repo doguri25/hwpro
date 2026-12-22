@@ -10,6 +10,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::edit;
 use super::error::EngineError;
+use super::zone;
 use super::DocEngine;
 use crate::protocol::{EditCmd, EditResult, TextPos};
 
@@ -68,6 +69,8 @@ impl DocEngine {
         self.ensure_editable()?;
         let cmd = EditCmd::InsertText { at: at.clone(), text: text.to_string() };
         edit::precheck(&cmd)?;
+        // 옛 임시 글이 있으면 아래 검사는 그 글을 지운 뒤에 한다. 자리의 종류는 임시 글과 상관없으므로 먼저 본다.
+        zone::check(&self.core, &cmd)?;
         if self.composition.is_none() {
             edit::validate(&self.core, &cmd)?;
             if text.is_empty() {

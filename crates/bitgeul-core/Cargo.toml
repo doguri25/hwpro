@@ -378,6 +378,10 @@ required-features = ["testkit"]
 name = "page_number"
 required-features = ["testkit"]
 
+[[test]]
+name = "zone"
+required-features = ["testkit"]
+
 [[example]]
 name = "no_net_tour"
 required-features = ["testkit"]

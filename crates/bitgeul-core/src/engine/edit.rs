@@ -22,6 +22,7 @@ use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture;
 use super::table;
+use super::zone;
 use crate::protocol::{EditCmd, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
@@ -240,8 +241,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 지금 문서에 맞는지까지 본다. 틀리면 `BAD_POSITION`.
+/// 지금 문서에 맞는지까지 본다. 틀리면 `BAD_POSITION`, 머리말·꼬리말·각주 자리에서 안 되는 명령이면 `ZONE_UNSUPPORTED`.
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    zone::check(core, cmd)?;
     precheck(cmd)?;
     if table::is_table_cmd(cmd) {
         // 표 자리·좌표(`BAD_POSITION`)는 잠금 검사 전에 본다. 잠금은 `check_locks`, 명령별 검사는 `exec_table`.

@@ -28,6 +28,7 @@ use self::glyphs::ParaGlyphs;
 use super::edit::{split_slot, EndKeep};
 use super::error::EngineError;
 use super::place::page_range;
+use super::zone::{self, Zone};
 use super::DocEngine;
 use crate::protocol::{
     Caret, CaretRect, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
@@ -79,25 +80,11 @@ fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
 
 /// `pos`의 컨테이너 문단들(본문 구역, 또는 칸). 없는 구역·문단·칸이거나 표가 아니면 `BAD_POSITION`.
 fn container<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a [Paragraph], EngineError> {
-    let mut paras: &[Paragraph] = &core
-        .document()
-        .sections
-        .get(pos.section as usize)
-        .ok_or_else(EngineError::bad_position)?
-        .paragraphs;
-    let mut index = pos.para;
-    for step in &pos.cell {
-        let control = paras
-            .get(index as usize)
-            .and_then(|p| p.controls.get(step.control as usize))
-            .ok_or_else(EngineError::bad_position)?;
-        let Control::Table(table) = control else {
-            return Err(EngineError::bad_position());
-        };
-        paras = &table.cells.get(step.cell as usize).ok_or_else(EngineError::bad_position)?.paragraphs;
-        index = step.para;
+    match zone::zone_of(core, pos) {
+        Ok(Zone::Body | Zone::Cell) => zone::paragraphs(core, pos),
+        // 머리말·꼬리말·각주의 커서와 선택은 아직 없다(N5 ③).
+        _ => Err(EngineError::bad_position()),
     }
-    Ok(paras)
 }
 
 /// `pos`가 가리키는 문단 글. offset이 길이를 넘으면 `BAD_POSITION`.
@@ -443,7 +430,7 @@ impl DocEngine {
             Some(g) => Some(g.rect),
             None => self.geo(&pos)?.map(|g| g.rect),
         };
-        Ok(Some(Caret { pos, rect }))
+        Ok(Some(Caret { pos, rect, zone: None }))
     }
 
     /// 표가 붙은 문단의 자리인가.
@@ -470,7 +457,7 @@ impl DocEngine {
         // 글자 묶음 가운데면 묶음 뒤.
         let offset = offset.checked_sub(1).and_then(|o| next_boundary(&para.text, o)).unwrap_or(offset);
         let rect = g.caret_on(offset, line)?.rect;
-        Some(Caret { pos: with_leaf(&at, leaf(&at), offset), rect: Some(rect) })
+        Some(Caret { pos: with_leaf(&at, leaf(&at), offset), rect: Some(rect), zone: None })
     }
 
     /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`.

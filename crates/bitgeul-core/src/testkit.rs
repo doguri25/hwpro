@@ -1451,6 +1451,103 @@ pub fn locked_letter_fixture() -> Vec<u8> {
     lock_hwpx_paras(&letter_fixture(true), |k| k == 3)
 }
 
+// ---- 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5) ----
+
+/// `zone_fixture`에서 글이 든 자리.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ZoneSpot {
+    /// 본문 문단 0.
+    Body,
+    /// 표 칸 1.
+    Cell,
+    Header,
+    Footer,
+    Footnote,
+    Endnote,
+    /// 머리말 문단 1에 든 표의 칸 0.
+    TableInHeader,
+    /// 표 칸 3에 든 각주.
+    NoteInCell,
+}
+
+impl ZoneSpot {
+    /// 그 자리의 처음(글자 0).
+    pub fn find(self, core: &DocumentCore) -> crate::protocol::TextPos {
+        use crate::protocol::{CellStep, TextPos};
+        use rhwp::model::control::Control;
+        use rhwp::model::paragraph::Paragraph;
+
+        fn first(paras: &[Paragraph], f: impl Fn(&Control) -> bool) -> (u32, u32) {
+            paras
+                .iter()
+                .enumerate()
+                .find_map(|(p, x)| x.controls.iter().position(&f).map(|c| (p as u32, c as u32)))
+                .expect("시험 문서의 컨트롤")
+        }
+        let paras = &core.document().sections[0].paragraphs;
+        let step = |control, cell, para| CellStep { control, cell, para };
+        let pos = |para, cell| TextPos { section: 0, para, offset: 0, cell };
+        let one = |f: fn(&Control) -> bool| {
+            let (p, c) = first(paras, f);
+            pos(p, vec![step(c, 0, 0)])
+        };
+        let table = |c: &Control| matches!(c, Control::Table(_));
+        match self {
+            ZoneSpot::Body => pos(0, vec![]),
+            ZoneSpot::Cell => {
+                let (p, c) = first(paras, table);
+                pos(p, vec![step(c, 1, 0)])
+            }
+            ZoneSpot::Header => one(|c| matches!(c, Control::Header(_))),
+            ZoneSpot::Footer => one(|c| matches!(c, Control::Footer(_))),
+            ZoneSpot::Footnote => one(|c| matches!(c, Control::Footnote(_))),
+            ZoneSpot::Endnote => one(|c| matches!(c, Control::Endnote(_))),
+            ZoneSpot::TableInHeader => {
+                let (p, c) = first(paras, |c| matches!(c, Control::Header(_)));
+                let Control::Header(h) = &paras[p as usize].controls[c as usize] else { unreachable!() };
+                let (q, t) = first(&h.paragraphs, table);
+                pos(p, vec![step(c, 0, q), step(t, 0, 0)])
+            }
+            ZoneSpot::NoteInCell => {
+                let (p, c) = first(paras, table);
+                let Control::Table(t) = &paras[p as usize].controls[c as usize] else { unreachable!() };
+                let (q, n) = first(&t.cells[3].paragraphs, |c| matches!(c, Control::Footnote(_)));
+                pos(p, vec![step(c, 3, q), step(n, 0, 0)])
+            }
+        }
+    }
+}
+
+/// `EditFixture::Table`에 머리말(문단 0 "머리말 글", 문단 1 표), 꼬리말("꼬리말 글"), 본문 문단 2의 각주("각주 글")와 미주, 칸 3 안의
+/// 각주를 더한 문서. 자리는 `ZoneSpot::find`로 찾는다.
+pub fn zone_fixture(hwpx: bool) -> Vec<u8> {
+    use rhwp::model::control::Control;
+
+    let mut doc = build_edit(EditFixture::Table);
+    doc.insert_footnote_native(0, 2, 1).expect("각주 넣기");
+    doc.insert_text_in_footnote_native(0, 2, 0, 0, 2, "각주 글").expect("각주 글");
+    for (header, text) in [(true, "머리말 글"), (false, "꼬리말 글")] {
+        doc.create_header_footer_native(0, header, 0).expect("머리말·꼬리말 만들기");
+        doc.insert_text_in_header_footer_native(0, header, 0, 0, 0, text).expect("머리말·꼬리말 글");
+    }
+    let sec = &mut doc.document_mut().sections[0];
+    let (table, noted) = (sec.paragraphs[1].clone(), sec.paragraphs[2].clone());
+    for c in sec.paragraphs.iter_mut().take(2).flat_map(|p| &mut p.controls) {
+        match c {
+            Control::Header(h) => h.paragraphs.push(table.clone()),
+            Control::Table(t) => t.cells[3].paragraphs.push(noted.clone()),
+            _ => {}
+        }
+    }
+    sec.raw_stream = None;
+    doc.insert_endnote_native(0, 2, 3).expect("미주 넣기");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
 // ---- ODT(첫 바퀴 F1) ----
 
 /// 시험용 ODT `content.xml`: 이름공간을 선언한 뿌리와 `office:body > office:text` 안에 `body`를 그대로 넣는다.
