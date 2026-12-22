@@ -205,35 +205,15 @@ pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Resul
     as_saved(core, at)
 }
 
-/// 고친 모형을 저장본을 다시 연 모형과 같게 둔다. 화면이 둘에서 다르게 짜이는 까닭 둘을 없앤다.
-///
-/// - hwpx의 내보내기는 rhwp가 스스로 잰 줄을 쓰지 않는다. 저장본의 그 문단에는 줄이 없고, 줄이 없는 꼬리말은 아래 맞춤을 다른 띠로
-///   한다(`textHeight`가 아니라 그 쪽 구역의 꼬리말 여백). 그래서 모형에서도 그 줄을 비운다(그릴 때 rhwp가 같은 줄을 다시 잰다).
-/// - 원본 바이트를 버린 구역에 봉인이 남으면 rhwp가 "고친 문서"로 보고 본문의 세로 자리를 다른 규칙으로 놓는다(`page_fit` 머리 2).
+/// 고친 모형을 저장본을 다시 연 모형과 같게 둔다. hwpx의 내보내기는 rhwp가 스스로 잰 줄을 쓰지 않는다. 저장본의 그 문단에는 줄이
+/// 없고, 줄이 없는 꼬리말은 아래 맞춤을 다른 띠로 한다(`textHeight`가 아니라 그 쪽 구역의 꼬리말 여백). 그래서 모형에서도 그 줄을
+/// 비운다(그릴 때 rhwp가 같은 줄을 다시 잰다).
 pub(crate) fn as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
     if core.document().layout_profile().hwpx_container() {
         let own = |p: &Paragraph| !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & page_fit::MADE != 0);
         paras_mut(core, at)?.iter_mut().filter(|p| own(p)).for_each(|p| {
             page_fit::clear_lines(p);
         });
-    }
-    unseal(core)
-}
-
-/// 원본 바이트를 버린 구역의 봉인을 떼고, 뗀 것이 있으면 문서를 처음부터 다시 조판하게 한다. 바이트가 남은 구역은 바이트를
-/// 돌려놓는다. 봉인은 바이트를 다시 쓸지 정할 때만 쓰므로 저장 바이트는 같다. 한 번 뗀 뒤의 고침은 다시 조판하지 않는다.
-pub(crate) fn unseal(core: &mut DocumentCore) -> Result<(), EngineError> {
-    if !core.document().layout_profile().session_edited() {
-        return Ok(());
-    }
-    core.document_mut().sections.iter_mut().filter(|s| s.raw_stream.is_none()).for_each(|s| s.raw_provenance = None);
-    for s in 0..core.document().sections.len() {
-        let own = &mut core.document_mut().sections[s];
-        let kept = (own.raw_stream.take(), own.raw_provenance.take());
-        let done = core.refresh_section_native(s);
-        let own = &mut core.document_mut().sections[s];
-        (own.raw_stream, own.raw_provenance) = kept;
-        done.map_err(failed("다시 조판"))?;
     }
     Ok(())
 }

@@ -576,7 +576,6 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         let caret = run(core, journal, cmd, act)?;
         // 뒤 구역은 이 구역의 머리말을 이어받는다.
         page_number::refresh(core, s as usize)?;
-        zone_edit::unseal(core)?;
         Ok(caret)
     })?;
     Ok(Some(Applied { forward: cmd.clone(), undo, caret }))
