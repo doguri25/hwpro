@@ -1,7 +1,7 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
 import type { BackendError } from '../backend';
-import type { CharProps, EditCmd, EditResult, Motion, TextPos } from '../protocol';
+import type { CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
 
 export type Intent =
@@ -14,7 +14,14 @@ export type Intent =
   | { kind: 'paste'; text: string; later?: Promise<string | null> } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
-  | { kind: 'place'; page: number; x: number; y: number; extend: boolean }
+  /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */
+  | { kind: 'selectAll' }
+  /** `zone`: 누른 곳이 그 여백이다. 같은 여백에 들어가 있을 때만 그 안에 커서를 놓고, 아니면 전과 같이 본문의 누르기다. */
+  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind }
+  /** 그 쪽의 머리말(꼬리말)에 들어간다. `at`(쪽 px)이 없으면 처음 자리. `after`가 끝나기를 기다렸다 묻는다. 끝나면(버려져도) `done`. */
+  | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<unknown>; done: (r: ZoneEntry) => void }
+  /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. */
+  | { kind: 'leaveZone'; done: () => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). 끝나면(버려져도) `done`.
@@ -36,6 +43,9 @@ export type Intent =
    * 답은 `done`: 만든 것과 결과. 줄이 버려지거나 고침이 거절되면 `done(null)`, `build`가 던지면 `done(null, 오류)`.
    */
   | { kind: 'format'; build: FormatBuild; done: (r: FormatOutcome | null, e?: unknown) => void };
+
+/** 들어가기의 끝: 들어갔다, 그 쪽에 없다, 표 칸 안에 놓여 들어갈 수 없다, 묻지 못했다. */
+export type ZoneEntry = 'in' | 'none' | 'inTable' | 'failed';
 
 /** 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. */
 export type FormatStep = { cmd: EditCmd } | { pending: CharProps } | { error: string };
@@ -92,7 +102,8 @@ export class IntentQueue {
       else if (i.kind === 'batch') i.done(null, null);
       else if (i.kind === 'format') i.done(null);
       else if (i.kind === 'pageBreak') i.done?.(false);
-      else if (i.kind === 'goto' || i.kind === 'turn') i.done();
+      else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone') i.done();
+      else if (i.kind === 'enterZone') i.done('failed');
     }
   }
 

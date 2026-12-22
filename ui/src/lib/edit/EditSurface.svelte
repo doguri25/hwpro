@@ -1,7 +1,7 @@
 <script lang="ts">
   // 숨은 입력칸: 글쇠·입력기·복사·붙여넣기를 받아 편집 의도로 바꾸고, 종이 누르기·끌기를 의도로 보낸다.
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
-  import type { Backend, DocId } from '../protocol';
+  import type { Backend, DocId, MarginKind } from '../protocol';
   import type { EditorSession } from './editor.svelte';
   import { clipboardPictures, clipboardText } from './clipboard';
   import { editIntent } from './editKeys';
@@ -11,6 +11,7 @@
   import { PointerTracker } from './pointer';
   import type { TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
+  import { inTableCell } from './zoneText';
   import { untrack } from 'svelte';
 
   let {
@@ -31,6 +32,8 @@
     ontablekey,
     blocked = false,
     footer = null,
+    zones = null,
+    onleave,
   }: {
     editor: EditorSession;
     backend: Backend;
@@ -64,6 +67,10 @@
     blocked?: boolean;
     /** 종이의 아래 여백(쪽 px). 여백을 눌렀다 그대로 떼면 커서를 옮기지 않고 `open`을 부른다. 끌면 지금처럼 글을 고른다. */
     footer?: { has: (page: number, y: number) => boolean; open: (page: number, x: number, y: number) => void } | null;
+    /** 머리말·꼬리말이 놓이는 여백(쪽 px). 두 번 누르면 `enter`를 부르고, 들어가 있는 동안 그 여백의 누름은 그 안의 커서 놓기다. */
+    zones?: { at: (page: number, y: number) => MarginKind | null; enter: (page: number, which: MarginKind, x: number, y: number) => void } | null;
+    /** 머리말·꼬리말 안의 Esc: 본문으로 나온다. 없으면 편집 세션에 바로 시킨다. */
+    onleave?: () => void;
   } = $props();
 
   let ta = $state<HTMLTextAreaElement>();
@@ -154,7 +161,7 @@
   function tableKey(e: KeyboardEvent): boolean {
     if (!tables || !ontablekey) return false;
     const cellSel = tables.selection !== null;
-    const inCell = (editor.caret?.pos.cell.length ?? 0) > 0;
+    const inCell = inTableCell(editor.caret);
     const it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing: e.isComposing || ime.composing });
     if (!it) return false;
     const r = ontablekey(it);
@@ -205,7 +212,7 @@
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
         if (!key) break;
-        const it = editIntent(key, isMac, { inCell: (editor.caret?.pos.cell.length ?? 0) > 0 });
+        const it = editIntent(key, isMac, { inCell: inTableCell(editor.caret), inZone: !!editor.caret?.zone });
         // 복사·잘라내기는 copy·cut 사건이 클립보드에 넣는다(여기서 막으면 사건이 오지 않는다).
         if (it === null || it === 'copy') break;
         if (it === 'swallow') {
@@ -252,10 +259,20 @@
     if (blocked) return;
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
+    // 머리말·꼬리말 안의 Esc는 본문으로 나온다. 조합 중이면 입력기의 몫이다(조합만 풀린다).
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    if (e.key === 'Escape' && plain && editor.caret?.zone && !e.isComposing && !ime.composing && e.keyCode !== 229) {
+      e.preventDefault();
+      e.stopPropagation();
+      typing = false;
+      if (onleave) onleave();
+      else void editor.leaveZone();
+      return;
+    }
     // 조합 중 쪽 나누기: 입력기가 먼저 확정하지 않고 글쇠를 넘긴 때다. 조합을 확정해 줄에 넣은 뒤 나눈다(모양 단축키와 같은 길).
     // 확정 뒤 같은 글쇠가 한 번 더 와도 이미 나뉜 문단 맨 앞이라 아무 일도 없다.
     if (e.isComposing || ime.composing) {
-      const it = editIntent(e, isMac, { inCell: (editor.caret?.pos.cell.length ?? 0) > 0 });
+      const it = editIntent(e, isMac, { inCell: inTableCell(editor.caret), inZone: !!editor.caret?.zone });
       if (it !== null && typeof it === 'object' && it.kind === 'pageBreak') {
         e.preventDefault();
         e.stopPropagation();
@@ -365,6 +382,9 @@
         !!pl && p.x >= pl.left && p.x <= pl.left + (pl.width ?? Infinity) && p.y >= pl.top && p.y <= pl.top + (pl.height ?? Infinity);
       return inside ? at : null;
     };
+    /** 마지막으로 종이를 누른 자리(창 좌표). 도구가 가져간 누름과 끌기는 두 번 누르기로 치지 않는다. */
+    let pressed: { x: number; y: number } | null = null;
+    const forget = () => (pressed = null);
     const down = (e: PointerEvent) => {
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
@@ -375,11 +395,17 @@
       if (ime.composing) ta?.blur();
       ta?.focus({ preventScroll: true });
       const p = content(e, el);
-      const at = e.shiftKey ? null : pageAt(p);
+      const on = pageAt(p);
+      const at = e.shiftKey ? null : on;
+      const margin = (on && zones?.at(on.page, on.y)) ?? null;
+      /** 들어가 있는 머리말·꼬리말의 여백을 눌렀다: 그림·표·쪽 번호 판을 거치지 않고 그 안에 커서를 놓는다. */
+      const within = margin !== null && editor.caret?.zone === margin;
+      pressed = at && { x: e.clientX, y: e.clientY };
       // 누른 점을 덮는 그림이 있으면 고르고 글 자리로 가지 않는다. 아니면 고르기를 풀고 지금처럼.
       if (pictures) {
-        const hit = at ? pictures.pick(at.page, at.x, at.y) : null;
+        const hit = at && !within ? pictures.pick(at.page, at.x, at.y) : null;
         if (hit) {
+          if (editor.caret?.zone) void editor.leaveZone();
           pictures.select(hit.at);
           return;
         }
@@ -390,12 +416,12 @@
       // 글 커서를 놓으며 칸 선택을 푼다. 누른 점이 든 표를 기억해 끌기가 칸을 넘는지 본다.
       if (tables) {
         tables.clear();
-        if (i) tables.press(i.page, i.x, i.y);
+        if (i && !within) tables.press(i.page, i.x, i.y);
         cellDragging = false;
       }
       // 아래 여백은 뗄 때 정한다(끌기의 시작일 수 있다).
-      footerPress = i?.kind === 'place' && at && footer?.has(at.page, at.y) ? i : null;
-      if (i && !footerPress) editor.dispatch(i);
+      footerPress = i?.kind === 'place' && at && !within && footer?.has(at.page, at.y) ? i : null;
+      if (i && !footerPress) editor.dispatch(i.kind === 'place' && margin ? { ...i, zone: margin } : i);
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
@@ -403,9 +429,10 @@
       if (!i) {
         // 아래 여백 위에서는 누를 수 있는 곳임을 커서로 보인다.
         const at = footer && !blocked && e.buttons === 0 && e.target instanceof Node && el.contains(e.target) ? pageAt(p) : null;
-        el.style.cursor = at && footer?.has(at.page, at.y) ? 'pointer' : '';
+        el.style.cursor = at && footer?.has(at.page, at.y) && editor.caret?.zone !== 'footer' ? 'pointer' : '';
         return;
       }
+      pressed = null;
       if (footerPress) {
         editor.dispatch(footerPress);
         footerPress = null;
@@ -432,11 +459,24 @@
     const up = (e: PointerEvent) => {
       const f = footerPress;
       footerPress = null;
-      if (f && e.type === 'pointerup') footer?.open(f.page, f.x, f.y);
+      if (f && e.type === 'pointerup') {
+        if (editor.caret?.zone) void editor.leaveZone();
+        footer?.open(f.page, f.x, f.y);
+      }
       tracker.up();
       tables?.release();
       cellDragging = false;
       dragging = false;
+    };
+    // 여백 두 번 누르기: 앞선 두 누름은 이미 제 길(커서 놓기·쪽 번호 판)로 갔다. 한 번 누르기를 늦추지 않으려고 뒤늦게 덮는다.
+    const twice = (e: MouseEvent) => {
+      const was = pressed;
+      pressed = null;
+      if (!zones || blocked || e.button !== 0 || e.shiftKey || !was || Math.hypot(e.clientX - was.x, e.clientY - was.y) > 6) return;
+      const at = pageAt(content(e, el));
+      const which = at && zones.at(at.page, at.y);
+      // 이미 그 안이면 앞선 누름이 커서를 놓았다.
+      if (at && which && editor.caret?.zone !== which) zones.enter(at.page, which, at.x, at.y);
     };
     // 초점·글 선택이 종이로 옮겨 가지 않게 mousedown의 기본 동작을 막는다(pointerdown을 막으면 이 사건이 오지 않는 쪽이 있다).
     const nofocus = (e: MouseEvent) => {
@@ -457,7 +497,9 @@
     const refocus = (e: FocusEvent) => {
       if (e.target === el) ta?.focus({ preventScroll: true });
     };
+    el.addEventListener('pointerdown', forget, true);
     el.addEventListener('pointerdown', down);
+    el.addEventListener('dblclick', twice);
     el.addEventListener('mousedown', nofocus);
     el.addEventListener('contextmenu', menu);
     el.addEventListener('focusin', refocus);
@@ -469,7 +511,9 @@
       ta?.focus({ preventScroll: true });
     }
     return () => {
+      el.removeEventListener('pointerdown', forget, true);
       el.removeEventListener('pointerdown', down);
+      el.removeEventListener('dblclick', twice);
       el.removeEventListener('mousedown', nofocus);
       el.removeEventListener('contextmenu', menu);
       el.removeEventListener('focusin', refocus);

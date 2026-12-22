@@ -11,9 +11,10 @@ const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right',
  * Mod는 맥이면 Cmd, 아니면 Ctrl(Mod+S 지금 저장도 창 단축키라 null). 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻.
  * `inCell`(커서가 표 칸 안)이면 Tab은 표 길(다음 칸, table/tableKeys)의 몫이라 탭 글자를 만들지 않는다(칸 안 탭 글자는 넣지 않는다).
  * 'swallow'는 아무 일도 하지 않고 기본 동작만 막는다는 뜻(칸 안 F5).
+ * `inZone`(커서가 머리말·꼬리말 안)이면 Mod+A가 그 안을 모두 고른다. 본문의 Mod+A는 지금처럼 받지 않는다.
  * Mod+Enter는 쪽 나누기다. 칸 안에서는 나눌 수 없다: 표 길(아래 줄 넣기)이 먼저 받고, 받지 않은 것(맥 Cmd+Enter)은 삼킨다.
  */
-export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } = {}): Intent | 'copy' | 'swallow' | null {
+export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean; inZone?: boolean } = {}): Intent | 'copy' | 'swallow' | null {
   if (e.altKey) return null;
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const other = isMac ? e.ctrlKey : e.metaKey;
@@ -44,6 +45,7 @@ export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } =
     case 'y': return !isMac && !shiftKey ? { kind: 'redo' } : null;
     case 'c': return shiftKey ? null : 'copy';
     case 'x': return shiftKey ? null : { kind: 'cut' };
+    case 'a': return ctx.inZone && !shiftKey ? { kind: 'selectAll' } : null;
   }
   return null;
 }

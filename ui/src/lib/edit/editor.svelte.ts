@@ -6,11 +6,12 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretRect, CharProps, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, MarginKind, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
-import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent } from './intentQueue';
+import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { textToCmds } from './textCmds';
+import { ZONE_TEXT } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -22,7 +23,7 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 /** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
-const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn']);
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone']);
 
 /** 내려가서 남은 고침을 보내는 중인 세션들의 "다 보냄" 약속(문서별). */
 const draining = new Map<DocId, Set<Promise<void>>>();
@@ -57,6 +58,15 @@ function samePos(a: TextPos, b: TextPos): boolean {
     a.cell.every((c, i) => c.control === b.cell[i].control && c.cell === b.cell[i].cell && c.para === b.cell[i].para)
   );
 }
+
+/** 같은 글 목록(본문, 같은 칸, 같은 머리말) 안의 두 자리인가. */
+function sameList(a: TextPos, b: TextPos): boolean {
+  if (a.section !== b.section || a.cell.length !== b.cell.length) return false;
+  const last = a.cell.length - 1;
+  return (last < 0 || a.para === b.para) && a.cell.every((c, i) => c.control === b.cell[i].control && c.cell === b.cell[i].cell && (i === last || c.para === b.cell[i].para));
+}
+
+const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
 
 const sameRect = (a: CaretRect | null, b: CaretRect | null): boolean =>
   a === b || (!!a && !!b && a.page === b.page && a.x === b.x && a.y === b.y && a.height === b.height);
@@ -117,6 +127,25 @@ export class EditorSession {
   /** 덧그림이 쓸 커서: 미리 보이는 글이 있으면 그 글이 시작하는 자리, 아니면 지금 커서. */
   get overlayCaret(): CaretRect | null {
     return this.preview !== '' && this.base ? this.base : (this.caret?.rect ?? null);
+  }
+
+  /** 들어온 머리말(꼬리말)에 대해 핵심부가 준 것. 커서가 나가면 뜻이 없다(`zone`으로 읽는다). */
+  private zoneInfo = $state.raw<ZoneInfo | null>(null);
+  /** 마지막 본문 자리(머리말에 들어가 있는 동안은 들어오기 전 자리). */
+  private back: TextPos | null = null;
+  /** 머리말에서 본문으로 돌아오며 놓은 커서. 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다). */
+  returned: Caret | null = null;
+
+  /** 들어가 있는 머리말·꼬리말. 본문이나 표 칸이면 null. */
+  get zone(): ZoneInfo | null {
+    const z = this.zoneInfo;
+    return z && this.caret?.zone === z.which ? z : null;
+  }
+
+  /** 들어가 있는 머리말이 놓인 쪽: 커서가 보이는 쪽, 감춘 쪽에서 들어왔으면 그 쪽. */
+  get zonePage(): number | null {
+    const z = this.zone;
+    return z && (z.hidden ? z.page : (this.caret?.rect?.page ?? z.page));
   }
 
   /** 비지 않은 선택이 있는가. */
@@ -226,6 +255,21 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'pageBreak', done }));
   }
 
+  /**
+   * `page`쪽의 머리말(꼬리말)에 들어간다(`at`은 누른 곳, 쪽 px). 들어가지 못했으면 커서는 그대로다. 까닭은 부르는 쪽이 알린다.
+   * `after`는 먼저 끝나야 하는 물음이다: 본문 자리를 묻는 요청이 뒤에 닿으면 핵심부가 들어온 쪽을 잊는다. 그동안 친 글은 줄에서 기다린다.
+   */
+  enterZone(page: number, which: MarginKind, at?: { x: number; y: number }, after?: Promise<unknown>): Promise<ZoneEntry> {
+    if (this.disposed) return Promise.resolve('failed');
+    return new Promise((done) => this.dispatch({ kind: 'enterZone', page, which, at, after, done }));
+  }
+
+  /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. 본문이면 아무 일도 없다. */
+  leaveZone(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    return new Promise((done) => this.dispatch({ kind: 'leaveZone', done }));
+  }
+
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
     if (this.disposed) return;
@@ -333,6 +377,10 @@ export class EditorSession {
   private async formatTurn(i: Extract<Intent, { kind: 'format' }>): Promise<void> {
     // 내려간 뒤의 모양 명령은 버린다(화면에서 낸 것이라 그 화면이 없다).
     if (this.disposed) return i.done(null);
+    if (this.caret?.zone) {
+      this.onNote?.(ZONE_TEXT.format);
+      return i.done(null);
+    }
     const held = this.selection;
     let range: { from: TextPos; to: TextPos };
     let keep: Selection | null = null;
@@ -495,6 +543,7 @@ export class EditorSession {
     }
     this.running = true;
     void this.resolve(i)
+      .then(() => this.syncZone())
       .catch(async (e: unknown) => {
         const err = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
         try {
@@ -523,6 +572,8 @@ export class EditorSession {
     }
     // 치명 오류와, 문서를 고치지 않는 길(커서 옮기기·누르기)의 실패는 지금처럼 error에 남긴다.
     if (FATAL.has(err.code) || NAVIGATION.has(i.kind)) {
+      // 들어가 있던 머리말이 없어졌다(되돌리기 따위): 조용히 본문으로 나온다.
+      if (!FATAL.has(err.code) && this.caret?.zone && (await this.toBody().then(() => true, () => false))) return;
       this.error = err;
       return;
     }
@@ -554,24 +605,87 @@ export class EditorSession {
     if (this.disposed) return;
     try {
       const pos = this.caret?.pos ?? DOC_START;
-      const rect = await this.backend.docCaret(this.docId, pos);
+      const at = await this.backend.docCaret(this.docId, pos);
       if (this.disposed) return;
-      this.caret = { pos, rect };
+      this.caret = this.caretFrom(pos, at);
       // 선택은 거둔다: 남겨 두면 다음 글쇠가 같은 지우기를 다시 보내 또 거절된다. 커서는 선택의 focus 자리.
       this.setSelection(null);
     } catch {
-      // 지금 커서 자리가 문서에 맞지 않다: 문서 처음으로.
+      // 지금 커서 자리가 문서에 맞지 않다: 머리말이었으면 들어오기 전 본문 자리로, 아니면 문서 처음으로.
       try {
-        const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
-        if (!this.disposed) {
-          this.caret = { pos: m.pos, rect: m.rect };
-          this.setSelection(null);
-        }
+        await this.toBody(this.caret?.zone ? this.back : null);
       } catch {
         // 그대로 둔다.
       }
     }
     this.preferredX = null;
+  }
+
+  /**
+   * 핵심부가 준 네모로 만든 커서. `zone`을 따로 주지 않으면 네모에 붙은 것(`docCaret`의 답)이고, 네모가 없어 모르면 같은 글
+   * 목록의 앞 커서를 따른다.
+   */
+  private caretFrom(pos: TextPos, at: CaretAt | null, zone: CaretZone | undefined = at?.zone): Caret {
+    const had = this.caret;
+    if (!at && !zone && had && sameList(had.pos, pos)) zone = had.zone;
+    const rect = at?.zone ? { page: at.page, x: at.x, y: at.y, height: at.height } : at;
+    return zone ? { pos, rect, zone } : { pos, rect };
+  }
+
+  /** 본문 자리 `pos`에 커서를 놓는다(머리말에서 나오기). 그 자리가 없거나 주지 않으면 문서 처음. */
+  private async toBody(pos: TextPos | null = this.back): Promise<void> {
+    let c: Caret | null = null;
+    if (pos) c = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at), () => null);
+    if (!c) {
+      const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
+      c = this.caretFrom(m.pos, m.rect, m.zone);
+    }
+    if (this.disposed) return;
+    this.preferredX = null;
+    if (this.caret?.zone) this.returned = c;
+    this.caret = c;
+    this.setSelection(null);
+  }
+
+  /**
+   * 의도 하나가 끝날 때마다: 본문이면 그 자리를 돌아올 곳으로 기억하고, 되돌리기 따위로 머리말에 들어섰으면 그 머리말을 묻는다.
+   * 물어도 그 머리말이 아니면 본문으로 나온다.
+   */
+  private async syncZone(): Promise<void> {
+    const c = this.caret;
+    if (this.disposed || !c) return;
+    const which = c.zone;
+    if (which !== 'header' && which !== 'footer') {
+      this.zoneInfo = null;
+      this.back = c.pos;
+      return;
+    }
+    const mine = (z: ZoneInfo | null) => !!z?.caret && z.which === which && sameList(z.caret.pos, c.pos);
+    if (mine(this.zoneInfo)) return;
+    const z = await this.backend.docZone(this.docId, c.rect?.page ?? 0, which).catch(() => null);
+    if (this.disposed || this.caret !== c) return;
+    if (mine(z)) this.zoneInfo = z;
+    else await this.toBody();
+  }
+
+  /**
+   * 머리말 안에서 누르기·끌기: `docHit`은 여백을 모르므로 `docZone`에 좌표를 줘 자리를 얻는다. 넓히기는 들어온 쪽의 머리말
+   * 상자 안으로 자른다(본문이나 다른 쪽까지 끌어도 그 안에 머문다). 누른 쪽에 머리말이 없으면 그대로 둔다.
+   */
+  private async placeInZone(z: ZoneInfo, i: Extract<Intent, { kind: 'place' | 'extendTo' }>, extend: boolean): Promise<void> {
+    const r = z.rect;
+    const page = extend ? (this.zonePage ?? z.page) : i.page;
+    const beyond = i.kind === 'place' && i.zone === z.which ? 0 : i.page - page;
+    const at = extend
+      ? { x: clamp(i.x, r.x, r.x + r.width), y: beyond > 0 ? r.y + r.height : beyond < 0 ? r.y : clamp(i.y, r.y, r.y + r.height) }
+      : { x: i.x, y: i.y };
+    const to = await this.backend.docZone(this.docId, page, z.which, at);
+    if (!to.caret || this.disposed) return;
+    this.preferredX = null;
+    if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? to.caret.pos, to.caret);
+    this.zoneInfo = to;
+    this.caret = to.caret;
+    this.setSelection(null);
   }
 
   private flushIdle(): void {
@@ -631,13 +745,41 @@ export class EditorSession {
         if (this.disposed) return;
         const to = typeof i.pos === 'function' ? i.pos(this.caret?.pos ?? null) : i.pos;
         if (!to) return;
-        const rect = await this.backend.docCaret(this.docId, to);
+        const at = await this.backend.docCaret(this.docId, to);
         if (this.disposed) return;
         this.preferredX = null;
-        this.caret = { pos: to, rect };
+        this.caret = this.caretFrom(to, at);
         this.setSelection(null);
       } finally {
         i.done();
+      }
+      return;
+    }
+    if (i.kind === 'leaveZone') {
+      try {
+        await this.leaveSlot();
+        if (!this.disposed && this.caret?.zone) await this.toBody();
+      } finally {
+        i.done();
+      }
+      return;
+    }
+    if (i.kind === 'enterZone') {
+      let out: ZoneEntry = 'failed';
+      try {
+        await i.after;
+        await this.leaveSlot();
+        if (this.disposed) return;
+        const z = await this.backend.docZone(this.docId, i.page, i.which, i.at);
+        if (this.disposed) return;
+        out = z.caret ? 'in' : z.exists ? 'inTable' : 'none';
+        if (!z.caret) return;
+        this.preferredX = null;
+        this.zoneInfo = z;
+        this.caret = z.caret;
+        this.setSelection(null);
+      } finally {
+        i.done(out);
       }
       return;
     }
@@ -655,7 +797,7 @@ export class EditorSession {
       case 'pageBreak': {
         if (at.cell.length > 0) {
           await this.leaveSlot();
-          if (!this.disposed) this.onNote?.(PAGE_BREAK_TEXT.inCell);
+          if (!this.disposed) this.onNote?.(this.caret?.zone ? ZONE_TEXT.pageBreak : PAGE_BREAK_TEXT.inCell);
           return i.done?.(false);
         }
         const r = await this.send([...erase, { kind: 'PageBreak', at, on: true }]);
@@ -710,10 +852,10 @@ export class EditorSession {
         const held = i.extend ? null : this.selRange();
         if (held && (i.motion === 'left' || i.motion === 'right')) {
           const pos = i.motion === 'left' ? held.from : held.to;
-          const rect = samePos(pos, here) ? (this.caret?.rect ?? null) : await this.backend.docCaret(this.docId, pos);
+          const now = samePos(pos, here) ? this.caret : this.caretFrom(pos, await this.backend.docCaret(this.docId, pos));
           if (this.disposed) return;
           this.preferredX = null;
-          this.caret = { pos, rect };
+          this.caret = now;
           this.setSelection(null);
           return;
         }
@@ -725,19 +867,32 @@ export class EditorSession {
         const m = await this.backend.docMove(this.docId, from, i.motion, keepX ? this.preferredX : null);
         if (this.disposed) return;
         this.preferredX = vertical ? m.preferredX : null;
-        if (i.extend) return this.selectTo(this.selection?.anchor ?? from, m.pos, m.rect);
-        this.caret = { pos: m.pos, rect: m.rect };
+        const to = this.caretFrom(m.pos, m.rect, m.zone);
+        if (i.extend) return this.selectTo(this.selection?.anchor ?? from, to);
+        this.caret = to;
         this.setSelection(null);
         return;
+      }
+      case 'selectAll': {
+        await this.leaveSlot();
+        const start = await this.backend.docMove(this.docId, this.here(), 'docStart', null);
+        const end = await this.backend.docMove(this.docId, start.pos, 'docEnd', null);
+        if (this.disposed) return;
+        this.preferredX = null;
+        return this.selectTo(start.pos, this.caretFrom(end.pos, end.rect, end.zone));
       }
       case 'place':
       case 'extendTo': {
         await this.leaveSlot();
-        const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
-        if (!hit || this.disposed) return;
-        this.preferredX = null;
         const extend = i.kind === 'extendTo' || i.extend;
-        if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit.pos, hit.rect);
+        const z = this.zone;
+        if (z && (extend || (i.kind === 'place' && i.zone === z.which))) return this.placeInZone(z, i, extend);
+        const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
+        if (this.disposed) return;
+        // 머리말에 있다가 글이 없는 곳을 눌렀다: 들어오기 전 본문 자리로 나온다.
+        if (!hit) return z ? this.toBody() : undefined;
+        this.preferredX = null;
+        if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit);
         this.caret = hit;
         this.setSelection(null);
         return;
@@ -786,7 +941,7 @@ export class EditorSession {
       // 모양 명령: 선택과 커서(선택 끝)를 그대로 둔다. 커서 네모는 같은 자리면 앞 네모(글자 도구의 닻이 움직이지 않게).
       const focus = h.sel.focus;
       const rect = before && samePos(before.pos, focus) ? before.rect : samePos(r.caret.pos, focus) ? r.caret.rect : (before?.rect ?? null);
-      this.caret = { pos: focus, rect };
+      this.caret = this.caretFrom(focus, rect, before?.zone);
       this.selection = h.sel;
       this.selectionText = h.text;
     }
@@ -862,26 +1017,28 @@ export class EditorSession {
     const s = this.hasSelection ? this.selection : null;
     if (!c) return;
     try {
-      const rect = await this.backend.docCaret(this.docId, c.pos);
+      const now = this.caretFrom(c.pos, await this.backend.docCaret(this.docId, c.pos));
       const sel = s ? await this.backend.docSelect(this.docId, s.anchor, s.focus) : null;
       if (this.disposed || this.caret !== c) return;
-      if (!sameRect(rect, c.rect)) {
-        this.caret = { pos: c.pos, rect };
+      if (!sameRect(now.rect, c.rect) || now.zone !== c.zone) {
+        this.caret = now;
         this.preferredX = null;
       }
       if (sel && this.selection === s) this.selection = sel;
     } catch {
-      // 다음 요청이 다시 맞춘다.
+      // 다음 요청이 다시 맞춘다. 머리말이 없어졌으면 조용히 본문으로 나온다.
+      if (c.zone && !this.disposed && this.caret === c) await this.toBody().catch(() => {});
     }
   }
 
-  private async selectTo(anchor: TextPos, focus: TextPos, rect: CaretRect | null): Promise<void> {
-    const s = await this.backend.docSelect(this.docId, anchor, focus);
+  /** `anchor`부터 커서 `to`까지 고른다. */
+  private async selectTo(anchor: TextPos, to: Caret): Promise<void> {
+    const s = await this.backend.docSelect(this.docId, anchor, to.pos);
     if (this.disposed) return;
     // focus가 컨테이너 안으로 잘렸으면 커서 자리를 다시 묻는다.
-    const caretRect = samePos(s.focus, focus) ? rect : await this.backend.docCaret(this.docId, s.focus);
+    const now = samePos(s.focus, to.pos) ? to : this.caretFrom(s.focus, await this.backend.docCaret(this.docId, s.focus), s.zone);
     if (this.disposed) return;
-    this.caret = { pos: s.focus, rect: caretRect };
+    this.caret = now;
     this.setSelection(s);
     if (!this.hasSelection) return;
     const r = this.selRange()!;

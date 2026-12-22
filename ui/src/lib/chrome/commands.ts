@@ -4,6 +4,7 @@
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
+import { MARGIN_NAMES, ZONE_TEXT } from '../edit/zoneText';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { UPDATE_TEXT } from '../update/updateText';
@@ -22,7 +23,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'check' | 'update';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'check' | 'update';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -40,6 +41,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   쪽번호: 'pageNumber',
   용지: 'pageSetup',
   여백: 'pageSetup',
+  머리말: 'header',
+  꼬리말: 'footer',
   검사: 'check',
   업데이트: 'update',
 };
@@ -107,6 +110,14 @@ export function pageNumberItem(opts: { disabled?: boolean } = {}): CommandItem {
 export function pageSetupItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'pageSetup', name: '용지', alias: '여백', hint: PAGE_SETUP_TEXT.commandHint };
   return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 머리말·꼬리말 줄. 들어갈 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
+export function marginItems(opts: { disabled?: boolean } = {}): CommandItem[] {
+  return (['header', 'footer'] as const).map((id) => {
+    const row: CommandItem = { id, name: MARGIN_NAMES[id], hint: ZONE_TEXT.commandHint };
+    return opts.disabled ? { ...row, disabled: true } : row;
+  });
 }
 
 /**

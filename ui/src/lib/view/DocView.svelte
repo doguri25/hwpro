@@ -17,7 +17,7 @@
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, ErrorCode, PageBox, SelRect } from '../protocol';
+  import type { Backend, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { BOTTOM_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -35,6 +35,8 @@
   import PageSetupTool from '../edit/PageSetupTool.svelte';
   import { PageSetupSession } from '../edit/pageSetupSession.svelte';
   import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
+  import ZoneBand from '../edit/ZoneBand.svelte';
+  import { ZONE_TEXT } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
@@ -374,7 +376,7 @@
   let tableTool = $state<ReturnType<typeof ContextTool>>();
   /** 표 도구의 둘째 줄(배경·테두리). 다룰 표나 칸 선택이 바뀌면 첫 줄로. */
   let tableOpen = $state<'main' | 'fill' | 'border'>('main');
-  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.caret?.pos ?? null) : null);
+  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.caret?.zone ? null : (editor.caret?.pos ?? null)) : null);
   const tableTargetKey = $derived(tableTarget ? JSON.stringify([tableTarget.table.at, tableTarget.selection?.range ?? null]) : '');
   $effect(() => {
     void tableTargetKey;
@@ -455,6 +457,11 @@
     }
     if (editor !== ed) return;
     await ed.idle();
+    if (ed.caret?.zone) {
+      // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
+      if (!at) return void onnotice?.(ZONE_TEXT.picture);
+      await ed.leaveZone();
+    }
     await insertSrc(ed, at ?? ed.caret?.pos ?? DOC_START, src);
   }
 
@@ -464,6 +471,7 @@
     if (!ed || mode === 'grid') return;
     await ed.idle();
     if (editor !== ed) return;
+    if (ed.caret?.zone) return void onnotice?.(ZONE_TEXT.picture);
     await insertSrc(ed, ed.caret?.pos ?? DOC_START, src);
   }
 
@@ -516,12 +524,21 @@
     return { left: p.left + n.x * p.scale, top: p.top + top * p.scale, width: 0, height: (b.height - top) * p.scale };
   });
 
+  /** 두 번 누르기가 앞선 한 번 누르기를 덮을 때마다 오른다. */
+  let numberTurn = 0;
+  /** 아직 끝나지 않은 한 번 누르기의 물음(`docHit`)들. */
+  let numberAsks: Promise<unknown> = Promise.resolve();
+
   /** 아래 여백을 눌렀다: 판을 연다. 본문이 여백까지 넘친 쪽에서 글을 눌렀으면 지금처럼 커서를 놓는다. */
   async function openNumberTool(page: number, x: number, y: number): Promise<void> {
     const ed = editor;
     if (!ed) return;
-    const rect = (await backend.docHit(tab.docId, page, x, y).catch(() => null))?.rect;
-    if (ed !== editor) return;
+    const turn = numberTurn;
+    const ask = backend.docHit(tab.docId, page, x, y).catch(() => null);
+    numberAsks = Promise.all([numberAsks, ask]);
+    const rect = (await ask)?.rect;
+    // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름의 판은 띄우지 않는다.
+    if (ed !== editor || turn !== numberTurn) return;
     if (rect && rect.page === page && y >= rect.y && y <= rect.y + rect.height) return ed.dispatch({ kind: 'place', page, x, y, extend: false });
     numberTool = { editor: ed, page, x, y };
   }
@@ -530,6 +547,10 @@
   export function pageNumber(): boolean {
     if (mode === 'grid') {
       onnotice?.(PAGE_NUMBER_TEXT.grid);
+      return false;
+    }
+    if (inZone()) {
+      onnotice?.(ZONE_TEXT.pageNumber);
       return false;
     }
     const b = boxOf(curIndex);
@@ -552,6 +573,70 @@
     if (refocus) surface?.focusInput();
   }
 
+  // ---- 머리말·꼬리말에 들어가 고치기(N5) ----
+  const zone = $derived(editor?.zone ?? null);
+  /** 커서가 머리말·꼬리말 안인가. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
+  export function inZone(): boolean { return !!editor?.caret?.zone; }
+  /** 들어오기 전에 보던 곳(Esc가 되돌린다). */
+  let zoneSpot: Spot | null = null;
+  $effect(() => {
+    if (!zone) zoneSpot = null;
+  });
+  /** 여백을 아는 쪽에서만 들어간다(md·odt는 여백 자리를 보내지 않는다). */
+  const zones = $derived(
+    docCaps(tab.format).format
+      ? {
+          at: (page: number, y: number): MarginKind | null => {
+            const b = boxOf(page);
+            return y < (b?.headerBottom ?? 0) ? 'header' : y > (b?.footerTop ?? Infinity) ? 'footer' : null;
+          },
+          enter: (page: number, which: MarginKind, x: number, y: number) => void enterZone(page, which, { x, y }),
+        }
+      : null,
+  );
+
+  /** `page`쪽의 머리말·꼬리말에 들어간다. 없거나 들어갈 수 없으면 알리고 false. 떠 있던 판과 고르기는 걷는다. */
+  async function enterZone(page: number, which: MarginKind, at?: { x: number; y: number }): Promise<boolean> {
+    const ed = editor;
+    if (!ed) return false;
+    numberTurn++;
+    numberTool = null;
+    if (setupOpen) closeSetupTool(false);
+    pictures?.select(null);
+    tables?.clear();
+    surface?.commitComposition(true);
+    surface?.focusInput();
+    const spot = inZone() ? zoneSpot : spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh);
+    const r = await ed.enterZone(page, which, at, numberAsks);
+    if (ed !== editor) return false;
+    if (r === 'in') zoneSpot = spot;
+    else onnotice?.(ZONE_TEXT[r](which));
+    return r === 'in';
+  }
+
+  /** 지금 보는 쪽의 머리말·꼬리말에 들어간다(막대 `/머리말`·`/꼬리말`). 모두 보기·편집할 수 없는 문서면 false. */
+  export async function enterMargin(which: MarginKind): Promise<boolean> {
+    if (mode === 'grid') {
+      onnotice?.(ZONE_TEXT.grid);
+      return false;
+    }
+    const b = boxOf(curIndex);
+    return b ? enterZone(b.index, which) : false;
+  }
+
+  /** Esc: 들어오기 전 본문 자리와 보던 곳으로. */
+  async function leaveZone(): Promise<void> {
+    const ed = editor;
+    const was = zoneSpot;
+    await ed?.leaveZone();
+    await tick();
+    if (!was || !scroller || !ed || ed !== editor || ed.caret !== ed.returned) return;
+    const top = topOf(was, layout.slots, caretNow(), vh);
+    if (top === null) return;
+    scroller.scrollTop = top;
+    scrollTop = scroller.scrollTop;
+  }
+
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
   export function editSession(): EditorSession | null { return editor; }
 
@@ -569,7 +654,7 @@
   /** 포인터가 있는 쪽(여백이 0인 변도 잡히게 종이 밖 8px까지). */
   let hoverPage = $state<number | null>(null);
   const marginsOn = $derived(
-    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && editor.composing === '' && !dragging && !fan?.open,
+    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && editor.composing === '' && !dragging && !fan?.open && !zone,
   );
   /** 여백 금을 둘 쪽: 포인터가 있는 쪽, 판이 열려 있으면 보이는 쪽 모두. */
   const linePages = $derived(setupOpen ? visiblePlaces.map((p) => p.page) : hoverPage === null ? [] : [hoverPage]);
@@ -598,6 +683,10 @@
       onnotice?.(PAGE_SETUP_TEXT.grid);
       return false;
     }
+    if (inZone()) {
+      onnotice?.(ZONE_TEXT.pageSetup);
+      return false;
+    }
     const ps = setups;
     const b = boxOf(curIndex);
     if (!ps || !b) return false;
@@ -618,6 +707,8 @@
   // 모두 보기로 가면 판은 닫힌다(돌아왔을 때 저절로 다시 뜨지 않게).
   $effect(() => {
     if (mode === 'grid' && setupOpen) untrack(() => closeSetupTool(false));
+    // 머리말·꼬리말에서도 나온다: 모두 보기에는 입력칸이 없다.
+    if (mode === 'grid' && zone) untrack(() => void editor?.leaveZone());
   });
 
   /** 용지가 바뀌는 동안 지킬 자리. 있으면 커서를 따라 넘기지 않는다. */
@@ -678,8 +769,13 @@
       revealArmed = true;
       return;
     }
-    if (!staying) untrack(revealCaret);
+    if (!staying && !untrack(holdsView)) untrack(revealCaret);
   });
+  /** 커서를 따라 넘기지 않을 때: 머리말에서 막 나왔거나(보던 곳을 지킨다), 감춘 쪽에 막 들어갔다(커서는 다른 쪽에 있다). */
+  function holdsView(): boolean {
+    const c = editor?.caret;
+    return !!c && (c === editor?.returned || (!!zone?.hidden && c === zone.caret));
+  }
   function revealCaret(): void {
     const box = caretNow();
     if (!scroller || !box) return;
@@ -1042,11 +1138,14 @@
         preview={editor.preview}
         showCaret={!editor.hasSelection && editFocused}
       />
+      {#if !fan?.open}
+        <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} />
+      {/if}
       {#if setups && marginsOn}
         <!-- 표의 금과 그림이 위에 온다: 겹치는 자리에서는 그것들이 먼저 잡힌다. -->
         <MarginLines {places} pages={linePages} session={setups} view={viewRect} all={setupOpen} />
       {/if}
-      {#if tables}
+      {#if tables && !zone}
         <TableOverlay
           {places}
           session={tables}
@@ -1070,7 +1169,7 @@
           />
         {/if}
       {/if}
-      {#if pictures}
+      {#if pictures && !zone}
         <PictureLayer
           bind:this={pictureLayer}
           {places}
@@ -1081,7 +1180,7 @@
           onlocked={() => onnotice?.(LOCKED_ANNOUNCE)}
         />
       {/if}
-      {#if fmt && onformat && !pictures?.selected}
+      {#if fmt && onformat && !pictures?.selected && !zone}
         <CharTool
           bind:this={charTool}
           state={fmt.state}
@@ -1115,6 +1214,8 @@
         onpictures={(files) => void insertAtCaret(files)}
         blocked={!!fan?.open}
         {footer}
+        {zones}
+        onleave={() => void leaveZone()}
       />
       {#if numberTool && numberAnchor}
         {#key numberTool}

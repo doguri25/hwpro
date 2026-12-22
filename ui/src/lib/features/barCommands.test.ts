@@ -1,8 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
-import { FEATURE_NAMES, isFeatureCommand, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { FEATURE_NAMES, isFeatureCommand, marginItems, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
+import { ZONE_TEXT } from '../edit/zoneText';
 import { filterItems } from '../chrome/commandList';
 import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
 import { NOT_EDITABLE_TEXT, type DocStatus, type Editability } from '../protocol';
@@ -51,6 +52,8 @@ describe('기능 명령 읽기', () => {
       ['/쪽번호', 'pageNumber'],
       ['/용지', 'pageSetup'],
       ['/여백', 'pageSetup'],
+      ['/머리말', 'header'],
+      ['/꼬리말', 'footer'],
       ['/검사', 'check'],
     ];
     for (const [text, kind] of want) {
@@ -169,6 +172,51 @@ describe('/용지(N4)', () => {
     expect(pageSetupItem({ disabled: true }).disabled).toBe(true);
     for (const q of ['/용', '/용지', '/여', '/여백', '백']) expect(filterItems(items, q).map((i) => i.name), q).toEqual(['용지']);
     expect(filterItems(items, '/쪽').map((i) => i.name)).toEqual(['쪽나누기', '쪽번호']);
+  });
+});
+
+describe('/머리말·/꼬리말(N5)', () => {
+  const EDITABLE: Editability = { editable: true, reason: null };
+  const ready = (editable: Editability): DocStatus => ({
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+  });
+  const run = async (kind: 'header' | 'footer', tab: FeatureCtx['tab'], entered = true) => {
+    const enterMargin = vi.fn(async () => entered);
+    const { c, said } = ctx({ tab, view: { enterMargin } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature({ kind, arg: '' }, c), enterMargin, said, focusDoc: c.focusDoc };
+  };
+
+  test('지금 보는 쪽의 것에 들어가고 종이로 돌아간다. 들어가지 못했으면(까닭은 보기가 알린다) 막대를 둔다', async () => {
+    for (const kind of ['header', 'footer'] as const) {
+      const r = await run(kind, { docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwpx' });
+      expect([r.done, r.said, r.enterMargin.mock.calls]).toEqual([true, [], [[kind]]]);
+      expect(r.focusDoc).toHaveBeenCalledTimes(1);
+      const no = await run(kind, { docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwp' }, false);
+      expect(no.done).toBe(false);
+      expect(no.focusDoc).not.toHaveBeenCalled();
+    }
+  });
+
+  test('마크다운·ODT·보기 전용·문서 없음은 들어가지 않고 까닭을 알린다', async () => {
+    for (const [tab, text] of [
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'md' }, MD_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'odt' }, ODT_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready({ editable: false, reason: 'NOT_PRESERVABLE' }), format: 'hwp' }, NOT_EDITABLE_TEXT.NOT_PRESERVABLE],
+      [null, ZONE_TEXT.noDoc],
+    ] as const) {
+      const r = await run('header', tab);
+      expect([r.done, r.said]).toEqual([false, [text]]);
+      expect(r.enterMargin).not.toHaveBeenCalled();
+    }
+  });
+
+  test('명령 목록의 줄', () => {
+    expect(marginItems()).toEqual([
+      { id: 'header', name: '머리말', hint: ZONE_TEXT.commandHint },
+      { id: 'footer', name: '꼬리말', hint: ZONE_TEXT.commandHint },
+    ]);
+    expect(marginItems({ disabled: true }).every((i) => i.disabled)).toBe(true);
+    for (const i of marginItems()) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
   });
 });
 

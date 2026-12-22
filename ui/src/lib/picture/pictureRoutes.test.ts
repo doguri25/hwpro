@@ -4,6 +4,7 @@ import { EditorSession } from '../edit/editor.svelte';
 import { NOT_EDITABLE_TEXT, type DocStatus, type NotEditableReason, type TextPos } from '../protocol';
 import { PictureSession } from './pictureSession.svelte';
 import { NO_DOC_TEXT, PICTURE_FORMAT_TEXT, unknownCommandText } from './pictureText';
+import { ZONE_TEXT } from '../edit/zoneText';
 import { barCommand, insertAndSelect, pictureGate, picturesDropped } from './pictureRoutes';
 
 const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
@@ -78,6 +79,20 @@ describe('barCommand', () => {
     expect(fake.calls.some((c) => c.name === 'picture_dialog')).toBe(false);
     expect(await barCommand('표', tab, deps)).toBe(false);
     expect(said).toEqual([unknownCommandText('표')]);
+  });
+
+  test('머리말·꼬리말에 들어가 있으면 고르기 전에 까닭을 말한다', async () => {
+    for (const inApp of [true, false]) {
+      const fake = new FakeBackend({ clock: () => 0 });
+      const said: string[] = [];
+      const pickFiles = vi.fn();
+      const v = { ...view(), inZone: () => true };
+      expect(await barCommand('그림', { docId: 'd', status: ready(true) }, { inApp, backend: fake, view: v, pickFiles, say: (m) => said.push(m) })).toBe(false);
+      expect(said).toEqual([ZONE_TEXT.picture]);
+      expect(pickFiles).not.toHaveBeenCalled();
+      expect(fake.calls).toEqual([]);
+      expect(v.insertAtCaret).not.toHaveBeenCalled();
+    }
   });
 
   test('/새문서·/열기는 문서 상태와 상관없이 실행하고 막대를 비우게 한다', async () => {

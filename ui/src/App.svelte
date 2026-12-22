@@ -9,7 +9,8 @@
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, updateCommandItem, type FeatureCommand } from './lib/chrome/commands';
+  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, updateCommandItem, type FeatureCommand } from './lib/chrome/commands';
+  import { ZONE_TEXT } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
@@ -176,7 +177,8 @@
     const ed = editorNow();
     void ed?.selection;
     void ed?.caret;
-    const sel = ed?.formatRange() ?? null;
+    // 머리말·꼬리말 안의 모양은 아직 묻지 못한다.
+    const sel = ed?.caret?.zone ? null : (ed?.formatRange() ?? null);
     const rev = ed?.revision ?? 0;
     untrack(() => f.refresh(sel, rev));
   });
@@ -209,7 +211,9 @@
     const t = tab;
     const raw = t?.view.bar ?? '';
     if (!t || detectMode(raw) !== 'command') return [];
-    const editable = t.status.state === 'ready' && t.status.editable.editable;
+    const canEdit = t.status.state === 'ready' && t.status.editable.editable;
+    // 머리말·꼬리말 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
+    const editable = canEdit && !editorNow()?.caret?.zone;
     const noFont = fmt?.catalog?.fontAddable === false;
     // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).
     const ed = editorNow();
@@ -221,7 +225,7 @@
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), pageNumberItem({ disabled: !editable }), pageSetupItem({ disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), pageNumberItem({ disabled: !editable }), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []), updateCommandItem());
     return rows;
   });
 
@@ -537,6 +541,10 @@
       return false;
     }
     await settleFor(t.docId, false)();
+    if (ed.caret?.zone) {
+      say(ZONE_TEXT.summary, 5000);
+      return false;
+    }
     const r = await insertLines(ed, backend, t.docId, text);
     if (r === 'noCaret') say(SUMMARY_TEXT.noCaret, 5000);
     if (r !== 'done') return false;
@@ -556,6 +564,7 @@
     const st = t?.status;
     const ed = docView?.editSession() ?? null;
     if (!t || st?.state !== 'ready' || !st.editable.editable || !ed) return onbar();
+    if (ed.caret?.zone) return void say(ZONE_TEXT.ai, 5000);
     const r = ed.formatRange();
     const range = ed.hasSelection && r ? { from: r.start, to: r.end } : null;
     const o = await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false) });
@@ -618,7 +627,7 @@
     if (item.id === 'picture') return void runCommand('그림');
     if (item.id === 'newDoc') return void runCommand('새문서');
     if (item.id === 'open') return void runCommand('열기');
-    if (item.id === 'pageBreak' || item.id === 'pageNumber' || item.id === 'pageSetup') return void runCommand(item.name);
+    if (item.id === 'pageBreak' || item.id === 'pageNumber' || item.id === 'pageSetup' || item.id === 'header' || item.id === 'footer') return void runCommand(item.name);
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     if (item.id === 'update') return void runCommand(item.name);
     const tp = pickTableItem(item);
@@ -691,6 +700,10 @@
       return null;
     }
     const ed = editorNow();
+    if (ed?.caret?.zone) {
+      say(ZONE_TEXT.format, 5000);
+      return null;
+    }
     const f = fmt;
     return ed && f && f.docId === t.docId ? { ed, f, docId: t.docId } : null;
   }
@@ -760,7 +773,7 @@
     if (!t) return;
     if (a.t === 'tool') {
       const caps = docCaps(t.format);
-      return void (caps.format ? docView?.focusCharTool() : say(caps.note, 5000));
+      return void (!caps.format ? say(caps.note, 5000) : docView?.inZone() ? say(ZONE_TEXT.format, 5000) : docView?.focusCharTool());
     }
     if (a.t === 'bar') {
       t.view.bar = a.text;

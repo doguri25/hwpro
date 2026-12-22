@@ -2,6 +2,7 @@
 // 한컴 글쇠 의도 처리, 금 끌기 결과 보내기. 부품을 모른다: 편집 세션·표 세션과 알림 고리(`TableHost`)만 받는다.
 import type { BackendError } from '../backend';
 import type { EditorSession } from '../edit/editor.svelte';
+import { inTableCell, ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, type Grid } from './grid';
 import { parseTableCmdParts, toEdit, type TableCmd, type TableGroup } from './tableCmds';
@@ -101,12 +102,21 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
  * 표 밖이거나 이미 알면 곧바로 풀린다. 끝내 모르면(문서 닫힘·오류·늦음) 그냥 풀리고, 부르는 쪽이 그때 표를 찾지 못해 버린다.
  */
 export function cellReady(host: TableHost, here: TextPos | null): Promise<unknown> {
-  if (!here || here.cell.length === 0 || host.tables.cellOf(here)) return Promise.resolve();
+  // 머리말·꼬리말 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다.
+  if (!here || here.cell.length === 0 || host.editor.caret?.zone || host.tables.cellOf(here)) return Promise.resolve();
   return host.tables.whenKnown(here, host.editor.revision);
+}
+
+/** 커서가 머리말·꼬리말이면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 고칠 수 없다. */
+function refusedInZone(host: TableHost): boolean {
+  if (!host.editor.caret?.zone) return false;
+  host.say(ZONE_TEXT.table);
+  return true;
 }
 
 /** 지금의 커서·칸 선택·표 정보로 표 명령을 만들어 보낸다(제 차례의 일 안에서 부른다). 보냈으면 true. */
 function sendNow(host: TableHost, cmd: TableCmd): Promise<boolean> {
+  if (refusedInZone(host)) return Promise.resolve(false);
   const caret = host.editor.caret?.pos ?? null;
   const sel = host.tables.selection;
   const table = (sel ? wholeTable(host.tables, sel.table) : null) ?? caretTable(host.tables, caret);
@@ -179,9 +189,6 @@ function caretCell(host: TableHost, at: TextPos | null = host.editor.caret?.pos 
   return c && g && box ? { table: c.table, grid: g, box } : null;
 }
 
-/** 칸 안 글 자리인가(표 세션이 그 표를 아는지는 묻지 않는다). */
-const inCell = (pos: TextPos | undefined): boolean => !!pos && pos.cell.length > 0;
-
 /** 글 선택을 거두고 커서만 남긴다(칸 선택과 글 선택은 배타). */
 function dropTextSelection(host: TableHost): Promise<void> {
   const ed = host.editor;
@@ -199,7 +206,7 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
   switch (it.kind) {
     case 'nextCell':
     case 'prevCell': {
-      if (!inCell(ed.caret?.pos)) return false;
+      if (!inTableCell(ed.caret)) return false;
       const dir = it.kind === 'nextCell' ? 1 : -1;
       // 옮길 칸은 줄 차례의 커서와 그때의 표 정보로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게
       // Tab을 여러 번), 줄을 막 넣었으면 새 칸의 표 정보가 올 때까지 기다린다. 뒤에 친 글은 옮긴 칸에 들어간다.
@@ -224,7 +231,7 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
     case 'insertRowBelow':
       return done(runTable(host, { name: '줄아래' }));
     case 'selectCell': {
-      if (!inCell(ed.caret?.pos)) return false;
+      if (!inTableCell(ed.caret)) return false;
       let after: Promise<unknown> = Promise.resolve();
       return done(
         ed
