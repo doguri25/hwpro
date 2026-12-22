@@ -9,7 +9,8 @@
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `make_elsewhere`: 구역 첫 쪽의 첫 문단이 아닌 문단에 새 머리말을 놓으면 첫 쪽부터 보이는지, 저장하고 다시 열어도 같은지.
 //! - `zone_makes`: 제품의 명령으로 머리말·꼬리말이 없는 문서에 만들고 글자 하나를 넣어 저장한 것과 화면, 되돌린 저장본과 받은
-//!   파일. 있는 문서에서는 지우기·홀짝·첫 쪽 감추기·쪽 번호를 같은 식으로 본다(N5 ④).
+//!   파일. 있는 문서에서는 지우기·홀짝·첫 쪽 감추기·쪽 번호를 같은 식으로 본다(N5 ④). `BITGEUL_ZONE_AFTER_BODY=1`이면 본문에 글자
+//!   하나를 먼저 넣은 문서에서 본다.
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
 //! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
@@ -65,9 +66,14 @@ fn corpus(ext: &str) -> Vec<(usize, PathBuf)> {
     files.into_iter().enumerate().filter(|(i, _)| shard.is_none_or(|(k, n)| i % n == k) && picked(*i)).collect()
 }
 
+/// 문서 하나에 쓸 시간(초).
+fn doc_secs() -> u64 {
+    std::env::var("BITGEUL_CORPUS_DOC_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120)
+}
+
 /// 문서마다 따로 난 실에서 잰다. 돌려주는 것: (순번, 값)들. 시간 초과와 패닉은 순번만 찍는다.
 fn each<T: Send + 'static>(ext: &str, hwpx: bool, f: fn(Vec<u8>, bool) -> T) -> Vec<(usize, T)> {
-    let secs = std::env::var("BITGEUL_CORPUS_DOC_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let secs = doc_secs();
     let (mut out, mut late, mut panics) = (Vec::new(), Vec::new(), Vec::new());
     for (i, p) in corpus(ext) {
         let Ok(bytes) = std::fs::read(&p) else { continue };
@@ -871,12 +877,20 @@ fn paras_undo() {
 /// 쪽마다의 글자와 자리. 많아야 앞 40쪽이다.
 type Drawn = Vec<Vec<(String, f64, f64)>>;
 
-/// 모든 구역을 다시 조판한 뒤의 쪽 수와 글자들. 연 직후의 화면은 다시 조판만 해도 달라지는 문서가 있어 견주지 않는다.
+/// 모든 구역을 다시 조판한 뒤의 `shown`. 원본 바이트를 버린 구역의 봉인도 뗀다: 봉인이 남으면 rhwp가 "고친 문서"의 규칙으로 짜서,
+/// 막 연 문서도 받은 화면과 달라진다.
 fn drawn(e: &mut DocEngine) -> (u32, Drawn) {
     let core = e.core_mut_for_test();
     for s in 0..core.document().sections.len() {
+        core.document_mut().sections[s].raw_provenance = None;
         core.refresh_section_native(s).expect("다시 조판");
     }
+    shown(e)
+}
+
+/// 지금 화면 그대로의 쪽 수와 글자들.
+fn shown(e: &DocEngine) -> (u32, Drawn) {
+    let core = e.core_for_test();
     let num = |t: &str, k: &str| t.split_once(k).and_then(|(_, v)| v.split('"').next()?.parse().ok()).unwrap_or(0.0);
     let page = |p| {
         let svg = core.render_page_svg_native(p).unwrap_or_default();
@@ -916,6 +930,8 @@ struct Edited {
     blocked: Option<String>,
     /// 저장본의 화면이 고친 화면과 다름: 다른 곳, rhwp가 내보낸 것(R1)을 다시 연 화면도 같은 곳이 다른가.
     differs: Option<(&'static str, bool)>,
+    /// 고친 화면 그대로와 저장본을 막 연 화면이 다름.
+    as_opened: Option<&'static str>,
     /// 저장본의 머리말·꼬리말·각주 글이 고친 문서와 다름.
     text_differs: bool,
     /// 모두 되돌린 저장본이 받은 파일과 같음.
@@ -976,6 +992,7 @@ fn edit_doc(o: Vec<u8>, _hwpx: bool) -> Option<Edited> {
     }
     let mut again = DocEngine::open(&saved).ok()?;
     out.text_differs = note_walk(again.core_for_test()) != note_walk(e.core_for_test());
+    out.as_opened = unlike(&shown(&e), &shown(&again));
     let now = drawn(&mut e);
     out.differs = unlike(&now, &drawn(&mut again)).map(|d| {
         let same = DocEngine::open(&r1).is_ok_and(|mut r| unlike(&now, &drawn(&mut r)) == Some(d));
@@ -999,12 +1016,20 @@ fn zone_edits() {
         eprintln!("  고치기 전에 거절한 것 {why:?}");
         let passed = n(|d| d.restored.is_some());
         eprintln!("  저장됨 {}, 저장본의 글이 다름 {}", pct(passed, edited), n(|d| d.text_differs));
-        eprintln!("  통과했는데 화면과 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}", n(|d| d.differs.is_some()), pct(n(|d| d.restored == Some(true)), passed));
+        eprintln!(
+            "  통과했는데 연 그대로 다름 {}, 다시 조판끼리 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}",
+            n(|d| d.as_opened.is_some()),
+            n(|d| d.differs.is_some()),
+            pct(n(|d| d.restored == Some(true)), passed)
+        );
         let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
         eprintln!("  넣기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
         for (i, d) in &docs {
-            if d.blocked.is_some() || d.differs.is_some() || d.text_differs || d.restored == Some(false) {
-                eprintln!("    #{i}: 막힘 {:?}, 화면 {:?}, 글 다름 {}, 되돌림 {:?}", d.blocked, d.differs, d.text_differs, d.restored);
+            if d.blocked.is_some() || d.as_opened.is_some() || d.differs.is_some() || d.text_differs || d.restored == Some(false) {
+                eprintln!(
+                    "    #{i}: 막힘 {:?}, 연 그대로 {:?}, 다시 조판끼리 {:?}, 글 다름 {}, 되돌림 {:?}",
+                    d.blocked, d.as_opened, d.differs, d.text_differs, d.restored
+                );
             }
         }
     }
@@ -1136,6 +1161,7 @@ fn make_elsewhere() {
 
 // ---- 제품의 명령으로 만들고 정리하기(N5 ④) ----
 
+#[derive(Default)]
 struct Tried {
     op: &'static str,
     /// `doc_zone`의 어림(만들기 `canMake`, 정리 `canArrange`, 필드 `!locked`).
@@ -1146,8 +1172,10 @@ struct Tried {
     ms: f64,
     /// 저장이 막힌 단계와 까닭, 손대지 않은 같은 문서와의 견줌.
     blocked: Option<String>,
-    /// `Edited`와 같다.
+    /// 다시 조판한 것끼리 처음 다른 곳(`Edited`와 같다). `as_opened`가 다른 것만 본다.
     differs: Option<(&'static str, bool)>,
+    /// 고친 화면 그대로와 저장본을 막 연 화면이 처음 다른 곳. 쓰는 사람이 보는 것은 이것이다.
+    as_opened: Option<&'static str>,
     text_differs: bool,
     restored: Option<bool>,
 }
@@ -1156,9 +1184,16 @@ struct Tried {
 fn try_op(o: &[u8], op: &'static str, act: impl FnOnce(&mut DocEngine) -> (bool, Result<bool, String>)) -> Option<Tried> {
     let mut e = open(o)?;
     let _ = e.ensure_base_for_test();
+    let body = std::env::var_os("BITGEUL_ZONE_AFTER_BODY").is_some();
+    if body {
+        // 고칠 수 있는 첫 본문 문단. 없으면 재지 않는다.
+        let n = e.core_for_test().document().sections[0].paragraphs.len() as u32;
+        let at = |para| TextPos { section: 0, para, offset: 0, cell: vec![] };
+        (0..n.min(50)).find(|p| one(&mut e, EditCmd::InsertText { at: at(*p), text: "가".into() }).is_ok())?;
+    }
     let t = Instant::now();
     let (guess, done) = act(&mut e);
-    let mut out = Tried { op, guess, refused: None, shown: false, ms: ms(t), blocked: None, differs: None, text_differs: false, restored: None };
+    let mut out = Tried { op, guess, ms: ms(t), ..Tried::default() };
     match done {
         Ok(shown) => out.shown = shown,
         Err(why) => {
@@ -1174,16 +1209,24 @@ fn try_op(o: &[u8], op: &'static str, act: impl FnOnce(&mut DocEngine) -> (bool,
         }
     };
     let r1 = e.export_for_save().ok()?.r1.to_vec();
-    e.undo(0).ok()??;
+    let steps = 1 + usize::from(body);
+    for _ in 0..steps {
+        e.undo(0).ok()??;
+    }
     out.restored = Some(save(&mut e).is_ok_and(|x| x == o));
-    e.redo(0).ok()??;
+    for _ in 0..steps {
+        e.redo(0).ok()??;
+    }
     let mut again = DocEngine::open(&saved).ok()?;
     out.text_differs = note_walk(again.core_for_test()) != note_walk(e.core_for_test());
-    let now = drawn(&mut e);
-    out.differs = unlike(&now, &drawn(&mut again)).map(|d| {
-        let same = DocEngine::open(&r1).is_ok_and(|mut r| unlike(&now, &drawn(&mut r)) == Some(d));
-        (d, same)
-    });
+    out.as_opened = unlike(&shown(&e), &shown(&again));
+    if out.as_opened.is_some() {
+        let now = drawn(&mut e);
+        out.differs = unlike(&now, &drawn(&mut again)).map(|d| {
+            let same = DocEngine::open(&r1).is_ok_and(|mut r| unlike(&now, &drawn(&mut r)) == Some(d));
+            (d, same)
+        });
+    }
     Some(out)
 }
 
@@ -1193,7 +1236,10 @@ fn one(e: &mut DocEngine, cmd: EditCmd) -> Result<TextPos, String> {
     if e.revision() == rev { Err("할 일 없음".into()) } else { Ok(r.caret.pos) }
 }
 
+/// 문서 하나에 쓸 시간의 3분의 1이 지나면 남은 명령은 해 보지 않고 거절의 까닭에 "시간"으로 적는다.
 fn try_doc(o: Vec<u8>, _hwpx: bool) -> Option<Vec<Tried>> {
+    let began = Instant::now();
+    let late = |op| (began.elapsed().as_secs() > doc_secs() / 3).then(|| Tried { op, refused: Some("시간".into()), ..Tried::default() });
     let e = open(&o)?;
     let secs = &e.core_for_test().document().sections;
     let mut out = Vec::new();
@@ -1207,18 +1253,18 @@ fn try_doc(o: Vec<u8>, _hwpx: bool) -> Option<Vec<Tried>> {
             if secs.iter().flat_map(|s| &s.paragraphs).any(in_cells) {
                 continue;
             }
-            out.extend(try_op(&o, make, |e| {
+            out.extend(late(make).or_else(|| try_op(&o, make, |e| {
                 let guess = e.zone_info(0, which, None).is_ok_and(|z| z.can_make);
                 let made = one(e, EditCmd::MakeZone { page: 0, which, spot: None });
                 let done = made.and_then(|at| one(e, EditCmd::InsertText { at, text: mark(0).to_string() }));
                 (guess, done.map(|_| shows(e.core_for_test(), 0, mark(0))))
-            }));
+            })));
             continue;
         };
         let at = TextPos { section, para, offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }] };
         for op in ["지우기", "홀짝", "첫 쪽 감추기", "쪽 번호", "쪽 수"] {
             let at = at.clone();
-            out.extend(try_op(&o, op, |e| {
+            out.extend(late(op).or_else(|| try_op(&o, op, |e| {
                 let page = page_of(e.core_for_test(), section as usize, para as usize).unwrap_or(0);
                 let z = e.zone_info(page, which, None).ok();
                 let cmd = match op {
@@ -1233,7 +1279,7 @@ fn try_doc(o: Vec<u8>, _hwpx: bool) -> Option<Vec<Tried>> {
                 };
                 let field = matches!(cmd, EditCmd::InsertZoneField { .. });
                 (z.is_some_and(|z| if field { !z.locked } else { z.can_arrange }), one(e, cmd).map(|_| true))
-            }));
+            })));
         }
     }
     Some(out)
@@ -1252,15 +1298,15 @@ fn zone_makes() {
             v.iter().filter_map(|(_, t)| t.refused.as_ref()).for_each(|w| *why.entry(w.clone()).or_default() += 1);
             let passed = n(&|t| t.restored.is_some());
             eprintln!(
-                "  {op}: 해 본 것 {}, 됨 {}, 거절 {why:?}, 저장 막힘 {}, 저장됨 {passed}, 통과했는데 화면과 다름 {}, 글이 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}, 걸린 시간 {}",
-                v.len(), pct(done, v.len()), n(&|t| t.blocked.is_some()), n(&|t| t.differs.is_some()), n(&|t| t.text_differs),
+                "  {op}: 해 본 것 {}, 됨 {}, 거절 {why:?}, 저장 막힘 {}, 저장됨 {passed}, 통과했는데 연 그대로 다름 {}, 다시 조판끼리 다름 {}, 글이 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}, 걸린 시간 {}",
+                v.len(), pct(done, v.len()), n(&|t| t.blocked.is_some()), n(&|t| t.as_opened.is_some()), n(&|t| t.differs.is_some()), n(&|t| t.text_differs),
                 pct(n(&|t| t.restored == Some(true)), passed), mid_max(v.iter().filter(|(_, t)| t.refused.is_none()).map(|(_, t)| t.ms).collect())
             );
-            eprintln!("    어림이 됨인데 거절 {}, 어림이 안 됨인데 됨 {}", n(&|t| t.guess && t.refused.is_some()), n(&|t| !t.guess && t.refused.is_none()));
+            eprintln!("    어림이 됨인데 거절 {}, 어림이 안 됨인데 됨 {}, 1초 넘음 {}", n(&|t| t.guess && t.refused.is_some()), n(&|t| !t.guess && t.refused.is_none()), n(&|t| t.refused.is_none() && t.ms > 1000.0));
             for (i, t) in v {
-                let off = t.blocked.is_some() || t.differs.is_some() || t.text_differs || t.restored == Some(false);
+                let off = t.blocked.is_some() || t.as_opened.is_some() || t.differs.is_some() || t.text_differs || t.restored == Some(false);
                 if off || (t.refused.is_none() && !t.shown) {
-                    eprintln!("    #{i}: 막힘 {:?}, 화면 {:?}, 글 다름 {}, 되돌림 {:?}, 보임 {}", t.blocked, t.differs, t.text_differs, t.restored, t.shown);
+                    eprintln!("    #{i}: 막힘 {:?}, 연 그대로 {:?}, 다시 조판끼리 {:?}, 글 다름 {}, 되돌림 {:?}, 보임 {}", t.blocked, t.as_opened, t.differs, t.text_differs, t.restored, t.shown);
                 }
             }
         }
