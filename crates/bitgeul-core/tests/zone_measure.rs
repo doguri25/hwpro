@@ -1568,13 +1568,14 @@ fn first_change(o: &[u8], a: &[u8], b: &[u8]) -> String {
 fn body_edits() {
     for (ext, hwpx) in EXTS {
         type Pair = Option<(BodyEdit, BodyEdit, String)>;
+        type Run = fn(Vec<u8>, bool) -> Pair;
         fn pair<const LONG: bool, const CELLS: bool>(o: Vec<u8>, _: bool) -> Pair {
             let text = if LONG { "가나다라 마바사 ".repeat(20) } else { "가".into() };
             let (a, b) = body_edit(&o, &text, CELLS, false).zip(body_edit(&o, &text, CELLS, true))?;
             let why = if a.5 == b.5 { String::new() } else { first_change(&o, &a.5, &b.5) };
             Some((a, b, why))
         }
-        let runs: [(&str, fn(Vec<u8>, bool) -> Pair); 4] =
+        let runs: [(&str, Run); 4] =
             [("글자 하나", pair::<false, false>), ("긴 글", pair::<true, false>), ("칸에 글자 하나", pair::<false, true>), ("칸에 긴 글", pair::<true, true>)];
         for (name, run) in runs {
             let v: Vec<(usize, (BodyEdit, BodyEdit, String))> = each(ext, hwpx, run).into_iter().filter_map(|(i, x)| x.map(|x| (i, x))).collect();
