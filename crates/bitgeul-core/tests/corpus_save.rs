@@ -890,7 +890,7 @@ fn glyphs(svg: &str) -> Vec<(&str, f64, f64)> {
 
 fn run_page(bytes: Vec<u8>) -> PageRun {
     use bitgeul_core::preserve::{note_walk, page_walk, verify_units};
-    use bitgeul_core::protocol::PageMargins;
+    use bitgeul_core::protocol::{PageMargins, PageSetup};
 
     let mut out = PageRun::default();
     let refuse = |mut out: PageRun, why: String| {
@@ -905,8 +905,16 @@ fn run_page(bytes: Vec<u8>) -> PageRun {
         return refuse(out, "보기만".into());
     }
     out.pages = e.page_count();
-    for section in 0..e.core_for_test().document().sections.len() as u32 {
-        let Ok(p) = e.page_setup(section) else { return refuse(out, "용지 값을 못 읽음".into()) };
+    // 구역마다 첫 쪽에서 묻는다(값은 다른 구역을 바꿔도 그대로다).
+    let mut now: Vec<PageSetup> = Vec::new();
+    for page in 0..e.page_count() {
+        let Ok(p) = e.page_setup(page) else { return refuse(out, "용지 값을 못 읽음".into()) };
+        if now.last().is_none_or(|q| q.section != p.section) {
+            now.push(p);
+        }
+    }
+    for p in now {
+        let section = p.section;
         let less = |v: i32| (v - NARROWER_HU).max(0);
         let margins = PageMargins { left: less(p.margins.left), right: less(p.margins.right), ..p.margins };
         let cmd = EditCmd::SetPage { section, width: p.width, height: p.height, landscape: p.landscape, margins };

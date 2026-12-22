@@ -11,7 +11,7 @@ use bitgeul_core::protocol::{
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
-    NotEditableReason, OpenStage, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSetupArgs, PageSvg, PagesInfo, PicFormat,
+    NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
@@ -175,10 +175,14 @@ fn page_setup() -> PageSetup {
         doc_id: "d1".into(),
         revision: 4,
         section: 1,
+        sections: 2,
         width: 59528,
         height: 84188,
         landscape: false,
         margins: page_margins(),
+        body: BodyBox { x: 94.5, y: 132.25, width: 604.75, height: 877.0 },
+        mirrored: false,
+        wide: 1,
         locked: false,
     }
 }
@@ -1050,8 +1054,10 @@ fn page_setup_matches_json() {
     assert_eq!(serde_json::to_value(page_setup()).unwrap(), file);
     let v: PageSetup = serde_json::from_value(file).unwrap();
     assert_eq!(v, page_setup());
-    let a: PageSetupArgs = serde_json::from_str(r#"{"docId":"d1","section":1}"#).unwrap();
-    assert_eq!(a, PageSetupArgs { doc_id: "d1".into(), section: 1 });
+    // 인자는 구역이 아니라 쪽이다(`doc_page_number`와 같다).
+    let a: PageArgs = serde_json::from_str(r#"{"docId":"d1","page":1}"#).unwrap();
+    assert_eq!(a, PageArgs { doc_id: "d1".into(), page: 1 });
+    assert!(serde_json::from_str::<PageArgs>(r#"{"docId":"d1","section":1}"#).is_err());
     // 여백이 하나라도 빠지면 읽지 않는다. 음수는 읽고 나서 `BAD_ARGS`로 거절한다.
     let mut cmd = serde_json::to_value(edit_cmds().pop().unwrap()).unwrap();
     cmd["margins"]["gutter"] = serde_json::json!(-1);

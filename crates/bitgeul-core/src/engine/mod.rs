@@ -379,6 +379,8 @@ impl DocEngine {
         }
         let base = self.ensure_base()?;
 
+        // 용지만 바꾸면 글은 그대로다: 구역 처음으로 가지 않고 보던 자리에 머문다(`EditResult.keep_caret`).
+        let keep_caret = cmds.iter().all(|c| matches!(c, EditCmd::SetPage { .. }));
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
@@ -459,6 +461,7 @@ impl DocEngine {
             let mut r = self.edit_result(caret);
             r.picture = picture::target_of(first).cloned();
             r.skipped = skipped;
+            r.keep_caret = keep_caret;
             return Ok(r);
         }
         let after = self.journal.snapshot(&sections);
@@ -485,6 +488,7 @@ impl DocEngine {
         r.picture = picture;
         r.skipped = skipped;
         r.cells = cells;
+        r.keep_caret = keep_caret;
         Ok(r)
     }
 
@@ -608,16 +612,19 @@ impl DocEngine {
         Ok(true)
     }
 
-    /// `page`쪽이 든 구역의 쪽 번호(`doc_page_number`). 보기 전용 문서도 답한다(`locked`가 참). `doc_id`는 비워 둔다.
-    pub fn page_number_state(&mut self, page: u32) -> Result<PageNumberState, EngineError> {
+    /// `page`쪽의 rhwp 쪽 정보(JSON). 없는 쪽이면 `PAGE_OUT_OF_RANGE`.
+    fn page_info(&self, page: u32) -> Result<String, EngineError> {
         if page >= self.page_count() {
             return Err(EngineError::new(ErrorCode::PageOutOfRange, format!("{page}쪽 요청, 전체 {}쪽", self.page_count())));
         }
-        let info = self
-            .core
+        self.core
             .get_page_info_native(page)
-            .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("{page}쪽 정보: {e}")))?;
-        let section = pages::section_of(&info)?;
+            .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("{page}쪽 정보: {e}")))
+    }
+
+    /// `page`쪽이 든 구역의 쪽 번호(`doc_page_number`). 보기 전용 문서도 답한다(`locked`가 참). `doc_id`는 비워 둔다.
+    pub fn page_number_state(&mut self, page: u32) -> Result<PageNumberState, EngineError> {
+        let section = pages::section_of(&self.page_info(page)?)?;
         let now = page_number::current(&self.core, section)?;
         let locked = !self.page_number_open(section, now.as_ref().map_or(0, |v| v.position));
         let v = now.unwrap_or_default();
@@ -749,8 +756,8 @@ impl DocEngine {
         if (if redo { redo_len } else { undo_len }) == 0 {
             return Ok(None);
         }
-        // 쪽 번호는 본문 글을 옮기지 않으니 화면은 보던 곳에 있으면 된다.
-        let keep_caret = self.history.next_is_page_number(redo);
+        // 쪽 번호와 용지는 본문 글을 바꾸지 않으니 화면은 보던 곳에 있으면 된다.
+        let keep_caret = self.history.next_keeps_caret(redo);
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)

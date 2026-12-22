@@ -3,6 +3,7 @@
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
@@ -20,7 +21,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'check';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'check';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -36,6 +37,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   음성모델: 'voiceModel',
   쪽나누기: 'pageBreak',
   쪽번호: 'pageNumber',
+  용지: 'pageSetup',
+  여백: 'pageSetup',
   검사: 'check',
 };
 
@@ -95,6 +98,12 @@ export function pageBreakItem(opts: { mac?: boolean; disabled?: boolean } = {}):
 /** 명령 목록의 쪽 번호 줄. 쪽 번호를 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
 export function pageNumberItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'pageNumber', name: '쪽번호', hint: PAGE_NUMBER_TEXT.commandHint };
+  return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 용지 줄(`/여백`으로 쳐도 이 줄이다). 용지를 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
+export function pageSetupItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'pageSetup', name: '용지', alias: '여백', hint: PAGE_SETUP_TEXT.commandHint };
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 

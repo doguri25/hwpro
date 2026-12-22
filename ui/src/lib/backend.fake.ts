@@ -125,12 +125,14 @@ interface FormatCfg {
   fontAddable: boolean;
 }
 
-/** 용지와 여백 값(구역은 하나뿐이다). 쪽 그림의 크기에는 비치지 않는다. */
+/** 용지와 여백 값(구역은 하나뿐이다). 쪽 크기에는 비치고 글 자리에는 비치지 않는다. */
 type FakePage = Pick<PageSetup, 'width' | 'height' | 'landscape' | 'margins'>;
 const A4: FakePage = {
   width: 59528, height: 84188, landscape: false,
   margins: { left: 8504, right: 8504, top: 5668, bottom: 4252, header: 4252, footer: 4252, gutter: 0 },
 };
+/** `configurePage`로 정하는 것: 구역이 여럿인 문서, 맞쪽 제본의 짝수 쪽, 넓은 표, 잠긴 구역의 흉내. */
+type PageCfg = Partial<Pick<PageSetup, 'section' | 'sections' | 'mirrored' | 'wide' | 'locked'>>;
 
 /** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
 interface EditModel {
@@ -277,6 +279,8 @@ interface Snapshot {
   pageAfter: FakePage;
   caretBefore: TextPos;
   caretAfter: TextPos;
+  /** 되돌리기·다시 하기의 답이 보던 자리를 지키라고 한다(쪽 번호·용지만 고친 묶음). */
+  stay: boolean;
 }
 
 interface Entry {
@@ -593,6 +597,7 @@ export class FakeBackend implements AppBackend {
   private editRejects: ErrorCode[] = [];
   /** 그림 명령이 든 다음 doc_edit 하나를 이 code로 거절한다(`failNextPicture`). */
   private pictureRejects: ErrorCode[] = [];
+  private pageCfgs = new Map<DocId, (page: FakePage) => PageCfg>();
   /** 문서마다 올린 그림(이름 → 정보). */
   private pictureStore = new Map<DocId, Map<string, PicInfo>>();
   /** doc_flush가 남길 저장 상태(없으면 고치는 중·저장 중 → 저장됨). */
@@ -699,6 +704,11 @@ export class FakeBackend implements AppBackend {
   /** 글머리표·번호 모양 id(null이면 문서에 없음)와 새 글꼴 허용 여부를 바꾼다. */
   configureFormat(docId: DocId, patch: Partial<FormatCfg>): void {
     Object.assign(this.model(docId).cfg, patch);
+  }
+
+  /** 용지 물음의 답을 바꾼다. 함수면 지금 용지 값으로 정한다(여백을 넓히면 넓은 표가 생기는 문서). */
+  configurePage(docId: DocId, cfg: PageCfg | ((page: FakePage) => PageCfg)): void {
+    this.pageCfgs.set(docId, typeof cfg === 'function' ? cfg : () => cfg);
   }
 
   /** 그 문단이 잠겼는가(`lockParagraph`). */
@@ -940,12 +950,10 @@ export class FakeBackend implements AppBackend {
 
   private pagesOf(e: Entry): PageBox[] {
     if (!e.model) return e.doc.pages;
+    const { width, height, landscape } = e.model.page;
+    const [w, h] = (landscape ? [height, width] : [width, height]).map((v) => Math.round(v / HU_PER_PX));
     return pageStarts(e.model.shapes).map((_, i) => ({
-      index: i,
-      width: FAKE_MODEL.pageWidth,
-      height: FAKE_MODEL.pageHeight,
-      pageNumber: i + 1,
-      footerTop: FAKE_MODEL.pageHeight - FAKE_MODEL.originY,
+      index: i, width: w, height: h, pageNumber: i + 1, footerTop: h - FAKE_MODEL.originY,
     }));
   }
 
@@ -1207,12 +1215,12 @@ export class FakeBackend implements AppBackend {
     };
   }
 
-  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null, skipped = 0, cells: CellSel | null = null): EditResult {
+  private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null, skipped = 0, cells: CellSel | null = null, stay = false): EditResult {
     m.revision++;
-    return this.result(e, m, caret, picture, skipped, cells);
+    return this.result(e, m, caret, picture, skipped, cells, stay);
   }
 
-  private result(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null, skipped: number, cells: CellSel | null = null): EditResult {
+  private result(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null, skipped: number, cells: CellSel | null = null, stay = false): EditResult {
     return {
       docId: e.docId,
       revision: m.revision,
@@ -1221,6 +1229,7 @@ export class FakeBackend implements AppBackend {
       picture,
       skipped,
       cells,
+      ...(stay ? { keepCaret: true as const } : {}),
     };
   }
 
@@ -2241,7 +2250,14 @@ export class FakeBackend implements AppBackend {
       let caret = at0(0, 0);
       const locks = this.locked.get(docId);
       const store = this.pictureStore.get(docId);
-      for (const c of cmds) caret = this.applyCmd(work, c, locks, (name) => store?.get(name));
+      const pageCfg = this.pageCfgs.get(docId)?.(m.page);
+      if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
+      const onlyPage = cmds.every((c) => c.kind === 'SetPage');
+      for (const c of cmds) {
+        // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
+        const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
+        caret = this.applyCmd(work, own, locks, (name) => store?.get(name));
+      }
       // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
       const cleared = this.clearCompose(m);
       m.fonts = work.fonts;
@@ -2249,7 +2265,7 @@ export class FakeBackend implements AppBackend {
       const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
       if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
         if (cleared) m.revision++;
-        return this.result(e, m, caret, null, work.skipped);
+        return this.result(e, m, caret, null, work.skipped, null, onlyPage);
       }
       // 표 명령인데 아무것도 바뀌지 않았으면(같은 값 채우기, 0 옮기기 …) 기록·수정 번호·저장 표시 모두 그대로다.
       if (cmds[0].kind.startsWith('Table') && JSON.stringify(work.tables) === JSON.stringify(m.tables)) {
@@ -2262,6 +2278,7 @@ export class FakeBackend implements AppBackend {
         shapesBefore: m.shapes, shapesAfter: work.shapes,
         pageBefore: m.page, pageAfter: work.page,
         caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
+        stay: cmds.every((c) => c.kind === 'SetPage' || c.kind === 'SetPageNumber'),
       });
       m.redo = [];
       m.paragraphs = work.paras;
@@ -2271,7 +2288,7 @@ export class FakeBackend implements AppBackend {
       m.page = work.page;
       this.markPending(m);
       this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
-      return this.bump(e, m, caret, work.picture, work.skipped, work.cells);
+      return this.bump(e, m, caret, work.picture, work.skipped, work.cells, onlyPage);
     });
   }
 
@@ -2291,7 +2308,7 @@ export class FakeBackend implements AppBackend {
       m.page = snap.pageBefore;
       this.markPending(m);
       this.noteSource(m, 'typed');
-      return this.bump(e, m, snap.caretBefore);
+      return this.bump(e, m, snap.caretBefore, null, 0, null, snap.stay);
     });
   }
 
@@ -2311,7 +2328,7 @@ export class FakeBackend implements AppBackend {
       m.page = snap.pageAfter;
       this.markPending(m);
       this.noteSource(m, 'typed');
-      return this.bump(e, m, snap.caretAfter);
+      return this.bump(e, m, snap.caretAfter, null, 0, null, snap.stay);
     });
   }
 
@@ -2764,15 +2781,26 @@ export class FakeBackend implements AppBackend {
   }
 
   // ---- N4 용지 ----
-  async docPageSetup(docId: DocId, section: number): Promise<PageSetup> {
-    this.record('doc_page_setup', { docId, section });
+  async docPageSetup(docId: DocId, page: number): Promise<PageSetup> {
+    this.record('doc_page_setup', { docId, page });
     if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
-    if (section !== 0) throw fail('BAD_POSITION');
+    if (page >= this.pagesOf(e).length) throw fail('PAGE_OUT_OF_RANGE');
     const m = e.model;
-    const page = m?.page ?? A4;
-    return { docId, revision: m?.revision ?? 0, section, ...page, margins: { ...page.margins }, locked: !m || m.viewOnly !== undefined };
+    const now = m?.page ?? A4;
+    const cfg = this.pageCfgs.get(docId)?.(now) ?? {};
+    const mirrored = cfg.mirrored ?? false;
+    const g = now.margins;
+    const [w, h] = now.landscape ? [now.height, now.width] : [now.width, now.height];
+    const x = mirrored ? g.right : g.left + g.gutter;
+    const y = g.header + g.top;
+    const px = (v: number) => v / HU_PER_PX;
+    return {
+      docId, revision: m?.revision ?? 0, section: cfg.section ?? 0, sections: cfg.sections ?? 1, ...now, margins: { ...g },
+      body: { x: px(x), y: px(y), width: px(w - g.left - g.right - g.gutter), height: px(h - y - g.bottom - g.footer) },
+      mirrored, wide: cfg.wide ?? 0, locked: !m || m.viewOnly !== undefined || (cfg.locked ?? false),
+    };
   }
 
   // ---- M3d 글자·문단 모양과 스타일 ----

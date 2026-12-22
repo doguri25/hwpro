@@ -256,10 +256,12 @@ impl UndoStack {
         None
     }
 
-    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 쪽 번호만 고치는가(`EditResult.keep_caret`).
-    pub fn next_is_page_number(&self, redo: bool) -> bool {
+    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 쪽 번호나 용지만 고치는가(`EditResult.keep_caret`).
+    pub fn next_keeps_caret(&self, redo: bool) -> bool {
         let next = if redo { self.redo.last() } else { self.undo.last() };
-        next.is_some_and(|g| g.items.iter().all(|a| matches!(a.forward, EditCmd::SetPageNumber { .. })))
+        next.is_some_and(|g| {
+            g.items.iter().all(|a| matches!(a.forward, EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. }))
+        })
     }
 
     /// 묶음 하나를 되돌린다. 할 것이 없으면 `None`. 돌려주는 커서는 그 묶음의 `caret_before`.

@@ -31,6 +31,11 @@
   import PageNumberTool from '../edit/PageNumberTool.svelte';
   import { nearSpot } from '../edit/pageNumber';
   import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+  import MarginLines from '../edit/MarginLines.svelte';
+  import PageSetupTool from '../edit/PageSetupTool.svelte';
+  import { PageSetupSession } from '../edit/pageSetupSession.svelte';
+  import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
+  import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
@@ -240,6 +245,8 @@
   let pictures = $state.raw<PictureSession | null>(null);
   /** 이 탭의 표 목록과 칸 선택(편집 세션과 함께 생기고 내려간다). */
   let tables = $state.raw<TableSession | null>(null);
+  /** 이 탭의 용지와 여백(편집 세션과 함께 생기고 내려간다). */
+  let setups = $state.raw<PageSetupSession | null>(null);
   let editFocused = $state(false);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -248,10 +255,35 @@
     const docId = tab.docId;
     const be = backend;
     let pagesAsked = 0;
-    const s = new EditorSession(be, docId, (rev, pageCount, edited) => {
+    /**
+     * 용지가 바뀌었다: 쪽 정보와 커서 네모를 모두 받은 뒤 한 번에 놓고, 보던 자리가 그대로이게 스크롤을 맞춘다. 끝나기 전에 또
+     * 바뀌면 처음 자리를 지킨다. 그사이 글을 쳤으면(`typed`) 끝난 뒤 커서를 따라간다.
+     */
+    const keepPlace = async (ready: Promise<void>, typed: boolean) => {
+      const ask = ++pagesAsked;
+      untrack(() => (staying ??= { spot: spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh), typed: false }));
+      if (staying && typed) staying.typed = true;
+      const [info] = await Promise.all([be.docPages(docId).catch(() => null), ready]);
+      if (ask !== pagesAsked) return;
+      if (editor === s && info) livePages = info.pages;
+      await tick();
+      if (ask !== pagesAsked) return;
+      const was = staying;
+      staying = null;
+      if (editor !== s || !was) return;
+      if (was.typed) return revealCaret();
+      const top = was.spot && topOf(was.spot, layout.slots, caretNow(), vh);
+      if (scroller && top !== null && Math.abs(top - scroller.scrollTop) >= 0.5) {
+        scroller.scrollTop = top;
+        scrollTop = settledTop = scroller.scrollTop;
+      }
+    };
+    const s = new EditorSession(be, docId, (rev, pageCount, edited, stay) => {
       queue?.invalidateAll(rev);
       onPageCount?.(pageCount);
-      if (pageCount !== untrack(() => pages.length)) {
+      pg.revised(pageCount);
+      if (stay || staying) void keepPlace(stay ?? Promise.resolve(), !stay);
+      else if (pageCount !== untrack(() => pages.length)) {
         const ask = ++pagesAsked;
         be.docPages(docId).then(
           (info) => {
@@ -264,6 +296,11 @@
     }, undefined, (e) => onEditRejected?.(e));
     s.onNote = (m) => onnotice?.(m);
     editor = s;
+    const pg = new PageSetupSession(be, docId, s, (m) => onnotice?.(m), (e) => {
+      // 보기만으로 바뀌었을 수 있다: 위쪽이 탭 상태를 다시 묻는다.
+      if (e.code === 'NOT_EDITABLE') onEditRejected?.(e);
+    });
+    setups = pg;
     const ps = new PictureSession(be, docId);
     pictures = ps;
     const ts = new TableSession(be, docId);
@@ -275,6 +312,9 @@
       if (pictures === ps) pictures = null;
       ts.clear();
       if (tables === ts) tables = null;
+      if (setups === pg) setups = null;
+      setupOpen = false;
+      staying = null;
       s.dispose();
       if (editor === s) editor = null;
     };
@@ -523,6 +563,72 @@
   let typing = $state(false);
   let selectionEnd = $state<{ left: number; top: number; width: number; height: number } | null>(null);
 
+  // ---- 용지와 여백(N4) ----
+  /** `/용지` 판이 열려 있다. 다루는 쪽은 `setups.panel`. */
+  let setupOpen = $state(false);
+  /** 포인터가 있는 쪽(여백이 0인 변도 잡히게 종이 밖 8px까지). */
+  let hoverPage = $state<number | null>(null);
+  const marginsOn = $derived(
+    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && editor.composing === '' && !dragging && !fan?.open,
+  );
+  /** 여백 금을 둘 쪽: 포인터가 있는 쪽, 판이 열려 있으면 보이는 쪽 모두. */
+  const linePages = $derived(setupOpen ? visiblePlaces.map((p) => p.page) : hoverPage === null ? [] : [hoverPage]);
+  // 글을 치는 동안에는 묻지 않는다: 금은 사라졌다가 포인터가 다시 움직이면 그때의 값으로 돌아온다(onpointermove).
+  $effect(() => {
+    const ps = setups;
+    const wanted = linePages;
+    if (ps && marginsOn) untrack(() => void ps.want(wanted));
+  });
+
+  function onpointermove(e: PointerEvent): void {
+    // 무언가 끄는 중이면 그대로 둔다(여백을 끌다가 다른 쪽 위로 가도 그 금이 남는다).
+    if (!marginsOn || e.buttons !== 0 || !scroller) return;
+    const r = scroller.getBoundingClientRect();
+    const x = e.clientX - r.left + scroller.scrollLeft;
+    const y = e.clientY - r.top + scroller.scrollTop;
+    const by = 8;
+    hoverPage =
+      visiblePlaces.find((p) => x >= p.left - by && x <= p.left + (p.width ?? 0) + by && y >= p.top - by && y <= p.top + (p.height ?? 0) + by)?.page ?? null;
+    if (hoverPage !== null && !setups?.at(hoverPage)) void setups?.want(linePages);
+  }
+
+  /** 지금 쪽이 든 구역의 용지 판을 연다(막대 `/용지`·`/여백`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false. */
+  export async function pageSetup(): Promise<boolean> {
+    if (mode === 'grid') {
+      onnotice?.(PAGE_SETUP_TEXT.grid);
+      return false;
+    }
+    const ps = setups;
+    const b = boxOf(curIndex);
+    if (!ps || !b) return false;
+    surface?.commitComposition(true);
+    await editor?.idle();
+    if (!(await ps.open(b.index)) || ps !== setups) return false;
+    numberTool = null;
+    setupOpen = true;
+    return true;
+  }
+
+  function closeSetupTool(refocus: boolean): void {
+    setupOpen = false;
+    void setups?.open(null);
+    if (refocus) surface?.focusInput();
+  }
+
+  // 모두 보기로 가면 판은 닫힌다(돌아왔을 때 저절로 다시 뜨지 않게).
+  $effect(() => {
+    if (mode === 'grid' && setupOpen) untrack(() => closeSetupTool(false));
+  });
+
+  /** 용지가 바뀌는 동안 지킬 자리. 있으면 커서를 따라 넘기지 않는다. */
+  let staying: { spot: Spot | null; typed: boolean } | null = null;
+  /** 보던 자리를 지키느라 스스로 맞춘 스크롤 자리(사람이 넘긴 것과 가른다). */
+  let settledTop = -1;
+  function caretNow(): { top: number; height: number } | null {
+    const c = editor?.overlayCaret;
+    return c ? caretBox(places, c) : null;
+  }
+
   /** Alt+L: 맥락 도구로 들어간다. 표 도구가 떠 있으면 그것, 아니면 글자 도구(뜰 수 없으면 아무 일도 없다). */
   export function focusCharTool(): void {
     if (tableToolShown && tableTool) tableTool.focusFirst();
@@ -572,17 +678,17 @@
       revealArmed = true;
       return;
     }
-    untrack(() => {
-      if (!scroller) return;
-      const box = caretBox(places, c);
-      if (!box) return;
-      const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
-      if (next !== null) {
-        scroller.scrollTop = next;
-        scrollTop = scroller.scrollTop;
-      }
-    });
+    if (!staying) untrack(revealCaret);
   });
+  function revealCaret(): void {
+    const box = caretNow();
+    if (!scroller || !box) return;
+    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
+    if (next !== null) {
+      scroller.scrollTop = next;
+      scrollTop = scroller.scrollTop;
+    }
+  }
 
   $effect(() => {
     if (riseDone || positions.length === 0) return;
@@ -665,6 +771,8 @@
     if (!scroller) return;
     scrollTop = scroller.scrollTop;
     scrollLeft = scroller.scrollLeft;
+    // 용지 판은 보이는 쪽을 따라간다(다른 구역으로 넘기면 그 구역의 값).
+    if (setupOpen && !staying && Math.abs(scrollTop - settledTop) >= 1 && curIndex < pages.length) void setups?.open(curIndex);
     // 스크롤이 멈추면 한 번 더 알려 탭이 보던 자리를 기억하게 한다.
     clearTimeout(idleTimer);
     idleTimer = setTimeout(emit, 150);
@@ -878,6 +986,8 @@
   {onscroll}
   {onkeydown}
   {onclick}
+  {onpointermove}
+  onpointerleave={(e) => { if (e.buttons === 0) hoverPage = null; }}
   {ondragover}
   {ondrop}
   tabindex="0"
@@ -932,6 +1042,10 @@
         preview={editor.preview}
         showCaret={!editor.hasSelection && editFocused}
       />
+      {#if setups && marginsOn}
+        <!-- 표의 금과 그림이 위에 온다: 겹치는 자리에서는 그것들이 먼저 잡힌다. -->
+        <MarginLines {places} pages={linePages} session={setups} view={viewRect} all={setupOpen} />
+      {/if}
       {#if tables}
         <TableOverlay
           {places}
@@ -1015,6 +1129,9 @@
             onclose={closeNumberTool}
           />
         {/key}
+      {/if}
+      {#if setupOpen && setups?.panel}
+        <PageSetupTool session={setups} {editor} width={vw} onclose={closeSetupTool} />
       {/if}
     {/if}
   </div>

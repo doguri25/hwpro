@@ -2,6 +2,7 @@
   "docId": "d1",
   "revision": 4,
   "section": 1,
+  "sections": 2,
   "width": 59528,
   "height": 84188,
   "landscape": false,
@@ -14,5 +15,13 @@
     "footer": 4252,
     "gutter": 0
   },
+  "body": {
+    "x": 94.5,
+    "y": 132.25,
+    "width": 604.75,
+    "height": 877.0
+  },
+  "mirrored": false,
+  "wide": 1,
   "locked": false
 }

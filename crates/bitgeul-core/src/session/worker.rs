@@ -67,7 +67,7 @@ pub(crate) enum Job {
     /// 지금 모양 값(M3d). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
     PageNumber { page: u32, reply: Reply<PageNumberState> },
-    PageSetup { section: u32, reply: Reply<PageSetup> },
+    PageSetup { page: u32, reply: Reply<PageSetup> },
     /// 문서 카탈로그(M3d). hwpx는 병합 기준을 먼저 만들 수 있어 상태를 새로 적는다.
     Catalog(Reply<DocCatalog>),
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
@@ -625,8 +625,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 publish(shared, e, revision, side);
                 r
             }),
-            Job::PageSetup { section, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.page_setup(section).map(|mut r| {
+            Job::PageSetup { page, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.page_setup(page).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });

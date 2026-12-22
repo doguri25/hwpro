@@ -698,25 +698,35 @@ pub struct PageMargins {
     pub gutter: i32,
 }
 
-/// `doc_page_setup`의 인자.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// 쪽 하나의 본문 상자. `PageBox`와 같은 단위(px@96dpi, 쪽 왼쪽 위가 0,0).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageSetupArgs {
-    pub doc_id: DocId,
-    pub section: u32,
+pub struct BodyBox {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
-/// 구역 하나의 지금 용지와 여백(`doc_page_setup`의 결과). 값의 뜻은 `EditCmd::SetPage`와 같다.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 물은 쪽이 든 구역의 지금 용지와 여백(`doc_page_setup`의 결과). 값의 뜻은 `EditCmd::SetPage`와 같다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageSetup {
     pub doc_id: DocId,
     pub revision: u64,
     pub section: u32,
+    /// 문서의 구역 수.
+    pub sections: u32,
     pub width: i32,
     pub height: i32,
     pub landscape: bool,
     pub margins: PageMargins,
+    /// 물은 쪽에서 본문이 실제로 놓인 자리(가로·맞쪽·제본 여백까지 조판이 정한 그대로).
+    pub body: BodyBox,
+    /// 맞쪽 제본의 짝수 쪽이라 왼쪽 여백이 오른쪽에, 오른쪽 여백이 왼쪽에 놓였다.
+    pub mirrored: bool,
+    /// 이 구역 본문에서 본문 폭보다 넓은 표의 수(표 안의 표는 세지 않는다).
+    pub wide: u32,
     /// 바꿀 수 없다(보기만 하는 문서이거나, 원본에 용지 값을 심거나 본문 줄을 새 폭에 맞출 수 없는 구역).
     pub locked: bool,
 }
@@ -1325,8 +1335,8 @@ pub struct EditResult {
     pub skipped: u32,
     /// 표 명령이 정한 칸 선택(합치기 뒤 합친 칸 등), 그 밖에는 None. JSON에는 늘 키가 있고 null일 수 있다.
     pub cells: Option<CellSel>,
-    /// 본문 글을 옮기지 않는 되돌리기·다시 하기(쪽 번호)면 참: 화면은 커서·선택·스크롤을 그대로 둔다(`caret`을 쓰지 않는다).
-    /// 거짓이면 JSON에 키가 없다.
+    /// 보던 자리를 지키는 답(용지, 그리고 쪽 번호·용지의 되돌리기·다시 하기)이면 참: 화면은 커서·선택의 글 자리를 그대로 두고
+    /// `caret`을 쓰지 않는다. 용지가 바뀌면 같은 글 자리의 네모는 달라지므로 화면이 다시 묻는다. 거짓이면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_caret: bool,
 }

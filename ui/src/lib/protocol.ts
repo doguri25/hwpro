@@ -210,9 +210,18 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 /** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
 export interface PageMargins { left: number; right: number; top: number; bottom: number; header: number; footer: number; gutter: number }
-/** 구역 하나의 지금 용지와 여백(HWPUNIT). 폭·높이는 세로로 놓았을 때의 크기이고 가로면 서로 바꿔 쓴다. */
-export interface PageSetup { docId: DocId; revision: number; section: number; width: number; height: number; landscape: boolean;
+/** 물은 쪽이 든 구역의 지금 용지와 여백(HWPUNIT). 폭·높이는 세로로 놓았을 때의 크기이고 가로면 서로 바꿔 쓴다. */
+export interface PageSetup { docId: DocId; revision: number; section: number;
+  /** 문서의 구역 수. */
+  sections: number;
+  width: number; height: number; landscape: boolean;
   margins: PageMargins;
+  /** 물은 쪽에서 본문이 실제로 놓인 자리(쪽 px, `PageBox`와 같다). */
+  body: { x: number; y: number; width: number; height: number };
+  /** 맞쪽 제본의 짝수 쪽이라 왼쪽·오른쪽 여백이 서로 바뀌어 놓였다. */
+  mirrored: boolean;
+  /** 이 구역 본문에서 본문 폭보다 넓은 표의 수. */
+  wide: number;
   /** 바꿀 수 없다(보기만 하는 문서이거나, 원본에 용지 값을 심거나 본문 줄을 새 폭에 맞출 수 없는 구역). */
   locked: boolean }
 /** 용지 폭·높이의 최대(5m)와 본문 폭·높이의 최소(30mm). 벗어나면 `BAD_ARGS`. */
@@ -283,7 +292,7 @@ export interface Backend {
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
-  docPageSetup(docId: DocId, section: number): Promise<PageSetup>;
+  docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -564,10 +573,15 @@ function isPageMargins(v: unknown): v is PageMargins {
   return isRec(v) && hasExactKeys(v, keys) && keys.every((k) => isInt(v[k]));
 }
 
+function isBodyBox(v: unknown): v is PageSetup['body'] {
+  const keys = ['x', 'y', 'width', 'height'];
+  return isRec(v) && hasExactKeys(v, keys) && keys.every((k) => typeof v[k] === 'number' && Number.isFinite(v[k]));
+}
+
 export function isPageSetup(v: unknown): v is PageSetup {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'section', 'width', 'height', 'landscape', 'margins', 'locked']) &&
+    hasExactKeys(v, ['docId', 'revision', 'section', 'sections', 'width', 'height', 'landscape', 'margins', 'body', 'mirrored', 'wide', 'locked']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isUint(v.section) &&
@@ -575,6 +589,10 @@ export function isPageSetup(v: unknown): v is PageSetup {
     isUint(v.height) &&
     isBool(v.landscape) &&
     isPageMargins(v.margins) &&
+    isUint(v.sections) &&
+    isBodyBox(v.body) &&
+    isBool(v.mirrored) &&
+    isUint(v.wide) &&
     isBool(v.locked)
   );
 }

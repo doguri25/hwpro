@@ -367,7 +367,7 @@ export function createBackend(): AppBackend {
     docFormat: (docId: DocId, start: TextPos, end: TextPos) => call<FormatState>('doc_format', { docId, start, end }),
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     docPageNumber: (docId: DocId, page: number) => call<PageNumberState>('doc_page_number', { docId, page }),
-    docPageSetup: (docId: DocId, section: number) => call<PageSetup>('doc_page_setup', { docId, section }),
+    docPageSetup: (docId: DocId, page: number) => call<PageSetup>('doc_page_setup', { docId, page }),
     pictureDialog: async (docId: DocId) => {
       if (!isTauri()) return { ...EMPTY_PUT };
       return invokeTauri<PicPutResult>('picture_dialog', { docId });

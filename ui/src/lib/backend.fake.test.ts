@@ -40,7 +40,12 @@ describe('FakeBackend 편집 모형', () => {
     const r = await fake.docEdit(id, [cmd({ landscape: true, margins })]);
     expect(r.revision).toBe(1);
     expect(await fake.docPageSetup(id, 0)).toMatchObject({ revision: 1, landscape: true, margins });
-    await fake.docUndo(id);
+    // 본문 자리와 쪽 크기도 따라 바뀌고, 답은 보던 자리를 지키라고 한다(되돌리기·다시 하기도).
+    const body = (await fake.docPageSetup(id, 0)).body;
+    expect([body.x, body.width].map(Math.round)).toEqual([Math.round(7087 / 75), Math.round((84188 - 2 * 7087) / 75)]);
+    expect((await fake.docPages(id)).pages[0]).toMatchObject({ width: 1123, height: 794 });
+    expect(r.keepCaret).toBe(true);
+    expect((await fake.docUndo(id))?.keepCaret).toBe(true);
     expect(await fake.docPageSetup(id, 0)).toMatchObject({ landscape: false, margins: before.margins });
     await fake.docRedo(id);
     expect(await fake.docPageSetup(id, 0)).toMatchObject({ landscape: true, margins });
@@ -48,7 +53,10 @@ describe('FakeBackend 편집 모형', () => {
       await expect(fake.docEdit(id, [cmd({ landscape: false, ...bad })])).rejects.toMatchObject({ code: 'BAD_ARGS' });
     }
     await expect(fake.docEdit(id, [cmd({ section: 1 })])).rejects.toMatchObject({ code: 'BAD_POSITION' });
-    await expect(fake.docPageSetup(id, 1)).rejects.toMatchObject({ code: 'BAD_POSITION' });
+    await expect(fake.docPageSetup(id, 1)).rejects.toMatchObject({ code: 'PAGE_OUT_OF_RANGE' });
+    fake.configurePage(id, (p) => ({ section: 1, sections: 3, mirrored: true, wide: p.landscape ? 0 : 2, locked: true }));
+    expect(await fake.docPageSetup(id, 0)).toMatchObject({ section: 1, sections: 3, mirrored: true, wide: 0, locked: true });
+    await expect(fake.docEdit(id, [cmd({ section: 1, landscape: false })])).rejects.toMatchObject({ code: 'PART_LOCKED' });
     const old = fake.add({ name: 'b.hwp', pages: [{ index: 0, width: 794, height: 1123, pageNumber: 1 }] });
     expect((await fake.docPageSetup(old.docId, 0)).locked).toBe(true);
   });

@@ -58,6 +58,12 @@ function samePos(a: TextPos, b: TextPos): boolean {
   );
 }
 
+const sameRect = (a: CaretRect | null, b: CaretRect | null): boolean =>
+  a === b || (!!a && !!b && a.page === b.page && a.x === b.x && a.y === b.y && a.height === b.height);
+
+/** 용지만 바꾸는 묶음. */
+const onlyPage = (i: Intent): boolean => i.kind === 'batch' && i.cmds.every((c) => c.kind === 'SetPage');
+
 /** 같은 컨테이너 안 두 위치의 앞뒤. */
 function comparePos(a: TextPos, b: TextPos): number {
   if (a.section !== b.section) return a.section - b.section;
@@ -151,6 +157,8 @@ export class EditorSession {
   onUndoEmpty: (() => boolean) | null = null;
   /** 거절은 아니지만 알릴 것이 있을 때(쪽 나누기: 칸 안이라 보내지 않음, 앞 문단 끝에서 나눔). 위쪽(DocView)이 단다. */
   onNote: ((msg: string) => void) | null = null;
+  /** 보던 자리를 지키는 답 뒤의 `refit`. 뒤 의도는 이것이 끝난 뒤에 돈다. */
+  private staying: Promise<void> | null = null;
   /** 모양 명령(`format`)이 보낸 묶음과 그때의 선택: 그 결과를 반영할 때 선택을 거두지 않는다. */
   private hold: { cmds: EditCmd[]; sel: Selection; text: string | null } | null = null;
   // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
@@ -161,8 +169,11 @@ export class EditorSession {
   constructor(
     private backend: Backend,
     private docId: DocId,
-    /** 수정 번호가 바뀔 때마다. edited는 문서를 실제로 고친 요청(편집·되돌리기·다시 하기)일 때 true, 조합 갱신이면 false. */
-    private onRevision: (rev: number, pageCount: number, edited: boolean) => void,
+    /**
+     * 수정 번호가 바뀔 때마다. edited는 문서를 실제로 고친 요청(편집·되돌리기·다시 하기)일 때 true, 조합 갱신이면 false.
+     * `stay`는 보던 자리를 지키라는 답(`EditResult.keepCaret`)일 때만 있고, 커서·선택의 네모를 다시 맞춘 뒤 풀린다.
+     */
+    private onRevision: (rev: number, pageCount: number, edited: boolean, stay?: Promise<void>) => void,
     private now: () => number = () => performance.now(),
     /** 고침이 거절됐을 때(문서는 그대로). 세션은 미리 보기·조합 칸을 치우고 커서를 다시 맞춘 뒤 이어서 받는다. */
     private onRejected: (e: BackendError) => void = () => {},
@@ -515,7 +526,8 @@ export class EditorSession {
       this.error = err;
       return;
     }
-    await this.recover();
+    // 용지는 글을 건드리지 않는다: 거절돼도 커서·선택은 맞는 자리에 그대로 있다.
+    if (!onlyPage(i) || this.slotFilled) await this.recover();
     if (!this.disposed && !this.silent.has(i)) this.onRejected(err);
   }
 
@@ -685,6 +697,7 @@ export class EditorSession {
         this.clearSlot();
         if (r) this.applyResult(r, true);
         else if (i.kind === 'undo' && !this.disposed) this.onUndoEmpty?.();
+        if (r?.keepCaret) await this.staying;
         return;
       }
       case 'compose':
@@ -767,6 +780,7 @@ export class EditorSession {
     }
     const before = this.caret;
     this.applyResult(r, true);
+    if (r.keepCaret) await this.staying;
     const h = this.hold;
     if (h && h.cmds === cmds && !this.disposed) {
       // 모양 명령: 선택과 커서(선택 끝)를 그대로 둔다. 커서 네모는 같은 자리면 앞 네모(글자 도구의 닻이 움직이지 않게).
@@ -821,10 +835,11 @@ export class EditorSession {
 
   private applyResult(r: EditResult, edited: boolean): void {
     if (r.keepCaret) {
-      // 쪽 번호의 되돌리기·다시 하기: 보던 곳(커서·선택·스크롤)을 그대로 두고 수정 번호만 반영한다(`send`와 같다).
+      // 쪽 번호의 되돌리기·다시 하기와 용지: 커서·선택의 글 자리는 그대로다. 용지가 바뀌면 그 자리가 놓인 곳은 달라진다.
       if (!this.disposed) {
         this.revision = r.revision;
-        this.onRevision(r.revision, r.pageCount, edited);
+        this.staying = this.refit();
+        this.onRevision(r.revision, r.pageCount, edited, this.staying);
       }
       return;
     }
@@ -839,6 +854,25 @@ export class EditorSession {
     this.preferredX = null;
     this.setSelection(null);
     this.onRevision(r.revision, r.pageCount, edited);
+  }
+
+  /** 같은 글 자리의 커서·선택 네모를 다시 묻는다(글이 다시 접혔을 수 있다). 못 물으면 그대로 둔다. */
+  private async refit(): Promise<void> {
+    const c = this.caret;
+    const s = this.hasSelection ? this.selection : null;
+    if (!c) return;
+    try {
+      const rect = await this.backend.docCaret(this.docId, c.pos);
+      const sel = s ? await this.backend.docSelect(this.docId, s.anchor, s.focus) : null;
+      if (this.disposed || this.caret !== c) return;
+      if (!sameRect(rect, c.rect)) {
+        this.caret = { pos: c.pos, rect };
+        this.preferredX = null;
+      }
+      if (sel && this.selection === s) this.selection = sel;
+    } catch {
+      // 다음 요청이 다시 맞춘다.
+    }
   }
 
   private async selectTo(anchor: TextPos, focus: TextPos, rect: CaretRect | null): Promise<void> {

@@ -43,9 +43,14 @@ fn two_sections(hwpx: bool) -> Vec<u8> {
     }
 }
 
+/// 구역 `section`의 첫 쪽에서 물은 지금 용지.
+fn of_section(e: &mut DocEngine, section: u32) -> PageSetup {
+    (0..e.page_count()).map(|p| e.page_setup(p).expect("지금 용지")).find(|p| p.section == section).expect("구역의 쪽")
+}
+
 /// 구역 `section`의 지금 값에서 `f`가 바꾼 용지 명령.
 fn cmd(e: &mut DocEngine, section: u32, f: impl Fn(&mut PageSetup)) -> EditCmd {
-    let mut p = e.page_setup(section).expect("지금 용지");
+    let mut p = of_section(e, section);
     f(&mut p);
     let PageSetup { width, height, landscape, margins, .. } = p;
     EditCmd::SetPage { section, width, height, landscape, margins }
@@ -218,7 +223,8 @@ fn bad_values_are_refused() {
         let EditCmd::SetPage { width, height, landscape, margins, .. } = cmd(&mut e, 0, |_| {}) else { unreachable!() };
         let err = e.apply(&[EditCmd::SetPage { section: 1, width, height, landscape, margins }], 0).expect_err("없는 구역");
         assert_eq!(err.code, ErrorCode::BadPosition, "hwpx {x}");
-        assert_eq!(e.page_setup(1).expect_err("없는 구역").code, ErrorCode::BadPosition, "hwpx {x}");
+        let pages = e.page_count();
+        assert_eq!(e.page_setup(pages).expect_err("없는 쪽").code, ErrorCode::PageOutOfRange, "hwpx {x}");
         assert!(e.undo(0).expect("되돌리기").is_none(), "hwpx {x}: 기록 없음");
         assert!(save(&mut e) == o, "hwpx {x}: 문서 그대로");
         // 꼭 끝값은 받는다.

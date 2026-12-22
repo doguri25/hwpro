@@ -539,6 +539,9 @@ describe('모양 계약', () => {
     expect(isPageSetup(setup)).toBe(true);
     expect(isPageSetup({ ...setup, locked: undefined })).toBe(false);
     expect(isPageSetup({ ...setup, margins: { ...setup.margins, inner: 0 } })).toBe(false);
+    for (const bad of [{ body: { x: 0, y: 0, width: 1 } }, { body: null }, { sections: undefined }, { wide: -1 }, { mirrored: 0 }]) {
+      expect(isPageSetup({ ...setup, ...bad }), JSON.stringify(bad)).toBe(false);
+    }
 
     const sent: { url: string; body: unknown }[] = [];
     vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
@@ -551,7 +554,7 @@ describe('모양 계약', () => {
       vi.unstubAllGlobals();
     }
     expect(sent[0].url.endsWith('/cmd/doc_page_setup')).toBe(true);
-    expect(sent[0].body).toEqual({ docId: 'd1', section: 1 });
+    expect(sent[0].body).toEqual({ docId: 'd1', page: 1 });
   });
 
   test('모양 명령 가드는 빠진 키를 받고 모르는 키·잘못된 값을 거절한다', () => {

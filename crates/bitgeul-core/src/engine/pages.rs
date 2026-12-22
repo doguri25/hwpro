@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use super::error::EngineError;
-use crate::protocol::{ErrorCode, PageBox};
+use crate::protocol::{BodyBox, ErrorCode, PageBox};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +52,30 @@ pub(crate) fn section_of(json: &str) -> Result<u32, EngineError> {
         .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("쪽 정보 JSON: {e}")))
 }
 
+/// 쪽 정보 JSON에서 본문이 놓인 자리와 좌우 여백이 뒤바뀌었는지(맞쪽 제본의 짝수 쪽). 값은 조판이 준 것 그대로다: 본문의
+/// 위는 머리말 상자의 아래 끝, 본문의 아래는 꼬리말 상자의 위다(rhwp `PageAreas`).
+pub(crate) fn body_of(json: &str) -> Result<(BodyBox, bool), EngineError> {
+    #[derive(Deserialize)]
+    struct Area {
+        y: f32,
+        height: f32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        body_left: f32,
+        body_right: f32,
+        header_area: Area,
+        footer_area: RawArea,
+        binding_mirrored: bool,
+    }
+    let r: Raw = serde_json::from_str(json)
+        .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("쪽 정보 JSON: {e}")))?;
+    let y = r.header_area.y + r.header_area.height;
+    let body = BodyBox { x: r.body_left, y, width: r.body_right - r.body_left, height: r.footer_area.y - y };
+    Ok((body, r.binding_mirrored))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +90,14 @@ mod tests {
         // 꼬리말 상자를 모르면 아래 여백이 없는 것으로 본다.
         let bare = r#"{"pageIndex":0,"pageNumber":1,"width":10.0,"height":20.0}"#;
         assert_eq!(parse_page_info(bare).unwrap().footer_top, 20.0);
+    }
+
+    #[test]
+    fn reads_the_body_box() {
+        let json = r#"{"headerArea":{"x":1.0,"y":75.5,"width":2.0,"height":56.5},"footerArea":{"x":1.0,"y":1009.0,"width":2.0,"height":56.7},
+            "bodyLeft":113.5,"bodyRight":680.5,"bindingMirrored":true}"#;
+        assert_eq!(body_of(json).unwrap(), (BodyBox { x: 113.5, y: 132.0, width: 567.0, height: 877.0 }, true));
+        assert_eq!(body_of(r#"{"bodyLeft":1.0}"#).unwrap_err().code, ErrorCode::RenderFailed);
     }
 
     #[test]

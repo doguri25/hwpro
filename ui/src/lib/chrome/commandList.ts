@@ -4,6 +4,8 @@
 export interface CommandItem {
   id: string;
   name: string;
+  /** 같은 명령의 다른 이름. 목록에는 `name`만 보이고, 이것을 쳐도 그 줄이 걸린다. */
+  alias?: string;
   hint?: string;
   keys?: string;
   value?: string;
@@ -30,7 +32,7 @@ const norm = (s: string) => s.trim().replace(/^\/+/, '').trim().toLowerCase();
 
 /**
  * 이름 앞부분 맞춤이 먼저, 다음이 가운데 포함. 각각 원래 차례를 지킨다.
- * 앞의 `/`와 앞뒤 공백은 무시하고 대소문자는 가리지 않는다. 비면 모두. 초성 맞춤은 하지 않는다.
+ * 다른 이름(`alias`)도 이름과 같이 맞춘다. 앞의 `/`와 앞뒤 공백은 무시하고 대소문자는 가리지 않는다. 비면 모두. 초성 맞춤은 하지 않는다.
  */
 export function filterItems(items: readonly CommandItem[], query: string): CommandItem[] {
   const q = norm(query);
@@ -38,9 +40,9 @@ export function filterItems(items: readonly CommandItem[], query: string): Comma
   const starts: CommandItem[] = [];
   const contains: CommandItem[] = [];
   for (const it of items) {
-    const name = it.name.toLowerCase();
-    if (name.startsWith(q)) starts.push(it);
-    else if (name.includes(q)) contains.push(it);
+    const names = [it.name, it.alias ?? ''].map((n) => n.toLowerCase());
+    if (names.some((n) => n.startsWith(q))) starts.push(it);
+    else if (names.some((n) => n.includes(q))) contains.push(it);
   }
   return [...starts, ...contains];
 }

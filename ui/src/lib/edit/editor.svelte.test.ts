@@ -713,6 +713,41 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(fake.textOf(id)).toEqual(['abc', 'dZ']);
   });
 
+  test('용지가 바뀌면 커서·선택은 같은 글 자리에서 네모만 다시 재고, 다 잰 뒤에 끝난다', async () => {
+    const { fake, id, s } = setupB(['abc', 'def']);
+    const stays: (Promise<void> | undefined)[] = [];
+    (s as unknown as { onRevision: (...a: unknown[]) => void }).onRevision = (_r, _p, _e, stay) => stays.push(stay as Promise<void> | undefined);
+    await s.caretAt(pos(1, 1));
+    s.dispatch({ kind: 'move', motion: 'lineEnd', extend: true });
+    await s.idle();
+    const { caret, selection } = s;
+    // 글이 다시 접힌 것처럼 네모를 옮겨 준다.
+    const [docCaret, docSelect] = [fake.docCaret.bind(fake), fake.docSelect.bind(fake)];
+    let shift = 40;
+    fake.docCaret = async (d, p) => { const r = await docCaret(d, p); return r && { ...r, y: r.y + shift }; };
+    fake.docSelect = async (d, a, b) => { const r = await docSelect(d, a, b); return { ...r, rects: r.rects.map((q) => ({ ...q, y: q.y + shift })) }; };
+    const { docId: _d, revision: _r, section: _s, ...now } = await fake.docPageSetup(id, 0);
+    const set = (landscape: boolean): EditCmd => ({ kind: 'SetPage', section: 0, width: now.width, height: now.height, landscape, margins: now.margins });
+    const r = await s.applyBatch([set(true)]);
+    expect(r?.keepCaret).toBe(true);
+    expect(s.caret).toEqual({ pos: caret!.pos, rect: { ...caret!.rect!, y: caret!.rect!.y + 40 } });
+    expect(s.selection).toMatchObject({ anchor: selection!.anchor, focus: selection!.focus });
+    expect(s.selection!.rects[0].y).toBe(selection!.rects[0].y + 40);
+    expect(stays).toEqual([expect.any(Promise)]);
+    // 되돌리기도 같다. 네모가 그대로면 커서를 새로 넣지 않는다(화면이 따라 움직이지 않는다).
+    const same = s.caret;
+    s.dispatch({ kind: 'undo' });
+    await s.idle();
+    expect(s.caret).toBe(same);
+    expect(stays).toHaveLength(2);
+    // 거절되면 커서·선택은 건드리지 않는다.
+    shift = 80;
+    fake.rejectNextEdit('PART_LOCKED');
+    expect((await s.tryBatch([set(true)])).error?.code).toBe('PART_LOCKED');
+    expect(s.caret).toBe(same);
+    expect(s.hasSelection).toBe(true);
+  });
+
   test('batch waits behind queued typing', async () => {
     const { fake, id, s } = setupB(['abc']);
     s.dispatch({ kind: 'type', text: '가' });

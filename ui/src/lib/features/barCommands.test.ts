@@ -1,7 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
-import { FEATURE_NAMES, isFeatureCommand, pageBreakItem, pageNumberItem, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { FEATURE_NAMES, isFeatureCommand, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
+import { filterItems } from '../chrome/commandList';
 import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
 import { NOT_EDITABLE_TEXT, type DocStatus, type Editability } from '../protocol';
 import { FORMAT_COMMANDS } from '../format/formatCmds';
@@ -47,6 +49,8 @@ describe('기능 명령 읽기', () => {
       ['/음성모델', 'voiceModel'],
       ['/쪽나누기', 'pageBreak'],
       ['/쪽번호', 'pageNumber'],
+      ['/용지', 'pageSetup'],
+      ['/여백', 'pageSetup'],
       ['/검사', 'check'],
     ];
     for (const [text, kind] of want) {
@@ -127,6 +131,44 @@ describe('/쪽나누기(N1)', () => {
     expect(pageBreakItem({ mac: true, disabled: true })).toMatchObject({ keys: 'Cmd+Enter', disabled: true });
     // 목록에서 고른 이름이 그대로 명령이다.
     expect(parseCommand(pageBreakItem().name)).toEqual({ kind: 'pageBreak', arg: '' });
+  });
+});
+
+describe('/용지(N4)', () => {
+  const EDITABLE: Editability = { editable: true, reason: null };
+  const ready = (editable: Editability): DocStatus => ({
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+  });
+  const run = async (tab: FeatureCtx['tab'], opened = true) => {
+    const pageSetup = vi.fn(async () => opened);
+    const { c, said } = ctx({ tab, view: { pageSetup } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature({ kind: 'pageSetup', arg: '' }, c), pageSetup, said, focusDoc: c.focusDoc };
+  };
+
+  test('판을 열고 막대를 비운다. 막는 문서에서는 열지 않고 까닭을 알린다', async () => {
+    const r = await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwpx' });
+    expect([r.done, r.said]).toEqual([true, []]);
+    expect(r.pageSetup).toHaveBeenCalledTimes(1);
+    expect(r.focusDoc).not.toHaveBeenCalled();
+    expect((await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwp' }, false)).done).toBe(false);
+    for (const [tab, text] of [
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'md' }, MD_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'odt' }, ODT_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready({ editable: false, reason: 'NOT_PRESERVABLE' }), format: 'hwp' }, NOT_EDITABLE_TEXT.NOT_PRESERVABLE],
+      [null, PAGE_SETUP_TEXT.noDoc],
+    ] as const) {
+      const b = await run(tab);
+      expect([b.done, b.said]).toEqual([false, [text]]);
+      expect(b.pageSetup).not.toHaveBeenCalled();
+    }
+  });
+
+  test('명령 목록에는 한 줄이고, 여백으로 쳐도 그 줄이 걸린다', () => {
+    const items = [pageBreakItem(), pageNumberItem(), pageSetupItem()];
+    expect(pageSetupItem()).toEqual({ id: 'pageSetup', name: '용지', alias: '여백', hint: PAGE_SETUP_TEXT.commandHint });
+    expect(pageSetupItem({ disabled: true }).disabled).toBe(true);
+    for (const q of ['/용', '/용지', '/여', '/여백', '백']) expect(filterItems(items, q).map((i) => i.name), q).toEqual(['용지']);
+    expect(filterItems(items, '/쪽').map((i) => i.name)).toEqual(['쪽나누기', '쪽번호']);
   });
 });
 

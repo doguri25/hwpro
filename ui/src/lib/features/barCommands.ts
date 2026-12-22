@@ -12,6 +12,7 @@ import { NOT_EDITABLE_TEXT, type DocId, type DocStatus } from '../protocol';
 import type { FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { docCaps } from '../format/docCaps';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
@@ -139,10 +140,11 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       if (!ctx.view) return false;
       await ctx.view.showAll();
       return true;
+    case 'pageSetup': // N4: 용지 판을 연다. 쪽 번호와 같이 초점은 판이 가져가고, 아래와 같은 문서에서만 된다.
     case 'pageNumber': // N2: 지금 쪽 아래에 쪽 번호 판을 연다(초점은 판이 가져간다). 아래와 같은 문서에서만 된다.
     case 'pageBreak': {
       // N1: 커서 자리에서 쪽을 나눈다. 글쇠(Ctrl/Cmd+Enter)와 같은 길이고, 나누지 못한 까닭은 보기가 알린다.
-      const text = cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : PAGE_BREAK_TEXT;
+      const text = { pageSetup: PAGE_SETUP_TEXT, pageNumber: PAGE_NUMBER_TEXT, pageBreak: PAGE_BREAK_TEXT }[cmd.kind];
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') {
         ctx.say(text.noDoc);
@@ -155,6 +157,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         return false;
       }
       if (cmd.kind === 'pageNumber') return ctx.view?.pageNumber() ?? false;
+      if (cmd.kind === 'pageSetup') return (await ctx.view?.pageSetup()) ?? false;
       if (!(await ctx.view?.pageBreak())) return false;
       ctx.focusDoc();
       return true;

@@ -10,15 +10,19 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use rhwp::model::control::Control;
 use rhwp::model::page::PageDef;
 use rhwp::DocumentCore;
 
 use super::edit::{touch, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{DocEngine, Step};
+use super::{pages, DocEngine, Step};
 use crate::preserve::PreserveBase;
-use crate::protocol::{EditCmd, ErrorCode, PageMargins, PageSetup, TextPos, BODY_MIN_HU, PAGE_MAX_HU};
+use crate::protocol::{EditCmd, ErrorCode, PageMargins, PageSetup, TextPos, BODY_MIN_HU, HU_PER_PX, PAGE_MAX_HU};
+
+/// 본문보다 이만큼(0.5mm) 넘게 넓어야 넓은 표로 센다: 값을 mm로 고를 때의 반올림과 쪽 정보의 자릿수(0.1px)에 흔들리지 않는다.
+const WIDE_SLACK_HU: i64 = 142;
 
 /// 구역의 처음(이 명령의 자리: 되돌린 뒤 커서, 오류의 자리).
 pub(crate) fn section_start(section: u32) -> TextPos {
@@ -89,6 +93,16 @@ impl Vals {
         })
         .to_string()
     }
+}
+
+/// 구역의 최상위 문단에 든 표 가운데 본문 폭(`body`, HU)보다 넓은 것의 수. 표의 폭은 조판이 쓰는 값이다.
+fn wide_tables(core: &DocumentCore, section: u32, body: i64) -> u32 {
+    let paras = core.document().sections.get(section as usize).map_or(&[][..], |s| s.paragraphs.as_slice());
+    let tables = paras.iter().flat_map(|p| &p.controls).filter_map(|c| match c {
+        Control::Table(t) => Some(i64::from(t.flow_width_hu())),
+        _ => None,
+    });
+    tables.filter(|w| *w > body + WIDE_SLACK_HU).count() as u32
 }
 
 fn page_def(core: &DocumentCore, section: u32) -> Result<&PageDef, EngineError> {
@@ -173,9 +187,13 @@ impl DocEngine {
         !base.page_open(section, width)
     }
 
-    /// 구역의 지금 용지와 여백. 없는 구역이면 `BAD_POSITION`. 보기 전용 문서도 답한다(`locked`가 참). 고칠 수 있는 문서는 병합
-    /// 기준을 먼저 만들어 묻는다(`format_state`와 같다). 결과의 `doc_id`는 비워 둔다.
-    pub fn page_setup(&mut self, section: u32) -> Result<PageSetup, EngineError> {
+    /// `page`쪽(0부터)이 든 구역의 지금 용지와 여백, 그 쪽에서 본문이 놓인 자리. 없는 쪽이면 `PAGE_OUT_OF_RANGE`. 보기 전용
+    /// 문서도 답한다(`locked`가 참). 고칠 수 있는 문서는 병합 기준을 먼저 만들어 묻는다(`format_state`와 같다). 결과의 `doc_id`는
+    /// 비워 둔다.
+    pub fn page_setup(&mut self, page: u32) -> Result<PageSetup, EngineError> {
+        let info = self.page_info(page)?;
+        let section = pages::section_of(&info)?;
+        let (body, mirrored) = pages::body_of(&info)?;
         let v = Vals::now(page_def(&self.core, section)?);
         let locked = !self.editability.editable
             || match self.ensure_base() {
@@ -186,10 +204,14 @@ impl DocEngine {
             doc_id: String::new(),
             revision: self.revision,
             section,
+            sections: self.core.document().sections.len() as u32,
             width: v.width,
             height: v.height,
             landscape: v.landscape,
             margins: v.margins,
+            body,
+            mirrored,
+            wide: wide_tables(&self.core, section, (f64::from(body.width) * f64::from(HU_PER_PX)).round() as i64),
             locked,
         })
     }
