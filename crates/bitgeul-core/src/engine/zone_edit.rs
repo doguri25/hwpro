@@ -18,7 +18,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{format, zone, zone_make};
+use super::{format, page_fit, picture, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -188,8 +188,41 @@ fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
 pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
     let (header, apply) = name_at(core, at).ok_or_else(EngineError::bad_position)?;
     core.insert_text_in_header_footer_native(at.section as usize, header, apply, leaf(at), at.offset as usize, text)
-        .map(drop)
-        .map_err(failed("머리말·꼬리말 넣기"))
+        .map_err(failed("머리말·꼬리말 넣기"))?;
+    as_saved(core, at)
+}
+
+/// 고친 모형을 저장본을 다시 연 모형과 같게 둔다. 화면이 둘에서 다르게 짜이는 까닭 둘을 없앤다.
+///
+/// - hwpx의 내보내기는 rhwp가 스스로 잰 줄을 쓰지 않는다. 저장본의 그 문단에는 줄이 없고, 줄이 없는 꼬리말은 아래 맞춤을 다른 띠로
+///   한다(`textHeight`가 아니라 그 쪽 구역의 꼬리말 여백). 그래서 모형에서도 그 줄을 비운다(그릴 때 rhwp가 같은 줄을 다시 잰다).
+/// - 원본 바이트를 버린 구역에 봉인이 남으면 rhwp가 "고친 문서"로 보고 본문의 세로 자리를 다른 규칙으로 놓는다(`page_fit` 머리 2).
+pub(crate) fn as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+    if core.document().layout_profile().hwpx_container() {
+        let own = |p: &Paragraph| !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & page_fit::MADE != 0);
+        paras_mut(core, at)?.iter_mut().filter(|p| own(p)).for_each(|p| {
+            page_fit::clear_lines(p);
+        });
+    }
+    unseal(core)
+}
+
+/// 원본 바이트를 버린 구역의 봉인을 떼고, 뗀 것이 있으면 문서를 처음부터 다시 조판하게 한다. 바이트가 남은 구역은 바이트를
+/// 돌려놓는다. 봉인은 바이트를 다시 쓸지 정할 때만 쓰므로 저장 바이트는 같다. 한 번 뗀 뒤의 고침은 다시 조판하지 않는다.
+pub(crate) fn unseal(core: &mut DocumentCore) -> Result<(), EngineError> {
+    if !core.document().layout_profile().session_edited() {
+        return Ok(());
+    }
+    core.document_mut().sections.iter_mut().filter(|s| s.raw_stream.is_none()).for_each(|s| s.raw_provenance = None);
+    for s in 0..core.document().sections.len() {
+        let own = &mut core.document_mut().sections[s];
+        let kept = (own.raw_stream.take(), own.raw_provenance.take());
+        let done = core.refresh_section_native(s);
+        let own = &mut core.document_mut().sections[s];
+        (own.raw_stream, own.raw_provenance) = kept;
+        done.map_err(failed("다시 조판"))?;
+    }
+    Ok(())
 }
 
 /// 명령 하나를 실행한다. `validate`를 통과한 명령만 온다. 실패하면 문단 목록을 되살린다.
@@ -211,7 +244,7 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
     }
 }
 
-/// 문서를 고치고 결과 커서를 돌려준다.
+/// 문서를 고치고 결과 커서를 돌려준다. `insert`로 끝나지 않는 갈래는 `as_saved`를 스스로 부른다.
 fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
     let (header, apply) = name_at(core, at).ok_or_else(EngineError::bad_position)?;
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
@@ -223,6 +256,7 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
         EditCmd::DeleteRange { to, .. } if leaf(to) == p => {
             core.delete_text_in_header_footer_native(s, header, apply, p, a, to.offset as usize - a)
                 .map_err(failed("머리말·꼬리말 지우기"))?;
+            as_saved(core, at)?;
             Ok(at.clone())
         }
         EditCmd::DeleteRange { to, .. } => {
@@ -244,11 +278,13 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
             let slot = edit::split_slot(&paras_mut(core, at)?[p], at.offset, EndKeep::Inline);
             core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None)
                 .map_err(failed("머리말·꼬리말 나누기"))?;
+            as_saved(core, at)?;
             Ok(spot(at, p + 1, 0))
         }
         EditCmd::JoinWithPrevious { .. } => {
             let end = chars(&paras_mut(core, at)?[p - 1]);
             core.merge_paragraph_in_header_footer_native(s, header, apply, p).map_err(failed("머리말·꼬리말 합치기"))?;
+            as_saved(core, at)?;
             Ok(spot(at, p - 1, end))
         }
         EditCmd::InsertZoneField { kind, .. } => {
@@ -269,18 +305,15 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
     }
 }
 
-/// 이 문단들의 번호 필드가 쓰지 않는 가장 작은 번호.
+/// 이 문단들의 번호 필드가 쓰지 않는 가장 작은 번호. 글상자와 캡션 안의 번호도 센다.
 fn free_number(paras: &[Paragraph]) -> u16 {
-    fn used(paras: &[Paragraph], out: &mut BTreeSet<u16>) {
-        for c in paras.iter().flat_map(|p| &p.controls) {
-            match c {
-                Control::AutoNumber(n) => out.extend([n.number, n.assigned_number]),
-                Control::Table(t) => t.cells.iter().for_each(|c| used(&c.paragraphs, out)),
-                _ => {}
-            }
-        }
-    }
     let mut taken = BTreeSet::new();
-    used(paras, &mut taken);
+    for p in paras {
+        picture::visit_held(&p.controls, &mut |h| {
+            if let picture::Held::Number(n) = h {
+                taken.extend([n.number, n.assigned_number]);
+            }
+        });
+    }
     (1..=u16::MAX).find(|n| !taken.contains(n)).unwrap_or(1)
 }

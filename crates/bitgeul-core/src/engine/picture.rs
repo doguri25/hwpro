@@ -10,7 +10,7 @@
 //!   화면이 명령 전과 달라진다(T3b). 조각은 줄 배치까지 명령 전 그대로다.
 //! - 단위: 크기·오프셋은 HWPUNIT, 쪽 좌표는 px@96dpi, 1px = 75HU(`HU_PER_PX`).
 
-use rhwp::model::control::Control;
+use rhwp::model::control::{AutoNumber, Control};
 use rhwp::model::image::Picture;
 use rhwp::model::paragraph::{Paragraph, SpaceMetric};
 use rhwp::model::shape::{HorzRelTo, ShapeObject, TextWrap, VertRelTo};
@@ -609,13 +609,22 @@ pub(crate) enum RefAt {
     Outside(u32),
 }
 
-/// 문서의 모든 묶음 번호 참조(rhwp `bin_data_prune.rs` `visit_bin_data_refs`와 같은 그릇 목록, 읽기만).
-fn bin_refs(core: &DocumentCore) -> Vec<(u16, RefAt)> {
+/// 컨트롤 안 어디엔가 든 것.
+pub(crate) enum Held<'a> {
+    /// 묶음 번호 참조.
+    Bin(u16),
+    /// 번호 필드.
+    Number(&'a AutoNumber),
+}
+
+/// 컨트롤들 안(표 칸·글상자·캡션·머리말·각주까지)의 묶음 번호 참조와 번호 필드를 모두 만난다(rhwp `bin_data_prune.rs`
+/// `visit_bin_data_refs`와 같은 그릇 목록, 읽기만).
+pub(crate) fn visit_held(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
     use rhwp::model::shape::{DrawingObjAttr, OleShape};
 
-    fn drawing(d: &DrawingObjAttr, f: &mut dyn FnMut(u16)) {
+    fn drawing(d: &DrawingObjAttr, f: &mut dyn FnMut(Held<'_>)) {
         if let Some(img) = &d.fill.image {
-            f(img.bin_data_id);
+            f(Held::Bin(img.bin_data_id));
         }
         if let Some(tb) = &d.text_box {
             paragraphs(&tb.paragraphs, f);
@@ -624,22 +633,22 @@ fn bin_refs(core: &DocumentCore) -> Vec<(u16, RefAt)> {
             paragraphs(&c.paragraphs, f);
         }
     }
-    fn ole(o: &OleShape, f: &mut dyn FnMut(u16)) {
+    fn ole(o: &OleShape, f: &mut dyn FnMut(Held<'_>)) {
         drawing(&o.drawing, f);
         if let Some(c) = &o.caption {
             paragraphs(&c.paragraphs, f);
         }
         if let Ok(id) = u16::try_from(o.bin_data_id) {
-            f(id);
+            f(Held::Bin(id));
         }
         if let Some(fb) = &o.chart_switch_fallback {
             ole(fb, f);
         }
     }
-    fn shape(s: &ShapeObject, f: &mut dyn FnMut(u16)) {
+    fn shape(s: &ShapeObject, f: &mut dyn FnMut(Held<'_>)) {
         match s {
             ShapeObject::Picture(p) => {
-                f(p.image_attr.bin_data_id);
+                f(Held::Bin(p.image_attr.bin_data_id));
                 if let Some(c) = &p.caption {
                     paragraphs(&c.paragraphs, f);
                 }
@@ -666,16 +675,17 @@ fn bin_refs(core: &DocumentCore) -> Vec<(u16, RefAt)> {
             }
         }
     }
-    fn controls(cs: &[Control], f: &mut dyn FnMut(u16)) {
+    fn controls(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
         for c in cs {
             match c {
                 Control::Picture(p) => {
-                    f(p.image_attr.bin_data_id);
+                    f(Held::Bin(p.image_attr.bin_data_id));
                     if let Some(cap) = &p.caption {
                         paragraphs(&cap.paragraphs, f);
                     }
                 }
                 Control::Shape(s) => shape(s, f),
+                Control::AutoNumber(n) => f(Held::Number(n)),
                 Control::Table(t) => {
                     for cell in &t.cells {
                         paragraphs(&cell.paragraphs, f);
@@ -699,20 +709,33 @@ fn bin_refs(core: &DocumentCore) -> Vec<(u16, RefAt)> {
             }
         }
     }
-    fn paragraphs(ps: &[Paragraph], f: &mut dyn FnMut(u16)) {
+    fn paragraphs(ps: &[Paragraph], f: &mut dyn FnMut(Held<'_>)) {
         for p in ps {
             controls(&p.controls, f);
         }
     }
 
+    controls(cs, f);
+}
+
+fn visit_bins(cs: &[Control], f: &mut dyn FnMut(u16)) {
+    visit_held(cs, &mut |h| {
+        if let Held::Bin(id) = h {
+            f(id);
+        }
+    });
+}
+
+/// 문서의 모든 묶음 번호 참조.
+fn bin_refs(core: &DocumentCore) -> Vec<(u16, RefAt)> {
     let doc = core.document();
     let mut out = Vec::new();
     for (s, section) in doc.sections.iter().enumerate() {
         for (p, para) in section.paragraphs.iter().enumerate() {
-            controls(&para.controls, &mut |id| out.push((id, RefAt::Para(s as u32, p as u32))));
+            visit_bins(&para.controls, &mut |id| out.push((id, RefAt::Para(s as u32, p as u32))));
         }
         for m in &section.section_def.master_pages {
-            paragraphs(&m.paragraphs, &mut |id| out.push((id, RefAt::Outside(s as u32))));
+            m.paragraphs.iter().for_each(|p| visit_bins(&p.controls, &mut |id| out.push((id, RefAt::Outside(s as u32)))));
         }
     }
     for bf in &doc.doc_info.border_fills {
@@ -728,16 +751,19 @@ fn bin_refs(core: &DocumentCore) -> Vec<(u16, RefAt)> {
     out
 }
 
-/// hwp에서 그림 `target`을 지우면 내보낼 때 번호가 한 칸씩 당겨지는 참조들의 자리(계획 "잠금" 3).
-/// 같은 묶음 번호를 쓰는 다른 참조가 있으면(정리되지 않으므로) 빈 열. 가리키는 것이 그림이 아니면 빈 열.
+/// hwp에서 그림 `target`을 지우면 내보낼 때 번호가 한 칸씩 당겨지는 참조들의 자리(계획 "잠금" 3). 가리키는 것이 그림이 아니면 빈 열.
 pub(crate) fn renumbered_refs(core: &DocumentCore, target: &PicRef) -> Vec<RefAt> {
-    let Ok(pic) = resolve(core, target) else { return Vec::new() };
-    let n = pic.image_attr.bin_data_id;
+    resolve(core, target).map_or_else(|_| Vec::new(), |pic| renumbered_without(core, &[pic.image_attr.bin_data_id]))
+}
+
+/// 참조 `gone`(같은 번호를 두 번 쓰면 두 번 든다)이 사라지면 내보낼 때 번호가 당겨지는 참조들의 자리. 다른 곳에서도 쓰는 묶음은
+/// 정리되지 않으므로 아무것도 당기지 않는다.
+fn renumbered_without(core: &DocumentCore, gone: &[u16]) -> Vec<RefAt> {
     let refs = bin_refs(core);
-    if refs.iter().filter(|(id, _)| *id == n).count() > 1 {
-        return Vec::new();
-    }
-    let mut out: Vec<RefAt> = refs.into_iter().filter(|(id, _)| *id > n).map(|(_, at)| at).collect();
+    let count = |v: &mut dyn Iterator<Item = u16>, id: u16| v.filter(|x| *x == id).count();
+    let pruned = |id: &u16| count(&mut refs.iter().map(|r| r.0), *id) <= count(&mut gone.iter().copied(), *id);
+    let Some(first) = gone.iter().copied().filter(pruned).min() else { return Vec::new() };
+    let mut out: Vec<RefAt> = refs.iter().filter(|(id, _)| *id > first && !pruned(id)).map(|(_, at)| *at).collect();
     out.dedup();
     out
 }
@@ -752,10 +778,27 @@ impl DocEngine {
 
     /// hwp 그림 지우기의 번호 밀림 검사: 당겨질 참조가 열리지 않은 최상위 문단(또는 문단 밖)에 있으면 `PART_LOCKED`.
     pub(crate) fn check_renumber(&self, base: &crate::preserve::PreserveBase, target: &PicRef) -> Result<(), EngineError> {
+        self.open_when_renumbered(base, || renumbered_refs(&self.core, target))
+    }
+
+    /// `check_renumber`와 같은 검사를, 안에 든 그림까지 함께 사라지는 컨트롤에 한다.
+    pub(crate) fn check_dropped(&self, base: &crate::preserve::PreserveBase, gone: &Control) -> Result<(), EngineError> {
+        self.open_when_renumbered(base, || {
+            let mut bins = Vec::new();
+            visit_bins(std::slice::from_ref(gone), &mut |id| bins.push(id));
+            renumbered_without(&self.core, &bins)
+        })
+    }
+
+    fn open_when_renumbered(
+        &self,
+        base: &crate::preserve::PreserveBase,
+        refs: impl FnOnce() -> Vec<RefAt>,
+    ) -> Result<(), EngineError> {
         if self.format != crate::protocol::DocFormat::Hwp {
             return Ok(());
         }
-        for at in renumbered_refs(&self.core, target) {
+        for at in refs() {
             let (section, para, locked) = match at {
                 RefAt::Para(s, p) => (s, p, self.picture_locked(base, &PicRef { section: s, para: p, cell: vec![], control: 0 })),
                 RefAt::Outside(s) => (s, 0, true),

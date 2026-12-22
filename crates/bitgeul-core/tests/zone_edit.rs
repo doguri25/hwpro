@@ -162,9 +162,11 @@ fn screen(e: &mut DocEngine) -> Vec<String> {
     (0..e.page_count()).map(|p| plain(e.render_svg(p).expect("그리기"))).collect()
 }
 
-/// 고치지 않고 모든 구역을 다시 조판한 화면.
+/// 고치지 않고 모든 구역을 다시 조판한 화면. 봉인을 떼고 조판해 막 연 문서와 같은 규칙으로 짠다(남겨 두면 rhwp가 저장본까지 고친
+/// 문서로 보고 본문의 세로 자리를 다르게 놓는다).
 fn laid(e: &mut DocEngine) -> Vec<String> {
     for s in 0..e.core_for_test().document().sections.len() {
+        e.core_mut_for_test().document_mut().sections[s].raw_provenance = None;
         e.core_mut_for_test().refresh_section_native(s).expect("다시 조판");
     }
     e.after_change_for_test();
@@ -502,6 +504,59 @@ fn a_later_section_shows_the_edited_header() {
     }
 }
 
+/// 꼬리말 여백이 다른 구역이 이어받은 꼬리말을 고친 화면은 저장본을 막 연 화면과 같다. 줄 배치 없이 저장된 꼬리말(`bare`)을 고치면
+/// rhwp가 줄을 재 넣는데 hwpx의 저장본에는 그 줄이 없어, 그대로 두면 꼬리말의 아래 맞춤이 달라진다.
+#[test]
+fn an_edited_footer_sits_where_the_saved_one_does() {
+    for (hwpx, bare) in [(false, false), (true, false), (true, true)] {
+        let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::TwoSections)).expect("열기");
+        // 한/글이 쓴 hwpx에는 rhwp가 hwp에서 옮겼다는 표지가 없다.
+        if hwpx {
+            core = DocumentCore::from_bytes(&export(core, true)).expect("열기");
+            core.document_mut().hwpx_aux_entries.retain(|(path, _)| path != rhwp::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH);
+        }
+        make(&mut core, false, BOTH, &["아랫글"]);
+        for c in core.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::Footer(f) = c {
+                (f.list_attr, f.text_height) = (2 << 21, 4252);
+            }
+        }
+        let other = &mut core.document_mut().sections[1];
+        other.section_def.page_def.margin_footer = 1400;
+        for c in other.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::SectionDef(d) = c {
+                d.page_def.margin_footer = 1400;
+            }
+        }
+        let o = if bare {
+            inner_mut(&mut core, 0, false, 0).iter_mut().for_each(|p| p.line_segs.clear());
+            core.export_hwpx_native().expect("hwpx 내보내기")
+        } else {
+            export(core, hwpx)
+        };
+        let mut e = open(&o);
+        assert_eq!(inner_mut(&mut DocumentCore::from_bytes(&o).expect("열기"), 0, false, 0)[0].line_segs.is_empty(), bare);
+        let p = at(&e, false, 0, 1);
+        for (what, cmd) in [
+            ("넣기", insert(p.clone(), "가")),
+            ("지우기", EditCmd::DeleteRange { from: at(&e, false, 0, 0), to: p.clone() }),
+            ("나누기", EditCmd::SplitParagraph { at: p.clone() }),
+        ] {
+            e.apply(&[cmd], 0).expect(what);
+            let mut again = open(&save(&mut e));
+            assert_eq!(screen(&mut again), screen(&mut e), "hwpx={hwpx} bare={bare} {what}");
+            undo(&mut e);
+            assert!(save(&mut e) == o, "hwpx={hwpx} bare={bare} {what}: 되돌리기");
+        }
+        // 조합하는 동안의 화면은 확정한 화면과 같다.
+        e.compose(&p, "가").expect("조합");
+        let composing = screen(&mut e);
+        e.clear_composition().expect("비우기");
+        e.apply(&[insert(p, "가")], 0).expect("확정");
+        assert_eq!(screen(&mut e), composing, "hwpx={hwpx} bare={bare} 조합");
+    }
+}
+
 // ---- 쪽 번호와 개체 ----
 
 /// 쪽 번호 필드는 글자 하나처럼 지운다. 앞뒤에 글을 넣거나 나누어도 번호는 남는다.
@@ -647,6 +702,7 @@ fn lines_of_an_edited_object_paragraph_are_left_out() {
         let lines = saved_lines(&x);
         let want = if para == 0 { before[1] } else { (true, 0, 0) };
         assert_eq!(lines, [before[0], want], "고친 문단 {para}");
+        assert_eq!(screen(&mut open(&x)), screen(&mut e), "고친 문단 {para}: 막 연 저장본의 화면");
         assert_eq!(laid(&mut open(&x)), laid(&mut e), "고친 문단 {para}: 저장본의 화면");
         undo(&mut e);
         assert_eq!(save(&mut e), o, "고친 문단 {para}: 되돌린 저장본");

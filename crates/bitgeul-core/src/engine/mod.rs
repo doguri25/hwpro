@@ -42,6 +42,7 @@ pub(crate) mod format_state;
 pub(crate) mod zone;
 mod zone_edit;
 mod zone_make;
+mod zone_trial;
 
 use std::fmt;
 use std::sync::Arc;
@@ -477,6 +478,15 @@ impl DocEngine {
                 return Err(e);
             }
             self.core.discard_snapshot_native(id);
+        }
+        // 쪽 번호·쪽 수는 만들기와 같은 문을 지난다(`zone_trial`).
+        if let Some(at) = cmds.iter().find(|c| matches!(c, EditCmd::InsertZoneField { .. })).map(edit::start_pos) {
+            if !done.is_empty() && !self.saves_the_same_look(at.section) {
+                if !self.roll_back(&done, &before) {
+                    self.after_change();
+                }
+                return Err(EngineError::part_locked(at.section, at.para));
+            }
         }
 
         #[cfg(feature = "testkit")]

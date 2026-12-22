@@ -41,7 +41,7 @@ use crate::preserve::{open_core, PreserveBase, UnitLock, VerifyFailure};
 use crate::protocol::{CellStep, DocFormat, ErrorCode};
 
 /// rhwp가 스스로 잰 줄의 표지(줄 속성의 비트 31).
-const MADE: u32 = 0x8000_0000;
+pub(super) const MADE: u32 = 0x8000_0000;
 
 /// rhwp가 다시 접는 문단들: 문단 자신과 그 문단에 바로 달린 각주의 문단.
 fn refolds(p: &Paragraph) -> impl Iterator<Item = &Paragraph> {
@@ -65,7 +65,7 @@ fn drop_made(p: &mut Paragraph) -> bool {
 }
 
 /// 줄 배치와, 줄과 함께 정해진 배치 표지를 처음 값으로 비운다. 비운 줄이 있으면 참.
-fn clear_lines(p: &mut Paragraph) -> bool {
+pub(super) fn clear_lines(p: &mut Paragraph) -> bool {
     p.layout_space_metrics.clear();
     p.layout_object_projection = false;
     p.layout_float_band = false;

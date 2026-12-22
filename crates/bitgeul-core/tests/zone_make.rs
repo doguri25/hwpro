@@ -14,7 +14,8 @@ use bitgeul_core::protocol::{
     ApplyPages, CaretZone, CellStep, EditCmd, EditResult, ErrorCode, FirstHidden, MarginKind, TextPos, ZoneField, ZoneInfo,
 };
 use bitgeul_core::testkit::{
-    edit_fixture, edit_fixture_hwpx, head_fixture, lock_paras, picture_fixture, zone_fixture, EditFixture, HeadDiff,
+    edit_fixture, edit_fixture_hwpx, head_fixture, lock_paras, object_fixture, picture_fixture, zone_fixture, EditFixture, HeadDiff,
+    ObjectKind,
 };
 use rhwp::model::control::{AutoNumberType, Control, PageHide};
 use rhwp::model::header_footer::HeaderFooterApply;
@@ -103,9 +104,11 @@ fn screen(e: &mut DocEngine) -> Vec<String> {
     (0..e.page_count()).map(|p| rounded(&plain(e.render_svg(p).expect("그리기")))).collect()
 }
 
-/// 고치지 않고 모든 구역을 다시 조판한 화면.
+/// 고치지 않고 모든 구역을 다시 조판한 화면. 봉인을 떼고 조판해 막 연 문서와 같은 규칙으로 짠다(남겨 두면 rhwp가 저장본까지 고친
+/// 문서로 보고 본문의 세로 자리를 다르게 놓는다).
 fn laid(e: &mut DocEngine) -> Vec<String> {
     for s in 0..e.core_for_test().document().sections.len() {
+        e.core_mut_for_test().document_mut().sections[s].raw_provenance = None;
         e.core_mut_for_test().refresh_section_native(s).expect("다시 조판");
     }
     e.after_change_for_test();
@@ -868,6 +871,239 @@ fn an_inner_open_paragraph_takes_fields_only() {
             undo(&mut e);
         }
         assert!(save(&mut e) == o, "{what}");
+    }
+}
+
+// ---- 저장본을 다시 연 화면(10절) ----
+
+/// 고친 화면 그대로와 저장본을 막 연 화면이 같은지 본다(`saved_like_screen`은 둘 다 다시 조판해 견준다).
+fn opens_as_shown(e: &mut DocEngine, what: &str) -> Vec<u8> {
+    let out = saved_like_screen(e, what);
+    same_screen(&screen(&mut open(&out)), &screen(e), &format!("{what}: 막 연 저장본"));
+    out
+}
+
+/// 다른 프로그램이 쓴 hwpx처럼 만든다. rhwp가 hwp에서 옮긴 hwpx에는 표지가 있어, 줄 배치 없는 문단을 열 때 새로 재지 않는다.
+fn foreign(d: &mut DocumentCore) {
+    d.document_mut().hwpx_aux_entries.retain(|(path, _)| path != rhwp::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH);
+}
+
+/// 문단 0에 글자처럼 놓인 그림과 글 옆에 놓인 도형이 있고 그 문단에만 줄 배치가 없는 두 쪽 문서. rhwp는 열 때 도형을 비켜 가는
+/// 줄을 새로 만든다.
+fn beside_a_shape() -> Vec<u8> {
+    let png = bitgeul_core::testkit::png_bytes(80, 60);
+    made(&plain(2, true), true, |d| {
+        d.insert_text_native(0, 0, 0, &"도형 옆으로 흐르는 글이다. ".repeat(12)).expect("글");
+        d.insert_picture_native(0, 0, 0, &[], &png, 12_000, 9000, 80, 60, "png", "", None, None).expect("그림");
+        let at = d.document().sections[0].paragraphs[0].controls.iter().position(|c| matches!(c, Control::Picture(_))).expect("그림");
+        d.set_picture_properties_native(0, 0, at, r#"{"treatAsChar":true}"#).expect("글자처럼");
+        d.create_shape_control_native(0, 0, 0, 12_000, 9000, 0, 0, false, "Square", "rectangle", false, false, &[]).expect("도형");
+        let paras = &mut d.document_mut().sections[0].paragraphs;
+        for c in &mut paras[0].controls {
+            if let Control::Shape(s) = c {
+                let c = s.common_mut();
+                (c.vert_rel_to, c.horz_rel_to) = (rhwp::model::shape::VertRelTo::Para, rhwp::model::shape::HorzRelTo::Para);
+            }
+        }
+        paras[0].line_segs.clear();
+        // "스스로 잰 줄"이라는 표지가 있는 줄은 내보내기가 뺀다.
+        paras[1..].iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag &= !(1 << 31));
+    })
+}
+
+/// 줄 배치 없이 저장된 문단은 다시 열 때 줄을 새로 잰다. 도형이 있는 그런 문단에 머리말을 끼우면 재는 규칙이 달라져 글이 도형을
+/// 비켜 가지 않으므로, 줄 배치가 있는 다른 문단에 놓는다.
+#[test]
+fn one_goes_where_the_lines_are_kept() {
+    let o = beside_a_shape();
+    for which in KINDS {
+        let mut e = open(&o);
+        let at = e.apply(&[make(0, which)], 0).expect("만들기").caret.pos;
+        assert_eq!(at.para, 1, "{which:?}: 줄 배치가 있는 문단");
+        e.apply(&[insert(at, "가나")], 0).expect("글");
+        assert!(shows(&mut e, 0, "가나"), "{which:?}: 첫 쪽에 보임");
+        opens_as_shown(&mut e, &format!("{which:?}"));
+        undo(&mut e);
+        assert!(save(&mut e) == o, "{which:?}: 되돌림");
+    }
+}
+
+/// 놓을 만한 문단이 그런 것뿐이고 저장본의 화면이 정말 달라지면 고치지 않는다.
+#[test]
+fn one_that_would_move_the_text_when_reopened_is_refused() {
+    let o = lock_paras(beside_a_shape(), true, |i| i > 0);
+    for which in KINDS {
+        let mut e = open(&o);
+        assert_eq!(code(e.apply(&[make(0, which)], 0)), ErrorCode::PartLocked, "{which:?}");
+        assert_untouched(&mut e, &o, &format!("{which:?}"));
+    }
+    // 줄 배치가 없어도 화면이 그대로인 문서는 된다.
+    let o = made(&plain(2, true), true, |d| {
+        foreign(d);
+        d.document_mut().sections[0].paragraphs.iter_mut().for_each(|p| p.line_segs.clear());
+    });
+    let mut e = open(&o);
+    e.apply(&[make(0, Header)], 0).expect("만들기");
+    opens_as_shown(&mut e, "줄 배치 없는 문서");
+}
+
+/// 꼬리말 여백이 다른 구역이 꼬리말을 이어받아도 저장본의 글 높이가 화면과 같다.
+#[test]
+fn a_footer_sits_the_same_in_a_section_with_another_margin() {
+    for x in FORMATS {
+        for which in KINDS {
+            let what = format!("hwpx={x} {which:?}");
+            let o = made(&fixture(EditFixture::TwoSections, x), x, |d| {
+                foreign(d);
+                let s = &mut d.document_mut().sections[1];
+                (s.section_def.page_def.margin_footer, s.section_def.page_def.margin_header) = (1400, 1400);
+                for c in s.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                    if let Control::SectionDef(d) = c {
+                        (d.page_def.margin_footer, d.page_def.margin_header) = (1400, 1400);
+                    }
+                }
+            });
+            let mut e = open(&o);
+            let last = e.page_count() - 1;
+            let at = e.apply(&[make(0, which)], 0).expect(&what).caret.pos;
+            e.apply(&[insert(at, "이어받음")], 0).expect(&what);
+            assert!(shows(&mut e, last, "이어받음"), "{what}: 뒤 구역");
+            opens_as_shown(&mut e, &what);
+        }
+    }
+}
+
+/// 문서에 없는 글자 모양을 가리키는 스타일은 쓰지 않는다. 쓰면 저장이 막힌다.
+#[test]
+fn a_style_with_a_missing_shape_is_not_used() {
+    for x in FORMATS {
+        for name in ["머리말", "바탕글"] {
+            let o = made(&plain(1, x), x, |d| {
+                let info = &mut d.document_mut().doc_info;
+                (info.raw_stream, info.raw_stream_dirty) = (None, true);
+                info.styles.truncate(1);
+                (info.styles[0].local_name, info.styles[0].char_shape_id) = (name.into(), 9999);
+            });
+            let mut e = open(&o);
+            assert_eq!(e.core_for_test().document().doc_info.styles[0].char_shape_id, 9999, "hwpx={x} {name}: 시험 문서");
+            let at = e.apply(&[make(0, Header)], 0).expect("만들기").caret.pos;
+            let (shapes, letters) = {
+                let info = &e.core_for_test().document().doc_info;
+                (info.para_shapes.len(), info.char_shapes.len())
+            };
+            let paras = zone_paras(&e, &at);
+            assert!(paras.iter().all(|p| usize::from(p.para_shape_id) < shapes), "hwpx={x} {name}");
+            assert!(paras.iter().flat_map(|p| &p.char_shapes).all(|c| (c.char_shape_id as usize) < letters), "hwpx={x} {name}");
+            opens_as_shown(&mut e, &format!("hwpx={x} {name}"));
+        }
+    }
+}
+
+/// 자리가 가리키는 머리말·꼬리말의 문단들.
+fn zone_paras(e: &DocEngine, at: &TextPos) -> Vec<Paragraph> {
+    let c = &e.core_for_test().document().sections[at.section as usize].paragraphs[at.para as usize].controls;
+    let c = &c[at.cell[0].control as usize];
+    [Header, Footer].into_iter().find_map(|k| inner(c, k)).expect("머리말·꼬리말").1.to_vec()
+}
+
+/// 머리말의 글상자 안에 쪽 번호가 이미 있어도 새 쪽 번호는 다른 번호를 받아 저장된다(저장은 번호로 짝을 짓는다).
+#[test]
+fn a_number_inside_a_box_is_counted() {
+    for x in FORMATS {
+        let numbered = {
+            let mut e = open(&with(&plain(1, x), x, Header, &[(0, "가")]));
+            let at = enter(&mut e, 0, Header);
+            e.apply(&[EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page }], 0).expect("쪽 번호");
+            zone_paras(&e, &at).remove(0)
+        };
+        let o = made(&plain(2, x), x, |d| {
+            d.create_header_footer_native(0, true, 0).expect("머리말");
+            d.insert_text_in_header_footer_native(0, true, 0, 0, 0, "윗글").expect("글");
+            d.create_shape_control_native(0, 1, 0, 9000, 3000, 0, 0, false, "InFrontOfText", "textbox", false, false, &[])
+                .expect("글상자");
+            let paras = &mut d.document_mut().sections[0].paragraphs;
+            // 글상자가 든 문단을 통째로 머리말에 옮긴다.
+            let i = paras.iter().position(|p| p.controls.iter().any(|c| matches!(c, Control::Shape(_)))).expect("글상자 문단");
+            let mut boxed = paras[i].clone();
+            for c in &mut boxed.controls {
+                if let Control::Shape(s) = c {
+                    let text = s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자 글");
+                    text.paragraphs = vec![numbered.clone()];
+                }
+            }
+            paras[i].controls.clear();
+            let fresh = paras[i + 1].clone();
+            paras[i] = fresh;
+            for c in &mut paras[0].controls {
+                if let Control::Header(h) = c {
+                    h.paragraphs.push(boxed.clone());
+                }
+            }
+        });
+        let mut e = open(&o);
+        let at = enter(&mut e, 0, Header);
+        e.apply(&[EditCmd::InsertZoneField { at, kind: ZoneField::Page }], 0).expect("쪽 번호");
+        assert_eq!(numbers(&e, Header).iter().map(|n| n.1).collect::<Vec<_>>(), [2], "hwpx={x}: 글상자 안의 1을 피한다");
+        saved_like_screen(&mut e, &format!("hwpx={x}"));
+    }
+}
+
+/// hwp에서 머리말을 지우면 그 안의 그림이 혼자 쓰던 묶음도 사라져 뒤 그림의 번호가 당겨진다. 뒤 그림이 잠긴 문단에 있으면 그 문단은
+/// 받은 바이트 그대로여야 하므로 고치기 전에 거절한다.
+#[test]
+fn dropping_one_with_a_picture_keeps_locked_pictures() {
+    let o = |locked: bool| {
+        let o = made(&object_fixture(ObjectKind::Picture), false, |d| {
+            d.create_header_footer_native(0, true, 0).expect("머리말");
+            let paras = &mut d.document_mut().sections[0].paragraphs;
+            // 묶음 1을 쓰는 그림을 문단 1에서 머리말로 옮긴다. 뒤의 그림들은 묶음 2부터다.
+            let with_picture = paras[1].clone();
+            paras[1] = paras.last().expect("문단").clone();
+            for c in &mut paras[0].controls {
+                if let Control::Header(h) = c {
+                    h.paragraphs.push(with_picture.clone());
+                }
+            }
+        });
+        if locked { lock_paras(o, false, |i| i == 3) } else { o }
+    };
+    let file = o(true);
+    let mut e = open(&file);
+    let at = enter(&mut e, 0, Header);
+    assert_eq!(code(e.apply(&[EditCmd::DropZone { at }], 0)), ErrorCode::PartLocked);
+    assert_untouched(&mut e, &file, "잠긴 그림");
+    // 잠긴 그림이 없으면 된다.
+    let mut e = open(&o(false));
+    let at = enter(&mut e, 0, Header);
+    e.apply(&[EditCmd::DropZone { at }], 0).expect("열린 그림");
+    saved_like_screen(&mut e, "열린 그림");
+}
+
+/// rhwp는 고친 hwp의 본문을 다른 규칙으로 놓는데(`session_edited`) 저장본을 다시 열면 그 규칙이 아니다. 머리말을 고친 화면은
+/// 저장본의 규칙으로 짠다.
+#[test]
+fn the_body_keeps_the_place_it_has_in_the_file() {
+    let o = with(&plain(2, false), false, Footer, &[(0, "아랫글")]);
+    let edited = |e: &DocEngine| e.core_for_test().document().layout_profile().session_edited();
+    let mut e = open(&o);
+    let at = enter(&mut e, 0, Footer);
+    for (what, cmd) in [
+        ("만들기", make(0, Header)),
+        ("감추기", hide(Footer, true)),
+        ("글", insert(at.clone(), "가")),
+        ("쪽 번호", EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page }),
+        ("지우기", EditCmd::DropZone { at }),
+    ] {
+        let mut e = open(&o);
+        // 만들기는 꼬리말 앞에 놓이지 않으므로 자리가 그대로다.
+        e.apply(&[cmd], 0).expect(what);
+        assert!(!edited(&e), "{what}");
+        opens_as_shown(&mut e, what);
+        undo(&mut e);
+        assert!(save(&mut e) == o, "{what}: 되돌림");
+        redo(&mut e);
+        assert!(!edited(&e), "{what}: 다시 하기");
+        opens_as_shown(&mut e, what);
     }
 }
 

@@ -11,6 +11,7 @@
 use rhwp::model::control::{Control, PageHide};
 use rhwp::model::header_footer::{Footer, Header, HeaderFooterApply};
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
+use rhwp::model::style::Style;
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
@@ -19,7 +20,8 @@ use super::error::EngineError;
 use super::journal::EditJournal;
 use super::page_break::with_snapshot;
 use super::page_setup::section_start;
-use super::{page_number, pages, zone_edit, DocEngine};
+use super::zone_edit::ParasSave;
+use super::{page_fit, page_number, pages, zone_edit, zone_trial, DocEngine};
 use crate::preserve::{Need, PreserveBase};
 use crate::protocol::{
     ApplyPages, CellStep, DocFormat, EditCmd, EditResult, ErrorCode, FirstHidden, MarginKind, TextPos, ZoneInfo, ZoneSlot,
@@ -236,8 +238,12 @@ fn rename(c: &mut Control, apply: HeaderFooterApply, id: Option<u32>) {
 fn blank(core: &DocumentCore, s: usize, which: MarginKind, apply: ApplyPages) -> Control {
     let doc = core.document();
     let styles = &doc.doc_info.styles;
-    let style = styles.iter().take(256).position(|x| x.style_type == 0 && x.local_name == STYLE).unwrap_or(0);
-    let (shape, chars) = styles.get(style).map_or((0, 0), |x| (x.para_shape_id, u32::from(x.char_shape_id)));
+    // 없는 모양을 가리키는 스타일도 있다. 그 번호를 쓰면 저장이 막힌다.
+    let (shapes, letters) = (doc.doc_info.para_shapes.len(), doc.doc_info.char_shapes.len());
+    let whole = |x: &Style| usize::from(x.para_shape_id) < shapes && usize::from(x.char_shape_id) < letters;
+    let style = styles.iter().take(256).position(|x| x.style_type == 0 && x.local_name == STYLE && whole(x)).unwrap_or(0);
+    let (shape, chars) =
+        styles.get(style).filter(|x| whole(x)).map_or((0, 0), |x| (x.para_shape_id, u32::from(x.char_shape_id)));
     let paragraphs = vec![Paragraph {
         char_count: 1,
         para_shape_id: shape,
@@ -267,6 +273,12 @@ fn blank(core: &DocumentCore, s: usize, which: MarginKind, apply: ApplyPages) ->
     };
     rename(&mut c, apply, Some(next_id(core)));
     c
+}
+
+/// 이 문단의 줄이 저장본에도 그대로 남는가. rhwp의 내보내기는 스스로 잰 줄과, 글과 맞지 않는다고 표시한 줄을 쓰지 않는다.
+fn keeps_lines(p: &Paragraph) -> bool {
+    let made = p.line_segs.iter().any(|l| l.tag & page_fit::MADE != 0);
+    !p.line_segs.is_empty() && !made && !p.stored_text_partition_dirty && p.layout_space_metrics.is_empty()
 }
 
 /// 두 벌로 복사해도 되는가: 글과 쪽 번호 필드뿐이다. 표·그림·필드는 저마다의 번호가 겹친다.
@@ -564,6 +576,7 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         let caret = run(core, journal, cmd, act)?;
         // 뒤 구역은 이 구역의 머리말을 이어받는다.
         page_number::refresh(core, s as usize)?;
+        zone_edit::unseal(core)?;
         Ok(caret)
     })?;
     Ok(Some(Applied { forward: cmd.clone(), undo, caret }))
@@ -579,9 +592,32 @@ impl DocEngine {
         !self.pos_locked(base, &TextPos { section, para, offset: 0, cell: vec![] }, Need::Whole)
     }
 
-    /// 새 컨트롤을 놓을 문단(쪽 번호와 같은 길).
+    /// 새 컨트롤을 놓을 문단(쪽 번호와 같은 길). 지금 줄이 저장본에도 그대로 남을 문단을 먼저 고른다. 그렇지 않은 문단은 다시 열 때
+    /// 줄을 새로 재는데, 머리말이 끼면 재는 규칙이 달라진다. 그런 문단뿐이면 거기에 놓아 보고 `saves_the_same_look`이 가린다.
     fn free_para(&self, base: &PreserveBase, section: u32) -> Result<Option<u32>, EngineError> {
-        page_number::place(&self.core, section, |p| self.whole_open(base, section, p))
+        let paras = self.core.document().sections.get(section as usize).map_or(&[][..], |s| &s.paragraphs);
+        let open = |p: u32| self.whole_open(base, section, p);
+        let kept = page_number::place(&self.core, section, |p| paras.get(p as usize).is_some_and(keeps_lines) && open(p))?;
+        if kept.is_some() {
+            return Ok(kept);
+        }
+        page_number::place(&self.core, section, open)
+    }
+
+    /// hwp에서 지우면 안에 든 그림의 묶음도 사라져 뒤 묶음 번호가 당겨진다. 그 번호를 쓰는 잠긴 문단이 있으면 `PART_LOCKED`.
+    fn check_bins(&self, base: &PreserveBase, act: &Act, at: &TextPos) -> Result<(), EngineError> {
+        #[cfg(feature = "testkit")]
+        if self.skip_locks {
+            return Ok(());
+        }
+        let here = pointed(&self.core, at).map(|(_, i, _)| (at.para, i));
+        let gone = match act {
+            Act::Drop => here?,
+            Act::Join(para, other) if here? != (*para, *other) => (*para, *other),
+            _ => return Ok(()),
+        };
+        let paras = &self.core.document().sections[at.section as usize].paragraphs;
+        self.check_dropped(base, &paras[gone.0 as usize].controls[gone.1])
     }
 
     /// 놓을 곳을 정한 명령. 이미 있는 쪽에 만들라면 `BAD_ARGS`, 놓을 곳이 없으면 `PART_LOCKED`.
@@ -646,13 +682,23 @@ impl DocEngine {
             let o = self.orig_para(section, *p).ok().flatten().unwrap_or(*p);
             return Err(EngineError::part_locked(section, o));
         }
-        // 받은 파일에 줄 배치가 없던 표가 든 문단은 다시 적으면 쪽 수가 달라질 수 있다(쪽 번호와 같다).
-        let risky = self.format != DocFormat::Hwpx && paras.iter().any(|p| page_number::has_made_lines(&self.core, section, *p));
+        // 시험은 받은 파일에 줄 배치가 없던 표가 든 문단에서만 견줌의 답을 바꿔치기한다.
+        let made = |p: &u32| page_number::has_made_lines(&self.core, section, *p);
+        let risky = cfg!(feature = "testkit") && self.format != DocFormat::Hwpx && paras.iter().any(made);
+        self.check_bins(base, &act, &start)?;
         self.injected_failure(0)?;
 
         let before = self.journal.snapshot(&[section]);
         self.begin_batch()?;
         let done = exec(&mut self.core, &mut self.journal, &cmd);
+        // 만든 것에는 견주는 동안만 글을 넣어 둔다(`zone_trial`).
+        let sample = match (&done, &cmd) {
+            (Ok(Some(d)), EditCmd::MakeZone { .. }) => Some(
+                ParasSave::of(&self.core, &d.caret)
+                    .and_then(|blank| zone_edit::insert(&mut self.core, &d.caret, zone_trial::SAMPLE).map(|()| blank)),
+            ),
+            _ => None,
+        };
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
         }
@@ -661,10 +707,10 @@ impl DocEngine {
         };
         let checked = if !self.took_effect(&cmd, &done.caret) {
             Err(EngineError::zone_unsupported())
-        } else if risky && !self.saves_the_same_pages().unwrap_or(false) {
-            Err(EngineError::part_locked(section, paras[0]))
+        } else if self.answer_for_test(risky).unwrap_or_else(|| self.saves_the_same_look(section)) {
+            sample.map_or(Ok(()), |blank| blank?.put(&mut self.core))
         } else {
-            Ok(())
+            Err(EngineError::part_locked(section, paras[0]))
         };
         if let Err(e) = checked {
             if !self.roll_back(std::slice::from_ref(&done), &before) {
@@ -699,6 +745,15 @@ impl DocEngine {
             self.zone_page = Some(page);
         }
         Ok(EditResult { keep_caret, ..self.edit_result(caret) })
+    }
+
+    /// 시험이 바꿔치기한 견줌의 답(한 번만).
+    fn answer_for_test(&mut self, _risky: bool) -> Option<bool> {
+        #[cfg(feature = "testkit")]
+        if _risky {
+            return self.other_pages.take().map(|r| r.unwrap_or(false));
+        }
+        None
     }
 
     /// 조판한 뒤 정말 그렇게 되었는가: 만든 것이 그 쪽에 보이고, 첫 쪽의 감추기가 바란 값이다. `made`는 만든 것의 처음 자리.
