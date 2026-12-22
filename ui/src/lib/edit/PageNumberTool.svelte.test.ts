@@ -87,6 +87,14 @@ describe('쪽 번호 판', () => {
     expect(sent()).toHaveLength(n);
   });
 
+  test('마우스로 고른 칸이 초점을 받아 이어 화살표로 옮긴다', async () => {
+    const { btn, click } = await setup();
+    await click('왼쪽 위');
+    expect(document.activeElement).toBe(btn('왼쪽 위'));
+    key('ArrowRight');
+    expect(document.activeElement).toBe(btn('가운데 위'));
+  });
+
   test('모양부터 고르면 누른 자리에 넣는다', async () => {
     const { click, state } = await setup({ near: 4 });
     await click('1');

@@ -143,7 +143,11 @@
     aria-label={c.kind === 'spot' ? cellLabel(c) : undefined}
     aria-disabled={off(c) ? 'true' : undefined}
     onfocus={() => (at = { row, col })}
-    onclick={() => pick(c)}
+    onclick={(e) => {
+      // 편집면이 누름의 기본 동작을 막고 맥의 웹뷰는 단추를 눌러도 초점을 옮기지 않는다: 이어 화살표를 쓰게 직접 옮긴다.
+      e.currentTarget.focus({ preventScroll: true });
+      pick(c);
+    }}
   >{#if c.kind === 'spot'}{#if on && now}<span class="mark">{sample(now.style, now.dash)}</span>{:else}<span class="dot"></span>{/if}{:else}{cellLabel(c)}{/if}</button>
 {/snippet}
 
