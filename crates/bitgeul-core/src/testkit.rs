@@ -963,6 +963,176 @@ pub fn locked_table_fixture(hwpx: bool) -> Vec<u8> {
     }
 }
 
+// ---- 구역 첫 문단(두 번째 바퀴 N3) ----
+
+/// 구역 첫 문단에 심는 차이 하나(rhwp가 원본과 다르게 다시 쓰는 자리. 조사에서 표본에 많던 것들이다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeadDiff {
+    /// 없음: 첫 문단이 통째로 열린다.
+    None,
+    /// hwpx: 구역 정의의 `grid`에 `strikeContinue`가 더 있다(rhwp는 읽지 않는다). 구역 정의만 다르다.
+    GridAttr,
+    /// hwpx: 구역 정의에 `tabStopVal`·`tabStopUnit`이 없다(rhwp는 늘 적는다). 구역 정의만 다르다.
+    TabStop,
+    /// hwp: 구역 정의 컨트롤 머리(`secd`)가 28바이트다(rhwp는 더 길게 쓴다). 구역 정의만 다르다.
+    SecdHead,
+    /// 첫 문단에 2×2 표(칸 글 "첫{줄}{칸}")가 있고 표 머리만 다르다(`inner_hwp_fixture`·`inner_hwpx_fixture`와 같은 손잡이).
+    TableHead,
+    /// 첫 문단 글이 다르다: 통째로 잠긴다(`locked_hwp_fixture`·`locked_hwpx_fixture`와 같은 손질).
+    Locked,
+}
+
+/// `head_fixture`의 최상위 문단 수(표가 있으면 문단 0이 표 문단).
+pub const HEAD_PARAS: u32 = 14;
+/// `head_fixture`에서 각주가 달린 문단.
+pub const HEAD_NOTE_PARA: u32 = 2;
+/// `head_fixture`에서 2×2 표(통째로 열림, 칸 글이 두 줄 이상)인 문단.
+pub const HEAD_TABLE_PARA: u32 = 4;
+
+/// 두 쪽이 넘는 문서의 구역 첫 문단에 `diff`를 심은 것. 형식에 없는 차이를 부르면 패닉한다.
+///
+/// 구역 0에 최상위 문단 `HEAD_PARAS`개: 문단 0 "구역 첫 문단"(표가 있으면 표 문단. 구역 정의·단 정의·머리말 "머리말 글"·쪽 번호
+/// 자리를 품는다), 문단 `HEAD_NOTE_PARA`에 두 줄이 넘는 각주, 문단 `HEAD_TABLE_PARA`에 표, 나머지는 세 줄쯤 되는 글.
+/// 한/글이 쓴 문서처럼 줄 배치가 파일에 적혀 있다(rhwp가 스스로 잰 줄이라는 표지, 비트 31을 껐다. rhwp는 그 표지가 선 줄
+/// 배치를 hwpx에 적지 않는다).
+pub fn head_fixture(hwpx: bool, diff: HeadDiff) -> Vec<u8> {
+    let mut doc = build_head(diff == HeadDiff::TableHead);
+    clear_synth_lines(&mut doc);
+    if hwpx {
+        let x = doc.export_hwpx_native().expect("hwpx 내보내기");
+        match diff {
+            HeadDiff::None => x,
+            HeadDiff::GridAttr => rewrite_hwpx_section0(&x, |x, pfx| {
+                let at = x.find(&format!("<{pfx}:grid ")).expect("grid") + pfx.len() + 6;
+                x.insert_str(at, " strikeContinue=\"0\"");
+            }),
+            HeadDiff::TabStop => rewrite_hwpx_section0(&x, |x, _| {
+                for name in [" tabStopVal=\"", " tabStopUnit=\""] {
+                    let at = x.find(name).expect("탭 속성");
+                    let end = at + name.len() + x[at + name.len()..].find('"').expect("속성 끝") + 1;
+                    x.replace_range(at..end, "");
+                }
+            }),
+            HeadDiff::TableHead => mark_hwpx_table_unit(&x, 0, |u, _| u),
+            HeadDiff::Locked => lock_hwpx_paras(&x, |i| i == 0),
+            HeadDiff::SecdHead => panic!("hwp 전용 차이"),
+        }
+    } else {
+        let o = doc.export_hwp_native().expect("hwp 내보내기");
+        match diff {
+            HeadDiff::None => o,
+            HeadDiff::SecdHead => rewrite_hwp_section0(o, |sec| shrink_secd(&sec)),
+            HeadDiff::TableHead => rewrite_hwp_section0(o, |mut sec| {
+                mark_hwp_cell_lists(&mut sec, 0);
+                sec
+            }),
+            HeadDiff::Locked => rewrite_hwp_section0(o, |sec| shrink_para_header(&sec, 0)),
+            HeadDiff::GridAttr | HeadDiff::TabStop => panic!("hwpx 전용 차이"),
+        }
+    }
+}
+
+fn build_head(table: bool) -> DocumentCore {
+    let mut doc = blank();
+    if table {
+        doc.create_table_native(0, 0, 0, 2, 2).expect("첫 문단 표");
+        // 표는 구역 정의·단 정의 뒤의 컨트롤이라 `fill_table`(컨트롤 0)로는 못 채운다.
+        let (ci, cells) = doc.document().sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .enumerate()
+            .find_map(|(i, c)| match c {
+                rhwp::model::control::Control::Table(t) => {
+                    Some((i, t.cells.iter().map(|c| (c.row, c.col)).collect::<Vec<_>>()))
+                }
+                _ => None,
+            })
+            .expect("첫 문단 표");
+        for (k, (r, c)) in cells.into_iter().enumerate() {
+            doc.insert_text_in_cell_by_path(0, 0, &[(ci, k, 0)], 0, &format!("첫{r}{c}")).expect("칸 글");
+        }
+    } else {
+        doc.insert_text_native(0, 0, 0, "구역 첫 문단").expect("첫 문단 글");
+        push_after(&mut doc, 0, "");
+    }
+    let long = |k: u32| format!("{k}번째 문단입니다. {}", "여백을 바꾸면 줄이 다시 나뉘는 본문 글 ".repeat(6).trim_end());
+    let mut at = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+    let mut note = false;
+    while (at as u32) < HEAD_PARAS {
+        if at as u32 == HEAD_TABLE_PARA {
+            doc.create_table_native(0, at, 0, 2, 2).expect("표");
+            fill_table(&mut doc, at, |r, c| format!("칸{r}{c} {}", "칸 안의 긴 글 ".repeat(8).trim_end()));
+            at += 1;
+            continue;
+        }
+        doc.insert_text_native(0, at, 0, &long(at as u32)).expect("본문 글");
+        if at as u32 == HEAD_NOTE_PARA {
+            doc.insert_footnote_native(0, at, 3).expect("각주");
+            let (ci, len) = doc.document().sections[0].paragraphs[at]
+                .controls
+                .iter()
+                .enumerate()
+                .find_map(|(i, c)| match c {
+                    rhwp::model::control::Control::Footnote(f) => Some((i, f.paragraphs[0].text.chars().count())),
+                    _ => None,
+                })
+                .expect("각주 컨트롤");
+            let text = "두 줄이 넘는 각주 글 ".repeat(10);
+            doc.insert_text_in_footnote_native(0, at, ci, 0, len, text.trim_end()).expect("각주 글");
+            note = true;
+        }
+        if at as u32 + 1 < HEAD_PARAS {
+            push_after(&mut doc, at, "");
+        }
+        at += 1;
+    }
+    assert!(note, "각주 문단");
+    doc.create_header_footer_native(0, true, 0).expect("머리말 만들기");
+    doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말 글").expect("머리말 글");
+    doc.set_page_number_position_native(0, 5, 0, true).expect("쪽 번호 자리");
+    doc
+}
+
+/// 모든 문단(칸·머리말·각주 안까지)의 줄 배치에서 rhwp가 스스로 쟀다는 표지(비트 31)를 끈다.
+fn clear_synth_lines(doc: &mut DocumentCore) {
+    use rhwp::model::control::Control;
+    use rhwp::model::paragraph::Paragraph;
+
+    fn walk(p: &mut Paragraph) {
+        for s in &mut p.line_segs {
+            s.tag &= 0x7fff_ffff;
+        }
+        for c in &mut p.controls {
+            match c {
+                Control::Table(t) => t.cells.iter_mut().for_each(|c| c.paragraphs.iter_mut().for_each(walk)),
+                Control::Header(h) => h.paragraphs.iter_mut().for_each(walk),
+                Control::Footer(h) => h.paragraphs.iter_mut().for_each(walk),
+                Control::Footnote(h) => h.paragraphs.iter_mut().for_each(walk),
+                _ => {}
+            }
+        }
+    }
+    for s in &mut doc.document_mut().sections {
+        s.paragraphs.iter_mut().for_each(walk);
+        s.raw_stream = None;
+    }
+}
+
+/// 스트림 첫 단위의 구역 정의 컨트롤 머리(CTRL_HEADER `secd`) 몸을 28바이트로 줄인다.
+fn shrink_secd(sec: &[u8]) -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, TAG_CTRL_HEADER};
+
+    let recs = parse_recs(sec).expect("레코드");
+    let r = recs.iter().find(|r| r.tag == TAG_CTRL_HEADER && sec[r.body..].starts_with(b"dces")).expect("구역 정의");
+    assert!(r.end - r.body > 28, "구역 정의 머리가 28바이트보다 길다: {}", r.end - r.body);
+    let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (28 << 20);
+    let mut out = sec[..r.start].to_vec();
+    out.extend_from_slice(&head.to_le_bytes());
+    out.extend_from_slice(&sec[r.body..r.body + 28]);
+    out.extend_from_slice(&sec[r.end..]);
+    out
+}
+
 /// `object_fixture(ObjectKind::Table)`의 문단 2(글 "마바사아", 표가 글 처음)의 글자 2 자리에 각주를 더한 문서.
 /// 끝에 표가 있는 문단 1의 끝(4)부터 문단 3의 글자 1까지 지우면 경계의 표를 지켜야 하는데 사이 문단에
 /// 각주가 있어 고침이 거절된다(`EDIT_FAILED`, 문서 그대로. `tests/edit_body.rs`

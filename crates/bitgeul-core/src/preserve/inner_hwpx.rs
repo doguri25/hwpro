@@ -11,7 +11,10 @@
 //! 4. 목록 마디: 편집 지도의 칸 목록 지도로 R 문단 ↔ 원본 문단을 짓는다. 지도에 없는 원본 문단은 O = R0'여야 한다.
 //!    캡션 목록은 1을 따라야 한다.
 //! 5. 그 밖 마디: O·R0'·R 자식 수·종류·라벨이 같아야 하고 차례로 재귀. 짝 없는 컨트롤(표 아닌 개체, 짝 없는 표)은
-//!    1만 받는다.
+//!    1과 6만 받는다.
+//! 6. 짝지은 표가 아닌 컨트롤(두 번째 바퀴 N3): 정해 둔 종류(`secPr`, 안에 `PLAIN_CTRLS`만 든 `ctrl`: 단 정의, 머리말,
+//!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = R0' 하위 나무째(정규화 토큰열, 줄 배치 가림)일 때만 R 하위
+//!    나무째 받는다. 그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절.
 //!
 //! 높이 규칙: 표 안(모든 깊이)의 칸 목록 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(`lineseg` 요소 수)가
 //! 바뀌었을 때만 O + (R1 − R0'). 줄 배치 요소가 없는 문단(rhwp가 만든 문서 등)은 줄 수를 알 수 없으므로 자기 부분이
@@ -46,6 +49,9 @@ pub(crate) fn merge_unit(
     let m = Merger { o, b, r: r1, at, opt };
     Ok(m.para(&to, &tb, &tr, Some(&inner.root), &[])?.text)
 }
+
+/// 규칙 6이 하위 나무째 받는 `ctrl`의 바로 아래 요소(지역 이름).
+const PLAIN_CTRLS: [&str; 7] = ["colPr", "header", "footer", "footNote", "pageNum", "pageHiding", "newNum"];
 
 /// O·R0'·R 세 마디의 자기 부분 토큰열.
 type Three = (Vec<Tok>, Vec<Tok>, Vec<Tok>);
@@ -113,9 +119,12 @@ impl Merger<'_> {
             });
             let out = match table {
                 Some((c, tl)) => self.ctrl(oc, bc, rc, c, tl, outer)?,
-                // 짝 없는 컨트롤은 규칙 1만 받는다.
+                // 짝 없는 컨트롤은 규칙 1과 6만 받는다.
                 None if full_eq(bc, self.b, rc, self.r) => {
                     Out { text: self.span(oc, self.o)?.to_string(), grew: false }
+                }
+                None if self.plain_ctrl(oc, bc, rc) => {
+                    Out { text: self.span(rc, self.r)?.to_string(), grew: false }
                 }
                 None => return Err(self.no("목록 지도")),
             };
@@ -123,6 +132,14 @@ impl Merger<'_> {
             kids.push(out.text);
         }
         Ok(Out { text: self.assemble(o, r, side, kids)?, grew })
+    }
+
+    /// 규칙 6: 정해 둔 종류이고 O = R0' 하위 나무째(줄 배치 가림)인가.
+    fn plain_ctrl(&self, o: &Node, b: &Node, r: &Node) -> bool {
+        is_plain(o, self.o)
+            && is_plain(b, self.b)
+            && is_plain(r, self.r)
+            && matches!((self.o.get(o.span()), self.b.get(b.span())), (Some(x), Some(y)) if masked_eq(x, y))
     }
 
     /// 짝지은 표 마디. `c`는 모형 컨트롤 순번.
@@ -338,6 +355,38 @@ fn check_children(o: &Node, b: &Node, r: &Node) -> bool {
     same(o, b) && same(b, r)
 }
 
+/// 규칙 6이 받는 종류의 컨트롤 마디인가: `secPr`이거나, 바로 아래 요소가 하나 이상이고 모두 `PLAIN_CTRLS`인 `ctrl`.
+fn is_plain(n: &Node, x: &str) -> bool {
+    match n.label.as_str() {
+        "secPr" => return true,
+        "ctrl" => {}
+        _ => return false,
+    }
+    let Some(s) = x.get(n.span()) else { return false };
+    let Ok(tags) = scan_tags(s) else { return false };
+    let (mut depth, mut seen) = (0usize, 0usize);
+    for t in &tags {
+        if t.kind != TagKind::Close && depth == 1 {
+            if !PLAIN_CTRLS.contains(&local(t.name(s))) {
+                return false;
+            }
+            seen += 1;
+        }
+        match t.kind {
+            TagKind::Open => depth += 1,
+            TagKind::Close => depth = depth.saturating_sub(1),
+            TagKind::Empty => {}
+        }
+    }
+    seen > 0
+}
+
+/// 글 둘의 정규화 토큰열(줄 배치·접두어·문단 `id`·같은 묶음 경계를 보지 않음)이 같은가. 못 풀면 다르다.
+fn masked_eq(a: &str, b: &str) -> bool {
+    let toks = |s: &str| norm_tokens(s).ok().map(drop_run_seams);
+    matches!((toks(a), toks(b)), (Some(x), Some(y)) if toks_eq(&x, &y))
+}
+
 fn toks_eq(a: &[Tok], b: &[Tok]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| tok_eq(x, y))
 }
@@ -425,12 +474,10 @@ fn own_segs(n: &Node, x: &str) -> Option<Vec<String>> {
 /// 줄 배치 요소 글이 모두 같다. 못 풀면 다르다.
 fn full_eq(a: &Node, ax: &str, b: &Node, bx: &str) -> bool {
     let (Some(p), Some(q)) = (ax.get(a.span()), bx.get(b.span())) else { return false };
-    let toks = |s: &str| norm_tokens(s).ok().map(drop_run_seams);
     let segs = |s: &str| -> Option<Vec<String>> {
         seg_ranges(s)?.into_iter().map(|r| s.get(r).map(str::to_string)).collect()
     };
-    matches!((toks(p), toks(q)), (Some(x), Some(y)) if toks_eq(&x, &y))
-        && matches!((segs(p), segs(q)), (Some(x), Some(y)) if x == y)
+    masked_eq(p, q) && matches!((segs(p), segs(q)), (Some(x), Some(y)) if x == y)
 }
 
 /// 짝지은 문단의 줄 수(자기 부분의 `lineseg` 요소 수)가 바뀌었는가. 자기 부분이 그대로면 아니다.

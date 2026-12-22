@@ -14,7 +14,8 @@
 //! 나무도 받는다(나눈·합친 문단, 통째). 그 밖은 네 마디의 자식 모양이 같아야 하고, 자기 부분이 O와 같거나(허용 필드·
 //! 줄 배치 말고) O = R0'인 자기 부분에서 R1과 같아야 하며(고친 마디), 자식으로 내려간다. 칸 목록은 편집 지도로 짝짓고
 //! (새 문단은 병합본 = R1), 지도에 없는 원본 문단은 O = R0' 하위 나무째여야 한다. 짝 없는 컨트롤·캡션·짝 없는 목록은
-//! 병합본 = O여야 한다.
+//! 병합본 = O여야 한다. 다만 정해 둔 종류의 컨트롤(`Trees::plain`: 구역 정의, 단 정의, 머리말, 꼬리말, 각주, 쪽 번호 위치,
+//! 감추기, 새 번호. 두 번째 바퀴 N3)은 O = R0' 하위 나무째일 때 병합본 = R1 하위 나무도 받는다.
 //!
 //! "같다"는 줄 배치를 가린다(hwp: PARA_LINE_SEG를 빼고 PARA_HEADER 몸 16..18을 0으로. hwpx: 정규화 토큰열이라 접두어·
 //! 문단 `id`·`linesegarray`·같은 묶음 경계를 보지 않는다). 허용 필드는 계획 "허용 필드 표"의 것: hwp 표 CTRL_HEADER 몸
@@ -165,6 +166,8 @@ trait Trees {
     fn own_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who, fields: bool) -> bool;
     /// 하위 나무째 같은가.
     fn span_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who) -> bool;
+    /// 하위 나무째 바꿔도 되는 종류의 컨트롤인가(그림·표·글상자·필드·미주는 아니다).
+    fn plain(&self, n: &Node, w: Who) -> bool;
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -239,9 +242,16 @@ impl<T: Trees> Walk<'_, T> {
             });
             match table {
                 Some((k, tl)) => self.table(c, k, tl, path),
-                None => self.same_o(c),
+                None => self.same_o(c) || self.plain(c),
             }
         })
+    }
+
+    /// 짝지은 표가 아닌 컨트롤: 네 마디가 모두 정해 둔 종류이고 O = R0'이며 병합본 = R1(모두 하위 나무째).
+    fn plain(&self, n: Four<'_>) -> bool {
+        [(n.o, Who::O), (n.b, Who::B), (n.r, Who::R), (n.x, Who::X)].iter().all(|(c, w)| self.t.plain(c, *w))
+            && self.t.span_eq(n.o, Who::O, n.b, Who::B)
+            && self.t.span_eq(n.x, Who::X, n.r, Who::R)
     }
 
     /// 짝지은 표 마디. `control`은 모형 컨트롤 순번.
@@ -322,6 +332,9 @@ type MaskedRec = (u16, u16, Vec<u8>);
 const LIST_FIELDS: [(u16, Range<usize>); 2] = [(TAG_LIST_HEADER, 0..2), (TAG_LIST_HEADER, 20..24)];
 /// 표 컨트롤 머리의 허용 필드(높이).
 const TABLE_FIELDS: [(u16, Range<usize>); 1] = [(TAG_CTRL_HEADER, 20..24)];
+
+/// 하위 나무째 바꿔도 되는 컨트롤 id(파일에 적힌 바이트 차례): secd, cold, head, foot, fn, pgnp, pghd, nwno.
+const PLAIN_IDS: [&[u8; 4]; 8] = [b"dces", b"dloc", b"daeh", b"toof", b"  nf", b"pngp", b"dhgp", b"onwn"];
 
 /// 레코드 열을 줄 배치를 가려 읽는다: PARA_LINE_SEG는 빼고 PARA_HEADER 몸 16..18(줄 수)은 0으로 본다.
 fn hwp_masked(b: &[u8]) -> Option<Vec<MaskedRec>> {
@@ -436,6 +449,14 @@ impl Trees for HwpTrees<'_> {
         }
     }
 
+    fn plain(&self, n: &Node, w: Who) -> bool {
+        // 라벨이 아니라 CTRL_HEADER 몸의 컨트롤 id(LE)를 직접 본다.
+        let Some(rec) = n.own().next().and_then(|r| self.buf(w).get(r.clone())) else { return false };
+        let Some(h) = parse_recs(rec).ok().and_then(|v| v.first().copied()) else { return false };
+        let id = rec.get(h.body..h.end).and_then(|b| b.get(..4));
+        h.tag == TAG_CTRL_HEADER && id.is_some_and(|id| PLAIN_IDS.iter().any(|p| p.as_slice() == id))
+    }
+
     fn ext_own_ok(&self, n: Four<'_>) -> bool {
         let own = |a: &Node, w: Who| hwp_own(self.buf(w), a, false);
         let (Some(o), Some(b), Some(r), Some(x)) = (own(n.o, Who::O), own(n.b, Who::B), own(n.r, Who::R), own(n.x, Who::X))
@@ -505,6 +526,9 @@ fn hwp_sections(
 
 /// R1 쪽과 견줄 때 보지 않는 묶음 항목 참조 속성(병합이 `Fixer`로 O 항목 id로 바꾼다).
 const ITEM_REFS: &[&str] = &["binaryItemIDRef", "idRef"];
+
+/// 하위 나무째 바꿔도 되는 `ctrl`의 바로 아래 요소.
+const PLAIN_ELEMS: &[&str] = &["colPr", "header", "footer", "footNote", "pageNum", "pageHiding", "newNum"];
 
 /// 토큰열에서 요소 `els`의 속성 `attr` 값(들)을 비운다.
 fn blank_attrs(t: &mut [Tok], els: Option<&[&str]>, attrs: &[&str]) {
@@ -592,6 +616,33 @@ impl Trees for HwpxTrees<'_> {
             (Some(p), Some(q)) => hwpx_eq(p, q, wa == Who::R || wb == Who::R),
             _ => false,
         }
+    }
+
+    fn plain(&self, n: &Node, w: Who) -> bool {
+        let Some(t) = self.buf(w).get(n.span()).and_then(|s| norm_tokens(s).ok()) else { return false };
+        match t.first() {
+            Some(Tok::Open(n, _)) if n == "secPr" => return true,
+            Some(Tok::Open(n, _)) if n == "ctrl" => {}
+            _ => return false,
+        }
+        // `ctrl` 바로 아래 요소가 모두 정해 둔 것이어야 한다.
+        let (mut depth, mut kids) = (0i32, 0u32);
+        for x in &t {
+            match x {
+                Tok::Open(n, _) => {
+                    if depth == 1 {
+                        if !PLAIN_ELEMS.contains(&n.as_str()) {
+                            return false;
+                        }
+                        kids += 1;
+                    }
+                    depth += 1;
+                }
+                Tok::Close(_) => depth -= 1,
+                Tok::Text(_) => {}
+            }
+        }
+        kids > 0
     }
 }
 

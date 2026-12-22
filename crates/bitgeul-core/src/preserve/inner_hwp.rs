@@ -10,6 +10,9 @@
 //!    지도에 없는 원본 문단은 O = B 하위 나무째여야 한다. 캡션 목록은 1을 따라야 한다.
 //! 5. 그 밖 마디: O·B·R 자식 수·종류·라벨·캡션 표시가 같아야 하고 차례로 재귀.
 //! 6. 짜 맞추기: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
+//! 7. 짝지은 표가 아닌 컨트롤(두 번째 바퀴 N3): 1을 따르고, 아니면 정해 둔 종류(`PLAIN_CTRLS`: 구역 정의, 단 정의, 머리말,
+//!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = B 하위 나무째(줄 배치 가림)일 때만 R 하위 나무째 받는다.
+//!    그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절.
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
@@ -45,6 +48,9 @@ const W_MAP: Why = "목록 지도";
 const W_CAPTION: Why = "캡션";
 const W_TREE: Why = "나무";
 const W_EXT: Why = "덧붙은 값";
+
+/// 규칙 7이 하위 나무째 받는 컨트롤(CTRL_HEADER 몸 앞 4바이트를 뒤집은 글, `tree` 라벨).
+const PLAIN_CTRLS: [&str; 8] = ["secd", "cold", "head", "foot", "fn  ", "pgnp", "pghd", "nwno"];
 
 /// LIST_HEADER 몸의 문단 수(u16).
 const LIST_COUNT: Range<usize> = 0..2;
@@ -274,7 +280,18 @@ impl Merger<'_> {
         Ok(oi.iter().zip(&ri).map(|(x, y)| graft_layout(x, y)).collect())
     }
 
-    /// 컨트롤 마디. `table`은 짝지은 표(모형 컨트롤 순번, 지도). 짝이 없으면 규칙 1만 받는다.
+    /// 짝지은 표가 아닌 컨트롤(규칙 7). R ≠ B일 때만 부른다.
+    fn plain_ctrl(&self, o: &Node, b: &Node, r: &Node) -> Merged {
+        let known = PLAIN_CTRLS.contains(&o.label.as_str()) && o.label == b.label && b.label == r.label;
+        let (os, bs, rs) = (span(self.o, o)?, span(self.b, b)?, span(self.r, r)?);
+        if known && same_masked(os, bs) {
+            Ok((rs.to_vec(), false))
+        } else {
+            Err(W_MAP)
+        }
+    }
+
+    /// 컨트롤 마디. `table`은 짝지은 표(모형 컨트롤 순번, 지도). 짝이 없으면 규칙 1과 7만 받는다.
     fn ctrl(
         &self,
         o: &Node,
@@ -287,7 +304,7 @@ impl Merger<'_> {
         if rs == bs {
             return Ok((os.to_vec(), false));
         }
-        let (c, tl) = table.ok_or(W_MAP)?;
+        let Some((c, tl)) = table else { return self.plain_ctrl(o, b, r) };
         if !same_children(o, b) || !same_children(b, r) {
             return Err(W_SHAPE);
         }
