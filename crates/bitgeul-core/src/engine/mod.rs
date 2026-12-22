@@ -745,6 +745,8 @@ impl DocEngine {
         if (if redo { redo_len } else { undo_len }) == 0 {
             return Ok(None);
         }
+        // 쪽 번호는 본문 글을 옮기지 않으니 화면은 보던 곳에 있으면 된다.
+        let keep_caret = self.history.next_is_page_number(redo);
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -759,7 +761,7 @@ impl DocEngine {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
                 self.after_change();
-                Ok(Some(self.edit_result(pos)))
+                Ok(Some(EditResult { keep_caret, ..self.edit_result(pos) }))
             }
             Err(e) => {
                 self.after_change();
@@ -925,6 +927,7 @@ impl DocEngine {
             picture: None,
             skipped: 0,
             cells: None,
+            keep_caret: false,
         }
     }
 

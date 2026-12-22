@@ -395,6 +395,7 @@ fn edit_result() -> EditResult {
         picture: None,
         skipped: 0,
         cells: None,
+        keep_caret: false,
     }
 }
 fn selection() -> Selection {

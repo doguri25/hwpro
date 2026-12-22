@@ -394,6 +394,20 @@ fn removing_in_a_later_section_leaves_the_first_alone() {
 // ---- 되돌리기와 할 일 없음 ----
 
 #[test]
+fn undo_and_redo_of_a_page_number_ask_the_screen_to_stay() {
+    for x in FORMATS {
+        let mut e = open(&plain(2, x));
+        assert!(!e.apply(&[num(0, 5, 0, false)], 0).expect("넣기").keep_caret, "{}", name(x));
+        assert!(e.undo(0).expect("되돌리기").expect("있음").keep_caret, "{}", name(x));
+        assert!(e.redo(0).expect("다시 하기").expect("있음").keep_caret, "{}", name(x));
+        // 글을 고친 것을 되돌릴 때는 그 자리로 간다.
+        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+        e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 10_000).expect("글");
+        assert!(!e.undo(0).expect("되돌리기").expect("있음").keep_caret, "{}", name(x));
+    }
+}
+
+#[test]
 fn one_undo_restores_the_original_bytes_and_redo_repeats() {
     for x in FORMATS {
         let o = plain(2, x);

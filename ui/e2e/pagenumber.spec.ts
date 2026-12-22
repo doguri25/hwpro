@@ -135,6 +135,32 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => sha(request, path)).toBe(original);
   });
 
+  test(`${ext}: 넷째 쪽에서 넣고 되돌리고 다시 해도 보던 쪽에 머문다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `four-pages.${ext}`, `pagenumber-stay-${ext}`);
+    await openForEdit(page, theme, path);
+    const original = await sha(request, path);
+    await clickFooter(page, 3);
+    await cell(page, '가운데 아래').click();
+    await expect.poll(() => tail(page, 3)).toBe('-4-');
+    await expect(pillState(page)).toHaveText('저장됨');
+    await page.keyboard.press('Escape');
+    await expect(editBox(page)).toBeFocused();
+    const top = () => page.locator('.scroller').evaluate((el) => el.scrollTop);
+    const seen = await top();
+    expect(seen).toBeGreaterThan(0);
+
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => sha(request, path)).toBe(original);
+    await expect.poll(() => tail(page, 3)).not.toBe('-4-');
+    await page.waitForTimeout(300); // 커서를 따라가는 스크롤이 있었다면 그사이에 일어난다
+    expect(await top()).toBe(seen);
+    await page.keyboard.press('Control+Shift+z');
+    await expect.poll(() => tail(page, 3)).toBe('-4-');
+    await page.waitForTimeout(300);
+    expect(await top()).toBe(seen);
+    await expect(pageGlyph(page)).toHaveText('4/4');
+  });
+
   test(`${ext}: 본문의 빈 곳을 누르거나 여백에서 끌면 판이 뜨지 않는다`, async ({ page, request, theme }) => {
     const path = await workCopy(request, `edit-table.${ext}`, `pagenumber-body-${ext}`);
     await openForEdit(page, theme, path);

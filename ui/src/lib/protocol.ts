@@ -99,7 +99,9 @@ export type EditCmd =
   | { kind: 'TableDelete'; table: TableRef };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 export interface Caret { pos: TextPos; rect: CaretRect | null }
-export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null }
+export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
+  /** 본문 글을 옮기지 않는 되돌리기·다시 하기(쪽 번호): 커서·선택·스크롤을 그대로 둔다. */
+  keepCaret?: true }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
 // ---- M3c 그림 넣기 ----
@@ -691,7 +693,8 @@ export function isCaret(v: unknown): v is Caret {
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells']) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...(v.keepCaret === undefined ? [] : ['keepCaret'])]) &&
+    (v.keepCaret === undefined || v.keepCaret === true) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isCaret(v.caret) &&

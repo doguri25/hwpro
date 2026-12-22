@@ -820,6 +820,14 @@ export class EditorSession {
   }
 
   private applyResult(r: EditResult, edited: boolean): void {
+    if (r.keepCaret) {
+      // 쪽 번호의 되돌리기·다시 하기: 보던 곳(커서·선택·스크롤)을 그대로 두고 수정 번호만 반영한다(`send`와 같다).
+      if (!this.disposed) {
+        this.revision = r.revision;
+        this.onRevision(r.revision, r.pageCount, edited);
+      }
+      return;
+    }
     if (this.disposed) {
       // 화면은 이미 내려갔다: 다음 명령의 위치만 이어 간다.
       this.ghostCaret = r.caret;

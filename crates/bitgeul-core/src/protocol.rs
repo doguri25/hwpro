@@ -1279,6 +1279,10 @@ pub struct EditResult {
     pub skipped: u32,
     /// 표 명령이 정한 칸 선택(합치기 뒤 합친 칸 등), 그 밖에는 None. JSON에는 늘 키가 있고 null일 수 있다.
     pub cells: Option<CellSel>,
+    /// 본문 글을 옮기지 않는 되돌리기·다시 하기(쪽 번호)면 참: 화면은 커서·선택·스크롤을 그대로 둔다(`caret`을 쓰지 않는다).
+    /// 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_caret: bool,
 }
 
 /// 선택 사각형 하나. 쪽 px@96dpi.
