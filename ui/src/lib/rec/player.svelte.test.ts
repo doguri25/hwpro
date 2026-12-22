@@ -178,6 +178,21 @@ describe('RecPlayer 이어 틀기', () => {
     expect(s.player.playing).toBeNull();
   });
 
+  test('오래 들어도 끝난 소리 조각을 쥐고 있지 않는다', async () => {
+    const s = setup({ total: 600_000 });
+    void s.player.play('r1', 0);
+    await settle();
+    for (let i = 0; i < 12; i++) {
+      s.reply(i);
+      await settle();
+      expect(s.player['run']!.sources.length).toBeLessThanOrEqual(2);
+      await s.advance(i === 0 ? 15.2 : 20);
+      await settle();
+    }
+    expect(s.ctx.sources.length).toBeGreaterThanOrEqual(12);
+    expect(s.player.playing!.ms).toBeGreaterThan(200_000);
+  });
+
   test('받기가 늦어 앞 소리가 이미 끝났으면 바로 이어 시작하고 자리를 새로 잡는다', async () => {
     const s = setup({ total: 60_000 });
     const p = s.player.play('r-1', 0);

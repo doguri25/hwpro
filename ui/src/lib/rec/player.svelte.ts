@@ -228,6 +228,8 @@ export class RecPlayer {
       }
       src.start(when);
       run.sources.push(src);
+      // 다음 조각은 앞 조각이 끝나기 5초 전에 받으므로 살아 있는 소리는 많아야 둘이다. 끝난 것을 놓아 긴 녹음에서도 메모리가 늘지 않게 한다.
+      if (run.sources.length > 2) run.sources.shift()?.disconnect?.();
       run.endTime = when + buf.duration;
       run.nextMs = chunk.fromMs + chunk.ms;
       if (run.nextMs >= chunk.totalMs) run.last = true;
