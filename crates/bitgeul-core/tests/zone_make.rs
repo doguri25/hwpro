@@ -361,6 +361,53 @@ fn a_locked_first_paragraph_sends_it_to_the_next_open_one() {
     }
 }
 
+/// 표 칸에 엔진이 만든 줄이 든 문단은(줄 배치 없이 저장된 hwp가 그렇다) 통째로 다시 적으면 저장본의 쪽 수가 달라질 수 있다. 바꾼
+/// 뒤 저장본과 견줘 보고, 다르거나 견줄 수 없으면 되돌리고 거절한다.
+#[test]
+fn a_table_with_made_lines_is_compared_before_it_is_allowed() {
+    let mut table = 0;
+    let o = made(&plain(1, false), false, |d| {
+        d.create_table_native(0, 1, 0, 2, 2).expect("표");
+        let is = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Table(_)));
+        table = d.document().sections[0].paragraphs.iter().position(is).expect("표 문단");
+        d.insert_text_in_cell_native(0, table, 0, 0, 0, 0, "칸 글").expect("칸 글");
+        // 줄 배치 없이 저장된 문서: 열 때 엔진이 줄을 만든다.
+        for p in &mut d.document_mut().sections[0].paragraphs {
+            p.line_segs.clear();
+            for c in &mut p.controls {
+                let Control::Table(t) = c else { continue };
+                t.cells.iter_mut().flat_map(|c| &mut c.paragraphs).for_each(|p| p.line_segs.clear());
+            }
+        }
+    });
+    let o = lock_paras(o, false, |i| i < table);
+    let start = |e: &mut DocEngine| {
+        let at = e.apply(&[make(0, Header)], 0).expect("쪽 수가 같으면 된다").caret.pos;
+        assert_eq!(at.para as usize, table);
+        e.apply(&[insert(at, "윗글")], 0).expect("글").caret.pos
+    };
+    let mut e = open(&o);
+    start(&mut e);
+    saved_like_screen(&mut e, "표 문단");
+    for (n, op) in ["만들기", "지우기", "홀짝", "감추기"].into_iter().enumerate() {
+        let mut e = open(&o);
+        let at = start(&mut e);
+        let kept = save(&mut e);
+        let cmd = [make(0, Footer), EditCmd::DropZone { at: at.clone() }, EditCmd::SplitOddEven { at, on: true }, hide(Header, true)][n].clone();
+        let (rev, copies) = (e.revision(), e.snapshot_ids_for_test().len());
+        e.force_other_pages_for_test(if n % 2 == 0 { Ok(false) } else { Err(EngineError::edit_failed("시험")) });
+        assert_eq!(code(e.apply(&[cmd], 0)), ErrorCode::PartLocked, "{op}");
+        assert_eq!((e.revision(), e.snapshot_ids_for_test().len()), (rev, copies), "{op}");
+        assert!(save(&mut e) == kept, "{op}: 그대로");
+        undo(&mut e);
+        assert!(save(&mut e) == o, "{op}: 되돌림");
+    }
+    // 견줌은 이런 문단에서만 한다.
+    let mut e = open(&plain(1, false));
+    e.force_other_pages_for_test(Ok(false));
+    e.apply(&[make(0, Header)], 0).expect("보통 문서");
+}
+
 /// 만들어도 그 쪽에 보이지 않으면 되돌리고 오류로 답한다.
 #[test]
 fn one_that_would_not_show_is_taken_back() {
