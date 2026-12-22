@@ -56,6 +56,7 @@
   import { formatKey, type FormatAction } from './lib/format/shortcuts';
   import { docCaps } from './lib/format/docCaps';
   import { mdRejectText } from './lib/markdown/mdText';
+  import { blockCmd, blockItems, isBlockCmdName } from './lib/markdown/blockKinds';
   import { FormatSession } from './lib/format/formatSession.svelte';
   import { actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatSel } from './lib/format/formatCmds';
   import { FORMAT_TEXT } from './lib/format/formatText';
@@ -228,6 +229,8 @@
     );
     const tableRows = (g?: TableGroup) => tableCommandItems(g).map((it) => (editable ? it : { ...it, disabled: true }));
     if (tableList) return tableRows(tableList);
+    // 마크다운의 문단 종류(제목·목록)는 한컴의 같은 이름(글머리표·번호) 줄을 대신해 맨 앞에 선다.
+    if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
     if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), updateCommandItem());
@@ -673,7 +676,7 @@
   async function onpickItem(item: CommandItem) {
     const t = tab;
     if (!t) return;
-    if (item.id === 'picture') return void runCommand('그림');
+    if (item.id === 'picture' || item.id.startsWith('block:')) return void runCommand(item.name);
     if (item.id === 'newDoc') return void runCommand('새문서');
     if (item.id === 'newMarkdown') return void runCommand('새마크다운');
     if (item.id === 'open') return void runCommand('열기');
@@ -795,8 +798,23 @@
     return true;
   }
 
+  /** 마크다운 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */
+  async function runBlock(name: string, arg: string): Promise<boolean> {
+    const st = tab?.status;
+    if (st?.state !== 'ready') return false;
+    if (!st.editable.editable) {
+      onbar();
+      return false;
+    }
+    const out = await editorNow()?.formatWith(async (sel) => blockCmd(name, arg, sel));
+    if (!out) return false;
+    say('error' in out.step ? out.step.error : out.step.say, 'error' in out.step ? 5000 : 4000);
+    return out.ok;
+  }
+
   /** 막대·목록의 모양 명령(`/크기 12` → name `크기`, arg `12`). 실행했으면 true(막대를 비운다). */
   async function runFormat(name: string, arg: string): Promise<boolean> {
+    if (docCaps(tab?.format).blocks && isBlockCmdName(name)) return runBlock(name, arg);
     const g = formatTarget();
     if (!g) return false;
     const { ed, f, docId } = g;

@@ -6,8 +6,9 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, MarginKind, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
+import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { textToCmds } from './textCmds';
@@ -20,6 +21,9 @@ export const COMPOSE_LIVE_MAX_MS = 40;
 const SELECTION_TEXT_MAX = 1 << 20;
 /** 머리말·꼬리말 만들기·정리의 답을 이만큼(ms) 기다려도 오지 않으면 확인하는 중이라고 말한다. */
 export const ZONE_SLOW_MS = 1000;
+
+/** 문단 맨 앞부터 친 글을 이 길이까지만 기억한다(줄머리 기호는 `###### `이 가장 길다). */
+const HEAD_MAX = 10;
 
 const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 
@@ -189,6 +193,11 @@ export class EditorSession {
     const s = this.selection;
     return s !== null && !samePos(s.anchor, s.focus);
   }
+
+  /** 줄머리 기호(`# `·`- `·`1. `)를 치면 그 문단의 종류를 정한다(마크다운). 위쪽(DocView)이 켠다. */
+  blocks = false;
+  /** 본문 문단 `para`의 맨 앞부터 이어서 친 글. 고침마다 잊고, 글 넣기와 지우기만 이어 적는다(핵심부에 묻지 않으려고). */
+  private head: { section: number; para: number; text: string } | null = null;
 
   private queue = new IntentQueue();
   private lastRtt = 0;
@@ -474,7 +483,7 @@ export class EditorSession {
       return i.done({ step, ok: true, result: null });
     }
     const cmd = step.cmd;
-    if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle') return i.done({ step, ok: false, result: null });
+    if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle' && cmd.kind !== 'SetBlockKind') return i.done({ step, ok: false, result: null });
     if (cmd.kind === 'ApplyStyle' && this.zoneKind) {
       this.onNote?.(ZONE_TEXT.style);
       return i.done(null);
@@ -981,6 +990,7 @@ export class EditorSession {
    * 아니면(Enter·필드·여러 줄 붙여넣기) 핵심부가 따로 적으므로 여기서 이어 되돌린다: 사용자에게는 언제나 한 번이다.
    */
   private async turnBack(kind: 'undo' | 'redo'): Promise<EditResult | null> {
+    this.head = null;
     const step = () => (kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
     let r = await step();
     this.stale = true;
@@ -1141,9 +1151,14 @@ export class EditorSession {
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
     const at = sel ? sel.from : this.here();
     switch (i.kind) {
-      case 'type':
+      case 'type': {
+        const before = this.headAt(at);
+        const mark = before === null ? null : blockMark(before, i.text);
+        if (mark) return this.typeMark(erase, at, i.text, mark);
         // 다음 글 모양이 실려 있으면 넣은 글만 덮는 글자 모양을 같은 요청에 붙인다(되돌리기 한 번).
-        return this.edit(typeCmds(erase, at, i.text, i.pending), i.text, erase.length === 0);
+        await this.edit(typeCmds(erase, at, i.text, i.pending), i.text, erase.length === 0);
+        return this.keepHead(at, before, i.text);
+      }
       case 'enter':
         return this.edit([...erase, { kind: 'SplitParagraph', at }]);
       case 'pageBreak': {
@@ -1169,13 +1184,17 @@ export class EditorSession {
       case 'backspace': {
         if (sel) return this.edit(erase);
         if (at.offset === 0) {
-          // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다).
-          if (await this.startsPage(at)) return this.edit([{ kind: 'PageBreak', at, on: false }]);
+          // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다). 제목·목록도 먼저 본문이 된다.
+          const first = await this.firstState(at);
+          if (first?.pageBreak) return this.edit([{ kind: 'PageBreak', at, on: false }]);
+          if (first?.block && first.block.kind !== 'body') return this.edit([{ kind: 'SetBlockKind', start: at, end: at, block: { kind: 'body' } }]);
           return this.edit([{ kind: 'JoinWithPrevious', at }]);
         }
         const m = await this.backend.docMove(this.docId, at, 'left', null);
         if (samePos(m.pos, at)) return;
-        return this.edit([{ kind: 'DeleteRange', from: m.pos, to: at }]);
+        const before = this.headAt(at);
+        await this.edit([{ kind: 'DeleteRange', from: m.pos, to: at }]);
+        return this.keepHead(at, before && before.slice(0, m.pos.offset), '');
       }
       case 'delete': {
         if (sel) return this.edit(erase);
@@ -1255,14 +1274,52 @@ export class EditorSession {
     }
   }
 
-  /** `at`의 본문 문단에 쪽 나누기가 켜져 있나. 못 물으면 false(지금처럼 합친다). */
-  private async startsPage(at: TextPos): Promise<boolean> {
-    if (at.cell.length > 0 || at.para === 0) return false;
+  /** `at`의 본문 문단의 지금 값(쪽 나누기, 마크다운이면 종류). 첫 문단은 종류만 볼 것이 있다. 못 물으면 null(지금처럼 합친다). */
+  private async firstState(at: TextPos): Promise<FormatState | null> {
+    if (at.cell.length > 0 || (at.para === 0 && !this.blocks)) return null;
+    return this.backend.docFormat(this.docId, at, at).catch(() => null);
+  }
+
+  /** 문단 맨 앞부터 `at`까지가 이어서 친 글이면 그 글(맨 앞이면 빈 글), 모르면 null. */
+  private headAt(at: TextPos): string | null {
+    if (!this.blocks || at.cell.length > 0) return null;
+    if (at.offset === 0) return '';
+    const h = this.head;
+    return h && h.section === at.section && h.para === at.para && h.text.length === at.offset ? h.text : null;
+  }
+
+  /** 고친 뒤: 앞 글(`headAt`)을 알았으면 거기에 친 글을 이어 기억한다. */
+  private keepHead(at: TextPos, before: string | null, typed: string): void {
+    const text = before === null ? null : before + typed;
+    this.head = text === null || text.length > HEAD_MAX ? null : { section: at.section, para: at.para, text };
+  }
+
+  /**
+   * 빈칸으로 줄머리 기호가 완성됐다: 친 글을 빈칸까지 넣은 뒤, 본문(또는 제목에 친 `#`)이면 종류를 정하고 기호를 지운다. 두 요청이라
+   * 되돌리기 한 번이면 친 글자가 그대로 돌아온다. 바꿀 수 없는 문단이거나 거절되면 친 글로 남는다. 한 번에 온 나머지 글은 그 뒤에 넣는다.
+   */
+  private async typeMark(erase: EditCmd[], at: TextPos, text: string, mark: BlockMark): Promise<void> {
+    const typed = text.slice(0, mark.typed);
+    const rest = text.slice(mark.typed);
+    // 이 의도가 끝날 때까지 친 글 전체가 줄의 글로 미리 보이므로 여기서는 따로 보이지 않는다.
+    await this.edit(typeCmds(erase, at, typed, null), typed, false);
+    const start: TextPos = { ...at, offset: 0 };
+    let turned = false;
     try {
-      return (await this.backend.docFormat(this.docId, at, at)).pageBreak;
-    } catch {
-      return false;
+      const now = (await this.backend.docFormat(this.docId, start, start)).block?.kind;
+      if (now === 'body' || (now === 'heading' && mark.block.kind === 'heading')) {
+        // 되돌린 뒤 커서는 묶음 첫 명령의 자리로 온다: 친 글자 뒤에 오도록 커서 자리에서 종류부터 정한다.
+        const end: TextPos = { ...at, offset: mark.length };
+        await this.edit([
+          { kind: 'SetBlockKind', start: end, end, block: mark.block },
+          { kind: 'DeleteRange', from: start, to: end },
+        ]);
+        turned = true;
+      }
+    } catch (e) {
+      if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
     }
+    if (rest !== '') await this.edit(typeCmds([], this.here(), rest, null), turned ? rest : text);
   }
 
   /** `piece`: 넣은 글을 종이가 그려질 때까지 미리 보인다(선택을 지우지 않은 넣기만. 붙은 모양 명령은 글을 옮기지 않는다). */
@@ -1278,6 +1335,7 @@ export class EditorSession {
 
   /** 편집 요청 하나를 보내고 결과(수정 번호·커서)를 반영한다. */
   private async send(cmds: EditCmd[]): Promise<EditResult> {
+    this.head = null;
     const t0 = this.now();
     const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds));
     this.lastRtt = this.now() - t0;

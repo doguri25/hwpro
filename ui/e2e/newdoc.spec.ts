@@ -356,6 +356,7 @@ test.describe('new document', () => {
     const s = await cmd<{ format: string | null }>(request, 'doc_status', { docId: await docIdByName(request, '새 문서 1') });
     expect(s.format).toBe('md');
     await typeSaved(page, '마크');
+    expect((await untitledFiles(request)).map((f) => f.file.paragraphs)).toEqual([['마크']]);
     const back = await restart(request);
     expect(back.map((x) => x.name)).toEqual(['새 문서 1']);
     // 새로 고침은 주소의 `?open=`이 받은 문서를 다시 열어 앞으로 가져온다: 첫 화면 주소로 들어온다.

@@ -51,7 +51,7 @@ export const replaceInfo = { label: REPLACE_LABEL, guide: REPLACE_GUIDE };
 
 /**
  * 명령 목록의 범위. `para`(Alt+T)는 문단 명령만: 정렬·줄 간격·들여쓰기·여백·문단 간격·번호·글머리표·수준·스타일과
- * 스타일 후보 줄. 글자 명령과 `/그림`은 뺀다.
+ * 스타일 후보 줄, 마크다운의 종류 줄. 글자 명령과 `/그림`은 뺀다.
  */
 export type CommandScope = 'all' | 'para';
 
@@ -62,5 +62,5 @@ const PARA_COMMANDS = new Set([
 
 export function scopeItems(items: CommandItem[], scope: CommandScope): CommandItem[] {
   if (scope === 'all') return items;
-  return items.filter((it) => (it.id.startsWith('cmd:') && PARA_COMMANDS.has(it.id.slice(4))) || it.id.startsWith('arg:스타일:'));
+  return items.filter((it) => it.id.startsWith('block:') || (it.id.startsWith('cmd:') && PARA_COMMANDS.has(it.id.slice(4))) || it.id.startsWith('arg:스타일:'));
 }

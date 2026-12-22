@@ -12,6 +12,7 @@ describe('docCaps', () => {
   test('md는 모양과 지난 모습이 안 되고 알림 글이 있다', () => {
     expect(docCaps('md')).toEqual({
       format: false,
+      blocks: true,
       history: false,
       note: '마크다운으로 적을 수 없는 서식입니다.',
       historyNote: '이 형식은 지난 모습을 남기지 않습니다.',
