@@ -341,6 +341,23 @@ mod tests {
         assert_eq!(m.files.len(), 3);
     }
 
+    /// 배포가 쓰는 길 그대로 만든 `latest.json`(`scripts/update-manifest.mjs`의 make → `ssh-keygen -Y sign` → wrap, 버린 열쇠)을
+    /// 읽는다. 만드는 쪽과 읽는 쪽의 꼴과 갈래 이름이 어긋나면 새 판이 아무에게도 가지 않으므로 여기서 잡는다.
+    #[test]
+    fn list_made_by_the_release_script_is_accepted() {
+        use super::super::install::Target;
+        let keys = parse_keys(include_str!("../../tests/update_samples/script-key.pub"));
+        let latest = include_bytes!("../../tests/update_samples/script-latest.json");
+        let m = parse_latest(latest, &keys).unwrap();
+        assert_eq!(m.version, Version::parse("0.1.0-demo.3").unwrap());
+        assert_eq!(m.notes, ["자동 업데이트", "오른쪽을 눌러도 글이 이어서 써집니다"]);
+        assert_eq!(m.files.len(), 3);
+        for t in [Target::MacosArm64, Target::Ubuntu2204Amd64, Target::Ubuntu2404Amd64] {
+            assert!(m.files[t.name()].name.ends_with(t.suffix()), "{}", t.name());
+        }
+        assert_eq!(m.files["ubuntu24.04-amd64"].sha256, "bcdd0738722770cf6b89f3be33c1cc6a3248c533d6240543f759267be59b1404");
+    }
+
     /// 서명 묶음의 어느 칸이 달라도 거절한다.
     #[test]
     fn altered_signature_blobs_are_rejected() {
