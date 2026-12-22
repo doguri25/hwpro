@@ -104,7 +104,7 @@
   <div class="tabs" role="tablist" aria-label="열린 문서">
     {#each docs as d (d.id)}
       {@const current = d.id === currentId}
-      <div class="slot">
+      <div class="slot" class:now={current}>
       <div
         class="pill glass"
         class:current
@@ -191,9 +191,12 @@
 </div>
 
 <style>
-  .row { position: relative; display: flex; align-items: center; gap: 15px; }
-  .tabs { display: flex; align-items: center; gap: 9px; }
-  .slot { position: relative; }
+  .row { position: relative; display: flex; align-items: center; gap: 15px; min-width: 0; max-width: 100%; }
+  /* 탭과 +는 창 밖으로 나가지 않는다: 자리가 모자라면 안내 글, 다음에 지금 문서가 아닌 탭의 이름부터 줄이고,
+     72px씩으로도 모자랄 때만 아랫줄로 넘긴다(가로로 굴리면 탭 아래에 뜨는 카드가 잘린다). */
+  .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; min-width: 0; }
+  .slot { position: relative; flex: 1 1 72px; max-width: max-content; min-width: 0; }
+  .slot.now { flex: none; }
 
   .pill { height: 34px; border-radius: 17px; display: flex; align-items: center; }
   .main {
@@ -208,6 +211,7 @@
     border-radius: 17px;
     white-space: nowrap;
     font-size: 13px;
+    min-width: 0;
   }
   .main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .dot {
@@ -219,7 +223,7 @@
   .dot.rec { width: 8px; height: 8px; background: var(--grad-last); box-shadow: 0 0 6px var(--grad-last); }
   .pill:not(.current) .dot.rec { opacity: 0.75; }
   .dot.ai { background: var(--grad-first); box-shadow: 0 0 8px var(--grad-first); }
-  .name { font-weight: 700; font-size: 13px; letter-spacing: -0.1px; }
+  .name { font-weight: 700; font-size: 13px; letter-spacing: -0.1px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
   .status { color: var(--sub); font-size: 12px; margin-left: 2px; }
 
   /* 지금 문서의 저장 상태 단추: 이름 단추 오른쪽에 붙고, 닫기 단추 자리를 비워 둔다. */
@@ -287,21 +291,22 @@
   }
   .plus:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .hint { font-size: 12px; color: var(--sub); white-space: nowrap; }
+  .hint { font-size: 12px; color: var(--sub); white-space: nowrap; flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
   .preview {
     position: absolute;
     top: 46px;
     left: 0;
     width: 220px;
-    height: 188px;
+    min-height: 188px;
     border-radius: 18px;
     padding: 11px 12px;
     z-index: 5;
     pointer-events: none;
     background: var(--glass-pill);
   }
-  .preview b { display: block; font-size: 13px; margin-top: 8px; }
+  /* 탭에서 줄인 이름은 여기서 두 줄까지 보인다. */
+  .preview b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; margin-top: 8px; }
   .preview span { display: block; font-size: 12px; color: var(--sub); margin-top: 6px; }
   .thumb {
     height: 120px;

@@ -1,5 +1,5 @@
 // 문서 알약(탭): 둘 열기, Ctrl+Tab, Ctrl+W, 같은 파일 다시 열기.
-import { cmd, expect, openDocs, pageGlyph, screenState, tabs, test } from './fixtures';
+import { cmd, expect, openDocs, pageGlyph, screenState, tabs, test, workCopy } from './fixtures';
 
 /** 알약 이름과 선택 여부를 앞에서부터. */
 async function pills(page: import('@playwright/test').Page) {
@@ -83,4 +83,20 @@ test('closing with the pill x button removes the tab', async ({ page, theme }) =
   await expect(tabs(page)).toHaveCount(1);
   await expect(tabs(page).first()).toContainText('four-pages.hwpx');
   await expect(pageGlyph(page)).toHaveText('1/4');
+});
+
+test('many long names stay inside the window', async ({ page, request, theme }) => {
+  await page.setViewportSize({ width: 1200, height: 760 });
+  const files: string[] = [];
+  for (let i = 0; i < 9; i++) files.push(await workCopy(request, 'edit-table.hwpx', `현장 체험학습 안전 점검표 작성 요령과 서식-${i}`));
+  await openDocs(page, theme, files, { effects: 'plain' });
+  await expect(tabs(page)).toHaveCount(9);
+  // 고른 탭이 바뀌어도(이름이 다 보이는 탭이 옮겨 가도) 탭과 +는 모두 창 안에 있고 누를 수 있다.
+  for (const n of [1, 9]) {
+    await page.keyboard.press(`Control+${n}`);
+    await expect(tabs(page).nth(n - 1)).toHaveAttribute('aria-selected', 'true');
+    for (const el of [...(await tabs(page).all()), page.getByRole('button', { name: '새 문서', exact: true })]) await expect(el).toBeInViewport({ ratio: 1 });
+  }
+  await tabs(page).nth(4).click();
+  await expect(tabs(page).nth(4)).toHaveAttribute('aria-selected', 'true');
 });
