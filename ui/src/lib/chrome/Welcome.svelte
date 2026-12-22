@@ -2,9 +2,31 @@
   // 처음 켰을 때의 화면 내용: 왼쪽 소개, 가운데 놓는 자리(문서 열기·새 문서), 오른쪽 안내 석 장.
   import { NEW_DOC_TEXT } from './newDocText';
   import { OPENABLE_TEXT } from './openText';
+  import { REC_TEXT } from '../rec/recText';
 
-  let { onopen, onnew, dragging = false }: { onopen?: () => void; onnew?: () => void; dragging?: boolean } = $props();
+  let {
+    onopen,
+    onnew,
+    onrecord,
+    recBusy = false,
+    dragging = false,
+  }: {
+    onopen?: () => void;
+    onnew?: () => void;
+    /** "녹음하며 회의록 쓰기": 새 문서를 만들고 바로 녹음한다. 없으면 단추를 보이지 않는다. */
+    onrecord?: () => void;
+    /** 이미 녹음 중이거나 시작하는 중: 단추를 잠근다. */
+    recBusy?: boolean;
+    dragging?: boolean;
+  } = $props();
 </script>
+
+{#snippet mic()}
+  <svg class="mic" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+    <rect x="7" y="2.4" width="6" height="9.6" rx="3" fill="currentColor" stroke="none" />
+    <path d="M4.2 9.6a5.8 5.8 0 0 0 11.6 0M10 15.4v2.4M7.2 17.8h5.6" />
+  </svg>
+{/snippet}
 
 <div class="hero">
   <h1>받은 그대로 열고,<br />고쳐서 돌려보냅니다.</h1>
@@ -16,7 +38,7 @@
 </div>
 
 <div class="drop" class:over={dragging} role="group" aria-label="문서 놓는 자리">
-  <svg class="dash" viewBox="0 0 480 679" aria-hidden="true">
+  <svg class="dash" viewBox="0 0 480 679" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <linearGradient id="dashg" x1="0" y1="0" x2="1" y2="0">
         <stop offset="0" style="stop-color: var(--g0)" />
@@ -24,7 +46,7 @@
         <stop offset="1" style="stop-color: var(--grad-last)" />
       </linearGradient>
     </defs>
-    <rect x="1" y="1" width="478" height="677" fill="none" stroke="url(#dashg)" stroke-width="2" stroke-dasharray="10 6" />
+    <rect x="1" y="1" width="478" height="677" fill="none" stroke="url(#dashg)" stroke-width="2" stroke-dasharray="10 6" vector-effect="non-scaling-stroke" />
   </svg>
   <div class="core" aria-hidden="true">
     <i class="l"></i><i class="r"></i><i class="mid"></i><i class="beam"></i>
@@ -34,11 +56,12 @@
   <div class="acts">
     <button class="open" onclick={() => onopen?.()}>문서 열기</button>
     <button class="new" onclick={() => onnew?.()}>{NEW_DOC_TEXT.welcomeButton}</button>
+    {#if onrecord}<button class="record" disabled={recBusy} onclick={onrecord}>{@render mic()}{REC_TEXT.startNew}</button>{/if}
   </div>
 </div>
 
 <div class="stack">
-  <div class="s s3 glass card" aria-hidden="true"><span>녹음하면 회의록이 됩니다</span></div>
+  <div class="s s3 glass card" aria-hidden="true"><span>{@render mic()}녹음하면 회의록이 됩니다</span></div>
   <div class="s s2 glass card" aria-hidden="true"><span>적으면 고칩니다</span></div>
   <section class="s s1 glass card" aria-label="받은 그대로 엽니다">
     <h3>받은 그대로 엽니다</h3>
@@ -88,8 +111,8 @@
   h2 { position: absolute; left: 0; right: 0; top: 440px; margin: 0; font-size: 25px; font-weight: 700; letter-spacing: -0.4px; }
   .drop p { position: absolute; left: 0; right: 0; top: 489px; margin: 0; font-size: 14px; color: var(--sub); }
   :global([data-theme='aurora']) .drop p { color: rgba(255, 255, 255, 0.82); }
-  .acts { position: absolute; left: 0; right: 0; top: 532px; display: flex; justify-content: center; gap: 10px; }
-  .open, .new {
+  .acts { position: absolute; left: 0; right: 0; top: 532px; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; padding: 0 120px; }
+  .open, .new, .record {
     all: unset; box-sizing: border-box;
     width: 93px; height: 38px; border-radius: 14px;
     display: grid; place-items: center;
@@ -97,13 +120,16 @@
   }
   .open { background: var(--grad); color: var(--on-grad); }
   .new { background: var(--glass-pill); color: var(--text); box-shadow: inset 0 0 0 1px var(--keycap); }
-  .open:focus-visible, .new:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  .record { width: 196px; display: flex; align-items: center; justify-content: center; gap: 7px; background: var(--glass-pill); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+  .record:disabled { opacity: 0.55; cursor: default; }
+  .mic { flex: none; color: var(--accent); }
+  .open:focus-visible, .new:focus-visible, .record:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 
   .stack { position: absolute; right: 53px; top: 197px; width: 340px; z-index: 3; }
   .s.glass { position: absolute; left: 0; right: 0; border-radius: 22px; }
   .s3 { left: 28px; right: 28px; top: 0; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 88%, var(--grad-first) 12%); }
   .s2 { left: 14px; right: 14px; top: 52px; height: 80px; padding: 14px 20px; background: color-mix(in srgb, var(--glass-card) 82%, transparent); }
-  .s3 span, .s2 span { font-size: 15px; font-weight: 700; }
+  .s3 span, .s2 span { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
   .s3 span { color: color-mix(in srgb, var(--g1) 35%, #fff); }
   :global([data-theme='holo']) .s3 { background: var(--glass-card); }
   :global([data-theme='holo']) .s3 span { color: var(--sub); }
@@ -117,5 +143,13 @@
 
   @media (max-width: 1239px) {
     .stack, .hero { display: none; }
+  }
+  /* 낮은 창: 놓는 자리를 줄여 단추 두 줄이 화면 안에 들게 한다. 글과 단추는 아래에서부터 잰다. */
+  @media (max-height: 799px) {
+    .drop { height: calc(100vh - 120px); min-height: 440px; }
+    .core { top: -44px; scale: 0.6; }
+    h2 { top: auto; bottom: 194px; }
+    .drop p { top: auto; bottom: 162px; }
+    .acts { top: auto; bottom: 44px; }
   }
 </style>

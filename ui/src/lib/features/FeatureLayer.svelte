@@ -28,6 +28,8 @@
     rec = null,
     summary = null,
     oninsertsummary,
+    oninserttranscript,
+    onmicsettings,
     player = null,
     check = null,
   }: {
@@ -37,6 +39,10 @@
     rec?: RecSession | null;
     summary?: SummarySession | null;
     oninsertsummary?: (text: string) => Promise<boolean>;
+    /** 녹음 패널의 "글 넣기". */
+    oninserttranscript?: (text: string) => Promise<boolean>;
+    /** 마이크 권한 화면 열기(맥 앱에서만 준다). */
+    onmicsettings?: () => void;
     /** H1: 받아 적은 줄·요약 근거를 눌러 듣기. App이 하나 만든다. */
     player?: RecPlayer | null;
     check?: CheckSession | null;
@@ -161,6 +167,8 @@
     session={rec}
     onclose={() => onfocusreturn?.()}
     onsummarize={summary && !summary.open ? (id) => void summary.run(id) : undefined}
+    oninsert={oninserttranscript}
+    {onmicsettings}
     summaryNotice={!!summary && !summary.noticed}
     compact={summaryShown || covered}
     {player}

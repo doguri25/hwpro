@@ -25,7 +25,9 @@ test('record_start_panel_stop', async ({ page, request, theme }) => {
   await bar(page).press('Enter');
   const panel = recPanel(page);
   await expect(panel).toBeVisible();
-  await expect(panel.getByTestId('rec-consent')).toHaveText('녹음은 이 컴퓨터에만 저장됩니다. 소리는 밖으로 보내지 않습니다.');
+  await expect(panel.getByTestId('rec-consent')).toHaveText(
+    '녹음은 이 컴퓨터에만 저장됩니다. 소리는 밖으로 보내지 않습니다. 참석자에게 녹음 사실을 알리세요. 내가 참여하지 않은 다른 사람들의 대화를 몰래 녹음하면 처벌받을 수 있습니다.',
+  );
   await expect(page.getByTestId('rec-chip')).toContainText('녹음 중');
   // 지난 시간이 늘어난다(1초마다 받는다).
   await expect(panel.getByTestId('rec-clock')).not.toHaveText('00:00');
@@ -181,4 +183,54 @@ test('record_line_press_plays_then_esc_stops', async ({ page, request, theme }) 
   await expect(line).not.toHaveAttribute('aria-current', 'true');
   await expect(panel).toBeVisible();
   await page.evaluate(() => (document.documentElement.dataset.effects = 'plain'));
+});
+
+// 둘째 판: 입력 막대의 단추 한 번으로 시작하고 멈춘다. 글을 치는 도중(한글 조합 중)에 눌러도 이어 써진다.
+test('record_button_while_typing', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', `recbtn-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '빛');
+  await expect(editBox(page)).toBeFocused();
+  const cdp = await page.context().newCDPSession(page);
+  const compose = (text: string) => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+  await page.keyboard.type('123');
+  await compose('회');
+
+  await page.getByRole('button', { name: '녹음 시작' }).click();
+  await expect(page.getByTestId('rec-chip')).toContainText('녹음 중');
+  await expect(recPanel(page)).toBeVisible();
+  await expect(editBox(page)).toBeFocused();
+  await cdp.send('Input.insertText', { text: '회' });
+  await page.keyboard.type('456');
+  await expect.poll(async () => (await paperText(page)).replace(/\s+/g, '')).toContain('123회456');
+  await expect(page.getByTestId('voice-ring')).toBeAttached();
+
+  await page.getByRole('button', { name: '녹음 멈추기' }).click();
+  await expect(recPanel(page).getByTestId('rec-saved')).toBeVisible();
+  await expect(page.getByTestId('rec-chip')).toHaveCount(0);
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('789');
+  await expect.poll(async () => (await paperText(page)).replace(/\s+/g, '')).toContain('123회456789');
+});
+
+test('record_from_welcome_then_insert_transcript', async ({ page, request, theme }) => {
+  await page.goto(`/?theme=${theme}&effects=plain`);
+  await page.getByRole('button', { name: '녹음하며 회의록 쓰기' }).click();
+  await expect(tabs(page)).toHaveCount(1);
+  const panel = recPanel(page);
+  await expect(page.getByTestId('rec-chip')).toContainText('녹음 중');
+  // 새 문서의 종이에 초점이 가 바로 쓸 수 있다.
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('회의록');
+  await expect(panel.locator('.line').first()).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '녹음 멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+  await expect(panel.getByTestId('rec-finishing')).toHaveCount(0, { timeout: 30_000 });
+  const lines = await panel.locator('.line .x').allTextContents();
+  await panel.getByRole('button', { name: '글 넣기' }).click();
+  await expect(page.locator('p.note.glass')).toContainText('받아 적은 글을 문서에 넣었습니다.');
+  const squash = (t: string) => t.replace(/\s+/g, '');
+  await expect.poll(async () => squash(await paperText(page))).toBe(squash(['회의록', ...lines].join('')));
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => squash(await paperText(page))).toBe('회의록');
 });

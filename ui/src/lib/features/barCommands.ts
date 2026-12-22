@@ -15,6 +15,7 @@ import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ZONE_TEXT } from '../edit/zoneText';
 import { docCaps } from '../format/docCaps';
+import { newestFirst } from '../rec/recList';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
 import { CHECK_TEXT } from '../check/checkText';
@@ -74,6 +75,8 @@ export interface FeatureCtx {
   summary?: SummaryControl;
   /** 표기 검사 세션(K1). 없으면 `/검사`는 마치지 못한다. */
   check?: CheckControl;
+  /** 새 문서를 만들고 열린 뒤 그 번호를 준다. 못 만들었거나 이미 만드는 중이면 null(까닭은 저장소가 알린다). 없으면 문서 없이 녹음을 시작하지 못한다. */
+  newReadyDoc?: () => Promise<DocId | null>;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
@@ -197,13 +200,17 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       return done;
     }
     case 'record': {
-      // E3a: 녹음 중이면 멈추고, 아니면 지금 탭 문서로 시작한다.
+      // E3a: 녹음 중이면 멈추고, 아니면 지금 탭 문서로 시작한다. 문서가 하나도 없으면 새 문서를 만들어 바로 시작한다.
       const rec = ctx.rec;
       if (!rec) return false;
       if (rec.state === 'recording') return rec.stop();
       if (rec.state === 'starting' || rec.state === 'stopping') return false;
+      if (!ctx.tab && ctx.newReadyDoc) {
+        const id = await ctx.newReadyDoc();
+        return id !== null && rec.start(id);
+      }
       if (!ctx.tab || ctx.tab.status.state !== 'ready') {
-        ctx.say(REC_TEXT.noDoc);
+        ctx.say(ctx.tab?.status.state === 'opening' ? REC_TEXT.opening : REC_TEXT.noDoc);
         return false;
       }
       return rec.start(ctx.tab.docId);
@@ -226,14 +233,13 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
           ctx.say(REC_TEXT.noDoc);
           return false;
         }
-        // 목록은 오래된 것부터다.
-        const list = await ctx.backend.recList(ctx.tab.docId);
+        const list = newestFirst(await ctx.backend.recList(ctx.tab.docId));
         if (list.length === 0) {
           ctx.say(SUMMARY_TEXT.noRecording, 5000);
           return false;
         }
         // 방금 녹음을 아직 받아 적고 있으면(마무리 중에 패널을 닫았다) 앞 녹음을 대신 요약하지 않는다.
-        const last = list[list.length - 1];
+        const last = list[0];
         if (!last.hasTranscript) {
           const st = await ctx.backend.recStatus();
           if (st.transcribing && st.recId === last.recId) {
@@ -241,7 +247,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
             return false;
           }
         }
-        target = list.filter((r) => r.hasTranscript).at(-1) ?? null;
+        target = list.find((r) => r.hasTranscript) ?? null;
       }
       if (!target?.hasTranscript) {
         ctx.say(SUMMARY_TEXT.noTranscript, 6000);

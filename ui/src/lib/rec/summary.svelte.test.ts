@@ -309,6 +309,7 @@ describe('패널과 카드', () => {
 
   test('마무리하는 동안은 "받아 적은 글이 아직 없습니다"를 보이지 않는다', async () => {
     const l = await layer(true);
+    l.backend.voiceModel = { ...l.backend.voiceModel, present: true };
     let now = 1000;
     l.backend.recClock = () => now;
     await l.rec.stop();

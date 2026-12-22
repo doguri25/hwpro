@@ -19,6 +19,8 @@
   import { CheckSession } from './lib/check/checkSession.svelte';
   import { SummarySession } from './lib/rec/summarySession.svelte';
   import { RecPlayer } from './lib/rec/player.svelte';
+  import { Voice } from './lib/rec/voice.svelte';
+  import { voiceModel } from './lib/settings/modelState.svelte';
   import { SUMMARY_TEXT } from './lib/rec/summaryText';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
@@ -376,11 +378,36 @@
 
   /** 새 문서('+' 알약·첫 화면·Ctrl/Cmd+N·Alt+N): 새 탭으로 만들고, 준비되면 종이에 초점을 준다. 실패 글은 저장소가 알린다. */
   async function newDoc(format?: 'hwpx' | 'hwp') {
+    await makeDoc(format);
+  }
+  async function makeDoc(format?: 'hwpx' | 'hwp'): Promise<string | null> {
     const before = new Set(store.tabs.map((t) => t.docId));
     await store.newDoc(format);
     const id = store.activeId;
-    if (id !== null && !before.has(id)) focusNewId = id;
+    if (id === null || before.has(id)) return null;
+    focusNewId = id;
+    return id;
   }
+  /** 새 문서를 만들고 열리기를 기다리는 중(문서 없이 녹음 시작). `id`는 만든 뒤에 안다. */
+  let docWait = $state.raw<{ id: string | null; done: (id: string | null) => void } | null>(null);
+  async function newReadyDoc(): Promise<string | null> {
+    if (docWait) return null;
+    return new Promise((resolve) => {
+      const done = (id: string | null) => {
+        docWait = null;
+        resolve(id);
+      };
+      docWait = { id: null, done };
+      void makeDoc().then((id) => (id === null ? done(null) : (docWait = { id, done })), () => done(null));
+    });
+  }
+  $effect(() => {
+    if (!docWait?.id) return;
+    const { id, done } = docWait;
+    const st = store.tabs.find((t) => t.docId === id)?.status.state;
+    if (st === 'ready') done(id);
+    else if (st !== 'opening') done(null); // 닫혔거나 열지 못했다
+  });
   $effect(() => {
     const id = focusNewId;
     if (id === null) return;
@@ -521,14 +548,18 @@
     reveal: (rects) => docView?.revealRects(rects),
   });
   // 첫 바퀴 E3a 녹음: 세션 하나(녹음은 한 번에 하나). 패널은 FeatureLayer가 그린다.
-  const rec = new RecSession(backend, (text, ms) => say(text, ms));
+  const rec = new RecSession(backend, (text, ms) => say(text, ms), { model: voiceModel });
+  // 녹음 중 목소리 크기: 빛 무대와 입력 막대의 파형이 함께 묻는다(물음은 초당 10번 하나).
+  const voice = new Voice(() => backend.recLevel());
+  $effect(() => (rec.recording ? voice.run() : undefined));
+  const recStarting = $derived(rec.state === 'starting' || docWait !== null);
   // 첫 바퀴 E3 녹음 요약: 사용자가 누를 때만 보낸다. 카드는 FeatureLayer가 그린다.
   const summary = new SummarySession(backend, (text, ms) => say(text, ms));
   // 두 번째 바퀴 H1: 받아 적은 줄·요약 근거를 눌러 듣기. 녹음 중에는 틀지 않는다.
   const player = new RecPlayer(backend, (text, ms) => say(text, ms), { blocked: () => rec.recording || rec.state === 'starting' });
 
-  /** 요약 카드의 "문서에 넣기": 지금 탭의 커서가 있는 문단을 가르지 않고 그 뒤에(맨 앞이면 앞에) 한 번에. 넣었으면 true(카드가 닫힌다). */
-  async function insertSummary(text: string): Promise<boolean> {
+  /** 요약 카드의 "문서에 넣기"와 녹음 패널의 "글 넣기": 지금 탭의 커서가 있는 문단을 가르지 않고 그 뒤에(맨 앞이면 앞에) 한 번에. 넣었으면 `did`를 알리고 true(요약 카드는 닫힌다). */
+  async function insertText(text: string, did: string): Promise<boolean> {
     const t = tab;
     const st = t?.status;
     if (!t || st?.state !== 'ready') {
@@ -548,7 +579,7 @@
     const r = await insertLines(ed, backend, t.docId, text);
     if (r === 'noCaret') say(SUMMARY_TEXT.noCaret, 5000);
     if (r !== 'done') return false;
-    say(SUMMARY_TEXT.inserted, 4000);
+    say(did, 4000);
     focusViewSoon();
     return true;
   }
@@ -972,6 +1003,7 @@
       rec,
       summary,
       check,
+      newReadyDoc,
       inApp: isTauri(),
       isMac,
       say,
@@ -1155,7 +1187,7 @@
   saved={tab?.status.state !== 'ready' || tab.status.save.state === 'saved'}
   busy={ai.asking || summary.busy}
   recording={rec.recording}
-  askVoice={() => backend.recLevel().then((r) => r.level)}
+  askVoice={() => voice.read()}
   askPower={() => backend.appPower().then((r) => r.power)}
 />
 
@@ -1196,7 +1228,7 @@
   </header>
 
   {#if !tab}
-    {#if started}<Welcome onopen={() => void openDialog()} onnew={() => void newDoc()} {dragging} />{/if}
+    {#if started}<Welcome onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} {dragging} />{/if}
   {:else}
     {@const st = tab.status}
     {#if st.state === 'opening'}
@@ -1210,7 +1242,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 
@@ -1229,7 +1261,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} {player} {check} oninsertsummary={insertSummary} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} {player} {check} oninsertsummary={(text) => insertText(text, SUMMARY_TEXT.inserted)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

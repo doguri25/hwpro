@@ -1,20 +1,26 @@
 <script lang="ts">
-  // 녹음 패널(첫 바퀴 E3a): 화면 오른쪽의 좁은 유리판. 종이를 가리지 않게 종이 밖 오른쪽에 둔다(종이 안에는 효과를 넣지 않는다).
-  // 위: 녹음 표시·지난 시간·멈추기. 가운데: 받아 적은 글이 줄마다 흐른다(아래로 따라가되 위로 올려 읽는 중이면 따라가지 않는다).
-  // 멈춘 뒤: 저장 알림·요약하기(E3)·글 복사·닫기. 받아 적기가 덜 끝났으면 한 줄로 알리고 "요약하기"는 끝난 뒤에 뜬다. Esc는 닫기(녹음 중이면 닫지 않고 한 줄 안내).
+  // 녹음 패널(첫 바퀴 E3a, 둘째 판): 화면 오른쪽의 좁은 유리판. 종이를 가리지 않게 종이 밖 오른쪽에 둔다(종이 안에는 효과를 넣지 않는다).
+  // 위: 녹음 표시·지난 시간·멈추기, 그 아래로 마이크 안내·음성 모델 카드·전사 단계(필요할 때만).
+  // 가운데: 받아 적은 글이 줄마다 흐른다(아래로 따라가되 위로 올려 읽는 중이면 따라가지 않는다). 확정된 줄은 진하게, 아직 바뀔 수 있는 글은 맨 아래에 옅게.
+  // 바로잡은 글로 줄이 통째로 바뀌면 보던(듣던) 때의 줄을 같은 자리에 둔다.
+  // 멈춘 뒤: 저장 알림·요약하기(E3)·글 넣기·글 복사·닫기. 받아 적기가 덜 끝났으면 한 줄로 알리고 "요약하기"는 끝난 뒤에 뜬다. Esc는 닫기(녹음 중이면 닫지 않고 한 줄 안내).
   // 요약 카드 따위가 위에 함께 뜨면(`compact`) 아래쪽으로 줄어 겹치지 않는다.
   // 멈춘 뒤에는 받아 적은 줄이 단추다(H1): 누르면 그 줄 시작에서 0.3초 앞부터 소리가 나고, 나오는 줄이 밝아진다(`aria-current`).
   // 다시 누르거나 Esc면 소리만 멈춘다(패널은 그대로). 녹음 중에는 누를 수 없고, 패널이 닫히면 소리도 멈춘다.
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import type { RecSession } from './recSession.svelte';
   import { lineAt, playFrom, type RecPlayer } from './player.svelte';
   import { REC_TEXT, fmtClock } from './recText';
   import { SUMMARY_TEXT } from './summaryText';
+  import ModelCard from './ModelCard.svelte';
+  import Progress from './Progress.svelte';
 
   let {
     session,
     onclose,
     onsummarize,
+    oninsert,
+    onmicsettings,
     summaryNotice = false,
     compact = false,
     player = null,
@@ -23,6 +29,10 @@
     onclose?: () => void;
     /** "요약하기"(E3). 없으면(요약 카드가 떠 있을 때 포함) 단추를 보이지 않는다. */
     onsummarize?: (recId: string) => void;
+    /** "글 넣기": 받아 적은 글을 지금 문서에 넣는다. 없으면 단추를 보이지 않는다. */
+    oninsert?: (text: string) => Promise<unknown>;
+    /** 운영체제의 마이크 권한 화면을 연다(맥 앱에서만 온다). 없으면 단추를 보이지 않는다. */
+    onmicsettings?: () => void;
     /** 요약을 아직 한 번도 보내지 않았다: 단추 옆에 무엇을 보내는지 적는다. */
     summaryNotice?: boolean;
     /** 다른 카드와 함께 떠 있다: 아래쪽으로 줄인다. */
@@ -38,10 +48,32 @@
 
   const recording = $derived(session.state === 'recording' || session.state === 'stopping');
   const done = $derived(session.state === 'done');
-  const noLines = $derived((recording || done) && !session.finishing && session.ms >= 5000 && session.lines.length === 0);
+  /** 줄이 하나도 없을 때의 한 줄(모델 카드나 단계 글이 까닭을 말하고 있으면 없다). */
+  const noLines = $derived.by(() => {
+    if (session.lines.length > 0 || session.tail || session.needModel || stageText) return '';
+    if (recording) return session.stage === 'live' ? REC_TEXT.listening : session.stage === 'off' ? REC_TEXT.soundOnly : '';
+    if (!done || session.finishing) return '';
+    return session.stage === 'done' ? REC_TEXT.noSpeech : REC_TEXT.noText;
+  });
+  /** 전사 단계 한 줄. 할 말이 없으면 빈 글. */
+  const stageText = $derived.by(() => {
+    switch (session.stage) {
+      case 'catchup':
+        return session.late ? REC_TEXT.fromStart : session.finishing ? REC_TEXT.finishing : recording ? REC_TEXT.behind : '';
+      case 'refine':
+        return !session.finishing ? '' : session.lines.length > 0 ? REC_TEXT.refine : REC_TEXT.fromStart;
+      case 'failed':
+        return recording ? REC_TEXT.sttFailed : REC_TEXT.sttFailedDone;
+      default:
+        return session.finishing && !session.needModel ? REC_TEXT.finishing : '';
+    }
+  });
+  const heard = $derived(session.heardMs !== null && session.ms > 0 && (session.stage === 'catchup' || session.stage === 'refine') ? (session.heardMs / session.ms) * 100 : null);
   const clock = $derived(fmtClock(session.ms));
   /** 요약할 수 있는 녹음(멈췄고 받아 적기가 끝났고 글이 있다). */
   const summarizable = $derived(done && !session.finishing && onsummarize && session.info?.hasTranscript ? session.info.recId : null);
+  /** 낮은 창에서도 안내와 카드가 받아 적은 글을 밀어내지 않게 키운다. */
+  const tall = $derived(session.needModel || session.silent || session.denied || session.finishing || !!summarizable || (session.showConsent && !done));
 
   /** 소리를 틀 수 있는 녹음 번호: 멈춘 뒤의 그 녹음. 녹음 중(여는 중·멈추는 중 포함)에는 없다. */
   const playId = $derived(player && done && !recording ? (session.info?.recId ?? null) : null);
@@ -78,7 +110,18 @@
     await tick();
     const a = document.activeElement;
     if (a && a !== document.body && !box?.contains(a)) return;
-    box?.querySelector<HTMLButtonElement>('button.summarize')?.focus();
+    (box?.querySelector<HTMLButtonElement>('button.summarize') ?? box?.querySelector<HTMLButtonElement>('.btns button'))?.focus();
+  }
+
+  let inserting = $state(false);
+  async function insert() {
+    if (inserting) return;
+    inserting = true;
+    try {
+      await oninsert?.(session.transcript);
+    } finally {
+      inserting = false;
+    }
   }
 
   /** 잠깐 밝힌 줄(요약 카드의 근거 시각을 눌렀을 때). */
@@ -102,11 +145,38 @@
     stick = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 24;
   }
 
-  let seen = 0;
+  /** 줄이 바뀌기 전에 보던 줄의 시각과 보이는 자리. 맨 아래를 보고 있었으면 null. */
+  function keptLine(): { ms: number; top: number } | null {
+    if (stick || !scroller) return null;
+    const view = scroller.getBoundingClientRect();
+    const all = [...scroller.querySelectorAll<HTMLElement>('.line')];
+    const on = all.find((el) => el.getAttribute('aria-current') === 'true');
+    const seen = (el: HTMLElement) => el.getBoundingClientRect().bottom > view.top && el.getBoundingClientRect().top < view.bottom;
+    const el = on && seen(on) ? on : all.find(seen);
+    return el ? { ms: Number(el.dataset.ms), top: el.getBoundingClientRect().top } : null;
+  }
+
+  // 줄 목록이 통째로 바뀌면(`rev`) 그리기 전에 보던 줄을 적어 두고, 그린 뒤 그 시각의 줄을 같은 자리에 둔다.
+  let revSeen = untrack(() => session.rev);
+  $effect.pre(() => {
+    const rev = session.rev;
+    if (rev === revSeen) return;
+    revSeen = rev;
+    const kept = untrack(keptLine);
+    lit = null;
+    if (!kept) return;
+    void tick().then(() => {
+      const all = scroller?.querySelectorAll<HTMLElement>('.line');
+      const el = all?.[Math.max(0, session.lines.findLastIndex((l) => l.startMs <= kept.ms))];
+      if (scroller && el) scroller.scrollTop += el.getBoundingClientRect().top - kept.top;
+    });
+  });
+
+  let seen = '';
   $effect(() => {
-    const n = session.lines.length;
-    if (n === seen) return;
-    seen = n;
+    const now = `${session.rev} ${session.lines.length} ${session.tail?.text ?? ''}`;
+    if (now === seen) return;
+    seen = now;
     if (!stick) return;
     void tick().then(() => {
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
@@ -132,7 +202,7 @@
 
 <!-- 패널 안 단추가 키보드 길이다. 바깥 상자는 Esc만 받는다. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="rec glass card" class:compact bind:this={box} {onkeydown} aria-label={REC_TEXT.panelLabel} data-testid="rec-panel" data-state={session.state}>
+<section class="rec glass card" class:compact class:tall bind:this={box} {onkeydown} aria-label={REC_TEXT.panelLabel} data-testid="rec-panel" data-state={session.state}>
   <header>
     {#if recording}
       <span class="dot" aria-hidden="true"></span>
@@ -142,49 +212,71 @@
     {:else}
       <span class="state">{REC_TEXT.panelLabel}</span>
     {/if}
-    <span class="clock" data-testid="rec-clock">{clock}</span>
+    {#if session.state !== 'idle'}<span class="clock" data-testid="rec-clock">{clock}</span>{/if}
     {#if session.state === 'recording'}
       <button class="stop" onclick={() => void stop()}>{REC_TEXT.stop}</button>
     {/if}
   </header>
 
+  {#if session.denied}
+    <div class="mic" role="alert" data-testid="rec-denied">
+      <p>{REC_TEXT.denied}</p>
+      {#if onmicsettings}<button class="open" onclick={onmicsettings}>{REC_TEXT.openMicSettings}</button>{/if}
+    </div>
+  {/if}
+  {#if session.silent}<p class="mic" role="alert" data-testid="rec-silent">{REC_TEXT.silent}</p>{/if}
   {#if session.state === 'stopping'}<p class="note">{REC_TEXT.stopping}</p>{/if}
   <!-- 멈춘 뒤 자리가 모자라면(줄어든 모양, 또는 같은 말이 든 요약 안내가 뜰 때) 접는다. -->
   {#if session.showConsent && !(done && (compact || (summarizable && summaryNotice)))}<p class="consent" data-testid="rec-consent">{REC_TEXT.consent}</p>{/if}
+  {#if session.needModel}<ModelCard {session} />{/if}
+  {#if stageText}
+    <div class="stage" data-stage={session.stage}>
+      <p role="status" data-testid={session.finishing ? 'rec-finishing' : 'rec-stage'}>{stageText}</p>
+      {#if heard !== null}<Progress value={heard} label={REC_TEXT.progress} />{/if}
+    </div>
+  {/if}
 
-  <div class="lines" bind:this={scroller} {onscroll} role="log" aria-live="polite" aria-label={REC_TEXT.linesLabel} tabindex="-1">
-    {#each session.lines as l, i (i)}
-      {#if player}
-        <button
-          class="line"
-          class:lit={lit === i}
-          class:now={nowLine === i}
-          aria-current={nowLine === i ? 'true' : undefined}
-          disabled={recBusy || playId === null}
-          title={recBusy ? REC_TEXT.playBlocked : REC_TEXT.playHint}
-          onclick={() => press(i)}
-        ><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></button>
-      {:else}
-        <p class="line" class:lit={lit === i}><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></p>
-      {/if}
-    {/each}
-    {#if noLines}
-      <p class="empty" data-testid="rec-nolines">{REC_TEXT.noLines} <code>{REC_TEXT.noLinesCommand}</code></p>
+  <div class="lines" bind:this={scroller} {onscroll} tabindex="-1">
+    <!-- 화면 읽기에는 확정된 줄만 읽어 준다. 통째로 바로잡은 글은 다시 읽지 않는다. -->
+    <div class="log" role="log" aria-live={session.stage === 'refine' || session.stage === 'done' ? 'off' : 'polite'} aria-label={REC_TEXT.linesLabel}>
+      {#each session.lines as l, i (i)}
+        {#if player}
+          <button
+            class="line"
+            class:lit={lit === i}
+            class:now={nowLine === i}
+            data-ms={l.startMs}
+            aria-current={nowLine === i ? 'true' : undefined}
+            disabled={recBusy || playId === null}
+            title={recBusy ? REC_TEXT.playBlocked : REC_TEXT.playHint}
+            onclick={() => press(i)}
+          ><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></button>
+        {:else}
+          <p class="line" class:lit={lit === i} data-ms={l.startMs}><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></p>
+        {/if}
+      {/each}
+    </div>
+    {#if session.tail}
+      <p class="line tail" aria-hidden="true" data-testid="rec-tail"><span class="t">{fmtClock(session.tail.startMs)}</span><span class="x">{session.tail.text}</span></p>
     {/if}
+    {#if noLines}<p class="empty" data-testid="rec-nolines">{noLines}</p>{/if}
   </div>
 
   {#if done && !compact}
     <p class="saved" data-testid="rec-saved">{REC_TEXT.saved(clock)}</p>
   {/if}
-  {#if session.finishing}<p class="note" role="status" data-testid="rec-finishing">{REC_TEXT.finishing}</p>{/if}
   {#if done || session.state === 'idle'}
     {#if summarizable && summaryNotice}<p class="note" data-testid="summary-notice">{SUMMARY_TEXT.notice}</p>{/if}
     <div class="btns">
       {#if summarizable}
         <button class="summarize" onclick={() => onsummarize?.(summarizable)}>{SUMMARY_TEXT.summarize}</button>
       {/if}
+      {#if session.canTranscribe}
+        <button class="again" class:main={session.lines.length === 0} onclick={() => void session.transcribe()}>{session.stage === 'failed' ? REC_TEXT.transcribeAgain : REC_TEXT.transcribe}</button>
+      {/if}
       {#if session.lines.length > 0}
-        <button class="copy" class:main={!summarizable && !compact} onclick={() => void session.copy()}>{REC_TEXT.copy}</button>
+        {#if oninsert}<button class="insert" class:main={!summarizable && !compact} aria-busy={inserting} onclick={() => void insert()}>{REC_TEXT.insert}</button>{/if}
+        <button class="copy" class:main={!oninsert && !summarizable && !compact} onclick={() => void session.copy()}>{REC_TEXT.copy}</button>
       {/if}
       <button class="close" onclick={close}><span>{REC_TEXT.close}</span><span class="keycap">{REC_TEXT.closeKey}</span></button>
     </div>
@@ -200,13 +292,17 @@
     width: 264px;
     padding: 16px 16px 14px;
     border-radius: 22px;
+    --warn: #ffb02e;
     background: var(--glass-card);
     z-index: 3;
     display: flex;
     flex-direction: column;
     gap: 10px;
     min-height: 0;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
   }
+  :global([data-theme='holo']) .rec { --warn: #c2410c; }
   header { display: flex; align-items: center; gap: 8px; }
   .state { font-size: 13px; font-weight: 700; color: var(--sub); }
   .clock { margin-left: auto; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.2px; }
@@ -215,23 +311,30 @@
   @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
   :global([data-effects='plain']) .dot { animation: none; }
   .consent, .note { margin: 0; font-size: 12.5px; line-height: 1.45; padding: 8px 10px; border-radius: 12px; background: var(--inset); }
-  .lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding: 4px 5px 4px 4px; }
+  .mic { margin: 0; flex: none; font-size: 13px; line-height: 1.5; padding: 10px 12px; border-radius: 14px; background: var(--inset); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 60%, transparent); }
+  .mic p { margin: 0; }
+  .mic .open { all: unset; box-sizing: border-box; margin-top: 9px; width: 100%; height: 34px; border-radius: 13px; display: grid; place-items: center; font-size: 14px; font-weight: 700; cursor: pointer; background: var(--grad); color: var(--on-grad); }
+  .stage { flex: none; display: flex; flex-direction: column; gap: 7px; }
+  .stage p { margin: 0; font-size: 12.5px; line-height: 1.45; font-weight: 700; color: var(--accent); }
+  .stage[data-stage='failed'] p { color: var(--warn); }
+  .lines { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 5px 4px 4px; }
+  .log { display: flex; flex-direction: column; gap: 7px; }
+  /* 아직 바뀔 수 있는 글: 맨 아래에 옅게. 확정되면 위의 진한 줄이 된다. */
+  .line.tail { padding: 9px 4px 2px; color: var(--sub); opacity: 0.8; }
   .line { margin: 0; display: flex; gap: 9px; font-size: 14px; line-height: 1.45; align-items: baseline; border-radius: 7px; transition: background-color 0.3s, box-shadow 0.3s; }
   /* 줄이 단추일 때(H1): 글 모양은 그대로 두고 안쪽 여백만 조금 준다(밝힌 테두리가 잘리지 않게 목록 여백도 맞췄다). */
   button.line {
     all: unset; box-sizing: border-box; width: 100%; margin: 0; padding: 2px 4px; cursor: pointer;
     display: flex; gap: 9px; font-size: 14px; line-height: 1.45; align-items: baseline; border-radius: 7px; transition: background-color 0.3s, box-shadow 0.3s;
   }
-  button.line:disabled { cursor: default; opacity: 0.7; }
-  button.line:disabled.now { opacity: 1; }
+  button.line:disabled { cursor: default; }
   .line.now, .line.lit { background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent); }
   @media (prefers-reduced-motion: reduce) { .line { transition: none; } }
   .t { flex: none; font-size: 11.5px; color: var(--sub); font-variant-numeric: tabular-nums; }
-  .x { overflow-wrap: anywhere; }
+  .x { min-width: 0; }
   .empty { margin: 0; font-size: 13px; line-height: 1.5; color: var(--sub); }
-  .empty code { font-family: inherit; font-weight: 700; color: var(--accent); }
   .saved { margin: 0; font-size: 13.5px; font-weight: 700; }
-  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btns { display: flex; gap: 7px; flex-wrap: wrap; }
   header button, .btns button {
     all: unset;
     box-sizing: border-box;
@@ -244,14 +347,19 @@
     background: var(--inset);
     box-shadow: inset 0 0 0 1px var(--keycap);
   }
+  .btns button { flex: 1; padding: 0 7px; font-size: 13.5px; }
+  .btns .close { gap: 5px; }
+  .btns .close .keycap { padding: 1px 5px; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.line:focus-visible { outline-offset: -2px; }
   .stop { margin-left: 6px; height: 32px; background: var(--grad); color: var(--on-grad); box-shadow: none; }
-  .summarize { flex: 1 0 100%; }
-  .summarize, .copy.main { background: var(--grad); color: var(--on-grad); box-shadow: none; }
+  .btns .summarize, .btns .again { flex: 1 0 100%; }
+  .btns .summarize, .btns .main { background: var(--grad); color: var(--on-grad); box-shadow: none; }
   .rec.compact { top: auto; height: 236px; }
   @media (max-width: 1239px) {
     .rec { top: auto; bottom: 110px; height: 300px; width: 240px; }
+    .rec.tall:not(.compact) { height: auto; min-height: 300px; max-height: min(440px, calc(100vh - 194px)); }
+    .btns .close .keycap { display: none; }
     .rec.compact { height: 170px; }
   }
 </style>

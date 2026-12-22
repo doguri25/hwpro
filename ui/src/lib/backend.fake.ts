@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStatus, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { encodeWav } from './rec/wavPcm';
 import {
@@ -3348,6 +3348,9 @@ export class FakeBackend implements AppBackend {
   /** 시험 손잡이. `available`이 참이면 `modelDownload`가 곧바로 받은 것으로 친다. */
   voiceModel: ModelStatus = { present: false, bytes: 574_041_195, received: 0, downloading: false, available: true, error: null };
 
+  /** 시험 손잡이: 참이면 받기가 곧바로 끝나지 않고 받는 중이 된다(시험이 `voiceModel`을 바꿔 나아가게 한다). */
+  modelSlow = false;
+
   async modelStatus(): Promise<ModelStatus> {
     this.record('model_status', null);
     return { ...this.voiceModel };
@@ -3358,7 +3361,9 @@ export class FakeBackend implements AppBackend {
     if (!this.voiceModel.available) {
       throw new BackendError({ code: 'MODEL_UNAVAILABLE', message: '음성 모델 받기는 아직 준비 중입니다.' });
     }
-    if (!this.voiceModel.present && !this.voiceModel.downloading) this.voiceModel = { ...this.voiceModel, present: true, error: null };
+    if (!this.voiceModel.present && !this.voiceModel.downloading) {
+      this.voiceModel = { ...this.voiceModel, present: !this.modelSlow, downloading: this.modelSlow, received: 0, error: null };
+    }
     return { ...this.voiceModel };
   }
 
@@ -3382,14 +3387,61 @@ export class FakeBackend implements AppBackend {
   recLate = false;
   /** 멈췄지만 전사가 아직 도는 녹음. */
   private recFinishing: string | null = null;
+  /** 멈춘 뒤 `rec_status`가 상태를 주는 녹음(방금 녹음, 또는 `rec_transcribe`로 다시 듣는 것). */
+  private recShown: string | null = null;
+  /** 시험 손잡이: 줄 목록이 통째로 바뀐 횟수. */
+  recRev = 0;
+  /** 시험 손잡이: 아직 확정되지 않은 글, 소리가 안 들어옴, 글로 바꾼 소리의 끝. */
+  recTail: RecTail | null = null;
+  recSilent = false;
+  recHeardMs = 0;
+  /** 시험 손잡이: 전사 단계를 못박는다. null이면 녹음과 모델의 상태로 정한다. */
+  recStage: RecStage | null = null;
+  /** 시험 손잡이: 참이면 둘째 판의 칸을 주지 않는다(옛 핵심부). */
+  recOld = false;
 
-  /** 시험 손잡이: 늦은 전사가 끝났다(그때까지 민 줄이 받아 적은 글이 된다). */
-  finishRecTranscript(): void {
+  private stageNow(): RecStage {
+    if (this.recStage) return this.recStage;
+    const none = this.voiceModel.downloading ? 'waiting' : 'off';
+    if (this.recNow) return this.voiceModel.present || this.recLinesList.length > 0 ? 'live' : none;
+    if (this.recFinishing !== null) return this.recRefining ? 'refine' : 'catchup';
+    return this.voiceModel.present || this.recLinesList.length > 0 ? 'done' : none;
+  }
+  private recRefining = false;
+
+  /** 시험 손잡이: 늦은 전사가 끝났다(그때까지 민 줄이 받아 적은 글이 된다). `lines`를 주면 줄을 통째로 바꿔 놓고 끝낸다(정밀 전사). */
+  finishRecTranscript(lines?: RecLine[]): void {
     const id = this.recFinishing;
     if (id === null) return;
+    if (lines) this.replaceRecLines(lines);
     this.recFinishing = null;
+    this.recRefining = false;
     this.recTexts.set(id, this.recLinesList.map((l) => ({ ...l })));
     this.recDone = this.recDone.map((r) => (r.recId === id ? { ...r, hasTranscript: this.recLinesList.length > 0 } : r));
+  }
+
+  /** 시험 손잡이: 줄 목록을 통째로 바꾼다. */
+  replaceRecLines(lines: RecLine[]): void {
+    this.recLinesList = lines.map((l) => ({ ...l }));
+    this.recRev++;
+  }
+
+  async micSettings(): Promise<void> {
+    this.record('mic_settings', null);
+  }
+
+  async recTranscribe(recId: string): Promise<RecInfo> {
+    this.record('rec_transcribe', { recId });
+    if (this.recNow || this.recFinishing !== null) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    if (!this.voiceModel.present) throw new BackendError({ code: 'MODEL_MISSING', message: '음성 모델이 없습니다.' });
+    const info = this.recDone.find((r) => r.recId === recId);
+    if (!info) throw fail('BAD_ARGS');
+    if (this.recShown !== recId) this.recLinesList = (this.recTexts.get(recId) ?? []).map((l) => ({ ...l }));
+    this.recShown = recId;
+    this.recFinishing = recId;
+    this.recRefining = true;
+    this.recHeardMs = 0;
+    return { ...info };
   }
 
   /** 시험 손잡이: 받아 적은 줄을 하나 더한다(전사기가 준 것처럼). */
@@ -3410,6 +3462,8 @@ export class FakeBackend implements AppBackend {
     const recId = `rec-${++this.recSeq}`;
     this.recNow = { recId, docId, startedAt: this.recClock() };
     this.recLinesList = [];
+    this.recTail = null;
+    this.recRefining = false;
     return { recId };
   }
 
@@ -3422,21 +3476,25 @@ export class FakeBackend implements AppBackend {
     if (this.recLate) this.recFinishing = r.recId;
     else this.recTexts.set(r.recId, this.recLinesList.map((l) => ({ ...l })));
     this.recDone.push(info);
+    this.recShown = r.recId;
+    this.recTail = null;
     return info;
   }
 
   async recStatus(since?: number): Promise<RecStatus> {
     this.record('rec_status', since === undefined ? {} : { since });
     // 멈춘 뒤에는 방금 녹음의 것을 다음 녹음이 시작될 때까지 준다(핵심부와 같다).
-    const last = this.recNow ? null : this.recDone.at(-1);
+    const last = this.recNow ? null : this.recDone.find((r) => r.recId === this.recShown);
     const recId = this.recNow?.recId ?? last?.recId ?? null;
-    return {
+    const now: RecStatus = {
       recording: this.recNow !== null,
       recId,
       ms: last?.ms ?? this.recMs(),
       transcribing: recId !== null && this.recFinishing === recId,
       lines: this.recLinesList.slice(since ?? 0).map((l) => ({ ...l })),
     };
+    if (this.recOld) return now;
+    return { ...now, rev: this.recRev, tail: this.recTail, silent: this.recNow !== null && this.recSilent, stage: this.stageNow(), transcribedMs: this.recHeardMs };
   }
 
   /** 시험 손잡이: 녹음 중의 목소리 크기. */
@@ -3462,7 +3520,8 @@ export class FakeBackend implements AppBackend {
     this.record('rec_audio', { recId, fromMs, ms });
     const reject = this.audioRejects.shift();
     if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
-    if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    // 바로잡는 중(refine)에는 소리가 다 쓰였으므로 들을 수 있다.
+    if (this.recNow?.recId === recId || (this.recFinishing === recId && !this.recRefining)) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
     const info = this.recDone.find((r) => r.recId === recId);
     if (!info) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.' });
     const totalMs = this.audioTotals.get(recId) ?? info.ms;

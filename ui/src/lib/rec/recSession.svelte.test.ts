@@ -205,7 +205,9 @@ describe('안내와 막대', () => {
     const comp = mount(RecordPanel, { target, props: { session: fresh.session } });
     cleanup.push(() => void unmount(comp));
     await settle();
-    expect(target.querySelector('[data-testid="rec-consent"]')?.textContent).toBe('녹음은 이 컴퓨터에만 저장됩니다. 소리는 밖으로 보내지 않습니다.');
+    expect(target.querySelector('[data-testid="rec-consent"]')?.textContent).toBe(
+      '녹음은 이 컴퓨터에만 저장됩니다. 소리는 밖으로 보내지 않습니다. 참석자에게 녹음 사실을 알리세요. 내가 참여하지 않은 다른 사람들의 대화를 몰래 녹음하면 처벌받을 수 있습니다.',
+    );
   });
 
   test('record_ring_shows_elapsed', async () => {
@@ -234,18 +236,20 @@ describe('RecordPanel', () => {
     return target;
   }
 
-  test('5초 뒤에도 글이 없으면 안내 한 줄', async () => {
+  test('모델이 없으면 첫 답을 받자마자 카드가 받기를 묻는다', async () => {
     const s = setup();
     await s.session.start(s.doc.docId);
     const t = mountPanel(s);
     await settle();
-    expect(t.querySelector('[data-testid="rec-nolines"]')).toBeNull();
+    expect(t.querySelector('[data-testid="rec-model"]')).toBeNull();
     s.tickMs(6000);
     await s.session.poll();
     await settle();
-    expect(t.querySelector('[data-testid="rec-nolines"]')?.textContent).toBe(
-      '받아 적은 글이 아직 없습니다. 음성 모델을 받으면 녹음하면서 글로 받아 적습니다. /음성모델',
+    expect(t.querySelector('[data-testid="rec-model"] p')?.textContent).toBe(
+      '말을 글로 받아 적으려면 음성 모델(약 550MB)을 한 번 받아야 합니다. 받는 동안에도 녹음됩니다.',
     );
+    expect(t.querySelector('[data-testid="rec-nolines"]'), '같은 말을 두 번 하지 않는다').toBeNull();
+    expect(s.backend.calls.some((c) => c.name === 'model_download'), '저절로 받지 않는다').toBe(false);
     expect(t.querySelector('[data-testid="rec-clock"]')?.textContent).toBe('00:06');
   });
 

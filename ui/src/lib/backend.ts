@@ -101,13 +101,17 @@ export interface AppBackend extends Backend {
   /** 받는 중이면 그만두고, 받아 둔 모델을 지운다(`model_delete`). */
   modelDelete(): Promise<ModelStatus>;
   // ---- 첫 바퀴 E3a 녹음 (경로는 오지 않는다. 소리는 화면으로 오지 않고 글만 온다) ----
-  /** 문서에 딸린 녹음을 시작한다(`rec_start`). 이미 녹음 중이면 `REC_BUSY`, 마이크가 없거나 권한이 없으면 `NO_MIC`. */
+  /** 문서에 딸린 녹음을 시작한다(`rec_start`). 이미 녹음 중이면 `REC_BUSY`, 마이크가 없으면 `NO_MIC`, 운영체제가 막았으면 `MIC_DENIED`. */
   recStart(docId: DocId): Promise<{ recId: string }>;
   /** 녹음을 멈춘다(`rec_stop`). 녹음 중이 아니면 `BAD_ARGS`. */
   recStop(): Promise<RecInfo>;
   /** 지금 녹음 상태와 `since`번째 줄부터의 받아 적은 줄(`rec_status`). */
   recStatus(since?: number): Promise<RecStatus>;
-  /** 최근 100ms의 목소리 크기(`rec_level`, 0~1). 녹음 중이 아니면 0. 빛 무대가 녹음 중에만 초당 10번 묻는다. */
+  /** 녹음을 처음부터 다시 듣고 글로 바꾼다(`rec_transcribe`). 바로 돌아오고 그 뒤 `rec_status`가 그 녹음의 상태를 준다. 바쁘면 `REC_BUSY`, 모델이 없으면 `MODEL_MISSING`. */
+  recTranscribe(recId: string): Promise<RecInfo>;
+  /** 운영체제의 마이크 권한 화면을 연다(앱 명령 `mic_settings`, 맥에서만 단추가 보인다). */
+  micSettings(): Promise<void>;
+  /** 최근 100ms의 목소리 크기(`rec_level`, 0~1). 녹음 중이 아니면 0. 빛 무대와 막대의 파형이 녹음 중에만 함께 초당 10번 묻는다(`rec/voice`). */
   recLevel(): Promise<{ level: number }>;
   /** 문서에 딸린 녹음 목록(`rec_list`). */
   recList(docId: DocId): Promise<RecInfo[]>;
@@ -183,6 +187,18 @@ export interface RecLine {
 }
 
 /**
+ * 전사가 어디까지 왔는가. off: 전사기 없음(모델이 없고 받는 중도 아님), waiting: 모델을 받는 중이라 기다림, live: 따라가며 받아 적음,
+ * catchup: 밀린 소리를 따라잡는 중, refine: 멈춘 뒤 처음부터 다시 듣고 바로잡는 중, done: 끝, failed: 전사기가 망가짐.
+ */
+export type RecStage = 'off' | 'waiting' | 'live' | 'catchup' | 'refine' | 'done' | 'failed';
+
+/** 아직 확정되지 않은 글(옅게 보인다). */
+export interface RecTail {
+  startMs: number;
+  text: string;
+}
+
+/**
  * `rec_status`의 답. `lines`는 전사가 없는 핵심부에서는 없을 수 있다(없으면 빈 목록으로 본다).
  * 멈춘 뒤에는 `recording: false`이고 나머지는 방금 녹음의 것이다(다음 녹음이 시작될 때까지).
  */
@@ -193,6 +209,15 @@ export interface RecStatus {
   /** 그 녹음의 전사가 아직 도는가. 멈춘 뒤에도 참이면 줄이 더 온다. 거짓이면 이 답의 `lines`가 마지막이다. */
   transcribing?: boolean;
   lines?: RecLine[];
+  // 녹음·전사 둘째 판의 칸. 옛 핵심부는 주지 않는다(없으면 `RecSession`이 옛 뜻으로 읽는다).
+  /** 줄 목록이 통째로 바뀐 횟수. 앞서 받은 값과 다르면 처음부터 다시 받는다. */
+  rev?: number;
+  tail?: RecTail | null;
+  /** 3초 넘게 들어온 소리가 모두 0이다: 마이크가 막혔거나 꺼졌다. */
+  silent?: boolean;
+  stage?: RecStage;
+  /** 글로 바꾼 소리의 끝(ms). 따라잡기·바로잡기의 진행(전체는 `ms`). */
+  transcribedMs?: number;
 }
 
 /** 첫 출시가 받는 키 제공자. */
@@ -419,6 +444,8 @@ export function createBackend(): AppBackend {
     recStart: (docId: DocId) => call<{ recId: string }>('rec_start', { docId }),
     recStop: () => call<RecInfo>('rec_stop', {}),
     recStatus: (since?: number) => call<RecStatus>('rec_status', since === undefined ? {} : { since }),
+    recTranscribe: (recId: string) => call<RecInfo>('rec_transcribe', { recId }),
+    micSettings: () => invokeTauri<void>('mic_settings'),
     recLevel: () => call<{ level: number }>('rec_level', {}),
     recList: (docId: DocId) => call<RecInfo[]>('rec_list', { docId }),
     recAudio: (recId: string, fromMs: number, ms: number) => call<RecAudio>('rec_audio', { recId, fromMs, ms }),

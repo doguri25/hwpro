@@ -362,6 +362,28 @@ describe('/녹음 (E3a)', () => {
     expect(said).toEqual(['먼저 문서를 여세요.']);
     expect(r.start).not.toHaveBeenCalled();
   });
+
+  test('문서가 없으면 새 문서를 만들고, 열린 그 문서로 바로 녹음한다', async () => {
+    const r = rec();
+    const { c, said } = ctx({ rec: r, newReadyDoc: async () => 'd9' });
+    expect(await runFeature({ kind: 'record', arg: '' }, c)).toBe(true);
+    expect(r.start).toHaveBeenCalledWith('d9');
+    expect(said).toEqual([]);
+    // 만들지 못했으면(또는 이미 만드는 중이면) 시작하지 않는다.
+    const no = rec();
+    expect(await runFeature({ kind: 'record', arg: '' }, ctx({ rec: no, newReadyDoc: async () => null }).c)).toBe(false);
+    expect(no.start).not.toHaveBeenCalled();
+  });
+
+  test('여는 중인 탭이면 새 문서를 만들지 않고 기다리라고 한다', async () => {
+    const r = rec();
+    const newReadyDoc = vi.fn(async () => 'd9');
+    const { c, said } = ctx({ tab: { docId: 'd1', name: '가.hwp', status: { state: 'opening', elapsedMs: 0, stage: 'reading' } } as unknown as FeatureCtx['tab'], rec: r, newReadyDoc });
+    expect(await runFeature({ kind: 'record', arg: '' }, c)).toBe(false);
+    expect(said).toEqual(['문서가 열린 뒤에 다시 눌러 주세요.']);
+    expect(newReadyDoc).not.toHaveBeenCalled();
+    expect(r.start).not.toHaveBeenCalled();
+  });
 });
 
 describe('/요약 (E3)', () => {

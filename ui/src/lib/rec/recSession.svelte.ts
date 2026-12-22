@@ -1,15 +1,28 @@
-// 녹음 세션(첫 바퀴 E3a): 시작·멈춤과, 녹음 중 1초마다 `rec_status`로 지난 시간과 새 줄을 받아 쌓는다.
-// 멈춘 뒤에도 핵심부가 아직 받아 적고 있으면(`transcribing`) 끝날 때까지 이어 물어 늦은 줄을 받는다.
+// 녹음 세션(첫 바퀴 E3a, 둘째 판): 시작·멈춤과, 녹음 중 1초마다 `rec_status`로 지난 시간과 새 줄을 받아 쌓는다.
+// 멈춘 뒤에도 핵심부가 아직 받아 적거나 바로잡고 있으면(`transcribing`) 끝날 때까지 이어 물어 늦은 줄을 받는다.
+// 줄 목록이 통째로 바뀌면(`rev`) 처음부터 다시 받아 한 번에 바꾼다(그 사이 옛 줄을 비우지 않아 화면이 깜박이지 않는다).
+// 음성 모델이 없으면 패널의 카드가 묻고 받는다. 녹음 중에 받으면 핵심부가 처음부터 따라잡고, 멈춘 뒤에 받으면 여기서 `rec_transcribe`를 부른다.
 // 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 패널에만 보이고, 사용자가 "요약하기"(E3)를 눌렀을 때만
 // 핵심부가 가려서 AI로 보낸다.
-import { BackendError, type RecInfo, type RecLine, type RecStatus } from '../backend';
+import { BackendError, type RecInfo, type RecLine, type RecStage, type RecStatus, type RecTail } from '../backend';
 import type { DocId } from '../protocol';
+import { MODEL_TEXT } from '../settings/modelText';
+import { ModelState, type ModelBackend } from '../settings/modelState.svelte';
 import { REC_TEXT, fmtClock, recStartErrorText } from './recText';
 
-export interface RecBackend {
+export interface RecBackend extends ModelBackend {
   recStart(docId: DocId): Promise<{ recId: string }>;
   recStop(): Promise<RecInfo>;
   recStatus(since?: number): Promise<RecStatus>;
+  recTranscribe(recId: string): Promise<RecInfo>;
+}
+
+/** 답의 단계. 옛 핵심부는 주지 않으므로 전사가 도는지와 줄 수로 어림한다. */
+function stageOf(r: RecStatus, lines: number): RecStage {
+  if (r.stage) return r.stage;
+  if (r.transcribing) return r.recording ? 'live' : 'catchup';
+  if (lines === 0) return 'off';
+  return r.recording ? 'live' : 'done';
 }
 
 export type RecState = 'idle' | 'starting' | 'recording' | 'stopping' | 'done';
@@ -20,7 +33,8 @@ export interface ConsentStore {
   markSeen(): void;
 }
 
-const CONSENT_KEY = 'bitgeul.rec.consent';
+// 안내의 말이 바뀌면(참석자에게 알리기를 더했다) 이름도 바꿔, 옛 안내를 본 사람에게도 한 번 보인다.
+const CONSENT_KEY = 'bitgeul.rec.consent.2';
 
 export function localConsentStore(key = CONSENT_KEY): ConsentStore {
   return {
@@ -47,6 +61,8 @@ export interface RecOptions {
   consent?: ConsentStore;
   /** 클립보드에 쓰기. 기본은 `navigator.clipboard`. */
   writeClipboard?: (text: string) => Promise<void>;
+  /** 음성 모델 상태. 앱은 설정 구역과 함께 쓰는 하나를 넘긴다. */
+  model?: ModelState;
 }
 
 export class RecSession {
@@ -60,7 +76,27 @@ export class RecSession {
   info = $state.raw<RecInfo | null>(null);
   /** 멈췄지만 받아 적기가 아직 끝나지 않았다: 늦은 줄이 더 온다. 요약은 끝난 뒤에 한다. */
   finishing = $state(false);
+  /** 아직 확정되지 않은 글. */
+  tail = $state.raw<RecTail | null>(null);
+  /** 마이크에서 소리가 들어오지 않는다. */
+  silent = $state(false);
+  /** 전사가 어디까지 왔는가. 첫 답을 받기 전에는 null. */
+  stage = $state<RecStage | null>(null);
+  /** 글로 바꾼 소리의 끝(ms). 핵심부가 알려 주지 않으면 null. */
+  heardMs = $state<number | null>(null);
+  /** 줄 목록이 통째로 바뀐 횟수(핵심부가 센 것). */
+  rev = $state(0);
+  /** 이 녹음의 전사가 처음에는 모델이 없어 쉬었다(나중에 처음부터 따라잡는다). */
+  late = $state(false);
+  /** 운영체제가 마이크를 막아 시작하지 못했다. */
+  denied = $state(false);
+  /** 모델 받기를 시작하지 못했다는 한 줄. */
+  modelNote = $state('');
+  readonly model: ModelState;
+  private readonly ownModel: boolean;
 
+  /** 패널을 닫은 뒤 모델이 놓이면 글로 바꿀 녹음. */
+  private owed: string | null = null;
   /** 시작·닫기·내리기마다 는다. 그 전에 보낸 물음의 답은 버린다. */
   private turn = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -77,11 +113,27 @@ export class RecSession {
     this.pollMs = opts.pollMs ?? 1000;
     this.consent = opts.consent ?? localConsentStore();
     this.writeClipboard = opts.writeClipboard ?? ((t) => navigator.clipboard.writeText(t));
+    this.ownModel = !opts.model;
+    this.model = opts.model ?? new ModelState(backend);
+    this.model.onready = () => void this.modelReady();
   }
 
   /** 패널이 떠 있어야 하는가. */
   get open(): boolean {
-    return this.state !== 'idle';
+    return this.state !== 'idle' || this.denied;
+  }
+
+  /** 받아 적을 음성 모델이 없어(받는 중 포함) 이 녹음이 글이 되지 못하고 있다: 패널이 카드로 묻는다. */
+  get needModel(): boolean {
+    const m = this.model.status;
+    if (!m?.available || m.present || (this.stage !== 'off' && this.stage !== 'waiting')) return false;
+    return this.recording || (this.state === 'done' && this.lines.length === 0);
+  }
+
+  /** 멈춘 녹음을 글로 바꿀 수 있다(아직 글이 없거나 실패했고, 모델이 있다). */
+  get canTranscribe(): boolean {
+    if (this.state !== 'done' || this.finishing || !this.model.status?.present) return false;
+    return this.stage === 'failed' || (this.stage === 'off' && this.lines.length === 0);
   }
 
   /** 녹음 중(막대 표시용). 멈추는 중도 소리를 받고 있으므로 포함한다. */
@@ -97,24 +149,53 @@ export class RecSession {
   /** 녹음을 시작한다. 시작했으면 true. 오류는 사용자 말 한 줄로 알리고 false. */
   async start(docId: DocId): Promise<boolean> {
     if (this.state === 'starting' || this.state === 'recording' || this.state === 'stopping') return false;
+    const before = { state: this.state, finishing: this.finishing };
     this.stopAsking();
+    this.denied = false;
     this.state = 'starting';
     try {
       await this.backend.recStart(docId);
     } catch (e) {
-      this.state = 'idle';
-      this.say(recStartErrorText(e instanceof BackendError ? e.code : undefined), 6000);
+      // 시작하지 못했으면 보이던 녹음을 그대로 둔다(바로잡는 중이면 이어 묻는다).
+      this.state = before.state;
+      this.finishing = before.finishing;
+      if (this.finishing) this.keepAsking();
+      const code = e instanceof BackendError ? e.code : undefined;
+      // 권한은 한 줄 알림이 아니라 패널에 남겨 둔다(맥은 설정을 여는 단추와 함께).
+      if ((code as string) === 'MIC_DENIED') this.denied = true;
+      else {
+        // 녹음 중이 아닌데 바쁘면 앞 녹음을 받아 적는 중이다(패널을 닫았어도 이어진다).
+        const st = code === 'REC_BUSY' ? await this.backend.recStatus().catch(() => null) : null;
+        this.say(st && !st.recording && st.transcribing ? REC_TEXT.startBusy : recStartErrorText(code), 6000);
+      }
       return false;
     }
+    this.clear();
     this.docId = docId;
-    this.ms = 0;
-    this.lines = [];
-    this.info = null;
     this.showConsent = !this.consent.seen();
     if (this.showConsent) this.consent.markSeen();
     this.state = 'recording';
     this.keepAsking();
+    void this.model.refresh();
     return true;
+  }
+
+  /** 앞 녹음의 것을 비운다. */
+  private clear(): void {
+    this.state = 'idle';
+    this.showConsent = false;
+    this.lines = [];
+    this.info = null;
+    this.docId = null;
+    this.ms = 0;
+    this.tail = null;
+    this.silent = false;
+    this.stage = null;
+    this.heardMs = null;
+    this.rev = 0;
+    this.late = false;
+    this.denied = false;
+    this.modelNote = '';
   }
 
   /** 한 번 묻는다(녹음 중이거나, 멈춘 뒤 받아 적기를 마무리하는 중일 때). 앞의 물음이 끝나기 전에는 겹쳐 부르지 않는다. */
@@ -131,14 +212,31 @@ export class RecSession {
     }
   }
 
-  /** 새 줄을 받아 쌓는다. 묻는 사이 닫거나 새로 시작했으면 버리고 null. */
+  /** 새 줄을 받아 쌓는다(목록이 통째로 바뀌었으면 처음부터 다시 받아 바꾼다). 묻는 사이 닫거나 새로 시작했으면 버리고 null. */
   private async pull(): Promise<RecStatus | null> {
     const turn = this.turn;
-    const r = await this.backend.recStatus(this.lines.length);
+    let r = await this.backend.recStatus(this.lines.length);
     if (turn !== this.turn) return null;
+    const changed = this.lines.length > 0 && (r.rev ?? 0) !== this.rev;
+    if (changed) {
+      r = await this.backend.recStatus(0);
+      if (turn !== this.turn) return null;
+    }
+    const got = r.lines ?? [];
+    if (changed) this.lines = got;
+    else if (got.length > 0) this.lines = [...this.lines, ...got];
+    this.rev = r.rev ?? 0;
     this.ms = this.info?.ms ?? r.ms; // 멈춘 뒤에는 저장된 길이 그대로
-    const more = r.lines ?? [];
-    if (more.length > 0) this.lines = [...this.lines, ...more];
+    this.tail = r.tail?.text ? r.tail : null;
+    this.silent = r.recording && !!r.silent;
+    this.heardMs = r.transcribedMs ?? null;
+    this.stage = stageOf(r, this.lines.length);
+    if (this.stage === 'live') this.late = false;
+    else if (this.stage === 'off' || this.stage === 'waiting') {
+      this.late = true;
+      // 받는 중인데 아직 모른다(설정에서 받기 시작했거나 앱을 다시 켰다): 물어 두면 `ModelState`가 이어 본다.
+      if (this.stage === 'waiting' && !this.model.status?.downloading) void this.model.refresh();
+    }
     return r;
   }
 
@@ -146,7 +244,52 @@ export class RecSession {
   private finished(): void {
     this.clearTimer();
     this.finishing = false;
+    this.tail = null;
     if (this.info && this.lines.length > 0) this.info = { ...this.info, hasTranscript: true };
+  }
+
+  /** 카드의 "받기". */
+  async getModel(): Promise<void> {
+    this.modelNote = '';
+    if (!(await this.model.download())) this.modelNote = MODEL_TEXT.failed;
+  }
+
+  /** 없던 모델이 놓였다. 녹음 중이면 핵심부가 스스로 따라잡는다. 멈춘 녹음(패널을 닫았어도)은 글로 바꾸게 한다. */
+  private async modelReady(): Promise<void> {
+    const owed = this.owed;
+    this.owed = null;
+    if (this.state === 'done') {
+      if (this.lines.length === 0) await this.transcribe();
+    } else if (this.state === 'idle' && owed !== null) {
+      // 닫은 뒤라 보일 곳이 없다. 못 했으면 나중에 다시 할 수 있다.
+      await this.backend.recTranscribe(owed).catch(() => {});
+    }
+  }
+
+  /** 멈춘 녹음을 처음부터 다시 듣고 글로 바꾸게 하고, 끝날 때까지 묻는다. 시작했으면 true. */
+  async transcribe(): Promise<boolean> {
+    const info = this.info;
+    if (this.state !== 'done' || !info || (this.finishing && this.stage !== 'waiting')) return false;
+    const turn = this.turn;
+    try {
+      await this.backend.recTranscribe(info.recId);
+    } catch (e) {
+      const code = e instanceof BackendError ? e.code : undefined;
+      // 바쁘다는 것이 이 녹음 때문이면(핵심부가 먼저 시작했다) 그것을 이어 본다.
+      const now = code === 'REC_BUSY' ? await this.backend.recStatus(0).catch(() => null) : null;
+      if (turn !== this.turn) return false;
+      if (!(now?.transcribing && now.recId === info.recId)) {
+        if (code === 'MODEL_MISSING') void this.model.refresh();
+        this.say(code === 'REC_BUSY' ? REC_TEXT.transcribeBusy : REC_TEXT.transcribeFailed, 5000);
+        return false;
+      }
+    }
+    if (turn !== this.turn) return false;
+    this.stage = 'refine';
+    this.heardMs = 0;
+    this.finishing = true;
+    this.keepAsking();
+    return true;
   }
 
   /** 녹음을 멈춘다. */
@@ -169,6 +312,8 @@ export class RecSession {
       return false;
     }
     this.ms = this.info.ms;
+    this.tail = null;
+    this.silent = false;
     // 멈추는 사이 전사기가 낸 줄을 받는다. 아직 받아 적는 중이면(핵심부는 20초까지만 기다린다) 끝날 때까지 이어 묻는다.
     try {
       const r = await this.pull();
@@ -190,12 +335,8 @@ export class RecSession {
       return false;
     }
     this.stopAsking();
-    this.state = 'idle';
-    this.showConsent = false;
-    this.lines = [];
-    this.info = null;
-    this.docId = null;
-    this.ms = 0;
+    if (this.info && this.needModel && this.model.status?.downloading) this.owed = this.info.recId;
+    this.clear();
     return true;
   }
 
@@ -219,6 +360,7 @@ export class RecSession {
   }
 
   private keepAsking(): void {
+    this.clearTimer();
     this.timer = setInterval(() => void this.poll(), this.pollMs);
   }
 
@@ -237,5 +379,7 @@ export class RecSession {
   /** 앱을 내릴 때. */
   dispose(): void {
     this.stopAsking();
+    this.model.onready = null;
+    if (this.ownModel) this.model.dispose();
   }
 }

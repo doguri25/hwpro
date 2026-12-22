@@ -10,6 +10,10 @@ export const MODEL_TEXT = {
   download: '받기',
   delete: '지우기',
   stop: '그만두기',
+  again: '다시 받기',
+  /** 진행 막대의 이름. */
+  progress: '음성 모델을 받은 만큼',
+  downloading: '음성 모델을 받는 중',
   statusFailed: '음성 모델 상태를 확인하지 못했습니다.',
   deleteFailed: '음성 모델을 지우지 못했습니다.',
   didDelete: '음성 모델을 지웠습니다.',
@@ -29,6 +33,22 @@ export function approxSize(bytes: number): string {
   return mib >= 100 ? `약 ${Math.round(mib / 50) * 50}MB` : formatBytes(bytes);
 }
 
+/** 녹음 패널의 카드: 받기 전 한 줄. 녹음 중이면 받는 동안에도 녹음됨을, 멈춘 뒤면 받은 뒤 그 녹음이 글이 됨을 알린다. */
+export function neededLine(bytes: number, recording: boolean): string {
+  const size = bytes > 0 ? `(${approxSize(bytes)})` : '';
+  return `말을 글로 받아 적으려면 음성 모델${size}을 한 번 받아야 합니다. ${afterLine(recording)}`;
+}
+
+/** 카드가 받는 중에 함께 적는 말. */
+export function afterLine(recording: boolean): string {
+  return recording ? '받는 동안에도 녹음됩니다.' : '다 받으면 이 녹음을 글로 받아 적습니다.';
+}
+
+/** 받은 만큼(0~100). */
+export function downloadPercent(received: number, bytes: number): number {
+  return bytes > 0 ? Math.min(100, Math.floor((received / bytes) * 100)) : 0;
+}
+
 /** 없음 줄(받을 크기). */
 export function absentLine(bytes: number): string {
   return bytes > 0 ? `없음 · 받을 크기 ${approxSize(bytes)}` : '없음';
@@ -36,8 +56,7 @@ export function absentLine(bytes: number): string {
 
 /** 받는 중 줄. */
 export function downloadingLine(received: number, bytes: number): string {
-  const pct = bytes > 0 ? Math.min(100, Math.floor((received / bytes) * 100)) : 0;
-  return `받는 중 ${pct}%`;
+  return `받는 중 ${downloadPercent(received, bytes)}%`;
 }
 
 /** 마지막 받기 실패를 한 줄로. */
