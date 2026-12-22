@@ -26,6 +26,12 @@ cpal = "0.18"
 [target.'cfg(target_os = "linux")'.dependencies]
 # 한글 조합 미리보기를 켜는 데만 쓴다(src/ime.rs). Cargo.lock에 이미 있는 판.
 webkit2gtk = { version = "=3.1.0", features = ["v2_38"] }
+# 오른쪽 단추 메뉴의 클립보드(src/clipboard.rs). Cargo.lock에 이미 있는 판.
+gtk = "0.19"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [dev-dependencies]
 bitgeul-core = { path = "../crates/bitgeul-core", features = ["testkit"] }

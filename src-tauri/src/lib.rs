@@ -1,4 +1,5 @@
 mod audio;
+mod clipboard;
 mod exit;
 mod ime;
 mod open;
@@ -95,7 +96,9 @@ pub fn run() {
             pictures::pictures_from_drop,
             exit::exit_confirmed,
             exit::exit_settled,
-            exit::restart_app
+            exit::restart_app,
+            clipboard::clip_read,
+            clipboard::clip_write
         ])
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));

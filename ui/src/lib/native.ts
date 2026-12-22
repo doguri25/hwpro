@@ -138,3 +138,18 @@ export async function restartApp(): Promise<void> {
   if (!isTauri()) return;
   await invoke('restart_app');
 }
+
+/**
+ * 운영체제 클립보드의 글을 읽는다(없으면 null). 웹뷰는 메뉴에서 `navigator.clipboard.readText()`를 막거나 따로 물으므로
+ * 앱에서는 Rust(`src-tauri/src/clipboard.rs`)가 읽는다. 붙여넣기를 고른 그 순간에만 부른다.
+ */
+export async function clipRead(): Promise<string | null> {
+  if (!isTauri()) return navigator.clipboard.readText();
+  return invoke<string | null>('clip_read');
+}
+
+/** 운영체제 클립보드에 글을 쓴다. 못 쓰면 던진다. */
+export async function clipWrite(text: string): Promise<void> {
+  if (!isTauri()) return navigator.clipboard.writeText(text);
+  await invoke('clip_write', { text });
+}

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 // mount가 되려면 vitest 설정에 resolve.conditions: ['browser']가 있어야 한다(없으면 서버판 svelte로 풀린다).
 import { flushSync, mount, unmount } from 'svelte';
 import { BackendError } from '../backend';
-import { FakeBackend } from '../backend.fake';
+import { FAKE_MODEL, FakeBackend } from '../backend.fake';
 import { EditorSession } from './editor.svelte';
 import EditSurface from './EditSurface.svelte';
 import type { PagePlace } from './geometry';
@@ -87,6 +87,19 @@ describe('EditSurface', () => {
     typed(ta, '다');
     await editor.idle();
     expect(fake.textOf(id)).toEqual(['다가나']);
+  });
+
+  test('Ctrl+click is the right button on a Mac only', async () => {
+    for (const isMac of [true, false]) {
+      const { editor, scroller } = await setup(['가나다'], isMac);
+      editor.dispatch({ kind: 'selectAll' });
+      await editor.idle();
+      const at = { clientX: FAKE_MODEL.originX + 1, clientY: FAKE_MODEL.originY + 2, button: 0, ctrlKey: true, bubbles: true, cancelable: true };
+      scroller.dispatchEvent(new PointerEvent('pointerdown', at));
+      window.dispatchEvent(new PointerEvent('pointerup', at));
+      await editor.idle();
+      expect(editor.hasSelection).toBe(isMac);
+    }
   });
 
   test('beforeinput insertText goes into the document', async () => {

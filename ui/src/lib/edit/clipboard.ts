@@ -1,5 +1,6 @@
 // 클립보드 글 다루기. 붙인 줄바꿈은 모두 \n으로 맞춘다(문단 나누기는 textCmds가 한다).
-import type { TextPos } from '../protocol';
+import type { Selection, TextPos } from '../protocol';
+import type { Intent } from './intentQueue';
 
 export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n?/g, '\n');
@@ -52,4 +53,22 @@ export function clipboardPictures(e: ClipboardEvent): File[] {
     }
   }
   return out;
+}
+
+/**
+ * 선택 글(`text`, 편집 세션의 `copyText()`)을 `write`로 클립보드에 쓴다. 잘라내기는 쓰기가 끝난 뒤, 그동안 선택이 바뀌지
+ * 않았을 때만 지운다. 쓸 글이 없었으면 false. 쓰지 못하면 던지고 지우지 않는다.
+ */
+export async function writeSelection(
+  editor: { readonly selection: Selection | null; dispatch(i: Intent): void },
+  text: Promise<string | null>,
+  write: (t: string) => Promise<void>,
+  cut: boolean,
+): Promise<boolean> {
+  const t = await text;
+  if (t === null) return false;
+  const sel = editor.selection;
+  await write(t);
+  if (cut && sel !== null && editor.selection === sel) editor.dispatch({ kind: 'cut' });
+  return true;
 }

@@ -3,11 +3,12 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId, MarginKind } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardPictures, clipboardText } from './clipboard';
+  import { clipboardPictures, clipboardText, writeSelection } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, stepIme, type ImeOut, type InputEv } from './imeMachine';
+  import type { Intent } from './intentQueue';
   import { PointerTracker } from './pointer';
   import type { TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
@@ -315,19 +316,37 @@
     // 줄이 비었는데 선택이 없으면 복사할 것이 없다.
     if (editor.quiet && !editor.hasSelection) return;
     e.preventDefault();
+    void copyLater(cut, (t) => navigator.clipboard.writeText(t)).catch(() => {});
+  }
+
+  /** 줄이 빈 뒤의 선택 글을 `write`로 쓰는 비동기 길(사건 길과 오른쪽 단추 메뉴가 함께 쓴다). */
+  function copyLater(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
     const text = editor.copyText();
     copying = text;
-    void text
-      .then(async (t) => {
-        if (t === null) return;
-        const sel = editor.selection;
-        await navigator.clipboard.writeText(t);
-        if (cut && sel !== null && editor.selection === sel) editor.dispatch({ kind: 'cut' });
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (copying === text) copying = null;
-      });
+    return writeSelection(editor, text, write, cut).finally(() => {
+      if (copying === text) copying = null;
+    });
+  }
+
+  // ---- 오른쪽 단추 메뉴(PaperMenu) ----
+  /** 커서를 옮기거나 모두 고른다: 치는 중 표시를 풀고 줄에 넣는다. */
+  export function moveFromMenu(i: Intent): void {
+    typing = false;
+    editor.dispatch(i);
+  }
+
+  /** 메뉴의 복사·잘라내기. 쓸 글이 없었으면 false, 쓰지 못하면 던진다(그때는 지우지 않는다). */
+  export function copyFromMenu(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
+    if (cut) typing = true;
+    return copyLater(cut, write);
+  }
+
+  /** 메뉴의 붙여넣기. `later`는 클립보드를 읽는 약속(던지지 않아야 한다. 글이 없으면 빈 글). 뒤에 친 글은 그 뒤에 들어간다. */
+  export function pasteFromMenu(later: Promise<string>): void {
+    lastInputAt = performance.now();
+    dropPicture();
+    typing = true;
+    editor.dispatch({ kind: 'paste', text: '', later });
   }
 
   /** 비동기 길로 클립보드에 쓰는 중인 복사의 글(쓰기가 끝나면 null). */
@@ -389,8 +408,8 @@
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
       if (!onPaper(e, el)) return;
-      // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다).
-      if (e.button !== 0) return void ta?.focus({ preventScroll: true });
+      // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다). 맥의 Ctrl+누르기도 오른쪽 단추다.
+      if (e.button !== 0 || (isMac && e.ctrlKey)) return void ta?.focus({ preventScroll: true });
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing) ta?.blur();
       ta?.focus({ preventScroll: true });

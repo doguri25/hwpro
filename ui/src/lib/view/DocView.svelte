@@ -27,6 +27,7 @@
   import { EditorSession } from '../edit/editor.svelte';
   import Overlay from '../edit/Overlay.svelte';
   import EditSurface from '../edit/EditSurface.svelte';
+  import PaperMenu from '../edit/PaperMenu.svelte';
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
   import PageNumberTool from '../edit/PageNumberTool.svelte';
   import { nearSpot } from '../edit/pageNumber';
@@ -86,6 +87,7 @@
     onfanopen,
     aiMarks = [],
     check = null,
+    menuBlocked = false,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -122,6 +124,8 @@
     aiMarks?: SelRect[][];
     /** 이 탭의 표기 검사(K1). 있으면 찾은 곳을 덧그린다. */
     check?: CheckSession | null;
+    /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
+    menuBlocked?: boolean;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -404,7 +408,7 @@
         textSel: !!editor?.hasSelection,
         typing,
         dragging,
-        suspended: toolSuspended,
+        suspended: toolSuspended || menuOpen,
         target: tableTarget !== null,
       }),
   );
@@ -641,6 +645,8 @@
   export function editSession(): EditorSession | null { return editor; }
 
   let surface = $state<ReturnType<typeof EditSurface>>();
+  /** 오른쪽 단추 메뉴가 떠 있다(다른 도구 띠를 숨긴다). */
+  let menuOpen = $state(false);
   let pictureLayer = $state<ReturnType<typeof PictureLayer>>();
   let charTool = $state<ReturnType<typeof CharTool>>();
   /** 편집면이 알리는 끌기·치기·선택 끝 네모(글자 도구가 쓴다). */
@@ -1130,6 +1136,23 @@
     {#if markDiff && mode !== 'grid'}
       <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} />
     {/if}
+    <PaperMenu
+      {editor}
+      docId={tab.docId}
+      {places}
+      {scroller}
+      view={viewRect}
+      surface={() => surface}
+      {isMac}
+      enabled={mode !== 'grid'}
+      blocked={!!fan?.open || menuBlocked}
+      {pictures}
+      {tables}
+      {zones}
+      say={(m) => onnotice?.(m)}
+      onopen={() => closeNumberTool(false)}
+      bind:open={menuOpen}
+    />
     {#if editor && mode !== 'grid'}
       <Overlay
         {places}
@@ -1190,7 +1213,7 @@
           {dragging}
           {typing}
           {editable}
-          suspended={toolSuspended}
+          suspended={toolSuspended || menuOpen}
           {onformat}
           onexit={() => surface?.focusInput()}
         />
