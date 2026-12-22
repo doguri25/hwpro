@@ -385,6 +385,57 @@ fn refine_replaces_lines_and_bumps_rev() {
     assert_eq!(saved(&t, &id).unwrap(), ["고른 글"]);
 }
 
+/// 정밀 전사가 말이 있는 자리를 글 없이 넘기면(긴 조각에서 인식기가 그럴 때가 있다) 그 자리의 실시간 줄을 남긴다.
+#[test]
+fn refine_never_drops_what_was_already_heard() {
+    let e = ear(true, |pcm, how| match how.pass {
+        Pass::Live => line(&format!("거친 {}", how.at_ms), pcm),
+        Pass::Refine => Ok(vec![Seg { start_ms: 0, end_ms: 6_000, text: "고른 글".into() }]),
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let id = start(&t, &doc);
+    mic.push(20.0, 0.3);
+    wait_status(&t, "실시간 줄", |s| s["lines"].as_array().unwrap().len() == 4);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    let st = wait_status(&t, "바로잡음", |s| s["transcribing"] == false);
+    assert_eq!(texts(&st["lines"]), ["고른 글", "거친 5000", "거친 10000", "거친 15000"]);
+    assert_eq!((&st["stage"], &st["rev"]), (&json!("done"), &json!(1)));
+    assert_eq!(saved(&t, &id).unwrap(), ["고른 글", "거친 5000", "거친 10000", "거친 15000"]);
+    assert_eq!(e.heard.lock().unwrap().iter().filter(|h| h.0 == Pass::Refine).count(), 1, "줄이 있으면 다시 듣지 않는다");
+}
+
+/// 남길 줄도 없으면 짧은 조각으로 다시 듣는다.
+#[test]
+fn refine_listens_again_in_short_pieces_when_nothing_was_heard() {
+    let e = ear(false, |pcm, how| if pcm.len() > 5 * 16_000 { Ok(Vec::new()) } else { line(&format!("짧게 {}", how.at_ms), pcm) });
+    let (t, mic, doc) = ear_env(&e);
+    let id = start(&t, &doc);
+    mic.push(12.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    wait_status(&t, "모델 없이 끝남", |s| s["transcribing"] == false);
+    e.ready.store(true, Ordering::SeqCst);
+    cmd(&t, "rec_transcribe", json!({ "recId": id })).unwrap();
+    let st = wait_status(&t, "글이 됨", |s| s["transcribing"] == false);
+    assert_eq!(texts(&st["lines"]), ["짧게 0", "짧게 5000", "짧게 10000"]);
+    assert_eq!(st["stage"], "done");
+}
+
+/// 조용한 자리는 채우지 않는다: 실시간에서 지어낸 줄이 있었어도 정밀 전사의 빈 자리가 맞다.
+#[test]
+fn refine_leaves_silence_empty() {
+    let e = ear(true, |pcm, how| match how.pass {
+        Pass::Live => line("지어낸 글", pcm),
+        Pass::Refine => Ok(vec![Seg { start_ms: 0, end_ms: 3_000, text: "고른 글".into() }]),
+    });
+    let (t, mic, doc) = ear_env(&e);
+    start(&t, &doc);
+    mic.push(3.0, 0.3);
+    mic.push(9.0, 0.0);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    let st = wait_status(&t, "바로잡음", |s| s["transcribing"] == false);
+    assert_eq!(texts(&st["lines"]), ["고른 글"]);
+}
+
 #[test]
 fn failed_or_panicking_refine_keeps_live_lines() {
     for panics in [false, true] {
@@ -954,4 +1005,45 @@ fn whisper_transcribes_korean_sample() {
     for s in &segs {
         assert!(s.start_ms <= s.end_ms);
     }
+}
+
+/// 진짜 모델로 녹음에서 멈춤까지: 정밀 전사가 끝난 뒤의 글이 실시간 줄보다 크게 짧아지지 않는다(글을 잃지 않는다).
+/// 환경 변수는 위와 같다. `cargo test -p bitgeul-core --all-features --test stt -- --ignored whisper_refine_loses_nothing --nocapture`.
+#[cfg(feature = "stt-whisper")]
+#[test]
+#[ignore = "음성 모델 파일과 직접 녹음한 WAV가 있어야 한다"]
+fn whisper_refine_loses_nothing() {
+    use bitgeul_core::stt::whisper::WhisperTranscriber;
+    struct Real(std::path::PathBuf);
+    impl TranscriberFactory for Real {
+        fn ready(&self, _: &Path) -> bool {
+            true
+        }
+        fn open(&self, _: &Path) -> Result<Box<dyn Transcriber>, ErrorCode> {
+            Ok(Box::new(WhisperTranscriber::load(&self.0)?))
+        }
+    }
+    let model = std::env::var_os("BITGEUL_WHISPER_MODEL").expect("BITGEUL_WHISPER_MODEL");
+    let mut r = hound::WavReader::open(std::env::var_os("BITGEUL_WHISPER_WAV").expect("BITGEUL_WHISPER_WAV")).unwrap();
+    let pcm: Vec<f32> = r.samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
+    let (t, mic) = mic_env(Stt::new().with_factory(Arc::new(Real(model.into()))));
+    let doc = open_doc(&t);
+    let id = start(&t, &doc);
+    let slowly = Duration::from_secs(1_800);
+    // 말하는 빠르기 대신, 앞 조각을 다 들은 뒤에 다음 5초를 넣는다(느린 기계에서도 실시간 줄이 다 나오게).
+    for (i, part) in pcm.chunks(5 * 16_000).enumerate() {
+        (mic.0.lock().unwrap().as_mut().unwrap())(part, 16_000, 1);
+        if part.len() == 5 * 16_000 {
+            wait_until("실시간 조각", slowly, || status(&t)["transcribedMs"].as_u64().unwrap() >= (i as u64 + 1) * 5_000);
+        }
+    }
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    let live = saved(&t, &id).unwrap();
+    wait_until("바로잡음", slowly, || status(&t)["transcribing"] == false);
+    let st = status(&t);
+    let refined = saved(&t, &id).unwrap();
+    eprintln!("실시간\n  {}\n정밀 전사\n  {}", live.join("\n  "), refined.join("\n  "));
+    assert_eq!(st["stage"], "done");
+    let chars = |v: &[String]| v.iter().map(|s| s.chars().count()).sum::<usize>();
+    assert!(chars(&live) > 0 && chars(&refined) * 10 >= chars(&live) * 7, "실시간 {}자 → 정밀 {}자", chars(&live), chars(&refined));
 }
