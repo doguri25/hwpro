@@ -19,7 +19,7 @@ use bitgeul_core::net::NetPolicy;
 use bitgeul_core::protocol::{DocStatus, ErrorCode};
 use bitgeul_core::rec::{AudioSink, AudioSource, Recorder, SineSource};
 use bitgeul_core::stt::fake::FakeTranscriber;
-use bitgeul_core::stt::model::ModelSpec;
+use bitgeul_core::stt::model::{ModelSpec, Resume};
 use bitgeul_core::stt::{Hear, Pass, Seg, Stt, Transcriber, TranscriberFactory};
 use bitgeul_core::testkit::hwpx_fixture;
 use serde_json::{json, Value};
@@ -807,7 +807,7 @@ fn download_verifies_hash_and_renames() {
     let before = cmd(&t, "model_status", json!({})).unwrap();
     assert_eq!(
         before,
-        json!({ "present": false, "bytes": body.len(), "received": 0, "downloading": false, "available": true, "error": null })
+        json!({ "present": false, "bytes": body.len(), "received": 0, "kept": 0, "downloading": false, "available": true, "error": null })
     );
     let st = download_and_wait(&t);
     assert_eq!(st["present"], true, "{st}");
@@ -936,7 +936,7 @@ fn model_unavailable_when_spec_none() {
     let st = cmd(&t, "model_status", json!({})).unwrap();
     assert_eq!(
         st,
-        json!({ "present": false, "bytes": 0, "received": 0, "downloading": false, "available": false, "error": null })
+        json!({ "present": false, "bytes": 0, "received": 0, "kept": 0, "downloading": false, "available": false, "error": null })
     );
     assert_eq!(cmd(&t, "model_download", json!({})), Err(ErrorCode::ModelUnavailable));
     assert_eq!(cmd(&t, "model_delete", json!({})).unwrap()["available"], false);
@@ -964,6 +964,388 @@ fn wipe_stops_download_in_progress() {
     assert_eq!(st["error"], Value::Null, "그만둔 것은 실패로 알리지 않는다");
     assert!(!t.data.join("models").exists());
     assert!(!t.data.join("cache").exists());
+}
+
+// ---- 이어 받기 ----
+
+/// 요청 머리의 `Range` 값까지 넘겨주는 서버. `route`가 응답을 직접 쓰고, 연결마다 스레드 하나다.
+fn serve_ranges(route: impl Fn(&str, Option<&str>, &mut std::net::TcpStream) + Send + Sync + 'static) -> RangeServer {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let (log, route) = (seen.clone(), Arc::new(route));
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (log, route) = (log.clone(), route.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut first, mut range) = (String::new(), None);
+                if r.read_line(&mut first).is_err() {
+                    return;
+                }
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("range:") {
+                        range = Some(v.trim().to_string());
+                    }
+                }
+                log.lock().unwrap().push(range.clone());
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                route(&path, range.as_deref(), &mut s);
+            });
+        }
+    });
+    RangeServer { base, seen }
+}
+
+struct RangeServer {
+    base: String,
+    seen: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl RangeServer {
+    fn ranges(&self) -> Vec<Option<String>> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn range_from(range: Option<&str>) -> usize {
+    range.and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok()).unwrap_or(0)
+}
+
+/// `Range`를 지키는 답. 몸은 `most`바이트까지만 보내고 끊는다(알린 길이는 끝까지). 보낸 바이트 수.
+fn send_range(s: &mut std::net::TcpStream, body: &[u8], range: Option<&str>, most: usize) -> usize {
+    let from = range_from(range);
+    let head = if from == 0 {
+        "HTTP/1.1 200 OK\r\n".to_string()
+    } else {
+        format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len())
+    };
+    let part = &body[from..body.len().min(from.saturating_add(most))];
+    let _ = write!(s, "{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len() - from);
+    let _ = s.write_all(part);
+    part.len()
+}
+
+fn fails(s: &mut std::net::TcpStream) {
+    let _ = write!(s, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+}
+
+/// 쉬는 시간이 짧고 끝을 덜어 내지 않는 손잡이.
+fn quick() -> Resume {
+    Resume { pauses: [Duration::from_millis(20); 3], trim: 0, previous_wait: Duration::from_millis(300), ..Resume::default() }
+}
+
+fn resume_env(body: &[u8], base: &str, resume: Resume) -> Env {
+    let s = spec(format!("{base}/model"), body.len() as u64, sha_hex(body));
+    let policy = s.policy().plus_test_base(base).unwrap();
+    env_with(Stt::with_model(Some(s), policy).with_resume(resume))
+}
+
+/// 앞선 실행이 남긴 단계 파일.
+fn leave_part(t: &Env, name: &str, bytes: &[u8]) {
+    let dir = t.data.join("cache").join("downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), bytes).unwrap();
+}
+
+fn model_status(t: &Env) -> Value {
+    cmd(t, "model_status", json!({})).unwrap()
+}
+
+fn assert_placed(t: &Env, st: &Value, body: &[u8]) {
+    assert_eq!((&st["present"], &st["error"]), (&json!(true), &Value::Null), "{st}");
+    assert!(std::fs::read(t.data.join("models").join(FILE)).unwrap() == body, "받은 내용이 다르다");
+    assert_eq!(parts_left(t), 0);
+}
+
+#[test]
+fn cut_connection_resumes_by_itself_without_receiving_twice() {
+    let body = model_body();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (b, n) = (body.clone(), sent.clone());
+    let server = serve_ranges(move |_, range, s| {
+        n.fetch_add(send_range(s, &b, range, 40_000), Ordering::SeqCst);
+    });
+    // 끊길 때마다 더 받았으므로 세 번을 넘겨도 끝까지 간다.
+    let t = resume_env(&body, &server.base, quick());
+    cmd(&t, "model_download", json!({})).unwrap();
+    let mut last = 0;
+    wait_until("받기 끝", Duration::from_secs(30), || {
+        let st = model_status(&t);
+        let now = st["received"].as_u64().unwrap();
+        assert!(st["downloading"] == false || now >= last, "진행이 뒤로 갔다: {last} → {now}");
+        last = now;
+        st["downloading"] == false
+    });
+    assert_placed(&t, &model_status(&t), &body);
+    let want: Vec<Option<String>> = std::iter::once(None)
+        .chain([40_000, 80_000, 120_000, 160_000].map(|n| Some(format!("bytes={n}-"))))
+        .collect();
+    assert_eq!(server.ranges(), want);
+    assert_eq!(sent.load(Ordering::SeqCst), body.len(), "두 번 받지 않았다");
+}
+
+#[test]
+fn server_that_only_gives_200_starts_over() {
+    let body = model_body();
+    let b = body.clone();
+    let first = Arc::new(AtomicUsize::new(0));
+    let server = serve_ranges(move |_, _, s| {
+        let most = if first.fetch_add(1, Ordering::SeqCst) == 0 { 70_000 } else { usize::MAX };
+        send_range(s, &b, None, most);
+    });
+    let t = resume_env(&body, &server.base, quick());
+    assert_placed(&t, &download_and_wait(&t), &body);
+    assert_eq!(server.ranges(), [None, Some("bytes=70000-".into()), None]);
+}
+
+#[test]
+fn wrong_content_range_or_416_starts_over() {
+    let body = model_body();
+    for head in [
+        "206 Partial Content\r\nContent-Range: bytes 0-199999/200000",
+        "206 Partial Content\r\nContent-Range: bytes 50000-199999/200001",
+        "416 Range Not Satisfiable",
+    ] {
+        let b = body.clone();
+        let server = serve_ranges(move |_, range, s| match range {
+            Some(_) => {
+                let _ = write!(s, "HTTP/1.1 {head}\r\nContent-Length: 3\r\nConnection: close\r\n\r\nxxx");
+            }
+            None => {
+                send_range(s, &b, None, usize::MAX);
+            }
+        });
+        let t = resume_env(&body, &server.base, quick());
+        leave_part(&t, "voice-test.bin.7.part", &body[..50_000]);
+        assert_eq!(model_status(&t)["kept"], 50_000);
+        assert_placed(&t, &download_and_wait(&t), &body);
+        assert_eq!(server.ranges(), [Some("bytes=50000-".into()), None], "{head}");
+    }
+}
+
+#[test]
+fn range_is_sent_to_the_redirected_address_too() {
+    let body = model_body();
+    let b = body.clone();
+    let server = serve_ranges(move |path, range, s| {
+        if path == "/model" {
+            let _ = write!(s, "HTTP/1.1 302 Found\r\nLocation: /blob\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } else {
+            send_range(s, &b, range, usize::MAX);
+        }
+    });
+    let t = resume_env(&body, &server.base, quick());
+    leave_part(&t, "voice-test.bin.1.part", &body[..50_000]);
+    assert_placed(&t, &download_and_wait(&t), &body);
+    assert_eq!(server.ranges(), [Some("bytes=50000-".to_string()), Some("bytes=50000-".to_string())]);
+}
+
+#[test]
+fn damaged_part_is_fetched_again_from_the_start_only_once() {
+    let body = model_body();
+    let b = body.clone();
+    let server = serve_ranges(move |_, range, s| {
+        send_range(s, &b, range, usize::MAX);
+    });
+    let t = resume_env(&body, &server.base, quick());
+    leave_part(&t, "voice-test.bin.1.part", &[9u8; 50_000]);
+    assert_placed(&t, &download_and_wait(&t), &body);
+    assert_eq!(server.ranges(), [Some("bytes=50000-".into()), None]);
+    // 서버의 내용이 틀렸으면 처음부터 한 번 더 받고 그만둔다.
+    let other = vec![3u8; body.len()];
+    let b = other.clone();
+    let server = serve_ranges(move |_, range, s| {
+        send_range(s, &b, range, usize::MAX);
+    });
+    let t = resume_env(&body, &server.base, quick());
+    leave_part(&t, "voice-test.bin.1.part", &[9u8; 50_000]);
+    let st = download_and_wait(&t);
+    assert_eq!((&st["error"], &st["kept"]), (&json!("MODEL_HASH_MISMATCH"), &json!(0)), "{st}");
+    assert_eq!(server.ranges(), [Some("bytes=50000-".into()), None]);
+    assert_eq!(parts_left(&t), 0);
+}
+
+#[test]
+fn network_failure_keeps_what_was_received() {
+    let body = model_body();
+    let b = body.clone();
+    let up = Arc::new(AtomicBool::new(false));
+    let first = Arc::new(AtomicUsize::new(0));
+    let ok = up.clone();
+    let server = serve_ranges(move |_, range, s| {
+        if ok.load(Ordering::SeqCst) {
+            send_range(s, &b, range, usize::MAX);
+        } else if first.fetch_add(1, Ordering::SeqCst) == 0 {
+            send_range(s, &b, range, 70_000);
+        } else {
+            fails(s);
+        }
+    });
+    let t = resume_env(&body, &server.base, quick());
+    let st = download_and_wait(&t);
+    assert_eq!((&st["error"], &st["kept"]), (&json!("MODEL_DOWNLOAD_FAILED"), &json!(70_000)), "{st}");
+    // 처음 것이 끊긴 뒤 다시 잇기 세 번(더 받지 못했다).
+    assert_eq!(server.ranges().len(), 4);
+    assert_eq!(parts_left(&t), 1);
+    up.store(true, Ordering::SeqCst);
+    assert_placed(&t, &download_and_wait(&t), &body);
+    assert_eq!(server.ranges()[4], Some("bytes=70000-".to_string()));
+}
+
+/// 천천히 보내는 서버(1,000바이트마다 `gap`).
+fn slow_server(body: Vec<u8>, gap: Duration) -> RangeServer {
+    serve_ranges(move |_, range, s| {
+        let from = range_from(range);
+        send_range(s, &body, range, 0);
+        for piece in body[from..].chunks(1_000) {
+            if s.write_all(piece).is_err() {
+                return;
+            }
+            std::thread::sleep(gap);
+        }
+    })
+}
+
+fn wait_received(t: &Env, at_least: u64) {
+    wait_until("조금 받음", Duration::from_secs(10), || model_status(t)["received"].as_u64().unwrap() >= at_least);
+}
+
+#[test]
+fn stop_keeps_the_part_and_the_next_download_continues() {
+    let body = model_body();
+    let server = slow_server(body.clone(), Duration::from_millis(5));
+    let t = resume_env(&body, &server.base, quick());
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_received(&t, 10_000);
+    assert_eq!(cmd(&t, "model_cancel", json!({})).unwrap()["downloading"], false);
+    std::thread::sleep(Duration::from_millis(200));
+    let st = model_status(&t);
+    assert_eq!(st["error"], Value::Null, "멈춘 것은 실패가 아니다");
+    let kept = st["kept"].as_u64().unwrap();
+    assert!(kept >= 10_000 && kept < body.len() as u64, "{kept}");
+    let again = cmd(&t, "model_download", json!({})).unwrap();
+    assert!(again["received"].as_u64().unwrap() >= kept, "0에서 다시 시작하지 않는다: {again}");
+    wait_until("받기 끝", Duration::from_secs(30), || model_status(&t)["downloading"] == false);
+    assert_placed(&t, &model_status(&t), &body);
+    assert_eq!(server.ranges(), [None, Some(format!("bytes={kept}-"))]);
+}
+
+#[test]
+fn stop_then_start_at_once_never_shares_a_file() {
+    let body = model_body();
+    // 곧 끝나는 앞 받기: 기다렸다가 그 뒤를 잇는다.
+    let server = slow_server(body.clone(), Duration::from_millis(5));
+    let t = resume_env(&body, &server.base, quick());
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_received(&t, 10_000);
+    cmd(&t, "model_cancel", json!({})).unwrap();
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_until("받기 끝", Duration::from_secs(30), || model_status(&t)["downloading"] == false);
+    assert_placed(&t, &model_status(&t), &body);
+    assert!(server.ranges()[1].is_some(), "이어 받았다");
+    // 읽기에 걸려 끝나지 않는 앞 받기: 그 파일은 쓰지 않고 새로 받는다. 늦게 온 조각은 새 파일에 섞이지 않는다.
+    let b = body.clone();
+    let release = Arc::new(AtomicBool::new(false));
+    let (go, n) = (release.clone(), Arc::new(AtomicUsize::new(0)));
+    let server = serve_ranges(move |_, range, s| {
+        if n.fetch_add(1, Ordering::SeqCst) == 0 {
+            send_range(s, &b, range, 30_000);
+            while !go.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = s.write_all(&[0xAA; 30_000]);
+        } else {
+            send_range(s, &b, range, usize::MAX);
+        }
+    });
+    let t = resume_env(&body, &server.base, quick());
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_received(&t, 30_000);
+    cmd(&t, "model_cancel", json!({})).unwrap();
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_until("받기 끝", Duration::from_secs(30), || model_status(&t)["downloading"] == false);
+    assert_eq!(server.ranges(), [None, None], "걸린 파일은 잇지 않는다");
+    release.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_placed(&t, &model_status(&t), &body);
+}
+
+#[test]
+fn delete_and_wipe_remove_the_part_and_stop_the_pause() {
+    let body = model_body();
+    let b = body.clone();
+    let server = serve_ranges(move |_, range, s| match range {
+        None => {
+            send_range(s, &b, None, 70_000);
+        }
+        Some(_) => fails(s),
+    });
+    // 아주 오래 쉬는 중에도 멈추기·모두 제거가 바로 듣는다.
+    let long = Resume { pauses: [Duration::from_secs(600); 3], ..quick() };
+    let t = resume_env(&body, &server.base, long);
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_received(&t, 70_000);
+    cmd(&t, "model_cancel", json!({})).unwrap();
+    assert_eq!((parts_left(&t), model_status(&t)["kept"].as_u64()), (1, Some(70_000)));
+    let del = cmd(&t, "model_delete", json!({})).unwrap();
+    assert_eq!((parts_left(&t), &del["kept"]), (0, &json!(0)));
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_received(&t, 70_000);
+    let started = Instant::now();
+    assert_eq!(cmd(&t, "wipe_run", json!({})).unwrap()["leftover"], 0);
+    assert!(started.elapsed() < Duration::from_secs(5), "쉬다가도 곧 멈춘다");
+    assert!(!t.data.join("cache").exists());
+}
+
+#[test]
+fn leftover_parts_are_checked_before_use() {
+    let body = model_body();
+    let b = body.clone();
+    let server = serve_ranges(move |_, range, s| {
+        send_range(s, &b, range, usize::MAX);
+    });
+    // 앞서 켠 앱이 남긴 것은 끝을 덜어 내고 잇는다.
+    let t = resume_env(&body, &server.base, Resume { trim: 1_000, ..quick() });
+    leave_part(&t, "voice-test.bin.1.part", &body[..50_000]);
+    leave_part(&t, "voice-test.bin.2.part", &vec![1u8; body.len() + 1]);
+    leave_part(&t, "voice-test.bin.3.part", b"");
+    leave_part(&t, "old-voice.bin.1.part", b"other model");
+    assert_eq!(model_status(&t)["kept"], 49_000);
+    assert_placed(&t, &download_and_wait(&t), &body);
+    assert_eq!(server.ranges(), [Some("bytes=49000-".into())]);
+    // 링크는 따라가지 않는다(가리키는 파일은 그대로).
+    #[cfg(unix)]
+    {
+        let t = resume_env(&body, &server.base, quick());
+        let victim = t.data.join("victim");
+        std::fs::create_dir_all(&t.data).unwrap();
+        std::fs::write(&victim, b"keep me").unwrap();
+        leave_part(&t, "other.bin.1.part", b"x");
+        std::os::unix::fs::symlink(&victim, t.data.join("cache/downloads/voice-test.bin.1.part")).unwrap();
+        assert_eq!(model_status(&t)["kept"], 0);
+        assert_placed(&t, &download_and_wait(&t), &body);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+    }
+}
+
+#[test]
+fn full_disk_is_not_retried() {
+    let body = model_body();
+    let b = body.clone();
+    let server = serve_ranges(move |_, range, s| {
+        send_range(s, &b, range, usize::MAX);
+    });
+    let t = resume_env(&body, &server.base, Resume { full_after: Some(100_000), ..quick() });
+    let st = download_and_wait(&t);
+    assert_eq!(st["error"], "WRITE_FAILED", "{st}");
+    assert!(st["kept"].as_u64().unwrap() <= 100_000);
+    assert_eq!(server.ranges().len(), 1);
 }
 
 /// 진짜 주소에서 한 번 받는다(574MB, CI에서 돌지 않음): `BITGEUL_REAL_DOWNLOAD=1 cargo test -p bitgeul-core

@@ -204,7 +204,7 @@ fn params(prompt: &Prompt, shape: Shape) -> MessageCreateParams {
 fn net_code(e: NetError) -> ErrorCode {
     match e {
         NetError::Forbidden => ErrorCode::Forbidden,
-        NetError::Offline | NetError::Failed => ErrorCode::AiOffline,
+        NetError::Offline | NetError::Failed | NetError::NoResume | NetError::Sink | NetError::Redirects => ErrorCode::AiOffline,
         NetError::Timeout => ErrorCode::AiTimeout,
         NetError::TooLarge => ErrorCode::AiRefused,
     }

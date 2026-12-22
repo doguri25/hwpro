@@ -220,23 +220,44 @@ fn fake_stt(model: Option<Duration>, refine: Option<Duration>) -> bitgeul_core::
 
 const FAKE_MODEL_BYTES: usize = 1 << 20;
 
-/// 요청마다 0으로 찬 1MiB를 `takes`에 걸쳐 나눠 보내는 서버(`127.0.0.1`의 빈 포트). 돌려주는 값은 주소.
+/// 요청마다 0으로 찬 1MiB를 `takes`에 걸쳐 나눠 보내는 서버(`127.0.0.1`의 빈 포트). `Range: bytes=N-`이면 그 뒤만
+/// 같은 빠르기로 보낸다(이어 받기 흉내). 돌려주는 값은 주소.
 fn serve_fake_model(takes: Duration) -> std::io::Result<String> {
     use std::io::{Read, Write};
     const STEPS: usize = 64;
+    const PIECE: usize = FAKE_MODEL_BYTES / STEPS;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let base = format!("http://{}", listener.local_addr()?);
     std::thread::Builder::new().name("fake-model".into()).spawn(move || {
         for mut s in listener.incoming().flatten() {
-            // 몸 없는 GET 하나뿐이다. 머리를 한 번 읽고 답한다.
-            let _ = s.read(&mut [0u8; 4096]);
-            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {FAKE_MODEL_BYTES}\r\nConnection: close\r\n\r\n");
-            for _ in 0..STEPS {
-                std::thread::sleep(takes / STEPS as u32);
-                if s.write_all(&[0u8; FAKE_MODEL_BYTES / STEPS]).is_err() {
-                    break;
+            // 몸 없는 GET 하나뿐이다. 머리를 한 번 읽고 답한다. 그만둔 받기가 새 받기를 막지 않게 요청마다 스레드.
+            std::thread::spawn(move || {
+                let mut head = [0u8; 4096];
+                let n = s.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+                let from = head
+                    .split_once("range: bytes=")
+                    .and_then(|(_, r)| r.split_once('-')?.0.parse::<usize>().ok())
+                    .filter(|&n| n > 0 && n < FAKE_MODEL_BYTES);
+                let _ = match from {
+                    None => write!(s, "HTTP/1.1 200 OK\r\n"),
+                    Some(a) => write!(
+                        s,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{}/{FAKE_MODEL_BYTES}\r\n",
+                        FAKE_MODEL_BYTES - 1
+                    ),
+                };
+                let mut left = FAKE_MODEL_BYTES - from.unwrap_or(0);
+                let _ = write!(s, "Content-Length: {left}\r\nConnection: close\r\n\r\n");
+                while left > 0 {
+                    std::thread::sleep(takes / STEPS as u32);
+                    let piece = left.min(PIECE);
+                    if s.write_all(&[0u8; PIECE][..piece]).is_err() {
+                        break;
+                    }
+                    left -= piece;
                 }
-            }
+            });
         }
     })?;
     Ok(base)
@@ -408,6 +429,13 @@ mod tests {
         ask("rec_start", serde_json::json!({ "docId": doc }));
         assert_eq!(ask("rec_status", serde_json::json!({}))["stage"], "off");
         ask("model_download", Value::Null);
+        // 받다가 멈추면 받은 만큼이 남고, 다시 받으면 거기서 잇는다.
+        until("조금 받음", &|_| ask("model_status", Value::Null)["received"].as_u64() > Some(100_000));
+        ask("model_cancel", Value::Null);
+        std::thread::sleep(Duration::from_millis(100));
+        let kept = ask("model_status", Value::Null)["kept"].as_u64().unwrap();
+        assert!(kept > 100_000, "{kept}");
+        assert!(ask("model_download", Value::Null)["received"].as_u64().unwrap() >= kept);
         until("받는 중", &|s| s["stage"] == "waiting");
         until("모델이 놓임", &|s| s["stage"] == "live");
         assert_eq!(ask("model_status", Value::Null)["present"], true);

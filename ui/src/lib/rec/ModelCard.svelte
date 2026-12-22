@@ -1,7 +1,8 @@
 <script lang="ts">
   // 녹음 패널 위쪽의 음성 모델 카드: 받아 적을 모델이 없을 때만 뜬다. 550MB라 스스로 받지 않고 묻는다.
-  // 받는 중이면 진행과 그만두기, 실패했으면 까닭과 다시 받기. 다 받으면 카드가 사라진다(그 뒤는 `RecSession`이 잇는다).
-  import { MODEL_TEXT, afterLine, downloadPercent, neededLine } from '../settings/modelText';
+  // 받는 중이면 진행과 멈추기, 실패했으면 까닭과 다시 받기
+  // (받아 둔 것이 있으면 "이어 받기 · 남은 크기"). 다 받으면 카드가 사라진다(그 뒤는 `RecSession`이 잇는다).
+  import { MODEL_TEXT, afterLine, downloadPercent, neededLine, resumeLabel } from '../settings/modelText';
   import Progress from './Progress.svelte';
   import type { RecSession } from './recSession.svelte';
 
@@ -22,7 +23,7 @@
       <button class="ghost" disabled={model.busy} onclick={() => void model.cancel()}>{MODEL_TEXT.stop}</button>
     {:else}
       {#if why}<p class="warn" role="status">{why}</p>{:else}<p>{neededLine(s.bytes, session.recording)}</p>{/if}
-      <button class="get" disabled={model.busy} onclick={() => void session.getModel()}>{why ? MODEL_TEXT.again : MODEL_TEXT.download}</button>
+      <button class="get" disabled={model.busy} onclick={() => void session.getModel()}>{s.kept > 0 ? resumeLabel(s.bytes, s.kept) : why ? MODEL_TEXT.again : MODEL_TEXT.download}</button>
     {/if}
   </div>
 {/if}

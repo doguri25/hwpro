@@ -481,7 +481,7 @@ fn net_code(e: NetError) -> ErrorCode {
     match e {
         NetError::Offline | NetError::Timeout => ErrorCode::UpdateOffline,
         NetError::Forbidden | NetError::TooLarge => ErrorCode::UpdateRejected,
-        NetError::Failed => ErrorCode::UpdateFailed,
+        NetError::Failed | NetError::NoResume | NetError::Sink | NetError::Redirects => ErrorCode::UpdateFailed,
     }
 }
 
@@ -506,7 +506,7 @@ fn pick(u: &UpdateConfig, m: Manifest) -> Result<Option<Offer>, ErrorCode> {
 fn run(cfg: &CoreConfig, u: &UpdateConfig, job: &Arc<Job>) -> Outcome {
     let cancelled = || job.cancel.load(Ordering::SeqCst);
     let mut latest = Vec::new();
-    let got = net::get_to_file(&u.source.latest_policy, &u.source.latest_url, &mut latest, limits(MAX_LATEST_BYTES), &mut |_| {
+    let got = net::get_to_file(&u.source.latest_policy, &u.source.latest_url, &mut latest, 0, limits(MAX_LATEST_BYTES), &mut |_| {
         !cancelled()
     });
     if cancelled() {
@@ -569,7 +569,7 @@ fn fetch(cfg: &CoreConfig, u: &UpdateConfig, job: &Job, dir: &Path, offer: &Offe
         let mut out = create_stage(&stage).map_err(|_| ErrorCode::UpdateFailed)?;
         let mut told = Instant::now();
         let url = u.source.file_url(&offer.version, &offer.file.name);
-        net::get_to_file(&u.source.file_policy, &url, &mut out, limits(offer.file.bytes), &mut |n| {
+        net::get_to_file(&u.source.file_policy, &url, &mut out, 0, limits(offer.file.bytes), &mut |n| {
             job.received.store(n, Ordering::Relaxed);
             if told.elapsed() >= PROGRESS_EVERY {
                 told = Instant::now();

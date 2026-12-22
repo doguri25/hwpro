@@ -49,6 +49,12 @@ pub enum NetError {
     TooLarge,
     /// 그 밖의 전송 실패(연결 뒤 끊김, 잘못된 응답 등).
     Failed,
+    /// 이어 받기를 서버가 받아 주지 않았다(200·416, 맞지 않는 `Content-Range`). 아무것도 쓰지 않았다([`get_to_file`]).
+    NoResume,
+    /// 받은 것을 쓰지 못했다(디스크가 가득 참 따위, [`get_to_file`]).
+    Sink,
+    /// 넘겨 보내기가 [`MAX_REDIRECTS`]번을 넘었다([`get_to_file`]).
+    Redirects,
 }
 
 impl std::fmt::Display for NetError {
@@ -59,6 +65,9 @@ impl std::fmt::Display for NetError {
             NetError::Timeout => "시간 초과",
             NetError::TooLarge => "응답이 너무 큼",
             NetError::Failed => "전송 실패",
+            NetError::NoResume => "이어 받을 수 없음",
+            NetError::Sink => "받은 것을 쓸 수 없음",
+            NetError::Redirects => "넘겨 보내기가 너무 많음",
         };
         f.write_str(s)
     }
@@ -277,17 +286,27 @@ pub const MAX_REDIRECTS: u32 = 3;
 ///
 /// - 허용 목록 밖이면 연결 전에 `Forbidden`.
 /// - 넘겨 보내기(301·302·303·307·308)는 **직접** 따라가되 최대 [`MAX_REDIRECTS`]번이고, 매번 새 주소를 허용 목록으로
-///   다시 본다(목록 밖이면 그 주소로 연결하기 전에 `Forbidden`). 그보다 많으면 `Failed`.
-/// - 200이 아니면 `Failed`. 몸이 `max_bytes`를 넘으면(알린 길이든 실제 길이든) 끊고 `TooLarge`.
-/// - `progress(받은 바이트)`가 `false`를 주면 그만두고 `Failed`(부르는 쪽이 그만두기 깃발로 가른다).
-/// - 이어 받기는 하지 않는다(두 번째 바퀴). 오류에는 주소를 싣지 않는다.
+///   다시 본다(목록 밖이면 그 주소로 연결하기 전에 `Forbidden`). 그보다 많으면 `Redirects`.
+/// - `from`이 0이면 처음부터 받는다. 200이 아니면 `Failed`.
+/// - `from`이 0보다 크면 이어 받는다(`dst`는 `from`째 바이트부터 쓴다). 넘겨 보낸 주소까지 요청마다 `Range: bytes=from-`를
+///   싣고, 이때 `max_bytes`는 파일 전체의 크기다. 206이고 `Content-Range`가 정확히 `bytes from-(전체-1)/전체`일 때만
+///   쓴다. 200·416이나 다른 `Content-Range`는 아무것도 쓰지 않고 `NoResume`(부르는 쪽이 처음부터 다시 받는다).
+/// - 몸이 `max_bytes`를 넘으면(이미 받은 것까지 더해, 알린 길이든 실제 길이든) 끊고 `TooLarge`.
+/// - `progress(받은 바이트, from 포함)`가 `false`를 주면 그만두고 `Failed`(부르는 쪽이 그만두기 깃발로 가른다).
+/// - `dst`에 쓰지 못하면 `Sink`. 오류에는 주소를 싣지 않는다.
 pub fn get_to_file(
     policy: &NetPolicy,
     url: &str,
     dst: &mut dyn std::io::Write,
+    from: u64,
     limits: FetchLimits,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<u64, NetError> {
+    // 이미 다 받았거나 더 받았으면 이어 받을 것이 없다.
+    let left = match limits.max_bytes.checked_sub(from) {
+        Some(n) if from == 0 || n > 0 => n,
+        _ => return Err(NetError::NoResume),
+    };
     let mut cur = url.to_string();
     let mut hops = 0u32;
     loop {
@@ -308,12 +327,16 @@ pub fn get_to_file(
             .timeout_per_write(Some(limits.stall_timeout))
             .build()
             .into();
-        let req = http::Request::builder().method("GET").uri(cur.as_str()).body(()).map_err(|_| NetError::Failed)?;
+        let mut req = http::Request::builder().method("GET").uri(cur.as_str());
+        if from > 0 {
+            req = req.header(http::header::RANGE, format!("bytes={from}-"));
+        }
+        let req = req.body(()).map_err(|_| NetError::Failed)?;
         let resp = agent.run(req).map_err(map_err)?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hops >= MAX_REDIRECTS {
-                return Err(NetError::Failed);
+                return Err(NetError::Redirects);
             }
             hops += 1;
             let loc = resp
@@ -324,21 +347,30 @@ pub fn get_to_file(
             cur = resolve_location(&cur, loc).ok_or(NetError::Forbidden)?;
             continue;
         }
-        if status != 200 {
-            return Err(NetError::Failed);
+        match status {
+            200 if from == 0 => {}
+            206 if from > 0 => {
+                let range = resp.headers().get(http::header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
+                let want = format!("bytes {from}-{}/{}", limits.max_bytes - 1, limits.max_bytes);
+                if range != Some(want.as_str()) {
+                    return Err(NetError::NoResume);
+                }
+            }
+            200 | 416 if from > 0 => return Err(NetError::NoResume),
+            _ => return Err(NetError::Failed),
         }
         let declared = resp
             .headers()
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
-        if declared.is_some_and(|n| n > limits.max_bytes) {
+        if declared.is_some_and(|n| n > left) {
             return Err(NetError::TooLarge);
         }
         let (_, mut body) = resp.into_parts();
-        let mut reader = body.with_config().limit(limits.max_bytes).reader();
+        let mut reader = body.with_config().limit(left).reader();
         let mut buf = vec![0u8; 64 * 1024];
-        let mut total: u64 = 0;
+        let mut total: u64 = from;
         loop {
             let n = match std::io::Read::read(&mut reader, &mut buf) {
                 Ok(0) => break,
@@ -350,7 +382,7 @@ pub fn get_to_file(
             if total > limits.max_bytes {
                 return Err(NetError::TooLarge);
             }
-            dst.write_all(&buf[..n]).map_err(|_| NetError::Failed)?;
+            dst.write_all(&buf[..n]).map_err(|_| NetError::Sink)?;
             if !progress(total) {
                 return Err(NetError::Failed);
             }
@@ -479,6 +511,85 @@ mod tests {
         }
         // AI 허용 목록에는 끝 규칙이 없다.
         assert_eq!(NetPolicy::app().route_redirect("https://us.aws.cdn.hf.co/x").map(|_| ()), Err(NetError::Forbidden));
+    }
+
+    /// 요청 하나를 받아 `reply`를 돌려주는 되돌이 서버. 돌려주는 값은 (허용 목록, 주소, 받은 요청 머리).
+    #[cfg(feature = "testkit")]
+    fn one_shot(reply: &'static str) -> (NetPolicy, String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let policy = NetPolicy::with_test_base(&base).unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut b).unwrap();
+                assert!(n > 0);
+                head.extend_from_slice(&b[..n]);
+            }
+            s.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&head).to_ascii_lowercase()
+        });
+        (policy, format!("{base}/x"), t)
+    }
+
+    #[cfg(feature = "testkit")]
+    fn get(reply: &'static str, from: u64, max_bytes: u64, dst: &mut dyn std::io::Write) -> (Result<u64, NetError>, String) {
+        let (policy, url, server) = one_shot(reply);
+        let limits = FetchLimits { max_bytes, connect_timeout: Duration::from_secs(5), stall_timeout: Duration::from_secs(5) };
+        let got = get_to_file(&policy, &url, dst, from, limits, &mut |_| true);
+        (got, server.join().unwrap())
+    }
+
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn resume_takes_only_the_exact_range() {
+        const OK: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\nefghij";
+        let mut out = Vec::new();
+        let (got, head) = get(OK, 4, 10, &mut out);
+        assert_eq!((got, out.as_slice()), (Ok(10), b"efghij".as_slice()));
+        assert!(head.contains("range: bytes=4-\r\n"), "{head}");
+        // 처음부터 받을 때는 `Range`를 싣지 않고 206은 실패다.
+        let (got, head) = get(OK, 0, 10, &mut Vec::new());
+        assert_eq!(got, Err(NetError::Failed));
+        assert!(!head.contains("range:"), "{head}");
+        for reply in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcdefghij",
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\n\r\nefghij",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-9/10\r\nContent-Length: 7\r\n\r\ndefghij",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/11\r\nContent-Length: 6\r\n\r\nefghij",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-8/10\r\nContent-Length: 5\r\n\r\nefghi",
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(get(reply, 4, 10, &mut out).0, Err(NetError::NoResume), "{reply}");
+            assert!(out.is_empty(), "이어 붙이지 않는다: {reply}");
+        }
+        // 크기 한도는 이미 받은 것까지 더해서다(알린 길이, 실제 길이 모두).
+        for reply in [
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 7\r\n\r\nefghijk",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\nefghijk",
+        ] {
+            assert_eq!(get(reply, 4, 10, &mut Vec::new()).0, Err(NetError::TooLarge), "{reply}");
+        }
+    }
+
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn write_failure_is_not_a_network_failure() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+        assert_eq!(get(OK, 0, 10, &mut Full).0, Err(NetError::Sink));
     }
 
     #[cfg(feature = "testkit")]

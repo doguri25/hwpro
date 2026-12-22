@@ -34,10 +34,11 @@
 //!   없는 녹음 `BAD_ARGS`, 녹음 중·다른 녹음을 듣는 중 `REC_BUSY`, 모델 없음(받는 중 포함) `MODEL_MISSING`.
 //!
 //! 음성 모델(E2, 규칙은 `crate::stt::model`):
-//! - `model_status {}` → `{ present, bytes, received, downloading, available, error }`.
+//! - `model_status {}` → `{ present, bytes, received, kept, downloading, available, error }`(`kept`: 받아 두어 이어 받을 바이트).
 //! - `model_download {}` → 같은 모양. 뒤에서 받기 시작하고 바로 돌아온다(이미 받는 중이면 그대로 `downloading: true`,
 //!   이미 있으면 받지 않는다). 모델이 정해지지 않았으면 `MODEL_UNAVAILABLE`. 실패는 다음 `model_status`의 `error`로.
-//! - `model_delete {}` → 같은 모양. 받는 중이면 그만두게 하고, 받아 둔 모델 파일을 지운다.
+//! - `model_cancel {}` → 같은 모양. 받는 중이면 그만두게 한다. 받은 만큼은 남고, 다음 `model_download`가 잇는다.
+//! - `model_delete {}` → 같은 모양. 받는 중이면 그만두게 하고, 받다 만 것과 받아 둔 모델 파일을 지운다.
 //!
 //! 답에 경로가 없다.
 
@@ -65,15 +66,19 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "rec_audio" => rec_audio(core, args),
         "model_status" => {
             let cfg = core.config();
-            super::json(&cfg.stt.status(&cfg.data_dir))
+            super::json(&cfg.stt.status(&cfg.data_dir, &cfg.cache_dir))
         }
         "model_download" => {
             let cfg = core.config();
             cfg.stt.download(&cfg.data_dir, &cfg.cache_dir).map_err(CmdError::new).and_then(|s| super::json(&s))
         }
+        "model_cancel" => {
+            let cfg = core.config();
+            super::json(&cfg.stt.cancel(&cfg.data_dir, &cfg.cache_dir))
+        }
         "model_delete" => {
             let cfg = core.config();
-            cfg.stt.delete(&cfg.data_dir).map_err(CmdError::new).and_then(|s| super::json(&s))
+            cfg.stt.delete(&cfg.data_dir, &cfg.cache_dir).map_err(CmdError::new).and_then(|s| super::json(&s))
         }
         _ => return None,
     })

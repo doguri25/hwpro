@@ -99,7 +99,9 @@ export interface AppBackend extends Backend {
   modelStatus(): Promise<ModelStatus>;
   /** 뒤에서 받기 시작하고 바로 돌아온다(`model_download`). 모델이 아직 정해지지 않았으면 `MODEL_UNAVAILABLE`. */
   modelDownload(): Promise<ModelStatus>;
-  /** 받는 중이면 그만두고, 받아 둔 모델을 지운다(`model_delete`). */
+  /** 받는 중이면 멈춘다. 받은 만큼은 남아 다음 `modelDownload`가 잇는다(`model_cancel`). */
+  modelCancel(): Promise<ModelStatus>;
+  /** 받는 중이면 그만두고, 받다 만 것과 받아 둔 모델을 지운다(`model_delete`). */
   modelDelete(): Promise<ModelStatus>;
   // ---- 첫 바퀴 E3a 녹음 (경로는 오지 않는다. 소리는 화면으로 오지 않고 글만 온다) ----
   /** 문서에 딸린 녹음을 시작한다(`rec_start`). 이미 녹음 중이면 `REC_BUSY`, 마이크가 없으면 `NO_MIC`, 운영체제가 막았으면 `MIC_DENIED`. */
@@ -169,6 +171,8 @@ export interface ModelStatus {
   bytes: number;
   /** 받는 중이면 지금까지 받은 바이트. */
   received: number;
+  /** 받는 중이 아닐 때, 받아 두어 이어 받을 바이트. */
+  kept: number;
   downloading: boolean;
   /** 받을 모델이 정해져 있다(거짓이면 "아직 준비 중"). */
   available: boolean;
@@ -463,6 +467,7 @@ export function createBackend(): AppBackend {
     // ---- 첫 바퀴 E2 음성 모델 ----
     modelStatus: () => call<ModelStatus>('model_status', {}),
     modelDownload: () => call<ModelStatus>('model_download', {}),
+    modelCancel: () => call<ModelStatus>('model_cancel', {}),
     modelDelete: () => call<ModelStatus>('model_delete', {}),
     // ---- 첫 바퀴 E3a 녹음 ----
     recStart: (docId: DocId) => call<{ recId: string }>('rec_start', { docId }),

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use crate::net::NetPolicy;
 use crate::protocol::ErrorCode;
-use model::{ModelSpec, ModelStatus};
+use model::{ModelSpec, ModelStatus, Resume};
 
 /// 전사 조각 하나. 시각은 넘겨받은 소리 조각의 처음부터(ms).
 #[derive(Clone, PartialEq, Eq)]
@@ -114,6 +114,7 @@ pub struct Stt {
     model: Option<ModelSpec>,
     policy: NetPolicy,
     downloads: Arc<model::Downloads>,
+    resume: Resume,
 }
 
 impl Default for Stt {
@@ -131,12 +132,18 @@ impl Stt {
     /// 모델과 내려받기 허용 목록을 정해서 만든다(시험: 가짜 서버 `NetPolicy::with_test_base`/`plus_test_base`).
     /// 공장은 기본(모델 파일로 whisper)이다.
     pub fn with_model(model: Option<ModelSpec>, policy: NetPolicy) -> Self {
-        Stt { factory: None, model, policy, downloads: Arc::new(model::Downloads::default()) }
+        Stt { factory: None, model, policy, downloads: Arc::new(model::Downloads::default()), resume: Resume::default() }
     }
 
     /// 공장을 바꾼다(시험·개발 서버: `fake::FakeTranscriber::factory`, 전사기 없음: `NoTranscriber`).
     pub fn with_factory(mut self, factory: Arc<dyn TranscriberFactory>) -> Self {
         self.factory = Some(factory);
+        self
+    }
+
+    /// 이어 받기의 손잡이를 바꾼다(시험: 쉬는 시간 등).
+    pub fn with_resume(mut self, resume: Resume) -> Self {
+        self.resume = resume;
         self
     }
 
@@ -172,25 +179,32 @@ impl Stt {
     }
 
     /// `model_status`.
-    pub fn status(&self, data_dir: &Path) -> ModelStatus {
-        self.downloads.status(self.model.as_ref(), data_dir)
+    pub fn status(&self, data_dir: &Path, cache_dir: &Path) -> ModelStatus {
+        self.downloads.status(self.model.as_ref(), data_dir, cache_dir, self.resume)
     }
 
-    /// `model_download`: 뒤에서 받기 시작하고 바로 돌아온다. 이미 받는 중이거나 이미 있으면 그대로 상태만 준다.
-    /// 모델이 정해지지 않았으면 `MODEL_UNAVAILABLE`.
+    /// `model_download`: 뒤에서 받기 시작하고(받아 둔 것이 있으면 이어서) 바로 돌아온다. 이미 받는 중이거나 이미 있으면
+    /// 그대로 상태만 준다. 모델이 정해지지 않았으면 `MODEL_UNAVAILABLE`.
     pub fn download(&self, data_dir: &Path, cache_dir: &Path) -> Result<ModelStatus, ErrorCode> {
         let spec = self.model.ok_or(ErrorCode::ModelUnavailable)?;
-        model::Downloads::start(&self.downloads, spec, self.policy.clone(), data_dir, cache_dir)?;
-        Ok(self.status(data_dir))
+        model::Downloads::start(&self.downloads, spec, self.policy.clone(), data_dir, cache_dir, self.resume)?;
+        Ok(self.status(data_dir, cache_dir))
     }
 
-    /// `model_delete`: 받는 중이면 그만두게 하고, 받아 둔 모델 파일을 지운다.
-    pub fn delete(&self, data_dir: &Path) -> Result<ModelStatus, ErrorCode> {
+    /// `model_cancel`: 받는 중이면 그만두게 한다. 받은 만큼은 남는다.
+    pub fn cancel(&self, data_dir: &Path, cache_dir: &Path) -> ModelStatus {
         self.downloads.cancel();
+        self.status(data_dir, cache_dir)
+    }
+
+    /// `model_delete`: 받는 중이면 그만두게 하고, 받다 만 것과 받아 둔 모델 파일을 지운다.
+    pub fn delete(&self, data_dir: &Path, cache_dir: &Path) -> Result<ModelStatus, ErrorCode> {
+        self.downloads.cancel();
+        self.downloads.discard(cache_dir)?;
         if let Some(spec) = &self.model {
             model::remove_model(data_dir, spec)?;
         }
-        Ok(self.status(data_dir))
+        Ok(self.status(data_dir, cache_dir))
     }
 
     /// 받는 중인가.

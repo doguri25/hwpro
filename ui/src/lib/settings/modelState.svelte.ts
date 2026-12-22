@@ -3,7 +3,7 @@
 import { backend as appBackend, type AppBackend, type ModelStatus } from '../backend';
 import { modelErrorText } from './modelText';
 
-export type ModelBackend = Pick<AppBackend, 'modelStatus' | 'modelDownload' | 'modelDelete'>;
+export type ModelBackend = Pick<AppBackend, 'modelStatus' | 'modelDownload' | 'modelCancel' | 'modelDelete'>;
 
 export class ModelState {
   /** 아직 묻지 않았으면 null. */
@@ -75,11 +75,18 @@ export class ModelState {
     }
   }
 
-  /** 받기를 그만둔다. 그사이 다 받았으면 지우지 않는다. */
+  /** 받기를 멈춘다(받은 만큼은 남는다). 못 했으면 false. */
   async cancel(): Promise<boolean> {
     if (this.busy) return true;
-    await this.refresh();
-    return this.status?.downloading ? this.remove() : true;
+    this.busy = true;
+    try {
+      this.show(await this.backend.modelCancel());
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.busy = false;
+    }
   }
 
   dispose(): void {

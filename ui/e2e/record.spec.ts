@@ -362,3 +362,57 @@ test('past_recording_from_welcome_into_a_new_document', async ({ page, request, 
   const squash = (t: string) => t.replace(/\s+/g, '');
   await expect.poll(async () => squash(await paperText(page))).toBe(squash(lines.join('')));
 });
+
+// 음성 모델 이어 받기(R3a). 개발 서버의 가짜 전사기는 모델 없이도 되므로, 모델 상태만 여기서 지어 화면 길을 본다
+// (받기·이어 받기 자체는 핵심부 `tests/stt.rs`와 개발 서버 시험이 본다).
+test('record_model_download_stops_and_resumes', async ({ page, request, theme }) => {
+  const bytes = 574_041_195;
+  const model = { present: false, bytes, received: 0, kept: 0, downloading: false, available: true, error: null as string | null };
+  const answer = (change: Partial<typeof model> = {}) => Object.assign(model, change);
+  await page.route('**/cmd/model_status', (r) => r.fulfill({ json: model }));
+  await page.route('**/cmd/model_download', (r) => r.fulfill({ json: answer({ downloading: true, received: model.kept, kept: 0, error: null }) }));
+  await page.route('**/cmd/model_cancel', (r) => r.fulfill({ json: answer({ downloading: false, kept: model.received, received: 0 }) }));
+  await page.route('**/cmd/rec_status', async (r) => {
+    const real = await r.fetch();
+    const body = await real.json();
+    await r.fulfill({ response: real, json: model.present ? body : { ...body, stage: 'off', lines: [] } });
+  });
+
+  const path = await workCopy(request, 'four-pages.hwpx', `model-${theme}`);
+  await openForEdit(page, theme, path);
+  await bar(page).fill('/녹음');
+  await bar(page).press('Enter');
+  const panel = recPanel(page);
+  const card = panel.getByTestId('rec-model');
+  await card.getByRole('button', { name: '받기', exact: true }).click();
+  answer({ received: Math.round(bytes * 0.6) });
+  await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', /^(59|60)$/);
+  await shot(page, `model-downloading-${theme}`);
+
+  await card.getByRole('button', { name: '받기 멈추기' }).click();
+  const resume = card.getByRole('button', { name: '이어 받기 · 219MB 남음' });
+  await expect(resume).toBeVisible();
+  await shot(page, `model-stopped-${theme}`);
+
+  // 끊겨서 실패해도 같은 단추다.
+  await resume.click();
+  answer({ downloading: false, received: 0, kept: Math.round(bytes * 0.6), error: 'MODEL_DOWNLOAD_FAILED' });
+  await expect(card.getByRole('status')).toContainText('음성 모델을 받지 못했습니다.');
+  await expect(resume).toBeVisible();
+  await shot(page, `model-failed-${theme}`);
+
+  await resume.click();
+  await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', /^(59|60)$/);
+  answer({ present: true, downloading: false, received: 0 });
+  await expect(card).toHaveCount(0);
+  await panel.getByRole('button', { name: '멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+
+  // 설정의 모델 줄도 같은 글이다.
+  answer({ present: false, kept: Math.round(bytes * 0.6) });
+  await bar(page).fill('/음성모델');
+  await bar(page).press('Enter');
+  const section = page.getByTestId('model-section');
+  await expect(section.getByRole('button', { name: /이어 받기 · 219MB 남음/ })).toBeVisible();
+  await shot(page, `model-settings-${theme}`);
+});

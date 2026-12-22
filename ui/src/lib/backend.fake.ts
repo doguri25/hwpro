@@ -3575,7 +3575,7 @@ export class FakeBackend implements AppBackend {
 
   // ---- 첫 바퀴 E2 음성 모델: 앱과 같이 받을 모델이 정해져 있고(약 550MB) 아직 없다. 시험은 `voiceModel`을 바꿔 다른 상태를 만든다. ----
   /** 시험 손잡이. `available`이 참이면 `modelDownload`가 곧바로 받은 것으로 친다. */
-  voiceModel: ModelStatus = { present: false, bytes: 574_041_195, received: 0, downloading: false, available: true, error: null };
+  voiceModel: ModelStatus = { present: false, bytes: 574_041_195, received: 0, kept: 0, downloading: false, available: true, error: null };
 
   /** 시험 손잡이: 참이면 받기가 곧바로 끝나지 않고 받는 중이 된다(시험이 `voiceModel`을 바꿔 나아가게 한다). */
   modelSlow = false;
@@ -3591,14 +3591,22 @@ export class FakeBackend implements AppBackend {
       throw new BackendError({ code: 'MODEL_UNAVAILABLE', message: '음성 모델 받기는 아직 준비 중입니다.' });
     }
     if (!this.voiceModel.present && !this.voiceModel.downloading) {
-      this.voiceModel = { ...this.voiceModel, present: !this.modelSlow, downloading: this.modelSlow, received: 0, error: null };
+      const { kept } = this.voiceModel;
+      this.voiceModel = { ...this.voiceModel, present: !this.modelSlow, downloading: this.modelSlow, received: kept, kept: 0, error: null };
     }
+    return { ...this.voiceModel };
+  }
+
+  async modelCancel(): Promise<ModelStatus> {
+    this.record('model_cancel', null);
+    const { downloading, received, kept } = this.voiceModel;
+    this.voiceModel = { ...this.voiceModel, downloading: false, received: 0, kept: downloading ? received : kept };
     return { ...this.voiceModel };
   }
 
   async modelDelete(): Promise<ModelStatus> {
     this.record('model_delete', null);
-    this.voiceModel = { ...this.voiceModel, present: false, downloading: false, received: 0 };
+    this.voiceModel = { ...this.voiceModel, present: false, downloading: false, received: 0, kept: 0 };
     return { ...this.voiceModel };
   }
 

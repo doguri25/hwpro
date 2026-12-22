@@ -1,11 +1,11 @@
 <script lang="ts">
   // `/설정`의 "음성 모델" 구역(첫 바퀴 E2). `/음성모델`도 설정 섬을 열어 이 구역에 초점을 둔다.
-  // 상태는 없음(받을 크기)·받는 중 n%·있음(크기) 셋이고, 경로는 보이지 않는다.
+  // 상태는 없음(받을 크기, 받다 만 것이 있으면 이어 받기)·받는 중 n%·있음(크기) 셋이고, 경로는 보이지 않는다.
   // 받을 모델이 아직 정해지지 않았으면(`available: false`) 단추 대신 "아직 준비 중" 한 줄.
   // 상태를 읽고 받는 일은 `ModelState`가 한다(녹음 패널의 카드와 같은 것 하나를 본다).
   import { onDestroy, onMount } from 'svelte';
   import type { AppBackend } from '../backend';
-  import { absentLine, downloadingLine, MODEL_TEXT, presentLine } from './modelText';
+  import { absentLine, downloadingLine, MODEL_TEXT, presentLine, resumeLabel } from './modelText';
   import { ModelState, voiceModel } from './modelState.svelte';
 
   // 시험만 넘긴다. 설정 섬은 props 없이 그린다.
@@ -40,7 +40,7 @@
   }
 
   async function stop(): Promise<void> {
-    note = (await model.cancel()) ? '' : MODEL_TEXT.deleteFailed;
+    note = (await model.cancel()) ? '' : MODEL_TEXT.stopFailed;
   }
 
   /** 구역에 초점을 둔다(`/음성모델`이 부른다). */
@@ -74,9 +74,9 @@
         <span class="state" role="status" data-testid="model-state">{downloadingLine(status.received, status.bytes)}</span>
         <button class="ghost" onclick={() => void stop()} disabled={busy}>{MODEL_TEXT.stop}</button>
       {:else}
-        <span class="state" data-testid="model-state">{absentLine(status.bytes)}</span>
+        <span class="state" data-testid="model-state">{absentLine(status.kept > 0 ? 0 : status.bytes)}</span>
         <button class="ghost" onclick={() => void download()} disabled={busy}>
-          {MODEL_TEXT.download} <span class="keycap">Enter</span>
+          {status.kept > 0 ? resumeLabel(status.bytes, status.kept) : MODEL_TEXT.download} <span class="keycap">Enter</span>
         </button>
       {/if}
     </div>

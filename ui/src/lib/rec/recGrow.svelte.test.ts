@@ -224,7 +224,7 @@ describe('음성 모델을 패널에서 받기', () => {
     expect(s.session.stage).toBe('waiting');
     expect(p.at('rec-model')?.textContent).toContain('42%');
     expect(p.target.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('42');
-    expect(p.button('그만두기')).toBeDefined();
+    expect(p.button('받기 멈추기')).toBeDefined();
     s.backend.voiceModel = { ...s.backend.voiceModel, present: true, downloading: false };
     s.backend.recStage = 'catchup';
     s.backend.recHeardMs = 1500;
@@ -292,7 +292,7 @@ describe('음성 모델을 패널에서 받기', () => {
     expect(s.said).toEqual([]);
   });
 
-  test('실패하면 까닭과 다시 받기, 그만두면 처음 물음으로', async () => {
+  test('실패하면 까닭과 다시 받기, 멈추면 처음 물음으로', async () => {
     const s = setup();
     s.backend.modelSlow = true;
     await s.session.start(s.doc.docId);
@@ -309,9 +309,10 @@ describe('음성 모델을 패널에서 받기', () => {
     expect(s.model.errorText).not.toBe('');
     p.button('다시 받기')!.click();
     await settle();
-    p.button('그만두기')!.click();
+    p.button('받기 멈추기')!.click();
     await settle();
-    expect(s.called('model_delete')).toHaveLength(1);
+    expect(s.called('model_cancel')).toHaveLength(1);
+    expect(s.called('model_delete'), '받은 것은 지우지 않는다').toHaveLength(0);
     expect(p.at('rec-model')?.textContent).toContain('한 번 받아야 합니다');
     expect(s.session.recording, '녹음은 그대로다').toBe(true);
   });

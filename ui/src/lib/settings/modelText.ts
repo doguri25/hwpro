@@ -9,13 +9,15 @@ export const MODEL_TEXT = {
   notReady: '음성 모델 받기는 아직 준비 중입니다.',
   download: '받기',
   delete: '지우기',
-  stop: '그만두기',
+  /** 녹음 패널의 "멈추기"(녹음)와 헷갈리지 않게 무엇을 멈추는지 적는다. */
+  stop: '받기 멈추기',
   again: '다시 받기',
   /** 진행 막대의 이름. */
   progress: '음성 모델을 받은 만큼',
   downloading: '음성 모델을 받는 중',
   statusFailed: '음성 모델 상태를 확인하지 못했습니다.',
   deleteFailed: '음성 모델을 지우지 못했습니다.',
+  stopFailed: '음성 모델 받기를 멈추지 못했습니다.',
   didDelete: '음성 모델을 지웠습니다.',
   failed: '음성 모델을 받지 못했습니다. 연결을 확인하고 다시 해 주세요.',
   hashMismatch: '받은 음성 모델이 올바르지 않아 쓰지 않았습니다. 다시 받아 주세요.',
@@ -47,6 +49,11 @@ export function afterLine(recording: boolean): string {
 /** 받은 만큼(0~100). */
 export function downloadPercent(received: number, bytes: number): number {
   return bytes > 0 ? Math.min(100, Math.floor((received / bytes) * 100)) : 0;
+}
+
+/** 받다 만 것을 잇는 단추 글(남은 크기). */
+export function resumeLabel(bytes: number, kept: number): string {
+  return `이어 받기 · ${Math.ceil(Math.max(0, bytes - kept) / (1024 * 1024))}MB 남음`;
 }
 
 /** 없음 줄(받을 크기). */
