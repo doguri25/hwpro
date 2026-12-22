@@ -1340,6 +1340,72 @@ pub enum CaretZone {
     Footnote,
 }
 
+/// `doc_caret`의 결과: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `CaretRect`와 json이 같다.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaretAt {
+    #[serde(flatten)]
+    pub rect: CaretRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<CaretZone>,
+}
+
+/// 쪽의 위 여백(머리말)인가 아래 여백(꼬리말)인가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarginKind {
+    Header,
+    Footer,
+}
+
+/// 머리말·꼬리말이 적용되는 쪽.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApplyPages {
+    Both,
+    Odd,
+    Even,
+}
+
+/// `doc_zone`의 인자. `x`·`y`(쪽 px)는 함께 있거나 함께 없다. 하나만 있으면 `BAD_ARGS`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneArgs {
+    pub doc_id: DocId,
+    pub page: u32,
+    pub which: MarginKind,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+}
+
+/// `doc_zone`의 결과: 그 쪽의 머리말(꼬리말)과 들어갈 자리(N5). 있으면 엔진은 이 쪽을 "들어온 쪽"으로 기억해, 같은 머리말
+/// 자리를 다시 물으면 이 쪽의 네모를 준다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneInfo {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub page: u32,
+    pub which: MarginKind,
+    /// 이 쪽에 걸린 것이 있다(감춘 것도 있음이다).
+    pub exists: bool,
+    /// 누른 글자 자리, 누른 곳이 없거나 감춘 쪽이면 처음 자리. 감춘 쪽이면 네모는 그것이 보이는 가장 가까운 쪽의 것이고, 보이는
+    /// 쪽이 없으면 null이다. `exists`인데 null이면 표 칸 안에 놓인 것이라 들어갈 수 없다.
+    pub caret: Option<Caret>,
+    /// 이 쪽의 머리말(꼬리말) 상자. 꼬리말 상자는 본문 아래부터 아래 여백 끝까지다.
+    pub rect: BodyBox,
+    /// 적용 쪽. `caret`이 없으면 null.
+    pub apply: Option<ApplyPages>,
+    /// 그것이 놓인 구역. 없으면 이 쪽의 구역.
+    pub section: u32,
+    /// 앞 구역의 것을 이어받았다.
+    pub inherited: bool,
+    /// 이 쪽에서 감춰졌다(감추기, 구역의 첫 쪽 감추기).
+    pub hidden: bool,
+    /// 글을 고칠 수 없다. `exists`가 거짓이면 보기만 하는 문서인지만 말한다.
+    pub locked: bool,
+}
+
 /// `doc_edit`·`doc_undo`·`doc_redo`·`doc_compose`의 결과.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1379,6 +1445,9 @@ pub struct Selection {
     pub anchor: TextPos,
     pub focus: TextPos,
     pub rects: Vec<SelRect>,
+    /// `Caret.zone`과 같다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<CaretZone>,
 }
 
 /// 커서 이동 종류.
@@ -1402,6 +1471,9 @@ pub struct Moved {
     pub pos: TextPos,
     pub rect: Option<CaretRect>,
     pub preferred_x: Option<f32>,
+    /// `Caret.zone`과 같다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<CaretZone>,
 }
 
 /// 고칠 수 있는 문서인가. 고칠 수 없으면 이유가 붙는다.

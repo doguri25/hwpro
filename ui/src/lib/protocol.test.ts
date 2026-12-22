@@ -8,6 +8,7 @@ import {
   SAVE_STATE_LABEL,
   isAppInfo,
   isCaret,
+  isCaretAt,
   isCmdError,
   isCmdErrorStrict,
   isDocCatalog,
@@ -38,6 +39,7 @@ import {
   isSaveState,
   isSelection,
   isTextPos,
+  isZoneInfo,
   type NotEditableReason,
   type SaveReason,
 } from './protocol';
@@ -68,6 +70,8 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaret)],
+  ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
+  ['zone_info', (v) => Array.isArray(v) && v.length === 4 && v.every(isZoneInfo)],
   ['format_state', isFormatState],
   ['page_number_state', isPageNumberState],
   ['page_setup', isPageSetup],
@@ -565,6 +569,45 @@ describe('모양 계약', () => {
     }
     expect(sent[0].url.endsWith('/cmd/doc_page_setup')).toBe(true);
     expect(sent[0].body).toEqual({ docId: 'd1', page: 1 });
+  });
+
+  test('머리말·꼬리말에 들어가기(N5)', async () => {
+    const [footer, hidden, inCell, none] = find('zone_info.json');
+    expect(footer.caret.zone).toBe('footer');
+    expect([hidden.hidden, hidden.caret.rect]).toEqual([true, null]);
+    expect([inCell.exists, inCell.caret, none.exists, none.caret]).toEqual([true, null, false, null]);
+    for (const bad of [{ which: 'footnote' }, { apply: 'first' }, { caret: undefined }, { rect: null }, { hidden: 0 }, { extra: 1 }]) {
+      expect(isZoneInfo({ ...footer, ...bad }), JSON.stringify(bad)).toBe(false);
+    }
+    // 본문의 답에는 `zone`이 없고, 있으면 아는 종류여야 한다.
+    const [body, inFooter] = find('caret_at.json');
+    expect(['zone' in body, inFooter.zone]).toEqual([false, 'footer']);
+    for (const [guard, value] of [[isCaretAt, body], [isSelection, find('selection.json')], [isMoved, find('moved.json')[0]]] as const) {
+      expect([guard({ ...value, zone: 'header' }), guard({ ...value, zone: 'body' }), guard({ ...value, zone: null })]).toEqual([true, false, false]);
+    }
+
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
+      sent.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({}) };
+    });
+    try {
+      await createBackend().docZone('d1', 1, 'footer');
+      await createBackend().docZone('d1', 1, 'header', { x: 0, y: 2.5 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent.every((s) => s.url.endsWith('/cmd/doc_zone'))).toBe(true);
+    expect(sent.map((s) => s.body)).toEqual([{ docId: 'd1', page: 1, which: 'footer' }, { docId: 'd1', page: 1, which: 'header', x: 0, y: 2.5 }]);
+
+    const fake = new FakeBackend();
+    await expect(fake.docZone('d1', 0, 'header')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+    const { docId } = fake.add({ name: 'a.hwp', pages: [{ index: 0, width: 794, height: 1123, pageNumber: 1, footerTop: 1009, headerBottom: 113 }] });
+    for (const [which, y, height] of [['header', 0, 113], ['footer', 1009, 114]] as const) {
+      const z = await fake.docZone(docId, 0, which, { x: 1, y: 1 });
+      expect([isZoneInfo(z), z.exists, z.rect]).toEqual([true, false, { x: 0, y, width: 794, height }]);
+    }
+    await expect(fake.docZone(docId, 1, 'header')).rejects.toMatchObject({ code: 'PAGE_OUT_OF_RANGE' });
   });
 
   test('모양 명령 가드는 빠진 키를 받고 모르는 키·잘못된 값을 거절한다', () => {

@@ -1,0 +1,440 @@
+//! 머리말·꼬리말의 커서·누르기·선택·이동(두 번째 바퀴 N5 ③, docs/dev/M5-글자리-넓히기.md 4-2).
+//!
+//! 머리말 하나는 여러 쪽에 그려지므로 글 자리만으로는 네모가 정해지지 않는다. 들어온 쪽(`DocEngine::zone_page`)을 기억해 그
+//! 쪽의 네모를 주고, 그 쪽에 더는 보이지 않으면 보이는 가장 가까운 쪽의 것을 준다. 기억한 쪽 번호는 그대로 두므로 되돌려서
+//! 다시 보이면 그 쪽으로 돌아온다. 본문이나 칸의 자리를 물으면 잊는다.
+//!
+//! 네모는 그 쪽 그림 나무의 머리말 마디에서 잰다(`glyphs`). rhwp의 머리말 커서 함수는 쓰지 않는다: 컨트롤이 아니라 (구역,
+//! 적용 쪽)으로 가리켜 같은 것이 둘이면 다른 머리말을 주고, 필드 뒤의 x를 표지 글자의 너비로 잰다.
+
+use rhwp::model::control::Control;
+use rhwp::model::header_footer::HeaderFooterApply;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::table::Table;
+use rhwp::renderer::pagination::{ActiveHeaderFooter, HeaderFooterRef, HeaderFooterTableStep};
+use rhwp::renderer::render_tree::{PageRenderTree, RenderNode, RenderNodeType};
+use rhwp::DocumentCore;
+use serde::Deserialize;
+
+use super::glyphs::{ParaGlyphs, Spot};
+use super::{char_len, cmp_pos, container, container_end, leaf, next_boundary, with_leaf};
+use crate::engine::error::EngineError;
+use crate::engine::pages;
+use crate::engine::place::page_range;
+use crate::engine::zone::{self, Zone};
+use crate::engine::DocEngine;
+use crate::protocol::{
+    ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, MarginKind, Motion, SelRect, TextPos, ZoneInfo,
+    HU_PER_PX,
+};
+
+/// 보이는 쪽을 찾을 때 그림 나무를 지어 보는 최대 쪽 수. 나무를 짓기 전에 (구역, 적용 쪽)으로 거르므로, 같은 적용 쪽의 머리말이
+/// 한 구역에 여럿이거나 감춘 쪽이 이어질 때만 여러 번 짓는다.
+const TREES_MAX: u32 = 16;
+
+/// 머리말·꼬리말 컨트롤 하나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Margin {
+    kind: MarginKind,
+    section: u32,
+    para: u32,
+    control: u32,
+    apply: ApplyPages,
+}
+
+fn apply_of(a: HeaderFooterApply) -> ApplyPages {
+    match a {
+        HeaderFooterApply::Both => ApplyPages::Both,
+        HeaderFooterApply::Odd => ApplyPages::Odd,
+        HeaderFooterApply::Even => ApplyPages::Even,
+    }
+}
+
+fn head_foot(c: &Control) -> Option<(MarginKind, HeaderFooterApply)> {
+    match c {
+        Control::Header(h) => Some((MarginKind::Header, h.apply_to)),
+        Control::Footer(f) => Some((MarginKind::Footer, f.apply_to)),
+        _ => None,
+    }
+}
+
+impl Margin {
+    /// `pos`가 머리말·꼬리말 자리면 그 컨트롤.
+    pub(super) fn of(core: &DocumentCore, pos: &TextPos) -> Option<Margin> {
+        if !matches!(zone::zone_of(core, pos), Ok(Zone::Header | Zone::Footer)) {
+            return None;
+        }
+        Self::at(core, pos.section, pos.para, pos.cell.first()?.control)
+    }
+
+    /// 본문 문단에 바로 붙은 컨트롤이 머리말·꼬리말이면 그것.
+    fn at(core: &DocumentCore, section: u32, para: u32, control: u32) -> Option<Margin> {
+        let p = core.document().sections.get(section as usize)?.paragraphs.get(para as usize)?;
+        let (kind, apply) = head_foot(p.controls.get(control as usize)?)?;
+        Some(Margin { kind, section, para, control, apply: apply_of(apply) })
+    }
+
+    /// 안쪽 문단 0의 처음.
+    fn start(&self) -> TextPos {
+        TextPos { section: self.section, para: self.para, offset: 0, cell: vec![CellStep { control: self.control, cell: 0, para: 0 }] }
+    }
+}
+
+/// 그림 나무의 머리말(꼬리말) 마디. 감추기 컨트롤이 있는 쪽에는 없다.
+fn node_of(tree: &PageRenderTree, kind: MarginKind) -> Option<&RenderNode> {
+    tree.root.children.iter().find(|n| match n.node_type {
+        RenderNodeType::Header => kind == MarginKind::Header,
+        RenderNodeType::Footer => kind == MarginKind::Footer,
+        _ => false,
+    })
+}
+
+/// 마디에 그려진 컨트롤의 (구역, 문단, 컨트롤). 걸린 것이 없으면 None.
+fn source_of(node: &RenderNode) -> Option<(u32, u32, u32)> {
+    let (section, r) = node.header_footer_source.as_ref()?;
+    let n = |v: usize| u32::try_from(v).ok();
+    Some((n(*section)?, n(r.outer_para_index)?, n(r.outer_control_index)?))
+}
+
+/// 한 쪽에 그려진 머리말·꼬리말 하나.
+struct View {
+    /// 안쪽 문단마다. 글자 자리를 못 맞춘 문단(세로쓰기 등)은 None.
+    paras: Vec<Option<ParaGlyphs>>,
+}
+
+impl View {
+    /// `area`는 여백 상자.
+    fn read(core: &DocumentCore, node: &RenderNode, page: u32, paras: &[Paragraph], area: &BodyBox) -> View {
+        let (x, mut below, limit) = (f64::from(area.x), f64::from(area.y), f64::from(area.y + area.height));
+        let mut out = Vec::with_capacity(paras.len());
+        for (i, p) in paras.iter().enumerate() {
+            let read = ParaGlyphs::read_margin(node, page, i, p).or_else(|| {
+                let shape = core.document().doc_info.char_shapes.get(p.char_shape_id_at(0)? as usize)?;
+                let size = f64::from(shape.base_size) / f64::from(HU_PER_PX);
+                (p.text.is_empty() && size > 0.0).then(|| ParaGlyphs::bare(node, page, i, p, (x, below, limit), size))
+            });
+            below = read.iter().flat_map(|g| g.rows()).fold(below, |y, r| y.max(r.3));
+            out.push(read);
+        }
+        View { paras: out }
+    }
+
+    fn para(&self, para: u32) -> Option<&ParaGlyphs> {
+        self.paras.get(para as usize)?.as_ref()
+    }
+
+    fn caret(&self, at: &TextPos) -> Option<Spot> {
+        self.para(leaf(at))?.caret(at.offset).map(|(spot, _)| spot)
+    }
+
+    /// 모든 줄: (문단, 그 문단의 몇째 줄, 네모). 문서 차례.
+    fn rows(&self) -> impl Iterator<Item = (u32, usize, (f64, f64, f64, f64))> + '_ {
+        (0u32..)
+            .zip(&self.paras)
+            .filter_map(|(p, g)| Some((p, g.as_ref()?)))
+            .flat_map(|(p, g)| g.rows().enumerate().map(move |(i, b)| (p, i, b)))
+    }
+
+    /// `(x, y)`에 가장 가까운 줄의 글 자리: (문단, offset, 줄).
+    fn hit(&self, x: f64, y: f64) -> Option<(u32, u32, usize)> {
+        let gap = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
+        let far = |b: &(f64, f64, f64, f64)| (gap(y, b.1, b.3), gap(x, b.0, b.2), (y - (b.1 + b.3) / 2.0).abs());
+        let (para, row, _) = self.rows().min_by(|a, b| {
+            let (a, b) = (far(&a.2), far(&b.2));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
+        })?;
+        let (offset, row) = self.para(para)?.hit_row(x, y, row)?;
+        Some((para, offset, row))
+    }
+}
+
+/// 글자 묶음 가운데면 묶음 뒤.
+fn whole(text: &str, offset: u32) -> u32 {
+    offset.checked_sub(1).and_then(|o| next_boundary(text, o)).unwrap_or(offset)
+}
+
+/// 구역의 머리말·꼬리말(표 칸 안에 놓인 것까지)을 rhwp가 고를 때 쓰는 꼴로 모은다.
+type Entry = (usize, HeaderFooterRef, bool, HeaderFooterApply);
+
+fn entries(section: usize, paras: &[Paragraph]) -> Vec<Entry> {
+    fn add(c: &Control, top: usize, control: usize, section: usize, path: &[HeaderFooterTableStep], out: &mut Vec<Entry>) {
+        if let Some((kind, apply)) = head_foot(c) {
+            let r = HeaderFooterRef { para_index: top, control_index: control, source_section_index: section, table_path: path.to_vec() };
+            out.push((top, r, kind == MarginKind::Header, apply));
+        } else if let Control::Table(t) = c {
+            in_table(t, top, control, section, path, out);
+        }
+    }
+    fn in_table(t: &Table, top: usize, control: usize, section: usize, path: &[HeaderFooterTableStep], out: &mut Vec<Entry>) {
+        for (cell_index, cell) in t.cells.iter().enumerate() {
+            for (cell_para_index, p) in cell.paragraphs.iter().enumerate() {
+                let mut path = path.to_vec();
+                path.push(HeaderFooterTableStep { table_control_index: control, cell_index, cell_para_index });
+                p.controls.iter().enumerate().for_each(|(i, c)| add(c, top, i, section, &path, out));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (top, p) in paras.iter().enumerate() {
+        p.controls.iter().enumerate().for_each(|(i, c)| add(c, top, i, section, &[], &mut out));
+    }
+    out
+}
+
+impl DocEngine {
+    /// 물은 자리가 본문이나 칸이면 들어온 쪽을 잊는다.
+    pub(super) fn note_place(&mut self, pos: &TextPos) {
+        if matches!(zone::zone_of(&self.core, pos), Ok(Zone::Body | Zone::Cell)) {
+            self.zone_page = None;
+        }
+    }
+
+    /// `m`이 `page`에 그려졌으면 그 그림. `trees`는 더 지어 볼 수 있는 나무 수.
+    fn margin_on(&self, m: &Margin, page: u32, trees: &mut u32) -> Option<View> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            section_index: u32,
+            apply_to: u8,
+        }
+        let json = self.core.get_header_footer_edit_target_native(page, m.kind == MarginKind::Header).ok()?;
+        let t: Target = serde_json::from_str(&json).ok()?;
+        let apply = match m.apply {
+            ApplyPages::Both => 0,
+            ApplyPages::Even => 1,
+            ApplyPages::Odd => 2,
+        };
+        if (t.section_index, t.apply_to) != (m.section, apply) || *trees == 0 {
+            return None;
+        }
+        *trees -= 1;
+        let tree = self.core.build_page_render_tree(page).ok()?;
+        let node = node_of(&tree, m.kind)?;
+        if source_of(node)? != (m.section, m.para, m.control) {
+            return None;
+        }
+        let area = pages::margin_of(&self.page_info(page).ok()?, m.kind).ok()?;
+        Some(View::read(&self.core, node, page, container(&self.core, &m.start()).ok()?, &area))
+    }
+
+    /// `m`이 보이는 쪽의 그림: 들어온 쪽에서 가장 가까운 쪽(같은 거리면 앞쪽), 기억이 없으면 처음 보이는 쪽.
+    fn margin_view(&self, m: &Margin) -> Option<View> {
+        let count = self.page_count();
+        if let Some(at) = self.zone_page.map(|p| p.min(count.saturating_sub(1))) {
+            let mut trees = TREES_MAX;
+            for d in 0..count {
+                let near = [at.checked_sub(d), at.checked_add(d).filter(|_| d > 0)];
+                for page in near.into_iter().flatten().filter(|&p| p < count) {
+                    if let Some(v) = self.margin_on(m, page, &mut trees) {
+                        return Some(v);
+                    }
+                }
+                if trees == 0 {
+                    break;
+                }
+            }
+        }
+        // 머리말은 그 컨트롤이 놓인 문단의 쪽부터 그려진다.
+        let mut trees = TREES_MAX;
+        (page_range(&self.core, m.section, m.para).0..count).find_map(|page| self.margin_on(m, page, &mut trees))
+    }
+
+    /// 머리말·꼬리말 자리의 커서 네모.
+    pub(super) fn margin_rect(&self, m: &Margin, pos: &TextPos) -> Option<CaretRect> {
+        self.margin_view(m)?.caret(pos).map(|s| s.rect)
+    }
+
+    /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `m` 안이다.
+    pub(super) fn margin_boxes(&self, m: &Margin, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
+        let (start, end) = if cmp_pos(a, b).is_le() { (a, b) } else { (b, a) };
+        let Some(view) = self.margin_view(m).filter(|_| start != end) else { return Vec::new() };
+        (leaf(start)..=leaf(end))
+            .filter_map(|p| {
+                let from = if p == leaf(start) { start.offset } else { 0 };
+                let to = if p == leaf(end) { end.offset } else { u32::MAX };
+                Some(view.para(p)?.boxes(from, to))
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// 위아래·줄 처음과 끝·목록 처음과 끝(좌우는 `step_left`·`step_right`가 목록 안에서 움직인다). 돌려주는 x는 위아래만.
+    pub(super) fn margin_move(
+        &self,
+        m: &Margin,
+        pos: &TextPos,
+        motion: Motion,
+        preferred_x: Option<f32>,
+    ) -> Result<(TextPos, Option<f32>), EngineError> {
+        let end = match motion {
+            Motion::Left => return Ok((self.step_left(pos)?, None)),
+            Motion::Right => return Ok((self.step_right(pos)?, None)),
+            Motion::DocStart => return Ok((m.start(), None)),
+            Motion::DocEnd => return Ok((container_end(&self.core, pos)?, None)),
+            Motion::Down | Motion::LineEnd => true,
+            Motion::Up | Motion::LineStart => false,
+        };
+        let view = self.margin_view(m);
+        let spot = view.as_ref().and_then(|v| Some((v, v.caret(pos)?)));
+        if matches!(motion, Motion::LineStart | Motion::LineEnd) {
+            let edge = spot.and_then(|(v, s)| v.para(leaf(pos))?.row_ends(s.row));
+            let len = char_len(super::para_text(&self.core, pos)?);
+            let (a, b) = edge.unwrap_or((0, len));
+            return Ok((with_leaf(pos, leaf(pos), if end { b } else { a }), None));
+        }
+        let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
+        let Some((view, spot)) = spot else { return Ok((pos.clone(), preferred_x)) };
+        let x = preferred_x.unwrap_or(spot.rect.x);
+        let to = self.next_row(view, pos, spot.row, end, f64::from(x));
+        Ok((to.unwrap_or_else(|| pos.clone()), Some(x)))
+    }
+
+    /// 아래(위) 줄에서 `x`에 가장 가까운 자리. 끝 줄이면 None.
+    fn next_row(&self, view: &View, pos: &TextPos, row: usize, down: bool, x: f64) -> Option<TextPos> {
+        let rows: Vec<_> = view.rows().collect();
+        let now = rows.iter().position(|&(p, r, _)| (p, r) == (leaf(pos), row))?;
+        // 한 줄이 개체를 사이에 두고 나뉘면 높이가 같다. 높이가 다른 줄까지 간다.
+        let other = |r: &&(u32, usize, (f64, f64, f64, f64))| (r.2 .1 - rows[now].2 .1).abs() > 0.5;
+        let &(para, row, _) = if down { rows[now + 1..].iter().find(other) } else { rows[..now].iter().rev().find(other) }?;
+        let g = view.para(para)?;
+        let text = &container(&self.core, pos).ok()?.get(para as usize)?.text;
+        let mut offset = whole(text, g.on_line(row, x)?);
+        // 줄이 넘어가는 자리의 커서는 앞줄 끝에 선다. 그 줄 처음으로 가려면 한 글자 뒤에 선다(안 그러면 더 내려가지 못한다).
+        if offset > 0 && g.row_ends(row)?.0 == offset && g.caret(offset)?.0.row != row {
+            offset = next_boundary(text, offset).unwrap_or(offset);
+        }
+        Some(with_leaf(pos, para, offset))
+    }
+
+    /// 감추지 않았으면 이 쪽에 걸렸을 머리말·꼬리말. rhwp가 쪽마다 고르는 규칙(`ActiveHeaderFooter`와 앞 구역 이어받기)을 따른다.
+    fn margin_under(&self, page: u32, section: u32, odd: bool, kind: MarginKind) -> Option<HeaderFooterRef> {
+        let header = kind == MarginKind::Header;
+        let sections = &self.core.document().sections;
+        let (mut carry_odd, mut carry_even) = (None, None);
+        for (i, s) in sections.iter().enumerate().take(section as usize) {
+            for (_, r, h, apply) in entries(i, &s.paragraphs) {
+                if h != header {
+                    continue;
+                }
+                if apply != HeaderFooterApply::Even {
+                    carry_odd = Some(r.clone());
+                }
+                if apply != HeaderFooterApply::Odd {
+                    carry_even = Some(r);
+                }
+            }
+        }
+        let mut active = ActiveHeaderFooter::default();
+        active.accumulate(&entries(section as usize, &sections.get(section as usize)?.paragraphs), self.last_para(page, section));
+        let (h, f) = active.active(u32::from(odd));
+        (if header { h } else { f }).or(if odd { carry_odd } else { carry_even })
+    }
+
+    /// `page`에 놓인 마지막 최상위 문단(구역의 마지막 쪽이면 끝까지).
+    fn last_para(&self, page: u32, section: u32) -> usize {
+        #[derive(Deserialize)]
+        struct At {
+            sec: u32,
+            para: usize,
+        }
+        #[derive(Deserialize)]
+        struct Page {
+            page: u32,
+        }
+        let next = self.core.get_position_of_page_native(page as usize + 1).ok().and_then(|j| serde_json::from_str::<At>(&j).ok());
+        let Some(next) = next.filter(|n| n.sec == section) else { return usize::MAX };
+        // 다음 쪽 첫 문단이 이 쪽에서 이어진 것이면 이 쪽에도 있다.
+        let first = self.core.get_page_of_position_native(section as usize, next.para).ok().and_then(|j| serde_json::from_str::<Page>(&j).ok());
+        if first.is_some_and(|f| f.page <= page) { next.para } else { next.para.saturating_sub(1) }
+    }
+
+    /// `page`쪽의 머리말(꼬리말)을 묻는다(`doc_zone`). `at`은 누른 곳(쪽 px)이고 없으면 처음 자리를 준다. 있으면 그 쪽을 들어온
+    /// 쪽으로 기억한다. `doc_id`는 비워 둔다.
+    pub fn zone_info(&mut self, page: u32, which: MarginKind, at: Option<(f32, f32)>) -> Result<ZoneInfo, EngineError> {
+        let info = self.page_info(page)?;
+        let here = pages::section_of(&info)?;
+        let rect = pages::margin_of(&info, which)?;
+        let tree = self
+            .core
+            .build_page_render_tree(page)
+            .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("{page}쪽 그림: {e}")))?;
+        let node = node_of(&tree, which);
+        let shown = node.and_then(source_of);
+        let mut out = ZoneInfo {
+            doc_id: String::new(),
+            revision: self.revision,
+            page,
+            which,
+            exists: false,
+            caret: None,
+            rect,
+            apply: None,
+            section: here,
+            inherited: false,
+            hidden: false,
+            locked: !self.editability.editable,
+        };
+        // 감춘 쪽: 감추기 컨트롤이 있으면 마디가 없고, 구역의 "첫 쪽 감추기"면 마디가 비었다.
+        let source = match shown {
+            Some(s) => Some((s, None)),
+            None if node.is_none() || self.first_page_hides(page, here, which) => {
+                let odd = self.pages.get(page as usize).is_none_or(|p| p.page_number % 2 == 1);
+                let n = |v: usize| u32::try_from(v).ok();
+                self.margin_under(page, here, odd, which)
+                    .and_then(|r| Some(((n(r.source_section_index)?, n(r.para_index)?, n(r.control_index)?), Some(r))))
+            }
+            None => None,
+        };
+        let Some(((section, para, control), under)) = source else { return Ok(out) };
+        let in_cell = under.as_ref().is_some_and(|r| !r.table_path.is_empty());
+        let margin = Margin::at(&self.core, section, para, control).filter(|m| m.kind == which && !in_cell);
+        (out.exists, out.section) = (true, section);
+        (out.inherited, out.hidden) = (section != here, shown.is_none());
+        let Some(m) = margin else {
+            // 표 칸 안에 놓인 머리말은 우리 글 자리로 가리키지 못한다.
+            out.locked = true;
+            return Ok(out);
+        };
+        out.apply = Some(m.apply);
+        self.zone_page = Some(page);
+        let start = m.start();
+        let paras = container(&self.core, &start)?;
+        let hit = node.filter(|_| shown.is_some()).zip(at).and_then(|(node, (x, y))| {
+            let view = View::read(&self.core, node, page, paras, &out.rect);
+            let (p, offset, row) = view.hit(f64::from(x), f64::from(y))?;
+            let offset = whole(&paras.get(p as usize)?.text, offset);
+            Some((with_leaf(&start, p, offset), view.para(p)?.caret_on(offset, row)?.rect))
+        });
+        let (pos, rect) = match hit {
+            Some((pos, rect)) => (pos, Some(rect)),
+            None => (start.clone(), self.margin_rect(&m, &start)),
+        };
+        out.locked = !self.margin_open(&pos);
+        let zone = match which {
+            MarginKind::Header => CaretZone::Header,
+            MarginKind::Footer => CaretZone::Footer,
+        };
+        out.caret = Some(Caret { pos, rect, zone: Some(zone) });
+        Ok(out)
+    }
+
+    /// 구역의 "첫 쪽 감추기"가 켜진 구역의 첫 쪽인가.
+    fn first_page_hides(&self, page: u32, section: u32, which: MarginKind) -> bool {
+        let Some(s) = self.core.document().sections.get(section as usize) else { return false };
+        let hides = match which {
+            MarginKind::Header => s.section_def.hide_header,
+            MarginKind::Footer => s.section_def.hide_footer,
+        };
+        let before = page.checked_sub(1).and_then(|p| self.page_info(p).ok()).and_then(|j| pages::section_of(&j).ok());
+        hides && before != Some(section)
+    }
+
+    /// 이 자리에 글을 넣을 수 있게 열려 있나(글 넣기가 묻는 잠금 그대로).
+    fn margin_open(&mut self, at: &TextPos) -> bool {
+        if !self.editability.editable {
+            return false;
+        }
+        let Ok(base) = self.ensure_base() else { return false };
+        self.check_locks(&base, &EditCmd::InsertText { at: at.clone(), text: " ".into() }).is_ok()
+    }
+}

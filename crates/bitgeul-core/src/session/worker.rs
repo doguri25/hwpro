@@ -27,9 +27,9 @@ use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::history;
 use crate::protocol::{
-    Caret, CaretRect, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
-    Selection, TextPos,
+    Caret, CaretAt, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
+    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    Selection, TextPos, ZoneInfo,
 };
 
 use super::gate::OpenGate;
@@ -53,7 +53,7 @@ pub(crate) enum Job {
     Redo(Reply<Option<EditResult>>),
     Compose { at: TextPos, text: String, reply: Reply<EditResult> },
     Hit { page: u32, x: f32, y: f32, reply: Reply<Option<Caret>> },
-    Caret { pos: TextPos, reply: Reply<Option<CaretRect>> },
+    Caret { pos: TextPos, reply: Reply<Option<CaretAt>> },
     Select { anchor: TextPos, focus: TextPos, reply: Reply<Selection> },
     Move { pos: TextPos, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
@@ -67,6 +67,7 @@ pub(crate) enum Job {
     /// 지금 모양 값(M3d). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
     PageNumber { page: u32, reply: Reply<PageNumberState> },
+    Zone { page: u32, which: MarginKind, at: Option<(f32, f32)>, reply: Reply<ZoneInfo> },
     PageSetup { page: u32, reply: Reply<PageSetup> },
     /// 문서 카탈로그(M3d). hwpx는 병합 기준을 먼저 만들 수 있어 상태를 새로 적는다.
     Catalog(Reply<DocCatalog>),
@@ -147,6 +148,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::PageNumber { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Zone { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::PageSetup { reply, .. } => {
@@ -558,7 +562,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Hit { page, x, y, reply } => {
                 run_job(id, &mut engine, shared, reply, |e| e.hit(page, x, y))
             }
-            Job::Caret { pos, reply } => run_job(id, &mut engine, shared, reply, |e| e.caret_rect(&pos)),
+            Job::Caret { pos, reply } => run_job(id, &mut engine, shared, reply, |e| e.caret_at(&pos)),
             Job::Select { anchor, focus, reply } => {
                 run_job(id, &mut engine, shared, reply, |e| e.select(&anchor, &focus))
             }
@@ -619,6 +623,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::PageNumber { page, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.page_number_state(page).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::Zone { page, which, at, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.zone_info(page, which, at).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });

@@ -1,0 +1,36 @@
+{
+  "anchor": {
+    "section": 0,
+    "para": 0,
+    "offset": 1,
+    "cell": [
+      {
+        "control": 3,
+        "cell": 0,
+        "para": 0
+      }
+    ]
+  },
+  "focus": {
+    "section": 0,
+    "para": 0,
+    "offset": 4,
+    "cell": [
+      {
+        "control": 3,
+        "cell": 0,
+        "para": 0
+      }
+    ]
+  },
+  "rects": [
+    {
+      "page": 1,
+      "x": 96.5,
+      "y": 1020.0,
+      "width": 40.0,
+      "height": 18.5
+    }
+  ],
+  "zone": "footer"
+}

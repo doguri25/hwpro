@@ -109,11 +109,34 @@ export type CaretZone = 'header' | 'footer' | 'footnote';
 export interface Caret { pos: TextPos; rect: CaretRect | null;
   /** 커서가 머리말·꼬리말·각주 안이면 그 종류. 본문과 표 칸이면 없다. */
   zone?: CaretZone }
+/** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
+export interface CaretAt extends CaretRect { zone?: CaretZone }
+export type MarginKind = 'header' | 'footer';
+/** `docZone`의 답(N5): 그 쪽의 머리말(꼬리말)과 들어갈 자리. 있으면 핵심부가 이 쪽을 기억해, 같은 머리말 자리를 다시 물으면 이 쪽의
+ * 네모를 준다. 본문·표 칸의 자리를 물으면(누르기·커서·선택·이동) 잊는다. */
+export interface ZoneInfo { docId: DocId; revision: number; page: number; which: MarginKind;
+  /** 이 쪽에 걸린 것이 있다(감춘 것도 있음이다). */
+  exists: boolean;
+  /** 누른 글자 자리(누른 곳을 주지 않았거나 감춘 쪽이면 처음 자리). 감춘 쪽이면 네모는 보이는 가장 가까운 쪽의 것이고, 없으면 null.
+   * `exists`인데 null이면 표 칸 안에 놓인 것이라 들어갈 수 없다. */
+  caret: Caret | null;
+  /** 이 쪽의 머리말(꼬리말) 상자(쪽 px). 꼬리말 상자는 본문 아래부터 아래 여백 끝까지. */
+  rect: { x: number; y: number; width: number; height: number };
+  /** 적용 쪽. `caret`이 없으면 null. */
+  apply: 'both' | 'odd' | 'even' | null;
+  /** 그것이 놓인 구역(없으면 이 쪽의 구역)과, 앞 구역의 것을 이어받았는지. */
+  section: number; inherited: boolean;
+  /** 이 쪽에서 감춰졌다. */
+  hidden: boolean;
+  /** 글을 고칠 수 없다. `exists`가 거짓이면 보기만 하는 문서인지만 말한다. */
+  locked: boolean }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 쪽 번호·용지의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
-export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[] }
+export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[];
+  /** `Caret.zone`과 같다. */
+  zone?: CaretZone }
 // ---- M3c 그림 넣기 ----
 export const PICTURE_MAX_BYTES = 20 * 1024 * 1024;
 export const PICTURES_PAGES_MAX = 8;
@@ -159,7 +182,9 @@ export interface CheckFinding {
 }
 export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
-export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null }
+export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
+  /** `Caret.zone`과 같다. */
+  zone?: CaretZone }
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }
 export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
@@ -275,7 +300,7 @@ export interface Backend {
   docRedo(docId: DocId): Promise<EditResult | null>;
   docCompose(docId: DocId, at: TextPos, text: string): Promise<EditResult>;
   docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null>;
-  docCaret(docId: DocId, pos: TextPos): Promise<CaretRect | null>;
+  docCaret(docId: DocId, pos: TextPos): Promise<CaretAt | null>;
   docSelect(docId: DocId, anchor: TextPos, focus: TextPos): Promise<Selection>;
   docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved>;
   docText(docId: DocId, from: TextPos, to: TextPos): Promise<string>;
@@ -301,6 +326,8 @@ export interface Backend {
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
   docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
+  /** `at`은 누른 곳(쪽 px). 없으면 처음 자리를 준다. */
+  docZone(docId: DocId, page: number, which: MarginKind, at?: { x: number; y: number }): Promise<ZoneInfo>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -321,6 +348,8 @@ const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote'] satisfies CaretZone[];
+const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
+const APPLY_PAGES: readonly unknown[] = ['both', 'odd', 'even', null] satisfies ZoneInfo['apply'][];
 const HEAD_KINDS: readonly string[] = ['none', 'bullet', 'number', 'outline'];
 
 type Rec = Record<string, unknown>;
@@ -744,15 +773,17 @@ export function isEditCmd(v: unknown): v is EditCmd {
   }
 }
 
+const isRectVals = (v: Rec): boolean => isUint(v.page) && isNum(v.x) && isNum(v.y) && isNum(v.height);
+
 function isCaretRect(v: unknown): v is CaretRect {
-  return (
-    isRec(v) &&
-    hasExactKeys(v, ['page', 'x', 'y', 'height']) &&
-    isUint(v.page) &&
-    isNum(v.x) &&
-    isNum(v.y) &&
-    isNum(v.height)
-  );
+  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height']) && isRectVals(v);
+}
+
+/** 붙어 있으면 아는 종류여야 하는 `zone`. */
+const isZoneKey = (v: Rec): boolean => v.zone === undefined || CARET_ZONES.includes(v.zone as string);
+
+export function isCaretAt(v: unknown): v is CaretAt {
+  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone'])]) && isRectVals(v) && isZoneKey(v);
 }
 
 export function isCaret(v: unknown): v is Caret {
@@ -761,7 +792,26 @@ export function isCaret(v: unknown): v is Caret {
     hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone'])]) &&
     isTextPos(v.pos) &&
     (v.rect === null || isCaretRect(v.rect)) &&
-    (v.zone === undefined || CARET_ZONES.includes(v.zone as string))
+    isZoneKey(v)
+  );
+}
+
+export function isZoneInfo(v: unknown): v is ZoneInfo {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'page', 'which', 'exists', 'caret', 'rect', 'apply', 'section', 'inherited', 'hidden', 'locked']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.page) &&
+    MARGIN_KINDS.includes(v.which) &&
+    isBool(v.exists) &&
+    (v.caret === null || isCaret(v.caret)) &&
+    isBodyBox(v.rect) &&
+    APPLY_PAGES.includes(v.apply) &&
+    isUint(v.section) &&
+    isBool(v.inherited) &&
+    isBool(v.hidden) &&
+    isBool(v.locked)
   );
 }
 
@@ -795,7 +845,8 @@ function isSelRect(v: unknown): v is SelRect {
 export function isSelection(v: unknown): v is Selection {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['anchor', 'focus', 'rects']) &&
+    hasExactKeys(v, ['anchor', 'focus', 'rects', ...given(v, ['zone'])]) &&
+    isZoneKey(v) &&
     isTextPos(v.anchor) &&
     isTextPos(v.focus) &&
     Array.isArray(v.rects) &&
@@ -879,7 +930,8 @@ export function isFindRects(v: unknown): v is FindRects {
 export function isMoved(v: unknown): v is Moved {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['pos', 'rect', 'preferredX']) &&
+    hasExactKeys(v, ['pos', 'rect', 'preferredX', ...given(v, ['zone'])]) &&
+    isZoneKey(v) &&
     isTextPos(v.pos) &&
     (v.rect === null || isCaretRect(v.rect)) &&
     (v.preferredX === null || isNum(v.preferredX))

@@ -302,13 +302,13 @@ fn start_of(p: &ParaRow) -> TextPos {
 fn measure(engine: &mut DocEngine, rows: &[ParaRow], index: &[Option<usize>], band: Band) -> Option<DiffMark> {
     let first = para_at(rows, index, band.first)?;
     let at = start_of(first);
-    let start = engine.caret_rect(&at).ok().flatten()?;
+    let start = engine.rect_of(&at).ok().flatten()?;
     let height = match band.kind {
         DiffKind::Removed => 0.0,
         _ => {
             let last = para_at(rows, index, band.last).unwrap_or(first);
             let end_pos = TextPos { offset: last.own_len, ..start_of(last) };
-            match engine.caret_rect(&end_pos).ok().flatten() {
+            match engine.rect_of(&end_pos).ok().flatten() {
                 Some(end) if end.page == start.page && end.y >= start.y => end.y + end.height - start.y,
                 _ => start.height,
             }

@@ -13,7 +13,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    BorderKind, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, Motion, ParaProps, PicRef, Placement,
+    BorderKind, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
     TextPos,
 };
 use bitgeul_core::session::DocManager;
@@ -173,6 +173,7 @@ fn composing_is_refused_too() {
     }
 }
 
+/// 머리말·꼬리말은 커서·선택·이동·글 물음을 받는다(③, 자세한 것은 `zone_caret.rs`). 모양 물음과 나머지 자리는 아직 거절이다.
 #[test]
 fn asking_about_a_new_place_is_a_bad_position() {
     let mut e = open(false);
@@ -187,8 +188,11 @@ fn asking_about_a_new_place_is_a_bad_position() {
             e.text(&at, &end).map(drop),
             e.format_state(&at, &end).map(drop),
         ]
-        .map(|r| r.expect_err("막음").code);
-        assert_eq!(codes, [ErrorCode::BadPosition; 5], "{spot:?}");
+        .map(|r| r.err().map(|e| e.code));
+        let bad = Some(ErrorCode::BadPosition);
+        let open = matches!(spot, ZoneSpot::Header | ZoneSpot::Footer);
+        let want = if open { [None, None, None, None, bad] } else { [bad; 5] };
+        assert_eq!(codes, want, "{spot:?}");
         // 본문에서 시작한 선택은 본문 안에서 멈춘다.
         assert!(e.select(&body, &at).expect("선택").focus.cell.is_empty(), "{spot:?}");
     }
@@ -248,5 +252,9 @@ fn md_and_odt_answer_locked() {
         let r = m.edit(&s.doc_id, vec![EditCmd::InsertText { at: at.clone(), text: "가".into() }]);
         assert_eq!(r.map(drop), Err(ErrorCode::PartLocked), "{name}");
         assert_eq!(m.compose(&s.doc_id, at, "ㄱ".into()).map(drop), Err(ErrorCode::PartLocked), "{name}");
+        for which in [MarginKind::Header, MarginKind::Footer] {
+            let z = m.zone_info(&s.doc_id, 0, which, None).unwrap();
+            assert_eq!((z.exists, z.caret), (false, None), "{name} {which:?}");
+        }
     }
 }

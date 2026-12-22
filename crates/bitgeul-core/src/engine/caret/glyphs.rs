@@ -4,6 +4,9 @@
 //! 자리인데, 문단 맨 앞 개체를 세는지와 이웃한 개체를 어떻게 세는지가 함수와 자리(본문·칸)마다 달라 글 자리로 되돌릴 수
 //! 없다. 그래서 그려질 쪽의 그림 나무에서 글자 네모를 읽어 커서·누르기·선택을 직접 잰다. 글은 그 자리의 개체 앞에
 //! 들어가므로(`edit::split_slot`과 같은 규칙) 커서는 앞 글자의 오른쪽, 곧 개체의 왼쪽에 선다.
+//!
+//! 머리말·꼬리말은 모든 문단을 이렇게 잰다(`read_margin`, N5 ③). 거기서는 쪽 번호 필드가 문단 글로는 글자 하나인데 화면에는
+//! "12"처럼 여러 글자로 그려진다. 글 자리는 늘 문단 글로 세고, 너비만 화면 글로 잰다(`shown_edges`).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -46,11 +49,12 @@ struct Object {
     line: Option<usize>,
 }
 
-/// 커서 하나와 그 줄의 위아래.
+/// 커서 하나와 그 줄의 위아래, 줄 번호.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Spot {
     pub rect: CaretRect,
     pub line: (f32, f32),
+    pub row: usize,
 }
 
 /// 한 쪽에 그려진 문단 하나.
@@ -66,6 +70,31 @@ pub(super) struct ParaGlyphs {
     /// 단이나 칸의 네모(`Line::area`).
     areas: Vec<BoundingBox>,
     in_cell: bool,
+}
+
+/// 어느 문단의 런을 모으는가.
+enum Want<'a> {
+    /// 본문이나 표 칸의 문단(offset 0).
+    Body(&'a TextPos),
+    /// 머리말·꼬리말 마디 안의 몇째 문단.
+    Margin(usize),
+}
+
+impl Want<'_> {
+    fn takes(&self, run: &TextRunNode) -> bool {
+        match self {
+            Want::Body(pos) => para_of(run).as_ref() == Some(*pos),
+            // rhwp는 머리말 문단 번호를 `usize::MAX - i`로 적고, 글자처럼 놓인 개체가 든 문단만 `i`로 적는다.
+            Want::Margin(i) => {
+                run.char_start.is_some() && run.cell_context.is_none() && run.para_index.is_some_and(|p| p == *i || p == usize::MAX - i)
+            }
+        }
+    }
+
+    /// 이 마디 안은 보지 않는가. 머리말에 놓인 글상자·표 안의 글은 문단 번호가 머리말 문단과 겹친다.
+    fn skips_inside(&self, node: &RenderNode) -> bool {
+        matches!(self, Want::Margin(_)) && control_of(node).is_some()
+    }
 }
 
 /// 나무에서 모은 것. `area`는 그것이 든 단이나 칸.
@@ -143,7 +172,7 @@ pub(super) fn para_at(tree: &PageRenderTree, x: f64, y: f64) -> (Option<TextPos>
     out
 }
 
-fn collect<'t>(node: &'t RenderNode, area: usize, want: &TextPos, out: &mut Found<'t>) {
+fn collect<'t>(node: &'t RenderNode, area: usize, want: &Want, out: &mut Found<'t>) {
     if is_apart(node) {
         return;
     }
@@ -154,12 +183,15 @@ fn collect<'t>(node: &'t RenderNode, area: usize, want: &TextPos, out: &mut Foun
             out.areas.push(node.bbox);
         }
         RenderNodeType::TextRun(run) => {
-            if para_of(run).as_ref() == Some(want) {
+            if want.takes(run) {
                 out.runs.push((node, run, area));
             }
         }
         RenderNodeType::TextLine(_) | RenderNodeType::Line(_) => {}
         _ => out.objects.push((node, area)),
+    }
+    if want.skips_inside(node) {
+        return;
     }
     node.children.iter().for_each(|c| collect(c, area, want, out));
 }
@@ -205,6 +237,68 @@ fn edges(run: &TextRunNode, width: f64) -> Option<Vec<f64>> {
     (p.len() == n + 1 && p.iter().all(|x| x.is_finite())).then_some(p)
 }
 
+/// 머리말 문단에서 쪽 번호·총 쪽수·파일 이름이 놓인 글 자리(차례대로): 표지 글자와, 자동 번호 컨트롤의 자리표.
+fn fields_of(para: &Paragraph, text: &[char]) -> Vec<usize> {
+    let mark = |c: &char| ('\u{15}'..='\u{17}').contains(c);
+    let mut out: Vec<usize> = (0..text.len()).filter(|&i| mark(&text[i])).collect();
+    for (at, c) in positions_of(para).into_iter().zip(&para.controls) {
+        // 글 끝에 놓인 번호는 자리표 뒤를 가리킨다.
+        let at = if at >= text.len() { text.len().saturating_sub(1) } else { at };
+        if matches!(c, Control::AutoNumber(_)) && text.get(at).is_some_and(|c| c.is_whitespace() || mark(c)) {
+            out.push(at);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// 문단 글 `model`의 글자 경계가 화면 글 `shown`의 몇째 경계인가(`model.len() + 1`개, 줄지 않는다). `fields`는 `model`에서 화면
+/// 글자 수가 다른 글자들. 필드 사이의 글을 화면 글에서 찾아 맞춘다. 맞지 않으면 한 글자씩 센다.
+fn cuts(model: &[char], shown: &[char], fields: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(model.len() + 1);
+    let mut at = 0;
+    for i in 0..model.len() {
+        out.push(at);
+        let mut end = at + 1;
+        if let Some(k) = fields.iter().position(|&f| f == i) {
+            let after = &model[i + 1..fields.get(k + 1).map_or(model.len(), |&f| f)];
+            let fits = |e: &usize| shown.get(*e..).is_some_and(|s| s.starts_with(after));
+            end = match fields.get(k + 1) {
+                Some(_) => (end..=shown.len()).find(fits),
+                None => shown.len().checked_sub(after.len()).filter(|e| *e >= end).filter(fits),
+            }
+            .unwrap_or(end);
+        }
+        at = end.min(shown.len());
+    }
+    out.push(shown.len());
+    out
+}
+
+/// 머리말 런 안 글자 경계의 x(런 왼쪽부터). 화면 글로 재어 문단 글의 경계만 남긴다. `fields`는 런 안의 필드 자리.
+fn shown_edges(run: &TextRunNode, width: f64, fields: &[usize]) -> Option<Vec<f64>> {
+    let Some(shown) = run.display_text.as_deref().filter(|_| run.char_overlap.is_none()) else {
+        return edges(run, width);
+    };
+    let (model, shown): (Vec<char>, Vec<char>) = (run.text.chars().collect(), shown.chars().collect());
+    let p = match &run.layout_positions {
+        Some(p) if p.len() == shown.len() + 1 => p.clone(),
+        _ => {
+            let scale = run.style.cell_advance_scale.unwrap_or(1.0);
+            let text: String = shown.iter().collect();
+            EmbeddedTextMeasurer.compute_char_positions(&text, &run.style).into_iter().map(|x| x * scale).collect()
+        }
+    };
+    if p.len() != shown.len() + 1 || !p.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    if model.len() == shown.len() {
+        return Some(p);
+    }
+    Some(cuts(&model, &shown, fields).into_iter().map(|c| p[c]).collect())
+}
+
 /// 런의 첫 글자가 문단 글의 몇째인가. rhwp가 적은 시작 자리는 앞의 개체를 센 것도 세지 않은 것도 있으므로, 그 사이에서 글이
 /// 맞는 자리를 고른다. `next`는 같은 쪽에서 앞 런이 끝난 자리.
 fn start_of(run: &[char], start: usize, next: Option<usize>, text: &[char], para: &Paragraph) -> Option<usize> {
@@ -225,8 +319,53 @@ impl ParaGlyphs {
     pub(super) fn read(tree: &PageRenderTree, page: u32, pos: &TextPos, para: &Paragraph) -> Option<Self> {
         let want = TextPos { offset: 0, ..pos.clone() };
         let mut found = Found { runs: Vec::new(), objects: Vec::new(), areas: vec![tree.root.bbox] };
-        collect(&tree.root, 0, &want, &mut found);
+        collect(&tree.root, 0, &Want::Body(&want), &mut found);
+        let top = pos.cell.is_empty().then_some(pos.para as usize);
+        Self::build(found, page, para, top, |run, width, _| edges(run, width))
+    }
 
+    /// `page`에 그려진 머리말·꼬리말(`node`)의 `index`째 문단. 그려지지 않았거나 글자 자리를 맞추지 못하면 None.
+    pub(super) fn read_margin(node: &RenderNode, page: u32, index: usize, para: &Paragraph) -> Option<Self> {
+        let mut found = Found { runs: Vec::new(), objects: Vec::new(), areas: vec![node.bbox] };
+        node.children.iter().for_each(|c| collect(c, 0, &Want::Margin(index), &mut found));
+        let text: Vec<char> = para.text.chars().collect();
+        let fields = fields_of(para, &text);
+        Self::build(found, page, para, None, |run, width, from| {
+            let to = from + run.text.chars().count();
+            let inside: Vec<usize> = fields.iter().filter(|f| (from..to).contains(f)).map(|f| f - from).collect();
+            shown_edges(run, width, &inside)
+        })
+    }
+
+    /// 표나 그림만 있고 글이 없는 머리말 문단. rhwp가 런을 만들지 않아 `read_margin`이 읽지 못한다. 글자처럼 놓인 첫 개체의 왼쪽
+    /// 아래(여백 상자 아래 끝 `limit`을 넘는 개체면 그 끝)에 서고, 그런 개체가 없으면 `(x, y)`(여백 상자 왼쪽, 앞 문단 아래)에
+    /// 선다. `size`는 글자 높이(px).
+    pub(super) fn bare(node: &RenderNode, page: u32, index: usize, para: &Paragraph, (x, y, limit): (f64, f64, f64), size: f64) -> Self {
+        let mut found = Found { runs: Vec::new(), objects: Vec::new(), areas: vec![node.bbox] };
+        node.children.iter().for_each(|c| collect(c, 0, &Want::Margin(index), &mut found));
+        let first = found.objects.iter().find_map(|(n, _)| {
+            let (p, i) = control_of(n)?;
+            let ours = p.is_none_or(|p| p == index || p == usize::MAX - index);
+            let c = para.controls.get(i).filter(|c| ours && c.is_logical_inline() && same_kind(n, c));
+            c.is_some().then_some(n.bbox)
+        });
+        let line = match first {
+            Some(b) => Line { top: b.y, bottom: b.y + b.height.max(size), x0: b.x, x1: b.x + b.width, area: 0 },
+            None => Line { top: y, bottom: y + size, x0: x, x1: x, area: 0 },
+        };
+        let blank = Glyph { index: 0, x0: line.x0, x1: line.x0, y: line.bottom.min(limit).max(line.top + size) - size, height: size, line: 0 };
+        ParaGlyphs { page, glyphs: Vec::new(), blanks: vec![blank], lines: vec![line], objects: Vec::new(), areas: found.areas, in_cell: true }
+    }
+
+    /// 모은 것을 글 자리에 맞춘다. `top`은 본문 최상위 문단 번호(칸과 머리말이면 None). `edges`는 런·너비·런이 시작하는 글 자리로
+    /// 런 안 글자 경계를 잰다.
+    fn build(
+        found: Found,
+        page: u32,
+        para: &Paragraph,
+        top: Option<usize>,
+        edges: impl Fn(&TextRunNode, f64, usize) -> Option<Vec<f64>>,
+    ) -> Option<Self> {
         let text: Vec<char> = para.text.chars().collect();
         let mut out = ParaGlyphs {
             page,
@@ -235,7 +374,7 @@ impl ParaGlyphs {
             lines: Vec::new(),
             objects: Vec::new(),
             areas: found.areas,
-            in_cell: !pos.cell.is_empty(),
+            in_cell: top.is_none(),
         };
         let has_overlap = para.controls.iter().any(|c| matches!(c, Control::CharOverlap(_)));
         let mut next = None;
@@ -268,7 +407,7 @@ impl ParaGlyphs {
             if chars.is_empty() {
                 out.blanks.push(Glyph { index, x0: b.x, x1: b.x, y, height, line });
             }
-            let x = edges(run, b.width)?;
+            let x = edges(run, b.width, index)?;
             out.glyphs.extend((0..chars.len()).map(|i| Glyph {
                 index: index + i,
                 x0: b.x + x[i],
@@ -286,7 +425,7 @@ impl ParaGlyphs {
         for (node, area) in found.objects {
             let Some((para_index, i)) = control_of(node) else { continue };
             let ours = para.controls.get(i).is_some_and(|c| c.is_logical_inline() && same_kind(node, c));
-            if !ours || (!out.in_cell && para_index != Some(pos.para as usize)) {
+            if !ours || (top.is_some() && para_index != top) {
                 continue;
             }
             let bbox = node.bbox;
@@ -333,6 +472,7 @@ impl ParaGlyphs {
         Spot {
             rect: CaretRect { page: self.page, x: x as f32, y: g.y as f32, height: g.height as f32 },
             line: (l.top as f32, l.bottom as f32),
+            row: g.line,
         }
     }
 
@@ -386,18 +526,43 @@ impl ParaGlyphs {
             let (a, b) = (far(&self.lines[a]), far(&self.lines[b]));
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
         })?;
+        self.hit_row(x, y, nearest)
+    }
+
+    /// 줄 `line`에서 `(x, y)`를 누른 글 자리와 그 줄. 개체 위는 개체 앞이다.
+    pub(super) fn hit_row(&self, x: f64, y: f64, line: usize) -> Option<(u32, usize)> {
         if let Some(o) = self.objects.iter().find(|o| contains(&o.bbox, x, y)) {
-            return Some((u32::try_from(o.index).ok()?, o.line.unwrap_or(nearest)));
+            return Some((u32::try_from(o.index).ok()?, o.line.unwrap_or(line)));
         }
-        let mut on_line = self.glyphs.iter().filter(|g| g.line == nearest);
+        Some((self.on_line(line, x)?, line))
+    }
+
+    /// 줄 `line`에서 `x`에 가장 가까운 글 자리.
+    pub(super) fn on_line(&self, line: usize, x: f64) -> Option<u32> {
+        let mut on_line = self.glyphs.iter().filter(|g| g.line == line);
         let index = match on_line.clone().find(|g| (g.x0 + g.x1) / 2.0 > x) {
             Some(g) => g.index,
             None => match on_line.next_back() {
                 Some(g) => g.index + 1,
-                None => self.blanks.iter().find(|b| b.line == nearest)?.index,
+                None => self.blanks.iter().find(|b| b.line == line)?.index,
             },
         };
-        Some((u32::try_from(index).ok()?, nearest))
+        u32::try_from(index).ok()
+    }
+
+    /// 줄마다 (왼쪽, 위, 오른쪽, 아래).
+    pub(super) fn rows(&self) -> impl Iterator<Item = (f64, f64, f64, f64)> + '_ {
+        self.lines.iter().map(|l| (l.x0, l.top, l.x1, l.bottom))
+    }
+
+    /// 줄 `line`의 첫 글자 앞과 마지막 글자 뒤의 글 자리. 글이 없는 줄이면 그 빈 자리.
+    pub(super) fn row_ends(&self, line: usize) -> Option<(u32, u32)> {
+        let mut on_line = self.glyphs.iter().filter(|g| g.line == line);
+        let (a, b) = match (on_line.clone().next(), on_line.next_back()) {
+            (Some(a), Some(b)) => (a.index, b.index + 1),
+            _ => self.blanks.iter().find(|b| b.line == line).map(|b| (b.index, b.index))?,
+        };
+        Some((u32::try_from(a).ok()?, u32::try_from(b).ok()?))
     }
 
     /// 누른 줄에 보일 커서. 줄이 넘어가는 자리를 아랫줄에서 눌렀으면 아랫줄 처음이다.
@@ -444,5 +609,35 @@ impl ParaGlyphs {
     pub(super) fn cell_bounds(&self) -> Option<(f32, f32, f32, f32)> {
         let b = self.areas.get(self.lines.first()?.area)?;
         self.in_cell.then_some((b.x as f32, b.y as f32, b.width as f32, b.height as f32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cuts;
+
+    fn at(model: &str, shown: &str, fields: &[usize]) -> Vec<usize> {
+        let v = |s: &str| s.chars().collect::<Vec<_>>();
+        cuts(&v(model), &v(shown), fields)
+    }
+
+    #[test]
+    fn a_field_takes_all_the_characters_it_shows() {
+        // 필드 하나: 앞뒤 글은 한 글자씩.
+        assert_eq!(at("-   -", "- 12 -", &[2]), [0, 1, 2, 4, 5, 6]);
+        assert_eq!(at("\u{15}", "12", &[0]), [0, 2]);
+        // 둘: 사이 글로 가른다.
+        assert_eq!(at("-   /   -", "- 3 / 128 -", &[2, 6]), [0, 1, 2, 3, 4, 5, 6, 9, 10, 11]);
+        // 값이 뒤 글과 같은 글자로 끝나도 마지막 필드는 뒤에서부터 센다.
+        assert_eq!(at("쪽 1", "쪽111", &[1]), [0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn a_text_that_does_not_fit_still_never_goes_back() {
+        for (model, shown, fields) in [("가나", "다라마", vec![0]), ("가나다", "가", vec![1]), ("가", "", vec![0]), ("  ", "12", vec![0, 1])] {
+            let c = at(model, shown, &fields);
+            assert_eq!((c.len(), c[0], *c.last().unwrap()), (model.chars().count() + 1, 0, shown.chars().count()), "{model} {shown}");
+            assert!(c.windows(2).all(|w| w[0] <= w[1]), "{model} {shown}: {c:?}");
+        }
     }
 }

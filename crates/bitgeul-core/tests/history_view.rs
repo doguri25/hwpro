@@ -581,7 +581,7 @@ fn diff_counts_and_marks_point_at_now() {
     assert_eq!(m1.page, 0);
     assert!(m1.y > m0.y && m1.height > 0.0, "문서 차례: {m1:?}");
     // 지금 문서의 자리와 같다.
-    let r = t.m.caret(&id, pos(1, 0)).unwrap().unwrap();
+    let r = t.m.caret(&id, pos(1, 0)).unwrap().unwrap().rect;
     assert_eq!((m0.page, m0.y), (r.page, r.y));
 
     // 같은 모습을 다시 견주면 열지도 읽지도 않는다(문단 글 캐시).
@@ -616,8 +616,8 @@ fn neighbouring_changes_fold_into_one_band() {
     let d = t.m.history_diff(&id, 1).unwrap();
     assert_eq!((d.added, d.changed, d.removed), (0, 3, 0), "수는 문단 수로");
     assert_eq!(d.marks.len(), 1, "이웃한 같은 종류는 한 띠: {d:?}");
-    let first = t.m.caret(&id, pos(2, 0)).unwrap().unwrap();
-    let last = t.m.caret(&id, pos(4, 0)).unwrap().unwrap();
+    let first = t.m.caret(&id, pos(2, 0)).unwrap().unwrap().rect;
+    let last = t.m.caret(&id, pos(4, 0)).unwrap().unwrap().rect;
     assert_eq!(d.marks[0].at, pos(2, 0));
     assert!(d.marks[0].height >= last.y + last.height - first.y - 0.5, "{:?}", d.marks[0]);
 }

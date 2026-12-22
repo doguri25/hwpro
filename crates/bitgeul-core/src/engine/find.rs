@@ -212,7 +212,7 @@ impl DocEngine {
     pub fn find_rects(&mut self, ranges: &[FindRange]) -> Result<FindRects, EngineError> {
         let mut rects = Vec::with_capacity(ranges.len());
         for r in ranges {
-            match self.select(&r.start, &r.end) {
+            match self.selection_of(&r.start, &r.end) {
                 Ok(sel) => rects.push(sel.rects),
                 Err(e) if e.code == ErrorCode::BadPosition => rects.push(Vec::new()),
                 Err(e) => return Err(e),

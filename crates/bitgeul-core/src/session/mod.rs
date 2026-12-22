@@ -31,9 +31,9 @@ pub use worker::{OpenHook, WORKER_STACK_BYTES};
 use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
-    Caret, CaretRect, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
+    Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, Selection, TextPos,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -352,7 +352,7 @@ impl DocManager {
         self.call(id, Some(page), |reply| Job::Hit { page, x, y, reply })
     }
 
-    pub fn caret(&self, id: &str, pos: TextPos) -> Result<Option<CaretRect>, ErrorCode> {
+    pub fn caret(&self, id: &str, pos: TextPos) -> Result<Option<CaretAt>, ErrorCode> {
         self.call(id, None, |reply| Job::Caret { pos, reply })
     }
 
@@ -401,6 +401,11 @@ impl DocManager {
     /// `page`쪽이 든 구역의 쪽 번호(`doc_page_number`). 보기 전용 문서도 답한다(`locked`가 참).
     pub fn page_number(&self, id: &str, page: u32) -> Result<PageNumberState, ErrorCode> {
         self.call(id, None, |reply| Job::PageNumber { page, reply })
+    }
+
+    /// `page`쪽의 머리말·꼬리말과 들어갈 자리(`doc_zone`). 보기 전용 문서도 답한다(`locked`가 참). 없는 쪽이면 `PageOutOfRange`.
+    pub fn zone_info(&self, id: &str, page: u32, which: MarginKind, at: Option<(f32, f32)>) -> Result<ZoneInfo, ErrorCode> {
+        self.call(id, None, |reply| Job::Zone { page, which, at, reply })
     }
 
     /// `page`쪽이 든 구역의 지금 용지와 여백(`doc_page_setup`). 보기 전용 문서도 답한다(`locked`가 참).

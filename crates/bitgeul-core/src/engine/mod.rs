@@ -136,6 +136,8 @@ pub struct DocEngine {
     pictures: picture_store::PictureStore,
     /// `doc_catalog` 결과 캐시(수정 번호마다 한 번 계산한다, `format_state.rs`).
     catalog: format_state::CatalogCache,
+    /// 머리말·꼬리말에 들어온 쪽(`caret/zone.rs`). 본문·칸의 자리를 물으면 비운다.
+    zone_page: Option<u32>,
 }
 
 impl fmt::Debug for DocEngine {
@@ -207,6 +209,7 @@ impl DocEngine {
             page_index: find::PageIndex::default(),
             pictures: picture_store::PictureStore::default(),
             catalog: format_state::CatalogCache::default(),
+            zone_page: None,
         })
     }
 

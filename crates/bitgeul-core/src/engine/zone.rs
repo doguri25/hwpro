@@ -4,7 +4,7 @@
 //! 그래서 이 자리를 모르는 코드는 본문을 고치지 않고 "표가 아니다"로 거절한다. 이 파일이 자리의 종류를 답하고, 어떤 명령이
 //! 되는지를 `allows` 한 곳에서 정한다. 모든 고침이 `edit::validate`의 첫 줄에서 `check`를 지난다.
 //!
-//! 지금은 새 자리를 하나도 열지 않았다. 물음(커서·선택·이동·모양)은 `BAD_POSITION`으로 답한다.
+//! 커서·선택·이동·글 물음은 머리말·꼬리말을 받는다(`caret/zone.rs`). 각주의 물음과 모양 물음은 `BAD_POSITION`이다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;

@@ -17,6 +17,7 @@ use bitgeul_core::protocol::{
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
+    ApplyPages, CaretAt, MarginKind, ZoneInfo,
 };
 use bitgeul_core::rec::audio::AudioChunk;
 use bitgeul_core::AppInfo;
@@ -439,12 +440,60 @@ fn selection() -> Selection {
             SelRect { page: 0, x: 75.5, y: 100.0, width: 600.25, height: 18.5 },
             SelRect { page: 0, x: 75.5, y: 118.5, width: 40.0, height: 18.5 },
         ],
+        zone: None,
     }
+}
+/// 꼬리말 안의 자리.
+fn footer_pos(offset: u32) -> TextPos {
+    TextPos { section: 0, para: 0, offset, cell: vec![CellStep { control: 3, cell: 0, para: 0 }] }
+}
+/// 꼬리말 안의 선택(N5 ③). 본문의 선택(`selection.json`)에는 `zone`이 없다.
+fn selection_zone() -> Selection {
+    Selection {
+        anchor: footer_pos(1),
+        focus: footer_pos(4),
+        rects: vec![SelRect { page: 1, x: 96.5, y: 1020.0, width: 40.0, height: 18.5 }],
+        zone: Some(CaretZone::Footer),
+    }
+}
+/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이 붙는다.
+fn caret_ats() -> Vec<CaretAt> {
+    vec![CaretAt { rect: caret_rect(), zone: None }, CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer) }]
+}
+/// `doc_zone`의 답: 들어간 꼬리말, 앞 구역에서 이어받았지만 이 쪽에서 감춘 머리말, 표 칸 안에 놓여 못 들어가는 머리말, 없음.
+fn zone_infos() -> Vec<ZoneInfo> {
+    let footer = ZoneInfo {
+        doc_id: "d1".into(),
+        revision: 4,
+        page: 1,
+        which: MarginKind::Footer,
+        exists: true,
+        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer) }),
+        rect: BodyBox { x: 94.5, y: 1009.0, width: 604.75, height: 113.5 },
+        apply: Some(ApplyPages::Both),
+        section: 0,
+        inherited: false,
+        hidden: false,
+        locked: false,
+    };
+    let header = ZoneInfo { which: MarginKind::Header, rect: BodyBox { x: 94.5, y: 75.5, width: 604.75, height: 56.75 }, ..footer.clone() };
+    let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] };
+    let hidden = ZoneInfo {
+        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header) }),
+        apply: Some(ApplyPages::Odd),
+        inherited: true,
+        hidden: true,
+        ..header.clone()
+    };
+    let in_cell = ZoneInfo { caret: None, apply: None, locked: true, ..header.clone() };
+    let none = ZoneInfo { exists: false, section: 1, ..in_cell.clone() };
+    vec![footer, hidden, in_cell, ZoneInfo { locked: false, ..none }]
 }
 fn moved_list() -> Vec<Moved> {
     vec![
-        Moved { pos: body(2, 5), rect: Some(caret_rect()), preferred_x: Some(96.5) },
-        Moved { pos: body(0, 0), rect: None, preferred_x: None },
+        Moved { pos: body(2, 5), rect: Some(caret_rect()), preferred_x: Some(96.5), zone: None },
+        Moved { pos: body(0, 0), rect: None, preferred_x: None, zone: None },
+        Moved { pos: footer_pos(2), rect: Some(caret_rect()), preferred_x: None, zone: Some(CaretZone::Footer) },
     ]
 }
 /// 다섯 상태, 이유가 있는 상태는 이유 하나씩.
@@ -580,6 +629,9 @@ fn cases() -> Vec<(&'static str, String)> {
         ("pic_put_result.json", j(&pic_put_result())),
         ("doc_tables.json", j(&doc_tables())),
         ("selection.json", j(&selection())),
+        ("selection_zone.json", j(&selection_zone())),
+        ("caret_at.json", j(&caret_ats())),
+        ("zone_info.json", j(&zone_infos())),
         ("moved.json", j(&moved_list())),
         ("save_states.json", j(&save_states())),
         ("history_list.json", j(&history_list())),
@@ -704,6 +756,16 @@ fn edit_cmds_roundtrip() {
     assert_eq!(r, edit_result());
     let s: Selection = serde_json::from_value(stored("selection.json")).unwrap();
     assert_eq!(s, selection());
+    let s: Selection = serde_json::from_value(stored("selection_zone.json")).unwrap();
+    assert_eq!(s, selection_zone());
+    let c: Vec<CaretAt> = serde_json::from_value(stored("caret_at.json")).unwrap();
+    assert_eq!(c, caret_ats());
+    let z: Vec<ZoneInfo> = serde_json::from_value(stored("zone_info.json")).unwrap();
+    assert_eq!(z, zone_infos());
+    // 본문의 답은 전과 같다: `zone` 키가 없고, `doc_caret`은 네모 그대로다.
+    assert!(!stored("selection.json").as_object().unwrap().contains_key("zone"));
+    assert!(!stored("moved.json")[0].as_object().unwrap().contains_key("zone"));
+    assert_eq!(stored("caret_at.json")[0], serde_json::to_value(caret_rect()).unwrap());
     let c: Vec<Caret> = serde_json::from_value(stored("caret_zones.json")).unwrap();
     assert_eq!(c, caret_zones());
     let m: Vec<Moved> = serde_json::from_value(stored("moved.json")).unwrap();

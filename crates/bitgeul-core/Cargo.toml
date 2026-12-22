@@ -383,6 +383,10 @@ name = "zone"
 required-features = ["testkit"]
 
 [[test]]
+name = "zone_caret"
+required-features = ["testkit"]
+
+[[test]]
 name = "zone_measure"
 required-features = ["testkit"]
 

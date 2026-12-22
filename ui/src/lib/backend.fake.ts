@@ -66,6 +66,7 @@ import type {
   CheckResult,
   FormatState,
   PageSetup,
+  MarginKind,
   Motion,
   Moved,
   OpenStage,
@@ -92,6 +93,7 @@ import type {
   TableItem,
   TableRef,
   TextPos,
+  ZoneInfo,
 } from './protocol';
 
 export interface FakeDoc {
@@ -2801,6 +2803,25 @@ export class FakeBackend implements AppBackend {
       docId, revision: m?.revision ?? 0, section: cfg.section ?? 0, sections: cfg.sections ?? 1, ...now, margins: { ...g },
       body: { x: px(x), y: px(y), width: px(w - g.left - g.right - g.gutter), height: px(h - y - g.bottom - g.footer) },
       mirrored, wide: cfg.wide ?? 0, locked: !m || m.viewOnly !== undefined || (cfg.locked ?? false),
+    };
+  }
+
+  // ---- N5 머리말·꼬리말 ----
+  /** 가짜 문서에는 머리말·꼬리말이 없다. 네모는 여백 띠 전체다. */
+  async docZone(docId: DocId, page: number, which: MarginKind, at?: { x: number; y: number }): Promise<ZoneInfo> {
+    this.record('doc_zone', { docId, page, which, ...at });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const box = this.pagesOf(e)[page];
+    if (!box) throw fail('PAGE_OUT_OF_RANGE');
+    const m = e.model;
+    const edge = FAKE_MODEL.originY;
+    const [y, end] = which === 'header' ? [0, box.headerBottom ?? edge] : [box.footerTop ?? box.height - edge, box.height];
+    return {
+      docId, revision: m?.revision ?? 0, page, which, exists: false, caret: null,
+      rect: { x: 0, y, width: box.width, height: end - y },
+      apply: null, section: 0, inherited: false, hidden: false, locked: !m || m.viewOnly !== undefined,
     };
   }
 

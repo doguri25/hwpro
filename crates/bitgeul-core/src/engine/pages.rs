@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use super::error::EngineError;
-use crate::protocol::{BodyBox, ErrorCode, PageBox};
+use crate::protocol::{BodyBox, ErrorCode, MarginKind, PageBox};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +79,22 @@ pub(crate) fn body_of(json: &str) -> Result<(BodyBox, bool), EngineError> {
     Ok((body, r.binding_mirrored))
 }
 
+/// 쪽 정보 JSON에서 머리말(꼬리말) 상자. 꼬리말 상자는 본문 아래부터 아래 여백 끝까지다.
+pub(crate) fn margin_of(json: &str, which: MarginKind) -> Result<BodyBox, EngineError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        header_area: BodyBox,
+        footer_area: BodyBox,
+    }
+    serde_json::from_str::<Raw>(json)
+        .map(|r| match which {
+            MarginKind::Header => r.header_area,
+            MarginKind::Footer => r.footer_area,
+        })
+        .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("쪽 정보 JSON: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +118,15 @@ mod tests {
             "bodyLeft":113.5,"bodyRight":680.5,"bindingMirrored":true}"#;
         assert_eq!(body_of(json).unwrap(), (BodyBox { x: 113.5, y: 132.0, width: 567.0, height: 877.0 }, true));
         assert_eq!(body_of(r#"{"bodyLeft":1.0}"#).unwrap_err().code, ErrorCode::RenderFailed);
+    }
+
+    #[test]
+    fn reads_the_margin_boxes() {
+        let json = r#"{"headerArea":{"x":1.0,"y":75.5,"width":2.0,"height":56.5},"footerArea":{"x":1.5,"y":1009.0,"width":3.0,"height":56.7}}"#;
+        let b = |x, y, width, height| BodyBox { x, y, width, height };
+        assert_eq!(margin_of(json, MarginKind::Header).unwrap(), b(1.0, 75.5, 2.0, 56.5));
+        assert_eq!(margin_of(json, MarginKind::Footer).unwrap(), b(1.5, 1009.0, 3.0, 56.7));
+        assert_eq!(margin_of("{}", MarginKind::Footer).unwrap_err().code, ErrorCode::RenderFailed);
     }
 
     #[test]

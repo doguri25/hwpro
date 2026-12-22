@@ -9,7 +9,7 @@ import {
   type Power,
   type Backend,
   type Caret,
-  type CaretRect,
+  type CaretAt,
   type CheckResult,
   type CmdError,
   type DocCatalog,
@@ -28,6 +28,7 @@ import {
   type HistoryList,
   type HistoryRestored,
   type HistorySvg,
+  type MarginKind,
   type Motion,
   type Moved,
   type DocTables,
@@ -40,6 +41,7 @@ import {
   type RecAudio,
   type Selection,
   type TextPos,
+  type ZoneInfo,
 } from './protocol';
 
 export type { AppInfo } from './protocol';
@@ -332,7 +334,7 @@ export function createBackend(): AppBackend {
       call<EditResult>('doc_compose', { docId, at, text }),
     docHit: (docId: DocId, page: number, x: number, y: number) =>
       call<Caret | null>('doc_hit', { docId, page, x, y }),
-    docCaret: (docId: DocId, pos: TextPos) => call<CaretRect | null>('doc_caret', { docId, pos }),
+    docCaret: (docId: DocId, pos: TextPos) => call<CaretAt | null>('doc_caret', { docId, pos }),
     docSelect: (docId: DocId, anchor: TextPos, focus: TextPos) =>
       call<Selection>('doc_select', { docId, anchor, focus }),
     docMove: (docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null) =>
@@ -368,6 +370,8 @@ export function createBackend(): AppBackend {
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     docPageNumber: (docId: DocId, page: number) => call<PageNumberState>('doc_page_number', { docId, page }),
     docPageSetup: (docId: DocId, page: number) => call<PageSetup>('doc_page_setup', { docId, page }),
+    docZone: (docId: DocId, page: number, which: MarginKind, at?: { x: number; y: number }) =>
+      call<ZoneInfo>('doc_zone', { docId, page, which, ...(at && { x: at.x, y: at.y }) }),
     pictureDialog: async (docId: DocId) => {
       if (!isTauri()) return { ...EMPTY_PUT };
       return invokeTauri<PicPutResult>('picture_dialog', { docId });
