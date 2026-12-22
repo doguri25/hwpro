@@ -3,6 +3,7 @@
 import type { BackendError } from '../backend';
 import type { CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
+import type { ZoneToolId } from './zoneText';
 
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
@@ -22,6 +23,10 @@ export type Intent =
   | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<unknown>; done: (r: ZoneEntry) => void }
   /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. */
   | { kind: 'leaveZone'; done: () => void }
+  /** 이번에 만든 머리말·꼬리말이 비었으면 치운다(저장하기 전, 내려가기 전). 끝나면(버려져도) `done`. */
+  | { kind: 'tidy'; done: () => void }
+  /** 띠의 단추. 했으면 true, 꺼져 있거나 거절되거나 버려지면 false. */
+  | { kind: 'zoneTool'; tool: ZoneToolId; done: (ok: boolean) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). 끝나면(버려져도) `done`.
@@ -44,8 +49,8 @@ export type Intent =
    */
   | { kind: 'format'; build: FormatBuild; done: (r: FormatOutcome | null, e?: unknown) => void };
 
-/** 들어가기의 끝: 들어갔다, 그 쪽에 없다, 표 칸 안에 놓여 들어갈 수 없다, 묻지 못했다. */
-export type ZoneEntry = 'in' | 'none' | 'inTable' | 'failed';
+/** 들어가기의 끝: 들어갔다, 아직 없어 치면 만든다, 만들 수 없다, 표 칸 안에 놓여 들어갈 수 없다, 묻지 못했다. */
+export type ZoneEntry = 'in' | 'draft' | 'none' | 'inTable' | 'failed';
 
 /** 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. */
 export type FormatStep = { cmd: EditCmd } | { pending: CharProps } | { error: string };
@@ -57,6 +62,22 @@ export interface FormatOutcome<S extends FormatStep = FormatStep> {
   ok: boolean;
   result: EditResult | null;
 }
+
+/** 줄에서 버리는 의도에 답한다. 기다리던 물음·묶음·모양 명령은 null이다. */
+function answer(i: Intent): void {
+  if (i.kind === 'probe') i.done(null);
+  else if (i.kind === 'batch') i.done(null, null);
+  else if (i.kind === 'format') i.done(null);
+  else if (i.kind === 'pageBreak') i.done?.(false);
+  else if (i.kind === 'zoneTool') i.done(false);
+  else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone' || i.kind === 'tidy') i.done();
+  else if (i.kind === 'enterZone') i.done('failed');
+}
+
+/** 커서가 놓일 곳을 새로 정하는 의도. 이 뒤의 입력은 그곳에 하는 것이다. */
+const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
+/** 지금 자리에 하는 입력이 아닌 의도. */
+const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'batch', 'tidy', 'turn']);
 
 export class IntentQueue {
   private items: Intent[] = [];
@@ -93,18 +114,19 @@ export class IntentQueue {
     return i;
   }
 
-  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). 기다리던 물음·묶음·모양 명령은 null로 답한다. */
+  /** 줄에 남은 의도를 모두 버린다(날고 있는 것은 그대로). */
   clear(): void {
     const dropped = this.items;
     this.items = [];
-    for (const i of dropped) {
-      if (i.kind === 'probe') i.done(null);
-      else if (i.kind === 'batch') i.done(null, null);
-      else if (i.kind === 'format') i.done(null);
-      else if (i.kind === 'pageBreak') i.done?.(false);
-      else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone') i.done();
-      else if (i.kind === 'enterZone') i.done('failed');
-    }
+    dropped.forEach(answer);
+  }
+
+  /** 지금 자리에 하려던 입력만 버린다: 커서를 새로 놓는 의도 앞까지. */
+  dropInput(): void {
+    const n = this.items.findIndex((i) => PLACES.has(i.kind));
+    const head = this.items.splice(0, n < 0 ? this.items.length : n);
+    this.items.unshift(...head.filter((i) => NOT_INPUT.has(i.kind)));
+    head.filter((i) => !NOT_INPUT.has(i.kind)).forEach(answer);
   }
 
   /** `f` 안에서 넣은 의도를 줄 맨 앞에 넣은 차례대로 세운다(제 차례의 일이 낸 의도가 뒤에 온 입력보다 먼저 돈다). */

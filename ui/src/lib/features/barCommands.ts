@@ -150,9 +150,14 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     case 'pageNumber': // N2: 지금 쪽 아래에 쪽 번호 판을 연다(초점은 판이 가져간다). 아래와 같은 문서에서만 된다.
     case 'header': // N5: 지금 보는 쪽의 머리말·꼬리말에 들어간다(못 들어간 까닭은 보기가 알린다). 아래와 같은 문서에서만 된다.
     case 'footer':
+    case 'oddEven': // N5: 머리말·꼬리말 띠의 단추와 같은 일. 들어가 있지 않으면 보기가 까닭을 알린다.
+    case 'firstHidden':
+    case 'totalPages':
+    case 'dropHeader':
+    case 'dropFooter':
     case 'pageBreak': {
       // N1: 커서 자리에서 쪽을 나눈다. 글쇠(Ctrl/Cmd+Enter)와 같은 길이고, 나누지 못한 까닭은 보기가 알린다.
-      const text = { pageSetup: PAGE_SETUP_TEXT, pageNumber: PAGE_NUMBER_TEXT, pageBreak: PAGE_BREAK_TEXT, header: ZONE_TEXT, footer: ZONE_TEXT }[cmd.kind];
+      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : ZONE_TEXT;
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') {
         ctx.say(text.noDoc);
@@ -164,9 +169,20 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(!caps.format ? caps.note : reason ? NOT_EDITABLE_TEXT[reason] : text.viewOnly, 5000);
         return false;
       }
-      if (cmd.kind === 'pageNumber') return ctx.view?.pageNumber() ?? false;
-      if (cmd.kind === 'pageSetup') return (await ctx.view?.pageSetup()) ?? false;
-      if (!(await (cmd.kind === 'pageBreak' ? ctx.view?.pageBreak() : ctx.view?.enterMargin(cmd.kind)))) return false;
+      const v = ctx.view;
+      if (cmd.kind === 'pageNumber') return (await v?.pageNumber()) ?? false;
+      if (cmd.kind === 'pageSetup') return (await v?.pageSetup()) ?? false;
+      const act = {
+        pageBreak: () => v?.pageBreak(),
+        header: () => v?.enterMargin('header'),
+        footer: () => v?.enterMargin('footer'),
+        oddEven: () => v?.zoneTool('oddEven'),
+        firstHidden: () => v?.zoneTool('firstHidden'),
+        totalPages: () => v?.zoneTool('pages'),
+        dropHeader: () => v?.zoneTool('drop', 'header'),
+        dropFooter: () => v?.zoneTool('drop', 'footer'),
+      }[cmd.kind];
+      if (!(await act())) return false;
       ctx.focusDoc();
       return true;
     }

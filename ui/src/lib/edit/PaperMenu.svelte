@@ -60,10 +60,11 @@
   interface Shown {
     anchor: Rect;
     items: ToolItem[];
-    /** 뜬 때의 커서·선택·수정 번호·스크롤. 달라지면 거둔다. */
+    /** 뜬 때의 커서·선택·수정 번호·머리말·스크롤. 달라지면 거둔다. */
     caret: unknown;
     selection: unknown;
     revision: number;
+    zone: unknown;
     top: number;
     left: number;
   }
@@ -99,10 +100,11 @@
     pending = false;
     menu = {
       anchor: anchor(),
-      items: paperMenuItems({ editable: editor !== null, hasSelection: !!editor?.hasSelection }),
+      items: paperMenuItems({ editable: editor !== null, hasSelection: !!editor?.hasSelection, draft: editor?.zone?.exists === false }),
       caret: editor?.caret,
       selection: editor?.selection,
       revision: editor?.revision ?? 0,
+      zone: editor?.zone,
       top: scroller.scrollTop,
       left: scroller.scrollLeft,
     };
@@ -119,7 +121,7 @@
     surface()?.commitComposition(true);
     pictures?.select(null);
     void show(() => {
-      const r = editor?.caret?.rect;
+      const r = editor?.caretRect;
       const c = r ? caretBox(places, r) : null;
       const top = c?.top ?? view.top + view.height / 3;
       const height = c?.height ?? 0;
@@ -143,7 +145,7 @@
     const pl = at ? places.find((p) => p.page === at.page) : undefined;
     const onPage = !!pl && x >= pl.left && x <= pl.left + (pl.width ?? Infinity) && y >= pl.top && y <= pl.top + (pl.height ?? Infinity);
     const margin = onPage && at ? (zones?.at(at.page, at.y) ?? null) : null;
-    const within = margin !== null && editor?.caret?.zone === margin;
+    const within = margin !== null && editor?.zoneKind === margin;
     // 그림은 지금과 같게 둔다.
     if (onPage && at && !within && pictures?.pick(at.page, at.x, at.y)) return;
     const s = surface();
@@ -248,7 +250,7 @@
   // 커서·선택·문서가 달라지면 거둔다.
   $effect(() => {
     const m = menu;
-    if (m && (editor?.caret !== m.caret || editor?.selection !== m.selection || (editor?.revision ?? 0) !== m.revision)) untrack(() => close());
+    if (m && (editor?.caret !== m.caret || editor?.selection !== m.selection || (editor?.revision ?? 0) !== m.revision || editor?.zone !== m.zone)) untrack(() => close());
   });
   $effect(() => {
     open = menu !== null;

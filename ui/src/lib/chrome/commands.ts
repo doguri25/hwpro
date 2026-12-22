@@ -4,7 +4,8 @@
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
-import { MARGIN_NAMES, ZONE_TEXT } from '../edit/zoneText';
+import { MARGIN_NAMES, ZONE_TEXT, zoneTools } from '../edit/zoneText';
+import type { ZoneInfo } from '../protocol';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
@@ -25,7 +26,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'check' | 'update';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'check' | 'update';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -46,6 +47,11 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   여백: 'pageSetup',
   머리말: 'header',
   꼬리말: 'footer',
+  홀짝: 'oddEven',
+  첫쪽감추기: 'firstHidden',
+  전체쪽수: 'totalPages',
+  머리말지우기: 'dropHeader',
+  꼬리말지우기: 'dropFooter',
   검사: 'check',
   업데이트: 'update',
 };
@@ -121,6 +127,19 @@ export function marginItems(opts: { disabled?: boolean } = {}): CommandItem[] {
     const row: CommandItem = { id, name: MARGIN_NAMES[id], hint: ZONE_TEXT.commandHint };
     return opts.disabled ? { ...row, disabled: true } : row;
   });
+}
+
+/** 머리말·꼬리말에 들어가 있는 동안만 나오는 줄: 띠의 단추와 같다(켜짐도). `쪽번호`는 본문의 줄 대신이다. */
+export function zoneToolItems(z: ZoneInfo): CommandItem[] {
+  const ids = { oddEven: 'oddEven', firstHidden: 'firstHidden', page: 'pageNumber', pages: 'totalPages', drop: z.which === 'header' ? 'dropHeader' : 'dropFooter' } as const;
+  const names = { ...ZONE_TEXT.commands, page: '쪽번호', drop: `${MARGIN_NAMES[z.which]}지우기` };
+  return zoneTools(z).map((t) => ({
+    id: ids[t.id],
+    name: names[t.id],
+    hint: ZONE_TEXT.commandHints[t.id],
+    ...(t.pressed === undefined ? {} : { value: t.pressed ? '켬' : '끔' }),
+    ...(t.why === null ? {} : { disabled: true }),
+  }));
 }
 
 /**

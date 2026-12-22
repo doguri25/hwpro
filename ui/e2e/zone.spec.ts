@@ -62,19 +62,22 @@ test('두 번 눌러 들어가 한글을 치면 둘째 쪽에도 보이고, Esc�
   await expect.poll(() => flat(page, 0)).toContain('본문첫문단');
 });
 
-test('아래 여백을 두 번 누르면 쪽 번호 판이 남지 않고, 꼬리말이 없다고 알린다', async ({ page, request, theme }) => {
+test('아래 여백을 두 번 누르면 쪽 번호 판이 남지 않고, 꼬리말이 없으면 만들기 전 띠가 선다. Esc로 나오면 그대로다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'edit-header.hwp', 'zone-none');
   await openForEdit(page, theme, path);
+  const before = (await inspectFile(request, path)).sha256;
   await page.locator('.scroller').evaluate((el) => {
     const s = el.querySelector('.slot[data-page="0"]')!.getBoundingClientRect();
     el.scrollTop += s.bottom - el.getBoundingClientRect().bottom + 140; // 입력 막대 위로
   });
   const b = (await page.locator('.scroller .slot[data-page="0"]').boundingBox())!;
   await page.mouse.dblclick(b.x + b.width * 0.5, b.y + b.height * 0.955);
-  await expect(notice(page)).toHaveText('이 쪽에는 꼬리말이 없습니다. 새로 만들기는 준비 중입니다.');
+  await expect(band(page)).toContainText('꼬리말 · 글을 치면 만들어집니다');
   await page.waitForTimeout(300);
   await expect(numberTool(page)).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(band(page)).toHaveCount(0);
+  expect((await inspectFile(request, path)).sha256).toBe(before);
 });
 
 test('/머리말로 들어가고, 그 안에서 /표 3x4는 까닭을 말한다', async ({ page, request, theme }) => {

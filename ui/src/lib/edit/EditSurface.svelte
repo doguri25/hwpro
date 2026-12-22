@@ -12,7 +12,6 @@
   import { PointerTracker } from './pointer';
   import type { TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
-  import { inTableCell } from './zoneText';
   import { untrack } from 'svelte';
 
   let {
@@ -80,7 +79,7 @@
   /** 아래 여백을 누른 채 아직 떼지도 끌지도 않은 누름. */
   let footerPress: Extract<ReturnType<PointerTracker['down']>, { kind: 'place' }> | null = null;
 
-  const box = $derived(editor.caret?.rect ? caretBox(places, editor.caret.rect) : null);
+  const box = $derived(editor.caretRect ? caretBox(places, editor.caretRect) : null);
   $effect(() => {
     const b = editor.hasSelection ? box : null;
     selectionEnd = b ? { left: b.left, top: b.top, width: 1, height: b.height } : null;
@@ -162,7 +161,7 @@
   function tableKey(e: KeyboardEvent): boolean {
     if (!tables || !ontablekey) return false;
     const cellSel = tables.selection !== null;
-    const inCell = inTableCell(editor.caret);
+    const inCell = editor.inCell;
     const it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing: e.isComposing || ime.composing });
     if (!it) return false;
     const r = ontablekey(it);
@@ -213,7 +212,7 @@
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
         if (!key) break;
-        const it = editIntent(key, isMac, { inCell: inTableCell(editor.caret), inZone: !!editor.caret?.zone });
+        const it = editIntent(key, isMac, { inCell: editor.inCell, inZone: editor.zoneKind !== null });
         // 복사·잘라내기는 copy·cut 사건이 클립보드에 넣는다(여기서 막으면 사건이 오지 않는다).
         if (it === null || it === 'copy') break;
         if (it === 'swallow') {
@@ -262,7 +261,7 @@
     if (tableKey(e)) return;
     // 머리말·꼬리말 안의 Esc는 본문으로 나온다. 조합 중이면 입력기의 몫이다(조합만 풀린다).
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-    if (e.key === 'Escape' && plain && editor.caret?.zone && !e.isComposing && !ime.composing && e.keyCode !== 229) {
+    if (e.key === 'Escape' && plain && editor.zoneKind && !e.isComposing && !ime.composing && e.keyCode !== 229) {
       e.preventDefault();
       e.stopPropagation();
       typing = false;
@@ -273,7 +272,7 @@
     // 조합 중 쪽 나누기: 입력기가 먼저 확정하지 않고 글쇠를 넘긴 때다. 조합을 확정해 줄에 넣은 뒤 나눈다(모양 단축키와 같은 길).
     // 확정 뒤 같은 글쇠가 한 번 더 와도 이미 나뉜 문단 맨 앞이라 아무 일도 없다.
     if (e.isComposing || ime.composing) {
-      const it = editIntent(e, isMac, { inCell: inTableCell(editor.caret), inZone: !!editor.caret?.zone });
+      const it = editIntent(e, isMac, { inCell: editor.inCell, inZone: editor.zoneKind !== null });
       if (it !== null && typeof it === 'object' && it.kind === 'pageBreak') {
         e.preventDefault();
         e.stopPropagation();
@@ -418,13 +417,13 @@
       const at = e.shiftKey ? null : on;
       const margin = (on && zones?.at(on.page, on.y)) ?? null;
       /** 들어가 있는 머리말·꼬리말의 여백을 눌렀다: 그림·표·쪽 번호 판을 거치지 않고 그 안에 커서를 놓는다. */
-      const within = margin !== null && editor.caret?.zone === margin;
+      const within = margin !== null && editor.zoneKind === margin;
       pressed = at && { x: e.clientX, y: e.clientY };
       // 누른 점을 덮는 그림이 있으면 고르고 글 자리로 가지 않는다. 아니면 고르기를 풀고 지금처럼.
       if (pictures) {
         const hit = at && !within ? pictures.pick(at.page, at.x, at.y) : null;
         if (hit) {
-          if (editor.caret?.zone) void editor.leaveZone();
+          if (editor.zoneKind) void editor.leaveZone();
           pictures.select(hit.at);
           return;
         }
@@ -448,7 +447,7 @@
       if (!i) {
         // 아래 여백 위에서는 누를 수 있는 곳임을 커서로 보인다.
         const at = footer && !blocked && e.buttons === 0 && e.target instanceof Node && el.contains(e.target) ? pageAt(p) : null;
-        el.style.cursor = at && footer?.has(at.page, at.y) && editor.caret?.zone !== 'footer' ? 'pointer' : '';
+        el.style.cursor = at && footer?.has(at.page, at.y) && editor.zoneKind !== 'footer' ? 'pointer' : '';
         return;
       }
       pressed = null;
@@ -479,7 +478,7 @@
       const f = footerPress;
       footerPress = null;
       if (f && e.type === 'pointerup') {
-        if (editor.caret?.zone) void editor.leaveZone();
+        if (editor.zoneKind) void editor.leaveZone();
         footer?.open(f.page, f.x, f.y);
       }
       tracker.up();
@@ -495,7 +494,7 @@
       const at = pageAt(content(e, el));
       const which = at && zones.at(at.page, at.y);
       // 이미 그 안이면 앞선 누름이 커서를 놓았다.
-      if (at && which && editor.caret?.zone !== which) zones.enter(at.page, which, at.x, at.y);
+      if (at && which && editor.zoneKind !== which) zones.enter(at.page, which, at.x, at.y);
     };
     // 초점·글 선택이 종이로 옮겨 가지 않게 mousedown의 기본 동작을 막는다(pointerdown을 막으면 이 사건이 오지 않는 쪽이 있다).
     const nofocus = (e: MouseEvent) => {

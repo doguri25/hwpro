@@ -37,7 +37,8 @@
   import { PageSetupSession } from '../edit/pageSetupSession.svelte';
   import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
   import ZoneBand from '../edit/ZoneBand.svelte';
-  import { ZONE_TEXT } from '../edit/zoneText';
+  import { keysFor } from '../keys';
+  import { ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
@@ -300,7 +301,11 @@
       }
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
-    s.onNote = (m) => onnotice?.(m);
+    s.onNote = (m) => {
+      // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
+      if (zoneSpot && !s.zone) void backTo(zoneSpot, s);
+      onnotice?.(m);
+    };
     editor = s;
     const pg = new PageSetupSession(be, docId, s, (m) => onnotice?.(m), (e) => {
       // 보기만으로 바뀌었을 수 있다: 위쪽이 탭 상태를 다시 묻는다.
@@ -380,7 +385,7 @@
   let tableTool = $state<ReturnType<typeof ContextTool>>();
   /** 표 도구의 둘째 줄(배경·테두리). 다룰 표나 칸 선택이 바뀌면 첫 줄로. */
   let tableOpen = $state<'main' | 'fill' | 'border'>('main');
-  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.caret?.zone ? null : (editor.caret?.pos ?? null)) : null);
+  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.zoneKind ? null : (editor.caret?.pos ?? null)) : null);
   const tableTargetKey = $derived(tableTarget ? JSON.stringify([tableTarget.table.at, tableTarget.selection?.range ?? null]) : '');
   $effect(() => {
     void tableTargetKey;
@@ -461,7 +466,7 @@
     }
     if (editor !== ed) return;
     await ed.idle();
-    if (ed.caret?.zone) {
+    if (ed.zoneKind) {
       // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
       if (!at) return void onnotice?.(ZONE_TEXT.picture);
       await ed.leaveZone();
@@ -475,7 +480,7 @@
     if (!ed || mode === 'grid') return;
     await ed.idle();
     if (editor !== ed) return;
-    if (ed.caret?.zone) return void onnotice?.(ZONE_TEXT.picture);
+    if (ed.zoneKind) return void onnotice?.(ZONE_TEXT.picture);
     await insertSrc(ed, ed.caret?.pos ?? DOC_START, src);
   }
 
@@ -547,16 +552,16 @@
     numberTool = { editor: ed, page, x, y };
   }
 
-  /** 지금 쪽의 아래 여백에 쪽 번호 판을 연다(막대 `/쪽번호`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false. */
-  export function pageNumber(): boolean {
+  /**
+   * 지금 쪽의 아래 여백에 쪽 번호 판을 연다(막대 `/쪽번호`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false.
+   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣는다.
+   */
+  export function pageNumber(): boolean | Promise<boolean> {
     if (mode === 'grid') {
       onnotice?.(PAGE_NUMBER_TEXT.grid);
       return false;
     }
-    if (inZone()) {
-      onnotice?.(ZONE_TEXT.pageNumber);
-      return false;
-    }
+    if (inZone()) return zoneTool('page');
     const b = boxOf(curIndex);
     if (!editor || !b) return false;
     surface?.commitComposition(true);
@@ -580,7 +585,7 @@
   // ---- 머리말·꼬리말에 들어가 고치기(N5) ----
   const zone = $derived(editor?.zone ?? null);
   /** 커서가 머리말·꼬리말 안인가. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
-  export function inZone(): boolean { return !!editor?.caret?.zone; }
+  export function inZone(): boolean { return !!editor?.zoneKind; }
   /** 들어오기 전에 보던 곳(Esc가 되돌린다). */
   let zoneSpot: Spot | null = null;
   $effect(() => {
@@ -599,7 +604,7 @@
       : null,
   );
 
-  /** `page`쪽의 머리말·꼬리말에 들어간다. 없거나 들어갈 수 없으면 알리고 false. 떠 있던 판과 고르기는 걷는다. */
+  /** `page`쪽의 머리말·꼬리말에 들어간다(없으면 만들기 전 모습으로 선다). 들어갈 수 없으면 알리고 false. 떠 있던 판과 고르기는 걷는다. */
   async function enterZone(page: number, which: MarginKind, at?: { x: number; y: number }): Promise<boolean> {
     const ed = editor;
     if (!ed) return false;
@@ -613,9 +618,10 @@
     const spot = inZone() ? zoneSpot : spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh);
     const r = await ed.enterZone(page, which, at, numberAsks);
     if (ed !== editor) return false;
-    if (r === 'in') zoneSpot = spot;
+    const ok = r === 'in' || r === 'draft';
+    if (ok) zoneSpot = spot;
     else onnotice?.(ZONE_TEXT[r](which));
-    return r === 'in';
+    return ok;
   }
 
   /** 지금 보는 쪽의 머리말·꼬리말에 들어간다(막대 `/머리말`·`/꼬리말`). 모두 보기·편집할 수 없는 문서면 false. */
@@ -633,12 +639,44 @@
     const ed = editor;
     const was = zoneSpot;
     await ed?.leaveZone();
+    await backTo(was, ed);
+  }
+
+  /** 머리말에서 나와 커서를 들어오기 전 자리에 두었으면, 보던 곳도 되돌린다. */
+  async function backTo(was: Spot | null, ed: EditorSession | null): Promise<void> {
     await tick();
     if (!was || !scroller || !ed || ed !== editor || ed.caret !== ed.returned) return;
     const top = topOf(was, layout.slots, caretNow(), vh);
     if (top === null) return;
     scroller.scrollTop = top;
     scrollTop = scroller.scrollTop;
+  }
+
+  /**
+   * 띠의 단추와 막대의 같은 이름 명령. 했으면 true. 들어가 있지 않거나(`which`: 그것에) 꺼진 것이면 까닭을 알린다. 핵심부가
+   * 거절한 까닭은 편집 세션이 알린다.
+   */
+  export async function zoneTool(id: ZoneToolId, which?: MarginKind): Promise<boolean> {
+    const ed = editor;
+    const z = ed?.zone;
+    if (!ed || !z || (which && which !== z.which)) {
+      onnotice?.(ZONE_TEXT.outside(which));
+      return false;
+    }
+    const why = zoneTools(z).find((t) => t.id === id)?.why;
+    if (why) {
+      onnotice?.(why);
+      return false;
+    }
+    const was = zoneSpot;
+    surface?.commitComposition(true);
+    surface?.focusInput();
+    if (!(await ed.zoneTool(id))) return false;
+    if (id === 'drop') {
+      await backTo(was, ed);
+      onnotice?.(keysFor(ZONE_TEXT.dropped(z.which, z.inherited), isMac));
+    } else if (id === 'oddEven' && z.oddEven) onnotice?.(keysFor(ZONE_TEXT.joined(z.which), isMac));
+    return true;
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
@@ -746,11 +784,12 @@
   const EXIT_INPUT_MAX_MS = 3000;
 
   /**
-   * 저장·닫기 전에: 입력기 조합을 확정하게 하고 편집 대기 줄이 빌 때까지 기다린다.
+   * 저장·닫기 전에: 입력기 조합을 확정하게 하고 편집 대기 줄이 빌 때까지 기다린다. 만들고 비워 둔 머리말은 치운다.
    * `force`(닫기·되돌리기·앱 끝내기): 입력기가 확정을 보내지 않아도 조합 글을 확정으로 넣는다(EditSurface.commitComposition).
    */
   export async function settle(force = false): Promise<void> {
     surface?.commitComposition(force);
+    await editor?.tidy();
     await editor?.idle();
   }
 
@@ -785,7 +824,8 @@
    */
   function holdsView(): boolean {
     const c = editor?.caret;
-    if (!c) return false;
+    // 아직 없는 머리말의 커서는 `caret`이 아니라 그 여백에 있다.
+    if (!c || zone?.exists === false) return false;
     const moved = c === editor?.placed && !!scroller && Math.abs(scroller.scrollTop - pressTop) >= 1;
     return moved || c === editor?.returned || (!!zone?.hidden && c === zone.caret);
   }
@@ -1170,7 +1210,7 @@
         showCaret={!editor.hasSelection && editFocused}
       />
       {#if !fan?.open}
-        <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} />
+        <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} ontool={(id) => void zoneTool(id)} />
       {/if}
       {#if setups && marginsOn}
         <!-- 표의 금과 그림이 위에 온다: 겹치는 자리에서는 그것들이 먼저 잡힌다. -->

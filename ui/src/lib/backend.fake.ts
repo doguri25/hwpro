@@ -95,6 +95,7 @@ import type {
   TableItem,
   TableRef,
   TextPos,
+  ZoneCmd,
   ZoneInfo,
 } from './protocol';
 
@@ -151,22 +152,41 @@ export interface FakeMargin {
   hiddenOn?: number[];
   /** 표 칸 안에 놓여 들어갈 수 없다. */
   inTable?: boolean;
+  /** 글은 고칠 수 있어도 지우기·홀짝·첫 쪽 감추기는 못 한다(`ZoneInfo.canArrange`). */
+  fixed?: boolean;
+  /** 표나 그림이 들었다: 홀짝으로 나눌 수 없다. */
+  objects?: boolean;
 }
 
-/** 머리말·꼬리말은 문단 0의 컨트롤이다(표·그림의 순번과 겹치지 않는 수). */
-const MARGIN_CONTROL = { header: 90, footer: 91 } as const;
+/** 새로 만들기와 첫 쪽 감추기의 답(`setZoneRules`). 없으면 만들 수 있고, 구역 정의가 감추지 않는다. */
+export interface FakeZoneRules {
+  canMake?: boolean;
+  /** 구역 정의가 첫 쪽에서 감춘다. */
+  firstFixed?: boolean;
+}
+
+/** 홀짝을 나누면 짝수 쪽용은 `…Even`에 놓인다. */
+type MarginSlot = MarginKind | 'headerEven' | 'footerEven';
+const MARGIN_SLOTS = ['header', 'headerEven', 'footer', 'footerEven'] as const;
+const slotKind = (s: MarginSlot): MarginKind => (s.startsWith('header') ? 'header' : 'footer');
+const slotsOf = (which: MarginKind) => [which, `${which}Even`] as const;
+/** 머리말·꼬리말은 문단 0의 컨트롤이다(표·그림의 순번과 겹치지 않는 수). 짝수 쪽용은 홀수 쪽용 바로 뒤다. */
+const MARGIN_CONTROL = { header: 90, headerEven: 91, footer: 92, footerEven: 93 } as const;
+/** 가짜 문서의 필드 글자(글자 하나로 센다). 종이에는 값으로 그린다. */
+export const FAKE_FIELD = { page: '\uE000', pages: '\uE001' } as const;
 /** 여백 끝에서 첫 줄까지(px). */
 const MARGIN_PAD = 20;
 /** 머리말 안 자리 ↔ 그 문단 목록의 자리. */
 const innerPos = (p: TextPos): TextPos => at0(p.cell[0].para, p.offset);
-const outerPos = (which: MarginKind, p: TextPos): TextPos => ({
+const outerPos = (which: MarginSlot, p: TextPos): TextPos => ({
   section: 0, para: 0, offset: p.offset, cell: [{ control: MARGIN_CONTROL[which], cell: 0, para: p.para }],
 });
 
 /** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
 interface EditModel {
   /** 머리말·꼬리말(`setMargin`). */
-  margins?: Partial<Record<MarginKind, FakeMargin>>;
+  margins?: Partial<Record<MarginSlot, FakeMargin>>;
+  zoneRules?: FakeZoneRules;
   /** 머리말·꼬리말에 들어온 쪽(핵심부 `zone_page`). 본문이나 칸의 자리를 물으면 잊는다. */
   zonePage?: number | null;
   /** 임시 글이 없는 문서. */
@@ -316,6 +336,8 @@ interface Snapshot {
   stay: boolean;
   /** 머리말·꼬리말을 고친 묶음이면 그 앞뒤. */
   margins?: { before: EditModel['margins']; after: EditModel['margins'] };
+  /** 만들기 묶음: 끝 자리에서 바로 이어 친 글은 여기에 합친다(핵심부와 같다). */
+  making?: boolean;
 }
 
 interface Entry {
@@ -753,8 +775,13 @@ export class FakeBackend implements AppBackend {
     m.margins = { ...m.margins, [which]: margin ?? undefined };
   }
 
-  /** 지금 머리말(꼬리말)의 문단들(조합 중이면 임시 글이 들어 있다). */
-  marginTextOf(docId: DocId, which: MarginKind): string[] {
+  /** 새로 만들기와 첫 쪽 감추기의 답을 정한다. */
+  setZoneRules(docId: DocId, rules: FakeZoneRules): void {
+    this.model(docId).zoneRules = rules;
+  }
+
+  /** 지금 머리말(꼬리말)의 문단들(조합 중이면 임시 글이 들어 있다). 없으면 빈 배열. 짝수 쪽용은 `headerEven`·`footerEven`. */
+  marginTextOf(docId: DocId, which: MarginSlot): string[] {
     return this.marginParas(this.model(docId), which);
   }
 
@@ -1022,14 +1049,14 @@ export class FakeBackend implements AppBackend {
 
   // ---- 머리말·꼬리말 자리(N5) ----
 
-  /** 머리말·꼬리말 자리면 그 종류. */
-  private marginOf(m: EditModel, p: TextPos): MarginKind | null {
+  /** 머리말·꼬리말 자리면 그것. */
+  private marginOf(m: EditModel, p: TextPos): MarginSlot | null {
     if (p.section !== 0 || p.para !== 0 || p.cell.length !== 1 || p.cell[0].cell !== 0) return null;
-    const which = (['header', 'footer'] as const).find((w) => MARGIN_CONTROL[w] === p.cell[0].control);
+    const which = MARGIN_SLOTS.find((w) => MARGIN_CONTROL[w] === p.cell[0].control);
     return which && m.margins?.[which] ? which : null;
   }
 
-  private marginParas(m: EditModel, which: MarginKind): string[] {
+  private marginParas(m: EditModel, which: MarginSlot): string[] {
     const out = [...(m.margins?.[which]?.paras ?? [])];
     const c = m.compose;
     if (c && c.text !== '' && this.marginOf(m, c.at) === which) {
@@ -1058,7 +1085,7 @@ export class FakeBackend implements AppBackend {
       .sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || a - b)[0];
     if (page === undefined) return null;
     const { para, offset } = innerPos(p);
-    const top = which === 'header' ? 0 : FAKE_MODEL.pageHeight - FAKE_MODEL.originY;
+    const top = slotKind(which) === 'header' ? 0 : FAKE_MODEL.pageHeight - FAKE_MODEL.originY;
     return { page, x: FAKE_MODEL.originX + offset * FAKE_MODEL.charWidth, y: top + MARGIN_PAD + para * FAKE_MODEL.lineHeight, height: FAKE_MODEL.lineHeight };
   }
 
@@ -1066,11 +1093,79 @@ export class FakeBackend implements AppBackend {
   private zoneKey(m: EditModel, p: TextPos): { zone?: MarginKind } {
     const zone = this.marginOf(m, p);
     if (!zone) m.zonePage = null;
-    return zone ? { zone } : {};
+    return zone ? { zone: slotKind(zone) } : {};
+  }
+
+  /** 만들기와 정리(N5 ④). 규칙과 오류 코드는 핵심부 `zone_make`를 따른다. */
+  private arrangeMargin(e: Entry, m: EditModel, c: Exclude<ZoneCmd, { kind: 'InsertZoneField' }>): EditResult {
+    const margins = m.margins ?? {};
+    const pages = this.pagesOf(e).length;
+    const home = (page: number) => at0(pageStarts(m.shapes)[Math.min(page, pages - 1)], 0);
+    const record = (after: NonNullable<EditModel['margins']>, before: TextPos, caret: TextPos, making = false) => {
+      this.clearCompose(m);
+      const same = { before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables };
+      m.undo.push({
+        ...same, shapesBefore: m.shapes, shapesAfter: m.shapes, pageBefore: m.page, pageAfter: m.page,
+        caretBefore: before, caretAfter: caret, stay: false, margins: { before: m.margins, after }, making,
+      });
+      m.redo = [];
+      m.margins = after;
+      this.markPending(m);
+      this.noteSource(m, 'typed');
+      return this.bump(e, m, caret);
+    };
+    const start = (s: MarginSlot) => outerPos(s, at0(0, 0));
+    if (c.kind === 'MakeZone') {
+      if (c.page >= pages) throw fail('PAGE_OUT_OF_RANGE');
+      if (this.slotOn(m, c.which, c.page)) throw fail('BAD_ARGS');
+      if (m.zoneRules?.canMake === false) throw fail('PART_LOCKED');
+      const pair = slotsOf(c.which);
+      const slot = pair.find((s) => !margins[s])!;
+      const apply = pair.some((s) => margins[s]) ? (c.page % 2 === 0 ? 'odd' : 'even') : 'both';
+      m.zonePage = c.page;
+      return record({ ...margins, [slot]: { paras: [''], apply } }, home(c.page), start(slot), true);
+    }
+    if (c.kind === 'HideOnFirst') {
+      if (c.section !== 0) throw fail('BAD_POSITION');
+      if (m.zoneRules?.firstFixed) throw fail('ZONE_UNSUPPORTED');
+      const pair = slotsOf(c.which).filter((s) => margins[s]);
+      const seen = this.slotOn(m, c.which, m.zonePage ?? 0) ?? pair[0];
+      if (pair.some((s) => margins[s]?.fixed || margins[s]?.locked)) throw fail('PART_LOCKED');
+      if (!pair.some((s) => (margins[s]!.hiddenOn?.includes(0) ?? false) !== c.on)) return this.result(e, m, start(seen), null, 0);
+      const after = { ...margins };
+      for (const s of pair) {
+        const rest = (after[s]!.hiddenOn ?? []).filter((p) => p !== 0);
+        after[s] = { ...after[s]!, hiddenOn: c.on ? [0, ...rest] : rest };
+      }
+      return record(after, start(seen), start(seen));
+    }
+    const slot = this.marginOf(m, c.at);
+    if (!slot) throw fail('BAD_POSITION');
+    const z = margins[slot]!;
+    if (z.locked || z.fixed) throw fail('PART_LOCKED');
+    const which = slotKind(slot);
+    const [one, even] = slotsOf(which);
+    if (c.kind === 'DropZone') {
+      const page = m.zonePage ?? 0;
+      // 뒤의 것이 빈 순번으로 당겨진다(핵심부의 컨트롤 순번과 같다).
+      const left = slot === one ? { [one]: margins[even], [even]: undefined } : { [even]: undefined };
+      return record({ ...margins, ...left }, start(slot), home(page));
+    }
+    const split = (z.apply ?? 'both') !== 'both';
+    if (split === c.on) return this.result(e, m, start(slot), null, 0);
+    if (!c.on) return record({ ...margins, [even]: undefined, [one]: { ...z, apply: 'both' } }, start(slot), start(one));
+    if (z.objects) throw fail('ZONE_UNSUPPORTED');
+    const seen = (m.zonePage ?? 0) % 2 === 0 ? one : even;
+    return record({ ...margins, [one]: { ...z, apply: 'odd' }, [even]: { ...z, apply: 'even' } }, start(slot), start(seen));
+  }
+
+  /** 그 쪽에 걸린 것(감춘 것도). */
+  private slotOn(m: EditModel, which: MarginKind, page: number): MarginSlot | null {
+    return slotsOf(which).find((s) => m.margins?.[s] && this.marginOn(m.margins[s], page)) ?? null;
   }
 
   /** 머리말·꼬리말 안의 고침: 그 문단 목록만 든 작업 사본에 본문과 같은 명령을 적용한다. */
-  private editMargin(e: Entry, m: EditModel, which: MarginKind, cmds: EditCmd[]): EditResult {
+  private editMargin(e: Entry, m: EditModel, which: MarginSlot, cmds: EditCmd[]): EditResult {
     const z = m.margins![which]!;
     const paras = [...z.paras];
     const work: Work = {
@@ -1088,6 +1183,7 @@ export class FakeBackend implements AppBackend {
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
       else if (c.kind === 'ReplaceRange') own = { ...c, start: inside(c.start), end: inside(c.end) };
+      else if (c.kind === 'InsertZoneField') own = { kind: 'InsertText', at: inside(c.at), text: FAKE_FIELD[c.field] };
       else throw fail('ZONE_UNSUPPORTED');
       if (z.locked) throw fail('PART_LOCKED');
       first ??= 'at' in own ? own.at : 'to' in own ? own.to : own.start;
@@ -1095,6 +1191,14 @@ export class FakeBackend implements AppBackend {
     }
     this.clearCompose(m);
     const after = { ...m.margins, [which]: { ...z, paras: work.paras } };
+    const top = m.undo.at(-1);
+    const only = cmds.length === 1 && cmds[0].kind === 'InsertText' ? cmds[0].at : null;
+    if (top?.making && top.margins && only && m.redo.length === 0 && JSON.stringify(top.caretAfter) === JSON.stringify(only)) {
+      top.margins = { ...top.margins, after };
+      top.caretAfter = outerPos(which, caret);
+      m.margins = after;
+      return this.bump(e, m, outerPos(which, caret));
+    }
     const same = { before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables };
     m.undo.push({
       ...same, shapesBefore: m.shapes, shapesAfter: m.shapes, pageBefore: m.page, pageAfter: m.page,
@@ -1122,10 +1226,12 @@ export class FakeBackend implements AppBackend {
     const number = n
       ? `<text data-page-number x="${box.width * [0.15, 0.5, 0.85][(n.pos - 1) % 3]}" y="${n.pos <= 3 ? FAKE_MODEL.originY / 2 : box.height - FAKE_MODEL.originY / 2}" font-size="14">${n.dash ? `- ${page + 1} -` : page + 1}</text>`
       : '';
-    const margins = (['header', 'footer'] as const)
-      .filter((w) => m.margins?.[w] && this.marginOn(m.margins[w], page) && !m.margins[w].hiddenOn?.includes(page))
-      .flatMap((w) =>
-        this.marginParas(m, w).map((t, i) => {
+    const margins = MARGIN_SLOTS
+      .filter((s) => m.margins?.[s] && this.marginOn(m.margins[s], page) && !m.margins[s].hiddenOn?.includes(page))
+      .flatMap((s) =>
+        this.marginParas(m, s).map((raw, i) => {
+          const w = slotKind(s);
+          const t = raw.replaceAll(FAKE_FIELD.page, String(page + 1)).replaceAll(FAKE_FIELD.pages, String(starts.length));
           const y = (w === 'header' ? 0 : box.height - FAKE_MODEL.originY) + MARGIN_PAD + (i + 0.8) * FAKE_MODEL.lineHeight;
           return `<text data-margin="${w}" x="${FAKE_MODEL.originX}" y="${y}" font-size="16" xml:space="preserve">${esc(t)}</text>`;
         }),
@@ -2131,6 +2237,13 @@ export class FakeBackend implements AppBackend {
       case 'FormatParas':
       case 'ApplyStyle':
         return this.applyFormat(w, c, locks);
+      case 'MakeZone':
+      case 'DropZone':
+      case 'SplitOddEven':
+      case 'HideOnFirst':
+      case 'InsertZoneField':
+        // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다.
+        throw fail('BAD_POSITION');
       default:
         // 표 명령(M3e): 혼자 오고 값 검사는 `checkTableCmds`가 마쳤다.
         return this.applyTable(w, c, locks);
@@ -2304,6 +2417,11 @@ export class FakeBackend implements AppBackend {
       case 'TableCreate':
         return { ...c.at, cell: [] };
       case 'SetPageNumber':
+      case 'MakeZone':
+      case 'DropZone':
+      case 'SplitOddEven':
+      case 'HideOnFirst':
+      case 'InsertZoneField':
         return at0(0, 0);
       default:
         return at0(c.table.para, 0);
@@ -2386,6 +2504,11 @@ export class FakeBackend implements AppBackend {
       // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
       const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture';
       if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
+      const arrange = cmds.find((c) => c.kind === 'MakeZone' || c.kind === 'DropZone' || c.kind === 'SplitOddEven' || c.kind === 'HideOnFirst');
+      if (arrange) {
+        if (cmds.length > 1) throw fail('BAD_ARGS');
+        return this.arrangeMargin(e, m, arrange);
+      }
       const spots = cmds.flatMap((c) => ('at' in c && 'cell' in c.at ? [c.at] : 'from' in c ? [c.from, c.to] : 'start' in c ? [c.start, c.end] : []));
       const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
       if (margin) return this.editMargin(e, m, margin, cmds);
@@ -2999,22 +3122,29 @@ export class FakeBackend implements AppBackend {
       rect: { x: 0, y, width: box.width, height: end - y },
       apply: null, section: 0, inherited: false, hidden: false, locked: !m || m.viewOnly !== undefined, later: false,
     };
-    const z = m?.margins?.[which];
-    if (!m || !z || !this.marginOn(z, page)) return out;
+    const pair = slotsOf(which).filter((s) => m?.margins?.[s]);
+    const slot = m && this.slotOn(m, which, page);
+    const z = slot && m?.margins?.[slot];
+    const first = m?.zoneRules?.firstFixed ? 'fixed' : pair.some((s) => m?.margins?.[s]?.hiddenOn?.includes(0)) ? 'on' : 'off';
+    Object.assign(out, {
+      canMake: !z && !out.locked && m?.zoneRules?.canMake !== false, oddEven: pair.some((s) => (m?.margins?.[s]?.apply ?? 'both') !== 'both'), firstHidden: first, canArrange: false,
+    });
+    if (!m || !z || !slot) return out;
     const hidden = z.hiddenOn?.includes(page) ?? false;
     if (z.inTable) return { ...out, exists: true, hidden, locked: true };
     m.zonePage = page;
     let pos = at0(0, 0);
     if (at && !hidden) {
-      const paras = this.marginParas(m, which);
+      const paras = this.marginParas(m, slot);
       const para = Math.max(0, Math.min(Math.floor((at.y - y - MARGIN_PAD) / FAKE_MODEL.lineHeight), paras.length - 1));
       const col = Math.floor((at.x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
       pos = at0(para, Math.max(0, Math.min(col, cpLen(paras[para]))));
     }
-    const caret = outerPos(which, pos);
+    const caret = outerPos(slot, pos);
+    const shut = out.locked || (z.locked ?? false) || (z.later ?? false);
     return {
-      ...out, exists: true, caret: { pos: caret, rect: this.anyRect(m, caret), zone: which },
-      apply: z.apply ?? 'both', inherited: z.inherited ?? false, hidden, locked: out.locked || (z.locked ?? false) || (z.later ?? false), later: z.later ?? false,
+      ...out, exists: true, canArrange: !shut && !z.fixed, caret: { pos: caret, rect: this.anyRect(m, caret), zone: which },
+      apply: z.apply ?? 'both', inherited: z.inherited ?? false, hidden, locked: shut, later: z.later ?? false,
     };
   }
 

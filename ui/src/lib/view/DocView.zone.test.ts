@@ -1,10 +1,11 @@
 // 머리말·꼬리말에 들어가 고치기(N5 ⑥)의 화면: 쪽 보기를 통째로 띄워 두 번 누르기·쪽 번호 판·Esc·글쇠를 본다.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { FakeBackend, type FakeMargin } from '../backend.fake';
+import { FAKE_FIELD, FakeBackend, type FakeMargin } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
 import type { MarginKind, TextPos } from '../protocol';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { ZONE_TEXT } from '../edit/zoneText';
 import { TABLE_TEXT } from '../table/tableText';
 import DocView from './DocView.svelte';
@@ -95,7 +96,21 @@ async function setup(margins: Partial<Record<MarginKind, FakeMargin>>, paras = [
   const panel = () => document.querySelector(`[aria-label="${PAGE_NUMBER_TEXT.tool}"]`);
   const band = () => document.querySelector('.zone-band')?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
   const said = () => document.querySelector('.zone-say')?.textContent ?? null;
-  return { fake, id, view, editor, scroller, ta, settle, send, press, twice, key, typed, panel, band, said, notes, rejected };
+  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.band button')].find((b) => b.textContent === name)!;
+  /** 단추를 마우스로 누르듯이. 기본 동작을 막지 않으면 초점이 옮겨 간다. */
+  const click = async (name: string) => {
+    const b = button(name);
+    for (const type of ['pointerdown', 'mousedown'] as const) {
+      const e = new (type === 'mousedown' ? MouseEvent : PointerEvent)(type, { bubbles: true, cancelable: true, button: 0 });
+      if (b.dispatchEvent(e) && type === 'mousedown') b.focus();
+    }
+    b.click();
+    await settle();
+  };
+  const on = () => [...document.querySelectorAll('.band button')].filter((b) => b.getAttribute('aria-disabled') !== 'true').map((b) => b.textContent);
+  /** 보낸 고침의 종류. */
+  const sent = () => fake.calls.flatMap((c) => (c.name === 'doc_edit' ? (c.args as { cmds: { kind: string }[] }).cmds.map((x) => x.kind) : []));
+  return { button, click, on, sent, fake, id, view, editor, scroller, ta, settle, send, press, twice, key, typed, panel, band, said, notes, rejected };
 }
 const HEADER = { header: { paras: ['머리말 글'] } };
 const FOOTER = { footer: { paras: ['꼬리말 글'] } };
@@ -160,14 +175,15 @@ describe('두 번 누르기와 쪽 번호 판', () => {
     expect(h.editor.zone).toBeNull();
   });
 
-  test('없으면 들어가지 않고 알린다. 표 칸 안에 놓인 것도 까닭을 말한다', async () => {
+  test('만들 수 없으면 들어가지 않고 알린다. 표 칸 안에 놓인 것도 까닭을 말한다', async () => {
     const h = await setup({ footer: { paras: ['x'], inTable: true } });
+    h.fake.setZoneRules(h.id, { canMake: false });
     h.twice(300, HEAD);
     await h.settle();
     h.twice(300, FOOT);
     await h.settle();
     expect(h.notes).toEqual([
-      '이 쪽에는 머리말이 없습니다. 새로 만들기는 준비 중입니다.',
+      '원본 서식을 지키려고 이 쪽에는 머리말을 만들 수 없습니다.',
       '표 안에 놓인 꼬리말은 아직 고칠 수 없습니다.',
     ]);
     expect([h.editor.zone, h.panel(), h.band()]).toEqual([null, null, null]);
@@ -233,11 +249,10 @@ describe('들어가 있는 동안', () => {
     expect(await h.view.runTableCommand('표', '3x4')).toBe(false);
     expect(h.notes).toEqual([ZONE_TEXT.table]);
     h.notes.length = 0;
-    expect(h.view.pageNumber()).toBe(false);
     expect(await h.view.pageSetup()).toBe(false);
     expect(await h.view.pageBreak()).toBe(false);
     await h.view.insertAtCaret([new File(['x'], 'a.png', { type: 'image/png' })]);
-    expect(h.notes).toEqual([ZONE_TEXT.pageNumber, ZONE_TEXT.pageSetup, ZONE_TEXT.pageBreak, ZONE_TEXT.picture]);
+    expect(h.notes).toEqual([ZONE_TEXT.pageSetup, ZONE_TEXT.pageBreak, ZONE_TEXT.picture]);
     expect(h.fake.calls.filter((c) => c.name === 'doc_edit').length).toBe(edits);
     expect(h.editor.zone?.which).toBe('header');
   });
@@ -298,6 +313,7 @@ describe('나오기', () => {
 
   test('명령은 지금 보는 쪽의 것에 들어가고, 모두 보기에서는 까닭을 말하며, 모두 보기로 가면 나온다', async () => {
     const h = await setup(FOOTER, LONG);
+    h.fake.setZoneRules(h.id, { canMake: false });
     h.scroller.scrollTop = 1150;
     h.scroller.dispatchEvent(new Event('scroll'));
     await h.settle();
@@ -323,5 +339,201 @@ describe('나오기', () => {
     h.typed('새');
     await h.settle();
     expect(h.scroller.scrollTop).toBeGreaterThan(0);
+  });
+});
+
+describe('없는 머리말을 치는 대로 만들기', () => {
+  test('두 번 누르면 커서와 띠가 바로 서고 저장할 것은 없다. 첫 글자에서 만든다', async () => {
+    const h = await setup({});
+    h.twice(300, HEAD);
+    await h.settle();
+    expect([h.band(), h.said()]).toEqual(['머리말 · 글을 치면 만들어집니다 Esc', '머리말 · 글을 치면 만들어집니다']);
+    expect(h.on()).toEqual(['쪽 번호', '전체 쪽수']);
+    expect(document.activeElement).toBe(h.ta);
+    const caret = document.querySelector<HTMLElement>('.caret')!;
+    const z = h.editor.zone!;
+    expect([parseFloat(caret.style.left), parseFloat(caret.style.top)]).toEqual([
+      parseFloat(document.querySelector<HTMLElement>('.slot')!.style.left) + z.rect.x, parseFloat(document.querySelector<HTMLElement>('.slot')!.style.top) + z.rect.y,
+    ]);
+    expect([h.sent(), h.notes, (await h.fake.docStatus(h.id)).status.state === 'ready']).toEqual([[], [], true]);
+    expect((await h.fake.docStatus(h.id)).status).toMatchObject({ save: { state: 'saved' }, revision: 0 });
+    h.key('ArrowLeft');
+    h.key('Backspace');
+    h.key('Home');
+    await h.settle();
+    expect(h.sent()).toEqual([]);
+    h.typed('가');
+    await h.settle();
+    expect(h.sent()).toEqual(['MakeZone', 'InsertText']);
+    expect([h.fake.marginTextOf(h.id, 'header'), h.band()]).toEqual([['가'], '머리말 · 모든 쪽에 똑같이 바뀝니다 Esc']);
+    expect(h.on()).toEqual(['홀짝 따로', '첫 쪽 감추기', '쪽 번호', '전체 쪽수', '지우기']);
+  });
+
+  test('Esc는 보던 곳과 본문 커서로 돌려놓는다', async () => {
+    const h = await setup({}, LONG);
+    await h.editor.caretAt(body(1, 2));
+    await h.settle();
+    h.scroller.scrollTop = 600;
+    h.scroller.dispatchEvent(new Event('scroll'));
+    await h.settle();
+    expect(await h.view.enterMargin('header')).toBe(true);
+    await h.settle();
+    expect(h.scroller.scrollTop).toBeLessThan(100);
+    h.key('Escape');
+    await h.settle();
+    expect([h.band(), h.said(), h.editor.caret?.pos, h.scroller.scrollTop]).toEqual([null, '', body(1, 2), 600]);
+    expect(h.sent()).toEqual([]);
+  });
+
+  test('만들기가 거절되면 까닭 한 줄과 함께 본문의 원래 자리·보던 곳으로 돌아오고, 초점이 남아 이어 칠 수 있다', async () => {
+    const h = await setup({}, LONG);
+    await h.editor.caretAt(body(20, 2));
+    await h.settle();
+    h.scroller.scrollTop = 600;
+    h.scroller.dispatchEvent(new Event('scroll'));
+    await h.settle();
+    await h.view.enterMargin('header');
+    await h.settle();
+    h.fake.rejectNextEdit('PART_LOCKED');
+    h.ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+    h.ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'ㅎ' }));
+    await h.settle();
+    expect(h.notes).toEqual(['원본 서식을 지키려고 이 쪽에는 머리말을 만들 수 없습니다.']);
+    expect([h.band(), h.editor.caret?.pos, h.scroller.scrollTop, h.rejected]).toEqual([null, body(20, 2), 600, []]);
+    expect(document.activeElement).toBe(h.ta);
+    h.ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '하' }));
+    h.ta.dispatchEvent(new CompositionEvent('compositionend', { data: '하' }));
+    await h.settle();
+    expect([h.fake.textOf(h.id), h.fake.marginTextOf(h.id, 'header')]).toEqual([LONG, []]);
+    h.typed('x');
+    await h.settle();
+    expect(h.fake.textOf(h.id)[20]).toBe('문단x 20');
+  });
+
+  test('글자로 시작했다 거절돼도 보던 곳으로 돌아온다', async () => {
+    const h = await setup({}, LONG);
+    await h.editor.caretAt(body(20, 2));
+    await h.settle();
+    h.scroller.scrollTop = 600;
+    h.scroller.dispatchEvent(new Event('scroll'));
+    await h.settle();
+    await h.view.enterMargin('header');
+    await h.settle();
+    h.fake.rejectNextEdit('ZONE_UNSUPPORTED');
+    h.typed('가');
+    h.typed('나');
+    await h.settle();
+    expect([h.notes.length, h.band(), h.scroller.scrollTop, h.editor.preview, h.fake.textOf(h.id)]).toEqual([1, null, 600, '', LONG]);
+  });
+
+  test('저장 앞(settle)에는 비운 것을 치우고 그 자리에 머문다', async () => {
+    const h = await setup({});
+    h.twice(300, HEAD);
+    await h.settle();
+    h.typed('가');
+    h.key('Backspace');
+    await h.view.settle();
+    await h.settle();
+    expect([h.fake.marginTextOf(h.id, 'header'), h.band()]).toEqual([[], '머리말 · 글을 치면 만들어집니다 Esc']);
+  });
+
+  test('오른쪽 단추 메뉴는 붙여넣기만 켠다', async () => {
+    const h = await setup({});
+    h.twice(300, HEAD);
+    await h.settle();
+    h.send('pointerdown', 300, HEAD, 0, { button: 2 });
+    const p = document.querySelector<HTMLElement>('.slot')!;
+    h.scroller.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: parseFloat(p.style.left) + 300, clientY: parseFloat(p.style.top) + HEAD }));
+    await h.settle();
+    const menu = document.querySelector(`[aria-label="${PAPER_MENU_TEXT.label}"]`)!;
+    expect([...menu.querySelectorAll('button')].filter((b) => b.getAttribute('aria-disabled') !== 'true').map((b) => b.textContent?.trim())).toEqual([PAPER_MENU_TEXT.paste]);
+    expect(h.editor.zone?.exists).toBe(false);
+  });
+});
+
+describe('띠의 단추', () => {
+  test('단추마다 제 명령을 보내고, 눌러도 초점과 고른 글이 남는다', async () => {
+    const h = await setup(HEADER, LONG);
+    h.twice(72, HEAD);
+    await h.settle();
+    h.key('ArrowRight', { shiftKey: true });
+    await h.settle();
+    await h.click('홀짝 따로');
+    expect([h.sent(), document.activeElement === h.ta, h.editor.hasSelection]).toEqual([['SplitOddEven'], true, true]);
+    expect([h.button('홀짝 따로').getAttribute('aria-pressed'), h.band()]).toEqual(['true', '머리말 · 홀수 쪽에 똑같이 바뀝니다 Esc']);
+    await h.click('첫 쪽 감추기');
+    expect([h.sent().at(-1), h.button('첫 쪽 감추기').getAttribute('aria-pressed'), h.editor.hasSelection]).toEqual(['HideOnFirst', 'true', true]);
+    await h.click('첫 쪽 감추기');
+    await h.click('쪽 번호');
+    expect(h.sent().slice(-2)).toEqual(['DeleteRange', 'InsertZoneField']);
+    await h.click('전체 쪽수');
+    expect(h.fake.marginTextOf(h.id, 'header')).toEqual([`${FAKE_FIELD.page}${FAKE_FIELD.pages}리말 글`]);
+    expect(h.notes).toEqual([]);
+    await h.click('홀짝 따로');
+    expect(h.notes.splice(0)).toEqual(['지금 고치던 머리말이 모든 쪽에 쓰이고 다른 쪽 것은 사라졌습니다. Ctrl+Z로 되돌립니다.']);
+    await h.click('지우기');
+    expect([h.sent().at(-1), h.band(), h.notes]).toEqual(['DropZone', null, ['머리말을 지웠습니다. Ctrl+Z로 되돌립니다.']]);
+    expect(document.activeElement).toBe(h.ta);
+    expect(h.scroller.scrollTop).toBe(0);
+  });
+
+  test('이어받은 것을 지우면 앞 구역도 말한다', async () => {
+    const h = await setup({ footer: { paras: ['글'], inherited: true } });
+    h.twice(72, FOOT);
+    await h.settle();
+    await h.click('지우기');
+    expect(h.notes).toEqual(['꼬리말을 앞 구역과 함께 지웠습니다. Ctrl+Z로 되돌립니다.']);
+  });
+
+  test('꺼진 단추: 구역이 첫 쪽을 감춘다, 정리할 수 없다. 눌러도 보내지 않고 초점이 남는다', async () => {
+    const h = await setup({ header: { paras: ['글'] }, footer: { paras: ['글'], fixed: true } });
+    h.fake.setZoneRules(h.id, { firstFixed: true });
+    h.twice(72, HEAD);
+    await h.settle();
+    expect(h.on()).toEqual(['홀짝 따로', '쪽 번호', '전체 쪽수', '지우기']);
+    await h.click('첫 쪽 감추기');
+    h.twice(72, FOOT);
+    await h.settle();
+    expect(h.on()).toEqual(['쪽 번호', '전체 쪽수']);
+    await h.click('지우기');
+    expect([h.sent(), h.notes, h.editor.zone?.which, document.activeElement === h.ta]).toEqual([[], [], 'footer', true]);
+  });
+
+  test('켜져 있어도 거절되면 그대로 두고 까닭을 말한다', async () => {
+    const h = await setup({ header: { paras: ['글'], objects: true } });
+    h.twice(72, HEAD);
+    await h.settle();
+    await h.click('홀짝 따로');
+    expect(h.notes.splice(0)).toEqual(['표나 그림이 든 머리말은 나눌 수 없습니다.']);
+    h.fake.rejectNextEdit('PART_LOCKED');
+    await h.click('지우기');
+    expect(h.notes).toEqual(['원본 서식을 지키려고 이 머리말은 지울 수 없습니다.']);
+    expect([h.band(), h.rejected, h.fake.marginTextOf(h.id, 'header')]).toEqual(['머리말 · 모든 쪽에 똑같이 바뀝니다 Esc', [], ['글']]);
+    expect(h.button('홀짝 따로').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  test('단추는 읽기 도구에 보이고 글쇠 차례에는 끼지 않으며, 상태 말은 한 번만 읽힌다', async () => {
+    const h = await setup(HEADER);
+    h.twice(72, HEAD);
+    await h.settle();
+    const group = document.querySelector('.band [role="group"]')!;
+    expect([group.getAttribute('aria-label'), group.closest('[aria-hidden="true"]')]).toEqual(['머리말 정리', null]);
+    expect([...group.querySelectorAll('button')].every((b) => b.tabIndex === -1)).toBe(true);
+    expect(document.querySelector('.zone-band')!.getAttribute('aria-hidden')).toBe('true');
+    expect(document.querySelectorAll('.zone-say[role="status"]')).toHaveLength(1);
+  });
+
+  test('막대의 같은 이름 명령: 안에서는 단추와 같고, 밖에서는 까닭을 말한다', async () => {
+    const h = await setup(HEADER);
+    expect(await h.view.zoneTool('oddEven')).toBe(false);
+    expect(await h.view.zoneTool('drop', 'footer')).toBe(false);
+    expect(h.notes.splice(0)).toEqual(['머리말이나 꼬리말에 들어간 뒤에 할 수 있습니다.', '꼬리말에 들어간 뒤에 할 수 있습니다.']);
+    h.twice(72, HEAD);
+    await h.settle();
+    expect(await h.view.pageNumber()).toBe(true);
+    expect([h.panel(), h.fake.marginTextOf(h.id, 'header')]).toEqual([null, [`${FAKE_FIELD.page}머리말 글`]]);
+    expect(await h.view.zoneTool('drop', 'footer')).toBe(false);
+    expect(await h.view.zoneTool('drop', 'header')).toBe(true);
+    expect(h.fake.marginTextOf(h.id, 'header')).toEqual([]);
   });
 });

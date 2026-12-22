@@ -56,8 +56,9 @@ describe('들어가고 나오기', () => {
     expect((await fake.docStatus(id)).status).toMatchObject({ save: { state: 'saved' } });
   });
 
-  test('없거나 표 칸 안에 놓였으면 들어가지 않고 커서도 그대로다', async () => {
-    const { editor } = await setup({ footer: { paras: ['x'], inTable: true } });
+  test('만들 수 없거나 표 칸 안에 놓였으면 들어가지 않고 커서도 그대로다', async () => {
+    const { fake, id, editor } = await setup({ footer: { paras: ['x'], inTable: true } });
+    fake.setZoneRules(id, { canMake: false });
     const caret = editor.caret;
     expect(await editor.enterZone(0, 'header')).toBe('none');
     expect(await editor.enterZone(0, 'footer')).toBe('inTable');
@@ -263,7 +264,7 @@ test('띠의 글과 표 칸 가르기', async () => {
   expect(zoneBandText({ ...z, inherited: true, hidden: true })).toBe('머리말 · 이 쪽에서는 감춰져 있습니다');
   expect(zoneBandText({ ...z, hidden: true, locked: true })).toBe('머리말 · 원본 서식을 지키려고 이 머리말은 고칠 수 없습니다');
   expect(zoneBandText({ ...z, locked: true, later: true })).toBe('머리말 · 이 구역에는 머리말이 여럿이라 아직 맨 앞의 것만 고칠 수 있습니다');
-  expect(ZONE_TEXT.none('footer')).toBe('이 쪽에는 꼬리말이 없습니다. 새로 만들기는 준비 중입니다.');
+  expect(ZONE_TEXT.none('footer')).toBe('원본 서식을 지키려고 이 쪽에는 꼬리말을 만들 수 없습니다.');
   expect(ZONE_TEXT.inTable('header')).toBe('표 안에 놓인 머리말은 아직 고칠 수 없습니다.');
   const cell = [{ control: 0, cell: 0, para: 0 }];
   expect(inTableCell(z.caret)).toBe(false);

@@ -106,9 +106,9 @@ export type EditCmd =
   /** 태그가 `kind`라서 이 명령의 테두리 종류 열쇠는 `border`다(핵심부 `TableBorder.kind`의 직렬화 이름). */
   | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
-  | { kind: 'TableDelete'; table: TableRef };
-/** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다).
- * 아직 보내는 화면이 없어 `EditCmd`에 넣지 않았다. 화면을 만들 때 `EditCmd`에 `| ZoneCmd`로 더한다. */
+  | { kind: 'TableDelete'; table: TableRef }
+  | ZoneCmd;
+/** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다). */
 export type ZoneCmd =
   /** `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 만든다. 답의 커서가 그 처음이고, 바로 이어 친 글은 되돌리기 한 번에 함께 사라진다.
    * 이미 있으면 BAD_ARGS, 놓을 열린 문단이 없으면 PART_LOCKED, 만들어도 그 쪽에 안 보이면 ZONE_UNSUPPORTED(문서는 그대로다). */
@@ -706,7 +706,7 @@ export function isPageNumberState(v: unknown): v is PageNumberState {
   );
 }
 
-export function isEditCmd(v: unknown): v is EditCmd | ZoneCmd {
+export function isEditCmd(v: unknown): v is EditCmd {
   if (!isRec(v)) return false;
   switch (v.kind) {
     case 'InsertText':

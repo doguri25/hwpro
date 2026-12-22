@@ -6,13 +6,16 @@ import { PAPER_MENU_TEXT as T } from './paperMenuText';
 
 export type PaperMenuId = 'cut' | 'copy' | 'paste' | 'selectAll';
 
-/** `editable`: 편집 세션이 있다(타자를 받는 문서). `hasSelection`: 비지 않은 글 선택이 있다. */
-export function paperMenuItems(s: { editable: boolean; hasSelection: boolean }): ToolItem[] {
+/**
+ * `editable`: 편집 세션이 있다(타자를 받는 문서). `hasSelection`: 비지 않은 글 선택이 있다. `draft`: 아직 없는 머리말·꼬리말에 서 있다
+ * (고를 글이 없다. 붙여넣으면 만들어진다).
+ */
+export function paperMenuItems(s: { editable: boolean; hasSelection: boolean; draft?: boolean }): ToolItem[] {
   return [
     { id: 'cut', label: T.cut, disabled: !(s.editable && s.hasSelection) },
     { id: 'copy', label: T.copy, disabled: !s.hasSelection },
     { id: 'paste', label: T.paste, disabled: !s.editable },
-    { id: 'selectAll', label: T.selectAll, disabled: !s.editable },
+    { id: 'selectAll', label: T.selectAll, disabled: !s.editable || !!s.draft },
   ];
 }
 

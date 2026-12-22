@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
-import { FEATURE_NAMES, isFeatureCommand, marginItems, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { FEATURE_NAMES, isFeatureCommand, marginItems, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ZONE_TEXT } from '../edit/zoneText';
 import { filterItems } from '../chrome/commandList';
 import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
-import { NOT_EDITABLE_TEXT, type DocStatus, type Editability } from '../protocol';
+import { NOT_EDITABLE_TEXT, type DocStatus, type Editability, type ZoneInfo } from '../protocol';
 import { FORMAT_COMMANDS } from '../format/formatCmds';
 import { TABLE_COMMANDS } from '../table/tableCmds';
 import type { RecStatus } from '../backend';
@@ -219,6 +219,41 @@ describe('/머리말·/꼬리말(N5)', () => {
     ]);
     expect(marginItems({ disabled: true }).every((i) => i.disabled)).toBe(true);
     for (const i of marginItems()) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
+  });
+});
+
+describe('머리말·꼬리말 띠의 단추와 같은 명령(N5)', () => {
+  const ready: DocStatus = {
+    state: 'ready', pageCount: 1, revision: 0, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+  };
+  const zone: ZoneInfo = {
+    docId: 'd1', revision: 0, page: 0, which: 'header', exists: true, caret: null, rect: { x: 0, y: 0, width: 1, height: 1 }, apply: 'odd', section: 0, inherited: false,
+    hidden: false, locked: false, later: false, canMake: false, oddEven: true, firstHidden: 'off', canArrange: true,
+  };
+
+  test('보기의 단추와 같은 길로 가고, 했으면 종이로 돌아간다', async () => {
+    for (const [name, args] of [
+      ['홀짝', ['oddEven']], ['첫쪽감추기', ['firstHidden']], ['전체쪽수', ['pages']], ['머리말지우기', ['drop', 'header']], ['꼬리말지우기', ['drop', 'footer']],
+    ] as const) {
+      for (const ok of [true, false]) {
+        const zoneTool = vi.fn(async () => ok);
+        const { c, said } = ctx({ tab: { docId: 'd1', name: 'a', status: ready, format: 'hwp' }, view: { zoneTool } as unknown as FeatureCtx['view'] });
+        expect(await runFeature(parseCommand(`/${name}`) as FeatureCommand, c), name).toBe(ok);
+        expect(zoneTool.mock.calls).toEqual([args]);
+        expect([said, vi.mocked(c.focusDoc).mock.calls.length]).toEqual([[], ok ? 1 : 0]);
+      }
+    }
+  });
+
+  test('명령 목록의 줄: 띠의 단추와 같은 차례와 켜짐이고, 모두 명령으로 읽힌다', () => {
+    const items = zoneToolItems(zone);
+    expect(items.map((i) => [i.name, i.value, i.disabled])).toEqual([
+      ['홀짝', '켬', undefined], ['첫쪽감추기', '끔', undefined], ['쪽번호', undefined, undefined], ['전체쪽수', undefined, undefined], ['머리말지우기', undefined, undefined],
+    ]);
+    const draft = zoneToolItems({ ...zone, which: 'footer', exists: false, canArrange: false });
+    expect(draft.filter((i) => !i.disabled).map((i) => i.name)).toEqual(['쪽번호', '전체쪽수']);
+    expect(draft.at(-1)?.name).toBe('꼬리말지우기');
+    for (const i of [...items, ...draft]) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
   });
 });
 

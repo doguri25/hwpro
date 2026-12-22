@@ -11,7 +11,8 @@ import { keepsPending, stackPending } from '../format/pending';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { textToCmds } from './textCmds';
-import { ZONE_TEXT } from './zoneText';
+import { draftCaret, draftStep, madeSpots, shiftControls, type Made } from './zoneDraft';
+import { inTableCell, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -23,7 +24,7 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 /** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
-const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone']);
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone', 'tidy']);
 
 /** 내려가서 남은 고침을 보내는 중인 세션들의 "다 보냄" 약속(문서별). */
 const draining = new Map<DocId, Set<Promise<void>>>();
@@ -126,7 +127,12 @@ export class EditorSession {
 
   /** 덧그림이 쓸 커서: 미리 보이는 글이 있으면 그 글이 시작하는 자리, 아니면 지금 커서. */
   get overlayCaret(): CaretRect | null {
-    return this.preview !== '' && this.base ? this.base : (this.caret?.rect ?? null);
+    return this.preview !== '' && this.base ? this.base : this.caretRect;
+  }
+
+  /** 깜빡이는 커서가 서는 곳. 아직 없는 머리말·꼬리말이면 그 여백 안이다(`caret`은 들어오기 전 본문 자리에 그대로 있다). */
+  get caretRect(): CaretRect | null {
+    return this.draft ? draftCaret(this.draft) : (this.caret?.rect ?? null);
   }
 
   /** 들어온 머리말(꼬리말)에 대해 핵심부가 준 것. 커서가 나가면 뜻이 없다(`zone`으로 읽는다). */
@@ -138,16 +144,40 @@ export class EditorSession {
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
   placed: Caret | null = null;
 
-  /** 들어가 있는 머리말·꼬리말. 본문이나 표 칸이면 null. */
+  /**
+   * 들어갔지만 아직 없는 머리말·꼬리말(핵심부의 답). 첫 글쇠에서 만든다. 그때까지 문서도 `caret`도 그대로이고, 핵심부에는 이
+   * 자리를 보내지 않는다.
+   */
+  private draft = $state.raw<ZoneInfo | null>(null);
+  /** 이번에 들어와서 만든 것. 비운 채 나가면 치운다. */
+  private made: Made | null = null;
+  /** 만든 것이 사라졌다. `back`으로 돌아오면 다시 만든 것으로 친다. `pair`: 만들기와 첫 입력을 함께 되돌렸다. */
+  private vanished: { made: Made; back: 'undo' | 'redo'; pair: boolean } | null = null;
+  /** 머리말의 상태(홀짝·감추기·적용 쪽)가 바뀌었을 수 있다. 의도가 끝날 때 다시 묻는다. */
+  private stale = false;
+  /** 거절된 만들기를 부른 조합이 아직 끝나지 않았다. 그 조합의 글은 받지 않는다. */
+  private deaf = false;
+
+  /** 들어가 있는 머리말·꼬리말. 아직 없으면 `exists`가 거짓이다. 본문이나 표 칸이면 null. */
   get zone(): ZoneInfo | null {
     const z = this.zoneInfo;
-    return z && this.caret?.zone === z.which ? z : null;
+    return this.draft ?? (z && this.caret?.zone === z.which ? z : null);
   }
 
-  /** 들어가 있는 머리말이 놓인 쪽: 커서가 보이는 쪽, 감춘 쪽에서 들어왔으면 그 쪽. */
+  /** 들어가 있는 여백(핵심부에 상태를 묻기 전에도 안다). 본문이나 표 칸이면 null. */
+  get zoneKind(): CaretZone | null {
+    return this.draft?.which ?? this.caret?.zone ?? null;
+  }
+
+  /** 커서가 표 칸 안인가. */
+  get inCell(): boolean {
+    return !this.draft && inTableCell(this.caret);
+  }
+
+  /** 들어가 있는 머리말이 놓인 쪽: 커서가 보이는 쪽, 감췄거나 아직 없으면 들어온 쪽. */
   get zonePage(): number | null {
     const z = this.zone;
-    return z && (z.hidden ? z.page : (this.caret?.rect?.page ?? z.page));
+    return z && (z.hidden || this.draft ? z.page : (this.caret?.rect?.page ?? z.page));
   }
 
   /** 비지 않은 선택이 있는가. */
@@ -176,6 +206,7 @@ export class EditorSession {
   /** 내려간 뒤의 커서·선택(화면 상태는 건드리지 않고 다음 명령의 위치만 이어 간다). */
   private ghostCaret: Caret | null = null;
   private ghostSel: Selection | null = null;
+  private ghostDraft: ZoneInfo | null = null;
   /**
    * 같은 문서의 내려간 세션이 아직 보내는 중이면 그것이 끝날 때까지 첫 요청을 미룬다(옛 고침과 새 고침이 섞이지 않게).
    * 받은 원본으로 되돌리기는 이와 따로, 되돌리기 전에 남은 고침을 모두 보낸다(App의 settleFor).
@@ -272,18 +303,40 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'leaveZone', done }));
   }
 
+  /**
+   * 이번에 만든 머리말·꼬리말이 비었으면 치운다(저장·탭 바꾸기 앞). 먼저 온 의도가 끝난 뒤에 돈다. 치웠으면 그 자리에 만들기 전
+   * 모습으로 머문다. 치우지 못해도 풀린다.
+   */
+  tidy(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    return new Promise((done) => {
+      this.queue.push({ kind: 'tidy', done });
+      this.pump();
+    });
+  }
+
+  /** 띠의 단추. 했으면 true. 꺼져 있으면 false, 거절됐으면 까닭을 `onNote`로 알리고 false다. */
+  zoneTool(tool: ZoneToolId): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    return new Promise((done) => this.dispatch({ kind: 'zoneTool', tool, done }));
+  }
+
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
     if (this.disposed) return;
+    if (this.deaf) {
+      this.deaf = i.kind === 'compose' && i.text !== '';
+      if (i.kind === 'compose' || i.kind === 'type') return;
+    }
     if (i.kind === 'compose') {
       // 선택 위에서 조합을 시작하면 먼저 선택을 지운다.
       if (this.composing === '' && this.composeAnchor === null && this.hasSelection) this.queue.push({ kind: 'eraseSelection' });
-      if (this.composing === '' && this.preview === '') this.base = this.caret?.rect ?? null;
+      if (this.composing === '' && this.preview === '') this.base = this.caretRect;
       this.composing = i.text;
     } else {
       // 확정·글쇠·누르기는 조합을 끝낸다. 칸에 이미 그려진 임시 글은 확정 글이 같은 자리에 덮어 보인다.
       this.endComposing();
-      if (i.kind === 'type' && this.preview === '' && !this.slotFilled) this.base = this.caret?.rect ?? null;
+      if (i.kind === 'type' && this.preview === '' && !this.slotFilled) this.base = this.caretRect;
     }
     this.queue.push(i);
     this.refreshPreview();
@@ -379,7 +432,7 @@ export class EditorSession {
   private async formatTurn(i: Extract<Intent, { kind: 'format' }>): Promise<void> {
     // 내려간 뒤의 모양 명령은 버린다(화면에서 낸 것이라 그 화면이 없다).
     if (this.disposed) return i.done(null);
-    if (this.caret?.zone) {
+    if (this.zoneKind) {
       this.onNote?.(ZONE_TEXT.format);
       return i.done(null);
     }
@@ -498,8 +551,11 @@ export class EditorSession {
     // 핵심부 문서에는 글이 남는다. 늦게 온 compositionend는 아래 disposed 때문에 받지 않으므로 두 번 들어가지 않는다.
     // 다음 글 모양은 제 차례에 싣는다(resolve).
     if (this.composing !== '') this.queue.push({ kind: 'type', text: this.composing });
+    // 만든 머리말이 비었으면 남은 글까지 넣은 뒤에 치운다.
+    if (this.made || this.draft) this.queue.push({ kind: 'tidy', done: () => {} });
     this.ghostCaret = this.caret;
     this.ghostSel = this.selection;
+    this.ghostDraft = this.draft;
     this.disposed = true;
     this.markGone();
     track(this.docId, this.idle());
@@ -554,6 +610,7 @@ export class EditorSession {
           if (i.kind === 'batch') i.done(null, err);
           else if (i.kind === 'format') i.done(null);
           else if (i.kind === 'pageBreak') i.done?.(false);
+          else if (i.kind === 'zoneTool') i.done(false);
         }
       })
       .finally(() => {
@@ -634,14 +691,23 @@ export class EditorSession {
     return zone ? { pos, rect, zone } : { pos, rect };
   }
 
-  /** 본문 자리 `pos`에 커서를 놓는다(머리말에서 나오기). 그 자리가 없거나 주지 않으면 문서 처음. */
-  private async toBody(pos: TextPos | null = this.back): Promise<void> {
-    let c: Caret | null = null;
-    if (pos) c = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at), () => null);
-    if (!c) {
-      const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
-      c = this.caretFrom(m.pos, m.rect, m.zone);
+  /**
+   * 본문 자리 `pos`의 커서. 그 자리가 없거나 주지 않으면 문서 처음. 감추기를 넣거나 빼면 표의 순번이 하나 밀리므로 그 옆도 본다
+   * (만들기·지우기·나누기의 밀림은 `shiftControls`가 이미 맞췄다).
+   */
+  private async bodyCaret(pos: TextPos | null): Promise<Caret> {
+    for (const n of pos ? (pos.cell.length > 0 ? [0, 1, -1] : [0]) : []) {
+      const p = shiftControls(pos!, pos!, 0, n);
+      const at = await this.backend.docCaret(this.docId, p).catch(() => undefined);
+      if (at !== undefined && !at?.zone) return { pos: p, rect: at };
     }
+    const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
+    return { pos: m.pos, rect: m.rect };
+  }
+
+  /** 본문 자리 `pos`에 커서를 놓는다(머리말에서 나오기). */
+  private async toBody(pos: TextPos | null = this.back): Promise<void> {
+    const c = await this.bodyCaret(pos);
     if (this.disposed) return;
     this.preferredX = null;
     if (this.caret?.zone) this.returned = c;
@@ -654,6 +720,16 @@ export class EditorSession {
    * 물어도 그 머리말이 아니면 본문으로 나온다.
    */
   private async syncZone(): Promise<void> {
+    if (this.disposed) return;
+    await this.sweepLeft();
+    const { stale } = this;
+    this.stale = false;
+    const d = this.draft;
+    if (d && stale) {
+      const z = await this.backend.docZone(this.docId, d.page, d.which).catch(() => null);
+      if (this.disposed || this.draft !== d) return;
+      this.draft = z && !z.exists && z.canMake ? z : null;
+    }
     const c = this.caret;
     if (this.disposed || !c) return;
     const which = c.zone;
@@ -663,11 +739,252 @@ export class EditorSession {
       return;
     }
     const mine = (z: ZoneInfo | null) => !!z?.caret && z.which === which && sameList(z.caret.pos, c.pos);
-    if (mine(this.zoneInfo)) return;
-    const z = await this.backend.docZone(this.docId, c.rect?.page ?? 0, which).catch(() => null);
+    if (!stale && mine(this.zoneInfo)) return;
+    const z = await this.backend.docZone(this.docId, this.zonePage ?? c.rect?.page ?? 0, which).catch(() => null);
     if (this.disposed || this.caret !== c) return;
-    if (mine(z)) this.zoneInfo = z;
-    else await this.toBody();
+    if (!z || !mine(z)) return this.toBody();
+    this.zoneInfo = z;
+    if (this.made?.both) this.made.split = !!z.oddEven;
+  }
+
+  /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
+  private async enter(page: number, which: MarginKind, at?: { x: number; y: number }): Promise<ZoneEntry> {
+    const z = await this.backend.docZone(this.docId, page, which, at);
+    if (this.disposed) return 'failed';
+    if (!z.caret && (z.exists || !z.canMake)) return z.exists ? 'inTable' : 'none';
+    // 있는 머리말에서 없는 곳으로 옮기면 커서는 본문에 둔다.
+    const body = !z.caret && this.caret?.zone ? await this.bodyCaret(this.back) : null;
+    if (this.disposed) return 'failed';
+    this.preferredX = null;
+    this.setSelection(null);
+    if (z.caret) {
+      this.draft = null;
+      this.zoneInfo = z;
+      this.caret = z.caret;
+      return 'in';
+    }
+    if (body) this.caret = this.returned = body;
+    this.draft = z;
+    return 'draft';
+  }
+
+  /** 만들기 전 모습에서 본문으로 나온다. 커서는 들어오기 전 그대로다. */
+  private leaveDraft(): void {
+    this.draft = null;
+    this.returned = this.caret;
+  }
+
+  /**
+   * 아직 없는 머리말(꼬리말)을 만들고 커서를 그 처음에 놓는다. 핵심부가 거절하면 까닭을 알리고 본문의 원래 자리로 나온다: 그 자리에
+   * 치던 글은 모두 버린다(본문에 새지 않게). 만들었으면 true.
+   */
+  private async make(d: ZoneInfo): Promise<boolean> {
+    let r: EditResult;
+    try {
+      r = await this.backend.docEdit(this.docId, [{ kind: 'MakeZone', page: d.page, which: d.which }]);
+    } catch (e) {
+      if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
+      this.queue.dropInput();
+      this.ghostDraft = null;
+      if (this.disposed) return false;
+      this.deaf = this.composing !== '';
+      this.composing = '';
+      this.leaveDraft();
+      this.queue.done();
+      this.refreshPreview();
+      if (e.code === 'PART_LOCKED' || e.code === 'ZONE_UNSUPPORTED') this.onNote?.(ZONE_TEXT.none(d.which));
+      else this.onRejected(e);
+      return false;
+    }
+    const at = r.caret.pos;
+    const m: Made = (this.made = { which: d.which, at, edits: 0, both: false, split: false });
+    this.vanished = null;
+    if (this.back) this.back = shiftControls(this.back, at, at.cell[0]?.control ?? 0, 1);
+    this.ghostDraft = null;
+    // 띠가 깜빡이지 않게 상태를 먼저 받아 두고 한 번에 놓는다.
+    const z = this.disposed ? null : await this.backend.docZone(this.docId, d.page, d.which).catch(() => null);
+    this.applyResult(z?.caret ? { ...r, caret: z.caret } : r, true);
+    if (this.disposed) return true;
+    if (z?.caret) this.zoneInfo = z;
+    m.both = z?.apply === 'both';
+    this.base = this.caretRect;
+    return true;
+  }
+
+  /** 글도 필드도 없이 빈 문단뿐인가. */
+  private async hollow(at: TextPos): Promise<boolean> {
+    for (let here = at; ; ) {
+      const { pos } = await this.backend.docMove(this.docId, here, 'right', null);
+      if (pos.offset > 0) return false;
+      if (samePos(pos, here)) return true;
+      here = pos;
+    }
+  }
+
+  /** 만든 것이 비었으면 치운다. 비지 않았거나 못 치웠으면 null(저장도 나가기도 막지 않는다). */
+  private async sweep(m: Made): Promise<EditResult | null> {
+    try {
+      const spots = madeSpots(m);
+      for (const at of spots) if (!(await this.hollow(at))) return null;
+      let r: EditResult | null = null;
+      if (m.edits === 0) r = await this.backend.docUndo(this.docId);
+      else for (const at of spots.reverse()) r = await this.backend.docEdit(this.docId, [{ kind: 'DropZone', at }]);
+      if (r) this.lose(m, m.edits === 0 ? 'redo' : 'undo');
+      return r;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 만든 것이 문서에서 사라졌다. `back`: 무엇을 하면 돌아오는가. */
+  private lose(m: Made, back: 'undo' | 'redo', pair = false): void {
+    this.made = null;
+    this.vanished = { made: m, back, pair };
+    if (this.back) this.back = shiftControls(this.back, m.at, m.at.cell[0].control, -madeSpots(m).length);
+  }
+
+  /** 커서가 만든 것 밖으로 나갔으면, 비었을 때 치운다. 커서는 옮겨 간 자리에 그대로 둔다. */
+  private async sweepLeft(): Promise<void> {
+    const m = this.made;
+    const c = this.caret;
+    if (!m || (c && c.zone === m.which && madeSpots({ ...m, split: m.both }).some((at) => sameList({ ...at, cell: [{ ...at.cell[0], para: 0 }] }, c.pos)))) return;
+    this.made = null;
+    const r = await this.sweep(m);
+    if (!r || this.disposed) return;
+    this.stale = true;
+    let now = c;
+    if (c) {
+      const pos = shiftControls(c.pos, m.at, m.at.cell[0].control, -madeSpots(m).length);
+      now = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at, c.zone), () => c);
+      if (this.disposed) return;
+    }
+    if (this.caret === c) {
+      if (this.returned === c) this.returned = now;
+      this.caret = now;
+    }
+    this.revision = r.revision;
+    this.onRevision(r.revision, r.pageCount, true);
+  }
+
+  /** 저장·내려가기 앞: 만든 것이 비었으면 치우고, 화면이 살아 있으면 그 자리에 만들기 전 모습으로 머문다. */
+  private async tidyUp(): Promise<void> {
+    const m = this.made;
+    const page = this.zonePage;
+    if (!m) return;
+    await this.leaveSlot();
+    const r = await this.sweep(m);
+    if (!r || this.disposed) return;
+    const caret = await this.bodyCaret(this.back);
+    const z = page === null ? null : await this.backend.docZone(this.docId, page, m.which).catch(() => null);
+    this.applyResult({ ...r, keepCaret: undefined, caret }, true);
+    this.returned = this.caret;
+    if (!this.disposed && z && !z.exists && z.canMake) this.draft = z;
+  }
+
+  /** 띠의 단추 하나(`zoneTool`). 거절되면 커서·선택·띠를 그대로 두고 까닭만 알린다. */
+  private async runTool(tool: ZoneToolId): Promise<boolean> {
+    // 내려간 뒤의 단추는 버린다(모양 명령과 같다).
+    if (this.disposed) return false;
+    await this.leaveSlot();
+    const z = this.zone;
+    const c = this.caret;
+    const on = z && zoneTools(z).find((t) => t.id === tool && t.why === null);
+    if (this.disposed || !z || !on || !c) return false;
+    try {
+      if (tool === 'page' || tool === 'pages') {
+        const sel = this.selRange();
+        const at = sel?.from ?? this.here();
+        await this.edit([...(sel ? [{ kind: 'DeleteRange' as const, from: sel.from, to: sel.to }] : []), { kind: 'InsertZoneField', at, field: tool }]);
+        return true;
+      }
+      const cmd: EditCmd =
+        tool === 'drop' ? { kind: 'DropZone', at: c.pos }
+        : tool === 'oddEven' ? { kind: 'SplitOddEven', at: c.pos, on: !on.pressed }
+        : { kind: 'HideOnFirst', section: z.section, which: z.which, on: !on.pressed };
+      const page = this.zonePage ?? z.page;
+      const r = await this.backend.docEdit(this.docId, [cmd]);
+      await this.arranged(cmd, r, z, page, c);
+      return true;
+    } catch (e) {
+      if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
+      if (this.disposed) return false;
+      if (e.code === 'ZONE_UNSUPPORTED' && tool === 'oddEven' && !on.pressed) this.onNote?.(ZONE_TEXT.noSplit(z.which));
+      else if (e.code === 'PART_LOCKED' || e.code === 'ZONE_UNSUPPORTED') this.onNote?.(ZONE_TEXT.cannot[tool](z.which));
+      else this.onRejected(e);
+      return false;
+    }
+  }
+
+  /** 정리한 뒤: 지웠으면 들어오기 전 본문 자리로, 아니면 보던 쪽의 것 안 같은 글자에 선다. 화면은 넘기지 않는다(`returned`). */
+  private async arranged(cmd: EditCmd, r: EditResult, z: ZoneInfo, page: number, c: Caret): Promise<void> {
+    const m = this.made;
+    // 둘을 더한다: 첫 입력이 아니므로 되돌릴 때 만들기까지 이어 되돌리지 않는다(`turnBack`).
+    if (m) m.edits += 2;
+    const old = c.pos.cell[0].control;
+    if (cmd.kind === 'DropZone') {
+      if (m && !m.split) this.lose(m, 'undo');
+      else {
+        if (m) m.split = false;
+        if (this.back) this.back = shiftControls(this.back, c.pos, old, -1);
+      }
+      const caret = await this.bodyCaret(this.back);
+      this.applyResult({ ...r, keepCaret: undefined, caret }, true);
+      this.returned = this.caret;
+      return;
+    }
+    if (cmd.kind === 'SplitOddEven') {
+      if (m) m.split = cmd.on;
+      if (this.back) this.back = cmd.on ? shiftControls(this.back, c.pos, old + 1, 1) : shiftControls(this.back, c.pos, old, -1);
+    }
+    const s = this.hasSelection ? this.selection : null;
+    const text = this.selectionText;
+    const fresh = await this.backend.docZone(this.docId, page, z.which).catch(() => null);
+    const control = fresh?.caret?.pos.cell[0].control;
+    let caret: Caret | null = null;
+    let sel: Selection | null = null;
+    if (control !== undefined) {
+      const move = (p: TextPos): TextPos => ({ ...p, para: fresh!.caret!.pos.para, cell: [{ ...p.cell[0], control }] });
+      const pos = move(c.pos);
+      caret = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at, z.which), () => null);
+      sel = s && (await this.backend.docSelect(this.docId, move(s.anchor), move(s.focus)).catch(() => null));
+    }
+    if (caret) this.zoneInfo = fresh;
+    this.applyResult({ ...r, keepCaret: undefined, caret: caret ?? r.caret }, true);
+    if (this.disposed) return;
+    this.returned = this.caret;
+    if (!sel) return;
+    this.selection = sel;
+    this.selectionText = text;
+  }
+
+  /**
+   * 되돌리기·다시 하기 하나. 이번에 만든 것이 함께 사라졌으면 커서를 들어오기 전 본문 자리에 놓는다. 만든 뒤의 첫 입력이 글이
+   * 아니면(Enter·필드·여러 줄 붙여넣기) 핵심부가 따로 적으므로 여기서 이어 되돌린다: 사용자에게는 언제나 한 번이다.
+   */
+  private async turnBack(kind: 'undo' | 'redo'): Promise<EditResult | null> {
+    const step = () => (kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
+    let r = await step();
+    this.stale = true;
+    if (!r) return null;
+    const m = this.made;
+    if (m) {
+      const pair = kind === 'undo' && m.edits === 1 && !r.keepCaret && r.caret.zone === m.which;
+      if (pair) r = (await step()) ?? r;
+      if (r.keepCaret || r.caret.zone) m.edits++;
+      else {
+        this.lose(m, kind === 'undo' ? 'redo' : 'undo', pair);
+        r = { ...r, caret: await this.bodyCaret(this.back) };
+      }
+      return r;
+    }
+    const v = this.vanished;
+    if (v?.back === kind && !r.keepCaret && r.caret.zone === v.made.which) {
+      if (v.pair) r = (await step()) ?? r;
+      this.vanished = null;
+      this.made = kind === 'undo' ? { ...v.made, edits: v.made.edits + 1 } : v.made;
+      if (this.back) this.back = shiftControls(this.back, v.made.at, v.made.at.cell[0].control, madeSpots(v.made).length);
+    }
+    return r;
   }
 
   /**
@@ -682,7 +999,8 @@ export class EditorSession {
       ? { x: clamp(i.x, r.x, r.x + r.width), y: beyond > 0 ? r.y + r.height : beyond < 0 ? r.y : clamp(i.y, r.y, r.y + r.height) }
       : { x: i.x, y: i.y };
     const to = await this.backend.docZone(this.docId, page, z.which, at);
-    if (!to.caret || this.disposed) return;
+    if (this.disposed) return;
+    if (!to.caret) return !extend && !to.exists && to.canMake ? void (await this.enter(page, z.which)) : undefined;
     this.preferredX = null;
     if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? to.caret.pos, to.caret);
     this.zoneInfo = to;
@@ -717,8 +1035,25 @@ export class EditorSession {
       if (!this.disposed) this.pending = null;
     } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'format') return this.formatTurn(i);
+    if (i.kind === 'tidy') return this.tidyUp().finally(i.done);
+    const draft = this.disposed ? this.ghostDraft : this.draft;
+    if (draft) {
+      if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? await i.later : null) ?? i.text };
+      const step = draftStep(i);
+      if (step === 'say' && !this.disposed) this.onNote?.(ZONE_TEXT.pageBreak);
+      if (step === 'skip' || step === 'say' || (step === 'make' && !(await this.make(draft)))) {
+        if (i.kind === 'pageBreak') i.done?.(false);
+        else if (i.kind === 'zoneTool') i.done(false);
+        return;
+      }
+    }
+    if (i.kind === 'zoneTool') {
+      i.done(await this.runTool(i.tool));
+      return;
+    }
     if (i.kind === 'batch') {
       // 실패는 pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null, 오류)로 답한다.
+      this.stale = true;
       i.done(await this.send(i.cmds), null);
       return;
     }
@@ -750,6 +1085,7 @@ export class EditorSession {
         const at = await this.backend.docCaret(this.docId, to);
         if (this.disposed) return;
         this.preferredX = null;
+        this.draft = null;
         this.caret = this.caretFrom(to, at);
         this.setSelection(null);
       } finally {
@@ -760,7 +1096,9 @@ export class EditorSession {
     if (i.kind === 'leaveZone') {
       try {
         await this.leaveSlot();
-        if (!this.disposed && this.caret?.zone) await this.toBody();
+        if (this.disposed) return;
+        if (this.draft) this.leaveDraft();
+        else if (this.caret?.zone) await this.toBody();
       } finally {
         i.done();
       }
@@ -772,14 +1110,7 @@ export class EditorSession {
         await i.after;
         await this.leaveSlot();
         if (this.disposed) return;
-        const z = await this.backend.docZone(this.docId, i.page, i.which, i.at);
-        if (this.disposed) return;
-        out = z.caret ? 'in' : z.exists ? 'inTable' : 'none';
-        if (!z.caret) return;
-        this.preferredX = null;
-        this.zoneInfo = z;
-        this.caret = z.caret;
-        this.setSelection(null);
+        out = await this.enter(i.page, i.which, i.at);
       } finally {
         i.done(out);
       }
@@ -836,7 +1167,7 @@ export class EditorSession {
       case 'undo':
       case 'redo': {
         const t0 = this.now();
-        const r = await (i.kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
+        const r = await this.turnBack(i.kind);
         this.lastRtt = this.now() - t0;
         this.clearSlot();
         if (r) this.applyResult(r, true);
@@ -888,11 +1219,14 @@ export class EditorSession {
         await this.leaveSlot();
         const extend = i.kind === 'extendTo' || i.extend;
         const z = this.zone;
-        if (z && (extend || (i.kind === 'place' && i.zone === z.which))) return this.placeInZone(z, i, extend);
+        const same = i.kind === 'place' && i.zone === z?.which;
+        if (this.draft && same) return i.page === this.draft.page ? undefined : void (await this.enter(i.page, this.draft.which, i));
+        if (z && (extend || same)) return this.placeInZone(z, i, extend);
         const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
         if (this.disposed) return;
         // 머리말에 있다가 글이 없는 곳을 눌렀다: 들어오기 전 본문 자리로 나온다.
-        if (!hit) return z ? this.toBody() : undefined;
+        if (!hit) return this.draft ? this.leaveDraft() : z ? this.toBody() : undefined;
+        this.draft = null;
         this.preferredX = null;
         if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit);
         this.caret = this.placed = hit;
@@ -929,6 +1263,9 @@ export class EditorSession {
     const r = await this.backend.docEdit(this.docId, cmds);
     this.lastRtt = this.now() - t0;
     this.clearSlot();
+    if (this.made) this.made.edits++;
+    // 새 고침은 다시 하기를 비운다.
+    if (this.vanished?.back === 'redo') this.vanished = null;
     // 쪽 번호는 본문 글을 옮기지 않는다: 보던 곳(커서·선택·스크롤)을 그대로 두고 수정 번호만 반영한다.
     if (!this.disposed && cmds.every((c) => c.kind === 'SetPageNumber')) {
       this.revision = r.revision;
@@ -1008,6 +1345,7 @@ export class EditorSession {
     }
     this.revision = r.revision;
     this.caret = r.caret;
+    this.draft = null;
     this.preferredX = null;
     this.setSelection(null);
     this.onRevision(r.revision, r.pageCount, edited);

@@ -2,7 +2,7 @@
 // 한컴 글쇠 의도 처리, 금 끌기 결과 보내기. 부품을 모른다: 편집 세션·표 세션과 알림 고리(`TableHost`)만 받는다.
 import type { BackendError } from '../backend';
 import type { EditorSession } from '../edit/editor.svelte';
-import { inTableCell, ZONE_TEXT } from '../edit/zoneText';
+import { ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, type Grid } from './grid';
 import { parseTableCmdParts, toEdit, type TableCmd, type TableGroup } from './tableCmds';
@@ -103,13 +103,13 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
  */
 export function cellReady(host: TableHost, here: TextPos | null): Promise<unknown> {
   // 머리말·꼬리말 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다.
-  if (!here || here.cell.length === 0 || host.editor.caret?.zone || host.tables.cellOf(here)) return Promise.resolve();
+  if (!here || here.cell.length === 0 || host.editor.zoneKind || host.tables.cellOf(here)) return Promise.resolve();
   return host.tables.whenKnown(here, host.editor.revision);
 }
 
 /** 커서가 머리말·꼬리말이면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 고칠 수 없다. */
 function refusedInZone(host: TableHost): boolean {
-  if (!host.editor.caret?.zone) return false;
+  if (!host.editor.zoneKind) return false;
   host.say(ZONE_TEXT.table);
   return true;
 }
@@ -206,7 +206,7 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
   switch (it.kind) {
     case 'nextCell':
     case 'prevCell': {
-      if (!inTableCell(ed.caret)) return false;
+      if (!ed.inCell) return false;
       const dir = it.kind === 'nextCell' ? 1 : -1;
       // 옮길 칸은 줄 차례의 커서와 그때의 표 정보로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게
       // Tab을 여러 번), 줄을 막 넣었으면 새 칸의 표 정보가 올 때까지 기다린다. 뒤에 친 글은 옮긴 칸에 들어간다.
@@ -231,7 +231,7 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
     case 'insertRowBelow':
       return done(runTable(host, { name: '줄아래' }));
     case 'selectCell': {
-      if (!inTableCell(ed.caret)) return false;
+      if (!ed.inCell) return false;
       let after: Promise<unknown> = Promise.resolve();
       return done(
         ed
