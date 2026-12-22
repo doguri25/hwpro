@@ -10,6 +10,14 @@ set -euo pipefail
 TMP_DIRS=()
 cleanup() {
   local d
+  # 자가 시험이 만든 키링 폴더마다 gpg-agent를 먼저 끈다(실패해도 넘어간다)
+  for d in "${TMP_DIRS[@]+"${TMP_DIRS[@]}"}"; do
+    [ -d "$d" ] || continue
+    local k
+    for k in "$d"/key-*; do
+      [ -d "$k" ] && { gpgconf --homedir "$k" --kill gpg-agent >/dev/null 2>&1 || true; }
+    done
+  done
   for d in "${TMP_DIRS[@]+"${TMP_DIRS[@]}"}"; do
     [ -n "$d" ] && [ -d "$d" ] && rm -rf -- "$d"
   done
@@ -42,7 +50,8 @@ sign_dir() {
     home=$(mktemp -d)
     chmod 700 "$home"
     # 서브셸 안이라 바깥 trap이 듣지 않는다: 임시 키링은 여기서 끝날 때 지운다
-    trap 'rm -rf -- "$home"' EXIT
+    # gpg-agent가 키링 폴더에 남지 않도록 먼저 끈다(실패해도 넘어간다)
+    trap 'gpgconf --homedir "$home" --kill gpg-agent >/dev/null 2>&1 || true; rm -rf -- "$home"' EXIT
     export GNUPGHOME=$home
     printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import 2>/dev/null
     local args=(--batch --yes --pinentry-mode loopback --detach-sign --armor --output SHA256SUMS.asc)
