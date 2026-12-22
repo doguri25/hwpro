@@ -2,7 +2,7 @@
 import type { EditCmd, TextPos } from '../protocol';
 
 /** 다음 문단 처음. 칸 안이면 마지막 칸 단계의 para를 올린다. */
-function nextPara(p: TextPos): TextPos {
+export function nextPara(p: TextPos): TextPos {
   if (p.cell.length === 0) return { ...p, para: p.para + 1, offset: 0, cell: [] };
   const cell = p.cell.map((c) => ({ ...c }));
   cell[cell.length - 1].para += 1;

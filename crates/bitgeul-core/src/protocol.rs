@@ -162,11 +162,14 @@ pub enum ErrorCode {
     NoTranscript,
     /// 앞서 보낸 요약 요청이 아직 돌고 있음(동시에 하나).
     AiBusy,
+    // 다른 곳에 저장(첫 바퀴 S2)
+    /// 고른 이름에 확장자를 붙였더니 그 자리에 이미 무엇이 있음(덮어쓸지 묻지 않은 이름이라 쓰지 않는다).
+    NameTaken,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 66] = [
+    pub const ALL: [ErrorCode; 67] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -233,6 +236,7 @@ impl ErrorCode {
         ErrorCode::ModelUnavailable,
         ErrorCode::NoTranscript,
         ErrorCode::AiBusy,
+        ErrorCode::NameTaken,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -304,6 +308,7 @@ impl ErrorCode {
             ErrorCode::ModelUnavailable => 63,
             ErrorCode::NoTranscript => 64,
             ErrorCode::AiBusy => 65,
+            ErrorCode::NameTaken => 66,
         }
     }
 }
@@ -492,6 +497,9 @@ impl CmdError {
             ErrorCode::ModelUnavailable => "음성 모델 받기는 아직 준비 중입니다.",
             ErrorCode::NoTranscript => "받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.",
             ErrorCode::AiBusy => "앞서 보낸 요약이 아직 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.",
+            ErrorCode::NameTaken => {
+                "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요."
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

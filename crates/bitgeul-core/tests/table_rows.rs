@@ -107,9 +107,10 @@ fn create_size_checked() {
 #[test]
 fn error_codes_are_38() {
     // M3g가 뒤에 둘을 더해 40개, 첫 바퀴 P0이 스물하나를 더해 61개, 첫 바퀴 D3이 둘(AI_STALE, AI_CANCELLED)을 더해
-    // 63개, 첫 바퀴 E2가 하나(MODEL_UNAVAILABLE)를 더해 64개, 첫 바퀴 E3이 둘(NO_TRANSCRIPT, AI_BUSY)을 더해 66개가 됐다.
+    // 63개, 첫 바퀴 E2가 하나(MODEL_UNAVAILABLE)를 더해 64개, 첫 바퀴 E3이 둘(NO_TRANSCRIPT, AI_BUSY)을 더해 66개,
+    // 첫 바퀴 S2가 하나(NAME_TAKEN)를 더해 67개가 됐다.
     // 표 코드 여섯은 그대로 32..38 자리다.
-    assert_eq!(ErrorCode::ALL.len(), 66);
+    assert_eq!(ErrorCode::ALL.len(), 67);
     assert_eq!(
         &ErrorCode::ALL[32..38],
         [

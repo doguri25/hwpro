@@ -151,7 +151,7 @@ pub fn pipeline(
 ) -> Result<SummaryResp, ErrorCode> {
     check_size(&req.lines)?;
     let texts: Vec<&str> = req.lines.iter().map(|l| l.text.trim()).collect();
-    let (masked, mapping) = mask::apply_all(&texts);
+    let (masked, mapping) = mask::apply_all_spoken(&texts);
     let prompt = Prompt { system: SYSTEM, user: render(&masked) };
     let answer = ask(&prompt)?;
     check(&answer, req, &mapping)

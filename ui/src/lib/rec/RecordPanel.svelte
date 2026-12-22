@@ -1,7 +1,7 @@
 <script lang="ts">
   // 녹음 패널(첫 바퀴 E3a): 화면 오른쪽의 좁은 유리판. 종이를 가리지 않게 종이 밖 오른쪽에 둔다(종이 안에는 효과를 넣지 않는다).
   // 위: 녹음 표시·지난 시간·멈추기. 가운데: 받아 적은 글이 줄마다 흐른다(아래로 따라가되 위로 올려 읽는 중이면 따라가지 않는다).
-  // 멈춘 뒤: 저장 알림·요약하기(E3)·글 복사·닫기. Esc는 닫기(녹음 중이면 닫지 않고 한 줄 안내).
+  // 멈춘 뒤: 저장 알림·요약하기(E3)·글 복사·닫기. 받아 적기가 덜 끝났으면 한 줄로 알리고 "요약하기"는 끝난 뒤에 뜬다. Esc는 닫기(녹음 중이면 닫지 않고 한 줄 안내).
   // 요약 카드 따위가 위에 함께 뜨면(`compact`) 아래쪽으로 줄어 겹치지 않는다.
   import { onDestroy, tick } from 'svelte';
   import type { RecSession } from './recSession.svelte';
@@ -32,10 +32,10 @@
 
   const recording = $derived(session.state === 'recording' || session.state === 'stopping');
   const done = $derived(session.state === 'done');
-  const noLines = $derived((recording || done) && session.ms >= 5000 && session.lines.length === 0);
+  const noLines = $derived((recording || done) && !session.finishing && session.ms >= 5000 && session.lines.length === 0);
   const clock = $derived(fmtClock(session.ms));
-  /** 요약할 수 있는 녹음(멈췄고 받아 적은 글이 있다). */
-  const summarizable = $derived(done && onsummarize && session.info?.hasTranscript ? session.info.recId : null);
+  /** 요약할 수 있는 녹음(멈췄고 받아 적기가 끝났고 글이 있다). */
+  const summarizable = $derived(done && !session.finishing && onsummarize && session.info?.hasTranscript ? session.info.recId : null);
 
   /** 패널의 첫 단추에 초점을 준다. */
   export function focus(): void {
@@ -132,6 +132,7 @@
   {#if done && !compact}
     <p class="saved" data-testid="rec-saved">{REC_TEXT.saved(clock)}</p>
   {/if}
+  {#if session.finishing}<p class="note" role="status" data-testid="rec-finishing">{REC_TEXT.finishing}</p>{/if}
   {#if done || session.state === 'idle'}
     {#if summarizable && summaryNotice}<p class="note" data-testid="summary-notice">{SUMMARY_TEXT.notice}</p>{/if}
     <div class="btns">

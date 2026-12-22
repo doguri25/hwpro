@@ -11,6 +11,13 @@
 //! - 원문에 이미 자리표 꼴 글(`〔주민1〕` 따위)이 있으면 그 번호는 건너뛰고(겹치지 않게), 되돌릴 때도 그 글은 그대로 둔다.
 //! - 답에 **보낸 적 없는 자리표**가 있으면 [`unmask`]가 `Err`를 준다 → 그 변경을 버린다(지어낸 값이 문서에 들어가지 않게).
 //! - 숫자 앞뒤에 영문자·숫자가 붙어 있으면 다른 낱말의 일부로 보고 가리지 않는다.
+//!
+//! 받아 적은 글(녹음 요약, [`apply_all_spoken`])에만 더하는 규칙. 문서 고치기는 위 표 그대로다.
+//! - 전화번호(대표 번호 빼고)와 주민등록번호는 붙임표 자리에 빈칸 하나나 점도 받는다(`010 1234 5678`). 주민등록번호는
+//!   `숫자6 숫자7` 꼴이면 검증 숫자를 보지 않고, 붙여 쓴 13자리는 검증 숫자가 맞을 때만.
+//! - 말로 읽은 숫자(`공·영·일·이·삼·사·오·육·륙·칠·팔·구`, 숫자 글자가 섞여도 된다)가 빈칸·붙임표만 사이에 두고 이어져
+//!   전화번호 꼴(앞자리 + 7~8자리)이나 주민등록번호 꼴(13자리)이면 가린다. 그보다 짧으면 보통 낱말로 본다.
+//! - 줄이 갈리거나 사이에 다른 말이 끼면 찾지 못한다(화면이 "놓치는 것이 있을 수 있습니다."로 알린다).
 
 /// 가린 값의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +97,15 @@ pub fn apply(text: &str) -> (String, Mapping) {
 
 /// 여러 글을 한 대응표로 가린다(같은 값은 어느 글에 있어도 같은 자리표).
 pub fn apply_all(texts: &[&str]) -> (Vec<String>, Mapping) {
+    mask_all(texts, find_spans)
+}
+
+/// 받아 적은 글(녹음 요약)을 가린다: [`apply_all`]의 규칙에 "받아 적은 글" 규칙을 더한다(모듈 머리).
+pub fn apply_all_spoken(texts: &[&str]) -> (Vec<String>, Mapping) {
+    mask_all(texts, spoken_spans)
+}
+
+fn mask_all(texts: &[&str], find: impl Fn(&[char]) -> Vec<Span>) -> (Vec<String>, Mapping) {
     let mut m = Mapping::default();
     for t in texts {
         for tok in placeholder_tokens(t) {
@@ -103,7 +119,7 @@ pub fn apply_all(texts: &[&str]) -> (Vec<String>, Mapping) {
         .iter()
         .map(|t| {
             let chars: Vec<char> = t.chars().collect();
-            let spans = find_spans(&chars);
+            let spans = find(&chars);
             let mut s = String::with_capacity(t.len());
             let mut i = 0;
             for (a, b, kind) in spans {
@@ -191,8 +207,11 @@ fn placeholder_tokens(t: &str) -> Vec<String> {
     v
 }
 
-/// 가릴 구간들 `(시작, 끝, 종류)`(글자 순번, 겹치지 않고 차례대로).
-fn find_spans(c: &[char]) -> Vec<(usize, usize, Kind)> {
+/// 가릴 구간 `(시작, 끝, 종류)`(글자 순번).
+type Span = (usize, usize, Kind);
+
+/// 가릴 구간들(겹치지 않고 차례대로).
+fn find_spans(c: &[char]) -> Vec<Span> {
     let mut spans = email_spans(c);
     let mut i = 0;
     while i < c.len() {
@@ -227,6 +246,165 @@ fn find_spans(c: &[char]) -> Vec<(usize, usize, Kind)> {
     spans
 }
 
+/// 받아 적은 글에서 가릴 구간들(겹치지 않고 차례대로).
+fn spoken_spans(c: &[char]) -> Vec<Span> {
+    let mut found = find_spans(c);
+    found.extend(loose_spans(c));
+    // 겹치면 긴 것을, 길이가 같으면 문서 규칙이 찾은 것을 남긴다(차례를 지키는 정렬).
+    found.sort_by_key(|s| std::cmp::Reverse(s.1 - s.0));
+    let mut spans: Vec<Span> = Vec::new();
+    for s in found {
+        if !spans.iter().any(|&(a, b, _)| s.0 < b && a < s.1) {
+            spans.push(s);
+        }
+    }
+    let read = read_aloud_spans(c, &spans);
+    spans.extend(read);
+    spans.sort_by_key(|s| s.0);
+    spans
+}
+
+/// 숫자 묶음 사이에 빈칸 하나도 받아 찾은 전화번호·주민등록번호 꼴.
+fn loose_spans(c: &[char]) -> Vec<Span> {
+    let mut groups: Vec<(usize, usize, String)> = Vec::new();
+    for (i, ch) in c.iter().enumerate().filter(|(_, ch)| ch.is_ascii_digit()) {
+        match groups.last_mut() {
+            Some((_, end, digits)) if *end == i => {
+                *end += 1;
+                digits.push(*ch);
+            }
+            _ => groups.push((i, i + 1, ch.to_string())),
+        }
+    }
+    let word = |i: Option<usize>| i.and_then(|i| c.get(i)).is_some_and(|ch| ch.is_ascii_alphanumeric());
+    let mut v = Vec::new();
+    let mut k = 0;
+    while k < groups.len() {
+        // `k`부터 `-`·`.`·빈칸 하나씩으로 이어진 묶음(셋까지).
+        let joined = |a: usize| {
+            groups.get(a + 1).is_some_and(|g| g.0 == groups[a].1 + 1 && matches!(c[groups[a].1], '-' | '.' | ' '))
+        };
+        let n = 1 + (k..k + 2).take_while(|&a| joined(a)).count();
+        let g: Vec<&str> = groups[k..k + n].iter().map(|g| g.2.as_str()).collect();
+        let hit = if n == 3 && is_phone(&g) {
+            Some((3, Kind::Phone))
+        } else if n >= 2 && g[0].len() == 6 && g[1].len() == 7 {
+            Some((2, Kind::Rrn))
+        } else if rrn_ok(g[0]) {
+            Some((1, Kind::Rrn))
+        } else {
+            None
+        };
+        let span = hit.map(|(n, kind)| (n, (groups[k].0, groups[k + n - 1].1, kind)));
+        match span {
+            Some((n, s)) if !word(s.0.checked_sub(1)) && !word(Some(s.1)) => {
+                v.push(s);
+                k += n;
+            }
+            _ => k += 1,
+        }
+    }
+    v
+}
+
+/// 말로 읽은 숫자 하나(숫자 글자도 받는다).
+fn read_digit(ch: char) -> Option<char> {
+    Some(match ch {
+        '공' | '영' => '0',
+        '일' => '1',
+        '이' => '2',
+        '삼' => '3',
+        '사' => '4',
+        '오' => '5',
+        '육' | '륙' => '6',
+        '칠' => '7',
+        '팔' => '8',
+        '구' => '9',
+        _ => return ch.is_ascii_digit().then_some(ch),
+    })
+}
+
+/// 말로 읽은 번호들. `taken`(이미 가린 구간)은 건너뛴다.
+fn read_aloud_spans(c: &[char], taken: &[Span]) -> Vec<Span> {
+    let mut v = Vec::new();
+    // 빈칸·붙임표만 사이에 두고 이어진 숫자들의 자리.
+    let mut run: Vec<usize> = Vec::new();
+    for i in 0..=c.len() {
+        let ch = c.get(i).copied().filter(|_| !taken.iter().any(|&(a, b, _)| a <= i && i < b));
+        match ch {
+            Some(ch) if read_digit(ch).is_some() => run.push(i),
+            Some(' ' | '-') => {}
+            _ => {
+                numbers_in_run(c, &run, &mut v);
+                run.clear();
+            }
+        }
+    }
+    v
+}
+
+/// 이어진 숫자들 안에서 번호를 찾는다. 앞뒤에 조사("…팔이에요")나 다른 낱말 끝("내일 공일공…")이 붙어 있을 수 있어
+/// 어느 자리에서나 시작을 본다.
+fn numbers_in_run(c: &[char], run: &[usize], out: &mut Vec<Span>) {
+    let d: String = run.iter().filter_map(|&i| read_digit(c[i])).collect();
+    // `a..b`번째 숫자들 안에서 띄어 읽은 자리(`a`부터 센 것).
+    let gaps = |a: usize, b: usize| -> Vec<usize> {
+        (a + 1..b).filter(|&k| run[k] > run[k - 1] + 1).map(|k| k - a).collect()
+    };
+    // `i`에서 시작하는 전화번호의 길이. `grouped`면 앞자리·가운데·끝 네 자리로 띄어 읽은 것만.
+    let phone = |i: usize, grouped: bool| -> Option<usize> {
+        [(3, 4), (2, 4), (4, 4), (3, 3), (2, 3), (4, 3)].into_iter().find_map(|(head, mid)| {
+            let n = head + mid + 4;
+            let t = d.get(i..i + n)?;
+            if !is_phone(&[&t[..head], &t[head..head + mid], &t[head + mid..]]) {
+                return None;
+            }
+            let g = gaps(i, i + n);
+            let ok = if grouped {
+                g == [head, head + mid]
+            } else {
+                // 지역 번호 꼴이 낱말로 갈라져 있으면("공사 일이 …") 보통 글이다. 한 자씩 띄어 읽은 것은 번호다.
+                t.starts_with("01") || g.iter().all(|&k| k >= head) || g.len() == n - 1
+            };
+            ok.then_some(n)
+        })
+    };
+    // 앞 여섯 자리가 생년월일이고 일곱째가 1~8인 13자리.
+    let birth = |i: usize| {
+        d.get(i..i + RRN_LEN).is_some_and(|t| {
+            let two = |a: usize| t[a..a + 2].parse::<u32>().unwrap_or(0);
+            (1..=12).contains(&two(2)) && (1..=31).contains(&two(4)) && (b'1'..=b'8').contains(&t.as_bytes()[6])
+        })
+    };
+    let mut i = 0;
+    while i < run.len() {
+        let hit = if let Some(n) = phone(i, true) {
+            Some((n, Kind::Phone))
+        } else if birth(i) && matches!(gaps(i, i + RRN_LEN), g if g.is_empty() || g.contains(&6)) {
+            Some((RRN_LEN, Kind::Rrn))
+        } else if let Some(n) = phone(i, false) {
+            Some((n, Kind::Phone))
+        } else if (birth(i) || (i == 0 && d.len() == RRN_LEN))
+            && !gaps(i, i + 7).into_iter().any(|k| phone(i + k, false).is_some())
+        {
+            Some((RRN_LEN, Kind::Rrn))
+        } else {
+            None
+        };
+        match hit {
+            // 숫자 글자로만 된 것은 앞의 규칙들이 본다.
+            Some((n, kind)) if run[i..i + n].iter().any(|&p| !c[p].is_ascii_digit()) => {
+                out.push((run[i], run[i + n - 1] + 1, kind));
+                i += n;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// 주민등록번호의 숫자 수.
+const RRN_LEN: usize = 13;
+
 fn classify(tok: &str) -> Option<Kind> {
     let groups: Vec<&str> = tok.split(['-', '.']).collect();
     let seps: Vec<char> = tok.chars().filter(|ch| *ch == '-' || *ch == '.').collect();
@@ -248,7 +426,7 @@ fn classify(tok: &str) -> Option<Kind> {
 /// 주민등록번호 검증 숫자: 앞 12자리에 2,3,4,5,6,7,8,9,2,3,4,5를 곱해 더하고 (11 - 합 % 11) % 10.
 fn rrn_ok(d: &str) -> bool {
     let v: Vec<u32> = d.bytes().map(|b| u32::from(b - b'0')).collect();
-    if v.len() != 13 {
+    if v.len() != RRN_LEN {
         return false;
     }
     const W: [u32; 12] = [2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5];
@@ -279,7 +457,7 @@ fn is_area(a: &str) -> bool {
     b[0] == b'0' && (b'3'..=b'6').contains(&b[1]) && (b'1'..=b'5').contains(&b[2])
 }
 
-fn email_spans(c: &[char]) -> Vec<(usize, usize, Kind)> {
+fn email_spans(c: &[char]) -> Vec<Span> {
     let local_ok = |ch: char| ch.is_ascii_alphanumeric() || "._%+-".contains(ch);
     let domain_ok = |ch: char| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-';
     let mut v = Vec::new();
@@ -352,5 +530,90 @@ mod tests {
     fn email_digits_are_not_phone() {
         let (s, _) = apply("문의 kim.010-1234-5678@example.co.kr 로");
         assert_eq!(s, "문의 〔메일1〕 로");
+    }
+
+    /// 받아 적은 글 하나를 가린다. 풀면 늘 원래 글이다.
+    fn spoken(t: &str) -> String {
+        let (v, m) = apply_all_spoken(&[t]);
+        assert_eq!(unmask(&m, &v[0]).unwrap(), t, "풀면 원래 글");
+        v.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn spoken_takes_blank_or_dot_between_groups() {
+        for (t, want) in [
+            ("제 번호는 010 1234 5678이고요", "제 번호는 〔전화1〕이고요"),
+            ("010 123 4567 아니면 011.234.5678", "〔전화1〕 아니면 〔전화2〕"),
+            ("010-1234 5678, 010 1234-5678", "〔전화1〕, 〔전화2〕"),
+            // 뒤 두 묶음이 대표 번호 꼴이어도 앞자리까지 함께 가린다.
+            ("010 1588-1234로", "〔전화1〕로"),
+            ("사무실 02 123 4567, 지부 031 1234 5678", "사무실 〔전화1〕, 지부 〔전화2〕"),
+            ("주민번호 900101 1234568 입니다", "주민번호 〔주민1〕 입니다"),
+            ("900101.1234568", "〔주민1〕"),
+            // 검증 숫자가 맞지 않는 번호(2020년 10월 뒤에 받은 것 등)도 꼴로 가린다.
+            ("900101 1234567", "〔주민1〕"),
+            ("9001011234568번", "〔주민1〕번"),
+            ("2026.12.18 010 1234 5678 3번", "2026.12.18 〔전화1〕 3번"),
+            ("010 1234 5678 010 9876 5432", "〔전화1〕 〔전화2〕"),
+            // 문서 규칙으로 가리던 것은 그대로.
+            ("계좌는 110-123-456789, 123-010-1234-5678", "계좌는 〔계좌1〕, 〔계좌2〕"),
+            ("kim.010-1234-5678@example.co.kr", "〔메일1〕"),
+        ] {
+            assert_eq!(spoken(t), want, "{t}");
+        }
+        for t in [
+            "2026 12 18", "2026. 12. 18.(금)", "10 20 30", "제3조 1항", "12 345 6789", "1588 1234", "예산 1600 2000",
+            "010  1234  5678", "010\n1234\n5678", "010 1234 567", "010 1234 56789", "a010 1234 5678", "010 1234 5678b",
+            // 붙여 쓴 13자리는 검증 숫자가 맞을 때만 주민등록번호다.
+            "1234567890124",
+        ] {
+            assert_eq!(spoken(t), t, "가리지 않는다");
+        }
+    }
+
+    #[test]
+    fn spoken_masks_numbers_read_aloud() {
+        for (t, want) in [
+            ("공일공 일이삼사 오육칠팔", "〔전화1〕"),
+            ("제 번호는 공일공일이삼사오육칠팔입니다", "제 번호는 〔전화1〕입니다"),
+            ("영일영-구팔칠륙-오사삼이로 주세요", "〔전화1〕로 주세요"),
+            ("공 일 공 일 이 삼 사 오 육 칠 팔 맞죠", "〔전화1〕 맞죠"),
+            ("공일공 - 일이삼사 - 오육칠팔", "〔전화1〕"),
+            // 뒤에 붙은 조사 "이"와 앞 낱말 끝의 "일"은 번호가 아니다.
+            ("내일 공일공 일이삼사 오육칠팔이에요", "내일 〔전화1〕이에요"),
+            ("공이 일이삼 사오육칠 이번 주", "〔전화1〕 이번 주"),
+            ("공이 일이삼사 오육칠팔", "〔전화1〕"),
+            ("공삼일 이이이 삼삼삼삼으로", "〔전화1〕으로"),
+            ("공칠공 일이삼사 오육칠팔", "〔전화1〕"),
+            ("공일일 일이삼 사오육칠 공일공 구팔칠육 오사삼이", "〔전화1〕 〔전화2〕"),
+            ("공일공 1234 오육칠팔", "〔전화1〕"),
+            ("구공공일공일 일이삼사오육팔", "〔주민1〕"),
+            ("주민번호 구공공일공일 다시 말하면 구공공일공일-일이삼사오육팔이고", "주민번호 구공공일공일 다시 말하면 〔주민1〕이고"),
+            // 앞자리가 010인 생년월일.
+            ("공일공이공삼 삼일이삼사오육", "〔주민1〕"),
+        ] {
+            assert_eq!(spoken(t), want, "{t}");
+        }
+    }
+
+    #[test]
+    fn spoken_leaves_ordinary_words() {
+        for t in [
+            "이사", "오일", "일이 삼사일", "이사회는 이십일에 엽니다", "일이 많아서 이삼일 걸립니다", "오일 뒤 이사합니다",
+            "구이 이인분", "공이 굴러갑니다", "공이 이쪽 일이", "공사 일이 이삼일 사오일 걸립니다", "공사 이일차",
+            "일 이 삼 사 오 육 칠 팔 구", "일이삼사 오육칠팔 이이삼사 오육칠팔", "공일공", "공일공 일이삼사", "이공이육년 십이월",
+            "삼일절 오일장 육이오 사일구 팔일오", "이 일 저 일", "일일이 이야기", "칠팔 명이 이삼 일", "영일만 영이 구구단",
+            "천구백구십 구 년 일 월 일 일", "일요일 오 일 이사",
+        ] {
+            assert_eq!(spoken(t), t, "보통 글");
+        }
+    }
+
+    /// 넓힌 규칙은 받아 적은 글에만 쓴다: 문서 고치기는 그대로다.
+    #[test]
+    fn document_rule_stays_narrow() {
+        for t in ["010 1234 5678", "900101 1234568", "공일공 일이삼사 오육칠팔", "9001011234568"] {
+            assert_eq!(apply(t).0, t);
+        }
     }
 }

@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { FEATURE_NAMES, isFeatureCommand, parseCommand, type FeatureCommand } from '../chrome/commands';
 import { FORMAT_COMMANDS } from '../format/formatCmds';
 import { TABLE_COMMANDS } from '../table/tableCmds';
+import type { RecStatus } from '../backend';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keyFeature, runFeature, type FeatureCtx, type FeatureLayerApi } from './barCommands';
 
@@ -167,9 +168,10 @@ describe('/요약 (E3)', () => {
   type State = 'idle' | 'starting' | 'recording' | 'stopping' | 'done';
   function setup(state: State, panel: ReturnType<typeof info> | null, list: ReturnType<typeof info>[], tab: FeatureCtx['tab'] = ready) {
     const recList = vi.fn(async () => list);
+    const recStatus = vi.fn(async (): Promise<RecStatus> => ({ recording: false, recId: list.at(-1)?.recId ?? null, ms: 0, transcribing: false, lines: [] }));
     const summary = { request: vi.fn() };
-    const rec = { state, info: panel, start: vi.fn(async () => true), stop: vi.fn(async () => true) };
-    return { ...ctx({ tab, rec, summary, backend: { recList } as unknown as FeatureCtx['backend'] }), recList, summary };
+    const rec = { state, info: panel, finishing: false, start: vi.fn(async () => true), stop: vi.fn(async () => true) };
+    return { ...ctx({ tab, rec, summary, backend: { recList, recStatus } as unknown as FeatureCtx['backend'] }), rec, recList, recStatus, summary };
   }
   const run = (c: FeatureCtx) => runFeature({ kind: 'summary', arg: '' }, c);
 
@@ -201,6 +203,22 @@ describe('/요약 (E3)', () => {
       expect(s.said).toEqual(['받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.']);
       expect(s.summary.request).not.toHaveBeenCalled();
     }
+  });
+
+  test('받아 적기를 마무리하는 중이면 기다리라고 하고, 조용히 앞 녹음을 요약하지 않는다', async () => {
+    const wait = '받아 적기를 마무리하고 있습니다. 잠시 뒤에 다시 눌러 주세요.';
+    // 패널에 떠 있는 녹음.
+    const p = setup('done', info('패널', false), [info('옛')]);
+    p.rec.finishing = true;
+    expect(await run(p.c)).toBe(false);
+    expect(p.said).toEqual([wait]);
+    expect(p.summary.request).not.toHaveBeenCalled();
+    // 마무리 중에 패널을 닫았다: 목록의 마지막 녹음에 아직 글이 없다.
+    const s = setup('idle', null, [info('옛'), info('방금', false)]);
+    s.recStatus.mockResolvedValue({ recording: false, recId: '방금', ms: 0, transcribing: true, lines: [] });
+    expect(await run(s.c)).toBe(false);
+    expect(s.said).toEqual([wait]);
+    expect(s.summary.request).not.toHaveBeenCalled();
   });
 
   test('녹음 중이면 멈춘 뒤에 하라고 한다', async () => {

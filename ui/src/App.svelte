@@ -5,7 +5,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
-  import { keyAction, type KeyAction } from './lib/keys';
+  import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { docCommandItems, historyCommandItems, isFeatureCommand, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
@@ -509,7 +509,7 @@
   // 첫 바퀴 E3 녹음 요약: 사용자가 누를 때만 보낸다. 카드는 FeatureLayer가 그린다.
   const summary = new SummarySession(backend, (text, ms) => say(text, ms));
 
-  /** 요약 카드의 "문서에 넣기": 지금 탭의 커서 자리에 붙여넣기와 같은 길로 한 번에. 넣었으면 true(카드가 닫힌다). */
+  /** 요약 카드의 "문서에 넣기": 지금 탭의 커서가 있는 문단을 가르지 않고 그 뒤에(맨 앞이면 앞에) 한 번에. 넣었으면 true(카드가 닫힌다). */
   async function insertSummary(text: string): Promise<boolean> {
     const t = tab;
     const st = t?.status;
@@ -900,7 +900,7 @@
   function say(msg: string, ms = 3000) {
     // 한 자리에 알림 하나: 새 글 알림이 오면 단추 알림은 거둔다(Ctrl/Cmd+Z는 그대로 된다).
     actionNote = null;
-    notice = msg;
+    notice = keysFor(msg, isMac);
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice = ''), ms);
   }

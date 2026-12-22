@@ -81,7 +81,7 @@ fn save_filter(name: &str) -> (&'static str, &'static [&'static str]) {
 
 /// 다른 곳에 저장 대화 상자(`save_as_dialog { docId }`). 지금 이름을 채우고, 임시 폴더가 아니면 지금 폴더에서 시작한다.
 /// 고른 경로는 Rust 안에서만 쓴다(화면부로 가지 않는다). 취소하면 `null`, 저장하면 새 요약(이름·저장 상태가 바뀜).
-/// 실패하면 `WRITE_FAILED`(고칠 수 없는 문서는 `NOT_EDITABLE`), 문서의 자리·상태는 그대로다.
+/// 실패하면 `WRITE_FAILED`(고칠 수 없는 문서는 `NOT_EDITABLE`, 확장자를 붙인 이름이 이미 있으면 `NAME_TAKEN`), 문서의 자리·상태는 그대로다.
 #[tauri::command]
 pub async fn save_as_dialog(
     app: AppHandle,

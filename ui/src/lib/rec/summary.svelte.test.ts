@@ -150,6 +150,25 @@ describe('SummarySession', () => {
       expect(s.session.open).toBe(false);
     }
   });
+
+  test('멈춘 녹음을 아직 받아 적고 있으면 "녹음 중"이라 하지 않고 기다리라고 한다', async () => {
+    const s = setup();
+    const doc = s.backend.addEditable('회의.hwp', ['가나다']);
+    const first = await s.backend.recStart(doc.docId);
+    expect(await s.session.run(first.recId)).toBe(false);
+    expect(s.said.at(-1)).toBe('녹음을 멈춘 뒤에 요약할 수 있습니다.');
+    s.backend.pushRecLine({ startMs: 0, endMs: 5000, text: '첫 줄' });
+    s.backend.recLate = true;
+    await s.backend.recStop();
+    const wait = '받아 적기를 마무리하고 있습니다. 잠시 뒤에 다시 눌러 주세요.';
+    expect(await s.session.run(first.recId)).toBe(false);
+    expect(s.said.at(-1)).toBe(wait);
+    expect(s.session.open).toBe(false);
+    // 그사이 다른 녹음을 시작했어도 앞 녹음은 마무리 중이다.
+    await s.backend.recStart(doc.docId);
+    await s.session.run(first.recId);
+    expect(s.said.at(-1)).toBe(wait);
+  });
 });
 
 describe('SummaryCard', () => {
@@ -249,7 +268,7 @@ describe('패널과 카드', () => {
     expect(document.activeElement?.textContent).toBe('요약하기');
     expect(l.target.querySelector('.btns button')?.textContent).toBe('요약하기');
     expect(l.target.querySelector('[data-testid="summary-notice"]')?.textContent).toBe(
-      '받아 적은 글만 AI로 보냅니다. 소리는 보내지 않고, 전화번호·주민등록번호 같은 것은 가립니다.',
+      '받아 적은 글만 AI로 보냅니다. 소리는 보내지 않고, 전화번호·주민등록번호 같은 것은 가립니다. 놓치는 것이 있을 수 있습니다.',
     );
     expect(l.backend.calls.some((c) => c.name === 'ai_summarize'), '저절로 보내지 않는다').toBe(false);
     l.button('요약하기')!.click();
@@ -264,6 +283,46 @@ describe('패널과 카드', () => {
     l.summary.close();
     await settle();
     expect(l.target.querySelector('[data-testid="summary-notice"]')).toBeNull();
+  });
+
+  test('받아 적기를 마무리하는 동안은 한 줄로 알리고, "요약하기"는 끝난 뒤에 뜬다', async () => {
+    const l = await layer(true);
+    l.backend.recLate = true;
+    await l.rec.stop();
+    await settle();
+    const line = () => l.target.querySelector('[data-testid="rec-finishing"]');
+    expect(line()?.textContent).toBe('받아 적기를 마무리하는 중…');
+    expect(l.button('요약하기')).toBeUndefined();
+    l.backend.pushRecLine({ startMs: 0, endMs: 5000, text: '늦은 줄' });
+    await l.rec.poll();
+    await settle();
+    expect(l.target.querySelector('.line')?.textContent).toContain('늦은 줄');
+    expect(l.button('요약하기')).toBeUndefined();
+    l.backend.finishRecTranscript();
+    await l.rec.poll();
+    await settle();
+    expect(line()).toBeNull();
+    l.button('요약하기')!.click();
+    await settle();
+    expect(l.target.querySelector('[data-testid="summary-card"]')?.getAttribute('data-phase')).toBe('shown');
+  });
+
+  test('마무리하는 동안은 "받아 적은 글이 아직 없습니다"를 보이지 않는다', async () => {
+    const l = await layer(true);
+    let now = 1000;
+    l.backend.recClock = () => now;
+    await l.rec.stop();
+    await l.rec.start(l.props.activeDocId!);
+    now += 9000;
+    l.backend.recLate = true;
+    await l.rec.stop();
+    await settle();
+    const none = () => l.target.querySelector('[data-testid="rec-nolines"]');
+    expect(none()).toBeNull();
+    l.backend.finishRecTranscript();
+    await l.rec.poll();
+    await settle();
+    expect(none()).not.toBeNull();
   });
 
   test('받아 적은 글이 없으면 "요약하기"가 없다', async () => {
@@ -294,10 +353,17 @@ describe('insertLines', () => {
     const rejected: string[] = [];
     const ed = new EditorSession(backend, doc.docId, () => {}, () => 0, (e) => void rejected.push(e.code));
     cleanup.push(() => ed.dispose());
-    const all = () => backend.docText(doc.docId, { section: 0, para: 0, offset: 0, cell: [] }, { section: 0, para: 99, offset: 0, cell: [] });
+    const all = async () => {
+      const start = at(0, 0);
+      const end = (await backend.docMove(doc.docId, start, 'docEnd', null)).pos;
+      return (await backend.docText(doc.docId, start, end)).split('\n');
+    };
     return { backend, id: doc.docId, ed, rejected, all };
   }
   const at = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] });
+  const put = (ed: EditorSession, pos: ReturnType<typeof at>) => {
+    ed.caret = { pos, rect: { page: 0, x: 0, y: 0, height: 10 } } as unknown as NonNullable<EditorSession['caret']>;
+  };
 
   test('커서가 없으면 넣지 않는다', async () => {
     const e = await editor('가.hwp', ['가나다라']);
@@ -305,23 +371,53 @@ describe('insertLines', () => {
     expect(e.backend.calls.some((c) => c.name === 'doc_edit')).toBe(false);
   });
 
-  test('한 요청으로 넣고, 줄 가운데면 앞뒤 글과 엉키지 않게 나눈다', async () => {
-    for (const [offset, want] of [[0, '\n'], [2, '\n\n'], [4, '\n']] as const) {
-      const e = await editor('가.hwp', ['가나다라', '끝']);
-      e.ed.caret = { pos: at(0, offset), rect: { page: 0, x: 0, y: 0, height: 10 } } as unknown as NonNullable<EditorSession['caret']>;
-      expect(await insertLines(e.ed, e.backend, e.id, '요약')).toBe('done');
-      const edits = e.backend.calls.filter((c) => c.name === 'doc_edit');
-      expect(edits).toHaveLength(1);
-      const cmds = (edits[0].args as { cmds: { kind: string }[] }).cmds;
-      expect(cmds.filter((c) => c.kind === 'SplitParagraph')).toHaveLength(want.length);
-      expect(cmds.filter((c) => c.kind === 'InsertText')).toHaveLength(1);
+  test('문단을 가르지 않는다: 가운데·끝이면 그 문단 뒤, 맨 앞이면 그 앞, 빈 문단이면 그 문단에. 되돌리기 한 번', async () => {
+    const paras = ['가나다라', '', '끝문단'];
+    for (const [pos, want] of [
+      [at(0, 0), ['요약', '둘째', '가나다라', '', '끝문단']],
+      [at(0, 2), ['가나다라', '요약', '둘째', '', '끝문단']],
+      [at(0, 4), ['가나다라', '요약', '둘째', '', '끝문단']],
+      [at(1, 0), ['가나다라', '요약', '둘째', '끝문단']],
+      // 문서의 마지막 문단(뒤 문단이 없다).
+      [at(2, 1), ['가나다라', '', '끝문단', '요약', '둘째']],
+      [at(2, 3), ['가나다라', '', '끝문단', '요약', '둘째']],
+    ] as const) {
+      const why = JSON.stringify(pos);
+      const e = await editor('가.hwp', paras);
+      put(e.ed, pos as ReturnType<typeof at>);
+      expect(await insertLines(e.ed, e.backend, e.id, '요약\n둘째'), why).toBe('done');
+      expect(await e.all(), why).toEqual(want);
+      expect(e.backend.calls.filter((c) => c.name === 'doc_edit'), why).toHaveLength(1);
       expect(e.rejected).toEqual([]);
+      e.ed.dispatch({ kind: 'undo' });
+      await e.ed.idle();
+      expect(await e.all(), why).toEqual(paras);
     }
+  });
+
+  test('선택이 있어도 고른 글을 지우지 않고 커서가 있는 문단 뒤에 넣는다', async () => {
+    const e = await editor('가.hwp', ['가나다라', '끝']);
+    put(e.ed, at(0, 3));
+    e.ed.selection = { anchor: at(0, 1), focus: at(0, 3), rects: [] };
+    expect(await insertLines(e.ed, e.backend, e.id, '요약')).toBe('done');
+    expect(await e.all()).toEqual(['가나다라', '요약', '끝']);
+  });
+
+  test('줄에 남은 글이 먼저 들어가고, 그 뒤의 커서로 자리를 정한다', async () => {
+    const e = await editor('가.hwp', ['가나다라', '끝']);
+    put(e.ed, at(0, 4));
+    e.ed.dispatch({ kind: 'type', text: '마' });
+    const r = insertLines(e.ed, e.backend, e.id, '요약');
+    // 누른 뒤에 친 글은 넣은 글 뒤에 간다(그사이 자리가 어긋나지 않는다).
+    e.ed.dispatch({ kind: 'type', text: '바' });
+    expect(await r).toBe('done');
+    await e.ed.idle();
+    expect(await e.all()).toEqual(['가나다라마', '요약바', '끝']);
   });
 
   test('거절되면 failed(까닭은 편집 세션이 알린다)', async () => {
     const e = await editor('가.hwp', ['가나다라']);
-    e.ed.caret = { pos: at(0, 4), rect: { page: 0, x: 0, y: 0, height: 10 } } as unknown as NonNullable<EditorSession['caret']>;
+    put(e.ed, at(0, 4));
     e.backend.rejectNextEdit('PART_LOCKED');
     expect(await insertLines(e.ed, e.backend, e.id, '요약')).toBe('failed');
     expect(e.rejected).toEqual(['PART_LOCKED']);

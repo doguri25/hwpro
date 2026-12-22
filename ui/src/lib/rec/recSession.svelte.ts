@@ -1,4 +1,5 @@
 // 녹음 세션(첫 바퀴 E3a): 시작·멈춤과, 녹음 중 1초마다 `rec_status`로 지난 시간과 새 줄을 받아 쌓는다.
+// 멈춘 뒤에도 핵심부가 아직 받아 적고 있으면(`transcribing`) 끝날 때까지 이어 물어 늦은 줄을 받는다.
 // 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 패널에만 보이고, 사용자가 "요약하기"(E3)를 눌렀을 때만
 // 핵심부가 가려서 AI로 보낸다.
 import { BackendError, type RecInfo, type RecLine, type RecStatus } from '../backend';
@@ -57,7 +58,11 @@ export class RecSession {
   showConsent = $state(false);
   docId = $state<DocId | null>(null);
   info = $state.raw<RecInfo | null>(null);
+  /** 멈췄지만 받아 적기가 아직 끝나지 않았다: 늦은 줄이 더 온다. 요약은 끝난 뒤에 한다. */
+  finishing = $state(false);
 
+  /** 시작·닫기·내리기마다 는다. 그 전에 보낸 물음의 답은 버린다. */
+  private turn = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
   private readonly pollMs: number;
@@ -92,6 +97,7 @@ export class RecSession {
   /** 녹음을 시작한다. 시작했으면 true. 오류는 사용자 말 한 줄로 알리고 false. */
   async start(docId: DocId): Promise<boolean> {
     if (this.state === 'starting' || this.state === 'recording' || this.state === 'stopping') return false;
+    this.stopAsking();
     this.state = 'starting';
     try {
       await this.backend.recStart(docId);
@@ -107,16 +113,17 @@ export class RecSession {
     this.showConsent = !this.consent.seen();
     if (this.showConsent) this.consent.markSeen();
     this.state = 'recording';
-    this.timer = setInterval(() => void this.poll(), this.pollMs);
+    this.keepAsking();
     return true;
   }
 
-  /** 한 번 묻는다. 앞의 물음이 끝나기 전에는 겹쳐 부르지 않는다. */
+  /** 한 번 묻는다(녹음 중이거나, 멈춘 뒤 받아 적기를 마무리하는 중일 때). 앞의 물음이 끝나기 전에는 겹쳐 부르지 않는다. */
   async poll(): Promise<void> {
-    if (this.polling || this.state !== 'recording') return;
+    if (this.polling || !(this.state === 'recording' || this.finishing)) return;
     this.polling = true;
     try {
-      await this.pull();
+      const r = await this.pull();
+      if (r && this.finishing && !r.transcribing) this.finished();
     } catch {
       /* 한 번 못 받아도 다음에 다시 묻는다 */
     } finally {
@@ -124,11 +131,22 @@ export class RecSession {
     }
   }
 
-  private async pull(): Promise<void> {
+  /** 새 줄을 받아 쌓는다. 묻는 사이 닫거나 새로 시작했으면 버리고 null. */
+  private async pull(): Promise<RecStatus | null> {
+    const turn = this.turn;
     const r = await this.backend.recStatus(this.lines.length);
-    this.ms = r.ms;
+    if (turn !== this.turn) return null;
+    this.ms = this.info?.ms ?? r.ms; // 멈춘 뒤에는 저장된 길이 그대로
     const more = r.lines ?? [];
     if (more.length > 0) this.lines = [...this.lines, ...more];
+    return r;
+  }
+
+  /** 받아 적기가 끝났다. 멈춘 순간에는 글이 없었어도 그 뒤에 왔으면 요약할 수 있다. */
+  private finished(): void {
+    this.clearTimer();
+    this.finishing = false;
+    if (this.info && this.lines.length > 0) this.info = { ...this.info, hasTranscript: true };
   }
 
   /** 녹음을 멈춘다. */
@@ -145,16 +163,19 @@ export class RecSession {
         this.state = 'idle'; // 이미 멈춰 있었다
       } else {
         this.state = 'recording';
-        this.timer = setInterval(() => void this.poll(), this.pollMs);
+        this.keepAsking();
         this.say(REC_TEXT.stopFailed, 6000);
       }
       return false;
     }
     this.ms = this.info.ms;
-    // 멈추는 사이 전사기가 낸 마지막 줄을 한 번 더 받는다.
+    // 멈추는 사이 전사기가 낸 줄을 받는다. 아직 받아 적는 중이면(핵심부는 20초까지만 기다린다) 끝날 때까지 이어 묻는다.
     try {
-      await this.pull();
-      this.ms = this.info.ms;
+      const r = await this.pull();
+      if (r?.transcribing) {
+        this.finishing = true;
+        this.keepAsking();
+      } else if (r) this.finished();
     } catch {
       /* 못 받아도 저장은 끝났다 */
     }
@@ -168,6 +189,7 @@ export class RecSession {
       this.say(REC_TEXT.stillRecording, 4000);
       return false;
     }
+    this.stopAsking();
     this.state = 'idle';
     this.showConsent = false;
     this.lines = [];
@@ -196,6 +218,17 @@ export class RecSession {
     return fmtClock(this.ms);
   }
 
+  private keepAsking(): void {
+    this.timer = setInterval(() => void this.poll(), this.pollMs);
+  }
+
+  /** 묻기를 그치고, 날고 있는 물음의 답도 버린다. */
+  private stopAsking(): void {
+    this.clearTimer();
+    this.finishing = false;
+    this.turn++;
+  }
+
   private clearTimer(): void {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
@@ -203,6 +236,6 @@ export class RecSession {
 
   /** 앱을 내릴 때. */
   dispose(): void {
-    this.clearTimer();
+    this.stopAsking();
   }
 }

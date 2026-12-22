@@ -339,6 +339,7 @@ const MESSAGES = {
   NO_PRINTER: '프린터가 없습니다. PDF로 저장해 보세요.',
   PRINT_FAILED: '인쇄하지 못했습니다. 프린터 상태를 확인해 주세요.',
   WRITE_FAILED: '파일을 쓰지 못했습니다.',
+  NAME_TAKEN: '그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.',
   CELLS_NOT_RECT: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
   LAST_ROW: '표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
   LAST_COL: '표의 칸을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
@@ -2320,6 +2321,8 @@ export class FakeBackend implements AppBackend {
     return this.request('doc_text', { docId, from, to }, docId, (_e, m) => {
       const paras = this.effective(m);
       this.checkPos(from, paras);
+      // 핵심부처럼 뒤 구역의 자리는 이 구역의 끝으로 자른다.
+      if (to.section > from.section) to = at0(paras.length - 1, cpLen(paras[paras.length - 1]));
       this.checkPos(to, paras);
       const [s, t] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
       const out: string[] = [];
@@ -2702,8 +2705,13 @@ export class FakeBackend implements AppBackend {
     return { put: [], failed: [] };
   }
 
+  /** 다음 `saveAsDialog` 하나를 이 코드로 실패시킨다(시험 손잡이). */
+  saveAsRejects: (keyof typeof MESSAGES)[] = [];
+
   async saveAsDialog(docId: DocId): Promise<DocSummary | null> {
     this.record('save_as_dialog', { docId });
+    const reject = this.saveAsRejects.shift();
+    if (reject) throw fail(reject);
     return null;
   }
 
@@ -2855,7 +2863,7 @@ export class FakeBackend implements AppBackend {
     this.record('ai_summarize', { recId, again: again ?? false });
     const reject = this.summaryRejects.shift();
     if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
-    if (this.recNow?.recId === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
     const lines = this.recTexts.get(recId) ?? [];
     if (lines.length === 0) throw fail('NO_TRANSCRIPT');
     const at = (n: number) => (n < lines.length ? [{ line: n, startMs: lines[n].startMs }] : []);
@@ -2926,6 +2934,20 @@ export class FakeBackend implements AppBackend {
   /** 다음 `recStart` 하나를 이 코드로 거절한다(시험 손잡이). */
   recRejects: ErrorCode[] = [];
 
+  /** 시험 손잡이: 참이면 멈춘 뒤에도 전사가 이어진다. `finishRecTranscript`가 끝낸다. */
+  recLate = false;
+  /** 멈췄지만 전사가 아직 도는 녹음. */
+  private recFinishing: string | null = null;
+
+  /** 시험 손잡이: 늦은 전사가 끝났다(그때까지 민 줄이 받아 적은 글이 된다). */
+  finishRecTranscript(): void {
+    const id = this.recFinishing;
+    if (id === null) return;
+    this.recFinishing = null;
+    this.recTexts.set(id, this.recLinesList.map((l) => ({ ...l })));
+    this.recDone = this.recDone.map((r) => (r.recId === id ? { ...r, hasTranscript: this.recLinesList.length > 0 } : r));
+  }
+
   /** 시험 손잡이: 받아 적은 줄을 하나 더한다(전사기가 준 것처럼). */
   pushRecLine(line: RecLine): void {
     this.recLinesList.push({ ...line });
@@ -2951,9 +2973,10 @@ export class FakeBackend implements AppBackend {
     this.record('rec_stop', {});
     const r = this.recNow;
     if (!r) throw fail('BAD_ARGS');
-    const info: RecInfo = { recId: r.recId, docId: r.docId, ms: this.recMs(), hasTranscript: this.recLinesList.length > 0 };
+    const info: RecInfo = { recId: r.recId, docId: r.docId, ms: this.recMs(), hasTranscript: !this.recLate && this.recLinesList.length > 0 };
     this.recNow = null;
-    this.recTexts.set(r.recId, this.recLinesList.map((l) => ({ ...l })));
+    if (this.recLate) this.recFinishing = r.recId;
+    else this.recTexts.set(r.recId, this.recLinesList.map((l) => ({ ...l })));
     this.recDone.push(info);
     return info;
   }
@@ -2962,10 +2985,12 @@ export class FakeBackend implements AppBackend {
     this.record('rec_status', since === undefined ? {} : { since });
     // 멈춘 뒤에는 방금 녹음의 것을 다음 녹음이 시작될 때까지 준다(핵심부와 같다).
     const last = this.recNow ? null : this.recDone.at(-1);
+    const recId = this.recNow?.recId ?? last?.recId ?? null;
     return {
       recording: this.recNow !== null,
-      recId: this.recNow?.recId ?? last?.recId ?? null,
+      recId,
       ms: last?.ms ?? this.recMs(),
+      transcribing: recId !== null && this.recFinishing === recId,
       lines: this.recLinesList.slice(since ?? 0).map((l) => ({ ...l })),
     };
   }

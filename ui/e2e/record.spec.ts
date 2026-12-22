@@ -57,7 +57,7 @@ test('record_transcribe_summarize_insert', async ({ page, request, theme }) => {
   const before = (await inspectFile(request, path)).paragraphs;
   expect(before[0].startsWith('빛글')).toBe(true);
   await openForEdit(page, theme, path);
-  // 줄 가운데에 커서를 둔다: 앞뒤 글과 엉키지 않아야 한다.
+  // 문단 가운데에 커서를 둔다: 요약은 그 문단을 가르지 않고 뒤에 들어가야 한다.
   await clickGlyph(page, '빛');
   await expect(editBox(page)).toBeFocused();
 
@@ -93,7 +93,7 @@ test('record_transcribe_summarize_insert', async ({ page, request, theme }) => {
   await expect(card).toBeHidden();
   const squash = (t: string) => t.replace(/\s+/g, '');
   await expect.poll(async () => squash(await paperText(page))).toContain(squash(INSERTED.join('')));
-  await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual(['빛', ...INSERTED, before[0].slice(1), ...before.slice(1)]);
+  await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual([before[0], ...INSERTED, ...before.slice(1)]);
   await shot(page, `summary-inserted-${theme}`);
 
   // 되돌리기 한 번에 모두 사라진다.
@@ -128,7 +128,7 @@ test('record_survives_tab_close_then_summary_into_markdown', async ({ page, requ
   await panel.getByRole('button', { name: '요약하기' }).click();
   const card = sumCard(page);
   await expect(card).toHaveAttribute('data-phase', 'shown');
-  // 마크다운에서도 그 자리에 글로 들어가고 나머지 바이트는 그대로다("- "는 막아 써서 목록이 되지 않는다).
+  // 마크다운에서도 커서가 있던 문단 뒤에 글로 들어가고 나머지 바이트는 그대로다("- "는 막아 써서 목록이 되지 않는다).
   await expect(paperSvg(page).locator('text').first()).toBeAttached();
   await clickGlyph(page, '권');
   await card.getByRole('button', { name: '문서에 넣기' }).click();
@@ -139,8 +139,8 @@ test('record_survives_tab_close_then_summary_into_markdown', async ({ page, requ
   const [head, tail] = before.split('책 한 권입니다.');
   await expect.poll(bytes).toContain('\\- 발표 자료 초안 만들기');
   const after = bytes();
-  expect(after.startsWith(`${head}책 한 권`)).toBe(true);
-  expect(after.endsWith(`입니다.${tail}`)).toBe(true);
+  expect(after.startsWith(`${head}책 한 권입니다.`)).toBe(true);
+  expect(after.endsWith(tail)).toBe(true);
   await page.keyboard.press('Control+z');
   await cmd(request, 'doc_flush', { docId: list[0].docId });
   await expect.poll(bytes).toBe(before);

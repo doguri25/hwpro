@@ -15,6 +15,8 @@
 //!   장치 열기(맥의 첫 권한 창은 60초까지)와 멈춤(남은 전사 20초까지)은 잠금 밖에서 한다 — 그동안에도 `rec_status`와
 //!   [`Recorder::is_recording`]은 바로 답하고, 또 온 시작은 `REC_BUSY`, 멈춤은 `BAD_ARGS`다.
 //! - 멈춘 뒤에도 방금 녹음의 번호·길이·줄은 다음 녹음이 시작될 때까지 `rec_status`로 준다(멈추는 사이 나온 마지막 줄).
+//!   멈춤이 전사를 다 기다리지 못했으면 `transcribing`이 참인 동안 줄이 더 온다. 녹음 폴더에 아직 쓰고 있는지는
+//!   번호가 아니라 [`Recorder::is_writing`]으로 본다(요약이 쓴다).
 //! - 전사(E2)는 [`Recorder::start`]의 `tap`으로 5초 조각([`Chunk`], 16kHz 한 채널 f32)을 받아 간다.
 //!   쓰기 스레드가 보내기만 하므로(제한 없는 통로) 전사가 밀려도 녹음은 멈추지 않는다.
 //! - **전사 스레드**(E2, [`Recorder::start_transcribed`]에 전사기를 넘겼을 때 녹음마다 하나): 전사기를 만들고(모델 읽기),
@@ -25,7 +27,7 @@
 pub mod resample;
 pub mod store;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -165,6 +167,8 @@ pub struct RecStatus {
     pub rec_id: Option<RecId>,
     /// 지금까지 받은 길이(ms).
     pub ms: u64,
+    /// 이 녹음의 전사가 아직 도는가. 멈춘 뒤에도 참이면 줄이 더 올 수 있다. 거짓이면 이 답의 `lines`가 마지막이다.
+    pub transcribing: bool,
     pub lines: Vec<RecLine>,
 }
 
@@ -265,8 +269,10 @@ pub struct Recorder {
     open: AudioOpener,
     /// 상태를 보거나 바꿀 때만 짧게 쥔다(쥔 채 장치·파일·다른 스레드를 기다리지 않는다).
     state: Mutex<State>,
-    /// 아직 끝나지 않은 전사 스레드 수(멈춘 뒤 마무리하는 것 포함).
-    transcribing: Arc<AtomicUsize>,
+    /// 아직 끝나지 않은 전사 스레드들의 녹음 번호(멈춘 뒤 마무리하는 것 포함).
+    transcribing: Transcribing,
+    /// `stop`이 남은 전사를 기다리는 한도([`STOP_TRANSCRIBE_WAIT`], 시험은 줄인다).
+    stop_wait: Duration,
 }
 
 /// 쥐고 있는 동안 새 녹음을 막는 표([`Recorder::hold_start`]). 떨어뜨리면 풀린다.
@@ -333,8 +339,15 @@ impl Recorder {
         Recorder {
             open,
             state: Mutex::new(State { phase: Phase::Idle, last: None, holds: 0 }),
-            transcribing: Arc::new(AtomicUsize::new(0)),
+            transcribing: Transcribing::default(),
+            stop_wait: STOP_TRANSCRIBE_WAIT,
         }
+    }
+
+    /// `stop`이 남은 전사를 기다리는 한도를 바꾼다(늦게 끝나는 전사를 20초 기다리지 않고 보는 시험용).
+    pub fn with_stop_wait(mut self, wait: Duration) -> Self {
+        self.stop_wait = wait;
+        self
     }
 
     /// 장치 없음(기본값).
@@ -347,7 +360,17 @@ impl Recorder {
     }
 
     fn busy(&self, s: &State) -> bool {
-        !matches!(s.phase, Phase::Idle) || self.transcribing.load(Ordering::SeqCst) > 0
+        !matches!(s.phase, Phase::Idle) || !self.transcribing.ids().is_empty()
+    }
+
+    /// 이 번호의 녹음 폴더에 아직 쓰고 있는가: 녹음 중, 멈추는 중, 멈춘 뒤 남은 조각을 전사하는 중.
+    pub fn is_writing(&self, rec_id: &str) -> bool {
+        let s = self.state();
+        let live = match &s.phase {
+            Phase::Recording(Active { live, .. }) | Phase::Stopping(live) => Some(&live.rec_id),
+            Phase::Idle | Phase::Opening => None,
+        };
+        live.is_some_and(|id| id == rec_id) || self.transcribing.has(rec_id)
     }
 
     /// 녹음 중인가(모두 제거가 본다). 장치를 여는 중·멈추는 중, 멈춘 뒤 남은 조각을 전사하는 중이어도 참이다
@@ -479,7 +502,7 @@ impl Recorder {
             (Some(load), Some(chunks)) => {
                 let lines = lines.clone();
                 let dir = dir.clone();
-                let guard = Pending::new(&self.transcribing);
+                let guard = Pending::new(&self.transcribing, &rec_id);
                 // 띄우지 못하면 통로가 닫혀 쓰기 스레드가 보내기를 그만둔다(녹음은 그대로).
                 std::thread::Builder::new()
                     .name("bitgeul-rec-transcribe".into())
@@ -523,7 +546,7 @@ impl Recorder {
         let ms = a.writer.join().unwrap_or(Err(ErrorCode::WriteFailed));
         // 쓰기 스레드가 끝나며 마지막 조각을 보내고 통로를 닫았다. 전사 스레드가 남은 것을 마치기를 잠깐 기다린다.
         if let Some(t) = a.transcriber.take() {
-            let deadline = Instant::now() + STOP_TRANSCRIBE_WAIT;
+            let deadline = Instant::now() + self.stop_wait;
             while !t.is_finished() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -548,13 +571,15 @@ impl Recorder {
             }
             (Phase::Idle | Phase::Opening, Some(last)) => (false, &last.rec_id, last.ms, last.lines.clone()),
             (Phase::Idle | Phase::Opening, None) => {
-                return RecStatus { recording: false, rec_id: None, ms: 0, lines: Vec::new() }
+                return RecStatus { recording: false, rec_id: None, ms: 0, transcribing: false, lines: Vec::new() }
             }
         };
-        let rec_id = Some(rec_id.clone());
+        let rec_id = rec_id.clone();
         drop(s);
+        // 줄보다 먼저 본다: 거짓이면 아래 줄이 마지막 것까지다.
+        let transcribing = self.transcribing.has(&rec_id);
         let lines = lines.lock().unwrap_or_else(|e| e.into_inner()).iter().skip(since).cloned().collect();
-        RecStatus { recording, rec_id, ms, lines }
+        RecStatus { recording, rec_id: Some(rec_id), ms, transcribing, lines }
     }
 }
 
@@ -581,19 +606,33 @@ fn frames_to_ms(frames: u64) -> u64 {
     frames * 1000 / SAMPLE_RATE as u64
 }
 
-/// 살아 있는 전사 스레드 수를 세는 표(떨어질 때 하나 줄인다 — 패닉으로 끝나도).
-struct Pending(Arc<AtomicUsize>);
+/// 살아 있는 전사 스레드들의 녹음 번호.
+#[derive(Clone, Default)]
+struct Transcribing(Arc<Mutex<Vec<RecId>>>);
+
+impl Transcribing {
+    fn ids(&self) -> MutexGuard<'_, Vec<RecId>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn has(&self, rec_id: &str) -> bool {
+        self.ids().iter().any(|id| id == rec_id)
+    }
+}
+
+/// 전사 스레드가 쥐는 표: 만들 때 번호를 올리고 떨어질 때 내린다(패닉으로 끝나도).
+struct Pending(Transcribing, RecId);
 
 impl Pending {
-    fn new(n: &Arc<AtomicUsize>) -> Self {
-        n.fetch_add(1, Ordering::SeqCst);
-        Pending(n.clone())
+    fn new(all: &Transcribing, rec_id: &RecId) -> Self {
+        all.ids().push(rec_id.clone());
+        Pending(all.clone(), rec_id.clone())
     }
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.ids().retain(|id| *id != self.1);
     }
 }
 
@@ -711,6 +750,7 @@ mod tests {
     use super::*;
     use crate::stt::fake::FakeTranscriber;
     use crate::stt::{Seg, Transcriber};
+    use std::sync::atomic::AtomicUsize;
 
     /// 시험이 열어 줄 때까지 일을 멈춰 두는 문(시험이 실패해도 스레드가 남지 않게 한도가 있다).
     #[derive(Default)]
@@ -808,7 +848,7 @@ mod tests {
         gate.wait_entered();
         let st = at_once(&rec, |r| r.status(0)).expect("여는 동안 상태가 바로 답한다");
         // 아직 소리를 받지 않는다. 한 번도 녹음하지 않았으니 번호도 줄도 없다.
-        assert_eq!(st, RecStatus { recording: false, rec_id: None, ms: 0, lines: Vec::new() });
+        assert_eq!(st, RecStatus { recording: false, rec_id: None, ms: 0, transcribing: false, lines: Vec::new() });
         assert_eq!(at_once(&rec, Recorder::is_recording), Some(true), "여는 중에도 모두 제거를 막는다");
         gate.open();
         let id = starting.join().unwrap().unwrap();
@@ -888,6 +928,39 @@ mod tests {
         assert_eq!((st.recording, st.rec_id), (true, Some(second)));
         assert!(st.lines.is_empty());
         rec.stop(tmp.path()).unwrap();
+    }
+
+    #[test]
+    fn late_lines_come_while_transcribing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gate = Arc::new(Gate::default());
+        let rec = Recorder::new(SineSource::opener(16_000, 1)).with_stop_wait(Duration::from_millis(20));
+        let load: TranscriberLoad = {
+            let gate = gate.clone();
+            Box::new(move || Ok(Box::new(SlowTranscriber(gate)) as Box<dyn Transcriber>))
+        };
+        let id = rec.start_transcribed(tmp.path(), "d1", None, 7, Some(load)).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let info = rec.stop(tmp.path()).unwrap();
+        gate.wait_entered();
+        // 멈춤은 돌아왔는데 줄은 아직이다: 이어서 물으라고 알린다.
+        assert!(!info.has_transcript);
+        let st = rec.status(0);
+        assert_eq!((st.recording, st.transcribing, st.rec_id.as_ref(), st.lines.len()), (false, true, Some(&id), 0));
+        assert!(rec.is_writing(&id) && rec.is_recording() && !rec.is_writing("1-0"));
+        gate.open();
+        let end = Instant::now() + Duration::from_secs(10);
+        let st = loop {
+            let st = rec.status(0);
+            if !st.transcribing {
+                break st;
+            }
+            assert!(Instant::now() < end, "전사가 끝나지 않음");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(st.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["늦은 줄"]);
+        assert!(!rec.is_writing(&id) && !rec.is_recording());
+        assert!(store::has_transcript(&store::rec_dir(tmp.path(), &id).unwrap()), "끝났으면 파일도 있다");
     }
 
     /// 여는 도중 `Err`를 주거나 패닉하는 공급자.
