@@ -439,10 +439,10 @@ impl Staged {
         std::fs::read(&self.tmp).map_err(|e| io_code(&e))
     }
 
-    /// 대상을 임시 파일로 바꿔 넣는다. `expect`가 있으면 바꾸기 직전 대상의 지문이 같아야 한다.
+    /// 대상을 임시 파일로 바꿔 넣는다(있으면 덮는다). `expect`가 있으면 바꾸기 직전 대상의 지문이 같아야 한다.
     /// 다르면 `ChangedOnDisk`, 대상이 없으면 `Missing`(둘 다 임시 파일을 지우고 대상은 그대로).
     /// 성공하면 새 파일의 지문(방금 쓴 바이트의 해시 + 바꾼 뒤의 메타데이터).
-    pub fn commit(mut self, expect: Option<&DiskStamp>) -> Result<DiskStamp, CommitError> {
+    pub fn commit(self, expect: Option<&DiskStamp>) -> Result<DiskStamp, CommitError> {
         if let Some(expect) = expect {
             match stamp(&self.target) {
                 Ok(now) if &now == expect => {}
@@ -452,6 +452,21 @@ impl Staged {
             }
         }
         std::fs::rename(&self.tmp, &self.target).map_err(|_| CommitError::Io(ErrorCode::WriteFailed))?;
+        self.finish()
+    }
+
+    /// 대상 이름이 비어 있을 때만 넣는다(새 이름으로 저장). 그사이 무엇이 생겼으면 `ChangedOnDisk`이고
+    /// 임시 파일만 지운다.
+    pub fn commit_new(self) -> Result<DiskStamp, CommitError> {
+        rename_noreplace(&self.tmp, &self.target).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => CommitError::ChangedOnDisk,
+            _ => CommitError::Io(ErrorCode::WriteFailed),
+        })?;
+        self.finish()
+    }
+
+    /// 이름을 바꾼 뒤: 폴더를 내리고 새 파일의 지문을 만든다.
+    fn finish(mut self) -> Result<DiskStamp, CommitError> {
         self.done = true;
         #[cfg(target_os = "linux")]
         if let Some(parent) = self.target.parent() {
@@ -462,6 +477,64 @@ impl Staged {
             }
         }
         stamp_with_hash(&self.target, self.size, self.sha256).map_err(CommitError::Io)
+    }
+}
+
+/// 덮어쓰지 않는 이름 바꾸기. `to`에 무엇이든(끊어진 링크도) 있으면 `AlreadyExists`.
+/// 운영체제의 원자적 호출이 그 파일 시스템에서 안 되면 `link` + `unlink`, 그것도 안 되면 확인한 뒤 바꾼다.
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_excl(from, to) {
+        Err(e) if excl_unsupported(&e) => rename_by_link(from, to),
+        r => r,
+    }
+}
+
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+fn rename_excl(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: 끝이 NUL인 유효한 C 문자열 둘을 넘긴다.
+    #[cfg(target_os = "linux")]
+    let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: 위와 같다.
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
+fn rename_excl(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+fn excl_unsupported(e: &io::Error) -> bool {
+    if e.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(e.raw_os_error(), Some(c) if c == libc::EINVAL || c == libc::ENOSYS || c == libc::ENOTSUP)
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+fn rename_by_link(from: &Path, to: &Path) -> io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            // 새 이름은 이미 생겼다. 임시 이름을 못 지워도 저장은 된 것이다.
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // 링크를 못 만드는 파일 시스템(FAT 등).
+        Err(_) if std::fs::symlink_metadata(to).is_ok() => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
     }
 }
 
@@ -689,6 +762,46 @@ mod tests {
         if File::open(&p).is_err() {
             assert_eq!(read_document(&p).err(), Some(ErrorCode::ReadFailed));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_new_never_replaces() {
+        let dir = scratch("noreplace");
+        let p = dir.join("새 이름.hwp");
+        // 임시 파일을 써 둔 뒤, 바꿔 넣기 전에 남이 같은 이름을 만든다.
+        let staged = stage(&p, b"ours").unwrap();
+        std::fs::write(&p, b"theirs").unwrap();
+        assert_eq!(staged.commit_new().err(), Some(CommitError::ChangedOnDisk));
+        assert_eq!(std::fs::read(&p).unwrap(), b"theirs");
+        // 끊어진 링크도 "있는 것"이다.
+        let link = dir.join("link.hwp");
+        let staged = stage(&link, b"ours").unwrap();
+        std::os::unix::fs::symlink(dir.join("없음"), &link).unwrap();
+        assert_eq!(staged.commit_new().err(), Some(CommitError::ChangedOnDisk));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        // 비어 있으면 그대로 생긴다.
+        let free = dir.join("free.hwp");
+        let st = stage(&free, b"ours").unwrap().commit_new().unwrap();
+        assert_eq!(st, stamp(&free).unwrap());
+        // 임시 파일은 남지 않는다.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn link_fallback_never_replaces() {
+        let dir = scratch("linkfallback");
+        let (from, to) = (dir.join("a.tmp"), dir.join("b.hwp"));
+        std::fs::write(&from, b"ours").unwrap();
+        std::fs::write(&to, b"theirs").unwrap();
+        assert_eq!(rename_by_link(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
+        std::fs::remove_file(&to).unwrap();
+        rename_by_link(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"ours");
+        assert!(!from.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

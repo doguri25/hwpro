@@ -573,6 +573,8 @@ impl DocManager {
         match rx.recv() {
             Ok(Ok(())) => {}
             Ok(Err(SaveFail::NotEditable)) => return Err(ErrorCode::NotEditable),
+            // 붙인 이름이 확인한 뒤에 생겼다: 처음부터 있었을 때와 같은 답.
+            Ok(Err(SaveFail::Reason(crate::protocol::SaveReason::ChangedOnDisk))) if !asked => return Err(ErrorCode::NameTaken),
             Ok(Err(SaveFail::Reason(r))) => {
                 eprintln!("빛글: 문서 {id}: 다른 곳에 저장 실패: {r:?}");
                 return Err(ErrorCode::WriteFailed);

@@ -153,7 +153,7 @@ fn free_name(dir: &Path, stem: &str) -> Option<String> {
         .find(|name| std::fs::symlink_metadata(dir.join(name)).is_err())
 }
 
-/// 단계 쓰기: 같은 폴더 임시 파일에 쓰고 → 다시 읽어 `check_pdf` → (덮지 않는 쓰기면 자리가 아직 비었는지 보고) → 이름 바꾸기.
+/// 단계 쓰기: 같은 폴더 임시 파일에 쓰고 → 다시 읽어 `check_pdf` → 이름 바꾸기(덮지 않는 쓰기면 덮어쓰지 않는 이름 바꾸기).
 /// 어디서 멈추든 임시 파일은 지워지고(`Staged`의 drop) 대상은 그대로다.
 fn write_checked(target: &Path, out: &PdfOut, overwrite: bool) -> Result<(), WriteFail> {
     let staged = fsio::stage(target, &out.bytes).map_err(|e| match e {
@@ -165,10 +165,11 @@ fn write_checked(target: &Path, out: &PdfOut, overwrite: bool) -> Result<(), Wri
         eprintln!("빛글: PDF 확인 실패(머리·끝 표시나 쪽 수가 맞지 않음). 파일을 만들지 않는다");
         return Err(WriteFail::Code(ErrorCode::PdfFailed));
     }
-    if !overwrite && std::fs::symlink_metadata(target).is_ok() {
-        return Err(WriteFail::Taken);
-    }
-    staged.commit(None).map(|_| ()).map_err(|_| WriteFail::Code(ErrorCode::WriteFailed))
+    let committed = if overwrite { staged.commit(None) } else { staged.commit_new() };
+    committed.map(|_| ()).map_err(|e| match e {
+        fsio::CommitError::ChangedOnDisk => WriteFail::Taken,
+        _ => WriteFail::Code(ErrorCode::WriteFailed),
+    })
 }
 
 /// 바이트 한도 안으로 자른다(글자 가운데서 자르지 않는다).

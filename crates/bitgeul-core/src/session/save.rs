@@ -972,7 +972,12 @@ fn save_one(
             return Problem(SaveReason::ArchiveFailed);
         }
     }
-    let stamp = match staged.commit(expect.as_ref()) {
+    // 기대 지문이 없으면 비어 있어야 하는 이름이다.
+    let committed = match &expect {
+        Some(e) => staged.commit(Some(e)),
+        None => staged.commit_new(),
+    };
+    let stamp = match committed {
         Ok(s) => s,
         Err(CommitError::ChangedOnDisk) => return NeedsLocation(SaveReason::ChangedOnDisk),
         Err(CommitError::Missing) => return NeedsLocation(SaveReason::Missing),
