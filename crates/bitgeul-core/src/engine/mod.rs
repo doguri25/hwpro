@@ -47,6 +47,7 @@ mod zone_trial;
 use std::fmt;
 use std::sync::Arc;
 
+use rhwp::model::raw_provenance::SectionSeal;
 use rhwp::{DocumentCore, HwpError};
 
 #[cfg(any(test, feature = "testkit"))]
@@ -130,6 +131,9 @@ pub struct DocEngine {
     /// 화면에 옮겨 둔 표 높이(`page_fit` 머리 3)와, 그것을 도로 놓고 아직 다시 짜지 않았는가.
     adopted: Vec<page_fit::Adopted>,
     heights_released: bool,
+    /// 받은 파일의 구역마다의 봉인과, 고치기 묶음을 시작할 때 원본 바이트가 남아 있던 구역 수(`begin_batch`).
+    seals: Option<Vec<Option<SectionSeal>>>,
+    raw_sections: usize,
     /// 시험용: 다음 `apply`에서 명령 n개를 실행한 뒤 실패를 흉내 낸다.
     #[cfg(feature = "testkit")]
     fail_after: Option<usize>,
@@ -212,6 +216,8 @@ impl DocEngine {
             before: page_fit::Before::default(),
             adopted: Vec::new(),
             heights_released: false,
+            seals: None,
+            raw_sections: 0,
             #[cfg(feature = "testkit")]
             fail_after: None,
             #[cfg(feature = "testkit")]
@@ -964,8 +970,16 @@ impl DocEngine {
     }
 
     /// 배치를 연다. 화면에 옮겨 둔 표 높이는 먼저 도로 놓는다(`page_fit`).
+    ///
+    /// 묶음 동안에는 구역의 봉인(`raw_provenance`)을 떼어 둔다. rhwp의 명령은 고친 구역의 원본 바이트만 버리는데, 봉인이 남으면 문서
+    /// 전체를 "이 세션에서 고친 문서"로 보고(`session_edited`) 본문의 세로 자리를 다른 규칙으로 놓는다. 다시 연 저장본에는 그런
+    /// 표시가 없어 고친 화면과 저장본이 달라진다.
     pub(crate) fn begin_batch(&mut self) -> Result<(), EngineError> {
         self.release_heights();
+        let sections = &mut self.core.document_mut().sections;
+        self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
+        sections.iter_mut().for_each(|s| s.raw_provenance = None);
+        self.raw_sections = sections.iter().filter(|s| s.raw_stream.is_some()).count();
         self.core
             .begin_batch_native()
             .map(drop)
@@ -973,7 +987,13 @@ impl DocEngine {
     }
 
     /// 배치를 끝낸다. 용지를 바꿔 다시 접은 구역이 있으면 먼저 화면을 저장본과 같은 상태로 맞춘다(`page_fit`).
+    ///
+    /// 봉인은 원본 바이트가 남은 구역에만 돌려놓는다: 바이트를 다시 써도 되는지는 봉인이 지킨다. 원본 바이트는 받은 파일의 것뿐이므로
+    /// 문서 사본을 되살린 뒤에도 처음 봉인이 맞다.
     pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
+        let seals = self.seals.iter().flatten();
+        let sections = self.core.document_mut().sections.iter_mut();
+        sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
         let settled = self.settle_pages();
         self.core
             .end_batch_native()

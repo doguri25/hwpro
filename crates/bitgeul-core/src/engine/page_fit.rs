@@ -10,7 +10,8 @@
 //!    않았으면 저장본에도 없으므로 처음 열었을 때의 상태로 둔다(글이 있으면 줄 없음, 빈 문단이면 rhwp가 잰 줄과 표지).
 //! 2. **고친 문서 표시.** rhwp는 원본 구역 바이트의 봉인(`raw_provenance`)만 남고 바이트가 없는 구역이 하나라도 있으면 이
 //!    세션에서 고친 문서로 보고(`session_edited`) 문서 전체의 세로 자리를 다른 규칙으로 놓는다. 다시 연 저장본에는 그런 표시가
-//!    없다. `settle_pages`가 바이트가 없는 구역의 봉인을 뗀다(봉인은 바이트를 다시 쓸지 정할 때만 쓰므로 저장 바이트는 같다).
+//!    없다. 고치는 묶음이 봉인을 떼고 시작해 바이트가 남은 구역에만 돌려놓는다(`DocEngine::begin_batch`. 봉인은 바이트를 다시 쓸지
+//!    정할 때만 쓰므로 저장 바이트는 같다).
 //! 3. **표 높이.** 칸의 글을 고친 표를 내보낼 때 rhwp는 저장 사본에만 표 높이를 잰 값으로 키워 적고(`grown_table_heights`) 화면의
 //!    표에는 옛 높이를 둔다. `settle_pages`가 그 높이를 화면의 표로 옮겨 두었다가 다음 배치를 시작할 때 도로 놓는다(rhwp의 명령은
 //!    늘 옛 높이에서 시작한다). 저장이 원본 높이를 지키는 표는 옮기지 않는다: 손대지 않은 표와, 단위 안 병합을 하는데 줄 수가
@@ -356,11 +357,9 @@ impl DocEngine {
         let refolded = self.journal.refolded_sections();
         let (Some(&first), Some(base)) = (refolded.first(), self.save_slot.base()) else { return Ok(()) };
         let drops = !self.measured_on_open();
-        let mut changed = std::mem::take(&mut self.heights_released);
+        let left = self.core.document().sections.iter().filter(|s| s.raw_stream.is_some()).count();
+        let mut changed = std::mem::take(&mut self.heights_released) | (left < self.raw_sections);
         for (i, s) in (0u32..).zip(&mut self.core.document_mut().sections) {
-            if s.raw_stream.is_none() {
-                changed |= s.raw_provenance.take().is_some();
-            }
             if !drops || !refolded.contains(&i) {
                 continue;
             }

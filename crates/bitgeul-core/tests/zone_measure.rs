@@ -10,7 +10,10 @@
 //! - `make_elsewhere`: 구역 첫 쪽의 첫 문단이 아닌 문단에 새 머리말을 놓으면 첫 쪽부터 보이는지, 저장하고 다시 열어도 같은지.
 //! - `zone_makes`: 제품의 명령으로 머리말·꼬리말이 없는 문서에 만들고 글자 하나를 넣어 저장한 것과 화면, 되돌린 저장본과 받은
 //!   파일. 있는 문서에서는 지우기·홀짝·첫 쪽 감추기·쪽 번호를 같은 식으로 본다(N5 ④). `BITGEUL_ZONE_AFTER_BODY=1`이면 본문에 글자
-//!   하나를 먼저 넣은 문서에서 본다.
+//!   하나를 먼저 넣은 문서에서 본다. `BITGEUL_ZONE_TIMES=1`이면 견주지 않고 문서를 연 시간과 명령에 든 시간(ms)만 한 줄씩
+//!   찍는다.
+//! - `body_edits`: 본문 첫 문단에 글자 하나(또는 긴 글)를 넣은 화면과 저장본을 막 연 화면, 고친 문단 밖에서 움직인 글자, 겹친 글자.
+//!   지금 제품의 길과, 고치기 직전에 구역의 봉인을 떼는 길을 나란히 본다.
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
 //! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
@@ -1182,7 +1185,9 @@ struct Tried {
 
 /// 새로 연 문서에서 `act`를 하고 저장하고, 되돌리기 한 번 뒤에 다시 저장한다.
 fn try_op(o: &[u8], op: &'static str, act: impl FnOnce(&mut DocEngine) -> (bool, Result<bool, String>)) -> Option<Tried> {
+    let t = Instant::now();
     let mut e = open(o)?;
+    let open_ms = ms(t);
     let _ = e.ensure_base_for_test();
     let body = std::env::var_os("BITGEUL_ZONE_AFTER_BODY").is_some();
     if body {
@@ -1194,6 +1199,10 @@ fn try_op(o: &[u8], op: &'static str, act: impl FnOnce(&mut DocEngine) -> (bool,
     let t = Instant::now();
     let (guess, done) = act(&mut e);
     let mut out = Tried { op, guess, ms: ms(t), ..Tried::default() };
+    if std::env::var_os("BITGEUL_ZONE_TIMES").is_some() {
+        eprintln!("TIME {op}\t{open_ms:.1}\t{:.1}\t{}", out.ms, done.is_ok());
+        return Some(out);
+    }
     match done {
         Ok(shown) => out.shown = shown,
         Err(why) => {
@@ -1309,6 +1318,150 @@ fn zone_makes() {
                     eprintln!("    #{i}: 막힘 {:?}, 연 그대로 {:?}, 다시 조판끼리 {:?}, 글 다름 {}, 되돌림 {:?}, 보임 {}", t.blocked, t.as_opened, t.differs, t.text_differs, t.restored, t.shown);
                 }
             }
+        }
+    }
+}
+
+// ---- 본문 글 고치기 ----
+
+/// 같은 자리(4px 눈금)에 놓인 글자 수.
+fn piled(d: &Drawn) -> usize {
+    let mut n = 0;
+    for page in d {
+        let mut seen = std::collections::HashSet::new();
+        n += page.iter().filter(|(t, x, y)| !t.trim().is_empty() && !seen.insert(((x / 4.0) as i64, (y / 4.0) as i64))).count();
+    }
+    n
+}
+
+/// 처음 화면에 있던 글자 가운데 같은 쪽 같은 높이(0.5px)에 더는 없는 것의 비율. 한 글자를 넣은 문단은 옆으로만 밀린다.
+fn moved(before: &Drawn, after: &Drawn) -> f64 {
+    let (mut gone, mut all) = (0, 0);
+    for (p, page) in before.iter().enumerate() {
+        let mut left: std::collections::HashMap<&str, Vec<f64>> = Default::default();
+        after.get(p).into_iter().flatten().for_each(|(t, _, y)| left.entry(t).or_default().push(*y));
+        for (t, _, y) in page.iter().filter(|g| !g.0.trim().is_empty()) {
+            all += 1;
+            let ys = left.entry(t).or_default();
+            match ys.iter().position(|v| (v - y).abs() <= 0.5) {
+                Some(i) => drop(ys.swap_remove(i)),
+                None => gone += 1,
+            }
+        }
+    }
+    gone as f64 / f64::from(all.max(1))
+}
+
+/// (저장본을 연 화면과 다른 곳, 움직인 비율, 늘어난 겹친 글자, 저장본에서 늘어난 겹친 글자, 걸린 ms, 저장 바이트).
+type BodyEdit = (Option<&'static str>, f64, i64, i64, f64, Vec<u8>);
+
+/// 글을 넣어 볼 자리: 앞쪽 80문단의 본문(`cells`면 표 칸의 문단). 글이 네 글자 이상인 문단만.
+fn spots(core: &DocumentCore, cells: bool) -> Vec<TextPos> {
+    let long = |p: &Paragraph| p.text.chars().count() > 3;
+    let paras = &core.document().sections[0].paragraphs;
+    let top = |para: usize| TextPos { section: 0, para: para as u32, offset: 1, cell: vec![] };
+    if !cells {
+        return (0..paras.len().min(80)).filter(|p| long(&paras[*p])).map(top).collect();
+    }
+    let mut out = Vec::new();
+    for (p, para) in paras.iter().enumerate().take(80) {
+        for (k, c) in para.controls.iter().enumerate() {
+            let Control::Table(t) = c else { continue };
+            for (n, cell) in t.cells.iter().enumerate() {
+                let hits = cell.paragraphs.iter().enumerate().filter(|(_, q)| long(q));
+                out.extend(hits.map(|(q, _)| TextPos { cell: vec![CellStep { control: k as u32, cell: n as u32, para: q as u32 }], ..top(p) }));
+            }
+        }
+    }
+    out.truncate(200);
+    out
+}
+
+fn body_edit(o: &[u8], text: &str, cells: bool, peel: bool) -> Option<BodyEdit> {
+    let mut e = open(o)?;
+    e.ensure_base_for_test().ok()?;
+    let before = shown(&e);
+    let full = spots(e.core_for_test(), cells);
+    let (mut spent, mut done) = (0.0, false);
+    for at in full {
+        let kept = peel.then(|| {
+            let s = &mut e.core_mut_for_test().document_mut().sections[0];
+            (s.raw_stream.take(), s.raw_provenance.take())
+        });
+        let t = Instant::now();
+        done = one(&mut e, EditCmd::InsertText { at, text: text.into() }).is_ok();
+        spent = ms(t);
+        if done {
+            break;
+        }
+        if let Some((a, b)) = kept {
+            let s = &mut e.core_mut_for_test().document_mut().sections[0];
+            (s.raw_stream, s.raw_provenance) = (a, b);
+        }
+    }
+    let saved = done.then(|| save(&mut e).ok())??;
+    let (now, again) = (shown(&e), shown(&DocEngine::open(&saved).ok()?));
+    let base = piled(&before.1) as i64;
+    Some((unlike(&now, &again), moved(&before.1, &now.1), piled(&now.1) as i64 - base, piled(&again.1) as i64 - base, spent, saved))
+}
+
+/// 두 저장본에서 처음 다른 표·칸·문단: 받은 것 → 지금 / 봉인을 떼고. 표는 높이, 칸은 높이, 문단은 줄마다 (자리, 높이)를 견준다.
+fn first_change(o: &[u8], a: &[u8], b: &[u8]) -> String {
+    fn walk(paras: &[Paragraph], out: &mut Vec<(&'static str, Vec<i64>)>) {
+        for p in paras {
+            out.push(("문단", p.line_segs.iter().flat_map(|l| [l.vertical_pos as i64, l.line_height as i64]).collect()));
+            for c in &p.controls {
+                let Control::Table(t) = c else { continue };
+                out.push(("표", vec![t.common.height as i64]));
+                for c in &t.cells {
+                    out.push(("칸", vec![c.height as i64]));
+                    walk(&c.paragraphs, out);
+                }
+            }
+        }
+    }
+    let of = |x: &[u8]| {
+        let core = DocumentCore::from_bytes(x).unwrap();
+        let mut out = Vec::new();
+        core.document().sections.iter().for_each(|s| walk(&s.paragraphs, &mut out));
+        out
+    };
+    let (w, x, y) = (of(o), of(a), of(b));
+    let n = x.iter().zip(&y).filter(|(m, n)| m != n).count();
+    match x.iter().zip(&y).position(|(m, n)| m != n) {
+        Some(i) => format!("{n}곳, 첫 곳 {} {:?} → {:?} / {:?}", x[i].0, w.get(i).map(|w| &w.1), x[i].1, y[i].1),
+        None => "높이와 줄은 같음".into(),
+    }
+}
+
+#[test]
+#[ignore = "본문 고치기 표본: release로 --ignored"]
+fn body_edits() {
+    for (ext, hwpx) in EXTS {
+        type Pair = Option<(BodyEdit, BodyEdit, String)>;
+        fn pair<const LONG: bool, const CELLS: bool>(o: Vec<u8>, _: bool) -> Pair {
+            let text = if LONG { "가나다라 마바사 ".repeat(20) } else { "가".into() };
+            let (a, b) = body_edit(&o, &text, CELLS, false).zip(body_edit(&o, &text, CELLS, true))?;
+            let why = if a.5 == b.5 { String::new() } else { first_change(&o, &a.5, &b.5) };
+            Some((a, b, why))
+        }
+        let runs: [(&str, fn(Vec<u8>, bool) -> Pair); 4] =
+            [("글자 하나", pair::<false, false>), ("긴 글", pair::<true, false>), ("칸에 글자 하나", pair::<false, true>), ("칸에 긴 글", pair::<true, true>)];
+        for (name, run) in runs {
+            let v: Vec<(usize, (BodyEdit, BodyEdit, String))> = each(ext, hwpx, run).into_iter().filter_map(|(i, x)| x.map(|x| (i, x))).collect();
+            let one = |side: &str, pick: fn(&(BodyEdit, BodyEdit, String)) -> &BodyEdit| {
+                let n = |f: &dyn Fn(&BodyEdit) -> bool| v.iter().filter(|(_, x)| f(pick(x))).count();
+                let which: Vec<usize> = v.iter().filter(|(_, x)| pick(x).0.is_some()).map(|(i, _)| *i).take(40).collect();
+                eprintln!(
+                    "  {ext} {name} {side}: 저장본과 다름 {}, 1% 넘게 움직임 {}, 화면에 겹침 늘어남 {}, 저장본에 겹침 늘어남 {}, 시간 {}\n    다른 것 {which:?}",
+                    pct(n(&|x| x.0.is_some()), v.len()), n(&|x| x.1 > 0.01), n(&|x| x.2 > 0), n(&|x| x.3 > 0),
+                    mid_max(v.iter().map(|(_, x)| pick(x).4).collect())
+                );
+            };
+            one("지금", |x| &x.0);
+            one("봉인 떼고", |x| &x.1);
+            let off: Vec<String> = v.iter().filter(|(_, x)| !x.2.is_empty()).map(|(i, x)| format!("#{i} {}", x.2)).collect();
+            eprintln!("    저장 바이트가 다름 {}: {}", off.len(), off.join(", "));
         }
     }
 }
