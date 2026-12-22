@@ -504,7 +504,9 @@ mod tests {
             assert_eq!(calls[0][..4], ["/usr/bin/env", "LC_ALL=en_US.UTF-8", "/usr/bin/tar", "-xzf"]);
             let sign = ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", "=identifier \"kr.bitgeul.editor\""];
             assert_eq!(calls[1][..6], sign);
-            assert!(calls[1][6].ends_with("/new/빛글.app"));
+            // 맥의 tar는 한글 이름을 자모로 풀어 쓴다. 바꿔 넣은 앱의 이름은 원래대로다(위의 `names`).
+            let decomposed = "/new/\u{1107}\u{1175}\u{11be}\u{1100}\u{1173}\u{11af}.app";
+            assert!(["/new/빛글.app", decomposed].iter().any(|n| calls[1][6].ends_with(n)), "{:?}", calls[1][6]);
         }
     }
 
