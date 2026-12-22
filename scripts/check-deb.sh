@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 사용법: scripts/check-deb.sh <deb 경로> [문서 경로]
-# .deb를 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의,
+# .deb를 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의, 허가서 알림 파일,
 # 8초 동안 살아 있는지, 앱 데이터 폴더의 표식) 지운 뒤 지워졌는지(mime 정의·아이콘 포함) 확인한다.
 # 문서 경로가 .hwpx이면 `gio`(우분투 파일 앱이 쓰는 길)가 형식을 application/hwp+zip으로 알아보는지도 본다.
 # 앱 데이터 폴더(${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor)는 지우지 않는다(이미 있으면 그대로 두고 표식이 생겼는지만 본다).
@@ -109,6 +109,17 @@ case "$DOC" in
     fi
     ;;
 esac
+
+# 3-3. 꾸러미에 든 남의 코드의 허가서 알림(설정의 "쓴 꾸러미와 허가서"가 보이는 글과 같은 파일)이 깔렸는지
+NOTICES="$(dpkg -L "$PKG" | grep -E '/THIRD-PARTY-NOTICES\.txt$' | head -1 || true)"
+if [ -n "$NOTICES" ] && [ -f "$NOTICES" ]; then
+  step "허가서 알림: $NOTICES ($(stat -c %s "$NOTICES") 바이트)"
+  if [ "$(stat -c %s "$NOTICES")" -lt 100000 ] || ! grep -q "Permission is hereby granted" "$NOTICES" || ! grep -q "whisper.cpp" "$NOTICES"; then
+    fail "허가서 알림이 비었거나 줄어 있음: $NOTICES"; exit 1
+  fi
+else
+  fail "THIRD-PARTY-NOTICES.txt가 꾸러미에 없음"; exit 1
+fi
 
 # 4. 8초 동안 살아 있는지(124로 끝나면 시간 제한에 걸릴 때까지 살아 있었다는 뜻)
 # D-Bus 세션 안에서 띄운다(실제 데스크톱과 같다). 세션 버스가 답하지 않으면 앱은 시작 단계에서 기다리기만 하는데,

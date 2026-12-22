@@ -1,0 +1,33 @@
+음성 모델(whisper large-v3-turbo, q5_0 양자화판)
+------------------------------------------------------------------------------
+빛글은 설치 파일에 음성 모델을 넣지 않습니다. 사용자가 처음 녹음할 때 시작하면 Hugging Face의 ggerganov/whisper.cpp 저장소
+(커밋 5359861c739e955e79d9a303bcbc70fb988958b1)에서 ggml-large-v3-turbo-q5_0.bin을 내려받아 이 컴퓨터에 두고 씁니다.
+
+허가: MIT. 근거 두 가지(2026-12-22에 직접 읽음).
+  1. 그 커밋의 모델 카드(README.md) 머리에 `license: mit`이 적혀 있고, Hugging Face의 모델 정보에도 license:mit 태그가 붙어 있다.
+  2. 이 모델은 OpenAI Whisper 모델을 ggml 형식으로 바꾼 것이다. OpenAI의 저장소(github.com/openai/whisper)는 "Whisper's code and
+     model weights are released under the MIT License"라고 밝힌다. 그 허가서 원문:
+
+    MIT License
+    
+    Copyright (c) 2022 OpenAI
+    
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+    
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+q5_0 양자화는 whisper.cpp가 한 변환이며 모델 카드의 허가(MIT)가 그대로 적용됩니다. 확인한 것은 위 두 글이 전부입니다.

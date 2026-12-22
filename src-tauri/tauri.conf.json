@@ -39,6 +39,9 @@
       "icons/icon.png",
       "icons/icon.icns"
     ],
+    "resources": {
+      "resources/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    },
     "category": "Productivity",
     "shortDescription": "한글 문서를 열고 고치는 워드프로세서",
     "longDescription": "빛글(가칭)은 맥과 우분투에서 쓰는 워드프로세서입니다. hwp, hwpx 문서를 열고 고쳐서 받은 서식 그대로 저장합니다.",
