@@ -2,7 +2,7 @@
 # 사용법: scripts/check-deb.sh <deb 경로> [문서 경로]
 # .deb를 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의,
 # 8초 동안 살아 있는지, 앱 데이터 폴더의 표식) 지운 뒤 지워졌는지(mime 정의·아이콘 포함) 확인한다.
-# 문서 경로가 .hwpx이면 `xdg-mime query filetype`이 application/hwp+zip을 내는지도 본다.
+# 문서 경로가 .hwpx이면 `gio`(우분투 파일 앱이 쓰는 길)가 형식을 application/hwp+zip으로 알아보는지도 본다.
 # 앱 데이터 폴더(${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor)는 지우지 않는다(이미 있으면 그대로 두고 표식이 생겼는지만 본다).
 # 문서 경로(여러 쪽짜리 문서)를 주면 설치한 앱으로 그 문서를 열어 화면을 찍고, 가운데 400x400 영역이 60% 이상 흰색인지(종이가 떴는지) 본다.
 # 찍은 그림은 CHECK_DEB_SHOT(기본 target/check-deb/app-open.png)에 남는다.
@@ -99,12 +99,13 @@ else
 fi
 case "$DOC" in
   *.hwpx)
-    if command -v xdg-mime >/dev/null 2>&1; then
-      TYPE="$(xdg-mime query filetype "$DOC" 2>/dev/null || true)"
-      step "xdg-mime query filetype: $TYPE"
+    # xdg-mime은 쓰지 않는다: 데스크톱 환경이 없는 기계(CI)에서는 설치한 정의를 보지 않고 `file`의 이름을 답한다.
+    if command -v gio >/dev/null 2>&1; then
+      TYPE="$(gio info -a standard::content-type "$DOC" 2>/dev/null | sed -n 's/^ *standard::content-type: *//p')"
+      step "gio가 알아본 형식: $TYPE"
       if [ "$TYPE" != "application/hwp+zip" ]; then fail "hwpx 문서의 형식이 application/hwp+zip이 아님($TYPE)"; exit 1; fi
     else
-      fail "xdg-mime이 없음(xdg-utils 설치 필요)"; exit 1
+      fail "gio가 없음(libglib2.0-bin 설치 필요)"; exit 1
     fi
     ;;
 esac

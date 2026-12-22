@@ -7,6 +7,8 @@
     <comment>한글 문서(hwpx)</comment>
     <comment xml:lang="en">Hancom Hangul document (HWPX)</comment>
     <sub-class-of type="application/zip"/>
+    <!-- `file` 명령(과 그것을 쓰는 프로그램)이 부르는 이름 -->
+    <alias type="application/x-hwp+zip"/>
     <!-- 첫 zip 항목이 무압축 "mimetype"이고 내용이 application/hwp+zip일 때만(ODF와 같은 방식). 그 밖의 zip은 glob으로만 알아본다. -->
     <magic priority="60">
       <match type="string" value="PK\003\004" offset="0">
