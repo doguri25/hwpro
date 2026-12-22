@@ -67,8 +67,8 @@
     <p class="line sub" data-testid="update-checked">{checkedLine(status.checkedAt)}</p>
     <div class="row">
       <span>{UPDATE_TEXT.auto}</span>
-      <button class="ghost" role="switch" aria-checked={status.auto} aria-label={UPDATE_TEXT.auto} onclick={() => void toggle()}>
-        {status.auto ? UPDATE_TEXT.on : UPDATE_TEXT.offSwitch}
+      <button class="switch" role="switch" aria-checked={status.auto} aria-label={UPDATE_TEXT.auto} onclick={() => void toggle()}>
+        {status.auto ? UPDATE_TEXT.on : UPDATE_TEXT.offSwitch}<span class="track" aria-hidden="true"><span class="knob"></span></span>
       </button>
     </div>
     <p class="line" role="status" data-testid="update-result">{result}</p>
@@ -109,6 +109,26 @@
     color: var(--accent);
     cursor: pointer;
   }
+  .switch {
+    all: unset;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--sub);
+    cursor: pointer;
+  }
+  .switch[aria-checked='true'] { color: var(--text); }
+  .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .track { box-sizing: border-box; width: 34px; height: 20px; padding: 2px; border: 1px solid var(--sub); border-radius: 10px; }
+  .knob { display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--sub); }
+  .switch[aria-checked='true'] .track { border-color: transparent; background: var(--grad-diag); }
+  .switch[aria-checked='true'] .knob { margin-left: auto; background: #fff; box-shadow: 0 0 2px #0008; }
   .ghost:hover:not(:disabled) { background: var(--keycap); }
   .ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ghost:disabled { opacity: 0.5; cursor: not-allowed; }

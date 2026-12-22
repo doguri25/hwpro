@@ -1243,7 +1243,10 @@
 
 <style>
   .screen { position: fixed; inset: 0; z-index: 1; }
-  .top { position: absolute; left: 29px; right: 29px; top: 29px; display: flex; justify-content: space-between; align-items: flex-start; z-index: 6; }
+  /* 탭이 많아 한 줄에 다 들어가지 않으면 새 버전 알약이 아랫줄 오른쪽으로 내려간다(화면 밖으로 밀리지 않게).
+     그때 늘어난 빈 곳은 종이를 누르는 데 걸리지 않는다. */
+  .top { position: absolute; left: 29px; right: 29px; top: 29px; display: flex; flex-wrap: wrap; row-gap: 9px; justify-content: space-between; align-items: flex-start; z-index: 6; pointer-events: none; }
+  .top > :global(*) { pointer-events: auto; }
   .pill { height: 34px; padding: 0 17px 0 15px; border-radius: 17px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
   .pill b { color: var(--text); font-size: 14px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--grad-diag); margin-right: 2px; }
