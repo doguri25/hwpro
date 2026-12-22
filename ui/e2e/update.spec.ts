@@ -3,8 +3,7 @@
 import { expect, openForEdit, test, workCopy } from './fixtures';
 
 test('update_pill_after_manual_check', async ({ page, request, theme }) => {
-  const doc = await workCopy(request, `update-${theme}.hwpx`);
-  await openForEdit(page, doc, theme);
+  await openForEdit(page, theme, await workCopy(request, 'edit-table.hwpx', `update-${theme}`));
   await page.getByLabel('입력 막대').fill('/업데이트');
   await page.keyboard.press('Enter');
   const section = page.getByTestId('update-section');
