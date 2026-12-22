@@ -4,6 +4,9 @@ name: 묶음 만들기(서명)
 # - 맥: 저장소 Secrets에 인증서가 있으면 Developer ID로 서명하고(공증 값까지 있으면 공증도), 없으면 임시 서명(ad-hoc)으로 끝까지 통과한다.
 # - 우분투: deb에 SHA256SUMS를 붙이고, GPG 비밀 키가 있으면 SHA256SUMS.asc(분리 서명)도 붙인다.
 # - 돌릴 때 "데모 이름표"를 적으면, 만든 파일을 그 이름표의 사전 공개(pre-release)로 게시한다. 비워 두면 게시하지 않는다.
+# - 자동 업데이트(docs/release/업데이트-열쇠.md): 게시하는 묶음에만 갈래 이름(BITGEUL_UPDATE_TARGET)을 넣는다.
+#   Secrets의 UPDATE_SIGNING_KEY와 저장소의 keys.txt가 모두 있으면, 목록에 서명하고 확인한 뒤 게시하고,
+#   올라간 파일까지 확인한 다음에 updates 가지의 latest.json을 바꾼다. 둘 중 하나가 없으면 목록 없이 게시한다.
 # - 데모 이름표는 앱 안에 보이는 버전(BITGEUL_VERSION)과 deb 버전에도 들어간다. deb에서는 0.1.0-demo.3이 0.1.0보다 높게 치므로
 #   정식판 번호는 0.1.1부터 매긴다. 맥의 Info.plist 버전은 숫자와 점만 쓸 수 있어 이름표를 넣지 않는다(0.1.0 그대로).
 on:
@@ -91,10 +94,13 @@ jobs:
       - name: 앱 묶음 만들기(deb)
         env:
           DEMO_VERSION: ${{ needs.tag.outputs.version }}
+          UBUNTU: ${{ matrix.ubuntu }}
         run: |
           args=()
           if [ -n "$DEMO_VERSION" ]; then
             export BITGEUL_VERSION="$DEMO_VERSION"
+            # 설치된 판과 같은 갈래의 업데이트만 받는다. 게시하지 않는 묶음에는 넣지 않는다(업데이트 꺼짐).
+            export BITGEUL_UPDATE_TARGET="ubuntu${UBUNTU}-amd64"
             args=(--config "{\"version\":\"$DEMO_VERSION\"}")
           fi
           pnpm tauri build --bundles deb ${args[@]+"${args[@]}"}
@@ -227,6 +233,8 @@ jobs:
               exit 1
               ;;
           esac
+          # 게시하는 묶음에만 업데이트 갈래를 넣는다.
+          if [ -n "$BITGEUL_VERSION" ]; then export BITGEUL_UPDATE_TARGET=macos-arm64; fi
           # app도 같이 고른다: dmg만 고르면 Tauri가 dmg를 만든 뒤 .app을 지워서 아래 서명 확인이 볼 것이 없다.
           pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
 
@@ -276,10 +284,26 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # 자동 업데이트가 받는 파일. 위에서 확인한 .app을 그대로 묶고, 풀어서도 서명이 맞는지 본다.
+      # 올리는 파일은 dmg 옆에 둔다(폴더가 갈리면 artifact 안에도 폴더가 생겨 publish 작업이 못 찾는다).
+      - name: 업데이트용 앱 묶음(.app.tar.gz)
+        run: |
+          set -euo pipefail
+          base=target/aarch64-apple-darwin/release/bundle
+          app=$(ls -d "$base"/macos/*.app | head -n 1)
+          archive="$base/dmg/bitgeul.app.tar.gz"
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$archive" -C "$(dirname "$app")" "$(basename "$app")"
+          unpacked="$(mktemp -d "$RUNNER_TEMP/unpacked.XXXXXX")"
+          tar -xzf "$archive" -C "$unpacked"
+          codesign --verify --deep --strict --verbose=2 "$unpacked/$(basename "$app")"
+          echo "- .app.tar.gz를 풀어 codesign --verify --deep --strict: 통과" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: bitgeul-release-macos
-          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          path: |
+            target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            target/aarch64-apple-darwin/release/bundle/dmg/*.app.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -299,6 +323,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - uses: actions/download-artifact@v4
         with:
@@ -323,7 +351,71 @@ jobs:
           done
           dmg="$(ls dist/bitgeul-release-macos/*.dmg | head -n 1)"
           cp -- "$dmg" "out/bitgeul_${ver}_macos_arm64.dmg"
-          (cd out && sha256sum -- *.deb *.dmg > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          archive="$(ls dist/bitgeul-release-macos/*.app.tar.gz | head -n 1)"
+          cp -- "$archive" "out/bitgeul_${ver}_macos_arm64.app.tar.gz"
+          (cd out && sha256sum -- *.deb *.dmg *.app.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      # 게시 앞에 목록을 만들고 서명한 뒤, 앱에 실린 공개 열쇠로 확인한다. 하나라도 틀리면 게시하지 않는다.
+      # 비밀 값은 RUNNER_TEMP의 파일로만 다루고 찍지 않는다(set -x 금지). 끝 줄 바꿈이 빠졌거나 CR이 섞여도 되게 쓴다.
+      - name: 업데이트 목록 만들기와 서명
+        id: update
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAG: ${{ inputs.demo_tag }}
+        run: |
+          set -euo pipefail
+          keys=crates/bitgeul-core/src/update/keys.txt
+          skip() {
+            echo "**업데이트 목록 없이 게시합니다** — $1 (docs/release/업데이트-열쇠.md)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then skip "Secrets에 UPDATE_SIGNING_KEY가 없습니다."; fi
+          work="$RUNNER_TEMP/update"
+          mkdir -p "$work"
+          # keys.txt의 열쇠 줄(빈 줄·# 주석 제외)마다 서명 확인용 이름을 앞에 붙인다.
+          lines="$(tr -d '\r' < "$keys" | { grep -Ev '^[[:space:]]*(#|$)' || true; })"
+          if [ -z "$lines" ]; then skip "keys.txt에 공개 열쇠가 없습니다."; fi
+          if printf '%s\n' "$lines" | grep -qv '^ssh-ed25519 ' || [ "$(printf '%s\n' "$lines" | wc -l)" -gt 2 ]; then
+            echo "::error::keys.txt는 ssh-ed25519 열쇠를 둘까지만 담습니다."
+            exit 1
+          fi
+          printf '%s\n' "$lines" | sed 's/^/bitgeul /' > "$work/allowed_signers"
+
+          ver="${TAG#v}"
+          # 지금 updates 가지의 목록보다 높은 버전이어야 한다. 가지가 없으면(종료 코드 2) 첫 게시다.
+          current=()
+          rc=0
+          git ls-remote --exit-code origin refs/heads/updates > /dev/null || rc=$?
+          case "$rc" in
+            0)
+              git fetch --no-tags --depth=1 origin refs/heads/updates
+              git show FETCH_HEAD:latest.json > "$work/current.json"
+              current=(--current "$work/current.json")
+              ;;
+            2) ;;
+            *) echo "::error::updates 가지를 확인하지 못했습니다."; exit 1 ;;
+          esac
+          node scripts/update-manifest.mjs check --version "$ver" ${current[@]+"${current[@]}"}
+          node scripts/update-manifest.mjs make --dir out --version "$ver" \
+            --notes docs/release/demo-notes.md > "$work/manifest.json"
+
+          key="$RUNNER_TEMP/bitgeul-update-key"
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" | tr -d '\r' > "$key")
+          # 암호가 걸린 열쇠는 물을 곳이 없어 여기서 실패한다.
+          ssh-keygen -Y sign -n bitgeul-update -f "$key" "$work/manifest.json" < /dev/null
+          rm -f -- "$key"
+          if ! ssh-keygen -Y verify -f "$work/allowed_signers" -I bitgeul -n bitgeul-update \
+              -s "$work/manifest.json.sig" < "$work/manifest.json"; then
+            echo "::error::서명이 keys.txt의 공개 열쇠와 맞지 않아 게시하지 않습니다."
+            exit 1
+          fi
+          node scripts/update-manifest.mjs wrap --manifest "$work/manifest.json" \
+            --signature "$work/manifest.json.sig" > "$work/latest.json"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+
+      - name: 업데이트 비밀 열쇠 파일 지우기
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/bitgeul-update-key"
 
       - name: 사전 공개(pre-release)로 게시
         env:
@@ -342,5 +434,54 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "빛글(가칭) 데모 ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" \
-            out/*.deb out/*.dmg out/SHA256SUMS.txt
+            out/*.deb out/*.dmg out/*.app.tar.gz out/SHA256SUMS.txt
           echo "게시함: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 올라간 파일을 내려받아 확인
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.demo_tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/downloaded"
+          cmp -- out/SHA256SUMS.txt "$RUNNER_TEMP/downloaded/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP/downloaded" && sha256sum --strict -c SHA256SUMS.txt)
+
+      # 여기까지 온 뒤에만 앱이 읽는 목록을 바꾼다. updates 가지는 부모 없이 시작해 파일 둘만 담고, 강제로 밀지 않는다.
+      - name: updates 가지에 latest.json 올리기
+        if: steps.update.outputs.signed == 'yes'
+        env:
+          TAG: ${{ inputs.demo_tag }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/update"
+          ver="${TAG#v}"
+          parent=()
+          rc=0
+          git ls-remote --exit-code origin refs/heads/updates > /dev/null || rc=$?
+          case "$rc" in
+            0)
+              git fetch --no-tags --depth=1 origin refs/heads/updates
+              # 그사이 다른 실행이 더 높은 버전을 올렸으면 낮추지 않는다.
+              git show FETCH_HEAD:latest.json > "$work/current.json"
+              node scripts/update-manifest.mjs check --version "$ver" --current "$work/current.json"
+              parent=(-p "$(git rev-parse FETCH_HEAD)")
+              ;;
+            2) ;;
+            *) echo "::error::updates 가지를 확인하지 못했습니다."; exit 1 ;;
+          esac
+          printf '%s\n' \
+            '# 빛글 업데이트 목록' \
+            '' \
+            '설치된 앱이 `latest.json`을 읽습니다. 게시 작업(release.yml)이 만들고 서명합니다. 손으로 고치지 마세요(고치면 앱이 거절합니다).' \
+            > "$work/README.md"
+          readme="$(git hash-object -w "$work/README.md")"
+          latest="$(git hash-object -w "$work/latest.json")"
+          tree="$(printf '100644 blob %s\tREADME.md\n100644 blob %s\tlatest.json\n' "$readme" "$latest" | git mktree)"
+          commit="$(git commit-tree "$tree" ${parent[@]+"${parent[@]}"} -m "업데이트 목록: $ver")"
+          git push origin "$commit:refs/heads/updates"
+          echo "업데이트 목록을 올렸습니다: $ver" >> "$GITHUB_STEP_SUMMARY"
