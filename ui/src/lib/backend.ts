@@ -171,6 +171,8 @@ export interface RecStatus {
   recording: boolean;
   recId?: string | null;
   ms: number;
+  /** 그 녹음의 전사가 아직 도는가. 멈춘 뒤에도 참이면 줄이 더 온다. 거짓이면 이 답의 `lines`가 마지막이다. */
+  transcribing?: boolean;
   lines?: RecLine[];
 }
 

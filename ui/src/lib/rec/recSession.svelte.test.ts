@@ -26,7 +26,7 @@ function memoryConsent(): ConsentStore & { marks: number } {
   return c;
 }
 
-function setup() {
+function setup(pollMs = 1_000_000) {
   const backend = new FakeBackend();
   const doc = backend.addEditable('회의.hwp', ['가나다']);
   let now = 1_000;
@@ -34,7 +34,7 @@ function setup() {
   const said: string[] = [];
   const consent = memoryConsent();
   const copied: string[] = [];
-  const session = new RecSession(backend, (m) => void said.push(m), { pollMs: 1_000_000, consent, writeClipboard: async (t) => void copied.push(t) });
+  const session = new RecSession(backend, (m) => void said.push(m), { pollMs, consent, writeClipboard: async (t) => void copied.push(t) });
   cleanup.push(() => session.dispose());
   return { backend, doc, said, consent, copied, session, tickMs: (n: number) => (now += n) };
 }
@@ -89,6 +89,71 @@ describe('recSession', () => {
     expect(s.session.clock).toBe('01:05');
     expect(s.session.lines.map((l) => l.text)).toEqual(['끝말']);
     expect(await s.backend.recList(s.doc.docId)).toHaveLength(1);
+  });
+
+  test('멈춘 뒤에도 전사가 끝날 때까지 이어 묻고, 끝나면 그친다', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = setup(1000);
+      const asked = () => s.backend.calls.filter((c) => c.name === 'rec_status').length;
+      await s.session.start(s.doc.docId);
+      s.backend.recLate = true;
+      s.tickMs(65_000);
+      expect(await s.session.stop()).toBe(true);
+      expect(s.session.state).toBe('done');
+      expect(s.session.finishing).toBe(true);
+      expect(s.session.info?.hasTranscript).toBe(false);
+      s.backend.pushRecLine({ startMs: 0, endMs: 5000, text: '늦은 줄' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.session.lines.map((l) => l.text)).toEqual(['늦은 줄']);
+      expect(s.session.finishing).toBe(true);
+      s.backend.pushRecLine({ startMs: 5000, endMs: 9000, text: '마지막 줄' });
+      s.backend.finishRecTranscript();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.session.lines.map((l) => l.text)).toEqual(['늦은 줄', '마지막 줄']);
+      expect(s.session.finishing).toBe(false);
+      // 멈춘 순간에는 거짓이었어도 글이 왔으니 요약할 수 있다. 길이는 멈춘 때의 것이다.
+      expect(s.session.info?.hasTranscript).toBe(true);
+      expect(s.session.ms).toBe(65_000);
+      const n = asked();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(asked(), '끝나면 더 묻지 않는다').toBe(n);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('마무리 중에 닫거나 새로 녹음하면 이어 묻기를 그치고, 늦게 온 답은 버린다', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const how of ['닫기', '새 녹음', '내리기'] as const) {
+        const s = setup(1000);
+        await s.session.start(s.doc.docId);
+        s.backend.recLate = true;
+        await s.session.stop();
+        expect(s.session.finishing).toBe(true);
+        // 물음 하나가 날고 있는 때.
+        let answer: () => void = () => {};
+        const spy = vi.spyOn(s.backend, 'recStatus').mockImplementationOnce(
+          () => new Promise((r) => (answer = () => r({ recording: false, recId: 'rec-1', ms: 9, transcribing: true, lines: [{ startMs: 0, endMs: 1, text: '옛 줄' }] }))),
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(spy).toHaveBeenCalledTimes(1);
+        if (how === '닫기') expect(s.session.close()).toBe(true);
+        else if (how === '새 녹음') expect(await s.session.start(s.doc.docId)).toBe(true);
+        else s.session.dispose();
+        expect(s.session.finishing, how).toBe(false);
+        answer();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(s.session.lines, how).toEqual([]);
+        expect(s.session.ms, how).toBe(0);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(spy, how).toHaveBeenCalledTimes(how === '새 녹음' ? 4 : 1);
+        s.session.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('오류는 사용자 말 한 줄로', async () => {

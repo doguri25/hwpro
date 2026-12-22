@@ -19,6 +19,8 @@ export interface RecControl {
   readonly state: 'idle' | 'starting' | 'recording' | 'stopping' | 'done';
   /** 멈춘 녹음(패널에 떠 있는 것). */
   readonly info?: RecInfo | null;
+  /** 멈췄지만 받아 적기가 아직 끝나지 않았다. */
+  readonly finishing?: boolean;
   start(docId: DocId): Promise<boolean>;
   stop(): Promise<boolean>;
 }
@@ -154,6 +156,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(SUMMARY_TEXT.stopFirst, 5000);
         return false;
       }
+      if (rec?.state === 'done' && rec.finishing) {
+        ctx.say(SUMMARY_TEXT.finishing, 5000);
+        return false;
+      }
       let target = rec?.state === 'done' ? (rec.info ?? null) : null;
       if (!target) {
         if (!ctx.tab || ctx.tab.status.state !== 'ready') {
@@ -165,6 +171,15 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         if (list.length === 0) {
           ctx.say(SUMMARY_TEXT.noRecording, 5000);
           return false;
+        }
+        // 방금 녹음을 아직 받아 적고 있으면(마무리 중에 패널을 닫았다) 앞 녹음을 대신 요약하지 않는다.
+        const last = list[list.length - 1];
+        if (!last.hasTranscript) {
+          const st = await ctx.backend.recStatus();
+          if (st.transcribing && st.recId === last.recId) {
+            ctx.say(SUMMARY_TEXT.finishing, 5000);
+            return false;
+          }
         }
         target = list.filter((r) => r.hasTranscript).at(-1) ?? null;
       }

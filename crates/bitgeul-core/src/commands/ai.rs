@@ -25,8 +25,9 @@
 //! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
 //!   todos: [{ text, owner?, due?, sources, grounded }] }`. 받아 적은 글만 가려서 보낸다(소리는 보내지 않는다).
 //!   같은 전사로 만들어 둔 `summary.json`이 있고 `again`이 아니면 보내지 않고 그것을 준다(키가 없어도 된다).
-//! - 거절: 번호 꼴이 틀리면 `BAD_ARGS`(경로를 짜기 전), 지금 녹음 중인 것이면 `REC_BUSY`, 받아 적은 글이 없으면 `NO_TRANSCRIPT`,
-//!   20만 자를 넘으면 `BAD_ARGS`, 앞 요약이 아직 돌고 있으면 `AI_BUSY`, 그만뒀으면 `AI_CANCELLED`, 나머지는 고치기와 같다.
+//! - 거절: 번호 꼴이 틀리면 `BAD_ARGS`(경로를 짜기 전), 그 녹음 폴더에 아직 쓰고 있으면(녹음 중·멈추는 중·멈춘 뒤 받아 적기
+//!   마무리 중) `REC_BUSY`, 받아 적은 글이 없으면 `NO_TRANSCRIPT`, 20만 자를 넘으면 `BAD_ARGS`, 앞 요약이 아직 돌고 있으면
+//!   `AI_BUSY`, 그만뒀으면 `AI_CANCELLED`, 나머지는 고치기와 같다.
 //! - 저장이 안 돼도(그사이 폴더가 지워짐 등) 답은 준다. 지워진 폴더를 다시 만들지 않는다.
 
 use std::sync::Arc;
@@ -212,7 +213,8 @@ fn summarize(core: &Core, a: SummarizeArgs) -> Result<summary::SummaryResp, Erro
     let dir = store::rec_dir(&cfg.data_dir, &a.rec_id).ok_or(ErrorCode::BadArgs)?;
     let lane = &core.docs.summary;
     let ticket = lane.ticket();
-    if cfg.recorder.status(usize::MAX).rec_id.as_deref() == Some(a.rec_id.as_str()) {
+    // 아직 쓰고 있는 녹음은 전사가 다 오지 않았다. 방금 멈춘 번호라는 것만으로는 막지 않는다.
+    if cfg.recorder.is_writing(&a.rec_id) {
         return Err(ErrorCode::RecBusy);
     }
     let lines = read_transcript(&cfg.data_dir, &a.rec_id).ok_or(ErrorCode::NoTranscript)?.lines;

@@ -17,7 +17,9 @@ use bitgeul_core::preserve::records::{compressed, cfb_streams, plain, unit_hash,
 use bitgeul_core::preserve::{text_walk, CaptureOptions, PreserveBase, UnitLock, VERIFY_SLOT};
 use bitgeul_core::protocol::{DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{all_locked_hwpx_fixture, hwp_fixture, inner_hwp_fixture, locked_hwpx_fixture};
+use bitgeul_core::testkit::{
+    all_locked_hwpx_fixture, hwp_fixture, hwpx_fixture, inner_hwp_fixture, locked_hwpx_fixture, md_sample, odt_sample,
+};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -377,6 +379,50 @@ fn save_as_moves_location() {
     let s = t.m.save_as(&id, &keep.path().join("이름만")).unwrap();
     assert_eq!(s.name, "이름만.hwp");
     assert!(keep.path().join("이름만.hwp").is_file());
+}
+
+/// 확장자를 붙여 만든 이름은 저장 대화 상자가 덮어쓸지 물은 이름이 아니다: 이미 있으면 아무것도 쓰지 않는다.
+#[test]
+fn save_as_refuses_when_added_extension_hits_existing_file() {
+    for (ext, bytes) in [
+        ("hwp", original().to_vec()),
+        ("hwpx", hwpx_fixture(1)),
+        ("md", md_sample()),
+        ("odt", odt_sample()),
+    ] {
+        let t = env();
+        let path = t.dir.path().join(format!("문서.{ext}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let id = t.open(&path);
+        let there = t.dir.path().join(format!("보고서.{ext}"));
+        std::fs::write(&there, "남의 파일").unwrap();
+        let refused = |name: &str, why: &str| {
+            assert_eq!(t.m.save_as(&id, &t.dir.path().join(name)).map(|_| ()), Err(ErrorCode::NameTaken), "{ext}: {why}");
+            assert_eq!(std::fs::read(&there).unwrap(), "남의 파일".as_bytes(), "{ext}: {why}: 있던 파일은 그대로");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{ext}: {why}: 내 문서도 그대로");
+            assert!(tmp_files(t.dir.path()).is_empty(), "{ext}: {why}: 쓰다 만 파일이 없다");
+            let s = t.m.status(&id).unwrap();
+            assert_eq!(s.name, format!("문서.{ext}"), "{ext}: {why}: 자리도 그대로");
+            assert!(matches!(s.status, DocStatus::Ready { save: SaveState::Saved, .. }), "{ext}: {why}: {s:?}");
+        };
+        refused("보고서", "확장자 없이 적음");
+        // 자기 자리로 풀리는 이름도 묻지 않은 이름이다.
+        refused("문서", "자기 자신의 자리");
+        // 파일이 아니어도(폴더) 이미 있는 것이다.
+        std::fs::create_dir(t.dir.path().join(format!("폴더.{ext}"))).unwrap();
+        refused("폴더", "폴더");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(t.dir.path().join("없음"), t.dir.path().join(format!("끊긴.{ext}"))).unwrap();
+            refused("끊긴", "끊어진 링크");
+            std::os::unix::fs::symlink(&there, t.dir.path().join(format!("이은.{ext}"))).unwrap();
+            refused("이은", "다른 파일을 가리키는 링크");
+        }
+        // 비어 있으면 붙여서 저장한다. 확장자까지 적은 이름은 대화 상자가 물었으니 덮는다.
+        assert_eq!(t.m.save_as(&id, &t.dir.path().join("새 이름")).unwrap().name, format!("새 이름.{ext}"));
+        assert_eq!(t.m.save_as(&id, &there).unwrap().name, format!("보고서.{ext}"));
+        assert_ne!(std::fs::read(&there).unwrap(), "남의 파일".as_bytes(), "{ext}");
+    }
 }
 
 #[test]

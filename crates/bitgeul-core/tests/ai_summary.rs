@@ -4,8 +4,8 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +17,8 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{ErrorCode, TextPos};
 use bitgeul_core::rec::{store, RecLine, Recorder, SineSource, Transcript};
 use bitgeul_core::secret::{MemoryStore, SecretKey, SecretStore};
+use bitgeul_core::stt::fake::FakeTranscriber;
+use bitgeul_core::stt::{Seg, Stt, Transcriber, TranscriberFactory};
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
 use serde_json::{json, Value};
 
@@ -37,6 +39,31 @@ fn env(ai: Option<Arc<dyn AiProvider>>) -> Env {
     cfg.ai = ai;
     cfg.recorder = Arc::new(Recorder::new(SineSource::opener(16_000, 1)));
     Env { _tmp: tmp, data, core: Arc::new(Core::with_config(cfg)) }
+}
+
+/// 전사기까지 있는 핵심부. `stop`은 남은 전사를 `wait`까지만 기다린다.
+fn env_stt(ai: Arc<dyn AiProvider>, stt: Arc<dyn TranscriberFactory>, wait: Duration) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let mut cfg = CoreConfig::new(data.clone());
+    cfg.secret = Arc::new(MemoryStore::new());
+    cfg.ai = Some(ai);
+    cfg.recorder = Arc::new(Recorder::new(SineSource::opener(16_000, 1)).with_stop_wait(wait));
+    cfg.stt = Arc::new(Stt::new().with_factory(stt));
+    Env { _tmp: tmp, data, core: Arc::new(Core::with_config(cfg)) }
+}
+
+/// 문서를 하나 열고 잠깐 녹음한 뒤 멈춘다. `rec_stop`의 답.
+fn record(t: &Env) -> Value {
+    let s = t.core.docs.open_bytes("rec.hwp", edit_fixture(EditFixture::Table));
+    t.core.docs.wait_settled(&s.doc_id, SETTLE).unwrap();
+    dispatch(&t.core, "rec_start", json!({ "docId": s.doc_id })).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    dispatch(&t.core, "rec_stop", json!({})).unwrap()
+}
+
+fn rec_status(t: &Env) -> Value {
+    dispatch(&t.core, "rec_status", json!({})).unwrap()
 }
 
 fn lines(texts: &[&str]) -> Vec<RecLine> {
@@ -186,6 +213,28 @@ fn summary_masks_before_send() {
     assert!(dir.join("summary.json").is_file());
 }
 
+/// 말로 읽은 번호와 붙임표 없이 받아 적힌 번호도 가려서 보내고, 답에서는 원래 글로 돌아온다.
+#[test]
+fn summary_masks_numbers_read_aloud() {
+    let ai = fake();
+    ai.set_summary(answer(json!({
+        "summary": "〔전화1〕 또는 〔전화2〕로 연락한다.",
+        "decisions": [{ "text": "〔주민1〕 확인", "sources": ["s2"] }],
+        "todos": []
+    })));
+    let t = env(Some(ai.clone()));
+    let (id, _) = recording(
+        &t,
+        &["제 번호는 공일공 일이삼사 오육칠팔이고 회사는 02 123 4567입니다.", "주민번호는 구공공일공일 일이삼사오육팔이에요. 이사는 오일 뒤 일이 끝나면 합니다."],
+    );
+    let v = summarize(&t.core, &id).unwrap();
+    let sent = ai.last_user().unwrap();
+    assert!(sent.contains("제 번호는 〔전화1〕이고 회사는 〔전화2〕입니다."), "{sent}");
+    assert!(sent.contains("주민번호는 〔주민1〕이에요. 이사는 오일 뒤 일이 끝나면 합니다."), "{sent}");
+    assert_eq!(v["summary"], "공일공 일이삼사 오육칠팔 또는 02 123 4567로 연락한다.");
+    assert_eq!(v["decisions"][0]["text"], "구공공일공일 일이삼사오육팔 확인");
+}
+
 #[test]
 fn summary_saved_to_rec_folder() {
     let ai = fake();
@@ -284,6 +333,105 @@ fn summary_refused_while_that_recording_runs() {
     assert_eq!(ai.summary_calls(), 1);
     dispatch(&t.core, "rec_stop", json!({})).unwrap();
     summarize(&t.core, &live).unwrap();
+}
+
+#[test]
+fn summary_of_just_stopped_recording_works() {
+    let ai = fake();
+    let t = env_stt(ai.clone(), FakeTranscriber::factory(TALK), SETTLE);
+    let info = record(&t);
+    let id = info["recId"].as_str().unwrap();
+    assert_eq!(info["hasTranscript"], true);
+    // 상태는 멈춘 뒤에도 방금 번호를 준다. 그래도 더 쓰지 않으니 요약한다.
+    let st = rec_status(&t);
+    assert_eq!((&st["recId"], &st["recording"], &st["transcribing"]), (&json!(id), &json!(false), &json!(false)));
+    let v = summarize(&t.core, id).unwrap();
+    assert_eq!(v["recId"], id);
+    assert!(ai.last_user().unwrap().contains(TALK[0]));
+    assert_eq!(ai.summary_calls(), 1);
+}
+
+/// 열어 줄 때까지 전사를 마치지 못하는 전사기.
+struct SlowStt(Arc<AtomicBool>);
+
+impl Transcriber for SlowStt {
+    fn transcribe(&mut self, _: &[f32]) -> Result<Vec<Seg>, ErrorCode> {
+        let end = std::time::Instant::now() + SETTLE;
+        while !self.0.load(Ordering::SeqCst) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(vec![Seg { start_ms: 0, end_ms: 10, text: "늦게 나온 줄".into() }])
+    }
+}
+
+impl TranscriberFactory for SlowStt {
+    fn ready(&self, _: &Path) -> bool {
+        true
+    }
+    fn open(&self, _: &Path) -> Result<Box<dyn Transcriber>, ErrorCode> {
+        Ok(Box::new(SlowStt(self.0.clone())))
+    }
+}
+
+#[test]
+fn summary_refused_while_transcript_is_finishing() {
+    let ai = fake();
+    let open = Arc::new(AtomicBool::new(false));
+    let t = env_stt(ai.clone(), Arc::new(SlowStt(open.clone())), Duration::from_millis(30));
+    let info = record(&t);
+    let id = info["recId"].as_str().unwrap();
+    // 멈춤은 돌아왔지만 전사 스레드가 아직 이 폴더에 쓴다.
+    assert_eq!(info["hasTranscript"], false);
+    let st = rec_status(&t);
+    assert_eq!((&st["recId"], &st["recording"], &st["transcribing"]), (&json!(id), &json!(false), &json!(true)));
+    assert_eq!(summarize(&t.core, id).unwrap_err(), ErrorCode::RecBusy);
+    // 다른 녹음의 요약은 막지 않는다.
+    let (old, _) = recording(&t, &TALK);
+    summarize(&t.core, &old).unwrap();
+    // 새 녹음을 시작해도 앞 녹음은 아직 마무리 중이다.
+    let doc = info["docId"].clone();
+    dispatch(&t.core, "rec_start", json!({ "docId": doc })).unwrap();
+    assert_eq!(summarize(&t.core, id).unwrap_err(), ErrorCode::RecBusy);
+    open.store(true, Ordering::SeqCst);
+    dispatch(&t.core, "rec_stop", json!({})).unwrap();
+    // 마무리가 끝나면 늦게 나온 줄까지 요약한다.
+    let end = std::time::Instant::now() + SETTLE;
+    let v = loop {
+        match summarize(&t.core, id) {
+            Err(ErrorCode::RecBusy) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
+            r => break r.unwrap(),
+        }
+    };
+    assert_eq!(v["recId"], id);
+    assert!(ai.last_user().unwrap().contains("늦게 나온 줄"));
+}
+
+/// 화면의 "문서에 넣기"(`ui/src/lib/rec/insertLines.ts`)가 마지막 문단의 끝을 구하는 길: `to`로 다음 구역의 자리를 주면
+/// (그런 구역이 없어도) `from`이 든 구역·칸의 끝까지의 글을 준다. 문서 끝 자리는 마지막 문단에 든 칸보다 앞이라 쓰지 못한다.
+#[test]
+fn text_up_to_next_section_ends_at_container_end() {
+    let cell = |steps: &[(u32, u32, u32)]| -> Value {
+        steps.iter().map(|&(control, cell, para)| json!({ "control": control, "cell": cell, "para": para })).collect()
+    };
+    let t = env(None);
+    let table = t.core.docs.open_bytes("표.hwp", edit_fixture(EditFixture::Table)).doc_id;
+    let two = t.core.docs.open_bytes("구역.hwp", edit_fixture(EditFixture::TwoSections)).doc_id;
+    for (doc, section, para, steps, offset, want) in [
+        (&table, 0, 2, cell(&[]), 2, "뒤 문단"),
+        (&table, 0, 1, cell(&[(0, 1, 0)]), 1, "2"),
+        (&table, 0, 1, cell(&[(0, 1, 0)]), 2, ""),
+        (&table, 0, 1, cell(&[(0, 0, 1), (0, 0, 0)]), 1, "칸"),
+        (&two, 0, 1, cell(&[]), 5, "끝 문단"),
+        (&two, 1, 1, cell(&[]), 5, " 끝 문단"),
+    ] {
+        t.core.docs.wait_settled(doc, SETTLE).unwrap();
+        let args = json!({
+            "docId": doc,
+            "from": { "section": section, "para": para, "offset": offset, "cell": steps },
+            "to": { "section": section + 1, "para": 0, "offset": 0, "cell": [] }
+        });
+        assert_eq!(dispatch(&t.core, "doc_text", args.clone()).unwrap(), want, "{args}");
+    }
 }
 
 /// 고치기와 요약을 저마다 붙잡아 두는 제공자.

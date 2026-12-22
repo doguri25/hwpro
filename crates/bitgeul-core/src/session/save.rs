@@ -1054,14 +1054,16 @@ fn keep_unguarded(
     HistoryKept { appended, count }
 }
 
+/// 고른 이름에 형식의 확장자가 이미 있는가. 없으면 [`save_as_target`]이 붙인다.
+pub(crate) fn has_ext(path: &Path, ext: &str) -> bool {
+    path.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+}
+
 /// 다른 곳에 저장할 대상 경로: 형식의 확장자를 붙이고, 있는 파일이면 링크를 따라간 실제 경로,
 /// 없으면 정규화한 폴더 + 이름. 폴더가 없으면 `None`.
 pub(crate) fn save_as_target(path: &Path, ext: &str) -> Option<PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let has_ext = Path::new(&name)
-        .extension()
-        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext));
-    let name = if has_ext { name } else { format!("{name}.{ext}") };
+    let name = if has_ext(path, ext) { name } else { format!("{name}.{ext}") };
     let path = path.with_file_name(name);
     if let Ok(real) = std::fs::canonicalize(&path) {
         return Some(real);

@@ -30,6 +30,8 @@ export const ERROR_CODES = [
   'MODEL_UNAVAILABLE',
   // 첫 바퀴 E3: 요약할 받아 적은 글이 없음, 앞서 보낸 요약이 아직 돌고 있음.
   'NO_TRANSCRIPT', 'AI_BUSY',
+  // 첫 바퀴 S2: 확장자를 붙인 이름이 이미 있어 쓰지 않음.
+  'NAME_TAKEN',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

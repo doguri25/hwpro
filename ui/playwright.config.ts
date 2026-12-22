@@ -58,7 +58,8 @@ export default defineConfig<{ theme: Theme }>({
       stderr: 'pipe',
     },
     {
-      command: 'pnpm dev',
+      // 같은 폴더에서 두 묶음을 나란히 돌릴 때만(포트·문서 폴더를 따로 준다): vite가 한 폴더에 하나만 뜨게 막는 잠금을 푼다.
+      command: process.env.BITGEUL_VITE_SHARED === '1' ? 'pnpm dev --bypass-lock' : 'pnpm dev',
       cwd: UI_ROOT,
       env: { BITGEUL_WEB_PORT: String(WEB_PORT), VITE_BITGEUL_DEV_URL: DEV_URL },
       port: WEB_PORT,

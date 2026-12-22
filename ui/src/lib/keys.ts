@@ -28,6 +28,11 @@ export function shortcutLetter(e: { key: string; code?: string }): string | null
   return (m[1] ?? m[2]).toLowerCase();
 }
 
+/** 알림 글 속 글쇠 이름을 이 컴퓨터에 맞춘다: 맥이면 `Ctrl+`를 `Cmd+`로(탭 옮기기 `Ctrl+Tab`은 맥도 Ctrl이다). */
+export function keysFor(text: string, isMac: boolean): string {
+  return isMac ? text.replace(/Ctrl\+(?!(?:Shift\+)?Tab)/g, 'Cmd+') : text;
+}
+
 /**
  * Ctrl+Tab 다음, Ctrl+Shift+Tab 앞(맥도 Ctrl: Cmd+Tab은 운영체제 몫),
  * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, N 새 문서(Shift 없이; Alt+N도 새 문서), S 지금 저장, F 찾기(Shift 없이), = + - _ 0 확대·축소·기본.

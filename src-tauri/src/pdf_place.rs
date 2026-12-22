@@ -1,7 +1,7 @@
 //! PDF "다른 곳에…" 저장 대화 상자(첫 바퀴 B4). 화면은 경로를 다루지 않는다: 대화 상자도 고른 경로도 Rust 안에서만 쓰고,
 //! 화면에는 `pdf_export`와 같은 모양의 결과(이름·쪽 수·그림으로 들어간 쪽)만 간다.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bitgeul_core::commands::{Core, PdfExported};
@@ -18,13 +18,27 @@ pub fn pdf_file_name(doc_name: &str) -> String {
     format!("{stem}.pdf")
 }
 
+/// `.pdf`를 적지 않은 이름이면 붙은 이름. 저장 대화 상자는 적은 이름만 보고 덮어쓸지 묻는다.
+fn added_name(target: &Path) -> Option<PathBuf> {
+    if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        return None;
+    }
+    let mut name = target.file_name()?.to_os_string();
+    name.push(".pdf");
+    Some(target.with_file_name(name))
+}
+
 /// 고른 자리 `target`에 쓰고 `pdf_export`와 같은 응답으로 바꾼다(대화 상자 없이도 시험할 수 있게 떼어 둠).
+/// `.pdf`를 붙인 이름에 이미 무엇이 있으면 쓰지 않고 `NAME_TAKEN`. 붙이는 일은 핵심부가 하며, 그사이 생긴 파일도 덮지 않는다.
 pub fn export_to(core: &Core, doc_id: &str, target: &Path, range: Option<&str>) -> Result<PdfExported, CmdError> {
+    if added_name(target).is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
+        return Err(CmdError::new(ErrorCode::NameTaken));
+    }
     core.docs.export_pdf_to(doc_id, target, range).map(PdfExported::from).map_err(CmdError::new)
 }
 
 /// `pdf_save_dialog { docId, range? }`: 저장 대화 상자(필터 PDF)로 고른 자리에 PDF를 쓴다.
-/// 취소하면 `null`(아무 일도 없다). 쓰기 오류는 `pdf_export`와 같은 코드(`PAGE_RANGE`·`PDF_FAILED`·`WRITE_FAILED`…).
+/// 취소하면 `null`(아무 일도 없다). 쓰기 오류는 `pdf_export`와 같은 코드(`PAGE_RANGE`·`PDF_FAILED`·`WRITE_FAILED`…)와 `NAME_TAKEN`.
 #[tauri::command]
 pub async fn pdf_save_dialog(
     app: AppHandle,
@@ -89,6 +103,27 @@ mod tests {
         a.sort();
         b.sort();
         assert_eq!(a, b);
+        // 확장자 없이 적으면 붙인다. 붙인 이름은 대화 상자가 덮어쓸지 묻지 않았으니 이미 있으면 쓰지 않는다.
+        let before = std::fs::read(&out).unwrap();
+        let taken = export_to(&core, &opened.doc_id, &dir.join("고른곳"), Some("1")).unwrap_err();
+        assert_eq!(taken.code, ErrorCode::NameTaken);
+        assert_eq!(std::fs::read(&out).unwrap(), before, "있던 파일은 그대로");
+        std::fs::create_dir(dir.join("폴더.pdf")).unwrap();
+        let taken = export_to(&core, &opened.doc_id, &dir.join("폴더"), Some("1")).unwrap_err();
+        assert_eq!(taken.code, ErrorCode::NameTaken);
+        let names = || {
+            let mut v: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(), ["fix", "고른곳.pdf", "폴더.pdf"], "다른 이름으로도 쓰지 않는다");
+        let added = export_to(&core, &opened.doc_id, &dir.join("보고서 1.2"), Some("1")).unwrap();
+        assert_eq!(added.name.as_deref(), Some("보고서 1.2.pdf"));
+        assert!(std::fs::read(dir.join("보고서 1.2.pdf")).unwrap().starts_with(b"%PDF-"));
+        // 확장자까지 적은 이름은 대화 상자가 물었으니 덮는다(대문자도 확장자다).
+        assert_eq!(export_to(&core, &opened.doc_id, &out, Some("1")).unwrap().pages, 1);
+        assert_ne!(std::fs::read(&out).unwrap(), before);
+        assert_eq!(export_to(&core, &opened.doc_id, &dir.join("큰.PDF"), Some("1")).unwrap().name.as_deref(), Some("큰.PDF"));
         // 쪽 범위가 틀리면 PAGE_RANGE, 파일은 그대로.
         let bad = export_to(&core, &opened.doc_id, &dir.join("나쁨.pdf"), Some("9")).unwrap_err();
         assert_eq!(bad.code, ErrorCode::PageRange);

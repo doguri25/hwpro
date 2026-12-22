@@ -534,8 +534,9 @@ impl DocManager {
 
     /// 다른 곳에 저장. 같은 저장 길(병합·검증·지문·보관)로 `path`에 쓰고, 성공하면 문서의 저장 자리·이름이
     /// 그곳으로 바뀐다. 확장자가 형식과 다르면 붙인다. `path`가 이미 있으면(대화 상자가 덮어쓰기를 물었다)
-    /// 지금 그 파일의 지문을 기대값으로 삼는다. 실패하면 문서의 자리·상태는 그대로고 `WriteFailed`
-    /// (고칠 수 없는 문서는 `NotEditable`).
+    /// 지금 그 파일의 지문을 기대값으로 삼는다. 확장자를 붙인 이름은 대화 상자가 묻지 않은 이름이므로, 그 자리에
+    /// 무엇이든 있으면(이 문서 자신의 파일이어도) 쓰지 않고 `NameTaken`. 실패하면 문서의 자리·상태는 그대로고
+    /// `WriteFailed`(고칠 수 없는 문서는 `NotEditable`).
     pub fn save_as(&self, id: &str, path: &Path) -> Result<DocSummary, ErrorCode> {
         let h = self.handle(id, None)?;
         let ext = match h.format {
@@ -548,7 +549,13 @@ impl DocManager {
             DocFormat::Hwp3 | DocFormat::Hml => return Err(ErrorCode::NotEditable),
         };
         let target = save::save_as_target(path, ext).ok_or(ErrorCode::WriteFailed)?;
+        // 붙인 이름은 물은 적이 없는 이름이다. 비어 있을 때만 새 파일로 쓴다(그사이 생긴 파일도 덮지 않게 `None`).
+        let asked = save::has_ext(path, ext);
+        if !asked && std::fs::symlink_metadata(&target).is_ok() {
+            return Err(ErrorCode::NameTaken);
+        }
         let expect = match std::fs::metadata(&target) {
+            _ if !asked => None,
             Ok(m) if m.is_file() => Some(fsio::stamp(&target).map_err(|_| ErrorCode::WriteFailed)?),
             Ok(_) => return Err(ErrorCode::WriteFailed),
             Err(_) => None,

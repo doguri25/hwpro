@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { keyAction, shortcutLetter } from './keys';
+import { keyAction, keysFor, shortcutLetter } from './keys';
 import { formatKey } from './format/shortcuts';
 import { editIntent } from './edit/editKeys';
 
@@ -222,5 +222,13 @@ describe('keyAction: 첫 바퀴 기능 글쇠', () => {
       expect(formatKey({ ...ev('E', { altKey: true, shiftKey: true, code: 'KeyE' }), altKey: true }, m)).toEqual({ t: 'step', key: 'size', by: 100 });
       expect(formatKey({ ...ev('b', { ...mod, code: 'KeyB' }), altKey: false }, m)).toEqual({ t: 'toggle', key: 'bold' });
     }
+  });
+});
+
+describe('keysFor', () => {
+  test('names the key of this computer', () => {
+    expect(keysFor('Ctrl+Z로 되돌릴 수 있습니다.', true)).toBe('Cmd+Z로 되돌릴 수 있습니다.');
+    expect(keysFor('Ctrl+Z로 되돌릴 수 있습니다.', false)).toBe('Ctrl+Z로 되돌릴 수 있습니다.');
+    expect(keysFor('Ctrl+Tab · Ctrl+Shift+Tab · Ctrl+Shift+E', true)).toBe('Ctrl+Tab · Ctrl+Shift+Tab · Cmd+Shift+E');
   });
 });
