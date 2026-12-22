@@ -281,6 +281,24 @@ test('a refused edit shows the notice and the next typing goes in', async ({ pag
   expect(await paperCells(page)).toBe(4);
 });
 
+test('after a footnote the caret, typed text and Enter land where the letter was clicked', async ({ page, request, theme }) => {
+  // 문단 1 "각주가 있는 문단"의 글자 3에 각주. 각주 뒤 글자는 화면 자리와 글 자리가 하나 어긋나기 쉽다.
+  const path = await workCopy(request, 'edit-footnote.hwp', 'footnote');
+  await openForEdit(page, theme, path);
+  const paras = async () => (await fileParas(request, path)).slice(0, 4);
+  await clickGlyph(page, '문');
+  const letter = await glyphBox(page, '단');
+  const caret = page.locator('.overlay .caret');
+  await expect
+    .poll(async () => Math.abs(((await caret.boundingBox())?.x ?? 0) - letter.x), { message: '커서와 다음 글자의 왼쪽' })
+    .toBeLessThan(4);
+  await page.keyboard.type('Q');
+  await expect.poll(paras, { message: '친 글' }).toEqual(['각주 앞', '각주가 있는 문Q단', '각주 뒤']);
+  await page.keyboard.press('Enter');
+  await expect.poll(paras, { message: '나눈 문단' }).toEqual(['각주 앞', '각주가 있는 문Q', '단', '각주 뒤']);
+  await page.keyboard.press('Backspace');
+  await expect.poll(paras, { message: '합친 문단' }).toEqual(['각주 앞', '각주가 있는 문Q단', '각주 뒤']);
+});
 
 // ---- 잠긴 부분(edit-locked.*: 1쪽 10문단 가운데 문단 1 "빛글 시험 1-2"만 잠김) ----
 const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
