@@ -12,6 +12,7 @@ on:
       - "docs/**"
       - "spikes/**"
       - "**.md"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -91,7 +92,7 @@ jobs:
       - name: deb 설치·실행·열기·제거 확인
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb imagemagick xdotool dbus dbus-x11
+          sudo apt-get install -y xvfb imagemagick xdotool dbus dbus-x11 xdg-utils shared-mime-info
           scripts/check-deb.sh target/release/bundle/deb/*.deb target/fixtures/four-pages.hwpx
 
       - name: 앱 창 그림 올리기

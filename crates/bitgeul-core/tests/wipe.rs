@@ -396,3 +396,70 @@ fn wipe_blocked_while_recording() {
     dispatch(&t.core, "rec_stop", json!({})).unwrap();
     assert_eq!(plan(&t)["blocked"], false);
 }
+
+// ---- 앱 식별자 이름으로 데이터 폴더 알아보기(A4) ----
+
+/// 앱처럼 `own_dir_name`을 넣고 핵심부를 만든다.
+fn core_with_own_name(data: &Path, own: &str) -> Core {
+    let mut cfg = CoreConfig::new(data.to_path_buf());
+    cfg.clock = Arc::new(ManualClock::new(1_000_000));
+    cfg.temp_roots = Vec::new();
+    cfg.own_dir_name = Some(own.to_string());
+    Core::with_config(cfg)
+}
+
+#[test]
+fn marker_placed_in_nonempty_dir_named_by_identifier() {
+    // 임시 폴더 깊이에 기대지 않게 충분히 깊게 둔다.
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("a").join("kr.bitgeul.editor");
+    write(&data.join("웹뷰가 먼저 만든 파일"), b"keep");
+    let _core = core_with_own_name(&data, "kr.bitgeul.editor");
+    assert!(data.join(MARKER_NAME).is_file(), "이름이 같으면 비어 있지 않아도 표식이 생긴다");
+    assert_eq!(std::fs::read(data.join("웹뷰가 먼저 만든 파일")).unwrap(), b"keep", "남의 파일은 그대로");
+}
+
+#[test]
+fn marker_not_placed_when_name_differs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("a").join("other-name");
+    write(&data.join("남의 파일.txt"), b"x");
+    let _core = core_with_own_name(&data, "kr.bitgeul.editor");
+    assert!(!data.join(MARKER_NAME).exists(), "이름이 다르면 지금 규칙 그대로(비어 있지 않으면 표식 없음)");
+    // 이름이 달라도 비어 있으면 지금 규칙대로 표식이 생긴다.
+    let empty = tmp.path().join("a").join("empty-other");
+    std::fs::create_dir_all(&empty).unwrap();
+    let _core = core_with_own_name(&empty, "kr.bitgeul.editor");
+    assert!(empty.join(MARKER_NAME).is_file());
+}
+
+#[test]
+fn marker_by_name_still_refuses_root_like_dirs() {
+    // 마디가 둘 이하(`/tmp/<이름>`)인 자리는 이름이 같아도 막는다. 임시 폴더 깊이에 기대지 않는 고정된 얕은 경로.
+    struct Shallow(PathBuf);
+    impl Drop for Shallow {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let name = format!("bitgeul-wipe-name-{}", std::process::id());
+    let shallow = Shallow(Path::new("/tmp").join(&name));
+    let dir = shallow.0.as_path();
+    assert!(root_shape_unsafe(dir));
+    write(&dir.join("남의 파일.txt"), b"keep");
+    let _core = core_with_own_name(dir, &name);
+    assert!(!dir.join(MARKER_NAME).exists(), "뿌리 모양이 위험하면 이름이 같아도 표식을 두지 않는다");
+    assert_eq!(std::fs::read(dir.join("남의 파일.txt")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn marker_by_name_not_placed_through_symlink_to_other_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("a").join("elsewhere");
+    write(&target.join("남의 파일.txt"), b"keep");
+    let link = tmp.path().join("a").join("kr.bitgeul.editor");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let _core = core_with_own_name(&link, "kr.bitgeul.editor");
+    assert!(!target.join(MARKER_NAME).exists(), "링크가 가리키는 다른 이름의 폴더에는 표식을 두지 않는다");
+}

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # 사용법: scripts/check-deb.sh <deb 경로> [문서 경로]
-# .deb를 설치해 보고(실행 파일, .desktop의 MimeType, Recommends의 한글 글꼴, 8초 동안 살아 있는지) 지운 뒤 지워졌는지 확인한다.
+# .deb를 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의,
+# 8초 동안 살아 있는지, 앱 데이터 폴더의 표식) 지운 뒤 지워졌는지(mime 정의·아이콘 포함) 확인한다.
+# 문서 경로가 .hwpx이면 `xdg-mime query filetype`이 application/hwp+zip을 내는지도 본다.
+# 앱 데이터 폴더(${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor)는 지우지 않는다(이미 있으면 그대로 두고 표식이 생겼는지만 본다).
 # 문서 경로(여러 쪽짜리 문서)를 주면 설치한 앱으로 그 문서를 열어 화면을 찍고, 가운데 400x400 영역이 60% 이상 흰색인지(종이가 떴는지) 본다.
 # 찍은 그림은 CHECK_DEB_SHOT(기본 target/check-deb/app-open.png)에 남는다.
 # 종료 코드 0이면 통과. 설치한 꾸러미는 성공이든 실패든 끝에 지운다.
@@ -45,6 +48,11 @@ RECLINE="$(dpkg-deb -I "$DEB" | grep -E '^ *Recommends:' || true)"
 step "${RECLINE:-Recommends 줄 없음}"
 case "$RECLINE" in *fonts-noto-cjk*) ;; *) fail "Recommends에 fonts-noto-cjk가 없음"; exit 1;; esac
 
+# 0-1. Depends에 libasound2가 있는지(녹음이 ALSA를 쓴다). Tauri가 넣는 webkit·gtk 줄이 남아 있는지도 보인다.
+DEPLINE="$(dpkg-deb -I "$DEB" | grep -E '^ *Depends:' || true)"
+step "${DEPLINE:-Depends 줄 없음}"
+case "$DEPLINE" in *libasound2*) ;; *) fail "Depends에 libasound2가 없음"; exit 1;; esac
+
 # 1. 설치
 $SUDO apt-get install -y "$DEB" >/tmp/check-deb-install.log 2>&1 || { tail -20 /tmp/check-deb-install.log >&2; fail "apt-get install 실패"; exit 1; }
 INSTALLED=1
@@ -70,7 +78,36 @@ step "desktop 파일: $DESKTOP"
 step "$MIMELINE"
 case "$MIMELINE" in *application/x-hwp*) ;; *) fail "MimeType에 hwp(application/x-hwp)가 없음";; esac
 case "$MIMELINE" in *application/hwp+zip*) ;; *) fail "MimeType에 hwpx(application/hwp+zip)가 없음";; esac
+case "$MIMELINE" in *text/markdown*) ;; *) fail "MimeType에 마크다운(text/markdown)이 없음";; esac
+case "$MIMELINE" in *application/vnd.oasis.opendocument.text*) ;; *) fail "MimeType에 odt(application/vnd.oasis.opendocument.text)가 없음";; esac
 [ "$FAILED" -eq 0 ] || exit 1
+
+# 3-1. 아이콘 파일이 hicolor 아래에 하나 이상
+ICONS="$(dpkg -L "$PKG" | grep -E '^/usr/share/icons/hicolor/[^/]+/apps/[^/]+$' || true)"
+if [ -n "$ICONS" ]; then
+  step "아이콘: $(echo "$ICONS" | wc -l)개 (예: $(echo "$ICONS" | head -1))"
+else
+  fail "/usr/share/icons/hicolor/*/apps/ 아래에 아이콘이 없음"; exit 1
+fi
+
+# 3-2. mime 정의 파일(dpkg 트리거가 update-mime-database를 불러 준다)과, .hwpx 문서를 주었으면 형식 판정
+MIMEXML=/usr/share/mime/packages/bitgeul.xml
+if [ -f "$MIMEXML" ]; then
+  step "mime 정의: $MIMEXML"
+else
+  fail "$MIMEXML가 없음"; exit 1
+fi
+case "$DOC" in
+  *.hwpx)
+    if command -v xdg-mime >/dev/null 2>&1; then
+      TYPE="$(xdg-mime query filetype "$DOC" 2>/dev/null || true)"
+      step "xdg-mime query filetype: $TYPE"
+      if [ "$TYPE" != "application/hwp+zip" ]; then fail "hwpx 문서의 형식이 application/hwp+zip이 아님($TYPE)"; exit 1; fi
+    else
+      fail "xdg-mime이 없음(xdg-utils 설치 필요)"; exit 1
+    fi
+    ;;
+esac
 
 # 4. 8초 동안 살아 있는지(124로 끝나면 시간 제한에 걸릴 때까지 살아 있었다는 뜻)
 xvfb-run -a timeout 8 "$BIN" >/tmp/check-deb-run.log 2>&1
@@ -81,6 +118,15 @@ else
   tail -20 /tmp/check-deb-run.log >&2
   fail "실행이 일찍 끝남(종료 코드 $RC)"
   exit 1
+fi
+# 4-0. 앱 데이터 폴더의 표식(웹뷰가 같은 폴더를 먼저 써도 앱이 표식을 두는지). 폴더는 지우지 않는다.
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor"
+MARKER="$DATA/.bitgeul-data"
+if [ -f "$MARKER" ]; then
+  step "데이터 폴더 표식 있음: $MARKER"
+else
+  echo "[목록] $DATA:" >&2; ls -la "$DATA" >&2 || true
+  fail "데이터 폴더 표식이 없음: $MARKER"; exit 1
 fi
 # 남은 자식 프로세스가 없는지(있으면 이름으로 확인만 하고 끈다)
 sleep 1
@@ -113,6 +159,14 @@ if [ -e "$BIN" ] || [ -e "$DESKTOP" ]; then
   fail "제거 뒤에도 파일이 남아 있음: $BIN $DESKTOP"
 else
   step "제거됨: $BIN, $DESKTOP 모두 사라짐"
+fi
+if [ -e "$MIMEXML" ]; then fail "제거 뒤에도 mime 정의가 남아 있음: $MIMEXML"; fi
+if [ -n "$ICONS" ]; then
+  LEFT=""
+  while IFS= read -r ic; do [ -e "$ic" ] && LEFT="$LEFT $ic"; done <<EOF2
+$ICONS
+EOF2
+  if [ -n "$LEFT" ]; then fail "제거 뒤에도 아이콘이 남아 있음:$LEFT"; else step "제거됨: mime 정의와 아이콘 모두 사라짐"; fi
 fi
 
 [ "$FAILED" -eq 0 ] && echo "[통과] check-deb" || exit 1

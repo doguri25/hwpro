@@ -6,7 +6,13 @@
         "desktopTemplate": "bitgeul.desktop",
         "recommends": [
           "fonts-noto-cjk"
-        ]
+        ],
+        "depends": [
+          "libasound2"
+        ],
+        "files": {
+          "/usr/share/mime/packages/bitgeul.xml": "linux/bitgeul-mime.xml"
+        }
       }
     }
   }

@@ -25,6 +25,8 @@ fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
     let mut cfg = CoreConfig::new(app.path().app_data_dir()?);
     cfg.temp_roots = bitgeul_core::fsio::default_temp_roots();
     cfg.secret = Arc::new(secret_os::OsStore::new());
+    // 우분투에서는 웹뷰가 같은 데이터 폴더를 먼저 쓴다. 폴더 이름이 앱 식별자와 같으면 비어 있지 않아도 모두 제거의 표식을 둔다.
+    cfg.own_dir_name = Some(app.config().identifier.clone());
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(audio::CpalSource::opener()));
     Ok(Core::with_config(cfg))
 }

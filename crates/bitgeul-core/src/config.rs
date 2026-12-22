@@ -59,6 +59,9 @@ pub struct CoreConfig {
     /// 시험·개발 서버는 가짜 전사기를 넣는다: `cfg.stt = Arc::new(Stt::new().with_factory(FakeTranscriber::factory([...])))`.
     /// 설정을 복제하면 같은 내려받기 상태를 나눠 쓴다(모두 제거가 받는 중인 것을 멈춘다).
     pub stt: Arc<Stt>,
+    /// 앱 식별자(`kr.bitgeul.editor`). 앱만 넣는다(기본 `None`). 데이터 폴더의 마지막 마디가 이 이름과 같으면
+    /// 웹뷰가 먼저 파일을 둔 비어 있지 않은 폴더에도 모두 제거의 표식을 둔다(`wipe::ensure_marker`).
+    pub own_dir_name: Option<String>,
 }
 
 impl CoreConfig {
@@ -79,6 +82,7 @@ impl CoreConfig {
             save: SaveTiming::default(),
             recorder: Arc::new(Recorder::no_mic()),
             stt: Arc::new(Stt::new()),
+            own_dir_name: None,
         }
     }
 }

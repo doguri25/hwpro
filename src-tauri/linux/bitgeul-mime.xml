@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 빛글이 설치하는 파일 형식 정의(shared-mime-info 꼴) → /usr/share/mime/packages/bitgeul.xml.
+     hwpx(application/hwp+zip)만 정의한다. hwp(application/x-hwp)는 shared-mime-info가 이미 안다.
+     md(text/markdown)·odt(application/vnd.oasis.opendocument.text)도 시스템이 안다. 정의하지 않는다. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/hwp+zip">
+    <comment>한글 문서(hwpx)</comment>
+    <comment xml:lang="en">Hancom Hangul document (HWPX)</comment>
+    <sub-class-of type="application/zip"/>
+    <!-- 첫 zip 항목이 무압축 "mimetype"이고 내용이 application/hwp+zip일 때만(ODF와 같은 방식). 그 밖의 zip은 glob으로만 알아본다. -->
+    <magic priority="60">
+      <match type="string" value="PK\003\004" offset="0">
+        <match type="string" value="mimetype" offset="30">
+          <match type="string" value="application/hwp+zip" offset="38"/>
+        </match>
+      </match>
+    </magic>
+    <glob pattern="*.hwpx"/>
+  </mime-type>
+</mime-info>

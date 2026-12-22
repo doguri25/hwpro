@@ -4,9 +4,9 @@
 //!
 //! 지키는 규칙(잘못 지우면 되돌릴 수 없으므로 겹겹이):
 //! 1. **이름 허용 목록.** `data_dir`(·따로 둔 `cache_dir`) **바로 아래의, 아래 표에 있는 이름만** 지운다. 표에 없는 것은 보지도 않는다.
-//! 2. **표식 파일.** 핵심부가 데이터 폴더를 새로 만들 때(없거나 비어 있을 때) [`MARKER_NAME`]을 둔다(`ensure_marker`,
+//! 2. **표식 파일.** 핵심부가 데이터 폴더를 새로 만들 때(없거나 비어 있을 때, 또는 앱이 `own_dir_name`을 넣었고 폴더 이름이 그와 같을 때) [`MARKER_NAME`]을 둔다(`ensure_marker`,
 //!    `DocManager`를 만들 때 한 번). 표식이 없는 폴더에서는 아무것도 지우지 않고 `WIPE_BLOCKED` — 설정이 잘못돼
-//!    `data_dir`가 홈 폴더 같은 곳을 가리켜도 지우지 않게. 이미 내용이 있는 폴더에는 표식을 새로 두지 않는다. 표식은 맨 마지막에 지운다.
+//!    `data_dir`가 홈 폴더 같은 곳을 가리켜도 지우지 않게. 그 밖에 이미 내용이 있는 폴더에는 표식을 새로 두지 않는다. 표식은 맨 마지막에 지운다.
 //! 3. **안쪽 확인.** 지우기 전에 `canonicalize`한 경로가 `canonicalize`한 뿌리 안쪽인지 본다. 심볼릭 링크는 따라가지 않고
 //!    링크 자체만 지운다(내려갈 때도 `symlink_metadata`). 다른 파일 시스템(마운트 지점)으로는 내려가지 않는다(유닉스: 장치 번호).
 //! 4. **뿌리 모양.** 비었거나, 루트(`/`)거나, 홈 폴더 자체(또는 그 위)거나, 경로 마디가 둘 이하면 무조건 막는다.
@@ -148,18 +148,27 @@ fn recording_active(docs: &DocManager) -> bool {
 
 /// 핵심부가 데이터 폴더를 새로 만들 때 표식을 둔다(`DocManager`를 만들 때 한 번 부른다).
 /// 폴더가 없으면 만들고(유닉스 0700) 표식을 쓴다. 있는데 비어 있으면 표식만 쓴다. 이미 내용이 있으면(표식 포함) 아무것도 하지 않는다.
-/// `cache_dir`가 기본 자리(`data_dir/cache`)가 아니면 그 폴더에도 같은 규칙. 실패해도 시작을 막지 않는다(그러면 모두 제거가 막힌다).
+/// 예외 하나: `cfg.own_dir_name`이 있고 데이터 폴더의 마지막 마디가 그 이름과 정확히 같으면, 비어 있지 않아도 표식을 둔다
+/// (우분투에서는 웹뷰가 창을 만들면서 같은 폴더에 먼저 파일을 쓴다). 이 길도 아래의 안전 확인을 모두 거친다.
+/// `cache_dir`가 기본 자리(`data_dir/cache`)가 아니면 그 폴더에도 같은 규칙(이름 예외는 없다). 실패해도 시작을 막지 않는다(그러면 모두 제거가 막힌다).
 pub fn ensure_marker(cfg: &CoreConfig) {
-    place_marker(&cfg.data_dir);
+    place_marker(&cfg.data_dir, cfg.own_dir_name.as_deref());
     if cfg.cache_dir != cfg.data_dir.join("cache") && !cfg.cache_dir.starts_with(&cfg.data_dir) {
-        place_marker(&cfg.cache_dir);
+        place_marker(&cfg.cache_dir, None);
     }
 }
 
-fn place_marker(dir: &Path) {
+/// 경로의 마지막 마디가 `name`과 정확히 같은가(대소문자 구분).
+fn last_component_is(p: &Path, name: &str) -> bool {
+    p.file_name().is_some_and(|n| n == std::ffi::OsStr::new(name))
+}
+
+fn place_marker(dir: &Path, own_name: Option<&str>) {
     if root_shape_unsafe(dir) {
         return;
     }
+    // 이름으로 알아보는 길: 비어 있지 않아도 되지만 마지막 마디가 앱 식별자와 같아야 한다.
+    let by_name = own_name.is_some_and(|n| !n.is_empty() && last_component_is(dir, n));
     let fresh = match fs::read_dir(dir) {
         Ok(mut rd) => rd.next().is_none(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -170,13 +179,24 @@ fn place_marker(dir: &Path) {
         }
         Err(_) => false,
     };
-    if !fresh {
+    if !fresh && !by_name {
         return;
     }
     // 만든 뒤 다시 정규화한 모양도 본다(링크를 따라가니 위험한 자리일 수 있다).
     match fs::canonicalize(dir) {
-        Ok(c) if !root_shape_unsafe(&c) => {}
+        Ok(c) if !root_shape_unsafe(&c) => {
+            if by_name && !fresh {
+                // 링크가 다른 자리를 가리키면 거기에 표식을 두지 않는다: 가리키는 곳의 이름도 같아야 하고, 폴더여야 한다.
+                if !own_name.is_some_and(|n| last_component_is(&c, n)) || !c.is_dir() {
+                    return;
+                }
+            }
+        }
         _ => return,
+    }
+    // 이미 표식이 있으면(내용이 있는 폴더) 다시 쓰지 않는다.
+    if !fresh && fs::symlink_metadata(dir.join(MARKER_NAME)).is_ok() {
+        return;
     }
     if fsio::write_atomic(&dir.join(MARKER_NAME), MARKER_TEXT).is_err() {
         eprintln!("빛글: 데이터 폴더 표식을 두지 못함");
