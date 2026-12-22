@@ -7,6 +7,9 @@
 //!   비율, 첫 문단이 아닌 곳에 놓인 머리말을 rhwp가 어느 쪽부터 그리는지, 쪽 수가 많은 문서의 순번.
 //! - `paras_undo`: 컨트롤의 문단 목록만 떠 두었다가 바꿔 끼우는 되돌리기 뒤의 바이트와 화면.
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
+//! - `note_shapes`: 문서를 그대로, 그리고 본문에 글자 하나를 넣고 저장해 거절된 까닭을 센다. 머리말·꼬리말·각주·미주 안의 모양은
+//!   검증의 맨 끝에 보므로 그 까닭(`NoteRefs`·`NoteFormat`)으로 거절된 것이 그 견주기 때문에 새로 거절된 것이다(N5 ⑤). 견주는 데 든
+//!   시간도 잰다.
 //! - `make_elsewhere`: 구역 첫 쪽의 첫 문단이 아닌 문단에 새 머리말을 놓으면 첫 쪽부터 보이는지, 저장하고 다시 열어도 같은지.
 //! - `zone_makes`: 제품의 명령으로 머리말·꼬리말이 없는 문서에 만들고 글자 하나를 넣어 저장한 것과 화면, 되돌린 저장본과 받은
 //!   파일. 있는 문서에서는 지우기·홀짝·첫 쪽 감추기·쪽 번호를 같은 식으로 본다(N5 ④). `BITGEUL_ZONE_AFTER_BODY=1`이면 본문에 글자
@@ -29,7 +32,9 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{self, cfb_streams, compressed, parse_recs, plain, section_names, units};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
-use bitgeul_core::preserve::{merge, note_walk, verify, verify_units, PreserveOptions, UnitLock};
+use bitgeul_core::preserve::{
+    merge, note_bad_refs, note_format_walk, note_walk, verify, verify_units, PreserveOptions, UnitLock,
+};
 use bitgeul_core::protocol::{ApplyPages, CellStep, EditCmd, FirstHidden, MarginKind, TextPos, ZoneField};
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::model::control::{Control, PageHide};
@@ -1035,6 +1040,73 @@ fn zone_edits() {
                 );
             }
         }
+    }
+}
+
+// ---- 머리말·꼬리말·각주·미주 안의 모양 견주기(N5 ⑤) ----
+
+#[derive(Default)]
+struct Shapes {
+    /// 머리말·꼬리말·각주·미주 안의 문단 수.
+    inside: usize,
+    /// 그대로 저장, 본문에 글자 하나를 넣고 저장한 결과(글자를 넣을 문단이 없으면 `None`).
+    plain: Option<String>,
+    typed: Option<Result<(), String>>,
+    /// 글자를 넣은 저장에 든 시간과, 그 가운데 안쪽 모양을 견주는 데 든 시간(화면과 저장본을 한 번씩 걷는다).
+    times: Option<(f64, f64)>,
+}
+
+fn shapes_doc(o: Vec<u8>, _hwpx: bool) -> Option<Shapes> {
+    let mut e = open(&o)?;
+    e.ensure_base_for_test().ok()?;
+    let mut out = Shapes { inside: note_format_walk(e.core_for_test()).len(), ..Shapes::default() };
+    out.plain = save_or_why(&mut e).err();
+    let spots: Vec<TextPos> = (e.core_for_test().document().sections.iter().enumerate())
+        .flat_map(|(s, sec)| (0..sec.paragraphs.len()).map(move |p| (s as u32, p as u32)))
+        .map(|(section, para)| TextPos { section, para, offset: 0, cell: vec![] })
+        .take(200)
+        .collect();
+    if spots.into_iter().any(|at| one(&mut e, EditCmd::InsertText { at, text: "가".into() }).is_ok()) {
+        let t = Instant::now();
+        let saved = save_or_why(&mut e);
+        let whole = ms(t);
+        if saved.is_ok() {
+            let t = Instant::now();
+            for _ in 0..2 {
+                std::hint::black_box((note_format_walk(e.core_for_test()), note_bad_refs(e.core_for_test())));
+            }
+            out.times = Some((whole, ms(t)));
+        }
+        out.typed = Some(saved.map(drop));
+    }
+    Some(out)
+}
+
+#[test]
+#[ignore = "저장 검증 표본: release로 --ignored"]
+fn note_shapes() {
+    for (ext, hwpx) in EXTS {
+        let docs: Vec<(usize, Shapes)> = each(ext, hwpx, shapes_doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+        let with = docs.iter().filter(|(_, d)| d.inside > 0).count();
+        eprintln!("  고칠 수 있는 문서 {}, 안쪽 문단이 있는 문서 {}, 안쪽 문단 {}", docs.len(), pct(with, docs.len()), docs.iter().map(|(_, d)| d.inside).sum::<usize>());
+        let new = |w: &str| w.contains("NoteRefs") || w.contains("NoteFormat");
+        let typed = |d: &Shapes| d.typed.clone().and_then(Result::err);
+        for (what, tried, why) in [
+            ("그대로 저장", docs.len(), docs.iter().filter_map(|(i, d)| Some((*i, d.plain.clone()?))).collect::<Vec<_>>()),
+            ("본문 글자 하나", docs.iter().filter(|(_, d)| d.typed.is_some()).count(), docs.iter().filter_map(|(i, d)| Some((*i, typed(d)?))).collect()),
+        ] {
+            let more = why.iter().filter(|(_, w)| new(w)).count();
+            eprintln!("  {what} {tried}: 거절 {} (안쪽 모양을 보기 전 {})", why.len(), why.len() - more);
+            why.iter().for_each(|(i, w)| eprintln!("    #{i}: {w}"));
+        }
+        let times: Vec<(f64, f64)> = docs.iter().filter(|(_, d)| d.inside > 0).filter_map(|(_, d)| d.times).collect();
+        let share = times.iter().map(|(a, b)| b * 100.0 / a).collect::<Vec<_>>();
+        eprintln!(
+            "  안쪽 문단이 있는 문서의 저장(가운데/최대) {}, 그 가운데 안쪽 모양 {}, 몫(%) {}",
+            mid_max(times.iter().map(|t| t.0).collect()),
+            mid_max(times.iter().map(|t| t.1).collect()),
+            mid_max(share).replace("ms", "%")
+        );
     }
 }
 

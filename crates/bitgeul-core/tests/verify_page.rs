@@ -3,16 +3,18 @@
 //!
 //! 앞의 검증은 글·그림·모양·표·쪽 수만 견줘서, 여백·머리말·쪽 번호·각주를 바꾼 뒤 **고치지 않은 원본**을 저장본으로 내도
 //! 통과했다. 여기서는 rhwp로 바로 고친 문서마다 ① 원본을 그대로 내면 거절되고 ② 제대로 병합한 저장본은 통과하는지를
-//! hwp·hwpx에서 함께 본다.
+//! hwp·hwpx에서 함께 본다. 머리말·꼬리말·각주·미주 안의 글자·문단 모양(`note_format_walk`, N5 ⑤)도 여기서 본다.
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{
-    break_walk, merge, note_walk, page_walk, verify, verify_units, PreserveOptions, VerifyFailure, BREAK_COLUMN,
-    BREAK_PAGE,
+    break_walk, format_bad_refs, format_walk, merge, note_bad_refs, note_format_walk, note_walk, page_walk, text_walk,
+    verify, verify_units, PreserveOptions, VerifyFailure, BREAK_COLUMN, BREAK_PAGE,
 };
-use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, inner_object_fixture, zone_fixture, EditFixture, ZoneSpot};
 use rhwp::model::control::{AutoNumberType, Control, PageNumberPos};
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::Alignment;
 use rhwp::DocumentCore;
 
 const FORMATS: [bool; 2] = [false, true];
@@ -273,6 +275,229 @@ fn file_name_field_reads_the_same_after_reopening() {
         let bytes = if x { d.export_hwpx_native() } else { d.export_hwp_native() }.expect("내보내기");
         assert_eq!(live.len(), 2, "{} {live:?}", name(x));
         assert_eq!(note_walk(&open(&bytes)), live, "{}", name(x));
+    }
+}
+
+// ---- 머리말·꼬리말·각주·미주 안의 글자·문단 모양 ----
+
+/// `zone_fixture`의 본문·표 칸 밖 글 자리와 그 이름.
+const SPOTS: [(ZoneSpot, &str); 6] = [
+    (ZoneSpot::Header, "머리말"),
+    (ZoneSpot::Footer, "꼬리말"),
+    (ZoneSpot::Footnote, "각주"),
+    (ZoneSpot::Endnote, "미주"),
+    (ZoneSpot::TableInHeader, "머리말 안 표"),
+    (ZoneSpot::NoteInCell, "표 칸의 각주"),
+];
+
+/// 자리의 문단. 구역 원본 바이트도 비워 내보낼 때 모형에서 다시 쓰게 한다.
+fn zone_para(d: &mut DocumentCore, spot: ZoneSpot) -> &mut Paragraph {
+    let at = spot.find(d);
+    let s = &mut d.document_mut().sections[at.section as usize];
+    s.raw_stream = None;
+    let mut p = &mut s.paragraphs[at.para as usize];
+    for step in &at.cell {
+        let inside = match &mut p.controls[step.control as usize] {
+            Control::Table(t) => &mut t.cells[step.cell as usize].paragraphs,
+            Control::Header(h) => &mut h.paragraphs,
+            Control::Footer(f) => &mut f.paragraphs,
+            Control::Footnote(n) => &mut n.paragraphs,
+            Control::Endnote(n) => &mut n.paragraphs,
+            _ => panic!("글 자리"),
+        };
+        p = &mut inside[step.para as usize];
+    }
+    p
+}
+
+/// 굵게만 다른 새 글자 모양의 번호.
+fn bold_shape(d: &mut DocumentCore) -> u32 {
+    let info = &mut d.document_mut().doc_info;
+    info.raw_stream = None;
+    let mut cs = info.char_shapes[0].clone();
+    (cs.bold, cs.raw_data) = (!cs.bold, None);
+    info.char_shapes.push(cs);
+    info.char_shapes.len() as u32 - 1
+}
+
+/// 오른쪽 맞춤만 다른 새 문단 모양의 번호.
+fn right_shape(d: &mut DocumentCore, like: u16) -> u16 {
+    let info = &mut d.document_mut().doc_info;
+    info.raw_stream = None;
+    let mut ps = info.para_shapes[usize::from(like)].clone();
+    assert_ne!(ps.alignment, Alignment::Right);
+    (ps.alignment, ps.raw_data) = (Alignment::Right, None);
+    info.para_shapes.push(ps);
+    info.para_shapes.len() as u16 - 1
+}
+
+fn set_chars(d: &mut DocumentCore, spot: ZoneSpot) {
+    let id = bold_shape(d);
+    let p = zone_para(d, spot);
+    assert!(!p.char_shapes.is_empty());
+    p.char_shapes[0].char_shape_id = id;
+}
+
+fn set_paras(d: &mut DocumentCore, spot: ZoneSpot) {
+    let like = zone_para(d, spot).para_shape_id;
+    zone_para(d, spot).para_shape_id = right_shape(d, like);
+}
+
+#[test]
+fn shapes_inside_headers_and_notes_must_match() {
+    for x in FORMATS {
+        // 병합이 고친 것을 받는 문서들이다. 표 칸의 각주와 한 문단에 섞인 각주·미주는 아래 시험이 검증만 본다.
+        let zones = zone_fixture(x);
+        for (spot, what, o) in [
+            (ZoneSpot::Header, "머리말", &zones),
+            (ZoneSpot::Footer, "꼬리말", &zones),
+            (ZoneSpot::TableInHeader, "머리말 안 표", &zones),
+            (ZoneSpot::Footnote, "각주", &with_notes(x, false)),
+            (ZoneSpot::Endnote, "미주", &with_notes(x, true)),
+        ] {
+            let before = open(o);
+            let lines = note_format_walk(&before);
+            for (kind, set) in [("글자", set_chars as fn(&mut DocumentCore, ZoneSpot)), ("문단", set_paras)] {
+                let what = format!("{what} {kind} 모양");
+                let mut d = open(o);
+                set(&mut d, spot);
+                let changed = note_format_walk(&d);
+                assert_eq!(changed.len(), lines.len());
+                let diff: Vec<usize> = (0..lines.len()).filter(|&i| lines[i] != changed[i]).collect();
+                assert_eq!(diff.len(), 1, "{} {what}: 한 줄만 다르다", name(x));
+                // 앞의 견주기는 모두 같다고 보던 차이다.
+                let seen = |d: &DocumentCore| (format_walk(d), note_walk(d), text_walk(d));
+                assert_eq!(seen(&d), seen(&before), "{} {what}", name(x));
+                blind_spot_closed(&what, x, o, VerifyFailure::NoteFormat { index: diff[0] }, |d| set(d, spot));
+            }
+        }
+    }
+}
+
+/// 저장본의 번호를 손으로 바꾼 것(화면은 그대로)도 거절한다. 값이 같은 다른 번호는 같은 모양이라 통과한다.
+#[test]
+fn a_tampered_shape_id_is_refused() {
+    for x in FORMATS {
+        let o = zone_fixture(x);
+        let mut e = DocEngine::open(&o).expect("열기");
+        let snap = e.export_for_save().expect("내보내기");
+        let check = |d: &mut DocumentCore| {
+            let bytes = if x { d.export_hwpx_native() } else { d.export_hwp_native() }.expect("내보내기");
+            verify(&bytes, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map(|_| ())
+        };
+        for (spot, what) in SPOTS {
+            for set in [set_chars as fn(&mut DocumentCore, ZoneSpot), set_paras] {
+                let mut d = open(&o);
+                set(&mut d, spot);
+                let got = check(&mut d);
+                assert!(matches!(got, Err(VerifyFailure::NoteFormat { .. })), "{} {what}: {got:?}", name(x));
+            }
+            let mut d = open(&o);
+            let twin = {
+                let id = zone_para(&mut d, spot).char_shapes[0].char_shape_id;
+                let info = &mut d.document_mut().doc_info;
+                info.raw_stream = None;
+                info.char_shapes.push(info.char_shapes[id as usize].clone());
+                info.char_shapes.len() as u32 - 1
+            };
+            zone_para(&mut d, spot).char_shapes[0].char_shape_id = twin;
+            assert_eq!(check(&mut d), Ok(()), "{} {what}: 값이 같은 번호", name(x));
+        }
+    }
+}
+
+#[test]
+fn a_shape_id_out_of_range_inside_a_note_is_refused() {
+    type Break = fn(&mut DocumentCore, ZoneSpot);
+    let breaks: [(&str, Break); 3] = [
+        ("글자 모양", |d, s| {
+            let n = d.document().doc_info.char_shapes.len() as u32;
+            zone_para(d, s).char_shapes[0].char_shape_id = n;
+        }),
+        ("문단 모양", |d, s| {
+            let n = d.document().doc_info.para_shapes.len() as u16;
+            zone_para(d, s).para_shape_id = n;
+        }),
+        ("스타일", |d, s| {
+            let n = d.document().doc_info.styles.len() as u8;
+            zone_para(d, s).style_id = n;
+        }),
+    ];
+    for x in FORMATS {
+        let o = zone_fixture(x);
+        assert_eq!(note_bad_refs(&open(&o)), 0);
+        let mut e = DocEngine::open(&o).expect("열기");
+        let snap = e.export_for_save().expect("내보내기");
+        for (spot, what) in SPOTS {
+            for (kind, set) in breaks {
+                let mut d = open(&o);
+                set(&mut d, spot);
+                assert_eq!((note_bad_refs(&d), format_bad_refs(&d)), (1, 0), "{} {what} {kind}", name(x));
+                if x {
+                    // hwpx 쓰기는 범위 밖 번호를 스스로 거절해 바이트로 만들 수 없다.
+                    continue;
+                }
+                let bytes = d.export_hwp_native().expect("내보내기");
+                let got = verify(&bytes, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map(|_| ());
+                assert_eq!(got, Err(VerifyFailure::NoteRefs), "{what} {kind}");
+            }
+        }
+    }
+}
+
+/// 본문과 표 칸의 줄은 지금까지와 같은 차례와 값이고, 안쪽 문단은 따로 센다(본문 문단 번호가 밀리지 않는다).
+#[test]
+fn note_shapes_are_listed_apart_from_the_body() {
+    for x in FORMATS {
+        let d = open(&zone_fixture(x));
+        assert_eq!(format_walk(&d).len(), text_walk(&d).len(), "{}", name(x));
+        let lines = note_format_walk(&d);
+        let places: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
+        let kinds: Vec<&str> = lines.iter().map(|l| l.split(' ').nth(1).unwrap()).collect();
+        // 머리말 문단 둘과 그 표의 칸 여섯, 꼬리말, 표 칸의 각주, 본문 문단 2의 각주와 미주.
+        let header = kinds.iter().filter(|k| **k == "머리말").count();
+        assert!(header > 2, "{} 머리말 안 표 칸도 든다: {kinds:?}", name(x));
+        assert_eq!(kinds[header..], ["꼬리말", "각주", "각주", "미주"], "{}", name(x));
+        assert_eq!(places[header..], ["0:0", "0:1", "0:2", "0:2"], "{}", name(x));
+    }
+}
+
+/// 쪽 번호·전체 쪽수 표지 글자는 저장본에서 공백과 컨트롤이 되지만 둘 다 한 글자라 모양 구간이 같다: 따로 정돈하지 않는다.
+#[test]
+fn field_marks_keep_the_same_runs_after_saving() {
+    for x in FORMATS {
+        let plain = fixture(PLAIN, x);
+        let header = |d: &mut DocumentCore, bold: (usize, usize)| {
+            d.create_header_footer_native(0, true, 0).unwrap();
+            d.insert_text_in_header_footer_native(0, true, 0, 0, 0, "쪽  / 끝").unwrap();
+            d.insert_field_in_hf_native(0, true, 0, 0, 5, 2).unwrap();
+            d.insert_field_in_hf_native(0, true, 0, 0, 2, 1).unwrap();
+            d.apply_char_format_in_header_footer_native(0, true, 0, 0, bold.0, 0, bold.1, r#"{"bold":true}"#).unwrap();
+        };
+        // 필드 하나만, 필드에서 시작, 필드에서 끝나는 굵은 구간.
+        for bold in [(2, 3), (2, 5), (0, 3), (6, 7)] {
+            let t = trial(&plain, |d| header(d, bold));
+            assert_eq!(t.merged, Ok(()), "{} {bold:?}", name(x));
+            // 굵은 구간이 한 글자만 달라도 다르다.
+            let want = VerifyFailure::NoteFormat { index: 0 };
+            blind_spot_closed("필드 둘레의 구간", x, &t.out, want, |d| {
+                d.apply_char_format_in_header_footer_native(0, true, 0, 0, bold.0, 0, bold.0 + 1, r#"{"bold":false}"#).unwrap();
+            });
+        }
+    }
+}
+
+#[test]
+fn untouched_documents_with_notes_still_pass() {
+    for x in FORMATS {
+        for (what, o) in [("글 자리", zone_fixture(x)), ("칸 안의 개체", inner_object_fixture(x))] {
+            let t = trial(&o, |_| {});
+            assert_eq!((t.unedited, t.merged), (Ok(()), Ok(())), "{} {what}", name(x));
+            let t = trial(&o, |d| {
+                d.insert_text_native(0, 0, 0, "글 ").unwrap();
+            });
+            assert_eq!(t.merged, Ok(()), "{} {what} 글 넣기", name(x));
+        }
     }
 }
 

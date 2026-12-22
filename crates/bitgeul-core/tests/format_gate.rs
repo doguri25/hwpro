@@ -211,6 +211,8 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::Page { .. } => "Page",
         VerifyFailure::Notes { .. } => "Notes",
         VerifyFailure::Look { .. } => "Look",
+        VerifyFailure::NoteRefs => "NoteRefs",
+        VerifyFailure::NoteFormat { .. } => "NoteFormat",
     }
     .into()
 }

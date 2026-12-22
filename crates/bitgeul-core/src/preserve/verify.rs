@@ -10,6 +10,8 @@
 //! 본문을 새 폭으로 다시 접은 구역(`EditJournal::refolded`)이 있으면 그 구역의 쪽 수와 쪽마다 글자의 차례·자리도 화면과 견준다
 //! (`look_walk`, 두 번째 바퀴 N3). 줄 배치가 통째로 바뀌는 고침은 이것뿐이고, rhwp는 줄 배치를 다시 잰 화면과 다시 연 문서를
 //! 다르게 놓을 때가 있어서 모형만 견주면 놓친다.
+//! 머리말·꼬리말·각주·미주 안의 글자·문단 모양은 본문과 따로 맨 끝에 견준다(`note_format_walk`, 두 번째 바퀴 N5 ⑤). 본문의
+//! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -67,6 +69,11 @@ pub enum VerifyFailure {
     /// 본문을 새 폭으로 다시 접은 구역의 쪽(0부터)에 놓인 글자의 차례나 자리가 화면과 다름. 그 구역들의 쪽 수가 다르면 처음
     /// 어긋난 쪽.
     Look { page: u32 },
+    /// 머리말·꼬리말·각주·미주 안의 문단이 가리키는 모양 번호(글자·문단 모양, 스타일)가 개수 범위 밖.
+    NoteRefs,
+    /// 머리말·꼬리말·각주·미주 안의 `index`번째 문단(`note_format_walk` 순서)의 글자·문단 모양 값이나 스타일 이름이 화면과 다름.
+    /// 문단 수가 다르면 짧은 쪽 길이.
+    NoteFormat { index: usize },
 }
 
 pub use super::unit_check::verify_units;
@@ -268,12 +275,76 @@ pub fn format_walk(core: &DocumentCore) -> Vec<String> {
     out
 }
 
-/// 범위 밖 모양 참조의 수: 문단의 글자 모양·문단 모양·스타일, 구간의 글자 모양, 글자 모양의 글꼴 번호(언어마다.
+/// 머리말·꼬리말·각주·미주 안의 문단을(그 안 표 칸까지, 재귀) 문서 차례로 돌린다: 놓인 본문 문단(구역, 최상위 순번), 바로 바깥 것의
+/// 이름, 문단. 어디까지 보는지는 `note_walk`와 같다: 표 칸 안의 각주는 보고 글상자(도형) 안은 보지 않는다.
+fn for_each_note_para(core: &DocumentCore, f: &mut impl FnMut((usize, usize), &'static str, &Paragraph)) {
+    fn rec(
+        p: &Paragraph,
+        at: (usize, usize),
+        kind: Option<&'static str>,
+        f: &mut impl FnMut((usize, usize), &'static str, &Paragraph),
+    ) {
+        if let Some(kind) = kind {
+            f(at, kind, p);
+        }
+        for control in &p.controls {
+            let (kind, inside) = match control {
+                Control::Table(table) => {
+                    for q in table.cells.iter().flat_map(|c| &c.paragraphs) {
+                        rec(q, at, kind, f);
+                    }
+                    continue;
+                }
+                Control::Header(h) => ("머리말", &h.paragraphs),
+                Control::Footer(h) => ("꼬리말", &h.paragraphs),
+                Control::Footnote(n) => ("각주", &n.paragraphs),
+                Control::Endnote(n) => ("미주", &n.paragraphs),
+                _ => continue,
+            };
+            for q in inside {
+                rec(q, at, Some(kind), f);
+            }
+        }
+    }
+    for (si, section) in core.document().sections.iter().enumerate() {
+        for (pi, p) in section.paragraphs.iter().enumerate() {
+            rec(p, (si, pi), None, f);
+        }
+    }
+}
+
+/// 머리말·꼬리말·각주·미주 안의 문단마다 한 줄: `구역:문단 종류 `(놓인 본문 문단과 바로 바깥 것) 뒤에 `format_walk`의 줄.
+///
+/// 정돈은 하지 않는다: 편집 중의 쪽 번호·전체 쪽수 표지 글자는 저장본에서 공백과 자동 번호 컨트롤이 되지만 둘 다 한 글자라 구간이
+/// 같다. 글자 수가 바뀌는 파일 이름 표지는 빛글이 넣지 않는다(받은 파일의 것은 화면에도 필드로 있다).
+pub fn note_format_walk(core: &DocumentCore) -> Vec<String> {
+    let mut values = ShapeValues { core, chars: HashMap::new(), paras: HashMap::new() };
+    let mut out = Vec::new();
+    for_each_note_para(core, &mut |(s, p), kind, para| out.push(format!("{s}:{p} {kind} {}", values.line(para))));
+    out
+}
+
+/// 문단 하나의 범위 밖 참조 수: 문단 모양, 스타일, 구간의 글자 모양.
+fn para_bad_refs(core: &DocumentCore, p: &Paragraph) -> usize {
+    let info = &core.document().doc_info;
+    usize::from(usize::from(p.para_shape_id) >= info.para_shapes.len())
+        + usize::from(usize::from(p.style_id) >= info.styles.len())
+        + p.char_shapes.iter().filter(|r| (r.char_shape_id as usize) >= info.char_shapes.len()).count()
+}
+
+/// 머리말·꼬리말·각주·미주 안의 문단들의 범위 밖 모양 참조 수. `format_bad_refs`에는 들지 않는다.
+pub fn note_bad_refs(core: &DocumentCore) -> usize {
+    let mut bad = 0;
+    for_each_note_para(core, &mut |_, _, p| bad += para_bad_refs(core, p));
+    bad
+}
+
+/// 범위 밖 모양 참조의 수: 본문과 표 칸 문단의 글자 모양·문단 모양·스타일, 구간의 글자 모양, 글자 모양의 글꼴 번호(언어마다.
 /// 글꼴 목록이 빈 언어는 어떤 번호도 범위 밖이다), 스타일이 가리키는 문단·글자 모양, 머리가 번호·글머리표인 문단
 /// 모양의 순번(1부터. 0은 없음, 개요는 보지 않는다). 받은 파일에 처음부터 있던 것도 세므로, 검증은 저장 전 수와 견준다.
 pub fn format_bad_refs(core: &DocumentCore) -> usize {
     let info = &core.document().doc_info;
-    let (n_char, n_para, n_style) = (info.char_shapes.len(), info.para_shapes.len(), info.styles.len());
+    let (n_char, n_para) = (info.char_shapes.len(), info.para_shapes.len());
     let mut bad = 0;
     for cs in &info.char_shapes {
         for (lang, &id) in cs.font_ids.iter().enumerate() {
@@ -291,11 +362,7 @@ pub fn format_bad_refs(core: &DocumentCore) -> usize {
         };
         bad += usize::from(usize::from(ps.numbering_id) > n);
     }
-    for_each_para(core, &mut |p| {
-        bad += usize::from(usize::from(p.para_shape_id) >= n_para)
-            + usize::from(usize::from(p.style_id) >= n_style)
-            + p.char_shapes.iter().filter(|r| (r.char_shape_id as usize) >= n_char).count();
-    });
+    for_each_para(core, &mut |p| bad += para_bad_refs(core, p));
     bad
 }
 
@@ -312,12 +379,15 @@ pub fn format_expect(core: &DocumentCore) -> FormatExpect {
     FormatExpect { lines: format_walk(core), bad_refs: format_bad_refs(core), layout: Box::new(layout_expect(core)) }
 }
 
-/// 저장 검증이 견줄 쪽의 생김새(두 번째 바퀴 N1): 저장 직전 화면의 모형에서 뜬 세 걷기.
+/// 저장 검증이 견줄 쪽의 생김새(두 번째 바퀴 N1): 저장 직전 화면의 모형에서 뜬 걷기들.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LayoutExpect {
     pub breaks: Vec<u8>,
     pub pages: Vec<String>,
     pub notes: Vec<String>,
+    /// 머리말·꼬리말·각주·미주 안의 모양(`note_format_walk`)과 범위 밖 참조 수(`note_bad_refs`).
+    pub note_shapes: Vec<String>,
+    pub note_bad_refs: usize,
     /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
     pub refolded: Vec<u32>,
     /// 그 구역들의 `look_walk`.
@@ -325,7 +395,14 @@ pub struct LayoutExpect {
 }
 
 pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
-    LayoutExpect { breaks: break_walk(core), pages: page_walk(core), notes: note_walk(core), ..LayoutExpect::default() }
+    LayoutExpect {
+        breaks: break_walk(core),
+        pages: page_walk(core),
+        notes: note_walk(core),
+        note_shapes: note_format_walk(core),
+        note_bad_refs: note_bad_refs(core),
+        ..LayoutExpect::default()
+    }
 }
 
 impl LayoutExpect {
@@ -619,6 +696,14 @@ fn first_layout_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyF
     first_look_diff(&look_walk(core, &want.refolded), &want.look).map(|page| VerifyFailure::Look { page })
 }
 
+/// 보존본의 머리말·꼬리말·각주·미주 안의 모양이 화면과 처음 다른 곳. 받은 파일에 처음부터 있던 깨진 참조는 저장 전 수에 들어 있다.
+fn first_note_shape_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    if note_bad_refs(core) > want.note_bad_refs {
+        return Some(VerifyFailure::NoteRefs);
+    }
+    first_mismatch(&note_format_walk(core), &want.note_shapes).map(|index| VerifyFailure::NoteFormat { index })
+}
+
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
 pub type PictureHash = Option<[u8; 32]>;
 
@@ -861,7 +946,9 @@ pub(crate) fn verify_with(
             return Err(VerifyFailure::Format { index });
         }
         look(&core);
-        (core.page_count(), table_walk(&core), first_layout_diff(&core, &expected_shapes.layout))
+        let layout = &expected_shapes.layout;
+        let diff = first_layout_diff(&core, layout).or_else(|| first_note_shape_diff(&core, layout));
+        (core.page_count(), table_walk(&core), diff)
     };
     let (page_count, preserved_tables, layout_diff) = page_count;
     let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
