@@ -52,7 +52,9 @@ export interface DocSummary {
   docId: DocId; name: string; format: DocFormat | null;
   status: DocStatus; existing: boolean; newDoc: NewDocInfo | null;
 }
-export interface PageBox { index: number; width: number; height: number; pageNumber: number }
+export interface PageBox { index: number; width: number; height: number; pageNumber: number;
+  /** 아래 여백(꼬리말 자리)이 시작하는 y. 본문은 이 위에서 끝난다. 핵심부는 늘 보낸다(없으면 아래 여백을 모르는 쪽). */
+  footerTop?: number }
 export interface PagesInfo { docId: DocId; pageCount: number; pages: PageBox[] }
 export interface PageSvg { docId: DocId; page: number; rev: number; svg: string }
 
@@ -67,6 +69,8 @@ export type EditCmd =
   | { kind: 'ReplaceRange'; start: TextPos; end: TextPos; text: string; expect: string }
   /** 쪽 나누기: on = `at`에서 새 쪽을 시작(문단 맨 앞이면 표시만, 가운데면 문단을 나눈다), off = 그 문단의 쪽 나눔을 지운다. */
   | { kind: 'PageBreak'; at: TextPos; on: boolean }
+  /** 쪽 번호(혼자 온다): `pos` 0 없애기, 1~3 위(왼쪽·가운데·오른쪽), 4~6 아래, 7~10 바깥·안쪽. `style` 번호 모양(0 = 1·2·3), `dash` 양옆 줄표. */
+  | { kind: 'SetPageNumber'; section: number; pos: number; style: number; dash: boolean }
   // ---- M3c 그림 넣기 (그림 명령은 `docEdit`의 cmds에 혼자 온다) ----
   | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
   | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
@@ -196,6 +200,8 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean;
   /** 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작한다. */
   pageBreak: boolean }
+/** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
+export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
   colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
 /** 알약의 저장 상태 글. */
@@ -259,6 +265,7 @@ export interface Backend {
   // ---- M3d 글자·문단 모양과 스타일 ----
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
+  docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
@@ -374,7 +381,7 @@ export function isAppInfo(v: unknown): v is AppInfo {
 function isPageBox(v: unknown): v is PageBox {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['index', 'width', 'height', 'pageNumber']) &&
+    (v.footerTop === undefined ? hasExactKeys(v, ['index', 'width', 'height', 'pageNumber']) : hasExactKeys(v, ['index', 'width', 'height', 'pageNumber', 'footerTop']) && isNum(v.footerTop)) &&
     isUint(v.index) &&
     isNum(v.width) &&
     isNum(v.height) &&
@@ -552,6 +559,24 @@ export function isDocCatalog(v: unknown): v is DocCatalog {
   );
 }
 
+const isPageNumberPos = (v: unknown): v is number => isUint(v) && v <= 10;
+/** 128·129는 기호 모양: 새로 고르지는 않지만 이미 그런 것의 자리를 옮길 때 그대로 보낸다. */
+const isPageNumberStyle = (v: unknown): v is number => isUint(v) && (v <= 16 || v === 128 || v === 129);
+
+export function isPageNumberState(v: unknown): v is PageNumberState {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'section', 'pos', 'style', 'dash', 'locked']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.section) &&
+    isPageNumberPos(v.pos) &&
+    isPageNumberStyle(v.style) &&
+    isBool(v.dash) &&
+    isBool(v.locked)
+  );
+}
+
 export function isEditCmd(v: unknown): v is EditCmd {
   if (!isRec(v)) return false;
   switch (v.kind) {
@@ -564,6 +589,14 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'at']) && isTextPos(v.at);
     case 'PageBreak':
       return hasExactKeys(v, ['kind', 'at', 'on']) && isTextPos(v.at) && isBool(v.on);
+    case 'SetPageNumber':
+      return (
+        hasExactKeys(v, ['kind', 'section', 'pos', 'style', 'dash']) &&
+        isUint(v.section) &&
+        isPageNumberPos(v.pos) &&
+        isPageNumberStyle(v.style) &&
+        isBool(v.dash)
+      );
     case 'ReplaceRange':
       return (
         hasExactKeys(v, ['kind', 'start', 'end', 'text', 'expect']) &&

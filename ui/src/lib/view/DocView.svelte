@@ -19,7 +19,7 @@
   import type { DocTab } from '../docs/docs.svelte';
   import type { Backend, ErrorCode, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
-  import { clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
+  import { BOTTOM_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
@@ -28,6 +28,10 @@
   import Overlay from '../edit/Overlay.svelte';
   import EditSurface from '../edit/EditSurface.svelte';
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+  import PageNumberTool from '../edit/PageNumberTool.svelte';
+  import { nearSpot } from '../edit/pageNumber';
+  import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+  import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
   import CheckMarks from '../check/CheckMarks.svelte';
@@ -448,6 +452,64 @@
     }
     surface?.commitComposition(true);
     return (await editor?.pageBreak()) ?? false;
+  }
+
+  // ---- 쪽 번호(N2) ----
+  /** 열린 쪽 번호 판: 누른 쪽과 쪽 좌표. 연 편집 세션이 내려가거나 모두 보기로 가면 보이지 않는다. */
+  let numberTool = $state.raw<{ editor: EditorSession; page: number; x: number; y: number } | null>(null);
+  const boxOf = (page: number) => pages.find((p) => p.index === page);
+  const footer = $derived(
+    docCaps(tab.format).format
+      ? {
+          has: (page: number, y: number) => y > (boxOf(page)?.footerTop ?? Infinity),
+          open: (page: number, x: number, y: number) => void openNumberTool(page, x, y),
+        }
+      : null,
+  );
+  const numberAnchor = $derived.by(() => {
+    const n = numberTool;
+    const p = n && n.editor === editor ? places.find((q) => q.page === n.page) : undefined;
+    const b = n && boxOf(n.page);
+    if (!n || !p || !b) return null;
+    // 누른 점이 아니라 아래 여백 전체를 비켜 선다: 넣은 번호가 판에 가리지 않는다.
+    const top = Math.min(b.footerTop ?? n.y, n.y);
+    return { left: p.left + n.x * p.scale, top: p.top + top * p.scale, width: 0, height: (b.height - top) * p.scale };
+  });
+
+  /** 아래 여백을 눌렀다: 판을 연다. 본문이 여백까지 넘친 쪽에서 글을 눌렀으면 지금처럼 커서를 놓는다. */
+  async function openNumberTool(page: number, x: number, y: number): Promise<void> {
+    const ed = editor;
+    if (!ed) return;
+    const rect = (await backend.docHit(tab.docId, page, x, y).catch(() => null))?.rect;
+    if (ed !== editor) return;
+    if (rect && rect.page === page && y >= rect.y && y <= rect.y + rect.height) return ed.dispatch({ kind: 'place', page, x, y, extend: false });
+    numberTool = { editor: ed, page, x, y };
+  }
+
+  /** 지금 쪽의 아래 여백에 쪽 번호 판을 연다(막대 `/쪽번호`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false. */
+  export function pageNumber(): boolean {
+    if (mode === 'grid') {
+      onnotice?.(PAGE_NUMBER_TEXT.grid);
+      return false;
+    }
+    const b = boxOf(curIndex);
+    if (!editor || !b) return false;
+    surface?.commitComposition(true);
+    numberTool = { editor, page: b.index, x: b.width / 2, y: ((b.footerTop ?? b.height) + b.height) / 2 };
+    // 고른 것이 바로 보이게 종이 끝이 입력 막대 위로 오도록 내린다.
+    const pl = places.find((q) => q.page === b.index);
+    const next =
+      pl && scroller ? scrollToReveal(scroller.scrollTop, vh, pl.top + numberTool.y * pl.scale, (b.height - numberTool.y) * pl.scale, BOTTOM_PAD) : null;
+    if (scroller && next !== null) {
+      scroller.scrollTop = next;
+      scrollTop = scroller.scrollTop;
+    }
+    return true;
+  }
+
+  function closeNumberTool(refocus: boolean): void {
+    numberTool = null;
+    if (refocus) surface?.focusInput();
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
@@ -938,7 +1000,22 @@
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
         blocked={!!fan?.open}
+        {footer}
       />
+      {#if numberTool && numberAnchor}
+        {#key numberTool}
+          <PageNumberTool
+            {backend}
+            docId={tab.docId}
+            {editor}
+            page={numberTool.page}
+            near={nearSpot(numberTool.x / (boxOf(numberTool.page)?.width ?? 1))}
+            anchor={numberAnchor}
+            view={viewRect}
+            onclose={closeNumberTool}
+          />
+        {/key}
+      {/if}
     {/if}
   </div>
 </div>

@@ -374,6 +374,10 @@ required-features = ["testkit"]
 name = "page_break"
 required-features = ["testkit"]
 
+[[test]]
+name = "page_number"
+required-features = ["testkit"]
+
 [[example]]
 name = "no_net_tour"
 required-features = ["testkit"]

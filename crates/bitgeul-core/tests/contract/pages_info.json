@@ -6,13 +6,15 @@
       "index": 0,
       "width": 793.7,
       "height": 1122.5,
-      "pageNumber": 1
+      "pageNumber": 1,
+      "footerTop": 1009.1
     },
     {
       "index": 1,
       "width": 793.7,
       "height": 1122.5,
-      "pageNumber": 2
+      "pageNumber": 2,
+      "footerTop": 1009.1
     }
   ]
 }

@@ -28,7 +28,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretRect, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
+    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PicInfo,
     Selection, TextPos,
 };
 
@@ -66,6 +66,7 @@ pub(crate) enum Job {
     Tables { pages: Vec<u32>, reply: Reply<DocTables> },
     /// 지금 모양 값(M3d). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
+    PageNumber { page: u32, reply: Reply<PageNumberState> },
     /// 문서 카탈로그(M3d). hwpx는 병합 기준을 먼저 만들 수 있어 상태를 새로 적는다.
     Catalog(Reply<DocCatalog>),
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
@@ -142,6 +143,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::FormatState { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::PageNumber { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::Catalog(reply) => {
@@ -603,6 +607,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::FormatState { start, end, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.format_state(&start, &end).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::PageNumber { page, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.page_number_state(page).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });

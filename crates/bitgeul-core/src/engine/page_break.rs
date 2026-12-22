@@ -163,13 +163,24 @@ pub(crate) fn exec(
     if act == Act::Nothing {
         return Ok(None);
     }
-    let before = journal.snapshot(&[at.section]);
+    let (caret, undo) = with_snapshot(core, journal, at.section, |core, journal| run(core, journal, at, act))?;
+    Ok(Some(Applied { forward: cmd.clone(), undo, caret }))
+}
+
+/// 명령 전 문서 사본을 떠 두고 `run`을 돌린다. 되면 그 사본이 되돌리기가 되고, 실패하면 사본으로 되돌리고 그 오류로 답한다.
+pub(crate) fn with_snapshot<T>(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    section: u32,
+    run: impl FnOnce(&mut DocumentCore, &mut EditJournal) -> Result<T, EngineError>,
+) -> Result<(T, Undo), EngineError> {
+    let before = journal.snapshot(&[section]);
     let id = core.save_snapshot_native();
-    match run(core, journal, at, act) {
-        Ok(caret) => Ok(Some(Applied { forward: cmd.clone(), undo: Undo::Snapshot { id, journal: before }, caret })),
+    match run(core, journal) {
+        Ok(v) => Ok((v, Undo::Snapshot { id, journal: before })),
         Err(e) => {
             if let Err(r) = core.restore_snapshot_native(id) {
-                eprintln!("빛글: 실패한 쪽 나누기 되살리기 실패: {r}");
+                eprintln!("빛글: 실패한 명령 되살리기 실패: {r}");
             }
             core.discard_snapshot_native(id);
             journal.restore(&before);

@@ -186,6 +186,10 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: FormatArgs = parse(args)?;
             json(&core.docs.format_state(&a.doc_id, a.start, a.end).map_err(CmdError::new)?)
         }
+        "doc_page_number" => {
+            let a: PageArgs = parse(args)?;
+            json(&core.docs.page_number(&a.doc_id, a.page).map_err(CmdError::new)?)
+        }
         "doc_catalog" => {
             let a: CatalogArgs = parse(args)?;
             json(&core.docs.catalog(&a.doc_id).map_err(CmdError::new)?)

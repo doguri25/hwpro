@@ -11,7 +11,7 @@ use bitgeul_core::protocol::{
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
-    NotEditableReason, OpenStage, PageBox, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
+    NotEditableReason, OpenStage, PageBox, PageNumberState, PagePics, PagePictures, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
@@ -160,7 +160,11 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableCreate { at: body(5, 0), rows: 3, cols: 4 },
         EditCmd::TableDelete { table: tbl_ref() },
         EditCmd::PageBreak { at: body(2, 3), on: true },
+        EditCmd::SetPageNumber { section: 0, pos: 5, style: 0, dash: true, para: None },
     ]
+}
+fn page_number_state() -> PageNumberState {
+    PageNumberState { doc_id: "d1".into(), revision: 4, section: 0, pos: 5, style: 0, dash: true, locked: false }
 }
 fn tbl_ref() -> TableRef {
     PicRef { section: 0, para: 3, cell: vec![], control: 0 }
@@ -509,8 +513,8 @@ fn cases() -> Vec<(&'static str, String)> {
                 doc_id: "d1".into(),
                 page_count: 2,
                 pages: vec![
-                    PageBox { index: 0, width: 793.7, height: 1122.5, page_number: 1 },
-                    PageBox { index: 1, width: 793.7, height: 1122.5, page_number: 2 },
+                    PageBox { index: 0, width: 793.7, height: 1122.5, page_number: 1, footer_top: 1009.1 },
+                    PageBox { index: 1, width: 793.7, height: 1122.5, page_number: 2, footer_top: 1009.1 },
                 ],
             }),
         ),
@@ -533,6 +537,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
         ("format_state.json", j(&format_state())),
+        ("page_number_state.json", j(&page_number_state())),
         ("doc_catalog.json", j(&doc_catalog())),
         ("pic_info.json", j(&pic_info())),
         ("page_pictures.json", j(&page_pictures())),
@@ -640,10 +645,16 @@ fn edit_cmds_roundtrip() {
             "TableBorder",
             "TableCreate",
             "TableDelete",
-            "PageBreak"
+            "PageBreak",
+            "SetPageNumber"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
+    // 놓을 문단은 엔진만 고른다: 화면으로 나가지 않고, 화면이 보내도 읽지 않는다.
+    assert!(file[25].as_object().unwrap().get("para").is_none());
+    let sent = serde_json::json!({"kind": "SetPageNumber", "section": 0, "pos": 5, "style": 0, "dash": true, "para": 3});
+    let got = serde_json::from_value::<EditCmd>(sent).unwrap();
+    assert_eq!(got, EditCmd::SetPageNumber { section: 0, pos: 5, style: 0, dash: true, para: None });
 
     let cell_file = stored("text_pos_cell.json");
     assert_eq!(serde_json::to_value(cell_pos()).unwrap(), cell_file);

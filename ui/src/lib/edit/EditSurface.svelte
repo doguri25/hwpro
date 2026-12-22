@@ -30,6 +30,7 @@
     tables = null,
     ontablekey,
     blocked = false,
+    footer = null,
   }: {
     editor: EditorSession;
     backend: Backend;
@@ -61,11 +62,15 @@
      * 글쇠는 막지 않고 그대로 올려 보낸다(창 글쇠 처리 앞에서 부채가 받는다).
      */
     blocked?: boolean;
+    /** 종이의 아래 여백(쪽 px). 여백을 눌렀다 그대로 떼면 커서를 옮기지 않고 `open`을 부른다. 끌면 지금처럼 글을 고른다. */
+    footer?: { has: (page: number, y: number) => boolean; open: (page: number, x: number, y: number) => void } | null;
   } = $props();
 
   let ta = $state<HTMLTextAreaElement>();
   let ime = initialIme();
   const tracker = new PointerTracker();
+  /** 아래 여백을 누른 채 아직 떼지도 끌지도 않은 누름. */
+  let footerPress: Extract<ReturnType<PointerTracker['down']>, { kind: 'place' }> | null = null;
 
   const box = $derived(editor.caret?.rect ? caretBox(places, editor.caret.rect) : null);
   $effect(() => {
@@ -353,6 +358,14 @@
   $effect(() => {
     const el = scroller;
     if (!el) return;
+    /** 이 점이 든 쪽과 쪽 좌표. `toPage`는 쪽 밖의 점을 가장 가까운 쪽 끝으로 당기므로, 쪽 밖이면 null로 가른다. */
+    const pageAt = (p: { x: number; y: number }) => {
+      const at = toPage(places, p.x, p.y);
+      const pl = at ? places.find((q) => q.page === at.page) : undefined;
+      const inside =
+        !!pl && p.x >= pl.left && p.x <= pl.left + (pl.width ?? Infinity) && p.y >= pl.top && p.y <= pl.top + (pl.height ?? Infinity);
+      return inside ? at : null;
+    };
     const down = (e: PointerEvent) => {
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
@@ -361,14 +374,10 @@
       if (ime.composing) ta?.blur();
       ta?.focus({ preventScroll: true });
       const p = content(e, el);
+      const at = e.shiftKey ? null : pageAt(p);
       // 누른 점을 덮는 그림이 있으면 고르고 글 자리로 가지 않는다. 아니면 고르기를 풀고 지금처럼.
       if (pictures) {
-        const at = e.shiftKey ? null : toPage(places, p.x, p.y);
-        const pl = at ? places.find((q) => q.page === at.page) : undefined;
-        // toPage는 쪽 밖의 점을 가장 가까운 쪽 끝으로 당기므로, 쪽 안을 누른 때만 그림을 찾는다.
-        const inside =
-          !!pl && p.x >= pl.left && p.x <= pl.left + (pl.width ?? Infinity) && p.y >= pl.top && p.y <= pl.top + (pl.height ?? Infinity);
-        const hit = at && inside ? pictures.pick(at.page, at.x, at.y) : null;
+        const hit = at ? pictures.pick(at.page, at.x, at.y) : null;
         if (hit) {
           pictures.select(hit.at);
           return;
@@ -383,12 +392,23 @@
         if (i) tables.press(i.page, i.x, i.y);
         cellDragging = false;
       }
-      if (i) editor.dispatch(i);
+      // 아래 여백은 뗄 때 정한다(끌기의 시작일 수 있다).
+      footerPress = i?.kind === 'place' && at && footer?.has(at.page, at.y) ? i : null;
+      if (i && !footerPress) editor.dispatch(i);
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
       const i = tracker.move(p.x, p.y, places);
-      if (!i) return;
+      if (!i) {
+        // 아래 여백 위에서는 누를 수 있는 곳임을 커서로 보인다.
+        const at = footer && !blocked && e.buttons === 0 && e.target instanceof Node && el.contains(e.target) ? pageAt(p) : null;
+        el.style.cursor = at && footer?.has(at.page, at.y) ? 'pointer' : '';
+        return;
+      }
+      if (footerPress) {
+        editor.dispatch(footerPress);
+        footerPress = null;
+      }
       dragging = true;
       if (tables?.dragTo(i.page, i.x, i.y) === 'cells') {
         // 칸 선택으로 바뀌었다: 끌던 글 선택은 거둔다(누른 자리에 커서). 글 선택 끌기는 더 보내지 않는다.
@@ -408,7 +428,10 @@
       }
       editor.dispatch(i);
     };
-    const up = () => {
+    const up = (e: PointerEvent) => {
+      const f = footerPress;
+      footerPress = null;
+      if (f && e.type === 'pointerup') footer?.open(f.page, f.x, f.y);
       tracker.up();
       tables?.release();
       cellDragging = false;
@@ -446,6 +469,8 @@
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
+      el.style.cursor = '';
+      footerPress = null;
       tracker.up();
     };
   });

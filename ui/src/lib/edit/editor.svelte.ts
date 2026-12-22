@@ -759,6 +759,12 @@ export class EditorSession {
     const r = await this.backend.docEdit(this.docId, cmds);
     this.lastRtt = this.now() - t0;
     this.clearSlot();
+    // 쪽 번호는 본문 글을 옮기지 않는다: 보던 곳(커서·선택·스크롤)을 그대로 두고 수정 번호만 반영한다.
+    if (!this.disposed && cmds.every((c) => c.kind === 'SetPageNumber')) {
+      this.revision = r.revision;
+      this.onRevision(r.revision, r.pageCount, true);
+      return r;
+    }
     const before = this.caret;
     this.applyResult(r, true);
     const h = this.hold;

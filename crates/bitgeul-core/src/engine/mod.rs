@@ -22,6 +22,7 @@ pub(crate) mod format;
 pub mod history;
 pub mod journal;
 pub(crate) mod page_break;
+pub(crate) mod page_number;
 pub mod pages;
 /// PDF 만들기(첫 바퀴 B1).
 pub mod pdf;
@@ -60,10 +61,10 @@ pub use journal::{EditJournal, JournalSnapshot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
-use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError};
+use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions};
 use crate::protocol::{
     Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
-    PicInfo, PicName, TextPos,
+    PageNumberState, PicInfo, PicName, TextPos,
 };
 use edit::Applied;
 use journal::Origin;
@@ -120,6 +121,9 @@ pub struct DocEngine {
     /// 시험용: 다음 `apply`에서 명령 n개를 실행한 뒤 실패를 흉내 낸다.
     #[cfg(feature = "testkit")]
     fail_after: Option<usize>,
+    /// 시험 고리: 다음 "저장본의 쪽 수" 견줌의 답(다름 또는 내보내기 실패, 한 번만).
+    #[cfg(feature = "testkit")]
+    other_pages: Option<Result<bool, EngineError>>,
     /// 시험용: 마지막 `apply`가 실행한 명령(할 일 없는 명령 제외).
     #[cfg(feature = "testkit")]
     last_applied: Vec<AppliedView>,
@@ -193,6 +197,8 @@ impl DocEngine {
             save_slot: save::SaveSlot::default(),
             #[cfg(feature = "testkit")]
             fail_after: None,
+            #[cfg(feature = "testkit")]
+            other_pages: None,
             #[cfg(feature = "testkit")]
             last_applied: Vec::new(),
             page_index: find::PageIndex::default(),
@@ -347,6 +353,10 @@ impl DocEngine {
         if cmds.len() > 1 && cmds.iter().any(table::is_table_cmd) {
             return Err(EngineError::new(ErrorCode::BadArgs, "표 명령은 혼자 와야 함"));
         }
+        // 쪽 번호도 혼자 온다(N2): 놓을 문단을 지금 쪽 나눔으로 고르는데, 묶음 안에서는 앞 명령의 쪽 나눔이 아직 없다.
+        if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::SetPageNumber { .. })) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "쪽 번호 명령은 혼자 와야 함"));
+        }
         for cmd in cmds {
             edit::precheck(cmd)?;
         }
@@ -489,6 +499,9 @@ impl DocEngine {
         if matches!(cmd, EditCmd::PageBreak { .. }) {
             return self.exec_page_break(index, cmd, base);
         }
+        if matches!(cmd, EditCmd::SetPageNumber { .. }) {
+            return self.exec_page_number(index, cmd, base);
+        }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
         let (a, cells) = if table::is_table_cmd(cmd) {
@@ -516,6 +529,117 @@ impl DocEngine {
             Some(a) => Step { caret: a.caret.clone(), applied: vec![a], skipped, cells: None },
             None => Step { caret: edit::start_pos(cmd), applied: Vec::new(), skipped: 0, cells: None },
         })
+    }
+
+    /// 쪽 번호 하나(N2). 고칠 문단이 하나라도 통째로 열려 있지 않거나 놓을 문단이 없으면 `NOT_EDITABLE`(문서는 그대로).
+    /// 기록에는 고른 문단이 든 명령이 남아 다시 하기가 같은 문단에 놓는다. 할 일이 없으면 기록하지 않는다.
+    fn exec_page_number(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        let mut run = cmd.clone();
+        let applied = match page_number::plan(&self.core, cmd)? {
+            None => None,
+            Some(plan) => {
+                let EditCmd::SetPageNumber { section, para, .. } = &mut run else {
+                    return Err(EngineError::bad_position());
+                };
+                if !self.can_set_page_number(base, *section, &plan, para)? {
+                    return Err(EngineError::not_editable());
+                }
+                let section = *section;
+                let risky = self.format != DocFormat::Hwpx
+                    && plan.paras.iter().chain(para.as_ref()).any(|p| page_number::has_made_lines(&self.core, section, *p));
+                self.injected_failure(index)?;
+                let before = self.journal.snapshot(&[section]);
+                let applied = page_number::exec(&mut self.core, &mut self.journal, &run)?;
+                // 다르거나 견줄 수 없으면(내보내기 실패) 넣은 것을 되돌리고 답한다.
+                let same = if risky { self.saves_the_same_pages() } else { Ok(true) };
+                if !matches!(same, Ok(true)) {
+                    if !self.roll_back(applied.as_slice(), &before) {
+                        // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다(`apply`와 같다).
+                        self.after_change();
+                    }
+                    return Err(same.err().unwrap_or_else(EngineError::not_editable));
+                }
+                applied
+            }
+        };
+        Ok(Step { applied: applied.into_iter().collect(), caret: edit::start_pos(cmd), skipped: 0, cells: None })
+    }
+
+    /// 지금 문서를 저장하면 저장본의 쪽 수가 편집본과 같은가(저장 검증과 같은 견줌, `page_number::has_made_lines`인 문단만 묻는다).
+    fn saves_the_same_pages(&mut self) -> Result<bool, EngineError> {
+        #[cfg(feature = "testkit")]
+        if let Some(r) = self.other_pages.take() {
+            return r;
+        }
+        let snap = self.export_for_save()?;
+        let pages = |b: &[u8]| DocumentCore::from_bytes(b).ok().map(|d| d.page_count());
+        Ok(match preserve::merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
+            Ok((out, _)) => pages(&out).is_some_and(|n| pages(&snap.r1) == Some(n)),
+            Err(_) => false,
+        })
+    }
+
+    /// 쪽 번호의 할 일을 할 수 있는가. 새로 놓아야 하면 놓을 문단을 `para`에 적는다.
+    fn can_set_page_number(
+        &self,
+        base: &PreserveBase,
+        section: u32,
+        plan: &page_number::Plan,
+        para: &mut Option<u32>,
+    ) -> Result<bool, EngineError> {
+        let open = |p: u32| {
+            #[cfg(feature = "testkit")]
+            if self.skip_locks {
+                return true;
+            }
+            !self.pos_locked(base, &TextPos { section, para: p, offset: 0, cell: vec![] }, Need::Whole)
+        };
+        if !plan.paras.iter().all(|p| open(*p)) {
+            return Ok(false);
+        }
+        if plan.puts() {
+            *para = page_number::place(&self.core, section, open)?;
+            return Ok(para.is_some());
+        }
+        Ok(true)
+    }
+
+    /// `page`쪽이 든 구역의 쪽 번호(`doc_page_number`). 보기 전용 문서도 답한다(`locked`가 참). `doc_id`는 비워 둔다.
+    pub fn page_number_state(&mut self, page: u32) -> Result<PageNumberState, EngineError> {
+        if page >= self.page_count() {
+            return Err(EngineError::new(ErrorCode::PageOutOfRange, format!("{page}쪽 요청, 전체 {}쪽", self.page_count())));
+        }
+        let info = self
+            .core
+            .get_page_info_native(page)
+            .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("{page}쪽 정보: {e}")))?;
+        let section = pages::section_of(&info)?;
+        let now = page_number::current(&self.core, section)?;
+        let locked = !self.page_number_open(section, now.as_ref().map_or(0, |v| v.position));
+        let v = now.unwrap_or_default();
+        Ok(PageNumberState {
+            doc_id: String::new(),
+            revision: self.revision,
+            section,
+            pos: v.position,
+            style: v.format,
+            dash: v.dash_char != '\0',
+            locked,
+        })
+    }
+
+    /// 이 구역의 쪽 번호를 바꿀 수 있나(지금 자리 `now`와 다른 자리를 골라 본다).
+    fn page_number_open(&mut self, section: u32, now: u8) -> bool {
+        if !self.editability.editable {
+            return false;
+        }
+        let Ok(base) = self.ensure_base() else { return false };
+        let pos = if now == 5 { 4 } else { 5 };
+        let probe = EditCmd::SetPageNumber { section, pos, style: 0, dash: false, para: None };
+        match page_number::plan(&self.core, &probe) {
+            Ok(Some(plan)) => self.can_set_page_number(&base, section, &plan, &mut None).unwrap_or(false),
+            _ => false,
+        }
     }
 
     /// 시험 고리: `fail_after_for_test(n)`이면 명령 n개를 실행한 뒤 실패를 흉내 낸다(한 번만).
@@ -939,6 +1063,13 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn fail_after_for_test(&mut self, n: usize) {
         self.fail_after = Some(n);
+    }
+
+    /// 시험용: 쪽 번호를 넣은 뒤 저장본과의 견줌이 이 답을 하게 한다(견줌이 있을 때 한 번만).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn force_other_pages_for_test(&mut self, answer: Result<bool, EngineError>) {
+        self.other_pages = Some(answer);
     }
 
     /// 시험용: 마지막 `apply`가 실행한 명령과 역연산(할 일 없는 명령 제외).

@@ -29,6 +29,7 @@ import {
   isRecAudio,
   isMoved,
   isPageSvg,
+  isPageNumberState,
   isPagesInfo,
   isPagePictures,
   isPicInfo,
@@ -55,7 +56,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 25 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 26 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -66,6 +67,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['format_state', isFormatState],
+  ['page_number_state', isPageNumberState],
   ['doc_catalog', isDocCatalog],
   ['selection', isSelection],
   ['moved', (v) => Array.isArray(v) && v.length > 0 && v.every(isMoved)],
@@ -508,6 +510,19 @@ describe('모양 계약', () => {
     expect(isEditCmd({ kind: 'PageBreak', at: P, on: 1 })).toBe(false);
     expect(isFormatState({ ...formatStateJson, pageBreak: true })).toBe(true);
     expect(isFormatState({ ...formatStateJson, pageBreak: undefined })).toBe(false);
+  });
+
+  test('쪽 번호 명령과 지금 값, 아래 여백(N2)', () => {
+    const cmd = (find('edit_cmds.json') as { kind: string }[]).find((c) => c.kind === 'SetPageNumber')!;
+    expect(isEditCmd(cmd)).toBe(true);
+    for (const bad of [{ pos: 11 }, { style: 17 }, { dash: 1 }, { section: -1 }, { para: 0 }]) expect(isEditCmd({ ...cmd, ...bad }), JSON.stringify(bad)).toBe(false);
+    expect(isEditCmd({ ...cmd, style: 129 })).toBe(true); // 사용자 기호의 자리만 옮길 때
+    const st = find('page_number_state.json') as object;
+    expect(isPageNumberState(st)).toBe(true);
+    for (const bad of [{ pos: null }, { locked: undefined }, { extra: 1 }]) expect(isPageNumberState({ ...st, ...bad }), JSON.stringify(bad)).toBe(false);
+    const pages = find('pages_info.json') as { pages: { footerTop: number; height: number }[] };
+    for (const p of pages.pages) expect(p.footerTop).toBeLessThan(p.height);
+    expect(isPagesInfo({ ...pages, pages: [{ ...pages.pages[0], footerTop: '1' }] })).toBe(false);
   });
 
   test('모양 명령 가드는 빠진 키를 받고 모르는 키·잘못된 값을 거절한다', () => {

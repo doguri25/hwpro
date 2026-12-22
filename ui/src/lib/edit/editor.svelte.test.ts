@@ -695,6 +695,24 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(s.caret?.pos).toEqual(r!.caret.pos);
   });
 
+  test('쪽 번호는 보던 곳을 지킨다: 커서·선택은 같은 것이고 수정 번호만 오른다', async () => {
+    const { fake, id, s, revs } = setupB(['abc', 'def']);
+    await s.caretAt(pos(1, 1));
+    s.dispatch({ kind: 'move', motion: 'lineEnd', extend: true });
+    await s.idle();
+    const { caret, selection, selectionText } = s;
+    expect(selectionText).toBe('ef');
+    const r = await s.applyBatch([{ kind: 'SetPageNumber', section: 0, pos: 5, style: 0, dash: true }]);
+    expect(r?.caret.pos).toEqual(pos(0, 0));
+    expect([s.caret, s.selection, s.selectionText]).toEqual([caret, selection, selectionText]);
+    expect(s.caret).toBe(caret);
+    expect(revs).toEqual([{ rev: 1, pageCount: 1, edited: true }]);
+    // 이어서 친 글은 그 선택에 들어간다.
+    s.dispatch({ kind: 'type', text: 'Z' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['abc', 'dZ']);
+  });
+
   test('batch waits behind queued typing', async () => {
     const { fake, id, s } = setupB(['abc']);
     s.dispatch({ kind: 'type', text: '가' });

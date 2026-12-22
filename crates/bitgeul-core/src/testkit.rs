@@ -1183,15 +1183,21 @@ fn add_heads(doc: &mut DocumentCore) {
 /// 홀수 문단(1·3·5·7·9)이 잠기고 짝수 문단이 열린다. 잠그는 손잡이는 `locked_hwp_fixture`(hwp, PARA_HEADER 22바이트)·
 /// `locked_hwpx_fixture`(hwpx, `charStyleIDRef`)와 같다.
 pub fn locked_format_fixture(hwpx: bool) -> Vec<u8> {
+    lock_paras(if hwpx { hwpx_fixture(1) } else { hwp_fixture(1) }, hwpx, |i| i % 2 == 1)
+}
+
+/// `o`(시험 코드가 만든 문서)의 구역 0에서 `which(문단 번호)`인 최상위 문단을 잠근 문서. 글과 문단 수는 같다.
+/// hwpx는 그 문단에 글이 있어야 한다.
+pub fn lock_paras(o: Vec<u8>, hwpx: bool, which: impl Fn(usize) -> bool) -> Vec<u8> {
     if hwpx {
-        return lock_hwpx_paras(&hwpx_fixture(1), |i| i % 2 == 1);
+        return lock_hwpx_paras(&o, which);
     }
     use crate::preserve::records::{parse_recs, units};
 
-    rewrite_hwp_section0(hwp_fixture(1), |mut sec| {
+    rewrite_hwp_section0(o, |mut sec| {
         let n = units(&parse_recs(&sec).expect("레코드")).len();
         // 뒤에서부터 줄여 앞 단위의 자리가 밀리지 않게 한다.
-        for k in (1..n).rev().filter(|k| k % 2 == 1) {
+        for k in (0..n).rev().filter(|k| which(*k)) {
             let start = units(&parse_recs(&sec).expect("레코드"))[k].start;
             sec = shrink_para_header(&sec, start);
         }

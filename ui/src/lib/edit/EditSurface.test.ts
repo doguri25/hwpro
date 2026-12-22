@@ -842,3 +842,76 @@ describe('EditSurface blocked', () => {
     expect(hits()).toBe(h0 + 2);
   });
 });
+
+describe('EditSurface 아래 여백(쪽 번호 자리)', () => {
+  const FOOT = 1000;
+  async function footSetup(blocked = false) {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
+    const editor = new EditorSession(fake, id, () => {});
+    editor.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+    await editor.idle();
+    const scroller = document.createElement('div');
+    document.body.append(scroller);
+    const open = vi.fn();
+    const footer = { has: (page: number, y: number) => page === 0 && y > FOOT, open };
+    const comp = mount(EditSurface, { target: scroller, props: { editor, backend: fake, docId: id, places, scroller, isMac: false, blocked, footer } });
+    flushSync();
+    cleanup.push(() => void unmount(comp), () => editor.dispose());
+    const at = (type: string, x: number, y: number, init: PointerEventInit = {}) => {
+      const target = type === 'pointerdown' ? scroller : window;
+      target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true, ...init }));
+    };
+    const hits = () => fake.calls.filter((c) => c.name === 'doc_hit').length;
+    return { editor, scroller, open, at, hits };
+  }
+
+  test('여백을 눌렀다 떼면 커서를 두고 그 자리를 알린다', async () => {
+    const { editor, open, at, hits } = await footSetup();
+    const caret = editor.caret;
+    at('pointerdown', 400, 1050);
+    expect(open).not.toHaveBeenCalled(); // 뗄 때 정한다
+    at('pointerup', 401, 1050);
+    await editor.idle();
+    expect(open.mock.calls).toEqual([[0, 400, 1050]]);
+    expect(hits()).toBe(0);
+    expect(editor.caret).toBe(caret);
+  });
+
+  test('본문·종이 밖·Shift 누름·취소된 누름은 가로채지 않는다', async () => {
+    const { editor, open, at, hits } = await footSetup();
+    at('pointerdown', 400, 990); // 글 아래 빈 본문
+    at('pointerup', 400, 990);
+    at('pointerdown', 900, 1050); // 종이 밖
+    at('pointerup', 900, 1050);
+    at('pointerdown', 400, 1050, { shiftKey: true });
+    at('pointerup', 400, 1050, { shiftKey: true });
+    await editor.idle();
+    expect(hits()).toBe(3);
+    at('pointerdown', 400, 1050);
+    at('pointercancel', 400, 1050);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  test('여백에서 시작한 끌기는 지금처럼 글을 고른다', async () => {
+    const { editor, open, at } = await footSetup();
+    at('pointerdown', 80, 1050);
+    at('pointermove', 80, 500);
+    at('pointermove', 80, 80);
+    at('pointerup', 80, 80);
+    await editor.idle();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  test('여백 위에서는 커서가 손가락이고, 부채가 펼쳐지면 듣지 않는다', async () => {
+    const a = await footSetup();
+    a.scroller.dispatchEvent(new PointerEvent('pointermove', { clientX: 400, clientY: 1050, bubbles: true }));
+    expect(a.scroller.style.cursor).toBe('pointer');
+    a.scroller.dispatchEvent(new PointerEvent('pointermove', { clientX: 400, clientY: 500, bubbles: true }));
+    expect(a.scroller.style.cursor).toBe('');
+    const b = await footSetup(true);
+    b.at('pointerdown', 400, 1050);
+    b.at('pointerup', 400, 1050);
+    expect(b.open).not.toHaveBeenCalled();
+  });
+});

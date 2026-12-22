@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
-import { FEATURE_NAMES, isFeatureCommand, pageBreakItem, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { FEATURE_NAMES, isFeatureCommand, pageBreakItem, pageNumberItem, parseCommand, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
 import { NOT_EDITABLE_TEXT, type DocStatus, type Editability } from '../protocol';
 import { FORMAT_COMMANDS } from '../format/formatCmds';
@@ -45,6 +46,7 @@ describe('기능 명령 읽기', () => {
       ['/요약', 'summary'],
       ['/음성모델', 'voiceModel'],
       ['/쪽나누기', 'pageBreak'],
+      ['/쪽번호', 'pageNumber'],
       ['/검사', 'check'],
     ];
     for (const [text, kind] of want) {
@@ -125,6 +127,46 @@ describe('/쪽나누기(N1)', () => {
     expect(pageBreakItem({ mac: true, disabled: true })).toMatchObject({ keys: 'Cmd+Enter', disabled: true });
     // 목록에서 고른 이름이 그대로 명령이다.
     expect(parseCommand(pageBreakItem().name)).toEqual({ kind: 'pageBreak', arg: '' });
+  });
+});
+
+describe('/쪽번호(N2)', () => {
+  const ready = (editable: Editability): DocStatus => ({
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+  });
+  const run = async (tab: FeatureCtx['tab'], opened = true) => {
+    const pageNumber = vi.fn(() => opened);
+    const { c, said } = ctx({ tab, view: { pageNumber } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature({ kind: 'pageNumber', arg: '' }, c), pageNumber, said, focusDoc: c.focusDoc };
+  };
+  const EDITABLE: Editability = { editable: true, reason: null };
+
+  test('판을 열고 막대를 비운다. 초점은 판이 가져가므로 종이로 돌리지 않는다', async () => {
+    const r = await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwpx' });
+    expect([r.done, r.said]).toEqual([true, []]);
+    expect(r.pageNumber).toHaveBeenCalledTimes(1);
+    expect(r.focusDoc).not.toHaveBeenCalled();
+    // 열지 못했으면(모두 보기: 까닭은 보기가 알린다) 막대를 그대로 둔다.
+    expect((await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwp' }, false)).done).toBe(false);
+  });
+
+  test('마크다운·ODT·보기 전용·문서 없음은 열지 않고 까닭을 알린다', async () => {
+    for (const [tab, text] of [
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'md' }, MD_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'odt' }, ODT_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready({ editable: false, reason: 'NOT_PRESERVABLE' }), format: 'hwp' }, NOT_EDITABLE_TEXT.NOT_PRESERVABLE],
+      [null, PAGE_NUMBER_TEXT.noDoc],
+    ] as const) {
+      const r = await run(tab);
+      expect([r.done, r.said]).toEqual([false, [text]]);
+      expect(r.pageNumber).not.toHaveBeenCalled();
+    }
+  });
+
+  test('명령 목록의 줄', () => {
+    expect(pageNumberItem()).toEqual({ id: 'pageNumber', name: '쪽번호', hint: PAGE_NUMBER_TEXT.commandHint });
+    expect(pageNumberItem({ disabled: true }).disabled).toBe(true);
+    expect(parseCommand(pageNumberItem().name)).toEqual({ kind: 'pageNumber', arg: '' });
   });
 });
 

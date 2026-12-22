@@ -66,6 +66,7 @@ import type {
   Moved,
   OpenStage,
   PageBox,
+  PageNumberState,
   DocTables,
   PagePictures,
   PageSvg,
@@ -109,6 +110,8 @@ interface FakeParaShape {
   style: number;
   /** 쪽 나누기로 새 쪽에서 시작하는 문단. */
   pageBreak: boolean;
+  /** 문서의 쪽 번호(첫 문단에만 둔다: 가짜 문서는 구역이 하나다). 없으면 undefined. */
+  number?: Pick<PageNumberState, 'pos' | 'style' | 'dash'>;
 }
 
 /** 문서마다 달라질 수 있는 목록 설정(시험 손잡이 `configureFormat`). */
@@ -926,6 +929,7 @@ export class FakeBackend implements AppBackend {
       width: FAKE_MODEL.pageWidth,
       height: FAKE_MODEL.pageHeight,
       pageNumber: i + 1,
+      footerTop: FAKE_MODEL.pageHeight - FAKE_MODEL.originY,
     }));
   }
 
@@ -950,6 +954,11 @@ export class FakeBackend implements AppBackend {
         return `<text x="${FAKE_MODEL.originX}" y="${y}" font-size="16" xml:space="preserve">${esc(t)}</text>`;
       })
       .join('');
+    // 쪽 번호는 모양과 상관없이 1·2·3으로만 그린다.
+    const n = m.shapes[0].number;
+    const number = n
+      ? `<text data-page-number x="${box.width * [0.15, 0.5, 0.85][(n.pos - 1) % 3]}" y="${n.pos <= 3 ? FAKE_MODEL.originY / 2 : box.height - FAKE_MODEL.originY / 2}" font-size="14">${n.dash ? `- ${page + 1} -` : page + 1}</text>`
+      : '';
     const pics = m.pics
       .map((p, i) => ({ p, rect: this.picRect(m.pics, i) }))
       .filter((x) => x.rect.page === page)
@@ -958,7 +967,7 @@ export class FakeBackend implements AppBackend {
           `<rect data-picture="${x.p.name.slice(0, 8)}" x="${x.rect.x}" y="${x.rect.y}" width="${x.rect.width}" height="${x.rect.height}" fill="#d0d8e8" stroke="#789"/>`,
       )
       .join('');
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}${pics}${this.tableSvg(m, page)}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="0 0 ${box.width} ${box.height}"><rect width="100%" height="100%" fill="#fff"/>${texts}${pics}${this.tableSvg(m, page)}${number}</svg>`;
   }
 
   private find(docId: DocId): Entry {
@@ -1789,7 +1798,7 @@ export class FakeBackend implements AppBackend {
         const { para, offset } = c.at;
         {
           const sh = w.shapes[para];
-          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset), pageBreak: false });
+          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset), pageBreak: false, number: undefined });
         }
         this.movePics(w, (p) => {
           if (p.para < para) return { para: p.para, offset: p.offset };
@@ -1817,6 +1826,16 @@ export class FakeBackend implements AppBackend {
         const at = this.applyCmd(w, { kind: 'SplitParagraph', at: c.at }, locks, info);
         w.shapes[at.para] = { ...w.shapes[at.para], pageBreak: true };
         return at;
+      }
+      case 'SetPageNumber': {
+        if (c.pos > 10 || c.style > 16) throw fail('BAD_ARGS');
+        if (c.section !== 0) throw fail('BAD_POSITION');
+        const { pos, style, dash } = c;
+        if ((pos === 0) !== (w.shapes[0].number === undefined) || pos > 0) {
+          if (locks?.has(0)) throw fail('NOT_EDITABLE');
+          w.shapes[0] = { ...w.shapes[0], number: pos === 0 ? undefined : { pos, style, dash } };
+        }
+        return at0(0, 0);
       }
       case 'JoinWithPrevious': {
         this.checkPos(c.at, paras);
@@ -2088,6 +2107,8 @@ export class FakeBackend implements AppBackend {
         return { ...c.start, cell: [] };
       case 'TableCreate':
         return { ...c.at, cell: [] };
+      case 'SetPageNumber':
+        return at0(0, 0);
       default:
         return at0(c.table.para, 0);
     }
@@ -2186,7 +2207,7 @@ export class FakeBackend implements AppBackend {
       const cleared = this.clearCompose(m);
       m.fonts = work.fonts;
       // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
-      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak');
+      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber');
       if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics]) === JSON.stringify([m.paragraphs, m.shapes, m.pics])) {
         if (cleared) m.revision++;
         return this.result(e, m, caret, null, work.skipped);
@@ -2740,6 +2761,21 @@ export class FakeBackend implements AppBackend {
       style: styles.size === 1 ? shapes[0].style : null,
       locked: m.viewOnly !== undefined || shapes.every((_, i) => locks?.has(start.para + i)),
       pageBreak: shapes[0].pageBreak,
+    };
+  }
+
+  /** 쪽 번호의 지금 값. 가짜 문서는 구역이 하나고 첫 문단이 잠기면 바꿀 수 없다(핵심부는 첫 쪽의 다른 문단도 찾는다). */
+  async docPageNumber(docId: DocId, page: number): Promise<PageNumberState> {
+    this.record('doc_page_number', { docId, page });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    if (page >= this.pagesOf(e).length) throw fail('PAGE_OUT_OF_RANGE');
+    const m = e.model;
+    const n = m?.shapes[0].number;
+    return {
+      docId, revision: m?.revision ?? 0, section: 0, pos: n?.pos ?? 0, style: n?.style ?? 0, dash: n?.dash ?? false,
+      locked: !m || m.viewOnly !== undefined || (this.locked.get(docId)?.has(0) ?? false),
     };
   }
 

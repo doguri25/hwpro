@@ -31,6 +31,8 @@ pub struct PageBox {
     pub height: f32,
     /// 문서가 매기는 쪽 번호("새 번호로 시작"을 반영). 순번+1과 다를 수 있다.
     pub page_number: u32,
+    /// 아래 여백(꼬리말 자리)이 시작하는 y. 본문은 이 위에서 끝난다(N2). 모르면 `height`.
+    pub footer_top: f32,
 }
 
 /// 오류 종류. 화면부에는 `"NOT_FOUND"`처럼 간다.
@@ -662,6 +664,19 @@ pub enum EditCmd {
     /// 이미 그런 상태면 아무것도 하지 않는다.
     #[serde(rename_all = "camelCase")]
     PageBreak { at: TextPos, on: bool },
+    /// 쪽 번호(N2, 혼자 온다). `pos`: 0 없애기, 1~3 위(왼쪽·가운데·오른쪽), 4~6 아래, 7~10 바깥·안쪽. `style`: 번호
+    /// 모양(HWP 표 134, 0 = 1·2·3), `dash`: 양옆 줄표. 구역에 있으면 그 자리에서 고치고 없으면 구역 첫 쪽에 넣는다.
+    /// 앞뒤 글자와 사용자 기호는 지킨다. 이미 그런 상태면 아무것도 하지 않는다.
+    #[serde(rename_all = "camelCase")]
+    SetPageNumber {
+        section: u32,
+        pos: u8,
+        style: u8,
+        dash: bool,
+        /// 새로 놓은 문단. 엔진이 고르고 기록(다시 하기)에만 쓴다. 화면은 보내지도 받지도 않는다.
+        #[serde(skip)]
+        para: Option<u32>,
+    },
 }
 
 // ---- M3d 글자·문단 모양과 스타일 ----
@@ -845,6 +860,21 @@ pub struct FormatState {
     pub locked: bool,
     /// 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작하는가(N1). 표 칸 안이면 늘 거짓.
     pub page_break: bool,
+}
+
+/// `doc_page_number`의 결과: 물은 쪽이 든 구역의 쪽 번호(N2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageNumberState {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub section: u32,
+    /// 자리. 0이면 쪽 번호가 없다(`style`·`dash`는 뜻이 없다).
+    pub pos: u8,
+    pub style: u8,
+    pub dash: bool,
+    /// 바꿀 수 없음(보기 전용이거나, 고칠 문단이 지켜야 할 내용이라 놓을 곳이 없음).
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1752,10 +1782,11 @@ mod tests {
                 .unwrap(),
             serde_json::json!({"state": "needsLocation", "reason": "CHANGED_ON_DISK"})
         );
-        let b = PageBox { index: 2, width: 793.7, height: 1122.5, page_number: 3 };
+        let b = PageBox { index: 2, width: 793.7, height: 1122.5, page_number: 3, footer_top: 1009.1 };
         let v = serde_json::to_value(b).unwrap();
         assert_eq!(v["index"], 2);
         assert_eq!(v["pageNumber"], 3);
+        assert_eq!(v["footerTop"], serde_json::json!(1009.1_f32));
         assert!(v.get("page_number").is_none());
     }
 }

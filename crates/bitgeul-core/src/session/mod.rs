@@ -33,7 +33,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretRect, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, SaveState, Selection, TextPos,
+    HistoryRestored, HistorySource, HistorySvg, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PicInfo, SaveState, Selection, TextPos,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -396,6 +396,11 @@ impl DocManager {
     /// 범위 `start..end`의 글자·문단 값(`doc_format`). 보기 전용 문서도 답한다(`locked`가 참).
     pub fn format_state(&self, id: &str, start: TextPos, end: TextPos) -> Result<FormatState, ErrorCode> {
         self.call(id, None, |reply| Job::FormatState { start, end, reply })
+    }
+
+    /// `page`쪽이 든 구역의 쪽 번호(`doc_page_number`). 보기 전용 문서도 답한다(`locked`가 참).
+    pub fn page_number(&self, id: &str, page: u32) -> Result<PageNumberState, ErrorCode> {
+        self.call(id, None, |reply| Job::PageNumber { page, reply })
     }
 
     /// 문서의 스타일·글꼴 후보·쓰인 색·번호·글머리표 유무(`doc_catalog`).
