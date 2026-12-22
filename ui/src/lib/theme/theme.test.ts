@@ -88,6 +88,17 @@ describe('glass stays readable over the moving light', () => {
   };
   const over = (top: string, alpha: number, under: number[]) => rgb(top).map((c, i) => c * alpha + under[i] * (1 - alpha));
 
+  // 그라데이션 단추: 색 마디뿐 아니라 그 사이(sRGB 섞임)에서도 글자가 읽혀야 한다.
+  test.each(themeKeys)('%s: on-grad text >= 4.5 across the gradient', (k) => {
+    const t = tokens[k];
+    for (let i = 0; i + 1 < t.grad.length; i++) {
+      for (let p = 0; p <= 20; p++) {
+        const c = over(t.grad[i + 1], p / 20, rgb(t.grad[i]));
+        expect(ratio(rgb(t.onGrad), c), `${t.grad[i]} → ${t.grad[i + 1]} ${p * 5}%`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   test.each(themeKeys)('%s: text, sub, accent >= 4.5 on card, pill, dimmed pill and inset', (k) => {
     const t = tokens[k];
     // 무대에 놓일 수 있는 모든 색: 바탕, 빛 덩어리, 띠, 장막, 웅덩이, 흰 빛줄기.
