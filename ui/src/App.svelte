@@ -9,7 +9,7 @@
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, updateCommandItem, type FeatureCommand } from './lib/chrome/commands';
+  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, updateCommandItem, type FeatureCommand } from './lib/chrome/commands';
   import { ZONE_TEXT } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -19,6 +19,7 @@
   import { CheckSession } from './lib/check/checkSession.svelte';
   import { SummarySession } from './lib/rec/summarySession.svelte';
   import { RecPlayer } from './lib/rec/player.svelte';
+  import { Recordings } from './lib/rec/recordings.svelte';
   import { Voice } from './lib/rec/voice.svelte';
   import { voiceModel } from './lib/settings/modelState.svelte';
   import { SUMMARY_TEXT } from './lib/rec/summaryText';
@@ -227,7 +228,7 @@
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), pageNumberItem({ disabled: !editable }), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), pageNumberItem({ disabled: !editable }), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), updateCommandItem());
     return rows;
   });
 
@@ -549,6 +550,8 @@
   });
   // 첫 바퀴 E3a 녹음: 세션 하나(녹음은 한 번에 하나). 패널은 FeatureLayer가 그린다.
   const rec = new RecSession(backend, (text, ms) => say(text, ms), { model: voiceModel });
+  // 지난 녹음 목록(`/녹음목록`). 카드는 FeatureLayer가 그린다.
+  const recordings = new Recordings(backend, (text, ms) => say(text, ms));
   // 녹음 중 목소리 크기: 빛 무대와 입력 막대의 파형이 함께 묻는다(물음은 초당 10번 하나).
   const voice = new Voice(() => backend.recLevel());
   $effect(() => (rec.recording ? voice.run() : undefined));
@@ -660,7 +663,7 @@
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'pageBreak' || item.id === 'pageNumber' || item.id === 'pageSetup' || item.id === 'header' || item.id === 'footer') return void runCommand(item.name);
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
-    if (item.id === 'update') return void runCommand(item.name);
+    if (item.id === 'update' || item.id === 'record' || item.id === 'recordings') return void runCommand(item.name);
     const tp = pickTableItem(item);
     if (tp) {
       if ('fill' in tp) {
@@ -1261,7 +1264,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} {player} {check} oninsertsummary={(text) => insertText(text, SUMMARY_TEXT.inserted)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {recordings} {summary} {player} {check} oninsertsummary={(text) => insertText(text, SUMMARY_TEXT.inserted)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

@@ -4,7 +4,7 @@
 // 음성 모델이 없으면 패널의 카드가 묻고 받는다. 녹음 중에 받으면 핵심부가 처음부터 따라잡고, 멈춘 뒤에 받으면 여기서 `rec_transcribe`를 부른다.
 // 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 패널에만 보이고, 사용자가 "요약하기"(E3)를 눌렀을 때만
 // 핵심부가 가려서 AI로 보낸다.
-import { BackendError, type RecInfo, type RecLine, type RecStage, type RecStatus, type RecTail } from '../backend';
+import { BackendError, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail } from '../backend';
 import type { DocId } from '../protocol';
 import { MODEL_TEXT } from '../settings/modelText';
 import { ModelState, type ModelBackend } from '../settings/modelState.svelte';
@@ -15,6 +15,7 @@ export interface RecBackend extends ModelBackend {
   recStop(): Promise<RecInfo>;
   recStatus(since?: number): Promise<RecStatus>;
   recTranscribe(recId: string): Promise<RecInfo>;
+  recOpen(recId: string): Promise<RecOpened>;
 }
 
 /** 답의 단계. 옛 핵심부는 주지 않으므로 전사가 도는지와 줄 수로 어림한다. */
@@ -90,6 +91,10 @@ export class RecSession {
   late = $state(false);
   /** 운영체제가 마이크를 막아 시작하지 못했다. */
   denied = $state(false);
+  /** 지금 녹음 중인 것의 번호(지난 녹음 목록에서 뺀다). */
+  nowId = $state<string | null>(null);
+  /** 지난 녹음을 연 것이면 그 녹음(방금 녹음한 것이면 null). */
+  opened = $state.raw<RecItem | null>(null);
   /** 모델 받기를 시작하지 못했다는 한 줄. */
   modelNote = $state('');
   readonly model: ModelState;
@@ -153,8 +158,9 @@ export class RecSession {
     this.stopAsking();
     this.denied = false;
     this.state = 'starting';
+    let recId: string;
     try {
-      await this.backend.recStart(docId);
+      recId = (await this.backend.recStart(docId)).recId;
     } catch (e) {
       // 시작하지 못했으면 보이던 녹음을 그대로 둔다(바로잡는 중이면 이어 묻는다).
       this.state = before.state;
@@ -172,6 +178,7 @@ export class RecSession {
     }
     this.clear();
     this.docId = docId;
+    this.nowId = recId;
     this.showConsent = !this.consent.seen();
     if (this.showConsent) this.consent.markSeen();
     this.state = 'recording';
@@ -195,7 +202,49 @@ export class RecSession {
     this.rev = 0;
     this.late = false;
     this.denied = false;
+    this.nowId = null;
+    this.opened = null;
     this.modelNote = '';
+  }
+
+  /** 지난 녹음을 멈춘 상태로 연다. 녹음 중이면 열지 않는다. 열었으면 true. */
+  async openPast(recId: string): Promise<boolean> {
+    if (this.recording || this.state === 'starting') {
+      this.say(REC_TEXT.listRecording, 5000);
+      return false;
+    }
+    const turn = this.turn;
+    let got: RecOpened;
+    let now: RecStatus | null;
+    try {
+      got = await this.backend.recOpen(recId);
+      // 모델이 있는지도 알고 연다: 글이 없는 녹음이면 "글로 받아 적기"가 처음부터 보여야 한다.
+      [now] = await Promise.all([this.backend.recStatus(0).catch(() => null), this.model.refresh()]);
+    } catch (e) {
+      if (turn !== this.turn) return false;
+      this.say(e instanceof BackendError && e.code === 'REC_BUSY' ? REC_TEXT.listRecording : REC_TEXT.openFailed, 5000);
+      return false;
+    }
+    if (turn !== this.turn) return false;
+    this.stopAsking();
+    this.clear();
+    const { item, lines } = got;
+    this.opened = item;
+    this.info = { recId, docId: '', ms: item.ms, hasTranscript: item.hasTranscript };
+    this.ms = item.ms;
+    this.lines = lines;
+    this.stage = lines.length > 0 ? 'done' : 'off';
+    this.state = 'done';
+    // 핵심부가 바로 그 녹음을 아직 받아 적고 있으면 끝까지 이어 본다.
+    if (now?.transcribing && now.recId === recId) {
+      this.lines = now.lines ?? lines;
+      this.rev = now.rev ?? 0;
+      this.stage = stageOf(now, this.lines.length);
+      this.heardMs = now.transcribedMs ?? null;
+      this.finishing = true;
+      this.keepAsking();
+    }
+    return true;
   }
 
   /** 한 번 묻는다(녹음 중이거나, 멈춘 뒤 받아 적기를 마무리하는 중일 때). 앞의 물음이 끝나기 전에는 겹쳐 부르지 않는다. */

@@ -114,7 +114,11 @@ export interface AppBackend extends Backend {
   /** 최근 100ms의 목소리 크기(`rec_level`, 0~1). 녹음 중이 아니면 0. 빛 무대와 막대의 파형이 녹음 중에만 함께 초당 10번 묻는다(`rec/voice`). */
   recLevel(): Promise<{ level: number }>;
   /** 문서에 딸린 녹음 목록(`rec_list`). */
-  recList(docId: DocId): Promise<RecInfo[]>;
+  recList(docId?: DocId): Promise<RecItem[]>;
+  /** 지난 녹음 하나와 받아 적은 줄(`rec_open`). 녹음 중인 것은 `REC_BUSY`. */
+  recOpen(recId: string): Promise<RecOpened>;
+  /** 녹음을 소리·글·요약과 함께 지운다(`rec_delete`). 되돌릴 수 없다. 녹음하거나 받아 적는 중이면 `REC_BUSY`. */
+  recDelete(recId: string): Promise<void>;
   /** 녹음의 `fromMs`부터 `ms`(1~30000)만큼의 소리(`rec_audio`, 두 번째 바퀴 H1). 쓰는 중이면 `REC_BUSY`, 없으면 `NOT_FOUND`. */
   recAudio(recId: string, fromMs: number, ms: number): Promise<RecAudio>;
   // ---- 자동 업데이트 (파일 주소·경로는 오지 않는다) ----
@@ -184,6 +188,25 @@ export interface RecLine {
   startMs: number;
   endMs: number;
   text: string;
+}
+
+/** `rec_list`의 한 줄. `startedAtMs`부터의 칸은 둘째 판의 것이라 옛 핵심부는 주지 않는다(그때는 차례도 오래된 것부터다, `newestFirst`). */
+export interface RecItem {
+  recId: string;
+  ms: number;
+  hasTranscript: boolean;
+  startedAtMs?: number;
+  hasSummary?: boolean;
+  /** 받아 적은 첫 글(40자까지). 없으면 빈 글. */
+  firstText?: string;
+  /** `docId`를 줬을 때 그 문서의 것인가. */
+  mine?: boolean;
+}
+
+/** `rec_open`의 답. */
+export interface RecOpened {
+  item: RecItem;
+  lines: RecLine[];
 }
 
 /**
@@ -447,7 +470,9 @@ export function createBackend(): AppBackend {
     recTranscribe: (recId: string) => call<RecInfo>('rec_transcribe', { recId }),
     micSettings: () => invokeTauri<void>('mic_settings'),
     recLevel: () => call<{ level: number }>('rec_level', {}),
-    recList: (docId: DocId) => call<RecInfo[]>('rec_list', { docId }),
+    recList: (docId?: DocId) => call<RecItem[]>('rec_list', docId === undefined ? {} : { docId }),
+    recOpen: (recId: string) => call<RecOpened>('rec_open', { recId }),
+    recDelete: async (recId: string) => void (await call('rec_delete', { recId })),
     recAudio: (recId: string, fromMs: number, ms: number) => call<RecAudio>('rec_audio', { recId, fromMs, ms }),
     // ---- 자동 업데이트 ----
     updateStatus: () => call<UpdateStatus>('update_status', {}),

@@ -21,6 +21,7 @@ function ctx(over: Partial<FeatureCtx> = {}) {
     closeSettings() {},
     isSettingsOpen() { return this.opened > 0; },
     openPdf() {},
+    openRecordings() { return true; },
     openPrint() {},
   };
   const c: FeatureCtx = {
@@ -48,6 +49,7 @@ describe('기능 명령 읽기', () => {
       ['/녹음', 'record'],
       ['/요약', 'summary'],
       ['/음성모델', 'voiceModel'],
+      ['/녹음목록', 'recordings'],
       ['/쪽나누기', 'pageBreak'],
       ['/쪽번호', 'pageNumber'],
       ['/용지', 'pageSetup'],
@@ -386,6 +388,17 @@ describe('/녹음 (E3a)', () => {
   });
 });
 
+describe('/녹음목록', () => {
+  test('문서가 없어도 목록을 열고, 자리가 없으면 까닭을 말한다', async () => {
+    const a = ctx();
+    expect(await runFeature({ kind: 'recordings', arg: '' }, a.c)).toBe(true);
+    expect(a.said).toEqual([]);
+    a.layer.openRecordings = () => false;
+    expect(await runFeature({ kind: 'recordings', arg: '' }, a.c)).toBe(false);
+    expect(a.said).toEqual(['떠 있는 제안을 먼저 받거나 버려 주세요.']);
+  });
+});
+
 describe('/요약 (E3)', () => {
   const ready = { docId: 'd1', name: '가.hwp', status: { state: 'ready' } } as unknown as NonNullable<FeatureCtx['tab']>;
   const info = (recId: string, hasTranscript = true) => ({ recId, docId: 'd1', ms: 1000, hasTranscript });
@@ -412,6 +425,13 @@ describe('/요약 (E3)', () => {
     expect(s.recList).toHaveBeenCalledWith('d1');
     expect(s.summary.request).toHaveBeenCalledWith('2');
     expect(s.said).toEqual([]);
+  });
+
+  test('새것부터 오는 목록(녹음한 때가 있다)에서도 가장 나중 녹음', async () => {
+    const at = (recId: string, startedAtMs: number, has = true) => ({ ...info(recId, has), startedAtMs });
+    const s = setup('idle', null, [at('3', 300, false), at('2', 200), at('1', 100)]);
+    expect(await run(s.c)).toBe(true);
+    expect(s.summary.request).toHaveBeenCalledWith('2');
   });
 
   test('녹음이 없으면 /녹음을 알려 준다', async () => {

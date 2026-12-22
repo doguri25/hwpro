@@ -234,3 +234,63 @@ test('record_from_welcome_then_insert_transcript', async ({ page, request, theme
   await page.keyboard.press('Control+z');
   await expect.poll(async () => squash(await paperText(page))).toBe('회의록');
 });
+
+/** 지난 녹음은 새 명령(`rec_open`·`rec_delete`, 문서 없는 `rec_list`)이라 여기서는 답을 지어 준다. 화면의 길(글쇠·초점·자리)만 본다. */
+test('past_recordings_open_read_and_delete', async ({ page, request, theme }) => {
+  const answer = (name: string, reply: (args: { recId?: string; docId?: string }) => unknown) =>
+    page.route(`**/cmd/${name}`, async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(reply(JSON.parse(route.request().postData() || '{}') ?? {})) });
+    });
+  const item = (recId: string, daysAgo: number, firstText: string) => ({
+    recId, startedAtMs: Date.now() - daysAgo * 86_400_000, ms: 95_000, hasTranscript: firstText !== '', hasSummary: false, firstText, mine: false,
+  });
+  let mine = [item('m1', 1, '지난 회의의 첫 줄입니다.'), item('m2', 2, '')];
+  const others = [item('o1', 9, '다른 문서의 회의입니다.')];
+  const lines = Array.from({ length: 40 }, (_, i) => ({ startMs: i * 2000, endMs: i * 2000 + 1900, text: i === 0 ? '지난 회의의 첫 줄입니다.' : `${i + 1}번째로 말한 줄입니다.` }));
+  await answer('rec_list', (a) => (a.docId ? mine.map((r) => ({ ...r, mine: true })) : [...mine, ...others]));
+  await answer('rec_open', (a) => ({ item: [...mine, ...others].find((r) => r.recId === a.recId), lines }));
+  const deleted: unknown[] = [];
+  await answer('rec_delete', (a) => {
+    deleted.push(a.recId);
+    mine = mine.filter((r) => r.recId !== a.recId);
+    return {};
+  });
+  const path = await workCopy(request, 'four-pages.hwpx', `recpast-${theme}`);
+  await openForEdit(page, theme, path);
+
+  await bar(page).fill('/녹음목록');
+  await bar(page).press('Enter');
+  const list = page.getByTestId('rec-list');
+  await expect(list.getByRole('heading', { level: 3 })).toHaveText(['이 문서의 녹음', '다른 녹음']);
+  const items = list.locator('button.item');
+  await expect(items).toHaveCount(3);
+  await expect(items.first()).toBeFocused();
+
+  // Enter로 연다. 긴 글이어도 처음부터 보이고, 첫 줄에 초점이 있다.
+  await page.keyboard.press('Enter');
+  await expect(list).toBeHidden();
+  const panel = recPanel(page);
+  const first = panel.locator('button.line').first();
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole('button', { name: '요약하기' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '글 넣기' })).toBeVisible();
+  await shot(page, `rec-past-${theme}`);
+
+  // 목록으로 돌아가 지운다: Delete는 묻기만 하고, 한 번 더 눌러야 지운다.
+  await panel.getByRole('button', { name: '지난 녹음' }).click();
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press('Delete');
+  await expect(list.getByRole('button', { name: '정말 지우기' })).toBeFocused();
+  expect(deleted).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect(items).toHaveCount(2);
+  expect(deleted).toEqual(['m1']);
+  await expect(items.first()).toBeFocused();
+
+  // Esc로 닫으면 종이로 돌아가고, 지운 녹음의 패널은 다시 뜨지 않는다.
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await expect(panel).toBeHidden();
+  await expect(editBox(page)).toBeFocused();
+});

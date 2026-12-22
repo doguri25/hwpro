@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { encodeWav } from './rec/wavPcm';
 import {
@@ -3274,6 +3274,7 @@ export class FakeBackend implements AppBackend {
     if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
     const lines = this.recTexts.get(recId) ?? [];
     if (lines.length === 0) throw fail('NO_TRANSCRIPT');
+    this.recSummed.add(recId);
     const at = (n: number) => (n < lines.length ? [{ line: n, startMs: lines[n].startMs }] : []);
     return {
       recId,
@@ -3461,6 +3462,7 @@ export class FakeBackend implements AppBackend {
     if (this.recNow) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
     const recId = `rec-${++this.recSeq}`;
     this.recNow = { recId, docId, startedAt: this.recClock() };
+    this.recStarted.set(recId, this.recClock());
     this.recLinesList = [];
     this.recTail = null;
     this.recRefining = false;
@@ -3505,9 +3507,36 @@ export class FakeBackend implements AppBackend {
     return { level: this.recNow ? this.recVoice : 0 };
   }
 
-  async recList(docId: DocId): Promise<RecInfo[]> {
-    this.record('rec_list', { docId });
-    return this.recDone.filter((r) => r.docId === docId).map((r) => ({ ...r }));
+  private recStarted = new Map<string, number>();
+  private recSummed = new Set<string>();
+  private recItem(r: RecInfo, mine: boolean): RecItem {
+    const firstText = Array.from(this.recTexts.get(r.recId)?.[0]?.text ?? '').slice(0, 40).join('');
+    return { recId: r.recId, startedAtMs: this.recStarted.get(r.recId) ?? 0, ms: r.ms, hasTranscript: r.hasTranscript, hasSummary: this.recSummed.has(r.recId), firstText, mine };
+  }
+
+  async recList(docId?: DocId): Promise<RecItem[]> {
+    this.record('rec_list', docId === undefined ? {} : { docId });
+    // 옛 핵심부는 문서를 꼭 받고, 옛 칸만 오래된 것부터 준다.
+    if (this.recOld && docId === undefined) throw fail('BAD_ARGS');
+    const list = this.recDone.filter((r) => docId === undefined || r.docId === docId);
+    return this.recOld ? list.map((r) => ({ ...r })) : list.map((r) => this.recItem(r, docId !== undefined)).reverse();
+  }
+
+  async recOpen(recId: string): Promise<RecOpened> {
+    this.record('rec_open', { recId });
+    if (this.recNow?.recId === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    const r = this.recDone.find((x) => x.recId === recId);
+    if (!r) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.' });
+    return { item: this.recItem(r, false), lines: (this.recTexts.get(recId) ?? []).map((l) => ({ ...l })) };
+  }
+
+  async recDelete(recId: string): Promise<void> {
+    this.record('rec_delete', { recId });
+    if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    if (!this.recDone.some((x) => x.recId === recId)) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.' });
+    this.recDone = this.recDone.filter((x) => x.recId !== recId);
+    this.recTexts.delete(recId);
+    this.recSummed.delete(recId);
   }
 
   /** 시험 손잡이: 다음 `recAudio`를 이 코드로 거절한다. */

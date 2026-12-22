@@ -15,6 +15,8 @@
   import RecordPanel from '../rec/RecordPanel.svelte';
   import type { RecSession } from '../rec/recSession.svelte';
   import type { RecPlayer } from '../rec/player.svelte';
+  import RecordingsCard from '../rec/RecordingsCard.svelte';
+  import type { Recordings } from '../rec/recordings.svelte';
   import SummaryCard from '../rec/SummaryCard.svelte';
   import type { SummarySession } from '../rec/summarySession.svelte';
   import { tick, untrack } from 'svelte';
@@ -30,6 +32,7 @@
     oninsertsummary,
     oninserttranscript,
     onmicsettings,
+    recordings = null,
     player = null,
     check = null,
   }: {
@@ -43,6 +46,8 @@
     oninserttranscript?: (text: string) => Promise<boolean>;
     /** 마이크 권한 화면 열기(맥 앱에서만 준다). */
     onmicsettings?: () => void;
+    /** 지난 녹음 목록(`/녹음목록`). */
+    recordings?: Recordings | null;
     /** H1: 받아 적은 줄·요약 근거를 눌러 듣기. App이 하나 만든다. */
     player?: RecPlayer | null;
     check?: CheckSession | null;
@@ -101,10 +106,36 @@
   const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
   const others = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
-  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others);
+  // 지난 녹음 목록도 같은 자리다. 검사 카드와 요약 카드는 그동안 물러나고, 닫으면 다시 보인다.
+  let listOpen = $state(false);
+  const listShown = $derived(listOpen && !!rec && !!recordings && !others);
+  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others && !listShown);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
-  const covered = $derived(others || checkShown);
+  const covered = $derived(others || checkShown || listShown);
   const summaryShown = $derived(!!summary?.open && !covered);
+
+  let listView = $state<ReturnType<typeof RecordingsCard>>();
+  /** 목록이 떠 있으면 멈춘 녹음의 패널은 그리지 않는다(목록에서 고르면 다시 뜬다). 녹음 중이면 아래에 줄여 둔다. */
+  const panelShown = $derived(!!rec?.open && !(listShown && rec.state === 'done' && !rec.denied));
+
+  /** `/녹음목록`: 지난 녹음 목록을 연다. 이미 떠 있으면 초점만 옮긴다. 제안 카드가 떠 있어 자리가 없으면 false. */
+  export function openRecordings(): boolean {
+    if (aiCard) return false;
+    settingsOpen = false;
+    pdf = null;
+    print = null;
+    if (listOpen) listView?.focus();
+    listOpen = true;
+    return true;
+  }
+  function closeRecordings() {
+    listOpen = false;
+    onfocusreturn?.();
+  }
+  // 새로 녹음을 시작하면 목록을 거두고 패널에 자리를 내준다(녹음 중에 다시 열 수 있다).
+  $effect(() => {
+    if (rec?.state === 'starting') untrack(() => (listOpen = false));
+  });
 
   // H1: 녹음을 시작하면 나오던 소리를 멈추고, 탭을 옮겨도 멈춘다(패널·카드가 닫히면 그쪽에서 멈춘다).
   const recBusy = $derived(!!rec && (rec.recording || rec.state === 'starting'));
@@ -161,7 +192,7 @@
 {#if check && checkShown}
   <CheckCard session={check} onclose={() => { check.close(); onfocusreturn?.(); }} />
 {/if}
-{#if rec?.open}
+{#if rec && panelShown}
   <RecordPanel
     bind:this={recPanel}
     session={rec}
@@ -169,9 +200,28 @@
     onsummarize={summary && !summary.open ? (id) => void summary.run(id) : undefined}
     oninsert={oninserttranscript}
     {onmicsettings}
+    onlist={recordings && !listShown ? openRecordings : undefined}
     summaryNotice={!!summary && !summary.noticed}
     compact={summaryShown || covered}
     {player}
+  />
+{/if}
+{#if rec && recordings && listShown}
+  <RecordingsCard
+    bind:this={listView}
+    list={recordings}
+    session={rec}
+    docId={activeDocId}
+    withPanel={panelShown}
+    onopen={() => {
+      listOpen = false;
+      void tick().then(() => recPanel?.focusOpened());
+    }}
+    ondeleted={(id) => {
+      if (rec.info?.recId === id) rec.close();
+      if (summary?.recId === id) summary.close();
+    }}
+    onclose={closeRecordings}
   />
 {/if}
 {#if summary && summaryShown}

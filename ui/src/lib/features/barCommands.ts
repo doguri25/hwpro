@@ -1,10 +1,10 @@
-// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`·`/검사`·`/업데이트`)과
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/검사`·`/업데이트`)과
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
 import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
-import type { AppBackend, RecInfo } from '../backend';
+import type { AppBackend, RecInfo, RecItem } from '../backend';
 import { BackendError } from '../backend';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
@@ -54,6 +54,8 @@ export interface FeatureLayerApi {
   openPdf(deps: ExportDeps): void;
   /** B4: 인쇄 카드(`/인쇄`). 프린터 목록은 미리 받아 온 것. */
   openPrint(deps: ExportDeps, printers: readonly Printer[]): void;
+  /** 지난 녹음(`/녹음목록`). 제안 카드가 떠 있어 자리가 없으면 false. */
+  openRecordings(): boolean;
 }
 
 /** `runFeature`가 받는 것. App이 부를 때마다 새로 만든다(지금 탭·보기가 바뀌므로). */
@@ -215,6 +217,12 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       return rec.start(ctx.tab.docId);
     }
+    case 'recordings':
+      // 지난 녹음: 문서가 없어도, 녹음 중에도 볼 수 있다.
+      if (!ctx.layer) return false;
+      if (ctx.layer.openRecordings()) return true;
+      ctx.say(REC_TEXT.listBlocked, 5000);
+      return false;
     case 'summary': {
       // E3: 패널에 멈춘 녹음이 있으면 그것, 없으면 이 문서에서 가장 나중에 녹음한(받아 적은 글이 있는) 것. 카드만 열고 기다리지 않는다.
       const { rec, summary } = ctx;
@@ -227,7 +235,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(SUMMARY_TEXT.finishing, 5000);
         return false;
       }
-      let target = rec?.state === 'done' ? (rec.info ?? null) : null;
+      let target: Pick<RecItem, 'recId' | 'hasTranscript'> | null = rec?.state === 'done' ? (rec.info ?? null) : null;
       if (!target) {
         if (!ctx.tab || ctx.tab.status.state !== 'ready') {
           ctx.say(REC_TEXT.noDoc);

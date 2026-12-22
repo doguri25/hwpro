@@ -11,6 +11,7 @@
   import type { RecSession } from './recSession.svelte';
   import { lineAt, playFrom, type RecPlayer } from './player.svelte';
   import { REC_TEXT, fmtClock } from './recText';
+  import { recWhen } from './recordings.svelte';
   import { SUMMARY_TEXT } from './summaryText';
   import ModelCard from './ModelCard.svelte';
   import Progress from './Progress.svelte';
@@ -21,6 +22,7 @@
     onsummarize,
     oninsert,
     onmicsettings,
+    onlist,
     summaryNotice = false,
     compact = false,
     player = null,
@@ -33,6 +35,8 @@
     oninsert?: (text: string) => Promise<unknown>;
     /** 운영체제의 마이크 권한 화면을 연다(맥 앱에서만 온다). 없으면 단추를 보이지 않는다. */
     onmicsettings?: () => void;
+    /** "지난 녹음" 목록을 연다. 없으면(이미 떠 있을 때 포함) 단추를 보이지 않는다. */
+    onlist?: () => void;
     /** 요약을 아직 한 번도 보내지 않았다: 단추 옆에 무엇을 보내는지 적는다. */
     summaryNotice?: boolean;
     /** 다른 카드와 함께 떠 있다: 아래쪽으로 줄인다. */
@@ -44,10 +48,14 @@
   let box = $state<HTMLElement>();
   let scroller = $state<HTMLElement>();
   /** 맨 아래를 보고 있는가(아니면 사용자가 위로 올려 읽는 중). */
-  let stick = true;
+  // 지난 녹음은 처음부터 읽는다. 방금 녹음한 것과 녹음 중에는 맨 아래를 따라간다.
+  let stick = untrack(() => !session.opened);
 
   const recording = $derived(session.state === 'recording' || session.state === 'stopping');
   const done = $derived(session.state === 'done');
+  $effect.pre(() => {
+    if (recording) stick = true;
+  });
   /** 줄이 하나도 없을 때의 한 줄(모델 카드나 단계 글이 까닭을 말하고 있으면 없다). */
   const noLines = $derived.by(() => {
     if (session.lines.length > 0 || session.tail || session.needModel || stageText) return '';
@@ -102,6 +110,11 @@
   /** 패널의 첫 단추에 초점을 준다. */
   export function focus(): void {
     box?.querySelector<HTMLButtonElement>('button')?.focus();
+  }
+
+  /** 지난 녹음을 연 뒤: 첫 줄(누르면 들린다)에, 글이 없으면 첫 단추에 초점을 준다. */
+  export function focusOpened(): void {
+    (box?.querySelector<HTMLButtonElement>('button.line:not(:disabled)') ?? box?.querySelector<HTMLButtonElement>('.ask button, .btns button'))?.focus();
   }
 
   /** 멈추기. 단추가 사라지며 초점을 잃었으면(그사이 다른 곳을 누르지 않았으면) "요약하기"에 둔다. */
@@ -210,11 +223,17 @@
     {:else if session.state === 'starting'}
       <span class="state">{REC_TEXT.starting}</span>
     {:else}
-      <span class="state">{REC_TEXT.panelLabel}</span>
+      <span class="state">{session.opened ? recWhen(session.opened, Date.now()) : REC_TEXT.panelLabel}</span>
     {/if}
     {#if session.state !== 'idle'}<span class="clock" data-testid="rec-clock">{clock}</span>{/if}
     {#if session.state === 'recording'}
       <button class="stop" onclick={() => void stop()}>{REC_TEXT.stop}</button>
+    {/if}
+    {#if onlist}
+      <button class="past" aria-label={REC_TEXT.list} title={REC_TEXT.list} onclick={onlist}>
+        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 4h7.5M6 8h7.5M6 12h7.5M2.6 4h.01M2.6 8h.01M2.6 12h.01" /></svg>
+        {#if !recording && !session.opened}<span>{REC_TEXT.list}</span>{/if}
+      </button>
     {/if}
   </header>
 
@@ -228,7 +247,7 @@
   {#if session.state === 'stopping'}<p class="note">{REC_TEXT.stopping}</p>{/if}
   <!-- 멈춘 뒤 자리가 모자라면(줄어든 모양, 또는 같은 말이 든 요약 안내가 뜰 때) 접는다. -->
   {#if session.showConsent && !(done && (compact || (summarizable && summaryNotice)))}<p class="consent" data-testid="rec-consent">{REC_TEXT.consent}</p>{/if}
-  {#if session.needModel}<ModelCard {session} />{/if}
+  {#if session.needModel && !compact}<ModelCard {session} />{/if}
   {#if stageText}
     <div class="stage" data-stage={session.stage}>
       <p role="status" data-testid={session.finishing ? 'rec-finishing' : 'rec-stage'}>{stageText}</p>
@@ -262,7 +281,7 @@
     {#if noLines}<p class="empty" data-testid="rec-nolines">{noLines}</p>{/if}
   </div>
 
-  {#if done && !compact}
+  {#if done && !compact && !session.opened}
     <p class="saved" data-testid="rec-saved">{REC_TEXT.saved(clock)}</p>
   {/if}
   {#if done || session.state === 'idle'}
@@ -305,7 +324,8 @@
   :global([data-theme='holo']) .rec { --warn: #c2410c; }
   header { display: flex; align-items: center; gap: 8px; }
   .state { font-size: 13px; font-weight: 700; color: var(--sub); }
-  .clock { margin-left: auto; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.2px; }
+  header .state { min-width: 0; }
+  .clock { margin-left: auto; white-space: nowrap; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.2px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 0 var(--accent); animation: rec-pulse 1.6s ease-out infinite; }
   @keyframes rec-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 100% { box-shadow: 0 0 0 9px transparent; } }
   @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
@@ -352,7 +372,9 @@
   .btns .close .keycap { padding: 1px 5px; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.line:focus-visible { outline-offset: -2px; }
-  .stop { margin-left: 6px; height: 32px; background: var(--grad); color: var(--on-grad); box-shadow: none; }
+  header .past { flex: none; height: 28px; min-width: 28px; padding: 0 8px; gap: 5px; border-radius: 10px; font-size: 12px; color: var(--sub); background: none; }
+  header .past:hover { color: var(--text); background: var(--inset); }
+  .stop { margin-left: 2px; height: 32px; background: var(--grad); color: var(--on-grad); box-shadow: none; }
   .btns .summarize, .btns .again { flex: 1 0 100%; }
   .btns .summarize, .btns .main { background: var(--grad); color: var(--on-grad); box-shadow: none; }
   .rec.compact { top: auto; height: 236px; }
@@ -361,5 +383,7 @@
     .rec.tall:not(.compact) { height: auto; min-height: 300px; max-height: min(440px, calc(100vh - 194px)); }
     .btns .close .keycap { display: none; }
     .rec.compact { height: 170px; }
+    /* 좁은 패널의 녹음 중 머리: 점과 지난 시간이 말하므로 글은 화면 읽기에만 남긴다. */
+    .rec[data-state='recording'] .state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
 </style>
