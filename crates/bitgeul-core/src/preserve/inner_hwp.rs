@@ -14,6 +14,9 @@
 //!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = B 하위 나무째(줄 배치 가림)일 때만 R 하위 나무째 받는다.
 //!    그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다(`page_def`. O ≠ B여도
 //!    된다). 본문 폭이 바뀐 구역에서 줄 배치만 다른 각주는 O를 둔다(줄 배치는 단위를 다 짠 뒤 `page_def`가 R1에 맞춘다).
+//!    머리말·꼬리말은 O = B를 견줄 때 그 안 자동 번호(`atno`)의 번호 값 두 바이트도 가린다(두 번째 바퀴 N5-2. rhwp가 열 때
+//!    번호를 다시 매겨 고치지 않은 것도 다르다). 가린 만큼 지킨다: R의 번호 가운데 B에 있던 것에는 O의 값을 심고, 새로 넣은
+//!    것은 R의 값을 둔다. 어느 것이 B에 있던 번호인지 가릴 수 없으면 거절.
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
@@ -27,6 +30,7 @@
 //! 잠금 지도의 `text`·`whole`은 보지 않는다(나무만 보고 판단한다. 지도는 컨트롤·목록의 모형 순번을 찾는 데만 쓴다).
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`).
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
@@ -53,6 +57,13 @@ const W_EXT: Why = "덧붙은 값";
 
 /// 규칙 7이 하위 나무째 받는 컨트롤(CTRL_HEADER 몸 앞 4바이트를 뒤집은 글, `tree` 라벨).
 const PLAIN_CTRLS: [&str; 8] = ["secd", "cold", "head", "foot", "fn  ", "pgnp", "pghd", "nwno"];
+
+/// 그 가운데 안의 자동 번호 값을 가려 견주는 것.
+const NUMBERED_CTRLS: [&str; 2] = ["head", "foot"];
+
+/// 자동 번호 CTRL_HEADER의 컨트롤 id(파일에 적힌 바이트 차례)와 몸의 번호 값(u16).
+const NUMBER_ID: &[u8] = b"onta";
+const NUMBER: Range<usize> = 8..10;
 
 /// LIST_HEADER 몸의 문단 수(u16).
 const LIST_COUNT: Range<usize> = 0..2;
@@ -151,6 +162,49 @@ fn own_masked(buf: &[u8], n: &Node) -> Result<Vec<MaskedRec>, Why> {
 /// 하위 나무째 줄 배치를 가려 같은가.
 fn same_masked(x: &[u8], y: &[u8]) -> bool {
     matches!((masked(x), masked(y)), (Some(a), Some(b)) if a == b)
+}
+
+/// 자동 번호 레코드마다 몸의 범위(번호 값이 없는 짧은 몸은 뺀다. 그런 것은 가리지 않는다).
+fn numbers(b: &[u8]) -> Option<Vec<Range<usize>>> {
+    let recs = parse_recs(b).ok()?;
+    let is = |r: Range<usize>| b.get(r).is_some_and(|x| x.starts_with(NUMBER_ID) && x.len() >= NUMBER.end);
+    Some(recs.iter().filter(|r| r.tag == TAG_CTRL_HEADER).map(|r| r.body..r.end).filter(|r| is(r.clone())).collect())
+}
+
+/// 머리말·꼬리말 마디 R에 원본의 번호 값을 심은 것. O와 B가 줄 배치와 번호 값 말고 다르면 `None`.
+///
+/// rhwp가 고치는 동안 모형의 번호는 자기 값을 지키므로, R의 번호 레코드가 B의 것과 바이트까지 같으면 같은 번호다. 똑같이 생긴
+/// 번호끼리 O의 값이 다르거나, R에 B보다 많으면 어느 것이 원본의 것인지 알 수 없으므로 `None`.
+fn plant_numbers(o: &[u8], b: &[u8], r: &[u8]) -> Option<Vec<u8>> {
+    let (on, bn) = (numbers(o)?, numbers(b)?);
+    let blank = |u: &[u8], at: &[Range<usize>]| -> Option<Vec<u8>> {
+        let mut v = u.to_vec();
+        for x in at {
+            v.get_mut(x.start + NUMBER.start..x.start + NUMBER.end)?.fill(0);
+        }
+        Some(v)
+    };
+    if on.len() != bn.len() || !same_masked(&blank(o, &on)?, &blank(b, &bn)?) {
+        return None;
+    }
+    // B의 번호 레코드 몸 → (O의 값, 남은 수).
+    let mut known: BTreeMap<&[u8], (&[u8], usize)> = BTreeMap::new();
+    for (x, y) in on.iter().zip(&bn) {
+        let value = o.get(x.start + NUMBER.start..x.start + NUMBER.end)?;
+        let e = known.entry(b.get(y.clone())?).or_insert((value, 0));
+        if e.0 != value {
+            return None;
+        }
+        e.1 += 1;
+    }
+    let mut out = r.to_vec();
+    for x in numbers(r)? {
+        if let Some((value, left)) = known.get_mut(r.get(x.clone())?) {
+            *left = left.checked_sub(1)?;
+            out.get_mut(x.start + NUMBER.start..x.start + NUMBER.end)?.copy_from_slice(value);
+        }
+    }
+    Some(out)
 }
 
 /// 두 자기 부분(가린 레코드 열)이 덧붙은 값까지 가려 같은가(③). PARA_TEXT를 못 풀면 거짓.
@@ -295,6 +349,8 @@ impl Merger<'_> {
             Ok((p, false))
         } else if self.wide && known && o.label == "fn  " && same_masked(bs, rs) {
             Ok((os.to_vec(), false))
+        } else if known && NUMBERED_CTRLS.contains(&o.label.as_str()) {
+            Ok((plant_numbers(os, bs, rs).ok_or(W_MAP)?, false))
         } else if known && same_masked(os, bs) {
             Ok((rs.to_vec(), false))
         } else {

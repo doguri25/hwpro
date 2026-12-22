@@ -13,7 +13,7 @@ use std::io::{Cursor, Read, Write};
 
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
-use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, units};
+use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_CTRL_HEADER};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
     merge, note_walk, page_walk, verify, verify_units, PreserveError, PreserveOptions, UnitLock, VerifyFailure,
@@ -925,5 +925,176 @@ fn the_unit_check_catches_wrong_line_layout() {
         let (snap, out) = change_and_save(&head_fixture(x, d), 0, SAME_WIDTH, false, &what);
         let bad = with_section(&out, without_body_lines(&section(&out).0).0);
         assert_eq!(check(&snap, &bad), outside(0), "{what}");
+    }
+}
+
+// ---- 머리말의 자동 번호 값(두 번째 바퀴 N5-2, hwp) ----
+//
+// rhwp는 hwp를 열 때 쪽 번호 필드(`atno`)에 저장돼 있던 번호를 문서 앞에서부터 다시 매긴다. 그래서 고치지 않은 머리말도 그
+// 두 바이트가 원본과 다르다. 견줄 때만 가리고, 원본에 있던 번호에는 원본의 값을 다시 넣는다.
+
+/// 원본에 저장돼 있던 두 쪽 번호의 값(rhwp가 매기는 1, 2와 다르다).
+const KEPT: [u16; 2] = [7, 9];
+const NUMBER_DIFFS: [HeadDiff; 2] = [HeadDiff::SecdHead, HeadDiff::TableHead];
+
+/// 자동 번호 레코드마다 몸의 시작.
+fn atnos(b: &[u8]) -> Vec<usize> {
+    let recs = parse_recs(b).expect("레코드");
+    recs.iter().filter(|r| r.tag == TAG_CTRL_HEADER && b[r.body..r.end].starts_with(b"onta")).map(|r| r.body).collect()
+}
+
+/// 자동 번호 레코드마다 번호 값.
+fn values(b: &[u8]) -> Vec<u16> {
+    atnos(b).iter().map(|at| u16::from_le_bytes([b[at + 8], b[at + 9]])).collect()
+}
+
+/// `n`째 자동 번호의 값을 바꾼 것.
+fn with_value(b: &[u8], n: usize, v: u16) -> Vec<u8> {
+    let at = atnos(b)[n];
+    let mut out = b.to_vec();
+    out[at + 8..at + 10].copy_from_slice(&v.to_le_bytes());
+    out
+}
+
+/// 첫 단위의 머리말 마디 바이트.
+fn header_bytes(file: &[u8]) -> Vec<u8> {
+    let u = head_unit(file);
+    parts(&u).0.swap_remove(header_kid(&u))
+}
+
+/// 첫 단위의 머리말 마디를 `h`로 바꾼 파일.
+fn with_header(file: &[u8], h: &[u8]) -> Vec<u8> {
+    let u = head_unit(file);
+    let at = tree(&u).children().nth(header_kid(&u)).expect("머리말").span();
+    with_head_unit(file, &[&u[..at.start], h, &u[at.end..]].concat())
+}
+
+/// 머리말 "머리말 글" 뒤에 쪽 번호 필드 둘이 있고 저장된 값이 `KEPT`인 문서.
+fn numbered(d: HeadDiff) -> Vec<u8> {
+    let o = head_fixture(false, d);
+    let mut core = DocumentCore::from_bytes(&o).expect("열기");
+    for _ in 0..2 {
+        core.insert_field_in_hf_native(0, true, 0, 0, 5, 1).expect("쪽 번호");
+    }
+    let mut h = header_bytes(&core.export_hwp_native().expect("내보내기"));
+    assert_eq!(atnos(&h).len(), 2);
+    for (n, v) in KEPT.into_iter().enumerate() {
+        h = with_value(&h, n, v);
+    }
+    with_header(&o, &h)
+}
+
+#[test]
+fn page_numbers_in_a_header_keep_their_saved_values() {
+    for d in NUMBER_DIFFS {
+        let o = numbered(d);
+        let mut e = open(&o);
+        assert!(matches!(lock(&mut e), UnitLock::Inner(_)), "{d:?}");
+        // 고치지 않은 머리말은 바이트까지 원본이다.
+        e.core_mut_for_test().insert_text_native(0, 1, 0, "가").expect("본문 글");
+        let (snap, out) = save(&mut e);
+        assert_eq!(values(&header_bytes(&snap.r1)), [1, 2], "{d:?}: rhwp가 다시 매긴 값");
+        assert_eq!(header_bytes(&out), header_bytes(&o), "{d:?}: 고치지 않은 머리말");
+
+        edit_header(&mut e);
+        let (snap, out) = save(&mut e);
+        let (x, r) = (header_bytes(&out), header_bytes(&snap.r1));
+        assert_eq!(values(&x), KEPT, "{d:?}: 저장된 값");
+        assert_eq!(values(&r), [1, 2], "{d:?}");
+        assert_eq!(with_value(&with_value(&x, 0, 1), 1, 2), r, "{d:?}: 번호 값 말고는 R1");
+        let re = reopen(&out);
+        assert_eq!(note_walk(re.core_for_test()), note_walk(e.core_for_test()), "{d:?}");
+        assert!(note_walk(re.core_for_test()).iter().any(|l| l.contains("머리말 글 고침")), "{d:?}");
+    }
+}
+
+/// 번호를 지우면 남은 번호가 자기 값을 지킨다. 새 번호는 R1의 값이다.
+#[test]
+fn a_deleted_number_leaves_the_others_and_a_new_one_is_its_own() {
+    for d in NUMBER_DIFFS {
+        for (at, left) in [(5, [9]), (6, [7])] {
+            let mut e = open(&numbered(d));
+            e.core_mut_for_test().delete_text_in_header_footer_native(0, true, 0, 0, at, 1).expect("번호 지우기");
+            let (_, out) = save(&mut e);
+            assert_eq!(values(&header_bytes(&out)), left, "{d:?} {at}");
+        }
+        // 전체 쪽수를 앞에 넣는다(쪽 번호와 종류가 달라 새 번호인 줄 안다).
+        let mut e = open(&numbered(d));
+        e.core_mut_for_test().insert_field_in_hf_native(0, true, 0, 0, 0, 2).expect("전체 쪽수");
+        let (snap, out) = save(&mut e);
+        let r = values(&header_bytes(&snap.r1));
+        assert_eq!(r[1..], [1, 2], "{d:?}");
+        assert_eq!(values(&header_bytes(&out)), [r[0], 7, 9], "{d:?}");
+        // 새 번호의 값을 손으로 바꾼 병합본도 잡는다.
+        let bad = with_header(&out, &with_value(&header_bytes(&out), 0, r[0] + 5));
+        assert_eq!(check(&snap, &bad), Err(VerifyFailure::Outside { section: 0, unit: 0 }), "{d:?}: 새 번호");
+    }
+}
+
+/// 새 번호가 원본의 번호와 똑같이 생겼으면 어느 것이 원본의 것인지 알 수 없다. 짐작하지 않고 받지 않는다.
+#[test]
+fn a_number_that_cannot_be_told_apart_is_refused() {
+    for d in NUMBER_DIFFS {
+        let mut e = open(&numbered(d));
+        let core = e.core_mut_for_test();
+        core.insert_field_in_hf_native(0, true, 0, 0, 0, 1).expect("쪽 번호");
+        let (_, out) = snap_merge(&mut e);
+        assert_eq!(out.err(), Some(PreserveError::InnerConflict { section: 0, why: "목록 지도" }), "{d:?}");
+    }
+}
+
+#[test]
+fn numbers_are_refused_when_anything_else_differs() {
+    let outside = Err(VerifyFailure::Outside { section: 0, unit: 0 });
+    let conflict = |why| Some(PreserveError::InnerConflict { section: 0, why });
+    for d in NUMBER_DIFFS {
+        // ① 번호 값 말고 한 바이트가 더 다르다(rhwp가 버리는 속성 비트).
+        let o = numbered(d);
+        let mut h = header_bytes(&o);
+        let at = atnos(&h)[1] + 6;
+        h[at] |= 1;
+        let o1 = with_header(&o, &h);
+        let mut e = open(&o1);
+        assert!(matches!(lock(&mut e), UnitLock::Inner(_)), "{d:?}");
+        edit_header(&mut e);
+        let (snap, out) = snap_merge(&mut e);
+        assert_eq!(out.err(), conflict("목록 지도"), "{d:?}: 속성");
+        // 병합이 받았더라도 독립 검사가 잡는다(번호 값을 심은 R1 머리말).
+        let r = header_bytes(&snap.r1);
+        let bad = with_header(&o1, &with_value(&with_value(&r, 0, KEPT[0]), 1, KEPT[1]));
+        assert_eq!(check(&snap, &bad), outside, "{d:?}: 속성, 독립 검사");
+
+        // ② 원본과 기준의 번호 수가 다르다(기준에서 번호 레코드 하나를 뺀다).
+        let mut e = open(&o);
+        edit_header(&mut e);
+        let (mut snap, good) = snap_merge(&mut e);
+        let good = good.expect("병합");
+        assert_eq!(check(&snap, &good), Ok(()), "{d:?}");
+        let mut base = (*snap.base).clone();
+        let UnitLock::Inner(inner) = &mut base.locks[0][0] else { panic!("안쪽만 열림") };
+        let mut r0 = inner.r0.to_vec();
+        let rec = *parse_recs(&r0).expect("레코드").iter().find(|r| r0[r.body..r.end].starts_with(b"onta")).expect("번호");
+        r0.drain(rec.start..rec.end);
+        inner.r0 = r0.into();
+        snap.base = std::sync::Arc::new(base);
+        let out = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default());
+        assert!(matches!(out, Err(PreserveError::InnerConflict { section: 0, .. })), "{d:?}: 번호 수");
+        assert_eq!(check(&snap, &good), outside, "{d:?}: 번호 수, 독립 검사");
+    }
+}
+
+/// 독립 검사: 병합본의 번호 값을 손으로 바꾸면 잡는다.
+#[test]
+fn the_unit_check_catches_a_changed_number() {
+    for d in NUMBER_DIFFS {
+        let mut e = open(&numbered(d));
+        edit_header(&mut e);
+        let (snap, out) = save(&mut e);
+        let h = header_bytes(&out);
+        // R1의 값, 서로 바꾼 값, 엉뚱한 값.
+        for (n, v) in [(0, 1), (1, 2), (0, 9), (1, 7), (0, 0), (1, 300)] {
+            let bad = with_header(&out, &with_value(&h, n, v));
+            assert_eq!(check(&snap, &bad), Err(VerifyFailure::Outside { section: 0, unit: 0 }), "{d:?}: {n}째 {v}");
+        }
     }
 }

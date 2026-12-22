@@ -17,6 +17,11 @@
 //! 병합본 = O여야 한다. 다만 정해 둔 종류의 컨트롤(`Trees::plain`: 구역 정의, 단 정의, 머리말, 꼬리말, 각주, 쪽 번호 위치,
 //! 감추기, 새 번호. 두 번째 바퀴 N3)은 O = R0' 하위 나무째일 때 병합본 = R1 하위 나무도 받는다.
 //!
+//! 머리말·꼬리말의 자동 번호(두 번째 바퀴 N5-2, hwp만): 그 안 `atno`의 번호 값 두 바이트를 비우면 O = R0'이고 병합본 = R1인
+//! 머리말·꼬리말도 받는다. 다만 원본에 있던 번호의 값 = 원본의 값, 그 밖(새로 넣은 번호)의 값 = R1의 값이어야 한다. 원본에
+//! 있던 번호란 R1의 번호 레코드가 R0'의 것과 바이트까지 같은 것이고, 똑같이 생긴 것끼리 원본의 값이 다르거나 R1에 더 많으면
+//! 가릴 수 없으므로 받지 않는다. 이 셈도 이 파일에 따로 있다(병합의 `plant_numbers`를 부르지 않는다).
+//!
 //! 용지 값 심기(두 번째 바퀴 N3): 단위의 잠금과 상관없이, 병합본의 용지 값(폭, 높이, 방향, 여백 일곱, 제본) = R1의 것이고, 용지
 //! 값을 비우면 병합본 = O이며, R1의 용지 값을 O 것으로 바꾼 단위의 해시(줄 배치 가림) = 기준의 R0' 해시면 받는다. 단위 안의
 //! 구역 정의 마디도 같다(R0' 바이트가 있으므로 O 값 = R0' 값, 용지 값을 비우면 R0' = R1로 본다). 값을 읽고 비우는 코드는 이
@@ -202,6 +207,11 @@ trait Trees {
     fn plain(&self, n: &Node, w: Who) -> bool;
     /// 용지 값만 심은 구역 정의 마디인가: 용지 값은 O = R0'·병합본 = R1, 용지 값을 비우면 O = 병합본·R0' = R1.
     fn page_ok(&self, n: Four<'_>) -> bool;
+    /// 자동 번호의 번호 값만 원본 것을 지킨 머리말·꼬리말 마디인가: 번호 값을 비우면 O = R0'·병합본 = R1, 원본에 있던 번호의 값
+    /// = O, 그 밖 = R1. 번호를 다시 매기는 형식(hwp)에만 있다.
+    fn numbers_ok(&self, _n: Four<'_>) -> bool {
+        false
+    }
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -276,7 +286,7 @@ impl<T: Trees> Walk<'_, T> {
             });
             match table {
                 Some((k, tl)) => self.table(c, k, tl, path),
-                None => self.same_o(c) || self.t.page_ok(c) || self.plain(c),
+                None => self.same_o(c) || self.t.page_ok(c) || self.plain(c) || self.t.numbers_ok(c),
             }
         })
     }
@@ -370,6 +380,10 @@ const TABLE_FIELDS: [(u16, Range<usize>); 1] = [(TAG_CTRL_HEADER, 20..24)];
 /// 하위 나무째 바꿔도 되는 컨트롤 id(파일에 적힌 바이트 차례): secd, cold, head, foot, fn, pgnp, pghd, nwno.
 const PLAIN_IDS: [&[u8; 4]; 8] = [b"dces", b"dloc", b"daeh", b"toof", b"  nf", b"pngp", b"dhgp", b"onwn"];
 
+/// 그 가운데 번호 값을 가려 견주는 것: head, foot. 그 안 자동 번호의 id: atno.
+const HEAD_FOOT_IDS: [&[u8]; 2] = [b"daeh", b"toof"];
+const NUMBER_ID: &[u8] = b"onta";
+
 /// 레코드 열을 줄 배치를 가려 읽는다: PARA_LINE_SEG는 빼고 PARA_HEADER 몸 16..18(줄 수)은 0으로 본다.
 fn hwp_masked(b: &[u8]) -> Option<Vec<MaskedRec>> {
     let recs = parse_recs(b).ok()?;
@@ -412,6 +426,18 @@ fn hwp_own(buf: &[u8], n: &Node, fields: bool) -> Option<Vec<MaskedRec>> {
 
 fn hwp_eq(a: &[u8], b: &[u8]) -> bool {
     matches!((hwp_masked(a), hwp_masked(b)), (Some(p), Some(q)) if p == q)
+}
+
+/// 가려 읽은 레코드 열에서 자동 번호의 몸들(번호 값까지)을 떼어 내고 번호 값(몸 8..10)을 비운다.
+fn take_numbers(recs: &mut [MaskedRec]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for (tag, _, body) in recs {
+        if *tag == TAG_CTRL_HEADER && body.starts_with(NUMBER_ID) && body.len() >= 10 {
+            out.push(body.clone());
+            body[8..10].fill(0);
+        }
+    }
+    out
 }
 
 /// 용지 정의의 값: 폭부터 제본 여백까지 아홉 값의 바이트와, 속성의 아래 세 비트(방향, 제본).
@@ -600,6 +626,37 @@ impl Trees for HwpTrees<'_> {
         };
         let same = |p: &[u8], q: &[u8]| matches!((hwp_page(p), hwp_page(q)), (Some(a), Some(b)) if a == b);
         same(o, b) && same(x, r) && hwp_eq_but_page(o, x) && hwp_eq_but_page(b, r)
+    }
+
+    fn numbers_ok(&self, n: Four<'_>) -> bool {
+        let four = [(n.o, Who::O), (n.b, Who::B), (n.r, Who::R), (n.x, Who::X)];
+        let Some([mut o, mut b, mut r, mut x]) = four
+            .into_iter()
+            .map(|(c, w)| hwp_masked(self.buf(w).get(c.span())?))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|v| <[Vec<MaskedRec>; 4]>::try_from(v).ok())
+        else {
+            return false;
+        };
+        // 네 마디가 모두 같은 종류(머리말이나 꼬리말)인가.
+        let head = |v: &[MaskedRec], id: &[u8]| v.first().is_some_and(|(t, _, b)| *t == TAG_CTRL_HEADER && b.starts_with(id));
+        if !HEAD_FOOT_IDS.iter().any(|id| [&o, &b, &r, &x].into_iter().all(|v| head(v, id))) {
+            return false;
+        }
+        let [no, nb, nr, nx] = [&mut o, &mut b, &mut r, &mut x].map(|v| take_numbers(v));
+        if o != b || r != x || no.len() != nb.len() || nr.len() != nx.len() {
+            return false;
+        }
+        nr.iter().zip(&nx).all(|(r, x)| {
+            // R0'에서 이 번호와 똑같이 생긴 것들의 원본 값.
+            let was: Vec<&[u8]> = nb.iter().zip(&no).filter(|(b, _)| *b == r).map(|(_, o)| &o[8..10]).collect();
+            match was.first() {
+                None => x[8..10] == r[8..10],
+                Some(v) => {
+                    was.iter().all(|w| w == v) && nr.iter().filter(|q| *q == r).count() <= was.len() && x[8..10] == **v
+                }
+            }
+        })
     }
 
     fn ext_own_ok(&self, n: Four<'_>) -> bool {
