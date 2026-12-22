@@ -4,8 +4,8 @@
 //! 그래서 이 자리를 모르는 코드는 본문을 고치지 않고 "표가 아니다"로 거절한다. 이 파일이 자리의 종류를 답하고, 어떤 명령이
 //! 되는지를 `allows` 한 곳에서 정한다. 모든 고침이 `edit::validate`의 첫 줄에서 `check`를 지난다.
 //!
-//! 머리말·꼬리말은 글 명령(`zone_edit.rs`)과 커서·선택·이동·글 물음(`caret/zone.rs`)을 받는다. 각주의 물음과 모양 물음은
-//! `BAD_POSITION`이다.
+//! 머리말·꼬리말은 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동·글·모양 물음(`caret/zone.rs`, `format_state.rs`)을 받는다.
+//! 각주의 물음은 `BAD_POSITION`이다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -95,14 +95,15 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
         | EditCmd::JoinWithPrevious { .. }
+        // 글자·문단 모양(⑤). 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`).
+        | EditCmd::FormatChars { .. }
+        | EditCmd::FormatParas { .. }
         // 쪽 번호 필드, 지우기, 홀짝(④).
         | EditCmd::InsertZoneField { .. }
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
-        // 모양: 저장 검증을 넓힌 뒤 ⑤에서 연다.
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } => false,
         // 첫 판에서는 열지 않는다.
         EditCmd::ApplyStyle { .. }
         | EditCmd::InsertPicture { .. }

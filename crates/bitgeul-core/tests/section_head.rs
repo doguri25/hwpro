@@ -16,9 +16,9 @@ use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_CTRL_HEADER};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
-    merge, note_walk, page_walk, verify, verify_units, PreserveError, PreserveOptions, UnitLock, VerifyFailure,
+    merge, note_format_walk, note_walk, page_walk, verify, verify_units, PreserveError, PreserveOptions, UnitLock, VerifyFailure,
 };
-use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos, ZoneField};
+use bitgeul_core::protocol::{Align, CharProps, EditCmd, ErrorCode, ParaProps, TextPos, ZoneField};
 use bitgeul_core::testkit::{
     edit_fixture, edit_fixture_hwpx, head_fixture, EditFixture, HeadDiff, ZoneSpot, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
 };
@@ -1134,6 +1134,17 @@ fn header_cmds(e: &DocEngine) -> Vec<EditCmd> {
         EditCmd::DeleteRange { from: p(0), to: p(2) },
         EditCmd::ReplaceRange { start: p(0), end: p(3), text: "새".into(), expect: "머리말".into() },
         EditCmd::SplitParagraph { at: p(3) },
+        // 문서에 없던 글자 모양과 문단 모양: 새로 생긴 모양의 번호가 저장본의 모양 표와 맞아야 한다.
+        EditCmd::FormatChars {
+            start: p(1),
+            end: p(4),
+            props: CharProps { bold: Some(true), size: Some(1730), color: Some("#12ab34".into()), ..CharProps::default() },
+        },
+        EditCmd::FormatParas {
+            start: p(0),
+            end: p(0),
+            props: ParaProps { align: Some(Align::Center), margin_left: Some(1230), ..ParaProps::default() },
+        },
     ]
 }
 
@@ -1151,6 +1162,13 @@ fn header_commands_work_when_the_paragraph_is_open_only_inside() {
             let (_, out) = save(&mut e);
             assert_ne!(out, o, "{what} {cmd:?}");
             assert_eq!(note_walk(reopen(&out).core_for_test()), note_walk(e.core_for_test()), "{what} {cmd:?}");
+            let shapes = note_format_walk(e.core_for_test());
+            assert_eq!(note_format_walk(reopen(&out).core_for_test()), shapes, "{what} {cmd:?}: 모양");
+            match &cmd {
+                EditCmd::FormatChars { .. } => assert!(shapes[0].contains("|1730|true|"), "{what}: {shapes:?}"),
+                EditCmd::FormatParas { .. } => assert!(shapes[0].contains("/center|"), "{what}: {shapes:?}"),
+                _ => {}
+            }
             if numbers > 0 {
                 assert_eq!(values(&header_bytes(&out)), KEPT, "{what} {cmd:?}: 번호 값");
             }
@@ -1183,12 +1201,15 @@ fn header_commands_are_refused_before_the_edit_when_it_cannot_be_saved() {
         let what = format!("{d:?} hwpx {x}");
         let mut e = open(&o);
         let walk = note_walk(e.core_for_test());
+        let (shapes, at) = (note_format_walk(e.core_for_test()), header_at(&e, 0));
+        assert!(e.format_state(&at, &at).expect(&what).locked, "{what}: 모양 물음");
         for cmd in header_cmds(&e) {
             assert_eq!(e.apply(std::slice::from_ref(&cmd), 0).expect_err(&what).code, ErrorCode::PartLocked, "{what} {cmd:?}");
         }
         let at = header_at(&e, 5);
         assert_eq!(e.compose(&at, "ㄱ").expect_err(&what).code, ErrorCode::PartLocked, "{what}");
         assert_eq!((note_walk(e.core_for_test()), e.revision(), e.is_composing()), (walk, 0, false), "{what}");
+        assert_eq!(note_format_walk(e.core_for_test()), shapes, "{what}");
         assert_eq!(save(&mut e).1, o, "{what}");
         // 잠기지 않은 본문은 그대로 고친다.
         e.apply(&[EditCmd::InsertText { at: TextPos { section: 0, para: 1, offset: 0, cell: vec![] }, text: "가".into() }], 0)

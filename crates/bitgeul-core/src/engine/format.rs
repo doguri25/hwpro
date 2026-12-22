@@ -17,6 +17,8 @@
 //!   한컴이 잰 값이라 rhwp가 다시 재어서는 같은 수가 나오지 않으므로, 되돌리기는 다시 재지 않고 잡아 둔 값을
 //!   넣는다(그래야 되돌린 뒤 저장이 받은 바이트와 같다). 갈무리는 입힌 문단과 줄 배치가 실제로 바뀐 문단 것만
 //!   남긴다. 같은 값이어서 기록하지 않는 명령(`Executed::Unchanged`)과 중간에 실패한 명령도 같은 길로 되살린다.
+//! - 머리말·꼬리말(칸 길의 첫 걸음이 그 컨트롤)은 값과 대상까지만 여기서 정하고 입히기와 되돌리기는 글 고치기와 같은 길로 한다
+//!   (`zone_edit::restyle`, `Undo::Paras`).
 //! - `ApplyStyle`과 번호·글머리표·수준(`ParaProps.head`)은 `engine/style.rs`가 판단·실행한다(T3). 이 둘은
 //!   문단마다 rhwp를 부르기 **전에** 지금 값과 견주어 같으면 그 문단을 건드리지 않는다(`plan_one`).
 
@@ -31,7 +33,7 @@ use super::cell;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::style;
+use super::{style, zone, zone_edit};
 use crate::protocol::{
     Align, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -402,7 +404,7 @@ pub(crate) fn targets(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<Target>,
             let mut out = Vec::new();
             for pos in paras_in_range(core, start, end) {
                 let p = leaf(&pos);
-                let len = edit::container_len(core, &pos)?.1;
+                let len = para_len(core, &pos)?;
                 let s = if p == first { start.offset } else { 0 };
                 let e = if p == last { end.offset } else { len };
                 if s < e {
@@ -547,8 +549,11 @@ fn path_of(pos: &TextPos) -> Vec<(usize, usize, usize)> {
     pos.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).collect()
 }
 
-/// `pos`가 가리키는 문단(본문 또는 칸 길 끝). 없으면 `BAD_POSITION`.
+/// `pos`가 가리키는 문단(본문, 칸 길 끝, 머리말·꼬리말). 없거나 모양을 묻지 않는 자리(각주 따위)면 `BAD_POSITION`.
 pub(crate) fn paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a Paragraph, EngineError> {
+    if zone_edit::is_in(core, pos) {
+        return zone::paragraphs(core, pos)?.get(leaf(pos) as usize).ok_or_else(EngineError::bad_position);
+    }
     if !pos.cell.is_empty() {
         return cell::cell_paragraph(core, pos);
     }
@@ -557,6 +562,14 @@ pub(crate) fn paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a
         .get(pos.section as usize)
         .and_then(|s| s.paragraphs.get(pos.para as usize))
         .ok_or_else(EngineError::bad_position)
+}
+
+/// `pos`가 가리키는 문단의 글자 수. 없는 자리는 `paragraph`와 같다.
+pub(crate) fn para_len(core: &DocumentCore, pos: &TextPos) -> Result<u32, EngineError> {
+    if zone_edit::is_in(core, pos) {
+        return Ok(paragraph(core, pos)?.text.chars().count() as u32);
+    }
+    Ok(edit::container_len(core, pos)?.1)
 }
 
 /// 문단 하나의 지금 값.
@@ -847,7 +860,7 @@ fn caret_of(cmd: &EditCmd) -> TextPos {
 }
 
 /// 이어진 문단 무리 하나에 모양 명령을 입힌다(잠금은 부르는 쪽이 이미 걸렀다). 무리가 비면 할 일이 없다.
-/// `font_addable`은 그 문서의 `PreserveBase.font_addable`이다. 결과 `Applied.forward`는 이 무리만 덮는 명령, 역연산은 `Undo::Restyle`.
+/// `font_addable`은 그 문서의 `PreserveBase.font_addable`이다. 결과 `Applied.forward`는 이 무리만 덮는 명령, 역연산은 `Undo::Restyle`(머리말·꼬리말은 `Undo::Paras`).
 pub(crate) fn exec_targets(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
@@ -873,6 +886,10 @@ pub(crate) fn exec_targets(
         // 모두 이미 그 값이다. 모형도 편집 지도도 건드리지 않는다.
         let undo = Undo::Restyle { saves: Saves::default() };
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
+    }
+    if zone_edit::is_in(core, &first.pos) {
+        let (undo, executed) = zone_edit::restyle(core, journal, cmd, targets, &jobs)?;
+        return Ok((Applied { forward, undo, caret }, executed));
     }
     let saves = targets.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;

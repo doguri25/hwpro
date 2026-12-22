@@ -6,6 +6,9 @@
 //! - `zone_ratios`: 머리말·꼬리말이 있는 문서, 한 구역에 같은 것이 둘 이상인 문서, 안쪽만 열린 첫 문단에서 머리말이 원본과 같은
 //!   비율, 첫 문단이 아닌 곳에 놓인 머리말을 rhwp가 어느 쪽부터 그리는지, 쪽 수가 많은 문서의 순번.
 //! - `paras_undo`: 컨트롤의 문단 목록만 떠 두었다가 바꿔 끼우는 되돌리기 뒤의 바이트와 화면.
+//! - `zone_formats`: `zone_edits`와 같되 글자를 넣는 대신 머리말·꼬리말마다 글이 있는 첫 문단을 굵게 하고, 따로 크고 가운데로
+//!   한다(N5 ⑤).
+//! - `zone_typed`: `zone_edits`와 같되 넣은 글자를 같은 묶음에서 굵고 크게 한다(N5 ⑤).
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `note_shapes`: 문서를 그대로, 그리고 본문에 글자 하나를 넣고 저장해 거절된 까닭을 센다. 머리말·꼬리말·각주·미주 안의 모양은
 //!   검증의 맨 끝에 보므로 그 까닭(`NoteRefs`·`NoteFormat`)으로 거절된 것이 그 견주기 때문에 새로 거절된 것이다(N5 ⑤). 견주는 데 든
@@ -35,7 +38,9 @@ use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
     merge, note_bad_refs, note_format_walk, note_walk, verify, verify_units, PreserveOptions, UnitLock,
 };
-use bitgeul_core::protocol::{ApplyPages, CellStep, EditCmd, FirstHidden, MarginKind, TextPos, ZoneField};
+use bitgeul_core::protocol::{
+    Align, ApplyPages, CellStep, CharProps, EditCmd, FirstHidden, MarginKind, ParaProps, TextPos, ZoneField,
+};
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::model::control::{Control, PageHide};
 use rhwp::model::document::Section;
@@ -928,11 +933,11 @@ fn unlike(a: &(u32, Drawn), b: &(u32, Drawn)) -> Option<&'static str> {
 
 #[derive(Default)]
 struct Edited {
-    /// 머리말·꼬리말의 수, 글자를 넣은 것, 거절한 것의 까닭.
+    /// 머리말·꼬리말의 수, 고친 것, 거절한 것의 까닭.
     spots: usize,
     done: usize,
     refused: Vec<String>,
-    /// 넣기와 되돌리기 하나에 걸린 시간(ms).
+    /// 고치기와 되돌리기 하나에 걸린 시간(ms).
     times: Vec<(f64, f64)>,
     /// 고친 문서의 저장이 막힌 단계(손대지 않은 같은 문서와의 견줌까지).
     blocked: Option<String>,
@@ -940,23 +945,27 @@ struct Edited {
     differs: Option<(&'static str, bool)>,
     /// 고친 화면 그대로와 저장본을 막 연 화면이 다름.
     as_opened: Option<&'static str>,
-    /// 저장본의 머리말·꼬리말·각주 글이 고친 문서와 다름.
+    /// 저장본의 머리말·꼬리말·각주의 글이나 모양이 고친 문서와 다름.
     text_differs: bool,
     /// 모두 되돌린 저장본이 받은 파일과 같음.
     restored: Option<bool>,
 }
 
-fn edit_doc(o: Vec<u8>, _hwpx: bool) -> Option<Edited> {
+/// 머리말·꼬리말마다 문단 하나에 `act`가 주는 명령을 한다. `act`는 그 문단의 처음과 끝을 받는다. 문단은 첫 문단이고, `texted`면 글이 있는
+/// 첫 문단이다(없으면 첫 문단).
+fn edit_doc(o: Vec<u8>, texted: bool, act: fn(TextPos, TextPos) -> Vec<EditCmd>) -> Option<Edited> {
     let mut e = open(&o)?;
     let _ = e.ensure_base_for_test();
-    let mut spots: Vec<TextPos> = Vec::new();
+    let mut spots: Vec<(TextPos, TextPos)> = Vec::new();
     for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
         for (p, para) in sec.paragraphs.iter().enumerate() {
             for (c, ctrl) in para.controls.iter().enumerate() {
-                if let Some((_, _, [first, ..])) = head_foot(ctrl) {
-                    let offset = first.text.chars().count().min(1) as u32;
-                    let cell = vec![CellStep { control: c as u32, cell: 0, para: 0 }];
-                    spots.push(TextPos { section: s as u32, para: p as u32, offset, cell });
+                if let Some((_, _, inside @ [_, ..])) = head_foot(ctrl) {
+                    let at = inside.iter().position(|q| texted && !q.text.is_empty()).unwrap_or(0);
+                    let cell = vec![CellStep { control: c as u32, cell: 0, para: at as u32 }];
+                    let start = TextPos { section: s as u32, para: p as u32, offset: 0, cell };
+                    let end = TextPos { offset: inside[at].text.chars().count() as u32, ..start.clone() };
+                    spots.push((start, end));
                 }
             }
         }
@@ -965,10 +974,12 @@ fn edit_doc(o: Vec<u8>, _hwpx: bool) -> Option<Edited> {
         return None;
     }
     let mut out = Edited { spots: spots.len(), ..Edited::default() };
-    for at in spots {
-        let t = Instant::now();
+    for (start, end) in spots {
+        let empty = start == end;
+        let (t, rev) = (Instant::now(), e.revision());
         // 1초 안에 이어 넣은 글은 되돌리기 하나로 묶이므로 때를 벌린다.
-        match e.apply(&[EditCmd::InsertText { at, text: "가".into() }], out.done as u64 * 10_000) {
+        match e.apply(&act(start, end), out.done as u64 * 10_000) {
+            Ok(_) if e.revision() == rev => out.refused.push(if empty { "글 없음" } else { "할 일 없음" }.into()),
             Ok(_) => {
                 out.done += 1;
                 let put = ms(t);
@@ -999,7 +1010,8 @@ fn edit_doc(o: Vec<u8>, _hwpx: bool) -> Option<Edited> {
         e.redo(0).ok()??;
     }
     let mut again = DocEngine::open(&saved).ok()?;
-    out.text_differs = note_walk(again.core_for_test()) != note_walk(e.core_for_test());
+    let walks = |e: &DocEngine| (note_walk(e.core_for_test()), note_format_walk(e.core_for_test()));
+    out.text_differs = walks(&again) != walks(&e);
     out.as_opened = unlike(&shown(&e), &shown(&again));
     let now = drawn(&mut e);
     out.differs = unlike(&now, &drawn(&mut again)).map(|d| {
@@ -1012,18 +1024,63 @@ fn edit_doc(o: Vec<u8>, _hwpx: bool) -> Option<Edited> {
 #[test]
 #[ignore = "머리말 고치기 표본: release로 --ignored"]
 fn zone_edits() {
+    print_edits("글자 넣기", |o, _| {
+        edit_doc(o, false, |start, end| {
+            let at = TextPos { offset: end.offset.min(1), ..start };
+            vec![EditCmd::InsertText { at, text: "가".into() }]
+        })
+    });
+}
+
+#[test]
+#[ignore = "머리말 모양 표본: release로 --ignored"]
+fn zone_formats() {
+    print_edits("굵게", |o, _| {
+        edit_doc(o, true, |start, end| {
+            vec![EditCmd::FormatChars { start, end, props: CharProps { bold: Some(true), ..CharProps::default() } }]
+        })
+    });
+    print_edits("크고 가운데", |o, _| {
+        edit_doc(o, true, |start, end| {
+            let center = ParaProps { align: Some(Align::Center), ..ParaProps::default() };
+            let big = CharProps { size: Some(1730), ..CharProps::default() };
+            vec![
+                EditCmd::FormatParas { start: start.clone(), end: end.clone(), props: center },
+                EditCmd::FormatChars { start, end, props: big },
+            ]
+        })
+    });
+}
+
+/// 표본의 머리말은 거의 표나 글상자만 있고 바로 든 글이 없어 `zone_formats`의 굵게는 몇 자리에서만 된다. 글자를 넣고 그 글자에 모양을
+/// 입히는 묶음(선택 없이 켠 모양이 이렇게 온다)은 모든 자리에서 된다.
+#[test]
+#[ignore = "머리말 모양 표본: release로 --ignored"]
+fn zone_typed() {
+    print_edits("굵고 크게 친 글자", |o, _| {
+        edit_doc(o, false, |start, end| {
+            let at = TextPos { offset: end.offset.min(1), ..start };
+            let end = TextPos { offset: at.offset + 1, ..at.clone() };
+            let props = CharProps { bold: Some(true), size: Some(1730), ..CharProps::default() };
+            vec![EditCmd::InsertText { at: at.clone(), text: "가".into() }, EditCmd::FormatChars { start: at, end, props }]
+        })
+    });
+}
+
+fn print_edits(what: &str, doc: fn(Vec<u8>, bool) -> Option<Edited>) {
     for (ext, hwpx) in EXTS {
-        let docs: Vec<(usize, Edited)> = each(ext, hwpx, edit_doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+        eprintln!("== {what}");
+        let docs: Vec<(usize, Edited)> = each(ext, hwpx, doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
         let n = |f: fn(&Edited) -> bool| docs.iter().filter(|(_, d)| f(d)).count();
         let sum = |f: fn(&Edited) -> usize| docs.iter().map(|(_, d)| f(d)).sum::<usize>();
         let edited = n(|d| d.done > 0);
-        eprintln!("  머리말·꼬리말이 있는 문서 {}, 글자를 넣은 문서 {}", docs.len(), pct(edited, docs.len()));
-        eprintln!("  머리말·꼬리말 {}, 넣은 것 {}", sum(|d| d.spots), pct(sum(|d| d.done), sum(|d| d.spots)));
+        eprintln!("  머리말·꼬리말이 있는 문서 {}, 고친 문서 {}", docs.len(), pct(edited, docs.len()));
+        eprintln!("  머리말·꼬리말 {}, 고친 것 {}", sum(|d| d.spots), pct(sum(|d| d.done), sum(|d| d.spots)));
         let mut why: BTreeMap<&str, usize> = BTreeMap::new();
         docs.iter().flat_map(|(_, d)| &d.refused).for_each(|w| *why.entry(w).or_default() += 1);
         eprintln!("  고치기 전에 거절한 것 {why:?}");
         let passed = n(|d| d.restored.is_some());
-        eprintln!("  저장됨 {}, 저장본의 글이 다름 {}", pct(passed, edited), n(|d| d.text_differs));
+        eprintln!("  저장됨 {}, 저장본의 글이나 모양이 다름 {}", pct(passed, edited), n(|d| d.text_differs));
         eprintln!(
             "  통과했는데 연 그대로 다름 {}, 다시 조판끼리 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}",
             n(|d| d.as_opened.is_some()),
@@ -1031,7 +1088,7 @@ fn zone_edits() {
             pct(n(|d| d.restored == Some(true)), passed)
         );
         let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
-        eprintln!("  넣기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
+        eprintln!("  고치기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
         for (i, d) in &docs {
             if d.blocked.is_some() || d.as_opened.is_some() || d.differs.is_some() || d.text_differs || d.restored == Some(false) {
                 eprintln!(

@@ -2,7 +2,7 @@
 //! `cargo test -p bitgeul-core --all-features --test zone`
 //!
 //! 모든 편집 명령을 새 자리마다 하나씩 보내 거절되는지, 문서가 그대로인지 본다(머리말·꼬리말에서 연 글 명령은
-//! `tests/zone_edit.rs`, 쪽 번호·지우기·홀짝은 `tests/zone_make.rs`). 본문과 표 칸 커서의 json은 전과 같다.
+//! `tests/zone_edit.rs`, 글자·문단 모양은 `tests/zone_format.rs`, 쪽 번호·지우기·홀짝은 `tests/zone_make.rs`). 본문과 표 칸 커서의 json은 전과 같다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeSet;
@@ -31,12 +31,12 @@ const NEW: [ZoneSpot; 6] = [
     ZoneSpot::NoteInCell,
 ];
 
-/// 글 명령과 조합, 쪽 번호 필드·지우기·홀짝을 연 자리.
+/// 글 명령과 조합, 글자·문단 모양, 쪽 번호 필드·지우기·홀짝을 연 자리.
 const TEXT_OPEN: [ZoneSpot; 2] = [ZoneSpot::Header, ZoneSpot::Footer];
 
 /// `TEXT_OPEN` 자리에서 여는 명령의 `number`.
 fn opened(n: usize) -> bool {
-    n <= 4 || (23..=25).contains(&n)
+    n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n)
 }
 
 fn open(hwpx: bool) -> DocEngine {
@@ -158,11 +158,10 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let end = TextPos { offset: 1, ..at.clone() };
-            let bold = CharProps { bold: Some(true), ..CharProps::default() };
             let two = [
                 EditCmd::InsertText { at: body.clone(), text: "앞".into() },
                 if TEXT_OPEN.contains(&spot) {
-                    EditCmd::FormatChars { start: at, end, props: bold }
+                    EditCmd::ApplyStyle { start: at, end, style: 0 }
                 } else {
                     EditCmd::InsertText { at, text: "뒤".into() }
                 },
@@ -197,7 +196,7 @@ fn composing_is_refused_too() {
     }
 }
 
-/// 머리말·꼬리말은 커서·선택·이동·글 물음을 받는다(③, 자세한 것은 `zone_caret.rs`). 모양 물음과 나머지 자리는 아직 거절이다.
+/// 머리말·꼬리말은 커서·선택·이동·글·모양 물음을 받는다(자세한 것은 `zone_caret.rs`·`zone_format.rs`). 나머지 자리는 아직 거절이다.
 #[test]
 fn asking_about_a_new_place_is_a_bad_position() {
     let mut e = open(false);
@@ -215,7 +214,7 @@ fn asking_about_a_new_place_is_a_bad_position() {
         .map(|r| r.err().map(|e| e.code));
         let bad = Some(ErrorCode::BadPosition);
         let open = matches!(spot, ZoneSpot::Header | ZoneSpot::Footer);
-        let want = if open { [None, None, None, None, bad] } else { [bad; 5] };
+        let want = if open { [None; 5] } else { [bad; 5] };
         assert_eq!(codes, want, "{spot:?}");
         // 본문에서 시작한 선택은 본문 안에서 멈춘다.
         assert!(e.select(&body, &at).expect("선택").focus.cell.is_empty(), "{spot:?}");

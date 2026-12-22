@@ -6,6 +6,7 @@
 //!   빈 범위(커서)는 커서 앞 글자(오프셋 0이면 첫 글자)의 모양이다.
 //! - 읽는 값은 rhwp 모형 그대로다(`doc_info.char_shapes`·`para_shapes`). 쓰는 쪽(`format.rs`)이 raw 값을 그대로
 //!   주므로 읽어도 같은 수가 나온다(여백·들여쓰기·문단 간격은 raw HWPUNIT).
+//! - 자리는 본문·표 칸·머리말·꼬리말이다. 각주는 아직 `BAD_POSITION`이다.
 //! - 카탈로그는 수정 번호마다 한 번 계산해 엔진에 둔다(`CatalogCache`).
 
 use std::collections::HashMap;
@@ -16,11 +17,11 @@ use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaSh
 use rhwp::DocumentCore;
 
 use super::caret::{cmp_pos, same_container};
-use super::edit;
 use super::error::EngineError;
 use super::format::{self, paragraph};
 use super::page_break;
 use super::style;
+use super::zone_edit;
 use super::DocEngine;
 use crate::preserve::Need;
 use crate::protocol::{
@@ -228,8 +229,7 @@ impl DocEngine {
             return Err(EngineError::bad_position());
         }
         for p in [start, end] {
-            let (_, len) = edit::container_len(&self.core, p)?;
-            if p.offset > len {
+            if p.offset > format::para_len(&self.core, p)? {
                 return Err(EngineError::bad_position());
             }
         }
@@ -280,7 +280,9 @@ impl DocEngine {
         let paras = para_mix(&prefs);
         let paras_first = pvals[0].clone();
         let style = (styles.len() == 1).then(|| u32::from(styles[0]));
-        let locked = self.range_locked(&positions);
+        // 같은 종류의 뒤엣것은 고칠 수 없다(`zone::check`).
+        let later = zone_edit::is_in(&self.core, start) && !zone_edit::is_first(&self.core, start);
+        let locked = later || self.range_locked(&positions);
         let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);
         Ok(FormatState {
             doc_id: String::new(),

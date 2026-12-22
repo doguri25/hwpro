@@ -1,10 +1,11 @@
-//! 머리말·꼬리말의 글 고치기(두 번째 바퀴 N5 ②, docs/dev/M5-글자리-넓히기.md).
+//! 머리말·꼬리말의 글과 모양 고치기(두 번째 바퀴 N5 ②·⑤, docs/dev/M5-글자리-넓히기.md).
 //!
 //! - 고침과 줄 배치는 rhwp의 머리말 함수가 한다. 그 함수는 컨트롤을 (머리말인가, 적용 쪽)으로만 부르고 구역에서 맞는 **첫** 것을
 //!   고친다. 그래서 같은 이름의 뒤엣것은 `is_first`로 걸러 `zone::check`가 거절한다. 여러 문단 지우기와 바꾸기는 맞는 함수가
 //!   없어 모형의 문단을 같은 rhwp 문단 연산으로 고친 뒤 빈 글을 넣어(글은 그대로) 줄만 다시 재게 한다.
 //! - 뜻은 본문과 같다. 다른 것은 둘이다. 범위 안(두 끝에 붙은 것은 빼고)에 표·그림 같은 개체가 있으면 지우지 않고
 //!   `ZONE_UNSUPPORTED`로 거절한다(머리말의 표·그림 명령을 아직 열지 않았다). 쪽 번호 필드는 글자 하나처럼 넣고 지우되 바꾸지는 않는다.
+//! - 모양은 `format.rs`가 값과 문단마다의 할 일을 정하고 여기서 입힌다(`restyle`).
 //! - 되돌리기는 고치기 전 문단 목록의 사본이다(`ParasSave`). 옛 값을 다시 계산하지 않으므로 줄 배치까지 그대로 돌아온다.
 //! - 편집 지도에는 구역을 손댄 것만 적는다. 저장은 컨트롤을 하위 나무째 받으므로 안쪽 문단의 지도가 필요 없다.
 
@@ -17,6 +18,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::edit::{self, Applied, EndKeep, Undo};
 use super::error::EngineError;
+use super::format::Executed;
 use super::journal::EditJournal;
 use super::{format, page_fit, picture, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
@@ -115,6 +117,17 @@ impl ParasSave {
 
     pub(crate) fn at(&self) -> &TextPos {
         &self.at
+    }
+
+    /// 지금 문단들의 글자·문단 모양이 잡아 둔 것과 같은가. rhwp는 같은 모양이 이어지는 구간을 나누기도 하므로 이웃한 같은 모양은
+    /// 하나로 본다.
+    fn same_shapes(&self, core: &DocumentCore) -> Result<bool, EngineError> {
+        let shapes = |p: &Paragraph| {
+            let mut runs: Vec<_> = p.char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect();
+            runs.dedup_by_key(|r| r.1);
+            (p.para_shape_id, runs)
+        };
+        Ok(zone::paragraphs(core, &self.at)?.iter().map(shapes).eq(self.paras.iter().map(shapes)))
     }
 
     /// 문단 목록을 되살리고 그 구역을 줄을 다시 재지 않고 다시 조판하게 한다(배치 안이면 쪽 나누기는 배치 끝에서).
@@ -242,6 +255,57 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
             Err(e)
         }
     }
+}
+
+/// 모양 명령을 입힌다(`format::exec_targets`의 머리말·꼬리말 갈래). `targets`는 한 머리말의 문단들(비지 않음), `jobs`는 문단마다
+/// rhwp에 줄 JSON이고 할 일이 없는 문단은 `None`이다. 실패하거나 같은 값이면 문단 목록을 되살린다.
+pub(crate) fn restyle(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+    targets: &[format::Target],
+    jobs: &[Option<String>],
+) -> Result<(Undo, Executed), EngineError> {
+    let at = &targets.first().ok_or_else(EngineError::bad_position)?.pos;
+    let save = ParasSave::of(core, at)?;
+    edit::touch(core, journal, at.section)?;
+    let mut run = || {
+        for (t, json) in targets.iter().zip(jobs) {
+            if let Some(json) = json {
+                format_one(core, cmd, t, json)?;
+            }
+        }
+        if save.same_shapes(core)? {
+            // 모양은 같아도 줄은 다시 쟀을 수 있다.
+            save.put(core)?;
+            return Ok(Executed::Unchanged);
+        }
+        as_saved(core, at)?;
+        Ok(Executed::Changed)
+    };
+    match run() {
+        Ok(executed) => Ok((Undo::Paras(save), executed)),
+        Err(e) => {
+            if let Err(back) = save.put(core) {
+                eprintln!("빛글: 실패한 머리말 모양 되살리기 실패: {}", back.detail);
+            }
+            Err(e)
+        }
+    }
+}
+
+fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: &str) -> Result<(), EngineError> {
+    let (header, apply) = name_at(core, &t.pos).ok_or_else(EngineError::bad_position)?;
+    let (s, p, (a, b)) = (t.pos.section as usize, leaf(&t.pos), t.span);
+    match cmd {
+        EditCmd::FormatChars { .. } => {
+            core.apply_char_format_in_header_footer_native(s, header, apply, p, a as usize, p, b as usize, json)
+        }
+        EditCmd::FormatParas { .. } => core.apply_para_format_in_hf_native(s, header, apply, p, json),
+        _ => return Err(EngineError::zone_unsupported()),
+    }
+    .map(drop)
+    .map_err(failed("머리말·꼬리말 모양"))
 }
 
 /// 문서를 고치고 결과 커서를 돌려준다. `insert`로 끝나지 않는 갈래는 `as_saved`를 스스로 부른다.
