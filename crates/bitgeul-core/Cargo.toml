@@ -362,6 +362,10 @@ required-features = ["testkit"]
 name = "stt"
 required-features = ["testkit"]
 
+[[test]]
+name = "verify_page"
+required-features = ["testkit"]
+
 [[example]]
 name = "no_net_tour"
 required-features = ["testkit"]

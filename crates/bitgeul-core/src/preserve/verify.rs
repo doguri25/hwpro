@@ -5,6 +5,8 @@
 //! 그림은 수와 참조 바이트의 SHA-256을 `picture_walk` 순서로 견준다(M3c T6).
 //! 모양은 모양 번호가 아니라 풀어 낸 값(`format_walk`)을 견주고, 모양 참조가 개수 범위 안인지 본다(M3d T7).
 //! 표는 보존본과 R1을 다시 연 `table_walk`(표 지도)를 견준다. 테두리·배경은 번호가 아니라 풀어 낸 값이다(M3e T1).
+//! 쪽의 생김새(쪽·단 나눔, 용지·여백, 머리말·꼬리말·쪽 번호·각주·미주)는 저장 직전 화면의 모형(`LayoutExpect`)과
+//! 보존본을 다시 연 모형을 견준다. 앞의 견주기가 모두 맞은 저장본만 여기까지 오므로 거절을 더할 뿐이다(두 번째 바퀴 N1).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -14,8 +16,8 @@ use sha2::{Digest, Sha256};
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
-use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
@@ -51,6 +53,12 @@ pub enum VerifyFailure {
     Structure { section: u32, unit: u32 },
     /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치 말고), 또는 잠긴 단위가 O가 아님.
     Outside { section: u32, unit: u32 },
+    /// `index`번째 본문 문단(`break_walk` 순서)의 쪽·단 나눔 표시가 화면과 다름. 문단 수가 다르면 짧은 쪽 길이.
+    Breaks { index: usize },
+    /// 구역의 용지(폭·높이·방향·여백·제본)·시작 쪽 번호·감추기가 화면과 다름. 구역 수가 다르면 짧은 쪽 길이.
+    Page { section: u32 },
+    /// `index`번째 머리말·꼬리말·각주·미주·번호 컨트롤(`note_walk` 순서)이 화면과 다름. 수가 다르면 짧은 쪽 길이.
+    Notes { index: usize },
 }
 
 pub use super::unit_check::verify_units;
@@ -283,15 +291,247 @@ pub fn format_bad_refs(core: &DocumentCore) -> usize {
     bad
 }
 
-/// 저장 검증이 견줄 모양 기대값: 저장 직전 모형의 `format_walk`와 범위 밖 참조 수.
+/// 저장 검증이 견줄 모양 기대값: 저장 직전 모형의 `format_walk`와 범위 밖 참조 수, 쪽의 생김새.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FormatExpect {
     pub lines: Vec<String>,
     pub bad_refs: usize,
+    /// 저장 사본(`SaveSnapshot`)을 작게 두려고 상자에 넣는다.
+    pub layout: Box<LayoutExpect>,
 }
 
 pub fn format_expect(core: &DocumentCore) -> FormatExpect {
-    FormatExpect { lines: format_walk(core), bad_refs: format_bad_refs(core) }
+    FormatExpect { lines: format_walk(core), bad_refs: format_bad_refs(core), layout: Box::new(layout_expect(core)) }
+}
+
+/// 저장 검증이 견줄 쪽의 생김새(두 번째 바퀴 N1): 저장 직전 화면의 모형에서 뜬 세 걷기.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayoutExpect {
+    pub breaks: Vec<u8>,
+    pub pages: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
+    LayoutExpect { breaks: break_walk(core), pages: page_walk(core), notes: note_walk(core) }
+}
+
+/// `break_walk`의 비트: 이 문단에서 새 쪽·새 단이 시작한다(hwp 문단 머리의 나눔 비트와 같은 값).
+pub const BREAK_PAGE: u8 = 0x04;
+pub const BREAK_COLUMN: u8 = 0x08;
+
+/// 본문 문단 하나의 쪽·단 나눔 표시(`BREAK_PAGE`·`BREAK_COLUMN`).
+///
+/// rhwp 모형은 같은 표시를 두 칸(`raw_break_type` 비트와 `column_type`)에 나눠 들고, 어느 쪽만 켜진 것도 저장할 때는 켜진
+/// 것으로 쓴다. 그래서 둘을 합쳐 하나로 정돈한다. hwp 3.0에서 만들어 넣은 가짜 나눔(`page_break_synthesized`)은 저장되지
+/// 않으므로 세지 않는다. 구역·다단 나눔(0x01·0x02)은 구역·단 정의가 있다는 표시일 뿐이라 보지 않는다.
+pub fn para_breaks(p: &Paragraph) -> u8 {
+    let mut b = p.raw_break_type & (BREAK_PAGE | BREAK_COLUMN);
+    match p.column_type {
+        ColumnBreakType::Page => b |= BREAK_PAGE,
+        ColumnBreakType::Column => b |= BREAK_COLUMN,
+        _ => {}
+    }
+    if p.page_break_synthesized {
+        b &= !BREAK_PAGE;
+    }
+    b
+}
+
+/// 최상위 문단마다 쪽·단 나눔 표시를 문서 차례로. 칸 안 문단은 세지 않는다(칸 안에서는 쪽을 나누지 못한다).
+pub fn break_walk(core: &DocumentCore) -> Vec<u8> {
+    core.document().sections.iter().flat_map(|s| &s.paragraphs).map(para_breaks).collect()
+}
+
+/// 구역마다 한 줄: 용지 폭·높이·방향, 여백 일곱, 제본, 시작 쪽 번호, 감추기.
+///
+/// 보지 않는 것: 용지 속성의 원본 비트(`PageDef.attr`. 방향·제본은 풀어 낸 값으로 본다)와 rhwp 조판이 스스로 정하는 아래쪽
+/// 허용치(`pagination_bottom_tolerance`, 파일에 없는 값). 각주 구분선, 쪽 테두리, 바탕쪽, 단은 아직 고칠 수 없어 보지 않는다.
+pub fn page_walk(core: &DocumentCore) -> Vec<String> {
+    core.document()
+        .sections
+        .iter()
+        .map(|s| {
+            let d = &s.section_def;
+            let p = &d.page_def;
+            format!(
+                "용지 {}x{} 가로 {} 여백 {}/{}/{}/{}/{}/{}/{} 제본 {:?} 시작 {}/{} 감추기 {:?}",
+                p.width,
+                p.height,
+                p.landscape,
+                p.margin_left,
+                p.margin_right,
+                p.margin_top,
+                p.margin_bottom,
+                p.margin_header,
+                p.margin_footer,
+                p.margin_gutter,
+                p.binding,
+                d.page_num,
+                d.page_num_type,
+                [
+                    d.hide_header,
+                    d.hide_footer,
+                    d.hide_master_page,
+                    d.hide_border,
+                    d.hide_fill,
+                    d.first_page_border,
+                    d.first_page_fill,
+                    d.hide_empty_line,
+                ],
+            )
+        })
+        .collect()
+}
+
+/// 머리말·꼬리말·각주·미주·자동 번호·새 번호·쪽 번호 자리·쪽 감추기마다 한 줄을 문서 차례로: 놓인 문단(최상위 순번),
+/// 종류와 속성, 안의 글(안의 표 칸 글까지). 본문 문단과 표 칸(재귀)에 있는 것, 그리고 머리말·각주 안에 든 것(쪽 번호
+/// 따위)을 본다. 글상자(도형) 안은 `text_walk`와 같이 보지 않는다.
+/// 자동 번호의 숫자(`number`·`assigned_number`)는 rhwp가 문서를 열 때 앞에서부터 다시 매기는 값이라 적지 않는다.
+pub fn note_walk(core: &DocumentCore) -> Vec<String> {
+    let mut out = Vec::new();
+    for (si, section) in core.document().sections.iter().enumerate() {
+        for (pi, para) in section.paragraphs.iter().enumerate() {
+            notes_in_para(para, &format!("{si}:{pi}"), false, &mut out);
+        }
+    }
+    out
+}
+
+// rhwp는 편집 중인 머리말·꼬리말의 쪽 번호·전체 쪽수·파일 이름을 표지 글자 하나로 들고 있다가, 저장할 때 앞의 둘은
+// 자리표 공백과 자동 번호 컨트롤로, 파일 이름은 그때 파일 이름이 든 필드로 바꾼다(`lower_header_footer_field_markers`).
+// 그래서 화면과 저장본을 다시 연 것을 같은 꼴로 정돈한다: 쪽 번호·전체 쪽수 표지는 공백과 자동 번호 한 줄로, 파일 이름
+// 필드의 글은 표지 글자로.
+const HF_PAGE: char = '\u{15}';
+const HF_TOTAL: char = '\u{16}';
+const HF_FILE: char = '\u{17}';
+
+/// 머리말·꼬리말 문단의 정돈한 글(위 설명).
+fn hf_text(p: &Paragraph) -> String {
+    let mut chars: Vec<char> = p.text.chars().map(|c| if matches!(c, HF_PAGE | HF_TOTAL) { ' ' } else { c }).collect();
+    let mut names: Vec<(usize, usize)> = p
+        .field_ranges
+        .iter()
+        .filter(|r| {
+            matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::Path && f.command == "$F")
+        })
+        .map(|r| (r.start_char_idx, r.end_char_idx))
+        .filter(|&(a, b)| a <= b && b <= chars.len())
+        .collect();
+    names.sort_unstable();
+    for (a, b) in names.into_iter().rev() {
+        chars.splice(a..b, [HF_FILE]);
+    }
+    chars.into_iter().collect()
+}
+
+fn auto_number_line(n: &AutoNumber) -> String {
+    format!(
+        "자동 번호 {:?} {} {} {:?}/{:?}/{:?}",
+        n.number_type, n.format, n.superscript, n.user_symbol, n.prefix_char, n.suffix_char
+    )
+}
+
+/// 문단 하나의 줄들. `hf`면 머리말·꼬리말의 문단이라 표지 글자도 자동 번호로 적는다.
+fn notes_in_para(para: &Paragraph, at: &str, hf: bool, out: &mut Vec<String>) {
+    // 각주·미주는 글 속 자리도 보이는 것이라 함께 적는다. 자리 셈은 그런 컨트롤이 있는 문단에서만 한다.
+    let mut positions: Option<Vec<usize>> = None;
+    let mut spot = |ci: usize| {
+        let all = positions.get_or_insert_with(|| para.control_text_positions());
+        all.get(ci).copied().unwrap_or(usize::MAX)
+    };
+    let mut markers = para
+        .text
+        .chars()
+        .enumerate()
+        .filter_map(|(i, c)| match c {
+            HF_PAGE => Some((i, AutoNumberType::Page)),
+            HF_TOTAL => Some((i, AutoNumberType::TotalPage)),
+            _ => None,
+        })
+        .filter(|_| hf)
+        .peekable();
+    let marker_line = |kind| {
+        let n = AutoNumber { number_type: kind, ..Default::default() };
+        format!("{at} {} []", auto_number_line(&n))
+    };
+    for (ci, control) in para.controls.iter().enumerate() {
+        // 저장할 때 표지의 컨트롤은 같은 자리까지의 컨트롤 뒤에 놓인다.
+        while let Some((_, kind)) = markers.next_if(|(i, _)| *i < spot(ci)) {
+            out.push(marker_line(kind));
+        }
+        let (line, inside): (String, &[Paragraph]) = match control {
+            Control::Table(table) => {
+                for cell in &table.cells {
+                    for p in &cell.paragraphs {
+                        notes_in_para(p, at, false, out);
+                    }
+                }
+                continue;
+            }
+            Control::Header(h) => (format!("머리말 {:?}", h.apply_to), &h.paragraphs),
+            Control::Footer(f) => (format!("꼬리말 {:?}", f.apply_to), &f.paragraphs),
+            Control::Footnote(n) => (
+                format!(
+                    "각주 {} {}/{}/{} 자리 {}",
+                    n.number, n.before_decoration_letter, n.after_decoration_letter, n.number_shape, spot(ci)
+                ),
+                &n.paragraphs,
+            ),
+            Control::Endnote(n) => (
+                format!(
+                    "미주 {} {}/{}/{} 자리 {}",
+                    n.number, n.before_decoration_letter, n.after_decoration_letter, n.number_shape, spot(ci)
+                ),
+                &n.paragraphs,
+            ),
+            Control::AutoNumber(n) => (auto_number_line(n), &[]),
+            Control::NewNumber(n) => (format!("새 번호 {:?} {}", n.number_type, n.number), &[]),
+            Control::PageNumberPos(n) => (
+                format!(
+                    "쪽 번호 자리 {} {} {:?}/{:?}/{:?}/{:?}",
+                    n.position, n.format, n.user_symbol, n.prefix_char, n.suffix_char, n.dash_char
+                ),
+                &[],
+            ),
+            Control::PageHide(n) => (
+                format!(
+                    "쪽 감추기 {:?}",
+                    [n.hide_header, n.hide_footer, n.hide_master_page, n.hide_border, n.hide_fill, n.hide_page_num]
+                ),
+                &[],
+            ),
+            Control::PageNumCtrl(n) => (format!("번호 시작 쪽 {:?}", n.page_starts_on), &[]),
+            _ => continue,
+        };
+        let inside_hf = matches!(control, Control::Header(_) | Control::Footer(_));
+        let mut text = Vec::new();
+        for p in inside {
+            let own = text.len();
+            walk_para(p, &mut text);
+            if inside_hf {
+                text[own] = hf_text(p);
+            }
+        }
+        out.push(format!("{at} {line} {text:?}"));
+        for p in inside {
+            notes_in_para(p, at, inside_hf, out);
+        }
+    }
+    for (_, kind) in markers {
+        out.push(marker_line(kind));
+    }
+}
+
+/// 보존본의 쪽 생김새가 화면과 처음 다른 곳.
+fn first_layout_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    if let Some(index) = first_mismatch(&break_walk(core), &want.breaks) {
+        return Some(VerifyFailure::Breaks { index });
+    }
+    if let Some(section) = first_mismatch(&page_walk(core), &want.pages) {
+        return Some(VerifyFailure::Page { section: section as u32 });
+    }
+    first_mismatch(&note_walk(core), &want.notes).map(|index| VerifyFailure::Notes { index })
 }
 
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
@@ -500,9 +740,9 @@ pub fn verify(
         if let Some(index) = first_mismatch(&format_walk(&core), &expected_shapes.lines) {
             return Err(VerifyFailure::Format { index });
         }
-        (core.page_count(), table_walk(&core))
+        (core.page_count(), table_walk(&core), first_layout_diff(&core, &expected_shapes.layout))
     };
-    let (page_count, preserved_tables) = page_count;
+    let (page_count, preserved_tables, layout_diff) = page_count;
     let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
     let r1_page_count = r1_core.page_count();
     if let Some((index, what)) = first_table_diff(&preserved_tables, &table_walk(&r1_core)) {
@@ -511,6 +751,10 @@ pub fn verify(
     drop(r1_core);
     if page_count != r1_page_count {
         return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
+    }
+    // 쪽의 생김새는 맨 뒤에 본다: 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
+    if let Some(e) = layout_diff {
+        return Err(e);
     }
     let ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
     Ok(VerifyReport { page_count, r1_page_count, ms })
