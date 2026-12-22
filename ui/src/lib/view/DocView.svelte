@@ -1251,7 +1251,7 @@
           onlocked={() => onnotice?.(LOCKED_ANNOUNCE)}
         />
       {/if}
-      {#if fmt && onformat && !pictures?.selected && !zone}
+      {#if fmt && onformat && !pictures?.selected}
         <CharTool
           bind:this={charTool}
           state={fmt.state}

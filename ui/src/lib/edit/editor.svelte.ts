@@ -436,8 +436,8 @@ export class EditorSession {
   private async formatTurn(i: Extract<Intent, { kind: 'format' }>): Promise<void> {
     // 내려간 뒤의 모양 명령은 버린다(화면에서 낸 것이라 그 화면이 없다).
     if (this.disposed) return i.done(null);
-    if (this.zoneKind) {
-      this.onNote?.(ZONE_TEXT.format);
+    if (this.draft) {
+      this.onNote?.(ZONE_TEXT.notYet(this.draft.which));
       return i.done(null);
     }
     const held = this.selection;
@@ -475,6 +475,10 @@ export class EditorSession {
     }
     const cmd = step.cmd;
     if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle') return i.done({ step, ok: false, result: null });
+    if (cmd.kind === 'ApplyStyle' && this.zoneKind) {
+      this.onNote?.(ZONE_TEXT.style);
+      return i.done(null);
+    }
     const cmds: EditCmd[] = [{ ...cmd, start: range.from, end: range.to }];
     const text = keep === held ? this.selectionText : null;
     this.hold = keep ? { cmds, sel: keep, text } : null;

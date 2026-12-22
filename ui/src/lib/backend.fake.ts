@@ -142,6 +142,8 @@ type PageCfg = Partial<Pick<PageSetup, 'section' | 'sections' | 'mirrored' | 'wi
 /** 가짜 문서의 머리말(꼬리말) 하나(`setMargin`). 글 말고는 핵심부 답의 값을 그대로 정한다. */
 export interface FakeMargin {
   paras: string[];
+  /** 문단마다의 모양. 없으면 모두 처음 값이다. */
+  shapes?: FakeParaShape[];
   /** 없으면 양쪽. */
   apply?: 'both' | 'odd' | 'even';
   inherited?: boolean;
@@ -1169,8 +1171,8 @@ export class FakeBackend implements AppBackend {
     const z = m.margins![which]!;
     const paras = [...z.paras];
     const work: Work = {
-      paras, pics: [], picture: null, tables: [], cells: null, shapes: paras.map((t) => newShape(cpLen(t))),
-      page: m.page, fonts: m.fonts, cfg: m.cfg, skipped: 0,
+      paras, pics: [], picture: null, tables: [], cells: null, shapes: z.shapes ? cloneShapes(z.shapes) : paras.map((t) => newShape(cpLen(t))),
+      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
     };
     const inside = (p: TextPos) => {
       if (this.marginOf(m, p) !== which) throw fail('BAD_POSITION');
@@ -1182,7 +1184,7 @@ export class FakeBackend implements AppBackend {
       let own: EditCmd;
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
-      else if (c.kind === 'ReplaceRange') own = { ...c, start: inside(c.start), end: inside(c.end) };
+      else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas') own = { ...c, start: inside(c.start), end: inside(c.end) };
       else if (c.kind === 'InsertZoneField') own = { kind: 'InsertText', at: inside(c.at), text: FAKE_FIELD[c.field] };
       else throw fail('ZONE_UNSUPPORTED');
       if (z.locked) throw fail('PART_LOCKED');
@@ -1190,7 +1192,8 @@ export class FakeBackend implements AppBackend {
       caret = this.applyCmd(work, own, undefined, () => undefined);
     }
     this.clearCompose(m);
-    const after = { ...m.margins, [which]: { ...z, paras: work.paras } };
+    m.fonts = work.fonts;
+    const after = { ...m.margins, [which]: { ...z, paras: work.paras, shapes: work.shapes } };
     const top = m.undo.at(-1);
     const only = cmds.length === 1 && cmds[0].kind === 'InsertText' ? cmds[0].at : null;
     if (top?.making && top.margins && only && m.redo.length === 0 && JSON.stringify(top.caretAfter) === JSON.stringify(only)) {
@@ -3162,23 +3165,27 @@ export class FakeBackend implements AppBackend {
         parasFirst: { ...DEFAULT_PARA }, style: 0, locked: true, pageBreak: false,
       };
     }
-    if (this.marginOf(m, start) || this.marginOf(m, end)) throw fail('ZONE_UNSUPPORTED');
-    this.checkPos(start, m.paragraphs);
-    this.checkPos(end, m.paragraphs);
+    const which = this.marginOf(m, start);
+    if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
+    const z = which && m.margins![which]!;
+    if (z) [start, end] = [innerPos(start), innerPos(end)];
+    const all = z ? (z.shapes ?? z.paras.map((t) => newShape(cpLen(t)))) : m.shapes;
+    this.checkPos(start, z ? z.paras : m.paragraphs);
+    this.checkPos(end, z ? z.paras : m.paragraphs);
     if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
     const vals: CharVals[] = [];
     for (let p = start.para; p <= end.para; p++) {
-      const sh = m.shapes[p];
+      const sh = all[p];
       const s = p === start.para ? start.offset : 0;
       const t = p === end.para ? end.offset : sh.chars.length;
       for (let i = s; i < t; i++) vals.push(sh.chars[i]);
     }
     if (vals.length === 0) {
       // 빈 범위(커서)는 커서 앞 글자, 오프셋 0이면 그 글자다.
-      const sh = m.shapes[start.para];
+      const sh = all[start.para];
       vals.push(sh.chars[start.offset - 1] ?? sh.chars[start.offset] ?? sh.tail);
     }
-    const shapes = m.shapes.slice(start.para, end.para + 1);
+    const shapes = all.slice(start.para, end.para + 1);
     const locks = this.locked.get(docId);
     const styles = new Set(shapes.map((x) => x.style));
     return {
@@ -3189,7 +3196,7 @@ export class FakeBackend implements AppBackend {
       paras: mixOf(shapes.map((x) => x.para)),
       parasFirst: { ...shapes[0].para },
       style: styles.size === 1 ? shapes[0].style : null,
-      locked: m.viewOnly !== undefined || shapes.every((_, i) => locks?.has(start.para + i)),
+      locked: m.viewOnly !== undefined || (z ? z.locked === true : shapes.every((_, i) => locks?.has(start.para + i))),
       pageBreak: shapes[0].pageBreak,
     };
   }

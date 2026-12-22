@@ -75,7 +75,7 @@ describe('만들기 전', () => {
     expect(await editor.pageBreak()).toBe(false);
     expect(await editor.addPending({ bold: true })).toBe(false);
     expect(fake.calls.length).toBe(calls);
-    expect(notes).toEqual([ZONE_TEXT.pageBreak, ZONE_TEXT.format]);
+    expect(notes).toEqual([ZONE_TEXT.pageBreak, ZONE_TEXT.notYet('footer')]);
     expect(editor.zone).toMatchObject({ which: 'footer', exists: false });
   });
 

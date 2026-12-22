@@ -1,7 +1,7 @@
 // 머리말·꼬리말에 들어가 고치기(N5): 위 여백을 두 번 눌러 들어가고, 한글을 치면 다른 쪽의 머리말도 함께 바뀌고, Esc로 나온 뒤
 // 저장된 파일을 다시 열어 본다. 핵심부가 머리말의 글을 고칠 수 있어야(N5 ②) 통과한다.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperText, pillState, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('zone-band');
@@ -125,3 +125,35 @@ test('머리말에서 조합하고, 모두 골라 덮어 치고, Enter로 나눈
   for (let i = 0; i < 12; i++) await page.keyboard.press('Control+z');
   await expect.poll(() => flat(page, 0)).toBe('머리말글본문첫문단');
 });
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 머리말을 모두 골라 굵게와 가운데로 바꾸면 저장본에도 있고, 되돌리면 받은 파일과 같다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `edit-header.${ext}`, `zone-format-${ext}`);
+    await openForEdit(page, theme, path);
+    const before = (await inspectFile(request, path)).sha256;
+    const look = async () => {
+      const at = (offset: number) => ({ para: 0, offset, cell: [{ control: 2, cell: 0, para: 0 }] });
+      const f = await savedFormat(request, path, at(0), at(3));
+      return [f.chars.bold, f.paras.align];
+    };
+    const was = await look();
+    const left = (await glyphBox(page, '머')).x;
+    await doubleClickGlyph(page, '머');
+    await expect(band(page)).toBeVisible();
+    await page.keyboard.press('Control+a');
+    const tool = page.getByRole('toolbar', { name: '글자 도구' });
+    await expect(tool).toBeVisible();
+    await shot(page, `zone-format-${ext}-${theme}`);
+    await tool.getByRole('button', { name: '굵게', exact: true }).click();
+    await expect.poll(look).toEqual([true, was[1]]);
+    await expect(tool.getByRole('button', { name: '굵게', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await bar(page).fill('/가운데');
+    await bar(page).press('Enter');
+    await expect.poll(look).toEqual([true, 'center']);
+    expect((await glyphBox(page, '머')).x).toBeGreaterThan(left + 50);
+    await expect(band(page)).toBeVisible();
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);
+  });
+}

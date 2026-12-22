@@ -180,8 +180,8 @@
     const ed = editorNow();
     void ed?.selection;
     void ed?.caret;
-    // 머리말·꼬리말 안의 모양은 아직 묻지 못한다.
-    const sel = ed?.zoneKind ? null : (ed?.formatRange() ?? null);
+    // 아직 만들지 않은 머리말·꼬리말에는 물을 글이 없다(커서는 본문의 것이다).
+    const sel = ed?.zone?.exists === false ? null : (ed?.formatRange() ?? null);
     const rev = ed?.revision ?? 0;
     untrack(() => f.refresh(sel, rev));
   });
@@ -221,8 +221,10 @@
     // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).
     const ed = editorNow();
     const state = ed && !ed.hasSelection ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
+    const about = (id: string, name: string) => id === `cmd:${name}` || id.startsWith(`arg:${name}:`);
+    const noShape = !canEdit || ed?.zone?.exists === false;
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
-      !editable || (noFont && (it.id === 'cmd:글꼴' || it.id.startsWith('arg:글꼴:'))) ? { ...it, disabled: true } : it,
+      noShape || (noFont && about(it.id, '글꼴')) || (ed?.zoneKind && about(it.id, '스타일')) ? { ...it, disabled: true } : it,
     );
     const tableRows = (g?: TableGroup) => tableCommandItems(g).map((it) => (editable ? it : { ...it, disabled: true }));
     if (tableList) return tableRows(tableList);
@@ -746,10 +748,6 @@
       return null;
     }
     const ed = editorNow();
-    if (ed?.zoneKind) {
-      say(ZONE_TEXT.format, 5000);
-      return null;
-    }
     const f = fmt;
     return ed && f && f.docId === t.docId ? { ed, f, docId: t.docId } : null;
   }
@@ -819,7 +817,7 @@
     if (!t) return;
     if (a.t === 'tool') {
       const caps = docCaps(t.format);
-      return void (!caps.format ? say(caps.note, 5000) : docView?.inZone() ? say(ZONE_TEXT.format, 5000) : docView?.focusCharTool());
+      return void (!caps.format ? say(caps.note, 5000) : docView?.focusCharTool());
     }
     if (a.t === 'bar') {
       t.view.bar = a.text;

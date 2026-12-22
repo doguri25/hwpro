@@ -207,6 +207,7 @@ pub fn write_fixture_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("edit-table.hwpx", edit_fixture_hwpx(EditFixture::Table)),
         ("edit-footnote.hwp", edit_fixture(EditFixture::Footnote)),
         ("edit-header.hwp", edit_fixture(EditFixture::HeaderFooter)),
+        ("edit-header.hwpx", edit_fixture_hwpx(EditFixture::HeaderFooter)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {

@@ -183,18 +183,54 @@ describe('그 안에서 고치기', () => {
     expect([editor.caret?.zone, editor.zone?.which, editor.preview]).toEqual(['header', 'header', '']);
   });
 
-  test('쪽 나누기와 모양은 보내지 않고 까닭을 말하며, 쌓아 둔 다음 글 모양은 들어가며 풀린다', async () => {
-    const { editor, notes, names, text, rejected } = await setup();
+  test('쪽 나누기와 스타일은 보내지 않고 까닭을 말하며, 쌓아 둔 다음 글 모양은 들어가고 나오며 풀린다', async () => {
+    const { fake, id, editor, notes, names, text, rejected } = await setup();
     await editor.addPending({ bold: true });
     await editor.enterZone(0, 'header');
     await type(editor, 'x');
     expect([text(), rejected]).toEqual([['x머리말 글'], []]);
     const before = names().filter((n) => n === 'doc_edit').length;
     expect(await editor.pageBreak()).toBe(false);
-    expect(await editor.addPending({ bold: true })).toBe(false);
-    expect(await editor.format({ kind: 'FormatChars', start: body(0, 0), end: body(0, 1), props: { bold: true } } as EditCmd)).toBeNull();
-    expect(notes).toEqual([ZONE_TEXT.pageBreak, ZONE_TEXT.format, ZONE_TEXT.format]);
+    expect(await editor.format({ kind: 'ApplyStyle', start: body(0, 0), end: body(0, 1), style: 1 } as EditCmd)).toBeNull();
+    expect(notes).toEqual([ZONE_TEXT.pageBreak, ZONE_TEXT.style]);
     expect(names().filter((n) => n === 'doc_edit').length).toBe(before);
+    expect(await editor.addPending({ bold: true })).toBe(true);
+    await editor.leaveZone();
+    await type(editor, 'y');
+    expect((await fake.docFormat(id, body(1, 2), body(1, 3))).chars.bold).toBe(false);
+  });
+
+  test('고른 글과 문단의 모양을 바꾸고, 되돌리면 그대로다. 본문은 바뀌지 않는다', async () => {
+    const { fake, id, editor, notes, rejected } = await setup({ header: { paras: ['머리말 글'] } });
+    await editor.enterZone(0, 'header');
+    editor.dispatch({ kind: 'selectAll' });
+    await editor.idle();
+    const { anchor, focus } = editor.selection!;
+    const look = async () => {
+      const f = await fake.docFormat(id, anchor, focus);
+      return [f.chars.bold, f.paras.align, (await fake.docFormat(id, body(0, 0), body(0, 1))).chars.bold];
+    };
+    const was = await look();
+    const any = { start: body(0, 0), end: body(0, 0) };
+    expect(await editor.format({ kind: 'FormatChars', ...any, props: { bold: true } } as EditCmd)).not.toBeNull();
+    expect(await editor.format({ kind: 'FormatParas', ...any, props: { align: 'center' } } as EditCmd)).not.toBeNull();
+    expect(await look()).toEqual([true, 'center', false]);
+    expect([editor.hasSelection, editor.zone?.which]).toEqual([true, 'header']);
+    editor.dispatch({ kind: 'undo' });
+    editor.dispatch({ kind: 'undo' });
+    await editor.idle();
+    expect(await look()).toEqual(was);
+    expect([notes, rejected, editor.zone?.which]).toEqual([[], [], 'header']);
+  });
+
+  test('커서만 놓고 켠 굵게는 다음에 친 글에 들어간다', async () => {
+    const { fake, id, editor } = await setup();
+    await editor.enterZone(0, 'header');
+    const at = editor.caret!.pos;
+    expect(await editor.addPending({ bold: true })).toBe(true);
+    await type(editor, 'x');
+    const bold = async (from: number) => (await fake.docFormat(id, { ...at, offset: from }, { ...at, offset: from + 1 })).chars.bold;
+    expect([await bold(at.offset), await bold(at.offset + 1)]).toEqual([true, false]);
   });
 });
 

@@ -218,11 +218,12 @@ fn fixture_dir_has_expected_files() {
         "edit-table.hwpx",
         "edit-footnote.hwp",
         "edit-header.hwp",
+        "edit-header.hwpx",
     ] {
         assert!(names.iter().any(|n| n == want), "{want} 없음: {names:?}");
         assert!(dir.join(want).is_file());
     }
-    assert_eq!(written.len(), 15);
+    assert_eq!(written.len(), 16);
 
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
     assert_eq!(open_ok(&read("four-pages.hwp")).page_count(), 4);
@@ -238,7 +239,9 @@ fn fixture_dir_has_expected_files() {
     for name in ["edit-long.hwp", "edit-table.hwp", "edit-footnote.hwp", "edit-header.hwp"] {
         assert_eq!(open_ok(&read(name)).format(), DocFormat::Hwp, "{name}");
     }
-    assert_eq!(open_ok(&read("edit-table.hwpx")).format(), DocFormat::Hwpx);
+    for name in ["edit-table.hwpx", "edit-header.hwpx"] {
+        assert_eq!(open_ok(&read(name)).format(), DocFormat::Hwpx, "{name}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
