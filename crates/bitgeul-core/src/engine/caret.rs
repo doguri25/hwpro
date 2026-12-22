@@ -4,11 +4,15 @@
 //! 질의는 조합 중 임시 글이 있는 지금 문서를 본다. 위치 검사·컨테이너 비교는 `edit.rs`도 쓴다.
 //!
 //! rhwp 타입 있는 위치 함수(`native_*`)를 먼저 쓰고, 그 문단에 글자처럼 취급하는 개체(각주 등)가 있어
-//! `Unsupported`가 나면 지원 검사가 없는 옛 JSON 함수로 물러선다. 좌표는 모두 쪽 px@96dpi,
-//! offset은 컨트롤을 뺀 `para.text`의 유니코드 스칼라 순번이다(rhwp 위치 함수도 같은 단위).
-//! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 글자마다 잰다).
+//! `Unsupported`가 나면 그려질 쪽의 글자 네모에서 직접 잰다(`glyphs`). 그것도 못 하면(세로쓰기 등) 지원 검사가 없는
+//! 옛 JSON 함수로 물러선다. 좌표는 모두 쪽 px@96dpi, offset은 컨트롤을 뺀 `para.text`의 유니코드 스칼라 순번이다
+//! (rhwp 위치 함수도 같은 단위. 옛 JSON 함수는 개체도 한 칸으로 세어 다르다).
+//! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 잰다).
+
+mod glyphs;
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use rhwp::document_core::native_interaction::{
     NativeCaretRect, NativeCellPathEntry, NativeInteractionError, NativeTextPosition,
@@ -20,7 +24,10 @@ use rhwp::DocumentCore;
 use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
+use self::glyphs::ParaGlyphs;
+use super::edit::{split_slot, EndKeep};
 use super::error::EngineError;
+use super::place::page_range;
 use super::DocEngine;
 use crate::protocol::{
     Caret, CaretRect, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
@@ -100,6 +107,11 @@ fn para_text<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a str, Engin
         return Err(EngineError::bad_position());
     }
     Ok(&para.text)
+}
+
+/// 글자와 함께 한 칸을 차지하는 개체(각주, 글자처럼 놓인 그림·표)가 든 문단인가.
+fn has_inline(p: &Paragraph) -> bool {
+    p.controls.iter().any(Control::is_logical_inline)
 }
 
 fn char_len(s: &str) -> u32 {
@@ -230,11 +242,12 @@ fn from_native(n: NativeTextPosition) -> TextPos {
     }
 }
 
-/// 커서 사각형과 (칸이면) 칸 경계 `(x, y, w, h)`.
+/// 커서 사각형과 (칸이면) 칸 경계 `(x, y, w, h)`, (글자 네모에서 쟀으면) 줄의 위·아래.
 #[derive(Debug, Clone, Copy)]
 struct Geo {
     rect: CaretRect,
     cell_bounds: Option<(f32, f32, f32, f32)>,
+    line: Option<(f32, f32)>,
 }
 
 fn geo_from_native(r: &NativeCaretRect) -> Geo {
@@ -243,6 +256,7 @@ fn geo_from_native(r: &NativeCaretRect) -> Geo {
         cell_bounds: r
             .cell_bounds
             .map(|b| (b.x as f32, b.y as f32, b.width as f32, b.height as f32)),
+        line: None,
     }
 }
 
@@ -322,6 +336,7 @@ impl RawCaret {
                 height: self.height as f32,
             },
             cell_bounds: self.cell_bounds.as_ref().map(|b| (b.x as f32, b.y as f32, b.w as f32, b.h as f32)),
+            line: None,
         })
     }
 }
@@ -380,10 +395,16 @@ impl DocEngine {
         let (pos, geo) = match self.core.native_hit_test(page, px, py) {
             Ok(h) => {
                 let geo = h.caret.as_ref().map(geo_from_native);
-                (from_native(h.position), geo)
+                let pos = from_native(h.position);
+                // 칸 안의 글자처럼 놓인 그림을 누르면 rhwp는 표를 품은 바깥 문단을 준다. 그런 답일 때만 다시 본다.
+                if self.holds_table(&pos) {
+                    if let Some(c) = self.inline_hit(page, (px, py), &pos, true) {
+                        return Ok(Some(c));
+                    }
+                }
+                (pos, geo)
             }
-            Err(e) if is_bad_input(&e) => return Ok(None),
-            Err(_) => {
+            Err(e) => {
                 // 물러서기: 지원 검사가 없는 옛 히트 시험.
                 let Some(raw) = self
                     .core
@@ -397,6 +418,14 @@ impl DocEngine {
                 let Some(mut pos) = raw.position() else {
                     return Ok(None);
                 };
+                // 옛 히트 시험은 개체도 센 자리를 준다. 그래서 글 끝을 눌러도 rhwp는 문단 밖이라며 물린다.
+                let bad = is_bad_input(&e);
+                if let Some(c) = self.inline_hit(page, (px, py), &pos, bad) {
+                    return Ok(Some(c));
+                }
+                if bad {
+                    return Ok(None);
+                }
                 // 옛 히트 시험이 문단 길이를 넘는 offset을 줄 수 있어 자른다.
                 let Ok(para) = container(&self.core, &pos)
                     .and_then(|ps| ps.get(leaf(&pos) as usize).ok_or_else(EngineError::bad_position))
@@ -417,20 +446,78 @@ impl DocEngine {
         Ok(Some(Caret { pos, rect }))
     }
 
+    /// 표가 붙은 문단의 자리인가.
+    fn holds_table(&self, pos: &TextPos) -> bool {
+        container(&self.core, pos)
+            .ok()
+            .and_then(|ps| ps.get(leaf(pos) as usize))
+            .is_some_and(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+    }
+
+    /// 개체가 든 문단을 누른 자리: 문단은 그 점의 줄(없으면 옛 히트 시험이 고른 `raw`), 글 자리는 글자 네모로 정한다.
+    /// 그런 문단이 아니거나 글자 네모를 못 읽으면 None. `bad`는 rhwp가 문단 밖 자리를 골랐는가.
+    fn inline_hit(&self, page: u32, (x, y): (f64, f64), raw: &TextPos, bad: bool) -> Option<Caret> {
+        let tree = self.core.build_page_render_tree(page).ok()?;
+        let (under, tables) = glyphs::para_at(&tree, x, y);
+        // 칸 안의 빈 곳에서 표를 품은 바깥 문단이 골라졌으면 그 문단으로 튀지 않는다.
+        if under.is_none() && bad && tables > raw.cell.len() {
+            return None;
+        }
+        let at = under.unwrap_or_else(|| raw.clone());
+        let para = container(&self.core, &at).ok()?.get(leaf(&at) as usize).filter(|p| has_inline(p))?;
+        let g = ParaGlyphs::read(&tree, page, &at, para)?;
+        let (offset, line) = g.hit(x, y)?;
+        // 글자 묶음 가운데면 묶음 뒤.
+        let offset = offset.checked_sub(1).and_then(|o| next_boundary(&para.text, o)).unwrap_or(offset);
+        let rect = g.caret_on(offset, line)?.rect;
+        Some(Caret { pos: with_leaf(&at, leaf(&at), offset), rect: Some(rect) })
+    }
+
     /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`.
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         Ok(self.geo(pos)?.map(|g| g.rect))
     }
 
-    /// 커서 사각형과 칸 경계. `native_caret_rect`가 지원하지 않으면 옛 함수로 물러선다
-    /// (본문, 칸 한 단계까지. 두 단계 이상은 None).
+    /// 커서 사각형과 칸 경계. `native_caret_rect`가 지원하지 않으면 글자 네모에서 재고, 그것도 못 하면 옛 함수로
+    /// 물러선다(본문, 칸 한 단계까지. 두 단계 이상은 None).
     fn geo(&self, pos: &TextPos) -> Result<Option<Geo>, EngineError> {
         para_text(&self.core, pos)?;
         match self.core.native_caret_rect(&to_native(pos)) {
             Ok(r) => Ok(Some(geo_from_native(&r))),
             Err(e) if is_bad_input(&e) => Err(EngineError::bad_position()),
-            Err(_) => Ok(self.legacy_geo(pos)),
+            Err(_) => Ok(self.glyph_geo(pos).or_else(|| self.legacy_geo(pos))),
         }
+    }
+
+    /// `pos`가 놓였을 쪽: 옛 커서 함수가 말하는 쪽(안쪽 표의 칸이면 바깥 칸의 쪽)과 그 앞뒤.
+    fn pages_near(&self, pos: &TextPos, para: &Paragraph) -> impl Iterator<Item = u32> {
+        let outer = match pos.cell.as_slice() {
+            [first, _, ..] => TextPos { offset: 0, cell: vec![*first], ..pos.clone() },
+            _ => TextPos { offset: split_slot(para, pos.offset, EndKeep::Nothing) as u32, ..pos.clone() },
+        };
+        let at = match self.legacy_geo(&outer) {
+            Some(g) => g.rect.page,
+            None => page_range(&self.core, pos.section, pos.para).0,
+        };
+        let count = self.page_count();
+        [Some(at), at.checked_add(1), at.checked_sub(1)].into_iter().flatten().filter(move |&p| p < count)
+    }
+
+    /// 글자 네모에서 잰 커서.
+    fn glyph_geo(&self, pos: &TextPos) -> Option<Geo> {
+        let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
+        let mut spare = None;
+        for page in self.pages_near(pos, para) {
+            let tree = self.core.build_page_render_tree(page).ok()?;
+            let Some(g) = ParaGlyphs::read(&tree, page, pos, para) else { continue };
+            let Some((spot, sure)) = g.caret(pos.offset) else { continue };
+            let geo = Geo { rect: spot.rect, cell_bounds: g.cell_bounds(), line: Some(spot.line) };
+            if sure {
+                return Some(geo);
+            }
+            spare.get_or_insert(geo);
+        }
+        spare
     }
 
     /// 지원 검사가 없는 옛 커서 사각형.
@@ -468,9 +555,59 @@ impl DocEngine {
                 })
                 .collect(),
             Err(e) if is_bad_input(&e) => return Err(EngineError::bad_position()),
-            Err(_) => self.legacy_selection_rects(anchor, &focus)?,
+            Err(_) => match self.glyph_selection_rects(anchor, &focus)? {
+                rects if !rects.is_empty() => rects,
+                _ => self.legacy_selection_rects(anchor, &focus)?,
+            },
         };
         Ok(Selection { anchor: anchor.clone(), focus, rects })
+    }
+
+    /// 글자 네모에서 잰 선택 사각형(글자 `SELECTION_FALLBACK_MAX`개까지, 줄마다 하나). 같은 컨테이너만 온다.
+    /// 글자 네모를 못 읽은 문단은 건너뛴다.
+    fn glyph_selection_rects(&self, a: &TextPos, b: &TextPos) -> Result<Vec<SelRect>, EngineError> {
+        let (start, end) = if cmp_pos(a, b).is_le() { (a, b) } else { (b, a) };
+        let paras = container(&self.core, start)?;
+        let mut trees = HashMap::new();
+        let mut read = |page: u32, at: &TextPos, para: &Paragraph| {
+            let tree = trees.entry(page).or_insert_with(|| self.core.build_page_render_tree(page).ok());
+            ParaGlyphs::read(tree.as_ref()?, page, at, para)
+        };
+        let mut out = Vec::new();
+        let mut budget = SELECTION_FALLBACK_MAX;
+        let mut last_page = None;
+        for p in leaf(start)..=leaf(end) {
+            let Some(para) = paras.get(p as usize) else { break };
+            let mut from = if p == leaf(start) { start.offset } else { 0 };
+            let to = if p == leaf(end) { end.offset } else { char_len(&para.text) };
+            let to = to.min(from.saturating_add(budget));
+            if from >= to {
+                continue;
+            }
+            budget -= to - from;
+            let at = with_leaf(start, p, from);
+            // 앞 문단이 끝난 쪽에 이어지는 것이 보통이다.
+            let mut find = |page: u32| read(page, &at, para).filter(|g| g.covers(from)).map(|g| (page, g));
+            let Some((mut page, mut g)) =
+                last_page.and_then(&mut find).or_else(|| self.pages_near(&at, para).find_map(&mut find))
+            else {
+                continue;
+            };
+            loop {
+                out.extend(g.boxes(from, to));
+                last_page = Some(page);
+                from = g.next().map_or(to, |n| n.max(from));
+                if from >= to || page + 1 >= self.page_count() {
+                    break;
+                }
+                page += 1;
+                match read(page, &at, para) {
+                    Some(next) => g = next,
+                    None => break,
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// 물러선 선택 사각형: 글자마다(최대 `SELECTION_FALLBACK_MAX`) 옛 커서 사각형을 재어
@@ -610,9 +747,20 @@ impl DocEngine {
                     Ok((pos.clone(), x))
                 }
             }
-            Err(e) if is_bad_input(&e) => Err(EngineError::bad_position()),
+            // `pos`는 이미 맞는 자리다. 문단 밖이라는 답은 옮겨 갈 문단에 개체가 있어 자리가 글 길이를 넘은 것이다.
             Err(_) => self.legacy_vertical(pos, down, preferred_x),
         }
+    }
+
+    /// 같은 컨테이너의 아래(위) 문단에 개체가 들었으면 그 처음(끝) 커서.
+    fn inline_neighbor(&self, pos: &TextPos, down: bool) -> Result<Option<CaretRect>, EngineError> {
+        let paras = container(&self.core, pos)?;
+        let next = if down { leaf(pos).checked_add(1) } else { leaf(pos).checked_sub(1) };
+        let Some((n, para)) = next.and_then(|n| Some((n, paras.get(n as usize).filter(|p| has_inline(p))?))) else {
+            return Ok(None);
+        };
+        let at = with_leaf(pos, n, if down { 0 } else { char_len(&para.text) });
+        Ok(self.geo(&at)?.map(|g| g.rect))
     }
 
     /// 물러선 위아래 이동: 지금 줄 바로 아래(위)를 히트 시험하고(같은 줄이 나오면 조금씩 더),
@@ -628,20 +776,22 @@ impl DocEngine {
         };
         let r = g.rect;
         let x = preferred_x.unwrap_or(r.x);
-        let y = if down { r.y + r.height + 2.0 } else { r.y - 2.0 };
+        // 높은 개체가 든 줄은 커서보다 높다. 줄 밖부터 본다.
+        let (top, bottom) = g.line.unwrap_or((r.y, r.y + r.height));
+        let y = if down { bottom.max(r.y + r.height) + 2.0 } else { top.min(r.y) - 2.0 };
         let page_height = |e: &Self, p: u32| e.pages.get(p as usize).map_or(0.0, |b| b.height);
 
-        // 가려던 쪽(아래·위)으로 실제로 줄이 바뀌었는가. 사각형이 없으면 위치만 본다.
-        let moved = |c: &Option<Caret>| {
-            c.as_ref().is_some_and(|c| {
-                c.pos != *pos
-                    && c.rect.is_none_or(|cr| match cr.page.cmp(&r.page) {
-                        Ordering::Equal if down => cr.y > r.y + 0.5,
-                        Ordering::Equal => cr.y < r.y - 0.5,
-                        Ordering::Greater => down,
-                        Ordering::Less => !down,
-                    })
-            })
+        // 가려던 쪽(아래·위)으로 실제로 줄이 바뀌었는가. 사각형이 없으면 위치만 본다. 누르기가 준 사각형은 같은 줄이라도
+        // 커서와 0.6px쯤 다를 수 있어(칸) 커서 높이의 4분의 1까지는 같은 줄로 본다.
+        let same = r.height / 4.0;
+        let moved = |c: &Caret| {
+            c.pos != *pos
+                && c.rect.is_none_or(|cr| match cr.page.cmp(&r.page) {
+                    Ordering::Equal if down => cr.y > r.y + same,
+                    Ordering::Equal => cr.y < r.y - same,
+                    Ordering::Greater => down,
+                    Ordering::Less => !down,
+                })
         };
         // 줄 간격이 넓으면 바로 아래(위)는 줄 사이 빈 곳이라 같은 줄이 다시 나온다.
         // 그때는 커서 높이의 절반씩 더 가 본다(최대 `VERTICAL_PROBES`번).
@@ -652,12 +802,17 @@ impl DocEngine {
             if !(0.0..=page_height(self, r.page)).contains(&y) {
                 break;
             }
-            let c = self.hit(r.page, x, y)?;
-            if moved(&c) {
-                found = c;
+            found = self.hit(r.page, x, y)?.filter(moved);
+            if found.is_some() {
                 break;
             }
             y += step;
+        }
+        // 이웃 문단 줄에 높은 그림이 있으면 그 그림 옆은 아직 이 문단으로 나온다. 그 문단의 글 높이를 바로 본다.
+        if found.is_none() {
+            if let Some(cr) = self.inline_neighbor(pos, down)? {
+                found = self.hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
+            }
         }
         if found.is_none() {
             let next = if down {
@@ -666,10 +821,13 @@ impl DocEngine {
                 r.page.checked_sub(1).map(|p| (p, page_height(self, p) - 1.0))
             };
             if let Some((p, ny)) = next {
-                let c = self.hit(p, x, ny)?;
-                if moved(&c) {
-                    found = c;
-                }
+                found = self.hit(p, x, ny)?.filter(moved);
+            }
+        }
+        // 줄 사이 빈 곳을 누르면 rhwp가 한 글자 옆을 주기도 한다. 개체가 든 문단에서 나갈 때는 찾은 줄의 가운데를 다시 본다.
+        if g.line.is_some() {
+            if let Some(cr) = found.as_ref().and_then(|c| c.rect) {
+                found = self.hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved).or(found);
             }
         }
         let to = match found {
