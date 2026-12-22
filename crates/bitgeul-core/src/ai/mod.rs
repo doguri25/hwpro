@@ -7,12 +7,15 @@
 //!
 //! 제공자는 [`AiProvider`] 트레잇 하나로 다룬다: 실제 [`ClaudeProvider`], 시험·개발 서버용 `fake::FakeProvider`(testkit).
 //! 두 제공자 모두 같은 [`pipeline`]을 거치므로 가림·검증·위치 계산은 가짜 제공자에서도 똑같이 돈다.
+//!
+//! 녹음 요약(첫 바퀴 E3)은 [`summary`]에 있다. 같은 차례(가림 → 묻기 → 검증 → 가림 풀기)를 [`summary::pipeline`]이 돈다.
 
 pub mod context;
 #[cfg(any(test, feature = "testkit"))]
 pub mod fake;
 pub mod mask;
 pub mod request;
+pub mod summary;
 pub mod validate;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +26,7 @@ use crate::protocol::{ErrorCode, TextPos};
 
 pub use context::ParaRef;
 pub use request::ClaudeProvider;
+pub use summary::{SummaryReq, SummaryResp};
 
 /// 문단 하나의 글. `text`는 `TextPos::offset`과 같은 단위의 글이어야 한다:
 /// **컨트롤을 뺀 문단 글**(유니코드 스칼라 순번이 곧 offset). D3의 `DocManager::ai_context`가 만든다.
@@ -66,10 +70,12 @@ pub struct SuggestResp {
 }
 
 /// AI 제공자. 실패는 `ErrorCode`뿐이다(키·문서 글·응답 원문을 싣지 않는다).
-/// 녹음 요약(`summarize`)은 E3가 더한다.
 pub trait AiProvider: Send + Sync {
     /// 고른 글을 고치는 제안을 받는다. 네트워크가 필요한 제공자는 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
     fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode>;
+
+    /// 받아 적은 글을 요약한다(소리는 보내지 않는다). 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
+    fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode>;
 }
 
 /// 보낼 지시문 두 갈래. `user`의 문서 글은 이미 가려져 있다.

@@ -12,9 +12,27 @@
   import type { AiSession } from '../ai/aiSession.svelte';
   import RecordPanel from '../rec/RecordPanel.svelte';
   import type { RecSession } from '../rec/recSession.svelte';
+  import SummaryCard from '../rec/SummaryCard.svelte';
+  import type { SummarySession } from '../rec/summarySession.svelte';
+  import { tick } from 'svelte';
 
   // D3: 말로 고치기 세션(App이 만든다)과 지금 탭. 제안 카드는 지금 탭의 제안일 때만 보인다.
-  let { onfocusreturn, ai = null, activeDocId = null, rec = null }: { onfocusreturn?: () => void; ai?: AiSession | null; activeDocId?: string | null; rec?: RecSession | null } = $props();
+  // E3: 녹음 패널과 요약 카드는 탭과 무관하게 떠 있다(탭을 닫거나 옮겨도 녹음을 멈출 수 있어야 한다). 넣기는 App이 지금 탭에 한다.
+  let {
+    onfocusreturn,
+    ai = null,
+    activeDocId = null,
+    rec = null,
+    summary = null,
+    oninsertsummary,
+  }: {
+    onfocusreturn?: () => void;
+    ai?: AiSession | null;
+    activeDocId?: string | null;
+    rec?: RecSession | null;
+    summary?: SummarySession | null;
+    oninsertsummary?: (text: string) => Promise<boolean>;
+  } = $props();
 
   let settingsOpen = $state(false);
   let settingsView = $state<ReturnType<typeof SettingsIsland>>();
@@ -63,6 +81,25 @@
     print = null;
     onfocusreturn?.();
   }
+
+  // ---- E3: 녹음 요약 카드 ----
+  let recPanel = $state<ReturnType<typeof RecordPanel>>();
+  const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
+  /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
+  const covered = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
+  const summaryShown = $derived(!!summary?.open && !covered);
+
+  // 카드가 사라져(닫기·실패·그만두기) 초점이 갈 곳을 잃었으면 종이로 돌린다.
+  let summaryWasOpen = false;
+  $effect(() => {
+    const open = !!summary?.open;
+    if (summaryWasOpen && !open) {
+      void tick().then(() => {
+        if (!document.activeElement || document.activeElement === document.body) onfocusreturn?.();
+      });
+    }
+    summaryWasOpen = open;
+  });
 </script>
 
 {#if settingsOpen}
@@ -75,9 +112,25 @@
 {#if print}
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
 {/if}
-{#if ai?.shown && ai.shown.docId === activeDocId}
+{#if ai?.shown && aiCard}
   {#key ai.shown}<AiCard resp={ai.shown.resp} onaccept={() => void ai.accept().then(() => onfocusreturn?.())} ondismiss={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
 {/if}
 {#if rec?.open}
-  <RecordPanel session={rec} onclose={() => onfocusreturn?.()} />
+  <RecordPanel
+    bind:this={recPanel}
+    session={rec}
+    onclose={() => onfocusreturn?.()}
+    onsummarize={summary && !summary.open ? (id) => void summary.run(id) : undefined}
+    summaryNotice={!!summary && !summary.noticed}
+    compact={summaryShown || covered}
+  />
+{/if}
+{#if summary && summaryShown}
+  <SummaryCard
+    session={summary}
+    withPanel={!!rec?.open}
+    lineCount={rec?.info && rec.info.recId === summary.recId ? rec.lines.length : 0}
+    oninsert={oninsertsummary}
+    onjump={(i) => recPanel?.showLine(i)}
+  />
 {/if}

@@ -20,7 +20,7 @@ use crate::protocol::ErrorCode;
 pub const DIR_NAME: &str = "recordings";
 pub const AUDIO_FILE: &str = "audio.wav";
 pub const META_FILE: &str = "meta.json";
-/// 전사(E2가 쓴다). 있으면 `hasTranscript`.
+/// 전사(E2가 쓴다). 글이 한 줄이라도 있으면 `hasTranscript`.
 pub const TRANSCRIPT_FILE: &str = "transcript.json";
 /// 요약(E3가 쓴다).
 pub const SUMMARY_FILE: &str = "summary.json";
@@ -121,9 +121,11 @@ pub fn read_meta(dir: &Path) -> Option<RecMeta> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// 전사가 있는가(E2가 `transcript.json`을 쓴다).
+/// 받아 적은 글이 있는가. 전사 스레드(E2)는 말이 없던 녹음에도 줄이 빈 `transcript.json`을 쓰므로 내용을 본다
+/// (화면은 이 값으로 "요약하기"를 보인다).
 pub fn has_transcript(dir: &Path) -> bool {
-    dir.join(TRANSCRIPT_FILE).is_file()
+    let Ok(bytes) = std::fs::read(dir.join(TRANSCRIPT_FILE)) else { return false };
+    serde_json::from_slice::<super::Transcript>(&bytes).is_ok_and(|t| t.lines.iter().any(|l| !l.text.trim().is_empty()))
 }
 
 /// 이 문서 번호에 이어진 녹음들(번호 차례 = 시작 차례). 메타를 읽지 못하는 폴더는 건너뛴다.

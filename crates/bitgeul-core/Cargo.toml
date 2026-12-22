@@ -335,6 +335,10 @@ name = "ai_cmds"
 required-features = ["testkit"]
 
 [[test]]
+name = "ai_summary"
+required-features = ["testkit"]
+
+[[test]]
 name = "odt_read"
 required-features = ["testkit"]
 

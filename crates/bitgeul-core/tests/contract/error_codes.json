@@ -254,5 +254,13 @@
   {
     "code": "MODEL_UNAVAILABLE",
     "message": "음성 모델 받기는 아직 준비 중입니다."
+  },
+  {
+    "code": "NO_TRANSCRIPT",
+    "message": "받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요."
+  },
+  {
+    "code": "AI_BUSY",
+    "message": "앞서 보낸 요약이 아직 끝나지 않았습니다. 잠시 뒤 다시 해 주세요."
   }
 ]

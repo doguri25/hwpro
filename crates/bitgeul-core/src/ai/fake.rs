@@ -2,12 +2,12 @@
 //! 문맥 고르기·가림·검증은 진짜 제공자와 같은 [`pipeline`]을 거친다(D3의 화면 e2e와 명령 시험이 쓴다).
 //!
 //! 개발 서버에서 켜는 법(D3): `BITGEUL_AI_FAKE=1`이면 `FakeProvider::append_to_selection(" (고침)")`을 꽂는다 —
-//! 고른 글 뒤에 " (고침)"을 붙이는 제안 하나를 낸다.
+//! 고른 글 뒤에 " (고침)"을 붙이는 제안 하나를 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로 답한다.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{context, pipeline, AiProvider, SuggestReq, SuggestResp};
+use super::{context, pipeline, summary, AiProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -21,16 +21,35 @@ pub enum FakeAnswer {
     AppendToSelection(String),
 }
 
+/// 가짜 제공자가 요약 요청에 돌려줄 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeSummary {
+    /// 모델이 낸 답 글(요약 JSON) 그대로. 검증을 거친다.
+    Json(String),
+    /// 이 오류를 돌려준다. 받아 적은 글이 비었으면 그 오류가 먼저다.
+    Error(ErrorCode),
+    /// 기본 답: 요약 한 문장, 결정 하나(`s1`), 할 일 하나(`s2`, 담당·기한), 근거 없는 할 일 하나.
+    Sample,
+}
+
 #[derive(Debug)]
 pub struct FakeProvider {
     answer: Mutex<FakeAnswer>,
     calls: AtomicUsize,
+    summary: Mutex<FakeSummary>,
+    summary_calls: AtomicUsize,
     last_user: Mutex<Option<String>>,
 }
 
 impl FakeProvider {
     pub fn new(answer: FakeAnswer) -> Self {
-        FakeProvider { answer: Mutex::new(answer), calls: AtomicUsize::new(0), last_user: Mutex::new(None) }
+        FakeProvider {
+            answer: Mutex::new(answer),
+            calls: AtomicUsize::new(0),
+            summary: Mutex::new(FakeSummary::Sample),
+            summary_calls: AtomicUsize::new(0),
+            last_user: Mutex::new(None),
+        }
     }
 
     /// 고른 글 뒤에 `suffix`를 붙이는 제공자(개발 서버·e2e).
@@ -43,12 +62,22 @@ impl FakeProvider {
         *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = answer;
     }
 
-    /// `ask`까지 간(문맥이 올바랐던) 요청 수.
+    /// 다음 요약 답을 바꾼다.
+    pub fn set_summary(&self, answer: FakeSummary) {
+        *self.summary.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+    }
+
+    /// `ask`까지 간(문맥이 올바랐던) 고치기 요청 수.
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
 
-    /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤).
+    /// `ask`까지 간 요약 요청 수.
+    pub fn summary_calls(&self) -> usize {
+        self.summary_calls.load(Ordering::SeqCst)
+    }
+
+    /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약 모두).
     pub fn last_user(&self) -> Option<String> {
         self.last_user.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -76,6 +105,27 @@ impl AiProvider for FakeProvider {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
             json
+        })
+    }
+
+    fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
+        let answer = match self.summary.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            FakeSummary::Json(s) => Ok(s),
+            FakeSummary::Error(code) => Err(code),
+            FakeSummary::Sample => Ok(serde_json::json!({
+                "summary": "다음 주 발표를 어떻게 준비할지 이야기했습니다.",
+                "decisions": [{ "text": "발표 자료는 한 사람이 모아서 정리한다", "sources": ["s1"] }],
+                "todos": [
+                    { "text": "발표 자료 초안 만들기", "owner": "총무", "due": "금요일", "sources": ["s2"] },
+                    { "text": "회의실 다시 알아보기", "sources": [] }
+                ]
+            })
+            .to_string()),
+        };
+        summary::pipeline(req, |p| {
+            self.summary_calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
+            answer
         })
     }
 }

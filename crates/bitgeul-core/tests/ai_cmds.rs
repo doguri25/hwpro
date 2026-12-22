@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::FakeProvider;
-use bitgeul_core::ai::{AiProvider, SuggestReq, SuggestResp};
+use bitgeul_core::ai::{AiProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CellStep, CmdError, ErrorCode, TextPos};
@@ -60,6 +60,10 @@ impl AiProvider for Gate {
         let _ = self.entered.lock().unwrap().send(());
         let _ = self.release.lock().unwrap().recv_timeout(SETTLE);
         self.inner.suggest(req)
+    }
+
+    fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
+        self.inner.summarize(req)
     }
 }
 
@@ -159,4 +163,28 @@ fn doc_edit_not_blocked_while_ai_pending() {
     release.send(()).unwrap();
     let v = t.join().unwrap().unwrap();
     assert_eq!(v["changes"][0]["find"], "표");
+}
+
+/// 문맥 읽기가 작업 줄에서 기다리는 동안 그만두면 제공자까지 가지 않는다(번호표를 문맥 앞에서 뗀다).
+#[test]
+fn cancel_during_context_is_honoured() {
+    let ai = Arc::new(FakeProvider::append_to_selection(" (고침)"));
+    let e = env(Some(ai.clone()));
+    let latch = e.core.docs.block_worker_for_test(&e.id).unwrap();
+    let queued = e.core.docs.queued_jobs_for_test(&e.id);
+    let (core, id) = (e.core.clone(), e.id.clone());
+    let t = std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)));
+    // 문맥 읽기가 작업 줄에 섰다(그 앞에서 번호표를 뗐다).
+    let end = std::time::Instant::now() + SETTLE;
+    while e.core.docs.queued_jobs_for_test(&e.id) <= queued {
+        assert!(std::time::Instant::now() < end, "문맥 요청이 줄에 서지 않음");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    dispatch(&e.core, "ai_cancel", json!({})).unwrap();
+    latch.release();
+    assert_eq!(t.join().unwrap().unwrap_err().code, ErrorCode::AiCancelled);
+    assert_eq!(ai.calls(), 0, "그만둔 요청은 보내지 않는다");
+    // 다음 요청은 된다.
+    suggest(&e.core, &e.id, &body(0, 0), &body(0, 1)).unwrap();
+    assert_eq!(ai.calls(), 1);
 }

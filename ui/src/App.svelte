@@ -12,7 +12,10 @@
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
-  import { fmtClock } from './lib/rec/recText';
+  import { fmtClock, REC_TEXT } from './lib/rec/recText';
+  import { insertLines } from './lib/rec/insertLines';
+  import { SummarySession } from './lib/rec/summarySession.svelte';
+  import { SUMMARY_TEXT } from './lib/rec/summaryText';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
   import { drained, drainedAll } from './lib/edit/editor.svelte';
@@ -503,6 +506,30 @@
   const ai = new AiSession(backend, (text, ms) => say(text, ms));
   // 첫 바퀴 E3a 녹음: 세션 하나(녹음은 한 번에 하나). 패널은 FeatureLayer가 그린다.
   const rec = new RecSession(backend, (text, ms) => say(text, ms));
+  // 첫 바퀴 E3 녹음 요약: 사용자가 누를 때만 보낸다. 카드는 FeatureLayer가 그린다.
+  const summary = new SummarySession(backend, (text, ms) => say(text, ms));
+
+  /** 요약 카드의 "문서에 넣기": 지금 탭의 커서 자리에 붙여넣기와 같은 길로 한 번에. 넣었으면 true(카드가 닫힌다). */
+  async function insertSummary(text: string): Promise<boolean> {
+    const t = tab;
+    const st = t?.status;
+    if (!t || st?.state !== 'ready') {
+      say(REC_TEXT.noDoc);
+      return false;
+    }
+    const ed = docView?.editSession() ?? null;
+    if (!st.editable.editable || !ed) {
+      onbar();
+      return false;
+    }
+    await settleFor(t.docId, false)();
+    const r = await insertLines(ed, backend, t.docId, text);
+    if (r === 'noCaret') say(SUMMARY_TEXT.noCaret, 5000);
+    if (r !== 'done') return false;
+    say(SUMMARY_TEXT.inserted, 4000);
+    focusViewSoon();
+    return true;
+  }
   // 다른 탭으로 가면 띄운 제안을 닫는다(제안은 그 탭의 그때 글에만 맞다).
   $effect(() => {
     const id = tab?.docId ?? null;
@@ -914,6 +941,7 @@
       view: docView,
       layer: featureLayer,
       rec,
+      summary,
       inApp: isTauri(),
       isMac,
       say,
@@ -1143,7 +1171,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} oninsertsummary={insertSummary} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

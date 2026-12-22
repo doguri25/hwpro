@@ -75,8 +75,11 @@ export interface AppBackend extends Backend {
   // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 보내지 않는다: 핵심부가 고른 범위의 글을 읽는다) ----
   /** 고른 범위를 요청 말대로 고치는 제안(`ai_suggest`). 키가 없으면 `AI_NO_KEY`, 그사이 문서가 바뀌면 `AI_STALE`. */
   aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
-  /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. */
-  aiCancel(): Promise<void>;
+  /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. `target`이 없으면 고치기만, `'summary'`면 녹음 요약만. */
+  aiCancel(target?: AiCancelTarget): Promise<void>;
+  // ---- 첫 바퀴 E3 녹음 요약 (화면은 녹음 번호만 보낸다: 핵심부가 받아 적은 글을 읽어 가려서 보낸다. 소리는 보내지 않는다) ----
+  /** 녹음을 요약한다(`ai_summarize`). 만들어 둔 것이 있으면 보내지 않고 그것을 준다(`again`이면 새로). 받아 적은 글이 없으면 `NO_TRANSCRIPT`. */
+  aiSummarize(recId: string, again?: boolean): Promise<RecSummary>;
   // ---- 첫 바퀴 A3 모두 제거 (경로는 오지 않는다: 종류·개수·크기만) ----
   /** 지울 것의 목록과 크기(`wipe_plan`). 아무것도 지우지 않는다. */
   wipePlan(): Promise<WipePlan>;
@@ -98,6 +101,36 @@ export interface AppBackend extends Backend {
   recStatus(since?: number): Promise<RecStatus>;
   /** 문서에 딸린 녹음 목록(`rec_list`). */
   recList(docId: DocId): Promise<RecInfo[]>;
+}
+
+/** `ai_cancel`이 그만둘 것. */
+export type AiCancelTarget = 'suggest' | 'summary';
+
+/** 요약 항목의 근거: 받아 적은 글의 줄 번호(0부터)와 그 줄의 시작 시각. */
+export interface SummarySource {
+  line: number;
+  startMs: number;
+}
+
+/** 결정 사항 하나. `grounded`가 거짓이면 근거 줄을 찾지 못한 것(문서에 넣지 않는다). */
+export interface SummaryItem {
+  text: string;
+  sources: SummarySource[];
+  grounded: boolean;
+}
+
+/** 할 일 하나. 담당·기한은 말한 것이 있을 때만 온다. */
+export interface SummaryTodo extends SummaryItem {
+  owner?: string;
+  due?: string;
+}
+
+/** `ai_summarize`의 답(첫 바퀴 E3). */
+export interface RecSummary {
+  recId: string;
+  summary: string;
+  decisions: SummaryItem[];
+  todos: SummaryTodo[];
 }
 
 /** `model_status`의 답(첫 바퀴 E2). */
@@ -343,9 +376,11 @@ export function createBackend(): AppBackend {
     // ---- 첫 바퀴 D3 말로 고치기 ----
     aiSuggest: (docId: DocId, from: TextPos, to: TextPos, prompt: string) =>
       call<AiSuggestion>('ai_suggest', { docId, from, to, prompt }),
-    aiCancel: async () => {
-      await call<unknown>('ai_cancel', {});
+    aiCancel: async (target?: AiCancelTarget) => {
+      await call<unknown>('ai_cancel', target === undefined ? {} : { target });
     },
+    // ---- 첫 바퀴 E3 녹음 요약 ----
+    aiSummarize: (recId: string, again?: boolean) => call<RecSummary>('ai_summarize', again ? { recId, again } : { recId }),
     // ---- 첫 바퀴 A3 모두 제거 ----
     wipePlan: () => call<WipePlan>('wipe_plan', {}),
     wipeRun: () => call<WipeDone>('wipe_run', {}),

@@ -3,7 +3,7 @@ import { FEATURE_NAMES, isFeatureCommand, parseCommand, type FeatureCommand } fr
 import { FORMAT_COMMANDS } from '../format/formatCmds';
 import { TABLE_COMMANDS } from '../table/tableCmds';
 import { HISTORY_TEXT } from '../history/historyText';
-import { FEATURE_TEXT, keyFeature, runFeature, type FeatureCtx, type FeatureLayerApi } from './barCommands';
+import { keyFeature, runFeature, type FeatureCtx, type FeatureLayerApi } from './barCommands';
 
 function ctx(over: Partial<FeatureCtx> = {}) {
   const said: string[] = [];
@@ -88,13 +88,15 @@ describe('runFeature', () => {
     expect(keyFeature({ kind: 'newDoc' })).toBeNull();
   });
 
-  test('아직 없는 기능은 "아직 준비 중입니다." 알림만 내고 막대를 비우지 않는다', async () => {
-    for (const kind of ['summary'] as const) {
-      const { c, said, layer } = ctx();
-      expect(await runFeature({ kind, arg: '' }, c)).toBe(false);
-      expect(said).toEqual([FEATURE_TEXT.notReady]);
-      expect(FEATURE_TEXT.notReady).toBe('아직 준비 중입니다.');
-      expect(layer.opened).toBe(0);
+  test('기능 명령마다 갈래가 있다: "아직 준비 중입니다."로 끝나는 명령이 없다', async () => {
+    for (const kind of Object.values(FEATURE_NAMES)) {
+      // 녹음·요약 세션까지 있는, 문서를 열지 않은 화면.
+      const summary = { request: vi.fn() };
+      const rec = { state: 'idle' as const, info: null, start: vi.fn(async () => true), stop: vi.fn(async () => true) };
+      const { c, said } = ctx({ summary, rec });
+      const done = await runFeature({ kind, arg: '' }, c);
+      expect(typeof done, kind).toBe('boolean');
+      expect(said.join(' '), kind).not.toContain('준비 중');
     }
   });
 
@@ -156,5 +158,66 @@ describe('/녹음 (E3a)', () => {
     expect(await runFeature({ kind: 'record', arg: '' }, c)).toBe(false);
     expect(said).toEqual(['먼저 문서를 여세요.']);
     expect(r.start).not.toHaveBeenCalled();
+  });
+});
+
+describe('/요약 (E3)', () => {
+  const ready = { docId: 'd1', name: '가.hwp', status: { state: 'ready' } } as unknown as NonNullable<FeatureCtx['tab']>;
+  const info = (recId: string, hasTranscript = true) => ({ recId, docId: 'd1', ms: 1000, hasTranscript });
+  type State = 'idle' | 'starting' | 'recording' | 'stopping' | 'done';
+  function setup(state: State, panel: ReturnType<typeof info> | null, list: ReturnType<typeof info>[], tab: FeatureCtx['tab'] = ready) {
+    const recList = vi.fn(async () => list);
+    const summary = { request: vi.fn() };
+    const rec = { state, info: panel, start: vi.fn(async () => true), stop: vi.fn(async () => true) };
+    return { ...ctx({ tab, rec, summary, backend: { recList } as unknown as FeatureCtx['backend'] }), recList, summary };
+  }
+  const run = (c: FeatureCtx) => runFeature({ kind: 'summary', arg: '' }, c);
+
+  test('패널에 멈춘 녹음이 있으면 그것을 요약한다(목록은 묻지 않는다)', async () => {
+    const s = setup('done', info('패널'), [info('옛')]);
+    expect(await run(s.c)).toBe(true);
+    expect(s.summary.request).toHaveBeenCalledWith('패널');
+    expect(s.recList).not.toHaveBeenCalled();
+  });
+
+  test('패널이 없으면 이 문서에서 글이 있는 가장 나중 녹음', async () => {
+    const s = setup('idle', null, [info('1'), info('2'), info('3', false)]);
+    expect(await run(s.c)).toBe(true);
+    expect(s.recList).toHaveBeenCalledWith('d1');
+    expect(s.summary.request).toHaveBeenCalledWith('2');
+    expect(s.said).toEqual([]);
+  });
+
+  test('녹음이 없으면 /녹음을 알려 준다', async () => {
+    const s = setup('idle', null, []);
+    expect(await run(s.c)).toBe(false);
+    expect(s.said).toEqual(['이 문서에서 녹음한 것이 없습니다. /녹음으로 시작해 보세요.']);
+    expect(s.summary.request).not.toHaveBeenCalled();
+  });
+
+  test('녹음은 있는데 받아 적은 글이 없으면 그 까닭을 말한다', async () => {
+    for (const s of [setup('idle', null, [info('1', false)]), setup('done', info('패널', false), [info('옛')])]) {
+      expect(await run(s.c)).toBe(false);
+      expect(s.said).toEqual(['받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.']);
+      expect(s.summary.request).not.toHaveBeenCalled();
+    }
+  });
+
+  test('녹음 중이면 멈춘 뒤에 하라고 한다', async () => {
+    for (const state of ['starting', 'recording', 'stopping'] as const) {
+      const s = setup(state, null, [info('1')]);
+      expect(await run(s.c)).toBe(false);
+      expect(s.said).toEqual(['녹음을 멈춘 뒤에 요약할 수 있습니다.']);
+      expect(s.summary.request).not.toHaveBeenCalled();
+    }
+  });
+
+  test('문서가 없으면 "먼저 문서를 여세요.", 패널의 녹음은 문서가 없어도 요약한다', async () => {
+    const s = setup('idle', null, [], null);
+    expect(await run(s.c)).toBe(false);
+    expect(s.said).toEqual(['먼저 문서를 여세요.']);
+    const p = setup('done', info('패널'), [], null);
+    expect(await run(p.c)).toBe(true);
+    expect(p.summary.request).toHaveBeenCalledWith('패널');
   });
 });

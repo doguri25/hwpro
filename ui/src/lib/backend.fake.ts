@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStatus, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStatus, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import {
   FIND_MAX_MATCHES,
@@ -347,6 +347,7 @@ const MESSAGES = {
   SIDE_EFFECT_LOCKED: '고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.',
   HISTORY_UNREADABLE: '이 모습은 읽을 수 없습니다.',
   RESTORE_BLOCKED: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.',
+  NO_TRANSCRIPT: '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.',
 } as const;
 
 const unknownCommand = () =>
@@ -2840,8 +2841,33 @@ export class FakeBackend implements AppBackend {
     });
   }
 
-  async aiCancel(): Promise<void> {
-    this.record('ai_cancel', null);
+  async aiCancel(target?: AiCancelTarget): Promise<void> {
+    this.record('ai_cancel', target === undefined ? null : { target });
+  }
+
+  // ---- 첫 바퀴 E3 녹음 요약: 핵심부 가짜 제공자의 기본 답과 같은 꼴(결정 하나, 할 일 하나, 근거 없는 할 일 하나). ----
+  /** 다음 `ai_summarize`를 이 코드로 거절한다(시험 손잡이). */
+  summaryRejects: ErrorCode[] = [];
+  /** 멈춘 녹음의 받아 적은 줄. */
+  private recTexts = new Map<string, RecLine[]>();
+
+  async aiSummarize(recId: string, again?: boolean): Promise<RecSummary> {
+    this.record('ai_summarize', { recId, again: again ?? false });
+    const reject = this.summaryRejects.shift();
+    if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+    if (this.recNow?.recId === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    const lines = this.recTexts.get(recId) ?? [];
+    if (lines.length === 0) throw fail('NO_TRANSCRIPT');
+    const at = (n: number) => (n < lines.length ? [{ line: n, startMs: lines[n].startMs }] : []);
+    return {
+      recId,
+      summary: '다음 주 발표를 어떻게 준비할지 이야기했습니다.',
+      decisions: [{ text: '발표 자료는 한 사람이 모아서 정리한다', sources: at(0), grounded: true }],
+      todos: [
+        { text: '발표 자료 초안 만들기', owner: '총무', due: '금요일', sources: at(1), grounded: lines.length > 1 },
+        { text: '회의실 다시 알아보기', sources: [], grounded: false },
+      ],
+    };
   }
 
   // ---- 첫 바퀴 A3 모두 제거: 가짜는 아무 파일도 지우지 않는다. 키 "있다/없다"만 지운다. ----
@@ -2927,6 +2953,7 @@ export class FakeBackend implements AppBackend {
     if (!r) throw fail('BAD_ARGS');
     const info: RecInfo = { recId: r.recId, docId: r.docId, ms: this.recMs(), hasTranscript: this.recLinesList.length > 0 };
     this.recNow = null;
+    this.recTexts.set(r.recId, this.recLinesList.map((l) => ({ ...l })));
     this.recDone.push(info);
     return info;
   }
