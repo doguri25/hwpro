@@ -1,0 +1,103 @@
+// 자동 업데이트의 화면 상태 하나. 알약(chrome/UpdatePill)과 설정 구역(settings/UpdateSection)이 함께 본다.
+// 상태의 주인은 핵심부다: 앱에서는 `bitgeul://update` 이벤트로 듣고, 일이 도는 동안(확인·받기·설치)은 잠깐마다 다시 읽는다.
+import { backend as appBackend, BackendError, type AppBackend } from '../backend';
+import { onUpdate } from '../native';
+import type { UpdateStatus } from '../protocol';
+import { UPDATE_TEXT, updateErrorText } from './updateText';
+
+export interface InstallDeps {
+  /** 조합 글과 보내지 못한 고침을 마무리한다(앱 끝내기의 길). */
+  settle(): Promise<void>;
+  restart(): Promise<void>;
+  /** 지금은 깔 수 없는가(녹음 중). */
+  blocked(): boolean;
+  /** 알림 한 줄. */
+  say(message: string): void;
+}
+
+export class UpdateSession {
+  status = $state<UpdateStatus | null>(null);
+  /** 알약을 닫았다(이번 실행 동안). */
+  dismissed = $state(false);
+  /** 누른 뒤 마무리·설치·다시 켜기가 도는 중. */
+  installing = $state(false);
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private backend: AppBackend = appBackend,
+    private pollMs = 1000,
+  ) {}
+
+  /** 앱이 켜질 때 한 번: 이벤트를 듣고 지금 상태를 읽는다. 해제 함수를 돌려준다. */
+  start(listen: typeof onUpdate = onUpdate): () => void {
+    const off = listen((s) => this.apply(s));
+    // 저절로 하는 읽기라 실패해도 조용하다.
+    void this.refresh().catch(() => {});
+    return () => {
+      off();
+      this.dispose();
+    };
+  }
+
+  dispose(): void {
+    clearTimeout(this.timer);
+  }
+
+  apply(s: UpdateStatus): void {
+    this.status = s;
+    clearTimeout(this.timer);
+    if (s.phase === 'checking' || s.phase === 'downloading' || s.phase === 'installing') {
+      this.timer = setTimeout(() => void this.refresh().catch(() => {}), this.pollMs);
+    }
+  }
+
+  async refresh(): Promise<void> {
+    this.apply(await this.backend.updateStatus());
+  }
+
+  /** `지금 확인`. 사람이 찾아본 것이니 닫았던 알약도 다시 보인다. */
+  async check(): Promise<void> {
+    this.dismissed = false;
+    this.apply(await this.backend.updateCheck());
+  }
+
+  async setAuto(on: boolean): Promise<void> {
+    this.apply(await this.backend.updateAuto(on));
+  }
+
+  /** 알약을 눌렀다: 마무리 → 설치 → 다시 켜기. 도는 동안 또 누르면 아무 일도 없다. */
+  async install(deps: InstallDeps): Promise<void> {
+    const phase = this.status?.phase;
+    if (this.installing || (phase !== 'ready' && phase !== 'installed') || deps.blocked()) return;
+    this.installing = true;
+    try {
+      // 마무리가 실패하면 깔지 않는다(고침을 잃지 않게).
+      await deps.settle();
+      // 마무리하는 사이에 녹음이 시작됐으면 그만둔다.
+      if (deps.blocked()) return;
+      // 이미 깔았으면(다시 켜기를 그만둔 뒤) 다시 켜기만 한다.
+      if (this.status?.phase !== 'installed') {
+        const after = await this.backend.updateInstall();
+        this.apply(after);
+        if (after.phase !== 'installed') {
+          if (after.error && after.error !== 'UPDATE_CANCELLED') deps.say(updateErrorText(after.error));
+          return;
+        }
+      }
+      try {
+        await deps.restart();
+      } catch {
+        deps.say(UPDATE_TEXT.restartFailed);
+      }
+    } catch (e) {
+      const code = e instanceof BackendError ? e.code : 'UPDATE_FAILED';
+      // 암호 창을 닫은 것은 말하지 않는다.
+      if (code !== 'UPDATE_CANCELLED') deps.say(updateErrorText(code));
+      await this.refresh().catch(() => {});
+    } finally {
+      this.installing = false;
+    }
+  }
+}
+
+export const updateSession = new UpdateSession();

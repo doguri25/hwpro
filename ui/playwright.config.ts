@@ -19,6 +19,8 @@ const devserverEnv: Record<string, string> = {
   BITGEUL_AI_FAKE: '1',
   // 녹음 길 시험: 가짜 전사기가 5초 조각마다 정해 둔 글 한 줄을 돌려준다(모델 없이).
   BITGEUL_STT_FAKE: '1',
+  // 자동 업데이트 화면 시험: 밖으로 나가지 않는 가짜 목록·설치.
+  BITGEUL_UPDATE_FAKE: '1',
 };
 if (process.env.BITGEUL_FIXTURE_DIR) devserverEnv.BITGEUL_FIXTURE_DIR = FIXTURE_DIR;
 

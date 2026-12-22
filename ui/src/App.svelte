@@ -7,9 +7,9 @@
   import { DocsStore } from './lib/docs/docs.svelte';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
-  import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
+  import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
+  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, updateCommandItem, type FeatureCommand } from './lib/chrome/commands';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
@@ -27,6 +27,8 @@
   import { shownPage } from './lib/stage/pageTotal';
   import DocView, { type ViewState } from './lib/view/DocView.svelte';
   import DocPills from './lib/chrome/DocPills.svelte';
+  import UpdatePill from './lib/chrome/UpdatePill.svelte';
+  import { updateSession } from './lib/update/updateSession.svelte';
   import InputBar from './lib/chrome/InputBar.svelte';
   import Welcome from './lib/chrome/Welcome.svelte';
   import OpeningCard from './lib/chrome/OpeningCard.svelte';
@@ -219,7 +221,7 @@
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), pageNumberItem({ disabled: !editable }), pageSetupItem({ disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []));
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), pageNumberItem({ disabled: !editable }), pageSetupItem({ disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []), updateCommandItem());
     return rows;
   });
 
@@ -618,6 +620,7 @@
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'pageBreak' || item.id === 'pageNumber' || item.id === 'pageSetup') return void runCommand(item.name);
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
+    if (item.id === 'update') return void runCommand(item.name);
     const tp = pickTableItem(item);
     if (tp) {
       if ('fill' in tp) {
@@ -1090,6 +1093,7 @@
     });
     // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 보이는 보기의 조합 확정·줄 비우기, 내려간 세션들이 다 보내기.
     const offSettle = onExitSettle(() => [async () => void (await docView?.settleForExit()), drainedAll]);
+    const offUpdate = updateSession.start();
     const offExit = onExitBlocked((p) => {
       const first = p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
       if (first) store.activate(first.docId);
@@ -1113,6 +1117,7 @@
       offPictures();
       offExit();
       offSettle();
+      offUpdate();
       store.dispose();
       finds.dispose();
       for (const v of formats.values()) v.session.dispose();
@@ -1163,6 +1168,18 @@
     {:else}
       <div class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
     {/if}
+    <!-- 새 버전 알약: 준비됐을 때만 오른쪽 위에. 누르면 앱 끝내기와 같은 마무리(조합 확정·편집 줄 비우기) 뒤에 깔고 다시 켠다. -->
+    <UpdatePill
+      session={updateSession}
+      settle={async () => {
+        await docView?.settleForExit();
+        await drainedAll();
+      }}
+      restart={restartApp}
+      recording={rec.recording || rec.state === 'starting'}
+      say={(m) => say(m, 6000)}
+      onfocusreturn={focusViewSoon}
+    />
   </header>
 
   {#if !tab}
