@@ -217,9 +217,16 @@ fn two_hour_file_answers_fast() {
     f.write_all(&body).unwrap();
     drop(f);
 
-    let t0 = Instant::now();
-    let v = cmd(&t, json!({ "recId": id, "fromMs": 7_000_000, "ms": 20_000 })).unwrap();
-    let took = t0.elapsed();
+    // 다섯 번 물어 가장 빠른 답으로 본다: 붐비는 기계의 기다림이 아니라 파일을 통째로 읽는지를 가리려는 시험이다.
+    let fastest = |from_ms: u64| {
+        let ask = || {
+            let t0 = Instant::now();
+            let v = cmd(&t, json!({ "recId": id, "fromMs": from_ms, "ms": 20_000 })).unwrap();
+            (t0.elapsed(), v)
+        };
+        (0..5).map(|_| ask()).min_by_key(|(took, _)| *took).unwrap()
+    };
+    let (took, v) = fastest(7_000_000);
     eprintln!("두 시간 파일 20초 조각: {took:?}");
     assert_eq!((v["ms"].as_u64(), v["totalMs"].as_u64()), (Some(20_000), Some(7_200_000)));
     let (_, got) = decode(&v);
@@ -227,8 +234,7 @@ fn two_hour_file_answers_fast() {
     assert_eq!(got[..64], (0..64).map(|i| sine(i, 16_000)).collect::<Vec<_>>()[..], "자리가 맞다");
     assert!(took < Duration::from_millis(200), "{took:?}");
     // 파일 끝 쪽도 마찬가지.
-    let t1 = Instant::now();
-    let end = cmd(&t, json!({ "recId": id, "fromMs": 7_199_000, "ms": 20_000 })).unwrap();
+    let (took, end) = fastest(7_199_000);
     assert_eq!(end["ms"], 1000);
-    assert!(t1.elapsed() < Duration::from_millis(200));
+    assert!(took < Duration::from_millis(200), "{took:?}");
 }
