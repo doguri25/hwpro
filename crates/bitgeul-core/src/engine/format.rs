@@ -568,7 +568,7 @@ fn path_of(pos: &TextPos) -> Vec<(usize, usize, usize)> {
 
 /// `pos`가 가리키는 문단(본문, 칸 길 끝, 머리말·꼬리말). 없거나 모양을 묻지 않는 자리(각주 따위)면 `BAD_POSITION`.
 pub(crate) fn paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a Paragraph, EngineError> {
-    if zone_edit::is_in(core, pos) {
+    if zone_edit::is_margin(core, pos) {
         return zone::paragraphs(core, pos)?.get(leaf(pos) as usize).ok_or_else(EngineError::bad_position);
     }
     if !pos.cell.is_empty() {
@@ -583,7 +583,7 @@ pub(crate) fn paragraph<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a
 
 /// `pos`가 가리키는 문단의 글자 수. 없는 자리는 `paragraph`와 같다.
 pub(crate) fn para_len(core: &DocumentCore, pos: &TextPos) -> Result<u32, EngineError> {
-    if zone_edit::is_in(core, pos) {
+    if zone_edit::is_margin(core, pos) {
         return Ok(paragraph(core, pos)?.text.chars().count() as u32);
     }
     Ok(edit::container_len(core, pos)?.1)
@@ -922,7 +922,7 @@ pub(crate) fn exec_targets(
         let undo = Undo::Restyle { saves: Saves::default() };
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
     }
-    if zone_edit::is_in(core, &first.pos) {
+    if zone_edit::is_margin(core, &first.pos) {
         let (undo, executed) = zone_edit::restyle(core, journal, cmd, targets, &jobs)?;
         return Ok((Applied { forward, undo, caret }, executed));
     }

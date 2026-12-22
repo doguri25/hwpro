@@ -16,7 +16,7 @@ use super::DocEngine;
 use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
-/// `saved`는 머리말·꼬리말일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
+/// `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Composition {
     pub at: TextPos,
@@ -35,7 +35,7 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
     move |e| EngineError::edit_failed(format!("{what}: {e}"))
 }
 
-/// `at`에 글을 넣는다(본문·칸·머리말). 편집 지도·되돌리기에는 손대지 않는다.
+/// `at`에 글을 넣는다(본문·칸·머리말·각주). 편집 지도·되돌리기에는 손대지 않는다.
 fn put(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
     if zone_edit::is_in(core, at) {
         return zone_edit::insert(core, at, text);
@@ -150,7 +150,7 @@ impl DocEngine {
         }
     }
 
-    /// 새 임시 글을 넣는다. 머리말·꼬리말이면 넣기 전의 문단 목록을 돌려준다.
+    /// 새 임시 글을 넣는다. 머리말·꼬리말·각주면 넣기 전의 문단 목록을 돌려준다.
     fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, text: &str) -> Result<Option<ParasSave>, EngineError> {
         if text.is_empty() {
             return Ok(None);

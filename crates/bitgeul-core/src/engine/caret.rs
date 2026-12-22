@@ -10,6 +10,7 @@
 //! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 잰다).
 
 mod glyphs;
+mod note;
 mod zone;
 
 use std::cmp::Ordering;
@@ -26,11 +27,12 @@ use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use self::glyphs::ParaGlyphs;
+use self::note::Note;
 use super::edit::{split_slot, EndKeep};
 use super::error::EngineError;
 use super::place::page_range;
 use self::zone::Margin;
-use super::zone::{caret_zone, paragraphs, zone_of, Zone};
+use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
     Caret, CaretAt, CaretRect, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
@@ -80,13 +82,10 @@ fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
     out
 }
 
-/// `pos`의 컨테이너 문단들(본문 구역, 칸, 또는 머리말·꼬리말 하나). 없는 자리면 `BAD_POSITION`.
+/// `pos`의 컨테이너 문단들(본문 구역, 칸, 또는 머리말·꼬리말·각주 하나). 없는 자리면 `BAD_POSITION`.
 fn container<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a [Paragraph], EngineError> {
-    match zone_of(core, pos) {
-        Ok(Zone::Body | Zone::Cell | Zone::Header | Zone::Footer) => paragraphs(core, pos),
-        // 각주의 커서와 선택은 아직 없다(N6).
-        _ => Err(EngineError::bad_position()),
-    }
+    // 미주, 머리말·각주 안의 표, 칸 안의 각주에는 커서가 없다.
+    paragraphs(core, pos).map_err(|_| EngineError::bad_position())
 }
 
 /// `pos`가 가리키는 문단 글. offset이 길이를 넘으면 `BAD_POSITION`.
@@ -144,8 +143,9 @@ fn inner_host_para(anchor: &TextPos, focus: &TextPos) -> Option<u32> {
 
 /// `focus`를 `anchor`의 컨테이너 안으로 자른다. 같은 컨테이너면 그대로(범위 검사만).
 /// focus가 anchor 컨테이너 안쪽(문단 P에 든 표의 칸 …)이면 문단 P로 내린다: anchor가 (P, 0)보다
-/// 앞이거나 같으면 (P, 0), 뒤면 (P, 길이). 그 밖(바깥·옆 컨테이너)은 문서 순서로 focus가 뒤면
-/// 컨테이너 끝, 앞이면 컨테이너 처음. `anchor`가 머리말·꼬리말이면 자르지 않는다: 다른 컨테이너면 `BAD_POSITION`.
+/// 앞이거나 같으면 (P, 0), 뒤면 (P, 길이). 본문 문단의 각주면 그 번호가 달린 글 자리로 내린다(화면이 각주에서 본문으로 나올 자리를
+/// 이것으로 안다). 그 밖(바깥·옆 컨테이너)은 문서 순서로 focus가 뒤면
+/// 컨테이너 끝, 앞이면 컨테이너 처음. `anchor`가 머리말·꼬리말·각주면 자르지 않는다: 다른 컨테이너면 `BAD_POSITION`.
 pub(crate) fn clamp_to_container(
     core: &DocumentCore,
     anchor: &TextPos,
@@ -158,6 +158,9 @@ pub(crate) fn clamp_to_container(
     }
     if caret_zone(core, anchor).is_some() {
         return Err(EngineError::bad_position());
+    }
+    if let Some(mark) = note::mark(core, focus).filter(|m| same_container(m, anchor)) {
+        return Ok(mark);
     }
     if let Some(p) = inner_host_para(anchor, focus) {
         let start = with_leaf(anchor, p, 0);
@@ -364,16 +367,20 @@ impl RawHit {
 const VERTICAL_PROBES: u32 = 6;
 
 impl DocEngine {
-    /// 쪽 좌표(px@96dpi)를 글 위치로. 머리말·꼬리말·각주·글상자·빈 곳이면 `None`.
-    /// 없는 쪽이면 `PAGE_OUT_OF_RANGE`. 답은 늘 본문이나 칸이므로 자리가 있으면 머리말·꼬리말에 들어온 쪽을 잊는다.
+    /// 쪽 좌표(px@96dpi)를 글 위치로. 각주 영역이면 그 각주의 자리다(`note_hit`). 머리말·꼬리말·글상자·빈 곳이면 `None`.
+    /// 없는 쪽이면 `PAGE_OUT_OF_RANGE`. 답은 늘 본문·칸·각주이므로 자리가 있으면 머리말·꼬리말에 들어온 쪽을 잊는다.
     pub fn hit(&mut self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
-        let caret = self.body_hit(page, x, y)?;
+        let caret = match self.note_hit(page, f64::from(x), f64::from(y)) {
+            Some(caret) => caret,
+            None => self.body_hit(page, x, y)?,
+        };
         if caret.is_some() {
             self.zone_page = None;
         }
         Ok(caret)
     }
 
+    /// `hit`에서 각주를 뺀 것(본문의 위아래·줄 끝 이동이 쓴다: 각주로 새지 않는다).
     fn body_hit(&self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
         if page >= self.page_count() {
             return Err(EngineError::new(
@@ -492,6 +499,10 @@ impl DocEngine {
             para_text(&self.core, pos)?;
             return Ok(self.margin_rect(&m, pos));
         }
+        if let Some(n) = Note::of(&self.core, pos) {
+            para_text(&self.core, pos)?;
+            return Ok(self.note_rect(&n, pos));
+        }
         Ok(self.geo(pos)?.map(|g| g.rect))
     }
 
@@ -556,8 +567,8 @@ impl DocEngine {
         raw.geo(self.page_count())
     }
 
-    /// 선택 사각형. `focus`는 `anchor`의 컨테이너 안으로 잘린다. 머리말·꼬리말에서 시작했으면 자르지 않고, 끝이 그 밖이면
-    /// `BAD_POSITION`이다.
+    /// 선택 사각형. `focus`는 `anchor`의 컨테이너 안으로 잘린다. 머리말·꼬리말·각주에서 시작했으면 자르지 않고, 끝이 그 밖이면
+    /// `BAD_POSITION`이다. 각주 번호 앞의 끝은 번호 바로 뒤로 옮긴다.
     pub fn select(&mut self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
         self.note_place(anchor);
         self.selection_of(anchor, focus)
@@ -569,6 +580,11 @@ impl DocEngine {
         if let Some(m) = Margin::of(&self.core, anchor) {
             let rects = self.margin_boxes(&m, anchor, &focus);
             return Ok(Selection { anchor: anchor.clone(), focus, rects, zone: caret_zone(&self.core, anchor) });
+        }
+        if let Some(n) = Note::of(&self.core, anchor) {
+            let (anchor, focus) = (note::after_number(&self.core, anchor), note::after_number(&self.core, &focus));
+            let rects = self.note_boxes(&n, &anchor, &focus);
+            return Ok(Selection { zone: caret_zone(&self.core, &anchor), anchor, focus, rects });
         }
         let selection = NativeTextSelection { anchor: to_native(anchor), focus: to_native(&focus) };
         let rects = match self.core.native_selection_rects(&selection) {
@@ -678,7 +694,7 @@ impl DocEngine {
     }
 
     /// 커서 이동. 좌우는 칸 안에서 그 칸을 넘지 않고 본문에서는 구역을 넘는다. 위아래는 표를 넘나든다.
-    /// 머리말·꼬리말에서는 모든 이동이 그 목록 안에서 멈춘다(`DocStart`·`DocEnd`도 그 목록의 처음과 끝).
+    /// 머리말·꼬리말·각주에서는 모든 이동이 그 목록 안에서 멈춘다(`DocStart`·`DocEnd`도 그 목록의 처음과 끝).
     /// `preferred_x`는 위아래 이동만 쓰고 돌려준다.
     pub fn move_caret(
         &mut self,
@@ -691,6 +707,9 @@ impl DocEngine {
             let (to, preferred_x) = self.margin_move(&m, pos, motion, preferred_x)?;
             let (rect, zone) = (self.margin_rect(&m, &to), caret_zone(&self.core, &to));
             return Ok(Moved { pos: to, rect, preferred_x, zone });
+        }
+        if let Some(n) = Note::of(&self.core, pos) {
+            return self.note_move(&n, pos, motion, preferred_x);
         }
         let (to, preferred_x) = match motion {
             Motion::Left => (self.step_left(pos)?, None),
@@ -753,7 +772,7 @@ impl DocEngine {
 
     /// 위아래 이동 결과를 받아들이는가: 유효한 편집 위치(본문이나 표 칸 길)면 컨테이너가 달라도
     /// 받는다(본문↔칸, 칸↔칸. 공문은 표가 많아 화살표가 표 앞에서 막히면 안 된다).
-    /// 각주·글상자처럼 우리 위치로 못 나타내는 곳은 `hit`이 이미 None으로 거른다. 머리말·꼬리말로는 넘어가지 않는다.
+    /// 각주·글상자는 `body_hit`이 이미 None으로 거른다. 머리말·꼬리말·각주로는 넘어가지 않는다.
     fn accepts(&self, to: &TextPos) -> bool {
         para_text(&self.core, to).is_ok() && caret_zone(&self.core, to).is_none()
     }
@@ -836,7 +855,7 @@ impl DocEngine {
             if !(0.0..=page_height(self, r.page)).contains(&y) {
                 break;
             }
-            found = self.hit(r.page, x, y)?.filter(moved);
+            found = self.body_hit(r.page, x, y)?.filter(moved);
             if found.is_some() {
                 break;
             }
@@ -845,7 +864,7 @@ impl DocEngine {
         // 이웃 문단 줄에 높은 그림이 있으면 그 그림 옆은 아직 이 문단으로 나온다. 그 문단의 글 높이를 바로 본다.
         if found.is_none() {
             if let Some(cr) = self.inline_neighbor(pos, down)? {
-                found = self.hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
+                found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
             }
         }
         if found.is_none() {
@@ -855,13 +874,13 @@ impl DocEngine {
                 r.page.checked_sub(1).map(|p| (p, page_height(self, p) - 1.0))
             };
             if let Some((p, ny)) = next {
-                found = self.hit(p, x, ny)?.filter(moved);
+                found = self.body_hit(p, x, ny)?.filter(moved);
             }
         }
         // 줄 사이 빈 곳을 누르면 rhwp가 한 글자 옆을 주기도 한다. 개체가 든 문단에서 나갈 때는 찾은 줄의 가운데를 다시 본다.
         if g.line.is_some() {
             if let Some(cr) = found.as_ref().and_then(|c| c.rect) {
-                found = self.hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved).or(found);
+                found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved).or(found);
             }
         }
         let to = match found {
@@ -894,7 +913,7 @@ impl DocEngine {
                 None => return Ok(fallback),
             }
         };
-        match self.hit(r.page, x, y)? {
+        match self.body_hit(r.page, x, y)? {
             Some(c) if same_container(&c.pos, pos) && leaf(&c.pos) == leaf(pos) => Ok(c.pos),
             _ => Ok(fallback),
         }
@@ -905,7 +924,9 @@ impl DocEngine {
     /// 수는 그대로다(표지 글자를 본문에 붙여 넣으면 문서에 제어 글자가 들어간다).
     pub fn text(&mut self, from: &TextPos, to: &TextPos) -> Result<String, EngineError> {
         let to = clamp_to_container(&self.core, from, to)?;
-        let (start, end) = if cmp_pos(from, &to).is_le() { (from, &to) } else { (&to, from) };
+        // 각주의 번호는 글이 아니다.
+        let (from, to) = (note::after_number(&self.core, from), note::after_number(&self.core, &to));
+        let (start, end) = if cmp_pos(&from, &to).is_le() { (&from, &to) } else { (&to, &from) };
         let paras = container(&self.core, start)?;
         let margin = caret_zone(&self.core, start).is_some();
         let shown = |c: char| if margin && ('\u{15}'..='\u{17}').contains(&c) { ' ' } else { c };
@@ -929,7 +950,7 @@ impl DocEngine {
         from: &TextPos,
         to: &TextPos,
     ) -> Result<(Vec<crate::ai::ParaText>, TextPos, TextPos), EngineError> {
-        // 머리말·꼬리말의 글은 AI에 보내지 않는다(고친 글을 넣을 수 없다).
+        // 머리말·꼬리말·각주의 글은 AI에 보내지 않는다.
         if caret_zone(&self.core, from).is_some() {
             return Err(EngineError::bad_position());
         }

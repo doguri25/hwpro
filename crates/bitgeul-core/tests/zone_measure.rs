@@ -10,6 +10,8 @@
 //!   한다(N5 ⑤).
 //! - `zone_typed`: `zone_edits`와 같되 넣은 글자를 같은 묶음에서 굵고 크게 한다(N5 ⑤).
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
+//! - `note_edits`: 문서마다 첫 각주에 글자 하나를, 따로 긴 글을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 그 각주를 누르면 그
+//!   자리로 가는지, 글자 하나를 넣은 뒤 그 쪽 각주들의 번호와 글이 제 모양으로 남는지도 본다(N6 ①).
 //! - `note_shapes`: 문서를 그대로, 그리고 본문에 글자 하나를 넣고 저장해 거절된 까닭을 센다. 머리말·꼬리말·각주·미주 안의 모양은
 //!   검증의 맨 끝에 보므로 그 까닭(`NoteRefs`·`NoteFormat`)으로 거절된 것이 그 견주기 때문에 새로 거절된 것이다(N5 ⑤). 견주는 데 든
 //!   시간도 잰다.
@@ -39,13 +41,14 @@ use bitgeul_core::preserve::{
     merge, note_bad_refs, note_format_walk, note_walk, verify, verify_units, PreserveOptions, UnitLock,
 };
 use bitgeul_core::protocol::{
-    Align, ApplyPages, CellStep, CharProps, EditCmd, FirstHidden, MarginKind, ParaProps, TextPos, ZoneField,
+    Align, ApplyPages, CellStep, CharProps, EditCmd, FirstHidden, MarginKind, Motion, ParaProps, TextPos, ZoneField,
 };
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::model::control::{Control, PageHide};
 use rhwp::model::document::Section;
 use rhwp::model::header_footer::{Header, HeaderFooterApply};
 use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use serde_json::Value;
 
@@ -901,13 +904,23 @@ fn drawn(e: &mut DocEngine) -> (u32, Drawn) {
     shown(e)
 }
 
+/// `<text ` 뒤의 글자, 자리, 크기. 장평이 100%가 아닌 글자는 자리가 `transform="translate(x,y) …"`에 있다.
+fn glyph(t: &str) -> Option<(String, f64, f64, f64)> {
+    let num = |k: &str, end: char| t.split_once(k).and_then(|(_, v)| v.split(end).next()?.parse().ok());
+    let (x, y) = match t.split_once("translate(").and_then(|(_, v)| v.split_once(')')?.0.split_once(',')) {
+        Some((x, y)) => (x.trim().parse().ok(), y.trim().parse().ok()),
+        None => (num("x=\"", '"'), num("y=\"", '"')),
+    };
+    let text = t.split_once('>')?.1.split('<').next()?.to_string();
+    Some((text, x.unwrap_or(0.0), y.unwrap_or(0.0), num("font-size=\"", '"').unwrap_or(0.0)))
+}
+
 /// 지금 화면 그대로의 쪽 수와 글자들.
 fn shown(e: &DocEngine) -> (u32, Drawn) {
     let core = e.core_for_test();
-    let num = |t: &str, k: &str| t.split_once(k).and_then(|(_, v)| v.split('"').next()?.parse().ok()).unwrap_or(0.0);
     let page = |p| {
         let svg = core.render_page_svg_native(p).unwrap_or_default();
-        let text = |t: &str| Some((t.split_once('>')?.1.split('<').next()?.to_string(), num(t, "x=\""), num(t, "y=\"")));
+        let text = |t: &str| glyph(t).map(|g| (g.0, g.1, g.2));
         svg.split("<text ").skip(1).filter_map(text).collect()
     };
     let n = core.page_count();
@@ -951,12 +964,12 @@ struct Edited {
     restored: Option<bool>,
 }
 
-/// 머리말·꼬리말마다 문단 하나에 `act`가 주는 명령을 한다. `act`는 그 문단의 처음과 끝을 받는다. 문단은 첫 문단이고, `texted`면 글이 있는
-/// 첫 문단이다(없으면 첫 문단).
-fn edit_doc(o: Vec<u8>, texted: bool, act: fn(TextPos, TextPos) -> Vec<EditCmd>) -> Option<Edited> {
-    let mut e = open(&o)?;
-    let _ = e.ensure_base_for_test();
-    let mut spots: Vec<(TextPos, TextPos)> = Vec::new();
+/// 고칠 문단의 처음과 끝.
+type Spot = (TextPos, TextPos);
+
+/// 머리말·꼬리말마다 문단 하나. 첫 문단이고, `texted`면 글이 있는 첫 문단이다(없으면 첫 문단).
+fn head_spots(e: &DocEngine, texted: bool) -> Vec<Spot> {
+    let mut spots = Vec::new();
     for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
         for (p, para) in sec.paragraphs.iter().enumerate() {
             for (c, ctrl) in para.controls.iter().enumerate() {
@@ -970,6 +983,19 @@ fn edit_doc(o: Vec<u8>, texted: bool, act: fn(TextPos, TextPos) -> Vec<EditCmd>)
             }
         }
     }
+    spots
+}
+
+/// 머리말·꼬리말마다 `act`가 주는 명령을 한다.
+fn edit_doc(o: Vec<u8>, texted: bool, act: fn(TextPos, TextPos) -> Vec<EditCmd>) -> Option<Edited> {
+    edit_spots(&o, |e| head_spots(e, texted), act)
+}
+
+/// `spots`가 고른 문단마다 `act`가 주는 명령을 한다. `act`는 그 문단의 처음과 끝을 받는다.
+fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(TextPos, TextPos) -> Vec<EditCmd>) -> Option<Edited> {
+    let mut e = open(o)?;
+    let _ = e.ensure_base_for_test();
+    let spots = spots(&mut e);
     if spots.is_empty() {
         return None;
     }
@@ -996,8 +1022,8 @@ fn edit_doc(o: Vec<u8>, texted: bool, act: fn(TextPos, TextPos) -> Vec<EditCmd>)
     }
     let saved = match save(&mut e) {
         Ok(x) => x,
-        Err(at) => {
-            out.blocked = Some(format!("{at}({})", untouched(&o)?));
+        Err(_) => {
+            out.blocked = Some(format!("{}({})", save_or_why(&mut e).err()?, untouched(o)?));
             return Some(out);
         }
     };
@@ -1070,32 +1096,194 @@ fn zone_typed() {
 fn print_edits(what: &str, doc: fn(Vec<u8>, bool) -> Option<Edited>) {
     for (ext, hwpx) in EXTS {
         eprintln!("== {what}");
-        let docs: Vec<(usize, Edited)> = each(ext, hwpx, doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
-        let n = |f: fn(&Edited) -> bool| docs.iter().filter(|(_, d)| f(d)).count();
-        let sum = |f: fn(&Edited) -> usize| docs.iter().map(|(_, d)| f(d)).sum::<usize>();
-        let edited = n(|d| d.done > 0);
-        eprintln!("  머리말·꼬리말이 있는 문서 {}, 고친 문서 {}", docs.len(), pct(edited, docs.len()));
-        eprintln!("  머리말·꼬리말 {}, 고친 것 {}", sum(|d| d.spots), pct(sum(|d| d.done), sum(|d| d.spots)));
-        let mut why: BTreeMap<&str, usize> = BTreeMap::new();
-        docs.iter().flat_map(|(_, d)| &d.refused).for_each(|w| *why.entry(w).or_default() += 1);
-        eprintln!("  고치기 전에 거절한 것 {why:?}");
-        let passed = n(|d| d.restored.is_some());
-        eprintln!("  저장됨 {}, 저장본의 글이나 모양이 다름 {}", pct(passed, edited), n(|d| d.text_differs));
-        eprintln!(
-            "  통과했는데 연 그대로 다름 {}, 다시 조판끼리 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}",
-            n(|d| d.as_opened.is_some()),
-            n(|d| d.differs.is_some()),
-            pct(n(|d| d.restored == Some(true)), passed)
-        );
-        let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
-        eprintln!("  고치기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
-        for (i, d) in &docs {
-            if d.blocked.is_some() || d.as_opened.is_some() || d.differs.is_some() || d.text_differs || d.restored == Some(false) {
-                eprintln!(
-                    "    #{i}: 막힘 {:?}, 연 그대로 {:?}, 다시 조판끼리 {:?}, 글 다름 {}, 되돌림 {:?}",
-                    d.blocked, d.as_opened, d.differs, d.text_differs, d.restored
-                );
+        print_docs("머리말·꼬리말", &each(ext, hwpx, doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect::<Vec<_>>());
+    }
+}
+
+fn print_docs(part: &str, docs: &[(usize, Edited)]) {
+    let n = |f: fn(&Edited) -> bool| docs.iter().filter(|(_, d)| f(d)).count();
+    let sum = |f: fn(&Edited) -> usize| docs.iter().map(|(_, d)| f(d)).sum::<usize>();
+    let edited = n(|d| d.done > 0);
+    eprintln!("  {part}: 있는 문서 {}, 고친 문서 {}", docs.len(), pct(edited, docs.len()));
+    eprintln!("  {part} 수 {}, 고친 것 {}", sum(|d| d.spots), pct(sum(|d| d.done), sum(|d| d.spots)));
+    let mut why: BTreeMap<&str, usize> = BTreeMap::new();
+    docs.iter().flat_map(|(_, d)| &d.refused).for_each(|w| *why.entry(w).or_default() += 1);
+    eprintln!("  고치기 전에 거절한 것 {why:?}");
+    let passed = n(|d| d.restored.is_some());
+    eprintln!("  저장됨 {}, 저장본의 글이나 모양이 다름 {}", pct(passed, edited), n(|d| d.text_differs));
+    eprintln!(
+        "  통과했는데 연 그대로 다름 {}, 다시 조판끼리 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}",
+        n(|d| d.as_opened.is_some()),
+        n(|d| d.differs.is_some()),
+        pct(n(|d| d.restored == Some(true)), passed)
+    );
+    let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
+    eprintln!("  고치기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
+    for (i, d) in docs {
+        if d.blocked.is_some() || d.as_opened.is_some() || d.differs.is_some() || d.text_differs || d.restored == Some(false) {
+            eprintln!(
+                "    #{i}: 막힘 {:?}, 연 그대로 {:?}, 다시 조판끼리 {:?}, 글 다름 {}, 되돌림 {:?}",
+                d.blocked, d.as_opened, d.differs, d.text_differs, d.restored
+            );
+        }
+    }
+}
+
+// ---- 이미 있는 각주의 글 고치기(N6 ①) ----
+
+#[derive(Default)]
+struct Noted {
+    /// 본문 최상위 문단에 달린 첫 각주를 고친 것. 각주가 표 칸이나 글상자에만 있으면 없다.
+    edited: Option<Edited>,
+    /// 첫 각주가 놓인 쪽(0부터). 커서를 놓을 수 없으면 없다.
+    page: Option<u32>,
+    /// 그 커서 자리를 누르면 같은 각주로 간다.
+    pressed: bool,
+    /// 고친 뒤 그 쪽 각주들의 번호(글, 왼쪽, 크기)가 달라졌다. 다음 쪽으로 밀린 각주는 보지 않는다.
+    renumbered: bool,
+    /// 글자 하나를 넣은 뒤 그 쪽의 각주 자리부터 아래에서 (글자, 왼쪽, 크기)가 없어진 글자 수: 고친 각주 안, 그 아래(다른 각주와 꼬리말).
+    lost: (usize, usize),
+    /// 그 각주 첫 문단의 줄이 늘었다.
+    longer: bool,
+}
+
+/// 그 쪽 각주마다 그려진 번호: (글, 왼쪽, 크기). 각주의 첫 글 조각에서 첫 빈칸 앞까지다.
+fn numbers(e: &DocEngine, page: u32) -> Vec<(String, f64, f64)> {
+    fn walk(n: &RenderNode, inside: bool, seen: &mut Vec<usize>, out: &mut Vec<(String, f64, f64)>) {
+        let inside = inside || matches!(n.node_type, RenderNodeType::FootnoteArea);
+        if let (true, RenderNodeType::TextRun(r)) = (inside, &n.node_type) {
+            if let Some(k) = r.section_index.filter(|k| !seen.contains(k)) {
+                seen.push(k);
+                let text = r.display_text.as_ref().unwrap_or(&r.text);
+                out.push((text.split_whitespace().next().unwrap_or("").into(), n.bbox.x, r.style.font_size));
             }
+        }
+        n.children.iter().for_each(|c| walk(c, inside, seen, out));
+    }
+    let mut out = Vec::new();
+    if let Ok(t) = e.core_for_test().build_page_render_tree(page) {
+        walk(&t.root, false, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+/// 각주 첫 문단의 줄 수.
+fn note_lines(e: &DocEngine, at: &TextPos) -> usize {
+    match &e.core_for_test().document().sections[at.section as usize].paragraphs[at.para as usize].controls[at.cell[0].control as usize] {
+        Control::Footnote(n) => n.paragraphs[0].line_segs.len(),
+        _ => 0,
+    }
+}
+
+/// 문서 어디에든 각주가 있는가(표 칸과 글상자 안까지).
+fn has_note(core: &DocumentCore) -> bool {
+    fn walk(p: &Paragraph) -> bool {
+        p.controls.iter().any(|c| match c {
+            Control::Footnote(_) => true,
+            Control::Table(t) => t.cells.iter().flat_map(|c| &c.paragraphs).any(walk),
+            Control::Shape(s) => s.drawing().and_then(|d| d.text_box.as_ref()).is_some_and(|b| b.paragraphs.iter().any(walk)),
+            _ => false,
+        })
+    }
+    core.document().sections.iter().flat_map(|s| &s.paragraphs).any(walk)
+}
+
+/// 본문 최상위 문단에 달린 첫 각주의 첫 문단. 처음은 번호 바로 뒤다.
+fn first_note(e: &mut DocEngine) -> Vec<Spot> {
+    let at = e.core_for_test().document().sections.iter().enumerate().find_map(|(s, sec)| {
+        sec.paragraphs.iter().enumerate().find_map(|(p, para)| {
+            para.controls.iter().enumerate().find_map(|(c, x)| match x {
+                Control::Footnote(n) => {
+                    let cell = vec![CellStep { control: c as u32, cell: 0, para: 0 }];
+                    let end = n.paragraphs.first()?.text.chars().count() as u32;
+                    Some(TextPos { section: s as u32, para: p as u32, offset: end, cell })
+                }
+                _ => None,
+            })
+        })
+    });
+    let Some(end) = at else { return Vec::new() };
+    let start = e.move_caret(&end, Motion::DocStart, None).map(|m| m.pos).unwrap_or(end.clone());
+    vec![(start, end)]
+}
+
+/// 그 쪽에서 `top`부터 아래의 글자들: (글자, 왼쪽, 위쪽, 크기).
+fn below(e: &DocEngine, page: u32, top: f64) -> Vec<(String, f64, f64, f64)> {
+    let svg = e.core_for_test().render_page_svg_native(page).unwrap_or_default();
+    svg.split("<text ").skip(1).filter_map(glyph).filter(|g| g.2 >= top).collect()
+}
+
+fn note_letter(_: TextPos, end: TextPos) -> Vec<EditCmd> {
+    vec![EditCmd::InsertText { at: end, text: "가".into() }]
+}
+
+/// 번호 바로 뒤에 긴 글.
+fn note_long(start: TextPos, _: TextPos) -> Vec<EditCmd> {
+    vec![EditCmd::InsertText { at: start, text: "각주가 길어지면 줄이 늘고 본문이 밀린다 ".repeat(12) }]
+}
+
+fn note_doc(o: Vec<u8>, long: bool) -> Option<Noted> {
+    let mut e = open(&o)?;
+    if !has_note(e.core_for_test()) {
+        return None;
+    }
+    let mut out = Noted::default();
+    let Some((start, end)) = first_note(&mut e).pop() else { return Some(out) };
+    if let Ok(Some(r)) = e.caret_rect(&start) {
+        out.page = Some(r.page);
+        let hit = e.hit(r.page, r.x + 1.0, r.y + r.height / 2.0);
+        out.pressed = hit.is_ok_and(|h| h.is_some_and(|h| h.pos.para == start.para && h.pos.cell == start.cell));
+        // 고친 각주의 끝. 다음 쪽으로 이어지면 이 쪽의 나머지가 모두 그 각주다.
+        let last = e.move_caret(&end, Motion::DocEnd, None).ok().and_then(|m| m.rect);
+        let bottom = last.filter(|x| x.page == r.page).map_or(f64::MAX, |x| f64::from(x.y + x.height));
+        let (nums, before, lines) = (numbers(&e, r.page), below(&e, r.page, f64::from(r.y)), note_lines(&e, &start));
+        let cmd = if long { note_long(start.clone(), end) } else { note_letter(start.clone(), end) };
+        if e.apply(&cmd, 0).is_ok() {
+            let now = numbers(&e, r.page);
+            let same = |a: &(String, f64, f64), b: &(String, f64, f64)| (a.1 - b.1).abs() <= 0.5 && a.2 == b.2;
+            let kept = |i: usize, a: &(String, f64, f64)| match now.iter().find(|b| b.0 == a.0) {
+                Some(b) => same(a, b),
+                None => i > 0,
+            };
+            out.renumbered = !nums.iter().enumerate().all(|(i, a)| kept(i, a));
+            out.longer = note_lines(&e, &start) > lines;
+            if !long {
+                let mut after = below(&e, r.page, 0.0);
+                for g in &before {
+                    match after.iter().position(|x| x.0 == g.0 && (x.1 - g.1).abs() <= 0.5 && x.3 == g.3) {
+                        Some(i) => drop(after.swap_remove(i)),
+                        None if g.2 <= bottom => out.lost.0 += 1,
+                        None => out.lost.1 += 1,
+                    }
+                }
+            }
+        }
+    }
+    out.edited = edit_spots(&o, first_note, if long { note_long } else { note_letter });
+    Some(out)
+}
+
+#[test]
+#[ignore = "각주 고치기 표본: release로 --ignored"]
+fn note_edits() {
+    type Doc = fn(Vec<u8>, bool) -> Option<Noted>;
+    let runs: [(&str, Doc); 2] = [("각주에 글자 하나", |o, _| note_doc(o, false)), ("각주에 긴 글", |o, _| note_doc(o, true))];
+    for (what, doc) in runs {
+        for (ext, hwpx) in EXTS {
+            eprintln!("== {what}");
+            let docs: Vec<(usize, Noted)> = each(ext, hwpx, doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+            let of = |f: fn(&Noted) -> bool| docs.iter().filter(|(_, d)| f(d)).map(|(i, _)| *i).collect::<Vec<_>>();
+            eprintln!("  각주가 있는 문서 {}, 표 칸·글상자에만 있는 문서 {}", docs.len(), of(|d| d.edited.is_none()).len());
+            eprintln!(
+                "  커서를 놓을 수 없음 {:?}, 눌러도 그 각주가 아님 {:?}, 앞 40쪽 밖 {:?}",
+                of(|d| d.edited.is_some() && d.page.is_none()),
+                of(|d| d.page.is_some() && !d.pressed),
+                of(|d| d.page.is_some_and(|p| p >= 40))
+            );
+            let lost: Vec<_> = docs.iter().filter(|(_, d)| d.lost != (0, 0)).map(|(i, d)| (*i, d.lost.0, d.lost.1, d.longer)).collect();
+            eprintln!("  번호가 달라진 문서 {:?}, 각주 줄이 늘어난 문서 {}", of(|d| d.renumbered), of(|d| d.longer).len());
+            eprintln!("  옆으로 움직인 글자(문서, 고친 각주 안, 그 아래, 줄이 늘었나): {lost:?}");
+            print_docs("각주", &docs.into_iter().filter_map(|(i, d)| Some((i, d.edited?))).collect::<Vec<_>>());
         }
     }
 }

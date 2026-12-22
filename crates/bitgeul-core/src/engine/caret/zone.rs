@@ -98,10 +98,10 @@ fn source_of(node: &RenderNode) -> Option<(u32, u32, u32)> {
     Some((n(*section)?, n(r.outer_para_index)?, n(r.outer_control_index)?))
 }
 
-/// 한 쪽에 그려진 머리말·꼬리말 하나.
-struct View {
-    /// 안쪽 문단마다. 글자 자리를 못 맞춘 문단(세로쓰기 등)은 None.
-    paras: Vec<Option<ParaGlyphs>>,
+/// 한 쪽에 그려진 머리말·꼬리말 하나, 또는 각주의 한 조각(`note.rs`).
+pub(super) struct View {
+    /// 안쪽 문단마다. 이 쪽에 없거나 글자 자리를 못 맞춘 문단(세로쓰기 등)은 None.
+    pub(super) paras: Vec<Option<ParaGlyphs>>,
 }
 
 impl View {
@@ -121,7 +121,7 @@ impl View {
         View { paras: out }
     }
 
-    fn para(&self, para: u32) -> Option<&ParaGlyphs> {
+    pub(super) fn para(&self, para: u32) -> Option<&ParaGlyphs> {
         self.paras.get(para as usize)?.as_ref()
     }
 
@@ -138,20 +138,26 @@ impl View {
     }
 
     /// `(x, y)`에 가장 가까운 줄의 글 자리: (문단, offset, 줄).
-    fn hit(&self, x: f64, y: f64) -> Option<(u32, u32, usize)> {
-        let gap = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
-        let far = |b: &(f64, f64, f64, f64)| (gap(y, b.1, b.3), gap(x, b.0, b.2), (y - (b.1 + b.3) / 2.0).abs());
-        let (para, row, _) = self.rows().min_by(|a, b| {
-            let (a, b) = (far(&a.2), far(&b.2));
-            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
-        })?;
+    pub(super) fn hit(&self, x: f64, y: f64) -> Option<(u32, u32, usize)> {
+        let far = |b: &(f64, f64, f64, f64)| gaps((x, y), *b);
+        let (para, row, _) = self.rows().min_by(|a, b| nearer(&far(&a.2), &far(&b.2)))?;
         let (offset, row) = self.para(para)?.hit_row(x, y, row)?;
         Some((para, offset, row))
     }
 }
 
+/// 점에서 줄(왼쪽, 위, 오른쪽, 아래)까지의 거리: 세로, 가로, 줄 가운데까지. 차례대로 견준다(`nearer`).
+pub(super) fn gaps((x, y): (f64, f64), b: (f64, f64, f64, f64)) -> [f64; 3] {
+    let gap = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
+    [gap(y, b.1, b.3), gap(x, b.0, b.2), (y - (b.1 + b.3) / 2.0).abs()]
+}
+
+pub(super) fn nearer(a: &[f64; 3], b: &[f64; 3]) -> std::cmp::Ordering {
+    a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2]))
+}
+
 /// 글자 묶음 가운데면 묶음 뒤.
-fn whole(text: &str, offset: u32) -> u32 {
+pub(super) fn whole(text: &str, offset: u32) -> u32 {
     offset.checked_sub(1).and_then(|o| next_boundary(text, o)).unwrap_or(offset)
 }
 
@@ -184,7 +190,7 @@ fn entries(section: usize, paras: &[Paragraph]) -> Vec<Entry> {
 }
 
 impl DocEngine {
-    /// 물은 자리가 본문이나 칸이면 들어온 쪽을 잊는다.
+    /// 물은 자리가 본문이나 칸이면 들어온 쪽을 잊는다. 각주는 누를 때(`hit`) 이미 잊었고, 화면이 뒤늦게 묻기도 하므로 그대로 둔다.
     pub(super) fn note_place(&mut self, pos: &TextPos) {
         if matches!(zone::zone_of(&self.core, pos), Ok(Zone::Body | Zone::Cell)) {
             self.zone_page = None;
@@ -287,18 +293,19 @@ impl DocEngine {
         let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
         let Some((view, spot)) = spot else { return Ok((pos.clone(), preferred_x)) };
         let x = preferred_x.unwrap_or(spot.rect.x);
-        let to = self.next_row(view, pos, spot.row, end, f64::from(x));
+        let to = self.next_row(std::slice::from_ref(view), pos, (0, spot.row), end, f64::from(x));
         Ok((to.unwrap_or_else(|| pos.clone()), Some(x)))
     }
 
-    /// 아래(위) 줄에서 `x`에 가장 가까운 자리. 끝 줄이면 None.
-    fn next_row(&self, view: &View, pos: &TextPos, row: usize, down: bool, x: f64) -> Option<TextPos> {
-        let rows: Vec<_> = view.rows().collect();
-        let now = rows.iter().position(|&(p, r, _)| (p, r) == (leaf(pos), row))?;
+    /// 아래(위) 줄에서 `x`에 가장 가까운 자리. 끝 줄이면 None. `views`는 차례로 이어지는 조각들(머리말은 하나, 쪽을 넘는 각주는
+    /// 쪽마다 하나)이고 지금 줄은 (몇째 조각, 그 문단의 몇째 줄)이다.
+    pub(super) fn next_row(&self, views: &[View], pos: &TextPos, now: (usize, usize), down: bool, x: f64) -> Option<TextPos> {
+        let rows: Vec<_> = views.iter().enumerate().flat_map(|(v, view)| view.rows().map(move |(p, r, b)| (v, p, r, b.1))).collect();
+        let now = rows.iter().position(|&(v, p, r, _)| (v, p, r) == (now.0, leaf(pos), now.1))?;
         // 한 줄이 개체를 사이에 두고 나뉘면 높이가 같다. 높이가 다른 줄까지 간다.
-        let other = |r: &&(u32, usize, (f64, f64, f64, f64))| (r.2 .1 - rows[now].2 .1).abs() > 0.5;
-        let &(para, row, _) = if down { rows[now + 1..].iter().find(other) } else { rows[..now].iter().rev().find(other) }?;
-        let g = view.para(para)?;
+        let other = |r: &&(usize, u32, usize, f64)| r.0 != rows[now].0 || (r.3 - rows[now].3).abs() > 0.5;
+        let &(v, para, row, _) = if down { rows[now + 1..].iter().find(other) } else { rows[..now].iter().rev().find(other) }?;
+        let g = views[v].para(para)?;
         let text = &container(&self.core, pos).ok()?.get(para as usize)?.text;
         let mut offset = whole(text, g.on_line(row, x)?);
         // 줄이 넘어가는 자리의 커서는 앞줄 끝에 선다. 그 줄 처음으로 가려면 한 글자 뒤에 선다(안 그러면 더 내려가지 못한다).

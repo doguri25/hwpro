@@ -4,7 +4,7 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CaretRect, CellStep, EditCmd, Motion, TextPos};
+use bitgeul_core::protocol::{CaretRect, CaretZone, CellStep, EditCmd, Motion, TextPos};
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
 use rhwp::document_core::native_interaction::{NativeInteractionError, NativeTextPosition};
 
@@ -82,7 +82,7 @@ fn find_y(e: &DocEngine, probe: impl Fn(&rhwp::DocumentCore, f64, f64) -> bool) 
 }
 
 #[test]
-fn hit_in_header_or_footnote_is_none() {
+fn hit_in_header_is_none_and_in_footnote_is_the_note() {
     let mut e = open(EditFixture::HeaderFooter);
     let (x, y) = find_y(&e, |c, x, y| {
         c.hit_test_header_footer_native(0, x, y).unwrap().contains("\"hit\":true")
@@ -93,7 +93,11 @@ fn hit_in_header_or_footnote_is_none() {
     let mut e = open(EditFixture::Footnote);
     let (x, y) = find_y(&e, |c, x, y| c.hit_test_footnote_native(0, x, y).unwrap().contains("\"hit\":true"))
         .expect("각주 영역");
-    assert_eq!(e.hit(0, x, y).unwrap(), None);
+    // N6 ①부터 각주 영역은 그 각주의 글 자리다(번호 뒤에서 시작한다).
+    let c = e.hit(0, x, y).unwrap().expect("각주 자리");
+    let note = vec![CellStep { control: 0, cell: 0, para: 0 }];
+    assert_eq!((c.pos.section, c.pos.para, &c.pos.cell, c.zone), (0, 1, &note, Some(CaretZone::Footnote)));
+    assert!((2..=6).contains(&c.pos.offset) && c.rect.is_some(), "{c:?}");
 }
 
 #[test]

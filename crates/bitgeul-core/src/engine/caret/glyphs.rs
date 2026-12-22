@@ -6,7 +6,8 @@
 //! 들어가므로(`edit::split_slot`과 같은 규칙) 커서는 앞 글자의 오른쪽, 곧 개체의 왼쪽에 선다.
 //!
 //! 머리말·꼬리말은 모든 문단을 이렇게 잰다(`read_margin`, N5 ③). 거기서는 쪽 번호 필드가 문단 글로는 글자 하나인데 화면에는
-//! "12"처럼 여러 글자로 그려진다. 글 자리는 늘 문단 글로 세고, 너비만 화면 글로 잰다(`shown_edges`).
+//! "12"처럼 여러 글자로 그려진다. 글 자리는 늘 문단 글로 세고, 너비만 화면 글로 잰다(`shown_edges`). 각주도 그렇다(`read_note`, N6
+//! ①): 첫 문단의 번호가 글로는 자리표 한 글자이고 화면에는 "1)"로 그려진다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -78,6 +79,16 @@ enum Want<'a> {
     Body(&'a TextPos),
     /// 머리말·꼬리말 마디 안의 몇째 문단.
     Margin(usize),
+    /// 각주 영역 안에서 그 쪽의 몇째 각주의 몇째 문단.
+    Note(usize, usize),
+}
+
+/// rhwp가 각주 영역 런의 `para_index`에 적는 각주 문단 번호: 이 값에서 뺀다. `section_index`에는 그 쪽 각주 가운데 순번을 적는다.
+const NOTE_PARA: usize = usize::MAX - 2000;
+
+/// 각주 영역의 런이면 그 쪽의 몇째 각주인가.
+pub(super) fn note_of(run: &TextRunNode) -> Option<usize> {
+    run.section_index.filter(|_| run.para_index.is_some_and(|p| (NOTE_PARA - 1000..=NOTE_PARA).contains(&p)))
 }
 
 impl Want<'_> {
@@ -88,12 +99,15 @@ impl Want<'_> {
             Want::Margin(i) => {
                 run.char_start.is_some() && run.cell_context.is_none() && run.para_index.is_some_and(|p| p == *i || p == usize::MAX - i)
             }
+            Want::Note(note, i) => {
+                run.char_start.is_some() && run.cell_context.is_none() && note_of(run) == Some(*note) && run.para_index == Some(NOTE_PARA - i)
+            }
         }
     }
 
     /// 이 마디 안은 보지 않는가. 머리말에 놓인 글상자·표 안의 글은 문단 번호가 머리말 문단과 겹친다.
     fn skips_inside(&self, node: &RenderNode) -> bool {
-        matches!(self, Want::Margin(_)) && control_of(node).is_some()
+        matches!(self, Want::Margin(_) | Want::Note(..)) && control_of(node).is_some()
     }
 }
 
@@ -321,16 +335,27 @@ impl ParaGlyphs {
         let mut found = Found { runs: Vec::new(), objects: Vec::new(), areas: vec![tree.root.bbox] };
         collect(&tree.root, 0, &Want::Body(&want), &mut found);
         let top = pos.cell.is_empty().then_some(pos.para as usize);
-        Self::build(found, page, para, top, |run, width, _| edges(run, width))
+        Self::build(found, page, para, top, false, |run, width, _| edges(run, width))
     }
 
     /// `page`에 그려진 머리말·꼬리말(`node`)의 `index`째 문단. 그려지지 않았거나 글자 자리를 맞추지 못하면 None.
     pub(super) fn read_margin(node: &RenderNode, page: u32, index: usize, para: &Paragraph) -> Option<Self> {
+        Self::read_inside(node, page, &Want::Margin(index), para, false)
+    }
+
+    /// `page`의 각주 영역(`area`)에 그려진, 그 쪽 `note`째 각주의 `index`째 문단. 그려지지 않았거나 글자 자리를 맞추지 못하면 None.
+    /// 번호 컨트롤이 없는 각주도 rhwp는 번호를 그린다: 첫 문단 맨 앞에 문단 글에 없는 런을 하나 붙인다.
+    pub(super) fn read_note(area: &RenderNode, page: u32, note: usize, index: usize, para: &Paragraph) -> Option<Self> {
+        let extra = index == 0 && !para.controls.iter().any(|c| matches!(c, Control::AutoNumber(_)));
+        Self::read_inside(area, page, &Want::Note(note, index), para, extra)
+    }
+
+    fn read_inside(node: &RenderNode, page: u32, want: &Want, para: &Paragraph, extra: bool) -> Option<Self> {
         let mut found = Found { runs: Vec::new(), objects: Vec::new(), areas: vec![node.bbox] };
-        node.children.iter().for_each(|c| collect(c, 0, &Want::Margin(index), &mut found));
+        node.children.iter().for_each(|c| collect(c, 0, want, &mut found));
         let text: Vec<char> = para.text.chars().collect();
         let fields = fields_of(para, &text);
-        Self::build(found, page, para, None, |run, width, from| {
+        Self::build(found, page, para, None, extra, |run, width, from| {
             let to = from + run.text.chars().count();
             let inside: Vec<usize> = fields.iter().filter(|f| (from..to).contains(f)).map(|f| f - from).collect();
             shown_edges(run, width, &inside)
@@ -357,13 +382,21 @@ impl ParaGlyphs {
         ParaGlyphs { page, glyphs: Vec::new(), blanks: vec![blank], lines: vec![line], objects: Vec::new(), areas: found.areas, in_cell: true }
     }
 
-    /// 모은 것을 글 자리에 맞춘다. `top`은 본문 최상위 문단 번호(칸과 머리말이면 None). `edges`는 런·너비·런이 시작하는 글 자리로
-    /// 런 안 글자 경계를 잰다.
+    /// 글이 그려지지 않은 문단의 글 자리 `offset`: 왼쪽 위가 `(x, y)`이고 높이가 `size`인 커서 하나.
+    pub(super) fn point(area: &RenderNode, page: u32, offset: usize, (x, y): (f64, f64), size: f64) -> Self {
+        let line = Line { top: y, bottom: y + size, x0: x, x1: x, area: 0 };
+        let blank = Glyph { index: offset, x0: x, x1: x, y, height: size, line: 0 };
+        ParaGlyphs { page, glyphs: Vec::new(), blanks: vec![blank], lines: vec![line], objects: Vec::new(), areas: vec![area.bbox], in_cell: true }
+    }
+
+    /// 모은 것을 글 자리에 맞춘다. `top`은 본문 최상위 문단 번호(칸과 머리말이면 None). `extra`면 자리 0의 첫 런은 문단 글에 없는
+    /// 것이다. `edges`는 런·너비·런이 시작하는 글 자리로 런 안 글자 경계를 잰다.
     fn build(
         found: Found,
         page: u32,
         para: &Paragraph,
         top: Option<usize>,
+        extra: bool,
         edges: impl Fn(&TextRunNode, f64, usize) -> Option<Vec<f64>>,
     ) -> Option<Self> {
         let text: Vec<char> = para.text.chars().collect();
@@ -378,7 +411,11 @@ impl ParaGlyphs {
         };
         let has_overlap = para.controls.iter().any(|c| matches!(c, Control::CharOverlap(_)));
         let mut next = None;
-        for (node, run, area) in found.runs {
+        for (i, (node, run, area)) in found.runs.into_iter().enumerate() {
+            if extra && i == 0 && run.char_start == Some(0) {
+                next = Some(0);
+                continue;
+            }
             if run.is_vertical || run.rotation != 0.0 {
                 return None;
             }

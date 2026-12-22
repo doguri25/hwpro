@@ -5,9 +5,10 @@
 //! 되는지를 `allows` 한 곳에서 정한다. 모든 고침이 `edit::validate`의 첫 줄에서 `check`를 지난다.
 //!
 //! 머리말·꼬리말은 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동·글·모양 물음(`caret/zone.rs`, `format_state.rs`)을 받는다.
-//! 각주의 물음은 `BAD_POSITION`이다.
+//! 각주는 글 명령과 커서·선택·이동·글 물음(`caret/note.rs`)만 받는다(N6 ①). 각주 첫 문단은 번호가 글 앞에 있어 그 뒤(`floor`)부터가
+//! 글 자리다.
 
-use rhwp::model::control::Control;
+use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
@@ -81,6 +82,25 @@ pub(crate) fn caret_zone(core: &DocumentCore, pos: &TextPos) -> Option<CaretZone
     }
 }
 
+/// 그 문단에서 글을 고치고 커서가 설 수 있는 가장 앞 글자. 각주 첫 문단이면 번호 바로 뒤이고, 그 밖의 자리면 0이다.
+pub(crate) fn floor(core: &DocumentCore, pos: &TextPos) -> u32 {
+    match locate(core, pos) {
+        Ok((Zone::Footnote, [first, ..])) if pos.cell.last().is_some_and(|s| s.para == 0) => after_number(first),
+        _ => 0,
+    }
+}
+
+/// 각주 첫 문단에서 번호가 끝나는 글자: 번호 컨트롤의 자리표 한 글자와, 번호와 글을 띄우는 빈칸 하나가 있으면 그것까지. 번호가 없으면 0.
+fn after_number(p: &Paragraph) -> u32 {
+    let text: Vec<char> = p.text.chars().collect();
+    let number = |c: &Control| matches!(c, Control::AutoNumber(n) if n.number_type == AutoNumberType::Footnote);
+    let Some(i) = p.controls.iter().position(number) else { return 0 };
+    let Some(at) = edit::positions_of(p).get(i).copied() else { return 0 };
+    // 글 끝에 놓인 번호는 자리표 뒤를 가리키기도 한다.
+    let after = (at + 1).min(text.len());
+    (after + usize::from(text.get(after) == Some(&' '))) as u32
+}
+
 /// 이 종류의 자리에서 되는 명령인가. 새 명령이 생기면 아래 `match`가 컴파일되지 않아 여기서 정하게 된다.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
@@ -89,16 +109,16 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         return true;
     }
     match cmd {
-        // 글 고치기: 머리말·꼬리말만 열었다. 각주는 N6에서 연다.
+        // 글 고치기: 머리말·꼬리말(N5 ②)과 각주(N6 ①).
         EditCmd::InsertText { .. }
         | EditCmd::DeleteRange { .. }
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
-        | EditCmd::JoinWithPrevious { .. }
-        // 글자·문단 모양(⑤). 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`).
-        | EditCmd::FormatChars { .. }
+        | EditCmd::JoinWithPrevious { .. } => matches!(zone, Zone::Header | Zone::Footer | Zone::Footnote),
+        // 글자·문단 모양(N5 ⑤). 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`). 각주의 모양은 아직 열지 않았다.
+        EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }
-        // 쪽 번호 필드, 지우기, 홀짝(④).
+        // 쪽 번호 필드, 지우기, 홀짝(N5 ④).
         | EditCmd::InsertZoneField { .. }
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
@@ -129,18 +149,35 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
 
 /// 명령의 모든 자리가 그 명령을 받는 종류인가. 아니면 `ZONE_UNSUPPORTED`(없는 자리면 `BAD_POSITION`). 한 구역에 종류와 적용
 /// 쪽이 같은 머리말·꼬리말이 둘 이상이면 앞엣것만 받는다(`zone_edit::is_first`). 지우기는 컨트롤을 바로 가리키므로 뒤엣것도 된다.
+/// 각주에서 개체를 품은 문단을 손대는 명령도 받지 않는다(`touches_object`).
 /// 그림·표를 가리키는 명령은 `edit::positions`가 칸 길을 떼고 품은 본문 문단만 주므로 그 길을 따로 본다.
 pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     let host = |r: &PicRef| TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
     let target = picture::target_of(cmd).or_else(|| table::table_of(cmd)).map(host);
     let any = matches!(cmd, EditCmd::DropZone { .. });
     for pos in edit::positions(cmd).iter().chain(target.as_ref()) {
-        let zone = zone_of(core, pos)?;
-        if !allows(zone, cmd) || (!any && matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos)) {
+        let (zone, paras) = locate(core, pos)?;
+        if !allows(zone, cmd)
+            || (!any && matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos))
+            || (zone == Zone::Footnote && touches_object(paras, cmd))
+        {
             return Err(EngineError::zone_unsupported());
         }
     }
     Ok(())
+}
+
+/// 명령이 손대는 문단(합치기는 앞 문단도) 가운데 표·그림·글상자·수식·양식 개체를 품은 것이 있는가. rhwp가 그런 각주 문단의 줄을
+/// 다시 재면 표가 화면에서 사라지고, 저장본도 똑같이 그려져 화면 견줌으로는 잡히지 않는다. 같은 각주의 다른 문단은 괜찮다.
+fn touches_object(paras: &[Paragraph], cmd: &EditCmd) -> bool {
+    let object = |c: &Control| {
+        matches!(c, Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_) | Control::Form(_))
+    };
+    let at = edit::positions(cmd);
+    let leaves = || at.iter().filter_map(|p| p.cell.last()).map(|s| s.para as usize);
+    let (Some(first), Some(last)) = (leaves().min(), leaves().max()) else { return false };
+    let first = first.saturating_sub(usize::from(matches!(cmd, EditCmd::JoinWithPrevious { .. })));
+    paras.iter().take(last + 1).skip(first).any(|p| p.controls.iter().any(object))
 }
 
 #[cfg(test)]
@@ -174,6 +211,32 @@ mod tests {
                 assert_eq!(zone_of(&core, &pos).unwrap_err().code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
                 assert_eq!(caret_zone(&core, &pos), None, "{spot:?} hwpx={hwpx}");
             }
+        }
+    }
+
+    #[test]
+    fn the_floor_is_after_the_note_number() {
+        for hwpx in [false, true] {
+            let mut core = DocumentCore::from_bytes(&zone_fixture(hwpx)).unwrap();
+            for (spot, want) in [(ZoneSpot::Body, 0), (ZoneSpot::Cell, 0), (ZoneSpot::Header, 0), (ZoneSpot::NoteInCell, 0), (ZoneSpot::Footnote, 2)] {
+                assert_eq!(floor(&core, &at(spot, &core)), want, "{spot:?} hwpx={hwpx}");
+            }
+            let note = at(ZoneSpot::Footnote, &core);
+            let (p, c) = (note.para as usize, note.cell[0].control as usize);
+            // (고침, 그 뒤의 글, 바닥): 번호 앞에 글, 띄우는 빈칸 없음, 번호뿐, 번호 없음.
+            type Do = fn(&mut DocumentCore, usize, usize);
+            let steps: [(Do, &str, u32); 4] = [
+                (|d, p, c| drop(d.insert_text_in_footnote_native(0, p, c, 0, 0, "주 ")), "주   각주 글", 4),
+                (|d, p, c| drop(d.delete_text_in_footnote_native(0, p, c, 0, 3, 1)), "주  각주 글", 3),
+                (|d, p, c| drop(d.delete_text_in_footnote_native(0, p, c, 0, 3, 9)), "주  ", 3),
+                (|d, p, c| drop(d.delete_text_in_footnote_native(0, p, c, 0, 0, 3)), "", 0),
+            ];
+            for (step, text, want) in steps {
+                step(&mut core, p, c);
+                assert_eq!((paragraphs(&core, &note).unwrap()[0].text.as_str(), floor(&core, &note)), (text, want), "hwpx={hwpx}");
+            }
+            core.split_paragraph_in_footnote_native(0, p, c, 0, 0, None).unwrap();
+            assert_eq!(floor(&core, &TextPos { cell: vec![CellStep { para: 1, ..note.cell[0] }], ..note }), 0);
         }
     }
 

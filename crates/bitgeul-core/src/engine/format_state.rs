@@ -281,7 +281,7 @@ impl DocEngine {
         let paras_first = pvals[0].clone();
         let style = (styles.len() == 1).then(|| u32::from(styles[0]));
         // 같은 종류의 뒤엣것은 고칠 수 없다(`zone::check`).
-        let later = zone_edit::is_in(&self.core, start) && !zone_edit::is_first(&self.core, start);
+        let later = zone_edit::is_margin(&self.core, start) && !zone_edit::is_first(&self.core, start);
         let locked = later || self.range_locked(&positions);
         let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);
         Ok(FormatState {
