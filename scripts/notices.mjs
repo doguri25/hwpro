@@ -437,7 +437,9 @@ function licenseFilesIn(dir, extra = []) {
 }
 
 function run(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, ...opts });
+  // CI는 CARGO_TERM_COLOR=always를 둔다. 색 부호가 섞이면 줄을 읽지 못하므로 늘 끈다.
+  const env = { ...process.env, CARGO_TERM_COLOR: 'never', NO_COLOR: '1', FORCE_COLOR: '0' };
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, env, ...opts });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} 실패(${r.status}): ${(r.stderr ?? '').slice(-2000)}`);
   return r.stdout;
 }
