@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 사용법: scripts/check-deb.sh <deb 경로> [문서 경로]
 # .deb를 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의, 허가서 알림 파일,
-# 8초 동안 살아 있는지, 앱 데이터 폴더의 표식) 지운 뒤 지워졌는지(mime 정의·아이콘 포함) 확인한다.
+# 앱 데이터 폴더의 표식이 생기기까지 걸린 시간, 그 뒤 8초 동안 살아 있는지) 지운 뒤 지워졌는지(mime 정의·아이콘 포함) 확인한다.
 # 문서 경로가 .hwpx이면 `gio`(우분투 파일 앱이 쓰는 길)가 형식을 application/hwp+zip으로 알아보는지도 본다.
 # 앱 데이터 폴더(${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor)는 지우지 않는다(이미 있으면 그대로 두고 표식이 생겼는지만 본다).
 # 문서 경로(여러 쪽짜리 문서)를 주면 설치한 앱으로 그 문서를 열어 화면을 찍고, 가운데 400x400 영역이 60% 이상 흰색인지(종이가 떴는지) 본다.
@@ -121,29 +121,39 @@ else
   fail "THIRD-PARTY-NOTICES.txt가 꾸러미에 없음"; exit 1
 fi
 
-# 4. 8초 동안 살아 있는지(124로 끝나면 시간 제한에 걸릴 때까지 살아 있었다는 뜻)
+# 4. 시작을 마치는지(데이터 폴더의 표식)와, 그 뒤 8초 동안 살아 있는지
 # D-Bus 세션 안에서 띄운다(실제 데스크톱과 같다). 세션 버스가 답하지 않으면 앱은 시작 단계에서 기다리기만 하는데,
-# 그래도 "살아 있음"은 통과해 버린다. 그래서 시작을 마쳤는지는 아래 4-0(표식)이 가른다.
+# 그래도 "살아 있음"은 통과해 버린다. 그래서 시작을 마쳤는지는 표식이 가른다(웹뷰가 같은 폴더를 먼저 써도 앱이 표식을 둔다).
+# 표식이 생길 때까지 30초까지 기다리고 걸린 시간을 적는다: 느린 기계와 멈춘 앱을 가르려는 것이다. 폴더는 지우지 않는다.
 command -v dbus-run-session >/dev/null || { fail "dbus-run-session이 없음(dbus 설치 필요)"; exit 1; }
-dbus-run-session -- xvfb-run -a timeout 8 "$BIN" >/tmp/check-deb-run.log 2>&1
-RC=$?
-if [ "$RC" -eq 124 ]; then
-  step "8초 동안 살아 있음(종료 코드 124)"
-else
-  tail -20 /tmp/check-deb-run.log >&2
-  fail "실행이 일찍 끝남(종료 코드 $RC)"
-  exit 1
-fi
-# 4-0. 앱 데이터 폴더의 표식(웹뷰가 같은 폴더를 먼저 써도 앱이 표식을 두는지). 폴더는 지우지 않는다.
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor"
 MARKER="$DATA/.bitgeul-data"
-if [ -f "$MARKER" ]; then
-  step "데이터 폴더 표식 있음: $MARKER"
-else
+HAD_MARKER=0; [ -f "$MARKER" ] && HAD_MARKER=1
+LOG=/tmp/check-deb-run.log
+now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
+T0="$(now_ms)"
+dbus-run-session -- xvfb-run -a timeout 45 "$BIN" >"$LOG" 2>&1 &
+RUN=$!
+while [ ! -f "$MARKER" ] && kill -0 "$RUN" 2>/dev/null && [ $(( $(now_ms) - T0 )) -lt 30000 ]; do sleep 0.1; done
+TOOK=$(( $(now_ms) - T0 ))
+if [ ! -f "$MARKER" ]; then
   echo "[목록] $DATA:" >&2; ls -la "$DATA" >&2 || true
-  echo "[앱의 기록 끝 20줄]" >&2; tail -20 /tmp/check-deb-run.log >&2
-  fail "데이터 폴더 표식이 없음: $MARKER"; exit 1
+  echo "[앱의 기록 끝 20줄]" >&2; tail -20 "$LOG" >&2
+  pkill -x "$(basename "$BIN")" || true
+  wait "$RUN"
+  fail "데이터 폴더 표식이 없음(${TOOK}ms 기다림): $MARKER"; exit 1
 fi
+if [ "$HAD_MARKER" -eq 1 ]; then step "데이터 폴더 표식이 전부터 있음(시작 시간은 재지 못함): $MARKER"; else step "데이터 폴더 표식 있음: $MARKER (켠 뒤 ${TOOK}ms)"; fi
+sleep 8
+if kill -0 "$RUN" 2>/dev/null && pgrep -x "$(basename "$BIN")" >/dev/null; then
+  step "그 뒤 8초 동안 살아 있음"
+else
+  tail -20 "$LOG" >&2
+  wait "$RUN"; fail "실행이 일찍 끝남(종료 코드 $?)"
+  exit 1
+fi
+pkill -x "$(basename "$BIN")" || true
+wait "$RUN" || true
 # 남은 자식 프로세스가 없는지(있으면 이름으로 확인만 하고 끈다)
 sleep 1
 if pgrep -x "$(basename "$BIN")" >/dev/null; then
