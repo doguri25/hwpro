@@ -32,7 +32,7 @@ use crate::markdown::{self, Block, FragKind, MdEdits, SourceMap, Span};
 use crate::odt::{self, FragKind as OdtFragKind, OdtMap, SaveError as OdtSaveError};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, SaveReason, TextPos};
 
-use super::save::{archive_guard, ArchiveInfo, Dest, SaveCtx, SaveDoc, SaveOutcome};
+use super::save::{archive_guard, relink_new_doc, ArchiveInfo, Dest, SaveCtx, SaveDoc, SaveOutcome};
 
 /// 문서의 원문 형식.
 #[derive(Debug, Clone)]
@@ -488,7 +488,7 @@ fn resolve_target(doc: &SaveDoc, dest: &Dest) -> Result<(PathBuf, Option<DiskSta
 }
 
 /// 검증을 지난 바이트를 쓴다: 단계 쓰기 → 다시 읽기 → 디스크 지문 확인 → (처음이면) 받은 원본(`orig`) 보관 →
-/// 바꿔 넣기 → 색인. 어디서 멈춰도 대상 파일은 그대로다. `what`은 로그에 적을 형식 이름.
+/// 바꿔 넣기 → 색인. 새 문서(M3f)는 받은 원본이 없어 보관·색인 대신 녹음만 옮겨 적는다(`save::save_one`과 같다). 어디서 멈춰도 대상 파일은 그대로다. `what`은 로그에 적을 형식 이름.
 fn commit_bytes(
     ctx: &SaveCtx,
     doc: &SaveDoc,
@@ -499,9 +499,9 @@ fn commit_bytes(
     what: &str,
 ) -> Result<DiskStamp, SaveOutcome> {
     use SaveOutcome::{NeedsLocation, Problem};
-    let (archive, kept) = {
+    let (archive, kept, new_doc) = {
         let g = doc.lock();
-        (g.archive.clone(), g.original_kept)
+        (g.archive.clone(), g.original_kept, g.new_doc)
     };
     let staged = match fsio::stage(target, bytes) {
         Ok(s) => s,
@@ -527,11 +527,13 @@ fn commit_bytes(
         None => {}
     }
     // 받은 원본을 처음 한 번 보관한다.
-    let info = archive.unwrap_or_else(|| {
-        let sha: [u8; 32] = Sha256::digest(orig).into();
-        ArchiveInfo { id: archive_id(&sha), orig_sha: sha }
+    let info = (!new_doc).then(|| {
+        archive.unwrap_or_else(|| {
+            let sha: [u8; 32] = Sha256::digest(orig).into();
+            ArchiveInfo { id: archive_id(&sha), orig_sha: sha }
+        })
     });
-    if !kept {
+    if let (Some(info), false) = (&info, kept) {
         let _g = archive_guard();
         if let Err(code) = ctx.archive.keep_original(&info.id, orig) {
             eprintln!("빛글: 받은 원본 보관 실패: {code:?}");
@@ -548,6 +550,10 @@ fn commit_bytes(
         Err(CommitError::ChangedOnDisk) => return Err(NeedsLocation(SaveReason::ChangedOnDisk)),
         Err(CommitError::Missing) => return Err(NeedsLocation(SaveReason::Missing)),
         Err(CommitError::Io(_)) => return Err(Problem(SaveReason::WriteFailed)),
+    };
+    let Some(info) = info else {
+        relink_new_doc(ctx, doc, &stamp);
+        return Ok(stamp);
     };
     {
         let _g = archive_guard();

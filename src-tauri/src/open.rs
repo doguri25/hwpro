@@ -132,6 +132,7 @@ mod tests {
         assert_eq!(save_filter("a.odt").1, &["odt"]);
         assert_eq!(save_filter("a.hwpx").1, &["hwp", "hwpx"]);
         assert_eq!(save_filter("새 문서 1").1, &["hwp", "hwpx"]);
+        assert_eq!(save_filter("새 문서 1.md").1, &["md", "markdown"]);
     }
 
     #[test]

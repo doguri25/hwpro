@@ -12,6 +12,7 @@ export const NEW_DOC_TEXT = {
   restored: (n: number) => `이름을 정하지 않은 문서 ${n}개를 다시 열었습니다.`,
   browserNoDialog: '저장할 곳을 고르는 창은 앱에서만 열립니다.',
   commandHint: '빈 문서를 새 탭에 만듭니다',
+  markdownCommandHint: '빈 마크다운(.md) 문서를 새 탭에 만듭니다',
   openCommandHint: '문서를 골라 엽니다',
   failedTitle: '이 문서를 열지 못했습니다',
   failedBody: '자동 저장해 둔 파일을 읽을 수 없습니다. 버리면 그 파일을 지웁니다.',

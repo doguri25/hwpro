@@ -29,6 +29,7 @@ import {
   SIZE_MIN_HU,
   SPACING_MAX,
   SPACING_MIN,
+  type NewDocFormat,
 } from './protocol';
 import type {
   RecAudio,
@@ -348,7 +349,7 @@ interface Entry {
   startedAt: number;
   model?: EditModel;
   /** 이 앱에서 만든 문서면 있다(M3f). `number`는 `새 문서 N`의 N. */
-  newDoc?: { untitled: boolean; number: number; format: 'hwpx' | 'hwp' };
+  newDoc?: { untitled: boolean; number: number; format: NewDocFormat };
 }
 
 /** 편집 모형의 수치. 뒤 작업자가 좌표를 계산할 때 쓴다. */
@@ -1366,12 +1367,12 @@ export class FakeBackend implements AppBackend {
   // ---- M3f 새 문서 ----
 
   /** 빈 문서를 새 탭으로 만든다. 번호는 열린 이름 없는 문서와 남은 파일 번호를 모두 피한 가장 작은 번호. */
-  async docNew(format: 'hwpx' | 'hwp' = 'hwpx'): Promise<DocSummary> {
+  async docNew(format: NewDocFormat = 'hwpx'): Promise<DocSummary> {
     this.record('doc_new', { format });
     if (this.latencyMs > 0) await this.sleep();
     const reject = this.docNewRejects.shift();
     if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
-    if (format !== 'hwpx' && format !== 'hwp') throw fail('BAD_ARGS');
+    if (format !== 'hwpx' && format !== 'hwp' && format !== 'md') throw fail('BAD_ARGS');
     const number = this.freeNumber();
     const doc = this.addEditable(`새 문서 ${number}`, ['']);
     const entry = this.find(doc.docId);
@@ -3722,8 +3723,8 @@ export class FakeBackend implements AppBackend {
     if (base === '') throw fail('BAD_ARGS');
     e.doc.name = base;
     if (e.newDoc) {
-      const ext = /\.(hwpx|hwp)$/i.exec(base)?.[1]?.toLowerCase();
-      if (ext === 'hwp' || ext === 'hwpx') e.newDoc.format = ext;
+      const ext = /\.(hwpx|hwp|md)$/i.exec(base)?.[1]?.toLowerCase();
+      if (ext === 'hwp' || ext === 'hwpx' || ext === 'md') e.newDoc.format = ext;
       e.newDoc.untitled = false; // 이름 없는 파일을 지웠다: 번호가 돌아온다
     }
     if (e.model) e.model.save = { state: 'saved' };

@@ -49,7 +49,8 @@ pub(crate) fn ensure_dir(cfg: &CoreConfig) -> Result<PathBuf, CmdError> {
 fn ext_of(format: DocFormat) -> &'static str {
     match format {
         DocFormat::Hwp => "hwp",
-        // 이름 없는 문서는 hwp·hwpx뿐이다. 다른 형식은 만들 수 없으므로 닿지 않는다.
+        DocFormat::Markdown => "md",
+        // 이름 없는 문서는 hwp·hwpx·md뿐이다. 다른 형식은 만들 수 없으므로 닿지 않는다.
         _ => "hwpx",
     }
 }
@@ -69,6 +70,7 @@ pub(crate) fn parse_file_name(name: &str) -> Option<(u64, u32, DocFormat)> {
     let format = match ext {
         "hwpx" => DocFormat::Hwpx,
         "hwp" => DocFormat::Hwp,
+        "md" => DocFormat::Markdown,
         _ => return None,
     };
     let (ms, n) = stem.split_once('-')?;
@@ -163,6 +165,9 @@ mod tests {
         assert_eq!(parse_file_name(&n), Some((1765843200000, 3, DocFormat::Hwpx)));
         let h = file_name(5, 1, DocFormat::Hwp);
         assert_eq!(parse_file_name(&h), Some((5, 1, DocFormat::Hwp)));
+        let m = file_name(5, 2, DocFormat::Markdown);
+        assert_eq!(m, "5-2.md");
+        assert_eq!(parse_file_name(&m), Some((5, 2, DocFormat::Markdown)));
     }
 
     #[test]

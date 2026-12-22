@@ -662,6 +662,16 @@ describe('새 문서 (M3f)', () => {
     expect(store.tabs[0].newDoc).toEqual({ untitled: true, blank: true });
   });
 
+  test('여는 중 요약에 형식이 없어도 새 마크다운 탭은 처음부터 md다', async () => {
+    await store.start();
+    // 핵심부의 여는 중 요약은 `format: null`이다.
+    const real = fake.docNew.bind(fake);
+    fake.docNew = async (f) => ({ ...(await real(f)), format: null });
+    fake.setDocNewOpenMs(300);
+    await store.newDoc('md');
+    expect([store.tabs[0].status.state, store.tabs[0].format]).toEqual(['opening', 'md']);
+  });
+
   test('만들기에 실패하면 탭이 생기지 않고 활성 탭도 그대로이며 만들기 실패 글을 알린다(오류 코드와 상관없이)', async () => {
     const a = fake.add(doc('a.hwp'));
     await store.start();

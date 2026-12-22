@@ -33,7 +33,7 @@ use crate::protocol::{
 };
 
 use super::gate::OpenGate;
-use super::source::SourceKind;
+use super::source::{OpenAs, SourceKind};
 use super::save::{export_job, Dest, SaveCtx, SaveDoc, SaveFail, SaveReply, SaveTicket, CLOSE_WAIT};
 
 /// 작업 스레드 스택(64MiB). rhwp는 표 안 표 같은 깊은 구조를 재귀로 연다. 가상 주소만 잡고 실제로는 쓴 만큼만 든다.
@@ -391,11 +391,12 @@ fn open(
     }
     shared.set(Phase::Opening(OpenStage::Reading));
     // 형식 갈래는 rhwp의 형식 판별보다 앞에서 이름(확장자)으로 고른다.
-    let open_as = super::source::open_as(match &source {
-        Source::Path(path) => path.as_os_str(),
-        Source::Bytes(_) => std::ffi::OsStr::new(name),
-        Source::Blank(_) => std::ffi::OsStr::new(""),
-    });
+    let open_as = match &source {
+        Source::Path(path) => super::source::open_as(path.as_os_str()),
+        Source::Bytes(_) => super::source::open_as(std::ffi::OsStr::new(name)),
+        Source::Blank(DocFormat::Markdown) => OpenAs::Markdown,
+        Source::Blank(_) => OpenAs::Hancom,
+    };
     let result = catch_unwind(AssertUnwindSafe(|| {
         let (bytes, sha) = match source {
             Source::Path(path) => {
@@ -420,8 +421,12 @@ fn open(
                 (bytes, sha)
             }
             Source::Blank(format) => {
-                let bytes = crate::blank::blank_bytes(format)
-                    .map_err(|e| OpenFail::Error(EngineError::new(e.code, "빈 문서 만들기")))?;
+                // 빈 마크다운 문서는 빈 바이트다. 한컴 문서만 빈 문서를 만든다.
+                let bytes = match format {
+                    DocFormat::Markdown => Vec::new(),
+                    _ => crate::blank::blank_bytes(format)
+                        .map_err(|e| OpenFail::Error(EngineError::new(e.code, "빈 문서 만들기")))?,
+                };
                 let sha: [u8; 32] = Sha256::digest(&bytes).into();
                 (bytes, sha)
             }

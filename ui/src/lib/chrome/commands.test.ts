@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { docCommandItems, historyCommandItems, parseCommand, tableCommandItems } from './commands';
+import { docCommandItems, historyCommandItems, newMarkdownItem, parseCommand, tableCommandItems } from './commands';
 import { filterItems } from './commandList';
 
 test('parseCommand', () => {
@@ -62,6 +62,9 @@ test('새문서·열기 명령 읽기', () => {
   expect(parseCommand('/새문서 hwp')).toEqual({ kind: 'newDoc', format: 'hwp' });
   expect(parseCommand('새문서 hwp')).toEqual({ kind: 'newDoc', format: 'hwp' });
   expect(parseCommand('새문서 hwpx')).toEqual({ kind: 'newDoc', format: 'hwpx' });
+  for (const t of ['/새문서 md', '/새문서 MD', '/새문서 마크다운', '/새마크다운']) expect(parseCommand(t), t).toEqual({ kind: 'newDoc', format: 'md' });
+  expect(parseCommand('/새마크다운 hwp').kind).toBe('unknown');
+  for (const q of ['md', '마크다운', '/새마']) expect(filterItems([...docCommandItems(), newMarkdownItem()], q).map((i) => i.id), q).toEqual(['newMarkdown']);
   expect(parseCommand('새문서 odt')).toEqual({ kind: 'unknown', name: '새문서 odt' });
   expect(parseCommand('열기')).toEqual({ kind: 'open' });
   expect(parseCommand('/열기')).toEqual({ kind: 'open' });

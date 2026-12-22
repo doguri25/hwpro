@@ -216,9 +216,9 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         "doc_new" => {
             let a: DocNewArgs = parse(args)?;
-            // 형식을 먼저 거른다(이름 없는 문서는 hwp·hwpx뿐).
+            // 형식을 먼저 거른다(이름 없는 문서는 hwp·hwpx·md뿐).
             let format = match a.format.unwrap_or(DocFormat::Hwpx) {
-                f @ (DocFormat::Hwp | DocFormat::Hwpx) => f,
+                f @ (DocFormat::Hwp | DocFormat::Hwpx | DocFormat::Markdown) => f,
                 _ => return Err(CmdError::new(ErrorCode::BadArgs)),
             };
             json(&core.docs.new_doc(format)?)

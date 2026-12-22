@@ -1064,3 +1064,165 @@ fn dev_untitled_commands_need_fixture_root() {
         assert_eq!(e.code, ErrorCode::Forbidden, "{name}");
     }
 }
+
+// ---- 새 마크다운 문서(W1) ----
+
+impl Env {
+    fn new_md(&self) -> DocSummary {
+        self.call("doc_new", json!({ "format": "md" }))
+    }
+
+    fn untitled_bytes(&self, file: &str) -> Vec<u8> {
+        std::fs::read(self.slot(file)).unwrap()
+    }
+
+    fn split(&self, id: &str, para: u32) {
+        let at = self.para_end(id, para);
+        self.edit(id, EditCmd::SplitParagraph { at });
+    }
+
+    fn delete_all(&self, id: &str, last_para: u32) {
+        let to = self.para_end(id, last_para);
+        self.edit(id, EditCmd::DeleteRange { from: pos(0, 0), to });
+    }
+}
+
+#[test]
+fn doc_new_md_opens_blank() {
+    let e = env();
+    let s = e.new_md();
+    assert_eq!(s.name, "새 문서 1");
+    assert_eq!(s.new_doc, Some(NewDocInfo { untitled: true, blank: true }));
+    let r = e.wait_ready(&s.doc_id);
+    assert!(r.editable && !r.original_kept);
+    let s = e.summary(&s.doc_id);
+    assert_eq!(s.format, Some(DocFormat::Markdown));
+    assert!(matches!(s.status, DocStatus::Ready { page_count: 1, .. }), "{:?}", s.status);
+    assert!(e.untitled_files().is_empty());
+}
+
+#[test]
+fn md_typing_autosaves_exact_bytes_and_keeps_no_original() {
+    let e = env();
+    let id = e.new_md().doc_id;
+    e.insert(&id, "가나다");
+    e.split(&id, 0);
+    let end = e.para_end(&id, 1);
+    e.edit(&id, EditCmd::InsertText { at: end, text: "라마".into() });
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    let files = e.untitled_files();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("-1.md"), "{files:?}");
+    assert_eq!(e.untitled_bytes(&files[0]), "가나다\n\n라마".as_bytes());
+    assert!(!e.history_dir_exists(), "새 문서는 받은 원본이 없다");
+    // 두 번째 저장(지문이 있는 길)도 같다.
+    let end = e.para_end(&id, 1);
+    e.edit(&id, EditCmd::InsertText { at: end, text: "바".into() });
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.untitled_bytes(&files[0]), "가나다\n\n라마바".as_bytes());
+    assert!(!e.history_dir_exists());
+    assert!(!e.summary(&id).ready().original_kept);
+}
+
+#[test]
+fn md_new_doc_is_restored_and_saves_again() {
+    let e = env();
+    let id = e.new_md().doc_id;
+    e.insert(&id, "가");
+    let back = e.restart();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].name, "새 문서 1");
+    let id = back[0].doc_id.clone();
+    e.wait_ready(&id);
+    assert_eq!(e.summary(&id).format, Some(DocFormat::Markdown));
+    assert_eq!(e.summary(&id).new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+    assert_eq!(e.text(&id), "가");
+    let files = e.untitled_files();
+    e.insert(&id, "나");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.untitled_files(), files);
+    assert_eq!(e.untitled_bytes(&files[0]), "가나".as_bytes());
+    assert!(!e.history_dir_exists());
+}
+
+#[test]
+fn md_new_doc_save_as_moves_to_chosen_md() {
+    let e = env();
+    let id = e.new_md().doc_id;
+    e.insert(&id, "가");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.core.docs.save_as_hint(&id).unwrap(), ("새 문서 1.md".to_string(), None));
+    // 확장자 없이 고르면 `.md`가 붙는다.
+    let s = e.save_as(&id, &e.work_path("메모"));
+    assert_eq!(s.name, "메모.md");
+    assert_eq!(s.new_doc, Some(NewDocInfo { untitled: false, blank: false }));
+    let dest = e.work_path("메모.md");
+    assert_eq!(std::fs::read(&dest).unwrap(), "가".as_bytes());
+    assert!(e.untitled_files().is_empty());
+    e.insert(&id, "나");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(std::fs::read(&dest).unwrap(), "가나".as_bytes());
+    assert!(e.untitled_files().is_empty());
+    assert!(!e.history_dir_exists(), "이름을 정한 뒤에도 받은 원본은 없다");
+}
+
+#[test]
+fn md_close_untouched_leaves_no_file() {
+    let e = env();
+    let id = e.new_md().doc_id;
+    e.wait_ready(&id);
+    e.close(&id);
+    e.wait_closed();
+    assert!(e.untitled_files().is_empty());
+    assert!(!e.history_dir_exists());
+}
+
+#[test]
+fn md_and_hwpx_new_docs_share_numbers() {
+    let e = env();
+    let a = e.new_doc();
+    let b = e.new_md();
+    let c = e.new_doc();
+    assert_eq!([&a.name, &b.name, &c.name], ["새 문서 1", "새 문서 2", "새 문서 3"]);
+    e.insert(&b.doc_id, "가");
+    assert_eq!(e.quiet_save(&b.doc_id), SaveState::Saved);
+    e.close(&b.doc_id);
+    e.wait_closed();
+    // 남은 `.md` 파일의 번호도 피한다.
+    assert_eq!(e.new_doc().name, "새 문서 4");
+    assert_eq!(e.new_md().name, "새 문서 5");
+}
+
+#[test]
+fn md_emptied_new_doc_saves_without_failure() {
+    let e = env();
+    let id = e.new_md().doc_id;
+    // 저장한 적 없이 비워도, 저장한 뒤 비워도 실패가 아니다.
+    e.insert(&id, "가");
+    e.delete_all(&id, 0);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    e.insert(&id, "나");
+    e.split(&id, 0);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    e.delete_all(&id, 1);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    let files = e.untitled_files();
+    assert_eq!(e.untitled_bytes(&files[0]), b"");
+    // 되살린 0바이트 문서에 다시 쓸 수 있다.
+    let back = e.restart();
+    assert_eq!(back.len(), 1);
+    let id = back[0].doc_id.clone();
+    e.wait_ready(&id);
+    assert_eq!(e.summary(&id).format, Some(DocFormat::Markdown));
+    e.insert(&id, "다");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.untitled_bytes(&files[0]), "다".as_bytes());
+    // 되살린 문서(글이 있던 파일)를 모두 비워도 된다.
+    let back = e.restart();
+    let id = back[0].doc_id.clone();
+    e.wait_ready(&id);
+    e.delete_all(&id, 0);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.untitled_bytes(&files[0]), b"");
+    assert!(!e.history_dir_exists());
+}

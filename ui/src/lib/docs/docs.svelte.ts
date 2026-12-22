@@ -3,7 +3,7 @@ import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
 import { HISTORY_TEXT } from '../history/historyText';
-import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocInfo, PageBox } from '../protocol';
+import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -146,7 +146,7 @@ export class DocsStore {
    * 빈 문서를 새 탭으로 만들어 끝에 더하고 고른다. 받은 요약은 열기와 같은 길(`add`: opening이면 묻기 → ready면 쪽)을 탄다.
    * 실패하면 탭을 만들지 않고 현재 탭도 그대로 두며, 오류 코드와 상관없이 `createFailed` 글을 알린다(던지지 않는다).
    */
-  newDoc = async (format?: 'hwpx' | 'hwp'): Promise<void> => {
+  newDoc = async (format?: NewDocFormat): Promise<void> => {
     let s: DocSummary;
     try {
       s = await this.backend.docNew(format);
@@ -155,7 +155,8 @@ export class DocsStore {
       return;
     }
     if (this.disposed) return;
-    this.add([s]);
+    // 여는 중 요약에는 형식이 없다. 청한 형식을 바로 적어 그 사이에도 한글 문서로 여기지 않게 한다(`docCaps`).
+    this.add([{ ...s, format: s.format ?? format ?? null }]);
     this.activeId = s.docId;
   };
 

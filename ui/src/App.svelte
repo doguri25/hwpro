@@ -9,7 +9,7 @@
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { ZONE_TEXT } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -46,7 +46,7 @@
   import { attentionNotice, cardLines, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
   import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './lib/odt/odtText';
-  import { NOT_EDITABLE_TEXT, type DocStatus } from './lib/protocol';
+  import { NOT_EDITABLE_TEXT, type DocStatus, type NewDocFormat } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import { BackendError } from './lib/backend';
   import type { FindSession } from './lib/find/findSession.svelte';
@@ -230,7 +230,7 @@
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     return rows;
@@ -382,10 +382,10 @@
   }
 
   /** 새 문서('+' 알약·첫 화면·Ctrl/Cmd+N·Alt+N): 새 탭으로 만들고, 준비되면 종이에 초점을 준다. 실패 글은 저장소가 알린다. */
-  async function newDoc(format?: 'hwpx' | 'hwp') {
+  async function newDoc(format?: NewDocFormat) {
     await makeDoc(format);
   }
-  async function makeDoc(format?: 'hwpx' | 'hwp'): Promise<string | null> {
+  async function makeDoc(format?: NewDocFormat): Promise<string | null> {
     const before = new Set(store.tabs.map((t) => t.docId));
     await store.newDoc(format);
     const id = store.activeId;
@@ -675,6 +675,7 @@
     if (!t) return;
     if (item.id === 'picture') return void runCommand('그림');
     if (item.id === 'newDoc') return void runCommand('새문서');
+    if (item.id === 'newMarkdown') return void runCommand('새마크다운');
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     if ((Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);

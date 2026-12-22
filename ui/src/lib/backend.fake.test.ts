@@ -1310,7 +1310,14 @@ describe('FakeBackend 새 문서 모형 (M3f)', () => {
   test('doc_new는 hwpx·hwp 밖의 형식을 BAD_ARGS로 거절한다', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     await expect(fake.docNew('hwp3' as unknown as 'hwp')).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docNew('odt' as unknown as 'hwp')).rejects.toMatchObject({ code: 'BAD_ARGS' });
     expect(await fake.docList()).toEqual([]);
+  });
+
+  test("doc_new 'md'는 형식이 md인 새 문서를 만든다", async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const s = await fake.docNew('md');
+    expect([s.name, s.format, s.newDoc]).toEqual(['새 문서 1', 'md', { untitled: true, blank: true }]);
   });
 
   test('고치면 blank가 false가 되고 모두 되돌리면 다시 true', async () => {

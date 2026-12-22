@@ -5,7 +5,7 @@ import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { MARGIN_NAMES, ZONE_TEXT, zoneTools } from '../edit/zoneText';
-import type { ZoneInfo } from '../protocol';
+import type { NewDocFormat, ZoneInfo } from '../protocol';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
@@ -17,7 +17,7 @@ import { NEW_DOC_TEXT } from './newDocText';
 
 export type BarCommand =
   | { kind: 'picture' }
-  | { kind: 'newDoc'; format: 'hwpx' | 'hwp' }
+  | { kind: 'newDoc'; format: NewDocFormat }
   | { kind: 'open' }
   | { kind: 'history' }
   | { kind: 'format'; name: string; arg: string }
@@ -67,13 +67,15 @@ export function parseCommand(text: string): BarCommand {
   const name = m?.[1] ?? '';
   if (name === '그림') return { kind: 'picture' };
   const rest = (m?.[2] ?? '').trim();
-  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`만 받는다. 열기는 인자를 받지 않는다.
+  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`·`md`(`마크다운`)만 받는다. 새마크다운은 `/새문서 md`와 같고 인자가 없다. 열기는 인자를 받지 않는다.
   if (name === '새문서') {
     const f = rest.toLowerCase();
     if (f === '' || f === 'hwpx') return { kind: 'newDoc', format: 'hwpx' };
     if (f === 'hwp') return { kind: 'newDoc', format: 'hwp' };
+    if (f === 'md' || f === '마크다운') return { kind: 'newDoc', format: 'md' };
     return { kind: 'unknown', name: t };
   }
+  if (name === '새마크다운') return rest === '' ? { kind: 'newDoc', format: 'md' } : { kind: 'unknown', name: t };
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
   // 기록 부채 펼치기. 인자를 받지 않는다.
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
@@ -101,6 +103,11 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
     { id: 'newDoc', name: '새문서', hint: NEW_DOC_TEXT.commandHint, keys: mac ? 'Cmd+N' : 'Ctrl+N' },
     { id: 'open', name: '열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
   ];
+}
+
+/** 명령 목록의 새 마크다운 줄(`/새문서 md`와 같다). `md`로 쳐도, `마크다운`으로 쳐도 걸린다. 문서 줄처럼 늘 켜져 있다. */
+export function newMarkdownItem(): CommandItem {
+  return { id: 'newMarkdown', name: '새마크다운', alias: 'md', hint: NEW_DOC_TEXT.markdownCommandHint };
 }
 
 /** 명령 목록의 쪽 나누기 줄. 쪽을 나눌 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */

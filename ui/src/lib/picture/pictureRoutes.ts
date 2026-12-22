@@ -4,7 +4,7 @@ import type { AppBackend } from '../backend';
 import { parseCommand } from '../chrome/commands';
 import { ZONE_TEXT } from '../edit/zoneText';
 import type { PicturesDropped } from '../native';
-import { NOT_EDITABLE_TEXT, type Backend, type DocId, type DocStatus, type ErrorCode, type PicPutResult, type TextPos } from '../protocol';
+import { NOT_EDITABLE_TEXT, type Backend, type DocId, type DocStatus, type ErrorCode, type NewDocFormat, type PicPutResult, type TextPos } from '../protocol';
 import { insertFiles, insertPictures, outcomeNotice, type InsertOutcome, type PictureEditor } from './insert';
 import type { PictureSession } from './pictureSession.svelte';
 import { NO_DOC_TEXT, pictureErrorText, unknownCommandText } from './pictureText';
@@ -97,7 +97,7 @@ export async function barCommand(
     /** 표 명령 실행(T16이 잇는다). 이어지기 전에는 아직 없는 명령으로 알린다. */
     table?: (name: string, arg: string) => Promise<boolean>;
     /** `/새문서`(App의 newDoc). 문서를 고치는 명령이 아니라 문서 상태와 무관하게 실행한다. */
-    newDoc?: (format: 'hwpx' | 'hwp') => Promise<void>;
+    newDoc?: (format: NewDocFormat) => Promise<void>;
     /** `/열기`(App의 openDialog). */
     open?: () => Promise<void>;
   },

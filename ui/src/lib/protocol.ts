@@ -3,6 +3,8 @@
 
 export type DocId = string;
 export type DocFormat = 'hwp' | 'hwpx' | 'hwp3' | 'hml' | 'md' | 'odt';
+/** `doc_new`로 새로 만들 수 있는 형식. */
+export type NewDocFormat = Extract<DocFormat, 'hwpx' | 'hwp' | 'md'>;
 export type OpenStage = 'queued' | 'reading' | 'layout';
 // 오류 코드 목록이 곧 타입이다(목록 하나만 고치면 된다). 핵심부 `ErrorCode::ALL`과 같은 순서이고,
 // `error_codes.json` 계약 시험이 두 목록이 정확히 같은지 확인한다.

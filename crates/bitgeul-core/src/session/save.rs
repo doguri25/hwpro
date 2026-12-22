@@ -994,18 +994,23 @@ fn save_one(
         history = Some(keep_version(ctx, &info.id, &back, &stamp.sha256, sources));
         doc.update(|g| g.archive = Some(info));
     } else {
-        // 새 문서: 녹음을 방금 쓴 파일의 번호로 옮겨 적는다. 이 파일을 나중에 열면 그 번호다.
-        let now = archive_id(&stamp.sha256);
-        let old = {
-            let g = doc.lock();
-            g.rec_key.clone().or_else(|| g.expect.as_ref().map(|e| archive_id(&e.sha256)))
-        };
-        if let Some(old) = old.filter(|old| *old != now) {
-            crate::rec::store::relink(&ctx.cfg.data_dir, &old, &now);
-        }
-        doc.update(|g| g.rec_key = Some(now));
+        relink_new_doc(ctx, doc, &stamp);
     }
     SaveOutcome::Saved { stamp, revision: snap.revision, history }
+}
+
+/// 새 문서를 저장했다: 녹음을 방금 쓴 파일의 번호로 옮겨 적는다. 이 파일을 나중에 열면 그 번호다.
+/// 결과를 `SaveDoc`에 적기 전에(`expect`가 앞선 파일의 지문일 때) 부른다.
+pub(crate) fn relink_new_doc(ctx: &SaveCtx, doc: &SaveDoc, stamp: &DiskStamp) {
+    let now = archive_id(&stamp.sha256);
+    let old = {
+        let g = doc.lock();
+        g.rec_key.clone().or_else(|| g.expect.as_ref().map(|e| archive_id(&e.sha256)))
+    };
+    if let Some(old) = old.filter(|old| *old != now) {
+        crate::rec::store::relink(&ctx.cfg.data_dir, &old, &now);
+    }
+    doc.update(|g| g.rec_key = Some(now));
 }
 
 /// 저장본 하나를 지난 모습으로 남기고(출처가 비었으면 직접 고침) 쌓인 것을 솎아 낸다. 같은 `doc_guard` 안에서

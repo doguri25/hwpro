@@ -349,6 +349,22 @@ test.describe('new document', () => {
     expect(after[0].file.paragraphs).toEqual(['가나']);
   });
 
+  test('/새마크다운: typing autosaves and comes back after restart', async ({ page, request, theme }) => {
+    await withReceived(page, request, theme, 'nd-md');
+    await barCmd(page, '/새마크다운');
+    await expectNewTab(page, '새 문서 1');
+    const s = await cmd<{ format: string | null }>(request, 'doc_status', { docId: await docIdByName(request, '새 문서 1') });
+    expect(s.format).toBe('md');
+    await typeSaved(page, '마크');
+    const back = await restart(request);
+    expect(back.map((x) => x.name)).toEqual(['새 문서 1']);
+    // 새로 고침은 주소의 `?open=`이 받은 문서를 다시 열어 앞으로 가져온다: 첫 화면 주소로 들어온다.
+    await home(page, theme);
+    await expect(currentTab(page)).toContainText('새 문서 1');
+    await ready(page);
+    await expect.poll(async () => paperSvg(page).evaluate((el) => [...el.querySelectorAll('text')].map((t) => t.textContent).join(''))).toBe('마크');
+  });
+
   test('numbers: after discarding 새 문서 1 the next one is 1 again, then 3', async ({ page, request, theme }) => {
     await home(page, theme);
     await page.getByRole('button', { name: '새 문서', exact: true }).click();
