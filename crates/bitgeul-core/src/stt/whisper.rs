@@ -82,7 +82,7 @@ impl WhisperTranscriber {
         for seg in state.as_iter() {
             let Ok(text) = seg.to_str_lossy() else { continue };
             let text = text.trim();
-            if text.is_empty() || is_tag(text) {
+            if !text.chars().any(char::is_alphanumeric) || is_tag(text) {
                 continue;
             }
             // whisper 시각은 10ms 단위.
