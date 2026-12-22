@@ -34,7 +34,6 @@ use crate::config::CoreConfig;
 use crate::engine::{DocEngine, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, FileIdentity, StageError, WritePlace};
 use crate::history::{self, store::Appended, store::HistoryStore};
-use crate::preserve::{self, PreserveOptions};
 use crate::protocol::{ErrorCode, HistorySource, NewDocInfo, SaveReason, SaveState};
 
 use super::source::{SaveBody, SourceKind};
@@ -910,18 +909,13 @@ fn save_one(
         Dest::SaveAs { target, expect } => (target.clone(), expect.clone()),
     };
 
-    let bytes = match preserve::merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
-        Ok((bytes, _)) => bytes,
+    let bytes = match snap.merged() {
+        Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("빛글: {e}");
-            return Problem(SaveReason::MergeFailed);
+            return Problem(e.reason());
         }
     };
-    // 병합본의 단위 검사(파일을 쓰기 전). 단위 안 병합이 고친 곳 밖을 건드리지 않았는지 한 번 더 본다.
-    if let Err(f) = preserve::verify_units(&snap.base, &bytes, &snap.r1, &snap.journal) {
-        eprintln!("빛글: 병합본 단위 검사 실패: {f:?}");
-        return Problem(SaveReason::VerifyFailed);
-    }
     let staged = match fsio::stage(&target, &bytes) {
         Ok(s) => s,
         Err(StageError::ReadOnly) => return NeedsLocation(SaveReason::ReadOnly),
@@ -936,9 +930,9 @@ fn save_one(
         return Problem(SaveReason::VerifyFailed);
     }
     drop(bytes);
-    if let Err(f) = preserve::verify(&back, &snap.r1, &snap.text, &snap.pictures, &snap.shapes) {
-        eprintln!("빛글: 저장본 검증 실패: {f:?}");
-        return Problem(SaveReason::VerifyFailed);
+    if let Err(e) = snap.check(&back) {
+        eprintln!("빛글: {e}");
+        return Problem(e.reason());
     }
     // `back`(검증한 바이트 = 쓴 바이트)은 바꿔 넣은 뒤 지난 모습으로 남기려고 들고 있는다.
     if force_fail {

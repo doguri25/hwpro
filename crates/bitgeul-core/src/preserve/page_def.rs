@@ -57,6 +57,8 @@ pub struct PageGate {
     pub plant: bool,
     /// 본문 폭을 바꿔도 된다: 통째로 열리지 않은 단위마다 줄 배치를 R1에 맞출 수 있다.
     pub relayout: bool,
+    /// rhwp가 스스로 잰 줄 배치가 저장본에 남는다(hwp이고 원본 구역을 rhwp 표지가 인증한다).
+    pub made: bool,
 }
 
 // ---- hwp ----
@@ -197,7 +199,8 @@ pub(super) fn hwp_relayout(o: &[u8], r: &[u8], strip: bool) -> Option<Vec<u8>> {
             let items = r.get(x.3..x.2.end).unwrap_or(&[]).as_chunks::<LINE_ITEM>().0;
             x.0 == TAG_PARA_LINE_SEG && items.iter().any(|i| i[LINE_ITEM - 1] & 0x80 != 0)
         };
-        let drop = strip && rr.iter().any(synth);
+        // R1에 줄 배치가 없으면(화면이 스스로 잰 줄을 비운 문단, `engine::page_fit`) 빼는 것이라 hwpx와 같이 글을 보지 않는다.
+        let drop = sr.is_empty() || (strip && rr.iter().any(synth));
         let (bo, br) = (bytes(o, &so)?, if drop { Vec::new() } else { bytes(r, &sr)? });
         if so.is_empty() || bo == br {
             continue;
@@ -255,6 +258,7 @@ pub(super) fn hwp_gate(units: &[(&[u8], &[u8], bool)], strip: bool) -> PageGate 
         vals,
         plant: vals.is_some() && hwp_vals(o) == vals,
         relayout: units.iter().all(|(o, b, open)| *open || hwp_can_relay(o, b, strip)),
+        made: !strip,
     }
 }
 
@@ -452,5 +456,48 @@ pub(super) fn hwpx_gate(units: &[(&str, &str, bool)]) -> PageGate {
             })
         }
     });
-    PageGate { vals, plant, relayout }
+    PageGate { vals, plant, relayout, made: false }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(tag: u16, level: u32, body: &[u8]) -> Vec<u8> {
+        let head = u32::from(tag) | level << 10 | (body.len() as u32) << 20;
+        [&head.to_le_bytes()[..], body].concat()
+    }
+
+    /// 문단 하나: 글자 `c`, 줄 배치 한 줄(`made`면 rhwp가 스스로 쟀다는 비트 31). `None`이면 줄 배치가 없다.
+    fn para(c: u8, made: Option<bool>) -> Vec<u8> {
+        let mut head = [0u8; 22];
+        head[LINE_COUNT.start] = u8::from(made.is_some());
+        let mut line = [7u8; LINE_ITEM];
+        line[LINE_ITEM - 1] = if made == Some(true) { 0x80 } else { 0 };
+        let mut u = [rec(TAG_PARA_HEADER, 0, &head), rec(TAG_PARA_TEXT, 1, &[c, 0, 13, 0])].concat();
+        if made.is_some() {
+            u.extend(rec(TAG_PARA_LINE_SEG, 1, &line));
+        }
+        u
+    }
+
+    /// R1에 줄 배치가 없으면 원본의 옛 줄 배치를 뺀다: rhwp가 글을 다르게 다시 쓴 잠긴 단위여도 된다(빼는 것은 글 자리와 상관없다).
+    /// 줄을 옮기는 것은 글이 같을 때만이다.
+    #[test]
+    fn lines_missing_in_r1_are_dropped_whatever_the_text() {
+        let o = para(0x41, Some(false));
+        for strip in [false, true] {
+            assert_eq!(hwp_relayout(&o, &para(0x41, None), strip), Some(para(0x41, None)), "같은 글, strip {strip}");
+            assert_eq!(hwp_relayout(&o, &para(0x42, None), strip), Some(para(0x41, None)), "다른 글, strip {strip}");
+        }
+        let other = |made| para(0x42, Some(made));
+        assert_eq!(hwp_relayout(&o, &other(true), true), Some(para(0x41, None)), "스스로 잰 줄은 뺀다");
+        assert_eq!(hwp_relayout(&o, &other(true), false), None, "인증된 구역: 다른 글의 줄은 옮기지 않는다");
+        // 옮길 줄이 원본과 같으면 할 일이 없고, 다르면 거절한다.
+        assert_eq!(hwp_relayout(&o, &other(false), true), Some(o.clone()));
+        let mut moved = other(false);
+        let last = moved.len() - 2;
+        moved[last] = 9;
+        assert_eq!(hwp_relayout(&o, &moved, true), None, "한/글이 잰 줄: 다른 글의 줄은 옮기지 않는다");
+    }
 }

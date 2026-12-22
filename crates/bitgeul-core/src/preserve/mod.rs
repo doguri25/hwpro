@@ -35,7 +35,7 @@ pub use locks::{
 };
 pub(crate) use locks::UnitAt;
 pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
-pub use verify::{break_walk, layout_expect, look_walk, note_walk, page_walk, para_breaks, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
+pub use verify::{break_walk, layout_expect, look_walk, note_walk, open_core, page_walk, para_breaks, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
 
 /// 보존 병합의 원본 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +155,11 @@ impl PreserveBase {
         self.pages
             .get(section as usize)
             .is_some_and(|g| g.vals.is_some() && (g.plant || self.unit_open(section, 0)) && (!width || g.relayout))
+    }
+
+    /// 구역 `section`의 저장본에 rhwp가 스스로 잰 줄 배치가 남는가(`page_def` "hwp의 표지"). hwpx와 한/글이 쓴 구역은 거짓이다.
+    pub fn keeps_made_lines(&self, section: u32) -> bool {
+        self.pages.get(section as usize).is_some_and(|g| g.made)
     }
 
     /// 구역 `section`의 원본 문단 `para`의 잠금. 모르는 번호(구역·문단 밖)는 `&UnitLock::Locked`.

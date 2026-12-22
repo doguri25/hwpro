@@ -69,7 +69,7 @@ impl std::ops::Deref for Saves {
 /// 문단 하나의 줄 배치 값: 저장 줄(`line_segs`)과 rhwp가 줄을 다시 잴 때 함께 바꾸는 배치 표지들.
 /// 직렬화에 쓰이는 것(`line_segs`·`source_line_seg_vertical_pos` 등)과 조판만 쓰는 표지를 모두 담는다.
 #[derive(Debug, Clone, PartialEq)]
-struct Frame {
+pub(super) struct Frame {
     line_segs: Vec<LineSeg>,
     hwp3_saved_space_corrections: Vec<(u32, i16)>,
     layout_space_metrics: Vec<(u32, SpaceMetric)>,
@@ -89,7 +89,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn of(p: &Paragraph) -> Frame {
+    pub(super) fn of(p: &Paragraph) -> Frame {
         Frame {
             line_segs: p.line_segs.clone(),
             hwp3_saved_space_corrections: p.hwp3_saved_space_corrections.clone(),
@@ -130,7 +130,7 @@ impl Frame {
             && self.cell_lines_edited == p.cell_lines_edited
     }
 
-    fn put(&self, p: &mut Paragraph) {
+    pub(super) fn put(&self, p: &mut Paragraph) {
         let f = self.clone();
         p.line_segs = f.line_segs;
         p.hwp3_saved_space_corrections = f.hwp3_saved_space_corrections;

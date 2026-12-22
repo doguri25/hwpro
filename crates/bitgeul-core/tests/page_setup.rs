@@ -9,11 +9,15 @@ use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::preserve::{
     look_walk, merge, note_walk, page_walk, text_walk, verify, verify_units, PreserveOptions, VerifyFailure,
 };
-use bitgeul_core::protocol::{EditCmd, ErrorCode, PageMargins, PageSetup, TextPos, BODY_MIN_HU, PAGE_MAX_HU};
-use bitgeul_core::testkit::{
-    all_locked_hwpx_fixture, edit_fixture, edit_fixture_hwpx, head_fixture, EditFixture, HeadDiff, HEAD_NOTE_PARA,
-    HEAD_PARAS,
+use bitgeul_core::protocol::{
+    CellStep, CharProps, EditCmd, ErrorCode, Motion, PageMargins, PageSetup, TextPos, BODY_MIN_HU, PAGE_MAX_HU,
 };
+use bitgeul_core::testkit::{
+    all_locked_hwpx_fixture, edit_fixture, edit_fixture_hwpx, head_fixture, lock_paras, zone_fixture, EditFixture, HeadDiff,
+    ZoneSpot, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
+};
+use rhwp::model::paragraph::Paragraph;
+use rhwp::DocumentCore;
 
 /// (hwpx인가, 첫 문단에 심은 차이): 모두 용지를 바꿀 수 있어야 한다.
 const HEADS: [(bool, HeadDiff); 9] = [
@@ -316,5 +320,274 @@ fn a_page_that_looks_different_is_refused() {
         assert_eq!(short, Some(VerifyFailure::Look { page: last }), "hwpx {x}: 쪽 하나");
         let not_refolded = check(&|l| (l.refolded, l.look) = Default::default());
         assert_eq!(not_refolded, None, "hwpx {x}: 견주지 않음");
+    }
+}
+
+/// 본문 문단과 각주 문단에 rhwp가 스스로 잰 줄(비트 31)이 남은 문단 수.
+fn made_lines(e: &DocEngine, section: usize) -> usize {
+    use rhwp::model::control::Control;
+    let made = |p: &Paragraph| p.line_segs.iter().any(|l| l.tag & 0x8000_0000 != 0);
+    let notes = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Footnote(n) if n.paragraphs.iter().any(made)));
+    e.core_for_test().document().sections[section].paragraphs.iter().filter(|p| made(p) || notes(p)).count()
+}
+
+/// 화면의 모든 구역이 `out`을 다시 연 화면과 글자 하나 자리까지 같다.
+fn looks_like(e: &DocEngine, out: &[u8], what: &str) {
+    let all: Vec<u32> = (0..e.core_for_test().document().sections.len() as u32).collect();
+    assert_eq!(look_walk(e.core_for_test(), &all), look_walk(open(out).core_for_test(), &all), "{what}");
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+/// 한/글이 쓴 구역은 저장본에 스스로 잰 줄을 남기지 않으므로 화면도 그 줄 없이 놓는다: 바꾼 뒤, 글을 친 뒤, 조합하는 동안과 뒤,
+/// 되돌리고 다시 한 뒤에 늘 다시 연 저장본과 같은 화면이다. 줄이 없어도 커서는 줄마다 놓인다.
+#[test]
+fn the_screen_stays_what_the_saved_file_shows() {
+    let mut bare_heads = 0;
+    for (x, d) in HEADS {
+        let what = format!("{d:?} hwpx {x}");
+        let o = head_fixture(x, d);
+        let mut e = open(&o);
+        let c = cmd(&mut e, 0, narrower);
+        e.apply(&[c], 0).expect("용지");
+        let first = saved_like_screen(&mut e, &what);
+        // rhwp가 만든 구역(원본이 인증됨)은 저장본에도 그 줄이 있고, 한/글이 쓴 구역은 둘 다 없다.
+        let bare = !x && made_lines(&open(&first), 0) == 0;
+        bare_heads += u32::from(bare);
+        let clean = |e: &DocEngine, when: &str| assert!(!bare || made_lines(e, 0) == 0, "{what}: {when} 스스로 잰 줄");
+        clean(&e, "바꾼 뒤");
+        looks_like(&e, &first, &format!("{what}: 바꾼 뒤"));
+
+        // 여러 줄 문단에서 커서: 끝은 처음보다 아래이고, 줄 끝·아래로가 된다.
+        let len = e.core_for_test().document().sections[0].paragraphs[2].text.chars().count() as u32;
+        let (a, b) = (e.caret_rect(&body(2, 0)).unwrap().unwrap(), e.caret_rect(&body(2, len)).unwrap().unwrap());
+        assert!((b.page, b.y) > (a.page, a.y), "{what}: 끝 커서");
+        let end = e.move_caret(&body(2, 0), Motion::LineEnd, None).expect("줄 끝").pos;
+        assert!(end.para == 2 && end.offset > 0 && end.offset < len, "{what}: 줄 끝 {end:?}");
+        let down = e.move_caret(&body(2, 0), Motion::Down, None).expect("아래로").pos;
+        assert!(down.para == 2 && down.offset > 0 && down.offset < len, "{what}: 아래로 {down:?}");
+
+        let text = "글을 더 넣어 줄이 하나 더 생기게 한다 ".repeat(3);
+        e.apply(&[EditCmd::InsertText { at: body(2, 3), text }], 10_000).expect("글");
+        clean(&e, "글 뒤");
+        let typed = saved_like_screen(&mut e, &what);
+        looks_like(&e, &typed, &format!("{what}: 글 뒤"));
+        for t in ["ㅎ", "하", "한"] {
+            e.compose(&body(3, 1), t).expect("조합");
+            clean(&e, "조합 중");
+        }
+        assert!(e.clear_composition().expect("조합 지우기"), "{what}");
+        // rhwp가 만든 hwp는 저장본에 줄이 남고, 글을 고칠 때마다 rhwp가 그 뒤 문단들의 세로 자리(줄 배치의 값)를 다시 매긴다. 화면은 같다.
+        let out = saved_like_screen(&mut e, &what);
+        assert!(out == typed || !(x || bare), "{what}: 조합을 지운 뒤 바이트");
+        looks_like(&e, &out, &format!("{what}: 조합 뒤"));
+        looks_like(&e, &typed, &format!("{what}: 조합 전 저장본"));
+
+        e.undo(0).expect("되돌리기").expect("글");
+        clean(&e, "글을 되돌린 뒤");
+        let out = saved_like_screen(&mut e, &what);
+        assert!(out == first || !(x || bare), "{what}: 글을 되돌린 뒤 바이트");
+        looks_like(&e, &out, &format!("{what}: 글을 되돌린 뒤"));
+        e.undo(0).expect("되돌리기").expect("용지");
+        assert!(save(&mut e) == o, "{what}: 원본");
+        looks_like(&e, &o, &format!("{what}: 원본"));
+        e.redo(0).expect("다시 하기").expect("용지");
+        clean(&e, "다시 한 뒤");
+        assert!(saved_like_screen(&mut e, &what) == first, "{what}: 다시 한 뒤 바이트");
+        looks_like(&e, &first, &format!("{what}: 다시 한 뒤"));
+        e.redo(0).expect("다시 하기").expect("글");
+        let out = saved_like_screen(&mut e, &what);
+        assert!(out == typed || !(x || bare), "{what}: 글까지 다시 한 뒤 바이트");
+        looks_like(&e, &typed, &format!("{what}: 글까지 다시 한 뒤"));
+    }
+    assert!(bare_heads > 0, "줄을 비우는 문서가 있어야 한다");
+}
+
+/// 표 칸에 글을 치면 rhwp는 저장 사본에만 표 높이를 키워 적는다. 화면의 표도 그 높이가 되어 저장본과 같은 모습이다(칸 글이 여러 줄로
+/// 늘어 표가 커지는 것, 되돌리기, 원본 높이를 지키는 단위 안 병합까지).
+#[test]
+fn a_taller_table_is_saved_as_shown() {
+    for x in [false, true] {
+        for d in [HeadDiff::None, HeadDiff::Locked, HeadDiff::SecdHead] {
+            if x && d == HeadDiff::SecdHead {
+                continue;
+            }
+            let what = format!("{d:?} hwpx {x}");
+            let mut e = open(&head_fixture(x, d));
+            let c = cmd(&mut e, 0, narrower);
+            e.apply(&[c], 0).expect("용지");
+            for (k, times) in [(0, 1), (1, 12)] {
+                let cell = vec![CellStep { control: 0, cell: k, para: 0 }];
+                let at = TextPos { section: 0, para: HEAD_TABLE_PARA, offset: 0, cell };
+                let text = "칸에 더 넣는 글 ".repeat(times);
+                e.apply(&[EditCmd::InsertText { at, text }], u64::from(k) * 100_000).expect("칸 글");
+                let out = saved_like_screen(&mut e, &what);
+                looks_like(&e, &out, &format!("{what}: 칸 {k}"));
+            }
+            for k in 0..2 {
+                e.undo(0).expect("되돌리기").expect("칸 글");
+                let out = saved_like_screen(&mut e, &what);
+                looks_like(&e, &out, &format!("{what}: 되돌리기 {k}"));
+            }
+        }
+    }
+}
+
+/// 문단(표 칸까지)마다 줄이 있는가와 스스로 잰 표지(비트 31)가 있는가.
+fn line_marks(e: &DocEngine) -> Vec<(bool, bool)> {
+    use rhwp::model::control::Control;
+    fn walk(p: &Paragraph, out: &mut Vec<(bool, bool)>) {
+        out.push((!p.line_segs.is_empty(), p.line_segs.iter().any(|l| l.tag & 0x8000_0000 != 0)));
+        for c in &p.controls {
+            if let Control::Table(t) = c {
+                t.cells.iter().flat_map(|c| &c.paragraphs).for_each(|p| walk(p, out));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    e.core_for_test().document().sections[0].paragraphs.iter().for_each(|p| walk(p, &mut out));
+    out
+}
+
+/// 원본에 줄 배치가 없던 문단은 rhwp가 쓴(인증된) 구역에서도 저장본에 줄이 없고, 빈 칸 문단이면 rhwp가 다시 열 때 재어 표지를
+/// 세운다. 화면의 줄과 표지도 그와 같다. 그 문단이나 이웃을 고치고 되돌린 뒤에도 같다.
+#[test]
+fn paragraphs_without_lines_stay_like_the_saved_file() {
+    let cell = |k: u32| vec![CellStep { control: 0, cell: k, para: 0 }];
+    for (certified, all) in [(true, false), (false, true)] {
+        let what = format!("인증 {certified}, 모두 {all}");
+        let mut raw = DocumentCore::from_bytes(&head_fixture(false, HeadDiff::None)).expect("열기");
+        let s = &mut raw.document_mut().sections[0];
+        s.raw_stream = None;
+        for (k, p) in (0u32..).zip(&mut s.paragraphs) {
+            if all || k == 2 {
+                p.line_segs.clear();
+            }
+            if k == HEAD_TABLE_PARA {
+                let rhwp::model::control::Control::Table(t) = &mut p.controls[0] else { panic!("표") };
+                t.cells[0].paragraphs[0].line_segs.clear();
+                t.cells[2].paragraphs[0] = Paragraph::new_empty();
+                t.cells[2].paragraphs[0].line_segs.clear();
+            }
+        }
+        let mut o = raw.export_hwp_native().expect("내보내기");
+        if !certified {
+            o = lock_paras(o, false, |k| k == HEAD_TABLE_PARA as usize);
+        }
+        let mut e = open(&o);
+        let same = |e: &mut DocEngine, when: &str| {
+            let out = saved_like_screen(e, &what);
+            assert_eq!(line_marks(e), line_marks(&open(&out)), "{what}: {when} 줄과 표지");
+            looks_like(e, &out, &format!("{what}: {when}"));
+        };
+        let c = cmd(&mut e, 0, narrower);
+        e.apply(&[c], 0).expect("용지");
+        same(&mut e, "바꾼 뒤");
+        assert!(certified || line_marks(&e).iter().filter(|m| **m == (true, true)).count() == 1, "{what}: 빈 칸의 표지만 선다");
+        for (n, (para, cell)) in [(2, vec![]), (3, vec![]), (HEAD_TABLE_PARA, cell(1)), (HEAD_TABLE_PARA, cell(0))].into_iter().enumerate() {
+            let at = TextPos { section: 0, para, offset: 0, cell };
+            e.apply(&[EditCmd::InsertText { at, text: "더 넣는 글 ".into() }], 100_000 * (n as u64 + 1)).expect("글");
+            same(&mut e, &format!("글 {n} 뒤"));
+        }
+        for n in 0..4 {
+            e.undo(0).expect("되돌리기").expect("글");
+            same(&mut e, &format!("되돌리기 {n}"));
+        }
+        e.undo(0).expect("되돌리기").expect("용지");
+        assert!(save(&mut e) == o, "{what}: 원본");
+    }
+}
+
+/// 폭을 바꾼 구역의 머리말을 고쳐도(그 앞이든 뒤든) 화면과 같게 저장되고, 모두 되돌리면 원본이다.
+#[test]
+fn a_header_edited_with_the_page_is_saved_as_shown() {
+    for (hwpx, certified) in [(true, true), (false, true), (false, false)] {
+        let mut o = zone_fixture(hwpx);
+        if !certified {
+            o = lock_paras(o, false, |_| false);
+        }
+        for header_first in [false, true] {
+            let what = format!("hwpx {hwpx}, 인증 {certified}, 머리말 먼저 {header_first}");
+            let mut e = open(&o);
+            let at = ZoneSpot::Header.find(e.core_for_test());
+            let mut cmds = vec![cmd(&mut e, 0, narrower), EditCmd::InsertText { at, text: "넣은 글 ".into() }];
+            if header_first {
+                cmds.reverse();
+            }
+            for c in cmds {
+                e.apply(&[c], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let out = saved_like_screen(&mut e, &what);
+                looks_like(&e, &out, &what);
+            }
+            while e.undo(0).expect("되돌리기").is_some() {
+                let out = saved_like_screen(&mut e, &what);
+                looks_like(&e, &out, &format!("{what}: 되돌린 뒤"));
+            }
+            assert!(save(&mut e) == o, "{what}: 원본");
+        }
+    }
+}
+
+/// 용지를 바꾼 문서를 저장할 수 없으면 그 자리에서 거절하고 아무것도 남기지 않는다: 화면·바이트·수정 번호·기록·다시 할 것이 명령
+/// 전과 같고, 이어서 저장할 수 있는 바꾸기는 된다. 용지 여럿을 한 묶음으로 보내도 같다.
+#[test]
+fn a_page_that_cannot_be_saved_is_put_back() {
+    for x in [false, true] {
+        for f in [narrower as Change, lower] {
+            let what = format!("hwpx {x}");
+            let mut e = open(&head_fixture(x, HeadDiff::Locked));
+            e.apply(&[EditCmd::InsertText { at: body(4, 0), text: "앞".into() }], 0).expect("글");
+            e.apply(&[EditCmd::InsertText { at: body(5, 0), text: "뒤".into() }], 100_000).expect("글");
+            e.undo(200_000).expect("되돌리기").expect("뒤의 글");
+            let before = save(&mut e);
+            let look = look_walk(e.core_for_test(), &[0]);
+            let (pages, rev, ids) = (page_walk(e.core_for_test()), e.revision(), e.snapshot_ids_for_test());
+            let batch = [cmd(&mut e, 0, f), cmd(&mut e, 0, a5_landscape)];
+            for cmds in [&batch[..1], &batch] {
+                e.force_side_effect_for_test();
+                let err = e.apply(cmds, 300_000).expect_err("저장할 수 없음");
+                assert_eq!(err.code, ErrorCode::NotEditable, "{what}: {}", err.detail);
+                assert_eq!((page_walk(e.core_for_test()), e.revision()), (pages.clone(), rev), "{what}");
+                assert_eq!(e.snapshot_ids_for_test(), ids, "{what}: 남은 사본 없음");
+                assert_eq!(look_walk(e.core_for_test(), &[0]), look, "{what}: 화면");
+                assert!(save(&mut e) == before, "{what}: 바이트");
+            }
+            e.redo(400_000).expect("다시 하기").expect("다시 할 것이 남아 있다");
+            let c = cmd(&mut e, 0, f);
+            e.apply(&[c], 500_000).expect("고리 없이 같은 명령");
+            saved_like_screen(&mut e, &what);
+        }
+    }
+}
+
+/// 첨자가 있는 문서: rhwp는 열 때와 그 뒤에 첨자 크기를 다르게 잡는다. 여는 길(`open_core`)이 맞춰 두므로 되돌리기나 굵게가 화면을
+/// 옆으로 밀지 않고, 용지를 바꾼 뒤에도 저장된다.
+#[test]
+fn small_letters_keep_their_size() {
+    for x in [false, true] {
+        let what = format!("hwpx {x}");
+        let mut raw = DocumentCore::from_bytes(&head_fixture(x, HeadDiff::None)).expect("열기");
+        for (k, json) in [(2, r#"{"superscript":true}"#), (4, r#"{"subscript":true}"#)] {
+            raw.apply_char_format_native(0, k, 2, 8, json).expect("첨자");
+        }
+        let o = if x { raw.export_hwpx_native() } else { raw.export_hwp_native() }.expect("내보내기");
+        let mut e = open(&o);
+        let look = |e: &DocEngine| look_walk(e.core_for_test(), &[0]);
+        let first = look(&e);
+        assert_ne!(first, look_walk(&DocumentCore::from_bytes(&o).expect("열기"), &[0]), "{what}: rhwp가 연 그대로는 다르다");
+        let c = cmd(&mut e, 0, narrower);
+        e.apply(&[c], 0).expect("용지");
+        let bold = CharProps { bold: Some(true), ..Default::default() };
+        e.apply(&[EditCmd::FormatChars { start: body(3, 0), end: body(3, 4), props: bold }], 0).expect("굵게");
+        let out = saved_like_screen(&mut e, &what);
+        looks_like(&e, &out, &format!("{what}: 굵게 한 뒤"));
+        e.undo(0).expect("되돌리기").expect("굵게");
+        e.undo(0).expect("되돌리기").expect("용지");
+        assert_eq!(look(&e), first, "{what}: 되돌린 화면");
+        assert!(save(&mut e) == o, "{what}: 원본");
+        e.redo(0).expect("다시 하기").expect("용지");
+        saved_like_screen(&mut e, &what);
     }
 }

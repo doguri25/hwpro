@@ -264,6 +264,11 @@ impl UndoStack {
         })
     }
 
+    /// 다음에 다시 할 묶음이 용지를 바꾸는가.
+    pub fn redo_sets_page(&self) -> bool {
+        self.redo.last().is_some_and(|g| g.items.iter().any(|a| matches!(a.forward, EditCmd::SetPage { .. })))
+    }
+
     /// 묶음 하나를 되돌린다. 할 것이 없으면 `None`. 돌려주는 커서는 그 묶음의 `caret_before`.
     pub fn undo(
         &mut self,

@@ -6,6 +6,7 @@
 //! hwp 내보내기(R1)는 기준보다 뒤에 덧붙은 꼬리 모양 가운데 쓰이지 않는 것을 잠시 뗀 문서로 한다(M3d,
 //! `preserve::shape_use::TrimGuard`). 내보낸 뒤 도로 붙이므로 살아 있는 모형·되돌리기 기록은 그대로다.
 
+use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -15,8 +16,11 @@ use super::error::EngineError;
 use super::journal::EditJournal;
 use super::DocEngine;
 use crate::preserve::shape_use::TrimGuard;
-use crate::preserve::{format_expect, picture_walk, text_walk, FormatExpect, PictureHash, PreserveBase};
-use crate::protocol::DocFormat;
+use crate::preserve::{
+    self, format_expect, picture_walk, text_walk, FormatExpect, PictureHash, PreserveBase, PreserveError, PreserveOptions,
+    VerifyFailure,
+};
+use crate::protocol::{DocFormat, SaveReason};
 
 /// 저장 스레드로 넘기는 한 벌.
 #[derive(Debug, Clone)]
@@ -33,6 +37,52 @@ pub struct SaveSnapshot {
     /// 검증용 글자·문단 모양 값(`preserve::format_expect`: 문단마다 한 줄과 범위 밖 참조 수).
     pub shapes: FormatExpect,
     pub format: DocFormat,
+}
+
+/// 저장이 이 한 벌을 거절한 까닭.
+#[derive(Debug)]
+pub enum Refusal {
+    /// 병합이 거절했다.
+    Merge(PreserveError),
+    /// 병합본의 단위 검사에 걸렸다(파일을 쓰기 전).
+    Units(VerifyFailure),
+    /// 병합본을 다시 열어 견주니 화면과 달랐다.
+    Saved(VerifyFailure),
+}
+
+impl Refusal {
+    pub fn reason(&self) -> SaveReason {
+        match self {
+            Refusal::Merge(_) => SaveReason::MergeFailed,
+            Refusal::Units(_) | Refusal::Saved(_) => SaveReason::VerifyFailed,
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Merge(e) => write!(f, "{e}"),
+            Refusal::Units(e) => write!(f, "병합본 단위 검사 실패: {e:?}"),
+            Refusal::Saved(e) => write!(f, "저장본 검증 실패: {e:?}"),
+        }
+    }
+}
+
+/// 저장이 하는 일 가운데 파일을 만지지 않는 두 단계. 저장 스레드와, 용지를 바꾼 뒤의 시험 저장(`page_fit`)이 함께 쓴다.
+impl SaveSnapshot {
+    /// 병합하고 단위 검사까지 한 병합본. 단위 검사는 단위 안 병합이 고친 곳 밖을 건드리지 않았는지 한 번 더 본다.
+    pub fn merged(&self) -> Result<Vec<u8>, Refusal> {
+        let (bytes, _) =
+            preserve::merge(&self.base, &self.r1, &self.journal, &PreserveOptions::default()).map_err(Refusal::Merge)?;
+        preserve::verify_units(&self.base, &bytes, &self.r1, &self.journal).map_err(Refusal::Units)?;
+        Ok(bytes)
+    }
+
+    /// 병합본 `bytes`(저장은 파일에서 다시 읽은 것)를 다시 열어 이 한 벌의 화면과 견준다.
+    pub fn check(&self, bytes: &[u8]) -> Result<(), Refusal> {
+        preserve::verify(bytes, &self.r1, &self.text, &self.pictures, &self.shapes).map(drop).map_err(Refusal::Saved)
+    }
 }
 
 /// 문서가 저장 사이에 들고 있는 것.

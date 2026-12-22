@@ -874,6 +874,149 @@ struct PageRun {
     differs: Vec<String>,
     /// 화면과 글자의 세로 자리가 가장 많이 어긋난 만큼(px).
     drift: f64,
+    /// 저장까지 된 뒤에 이어서 해 본 일 가운데 어긋난 것(되돌리기, 다시 하기, 글 고치기).
+    later: Vec<String>,
+    /// 폭은 두고 위·아래 여백과 머리말·꼬리말만 바꿨을 때: 통과면 `None`.
+    tall: Option<String>,
+    /// 용지 명령 하나에 걸린 시간들(ms).
+    ms: Vec<u64>,
+}
+
+/// 지금 문서를 저장과 똑같이 병합·검증한 것(파일은 쓰지 않는다). 거절이면 그 갈래.
+fn saved(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    let s = e.export_for_save().map_err(|x| format!("내보내기 {:?}", x.code))?;
+    let kind = |r: bitgeul_core::engine::save::Refusal| {
+        let t = format!("{r:?}");
+        t.split([' ', '{']).next().unwrap_or_default().to_string()
+    };
+    let x = s.merged().map_err(kind)?;
+    s.check(&x).map_err(kind)?;
+    Ok(x)
+}
+
+/// 화면의 모든 쪽 모습.
+fn screen(e: &DocEngine) -> Vec<bitgeul_core::preserve::PageLook> {
+    let all: Vec<u32> = (0..e.core_for_test().document().sections.len() as u32).collect();
+    bitgeul_core::preserve::look_walk(e.core_for_test(), &all)
+}
+
+/// 구역마다 첫 쪽에서 물은 지금 용지(값은 다른 구역을 바꿔도 그대로다).
+fn section_pages(e: &mut DocEngine) -> Result<Vec<bitgeul_core::protocol::PageSetup>, ErrorCode> {
+    let mut out: Vec<bitgeul_core::protocol::PageSetup> = Vec::new();
+    for page in 0..e.page_count() {
+        let p = e.page_setup(page).map_err(|x| x.code)?;
+        if out.last().is_none_or(|q| q.section != p.section) {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// `p`의 구역을 `f`가 고친 여백으로 바꾼다. 걸린 시간도 돌려준다.
+fn set_margins(
+    e: &mut DocEngine,
+    p: &bitgeul_core::protocol::PageSetup,
+    f: impl Fn(bitgeul_core::protocol::PageMargins) -> bitgeul_core::protocol::PageMargins,
+) -> (Result<(), ErrorCode>, u64) {
+    let cmd = EditCmd::SetPage {
+        section: p.section,
+        width: p.width,
+        height: p.height,
+        landscape: p.landscape,
+        margins: f(p.margins),
+    };
+    let t = std::time::Instant::now();
+    let r = e.apply(&[cmd], 0).map(drop).map_err(|x| x.code);
+    (r, t.elapsed().as_millis() as u64)
+}
+
+/// 폭은 두고 구역마다 위·아래 여백을 5mm, 머리말·꼬리말을 2mm씩 늘려 저장해 본다. 통과면 `None`.
+fn run_tall(bytes: &[u8]) -> Option<String> {
+    let mut e = DocEngine::open(bytes).ok()?;
+    let mut n = 0;
+    for p in section_pages(&mut e).ok()? {
+        let more = |m: bitgeul_core::protocol::PageMargins| bitgeul_core::protocol::PageMargins {
+            top: m.top + NARROWER_HU,
+            bottom: m.bottom + NARROWER_HU,
+            header: m.header + 567,
+            footer: m.footer + 567,
+            ..m
+        };
+        match set_margins(&mut e, &p, more).0 {
+            Ok(()) => n += 1,
+            Err(ErrorCode::PartLocked) => {}
+            Err(c) => return Some(format!("명령 {c:?}")),
+        }
+    }
+    if n == 0 {
+        return Some("잠김".into());
+    }
+    saved(&mut e).err()
+}
+
+/// 용지를 바꾼 `e`(저장본 `x`)에서 모두 되돌리고, 다시 하고, 본문과 칸에 글을 치고, 그것도 되돌려 본다. `o`는 받은
+/// 바이트, `was`는 바꾸기 전 화면.
+fn run_later(
+    e: &mut DocEngine,
+    o: &[u8],
+    x: &[u8],
+    was: &[bitgeul_core::preserve::PageLook],
+    changed: usize,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let now = screen(e);
+    let mut same = |what: &str, got: Result<Vec<u8>, String>, want: &[u8], look: bool| match got {
+        Err(k) => out.push(format!("{what} 저장 {k}")),
+        Ok(b) if b != want => out.push(format!("{what} 바이트 다름")),
+        Ok(_) if !look => out.push(format!("{what} 화면 다름")),
+        Ok(_) => {}
+    };
+    let n = e.snapshot_ids_for_test().len();
+    for _ in 0..n {
+        let _ = e.undo(0);
+    }
+    // 사본 한도(`UNDO_SNAPSHOT_BUDGET`)에 걸려 앞의 바꾸기를 되돌릴 수 없는 문서는 원본과 견주지 않는다.
+    if n == changed {
+        let look = screen(e) == was;
+        same("되돌린 뒤", saved(e), o, look);
+    }
+    for _ in 0..n {
+        let _ = e.redo(0);
+    }
+    let look = screen(e) == now;
+    same("다시 한 뒤", saved(e), x, look);
+    // 구역마다 글이 있는 본문 문단 셋과 표 칸 하나.
+    let mut spots = Vec::new();
+    for (section, s) in (0u32..).zip(&e.core_for_test().document().sections) {
+        let paras: Vec<u32> = (0u32..).zip(&s.paragraphs).filter(|(_, p)| p.text.chars().count() > 1).map(|(i, _)| i).collect();
+        let picks = [paras.first(), paras.get(paras.len() / 2), paras.last()];
+        spots.extend(picks.into_iter().flatten().map(|p| TextPos { section, para: *p, offset: 1, cell: vec![] }));
+        let cell = (0u32..).zip(&s.paragraphs).find_map(|(para, p)| {
+            let at = (0u32..).zip(&p.controls).find(|(_, c)| matches!(c, rhwp::model::control::Control::Table(_)))?.0;
+            Some(TextPos { section, para, offset: 0, cell: vec![CellStep { control: at, cell: 0, para: 0 }] })
+        });
+        spots.extend(cell);
+    }
+    let mut typed = 0;
+    for at in spots.into_iter().take(12) {
+        let text = "가나다 라마바사 ".into();
+        typed += u32::from(e.apply(&[EditCmd::InsertText { at, text }], u64::from(typed) * 100_000).is_ok());
+    }
+    if let Err(k) = saved(e) {
+        out.push(format!("글 {typed}곳 뒤 저장 {k}"));
+    }
+    for _ in 0..typed {
+        let _ = e.undo(0);
+    }
+    if typed > 0 {
+        match saved(e) {
+            Err(k) => out.push(format!("글을 되돌린 뒤 저장 {k}")),
+            Ok(b) if b != x => out.push("글을 되돌린 뒤 바이트 다름".into()),
+            Ok(_) if screen(e) != now => out.push("글을 되돌린 뒤 화면 다름".into()),
+            Ok(_) => {}
+        }
+    }
+    out
 }
 
 /// 쪽 그림의 글자마다 (글자, x, y).
@@ -890,7 +1033,7 @@ fn glyphs(svg: &str) -> Vec<(&str, f64, f64)> {
 
 fn run_page(bytes: Vec<u8>) -> PageRun {
     use bitgeul_core::preserve::{note_walk, page_walk, verify_units};
-    use bitgeul_core::protocol::{PageMargins, PageSetup};
+    use bitgeul_core::protocol::PageMargins;
 
     let mut out = PageRun::default();
     let refuse = |mut out: PageRun, why: String| {
@@ -905,23 +1048,27 @@ fn run_page(bytes: Vec<u8>) -> PageRun {
         return refuse(out, "보기만".into());
     }
     out.pages = e.page_count();
-    // 구역마다 첫 쪽에서 묻는다(값은 다른 구역을 바꿔도 그대로다).
-    let mut now: Vec<PageSetup> = Vec::new();
-    for page in 0..e.page_count() {
-        let Ok(p) = e.page_setup(page) else { return refuse(out, "용지 값을 못 읽음".into()) };
-        if now.last().is_none_or(|q| q.section != p.section) {
-            now.push(p);
-        }
-    }
+    out.tall = run_tall(&bytes);
+    let was = screen(&e);
+    let Ok(now) = section_pages(&mut e) else { return refuse(out, "용지 값을 못 읽음".into()) };
     for p in now {
-        let section = p.section;
         let less = |v: i32| (v - NARROWER_HU).max(0);
-        let margins = PageMargins { left: less(p.margins.left), right: less(p.margins.right), ..p.margins };
-        let cmd = EditCmd::SetPage { section, width: p.width, height: p.height, landscape: p.landscape, margins };
-        match e.apply(&[cmd], 0) {
-            Ok(_) => out.changed += 1,
-            Err(x) if x.code == ErrorCode::PartLocked => out.locked += 1,
-            Err(x) => return refuse(out, format!("명령 {:?}", x.code)),
+        let (state, look) = ((e.snapshot_ids_for_test(), e.revision()), screen(&e));
+        let (r, ms) = set_margins(&mut e, &p, |m| PageMargins { left: less(m.left), right: less(m.right), ..m });
+        out.ms.push(ms);
+        match r {
+            Ok(()) => out.changed += 1,
+            Err(ErrorCode::PartLocked) => out.locked += 1,
+            Err(c) => {
+                // 막힌 명령은 문서를 그대로 둔다: 화면, 기록, 저장 바이트.
+                if screen(&e) != look || (e.snapshot_ids_for_test(), e.revision()) != state {
+                    out.later.push("막힌 뒤 화면이나 기록이 다름".into());
+                }
+                if out.changed == 0 && saved(&mut e).as_deref() != Ok(&bytes[..]) {
+                    out.later.push("막힌 뒤 바이트 다름".into());
+                }
+                return refuse(out, format!("명령 {c:?}"));
+            }
         }
     }
     if out.changed == 0 {
@@ -963,6 +1110,7 @@ fn run_page(bytes: Vec<u8>) -> PageRun {
         };
         out.differs.push(format!("{d}({r1})"));
     }
+    out.later = run_later(&mut e, &bytes, &x, &was, out.changed as usize);
     out
 }
 
@@ -1004,6 +1152,9 @@ fn corpus_page_setup() {
     for ext in ["hwp", "hwpx"] {
         let (mut pass, mut partly, mut drifted) = (0usize, 0usize, 0usize);
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut later, mut tall): (BTreeMap<String, usize>, BTreeMap<String, usize>) = Default::default();
+        let mut ms: Vec<u64> = Vec::new();
+        let mut slow = 0usize;
         for doc in corpus_docs(Path::new(&dir), ext) {
             let (tx, rx) = mpsc::channel();
             let bytes = doc.bytes;
@@ -1019,14 +1170,23 @@ fn corpus_page_setup() {
                 Err(_) => PageRun { refused: Some("시간 초과".into()), ..PageRun::default() },
             };
             eprintln!(
-                "{} {}쪽 바꾼 구역 {} 잠긴 구역 {}: {} 어긋남 {:.2}px",
+                "{} {}쪽 바꾼 구역 {} 잠긴 구역 {}: {} 어긋남 {:.2}px, 이어서 {:?}, 위·아래만 {}, {:?}ms",
                 doc.label,
                 r.pages,
                 r.changed,
                 r.locked,
                 r.refused.clone().unwrap_or_else(|| if r.differs.is_empty() { "통과".into() } else { r.differs.join(", ") }),
-                r.drift
+                r.drift,
+                r.later,
+                r.tall.as_deref().unwrap_or("통과"),
+                r.ms
             );
+            slow += usize::from(r.ms.iter().any(|m| *m > 1000));
+            ms.extend(&r.ms);
+            for l in &r.later {
+                *later.entry(l.split_once("곳 ").map_or(l.as_str(), |(_, k)| k).to_string()).or_default() += 1;
+            }
+            *tall.entry(r.tall.clone().unwrap_or_else(|| "통과".into())).or_default() += 1;
             match r.refused {
                 Some(w) => *why.entry(w).or_default() += 1,
                 None => {
@@ -1042,6 +1202,11 @@ fn corpus_page_setup() {
         }
         eprintln!("==== 용지 바꾸기({ext}) 요약 ====");
         eprintln!("통과 {pass}(일부 구역만 {partly}, 글자가 세로로 1px 넘게 움직임 {drifted}), 나머지 {why:?}");
+        eprintln!("이어서 어긋남 {later:?}, 폭이 그대로인 바꾸기 {tall:?}");
+        ms.sort_unstable();
+        let mid = ms.get(ms.len() / 2).copied().unwrap_or(0);
+        let max = ms.last().copied().unwrap_or(0);
+        eprintln!("용지 명령 {}번: 가운데 {mid}ms, 가장 김 {max}ms, 1초를 넘은 문서 {slow}", ms.len());
     }
     assert_eq!(differs, 0, "통과했는데 화면과 다른 문서");
 }

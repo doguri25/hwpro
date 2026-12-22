@@ -22,6 +22,7 @@ pub(crate) mod format;
 pub mod history;
 pub mod journal;
 pub(crate) mod page_break;
+mod page_fit;
 pub(crate) mod page_number;
 pub(crate) mod page_setup;
 pub mod pages;
@@ -122,6 +123,11 @@ pub struct DocEngine {
     history: history::UndoStack,
     composition: Option<compose::Composition>,
     save_slot: save::SaveSlot,
+    /// 고치기 전의 줄과 표(`page_fit`). 기준을 만들 때 적는다.
+    before: page_fit::Before,
+    /// 화면에 옮겨 둔 표 높이(`page_fit` 머리 3)와, 그것을 도로 놓고 아직 다시 짜지 않았는가.
+    adopted: Vec<page_fit::Adopted>,
+    heights_released: bool,
     /// 시험용: 다음 `apply`에서 명령 n개를 실행한 뒤 실패를 흉내 낸다.
     #[cfg(feature = "testkit")]
     fail_after: Option<usize>,
@@ -159,14 +165,14 @@ impl DocEngine {
         Self::open_owned(Arc::from(bytes))
     }
 
-    /// 형식 판별 → `from_bytes`(조판·쪽 나눔까지) → 배포용 판정 → 쪽 정보 전부 수집.
+    /// 형식 판별 → `preserve::open_core`(조판·쪽 나눔까지) → 배포용 판정 → 쪽 정보 전부 수집.
     /// 오래 걸릴 수 있다(큰 문서는 수십 초). 취소 수단은 없다. 원본 바이트(`bytes`)를 들고 있는다.
     pub fn open_owned(bytes: Arc<[u8]>) -> Result<DocEngine, EngineError> {
         let detected = rhwp::parser::detect_format(&bytes);
         let format = error::format_from_detected(detected)
             .map_err(|code| EngineError::new(code, format!("형식 판별: {detected:?}")))?;
 
-        let core = DocumentCore::from_bytes(&bytes)
+        let core = preserve::open_core(&bytes)
             .map_err(|e| EngineError::new(classify_open_error(detected, &e), e.to_string()))?;
 
         let distribution = core.document().header.distribution;
@@ -201,6 +207,9 @@ impl DocEngine {
             history: history::UndoStack::with_snapshot_cap(history::snapshot_cap(orig_len)),
             composition: None,
             save_slot: save::SaveSlot::default(),
+            before: page_fit::Before::default(),
+            adopted: Vec::new(),
+            heights_released: false,
             #[cfg(feature = "testkit")]
             fail_after: None,
             #[cfg(feature = "testkit")]
@@ -394,12 +403,15 @@ impl DocEngine {
         let caret_before = edit::start_pos(first);
         // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
         // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).
-        let side_snap = (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. })
-            && table::create::needs_check(&base))
-        .then(|| self.core.save_snapshot_native());
+        // 용지를 바꾸면 저장과 같은 병합·검증을 해 보고(`page_fit`), 저장할 수 없으면 같은 길로 되돌린다.
+        let sets_page = cmds.iter().any(|c| matches!(c, EditCmd::SetPage { .. }));
+        let side_snap = (sets_page
+            || (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. })
+                && table::create::needs_check(&base)))
+        .then(|| (self.core.save_snapshot_native(), self.adopted.clone()));
 
         if let Err(e) = self.begin_batch() {
-            if let Some(id) = side_snap {
+            if let Some((id, _)) = side_snap {
                 self.core.discard_snapshot_native(id);
             }
             return Err(e);
@@ -417,7 +429,7 @@ impl DocEngine {
                     done.extend(step.applied);
                 }
                 Err(e) => {
-                    if let Some(id) = side_snap {
+                    if let Some((id, _)) = side_snap {
                         self.core.discard_snapshot_native(id);
                     }
                     let rolled_back = self.roll_back(&done, &before);
@@ -436,8 +448,12 @@ impl DocEngine {
             // 명령은 모두 들어갔다. 조판만 실패한 것이라 기록은 남기고 로그만 한다.
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
         }
-        if let Some(id) = side_snap {
-            let checked = if done.is_empty() { Ok(()) } else { self.side_effect_check(&base) };
+        if let Some((id, adopted)) = side_snap {
+            let checked = match (done.is_empty(), sets_page) {
+                (true, _) => Ok(()),
+                (_, true) => self.fit_to_saved(),
+                _ => self.side_effect_check(&base),
+            };
             if let Err(e) = checked {
                 // 실행 전 사본으로 문서를 되돌리고 지도도 되돌린다. 기록·수정 번호·다시 하기 목록은 그대로다.
                 for a in &done {
@@ -445,6 +461,7 @@ impl DocEngine {
                 }
                 let restored = self.core.restore_snapshot_native(id);
                 self.core.discard_snapshot_native(id);
+                self.adopted = adopted;
                 self.journal.restore(&before);
                 if let Err(r) = restored {
                     eprintln!("빛글: 부작용 막기 되살리기 실패: {r}");
@@ -586,7 +603,7 @@ impl DocEngine {
             return r;
         }
         let snap = self.export_for_save()?;
-        let pages = |b: &[u8]| DocumentCore::from_bytes(b).ok().map(|d| d.page_count());
+        let pages = |b: &[u8]| preserve::open_core(b).ok().map(|d| d.page_count());
         Ok(match preserve::merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
             Ok((out, _)) => pages(&out).is_some_and(|n| pages(&snap.r1) == Some(n)),
             Err(_) => false,
@@ -764,6 +781,7 @@ impl DocEngine {
         }
         // 쪽 번호와 용지는 본문 글을 바꾸지 않으니 화면은 보던 곳에 있으면 된다.
         let keep_caret = self.history.next_keeps_caret(redo);
+        let sets_page = redo && self.history.redo_sets_page();
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -772,6 +790,9 @@ impl DocEngine {
         };
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
+        }
+        if sets_page && matches!(result, Ok(Some(_))) {
+            self.refit_after_redo();
         }
         self.pictures.retain(self.history.picture_names());
         match result {
@@ -836,7 +857,7 @@ impl DocEngine {
         EngineError::not_editable()
     }
 
-    /// R0'를 만들고(`base::capture_r0`) O와 함께 기준을 만든다. 상태는 바꾸지 않는다(시험용 R0' 보관 말고).
+    /// R0'를 만들고(`base::capture_r0`) O와 함께 기준을 만든다. 문서는 바꾸지 않는다(고치기 전의 줄·표와 시험용 R0'만 적어 둔다).
     pub(crate) fn build_base(&mut self) -> Result<PreserveBase, EngineError> {
         let base_format = match self.format {
             DocFormat::Hwp => BaseFormat::Hwp,
@@ -846,6 +867,9 @@ impl DocEngine {
         let r0 = base::capture_r0(&mut self.core, self.format)?;
         // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).
         let model = self.capture_opts.inner.then(|| ModelShape::of(&self.core));
+        if model.is_some() {
+            self.before = page_fit::Before::of(self.core.document());
+        }
         let built = PreserveBase::capture_with(base_format, self.original.clone(), &r0, model.as_ref(), self.capture_opts)
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
         #[cfg(feature = "testkit")]
@@ -919,18 +943,23 @@ impl DocEngine {
         }
     }
 
+    /// 배치를 연다. 화면에 옮겨 둔 표 높이는 먼저 도로 놓는다(`page_fit`).
     pub(crate) fn begin_batch(&mut self) -> Result<(), EngineError> {
+        self.release_heights();
         self.core
             .begin_batch_native()
             .map(drop)
             .map_err(|e| EngineError::edit_failed(format!("배치 시작: {e}")))
     }
 
+    /// 배치를 끝낸다. 용지를 바꿔 다시 접은 구역이 있으면 먼저 화면을 저장본과 같은 상태로 맞춘다(`page_fit`).
     pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
+        let settled = self.settle_pages();
         self.core
             .end_batch_native()
             .map(drop)
-            .map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))
+            .map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))?;
+        settled
     }
 
     /// 편집 결과. 커서 사각형은 `caret_rect`(못 구하면 None). `doc_id`는 비워 둔다(문서 관리자가 채운다).

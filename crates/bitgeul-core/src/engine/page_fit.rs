@@ -1,0 +1,510 @@
+//! 용지를 바꾼 뒤 화면과 저장본을 같게 맞추기(두 번째 바퀴 N3).
+//!
+//! 본문 폭이 바뀐 구역을 rhwp가 다시 접은 화면과, 그 문서를 저장해 다시 연 화면은 그대로 두면 다르다. 까닭은 넷이다(첨자 크기는
+//! 여는 길이 맞춘다: `preserve::open_core`).
+//! 1. **스스로 잰 줄.** 다시 접은 문단은 rhwp가 잰 줄 배치(비트 31)를 모형에 지니지만, 한/글이 쓴 구역의 저장본에서는 병합이
+//!    그 줄을 뺀다(`preserve::page_def` "hwp의 표지"). rhwp는 줄 배치가 없는 문단을 다르게 놓는다(문단 위 간격, 표 둘레).
+//!    `settle_pages`가 모형에서도 그 줄을 비운다. 글을 고치면 그 문단에 다시 생기므로 고칠 때마다 비운다. rhwp가 쓴(표지가 인증하는)
+//!    구역에서는 줄이 저장본에 남지만, 원본에 줄이 없던 문단에는 병합이 줄을 넣지 않으므로 그런 문단만 비운다.
+//!    칸 안의 줄은 저장본에도 남지만 표지는 rhwp가 열 때 지우므로 화면에서도 표지만 지운다. 다만 원본에 줄이 없던 칸 문단을 고치지
+//!    않았으면 저장본에도 없으므로 처음 열었을 때의 상태로 둔다(글이 있으면 줄 없음, 빈 문단이면 rhwp가 잰 줄과 표지).
+//! 2. **고친 문서 표시.** rhwp는 원본 구역 바이트의 봉인(`raw_provenance`)만 남고 바이트가 없는 구역이 하나라도 있으면 이
+//!    세션에서 고친 문서로 보고(`session_edited`) 문서 전체의 세로 자리를 다른 규칙으로 놓는다. 다시 연 저장본에는 그런 표시가
+//!    없다. `settle_pages`가 바이트가 없는 구역의 봉인을 뗀다(봉인은 바이트를 다시 쓸지 정할 때만 쓰므로 저장 바이트는 같다).
+//! 3. **표 높이.** 칸의 글을 고친 표를 내보낼 때 rhwp는 저장 사본에만 표 높이를 잰 값으로 키워 적고(`grown_table_heights`) 화면의
+//!    표에는 옛 높이를 둔다. `settle_pages`가 그 높이를 화면의 표로 옮겨 두었다가 다음 배치를 시작할 때 도로 놓는다(rhwp의 명령은
+//!    늘 옛 높이에서 시작한다). 저장이 원본 높이를 지키는 표는 옮기지 않는다: 손대지 않은 표와, 단위 안 병합을 하는데 줄 수가
+//!    그대로인 표(`preserve::inner_hwp`·`inner_hwpx` "높이 규칙").
+//! 4. **열 때 새로 재는 줄.** hwpx(와 rhwp가 hwpx에서 만든 hwp)는 줄 배치가 없는 문단을 열 때 문서 차례대로 새로 잰다. 그 결과가
+//!    다시 접은 것과 다른 문서가 드물게 있다(그림 옆 글). 그럴 때만 시험 저장본을 다시 열어 그 줄을 옮긴다(`adopt_lines`).
+//!
+//! 그래도 저장이 거절할 문서는 용지를 바꾸지 않는다: `fit_to_saved`가 저장 스레드와 같은 병합·검증(`SaveSnapshot::merged`,
+//! `check`)을 파일 없이 해 보고, 거절이면 `apply`가 실행 전 사본으로 되돌려 `NOT_EDITABLE`로 답한다.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use rhwp::model::control::Control;
+use rhwp::model::document::Document;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::table::{Cell, Table};
+use rhwp::model::Padding;
+use rhwp::DocumentCore;
+
+use super::error::EngineError;
+use super::format::Frame;
+use super::journal::Origin;
+use super::save::Refusal;
+use super::DocEngine;
+use crate::preserve::{open_core, PreserveBase, UnitLock, VerifyFailure};
+use crate::protocol::{CellStep, DocFormat, ErrorCode};
+
+/// rhwp가 스스로 잰 줄의 표지(줄 속성의 비트 31).
+const MADE: u32 = 0x8000_0000;
+
+/// rhwp가 다시 접는 문단들: 문단 자신과 그 문단에 바로 달린 각주의 문단.
+fn refolds(p: &Paragraph) -> impl Iterator<Item = &Paragraph> {
+    let notes = p.controls.iter().filter_map(|c| match c {
+        Control::Footnote(n) => Some(&n.paragraphs),
+        _ => None,
+    });
+    std::iter::once(p).chain(notes.flatten())
+}
+
+/// `p`(와 바로 달린 각주)에서 스스로 잰 줄을 지닌 문단의 줄 배치를 비운다. 줄과 함께 정해진 배치 표지도 처음 값으로 둔다. 표 칸은
+/// 건드리지 않는다(`settle_cells`). 바꾼 것이 있으면 참.
+fn drop_made(p: &mut Paragraph) -> bool {
+    let mut changed = p.line_segs.iter().any(|l| l.tag & MADE != 0) && clear_lines(p);
+    for c in &mut p.controls {
+        if let Control::Footnote(n) = c {
+            n.paragraphs.iter_mut().for_each(|p| changed |= drop_made(p));
+        }
+    }
+    changed
+}
+
+/// 줄 배치와, 줄과 함께 정해진 배치 표지를 처음 값으로 비운다. 비운 줄이 있으면 참.
+fn clear_lines(p: &mut Paragraph) -> bool {
+    p.layout_space_metrics.clear();
+    p.layout_object_projection = false;
+    p.layout_float_band = false;
+    p.layout_only_fill_lines = 0;
+    !std::mem::take(&mut p.line_segs).is_empty()
+}
+
+/// 칸 문단의 줄이 다시 연 저장본에서 지닐 상태.
+#[derive(Clone, Copy)]
+enum CellState {
+    /// 줄이 없다.
+    Bare,
+    /// 줄이 있고 "스스로 잼" 표지가 서 있다(참)/없다(거짓).
+    Lines(bool),
+    /// 지금 그대로다.
+    AsIs,
+}
+
+/// `p`의 칸 문단(안쪽 표까지)마다 줄을 `state`가 말하는 상태로 둔다. `path`는 `p`까지의 칸 길. 바꾼 것이 있으면 참.
+fn settle_cells(p: &mut Paragraph, path: &mut Vec<CellStep>, state: &impl Fn(&[CellStep], &Paragraph) -> CellState) -> bool {
+    let mut changed = false;
+    for (control, c) in (0u32..).zip(&mut p.controls) {
+        let Control::Table(t) = c else { continue };
+        for (cell, c) in (0u32..).zip(&mut t.cells) {
+            for (para, p) in (0u32..).zip(&mut c.paragraphs) {
+                path.push(CellStep { control, cell, para });
+                match state(path, p) {
+                    CellState::Bare => changed |= clear_lines(p),
+                    CellState::Lines(made) => {
+                        for l in p.line_segs.iter_mut().filter(|l| (l.tag & MADE != 0) != made) {
+                            l.tag ^= MADE;
+                            changed = true;
+                        }
+                    }
+                    CellState::AsIs => {}
+                }
+                changed |= settle_cells(p, path, state);
+                path.pop();
+            }
+        }
+    }
+    changed
+}
+
+/// 고치기 전 모형(파일 머리 1·3): 구역 → 최상위 문단(원본 번호). 기준을 만들 때 적는다.
+#[derive(Default)]
+pub(super) struct Before(Vec<Vec<ParaBefore>>);
+
+struct ParaBefore {
+    /// 문단이나 바로 달린 각주에 줄 배치 없는 문단이 있다.
+    bare: bool,
+    /// 표를 품었으면 그 표들.
+    host: Option<HostPara>,
+}
+
+/// 표를 품은 최상위 문단 하나.
+struct HostPara {
+    /// 줄 배치 없이 와서 rhwp가 열 때 칸 글을 잰 문단이면 칸들의 지문(`cells_digest`): 지문이 그대로인 동안 병합은 원본 단위를 쓴다.
+    cells: Option<u64>,
+    /// 그렇게 잰 칸 가운데 rhwp가 내보낼 때 높이를 다시 재는 것이 있었다(`has_reflowed_cells`).
+    reflowed: bool,
+    tables: Vec<Option<CellLines>>,
+}
+
+/// 표 하나: 칸마다 그 문단들.
+struct CellLines(Vec<Vec<CellPara>>);
+
+/// 칸 문단 하나.
+struct CellPara {
+    lines: usize,
+    /// 원본에 줄 배치가 없던 문단이면(줄이 없거나 rhwp가 열 때 쟀다) 그 글의 지문(`para_digest`).
+    unstored: Option<u64>,
+    tables: Vec<Option<CellLines>>,
+}
+
+/// 화면에 옮겨 둔 높이를 도로 놓을 것: 구역, 문단, 그 문단의 표·칸 높이(`heights` 차례).
+pub(super) type Adopted = (u32, u32, Vec<u32>);
+
+impl Before {
+    pub(super) fn of(doc: &Document) -> Before {
+        let host = |p: &Paragraph| {
+            p.controls.iter().any(is_table).then(|| {
+                let (reflowed, tables) = (has_reflowed_cells(p), tables_of(p));
+                HostPara { cells: (reflowed || any_unstored(&tables)).then(|| cells_digest(p)), reflowed, tables }
+            })
+        };
+        let para = |p: &Paragraph| ParaBefore { bare: refolds(p).any(|p| p.line_segs.is_empty()), host: host(p) };
+        Before(doc.sections.iter().map(|s| s.paragraphs.iter().map(para).collect()).collect())
+    }
+
+    fn at(&self, section: u32, para: u32) -> Option<&ParaBefore> {
+        self.0.get(section as usize)?.get(para as usize)
+    }
+
+    fn host(&self, section: u32, para: u32) -> Option<&HostPara> {
+        self.at(section, para)?.host.as_ref()
+    }
+}
+
+impl HostPara {
+    /// 원본 칸 길 `path`의 문단.
+    fn cell_para(&self, path: &[CellStep]) -> Option<&CellPara> {
+        let mut tables = &self.tables;
+        let mut at = None;
+        for s in path {
+            let t = tables.get(s.control as usize)?.as_ref()?;
+            let p = t.0.get(s.cell as usize)?.get(s.para as usize)?;
+            tables = &p.tables;
+            at = Some(p);
+        }
+        at
+    }
+}
+
+fn any_unstored(tables: &[Option<CellLines>]) -> bool {
+    tables.iter().flatten().flat_map(|t| t.0.iter().flatten()).any(|p| p.unstored.is_some() || any_unstored(&p.tables))
+}
+
+/// 문단 하나의 글과 그 모양의 지문(줄 배치와 안쪽 표는 보지 않는다).
+fn para_digest(p: &Paragraph) -> u64 {
+    let mut h = DefaultHasher::new();
+    hash_para(p, &mut h);
+    h.finish()
+}
+
+fn hash_para(p: &Paragraph, h: &mut DefaultHasher) {
+    (&p.text, p.para_shape_id, p.style_id, p.controls.len()).hash(h);
+    p.char_shapes.iter().for_each(|s| (s.start_pos, s.char_shape_id).hash(h));
+}
+
+/// 표와 칸의 모양·크기, 칸 글과 그 모양의 지문(안쪽 표까지). 병합과 같이 줄 배치는 보지 않는다.
+fn cells_digest(p: &Paragraph) -> u64 {
+    fn walk(p: &Paragraph, h: &mut DefaultHasher) {
+        for c in &p.controls {
+            let Control::Table(t) = c else { continue };
+            let pad = |p: &Padding| (p.left, p.right, p.top, p.bottom);
+            (t.cells.len(), t.common.width, t.common.height, t.border_fill_id, t.cell_spacing, pad(&t.padding)).hash(h);
+            for c in &t.cells {
+                (c.row, c.col, c.row_span, c.col_span, c.width, c.height, c.border_fill_id, pad(&c.padding)).hash(h);
+                (c.vertical_align as u8, c.paragraphs.len()).hash(h);
+                for p in &c.paragraphs {
+                    hash_para(p, h);
+                    walk(p, h);
+                }
+            }
+        }
+    }
+    let mut h = DefaultHasher::new();
+    walk(p, &mut h);
+    h.finish()
+}
+
+fn is_table(c: &Control) -> bool {
+    matches!(c, Control::Table(_))
+}
+
+/// 표가 없는 문단은 빈 열이다(대부분이다).
+fn tables_of(p: &Paragraph) -> Vec<Option<CellLines>> {
+    let para = |p: &Paragraph| CellPara {
+        lines: p.line_segs.len(),
+        unstored: (p.line_segs.is_empty() || p.line_segs.iter().any(|l| l.tag & MADE != 0)).then(|| para_digest(p)),
+        tables: tables_of(p),
+    };
+    let cell = |c: &Cell| c.paragraphs.iter().map(para).collect();
+    let lines = |c: &Control| match c {
+        Control::Table(t) => Some(CellLines(t.cells.iter().map(cell).collect())),
+        _ => None,
+    };
+    match p.controls.iter().any(is_table) {
+        true => p.controls.iter().map(lines).collect(),
+        false => Vec::new(),
+    }
+}
+
+/// 표 안(모든 깊이)의 문단 수와 줄 수가 `o`와 같은가: 그러면 단위 안 병합이 원본 높이를 지킨다.
+fn same_lines(t: &Table, o: &CellLines) -> bool {
+    let inner = |(c, o): (&Control, &Option<CellLines>)| match (c, o) {
+        (Control::Table(t), Some(o)) => same_lines(t, o),
+        (c, o) => o.is_none() && !is_table(c),
+    };
+    let para = |(p, o): (&Paragraph, &CellPara)| {
+        p.line_segs.len() == o.lines
+            && match o.tables.is_empty() {
+                true => !p.controls.iter().any(is_table),
+                false => p.controls.len() == o.tables.len() && p.controls.iter().zip(&o.tables).all(inner),
+            }
+    };
+    let cell = |(c, ps): (&Cell, &Vec<CellPara>)| c.paragraphs.len() == ps.len() && c.paragraphs.iter().zip(ps).all(para);
+    t.cells.len() == o.0.len() && t.cells.iter().zip(&o.0).all(cell)
+}
+
+/// 문단의 표마다 표 높이와 칸 높이들에 차례로 `f`를 부른다(안쪽 표까지, 깊이 먼저).
+fn heights(p: &mut Paragraph, f: &mut impl FnMut(&mut u32)) {
+    for c in &mut p.controls {
+        let Control::Table(t) = c else { continue };
+        f(&mut t.common.height);
+        for c in &mut t.cells {
+            f(&mut c.height);
+            c.paragraphs.iter_mut().for_each(|p| heights(p, f));
+        }
+    }
+}
+
+/// 칸 글을 다시 짠 표가 있는가(rhwp가 내보낼 때 높이를 다시 재는 표, `has_reflowed_cell_text`와 같은 판정).
+fn has_reflowed_cells(p: &Paragraph) -> bool {
+    let made = |p: &Paragraph| p.layout_space_metrics.iter().zip(&p.line_segs).any(|((at, _), l)| *at == l.text_start);
+    p.controls.iter().any(|c| match c {
+        Control::Table(t) => t.cells.iter().flat_map(|c| &c.paragraphs).any(|p| made(p) || has_reflowed_cells(p)),
+        _ => false,
+    })
+}
+
+/// 저장 사본의 문단 `out`에서 표와 칸의 높이를 옮긴다. `kept`(단위 안 병합을 하는 문단의 원본 줄 수)와 줄 수가 같은 표는 둔다.
+/// 바꾼 것이 있으면 참.
+fn adopt_heights(p: &mut Paragraph, out: &Paragraph, kept: &[Option<CellLines>]) -> bool {
+    let mut changed = false;
+    for (k, (c, o)) in p.controls.iter_mut().zip(&out.controls).enumerate() {
+        let (Control::Table(t), Control::Table(u)) = (c, o) else { continue };
+        let was = kept.get(k).and_then(Option::as_ref);
+        let keep = was.is_some_and(|o| same_lines(t, o));
+        if !keep {
+            changed |= std::mem::replace(&mut t.common.height, u.common.height) != u.common.height;
+        }
+        for (i, (c, d)) in t.cells.iter_mut().zip(&u.cells).enumerate() {
+            if !keep {
+                changed |= std::mem::replace(&mut c.height, d.height) != d.height;
+            }
+            let was = was.and_then(|o| o.0.get(i));
+            for (j, (p, q)) in c.paragraphs.iter_mut().zip(&d.paragraphs).enumerate() {
+                let inner = was.and_then(|o| o.get(j)).map_or(&[][..], |o| o.tables.as_slice());
+                changed |= adopt_heights(p, q, inner);
+            }
+        }
+    }
+    changed
+}
+
+/// 지금 모형의 줄 배치로 문서를 다시 짜고 쪽을 나눈다. 용지가 그대로면 rhwp는 문단을 다시 접지 않는다.
+fn recompose(core: &mut DocumentCore, section: u32) -> Result<(), EngineError> {
+    match catch_unwind(AssertUnwindSafe(|| core.set_page_def_native(section as usize, "{}"))) {
+        Ok(r) => r.map(drop).map_err(|e| EngineError::edit_failed(format!("화면 맞추기: {e}"))),
+        Err(_) => Err(EngineError::edit_failed("화면 맞추기 중 패닉")),
+    }
+}
+
+/// 다시 연 저장본 `saved`의 줄 배치를 구역 `sections`의 문단마다 옮긴다(파일 머리 4). 문단 짝이 맞지 않으면 아무것도 하지 않고 거짓.
+fn adopt_lines(core: &mut DocumentCore, saved: &DocumentCore, sections: &[u32]) -> bool {
+    let of = |d: &Document, s: u32| -> Option<Vec<Vec<Frame>>> {
+        let s = d.sections.get(s as usize)?;
+        Some(s.paragraphs.iter().map(|p| refolds(p).map(Frame::of).collect()).collect())
+    };
+    let shape = |v: &[Vec<Frame>]| v.iter().map(Vec::len).collect::<Vec<_>>();
+    let mut all = Vec::new();
+    for &s in sections {
+        match (of(core.document(), s), of(saved.document(), s)) {
+            (Some(live), Some(file)) if shape(&live) == shape(&file) => all.push((s, file)),
+            _ => return false,
+        }
+    }
+    let Some(&first) = sections.first() else { return false };
+    for (s, frames) in all {
+        let paras = &mut core.document_mut().sections[s as usize].paragraphs;
+        for (p, frames) in paras.iter_mut().zip(frames) {
+            let mut frames = frames.iter();
+            if let Some(f) = frames.next() {
+                f.put(p);
+            }
+            let notes = p.controls.iter_mut().filter_map(|c| match c {
+                Control::Footnote(n) => Some(&mut n.paragraphs),
+                _ => None,
+            });
+            notes.flatten().zip(frames).for_each(|(p, f)| f.put(p));
+        }
+    }
+    recompose(core, first).is_ok()
+}
+
+/// 시험 저장의 거절: 까닭과, 검증까지 갔으면 그 병합본.
+struct Refused {
+    why: Refusal,
+    merged: Option<Vec<u8>>,
+}
+
+impl DocEngine {
+    /// 다시 접은 구역이 있는 문서의 화면을 저장본과 같은 상태로 둔다(파일 머리 1~3). 문서를 고치는 모든 길이 지나는 자리(`end_batch`,
+    /// 배치를 끝내기 전)에서 부른다. 다시 접은 구역이 없으면 아무것도 하지 않고, 바꾼 것이 없으면 다시 짜지 않는다.
+    pub(super) fn settle_pages(&mut self) -> Result<(), EngineError> {
+        let refolded = self.journal.refolded_sections();
+        let (Some(&first), Some(base)) = (refolded.first(), self.save_slot.base()) else { return Ok(()) };
+        let drops = !self.measured_on_open();
+        let mut changed = std::mem::take(&mut self.heights_released);
+        for (i, s) in (0u32..).zip(&mut self.core.document_mut().sections) {
+            if s.raw_stream.is_none() {
+                changed |= s.raw_provenance.take().is_some();
+            }
+            if !drops || !refolded.contains(&i) {
+                continue;
+            }
+            let certified = base.keeps_made_lines(i);
+            for (k, p) in (0u32..).zip(&mut s.paragraphs) {
+                let orig = match self.journal.origin(i, k, &[]) {
+                    Origin::Orig { para, .. } => Some(para),
+                    _ => None,
+                };
+                if !certified || orig.and_then(|o| self.before.at(i, o)).is_some_and(|w| w.bare) {
+                    changed |= drop_made(p);
+                }
+                if !p.controls.iter().any(is_table) {
+                    continue;
+                }
+                // 저장본의 칸 문단이 원본에서 오는가: 손대지 않은 단위이거나, 단위 안 병합에서 글이 그대로인 문단.
+                let was = orig.and_then(|o| Some((o, self.before.host(i, o)?))).filter(|(o, w)| {
+                    w.cells.is_some_and(|d| d == cells_digest(p)) || matches!(base.unit_lock(i, *o), UnitLock::Inner(_))
+                });
+                let as_opened = |path: &[CellStep], p: &Paragraph| {
+                    let Origin::Orig { cell, .. } = self.journal.origin(i, k, path) else { return None };
+                    let o = was?.1.cell_para(&cell)?;
+                    let lines = if o.lines == 0 { CellState::Bare } else { CellState::Lines(true) };
+                    (o.unstored? == para_digest(p)).then_some(lines)
+                };
+                let other = if certified { CellState::AsIs } else { CellState::Lines(false) };
+                changed |= settle_cells(p, &mut Vec::new(), &|path, p| as_opened(path, p).unwrap_or(other));
+            }
+        }
+        let touched = self.touched_tables(&refolded);
+        if changed || !touched.is_empty() {
+            recompose(&mut self.core, first)?;
+        }
+        match !touched.is_empty() && self.adopt_saved_heights(&base, &touched)? {
+            true => recompose(&mut self.core, first),
+            false => Ok(()),
+        }
+    }
+
+    /// rhwp가 이 문서를 다시 열 때 줄 배치가 없는 본문 문단을 새로 재는가(rhwp `from_parsed_document`의 `include_empty`와 같은
+    /// 조건).
+    fn measured_on_open(&self) -> bool {
+        let doc = self.core.document();
+        let p = doc.layout_profile();
+        let xml_lines = match self.format {
+            DocFormat::Hwpx => doc.hwpx_origin_hwp_line_rules().is_none(),
+            _ => doc.hwpx_origin_keeps_source_lines(),
+        };
+        xml_lines && !p.hwp5_origin_hwpx() && !p.hwp3_native_layout()
+    }
+
+    /// 지금 최상위 문단의 원본 번호. 새 문단과 지도 밖은 `None`.
+    fn orig(&self, section: u32, para: u32) -> Option<u32> {
+        self.orig_para(section, para).ok().flatten()
+    }
+
+    /// 구역 `refolded`의 문단 가운데 칸 글을 고친 표를 품어 저장이 표 높이를 다시 적을 것.
+    fn touched_tables(&self, refolded: &[u32]) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for (i, s) in (0u32..).zip(&self.core.document().sections).filter(|(i, _)| refolded.contains(i)) {
+            for (k, p) in (0u32..).zip(&s.paragraphs).filter(|(_, p)| has_reflowed_cells(p)) {
+                let was = self.orig(i, k).and_then(|o| self.before.host(i, o));
+                if !was.filter(|w| w.reflowed).and_then(|w| w.cells).is_some_and(|d| d == cells_digest(p)) {
+                    out.push((i, k));
+                }
+            }
+        }
+        out
+    }
+
+    /// 문단 `touched`의 표 높이를 저장이 적을 값으로 옮긴다(파일 머리 3). 바꾼 것이 있으면 참. rhwp는 마지막으로 짠 결과에서 높이를
+    /// 재므로 먼저 `recompose`해야 한다.
+    fn adopt_saved_heights(&mut self, base: &PreserveBase, touched: &[(u32, u32)]) -> Result<bool, EngineError> {
+        // 이름과 달리 hwp 문서에도 같은 저장 사본(높이를 키운 것)을 준다.
+        let out = catch_unwind(AssertUnwindSafe(|| self.core.hwpx_export_expected_document()))
+            .map_err(|_| EngineError::edit_failed("저장 사본 만들기 중 패닉"))?;
+        for &(i, k) in touched {
+            let orig = self.orig(i, k);
+            let inner = orig.is_some_and(|o| matches!(base.unit_lock(i, o), UnitLock::Inner(_)));
+            let was = orig.filter(|_| inner).and_then(|o| self.before.host(i, o));
+            let kept = was.map_or(&[][..], |w| w.tables.as_slice());
+            let (s, k_) = (i as usize, k as usize);
+            let paras = self.core.document_mut().sections.get_mut(s).map(|s| &mut s.paragraphs);
+            let saved = out.sections.get(s).and_then(|s| s.paragraphs.get(k_));
+            let (Some(p), Some(q)) = (paras.and_then(|v| v.get_mut(k_)), saved) else { continue };
+            let mut old = Vec::new();
+            heights(p, &mut |h| old.push(*h));
+            if adopt_heights(p, q, kept) {
+                self.adopted.push((i, k, old));
+            }
+        }
+        Ok(!self.adopted.is_empty())
+    }
+
+    /// 화면에 옮겨 둔 표 높이를 도로 놓는다(파일 머리 3). 배치를 시작할 때마다 부른다.
+    pub(super) fn release_heights(&mut self) {
+        for (i, k, old) in std::mem::take(&mut self.adopted) {
+            let paras = self.core.document_mut().sections.get_mut(i as usize).map(|s| &mut s.paragraphs);
+            if let Some(p) = paras.and_then(|v| v.get_mut(k as usize)) {
+                let mut old = old.into_iter();
+                heights(p, &mut |h| *h = old.next().unwrap_or(*h));
+                self.heights_released = true;
+            }
+        }
+    }
+
+    /// 지금 문서를 저장이 받는지 저장과 똑같이 해 본다(파일은 쓰지 않는다). 받으면 `None`.
+    fn trial_save(&mut self) -> Result<Option<Refused>, EngineError> {
+        let run = |e: &mut DocEngine| {
+            let snap = e.export_for_save()?;
+            Ok(match snap.merged() {
+                Ok(bytes) => snap.check(&bytes).err().map(|why| Refused { why, merged: Some(bytes) }),
+                Err(why) => Some(Refused { why, merged: None }),
+            })
+        };
+        catch_unwind(AssertUnwindSafe(|| run(self))).unwrap_or_else(|_| Err(EngineError::edit_failed("시험 저장 중 패닉")))
+    }
+
+    /// 용지를 바꾼 지금 문서를 저장할 수 있는가. 다시 열 때 줄을 새로 재는 문서에서 모습만 다르면 저장본의 줄로 맞추고 한 번 더
+    /// 본다. 저장할 수 없으면 `NOT_EDITABLE`(부른 쪽이 되돌린다).
+    pub(super) fn fit_to_saved(&mut self) -> Result<(), EngineError> {
+        #[cfg(feature = "testkit")]
+        if let Some(base) = self.save_slot.base() {
+            self.side_effect_hook(&base);
+        }
+        let Some(Refused { why, merged }) = self.trial_save()? else { return Ok(()) };
+        let looks = matches!(why, Refusal::Saved(VerifyFailure::Look { .. } | VerifyFailure::PageCount { .. }));
+        let refolded = self.journal.refolded_sections();
+        if looks && !refolded.is_empty() && self.measured_on_open() {
+            let saved = merged.and_then(|b| open_core(&b).ok());
+            if saved.is_some_and(|d| adopt_lines(&mut self.core, &d, &refolded)) && self.trial_save()?.is_none() {
+                return Ok(());
+            }
+        }
+        Err(EngineError::new(ErrorCode::NotEditable, format!("이 용지로는 저장할 수 없음: {why}")))
+    }
+
+    /// 용지 바꾸기를 다시 한 뒤. 다시 하기는 이미 저장을 해 본 상태에서 같은 명령을 되풀이하므로(사이에 다른 편집이 끼면 다시 할 것이
+    /// 없어진다) 또 해 보지 않는다. 다만 저장본의 줄로 맞추는 문서는 그 맞춤까지 되풀이해야 같은 화면이 된다.
+    pub(super) fn refit_after_redo(&mut self) {
+        if self.measured_on_open() && !self.journal.refolded_sections().is_empty() {
+            if let Err(e) = self.fit_to_saved() {
+                eprintln!("빛글: 다시 한 용지를 저장본과 맞추지 못함: {}", e.detail);
+            }
+        }
+    }
+}

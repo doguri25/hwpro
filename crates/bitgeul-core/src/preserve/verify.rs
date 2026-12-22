@@ -21,6 +21,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::error::HwpError;
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
@@ -793,9 +794,31 @@ fn first_table_diff(got: &[TableMap], want: &[TableMap]) -> Option<(usize, &'sta
     None
 }
 
-/// 바이트를 rhwp로 연다. 열지 못하거나 패닉하면 `None`.
+/// 빛글이 문서를 여는 길: `DocEngine::open`과 저장 검증이 함께 쓴다(견주는 두 화면은 같은 길로 열려야 한다).
+///
+/// rhwp는 문서를 열 때와 그 뒤(사본 되살리기, 글자 모양 더하기)에 스타일을 다른 함수로 풀어, 위·아래 첨자의 크기(0.7배와
+/// 0.64배)와 홀로 선 가운뎃소리·끝소리의 폭이 달라진다. 연 채로 두면 되돌리기 한 번이나 굵게 한 번에 첨자 있는 줄이 옆으로
+/// 움직이고, 용지를 바꾼 문서는 그때부터 저장본의 모습과 달라 저장되지 않는다. 그런 글자가 있는 문서만 열자마자 뒤의 함수로 한
+/// 번 더 푼다(첨자 0.64배는 rhwp가 한/글 2020·2024 인쇄와 견줘 고른 값이다). 그 문서는 여는 시간이 두 배쯤 든다.
+pub fn open_core(bytes: &[u8]) -> Result<DocumentCore, HwpError> {
+    let mut core = DocumentCore::from_bytes(bytes)?;
+    if resolved_twice(&core) {
+        let doc = std::mem::take(core.document_mut());
+        core.set_document(doc);
+    }
+    Ok(core)
+}
+
+/// rhwp가 열 때와 뒤에 다르게 푸는 글자(첨자 모양, 조합하지 않은 첫가끝 가운뎃소리·끝소리)가 있는가.
+fn resolved_twice(core: &DocumentCore) -> bool {
+    let mark = |c: char| matches!(c, '\u{1160}'..='\u{11FF}' | '\u{D7B0}'..='\u{D7FF}');
+    core.document().doc_info.char_shapes.iter().any(|c| c.superscript || c.subscript)
+        || text_walk(core).iter().any(|t| t.contains(mark))
+}
+
+/// 바이트를 연다(`open_core`). 열지 못하거나 패닉하면 `None`.
 fn open(bytes: &[u8]) -> Option<DocumentCore> {
-    std::panic::catch_unwind(|| DocumentCore::from_bytes(bytes)).ok()?.ok()
+    std::panic::catch_unwind(|| open_core(bytes)).ok()?.ok()
 }
 
 /// `VERIFY_SLOT`을 잡고 보존본 → R1 순서로 하나씩 열고 닫는다.

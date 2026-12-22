@@ -718,7 +718,8 @@ pub enum EditCmd {
     },
     /// 용지와 여백(N4). 구역 하나의 값을 모두 준다(바꾸지 않을 값은 `doc_page_setup`이 준 것 그대로). `width`·`height`는 세로로
     /// 놓았을 때의 크기이고 가로(`landscape`)면 서로 바꿔 쓴다. 음수, 5m를 넘는 용지, 본문 폭이나 높이가 30mm보다 작아지는
-    /// 값은 `BAD_ARGS`. 원본에 심을 수 없는 구역이면 `PART_LOCKED`. 지금과 같은 값이면 아무것도 하지 않는다.
+    /// 값은 `BAD_ARGS`. 원본에 심을 수 없는 구역이면 `PART_LOCKED`. 바꾼 모습 그대로 저장할 수 없는 문서면
+    /// `NOT_EDITABLE`이고 문서는 명령 전 그대로다(다른 편집은 된다). 지금과 같은 값이면 아무것도 하지 않는다.
     #[serde(rename_all = "camelCase")]
     SetPage { section: u32, width: i32, height: i32, landscape: bool, margins: PageMargins },
 }

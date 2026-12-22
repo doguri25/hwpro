@@ -241,9 +241,9 @@ impl DocEngine {
     }
 
     /// 시험 고리: `force_side_effect_for_test`면 병합 전에 첫 잠긴 단위(`Locked`, 없으면 `Inner`) 문단을 고친다(지금 번호
-    /// = 원본 번호로 본다) 처음에 글자 하나를 넣는다(Inner 단위면 칸 밖 자기 부분이 바뀐다).
+    /// = 원본 번호로 본다) 처음에 글자 하나를 넣는다(Inner 단위면 칸 밖 자기 부분이 바뀐다). 용지 바꾸기의 시험 저장도 쓴다.
     #[cfg(feature = "testkit")]
-    fn side_effect_hook(&mut self, base: &PreserveBase) {
+    pub(crate) fn side_effect_hook(&mut self, base: &PreserveBase) {
         if !FORCE_SIDE.with(|c| c.replace(false)) {
             return;
         }
