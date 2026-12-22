@@ -77,6 +77,8 @@ impl DocEngine {
             }
         }
         .map_err(|e| EngineError::edit_failed(format!("저장 내보내기: {e}")))?;
+        let mut shapes = format_expect(&self.core);
+        shapes.layout.expect_look(&self.core, self.journal.refolded_sections());
         Ok(SaveSnapshot {
             revision: self.revision,
             base,
@@ -84,7 +86,7 @@ impl DocEngine {
             journal: self.journal.clone(),
             text: text_walk(&self.core),
             pictures: picture_walk(&self.core),
-            shapes: format_expect(&self.core),
+            shapes,
             format: self.format,
         })
     }

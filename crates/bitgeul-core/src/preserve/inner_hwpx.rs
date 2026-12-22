@@ -14,7 +14,9 @@
 //!    1과 6만 받는다.
 //! 6. 짝지은 표가 아닌 컨트롤(두 번째 바퀴 N3): 정해 둔 종류(`secPr`, 안에 `PLAIN_CTRLS`만 든 `ctrl`: 단 정의, 머리말,
 //!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = R0' 하위 나무째(정규화 토큰열, 줄 배치 가림)일 때만 R 하위
-//!    나무째 받는다. 그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절.
+//!    나무째 받는다. 그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다
+//!    (`page_def`. O ≠ R0'여도 된다). 본문 폭이 바뀐 구역에서 줄 배치만 다른 각주는 O를 둔다(줄 배치는 단위를 다 짠 뒤
+//!    `page_def`가 R1에 맞춘다).
 //!
 //! 높이 규칙: 표 안(모든 깊이)의 칸 목록 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(`lineseg` 요소 수)가
 //! 바뀌었을 때만 O + (R1 − R0'). 줄 배치 요소가 없는 문단(rhwp가 만든 문서 등)은 줄 수를 알 수 없으므로 자기 부분이
@@ -27,26 +29,28 @@ use std::ops::Range;
 
 use super::hwpx::{attr_spans, local, norm_tokens, scan_tags, tok_eq, TagKind, Tok};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
+use super::page_def;
 use super::tree::{hwpx_tree, same_shape, Item, Kind, Node};
 use super::{LayoutPolicy, PreserveError, PreserveOptions};
 use crate::engine::journal::ListKey;
 use crate::protocol::CellStep;
 
 /// O 단위·기준의 Inner·R1 단위(`Fixer::fix`로 O 꼴로 고친 것) → 병합한 단위 XML(O 꼴). 마디 규칙을 못 따르면
-/// `InnerConflict`.
+/// `InnerConflict`. `wide`: 이 구역의 본문 폭이 바뀌었다(`page_def`).
 pub(crate) fn merge_unit(
     o: &str,
     inner: &InnerUnit,
     r1: &str,
     at: UnitAt<'_>,
     opt: &PreserveOptions,
+    wide: bool,
 ) -> Result<String, PreserveError> {
     let tree = PreserveError::InnerConflict { section: at.section, why: "나무" };
     let b = std::str::from_utf8(&inner.r0).map_err(|_| tree.clone())?;
     let (Some(to), Some(tb), Some(tr)) = (hwpx_tree(o), hwpx_tree(b), hwpx_tree(r1)) else {
         return Err(tree);
     };
-    let m = Merger { o, b, r: r1, at, opt };
+    let m = Merger { o, b, r: r1, at, opt, wide };
     Ok(m.para(&to, &tb, &tr, Some(&inner.root), &[])?.text)
 }
 
@@ -79,6 +83,8 @@ struct Merger<'a> {
     r: &'a str,
     at: UnitAt<'a>,
     opt: &'a PreserveOptions,
+    /// 본문 폭이 바뀐 구역.
+    wide: bool,
 }
 
 impl Merger<'_> {
@@ -123,15 +129,29 @@ impl Merger<'_> {
                 None if full_eq(bc, self.b, rc, self.r) => {
                     Out { text: self.span(oc, self.o)?.to_string(), grew: false }
                 }
-                None if self.plain_ctrl(oc, bc, rc) => {
-                    Out { text: self.span(rc, self.r)?.to_string(), grew: false }
-                }
-                None => return Err(self.no("목록 지도")),
+                None => Out { text: self.other_ctrl(oc, bc, rc)?, grew: false },
             };
             grew |= out.grew;
             kids.push(out.text);
         }
         Ok(Out { text: self.assemble(o, r, side, kids)?, grew })
+    }
+
+    /// 짝 없는 컨트롤이고 R ≠ R0'일 때(규칙 6).
+    fn other_ctrl(&self, o: &Node, b: &Node, r: &Node) -> Result<String, PreserveError> {
+        let (os, bs, rs) = (self.span(o, self.o)?, self.span(b, self.b)?, self.span(r, self.r)?);
+        let all = |label: &str| [o, b, r].iter().all(|n| n.label == label);
+        if let Some(p) = all("secPr").then(|| page_def::hwpx_plant_node(os, bs, rs)).flatten() {
+            return Ok(p);
+        }
+        let notes = page_def::is_footnote(o, self.o) && page_def::is_footnote(b, self.b) && page_def::is_footnote(r, self.r);
+        if self.wide && notes && masked_eq(bs, rs) {
+            return Ok(os.to_string());
+        }
+        if self.plain_ctrl(o, b, r) {
+            return Ok(rs.to_string());
+        }
+        Err(self.no("목록 지도"))
     }
 
     /// 규칙 6: 정해 둔 종류이고 O = R0' 하위 나무째(줄 배치 가림)인가.
@@ -382,7 +402,7 @@ fn is_plain(n: &Node, x: &str) -> bool {
 }
 
 /// 글 둘의 정규화 토큰열(줄 배치·접두어·문단 `id`·같은 묶음 경계를 보지 않음)이 같은가. 못 풀면 다르다.
-fn masked_eq(a: &str, b: &str) -> bool {
+pub(super) fn masked_eq(a: &str, b: &str) -> bool {
     let toks = |s: &str| norm_tokens(s).ok().map(drop_run_seams);
     matches!((toks(a), toks(b)), (Some(x), Some(y)) if toks_eq(&x, &y))
 }

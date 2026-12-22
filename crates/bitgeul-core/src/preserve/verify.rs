@@ -7,6 +7,9 @@
 //! 표는 보존본과 R1을 다시 연 `table_walk`(표 지도)를 견준다. 테두리·배경은 번호가 아니라 풀어 낸 값이다(M3e T1).
 //! 쪽의 생김새(쪽·단 나눔, 용지·여백, 머리말·꼬리말·쪽 번호·각주·미주)는 저장 직전 화면의 모형(`LayoutExpect`)과
 //! 보존본을 다시 연 모형을 견준다. 앞의 견주기가 모두 맞은 저장본만 여기까지 오므로 거절을 더할 뿐이다(두 번째 바퀴 N1).
+//! 본문을 새 폭으로 다시 접은 구역(`EditJournal::refolded`)이 있으면 그 구역의 쪽 수와 쪽마다 글자의 차례·자리도 화면과 견준다
+//! (`look_walk`, 두 번째 바퀴 N3). 줄 배치가 통째로 바뀌는 고침은 이것뿐이고, rhwp는 줄 배치를 다시 잰 화면과 다시 연 문서를
+//! 다르게 놓을 때가 있어서 모형만 견주면 놓친다.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -51,7 +54,8 @@ pub enum VerifyFailure {
     Tables { index: usize, what: &'static str },
     /// 병합한 단위의 나무 모양이 R1과 다름, hwp LIST_HEADER 문단 수 ≠ 실제 수, 레코드 level 열이 틀림.
     Structure { section: u32, unit: u32 },
-    /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치 말고), 또는 잠긴 단위가 O가 아님.
+    /// 고친 곳 밖의 바이트가 O와 다름(허용 필드·줄 배치·심은 용지 값 말고), 잠긴 단위가 O가 아님, 또는 본문 폭이 바뀐 구역의
+    /// 줄 배치가 R1과 다름(hwpx는 그 밖의 줄 배치가 없어진 것도).
     Outside { section: u32, unit: u32 },
     /// `index`번째 본문 문단(`break_walk` 순서)의 쪽·단 나눔 표시가 화면과 다름. 문단 수가 다르면 짧은 쪽 길이.
     Breaks { index: usize },
@@ -59,6 +63,9 @@ pub enum VerifyFailure {
     Page { section: u32 },
     /// `index`번째 머리말·꼬리말·각주·미주·번호 컨트롤(`note_walk` 순서)이 화면과 다름. 수가 다르면 짧은 쪽 길이.
     Notes { index: usize },
+    /// 본문을 새 폭으로 다시 접은 구역의 쪽(0부터)에 놓인 글자의 차례나 자리가 화면과 다름. 그 구역들의 쪽 수가 다르면 처음
+    /// 어긋난 쪽.
+    Look { page: u32 },
 }
 
 pub use super::unit_check::verify_units;
@@ -310,10 +317,84 @@ pub struct LayoutExpect {
     pub breaks: Vec<u8>,
     pub pages: Vec<String>,
     pub notes: Vec<String>,
+    /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
+    pub refolded: Vec<u32>,
+    /// 그 구역들의 `look_walk`.
+    pub look: Vec<PageLook>,
 }
 
 pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
-    LayoutExpect { breaks: break_walk(core), pages: page_walk(core), notes: note_walk(core) }
+    LayoutExpect { breaks: break_walk(core), pages: page_walk(core), notes: note_walk(core), ..LayoutExpect::default() }
+}
+
+impl LayoutExpect {
+    /// 다시 접은 구역들의 쪽 모습을 화면에서 떠 둔다. 저장 직전 화면의 모형을 준다.
+    pub fn expect_look(&mut self, core: &DocumentCore, refolded: Vec<u32>) {
+        self.look = look_walk(core, &refolded);
+        self.refolded = refolded;
+    }
+}
+
+/// 쪽 하나에 놓인 글자: 문서 전체 쪽 순번과, 그린 차례대로 (글자, 가로, 세로). 자리는 px의 10배. 빈칸은 세지 않는다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageLook {
+    pub page: u32,
+    pub glyphs: Vec<(char, i32, i32)>,
+}
+
+/// 글자 자리가 이만큼(px의 10배)까지 어긋난 것은 같다고 본다: 가로는 반올림 차이만(다른 줄·다른 자간은 걸린다), 세로는 한 줄보다
+/// 적게(다시 연 rhwp는 같은 쪽 나눔에서도 표 둘레를 조금 다르게 놓는다).
+const LOOK_X: u32 = 4;
+const LOOK_Y: u32 = 199;
+
+/// 구역 `sections`의 쪽마다 글자의 차례와 자리(머리말·꼬리말·쪽 번호·각주·표 칸 글도 든다). 읽지 못한 쪽은 글자가 없는 것으로 둔다.
+pub fn look_walk(core: &DocumentCore, sections: &[u32]) -> Vec<PageLook> {
+    if sections.is_empty() {
+        return Vec::new();
+    }
+    let json = |s: String| serde_json::from_str::<serde_json::Value>(&s).ok();
+    (0..core.page_count())
+        .filter(|&p| {
+            let info = core.get_page_info_native(p).ok().and_then(json);
+            let section = info.as_ref().and_then(|v| v.get("sectionIndex")?.as_u64());
+            section.is_none_or(|s| sections.iter().any(|x| u64::from(*x) == s))
+        })
+        .map(|page| {
+            let v = core.get_page_text_layout_native(page).ok().and_then(json);
+            let runs = v.as_ref().and_then(|v| v.get("runs")?.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+            PageLook { page, glyphs: runs.iter().flat_map(run_glyphs).collect() }
+        })
+        .collect()
+}
+
+/// 글 토막(`get_page_text_layout_native`의 `runs` 하나)의 글자들.
+fn run_glyphs(run: &serde_json::Value) -> Vec<(char, i32, i32)> {
+    let num = |k: &str| run.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    let tenth = |v: f64| (v * 10.0).round() as i32;
+    let xs = run.get("charX").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    let text = run.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    text.chars()
+        .enumerate()
+        .filter(|(_, c)| !c.is_whitespace())
+        .map(|(i, c)| {
+            let dx = xs.get(i).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+            (c, tenth(num("x") + dx), tenth(num("y")))
+        })
+        .collect()
+}
+
+/// 두 쪽 모습이 처음 다른 쪽.
+fn first_look_diff(got: &[PageLook], want: &[PageLook]) -> Option<u32> {
+    let same = |a: &PageLook, b: &PageLook| {
+        a.page == b.page
+            && a.glyphs.len() == b.glyphs.len()
+            && a.glyphs.iter().zip(&b.glyphs).all(|(p, q)| {
+                p.0 == q.0 && p.1.abs_diff(q.1) <= LOOK_X && p.2.abs_diff(q.2) <= LOOK_Y
+            })
+    };
+    let at = got.iter().zip(want).position(|(a, b)| !same(a, b));
+    let at = at.or_else(|| (got.len() != want.len()).then(|| got.len().min(want.len())))?;
+    want.get(at).or(got.get(at)).map(|l| l.page)
 }
 
 /// `break_walk`의 비트: 이 문단에서 새 쪽·새 단이 시작한다(hwp 문단 머리의 나눔 비트와 같은 값).
@@ -531,7 +612,10 @@ fn first_layout_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyF
     if let Some(section) = first_mismatch(&page_walk(core), &want.pages) {
         return Some(VerifyFailure::Page { section: section as u32 });
     }
-    first_mismatch(&note_walk(core), &want.notes).map(|index| VerifyFailure::Notes { index })
+    if let Some(index) = first_mismatch(&note_walk(core), &want.notes) {
+        return Some(VerifyFailure::Notes { index });
+    }
+    first_look_diff(&look_walk(core, &want.refolded), &want.look).map(|page| VerifyFailure::Look { page })
 }
 
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.

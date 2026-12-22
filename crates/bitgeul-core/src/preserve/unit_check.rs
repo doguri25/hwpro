@@ -17,7 +17,19 @@
 //! 병합본 = O여야 한다. 다만 정해 둔 종류의 컨트롤(`Trees::plain`: 구역 정의, 단 정의, 머리말, 꼬리말, 각주, 쪽 번호 위치,
 //! 감추기, 새 번호. 두 번째 바퀴 N3)은 O = R0' 하위 나무째일 때 병합본 = R1 하위 나무도 받는다.
 //!
-//! "같다"는 줄 배치를 가린다(hwp: PARA_LINE_SEG를 빼고 PARA_HEADER 몸 16..18을 0으로. hwpx: 정규화 토큰열이라 접두어·
+//! 용지 값 심기(두 번째 바퀴 N3): 단위의 잠금과 상관없이, 병합본의 용지 값(폭, 높이, 방향, 여백 일곱, 제본) = R1의 것이고, 용지
+//! 값을 비우면 병합본 = O이며, R1의 용지 값을 O 것으로 바꾼 단위의 해시(줄 배치 가림) = 기준의 R0' 해시면 받는다. 단위 안의
+//! 구역 정의 마디도 같다(R0' 바이트가 있으므로 O 값 = R0' 값, 용지 값을 비우면 R0' = R1로 본다). 값을 읽고 비우는 코드는 이
+//! 파일에 따로 있다(병합의 `page_def`를 부르지 않는다).
+//!
+//! 줄 배치(두 번째 바퀴 N3): O와 병합본의 본문 폭(용지 값에서 따로 셈)이 다르거나 편집 지도가 다시 접었다고 적은 구역에서는,
+//! 최상위 문단과 그 문단에 바로 달린 각주 문단마다 병합본의 줄 배치 = R1의 줄 배치여야 한다(없는 것까지. O에 없던 줄 배치는
+//! 병합본에도 없어도 되고, hwp의 R1에서 온 단위는 병합이 줄 배치를 뺄 수 있다). 다만 hwp에서 rhwp가 스스로 잰 줄(비트 31)은
+//! 병합본의 그 구역이 `/RhwpLineSegTags`로 인증됐을 때만 남을 수 있고, 아니면 빠져야 한다. hwpx는 원본에서 온 단위의 그 밖
+//! 줄 배치(표 칸 따위)와, 본문 폭이 그대로인 구역의 모든 줄 배치가 없어지지 않았는지도 본다(요소 수가 O와 같거나 R1과 통째로
+//! 같다).
+//!
+//! 그 밖에서 "같다"는 줄 배치를 가린다(hwp: PARA_LINE_SEG를 빼고 PARA_HEADER 몸 16..18을 0으로. hwpx: 정규화 토큰열이라 접두어·
 //! 문단 `id`·`linesegarray`·같은 묶음 경계를 보지 않는다). 허용 필드는 계획 "허용 필드 표"의 것: hwp 표 CTRL_HEADER 몸
 //! 20..24, 목록 머리 LIST_HEADER 몸 0..2·20..24, hwpx 표 자기 부분의 `sz@height`·`cellSz@height`. 값이 맞는지는 보지
 //! 않는다(문단 수는 구조 검사가 본다). hwpx에서 R1 쪽과 견줄 때는 묶음 항목 참조 값(`binaryItemIDRef`·`idRef`)을 보지
@@ -30,21 +42,26 @@
 //!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`. 그래도 안에서 난 패닉은 `Structure{0, 0}`).
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::ops::Range;
 
+use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use super::hwpx::{norm_tokens, para_prefix, read_text, root_namespaces, section_paths, tok_eq, top_units, Tok};
+use super::hwpx::{
+    self, attr_spans, local, norm_tokens, para_prefix, read_text, root_namespaces, scan_tags, section_paths, tok_eq,
+    top_units, TagKind, Tok,
+};
 use super::inner_hwpx::{drop_run_seams, own_toks};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::records::{
-    cfb_streams, compressed, ext_payloads, header_attr, parse_recs, plain, section_names, units, TAG_CTRL_HEADER,
-    TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    cfb_streams, compressed, ext_payloads, header_attr, parse_recs, plain, section_names, unit_hash, units,
+    TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PAGE_DEF, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
-use super::{BaseFormat, PreserveBase, UnitLock, VerifyFailure};
+use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey};
 use crate::protocol::CellStep;
 
@@ -78,6 +95,12 @@ trait Units {
     /// `Inner` 단위(병합본 ≠ O): 구조가 틀리면 `Err`, 밖이 O와 다르면 `Ok(false)`.
     fn inner(&self, o: &Self::Buf, inner: &InnerUnit, r: &Self::Buf, x: &Self::Buf, at: UnitAt<'_>)
         -> Result<bool, ()>;
+    /// 용지 값만 심은 단위인가. `h0`은 R0' 단위의 해시.
+    fn planted(&self, o: &Self::Buf, r: &Self::Buf, x: &Self::Buf, h0: &UnitHash) -> bool;
+    /// 용지 정의에서 셈한 본문 폭. 용지 정의가 하나가 아니거나 읽지 못하면 `None`.
+    fn body_width(&self, u: &Self::Buf) -> Option<i64>;
+    /// 줄 배치가 맞는가. `o`는 원본에서 온(O와 같거나 용지 값만 심은) 단위일 때만, `wide`는 본문 폭이 바뀐 구역인가.
+    fn layout_ok(&self, o: Option<&Self::Buf>, r: &Self::Buf, x: &Self::Buf, wide: bool) -> bool;
 }
 
 /// 구역 하나의 단위 조각들. `nop`·`nrp`는 O·R1의 앞쪽 문단 단위 수(hwpx는 모두).
@@ -93,7 +116,7 @@ fn check_section<U: Units>(
     u: &U,
     section: u32,
     s: &Sec<'_, U::Buf>,
-    locks: &[UnitLock],
+    (hashes, locks): (&[UnitHash], &[UnitLock]),
     journal: &EditJournal,
 ) -> Result<(), VerifyFailure> {
     let n32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -116,26 +139,35 @@ fn check_section<U: Units>(
         return Err(st(map.len().min(s.nrp)));
     }
     let pairs = map.iter().copied().chain((0..tr).map(|t| Some(n32(s.nop + t))));
+    let width = |v: &[&U::Buf]| v.first().and_then(|b| u.body_width(b));
+    let wide = journal.refolded(section) || matches!((width(&s.o), width(&s.x)), (Some(a), Some(b)) if a != b);
     let mut used = vec![false; s.o.len()];
     for (i, m) in pairs.enumerate() {
         let (Some(x), Some(r)) = (s.x.get(i), s.r.get(i)) else { return Err(st(i)) };
+        // 원본에서 온 단위면 그 O 단위(줄 배치 검사에 쓴다).
+        let mut kept: Option<&U::Buf> = None;
         let ok = match m {
             None => u.eq(x, r, true),
             Some(oi) => {
                 let oi = oi as usize;
                 let (Some(o), Some(seen)) = (s.o.get(oi), used.get_mut(oi)) else { return Err(st(i)) };
                 *seen = true;
-                match locks.get(oi).unwrap_or(&UnitLock::Locked) {
-                    UnitLock::Open => u.eq(x, o, false) || u.eq(x, r, true),
-                    UnitLock::Locked => u.eq(x, o, false),
-                    UnitLock::Inner(inner) => {
-                        let at = UnitAt { section, para: n32(oi), journal };
-                        u.eq(x, o, false) || u.inner(o, inner, r, x, at).map_err(|()| st(i))?
+                if u.eq(x, o, false) || hashes.get(oi).is_some_and(|h0| u.planted(o, r, x, h0)) {
+                    kept = Some(o);
+                    true
+                } else {
+                    match locks.get(oi).unwrap_or(&UnitLock::Locked) {
+                        UnitLock::Open => u.eq(x, r, true),
+                        UnitLock::Locked => false,
+                        UnitLock::Inner(inner) => {
+                            let at = UnitAt { section, para: n32(oi), journal };
+                            u.inner(o, inner, r, x, at).map_err(|()| st(i))?
+                        }
                     }
                 }
             }
         };
-        if !ok {
+        if !ok || (i < s.nrp && !u.layout_ok(kept, r, x, wide)) {
             return Err(out(i));
         }
     }
@@ -168,6 +200,8 @@ trait Trees {
     fn span_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who) -> bool;
     /// 하위 나무째 바꿔도 되는 종류의 컨트롤인가(그림·표·글상자·필드·미주는 아니다).
     fn plain(&self, n: &Node, w: Who) -> bool;
+    /// 용지 값만 심은 구역 정의 마디인가: 용지 값은 O = R0'·병합본 = R1, 용지 값을 비우면 O = 병합본·R0' = R1.
+    fn page_ok(&self, n: Four<'_>) -> bool;
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -242,7 +276,7 @@ impl<T: Trees> Walk<'_, T> {
             });
             match table {
                 Some((k, tl)) => self.table(c, k, tl, path),
-                None => self.same_o(c) || self.plain(c),
+                None => self.same_o(c) || self.t.page_ok(c) || self.plain(c),
             }
         })
     }
@@ -380,7 +414,75 @@ fn hwp_eq(a: &[u8], b: &[u8]) -> bool {
     matches!((hwp_masked(a), hwp_masked(b)), (Some(p), Some(q)) if p == q)
 }
 
+/// 용지 정의의 값: 폭부터 제본 여백까지 아홉 값의 바이트와, 속성의 아래 세 비트(방향, 제본).
+type HwpPage = ([u8; 36], u8);
+
+/// 하나뿐인 PAGE_DEF 레코드 몸의 시작. 없거나 여럿이거나 짧으면 `None`.
+fn hwp_page_at(u: &[u8]) -> Option<usize> {
+    let recs = parse_recs(u).ok()?;
+    let at: Vec<_> = recs.iter().filter(|r| r.tag == TAG_PAGE_DEF).collect();
+    match at[..] {
+        [r] if r.end >= r.body + 40 => Some(r.body),
+        _ => None,
+    }
+}
+
+fn hwp_page(u: &[u8]) -> Option<HwpPage> {
+    let b = u.get(hwp_page_at(u)?..)?;
+    Some((b.get(..36)?.try_into().ok()?, b.get(36)? & 7))
+}
+
+/// 용지 값을 `p`로 바꾼 것.
+fn hwp_with_page(u: &[u8], p: &HwpPage) -> Option<Vec<u8>> {
+    let at = hwp_page_at(u)?;
+    let mut v = u.to_vec();
+    v.get_mut(at..at + 36)?.copy_from_slice(&p.0);
+    let attr = v.get_mut(at + 36)?;
+    *attr = (*attr & !7) | p.1;
+    Some(v)
+}
+
+/// 용지 값을 비우면 같은가.
+fn hwp_eq_but_page(a: &[u8], b: &[u8]) -> bool {
+    let blank = |u: &[u8]| hwp_with_page(u, &([0; 36], 0));
+    matches!((blank(a), blank(b)), (Some(p), Some(q)) if hwp_eq(&p, &q))
+}
+
+/// 본문 폭을 따라 다시 접히는 문단(최상위 문단, 그 문단에 바로 달린 각주의 문단들)마다 줄 배치 레코드 바이트. 레코드 level로
+/// 가른다: 최상위 문단의 것은 level 1, 각주(level 1 컨트롤 `fn  `)의 문단 머리는 level 2, 그 줄 배치는 level 3이다.
+fn hwp_body_segs(u: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let recs = parse_recs(u).ok()?;
+    let mut out = vec![Vec::new()];
+    let mut note = false;
+    for r in &recs {
+        match (r.tag, r.level) {
+            (TAG_CTRL_HEADER, 1) => note = u.get(r.body..r.end)?.starts_with(b"  nf"),
+            (TAG_PARA_HEADER, 2) if note => out.push(Vec::new()),
+            (TAG_PARA_LINE_SEG, 1) => out.first_mut()?.extend_from_slice(u.get(r.start..r.end)?),
+            (TAG_PARA_LINE_SEG, 3) if note => out.last_mut()?.extend_from_slice(u.get(r.start..r.end)?),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// 줄 배치 레코드들(머리째 이은 바이트) 가운데 rhwp가 스스로 쟀다는 비트 31(한 줄 36바이트의 끝 u32)이 선 줄이 있는가.
+fn hwp_self_laid(segs: &[u8]) -> bool {
+    let Ok(recs) = parse_recs(segs) else { return false };
+    recs.iter().filter_map(|r| segs.get(r.body..r.end)).any(|b| b.as_chunks::<36>().0.iter().any(|l| l[35] >= 0x80))
+}
+
+/// `/RhwpLineSegTags`가 구역 바이트를 인증하는가(머리 8바이트 뒤로 SHA-256이 이어진다. rhwp는 64KiB를 넘는 스트림을 보지 않는다).
+fn hwp_tagged(s: &BTreeMap<String, Vec<u8>>, section: &[u8]) -> bool {
+    let own: [u8; 32] = Sha256::digest(section).into();
+    s.get("/RhwpLineSegTags").filter(|b| b.len() <= 64 * 1024 && b.len() % 32 == 8).is_some_and(|b| {
+        b.starts_with(b"RHWPLT01") && b.get(8..).unwrap_or(&[]).as_chunks::<32>().0.contains(&own)
+    })
+}
+
 struct HwpUnits {
+    /// 병합본의 이 구역이 rhwp 줄 배치 표지로 인증됐다(스스로 잰 줄의 비트 31이 뜻을 지닌다).
+    tagged: bool,
     /// ③ 기준이 덧붙은 값을 가려 글을 열었다.
     ext: bool,
 }
@@ -403,6 +505,39 @@ impl Units for HwpUnits {
         let (Some(ot), Some(bt)) = (hwp_tree(o), hwp_tree(b)) else { return Ok(false) };
         let t = HwpTrees { bufs: [o, b, r, x] };
         Ok(Walk { t: &t, at, ext: self.ext }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
+    }
+
+    fn planted(&self, o: &[u8], r: &[u8], x: &[u8], h0: &UnitHash) -> bool {
+        let (Some(po), Some(pr), Some(px)) = (hwp_page(o), hwp_page(r), hwp_page(x)) else { return false };
+        let back = hwp_with_page(r, &po).and_then(|b| unit_hash(&b).ok());
+        px == pr && hwp_eq_but_page(x, o) && back.is_some_and(|h| h.masked == h0.masked)
+    }
+
+    fn body_width(&self, u: &[u8]) -> Option<i64> {
+        let (v, bits) = hwp_page(u)?;
+        let n = |i: usize| v.get(i * 4..i * 4 + 4).map(|b| i64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        // 폭, 높이, 왼쪽, 오른쪽, 위, 아래, 머리말, 꼬리말, 제본 여백 차례.
+        Some(n(usize::from(bits & 1))? - n(2)? - n(3)? - n(8)?)
+    }
+
+    fn layout_ok(&self, o: Option<&[u8]>, r: &[u8], x: &[u8], wide: bool) -> bool {
+        if !wide {
+            return true;
+        }
+        let (Some(sr), Some(sx)) = (hwp_body_segs(r), hwp_body_segs(x)) else { return false };
+        let so = o.map(hwp_body_segs);
+        sx.len() == sr.len()
+            && sx.iter().zip(&sr).enumerate().all(|(i, (a, b))| {
+                // 스스로 잰 줄은 인증된 구역에만 남고, 인증되지 않은 구역에서는 빠진다.
+                let loose = !self.tagged && hwp_self_laid(b);
+                (a == b && !loose)
+                    || (a.is_empty()
+                        && match &so {
+                            // R1에서 온 단위: 병합이 줄 배치를 뺐을 수 있다(다시 열 때 잰다).
+                            None => true,
+                            Some(so) => loose || so.as_ref().and_then(|v| v.get(i)).is_some_and(Vec::is_empty),
+                        })
+            })
     }
 }
 
@@ -457,6 +592,16 @@ impl Trees for HwpTrees<'_> {
         h.tag == TAG_CTRL_HEADER && id.is_some_and(|id| PLAIN_IDS.iter().any(|p| p.as_slice() == id))
     }
 
+    fn page_ok(&self, n: Four<'_>) -> bool {
+        let get = |a: &Node, w: Who| self.buf(w).get(a.span());
+        let (Some(o), Some(b), Some(r), Some(x)) = (get(n.o, Who::O), get(n.b, Who::B), get(n.r, Who::R), get(n.x, Who::X))
+        else {
+            return false;
+        };
+        let same = |p: &[u8], q: &[u8]| matches!((hwp_page(p), hwp_page(q)), (Some(a), Some(b)) if a == b);
+        same(o, b) && same(x, r) && hwp_eq_but_page(o, x) && hwp_eq_but_page(b, r)
+    }
+
     fn ext_own_ok(&self, n: Four<'_>) -> bool {
         let own = |a: &Node, w: Who| hwp_own(self.buf(w), a, false);
         let (Some(o), Some(b), Some(r), Some(x)) = (own(n.o, Who::O), own(n.b, Who::B), own(n.r, Who::R), own(n.x, Who::X))
@@ -506,6 +651,7 @@ fn hwp_sections(
             continue;
         }
         let rb = plain(&r, name, comp_r).map_err(|_| st)?;
+        let tagged = hwp_tagged(&x, &xb);
         let slices = |b: &[u8]| -> Option<(Vec<Range<usize>>, usize)> {
             let us = units(&parse_recs(b).ok()?);
             let paras = us.iter().take_while(|u| u.tag == TAG_PARA_HEADER).count();
@@ -517,7 +663,8 @@ fn hwp_sections(
         let (Some(o), Some(x), Some(r)) = (cut(&ob, &uo), cut(&xb, &ux), cut(&rb, &ur)) else { return Err(st) };
         let sec = Sec { o, x, r, nop, nrp };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
-        check_section(&HwpUnits { ext: base.options.ext_payload }, section, &sec, locks, journal)?;
+        let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        check_section(&HwpUnits { tagged, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
     }
     Ok(())
 }
@@ -563,9 +710,134 @@ fn hwpx_eq(a: &str, b: &str, r1: bool) -> bool {
     matches!((hwpx_toks(a, r1), hwpx_toks(b, r1)), (Some(p), Some(q)) if toks_eq(&p, &q))
 }
 
-struct HwpxUnits;
+/// 용지 값의 자리: (요소, 속성, 속성이 없을 때 rhwp가 읽는 값).
+const PAGE_ATTRS: [(&str, &str, &str); 11] = [
+    ("pagePr", "width", "0"),
+    ("pagePr", "height", "0"),
+    ("margin", "left", "0"),
+    ("margin", "right", "0"),
+    ("margin", "gutter", "0"),
+    ("margin", "top", "0"),
+    ("margin", "bottom", "0"),
+    ("margin", "header", "0"),
+    ("margin", "footer", "0"),
+    ("pagePr", "landscape", "WIDELY"),
+    ("pagePr", "gutterType", "LEFT_ONLY"),
+];
 
-impl Units for HwpxUnits {
+/// 하나뿐인 `pagePr`과 그 안의 `margin`에서 `PAGE_ATTRS`마다 값의 범위. 요소가 하나씩이 아니면 `None`.
+fn hwpx_page_at(u: &str) -> Option<[Option<Range<usize>>; 11]> {
+    let mut at: [Option<Range<usize>>; 11] = Default::default();
+    let (mut inside, mut pages, mut margins) = (false, 0, 0);
+    for t in scan_tags(u).ok()? {
+        let name = local(t.name(u));
+        match (name, t.kind) {
+            ("pagePr", TagKind::Close) => inside = false,
+            ("pagePr", _) => {
+                pages += 1;
+                inside = t.kind == TagKind::Open;
+            }
+            ("margin", k) if inside && k != TagKind::Close => margins += 1,
+            _ => continue,
+        }
+        for (n, v) in attr_spans(u, &t) {
+            if let Some(i) = PAGE_ATTRS.iter().position(|(e, a, _)| *e == name && u.get(n.clone()) == Some(a)) {
+                *at.get_mut(i)? = Some(v);
+            }
+        }
+    }
+    (pages == 1 && margins == 1).then_some(at)
+}
+
+/// 용지 값 글자들(없는 속성은 기본값).
+fn hwpx_page(u: &str) -> Option<Vec<String>> {
+    let at = hwpx_page_at(u)?;
+    at.iter()
+        .zip(PAGE_ATTRS)
+        .map(|(r, (_, _, d))| r.as_ref().map_or(Some(d), |r| u.get(r.clone())).map(str::to_string))
+        .collect()
+}
+
+/// 있는 용지 값 속성마다 글자를 `f(순번)`으로 바꾼 것(`None`이면 그대로).
+fn hwpx_with_page<'s>(u: &str, f: impl Fn(usize) -> Option<&'s str>) -> Option<String> {
+    let mut at: Vec<(Range<usize>, &str)> =
+        hwpx_page_at(u)?.into_iter().enumerate().filter_map(|(i, r)| Some((r?, f(i)?))).collect();
+    at.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut s = u.to_string();
+    for (r, v) in at {
+        s.replace_range(r, v);
+    }
+    Some(s)
+}
+
+/// 용지 값을 비우면 같은가.
+fn hwpx_eq_but_page(a: &str, b: &str, r1: bool) -> bool {
+    let blank = |u: &str| hwpx_with_page(u, |_| Some(""));
+    matches!((blank(a), blank(b)), (Some(p), Some(q)) if hwpx_eq(&p, &q, r1))
+}
+
+/// 줄 배치 요소 하나: 그 안 요소마다 (이름, 이름순 속성).
+type Seg = Vec<(String, Vec<(String, String)>)>;
+
+/// 단위의 줄 배치 요소들: (본문 폭을 따라 다시 접히는 문단마다, 그 밖의 문단 것 차례대로). 다시 접히는 문단은 최상위 `p`와
+/// `p/run/ctrl/footNote/subList/p`다.
+fn hwpx_segs(u: &str) -> Option<(Vec<Vec<Seg>>, Vec<Seg>)> {
+    const NOTE: [&str; 5] = ["p", "run", "ctrl", "footNote", "subList"];
+    let (mut body, mut other): (Vec<Vec<Seg>>, Vec<Seg>) = (Vec::new(), Vec::new());
+    let mut path: Vec<&str> = Vec::new();
+    // 열린 문단마다: 다시 접히는 문단이면 `body`의 순번.
+    let mut paras: Vec<Option<usize>> = Vec::new();
+    let mut seg: Option<Seg> = None;
+    for t in scan_tags(u).ok()? {
+        let name = local(t.name(u));
+        if t.kind != TagKind::Close {
+            if name == "p" {
+                let refolds = path.is_empty() || path == NOTE;
+                if refolds {
+                    body.push(Vec::new());
+                }
+                if t.kind == TagKind::Open {
+                    paras.push(refolds.then(|| body.len() - 1));
+                }
+            }
+            if name == "linesegarray" {
+                seg = Some(Vec::new());
+            }
+            if let Some(s) = seg.as_mut() {
+                let mut a: Vec<(String, String)> = attr_spans(u, &t)
+                    .into_iter()
+                    .map(|(n, v)| Some((u.get(n)?.to_string(), u.get(v)?.to_string())))
+                    .collect::<Option<_>>()?;
+                a.sort();
+                s.push((name.to_string(), a));
+            }
+        }
+        if name == "linesegarray" && t.kind != TagKind::Open {
+            let s = seg.take()?;
+            match paras.last()? {
+                Some(i) => body.get_mut(*i)?.push(s),
+                None => other.push(s),
+            }
+        }
+        match t.kind {
+            TagKind::Open => path.push(name),
+            TagKind::Close => {
+                if path.pop() == Some("p") {
+                    paras.pop();
+                }
+            }
+            TagKind::Empty => {}
+        }
+    }
+    Some((body, other))
+}
+
+struct HwpxUnits<'a> {
+    /// R1 구역의 문단 접두어(기준 해시를 다시 잴 때).
+    r_pfx: &'a str,
+}
+
+impl Units for HwpxUnits<'_> {
     type Buf = str;
 
     fn eq(&self, a: &str, b: &str, r1: bool) -> bool {
@@ -581,6 +853,46 @@ impl Units for HwpxUnits {
         let (Some(ot), Some(bt)) = (hwpx_tree(o), hwpx_tree(b)) else { return Ok(false) };
         let t = HwpxTrees { bufs: [o, b, r, x] };
         Ok(Walk { t: &t, at, ext: false }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
+    }
+
+    fn planted(&self, o: &str, r: &str, x: &str, h0: &UnitHash) -> bool {
+        let (Some(po), Some(at), Some(pr), Some(px)) = (hwpx_page(o), hwpx_page_at(o), hwpx_page(r), hwpx_page(x)) else {
+            return false;
+        };
+        // O에 있는 값만 R1에 되돌려 넣는다(없는 것은 rhwp가 적은 기본값 그대로).
+        let back = hwpx_with_page(r, |i| at.get(i)?.as_ref().and(po.get(i)).map(String::as_str));
+        px == pr
+            && hwpx_eq_but_page(x, o, false)
+            && back.and_then(|b| hwpx::unit_hash(&b, self.r_pfx).ok()).is_some_and(|h| h.masked == h0.masked)
+    }
+
+    fn body_width(&self, u: &str) -> Option<i64> {
+        let p = hwpx_page(u)?;
+        let n = |i: usize| p.get(i).and_then(|s| s.parse::<i64>().ok());
+        let wide = p.get(9)?.eq_ignore_ascii_case("NARROWLY");
+        Some(n(usize::from(wide))? - n(2)? - n(3)? - n(4)?)
+    }
+
+    fn layout_ok(&self, o: Option<&str>, r: &str, x: &str, wide: bool) -> bool {
+        if !wide && o.is_none_or(|o| o == x) {
+            return true;
+        }
+        let (Some((bx, ex)), Some((br, er))) = (hwpx_segs(x), hwpx_segs(r)) else { return false };
+        let so = match o.map(hwpx_segs) {
+            Some(None) => return false,
+            Some(Some(s)) => Some(s),
+            None => None,
+        };
+        // 원본에서 온 단위: 그 밖의 줄 배치는 없어지지 않는다.
+        let rest = so.as_ref().is_none_or(|(_, eo)| ex.len() == eo.len() || ex == er);
+        if wide {
+            let none_in_o = |i: usize| so.as_ref().and_then(|(bo, _)| bo.get(i)).is_some_and(Vec::is_empty);
+            let follows = |(i, (a, b)): (usize, (&Vec<Seg>, &Vec<Seg>))| a == b || (a.is_empty() && none_in_o(i));
+            rest && bx.len() == br.len() && bx.iter().zip(&br).enumerate().all(follows)
+        } else {
+            let count = |b: &[Vec<Seg>]| b.iter().map(Vec::len).sum::<usize>();
+            so.as_ref().is_none_or(|(bo, _)| count(&bx) == count(bo) || bx == br) && rest
+        }
     }
 }
 
@@ -644,6 +956,16 @@ impl Trees for HwpxTrees<'_> {
         }
         kids > 0
     }
+
+    fn page_ok(&self, n: Four<'_>) -> bool {
+        let get = |a: &Node, w: Who| self.buf(w).get(a.span());
+        let (Some(o), Some(b), Some(r), Some(x)) = (get(n.o, Who::O), get(n.b, Who::B), get(n.r, Who::R), get(n.x, Who::X))
+        else {
+            return false;
+        };
+        let same = |p: &str, q: &str| matches!((hwpx_page(p), hwpx_page(q)), (Some(a), Some(b)) if a == b);
+        same(o, b) && same(x, r) && hwpx_eq_but_page(o, x, false) && hwpx_eq_but_page(b, r, true)
+    }
 }
 
 fn open_zip(b: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, VerifyFailure> {
@@ -689,7 +1011,8 @@ fn hwpx_sections(
         };
         let sec = Sec { nop: o.len(), nrp: r.len(), o, x, r };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
-        check_section(&HwpxUnits, section, &sec, locks, journal)?;
+        let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        check_section(&HwpxUnits { r_pfx: &r_pfx }, section, &sec, (hashes, locks), journal)?;
     }
     Ok(())
 }

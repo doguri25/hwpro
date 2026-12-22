@@ -210,6 +210,7 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::Breaks { .. } => "Breaks",
         VerifyFailure::Page { .. } => "Page",
         VerifyFailure::Notes { .. } => "Notes",
+        VerifyFailure::Look { .. } => "Look",
     }
     .into()
 }

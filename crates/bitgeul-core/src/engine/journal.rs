@@ -8,9 +8,12 @@
 //! 열쇠는 모두 **원본** 번호로 잡는다(품은 최상위 문단, 바깥 칸 길의 문단 번호도 원본). 그래야 이웃 문단을
 //! 나눠 번호가 밀리거나 바깥 칸 문단이 나뉘어도 같은 목록을 가리킨다. 손대지 않은 목록은 지도가 없고
 //! 항등으로 본다. 칸 지도는 구역 지도와 같은 길로(`snapshot`·`restore`) 되살아난다.
+//!
+//! 본문을 새 폭으로 다시 접은 구역(`mark_refolded`, 두 번째 바퀴 N3)도 적는다. 폭을 바꿨다가 처음 폭으로 되돌려 놓으면 용지
+//! 값만 봐서는 줄 배치가 바뀐 것을 알 수 없기 때문이다.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::protocol::{CellStep, TextPos};
 
@@ -62,6 +65,8 @@ pub struct EditJournal {
     sections: Vec<Option<Vec<Option<u32>>>>,
     /// 손댄 칸 목록의 지도.
     lists: BTreeMap<ListKey, ListMap>,
+    /// 본문을 새 폭으로 다시 접은 구역.
+    refolded: BTreeSet<u32>,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -70,11 +75,13 @@ pub struct JournalSnapshot {
     entries: Vec<(u32, Option<Vec<Option<u32>>>)>,
     /// 그 구역들의 칸 목록 지도.
     lists: Vec<(ListKey, ListMap)>,
+    /// 그 구역들 가운데 다시 접은 구역.
+    refolded: Vec<u32>,
 }
 
 impl EditJournal {
     pub fn new(section_count: usize) -> Self {
-        EditJournal { sections: vec![None; section_count], lists: BTreeMap::new() }
+        EditJournal { sections: vec![None; section_count], ..EditJournal::default() }
     }
 
     fn slot(&mut self, section: u32) -> &mut Option<Vec<Option<u32>>> {
@@ -91,6 +98,21 @@ impl EditJournal {
         if slot.is_none() {
             *slot = Some((0..para_count).map(Some).collect());
         }
+    }
+
+    /// 구역의 본문 폭이 바뀌어 rhwp가 본문을 다시 접었다. `touch`한 구역에만 부른다.
+    pub fn mark_refolded(&mut self, section: u32) {
+        self.refolded.insert(section);
+    }
+
+    /// 구역의 본문을 새 폭으로 다시 접은 적이 있는가(되돌리면 아니다).
+    pub fn refolded(&self, section: u32) -> bool {
+        self.refolded.contains(&section)
+    }
+
+    /// 본문을 새 폭으로 다시 접은 구역들.
+    pub fn refolded_sections(&self) -> Vec<u32> {
+        self.refolded.iter().copied().collect()
     }
 
     /// 문단 `para`를 나눴다: `para + 1` 자리에 새 문단(None)을 끼운다.
@@ -153,7 +175,8 @@ impl EditJournal {
             .filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.section))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        JournalSnapshot { entries, lists }
+        let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
+        JournalSnapshot { entries, lists, refolded }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -161,7 +184,9 @@ impl EditJournal {
         for (section, map) in &s.entries {
             *self.slot(*section) = map.clone();
             self.lists.retain(|k, _| k.section != *section);
+            self.refolded.remove(section);
         }
+        self.refolded.extend(&s.refolded);
         for (k, v) in &s.lists {
             self.lists.insert(k.clone(), v.clone());
         }

@@ -17,6 +17,7 @@ use super::records::{
     TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::root_lock;
+use super::page_def::{self, PageVals};
 use super::tree::{hwp_tree, Node};
 use super::{
     inner_hwp, CaptureOptions, Captured, InnerUnit, ModelShape, ParaShape, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions,
@@ -96,7 +97,9 @@ pub(crate) fn capture(
     if names.len() != o_names.len() {
         return Err(perr(format!("구역 수: O {}, R0' {}", o_names.len(), names.len())));
     }
-    let mut out = Captured { sections: Vec::new(), docinfo_r0: docinfo, locks: Vec::new(), paras: Vec::new() };
+    let tags = line_seg_tags(&o);
+    let mut out =
+        Captured { sections: Vec::new(), docinfo_r0: docinfo, locks: Vec::new(), paras: Vec::new(), pages: Vec::new() };
     for (k, (name, o_name)) in names.iter().zip(&o_names).enumerate() {
         let b = plain(&s, name, comp)?;
         let ur = units(&parse_recs(&b)?);
@@ -122,6 +125,15 @@ pub(crate) fn capture(
             let shape = model.filter(|_| opt.inner && i < paras).and_then(|m| m.sections.get(k)?.get(i));
             locks.push(shape.and_then(|m| inner_lock(ou, ru, m, opt)).unwrap_or(UnitLock::Locked));
         }
+        let pairs: Vec<(&[u8], &[u8], bool)> = uo
+            .iter()
+            .zip(&ur)
+            .zip(&locks)
+            .take(paras)
+            .map(|((u, v), l)| (&ob[u.start..u.end], &b[v.start..v.end], matches!(l, UnitLock::Open)))
+            .collect();
+        let tagged = tags.contains(&Sha256::digest(&ob).into());
+        out.pages.push(page_def::hwp_gate(&pairs, !tagged));
         out.sections.push(hashes);
         out.locks.push(locks);
         out.paras.push(paras);
@@ -247,6 +259,7 @@ pub(crate) fn merge(
                 locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]),
                 ext: base.options.ext_payload,
                 strip_synth: r_auth && !o_auth,
+                page: base.pages.get(k).and_then(|g| g.vals),
             },
             &rb,
             journal,
@@ -357,6 +370,8 @@ struct Base<'a> {
     /// 줄 배치를 빼서(`EditedLineSeg::Strip`과 같은 표현) rhwp가 다시 재게 한다. `EditedLineSeg::Keep`일 때만, 그리고
     /// 개체(`gso `)를 품은 단위만: 한/글이 줄 배치 없는 문단을 어떻게 읽는지 확인 전이라 글만 고친 문단은 그대로 둔다.
     strip_synth: bool,
+    /// R0'의 용지 값(`page_def`). 읽지 못했으면 `None`: 용지가 바뀐 것을 알 수 없으므로 예전 규칙만 쓴다.
+    page: Option<PageVals>,
 }
 
 /// 구역 스트림 하나 병합. 편집 지도가 `None`(손대지 않은 구역)이면 항등 지도로 본다.
@@ -403,6 +418,10 @@ fn merge_section(
 
     let slice = |b: &'_ [u8], u: &Unit| -> Vec<u8> { b[u.start..u.end].to_vec() };
     let layout = super::untouched_layout(section, journal, opt);
+    // 본문 폭이 바뀐(또는 바뀌었다가 돌아온) 구역인가(`page_def`): 원본에서 온 단위의 줄 배치를 R1에 맞춘다.
+    let r_page = ur.first().and_then(|u| page_def::hwp_vals(&r[u.start..u.end]));
+    let wide = journal.refolded(section)
+        || matches!((base.page, r_page), (Some(b), Some(v)) if b.body_width() != v.body_width());
     let mut used = vec![false; uo.len()];
     let mut out = Vec::with_capacity(r.len().max(o.len()));
     // 문단 단위는 지도대로, 문단 아닌 꼬리 단위는 같은 순번의 O 단위와 짝짓는다.
@@ -410,17 +429,17 @@ fn merge_section(
     let pairs = map.iter().copied().enumerate().chain(tail);
     for (i, o_idx) in pairs {
         let r_unit = slice(r, &ur[i]);
-        let picked = match o_idx {
+        // 원본에서 온 조각이면 `from_o`.
+        let mut from_o = true;
+        let mut picked = match o_idx {
             Some(oi) => {
                 let oi = oi as usize;
                 let o_unit = slice(o, &uo[oi]);
                 let h = unit_hash(&r_unit)?;
                 if h.full == h0[oi].full {
-                    used[oi] = true;
                     report.kept += 1;
                     o_unit
                 } else if h.masked == h0[oi].masked {
-                    used[oi] = true;
                     match (layout, graft_layout(&o_unit, &r_unit)) {
                         (LayoutPolicy::Graft, Some(g)) => {
                             report.grafted += 1;
@@ -432,10 +451,18 @@ fn merge_section(
                             o_unit
                         }
                     }
+                } else if let Some(p) = base.page.and_then(|b| page_def::hwp_plant(&o_unit, &b, &h0[oi], &r_unit)) {
+                    // 바뀐 것이 용지 값뿐이다: 잠긴 단위라도 원본에 값만 심는다.
+                    report.planted += 1;
+                    match layout {
+                        LayoutPolicy::Graft => graft_layout(&p, &r_unit).unwrap_or(p),
+                        LayoutPolicy::KeepOriginal => p,
+                    }
                 } else {
                     match &base.locks[oi] {
                         UnitLock::Open => {
                             report.rewritten += 1;
+                            from_o = false;
                             let how = if opt.restyled_lineseg != EditedLineSeg::Keep && restyled(&o_unit, &r_unit)? {
                                 report.restyled += 1;
                                 opt.restyled_lineseg
@@ -447,8 +474,7 @@ fn merge_section(
                         UnitLock::Locked => return Err(PreserveError::Locked { section }),
                         UnitLock::Inner(inner) => {
                             let at = UnitAt { section, para: oi as u32, journal };
-                            let merged = inner_hwp::merge_unit_with(&o_unit, inner, &r_unit, at, opt, base.ext)?;
-                            used[oi] = true;
+                            let merged = inner_hwp::merge_unit_with(&o_unit, inner, &r_unit, at, opt, base.ext, wide)?;
                             report.inner += 1;
                             merged
                         }
@@ -457,9 +483,33 @@ fn merge_section(
             }
             None => {
                 report.rewritten += 1;
+                from_o = false;
                 edited(&r_unit, rewrite_how(&r_unit, base.strip_synth, opt)?)?
             }
         };
+        if wide && i < nrp {
+            if from_o {
+                match page_def::hwp_relayout(&picked, &r_unit, base.strip_synth) {
+                    Some(p) => {
+                        report.relaid += u32::from(p != picked);
+                        picked = p;
+                    }
+                    // 통째로 열린 단위는 R1과 뜻이 같으므로 R1을 쓴다.
+                    None if o_idx.is_some_and(|oi| matches!(base.locks[oi as usize], UnitLock::Open)) => {
+                        report.rewritten += 1;
+                        from_o = false;
+                        picked = edited(&r_unit, opt.edited_lineseg)?;
+                    }
+                    None => return Err(PreserveError::InnerConflict { section, why: "줄 배치" }),
+                }
+            }
+            if !from_o && base.strip_synth && has_line_seg_bit31(&picked)? {
+                picked = strip_line_seg(&picked)?;
+            }
+        }
+        if let (true, Some(oi)) = (from_o, o_idx) {
+            used[oi as usize] = true;
+        }
         out.extend_from_slice(&picked);
     }
     // 출력에 그대로(또는 줄 배치만 바꿔) 들지 않은 잠긴 O 단위가 있으면 거절한다.

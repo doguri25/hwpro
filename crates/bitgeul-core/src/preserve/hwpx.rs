@@ -35,6 +35,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
 use super::locks::root_lock;
+use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
 use super::{
     inner_hwpx, CaptureOptions, Captured, EditedLineSeg, InnerUnit, LayoutPolicy, MergeReport, ModelShape, ParaShape,
@@ -798,7 +799,13 @@ pub(crate) fn capture(
         allow_new: false,
         added: Vec::new(),
     };
-    let mut out = Captured { sections: Vec::with_capacity(n), docinfo_r0: Vec::new(), locks: Vec::new(), paras: Vec::new() };
+    let mut out = Captured {
+        sections: Vec::with_capacity(n),
+        docinfo_r0: Vec::new(),
+        locks: Vec::new(),
+        paras: Vec::new(),
+        pages: Vec::new(),
+    };
     for k in 0..n {
         let r_path = fx.r_pkg.sections[k].clone();
         let rx = read_text(&mut fx.rz, &r_path)?;
@@ -827,6 +834,13 @@ pub(crate) fn capture(
                 }
             });
         }
+        let pairs: Vec<(&str, &str, bool)> = uo
+            .iter()
+            .zip(&ur)
+            .zip(&locks)
+            .map(|((a, b), l)| (&ox[a.clone()], &rx[b.clone()], matches!(l, UnitLock::Open)))
+            .collect();
+        out.pages.push(page_def::hwpx_gate(&pairs));
         out.sections.push(hashes);
         out.paras.push(uo.len());
         out.locks.push(locks);
@@ -1247,7 +1261,11 @@ pub(crate) fn merge(
         let merged = merge_section(
             k as u32,
             Side { x: &ox, pfx: &o_pfx },
-            (&base.sections[k], base.locks.get(k).map(Vec::as_slice).unwrap_or(&[])),
+            Base {
+                hashes: &base.sections[k],
+                locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]),
+                page: base.pages.get(k).and_then(|g| g.vals),
+            },
             Side { x: &rx, pfx: &r_pfx },
             map,
             journal,
@@ -1327,13 +1345,20 @@ struct Side<'a> {
     pfx: &'a str,
 }
 
-/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도. `base`는 (R0' 단위 해시, O 단위 잠금).
+/// 구역 하나의 기준: R0' 단위 해시, O 단위 잠금, R0'의 용지 값(`page_def`. 읽지 못했으면 `None`이고 예전 규칙만 쓴다).
+struct Base<'a> {
+    hashes: &'a [UnitHash],
+    locks: &'a [UnitLock],
+    page: Option<PageVals>,
+}
+
+/// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도.
 /// 잠긴 O 단위를 R1 단위로 바꾸거나 빼야 하면 `Locked`(이중 안전).
 #[allow(clippy::too_many_arguments)]
 fn merge_section(
     section: u32,
     o: Side<'_>,
-    base: (&[UnitHash], &[UnitLock]),
+    base: Base<'_>,
     r: Side<'_>,
     map: Option<&[Option<u32>]>,
     journal: &EditJournal,
@@ -1342,7 +1367,7 @@ fn merge_section(
     taken: &mut Taken,
     fx: &mut Fixer<'_, '_>,
 ) -> Result<String, PreserveError> {
-    let (h0, locks) = base;
+    let (h0, locks) = (base.hashes, base.locks);
     let uo = top_units(o.x, o.pfx)?;
     let ur = top_units(r.x, r.pfx)?;
     if uo.len() != h0.len() || locks.len() != uo.len() || uo.is_empty() || ur.is_empty() {
@@ -1382,13 +1407,17 @@ fn merge_section(
     }
 
     let layout = super::untouched_layout(section, journal, opt);
+    // 본문 폭이 바뀐(또는 바뀌었다가 돌아온) 구역인가(`page_def`): 원본에서 온 단위의 줄 배치를 R1에 맞춘다.
+    let r_page = page_def::hwpx_vals(&r.x[ur[0].clone()]);
+    let wide = journal.refolded(section)
+        || matches!((base.page, r_page), (Some(b), Some(v)) if b.body_width() != v.body_width());
     let mut used = vec![false; uo.len()];
     let mut out = String::with_capacity(o.x.len().max(r.x.len()));
     out.push_str(&o.x[..uo[0].start]);
     for (i, m) in map.iter().enumerate() {
         let r_unit = &r.x[ur[i].clone()];
         let mut from_o = false;
-        let piece: String = match m {
+        let mut piece: String = match m {
             Some(oi) => {
                 let oi = *oi as usize;
                 let o_unit = &o.x[uo[oi].clone()];
@@ -1415,6 +1444,14 @@ fn merge_section(
                             o_unit.to_string()
                         }
                     }
+                } else if let Some(p) = base.page.and_then(|b| page_def::hwpx_plant(o_unit, &b, &h0[oi], r_unit, r.pfx)) {
+                    // 바뀐 것이 용지 값뿐이다: 잠긴 단위라도 원본에 값만 심는다.
+                    from_o = true;
+                    report.planted += 1;
+                    match layout {
+                        LayoutPolicy::Graft => graft(&p, o.pfx, r_unit, r.pfx, fx)?.unwrap_or(p),
+                        LayoutPolicy::KeepOriginal => p,
+                    }
                 } else {
                     match &locks[oi] {
                         UnitLock::Open => {
@@ -1428,7 +1465,7 @@ fn merge_section(
                             // R1 단위를 O 꼴로 고친 뒤 세 갈래로 병합한다. 병합본·O 단위는 머리 참조·교차 참조 검사를 받는다.
                             let fixed = fx.fix(r_unit)?;
                             let at = UnitAt { section, para: oi as u32, journal };
-                            let merged = inner_hwpx::merge_unit(o_unit, inner, &fixed, at, opt)?;
+                            let merged = inner_hwpx::merge_unit(o_unit, inner, &fixed, at, opt, wide)?;
                             report.inner += 1;
                             from_o = true;
                             taken.rewritten.push(merged.clone());
@@ -1445,6 +1482,23 @@ fn merge_section(
                 fixed
             }
         };
+        if wide && from_o {
+            match page_def::hwpx_relayout(&piece, r_unit, &mut |s| fx.fix(s)) {
+                Some(p) if p == piece => {}
+                Some(p) => {
+                    report.relaid += 1;
+                    piece = p;
+                }
+                // 통째로 열린 단위는 R1과 뜻이 같으므로 R1을 쓴다.
+                None if m.is_some_and(|oi| matches!(locks[oi as usize], UnitLock::Open)) => {
+                    report.rewritten += 1;
+                    from_o = false;
+                    piece = fx.fix(r_unit)?;
+                    taken.rewritten.push(piece.clone());
+                }
+                None => return Err(PreserveError::InnerConflict { section, why: "줄 배치" }),
+            }
+        }
         if i > 0 {
             // 원본에서 이웃한 단위 사이면 O 원문(주석 포함), 아니면 R1의 사이 빈칸.
             let gap = match (map[i - 1], *m) {

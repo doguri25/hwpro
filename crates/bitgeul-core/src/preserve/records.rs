@@ -17,6 +17,7 @@ pub const TAG_PARA_LINE_SEG: u16 = 69;
 pub const TAG_PARA_TEXT: u16 = 67;
 pub const TAG_CTRL_HEADER: u16 = 71;
 pub const TAG_LIST_HEADER: u16 = 72;
+pub const TAG_PAGE_DEF: u16 = 73;
 pub const TAG_TABLE: u16 = 77;
 /// PARA_HEADER 몸에서 줄 수(u16)가 놓인 자리.
 const LINE_COUNT_AT: std::ops::Range<usize> = 16..18;

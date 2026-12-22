@@ -12,7 +12,8 @@
 //! 6. 짜 맞추기: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
 //! 7. 짝지은 표가 아닌 컨트롤(두 번째 바퀴 N3): 1을 따르고, 아니면 정해 둔 종류(`PLAIN_CTRLS`: 구역 정의, 단 정의, 머리말,
 //!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = B 하위 나무째(줄 배치 가림)일 때만 R 하위 나무째 받는다.
-//!    그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절.
+//!    그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다(`page_def`. O ≠ B여도
+//!    된다). 본문 폭이 바뀐 구역에서 줄 배치만 다른 각주는 O를 둔다(줄 배치는 단위를 다 짠 뒤 `page_def`가 R1에 맞춘다).
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
@@ -30,6 +31,7 @@ use std::ops::Range;
 
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::hwp::mask_ext_payloads;
+use super::page_def;
 use super::records::{
     ext_payloads, graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
     TAG_PARA_TEXT,
@@ -61,6 +63,7 @@ const LINE_COUNT: Range<usize> = 16..18;
 
 /// O 단위·기준의 Inner·R1 단위 → 병합한 단위 바이트. 마디 규칙을 못 따르면 `InnerConflict`.
 /// `opt.edited_lineseg`가 Keep이 아니면 `Unsupported`.
+/// `wide`: 이 구역의 본문 폭이 바뀌었다(`page_def`).
 /// ③: `ext`(기준이 덧붙은 값을 가려 글을 열었다)가 참이면 덧붙은 값만 다른 문단 자기 부분도 되심어 받는다.
 pub(crate) fn merge_unit_with(
     o: &[u8],
@@ -69,6 +72,7 @@ pub(crate) fn merge_unit_with(
     at: UnitAt<'_>,
     opt: &PreserveOptions,
     ext: bool,
+    wide: bool,
 ) -> Result<Vec<u8>, PreserveError> {
     if opt.edited_lineseg != EditedLineSeg::Keep {
         return Err(PreserveError::Unsupported);
@@ -82,7 +86,7 @@ pub(crate) fn merge_unit_with(
     if !same_shape(&ot, &bt) {
         return Err(conflict(W_TREE));
     }
-    let m = Merger { o, b, r: r1, at, layout: opt.layout, ext };
+    let m = Merger { o, b, r: r1, at, layout: opt.layout, ext, wide };
     let (out, _) = m.para(&ot, &bt, &rt, Some(&inner.root), &[]).map_err(conflict)?;
     // 짜 맞춘 단위가 다시 나무로 서야 한다(레코드 level 열·문단 머리).
     if hwp_tree(&out).is_none() {
@@ -102,6 +106,8 @@ struct Merger<'a> {
     layout: LayoutPolicy,
     /// ③ 덧붙은 값 되심기.
     ext: bool,
+    /// 본문 폭이 바뀐 구역.
+    wide: bool,
 }
 
 /// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).
@@ -284,7 +290,12 @@ impl Merger<'_> {
     fn plain_ctrl(&self, o: &Node, b: &Node, r: &Node) -> Merged {
         let known = PLAIN_CTRLS.contains(&o.label.as_str()) && o.label == b.label && b.label == r.label;
         let (os, bs, rs) = (span(self.o, o)?, span(self.b, b)?, span(self.r, r)?);
-        if known && same_masked(os, bs) {
+        let planted = if known && o.label == "secd" { page_def::hwp_plant_node(os, bs, rs) } else { None };
+        if let Some(p) = planted {
+            Ok((p, false))
+        } else if self.wide && known && o.label == "fn  " && same_masked(bs, rs) {
+            Ok((os.to_vec(), false))
+        } else if known && same_masked(os, bs) {
             Ok((rs.to_vec(), false))
         } else {
             Err(W_MAP)
