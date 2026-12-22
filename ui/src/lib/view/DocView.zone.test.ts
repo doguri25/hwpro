@@ -7,6 +7,7 @@ import type { MarginKind, TextPos } from '../protocol';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { ZONE_TEXT } from '../edit/zoneText';
+import { FormatSession } from '../format/formatSession.svelte';
 import { TABLE_TEXT } from '../table/tableText';
 import DocView from './DocView.svelte';
 
@@ -48,9 +49,10 @@ async function setup(margins: Partial<Record<MarginKind, FakeMargin>>, paras = [
   };
   const notes: string[] = [];
   const rejected: string[] = [];
+  const fmt = new FormatSession(fake, id);
   const view = mount(DocView, {
     target: document.body,
-    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), onEditRejected: (e: Error) => rejected.push(e.message) },
+    props: { backend: fake, tab, fmt, onformat: () => {}, onnotice: (m: string) => notes.push(m), onEditRejected: (e: Error) => rejected.push(e.message) },
   });
   flushSync();
   cleanup.push(() => void unmount(view));
@@ -110,7 +112,7 @@ async function setup(margins: Partial<Record<MarginKind, FakeMargin>>, paras = [
   const on = () => [...document.querySelectorAll('.band button')].filter((b) => b.getAttribute('aria-disabled') !== 'true').map((b) => b.textContent);
   /** 보낸 고침의 종류. */
   const sent = () => fake.calls.flatMap((c) => (c.name === 'doc_edit' ? (c.args as { cmds: { kind: string }[] }).cmds.map((x) => x.kind) : []));
-  return { button, click, on, sent, fake, id, view, editor, scroller, ta, settle, send, press, twice, key, typed, panel, band, said, notes, rejected };
+  return { button, click, on, sent, fmt, fake, id, view, editor, scroller, ta, settle, send, press, twice, key, typed, panel, band, said, notes, rejected };
 }
 const HEADER = { header: { paras: ['머리말 글'] } };
 const FOOTER = { footer: { paras: ['꼬리말 글'] } };
@@ -236,7 +238,7 @@ describe('들어가 있는 동안', () => {
     expect(await h.editor.copyText()).toBe('\t머리말 글');
   });
 
-  test('표 도구·글자 도구·그림 고르기가 뜨지 않고, 표 명령은 까닭을 말한다', async () => {
+  test('표 도구·그림 고르기가 뜨지 않고, 표 명령은 까닭을 말한다', async () => {
     const h = await setup(HEADER, [], (f) => f.addTableSample('a.hwp'));
     h.twice(72, HEAD);
     await h.settle();
@@ -255,6 +257,20 @@ describe('들어가 있는 동안', () => {
     expect(h.notes).toEqual([ZONE_TEXT.pageSetup, ZONE_TEXT.pageBreak, ZONE_TEXT.picture]);
     expect(h.fake.calls.filter((c) => c.name === 'doc_edit').length).toBe(edits);
     expect(h.editor.zone?.which).toBe('header');
+  });
+
+  test('Ctrl+A로 모두 고르면 글자 도구가 뜨고, 치면 숨는다', async () => {
+    const h = await setup(HEADER);
+    const tool = () => document.querySelector('[role="toolbar"][aria-label="글자 도구"]');
+    h.twice(72, HEAD);
+    await h.settle();
+    h.key('a', { ctrlKey: true });
+    await h.settle();
+    h.fmt.refresh(h.editor.formatRange(), h.editor.revision);
+    await vi.waitFor(() => expect(tool()).not.toBeNull());
+    h.typed('나');
+    flushSync();
+    expect(tool()).toBeNull();
   });
 
   test('치기는 편집 표시를 켜고, 잠긴 머리말은 띠가 말한다', async () => {

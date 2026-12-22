@@ -223,7 +223,7 @@
         if (it.kind === 'cut') break;
         key.preventDefault();
         key.stopPropagation();
-        typing = it.kind !== 'move' && it.kind !== 'undo' && it.kind !== 'redo';
+        typing = !['move', 'selectAll', 'undo', 'redo'].includes(it.kind);
         editor.dispatch(it);
         break;
       }
