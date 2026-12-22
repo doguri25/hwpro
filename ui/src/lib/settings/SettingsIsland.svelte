@@ -74,7 +74,7 @@
   h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.2px; }
   h3 { margin: 14px 0 6px; font-size: 13px; font-weight: 700; color: var(--sub); }
   .empty { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--sub); }
-  section + section { border-top: 1px solid var(--keycap); }
+  section + section { margin-top: 12px; border-top: 1px solid var(--keycap); }
   .close {
     all: unset; box-sizing: border-box;
     display: flex; align-items: center;
