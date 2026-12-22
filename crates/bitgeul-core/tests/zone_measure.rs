@@ -927,6 +927,20 @@ fn shown(e: &DocEngine) -> (u32, Drawn) {
     (n, (0..n.min(40)).map(page).collect())
 }
 
+/// 앞 40쪽에 그려진 표·그림·글상자·수식·양식 개체의 수. 화면과 저장본이 똑같이 잃은 개체는 둘을 견주어도 드러나지 않으므로 고치기
+/// 앞뒤를 견준다.
+fn objects(e: &DocEngine) -> usize {
+    fn walk(n: &RenderNode) -> usize {
+        let own = matches!(
+            n.node_type,
+            RenderNodeType::Table(_) | RenderNodeType::Image(_) | RenderNodeType::TextBox | RenderNodeType::Equation(_) | RenderNodeType::FormObject(_)
+        );
+        usize::from(own) + n.children.iter().map(walk).sum::<usize>()
+    }
+    let core = e.core_for_test();
+    (0..core.page_count().min(40)).filter_map(|p| core.build_page_render_tree(p).ok()).map(|t| walk(&t.root)).sum()
+}
+
 /// 두 화면이 처음 다른 곳. 자리는 0.5px까지 같다고 본다.
 fn unlike(a: &(u32, Drawn), b: &(u32, Drawn)) -> Option<&'static str> {
     if a.0 != b.0 {
@@ -962,6 +976,23 @@ struct Edited {
     text_differs: bool,
     /// 모두 되돌린 저장본이 받은 파일과 같음.
     restored: Option<bool>,
+    /// 고치기 전과 고친 뒤 화면의 개체 수(`objects`). 쪽 수가 달라지면 40쪽 밖으로 밀린 것도 줄어든 것으로 보인다.
+    objects: (usize, usize),
+    /// 고친 문단 가운데 표·그림·글상자 따위를 품은 것(앞 40쪽 밖일 수도 있다).
+    hosts: usize,
+}
+
+/// 그 자리의 문단(머리말·꼬리말·각주 안)이 표·그림·글상자·수식·양식을 품었는가.
+fn hosts_object(e: &DocEngine, at: &TextPos) -> bool {
+    let c = &e.core_for_test().document().sections[at.section as usize].paragraphs[at.para as usize].controls[at.cell[0].control as usize];
+    let inside = match c {
+        Control::Footnote(n) => &n.paragraphs[..],
+        c => head_foot(c).map_or(&[][..], |h| h.2),
+    };
+    let object = |c: &Control| {
+        matches!(c, Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_) | Control::Form(_))
+    };
+    inside.get(at.cell[0].para as usize).is_some_and(|p| p.controls.iter().any(object))
 }
 
 /// 고칠 문단의 처음과 끝.
@@ -999,15 +1030,17 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     if spots.is_empty() {
         return None;
     }
-    let mut out = Edited { spots: spots.len(), ..Edited::default() };
+    let before = objects(&e);
+    let mut out = Edited { spots: spots.len(), objects: (before, before), ..Edited::default() };
     for (start, end) in spots {
-        let empty = start == end;
+        let (empty, host) = (start == end, hosts_object(&e, &start));
         let (t, rev) = (Instant::now(), e.revision());
         // 1초 안에 이어 넣은 글은 되돌리기 하나로 묶이므로 때를 벌린다.
         match e.apply(&act(start, end), out.done as u64 * 10_000) {
             Ok(_) if e.revision() == rev => out.refused.push(if empty { "글 없음" } else { "할 일 없음" }.into()),
             Ok(_) => {
                 out.done += 1;
+                out.hosts += usize::from(host);
                 let put = ms(t);
                 let t = Instant::now();
                 e.undo(0).ok()??;
@@ -1020,6 +1053,7 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     if out.done == 0 {
         return Some(out);
     }
+    out.objects.1 = objects(&e);
     let saved = match save(&mut e) {
         Ok(x) => x,
         Err(_) => {
@@ -1117,6 +1151,8 @@ fn print_docs(part: &str, docs: &[(usize, Edited)]) {
         n(|d| d.differs.is_some()),
         pct(n(|d| d.restored == Some(true)), passed)
     );
+    let fewer: Vec<_> = docs.iter().filter(|(_, d)| d.objects.1 < d.objects.0).map(|(i, d)| (*i, d.objects.0, d.objects.1)).collect();
+    eprintln!("  표·그림을 품은 문단을 고친 것 {}, 고친 뒤 화면의 개체가 준 문서(번호, 앞, 뒤) {fewer:?}", sum(|d| d.hosts));
     let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
     eprintln!("  고치기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
     for (i, d) in docs {

@@ -7,7 +7,7 @@
 //! 모형 문단 값(줄 배치·세로 자리 포함, `state`).
 //! 문서는 testkit 것만 쓴다: `format_fixture_with(hwpx, true)`(본문 문단 0~7, 문단 6 = 2×2 표, 글머리표·번호 모양
 //! 하나씩)와 `hwp_fixture(3)`·`hwpx_fixture(3)`(쪽을 넘는 문단 무리).
-//! 시간 재기(`batch_timing`)는 무시 시험이다: `--release --ignored --nocapture`로 돌린다.
+//! 시간 재기(`batch_timing`)와 표본 견줌(`batch_equals_one_by_one_corpus`)은 무시 시험이다: `--release --ignored --nocapture`로 돌린다.
 #![cfg(feature = "testkit")]
 
 use std::time::Instant;
@@ -330,6 +330,86 @@ fn batch_equals_one_by_one_pages() {
             }
         }
     });
+}
+
+// ---- 표본 ----
+
+/// 같은 고침을 창으로 한 번에 준 문서와 창 없이 하나씩 준 문서가 같은가. 다르면 다른 곳의 이름, 받지 않는 고침이면 `None`.
+fn corpus_pair(o: &[u8], from: u32, to: u32, fix: &Fix) -> Option<Result<(), &'static str>> {
+    let mut batch = DocEngine::open(o).ok()?;
+    let mut single = DocEngine::open(o).ok()?;
+    batch.apply(&[fix.cmd(body(from), body(to))], 1_000).ok()?;
+    set_format_window_for_test(Some(false));
+    let each = (from..=to).try_for_each(|p| single.apply(&[fix.cmd(body(p), body(p))], 20_000 + u64::from(p) * 10_000).map(drop));
+    set_format_window_for_test(None);
+    // 잠긴 문단은 무리로 주면 건너뛰고 하나로 주면 거절한다.
+    each.ok()?;
+    let (a, b) = (state(&mut batch), state(&mut single));
+    Some(match () {
+        () if a.0 != b.0 => Err("모양"),
+        () if a.1 != b.1 => Err("글"),
+        () if a.2 != b.2 => Err("쪽 수"),
+        () if a.4 != b.4 => Err("모형 문단(줄 배치·세로 자리)"),
+        () if a.3 != b.3 => Err("저장"),
+        () => Ok(()),
+    })
+}
+
+/// 표본 문서(`BITGEUL_CORPUS_DIR`)의 첫 구역 앞·가운데·뒤 네 문단씩에 창과 창 없는 길을 견준다. 확장자마다 정렬한 순번이
+/// `BITGEUL_FORMAT_STRIDE`(기본 5)의 배수인 것 가운데 60쪽까지만. `BITGEUL_CORPUS_SHARD=k/n`으로 나눈다. 순번과 숫자만 찍는다.
+#[test]
+#[ignore = "표본: BITGEUL_CORPUS_DIR, --release --ignored --nocapture"]
+fn batch_equals_one_by_one_corpus() {
+    fn collect(dir: &std::path::Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
+        for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                collect(&p, ext, out);
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+                out.push(p);
+            }
+        }
+    }
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
+    let stride: usize = std::env::var("BITGEUL_FORMAT_STRIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let shard = std::env::var("BITGEUL_CORPUS_SHARD").ok();
+    let (k, n) = shard.as_deref().and_then(|v| v.split_once('/')).map_or((0, 1), |(k, n)| (k.parse().unwrap(), n.parse().unwrap()));
+    let mut bad = Vec::new();
+    for ext in ["hwp", "hwpx"] {
+        let mut files = Vec::new();
+        collect(std::path::Path::new(&dir), ext, &mut files);
+        files.sort();
+        let (mut docs, mut same, mut refused) = (0, 0, 0);
+        for (i, p) in files.iter().enumerate().filter(|(i, _)| i % stride == 0 && i / stride % n == k) {
+            let Ok(o) = std::fs::read(p) else { continue };
+            let run = std::thread::Builder::new().stack_size(WORKER_STACK_BYTES).spawn(move || {
+                let mut e = DocEngine::open(&o).ok().filter(|e| e.editability().editable && e.core_for_test().page_count() <= 60)?;
+                let count = e.core_for_test().document().sections.first()?.paragraphs.len() as u32;
+                let style = e.catalog().ok()?.styles.iter().map(|s| s.id).find(|id| *id != 0);
+                let mut fixes = vec![
+                    pp(|p| p.align = Some(Align::Center)),
+                    pp(|p| p.line_spacing = Some(LineSpacing::Percent(250))),
+                    pp(|p| p.indent = Some(3000)),
+                ];
+                fixes.extend(style.map(Fix::Style));
+                let mut starts = vec![0, count / 2, count.saturating_sub(4)];
+                starts.dedup();
+                let pairs = starts.iter().flat_map(|&a| fixes.iter().map(move |f| (a, (a + 3).min(count - 1), f)));
+                Some(pairs.map(|(a, b, f)| corpus_pair(&o, a, b, f)).collect::<Vec<_>>())
+            });
+            match run.expect("스레드").join() {
+                Ok(None) => {}
+                Ok(Some(got)) => {
+                    docs += 1;
+                    refused += got.iter().filter(|r| r.is_none()).count();
+                    same += got.iter().filter(|r| matches!(r, Some(Ok(())))).count();
+                    bad.extend(got.into_iter().enumerate().filter_map(|(j, r)| Some((ext, i, j, r?.err()?))));
+                }
+                Err(_) => bad.push((ext, i, 0, "패닉")),
+            }
+        }
+        eprintln!("{ext}: 문서 {docs}, 같음 {same}, 받지 않음 {refused}");
+    }
+    assert!(bad.is_empty(), "다름(형식, 순번, 고침, 곳) {}개: {bad:?}", bad.len());
 }
 
 // ---- 시간 재기 ----
