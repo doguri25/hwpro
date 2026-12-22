@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: { conditions: ['browser'] },
   test: {
     environment: 'jsdom',
+    // 앱 전체를 처음 불러오는 준비(beforeEach)가 붐비는 기계에서 10초를 넘긴다.
+    hookTimeout: 30_000,
     include: ['src/**/*.test.ts'],
     // docfonts.test.ts가 CSS 원문(?raw)을 읽는다. 기본값은 CSS를 빈 글로 바꾼다.
     css: { include: [/docfonts\.css/] },
