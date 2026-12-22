@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 사용법:
-#   scripts/check-no-network.sh [폴더]     폴더(없으면 make_fixtures로 만든 testkit 폴더)의 문서를 corpus로 열어
+#   scripts/check-no-network.sh [폴더]     폴더(없으면 make_fixtures로 만든 testkit 폴더)의 문서를 corpus로 열고,
+#                                           이어서 no_net_tour(열기·저장·PDF·키 없는 AI·녹음·모두 제거 미리 보기)를 돌려
 #                                           strace 아래에서 네트워크로 나가는 시도가 없는지 확인한다.
 #   scripts/check-no-network.sh --self-test  판정 함수가 실제로 잡는지(IPv4·IPv6·DNS 소켓) 시험한다.
-# 종료 코드: 0 통과, 1 네트워크 시도를 찾음/시험 실패, 2 쓰임새 오류·도구 없음.
+# 종료 코드: 0 통과, 1 네트워크 시도를 찾음/시험 실패(순회가 1로 끝난 것 포함), 2 쓰임새 오류·도구 없음.
 #
 # 판정(strace -f 기록의 한 줄이라도 아래에 걸리면 실패):
 #   - AF_INET / AF_INET6  : connect·sendto·sendmsg·sendmmsg·socket 어느 줄이든. 소켓을 만드는 것만으로도 실패로 본다.
@@ -91,10 +92,12 @@ fi
 
 DIR="${1:-}"
 CORPUS="$TARGET/release/examples/corpus"
+TOUR="$TARGET/release/examples/no_net_tour"
 # 늘 빌드한다. 실행 파일이 있다고 건너뛰면 옛 코드로 통과할 수 있다(최신이면 cargo가 금방 끝낸다).
 step "릴리스 예제 빌드(최신이면 금방 끝난다)"
 cargo build --release -j "${CARGO_BUILD_JOBS:-2}" -p bitgeul-core --features testkit --examples || { fail "빌드 실패"; exit 2; }
 [ -x "$CORPUS" ] || { fail "빌드했지만 실행 파일이 없다: $CORPUS"; exit 2; }
+[ -x "$TOUR" ] || { fail "빌드했지만 실행 파일이 없다: $TOUR"; exit 2; }
 if [ -z "$DIR" ]; then
   DIR="$TARGET/fixtures-net"
   rm -rf "$DIR"
@@ -131,4 +134,25 @@ if [ "$BAD_COUNT" -ge 1 ]; then
   fail "네트워크로 나가는 시도 $BAD_COUNT줄(위, 최대 20줄)"
   exit 1
 fi
-echo "[통과] check-no-network: AF_INET/AF_INET6/이름 풀이 0건"
+echo "[통과] corpus: AF_INET/AF_INET6/이름 풀이 0건"
+
+# 순회: 같은 판정에 더해 순회 자신의 종료 코드도 본다(기대와 다른 단계가 있으면 1). 0이 아니면 실패.
+TLOG="$TARGET/strace-tour.log"
+step "no_net_tour를 strace 아래에서 실행: $DIR"
+strace -f -qq -tt -e "trace=$TRACE" -o "$TLOG" "$TOUR" "$DIR" >"$TARGET/check-no-network-tour.out" 2>&1
+TRC=$?
+tail -3 "$TARGET/check-no-network-tour.out"
+step "no_net_tour 종료 코드 $TRC, 기록 $(wc -l <"$TLOG")줄: $TLOG"
+judge "$TLOG"
+step "AF_NETLINK 줄 $NETLINK_COUNT개(허용)"
+TFAIL=0
+if [ "$BAD_COUNT" -ge 1 ]; then
+  fail "순회가 네트워크로 나가는 시도 $BAD_COUNT줄(위, 최대 20줄)"
+  TFAIL=1
+fi
+if [ "$TRC" -ne 0 ]; then
+  fail "no_net_tour가 0이 아닌 코드 $TRC로 끝남(단계가 기대와 달랐거나 시작하지 못함, 위 출력 참고)"
+  TFAIL=1
+fi
+[ "$TFAIL" -eq 0 ] || exit 1
+echo "[통과] check-no-network: AF_INET/AF_INET6/이름 풀이 0건(corpus·no_net_tour)"
