@@ -200,6 +200,8 @@ export type HistorySource = 'typed' | 'replace' | 'restore' | 'revert' | 'ai' | 
 export interface HistoryEntry { version: number; atMs: number; size: number; sources: HistorySource[]; original: boolean; readable: boolean; current: boolean }
 export interface HistoryList { docId: DocId; entries: HistoryEntry[] }
 export interface HistorySvg { docId: DocId; version: number; page: number; pageCount: number; svg: string }
+/** `rec_audio`의 답(두 번째 바퀴 H1): 16kHz 한 채널 16비트 WAV 조각(base64). `ms`는 실제로 담긴 길이(끝을 넘은 자리면 0). */
+export interface RecAudio { wav: string; fromMs: number; ms: number; totalMs: number }
 export type DiffKind = 'added' | 'changed' | 'removed';
 export interface DiffMark { kind: DiffKind; at: TextPos; page: number; y: number; height: number }
 export interface HistoryDiff { docId: DocId; version: number; revision: number; tooMany: boolean; added: number; changed: number; removed: number; marks: DiffMark[] }
@@ -893,6 +895,10 @@ export function isHistorySvg(v: unknown): v is HistorySvg {
     isUint(v.pageCount) &&
     isStr(v.svg)
   );
+}
+
+export function isRecAudio(v: unknown): v is RecAudio {
+  return isRec(v) && hasExactKeys(v, ['wav', 'fromMs', 'ms', 'totalMs']) && isStr(v.wav) && isUint(v.fromMs) && isUint(v.ms) && isUint(v.totalMs);
 }
 
 function isDiffMark(v: unknown): v is DiffMark {

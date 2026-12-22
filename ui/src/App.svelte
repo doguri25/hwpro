@@ -15,6 +15,7 @@
   import { fmtClock, REC_TEXT } from './lib/rec/recText';
   import { insertLines } from './lib/rec/insertLines';
   import { SummarySession } from './lib/rec/summarySession.svelte';
+  import { RecPlayer } from './lib/rec/player.svelte';
   import { SUMMARY_TEXT } from './lib/rec/summaryText';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
@@ -508,6 +509,8 @@
   const rec = new RecSession(backend, (text, ms) => say(text, ms));
   // 첫 바퀴 E3 녹음 요약: 사용자가 누를 때만 보낸다. 카드는 FeatureLayer가 그린다.
   const summary = new SummarySession(backend, (text, ms) => say(text, ms));
+  // 두 번째 바퀴 H1: 받아 적은 줄·요약 근거를 눌러 듣기. 녹음 중에는 틀지 않는다.
+  const player = new RecPlayer(backend, (text, ms) => say(text, ms), { blocked: () => rec.recording || rec.state === 'starting' });
 
   /** 요약 카드의 "문서에 넣기": 지금 탭의 커서가 있는 문단을 가르지 않고 그 뒤에(맨 앞이면 앞에) 한 번에. 넣었으면 true(카드가 닫힌다). */
   async function insertSummary(text: string): Promise<boolean> {
@@ -1178,7 +1181,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} oninsertsummary={insertSummary} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} {player} oninsertsummary={insertSummary} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

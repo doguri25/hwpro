@@ -150,3 +150,35 @@ test('record_survives_tab_close_then_summary_into_markdown', async ({ page, requ
   await cmd(request, 'doc_flush', { docId: list[0].docId });
   await expect.poll(bytes).toBe(before);
 });
+
+// H1: 받아 적은 줄을 누르면 그 줄 시작에서 조금 앞부터 소리가 나고 줄이 밝아지며, Esc로 멈춘다(패널은 남는다).
+test('record_line_press_plays_then_esc_stops', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', `play-${theme}`);
+  await openForEdit(page, theme, path);
+  await bar(page).fill('/녹음');
+  await bar(page).press('Enter');
+  const panel = recPanel(page);
+  await expect(panel.locator('.line').first()).toBeVisible({ timeout: 20_000 });
+  // 녹음 중에는 줄을 누를 수 없다.
+  await expect(panel.locator('button.line').first()).toBeDisabled();
+  await panel.getByRole('button', { name: '멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+  await expect(panel.getByTestId('rec-finishing')).toHaveCount(0, { timeout: 30_000 });
+
+  const line = panel.locator('button.line').first();
+  await expect(line).toBeEnabled();
+  const asked = page.waitForResponse('**/cmd/rec_audio');
+  await line.click();
+  const chunk = await (await asked).json();
+  expect(chunk.ms).toBeGreaterThan(0);
+  expect(chunk.fromMs).toBe(0); // 첫 줄은 맨 앞에서 시작한다(0.3초 앞은 0으로 자른다)
+  await expect(line).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByText('소리를 틀지 못했습니다.')).toHaveCount(0);
+  await page.evaluate(() => (document.documentElement.dataset.effects = 'full'));
+  await shot(page, `rec-play-${theme}`);
+
+  await page.keyboard.press('Escape');
+  await expect(line).not.toHaveAttribute('aria-current', 'true');
+  await expect(panel).toBeVisible();
+  await page.evaluate(() => (document.documentElement.dataset.effects = 'plain'));
+});

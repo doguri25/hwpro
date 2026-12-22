@@ -1,7 +1,7 @@
 //! 네트워크로 나가지 않음 확인용 순회: `no_net_tour <fixture_dir>` (`scripts/check-no-network.sh`가 strace 아래 돌린다).
 //!
 //! 임시 데이터 폴더로 핵심부를 만들고 앱이 쓰는 것과 같은 `dispatch` 명령으로 문서 열기·고치기·저장(hwpx·md·odt),
-//! PDF 내보내기, 키 없는 `ai_suggest`·`ai_summarize`(`AI_NO_KEY`), 모델 없는 녹음(사인파), 비밀 값 상태, 모두 제거 미리 보기를 차례로 한다.
+//! PDF 내보내기, 키 없는 `ai_suggest`·`ai_summarize`(`AI_NO_KEY`), 모델 없는 녹음(사인파)과 그 소리 조각 읽기(`rec_audio`), 비밀 값 상태, 모두 제거 미리 보기를 차례로 한다.
 //! 네트워크 정책·AI 제공자는 가짜로 바꾸지 않는다: 진짜 제공자가 키가 없어 소켓을 만들기 전에 멈추는 것을 보는 것이 목적이다.
 //! 단계마다 기대와 다르면 한 줄 적고 종료 코드 1, 쓰임새 오류는 2. 문서는 `<fixture_dir>`에 있으면 그것을 복사해 쓰고,
 //! 없으면 `testkit`으로 임시 폴더에 만든다(원본은 고치지 않는다).
@@ -47,6 +47,7 @@ fn steps() -> Vec<Step> {
         ("model_status", model_status),
         ("rec_start·rec_status·rec_stop(사인파)", rec_cycle),
         ("rec_list", rec_list),
+        ("rec_audio(소리 조각)", rec_audio),
         ("키 없이 ai_summarize", summary_no_key),
         ("wipe_plan(미리 보기만)", wipe_plan),
     ]
@@ -180,6 +181,23 @@ fn rec_list(t: &mut Tour) -> Result<(), String> {
     let r = call(&t.core, "rec_list", json!({ "docId": t.first }))?;
     if r.as_array().map(Vec::len) != Some(1) {
         return Err(format!("rec_list가 녹음 하나가 아님: {r}"));
+    }
+    Ok(())
+}
+
+/// 방금 멈춘 녹음에서 소리 조각을 읽는다(H1): 있는 자리는 담겨 오고, 끝을 넘은 자리는 빈 조각이다. 읽기뿐이라 네트워크와 상관없다.
+fn rec_audio(t: &mut Tour) -> Result<(), String> {
+    let r = call(&t.core, "rec_list", json!({ "docId": t.first }))?;
+    let rec_id = r[0]["recId"].as_str().ok_or("rec_list 답에 recId가 없음")?.to_string();
+    let total = r[0]["ms"].as_u64().unwrap_or(0);
+    let head = call(&t.core, "rec_audio", json!({ "recId": rec_id, "fromMs": 0, "ms": 500 }))?;
+    let ms = head["ms"].as_u64().unwrap_or(0);
+    if ms == 0 || ms > 500 || head["wav"].as_str().is_none_or(str::is_empty) || head["totalMs"].as_u64().unwrap_or(0) == 0 {
+        return Err(format!("rec_audio가 앞쪽 조각을 주지 않음: ms {ms}, totalMs {}", head["totalMs"]));
+    }
+    let past = call(&t.core, "rec_audio", json!({ "recId": rec_id, "fromMs": total + 10_000, "ms": 500 }))?;
+    if past["ms"] != 0 {
+        return Err(format!("rec_audio가 끝을 넘은 자리에서 빈 조각이 아님: {}", past["ms"]));
     }
     Ok(())
 }

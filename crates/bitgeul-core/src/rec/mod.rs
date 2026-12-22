@@ -25,6 +25,7 @@
 //!   그대로다(줄만 빠진다). 전사기를 만들지 못하면 통로를 닫는다(쓰기 스레드가 보내기를 그만둔다).
 //! - **목소리 크기**([`level`])는 소리 콜백이 원자 값에 적고 [`Recorder::level`]이 읽기만 한다(잠금 없음).
 
+pub mod audio;
 pub mod level;
 pub mod resample;
 pub mod store;

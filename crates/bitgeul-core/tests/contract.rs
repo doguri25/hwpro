@@ -17,6 +17,7 @@ use bitgeul_core::protocol::{
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
 };
+use bitgeul_core::rec::audio::AudioChunk;
 use bitgeul_core::AppInfo;
 use serde::Serialize;
 use serde_json::Value;
@@ -415,6 +416,16 @@ fn history_list() -> HistoryList {
         ],
     }
 }
+/// `rec_audio`의 답 한 건(H1). 소리 네 표본(0, 1000, -1000, 32767)을 담은 16kHz 한 채널 16비트 WAV.
+fn rec_audio() -> AudioChunk {
+    AudioChunk {
+        wav: "UklGRiwAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQgAAAAAAOgDGPz/fw==".into(),
+        from_ms: 1500,
+        ms: 0,
+        total_ms: 9000,
+    }
+}
+
 fn history_svg() -> HistorySvg {
     HistorySvg {
         doc_id: "d1".into(),
@@ -496,6 +507,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("history_diff.json", j(&history_diff())),
         ("history_restored.json", j(&history_restored())),
         ("file_report.json", j(&file_report())),
+        ("rec_audio.json", j(&rec_audio())),
         // 모든 오류 코드와 사용자 문구(선언 순서). 코드를 더하거나 문구를 바꾸면 이 파일도 바뀌어야 한다.
         (
             "error_codes.json",
@@ -1121,6 +1133,15 @@ fn history_list_matches_contract() {
     );
     let back: HistoryList = serde_json::from_value(v).unwrap();
     assert_eq!(back, history_list());
+}
+
+#[test]
+fn rec_audio_matches_contract() {
+    let v = stored("rec_audio.json");
+    assert_eq!(v["fromMs"], 1500);
+    assert_eq!(v["totalMs"], 9000);
+    let back: AudioChunk = serde_json::from_value(v).unwrap();
+    assert_eq!(back, rec_audio());
 }
 
 #[test]

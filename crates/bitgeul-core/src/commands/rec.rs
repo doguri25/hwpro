@@ -15,6 +15,9 @@
 //!   늦은 줄을 받는다. 거짓이 된 답의 `lines`가 마지막이고, 그때는 받아 적은 글도 파일에 있다.
 //! - `rec_level {}` → `{ level }`(0~1). 최근 100ms의 목소리 크기를 로그로 편 값, 녹음 중이 아니면 0. 원자 값을 읽기만 한다
 //!   (화면이 녹음 중에 초당 10번 묻는다).
+//! - `rec_audio { recId, fromMs, ms }` → `{ wav, fromMs, ms, totalMs }`(H1). 16kHz 한 채널 16비트 WAV 조각(base64). `ms`는 1~30000으로 자르고,
+//!   파일 끝을 넘으면 있는 만큼만, `fromMs`가 끝을 넘으면 빈 조각(`ms: 0`). 번호 꼴이 아니면 `BAD_ARGS`, 쓰는 중인 녹음이면 `REC_BUSY`,
+//!   녹음이 없으면 `NOT_FOUND`. 경로는 받지 않고 파일은 조각만 읽는다(`crate::rec::audio`).
 //! - `rec_list { docId }` → `[RecInfo]`(그 문서 번호에 이어진 녹음, 오래된 것부터). 문서 번호가 없는 새 문서는 빈 목록.
 //!
 //! 전사(E2, 규칙은 `crate::rec`·`crate::stt`): `rec_start` 때 `CoreConfig::stt`의 공장이 전사기를 만들 수 있으면
@@ -32,8 +35,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Core;
-use crate::protocol::{CmdError, DocArgs};
-use crate::rec::{store, RecInfo};
+use crate::protocol::{CmdError, DocArgs, ErrorCode};
+use crate::rec::{audio, store, RecInfo};
 
 pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Value, CmdError>> {
     Some(match name {
@@ -45,6 +48,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "rec_status" => rec_status(core, args),
         "rec_level" => Ok(serde_json::json!({ "level": core.config().recorder.level() })),
         "rec_list" => rec_list(core, args),
+        "rec_audio" => rec_audio(core, args),
         "model_status" => {
             let cfg = core.config();
             super::json(&cfg.stt.status(&cfg.data_dir))
@@ -97,10 +101,30 @@ fn rec_list(core: &Core, args: Value) -> Result<Value, CmdError> {
     super::json(&list)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioArgs {
+    rec_id: String,
+    from_ms: u64,
+    ms: u64,
+}
+
+fn rec_audio(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: AudioArgs = super::parse(args)?;
+    let cfg = core.config();
+    // 번호 꼴을 보고 나서야 경로를 짠다(`rec_dir`가 `valid_rec_id`를 거친다).
+    let dir = store::rec_dir(&cfg.data_dir, &a.rec_id).ok_or_else(|| CmdError::new(ErrorCode::BadArgs))?;
+    // 쓰고 있는 녹음은 소리 머리가 아직 덜 찼다.
+    if cfg.recorder.is_writing(&a.rec_id) {
+        return Err(CmdError::new(ErrorCode::RecBusy));
+    }
+    let chunk = audio::read_chunk(&dir, a.from_ms, a.ms).map_err(CmdError::new)?;
+    super::json(&chunk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ErrorCode;
 
     #[test]
     fn unknown_rec_names_fall_through() {

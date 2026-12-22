@@ -12,9 +12,10 @@
   import type { AiSession } from '../ai/aiSession.svelte';
   import RecordPanel from '../rec/RecordPanel.svelte';
   import type { RecSession } from '../rec/recSession.svelte';
+  import type { RecPlayer } from '../rec/player.svelte';
   import SummaryCard from '../rec/SummaryCard.svelte';
   import type { SummarySession } from '../rec/summarySession.svelte';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   // D3: 말로 고치기 세션(App이 만든다)과 지금 탭. 제안 카드는 지금 탭의 제안일 때만 보인다.
   // E3: 녹음 패널과 요약 카드는 탭과 무관하게 떠 있다(탭을 닫거나 옮겨도 녹음을 멈출 수 있어야 한다). 넣기는 App이 지금 탭에 한다.
@@ -25,6 +26,7 @@
     rec = null,
     summary = null,
     oninsertsummary,
+    player = null,
   }: {
     onfocusreturn?: () => void;
     ai?: AiSession | null;
@@ -32,6 +34,8 @@
     rec?: RecSession | null;
     summary?: SummarySession | null;
     oninsertsummary?: (text: string) => Promise<boolean>;
+    /** H1: 받아 적은 줄·요약 근거를 눌러 듣기. App이 하나 만든다. */
+    player?: RecPlayer | null;
   } = $props();
 
   let settingsOpen = $state(false);
@@ -89,6 +93,18 @@
   const covered = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
   const summaryShown = $derived(!!summary?.open && !covered);
 
+  // H1: 녹음을 시작하면 나오던 소리를 멈추고, 탭을 옮겨도 멈춘다(패널·카드가 닫히면 그쪽에서 멈춘다).
+  const recBusy = $derived(!!rec && (rec.recording || rec.state === 'starting'));
+  $effect(() => {
+    if (recBusy) untrack(() => player?.stop());
+  });
+  let docBefore: string | null | undefined;
+  $effect(() => {
+    const d = activeDocId;
+    if (docBefore !== undefined && d !== docBefore) untrack(() => player?.stop());
+    docBefore = d;
+  });
+
   // 카드가 사라져(닫기·실패·그만두기) 초점이 갈 곳을 잃었으면 종이로 돌린다.
   let summaryWasOpen = false;
   $effect(() => {
@@ -123,6 +139,7 @@
     onsummarize={summary && !summary.open ? (id) => void summary.run(id) : undefined}
     summaryNotice={!!summary && !summary.noticed}
     compact={summaryShown || covered}
+    {player}
   />
 {/if}
 {#if summary && summaryShown}
@@ -132,5 +149,7 @@
     lineCount={rec?.info && rec.info.recId === summary.recId ? rec.lines.length : 0}
     oninsert={oninsertsummary}
     onjump={(i) => recPanel?.showLine(i)}
+    {player}
+    {recBusy}
   />
 {/if}

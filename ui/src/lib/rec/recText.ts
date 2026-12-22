@@ -26,6 +26,11 @@ export const REC_TEXT = {
   barRecording: '녹음 중',
   startFailed: '녹음을 시작하지 못했습니다.',
   stopFailed: '녹음을 멈추지 못했습니다. 다시 눌러 주세요.',
+  /** 받아 적은 줄·근거 시각을 눌러 듣기(두 번째 바퀴 H1). */
+  playFailed: '소리를 틀지 못했습니다.',
+  playHint: '이 줄부터 듣기. 다시 누르거나 Esc를 누르면 멈춥니다.',
+  playBlocked: '녹음 중에는 들을 수 없습니다. 멈춘 뒤에 눌러 주세요.',
+  playSource: (clock: string) => `${clock}부터 듣기`,
 } as const;
 
 export const REC_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {

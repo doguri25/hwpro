@@ -3,8 +3,11 @@
   // 위: 녹음 표시·지난 시간·멈추기. 가운데: 받아 적은 글이 줄마다 흐른다(아래로 따라가되 위로 올려 읽는 중이면 따라가지 않는다).
   // 멈춘 뒤: 저장 알림·요약하기(E3)·글 복사·닫기. 받아 적기가 덜 끝났으면 한 줄로 알리고 "요약하기"는 끝난 뒤에 뜬다. Esc는 닫기(녹음 중이면 닫지 않고 한 줄 안내).
   // 요약 카드 따위가 위에 함께 뜨면(`compact`) 아래쪽으로 줄어 겹치지 않는다.
+  // 멈춘 뒤에는 받아 적은 줄이 단추다(H1): 누르면 그 줄 시작에서 0.3초 앞부터 소리가 나고, 나오는 줄이 밝아진다(`aria-current`).
+  // 다시 누르거나 Esc면 소리만 멈춘다(패널은 그대로). 녹음 중에는 누를 수 없고, 패널이 닫히면 소리도 멈춘다.
   import { onDestroy, tick } from 'svelte';
   import type { RecSession } from './recSession.svelte';
+  import { lineAt, playFrom, type RecPlayer } from './player.svelte';
   import { REC_TEXT, fmtClock } from './recText';
   import { SUMMARY_TEXT } from './summaryText';
 
@@ -14,6 +17,7 @@
     onsummarize,
     summaryNotice = false,
     compact = false,
+    player = null,
   }: {
     session: RecSession;
     onclose?: () => void;
@@ -23,6 +27,8 @@
     summaryNotice?: boolean;
     /** 다른 카드와 함께 떠 있다: 아래쪽으로 줄인다. */
     compact?: boolean;
+    /** 줄을 눌러 듣기(H1). 없으면 줄은 그냥 글이다. */
+    player?: RecPlayer | null;
   } = $props();
 
   let box = $state<HTMLElement>();
@@ -36,6 +42,30 @@
   const clock = $derived(fmtClock(session.ms));
   /** 요약할 수 있는 녹음(멈췄고 받아 적기가 끝났고 글이 있다). */
   const summarizable = $derived(done && !session.finishing && onsummarize && session.info?.hasTranscript ? session.info.recId : null);
+
+  /** 소리를 틀 수 있는 녹음 번호: 멈춘 뒤의 그 녹음. 녹음 중(여는 중·멈추는 중 포함)에는 없다. */
+  const playId = $derived(player && done && !recording ? (session.info?.recId ?? null) : null);
+  const recBusy = $derived(recording || session.state === 'starting');
+  /** 지금 나오는 줄(이 패널의 녹음일 때). 없으면 -1. */
+  const nowLine = $derived(player?.playing && player.playing.recId === playId ? lineAt(session.lines, player.playing.ms) : -1);
+
+  /** 줄을 누른다: 나오는 줄이면 멈추고, 아니면 그 줄 시작에서 0.3초 앞부터 튼다. */
+  function press(i: number) {
+    const l = session.lines[i];
+    if (!player || playId === null || !l) return;
+    if (nowLine === i) player.stop();
+    else void player.play(playId, playFrom(l.startMs));
+  }
+
+  // 나오는 줄이 바뀌면 보이는 자리로 따라간다(사용자가 위로 올려 읽는 중이어도 나오는 줄은 보이게).
+  $effect(() => {
+    const i = nowLine;
+    if (i < 0) return;
+    void tick().then(() => scroller?.querySelectorAll<HTMLElement>('.line')[i]?.scrollIntoView?.({ block: 'nearest' }));
+  });
+
+  // 패널이 닫히면(그리고 이 패널이 튼 소리가 있으면) 소리도 멈춘다.
+  onDestroy(() => player?.stop());
 
   /** 패널의 첫 단추에 초점을 준다. */
   export function focus(): void {
@@ -93,7 +123,9 @@
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      // 소리가 나오는 중이면 소리만 멈춘다. 한 번 더 누르면 닫힌다.
+      if (player?.playing) player.stop();
+      else close();
     }
   }
 </script>
@@ -122,7 +154,19 @@
 
   <div class="lines" bind:this={scroller} {onscroll} role="log" aria-live="polite" aria-label={REC_TEXT.linesLabel} tabindex="-1">
     {#each session.lines as l, i (i)}
-      <p class="line" class:lit={lit === i}><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></p>
+      {#if player}
+        <button
+          class="line"
+          class:lit={lit === i}
+          class:now={nowLine === i}
+          aria-current={nowLine === i ? 'true' : undefined}
+          disabled={recBusy || playId === null}
+          title={recBusy ? REC_TEXT.playBlocked : REC_TEXT.playHint}
+          onclick={() => press(i)}
+        ><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></button>
+      {:else}
+        <p class="line" class:lit={lit === i}><span class="t">{fmtClock(l.startMs)}</span><span class="x">{l.text}</span></p>
+      {/if}
     {/each}
     {#if noLines}
       <p class="empty" data-testid="rec-nolines">{REC_TEXT.noLines} <code>{REC_TEXT.noLinesCommand}</code></p>
@@ -171,9 +215,16 @@
   @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
   :global([data-effects='plain']) .dot { animation: none; }
   .consent, .note { margin: 0; font-size: 12.5px; line-height: 1.45; padding: 8px 10px; border-radius: 12px; background: var(--inset); }
-  .lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding: 2px 2px 2px 0; }
+  .lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding: 4px 5px 4px 4px; }
   .line { margin: 0; display: flex; gap: 9px; font-size: 14px; line-height: 1.45; align-items: baseline; border-radius: 7px; transition: background-color 0.3s, box-shadow 0.3s; }
-  .line.lit { background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent); }
+  /* 줄이 단추일 때(H1): 글 모양은 그대로 두고 안쪽 여백만 조금 준다(밝힌 테두리가 잘리지 않게 목록 여백도 맞췄다). */
+  button.line {
+    all: unset; box-sizing: border-box; width: 100%; margin: 0; padding: 2px 4px; cursor: pointer;
+    display: flex; gap: 9px; font-size: 14px; line-height: 1.45; align-items: baseline; border-radius: 7px; transition: background-color 0.3s, box-shadow 0.3s;
+  }
+  button.line:disabled { cursor: default; opacity: 0.7; }
+  button.line:disabled.now { opacity: 1; }
+  .line.now, .line.lit { background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent); }
   @media (prefers-reduced-motion: reduce) { .line { transition: none; } }
   .t { flex: none; font-size: 11.5px; color: var(--sub); font-variant-numeric: tabular-nums; }
   .x { overflow-wrap: anywhere; }
@@ -181,7 +232,7 @@
   .empty code { font-family: inherit; font-weight: 700; color: var(--accent); }
   .saved { margin: 0; font-size: 13.5px; font-weight: 700; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; }
-  button {
+  header button, .btns button {
     all: unset;
     box-sizing: border-box;
     height: 36px;
@@ -194,6 +245,7 @@
     box-shadow: inset 0 0 0 1px var(--keycap);
   }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.line:focus-visible { outline-offset: -2px; }
   .stop { margin-left: 6px; height: 32px; background: var(--grad); color: var(--on-grad); box-shadow: none; }
   .summarize { flex: 1 0 100%; }
   .summarize, .copy.main { background: var(--grad); color: var(--on-grad); box-shadow: none; }

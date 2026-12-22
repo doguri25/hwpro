@@ -33,6 +33,7 @@ import {
   type PagesInfo,
   type PicInfo,
   type PicPutResult,
+  type RecAudio,
   type Selection,
   type TextPos,
 } from './protocol';
@@ -103,6 +104,8 @@ export interface AppBackend extends Backend {
   recLevel(): Promise<{ level: number }>;
   /** 문서에 딸린 녹음 목록(`rec_list`). */
   recList(docId: DocId): Promise<RecInfo[]>;
+  /** 녹음의 `fromMs`부터 `ms`(1~30000)만큼의 소리(`rec_audio`, 두 번째 바퀴 H1). 쓰는 중이면 `REC_BUSY`, 없으면 `NOT_FOUND`. */
+  recAudio(recId: string, fromMs: number, ms: number): Promise<RecAudio>;
 }
 
 /** `ai_cancel`이 그만둘 것. */
@@ -398,6 +401,7 @@ export function createBackend(): AppBackend {
     recStatus: (since?: number) => call<RecStatus>('rec_status', since === undefined ? {} : { since }),
     recLevel: () => call<{ level: number }>('rec_level', {}),
     recList: (docId: DocId) => call<RecInfo[]>('rec_list', { docId }),
+    recAudio: (recId: string, fromMs: number, ms: number) => call<RecAudio>('rec_audio', { recId, fromMs, ms }),
     // ---- 첫 바퀴 B4 PDF·인쇄 ----
     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),
     pdfSaveDialog: async (docId: DocId, range?: string) => {

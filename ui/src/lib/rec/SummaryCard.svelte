@@ -2,10 +2,11 @@
   // 요약 카드(첫 바퀴 E3): 녹음 패널과 같은 자리·같은 유리판. 패널이 함께 떠 있으면 패널이 아래로 줄고 카드는 그 위에 선다.
   // 요약 글 → 결정 사항 → 할 일(담당·기한). 항목 뒤 시각은 근거 줄이고, 패널에 그 줄이 있으면 누르면 그 줄로 굴려 간다.
   // Esc는 닫기(기다리는 중이면 그만두기). 넣기·보내기는 단추를 눌렀을 때만 한다.
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import type { SummarySource } from '../backend';
   import type { SummarySession } from './summarySession.svelte';
-  import { fmtClock } from './recText';
+  import { REC_TEXT, fmtClock } from './recText';
+  import { playFrom, type RecPlayer } from './player.svelte';
   import { SUMMARY_TEXT, summaryInsertText, todoMeta, ungroundedCount } from './summaryText';
 
   let {
@@ -14,6 +15,8 @@
     lineCount = 0,
     oninsert,
     onjump,
+    player = null,
+    recBusy = false,
   }: {
     session: SummarySession;
     /** 녹음 패널이 아래에 함께 떠 있다. */
@@ -23,6 +26,10 @@
     /** 문서에 넣는다. 넣었으면 true(카드를 닫는다). */
     oninsert?: (text: string) => Promise<boolean>;
     onjump?: (line: number) => void;
+    /** 근거 시각을 눌러 듣기(H1). 없으면 시각은 패널에 그 줄이 있을 때만 단추다. */
+    player?: RecPlayer | null;
+    /** 녹음 중이라 들을 수 없다(단추를 흐리게). */
+    recBusy?: boolean;
   } = $props();
 
   const SOURCES_MAX = 3;
@@ -53,6 +60,15 @@
     before = p;
   });
 
+  // 카드가 사라지면 그 카드에서 튼 소리도 멈춘다.
+  onDestroy(() => player?.stop());
+
+  /** 근거 시각을 누른다: 그 시각 0.3초 앞부터 틀고, 받아 적은 줄이 패널에 보이면 그 줄로 옮겨 간다. */
+  function pressSource(s: SummarySource) {
+    if (player && session.recId !== null) void player.play(session.recId, playFrom(s.startMs));
+    if (s.line < lineCount) onjump?.(s.line);
+  }
+
   /** 눌린 단추가 사라져도 초점이 카드 안에 남게 상자로 옮기고 부른다. */
   function send(again: boolean) {
     const id = session.recId;
@@ -82,7 +98,8 @@
     if (e.key !== 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
-    if (session.busy) cancel();
+    if (player?.playing) player.stop(); // 소리가 나오는 중이면 소리만 멈춘다
+    else if (session.busy) cancel();
     else session.close();
   }
 </script>
@@ -90,7 +107,9 @@
 {#snippet sources(list: SummarySource[], grounded: boolean)}
   {#if grounded}
     {#each list.slice(0, SOURCES_MAX) as s (s.line)}
-      {#if s.line < lineCount}
+      {#if player}
+        <button class="src" aria-label={REC_TEXT.playSource(fmtClock(s.startMs))} title={recBusy ? REC_TEXT.playBlocked : REC_TEXT.playHint} disabled={recBusy} onclick={() => pressSource(s)}>{fmtClock(s.startMs)}</button>
+      {:else if s.line < lineCount}
         <button class="src" aria-label={SUMMARY_TEXT.jump(fmtClock(s.startMs))} onclick={() => onjump?.(s.line)}>{fmtClock(s.startMs)}</button>
       {:else}
         <span class="src plain">{fmtClock(s.startMs)}</span>
@@ -202,6 +221,7 @@
   }
   .btn.first { background: var(--grad); color: var(--on-grad); box-shadow: none; }
   .btn:disabled { opacity: 0.6; cursor: default; }
+  button.src:disabled { opacity: 0.6; cursor: default; }
   .btn:focus-visible, button.src:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 1239px) {
     .sum { top: auto; bottom: 110px; width: 240px; max-height: min(420px, calc(100% - 194px)); }

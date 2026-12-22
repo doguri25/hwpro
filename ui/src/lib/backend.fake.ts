@@ -1,6 +1,7 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecLine, type RecStatus, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
+import { encodeWav } from './rec/wavPcm';
 import {
   FIND_MAX_MATCHES,
   FIXED_FONTS,
@@ -27,6 +28,7 @@ import {
   SPACING_MIN,
 } from './protocol';
 import type {
+  RecAudio,
   DiffKind,
   DiffMark,
   HistoryDiff,
@@ -3006,6 +3008,28 @@ export class FakeBackend implements AppBackend {
   async recList(docId: DocId): Promise<RecInfo[]> {
     this.record('rec_list', { docId });
     return this.recDone.filter((r) => r.docId === docId).map((r) => ({ ...r }));
+  }
+
+  /** 시험 손잡이: 다음 `recAudio`를 이 코드로 거절한다. */
+  audioRejects: ErrorCode[] = [];
+  /** 시험 손잡이: 녹음의 소리 길이(ms). 없으면 `rec_stop`이 알려 준 길이. */
+  audioTotals = new Map<string, number>();
+
+  /** 핵심부처럼 `fromMs`부터 `ms`(1~30000)만큼의 440Hz 사인파를 16kHz WAV로 준다. 쓰는 중이면 `REC_BUSY`, 없는 녹음이면 `NOT_FOUND`. */
+  async recAudio(recId: string, fromMs: number, ms: number): Promise<RecAudio> {
+    this.record('rec_audio', { recId, fromMs, ms });
+    const reject = this.audioRejects.shift();
+    if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
+    if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    const info = this.recDone.find((r) => r.recId === recId);
+    if (!info) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.' });
+    const totalMs = this.audioTotals.get(recId) ?? info.ms;
+    const want = Math.min(Math.max(Math.trunc(ms), 1), 30_000);
+    const got = Math.max(0, Math.min(want, totalMs - fromMs));
+    const first = Math.floor((fromMs * 16_000) / 1000);
+    const n = got * 16;
+    const pcm = Int16Array.from({ length: n }, (_, i) => Math.round(Math.sin((2 * Math.PI * 440 * (first + i)) / 16_000) * 8000));
+    return { wav: encodeWav(pcm), fromMs, ms: got, totalMs };
   }
 
   async devCopyFixture(src: string, dst: string): Promise<void> {
