@@ -329,3 +329,36 @@ test('past_recording_from_the_real_store', async ({ page, request, theme }) => {
     await expect.poll(async () => (await cmd<{ recId: string }[]>(request, 'rec_list', ask)).map((r) => r.recId)).not.toContain(mine.recId);
   }
 });
+
+// 문서 없이도: 첫 화면의 "지난 녹음"에서 열어 글을 넣으면 새 문서가 생기고 거기에 들어간다.
+test('past_recording_from_welcome_into_a_new_document', async ({ page, request, theme }) => {
+  const doc = await cmd<{ docId: string }>(request, 'doc_new', {});
+  await expect.poll(async () => (await cmd<{ status: { state: string } }[]>(request, 'doc_list'))[0]?.status.state).toBe('ready');
+  await cmd(request, 'rec_start', { docId: doc.docId });
+  await expect.poll(async () => (await cmd<{ lines: unknown[] }>(request, 'rec_status', {})).lines.length, { timeout: 20_000 }).toBeGreaterThan(0);
+  const { recId } = await cmd<{ recId: string }>(request, 'rec_stop');
+  await expect.poll(async () => (await cmd<{ transcribing: boolean }>(request, 'rec_status', {})).transcribing).toBe(false);
+  await cmd(request, 'doc_discard', { docId: doc.docId });
+
+  await page.goto(`/?theme=${theme}&effects=plain`);
+  const past = page.getByRole('button', { name: /^지난 녹음 \d+개$/ });
+  await expect(past).toBeInViewport({ ratio: 1 });
+  await shot(page, `welcome-past-${theme}`);
+  await past.click();
+  const first = page.getByTestId('rec-list').locator('button.item').first();
+  await expect(first).toBeFocused();
+  // Esc로 닫으면 초점이 단추로 돌아온다.
+  await page.keyboard.press('Escape');
+  await expect(past).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(first).toHaveAttribute('data-rec', recId);
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Enter');
+  const panel = recPanel(page);
+  await expect(panel.locator('.line').first()).toBeVisible();
+  const lines = await panel.locator('.line .x').allTextContents();
+  await panel.getByRole('button', { name: '글 넣기' }).click();
+  await expect(tabs(page)).toHaveCount(1);
+  const squash = (t: string) => t.replace(/\s+/g, '');
+  await expect.poll(async () => squash(await paperText(page))).toBe(squash(lines.join('')));
+});

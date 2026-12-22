@@ -28,4 +28,19 @@ describe('Welcome', () => {
     flushSync();
     expect(calls).toEqual(['new', 'open']);
   });
+
+  test('지난 녹음 단추는 녹음이 있을 때만 있다', () => {
+    for (const pastCount of [0, 3]) {
+      let opened = 0;
+      const target = document.createElement('div');
+      document.body.append(target);
+      const comp = mount(Welcome, { target, props: { pastCount, onpast: () => opened++ } });
+      flushSync();
+      cleanup.push(() => void unmount(comp));
+      const past = [...target.querySelectorAll('button')].find((b) => b.textContent?.startsWith('지난 녹음'));
+      expect(past?.textContent).toBe(pastCount ? '지난 녹음 3개' : undefined);
+      past?.click();
+      expect(opened).toBe(pastCount ? 1 : 0);
+    }
+  });
 });

@@ -12,6 +12,8 @@ export const REC_TEXT = {
   barKeys: 'Ctrl+Alt+R',
   /** 첫 화면의 단추. */
   startNew: '녹음하며 회의록 쓰기',
+  /** 첫 화면의 단추: 지난 녹음이 있을 때만 보인다. */
+  pastButton: (n: number) => `지난 녹음 ${n}개`,
   recording: '녹음 중',
   stop: '멈추기',
   starting: '녹음을 시작하는 중…',

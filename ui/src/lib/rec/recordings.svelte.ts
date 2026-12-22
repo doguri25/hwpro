@@ -57,8 +57,13 @@ export class Recordings {
     this.phase = 'ready';
   }
 
+  /** 읽은 녹음의 수(못 읽었으면 0). */
+  get count(): number {
+    return this.phase === 'ready' ? this.mine.length + this.others.length : 0;
+  }
+
   get empty(): boolean {
-    return this.phase === 'ready' && this.mine.length + this.others.length === 0;
+    return this.phase === 'ready' && this.count === 0;
   }
 
   /** 한 번 더 누른 지우기. 지웠으면 true. */

@@ -552,6 +552,12 @@
   const rec = new RecSession(backend, (text, ms) => say(text, ms), { model: voiceModel });
   // 지난 녹음 목록(`/녹음목록`). 카드는 FeatureLayer가 그린다.
   const recordings = new Recordings(backend, (text, ms) => say(text, ms));
+  let welcome = $state<ReturnType<typeof Welcome>>();
+  // 첫 화면의 "지난 녹음 N개": 첫 화면이 보일 때와 녹음이 끝났을 때 센다.
+  $effect(() => {
+    const now = rec.recording ? rec.nowId : null;
+    if (started && !tab) untrack(() => void recordings.load(null, now));
+  });
   // 녹음 중 목소리 크기: 빛 무대와 입력 막대의 파형이 함께 묻는다(물음은 초당 10번 하나).
   const voice = new Voice(() => backend.recLevel());
   $effect(() => (rec.recording ? voice.run() : undefined));
@@ -563,6 +569,11 @@
 
   /** 요약 카드의 "문서에 넣기"와 녹음 패널의 "글 넣기": 지금 탭의 커서가 있는 문단을 가르지 않고 그 뒤에(맨 앞이면 앞에) 한 번에. 넣었으면 `did`를 알리고 true(요약 카드는 닫힌다). */
   async function insertText(text: string, did: string): Promise<boolean> {
+    // 문서 없이 넣으면(첫 화면에서 지난 녹음을 열었다) 새 문서를 만들어 거기에 넣는다. 커서가 놓일 때까지만 기다린다.
+    if (!tab) {
+      if ((await newReadyDoc()) === null) return false;
+      for (let i = 0; i < 60 && !docView?.editSession()?.caret; i++) await new Promise((r) => setTimeout(r, 50));
+    }
     const t = tab;
     const st = t?.status;
     if (!t || st?.state !== 'ready') {
@@ -1231,7 +1242,7 @@
   </header>
 
   {#if !tab}
-    {#if started}<Welcome onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} {dragging} />{/if}
+    {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {dragging} />{/if}
   {:else}
     {@const st = tab.status}
     {#if st.state === 'opening'}
@@ -1264,7 +1275,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {recordings} {summary} {player} {check} oninsertsummary={(text) => insertText(text, SUMMARY_TEXT.inserted)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={() => (tab ? focusViewSoon() : welcome?.focus())} {ai} {rec} {recordings} {summary} {player} {check} oninsertsummary={(text) => insertText(text, SUMMARY_TEXT.inserted)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

@@ -9,6 +9,8 @@
     onnew,
     onrecord,
     recBusy = false,
+    pastCount = 0,
+    onpast,
     dragging = false,
   }: {
     onopen?: () => void;
@@ -17,8 +19,18 @@
     onrecord?: () => void;
     /** 이미 녹음 중이거나 시작하는 중: 단추를 잠근다. */
     recBusy?: boolean;
+    /** 지난 녹음의 수. 0이면 단추를 보이지 않는다. */
+    pastCount?: number;
+    onpast?: () => void;
     dragging?: boolean;
   } = $props();
+
+  let past = $state<HTMLButtonElement>();
+  let first = $state<HTMLButtonElement>();
+  /** 지난 녹음 카드를 닫으면 초점이 돌아올 자리. */
+  export function focus(): void {
+    (past ?? first)?.focus({ preventScroll: true });
+  }
 </script>
 
 {#snippet mic()}
@@ -54,9 +66,10 @@
   <h2>문서를 여기에 놓으세요</h2>
   <p>{OPENABLE_TEXT}</p>
   <div class="acts">
-    <button class="open" onclick={() => onopen?.()}>문서 열기</button>
+    <button class="open" bind:this={first} onclick={() => onopen?.()}>문서 열기</button>
     <button class="new" onclick={() => onnew?.()}>{NEW_DOC_TEXT.welcomeButton}</button>
     {#if onrecord}<button class="record" disabled={recBusy} onclick={onrecord}>{@render mic()}{REC_TEXT.startNew}</button>{/if}
+    {#if onpast && pastCount > 0}<button class="past" bind:this={past} onclick={onpast}>{REC_TEXT.pastButton(pastCount)}</button>{/if}
   </div>
 </div>
 
@@ -112,6 +125,8 @@
   .drop p { position: absolute; left: 0; right: 0; top: 489px; margin: 0; font-size: 14px; color: var(--sub); }
   :global([data-theme='aurora']) .drop p { color: rgba(255, 255, 255, 0.82); }
   .acts { position: absolute; left: 0; right: 0; top: 532px; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; padding: 0 120px; }
+  .past { all: unset; box-sizing: border-box; height: 32px; padding: 0 14px; border-radius: 12px; font-size: 13px; font-weight: 700; line-height: 32px; color: var(--text); cursor: pointer; }
+  .past:hover { background: var(--glass-pill); }
   .open, .new, .record {
     all: unset; box-sizing: border-box;
     width: 93px; height: 38px; border-radius: 14px;
@@ -123,7 +138,7 @@
   .record { width: 196px; display: flex; align-items: center; justify-content: center; gap: 7px; background: var(--glass-pill); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
   .record:disabled { opacity: 0.55; cursor: default; }
   .mic { flex: none; color: var(--accent); }
-  .open:focus-visible, .new:focus-visible, .record:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  .open:focus-visible, .new:focus-visible, .record:focus-visible, .past:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 
   .stack { position: absolute; right: 53px; top: 197px; width: 340px; z-index: 3; }
   .s.glass { position: absolute; left: 0; right: 0; border-radius: 22px; }
@@ -151,5 +166,6 @@
     h2 { top: auto; bottom: 194px; }
     .drop p { top: auto; bottom: 162px; }
     .acts { top: auto; bottom: 44px; }
+    .acts:has(.past) { bottom: 14px; gap: 8px; }
   }
 </style>
