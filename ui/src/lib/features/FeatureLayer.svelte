@@ -10,6 +10,8 @@
   import type { ExportDeps, Printer } from '../export/types';
   import AiCard from '../ai/AiCard.svelte';
   import type { AiSession } from '../ai/aiSession.svelte';
+  import CheckCard from '../check/CheckCard.svelte';
+  import type { CheckSession } from '../check/checkSession.svelte';
   import RecordPanel from '../rec/RecordPanel.svelte';
   import type { RecSession } from '../rec/recSession.svelte';
   import type { RecPlayer } from '../rec/player.svelte';
@@ -27,6 +29,7 @@
     summary = null,
     oninsertsummary,
     player = null,
+    check = null,
   }: {
     onfocusreturn?: () => void;
     ai?: AiSession | null;
@@ -36,6 +39,7 @@
     oninsertsummary?: (text: string) => Promise<boolean>;
     /** H1: 받아 적은 줄·요약 근거를 눌러 듣기. App이 하나 만든다. */
     player?: RecPlayer | null;
+    check?: CheckSession | null;
   } = $props();
 
   let settingsOpen = $state(false);
@@ -89,8 +93,11 @@
   // ---- E3: 녹음 요약 카드 ----
   let recPanel = $state<ReturnType<typeof RecordPanel>>();
   const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
+  // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
+  const others = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
+  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
-  const covered = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
+  const covered = $derived(others || checkShown);
   const summaryShown = $derived(!!summary?.open && !covered);
 
   // H1: 녹음을 시작하면 나오던 소리를 멈추고, 탭을 옮겨도 멈춘다(패널·카드가 닫히면 그쪽에서 멈춘다).
@@ -104,16 +111,30 @@
     if (docBefore !== undefined && d !== docBefore) untrack(() => player?.stop());
     docBefore = d;
   });
+  // 다른 탭으로 가면 검사를 닫는다(찾은 곳은 그 문서의 그때 글에만 맞다).
+  $effect(() => {
+    const id = activeDocId;
+    untrack(() => {
+      if (check && check.docId !== null && check.docId !== id) check.close();
+    });
+  });
+  // 고칠 곳이 없어져 카드가 스스로 사라졌으면 초점을 종이로 돌린다(요약 카드와 같다).
+  let checkWasShown = false;
+  $effect(() => {
+    if (checkWasShown && !checkShown) returnLostFocus();
+    checkWasShown = checkShown;
+  });
+  function returnLostFocus() {
+    void tick().then(() => {
+      if (!document.activeElement || document.activeElement === document.body) onfocusreturn?.();
+    });
+  }
 
   // 카드가 사라져(닫기·실패·그만두기) 초점이 갈 곳을 잃었으면 종이로 돌린다.
   let summaryWasOpen = false;
   $effect(() => {
     const open = !!summary?.open;
-    if (summaryWasOpen && !open) {
-      void tick().then(() => {
-        if (!document.activeElement || document.activeElement === document.body) onfocusreturn?.();
-      });
-    }
+    if (summaryWasOpen && !open) returnLostFocus();
     summaryWasOpen = open;
   });
 </script>
@@ -130,6 +151,9 @@
 {/if}
 {#if ai?.shown && aiCard}
   {#key ai.shown}<AiCard resp={ai.shown.resp} onaccept={() => void ai.accept().then(() => onfocusreturn?.())} ondismiss={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
+{/if}
+{#if check && checkShown}
+  <CheckCard session={check} onclose={() => { check.close(); onfocusreturn?.(); }} />
 {/if}
 {#if rec?.open}
   <RecordPanel

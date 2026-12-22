@@ -45,6 +45,7 @@ describe('기능 명령 읽기', () => {
       ['/요약', 'summary'],
       ['/음성모델', 'voiceModel'],
       ['/쪽나누기', 'pageBreak'],
+      ['/검사', 'check'],
     ];
     for (const [text, kind] of want) {
       const c = parseCommand(text);
@@ -158,6 +159,25 @@ describe('runFeature', () => {
     expect(said).toEqual([]);
     // 층을 아직 그리지 않았으면 마치지 못한다.
     expect(await runFeature({ kind: 'settings', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
+  });
+
+  test('/검사는 지금 문서로 검사를 열고, 찾은 곳이 없으면 종이로 돌아간다(K1)', async () => {
+    const ready = { state: 'ready', pageCount: 1, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: false, historyCount: 0 };
+    const tab = { docId: 'd1', name: 'a.hwp', status: ready } as unknown as NonNullable<FeatureCtx['tab']>;
+    const check = { shown: null as unknown, open: vi.fn(async () => true) };
+    const { c, said } = ctx({ tab, check });
+    expect(await runFeature({ kind: 'check', arg: '' }, c)).toBe(true);
+    expect(check.open).toHaveBeenCalledWith('d1');
+    expect(c.focusDoc).toHaveBeenCalledTimes(1);
+    // 카드가 뜨면 초점은 카드가 받는다.
+    check.shown = {};
+    expect(await runFeature({ kind: 'check', arg: '' }, c)).toBe(true);
+    expect(c.focusDoc).toHaveBeenCalledTimes(1);
+    expect(said).toEqual([]);
+    // 문서가 없으면 알리기만 한다.
+    const none = ctx({ check });
+    expect(await runFeature({ kind: 'check', arg: '' }, none.c)).toBe(false);
+    expect(none.said).toHaveLength(1);
   });
 
   test('/음성모델은 설정 섬을 열기만 하고 받지 않는다(E2)', async () => {

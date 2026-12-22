@@ -1,4 +1,4 @@
-// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`)과
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`·`/검사`)과
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
@@ -14,6 +14,7 @@ import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { docCaps } from '../format/docCaps';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
+import { CHECK_TEXT } from '../check/checkText';
 import type DocView from '../view/DocView.svelte';
 
 /** `/녹음`·`/요약`이 쓰는 녹음 세션의 몫(`RecSession`). */
@@ -31,6 +32,13 @@ export interface RecControl {
 export interface SummaryControl {
   /** 요약 카드를 연다. 답을 기다리지 않는다. */
   request(recId: string): void;
+}
+
+/** `/검사`가 쓰는 표기 검사 세션의 몫(`CheckSession`). */
+export interface CheckControl {
+  readonly shown: unknown;
+  /** 지금 문서를 살펴 카드를 띄운다. 찾은 곳이 없으면 알린다. */
+  open(docId: DocId): Promise<boolean>;
 }
 
 /** `FeatureLayer.svelte`가 내보내는 함수들. 기능 과제가 자기 카드를 여는 함수를 여기와 그 파일에 함께 더한다. */
@@ -61,6 +69,8 @@ export interface FeatureCtx {
   rec?: RecControl;
   /** 녹음 요약 세션(E3). 없으면 `/요약`은 마치지 못한다. */
   summary?: SummaryControl;
+  /** 표기 검사 세션(K1). 없으면 `/검사`는 마치지 못한다. */
+  check?: CheckControl;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
@@ -154,6 +164,17 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       section?.scrollIntoView?.({ block: 'nearest' });
       section?.focus({ preventScroll: true });
       return true;
+    }
+    case 'check': {
+      // K1: 규칙으로 살핀다(키·인터넷 없이). 찾은 곳이 있으면 카드가 초점을 받고, 없으면 종이로 돌아간다.
+      if (!ctx.check) return false;
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(CHECK_TEXT.noDoc);
+        return false;
+      }
+      const done = await ctx.check.open(ctx.tab.docId);
+      if (done && !ctx.check.shown) ctx.focusDoc();
+      return done;
     }
     case 'record': {
       // E3a: 녹음 중이면 멈추고, 아니면 지금 탭 문서로 시작한다.

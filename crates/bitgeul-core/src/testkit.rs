@@ -988,6 +988,8 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `tables-locked.hwp`·`tables-locked.hwpx`: `locked_table_fixture(false/true)` — 잠긴 표(문단 3)와 열린 표(문단 5) 장면.
 /// - `md-sample.md`: `md_sample()` — 마크다운 장면(제목, 문단 둘, 목록, 표, 코드 덩어리).
 /// - `odt-sample.odt`: `odt_sample()` — ODT 열기·고치기·저장 장면(첫 바퀴 F3).
+/// - `letter.hwp`·`letter.hwpx`: `letter_fixture(false/true)` — 공문 표기 검사 장면(두 번째 바퀴 K1).
+/// - `letter-locked.hwpx`: `locked_letter_fixture()` — 찾은 곳 하나가 잠긴 공문.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1010,6 +1012,9 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("tables-locked.hwpx", locked_table_fixture(true)),
         ("md-sample.md", md_sample()),
         ("odt-sample.odt", odt_sample()),
+        ("letter.hwp", letter_fixture(false)),
+        ("letter.hwpx", letter_fixture(true)),
+        ("letter-locked.hwpx", locked_letter_fixture()),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1192,6 +1197,62 @@ pub fn locked_format_fixture(hwpx: bool) -> Vec<u8> {
         }
         sec
     })
+}
+
+// ---- 공문 표기 검사(두 번째 바퀴 K1) ----
+
+/// 표기가 여러 곳 틀린 1쪽 공문(지어낸 글). 구역 0, 최상위 문단 13개. 표기 검사가 찾는 곳은 11곳이고 7곳이 확실하다.
+///
+/// | 문단 | 글 | 찾는 것 |
+/// |---|---|---|
+/// | 0~2 | 수신·제목·빈 문단 | 없음 |
+/// | 3 | `1. 초등교육과-1234(2026.11.2.)호와 …` | 날짜(문서 번호는 그대로) |
+/// | 4 | `2. 다음과 같이 …` | 없음 |
+/// | 5 | `  가. 때: 2026년 12월 1일(수) 오후 3시 20분` | 날짜, 요일(화요일이다), 시각 |
+/// | 6 | `  나. 곳: 도서관 2026호` | 없음 |
+/// | 7 | `  나. 대상: …` | 항목 번호(다) |
+/// | 8 | `  라. 예산: 1,200,000원(1인당 2.5점)` | 없음 |
+/// | 9 | `2. 문의: …`(전화번호·버전) | 항목 번호(3, 뒤가 없어 확실하지 않음) |
+/// | 10 | 2×2 표(컨트롤 0), 칸 3에 `2026.12.1` | 날짜 |
+/// | 11·12 | `첨부: 계획서 1부`, `      명단 1부` | 붙임 번호 둘, 수량 뒤 온점, 끝 표시 |
+pub fn letter_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(
+        &mut doc,
+        &[
+            "수신: 빛글초등학교장",
+            "제목  독서 행사 안내",
+            "",
+            "1. 초등교육과-1234(2026.11.2.)호와 관련입니다.",
+            "2. 다음과 같이 독서 행사를 엽니다.",
+            "  가. 때: 2026년 12월 1일(수) 오후 3시 20분",
+            "  나. 곳: 도서관 2026호",
+            "  나. 대상: 5학년 23명",
+            "  라. 예산: 1,200,000원(1인당 2.5점)",
+            "2. 문의: 031-2026-1201, 버전 2026.12.1",
+            "",
+        ],
+    );
+    // 빈 문단 10을 표 문단으로 바꾸고 그 아래 빈 문단을 하나 더 만든다(`EditFixture::Table`과 같은 길).
+    doc.create_table_native(0, 10, 0, 2, 2).expect("표 만들기");
+    for (cell, text) in ["모임", "날짜", "첫 모임", "2026.12.1"].iter().enumerate() {
+        doc.insert_text_in_cell_by_path(0, 10, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+    let attach = "첨부: 계획서 1부";
+    doc.insert_text_native(0, last, 0, attach).expect("붙임 글");
+    doc.split_paragraph_native(0, last, attach.chars().count(), None).expect("문단 나누기");
+    doc.insert_text_native(0, last + 1, 0, "      명단 1부").expect("붙임 글");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// `letter_fixture(true)`에서 문단 3(확실한 날짜 하나)이 잠긴 hwpx.
+pub fn locked_letter_fixture() -> Vec<u8> {
+    lock_hwpx_paras(&letter_fixture(true), |k| k == 3)
 }
 
 // ---- ODT(첫 바퀴 F1) ----

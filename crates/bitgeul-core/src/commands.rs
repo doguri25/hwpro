@@ -23,6 +23,7 @@ use crate::session::{default_config, DocManager};
 
 // 기능별 명령 모듈(첫 바퀴 P0). 이름 머리로 나누는 규칙은 `ext.rs`에 있다.
 mod ai;
+mod check;
 mod export;
 mod ext;
 mod md;
@@ -244,7 +245,7 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         #[cfg(feature = "testkit")]
         name if name.starts_with("dev_") => dev::dispatch(core, name, args),
-        // 기능별 명령(`pdf_*`·`print_*`·`doc_print`·`md_*`·`ai_*`·`secret_*`·`rec_*`·`model_*`·`wipe_*`·`settings_*`).
+        // 기능별 명령(`pdf_*`·`print_*`·`doc_print`·`doc_check`·`md_*`·`ai_*`·`secret_*`·`rec_*`·`model_*`·`wipe_*`·`settings_*`).
         // 어느 모듈도 받지 않으면 모르는 명령이다.
         name => ext::dispatch(core, name, args).unwrap_or_else(|| Err(CmdError::new(ErrorCode::UnknownCommand))),
     }

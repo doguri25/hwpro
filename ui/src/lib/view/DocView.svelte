@@ -30,6 +30,8 @@
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
   import FindOverlay from '../find/FindOverlay.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
+  import CheckMarks from '../check/CheckMarks.svelte';
+  import type { CheckSession } from '../check/checkSession.svelte';
   import type { FindSession } from '../find/findSession.svelte';
   import { caretBox, matchBoxes, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
   import type { TextPos } from '../protocol';
@@ -72,6 +74,7 @@
     fan = null,
     onfanopen,
     aiMarks = [],
+    check = null,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -106,6 +109,8 @@
     onfanopen?: () => void;
     /** AI 제안의 바뀔 곳 네모(첫 바퀴 D3, 찾기 덧그림과 같은 자리 계산). */
     aiMarks?: SelRect[][];
+    /** 이 탭의 표기 검사(K1). 있으면 찾은 곳을 덧그린다. */
+    check?: CheckSession | null;
   } = $props();
 
   let scroller = $state<HTMLDivElement>();
@@ -545,11 +550,24 @@
     untrack(() => f.want(first, last));
   });
 
+  // 표기 검사(K1)도 보이는 쪽 둘레의 네모만 묻는다.
+  $effect(() => {
+    const c = check;
+    if (!c?.shown || !range) return;
+    const first = layout.slots[range.first]?.index ?? 0;
+    const last = layout.slots[range.last]?.index ?? first;
+    untrack(() => c.want(first, last));
+  });
+
   /** i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. */
   export async function revealMatch(i: number): Promise<void> {
     const f = find;
     if (!f) return;
-    const rects = await f.rectsFor(i);
+    revealRects(await f.rectsFor(i));
+  }
+
+  /** 그 네모(찾은 곳 하나)가 보이게 스크롤한다. */
+  export function revealRects(rects: SelRect[]): void {
     if (!scroller) return;
     const box = matchBoxes(places, rects).boxes[0];
     if (!box) return;
@@ -837,6 +855,9 @@
     {/if}
     {#if aiMarks.length > 0}
       <AiMarks {places} rects={aiMarks} />
+    {/if}
+    {#if check?.shown}
+      <CheckMarks session={check} {places} {zoom} bars={mode !== 'grid' && !markDiff} />
     {/if}
     {#if markDiff && mode !== 'grid'}
       <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} />

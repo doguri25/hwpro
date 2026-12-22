@@ -1,5 +1,5 @@
 // 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds),
-// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`)은 P0이
+// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`)과 표기 검사(`/검사`, K1)는 P0이
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { isFormatCmdName } from '../format/formatCmds';
@@ -19,7 +19,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak' | 'check';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -34,6 +34,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   요약: 'summary',
   음성모델: 'voiceModel',
   쪽나누기: 'pageBreak',
+  검사: 'check',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {

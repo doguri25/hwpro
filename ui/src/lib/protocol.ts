@@ -132,6 +132,14 @@ export interface FindMatch { start: TextPos; end: TextPos; text: string; page: n
 export interface FindResult { docId: DocId; revision: number; total: number; truncated: boolean; matches: FindMatch[] }
 export interface FindRange { start: TextPos; end: TextPos }
 export interface FindRects { docId: DocId; revision: number; rects: SelRect[][] }
+// ---- K1 공문 표기 검사 ----
+export type CheckRule = 'date' | 'weekday' | 'time' | 'item' | 'attach' | 'end';
+/** 찾은 곳 하나. `fix`가 null이면 알리기만 한다. `sure`면 "모두 고치기"에 든다. */
+export interface CheckFinding {
+  id: number; rule: CheckRule; start: TextPos; end: TextPos; text: string; message: string; fix: string | null;
+  sure: boolean; page: number | null; lastPage: number | null; locked: boolean;
+}
+export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null }
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
@@ -241,6 +249,8 @@ export interface Backend {
   // ---- M3b 찾기·바꾸기 ----
   docFind(docId: DocId, query: string): Promise<FindResult>;
   docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
+  // ---- K1 공문 표기 검사 ----
+  docCheck(docId: DocId): Promise<CheckResult>;
   // ---- M3c 그림 넣기 ----
   picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo>; // base64로 바꿔 pic_put
   docPictures(docId: DocId, pages: number[]): Promise<PagePictures>;
@@ -706,6 +716,38 @@ export function isFindResult(v: unknown): v is FindResult {
     typeof v.truncated === 'boolean' &&
     Array.isArray(v.matches) &&
     v.matches.every(isFindMatch)
+  );
+}
+
+const CHECK_RULES: readonly unknown[] = ['date', 'weekday', 'time', 'item', 'attach', 'end'] satisfies CheckRule[];
+
+function isCheckFinding(v: unknown): v is CheckFinding {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['id', 'rule', 'start', 'end', 'text', 'message', 'fix', 'sure', 'page', 'lastPage', 'locked']) &&
+    isUint(v.id) &&
+    CHECK_RULES.includes(v.rule) &&
+    isTextPos(v.start) &&
+    isTextPos(v.end) &&
+    isStr(v.text) &&
+    isStr(v.message) &&
+    (v.fix === null || isStr(v.fix)) &&
+    typeof v.sure === 'boolean' &&
+    isPageHint(v.page) &&
+    isPageHint(v.lastPage) &&
+    typeof v.locked === 'boolean'
+  );
+}
+
+export function isCheckResult(v: unknown): v is CheckResult {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'total', 'findings']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.total) &&
+    Array.isArray(v.findings) &&
+    v.findings.every(isCheckFinding)
   );
 }
 

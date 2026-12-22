@@ -180,6 +180,10 @@ required-features = ["testkit"]
 name = "find_perf"
 required-features = ["testkit"]
 
+[[example]]
+name = "check_corpus"
+required-features = ["testkit"]
+
 [[test]]
 name = "inner_locks"
 required-features = ["testkit"]

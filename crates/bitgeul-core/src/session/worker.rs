@@ -27,7 +27,7 @@ use crate::engine::{DocEngine, EngineError};
 use crate::fsio;
 use crate::history;
 use crate::protocol::{
-    Caret, CaretRect, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
+    Caret, CaretRect, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
     DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo,
     Selection, TextPos,
 };
@@ -68,6 +68,8 @@ pub(crate) enum Job {
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
     /// 문서 카탈로그(M3d). hwpx는 병합 기준을 먼저 만들 수 있어 상태를 새로 적는다.
     Catalog(Reply<DocCatalog>),
+    /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
+    Check(Reply<CheckResult>),
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
     /// 지난 모습의 견주는 줄과 지금 문서를 견준다(M3g). 문서를 바꾸지 않는다. 답의 `version`은 부른 쪽이 채운다.
@@ -128,6 +130,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Find { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Check(reply) => {
                 let _ = reply.send(Err(err()));
             }
             Job::FindRects { reply, .. } => {
@@ -555,6 +560,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
             Job::Find { query, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.find(&query).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::Check(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.check().map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });

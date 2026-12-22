@@ -59,6 +59,8 @@ import type {
   FindRange,
   FindRects,
   FindResult,
+  CheckFinding,
+  CheckResult,
   FormatState,
   Motion,
   Moved,
@@ -2465,6 +2467,39 @@ export class FakeBackend implements AppBackend {
       return [{ page: a.page, x: a.x, y: a.y, width: (r.end.offset - r.start.offset) * FAKE_MODEL.charWidth, height: a.height }];
     });
     return { docId, revision: m.revision, rects };
+  }
+
+  // ---- K1 공문 표기 검사: 규칙은 핵심부에 있다. 여기서는 꼴만 맞춘다 ----
+  /** 가짜 규칙 셋: 붙여 쓴 날짜(확실함), `첨부`(확실하지 않음), `??`(알리기만). 본문만 본다. */
+  async docCheck(docId: DocId): Promise<CheckResult> {
+    this.record('doc_check', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const m = e.model;
+    if (!m) return { docId, revision: 0, total: 0, findings: [] };
+    if (this.clearCompose(m)) m.revision++;
+    const page = (para: number) => Math.floor(para / FAKE_MODEL.parasPerPage);
+    const findings = m.paragraphs.flatMap((text, para) =>
+      [...text.matchAll(/(\d{4})\.(\d{1,2})\.(\d{1,2})|첨부|\?\?/g)].map((x): CheckFinding => {
+        const from = cp(text.slice(0, x.index)).length;
+        const date = x[1] !== undefined;
+        return {
+          id: 0,
+          rule: date ? 'date' : x[0] === '첨부' ? 'attach' : 'item',
+          start: at0(para, from),
+          end: at0(para, from + cp(x[0]).length),
+          text: x[0],
+          message: '가짜 까닭입니다.',
+          fix: date ? `${x[1]}. ${x[2]}. ${x[3]}.` : x[0] === '첨부' ? '붙임' : null,
+          sure: date,
+          page: page(para),
+          lastPage: page(para),
+          locked: m.viewOnly !== undefined || this.isLocked(docId, para),
+        };
+      }),
+    );
+    return { docId, revision: m.revision, total: findings.length, findings: findings.map((f, id) => ({ ...f, id })) };
   }
 
   // ---- M3g 지난 모습 ----

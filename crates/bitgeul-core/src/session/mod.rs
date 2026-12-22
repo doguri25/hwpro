@@ -31,7 +31,7 @@ pub use worker::{OpenHook, WORKER_STACK_BYTES};
 use crate::config::CoreConfig;
 use crate::fsio;
 use crate::protocol::{
-    Caret, CaretRect, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
+    Caret, CaretRect, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, Motion, Moved, OpenStage, PageBox, PagePictures, PicInfo, SaveState, Selection, TextPos,
 };
@@ -379,6 +379,11 @@ impl DocManager {
     /// 찾기. 조합 칸을 비우고, 고칠 수 있는 문서면 병합 기준을 먼저 만든다(못 만들면 보기만으로 바뀐다).
     pub fn find(&self, id: &str, query: String) -> Result<FindResult, ErrorCode> {
         self.call(id, None, |reply| Job::Find { query, reply })
+    }
+
+    /// 공문 표기 검사(K1). 찾기처럼 조합 칸을 비우고 병합 기준을 먼저 만든다.
+    pub fn check(&self, id: &str) -> Result<CheckResult, ErrorCode> {
+        self.call(id, None, Job::Check)
     }
 
     /// 찾은 곳 네모. 맞지 않는 범위는 빈 열.

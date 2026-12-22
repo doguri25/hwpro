@@ -14,6 +14,7 @@
   import { RecSession } from './lib/rec/recSession.svelte';
   import { fmtClock, REC_TEXT } from './lib/rec/recText';
   import { insertLines } from './lib/rec/insertLines';
+  import { CheckSession } from './lib/check/checkSession.svelte';
   import { SummarySession } from './lib/rec/summarySession.svelte';
   import { RecPlayer } from './lib/rec/player.svelte';
   import { SUMMARY_TEXT } from './lib/rec/summaryText';
@@ -505,6 +506,13 @@
 
   // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
   const ai = new AiSession(backend, (text, ms) => say(text, ms));
+  // 두 번째 바퀴 K1 표기 검사: `/검사`가 규칙으로 살핀다. 카드는 FeatureLayer가, 덧그림은 DocView가 그린다.
+  const check = new CheckSession(backend, {
+    say: (text, ms) => say(text, ms),
+    editor: editorNow,
+    settle: (docId) => settleFor(docId, false)(),
+    reveal: (rects) => docView?.revealRects(rects),
+  });
   // 첫 바퀴 E3a 녹음: 세션 하나(녹음은 한 번에 하나). 패널은 FeatureLayer가 그린다.
   const rec = new RecSession(backend, (text, ms) => say(text, ms));
   // 첫 바퀴 E3 녹음 요약: 사용자가 누를 때만 보낸다. 카드는 FeatureLayer가 그린다.
@@ -946,6 +954,7 @@
       layer: featureLayer,
       rec,
       summary,
+      check,
       inApp: isTauri(),
       isMac,
       say,
@@ -1158,7 +1167,7 @@
       <OpenError name={tab.name} message={openErrorText(st.error.code, st.error.message)} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => store.setPageCount(tab.docId, n)} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); check.docChanged(tab.docId, rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} check={check.docId === tab.docId ? check : null} />
       {/key}
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
@@ -1182,7 +1191,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} {player} oninsertsummary={insertSummary} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusViewSoon} {ai} {rec} {summary} {player} {check} oninsertsummary={insertSummary} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

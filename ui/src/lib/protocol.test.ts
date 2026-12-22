@@ -14,6 +14,7 @@ import {
   isDocList,
   isDocSummary,
   isEditCmd,
+  isCheckResult,
   isFindRects,
   isFindResult,
   isEditResult,
@@ -61,6 +62,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['doc_tables', isDocTables],
   ['find_result', isFindResult],
   ['find_rects', isFindRects],
+  ['check_result', isCheckResult],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['format_state', isFormatState],
@@ -377,6 +379,17 @@ describe('찾기 계약', () => {
     const b = new FakeBackend();
     await expect(b.docFind('d1', 'a')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
     await expect(b.docFindRects('d1', [])).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
+  });
+});
+
+describe('표기 검사 계약', () => {
+  test('찾은 곳의 꼴이 다르면 거절한다', () => {
+    const json = files[Object.keys(files).find((p) => p.endsWith('/check_result.json')) as string] as any;
+    const [first] = json.findings;
+    expect(isCheckResult({ ...json, findings: [{ ...first, fix: null }] })).toBe(true);
+    expect(isCheckResult({ ...json, findings: [{ ...first, fix: undefined }] })).toBe(false);
+    expect(isCheckResult({ ...json, findings: [{ ...first, rule: 'spell' }] })).toBe(false);
+    expect(isCheckResult({ ...json, findings: [{ ...first, sure: 1 }] })).toBe(false);
   });
 });
 

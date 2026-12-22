@@ -9,11 +9,12 @@
 //! | `ai_*`, `secret_*` | `ai.rs` | D1·D2·D3·E3 |
 //! | `rec_*`, `model_*` | `rec.rs` | E1·E2 |
 //! | `wipe_*`, `settings_*` | `settings.rs` | A3 |
+//! | 이름 그대로 `doc_check` | `check.rs` | K1 |
 //!
-//! `doc_print`(B2의 인쇄 명령)는 `doc_*` 머리지만 `commands.rs`의 `doc_*` 갈래는 모두 이름 하나하나로 적혀 있고
-//! `doc_` 머리 전체를 잡는 갈래가 없어서 여기까지 내려온다. 그래서 이 표에 **이름 그대로** 적어 export로 보낸다.
-//! 누가 `commands.rs`에 `doc_` 머리 전체를 잡는 갈래를 더하면 `doc_print`가 거기 걸리므로 그때는 그 갈래에서 빼야 한다
-//! (`doc_print_goes_to_export` 시험이 이 표를 지킨다).
+//! `doc_print`(B2의 인쇄 명령)와 `doc_check`(K1의 표기 검사)는 `doc_*` 머리지만 `commands.rs`의 `doc_*` 갈래는 모두
+//! 이름 하나하나로 적혀 있고 `doc_` 머리 전체를 잡는 갈래가 없어서 여기까지 내려온다. 그래서 이 표에 **이름 그대로**
+//! 적어 보낸다. 누가 `commands.rs`에 `doc_` 머리 전체를 잡는 갈래를 더하면 이 둘이 거기 걸리므로 그때는 그 갈래에서
+//! 빼야 한다(`doc_print_goes_to_export`·`doc_check_goes_to_check` 시험이 이 표를 지킨다).
 //!
 //! 모듈의 `dispatch`는 자기 이름이 아니면 `None`을 준다. `None`이면 `commands::dispatch`가 `UNKNOWN_COMMAND`로 답한다.
 
@@ -30,6 +31,7 @@ enum Family {
     Ai,
     Rec,
     Settings,
+    Check,
 }
 
 /// 머리 표. 위에서부터 본다.
@@ -46,7 +48,7 @@ const ROUTES: &[(&str, Family)] = &[
 ];
 
 /// 머리 밖에서 이름 그대로 받는 명령.
-const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export)];
+const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check)];
 
 fn route(name: &str) -> Option<Family> {
     EXACT
@@ -64,6 +66,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         Family::Ai => super::ai::dispatch(core, name, args),
         Family::Rec => super::rec::dispatch(core, name, args),
         Family::Settings => super::settings::dispatch(core, name, args),
+        Family::Check => super::check::dispatch(core, name, args),
     }
 }
 
@@ -98,6 +101,14 @@ mod tests {
         assert_eq!(fake.calls().len(), 1);
         // 기존 명령은 그대로 기존 갈래가 받는다.
         assert_eq!(super::super::dispatch(&core, "app_info", Value::Null).unwrap()["name"], "빛글");
+    }
+
+    #[test]
+    fn doc_check_goes_to_check() {
+        assert_eq!(route("doc_check"), Some(Family::Check));
+        assert_eq!(route("doc_checks"), None);
+        let core = Core::new();
+        assert_eq!(super::super::dispatch(&core, "doc_check", Value::Null).unwrap_err().code, ErrorCode::BadArgs);
     }
 
     #[test]

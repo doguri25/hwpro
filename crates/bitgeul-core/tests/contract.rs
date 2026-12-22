@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 
+use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    not_editable_message, save_reason_message, Align, Caret, CaretRect, CatalogArgs, CellStep,
+    CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, Caret, CaretRect, CatalogArgs, CellStep,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -328,6 +329,41 @@ fn find_result() -> FindResult {
         }],
     }
 }
+fn check_result() -> CheckResult {
+    CheckResult {
+        doc_id: "d1".into(),
+        revision: 3,
+        total: 2,
+        findings: vec![
+            CheckFinding {
+                id: 0,
+                rule: Rule::Date,
+                start: body(4, 3),
+                end: body(4, 12),
+                text: "2026.12.1".into(),
+                message: "날짜는 일 뒤에도 온점을 찍습니다.".into(),
+                fix: Some("2026. 12. 1.".into()),
+                sure: true,
+                page: Some(0),
+                last_page: Some(0),
+                locked: false,
+            },
+            CheckFinding {
+                id: 1,
+                rule: Rule::Item,
+                start: body(6, 0),
+                end: body(6, 1),
+                text: "4".into(),
+                message: "3. 항목이 빠졌는지 살펴보세요.".into(),
+                fix: None,
+                sure: false,
+                page: None,
+                last_page: None,
+                locked: true,
+            },
+        ],
+    }
+}
 fn find_rects() -> FindRects {
     FindRects {
         doc_id: "d1".into(),
@@ -493,6 +529,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("edit_cmds.json", j(&edit_cmds())),
         ("find_result.json", j(&find_result())),
         ("find_rects.json", j(&find_rects())),
+        ("check_result.json", j(&check_result())),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
         ("format_state.json", j(&format_state())),
@@ -835,6 +872,21 @@ fn find_result_matches_json() {
     assert_eq!(v.matches[0].last_page, Some(0));
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     assert_eq!(v, find_result());
+}
+
+#[test]
+fn check_result_matches_json() {
+    let file = stored("check_result.json");
+    let v: CheckResult = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, check_result());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    // 고칠 글이 없어도 키는 있다. 규칙 이름은 화면의 글귀표가 쓴다.
+    assert!(file["findings"][1]["fix"].is_null());
+    let names: Vec<_> = [Rule::Date, Rule::Weekday, Rule::Time, Rule::Item, Rule::Attach, Rule::End]
+        .iter()
+        .map(|r| serde_json::to_value(r).unwrap())
+        .collect();
+    assert_eq!(names, ["date", "weekday", "time", "item", "attach", "end"]);
 }
 
 #[test]

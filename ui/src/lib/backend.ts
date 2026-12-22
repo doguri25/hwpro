@@ -9,6 +9,7 @@ import {
   type Backend,
   type Caret,
   type CaretRect,
+  type CheckResult,
   type CmdError,
   type DocCatalog,
   type DocId,
@@ -346,6 +347,7 @@ export function createBackend(): AppBackend {
     docFind: (docId: DocId, query: string) => call<FindResult>('doc_find', { docId, query }),
     docFindRects: (docId: DocId, ranges: FindRange[]) =>
       call<FindRects>('doc_find_rects', { docId, ranges }),
+    docCheck: (docId: DocId) => call<CheckResult>('doc_check', { docId }),
     docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
     // ---- M3f 새 문서 ----
     docNew: (format?: 'hwpx' | 'hwp') => call<DocSummary>('doc_new', format === undefined ? {} : { format }),

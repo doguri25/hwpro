@@ -1184,6 +1184,39 @@ pub struct FindRects {
     pub rects: Vec<Vec<SelRect>>,
 }
 
+/// 공문 표기 검사 결과의 상한. 넘으면 앞의 것만 주고 `total`은 실제 수.
+pub const CHECK_MAX_FINDINGS: usize = 2000;
+
+/// 표기 검사에서 찾은 곳 하나(K1). `fix`가 있고 `locked`가 아니면 `ReplaceRange { start, end, text: fix, expect: text }`로 고친다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckFinding {
+    pub id: u32,
+    pub rule: crate::check::Rule,
+    pub start: TextPos,
+    pub end: TextPos,
+    /// 그 자리의 지금 글.
+    pub text: String,
+    pub message: String,
+    /// 고친 글. 없으면 알리기만 한다.
+    pub fix: Option<String>,
+    /// "모두 고치기"에 들어가는가.
+    pub sure: bool,
+    pub page: Option<u32>,
+    pub last_page: Option<u32>,
+    pub locked: bool,
+}
+
+/// `doc_check`의 결과. 문서 차례.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResult {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub total: u32,
+    pub findings: Vec<CheckFinding>,
+}
+
 /// 커서 사각형. 쪽 px@96dpi.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

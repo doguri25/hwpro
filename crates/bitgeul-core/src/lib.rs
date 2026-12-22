@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod archive;
 pub mod blank;
+pub mod check;
 pub mod clock;
 pub mod commands;
 pub mod config;

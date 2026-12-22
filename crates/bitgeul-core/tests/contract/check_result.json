@@ -1,0 +1,53 @@
+{
+  "docId": "d1",
+  "revision": 3,
+  "total": 2,
+  "findings": [
+    {
+      "id": 0,
+      "rule": "date",
+      "start": {
+        "section": 0,
+        "para": 4,
+        "offset": 3,
+        "cell": []
+      },
+      "end": {
+        "section": 0,
+        "para": 4,
+        "offset": 12,
+        "cell": []
+      },
+      "text": "2026.12.1",
+      "message": "날짜는 일 뒤에도 온점을 찍습니다.",
+      "fix": "2026. 12. 1.",
+      "sure": true,
+      "page": 0,
+      "lastPage": 0,
+      "locked": false
+    },
+    {
+      "id": 1,
+      "rule": "item",
+      "start": {
+        "section": 0,
+        "para": 6,
+        "offset": 0,
+        "cell": []
+      },
+      "end": {
+        "section": 0,
+        "para": 6,
+        "offset": 1,
+        "cell": []
+      },
+      "text": "4",
+      "message": "3. 항목이 빠졌는지 살펴보세요.",
+      "fix": null,
+      "sure": false,
+      "page": null,
+      "lastPage": null,
+      "locked": true
+    }
+  ]
+}

@@ -147,6 +147,14 @@ fn page_hint(starts: &[(u32, u32)], key: (u32, u32)) -> (Option<u32>, Option<u32
     (Some(page as u32), Some((le - 1) as u32))
 }
 
+impl PageIndex {
+    /// 최상위 문단 `key`의 (첫 쪽 길잡이, 끝 쪽 길잡이). 표를 못 만들었으면 둘 다 없다.
+    pub(super) fn hint(&self, key: (u32, u32)) -> (Option<u32>, Option<u32>) {
+        let starts = self.built.as_ref().and_then(|(_, s)| s.as_deref());
+        starts.map_or((None, None), |s| page_hint(s, key))
+    }
+}
+
 impl DocEngine {
     /// 찾기. 순서: (빈 말·줄바꿈이 든 말은 곧바로 0곳) → 조합 칸 비우기 → (고칠 수 있으면) 기준 확보
     /// (`ensure_base`, 못 만들면 보기만으로 바뀌고 계속) → 쪽 길잡이 표(수정 번호가 같으면 다시 씀) → 걷기.
@@ -179,7 +187,6 @@ impl DocEngine {
         }
         let Walk { found, total, .. } = w;
 
-        let starts = self.page_index.built.as_ref().and_then(|(_, s)| s.as_deref());
         let matches = found
             .into_iter()
             .map(|f| {
@@ -187,10 +194,7 @@ impl DocEngine {
                     None => true,
                     Some(b) => f.over_control || (!self.skips_locks() && self.pos_locked(b, &f.start, Need::Text)),
                 };
-                let (page, last_page) = match starts {
-                    Some(s) => page_hint(s, (f.start.section, f.start.para)),
-                    None => (None, None),
-                };
+                let (page, last_page) = self.page_index.hint((f.start.section, f.start.para));
                 FindMatch { start: f.start, end: f.end, text: f.text, page, last_page, locked }
             })
             .collect();
@@ -218,7 +222,7 @@ impl DocEngine {
     }
 
     /// 쪽 길잡이 표가 지금 수정 번호의 것이 아니면 다시 만든다.
-    fn ensure_page_index(&mut self) {
+    pub(super) fn ensure_page_index(&mut self) {
         if matches!(&self.page_index.built, Some((rev, _)) if *rev == self.revision) {
             return;
         }
@@ -227,12 +231,12 @@ impl DocEngine {
     }
 
     #[cfg(feature = "testkit")]
-    fn skips_locks(&self) -> bool {
+    pub(super) fn skips_locks(&self) -> bool {
         self.skip_locks
     }
 
     #[cfg(not(feature = "testkit"))]
-    fn skips_locks(&self) -> bool {
+    pub(super) fn skips_locks(&self) -> bool {
         false
     }
 

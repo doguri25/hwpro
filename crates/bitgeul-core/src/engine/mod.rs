@@ -12,6 +12,8 @@ mod build;
 pub mod cache;
 pub mod caret;
 pub(crate) mod cell;
+/// 공문 표기 검사(두 번째 바퀴 K1).
+mod check;
 mod compose;
 pub(crate) mod edit;
 pub mod error;
@@ -44,6 +46,9 @@ use rhwp::{DocumentCore, HwpError};
 pub use cache::CacheStats;
 pub use build::{BuildBlock, ParaLink};
 pub use cache::{RhwpCacheBudget, SvgCache};
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub use check::check_document_for_test;
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use edit::{AppliedView, PieceView, UndoView};
