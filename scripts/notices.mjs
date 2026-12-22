@@ -47,10 +47,24 @@ const EXTRA_FILES = {
 };
 /** 알림 파일에 따로 절을 둬서 싣기 때문에 꾸러미 절에서 뺀다(npm). */
 const NPM_SKIP = new Set(['pretendard']);
-/** 꾸러미에 허가서 원문이 없어 SPDX 표기와 저장소 주소로만 알리는 것. 새로 생기면 사람이 보고 여기에 적는다. */
-const GAPS = new Set([
-  'alloc-stdlib', 'block2', 'dlopen2', 'dlopen2_derive', 'objc2', 'objc2-encode', 'objc2-foundation', 'wuff',
-]);
+/**
+ * 꾸러미에는 허가서가 없지만 원 저장소에는 있는 것. 그 판을 낸 커밋(꾸러미의 .cargo_vcs_info.json)의 LICENSE를
+ * scripts/notices-extra/upstream/에 그대로 두고 싣는다(2026-12-22에 받음). 판이 바뀌면 다시 받아 확인해야 하므로 판까지 맞아야 쓴다.
+ */
+const UPSTREAM = {
+  // github.com/dropbox/rust-alloc-no-stdlib @0a81fd6928ea
+  'alloc-stdlib 0.3.0': 'rust-alloc-no-stdlib.txt',
+  // github.com/OpenByteDev/dlopen2 @cc80e4a0a90d
+  'dlopen2 0.8.2': 'dlopen2.txt',
+  'dlopen2_derive 0.4.3': 'dlopen2.txt',
+  // github.com/nicoburns/wuff @0bb77cb34481
+  'wuff 0.2.10': 'wuff.txt',
+};
+/**
+ * 허가서 원문이 꾸러미에도 원 저장소에도 없어 SPDX 표기와 저장소 주소로만 알리는 것. 새로 생기면 사람이 보고 여기에 적는다.
+ * objc2 넷: 저장소의 LICENSE.md가 "the MIT license"라고만 밝히고 보유자 줄과 글을 두지 않는다(2026-12-22 확인).
+ */
+const GAPS = new Set(['block2', 'objc2', 'objc2-encode', 'objc2-foundation']);
 
 // ---------- SPDX 식 ----------
 
@@ -234,7 +248,7 @@ export function resolveAll(pkgs, { gaps = GAPS } = {}) {
     if (res.status === 'fail') failures.push(`${pkg.name} ${pkg.version}: ${res.reason}`);
     else if (res.status === 'gap') {
       if (gaps.has(pkg.name)) gapList.push(pkg);
-      else failures.push(`${pkg.name} ${pkg.version}: ${res.reason} (허가 ${pkg.license}). 사람이 보고 notices.mjs의 GAPS에 적어야 합니다`);
+      else failures.push(`${pkg.name} ${pkg.version}: ${res.reason} (허가 ${pkg.license}). 원 저장소의 허가서를 받아 UPSTREAM에 더하거나, 거기에도 없으면 GAPS에 적어야 합니다`);
     }
     if (res.ids.some((id) => FLAGGED.has(id))) flagged.push(pkg);
     results.push({ pkg, res });
@@ -391,7 +405,7 @@ export function renderNotices(input) {
     out.push('5. 허가서 원문이 꾸러미에 들어 있지 않은 꾸러미');
     out.push(RULE);
     out.push('');
-    out.push('아래 꾸러미는 허가 표기(SPDX)만 있고 허가서 파일이 꾸러미에 없습니다. 표기와 저장소 주소를 알립니다.');
+    out.push('아래 꾸러미는 허가 표기(SPDX)만 있고, 꾸러미와 원 저장소 어디에도 보유자 줄이 든 허가서 원문이 없습니다. 표기와 저장소 주소를 알립니다.');
     out.push('');
     for (const p of gaps.sort((a, b) => cmp(a.name + a.version, b.name + b.version))) {
       out.push(`  ${p.name} ${p.version}`);
@@ -460,6 +474,8 @@ function rustPackages() {
       const lf = path.join(dir, p.license_file);
       if (fs.existsSync(lf)) files.push({ name: p.license_file, text: readFileSafe(lf) });
     }
+    const up = UPSTREAM[`${name} ${version}`];
+    if (up && files.length === 0) files = [{ name: 'LICENSE', text: readFileSafe(path.join(ROOT, 'scripts/notices-extra/upstream', up)) }];
     return { name, version, license: p.license ?? '', repository: p.repository ?? '', files };
   });
 }
