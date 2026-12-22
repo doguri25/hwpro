@@ -14,7 +14,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    BorderKind, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
+    BlockKind, BorderKind, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
     TextPos, ZoneField,
 };
 use bitgeul_core::session::DocManager;
@@ -78,7 +78,8 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::PageBreak { at: at.clone(), on: true },
         EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page },
         EditCmd::DropZone { at: at.clone() },
-        EditCmd::SplitOddEven { at, on: true },
+        EditCmd::SplitOddEven { at: at.clone(), on: true },
+        EditCmd::SetBlockKind { start: at.clone(), end: at, block: BlockKind::Bullet },
     ]
 }
 
@@ -111,6 +112,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::InsertZoneField { .. } => 23,
         EditCmd::DropZone { .. } => 24,
         EditCmd::SplitOddEven { .. } => 25,
+        EditCmd::SetBlockKind { .. } => 26,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -136,15 +138,16 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=25).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=26).collect(), "빠진 명령");
             for cmd in cmds {
                 if TEXT_OPEN.contains(&spot) && opened(number(&cmd)) {
                     continue;
                 }
                 let what = format!("{spot:?} hwpx={hwpx} {cmd:?}");
-                // 쪽 나누기만 문서를 보기 전의 "칸 안" 검사가 먼저 막는다.
+                // 쪽 나누기와 마크다운 문단 종류만 문서를 보기 전의 "칸 안" 검사가 먼저 막는다.
                 let want = match cmd {
                     EditCmd::PageBreak { .. } => ErrorCode::NotEditable,
+                    EditCmd::SetBlockKind { .. } => ErrorCode::BadPosition,
                     _ => ErrorCode::ZoneUnsupported,
                 };
                 assert_eq!(e.apply(std::slice::from_ref(&cmd), 0).expect_err(&what).code, want, "{what}");

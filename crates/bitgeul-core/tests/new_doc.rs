@@ -1013,6 +1013,20 @@ fn dev_untitled_files_reports_names_only() {
     assert!(!dump.contains(t.data.path().to_str().unwrap()), "{dump}");
 }
 
+/// 이름 없는 마크다운은 원문 지도로 열어 문단 글을 답한다(e2e가 저장된 글을 본다).
+#[test]
+fn dev_untitled_files_reads_markdown() {
+    let t = env();
+    let id = t.raw("doc_new", json!({"format": "md"})).unwrap()["docId"].as_str().unwrap().to_owned();
+    t.core.docs.wait_settled(&id, LONG).unwrap();
+    t.core.docs.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "- 가 *나*".into() }]).unwrap();
+    assert_eq!(t.core.docs.save_now(&id).unwrap(), SaveState::Saved);
+    let v = t.raw("dev_untitled_files", json!({})).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["file"]["paragraphs"], json!(["- 가 *나*"]));
+    assert_eq!(v[0]["file"]["size"], "\\- 가 \\*나\\*".len());
+}
+
 #[test]
 fn dev_untitled_reset_closes_and_clears() {
     let t = env();

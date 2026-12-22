@@ -98,6 +98,8 @@ pub struct Block {
     pub text: String,
     /// 목록 겹 깊이(목록 밖 0, 맨 위 목록 1).
     pub depth: u8,
+    /// 가장 바깥이 목록이면 그 목록이 문서에서 몇 번째인가(같은 목록의 조각은 같은 수). 목록 밖·인용 안이면 None.
+    pub list: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +180,11 @@ impl SourceMap {
         self.blocks.clone()
     }
 
+    /// `blocks`와 같은 목록을 베끼지 않고 준다(쓰기·검증).
+    pub(crate) fn block_list(&self) -> &[Block] {
+        &self.blocks
+    }
+
     /// 새 조각에 쓸 줄 끝: 문서에서 더 많이 쓴 것.
     pub fn new_line(&self) -> &'static str {
         if self.crlf_count > self.lf_count {
@@ -207,10 +214,12 @@ struct Piece {
     editable: bool,
     text: String,
     depth: u8,
+    list: Option<u32>,
 }
 
 enum Ctx {
-    List,
+    /// 문서에서 몇 번째로 시작한 목록인가.
+    List(u32),
     Item { marker: String, had_leaf: bool },
     Quote,
     Table,
@@ -228,6 +237,7 @@ struct Leaf {
     implicit: bool,
     locked: bool,
     depth: u8,
+    list: Option<u32>,
     cells: usize,
 }
 
@@ -284,6 +294,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
     let mut cur: Option<Leaf> = None;
     let mut pieces = Vec::new();
     let mut top = Vec::new();
+    let mut lists = 0;
 
     for (ev, r) in Parser::new_ext(body, options()).into_offset_iter() {
         let r = (r.start + off)..(r.end + off);
@@ -336,7 +347,10 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                 Tag::TableHead | Tag::TableRow => {
                     cur = Some(new_leaf(FragKind::TableRow, r, &ctx, false));
                 }
-                Tag::List(_) => ctx.push(Ctx::List),
+                Tag::List(_) => {
+                    ctx.push(Ctx::List(lists));
+                    lists += 1;
+                }
                 Tag::Item => ctx.push(Ctx::Item {
                     marker: marker_at(src, r.start),
                     had_leaf: false,
@@ -362,6 +376,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                     editable: false,
                     text: String::new(),
                     depth: list_depth(&ctx),
+                    list: top_list(&ctx),
                 });
             }
             other => {
@@ -380,8 +395,15 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
 }
 
 fn list_depth(ctx: &[Ctx]) -> u8 {
-    let n = ctx.iter().filter(|c| matches!(c, Ctx::List)).count();
+    let n = ctx.iter().filter(|c| matches!(c, Ctx::List(_))).count();
     u8::try_from(n).unwrap_or(u8::MAX)
+}
+
+fn top_list(ctx: &[Ctx]) -> Option<u32> {
+    match ctx.first() {
+        Some(Ctx::List(n)) => Some(*n),
+        _ => None,
+    }
 }
 
 fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) -> Leaf {
@@ -403,6 +425,7 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
         implicit,
         locked,
         depth: list_depth(ctx),
+        list: top_list(ctx),
         cells: 0,
     }
 }
@@ -576,6 +599,7 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
         editable,
         text,
         depth: leaf.depth,
+        list: leaf.list,
     });
 }
 
@@ -615,6 +639,7 @@ fn raw_pieces(src: &str, off: usize, top: &[Range<usize>]) -> Vec<Piece> {
                             editable: false,
                             text: s.to_owned(),
                             depth: 0,
+                            list: None,
                         });
                     }
                 }
@@ -676,6 +701,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
             kind: p.kind,
             text: p.text,
             depth: p.depth,
+            list: p.list,
         });
     }
     if cursor < src.len() {

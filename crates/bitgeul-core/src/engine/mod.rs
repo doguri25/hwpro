@@ -53,7 +53,9 @@ use rhwp::{DocumentCore, HwpError};
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub use cache::CacheStats;
-pub use build::{BuildBlock, ParaLink};
+pub use build::{BuildBlock, ParaKind, ParaLink};
+pub(crate) use build::ListPlace;
+pub(crate) use format::block_target;
 pub use cache::{RhwpCacheBudget, SvgCache};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
@@ -151,6 +153,8 @@ pub struct DocEngine {
     catalog: format_state::CatalogCache,
     /// 머리말·꼬리말에 들어온 쪽(`caret/zone.rs`). 본문·칸의 자리를 물으면 비운다.
     zone_page: Option<u32>,
+    /// 마크다운 문서의 원문 블록마다의 목록 자리(W2, `build.rs`). 다른 형식은 None이다.
+    lists: Option<Vec<ListPlace>>,
 }
 
 impl fmt::Debug for DocEngine {
@@ -228,6 +232,7 @@ impl DocEngine {
             pictures: picture_store::PictureStore::default(),
             catalog: format_state::CatalogCache::default(),
             zone_page: None,
+            lists: None,
         })
     }
 
@@ -717,6 +722,9 @@ impl DocEngine {
     /// 입힐 문단이 있는데 모두 잠겼으면 `PART_LOCKED`(아무것도 바꾸지 않는다). 같은 값이라 바뀌지 않은 무리는
     /// 기록하지 않는다(`Executed::Unchanged`). 중간 무리가 실패하면 이 명령이 바꾼 무리를 되돌리고 그 오류로 답한다.
     fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
+        }
         let mut groups: Vec<Vec<format::Target>> = Vec::new();
         let mut open_run = false;
         let mut skipped = 0u32;
@@ -991,6 +999,7 @@ impl DocEngine {
     /// 봉인은 원본 바이트가 남은 구역에만 돌려놓는다: 바이트를 다시 써도 되는지는 봉인이 지킨다. 원본 바이트는 받은 파일의 것뿐이므로
     /// 문서 사본을 되살린 뒤에도 처음 봉인이 맞다.
     pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
+        self.renumber();
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
@@ -1241,7 +1250,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         }
         // 모양 명령(M3d)은 입힐 문단마다 그 문단 글 자리를 묻는다(Inner 병합이 문단 머리·글자 모양 구간을 통째로
         // 가져온다, M3a 계획 64-70행). `apply`는 이 질문으로 실패하지 않고 잠긴 문단을 건너뛴다(`exec_format`).
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } => {
+        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::SetBlockKind { .. } => {
             Ok(format::targets(core, cmd)?.into_iter().map(|t| (t.pos, Need::Text)).collect())
         }
         // 스타일은 단위 줄 배치를 버려야 하므로 품은 최상위 문단을 통째로 묻는다. `apply`는 잠긴 문단을

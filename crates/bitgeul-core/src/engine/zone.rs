@@ -106,6 +106,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
         // 첫 판에서는 열지 않는다.
         EditCmd::ApplyStyle { .. }
+        | EditCmd::SetBlockKind { .. }
         | EditCmd::InsertPicture { .. }
         | EditCmd::SetPicture { .. }
         | EditCmd::DeletePicture { .. }

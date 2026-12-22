@@ -45,6 +45,7 @@ import type {
   AppInfo,
   Power,
   Backend,
+  BlockKind,
   Caret,
   CaretAt,
   CaretRect,
@@ -120,6 +121,8 @@ interface FakeParaShape {
   style: number;
   /** 쪽 나누기로 새 쪽에서 시작하는 문단. */
   pageBreak: boolean;
+  /** 마크다운 문단의 종류. 없으면 본문. */
+  block?: BlockKind;
   /** 문서의 쪽 번호(첫 문단에만 둔다: 가짜 문서는 구역이 하나다). 없으면 undefined. */
   number?: Pick<PageNumberState, 'pos' | 'style' | 'dash'>;
 }
@@ -2089,7 +2092,7 @@ export class FakeBackend implements AppBackend {
         const { para, offset } = c.at;
         {
           const sh = w.shapes[para];
-          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset), pageBreak: false, number: undefined });
+          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset), pageBreak: false, number: undefined, block: sh.block?.kind === 'heading' ? undefined : sh.block });
         }
         this.movePics(w, (p) => {
           if (p.para < para) return { para: p.para, offset: p.offset };
@@ -2241,6 +2244,14 @@ export class FakeBackend implements AppBackend {
       case 'FormatParas':
       case 'ApplyStyle':
         return this.applyFormat(w, c, locks);
+      case 'SetBlockKind':
+        this.checkPos(c.start, paras);
+        this.checkPos(c.end, paras);
+        for (let p = c.start.para; p <= c.end.para; p++) {
+          guard(p);
+          w.shapes[p] = { ...w.shapes[p], block: c.block };
+        }
+        return at0(c.end.para, c.end.offset);
       case 'MakeZone':
       case 'DropZone':
       case 'SplitOddEven':
@@ -2417,6 +2428,7 @@ export class FakeBackend implements AppBackend {
       case 'FormatChars':
       case 'FormatParas':
       case 'ApplyStyle':
+      case 'SetBlockKind':
         return { ...c.start, cell: [] };
       case 'TableCreate':
         return { ...c.at, cell: [] };
@@ -2531,6 +2543,7 @@ export class FakeBackend implements AppBackend {
       const pageCfg = this.pageCfgs.get(docId)?.(m.page);
       if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
       const onlyPage = cmds.every((c) => c.kind === 'SetPage');
+      if (cmds.some((c) => c.kind === 'SetBlockKind') && this.summary(e, true).format !== 'md') throw fail('BAD_ARGS');
       for (const c of cmds) {
         // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
         const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
@@ -3189,6 +3202,8 @@ export class FakeBackend implements AppBackend {
     const shapes = all.slice(start.para, end.para + 1);
     const locks = this.locked.get(docId);
     const styles = new Set(shapes.map((x) => x.style));
+    const kinds = new Set(shapes.map((x, i) => (locks?.has(start.para + i) ? '' : JSON.stringify(x.block ?? { kind: 'body' }))));
+    const block = this.summary(e, true).format === 'md' && kinds.size === 1 && !kinds.has('') ? { block: shapes[0].block ?? { kind: 'body' as const } } : {};
     return {
       docId,
       revision: m.revision,
@@ -3199,6 +3214,7 @@ export class FakeBackend implements AppBackend {
       style: styles.size === 1 ? shapes[0].style : null,
       locked: m.viewOnly !== undefined || (z ? z.locked === true : shapes.every((_, i) => locks?.has(start.para + i))),
       pageBreak: shapes[0].pageBreak,
+      ...block,
     };
   }
 

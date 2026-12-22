@@ -187,11 +187,14 @@ pub enum ErrorCode {
     UpdateBusy,
     /// 시스템이 마이크를 막아 두었다(맥의 개인정보 보호 설정). 장치가 없는 것은 `NoMic`.
     MicDenied,
+    // 마크다운 제목·목록(W2)
+    /// 마크다운에서 제목·목록·본문으로 바꿀 수 없는 문단(겹친 목록, 밑줄로 그은 제목, 딸린 글이 있는 항목).
+    MdBlockKind,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 75] = [
+    pub const ALL: [ErrorCode; 76] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -267,6 +270,7 @@ impl ErrorCode {
         ErrorCode::UpdateFailed,
         ErrorCode::UpdateBusy,
         ErrorCode::MicDenied,
+        ErrorCode::MdBlockKind,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -347,6 +351,7 @@ impl ErrorCode {
             ErrorCode::UpdateFailed => 72,
             ErrorCode::UpdateBusy => 73,
             ErrorCode::MicDenied => 74,
+            ErrorCode::MdBlockKind => 75,
         }
     }
 }
@@ -546,6 +551,7 @@ impl CmdError {
             ErrorCode::UpdateFailed => "새 버전을 깔지 못했습니다. 지금 버전은 그대로입니다.",
             ErrorCode::UpdateBusy => "녹음 중에는 새 버전을 깔 수 없습니다. 녹음을 멈춘 뒤 다시 해 주세요.",
             ErrorCode::MicDenied => "마이크가 막혀 있습니다. 시스템 설정에서 빛글이 마이크를 쓰도록 허락해 주세요.",
+            ErrorCode::MdBlockKind => "이 문단은 종류를 바꿀 수 없습니다. 겹친 목록이거나, 밑줄로 그은 제목이거나, 딸린 글이 있는 목록 항목입니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -671,6 +677,10 @@ pub enum EditCmd {
     /// `start..end`가 걸친 문단 전부에 문서에 있는 문단 스타일을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     ApplyStyle { start: TextPos, end: TextPos, style: u32 },
+    /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운만. 다른 형식은 거절). 결과 커서는 `end`다.
+    /// 태그가 `kind`라서 종류의 JSON 열쇠는 `block`이다.
+    #[serde(rename_all = "camelCase")]
+    SetBlockKind { start: TextPos, end: TextPos, block: BlockKind },
     // ---- M3e 표 고치기 (표 명령은 `cmds`에 혼자 온다) ----
     #[serde(rename_all = "camelCase")]
     TableInsertRow { table: TableRef, row: u16, below: bool },
@@ -913,6 +923,16 @@ pub enum HeadSet {
     Level(u8),
 }
 
+/// 마크다운 문단의 종류(W2). 제목 수준은 1~6(밖이면 BAD_ARGS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum BlockKind {
+    Body,
+    Heading(u8),
+    Bullet,
+    Number,
+}
+
 /// 바꿀 값만 Some. 모두 None이면 BAD_ARGS.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1018,6 +1038,9 @@ pub struct FormatState {
     pub locked: bool,
     /// 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작하는가(N1). 표 칸 안이면 늘 거짓.
     pub page_break: bool,
+    /// 마크다운에서 종류를 바꿀 수 있는 첫 문단의 종류(W2). 다른 형식이거나 바꿀 수 없으면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockKind>,
 }
 
 /// `doc_page_number`의 결과: 물은 쪽이 든 구역의 쪽 번호(N2).

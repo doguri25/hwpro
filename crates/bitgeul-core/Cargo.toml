@@ -334,6 +334,10 @@ name = "md_save"
 required-features = ["testkit"]
 
 [[test]]
+name = "md_blocks"
+required-features = ["testkit"]
+
+[[test]]
 name = "ai_flow"
 required-features = ["testkit"]
 

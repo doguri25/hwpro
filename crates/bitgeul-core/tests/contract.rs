@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
+    CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -169,6 +169,8 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::HideOnFirst { section: 0, which: MarginKind::Footer, on: true, para: None },
         EditCmd::InsertZoneField { at: footer_pos(3), kind: ZoneField::Page },
         EditCmd::InsertZoneField { at: footer_pos(3), kind: ZoneField::Pages },
+        EditCmd::SetBlockKind { start: body(1, 0), end: body(3, 2), block: BlockKind::Heading(2) },
+        EditCmd::SetBlockKind { start: body(1, 0), end: body(1, 0), block: BlockKind::Bullet },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -295,6 +297,7 @@ fn format_state() -> FormatState {
         style: Some(0),
         locked: false,
         page_break: false,
+        block: Some(BlockKind::Heading(2)),
     }
 }
 fn doc_catalog() -> DocCatalog {
@@ -757,7 +760,9 @@ fn edit_cmds_roundtrip() {
             "SplitOddEven",
             "HideOnFirst",
             "InsertZoneField",
-            "InsertZoneField"
+            "InsertZoneField",
+            "SetBlockKind",
+            "SetBlockKind"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -937,6 +942,8 @@ fn error_codes_all_have_korean_message() {
             "UPDATE_OFFLINE", "UPDATE_REJECTED", "UPDATE_CANCELLED", "UPDATE_MOVE_APP", "UPDATE_FAILED", "UPDATE_BUSY",
             // 녹음 둘째 판
             "MIC_DENIED",
+            // 마크다운 제목·목록(W2)
+            "MD_BLOCK_KIND",
         ]
     );
     for (code, text) in [
@@ -978,9 +985,9 @@ fn error_codes_json_lists_all() {
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 맨 끝에 녹음 둘째 판 코드 하나가 붙는다.
+    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, 맨 끝에 W2 코드 하나가 붙는다.
     // 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
-    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1;
+    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1 - 1;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -1222,7 +1229,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 75);
+    assert_eq!(ErrorCode::ALL.len(), 76);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1303,7 +1310,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 75);
+    assert_eq!(ErrorCode::ALL.len(), 76);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1398,7 +1405,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 75);
+    assert_eq!(ErrorCode::ALL.len(), 76);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

@@ -59,7 +59,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 33 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 35 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -143,6 +143,8 @@ describe('계약 JSON', () => {
       'UPDATE_OFFLINE', 'UPDATE_REJECTED', 'UPDATE_CANCELLED', 'UPDATE_MOVE_APP', 'UPDATE_FAILED', 'UPDATE_BUSY',
       // 녹음 둘째 판
       'MIC_DENIED',
+      // 마크다운 문단 종류
+      'MD_BLOCK_KIND',
     ]);
   });
 });
@@ -576,7 +578,7 @@ describe('모양 계약', () => {
   });
 
   test('머리말·꼬리말 만들기와 정리(N5)', () => {
-    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(27) as any[];
+    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(27, 33) as any[];
     expect(cmds.map((c) => c.field ?? c.kind)).toEqual(['MakeZone', 'DropZone', 'SplitOddEven', 'HideOnFirst', 'page', 'pages']);
     const [make, drop, split, hide, field] = cmds;
     for (const bad of [
@@ -653,8 +655,20 @@ describe('모양 계약', () => {
     expect(isDocCatalog({ ...docCatalogJson, styles: [{ id: 0 }] })).toBe(false);
   });
 
+  test('마크다운 문단의 종류(W2)', () => {
+    const [heading, bullet] = (find('edit_cmds.json') as { kind: string }[]).slice(33) as any[];
+    expect([heading.block, bullet.block]).toEqual([{ kind: 'heading', value: 2 }, { kind: 'bullet' }]);
+    expect(formatStateJson.block).toEqual({ kind: 'heading', value: 2 });
+    const { block: _, ...none } = formatStateJson;
+    expect(isFormatState(none)).toBe(true); // 마크다운이 아니거나 바꿀 수 없는 문단이면 없다
+    for (const block of [{ kind: 'heading' }, { kind: 'heading', value: 0 }, { kind: 'heading', value: 7 }, { kind: 'bullet', value: 1 }, { kind: 'quote' }, null, undefined]) {
+      expect(isEditCmd({ ...heading, block }), JSON.stringify(block)).toBe(false);
+      expect(isFormatState({ ...formatStateJson, block }), JSON.stringify(block)).toBe(false);
+    }
+  });
+
   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
-    expect(ERROR_CODES).toHaveLength(75); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 맨 뒤 하나는 녹음 둘째 판 코드
+    expect(ERROR_CODES).toHaveLength(76); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 맨 뒤 하나는 마크다운 문단 종류 코드
     expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
@@ -701,7 +715,7 @@ describe('표 계약', () => {
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
     expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
     const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
-    expect(codes).toHaveLength(75); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나가 뒤에 붙었다
+    expect(codes).toHaveLength(76); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나가 뒤에 붙었다
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 

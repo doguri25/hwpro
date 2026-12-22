@@ -105,7 +105,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         }
         EditCmd::FormatChars { start, end, .. }
         | EditCmd::FormatParas { start, end, .. }
-        | EditCmd::ApplyStyle { start, end, .. } => vec![start.clone(), end.clone()],
+        | EditCmd::ApplyStyle { start, end, .. }
+        | EditCmd::SetBlockKind { start, end, .. } => vec![start.clone(), end.clone()],
         // 표 명령(M3e): 표를 품은 최상위 문단의 처음. 새 표는 넣을 자리.
         EditCmd::TableCreate { at, .. } => vec![at.clone()],
         EditCmd::TableInsertRow { table, .. }
@@ -143,7 +144,8 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => pic_para_pos(target),
         EditCmd::FormatChars { start, .. }
         | EditCmd::FormatParas { start, .. }
-        | EditCmd::ApplyStyle { start, .. } => start.clone(),
+        | EditCmd::ApplyStyle { start, .. }
+        | EditCmd::SetBlockKind { start, .. } => start.clone(),
         EditCmd::TableCreate { at, .. } => at.clone(),
         EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
@@ -186,7 +188,10 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => false,
+        EditCmd::FormatChars { .. }
+        | EditCmd::FormatParas { .. }
+        | EditCmd::ApplyStyle { .. }
+        | EditCmd::SetBlockKind { .. } => false,
         // 금을 옮기지 않는 금 옮기기는 할 일이 없다(M3e T5). 다른 표 명령은 모두 문서를 바꾼다.
         EditCmd::TableMoveLine { delta, .. } => *delta == 0,
         EditCmd::TableInsertRow { .. }
@@ -247,7 +252,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         // 그림 명령의 문서를 보지 않는 검사는 위 `picture::precheck`가 했다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {}
         // 모양 명령: 범위 규칙은 `DeleteRange`와 같고 값 검사는 `BAD_ARGS`(`format::precheck`).
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
+        EditCmd::FormatChars { .. }
+        | EditCmd::FormatParas { .. }
+        | EditCmd::ApplyStyle { .. }
+        | EditCmd::SetBlockKind { .. } => {
             format::precheck(cmd)?;
         }
         // 표 명령(M3e): 범위 순서·크기 같은 문서를 보지 않는 값 검사는 `BAD_ARGS`·`TABLE_SIZE`(`table::precheck`).
@@ -496,7 +504,10 @@ pub(crate) fn exec(
             Err(EngineError::bad_position())
         }
         // 모양 명령은 위에서 `format::exec_plain`으로 갔다. 여기로 오지 않는다.
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
+        EditCmd::FormatChars { .. }
+        | EditCmd::FormatParas { .. }
+        | EditCmd::ApplyStyle { .. }
+        | EditCmd::SetBlockKind { .. } => {
             format::exec_plain(core, journal, cmd)
         }
         // 표 명령(M3e)은 `table::exec_table`이 실행한다(지도·되돌리기 틀이 다르다). 여기로 오지 않는다.

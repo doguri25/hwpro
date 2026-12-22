@@ -6,4 +6,4 @@ pub mod map;
 pub mod write;
 
 pub use map::{Block, Eol, Frag, FragKind, SourceMap, Span, MAX_MD_BYTES};
-pub use write::{escape, verify, write, MdEdits, VerifyFail};
+pub use write::{escape, verify, write, write_checked, Keep, MdEdits, NewFrag, VerifyFail};

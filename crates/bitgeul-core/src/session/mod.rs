@@ -11,6 +11,7 @@
 //!   잠금 순서는 `save` 모듈 머리글에 적었다.
 
 pub mod gate;
+mod md_blocks;
 pub(crate) mod preview;
 pub(crate) mod save;
 pub(crate) mod source;

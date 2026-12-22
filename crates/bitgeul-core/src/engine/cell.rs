@@ -247,7 +247,10 @@ pub(crate) fn exec(
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
-        EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
+        EditCmd::FormatChars { .. }
+        | EditCmd::FormatParas { .. }
+        | EditCmd::ApplyStyle { .. }
+        | EditCmd::SetBlockKind { .. } => {
             super::format::exec_plain(core, journal, cmd)
         }
         // 표 명령(M3e)은 `table::exec_table`이 실행한다. 여기로 오지 않는다.

@@ -530,16 +530,16 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |e| Ok((e.render_svg(page)?, e.revision())))
             }
             Job::Edit { cmds, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
-                let r = super::source::check_edit(side.kind(), e, &cmds)
-                    .and_then(|()| e.apply(&cmds, now()))
-                    .map(|r| with_id(r, id));
                 // 찾아 바꾸기만 `ReplaceRange`를 보낸다. 그 밖의 편집은 직접 고침.
                 let source = if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceRange { .. })) {
                     HistorySource::Replace
                 } else {
                     HistorySource::Typed
                 };
+                // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
+                let r = super::source::check_edit(side.kind(), e, cmds)
+                    .and_then(|cmds| e.apply(&cmds, now()))
+                    .map(|r| with_id(r, id));
                 note_source(e, revision, side, source);
                 publish(shared, e, revision, side);
                 r
@@ -621,6 +621,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::FormatState { start, end, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.format_state(&start, &end).map(|mut r| {
                     r.doc_id = id.to_string();
+                    r.block = super::source::block_state(side.kind(), e, &start, &end);
                     r
                 });
                 publish(shared, e, revision, side);

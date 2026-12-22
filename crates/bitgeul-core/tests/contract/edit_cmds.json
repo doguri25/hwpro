@@ -454,5 +454,42 @@
       ]
     },
     "field": "pages"
+  },
+  {
+    "kind": "SetBlockKind",
+    "start": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 3,
+      "offset": 2,
+      "cell": []
+    },
+    "block": {
+      "kind": "heading",
+      "value": 2
+    }
+  },
+  {
+    "kind": "SetBlockKind",
+    "start": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": []
+    },
+    "block": {
+      "kind": "bullet"
+    }
   }
 ]

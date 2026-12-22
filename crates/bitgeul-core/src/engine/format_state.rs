@@ -294,6 +294,7 @@ impl DocEngine {
             style,
             locked,
             page_break,
+            block: None,
         })
     }
 

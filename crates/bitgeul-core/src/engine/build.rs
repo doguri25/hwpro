@@ -11,13 +11,23 @@
 //! 문서와 같다: 수정 번호 0, 편집 지도·되돌리기 기록 비어 있음, 받은 원본 = 지은 hwpx 바이트(병합 기준도 이것으로 잡힌다).
 //!
 //! 모양(기술문서 "마크다운 처리" 기본 스타일 시트): A4, 위아래 20mm·좌우 25mm, 본문 11pt, 줄 간격 160%, 제목 1~6은
-//! 24·20·16·14·12·11pt 굵게. 목록 항목은 깊이만큼 왼쪽 여백만 준다(기호·번호는 글에 넣지 않는다 — 빈 문서에 번호
-//! 정의는 하나 있으나 글머리표 정의가 없어 모양으로 보이는 길이 얇지 않다). 코드는 고정폭 글꼴 이름을 준다.
-//! 코드·잠긴 글의 줄바꿈은 문단 안 줄바꿈이다.
+//! 24·20·16·14·12·11pt 굵게. 목록 항목은 깊이만큼 왼쪽 여백과 글머리표·번호 모양(`headType`·`numberingId`·`paraLevel`)을
+//! 준다(기호·번호는 글에 넣지 않는다). 빈 문서에는 글머리표 정의가 없고 번호 정의의 아래 수준은 `가.`·`1)` 꼴이라,
+//! 지을 때 글머리표 정의(깊이마다 기호 하나)와 모든 수준이 `1.` 꼴인 번호 정의를 새로 만든다. 목록 안에서 이어지는 문단은
+//! 여백만 준다. 코드는 고정폭 글꼴 이름을 준다. 코드·잠긴 글의 줄바꿈은 문단 안 줄바꿈이다.
+//!
+//! 되읽기(W2): 문단의 종류(`ParaKind`)를 따로 적어 두지 않고 문단 모양·글자 모양에서 되읽는다(`kind_of`). 문단을 나누면
+//! 모양이 따라오고 되돌리기·다시 하기도 모양을 되살리므로 종류가 늘 화면과 같다. 거꾸로 종류의 모양 id는 문서의 모양 표에서
+//! 찾는다(`ids_of`) — 지은 문서에는 모든 종류의 모양이 들어 있다.
+//!
+//! 화면 번호(W2): 원문 첫 번호에서 이어 센다. rhwp는 같은 번호 정의를 쓰는 문단을 문서 끝까지 이어 세므로, 목록 무리마다
+//! 첫 항목에 "새 번호로 시작"(`Paragraph.numbering_restart`)을 준다. 어느 항목이 무리의 처음인지는 지금 문단들에서 다시
+//! 정한다(`DocEngine::renumber`, 고칠 때마다). 이 값은 화면만의 것이고 저장 바이트와 상관없다.
 
 use std::sync::Arc;
 
-use rhwp::model::paragraph::CharShapeRef;
+use rhwp::model::paragraph::{CharShapeRef, NumberingRestart, Paragraph};
+use rhwp::model::style::{CharShape, HeadType, LineSpacingType, ParaShape, NUMBERING_LEVELS};
 use rhwp::{DocumentCore, HwpError};
 
 use super::DocEngine;
@@ -31,6 +41,8 @@ pub enum BuildBlock {
     Para { text: String },
     /// 목록 항목. `depth`는 0부터(가장 바깥 목록이 0).
     ListItem { depth: u8, ordered: bool, text: String },
+    /// 목록 항목 안에서 이어지는 문단(첫 문단 뒤). 항목과 같은 여백, 기호 없음.
+    ListPara { depth: u8, text: String },
     /// 코드 덩어리(보이기만). 줄바꿈은 문단 안 줄바꿈.
     Code { text: String },
     /// 잠긴 조각(표·HTML·머리말 등, 보이기만). 줄바꿈은 문단 안 줄바꿈.
@@ -43,6 +55,7 @@ impl BuildBlock {
             BuildBlock::Heading { text, .. }
             | BuildBlock::Para { text }
             | BuildBlock::ListItem { text, .. }
+            | BuildBlock::ListPara { text, .. }
             | BuildBlock::Code { text }
             | BuildBlock::Locked { text } => text,
         }
@@ -53,12 +66,39 @@ impl BuildBlock {
         matches!(self, BuildBlock::Code { .. } | BuildBlock::Locked { .. })
     }
 
-    fn style(&self) -> Style {
+    /// 이 블록의 문단 종류. 잠긴 글은 본문 모양이다.
+    pub fn kind(&self) -> ParaKind {
         match self {
-            BuildBlock::Heading { level, .. } => Style::Heading((*level).clamp(1, 6) - 1),
-            BuildBlock::Para { .. } | BuildBlock::Locked { .. } => Style::Body,
-            BuildBlock::ListItem { depth, .. } => Style::List((*depth).min(MAX_LIST_DEPTH)),
-            BuildBlock::Code { .. } => Style::Code,
+            BuildBlock::Heading { level, .. } => ParaKind::Heading((*level).clamp(1, 6)),
+            BuildBlock::Para { .. } | BuildBlock::Locked { .. } => ParaKind::Body,
+            BuildBlock::ListItem { depth, ordered, .. } => {
+                ParaKind::Item { depth: (*depth).min(MAX_LIST_DEPTH), ordered: *ordered }
+            }
+            BuildBlock::ListPara { depth, .. } => ParaKind::Follow { depth: (*depth).min(MAX_LIST_DEPTH) },
+            BuildBlock::Code { .. } => ParaKind::Code,
+        }
+    }
+}
+
+/// 지은 문서의 문단 종류(모양에서 되읽는다, `kind_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParaKind {
+    Body,
+    /// 1~6.
+    Heading(u8),
+    /// 목록 항목. `depth`는 0부터.
+    Item { depth: u8, ordered: bool },
+    /// 목록 항목 안에서 이어지는 문단.
+    Follow { depth: u8 },
+    Code,
+}
+
+impl ParaKind {
+    /// 목록 안의 문단이면 그 깊이(0부터).
+    pub fn list_depth(self) -> Option<u8> {
+        match self {
+            ParaKind::Item { depth, .. } | ParaKind::Follow { depth } => Some(depth),
+            _ => None,
         }
     }
 }
@@ -83,6 +123,8 @@ pub const LINE_SPACING_PCT: i32 = 160;
 pub const CODE_FONT: &str = "D2Coding";
 /// 목록 한 단계 들여쓰기(HU, 약 7mm).
 pub const LIST_STEP_HU: i32 = 2000;
+/// 이어지는 문단이 항목의 기호 뒤 글과 나란하도록 더 들이는 만큼(HU).
+const FOLLOW_HU: i32 = 3200;
 /// 이보다 깊은 목록은 이 깊이로 보인다.
 pub const MAX_LIST_DEPTH: u8 = 8;
 
@@ -91,86 +133,183 @@ fn mm(v: f64) -> u32 {
     (v * 7200.0 / 25.4).round() as u32
 }
 
+/// 글머리표 기호(깊이 0·1·2부터).
+const BULLETS: [char; 3] = ['•', '◦', '▪'];
+
+/// 지은 문서의 머리 정의 id(1부터): 깊이마다의 글머리표와 번호.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Style {
-    Body,
-    /// 0~5 = 제목 1~6.
-    Heading(u8),
-    List(u8),
-    Code,
+struct Heads {
+    bullets: [u16; 3],
+    number: u16,
 }
 
-impl Style {
-    fn char_json(self) -> String {
-        match self {
-            Style::Body | Style::List(_) => format!("{{\"fontSize\":{BODY_SIZE}}}"),
-            Style::Heading(i) => format!("{{\"fontSize\":{},\"bold\":true}}", HEADING_SIZES[usize::from(i)]),
-            Style::Code => format!("{{\"fontSize\":{BODY_SIZE},\"fontName\":\"{CODE_FONT}\"}}"),
+impl Heads {
+    /// 글머리표 정의 셋과 번호 정의 하나(수준마다 `1.` 꼴)를 만든다.
+    fn create(core: &mut DocumentCore) -> Result<Heads, ErrorCode> {
+        let mut bullets = [0; 3];
+        for (id, c) in bullets.iter_mut().zip(BULLETS) {
+            *id = core.create_bullet_native(&format!("{{\"char\":\"{c}\"}}"), None).map_err(fail)?;
         }
-    }
-
-    fn para_json(self) -> String {
-        let left = match self {
-            Style::List(d) => LIST_STEP_HU * (i32::from(d) + 1),
-            _ => 0,
-        };
-        format!(
-            "{{\"lineSpacing\":{LINE_SPACING_PCT},\"lineSpacingType\":\"Percent\",\"marginLeft\":{left},\"indent\":0}}"
-        )
+        let levels: Vec<String> = (1..=NUMBERING_LEVELS)
+            .map(|n| {
+                format!(
+                    "{{\"format\":\"^{n}.\",\"numberFormat\":0,\"start\":1,\"align\":0,\"useInstWidth\":true,\"autoIndent\":true,\"widthAdjust\":0,\"textOffset\":50}}"
+                )
+            })
+            .collect();
+        let number = core.set_numbering_native(0, &format!("{{\"levels\":[{}]}}", levels.join(","))).map_err(fail)?;
+        Ok(Heads { bullets, number })
     }
 }
 
-/// 모양 키마다 (문단 모양 id, 글자 모양 id).
-struct Sheet {
-    body: (u16, u32),
-    headings: [(u16, u32); 6],
-    lists: Vec<(u16, u32)>,
-    code: (u16, u32),
+/// 목록이 있을 수 있는 모든 종류(모양을 미리 만들어 둔다).
+fn all_kinds() -> Vec<ParaKind> {
+    let mut v = vec![ParaKind::Body, ParaKind::Code];
+    v.extend((1..=6).map(ParaKind::Heading));
+    for depth in 0..=MAX_LIST_DEPTH {
+        v.push(ParaKind::Item { depth, ordered: false });
+        v.push(ParaKind::Item { depth, ordered: true });
+        v.push(ParaKind::Follow { depth });
+    }
+    v
 }
+
+fn char_json(kind: ParaKind) -> String {
+    match kind {
+        ParaKind::Body | ParaKind::Item { .. } | ParaKind::Follow { .. } => format!("{{\"fontSize\":{BODY_SIZE}}}"),
+        ParaKind::Heading(n) => {
+            format!("{{\"fontSize\":{},\"bold\":true}}", HEADING_SIZES[usize::from(n.clamp(1, 6)) - 1])
+        }
+        ParaKind::Code => format!("{{\"fontSize\":{BODY_SIZE},\"fontName\":\"{CODE_FONT}\"}}"),
+    }
+}
+
+fn para_json(kind: ParaKind, heads: &Heads) -> String {
+    let step = kind.list_depth().map_or(0, |d| LIST_STEP_HU * (i32::from(d) + 1));
+    let left = if matches!(kind, ParaKind::Follow { .. }) { step + FOLLOW_HU } else { step };
+    let head = match kind {
+        ParaKind::Item { depth, ordered: false } => {
+            let id = heads.bullets[usize::from(depth).min(BULLETS.len() - 1)];
+            format!("\"headType\":\"Bullet\",\"numberingId\":{id},\"paraLevel\":{depth}")
+        }
+        ParaKind::Item { depth, ordered: true } => {
+            format!("\"headType\":\"Number\",\"numberingId\":{},\"paraLevel\":{depth}", heads.number)
+        }
+        _ => "\"headType\":\"None\",\"numberingId\":0,\"paraLevel\":0".to_string(),
+    };
+    format!(
+        "{{\"lineSpacing\":{LINE_SPACING_PCT},\"lineSpacingType\":\"Percent\",\"marginLeft\":{left},\"indent\":0,{head}}}"
+    )
+}
+
+/// 문단 모양이 지은 종류 가운데 어느 것의 것인가(제목·코드는 글자 모양이 정하므로 본문으로 답한다).
+fn shape_kind(ps: &ParaShape) -> Option<ParaKind> {
+    if ps.line_spacing != LINE_SPACING_PCT || ps.line_spacing_type != LineSpacingType::Percent || ps.indent != 0 {
+        return None;
+    }
+    let extra = if ps.head_type == HeadType::None && ps.margin_left > 0 { FOLLOW_HU } else { 0 };
+    let depth = match ps.margin_left - extra {
+        0 if extra == 0 => None,
+        m if m % LIST_STEP_HU == 0 && (1..=i32::from(MAX_LIST_DEPTH) + 1).contains(&(m / LIST_STEP_HU)) => {
+            Some((m / LIST_STEP_HU - 1) as u8)
+        }
+        _ => return None,
+    };
+    match (ps.head_type, depth) {
+        (HeadType::None, None) => Some(ParaKind::Body),
+        (HeadType::None, Some(depth)) => Some(ParaKind::Follow { depth }),
+        (HeadType::Bullet, Some(depth)) if ps.para_level == depth => Some(ParaKind::Item { depth, ordered: false }),
+        (HeadType::Number, Some(depth)) if ps.para_level == depth => Some(ParaKind::Item { depth, ordered: true }),
+        _ => None,
+    }
+}
+
+/// 글자 모양이 정하는 종류: 굵으면 제목(크기로 수준), 코드 글꼴이면 코드, 그 밖은 본문. 지은 모양이 아니면 None.
+fn font_kind(core: &DocumentCore, cs: &CharShape) -> Option<ParaKind> {
+    let face = core.document().doc_info.font_faces.first().and_then(|l| l.get(usize::from(cs.font_ids[0])));
+    let code = face.is_some_and(|f| f.name == CODE_FONT);
+    match (cs.bold, code) {
+        (true, false) => {
+            HEADING_SIZES.iter().position(|s| *s == cs.base_size).map(|i| ParaKind::Heading(i as u8 + 1))
+        }
+        (false, true) if cs.base_size == BODY_SIZE => Some(ParaKind::Code),
+        (false, false) if cs.base_size == BODY_SIZE => Some(ParaKind::Body),
+        _ => None,
+    }
+}
+
+/// 두 모양을 합친 종류. 목록 모양이면 글자는 본문이어야 한다.
+fn join_kinds(shape: ParaKind, font: ParaKind) -> Option<ParaKind> {
+    match (shape, font) {
+        (ParaKind::Body, f) => Some(f),
+        (s, ParaKind::Body) => Some(s),
+        _ => None,
+    }
+}
+
+/// 문단의 종류를 모양에서 되읽는다. 지은 모양이 아니면 None. 글자 모양은 마지막 구간을 본다(첫 문단 앞머리에는 구역·단
+/// 정의 개체의 구간이 있다. 한 문단의 글은 늘 한 모양이다).
+pub(crate) fn kind_of(core: &DocumentCore, p: &Paragraph) -> Option<ParaKind> {
+    let info = &core.document().doc_info;
+    let shape = shape_kind(info.para_shapes.get(usize::from(p.para_shape_id))?)?;
+    let cid = p.char_shapes.last().map_or(0, |r| r.char_shape_id);
+    join_kinds(shape, font_kind(core, info.char_shapes.get(cid as usize)?)?)
+}
+
+/// 종류의 (문단 모양 id, 글자 모양 id)를 문서의 모양 표에서 찾는다. 없으면(지은 문서가 아니면) None.
+pub(crate) fn ids_of(core: &DocumentCore, kind: ParaKind) -> Option<(u16, u32)> {
+    let info = &core.document().doc_info;
+    let (shape, font) = match kind {
+        ParaKind::Body | ParaKind::Heading(_) | ParaKind::Code => (ParaKind::Body, kind),
+        ParaKind::Item { .. } | ParaKind::Follow { .. } => (kind, ParaKind::Body),
+    };
+    // 글자 모양은 뒤에서부터 찾는다: 바탕 문서의 기본 스타일에 크기가 같고 글꼴이 다른 모양이 먼저 있다.
+    let pid = info.para_shapes.iter().position(|ps| shape_kind(ps) == Some(shape))?;
+    let cid = info.char_shapes.iter().rposition(|cs| font_kind(core, cs) == Some(font))?;
+    Some((u16::try_from(pid).ok()?, u32::try_from(cid).ok()?))
+}
+
+/// 종류마다 (문단 모양 id, 글자 모양 id).
+struct Sheet(Vec<(ParaKind, (u16, u32))>);
 
 impl Sheet {
-    fn ids(&self, s: Style) -> (u16, u32) {
-        match s {
-            Style::Body => self.body,
-            Style::Heading(i) => self.headings[usize::from(i)],
-            Style::List(d) => self.lists[usize::from(d)],
-            Style::Code => self.code,
-        }
+    fn ids(&self, k: ParaKind) -> Result<(u16, u32), ErrorCode> {
+        self.0.iter().find(|(x, _)| *x == k).map(|(_, ids)| *ids).ok_or(ErrorCode::EditFailed)
     }
 
-    /// 빈 문서의 첫 문단(비어 있음)에 글자 하나를 넣고 모양 키마다 편집 명령으로 모양을 입혀 rhwp가 정한 id를 읽는다.
+    /// 빈 문서의 첫 문단(비어 있음)에 글자 하나를 넣고 종류마다 편집 명령으로 모양을 입혀 rhwp가 정한 id를 읽는다.
     /// 끝나면 첫 문단을 처음 모양·빈 글로 되돌린다.
     fn discover(core: &mut DocumentCore) -> Result<Sheet, ErrorCode> {
+        let heads = Heads::create(core)?;
         let (pid0, cid0) = {
             let p = &core.document().sections[0].paragraphs[0];
             (p.para_shape_id, p.char_shapes.first().map_or(0, |c| c.char_shape_id))
         };
         core.insert_text_native(0, 0, 0, "가").map_err(fail)?;
-        let one = |core: &mut DocumentCore, s: Style| -> Result<(u16, u32), ErrorCode> {
+        let mut out = Vec::new();
+        for k in all_kinds() {
             set_ids(core, 0, (pid0, cid0));
-            core.apply_char_format_native(0, 0, 0, 1, &s.char_json()).map_err(fail)?;
-            core.apply_para_format_native(0, 0, &s.para_json()).map_err(fail)?;
+            core.apply_char_format_native(0, 0, 0, 1, &char_json(k)).map_err(fail)?;
+            core.apply_para_format_native(0, 0, &para_json(k, &heads)).map_err(fail)?;
             let p = &core.document().sections[0].paragraphs[0];
             // 첫 문단 앞머리에는 구역·단 정의 개체가 있어 글자는 마지막 구간에 든다.
-            Ok((p.para_shape_id, p.char_shapes.last().map_or(cid0, |c| c.char_shape_id)))
-        };
-        let body = one(core, Style::Body)?;
-        let mut headings = [(0, 0); 6];
-        for (i, h) in headings.iter_mut().enumerate() {
-            *h = one(core, Style::Heading(i as u8))?;
+            out.push((k, (p.para_shape_id, p.char_shapes.last().map_or(cid0, |c| c.char_shape_id))));
         }
-        let lists = (0..=MAX_LIST_DEPTH).map(|d| one(core, Style::List(d))).collect::<Result<Vec<_>, _>>()?;
-        let code = one(core, Style::Code)?;
         set_ids(core, 0, (pid0, cid0));
         core.delete_text_native(0, 0, 0, 1).map_err(fail)?;
-        Ok(Sheet { body, headings, lists, code })
+        Ok(Sheet(out))
     }
 }
 
 /// 문단 하나의 문단 모양·글자 모양 id를 모형에서 바로 바꾼다(글이 없거나 글 전체가 한 모양일 때만 부른다).
 fn set_ids(core: &mut DocumentCore, para: usize, (pid, cid): (u16, u32)) {
-    let p = &mut core.document_mut().sections[0].paragraphs[para];
-    p.para_shape_id = pid;
+    core.document_mut().sections[0].paragraphs[para].para_shape_id = pid;
+    set_chars(core, 0, para, cid);
+}
+
+/// 문단의 글 전체를 글자 모양 하나로 둔다(모형만. 줄을 다시 재는 것은 부르는 쪽).
+pub(crate) fn set_chars(core: &mut DocumentCore, section: usize, para: usize, cid: u32) {
+    let p = &mut core.document_mut().sections[section].paragraphs[para];
     p.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: cid }];
 }
 
@@ -214,7 +353,7 @@ fn build_hwpx(blocks: &[BuildBlock]) -> Result<Vec<u8>, ErrorCode> {
     core.set_page_def_native(0, &page).map_err(fail)?;
     let sheet = Sheet::discover(&mut core)?;
     if blocks.is_empty() {
-        set_ids(&mut core, 0, sheet.body);
+        set_ids(&mut core, 0, sheet.ids(ParaKind::Body)?);
         core.refresh_section_native(0).map_err(fail)?;
         return core.export_hwpx_native().map_err(fail);
     }
@@ -234,7 +373,7 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock]) -> Result
             let len = core.get_paragraph_length_native(0, i - 1).map_err(fail)?;
             core.split_paragraph_native(0, i - 1, len, None).map_err(fail)?;
         }
-        let ids = sheet.ids(b.style());
+        let ids = sheet.ids(b.kind())?;
         let text = clean_text(b.text(), b.keeps_newlines());
         if text.is_empty() {
             // 글이 없으면 줄 배치를 다시 재는 길로 문단 모양을 바꾼다(나누기가 물려준 줄 높이를 고친다).
@@ -251,7 +390,101 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock]) -> Result
     core.refresh_section_native(0).map_err(fail)
 }
 
+/// 원문 블록 하나의 목록 자리(화면 번호를 매길 때 본다). 블록 차례(= 지은 직후의 문단 차례)로 준다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ListPlace {
+    /// 목록 겹 깊이(목록 밖 0, 맨 위 목록 1).
+    pub depth: u8,
+    /// 번호 항목이면 원문의 (번호, 번호 뒤 글자).
+    pub number: Option<(u32, char)>,
+}
+
 impl DocEngine {
+    /// 마크다운 문서임을 적고 화면 번호를 원문 첫 번호부터 매긴다(지은 직후 한 번). 이것을 부른 문서만
+    /// `SetBlockKind`를 받는다.
+    pub(crate) fn set_list_places(&mut self, places: Vec<ListPlace>) {
+        let numbered = places.iter().any(|l| l.number.is_some());
+        self.lists = Some(places);
+        if !numbered {
+            return;
+        }
+        // 고칠 때와 같은 길(배치)로 매긴다. 수정 번호는 그대로다.
+        if let Err(e) = self.begin_batch().and_then(|()| self.end_batch()) {
+            eprintln!("빛글: 목록 번호 매기기 실패: {}", e.detail);
+        }
+        match super::collect_pages(&self.core) {
+            Ok(pages) => self.pages = pages,
+            Err(e) => eprintln!("빛글: 목록 번호 뒤 쪽 정보를 모으지 못함: {}", e.detail),
+        }
+    }
+
+    /// 문단 종류를 고칠 수 있는 문서(마크다운)인가.
+    pub(crate) fn has_blocks(&self) -> bool {
+        self.lists.is_some()
+    }
+
+    /// 지은 문서의 문단 종류. 구역 0 밖이거나 지은 모양이 아니면 None.
+    pub fn para_kind(&self, para: u32) -> Option<ParaKind> {
+        kind_of(&self.core, self.core.document().sections.first()?.paragraphs.get(para as usize)?)
+    }
+
+    /// 목록 무리마다 첫 번호 항목에 "새 번호로 시작"을 준다. 배치가 끝나기 전에 부른다(`end_batch`): 나누기·합치기·
+    /// 되돌리기로 무리의 처음이 바뀌었을 수 있다. 무리는 같은 깊이의 이어진 번호 항목이고, 더 안쪽 목록이나 그 항목에
+    /// 딸린 글은 끊지 않는다. 원문에서 번호 뒤 글자(`.`·`)`)가 다르면 다른 목록이다. 빈 본문 문단은 저장되지 않으므로 없는
+    /// 것으로 본다. 처음 번호는 원문 항목이면 그 번호, 새 항목이면 1이다(쓰기와 같다, `markdown/write.rs`).
+    pub(crate) fn renumber(&mut self) {
+        let Some(places) = &self.lists else { return };
+        let Some(sec) = self.core.document().sections.first() else { return };
+        // 깊이마다: 열린 무리의 번호 뒤 글자(모르면 안쪽 None). 바깥 None이면 열린 무리가 없다.
+        let mut open: Vec<Option<Option<char>>> = vec![None; usize::from(MAX_LIST_DEPTH) + 2];
+        let mut changes: Vec<(usize, Option<NumberingRestart>)> = Vec::new();
+        for (i, p) in sec.paragraphs.iter().enumerate() {
+            let place = match self.orig_para(0, i as u32) {
+                Ok(Some(o)) => places.get(o as usize).copied(),
+                _ => None,
+            };
+            let mut want = None;
+            match kind_of(&self.core, p) {
+                Some(ParaKind::Item { depth, ordered: true }) => {
+                    let mark = place.filter(|l| l.depth.saturating_sub(1).min(MAX_LIST_DEPTH) == depth).and_then(|l| l.number);
+                    let d = usize::from(depth);
+                    let same = match (open[d], mark) {
+                        (Some(Some(a)), Some((_, b))) => a == b,
+                        (Some(_), _) => true,
+                        (None, _) => false,
+                    };
+                    if same {
+                        open[d] = Some(open[d].flatten().or(mark.map(|m| m.1)));
+                    } else {
+                        want = Some(NumberingRestart::NewStart(mark.map_or(1, |m| m.0)));
+                        open[d] = Some(mark.map(|m| m.1));
+                    }
+                    open[d + 1..].fill(None);
+                }
+                Some(ParaKind::Item { depth, ordered: false }) => open[usize::from(depth)..].fill(None),
+                Some(ParaKind::Follow { depth }) => open[usize::from(depth) + 1..].fill(None),
+                Some(ParaKind::Body) if p.text.is_empty() => {}
+                _ => {
+                    let d = place.map_or(0, |l| l.depth.min(MAX_LIST_DEPTH));
+                    open[usize::from(d)..].fill(None);
+                }
+            }
+            if p.numbering_restart != want {
+                changes.push((i, want));
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        let paras = &mut self.core.document_mut().sections[0].paragraphs;
+        for (i, want) in changes {
+            paras[i].numbering_restart = want;
+        }
+        if let Err(e) = self.core.refresh_section_native(0) {
+            eprintln!("빛글: 목록 번호 다시 매기기 실패: {e}");
+        }
+    }
+
     /// 블록 목록으로 문서를 짓는다. 블록 하나 = 구역 0의 최상위 문단 하나(차례 그대로). 블록이 없으면 빈 문단 하나와
     /// 빈 대응표. 지은 직후의 엔진은 고친 적 없는 상태다(수정 번호 0, 되돌릴 것 없음). 실패는 `EDIT_FAILED`,
     /// 블록이 `MAX_BLOCKS`를 넘으면 `TOO_LARGE`.
@@ -278,6 +511,70 @@ impl DocEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 지은 것을 되읽으면 같은 종류다(깊이마다, 문단 모양·글자 모양 id를 찾는 것까지).
+    #[test]
+    fn built_kinds_read_back() {
+        let t = || "글".to_string();
+        let mut blocks = vec![BuildBlock::Para { text: t() }, BuildBlock::Code { text: t() }, BuildBlock::Locked { text: t() }];
+        blocks.extend((1..=6).map(|level| BuildBlock::Heading { level, text: t() }));
+        for depth in 0..=MAX_LIST_DEPTH {
+            blocks.push(BuildBlock::ListItem { depth, ordered: false, text: t() });
+            blocks.push(BuildBlock::ListItem { depth, ordered: true, text: String::new() });
+            blocks.push(BuildBlock::ListPara { depth, text: t() });
+        }
+        let (e, _) = DocEngine::from_blocks(&blocks).unwrap();
+        for (i, b) in blocks.iter().enumerate() {
+            assert_eq!(e.para_kind(i as u32), Some(b.kind()), "{b:?}");
+            let p = &e.core.document().sections[0].paragraphs[i];
+            let ids = ids_of(&e.core, b.kind()).unwrap();
+            assert_eq!((p.para_shape_id, p.char_shapes.last().unwrap().char_shape_id), ids, "{b:?}");
+        }
+        assert_eq!(e.para_kind(blocks.len() as u32), None);
+        // 지은 모양이 아니면(보통 문서) 종류가 없다.
+        let other = DocEngine::open(&crate::testkit::hwpx_fixture(1)).unwrap();
+        assert_eq!(ids_of(&other.core, ParaKind::Heading(1)), None);
+        assert!(!other.has_blocks());
+    }
+
+    /// 여러 문단의 종류를 창으로 바꾼 결과(글자·문단 모양, 줄 배치, 번호)는 문단마다 구역 그대로 부른 결과와 같다.
+    #[test]
+    fn kinds_in_window_match_full() {
+        use crate::engine::style::set_format_window_for_test;
+        use crate::protocol::{BlockKind, EditCmd, TextPos};
+        let long = "줄이 넘어가는 긴 글입니다. ".repeat(12);
+        let blocks: Vec<BuildBlock> = (0..24u8)
+            .map(|i| match i % 6 {
+                0 => BuildBlock::Heading { level: i % 5 + 1, text: long.clone() },
+                1 | 2 => BuildBlock::ListItem { depth: 0, ordered: i % 2 == 0, text: long.clone() },
+                3 => BuildBlock::Para { text: String::new() },
+                _ => BuildBlock::Para { text: long.clone() },
+            })
+            .collect();
+        let at = |para| TextPos { section: 0, para, offset: 0, cell: Vec::new() };
+        let run = |window: bool| {
+            set_format_window_for_test(Some(window));
+            let (mut e, _) = DocEngine::from_blocks(&blocks).unwrap();
+            e.set_list_places(vec![ListPlace::default(); blocks.len()]);
+            for para in [2, 13, 22] {
+                e.apply(&[EditCmd::InsertText { at: at(para), text: "앞 ".into() }], 0).unwrap();
+            }
+            let mut seen = Vec::new();
+            for (a, b, block) in [(1, 9, BlockKind::Number), (4, 20, BlockKind::Heading(2)), (0, 23, BlockKind::Bullet), (6, 7, BlockKind::Body)] {
+                e.apply(&[EditCmd::SetBlockKind { start: at(a), end: at(b), block }], 0).unwrap();
+                let paras = &e.core.document().sections[0].paragraphs;
+                seen.push(
+                    paras
+                        .iter()
+                        .map(|p| format!("{:?} {:?} {:?} {:?} {:?}", p.para_shape_id, p.char_shapes, p.line_segs, p.numbering_restart, p.numbering_marker))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            set_format_window_for_test(None);
+            seen
+        };
+        assert_eq!(run(true), run(false));
+    }
 
     #[test]
     fn clean_text_drops_controls_keeps_tab() {

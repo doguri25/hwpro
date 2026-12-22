@@ -501,13 +501,17 @@ mod dev {
         Ok(target)
     }
 
+    /// 파일 하나를 다시 열어 본다. 마크다운은 rhwp가 읽지 못하므로 앱이 여는 길(원문 지도)로 연다.
     fn inspect(path: &Path) -> Result<FileReport, CmdError> {
+        use crate::session::source::{open, wants_markdown, OpenAs};
         use sha2::{Digest, Sha256};
         let bytes = crate::fsio::read_plain(path).map_err(CmdError::new)?;
-        let engine = crate::engine::DocEngine::open(&bytes).map_err(|e| CmdError::new(e.code))?;
+        let size = bytes.len() as u64;
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        let kind = if wants_markdown(path.as_os_str()) { OpenAs::Markdown } else { OpenAs::Hancom };
+        let (engine, _) = open(kind, bytes).map_err(|e| CmdError::new(e.code))?;
         Ok(FileReport {
-            size: bytes.len() as u64,
+            size,
             sha256: sha.iter().map(|b| format!("{b:02x}")).collect(),
             page_count: engine.page_count(),
             paragraphs: crate::preserve::text_walk(engine.core_for_test()),

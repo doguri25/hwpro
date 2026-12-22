@@ -29,13 +29,14 @@ use rhwp::{DocumentCore, HwpError};
 use serde_json::{json, Map, Value};
 
 use super::caret::{cmp_pos, same_container};
+use super::build::{self, ParaKind};
 use super::cell;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::{style, zone, zone_edit};
 use crate::protocol::{
-    Align, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
+    Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
     SIZE_MIN_HU, SPACING_MAX, SPACING_MIN,
 };
@@ -299,7 +300,13 @@ pub(crate) struct Target {
 }
 
 pub(crate) fn is_format_cmd(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. })
+    matches!(
+        cmd,
+        EditCmd::FormatChars { .. }
+            | EditCmd::FormatParas { .. }
+            | EditCmd::ApplyStyle { .. }
+            | EditCmd::SetBlockKind { .. }
+    )
 }
 
 fn bad_args(code: ErrorCode) -> EngineError {
@@ -372,6 +379,14 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         }
         // 스타일 id가 문서에 있는지는 잠금 뒤에 본다(`check_doc`).
         EditCmd::ApplyStyle { start, end, .. } => range(start, end),
+        EditCmd::SetBlockKind { start, end, block } => {
+            range(start, end)?;
+            // 본문 문단에만 있는 명령이다(마크다운에는 고칠 수 있는 칸이 없다).
+            if !start.cell.is_empty() {
+                return Err(EngineError::bad_position());
+            }
+            block_target(*block).map(drop)
+        }
         _ => Ok(()),
     }
 }
@@ -413,7 +428,9 @@ pub(crate) fn targets(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<Target>,
             }
             Ok(out)
         }
-        EditCmd::FormatParas { start, end, .. } | EditCmd::ApplyStyle { start, end, .. } => {
+        EditCmd::FormatParas { start, end, .. }
+        | EditCmd::ApplyStyle { start, end, .. }
+        | EditCmd::SetBlockKind { start, end, .. } => {
             Ok(paras_in_range(core, start, end).into_iter().map(|pos| Target { pos, span: (0, 0) }).collect())
         }
         _ => Ok(Vec::new()),
@@ -619,6 +636,12 @@ fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> 
     let (sec, parent, path) = (t.pos.section as usize, t.pos.para as usize, path_of(&t.pos));
     let (s, e) = (t.span.0 as usize, t.span.1 as usize);
     let body = path.is_empty();
+    if let EditCmd::SetBlockKind { block, .. } = cmd {
+        let (pid, cid) = build::ids_of(core, block_target(*block)?).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
+        build::set_chars(core, sec, parent, cid);
+        // 문단 모양이 같아도(제목 ↔ 본문) 부른다: 글자 크기가 달라져 줄을 다시 재야 한다.
+        return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
+    }
     match cmd {
         EditCmd::FormatChars { .. } if body => core.apply_char_format_native(sec, parent, s, e, json),
         EditCmd::FormatChars { .. } => core.apply_char_format_in_cell_by_path(sec, parent, &path, s, e, json),
@@ -639,8 +662,8 @@ fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> 
 ///
 /// 창에 넣는 문단(rhwp 0.9.2 소스로 확인):
 /// - `0..=col`: 첫 단 정의를 가진 문단까지(`find_initial_column_def`가 앞에서부터 찾는다).
-/// - `lo..=k`: 대상 `i` 앞의 마지막 줄 있는 문단 `lo`(`recalculate_section_vpos`가 앞 문단으로 읽는 것)부터
-///   `i` 뒤 첫 줄 있는 문단 `k`까지.
+/// - 대상 `i` 앞의 마지막 줄 있는 문단 `lo`(`recalculate_section_vpos`가 앞 문단으로 읽는 것)와 `i` 뒤 첫 줄 있는
+///   문단 `k`. `i`와 `k` 사이의 줄 없는 문단은 있다는 것만 읽히므로 하나만 넣는다.
 ///
 /// 창 밖 뒤 문단의 세로 자리는 rhwp `recalculate_section_vpos`(renderer/composer/line_breaking.rs:7734)가
 /// 바뀌지 않은 문단에 하는 이어 밀기를 그대로 따라 한다(`carry_vpos`). `k` 다음부터는 앞 문단이 대상이 아니므로
@@ -649,7 +672,7 @@ fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> 
 ///
 /// 창을 쓰지 않고 구역 그대로 부르는 경우:
 /// - 원고지 구역(`cell_grid`): `fit_body_paragraph`가 구역 모든 문단의 줄 간격을 맞춘다.
-/// - 스타일·머리 명령에서 대상 문단에 이미 머리(글머리표·번호·개요)가 있을 때: 스타일은 문서 전체에서 같은
+/// - 스타일·머리 명령(종류 명령은 빼고)에서 대상 문단에 이미 머리(글머리표·번호·개요)가 있을 때: 스타일은 문서 전체에서 같은
 ///   스타일 문단을 찾고(`find_reference_para_shape_for_style`, formatting.rs:2220), 번호 문자열은 앞 문단들의 머리
 ///   바뀜을 따라 달라진다. 이때는 그때까지 창으로 바꾼 것을 먼저 구역 전체로 맞춘다.
 struct Window {
@@ -724,7 +747,7 @@ impl Window {
     fn new(core: &DocumentCore, cmd: &EditCmd, first: &TextPos) -> Option<Window> {
         if !style::format_window_enabled()
             || !first.cell.is_empty()
-            || !matches!(cmd, EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. })
+            || !matches!(cmd, EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } | EditCmd::SetBlockKind { .. })
         {
             return None;
         }
@@ -745,6 +768,8 @@ impl Window {
         let head_cmd = match cmd {
             EditCmd::ApplyStyle { .. } => true,
             EditCmd::FormatParas { props, .. } => props.head.is_some(),
+            // 모양 id를 바로 준다: 다른 문단을 찾지 않고, 번호는 배치 끝에 엔진이 다시 매긴다(`DocEngine::renumber`).
+            EditCmd::SetBlockKind { .. } => false,
             _ => true,
         };
         head_cmd
@@ -783,8 +808,12 @@ impl Window {
         let lo = sec.paragraphs[..i].iter().rposition(lined).unwrap_or(i);
         let k = sec.paragraphs[i + 1..].iter().position(lined).map(|d| i + 1 + d);
         let hi = k.map_or(n, |k| k + 1);
-        // 창 문단 번호(구역 차례). 앞 `keep`개와 `lo..hi`가 겹치면 이어 붙인다.
-        let slots: Vec<usize> = if lo <= self.keep { (0..hi).collect() } else { (0..self.keep).chain(lo..hi).collect() };
+        // 창 문단 번호(구역 차례): 앞 `keep`개, `lo`, `i`, `k`. 사이의 줄 없는 문단은 "건너뛴 문단이 있다"로만 읽히므로
+        // `i` 바로 뒤 하나만 넣는다(마크다운으로 지은 문서는 고친 문단에만 줄이 있어, 다 넣으면 창이 문서 전체가 된다).
+        let gap = k.filter(|&k| k > i + 1).map(|_| i + 1);
+        let mut slots: Vec<usize> = (0..self.keep.min(n)).chain([lo, i]).chain(gap).chain(k).collect();
+        slots.sort_unstable();
+        slots.dedup();
         let i_w = slots.iter().position(|&x| x == i).ok_or_else(EngineError::bad_position)?;
         let k_before = k.and_then(|k| {
             let p = &sec.paragraphs[k];
@@ -845,6 +874,7 @@ fn forward_of(cmd: &EditCmd, targets: &[Target]) -> EditCmd {
         EditCmd::FormatChars { props, .. } => EditCmd::FormatChars { start, end, props: props.clone() },
         EditCmd::FormatParas { props, .. } => EditCmd::FormatParas { start, end, props: props.clone() },
         EditCmd::ApplyStyle { style, .. } => EditCmd::ApplyStyle { start, end, style: *style },
+        EditCmd::SetBlockKind { block, .. } => EditCmd::SetBlockKind { start, end, block: *block },
         other => other.clone(),
     }
 }
@@ -852,9 +882,10 @@ fn forward_of(cmd: &EditCmd, targets: &[Target]) -> EditCmd {
 /// 명령의 결과 커서: 범위 끝.
 fn caret_of(cmd: &EditCmd) -> TextPos {
     match cmd {
-        EditCmd::FormatChars { end, .. } | EditCmd::FormatParas { end, .. } | EditCmd::ApplyStyle { end, .. } => {
-            end.clone()
-        }
+        EditCmd::FormatChars { end, .. }
+        | EditCmd::FormatParas { end, .. }
+        | EditCmd::ApplyStyle { end, .. }
+        | EditCmd::SetBlockKind { end, .. } => end.clone(),
         other => edit::start_pos(other),
     }
 }
@@ -874,6 +905,10 @@ pub(crate) fn exec_targets(
         let undo = Undo::Restyle { saves: Saves::default() };
         return Ok((Applied { forward, undo, caret }, Executed::Unchanged));
     };
+    if let EditCmd::SetBlockKind { block, .. } = cmd {
+        let (undo, executed) = exec_block(core, journal, cmd, *block, targets)?;
+        return Ok((Applied { forward, undo, caret }, executed));
+    }
     check_doc(core, cmd, font_addable)?;
     let shared = match cmd {
         EditCmd::FormatChars { props, .. } => char_json(props),
@@ -933,6 +968,67 @@ pub(crate) fn exec_targets(
     }
     let saves = Saves { paras: saves, layout: Some(Box::new(layout)) };
     Ok((Applied { forward, undo: Undo::Restyle { saves }, caret }, executed))
+}
+
+/// 화면에서 온 종류를 지은 문서의 문단 종류로. 제목 수준이 1~6 밖이면 `BAD_ARGS`.
+pub(crate) fn block_target(block: BlockKind) -> Result<ParaKind, EngineError> {
+    Ok(match block {
+        BlockKind::Body => ParaKind::Body,
+        BlockKind::Heading(n) if (1..=6).contains(&n) => ParaKind::Heading(n),
+        BlockKind::Heading(_) => return Err(bad_args(ErrorCode::BadArgs)),
+        BlockKind::Bullet => ParaKind::Item { depth: 0, ordered: false },
+        BlockKind::Number => ParaKind::Item { depth: 0, ordered: true },
+    })
+}
+
+/// `SetBlockKind` 하나(W2): 문단마다 글 전체를 그 종류의 글자 모양 하나로 두고 문단 모양을 바꾼다. 모양 id는 문서의 모양
+/// 표에서 찾는다(`build::ids_of`. 없으면 지은 문서가 아니므로 거절). 이미 그 종류인 문단은 건드리지 않는다. 되돌리기는
+/// 다른 모양 명령과 같은 갈무리(`Undo::Restyle`)다. 고칠 수 있는 문서인지는 부르는 쪽(`DocEngine::exec_format`)이 본다.
+fn exec_block(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+    block: BlockKind,
+    targets: &[Target],
+) -> Result<(Undo, Executed), EngineError> {
+    let kind = block_target(block)?;
+    if build::ids_of(core, kind).is_none() {
+        return Err(bad_args(ErrorCode::BadArgs));
+    }
+    let mut todo = Vec::new();
+    for t in targets {
+        if build::kind_of(core, paragraph(core, &t.pos)?) != Some(kind) {
+            todo.push(t);
+        }
+    }
+    let (Some(first), Some(last)) = (todo.first(), todo.last()) else {
+        return Ok((Undo::Restyle { saves: Saves::default() }, Executed::Unchanged));
+    };
+    let paras = todo.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
+    touch(core, journal, &first.pos)?;
+    let pending = Pending::begin(core, first.pos.section, first.pos.para as usize, last.pos.para as usize)?;
+    let mut window = if todo.len() > 1 { Window::new(core, cmd, &first.pos) } else { None };
+    let mut done = Ok(());
+    for t in &todo {
+        done = match window.as_mut() {
+            Some(w) => w.apply(core, cmd, t, ""),
+            None => apply_one(core, cmd, t, ""),
+        };
+        if done.is_err() {
+            break;
+        }
+    }
+    if let (Ok(()), Some(w)) = (&done, window) {
+        done = w.finish(core);
+    }
+    if let Err(e) = done {
+        if let Err(re) = pending.finish(core).put(core) {
+            eprintln!("빛글: 실패한 종류 바꾸기 되살리기 실패: {}", re.detail);
+        }
+        return Err(e);
+    }
+    let saves = Saves { paras, layout: Some(Box::new(pending.finish(core))) };
+    Ok((Undo::Restyle { saves }, Executed::Changed))
 }
 
 /// 잠금을 보지 않고 명령 전체를 실행한다(다시 하기·실패 뒤 다시 맞추기, `edit::exec`·`cell::exec`가 부른다).

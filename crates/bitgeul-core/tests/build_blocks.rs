@@ -31,6 +31,7 @@ fn text_of(b: &BuildBlock) -> &str {
         BuildBlock::Heading { text, .. }
         | BuildBlock::Para { text }
         | BuildBlock::ListItem { text, .. }
+        | BuildBlock::ListPara { text, .. }
         | BuildBlock::Code { text }
         | BuildBlock::Locked { text } => text,
     }

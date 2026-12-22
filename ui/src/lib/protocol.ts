@@ -40,6 +40,8 @@ export const ERROR_CODES = [
   'UPDATE_OFFLINE', 'UPDATE_REJECTED', 'UPDATE_CANCELLED', 'UPDATE_MOVE_APP', 'UPDATE_FAILED', 'UPDATE_BUSY',
   // 녹음 둘째 판: 시스템이 마이크를 막아 둠.
   'MIC_DENIED',
+  // 마크다운 문단 종류: 이 문단은 종류를 바꿀 수 없음(겹친 목록, 밑줄 제목, 딸린 글이 있는 항목).
+  'MD_BLOCK_KIND',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -73,6 +75,8 @@ export interface PageSvg { docId: DocId; page: number; rev: number; svg: string 
 // ---- M2 편집·저장 ----
 export interface CellStep { control: number; cell: number; para: number }
 export interface TextPos { section: number; para: number; offset: number; cell: CellStep[] }
+/** 마크다운 문단의 종류(W2). 제목 수준은 1~6. */
+export type BlockKind = { kind: 'body' } | { kind: 'heading'; value: number } | { kind: 'bullet' } | { kind: 'number' };
 export type EditCmd =
   | { kind: 'InsertText'; at: TextPos; text: string }
   | { kind: 'DeleteRange'; from: TextPos; to: TextPos }
@@ -93,6 +97,8 @@ export type EditCmd =
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
   | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number }
+  /** 마크다운에서만: 범위에 걸친 문단을 모두 그 종류로. 바꿀 수 없는 문단이 끼면 MD_BLOCK_KIND(묶음 전체가 거절된다). */
+  | { kind: 'SetBlockKind'; start: TextPos; end: TextPos; block: BlockKind }
   // ---- M3e 표 고치기 (표 명령은 `docEdit`의 cmds에 혼자 온다) ----
   | { kind: 'TableInsertRow'; table: TableRef; row: number; below: boolean }
   | { kind: 'TableInsertCol'; table: TableRef; col: number; right: boolean }
@@ -269,7 +275,9 @@ export type ParaMix = { [K in keyof ParaVals]: ParaVals[K] | null };
 export interface FormatState { docId: DocId; revision: number; chars: CharMix; charsFirst: CharVals;
   paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean;
   /** 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작한다. */
-  pageBreak: boolean }
+  pageBreak: boolean;
+  /** 마크다운: 범위 문단들의 종류. 바꿀 수 없는 문단이 끼거나 서로 다르면, 그리고 다른 형식에서는 없다. */
+  block?: BlockKind }
 /** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 /** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
@@ -627,10 +635,17 @@ const PARA_CHECKS: Record<string, (x: unknown) => boolean> = {
   spaceBefore: isInt, spaceAfter: isInt, head: (x) => isStr(x) && HEAD_KINDS.includes(x), level: isUint,
 };
 
+function isBlockKind(v: unknown): v is BlockKind {
+  if (!isRec(v)) return false;
+  if (v.kind === 'heading') return hasExactKeys(v, ['kind', 'value']) && isUint(v.value) && v.value >= 1 && v.value <= 6;
+  return hasExactKeys(v, ['kind']) && (v.kind === 'body' || v.kind === 'bullet' || v.kind === 'number');
+}
+
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak']) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...('block' in v ? ['block'] : [])]) &&
+    (!('block' in v) || isBlockKind(v.block)) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isMixOf(v.chars, CHAR_CHECKS, true) &&
@@ -781,6 +796,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isParaProps(v.props);
     case 'ApplyStyle':
       return hasExactKeys(v, ['kind', 'start', 'end', 'style']) && isTextPos(v.start) && isTextPos(v.end) && isUint(v.style);
+    case 'SetBlockKind':
+      return hasExactKeys(v, ['kind', 'start', 'end', 'block']) && isTextPos(v.start) && isTextPos(v.end) && isBlockKind(v.block);
     case 'TableInsertRow':
       return hasExactKeys(v, ['kind', 'table', 'row', 'below']) && isPicRef(v.table) && isUint(v.row) && isBool(v.below);
     case 'TableInsertCol':
