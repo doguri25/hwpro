@@ -36,6 +36,8 @@ export const ERROR_CODES = [
   'ZONE_UNSUPPORTED',
   // 자동 업데이트: 닿지 못함, 서명·크기·SHA 다름, 암호 창을 닫음, 앱 자리 때문에 못 바꿈, 그 밖의 실패, 녹음 중.
   'UPDATE_OFFLINE', 'UPDATE_REJECTED', 'UPDATE_CANCELLED', 'UPDATE_MOVE_APP', 'UPDATE_FAILED', 'UPDATE_BUSY',
+  // 녹음 둘째 판: 시스템이 마이크를 막아 둠.
+  'MIC_DENIED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

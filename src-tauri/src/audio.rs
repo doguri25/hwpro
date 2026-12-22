@@ -2,7 +2,7 @@
 //!
 //! cpal 스트림은 플랫폼에 따라 만든 스레드 밖으로 옮길 수 없다. 그래서 녹음마다 스레드 하나를 띄워
 //! 그 스레드가 장치를 열고 스트림을 쥔 채 멈춤 신호를 기다린다. 스트림은 그 스레드에서 떨어뜨린다.
-//! 장치가 없거나 열지 못하거나 권한이 거절되면 모두 `NO_MIC`(문구는 화면 과제 E3).
+//! 장치가 없거나 열지 못하면 모두 `NO_MIC`, 맥이 마이크를 막아 두었으면 `MIC_DENIED`(열기 앞서 `mic`이 묻는다).
 //! 소리 콜백은 받은 표본을 f32로 바꾸는 미리 잡은 버퍼 하나만 쓰고 핵심부 `sink`로 넘긴다(파일 쓰기 없음).
 //! 장치 이름·소리 내용은 기록하지 않는다.
 
@@ -16,7 +16,7 @@ use bitgeul_core::rec::{AudioOpener, AudioSink, AudioSource};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
-/// 장치를 여는 데 기다리는 한도(맥의 첫 권한 창은 사용자가 답할 때까지 걸릴 수 있다).
+/// 장치를 여는 데 기다리는 한도.
 const OPEN_WAIT: Duration = Duration::from_secs(60);
 
 /// 기본 입력 장치(마이크) 공급자.
@@ -27,9 +27,12 @@ pub struct CpalSource {
 }
 
 impl CpalSource {
-    /// 녹음마다 새 `CpalSource`를 만드는 공급자 자리(`CoreConfig::recorder`에 넣는다).
+    /// 녹음마다 마이크 권한을 보고(필요하면 묻고) 새 `CpalSource`를 만드는 공급자 자리(`CoreConfig::recorder`에 넣는다).
     pub fn opener() -> AudioOpener {
-        Arc::new(|| Ok(Box::new(CpalSource::default()) as Box<dyn AudioSource>))
+        Arc::new(|| {
+            crate::mic::allow()?;
+            Ok(Box::new(CpalSource::default()) as Box<dyn AudioSource>)
+        })
     }
 }
 

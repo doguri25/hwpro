@@ -665,7 +665,7 @@ pub fn install_on_exit(cfg: &CoreConfig, wait: Duration) {
         let st = cfg.updater.lock();
         let busy = |s: &mut State| s.installing == Installing::Now;
         let (mut st, _) = cfg.updater.changed.wait_timeout_while(st, wait, busy).unwrap_or_else(|e| e.into_inner());
-        if !u.target.is_macos() || st.installing != Installing::No || !settings::auto_update(&cfg.data_dir) || cfg.recorder.is_recording() {
+        if !u.target.is_macos() || st.installing != Installing::No || !settings::auto_update(&cfg.data_dir) || cfg.recorder.is_listening() {
             return;
         }
         let Some(offer) = st.ready.clone() else { return };

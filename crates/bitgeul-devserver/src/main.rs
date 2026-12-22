@@ -13,12 +13,16 @@
 //!   임시 폴더 규칙은 `[<픽스처>/mail-tmp]`만(브라우저 길 시험이 "메일 첨부"를 흉내 낸다).
 //!   디버그 빌드에서 `BITGEUL_SAVE_QUIET_MS=<ms>`가 있으면 자동 저장의 조용한 시간을 그 값으로(e2e는 200).
 //!   `dev_*` 명령은 픽스처 폴더의 `work/`·`mail-tmp/` 아래만 쓴다.
+//! - 녹음: 소리는 사인파, `BITGEUL_STT_FAKE=1`이면 5초마다 정해 둔 글 한 줄인 가짜 전사기. 여기에 손잡이 둘:
+//!   `BITGEUL_STT_FAKE_MODEL_MS=<ms>`면 음성 모델이 없는 채로 시작하고 받기를 누르면 그만큼 걸려 받는다(이 컴퓨터 안에서만),
+//!   `BITGEUL_STT_FAKE_REFINE_MS=<ms>`면 멈춘 뒤 다시 듣기가 조각마다 그만큼 걸리고 줄이 바뀐다.
 
 mod http;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
@@ -182,6 +186,62 @@ fn quiet_ms_from_env() -> Option<u64> {
     std::env::var("BITGEUL_SAVE_QUIET_MS").ok()?.parse().ok().filter(|&m| m > 0)
 }
 
+/// 환경 변수가 양의 정수면 그만큼의 밀리초.
+fn ms_from_env(name: &str) -> Option<Duration> {
+    std::env::var(name).ok()?.parse().ok().filter(|&m| m > 0).map(Duration::from_millis)
+}
+
+/// 가짜 전사기. `model`이 있으면 처음에는 음성 모델이 없고, 받기(`model_download`)를 누르면 이 컴퓨터 안의 작은 서버에서
+/// 그만큼 걸려 받는다(밖으로 나가지 않는다). `refine`이 있으면 멈춘 뒤 다시 듣기가 조각마다 그만큼 걸리고 줄이 바뀐다.
+fn fake_stt(model: Option<Duration>, refine: Option<Duration>) -> bitgeul_core::stt::Stt {
+    use bitgeul_core::stt::fake::{FakeFactory, SAMPLE_LINES};
+    use bitgeul_core::stt::{model::ModelSpec, Stt};
+    const FILE: &str = "fake-voice.bin";
+    let mut fake = FakeFactory {
+        lines: SAMPLE_LINES.iter().map(|s| s.to_string()).collect(),
+        refine_takes: refine.unwrap_or_default(),
+        ..FakeFactory::default()
+    };
+    let Some(takes) = model else { return Stt::new().with_factory(Arc::new(fake)) };
+    fake.model_file = Some(FILE);
+    let base = serve_fake_model(takes).expect("가짜 음성 모델 서버를 띄울 수 없습니다");
+    let spec = ModelSpec {
+        file: FILE,
+        url: Box::leak(format!("{base}/model").into_boxed_str()),
+        bytes: FAKE_MODEL_BYTES as u64,
+        // 0으로 찬 1MiB.
+        sha256: "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58",
+        hosts: &[],
+        redirect_suffixes: &[],
+    };
+    let policy = spec.policy().plus_test_base(&base).expect("이 컴퓨터의 주소");
+    Stt::with_model(Some(spec), policy).with_factory(Arc::new(fake))
+}
+
+const FAKE_MODEL_BYTES: usize = 1 << 20;
+
+/// 요청마다 0으로 찬 1MiB를 `takes`에 걸쳐 나눠 보내는 서버(`127.0.0.1`의 빈 포트). 돌려주는 값은 주소.
+fn serve_fake_model(takes: Duration) -> std::io::Result<String> {
+    use std::io::{Read, Write};
+    const STEPS: usize = 64;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}", listener.local_addr()?);
+    std::thread::Builder::new().name("fake-model".into()).spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            // 몸 없는 GET 하나뿐이다. 머리를 한 번 읽고 답한다.
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {FAKE_MODEL_BYTES}\r\nConnection: close\r\n\r\n");
+            for _ in 0..STEPS {
+                std::thread::sleep(takes / STEPS as u32);
+                if s.write_all(&[0u8; FAKE_MODEL_BYTES / STEPS]).is_err() {
+                    break;
+                }
+            }
+        }
+    })?;
+    Ok(base)
+}
+
 /// 개발 서버 설정: 픽스처 폴더, 데이터 폴더, 임시 폴더 규칙 `[<픽스처>/mail-tmp]`, (디버그) 조용한 시간,
 /// `BITGEUL_AI_FAKE=1`이면 가짜 AI 제공자, `BITGEUL_STT_FAKE=1`이면 가짜 전사기, `BITGEUL_UPDATE_FAKE=1`이면 가짜 업데이트.
 fn make_config(dir: PathBuf) -> CoreConfig {
@@ -196,10 +256,9 @@ fn make_config(dir: PathBuf) -> CoreConfig {
         cfg.ai = Some(Arc::new(bitgeul_core::ai::fake::FakeProvider::append_to_selection(" (고침)")));
     }
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(48_000, 1)));
-    // 화면 시험(e2e)용 가짜 전사기: 5초 조각마다 정해 둔 글 한 줄(모델 파일을 보지 않는다).
+    // 화면 시험(e2e)용 가짜 전사기: 5초마다 정해 둔 글 한 줄(손잡이 없이는 모델 파일을 보지 않고 정밀 전사도 곧 끝난다).
     if std::env::var_os("BITGEUL_STT_FAKE").is_some_and(|v| v == "1") {
-        use bitgeul_core::stt::fake::{FakeTranscriber, SAMPLE_LINES};
-        cfg.stt = Arc::new(bitgeul_core::stt::Stt::new().with_factory(FakeTranscriber::factory(SAMPLE_LINES.iter().copied())));
+        cfg.stt = Arc::new(fake_stt(ms_from_env("BITGEUL_STT_FAKE_MODEL_MS"), ms_from_env("BITGEUL_STT_FAKE_REFINE_MS")));
     }
     // 화면 시험(e2e)용 가짜 업데이트: 확인하면 곧바로 9.9.9가 준비되고 깔기가 성공한다(나가지도 깔지도 않는다).
     if std::env::var_os("BITGEUL_UPDATE_FAKE").is_some_and(|v| v == "1") {
@@ -321,6 +380,43 @@ mod tests {
         let t = Instant::now();
         hook("slow-four-pages.hwpx");
         assert!(t.elapsed() >= Duration::from_millis(1000), "slow- 이름은 기다린다");
+    }
+
+    /// 가짜 전사기의 손잡이 둘: 늦게 오는 모델과 느린 정밀 전사.
+    #[test]
+    fn fake_model_arrives_late_and_refine_changes_lines() {
+        let base = std::env::temp_dir().join(format!("bitgeul-devstt-{}", std::process::id()));
+        let mut cfg = make_config(base.join("fix"));
+        cfg.data_dir = base.join("data");
+        cfg.cache_dir = base.join("data/cache");
+        cfg.stt = Arc::new(fake_stt(Some(Duration::from_millis(600)), Some(Duration::from_millis(900))));
+        let core = Core::with_config(cfg);
+        let ask = |name: &str, args: Value| dispatch(&core, name, args).unwrap();
+        let until = |what: &str, f: &dyn Fn(&Value) -> bool| {
+            for _ in 0..500 {
+                let st = ask("rec_status", serde_json::json!({}));
+                if f(&st) {
+                    return st;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("기다리다 끝남: {what}");
+        };
+        let doc = ask("doc_new", serde_json::json!({ "format": "hwpx" }))["docId"].clone();
+        core.docs.wait_settled(doc.as_str().unwrap(), Duration::from_secs(30)).unwrap();
+        assert_eq!(ask("model_status", Value::Null)["present"], false);
+        ask("rec_start", serde_json::json!({ "docId": doc }));
+        assert_eq!(ask("rec_status", serde_json::json!({}))["stage"], "off");
+        ask("model_download", Value::Null);
+        until("받는 중", &|s| s["stage"] == "waiting");
+        until("모델이 놓임", &|s| s["stage"] == "live");
+        assert_eq!(ask("model_status", Value::Null)["present"], true);
+        ask("rec_stop", Value::Null);
+        let st = until("다시 듣는 중", &|s| s["stage"] == "refine");
+        assert_eq!(st["lines"][0]["text"], "회의를 시작하겠습니다", "거친 글");
+        let st = until("끝", &|s| s["transcribing"] == false);
+        assert_eq!((&st["lines"][0]["text"], &st["rev"]), (&serde_json::json!("회의를 시작하겠습니다."), &serde_json::json!(1)));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn core() -> Core {

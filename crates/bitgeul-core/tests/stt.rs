@@ -8,8 +8,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bitgeul_core::clock::ManualClock;
@@ -17,10 +17,10 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::net::NetPolicy;
 use bitgeul_core::protocol::{DocStatus, ErrorCode};
-use bitgeul_core::rec::{Recorder, SineSource};
+use bitgeul_core::rec::{AudioSink, AudioSource, Recorder, SineSource};
 use bitgeul_core::stt::fake::FakeTranscriber;
 use bitgeul_core::stt::model::ModelSpec;
-use bitgeul_core::stt::Stt;
+use bitgeul_core::stt::{Hear, Pass, Seg, Stt, Transcriber, TranscriberFactory};
 use bitgeul_core::testkit::hwpx_fixture;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -167,6 +167,447 @@ fn no_model_recording_still_works() {
     assert!(!dir.join("transcript.json").exists());
     let r = hound::WavReader::open(dir.join("audio.wav")).unwrap();
     assert!(r.len() > 0);
+}
+
+// ---- 늦게 오는 모델, 정밀 전사, 저장된 녹음 ----
+
+/// 시험이 소리를 바로 밀어 넣는 마이크(실제 시간을 기다리지 않는다).
+#[derive(Clone, Default)]
+struct Mic(Arc<Mutex<Option<AudioSink>>>);
+
+impl AudioSource for Mic {
+    fn start(&mut self, sink: AudioSink) -> Result<(), ErrorCode> {
+        *self.0.lock().unwrap() = Some(sink);
+        Ok(())
+    }
+    fn stop(&mut self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
+impl Mic {
+    /// 크기 `amp`의 소리(0이면 0만)를 `secs`초어치 넣는다.
+    fn push(&self, secs: f32, amp: f32) {
+        let pcm: Vec<f32> = (0..(secs * 16_000.0) as usize).map(|i| (i as f32 * 0.17).cos() * amp).collect();
+        (self.0.lock().unwrap().as_mut().expect("녹음 중"))(&pcm, 16_000, 1);
+    }
+}
+
+type HearFn = dyn Fn(&[f32], &Hear) -> Result<Vec<Seg>, ErrorCode> + Send + Sync;
+
+/// 시험이 정한 대로 듣는 전사기와 그 공장. `ready`가 참이 되면 모델이 놓인 것이다.
+#[derive(Clone)]
+struct Ear {
+    ready: Arc<AtomicBool>,
+    hear: Arc<HearFn>,
+    /// 들은 조각들(쓰임, 자리 ms, 길이 ms).
+    heard: Arc<Mutex<Vec<(Pass, u64, u64)>>>,
+}
+
+fn ear(ready: bool, hear: impl Fn(&[f32], &Hear) -> Result<Vec<Seg>, ErrorCode> + Send + Sync + 'static) -> Ear {
+    Ear { ready: Arc::new(AtomicBool::new(ready)), hear: Arc::new(hear), heard: Arc::default() }
+}
+
+impl Transcriber for Ear {
+    fn transcribe(&mut self, _: &[f32]) -> Result<Vec<Seg>, ErrorCode> {
+        unreachable!("전사 스레드는 `hear`를 부른다")
+    }
+    fn hear(&mut self, pcm: &[f32], how: &Hear) -> Result<Vec<Seg>, ErrorCode> {
+        self.heard.lock().unwrap().push((how.pass, how.at_ms, pcm.len() as u64 / 16));
+        (self.hear)(pcm, how)
+    }
+}
+
+impl TranscriberFactory for Ear {
+    fn ready(&self, _: &Path) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+    fn open(&self, _: &Path) -> Result<Box<dyn Transcriber>, ErrorCode> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+/// 조각 하나에 한 줄.
+fn line(text: &str, pcm: &[f32]) -> Result<Vec<Seg>, ErrorCode> {
+    Ok(vec![Seg { start_ms: 0, end_ms: pcm.len() as u64 / 16, text: text.into() }])
+}
+
+/// 그만두라고 할 때까지(많아야 30초) 붙잡고 있는 인식.
+fn until_quit(how: &Hear) -> Result<Vec<Seg>, ErrorCode> {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !how.quit.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(ErrorCode::EngineGone)
+}
+
+fn mic_env(stt: Stt) -> (Env, Mic) {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("app").join("data");
+    let mic = Mic::default();
+    let mut cfg = CoreConfig::new(data.clone());
+    cfg.clock = Arc::new(ManualClock::new(1_700_000_000_000));
+    let m = mic.clone();
+    let open = Arc::new(move || Ok(Box::new(m.clone()) as Box<dyn AudioSource>));
+    cfg.recorder = Arc::new(Recorder::new(open).with_stop_wait(Duration::from_secs(5)));
+    cfg.stt = Arc::new(stt);
+    (Env { core: Core::with_config(cfg), tmp, data }, mic)
+}
+
+fn ear_env(e: &Ear) -> (Env, Mic, String) {
+    let (t, mic) = mic_env(Stt::new().with_factory(Arc::new(e.clone())));
+    let doc = open_doc(&t);
+    (t, mic, doc)
+}
+
+fn start(t: &Env, doc: &str) -> String {
+    cmd(t, "rec_start", json!({ "docId": doc })).unwrap()["recId"].as_str().unwrap().to_string()
+}
+
+fn status(t: &Env) -> Value {
+    cmd(t, "rec_status", json!({})).unwrap()
+}
+
+fn wait_status(t: &Env, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+    let mut st = Value::Null;
+    wait_until(what, Duration::from_secs(20), || {
+        st = status(t);
+        f(&st)
+    });
+    st
+}
+
+fn texts(lines: &Value) -> Vec<&str> {
+    lines.as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).collect()
+}
+
+/// 파일에 남은 글(없으면 `None`).
+fn saved(t: &Env, rec_id: &str) -> Option<Vec<String>> {
+    bitgeul_core::rec::read_transcript(&t.data, rec_id).map(|tr| tr.lines.into_iter().map(|l| l.text).collect())
+}
+
+#[test]
+fn model_placed_during_recording_catches_up_from_the_start() {
+    let e = ear(false, |pcm, _| line("들음", pcm));
+    let (t, mic, doc) = ear_env(&e);
+    let id = start(&t, &doc);
+    let st = status(&t);
+    assert_eq!((&st["stage"], &st["transcribing"], &st["transcribedMs"]), (&json!("off"), &json!(false), &json!(0)));
+    mic.push(37.0, 0.3);
+    std::thread::sleep(Duration::from_millis(1_300));
+    assert_eq!(status(&t)["lines"], json!([]), "모델이 없으면 기다린다");
+    e.ready.store(true, Ordering::SeqCst);
+    let st = wait_status(&t, "따라잡기", |s| s["transcribedMs"].as_u64().unwrap() > 32_000);
+    assert_eq!((&st["recording"], &st["transcribing"], &st["stage"]), (&json!(true), &json!(true), &json!("live")), "남은 것이 조각 하나보다 짧다");
+    assert_eq!(st["lines"][0]["startMs"], 0, "처음 소리부터");
+    assert_eq!(st["rev"], 0);
+    let heard = e.heard.lock().unwrap().clone();
+    let mut at = 0;
+    for (pass, from, ms) in heard {
+        assert_eq!((pass, from), (Pass::Live, at), "빠진 소리도 겹친 소리도 없다");
+        assert!(ms <= 30_000);
+        at += ms;
+    }
+    let info = cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!((&info["hasTranscript"], &info["ms"]), (&json!(true), &json!(37_000)));
+    let st = wait_status(&t, "끝", |s| s["transcribing"] == false);
+    assert_eq!((&st["stage"], &st["transcribedMs"], &st["rev"]), (&json!("done"), &json!(37_000), &json!(1)));
+    assert_eq!(texts(&st["lines"]), saved(&t, &id).unwrap());
+}
+
+/// 받는 중이면 `waiting`이고, 멈춘 뒤에도 기다렸다가 모델이 놓이면 글이 된다.
+#[test]
+fn stopped_recording_waits_for_the_model_being_downloaded() {
+    let e = ear(false, |pcm, _| line("늦게 들음", pcm));
+    let server = serve(|_| Reply::Drip(4_000_000));
+    let spec = spec(format!("{}/model", server.base), 4_000_000, sha_hex(b"never"));
+    let policy = spec.policy().plus_test_base(&server.base).unwrap();
+    let (t, mic) = mic_env(Stt::with_model(Some(spec), policy).with_factory(Arc::new(e.clone())));
+    let doc = open_doc(&t);
+    let id = start(&t, &doc);
+    assert_eq!(status(&t)["stage"], "off");
+    cmd(&t, "model_download", json!({})).unwrap();
+    wait_status(&t, "받는 중", |s| s["stage"] == "waiting");
+    mic.push(3.0, 0.3);
+    let begun = Instant::now();
+    let info = cmd(&t, "rec_stop", json!({})).unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(2), "모델을 기다리느라 멈춤이 늦지 않는다");
+    assert_eq!(info["hasTranscript"], false);
+    let st = status(&t);
+    assert_eq!((&st["recording"], &st["transcribing"], &st["stage"]), (&json!(false), &json!(true), &json!("waiting")));
+    e.ready.store(true, Ordering::SeqCst);
+    let st = wait_status(&t, "글이 됨", |s| s["transcribing"] == false);
+    assert_eq!((&st["stage"], texts(&st["lines"])), (&json!("done"), vec!["늦게 들음"]));
+    assert_eq!(saved(&t, &id).unwrap(), ["늦게 들음"]);
+    // 받기를 그만두면 더 기다리지 않는다.
+    e.ready.store(false, Ordering::SeqCst);
+    let id = start(&t, &doc);
+    assert_eq!(status(&t)["stage"], "waiting", "첫 답부터 맞는 단계다");
+    mic.push(1.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    cmd(&t, "model_delete", json!({})).unwrap();
+    let st = wait_status(&t, "그만둠", |s| s["transcribing"] == false);
+    assert_eq!((&st["stage"], &st["lines"]), (&json!("off"), &json!([])));
+    assert_eq!(saved(&t, &id), None);
+}
+
+#[test]
+fn refine_replaces_lines_and_bumps_rev() {
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    let e = ear(true, move |pcm, how| match how.pass {
+        Pass::Live => line("거친 글", pcm),
+        Pass::Refine => {
+            wait_until("시험이 열어 줌", LONG, || g.load(Ordering::SeqCst));
+            line("고른 글", pcm)
+        }
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let id = start(&t, &doc);
+    mic.push(8.0, 0.3);
+    wait_status(&t, "첫 줄", |s| !s["lines"].as_array().unwrap().is_empty());
+    let info = cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!(info["hasTranscript"], true, "실시간 줄은 정밀 전사를 하기 앞서 파일에 남는다");
+    let st = status(&t);
+    assert_eq!(
+        (&st["recording"], &st["transcribing"], &st["stage"], &st["rev"], &st["transcribedMs"]),
+        (&json!(false), &json!(true), &json!("refine"), &json!(0), &json!(0))
+    );
+    assert_eq!(texts(&st["lines"]), ["거친 글", "거친 글"], "그때까지는 실시간 줄이 보인다");
+    assert_eq!(saved(&t, &id).unwrap(), ["거친 글", "거친 글"]);
+    // 다시 듣는 동안에도 들을 수 있고, 요약은 끝나기를 기다린다.
+    assert_eq!(cmd(&t, "rec_audio", json!({ "recId": id, "fromMs": 0, "ms": 1000 })).unwrap()["ms"], 1000);
+    assert_eq!(cmd(&t, "ai_summarize", json!({ "recId": id })).unwrap_err(), ErrorCode::RecBusy);
+    go.store(true, Ordering::SeqCst);
+    let st = wait_status(&t, "바로잡음", |s| s["transcribing"] == false);
+    assert_eq!((&st["stage"], &st["rev"], &st["transcribedMs"]), (&json!("done"), &json!(1), &json!(8_000)));
+    assert_eq!(texts(&st["lines"]), ["고른 글"]);
+    assert_eq!(saved(&t, &id).unwrap(), ["고른 글"]);
+}
+
+#[test]
+fn failed_or_panicking_refine_keeps_live_lines() {
+    for panics in [false, true] {
+        let e = ear(true, move |pcm, how| match how.pass {
+            Pass::Live => line("거친 글", pcm),
+            Pass::Refine if panics => panic!("시험: 정밀 전사 패닉"),
+            Pass::Refine => Err(ErrorCode::EngineGone),
+        });
+        let (t, mic, doc) = ear_env(&e);
+        let id = start(&t, &doc);
+        mic.push(2.0, 0.3);
+        assert_eq!(cmd(&t, "rec_stop", json!({})).unwrap()["hasTranscript"], true);
+        let st = wait_status(&t, "실패", |s| s["transcribing"] == false);
+        assert_eq!((&st["stage"], &st["rev"], texts(&st["lines"])), (&json!("failed"), &json!(0), vec!["거친 글"]));
+        assert_eq!(saved(&t, &id).unwrap(), ["거친 글"]);
+        assert!(t.data.join("recordings").join(&id).join("audio.wav").is_file());
+    }
+}
+
+#[test]
+fn new_recording_quits_the_refine_before_it() {
+    let e = ear(true, |pcm, how| match how.pass {
+        Pass::Live => line("거친 글", pcm),
+        Pass::Refine => until_quit(how),
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let first = start(&t, &doc);
+    mic.push(2.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!(status(&t)["stage"], "refine");
+    let second = start(&t, &doc);
+    let st = status(&t);
+    assert_eq!((&st["recId"], &st["recording"], &st["lines"], &st["rev"]), (&json!(second), &json!(true), &json!([]), &json!(0)));
+    mic.push(6.0, 0.3);
+    wait_status(&t, "새 녹음의 줄", |s| texts(&s["lines"]) == ["거친 글"]);
+    assert_eq!(saved(&t, &first).unwrap(), ["거친 글"], "앞 녹음은 실시간 줄로 남는다");
+    assert_eq!(cmd(&t, "ai_summarize", json!({ "recId": first })).unwrap_err(), ErrorCode::AiNoKey, "더는 쓰고 있지 않다");
+}
+
+/// 멈춘 때 많이 밀려 있으면 남은 조각을 마저 하지 않고 바로 처음부터 다시 듣는다.
+#[test]
+fn far_behind_goes_straight_to_refine() {
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    let e = ear(true, move |pcm, _| {
+        wait_until("시험이 열어 줌", LONG, || g.load(Ordering::SeqCst));
+        line("글", pcm)
+    });
+    let (t, mic, doc) = ear_env(&e);
+    start(&t, &doc);
+    mic.push(5.0, 0.3);
+    wait_until("첫 조각을 듣는 중", LONG, || e.heard.lock().unwrap().len() == 1);
+    mic.push(40.0, 0.3);
+    let g = go.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        g.store(true, Ordering::SeqCst);
+    });
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    wait_status(&t, "끝", |s| s["transcribing"] == false);
+    let heard = e.heard.lock().unwrap().clone();
+    assert_eq!(heard[0], (Pass::Live, 0, 5_000));
+    assert!(heard[1..].iter().all(|h| h.0 == Pass::Refine), "{heard:?}");
+    assert_eq!(heard[1..].iter().map(|h| h.2).sum::<u64>(), 45_000);
+}
+
+#[test]
+fn stored_recording_becomes_text_later() {
+    let e = ear(false, |pcm, how| match how.pass {
+        Pass::Live => unreachable!("저장된 녹음은 바로 정밀 전사"),
+        Pass::Refine => line("나중 글", pcm),
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let transcribe = |id: &str| cmd(&t, "rec_transcribe", json!({ "recId": id }));
+    for bad in ["../x", "nope", "1-0"] {
+        assert_eq!(transcribe(bad).unwrap_err(), ErrorCode::BadArgs, "{bad}");
+    }
+    let id = start(&t, &doc);
+    assert_eq!(transcribe(&id).unwrap_err(), ErrorCode::RecBusy, "녹음 중");
+    mic.push(4.0, 0.3);
+    assert_eq!(cmd(&t, "rec_stop", json!({})).unwrap()["hasTranscript"], false);
+    assert_eq!(transcribe(&id).unwrap_err(), ErrorCode::ModelMissing);
+    // 녹음 중 앱이 꺼진 것처럼: 메타에 길이가 없고 끝나지 않았다. 길이는 소리 파일에서 안다.
+    let dir = t.data.join("recordings").join(&id);
+    let mut meta = bitgeul_core::rec::store::read_meta(&dir).unwrap();
+    (meta.ms, meta.finished) = (0, false);
+    bitgeul_core::rec::store::write_meta(&dir, &meta).unwrap();
+    e.ready.store(true, Ordering::SeqCst);
+    let info = transcribe(&id).unwrap();
+    assert_eq!((&info["recId"], &info["ms"], &info["hasTranscript"]), (&json!(id), &json!(4_000), &json!(false)));
+    let st = wait_status(&t, "글이 됨", |s| s["transcribing"] == false);
+    assert_eq!(
+        (&st["recId"], &st["recording"], &st["stage"], &st["ms"], &st["rev"]),
+        (&json!(id), &json!(false), &json!("done"), &json!(4_000), &json!(1))
+    );
+    assert_eq!((texts(&st["lines"]), saved(&t, &id).unwrap()), (vec!["나중 글"], vec!["나중 글".to_string()]));
+}
+
+#[test]
+fn one_recording_is_heard_at_a_time() {
+    let e = ear(true, |pcm, how| match how.pass {
+        Pass::Live => line("거친 글", pcm),
+        Pass::Refine => until_quit(how),
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let first = start(&t, &doc);
+    mic.push(1.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    let second = start(&t, &doc);
+    mic.push(1.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    // 둘째를 다시 듣는 중이다.
+    assert_eq!(cmd(&t, "rec_transcribe", json!({ "recId": first })).unwrap_err(), ErrorCode::RecBusy);
+    assert_eq!(cmd(&t, "rec_transcribe", json!({ "recId": second })).unwrap()["recId"], second.as_str(), "이미 하고 있는 일");
+    let st = status(&t);
+    assert_eq!((&st["recId"], &st["stage"], &st["transcribing"]), (&json!(second), &json!("refine"), &json!(true)));
+}
+
+#[test]
+fn silence_of_pure_zeros_is_told() {
+    let e = ear(false, |pcm, _| line("", pcm));
+    let (t, mic, doc) = ear_env(&e);
+    start(&t, &doc);
+    let silent = || status(&t)["silent"] == true;
+    mic.push(2.9, 0.0);
+    assert!(!silent(), "아직 3초가 안 됐다");
+    mic.push(0.2, 0.0);
+    assert!(silent());
+    // 아주 작은 소리라도 오면 마이크는 살아 있다.
+    mic.push(0.1, 0.0005);
+    assert!(!silent());
+    mic.push(3.1, 0.0);
+    assert!(silent());
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    assert!(!silent(), "멈춘 뒤에는 알리지 않는다");
+}
+
+/// 지금 이 시험 프로세스가 쥔 메모리(바이트).
+#[cfg(target_os = "linux")]
+fn resident() -> u64 {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+    statm.split(' ').nth(1).unwrap().parse::<u64>().unwrap() * 4096
+}
+
+/// 두 시간 녹음을 글로 만들어도 소리를 통째로 메모리에 올리지 않는다(통째면 표본만 230MB, f32로는 460MB다).
+#[cfg(target_os = "linux")]
+#[test]
+fn two_hours_do_not_pile_up_in_memory() {
+    let peak = Arc::new(AtomicUsize::new(0));
+    let p = peak.clone();
+    let e = ear(true, move |pcm, _| {
+        p.fetch_max(resident() as usize, Ordering::SeqCst);
+        line("글", pcm)
+    });
+    let (t, _, _) = ear_env(&e);
+    // 구멍 난 파일로 두 시간짜리 소리를 만든다(디스크를 쓰지 않는다).
+    let frames = 2 * 3600 * 16_000u32;
+    let (id, dir) = bitgeul_core::rec::store::create_rec_dir(&t.data, 5).unwrap();
+    bitgeul_core::rec::store::create_wav(&dir, 16_000).unwrap().finalize().unwrap();
+    let mut wav = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("audio.wav")).unwrap();
+    use std::io::{Seek, SeekFrom};
+    for (at, v) in [(4, 36 + frames * 2), (40, frames * 2)] {
+        wav.seek(SeekFrom::Start(at)).unwrap();
+        wav.write_all(&v.to_le_bytes()).unwrap();
+    }
+    wav.set_len(44 + u64::from(frames) * 2).unwrap();
+    let meta = json!({ "version": 1, "recId": id, "archiveId": null, "startedAtMs": 5, "ms": 0, "sampleRate": 16000, "finished": false });
+    std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+    let before = resident() as usize;
+    assert_eq!(cmd(&t, "rec_transcribe", json!({ "recId": id })).unwrap()["ms"], 7_200_000);
+    let mut st = Value::Null;
+    wait_until("두 시간을 다 들음", LONG, || {
+        st = status(&t);
+        st["transcribing"] == false
+    });
+    assert_eq!((&st["stage"], &st["transcribedMs"]), (&json!("done"), &json!(7_200_000)));
+    let grew = peak.load(Ordering::SeqCst).saturating_sub(before) >> 20;
+    assert!(grew < 60, "{grew}MB 늘었다");
+    assert!(e.heard.lock().unwrap().iter().all(|h| h.2 <= 30_000));
+}
+
+/// 정밀 전사가 돌고 있어도 모두 제거는 막히지 않고, 늦게 끝난 전사가 파일을 되살리지 않는다.
+#[test]
+fn wipe_stops_the_refine_and_nothing_comes_back() {
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    // 그만두라는 말을 듣지 않고 버티는 전사기.
+    let e = ear(true, move |pcm, how| {
+        if how.pass == Pass::Refine {
+            wait_until("시험이 열어 줌", LONG, || g.load(Ordering::SeqCst));
+        }
+        line("글", pcm)
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let id = start(&t, &doc);
+    mic.push(2.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!(status(&t)["stage"], "refine");
+    assert_eq!(cmd(&t, "wipe_plan", json!({})).unwrap()["blocked"], false);
+    let done = cmd(&t, "wipe_run", json!({})).unwrap();
+    assert_eq!(done["leftover"], 0, "{done}");
+    assert!(!t.data.join("recordings").exists());
+    assert_eq!(status(&t)["recId"], Value::Null);
+    go.store(true, Ordering::SeqCst);
+    wait_until("늦은 전사가 끝남", LONG, || !t.core.config().recorder.is_writing(&id));
+    assert!(!t.data.join("recordings").exists());
+}
+
+/// 앱을 끌 때: 소리 파일을 닫고, 하던 인식은 기다리지 않고 끊고, 받아 적은 줄은 남긴다.
+#[test]
+fn shutting_down_keeps_sound_and_lines_without_waiting() {
+    let e = ear(true, |pcm, how| if how.at_ms == 0 { line("첫 줄", pcm) } else { until_quit(how) });
+    let (t, mic, doc) = ear_env(&e);
+    let id = start(&t, &doc);
+    mic.push(11.0, 0.3);
+    wait_until("둘째 조각을 듣는 중", LONG, || e.heard.lock().unwrap().len() == 2);
+    let begun = Instant::now();
+    t.core.config().recorder.shut_down(Duration::from_secs(2));
+    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    assert_eq!(saved(&t, &id).unwrap(), ["첫 줄"]);
+    let dir = t.data.join("recordings").join(&id);
+    assert!(bitgeul_core::rec::store::read_meta(&dir).unwrap().finished);
+    assert_eq!(hound::WavReader::open(dir.join("audio.wav")).unwrap().duration(), 11 * 16_000);
 }
 
 // ---- 가짜 HTTP 서버 ----

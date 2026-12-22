@@ -39,6 +39,8 @@ const MARKER_TEXT: &[u8] = "빛글 앱 데이터 폴더 표식입니다. 빛글�
 const FLUSH_WAIT: Duration = Duration::from_secs(30);
 /// 음성 모델 받기를 그만두게 하고 끝나기를 기다리는 한도(E2).
 const MODEL_CANCEL_WAIT: Duration = Duration::from_secs(10);
+/// 돌던 전사가 그만두기를 기다리는 한도(넘어도 지운다 — 더는 쓰지 못한다).
+const TRANSCRIBE_CANCEL_WAIT: Duration = Duration::from_secs(5);
 /// 새 버전 받기를 그만두게 하고 끝나기를 기다리는 한도(U2).
 const UPDATE_CANCEL_WAIT: Duration = Duration::from_secs(10);
 /// 세션을 닫고(마지막 저장) 작업 스레드가 끝나기를 기다리는 한도.
@@ -144,9 +146,10 @@ pub struct WipeDone {
     pub leftover: u32,
 }
 
-/// 녹음 중인가(E1: 설정이 쥔 녹음기). 녹음 중에는 `recordings/`의 소리 파일이 열려 있으므로 막는다.
+/// 녹음 중인가(E1: 설정이 쥔 녹음기). 녹음 중에는 `recordings/`의 소리 파일을 쓰고 있으므로 막는다. 멈춘 뒤의 전사는 막지
+/// 않는다 — 지우기 앞서 그만두게 한다.
 fn recording_active(docs: &DocManager) -> bool {
-    docs.config().recorder.is_recording()
+    docs.config().recorder.is_listening()
 }
 
 // ---- 표식 ----
@@ -472,6 +475,8 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
     // 음성 모델을 받는 중이면 그만두게 한다(E2). 그만두게 한 뒤에는 늦게 끝나도 `models/`에 옮기지 않으므로
     // 끝나기를 잠깐만 기다리고 지우기를 이어 간다(남은 단계 파일은 받기 스레드가 지운다).
     cfg.stt.cancel_download(MODEL_CANCEL_WAIT);
+    // 멈춘 녹음을 다시 듣고 있으면 그만두게 한다. 늦게 끝나도 받아 적은 글을 쓰지 못한다.
+    hold.stop_transcribing(TRANSCRIBE_CANCEL_WAIT);
 
     // 보안 저장소의 키. 닿지 못해도 멈추지 않는다.
     let keys_removed = cfg.secret.delete(SecretKey::Anthropic).is_ok();

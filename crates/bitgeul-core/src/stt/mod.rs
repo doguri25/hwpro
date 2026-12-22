@@ -5,7 +5,7 @@
 //! - [`TranscriberFactory`]: 녹음을 시작할 때 전사기를 만들 수 있는지 보고(가볍게), 전사 스레드 안에서 만든다(무겁게).
 //! - [`Stt`]: `CoreConfig::stt`가 쥐는 것 — 전사기 공장 자리와 음성 모델 내려받기 상태(`model`).
 //!
-//! 전사 스레드는 `rec`가 돌린다(녹음 쓰기 스레드가 5초 조각을 보내고, 전사 스레드가 차례로 글로 바꾼다).
+//! 전사 스레드는 `rec::transcribe`가 돌린다(쓰고 있는 소리 파일에서 읽어 차례로 글로 바꾸고, 멈춘 뒤 처음부터 다시 듣는다).
 //! 소리·전사 글·경로는 어디에도 기록(로그)으로 남기지 않는다.
 
 pub mod fake;
@@ -14,6 +14,7 @@ pub mod model;
 pub mod whisper;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,18 +41,50 @@ impl std::fmt::Debug for Seg {
     }
 }
 
+/// 무엇을 하려고 듣는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// 녹음을 따라가며(빨라야 한다).
+    Live,
+    /// 멈춘 뒤 처음부터 다시(정확해야 한다).
+    Refine,
+}
+
+/// 조각 하나를 어떻게 들을지.
+pub struct Hear<'a> {
+    /// 조각의 처음이 녹음의 어디인가(ms).
+    pub at_ms: u64,
+    pub pass: Pass,
+    /// 참이 되면 하던 인식을 멈추고 돌아온다(결과는 버려진다).
+    pub quit: &'a AtomicBool,
+}
+
 /// 소리 → 글. 전사 스레드 하나가 쥐고 차례로 부른다.
 pub trait Transcriber: Send {
     /// 16kHz 한 채널 표본(-1..1) 한 조각을 전사한다. 실패하면 그 조각의 줄만 빠진다(녹음은 그대로).
     fn transcribe(&mut self, pcm16k: &[f32]) -> Result<Vec<Seg>, ErrorCode>;
+
+    /// 전사 스레드가 부르는 길: 조각의 자리와 쓰임을 함께 받는다. 따로 볼 것이 없으면 [`Transcriber::transcribe`]다.
+    fn hear(&mut self, pcm16k: &[f32], _how: &Hear) -> Result<Vec<Seg>, ErrorCode> {
+        self.transcribe(pcm16k)
+    }
 }
 
 /// 전사 스레드 안에서 불러 전사기를 만드는 일(모델 읽기는 무거울 수 있다).
 pub type TranscriberLoad = Box<dyn FnOnce() -> Result<Box<dyn Transcriber>, ErrorCode> + Send>;
 
+/// 지금 전사기를 얻을 수 있는가.
+pub enum Voice {
+    Ready(TranscriberLoad),
+    /// 음성 모델을 받는 중이다. 기다리면 된다.
+    Waiting,
+    /// 모델이 없고 받는 중도 아니다.
+    Off,
+}
+
 /// 전사기 공장. `CoreConfig::stt`에 넣는다.
 pub trait TranscriberFactory: Send + Sync {
-    /// 지금 전사기를 만들 수 있는가(가볍게: 모델 파일이 있는지 정도). `rec_start`가 부른다.
+    /// 지금 전사기를 만들 수 있는가(가볍게: 모델 파일이 있는지 정도). 전사 스레드가 기다리는 동안 되풀이해 부른다.
     fn ready(&self, data_dir: &Path) -> bool;
     /// 전사기를 만든다(무거울 수 있다 — 전사 스레드에서 부른다).
     fn open(&self, data_dir: &Path) -> Result<Box<dyn Transcriber>, ErrorCode>;
@@ -112,7 +145,18 @@ impl Stt {
         self.model.as_ref()
     }
 
-    /// 녹음을 시작할 때: 전사기를 만들 수 있으면 전사 스레드에서 부를 일을 준다. 없으면 `None`(녹음만 한다).
+    /// 지금 전사기를 얻을 수 있는가(`rec_start`·`rec_transcribe`와, 모델을 기다리는 전사 스레드가 부른다).
+    pub fn voice(&self, data_dir: &Path) -> Voice {
+        // 받는 중인지 먼저 본다: 모델은 받기가 끝났다고 적히기 앞서 제자리에 놓이므로 그 사이를 "없음"으로 읽지 않는다.
+        let coming = self.is_downloading();
+        match self.transcriber_load(data_dir) {
+            Some(load) => Voice::Ready(load),
+            None if coming => Voice::Waiting,
+            None => Voice::Off,
+        }
+    }
+
+    /// 전사기를 만들 수 있으면 전사 스레드에서 부를 일을 준다. 없으면 `None`.
     pub fn transcriber_load(&self, data_dir: &Path) -> Option<TranscriberLoad> {
         let data_dir: PathBuf = data_dir.to_path_buf();
         match &self.factory {

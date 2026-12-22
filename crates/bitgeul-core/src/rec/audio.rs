@@ -6,10 +6,10 @@
 //!
 //! - 경로는 받지 않는다. 폴더는 부르는 쪽이 `store::rec_dir`(번호 꼴 검사)로 구해 넘긴다.
 //! - 소리를 어디에도 옮겨 적지 않는다(임시 파일·로그 없음). 답의 `wav`는 base64로 메모리에만 있다.
-//! - 쓰는 중인 녹음인지는 부르는 쪽이 `Recorder::is_writing`으로 막는다(머리의 길이가 아직 덜 찼다).
+//! - 쓰는 중인 녹음인지는 부르는 쪽이 `Recorder::is_capturing`으로 막는다(머리의 길이가 아직 덜 찼다).
 
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD;
@@ -49,6 +49,42 @@ fn open_audio(dir: &Path) -> Result<File, ErrorCode> {
         std::io::ErrorKind::NotFound => ErrorCode::NotFound,
         _ => ErrorCode::ReadFailed,
     })
+}
+
+/// 우리가 쓴 소리 파일의 표본을 자리로 읽는다(전사 스레드). 쓰고 있는 파일이어도 된다: 머리의 길이는 보지 않으므로,
+/// 어디까지 읽어도 되는지는 부르는 쪽이 안다(`transcribe::Tape`).
+pub(super) struct Pcm {
+    file: File,
+    /// 표본이 시작하는 곳(바이트).
+    data_at: u64,
+    bytes: Vec<u8>,
+}
+
+impl Pcm {
+    /// (읽개, 머리에 적힌 표본 수). 우리가 쓴 모양(16kHz 한 채널 16비트)이 아니면 `READ_FAILED`.
+    pub fn open(dir: &Path) -> Result<(Self, u64), ErrorCode> {
+        let reader = hound::WavReader::new(BufReader::new(open_audio(dir)?)).map_err(|_| ErrorCode::ReadFailed)?;
+        let spec = reader.spec();
+        if (spec.sample_rate, spec.channels, spec.bits_per_sample, spec.sample_format) != (SAMPLE_RATE, 1, 16, hound::SampleFormat::Int) {
+            return Err(ErrorCode::ReadFailed);
+        }
+        let frames = reader.duration() as u64;
+        let mut inner = reader.into_inner();
+        let data_at = inner.stream_position().map_err(|_| ErrorCode::ReadFailed)?;
+        Ok((Pcm { file: inner.into_inner(), data_at, bytes: Vec::new() }, frames))
+    }
+
+    /// `at`번째 표본부터 `n`개를 `out`에 담는다(앞에 있던 것은 비운다).
+    pub fn read(&mut self, at: u64, n: usize, out: &mut Vec<f32>) -> Result<(), ErrorCode> {
+        self.bytes.resize(n * 2, 0);
+        self.file
+            .seek(SeekFrom::Start(self.data_at + at * 2))
+            .and_then(|_| self.file.read_exact(&mut self.bytes))
+            .map_err(|_| ErrorCode::ReadFailed)?;
+        out.clear();
+        out.extend(self.bytes.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0));
+        Ok(())
+    }
 }
 
 /// 16kHz 한 채널 16비트 WAV 바이트(표본이 없으면 머리만).

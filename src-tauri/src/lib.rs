@@ -2,6 +2,7 @@ mod audio;
 mod clipboard;
 mod exit;
 mod ime;
+mod mic;
 mod open;
 mod pdf_place;
 mod pictures;
@@ -12,6 +13,7 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
@@ -20,6 +22,9 @@ use serde_json::Value;
 use tauri::{Emitter, Manager};
 
 use exit::{ExitGate, Phase, EXIT_FLUSH};
+
+/// 앱을 끝낼 때 돌던 전사가 그만두기를 기다리는 한도.
+const EXIT_REC: Duration = Duration::from_secs(1);
 
 /// 앱 데이터 폴더(우분투 `~/.local/share/kr.bitgeul.editor/`, 맥 `~/Library/Application Support/kr.bitgeul.editor/`)에
 /// 보관함을 두고, 기본 임시 폴더 규칙(메일 첨부 등은 그 자리에 저장하지 않음)을 쓴다.
@@ -97,6 +102,7 @@ pub fn run() {
             exit::exit_confirmed,
             exit::exit_settled,
             exit::restart_app,
+            mic::mic_settings,
             clipboard::clip_read,
             clipboard::clip_write
         ])
@@ -158,6 +164,8 @@ pub fn run() {
                 if skipped && !core.docs.flush_all(EXIT_FLUSH) {
                     eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
                 }
+                // 녹음 중이면 멈춰 소리 파일을 닫는다. 멈춘 뒤의 정밀 전사는 마저 하지 않는다(받아 적은 줄은 남는다).
+                core.config().recorder.shut_down(EXIT_REC);
                 // 저장이 끝난 뒤: 다시 열 문서 남기기, 맥에서 새 버전으로 바꿔 넣기(update.rs).
                 update::on_exit(&core, gate.is_some_and(|g| g.restarting()));
             }
@@ -179,7 +187,6 @@ mod tests {
     use super::*;
     use bitgeul_core::protocol::{DocFormat, EditCmd, TextPos};
     use bitgeul_core::testkit::write_fixture_dir;
-    use std::time::Duration;
 
     #[test]
     fn startup_order_args_then_untitled() {

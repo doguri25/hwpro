@@ -1,16 +1,18 @@
 //! whisper.cpp 전사기(기능 `stt-whisper`, 첫 바퀴 E2). 앱(`src-tauri`)만 이 기능을 켠다(G4).
 //!
-//! - 언어는 한국어로 고정(`ko`). 5초 조각마다 **새 상태**로 전사한다(앞 조각 글에 끌려가지 않게, 두 번째 바퀴의
-//!   1초 다시 인식·확정 규칙 전까지의 가장 얇은 모양).
+//! - 언어는 한국어로 고정(`ko`). 조각마다 **새 상태**로 전사한다(앞 조각 글에 끌려가지 않게).
+//! - 그만두라고 하면(`Hear::quit`) whisper.cpp의 멈춤 콜백으로 하던 계산을 끊는다(30초 조각도 곧 돌아온다).
 //! - whisper.cpp·ggml의 기록은 `install_logging_hooks`로 우리 쪽으로 돌린다. `log`·`tracing` 기능을 켜지 않았으므로
 //!   어디에도 찍히지 않는다(모델 경로가 표준 오류에 나가지 않게).
 //! - 거의 무음인 조각은 돌리지 않고, `[BLANK_AUDIO]`·`(음악)` 같은 꼬리표 줄은 버린다.
 
+use std::ffi::c_void;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-use super::{Seg, Transcriber};
+use super::{Hear, Seg, Transcriber};
 use crate::protocol::ErrorCode;
 
 pub struct WhisperTranscriber {
@@ -30,8 +32,26 @@ impl WhisperTranscriber {
     }
 }
 
+/// whisper.cpp가 계산 사이사이에 묻는다: 그만둘까.
+///
+/// # Safety
+/// `quit`는 전사가 도는 동안 살아 있는 `AtomicBool`을 가리킨다([`WhisperTranscriber::hear`]가 빌린 것).
+unsafe extern "C" fn should_quit(quit: *mut c_void) -> bool {
+    unsafe { (*quit.cast::<AtomicBool>()).load(Ordering::Relaxed) }
+}
+
 impl Transcriber for WhisperTranscriber {
     fn transcribe(&mut self, pcm16k: &[f32]) -> Result<Vec<Seg>, ErrorCode> {
+        self.run(pcm16k, &AtomicBool::new(false))
+    }
+
+    fn hear(&mut self, pcm16k: &[f32], how: &Hear) -> Result<Vec<Seg>, ErrorCode> {
+        self.run(pcm16k, how.quit)
+    }
+}
+
+impl WhisperTranscriber {
+    fn run(&self, pcm16k: &[f32], quit: &AtomicBool) -> Result<Vec<Seg>, ErrorCode> {
         // 빈 조각과 거의 무음인 조각은 돌리지 않는다(whisper는 무음에서 "감사합니다." 같은 글을 지어내고, 시간도 아낀다).
         if pcm16k.is_empty() || rms(pcm16k) < SILENCE_RMS {
             return Ok(Vec::new());
@@ -49,6 +69,12 @@ impl Transcriber for WhisperTranscriber {
         // 인코더는 기본으로 30초 창(1500칸)을 통째로 돈다. 5초 조각이면 그 길이만큼(초당 50칸 + 여유 64칸)만 돌려
         // 이 기계(4코어)에서 조각 하나에 약 50초 걸리던 것을 줄인다(whisper.cpp의 실험 옵션 — 정확도는 사람이 확인).
         p.set_audio_ctx(audio_ctx(pcm16k.len()));
+        // whisper-rs 0.16의 `set_abort_callback_safe`는 가리키는 것의 형이 어긋나(상자를 닫힘으로 읽는다) 쓰지 않는다.
+        // SAFETY: `quit`는 아래 `full`이 돌아올 때까지 빌려 있고, 콜백은 읽기만 한다.
+        unsafe {
+            p.set_abort_callback(Some(should_quit));
+            p.set_abort_callback_user_data(std::ptr::from_ref(quit).cast_mut().cast());
+        }
         state.full(p, pcm16k).map_err(|_| ErrorCode::EngineGone)?;
         let mut out = Vec::new();
         for seg in state.as_iter() {

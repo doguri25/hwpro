@@ -185,11 +185,13 @@ pub enum ErrorCode {
     UpdateFailed,
     /// 녹음 중이라 지금은 깔지 않음.
     UpdateBusy,
+    /// 시스템이 마이크를 막아 두었다(맥의 개인정보 보호 설정). 장치가 없는 것은 `NoMic`.
+    MicDenied,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 74] = [
+    pub const ALL: [ErrorCode; 75] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -264,6 +266,7 @@ impl ErrorCode {
         ErrorCode::UpdateMoveApp,
         ErrorCode::UpdateFailed,
         ErrorCode::UpdateBusy,
+        ErrorCode::MicDenied,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -343,6 +346,7 @@ impl ErrorCode {
             ErrorCode::UpdateMoveApp => 71,
             ErrorCode::UpdateFailed => 72,
             ErrorCode::UpdateBusy => 73,
+            ErrorCode::MicDenied => 74,
         }
     }
 }
@@ -541,6 +545,7 @@ impl CmdError {
             ErrorCode::UpdateMoveApp => "빛글을 응용 프로그램 폴더로 옮긴 뒤 다시 해 주세요.",
             ErrorCode::UpdateFailed => "새 버전을 깔지 못했습니다. 지금 버전은 그대로입니다.",
             ErrorCode::UpdateBusy => "녹음 중에는 새 버전을 깔 수 없습니다. 녹음을 멈춘 뒤 다시 해 주세요.",
+            ErrorCode::MicDenied => "마이크가 막혀 있습니다. 시스템 설정에서 빛글이 마이크를 쓰도록 허락해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
