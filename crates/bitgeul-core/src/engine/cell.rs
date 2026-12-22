@@ -240,6 +240,12 @@ pub(crate) fn exec(
         }
         // 칸 안에서는 쪽을 나눌 수 없다(`page_break::precheck`가 먼저 거절한다).
         EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => Err(EngineError::not_editable()),
+        // 머리말·꼬리말 자리에만 되는 명령이다(표 칸을 가리키면 없는 자리다).
+        EditCmd::MakeZone { .. }
+        | EditCmd::DropZone { .. }
+        | EditCmd::SplitOddEven { .. }
+        | EditCmd::HideOnFirst { .. }
+        | EditCmd::InsertZoneField { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::ApplyStyle { .. } => {
             super::format::exec_plain(core, journal, cmd)

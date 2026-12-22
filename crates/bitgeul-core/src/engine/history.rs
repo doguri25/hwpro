@@ -99,6 +99,18 @@ impl Group {
     fn all_inserts(&self) -> bool {
         all_inserts(&self.items)
     }
+
+    /// 머리말·꼬리말을 만들고(`MakeZone`) 거기에 이어 친 글뿐인가.
+    fn made_zone(&self) -> bool {
+        self.made_page().is_some() && all_inserts(&self.items[1..])
+    }
+
+    fn made_page(&self) -> Option<u32> {
+        match self.items.first()?.forward {
+            EditCmd::MakeZone { page, .. } => Some(page),
+            _ => None,
+        }
+    }
 }
 
 /// 이어 친 글인가: 넣기만, 또는 넣기 바로 뒤에 그 넣은 글만 덮는 글자 모양(다음 글 모양, T15)이 붙은 것.
@@ -183,6 +195,7 @@ impl UndoStack {
 
     /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
+    /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다.
     pub fn record(
         &mut self,
@@ -202,9 +215,8 @@ impl UndoStack {
         let coalesce = !self.after_history
             && all_inserts(&items)
             && self.undo.last().is_some_and(|top| {
-                top.all_inserts()
+                (top.made_zone() || (top.all_inserts() && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
                     && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&items[0].forward))
-                    && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS
             });
         self.after_history = false;
         match self.undo.last_mut() {
@@ -254,6 +266,11 @@ impl UndoStack {
     #[inline]
     fn injected_failure(&mut self, _k: usize) -> Option<EngineError> {
         None
+    }
+
+    /// 마지막 되돌릴 묶음이 머리말·꼬리말을 만들었으면 그때 보던 쪽.
+    pub fn made_page(&self) -> Option<u32> {
+        self.undo.last()?.made_page()
     }
 
     /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 쪽 번호나 용지만 고치는가(`EditResult.keep_caret`).
@@ -572,5 +589,32 @@ mod tests {
         // 남은 묶음의 끝 커서(1,1)에 이어 치더라도 되돌리기 뒤라 따로 묶는다.
         e.apply(&[insert(1, 1, "다")], 300).unwrap();
         assert_eq!(e.history.len(), (2, 0));
+    }
+
+    /// 만들고 이어 친 글 묶음(`MakeZone`은 스냅샷, 글은 문단 사본)도 도중에 실패하면 제자리로 돌아가고 되살릴 것을 버린다.
+    #[test]
+    fn a_made_header_with_text_survives_failing_undo_and_redo() {
+        for (redo, k) in [(false, 0), (false, 1), (false, 2), (true, 0), (true, 1), (true, 2)] {
+            let mut e = plain();
+            let received = e.export_for_save().unwrap().r1;
+            let make = EditCmd::MakeZone { page: 1, which: crate::protocol::MarginKind::Header, spot: None };
+            let mut at = e.apply(&[make], 0).unwrap().caret.pos;
+            for (i, t) in ["가", "나"].into_iter().enumerate() {
+                at = e.apply(&[EditCmd::InsertText { at, text: t.into() }], 60_000 * (i as u64 + 1)).unwrap().caret.pos;
+            }
+            assert_eq!((e.history.len(), e.history.made_page()), ((1, 0), Some(1)), "시간과 상관없이 한 묶음");
+            if redo {
+                e.undo(200_000).unwrap().unwrap();
+            }
+            let (before, journal) = (e.export_for_save().unwrap().r1, e.journal().clone());
+            assert_eq!(before == received, redo);
+
+            e.history.fail_after = Some(k);
+            let err = if redo { e.redo(300_000) } else { e.undo(300_000) }.unwrap_err();
+            assert_eq!(err.code, ErrorCode::EditFailed, "redo={redo} {k}");
+            assert!(e.export_for_save().unwrap().r1 == before, "redo={redo} {k}: 하기 전 그대로");
+            assert_eq!((e.journal(), e.history.len()), (&journal, (0, 0)), "redo={redo} {k}");
+            assert_eq!(e.snapshot_ids_for_test().len(), 0, "redo={redo} {k}: 스냅샷이 남지 않는다");
+        }
     }
 }

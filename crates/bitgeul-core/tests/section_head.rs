@@ -18,7 +18,7 @@ use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
     merge, note_walk, page_walk, verify, verify_units, PreserveError, PreserveOptions, UnitLock, VerifyFailure,
 };
-use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos};
+use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos, ZoneField};
 use bitgeul_core::testkit::{
     edit_fixture, edit_fixture_hwpx, head_fixture, EditFixture, HeadDiff, ZoneSpot, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
 };
@@ -1040,6 +1040,25 @@ fn a_number_that_cannot_be_told_apart_is_refused() {
         core.insert_field_in_hf_native(0, true, 0, 0, 0, 1).expect("쪽 번호");
         let (_, out) = snap_merge(&mut e);
         assert_eq!(out.err(), Some(PreserveError::InnerConflict { section: 0, why: "목록 지도" }), "{d:?}");
+    }
+}
+
+/// 명령으로 넣은 쪽 번호는 그 머리말에 없는 값을 받으므로 원본의 번호와 섞이지 않고 저장된다.
+#[test]
+fn a_number_put_in_by_a_command_is_its_own() {
+    for d in NUMBER_DIFFS {
+        let o = numbered(d);
+        for (at, new) in [(0, 0), (6, 1), (7, 2)] {
+            let mut e = open(&o);
+            let cmd = EditCmd::InsertZoneField { at: header_at(&e, at), kind: ZoneField::Page };
+            e.apply(&[cmd], 0).expect("쪽 번호");
+            let (_, out) = save(&mut e);
+            let mut v = values(&header_bytes(&out));
+            assert_eq!((v.len(), v.remove(new)), (3, 3), "{d:?} {at}: 새 번호");
+            assert_eq!(v, KEPT, "{d:?} {at}: 원본의 번호");
+            e.undo(0).expect("되돌리기").expect("할 것");
+            assert!(save(&mut e).1 == o, "{d:?} {at}: 되돌린 저장본");
+        }
     }
 }
 

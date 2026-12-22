@@ -105,6 +105,20 @@ export type EditCmd =
   | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef };
+/** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다).
+ * 아직 보내는 화면이 없어 `EditCmd`에 넣지 않았다. 화면을 만들 때 `EditCmd`에 `| ZoneCmd`로 더한다. */
+export type ZoneCmd =
+  /** `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 만든다. 답의 커서가 그 처음이고, 바로 이어 친 글은 되돌리기 한 번에 함께 사라진다.
+   * 이미 있으면 BAD_ARGS, 놓을 열린 문단이 없으면 PART_LOCKED, 만들어도 그 쪽에 안 보이면 ZONE_UNSUPPORTED(문서는 그대로다). */
+  | { kind: 'MakeZone'; page: number; which: MarginKind }
+  /** `at`(머리말·꼬리말 안의 자리)이 든 것 하나를 통째로 지운다. */
+  | { kind: 'DropZone'; at: TextPos }
+  /** on = 홀수 쪽용과 짝수 쪽용 둘로 나눈다(글은 같다), off = `at`의 것을 양쪽용으로 바꾸고 나머지를 지운다. */
+  | { kind: 'SplitOddEven'; at: TextPos; on: boolean }
+  /** 구역 첫 쪽에서 감춘다·보인다. `section`은 `ZoneInfo.section`. `firstHidden`이 'fixed'면 ZONE_UNSUPPORTED. */
+  | { kind: 'HideOnFirst'; section: number; which: MarginKind; on: boolean }
+  /** 지금 쪽 번호('page')나 모두 몇 쪽('pages') 필드를 넣는다. 글자 하나로 센다. 태그가 `kind`라서 열쇠는 `field`다. */
+  | { kind: 'InsertZoneField'; at: TextPos; field: 'page' | 'pages' };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 /** 본문도 표 칸도 아닌 글 자리의 종류(N5). */
 export type CaretZone = 'header' | 'footer' | 'footnote';
@@ -133,7 +147,16 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
   /** 글을 고칠 수 없다. `exists`가 거짓이면 보기만 하는 문서인지만 말한다. */
   locked: boolean;
   /** 잠긴 까닭: 그 구역에 종류와 적용 쪽이 같은 것이 앞에 또 있어 아직 앞엣것만 고친다(`locked`도 참). */
-  later: boolean }
+  later: boolean;
+  // 아래 넷(④)은 핵심부가 늘 보낸다. 없는 것은 시험용 대역뿐이다.
+  /** 없는 쪽에 새로 만들 수 있어 보인다(`MakeZone`). 어림이다: 정말 보이는지는 명령이 확인한다. 있으면 false. */
+  canMake?: boolean;
+  /** `section`의 이 종류가 홀수·짝수 쪽용으로 나뉘었다. */
+  oddEven?: boolean;
+  /** `section`의 첫 쪽에서 감추는가. 'fixed' = 구역 정의가 감춰 바꾸지 못한다. */
+  firstHidden?: 'on' | 'off' | 'fixed';
+  /** 지우기·홀짝·첫 쪽 감추기를 할 만큼 열려 있다. 없거나 `caret`이 null이면 false. */
+  canArrange?: boolean }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 쪽 번호·용지의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true }
@@ -354,6 +377,7 @@ const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distri
 const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote'] satisfies CaretZone[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
 const APPLY_PAGES: readonly unknown[] = ['both', 'odd', 'even', null] satisfies ZoneInfo['apply'][];
+const FIRST_HIDDEN: readonly unknown[] = [undefined, 'on', 'off', 'fixed'] satisfies ZoneInfo['firstHidden'][];
 const HEAD_KINDS: readonly string[] = ['none', 'bullet', 'number', 'outline'];
 
 type Rec = Record<string, unknown>;
@@ -680,7 +704,7 @@ export function isPageNumberState(v: unknown): v is PageNumberState {
   );
 }
 
-export function isEditCmd(v: unknown): v is EditCmd {
+export function isEditCmd(v: unknown): v is EditCmd | ZoneCmd {
   if (!isRec(v)) return false;
   switch (v.kind) {
     case 'InsertText':
@@ -689,9 +713,17 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'from', 'to']) && isTextPos(v.from) && isTextPos(v.to);
     case 'SplitParagraph':
     case 'JoinWithPrevious':
+    case 'DropZone':
       return hasExactKeys(v, ['kind', 'at']) && isTextPos(v.at);
     case 'PageBreak':
+    case 'SplitOddEven':
       return hasExactKeys(v, ['kind', 'at', 'on']) && isTextPos(v.at) && isBool(v.on);
+    case 'MakeZone':
+      return hasExactKeys(v, ['kind', 'page', 'which']) && isUint(v.page) && MARGIN_KINDS.includes(v.which);
+    case 'HideOnFirst':
+      return hasExactKeys(v, ['kind', 'section', 'which', 'on']) && isUint(v.section) && MARGIN_KINDS.includes(v.which) && isBool(v.on);
+    case 'InsertZoneField':
+      return hasExactKeys(v, ['kind', 'at', 'field']) && isTextPos(v.at) && (v.field === 'page' || v.field === 'pages');
     case 'SetPageNumber':
       return (
         hasExactKeys(v, ['kind', 'section', 'pos', 'style', 'dash']) &&
@@ -803,7 +835,7 @@ export function isCaret(v: unknown): v is Caret {
 export function isZoneInfo(v: unknown): v is ZoneInfo {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'page', 'which', 'exists', 'caret', 'rect', 'apply', 'section', 'inherited', 'hidden', 'locked', 'later']) &&
+    hasExactKeys(v, ['docId', 'revision', 'page', 'which', 'exists', 'caret', 'rect', 'apply', 'section', 'inherited', 'hidden', 'locked', 'later', ...given(v, ['canMake', 'oddEven', 'firstHidden', 'canArrange'])]) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isUint(v.page) &&
@@ -816,7 +848,9 @@ export function isZoneInfo(v: unknown): v is ZoneInfo {
     isBool(v.inherited) &&
     isBool(v.hidden) &&
     isBool(v.locked) &&
-    isBool(v.later)
+    isBool(v.later) &&
+    [v.canMake, v.oddEven, v.canArrange].every((x) => x === undefined || isBool(x)) &&
+    FIRST_HIDDEN.includes(v.firstHidden)
   );
 }
 

@@ -722,6 +722,63 @@ pub enum EditCmd {
     /// `NOT_EDITABLE`이고 문서는 명령 전 그대로다(다른 편집은 된다). 지금과 같은 값이면 아무것도 하지 않는다.
     #[serde(rename_all = "camelCase")]
     SetPage { section: u32, width: i32, height: i32, landscape: bool, margins: PageMargins },
+    // ---- 머리말·꼬리말(N5 ④, 저마다 혼자 온다. `InsertZoneField`는 글 명령과 섞어도 된다) ----
+    /// `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 하나 만든다. 답의 커서는 그 처음이다(`zone` 붙음). 바로 이어 친 글은 시간과
+    /// 상관없이 이것과 한 묶음이라 되돌리기 한 번에 함께 사라진다. 적용 쪽은 양쪽이고, 다른 홀짝 쪽에만 이미 있으면 이 쪽의
+    /// 홀짝이다. 이미 있으면(감춘 것, 앞 구역에서 이어받은 것도) `BAD_ARGS`, 놓을 열린 문단이 없으면 `PART_LOCKED`, 만들어도 이
+    /// 쪽에 보이지 않으면 `ZONE_UNSUPPORTED`. 실패하면 문서는 그대로다.
+    #[serde(rename_all = "camelCase")]
+    MakeZone {
+        page: u32,
+        which: MarginKind,
+        /// 놓을 곳. 엔진이 고르고 기록(다시 하기)에만 쓴다. 화면은 보내지도 받지도 않는다.
+        #[serde(skip)]
+        spot: Option<ZoneSlot>,
+    },
+    /// `at`이 가리키는 머리말(꼬리말) 하나를 통째로 지운다(안의 표·그림까지).
+    #[serde(rename_all = "camelCase")]
+    DropZone { at: TextPos },
+    /// 켜면 `at`의 것을 홀수 쪽용과 짝수 쪽용 둘로 나누고(글은 같다), 끄면 `at`의 것을 양쪽용으로 바꾸고 나머지 하나를 지운다.
+    /// 이미 그런 상태면 아무것도 하지 않는다. 안에 표·그림 따위가 있으면 나누지 않는다(`ZONE_UNSUPPORTED`).
+    #[serde(rename_all = "camelCase")]
+    SplitOddEven { at: TextPos, on: bool },
+    /// 구역 첫 쪽에서 머리말(꼬리말)을 감춘다(`on`)·보인다. 감추기의 다른 값은 그대로다. 구역 정의의 감추기로 꺼진 것이면
+    /// `ZONE_UNSUPPORTED`. 이미 그런 상태면 아무것도 하지 않는다.
+    #[serde(rename_all = "camelCase")]
+    HideOnFirst {
+        section: u32,
+        which: MarginKind,
+        on: bool,
+        /// 감추기를 새로 놓을 문단(`MakeZone.spot`과 같은 뜻).
+        #[serde(skip)]
+        para: Option<u32>,
+    },
+    /// 머리말·꼬리말 안 `at`에 쪽 번호 필드를 넣는다. 글자 하나로 센다.
+    #[serde(rename_all = "camelCase")]
+    InsertZoneField {
+        at: TextPos,
+        /// 태그가 `kind`라서 JSON 열쇠는 `field`다(`TableBorder`와 같다).
+        #[serde(rename = "field")]
+        kind: ZoneField,
+    },
+}
+
+/// 머리말·꼬리말에 넣는 필드.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ZoneField {
+    /// 지금 쪽 번호.
+    Page,
+    /// 모두 몇 쪽.
+    Pages,
+}
+
+/// 새 머리말·꼬리말을 놓을 곳(`EditCmd::MakeZone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ZoneSlot {
+    pub section: u32,
+    pub para: u32,
+    pub apply: ApplyPages,
 }
 
 /// 용지 여백(HWPUNIT).
@@ -1438,6 +1495,24 @@ pub struct ZoneInfo {
     pub locked: bool,
     /// 잠긴 까닭: 그 구역에 종류와 적용 쪽이 같은 것이 앞에 또 있어 아직 앞엣것만 고친다(`locked`도 참이다).
     pub later: bool,
+    /// 없는 쪽에 새로 만들 수 있어 보인다(`MakeZone`). 어림이다: 만들어 보이는지는 명령이 확인한다. 있으면 거짓.
+    pub can_make: bool,
+    /// `section`의 이 종류가 홀수 쪽용이나 짝수 쪽용으로 나뉘었다.
+    pub odd_even: bool,
+    /// `section`의 첫 쪽에서 감추는가.
+    pub first_hidden: FirstHidden,
+    /// 지우기·홀짝·첫 쪽 감추기(`DropZone`·`SplitOddEven`·`HideOnFirst`)를 할 만큼 열려 있다. 없거나 `caret`이 null이면 거짓.
+    pub can_arrange: bool,
+}
+
+/// 구역 첫 쪽의 머리말(꼬리말) 감추기.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FirstHidden {
+    On,
+    Off,
+    /// 구역 정의가 감춰 우리가 바꾸지 못한다.
+    Fixed,
 }
 
 /// `doc_edit`·`doc_undo`·`doc_redo`·`doc_compose`의 결과.

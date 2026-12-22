@@ -17,7 +17,7 @@ use bitgeul_core::protocol::{
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
-    ApplyPages, CaretAt, MarginKind, ZoneInfo,
+    ApplyPages, CaretAt, FirstHidden, MarginKind, ZoneField, ZoneInfo,
 };
 use bitgeul_core::rec::audio::AudioChunk;
 use bitgeul_core::AppInfo;
@@ -163,6 +163,12 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::PageBreak { at: body(2, 3), on: true },
         EditCmd::SetPageNumber { section: 0, pos: 5, style: 0, dash: true, para: None },
         EditCmd::SetPage { section: 0, width: 59528, height: 84188, landscape: true, margins: page_margins() },
+        EditCmd::MakeZone { page: 1, which: MarginKind::Header, spot: None },
+        EditCmd::DropZone { at: footer_pos(0) },
+        EditCmd::SplitOddEven { at: footer_pos(0), on: true },
+        EditCmd::HideOnFirst { section: 0, which: MarginKind::Footer, on: true, para: None },
+        EditCmd::InsertZoneField { at: footer_pos(3), kind: ZoneField::Page },
+        EditCmd::InsertZoneField { at: footer_pos(3), kind: ZoneField::Pages },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -477,6 +483,10 @@ fn zone_infos() -> Vec<ZoneInfo> {
         hidden: false,
         locked: false,
         later: false,
+        can_make: false,
+        odd_even: false,
+        first_hidden: FirstHidden::Off,
+        can_arrange: true,
     };
     let header = ZoneInfo { which: MarginKind::Header, rect: BodyBox { x: 94.5, y: 75.5, width: 604.75, height: 56.75 }, ..footer.clone() };
     let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] };
@@ -485,12 +495,15 @@ fn zone_infos() -> Vec<ZoneInfo> {
         apply: Some(ApplyPages::Odd),
         inherited: true,
         hidden: true,
+        odd_even: true,
+        first_hidden: FirstHidden::On,
         ..header.clone()
     };
-    let in_cell = ZoneInfo { caret: None, apply: None, locked: true, ..header.clone() };
-    let none = ZoneInfo { exists: false, section: 1, ..in_cell.clone() };
+    let in_cell =
+        ZoneInfo { caret: None, apply: None, locked: true, first_hidden: FirstHidden::Fixed, can_arrange: false, ..header.clone() };
+    let none = ZoneInfo { exists: false, section: 1, locked: false, can_make: true, first_hidden: FirstHidden::Off, ..in_cell.clone() };
     let later = ZoneInfo { locked: true, later: true, ..header.clone() };
-    vec![footer, hidden, in_cell, ZoneInfo { locked: false, ..none }, later]
+    vec![footer, hidden, in_cell, none, later]
 }
 fn moved_list() -> Vec<Moved> {
     vec![
@@ -738,7 +751,13 @@ fn edit_cmds_roundtrip() {
             "TableDelete",
             "PageBreak",
             "SetPageNumber",
-            "SetPage"
+            "SetPage",
+            "MakeZone",
+            "DropZone",
+            "SplitOddEven",
+            "HideOnFirst",
+            "InsertZoneField",
+            "InsertZoneField"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -747,6 +766,13 @@ fn edit_cmds_roundtrip() {
     let sent = serde_json::json!({"kind": "SetPageNumber", "section": 0, "pos": 5, "style": 0, "dash": true, "para": 3});
     let got = serde_json::from_value::<EditCmd>(sent).unwrap();
     assert_eq!(got, EditCmd::SetPageNumber { section: 0, pos: 5, style: 0, dash: true, para: None });
+    let slot = serde_json::json!({"section": 0, "para": 3, "apply": "both"});
+    let sent = serde_json::json!({"kind": "MakeZone", "page": 1, "which": "header", "spot": slot});
+    let got = serde_json::from_value::<EditCmd>(sent).unwrap();
+    assert_eq!(got, EditCmd::MakeZone { page: 1, which: MarginKind::Header, spot: None });
+    let sent = serde_json::json!({"kind": "HideOnFirst", "section": 0, "which": "footer", "on": true, "para": 3});
+    let got = serde_json::from_value::<EditCmd>(sent).unwrap();
+    assert_eq!(got, EditCmd::HideOnFirst { section: 0, which: MarginKind::Footer, on: true, para: None });
 
     let cell_file = stored("text_pos_cell.json");
     assert_eq!(serde_json::to_value(cell_pos()).unwrap(), cell_file);
@@ -1145,7 +1171,8 @@ fn page_setup_matches_json() {
     assert_eq!(a, PageArgs { doc_id: "d1".into(), page: 1 });
     assert!(serde_json::from_str::<PageArgs>(r#"{"docId":"d1","section":1}"#).is_err());
     // 여백이 하나라도 빠지면 읽지 않는다. 음수는 읽고 나서 `BAD_ARGS`로 거절한다.
-    let mut cmd = serde_json::to_value(edit_cmds().pop().unwrap()).unwrap();
+    let set = edit_cmds().into_iter().find(|c| matches!(c, EditCmd::SetPage { .. })).unwrap();
+    let mut cmd = serde_json::to_value(set).unwrap();
     cmd["margins"]["gutter"] = serde_json::json!(-1);
     assert!(serde_json::from_value::<EditCmd>(cmd.clone()).is_ok());
     cmd["margins"].as_object_mut().unwrap().remove("gutter");

@@ -380,5 +380,79 @@
       "footer": 4252,
       "gutter": 0
     }
+  },
+  {
+    "kind": "MakeZone",
+    "page": 1,
+    "which": "header"
+  },
+  {
+    "kind": "DropZone",
+    "at": {
+      "section": 0,
+      "para": 0,
+      "offset": 0,
+      "cell": [
+        {
+          "control": 3,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    }
+  },
+  {
+    "kind": "SplitOddEven",
+    "at": {
+      "section": 0,
+      "para": 0,
+      "offset": 0,
+      "cell": [
+        {
+          "control": 3,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    },
+    "on": true
+  },
+  {
+    "kind": "HideOnFirst",
+    "section": 0,
+    "which": "footer",
+    "on": true
+  },
+  {
+    "kind": "InsertZoneField",
+    "at": {
+      "section": 0,
+      "para": 0,
+      "offset": 3,
+      "cell": [
+        {
+          "control": 3,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    },
+    "field": "page"
+  },
+  {
+    "kind": "InsertZoneField",
+    "at": {
+      "section": 0,
+      "para": 0,
+      "offset": 3,
+      "cell": [
+        {
+          "control": 3,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    },
+    "field": "pages"
   }
 ]

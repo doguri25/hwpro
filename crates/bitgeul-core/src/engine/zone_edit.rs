@@ -4,11 +4,13 @@
 //!   고친다. 그래서 같은 이름의 뒤엣것은 `is_first`로 걸러 `zone::check`가 거절한다. 여러 문단 지우기와 바꾸기는 맞는 함수가
 //!   없어 모형의 문단을 같은 rhwp 문단 연산으로 고친 뒤 빈 글을 넣어(글은 그대로) 줄만 다시 재게 한다.
 //! - 뜻은 본문과 같다. 다른 것은 둘이다. 범위 안(두 끝에 붙은 것은 빼고)에 표·그림 같은 개체가 있으면 지우지 않고
-//!   `ZONE_UNSUPPORTED`로 거절한다(머리말의 표·그림 명령을 아직 열지 않았다). 쪽 번호 필드는 글자 하나처럼 지우되 바꾸지는 않는다.
+//!   `ZONE_UNSUPPORTED`로 거절한다(머리말의 표·그림 명령을 아직 열지 않았다). 쪽 번호 필드는 글자 하나처럼 넣고 지우되 바꾸지는 않는다.
 //! - 되돌리기는 고치기 전 문단 목록의 사본이다(`ParasSave`). 옛 값을 다시 계산하지 않으므로 줄 배치까지 그대로 돌아온다.
 //! - 편집 지도에는 구역을 손댄 것만 적는다. 저장은 컨트롤을 하위 나무째 받으므로 안쪽 문단의 지도가 필요 없다.
 
-use rhwp::model::control::Control;
+use std::collections::BTreeSet;
+
+use rhwp::model::control::{AutoNumber, AutoNumberType, Control};
 use rhwp::model::header_footer::HeaderFooterApply;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::{DocumentCore, HwpError};
@@ -16,8 +18,8 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{format, zone};
-use crate::protocol::{CellStep, EditCmd, TextPos};
+use super::{format, zone, zone_make};
+use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
 fn name_of(c: &Control) -> Option<(bool, u8)> {
@@ -249,6 +251,36 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
             core.merge_paragraph_in_header_footer_native(s, header, apply, p).map_err(failed("머리말·꼬리말 합치기"))?;
             Ok(spot(at, p - 1, end))
         }
+        EditCmd::InsertZoneField { kind, .. } => {
+            let number_type = match kind {
+                ZoneField::Page => AutoNumberType::Page,
+                ZoneField::Pages => AutoNumberType::TotalPage,
+            };
+            // 저장이 번호마다 원본의 것과 짝을 짓는다. 이 머리말에 있는 번호와 겹치지 않는 값을 준다. 화면과 한/글은 이 값을 쓰지
+            // 않고 쪽마다 센다.
+            let number = free_number(paras_mut(core, at)?);
+            insert(core, at, " ")?;
+            let field = AutoNumber { number_type, number, assigned_number: number, ..AutoNumber::default() };
+            zone_make::into_field(&mut paras_mut(core, at)?[p], a, Control::AutoNumber(field))?;
+            insert(core, at, "")?;
+            Ok(spot(at, p, a + 1))
+        }
         _ => Err(EngineError::zone_unsupported()),
     }
+}
+
+/// 이 문단들의 번호 필드가 쓰지 않는 가장 작은 번호.
+fn free_number(paras: &[Paragraph]) -> u16 {
+    fn used(paras: &[Paragraph], out: &mut BTreeSet<u16>) {
+        for c in paras.iter().flat_map(|p| &p.controls) {
+            match c {
+                Control::AutoNumber(n) => out.extend([n.number, n.assigned_number]),
+                Control::Table(t) => t.cells.iter().for_each(|c| used(&c.paragraphs, out)),
+                _ => {}
+            }
+        }
+    }
+    let mut taken = BTreeSet::new();
+    used(paras, &mut taken);
+    (1..=u16::MAX).find(|n| !taken.contains(n)).unwrap_or(1)
 }

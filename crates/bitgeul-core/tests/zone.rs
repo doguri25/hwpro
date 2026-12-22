@@ -2,7 +2,7 @@
 //! `cargo test -p bitgeul-core --all-features --test zone`
 //!
 //! 모든 편집 명령을 새 자리마다 하나씩 보내 거절되는지, 문서가 그대로인지 본다(머리말·꼬리말에서 연 글 명령은
-//! `tests/zone_edit.rs`). 본문과 표 칸 커서의 json은 전과 같다.
+//! `tests/zone_edit.rs`, 쪽 번호·지우기·홀짝은 `tests/zone_make.rs`). 본문과 표 칸 커서의 json은 전과 같다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
     BorderKind, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
-    TextPos,
+    TextPos, ZoneField,
 };
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
@@ -31,14 +31,19 @@ const NEW: [ZoneSpot; 6] = [
     ZoneSpot::NoteInCell,
 ];
 
-/// 글 명령(`number`가 0~4)과 조합을 연 자리.
+/// 글 명령과 조합, 쪽 번호 필드·지우기·홀짝을 연 자리.
 const TEXT_OPEN: [ZoneSpot; 2] = [ZoneSpot::Header, ZoneSpot::Footer];
+
+/// `TEXT_OPEN` 자리에서 여는 명령의 `number`.
+fn opened(n: usize) -> bool {
+    n <= 4 || (23..=25).contains(&n)
+}
 
 fn open(hwpx: bool) -> DocEngine {
     DocEngine::open(&zone_fixture(hwpx)).expect("열기")
 }
 
-/// `at` 자리로 보내는 모든 명령. 자리를 받지 않는 쪽 번호와 용지(`SetPageNumber`·`SetPage`)만 없다. `pic`은 올려 둔 그림 이름.
+/// `at` 자리로 보내는 모든 명령. 자리를 받지 않는 명령(쪽 번호·용지·만들기·첫 쪽 감추기)만 없다. `pic`은 올려 둔 그림 이름.
 fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
     let (at, end) = (at.clone(), TextPos { offset: at.offset + 1, ..at.clone() });
     // 그 자리의 문단에 든 표·그림을 가리키는 꼴(칸 길이 새 자리를 지난다).
@@ -70,7 +75,10 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::TableBorder { table: t(), range, kind: BorderKind::All },
         EditCmd::TableCreate { at: at.clone(), rows: 1, cols: 1 },
         EditCmd::TableDelete { table: t() },
-        EditCmd::PageBreak { at, on: true },
+        EditCmd::PageBreak { at: at.clone(), on: true },
+        EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page },
+        EditCmd::DropZone { at: at.clone() },
+        EditCmd::SplitOddEven { at, on: true },
     ]
 }
 
@@ -100,8 +108,11 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TableCreate { .. } => 20,
         EditCmd::TableDelete { .. } => 21,
         EditCmd::PageBreak { .. } => 22,
-        // 자리를 받지 않는다(구역 번호뿐).
-        EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => usize::MAX,
+        EditCmd::InsertZoneField { .. } => 23,
+        EditCmd::DropZone { .. } => 24,
+        EditCmd::SplitOddEven { .. } => 25,
+        // 자리를 받지 않는다(구역이나 쪽 번호뿐).
+        EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
 }
 
@@ -125,9 +136,9 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=22).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=25).collect(), "빠진 명령");
             for cmd in cmds {
-                if TEXT_OPEN.contains(&spot) && number(&cmd) <= 4 {
+                if TEXT_OPEN.contains(&spot) && opened(number(&cmd)) {
                     continue;
                 }
                 let what = format!("{spot:?} hwpx={hwpx} {cmd:?}");
@@ -267,7 +278,18 @@ fn md_and_odt_answer_locked() {
         assert_eq!(m.compose(&s.doc_id, at, "ㄱ".into()).map(drop), Err(ErrorCode::PartLocked), "{name}");
         for which in [MarginKind::Header, MarginKind::Footer] {
             let z = m.zone_info(&s.doc_id, 0, which, None).unwrap();
-            assert_eq!((z.exists, z.caret), (false, None), "{name} {which:?}");
+            assert_eq!((z.exists, z.caret, z.can_make, z.can_arrange), (false, None, false, false), "{name} {which:?}");
+        }
+        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 0, cell: 0, para: 0 }] };
+        let refused = if name == "a.md" { ErrorCode::MdEditUnsupported } else { ErrorCode::OdtEditUnsupported };
+        for cmd in [
+            EditCmd::MakeZone { page: 0, which: MarginKind::Header, spot: None },
+            EditCmd::HideOnFirst { section: 0, which: MarginKind::Header, on: true, para: None },
+            EditCmd::DropZone { at: at.clone() },
+            EditCmd::SplitOddEven { at: at.clone(), on: true },
+            EditCmd::InsertZoneField { at, kind: ZoneField::Page },
+        ] {
+            assert_eq!(m.edit(&s.doc_id, vec![cmd.clone()]).map(drop), Err(refused), "{name} {cmd:?}");
         }
     }
 }

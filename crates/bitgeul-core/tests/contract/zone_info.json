@@ -37,7 +37,11 @@
     "inherited": false,
     "hidden": false,
     "locked": false,
-    "later": false
+    "later": false,
+    "canMake": false,
+    "oddEven": false,
+    "firstHidden": "off",
+    "canArrange": true
   },
   {
     "docId": "d1",
@@ -72,7 +76,11 @@
     "inherited": true,
     "hidden": true,
     "locked": false,
-    "later": false
+    "later": false,
+    "canMake": false,
+    "oddEven": true,
+    "firstHidden": "on",
+    "canArrange": true
   },
   {
     "docId": "d1",
@@ -92,7 +100,11 @@
     "inherited": false,
     "hidden": false,
     "locked": true,
-    "later": false
+    "later": false,
+    "canMake": false,
+    "oddEven": false,
+    "firstHidden": "fixed",
+    "canArrange": false
   },
   {
     "docId": "d1",
@@ -112,7 +124,11 @@
     "inherited": false,
     "hidden": false,
     "locked": false,
-    "later": false
+    "later": false,
+    "canMake": true,
+    "oddEven": false,
+    "firstHidden": "off",
+    "canArrange": false
   },
   {
     "docId": "d1",
@@ -152,6 +168,10 @@
     "inherited": false,
     "hidden": false,
     "locked": true,
-    "later": true
+    "later": true,
+    "canMake": false,
+    "oddEven": false,
+    "firstHidden": "off",
+    "canArrange": true
   }
 ]

@@ -337,7 +337,7 @@ fn keep_lines(mut old: Paragraph, now: &mut Paragraph) {
 
 /// 이 구역과 뒤 구역들을 다시 조판하게 한다. 뒤 구역은 이 구역의 쪽 번호를 이어 받는다. 뒤 구역의 글은 그대로이므로 들고
 /// 있던 원본 스트림을 돌려놓는다.
-fn refresh(core: &mut DocumentCore, s: usize) -> Result<(), EngineError> {
+pub(crate) fn refresh(core: &mut DocumentCore, s: usize) -> Result<(), EngineError> {
     core.refresh_section_native(s).map_err(failed("다시 조판"))?;
     for next in s + 1..core.document().sections.len() {
         let raw = core.document_mut().sections[next].raw_stream.take();

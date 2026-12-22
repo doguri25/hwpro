@@ -630,8 +630,12 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 r
             }),
             Job::Zone { page, which, at, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                // 마크다운·odt는 원문에 머리말·꼬리말을 적을 수 없다(`source::check_edit`가 명령을 거절한다).
+                let hancom = side.kind().format().is_none();
                 let r = e.zone_info(page, which, at).map(|mut r| {
                     r.doc_id = id.to_string();
+                    r.can_make &= hancom;
+                    r.can_arrange &= hancom;
                     r
                 });
                 publish(shared, e, revision, side);

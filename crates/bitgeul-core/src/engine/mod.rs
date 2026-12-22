@@ -41,6 +41,7 @@ pub(crate) mod format_state;
 /// 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5).
 pub(crate) mod zone;
 mod zone_edit;
+mod zone_make;
 
 use std::fmt;
 use std::sync::Arc;
@@ -373,6 +374,9 @@ impl DocEngine {
         if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::SetPageNumber { .. })) {
             return Err(EngineError::new(ErrorCode::BadArgs, "쪽 번호 명령은 혼자 와야 함"));
         }
+        if cmds.len() > 1 && cmds.iter().any(zone_make::is_arrange) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "머리말·꼬리말 만들기·지우기·홀짝·감추기는 혼자 와야 함"));
+        }
         for cmd in cmds {
             edit::precheck(cmd)?;
         }
@@ -393,6 +397,9 @@ impl DocEngine {
             return Ok(r);
         }
         let base = self.ensure_base()?;
+        if zone_make::is_arrange(first) {
+            return self.arrange(first, &base, now_ms);
+        }
 
         // 용지만 바꾸면 글은 그대로다: 구역 처음으로 가지 않고 보던 자리에 머문다(`EditResult.keep_caret`).
         let keep_caret = cmds.iter().all(|c| matches!(c, EditCmd::SetPage { .. }));
@@ -799,6 +806,9 @@ impl DocEngine {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
                 self.after_change();
+                if let Some(page) = self.history.made_page().filter(|_| redo) {
+                    self.zone_page = Some(page);
+                }
                 Ok(Some(EditResult { keep_caret, ..self.edit_result(pos) }))
             }
             Err(e) => {
@@ -1158,7 +1168,7 @@ struct Step {
 fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need)>, EngineError> {
     let one = |p: &TextPos, need: Need| Ok(vec![(p.clone(), need)]);
     let start = edit::start_pos(cmd);
-    if zone_edit::is_in(core, &start) {
+    if zone_edit::is_in(core, &start) && !zone_make::is_arrange(cmd) {
         return one(&start, Need::Text);
     }
     match cmd {
@@ -1210,6 +1220,8 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
             .into_iter()
             .map(|t| (top_para(&t.pos), Need::Whole))
             .collect()),
+        // 머리말·꼬리말을 만들고 지우는 것(N5): 놓을 문단까지 정한 뒤에 묻는다(`DocEngine::arrange`).
+        _ if zone_make::is_arrange(cmd) => Ok(Vec::new()),
         // 용지(N4): 문단이 아니라 구역의 용지 값을 묻는다(`exec_page_setup`).
         EditCmd::SetPage { .. } => Ok(Vec::new()),
         // 쪽 나누기(N1): 표시만 바꾸면 그 문단 글 자리, 문단을 나누면 통째. 할 일이 없으면 묻지 않는다.

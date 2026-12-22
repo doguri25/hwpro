@@ -23,9 +23,10 @@ use crate::engine::pages;
 use crate::engine::place::page_range;
 use crate::engine::zone::{self, Zone};
 use crate::engine::zone_edit;
+use crate::engine::zone_make;
 use crate::engine::DocEngine;
 use crate::protocol::{
-    ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, MarginKind, Motion, SelRect, TextPos, ZoneInfo,
+    ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, FirstHidden, MarginKind, Motion, SelRect, TextPos, ZoneInfo,
     HU_PER_PX,
 };
 
@@ -81,7 +82,7 @@ impl Margin {
     }
 }
 
-/// 그림 나무의 머리말(꼬리말) 마디. 감추기 컨트롤이 있는 쪽에는 없다.
+/// 그림 나무의 머리말(꼬리말) 마디. 머리말은 감추기 컨트롤이 있는 쪽에 없다.
 fn node_of(tree: &PageRenderTree, kind: MarginKind) -> Option<&RenderNode> {
     tree.root.children.iter().find(|n| match n.node_type {
         RenderNodeType::Header => kind == MarginKind::Header,
@@ -307,8 +308,44 @@ impl DocEngine {
         Some(with_leaf(pos, para, offset))
     }
 
+    /// `page`쪽이 홀수 쪽인가.
+    pub(in crate::engine) fn is_odd(&self, page: u32) -> bool {
+        self.pages.get(page as usize).is_none_or(|p| p.page_number % 2 == 1)
+    }
+
+    /// `page`쪽에 그려진 머리말(꼬리말)의 (구역, 문단, 컨트롤).
+    pub(in crate::engine) fn margin_shown(&self, page: u32, which: MarginKind) -> Option<(u32, u32, u32)> {
+        node_of(&self.core.build_page_render_tree(page).ok()?, which).and_then(source_of)
+    }
+
+    /// `page`쪽에 머리말(꼬리말)이 있는가(감춘 것과 앞 구역에서 이어받은 것까지). `here`는 그 쪽의 구역. `zone_info`의 `exists`와 같다.
+    pub(in crate::engine) fn margin_there(&self, page: u32, here: u32, which: MarginKind) -> Result<bool, EngineError> {
+        let tree = self
+            .core
+            .build_page_render_tree(page)
+            .map_err(|e| EngineError::new(ErrorCode::RenderFailed, format!("{page}쪽 그림: {e}")))?;
+        let node = node_of(&tree, which);
+        Ok(node.and_then(source_of).is_some()
+            || (self.hides_margin(node, page, here, which) && self.margin_under(page, here, self.is_odd(page), which).is_some()))
+    }
+
+    /// `page`쪽에 걸린 머리말(꼬리말, 감춘 것까지)의 처음 자리. 표 칸 안에 놓인 것이면 `None`.
+    pub(in crate::engine) fn margin_start(&self, page: u32, which: MarginKind) -> Option<TextPos> {
+        let page = page.min(self.core.page_count().checked_sub(1)?);
+        let here = pages::section_of(&self.core.get_page_info_native(page).ok()?).ok()?;
+        let r = self.margin_under(page, here, self.is_odd(page), which).filter(|r| r.table_path.is_empty())?;
+        let n = |v: usize| u32::try_from(v).ok();
+        Margin::at(&self.core, n(r.source_section_index)?, n(r.para_index)?, n(r.control_index)?).map(|m| m.start())
+    }
+
+    /// 감춘 쪽인가: 감추기 컨트롤이 있으면 머리말은 마디가 없고 꼬리말은 마디가 비었다(쪽 번호가 들어갈 자리다). 구역의 "첫 쪽
+    /// 감추기"면 둘 다 비었다.
+    fn hides_margin(&self, node: Option<&RenderNode>, page: u32, here: u32, which: MarginKind) -> bool {
+        node.is_none() || self.first_page_hides(page, here, which) || zone_make::hidden_by_control(&self.core, page, here, which)
+    }
+
     /// 감추지 않았으면 이 쪽에 걸렸을 머리말·꼬리말. rhwp가 쪽마다 고르는 규칙(`ActiveHeaderFooter`와 앞 구역 이어받기)을 따른다.
-    fn margin_under(&self, page: u32, section: u32, odd: bool, kind: MarginKind) -> Option<HeaderFooterRef> {
+    pub(in crate::engine) fn margin_under(&self, page: u32, section: u32, odd: bool, kind: MarginKind) -> Option<HeaderFooterRef> {
         let header = kind == MarginKind::Header;
         let sections = &self.core.document().sections;
         let (mut carry_odd, mut carry_even) = (None, None);
@@ -375,19 +412,26 @@ impl DocEngine {
             hidden: false,
             locked: !self.editability.editable,
             later: false,
+            can_make: false,
+            odd_even: false,
+            first_hidden: FirstHidden::Off,
+            can_arrange: false,
         };
-        // 감춘 쪽: 감추기 컨트롤이 있으면 마디가 없고, 구역의 "첫 쪽 감추기"면 마디가 비었다.
+        let hides = shown.is_none() && self.hides_margin(node, page, here, which);
         let source = match shown {
             Some(s) => Some((s, None)),
-            None if node.is_none() || self.first_page_hides(page, here, which) => {
-                let odd = self.pages.get(page as usize).is_none_or(|p| p.page_number % 2 == 1);
+            None if hides => {
+                let odd = self.is_odd(page);
                 let n = |v: usize| u32::try_from(v).ok();
                 self.margin_under(page, here, odd, which)
                     .and_then(|r| Some(((n(r.source_section_index)?, n(r.para_index)?, n(r.control_index)?), Some(r))))
             }
             None => None,
         };
-        let Some(((section, para, control), under)) = source else { return Ok(out) };
+        let Some(((section, para, control), under)) = source else {
+            self.tell_arrange(&mut out, None, hides);
+            return Ok(out);
+        };
         let in_cell = under.as_ref().is_some_and(|r| !r.table_path.is_empty());
         let margin = Margin::at(&self.core, section, para, control).filter(|m| m.kind == which && !in_cell);
         (out.exists, out.section) = (true, section);
@@ -395,6 +439,7 @@ impl DocEngine {
         let Some(m) = margin else {
             // 표 칸 안에 놓인 머리말은 우리 글 자리로 가리키지 못한다.
             out.locked = true;
+            self.tell_arrange(&mut out, None, hides);
             return Ok(out);
         };
         out.apply = Some(m.apply);
@@ -418,6 +463,7 @@ impl DocEngine {
             MarginKind::Footer => CaretZone::Footer,
         };
         out.caret = Some(Caret { pos, rect, zone: Some(zone) });
+        self.tell_arrange(&mut out, Some(para), hides);
         Ok(out)
     }
 

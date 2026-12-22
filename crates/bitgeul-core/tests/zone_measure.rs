@@ -8,6 +8,8 @@
 //! - `paras_undo`: 컨트롤의 문단 목록만 떠 두었다가 바꿔 끼우는 되돌리기 뒤의 바이트와 화면.
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `make_elsewhere`: 구역 첫 쪽의 첫 문단이 아닌 문단에 새 머리말을 놓으면 첫 쪽부터 보이는지, 저장하고 다시 열어도 같은지.
+//! - `zone_makes`: 제품의 명령으로 머리말·꼬리말이 없는 문서에 만들고 글자 하나를 넣어 저장한 것과 화면, 되돌린 저장본과 받은
+//!   파일. 있는 문서에서는 지우기·홀짝·첫 쪽 감추기·쪽 번호를 같은 식으로 본다(N5 ④).
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
 //! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
@@ -24,7 +26,7 @@ use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{self, cfb_streams, compressed, parse_recs, plain, section_names, units};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{merge, note_walk, verify, verify_units, PreserveOptions, UnitLock};
-use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::protocol::{ApplyPages, CellStep, EditCmd, FirstHidden, MarginKind, TextPos, ZoneField};
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::model::control::{Control, PageHide};
 use rhwp::model::document::Section;
@@ -720,6 +722,19 @@ fn save(e: &mut DocEngine) -> Result<Vec<u8>, &'static str> {
     Ok(x)
 }
 
+/// `save`와 같고, 막히면 검증이 본 까닭(번호와 정해진 말뿐이다)까지 준다.
+fn save_or_why(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    save(e).map_err(|at| {
+        let mut why = || {
+            let snap = e.export_for_save().ok()?;
+            let (x, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).ok()?;
+            let unit = verify_units(&snap.base, &x, &snap.r1, &snap.journal).err();
+            unit.or_else(|| verify(&x, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).err()).map(|f| format!("{f:?}"))
+        };
+        format!("{at} {}", why().unwrap_or_default())
+    })
+}
+
 /// 견줌: 손대지 않은 같은 문서도 저장이 막히는가.
 fn untouched(o: &[u8]) -> Option<&'static str> {
     let mut e = open(o)?;
@@ -1076,7 +1091,7 @@ fn make_doc(o: Vec<u8>, hwpx: bool) -> Option<Made> {
     e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).ok()?;
     put_header(e.core_mut_for_test(), 0, p, m)?;
     e.after_change_for_test();
-    let saved = match save(&mut e) {
+    let saved = match save_or_why(&mut e) {
         Ok(x) => Ok(DocumentCore::from_bytes(&x).is_ok_and(|c| since(&see(&c)) == since(&see(e.core_for_test())))),
         Err(at) => Err(format!("{at}에서 막힘({})", untouched(&o)?)),
     };
@@ -1113,6 +1128,139 @@ fn make_elsewhere() {
                 });
                 for (i, m) in odd.take(20) {
                     eprintln!("    #{i}: 화면 {:?}, 다시 연 것 {:?}, 저장본 {:?}, 놓은 문단이 첫 쪽에 남음(다시 조판만, 넣은 뒤) {:?}", m.screen, m.reopened, m.saved, m.stays);
+                }
+            }
+        }
+    }
+}
+
+// ---- 제품의 명령으로 만들고 정리하기(N5 ④) ----
+
+struct Tried {
+    op: &'static str,
+    /// `doc_zone`의 어림(만들기 `canMake`, 정리 `canArrange`, 필드 `!locked`).
+    guess: bool,
+    refused: Option<String>,
+    /// 만든 것에 넣은 글자가 첫 쪽에 보임(만들기만).
+    shown: bool,
+    ms: f64,
+    /// 저장이 막힌 단계와 까닭, 손대지 않은 같은 문서와의 견줌.
+    blocked: Option<String>,
+    /// `Edited`와 같다.
+    differs: Option<(&'static str, bool)>,
+    text_differs: bool,
+    restored: Option<bool>,
+}
+
+/// 새로 연 문서에서 `act`를 하고 저장하고, 되돌리기 한 번 뒤에 다시 저장한다.
+fn try_op(o: &[u8], op: &'static str, act: impl FnOnce(&mut DocEngine) -> (bool, Result<bool, String>)) -> Option<Tried> {
+    let mut e = open(o)?;
+    let _ = e.ensure_base_for_test();
+    let t = Instant::now();
+    let (guess, done) = act(&mut e);
+    let mut out = Tried { op, guess, refused: None, shown: false, ms: ms(t), blocked: None, differs: None, text_differs: false, restored: None };
+    match done {
+        Ok(shown) => out.shown = shown,
+        Err(why) => {
+            out.refused = Some(why);
+            return Some(out);
+        }
+    }
+    let saved = match save_or_why(&mut e) {
+        Ok(x) => x,
+        Err(why) => {
+            out.blocked = Some(format!("{why}({})", untouched(o)?));
+            return Some(out);
+        }
+    };
+    let r1 = e.export_for_save().ok()?.r1.to_vec();
+    e.undo(0).ok()??;
+    out.restored = Some(save(&mut e).is_ok_and(|x| x == o));
+    e.redo(0).ok()??;
+    let mut again = DocEngine::open(&saved).ok()?;
+    out.text_differs = note_walk(again.core_for_test()) != note_walk(e.core_for_test());
+    let now = drawn(&mut e);
+    out.differs = unlike(&now, &drawn(&mut again)).map(|d| {
+        let same = DocEngine::open(&r1).is_ok_and(|mut r| unlike(&now, &drawn(&mut r)) == Some(d));
+        (d, same)
+    });
+    Some(out)
+}
+
+fn one(e: &mut DocEngine, cmd: EditCmd) -> Result<TextPos, String> {
+    let rev = e.revision();
+    let r = e.apply(&[cmd], 0).map_err(|x| format!("{:?}", x.code))?;
+    if e.revision() == rev { Err("할 일 없음".into()) } else { Ok(r.caret.pos) }
+}
+
+fn try_doc(o: Vec<u8>, _hwpx: bool) -> Option<Vec<Tried>> {
+    let e = open(&o)?;
+    let secs = &e.core_for_test().document().sections;
+    let mut out = Vec::new();
+    for (which, make) in [(MarginKind::Header, "머리말 만들기"), (MarginKind::Footer, "꼬리말 만들기")] {
+        let header = which == MarginKind::Header;
+        let is = |c: &Control| head_foot(c).is_some_and(|h| h.0 == header);
+        let first = secs.iter().enumerate().find_map(|(s, x)| {
+            x.paragraphs.iter().enumerate().find_map(|(p, q)| q.controls.iter().position(is).map(|c| (s as u32, p as u32, c as u32)))
+        });
+        let Some((section, para, control)) = first else {
+            if secs.iter().flat_map(|s| &s.paragraphs).any(in_cells) {
+                continue;
+            }
+            out.extend(try_op(&o, make, |e| {
+                let guess = e.zone_info(0, which, None).is_ok_and(|z| z.can_make);
+                let made = one(e, EditCmd::MakeZone { page: 0, which, spot: None });
+                let done = made.and_then(|at| one(e, EditCmd::InsertText { at, text: mark(0).to_string() }));
+                (guess, done.map(|_| shows(e.core_for_test(), 0, mark(0))))
+            }));
+            continue;
+        };
+        let at = TextPos { section, para, offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }] };
+        for op in ["지우기", "홀짝", "첫 쪽 감추기", "쪽 번호", "쪽 수"] {
+            let at = at.clone();
+            out.extend(try_op(&o, op, |e| {
+                let page = page_of(e.core_for_test(), section as usize, para as usize).unwrap_or(0);
+                let z = e.zone_info(page, which, None).ok();
+                let cmd = match op {
+                    "지우기" => EditCmd::DropZone { at },
+                    "홀짝" => EditCmd::SplitOddEven { at, on: z.as_ref().is_none_or(|z| z.apply == Some(ApplyPages::Both)) },
+                    "첫 쪽 감추기" => {
+                        let on = z.as_ref().is_none_or(|z| z.first_hidden != FirstHidden::On);
+                        EditCmd::HideOnFirst { section, which, on, para: None }
+                    }
+                    "쪽 번호" => EditCmd::InsertZoneField { at, kind: ZoneField::Page },
+                    _ => EditCmd::InsertZoneField { at, kind: ZoneField::Pages },
+                };
+                let field = matches!(cmd, EditCmd::InsertZoneField { .. });
+                (z.is_some_and(|z| if field { !z.locked } else { z.can_arrange }), one(e, cmd).map(|_| true))
+            }));
+        }
+    }
+    Some(out)
+}
+
+#[test]
+#[ignore = "만들고 정리하기 표본: release로 --ignored"]
+fn zone_makes() {
+    for (ext, hwpx) in EXTS {
+        let docs: Vec<(usize, Tried)> = each(ext, hwpx, try_doc).into_iter().flat_map(|(i, v)| v.into_iter().flatten().map(move |t| (i, t))).collect();
+        for op in ["머리말 만들기", "꼬리말 만들기", "지우기", "홀짝", "첫 쪽 감추기", "쪽 번호", "쪽 수"] {
+            let v: Vec<&(usize, Tried)> = docs.iter().filter(|(_, t)| t.op == op).collect();
+            let n = |f: &dyn Fn(&Tried) -> bool| v.iter().filter(|(_, t)| f(t)).count();
+            let done = n(&|t| t.refused.is_none());
+            let mut why: BTreeMap<String, usize> = BTreeMap::new();
+            v.iter().filter_map(|(_, t)| t.refused.as_ref()).for_each(|w| *why.entry(w.clone()).or_default() += 1);
+            let passed = n(&|t| t.restored.is_some());
+            eprintln!(
+                "  {op}: 해 본 것 {}, 됨 {}, 거절 {why:?}, 저장 막힘 {}, 저장됨 {passed}, 통과했는데 화면과 다름 {}, 글이 다름 {}, 되돌린 저장본이 받은 파일과 같음 {}, 걸린 시간 {}",
+                v.len(), pct(done, v.len()), n(&|t| t.blocked.is_some()), n(&|t| t.differs.is_some()), n(&|t| t.text_differs),
+                pct(n(&|t| t.restored == Some(true)), passed), mid_max(v.iter().filter(|(_, t)| t.refused.is_none()).map(|(_, t)| t.ms).collect())
+            );
+            eprintln!("    어림이 됨인데 거절 {}, 어림이 안 됨인데 됨 {}", n(&|t| t.guess && t.refused.is_some()), n(&|t| !t.guess && t.refused.is_none()));
+            for (i, t) in v {
+                let off = t.blocked.is_some() || t.differs.is_some() || t.text_differs || t.restored == Some(false);
+                if off || (t.refused.is_none() && !t.shown) {
+                    eprintln!("    #{i}: 막힘 {:?}, 화면 {:?}, 글 다름 {}, 되돌림 {:?}, 보임 {}", t.blocked, t.differs, t.text_differs, t.restored, t.shown);
                 }
             }
         }

@@ -59,7 +59,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 27 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 33 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -573,13 +573,26 @@ describe('모양 계약', () => {
     expect(sent[0].body).toEqual({ docId: 'd1', page: 1 });
   });
 
+  test('머리말·꼬리말 만들기와 정리(N5)', () => {
+    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(27) as any[];
+    expect(cmds.map((c) => c.field ?? c.kind)).toEqual(['MakeZone', 'DropZone', 'SplitOddEven', 'HideOnFirst', 'page', 'pages']);
+    const [make, drop, split, hide, field] = cmds;
+    for (const bad of [
+      { ...make, which: 'footnote' }, { ...make, page: -1 }, { ...make, spot: null }, { ...drop, on: true }, { ...split, on: 1 },
+      { ...hide, para: 0 }, { ...hide, which: 'both' }, { ...field, field: 'total' }, { kind: 'InsertZoneField', at: field.at },
+    ]) {
+      expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   test('머리말·꼬리말에 들어가기(N5)', async () => {
     const [footer, hidden, inCell, none, later] = find('zone_info.json');
     expect(footer.caret.zone).toBe('footer');
     expect([hidden.hidden, hidden.caret.rect]).toEqual([true, null]);
     expect([inCell.exists, inCell.caret, none.exists, none.caret]).toEqual([true, null, false, null]);
     expect([footer.later, later.later, later.locked]).toEqual([false, true, true]);
-    for (const bad of [{ which: 'footnote' }, { apply: 'first' }, { caret: undefined }, { rect: null }, { hidden: 0 }, { extra: 1 }]) {
+    expect([footer.canArrange, hidden.oddEven, hidden.firstHidden, inCell.firstHidden, none.canMake]).toEqual([true, true, 'on', 'fixed', true]);
+    for (const bad of [{ which: 'footnote' }, { apply: 'first' }, { caret: undefined }, { rect: null }, { hidden: 0 }, { extra: 1 }, { canMake: 1 }, { oddEven: null }, { firstHidden: 'both' }, { canArrange: 'on' }]) {
       expect(isZoneInfo({ ...footer, ...bad }), JSON.stringify(bad)).toBe(false);
     }
     // 본문의 답에는 `zone`이 없고, 있으면 아는 종류여야 한다.

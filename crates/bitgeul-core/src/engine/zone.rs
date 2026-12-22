@@ -94,7 +94,13 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::DeleteRange { .. }
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
-        | EditCmd::JoinWithPrevious { .. } => matches!(zone, Zone::Header | Zone::Footer),
+        | EditCmd::JoinWithPrevious { .. }
+        // 쪽 번호 필드, 지우기, 홀짝(④).
+        | EditCmd::InsertZoneField { .. }
+        | EditCmd::DropZone { .. }
+        | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
+        // 글 자리가 아니라 쪽과 구역을 가리킨다.
+        EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
         // 모양: 저장 검증을 넓힌 뒤 ⑤에서 연다.
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } => false,
         // 첫 판에서는 열지 않는다.
@@ -120,14 +126,15 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
 }
 
 /// 명령의 모든 자리가 그 명령을 받는 종류인가. 아니면 `ZONE_UNSUPPORTED`(없는 자리면 `BAD_POSITION`). 한 구역에 종류와 적용
-/// 쪽이 같은 머리말·꼬리말이 둘 이상이면 앞엣것만 받는다(`zone_edit::is_first`).
+/// 쪽이 같은 머리말·꼬리말이 둘 이상이면 앞엣것만 받는다(`zone_edit::is_first`). 지우기는 컨트롤을 바로 가리키므로 뒤엣것도 된다.
 /// 그림·표를 가리키는 명령은 `edit::positions`가 칸 길을 떼고 품은 본문 문단만 주므로 그 길을 따로 본다.
 pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     let host = |r: &PicRef| TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
     let target = picture::target_of(cmd).or_else(|| table::table_of(cmd)).map(host);
+    let any = matches!(cmd, EditCmd::DropZone { .. });
     for pos in edit::positions(cmd).iter().chain(target.as_ref()) {
         let zone = zone_of(core, pos)?;
-        if !allows(zone, cmd) || (matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos)) {
+        if !allows(zone, cmd) || (!any && matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos)) {
             return Err(EngineError::zone_unsupported());
         }
     }
