@@ -31,13 +31,13 @@ fn code(summary: &CorpusSummary, name: &str) -> usize {
 fn fixture_dir_gives_expected_counts() {
     let dir = fixture_dir("counts");
     let files = collect_files(&dir).unwrap();
-    assert_eq!(files.len(), 15);
+    assert_eq!(files.len(), 16);
 
     let s = run_corpus(&files, Duration::from_secs(120));
 
-    assert_eq!(s.total, 15);
-    // 4쪽 hwp·hwpx, 120쪽, 한글 이름, 편집 시험 문서 5개(edit-*)
-    assert_eq!(s.ok, 9, "{:?}", s.codes);
+    assert_eq!(s.total, 16);
+    // 4쪽 hwp·hwpx, 120쪽, 한글 이름, 편집 시험 문서 6개(edit-*)
+    assert_eq!(s.ok, 10, "{:?}", s.codes);
     assert_eq!(s.panics, 0);
     assert_eq!(s.timeouts, 0);
     assert_eq!(s.codes.len(), 5, "{:?}", s.codes);
@@ -46,9 +46,9 @@ fn fixture_dir_gives_expected_counts() {
     assert_eq!(code(&s, "UNSUPPORTED_FORMAT"), 2);
     assert_eq!(code(&s, "DRM_PROTECTED"), 1);
     assert_eq!(code(&s, "CORRUPT"), 1);
-    assert_eq!(s.open_ms_sorted.len(), 9);
+    assert_eq!(s.open_ms_sorted.len(), 10);
     assert_eq!(s.workers_left, 0);
-    // 성공률 60%라 종료 코드는 실패여야 한다.
+    // 성공률 63%라 종료 코드는 실패여야 한다.
     assert!(!s.passed());
 
     // 쪽 수와 형식이 보고서 행에 들어간다.
