@@ -11,7 +11,7 @@ use rhwp::model::control::Control;
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::DocumentCore;
 
-use super::edit::{touch, Applied, Undo};
+use super::edit::{split_slot, touch, Applied, EndKeep, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use crate::preserve::{para_breaks, Need, BREAK_COLUMN, BREAK_PAGE};
@@ -96,23 +96,6 @@ pub(crate) fn before_locked(core: &DocumentCore, cmd: &EditCmd) -> Option<EditCm
     Some(EditCmd::PageBreak { at: prev, on: true })
 }
 
-/// 글 자리(`TextPos.offset`)를 rhwp가 나눌 때 쓰는 칸 자리로 바꾼다. rhwp는 글자와 글자처럼 놓인 개체·각주를 한 칸씩
-/// 센다: 나누는 자리 앞의 것만큼 더해야 그 글자 앞에서 나뉜다. 글 끝에서 나눌 때는 끝에 붙은 개체·각주를 모두 앞 문단에
-/// 남긴다(새 쪽으로 넘기지 않는다).
-fn split_slot(p: &Paragraph, offset: u32) -> usize {
-    let offset = offset as usize;
-    let len = p.text.chars().count();
-    if offset >= len && len > 0 {
-        return len + p.controls.len() + 1;
-    }
-    let before = super::edit::positions_of(p)
-        .into_iter()
-        .zip(&p.controls)
-        .filter(|(at, c)| c.is_logical_inline() && *at < offset)
-        .count();
-    offset + before
-}
-
 /// 표시를 끈다. rhwp의 지우기는 같은 칸의 다른 나눔 표시(구역 0x01·다단 0x02·단 0x08)까지 0으로 만들므로 되살린다.
 fn clear(core: &mut DocumentCore, s: usize, p: usize) -> Result<(), EngineError> {
     let failed = |e: rhwp::HwpError| EngineError::edit_failed(format!("쪽 나눔 지우기: {e}"));
@@ -159,7 +142,7 @@ fn run(core: &mut DocumentCore, journal: &mut EditJournal, at: &TextPos, act: Ac
             Ok(at.clone())
         }
         Act::Split => {
-            let slot = split_slot(body_para(core, at)?, at.offset);
+            let slot = split_slot(body_para(core, at)?, at.offset, EndKeep::All);
             core.insert_page_break_native(s, p, slot).map_err(failed)?;
             journal.split(at.section, at.para);
             Ok(TextPos { para: at.para + 1, offset: 0, ..at.clone() })

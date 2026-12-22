@@ -11,10 +11,10 @@
 //! 같은 단위다. 칸 길은 표(`Control::Table`)만 지원한다(글상자·캡션은 `BAD_POSITION`).
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::{CharShapeRun, Paragraph};
+use rhwp::model::paragraph::{CharShapeRun, ParaMeta, Paragraph};
 use rhwp::{DocumentCore, HwpError};
 
-use super::edit::{self, Applied, Piece, Protected, Undo};
+use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use crate::protocol::{EditCmd, TextPos};
@@ -90,6 +90,20 @@ pub(crate) fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPo
     journal.touch(pos.section, count as u32);
     journal.cell_touch(pos, para_count(core, pos)?);
     Ok(())
+}
+
+/// 칸 문단을 글 자리 `pos`에서 나눈다(자리 바꾸기는 `edit::split_slot`).
+fn split_cell(
+    core: &mut DocumentCore,
+    pos: &TextPos,
+    keep: EndKeep,
+    meta: Option<ParaMeta>,
+    what: &'static str,
+) -> Result<(), EngineError> {
+    let slot = edit::split_slot(cell_paragraph(core, pos)?, pos.offset, keep);
+    core.split_paragraph_in_cell_by_path(pos.section as usize, pos.para as usize, &path_of(pos), slot, meta)
+        .map(drop)
+        .map_err(rhwp_err(what))
 }
 
 /// 칸 안 명령의 위치 검사(모든 위치가 같은 칸, 범위 안). 틀리면 `BAD_POSITION`.
@@ -185,18 +199,12 @@ pub(crate) fn exec(
         }
         EditCmd::ReplaceRange { start, end, text, .. } => exec_replace(core, journal, start, end, text),
         EditCmd::SplitParagraph { at: p } => {
+            let runs = edit::char_runs(cell_paragraph(core, p)?);
             touch(core, journal, p)?;
-            core.split_paragraph_in_cell_by_path(
-                p.section as usize,
-                p.para as usize,
-                &path_of(p),
-                p.offset as usize,
-                None,
-            )
-            .map_err(rhwp_err("칸 나누기"))?;
+            split_cell(core, p, EndKeep::Inline, None, "칸 나누기")?;
             journal.cell_split(p);
             let next = at(p, cell_para_of(p) + 1, 0);
-            Ok(Applied { forward: cmd.clone(), undo: Undo::Join { at: next.clone() }, caret: next })
+            Ok(Applied { forward: cmd.clone(), undo: Undo::Join { at: next.clone(), runs }, caret: next })
         }
         EditCmd::JoinWithPrevious { at: p } => {
             let cp = cell_para_of(p);
@@ -510,39 +518,27 @@ pub(crate) fn exec_undo(
                     cur.offset += n;
                 }
                 if let Some(meta) = &piece.next_meta {
-                    core.split_paragraph_in_cell_by_path(
-                        sec,
-                        parent,
-                        &path_of(&cur),
-                        cur.offset as usize,
-                        Some(meta.clone()),
-                    )
-                    .map_err(rhwp_err("되돌리기: 칸 나누기"))?;
+                    split_cell(core, &cur, EndKeep::Nothing, Some(meta.clone()), "되돌리기: 칸 나누기")?;
                     journal.cell_split(&cur);
                     cur = at(&cur, cell_para_of(&cur) + 1, 0);
                 }
             }
             Ok(cur)
         }
-        Undo::Join { at: p } => {
+        Undo::Join { at: p, runs } => {
             let prev = cell_para_of(p).checked_sub(1).ok_or_else(EngineError::bad_position)?;
             let prev_len = text_len(cell_paragraph(core, &at(p, prev, 0))?);
             touch(core, journal, p)?;
             core.merge_paragraph_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p))
                 .map_err(rhwp_err("되돌리기: 칸 합치기"))?;
             journal.cell_join(p);
-            Ok(at(p, prev, prev_len))
+            let joined = at(p, prev, prev_len);
+            edit::put_char_runs(core, &joined, runs)?;
+            Ok(joined)
         }
         Undo::Split { at: p, meta } => {
             touch(core, journal, p)?;
-            core.split_paragraph_in_cell_by_path(
-                p.section as usize,
-                p.para as usize,
-                &path_of(p),
-                p.offset as usize,
-                Some(meta.clone()),
-            )
-            .map_err(rhwp_err("되돌리기: 칸 나누기"))?;
+            split_cell(core, p, EndKeep::Nothing, Some(meta.clone()), "되돌리기: 칸 나누기")?;
             journal.cell_split(p);
             Ok(p.clone())
         }
