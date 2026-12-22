@@ -39,13 +39,26 @@ pub struct AppInfo {
 pub fn app_info() -> AppInfo {
     AppInfo {
         name: "빛글".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: pick_version(option_env!("BITGEUL_VERSION"), env!("CARGO_PKG_VERSION")),
     }
+}
+
+/// 보일 버전: 묶을 때 넣은 데모 이름표(`BITGEUL_VERSION`)가 있고 비어 있지 않으면 그것, 아니면 크레이트 버전.
+/// `option_env!`는 cargo가 추적해서 이 값이 바뀌면 다시 짓는다(`build.rs`가 따로 필요 없다).
+fn pick_version(label: Option<&str>, package: &str) -> String {
+    label.filter(|v| !v.is_empty()).unwrap_or(package).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_label_wins_only_when_present() {
+        assert_eq!(pick_version(Some("0.1.0-demo.3"), "0.1.0"), "0.1.0-demo.3");
+        assert_eq!(pick_version(Some(""), "0.1.0"), "0.1.0");
+        assert_eq!(pick_version(None, "0.1.0"), "0.1.0");
+    }
 
     #[test]
     fn app_info_has_name_and_version() {

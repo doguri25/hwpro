@@ -4,6 +4,8 @@ name: 묶음 만들기(서명)
 # - 맥: 저장소 Secrets에 인증서가 있으면 Developer ID로 서명하고(공증 값까지 있으면 공증도), 없으면 임시 서명(ad-hoc)으로 끝까지 통과한다.
 # - 우분투: deb에 SHA256SUMS를 붙이고, GPG 비밀 키가 있으면 SHA256SUMS.asc(분리 서명)도 붙인다.
 # - 돌릴 때 "데모 이름표"를 적으면, 만든 파일을 그 이름표의 사전 공개(pre-release)로 게시한다. 비워 두면 게시하지 않는다.
+# - 데모 이름표는 앱 안에 보이는 버전(BITGEUL_VERSION)과 deb 버전에도 들어간다. deb에서는 0.1.0-demo.3이 0.1.0보다 높게 치므로
+#   정식판 번호는 0.1.1부터 매긴다. 맥의 Info.plist 버전은 숫자와 점만 쓸 수 있어 이름표를 넣지 않는다(0.1.0 그대로).
 on:
   workflow_dispatch:
     inputs:
@@ -25,8 +27,33 @@ permissions:
   contents: read
 
 jobs:
+  # 데모 이름표의 꼴을 빌드 앞에서 확인하고, 앞의 v를 뗀 값을 넘긴다. 이름표가 비었으면 빈 값이다.
+  tag:
+    name: 데모 이름표 확인
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - id: check
+        env:
+          TAG: ${{ inputs.demo_tag }}
+        run: |
+          set -euo pipefail
+          version=""
+          if [ -n "$TAG" ]; then
+            # [[ =~ ]]는 값 전체를 본다(grep은 여러 줄 값의 한 줄만 맞아도 지나간다).
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-demo\.[0-9]+$ ]]; then
+              echo "::error::이름표 꼴이 다릅니다(예: v0.1.0-demo.1)."
+              exit 1
+            fi
+            version="${TAG#v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   linux:
     name: 우분투 ${{ matrix.ubuntu }} deb
+    needs: tag
     runs-on: ubuntu-${{ matrix.ubuntu }}
     timeout-minutes: 60
     strategy:
@@ -62,7 +89,15 @@ jobs:
         run: pnpm -C ui install --frozen-lockfile
 
       - name: 앱 묶음 만들기(deb)
-        run: pnpm tauri build --bundles deb
+        env:
+          DEMO_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          args=()
+          if [ -n "$DEMO_VERSION" ]; then
+            export BITGEUL_VERSION="$DEMO_VERSION"
+            args=(--config "{\"version\":\"$DEMO_VERSION\"}")
+          fi
+          pnpm tauri build --bundles deb ${args[@]+"${args[@]}"}
 
       # 비밀 값은 환경 변수로만 넘긴다(명령 인자·출력 없음). 키가 없으면 SHA256SUMS만 만든다.
       - name: SHA256SUMS 만들기, GPG 키가 있으면 서명
@@ -98,6 +133,7 @@ jobs:
 
   mac:
     name: 맥 dmg(애플 실리콘)
+    needs: tag
     runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
     timeout-minutes: 90
     steps:
@@ -163,6 +199,8 @@ jobs:
           NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
           NOTARY_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # 앱 안에 보이는 버전에만 넣는다. CFBundleShortVersionString은 숫자와 점만 허용해 Tauri 버전은 바꾸지 않는다.
+          BITGEUL_VERSION: ${{ needs.tag.outputs.version }}
         run: |
           set +x
           # 판정이 서명 준비 단계와 같도록 SIGN_MODE만 따른다
