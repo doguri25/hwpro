@@ -9,9 +9,12 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::records::{
+    cfb_streams, compressed, parse_recs, plain, TAG_CTRL_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
+};
 use bitgeul_core::preserve::{merge, note_walk, text_walk, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CaretZone, CellStep, EditCmd, EditResult, ErrorCode, TextPos};
-use bitgeul_core::testkit::{edit_fixture, zone_fixture, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, picture_fixture, zone_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
 use rhwp::DocumentCore;
@@ -588,6 +591,58 @@ fn objects_in_the_range_are_not_deleted() {
             undo(&mut e);
             assert_eq!((screen(&mut e), save(&mut e)), (first, o.clone()), "{what}: 되돌리기");
         }
+    }
+}
+
+/// hwp 저장본의 구역 0 머리말 문단마다 (그리기 개체가 있는가, 줄 배치의 줄 수, 문단 머리에 적힌 줄 수).
+fn saved_lines(file: &[u8]) -> Vec<(bool, usize, u16)> {
+    let s = cfb_streams(file).expect("CFB");
+    let b = plain(&s, "/BodyText/Section0", compressed(&s).expect("압축")).expect("구역");
+    let mut out = Vec::new();
+    let mut in_head = false;
+    for r in parse_recs(&b).expect("레코드") {
+        let v = &b[r.body..r.end];
+        match (r.tag, r.level) {
+            (_, 0) => in_head = false,
+            (TAG_CTRL_HEADER, 1) => in_head = v.starts_with(b"daeh"),
+            (TAG_PARA_HEADER, 2) if in_head => out.push((false, 0, u16::from_le_bytes([v[16], v[17]]))),
+            (TAG_PARA_LINE_SEG, 3) if in_head => out.last_mut().expect("문단").1 += v.len() / 36,
+            (TAG_CTRL_HEADER, 3) if in_head && v.starts_with(b" osg") => out.last_mut().expect("문단").0 = true,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 한/글이 쓴 hwp에는 rhwp가 스스로 잰 줄이라는 표지를 남길 수 없어, 다시 열면 저장된 줄로 읽혀 개체 둘레의 글이 화면과 다른
+/// 자리에 그려진다. 본문처럼 개체를 품은 문단을 고쳤을 때만 줄 배치를 빼고, 글만 있는 문단과 고치지 않은 문단은 둔다.
+#[test]
+fn lines_of_an_edited_object_paragraph_are_left_out() {
+    let mut core = DocumentCore::from_bytes(&picture_fixture(false)).expect("열기");
+    let is_picture = |p: &&Paragraph| p.controls.iter().any(|c| matches!(c, Control::Picture(_)));
+    let mut picture = core.document().sections[0].paragraphs.iter().find(is_picture).expect("그림 문단").clone();
+    // 글자처럼 놓인 그림이 있는 문단을 고치면 rhwp가 줄을 새로 재고 스스로 잰 줄이라고 적는다.
+    for c in &mut picture.controls {
+        if let Control::Picture(p) = c {
+            p.common.treat_as_char = true;
+        }
+    }
+    make(&mut core, true, BOTH, &["글만 있는 문단"]);
+    inner_mut(&mut core, 0, true, 0).push(picture);
+    let o = export(core, false);
+    let before = saved_lines(&o);
+    assert!(matches!(before[..], [(false, 1.., 1..), (true, 1.., 1..)]), "{before:?}");
+    for para in [0, 1] {
+        let mut e = open(&o);
+        let cmd = insert(at(&e, true, para, 0), "고침 ");
+        e.apply(&[cmd], 0).expect("넣기");
+        let x = save(&mut e);
+        let lines = saved_lines(&x);
+        let want = if para == 0 { before[1] } else { (true, 0, 0) };
+        assert_eq!(lines, [before[0], want], "고친 문단 {para}");
+        assert_eq!(laid(&mut open(&x)), laid(&mut e), "고친 문단 {para}: 저장본의 화면");
+        undo(&mut e);
+        assert_eq!(save(&mut e), o, "고친 문단 {para}: 되돌린 저장본");
     }
 }
 

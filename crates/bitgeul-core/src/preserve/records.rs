@@ -235,6 +235,39 @@ pub fn strip_line_seg(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
     Ok(out)
 }
 
+/// 최상위 문단에 바로 달린 머리말·꼬리말의 문단 가운데 그리기 개체를 품고 rhwp가 스스로 계산한 줄(bit 31)이 있는 것의 줄 배치를
+/// 뺀다(`strip_line_seg`와 같은 꼴). 최상위 문단과 그 밖의 문단은 그대로 둔다.
+pub fn strip_head_line_seg(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
+    let recs = parse_recs(unit)?;
+    let body = |x: &Rec| &unit[x.body..x.end];
+    let mut out = Vec::with_capacity(unit.len());
+    let (mut in_head, mut strip) = (false, false);
+    for (i, x) in recs.iter().enumerate() {
+        if x.level <= 1 {
+            (in_head, strip) = (x.tag == TAG_CTRL_HEADER && matches!(body(x).get(..4), Some(b"daeh" | b"toof")), false);
+        } else if in_head && x.level == 2 {
+            let own = || recs[i + 1..].iter().take_while(|y| y.level > 2);
+            strip = x.tag == TAG_PARA_HEADER
+                && x.end - x.body >= LINE_COUNT_AT.end
+                && own().any(|y| y.tag == TAG_CTRL_HEADER && body(y).starts_with(b" osg"))
+                && own().any(|y| y.tag == TAG_PARA_LINE_SEG && y.level == 3 && self_laid(body(y)));
+        }
+        if strip && x.level == 2 {
+            out.extend_from_slice(&unit[x.start..x.body + LINE_COUNT_AT.start]);
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&unit[x.body + LINE_COUNT_AT.end..x.end]);
+        } else if !(strip && x.tag == TAG_PARA_LINE_SEG && x.level == 3) {
+            out.extend_from_slice(&unit[x.start..x.end]);
+        }
+    }
+    Ok(out)
+}
+
+/// 줄 배치 레코드 몸에 rhwp가 스스로 계산한 줄(bit 31)이 있는가.
+fn self_laid(body: &[u8]) -> bool {
+    body.as_chunks::<LINE_SEG_ITEM>().0.iter().any(|item| item[LINE_SEG_ITEM - 1] & 0x80 != 0)
+}
+
 /// 최상위 문단 줄 배치 항목마다 tag의 bit 31(rhwp가 스스로 계산했다는 표지)을 지운다(한컴 꾸러미 D).
 pub fn clear_line_seg_bit31(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
     let mut out = unit.to_vec();
@@ -249,9 +282,7 @@ pub fn clear_line_seg_bit31(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
 
 /// 최상위 문단 줄 배치에 bit 31(rhwp가 스스로 계산한 줄)이 선 항목이 있는가.
 pub fn has_line_seg_bit31(unit: &[u8]) -> Result<bool, PreserveError> {
-    Ok(parse_recs(unit)?.iter().filter(|x| x.tag == TAG_PARA_LINE_SEG && x.level == 1).any(|x| {
-        unit[x.body..x.end].as_chunks::<LINE_SEG_ITEM>().0.iter().any(|item| item[LINE_SEG_ITEM - 1] & 0x80 != 0)
-    }))
+    Ok(parse_recs(unit)?.iter().any(|x| x.tag == TAG_PARA_LINE_SEG && x.level == 1 && self_laid(&unit[x.body..x.end])))
 }
 
 /// 단위 안에 그리기 개체(그림 포함) 컨트롤(`gso `, CTRL_HEADER 몸 앞 4바이트 LE)이 있는가. 깊이는 가리지 않는다.

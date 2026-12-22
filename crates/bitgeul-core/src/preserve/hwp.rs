@@ -3,7 +3,8 @@
 //! 출력은 O의 CFB를 열어 DocInfo와 바뀐 `/BodyText/SectionN`만 갈아 쓴 것이다(O의 압축 플래그대로).
 //! R1에만 있는 스트림은 `/BinData/*`만 더하고 나머지(`/RhwpLineSegTags` 등)는 뺀다. O에 이미 있는
 //! `/RhwpLineSegTags`는 갈아 쓴 구역의 해시를 끝에 덧붙인다(`merge` 안 주석). O에 그 표지가 없는 구역(한/글이 쓴
-//! 구역)에 그림(개체)을 품은 R1 단위를 쓸 때는 rhwp가 계산한 최상위 줄 배치(bit 31)를 뺀다(`Base::strip_synth`).
+//! 구역)에 그림(개체)을 품은 R1 단위를 쓸 때는 rhwp가 계산한 최상위 줄 배치(bit 31)를 뺀다(`Base::strip_synth`). 고친
+//! 머리말·꼬리말 안의 문단에도 같은 규칙을 쓴다(`strip_head_line_seg`).
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
 use std::collections::BTreeMap;
@@ -13,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, has_gso_control, has_line_seg_bit31,
-    header_attr, parse_recs, plain, section_names, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
+    header_attr, parse_recs, plain, section_names, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
     TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::{open_heads, root_lock};
@@ -437,7 +438,7 @@ fn merge_section(
     let tail = (0..ur.len() - nrp).map(|t| (nrp + t, Some((nop + t) as u32)));
     let pairs = map.iter().copied().enumerate().chain(tail);
     for (i, o_idx) in pairs {
-        let r_unit = slice(r, &ur[i]);
+        let mut r_unit = slice(r, &ur[i]);
         // 원본에서 온 조각이면 `from_o`.
         let mut from_o = true;
         let mut picked = match o_idx {
@@ -468,6 +469,9 @@ fn merge_section(
                         LayoutPolicy::KeepOriginal => p,
                     }
                 } else {
+                    if base.strip_synth {
+                        r_unit = strip_head_line_seg(&r_unit)?;
+                    }
                     match &base.locks[oi] {
                         UnitLock::Open => {
                             report.rewritten += 1;
