@@ -32,13 +32,19 @@ pub enum FakeSummary {
     Sample,
 }
 
-#[derive(Debug)]
 pub struct FakeProvider {
     answer: Mutex<FakeAnswer>,
     calls: AtomicUsize,
     summary: Mutex<FakeSummary>,
     summary_calls: AtomicUsize,
     last_user: Mutex<Option<String>>,
+}
+
+/// 마지막으로 받은 지시문(문서·전사 글)은 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for FakeProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeProvider").field("calls", &self.calls()).finish_non_exhaustive()
+    }
 }
 
 impl FakeProvider {

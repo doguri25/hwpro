@@ -76,7 +76,7 @@ pub struct Source {
 }
 
 /// 결정 사항 하나.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub text: String,
@@ -85,8 +85,19 @@ pub struct Item {
     pub grounded: bool,
 }
 
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Item")
+            .field("chars", &self.text.chars().count())
+            .field("sources", &self.sources.len())
+            .field("grounded", &self.grounded)
+            .finish()
+    }
+}
+
 /// 할 일 하나. 담당·기한은 없으면 답에서 빠진다.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Todo {
     pub text: String,
@@ -98,14 +109,38 @@ pub struct Todo {
     pub grounded: bool,
 }
 
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for Todo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Todo")
+            .field("chars", &self.text.chars().count())
+            .field("owner", &self.owner.is_some())
+            .field("due", &self.due.is_some())
+            .field("sources", &self.sources.len())
+            .field("grounded", &self.grounded)
+            .finish()
+    }
+}
+
 /// `ai_summarize`의 답.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryResp {
     pub rec_id: String,
     pub summary: String,
     pub decisions: Vec<Item>,
     pub todos: Vec<Todo>,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for SummaryResp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SummaryResp")
+            .field("summary_chars", &self.summary.chars().count())
+            .field("decisions", &self.decisions.len())
+            .field("todos", &self.todos.len())
+            .finish()
+    }
 }
 
 /// 요약 형식(구조화 출력 스키마). 요청의 `output_config.format.schema`로 보낸다.

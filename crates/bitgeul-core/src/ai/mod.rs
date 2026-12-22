@@ -30,16 +30,26 @@ pub use summary::{SummaryReq, SummaryResp};
 
 /// 문단 하나의 글. `text`는 `TextPos::offset`과 같은 단위의 글이어야 한다:
 /// **컨트롤을 뺀 문단 글**(유니코드 스칼라 순번이 곧 offset). D3의 `DocManager::ai_context`가 만든다.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParaText {
     pub at: ParaRef,
     pub text: String,
 }
 
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for ParaText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParaText")
+            .field("at", &self.at)
+            .field("chars", &self.text.chars().count())
+            .finish()
+    }
+}
+
 /// 제안 요청. `paras`는 문서 차례대로, 고른 범위의 문단과 (있다면) 그 앞뒤 문단을 담는다
 /// (더 많이 줘도 된다 — 고른 문단과 앞뒤 한 문단만 보낸다). `from`·`to`는 고른 범위(`from` ≤ `to`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SuggestReq {
     pub paras: Vec<ParaText>,
     pub from: TextPos,
@@ -48,9 +58,21 @@ pub struct SuggestReq {
     pub prompt: String,
 }
 
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for SuggestReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuggestReq")
+            .field("paras", &self.paras.len())
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("prompt_chars", &self.prompt.chars().count())
+            .finish()
+    }
+}
+
 /// 검증을 통과한 변경 하나. `start`·`end`는 한 문단 안 `[start, end)`이고 그 범위의 지금 글이 `find`다
 /// (`EditCmd::ReplaceRange { start, end, text: replace, expect: find }`로 바로 바꿀 수 있다).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestChange {
     pub start: TextPos,
@@ -60,13 +82,37 @@ pub struct SuggestChange {
     pub reason: String,
 }
 
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for SuggestChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuggestChange")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("find_chars", &self.find.chars().count())
+            .field("replace_chars", &self.replace.chars().count())
+            .field("reason_chars", &self.reason.chars().count())
+            .finish()
+    }
+}
+
 /// 제안. 같은 문단의 변경끼리 겹치지 않는다(문서 차례대로 정렬).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestResp {
     pub id: String,
     pub changes: Vec<SuggestChange>,
     pub note: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for SuggestResp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuggestResp")
+            .field("id", &self.id)
+            .field("changes", &self.changes.len())
+            .field("note_chars", &self.note.chars().count())
+            .finish()
+    }
 }
 
 /// AI 제공자. 실패는 `ErrorCode`뿐이다(키·문서 글·응답 원문을 싣지 않는다).
@@ -79,10 +125,19 @@ pub trait AiProvider: Send + Sync {
 }
 
 /// 보낼 지시문 두 갈래. `user`의 문서 글은 이미 가려져 있다.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Prompt {
     pub system: &'static str,
     pub user: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for Prompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prompt")
+            .field("user_chars", &self.user.chars().count())
+            .finish()
+    }
 }
 
 /// 모든 제공자가 거치는 길: 문맥 고르기 → 가림 → `ask`(모델의 답 글을 돌려준다) → 검증.

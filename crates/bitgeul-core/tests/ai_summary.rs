@@ -679,3 +679,46 @@ fn summary_no_key_makes_no_socket() {
     assert_eq!(summarize(&t.core, &id).unwrap_err(), ErrorCode::AiNoKey);
     assert!(!dir.join("summary.json").exists());
 }
+
+/// 받아 적은 글·문서 글·요약 글을 담는 자료형의 `Debug`는 개수·길이만 보인다.
+#[test]
+fn debug_of_text_carrying_types_shows_no_content() {
+    use bitgeul_core::ai::context::{Context, ParaRef, Sent};
+    use bitgeul_core::ai::summary::{Item, Todo};
+    use bitgeul_core::ai::{ParaText, Prompt, SuggestChange};
+
+    const S: &str = "비밀말";
+    let text = || S.to_string();
+    let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+    let at = ParaRef::of(&pos);
+    let line = RecLine { start_ms: 1, end_ms: 2, text: text() };
+    let item = Item { text: text(), sources: vec![], grounded: false };
+    let todo = Todo { text: text(), owner: Some(text()), due: Some(text()), sources: vec![], grounded: false };
+    let resp = SummaryResp { rec_id: "1-0".into(), summary: text(), decisions: vec![item.clone()], todos: vec![todo.clone()] };
+    let para = ParaText { at: at.clone(), text: text() };
+    let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
+    let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text() };
+    let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
+    fake.summarize(&SummaryReq { rec_id: "1-0".into(), lines: vec![line.clone()] }).unwrap();
+    assert!(fake.last_user().unwrap().contains(S));
+
+    let shown = [
+        format!("{line:?}"),
+        format!("{:?}", Seg { start_ms: 1, end_ms: 2, text: text() }),
+        format!("{:?}", Transcript { version: 1, lines: vec![line] }),
+        format!("{item:?}"),
+        format!("{todo:?}"),
+        format!("{resp:?}"),
+        format!("{para:?}"),
+        format!("{sent:?}"),
+        format!("{:?}", Context { sent: vec![sent.clone()] }),
+        format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
+        format!("{change:?}"),
+        format!("{:?}", SuggestResp { id: "ai-1".into(), changes: vec![change], note: text() }),
+        format!("{:?}", Prompt { system: "지시", user: text() }),
+        format!("{fake:?}"),
+    ];
+    for s in shown {
+        assert!(!s.contains(S), "{s}");
+    }
+}

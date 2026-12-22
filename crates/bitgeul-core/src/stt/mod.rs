@@ -22,11 +22,22 @@ use crate::protocol::ErrorCode;
 use model::{ModelSpec, ModelStatus};
 
 /// 전사 조각 하나. 시각은 넘겨받은 소리 조각의 처음부터(ms).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Seg {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for Seg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seg")
+            .field("start_ms", &self.start_ms)
+            .field("end_ms", &self.end_ms)
+            .field("chars", &self.text.chars().count())
+            .finish()
+    }
 }
 
 /// 소리 → 글. 전사 스레드 하나가 쥐고 차례로 부른다.

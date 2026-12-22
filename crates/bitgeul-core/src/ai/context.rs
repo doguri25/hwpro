@@ -64,7 +64,7 @@ impl ParaRef {
 }
 
 /// 보내는 문단 하나.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Sent {
     pub label: String,
     pub at: ParaRef,
@@ -74,6 +74,18 @@ pub struct Sent {
     pub target: bool,
     /// 고른 문단이면 고른 글자 범위 `[start, end)`(글자 순번).
     pub sel: Option<(u32, u32)>,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sent")
+            .field("label", &self.label)
+            .field("chars", &self.text.chars().count())
+            .field("target", &self.target)
+            .field("sel", &self.sel)
+            .finish()
+    }
 }
 
 /// 고른 문맥.

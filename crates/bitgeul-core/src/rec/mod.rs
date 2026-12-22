@@ -153,12 +153,23 @@ pub struct Chunk {
 }
 
 /// 전사 한 줄(E2). 시각은 녹음 시작부터(ms).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecLine {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for RecLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecLine")
+            .field("start_ms", &self.start_ms)
+            .field("end_ms", &self.end_ms)
+            .field("chars", &self.text.chars().count())
+            .finish()
+    }
 }
 
 /// `rec_status`의 답. 멈춘 뒤에는 `recording: false`이고 나머지는 방금 녹음의 것이다(다음 녹음이 시작될 때까지).
