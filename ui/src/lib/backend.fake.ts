@@ -39,6 +39,7 @@ import type {
   HistorySvg,
   AlterOp,
   AppInfo,
+  Power,
   Backend,
   Caret,
   CaretRect,
@@ -1026,6 +1027,14 @@ export class FakeBackend implements AppBackend {
   async appInfo(): Promise<AppInfo> {
     this.record('app_info', null);
     return { name: '빛글', version: '0.0.0-fake' };
+  }
+
+  /** 시험이 바꿔 둔다. */
+  power: Power = 'unknown';
+
+  async appPower(): Promise<{ power: Power }> {
+    this.record('app_power', null);
+    return { power: this.power };
   }
 
   async docList(): Promise<DocSummary[]> {

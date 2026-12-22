@@ -36,6 +36,8 @@ export const ERROR_CODES = [
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
 export interface AppInfo { name: string; version: string }
+/** `app_power`의 답. 알 수 없으면 `unknown`(화면은 아무것도 바꾸지 않는다). */
+export type Power = 'battery' | 'mains' | 'unknown';
 export type DocStatus =
   | { state: 'opening'; elapsedMs: number; stage: OpenStage }
   | {
@@ -227,6 +229,7 @@ export interface HistoryRestored { summary: DocSummary; before: number; targetAt
 
 export interface Backend {
   appInfo(): Promise<AppInfo>;
+  appPower(): Promise<{ power: Power }>;
   docList(): Promise<DocSummary[]>;
   docStatus(docId: DocId): Promise<DocSummary>;
   docPages(docId: DocId): Promise<PagesInfo>;

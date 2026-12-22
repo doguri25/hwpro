@@ -6,6 +6,7 @@ import {
   isCmdError,
   type AlterOp,
   type AppInfo,
+  type Power,
   type Backend,
   type Caret,
   type CaretRect,
@@ -308,6 +309,7 @@ const EMPTY_PUT: PicPutResult = { put: [], failed: [] };
 export function createBackend(): AppBackend {
   return {
     appInfo: () => call<AppInfo>('app_info'),
+    appPower: () => call<{ power: Power }>('app_power'),
     docList: () => call<DocSummary[]>('doc_list'),
     docStatus: (docId: DocId) => call<DocSummary>('doc_status', { docId }),
     docPages: (docId: DocId) => call<PagesInfo>('doc_pages', { docId }),

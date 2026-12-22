@@ -75,4 +75,17 @@ describe('물러서기', () => {
     expect(el.querySelector('canvas')).toBeNull();
     expect(gl.dispose).toHaveBeenCalled();
   });
+
+  test('배터리면 잔잔으로 낮추고, 창이 다시 보일 때 전원이면 돌아온다', async () => {
+    made.gl = fakeGL();
+    let power = 'battery';
+    const askPower = vi.fn(async () => power);
+    const el = show({ askPower });
+    await vi.waitFor(() => expect(el.dataset.light).toBe('calm'));
+    expect(root.dataset.effects, '고른 단계는 그대로다').toBe('full');
+    power = 'mains';
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(el.dataset.light).toBe('full'));
+    expect(askPower).toHaveBeenCalledTimes(2);
+  });
 });

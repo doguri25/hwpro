@@ -17,11 +17,13 @@
   // 빛은 WebGL2 캔버스 한 장(lightGL.ts)이 그리고, 만들지 못하거나 컨텍스트를 잃으면 같은 토큰의 멈춘 CSS 그림으로 물러선다.
   // 신호(저장·AI 처리·녹음)는 부르는 쪽이 지금 상태만 넘기고, 언제 빛을 낼지는 여기서 정한다. 상태를 말하는 한 줄 글은 화면 쪽에 따로 있다.
   import { onMount, untrack } from 'svelte';
+  import type { Power } from '../protocol';
   import { isEffects, isThemeKey, type EffectsLevel } from '../theme/theme';
   import type { LightLevel } from './effects';
   import { createLightGL } from './lightGL';
   import { fixedLight, LightLoop } from './lightLoop';
   import { justSaved, type SaveSeen } from './lightState';
+  import { nextLevel } from './power';
 
   let {
     glyphs = [],
@@ -30,6 +32,7 @@
     busy = false,
     recording = false,
     askVoice,
+    askPower,
   }: {
     glyphs?: Glyph[];
     /** 지금 문서와, 저장할 고침이 남지 않았는가(여는 중도 참). 거짓에서 참이 되는 순간 문서 알약에서 빛이 퍼진다. */
@@ -40,7 +43,16 @@
     /** 녹음 중: 목소리 크기(`askVoice`, 0~1)에 맞춰 빛이 일렁인다. */
     recording?: boolean;
     askVoice?: () => Promise<number>;
+    /** 배터리로 쓰는가. 배터리면 "전체"를 "잔잔"으로 낮춘다. */
+    askPower?: () => Promise<Power>;
   } = $props();
+
+  /** 전원 상태를 묻는 간격(ms). 창이 다시 보일 때도 묻는다. */
+  const POWER_EVERY_MS = 60_000;
+  let power = $state<Power>('unknown');
+  function askNow() {
+    if (!document.hidden) askPower?.().then((p) => (power = p), () => (power = 'unknown'));
+  }
 
   let vw = $state(1440);
   let vh = $state(900);
@@ -65,7 +77,7 @@
   function start(el: HTMLCanvasElement) {
     const gl = createLightGL(el);
     if (!gl) return;
-    level = effects === 'full' ? 'full' : 'calm';
+    level = nextLevel('full', effects, power, 'user');
     const l = new LightLoop({
       gl,
       theme: isThemeKey(root.dataset.theme) ? root.dataset.theme : 'aurora',
@@ -112,15 +124,19 @@
     aim(loop);
     loop.resize(vw, vh, devicePixelRatio);
   });
+  // 고른 단계나 전원이 바뀌면 따라간다. 이미 스스로 더 낮춘 것(멈춘 장)을 되올리지 않는 규칙은 `nextLevel`에 있다.
+  function follow(to: EffectsLevel, from: Power, by: 'user' | 'power') {
+    if (!loop || to === 'plain') return;
+    loop.setLevel(nextLevel(loop.level, to, from, by));
+    level = loop.level;
+  }
   $effect(() => {
-    if (effects === 'plain') return;
     const to = effects;
-    untrack(() => {
-      // 이미 스스로 더 낮춘 것(멈춘 장)을 잔잔으로 되올리지 않는다.
-      if (!loop || (to === 'calm' && loop.level === 'still')) return;
-      loop.setLevel(to);
-      level = loop.level;
-    });
+    untrack(() => follow(to, power, 'user'));
+  });
+  $effect(() => {
+    const from = power;
+    untrack(() => follow(effects, from, 'power'));
   });
   $effect(() => {
     const l = loop;
@@ -149,7 +165,10 @@
     const still = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const onstill = () => loop?.setReduced(still.matches);
     still?.addEventListener('change', onstill);
+    askNow();
+    const asking = setInterval(askNow, POWER_EVERY_MS);
     return () => {
+      clearInterval(asking);
       watch.disconnect();
       still?.removeEventListener('change', onstill);
     };
@@ -160,7 +179,7 @@
 </script>
 
 <svelte:window bind:innerWidth={vw} bind:innerHeight={vh} onkeydowncapture={() => loop?.typed()} />
-<svelte:document onvisibilitychange={() => loop?.setHidden(document.hidden)} />
+<svelte:document onvisibilitychange={() => { loop?.setHidden(document.hidden); askNow(); }} />
 
 <div class="stage" aria-hidden="true" data-light={effects === 'plain' ? 'off' : loop ? level : 'css'}>
   {#if effects !== 'plain'}

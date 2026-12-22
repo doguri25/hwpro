@@ -1131,6 +1131,7 @@
   busy={ai.asking || summary.busy}
   recording={rec.recording}
   askVoice={() => backend.recLevel().then((r) => r.level)}
+  askPower={() => backend.appPower().then((r) => r.power)}
 />
 
 <div class="screen" data-state={!tab ? 'empty' : tab.status.state}>

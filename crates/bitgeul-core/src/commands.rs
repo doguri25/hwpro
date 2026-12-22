@@ -81,6 +81,7 @@ impl Default for Core {
 pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError> {
     match name {
         "app_info" => json(&crate::app_info()),
+        "app_power" => json(&crate::power::app_power(&core.config().runner)),
         "doc_list" => json(&core.docs.list()),
         "doc_status" => {
             let a: DocArgs = parse(args)?;
