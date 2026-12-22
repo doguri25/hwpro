@@ -4,7 +4,7 @@
 //! - 그만두라고 하면(`Hear::quit`) whisper.cpp의 멈춤 콜백으로 하던 계산을 끊는다(30초 조각도 곧 돌아온다).
 //! - whisper.cpp·ggml의 기록은 `install_logging_hooks`로 우리 쪽으로 돌린다. `log`·`tracing` 기능을 켜지 않았으므로
 //!   어디에도 찍히지 않는다(모델 경로가 표준 오류에 나가지 않게).
-//! - 거의 무음인 조각은 돌리지 않고, `[BLANK_AUDIO]`·`(음악)` 같은 꼬리표 줄은 버린다.
+//! - 말소리가 없는 조각은 돌리지 않고, `[BLANK_AUDIO]`·`(음악)` 같은 꼬리표 줄은 버린다.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -14,6 +14,7 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 use super::{Hear, Seg, Transcriber};
 use crate::protocol::ErrorCode;
+use crate::rec::talk;
 
 pub struct WhisperTranscriber {
     ctx: WhisperContext,
@@ -52,8 +53,9 @@ impl Transcriber for WhisperTranscriber {
 
 impl WhisperTranscriber {
     fn run(&self, pcm16k: &[f32], quit: &AtomicBool) -> Result<Vec<Seg>, ErrorCode> {
-        // 빈 조각과 거의 무음인 조각은 돌리지 않는다(whisper는 무음에서 "감사합니다." 같은 글을 지어내고, 시간도 아낀다).
-        if pcm16k.is_empty() || rms(pcm16k) < SILENCE_RMS {
+        // 말소리가 없는 조각은 돌리지 않는다(whisper는 무음과 소음에서 "감사합니다." 같은 글을 지어내고, 시간도 아낀다).
+        // 평균 크기로만 가리면 작은 목소리나 긴 쉼에 묻힌 짧은 말이 통째로 빠지므로 바닥 소음에 견줘 본다.
+        if pcm16k.is_empty() || rms(pcm16k) < SILENCE_RMS || !talk::any(pcm16k) {
             return Ok(Vec::new());
         }
         let mut state = self.ctx.create_state().map_err(|_| ErrorCode::ModelMissing)?;
@@ -92,8 +94,8 @@ impl WhisperTranscriber {
     }
 }
 
-/// 이보다 조용한 조각(제곱평균제곱근, -1..1 기준 약 -50dBFS)은 무음으로 본다.
-const SILENCE_RMS: f32 = 0.003;
+/// 이보다 조용한 조각(제곱평균제곱근, -1..1 기준 약 -80dBFS)은 마이크가 꺼진 것으로 본다.
+const SILENCE_RMS: f32 = 0.0001;
 
 fn rms(pcm: &[f32]) -> f32 {
     (pcm.iter().map(|x| x * x).sum::<f32>() / pcm.len() as f32).sqrt()

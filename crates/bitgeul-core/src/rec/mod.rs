@@ -29,6 +29,7 @@ mod cut;
 pub mod level;
 pub mod resample;
 pub mod store;
+pub(crate) mod talk;
 mod transcribe;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
