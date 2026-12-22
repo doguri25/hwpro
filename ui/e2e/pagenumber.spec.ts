@@ -217,3 +217,22 @@ for (const look of ['aurora', 'holo'] as const) {
     });
   });
 }
+
+test('누른 자리의 답이 늦게 와도 그사이 넘긴 화면이 되돌아가지 않는다', async ({ page, request, theme }) => {
+  await page.route(/\/cmd\/doc_hit$/, async (r) => {
+    await new Promise((f) => setTimeout(f, 300));
+    await r.continue().catch(() => {});
+  });
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', 'pagenumber-late'));
+  const top = () => page.locator('.scroller').evaluate((el) => el.scrollTop);
+  const answered = page.waitForResponse(/\/cmd\/doc_format$/); // 커서가 놓인 뒤에 묻는다
+  await clickGlyph(page, '험', { nth: 2 });
+  await page.locator('.scroller').evaluate((el) => (el.scrollTop += 900));
+  const at = await top();
+  await answered;
+  await expect(page.locator('.scroller .slot[data-page="1"] svg')).toBeAttached();
+  expect(await top()).toBe(at);
+  // 글을 치면 커서를 따라 돌아온다.
+  await page.keyboard.type('Z');
+  await expect.poll(top).toBeLessThan(at - 100);
+});

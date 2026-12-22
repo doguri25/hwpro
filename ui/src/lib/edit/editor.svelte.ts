@@ -135,6 +135,8 @@ export class EditorSession {
   private back: TextPos | null = null;
   /** 머리말에서 본문으로 돌아오며 놓은 커서. 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다). */
   returned: Caret | null = null;
+  /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
+  placed: Caret | null = null;
 
   /** 들어가 있는 머리말·꼬리말. 본문이나 표 칸이면 null. */
   get zone(): ZoneInfo | null {
@@ -893,7 +895,7 @@ export class EditorSession {
         if (!hit) return z ? this.toBody() : undefined;
         this.preferredX = null;
         if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit);
-        this.caret = hit;
+        this.caret = this.placed = hit;
         this.setSelection(null);
         return;
       }

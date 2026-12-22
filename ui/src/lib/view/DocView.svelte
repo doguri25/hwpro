@@ -777,10 +777,17 @@
     }
     if (!staying && !untrack(holdsView)) untrack(revealCaret);
   });
-  /** 커서를 따라 넘기지 않을 때: 머리말에서 막 나왔거나(보던 곳을 지킨다), 감춘 쪽에 막 들어갔다(커서는 다른 쪽에 있다). */
+  /** 종이를 누른 순간의 스크롤 자리. */
+  let pressTop = 0;
+  /**
+   * 커서를 따라 넘기지 않을 때: 머리말에서 막 나왔거나(보던 곳을 지킨다), 감춘 쪽에 막 들어갔거나(커서는 다른 쪽에 있다),
+   * 눌러 놓은 커서의 자리가 늦게 왔는데 그사이 화면을 넘겼다(큰 문서에서 넘긴 화면이 되돌아가지 않게).
+   */
   function holdsView(): boolean {
     const c = editor?.caret;
-    return !!c && (c === editor?.returned || (!!zone?.hidden && c === zone.caret));
+    if (!c) return false;
+    const moved = c === editor?.placed && !!scroller && Math.abs(scroller.scrollTop - pressTop) >= 1;
+    return moved || c === editor?.returned || (!!zone?.hidden && c === zone.caret);
   }
   function revealCaret(): void {
     const box = caretNow();
@@ -1087,6 +1094,7 @@
   bind:clientHeight={vh}
   {onscroll}
   {onkeydown}
+  onpointerdowncapture={() => (pressTop = scroller?.scrollTop ?? 0)}
   {onclick}
   {onpointermove}
   onpointerleave={(e) => { if (e.buttons === 0) hoverPage = null; }}
