@@ -7,6 +7,7 @@ export const UPDATE_TEXT = {
   ready: '새 버전 준비됨 · 다시 켜기',
   recording: '새 버전 준비됨 · 녹음이 끝나면 다시 켤 수 있습니다',
   installing: '새 버전을 까는 중',
+  installingAsks: '새 버전을 까는 중 · 암호를 물으면 넣어 주세요',
   dismiss: '새 버전 알림 숨기기',
   loading: '확인하는 중…',
   off: '이 판은 자동 업데이트를 받지 않습니다.',
@@ -22,6 +23,11 @@ export const UPDATE_TEXT = {
   autoFailed: '설정을 바꾸지 못했습니다.',
   restartFailed: '다시 켜지 못했습니다. 빛글을 껐다 켜 주세요.',
 } as const;
+
+/** 까는 동안의 말. 우분투는 운영체제가 암호를 묻는데, 그 창이 뒤에 뜨면 까닭 없이 멈춘 것처럼 보인다. */
+export function installingText(mac = /Mac/.test(navigator.platform)): string {
+  return mac ? UPDATE_TEXT.installing : UPDATE_TEXT.installingAsks;
+}
 
 export function versionLine(current: string): string {
   return `지금 버전 ${current}`;

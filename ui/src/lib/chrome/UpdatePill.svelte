@@ -2,7 +2,7 @@
   // 새 버전 알약. 다 받았을 때(`ready`)와 깔았을 때(`installed`)만 하나 뜨고, 초점을 가져가지 않는다.
   // 화면 낭독기에는 늘 있는 `status` 칸에 말이 생길 때 한 번 알린다.
   import { updateSession, type UpdateSession } from '../update/updateSession.svelte';
-  import { UPDATE_TEXT } from '../update/updateText';
+  import { installingText, UPDATE_TEXT } from '../update/updateText';
 
   let {
     session = updateSession,
@@ -23,7 +23,7 @@
   const phase = $derived(session.status?.phase);
   const busy = $derived(session.installing || phase === 'installing');
   const shown = $derived(busy || (!session.dismissed && (phase === 'ready' || phase === 'installed')));
-  const label = $derived(busy ? UPDATE_TEXT.installing : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready);
+  const label = $derived(busy ? installingText() : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready);
 
   function press() {
     if (busy || recording) return;

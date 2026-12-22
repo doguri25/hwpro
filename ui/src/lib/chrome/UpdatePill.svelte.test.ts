@@ -3,7 +3,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import type { UpdatePhase } from '../protocol';
 import { UpdateSession } from '../update/updateSession.svelte';
-import { UPDATE_TEXT, updateErrorText } from '../update/updateText';
+import { installingText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
 import UpdatePill from './UpdatePill.svelte';
 
 let cleanup: (() => void)[] = [];
@@ -83,7 +83,9 @@ describe('새 버전 알약', () => {
     m.main().click();
     m.main().click();
     await settleUi();
-    expect(m.main().textContent?.trim()).toBe(UPDATE_TEXT.installing);
+    expect(m.main().textContent?.trim()).toBe(installingText(false));
+    expect(installingText(false)).toContain('암호를 물으면');
+    expect(installingText(true)).not.toContain('암호');
     expect(m.log).toEqual(['settle']);
     release();
     await settleUi();

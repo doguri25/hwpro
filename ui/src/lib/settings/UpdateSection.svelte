@@ -4,7 +4,7 @@
   import { onMount } from 'svelte';
   import { updateSession, type UpdateSession } from '../update/updateSession.svelte';
   import { BackendError } from '../backend';
-  import { checkedLine, downloadingLine, notesTitle, readyLine, UPDATE_TEXT, updateErrorText, versionLine } from '../update/updateText';
+  import { checkedLine, downloadingLine, installingText, notesTitle, readyLine, UPDATE_TEXT, updateErrorText, versionLine } from '../update/updateText';
 
   // 시험만 넘긴다. 설정 섬은 props 없이 그린다.
   let { session = updateSession }: { session?: UpdateSession } = $props();
@@ -18,7 +18,7 @@
     if (!status) return '';
     if (status.phase === 'checking') return UPDATE_TEXT.loading;
     if (status.phase === 'downloading') return downloadingLine(status.received, status.bytes);
-    if (status.phase === 'installing') return UPDATE_TEXT.installing;
+    if (status.phase === 'installing') return installingText();
     if (asked && status.error && status.error !== 'UPDATE_CANCELLED') return updateErrorText(status.error);
     if (status.phase === 'ready') return readyLine(status.latest);
     if (status.phase === 'installed') return UPDATE_TEXT.installed;
