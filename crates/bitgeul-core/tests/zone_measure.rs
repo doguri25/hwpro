@@ -1,0 +1,1104 @@
+//! 두 번째 바퀴 N5 ①: 머리말·꼬리말·각주 글 자리를 열기 전에 재어 볼 것(docs/dev/M5-글자리-넓히기.md 8절).
+//! 통과·실패를 가르지 않고 숫자만 낸다. 표본이 없으면 testkit 문서만 잰다.
+//!
+//! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test zone_measure -- --ignored --nocapture`
+//!
+//! - `zone_ratios`: 머리말·꼬리말이 있는 문서, 한 구역에 같은 것이 둘 이상인 문서, 안쪽만 열린 첫 문단에서 머리말이 원본과 같은
+//!   비율, 첫 문단이 아닌 곳에 놓인 머리말을 rhwp가 어느 쪽부터 그리는지, 쪽 수가 많은 문서의 순번.
+//! - `paras_undo`: 컨트롤의 문단 목록만 떠 두었다가 바꿔 끼우는 되돌리기 뒤의 바이트와 화면.
+//! - `make_elsewhere`: 구역 첫 쪽의 첫 문단이 아닌 문단에 새 머리말을 놓으면 첫 쪽부터 보이는지, 저장하고 다시 열어도 같은지.
+//! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
+//!
+//! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
+#![cfg(feature = "testkit")]
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
+use bitgeul_core::preserve::records::{self, cfb_streams, compressed, parse_recs, plain, section_names, units};
+use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
+use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions, UnitLock};
+use bitgeul_core::protocol::{EditCmd, TextPos};
+use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
+use rhwp::model::control::{Control, PageHide};
+use rhwp::model::document::Section;
+use rhwp::model::header_footer::{Header, HeaderFooterApply};
+use rhwp::model::paragraph::Paragraph;
+use rhwp::DocumentCore;
+use serde_json::Value;
+
+const EXTS: [(&str, bool); 2] = [("hwp", false), ("hwpx", true)];
+
+// ---- 표본 ----
+
+fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.is_dir() {
+            collect(&p, ext, out);
+        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+            out.push(p);
+        }
+    }
+}
+
+fn corpus(ext: &str) -> Vec<(usize, PathBuf)> {
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return Vec::new() };
+    let mut files = Vec::new();
+    collect(Path::new(&dir), ext, &mut files);
+    files.sort();
+    let shard = std::env::var("BITGEUL_CORPUS_SHARD").ok().and_then(|v| {
+        let (i, n) = v.split_once('/')?;
+        Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)).filter(|(i, n)| i < n)
+    });
+    let pick = std::env::var("BITGEUL_CORPUS_PICK").ok();
+    let picked = |i: usize| {
+        pick.as_ref().is_none_or(|v| v.split(',').filter_map(|x| x.split_once(':')).any(|(e, n)| e == ext && (n == "*" || n.parse() == Ok(i))))
+    };
+    files.into_iter().enumerate().filter(|(i, _)| shard.is_none_or(|(k, n)| i % n == k) && picked(*i)).collect()
+}
+
+/// 문서마다 따로 난 실에서 잰다. 돌려주는 것: (순번, 값)들. 시간 초과와 패닉은 순번만 찍는다.
+fn each<T: Send + 'static>(ext: &str, hwpx: bool, f: fn(Vec<u8>, bool) -> T) -> Vec<(usize, T)> {
+    let secs = std::env::var("BITGEUL_CORPUS_DOC_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let (mut out, mut late, mut panics) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, p) in corpus(ext) {
+        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(std::panic::catch_unwind(move || f(bytes, hwpx)));
+        });
+        match rx.recv_timeout(Duration::from_secs(secs)) {
+            Err(_) => late.push(i),
+            Ok(Err(_)) => panics.push(i),
+            Ok(Ok(v)) => out.push((i, v)),
+        }
+    }
+    eprintln!("==== {ext}: 잰 문서 {}, 시간 초과 {late:?}, 패닉 {panics:?} ====", out.len());
+    out
+}
+
+fn pct(a: usize, b: usize) -> String {
+    if b == 0 { format!("{a}/0") } else { format!("{a}/{b} ({:.1}%)", a as f64 * 100.0 / b as f64) }
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// 가운데 값과 가장 큰 값.
+fn mid_max(mut v: Vec<f64>) -> String {
+    v.sort_by(f64::total_cmp);
+    match v.last() {
+        Some(max) => format!("{:.2}/{max:.2}ms", v[v.len() / 2]),
+        None => "-".into(),
+    }
+}
+
+// ---- 모형 ----
+
+/// (머리말인가, 적용 쪽 0·1·2, 안의 문단들).
+type HeadFoot<'a> = (bool, u8, &'a [Paragraph]);
+
+fn head_foot(c: &Control) -> Option<HeadFoot<'_>> {
+    let (header, apply, paras) = match c {
+        Control::Header(h) => (true, h.apply_to, &h.paragraphs),
+        Control::Footer(f) => (false, f.apply_to, &f.paragraphs),
+        _ => return None,
+    };
+    let apply = match apply {
+        HeaderFooterApply::Both => 0,
+        HeaderFooterApply::Even => 1,
+        HeaderFooterApply::Odd => 2,
+    };
+    Some((header, apply, paras))
+}
+
+fn paras_mut(c: &mut Control) -> Option<&mut Vec<Paragraph>> {
+    match c {
+        Control::Header(h) => Some(&mut h.paragraphs),
+        Control::Footer(f) => Some(&mut f.paragraphs),
+        _ => None,
+    }
+}
+
+fn cell_paras(p: &Paragraph) -> impl Iterator<Item = &Paragraph> {
+    p.controls.iter().filter_map(|c| if let Control::Table(t) = c { Some(t) } else { None }).flat_map(|t| &t.cells).flat_map(|c| &c.paragraphs)
+}
+
+/// 표 칸(모든 깊이)에 머리말·꼬리말이 있는가.
+fn in_cells(p: &Paragraph) -> bool {
+    cell_paras(p).any(|q| q.controls.iter().any(|c| head_foot(c).is_some()) || in_cells(q))
+}
+
+/// 구역의 최상위 문단이나 그 표 칸에 이런 감추기가 있는가.
+fn hides(s: &Section, f: fn(&PageHide) -> bool) -> bool {
+    fn walk(p: &Paragraph, f: fn(&PageHide) -> bool) -> bool {
+        p.controls.iter().any(|c| matches!(c, Control::PageHide(h) if f(h))) || cell_paras(p).any(|q| walk(q, f))
+    }
+    s.paragraphs.iter().any(|p| walk(p, f))
+}
+
+fn page_of(core: &DocumentCore, s: usize, p: usize) -> Option<u32> {
+    let v: Value = serde_json::from_str(&core.get_page_of_position_native(s, p).ok()?).ok()?;
+    v["page"].as_u64().map(|x| x as u32)
+}
+
+fn shows(core: &DocumentCore, page: u32, mark: char) -> bool {
+    core.render_page_svg_native(page).is_ok_and(|s| s.contains(mark))
+}
+
+fn export(core: &mut DocumentCore, hwpx: bool) -> Option<Vec<u8>> {
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.ok()
+}
+
+/// 고칠 수 있게 열린 문서만.
+fn open(o: &[u8]) -> Option<DocEngine> {
+    let e = DocEngine::open(o).ok()?;
+    e.editability().editable.then_some(e)
+}
+
+// ---- 단위 바이트에서 머리말 마디 견주기 ----
+
+/// 구역마다 최상위 문단 단위의 바이트(hwp는 풀린 레코드, hwpx는 XML).
+fn unit_bytes(x: &[u8], hwpx: bool) -> Option<Vec<Vec<Vec<u8>>>> {
+    if hwpx {
+        let mut z = zip::ZipArchive::new(Cursor::new(x)).ok()?;
+        let mut one = |p: &String| {
+            let mut s = String::new();
+            z.by_name(p.trim_start_matches('/')).ok()?.read_to_string(&mut s).ok()?;
+            let pfx = section_prefix(&s).ok()?;
+            Some(top_units(&s, &pfx).ok()?.into_iter().map(|r| s[r].as_bytes().to_vec()).collect())
+        };
+        section_paths(x).ok()?.iter().map(&mut one).collect()
+    } else {
+        let s = cfb_streams(x).ok()?;
+        let c = compressed(&s).ok()?;
+        let one = |n: &String| {
+            let b = plain(&s, n, c).ok()?;
+            Some(units(&parse_recs(&b).ok()?).into_iter().map(|u| b[u.start..u.end].to_vec()).collect())
+        };
+        section_names(&s).ok()?.iter().map(one).collect()
+    }
+}
+
+/// XML 조각의 토막: 여는 태그(지역 이름, 이름순 속성), 닫는 태그, 글. 줄 배치, 문단 `id`, 이름공간, 속성 없는 `t` 태그는 뺀다.
+#[derive(PartialEq, Clone)]
+enum Tok {
+    Open(String, BTreeMap<String, String>),
+    Close,
+    Text(String),
+}
+
+fn toks(x: &str) -> Vec<Tok> {
+    let mut out: Vec<Tok> = Vec::new();
+    let local = |s: &str| s.rsplit(':').next().unwrap_or("").to_string();
+    let (mut skip, mut in_t) = (false, false);
+    for part in x.split('<').skip(1) {
+        let (tag, text) = part.split_once('>').unwrap_or((part, ""));
+        let (close, empty) = (tag.starts_with('/'), tag.ends_with('/'));
+        let body = tag.trim_matches('/');
+        let name = local(body.split_whitespace().next().unwrap_or(""));
+        if name == "linesegarray" {
+            skip = !close && !empty;
+            continue;
+        }
+        if skip {
+            continue;
+        }
+        let mut attrs = BTreeMap::new();
+        let mut rest = body;
+        while let Some((k, (v, tail))) = rest.split_once("=\"").and_then(|(k, v)| Some((k, v.split_once('"')?))) {
+            let k = k.split_whitespace().last().unwrap_or("");
+            if !k.starts_with("xmlns") && !(name == "p" && k == "id") {
+                attrs.insert(local(k), v.to_string());
+            }
+            rest = tail;
+        }
+        if name == "t" {
+            in_t = !close && !empty;
+        }
+        if name != "t" || !attrs.is_empty() {
+            // 같은 묶음이 이어지는 경계(`</run><run 같은 속성>`)는 뜻이 같다: 닫는 토막 바로 뒤에 같은 `run`이 열리면 지운다.
+            if !close {
+                out.push(Tok::Open(name.clone(), attrs));
+            }
+            if close || empty {
+                out.push(Tok::Close);
+            }
+        }
+        if !text.is_empty() && (in_t || !text.trim().is_empty()) {
+            match out.last_mut() {
+                Some(Tok::Text(t)) => t.push_str(text),
+                _ => out.push(Tok::Text(text.into())),
+            }
+        }
+    }
+    join_runs(out)
+}
+
+/// 같은 속성으로 이어진 두 `run`을 하나로 본다(앱의 잠금 판정도 이 경계를 보지 않는다).
+fn join_runs(v: Vec<Tok>) -> Vec<Tok> {
+    let mut out: Vec<Tok> = Vec::new();
+    let mut open: Vec<Option<BTreeMap<String, String>>> = Vec::new();
+    let mut it = v.into_iter().peekable();
+    while let Some(t) = it.next() {
+        match &t {
+            Tok::Open(n, a) => open.push((n == "run").then(|| a.clone())),
+            Tok::Close => {
+                let last = open.pop().flatten();
+                if let (Some(a), Some(Tok::Open(n, b))) = (&last, it.peek()) {
+                    if n == "run" && a == b {
+                        open.push(last);
+                        it.next();
+                        continue;
+                    }
+                }
+            }
+            Tok::Text(_) => {}
+        }
+        match (out.last_mut(), &t) {
+            (Some(Tok::Text(a)), Tok::Text(b)) => a.push_str(b),
+            _ => out.push(t),
+        }
+    }
+    out
+}
+
+fn same_value(a: &str, b: &str) -> bool {
+    a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
+}
+
+fn same_toks(a: &[Tok], b: &[Tok]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x, y) {
+            (Tok::Open(n, p), Tok::Open(m, q)) => {
+                n == m && p.len() == q.len() && p.iter().zip(q).all(|((k, v), (l, w))| k == l && same_value(v, w))
+            }
+            _ => x == y,
+        })
+}
+
+/// 단위에 바로 달린 머리말·꼬리말 마디의 바이트들.
+fn head_nodes(u: &[u8], hwpx: bool) -> Option<Vec<Vec<u8>>> {
+    let tree = if hwpx { hwpx_tree(std::str::from_utf8(u).ok()?)? } else { hwp_tree(u)? };
+    let bytes = |n: &Node| u.get(n.span()).map(<[u8]>::to_vec);
+    let is_head = |n: &Node| match (hwpx, n.label.as_str()) {
+        (false, l) => matches!(l, "head" | "foot"),
+        (true, "ctrl") => {
+            let x = bytes(n).unwrap_or_default();
+            let x = String::from_utf8_lossy(&x).into_owned();
+            let second = x.split('<').nth(2).and_then(|t| t.split([' ', '>', '/']).next()).unwrap_or("");
+            matches!(second.rsplit(':').next(), Some("header" | "footer"))
+        }
+        _ => false,
+    };
+    tree.children().filter(|n| is_head(n)).map(bytes).collect()
+}
+
+/// 두 마디가 처음 달라지는 자리의 이름(레코드 태그, 요소와 속성 이름뿐이고 내용은 담지 않는다).
+fn why_node(a: &[u8], b: &[u8], hwpx: bool) -> String {
+    if hwpx {
+        let (x, y) = (sorted(a), sorted(b));
+        let Some((p, q)) = x.iter().zip(&y).find(|(p, q)| !same_toks(std::slice::from_ref(*p), std::slice::from_ref(*q))) else {
+            return if x.len() == y.len() { "요소의 차례만".into() } else { "토막 수".into() };
+        };
+        return match (p, q) {
+            (Tok::Open(n, v), Tok::Open(m, w)) if n == m => {
+                let k = v.keys().chain(w.keys()).find(|k| !matches!((v.get(*k), w.get(*k)), (Some(c), Some(d)) if same_value(c, d)));
+                let k = k.map_or("", String::as_str);
+                let how = match (v.contains_key(k), w.contains_key(k)) {
+                    (true, true) => "값",
+                    (true, false) => "빠짐",
+                    _ => "더해짐",
+                };
+                format!("{n}@{k} {how}")
+            }
+            (Tok::Text(c), Tok::Text(d)) => {
+                let raw = String::from_utf8_lossy(a);
+                let near = raw.find(c.as_str()).and_then(|k| raw[..k].rsplit('<').next()).unwrap_or("").split([' ', '>']).next().unwrap_or("");
+                let bare = |t: &str| t.split_whitespace().collect::<String>();
+                format!("{near}의 글{}", if bare(c) == bare(d) { "(빈칸과 줄바꿈만)" } else { "" })
+            }
+            _ => {
+                let name = |t: &Tok| match t {
+                    Tok::Open(n, _) => n.clone(),
+                    Tok::Close => "닫음".into(),
+                    Tok::Text(_) => "글".into(),
+                };
+                format!("요소 {}→{}", name(p), name(q))
+            }
+        };
+    }
+    let recs = |u: &[u8]| -> Vec<(u16, u16, Vec<u8>)> {
+        let v = parse_recs(u).unwrap_or_default().into_iter().filter(|r| r.tag != 69);
+        v.map(|r| (r.tag, r.level, u[r.body..r.end].to_vec())).collect()
+    };
+    // 문단 머리(태그 66)의 줄 수(16..18)는 줄 배치다.
+    let body = |r: &(u16, u16, Vec<u8>)| {
+        let mut v = r.2.clone();
+        if r.0 == 66 && v.len() >= 18 {
+            v[16..18].fill(0);
+        }
+        v
+    };
+    let (x, y) = (recs(a), recs(b));
+    match x.iter().zip(&y).find(|(p, q)| (p.0, p.1) != (q.0, q.1) || body(p) != body(q)) {
+        Some((p, q)) if (p.0, p.1) != (q.0, q.1) => format!("레코드 구성(태그 {} 자리)", p.0),
+        Some((p, q)) if p.2.len() != q.2.len() => format!("태그 {} 길이 {}→{}", p.0, p.2.len(), q.2.len()),
+        Some((p, q)) => {
+            let (c, d) = (body(p), body(q));
+            let diff: Vec<usize> = (0..c.len()).filter(|k| c[*k] != d[*k]).collect();
+            // 컨트롤 머리면 종류 이름(네 글자, 거꾸로 적혀 있다)도 적는다.
+            let name: String = if p.0 == 71 { c.iter().take(4).rev().map(|b| *b as char).collect() } else { String::new() };
+            let zero = if diff.iter().all(|k| d[*k] == 0) { ", 다시 쓴 값은 0" } else { "" };
+            format!("태그 {}{name} 값({}..={}번째 바이트, 길이 {}{zero})", p.0, diff[0], diff[diff.len() - 1], c.len())
+        }
+        None => "레코드 수".into(),
+    }
+}
+
+/// 줄 배치를 가리면 같은가.
+fn same_node(a: &[u8], b: &[u8], hwpx: bool) -> bool {
+    if hwpx {
+        same_toks(&toks(&String::from_utf8_lossy(a)), &toks(&String::from_utf8_lossy(b)))
+    } else {
+        matches!((records::unit_hash(a), records::unit_hash(b)), (Ok(x), Ok(y)) if x.masked == y.masked)
+    }
+}
+
+/// 닫는 태그를 빼고 이름순으로 늘어놓은 토막(같은 이름끼리는 원래 차례).
+fn sorted(u: &[u8]) -> Vec<Tok> {
+    let mut v = toks(&String::from_utf8_lossy(u));
+    v.retain(|t| *t != Tok::Close);
+    v.sort_by_key(|t| match t {
+        Tok::Open(n, _) => (0, n.clone()),
+        Tok::Text(x) => (1, x.clone()),
+        Tok::Close => (2, String::new()),
+    });
+    v
+}
+
+/// 더 느슨하게 견준다: hwp는 자동 번호에 저장돼 있던 번호 값을, hwpx는 요소의 차례를 보지 않는다.
+fn loose_node(a: &[u8], b: &[u8], hwpx: bool) -> bool {
+    if hwpx {
+        return same_toks(&sorted(a), &sorted(b));
+    }
+    let cleared = |u: &[u8]| {
+        let mut v = u.to_vec();
+        for r in parse_recs(u).unwrap_or_default() {
+            if r.tag == 71 && r.end - r.body >= 10 && u[r.body..].starts_with(b"onta") {
+                v[r.body + 8..r.body + 10].fill(0);
+            }
+        }
+        v
+    };
+    same_node(&cleared(a), &cleared(b), false)
+}
+
+// ---- 비율 ----
+
+/// 첫 문단이 아닌 최상위 문단에 놓인 머리말·꼬리말 하나.
+struct Later {
+    on_first_page: bool,
+    /// 구역 첫 쪽에 보인다 / 놓인 쪽에 보인다 / 놓인 쪽보다 앞에 보인다 / 놓인 쪽이나 그 다음 쪽에 보인다.
+    first: bool,
+    own: bool,
+    before: bool,
+    soon: bool,
+    /// 양쪽 적용이고, 구역에 같은 종류가 이것뿐이고, 감추기가 없다.
+    plain: bool,
+}
+
+/// 머리말·꼬리말이 든 최상위 문단 하나.
+struct Unit {
+    /// 구역 첫 문단인가.
+    first: bool,
+    /// 앱의 판정: 열림 0, 안쪽만 1, 잠김 2.
+    state: usize,
+    /// 든 머리말·꼬리말 수, 그 가운데 원본 = R0' 하위 나무째인 것. 견주지 못하면 `None`(잠긴 단위는 견주지 않는다).
+    heads: usize,
+    same: Option<usize>,
+    /// `loose_node`로 견주어 같은 것.
+    loose: usize,
+    why: Vec<String>,
+}
+
+#[derive(Default)]
+struct Ratios {
+    pages: u32,
+    any: bool,
+    cells: bool,
+    /// 한 구역에 같은 종류·같은 적용 쪽이 둘 이상: 최상위 문단만, 그 가운데 한 문단 안에 둘 이상.
+    twice: bool,
+    twice_in_one: bool,
+    /// 머리말·꼬리말이 든 최상위 문단마다.
+    units: Vec<Unit>,
+    later: Vec<Later>,
+}
+
+/// 표본 글에 없을 드문 글자(확장 한자 A).
+fn mark(i: usize) -> char {
+    char::from_u32(0x3400 + i as u32).unwrap()
+}
+
+fn laters(o: &[u8]) -> Vec<Later> {
+    let Ok(mut core) = DocumentCore::from_bytes(o) else { return Vec::new() };
+    let mut found = Vec::new();
+    for (s, sec) in core.document().sections.iter().enumerate() {
+        let hidden = hides(sec, |h| h.hide_header || h.hide_footer) || sec.section_def.hide_header || sec.section_def.hide_footer;
+        let all: Vec<bool> = sec.paragraphs.iter().flat_map(|p| &p.controls).filter_map(head_foot).map(|h| h.0).collect();
+        for (p, para) in sec.paragraphs.iter().enumerate().skip(1) {
+            for (c, ctrl) in para.controls.iter().enumerate() {
+                let Some((header, apply, inner)) = head_foot(ctrl) else { continue };
+                if inner.is_empty() || found.len() >= 40 {
+                    continue;
+                }
+                let alone = all.iter().filter(|x| **x == header).count() == 1;
+                let (Some(own), Some(first)) = (page_of(&core, s, p), page_of(&core, s, 0)) else { continue };
+                found.push((s, p, c, own, first, apply == 0 && alone && !hidden && !in_cells(&sec.paragraphs[0])));
+            }
+        }
+    }
+    if found.is_empty() {
+        return Vec::new();
+    }
+    for (i, (s, p, c, ..)) in found.iter().enumerate() {
+        let paras = paras_mut(&mut core.document_mut().sections[*s].paragraphs[*p].controls[*c]).unwrap();
+        paras[0].insert_text_at(0, &mark(i).to_string());
+    }
+    for s in 0..core.document().sections.len() {
+        core.refresh_section_native(s).expect("다시 조판");
+    }
+    let mut svgs: BTreeMap<u32, String> = BTreeMap::new();
+    let last = core.page_count().saturating_sub(1);
+    let mut on = |page: u32, i: usize| {
+        page <= last && svgs.entry(page).or_insert_with(|| core.render_page_svg_native(page).unwrap_or_default()).contains(mark(i))
+    };
+    found
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, _, _, own, first, plain))| Later {
+            on_first_page: own == first,
+            first: on(first, i),
+            own: on(own, i),
+            before: (first..own).rev().take(6).any(|p| on(p, i)),
+            soon: on(own, i) || on(own + 1, i),
+            plain,
+        })
+        .collect()
+}
+
+fn ratios(o: Vec<u8>, hwpx: bool) -> Option<Ratios> {
+    let mut e = open(&o)?;
+    e.keep_r0_for_test();
+    let base = e.ensure_base_for_test().ok();
+    let mut r = Ratios { pages: e.page_count(), ..Ratios::default() };
+    let (ou, ru) = (unit_bytes(&o, hwpx), e.r0_for_test().and_then(|x| unit_bytes(x, hwpx)));
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        let mut seen: BTreeMap<(bool, u8), usize> = BTreeMap::new();
+        for p in &sec.paragraphs {
+            let mut here: BTreeMap<(bool, u8), usize> = BTreeMap::new();
+            for h in p.controls.iter().filter_map(head_foot) {
+                *seen.entry((h.0, h.1)).or_default() += 1;
+                *here.entry((h.0, h.1)).or_default() += 1;
+            }
+            r.twice_in_one |= here.values().any(|n| *n > 1);
+            r.cells |= in_cells(p);
+        }
+        r.any |= !seen.is_empty();
+        r.twice |= seen.values().any(|n| *n > 1);
+        let Some(base) = &base else { continue };
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            let heads = para.controls.iter().filter(|c| head_foot(c).is_some()).count();
+            if heads == 0 {
+                continue;
+            }
+            let mut u = Unit { first: p == 0, state: 2, heads, same: None, loose: 0, why: Vec::new() };
+            let ob = ou.as_ref().and_then(|x| x.get(s)?.get(p));
+            let rb = ru.as_ref().and_then(|x| x.get(s)?.get(p)).map(Vec::as_slice);
+            let r0 = match base.unit_lock(s as u32, p as u32) {
+                UnitLock::Open => {
+                    u.state = 0;
+                    rb
+                }
+                UnitLock::Inner(x) => {
+                    u.state = 1;
+                    // 앱이 원본 꼴로 고쳐 들고 있는 R0' 단위.
+                    Some(&x.r0[..])
+                }
+                UnitLock::Locked => None,
+            };
+            if let (Some(a), Some(b)) = (ob.and_then(|x| head_nodes(x, hwpx)), r0.and_then(|x| head_nodes(x, hwpx))) {
+                if a.len() == b.len() && a.len() == heads {
+                    let diff: Vec<_> = a.iter().zip(&b).filter(|(x, y)| !same_node(x, y, hwpx)).collect();
+                    u.same = Some(heads - diff.len());
+                    u.loose = a.iter().zip(&b).filter(|(x, y)| loose_node(x, y, hwpx)).count();
+                    u.why = diff.into_iter().map(|(x, y)| why_node(x, y, hwpx)).collect();
+                }
+            }
+            r.units.push(u);
+        }
+    }
+    r.later = laters(&o);
+    Some(r)
+}
+
+#[test]
+#[ignore = "표본 측정: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
+fn zone_ratios() {
+    for (ext, hwpx) in EXTS {
+        let all = each(ext, hwpx, ratios);
+        let docs: Vec<(usize, &Ratios)> = all.iter().filter_map(|(i, r)| Some((*i, r.as_ref()?))).collect();
+        let n = docs.len();
+        let count = |f: &dyn Fn(&Ratios) -> bool| pct(docs.iter().filter(|(_, r)| f(r)).count(), n);
+        eprintln!("  고칠 수 있게 열린 문서 {n}");
+        eprintln!("  머리말·꼬리말이 있음: {}, 표 칸 안에 있음: {}", count(&|r| r.any), count(&|r| r.cells));
+        eprintln!("  한 구역에 같은 종류·같은 적용 쪽이 둘 이상: {} (한 문단 안에 둘 이상: {})", count(&|r| r.twice), count(&|r| r.twice_in_one));
+        let units: Vec<&Unit> = docs.iter().flat_map(|(_, r)| &r.units).collect();
+        for (name, first) in [("구역 첫 문단", true), ("그 밖의 문단", false)] {
+            let of = |state: usize| units.iter().filter(move |u| (u.first, u.state) == (first, state));
+            let heads = |state: usize| of(state).map(|u| u.heads).sum::<usize>();
+            let same: usize = of(1).filter_map(|u| u.same).sum();
+            let loose: usize = of(1).map(|u| u.loose).sum();
+            eprintln!(
+                "  머리말·꼬리말이 든 {name}: 열림 {}, 안쪽만 {}, 잠김 {} (컨트롤 {}·{}·{})",
+                of(0).count(), of(1).count(), of(2).count(), heads(0), heads(1), heads(2)
+            );
+            eprintln!(
+                "    안쪽만 열린 것에서 원본과 같음: 문단 {}, 컨트롤 {}, 견주지 못한 문단 {}; 열렸거나 같은 컨트롤 {}",
+                pct(of(1).filter(|u| u.same == Some(u.heads)).count(), of(1).count()),
+                pct(same, heads(1)),
+                of(1).filter(|u| u.same.is_none()).count(),
+                pct(heads(0) + same, heads(0) + heads(1) + heads(2))
+            );
+            eprintln!(
+                "    자동 번호의 저장된 값(hwp)·요소의 차례(hwpx)를 보지 않으면: 문단 {}, 컨트롤 {}",
+                pct(of(1).filter(|u| u.loose == u.heads).count(), of(1).count()),
+                pct(loose, heads(1))
+            );
+            let mut why: BTreeMap<&str, usize> = BTreeMap::new();
+            of(1).flat_map(|u| &u.why).for_each(|w| *why.entry(w).or_default() += 1);
+            eprintln!("    다른 까닭(처음 달라지는 자리): {why:?}");
+            let noise: usize = of(0).map(|u| u.heads - u.same.unwrap_or(u.heads)).sum();
+            eprintln!("    열린 문단에서 이 견줌이 다르다고 한 컨트롤: {}", pct(noise, heads(0)));
+        }
+        eprintln!("  첫 문단이 아닌 곳에 머리말·꼬리말이 있는 문서: {}", count(&|r| !r.later.is_empty()));
+        for (name, here) in [("첫 쪽의 다른 문단", true), ("뒤쪽 문단", false)] {
+            for plain in [true, false] {
+                let v: Vec<&Later> = docs.iter().flat_map(|(_, r)| &r.later).filter(|l| (l.on_first_page, l.plain) == (here, plain)).collect();
+                let k = |f: &dyn Fn(&Later) -> bool| v.iter().filter(|l| f(l)).count();
+                eprintln!(
+                    "    {name}({}) {}개: 구역 첫 쪽에 보임 {}, 놓인 쪽에 보임 {}, 놓인 쪽이나 다음 쪽 {}, 놓인 쪽보다 앞에 보임 {}",
+                    if plain { "양쪽 하나뿐, 감추기 없음" } else { "그 밖" },
+                    v.len(), k(&|l| l.first), k(&|l| l.own), k(&|l| l.soon), k(&|l| l.before)
+                );
+            }
+        }
+        let mut long: Vec<(u32, usize, bool)> = docs.iter().map(|(i, r)| (r.pages, *i, r.any)).collect();
+        long.sort_unstable_by(|a, b| b.cmp(a));
+        eprintln!("  쪽 수가 많은 문서(쪽, 순번, 머리말 있음): {:?}", &long[..long.len().min(5)]);
+    }
+}
+
+// ---- 문단 목록만 바꿔 끼우는 되돌리기 ----
+
+const OPS: [&str; 4] = ["넣기", "지우기", "나누기", "합치기"];
+
+/// 한 자리(머리말이나 꼬리말)에서 명령 넷을 하나씩 하고 되돌린 결과. `None`은 할 수 없는 명령.
+#[derive(Default, Clone, Copy)]
+struct Undone {
+    /// 모형을 다시 쓴 바이트가 고치기 전과 같음(파일 전체).
+    bytes: bool,
+    /// 앞 쪽들의 그림과 쪽 수가 연 직후와 같음, 고치지 않고 다시 조판만 한 것과 같음.
+    screen: bool,
+    settled: bool,
+    /// 되돌리기 앞에서 명령이 실제로 바이트를 바꾸었음, 화면을 바꾸었음.
+    changed: bool,
+    repainted: bool,
+}
+
+struct UndoDoc {
+    /// 고치지 않고 다시 조판만 해도 연 직후와 화면이 달라진 자리, 그 가운데 쪽 수까지 달라진 것.
+    moved: usize,
+    repaged: usize,
+    /// 달라진 자리마다 그림 속 수들이 움직인 가장 큰 폭(px). 수의 개수가 다르면(글자나 도형이 늘거나 줄면) `None`.
+    shift: Vec<Option<f64>>,
+    /// 견줌: 같은 문서의 맨 끝 열린 본문 문단에 글자를 넣고 앱의 되돌리기를 해도 앞 쪽들의 화면이 달라지는가.
+    body: Option<bool>,
+    ops: Vec<[Option<Undone>; 4]>,
+    /// 제품 저장 길(병합·검증)을 지난 저장본이 받은 바이트와 같음. 저장 길이 막히면 `None`.
+    saved: Option<bool>,
+    /// 다르면 어디인가: 스트림·꾸러미 안 파일 이름과 처음 다른 자리.
+    why: Vec<String>,
+}
+
+/// 파일 둘에서 다른 스트림(hwp)이나 꾸러미 파일(hwpx). 이름은 형식이 정한 것이라 문서 내용이 아니다.
+fn parts_diff(a: &[u8], b: &[u8], hwpx: bool) -> Vec<String> {
+    let parts = |x: &[u8]| -> BTreeMap<String, Vec<u8>> {
+        if !hwpx {
+            let s = cfb_streams(x).unwrap_or_default();
+            let c = compressed(&s).unwrap_or(false);
+            return s.keys().map(|k| (k.clone(), plain(&s, k, c).unwrap_or_else(|_| s[k].clone()))).collect();
+        }
+        let Ok(mut z) = zip::ZipArchive::new(Cursor::new(x)) else { return BTreeMap::new() };
+        (0..z.len())
+            .filter_map(|i| {
+                let mut f = z.by_index(i).ok()?;
+                let mut v = Vec::new();
+                f.read_to_end(&mut v).ok()?;
+                Some((f.name().ok()?.into_owned(), v))
+            })
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    let mut out = Vec::new();
+    for k in a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))) {
+        let (x, y) = (a.get(k), b.get(k));
+        if x != y {
+            let (x, y) = (x.map_or(&[][..], |v| v), y.map_or(&[][..], |v| v));
+            let at = x.iter().zip(y).position(|(p, q)| p != q).unwrap_or(x.len().min(y.len()));
+            let kind = if k.contains("BinData") { "BinData" } else { k };
+            out.push(format!("{kind} 길이 {}→{} 처음 다른 자리 {at}", x.len(), y.len()));
+        }
+    }
+    if out.is_empty() {
+        out.push("안의 파일은 모두 같고 꾸러미만 다름".into());
+    }
+    out
+}
+
+fn run_op(core: &mut DocumentCore, s: usize, header: bool, apply: u8, op: usize, first: &str, paras: usize) -> Option<()> {
+    let n = first.chars().count();
+    match op {
+        0 => core.insert_text_in_header_footer_native(s, header, apply, 0, 0, "가").ok().map(drop),
+        1 if n > 0 => core.delete_text_in_header_footer_native(s, header, apply, 0, n / 2, 1).ok().map(drop),
+        2 => core.split_paragraph_in_header_footer_native(s, header, apply, 0, n / 2, None).ok().map(drop),
+        3 if paras > 1 => core.merge_paragraph_in_header_footer_native(s, header, apply, 1).ok().map(drop),
+        _ => None,
+    }
+}
+
+/// 쪽 수와 앞 세 쪽의 그림.
+fn look(core: &DocumentCore) -> (u32, Vec<String>) {
+    let n = core.page_count();
+    (n, (0..n.min(3)).map(|p| core.render_page_svg_native(p).unwrap_or_default()).collect())
+}
+
+/// 두 그림에 적힌 수들이 가장 크게 움직인 폭. 수의 개수가 다르면 `None`.
+fn shift(a: &[String], b: &[String]) -> Option<f64> {
+    let nums = |v: &[String]| -> Vec<f64> {
+        v.iter().flat_map(|s| s.split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')).filter_map(|x| x.parse().ok()).collect()
+    };
+    let (a, b) = (nums(a), nums(b));
+    (a.len() == b.len()).then(|| a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max))
+}
+
+fn body_undo(o: &[u8]) -> Option<bool> {
+    let mut e = open(o)?;
+    let base = e.ensure_base_for_test().ok()?;
+    let before = look(e.core_for_test());
+    let s = base.paras.len().checked_sub(1)?;
+    let p = (0..base.paras[s]).rev().find(|p| base.unit_open(s as u32, *p as u32))?;
+    let at = TextPos { section: s as u32, para: p as u32, offset: 0, cell: vec![] };
+    e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).ok()?;
+    e.undo(0).ok()??;
+    Some(look(e.core_for_test()) != before)
+}
+
+/// 제품 저장 길: 병합, 단위 검사, 검증. 막히면 막힌 단계의 이름.
+fn save(e: &mut DocEngine) -> Result<Vec<u8>, &'static str> {
+    let snap = e.export_for_save().map_err(|_| "내보내기")?;
+    let (x, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|_| "병합")?;
+    verify_units(&snap.base, &x, &snap.r1, &snap.journal).map_err(|_| "단위 검사")?;
+    verify(&x, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|_| "검증")?;
+    Ok(x)
+}
+
+/// 견줌: 손대지 않은 같은 문서도 저장이 막히는가.
+fn untouched(o: &[u8]) -> Option<&'static str> {
+    let mut e = open(o)?;
+    let _ = e.ensure_base_for_test();
+    Some(if save(&mut e).is_err() { "손대지 않아도 막힘" } else { "손대지 않으면 저장됨" })
+}
+
+fn undo_doc(o: Vec<u8>, hwpx: bool) -> Option<UndoDoc> {
+    let mut e = open(&o)?;
+    e.keep_r0_for_test();
+    let _ = e.ensure_base_for_test();
+    // rhwp가 (종류, 적용 쪽)으로 찾아 주는 것(구역마다 첫째)만 고칠 수 있다. 문서마다 넷까지.
+    let mut spots: Vec<(usize, usize, usize, bool, u8)> = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            for (c, ctrl) in para.controls.iter().enumerate() {
+                if let Some((h, a, v)) = head_foot(ctrl) {
+                    if !v.is_empty() && !spots.iter().any(|x| (x.0, x.3, x.4) == (s, h, a)) {
+                        spots.push((s, p, c, h, a));
+                    }
+                }
+            }
+        }
+    }
+    if spots.is_empty() {
+        return None;
+    }
+    spots.truncate(4);
+    let mut out = UndoDoc { moved: 0, repaged: 0, shift: Vec::new(), body: body_undo(&o), ops: Vec::new(), saved: None, why: Vec::new() };
+    let before = look(e.core_for_test());
+    for (s, p, c, h, a) in spots {
+        let core = e.core_mut_for_test();
+        core.document_mut().sections[s].raw_stream = None;
+        let want = export(core, hwpx)?;
+        // 대조: 고치지 않고 그 구역을 다시 조판만 한다.
+        core.refresh_section_native(s).ok()?;
+        let still = look(core);
+        out.moved += usize::from(still != before);
+        out.repaged += usize::from(still.0 != before.0);
+        if still != before {
+            out.shift.push(shift(&before.1, &still.1));
+        }
+        if export(core, hwpx)? != want {
+            out.why.push("다시 조판만 해도 바이트가 달라짐".into());
+        }
+        let old = head_foot(&core.document().sections[s].paragraphs[p].controls[c]).unwrap().2.to_vec();
+        let mut row = [None; 4];
+        for (op, cell) in row.iter_mut().enumerate() {
+            if run_op(core, s, h, a, op, &old[0].text, old.len()).is_none() {
+                continue;
+            }
+            let changed = export(core, hwpx).is_none_or(|x| x != want);
+            let repainted = look(core) != still;
+            let sec = &mut core.document_mut().sections[s];
+            *paras_mut(&mut sec.paragraphs[p].controls[c]).unwrap() = old.clone();
+            sec.raw_stream = None;
+            core.refresh_section_native(s).ok()?;
+            let got = export(core, hwpx)?;
+            if got != want {
+                out.why.extend(parts_diff(&want, &got, hwpx).into_iter().map(|w| format!("{}: {w}", OPS[op])));
+            }
+            let now = look(core);
+            *cell = Some(Undone { bytes: got == want, screen: now == before, settled: now == still, changed, repainted });
+        }
+        out.ops.push(row);
+    }
+    e.after_change_for_test();
+    match save(&mut e) {
+        Ok(x) => {
+            out.saved = Some(x == o);
+            if x != o {
+                out.why.extend(parts_diff(&o, &x, hwpx).into_iter().map(|w| format!("저장본: {w}")));
+            }
+        }
+        Err(at) => {
+            out.why.push(format!("저장이 {at}에서 막힘({})", untouched(&o)?));
+        }
+    }
+    Some(out)
+}
+
+fn print_undo(docs: &[(String, UndoDoc)]) {
+    for (k, name) in OPS.iter().enumerate() {
+        let v: Vec<Undone> = docs.iter().flat_map(|(_, d)| &d.ops).filter_map(|r| r[k]).collect();
+        let n = |f: fn(&Undone) -> bool| pct(v.iter().filter(|u| f(u)).count(), v.len());
+        eprintln!(
+            "  {name}: 고침이 바이트를 바꿈 {}, 화면을 바꿈 {}, 되돌린 바이트가 같음 {}, 되돌린 화면이 연 직후와 같음 {}, 다시 조판만 한 것과 같음 {}",
+            n(|u| u.changed), n(|u| u.repainted), n(|u| u.bytes), n(|u| u.screen), n(|u| u.settled)
+        );
+    }
+    let spots: usize = docs.iter().map(|(_, d)| d.ops.len()).sum();
+    let sum = |f: fn(&UndoDoc) -> usize| pct(docs.iter().map(|(_, d)| f(d)).sum(), spots);
+    eprintln!("  고치지 않고 다시 조판만 해도 화면이 달라진 자리 {}, 그 가운데 쪽 수까지 {}", sum(|d| d.moved), sum(|d| d.repaged));
+    let mut px: Vec<f64> = docs.iter().flat_map(|(_, d)| d.shift.iter().flatten()).copied().collect();
+    px.sort_by(f64::total_cmp);
+    if let Some(max) = px.last() {
+        let at = |k: usize| px[(px.len() - 1) * k / 100];
+        eprintln!("    자리만 움직인 것 {}: 가운데 {:.1}px, 90% {:.1}px, 가장 큰 {max:.1}px. 나머지는 그린 것의 수가 다름", px.len(), at(50), at(90));
+    }
+    let body: Vec<bool> = docs.iter().filter_map(|(_, d)| d.body).collect();
+    eprintln!("  견줌: 본문 끝에 넣고 되돌리기(앱의 지금 길)만 해도 화면이 달라진 문서 {}", pct(body.iter().filter(|x| **x).count(), body.len()));
+    let saved: Vec<bool> = docs.iter().filter_map(|(_, d)| d.saved).collect();
+    eprintln!("  저장본이 받은 바이트와 같은 문서 {}, 저장 길이 막힌 문서 {}", pct(saved.iter().filter(|x| **x).count(), saved.len()), docs.len() - saved.len());
+    for (label, d) in docs.iter().filter(|(_, d)| !d.why.is_empty()).take(12) {
+        eprintln!("    {label}: {:?}", &d.why[..d.why.len().min(6)]);
+    }
+    for (label, _) in docs.iter().filter(|(_, d)| d.ops.iter().flatten().flatten().any(|u| !u.settled)).take(12) {
+        eprintln!("    {label}: 되돌린 화면이 다시 조판만 한 것과도 다름");
+    }
+}
+
+#[test]
+#[ignore = "되돌리기 측정: release로 --ignored"]
+fn paras_undo() {
+    for (ext, hwpx) in EXTS {
+        // 머리말 "머리말 글" 뒤에 둘째 문단을 더한 testkit 문서(합치기까지 본다).
+        let mut core = DocumentCore::from_bytes(&fixture(EditFixture::HeaderFooter, hwpx)).unwrap();
+        core.split_paragraph_in_header_footer_native(0, true, 0, 0, 2, None).unwrap();
+        core.create_header_footer_native(0, false, 0).unwrap();
+        core.insert_text_in_header_footer_native(0, false, 0, 0, 0, "꼬리말").unwrap();
+        let o = export(&mut core, hwpx).unwrap();
+        eprintln!("==== {ext}: testkit ====");
+        print_undo(&[("testkit".into(), undo_doc(o, hwpx).expect("재기"))]);
+        let docs: Vec<(String, UndoDoc)> = each(ext, hwpx, undo_doc).into_iter().filter_map(|(i, d)| Some((format!("#{i}"), d?))).collect();
+        if !docs.is_empty() {
+            eprintln!("  머리말·꼬리말을 고쳐 본 문서 {}", docs.len());
+            print_undo(&docs);
+        }
+    }
+}
+
+// ---- 첫 문단이 아닌 곳에 새로 만들기 ----
+
+fn fixture(kind: EditFixture, hwpx: bool) -> Vec<u8> {
+    if hwpx { edit_fixture_hwpx(kind) } else { edit_fixture(kind) }
+}
+
+/// 구역 `s`의 문단 `p`(첫 문단이 아님) 맨 앞에 글자 `text`가 든 머리말을 놓는다. 자리는 쪽 번호와 같은 길로 만든다
+/// (`engine/page_number.rs`의 `put`: 같은 크기의 "새 번호"를 넣고 컨트롤을 바꾼다).
+fn put_header(core: &mut DocumentCore, s: usize, p: usize, text: char) -> Option<()> {
+    let old = core.document().sections[s].paragraphs[p].clone();
+    let v: Value = serde_json::from_str(&core.insert_new_number_native(s, p, 0, 1).ok()?).ok()?;
+    let para = &mut core.document_mut().sections[s].paragraphs[p];
+    para.control_mask = old.control_mask;
+    // 머리말은 본문에서 너비가 없는데 엔진은 줄을 다시 짠다. 원래 줄을 두고 둘째 줄부터 시작만 8칸 옮긴다(`keep_lines`와 같은 뜻).
+    para.line_segs = old.line_segs.clone();
+    para.line_segs.iter_mut().filter(|l| l.text_start > 0).for_each(|l| l.text_start += 8);
+    *para.controls.get_mut(v["controlIdx"].as_u64()? as usize)? =
+        Control::Header(Box::new(Header { paragraphs: vec![Paragraph::default()], ..Header::default() }));
+    core.insert_text_in_header_footer_native(s, true, 0, 0, 0, &text.to_string()).ok()?;
+    // 뒤 구역은 앞 구역의 머리말을 이어받으므로 함께 다시 조판한다(`page_number::refresh`와 같다).
+    (s..core.document().sections.len()).try_for_each(|k| core.refresh_section_native(k)).ok()
+}
+
+/// 몇째 쪽부터 끝까지 보이는가. 보이지 않거나 중간에 빠지면 `None`.
+fn since(v: &[bool]) -> Option<usize> {
+    let k = v.iter().position(|x| *x)?;
+    v[k..].iter().all(|x| *x).then_some(k)
+}
+
+struct Made {
+    /// 구역 첫 문단이 열려 있었나(그러면 제품은 첫 문단에 놓는다).
+    first_open: bool,
+    /// 머리말 감추기(쪽마다의 것, 구역 정의의 첫 쪽 것)가 문서에 있음.
+    hidden: bool,
+    /// 구역 첫 쪽부터 최대 다섯 쪽에 보이는가.
+    screen: Vec<bool>,
+    /// rhwp로 내보내 다시 연 것.
+    reopened: Option<Vec<bool>>,
+    /// 제품 저장 길(병합·단위 검사·검증)을 지나 다시 연 것이 화면과 같은가. 막히면 막힌 단계와 견줌.
+    saved: Result<bool, String>,
+    pages: (u32, u32),
+    /// 놓은 문단이 첫 쪽에서 시작하는가: 고치지 않고 다시 조판만 한 뒤, 머리말을 넣은 뒤.
+    stays: [bool; 2],
+}
+
+/// 구역마다: 첫 쪽에서 시작하는, 첫 문단이 아닌 첫 열린 문단에 머리말을 놓아 본다(머리말이 하나도 없는 문서만, 첫 구역).
+fn make_doc(o: Vec<u8>, hwpx: bool) -> Option<Made> {
+    let mut e = open(&o)?;
+    let base = e.ensure_base_for_test().ok()?;
+    let core = e.core_for_test();
+    let secs = &core.document().sections;
+    let has = |p: &Paragraph| p.controls.iter().any(|c| matches!(head_foot(c), Some((true, ..)))) || in_cells(p);
+    if secs.iter().flat_map(|s| &s.paragraphs).any(has) {
+        return None;
+    }
+    let hidden = secs.iter().any(|s| s.section_def.hide_header || hides(s, |h| h.hide_header));
+    let first = page_of(core, 0, 0)?;
+    // `page_number::place`와 같은 조건.
+    let simple = |p: &Paragraph| p.field_ranges.iter().all(|r| r.start_char_idx > 0) && p.title_marks.is_empty() && p.orphan_field_ends.is_empty();
+    let p = (1..secs[0].paragraphs.len())
+        .take_while(|p| page_of(core, 0, *p) == Some(first))
+        .find(|p| simple(&secs[0].paragraphs[*p]) && base.unit_open(0, *p as u32))?;
+    let first_open = base.unit_open(0, 0);
+    let m = mark(0);
+    let see = |c: &DocumentCore| -> Vec<bool> {
+        let end = c.document().sections.get(1).and_then(|_| page_of(c, 1, 0)).unwrap_or(c.page_count());
+        (first..end.max(first + 1).min(first + 5)).map(|x| shows(c, x, m)).collect()
+    };
+    let stay = |c: &DocumentCore| page_of(c, 0, p) == Some(first);
+    let core = e.core_mut_for_test();
+    core.refresh_section_native(0).ok()?;
+    let (pages, still) = (core.page_count(), stay(core));
+    put_header(core, 0, p, m)?;
+    let (screen, stays, after) = (see(core), [still, stay(core)], core.page_count());
+    let reopened = export(core, hwpx).and_then(|b| DocumentCore::from_bytes(&b).ok()).map(|c| see(&c));
+    // 제품 저장 길은 새로 연 문서로 본다. 고친 자리를 저장 길에 알리려고 그 문단에 글자 하나를 먼저 넣는다.
+    let mut e = open(&o)?;
+    let at = TextPos { section: 0, para: p as u32, offset: 0, cell: vec![] };
+    e.apply(&[EditCmd::InsertText { at, text: "가".into() }], 0).ok()?;
+    put_header(e.core_mut_for_test(), 0, p, m)?;
+    e.after_change_for_test();
+    let saved = match save(&mut e) {
+        Ok(x) => Ok(DocumentCore::from_bytes(&x).is_ok_and(|c| since(&see(&c)) == since(&see(e.core_for_test())))),
+        Err(at) => Err(format!("{at}에서 막힘({})", untouched(&o)?)),
+    };
+    Some(Made { first_open, hidden, screen, reopened, saved, pages: (pages, after), stays })
+}
+
+#[test]
+#[ignore = "새로 만들기 측정: release로 --ignored"]
+fn make_elsewhere() {
+    for (ext, hwpx) in EXTS {
+        for (name, kind) in [("세 쪽", EditFixture::Plain { pages: 3 }), ("두 구역", EditFixture::TwoSections)] {
+            let m = make_doc(fixture(kind, hwpx), hwpx).expect("재기");
+            eprintln!("==== {ext}: testkit {name}: 화면 {:?}, 다시 연 것 {:?}, 저장본 {:?}, 쪽 수 {:?} ====", m.screen, m.reopened, m.saved, m.pages);
+        }
+        let docs: Vec<(usize, Made)> = each(ext, hwpx, make_doc).into_iter().filter_map(|(i, m)| Some((i, m?))).collect();
+        for (name, first_open) in [("첫 문단이 열림", true), ("첫 문단이 열리지 않음", false)] {
+            for hidden in [false, true] {
+                let v: Vec<&(usize, Made)> = docs.iter().filter(|(_, m)| (m.first_open, m.hidden) == (first_open, hidden)).collect();
+                if v.is_empty() {
+                    continue;
+                }
+                let n = |f: &dyn Fn(&Made) -> bool| pct(v.iter().filter(|(_, m)| f(m)).count(), v.len());
+                eprintln!(
+                    "  {name}, 감추기 {}: 첫 쪽에 보임 {} (놓은 문단이 첫 쪽에 남은 것 가운데 {}), 본 쪽 모두에 보임 {}, 다시 열어도 같음 {}, 저장본도 같음 {} (저장 막힘 {}), 쪽 수 그대로 {}",
+                    if hidden { "있음" } else { "없음" },
+                    n(&|m| m.screen[0]),
+                    pct(v.iter().filter(|(_, m)| m.stays[1] && m.screen[0]).count(), v.iter().filter(|(_, m)| m.stays[1]).count()),
+                    n(&|m| m.screen.iter().all(|x| *x)),
+                    n(&|m| m.reopened.as_ref().is_some_and(|r| since(r) == since(&m.screen))), n(&|m| m.saved == Ok(true)),
+                    n(&|m| m.saved.is_err()), n(&|m| m.pages.0 == m.pages.1)
+                );
+                let odd = v.iter().filter(|(_, m)| {
+                    !hidden && (!m.screen.iter().all(|x| *x) || m.reopened.as_ref().is_none_or(|r| since(r) != since(&m.screen)) || m.saved != Ok(true))
+                });
+                for (i, m) in odd.take(20) {
+                    eprintln!("    #{i}: 화면 {:?}, 다시 연 것 {:?}, 저장본 {:?}, 놓은 문단이 첫 쪽에 남음(다시 조판만, 넣은 뒤) {:?}", m.screen, m.reopened, m.saved, m.stays);
+                }
+            }
+        }
+    }
+}
+
+// ---- 시간 ----
+
+/// 글이 빽빽한 쪽: 긴 문단 여덟. `notes`면 그 가운데 넷에 각주를 단다.
+fn dense(hwpx: bool, notes: bool) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).unwrap();
+    for p in 0..8 {
+        core.insert_text_native(0, p, 0, &"가나다라 마바사 아자차카 타파하 ".repeat(10)).unwrap();
+        if notes && p % 2 == 0 {
+            core.insert_footnote_native(0, p, 5).unwrap();
+            let c = core.document().sections[0].paragraphs[p].controls.iter().position(|c| matches!(c, Control::Footnote(_))).unwrap();
+            core.insert_text_in_footnote_native(0, p, c, 0, 2, &"각주 글이 한 줄을 채운다 ".repeat(4)).unwrap();
+        }
+    }
+    export(&mut core, hwpx).unwrap()
+}
+
+fn letter_times(label: &str, o: &[u8]) {
+    let Some(mut e) = open(o) else { return eprintln!("{label}: 고칠 수 없음") };
+    let core = e.core_mut_for_test();
+    let found = core.document().sections.iter().enumerate().find_map(|(s, sec)| {
+        sec.paragraphs.iter().flat_map(|p| &p.controls).filter_map(head_foot).find(|h| !h.2.is_empty()).map(|h| (s, h.0, h.1))
+    });
+    let (s, h, a) = match found {
+        Some(x) => x,
+        None => {
+            core.create_header_footer_native(0, true, 0).unwrap();
+            (0, true, 0)
+        }
+    };
+    let paras = core.document().sections[s].paragraphs.len();
+    let (mut letter, mut laid, mut paged, mut body, mut undo) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..15 {
+        let t = Instant::now();
+        core.insert_text_in_header_footer_native(s, h, a, 0, 0, "가").unwrap();
+        letter.push(ms(t));
+        // 쪽 나누기를 뺀 값과 쪽 나누기만의 값.
+        core.begin_batch_native().unwrap();
+        let t = Instant::now();
+        core.insert_text_in_header_footer_native(s, h, a, 0, 0, "가").unwrap();
+        laid.push(ms(t));
+        let t = Instant::now();
+        core.end_batch_native().unwrap();
+        paged.push(ms(t));
+        let t = Instant::now();
+        core.insert_text_native(s, paras - 1, 0, "가").unwrap();
+        body.push(ms(t));
+        let t = Instant::now();
+        core.refresh_section_native(s).unwrap();
+        undo.push(ms(t));
+    }
+    eprintln!(
+        "{label} {}쪽(그 구역 문단 {paras}, 머리말 {}): 머리말 글자 하나 {} = 쪽 나누기 뺀 것 {} + 쪽 나누기 {}; 본문 끝 문단 글자 하나 {}; 되돌리기의 다시 조판 {}",
+        core.page_count(),
+        if found.is_some() { "있던 것" } else { "만든 것" },
+        mid_max(letter), mid_max(laid), mid_max(paged), mid_max(body), mid_max(undo)
+    );
+}
+
+fn note_times(o: Vec<u8>, _hwpx: bool) -> Vec<[f64; 4]> {
+    caret_times(&o, |p| p.controls.iter().any(|c| matches!(c, Control::Footnote(_))))
+}
+
+/// `want`인 문단 여덟까지의 (고친 바로 뒤 `caret_rect`, 다시 물은 `caret_rect`, 고친 바로 뒤 `hit`, 다시 물은 `hit`) 시간.
+fn caret_times(o: &[u8], want: impl Fn(&Paragraph) -> bool) -> Vec<[f64; 4]> {
+    let Some(mut e) = open(o) else { return Vec::new() };
+    let mut at: Vec<TextPos> = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            if want(para) {
+                let offset = para.text.chars().count() as u32;
+                at.push(TextPos { section: s as u32, para: p as u32, offset, cell: vec![] });
+            }
+        }
+    }
+    at.truncate(8);
+    let mut out = Vec::new();
+    for pos in at {
+        // 쪽 그림 나무의 곳간을 비운다(고친 바로 뒤와 같은 상태).
+        let clear = |e: &mut DocEngine| {
+            let _ = e.core_mut_for_test().refresh_section_native(pos.section as usize);
+            e.after_change_for_test();
+        };
+        clear(&mut e);
+        let t = Instant::now();
+        let Ok(Some(r)) = e.caret_rect(&pos) else { continue };
+        let cold = ms(t);
+        let t = Instant::now();
+        let _ = e.caret_rect(&pos);
+        let warm = ms(t);
+        let (x, y) = (r.x, r.y + r.height / 2.0);
+        clear(&mut e);
+        let t = Instant::now();
+        let _ = e.hit(r.page, x, y);
+        let hit_cold = ms(t);
+        let t = Instant::now();
+        let _ = e.hit(r.page, x, y);
+        out.push([cold, warm, hit_cold, ms(t)]);
+    }
+    out
+}
+
+fn print_notes(label: &str, v: &[[f64; 4]]) {
+    let col = |k: usize| v.iter().map(|x| x[k]).collect::<Vec<_>>();
+    let slow = |k: usize| pct(v.iter().filter(|x| x[k] > 5.0).count(), v.len());
+    eprintln!("{label}: 문단 {}개(가운데 값/가장 큰 값)", v.len());
+    for (k, name) in ["caret_rect 고친 바로 뒤", "caret_rect 다시", "hit 고친 바로 뒤", "hit 다시"].iter().enumerate() {
+        eprintln!("  {name} {}, 5ms 넘음 {}", mid_max(col(k)), slow(k));
+    }
+}
+
+#[test]
+#[ignore = "시간 측정: release로 --ignored"]
+fn zone_times() {
+    letter_times("testkit hwp", &hwp_fixture(120));
+    letter_times("testkit hwpx", &hwpx_fixture(120));
+    for item in std::env::var("BITGEUL_LATENCY_PICK").unwrap_or_default().split(',') {
+        let Some((ext, idx)) = item.split_once(':') else { continue };
+        if let Some((_, p)) = corpus(ext).into_iter().find(|(i, _)| idx.parse() == Ok(*i)) {
+            letter_times(&format!("{ext} #{idx}"), &std::fs::read(p).unwrap());
+        }
+    }
+    for (ext, hwpx) in EXTS {
+        print_notes(&format!("testkit 빽빽한 쪽, 각주 넷 {ext}"), &note_times(dense(hwpx, true), hwpx));
+        print_notes(&format!("testkit 빽빽한 쪽, 각주 없음 {ext}"), &caret_times(&dense(hwpx, false), |_| true));
+        let all: Vec<[f64; 4]> = each(ext, hwpx, note_times).into_iter().flat_map(|(_, v)| v).collect();
+        print_notes(&format!("표본의 각주가 든 문단 {ext}"), &all);
+    }
+}
