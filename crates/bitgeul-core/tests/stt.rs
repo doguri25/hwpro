@@ -151,7 +151,7 @@ fn transcript_json_written_after_stop() {
 
 #[test]
 fn no_model_recording_still_works() {
-    // 기본: 모델이 정해지지 않았고(MODEL = None) 모델 파일도 없다 → 전사기 없음.
+    // 기본: 받을 모델은 정해져 있지만(`model::MODEL`) 이 데이터 폴더에는 모델 파일이 없다 → 전사기 없음.
     let t = env_with(Stt::new());
     let doc = open_doc(&t);
     let rec_id = cmd(&t, "rec_start", json!({ "docId": doc })).unwrap()["recId"].as_str().unwrap().to_string();

@@ -538,6 +538,8 @@ impl DocManager {
         let ext = match h.format {
             DocFormat::Hwp => "hwp",
             DocFormat::Hwpx => "hwpx",
+            // 마크다운 확장자는 둘이다: 고른 이름이 `.markdown`이면 그대로 둔다.
+            DocFormat::Markdown if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("markdown")) => "markdown",
             DocFormat::Markdown => "md",
             DocFormat::Odt => "odt",
             DocFormat::Hwp3 | DocFormat::Hml => return Err(ErrorCode::NotEditable),

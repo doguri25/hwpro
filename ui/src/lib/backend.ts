@@ -130,7 +130,10 @@ export interface RecLine {
   text: string;
 }
 
-/** `rec_status`의 답. `lines`는 전사가 없는 핵심부에서는 없을 수 있다(없으면 빈 목록으로 본다). */
+/**
+ * `rec_status`의 답. `lines`는 전사가 없는 핵심부에서는 없을 수 있다(없으면 빈 목록으로 본다).
+ * 멈춘 뒤에는 `recording: false`이고 나머지는 방금 녹음의 것이다(다음 녹음이 시작될 때까지).
+ */
 export interface RecStatus {
   recording: boolean;
   recId?: string | null;

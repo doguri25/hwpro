@@ -448,6 +448,8 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
         return Err(ErrorCode::WipeBlocked);
     }
     let roots = roots.map_err(|_| ErrorCode::WipeBlocked)?;
+    // 다 지울 때까지 새 녹음을 막는다(위에서 본 뒤 지우는 폴더에 녹음이 생기지 않게). 그 사이 시작됐으면 멈춘다.
+    let Some(hold) = cfg.recorder.hold_start() else { return Err(ErrorCode::WipeBlocked) };
 
     // 열린 문서를 저장한다. 다 끝내지 못했거나 저장할 곳이 필요하거나 문제가 난 문서가 있으면 멈춘다.
     if !docs.flush_all(FLUSH_WAIT) || !docs.at_risk().is_empty() || docs.untitled_unsaved_count() > 0 {
@@ -496,6 +498,7 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
         }
         leftover += left_here;
     }
+    hold.forget_last();
     Ok(WipeDone { removed_bytes: removed, keys_removed, leftover })
 }
 

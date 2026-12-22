@@ -17,7 +17,7 @@
   },
   {
     "code": "UNSUPPORTED_FORMAT",
-    "message": "빛글이 아직 열 수 없는 형식입니다. 지금은 hwp와 hwpx 문서를 엽니다."
+    "message": "빛글이 아직 열 수 없는 형식입니다. 지금은 hwp, hwpx, odt, 마크다운 문서를 엽니다."
   },
   {
     "code": "ENCRYPTED",

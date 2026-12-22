@@ -7,7 +7,7 @@ import { cmd, expect, foreignRequests, openDocs, pageGlyph, screenState, tabs, t
 // 규약의 오류 문구(계획서 "명령 규약" 절의 표 그대로).
 const MSG = {
   ENCRYPTED: '암호가 걸린 문서입니다. 암호를 넣어 여는 기능은 다음 판에 들어갑니다.',
-  UNSUPPORTED_FORMAT: '빛글이 아직 열 수 없는 형식입니다. 지금은 hwp와 hwpx 문서를 엽니다.',
+  UNSUPPORTED_FORMAT: '빛글이 아직 열 수 없는 형식입니다. 지금은 hwp, hwpx, odt, 마크다운 문서를 엽니다.',
   EMPTY_FILE: '빈 파일입니다. 내용이 없어 열 수 없습니다.',
 };
 
