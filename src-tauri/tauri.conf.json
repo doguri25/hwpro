@@ -49,7 +49,8 @@
         ],
         "mimeType": "application/x-hwp",
         "name": "한글 문서(hwp)",
-        "role": "Editor"
+        "role": "Editor",
+        "rank": "Alternate"
       },
       {
         "ext": [
@@ -57,7 +58,27 @@
         ],
         "mimeType": "application/hwp+zip",
         "name": "한글 문서(hwpx)",
-        "role": "Editor"
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "md",
+          "markdown"
+        ],
+        "mimeType": "text/markdown",
+        "name": "마크다운 문서",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "odt"
+        ],
+        "mimeType": "application/vnd.oasis.opendocument.text",
+        "name": "OpenDocument 텍스트(odt)",
+        "role": "Editor",
+        "rank": "Alternate"
       }
     ]
   }
