@@ -10,7 +10,7 @@ const PV: ParaVals = {
   align: 'justify', lineSpacing: { kind: 'percent', value: 160 }, indent: 0, marginLeft: 0, marginRight: 0,
   spaceBefore: 0, spaceAfter: 0, head: 'none', level: 0,
 };
-const ST: FormatState = { docId: 'd1', revision: 1, chars: { ...CV }, charsFirst: { ...CV }, paras: { ...PV }, parasFirst: { ...PV }, style: 0, locked: false };
+const ST: FormatState = { docId: 'd1', revision: 1, chars: { ...CV }, charsFirst: { ...CV }, paras: { ...PV }, parasFirst: { ...PV }, style: 0, locked: false, pageBreak: false };
 
 describe('다음 글 모양: 쌓기', () => {
   test('뒤에 온 값이 같은 항목을 덮고, 다른 항목은 남는다', () => {

@@ -1,6 +1,7 @@
 // 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds),
 // 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/요약`·`/음성모델`)은 P0이
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
+import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
@@ -18,7 +19,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'summary' | 'voiceModel' | 'pageBreak';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -32,6 +33,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   녹음: 'record',
   요약: 'summary',
   음성모델: 'voiceModel',
+  쪽나누기: 'pageBreak',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
@@ -79,6 +81,12 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
     { id: 'newDoc', name: '새문서', hint: NEW_DOC_TEXT.commandHint, keys: mac ? 'Cmd+N' : 'Ctrl+N' },
     { id: 'open', name: '열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
   ];
+}
+
+/** 명령 목록의 쪽 나누기 줄. 쪽을 나눌 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
+export function pageBreakItem(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'pageBreak', name: '쪽나누기', hint: PAGE_BREAK_TEXT.commandHint, keys: opts.mac ? 'Cmd+Enter' : 'Ctrl+Enter' };
+  return opts.disabled ? { ...row, disabled: true } : row;
 }
 
 /**

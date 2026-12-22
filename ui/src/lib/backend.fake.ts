@@ -105,6 +105,8 @@ interface FakeParaShape {
   tail: CharVals;
   para: ParaVals;
   style: number;
+  /** 쪽 나누기로 새 쪽에서 시작하는 문단. */
+  pageBreak: boolean;
 }
 
 /** 문서마다 달라질 수 있는 목록 설정(시험 손잡이 `configureFormat`). */
@@ -296,8 +298,16 @@ const ALIGNS: ReadonlySet<string> = new Set(['left', 'center', 'right', 'justify
 const DEFAULT_CFG: FormatCfg = { bullet: 1, numbering: 1, fontAddable: true };
 
 const newShape = (n: number): FakeParaShape => ({
-  chars: Array.from({ length: n }, () => DEFAULT_CHAR), tail: DEFAULT_CHAR, para: DEFAULT_PARA, style: 0,
+  chars: Array.from({ length: n }, () => DEFAULT_CHAR), tail: DEFAULT_CHAR, para: DEFAULT_PARA, style: 0, pageBreak: false,
 });
+/** 쪽마다 첫 문단 번호: 문단 `parasPerPage`개마다, 그리고 쪽 나누기가 켜진 문단에서 새 쪽이 시작한다. */
+const pageStarts = (shapes: FakeParaShape[]): number[] => {
+  const out = [0];
+  shapes.forEach((s, i) => {
+    if (i > 0 && (s.pageBreak || i - out[out.length - 1] >= FAKE_MODEL.parasPerPage)) out.push(i);
+  });
+  return out;
+};
 const cloneShapes = (s: FakeParaShape[]): FakeParaShape[] => s.map((x) => ({ ...x, chars: [...x.chars] }));
 const inRange = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
 /** 값마다 모두 같으면 그 값, 다르면 null. */
@@ -653,7 +663,7 @@ export class FakeBackend implements AppBackend {
     const head = STYLES[1];
     m.shapes[0] = {
       chars: m.shapes[0].chars.map((c) => ({ ...c, size: head.size, bold: true })),
-      tail: { ...DEFAULT_CHAR, size: head.size, bold: true }, para: head.para, style: head.id,
+      tail: { ...DEFAULT_CHAR, size: head.size, bold: true }, para: head.para, style: head.id, pageBreak: false,
     };
     const second = m.shapes[1].chars;
     for (let i = 0; i < second.length; i++) {
@@ -909,8 +919,7 @@ export class FakeBackend implements AppBackend {
 
   private pagesOf(e: Entry): PageBox[] {
     if (!e.model) return e.doc.pages;
-    const n = Math.max(1, Math.ceil(e.model.paragraphs.length / FAKE_MODEL.parasPerPage));
-    return Array.from({ length: n }, (_, i) => ({
+    return pageStarts(e.model.shapes).map((_, i) => ({
       index: i,
       width: FAKE_MODEL.pageWidth,
       height: FAKE_MODEL.pageHeight,
@@ -930,10 +939,10 @@ export class FakeBackend implements AppBackend {
   }
 
   private editableSvg(m: EditModel, page: number, box: PageBox): string {
-    const per = FAKE_MODEL.parasPerPage;
     const paras = this.effective(m);
+    const starts = pageStarts(m.shapes);
     const texts = paras
-      .slice(page * per, page * per + per)
+      .slice(starts[page], starts[page + 1])
       .map((t, i) => {
         const y = FAKE_MODEL.originY + i * FAKE_MODEL.lineHeight + FAKE_MODEL.lineHeight * 0.8;
         return `<text x="${FAKE_MODEL.originX}" y="${y}" font-size="16" xml:space="preserve">${esc(t)}</text>`;
@@ -1152,10 +1161,13 @@ export class FakeBackend implements AppBackend {
     const inCell = m && p.cell.length > 0 ? this.cellCaretRect(m, p) : null;
     if (inCell) return inCell;
     const per = FAKE_MODEL.parasPerPage;
+    // 문서 모형을 받지 못한 부름(그림·표·찾기)은 쪽 나누기를 모른다: 문단 20개마다 한 쪽으로 센다.
+    const starts = m ? pageStarts(m.shapes) : null;
+    const page = starts ? starts.findLastIndex((s) => s <= p.para) : Math.floor(p.para / per);
     return {
-      page: Math.floor(p.para / per),
+      page,
       x: FAKE_MODEL.originX + p.offset * FAKE_MODEL.charWidth,
-      y: FAKE_MODEL.originY + (p.para % per) * FAKE_MODEL.lineHeight,
+      y: FAKE_MODEL.originY + (p.para - (starts ? starts[page] : page * per)) * FAKE_MODEL.lineHeight,
       height: FAKE_MODEL.lineHeight,
     };
   }
@@ -1775,7 +1787,7 @@ export class FakeBackend implements AppBackend {
         const { para, offset } = c.at;
         {
           const sh = w.shapes[para];
-          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset) });
+          w.shapes.splice(para, 1, { ...sh, chars: sh.chars.slice(0, offset) }, { ...sh, chars: sh.chars.slice(offset), pageBreak: false });
         }
         this.movePics(w, (p) => {
           if (p.para < para) return { para: p.para, offset: p.offset };
@@ -1783,6 +1795,26 @@ export class FakeBackend implements AppBackend {
           return { para: p.para + 1, offset: p.offset };
         });
         return at0(c.at.para + 1, 0);
+      }
+      case 'PageBreak': {
+        // 핵심부와 같다: 문단 맨 앞이면 표시만, 가운데면 나눈다. 이미 그런 것은 할 일이 없다.
+        this.checkPos(c.at, paras);
+        const { para, offset } = c.at;
+        if (!c.on || offset === 0) {
+          if (w.shapes[para].pageBreak === c.on) return at0(para, offset);
+          if (c.on && locks?.has(para) && para > 0 && !locks.has(para - 1)) {
+            // 통째로 지켜지는 문단 앞: 앞 문단 끝에서 나누고(새 쪽 맨 위에 빈 문단) 알린다.
+            const at = this.applyCmd(w, { kind: 'PageBreak', at: at0(para - 1, cpLen(paras[para - 1])), on: true }, undefined, info);
+            w.skipped++;
+            return at;
+          }
+          guard(para);
+          w.shapes[para] = { ...w.shapes[para], pageBreak: c.on };
+          return at0(para, offset);
+        }
+        const at = this.applyCmd(w, { kind: 'SplitParagraph', at: c.at }, locks, info);
+        w.shapes[at.para] = { ...w.shapes[at.para], pageBreak: true };
+        return at;
       }
       case 'JoinWithPrevious': {
         this.checkPos(c.at, paras);
@@ -2037,6 +2069,7 @@ export class FakeBackend implements AppBackend {
       case 'InsertText':
       case 'SplitParagraph':
       case 'JoinWithPrevious':
+      case 'PageBreak':
         return { ...c.at, cell: [] };
       case 'DeleteRange':
         return { ...c.to, cell: [] };
@@ -2151,7 +2184,7 @@ export class FakeBackend implements AppBackend {
       const cleared = this.clearCompose(m);
       m.fonts = work.fonts;
       // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
-      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle');
+      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak');
       if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics]) === JSON.stringify([m.paragraphs, m.shapes, m.pics])) {
         if (cleared) m.revision++;
         return this.result(e, m, caret, null, work.skipped);
@@ -2233,11 +2266,12 @@ export class FakeBackend implements AppBackend {
       const paras = this.effective(m);
       const line = Math.floor((y - FAKE_MODEL.originY) / FAKE_MODEL.lineHeight);
       if (y < FAKE_MODEL.originY || line >= FAKE_MODEL.parasPerPage) return null;
-      const para = page * FAKE_MODEL.parasPerPage + line;
-      if (para >= paras.length) return null;
+      const starts = pageStarts(m.shapes);
+      const para = starts[page] + line;
+      if (para >= (starts[page + 1] ?? paras.length)) return null;
       const col = Math.floor((x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
       const pos = at0(para, Math.max(0, Math.min(col, cpLen(paras[para]))));
-      return { pos, rect: this.rectOf(pos) };
+      return { pos, rect: this.rectOf(pos, m) };
     });
   }
 
@@ -2250,7 +2284,7 @@ export class FakeBackend implements AppBackend {
         return r;
       }
       this.checkPos(pos, this.effective(m));
-      return this.rectOf(pos);
+      return this.rectOf(pos, m);
     });
   }
 
@@ -2269,7 +2303,7 @@ export class FakeBackend implements AppBackend {
         const from = p === s.para ? s.offset : 0;
         const to = p === t.para ? t.offset : cpLen(paras[p]);
         if (to <= from) continue;
-        const r = this.rectOf(at0(p, from));
+        const r = this.rectOf(at0(p, from), m);
         rects.push({ page: r.page, x: r.x, y: r.y, width: (to - from) * FAKE_MODEL.charWidth, height: r.height });
       }
       return { anchor: a, focus: f, rects };
@@ -2294,7 +2328,7 @@ export class FakeBackend implements AppBackend {
           break;
         case 'up':
         case 'down': {
-          px = preferredX ?? this.rectOf(pos).x;
+          px = preferredX ?? this.rectOf(pos, m).x;
           const para = pos.para + (motion === 'up' ? -1 : 1);
           if (para >= 0 && para <= last) {
             const col = Math.round((px - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
@@ -2315,7 +2349,7 @@ export class FakeBackend implements AppBackend {
           np = at0(last, cpLen(paras[last]));
           break;
       }
-      return { pos: np, rect: this.rectOf(np), preferredX: px };
+      return { pos: np, rect: this.rectOf(np, m), preferredX: px };
     });
   }
 
@@ -2640,7 +2674,7 @@ export class FakeBackend implements AppBackend {
     if (!m) {
       return {
         docId, revision: 0, chars: { ...DEFAULT_CHAR }, charsFirst: { ...DEFAULT_CHAR }, paras: { ...DEFAULT_PARA },
-        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: true,
+        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: true, pageBreak: false,
       };
     }
     this.checkPos(start, m.paragraphs);
@@ -2670,6 +2704,7 @@ export class FakeBackend implements AppBackend {
       parasFirst: { ...shapes[0].para },
       style: styles.size === 1 ? shapes[0].style : null,
       locked: m.viewOnly !== undefined || shapes.every((_, i) => locks?.has(start.para + i)),
+      pageBreak: shapes[0].pageBreak,
     };
   }
 

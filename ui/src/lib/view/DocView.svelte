@@ -27,6 +27,7 @@
   import { EditorSession } from '../edit/editor.svelte';
   import Overlay from '../edit/Overlay.svelte';
   import EditSurface from '../edit/EditSurface.svelte';
+  import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
   import FindOverlay from '../find/FindOverlay.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
   import type { FindSession } from '../find/findSession.svelte';
@@ -252,6 +253,7 @@
       }
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
+    s.onNote = (m) => onnotice?.(m);
     editor = s;
     const ps = new PictureSession(be, docId);
     pictures = ps;
@@ -431,6 +433,16 @@
     const g = pictureGate(tab);
     if ('notice' in g) return void onnotice?.(g.notice);
     void dropAt(e.clientX, e.clientY, files);
+  }
+
+  /** 커서 자리에서 쪽을 나눈다(막대 `/쪽나누기`. 글쇠와 같은 길). 나눴으면 true. 모두 보기·편집할 수 없는 문서면 false. */
+  export async function pageBreak(): Promise<boolean> {
+    if (mode === 'grid') {
+      onnotice?.(PAGE_BREAK_TEXT.grid);
+      return false;
+    }
+    surface?.commitComposition(true);
+    return (await editor?.pageBreak()) ?? false;
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */

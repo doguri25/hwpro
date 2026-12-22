@@ -5,6 +5,7 @@ import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, drained, drainedAll, EditorSession } from './editor.svelte';
 import type { BackendError } from '../backend';
+import { PAGE_BREAK_TEXT } from './pageBreakText';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 
@@ -79,6 +80,111 @@ describe('EditorSession', () => {
     expect(s.caret?.pos).toEqual(pos(0, 2));
     const last = editCalls(fake).at(-1)!.args as { cmds: EditCmd[] };
     expect(last.cmds).toEqual([{ kind: 'JoinWithPrevious', at: pos(1, 0) }]);
+  });
+
+  describe('쪽 나누기(N1)', () => {
+    const cmdsOf = (fake: FakeBackend) => editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+
+    test('가운데면 문단을 나누고, 되돌리기 한 번이면 처음으로', async () => {
+      const { fake, id, s, revs } = setup(['abcd', 'ef'], 0);
+      place(s, 0, 2);
+      s.dispatch({ kind: 'pageBreak' });
+      await s.idle();
+      expect(cmdsOf(fake)).toEqual([[{ kind: 'PageBreak', at: pos(0, 2), on: true }]]);
+      expect(fake.textOf(id)).toEqual(['ab', 'cd', 'ef']);
+      expect(s.caret).toMatchObject({ pos: pos(1, 0), rect: { page: 1 } });
+      expect(revs.at(-1)).toMatchObject({ pageCount: 2, edited: true });
+      s.dispatch({ kind: 'undo' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['abcd', 'ef']);
+      expect(revs.at(-1)).toMatchObject({ pageCount: 1 });
+    });
+
+    test('맨 앞이면 글은 그대로고, backspace는 쪽 나눔부터 지운 다음에 합친다', async () => {
+      const { fake, id, s, revs } = setup(['ab', 'cd'], 0);
+      place(s, 1, 0);
+      await expect(s.pageBreak()).resolves.toBe(true);
+      expect(fake.textOf(id)).toEqual(['ab', 'cd']);
+      expect(revs.at(-1)!.pageCount).toBe(2);
+      s.dispatch({ kind: 'backspace' });
+      await s.idle();
+      expect(cmdsOf(fake).at(-1)).toEqual([{ kind: 'PageBreak', at: pos(1, 0), on: false }]);
+      expect(fake.textOf(id)).toEqual(['ab', 'cd']);
+      expect(revs.at(-1)!.pageCount).toBe(1);
+      expect(s.caret?.pos).toEqual(pos(1, 0));
+      s.dispatch({ kind: 'backspace' });
+      await s.idle();
+      expect(cmdsOf(fake).at(-1)).toEqual([{ kind: 'JoinWithPrevious', at: pos(1, 0) }]);
+      expect(fake.textOf(id)).toEqual(['abcd']);
+    });
+
+    test('잇달아 누른 backspace도 차례대로: 쪽 나눔 → 합치기', async () => {
+      const { fake, id, s } = setup(['ab', 'cd'], 5);
+      place(s, 1, 0);
+      s.dispatch({ kind: 'pageBreak' });
+      s.dispatch({ kind: 'backspace' });
+      s.dispatch({ kind: 'backspace' });
+      await s.idle();
+      expect(cmdsOf(fake).map((c) => c[0].kind)).toEqual(['PageBreak', 'PageBreak', 'JoinWithPrevious']);
+      expect(fake.textOf(id)).toEqual(['abcd']);
+    });
+
+    test('쪽 나눔을 묻지 못하면 지금처럼 합친다', async () => {
+      const { fake, id, s } = setup(['ab', 'cd'], 0);
+      place(s, 1, 0);
+      await s.idle();
+      fake.docFormat = () => Promise.reject(new Error('못 물음'));
+      s.dispatch({ kind: 'backspace' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['abcd']);
+    });
+
+    test('선택이 있으면 지우고 그 자리에서 나눈다(되돌리기 한 번)', async () => {
+      const { fake, id, s } = setup(['abcd'], 0);
+      place(s, 0, 1);
+      place(s, 0, 3, true);
+      s.dispatch({ kind: 'pageBreak' });
+      await s.idle();
+      expect(cmdsOf(fake)).toEqual([[{ kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 3) }, { kind: 'PageBreak', at: pos(0, 1), on: true }]]);
+      expect(fake.textOf(id)).toEqual(['a', 'd']);
+      s.dispatch({ kind: 'undo' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['abcd']);
+    });
+
+    test('지켜지는 문단 맨 앞: 앞 문단 끝에서 나누고 빈 문단이 생긴 것을 알린다', async () => {
+      const { fake, id, s } = setup(['ab', 'cd'], 0);
+      const notes: string[] = [];
+      s.onNote = (m) => notes.push(m);
+      fake.lockParagraph(id, 1);
+      place(s, 1, 0);
+      await expect(s.pageBreak()).resolves.toBe(true);
+      expect(fake.textOf(id)).toEqual(['ab', '', 'cd']);
+      expect(s.caret?.pos).toEqual(pos(1, 0));
+      expect(notes).toEqual([PAGE_BREAK_TEXT.movedUp]);
+    });
+
+    test('나눌 수 없으면 거절을 알리고 문서는 그대로, 표 칸 안이면 보내지 않는다', async () => {
+      const fake = new FakeBackend({ clock: () => 0 });
+      const id = fake.addEditable('a.hwp', ['ab', 'cd']).docId;
+      const codes: string[] = [];
+      const notes: string[] = [];
+      const s = new EditorSession(fake, id, () => {}, undefined, (e) => codes.push(e.code));
+      s.onNote = (m) => notes.push(m);
+      fake.lockParagraph(id, 0);
+      fake.lockParagraph(id, 1);
+      place(s, 1, 0);
+      await expect(s.pageBreak()).resolves.toBe(false);
+      expect(codes).toEqual(['PART_LOCKED']);
+      expect(fake.textOf(id)).toEqual(['ab', 'cd']);
+      const sent = editCalls(fake).length;
+      s.caret = { pos: { section: 0, para: 1, offset: 0, cell: [{ control: 0, cell: 0, para: 0 }] }, rect: null };
+      await expect(s.pageBreak()).resolves.toBe(false);
+      expect(editCalls(fake)).toHaveLength(sent);
+      expect(notes).toEqual([PAGE_BREAK_TEXT.inCell]);
+      s.dispose();
+      await expect(s.pageBreak()).resolves.toBe(false);
+    });
   });
 
   test('backspace inside paragraph deletes one char', async () => {

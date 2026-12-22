@@ -30,7 +30,7 @@ function st(o: { chars?: Partial<CharMix>; first?: Partial<CharVals>; paras?: Pa
     docId: 'd1', revision: 1,
     chars: { ...CV, ...o.chars }, charsFirst: { ...CV, ...o.first },
     paras: { ...PV, ...o.paras }, parasFirst: { ...PV, ...o.pfirst },
-    style: o.style === undefined ? 0 : o.style, locked: o.locked ?? false,
+    style: o.style === undefined ? 0 : o.style, locked: o.locked ?? false, pageBreak: false,
   };
 }
 const CAT: DocCatalog = {

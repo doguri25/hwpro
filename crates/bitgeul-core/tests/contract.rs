@@ -158,6 +158,7 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableBorder { table: tbl_ref(), range: tbl_range(), kind: BorderKind::Outside },
         EditCmd::TableCreate { at: body(5, 0), rows: 3, cols: 4 },
         EditCmd::TableDelete { table: tbl_ref() },
+        EditCmd::PageBreak { at: body(2, 3), on: true },
     ]
 }
 fn tbl_ref() -> TableRef {
@@ -261,6 +262,7 @@ fn format_state() -> FormatState {
         paras_first: p,
         style: Some(0),
         locked: false,
+        page_break: false,
     }
 }
 fn doc_catalog() -> DocCatalog {
@@ -600,7 +602,8 @@ fn edit_cmds_roundtrip() {
             "TableFill",
             "TableBorder",
             "TableCreate",
-            "TableDelete"
+            "TableDelete",
+            "PageBreak"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

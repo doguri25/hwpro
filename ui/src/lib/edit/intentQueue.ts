@@ -8,6 +8,8 @@ export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
   | { kind: 'type'; text: string; pending?: CharProps } | { kind: 'compose'; text: string }
   | { kind: 'enter' } | { kind: 'backspace' } | { kind: 'delete' }
+  /** 커서 자리에서 새 쪽을 시작한다. `done`: 나눴으면(이미 나뉜 자리도) true, 거절·버림·칸 안이면 false. */
+  | { kind: 'pageBreak'; done?: (ok: boolean) => void }
   /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
   | { kind: 'paste'; text: string; later?: Promise<string | null> } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
@@ -89,6 +91,7 @@ export class IntentQueue {
       if (i.kind === 'probe') i.done(null);
       else if (i.kind === 'batch') i.done(null, null);
       else if (i.kind === 'format') i.done(null);
+      else if (i.kind === 'pageBreak') i.done?.(false);
       else if (i.kind === 'goto' || i.kind === 'turn') i.done();
     }
   }

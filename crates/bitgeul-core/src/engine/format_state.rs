@@ -19,6 +19,7 @@ use super::caret::{cmp_pos, same_container};
 use super::edit;
 use super::error::EngineError;
 use super::format::{self, paragraph};
+use super::page_break;
 use super::style;
 use super::DocEngine;
 use crate::preserve::Need;
@@ -280,7 +281,18 @@ impl DocEngine {
         let paras_first = pvals[0].clone();
         let style = (styles.len() == 1).then(|| u32::from(styles[0]));
         let locked = self.range_locked(&positions);
-        Ok(FormatState { doc_id: String::new(), revision: self.revision, chars, chars_first, paras, paras_first, style, locked })
+        let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);
+        Ok(FormatState {
+            doc_id: String::new(),
+            revision: self.revision,
+            chars,
+            chars_first,
+            paras,
+            paras_first,
+            style,
+            locked,
+            page_break,
+        })
     }
 
     /// 범위의 문단이 모두 잠겼는가(보기 전용이면 참).

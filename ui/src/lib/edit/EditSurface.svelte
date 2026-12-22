@@ -247,6 +247,18 @@
     if (blocked) return;
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
+    // 조합 중 쪽 나누기: 입력기가 먼저 확정하지 않고 글쇠를 넘긴 때다. 조합을 확정해 줄에 넣은 뒤 나눈다(모양 단축키와 같은 길).
+    // 확정 뒤 같은 글쇠가 한 번 더 와도 이미 나뉜 문단 맨 앞이라 아무 일도 없다.
+    if (e.isComposing || ime.composing) {
+      const it = editIntent(e, isMac, { inCell: (editor.caret?.pos.cell.length ?? 0) > 0 });
+      if (it !== null && typeof it === 'object' && it.kind === 'pageBreak') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitComposition(true);
+        editor.dispatch(it);
+        return;
+      }
+    }
     if (!e.isComposing && !ime.composing && e.keyCode === 229 && (e.ctrlKey || e.metaKey)) {
       run({ o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
       return;

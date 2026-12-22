@@ -8,7 +8,7 @@
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { docCommandItems, historyCommandItems, isFeatureCommand, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
+  import { docCommandItems, historyCommandItems, isFeatureCommand, pageBreakItem, parseCommand, tableCommandItems, type FeatureCommand } from './lib/chrome/commands';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
@@ -217,7 +217,7 @@
     if (tableList) return tableRows(tableList);
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []));
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), ...(docCaps(t.format).history ? historyCommandItems() : []));
     return rows;
   });
 
@@ -607,6 +607,7 @@
     if (item.id === 'picture') return void runCommand('그림');
     if (item.id === 'newDoc') return void runCommand('새문서');
     if (item.id === 'open') return void runCommand('열기');
+    if (item.id === 'pageBreak') return void runCommand(item.name);
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     const tp = pickTableItem(item);
     if (tp) {
@@ -939,7 +940,7 @@
   // ---- 첫 바퀴 기능(P0) ----
   function featureCtx(): FeatureCtx {
     return {
-      tab: tab ? { docId: tab.docId, name: tab.name, status: tab.status } : null,
+      tab: tab ? { docId: tab.docId, name: tab.name, status: tab.status, format: tab.format } : null,
       backend,
       view: docView,
       layer: featureLayer,

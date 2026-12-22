@@ -19,6 +19,7 @@ pub mod find;
 pub(crate) mod format;
 pub mod history;
 pub mod journal;
+pub(crate) mod page_break;
 pub mod pages;
 /// PDF 만들기(첫 바퀴 B1).
 pub mod pdf;
@@ -480,6 +481,9 @@ impl DocEngine {
         if format::is_format_cmd(cmd) {
             return self.exec_format(index, cmd, base);
         }
+        if matches!(cmd, EditCmd::PageBreak { .. }) {
+            return self.exec_page_break(index, cmd, base);
+        }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
         let (a, cells) = if table::is_table_cmd(cmd) {
@@ -490,6 +494,23 @@ impl DocEngine {
         let caret = a.caret.clone();
         let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
         Ok(Step { applied, caret, skipped: 0, cells })
+    }
+
+    /// 쪽 나누기 하나(N1). 잠긴 문단의 맨 앞이면, 앞 문단이 열려 있을 때 앞 문단 끝에서 나누고 `skipped` 1로 알린다
+    /// (`page_break::before_locked`). 기록에는 실제로 한 명령이 남는다. 할 일이 없으면 기록하지 않는다.
+    fn exec_page_break(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        let (run, skipped) = match self.check_locks(base, cmd) {
+            Ok(()) => (cmd.clone(), 0),
+            Err(e) => match page_break::before_locked(&self.core, cmd) {
+                Some(prev) if self.check_locks(base, &prev).is_ok() => (prev, 1),
+                _ => return Err(e),
+            },
+        };
+        self.injected_failure(index)?;
+        Ok(match page_break::exec(&mut self.core, &mut self.journal, &run)? {
+            Some(a) => Step { caret: a.caret.clone(), applied: vec![a], skipped, cells: None },
+            None => Step { caret: edit::start_pos(cmd), applied: Vec::new(), skipped: 0, cells: None },
+        })
     }
 
     /// 시험 고리: `fail_after_for_test(n)`이면 명령 n개를 실행한 뒤 실패를 흉내 낸다(한 번만).
@@ -997,6 +1018,10 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
             .into_iter()
             .map(|t| (top_para(&t.pos), Need::Whole))
             .collect()),
+        // 쪽 나누기(N1): 표시만 바꾸면 그 문단 글 자리, 문단을 나누면 통째. 할 일이 없으면 묻지 않는다.
+        EditCmd::PageBreak { at, on } => {
+            Ok(page_break::lock_need(core, at, *on)?.map(|need| (at.clone(), need)).into_iter().collect())
+        }
         // 표 명령(M3e)도 표를 품은(새 표는 넣을) 최상위 문단 하나를 통째로 묻는다(칸 안 표도 품은 최상위 문단으로).
         _ if table::is_table_cmd(cmd) => Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect()),
         _ => Err(EngineError::unsupported()),

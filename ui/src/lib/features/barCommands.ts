@@ -8,8 +8,10 @@ import type { AppBackend, RecInfo } from '../backend';
 import { BackendError } from '../backend';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
-import type { DocId, DocStatus } from '../protocol';
+import { NOT_EDITABLE_TEXT, type DocId, type DocStatus } from '../protocol';
 import type { FeatureCommand } from '../chrome/commands';
+import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+import { docCaps } from '../format/docCaps';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
 import type DocView from '../view/DocView.svelte';
@@ -45,7 +47,7 @@ export interface FeatureLayerApi {
 /** `runFeature`가 받는 것. App이 부를 때마다 새로 만든다(지금 탭·보기가 바뀌므로). */
 export interface FeatureCtx {
   /** 지금 탭. 문서가 없으면 null. `status.state === 'ready'`인지는 기능이 본다. */
-  tab: { docId: DocId; name: string; status: DocStatus } | null;
+  tab: { docId: DocId; name: string; status: DocStatus; format?: string | null } | null;
   /** 핵심부 명령(기능 과제가 메서드를 더한다). */
   backend: AppBackend;
   /** 지금 문서 보기(DocView). 쪽 보기가 없으면 undefined. `/쪽`(B4)이 여기서 모두 보기를 부른다. */
@@ -126,6 +128,23 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       if (!ctx.view) return false;
       await ctx.view.showAll();
       return true;
+    case 'pageBreak': {
+      // N1: 커서 자리에서 쪽을 나눈다. 글쇠(Ctrl/Cmd+Enter)와 같은 길이고, 나누지 못한 까닭은 보기가 알린다.
+      const t = ctx.tab;
+      if (!t || t.status.state !== 'ready') {
+        ctx.say(PAGE_BREAK_TEXT.noDoc);
+        return false;
+      }
+      const caps = docCaps(t.format);
+      const { editable, reason } = t.status.editable;
+      if (!caps.format || !editable) {
+        ctx.say(!caps.format ? caps.note : reason ? NOT_EDITABLE_TEXT[reason] : PAGE_BREAK_TEXT.viewOnly, 5000);
+        return false;
+      }
+      if (!(await ctx.view?.pageBreak())) return false;
+      ctx.focusDoc();
+      return true;
+    }
     case 'voiceModel': {
       // E2: 설정 섬을 열고 "음성 모델" 구역에 초점을 둔다(구역에서 Enter로 받는다).
       if (!ctx.layer) return false;

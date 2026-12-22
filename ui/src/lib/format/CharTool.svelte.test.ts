@@ -9,7 +9,7 @@ const para: ParaVals = {
   spaceBefore: 0, spaceAfter: 0, head: 'none', level: 0,
 };
 const baseState = (over: Partial<FormatState> = {}): FormatState => ({
-  docId: 'd1', revision: 1, chars: { ...vals }, charsFirst: vals, paras: para, parasFirst: para, style: 0, locked: false, ...over,
+  docId: 'd1', revision: 1, chars: { ...vals }, charsFirst: vals, paras: para, parasFirst: para, style: 0, locked: false, pageBreak: false, ...over,
 });
 const catalog: DocCatalog = {
   docId: 'd1', revision: 1, styles: [], fonts: [], colors: ['#123456'], bullet: null, numbering: null, fontAddable: true,

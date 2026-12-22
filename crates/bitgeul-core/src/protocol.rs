@@ -657,6 +657,11 @@ pub enum EditCmd {
     TableCreate { at: TextPos, rows: u16, cols: u16 },
     #[serde(rename_all = "camelCase")]
     TableDelete { table: TableRef },
+    /// 쪽 나누기(N1, 본문만. 표 칸 안이면 `NOT_EDITABLE`). `on`: 문단 맨 앞이면 그 문단에 쪽 나눔만 켜고, 가운데·끝이면
+    /// 그 자리에서 문단을 나눠 뒤 문단을 새 쪽에서 시작한다. `on: false`: 그 문단의 쪽 나눔을 끈다(`offset`은 보지 않는다).
+    /// 이미 그런 상태면 아무것도 하지 않는다.
+    #[serde(rename_all = "camelCase")]
+    PageBreak { at: TextPos, on: bool },
 }
 
 // ---- M3d 글자·문단 모양과 스타일 ----
@@ -838,6 +843,8 @@ pub struct FormatState {
     pub style: Option<u32>,
     /// 범위의 문단이 모두 잠김(또는 보기 전용).
     pub locked: bool,
+    /// 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작하는가(N1). 표 칸 안이면 늘 거짓.
+    pub page_break: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1204,7 +1211,8 @@ pub struct EditResult {
     pub page_count: u32,
     /// 그림 명령이면 그 그림, 지우기·글 명령이면 None. JSON에는 늘 키가 있고 null일 수 있다.
     pub picture: Option<PicRef>,
-    /// 잠겨서 건너뛴 문단 수(모양 명령). JSON에는 늘 키가 있다.
+    /// 잠겨서 건너뛴 문단 수(모양 명령). 쪽 나누기는 잠긴 문단 앞이라 앞 문단 끝에서 나눴으면 1이다(새 쪽 맨 위에 빈
+    /// 문단이 생긴다). JSON에는 늘 키가 있다.
     pub skipped: u32,
     /// 표 명령이 정한 칸 선택(합치기 뒤 합친 칸 등), 그 밖에는 None. JSON에는 늘 키가 있고 null일 수 있다.
     pub cells: Option<CellSel>,

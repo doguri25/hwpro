@@ -65,6 +65,8 @@ export type EditCmd =
   | { kind: 'SplitParagraph'; at: TextPos }
   | { kind: 'JoinWithPrevious'; at: TextPos }
   | { kind: 'ReplaceRange'; start: TextPos; end: TextPos; text: string; expect: string }
+  /** 쪽 나누기: on = `at`에서 새 쪽을 시작(문단 맨 앞이면 표시만, 가운데면 문단을 나눈다), off = 그 문단의 쪽 나눔을 지운다. */
+  | { kind: 'PageBreak'; at: TextPos; on: boolean }
   // ---- M3c 그림 넣기 (그림 명령은 `docEdit`의 cmds에 혼자 온다) ----
   | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
   | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
@@ -183,7 +185,9 @@ export interface ParaVals { align: Align; lineSpacing: LineSpacingVal; indent: n
   spaceBefore: number; spaceAfter: number; head: HeadKind; level: number }
 export type ParaMix = { [K in keyof ParaVals]: ParaVals[K] | null };
 export interface FormatState { docId: DocId; revision: number; chars: CharMix; charsFirst: CharVals;
-  paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean }
+  paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean;
+  /** 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작한다. */
+  pageBreak: boolean }
 export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
   colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
 /** 알약의 저장 상태 글. */
@@ -507,7 +511,7 @@ const PARA_CHECKS: Record<string, (x: unknown) => boolean> = {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked']) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isMixOf(v.chars, CHAR_CHECKS, true) &&
@@ -515,7 +519,8 @@ export function isFormatState(v: unknown): v is FormatState {
     isMixOf(v.paras, PARA_CHECKS, true) &&
     isMixOf(v.parasFirst, PARA_CHECKS, false) &&
     (v.style === null || isUint(v.style)) &&
-    isBool(v.locked)
+    isBool(v.locked) &&
+    isBool(v.pageBreak)
   );
 }
 
@@ -547,6 +552,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
     case 'SplitParagraph':
     case 'JoinWithPrevious':
       return hasExactKeys(v, ['kind', 'at']) && isTextPos(v.at);
+    case 'PageBreak':
+      return hasExactKeys(v, ['kind', 'at', 'on']) && isTextPos(v.at) && isBool(v.on);
     case 'ReplaceRange':
       return (
         hasExactKeys(v, ['kind', 'start', 'end', 'text', 'expect']) &&

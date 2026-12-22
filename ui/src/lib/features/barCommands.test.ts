@@ -1,5 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
-import { FEATURE_NAMES, isFeatureCommand, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { FEATURE_NAMES, isFeatureCommand, pageBreakItem, parseCommand, type FeatureCommand } from '../chrome/commands';
+import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
+import { NOT_EDITABLE_TEXT, type DocStatus, type Editability } from '../protocol';
 import { FORMAT_COMMANDS } from '../format/formatCmds';
 import { TABLE_COMMANDS } from '../table/tableCmds';
 import type { RecStatus } from '../backend';
@@ -41,6 +44,7 @@ describe('기능 명령 읽기', () => {
       ['/녹음', 'record'],
       ['/요약', 'summary'],
       ['/음성모델', 'voiceModel'],
+      ['/쪽나누기', 'pageBreak'],
     ];
     for (const [text, kind] of want) {
       const c = parseCommand(text);
@@ -74,6 +78,52 @@ describe('기능 명령 읽기', () => {
     expect(parseCommand('/열기')).toEqual({ kind: 'open' });
     expect(parseCommand(`/${HISTORY_TEXT.commandName}`)).toEqual({ kind: 'history' });
     expect(parseCommand('/없는명령')).toEqual({ kind: 'unknown', name: '없는명령' });
+  });
+});
+
+describe('/쪽나누기(N1)', () => {
+  const ready = (editable: Editability): DocStatus => ({
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+  });
+  const EDITABLE: Editability = { editable: true, reason: null };
+  const run = async (tab: FeatureCtx['tab'], broke = true) => {
+    const pageBreak = vi.fn(async () => broke);
+    const { c, said } = ctx({ tab, view: { pageBreak } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature({ kind: 'pageBreak', arg: '' }, c), pageBreak, said, focusDoc: c.focusDoc };
+  };
+
+  test('고칠 수 있는 한글 문서면 보기의 쪽 나누기를 부르고 종이로 돌아간다', async () => {
+    for (const format of ['hwp', 'hwpx', undefined]) {
+      const r = await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format });
+      expect([r.done, r.said]).toEqual([true, []]);
+      expect(r.pageBreak).toHaveBeenCalledTimes(1);
+      expect(r.focusDoc).toHaveBeenCalledTimes(1);
+    }
+    // 나누지 못했으면(까닭은 보기가 알린다) 막대를 비우지 않는다.
+    const r = await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwp' }, false);
+    expect(r.done).toBe(false);
+    expect(r.focusDoc).not.toHaveBeenCalled();
+  });
+
+  test('마크다운·ODT·보기 전용·문서 없음은 보내지 않고 까닭을 알린다', async () => {
+    const viewOnly: Editability = { editable: false, reason: 'NOT_PRESERVABLE' };
+    for (const [tab, text] of [
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'md' }, MD_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'odt' }, ODT_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready(viewOnly), format: 'hwp' }, NOT_EDITABLE_TEXT.NOT_PRESERVABLE],
+      [null, PAGE_BREAK_TEXT.noDoc],
+    ] as const) {
+      const r = await run(tab);
+      expect([r.done, r.said]).toEqual([false, [text]]);
+      expect(r.pageBreak).not.toHaveBeenCalled();
+    }
+  });
+
+  test('명령 목록의 줄', () => {
+    expect(pageBreakItem()).toMatchObject({ id: 'pageBreak', name: '쪽나누기', keys: 'Ctrl+Enter' });
+    expect(pageBreakItem({ mac: true, disabled: true })).toMatchObject({ keys: 'Cmd+Enter', disabled: true });
+    // 목록에서 고른 이름이 그대로 명령이다.
+    expect(parseCommand(pageBreakItem().name)).toEqual({ kind: 'pageBreak', arg: '' });
   });
 });
 

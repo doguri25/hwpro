@@ -50,5 +50,6 @@
     "level": 0
   },
   "style": 0,
-  "locked": false
+  "locked": false,
+  "pageBreak": false
 }

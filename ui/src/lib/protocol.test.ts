@@ -54,7 +54,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 24 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 25 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -485,6 +485,16 @@ describe('모양 계약', () => {
     expect(isEditCmd({ kind: 'ApplyStyle', start: P, end: P })).toBe(false); // style 없음
     expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { align: 'middle' } })).toBe(false);
     expect(isEditResult({ ...editResultJson, skipped: undefined })).toBe(false);
+  });
+
+  test('쪽 나누기 명령과 지금 쪽 나눔(N1)', () => {
+    const cmds = find('edit_cmds.json') as { kind: string }[];
+    expect(isEditCmd(cmds.find((c) => c.kind === 'PageBreak'))).toBe(true);
+    expect(isEditCmd({ kind: 'PageBreak', at: P, on: false })).toBe(true);
+    expect(isEditCmd({ kind: 'PageBreak', at: P })).toBe(false);
+    expect(isEditCmd({ kind: 'PageBreak', at: P, on: 1 })).toBe(false);
+    expect(isFormatState({ ...formatStateJson, pageBreak: true })).toBe(true);
+    expect(isFormatState({ ...formatStateJson, pageBreak: undefined })).toBe(false);
   });
 
   test('모양 명령 가드는 빠진 키를 받고 모르는 키·잘못된 값을 거절한다', () => {

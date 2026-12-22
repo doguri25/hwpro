@@ -9,6 +9,7 @@ import { BackendError } from '../backend';
 import type { Backend, Caret, CaretRect, CharProps, DocId, EditCmd, EditResult, Selection, TextPos } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent } from './intentQueue';
+import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { textToCmds } from './textCmds';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
@@ -148,6 +149,8 @@ export class EditorSession {
    * 그 돌아가기를 되돌린다). true를 주면 그 일을 받은 것이다. 위쪽(App)이 단다.
    */
   onUndoEmpty: (() => boolean) | null = null;
+  /** 거절은 아니지만 알릴 것이 있을 때(쪽 나누기: 칸 안이라 보내지 않음, 앞 문단 끝에서 나눔). 위쪽(DocView)이 단다. */
+  onNote: ((msg: string) => void) | null = null;
   /** 모양 명령(`format`)이 보낸 묶음과 그때의 선택: 그 결과를 반영할 때 선택을 거두지 않는다. */
   private hold: { cmds: EditCmd[]; sel: Selection; text: string | null } | null = null;
   // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
@@ -204,6 +207,12 @@ export class EditorSession {
   async addPending(props: CharProps): Promise<boolean> {
     const out = await this.formatWith(async () => ({ pending: props }));
     return out?.ok ?? false;
+  }
+
+  /** 커서 자리에서 쪽을 나눈다(막대 `/쪽나누기`. 글쇠와 같은 의도다). 나눴으면(이미 나뉜 자리도) true. */
+  pageBreak(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    return new Promise((done) => this.dispatch({ kind: 'pageBreak', done }));
   }
 
   /** 줄에 넣고 돌린다. */
@@ -482,6 +491,7 @@ export class EditorSession {
         } finally {
           if (i.kind === 'batch') i.done(null, err);
           else if (i.kind === 'format') i.done(null);
+          else if (i.kind === 'pageBreak') i.done?.(false);
         }
       })
       .finally(() => {
@@ -630,6 +640,17 @@ export class EditorSession {
         return this.edit(typeCmds(erase, at, i.text, i.pending), i.text, erase.length === 0);
       case 'enter':
         return this.edit([...erase, { kind: 'SplitParagraph', at }]);
+      case 'pageBreak': {
+        if (at.cell.length > 0) {
+          await this.leaveSlot();
+          if (!this.disposed) this.onNote?.(PAGE_BREAK_TEXT.inCell);
+          return i.done?.(false);
+        }
+        const r = await this.send([...erase, { kind: 'PageBreak', at, on: true }]);
+        // 커서 문단을 고칠 수 없어 앞 문단 끝에서 나눴다(핵심부가 `skipped`로 알린다): 빈 문단이 생긴 것을 알린다.
+        if (r.skipped > 0 && !this.disposed) this.onNote?.(PAGE_BREAK_TEXT.movedUp);
+        return i.done?.(true);
+      }
       case 'paste': {
         // later는 줄에서 이 붙여넣기보다 앞선 복사 물음이 푸는 약속이라 여기서는 이미 풀려 있다.
         const text = i.later ? ((await i.later) ?? i.text) : i.text;
@@ -641,7 +662,11 @@ export class EditorSession {
         return this.edit(erase);
       case 'backspace': {
         if (sel) return this.edit(erase);
-        if (at.offset === 0) return this.edit([{ kind: 'JoinWithPrevious', at }]);
+        if (at.offset === 0) {
+          // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다).
+          if (await this.startsPage(at)) return this.edit([{ kind: 'PageBreak', at, on: false }]);
+          return this.edit([{ kind: 'JoinWithPrevious', at }]);
+        }
         const m = await this.backend.docMove(this.docId, at, 'left', null);
         if (samePos(m.pos, at)) return;
         return this.edit([{ kind: 'DeleteRange', from: m.pos, to: at }]);
@@ -704,6 +729,16 @@ export class EditorSession {
         this.setSelection(null);
         return;
       }
+    }
+  }
+
+  /** `at`의 본문 문단에 쪽 나누기가 켜져 있나. 못 물으면 false(지금처럼 합친다). */
+  private async startsPage(at: TextPos): Promise<boolean> {
+    if (at.cell.length > 0 || at.para === 0) return false;
+    try {
+      return (await this.backend.docFormat(this.docId, at, at)).pageBreak;
+    } catch {
+      return false;
     }
   }
 

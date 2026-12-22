@@ -12,7 +12,7 @@ function state(chars: Partial<Record<keyof CharVals, unknown>> = {}, first: Part
     docId: 'd1', revision: 1,
     chars: { ...vals, ...chars } as FormatState['chars'],
     charsFirst: { ...vals, ...first },
-    paras: para, parasFirst: para, style: 0, locked: false,
+    paras: para, parasFirst: para, style: 0, locked: false, pageBreak: false,
   };
 }
 const catalog = (colors: string[]): DocCatalog => ({

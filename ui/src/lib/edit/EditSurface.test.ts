@@ -294,6 +294,33 @@ describe('EditSurface', () => {
     expect(e.defaultPrevented).toBe(false);
   });
 
+  test('ctrl+enter while composing commits the text first, then breaks the page once', async () => {
+    const { ta, fake, id, editor } = await setup(['가나']);
+    await editor.caretAt({ section: 0, para: 0, offset: 1, cell: [] });
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '한' }));
+    // 조합 중인 채로 글쇠가 넘어온 입력기: 조합 글이 먼저 들어가고 그 뒤에서 나뉜다.
+    expect(key(ta, 'Enter', { ctrlKey: true, isComposing: true }).defaultPrevented).toBe(true);
+    // 늦게 온 확정과, 확정 뒤 다시 온 같은 글쇠는 글도 쪽도 더하지 않는다.
+    ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+    key(ta, 'Enter', { ctrlKey: true });
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['가한', '나']);
+    expect((await fake.docPages(id)).pageCount).toBe(2);
+    expect(editor.caret?.pos).toEqual({ section: 0, para: 1, offset: 0, cell: [] });
+  });
+
+  test('ctrl+enter after the input method committed goes the normal way', async () => {
+    const { ta, fake, id, editor } = await setup(['']);
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '한' }));
+    ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+    key(ta, 'Enter', { ctrlKey: true });
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['한', '']);
+    expect((await fake.docPages(id)).pageCount).toBe(2);
+  });
+
   test('focus state is reported', async () => {
     const { ta, fake, id, editor, scroller } = await setup(['']);
     let focused = false;
@@ -650,15 +677,16 @@ describe('EditSurface tables', () => {
     expect(edits().slice(before)).toEqual([[{ kind: 'InsertText', at, text: 'B' }]]);
   });
 
-  test('outside a table tab still types a tab and ctrl+enter is left alone', async () => {
+  test('outside a table tab still types a tab and ctrl+enter breaks the page', async () => {
     const { editor, ta, edits } = await setupTable();
     const outside = { section: 0, para: 0, offset: 0, cell: [] };
     await editor.caretAt(outside);
-    expect(key(ta, 'Enter', { ctrlKey: true }).defaultPrevented).toBe(false);
+    // 표 길은 받지 않는다(줄을 넣지 않는다). 칸 밖 Ctrl+Enter는 쪽 나누기다(두 번째 바퀴 N1).
+    expect(key(ta, 'Enter', { ctrlKey: true }).defaultPrevented).toBe(true);
     expect(key(ta, 'Tab').defaultPrevented).toBe(true);
     await wait();
     await editor.idle();
-    expect(edits()).toEqual([[{ kind: 'InsertText', at: outside, text: '\t' }]]);
+    expect(edits()).toEqual([[{ kind: 'PageBreak', at: outside, on: true }], [{ kind: 'InsertText', at: outside, text: '\t' }]]);
   });
 
   test('tab moves to next cell instead of typing a tab', async () => {

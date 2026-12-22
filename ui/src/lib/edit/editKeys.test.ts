@@ -17,6 +17,14 @@ describe.each([
     expect(editIntent(k('Delete'), mac)).toEqual({ kind: 'delete' });
   });
 
+  test('mod+enter breaks the page outside a table cell', () => {
+    expect(editIntent(k('Enter', mod(mac)), mac)).toEqual({ kind: 'pageBreak' });
+    // 칸 안에서는 나눌 수 없다: 표 길이 받지 않은 것은 삼킨다(줄 바꿈으로도 새지 않는다).
+    expect(editIntent(k('Enter', mod(mac)), mac, { inCell: true })).toBe('swallow');
+    expect(editIntent(k('Enter', { ...mod(mac), shiftKey: true }), mac)).toBeNull();
+    expect(editIntent(k('Enter', { ...mod(mac), altKey: true }), mac)).toBeNull();
+  });
+
   test('tab types a tab only without modifiers', () => {
     expect(editIntent(k('Tab'), mac)).toEqual({ kind: 'type', text: '\t' });
     expect(editIntent(k('Tab', { shiftKey: true }), mac)).toBeNull();
