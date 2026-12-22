@@ -9,7 +9,7 @@ const QUIET: usize = 15;
 /// `pcm`을 끊을 자리(표본 수). `min` 표본 뒤에서 가장 조용한 0.3초의 가운데이고, 비슷하게 조용한 곳이 여럿이면 뒤엣것이다.
 /// `pcm`이 짧아 찾을 곳이 없으면 통째로(길이 그대로).
 pub fn quiet_cut(pcm: &[f32], min: usize) -> usize {
-    let power: Vec<f32> = pcm.chunks_exact(FRAME).map(|f| f.iter().map(|x| x * x).sum::<f32>() / FRAME as f32).collect();
+    let power: Vec<f32> = pcm.as_chunks::<FRAME>().0.iter().map(|f| f.iter().map(|x| x * x).sum::<f32>() / FRAME as f32).collect();
     // `windows`의 i번째 = 칸 i..i+QUIET의 평균.
     let quiet: Vec<f32> = power.windows(QUIET).map(|w| w.iter().sum::<f32>() / QUIET as f32).collect();
     let first = min.div_ceil(FRAME);

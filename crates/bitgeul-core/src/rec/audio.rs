@@ -82,7 +82,7 @@ impl Pcm {
             .and_then(|_| self.file.read_exact(&mut self.bytes))
             .map_err(|_| ErrorCode::ReadFailed)?;
         out.clear();
-        out.extend(self.bytes.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0));
+        out.extend(self.bytes.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0));
         Ok(())
     }
 }
