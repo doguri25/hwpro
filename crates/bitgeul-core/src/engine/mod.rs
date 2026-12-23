@@ -4,7 +4,7 @@
 //! M2 편집(계획서 "편집 모형"): `apply`가 요청 하나를 rhwp 배치 하나(조판 1회)로 실행하고,
 //! 문서가 바뀔 때마다 `after_change`가 수정 번호를 올리고 쪽 캐시를 버리고 쪽 정보를 다시 모은다.
 //! 파일 나눔: `edit.rs` 본문 명령, `cell.rs` 칸 명령(T3), `caret.rs` 커서·선택(T4),
-//! `history.rs` 되돌리기(T5), `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
+//! `history.rs` 되돌리기(T5), `look.rs` 글이 아닌 문단 값 지키기, `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
 mod base;
@@ -21,6 +21,7 @@ pub mod find;
 pub(crate) mod format;
 pub mod history;
 pub mod journal;
+mod look;
 pub(crate) mod page_break;
 mod page_fit;
 pub(crate) mod page_number;

@@ -99,7 +99,7 @@ fn chars(p: &Paragraph) -> usize {
     p.text.chars().count()
 }
 
-fn paras_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Vec<Paragraph>, EngineError> {
+pub(crate) fn paras_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Vec<Paragraph>, EngineError> {
     let bad = EngineError::bad_position;
     let step = pos.cell.first().ok_or_else(bad)?;
     let section = core.document_mut().sections.get_mut(pos.section as usize).ok_or_else(bad)?;

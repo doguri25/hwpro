@@ -14,6 +14,7 @@ use rhwp::DocumentCore;
 use super::edit::{split_slot, touch, Applied, EndKeep, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
+use super::look::keeping_space_marks;
 use crate::preserve::{para_breaks, Need, BREAK_COLUMN, BREAK_PAGE};
 use crate::protocol::{EditCmd, TextPos};
 
@@ -163,7 +164,9 @@ pub(crate) fn exec(
     if act == Act::Nothing {
         return Ok(None);
     }
-    let (caret, undo) = with_snapshot(core, journal, at.section, |core, journal| run(core, journal, at, act))?;
+    let (caret, undo) = with_snapshot(core, journal, at.section, |core, journal| {
+        keeping_space_marks(core, at, (at.para, at.para), |core| run(core, journal, at, act))
+    })?;
     Ok(Some(Applied { forward: cmd.clone(), undo, caret }))
 }
 

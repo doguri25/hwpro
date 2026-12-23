@@ -17,8 +17,8 @@ use bitgeul_core::preserve::records::{cfb_streams, compressed, plain};
 use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
 use bitgeul_core::testkit::{edit_fixture, table_fixture2, EditFixture};
-use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::control::{Bookmark, Control};
+use rhwp::model::paragraph::{MarkpenMark, Paragraph, RangeTag};
 use rhwp::DocumentCore;
 
 const TAGS: &str = "/RhwpLineSegTags";
@@ -400,6 +400,153 @@ fn undone_delete_and_join_bring_back_the_look_of_empty_lines() {
         insert(&mut e, body(0, 0), "가", 9_000_000);
         let out = save(&mut e);
         assert_eq!(looks(DocEngine::open(&out).expect("저장본 열기").core_for_test(), cell), before, "칸 {cell}, hwpx {hwpx}: 다른 곳을 고친 저장본");
+    }
+}
+
+// ── 글이 아닌 것도 지킨다: 빈칸 표기, 형광펜, 탭 정보, 옮겨지지 않는 개체 ──
+
+/// 한/글의 제어 문자로 저장하는 표시 비트: 숨은 하이픈(U+00AD), 묶음 빈칸(U+00A0), 고정폭 빈칸(U+2007).
+const HYPHEN: u32 = 1 << 24;
+const BOUND: u32 = 1 << 30;
+const FIGURE: u32 = 1 << 31;
+
+/// [`spaced_doc`]의 문단들을 `change`로 고쳐 다시 쓴 문서.
+fn changed_doc(cell: bool, hwpx: bool, change: impl FnOnce(&mut [Paragraph])) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&spaced_doc(cell, false)).expect("열기");
+    let s = &mut core.document_mut().sections[0];
+    s.raw_stream = None;
+    if cell {
+        let Control::Table(t) = &mut s.paragraphs[1].controls[0] else { panic!("표") };
+        change(&mut t.cells[3].paragraphs);
+    } else {
+        change(&mut s.paragraphs[1..=ROWS.len()]);
+    }
+    if hwpx {
+        core.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        core.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 문단들의 글. 제어 문자로 저장할 고정폭 빈칸은 `_`, 묶음 빈칸은 `~`, 숨은 하이픈은 `-`로, 보통 글자로 저장할 것은 `2`, `0`, `=`로 적는다.
+fn blanks(core: &DocumentCore, cell: bool, count: usize) -> Vec<String> {
+    let paras = &core.document().sections[0].paragraphs;
+    let paras = match &paras[1].controls.first() {
+        Some(Control::Table(t)) if cell => &t.cells[3].paragraphs[..count],
+        _ => &paras[1..1 + count],
+    };
+    let one = |p: &Paragraph, i: usize, c: char| match c {
+        '\u{2007}' if p.control_mask & FIGURE != 0 && !p.literal_figure_spaces.contains(&i) => '_',
+        '\u{2007}' => '2',
+        '\u{A0}' if p.nb_space_is_control_at(i) => '~',
+        '\u{A0}' => '0',
+        '\u{AD}' if p.control_mask & HYPHEN != 0 => '-',
+        '\u{AD}' => '=',
+        c => c,
+    };
+    paras.iter().map(|p| p.text.chars().enumerate().map(|(i, c)| one(p, i, c)).collect()).collect()
+}
+
+/// 고정폭 빈칸과 숨은 하이픈은 두 가지로 적혀 있다(한/글의 제어 문자, 보통 글자). rhwp는 문단을 나누고 합칠 때 어느 꼴인지를 잊어
+/// Enter만 쳐도 그 문단의 것이 모두 보통 글자로 저장됐다.
+#[test]
+fn split_and_join_keep_how_blanks_are_written() {
+    for (cell, hwpx) in [(false, false), (false, true), (true, false), (true, true)] {
+        let o = changed_doc(cell, hwpx, |paras| {
+            fill(paras, &[("가\u{2007}나\u{AD}다", &[0; 6]), ("\u{2007}라\u{A0}", &[0; 4]), ("마\u{AD}바", &[0; 4])]);
+            paras[0].control_mask |= FIGURE | HYPHEN;
+            paras[1].control_mask |= FIGURE | BOUND;
+        });
+        let at = |row: u32, offset: u32| match cell {
+            true => TextPos { offset, cell: vec![CellStep { control: 0, cell: 3, para: row }], ..body(0, 1) },
+            false => TextPos { offset, ..body(0, 1 + row) },
+        };
+        let split = |row, offset| EditCmd::SplitParagraph { at: at(row, offset) };
+        let join = |row| EditCmd::JoinWithPrevious { at: at(row, 0) };
+        let before = ["가_나-다", "_라~", "마=바"];
+        let mut cases: Vec<(&str, Vec<EditCmd>, Vec<&str>)> = vec![
+            ("가운데서 나누기", vec![split(0, 2)], vec!["가_", "나-다", "_라~", "마=바"]),
+            ("처음에서 나누기", vec![split(1, 0)], vec!["가_나-다", "", "_라~", "마=바"]),
+            ("나누고 합치기", vec![split(0, 3), join(1)], before.to_vec()),
+            ("합치기", vec![join(1)], vec!["가_나-다_라~", "마=바"]),
+            // 한 문단의 숨은 하이픈은 한 꼴뿐이다. 섞이면 보통 글자로 둔다.
+            ("하이픈의 꼴이 다른 문단을 합침", vec![join(1), join(1)], vec!["가_나=다_라~마=바"]),
+            ("걸쳐 지우기", vec![EditCmd::DeleteRange { from: at(0, 2), to: at(1, 1) }], vec!["가_라~", "마=바"]),
+            ("바꾸기", vec![EditCmd::ReplaceRange { start: at(0, 2), end: at(0, 3), text: "아".into(), expect: "나".into() }], vec!["가_아-다", "_라~", "마=바"]),
+        ];
+        if !cell {
+            cases.push(("쪽 나누기", vec![EditCmd::PageBreak { at: at(0, 2), on: true }], vec!["가_", "나-다", "_라~", "마=바"]));
+        }
+        let mut e = open(&o, hwpx);
+        assert_eq!(blanks(e.core_for_test(), cell, 3), before, "칸 {cell}, hwpx {hwpx}: 연 문서");
+        for (k, (name, cmds, want)) in cases.into_iter().enumerate() {
+            let why = format!("칸 {cell}, hwpx {hwpx}, {name}");
+            let now = 100_000 * (k as u64 + 1);
+            e.apply(&cmds, now).unwrap_or_else(|x| panic!("{why}: {x:?}"));
+            assert_eq!(blanks(e.core_for_test(), cell, want.len()), want, "{why}");
+            let saved = DocEngine::open(&save(&mut e)).expect("저장본 열기");
+            assert_eq!(blanks(saved.core_for_test(), cell, want.len()), want, "{why}: 저장본");
+            undo(&mut e, now + 10_000);
+            assert_eq!(blanks(e.core_for_test(), cell, 3), before, "{why}: 되돌린 뒤");
+            e.redo(now + 20_000).expect("다시 하기").expect("다시 할 것");
+            assert_eq!(blanks(e.core_for_test(), cell, want.len()), want, "{why}: 다시 한 뒤");
+            undo(&mut e, now + 30_000);
+            assert!(cell || save(&mut e) == o, "{why}: 되돌린 뒤 저장은 받은 바이트");
+        }
+    }
+}
+
+/// 되돌리면 형광펜(hwp 영역 표지, hwpx 표지), 탭의 채움 정보, 책갈피가 제자리에 있다.
+#[test]
+fn undo_brings_back_highlights_tabs_and_bookmarks() {
+    for (cell, hwpx) in [(false, false), (false, true), (true, false), (true, true)] {
+        let o = changed_doc(cell, hwpx, |paras| {
+            fill(paras, &[("가나다", &[0; 4]), ("", &[2]), ("라\t마", &[1; 4]), ("", &[1]), ("바사", &[0; 3])]);
+            if hwpx {
+                let pen = |char_idx, color: Option<&str>| MarkpenMark { char_idx, color: color.map(Into::into), utf16_pos: None };
+                paras[0].markpen_marks = vec![pen(1, Some("#FFFF00")), pen(3, None)];
+            } else {
+                paras[0].range_tags = vec![RangeTag { start: 1, end: 3, tag: 0x0200_FFFF }];
+            }
+            let tab = &mut paras[2];
+            (tab.char_offsets, tab.char_count) = (vec![0, 1, 9], 11);
+            tab.tab_extended = vec![[4000, 0, 3, 0, 0, 0, 9]];
+            let mark = &mut paras[4];
+            (mark.char_offsets, mark.char_count) = (vec![8, 9], 11);
+            mark.controls = vec![Control::Bookmark(Bookmark { name: "여기".into() })];
+            mark.ctrl_data_records = vec![None];
+        });
+        let at = |row: u32, offset: u32| match cell {
+            true => TextPos { offset, cell: vec![CellStep { control: 0, cell: 3, para: row }], ..body(0, 1) },
+            false => TextPos { offset, ..body(0, 1 + row) },
+        };
+        let del = |a: (u32, u32), b: (u32, u32)| EditCmd::DeleteRange { from: at(a.0, a.1), to: at(b.0, b.1) };
+        let sides = |core: &DocumentCore| -> Vec<String> {
+            let one = |p: &Paragraph| format!("{} {:?} {:?} {:?} {}", p.text, p.range_tags, p.markpen_marks, p.tab_extended, p.controls.len());
+            spaced_paras(core, cell).iter().map(one).collect()
+        };
+        let mut e = open(&o, hwpx);
+        let before = sides(e.core_for_test());
+        assert!(before[0].contains("start: 1") || before[0].contains("color"), "칸 {cell}, hwpx {hwpx}: 형광펜 {}", before[0]);
+        assert!(before[2].contains("4000") && before[4].ends_with(" 1"), "칸 {cell}, hwpx {hwpx}: 탭과 책갈피 {before:?}");
+        let cases = [
+            ("형광펜 가운데서 나누기", EditCmd::SplitParagraph { at: at(0, 2) }),
+            ("형광펜을 걸쳐 지우기", del((0, 2), (2, 0))),
+            ("형광펜 글자 지우기", del((0, 1), (0, 2))),
+            ("탭 지우기", del((2, 1), (2, 2))),
+            ("탭 바꾸기", EditCmd::ReplaceRange { start: at(2, 0), end: at(2, 3), text: "아".into(), expect: "라\t마".into() }),
+            ("빈 줄에 책갈피 문단을 합침", EditCmd::JoinWithPrevious { at: at(4, 0) }),
+            ("빈 줄 지우기", del((3, 0), (4, 0))),
+            ("책갈피까지 지우기", del((2, 1), (4, 1))),
+        ];
+        for (k, (name, cmd)) in cases.into_iter().enumerate() {
+            let why = format!("칸 {cell}, hwpx {hwpx}, {name}");
+            let now = 100_000 * (k as u64 + 1);
+            e.apply(&[cmd], now).unwrap_or_else(|x| panic!("{why}: {x:?}"));
+            undo(&mut e, now + 10_000);
+            assert_eq!(sides(e.core_for_test()), before, "{why}: 되돌린 뒤");
+            assert!(cell || save(&mut e) == o, "{why}: 되돌린 뒤 저장은 받은 바이트");
+        }
     }
 }
 

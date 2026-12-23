@@ -783,3 +783,42 @@ fn composed_text_is_committed_once() {
         assert!(e.undo(0).expect("되돌리기").is_none(), "hwpx={hwpx}");
     }
 }
+
+/// 머리말·꼬리말에서도 문단을 나누고 합치면 한/글의 제어 문자로 적힌 고정폭 빈칸이 그대로다(본문·칸은 `undo_bytes`).
+#[test]
+fn split_and_join_keep_fixed_width_blanks() {
+    const FIGURE: u32 = 1 << 31;
+    for (hwpx, header) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut core = DocumentCore::from_bytes(&three(false)).expect("열기");
+        let paras = inner_mut(&mut core, 0, header, 0);
+        for p in &mut paras[..2] {
+            p.text = p.text.replace(' ', "\u{2007}");
+            p.control_mask |= FIGURE;
+        }
+        let o = export(core, hwpx);
+        let marks = |e: &DocEngine| -> Vec<(String, bool)> {
+            let core = e.core_for_test();
+            let (p, c) = place(core, 0, header, 0);
+            let one = |p: &Paragraph| (p.text.replace('\u{2007}', "_"), p.control_mask & FIGURE != 0 && p.literal_figure_spaces.is_empty());
+            inner(&core.document().sections[0].paragraphs[p].controls[c]).iter().map(one).collect()
+        };
+        let k = if header { "머" } else { "꼬" };
+        let row = |t: &str, on: bool| (t.replace('k', k), on);
+        let before = [row("k_첫째", true), row("k_둘째", true), row("k 셋째", false)];
+        let cases = [
+            ("나누기", EditCmd::SplitParagraph { at: at(&open(&o), header, 0, 3) }, vec![row("k_첫", true), row("째", false), row("k_둘째", true), row("k 셋째", false)]),
+            ("합치기", EditCmd::JoinWithPrevious { at: at(&open(&o), header, 2, 0) }, vec![row("k_첫째", true), row("k_둘째k 셋째", true)]),
+        ];
+        for (what, cmd, want) in cases {
+            let why = format!("hwpx {hwpx}, 머리말 {header}, {what}");
+            let mut e = open(&o);
+            assert_eq!(marks(&e), before, "{why}: 연 문서");
+            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{why}: {x:?}"));
+            assert_eq!(marks(&e), want, "{why}");
+            assert_eq!(marks(&open(&save(&mut e))), want, "{why}: 저장본");
+            undo(&mut e);
+            assert_eq!(marks(&e), before, "{why}: 되돌린 뒤");
+            assert!(save(&mut e) == o, "{why}: 되돌린 뒤 저장은 받은 바이트");
+        }
+    }
+}
