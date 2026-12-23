@@ -39,7 +39,8 @@ const TEXT_OPEN: [ZoneSpot; 3] = [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::
 fn opened(spot: ZoneSpot, n: usize) -> bool {
     match spot {
         ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n),
-        ZoneSpot::Footnote => n <= 4,
+        // 각주는 글과 통째로 지우기(N6 ②).
+        ZoneSpot::Footnote => n <= 4 || n == 28,
         _ => false,
     }
 }
@@ -84,7 +85,10 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page },
         EditCmd::DropZone { at: at.clone() },
         EditCmd::SplitOddEven { at: at.clone(), on: true },
-        EditCmd::SetBlockKind { start: at.clone(), end: at, block: BlockKind::Bullet },
+        EditCmd::SetBlockKind { start: at.clone(), end: at.clone(), block: BlockKind::Bullet },
+        EditCmd::MakeNote { at: at.clone(), after: None },
+        EditCmd::DropNote { at: at.clone(), control: None },
+        EditCmd::InsertTextAfter { at, control: 0, text: "가".into() },
     ]
 }
 
@@ -118,6 +122,9 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::DropZone { .. } => 24,
         EditCmd::SplitOddEven { .. } => 25,
         EditCmd::SetBlockKind { .. } => 26,
+        EditCmd::MakeNote { .. } => 27,
+        EditCmd::DropNote { .. } => 28,
+        EditCmd::InsertTextAfter { .. } => 29,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -143,7 +150,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=26).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=29).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;
@@ -298,7 +305,9 @@ fn md_and_odt_answer_locked() {
             EditCmd::HideOnFirst { section: 0, which: MarginKind::Header, on: true, para: None },
             EditCmd::DropZone { at: at.clone() },
             EditCmd::SplitOddEven { at: at.clone(), on: true },
-            EditCmd::InsertZoneField { at, kind: ZoneField::Page },
+            EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page },
+            EditCmd::MakeNote { at: TextPos { cell: vec![], ..at.clone() }, after: None },
+            EditCmd::DropNote { at, control: None },
         ] {
             assert_eq!(m.edit(&s.doc_id, vec![cmd.clone()]).map(drop), Err(refused), "{name} {cmd:?}");
         }

@@ -12,6 +12,9 @@
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `note_edits`: 문서마다 첫 각주에 글자 하나를, 따로 긴 글을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 그 각주를 누르면 그
 //!   자리로 가는지, 글자 하나를 넣은 뒤 그 쪽 각주들의 번호와 글이 제 모양으로 남는지도 본다(N6 ①).
+//! - `note_makes`: 제품의 명령으로 첫 각주 바로 앞에 각주를 넣어 글자 하나를 치고, 따로 첫 각주를 지운다. 각주가 없는 문서는 다섯에
+//!   하나꼴로(바이트 수로 고른다) 넣을 수 있는 첫 본문 문단에 넣는다. 저장본과 화면, 되돌린 저장본과 받은 파일, 고치기 앞뒤의 개체 수,
+//!   번호의 차례를 본다(N6 ②).
 //! - `note_shapes`: 문서를 그대로, 그리고 본문에 글자 하나를 넣고 저장해 거절된 까닭을 센다. 머리말·꼬리말·각주·미주 안의 모양은
 //!   검증의 맨 끝에 보므로 그 까닭(`NoteRefs`·`NoteFormat`)으로 거절된 것이 그 견주기 때문에 새로 거절된 것이다(N5 ⑤). 견주는 데 든
 //!   시간도 잰다.
@@ -27,7 +30,7 @@
 //! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
 #![cfg(feature = "testkit")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -1320,6 +1323,167 @@ fn note_edits() {
             eprintln!("  번호가 달라진 문서 {:?}, 각주 줄이 늘어난 문서 {}", of(|d| d.renumbered), of(|d| d.longer).len());
             eprintln!("  옆으로 움직인 글자(문서, 고친 각주 안, 그 아래, 줄이 늘었나): {lost:?}");
             print_docs("각주", &docs.into_iter().filter_map(|(i, d)| Some((i, d.edited?))).collect::<Vec<_>>());
+        }
+    }
+}
+
+// ---- 각주 넣기와 지우기(N6 ②) ----
+
+#[derive(Default)]
+struct NoteOp {
+    op: &'static str,
+    /// 거절의 까닭. `no_note`가 먼저 말한 것과 명령이 말한 것이 다르면 둘 다.
+    refused: Option<String>,
+    ms: f64,
+    blocked: Option<String>,
+    /// 고친 화면 그대로와 저장본을 막 연 화면이 처음 다른 곳.
+    as_opened: Option<&'static str>,
+    /// 다시 조판한 것끼리도 다름.
+    differs: Option<&'static str>,
+    /// 다르거나 막힌 문서에서, 새로 연 그 문서의 같은 문단에 본문 글자 하나만 넣어도 그런가(각주 때문이 아닌가).
+    plain: Option<bool>,
+    restored: Option<bool>,
+    /// 고치기 앞뒤에 그려진 개체 수(`whole_objects`).
+    objects: (usize, usize),
+    /// 저장본의 각주 번호가 1씩 늘지 않는 곳의 수(1로 돌아가는 것은 뺀다).
+    jumps: usize,
+    notes: (usize, usize),
+}
+
+/// 모든 쪽에 그려진 표·그림·수식·양식의 가짓수(쪽을 넘어 나뉜 표는 하나로 센다)와 글상자 수를 더한 것.
+fn whole_objects(e: &DocEngine) -> usize {
+    fn walk(n: &RenderNode, ids: &mut BTreeSet<String>) -> usize {
+        let (own, id) = match &n.node_type {
+            RenderNodeType::TextBox => (1, None),
+            RenderNodeType::Table(t) => (0, Some(format!("표 {:?}", (t.section_index, t.para_index, t.control_index, &t.cell_context)))),
+            RenderNodeType::Image(i) => (0, Some(format!("그림 {:?}", (i.section_index, i.para_index, i.control_index, &i.cell_context, i.bin_data_id)))),
+            RenderNodeType::Equation(q) => (0, Some(format!("수식 {:?}", (q.section_index, q.para_index, q.control_index, q.cell_index)))),
+            RenderNodeType::FormObject(f) => (0, Some(format!("양식 {:?}", (f.section_index, f.para_index, f.control_index)))),
+            _ => (0, None),
+        };
+        ids.extend(id);
+        own + n.children.iter().map(|c| walk(c, ids)).sum::<usize>()
+    }
+    let (core, mut ids) = (e.core_for_test(), BTreeSet::new());
+    let boxes: usize = (0..core.page_count()).filter_map(|p| core.build_page_render_tree(p).ok()).map(|t| walk(&t.root, &mut ids)).sum();
+    boxes + ids.len()
+}
+
+/// 문서 차례로 본 각주의 번호(표 칸과 글상자 안까지).
+fn note_numbers(core: &DocumentCore) -> Vec<u16> {
+    fn walk(p: &Paragraph, out: &mut Vec<u16>) {
+        for c in &p.controls {
+            match c {
+                Control::Footnote(n) => out.push(n.number),
+                Control::Table(t) => t.cells.iter().flat_map(|c| &c.paragraphs).for_each(|p| walk(p, out)),
+                Control::Shape(s) => {
+                    s.drawing().and_then(|d| d.text_box.as_ref()).iter().flat_map(|b| &b.paragraphs).for_each(|p| walk(p, out));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    core.document().sections.iter().flat_map(|s| &s.paragraphs).for_each(|p| walk(p, &mut out));
+    out
+}
+
+/// 새로 연 문서에서 `cmds`를 차례로(앞 명령의 커서를 받아) 하고 저장하고, 모두 되돌려 다시 저장한다.
+fn note_op(o: &[u8], op: &'static str, at: &TextPos, cmd: EditCmd, letter: bool) -> Option<NoteOp> {
+    let mut e = open(o)?;
+    let _ = e.ensure_base_for_test();
+    let mut out = NoteOp { op, objects: (whole_objects(&e), 0), notes: (note_numbers(e.core_for_test()).len(), 0), ..NoteOp::default() };
+    let host = TextPos { cell: vec![], offset: 0, ..at.clone() };
+    let told = e.format_state(&host, &host).ok().and_then(|f| f.no_note);
+    let t = Instant::now();
+    let done = one(&mut e, cmd);
+    out.ms = ms(t);
+    let done = done.and_then(|at| if letter { one(&mut e, EditCmd::InsertText { at, text: "가".into() }) } else { Ok(at) });
+    if told.is_some() != done.is_err() || done.is_err() {
+        out.refused = Some(format!("{told:?}/{}", done.err().unwrap_or("됨".into())));
+        return Some(out);
+    }
+    let saved = match save_or_why(&mut e) {
+        Ok(x) => x,
+        Err(why) => {
+            out.blocked = Some(format!("{why}({})", untouched(o)?));
+            let mut e = open(o)?;
+            let _ = e.ensure_base_for_test();
+            out.plain = one(&mut e, EditCmd::InsertText { at: host, text: "가".into() }).ok().map(|_| save(&mut e).is_err());
+            return Some(out);
+        }
+    };
+    let mut again = DocEngine::open(&saved).ok()?;
+    let numbers = note_numbers(again.core_for_test());
+    out.jumps = numbers.windows(2).filter(|w| w[1] != w[0] + 1 && w[1] != 1).count();
+    out.notes.1 = numbers.len();
+    out.objects.1 = whole_objects(&e);
+    out.as_opened = unlike(&shown(&e), &shown(&again));
+    let steps = 1 + usize::from(letter);
+    for _ in 0..steps {
+        e.undo(0).ok()??;
+    }
+    out.restored = Some(save(&mut e).is_ok_and(|x| x == o));
+    if out.as_opened.is_some() {
+        for _ in 0..steps {
+            e.redo(0).ok()??;
+        }
+        out.differs = unlike(&drawn(&mut e), &drawn(&mut again));
+        let mut e = open(o)?;
+        let _ = e.ensure_base_for_test();
+        let typed = one(&mut e, EditCmd::InsertText { at: host, text: "가".into() }).ok().and_then(|_| save(&mut e).ok());
+        out.plain = typed.and_then(|x| DocEngine::open(&x).ok()).map(|x| unlike(&shown(&e), &shown(&x)).is_some());
+    }
+    Some(out)
+}
+
+/// 각주가 있으면 첫 각주 바로 앞에 넣기와 그 각주 지우기, 없으면 다섯 문서에 하나꼴로 넣을 수 있는 첫 본문 문단(앞 50개)에 넣기.
+fn note_ops(o: Vec<u8>, _hwpx: bool) -> Option<Vec<NoteOp>> {
+    let mut e = open(&o)?;
+    let spot = first_note(&mut e).pop();
+    if let Some((inside, _)) = spot {
+        let p = &e.core_for_test().document().sections[inside.section as usize].paragraphs[inside.para as usize];
+        let offset = p.control_text_positions()[inside.cell[0].control as usize].min(p.text.chars().count()) as u32;
+        let at = TextPos { offset, cell: vec![], ..inside.clone() };
+        let make = note_op(&o, "앞에 넣기", &at, EditCmd::MakeNote { at: at.clone(), after: None }, true);
+        let drop = note_op(&o, "지우기", &at, EditCmd::DropNote { at: inside, control: None }, false);
+        return Some(make.into_iter().chain(drop).collect());
+    }
+    if !o.len().is_multiple_of(5) {
+        return None;
+    }
+    let _ = e.ensure_base_for_test();
+    let n = e.core_for_test().document().sections[0].paragraphs.len() as u32;
+    let at = |para| TextPos { section: 0, para, offset: 0, cell: vec![] };
+    let open = (0..n.min(50)).find(|p| e.format_state(&at(*p), &at(*p)).is_ok_and(|f| f.no_note.is_none())).unwrap_or(0);
+    let at = at(open);
+    Some(note_op(&o, "없던 문서에 넣기", &at, EditCmd::MakeNote { at: at.clone(), after: None }, true).into_iter().collect())
+}
+
+#[test]
+#[ignore = "각주 넣기·지우기 표본: release로 --ignored"]
+fn note_makes() {
+    for (ext, hwpx) in EXTS {
+        let docs: Vec<(usize, NoteOp)> = each(ext, hwpx, note_ops).into_iter().flat_map(|(i, v)| v.into_iter().flatten().map(move |t| (i, t))).collect();
+        for op in ["앞에 넣기", "지우기", "없던 문서에 넣기"] {
+            let v: Vec<&(usize, NoteOp)> = docs.iter().filter(|(_, t)| t.op == op).collect();
+            let n = |f: &dyn Fn(&NoteOp) -> bool| v.iter().filter(|(_, t)| f(t)).count();
+            let mut why: BTreeMap<String, usize> = BTreeMap::new();
+            v.iter().filter_map(|(_, t)| t.refused.as_ref()).for_each(|w| *why.entry(w.clone()).or_default() += 1);
+            let passed = n(&|t| t.restored.is_some());
+            eprintln!(
+                "  {op}: 해 본 것 {}, 됨 {}, 거절(먼저 말한 것/명령의 답) {why:?}, 저장 막힘 {}, 저장됨 {passed}, 막 연 화면과 다름 {}(글자 하나만 넣어도 다름 {}, 다시 조판끼리도 다름 {}), 되돌린 저장본이 받은 파일과 같음 {}, 개체 수가 달라짐 {}, 번호가 차례대로가 아님 {}, 명령에 든 시간 {}",
+                v.len(), n(&|t| t.refused.is_none()), n(&|t| t.blocked.is_some()), n(&|t| t.as_opened.is_some()), n(&|t| t.plain == Some(true)),
+                n(&|t| t.differs.is_some()), pct(n(&|t| t.restored == Some(true)), passed), n(&|t| t.restored.is_some() && t.objects.0 != t.objects.1), n(&|t| t.jumps > 0),
+                mid_max(v.iter().filter(|(_, t)| t.refused.is_none()).map(|(_, t)| t.ms).collect())
+            );
+            for (i, t) in v.iter().filter(|(_, t)| t.refused.is_none()) {
+                let off = t.blocked.is_some() || t.as_opened.is_some() || t.restored == Some(false) || t.objects.0 != t.objects.1 || t.jumps > 0;
+                if off {
+                    eprintln!("    #{i}: 막힘 {:?}, 막 연 화면 {:?}(글자 하나 {:?}, 다시 조판 {:?}), 되돌림 {:?}, 개체 {:?}, 각주 {:?}, 건너뛴 번호 {}", t.blocked, t.as_opened, t.plain, t.differs, t.restored, t.objects, t.notes, t.jumps);
+                }
+            }
+            eprintln!("    거절된 문서 {:?}", v.iter().filter(|(_, t)| t.refused.is_some()).map(|(i, _)| *i).collect::<Vec<_>>());
         }
     }
 }

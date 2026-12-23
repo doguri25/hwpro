@@ -23,6 +23,7 @@ pub mod history;
 pub mod journal;
 mod look;
 pub(crate) mod marks;
+pub(crate) mod note_make;
 pub(crate) mod page_break;
 mod page_fit;
 pub(crate) mod page_number;
@@ -391,6 +392,9 @@ impl DocEngine {
         if cmds.len() > 1 && cmds.iter().any(zone_make::is_arrange) {
             return Err(EngineError::new(ErrorCode::BadArgs, "머리말·꼬리말 만들기·지우기·홀짝·감추기는 혼자 와야 함"));
         }
+        if cmds.len() > 1 && cmds.iter().any(note_make::is_note_cmd) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "각주 넣기·지우기는 혼자 와야 함"));
+        }
         for cmd in cmds {
             edit::precheck(cmd)?;
         }
@@ -413,6 +417,9 @@ impl DocEngine {
         let base = self.ensure_base()?;
         if zone_make::is_arrange(first) {
             return self.arrange(first, &base, now_ms);
+        }
+        if note_make::is_note_cmd(first) {
+            return self.change_note(first, &base, now_ms);
         }
 
         // 용지만 바꾸면 글은 그대로다: 구역 처음으로 가지 않고 보던 자리에 머문다(`EditResult.keep_caret`).
@@ -441,7 +448,9 @@ impl DocEngine {
         let mut caret = caret_before.clone();
         let mut skipped = 0u32;
         let mut cells = None;
+        let mut beside = None;
         for (i, cmd) in cmds.iter().enumerate() {
+            beside = note_make::before_cut(&self.core, cmd);
             match self.exec_one(i, cmd, &base) {
                 Ok(step) => {
                     caret = step.caret;
@@ -537,7 +546,8 @@ impl DocEngine {
                 return Err(EngineError::new(ErrorCode::PictureUnrenderable, "넣은 그림의 쪽을 그릴 수 없음"));
             }
         }
-        let mut r = self.edit_result(caret);
+        let beside = beside.filter(|k| note_make::notes_at(&self.core, &caret).contains(k));
+        let mut r = self.edit_result_at(caret, beside);
         r.picture = picture;
         r.skipped = skipped;
         r.cells = cells;
@@ -818,6 +828,7 @@ impl DocEngine {
         // 쪽 번호와 용지는 본문 글을 바꾸지 않으니 화면은 보던 곳에 있으면 된다.
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
+        let edge = self.history.next_edge(redo).cloned();
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -838,7 +849,11 @@ impl DocEngine {
                 if let Some(page) = self.history.made_page().filter(|_| redo) {
                     self.zone_page = Some(page);
                 }
-                Ok(Some(EditResult { keep_caret, ..self.edit_result(pos) }))
+                // 번호 앞뒤는 `offset`이 같아 되돌린 명령에서 커서가 선 쪽을 안다.
+                let after = edge.and_then(|cmd| {
+                    if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&cmd) }
+                });
+                Ok(Some(EditResult { keep_caret, ..self.edit_result_at(pos, after) }))
             }
             Err(e) => {
                 self.after_change();
@@ -903,14 +918,18 @@ impl DocEngine {
             DocFormat::Hwpx => BaseFormat::Hwpx,
             DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => return Err(EngineError::not_editable()),
         };
+        let counts = note_make::counts(&self.core);
         let r0 = base::capture_r0(&mut self.core, self.format)?;
         // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).
         let model = self.capture_opts.inner.then(|| ModelShape::of(&self.core));
         if model.is_some() {
             self.before = page_fit::Before::of(self.core.document());
         }
-        let built = PreserveBase::capture_with(base_format, self.original.clone(), &r0, model.as_ref(), self.capture_opts)
+        let mut built = PreserveBase::capture_with(base_format, self.original.clone(), &r0, model.as_ref(), self.capture_opts)
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
+        if let Ok(b) = &mut built {
+            b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.ok &= ok);
+        }
         #[cfg(feature = "testkit")]
         if self.keep_r0 && self.r0.is_none() {
             self.r0 = Some(r0);
@@ -1018,12 +1037,17 @@ impl DocEngine {
 
     /// 편집 결과. 커서 사각형은 `caret_rect`(못 구하면 None). `doc_id`는 비워 둔다(문서 관리자가 채운다).
     pub(crate) fn edit_result(&mut self, pos: TextPos) -> EditResult {
-        let rect = self.caret_rect(&pos).unwrap_or(None);
+        self.edit_result_at(pos, None)
+    }
+
+    /// `edit_result`와 같다. `after`가 있으면 커서는 `pos`에 달린 그 각주 번호의 뒤다.
+    pub(crate) fn edit_result_at(&mut self, pos: TextPos, after: Option<u32>) -> EditResult {
+        let rect = self.caret_beside(&pos, after).unwrap_or(None);
         let zone = zone::caret_zone(&self.core, &pos);
         EditResult {
             doc_id: String::new(),
             revision: self.revision,
-            caret: Caret { pos, rect, zone },
+            caret: Caret { pos, rect, zone, after },
             page_count: self.page_count(),
             picture: None,
             skipped: 0,
@@ -1212,11 +1236,13 @@ struct Step {
 fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need)>, EngineError> {
     let one = |p: &TextPos, need: Need| Ok(vec![(p.clone(), need)]);
     let start = edit::start_pos(cmd);
-    if zone_edit::is_in(core, &start) && !zone_make::is_arrange(cmd) {
+    if zone_edit::is_in(core, &start) && !zone_make::is_arrange(cmd) && !note_make::is_note_cmd(cmd) {
         return one(&start, Need::Text);
     }
     match cmd {
-        EditCmd::InsertText { at, .. } => one(at, Need::Text),
+        EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => one(at, Need::Text),
+        // 각주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
+        _ if note_make::is_note_cmd(cmd) => one(&top_para(&start), Need::Whole),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),
         EditCmd::ReplaceRange { start, end, .. } => {
             // 안쪽 컨트롤은 이미 `BAD_POSITION`이다. rhwp 지우기는 `[a, b)` 첫 자리의 컨트롤이 차지한

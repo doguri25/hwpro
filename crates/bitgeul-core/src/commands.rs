@@ -123,7 +123,7 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         "doc_compose" => {
             let a: ComposeArgs = parse(args)?;
-            json_short(&core.docs.compose(&a.doc_id, a.at, a.text).map_err(CmdError::new)?)
+            json_short(&core.docs.compose_at(&a.doc_id, a.at, a.after, a.text).map_err(CmdError::new)?)
         }
         "doc_hit" => {
             let a: HitArgs = parse(args)?;
@@ -131,7 +131,7 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         "doc_caret" => {
             let a: PosArgs = parse(args)?;
-            json_short(&core.docs.caret(&a.doc_id, a.pos).map_err(CmdError::new)?)
+            json_short(&core.docs.caret_beside(&a.doc_id, a.pos, a.after).map_err(CmdError::new)?)
         }
         "doc_select" => {
             let a: SelectArgs = parse(args)?;
@@ -141,7 +141,7 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: MoveArgs = parse(args)?;
             let moved = core
                 .docs
-                .move_caret(&a.doc_id, a.pos, a.motion, a.preferred_x)
+                .move_from(&a.doc_id, a.pos, a.after, a.motion, a.preferred_x)
                 .map_err(CmdError::new)?;
             json_short(&moved)
         }

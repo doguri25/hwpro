@@ -615,9 +615,11 @@ pub(crate) enum Held<'a> {
     Bin(u16),
     /// 번호 필드.
     Number(&'a AutoNumber),
+    /// 각주.
+    Note,
 }
 
-/// 컨트롤들 안(표 칸·글상자·캡션·머리말·각주까지)의 묶음 번호 참조와 번호 필드를 모두 만난다(rhwp `bin_data_prune.rs`
+/// 컨트롤들 안(표 칸·글상자·캡션·머리말·각주까지)의 묶음 번호 참조와 번호 필드와 각주를 모두 만난다(rhwp `bin_data_prune.rs`
 /// `visit_bin_data_refs`와 같은 그릇 목록, 읽기만).
 pub(crate) fn visit_held(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
     use rhwp::model::shape::{DrawingObjAttr, OleShape};
@@ -696,7 +698,10 @@ pub(crate) fn visit_held(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
                 }
                 Control::Header(h) => paragraphs(&h.paragraphs, f),
                 Control::Footer(h) => paragraphs(&h.paragraphs, f),
-                Control::Footnote(n) => paragraphs(&n.paragraphs, f),
+                Control::Footnote(n) => {
+                    f(Held::Note);
+                    paragraphs(&n.paragraphs, f);
+                }
                 Control::Endnote(n) => paragraphs(&n.paragraphs, f),
                 Control::HiddenComment(c) => paragraphs(&c.paragraphs, f),
                 Control::Field(field) => paragraphs(&field.memo_paragraphs, f),

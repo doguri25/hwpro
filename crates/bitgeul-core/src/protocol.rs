@@ -776,6 +776,38 @@ pub enum EditCmd {
         #[serde(rename = "field")]
         kind: ZoneField,
     },
+    // ---- 각주(N6 ②, 본문 문단만) ----
+    /// `at`(본문)의 커서 자리에 각주를 하나 넣는다. 혼자 온다. 답의 커서는 그 각주의 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`와
+    /// 같다. 같은 구역의 뒤 번호와, 이어 세는 뒤 구역의 번호가 함께 바뀐다. 넣을 수 없는 까닭은 `FormatState.no_note`가 먼저 말한다.
+    #[serde(rename_all = "camelCase")]
+    MakeNote {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+    },
+    /// 각주 하나를 통째로 지운다. 혼자 온다. `at`이 각주 안이면 그 각주이고, 본문이면 `at`에 달린 각주 `control`(그 문단의 컨트롤
+    /// 순번)이다. 답의 커서는 번호가 있던 자리다.
+    #[serde(rename_all = "camelCase")]
+    DropNote {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<u32>,
+    },
+    /// `at`(본문)에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다. 번호는 `offset`에 들지 않아 `InsertText`는 늘 번호 앞에 넣는다.
+    #[serde(rename_all = "camelCase")]
+    InsertTextAfter { at: TextPos, control: u32, text: String },
+}
+
+/// 각주를 넣거나(본문) 지울(각주 안) 수 없는 까닭(`FormatState.no_note`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoNote {
+    /// 표 칸이나 머리말·꼬리말 안이다.
+    Place,
+    /// 그 문단이 통째로 열려 있지 않다(보기만 하는 문서도).
+    Locked,
+    /// 지금 번호가 우리가 세는 번호와 달라, 넣으면 다른 번호까지 달라진다.
+    Numbers,
 }
 
 /// 머리말·꼬리말에 넣는 필드.
@@ -1053,6 +1085,9 @@ pub struct FormatState {
     /// `strike`와 같은 물음을 줄 안 코드에.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<bool>,
+    /// 범위의 첫 자리에 각주를 넣을(각주 안이면 그 각주를 지울) 수 없는 까닭(N6 ②). 할 수 있으면 json에 키가 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_note: Option<NoNote>,
 }
 
 /// `doc_page_number`의 결과: 물은 쪽이 든 구역의 쪽 번호(N2).
@@ -1458,6 +1493,10 @@ pub struct Caret {
     /// 커서가 머리말·꼬리말·각주 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
+    /// 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(문단의 컨트롤 순번, N6 ②). 번호는 글자로 세지 않아 `pos`만으로는 번호의
+    /// 앞뒤를 가릴 수 없다. 번호 앞이거나 번호가 없으면 json에 적지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
 }
 
 /// 본문도 표 칸도 아닌 글 자리의 종류(N5). 글 자리는 `TextPos.cell`의 첫 걸음 `{control: 그 컨트롤, cell: 0, para: 안쪽 문단}`이다.
@@ -1623,6 +1662,9 @@ pub struct Moved {
     /// `Caret.zone`과 같다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
+    /// `Caret.after`와 같다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
 }
 
 /// 고칠 수 있는 문서인가. 고칠 수 없으면 이유가 붙는다.
@@ -1748,6 +1790,8 @@ pub struct ComposeArgs {
     pub doc_id: DocId,
     pub at: TextPos,
     pub text: String,
+    /// `at`에 달린 각주 번호 뒤에 넣으면 그 각주(`Caret.after`).
+    pub after: Option<u32>,
 }
 
 /// `doc_hit`의 인자. 쪽 px@96dpi.
@@ -1766,6 +1810,8 @@ pub struct HitArgs {
 pub struct PosArgs {
     pub doc_id: DocId,
     pub pos: TextPos,
+    /// `Caret.after`.
+    pub after: Option<u32>,
 }
 
 /// `doc_select`의 인자.
@@ -1785,6 +1831,8 @@ pub struct MoveArgs {
     pub pos: TextPos,
     pub motion: Motion,
     pub preferred_x: Option<f32>,
+    /// `Caret.after`.
+    pub after: Option<u32>,
 }
 
 /// `doc_text`의 인자.

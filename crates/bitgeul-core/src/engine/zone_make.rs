@@ -28,7 +28,7 @@ use crate::protocol::{
 };
 
 /// 글 흐름에서 컨트롤 하나가 차지하는 칸.
-const SLOT: u32 = 8;
+pub(super) const SLOT: u32 = 8;
 /// 새 머리말·꼬리말 문단의 스타일(한/글이 두 곳에 함께 쓰는 것). 문서에 없으면 첫 스타일이다.
 const STYLE: &str = "머리말";
 /// 꼬리말 글을 상자 아래에 붙인다(목록 속성의 세로 정렬 자리).
@@ -72,7 +72,7 @@ fn seat(p: &mut Paragraph, i: usize, c: Control) {
 }
 
 /// 글 흐름의 `raw`칸에 자리를 열고 컨트롤을 `i`째로 놓는다.
-fn open_slot(p: &mut Paragraph, i: usize, raw: u32, c: Control) {
+pub(super) fn open_slot(p: &mut Paragraph, i: usize, raw: u32, c: Control) {
     push(p, raw, SLOT);
     seat(p, i, c);
 }
@@ -102,22 +102,27 @@ fn put_leading(p: &mut Paragraph, c: Control) -> usize {
 }
 
 /// `controls[i]`가 글 흐름에서 시작하는 칸. 그 컨트롤은 글자를 차지하지 않는 것이다.
-fn slot_of(p: &Paragraph, i: usize) -> u32 {
+pub(super) fn slot_of(p: &Paragraph, i: usize) -> u32 {
     let at = p.control_text_positions();
     let here = |j: &usize| at[*j] == at[i] && !matches!(p.controls[*j], Control::AutoNumber(_));
     // 뒤 글자가 있으면 그 글자에서 거꾸로 센다. 앞에 다른 표지(필드 끝 따위)가 있어도 어긋나지 않는다.
     if let Some(next) = p.char_offsets.get(at[i]) {
         return next.saturating_sub((i..at.len()).filter(here).count() as u32 * SLOT);
     }
-    let number = |j: &usize| matches!(p.controls[*j], Control::AutoNumber(_)) && at[*j] + 1 == at[i];
-    let text_end = p.text.chars().last().zip(p.char_offsets.last()).map_or(0, |(c, o)| {
-        o + if c == '\t' || (0..at.len()).any(|j| number(&j)) { SLOT } else { c.len_utf16() as u32 }
-    });
-    text_end + (0..i).filter(here).count() as u32 * SLOT
+    text_end(p, &at) + (0..i).filter(here).count() as u32 * SLOT
+}
+
+/// 마지막 글자가 끝나는 칸. `at`은 컨트롤마다의 글 자리.
+pub(super) fn text_end(p: &Paragraph, at: &[usize]) -> u32 {
+    let len = p.char_offsets.len();
+    let number = |(c, at): (&Control, &usize)| matches!(c, Control::AutoNumber(_)) && at + 1 == len;
+    p.text.chars().last().zip(p.char_offsets.last()).map_or(0, |(c, o)| {
+        o + if c == '\t' || p.controls.iter().zip(at).any(number) { SLOT } else { c.len_utf16() as u32 }
+    })
 }
 
 /// `controls[i]`를 빼고 그 자리를 닫는다.
-fn close_slot(p: &mut Paragraph, i: usize) -> Control {
+pub(super) fn close_slot(p: &mut Paragraph, i: usize) -> Control {
     let from = slot_of(p, i);
     let to = from + SLOT;
     let back = |x: u32| if x >= to { x - SLOT } else { x.min(from) };
@@ -561,7 +566,7 @@ fn run(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd, act: A
     }
 }
 
-fn para_mut(core: &mut DocumentCore, s: u32, p: u32) -> Result<&mut Paragraph, EngineError> {
+pub(super) fn para_mut(core: &mut DocumentCore, s: u32, p: u32) -> Result<&mut Paragraph, EngineError> {
     let section = core.document_mut().sections.get_mut(s as usize);
     section.and_then(|x| x.paragraphs.get_mut(p as usize)).ok_or_else(EngineError::bad_position)
 }
@@ -583,7 +588,7 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
 
 impl DocEngine {
     /// 그 최상위 문단이 통째로 열려 있나.
-    fn whole_open(&self, base: &PreserveBase, section: u32, para: u32) -> bool {
+    pub(super) fn whole_open(&self, base: &PreserveBase, section: u32, para: u32) -> bool {
         #[cfg(feature = "testkit")]
         if self.skip_locks {
             return true;

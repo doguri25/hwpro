@@ -491,5 +491,60 @@
     "block": {
       "kind": "bullet"
     }
+  },
+  {
+    "kind": "MakeNote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    }
+  },
+  {
+    "kind": "MakeNote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "after": 2
+  },
+  {
+    "kind": "DropNote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": [
+        {
+          "control": 2,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    }
+  },
+  {
+    "kind": "DropNote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "control": 2
+  },
+  {
+    "kind": "InsertTextAfter",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "control": 2,
+    "text": "글"
   }
 ]

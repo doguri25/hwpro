@@ -1,0 +1,657 @@
+//! 각주 넣기·지우기와, 번호 뒤에 이어 쓰기(두 번째 바퀴 N6 ②, docs/dev/M5-글자리-넓히기.md 12절).
+//!
+//! - rhwp의 각주 넣기·지우기를 부르지 않는다. 그 함수들은 구역의 모든 각주의 번호 모양과 장식 글자를 구역 정의 값으로 다시 쓰고
+//!   (고치지 않은 곳이 달라진다), 글자 모양 구간을 잘못 밀고, 같은 자리의 컨트롤을 늘 다 지나서 넣는다. 그래서 머리말 만들기와 같은
+//!   길(`zone_make`의 자리 열고 닫기)로 모형을 고치고, 품은 문단의 줄만 rhwp가 다시 재게 한다.
+//! - 번호는 여기서 센다(`counted`): 이어 세기, 구역마다·쪽마다 새로 세기, 시작 번호, 새 번호 컨트롤. 받은 파일의 번호가 우리가
+//!   세는 것과 다른 문서(`counts`)에서는 넣지도 지우지도 않는다. 그런 문서에서 다시 세면 손대지 않은 번호까지 달라진다.
+//! - 번호는 글자로 세지 않아 번호 앞뒤의 `offset`이 같다. 앞에 넣는 것은 `InsertText`, 뒤에 넣는 것은 `InsertTextAfter`다.
+//! - 되돌리기는 명령 전 문서 사본이다. 번호가 바뀔 수 있는 뒤 구역(`reach`)의 지도까지 함께 잡는다.
+
+use rhwp::model::control::{AutoNumber, AutoNumberType, Bookmark, Control};
+use rhwp::model::footnote::{Footnote, FootnoteNumbering, FootnoteShape, NumberFormat};
+use rhwp::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
+use rhwp::model::style::Style;
+use rhwp::DocumentCore;
+use serde::Deserialize;
+
+use super::edit::{self, positions_of, Applied};
+use super::error::EngineError;
+use super::journal::EditJournal;
+use super::page_break::with_snapshot_of;
+use super::picture::{visit_held, Held};
+use super::place::page_range;
+use super::zone::{self, Zone};
+use super::zone_make::{close_slot, open_slot, para_mut, slot_of, text_end, SLOT};
+use super::{zone_edit, DocEngine};
+use crate::preserve::PreserveBase;
+use crate::protocol::{CellStep, EditCmd, EditResult, NoNote, TextPos};
+
+/// 각주 문단의 스타일(한/글의 이름). 문서에 없으면 있는 각주나 품은 문단의 것을 쓴다.
+const STYLE: (&str, &str) = ("각주", "Footnote");
+/// 문단이 각주·미주를 품었다는 표지.
+const HAS_NOTE: u32 = 1 << 0x11;
+/// 쪽마다 새로 세는 구역에서 번호와 쪽 나눔을 서로 맞추는 횟수의 끝.
+const PAGE_ROUNDS: usize = 3;
+
+/// 이 파일이 맡는 명령인가. 저마다 혼자 온다(`InsertTextAfter`는 글 명령이라 여기 들지 않는다).
+pub(crate) fn is_note_cmd(cmd: &EditCmd) -> bool {
+    matches!(cmd, EditCmd::MakeNote { .. } | EditCmd::DropNote { .. })
+}
+
+// ---- 각주 찾기 ----
+
+/// 구역 안 각주 하나의 자리. `path`는 표 칸과 글상자의 길.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteAt {
+    #[serde(rename = "paraIdx")]
+    para: usize,
+    #[serde(rename = "notePath")]
+    path: Vec<Step>,
+    #[serde(rename = "noteControlIdx")]
+    control: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Step {
+    control_index: usize,
+    cell_index: usize,
+    cell_para_index: usize,
+}
+
+/// 번호를 셀 때 만나는 것.
+enum Seen<'a> {
+    Note(NoteAt, &'a Footnote),
+    /// 각주의 새 번호 컨트롤.
+    Restart(u16),
+}
+
+/// 표 칸이나 글상자의 문단들.
+fn inside(c: &Control) -> Vec<&[Paragraph]> {
+    match c {
+        Control::Table(t) => t.cells.iter().map(|c| c.paragraphs.as_slice()).collect(),
+        Control::Shape(s) => s.drawing().and_then(|d| d.text_box.as_ref()).map(|t| t.paragraphs.as_slice()).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 문단들의 각주와 새 번호를 문서 차례로 만난다(표 칸과 글상자 속까지. rhwp와 같은 차례다).
+fn walk<'a>(paras: &'a [Paragraph], top: Option<usize>, path: &[Step], f: &mut dyn FnMut(Seen<'a>)) {
+    for (p, para) in paras.iter().enumerate() {
+        let path = |last: Option<Step>| {
+            let mut out = path.to_vec();
+            if let (Some(step), Some(_)) = (out.last_mut(), top) {
+                step.cell_para_index = p;
+            }
+            out.extend(last);
+            out
+        };
+        for (i, c) in para.controls.iter().enumerate() {
+            match c {
+                Control::Footnote(n) => f(Seen::Note(NoteAt { para: top.unwrap_or(p), path: path(None), control: i }, n)),
+                Control::NewNumber(n) if n.number_type == AutoNumberType::Footnote => f(Seen::Restart(n.number)),
+                _ => {
+                    for (cell, inner) in inside(c).into_iter().enumerate() {
+                        let step = Step { control_index: i, cell_index: cell, cell_para_index: 0 };
+                        walk(inner, Some(top.unwrap_or(p)), &path(Some(step)), f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn each(core: &DocumentCore, s: usize, f: &mut dyn FnMut(Seen)) {
+    if let Some(sec) = core.document().sections.get(s) {
+        walk(&sec.paragraphs, None, &[], f);
+    }
+}
+
+impl NoteAt {
+    fn of<'a>(&self, paras: &'a mut [Paragraph]) -> Option<&'a mut Footnote> {
+        let mut p = paras.get_mut(self.para)?;
+        for step in &self.path {
+            let inner = match p.controls.get_mut(step.control_index)? {
+                Control::Table(t) => &mut t.cells.get_mut(step.cell_index)?.paragraphs,
+                Control::Shape(s) => &mut s.drawing_mut()?.text_box.as_mut()?.paragraphs,
+                _ => return None,
+            };
+            p = inner.get_mut(step.cell_para_index)?;
+        }
+        match p.controls.get_mut(self.control)? {
+            Control::Footnote(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+/// 본문 `pos`에 달린 각주들(그 문단의 컨트롤 순번, 차례대로). 본문이 아니거나 없는 자리면 비었다.
+pub(crate) fn notes_at(core: &DocumentCore, pos: &TextPos) -> Vec<u32> {
+    let para = core.document().sections.get(pos.section as usize).and_then(|s| s.paragraphs.get(pos.para as usize));
+    let Some(p) = para.filter(|_| pos.cell.is_empty()) else { return Vec::new() };
+    let len = p.text.chars().count();
+    let here = |(i, (c, at)): (usize, (&Control, usize))| {
+        (matches!(c, Control::Footnote(_)) && at.min(len) == pos.offset as usize).then_some(i as u32)
+    };
+    p.controls.iter().zip(positions_of(p)).enumerate().filter_map(here).collect()
+}
+
+/// 지우기(`DeleteRange`)가 시작하는 자리에 이미 달려 있던 마지막 각주. 번호 뒤의 글을 지운 커서는 번호 뒤에 남는다.
+pub(crate) fn before_cut(core: &DocumentCore, cmd: &EditCmd) -> Option<u32> {
+    let EditCmd::DeleteRange { from, .. } = cmd else { return None };
+    notes_at(core, from).pop()
+}
+
+// ---- 번호 세기 ----
+
+fn numbering(core: &DocumentCore, s: usize) -> Option<FootnoteNumbering> {
+    core.document().sections.get(s).map(|x| x.section_def.footnote_shape.numbering)
+}
+
+/// 구역 `s`의 각주가 늘거나 줄면 번호가 바뀔 수 있는 구역들: 그 구역과, 바로 이어 세는 뒤 구역들.
+pub(crate) fn reach(core: &DocumentCore, s: u32) -> Vec<u32> {
+    let rest = s + 1..core.document().sections.len() as u32;
+    std::iter::once(s).chain(rest.take_while(|n| numbering(core, *n as usize) == Some(FootnoteNumbering::Continue))).collect()
+}
+
+/// 구역 `s` 앞의 마지막 각주 번호. 없으면 문서의 시작 번호 앞.
+fn last_before(core: &DocumentCore, s: usize) -> u16 {
+    let last = |s: usize| {
+        let mut last = None;
+        each(core, s, &mut |x| {
+            if let Seen::Note(_, n) = x {
+                last = Some(n.number);
+            }
+        });
+        last
+    };
+    (0..s).rev().find_map(last).unwrap_or(core.document().doc_properties.footnote_start_num.max(1) - 1)
+}
+
+/// 구역 `s`의 각주와 그 번호가 되어야 할 값(문서 차례). `last`는 앞 각주의 번호. 셀 수 없으면 `None`.
+fn counted(core: &DocumentCore, s: usize, last: u16) -> Option<Vec<(NoteAt, u16)>> {
+    let shape = &core.document().sections.get(s)?.section_def.footnote_shape;
+    let mut next = match shape.numbering {
+        FootnoteNumbering::Continue => last.saturating_add(1),
+        FootnoteNumbering::RestartSection => shape.start_number.max(1),
+        FootnoteNumbering::RestartPage => return per_page(core, s),
+    };
+    let mut out = Vec::new();
+    each(core, s, &mut |x| match x {
+        Seen::Restart(n) => next = n.max(1),
+        Seen::Note(at, _) => {
+            out.push((at, next));
+            next = next.saturating_add(1);
+        }
+    });
+    Some(out)
+}
+
+/// 쪽마다 1부터 세는 구역: 지금 쪽 배정에서 쪽마다의 차례. 어느 쪽에도 놓이지 않은 각주나 새 번호 컨트롤이 있으면 `None`.
+fn per_page(core: &DocumentCore, s: usize) -> Option<Vec<(NoteAt, u16)>> {
+    let mut all = Vec::new();
+    let mut restarts = false;
+    each(core, s, &mut |x| match x {
+        Seen::Note(at, _) => all.push(at),
+        Seen::Restart(_) => restarts = true,
+    });
+    if all.is_empty() || restarts {
+        return (!restarts).then(Vec::new);
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Placed {
+        section_idx: usize,
+        #[serde(flatten)]
+        at: NoteAt,
+    }
+    let mut numbers: Vec<(NoteAt, u16)> = Vec::new();
+    for page in page_range(core, s as u32, 0).0..core.page_count() {
+        let mut n = 0;
+        // 없는 순번을 물으면 오류다.
+        for json in (0..).map_while(|i| core.get_page_footnote_info_native(page, i).ok()) {
+            let x: Placed = serde_json::from_str(&json).ok()?;
+            if x.section_idx != s {
+                break;
+            }
+            // 앞 쪽에서 이어진 조각은 다시 세지 않는다.
+            if !numbers.iter().any(|(at, _)| *at == x.at) {
+                n += 1;
+                numbers.push((x.at, n));
+            }
+        }
+        if numbers.len() == all.len() {
+            break;
+        }
+    }
+    all.into_iter().map(|at| numbers.iter().find(|(x, _)| *x == at).cloned()).collect()
+}
+
+/// 구역 `s`의 지금 번호가 `want`와 같은가. 각주 글 안의 번호 필드는 보지 않는다: rhwp가 hwp를 열며 제 셈으로 덮어써 파일의 값을 알 수
+/// 없다(파일의 값은 `NoteGate`가 본다).
+fn same(core: &DocumentCore, s: usize, want: &[(NoteAt, u16)]) -> bool {
+    let (mut want, mut ok) = (want.iter(), true);
+    each(core, s, &mut |x| {
+        if let Seen::Note(_, n) = x {
+            ok &= want.next().is_some_and(|w| w.1 == n.number);
+        }
+    });
+    ok
+}
+
+/// 구역마다 지금 번호가 우리가 세는 것과 같은가. 우리가 세지 않는 곳에 각주가 있어도 거짓이다. 기준을 만들 때(고치기 전에) 한 번
+/// 재어 `NoteGate::ok`에 더한다.
+pub(crate) fn counts(core: &DocumentCore) -> Vec<bool> {
+    let ok = |s: usize| {
+        counted(core, s, last_before(core, s)).is_some_and(|want| want.len() == anywhere(core, s) && same(core, s, &want))
+    };
+    (0..core.document().sections.len()).map(ok).collect()
+}
+
+/// 번호를 다시 매긴 뒤: `reach`의 구역들의 번호가 앞에서부터 센 것과 같은가.
+fn settled(core: &DocumentCore, reach: &[u32]) -> bool {
+    let ok = |s: usize| counted(core, s, last_before(core, s)).is_some_and(|want| same(core, s, &want));
+    reach.iter().all(|s| ok(*s as usize))
+}
+
+/// 구역 `s`의 어디엔가 든 각주의 수. 여기서 세지 않는 곳(그림 캡션, 묶은 도형, 바탕쪽)의 각주가 있으면 `walk`가 만난 수보다 많다.
+fn anywhere(core: &DocumentCore, s: usize) -> usize {
+    let mut n = 0;
+    for p in core.document().sections.get(s).into_iter().flat_map(|s| &s.paragraphs) {
+        visit_held(&p.controls, &mut |h| n += usize::from(matches!(h, Held::Note)));
+    }
+    n
+}
+
+/// `reach`의 구역들의 번호를 다시 센다. 첫 구역은 손댄 구역이라(`touch`) 번호가 그대로여도 다시 조판한다. 다른 구역은 번호가 바뀐
+/// 것만 손댄다. 배치 안에서 부른다.
+fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, reach: &[u32]) -> Result<(), EngineError> {
+    let Some(&first) = reach.first() else { return Ok(()) };
+    let mut last = last_before(core, first as usize);
+    for &s in reach {
+        let i = s as usize;
+        let by_page = numbering(core, i) == Some(FootnoteNumbering::RestartPage);
+        if by_page {
+            // 쪽 배정은 배치가 끝나야 새로 난다.
+            core.refresh_section_native(i).map_err(failed("각주 번호: 다시 조판"))?;
+            core.end_batch_native().map_err(failed("각주 번호: 쪽 배정"))?;
+        }
+        let done = settle(core, i, last, s == first, if by_page { PAGE_ROUNDS } else { 1 });
+        if by_page {
+            core.begin_batch_native().map_err(failed("각주 번호: 쪽 배정"))?;
+        }
+        let (now, changed) = done?;
+        last = now;
+        if changed {
+            edit::touch(core, journal, s)?;
+            journal.mark_renoted(s);
+        }
+    }
+    Ok(())
+}
+
+/// 구역 하나의 번호를 `rounds`번까지 다시 세어 적는다. `always`면 번호가 그대로여도 한 번은 적고 조판한다(각주 글 안의 번호 필드가
+/// 파일과 다르게 읽혔을 수 있다). (이 구역까지의 마지막 번호, 적었는가).
+fn settle(core: &mut DocumentCore, s: usize, mut last: u16, always: bool, rounds: usize) -> Result<(u16, bool), EngineError> {
+    let mut wrote = false;
+    for _ in 0..rounds {
+        let want = counted(core, s, last).ok_or_else(|| EngineError::edit_failed("각주 번호를 셀 수 없음"))?;
+        if same(core, s, &want) && (wrote || !always) {
+            break;
+        }
+        let paras = &mut core.document_mut().sections[s].paragraphs;
+        for (at, number) in want {
+            let note = at.of(paras).ok_or_else(EngineError::bad_position)?;
+            note.number = number;
+            set_autos(&mut note.paragraphs, number);
+        }
+        wrote = true;
+        core.refresh_section_native(s).map_err(failed("각주 번호: 다시 조판"))?;
+    }
+    each(core, s, &mut |x| {
+        if let Seen::Note(_, n) = x {
+            last = n.number;
+        }
+    });
+    Ok((last, wrote))
+}
+
+fn set_autos(paras: &mut [Paragraph], number: u16) {
+    for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
+        match c {
+            Control::AutoNumber(a) if a.number_type == AutoNumberType::Footnote => (a.number, a.assigned_number) = (number, number),
+            Control::Table(t) => t.cells.iter_mut().for_each(|c| set_autos(&mut c.paragraphs, number)),
+            Control::Shape(s) => {
+                if let Some(t) = s.drawing_mut().and_then(|d| d.text_box.as_mut()) {
+                    set_autos(&mut t.paragraphs, number);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn failed(what: &'static str) -> impl Fn(rhwp::HwpError) -> EngineError {
+    move |e| EngineError::edit_failed(format!("{what}: {e}"))
+}
+
+// ---- 새 각주 ----
+
+/// 구역 `s`의 첫 각주. 없으면 문서의 첫 각주.
+fn sample(core: &DocumentCore, s: usize) -> Option<Footnote> {
+    let first = |s: usize| {
+        let mut first = None;
+        each(core, s, &mut |x| {
+            if let (Seen::Note(_, n), None) = (x, &first) {
+                first = Some(n.clone());
+            }
+        });
+        first
+    };
+    first(s).or_else(|| (0..core.document().sections.len()).find_map(first))
+}
+
+/// 문서의 어떤 각주·미주와도 겹치지 않는 번호(hwpx의 `instId`). 아무 각주에도 번호가 없으면 0이다.
+fn next_id(core: &DocumentCore) -> u32 {
+    fn last(paras: &[Paragraph], out: &mut u32) {
+        for c in paras.iter().flat_map(|p| &p.controls) {
+            match c {
+                Control::Footnote(n) => *out = n.instance_id.max(*out),
+                Control::Endnote(n) => *out = n.instance_id.max(*out),
+                _ => inside(c).into_iter().for_each(|inner| last(inner, out)),
+            }
+        }
+    }
+    let mut id = 0;
+    core.document().sections.iter().for_each(|s| last(&s.paragraphs, &mut id));
+    if id == 0 { 0 } else { id.saturating_add(1) }
+}
+
+/// 번호 뒤 장식 글자. 한/글은 모양에 적히지 않았으면 ")"를 쓴다(rhwp와 같다).
+fn suffix(shape: &FootnoteShape) -> char {
+    let unset = shape.suffix_char == '\0' && !shape.deco_chars_from_source && shape.number_format != NumberFormat::UserChar;
+    if unset { ')' } else { shape.suffix_char }
+}
+
+/// 글이 빈 새 각주. 번호는 넣은 뒤에 센다. 모양은 '각주' 스타일을 따르고, 그 스타일이 없으면 있는 각주, 그것도 없으면 품은 문단
+/// (`host`, 글자 `offset`)을 따른다. 번호 모양은 구역 정의의 것이다.
+fn blank(core: &DocumentCore, s: usize, host: &Paragraph, offset: usize) -> Footnote {
+    let doc = core.document();
+    let shape = &doc.sections[s].section_def.footnote_shape;
+    // 없는 모양을 가리키는 스타일도 있다. 그 번호를 쓰면 저장이 막힌다.
+    let (shapes, letters) = (doc.doc_info.para_shapes.len(), doc.doc_info.char_shapes.len());
+    let usable = |x: &Style| {
+        (x.local_name == STYLE.0 || x.english_name.eq_ignore_ascii_case(STYLE.1))
+            && usize::from(x.para_shape_id) < shapes
+            && usize::from(x.char_shape_id) < letters
+    };
+    let near = sample(core, s);
+    let styled = doc.doc_info.styles.iter().take(256).position(usable).map(|i| {
+        let x = &doc.doc_info.styles[i];
+        (x.para_shape_id, i as u8, u32::from(x.char_shape_id))
+    });
+    let (para_shape_id, style_id, char_shape_id) = styled.unwrap_or_else(|| match near.as_ref().and_then(|n| n.paragraphs.first()) {
+        Some(p) => (p.para_shape_id, p.style_id, p.char_shapes.first().map_or(0, |c| c.char_shape_id)),
+        None => (host.para_shape_id, host.style_id, host.char_shape_id_at(offset).unwrap_or(0)),
+    });
+    let format = FootnoteShape::number_format_attr_code(shape.number_format);
+    let number = AutoNumber {
+        number_type: AutoNumberType::Footnote,
+        format: format as u8,
+        superscript: shape.number_code_superscript,
+        user_symbol: shape.user_char,
+        prefix_char: shape.prefix_char,
+        suffix_char: suffix(shape),
+        ..AutoNumber::default()
+    };
+    // 번호의 자리표와, 번호와 글을 띄우는 빈칸(한/글이 넣는 각주와 같다). 줄은 곧 다시 잰다.
+    let first = Paragraph {
+        text: "  ".to_string(),
+        char_count: 2 + SLOT,
+        char_count_msb: true,
+        control_mask: 1 << 0x12,
+        char_offsets: vec![0, SLOT],
+        para_shape_id,
+        style_id,
+        char_shapes: vec![CharShapeRef { start_pos: 0, char_shape_id }],
+        controls: vec![Control::AutoNumber(number)],
+        line_segs: vec![LineSeg { tag: LineSeg::TAG_SINGLE_SEGMENT_LINE, ..LineSeg::default() }],
+        has_para_text: true,
+        ..Paragraph::default()
+    };
+    // 같은 번호 모양의 이웃이 있으면 그것이 적은 대로 적는다.
+    let alike = near.filter(|n| n.number_shape == format);
+    Footnote {
+        number: 0,
+        paragraphs: vec![first],
+        before_decoration_letter: alike.as_ref().map_or(shape.prefix_char as u16, |n| n.before_decoration_letter),
+        after_decoration_letter: alike.as_ref().map_or(suffix(shape) as u16, |n| n.after_decoration_letter),
+        number_shape: format,
+        instance_id: next_id(core),
+        list_header_property: alike.as_ref().map_or(0, |n| n.list_header_property),
+        decoration_is_user_char: alike.is_some_and(|n| n.decoration_is_user_char),
+    }
+}
+
+/// 새 각주가 설 (컨트롤 순번, 글 흐름의 칸). `after`가 없으면 그 자리에 놓인 첫 개체 앞이다(친 글이 들어가는 곳과 같다).
+fn slot_for(p: &Paragraph, offset: usize, after: Option<usize>) -> Result<(usize, u32), EngineError> {
+    let at = positions_of(p);
+    let len = p.text.chars().count();
+    let here = |i: &usize| at[*i].min(len) == offset;
+    if let Some(k) = after {
+        let note = at.get(k).is_some() && here(&k) && matches!(p.controls[k], Control::Footnote(_));
+        return if note { Ok((k + 1, slot_of(p, k) + SLOT)) } else { Err(EngineError::bad_position()) };
+    }
+    if let Some(i) = (0..at.len()).find(|i| here(i) && edit::is_split_movable(&p.controls[*i])) {
+        return Ok((i, slot_of(p, i)));
+    }
+    let i = at.iter().take_while(|x| **x <= offset).count();
+    let raw = match p.char_offsets.get(offset) {
+        Some(next) => *next,
+        None => text_end(p, &at) + (0..i).filter(here).count() as u32 * SLOT,
+    };
+    Ok((i, raw))
+}
+
+/// 품은 문단의 줄을 다시 잰다(글은 그대로).
+fn reflow(core: &mut DocumentCore, s: u32, p: u32) -> Result<(), EngineError> {
+    core.delete_text_native(s as usize, p as usize, 0, 0).map(drop).map_err(failed("각주: 줄 다시 재기"))
+}
+
+/// 각주의 첫 문단에서 글이 시작하는 자리.
+fn head(core: &DocumentCore, at: &TextPos, control: u32) -> TextPos {
+    let pos = TextPos { offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }], ..*at };
+    TextPos { offset: zone::floor(core, &pos), ..pos }
+}
+
+/// 명령이 가리키는 각주: (품은 문단의 글 자리, 컨트롤 순번). 본문에 달린 각주가 아니면 `BAD_POSITION`.
+fn pointed(core: &DocumentCore, at: &TextPos, control: Option<u32>) -> Result<(TextPos, u32), EngineError> {
+    let bad = EngineError::bad_position;
+    let (body, i) = match at.cell.as_slice() {
+        [] => (at.clone(), control.ok_or_else(bad)?),
+        [step] => {
+            let p = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize)).ok_or_else(bad)?;
+            let offset = positions_of(p).get(step.control as usize).copied().ok_or_else(bad)?;
+            (TextPos { offset: offset.min(p.text.chars().count()) as u32, cell: vec![], ..*at }, step.control)
+        }
+        _ => return Err(bad()),
+    };
+    if notes_at(core, &body).contains(&i) { Ok((body, i)) } else { Err(bad()) }
+}
+
+// ---- 명령 ----
+
+/// 되돌린 뒤 커서가 번호 뒤에 서야 하는가: 명령을 부를 때 커서가 섰던 자리의 `Caret.after`.
+pub(crate) fn after_before(cmd: &EditCmd) -> Option<u32> {
+    match cmd {
+        EditCmd::MakeNote { after, .. } => *after,
+        EditCmd::DropNote { at, control } if at.cell.is_empty() => *control,
+        EditCmd::InsertTextAfter { control, .. } => Some(*control),
+        _ => None,
+    }
+}
+
+/// 명령을 한 뒤 본문 커서(`caret`)의 `Caret.after`: 지운 각주 앞에 다른 각주가 같은 자리에 남았으면 그 뒤다.
+pub(crate) fn after_done(core: &DocumentCore, cmd: &EditCmd, caret: &TextPos) -> Option<u32> {
+    let EditCmd::DropNote { at, control } = cmd else { return None };
+    let gone = at.cell.first().map(|s| s.control).or(*control)?;
+    notes_at(core, caret).into_iter().rfind(|i| *i < gone)
+}
+
+/// 명령을 실행한다. 다시 하기도 이것을 부른다. 실패하면 사본으로 되돌리고 그 오류로 답한다.
+pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
+    let at = edit::start_pos(cmd);
+    let (s, p) = (at.section, at.para);
+    let reach = reach(core, s);
+    let (caret, undo) = with_snapshot_of(core, journal, &reach, |core, journal| {
+        edit::touch(core, journal, s)?;
+        // 컨트롤 순번이 밀리므로 그 문단이 품은 칸 목록 지도를 버린다. 통째로 열린 문단이라 저장은 이 지도를 읽지 않는다.
+        journal.forget_cell_lists(s, p);
+        let caret = match cmd {
+            EditCmd::MakeNote { at, after } => {
+                let host = para_mut(core, s, p)?.clone();
+                let (i, raw) = slot_for(&host, at.offset as usize, after.map(|k| k as usize))?;
+                let note = blank(core, s as usize, &host, at.offset as usize);
+                let live = para_mut(core, s, p)?;
+                open_slot(live, i, raw, Control::Footnote(Box::new(note)));
+                live.control_mask |= HAS_NOTE;
+                let caret = head(core, at, i as u32);
+                zone_edit::insert(core, &caret, "")?;
+                caret
+            }
+            EditCmd::DropNote { at, control } => {
+                let (body, i) = pointed(core, at, *control)?;
+                let live = para_mut(core, s, p)?;
+                close_slot(live, i as usize);
+                if !live.controls.iter().any(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_))) {
+                    live.control_mask &= !HAS_NOTE;
+                }
+                body
+            }
+            _ => return Err(EngineError::bad_position()),
+        };
+        reflow(core, s, p)?;
+        renumber(core, journal, &reach)?;
+        Ok(caret)
+    })?;
+    Ok(Applied { forward: cmd.clone(), undo, caret })
+}
+
+/// 본문 `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(조합도 이것을 부른다). rhwp의 넣기는 그 자리의 첫 개체 앞에 넣으므로,
+/// 넣는 동안만 그 각주까지의 개체를 자리만 차지하는 컨트롤로 바꿔 둔다. 뜻대로 되지 않으면 문단을 되살리고 오류로 답한다.
+pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, text: &str) -> Result<(), EngineError> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
+    let para = para_mut(core, at.section, at.para)?;
+    let saved = para.clone();
+    let len = para.text.chars().count();
+    let here: Vec<usize> = positions_of(para).into_iter().take(control as usize + 1).enumerate().filter(|x| x.1.min(len) == o).map(|x| x.0).collect();
+    let mut hidden = Vec::new();
+    for &i in here.iter().filter(|i| edit::is_split_movable(&saved.controls[**i])) {
+        hidden.push((i, std::mem::replace(&mut para.controls[i], Control::Bookmark(Bookmark::default()))));
+    }
+    // 글 끝에서는 뒤에 늘어선 컨트롤 수만큼 더한 자리가 그것들의 뒤다. 글이 없으면 rhwp가 스스로 그 뒤에 넣는다.
+    let to = if o == len && len > 0 { len + here.len() } else { o };
+    let put = core.insert_text_native(s, p, to, text).map(drop).map_err(failed("각주 번호 뒤 넣기"));
+    let para = para_mut(core, at.section, at.para)?;
+    hidden.into_iter().for_each(|(i, c)| para.controls[i] = c);
+    let n = text.chars().count();
+    let right = put.is_ok()
+        && para.controls.len() == saved.controls.len()
+        && positions_of(para).get(control as usize) == Some(&o)
+        && para.text.chars().skip(o).take(n).eq(text.chars())
+        && para.text.chars().count() == len + n;
+    if right {
+        return reflow(core, at.section, at.para);
+    }
+    *para = saved;
+    core.refresh_section_native(s).map_err(failed("각주 번호 뒤 넣기: 되살리기"))?;
+    put.and_then(|()| Err(EngineError::edit_failed("각주 번호 뒤 넣기: 자리가 맞지 않음")))
+}
+
+/// `InsertTextAfter`의 자리가 맞는가: 본문이고 그 자리에 달린 각주여야 한다.
+pub(crate) fn check_after(core: &DocumentCore, at: &TextPos, control: u32) -> Result<(), EngineError> {
+    pointed(core, at, Some(control)).and_then(|_| if at.cell.is_empty() { Ok(()) } else { Err(EngineError::bad_position()) })
+}
+
+/// 문서에 맞는 명령인가(`edit::validate`가 자리의 종류를 본 뒤).
+pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    match cmd {
+        EditCmd::MakeNote { at, after } => {
+            let p = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize));
+            let p = p.filter(|p| at.offset as usize <= p.text.chars().count()).ok_or_else(EngineError::bad_position)?;
+            slot_for(p, at.offset as usize, after.map(|k| k as usize)).map(drop)
+        }
+        EditCmd::DropNote { at, control } => pointed(core, at, *control).map(drop),
+        _ => Ok(()),
+    }
+}
+
+impl DocEngine {
+    /// 이 자리에 각주를 넣을(각주 안이면 그 각주를 지울) 수 없는 까닭. 할 수 있으면 `None`.
+    pub(crate) fn no_note(&self, base: Option<&PreserveBase>, pos: &TextPos) -> Option<NoNote> {
+        if !matches!(zone::zone_of(&self.core, pos), Ok(Zone::Body | Zone::Footnote)) {
+            return Some(NoNote::Place);
+        }
+        let Some(base) = base.filter(|b| self.whole_open(b, pos.section, pos.para)) else { return Some(NoNote::Locked) };
+        let counts = reach(&self.core, pos.section).into_iter().all(|s| base.notes_open(s));
+        (!counts).then_some(NoNote::Numbers)
+    }
+
+    /// 각주 넣기·지우기 하나(`apply`가 혼자 온 것을 넘긴다). 할 수 있는지 → 실행 → 조판 → 번호가 맞는지 → 기록. 어디서든 막히면
+    /// 문서·기록·수정 번호가 그대로다.
+    pub(super) fn change_note(&mut self, cmd: &EditCmd, base: &PreserveBase, now_ms: u64) -> Result<EditResult, EngineError> {
+        let start = edit::start_pos(cmd);
+        let (s, p) = (start.section, start.para);
+        match self.no_note(Some(base), &start) {
+            None => {}
+            Some(NoNote::Place) => return Err(EngineError::zone_unsupported()),
+            Some(NoNote::Locked) => return Err(EngineError::part_locked(s, self.orig_para(s, p).ok().flatten().unwrap_or(p))),
+            Some(NoNote::Numbers) => return Err(EngineError::not_editable()),
+        }
+        if let EditCmd::DropNote { at, control } = cmd {
+            let (_, i) = pointed(&self.core, at, *control)?;
+            self.check_gone(base, &self.core.document().sections[s as usize].paragraphs[p as usize].controls[i as usize])?;
+        }
+        self.injected_failure(0)?;
+        let reach = reach(&self.core, s);
+        let before = self.journal.snapshot(&reach);
+        self.begin_batch()?;
+        let done = exec(&mut self.core, &mut self.journal, cmd);
+        if let Err(e) = self.end_batch() {
+            eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
+        }
+        let done = done?;
+        if !settled(&self.core, &reach) {
+            if !self.roll_back(std::slice::from_ref(&done), &before) {
+                // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다(`apply`와 같다).
+                self.after_change();
+            }
+            return Err(EngineError::not_editable());
+        }
+        #[cfg(feature = "testkit")]
+        {
+            self.last_applied = vec![done.view()];
+        }
+        let caret = done.caret.clone();
+        let after = after_done(&self.core, cmd, &caret);
+        let journal = self.journal.snapshot(&reach);
+        self.history.record(&mut self.core, vec![done], before, journal, start, now_ms);
+        self.after_change();
+        self.pictures.retain(self.history.picture_names());
+        Ok(self.edit_result_at(caret, after))
+    }
+
+    /// 지울 각주 안에 그림이 있으면 뒤 그림 묶음의 번호가 당겨진다(hwp). 그 번호를 쓰는 잠긴 문단이 있으면 `PART_LOCKED`.
+    fn check_gone(&self, base: &PreserveBase, note: &Control) -> Result<(), EngineError> {
+        #[cfg(feature = "testkit")]
+        if self.skip_locks {
+            return Ok(());
+        }
+        self.check_dropped(base, note)
+    }
+}

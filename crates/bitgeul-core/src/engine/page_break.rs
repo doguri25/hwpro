@@ -177,7 +177,17 @@ pub(crate) fn with_snapshot<T>(
     section: u32,
     run: impl FnOnce(&mut DocumentCore, &mut EditJournal) -> Result<T, EngineError>,
 ) -> Result<(T, Undo), EngineError> {
-    let before = journal.snapshot(&[section]);
+    with_snapshot_of(core, journal, &[section], run)
+}
+
+/// `with_snapshot`과 같다. 구역 여럿을 손대는 명령이 쓴다(`sections`는 손댈 수 있는 구역 모두).
+pub(crate) fn with_snapshot_of<T>(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    sections: &[u32],
+    run: impl FnOnce(&mut DocumentCore, &mut EditJournal) -> Result<T, EngineError>,
+) -> Result<(T, Undo), EngineError> {
+    let before = journal.snapshot(sections);
     let id = core.save_snapshot_native();
     match run(core, journal) {
         Ok(v) => Ok((v, Undo::Snapshot { id, journal: before })),

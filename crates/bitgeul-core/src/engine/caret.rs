@@ -10,6 +10,7 @@
 //! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 잰다).
 
 mod glyphs;
+mod mark;
 mod note;
 mod zone;
 
@@ -372,7 +373,7 @@ impl DocEngine {
     pub fn hit(&mut self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
         let caret = match self.note_hit(page, f64::from(x), f64::from(y)) {
             Some(caret) => caret,
-            None => self.body_hit(page, x, y)?,
+            None => self.body_hit(page, x, y)?.map(|c| self.side_of_hit(c, f64::from(x))),
         };
         if caret.is_some() {
             self.zone_page = None;
@@ -450,7 +451,7 @@ impl DocEngine {
             Some(g) => Some(g.rect),
             None => self.geo(&pos)?.map(|g| g.rect),
         };
-        Ok(Some(Caret { pos, rect, zone: None }))
+        Ok(Some(Caret { pos, rect, zone: None, after: None }))
     }
 
     /// 표가 붙은 문단의 자리인가.
@@ -477,7 +478,7 @@ impl DocEngine {
         // 글자 묶음 가운데면 묶음 뒤.
         let offset = offset.checked_sub(1).and_then(|o| next_boundary(&para.text, o)).unwrap_or(offset);
         let rect = g.caret_on(offset, line)?.rect;
-        Some(Caret { pos: with_leaf(&at, leaf(&at), offset), rect: Some(rect), zone: None })
+        Some(Caret { pos: with_leaf(&at, leaf(&at), offset), rect: Some(rect), zone: None, after: None })
     }
 
     /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`. 머리말·꼬리말은 들어온 쪽의 것이고,
@@ -487,10 +488,10 @@ impl DocEngine {
         self.rect_of(pos)
     }
 
-    /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다.
-    pub fn caret_at(&mut self, pos: &TextPos) -> Result<Option<CaretAt>, EngineError> {
+    /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다. `after`는 `Caret.after`다.
+    pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
-        Ok(self.caret_rect(pos)?.map(|rect| CaretAt { rect, zone }))
+        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone }))
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.
@@ -706,7 +707,7 @@ impl DocEngine {
         if let Some(m) = Margin::of(&self.core, pos) {
             let (to, preferred_x) = self.margin_move(&m, pos, motion, preferred_x)?;
             let (rect, zone) = (self.margin_rect(&m, &to), caret_zone(&self.core, &to));
-            return Ok(Moved { pos: to, rect, preferred_x, zone });
+            return Ok(Moved { pos: to, rect, preferred_x, zone, after: None });
         }
         if let Some(n) = Note::of(&self.core, pos) {
             return self.note_move(&n, pos, motion, preferred_x);
@@ -730,7 +731,7 @@ impl DocEngine {
             }
         };
         let rect = self.caret_rect(&to).unwrap_or(None);
-        Ok(Moved { pos: to, rect, preferred_x, zone: None })
+        Ok(Moved { pos: to, rect, preferred_x, zone: None, after: None })
     }
 
     fn step_right(&self, pos: &TextPos) -> Result<TextPos, EngineError> {

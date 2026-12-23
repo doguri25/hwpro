@@ -28,7 +28,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, TextPos, ZoneInfo,
 };
 
@@ -51,11 +51,11 @@ pub(crate) enum Job {
     Edit { cmds: Vec<EditCmd>, reply: Reply<EditResult> },
     Undo(Reply<Option<EditResult>>),
     Redo(Reply<Option<EditResult>>),
-    Compose { at: TextPos, text: String, reply: Reply<EditResult> },
+    Compose { at: TextPos, after: Option<u32>, text: String, reply: Reply<EditResult> },
     Hit { page: u32, x: f32, y: f32, reply: Reply<Option<Caret>> },
-    Caret { pos: TextPos, reply: Reply<Option<CaretAt>> },
+    Caret { pos: TextPos, after: Option<u32>, reply: Reply<Option<CaretAt>> },
     Select { anchor: TextPos, focus: TextPos, reply: Reply<Selection> },
-    Move { pos: TextPos, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
+    Move { pos: TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
     /// 찾기(M3b). 조합 칸을 비우거나 기준을 만들다 보기만으로 바뀔 수 있어 편집처럼 상태를 새로 적는다.
     Find { query: String, reply: Reply<FindResult> },
@@ -560,9 +560,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 publish(shared, e, revision, side);
                 r
             }),
-            Job::Compose { at, text, reply } => run_job(id, &mut engine, shared, reply, |e| {
+            Job::Compose { at, after, text, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = super::source::check_compose(side.kind(), e, &at, &text)
-                    .and_then(|()| e.compose(&at, &text))
+                    .and_then(|()| e.compose_at(&at, after, &text))
                     .map(|r| with_id(r, id));
                 note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
@@ -571,12 +571,12 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Hit { page, x, y, reply } => {
                 run_job(id, &mut engine, shared, reply, |e| e.hit(page, x, y))
             }
-            Job::Caret { pos, reply } => run_job(id, &mut engine, shared, reply, |e| e.caret_at(&pos)),
+            Job::Caret { pos, after, reply } => run_job(id, &mut engine, shared, reply, |e| e.caret_at(&pos, after)),
             Job::Select { anchor, focus, reply } => {
                 run_job(id, &mut engine, shared, reply, |e| e.select(&anchor, &focus))
             }
-            Job::Move { pos, motion, preferred_x, reply } => {
-                run_job(id, &mut engine, shared, reply, |e| e.move_caret(&pos, motion, preferred_x))
+            Job::Move { pos, after, motion, preferred_x, reply } => {
+                run_job(id, &mut engine, shared, reply, |e| e.move_from(&pos, after, motion, preferred_x))
             }
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
             Job::Find { query, reply } => run_job(id, &mut engine, shared, reply, |e| {
@@ -626,6 +626,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let r = e.format_state(&start, &end).map(|mut r| {
                     r.doc_id = id.to_string();
                     r.block = super::source::block_state(side.kind(), e, &start, &end);
+                    // 마크다운·odt는 원문에 각주를 적지 않는다.
+                    if side.kind().format().is_some() {
+                        r.no_note = Some(NoNote::Place);
+                    }
                     r
                 });
                 publish(shared, e, revision, side);

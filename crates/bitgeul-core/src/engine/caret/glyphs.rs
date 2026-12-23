@@ -46,6 +46,8 @@ struct Line {
 #[derive(Debug, Clone, Copy)]
 struct Object {
     index: usize,
+    /// 그 문단의 컨트롤 순번.
+    control: usize,
     bbox: BoundingBox,
     line: Option<usize>,
 }
@@ -476,7 +478,7 @@ impl ParaGlyphs {
             }
             // 글이 없는 문단의 개체는 모두 자리 0에 있다.
             let index = at[i].min(text.len());
-            out.objects.push(Object { index, bbox, line });
+            out.objects.push(Object { index, control: i, bbox, line });
         }
         // 줄 높이에 개체를 넣는다(글 런의 높이에는 높은 그림이 빠져 있을 수 있다).
         for o in &out.objects {
@@ -521,6 +523,16 @@ impl ParaGlyphs {
             .filter(|o| o.index == g.index && o.line == Some(g.line))
             .fold(g.x0, |x, o| x.min(o.bbox.x));
         self.spot(x, g)
+    }
+
+    /// 줄에 놓인 개체 `control`의 바로 오른쪽에 선 커서와 그 개체의 가운데. 커서의 높이는 앞 글자(없으면 뒤 글자)를 따른다.
+    pub(super) fn beside(&self, control: usize) -> Option<(Spot, f64)> {
+        let o = self.objects.iter().find(|o| o.control == control)?;
+        let line = o.line?;
+        let on_line = |g: &&Glyph| g.line == line;
+        let g = o.index.checked_sub(1).and_then(|i| self.glyph(i)).filter(on_line);
+        let g = g.or_else(|| self.glyph(o.index).filter(on_line)).or_else(|| self.blanks.iter().find(on_line))?;
+        Some((self.spot(o.bbox.x + o.bbox.width, g), o.bbox.x + o.bbox.width / 2.0))
     }
 
     /// 이 쪽에서 처음·마지막 글자의 자리.

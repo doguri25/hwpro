@@ -10,7 +10,7 @@
 //! 항등으로 본다. 칸 지도는 구역 지도와 같은 길로(`snapshot`·`restore`) 되살아난다.
 //!
 //! 본문을 새 폭으로 다시 접은 구역(`mark_refolded`, 두 번째 바퀴 N3)도 적는다. 폭을 바꿨다가 처음 폭으로 되돌려 놓으면 용지
-//! 값만 봐서는 줄 배치가 바뀐 것을 알 수 없기 때문이다.
+//! 값만 봐서는 줄 배치가 바뀐 것을 알 수 없기 때문이다. 각주를 넣거나 지워 번호를 다시 매긴 구역(`mark_renoted`, N6 ②)도 적는다.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +69,8 @@ pub struct EditJournal {
     refolded: BTreeSet<u32>,
     /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
     marked: bool,
+    /// 각주를 넣거나 지워 각주 번호를 다시 매긴 구역.
+    renoted: BTreeSet<u32>,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -79,6 +81,8 @@ pub struct JournalSnapshot {
     lists: Vec<(ListKey, ListMap)>,
     /// 그 구역들 가운데 다시 접은 구역.
     refolded: Vec<u32>,
+    /// 그 구역들 가운데 각주 번호를 다시 매긴 구역.
+    renoted: Vec<u32>,
 }
 
 impl EditJournal {
@@ -123,6 +127,17 @@ impl EditJournal {
     /// 본문을 새 폭으로 다시 접은 구역들.
     pub fn refolded_sections(&self) -> Vec<u32> {
         self.refolded.iter().copied().collect()
+    }
+
+    /// 각주를 넣거나 지워 이 구역의 각주 번호를 다시 매겼다. `touch`한 구역에만 부른다.
+    pub fn mark_renoted(&mut self, section: u32) {
+        self.renoted.insert(section);
+    }
+
+    /// 각주를 넣거나 지워 구역의 각주 번호를 다시 매긴 적이 있는가(되돌리면 아니다). 저장은 이런 구역에서만 원본의 번호 칸을 새로
+    /// 심는다(`preserve::note_num`).
+    pub fn renoted(&self, section: u32) -> bool {
+        self.renoted.contains(&section)
     }
 
     /// 문단 `para`를 나눴다: `para + 1` 자리에 새 문단(None)을 끼운다.
@@ -186,7 +201,8 @@ impl EditJournal {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
-        JournalSnapshot { entries, lists, refolded }
+        let renoted = entries.iter().map(|(e, _)| *e).filter(|e| self.renoted.contains(e)).collect();
+        JournalSnapshot { entries, lists, refolded, renoted }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -195,8 +211,10 @@ impl EditJournal {
             *self.slot(*section) = map.clone();
             self.lists.retain(|k, _| k.section != *section);
             self.refolded.remove(section);
+            self.renoted.remove(section);
         }
         self.refolded.extend(&s.refolded);
+        self.renoted.extend(&s.renoted);
         for (k, v) in &s.lists {
             self.lists.insert(k.clone(), v.clone());
         }

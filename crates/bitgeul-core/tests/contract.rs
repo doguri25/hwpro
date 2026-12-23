@@ -17,7 +17,7 @@ use bitgeul_core::protocol::{
     BorderKind, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
-    ApplyPages, CaretAt, FirstHidden, MarginKind, ZoneField, ZoneInfo,
+    ApplyPages, CaretAt, FirstHidden, MarginKind, NoNote, ZoneField, ZoneInfo,
 };
 use bitgeul_core::rec::audio::AudioChunk;
 use bitgeul_core::rec::{LineEdit, RecEdited, RecLine, WordFix};
@@ -172,6 +172,11 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::InsertZoneField { at: footer_pos(3), kind: ZoneField::Pages },
         EditCmd::SetBlockKind { start: body(1, 0), end: body(3, 2), block: BlockKind::Heading(2) },
         EditCmd::SetBlockKind { start: body(1, 0), end: body(1, 0), block: BlockKind::Bullet },
+        EditCmd::MakeNote { at: body(1, 4), after: None },
+        EditCmd::MakeNote { at: body(1, 4), after: Some(2) },
+        EditCmd::DropNote { at: note_pos(0), control: None },
+        EditCmd::DropNote { at: body(1, 4), control: Some(2) },
+        EditCmd::InsertTextAfter { at: body(1, 4), control: 2, text: "글".into() },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -301,6 +306,7 @@ fn format_state() -> FormatState {
         block: Some(BlockKind::Heading(2)),
         strike: None,
         code: None,
+        no_note: None,
     }
 }
 fn doc_catalog() -> DocCatalog {
@@ -423,7 +429,7 @@ fn edit_result() -> EditResult {
     EditResult {
         doc_id: "d1".into(),
         revision: 7,
-        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None },
+        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None, after: None },
         page_count: 2,
         picture: None,
         skipped: 0,
@@ -441,6 +447,7 @@ fn caret_zones() -> Vec<Caret> {
             pos: TextPos { section: 0, para: 0, offset: 3, cell: vec![CellStep { control, cell: 0, para: 0 }] },
             rect: Some(caret_rect()),
             zone: Some(zone),
+            after: None,
         })
         .collect()
 }
@@ -458,6 +465,30 @@ fn selection() -> Selection {
 /// 꼬리말 안의 자리.
 fn footer_pos(offset: u32) -> TextPos {
     TextPos { section: 0, para: 0, offset, cell: vec![CellStep { control: 3, cell: 0, para: 0 }] }
+}
+/// 본문 문단 1의 각주(컨트롤 2) 안의 자리.
+fn note_pos(offset: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] }
+}
+/// 각주 번호 뒤에 선 커서와 이동(N6 ②), 각주를 넣거나 지울 수 없는 까닭. 번호 앞이면 `after`가, 할 수 있으면 `noNote`가 아예 없다
+/// (`edit_result.json`·`moved.json`·`format_state.json`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteSides {
+    caret: Caret,
+    moved: Moved,
+    states: Vec<FormatState>,
+}
+fn note_sides() -> NoteSides {
+    let after = Some(2);
+    NoteSides {
+        caret: Caret { pos: body(1, 4), rect: Some(caret_rect()), zone: None, after },
+        moved: Moved { pos: body(1, 4), rect: Some(caret_rect()), preferred_x: None, zone: None, after },
+        states: [NoNote::Place, NoNote::Locked, NoNote::Numbers]
+            .into_iter()
+            .map(|n| FormatState { no_note: Some(n), ..format_state() })
+            .collect(),
+    }
 }
 /// 꼬리말 안의 선택(N5 ③). 본문의 선택(`selection.json`)에는 `zone`이 없다.
 fn selection_zone() -> Selection {
@@ -481,7 +512,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
         page: 1,
         which: MarginKind::Footer,
         exists: true,
-        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer) }),
+        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer), after: None }),
         rect: BodyBox { x: 94.5, y: 1009.0, width: 604.75, height: 113.5 },
         apply: Some(ApplyPages::Both),
         section: 0,
@@ -497,7 +528,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
     let header = ZoneInfo { which: MarginKind::Header, rect: BodyBox { x: 94.5, y: 75.5, width: 604.75, height: 56.75 }, ..footer.clone() };
     let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] };
     let hidden = ZoneInfo {
-        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header) }),
+        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header), after: None }),
         apply: Some(ApplyPages::Odd),
         inherited: true,
         hidden: true,
@@ -513,9 +544,9 @@ fn zone_infos() -> Vec<ZoneInfo> {
 }
 fn moved_list() -> Vec<Moved> {
     vec![
-        Moved { pos: body(2, 5), rect: Some(caret_rect()), preferred_x: Some(96.5), zone: None },
-        Moved { pos: body(0, 0), rect: None, preferred_x: None, zone: None },
-        Moved { pos: footer_pos(2), rect: Some(caret_rect()), preferred_x: None, zone: Some(CaretZone::Footer) },
+        Moved { pos: body(2, 5), rect: Some(caret_rect()), preferred_x: Some(96.5), zone: None, after: None },
+        Moved { pos: body(0, 0), rect: None, preferred_x: None, zone: None, after: None },
+        Moved { pos: footer_pos(2), rect: Some(caret_rect()), preferred_x: None, zone: Some(CaretZone::Footer), after: None },
     ]
 }
 /// 다섯 상태, 이유가 있는 상태는 이유 하나씩.
@@ -653,6 +684,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
         ("caret_zones.json", j(&caret_zones())),
+        ("note_sides.json", j(&note_sides())),
         ("format_state.json", j(&format_state())),
         ("page_number_state.json", j(&page_number_state())),
         ("page_setup.json", j(&page_setup())),
@@ -777,7 +809,12 @@ fn edit_cmds_roundtrip() {
             "InsertZoneField",
             "InsertZoneField",
             "SetBlockKind",
-            "SetBlockKind"
+            "SetBlockKind",
+            "MakeNote",
+            "MakeNote",
+            "DropNote",
+            "DropNote",
+            "InsertTextAfter"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

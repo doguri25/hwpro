@@ -11,18 +11,20 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit;
 use super::error::EngineError;
 use super::marks;
+use super::note_make;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::DocEngine;
 use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
-/// `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
+/// `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣은 것이다. `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Composition {
     pub at: TextPos,
     pub len: u32,
     pub text: String,
+    pub after: Option<u32>,
     pub saved: Option<ParasSave>,
 }
 
@@ -36,9 +38,12 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
     move |e| EngineError::edit_failed(format!("{what}: {e}"))
 }
 
-/// `at`에 글을 넣는다(본문·칸·머리말·각주). 편집 지도·되돌리기에는 손대지 않는다.
+/// `at`(`after`가 있으면 그 각주 번호 뒤)에 글을 넣는다(본문·칸·머리말·각주). 편집 지도·되돌리기에는 손대지 않는다.
 /// `marked`는 마크다운 문서인가(친 글의 표시를 정한다, `marks.rs`).
-fn put(core: &mut DocumentCore, at: &TextPos, text: &str, marked: bool) -> Result<(), EngineError> {
+fn put(core: &mut DocumentCore, at: &TextPos, after: Option<u32>, text: &str, marked: bool) -> Result<(), EngineError> {
+    if let Some(control) = after {
+        return note_make::put_after(core, at, control, text);
+    }
     if zone_edit::is_in(core, at) {
         return zone_edit::insert(core, at, text);
     }
@@ -80,21 +85,29 @@ impl DocEngine {
     /// 한 배치 안에서 옛 임시 글을 옛 칸 자리에서 지우고 새 글을 `at`에 넣는다. 되돌리기 기록과
     /// 편집 지도는 건드리지 않는다. 실패하면 옛 임시 글을 되돌려 놓아 칸이 늘 문서와 맞는다.
     pub fn compose(&mut self, at: &TextPos, text: &str) -> Result<EditResult, EngineError> {
+        self.compose_at(at, None, text)
+    }
+
+    /// `compose`와 같다. `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣는다(`Caret.after`).
+    pub fn compose_at(&mut self, at: &TextPos, after: Option<u32>, text: &str) -> Result<EditResult, EngineError> {
         self.ensure_editable()?;
-        let cmd = EditCmd::InsertText { at: at.clone(), text: text.to_string() };
+        let cmd = match after {
+            Some(control) => EditCmd::InsertTextAfter { at: at.clone(), control, text: text.to_string() },
+            None => EditCmd::InsertText { at: at.clone(), text: text.to_string() },
+        };
         edit::precheck(&cmd)?;
         // 옛 임시 글이 있으면 아래 검사는 그 글을 지운 뒤에 한다. 자리의 종류는 임시 글과 상관없으므로 먼저 본다.
         zone::check(&self.core, &cmd)?;
         if self.composition.is_none() {
             edit::validate(&self.core, &cmd)?;
             if text.is_empty() {
-                return Ok(self.edit_result(at.clone()));
+                return Ok(self.edit_result_at(at.clone(), after));
             }
         }
         let base = self.ensure_base()?;
         self.check_locks(&base, &cmd)?;
         self.begin_batch()?;
-        let result = self.swap_composition(&cmd, at, text);
+        let result = self.swap_composition(&cmd, at, after, text);
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 배치 끝내기 실패: {}", e.detail);
         }
@@ -104,7 +117,8 @@ impl DocEngine {
                     self.after_change();
                 }
                 let len = self.composition.as_ref().map_or(0, |c| c.len);
-                Ok(self.edit_result(pos_after(at, len)))
+                // 글이 남아 있으면 커서는 그 글 뒤라 번호와 상관없다.
+                Ok(self.edit_result_at(pos_after(at, len), after.filter(|_| len == 0)))
             }
             Err((e, changed)) => {
                 if changed {
@@ -121,6 +135,7 @@ impl DocEngine {
         &mut self,
         cmd: &EditCmd,
         at: &TextPos,
+        after: Option<u32>,
         text: &str,
     ) -> Result<bool, (EngineError, bool)> {
         let old = self.composition.clone();
@@ -128,19 +143,19 @@ impl DocEngine {
             take(&mut self.core, old).map_err(|e| (e, true))?;
             self.composition = None;
         }
-        let inserted = self.insert_new(cmd, at, text);
+        let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok(saved) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), saved });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved });
                 }
                 Ok(true)
             }
             Err(e) => {
                 let Some(old) = old else { return Err((e, false)) };
                 // 옛 임시 글을 되돌려 놓는다. 되돌리면 문서·칸이 처음과 같다.
-                match put(&mut self.core, &old.at, &old.text, self.journal.marked()) {
+                match put(&mut self.core, &old.at, old.after, &old.text, self.journal.marked()) {
                     Ok(()) => {
                         self.composition = Some(old);
                         Err((e, false))
@@ -155,7 +170,7 @@ impl DocEngine {
     }
 
     /// 새 임시 글을 넣는다. 머리말·꼬리말·각주면 넣기 전의 문단 목록을 돌려준다.
-    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, text: &str) -> Result<Option<ParasSave>, EngineError> {
+    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, after: Option<u32>, text: &str) -> Result<Option<ParasSave>, EngineError> {
         if text.is_empty() {
             return Ok(None);
         }
@@ -165,7 +180,7 @@ impl DocEngine {
             return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
         }
         let saved = zone_edit::is_in(&self.core, at).then(|| ParasSave::of(&self.core, at)).transpose()?;
-        put(&mut self.core, at, text, self.journal.marked())?;
+        put(&mut self.core, at, after, text, self.journal.marked())?;
         Ok(saved)
     }
 

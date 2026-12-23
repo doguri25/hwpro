@@ -1,0 +1,215 @@
+{
+  "caret": {
+    "pos": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "rect": {
+      "page": 1,
+      "x": 96.5,
+      "y": 120.25,
+      "height": 18.5
+    },
+    "after": 2
+  },
+  "moved": {
+    "pos": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "rect": {
+      "page": 1,
+      "x": 96.5,
+      "y": 120.25,
+      "height": 18.5
+    },
+    "preferredX": null,
+    "after": 2
+  },
+  "states": [
+    {
+      "docId": "d1",
+      "revision": 7,
+      "chars": {
+        "font": "함초롬바탕",
+        "size": 1000,
+        "bold": null,
+        "italic": false,
+        "underline": false,
+        "color": "#000000",
+        "spacing": 0,
+        "ratio": 100
+      },
+      "charsFirst": {
+        "font": "함초롬바탕",
+        "size": 1000,
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "color": "#000000",
+        "spacing": 0,
+        "ratio": 100
+      },
+      "paras": {
+        "align": "justify",
+        "lineSpacing": {
+          "kind": "percent",
+          "value": 160
+        },
+        "indent": 0,
+        "marginLeft": 0,
+        "marginRight": 0,
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "head": "none",
+        "level": 0
+      },
+      "parasFirst": {
+        "align": "justify",
+        "lineSpacing": {
+          "kind": "percent",
+          "value": 160
+        },
+        "indent": 0,
+        "marginLeft": 0,
+        "marginRight": 0,
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "head": "none",
+        "level": 0
+      },
+      "style": 0,
+      "locked": false,
+      "pageBreak": false,
+      "block": {
+        "kind": "heading",
+        "value": 2
+      },
+      "noNote": "place"
+    },
+    {
+      "docId": "d1",
+      "revision": 7,
+      "chars": {
+        "font": "함초롬바탕",
+        "size": 1000,
+        "bold": null,
+        "italic": false,
+        "underline": false,
+        "color": "#000000",
+        "spacing": 0,
+        "ratio": 100
+      },
+      "charsFirst": {
+        "font": "함초롬바탕",
+        "size": 1000,
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "color": "#000000",
+        "spacing": 0,
+        "ratio": 100
+      },
+      "paras": {
+        "align": "justify",
+        "lineSpacing": {
+          "kind": "percent",
+          "value": 160
+        },
+        "indent": 0,
+        "marginLeft": 0,
+        "marginRight": 0,
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "head": "none",
+        "level": 0
+      },
+      "parasFirst": {
+        "align": "justify",
+        "lineSpacing": {
+          "kind": "percent",
+          "value": 160
+        },
+        "indent": 0,
+        "marginLeft": 0,
+        "marginRight": 0,
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "head": "none",
+        "level": 0
+      },
+      "style": 0,
+      "locked": false,
+      "pageBreak": false,
+      "block": {
+        "kind": "heading",
+        "value": 2
+      },
+      "noNote": "locked"
+    },
+    {
+      "docId": "d1",
+      "revision": 7,
+      "chars": {
+        "font": "함초롬바탕",
+        "size": 1000,
+        "bold": null,
+        "italic": false,
+        "underline": false,
+        "color": "#000000",
+        "spacing": 0,
+        "ratio": 100
+      },
+      "charsFirst": {
+        "font": "함초롬바탕",
+        "size": 1000,
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "color": "#000000",
+        "spacing": 0,
+        "ratio": 100
+      },
+      "paras": {
+        "align": "justify",
+        "lineSpacing": {
+          "kind": "percent",
+          "value": 160
+        },
+        "indent": 0,
+        "marginLeft": 0,
+        "marginRight": 0,
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "head": "none",
+        "level": 0
+      },
+      "parasFirst": {
+        "align": "justify",
+        "lineSpacing": {
+          "kind": "percent",
+          "value": 160
+        },
+        "indent": 0,
+        "marginLeft": 0,
+        "marginRight": 0,
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "head": "none",
+        "level": 0
+      },
+      "style": 0,
+      "locked": false,
+      "pageBreak": false,
+      "block": {
+        "kind": "heading",
+        "value": 2
+      },
+      "noNote": "numbers"
+    }
+  ]
+}

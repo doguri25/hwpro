@@ -12,6 +12,7 @@ pub mod hwpx_header;
 mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
+pub mod note_num;
 pub mod page_def;
 pub mod records;
 pub mod shape_use;
@@ -27,6 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::journal::EditJournal;
 use crate::protocol::CellStep;
+use note_num::NoteGate;
 use page_def::PageGate;
 use shape_use::OCounts;
 
@@ -82,6 +84,8 @@ pub struct PreserveBase {
     pub o_counts: Option<OCounts>,
     /// 구역마다 R0'의 용지 값과, 용지를 바꿔도 저장이 받는지(두 번째 바퀴 N3, `page_def`).
     pub pages: Vec<PageGate>,
+    /// 구역마다 R0'의 각주 번호와, 번호를 다시 매겨도 저장이 받는지(두 번째 바퀴 N6 ②, `note_num`).
+    pub notes: Vec<NoteGate>,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -129,7 +133,7 @@ impl PreserveBase {
             BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt).map(|c| (c, hwpx_header::font_addable(&o, r0))),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
-        let (Captured { sections, docinfo_r0, locks, paras, pages }, font_addable) = captured;
+        let (Captured { sections, docinfo_r0, locks, paras, pages, notes }, font_addable) = captured;
         // hwpx는 떼지 않는다(`shape_use` 모듈 주석).
         let o_counts = match format {
             BaseFormat::Hwp => OCounts::from_hwp_docinfo(&docinfo_r0),
@@ -147,6 +151,7 @@ impl PreserveBase {
             font_addable,
             o_counts,
             pages,
+            notes,
         })
     }
 
@@ -156,6 +161,11 @@ impl PreserveBase {
         self.pages
             .get(section as usize)
             .is_some_and(|g| g.vals.is_some() && (g.plant || self.unit_open(section, 0)) && (!width || g.relayout))
+    }
+
+    /// 구역 `section`의 각주 번호를 다시 매겨도 저장이 받는가(`note_num`). 모르는 구역은 거짓.
+    pub fn notes_open(&self, section: u32) -> bool {
+        self.notes.get(section as usize).is_some_and(|g| g.ok)
     }
 
     /// 구역 `section`의 저장본에 rhwp가 스스로 잰 줄 배치가 남는가(`page_def` "hwp의 표지"). hwpx와 한/글이 쓴 구역은 거짓이다.
@@ -208,6 +218,7 @@ pub(crate) struct Captured {
     pub locks: Vec<Vec<UnitLock>>,
     pub paras: Vec<usize>,
     pub pages: Vec<PageGate>,
+    pub notes: Vec<NoteGate>,
 }
 
 /// 손대지 않은 문단인데 줄 배치만 달라졌을 때.
@@ -294,6 +305,8 @@ pub struct MergeReport {
     pub planted: u32,
     /// 본문 폭이 바뀐 구역에서 줄 배치를 R1에 맞춘(뺀 것 포함) 원본 단위 수(`page_def`).
     pub relaid: u32,
+    /// 각주 번호만 원본에 심은 단위 수(`note_num`). 위의 셈과 겹쳐 센다.
+    pub renumbered: u32,
 }
 
 /// hwpx 머리(header.xml)에서 끝에 덧붙기를 받는 표(M3d). M3e가 `borderFill`을 더한다.
@@ -317,7 +330,7 @@ pub enum PreserveError {
     Locked { section: u32 },
     /// 단위 안 병합의 마디 규칙이 받지 않음(저장은 MergeFailed). `why`는 고정 글: "자기 부분", "자식 모양",
     /// "나눔·합침 자리", "목록 지도", "캡션", "덧붙은 값", "조각 고치기", "나무", "줄 배치"(본문 폭이 바뀐 구역에서
-    /// 원본 단위의 줄 배치를 R1에 맞추지 못함).
+    /// 원본 단위의 줄 배치를 R1에 맞추지 못함), "각주 번호"(원본에 R1의 번호를 심을 칸이 맞지 않음).
     InnerConflict { section: u32, why: &'static str },
 }
 

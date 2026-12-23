@@ -122,6 +122,10 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::InsertZoneField { .. }
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
+        // 각주 안에서 그 각주를 통째로 지운다(N6 ②).
+        EditCmd::DropNote { .. } => zone == Zone::Footnote,
+        // 본문에만 넣는다.
+        EditCmd::MakeNote { .. } | EditCmd::InsertTextAfter { .. } => false,
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
         // 첫 판에서는 열지 않는다.
@@ -159,7 +163,7 @@ pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineErro
         let (zone, paras) = locate(core, pos)?;
         if !allows(zone, cmd)
             || (!any && matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos))
-            || (zone == Zone::Footnote && touches_object(paras, cmd))
+            || (zone == Zone::Footnote && !matches!(cmd, EditCmd::DropNote { .. }) && touches_object(paras, cmd))
         {
             return Err(EngineError::zone_unsupported());
         }

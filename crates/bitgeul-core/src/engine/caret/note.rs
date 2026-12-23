@@ -225,7 +225,7 @@ impl DocEngine {
         };
         let to = after_number(&self.core, &to);
         let rect = Self::note_spot(&views, &to).map(|(_, s)| s.rect);
-        Ok(Moved { pos: to, rect, preferred_x: keep_x, zone: Some(CaretZone::Footnote) })
+        Ok(Moved { pos: to, rect, preferred_x: keep_x, zone: Some(CaretZone::Footnote), after: None })
     }
 
     /// 쪽 좌표가 각주 영역 밖이면 None, 안이면 그 각주의 글 자리(없으면 `Some(None)`).
@@ -260,6 +260,6 @@ impl DocEngine {
         let rect = view.para(p)?.caret_on(pos.offset, row)?.rect;
         let (cx, cy) = (f64::from(rect.x), f64::from(rect.y + rect.height / 2.0));
         let said: Hit = serde_json::from_str(&self.core.hit_test_in_footnote_native(page, cx, cy).ok()?).ok()?;
-        (said.footnote_index == index).then_some(Caret { pos, rect: Some(rect), zone: Some(CaretZone::Footnote) })
+        (said.footnote_index == index).then_some(Caret { pos, rect: Some(rect), zone: Some(CaretZone::Footnote), after: None })
     }
 }

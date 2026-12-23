@@ -27,6 +27,14 @@
 //! 구역 정의 마디도 같다(R0' 바이트가 있으므로 O 값 = R0' 값, 용지 값을 비우면 R0' = R1로 본다). 값을 읽고 비우는 코드는 이
 //! 파일에 따로 있다(병합의 `page_def`를 부르지 않는다).
 //!
+//! 각주 번호(두 번째 바퀴 N6 ②): 편집 지도가 번호를 다시 매겼다고 적은 구역에서만, 단위의 번호 칸(각주의 번호, 그 각주 글 안 각주
+//! 번호 필드의 값) 수가 O·R0'·R1·병합본에서 같으면 병합본의 번호를 O 것으로, R1의 번호를 R0' 것으로 되돌려 놓고 위의 검사를
+//! 그대로 한다(그러므로 번호 말고 다른 바이트가 달라지면 예전처럼 거절한다. 미주의 번호도 그렇다). 번호의 값은 병합본에서 따로 센다:
+//! 그런 구역과 거기서 이어 세는 뒤 구역들에서, 각주를 문서 차례로 만나며 그 구역의 매기는 방식(이어서, 구역마다, 쪽마다)과 시작
+//! 번호, 새 번호 컨트롤로 센 값이 파일의 값과 같고, 안의 값도 그 각주의 번호와 같아야 한다. 쪽마다 새로 세는 구역은 쪽을 알 수
+//! 없으므로 앞 번호의 다음이거나 1이어야 한다. 칸을 찾고 세는 코드는 이 파일에 따로 있다(병합의 `note_num`을 부르지 않는다. R0'의
+//! 번호만 기준에서 읽는다).
+//!
 //! 줄 배치(두 번째 바퀴 N3): O와 병합본의 본문 폭(용지 값에서 따로 셈)이 다르거나 편집 지도가 다시 접었다고 적은 구역에서는,
 //! 최상위 문단과 그 문단에 바로 달린 각주 문단마다 병합본의 줄 배치 = R1의 줄 배치여야 한다(없는 것까지. O에 없던 줄 배치는
 //! 병합본에도 없어도 되고, hwp의 R1에서 온 단위는 병합이 줄 배치를 뺄 수 있다). 다만 hwp에서 rhwp가 스스로 잰 줄(비트 31)은
@@ -47,6 +55,7 @@
 //!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`. 그래도 안에서 난 패닉은 `Structure{0, 0}`).
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::ops::Range;
@@ -94,7 +103,7 @@ pub fn verify_units(
 
 /// 형식마다 단위 하나를 견주는 도구.
 trait Units {
-    type Buf: ?Sized;
+    type Buf: ?Sized + ToOwned;
     /// 단위 둘이 줄 배치를 가려 같은가. `r1`이면 한쪽이 R1 단위다.
     fn eq(&self, a: &Self::Buf, b: &Self::Buf, r1: bool) -> bool;
     /// `Inner` 단위(병합본 ≠ O): 구조가 틀리면 `Err`, 밖이 O와 다르면 `Ok(false)`.
@@ -106,10 +115,16 @@ trait Units {
     fn body_width(&self, u: &Self::Buf) -> Option<i64>;
     /// 줄 배치가 맞는가. `o`는 원본에서 온(O와 같거나 용지 값만 심은) 단위일 때만, `wide`는 본문 폭이 바뀐 구역인가.
     fn layout_ok(&self, o: Option<&Self::Buf>, r: &Self::Buf, x: &Self::Buf, wide: bool) -> bool;
+    /// 각주 번호 칸의 값들(문서 차례). 읽지 못하면 `None`.
+    fn numbers(&self, u: &Self::Buf) -> Option<Vec<u32>>;
+    /// 각주 번호 칸의 값을 `v`로 바꾼 것. 칸 수가 다르면 `None`.
+    fn renumber(&self, u: &Self::Buf, v: &[u32]) -> Option<<Self::Buf as ToOwned>::Owned>;
 }
 
 /// 구역 하나의 단위 조각들. `nop`·`nrp`는 O·R1의 앞쪽 문단 단위 수(hwpx는 모두).
 struct Sec<'a, B: ?Sized> {
+    /// R0' 단위마다 각주 번호 칸의 값(기준에 적힌 것).
+    was: Vec<&'a [u32]>,
     o: Vec<&'a B>,
     x: Vec<&'a B>,
     r: Vec<&'a B>,
@@ -146,23 +161,31 @@ fn check_section<U: Units>(
     let pairs = map.iter().copied().chain((0..tr).map(|t| Some(n32(s.nop + t))));
     let width = |v: &[&U::Buf]| v.first().and_then(|b| u.body_width(b));
     let wide = journal.refolded(section) || matches!((width(&s.o), width(&s.x)), (Some(a), Some(b)) if a != b);
+    let renoted = journal.renoted(section);
     let mut used = vec![false; s.o.len()];
     for (i, m) in pairs.enumerate() {
         let (Some(x), Some(r)) = (s.x.get(i), s.r.get(i)) else { return Err(st(i)) };
         // 원본에서 온 단위면 그 O 단위(줄 배치 검사에 쓴다).
         let mut kept: Option<&U::Buf> = None;
+        // 각주 번호를 되돌린 (R1, 병합본). 번호가 없거나 칸 수가 다르거나 번호를 다시 매긴 구역이 아니면 없다.
+        let mut back = None;
         let ok = match m {
             None => u.eq(x, r, true),
             Some(oi) => {
                 let oi = oi as usize;
                 let (Some(o), Some(seen)) = (s.o.get(oi), used.get_mut(oi)) else { return Err(st(i)) };
                 *seen = true;
+                if let Some(v) = u.numbers(o).filter(|v| renoted && !v.is_empty()) {
+                    back = s.was.get(oi).and_then(|w| u.renumber(r, w)).zip(u.renumber(x, &v));
+                }
+                let (full_r, full_x) = (r, x);
+                let (r, x) = back.as_ref().map_or((*r, *x), |(r, x)| (r.borrow(), x.borrow()));
                 if u.eq(x, o, false) || hashes.get(oi).is_some_and(|h0| u.planted(o, r, x, h0)) {
                     kept = Some(o);
                     true
                 } else {
                     match locks.get(oi).unwrap_or(&UnitLock::Locked) {
-                        UnitLock::Open => u.eq(x, r, true),
+                        UnitLock::Open => u.eq(full_x, full_r, true),
                         UnitLock::Locked => false,
                         UnitLock::Inner(inner) => {
                             let at = UnitAt { section, para: n32(oi), journal };
@@ -172,6 +195,7 @@ fn check_section<U: Units>(
                 }
             }
         };
+        let x = back.as_ref().map_or(*x, |(_, x)| x.borrow());
         if !ok || (i < s.nrp && !u.layout_ok(kept, r, x, wide)) {
             return Err(out(i));
         }
@@ -181,6 +205,68 @@ fn check_section<U: Units>(
         if !seen && !matches!(locks.get(oi), Some(UnitLock::Open)) {
             let at = map.iter().position(|m| m.is_some_and(|p| p as usize > oi)).unwrap_or(s.nrp);
             return Err(out(at));
+        }
+    }
+    Ok(())
+}
+
+// ---- 각주 번호 세기 ----
+
+/// 번호를 매기는 방식.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Numbering {
+    #[default]
+    Continue,
+    Section,
+    Page,
+}
+
+/// 번호를 셀 때 만나는 것.
+enum Mark {
+    /// 각주의 번호와 그 각주 글 안 번호 필드의 값들.
+    Note(u32, Vec<u32>),
+    /// 각주의 새 번호 컨트롤.
+    Restart(u32),
+}
+
+/// 병합본 구역 하나의 번호들.
+#[derive(Default)]
+struct Counted {
+    how: Numbering,
+    start: u32,
+    marks: Vec<Mark>,
+}
+
+impl Counted {
+    fn inner(&mut self, v: u32) {
+        if let Some(Mark::Note(_, inner)) = self.marks.last_mut() {
+            inner.push(v);
+        }
+    }
+}
+
+/// 번호를 다시 매긴 구역과 거기서 이어 세는 뒤 구역의 번호가 센 값과 같은가. `first`는 문서의 각주 시작 번호.
+fn check_numbers(all: &[Counted], first: u32, journal: &EditJournal) -> Result<(), VerifyFailure> {
+    let mut last = first.max(1) - 1;
+    let mut follows = false;
+    for (section, c) in (0u32..).zip(all) {
+        follows = journal.renoted(section) || (follows && c.how == Numbering::Continue);
+        let mut next = match c.how {
+            Numbering::Continue => last + 1,
+            Numbering::Section => c.start.max(1),
+            Numbering::Page => 1,
+        };
+        for m in &c.marks {
+            match m {
+                Mark::Restart(n) => next = (*n).max(1),
+                Mark::Note(n, inner) => {
+                    let right = *n == next || (c.how == Numbering::Page && *n == 1);
+                    if follows && !(right && inner.iter().all(|v| v == n)) {
+                        return Err(VerifyFailure::Outside { section, unit: 0 });
+                    }
+                    (last, next) = (*n, n.saturating_add(1));
+                }
+            }
         }
     }
     Ok(())
@@ -492,6 +578,65 @@ fn hwp_body_segs(u: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
+/// 각주 컨트롤과 새 번호 컨트롤의 id(파일에 적힌 바이트 차례): fn, nwno. 번호 필드는 `NUMBER_ID`.
+const NOTE_ID: &[u8] = b"  nf";
+const RESTART_ID: &[u8] = b"onwn";
+/// 각주·미주 모양 레코드. 구역 정의의 첫째가 각주 것이다.
+const TAG_NOTE_SHAPE: u16 = 74;
+
+fn le16(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 2).map(|v| u32::from(u16::from_le_bytes([v[0], v[1]])))
+}
+
+/// 레코드 열의 각주 번호: 만난 차례의 번호들과, 칸마다 (각주의 번호인가, 자리). 각주의 번호는 머리의 몸 4..8, 안의 번호는 몸 8..10이다.
+fn hwp_numbers(u: &[u8]) -> Option<(Counted, Vec<(bool, usize)>)> {
+    let (mut out, mut at, mut inside) = (Counted::default(), Vec::new(), u16::MAX);
+    let mut shaped = false;
+    for r in parse_recs(u).ok()? {
+        if r.level <= inside {
+            inside = u16::MAX;
+        }
+        let body = u.get(r.body..r.end)?;
+        if r.tag == TAG_NOTE_SHAPE && !shaped {
+            shaped = true;
+            out.how = match (body.get(1)? >> 2) & 3 {
+                1 => Numbering::Section,
+                2 => Numbering::Page,
+                _ => Numbering::Continue,
+            };
+            out.start = le16(body, 10)?;
+        }
+        if r.tag != TAG_CTRL_HEADER {
+            continue;
+        }
+        // 번호 필드와 새 번호의 종류: 속성의 아래 네 비트가 1이면 각주.
+        let of_note = body.get(4).is_some_and(|k| k & 15 == 1);
+        if body.starts_with(NOTE_ID) {
+            inside = r.level;
+            out.marks.push(Mark::Note(le16(body, 4)? | le16(body, 6)? << 16, Vec::new()));
+            at.push((true, r.body + 4));
+        } else if body.starts_with(NUMBER_ID) && of_note && inside != u16::MAX {
+            out.inner(le16(body, 8)?);
+            at.push((false, r.body + 8));
+        } else if body.starts_with(RESTART_ID) && of_note {
+            out.marks.push(Mark::Restart(le16(body, 8)?));
+        }
+    }
+    Some((out, at))
+}
+
+/// 만난 차례의 번호 칸 값들.
+fn flat(c: &Counted) -> Vec<u32> {
+    let mut out = Vec::new();
+    for m in &c.marks {
+        if let Mark::Note(n, inner) = m {
+            out.push(*n);
+            out.extend(inner);
+        }
+    }
+    out
+}
+
 /// 줄 배치 레코드들(머리째 이은 바이트) 가운데 rhwp가 스스로 쟀다는 비트 31(한 줄 36바이트의 끝 u32)이 선 줄이 있는가.
 fn hwp_self_laid(segs: &[u8]) -> bool {
     let Ok(recs) = parse_recs(segs) else { return false };
@@ -515,6 +660,20 @@ struct HwpUnits {
 
 impl Units for HwpUnits {
     type Buf = [u8];
+
+    fn numbers(&self, u: &[u8]) -> Option<Vec<u32>> {
+        hwp_numbers(u).map(|(c, _)| flat(&c))
+    }
+
+    fn renumber(&self, u: &[u8], v: &[u32]) -> Option<Vec<u8>> {
+        let (_, at) = hwp_numbers(u)?;
+        let mut out = u.to_vec();
+        for ((head, at), v) in at.iter().zip(v) {
+            let len = if *head { 4 } else { 2 };
+            out.get_mut(*at..at + len)?.copy_from_slice(&v.to_le_bytes()[..len]);
+        }
+        (at.len() == v.len()).then_some(out)
+    }
 
     fn eq(&self, a: &[u8], b: &[u8], _r1: bool) -> bool {
         hwp_eq(a, b)
@@ -686,6 +845,16 @@ impl Trees for HwpTrees<'_> {
     }
 }
 
+/// 기준에 적힌 R0' 단위마다의 각주 번호.
+fn was(base: &PreserveBase, k: usize) -> Vec<&[u32]> {
+    base.notes.get(k).map_or(Vec::new(), |g| g.was.iter().map(Vec::as_slice).collect())
+}
+
+/// 각주 번호를 다시 매긴 구역이 하나라도 있는가.
+fn any_renoted(base: &PreserveBase, journal: &EditJournal) -> bool {
+    (0u32..).zip(&base.sections).any(|(k, _)| journal.renoted(k))
+}
+
 fn hwp_sections(
     base: &PreserveBase,
     merged: &[u8],
@@ -699,6 +868,14 @@ fn hwp_sections(
     let comp_x = compressed(&x).map_err(|_| BROKEN)?;
     let comp_r = compressed(&r).map_err(|_| BROKEN)?;
     let names = section_names(&o).map_err(|_| BROKEN)?;
+    if any_renoted(base, journal) {
+        let all = names.iter().map(|n| hwp_numbers(&plain(&x, n, comp_x).ok()?).map(|c| c.0)).collect::<Option<Vec<_>>>();
+        // 문서 속성(첫 레코드, 태그 16): 구역 수, 쪽, 각주 시작 번호(u16씩).
+        let info = plain(&x, "/DocInfo", comp_x).map_err(|_| BROKEN)?;
+        let props = parse_recs(&info).ok().and_then(|v| v.into_iter().find(|r| r.tag == 16));
+        let first = props.and_then(|r| le16(info.get(r.body..r.end)?, 4));
+        check_numbers(&all.ok_or(BROKEN)?, first.ok_or(BROKEN)?, journal)?;
+    }
     for (k, name) in names.iter().enumerate() {
         let section = u32::try_from(k).map_err(|_| BROKEN)?;
         let st = VerifyFailure::Structure { section, unit: 0 };
@@ -718,7 +895,7 @@ fn hwp_sections(
             return Err(st);
         };
         let (Some(o), Some(x), Some(r)) = (cut(&ob, &uo), cut(&xb, &ux), cut(&rb, &ur)) else { return Err(st) };
-        let sec = Sec { o, x, r, nop, nrp };
+        let sec = Sec { was: was(base, k), o, x, r, nop, nrp };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
         check_section(&HwpUnits { tagged, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
@@ -889,6 +1066,52 @@ fn hwpx_segs(u: &str) -> Option<(Vec<Vec<Seg>>, Vec<Seg>)> {
     Some((body, other))
 }
 
+/// 구역이나 단위의 각주 번호: 만난 차례의 번호들과 값의 자리. 각주는 `footNote@number`, 안의 번호는 그 안 각주 종류
+/// `autoNum@num`이다. 매기는 방식은 `footNotePr/numbering`에 있다.
+fn hwpx_numbers(x: &str) -> Option<(Counted, Vec<Range<usize>>)> {
+    let (mut out, mut at) = (Counted::default(), Vec::new());
+    // 지금 든 요소: 각주, 각주 모양.
+    let (mut note, mut shape) = (false, false);
+    for t in scan_tags(x).ok()? {
+        let name = local(t.name(x));
+        let open = t.kind == TagKind::Open;
+        match name {
+            "footNote" => note = open,
+            "footNotePr" => shape = open,
+            "autoNum" | "newNum" | "numbering" => {}
+            _ => continue,
+        }
+        if t.kind == TagKind::Close {
+            continue;
+        }
+        let spans = attr_spans(x, &t);
+        let span = |k: &str| spans.iter().find(|(n, _)| x.get(n.clone()) == Some(k)).map(|(_, v)| v.clone());
+        let text = |k: &str| span(k).and_then(|v| x.get(v));
+        let of_note = text("numType") == Some("FOOTNOTE");
+        match name {
+            "footNote" => {
+                out.marks.push(Mark::Note(text("number")?.parse().ok()?, Vec::new()));
+                at.push(span("number")?);
+            }
+            "autoNum" if note && of_note => {
+                out.inner(text("num")?.parse().ok()?);
+                at.push(span("num")?);
+            }
+            "newNum" if of_note => out.marks.push(Mark::Restart(text("num")?.parse().ok()?)),
+            "numbering" if shape => {
+                out.how = match text("type") {
+                    Some("ON_SECTION") => Numbering::Section,
+                    Some("ON_PAGE") => Numbering::Page,
+                    _ => Numbering::Continue,
+                };
+                out.start = text("newNum").map_or(Some(1), |v| v.parse().ok())?;
+            }
+            _ => {}
+        }
+    }
+    Some((out, at))
+}
+
 struct HwpxUnits<'a> {
     /// R1 구역의 문단 접두어(기준 해시를 다시 잴 때).
     r_pfx: &'a str,
@@ -896,6 +1119,20 @@ struct HwpxUnits<'a> {
 
 impl Units for HwpxUnits<'_> {
     type Buf = str;
+
+    fn numbers(&self, u: &str) -> Option<Vec<u32>> {
+        hwpx_numbers(u).map(|(c, _)| flat(&c))
+    }
+
+    fn renumber(&self, u: &str, v: &[u32]) -> Option<String> {
+        let (_, at) = hwpx_numbers(u)?;
+        let mut out = u.to_string();
+        // 뒤에서부터 바꿔 앞의 자리가 밀리지 않게 한다.
+        for (at, v) in at.iter().zip(v).rev() {
+            out.replace_range(at.clone(), &v.to_string());
+        }
+        (at.len() == v.len()).then_some(out)
+    }
 
     fn eq(&self, a: &str, b: &str, r1: bool) -> bool {
         hwpx_eq(a, b, r1)
@@ -1038,6 +1275,20 @@ fn hwpx_sections(
     let o_paths = section_paths(&base.orig).map_err(|_| BROKEN)?;
     let r_paths = section_paths(r1).map_err(|_| BROKEN)?;
     let (mut oz, mut xz, mut rz) = (open_zip(&base.orig)?, open_zip(merged)?, open_zip(r1)?);
+    if any_renoted(base, journal) {
+        let mut all = Vec::with_capacity(base.sections.len());
+        for p in o_paths.iter().take(base.sections.len()) {
+            let x = read_text(&mut xz, p).map_err(|_| BROKEN)?;
+            all.push(hwpx_numbers(&x).ok_or(BROKEN)?.0);
+        }
+        // 문서의 시작 번호: 머리의 `beginNum@footnote`(없으면 1).
+        let head = read_text(&mut xz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
+        let tags = scan_tags(&head).map_err(|_| BROKEN)?;
+        let begin = tags.iter().find(|t| t.kind != TagKind::Close && local(t.name(&head)) == "beginNum");
+        let value = begin.and_then(|t| attr_spans(&head, t).into_iter().find(|(n, _)| head.get(n.clone()) == Some("footnote")));
+        let first = value.map_or(Some(1), |(_, v)| head.get(v)?.parse().ok());
+        check_numbers(&all, first.ok_or(BROKEN)?, journal)?;
+    }
     for k in 0..base.sections.len() {
         let section = u32::try_from(k).map_err(|_| BROKEN)?;
         let st = VerifyFailure::Structure { section, unit: 0 };
@@ -1066,7 +1317,7 @@ fn hwpx_sections(
         let (Some(o), Some(x), Some(r)) = (cut_str(&ox, &uo), cut_str(&xx, &ux), cut_str(&rx, &ur)) else {
             return Err(st);
         };
-        let sec = Sec { nop: o.len(), nrp: r.len(), o, x, r };
+        let sec = Sec { was: was(base, k), nop: o.len(), nrp: r.len(), o, x, r };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
         check_section(&HwpxUnits { r_pfx: &r_pfx }, section, &sec, (hashes, locks), journal)?;

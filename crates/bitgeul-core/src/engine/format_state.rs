@@ -288,6 +288,8 @@ impl DocEngine {
         let marked = |on: fn(&Mark) -> bool| self.has_blocks().then(|| ids.iter().all(|id| on(&marks::mark_by_id(&self.core, *id))));
         let (strike, code) = (marked(|m| m.strike > 0), marked(|m| m.code > 0));
         let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);
+        let base = if self.editability.editable { self.ensure_base().ok() } else { None };
+        let no_note = self.no_note(base.as_deref(), start);
         Ok(FormatState {
             doc_id: String::new(),
             revision: self.revision,
@@ -301,6 +303,7 @@ impl DocEngine {
             block: None,
             strike,
             code,
+            no_note,
         })
     }
 

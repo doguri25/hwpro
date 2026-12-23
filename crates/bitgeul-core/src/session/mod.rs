@@ -346,7 +346,12 @@ impl DocManager {
 
     /// 조합 중 글을 문서에 임시로 넣는다(`""`이면 취소).
     pub fn compose(&self, id: &str, at: TextPos, text: String) -> Result<EditResult, ErrorCode> {
-        self.call(id, None, |reply| Job::Compose { at, text, reply })
+        self.compose_at(id, at, None, text)
+    }
+
+    /// `compose`와 같다. `after`는 `Caret.after`다.
+    pub fn compose_at(&self, id: &str, at: TextPos, after: Option<u32>, text: String) -> Result<EditResult, ErrorCode> {
+        self.call(id, None, |reply| Job::Compose { at, after, text, reply })
     }
 
     /// 쪽 좌표를 글 위치로. 없는 쪽이면 `PageOutOfRange`.
@@ -355,7 +360,12 @@ impl DocManager {
     }
 
     pub fn caret(&self, id: &str, pos: TextPos) -> Result<Option<CaretAt>, ErrorCode> {
-        self.call(id, None, |reply| Job::Caret { pos, reply })
+        self.caret_beside(id, pos, None)
+    }
+
+    /// `caret`과 같다. `after`는 `Caret.after`다.
+    pub fn caret_beside(&self, id: &str, pos: TextPos, after: Option<u32>) -> Result<Option<CaretAt>, ErrorCode> {
+        self.call(id, None, |reply| Job::Caret { pos, after, reply })
     }
 
     pub fn select(&self, id: &str, anchor: TextPos, focus: TextPos) -> Result<Selection, ErrorCode> {
@@ -369,7 +379,19 @@ impl DocManager {
         motion: Motion,
         preferred_x: Option<f32>,
     ) -> Result<Moved, ErrorCode> {
-        self.call(id, None, |reply| Job::Move { pos, motion, preferred_x, reply })
+        self.move_from(id, pos, None, motion, preferred_x)
+    }
+
+    /// `move_caret`과 같다. `after`는 지금 커서의 `Caret.after`다.
+    pub fn move_from(
+        &self,
+        id: &str,
+        pos: TextPos,
+        after: Option<u32>,
+        motion: Motion,
+        preferred_x: Option<f32>,
+    ) -> Result<Moved, ErrorCode> {
+        self.call(id, None, |reply| Job::Move { pos, after, motion, preferred_x, reply })
     }
 
     pub fn text(&self, id: &str, from: TextPos, to: TextPos) -> Result<String, ErrorCode> {

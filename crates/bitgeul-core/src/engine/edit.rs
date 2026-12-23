@@ -22,6 +22,7 @@ use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
 use super::look::{keeping_space_marks, look_of, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
 use super::marks;
+use super::note_make;
 use super::picture;
 use super::table;
 use super::zone;
@@ -97,6 +98,9 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::DropZone { at }
         | EditCmd::SplitOddEven { at, .. }
         | EditCmd::InsertZoneField { at, .. }
+        | EditCmd::MakeNote { at, .. }
+        | EditCmd::DropNote { at, .. }
+        | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
@@ -134,6 +138,9 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::DropZone { at }
         | EditCmd::SplitOddEven { at, .. }
         | EditCmd::InsertZoneField { at, .. }
+        | EditCmd::MakeNote { at, .. }
+        | EditCmd::DropNote { at, .. }
+        | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::InsertPicture { at, .. } => at.clone(),
         // 놓을 구역의 처음. 엔진이 고르기 전이면 첫 구역이다(문서에 늘 있다).
         EditCmd::MakeZone { spot, .. } => super::page_setup::section_start(spot.map_or(0, |s| s.section)),
@@ -175,7 +182,7 @@ pub(crate) fn is_cell_cmd(cmd: &EditCmd) -> Result<bool, EngineError> {
 /// 아무것도 바꾸지 않는 명령인가(빈 글 넣기, 빈 범위 지우기, 컨테이너 첫 문단에서 합치기).
 pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     match cmd {
-        EditCmd::InsertText { text, .. } => text.is_empty(),
+        EditCmd::InsertText { text, .. } | EditCmd::InsertTextAfter { text, .. } => text.is_empty(),
         EditCmd::DeleteRange { from, to } => from == to,
         EditCmd::ReplaceRange { .. } => false,
         EditCmd::SplitParagraph { .. } => false,
@@ -188,7 +195,9 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. }
         | EditCmd::HideOnFirst { .. }
-        | EditCmd::InsertZoneField { .. } => false,
+        | EditCmd::InsertZoneField { .. }
+        | EditCmd::MakeNote { .. }
+        | EditCmd::DropNote { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }
@@ -214,7 +223,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     picture::precheck(cmd)?;
     is_cell_cmd(cmd)?;
     match cmd {
-        EditCmd::InsertText { text, .. } => {
+        EditCmd::InsertText { text, .. } | EditCmd::InsertTextAfter { text, .. } => {
             // 줄바꿈은 나누기 명령으로 온다. 탭 말고 다른 제어 글자도 받지 않는다.
             if text.chars().any(|c| c.is_control() && c != '\t') {
                 return Err(EngineError::bad_position());
@@ -239,7 +248,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
-        EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => {}
+        // 각주는 본문 문단에만 넣는다. 지우기가 가리키는 각주는 `note_make::validate`가 본다.
+        EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } | EditCmd::MakeNote { .. } | EditCmd::DropNote { .. } => {}
         // 머리말·꼬리말을 가리켜야 한다. 정말 그것인지는 `zone::check`와 실행 직전 검사가 본다.
         EditCmd::DropZone { at } | EditCmd::SplitOddEven { at, .. } | EditCmd::InsertZoneField { at, .. } => {
             if at.cell.is_empty() {
@@ -287,6 +297,12 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     if let Some(target) = picture::target_of(cmd) {
         // 바꾸기·지우기는 그 자리가 그림이어야 한다(칸 길도 여기서 본다).
         picture::resolve(core, target)?;
+    }
+    if note_make::is_note_cmd(cmd) {
+        return note_make::validate(core, cmd);
+    }
+    if let EditCmd::InsertTextAfter { at, control, .. } = cmd {
+        return note_make::check_after(core, at, *control);
     }
     if is_cell_cmd(cmd)? {
         return if zone_edit::is_in(core, &start_pos(cmd)) { zone_edit::validate(core, cmd) } else { cell::validate(core, cmd) };
@@ -383,6 +399,10 @@ pub(crate) fn exec(
         // 다시 하기만 여기로 온다(처음은 `DocEngine::arrange`).
         return Ok(zone_make::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd)));
     }
+    if note_make::is_note_cmd(cmd) {
+        // 이것도 다시 하기만 온다(처음은 `DocEngine::change_note`).
+        return note_make::exec(core, journal, cmd);
+    }
     match joined_or_split(cmd) {
         Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
         None => exec_text(core, journal, cmd),
@@ -425,6 +445,12 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
                 undo: Undo::Delete { from: p.clone(), to: caret.clone() },
                 caret,
             })
+        }
+        EditCmd::InsertTextAfter { at: p, control, text } => {
+            let caret = at(p, p.para, p.offset + text.chars().count() as u32);
+            touch(core, journal, p.section)?;
+            note_make::put_after(core, p, *control, text)?;
+            Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {
             let from_len = body_para_len(core, from.section, from.para)?;
@@ -527,7 +553,9 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. }
         | EditCmd::HideOnFirst { .. }
-        | EditCmd::InsertZoneField { .. } => Err(EngineError::bad_position()),
+        | EditCmd::InsertZoneField { .. }
+        | EditCmd::MakeNote { .. }
+        | EditCmd::DropNote { .. } => Err(EngineError::bad_position()),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())

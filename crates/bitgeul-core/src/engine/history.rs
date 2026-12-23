@@ -119,7 +119,7 @@ fn all_inserts(items: &[Applied]) -> bool {
     // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령 하나가 쓰면 비운다.
     let mut last: Option<(&TextPos, u32)> = None;
     items.iter().all(|a| match &a.forward {
-        EditCmd::InsertText { at, text } => {
+        EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } => {
             last = Some((at, text.chars().count() as u32));
             true
         }
@@ -279,6 +279,12 @@ impl UndoStack {
         next.is_some_and(|g| {
             g.items.iter().all(|a| matches!(a.forward, EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. }))
         })
+    }
+
+    /// 다음에 되돌린(`redo`면 다시 한) 뒤 커서를 정하는 명령: 그 묶음의 첫(마지막) 명령.
+    pub fn next_edge(&self, redo: bool) -> Option<&EditCmd> {
+        let edge = if redo { self.redo.last()?.items.last() } else { self.undo.last()?.items.first() };
+        edge.map(|a| &a.forward)
     }
 
     /// 다음에 다시 할 묶음이 용지를 바꾸는가.
