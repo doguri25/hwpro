@@ -630,6 +630,92 @@ fn a_box_in_the_header_is_not_the_one_in_the_body() {
     }
 }
 
+/// 바탕쪽의 도형과 머리말에 떠 있는 도형은 rhwp가 본문 구역 번호와 그 안의 문단 번호로 그린다. 같은 번호에 같은 글의 본문 글상자가
+/// 있어도 그 그림을 본문의 것으로 읽지 않는다. 본문 글상자 위에 덮여 그려져도 같다.
+#[test]
+fn a_box_numbered_alike_in_the_master_page_or_header_is_not_the_one_in_the_body() {
+    use rhwp::model::header_footer::MasterPage;
+    use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
+    fn drawn(n: &RenderNode, apart: bool, out: &mut Vec<(bool, BoundingBox)>) {
+        let apart = apart || matches!(n.node_type, RenderNodeType::MasterPage | RenderNodeType::Header);
+        if matches!(&n.node_type, RenderNodeType::TextRun(r) if r.text.contains("묶음 하나")) {
+            out.push((apart, n.bbox));
+        }
+        n.children.iter().for_each(|c| drawn(c, apart, out));
+    }
+    let within = |b: &BoundingBox, x: f32, y: f32| {
+        (b.x - 2.0..=b.x + b.width + 2.0).contains(&f64::from(x)) && (b.y - 4.0..=b.y + b.height).contains(&f64::from(y))
+    };
+    for i in 0..8 {
+        let (hwpx, master, over) = (i & 1 != 0, i & 2 != 0, i & 4 != 0);
+        let what = format!("hwpx={hwpx} 바탕쪽={master} 덮음={over}");
+        let mut doc = rhwp::DocumentCore::from_bytes(&box_fixture(hwpx, false)).expect("열기");
+        if !master {
+            doc.create_header_footer_native(0, true, 0).expect("머리말");
+        }
+        let sec = &mut doc.document_mut().sections[0];
+        let mut twin = sec.paragraphs[1].clone();
+        let Some(Control::Shape(s)) = twin.controls.first_mut() else { panic!("묶음") };
+        let c = s.common_mut();
+        // 본문의 묶음은 (10000, 26000)에 있다. 머리말의 도형은 종이가 아니라 머리말 틀의 왼쪽 위(8504, 5668)에서 잰다.
+        (c.horizontal_offset, c.vertical_offset) = match (master, over) {
+            (true, false) => (10000, 50000),
+            (true, true) => (12500, 26700),
+            (false, false) => (10000, 0),
+            (false, true) => (12500 - 8504, 26700 - 5668),
+        };
+        let paras = vec![sec.paragraphs[6].clone(), twin];
+        if master {
+            let page = MasterPage { paragraphs: paras, text_width: 42000, text_height: 60000, page_front: over, ..Default::default() };
+            sec.section_def.master_pages = vec![page.clone()];
+            for c in sec.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                if let Control::SectionDef(d) = c {
+                    d.master_pages = vec![page.clone()];
+                }
+            }
+        } else {
+            let head = sec.paragraphs[0].controls.iter_mut().find_map(|c| if let Control::Header(h) = c { Some(h) } else { None });
+            head.expect("머리말").paragraphs = paras;
+        }
+        sec.raw_stream = None;
+        let o = if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기");
+
+        let mut e = open(&o);
+        let mut seen = Vec::new();
+        drawn(&e.core_for_test().build_page_render_tree(0).expect("그림 나무").root, false, &mut seen);
+        let one = |apart: bool| {
+            let [(_, b)] = seen.iter().filter(|s| s.0 == apart).collect::<Vec<_>>()[..] else { panic!("{what}: {seen:?}") };
+            *b
+        };
+        let (body, twin) = (one(false), one(true));
+        let far = (twin.x - body.x).abs().max((twin.y - body.y).abs());
+        assert_eq!(far > 100.0, !over, "{what}: 본문 {body:?}, 다른 것 {twin:?}");
+        let pos = at(&e, BoxSpot::GroupFirst, 0, 2);
+        let inside = |r: Option<bitgeul_core::protocol::CaretRect>, act: &str| {
+            let r = r.unwrap_or_else(|| panic!("{what} {act}: 네모 없음"));
+            assert!(within(&body, r.x, r.y), "{what} {act}: {r:?}, 본문 {body:?}, 다른 것 {twin:?}");
+        };
+        inside(e.caret_rect(&pos).expect("커서"), "커서");
+        for m in [Motion::Right, Motion::Left, Motion::LineEnd, Motion::Down] {
+            let to = e.move_caret(&pos, m, None).expect("이동");
+            assert_eq!(to.zone, Some(CaretZone::TextBox), "{what} {m:?}");
+            inside(to.rect, &format!("{m:?}"));
+        }
+        let marks = e.select(&at(&e, BoxSpot::GroupFirst, 0, 0), &at(&e, BoxSpot::GroupFirst, 0, 5)).expect("선택").rects;
+        assert!(!marks.is_empty() && marks.iter().all(|r| within(&body, r.x, r.y) && within(&body, r.x + r.width, r.y)), "{what} 선택: {marks:?}");
+        let mut press = |b: &BoundingBox| e.hit(0, (b.x + b.width / 2.0) as f32, (b.y + b.height / 2.0) as f32).expect("누르기");
+        let c = press(&body).expect("본문 글상자");
+        assert_eq!((c.zone, &c.pos.cell[..1]), (Some(CaretZone::TextBox), &pos.cell[..1]), "{what}: 본문 글상자 누르기");
+        inside(c.rect, "누르기");
+        let c = press(&twin);
+        if over {
+            inside(c.expect("덮인 본문 글상자").rect, "덮은 것 누르기");
+        } else {
+            assert!(c.as_ref().is_none_or(|c| c.zone != Some(CaretZone::TextBox)), "{what}: 다른 것 누르기 {c:?}");
+        }
+    }
+}
+
 #[test]
 fn moves_and_selections_stay_in_the_box() {
     for hwpx in [false, true] {
