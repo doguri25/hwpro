@@ -36,9 +36,11 @@ export function behindNote(cmds: EditCmd[], after: number | undefined): EditCmd[
   const i = after === undefined ? -1 : cmds.findIndex((c) => c.kind === 'InsertText' || c.kind === 'SplitParagraph');
   const c = cmds[i];
   if (after === undefined || (c?.kind !== 'InsertText' && c?.kind !== 'SplitParagraph')) return cmds;
-  if (c.kind === 'InsertText') return cmds.with(i, { ...c, kind: 'InsertTextAfter', control: after });
+  // 옛 맥의 웹뷰(사파리 15)에는 배열의 with·toSpliced가 없다.
+  const put = (...now: EditCmd[]): EditCmd[] => [...cmds.slice(0, i), ...now, ...cmds.slice(i + 1)];
+  if (c.kind === 'InsertText') return put({ ...c, kind: 'InsertTextAfter', control: after });
   const next = { ...c.at, offset: c.at.offset + 1 };
-  return cmds.toSpliced(i, 1,
+  return put(
     { kind: 'InsertTextAfter', at: c.at, control: after, text: ' ' },
     { kind: 'SplitParagraph', at: next },
     { kind: 'DeleteRange', from: c.at, to: next },
