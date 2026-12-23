@@ -135,7 +135,7 @@ test('record_survives_tab_close_then_summary_into_markdown', async ({ page, requ
   await panel.getByRole('button', { name: '요약하기' }).click();
   const card = sumCard(page);
   await expect(card).toHaveAttribute('data-phase', 'shown');
-  // 마크다운에서도 커서가 있던 문단 뒤에 글로 들어가고 나머지 바이트는 그대로다("- "는 막아 써서 목록이 되지 않는다).
+  // 마크다운에서는 커서가 있던 문단 뒤에 갈래 이름은 제목 2, 항목은 글머리 목록으로 들어가고 나머지 바이트는 그대로다.
   await expect(paperSvg(page).locator('text').first()).toBeAttached();
   await clickGlyph(page, '권');
   await card.getByRole('button', { name: '문서에 넣기' }).click();
@@ -144,10 +144,10 @@ test('record_survives_tab_close_then_summary_into_markdown', async ({ page, requ
   expect(list).toHaveLength(1);
   await cmd(request, 'doc_flush', { docId: list[0].docId });
   const [head, tail] = before.split('책 한 권입니다.');
-  await expect.poll(bytes).toContain('\\- 발표 자료 초안 만들기');
-  const after = bytes();
-  expect(after.startsWith(`${head}책 한 권입니다.`)).toBe(true);
-  expect(after.endsWith(tail)).toBe(true);
+  const [title, text, decisions, decision, todos, todo] = INSERTED;
+  const added = [`## ${title}`, text, `## ${decisions}`, decision, `## ${todos}`, todo].join('\n\n');
+  // 바로 뒤가 글머리 목록이라 넣은 마지막 항목과 한 목록이 된다(빈 줄 하나가 줄바꿈 하나로).
+  await expect.poll(bytes).toBe(`${head}책 한 권입니다.\n\n${added}${tail.replace(/^\n\n- /, '\n- ')}`);
   await page.keyboard.press('Control+z');
   await cmd(request, 'doc_flush', { docId: list[0].docId });
   await expect.poll(bytes).toBe(before);

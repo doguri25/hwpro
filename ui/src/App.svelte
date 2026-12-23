@@ -15,7 +15,7 @@
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
   import { fmtClock, REC_TEXT } from './lib/rec/recText';
-  import { insertLines } from './lib/rec/insertLines';
+  import { insertLines, type ParaLine } from './lib/rec/insertLines';
   import { CheckSession } from './lib/check/checkSession.svelte';
   import { SummarySession } from './lib/rec/summarySession.svelte';
   import { RecPlayer } from './lib/rec/player.svelte';
@@ -588,7 +588,7 @@
   const player = new RecPlayer(backend, (text, ms) => say(text, ms), { blocked: () => rec.recording || rec.state === 'starting' });
 
   /** 요약 카드의 "문서에 넣기"와 녹음 패널의 "글 넣기": 지금 탭의 커서가 있는 문단을 가르지 않고 그 뒤에(맨 앞이면 앞에) 한 번에. 넣었으면 `did`를 알리고 true(요약 카드는 닫힌다). */
-  async function insertText(text: string, did: string): Promise<boolean> {
+  async function insertText(text: string, did: string, lines?: ParaLine[]): Promise<boolean> {
     // 문서 없이 넣으면(첫 화면에서 지난 녹음을 열었다) 새 문서를 만들어 거기에 넣는다. 커서가 놓일 때까지만 기다린다.
     if (!tab) {
       if ((await newReadyDoc()) === null) return false;
@@ -610,7 +610,8 @@
       say(refusedIn(ed.zoneKind, 'summary'), 5000);
       return false;
     }
-    const r = await insertLines(ed, backend, t.docId, text);
+    // 마크다운만 제목·목록으로 넣는다. 다른 형식은 글자 그대로다.
+    const r = await insertLines(ed, backend, t.docId, text, t.format === 'md' ? lines : undefined);
     if (r === 'noCaret') say(SUMMARY_TEXT.noCaret, 5000);
     if (r !== 'done') return false;
     say(did, 4000);
@@ -1315,7 +1316,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={() => (tab ? focusViewSoon() : welcome?.focus())} {ai} {rec} {recordings} {summary} {player} {check} oninsertsummary={(text) => insertText(text, SUMMARY_TEXT.inserted)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={() => (tab ? focusViewSoon() : welcome?.focus())} {ai} {rec} {recordings} {summary} {player} {check} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

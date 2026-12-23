@@ -1,7 +1,8 @@
 // 녹음 요약(첫 바퀴 E3)의 화면 글과, 문서에 넣을 글 만들기.
 import type { RecSummary, SummaryTodo } from '../backend';
-import type { ErrorCode } from '../protocol';
+import type { BlockKind, ErrorCode } from '../protocol';
 import { AI_ERROR_TEXT } from '../ai/aiText';
+import type { ParaLine } from './insertLines';
 
 export const SUMMARY_TEXT = {
   cardLabel: '녹음 요약',
@@ -69,18 +70,36 @@ export function ungroundedCount(r: RecSummary): number {
   return [...r.decisions, ...r.todos].filter((x) => !x.grounded).length;
 }
 
-/** 문서에 넣을(그리고 복사할) 글. 근거 없는 항목은 빼고, 남은 항목이 없는 갈래는 제목째 뺀다. */
-export function summaryInsertText(r: RecSummary): string {
-  const out: string[] = [SUMMARY_TEXT.summary, r.summary];
+/** 문서에 넣을 조각과 그 종류. 근거 없는 항목은 빼고, 남은 항목이 없는 갈래는 제목째 뺀다. */
+function summaryParts(r: RecSummary): ParaLine[] {
+  const of = (block: BlockKind) => (text: string): ParaLine => ({ text, block });
+  const [head, body, item] = [of({ kind: 'heading', value: 2 }), of({ kind: 'body' }), of({ kind: 'bullet' })];
+  const out: ParaLine[] = [head(SUMMARY_TEXT.summary), body(r.summary)];
   const decisions = r.decisions.filter((d) => d.grounded);
-  if (decisions.length > 0) out.push(SUMMARY_TEXT.decisions, ...decisions.map((d) => `- ${d.text}`));
+  if (decisions.length > 0) out.push(head(SUMMARY_TEXT.decisions), ...decisions.map((d) => item(d.text)));
   const todos = r.todos.filter((t) => t.grounded);
   if (todos.length > 0) {
-    out.push(SUMMARY_TEXT.todos);
+    out.push(head(SUMMARY_TEXT.todos));
     for (const t of todos) {
       const meta = todoMeta(t);
-      out.push(meta ? `- ${t.text} (${meta})` : `- ${t.text}`);
+      out.push(item(meta ? `${t.text} (${meta})` : t.text));
     }
   }
-  return out.join('\n');
+  return out;
+}
+
+/** 마크다운에 넣을 문단들(제목·목록). 항목은 한 문단이고, 요약 글은 줄마다 문단 하나다(빈 줄은 뺀다). */
+export function summaryParaLines(r: RecSummary): ParaLine[] {
+  return summaryParts(r).flatMap(({ text, block }): ParaLine[] =>
+    block.kind === 'bullet'
+      ? [{ text: text.replace(/\s*[\r\n]+\s*/g, ' '), block }]
+      : text.split(/\r\n|\r|\n/).filter((l) => l.trim() !== '').map((l) => ({ text: l, block })),
+  );
+}
+
+/** 마크다운이 아닌 문서에 넣을(그리고 복사할) 글: 제목은 글만, 항목은 `- `를 붙인다. */
+export function summaryInsertText(r: RecSummary): string {
+  return summaryParts(r)
+    .map((l) => (l.block.kind === 'bullet' ? `- ${l.text}` : l.text))
+    .join('\n');
 }

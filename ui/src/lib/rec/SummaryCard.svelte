@@ -7,7 +7,8 @@
   import type { SummarySession } from './summarySession.svelte';
   import { REC_TEXT, fmtClock } from './recText';
   import { playFrom, type RecPlayer } from './player.svelte';
-  import { SUMMARY_TEXT, summaryInsertText, todoMeta, ungroundedCount } from './summaryText';
+  import { SUMMARY_TEXT, summaryInsertText, summaryParaLines, todoMeta, ungroundedCount } from './summaryText';
+  import type { ParaLine } from './insertLines';
 
   let {
     session,
@@ -24,7 +25,7 @@
     /** 패널에 보이는 이 녹음의 줄 수. 그보다 뒤의 근거는 시각만 글로 보인다. */
     lineCount?: number;
     /** 문서에 넣는다. 넣었으면 true(카드를 닫는다). */
-    oninsert?: (text: string) => Promise<boolean>;
+    oninsert?: (text: string, lines: ParaLine[]) => Promise<boolean>;
     onjump?: (line: number) => void;
     /** 근거 시각을 눌러 듣기(H1). 없으면 시각은 패널에 그 줄이 있을 때만 단추다. */
     player?: RecPlayer | null;
@@ -86,7 +87,7 @@
     if (!resp || inserting) return;
     inserting = true;
     try {
-      if (await oninsert?.(summaryInsertText(resp))) session.close();
+      if (await oninsert?.(summaryInsertText(resp), summaryParaLines(resp))) session.close();
     } finally {
       inserting = false;
     }

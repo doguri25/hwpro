@@ -3,6 +3,7 @@
   // 기능 과제는 자기 카드 import 한 줄과 그리는 줄 하나, 그리고 여는 함수(아래 `openSettings` 꼴)를 더한다.
   // 여는 함수는 `features/barCommands.ts`의 `FeatureLayerApi`에도 같은 이름으로 적어 `runFeature`가 부른다.
   // 카드가 닫히면 `onfocusreturn`으로 초점을 종이에 돌려준다.
+  import type { ParaLine } from '../rec/insertLines';
   import SettingsIsland from '../settings/SettingsIsland.svelte';
   import { SETTINGS_SECTIONS } from '../settings/sections';
   import PdfCard from '../export/PdfCard.svelte';
@@ -41,7 +42,7 @@
     activeDocId?: string | null;
     rec?: RecSession | null;
     summary?: SummarySession | null;
-    oninsertsummary?: (text: string) => Promise<boolean>;
+    oninsertsummary?: (text: string, lines: ParaLine[]) => Promise<boolean>;
     /** 녹음 패널의 "글 넣기". */
     oninserttranscript?: (text: string) => Promise<boolean>;
     /** 마이크 권한 화면 열기(맥 앱에서만 준다). */

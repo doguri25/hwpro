@@ -9,7 +9,7 @@ import { insertLines } from './insertLines';
 import { RecSession, type ConsentStore } from './recSession.svelte';
 import SummaryCard from './SummaryCard.svelte';
 import { SummarySession } from './summarySession.svelte';
-import { summaryInsertText, ungroundedCount } from './summaryText';
+import { summaryInsertText, summaryParaLines, ungroundedCount } from './summaryText';
 
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -74,6 +74,16 @@ describe('문서에 넣을 글', () => {
     const only = { ...RESP, decisions: [RESP.decisions[1]], todos: [] };
     expect(summaryInsertText(only)).toBe('요약\n발표 준비를 이야기했습니다.');
     expect(summaryInsertText({ ...RESP, decisions: [] })).not.toContain('결정 사항');
+  });
+
+  test('마크다운에는 갈래 이름이 제목 2, 항목이 글머리표, 요약 글은 문단이 된다', () => {
+    const h = (text: string) => ({ text, block: { kind: 'heading', value: 2 } });
+    const p = (text: string) => ({ text, block: { kind: 'body' } });
+    const li = (text: string) => ({ text, block: { kind: 'bullet' } });
+    expect(summaryParaLines({ ...RESP, summary: '첫 문단\n\n둘째 문단', decisions: [{ ...RESP.decisions[0], text: '자료를\n모은다' }] })).toEqual([
+      h('요약'), p('첫 문단'), p('둘째 문단'), h('결정 사항'), li('자료를 모은다'),
+      h('할 일'), li('초안 만들기 (담당: 총무, 기한: 금요일)'), li('방 알아보기 (기한: 내일)'), li('인쇄하기'),
+    ]);
   });
 });
 
@@ -414,6 +424,41 @@ describe('insertLines', () => {
     expect(await r).toBe('done');
     await e.ed.idle();
     expect(await e.all()).toEqual(['가나다라마', '요약바', '끝']);
+  });
+
+  const LINES = [
+    { text: '요약', block: { kind: 'heading', value: 2 } },
+    { text: '하나', block: { kind: 'bullet' } },
+  ] as const;
+
+  test('줄마다 종류를 정한다: 앞뒤 문단은 그대로고 커서는 넣은 글 뒤. 한 묶음, 되돌리기 한 번', async () => {
+    const paras = ['앞글', '', '뒷글'];
+    for (const [pos, want, kinds, caret] of [
+      [at(0, 0), ['요약', '하나', '앞글', '', '뒷글'], ['heading', 'bullet', 'body'], at(2, 0)],
+      [at(0, 1), ['앞글', '요약', '하나', '', '뒷글'], ['body', 'heading', 'bullet', 'body'], at(2, 2)],
+      [at(1, 0), ['앞글', '요약', '하나', '뒷글'], ['body', 'heading', 'bullet', 'body'], at(2, 2)],
+    ] as const) {
+      const why = JSON.stringify(pos);
+      const e = await editor('가.md', [...paras]);
+      put(e.ed, pos as ReturnType<typeof at>);
+      expect(await insertLines(e.ed, e.backend, e.id, '요약\n- 하나', LINES), why).toBe('done');
+      expect(await e.all(), why).toEqual(want);
+      for (const [i, kind] of kinds.entries()) expect((await e.backend.docFormat(e.id, at(i, 0), at(i, 0))).block?.kind, `${why} ${i}`).toBe(kind);
+      expect(e.ed.caret?.pos, why).toEqual(caret);
+      expect(e.backend.calls.filter((c) => c.name === 'doc_edit'), why).toHaveLength(1);
+      e.ed.dispatch({ kind: 'undo' });
+      await e.ed.idle();
+      expect(await e.all(), why).toEqual(paras);
+    }
+  });
+
+  test('종류를 정할 수 없는 자리면 글자 그대로 넣는다(알림 없이)', async () => {
+    const e = await editor('가.md', ['가나다라']);
+    put(e.ed, at(0, 4));
+    e.backend.rejectNextEdit('MD_BLOCK_KIND');
+    expect(await insertLines(e.ed, e.backend, e.id, '요약\n- 하나', LINES)).toBe('done');
+    expect(await e.all()).toEqual(['가나다라', '요약', '- 하나']);
+    expect(e.rejected).toEqual([]);
   });
 
   test('거절되면 failed(까닭은 편집 세션이 알린다)', async () => {
