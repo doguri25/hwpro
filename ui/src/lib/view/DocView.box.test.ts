@@ -1,5 +1,5 @@
 // 본문에 붙은 글상자의 글 고치기의 화면: 쪽 보기를 통째로 띄워 누르기·Esc·글쇠·글자 도구·안 되는 명령을 본다.
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
@@ -25,10 +25,14 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(VIEW.width);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(VIEW.height);
 });
-afterEach(() => {
+/** 띄운 화면을 내린다. */
+const clean = () => {
   cleanup.forEach((f) => f());
   cleanup = [];
   document.body.innerHTML = '';
+};
+afterEach(() => {
+  clean();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -175,7 +179,8 @@ function png(w: number, h: number): Uint8Array {
 }
 const NUMBER_TOOL = '[aria-label="쪽 번호"]';
 
-test('표 위의 상자에서 칸 경계를 넘겨 끌어도 상자의 글을 고른다', async () => {
+/** 표의 둘째 줄 첫 칸과 둘째 칸의 금 위에 글상자가 놓인 문서. 상자의 첫 글자를 눌러 옆 칸까지 끌면 `picked`가 골라져야 한다. */
+async function overTable() {
   let d = { x: 0, y: 0, w: 0 };
   const h = await setup(async (f) => {
     const id = f.addTableSample('t.hwp').docId;
@@ -185,9 +190,19 @@ test('표 위의 상자에서 칸 경계를 넘겨 끌어도 상자의 글을 �
   });
   await h.settle(150);
   const texts = () => h.fake.tableState(h.id, h.fake.tableRefs(h.id)[0]).cells.map((c) => c.text);
-  const cells = texts();
   const [x, y] = [d.x + d.w - 40, d.y + 8];
   const picked = '상자의글자입니다'.slice(0, Math.floor(61 / FAKE_MODEL.charWidth));
+  const slow = (name: 'docHit' | 'docEdit') => {
+    const real = h.fake[name].bind(h.fake) as (...a: unknown[]) => Promise<unknown>;
+    vi.spyOn(h.fake, name).mockImplementation((async (...a: unknown[]) => (await new Promise((r) => setTimeout(r, 120)), real(...a))) as never);
+  };
+  return { ...h, texts, x, y, left: d.x + 10, picked, slow, rest: '상자의글자입니다'.slice(picked.length) };
+}
+
+test('표 위의 상자에서 칸 경계를 넘겨 끌어도 상자의 글을 고른다', async () => {
+  const h = await overTable();
+  const { x, y, picked } = h;
+  const cells = h.texts();
   // 커서가 선 뒤에 끌 때와, 누르고 곧바로 끌 때.
   for (const slow of [true, false]) {
     h.send('pointerdown', x + 1, y);
@@ -202,7 +217,112 @@ test('표 위의 상자에서 칸 경계를 넘겨 끌어도 상자의 글을 �
     expect([slow, h.view.pickedCells(), h.editor.selectionText]).toEqual([slow, null, picked]);
   }
   await h.key('Delete');
-  expect([texts(), h.text()]).toEqual([cells, ['상자의글자입니다'.slice(picked.length)]]);
+  expect([h.texts(), h.text()]).toEqual([cells, [h.rest]]);
+});
+
+describe('표 위의 상자를 끌다가 답보다 먼저 뗀다', () => {
+  type Over = Awaited<ReturnType<typeof overTable>>;
+  const drag = (h: Over, x: number) => {
+    h.send('pointerdown', x, h.y);
+    h.send('pointermove', x + 19, h.y, { buttons: 1 });
+    h.send('pointermove', h.x + 61, h.y, { buttons: 1 });
+  };
+  const fast = (h: Over, k: string, init: KeyboardEventInit = {}) =>
+    document.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }));
+
+  test('답이 늦거나, 앞에 친 글이 아직 들어가는 중이거나, 멈췄다 떼도 상자의 글이 골라진다', async () => {
+    for (const how of ['곧바로', '늦은 답', '늦은 고침', '멈췄다 떼기'] as const) {
+      const h = await overTable();
+      if (how === '늦은 답') h.slow('docHit');
+      if (how === '늦은 고침') {
+        h.slow('docEdit');
+        void h.typed('앞');
+      }
+      const cells = h.texts();
+      drag(h, h.x + 1);
+      if (how === '멈췄다 떼기') await h.settle(20);
+      h.send('pointerup', h.x + 61, h.y);
+      await h.settle(300);
+      expect([how, h.editor.zoneKind, h.view.pickedCells(), h.editor.selectionText]).toEqual([how, 'textBox', null, h.picked]);
+      await h.key('Delete');
+      await h.settle(150);
+      expect([how, h.texts(), h.text()]).toEqual([how, cells, [h.rest]]);
+      clean();
+    }
+  });
+
+  test('상자 안에서 Shift를 누른 채 끌어도 상자의 글을 넓혀 고른다', async () => {
+    for (const quick of [true, false]) {
+      const h = await overTable();
+      const cells = h.texts();
+      await h.press(h.x + 1, h.y);
+      h.send('pointerdown', h.x + 20, h.y, { shiftKey: true });
+      if (!quick) await h.settle();
+      h.send('pointermove', h.x + 61, h.y, { buttons: 1 });
+      if (!quick) await h.settle();
+      h.send('pointerup', h.x + 61, h.y);
+      await h.settle();
+      expect([quick, h.view.pickedCells(), h.editor.selectionText]).toEqual([quick, null, h.picked]);
+      await h.key('Delete');
+      expect([quick, h.texts(), h.text()]).toEqual([quick, cells, [h.rest]]);
+      clean();
+    }
+  });
+
+  test('떼자마자 누른 글쇠도 칸이 아니라 상자의 글에 한다', async () => {
+    const written: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => void written.push(t) } });
+    const clip = (type: 'copy' | 'cut') => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'clipboardData', { value: { getData: () => '', setData: (_: string, t: string) => written.push(t) } });
+      document.querySelector('textarea')!.dispatchEvent(e);
+    };
+    // 하는 일, 고른 글이 남는가, 클립보드에 실리는가.
+    const cases: [string, (h: Over) => void, boolean, boolean][] = [
+      ['Delete', (h) => fast(h, 'Delete'), false, false],
+      ['Ctrl+Backspace', (h) => fast(h, 'Backspace', { ctrlKey: true }), false, false],
+      ['복사', () => clip('copy'), true, true],
+      ['잘라내기', () => clip('cut'), false, true],
+    ];
+    for (const [what, act, kept, copied] of cases) {
+      written.length = 0;
+      const h = await overTable();
+      h.slow('docHit');
+      const cells = h.texts();
+      drag(h, h.x + 1);
+      h.send('pointerup', h.x + 61, h.y);
+      act(h);
+      await h.settle(300);
+      expect([what, h.texts(), h.text(), written, h.view.pickedCells()]).toEqual([what, cells, [(kept ? h.picked : '') + h.rest], copied ? [h.picked] : [], null]);
+      clean();
+    }
+  });
+
+  test('Esc는 상자에서 나오고, 뒤에 친 글은 그 자리에 들어간다', async () => {
+    const h = await overTable();
+    h.slow('docHit');
+    drag(h, h.x + 1);
+    h.send('pointerup', h.x + 61, h.y);
+    fast(h, 'Escape');
+    await h.typed('끝');
+    await h.settle(300);
+    expect([h.editor.zoneKind, h.view.pickedCells(), h.text(), h.fake.textOf(h.id)[0].slice(0, 3)]).toEqual([null, null, ['상자의글자입니다'], expect.stringContaining('끝')]);
+  });
+
+  test('칸에서 시작한 끌기는 답이 늦어도 칸을 고르고, 떼자마자 누른 Delete는 그 칸들을 비운다', async () => {
+    const h = await overTable();
+    h.slow('docHit');
+    const cells = h.texts();
+    drag(h, h.left);
+    expect(h.view.pickedCells()).toHaveLength(2);
+    h.send('pointerup', h.x + 61, h.y);
+    fast(h, 'Delete');
+    await h.typed('뒤');
+    await h.settle(300);
+    // 뒤에 친 글은 비운 뒤에 들어간다.
+    expect(h.texts()).toEqual(cells.map((t) => (t === 'D' ? '' : t === 'E' ? '뒤' : t)));
+    expect(h.text()).toEqual(['상자의글자입니다']);
+  });
 });
 
 test('그림 위의 상자를 누르면 그림이 아니라 상자에 커서가 선다. 그 밖은 그림을 고른다', async () => {
@@ -244,9 +364,7 @@ test('여백의 상자를 두 번 눌러도 상자에 남고, 빈 여백을 두 
       await twice(100);
       await h.settle();
       expect([what, h.editor.zoneKind]).toEqual([what, which]);
-      cleanup.forEach((f) => f());
-      cleanup = [];
-      document.body.innerHTML = '';
+      clean();
     }
   }
 });

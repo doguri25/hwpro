@@ -197,6 +197,14 @@
     if (far?.kind === 'move') tables.clear();
     else if (far) it = { kind: 'clearCells' };
     if (!it) return false;
+    // 끌어 고른 것이 칸인지 글상자의 글인지 아직 모르면, 답이 온 뒤의 제 차례에 이 글쇠를 처음부터 다시 듣는다. 글자와 칸 나누기·합치기는
+    // 어느 쪽이든 제 차례에 정해진다.
+    if (cellSel && tables.doubt && !['releaseAndType', 'merge', 'split'].includes(it.kind)) {
+      e.preventDefault();
+      e.stopPropagation();
+      void editor.inTurn(async () => {}, () => onkeydown(e));
+      return true;
+    }
     const r = ontablekey(it);
     if (r === false) return false;
     e.preventDefault();
@@ -502,16 +510,28 @@
     /** 마지막으로 종이를 누른 자리(창 좌표). 도구가 가져간 누름과 끌기는 두 번 누르기로 치지 않는다. */
     let pressed: { x: number; y: number } | null = null;
     const forget = () => (pressed = null);
-    /** 종이를 누른 차례. */
-    let presses = 0;
-    /** 표 위에 놓인 글상자를 눌렀으면 그 끌기는 표의 칸이 아니라 상자의 글을 고른다. 어디를 눌렀는지는 답이 와야 안다. */
-    const freeBox = async (t: NonNullable<typeof tables>) => {
-      const [my, ed, was] = [++presses, editor, editor.placed];
-      await ed.idle();
-      if (my !== presses || ed !== editor || ed.placed === was || ed.placed?.zone !== 'textBox') return;
-      t.release();
-      if (cellDragging) t.clear();
-      cellDragging = false;
+    /** 누르기 전에 눌러서 놓았던 커서. 이것이 바뀌면 이번 누름의 답이 온 것이다. */
+    let before: typeof editor.placed = null;
+    /** 칸 고르기가 된 끌기의 마지막 자리. */
+    let dragged: Parameters<typeof editor.dispatch>[0] | null = null;
+    /**
+     * 누른 곳의 답이 오기 전에 칸 고르기가 되었다: 줄에서 답이 온 뒤의 차례에 가린다. 표 위에 놓인 글상자 안이면 칸을 풀고 상자의 글을
+     * 끌던 데까지 고른다.
+     */
+    const settleDrag = (t: NonNullable<typeof tables>) => {
+      const ed = editor;
+      const mine: NonNullable<typeof t.doubt> = { box: false };
+      t.doubt = mine;
+      void ed.inTurn(async () => {}, () => {
+        mine.box = ed.zoneKind === 'textBox';
+        if (t.doubt !== mine) return;
+        t.doubt = null;
+        if (!mine.box) return;
+        t.release();
+        t.clear();
+        cellDragging = collapsing = false;
+        if (dragged) ed.dispatch(dragged);
+      });
     };
     const down = (e: PointerEvent) => {
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
@@ -550,8 +570,8 @@
       }
       // 아래 여백은 뗄 때 정한다(끌기의 시작일 수 있다).
       footerPress = i?.kind === 'place' && at && !within && footer?.has(at.page, at.y) ? i : null;
+      before = editor.placed;
       if (i && !footerPress) editor.dispatch(i.kind === 'place' && margin ? { ...i, zone: margin } : i);
-      if (tables && i?.kind === 'place') void (jobs ? jobs.track(freeBox(tables)) : freeBox(tables));
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
@@ -568,17 +588,22 @@
         footerPress = null;
       }
       dragging = true;
+      // 표 위의 글상자를 눌렀으면 표의 칸이 아니라 상자의 글을 고른다.
+      if (editor.placed !== before && editor.zoneKind === 'textBox') tables?.release();
       if (tables?.dragTo(i.page, i.x, i.y) === 'cells') {
+        dragged = i;
         // 칸 선택으로 바뀌었다: 끌던 글 선택은 거둔다(누른 자리에 커서). 글 선택 끌기는 더 보내지 않는다.
         if (!cellDragging) {
           cellDragging = true;
           collapsing = true;
+          if (editor.placed === before) settleDrag(tables);
           // 줄에 남은 누르기·끌기가 끝난 뒤의 선택 닻(누른 자리)으로 거둔다.
-          void editor
+          const ed = editor;
+          void ed
             .idle()
             .then(() => {
-              const at = editor.selection?.anchor ?? editor.caret?.pos;
-              return at ? editor.caretAt(at) : undefined;
+              const at = collapsing ? (ed.selection?.anchor ?? ed.caret?.pos) : null;
+              return at ? ed.caretAt(at) : undefined;
             })
             .finally(() => (collapsing = false));
         }

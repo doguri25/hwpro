@@ -65,6 +65,11 @@ export class TableSession {
   private pressed: Hit[] | null = null;
   /** 이번 끌기에서 칸 선택이 시작됐는가. */
   private cellDrag = false;
+  /**
+   * 끌어 고른 칸이 아직 확실하지 않다: 누른 곳이 표 위에 놓인 글상자인지 답이 오지 않았다. 답이 오면 `box`가 정해지고 이 값은
+   * 비워진다(편집면이 한다). 그 전에 시킨 일이 이것을 붙들어 두었다가 제 차례에 본다.
+   */
+  doubt: { box: boolean } | null = null;
 
   constructor(backend: Backend, docId: DocId) {
     this.backend = backend;
@@ -305,6 +310,7 @@ export class TableSession {
   press(page: number, x: number, y: number): void {
     this.pressed = this.hits(page, x, y);
     this.cellDrag = false;
+    this.doubt = null;
   }
 
   /**

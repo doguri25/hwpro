@@ -345,14 +345,15 @@ export class CellClipboard {
   /**
    * 지금 고른 칸을 붙들어, 제 차례에 쓸 칸 선택을 정하는 함수를 준다. 줄이 비어 있었거나, 그 뒤에 종이를 눌러 다른 칸을
    * 골랐거나, 고른 칸이 있었는데 글쇠로 달라졌으면 지금 것이 맞다(고른 칸이 없었던 것도). 아니면 앞선 일이 고른 칸이
-   * 먼저다(F5 바로 뒤 따위).
+   * 먼저다(F5 바로 뒤 따위). 끌어 고른 것이 칸이 아니라 표 위 글상자의 글이었으면 칸은 없다.
    */
   private holding(): () => CellSel | null {
     const { tables, editor: ed } = this.host;
     const sel = tables.selection;
     const quiet = ed.quiet;
     const { touched, pressed } = this;
-    return () => (quiet || this.pressed !== pressed || (sel && this.touched !== touched) ? sel : (tables.selection ?? sel));
+    const { doubt } = tables;
+    return () => (doubt?.box ? null : quiet || this.pressed !== pressed || (sel && this.touched !== touched) ? sel : (tables.selection ?? sel));
   }
 
   /**
