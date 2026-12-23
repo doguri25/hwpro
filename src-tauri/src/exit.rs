@@ -9,15 +9,17 @@
 //! - 화면이 "저장하지 않고 끝내기"를 고르면 `exit_confirmed` → 확인 표시를 세우고 끝낸다. 확인된 뒤의 요청은 막지 않는다.
 //! - 창이 이미 없어진 뒤 온 끝내기 요청(화면에 물을 수 없다)은 저장만 하고 끝낸다.
 //!
-//! 맥의 Cmd+Q(기본 메뉴의 끝내기 = `terminate:`)는 tao 0.38에서 `applicationWillTerminate` → `RunEvent::Exit`으로 오고
-//! `ExitRequested`를 거치지 않는다(읽은 근거, 맥에서 확인하지 못함). 그래서 막을 수는 없고, `Exit`에서 남은 저장만 한다.
-//! 이 길은 화면에 마무리를 시키지 못하므로 화면에 남은 글(조합 중 글, 아직 보내지 못한 고침)은 못 건진다.
+//! - 화면이 두 번 이어서 마무리를 답하지 않으면 묻지 않고 끝낸다: 멈춘 화면에는 물어도 답할 사람이 없어 앱이 끝나지 않는다.
+//!   늦게라도 답이 오면(느릴 뿐 살아 있는 화면) 다시 센다.
+//!
+//! 맥의 Cmd+Q·Dock의 종료·로그아웃(`terminate:`)은 `ExitRequested`를 거치지 않고 `RunEvent::Exit`으로 바로 온다. 그래서 맥이
+//! 끝내도 되는지 먼저 물을 때(`applicationShouldTerminate:`) 이 문지기에 잇는다([`ExitGate::request_quit`], quit_mac.rs).
 //!
 //! 끝낸 뒤 다시 켜기(`restart_app`, U2: 새 버전을 깐 뒤): 같은 길로 끝내되 마지막에 `exit(0)` 대신 `request_restart()`를 부른다.
 //! - 문서가 막으면 지금처럼 묻는다(`EXIT_BLOCKED`의 `restart: true`). "저장하지 않고 끝내기"를 고르면 끝낸 뒤 다시 켠다.
 //!   모두 저장하고 이어 가려면 화면이 `restart_app`을 다시 부른다.
 //! - 그만두면 다시 켜기도 잊는다. 따로 알릴 것은 없다: 다시 켤지는 요청마다 새로 정하고(마지막 요청을 따른다), 그만둔 뒤에는
-//!   새 요청 없이 끝나는 길이 없다(문지기를 거치지 않는 맥 Cmd+Q는 다시 켜지 않는다).
+//!   새 요청 없이 끝나는 길이 없다(문지기를 거치지 못한 끝내기는 다시 켜지 않는다).
 //! - `request_restart`는 막을 수도 되돌릴 수도 없으므로(tauri 2.13.1 `app.rs`: `prevent_exit`는 `RESTART_EXIT_CODE`를 무시,
 //!   `restart_on_exit`는 `OnceLock`) 저장과 물음이 모두 끝난 뒤에만 부른다.
 //! - 새 실행이 옛 실행으로 넘어가지 않는 까닭: tauri의 `App::run`은 `RuntimeRunEvent::Exit`에서 우리 `RunEvent::Exit` →
@@ -34,6 +36,8 @@ use bitgeul_core::commands::Core;
 use bitgeul_core::protocol::DocSummary;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
+
+use crate::quit_mac;
 
 /// 끝내기가 멈췄을 때 화면에 보내는 이벤트(페이로드: `{docs: [{docId, name}], restart}`, `restart`는 다시 켜기를 물은 것인가).
 pub const EXIT_BLOCKED: &str = "bitgeul://exit-blocked";
@@ -91,6 +95,27 @@ pub fn after_flush(ask: bool, at_risk: bool) -> (AfterFlush, Phase) {
         (AfterFlush::AskUi, Phase::Idle)
     } else {
         (AfterFlush::Exit, Phase::Confirmed)
+    }
+}
+
+/// 맥이 끝내도 되는지 물을 때(`applicationShouldTerminate:`) 하는 답.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitAnswer {
+    /// 지금 끝낸다.
+    Now,
+    /// 멈춘다. 문지기가 창 닫기와 같은 길로 끝낸다.
+    Cancel,
+    /// 나중에 답한다.
+    Later,
+}
+
+/// 맥에 하는 답. 멈춤(`Cancel`)으로 답하면 로그아웃·재시동·시스템 종료(`leaving`)가 통째로 멈추므로 그때만 답을 미룬다.
+/// 이미 미뤄 둔 답이 있으면(`held`) 또 미루지 않는다(답은 한 번만 한다).
+pub fn quit_answer(on: OnRequest, leaving: bool, held: bool) -> QuitAnswer {
+    match on {
+        OnRequest::Allow => QuitAnswer::Now,
+        _ if leaving && !held => QuitAnswer::Later,
+        _ => QuitAnswer::Cancel,
     }
 }
 
@@ -204,11 +229,15 @@ struct GateState {
     phase: Phase,
     /// 끝낸 뒤 다시 켠다. 요청마다 새로 정한다([`restart_after`]).
     restart: bool,
+    /// 맥에 답을 미뤄 두었다([`QuitAnswer::Later`]). 끝내기로 하거나 멈출 때 한 번 답한다.
+    held: bool,
+    /// 앞선 마무리에 화면이 답하지 않았다.
+    silent: bool,
 }
 
 impl Default for ExitGate {
     fn default() -> Self {
-        ExitGate { state: Mutex::new(GateState { phase: Phase::Idle, restart: false }), settle: SettleWait::default() }
+        ExitGate { state: Mutex::new(GateState { phase: Phase::Idle, restart: false, held: false, silent: false }), settle: SettleWait::default() }
     }
 }
 
@@ -221,12 +250,44 @@ impl ExitGate {
     fn step(&self, window_alive: bool, restart: bool) -> OnRequest {
         let mut g = self.lock();
         let (out, next) = on_request(g.phase, window_alive);
-        *g = GateState { phase: next, restart: restart_after(g.phase, g.restart, restart) };
+        g.restart = restart_after(g.phase, g.restart, restart);
+        g.phase = next;
         out
+    }
+
+    /// 맥이 물은 끝내기 하나를 받아 상태를 옮긴다(다시 켜지 않는다).
+    fn step_quit(&self, window_alive: bool, leaving: bool) -> (OnRequest, QuitAnswer) {
+        let mut g = self.lock();
+        let (out, next) = on_request(g.phase, window_alive);
+        let answer = quit_answer(out, leaving, g.held);
+        g.restart = restart_after(g.phase, g.restart, false);
+        g.phase = next;
+        g.held |= answer == QuitAnswer::Later;
+        (out, answer)
     }
 
     fn set(&self, p: Phase) {
         self.lock().phase = p;
+    }
+
+    /// 끝낼지 멈출지 정해졌다. 맥에 미뤄 둔 답이 있었으면 true(부른 쪽이 답한다. 한 번만 true다).
+    fn decide(&self, p: Phase) -> bool {
+        let mut g = self.lock();
+        g.phase = p;
+        std::mem::take(&mut g.held)
+    }
+
+    /// 마무리가 끝난 뒤 화면에 물어도 되는가. 두 번 이어 답하지 않은 화면에는 묻지 않는다.
+    fn can_ask(&self, ask: bool, silent: bool) -> bool {
+        let was = std::mem::replace(&mut self.lock().silent, silent);
+        ask && !(silent && was)
+    }
+
+    /// 화면의 마무리 답. 기다리지 않는 답(늦은 답)이어도 화면이 살아 있다는 뜻이다.
+    fn settled(&self, token: u64) {
+        if !self.settle.answer(token) {
+            self.lock().silent = false;
+        }
     }
 
     pub fn phase(&self) -> Phase {
@@ -250,39 +311,60 @@ impl ExitGate {
         self.request_as(app, app.get_webview_window("main").is_some(), true);
     }
 
-    fn request_as(self: &Arc<Self>, app: &AppHandle, window_alive: bool, restart: bool) -> bool {
-        match self.step(window_alive, restart) {
-            OnRequest::Allow => false,
-            OnRequest::Prevent => true,
-            OnRequest::PreventAndFlush { ask } => {
-                let gate = self.clone();
-                let app = app.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("exit-flush".into())
-                    .spawn(move || gate.flush_then_decide(&app, ask));
-                if let Err(e) = spawned {
-                    eprintln!("빛글: 종료 저장 스레드를 만들지 못함: {e}");
-                    // 막아 둔 채 아무도 풀지 않으면 앱이 끝나지 않는다. 처음 상태로 돌려 다음 요청을 받는다.
-                    self.set(Phase::Idle);
-                }
-                true
-            }
+    /// 맥이 끝내도 되는지 묻는다(quit_mac.rs). `leaving`은 로그아웃·재시동·시스템 종료인가. [`QuitAnswer::Later`]면 정해진 뒤
+    /// `quit_mac::reply`로 답한다.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn request_quit(self: &Arc<Self>, app: &AppHandle, window_alive: bool, leaving: bool) -> QuitAnswer {
+        let (out, answer) = self.step_quit(window_alive, leaving);
+        if self.start(app, out) {
+            answer
+        } else {
+            // 저장 스레드가 없으면 물을 수도 미룰 수도 없다. `RunEvent::Exit`에서 저장만 하고 끝낸다.
+            self.decide(Phase::Idle);
+            QuitAnswer::Now
         }
+    }
+
+    fn request_as(self: &Arc<Self>, app: &AppHandle, window_alive: bool, restart: bool) -> bool {
+        let out = self.step(window_alive, restart);
+        if !self.start(app, out) {
+            // 막아 둔 채 아무도 풀지 않으면 앱이 끝나지 않는다. 처음 상태로 돌려 다음 요청을 받는다.
+            self.set(Phase::Idle);
+        }
+        out != OnRequest::Allow
+    }
+
+    /// 저장을 시작해야 하면 스레드를 띄운다. 띄우지 못했으면 false.
+    fn start(self: &Arc<Self>, app: &AppHandle, out: OnRequest) -> bool {
+        let OnRequest::PreventAndFlush { ask } = out else { return true };
+        let gate = self.clone();
+        let app = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("exit-flush".into())
+            .spawn(move || gate.flush_then_decide(&app, ask));
+        if let Err(e) = &spawned {
+            eprintln!("빛글: 종료 저장 스레드를 만들지 못함: {e}");
+        }
+        spawned.is_ok()
     }
 
     /// 저장 스레드: (창이 있으면) 화면에 마무리를 시키고, 남은 저장을 끝내고 위험한 문서를 본 뒤 끝내거나 화면에 묻는다.
     fn flush_then_decide(&self, app: &AppHandle, ask: bool) {
+        let mut silent = false;
         if needs_settle(ask) {
             let token = self.settle.begin();
-            match app.emit(EXIT_SETTLE, json!({ "token": token })) {
-                Ok(()) => {
-                    if self.settle.wait(token, EXIT_SETTLE_WAIT) == SettleEnd::TimedOut {
-                        eprintln!("빛글: 화면이 {EXIT_SETTLE_WAIT:?} 안에 마무리를 답하지 않음(그대로 저장한다)");
-                    }
+            silent = match app.emit(EXIT_SETTLE, json!({ "token": token })) {
+                Ok(()) => self.settle.wait(token, EXIT_SETTLE_WAIT) == SettleEnd::TimedOut,
+                Err(e) => {
+                    eprintln!("빛글: 끝내기 마무리를 화면에 알리지 못함: {e}");
+                    true
                 }
-                Err(e) => eprintln!("빛글: 끝내기 마무리를 화면에 알리지 못함: {e}"),
+            };
+            if silent {
+                eprintln!("빛글: 화면이 {EXIT_SETTLE_WAIT:?} 안에 마무리를 답하지 않음(그대로 저장한다)");
             }
         }
+        let ask = self.can_ask(ask, silent);
         let risky: Vec<DocSummary> = match app.try_state::<Arc<Core>>() {
             Some(core) => {
                 if !core.docs.flush_all(EXIT_FLUSH) {
@@ -301,10 +383,16 @@ impl ExitGate {
                 let docs: Vec<_> = risky.iter().map(|s| json!({ "docId": s.doc_id, "name": s.name })).collect();
                 // 이벤트를 보낸 뒤가 아니라 앞에서 상태를 돌린다(화면이 곧바로 다시 끝내기를 눌러도 받게).
                 let restart = self.lock().restart;
-                self.set(phase);
+                let held = self.decide(phase);
                 if let Err(e) = app.emit(EXIT_BLOCKED, json!({ "docs": docs, "restart": restart })) {
                     eprintln!("빛글: 끝내기 확인을 화면에 알리지 못함: {e}");
                 }
+                if held {
+                    quit_mac::reply(false);
+                }
+                // 맥에서는 창을 내려 두거나 다른 앱을 쓰면서도 끝낸다(Dock의 종료). 묻는 카드가 보이게 한다.
+                #[cfg(target_os = "macos")]
+                crate::focus_main(app);
             }
         }
     }
@@ -316,8 +404,10 @@ impl ExitGate {
 
     /// 이제 끝낸다. 다시 켤 문서를 남기고 맥에서 바꿔 넣는 일은 `RunEvent::Exit`에서 한다(lib.rs).
     fn leave(&self, app: &AppHandle) {
-        self.set(Phase::Confirmed);
-        if self.restarting() {
+        if self.decide(Phase::Confirmed) {
+            // 맥이 답을 기다린다. "끝냄"을 답하면 맥이 `RunEvent::Exit`을 거쳐 앱을 끝낸다.
+            quit_mac::reply(true);
+        } else if self.restarting() {
             app.request_restart();
         } else {
             app.exit(0);
@@ -328,7 +418,7 @@ impl ExitGate {
 /// 화면의 마무리 답(`exit_settled {token}`). 지금 기다리는 token이 아니면 무시한다.
 #[tauri::command]
 pub fn exit_settled(token: u64, gate: tauri::State<'_, Arc<ExitGate>>) {
-    gate.inner().settle.answer(token);
+    gate.inner().settled(token);
 }
 
 /// 화면의 "저장하지 않고 끝내기"(`exit_confirmed`). 확인 표시를 세우고 앱을 끝낸다.
@@ -381,7 +471,7 @@ mod tests {
     #[test]
     fn restart_is_forgotten_after_cancelling_the_card() {
         let gate = asked_to_restart();
-        // 문지기를 거치지 않는 끝내기(맥 Cmd+Q).
+        // 문지기를 거치지 못한 끝내기.
         assert!(!gate.restarting());
         // 창 닫기: 곧바로 끝나든, 또 묻고 저장하지 않고 끝내기를 고르든.
         for asks_again in [false, true] {
@@ -432,6 +522,86 @@ mod tests {
         assert_eq!(after_flush(true, false), (AfterFlush::Exit, Phase::Confirmed));
         assert_eq!(after_flush(false, true), (AfterFlush::Exit, Phase::Confirmed));
         assert_eq!(after_flush(false, false), (AfterFlush::Exit, Phase::Confirmed));
+    }
+
+    #[test]
+    fn mac_is_answered_later_only_when_leaving_and_only_once() {
+        let flush = OnRequest::PreventAndFlush { ask: true };
+        for (on, leaving, held, want) in [
+            // 끝내기로 했으면 까닭을 묻지 않고 지금 끝낸다.
+            (OnRequest::Allow, false, false, QuitAnswer::Now),
+            (OnRequest::Allow, true, false, QuitAnswer::Now),
+            // Cmd+Q, Dock의 종료.
+            (flush, false, false, QuitAnswer::Cancel),
+            (OnRequest::Prevent, false, false, QuitAnswer::Cancel),
+            // 로그아웃. 창 닫기로 이미 저장하는 중이어도 미룬다.
+            (flush, true, false, QuitAnswer::Later),
+            (OnRequest::Prevent, true, false, QuitAnswer::Later),
+            // 미룬 답을 기다리는 동안 온 것.
+            (OnRequest::Prevent, false, true, QuitAnswer::Cancel),
+            (OnRequest::Prevent, true, true, QuitAnswer::Cancel),
+        ] {
+            assert_eq!(quit_answer(on, leaving, held), want, "{on:?} {leaving} {held}");
+        }
+    }
+
+    /// Cmd+Q는 창 닫기와 같은 길을 탄다: 저장을 시작하고, 끝내기로 한 뒤의 물음에는 지금 끝낸다고 답한다.
+    #[test]
+    fn mac_quit_takes_the_same_way_as_closing_the_window() {
+        let gate = ExitGate::default();
+        assert_eq!(gate.step_quit(true, false), (OnRequest::PreventAndFlush { ask: true }, QuitAnswer::Cancel));
+        assert_eq!(gate.step_quit(true, false), (OnRequest::Prevent, QuitAnswer::Cancel), "연달아 누름");
+        assert!(!gate.decide(Phase::Confirmed), "맥이 기다리는 답이 없다: 우리가 끝낸다");
+        assert_eq!(gate.step_quit(true, false), (OnRequest::Allow, QuitAnswer::Now));
+        // 창이 없으면 묻지 않는다.
+        let gate = ExitGate::default();
+        assert_eq!(gate.step_quit(false, false).0, OnRequest::PreventAndFlush { ask: false });
+    }
+
+    /// 로그아웃: 미뤄 둔 답은 끝내든 묻든 꼭 한 번 한다. 물은 뒤의 Cmd+Q나 다음 로그아웃은 새로 시작한다.
+    #[test]
+    fn mac_logout_gets_exactly_one_reply() {
+        for end in [Phase::Confirmed, Phase::Idle] {
+            let gate = ExitGate::default();
+            assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Later);
+            assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Cancel);
+            assert!(gate.decide(end));
+            assert!(!gate.decide(end));
+        }
+        let gate = ExitGate::default();
+        gate.step(true, false);
+        assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Later, "창 닫기로 저장하는 중에 온 로그아웃");
+        assert!(gate.decide(Phase::Idle));
+        assert_eq!(gate.step_quit(true, false).1, QuitAnswer::Cancel);
+        assert!(!gate.decide(Phase::Idle));
+        assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Later);
+    }
+
+    /// 새 버전으로 다시 켜기를 묻는 카드가 떠 있을 때의 Cmd+Q·로그아웃은 다시 켜지 않는다.
+    #[test]
+    fn mac_quit_forgets_the_restart() {
+        for leaving in [false, true] {
+            let gate = asked_to_restart();
+            gate.step_quit(true, leaving);
+            gate.decide(Phase::Confirmed);
+            assert!(!gate.restarting());
+        }
+    }
+
+    /// 멈춘 화면에 되풀이해 묻느라 앱이 끝나지 않는 일은 없다. 느려도 답하는 화면에는 늘 묻는다.
+    #[test]
+    fn a_screen_silent_twice_in_a_row_is_not_asked() {
+        let gate = ExitGate::default();
+        assert!(gate.can_ask(true, true));
+        assert!(!gate.can_ask(true, true));
+        assert!(gate.can_ask(true, false), "답했다");
+        assert!(gate.can_ask(true, true));
+        let late = gate.settle.begin();
+        assert_eq!(gate.settle.wait(late, Duration::ZERO), SettleEnd::TimedOut);
+        gate.settled(late);
+        assert!(gate.can_ask(true, true), "늦은 답이 왔다");
+        // 창이 없으면 어느 때나 묻지 않는다.
+        assert!(!ExitGate::default().can_ask(false, false));
     }
 
     #[test]

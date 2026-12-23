@@ -6,6 +6,7 @@ mod mic;
 mod open;
 mod pdf_place;
 mod pictures;
+mod quit_mac;
 mod relaunch;
 mod secret_os;
 mod update;
@@ -168,6 +169,9 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
+    // 맥의 Cmd+Q·Dock의 종료·로그아웃도 문지기를 거치게 한다. 델리게이트는 위에서 앱을 지을 때 앉는다.
+    #[cfg(target_os = "macos")]
+    quit_mac::install(app.handle());
     // 앱 끝내기: 창 닫기와 같은 문지기(exit.rs). 창이 이미 없으면(마지막 창이 사라진 뒤) 묻지 않고 저장만 한 뒤 끝낸다.
     app.run(move |app, event| {
         if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
@@ -177,10 +181,10 @@ pub fn run() {
                 _ => {}
             }
         }
-        // 막지 못하는 끝내기(맥 Cmd+Q의 terminate: 등)는 여기로 바로 온다. 문지기를 거치지 않았으면 남은 저장만 한다.
+        // 문지기가 끝내기로 하지 않았는데 온 끝내기(맥이 물음 없이 끝낼 때, quit_mac.rs)는 막을 수 없다. 남은 저장만 한다.
         if let tauri::RunEvent::Exit = &event {
             let gate = app.try_state::<Arc<ExitGate>>();
-            let skipped = gate.as_ref().is_none_or(|g| g.phase() == Phase::Idle);
+            let skipped = gate.as_ref().is_none_or(|g| g.phase() != Phase::Confirmed);
             if let Some(core) = app.try_state::<Arc<Core>>() {
                 if skipped && !core.docs.flush_all(EXIT_FLUSH) {
                     eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
