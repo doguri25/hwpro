@@ -120,6 +120,18 @@ fn heading_sizes_follow_sheet() {
     assert_eq!(&got[2..], &[5669, 5669, 7087, 7087], "여백 {got:?}");
 }
 
+/// 제목은 위아래에 간격이 있어 앞뒤 글과 떨어진다.
+#[test]
+fn headings_keep_away_from_the_text_above() {
+    let (mut e, _) = DocEngine::from_blocks(&[para("앞 글"), para("뒤 글"), heading(6, "제목"), para("끝 글")]).unwrap();
+    // 줄 하나의 위쪽 자리(제목 6은 본문과 글자 크기가 같다).
+    let top = |e: &mut DocEngine, p: u32| e.caret_rect(&pos(p, 0)).unwrap().unwrap().y;
+    let line = top(&mut e, 1) - top(&mut e, 0);
+    let above = top(&mut e, 2) - top(&mut e, 1);
+    assert!(above > line + 8.0, "제목 위 {above}, 보통 줄 {line}");
+    assert!(top(&mut e, 3) - top(&mut e, 2) > line + 2.0);
+}
+
 #[test]
 fn korean_text_roundtrips_via_para_text() {
     let texts = [

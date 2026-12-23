@@ -118,6 +118,8 @@ pub const MAX_BLOCKS: usize = 100_000;
 pub const BODY_SIZE: i32 = 1100;
 /// 제목 1~6 글자 크기(1/100pt).
 pub const HEADING_SIZES: [i32; 6] = [2400, 2000, 1600, 1400, 1200, 1100];
+/// 제목 문단의 위·아래 간격(rhwp의 문단 간격 단위: HU의 두 배. 약 10pt·3pt). 이 위 간격이 있으면 제목의 문단 모양이다.
+const HEADING_SPACE: (i32, i32) = (2000, 600);
 /// 줄 간격(%).
 pub const LINE_SPACING_PCT: i32 = 160;
 /// 코드 글꼴 이름. 컴퓨터에 없으면 그리기가 대체 글꼴을 쓴다.
@@ -198,12 +200,13 @@ fn para_json(kind: ParaKind, heads: &Heads) -> String {
         }
         _ => "\"headType\":\"None\",\"numberingId\":0,\"paraLevel\":0".to_string(),
     };
+    let (above, below) = if matches!(kind, ParaKind::Heading(_)) { HEADING_SPACE } else { (0, 0) };
     format!(
-        "{{\"lineSpacing\":{LINE_SPACING_PCT},\"lineSpacingType\":\"Percent\",\"marginLeft\":{left},\"indent\":0,{head}}}"
+        "{{\"lineSpacing\":{LINE_SPACING_PCT},\"lineSpacingType\":\"Percent\",\"marginLeft\":{left},\"indent\":0,\"spacingBefore\":{above},\"spacingAfter\":{below},{head}}}"
     )
 }
 
-/// 문단 모양이 지은 종류 가운데 어느 것의 것인가(제목·코드는 글자 모양이 정하므로 본문으로 답한다).
+/// 문단 모양이 지은 종류 가운데 어느 것의 것인가. 코드는 글자 모양이 정하므로 본문, 제목은 수준을 글자 모양이 정하므로 `Heading(0)`으로 답한다.
 fn shape_kind(ps: &ParaShape) -> Option<ParaKind> {
     if ps.line_spacing != LINE_SPACING_PCT || ps.line_spacing_type != LineSpacingType::Percent || ps.indent != 0 {
         return None;
@@ -217,6 +220,7 @@ fn shape_kind(ps: &ParaShape) -> Option<ParaKind> {
         _ => return None,
     };
     match (ps.head_type, depth) {
+        (HeadType::None, None) if ps.spacing_before == HEADING_SPACE.0 => Some(ParaKind::Heading(0)),
         (HeadType::None, None) => Some(ParaKind::Body),
         (HeadType::None, Some(depth)) => Some(ParaKind::Follow { depth }),
         (HeadType::Bullet, Some(depth)) if ps.para_level == depth => Some(ParaKind::Item { depth, ordered: false }),
@@ -243,9 +247,11 @@ fn font_kind(core: &DocumentCore, cs: &CharShape) -> Option<ParaKind> {
     }
 }
 
-/// 두 모양을 합친 종류. 목록 모양이면 글자는 본문이어야 한다.
+/// 두 모양을 합친 종류. 목록 모양이면 글자는 본문이어야 하고, 제목은 두 모양이 모두 제목이어야 한다.
 fn join_kinds(shape: ParaKind, font: ParaKind) -> Option<ParaKind> {
     match (shape, font) {
+        (ParaKind::Heading(_), f @ ParaKind::Heading(_)) => Some(f),
+        (ParaKind::Heading(_), _) | (ParaKind::Body, ParaKind::Heading(_)) => None,
         (ParaKind::Body, f) => Some(f),
         (s, ParaKind::Body) => Some(s),
         _ => None,
@@ -265,7 +271,8 @@ pub(crate) fn kind_of(core: &DocumentCore, p: &Paragraph) -> Option<ParaKind> {
 pub(crate) fn ids_of(core: &DocumentCore, kind: ParaKind) -> Option<(u16, u32)> {
     let info = &core.document().doc_info;
     let (shape, font) = match kind {
-        ParaKind::Body | ParaKind::Heading(_) | ParaKind::Code => (ParaKind::Body, kind),
+        ParaKind::Heading(_) => (ParaKind::Heading(0), kind),
+        ParaKind::Body | ParaKind::Code => (ParaKind::Body, kind),
         ParaKind::Item { .. } | ParaKind::Follow { .. } => (kind, ParaKind::Body),
     };
     // 글자 모양은 뒤에서부터 찾는다: 바탕 문서의 기본 스타일에 크기가 같고 글꼴이 다른 모양이 먼저 있다. 표시를 단 모양은 뺀다.
