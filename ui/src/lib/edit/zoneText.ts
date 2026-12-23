@@ -1,5 +1,5 @@
 // 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)과 각주(N6 ①)의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
-import type { Caret, CaretZone, MarginKind, ZoneInfo } from '../protocol';
+import type { Caret, CaretZone, MarginKind, NoNote, ZoneInfo } from '../protocol';
 
 /** 커서가 표 칸 안인가. 머리말·꼬리말·각주 자리도 `cell`이 한 걸음 있어 `cell`만으로는 표 칸과 가를 수 없다. */
 export const inTableCell = (c: Caret | null | undefined): boolean => !!c && !c.zone && c.pos.cell.length > 0;
@@ -63,6 +63,28 @@ export const NOTE_TEXT = {
   label: '각주',
   /** 읽기 도구에 한 번. */
   entered: '각주. Esc로 본문에 돌아갑니다.',
+  // ---- 넣기와 지우기(N6 ②) ----
+  commandHint: '커서 자리에 넣고 바로 쓰기',
+  dropCommandHint: '이 각주를 지우고 본문으로',
+  drop: '지우기',
+  dropLabel: '이 각주 지우기',
+  dropped: '각주를 지웠습니다. Ctrl+Z로 되돌립니다.',
+  outside: '각주에 들어간 뒤에 지울 수 있습니다. 본문에서는 번호 바로 뒤에서 지웁니다.',
+  inNote: '각주 안에는 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  inMargin: '머리말·꼬리말에는 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  cannotMake: {
+    place: '표 칸이나 글상자에는 아직 각주를 넣을 수 없습니다. 본문에 커서를 두고 넣으세요.',
+    locked: '원본 서식을 지키려고 이 문단에는 각주를 넣을 수 없습니다.',
+    numbers: '각주 번호를 다르게 매긴 문서라 각주를 넣을 수 없습니다.',
+  } satisfies Record<NoNote, string>,
+  cannotDrop: {
+    place: '여기 달린 각주는 아직 지울 수 없습니다.',
+    locked: '원본 서식을 지키려고 이 각주는 지울 수 없습니다.',
+    numbers: '각주 번호를 다르게 매긴 문서라 각주를 지울 수 없습니다.',
+  } satisfies Record<NoNote, string>,
+  grid: '모두 보기에서는 각주를 넣거나 지울 수 없습니다. 쪽을 눌러 돌아간 뒤 하세요.',
+  noDoc: '각주를 넣을 문서를 먼저 여세요.',
+  viewOnly: '이 문서는 보기만 됩니다.',
   // ---- 그 안에서 아직 안 되는 일 ----
   table: '각주에는 아직 표를 넣을 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
   picture: '각주에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',

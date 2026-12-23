@@ -5,6 +5,7 @@ import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
 import { NOTE_TEXT } from '../edit/zoneText';
 import DocView from './DocView.svelte';
+import { BOTTOM_PAD } from './layout';
 
 /** 창 크기. jsdom은 배치를 하지 않아 0이라 쪽이 놓이지 않는다. */
 const VIEW = { width: 1000, height: 900 };
@@ -129,5 +130,63 @@ describe('각주를 누르고 바로 고치기', () => {
     await h.view.insertAtCaret([new File(['x'], 'a.png', { type: 'image/png' })]);
     expect(h.notes).toEqual([NOTE_TEXT.table, NOTE_TEXT.pageSetup, NOTE_TEXT.pageBreak, NOTE_TEXT.pageNumber, NOTE_TEXT.picture]);
     expect(h.fake.calls.some((c) => c.name === 'doc_edit' || c.name === 'doc_format')).toBe(false);
+  });
+});
+
+describe('넣고 지우기(N6 ②)', () => {
+  const button = () => document.querySelector<HTMLButtonElement>('button[aria-label="이 각주 지우기"]');
+
+  test('/각주는 커서 자리에 넣고 그 안에 선다. Esc 뒤의 첫 글자는 번호 뒤다', async () => {
+    const h = await setup();
+    await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
+    expect(await h.view.footnote('make')).toBe(true);
+    await h.settle();
+    expect([h.editor.zoneKind, h.band().length, h.said(), document.activeElement?.tagName]).toEqual(['footnote', 1, NOTE_TEXT.entered, 'TEXTAREA']);
+    await h.typed('출처');
+    await h.key('Escape');
+    expect([h.editor.caret?.pos, h.editor.caret?.after]).toEqual([body(0, 1), 100]);
+    await h.typed('끝');
+    expect(h.fake.textOf(h.id)).toEqual(['가끝나다', '라마바']);
+    expect(h.fake.notesOf(h.id).map((n) => [n.para, n.offset, n.text])).toEqual([[0, 1, '출처'], [1, 2, '둘째\n이어서']]);
+    expect(h.notes).toEqual([]);
+  });
+
+  test('넣은 뒤 각주의 커서는 입력 막대에 가리지 않는 높이에 온다', async () => {
+    const h = await setup();
+    await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
+    await h.view.footnote('make');
+    await h.settle();
+    const caret = document.querySelector<HTMLElement>('.caret')!;
+    const bottom = parseFloat(caret.style.top) + parseFloat(caret.style.height) - h.scroller.scrollTop;
+    expect(bottom).toBeGreaterThan(0);
+    expect(bottom).toBeLessThanOrEqual(VIEW.height - BOTTOM_PAD);
+  });
+
+  test('띠의 단추로 지우면 본문의 그 자리로 나오고 한 줄로 알린다', async () => {
+    const h = await setup();
+    expect(button()).toBeNull();
+    await h.press(...NOTE);
+    const b = button()!;
+    expect([b.textContent, b.tabIndex, b.getAttribute('aria-disabled')]).toEqual([NOTE_TEXT.drop, -1, 'false']);
+    b.click();
+    await h.settle();
+    expect([h.editor.caret?.pos, h.editor.zoneKind, h.fake.notesOf(h.id), h.notes, button()]).toEqual([body(1, 2), null, [], [NOTE_TEXT.dropped], null]);
+    await h.key('z', { ctrlKey: true });
+    expect(h.fake.notesOf(h.id)).toHaveLength(1);
+  });
+
+  test('지울 수 없는 각주의 단추는 올려 놓으면 꺼지고 까닭을 단다', async () => {
+    const h = await setup();
+    await h.press(...NOTE);
+    h.fake.lockParagraph(h.id, 1);
+    button()!.dispatchEvent(new PointerEvent('pointerenter'));
+    await h.settle();
+    expect([button()!.getAttribute('aria-disabled'), button()!.title]).toEqual(['true', NOTE_TEXT.cannotDrop.locked]);
+    button()!.click();
+    await h.settle();
+    expect([h.fake.notesOf(h.id).length, h.notes]).toEqual([1, []]);
+    // 막대로 쳐도 까닭을 말한다.
+    expect(await h.view.footnote('drop')).toBe(false);
+    expect(h.notes).toEqual([NOTE_TEXT.cannotDrop.locked]);
   });
 });

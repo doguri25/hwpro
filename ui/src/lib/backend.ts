@@ -402,15 +402,15 @@ export function createBackend(): AppBackend {
     docEdit: (docId: DocId, cmds: EditCmd[]) => call<EditResult>('doc_edit', { docId, cmds }),
     docUndo: (docId: DocId) => call<EditResult | null>('doc_undo', { docId }),
     docRedo: (docId: DocId) => call<EditResult | null>('doc_redo', { docId }),
-    docCompose: (docId: DocId, at: TextPos, text: string) =>
-      call<EditResult>('doc_compose', { docId, at, text }),
+    docCompose: (docId: DocId, at: TextPos, text: string, after?: number) =>
+      call<EditResult>('doc_compose', { docId, at, text, after }),
     docHit: (docId: DocId, page: number, x: number, y: number) =>
       call<Caret | null>('doc_hit', { docId, page, x, y }),
-    docCaret: (docId: DocId, pos: TextPos) => call<CaretAt | null>('doc_caret', { docId, pos }),
+    docCaret: (docId: DocId, pos: TextPos, after?: number) => call<CaretAt | null>('doc_caret', { docId, pos, after }),
     docSelect: (docId: DocId, anchor: TextPos, focus: TextPos) =>
       call<Selection>('doc_select', { docId, anchor, focus }),
-    docMove: (docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null) =>
-      call<Moved>('doc_move', { docId, pos, motion, preferredX }),
+    docMove: (docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number) =>
+      call<Moved>('doc_move', { docId, pos, motion, preferredX, after }),
     docText: (docId: DocId, from: TextPos, to: TextPos) => call<string>('doc_text', { docId, from, to }),
     docRevertOriginal: (docId: DocId) => call<DocSummary>('doc_revert_original', { docId }),
     // ---- M3g 지난 모습 ----

@@ -155,6 +155,18 @@ describe('CommandList', () => {
     expect(press('ArrowDown').used).toBe(true);
   });
 
+  test('꺼진 명령의 이름을 끝까지 치면 비슷한 이름의 명령을 고르지 않는다', () => {
+    const items = [{ id: 'drop', name: '각주지우기' }, { id: 'make', name: '각주', disabled: true }];
+    const { props, press, picks } = setup({ items, query: '/각' });
+    expect(props.activeId).toBe('cl-drop');
+    props.query = '/각주';
+    flushSync();
+    expect([props.activeId, press('Enter').used, picks]).toEqual([null, false, []]);
+    // 화살표로 골라 내는 것은 된다.
+    press('ArrowDown');
+    expect([press('Enter').used, picks]).toEqual([true, ['drop']]);
+  });
+
   test('no match renders nothing and lets keys through', () => {
     const { list, press, props } = setup({ query: '/없는명령' });
     expect(list()).toBeNull();

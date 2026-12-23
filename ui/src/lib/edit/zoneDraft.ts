@@ -37,6 +37,7 @@ export function draftStep(i: Intent): 'make' | 'skip' | 'say' | 'pass' {
     case 'place':
       return i.extend ? 'skip' : 'pass';
     case 'pageBreak':
+    case 'note':
       return 'say';
     default:
       return 'pass';

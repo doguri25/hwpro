@@ -1,9 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
-import { FEATURE_NAMES, isFeatureCommand, marginItems, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
+import { dropNoteItem, FEATURE_NAMES, isFeatureCommand, marginItems, noteItem, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
-import { ZONE_TEXT } from '../edit/zoneText';
+import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { filterItems } from '../chrome/commandList';
 import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
 import { NOT_EDITABLE_TEXT, type DocStatus, type Editability, type ZoneInfo } from '../protocol';
@@ -255,6 +255,47 @@ describe('머리말·꼬리말 띠의 단추와 같은 명령(N5)', () => {
     expect(draft.filter((i) => !i.disabled).map((i) => i.name)).toEqual(['쪽번호', '전체쪽수']);
     expect(draft.at(-1)?.name).toBe('꼬리말지우기');
     for (const i of [...items, ...draft]) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
+  });
+});
+
+describe('/각주·/각주지우기(N6)', () => {
+  const ready = (editable: Editability): DocStatus => ({
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+  });
+  const EDITABLE: Editability = { editable: true, reason: null };
+  const run = async (name: string, tab: FeatureCtx['tab'], ok = true) => {
+    const footnote = vi.fn(async () => ok);
+    const { c, said } = ctx({ tab, view: { footnote } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature(parseCommand(name) as FeatureCommand, c), calls: footnote.mock.calls, said, focus: vi.mocked(c.focusDoc).mock.calls.length };
+  };
+
+  test('보기의 각주 일을 부르고, 했으면 종이로 돌아간다', async () => {
+    for (const [name, act] of [['/각주', 'make'], ['/각주지우기', 'drop']] as const) {
+      for (const ok of [true, false]) {
+        const r = await run(name, { docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'hwpx' }, ok);
+        expect(r).toEqual({ done: ok, calls: [[act]], said: [], focus: ok ? 1 : 0 });
+      }
+    }
+  });
+
+  test('마크다운·ODT·보기 전용·문서 없음은 보내지 않고 까닭을 알린다', async () => {
+    for (const [tab, text] of [
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'md' }, MD_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready(EDITABLE), format: 'odt' }, ODT_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: ready({ editable: false, reason: 'NOT_PRESERVABLE' }), format: 'hwp' }, NOT_EDITABLE_TEXT.NOT_PRESERVABLE],
+      [null, NOTE_TEXT.noDoc],
+    ] as const) {
+      expect(await run('/각주', tab)).toEqual({ done: false, calls: [], said: [text], focus: 0 });
+    }
+  });
+
+  test('명령 목록의 줄', () => {
+    expect(noteItem()).toEqual({ id: 'footnote', name: '각주', hint: NOTE_TEXT.commandHint });
+    expect(dropNoteItem()).toEqual({ id: 'dropNote', name: '각주지우기', hint: NOTE_TEXT.dropCommandHint });
+    expect([noteItem({ disabled: true }).disabled, dropNoteItem({ disabled: true }).disabled]).toEqual([true, true]);
+    for (const i of [noteItem(), dropNoteItem()]) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
+    // `/각주`를 치고 Enter를 누르면 지우기가 아니라 넣기다.
+    expect(filterItems([dropNoteItem(), noteItem()], '/각주').map((i) => i.name)).toEqual(['각주', '각주지우기']);
   });
 });
 

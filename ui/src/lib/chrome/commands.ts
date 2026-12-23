@@ -4,7 +4,7 @@
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
-import { MARGIN_NAMES, ZONE_TEXT, zoneTools } from '../edit/zoneText';
+import { MARGIN_NAMES, NOTE_TEXT, ZONE_TEXT, zoneTools } from '../edit/zoneText';
 import type { NewDocFormat, ZoneInfo } from '../protocol';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
@@ -28,7 +28,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'check' | 'update' | 'words';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'update' | 'words';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -55,6 +55,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   전체쪽수: 'totalPages',
   머리말지우기: 'dropHeader',
   꼬리말지우기: 'dropFooter',
+  각주: 'footnote',
+  각주지우기: 'dropNote',
   검사: 'check',
   업데이트: 'update',
 };
@@ -145,6 +147,18 @@ export function marginItems(opts: { disabled?: boolean } = {}): CommandItem[] {
     const row: CommandItem = { id, name: MARGIN_NAMES[id], hint: ZONE_TEXT.commandHint };
     return opts.disabled ? { ...row, disabled: true } : row;
   });
+}
+
+/** 명령 목록의 각주 줄. 각주를 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
+export function noteItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'footnote', name: '각주', hint: NOTE_TEXT.commandHint };
+  return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 각주에 들어가 있는 동안만 나오는 줄: 띠의 단추와 같다. */
+export function dropNoteItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'dropNote', name: '각주지우기', hint: NOTE_TEXT.dropCommandHint };
+  return opts.disabled ? { ...row, disabled: true } : row;
 }
 
 /** 머리말·꼬리말에 들어가 있는 동안만 나오는 줄: 띠의 단추와 같다(켜짐도). `쪽번호`는 본문의 줄 대신이다. */

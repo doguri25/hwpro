@@ -115,7 +115,14 @@ export type EditCmd =
   | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef }
-  | ZoneCmd;
+  | ZoneCmd
+  // ---- N6 각주 (`MakeNote`·`DropNote`는 `docEdit`의 cmds에 혼자 온다) ----
+  /** 본문의 커서 자리에 각주를 하나 넣는다. 답의 커서가 그 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`. */
+  | { kind: 'MakeNote'; at: TextPos; after?: number }
+  /** 각주 하나를 통째로 지운다. `at`이 각주 안이면 그 각주, 본문이면 거기 달린 각주 `control`. */
+  | { kind: 'DropNote'; at: TextPos; control?: number }
+  /** `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(`InsertText`는 늘 번호 앞에 넣는다). */
+  | { kind: 'InsertTextAfter'; at: TextPos; control: number; text: string };
 /** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다). */
 export type ZoneCmd =
   /** `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 만든다. 답의 커서가 그 처음이고, 바로 이어 친 글은 되돌리기 한 번에 함께 사라진다.
@@ -134,7 +141,9 @@ export interface CaretRect { page: number; x: number; y: number; height: number 
 export type CaretZone = 'header' | 'footer' | 'footnote';
 export interface Caret { pos: TextPos; rect: CaretRect | null;
   /** 커서가 머리말·꼬리말·각주 안이면 그 종류. 본문과 표 칸이면 없다. */
-  zone?: CaretZone }
+  zone?: CaretZone;
+  /** 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
+  after?: number }
 /** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
 export interface CaretAt extends CaretRect { zone?: CaretZone }
 export type MarginKind = 'header' | 'footer';
@@ -220,8 +229,10 @@ export interface CheckFinding {
 export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
-  /** `Caret.zone`과 같다. */
-  zone?: CaretZone }
+  /** `Caret.zone`·`Caret.after`와 같다. */
+  zone?: CaretZone; after?: number }
+/** 각주를 넣거나 지울 수 없는 까닭: 자리(표 칸·머리말 따위, 각주를 적지 않는 형식), 잠긴 문단, 번호를 다르게 매긴 문서. */
+export type NoNote = 'place' | 'locked' | 'numbers';
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }
 export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
@@ -281,7 +292,9 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   /** 마크다운: 범위 문단들의 종류. 바꿀 수 없는 문단이 끼거나 서로 다르면, 그리고 다른 형식에서는 없다. */
   block?: BlockKind;
   /** 마크다운: 범위(커서면 앞 글자)의 글이 모두 취소선(줄 안 코드)인가. 다른 형식에서는 없다. */
-  strike?: boolean; code?: boolean }
+  strike?: boolean; code?: boolean;
+  /** 범위의 첫 자리에 각주를 넣을 수 없는 까닭. 넣을 수 있으면 없다. */
+  noNote?: NoNote }
 /** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 /** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
@@ -351,11 +364,11 @@ export interface Backend {
   docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult>;
   docUndo(docId: DocId): Promise<EditResult | null>;
   docRedo(docId: DocId): Promise<EditResult | null>;
-  docCompose(docId: DocId, at: TextPos, text: string): Promise<EditResult>;
+  docCompose(docId: DocId, at: TextPos, text: string, after?: number): Promise<EditResult>;
   docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null>;
-  docCaret(docId: DocId, pos: TextPos): Promise<CaretAt | null>;
+  docCaret(docId: DocId, pos: TextPos, after?: number): Promise<CaretAt | null>;
   docSelect(docId: DocId, anchor: TextPos, focus: TextPos): Promise<Selection>;
-  docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null): Promise<Moved>;
+  docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number): Promise<Moved>;
   docText(docId: DocId, from: TextPos, to: TextPos): Promise<string>;
   docRevertOriginal(docId: DocId): Promise<DocSummary>;
   // ---- M3g 지난 모습(모습 번호 0 = 받은 원본) ----
@@ -400,6 +413,7 @@ const STAGES: readonly string[] = ['queued', 'reading', 'layout'];
 const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
+const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
 const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote'] satisfies CaretZone[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
 const APPLY_PAGES: readonly unknown[] = ['both', 'odd', 'even', null] satisfies ZoneInfo['apply'][];
@@ -659,10 +673,11 @@ function isBlockKind(v: unknown): v is BlockKind {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code'].filter((k) => k in v)]) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote'].filter((k) => k in v)]) &&
     (!('block' in v) || isBlockKind(v.block)) &&
     (!('strike' in v) || isBool(v.strike)) &&
     (!('code' in v) || isBool(v.code)) &&
+    (v.noNote === undefined || NO_NOTES.includes(v.noNote as string)) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isMixOf(v.chars, CHAR_CHECKS, true) &&
@@ -760,6 +775,12 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'section', 'which', 'on']) && isUint(v.section) && MARGIN_KINDS.includes(v.which) && isBool(v.on);
     case 'InsertZoneField':
       return hasExactKeys(v, ['kind', 'at', 'field']) && isTextPos(v.at) && (v.field === 'page' || v.field === 'pages');
+    case 'MakeNote':
+      return hasExactKeys(v, ['kind', 'at', ...given(v, ['after'])]) && isTextPos(v.at) && isAfterKey(v);
+    case 'DropNote':
+      return hasExactKeys(v, ['kind', 'at', ...given(v, ['control'])]) && isTextPos(v.at) && (v.control === undefined || isUint(v.control));
+    case 'InsertTextAfter':
+      return hasExactKeys(v, ['kind', 'at', 'control', 'text']) && isTextPos(v.at) && isUint(v.control) && isStr(v.text);
     case 'SetPageNumber':
       return (
         hasExactKeys(v, ['kind', 'section', 'pos', 'style', 'dash']) &&
@@ -853,6 +874,8 @@ function isCaretRect(v: unknown): v is CaretRect {
   return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height']) && isRectVals(v);
 }
 
+/** 붙어 있으면 순번이어야 하는 `after`. */
+const isAfterKey = (v: Rec): boolean => v.after === undefined || isUint(v.after);
 /** 붙어 있으면 아는 종류여야 하는 `zone`. */
 const isZoneKey = (v: Rec): boolean => v.zone === undefined || CARET_ZONES.includes(v.zone as string);
 
@@ -863,9 +886,10 @@ export function isCaretAt(v: unknown): v is CaretAt {
 export function isCaret(v: unknown): v is Caret {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone'])]) &&
+    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone', 'after'])]) &&
     isTextPos(v.pos) &&
     (v.rect === null || isCaretRect(v.rect)) &&
+    isAfterKey(v) &&
     isZoneKey(v)
   );
 }
@@ -1007,8 +1031,9 @@ export function isFindRects(v: unknown): v is FindRects {
 export function isMoved(v: unknown): v is Moved {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['pos', 'rect', 'preferredX', ...given(v, ['zone'])]) &&
+    hasExactKeys(v, ['pos', 'rect', 'preferredX', ...given(v, ['zone', 'after'])]) &&
     isZoneKey(v) &&
+    isAfterKey(v) &&
     isTextPos(v.pos) &&
     (v.rect === null || isCaretRect(v.rect)) &&
     (v.preferredX === null || isNum(v.preferredX))

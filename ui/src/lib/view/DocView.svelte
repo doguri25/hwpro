@@ -306,7 +306,7 @@
     s.onNote = (m) => {
       // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
       if (zoneSpot && !s.zone) void backTo(zoneSpot, s);
-      onnotice?.(m);
+      onnotice?.(keysFor(m, isMac));
     };
     editor = s;
     const pg = new PageSetupSession(be, docId, s, (m) => onnotice?.(m), (e) => {
@@ -683,6 +683,20 @@
     return true;
   }
 
+  /**
+   * 커서 자리에 각주를 넣거나(막대 `/각주`) 들어가 있는 각주를 지운다(띠의 단추, `/각주지우기`). 했으면 true. 못 한 까닭과 지웠다는
+   * 말은 편집 세션이 알린다.
+   */
+  export async function footnote(act: 'make' | 'drop'): Promise<boolean> {
+    if (mode === 'grid') {
+      onnotice?.(NOTE_TEXT.grid);
+      return false;
+    }
+    surface?.commitComposition(true);
+    surface?.focusInput();
+    return (await (act === 'make' ? editor?.makeNote() : editor?.dropNote())) ?? false;
+  }
+
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
   export function editSession(): EditorSession | null { return editor; }
 
@@ -837,7 +851,8 @@
   function revealCaret(): void {
     const box = caretNow();
     if (!scroller || !box) return;
-    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
+    // 각주는 쪽 맨 아래라 그냥 두면 치는 글이 입력 막대에 가린다.
+    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, inZone() === 'footnote' ? BOTTOM_PAD : undefined);
     if (next !== null) {
       scroller.scrollTop = next;
       scrollTop = scroller.scrollTop;
@@ -1216,7 +1231,7 @@
       />
       {#if !fan?.open}
         <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} slow={editor.zoneSlow} ontool={(id) => void zoneTool(id)} />
-        <NoteBand places={visiblePlaces} {editor} {backend} docId={tab.docId} />
+        <NoteBand places={visiblePlaces} {editor} {backend} docId={tab.docId} ondrop={() => void footnote('drop')} />
       {/if}
       {#if setups && marginsOn}
         <!-- 표의 금과 그림이 위에 온다: 겹치는 자리에서는 그것들이 먼저 잡힌다. -->

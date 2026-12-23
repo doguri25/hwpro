@@ -30,21 +30,28 @@ export const MAX_ROWS = 8;
 
 const norm = (s: string) => s.trim().replace(/^\/+/, '').trim().toLowerCase();
 
+const namesOf = (it: CommandItem): string[] => [it.name, it.alias ?? ''].map((n) => n.toLowerCase());
+
+/** 친 글이 그 줄의 이름(또는 다른 이름) 그대로인가. */
+export const isExact = (it: CommandItem, query: string): boolean => norm(query) !== '' && namesOf(it).includes(norm(query));
+
 /**
- * 이름 앞부분 맞춤이 먼저, 다음이 가운데 포함. 각각 원래 차례를 지킨다.
+ * 이름 그대로가 맨 먼저, 그다음이 앞부분 맞춤, 가운데 포함. 각각 원래 차례를 지킨다.
  * 다른 이름(`alias`)도 이름과 같이 맞춘다. 앞의 `/`와 앞뒤 공백은 무시하고 대소문자는 가리지 않는다. 비면 모두. 초성 맞춤은 하지 않는다.
  */
 export function filterItems(items: readonly CommandItem[], query: string): CommandItem[] {
   const q = norm(query);
   if (q === '') return [...items];
+  const exact: CommandItem[] = [];
   const starts: CommandItem[] = [];
   const contains: CommandItem[] = [];
   for (const it of items) {
-    const names = [it.name, it.alias ?? ''].map((n) => n.toLowerCase());
-    if (names.some((n) => n.startsWith(q))) starts.push(it);
+    const names = namesOf(it);
+    if (names.includes(q)) exact.push(it);
+    else if (names.some((n) => n.startsWith(q))) starts.push(it);
     else if (names.some((n) => n.includes(q))) contains.push(it);
   }
-  return [...starts, ...contains];
+  return [...exact, ...starts, ...contains];
 }
 
 /**

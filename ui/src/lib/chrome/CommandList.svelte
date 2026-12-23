@@ -4,6 +4,7 @@
   // `aria-controls`(= id)를 건다. 고른 줄은 눈에 보이는 윤곽선으로 표시한다.
   import {
     filterItems,
+    isExact,
     moveActive,
     placeList,
     type CommandItem,
@@ -43,13 +44,15 @@
   const optId = (item: CommandItem) => `${id}-${item.id}`;
   const place = $derived(placeList(anchor, view, rows.length));
 
-  // 걸러 낸 줄이 바뀌면 첫 켜진 줄을 고른다(같은 항목이 남아 있으면 그대로 둔다).
+  // 걸러 낸 줄이 바뀌면 첫 켜진 줄을 고른다(같은 항목이 남아 있으면 그대로 둔다). 꺼진 명령의 이름을 끝까지 쳤으면 아무것도 고르지
+  // 않는다: Enter가 이름이 비슷한 다른 명령(`/각주` → `/각주지우기`)을 하지 않고, 친 글이 그대로 나가 까닭을 듣는다.
   let lastKey = '';
   $effect(() => {
-    const key = rows.map((r) => r.id + (r.disabled ? '!' : '')).join('\n');
+    const shut = !!rows[0]?.disabled && isExact(rows[0], query);
+    const key = rows.map((r) => r.id + (r.disabled ? '!' : '')).join('\n') + (shut ? '\n=' : '');
     if (key === lastKey) return;
     lastKey = key;
-    active = moveActive(-1, rows, 'Home');
+    active = shut ? -1 : moveActive(-1, rows, 'Home');
   });
 
   $effect(() => {

@@ -27,6 +27,8 @@ export type Intent =
   | { kind: 'tidy'; done: () => void }
   /** 띠의 단추. 했으면 true, 꺼져 있거나 거절되거나 버려지면 false. */
   | { kind: 'zoneTool'; tool: ZoneToolId; done: (ok: boolean) => void }
+  /** 커서 자리에 각주 넣기, 들어가 있는 각주 지우기. 했으면 true, 할 수 없거나 거절되거나 버려지면 false. */
+  | { kind: 'note'; act: 'make' | 'drop'; done: (ok: boolean) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). 끝나면(버려져도) `done`.
@@ -69,7 +71,7 @@ function answer(i: Intent): void {
   else if (i.kind === 'batch') i.done(null, null);
   else if (i.kind === 'format') i.done(null);
   else if (i.kind === 'pageBreak') i.done?.(false);
-  else if (i.kind === 'zoneTool') i.done(false);
+  else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
   else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone' || i.kind === 'tidy') i.done();
   else if (i.kind === 'enterZone') i.done('failed');
 }

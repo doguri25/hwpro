@@ -60,7 +60,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 35 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 40 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -72,6 +72,10 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['edit_result', isEditResult],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaret)],
   ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
+  ['note_sides', (v) => {
+    const s = v as { caret: unknown; moved: unknown; states: unknown[] };
+    return Object.keys(s).join() === 'caret,moved,states' && isCaret(s.caret) && isMoved(s.moved) && s.states.length === 3 && s.states.every(isFormatState);
+  }],
   ['zone_info', (v) => Array.isArray(v) && v.length === 5 && v.every(isZoneInfo)],
   ['format_state', isFormatState],
   ['page_number_state', isPageNumberState],
@@ -589,6 +593,41 @@ describe('모양 계약', () => {
     ]) {
       expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
     }
+  });
+
+  test('각주 넣기·지우기와 번호 뒤에 쓰기(N6)', async () => {
+    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(35) as any[];
+    expect(cmds.map((c) => c.kind)).toEqual(['MakeNote', 'MakeNote', 'DropNote', 'DropNote', 'InsertTextAfter']);
+    const [make, behind, drop, inBody, type] = cmds;
+    expect(['after' in make, behind.after, 'control' in drop, inBody.control]).toEqual([false, 2, false, 2]);
+    for (const bad of [
+      { ...make, after: null }, { ...make, after: -1 }, { ...make, control: 1 }, { ...drop, control: '1' }, { ...drop, after: 1 },
+      { ...type, control: undefined }, { kind: type.kind, at: type.at, text: type.text }, { ...type, text: 1 },
+    ]) {
+      expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
+    }
+    const { caret, moved, states } = find('note_sides.json');
+    expect(states.map((s: any) => s.noNote)).toEqual(['place', 'locked', 'numbers']);
+    for (const after of [null, -1, 1.5, '2']) expect([isCaret({ ...caret, after }), isMoved({ ...moved, after })], String(after)).toEqual([false, false]);
+    for (const noNote of [null, 'cell']) expect(isFormatState({ ...states[0], noNote })).toBe(false);
+
+    // 번호 앞이면 `after`를 보내지 않는다.
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (_: string, init: { body: string }) => {
+      sent.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({}) };
+    });
+    try {
+      const b = createBackend();
+      for (const after of [undefined, 2]) {
+        await b.docCompose('d1', P, 'ㅎ', after);
+        await b.docCaret('d1', P, after);
+        await b.docMove('d1', P, 'right', null, after);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent.map((s) => s.after)).toEqual([undefined, undefined, undefined, 2, 2, 2]);
   });
 
   test('머리말·꼬리말에 들어가기(N5)', async () => {

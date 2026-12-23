@@ -16,6 +16,11 @@ describe('filterItems', () => {
     const more = [mk('줄간격'), mk('간격'), mk('문단간격'), mk('간격넓게')];
     expect(names(filterItems(more, '간격'))).toEqual(['간격', '간격넓게', '줄간격', '문단간격']);
   });
+  test('이름 그대로가 비슷한 이름보다 먼저다', () => {
+    expect(names(filterItems([mk('각주지우기'), mk('각주')], '/각주'))).toEqual(['각주', '각주지우기']);
+    expect(names(filterItems([mk('여백주기'), mk('용지', { alias: '여백' })], '여백'))).toEqual(['용지', '여백주기']);
+    expect(names(filterItems([mk('각주지우기'), mk('각주')], '/각'))).toEqual(['각주지우기', '각주']);
+  });
   test('empty query keeps all, no match is empty, slash and space ignored, no choseong', () => {
     expect(names(filterItems(items, ''))).toEqual(names(items));
     expect(names(filterItems(items, '/'))).toEqual(names(items));

@@ -6,15 +6,15 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, onlyOff, stackPending } from '../format/pending';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
-import { textToCmds } from './textCmds';
+import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, shiftControls, type Made } from './zoneDraft';
-import { inTableCell, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
+import { inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -146,8 +146,12 @@ export class EditorSession {
   private zoneInfo = $state.raw<ZoneInfo | null>(null);
   /** 마지막 본문 자리(머리말에 들어가 있는 동안은 들어오기 전 자리, 각주면 그 번호가 달린 자리). */
   private back: TextPos | null = null;
+  /** 돌아온 커서가 설 번호(`Caret.after`): 각주에서 나오면 그 번호의 뒤다. */
+  private backAfter: number | undefined;
   /** `back`을 물어 둔 각주. 각주 밖이면 null. */
   private note: TextPos | null = null;
+  /** 들어가 있는 각주를 지울 수 없는 까닭(`askNoteShut`이 채운다). 지울 수 있거나 아직 모르면 null. */
+  noteShut = $state<NoNote | null>(null);
   /** 머리말·각주에서 본문으로 돌아오며 놓은 커서. 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다). */
   returned: Caret | null = null;
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
@@ -207,6 +211,10 @@ export class EditorSession {
   /** 조합을 시작할 때의 커서(임시 글이 없는 문서 기준). 조합이 없으면 null. */
   private composeAnchor: TextPos | null = null;
   private composeAnchorRect: CaretRect | null = null;
+  /** `composeAnchor`가 각주 번호의 뒤면 그 번호(`Caret.after`). */
+  private composeAfter: number | undefined;
+  /** 선택을 시작한 커서가 각주 번호의 뒤였으면 그 자리와 번호. */
+  private anchorSide: { pos: TextPos; after: number } | null = null;
   /** 핵심부 조합 칸에 임시 글이 있다. */
   private slotFilled = false;
   /** 핵심부에 넣은 임시 글과 그 수정 번호. */
@@ -335,6 +343,21 @@ export class EditorSession {
   zoneTool(tool: ZoneToolId): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
     return new Promise((done) => this.dispatch({ kind: 'zoneTool', tool, done }));
+  }
+
+  /**
+   * 커서 자리(골랐으면 고른 글의 끝)에 각주를 넣고 그 번호 뒤에 선다(막대 `/각주`). 넣었으면 true. 넣을 수 없으면 넣기 전에 까닭을
+   * `onNote`로 알리고 false.
+   */
+  makeNote(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    return new Promise((done) => this.dispatch({ kind: 'note', act: 'make', done }));
+  }
+
+  /** 들어가 있는 각주를 지우고 본문의 번호가 있던 자리에 선다(띠의 단추, 막대 `/각주지우기`). 각주 밖이면 까닭을 알리고 false. */
+  dropNote(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    return new Promise((done) => this.dispatch({ kind: 'note', act: 'drop', done }));
   }
 
   /** 줄에 넣고 돌린다. */
@@ -638,7 +661,7 @@ export class EditorSession {
           if (i.kind === 'batch') i.done(null, err);
           else if (i.kind === 'format') i.done(null);
           else if (i.kind === 'pageBreak') i.done?.(false);
-          else if (i.kind === 'zoneTool') i.done(false);
+          else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
         }
       })
       .finally(() => {
@@ -681,7 +704,7 @@ export class EditorSession {
     this.base = null;
     try {
       if (this.slotFilled && this.composeAnchor) {
-        const r = await this.backend.docCompose(this.docId, this.composeAnchor, '');
+        const r = await this.backend.docCompose(this.docId, this.composeAnchor, '', this.composeAfter);
         this.clearSlot();
         if (!this.disposed) this.applyResult(r, false);
       }
@@ -692,9 +715,10 @@ export class EditorSession {
     if (this.disposed) return;
     try {
       const pos = this.caret?.pos ?? DOC_START;
-      const at = await this.backend.docCaret(this.docId, pos);
+      const after = this.caret?.after;
+      const at = await this.backend.docCaret(this.docId, pos, after);
       if (this.disposed) return;
-      this.caret = this.caretFrom(pos, at);
+      this.caret = this.caretFrom(pos, at, undefined, after);
       // 선택은 거둔다: 남겨 두면 다음 글쇠가 같은 지우기를 다시 보내 또 거절된다. 커서는 선택의 focus 자리.
       this.setSelection(null);
     } catch {
@@ -710,24 +734,24 @@ export class EditorSession {
 
   /**
    * 핵심부가 준 네모로 만든 커서. `zone`을 따로 주지 않으면 네모에 붙은 것(`docCaret`의 답)이고, 네모가 없어 모르면 같은 글
-   * 목록의 앞 커서를 따른다.
+   * 목록의 앞 커서를 따른다. `after`는 `Caret.after`다.
    */
-  private caretFrom(pos: TextPos, at: CaretAt | null, zone: CaretZone | undefined = at?.zone): Caret {
+  private caretFrom(pos: TextPos, at: CaretAt | null, zone: CaretZone | undefined = at?.zone, after?: number): Caret {
     const had = this.caret;
     if (!at && !zone && had && sameList(had.pos, pos)) zone = had.zone;
     const rect = at?.zone ? { page: at.page, x: at.x, y: at.y, height: at.height } : at;
-    return zone ? { pos, rect, zone } : { pos, rect };
+    return { pos, rect, ...(zone ? { zone } : {}), ...(after === undefined ? {} : { after }) };
   }
 
   /**
    * 본문 자리 `pos`의 커서. 그 자리가 없거나 주지 않으면 문서 처음. 감추기를 넣거나 빼면 표의 순번이 하나 밀리므로 그 옆도 본다
-   * (만들기·지우기·나누기의 밀림은 `shiftControls`가 이미 맞췄다).
+   * (만들기·지우기·나누기의 밀림은 `shiftBack`이 이미 맞췄다). `after`는 `Caret.after`다.
    */
-  private async bodyCaret(pos: TextPos | null): Promise<Caret> {
+  private async bodyCaret(pos: TextPos | null, after = pos === this.back ? this.backAfter : undefined): Promise<Caret> {
     for (const n of pos ? (pos.cell.length > 0 ? [0, 1, -1] : [0]) : []) {
       const p = shiftControls(pos!, pos!, 0, n);
-      const at = await this.backend.docCaret(this.docId, p).catch(() => undefined);
-      if (at !== undefined && !at?.zone) return { pos: p, rect: at };
+      const at = await this.backend.docCaret(this.docId, p, after).catch(() => undefined);
+      if (at !== undefined && !at?.zone) return this.caretFrom(p, at, undefined, after);
     }
     const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
     return { pos: m.pos, rect: m.rect };
@@ -763,9 +787,11 @@ export class EditorSession {
     const which = c.zone;
     if (which === 'footnote') return this.syncNote(c, stale);
     this.note = null;
+    this.noteShut = null;
     if (which === undefined) {
       this.zoneInfo = null;
       this.back = c.pos;
+      this.backAfter = c.after;
       return;
     }
     const mine = (z: ZoneInfo | null) => !!z?.caret && z.which === which && sameList(z.caret.pos, c.pos);
@@ -786,6 +812,29 @@ export class EditorSession {
     if (this.disposed || this.caret !== c) return;
     this.note = c.pos;
     this.back = s?.focus ?? host;
+    this.backAfter = c.pos.cell[0].control;
+    this.noteShut = null;
+  }
+
+  /** 들어가 있는 각주를 지울 수 있는지 물어 `noteShut`에 둔다. 단추와 막대의 줄을 보일 때 부른다: 들어갈 때마다 묻지는 않는다. */
+  async askNoteShut(): Promise<void> {
+    const { note, back } = this;
+    if (!note || !back || this.disposed) return;
+    const why = await this.whyNot(back);
+    if (this.note === note) this.noteShut = why;
+  }
+
+  /** 본문 `at`의 문단에 각주를 넣거나 지울 수 없는 까닭. 할 수 있거나 못 물으면 null(명령이 답한다). */
+  private whyNot(at: TextPos): Promise<NoNote | null> {
+    return this.backend.docFormat(this.docId, at, at).then((f) => f.noNote ?? null, () => null);
+  }
+
+  /** `host` 문단의 컨트롤이 늘거나 준 만큼 돌아올 자리를 맞춘다(`shiftControls`). */
+  private shiftBack(host: TextPos, from: number, n: number): void {
+    if (!this.back) return;
+    const { back, backAfter } = this;
+    this.back = shiftControls(back, host, from, n);
+    if (backAfter !== undefined) this.backAfter = shiftControls({ ...back, cell: [{ control: backAfter, cell: 0, para: 0 }] }, host, from, n).cell[0].control;
   }
 
   /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
@@ -851,7 +900,7 @@ export class EditorSession {
     const at = r.caret.pos;
     const m: Made = (this.made = { which: d.which, at, edits: 0, both: false, split: false });
     this.vanished = null;
-    if (this.back) this.back = shiftControls(this.back, at, at.cell[0]?.control ?? 0, 1);
+    this.shiftBack(at, at.cell[0]?.control ?? 0, 1);
     this.ghostDraft = null;
     // 띠가 깜빡이지 않게 상태를 먼저 받아 두고 한 번에 놓는다.
     const z = this.disposed ? null : await this.backend.docZone(this.docId, d.page, d.which).catch(() => null);
@@ -892,7 +941,7 @@ export class EditorSession {
   private lose(m: Made, back: 'undo' | 'redo', pair = false): void {
     this.made = null;
     this.vanished = { made: m, back, pair };
-    if (this.back) this.back = shiftControls(this.back, m.at, m.at.cell[0].control, -madeSpots(m).length);
+    this.shiftBack(m.at, m.at.cell[0].control, -madeSpots(m).length);
   }
 
   /** 커서가 만든 것 밖으로 나갔으면, 비었을 때 치운다. 커서는 옮겨 간 자리에 그대로 둔다. */
@@ -907,7 +956,7 @@ export class EditorSession {
     let now = c;
     if (c) {
       const pos = shiftControls(c.pos, m.at, m.at.cell[0].control, -madeSpots(m).length);
-      now = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at, c.zone), () => c);
+      now = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at, c.zone, c.after), () => c);
       if (this.disposed) return;
     }
     if (this.caret === c) {
@@ -977,7 +1026,7 @@ export class EditorSession {
       if (m && !m.split) this.lose(m, 'undo');
       else {
         if (m) m.split = false;
-        if (this.back) this.back = shiftControls(this.back, c.pos, old, -1);
+        this.shiftBack(c.pos, old, -1);
       }
       const caret = await this.bodyCaret(this.back);
       this.applyResult({ ...r, keepCaret: undefined, caret }, true);
@@ -986,7 +1035,8 @@ export class EditorSession {
     }
     if (cmd.kind === 'SplitOddEven') {
       if (m) m.split = cmd.on;
-      if (this.back) this.back = cmd.on ? shiftControls(this.back, c.pos, old + 1, 1) : shiftControls(this.back, c.pos, old, -1);
+      if (cmd.on) this.shiftBack(c.pos, old + 1, 1);
+      else this.shiftBack(c.pos, old, -1);
     }
     const s = this.hasSelection ? this.selection : null;
     const text = this.selectionText;
@@ -1035,7 +1085,7 @@ export class EditorSession {
       if (v.pair) r = (await step()) ?? r;
       this.vanished = null;
       this.made = kind === 'undo' ? { ...v.made, edits: v.made.edits + 1 } : v.made;
-      if (this.back) this.back = shiftControls(this.back, v.made.at, v.made.at.cell[0].control, madeSpots(v.made).length);
+      this.shiftBack(v.made.at, v.made.at.cell[0].control, madeSpots(v.made).length);
     }
     return r;
   }
@@ -1100,6 +1150,19 @@ export class EditorSession {
     return this.composeAnchor ?? (this.disposed ? this.ghostCaret : this.caret)?.pos ?? DOC_START;
   }
 
+  /** `here()`가 각주 번호의 뒤면 그 번호(`Caret.after`). */
+  private hereAfter(): number | undefined {
+    return this.composeAnchor ? this.composeAfter : (this.disposed ? this.ghostCaret : this.caret)?.after;
+  }
+
+  /** 고른 글의 앞 끝이나 뒤 끝이 각주 번호의 뒤면 그 번호. */
+  private sideOf(p: TextPos): number | undefined {
+    const c = this.disposed ? this.ghostCaret : this.caret;
+    if (c && samePos(c.pos, p)) return c.after;
+    const a = this.anchorSide;
+    return a && samePos(a.pos, p) ? a.after : undefined;
+  }
+
   /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
   async resolve(i: Intent): Promise<void> {
     // 다음 글 모양(T15)은 의도가 제 차례에 실행될 때 정한다(누른 차례): 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만
@@ -1115,15 +1178,19 @@ export class EditorSession {
     if (draft) {
       if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? await i.later : null) ?? i.text };
       const step = draftStep(i);
-      if (step === 'say' && !this.disposed) this.onNote?.(ZONE_TEXT.pageBreak);
+      if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
       if (step === 'skip' || step === 'say' || (step === 'make' && !(await this.make(draft)))) {
         if (i.kind === 'pageBreak') i.done?.(false);
-        else if (i.kind === 'zoneTool') i.done(false);
+        else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
         return;
       }
     }
     if (i.kind === 'zoneTool') {
       i.done(await this.runTool(i.tool));
+      return;
+    }
+    if (i.kind === 'note') {
+      i.done(await (i.act === 'make' ? this.insertNote() : this.eraseNote()));
       return;
     }
     if (i.kind === 'batch') {
@@ -1196,11 +1263,12 @@ export class EditorSession {
     const sel = this.selRange();
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
     const at = sel ? sel.from : this.here();
+    const after = sel ? this.sideOf(sel.from) : this.hereAfter();
     switch (i.kind) {
       case 'type':
-        return this.typeText(erase, at, i.text, i.pending ?? null);
+        return this.typeText(erase, at, i.text, i.pending ?? null, i.text, after);
       case 'enter':
-        return this.edit([...erase, { kind: 'SplitParagraph', at }]);
+        return this.edit(behindNote([...erase, { kind: 'SplitParagraph', at }], after));
       case 'pageBreak': {
         if (at.cell.length > 0) {
           await this.leaveSlot();
@@ -1216,13 +1284,14 @@ export class EditorSession {
         // later는 줄에서 이 붙여넣기보다 앞선 복사 물음이 푸는 약속이라 여기서는 이미 풀려 있다.
         const text = i.later ? ((await i.later) ?? i.text) : i.text;
         if (text === '') return;
-        return this.edit([...erase, ...textToCmds(at, text)]);
+        return this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
       }
       case 'cut':
       case 'eraseSelection':
         return this.edit(erase);
       case 'backspace': {
         if (sel) return this.edit(erase);
+        if (after !== undefined) return this.cutNote(at, after);
         if (at.offset === 0) {
           // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다). 제목·목록도 먼저 본문이 된다.
           const first = await this.firstState(at);
@@ -1238,8 +1307,8 @@ export class EditorSession {
       }
       case 'delete': {
         if (sel) return this.edit(erase);
-        const m = await this.backend.docMove(this.docId, at, 'right', null);
-        if (samePos(m.pos, at)) return;
+        const m = await this.backend.docMove(this.docId, at, 'right', null, after);
+        if (samePos(m.pos, at)) return m.after === undefined || m.after === after ? undefined : this.cutNote(at, m.after);
         return this.edit([{ kind: 'DeleteRange', from: at, to: m.pos }]);
       }
       case 'undo':
@@ -1263,7 +1332,8 @@ export class EditorSession {
         const held = i.extend ? null : this.selRange();
         if (held && (i.motion === 'left' || i.motion === 'right')) {
           const pos = i.motion === 'left' ? held.from : held.to;
-          const now = samePos(pos, here) ? this.caret : this.caretFrom(pos, await this.backend.docCaret(this.docId, pos));
+          const side = this.sideOf(pos);
+          const now = samePos(pos, here) ? this.caret : this.caretFrom(pos, await this.backend.docCaret(this.docId, pos, side), undefined, side);
           if (this.disposed) return;
           this.preferredX = null;
           this.caret = now;
@@ -1275,10 +1345,10 @@ export class EditorSession {
         const vertical = i.motion === 'up' || i.motion === 'down';
         // 커서가 아닌 끝에서 떠나면 기억한 가로 자리는 맞지 않는다.
         const keepX = vertical && samePos(from, here);
-        const m = await this.backend.docMove(this.docId, from, i.motion, keepX ? this.preferredX : null);
+        const m = await this.backend.docMove(this.docId, from, i.motion, keepX ? this.preferredX : null, this.sideOf(from));
         if (this.disposed) return;
         this.preferredX = vertical ? m.preferredX : null;
-        const to = this.caretFrom(m.pos, m.rect, m.zone);
+        const to = this.caretFrom(m.pos, m.rect, m.zone, m.after);
         if (i.extend) return this.selectTo(this.selection?.anchor ?? from, to);
         this.caret = to;
         this.setSelection(null);
@@ -1290,7 +1360,7 @@ export class EditorSession {
         const end = await this.backend.docMove(this.docId, start.pos, 'docEnd', null);
         if (this.disposed) return;
         this.preferredX = null;
-        return this.selectTo(start.pos, this.caretFrom(end.pos, end.rect, end.zone));
+        return this.selectTo(start.pos, this.caretFrom(end.pos, end.rect, end.zone, end.after));
       }
       case 'place':
       case 'extendTo': {
@@ -1315,6 +1385,54 @@ export class EditorSession {
     }
   }
 
+  /** 커서 자리에 각주를 넣는다. 고른 글은 지우지 않고 그 끝에 넣는다. */
+  private async insertNote(): Promise<boolean> {
+    // 내려간 뒤의 명령은 버린다(모양 명령과 같다).
+    if (this.disposed) return false;
+    await this.leaveSlot();
+    const z = this.zoneKind;
+    const sel = this.selRange();
+    const at = sel?.to ?? this.here();
+    const after = sel ? this.sideOf(at) : this.hereAfter();
+    const why = z ? null : at.cell.length > 0 ? 'place' : await this.whyNot(at);
+    if (this.disposed) return false;
+    if (z || why) {
+      this.onNote?.(z === 'footnote' ? NOTE_TEXT.inNote : z ? NOTE_TEXT.inMargin : NOTE_TEXT.cannotMake[why!]);
+      return false;
+    }
+    await this.edit([{ kind: 'MakeNote', at, ...(after === undefined ? {} : { after }) }]);
+    return true;
+  }
+
+  /** 들어가 있는 각주를 지운다. */
+  private async eraseNote(): Promise<boolean> {
+    if (this.disposed) return false;
+    await this.leaveSlot();
+    const c = this.caret;
+    if (c?.zone !== 'footnote') {
+      this.onNote?.(NOTE_TEXT.outside);
+      return false;
+    }
+    return this.dropAt({ kind: 'DropNote', at: c.pos }, { ...c.pos, offset: 0, cell: [] });
+  }
+
+  /** 본문에서 번호를 지웠다: 각주가 함께 사라진다. */
+  private async cutNote(at: TextPos, control: number): Promise<void> {
+    await this.dropAt({ kind: 'DropNote', at, control }, at);
+  }
+
+  /** 각주 하나를 지우고 알린다. 지울 수 없으면 지우기 전에 까닭을 알리고 false. `host`는 번호가 달린 본문 문단의 자리. */
+  private async dropAt(cmd: EditCmd, host: TextPos): Promise<boolean> {
+    const why = await this.whyNot(host);
+    if (why) {
+      if (!this.disposed) this.onNote?.(NOTE_TEXT.cannotDrop[why]);
+      return false;
+    }
+    await this.edit([cmd]);
+    if (!this.disposed) this.onNote?.(NOTE_TEXT.dropped);
+    return true;
+  }
+
   /** `at`의 본문 문단의 지금 값(쪽 나누기, 마크다운이면 종류). 첫 문단은 종류만 볼 것이 있다. 못 물으면 null(지금처럼 합친다). */
   private async firstState(at: TextPos): Promise<FormatState | null> {
     if (at.cell.length > 0 || (at.para === 0 && !this.blocks)) return null;
@@ -1335,8 +1453,8 @@ export class EditorSession {
     this.head = text === null || text.length > HEAD_MAX ? null : { section: at.section, para: at.para, text };
   }
 
-  /** 친 글을 넣는다. 마크다운에서 그 글이 줄머리 기호나 글자 표시를 완성하면 바꾼다. `shown`은 미리 보일 글이다. */
-  private async typeText(erase: EditCmd[], at: TextPos, text: string, pending: CharProps | null, shown = text): Promise<void> {
+  /** 친 글을 넣는다. 마크다운에서 그 글이 줄머리 기호나 글자 표시를 완성하면 바꾼다. `shown`은 미리 보일 글, `after`는 앞에 둘 각주 번호(`behindNote`). */
+  private async typeText(erase: EditCmd[], at: TextPos, text: string, pending: CharProps | null, shown = text, after?: number): Promise<void> {
     const before = this.headAt(at);
     const block = before === null ? null : blockMark(before, text);
     if (block) return this.typeMark(erase, at, text, block);
@@ -1344,7 +1462,7 @@ export class EditorSession {
     const mark = this.blocks && at.cell.length === 0 && hasMarkSign(text) ? await this.markAt(before, at, text) : null;
     if (mark) return this.typeInline(erase, at, text, mark, pending);
     // 다음 글 모양이 실려 있으면 넣은 글만 덮는 글자 모양을 같은 요청에 붙인다(되돌리기 한 번).
-    await this.edit(typeCmds(erase, at, text, pending), shown, erase.length === 0);
+    await this.edit(behindNote(typeCmds(erase, at, text, pending), after), shown, erase.length === 0);
     this.keepHead(at, before, text);
     // 마크다운에서는 뒤에 칠 글이 이 글의 모양을 그대로 이으므로 한 번이면 된다(이어 친 글이 되돌리기 하나로 묶인다).
     if (this.blocks && pending && !this.disposed) this.pending = null;
@@ -1457,7 +1575,7 @@ export class EditorSession {
       // 모양 명령: 선택과 커서(선택 끝)를 그대로 둔다. 커서 네모는 같은 자리면 앞 네모(글자 도구의 닻이 움직이지 않게).
       const focus = h.sel.focus;
       const rect = before && samePos(before.pos, focus) ? before.rect : samePos(r.caret.pos, focus) ? r.caret.rect : (before?.rect ?? null);
-      this.caret = this.caretFrom(focus, rect, before?.zone);
+      this.caret = this.caretFrom(focus, rect, before?.zone, before && samePos(before.pos, focus) ? before.after : undefined);
       this.selection = h.sel;
       this.selectionText = h.text;
     }
@@ -1469,6 +1587,7 @@ export class EditorSession {
       if (text === '') return;
       const c = this.disposed ? this.ghostCaret : this.caret;
       this.composeAnchor = c?.pos ?? DOC_START;
+      this.composeAfter = c?.after;
       this.composeAnchorRect = c?.rect ?? null;
     }
     const live = this.lastRtt <= COMPOSE_LIVE_MAX_MS;
@@ -1479,7 +1598,7 @@ export class EditorSession {
     }
     const anchor = this.composeAnchor;
     const t0 = this.now();
-    const r = await this.backend.docCompose(this.docId, anchor, text);
+    const r = await this.backend.docCompose(this.docId, anchor, text, this.composeAfter);
     this.lastRtt = this.now() - t0;
     this.slotFilled = text !== '';
     this.slotShown = text !== '' ? { rev: r.revision, text, after: r.caret.rect } : null;
@@ -1490,7 +1609,7 @@ export class EditorSession {
   /** 조합 없이 커서를 옮기기 전: 칸에 남은 임시 글을 비우고 기준점을 잊는다. */
   private async leaveSlot(): Promise<void> {
     if (this.slotFilled && this.composeAnchor) {
-      const r = await this.backend.docCompose(this.docId, this.composeAnchor, '');
+      const r = await this.backend.docCompose(this.docId, this.composeAnchor, '', this.composeAfter);
       this.clearSlot();
       this.applyResult(r, false);
     }
@@ -1499,6 +1618,7 @@ export class EditorSession {
 
   private clearSlot(): void {
     this.composeAnchor = null;
+    this.composeAfter = undefined;
     this.composeAnchorRect = null;
     this.slotFilled = false;
     this.slotShown = null;
@@ -1534,7 +1654,7 @@ export class EditorSession {
     const s = this.hasSelection ? this.selection : null;
     if (!c) return;
     try {
-      const now = this.caretFrom(c.pos, await this.backend.docCaret(this.docId, c.pos));
+      const now = this.caretFrom(c.pos, await this.backend.docCaret(this.docId, c.pos, c.after), undefined, c.after);
       const sel = s ? await this.backend.docSelect(this.docId, s.anchor, s.focus) : null;
       if (this.disposed || this.caret !== c) return;
       if (!sameRect(now.rect, c.rect) || now.zone !== c.zone) {
@@ -1550,6 +1670,8 @@ export class EditorSession {
 
   /** `anchor`부터 커서 `to`까지 고른다. */
   private async selectTo(anchor: TextPos, to: Caret): Promise<void> {
+    const c = this.caret;
+    if (!this.selection) this.anchorSide = c?.after !== undefined && samePos(c.pos, anchor) ? { pos: anchor, after: c.after } : null;
     const s = await this.backend.docSelect(this.docId, anchor, to.pos);
     if (this.disposed) return;
     // focus가 컨테이너 안으로 잘렸으면 커서 자리를 다시 묻는다.

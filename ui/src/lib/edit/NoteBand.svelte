@@ -1,18 +1,34 @@
 <script lang="ts">
-  // 각주에 커서가 있는 동안의 덧그림: 그 각주의 왼쪽에 얇은 금과 "각주" 이름표. 본문은 흐리지 않고 누르기도 막지 않는다.
+  // 각주에 커서가 있는 동안의 덧그림: 그 각주의 왼쪽에 얇은 금과 "각주" 이름표, 그리고 지우기 단추 하나. 본문은 흐리지 않고, 단추
+  // 말고는 누르기도 막지 않는다. 단추는 글쇠로 닿지 않는다: 글쇠로는 입력 막대의 `/각주지우기`를 쓴다.
   import type { Backend, DocId, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
   import type { PagePlace } from './geometry';
   import { noteMarks, type NoteMark } from './noteBand';
   import { NOTE_TEXT } from './zoneText';
 
-  let { places, editor, backend, docId }: {
+  let { places, editor, backend, docId, ondrop }: {
     /** 보이는 쪽들의 자리. */
     places: PagePlace[];
     editor: EditorSession;
     backend: Pick<Backend, 'docMove' | 'docSelect'>;
     docId: DocId;
+    /** 이 각주를 지운다. */
+    ondrop: () => void;
   } = $props();
+
+  /** 단추를 눌러도 편집면의 초점이 남고, 종이의 누르기로 치지 않는다(ZoneBand `guard`와 같다). */
+  function guard(node: HTMLElement) {
+    const stop = (e: Event) => {
+      e.stopPropagation();
+      e.preventDefault();
+    };
+    const kinds = ['pointerdown', 'mousedown', 'dblclick'] as const;
+    for (const k of kinds) node.addEventListener(k, stop);
+    return () => {
+      for (const k of kinds) node.removeEventListener(k, stop);
+    };
+  }
 
   /** 치는 동안에는 묻지 않는다: 잠깐 멈추면 늘어난 줄까지 다시 잰다. */
   const QUIET_MS = 150;
@@ -61,6 +77,22 @@
     </div>
   {/each}
 </div>
+{#each bars.filter((b) => b.i === 0) as b (b.i)}
+  {@const why = editor.noteShut && NOTE_TEXT.cannotDrop[editor.noteShut]}
+  <button
+    type="button"
+    class="glass"
+    tabindex="-1"
+    style:left="{b.left}px"
+    style:top="{b.top}px"
+    title={why ?? undefined}
+    aria-label={NOTE_TEXT.dropLabel}
+    aria-disabled={why !== null}
+    {@attach guard}
+    onpointerenter={() => void editor.askNoteShut()}
+    onclick={() => why === null && ondrop()}>{NOTE_TEXT.drop}</button
+  >
+{/each}
 <!-- 읽기 도구에는 들어갈 때 한 번. 상자는 늘 있고 글만 바뀌어야 읽는다. -->
 <p class="note-say sr-only" role="status">{note === '' ? '' : NOTE_TEXT.entered}</p>
 
@@ -85,8 +117,28 @@
     line-height: 1.3;
     white-space: nowrap;
   }
+  /* 이름표의 왼쪽, 첫 줄 높이의 가운데. */
+  button {
+    position: absolute;
+    z-index: 5;
+    height: 24px;
+    margin-top: -3px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 12px;
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 24px;
+    white-space: nowrap;
+    transform: translateX(calc(-100% - 38px));
+    animation: fade 0.18s ease-out;
+  }
+  button:hover { color: var(--pic-edge); }
+  button[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+  button[aria-disabled='true']:hover { color: var(--text); }
   @keyframes fade { from { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) {
-    .bar { animation: none; }
+    .bar, button { animation: none; }
   }
 </style>

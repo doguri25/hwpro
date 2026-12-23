@@ -26,3 +26,22 @@ export function textToCmds(at: TextPos, text: string): EditCmd[] {
   });
   return cmds;
 }
+
+/**
+ * 각주 번호(`after`: `Caret.after`)의 바로 뒤에서 하는 글 고치기: 첫 넣기나 나누기만 번호 뒤에 하도록 바꾼다. 그다음부터는 글자 자리가
+ * 번호를 앞서므로 그대로 맞다. 나누기에는 뒤에서 하는 명령이 없어(번호가 다음 문단으로 따라간다) 빈칸 하나를 넣고 그 뒤에서 나눈 다음
+ * 빈칸을 지우고, 커서를 새 문단에 둔다. `after`가 없으면 그대로다.
+ */
+export function behindNote(cmds: EditCmd[], after: number | undefined): EditCmd[] {
+  const i = after === undefined ? -1 : cmds.findIndex((c) => c.kind === 'InsertText' || c.kind === 'SplitParagraph');
+  const c = cmds[i];
+  if (after === undefined || (c?.kind !== 'InsertText' && c?.kind !== 'SplitParagraph')) return cmds;
+  if (c.kind === 'InsertText') return cmds.with(i, { ...c, kind: 'InsertTextAfter', control: after });
+  const next = { ...c.at, offset: c.at.offset + 1 };
+  return cmds.toSpliced(i, 1,
+    { kind: 'InsertTextAfter', at: c.at, control: after, text: ' ' },
+    { kind: 'SplitParagraph', at: next },
+    { kind: 'DeleteRange', from: c.at, to: next },
+    { kind: 'InsertText', at: nextPara(c.at), text: '' },
+  );
+}
