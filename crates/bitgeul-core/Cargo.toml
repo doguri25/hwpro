@@ -420,3 +420,11 @@ required-features = ["testkit"]
 [[test]]
 name = "update"
 required-features = ["testkit"]
+
+[[test]]
+name = "format_brush"
+required-features = ["testkit"]
+
+[[test]]
+name = "brush_gate"
+required-features = ["testkit"]

@@ -101,6 +101,8 @@ export type EditCmd =
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
   | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number }
+  /** `docCopyFormat`이 기억한 글자·문단 모양을 그대로. 글 없는 문단에는 이어 칠 글의 모양을. 칸 여럿은 칸마다 하나씩 한 묶음으로. */
+  | { kind: 'PasteFormat'; start: TextPos; end: TextPos }
   /** 마크다운에서만: 범위에 걸친 문단을 모두 그 종류로. 바꿀 수 없는 문단이 끼면 MD_BLOCK_KIND(묶음 전체가 거절된다). */
   | { kind: 'SetBlockKind'; start: TextPos; end: TextPos; block: BlockKind }
   // ---- M3e 표 고치기 (표 명령은 `docEdit`의 cmds에 혼자 온다) ----
@@ -190,9 +192,13 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
   firstHidden?: 'on' | 'off' | 'fixed';
   /** 지우기·홀짝·첫 쪽 감추기를 할 만큼 열려 있다. 없거나 `caret`이 null이면 false. */
   canArrange?: boolean }
+/** 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것. */
+export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' | 'border' };
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 쪽 번호·용지의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
-  keepCaret?: true }
+  keepCaret?: true;
+  /** `PasteFormat`이 빼고 입힌 것. */
+  leftOut?: LeftOut[] }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[];
   /** `Caret.zone`과 같다. */
@@ -351,8 +357,10 @@ export interface PageSetup { docId: DocId; revision: number; section: number;
 /** 용지 폭·높이의 최대(5m)와 본문 폭·높이의 최소(30mm). 벗어나면 `BAD_ARGS`. */
 export const PAGE_MAX_HU = 1417323;
 export const BODY_MIN_HU = 8504;
+export interface DocFont { name: string; drawn: string }
 export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
-  colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
+  /** 문서의 한글 글꼴 표만(고정 후보 없이). `drawn`은 그 글꼴로 그린 쪽 SVG에 적히는 첫 이름. */
+  docFonts: DocFont[]; colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
 /** 알약의 저장 상태 글. */
 export const SAVE_STATE_LABEL: Record<SaveState['state'], string> = {
   saved: '저장됨',
@@ -424,6 +432,8 @@ export interface Backend {
   tables(docId: DocId, pages: number[]): Promise<DocTables>;
   // ---- M3d 글자·문단 모양과 스타일 ----
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
+  /** 이 자리의 글자·문단 모양을 핵심부에 기억시킨다(`PasteFormat`이 쓴다). 앱에 하나만 기억한다. */
+  docCopyFormat(docId: DocId, start: TextPos, end: TextPos): Promise<void>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
   docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
@@ -766,13 +776,15 @@ export function isPageSetup(v: unknown): v is PageSetup {
 export function isDocCatalog(v: unknown): v is DocCatalog {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'styles', 'fonts', 'colors', 'bullet', 'numbering', 'fontAddable']) &&
+    hasExactKeys(v, ['docId', 'revision', 'styles', 'fonts', 'docFonts', 'colors', 'bullet', 'numbering', 'fontAddable']) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     Array.isArray(v.styles) &&
     v.styles.every((s) => isRec(s) && hasExactKeys(s, ['id', 'name']) && isUint(s.id) && isStr(s.name)) &&
     Array.isArray(v.fonts) &&
     v.fonts.every(isStr) &&
+    Array.isArray(v.docFonts) &&
+    v.docFonts.every((f) => isRec(f) && hasExactKeys(f, ['name', 'drawn']) && isStr(f.name) && isStr(f.drawn)) &&
     Array.isArray(v.colors) &&
     v.colors.every(isStr) &&
     (v.bullet === null || isUint(v.bullet)) &&
@@ -878,6 +890,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isParaProps(v.props);
     case 'ApplyStyle':
       return hasExactKeys(v, ['kind', 'start', 'end', 'style']) && isTextPos(v.start) && isTextPos(v.end) && isUint(v.style);
+    case 'PasteFormat':
+      return hasExactKeys(v, ['kind', 'start', 'end']) && isTextPos(v.start) && isTextPos(v.end);
     case 'SetBlockKind':
       return hasExactKeys(v, ['kind', 'start', 'end', 'block']) && isTextPos(v.start) && isTextPos(v.end) && isBlockKind(v.block);
     case 'TableInsertRow':
@@ -971,11 +985,16 @@ export function isZoneInfo(v: unknown): v is ZoneInfo {
   );
 }
 
+const isLeftOut = (v: unknown): v is LeftOut =>
+  isRec(v) &&
+  (v.kind === 'font' ? hasExactKeys(v, ['kind', 'name']) && isStr(v.name) : hasExactKeys(v, ['kind']) && (v.kind === 'head' || v.kind === 'tabs' || v.kind === 'border'));
+
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...(v.keepCaret === undefined ? [] : ['keepCaret'])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...(v.keepCaret === undefined ? [] : ['keepCaret']), ...(v.leftOut === undefined ? [] : ['leftOut'])]) &&
     (v.keepCaret === undefined || v.keepCaret === true) &&
+    (v.leftOut === undefined || (Array.isArray(v.leftOut) && v.leftOut.length > 0 && v.leftOut.every(isLeftOut))) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isCaret(v.caret) &&

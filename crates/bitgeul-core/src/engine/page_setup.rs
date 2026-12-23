@@ -176,7 +176,7 @@ impl DocEngine {
         }
         self.injected_failure(index)?;
         let done = exec(&mut self.core, &mut self.journal, cmd)?;
-        Ok(Step { applied: done.into_iter().collect(), caret: section_start(section), skipped: 0, cells: None })
+        Ok(Step { applied: done.into_iter().collect(), caret: section_start(section), skipped: 0, shut: None, cells: None })
     }
 
     /// 그 구역의 용지를 바꾸면 저장이 거절하는가. `width`: 본문 폭도 바뀌는가.

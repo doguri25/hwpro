@@ -441,6 +441,9 @@ export function createBackend(): AppBackend {
     tables: (docId: DocId, pages: number[]) => call<DocTables>('doc_tables', { docId, pages }),
     // ---- M3d 글자·문단 모양과 스타일 ----
     docFormat: (docId: DocId, start: TextPos, end: TextPos) => call<FormatState>('doc_format', { docId, start, end }),
+    docCopyFormat: async (docId: DocId, start: TextPos, end: TextPos) => {
+      await call<null>('doc_copy_format', { docId, start, end });
+    },
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     docPageNumber: (docId: DocId, page: number) => call<PageNumberState>('doc_page_number', { docId, page }),
     docPageSetup: (docId: DocId, page: number) => call<PageSetup>('doc_page_setup', { docId, page }),

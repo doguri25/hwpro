@@ -642,5 +642,20 @@
       "right": 2
     },
     "axis": "width"
+  },
+  {
+    "kind": "PasteFormat",
+    "start": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 3,
+      "offset": 2,
+      "cell": []
+    }
   }
 ]

@@ -188,6 +188,11 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: FormatArgs = parse(args)?;
             json(&core.docs.format_state(&a.doc_id, a.start, a.end).map_err(CmdError::new)?)
         }
+        "doc_copy_format" => {
+            let a: FormatArgs = parse(args)?;
+            core.docs.copy_format(&a.doc_id, a.start, a.end).map_err(CmdError::new)?;
+            Ok(Value::Null)
+        }
         "doc_page_number" => {
             let a: PageArgs = parse(args)?;
             json(&core.docs.page_number(&a.doc_id, a.page).map_err(CmdError::new)?)

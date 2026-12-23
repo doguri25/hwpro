@@ -44,7 +44,6 @@
   import ActionNote from './lib/chrome/ActionNote.svelte';
   import HistoryFanView from './lib/history/HistoryFanView.svelte';
   import { FormatPainter, PAINTER_TEXT, type PainterAct } from './lib/format/painter';
-  import { lockedSomeText } from './lib/format/formatText';
   import FontNote from './lib/fonts/FontNote.svelte';
   import { FontSubs } from './lib/fonts/substitutes.svelte';
   import ChangesList from './lib/history/ChangesList.svelte';
@@ -73,7 +72,7 @@
   import { FORMAT_TEXT } from './lib/format/formatText';
   import { charPropsSay, withPending } from './lib/format/pending';
   import type { EditorSession } from './lib/edit/editor.svelte';
-  import type { CharProps, DocCatalog, FormatState } from './lib/protocol';
+  import type { CharProps, DocCatalog, EditResult, FormatState } from './lib/protocol';
 
   // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수, 지난 모습 남기기 실패)은 화면 알림 줄로 보인다.
   // 기록 부채의 돌아간 알림은 `되돌리기` 단추가 달린 알림으로(onFanNotice).
@@ -195,7 +194,7 @@
     const t = tab;
     if (!t || t.status.state !== 'ready' || t.format === 'md' || fontSubs.count(t.docId) === 0) return;
     const { docId } = t;
-    void backend.docCatalog(docId).then((c) => fontSubs.docFonts(docId, c.fonts), () => {});
+    void backend.docCatalog(docId).then((c) => fontSubs.docFonts(docId, c.docFonts), () => {});
   });
   /** 지금 탭의 편집 세션(편집할 수 없는 문서면 null). */
   const editorNow = (): EditorSession | null => docView?.editSession() ?? null;
@@ -908,49 +907,39 @@
     const g = formatTarget(false);
     if (!g) return false;
     const { ed, f, docId } = g;
-    const catalogNow = async () => (await f.ensureCatalog(ed.revision)) ?? f.catalog;
+    // 보고 있지 않은 문서의 일은 못 한 것(뺀 모양, 잠긴 문단)이 있을 때만 이름과 함께 말한다.
+    const pasted = (r: EditResult) => {
+      const msg = f.say(r, docId === store.activeId || r.leftOut ? painter.pasted(r) : undefined);
+      if (msg) say(ofDoc(docId, msg), 4000);
+    };
     // 칸 고르기는 글 선택이 아니다: 빈 선택으로 보지 않고 고른 칸마다 입힌다. 기억한 것이 없으면 커서 칸을 기억한다.
     const cells = docView?.pickedCells() ?? null;
     if (cells && (act === 'paste' || (act === 'toggle' && painter.holds))) {
-      const out = painter.cells(cells, await catalogNow());
+      const out = painter.cells(cells);
       if ('error' in out) {
         tell(docId, '', out.error);
         return false;
       }
       const result = await ed.applyBatch(out.cmds);
-      if (!result) return false;
-      tell(docId, out.say, result.skipped > 0 ? PAINTER_TEXT.lockedSome : '');
-      return true;
+      if (result) pasted(result);
+      return result !== null;
     }
     let copied = false;
-    let message = '';
-    let range: FormatSel | null = null;
     const done = await ed.formatWith(async (sel, pending) => {
-      const [state, catalog] = await Promise.all([stateFor(docId, sel, f, pending), catalogNow()]);
-      const out = painter.step(act, sel, state, catalog);
-      if ('copied' in out) {
-        copied = true;
-        tell(docId, out.copied, '', 6000);
-        return null;
+      const out = painter.step(act, sel);
+      if (!('copy' in out)) return out;
+      try {
+        await backend.docCopyFormat(docId, sel.start, sel.end);
+      } catch {
+        return { error: PAINTER_TEXT.unread };
       }
-      if (!('cmd' in out)) return out;
-      message = out.say;
-      range = sel;
-      return out;
+      copied = true;
+      tell(docId, painter.copied(pending !== null && isEmptySel(sel)), '', 6000);
+      return null;
     });
     if (done && 'error' in done.step) tell(docId, '', done.step.error);
-    if (!done?.result || !range) return copied;
-    const { skipped } = done.result;
-    if (skipped === 0) tell(docId, message);
-    else {
-      // 핵심부는 명령마다 건너뛴 문단을 더해 준다. 빈 줄이 없으면 모든 명령이 같은 문단을 세므로 나누면 문단 수다.
-      const { start, end } = range as FormatSel;
-      const text = await backend.docText(docId, start, end).catch(() => '');
-      const count = 1 + ('more' in done.step ? (done.step.more?.length ?? 0) : 0);
-      const exact = text.split('\n').every((line) => line !== '') && skipped % count === 0;
-      tell(docId, message, exact ? lockedSomeText(skipped / count) : PAINTER_TEXT.lockedSome);
-    }
-    return true;
+    if (done?.result) pasted(done.result);
+    return copied || done?.result != null;
   }
 
   /** 마크다운 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */

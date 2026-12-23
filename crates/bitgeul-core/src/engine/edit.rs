@@ -111,7 +111,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => {
             vec![pic_para_pos(target)]
         }
-        EditCmd::FormatChars { start, end, .. }
+        EditCmd::PasteFormat { start, end, .. }
+        | EditCmd::FormatChars { start, end, .. }
         | EditCmd::FormatParas { start, end, .. }
         | EditCmd::ApplyStyle { start, end, .. }
         | EditCmd::SetBlockKind { start, end, .. } => vec![start.clone(), end.clone()],
@@ -158,7 +159,8 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         EditCmd::DeleteRange { from, .. } => from.clone(),
         EditCmd::ReplaceRange { start, .. } => start.clone(),
         EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => pic_para_pos(target),
-        EditCmd::FormatChars { start, .. }
+        EditCmd::PasteFormat { start, .. }
+        | EditCmd::FormatChars { start, .. }
         | EditCmd::FormatParas { start, .. }
         | EditCmd::ApplyStyle { start, .. }
         | EditCmd::SetBlockKind { start, .. } => start.clone(),
@@ -211,7 +213,8 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::MakeNote { .. }
         | EditCmd::DropNote { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
-        EditCmd::FormatChars { .. }
+        EditCmd::PasteFormat { .. }
+        | EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }
         | EditCmd::ApplyStyle { .. }
         | EditCmd::SetBlockKind { .. } => false,
@@ -281,7 +284,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         // 그림 명령의 문서를 보지 않는 검사는 위 `picture::precheck`가 했다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {}
         // 모양 명령: 범위 규칙은 `DeleteRange`와 같고 값 검사는 `BAD_ARGS`(`format::precheck`).
-        EditCmd::FormatChars { .. }
+        EditCmd::PasteFormat { .. }
+        | EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }
         | EditCmd::ApplyStyle { .. }
         | EditCmd::SetBlockKind { .. } => {
@@ -582,6 +586,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
+        // 두 모양 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`). 여기로 오지 않는다.
+        EditCmd::PasteFormat { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 위에서 `format::exec_plain`으로 갔다. 여기로 오지 않는다.
         EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }

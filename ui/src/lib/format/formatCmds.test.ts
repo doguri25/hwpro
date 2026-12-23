@@ -38,6 +38,7 @@ const CAT: DocCatalog = {
   docId: 'd1', revision: 1,
   styles: [{ id: 0, name: '본문' }, { id: 1, name: '제목 1' }, { id: 2, name: '제목 2' }],
   fonts: ['함초롬바탕', ...FIXED_FONTS.filter((f) => f !== '함초롬바탕')],
+  docFonts: [],
   colors: ['#c00000'], bullet: 1, numbering: 2, fontAddable: true,
 };
 

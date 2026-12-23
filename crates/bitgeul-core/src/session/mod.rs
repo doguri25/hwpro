@@ -31,6 +31,7 @@ pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
 use crate::config::CoreConfig;
+use crate::engine::Brush;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
@@ -57,6 +58,8 @@ pub struct DocManager {
     preview: Preview,
     /// AI 요청 스레드(첫 바퀴 D3). 처음 쓸 때 띄운다.
     ai: AiLane,
+    /// 마지막으로 뜬 서식과 뜬 문서(`doc_copy_format`). 그 문서를 닫아도 다른 문서에 입힐 수 있다.
+    brush: Mutex<Option<(String, Brush)>>,
     /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
     pub(crate) summary: crate::ai::summary::SummaryLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
@@ -209,6 +212,7 @@ impl DocManager {
             alive: Arc::new(AtomicUsize::new(0)),
             ctx: SaveCtx::start(cfg),
             ai: AiLane::default(),
+            brush: Mutex::new(None),
             summary: Default::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
@@ -332,8 +336,28 @@ impl DocManager {
     // ---- M2 편집·질의. 모두 그 문서의 작업 스레드에서 차례로 한다. ----
 
     /// 편집 요청 하나(배치 하나). 고칠 수 없는 문서면 `NotEditable`.
-    pub fn edit(&self, id: &str, cmds: Vec<EditCmd>) -> Result<EditResult, ErrorCode> {
+    pub fn edit(&self, id: &str, mut cmds: Vec<EditCmd>) -> Result<EditResult, ErrorCode> {
+        for cmd in &mut cmds {
+            if let EditCmd::PasteFormat { brush, .. } = cmd {
+                *brush = self.brush_for(id);
+            }
+        }
         self.call(id, None, |reply| Job::Edit { cmds, reply })
+    }
+
+    /// 뜬 서식을 문서 `id`에 입힐 꼴로. 뜬 적이 없으면 `None`.
+    fn brush_for(&self, id: &str) -> Option<Brush> {
+        let kept = self.brush.lock().unwrap_or_else(|e| e.into_inner());
+        let (from, brush) = kept.as_ref()?;
+        Some(if from == id { brush.clone() } else { brush.away() })
+    }
+
+    /// `start`(범위면 첫 글자, 커서면 앞 글자)의 글자 모양과 문단 모양을 떠 둔다(`doc_copy_format`). `EditCmd::PasteFormat`이 어느
+    /// 문서에나 입힌다. 뜰 수 없으면 앞에 뜬 것이 그대로 남는다.
+    pub fn copy_format(&self, id: &str, start: TextPos, end: TextPos) -> Result<(), ErrorCode> {
+        let brush = self.call(id, None, |reply| Job::CopyFormat { start, end, reply })?;
+        *self.brush.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), brush));
+        Ok(())
     }
 
     /// 되돌리기. 할 것이 없으면 `None`.

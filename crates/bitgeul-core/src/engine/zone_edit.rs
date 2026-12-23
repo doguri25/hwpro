@@ -27,7 +27,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::edit::{self, Applied, EndKeep, Undo};
 use super::error::EngineError;
-use super::format::Executed;
+use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::zone::Zone;
 use super::{format, page_fit, picture, save, zone, zone_make};
@@ -493,28 +493,28 @@ fn follow(journal: &mut EditJournal, cmd: &EditCmd) {
 }
 
 /// 모양 명령을 입힌다(`format::exec_targets`의 머리말·꼬리말·각주 갈래). `targets`는 한 머리말(각주)의 문단들(비지 않음), `jobs`는
-/// 문단마다 rhwp에 줄 JSON이고 할 일이 없는 문단은 `None`이다. 실패하거나 같은 값이면 문단 목록을 되살린다.
+/// 문단마다 할 일이고 할 일이 없는 문단은 `None`이다. 실패하거나 같은 값이면 문단 목록을 되살린다.
 pub(crate) fn restyle(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
     cmd: &EditCmd,
     targets: &[format::Target],
-    jobs: &[Option<String>],
+    jobs: &[Option<Job>],
 ) -> Result<(Undo, Executed), EngineError> {
     let at = &targets.first().ok_or_else(EngineError::bad_position)?.pos;
     let save = ParasSave::of(core, at)?;
     touch(core, journal, at)?;
-    let work: Vec<_> = targets.iter().zip(jobs).filter_map(|(t, json)| Some((t, json.as_ref()?))).collect();
+    let work: Vec<_> = targets.iter().zip(jobs).filter_map(|(t, job)| Some((t, job.as_ref()?))).collect();
     let touched: Vec<usize> = work.iter().map(|(t, _)| leaf(&t.pos)).collect();
     let run = |core: &mut DocumentCore| {
-        with_lines(core, at, &touched, |core| work.iter().try_for_each(|(t, json)| format_one(core, cmd, t, json)))?;
+        with_lines(core, at, &touched, |core| work.iter().try_for_each(|(t, job)| format_one(core, cmd, t, job)))?;
         if save.same_shapes(core, at)? {
             // 모양은 같아도 줄은 다시 쟀을 수 있다.
             save.put(core)?;
             return Ok(Executed::Unchanged);
         }
-        if matches!(place_at(core, at), Some(Place::Note)) {
-            // `note_chars`가 구역을 잠깐 바꿔 끼웠고, 새 모양은 아직 풀지 않았다.
+        if matches!(place_at(core, at), Some(Place::Note)) || work.iter().any(|(_, job)| matches!(job, Job::Look(_))) {
+            // `note_chars`가 구역을 잠깐 바꿔 끼웠고, 새 모양은 아직 풀지 않았다. 옮긴 서식도 모형의 번호만 바꾼 것이 있다.
             core.refresh_section_native(at.section as usize).map_err(failed("각주 모양: 구역 다시 맞추기"))?;
         }
         as_saved(core, at)?;
@@ -531,8 +531,17 @@ pub(crate) fn restyle(
     }
 }
 
-fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: &str) -> Result<(), EngineError> {
+fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, job: &Job) -> Result<(), EngineError> {
     let place = place_at(core, &t.pos).ok_or_else(EngineError::bad_position)?;
+    let json = match job {
+        Job::Json(json) => json,
+        // 머리말 글과 각주는 모형의 번호를 바꾸고, 줄은 글을 넣을 때의 길로 잰다.
+        Job::Look(stroke) if matches!(place, Place::Margin(..) | Place::Note) => {
+            stroke.put(paras_mut(core, &t.pos)?.get_mut(leaf(&t.pos)).ok_or_else(EngineError::bad_position)?);
+            return if stroke.flows() { insert(core, &t.pos, "") } else { Ok(()) };
+        }
+        Job::Look(_) => return format::apply_job(core, cmd, t, job),
+    };
     let (s, p, (a, b)) = (t.pos.section as usize, leaf(&t.pos), t.span);
     match (cmd, place) {
         (EditCmd::FormatChars { .. }, Place::Margin(header, apply)) => {

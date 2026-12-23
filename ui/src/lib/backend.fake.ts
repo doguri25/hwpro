@@ -38,6 +38,7 @@ import {
   type NewDocFormat,
 } from './protocol';
 import type {
+  LeftOut,
   LineEdit,
   RecAudio,
   RecEdited,
@@ -396,12 +397,16 @@ interface Work {
   cfg: FormatCfg;
   /** 잠겨서 건너뛴 문단 수(요청 전체). */
   skipped: number;
+  /** `PasteFormat`이 이 문서에 없어 뺀 것. */
+  leftOut: LeftOut[];
   pics: FakePic[];
   picture: PicRef | null;
   tables: FakeTable[];
   /** 이 요청의 표 명령이 남긴 칸 선택(없으면 null). */
   cells: CellSel | null;
 }
+
+const withLeft = (r: EditResult, w: Work): EditResult => (w.leftOut.length > 0 ? { ...r, leftOut: w.leftOut } : r);
 
 interface Snapshot {
   before: string[];
@@ -1412,7 +1417,7 @@ export class FakeBackend implements AppBackend {
     const paras = [...z.paras];
     const work: Work = {
       paras, pics: [], picture: null, tables: [], cells: null, shapes: z.shapes ? cloneShapes(z.shapes) : paras.map((t) => newShape(cpLen(t))),
-      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
+      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, leftOut: [],
     };
     const inside = (p: TextPos) => {
       if (this.marginOf(m, p) !== which) throw fail('BAD_POSITION');
@@ -1422,16 +1427,16 @@ export class FakeBackend implements AppBackend {
     let first: TextPos | null = null;
     for (const c of cmds) {
       let own: EditCmd;
-      if ((isNote(which) || which === 'box') && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
+      if ((isNote(which) || which === 'box') && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas', 'PasteFormat'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
-      else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas') own = { ...c, start: inside(c.start), end: inside(c.end) };
+      else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'PasteFormat') own = { ...c, start: inside(c.start), end: inside(c.end) };
       else if (c.kind === 'InsertZoneField') own = { kind: 'InsertText', at: inside(c.at), text: FAKE_FIELD[c.field] };
       else throw fail('ZONE_UNSUPPORTED');
       if (z.locked) throw fail('PART_LOCKED');
       const from = 'at' in own ? (own.at as TextPos) : 'from' in own ? own.from : (own as { start: TextPos }).start;
       // 문단 모양은 번호를 건드리지 않아 문단의 처음부터도 된다.
-      if (own.kind !== 'JoinWithPrevious' && own.kind !== 'FormatParas' && afterNumber(which, from).offset !== from.offset) throw fail('BAD_POSITION');
+      if (own.kind !== 'JoinWithPrevious' && own.kind !== 'FormatParas' && own.kind !== 'PasteFormat' && afterNumber(which, from).offset !== from.offset) throw fail('BAD_POSITION');
       first ??= 'at' in own ? own.at : 'to' in own ? own.to : own.start;
       caret = this.applyCmd(work, own, undefined, () => undefined);
     }
@@ -1455,7 +1460,7 @@ export class FakeBackend implements AppBackend {
     m.margins = after;
     this.markPending(m);
     this.noteSource(m, 'typed');
-    return this.bump(e, m, this.outer(m, which, caret));
+    return withLeft(this.bump(e, m, this.outer(m, which, caret)), work);
   }
 
   private editableSvg(m: EditModel, page: number, box: PageBox): string {
@@ -2560,6 +2565,7 @@ export class FakeBackend implements AppBackend {
       case 'FormatChars':
       case 'FormatParas':
       case 'ApplyStyle':
+      case 'PasteFormat':
         return this.applyFormat(w, c, locks);
       case 'SetBlockKind':
         this.checkPos(c.start, paras);
@@ -2629,7 +2635,7 @@ export class FakeBackend implements AppBackend {
    * FONT_NOT_ALLOWED다(문서에 있는 이름이어도). 바꿀 수 있으면 문서 글꼴·고정 목록에 없는 이름이 FONT_NOT_FOUND이고,
    * 문서에 없던 고정 목록 글꼴은 문서에 들어온다. 글머리표·번호 모양이 없으면 NO_BULLET·NO_NUMBERING, 없는 스타일은 STYLE_NOT_FOUND.
    */
-  private checkDoc(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' }>): void {
+  private checkDoc(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' | 'PasteFormat' }>): void {
     if (c.kind === 'FormatChars') {
       const font = c.props.font;
       if (font == null) return;
@@ -2640,6 +2646,12 @@ export class FakeBackend implements AppBackend {
       const h = c.props.head;
       if (h?.kind === 'bullet' && w.cfg.bullet === null) throw fail('NO_BULLET');
       if (h?.kind === 'number' && w.cfg.numbering === null) throw fail('NO_NUMBERING');
+    } else if (c.kind === 'PasteFormat') {
+      const { font } = this.brush!.char;
+      w.leftOut = [];
+      if (!w.fonts.has(font)) w.leftOut.push({ kind: 'font', name: font });
+      const { head } = this.brush!.para;
+      if ((head === 'bullet' && w.cfg.bullet === null) || (head === 'number' && w.cfg.numbering === null)) w.leftOut.push({ kind: 'head' });
     } else if (!STYLES.some((x) => x.id === c.style)) {
       throw fail('STYLE_NOT_FOUND');
     }
@@ -2650,12 +2662,13 @@ export class FakeBackend implements AppBackend {
    * BAD_POSITION) ③ 값(BAD_ARGS) ④ 문서 위치(BAD_POSITION) ⑤ 잠금(모두 잠김 PART_LOCKED, 일부면 건너뛰고 `w.skipped`에 센다)
    * ⑥ 문서를 보는 검사(`checkDoc`) ⑦ 실행. 칠 곳이 없으면(빈 구간뿐) ⑤·⑥ 없이 아무것도 안 한다.
    */
-  private applyFormat(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' }>, locks: Set<number> | undefined): TextPos {
+  private applyFormat(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' | 'PasteFormat' }>, locks: Set<number> | undefined): TextPos {
     const { start, end } = c;
     if (JSON.stringify(start.cell) !== JSON.stringify(end.cell) || start.section !== end.section) throw fail('BAD_POSITION');
     if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
     if (c.kind === 'FormatChars') this.checkCharProps(c.props);
     else if (c.kind === 'FormatParas') this.checkParaProps(c.props);
+    else if (c.kind === 'PasteFormat' && !this.brush) throw fail('BAD_ARGS');
     this.checkPos(start, w.paras);
     this.checkPos(end, w.paras);
     const caret = at0(end.para, end.offset);
@@ -2702,6 +2715,15 @@ export class FakeBackend implements AppBackend {
           indent: pr.indent ?? v.indent, marginLeft: pr.marginLeft ?? v.marginLeft, marginRight: pr.marginRight ?? v.marginRight,
           spaceBefore: pr.spaceBefore ?? v.spaceBefore, spaceAfter: pr.spaceAfter ?? v.spaceAfter, head, level,
         };
+      } else if (c.kind === 'PasteFormat') {
+        const { char, para } = this.brush!;
+        const left = new Set(w.leftOut.map((x) => x.kind));
+        const own = (v: FakeChar): FakeChar => ({ ...char, font: left.has('font') ? v.font : char.font });
+        const from = t.para === start.para ? start.offset : 0;
+        const to = t.para === end.para ? end.offset : sh.chars.length;
+        for (let i = from; i < to; i++) sh.chars[i] = own(sh.chars[i]);
+        if (sh.chars.length === 0) sh.tail = own(sh.tail);
+        sh.para = left.has('head') ? { ...para, head: sh.para.head, level: sh.para.level } : { ...para };
       } else if (sh.style !== c.style) {
         const st = STYLES.find((x) => x.id === c.style)!;
         const look = (v: CharVals): CharVals => ({ ...v, size: st.size, bold: st.bold });
@@ -2752,6 +2774,7 @@ export class FakeBackend implements AppBackend {
       case 'FormatChars':
       case 'FormatParas':
       case 'ApplyStyle':
+      case 'PasteFormat':
       case 'SetBlockKind':
         return { ...c.start, cell: [] };
       case 'TableCreate':
@@ -2873,7 +2896,7 @@ export class FakeBackend implements AppBackend {
       }
       const work: Work = {
         paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
-        shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0,
+        shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, leftOut: [],
       };
       let caret = at0(0, 0);
       const locks = this.locked.get(docId);
@@ -2905,10 +2928,10 @@ export class FakeBackend implements AppBackend {
       const cleared = this.clearCompose(m);
       m.fonts = work.fonts;
       // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
-      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
+      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PasteFormat' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
       if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
         if (cleared) m.revision++;
-        return this.result(e, m, caret, null, work.skipped, null, onlyPage);
+        return withLeft(this.result(e, m, caret, null, work.skipped, null, onlyPage), work);
       }
       // 표 명령인데 아무것도 바뀌지 않았으면(같은 값 채우기, 0 옮기기 …) 기록·수정 번호·저장 표시 모두 그대로다.
       if (cmds[0].kind.startsWith('Table') && JSON.stringify(work.tables) === JSON.stringify(m.tables)) {
@@ -2933,7 +2956,7 @@ export class FakeBackend implements AppBackend {
       m.page = work.page;
       this.markPending(m);
       this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
-      return beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, onlyPage), side);
+      return withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, onlyPage), side), work);
     });
   }
 
@@ -3660,6 +3683,15 @@ export class FakeBackend implements AppBackend {
     };
   }
 
+  /** 기억한 모양 하나(`docCopyFormat`). */
+  private brush: { char: CharVals; para: ParaVals } | null = null;
+
+  async docCopyFormat(docId: DocId, start: TextPos, end: TextPos): Promise<void> {
+    this.record('doc_copy_format', { docId, start, end });
+    const s = await this.docFormat(docId, start, end);
+    this.brush = { char: s.charsFirst, para: s.parasFirst };
+  }
+
   async docCatalog(docId: DocId): Promise<DocCatalog> {
     this.record('doc_catalog', { docId });
     if (this.latencyMs > 0) await this.sleep();
@@ -3677,6 +3709,7 @@ export class FakeBackend implements AppBackend {
       revision: m?.revision ?? 0,
       styles: STYLES.map((x) => ({ id: x.id, name: x.name })),
       fonts: [BASE_FONT, ...FIXED_FONTS.filter((f) => f !== BASE_FONT)],
+      docFonts: [{ name: BASE_FONT, drawn: BASE_FONT }],
       colors,
       bullet: cfg.bullet,
       numbering: cfg.numbering,

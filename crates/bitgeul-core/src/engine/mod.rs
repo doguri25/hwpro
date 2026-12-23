@@ -8,6 +8,7 @@
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
 mod base;
+mod brush;
 mod build;
 mod build_table;
 pub mod cache;
@@ -57,6 +58,7 @@ use rhwp::{DocumentCore, HwpError};
 
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
+pub use brush::Brush;
 pub use cache::CacheStats;
 pub use build::{BuildBlock, ParaKind, ParaLink};
 pub use build_table::{BuildCell, BuildTable};
@@ -81,8 +83,8 @@ pub use save::SaveSnapshot;
 
 use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions};
 use crate::protocol::{
-    Caret, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
-    PageNumberState, PicInfo, PicName, TextPos,
+    Caret, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
+    PageNumberState, ParaProps, PicInfo, PicName, TextPos,
 };
 use edit::Applied;
 use journal::Origin;
@@ -455,6 +457,7 @@ impl DocEngine {
         let mut skipped = 0u32;
         let mut cells = None;
         let mut beside = None;
+        let mut shut: Vec<EngineError> = Vec::new();
         for (i, cmd) in cmds.iter().enumerate() {
             beside = note_make::before_cut(&self.core, cmd);
             match self.exec_one(i, cmd, &base) {
@@ -462,6 +465,7 @@ impl DocEngine {
                     caret = step.caret;
                     skipped += step.skipped;
                     cells = step.cells;
+                    shut.extend(step.shut);
                     done.extend(step.applied);
                 }
                 Err(e) => {
@@ -521,6 +525,21 @@ impl DocEngine {
         {
             self.last_applied = done.iter().map(Applied::view).collect();
         }
+        if shut.len() == cmds.len() {
+            // 모두 잠겨 아무것도 하지 않았다.
+            self.journal.restore(&before);
+            return Err(shut.swap_remove(0));
+        }
+        // 다른 문서에서 떠 온 서식 가운데 이 문서에 없는 것.
+        let mut left_out = Vec::new();
+        for cmd in cmds {
+            let EditCmd::PasteFormat { brush: Some(b), .. } = cmd else { continue };
+            for left in b.missing(&self.core) {
+                if !left_out.contains(&left) {
+                    left_out.push(left);
+                }
+            }
+        }
         if done.is_empty() {
             // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`, 같은 값을 다시 입힌 모양
             // 명령). 문서·지도가 그대로이므로 기록하지 않고 수정 번호도 올리지 않는다(빈 묶음이 되돌리기 한 번을
@@ -530,6 +549,7 @@ impl DocEngine {
             r.picture = picture::target_of(first).cloned();
             r.skipped = skipped;
             r.keep_caret = keep_caret;
+            r.left_out = left_out;
             return Ok(r);
         }
         let after = self.journal.snapshot(&sections);
@@ -558,6 +578,7 @@ impl DocEngine {
         r.skipped = skipped;
         r.cells = cells;
         r.keep_caret = keep_caret;
+        r.left_out = left_out;
         Ok(r)
     }
 
@@ -567,9 +588,12 @@ impl DocEngine {
         if index > 0 {
             edit::validate(&self.core, cmd)?;
         }
-        if format::is_format_cmd(cmd) {
+        if format::is_format_cmd(cmd) || matches!(cmd, EditCmd::PasteFormat { .. }) {
             let ready = hold::before(&mut self.core, &mut self.journal, cmd)?;
-            let mut step = self.exec_format(index, cmd, base);
+            let mut step = match cmd {
+                EditCmd::PasteFormat { .. } => self.exec_paste(index, cmd, base),
+                _ => self.exec_format(index, cmd, base),
+            };
             match &mut step {
                 Ok(s) => ready.done(&mut self.core, &mut self.journal, &mut s.applied),
                 Err(_) => ready.failed(&mut self.core, &mut self.journal),
@@ -594,7 +618,7 @@ impl DocEngine {
         };
         let caret = a.caret.clone();
         let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
-        Ok(Step { applied, caret, skipped: 0, cells })
+        Ok(Step { applied, caret, skipped: 0, shut: None, cells })
     }
 
     /// 쪽 나누기 하나(N1). 잠긴 문단의 맨 앞이면, 앞 문단이 열려 있을 때 앞 문단 끝에서 나누고 `skipped` 1로 알린다
@@ -609,8 +633,8 @@ impl DocEngine {
         };
         self.injected_failure(index)?;
         Ok(match page_break::exec(&mut self.core, &mut self.journal, &run)? {
-            Some(a) => Step { caret: a.caret.clone(), applied: vec![a], skipped, cells: None },
-            None => Step { caret: edit::start_pos(cmd), applied: Vec::new(), skipped: 0, cells: None },
+            Some(a) => Step { caret: a.caret.clone(), applied: vec![a], skipped, shut: None, cells: None },
+            None => Step { caret: edit::start_pos(cmd), applied: Vec::new(), skipped: 0, shut: None, cells: None },
         })
     }
 
@@ -645,7 +669,7 @@ impl DocEngine {
                 applied
             }
         };
-        Ok(Step { applied: applied.into_iter().collect(), caret: edit::start_pos(cmd), skipped: 0, cells: None })
+        Ok(Step { applied: applied.into_iter().collect(), caret: edit::start_pos(cmd), skipped: 0, shut: None, cells: None })
     }
 
     /// 지금 문서를 저장하면 저장본의 쪽 수가 편집본과 같은가(저장 검증과 같은 견줌, `page_number::has_made_lines`인 문단만 묻는다).
@@ -797,7 +821,46 @@ impl DocEngine {
                 }
             }
         }
-        Ok(Step { applied, caret: edit::positions(cmd).pop().unwrap_or_else(|| edit::start_pos(cmd)), skipped, cells: None })
+        Ok(Step { applied, caret: edit::positions(cmd).pop().unwrap_or_else(|| edit::start_pos(cmd)), skipped, shut: None, cells: None })
+    }
+
+    /// 서식 옮기기 하나(`EditCmd::PasteFormat`): 기억한 문단 모양과 글자 모양을 두 모양 명령으로 입힌다. 기록에도 그 둘이 남는다.
+    /// 입힐 문단이 모두 잠겼으면 실패하지 않고 `Step.shut`으로 알린다: 여러 칸에 입힐 때 통째로 잠긴 칸 하나가 나머지를 막지 않는다.
+    fn exec_paste(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        let EditCmd::PasteFormat { start, end, brush } = cmd else { return Err(EngineError::bad_position()) };
+        let bad = |why: &str| EngineError::new(ErrorCode::BadArgs, why);
+        if self.has_blocks() {
+            return Err(bad("서식을 옮길 수 없는 형식"));
+        }
+        let brush = Some(brush.clone().ok_or_else(|| bad("기억한 서식이 없음"))?);
+        let (start, end) = (start.clone(), end.clone());
+        let paras = EditCmd::FormatParas {
+            start: start.clone(),
+            end: end.clone(),
+            props: ParaProps { brush: brush.clone(), ..ParaProps::default() },
+        };
+        let chars = EditCmd::FormatChars { start, end: end.clone(), props: CharProps { brush, ..CharProps::default() } };
+        let mut step = match self.exec_format(index, &paras, base) {
+            Err(e) if e.code == ErrorCode::PartLocked => {
+                let skipped = format::targets(&self.core, &paras)?.len() as u32;
+                return Ok(Step { applied: Vec::new(), caret: end, skipped, shut: Some(e), cells: None });
+            }
+            done => done?,
+        };
+        match self.exec_format(index, &chars, base) {
+            Ok(s) => step.applied.extend(s.applied),
+            // 글자를 고른 문단은 모두 잠겼다. 잠긴 문단은 위에서 이미 셌다.
+            Err(e) if e.code == ErrorCode::PartLocked => {}
+            Err(e) => {
+                for a in step.applied.iter().rev() {
+                    if let Err(ue) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
+                        eprintln!("빛글: 실패한 서식 옮기기 되돌리기 실패: {}", ue.detail);
+                    }
+                }
+                return Err(e);
+            }
+        }
+        Ok(step)
     }
 
     /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
@@ -1069,6 +1132,7 @@ impl DocEngine {
             skipped: 0,
             cells: None,
             keep_caret: false,
+            left_out: Vec::new(),
         }
     }
 
@@ -1237,6 +1301,8 @@ struct Step {
     applied: Vec<Applied>,
     caret: TextPos,
     skipped: u32,
+    /// 서식을 입힐 문단이 모두 잠겼다. 묶음의 명령이 다 그러면 이것으로 거절한다(`DocEngine::exec_paste`).
+    shut: Option<EngineError>,
     /// 표 명령이 고른 칸(`EditResult.cells`).
     cells: Option<crate::protocol::CellSel>,
 }
@@ -1301,6 +1367,9 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         // 가져온다, M3a 계획 64-70행). `apply`는 이 질문으로 실패하지 않고 잠긴 문단을 건너뛴다(`exec_format`).
         EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. } | EditCmd::SetBlockKind { .. } => {
             Ok(format::targets(core, cmd)?.into_iter().map(|t| (t.pos, Need::Text)).collect())
+        }
+        EditCmd::PasteFormat { start, end, .. } => {
+            Ok(format::paras_in_range(core, start, end).into_iter().map(|p| (p, Need::Text)).collect())
         }
         // 스타일은 단위 줄 배치를 버려야 하므로 품은 최상위 문단을 통째로 묻는다. `apply`는 잠긴 문단을
         // 건너뛴다(`exec_format`의 `format_locked`: 단위가 통째로 열려야 한다).

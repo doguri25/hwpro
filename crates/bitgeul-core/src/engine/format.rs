@@ -34,7 +34,7 @@ use super::cell;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{marks, style, zone, zone_edit};
+use super::{brush, marks, style, zone, zone_edit};
 use crate::protocol::{
     Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -45,11 +45,12 @@ use crate::protocol::{
 const LANGS: usize = 7;
 
 /// 모양 명령 전에 잡아 두는 문단 하나의 값. `at`은 그 문단의 처음(offset 0), `runs`는 문단 전체의
-/// 글자 모양 구간 JSON(`get_char_shape_runs*` 그대로).
+/// 글자 모양 구간 JSON(`get_char_shape_runs*` 그대로). 글이 없는 문단은 구간이 없어 이어 칠 글의 모양을 `tail`에 적는다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParaSave {
     pub at: TextPos,
     pub runs: String,
+    pub tail: Option<u32>,
     pub para_shape: u16,
     pub style: u8,
 }
@@ -299,6 +300,15 @@ pub(crate) struct Target {
     pub span: (u32, u32),
 }
 
+/// 문단 하나에 할 일.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Job {
+    /// rhwp 서식 함수에 줄 JSON(스타일은 빈 글).
+    Json(String),
+    /// 정해 둔 모양 번호(서식 옮기기).
+    Look(brush::Stroke),
+}
+
 pub(crate) fn is_format_cmd(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
@@ -369,6 +379,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         }
     };
     match cmd {
+        EditCmd::PasteFormat { start, end, .. } => range(start, end),
         EditCmd::FormatChars { start, end, props } => {
             range(start, end)?;
             check_char_props(props).map_err(bad_args)
@@ -411,10 +422,11 @@ pub(crate) fn paras_in_range(_core: &DocumentCore, start: &TextPos, end: &TextPo
     (leaf(start)..=leaf(end)).map(|p| with_leaf(start, p, 0)).collect()
 }
 
-/// 모양 명령이 입힐 문단들(문서 차례). 글자 명령은 빈 구간 문단을 뺀다. 위치 검사를 마친 명령만 온다.
+/// 모양 명령이 입힐 문단들(문서 차례). 글자 명령은 빈 구간 문단을 뺀다. 다만 서식을 옮길 때는 글이 없는 문단에도 이어 칠 글의 모양을
+/// 입힌다. 위치 검사를 마친 명령만 온다.
 pub(crate) fn targets(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<Target>, EngineError> {
     match cmd {
-        EditCmd::FormatChars { start, end, .. } => {
+        EditCmd::FormatChars { start, end, props } => {
             let (first, last) = (leaf(start), leaf(end));
             let mut out = Vec::new();
             for pos in paras_in_range(core, start, end) {
@@ -422,7 +434,7 @@ pub(crate) fn targets(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<Target>,
                 let len = para_len(core, &pos)?;
                 let s = if p == first { start.offset } else { 0 };
                 let e = if p == last { end.offset } else { len };
-                if s < e {
+                if s < e || (len == 0 && props.brush.is_some()) {
                     out.push(Target { pos, span: (s, e) });
                 }
             }
@@ -593,6 +605,7 @@ pub(crate) fn para_len(core: &DocumentCore, pos: &TextPos) -> Result<u32, Engine
 fn capture(core: &mut DocumentCore, at: &TextPos) -> Result<ParaSave, EngineError> {
     let p = paragraph(core, at)?;
     let (len, para_shape, style) = (p.char_offsets.len(), p.para_shape_id, p.style_id);
+    let tail = (len == 0).then(|| p.char_shapes.first().map_or(0, |r| r.char_shape_id));
     let (sec, parent) = (at.section as usize, at.para as usize);
     let runs = if at.cell.is_empty() {
         core.get_char_shape_runs_native(sec, parent, 0, len)
@@ -600,7 +613,7 @@ fn capture(core: &mut DocumentCore, at: &TextPos) -> Result<ParaSave, EngineErro
         core.get_char_shape_runs_in_cell_by_path_native(sec, parent, &path_of(at), 0, len)
     }
     .map_err(rhwp_err("모양 구간 잡기"))?;
-    Ok(ParaSave { at: at.clone(), runs, para_shape, style })
+    Ok(ParaSave { at: at.clone(), runs, tail, para_shape, style })
 }
 
 /// 편집 지도를 처음이면 항등으로 만든다(본문은 구역, 칸은 구역과 그 칸 목록).
@@ -625,6 +638,14 @@ fn plan_one(core: &DocumentCore, cmd: &EditCmd, t: &Target, shared: &str) -> Res
             Ok((!m.is_empty()).then(|| Value::Object(m).to_string()))
         }
         _ => Ok(Some(shared.to_owned())),
+    }
+}
+
+/// 문단 하나에 할 일을 한다(본문, 칸, 글상자).
+pub(super) fn apply_job(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job: &Job) -> Result<(), EngineError> {
+    match job {
+        Job::Json(json) => apply_one(core, cmd, t, json),
+        Job::Look(stroke) => brush::apply(core, t, stroke),
     }
 }
 
@@ -768,7 +789,7 @@ impl Window {
     fn needs_full(core: &DocumentCore, cmd: &EditCmd, p: &Paragraph) -> bool {
         let head_cmd = match cmd {
             EditCmd::ApplyStyle { .. } => true,
-            EditCmd::FormatParas { props, .. } => props.head.is_some(),
+            EditCmd::FormatParas { props, .. } => props.head.is_some() || props.brush.is_some(),
             // 모양 id를 바로 준다: 다른 문단을 찾지 않고, 번호는 배치 끝에 엔진이 다시 매긴다(`DocEngine::renumber`).
             EditCmd::SetBlockKind { .. } => false,
             _ => true,
@@ -796,13 +817,18 @@ impl Window {
     }
 
     /// 본문 문단 `t` 하나에 명령을 입힌다(창 또는 구역 그대로).
-    fn apply(&mut self, core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> Result<(), EngineError> {
+    fn apply(&mut self, core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job: &Job) -> Result<(), EngineError> {
+        if matches!(job, Job::Look(stroke) if !stroke.flows()) {
+            // 줄도 뒤 문단도 그대로다.
+            self.dirty = true;
+            return apply_job(core, cmd, t, job);
+        }
         let (s, i) = (self.section as usize, t.pos.para as usize);
         let sec = core.document().sections.get(s).ok_or_else(EngineError::bad_position)?;
         let p = sec.paragraphs.get(i).ok_or_else(EngineError::bad_position)?;
         if Self::needs_full(core, cmd, p) {
             self.settle(core)?;
-            return apply_one(core, cmd, t, json);
+            return apply_job(core, cmd, t, job);
         }
         let lined = |p: &Paragraph| !p.line_segs.is_empty();
         let n = sec.paragraphs.len();
@@ -830,7 +856,7 @@ impl Window {
         section.paragraphs = window;
         self.dirty = true;
         let tw = Target { pos: TextPos { para: i_w as u32, ..t.pos.clone() }, span: t.span };
-        let done = apply_one(core, cmd, &tw, json);
+        let done = apply_job(core, cmd, &tw, job);
 
         // 되돌려 끼운다(실패했어도).
         let section = core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
@@ -915,13 +941,18 @@ pub(crate) fn exec_targets(
         return Ok((Applied { forward, undo, caret }, executed));
     }
     check_doc(core, cmd, font_addable)?;
-    let shared = match cmd {
-        EditCmd::FormatChars { props, .. } => char_json(props),
-        EditCmd::FormatParas { props, .. } => Value::Object(para_keys(props)).to_string(),
-        EditCmd::ApplyStyle { .. } => String::new(),
-        _ => return Err(EngineError::bad_position()),
+    let jobs = match brush::plan(core, cmd, targets)? {
+        Some(jobs) => jobs,
+        None => {
+            let shared = match cmd {
+                EditCmd::FormatChars { props, .. } => char_json(props),
+                EditCmd::FormatParas { props, .. } => Value::Object(para_keys(props)).to_string(),
+                EditCmd::ApplyStyle { .. } => String::new(),
+                _ => return Err(EngineError::bad_position()),
+            };
+            targets.iter().map(|t| Ok(plan_one(core, cmd, t, &shared)?.map(Job::Json))).collect::<Result<Vec<_>, EngineError>>()?
+        }
     };
-    let jobs = targets.iter().map(|t| plan_one(core, cmd, t, &shared)).collect::<Result<Vec<_>, _>>()?;
     if jobs.iter().all(Option::is_none) {
         // 모두 이미 그 값이다. 모형도 편집 지도도 건드리지 않는다.
         let undo = Undo::Restyle { saves: Saves::default() };
@@ -937,27 +968,23 @@ pub(crate) fn exec_targets(
     let pending = Pending::begin(core, first.pos.section, first.pos.para as usize, last.pos.para as usize)?;
     // 부를 문단이 둘 이상일 때만 창을 쓴다(하나면 구역을 한 번 다시 짜는 것은 같다).
     let mut window = if jobs.iter().flatten().count() > 1 { Window::new(core, cmd, &first.pos) } else { None };
-    for (t, job) in targets.iter().zip(&jobs) {
-        let Some(json) = job else { continue };
-        let done = match window.as_mut() {
-            Some(w) => w.apply(core, cmd, t, json),
-            None => apply_one(core, cmd, t, json),
-        };
-        if let Err(e) = done {
-            // 이미 바꾼 문단(일부 바뀌었을 수 있다)과 그 때문에 줄 배치가 바뀐 문단을 입히기 전으로 되살린다.
-            if let Err(re) = pending.finish(core).put(core) {
-                eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
-            }
-            return Err(e);
+    let mut done = targets.iter().zip(&jobs).try_for_each(|(t, job)| match (job, window.as_mut()) {
+        (None, _) => Ok(()),
+        (Some(job), Some(w)) => w.apply(core, cmd, t, job),
+        (Some(job), None) => apply_job(core, cmd, t, job),
+    });
+    let quiet = jobs.iter().flatten().any(|j| matches!(j, Job::Look(stroke) if !stroke.flows()));
+    done = done.and_then(|()| match window {
+        Some(w) => w.finish(core),
+        None if quiet => core.refresh_section_native(first.pos.section as usize).map_err(rhwp_err("서식 옮기기: 구역 다시 맞추기")),
+        None => Ok(()),
+    });
+    if let Err(e) = done {
+        // 이미 바꾼 문단(일부 바뀌었을 수 있다)과 그 때문에 줄 배치가 바뀐 문단을 입히기 전으로 되살린다.
+        if let Err(re) = pending.finish(core).put(core) {
+            eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
         }
-    }
-    if let Some(w) = window {
-        if let Err(e) = w.finish(core) {
-            if let Err(re) = pending.finish(core).put(core) {
-                eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
-            }
-            return Err(e);
-        }
+        return Err(e);
     }
     let layout = pending.finish(core);
     let mut executed = Executed::Unchanged;
@@ -1042,7 +1069,7 @@ fn exec_block(
     let mut done = Ok(());
     for t in &todo {
         done = match window.as_mut() {
-            Some(w) => w.apply(core, cmd, t, ""),
+            Some(w) => w.apply(core, cmd, t, &Job::Json(String::new())),
             None => apply_one(core, cmd, t, ""),
         };
         if done.is_err() {
@@ -1093,6 +1120,9 @@ fn restore(core: &mut DocumentCore, saves: &[ParaSave]) -> Result<(), EngineErro
                 core.set_char_shape_runs_in_cell_by_path_native(sec, parent, &path, 0, len, &s.runs)
             }
             .map_err(rhwp_err("되돌리기: 글자 모양 구간"))?;
+        }
+        if let Some(id) = s.tail.filter(|_| now.tail != s.tail) {
+            brush::para_mut(core, &s.at)?.apply_char_shape_range(0, 0, id);
         }
         let style_changed = now.style != s.style;
         if style_changed {

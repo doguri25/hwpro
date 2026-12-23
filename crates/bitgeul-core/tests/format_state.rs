@@ -206,6 +206,46 @@ fn catalog_lists() {
     assert_eq!(c.revision, e.revision());
 }
 
+/// 대체 글꼴 알림의 밑감: 고정 후보는 빼고, 문서에 적힌 이름과 쪽 그림에 적히는 이름을 짝지어 준다. 뒤의 것은 그 글꼴로 그린 쪽에서
+/// 읽은 이름과 같다.
+#[test]
+fn catalog_pairs_document_fonts_with_drawn_names() {
+    let mut core = rhwp::DocumentCore::from_bytes(&format_fixture(false)).unwrap();
+    let info = &mut core.document_mut().doc_info;
+    let written = ["신명 중명조", "신명 견고딕", "HYHeadLine-Medium", "가나다체"];
+    let first = info.font_faces[0].len() as u16;
+    let old: Vec<String> = info.font_faces[0].iter().map(|f| f.name.clone()).collect();
+    for name in written {
+        // `신명`은 한컴 전용 글꼴(HFT)이다. 바꿔 적는 규칙이 이 종류를 본다.
+        let alt_type = if name.starts_with("신명") { 2 } else { 1 };
+        info.font_faces[0].push(rhwp::model::style::Font { name: name.into(), alt_type, ..Default::default() });
+    }
+    let shape = info.char_shapes.len() as u32;
+    for i in 0..written.len() as u16 {
+        let mut c = info.char_shapes[0].clone();
+        c.raw_data = None;
+        c.font_ids[0] = first + i;
+        info.char_shapes.push(c);
+    }
+    info.raw_stream = None;
+    info.raw_stream_dirty = true;
+    for i in 0..written.len() {
+        let p = &mut core.document_mut().sections[0].paragraphs[1 + i];
+        p.apply_char_shape_range(0, p.text.chars().count(), shape + i as u32);
+    }
+    core.document_mut().sections[0].raw_stream = None;
+    let mut e = open(&core.export_hwp_native().unwrap());
+    let c = e.catalog().unwrap();
+    let pairs: Vec<(&str, &str)> = c.doc_fonts.iter().map(|f| (f.name.as_str(), f.drawn.as_str())).collect();
+    assert_eq!(pairs.iter().map(|p| p.0).collect::<Vec<_>>(), old.iter().map(String::as_str).chain(written).collect::<Vec<_>>());
+    let drawn = |n: &str| pairs.iter().find(|p| p.0 == n).unwrap().1;
+    assert_eq!((drawn("신명 중명조"), drawn("가나다체")), ("HY신명조", "가나다체"));
+    let svg = e.render_svg(0).unwrap();
+    for n in written {
+        assert!(svg.contains(&format!("font-family=\"&apos;{}&apos;", drawn(n))), "{n} → {}", drawn(n));
+    }
+}
+
 #[test]
 fn catalog_colors_cap_at_four() {
     let mut e = fixture();

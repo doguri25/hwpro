@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::CoreConfig;
-use bitgeul_core::engine::DocEngine;
+use bitgeul_core::engine::{Brush, DocEngine};
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
     BlockKind, BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
@@ -39,11 +39,11 @@ const TEXT_OPEN: [ZoneSpot; 5] =
 /// `spot`에서 여는 명령의 `number`.
 fn opened(spot: ZoneSpot, n: usize) -> bool {
     match spot {
-        ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n),
+        ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n) || n == 35,
         // 각주는 글과 모양(N6 ③), 통째로 지우기(N6 ②). 표 칸의 각주(15절)도 같다.
-        ZoneSpot::Footnote | ZoneSpot::NoteInCell => n <= 4 || (8..=9).contains(&n) || n == 28,
+        ZoneSpot::Footnote | ZoneSpot::NoteInCell => n <= 4 || (8..=9).contains(&n) || n == 28 || n == 35,
         // 머리말 안 표의 칸은 글과 모양, 쪽 번호 필드(14절). 표 구조와 머리말을 통째로 가리키는 명령은 닫혀 있다.
-        ZoneSpot::TableInHeader => n <= 4 || (8..=9).contains(&n) || n == 23,
+        ZoneSpot::TableInHeader => n <= 4 || (8..=9).contains(&n) || n == 23 || n == 35,
         _ => false,
     }
 }
@@ -53,7 +53,7 @@ fn open(hwpx: bool) -> DocEngine {
 }
 
 /// `at` 자리로 보내는 모든 명령. 자리를 받지 않는 명령(쪽 번호·용지·만들기·첫 쪽 감추기)만 없다. `pic`은 올려 둔 그림 이름.
-fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
+fn commands(at: &TextPos, pic: &str, brush: &Brush) -> Vec<EditCmd> {
     let (at, end) = (at.clone(), TextPos { offset: at.offset + 1, ..at.clone() });
     // 그 자리의 문단에 든 표·그림을 가리키는 꼴(칸 길이 새 자리를 지난다).
     let target = PicRef { section: at.section, para: at.para, cell: at.cell.clone(), control: 0 };
@@ -91,12 +91,13 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::SetBlockKind { start: at.clone(), end: at.clone(), block: BlockKind::Bullet },
         EditCmd::MakeNote { at: at.clone(), after: None },
         EditCmd::DropNote { at: at.clone(), control: None },
-        EditCmd::InsertTextAfter { at, control: 0, text: "가".into() },
+        EditCmd::InsertTextAfter { at: at.clone(), control: 0, text: "가".into() },
         EditCmd::TableAlign { table: t(), range, align: CellAlign::Top },
         EditCmd::TablePad { table: t(), range, pad: CellPad { left: Some(1), ..CellPad::default() } },
         EditCmd::TableTitle { table: t(), rows: 1 },
         EditCmd::TableRowHeight { table: t(), top: 0, bottom: 0, height: 3000 },
         EditCmd::TableEqualize { table: t(), range: CellRange { bottom: 1, ..range }, axis: EqualAxis::Height },
+        EditCmd::PasteFormat { start: at.clone(), end: TextPos { offset: at.offset + 1, ..at }, brush: Some(brush.clone()) },
     ]
 }
 
@@ -138,6 +139,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TableTitle { .. } => 32,
         EditCmd::TableRowHeight { .. } => 33,
         EditCmd::TableEqualize { .. } => 34,
+        EditCmd::PasteFormat { .. } => 35,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -159,11 +161,12 @@ fn every_command_is_refused_in_every_new_place() {
         let mut e = open(hwpx);
         let pic = e.put_picture(png_bytes(4, 4)).expect("그림 올리기").name;
         let body = ZoneSpot::Body.find(e.core_for_test());
+        let brush = e.copy_format(&body, &body).expect("서식 뜨기");
         let (text, bytes) = (all_text(&e), e.export_for_save().expect("내보내기").r1);
         for spot in NEW {
             let at = spot.find(e.core_for_test());
-            let cmds = commands(&at, &pic);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=34).collect(), "빠진 명령");
+            let cmds = commands(&at, &pic, &brush);
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=35).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

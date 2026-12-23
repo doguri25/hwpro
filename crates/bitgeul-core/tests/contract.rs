@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
+    CheckFinding, CheckResult, DocFont, LeftOut, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -188,6 +188,7 @@ fn edit_cmds() -> Vec<EditCmd> {
         },
         EditCmd::TableRowHeight { table: tbl_ref(), top: 1, bottom: 1, height: 2835 },
         EditCmd::TableEqualize { table: tbl_ref(), range: tbl_range(), axis: EqualAxis::Width },
+        EditCmd::PasteFormat { start: body(1, 0), end: body(3, 2), brush: None },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -328,7 +329,10 @@ fn doc_catalog() -> DocCatalog {
         doc_id: "d1".into(),
         revision: 7,
         styles: vec![StyleItem { id: 0, name: "바탕글".into() }, StyleItem { id: 2, name: "본문".into() }],
-        fonts: vec!["함초롬바탕".into(), "맑은 고딕".into()],
+        fonts: vec!["함초롬바탕".into(), "신명 중명조".into(), "맑은 고딕".into()],
+        doc_fonts: [("함초롬바탕", "함초롬바탕"), ("신명 중명조", "HY신명조")]
+            .map(|(name, drawn)| DocFont { name: name.into(), drawn: drawn.into() })
+            .into(),
         colors: vec!["#c00000".into()],
         bullet: None,
         numbering: Some(1),
@@ -450,6 +454,7 @@ fn edit_result() -> EditResult {
         skipped: 0,
         cells: None,
         keep_caret: false,
+        left_out: vec![LeftOut::Font("신명조".into()), LeftOut::Head, LeftOut::Tabs, LeftOut::Border],
     }
 }
 /// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
@@ -835,7 +840,8 @@ fn edit_cmds_roundtrip() {
             "TableTitle",
             "TableBorder",
             "TableRowHeight",
-            "TableEqualize"
+            "TableEqualize",
+            "PasteFormat"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -1302,6 +1308,14 @@ fn edit_result_has_skipped_key() {
     with.skipped = 3;
     let back: EditResult = serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
     assert_eq!(back.skipped, 3);
+}
+
+#[test]
+fn edit_result_without_left_out_has_no_key() {
+    let none = EditResult { left_out: vec![], ..edit_result() };
+    let json = serde_json::to_value(&none).unwrap();
+    assert!(!json.as_object().unwrap().contains_key("leftOut"));
+    assert_eq!(serde_json::from_value::<EditResult>(json).unwrap(), none);
 }
 
 #[test]

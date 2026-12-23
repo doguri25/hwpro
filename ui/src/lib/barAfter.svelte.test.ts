@@ -169,9 +169,7 @@ test('칸을 고르고 Alt+C를 누르면 고른 칸마다 입히고 기억은 �
     return docEdit.call(h.fake, id, cmds.map((c) => ('start' in c && c.start.cell.length > 0 ? { ...c, start: body(c.start), end: body(c.end) } : c) as EditCmd));
   });
   await altC();
-  const chars = sent.flat().filter((c) => c.kind === 'FormatChars');
-  expect(chars).toHaveLength(2);
-  expect(chars.map((c) => c.kind === 'FormatChars' && [c.start.cell.at(-1)?.cell, c.props.size])).toEqual([[2, 1000], [3, 1000]]);
+  expect(sent.flat().map((c) => c.kind === 'PasteFormat' && c.start.cell.at(-1)?.cell)).toEqual([2, 3]);
   expect(sent).toHaveLength(1);
   spy.mockRestore();
   expect(note()).toContain('서식을 입혔습니다');
@@ -179,7 +177,7 @@ test('칸을 고르고 Alt+C를 누르면 고른 칸마다 입히고 기억은 �
   await key(paper(), 'ArrowRight', { shiftKey: true });
   h.fake.calls.length = 0;
   await altC();
-  expect(edits().find((c) => c.kind === 'FormatChars')).toMatchObject({ props: { size: 1000 } });
+  expect(edits().map((c) => c.kind)).toEqual(['PasteFormat']);
 });
 
 test('조합 중 Alt+G도 조합 글을 넣고 쪽 막대를 연다', async () => {

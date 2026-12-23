@@ -60,7 +60,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 46 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 47 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -702,6 +702,17 @@ describe('모양 계약', () => {
     expect(isFormatState({ ...formatStateJson, paras: { ...formatStateJson.paras, head: 'list' } })).toBe(false);
     expect(isDocCatalog({ ...docCatalogJson, fontAddable: undefined })).toBe(false);
     expect(isDocCatalog({ ...docCatalogJson, styles: [{ id: 0 }] })).toBe(false);
+    expect(isDocCatalog({ ...docCatalogJson, docFonts: ['바탕'] })).toBe(false);
+  });
+
+  test('서식 붙이기 명령과 뺀 것', () => {
+    const cmd = (find('edit_cmds.json') as { kind: string }[]).find((c) => c.kind === 'PasteFormat');
+    expect(isEditCmd(cmd)).toBe(true);
+    expect(isEditCmd({ ...cmd, brush: null })).toBe(false);
+    expect(editResultJson.leftOut).toEqual([{ kind: 'font', name: '신명조' }, { kind: 'head' }, { kind: 'tabs' }, { kind: 'border' }]);
+    const { leftOut: _, ...none } = editResultJson;
+    expect(isEditResult(none)).toBe(true);
+    for (const leftOut of [[], [{ kind: 'font' }], [{ kind: 'head', name: 'a' }], [{ kind: 'style' }]]) expect(isEditResult({ ...editResultJson, leftOut }), JSON.stringify(leftOut)).toBe(false);
   });
 
   test('마크다운 문단의 종류(W2)', () => {
@@ -727,7 +738,7 @@ describe('모양 계약', () => {
     await expect(b.docCatalog('d1')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
   });
 
-  test('docFormat·docCatalog는 doc_format·doc_catalog로 보낸다', async () => {
+  test('docFormat·docCatalog·docCopyFormat은 doc_format·doc_catalog·doc_copy_format으로 보낸다', async () => {
     const sent: { url: string; body: unknown }[] = [];
     vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
       sent.push({ url, body: JSON.parse(init.body) });
@@ -736,6 +747,7 @@ describe('모양 계약', () => {
     try {
       await createBackend().docFormat('d1', P, P);
       await createBackend().docCatalog('d1');
+      await createBackend().docCopyFormat('d1', P, P);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -743,6 +755,8 @@ describe('모양 계약', () => {
     expect(sent[0].body).toEqual({ docId: 'd1', start: P, end: P });
     expect(sent[1].url.endsWith('/cmd/doc_catalog')).toBe(true);
     expect(sent[1].body).toEqual({ docId: 'd1' });
+    expect(sent[2].url.endsWith('/cmd/doc_copy_format')).toBe(true);
+    expect(sent[2].body).toEqual({ docId: 'd1', start: P, end: P });
   });
 });
 

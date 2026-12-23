@@ -595,7 +595,7 @@ export class EditorSession {
       return i.done({ step, ok: true, result: null });
     }
     const cmd = step.cmd;
-    if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle' && cmd.kind !== 'SetBlockKind') return i.done({ step, ok: false, result: null });
+    if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle' && cmd.kind !== 'PasteFormat' && cmd.kind !== 'SetBlockKind') return i.done({ step, ok: false, result: null });
     if (cmd.kind === 'ApplyStyle' && this.zoneKind) {
       this.onNote?.(refusedIn(this.zoneKind, 'style'));
       return i.done(null);

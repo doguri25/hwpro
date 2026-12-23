@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine::Brush;
+
 /// 문서 형식. 열기 전이나 실패했을 때는 화면부에 `null`로 간다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -689,6 +691,18 @@ pub enum EditCmd {
     /// `start..end`가 걸친 문단 전부에 문서에 있는 문단 스타일을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     ApplyStyle { start: TextPos, end: TextPos, style: u32 },
+    /// `doc_copy_format`이 기억한 글자 모양과 문단 모양을 `start..end`에 그대로 입힌다. 글이 없는 문단에는 이어 칠 글의 모양을
+    /// 입힌다. 스타일은 바꾸지 않는다. 기억한 것이 없거나 마크다운·odt면 `BAD_ARGS`. 잠긴 문단은 건너뛰고 `skipped`에 센다. 칸
+    /// 여럿은 칸마다 하나씩 한 묶음으로 보낸다: 통째로 잠긴 칸이 섞여도 되고, 모두 잠겼을 때만 `PART_LOCKED`다. 다른 문서에서 떠 온
+    /// 것 가운데 이 문서에 없어 뺀 것은 `EditResult.left_out`에 있다.
+    #[serde(rename_all = "camelCase")]
+    PasteFormat {
+        start: TextPos,
+        end: TextPos,
+        /// 기억한 모양. 문서 관리자가 채운다. 화면은 보내지도 받지도 않는다.
+        #[serde(skip)]
+        brush: Option<Brush>,
+    },
     /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운만. 다른 형식은 거절). 결과 커서는 `end`다.
     /// 태그가 `kind`라서 종류의 JSON 열쇠는 `block`이다.
     #[serde(rename_all = "camelCase")]
@@ -963,6 +977,9 @@ pub struct CharProps {
     /// 줄 안 코드(W3, 마크다운만).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<bool>,
+    /// 통째로 입힐 모양(`EditCmd::PasteFormat`). 엔진이 넣고 기록(다시 하기)에만 쓴다. 있으면 다른 값은 비었다.
+    #[serde(skip)]
+    pub brush: Option<Brush>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1014,6 +1031,9 @@ pub struct ParaProps {
     pub space_before: Option<i32>,
     pub space_after: Option<i32>,
     pub head: Option<HeadSet>,
+    /// `CharProps.brush`와 같다.
+    #[serde(skip)]
+    pub brush: Option<Brush>,
 }
 
 /// 범위의 글자 값. 섞이면 None(JSON null).
@@ -1150,14 +1170,26 @@ pub struct DocCatalog {
     pub doc_id: DocId,
     pub revision: u64,
     pub styles: Vec<StyleItem>,
+    /// 고를 수 있는 글꼴: 문서의 한글 글꼴 표와 고정 후보(`FIXED_FONTS`).
     pub fonts: Vec<String>,
+    /// 문서의 한글 글꼴 표만. 글에 쓰지 않는 것도 든다.
+    pub doc_fonts: Vec<DocFont>,
     pub colors: Vec<String>,
     pub bullet: Option<u16>,
     pub numbering: Option<u16>,
     pub font_addable: bool,
 }
 
-/// `doc_format`의 인자.
+/// 문서 글꼴 표의 이름과 그 글꼴로 그릴 때 쪽 그림(SVG)에 적히는 첫 이름. rhwp는 화면에 없을 글꼴을 비슷한 것으로 바꿔 적는다
+/// (신명 중명조 → HY신명조). 그대로면 둘이 같다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocFont {
+    pub name: String,
+    pub drawn: String,
+}
+
+/// `doc_format`·`doc_copy_format`의 인자.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormatArgs {
@@ -1713,6 +1745,20 @@ pub struct EditResult {
     /// `caret`을 쓰지 않는다. 용지가 바뀌면 같은 글 자리의 네모는 달라지므로 화면이 다시 묻는다. 거짓이면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_caret: bool,
+    /// `PasteFormat`이 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
+}
+
+/// 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "camelCase")]
+pub enum LeftOut {
+    Font(String),
+    /// 글머리표·번호·개요.
+    Head,
+    Tabs,
+    Border,
 }
 
 /// 선택 사각형 하나. 쪽 px@96dpi.

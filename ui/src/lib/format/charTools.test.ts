@@ -16,7 +16,7 @@ function state(chars: Partial<Record<keyof CharVals, unknown>> = {}, first: Part
   };
 }
 const catalog = (colors: string[]): DocCatalog => ({
-  docId: 'd1', revision: 1, styles: [], fonts: [], colors, bullet: null, numbering: null, fontAddable: true,
+  docId: 'd1', revision: 1, styles: [], fonts: [], docFonts: [], colors, bullet: null, numbering: null, fontAddable: true,
 });
 
 describe('charItems main row', () => {

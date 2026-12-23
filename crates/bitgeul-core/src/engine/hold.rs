@@ -30,6 +30,7 @@ fn stays(core: &DocumentCore, cmd: &EditCmd) -> Option<(u32, u32)> {
         EditCmd::InsertText { at, .. } => (at, at),
         EditCmd::DeleteRange { from, to } => (from, to),
         EditCmd::ReplaceRange { start, end, .. }
+        | EditCmd::PasteFormat { start, end, .. }
         | EditCmd::FormatChars { start, end, .. }
         | EditCmd::FormatParas { start, end, .. } => (start, end),
         // 본문 문단을 나누고 합치면 최상위 문단 수가 바뀐다.

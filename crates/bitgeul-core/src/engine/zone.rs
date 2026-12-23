@@ -186,6 +186,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
         | EditCmd::JoinWithPrevious { .. }
+        | EditCmd::PasteFormat { .. }
         | EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. } => true,
         // 쪽 번호 필드(N5 ④). 머리말 안 표의 칸에도 넣는다.

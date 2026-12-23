@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { familiesOf, ro, shownFont, FontSubs } from './substitutes.svelte';
 
 const has = (...names: string[]) => (n: string) => names.includes(n);
+const same = (...names: string[]) => names.map((name) => ({ name, drawn: name }));
 
 describe('대체 글꼴', () => {
   it('font-family 목록을 읽는다(따옴표와 역슬래시 포함)', () => {
@@ -40,7 +41,7 @@ describe('대체 글꼴', () => {
     // 문서 글꼴을 아직 모르면 아무것도 말하지 않는다.
     expect(subs.list('a')).toEqual([]);
     expect(subs.count('a')).toBe(2);
-    subs.docFonts('a', ['함초롬바탕', '휴먼명조']);
+    subs.docFonts('a', same('함초롬바탕', '휴먼명조'));
     expect(subs.list('a')).toEqual([
       { name: '함초롬바탕', shown: '바탕(앱에 든 무료 글꼴)' },
       { name: '휴먼명조', shown: '시스템 기본 글꼴' },
@@ -57,7 +58,21 @@ describe('대체 글꼴', () => {
       root.append(t);
     }
     subs.seen('a', root);
-    subs.docFonts('a', ['함초롬바탕']);
+    subs.docFonts('a', same('함초롬바탕'));
     expect(subs.list('a').map((x) => x.name)).toEqual(['함초롬바탕']);
+  });
+
+  it('그릴 때 이름이 바뀌는 글꼴은 문서에 적힌 이름으로 알린다', () => {
+    const subs = new FontSubs(has('Batang'));
+    const root = document.createElement('div');
+    for (const f of ["'HY신명조','Batang',serif", "'HY견고딕',sans-serif"]) {
+      const t = document.createElement('text');
+      t.setAttribute('font-family', f);
+      root.append(t);
+    }
+    subs.seen('a', root);
+    // 두 이름이 한 글꼴로 그려질 수 있다. HY견고딕은 문서에 없는 고정 후보라 말하지 않는다.
+    subs.docFonts('a', [{ name: '신명 중명조', drawn: 'HY신명조' }, { name: '신명 태명조', drawn: 'HY신명조' }]);
+    expect(subs.list('a')).toEqual(['신명 중명조', '신명 태명조'].map((name) => ({ name, shown: '바탕(앱에 든 무료 글꼴)' })));
   });
 });

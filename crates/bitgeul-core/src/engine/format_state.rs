@@ -12,7 +12,9 @@
 use std::collections::HashMap;
 
 use rhwp::model::control::Control;
+use rhwp::model::document::DocInfo;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::style_resolver::{primary_font_name, resolve_styles};
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
 use rhwp::DocumentCore;
 
@@ -27,9 +29,14 @@ use super::DocEngine;
 use crate::markdown::Mark;
 use crate::preserve::Need;
 use crate::protocol::{
-    Align, CharMix, CharVals, DocCatalog, FormatState, HeadKind, LineSpacingVal, ParaMix, ParaVals, TextPos,
+    Align, CharMix, CharVals, DocCatalog, DocFont, FormatState, HeadKind, LineSpacingVal, ParaMix, ParaVals, TextPos,
     FIXED_FONTS, USED_COLORS_MAX,
 };
+
+/// 글자 모양의 언어 칸 수.
+const LANGS: usize = 7;
+/// 쪽 그림의 해상도(글꼴 이름에는 영향이 없다).
+const SCREEN_DPI: f64 = 96.0;
 
 /// 수정 번호마다 한 번 계산한 카탈로그와 계산한 횟수(시험에서 읽는다).
 #[derive(Debug, Default)]
@@ -119,6 +126,26 @@ fn caret_shape_id(p: &Paragraph, offset: usize) -> u32 {
     }
     let at = offset.saturating_sub(1).min(len - 1);
     shape_ids(p, at, at + 1).first().copied().unwrap_or(0)
+}
+
+/// 범위의 첫 글자의 모양 번호. 커서거나 범위에 글자가 없으면 `start` 앞 글자의 것(`FormatState.chars_first`와 같은 자리).
+pub(super) fn first_shape_id(core: &DocumentCore, start: &TextPos, end: &TextPos) -> Result<u32, EngineError> {
+    for p in [start, end] {
+        if p.offset > format::para_len(core, p)? {
+            return Err(EngineError::bad_position());
+        }
+    }
+    let (first, last) = (leaf_of(start), leaf_of(end));
+    for leaf in first..=last {
+        let p = paragraph(core, &at_para(start, leaf))?;
+        let s = if leaf == first { start.offset as usize } else { 0 };
+        let e = if leaf == last { end.offset as usize } else { p.char_offsets.len() };
+        if let Some(&id) = shape_ids(p, s, e).first() {
+            return Ok(id);
+        }
+    }
+    let at = if first == last { start.offset as usize } else { 0 };
+    Ok(caret_shape_id(paragraph(core, start)?, at))
 }
 
 fn align_of(a: Alignment) -> Align {
@@ -220,6 +247,21 @@ impl<'a> CharTable<'a> {
         self.memo.insert(id, v.clone());
         v
     }
+}
+
+/// 문서 한글 글꼴 표의 이름(`names`, 겹침 없음)마다 쪽 그림에 적히는 첫 이름. 바꿔 적는 규칙은 rhwp의 것을 그대로 부른다: 글꼴마다
+/// 글자 모양 하나뿐인 모양 표를 만들어 풀게 한다.
+fn drawn_fonts(info: &DocInfo, names: &[String]) -> Vec<DocFont> {
+    let faces = info.font_faces.first().map_or(&[][..], Vec::as_slice);
+    let at = |name: &String| faces.iter().position(|f| f.name == *name).unwrap_or(0) as u16;
+    let probe = DocInfo {
+        font_faces: info.font_faces.clone(),
+        char_shapes: names.iter().map(|n| CharShape { font_ids: [at(n); LANGS], ..CharShape::default() }).collect(),
+        ..DocInfo::default()
+    };
+    let drawn = resolve_styles(&probe, SCREEN_DPI).char_styles;
+    let first = |i: usize| drawn.get(i).map(|s| primary_font_name(s.font_family_for_lang(0)).to_string());
+    names.iter().enumerate().map(|(i, n)| DocFont { name: n.clone(), drawn: first(i).filter(|d| !d.is_empty()).unwrap_or_else(|| n.clone()) }).collect()
 }
 
 impl DocEngine {
@@ -340,6 +382,7 @@ impl DocEngine {
                 }
             }
         }
+        let doc_fonts = drawn_fonts(&core.document().doc_info, &fonts);
         for f in FIXED_FONTS {
             if !fonts.iter().any(|n| n == f) {
                 fonts.push(f.to_string());
@@ -350,6 +393,7 @@ impl DocEngine {
             revision: self.revision,
             styles: style::para_styles(core),
             fonts,
+            doc_fonts,
             colors: used_colors(core),
             bullet: style::first_bullet(core),
             numbering: style::first_numbering(core),

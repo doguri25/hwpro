@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::engine::{DocEngine, EngineError};
+use crate::engine::{Brush, DocEngine, EngineError};
 use crate::fsio;
 use crate::history;
 use crate::protocol::{
@@ -66,6 +66,8 @@ pub(crate) enum Job {
     Tables { pages: Vec<u32>, reply: Reply<DocTables> },
     /// 지금 모양 값(M3d). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
+    /// 서식 뜨기. 문서를 바꾸지 않는다.
+    CopyFormat { start: TextPos, end: TextPos, reply: Reply<Brush> },
     PageNumber { page: u32, reply: Reply<PageNumberState> },
     Zone { page: u32, which: MarginKind, at: Option<(f32, f32)>, reply: Reply<ZoneInfo> },
     PageSetup { page: u32, reply: Reply<PageSetup> },
@@ -145,6 +147,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::FormatState { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::CopyFormat { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::PageNumber { reply, .. } => {
@@ -635,6 +640,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 publish(shared, e, revision, side);
                 r
             }),
+            Job::CopyFormat { start, end, reply } => run_job(id, &mut engine, shared, reply, |e| e.copy_format(&start, &end)),
             Job::PageNumber { page, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.page_number_state(page).map(|mut r| {
                     r.doc_id = id.to_string();

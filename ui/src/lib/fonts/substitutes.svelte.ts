@@ -1,6 +1,7 @@
 // 대체 글꼴 알림: 그린 쪽 SVG의 font-family 목록(rhwp가 만든 "적힌 글꼴, 대체 후보…")에서, 적힌 글꼴이 이 컴퓨터에
 // 없을 때 화면이 실제로 쓰는 후보를 고른다. 글자 배치는 핵심부의 너비표가 정하므로 이것은 모양 알림일 뿐이다.
 import { SvelteMap } from 'svelte/reactivity';
+import type { DocFont } from '../protocol';
 
 export interface Substitute {
   /** 문서에 적힌 글꼴 이름. */
@@ -84,7 +85,7 @@ export function browserFonts(): (name: string) => boolean {
 export class FontSubs {
   private docs = new SvelteMap<string, Substitute[]>();
   private tried = new Map<string, Set<string>>();
-  private names = new SvelteMap<string, Set<string>>();
+  private names = new SvelteMap<string, readonly DocFont[]>();
 
   constructor(private available: (name: string) => boolean = browserFonts()) {}
 
@@ -108,11 +109,11 @@ export class FontSubs {
   }
 
   /**
-   * 문서 글꼴 표의 이름(`doc_catalog`). 그린 SVG의 이름은 rhwp가 바꿔 쓴 것(HCI Poppy→Palatino Linotype)이나 수식의
-   * 정해 둔 글꼴일 수 있어, 이 표에 든 이름만 말한다.
+   * 문서의 한글 글꼴 표(`doc_catalog`의 `docFonts`). 그린 SVG의 이름은 rhwp가 바꿔 쓴 것(신명 중명조→HY신명조)이나 수식의
+   * 정해 둔 글꼴일 수 있다. 그릴 때의 이름으로 찾아 문서에 적힌 이름으로 말하고, 표에 없는 것은 말하지 않는다.
    */
-  docFonts(docId: string, fonts: readonly string[]): void {
-    this.names.set(docId, new Set(fonts));
+  docFonts(docId: string, fonts: readonly DocFont[]): void {
+    this.names.set(docId, fonts);
   }
 
   /** 그린 쪽에서 찾은 없는 글꼴 수(거르기 전). */
@@ -121,7 +122,7 @@ export class FontSubs {
   }
 
   list(docId: string): readonly Substitute[] {
-    const names = this.names.get(docId);
-    return names ? (this.docs.get(docId) ?? []).filter((x) => names.has(x.name)) : [];
+    const fonts = this.names.get(docId) ?? [];
+    return (this.docs.get(docId) ?? []).flatMap(({ name, shown }) => fonts.filter((f) => f.drawn === name).map((f) => ({ name: f.name, shown })));
   }
 }

@@ -29,5 +29,20 @@
   "pageCount": 2,
   "picture": null,
   "skipped": 0,
-  "cells": null
+  "cells": null,
+  "leftOut": [
+    {
+      "kind": "font",
+      "name": "신명조"
+    },
+    {
+      "kind": "head"
+    },
+    {
+      "kind": "tabs"
+    },
+    {
+      "kind": "border"
+    }
+  ]
 }
