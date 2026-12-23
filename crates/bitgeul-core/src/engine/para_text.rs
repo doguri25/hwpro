@@ -37,19 +37,33 @@ impl DocEngine {
         let mut out = Vec::new();
         for (si, section) in self.core.document().sections.iter().enumerate() {
             for (pi, para) in section.paragraphs.iter().enumerate() {
-                let mut text = String::with_capacity(para.text.len());
-                push_clean(&mut text, &para.text);
-                fold_cells(para, &mut text);
                 out.push(ParaRow {
                     section: u32::try_from(si).unwrap_or(u32::MAX),
                     para: u32::try_from(pi).unwrap_or(u32::MAX),
                     own_len: u32::try_from(para.text.chars().count()).unwrap_or(u32::MAX),
-                    text,
+                    text: row_text(para),
                 });
             }
         }
         out
     }
+
+    /// 구역 0의 최상위 문단 수.
+    pub(crate) fn top_count(&self) -> usize {
+        self.core.document().sections.first().map_or(0, |s| s.paragraphs.len())
+    }
+
+    /// 구역 0의 최상위 문단 하나의 견주는 글(`para_texts`와 같은 글). 글자를 칠 때 문서 전체를 읽지 않으려고 쓴다.
+    pub(crate) fn top_text(&self, para: usize) -> Option<String> {
+        self.core.document().sections.first()?.paragraphs.get(para).map(row_text)
+    }
+}
+
+fn row_text(para: &Paragraph) -> String {
+    let mut text = String::with_capacity(para.text.len());
+    push_clean(&mut text, &para.text);
+    fold_cells(para, &mut text);
+    text
 }
 
 /// 문단의 표 칸 문단 글을 `text_walk` 차례로 잇는다(칸 안 표는 재귀).

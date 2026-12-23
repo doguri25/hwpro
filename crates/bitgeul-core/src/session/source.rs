@@ -34,7 +34,7 @@ use crate::markdown::{self, Block, FragKind, MdEdits, NewFrag, SourceMap, Span, 
 use crate::odt::{self, FragKind as OdtFragKind, OdtMap, SaveError as OdtSaveError};
 use crate::protocol::{BlockKind, DocFormat, EditCmd, ErrorCode, SaveReason, TextPos};
 
-use super::md_blocks;
+use super::{md_blocks, odt_blocks};
 use super::save::{archive_guard, relink_new_doc, ArchiveInfo, Dest, SaveCtx, SaveDoc, SaveOutcome};
 
 /// 문서의 원문 형식.
@@ -234,16 +234,16 @@ fn need(states: &[bool], a: &TextPos, b: &TextPos) -> Option<Result<(), EngineEr
     }
 }
 
-/// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT. ODT는 `check_odt_edit`). 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
-/// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(마크다운의 나누기·합치기는
-/// 종류 명령이 끼워진다, `md_blocks::expand`).
+/// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
+/// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
+/// 끼워진다, 마크다운은 `md_blocks::expand`, ODT는 `odt_blocks::expand`).
 pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCmd>) -> Result<Vec<EditCmd>, EngineError> {
     let md = match kind {
         SourceKind::Hancom if cmds.iter().any(|c| matches!(c, EditCmd::SetBlockKind { .. })) => {
             return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
         }
         SourceKind::Hancom => return Ok(cmds),
-        SourceKind::Odt(odt) => return check_odt_edit(odt, engine, &cmds).map(|()| cmds),
+        SourceKind::Odt(odt) => return odt_blocks::expand(odt, engine, cmds),
         SourceKind::Markdown(md) => md,
     };
     let text_cmd = |c: &EditCmd| {
@@ -292,7 +292,7 @@ pub(crate) fn block_state(kind: &SourceKind, engine: &DocEngine, start: &TextPos
 pub(crate) fn check_compose(kind: &SourceKind, engine: &DocEngine, at: &TextPos, text: &str) -> Result<(), EngineError> {
     let md = match kind {
         SourceKind::Hancom => return Ok(()),
-        SourceKind::Odt(odt) => return check_odt_compose(odt, engine, at, text),
+        SourceKind::Odt(odt) => return odt_blocks::check_compose(odt, engine, at, text),
         SourceKind::Markdown(md) => md,
     };
     if text.is_empty() {
@@ -343,13 +343,8 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
             if engine.is_composing() {
                 return Err(EngineError::edit_failed("composing"));
             }
-            let journal = engine.journal();
-            let paras = engine
-                .para_texts()
-                .into_iter()
-                .map(|(s, p, t)| (if s == 0 { journal.origin(0, p, &[]) } else { Origin::Unknown }, t))
-                .collect();
-            Ok(SaveBody::Odt(OdtSnap { doc: odt.clone(), revision: engine.revision(), paras }))
+            let rows = odt_blocks::rows(odt, engine)?;
+            Ok(SaveBody::Odt(OdtSnap { doc: odt.clone(), revision: engine.revision(), rows }))
         }
     }
 }
@@ -657,14 +652,13 @@ fn commit_bytes(
 // - 열기: 확장자 `.odt`로 고른다. `OdtMap::parse`(암호 → `ODT_ENCRYPTED`) → `blocks()` → `DocEngine::from_blocks`.
 //   블록 하나 = 최상위 문단 하나 = 조각 하나. 조각이 고칠 수 있고(`editable`, 문단·제목) 지은 문단 글이 조각의 화면 글과
 //   글자 그대로 같을 때만 그 문단을 고칠 수 있다.
-// - 편집: `odt::save`는 조각을 더하거나 빼지 못하므로 **있던 조각의 글 고치기**만 받는다. 글 넣기·지우기·바꾸기가 한
-//   문단 안에 있고, 묶음을 다 한 뒤 그 문단의 글로 `odt::can_edit`가 참일 때만 엔진에 넘긴다. 문단 나누기·합치기,
-//   여러 문단에 걸친 편집, 모양·그림·표 명령은 `ODT_EDIT_UNSUPPORTED`, 잠긴 조각·칸 안은 `PART_LOCKED`.
-//   이렇게 문단 수가 늘 그대로이므로 되돌리기·다시 하기 뒤에도 "문단 i = 블록 i"가 지켜진다(저장 때 일지의 원본 번호로
-//   한 번 더 확인한다).
-// - 저장: 고친 조각마다 (자리, 지금 글) → `odt::save`(쓰기 + 검증) → 단계 쓰기. 거절·검증 실패면 파일 그대로, 저장 상태는
-//   문제(`VerifyFailed`). 쓰기 기준은 늘 받은 원본 바이트와 그 지도다(고친 조각은 화면 글로 늘 같은 바이트가 나온다).
-//   지문·받은 원본 보관·바깥 변경 감지는 받은 `.odt` 바이트로 한다. 지난 모습은 남기지 않는다(G5).
+// - 편집: 글 넣기·지우기·바꾸기와 문단 나누기·합치기를 받는다(O2, `odt_blocks.rs`). 묶음을 다 한 뒤의 문단들을 저장과 같은
+//   함수로 고침(`OdtEdits`)으로 옮겨 `odt::can_write`가 참일 때만 엔진에 넘긴다. 적을 수 없는 고침과 모양·그림·표 명령은
+//   `ODT_EDIT_UNSUPPORTED`, 잠긴 조각·칸 안은 `PART_LOCKED`.
+// - 저장: 지금 문단들(일지의 원본 번호, 글, 종류) → `odt_blocks::edits_of` → `odt::save`(쓰기 + 검증) → 단계 쓰기. 거절·검증
+//   실패면 파일 그대로, 저장 상태는 문제(`VerifyFailed`). 쓰기 기준은 늘 받은 원본 바이트와 그 지도다(고친 조각은 화면 글로 늘
+//   같은 바이트가 나온다). 지문·받은 원본 보관·바깥 변경 감지는 받은 `.odt` 바이트로 한다. 지난 모습은 남기지 않는다(G5).
+// - 새 문서(O2): 받은 원본이 `odt::new_doc()`의 빈 문서일 뿐 같은 길이다. 보관은 하지 않는다(`commit_bytes`).
 
 /// 열린 ODT 문서 하나.
 #[derive(Debug)]
@@ -672,13 +666,17 @@ pub(crate) struct OdtDoc {
     /// 받은 `.odt` 바이트(쓰기 기준, 받은 원본 보관).
     orig: Arc<[u8]>,
     /// 받은 바이트의 지도.
-    map: Arc<OdtMap>,
+    pub(super) map: Arc<OdtMap>,
     /// 블록마다 `map.spans` 안의 조각 자리.
-    frags: Vec<usize>,
+    pub(super) frags: Vec<usize>,
+    /// 블록마다 문단 종류.
+    pub(super) kinds: Vec<ParaKind>,
     /// 블록마다 지은 직후의 문단 글.
-    base: Vec<String>,
+    pub(super) base: Vec<String>,
     /// 블록마다 잠김.
-    locked: Vec<bool>,
+    pub(super) locked: Vec<bool>,
+    /// 첫 블록 앞에는 문단을 둘 수 없고 그것을 뺄 수도 없다(첫 문단이 쪽 모양을 정하는 문서).
+    pub(super) front_fixed: bool,
     /// 마지막으로 읽거나 쓴 바이트(바꿀 것이 없는지 가린다). 끝 잠금.
     disk: Mutex<Arc<[u8]>>,
 }
@@ -702,7 +700,7 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
     let map = OdtMap::parse(&bytes).map_err(|code| EngineError::new(code, "ODT 원문 지도"))?;
     let blocks = map.blocks();
     let build: Vec<BuildBlock> = blocks.iter().map(|(_, b)| b.clone()).collect();
-    let (engine, links) = DocEngine::from_blocks(&build).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
+    let (mut engine, links) = DocEngine::from_blocks(&build).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
@@ -717,189 +715,21 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
         locked.push(!open);
         base.push(text);
     }
+    // 나누기·합치기에서 종류를 맞추는 명령(`SetBlockKind`)을 엔진이 받게 한다. 번호 목록은 없다.
+    engine.set_list_places(Vec::new());
     let frags = blocks.iter().map(|(f, _)| *f).collect();
+    let kinds = build.iter().map(BuildBlock::kind).collect();
+    let front_fixed = odt::can_write(&map, &odt::OdtEdits { added: vec![(None, String::new())], ..Default::default() }).is_err();
     let orig: Arc<[u8]> = Arc::from(bytes);
-    let doc = OdtDoc { orig: orig.clone(), map: Arc::new(map), frags, base, locked, disk: Mutex::new(orig) };
+    let doc = OdtDoc { orig: orig.clone(), map: Arc::new(map), frags, kinds, base, locked, front_fixed, disk: Mutex::new(orig) };
     Ok((engine, SourceKind::Odt(Arc::new(doc))))
 }
 
-fn odt_unsupported() -> EngineError {
-    EngineError::new(ErrorCode::OdtEditUnsupported, "ODT 원본 서식대로 적을 수 없는 고침")
-}
-
-/// 지금 최상위 문단(구역 0)마다 고칠 수 있는 블록 번호. 잠긴 조각은 `Err(true)`, 블록에 닿지 않는 문단은 `Err(false)`.
-fn odt_states(odt: &OdtDoc, engine: &DocEngine, count: usize) -> Vec<Result<usize, bool>> {
-    let journal = engine.journal();
-    (0..count)
-        .map(|p| {
-            let b = match journal.origin(0, p as u32, &[]) {
-                Origin::Orig { para, cell } if cell.is_empty() => para as usize,
-                _ => return Err(false),
-            };
-            match odt.locked.get(b) {
-                Some(false) => Ok(b),
-                Some(true) => Err(true),
-                None => Err(false),
-            }
-        })
-        .collect()
-}
-
-/// 지금 최상위 문단(구역 0) 글. 조합 중 임시 글은 뺀다(편집 자리는 임시 글이 없는 문서 기준이다).
-fn odt_texts(engine: &DocEngine) -> Vec<Vec<char>> {
-    let mut texts: Vec<Vec<char>> =
-        engine.para_texts().into_iter().filter(|r| r.0 == 0).map(|r| r.2.chars().collect()).collect();
-    if let Some((at, len)) = engine.composition_span() {
-        if at.section == 0 && at.cell.is_empty() {
-            if let Some(t) = texts.get_mut(at.para as usize) {
-                let a = (at.offset as usize).min(t.len());
-                let b = a.saturating_add(len as usize).min(t.len());
-                t.drain(a..b);
-            }
-        }
-    }
-    texts
-}
-
-/// 문단 안 고침 하나를 흉내 낸다. 자리가 맞지 않으면(구역·범위 밖·거꾸로) `None` — 엔진이 묶음 전체를 거절하게 둔다.
-fn odt_step(
-    states: &[Result<usize, bool>],
-    texts: &mut [Vec<char>],
-    touched: &mut Vec<usize>,
-    a: &TextPos,
-    b: &TextPos,
-    put: &str,
-) -> Option<Result<(), EngineError>> {
-    if a.section != 0 || b.section != 0 {
-        return None;
-    }
-    if !a.cell.is_empty() || !b.cell.is_empty() {
-        return Some(Err(EngineError::part_locked(a.section, a.para)));
-    }
-    let (pa, pb) = (a.para as usize, b.para as usize);
-    if pa >= texts.len() || pb >= texts.len() || pb < pa {
-        return None;
-    }
-    if pa != pb {
-        // 여러 문단에 걸친 편집은 조각 수를 바꾼다. 잠긴 조각이 끼었으면 그것을 먼저 알린다.
-        return match (pa..=pb).find(|p| states.get(*p) == Some(&Err(true))) {
-            Some(p) => Some(Err(EngineError::part_locked(0, p as u32))),
-            None => Some(Err(odt_unsupported())),
-        };
-    }
-    match states.get(pa) {
-        Some(Ok(_)) => {}
-        Some(Err(true)) => return Some(Err(EngineError::part_locked(0, a.para))),
-        _ => return Some(Err(odt_unsupported())),
-    }
-    let t = texts.get_mut(pa)?;
-    let (x, y) = (a.offset as usize, b.offset as usize);
-    if x > y || y > t.len() {
-        return None;
-    }
-    t.splice(x..y, put.chars());
-    if !touched.contains(&pa) {
-        touched.push(pa);
-    }
-    Some(Ok(()))
-}
-
-/// 고친 문단들의 글이 원본 서식대로 적힐 수 있는지(`odt::can_edit`).
-fn odt_can_write(
-    odt: &OdtDoc,
-    states: &[Result<usize, bool>],
-    texts: &[Vec<char>],
-    touched: &[usize],
-) -> Result<(), EngineError> {
-    for &p in touched {
-        let (Some(Ok(b)), Some(t)) = (states.get(p), texts.get(p)) else { return Err(odt_unsupported()) };
-        let Some(&frag) = odt.frags.get(*b) else { return Err(odt_unsupported()) };
-        let text: String = t.iter().collect();
-        if !odt::can_edit(&odt.map, frag, &text) {
-            return Err(odt_unsupported());
-        }
-    }
-    Ok(())
-}
-
-/// ODT 편집 묶음을 엔진에 넣기 전에 본다.
-fn check_odt_edit(odt: &OdtDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result<(), EngineError> {
-    let text_cmd = |c: &EditCmd| {
-        matches!(c, EditCmd::InsertText { .. } | EditCmd::DeleteRange { .. } | EditCmd::ReplaceRange { .. })
-    };
-    // 나누기·합치기·모양·그림·표 명령: 조각 수나 서식을 바꾼다.
-    if !cmds.iter().all(text_cmd) {
-        return Err(odt_unsupported());
-    }
-    let mut texts = odt_texts(engine);
-    let states = odt_states(odt, engine, texts.len());
-    let mut touched = Vec::new();
-    for cmd in cmds {
-        let step = match cmd {
-            EditCmd::InsertText { at, text } => odt_step(&states, &mut texts, &mut touched, at, at, text),
-            EditCmd::DeleteRange { from, to } => odt_step(&states, &mut texts, &mut touched, from, to, ""),
-            EditCmd::ReplaceRange { start, end, text, .. } => {
-                odt_step(&states, &mut texts, &mut touched, start, end, text)
-            }
-            _ => return Err(odt_unsupported()),
-        };
-        match step {
-            Some(Ok(())) => {}
-            Some(Err(e)) => return Err(e),
-            // 자리가 틀렸다: 엔진이 묶음 전체를 거절한다.
-            None => return Ok(()),
-        }
-    }
-    odt_can_write(odt, &states, &texts, &touched)
-}
-
-/// ODT 조합 글: 확정되면 들어갈 글로 같은 판정을 한다. 빈 글(취소)은 늘 받는다.
-fn check_odt_compose(odt: &OdtDoc, engine: &DocEngine, at: &TextPos, text: &str) -> Result<(), EngineError> {
-    if text.is_empty() {
-        return Ok(());
-    }
-    let mut texts = odt_texts(engine);
-    let states = odt_states(odt, engine, texts.len());
-    let mut touched = Vec::new();
-    match odt_step(&states, &mut texts, &mut touched, at, at, text) {
-        Some(Ok(())) => odt_can_write(odt, &states, &texts, &touched),
-        Some(Err(e)) => Err(e),
-        None => Ok(()),
-    }
-}
-
-/// ODT 문서의 저장 한 벌: 지금 최상위 문단마다 (원본 번호, 글).
+/// ODT 문서의 저장 한 벌.
 pub(crate) struct OdtSnap {
     pub doc: Arc<OdtDoc>,
     pub revision: u64,
-    pub paras: Vec<(Origin, String)>,
-}
-
-/// 지금 문단들을 조각 고침으로 옮긴다. 문단 i가 블록 i가 아니거나 잠긴 조각의 글이 바뀌었으면 그 이유.
-pub(crate) fn plan_odt(odt: &OdtDoc, paras: &[(Origin, String)]) -> Result<Vec<(usize, String)>, &'static str> {
-    let n = odt.frags.len();
-    if n == 0 {
-        // 보일 블록이 없는 문서: 지은 빈 문단 하나뿐이고 아무것도 고칠 수 없다.
-        return if paras.iter().all(|(_, t)| t.is_empty()) { Ok(Vec::new()) } else { Err("빈 문서에 글이 생김") };
-    }
-    if paras.len() != n {
-        return Err("문단 수가 조각 수와 다름");
-    }
-    let mut edited = Vec::new();
-    for (i, (origin, text)) in paras.iter().enumerate() {
-        match origin {
-            Origin::Orig { para, cell } if cell.is_empty() && *para as usize == i => {}
-            _ => return Err("문단과 조각의 짝이 어긋남"),
-        }
-        if *text == odt.base[i] {
-            continue;
-        }
-        if odt.locked[i] {
-            return Err("잠긴 조각의 글이 바뀜");
-        }
-        edited.push((odt.frags[i], text.clone()));
-    }
-    Ok(edited)
+    pub rows: Vec<odt_blocks::Row>,
 }
 
 /// ODT 저장 한 번(저장 스레드): 고침 옮기기 → `odt::save`(쓰기 + 검증) → (바꿀 것이 없으면 여기서 끝) → 단계 쓰기.
@@ -912,14 +742,14 @@ pub(crate) fn save_odt(ctx: &SaveCtx, doc: &SaveDoc, snap: &OdtSnap, dest: &Dest
         Ok(t) => t,
         Err(out) => return out,
     };
-    let edited = match plan_odt(odt, &snap.paras) {
-        Ok(e) => e,
-        Err(why) => {
-            eprintln!("빛글: ODT 고침을 원문으로 옮기지 못함: {why}");
+    let edits = match odt_blocks::edits_of(odt, &snap.rows) {
+        Ok((edits, _)) => edits,
+        Err(code) => {
+            eprintln!("빛글: ODT 고침을 원문으로 옮기지 못함: {code:?}");
             return Problem(SaveReason::VerifyFailed);
         }
     };
-    let bytes: Arc<[u8]> = match odt::save(&odt.orig, &odt.map, &odt::OdtEdits { edited, ..Default::default() }) {
+    let bytes: Arc<[u8]> = match odt::save(&odt.orig, &odt.map, &edits) {
         Ok(b) => Arc::from(b),
         Err(OdtSaveError::Refused(code)) => {
             eprintln!("빛글: ODT 쓰기 거절: {code:?}");
@@ -946,6 +776,7 @@ pub(crate) fn save_odt(ctx: &SaveCtx, doc: &SaveDoc, snap: &OdtSnap, dest: &Dest
     odt.set_disk(bytes);
     SaveOutcome::Saved { stamp, revision: snap.revision, history: None }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

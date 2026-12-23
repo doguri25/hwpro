@@ -1,16 +1,18 @@
 //! ODT(OpenDocument Text, `.odt`). rhwp가 다루지 않으므로 핵심부의 작은 모듈이 맡는다(기술문서 "ODT 처리").
 //! 원칙은 마크다운과 같이 "고치지 않은 곳은 받은 바이트 그대로"다. 첫 바퀴 F1은 읽기와 원문 지도(`read`),
 //! F2는 쓰기·검증(`write`), 세션 연결(F3)은 다른 과제가 잇는다. XML은 바이트 범위를 지키는 손으로 쓴 훑개(`scan`)로 읽는다.
-//! O1은 문단 더하기·빼기·나누기·합치기(`blocks`)와 빈 새 문서(`blank`)다. 세션은 아직 글 고치기만 받는다(O2가 잇는다).
+//! O1은 문단 더하기·빼기·나누기·합치기(`blocks`)와 빈 새 문서(`blank`), O2는 세션의 문단들을 고침으로 옮기기(`divide`)다.
 
 mod blank;
 mod blocks;
+mod divide;
 pub mod read;
 pub mod scan;
 pub mod write;
 
 pub use blank::new_doc;
 pub use blocks::{OdtEdits, Regroup};
+pub(crate) use divide::{divide, Para, Run};
 pub use read::{
     ContentEntry, Frag, FragKind, OdtMap, OuterSpan, Span, CONTENT_XML, MANIFEST_XML, MAX_CONTENT_BYTES,
     MAX_MANIFEST_BYTES, MAX_PLAIN_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES, MIMETYPE, ODT_MIME,

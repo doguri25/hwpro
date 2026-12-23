@@ -1,4 +1,4 @@
-//! 첫 바퀴 F3: ODT 세션 연결과 저장. 받는 편집은 "있던 조각의 글 고치기"뿐이고, 원본 서식대로 적을 수 없는 고침은
+//! 첫 바퀴 F3·O2: ODT 세션 연결과 저장. 받는 편집은 글 고치기와 문단 나누기·합치기이고, 원본 서식대로 적을 수 없는 고침은
 //! 고치는 순간(엔진을 바꾸기 전에) 거절한다. 저장은 `odt::save`(쓰기 + 검증)를 지난 바이트만 단계 쓰기로 쓴다.
 //! `cargo test -p bitgeul-core --all-features --test odt_session`
 //!
@@ -12,12 +12,13 @@ use std::time::Duration;
 use bitgeul_core::archive::archive_id;
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
+use bitgeul_core::engine::ParaKind;
 use bitgeul_core::odt::{self, OdtMap, Span, ODT_MIME};
 use bitgeul_core::protocol::{
     CharProps, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, ParaProps, SaveReason, SaveState, TextPos,
 };
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{make_odt_parts, odt_sample, ODT_SAMPLE_TEXTS};
+use bitgeul_core::testkit::{make_odt_parts, make_odt_with_content, odt_content_xml, odt_sample, ODT_SAMPLE_TEXTS};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -66,6 +67,43 @@ impl Env {
         self.m.edit(id, cmds).map(|_| ())
     }
 
+    /// 고치고 그 뒤의 커서를 준다.
+    fn caret(&self, id: &str, cmds: Vec<EditCmd>) -> (u32, u32) {
+        let at = self.m.edit(id, cmds.clone()).unwrap_or_else(|e| panic!("{e:?}: {cmds:?}")).caret.pos;
+        (at.para, at.offset)
+    }
+
+    /// 새 파일로 열어 (문서, 파일)을 준다.
+    fn open_body(&self, name: &str, body: &str) -> (String, PathBuf) {
+        let path = self.put(name, &make_odt_with_content(&odt_content_xml(body)));
+        (self.open(&path), path)
+    }
+
+    /// 저장하고 본문(`office:text` 안) 바이트를 준다. 저장본의 글과 제목이 화면과 같은지 함께 본다.
+    fn saved_body(&self, id: &str, path: &Path) -> String {
+        assert_eq!(self.save(id), SaveState::Saved);
+        let map = OdtMap::parse(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(block_texts(&map), self.texts(id), "저장본의 글");
+        let kinds: Vec<ParaKind> = map.blocks().into_iter().map(|(_, b)| b.kind()).collect();
+        assert_eq!(kinds, self.kinds(id), "저장본의 종류");
+        let xml = String::from_utf8(map.content_xml().to_vec()).unwrap();
+        xml.split("<office:text>").nth(1).unwrap().split("</office:text>").next().unwrap().to_owned()
+    }
+
+    /// 지금 최상위 문단 종류(화면 모양).
+    fn kinds(&self, id: &str) -> Vec<ParaKind> {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        self.m
+            .engine_for_test(id, move |e| {
+                let n = e.para_texts().len() as u32;
+                *o.lock().unwrap() = (0..n).map(|p| e.para_kind(p).unwrap()).collect();
+            })
+            .unwrap();
+        let v = out.lock().unwrap().clone();
+        v
+    }
+
     fn save(&self, id: &str) -> SaveState {
         self.m.save_now(id).unwrap()
     }
@@ -97,6 +135,35 @@ fn revision(s: &DocSummary) -> u64 {
 
 fn pos(para: u32, offset: u32) -> TextPos {
     TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn insert(para: u32, offset: u32, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: pos(para, offset), text: text.into() }
+}
+
+fn enter(para: u32, offset: u32) -> EditCmd {
+    EditCmd::SplitParagraph { at: pos(para, offset) }
+}
+
+/// 문단 맨 앞 Backspace.
+fn join(para: u32) -> EditCmd {
+    EditCmd::JoinWithPrevious { at: pos(para, 0) }
+}
+
+fn delete(a: (u32, u32), b: (u32, u32)) -> EditCmd {
+    EditCmd::DeleteRange { from: pos(a.0, a.1), to: pos(b.0, b.1) }
+}
+
+/// 여러 줄 붙여넣기(화면이 보내는 꼴, `ui/src/lib/edit/textCmds.ts`).
+fn paste(para: u32, offset: u32, lines: &[&str]) -> Vec<EditCmd> {
+    let mut out = vec![insert(para, offset, lines[0])];
+    let mut end = offset + char_len(lines[0]);
+    for (p, line) in (para..).zip(&lines[1..]) {
+        out.push(enter(p, end));
+        out.push(insert(p + 1, 0, line));
+        end = char_len(line);
+    }
+    out
 }
 
 fn char_len(s: &str) -> u32 {
@@ -233,32 +300,6 @@ fn open_save_untouched_is_byte_identical() {
     let s = e.m.save_as(&id, &e.dir.path().join("사본")).unwrap();
     assert_eq!(s.name, "사본.odt");
     assert_eq!(std::fs::read(e.dir.path().join("사본.odt")).unwrap(), orig);
-}
-
-#[test]
-fn split_paragraph_refused() {
-    let e = env();
-    let orig = odt_sample();
-    let path = e.put("예.odt", &orig);
-    let id = e.open(&path);
-    let before = e.revision(&id);
-    for cmds in [
-        vec![EditCmd::SplitParagraph { at: pos(FIRST, 2) }],
-        vec![EditCmd::SplitParagraph { at: pos(LAST, char_len(ODT_SAMPLE_TEXTS[LAST as usize])) }],
-        vec![EditCmd::JoinWithPrevious { at: pos(FIRST, 0) }],
-        // 문단 끝에서 Delete(다음 문단과 합치기)와 여러 문단에 걸친 지우기.
-        vec![EditCmd::DeleteRange { from: pos(HEAD, char_len(ODT_SAMPLE_TEXTS[0])), to: pos(FIRST, 0) }],
-        vec![EditCmd::DeleteRange { from: pos(FIRST, 2), to: pos(MIXED, 2) }],
-        // 받을 수 있는 넣기와 섞여 와도 묶음 전체를 거절한다.
-        vec![EditCmd::InsertText { at: pos(FIRST, 0), text: "가".into() }, EditCmd::SplitParagraph { at: pos(FIRST, 1) }],
-    ] {
-        assert_eq!(e.edit(&id, cmds.clone()), Err(ErrorCode::OdtEditUnsupported), "{cmds:?}");
-    }
-    assert_eq!(e.revision(&id), before);
-    assert_eq!(e.texts(&id), sample_texts());
-    assert_eq!(e.m.undo(&id).unwrap(), None, "되돌릴 것이 없어야 한다");
-    assert_eq!(e.save(&id), SaveState::Saved);
-    assert_eq!(std::fs::read(&path).unwrap(), orig);
 }
 
 #[test]
@@ -452,4 +493,531 @@ fn undo_keeps_mapping() {
     assert_eq!(block_texts(&sm), want);
     assert_other_entries_same(&orig, &saved);
     assert_untouched_frags_same(&OdtMap::parse(&orig).unwrap(), &sm, &[HEAD, LAST]);
+}
+
+// ---------- 문단 나누기·합치기(O2) ----------
+
+const H1: &str = "<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"1\">빛글 ODT 예</text:h>";
+const P1: &str = "<text:p text:style-name=\"Standard\">첫 문단입니다.</text:p>";
+const P_MIXED: &str =
+    "<text:p text:style-name=\"Standard\">앞 글 <text:span text:style-name=\"T1\">굵은 글</text:span> 뒤 글</text:p>";
+const TBL: &str = "<table:table><table:table-row><table:table-cell><text:p>칸</text:p></table:table-cell></table:table-row></table:table>";
+
+fn std_p(inner: &str) -> String {
+    format!("<text:p text:style-name=\"Standard\">{inner}</text:p>")
+}
+
+fn t1(text: &str) -> String {
+    format!("<text:span text:style-name=\"T1\">{text}</text:span>")
+}
+
+#[test]
+fn split_and_join_keep_formatting() {
+    let e = env();
+    let body = format!("{P1}\n{P_MIXED}\n{P1}");
+    let (id, path) = e.open_body("예.odt", &body);
+    let orig = std::fs::read(&path).unwrap();
+    // 굵은 글자 가운데에서 나눈다: 두 문단 모두 자기 글자의 span을 지닌다.
+    assert_eq!(e.caret(&id, vec![enter(1, 5)]), (2, 0));
+    assert_eq!(e.texts(&id), ["첫 문단입니다.", "앞 글 굵", "은 글 뒤 글", "첫 문단입니다."]);
+    let split = format!("{P1}\n{}{}\n{P1}", std_p(&format!("앞 글 {}", t1("굵"))), std_p(&format!("{} 뒤 글", t1("은 글"))));
+    assert_eq!(e.saved_body(&id, &path), split);
+    // 나뉜 채로 양쪽을 고친다.
+    e.edit(&id, vec![insert(2, 6, "(끝)")]).unwrap();
+    e.edit(&id, vec![insert(1, 0, "맨 ")]).unwrap();
+    assert_eq!(
+        e.saved_body(&id, &path),
+        format!("{P1}\n{}{}\n{P1}", std_p(&format!("맨 앞 글<text:s/>{}", t1("굵"))), std_p(&format!("{}<text:s/>뒤 (끝)글", t1("은 글"))))
+    );
+    assert!(e.m.undo(&id).unwrap().is_some() && e.m.undo(&id).unwrap().is_some());
+    // 문단 맨 앞 Backspace로 도로 합치면 받은 바이트다.
+    assert_eq!(e.caret(&id, vec![join(2)]), (1, 5));
+    assert_eq!(e.saved_body(&id, &path), body);
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+    // 다른 원본 문단과 합친다(Backspace와 문단 끝 Delete가 같다). 굵은 글자는 그대로 굵다.
+    let joined = format!("{}\n\n{P1}", std_p(&format!("첫 문단입니다.앞 글 {} 뒤 글", t1("굵은 글"))));
+    for cmd in [join(1), delete((0, char_len("첫 문단입니다.")), (1, 0))] {
+        assert_eq!(e.caret(&id, vec![cmd]), (0, char_len("첫 문단입니다.")));
+        assert_eq!(e.saved_body(&id, &path), joined);
+        e.m.undo(&id).unwrap();
+        // 되돌리면 두 원본이 제자리로 온다.
+        assert_eq!(e.saved_body(&id, &path), body);
+    }
+    // 여러 문단에 걸쳐 지우기.
+    e.edit(&id, vec![delete((0, 1), (1, 7))]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{}\n\n{P1}", std_p(&format!("첫{} 뒤 글", t1("글")))));
+    // 나누기가 섞인 묶음은 자리가 틀린 명령 하나로 통째로 거절된다.
+    let before = (e.revision(&id), e.texts(&id));
+    assert_eq!(e.edit(&id, vec![enter(0, 1), insert(1, 99, "가")]), Err(ErrorCode::BadPosition));
+    assert_eq!((e.revision(&id), e.texts(&id)), before);
+}
+
+#[test]
+fn delete_whole_paragraphs_keeps_the_rest_byte_identical() {
+    let e = env();
+    let p = |n: u32, t: &str| format!("<text:p text:style-name=\"P{n}\" xml:id=\"p{n}\">{t}</text:p>");
+    let (a, b, c, d) = (p(1, "하나"), p(2, "둘"), p(3, "세 번째"), p(4, "넷"));
+    let (id, path) = e.open_body("예.odt", &format!("{a}\n{b}\n{c}\n{d}"));
+    // 두 문단을 줄째로 고르면(문단 처음 → 다음 문단 처음) 남은 문단은 자기 스타일과 바이트 그대로다.
+    assert_eq!(e.caret(&id, vec![delete((1, 0), (3, 0))]), (1, 0));
+    assert_eq!(e.saved_body(&id, &path), format!("{a}\n\n\n{d}"));
+    e.m.undo(&id).unwrap();
+    // 문서 끝까지 고르면 첫 문단의 자리에 빈 문단이 남는다.
+    assert_eq!(e.caret(&id, vec![delete((1, 0), (3, 1))]), (1, 0));
+    assert_eq!(e.saved_body(&id, &path), format!("{a}\n{}\n\n", p(2, "")));
+    e.m.undo(&id).unwrap();
+    // 맨 앞 문단 지우기: 첫 문단이 사라져도 뒤 문단은 그대로다.
+    assert_eq!(e.caret(&id, vec![delete((0, 0), (2, 0))]), (0, 0));
+    assert_eq!(e.saved_body(&id, &path), format!("\n\n{c}\n{d}"));
+    // 그 자리에서 이어 고친다.
+    e.edit(&id, vec![insert(0, 4, " 문단")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("\n\n{}\n{d}", p(3, "세 번째 문단")));
+    e.edit(&id, vec![insert(0, 0, "이 ")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("\n\n{}\n{d}", p(3, "이 세 번째 문단")));
+    while e.m.undo(&id).unwrap().is_some() {}
+    // 모두 지우고 새로 쓴다.
+    e.edit(&id, vec![delete((0, 0), (3, 1))]).unwrap();
+    assert_eq!(e.texts(&id), [""]);
+    assert_eq!(e.saved_body(&id, &path), format!("{}\n\n\n", p(1, "")));
+    e.edit(&id, paste(0, 0, &["새", "글"])).unwrap();
+    let new = "<text:p text:style-name=\"P1\">글</text:p>";
+    assert_eq!(e.saved_body(&id, &path), format!("{}{new}\n\n\n", p(1, "새")));
+}
+
+/// 첫 문단이 제목이고 그것을 지우면 뒤 본문이 맨 앞에 온다: 화면도 저장본도 본문이다.
+#[test]
+fn delete_first_heading() {
+    let e = env();
+    let (id, path) = e.open_body("예.odt", &format!("{H1}\n{P_MIXED}\n{P1}"));
+    e.edit(&id, vec![delete((0, 0), (1, 0))]).unwrap();
+    assert_eq!(e.kinds(&id), [ParaKind::Body; 2]);
+    assert_eq!(e.saved_body(&id, &path), format!("\n{P_MIXED}\n{P1}"));
+    // 위에 새 문단을 두고 고쳐도 본문이다.
+    e.edit(&id, vec![delete((0, 0), (0, 4)), enter(0, 0), insert(1, 0, "새 ")]).unwrap();
+    e.edit(&id, vec![insert(0, 0, "맨 위")]).unwrap();
+    assert_eq!(e.kinds(&id), [ParaKind::Body; 3]);
+    assert_eq!(e.saved_body(&id, &path), format!("{}\n{}\n{P1}", std_p("맨 위"), P_MIXED.replace("앞 글", "새")));
+}
+
+#[test]
+fn paste_lines_undo_and_redo() {
+    let e = env();
+    let body = format!("{P1}\n{P_MIXED}");
+    let (id, path) = e.open_body("예.odt", &body);
+    // 고른 글을 지우며 세 줄을 붙여넣는다(한 묶음).
+    let mut cmds = vec![delete((0, 2), (0, 4))];
+    cmds.extend(paste(0, 2, &["가", "", "나 <다>"]));
+    assert_eq!(e.caret(&id, cmds), (2, 5));
+    let pasted = format!("{}{}{}\n{P_MIXED}", std_p("첫 가"), std_p(""), std_p("나 &lt;다&gt;입니다."));
+    assert_eq!(e.texts(&id)[..3], ["첫 가", "", "나 <다>입니다."]);
+    assert_eq!(e.saved_body(&id, &path), pasted);
+    // 이어서 굵은 글자 문단 앞에서 합치고 고친다.
+    e.edit(&id, vec![join(3)]).unwrap();
+    e.edit(&id, vec![insert(2, 0, "라")]).unwrap();
+    let last = e.saved_body(&id, &path);
+    // 하나씩 되돌리면 그때그때의 원본 짝이 맞다.
+    e.m.undo(&id).unwrap();
+    e.m.undo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), pasted);
+    e.m.undo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    assert!(e.m.undo(&id).unwrap().is_none());
+    e.m.redo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), pasted);
+    e.m.redo(&id).unwrap();
+    e.m.redo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), last);
+}
+
+#[test]
+fn enter_around_headings() {
+    let e = env();
+    let h2 = "<text:h text:style-name=\"H2\" text:outline-level=\"2\">가나 다라</text:h>";
+    let body = format!("{H1}\n{P1}\n{h2}\n{P_MIXED}");
+    let (id, path) = e.open_body("예.odt", &body);
+    let len = char_len("빛글 ODT 예");
+    // 제목 끝: 다음 문단은 화면에서도 저장본에서도 본문이다.
+    assert_eq!(e.caret(&id, vec![enter(0, len)]), (1, 0));
+    assert_eq!(e.kinds(&id)[..3], [ParaKind::Heading(1), ParaKind::Body, ParaKind::Body]);
+    e.edit(&id, vec![insert(1, 0, "본문")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{H1}{}\n{P1}\n{h2}\n{P_MIXED}", std_p("본문")));
+    // 되돌리기 두 번이면 처음 그대로.
+    e.m.undo(&id).unwrap();
+    e.m.undo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    // 제목 가운데: 둘 다 제목이다. 뒤 제목의 글을 새로 쳐도 제목으로 남는다.
+    assert_eq!(e.caret(&id, vec![enter(2, 3)]), (3, 0));
+    let h = |t: &str| format!("<text:h text:style-name=\"H2\" text:outline-level=\"2\">{t}</text:h>");
+    let halves = |a: &str, b: &str| format!("{H1}\n{P1}\n{}{}\n{P_MIXED}", h(a), h(b));
+    assert_eq!(e.saved_body(&id, &path), halves("가나<text:s/>", "다라"));
+    e.edit(&id, vec![delete((3, 0), (3, 2)), insert(3, 0, "새 이름")]).unwrap();
+    assert_eq!(e.kinds(&id)[2..4], [ParaKind::Heading(2); 2]);
+    assert_eq!(e.saved_body(&id, &path), halves("가나<text:s/>", "새 이름"));
+    while e.m.undo(&id).unwrap().is_some() {}
+    // 제목 맨 앞: 위에 빈 본문이 생기고 제목은 바이트 그대로다. 커서는 제목에 남는다.
+    assert_eq!(e.caret(&id, vec![enter(2, 0)]), (3, 0));
+    assert_eq!(e.saved_body(&id, &path), format!("{H1}\n{P1}{}\n{h2}\n{P_MIXED}", std_p("")));
+    assert_eq!(e.caret(&id, vec![enter(0, 0)]), (1, 0));
+    assert_eq!(e.kinds(&id)[..2], [ParaKind::Body, ParaKind::Heading(1)]);
+    assert_eq!(e.saved_body(&id, &path), format!("{}{H1}\n{P1}{}\n{h2}\n{P_MIXED}", std_p(""), std_p("")));
+    // 위 빈 문단에 치고, 다시 지워 제목을 맨 앞으로 되돌린다(빈 줄에서 Delete).
+    e.edit(&id, vec![insert(0, 0, "위")]).unwrap();
+    assert_eq!(e.kinds(&id)[..2], [ParaKind::Body, ParaKind::Heading(1)]);
+    e.edit(&id, vec![delete((0, 0), (0, 1))]).unwrap();
+    assert_eq!(e.caret(&id, vec![join(1)]), (0, 0));
+    e.edit(&id, vec![join(2)]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    // 제목과 본문 합치기: 앞 문단의 종류다.
+    e.edit(&id, vec![join(1)]).unwrap();
+    assert_eq!(e.kinds(&id)[0], ParaKind::Heading(1));
+    e.edit(&id, vec![join(1)]).unwrap();
+    e.edit(&id, vec![enter(0, len), insert(1, 0, "새 ")]).unwrap();
+    assert_eq!(e.kinds(&id)[..2], [ParaKind::Heading(1), ParaKind::Heading(1)]);
+    let _ = e.saved_body(&id, &path);
+}
+
+/// 제목 아래 새 본문을 다음 문단과 합치면 그 문단의 서식(문단 스타일과 굵은 글자)이 남는다.
+#[test]
+fn new_body_under_heading_joins_next_paragraph() {
+    let e = env();
+    let p = P_MIXED.replace("Standard", "P7");
+    let (id, path) = e.open_body("예.odt", &format!("{H1}\n{p}"));
+    e.edit(&id, vec![enter(0, char_len("빛글 ODT 예")), insert(1, 0, "새 글 ")]).unwrap();
+    e.edit(&id, vec![join(2)]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{H1}\n{}", p.replace("앞 글", "새 글 앞 글")));
+}
+
+#[test]
+fn next_to_locked() {
+    let e = env();
+    let body = format!("{P_MIXED}\n{TBL}\n{P1}");
+    let (id, path) = e.open_body("예.odt", &body);
+    let before = e.revision(&id);
+    for cmd in [
+        join(2),
+        join(1),
+        delete((0, 12), (1, 0)),
+        delete((1, 1), (2, 0)),
+        delete((0, 0), (2, 0)),
+        delete((1, 0), (2, 1)),
+    ] {
+        assert_eq!(e.edit(&id, vec![cmd.clone()]), Err(ErrorCode::PartLocked), "{cmd:?}");
+    }
+    assert_eq!(e.revision(&id), before);
+    assert_eq!(e.saved_body(&id, &path), body);
+    // 표 뒤의 새 문단: 표 끝에서 Enter를 치거나 표 다음 문단의 맨 앞에서 Enter를 친다.
+    assert_eq!(e.caret(&id, vec![enter(1, 1)]), (2, 0));
+    e.edit(&id, vec![insert(2, 0, "표 뒤")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{TBL}{}\n{P1}", std_p("표 뒤")));
+    // 글이 있으면 표와 합칠 수 없고, 비우면 Backspace로 지워진다.
+    assert_eq!(e.edit(&id, vec![join(2)]), Err(ErrorCode::PartLocked));
+    e.edit(&id, vec![delete((2, 0), (2, 3))]).unwrap();
+    e.edit(&id, vec![join(2)]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    assert_eq!(e.caret(&id, vec![enter(2, 0)]), (3, 0));
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{TBL}{}\n{P1}", std_p("")));
+    // 표 앞: Enter로 빈 문단을 만들고 Delete로 지운다. 표는 바이트 그대로다.
+    e.edit(&id, vec![enter(1, 0)]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}{}\n{TBL}{}\n{P1}", std_p(""), std_p("")));
+    e.edit(&id, vec![delete((1, 0), (2, 0))]).unwrap();
+    // 표 뒤의 빈 문단과 원본 문단: 빈 줄을 지우면 원본 문단이 그대로 남는다.
+    e.edit(&id, vec![delete((2, 0), (3, 0))]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    // 표 앞 원본 문단을 비워 지운다.
+    e.edit(&id, vec![enter(0, 12)]).unwrap();
+    e.edit(&id, vec![join(2)]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    // 표가 맨 앞이면 그 앞에는 넣지 못한다.
+    let (id, path) = e.open_body("표.odt", &format!("{TBL}\n{P1}"));
+    assert_eq!(e.edit(&id, vec![enter(0, 0)]), Err(ErrorCode::PartLocked));
+    // 본문 문단이 하나도 남지 않게는 지우지 못한다.
+    e.edit(&id, vec![delete((1, 0), (1, 8))]).unwrap();
+    assert_eq!(e.edit(&id, vec![join(1)]), Err(ErrorCode::OdtEditUnsupported));
+    e.edit(&id, vec![enter(0, 1), insert(1, 0, "다시")]).unwrap();
+    e.edit(&id, vec![join(2)]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{TBL}{}\n", std_p("다시")));
+}
+
+/// 굵은 글자가 섞인 문단을 나눈 뒤 양 끝을 고쳐도 가운데 남은 굵은 글은 굵다.
+#[test]
+fn both_ends_of_split_paragraph_can_change() {
+    let e = env();
+    let (id, path) = e.open_body("예.odt", P_MIXED);
+    e.edit(&id, vec![enter(0, 2)]).unwrap();
+    e.edit(&id, vec![insert(1, 10, "!")]).unwrap();
+    e.edit(&id, vec![insert(1, 0, "그 ")]).unwrap();
+    e.edit(&id, vec![insert(0, 2, "쪽")]).unwrap();
+    assert_eq!(e.texts(&id), ["앞 쪽", "그 글 굵은 글 뒤 글!"]);
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("앞 쪽"), std_p(&format!("그 글<text:s/>{}<text:s/>뒤 글!", t1("굵은 글")))));
+}
+
+/// 첫 문단이 쪽을 나누는 스타일이면 그 앞에 문단을 둘 수 없다. 화면이 저장본과 어긋나지 않게 그 문단이 맨 앞에 남는다.
+#[test]
+fn first_paragraph_with_page_break_stays_first() {
+    let e = env();
+    let styles = "<style:style style:name=\"Brk\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:master-page-name=\"First\"/>";
+    let h = "<text:h text:style-name=\"Brk\" text:outline-level=\"1\">제목</text:h>";
+    let xml = odt_content_xml(&format!("{h}{P1}{P_MIXED}"))
+        .replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{styles}</office:automatic-styles>"));
+    let path = e.put("쪽.odt", &make_odt_with_content(&xml));
+    let id = e.open(&path);
+    e.edit(&id, vec![enter(0, 0)]).unwrap();
+    assert_eq!(e.kinds(&id)[..2], [ParaKind::Heading(1); 2]);
+    let empty = h.replace("제목", "");
+    let next = "<text:h text:style-name=\"Standard\" text:outline-level=\"1\">제목</text:h>";
+    assert_eq!(e.saved_body(&id, &path), format!("{empty}{next}{P1}{P_MIXED}"));
+    e.m.undo(&id).unwrap();
+    // 첫 문단을 줄째로 지우면 뒤 글이 그 자리로 온다.
+    e.edit(&id, vec![delete((0, 0), (1, 0))]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{}{P_MIXED}", h.replace("제목", "첫 문단입니다.")));
+}
+
+#[test]
+fn compose_in_new_paragraph() {
+    let e = env();
+    let (id, path) = e.open_body("예.odt", &format!("{P_MIXED}\n{TBL}"));
+    e.edit(&id, vec![enter(0, 12)]).unwrap();
+    for t in ["ㄱ", "가", "각"] {
+        e.m.compose(&id, pos(1, 0), t.into()).unwrap();
+    }
+    e.edit(&id, vec![insert(1, 0, "각")]).unwrap();
+    e.m.compose(&id, pos(1, 1), "ㅎ".into()).unwrap();
+    // 조합 중에 Enter: 임시 글은 자리 셈에 들지 않는다.
+    e.edit(&id, vec![insert(1, 1, "하"), enter(1, 2)]).unwrap();
+    e.m.compose(&id, pos(2, 0), "ㄴ".into()).unwrap();
+    e.edit(&id, vec![insert(2, 0, "나")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}{}{}\n{TBL}", std_p("각하"), std_p("나")));
+    // 새 문단이 있어도 잠긴 조각은 잠겨 있다.
+    assert_eq!(e.m.compose(&id, pos(3, 0), "ㄱ".into()).map(|_| ()), Err(ErrorCode::PartLocked));
+}
+
+/// 이웃한 문단을 잇달아 고쳐도 받은 고침은 늘 저장된다: 지운 글과 같은 글을 다른 서식의 이웃 문단에 쳐도 된다.
+#[test]
+fn neighbour_edits_never_block_saving() {
+    let e = env();
+    let (a, b) = (std_p(&t1("우리는 밥을 먹었습니다.")), std_p("그리고 잠을 잤다."));
+    let (id, path) = e.open_body("예.odt", &format!("{a}\n{b}"));
+    e.edit(&id, vec![delete((0, 6), (0, 12))]).unwrap();
+    e.edit(&id, vec![insert(1, 9, " 또 먹었습니다")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{}\n{}", a.replace(" 먹었습니다", ""), b.replace("잤다", "잤다 또 먹었습니다")));
+    // 새 문단에 쳐도 된다. 네 글자보다 짧은 글은 우연히 겹치기 쉽다.
+    let (id, path) = e.open_body("새.odt", P_MIXED);
+    e.edit(&id, vec![delete((0, 4), (0, 6))]).unwrap();
+    e.edit(&id, vec![enter(0, 10), insert(1, 0, "여기도 굵은 줄")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", P_MIXED.replace("굵은 글", "<text:s/>글"), std_p("여기도 굵은 줄")));
+}
+
+/// 제목에서 본문까지(사이에 빈 문단) 지운 것을 되돌리면 빈 문단도 제 종류로 돌아온다. 엔진의 되돌리기는 빈 문단의 글자 모양을
+/// 기억하지 않는다.
+#[test]
+fn undo_restores_kind_of_empty_paragraphs() {
+    let e = env();
+    let body = format!("{H1}{}{P1}{H1}{}{H1}", std_p(""), std_p(""));
+    let (id, path) = e.open_body("예.odt", &body);
+    let kinds = e.kinds(&id);
+    for cmd in [delete((0, 2), (2, 1)), delete((2, 0), (5, 2)), delete((0, 0), (5, 1)), delete((2, 3), (4, 0)), delete((3, 0), (4, 0))] {
+        e.edit(&id, vec![cmd.clone()]).unwrap();
+        e.saved_body(&id, &path);
+        e.m.undo(&id).unwrap();
+        assert_eq!(e.kinds(&id), kinds, "{cmd:?}");
+        assert_eq!(e.saved_body(&id, &path), body, "{cmd:?}");
+        e.m.redo(&id).unwrap();
+        e.saved_body(&id, &path);
+        e.m.undo(&id).unwrap();
+    }
+}
+
+/// 여러 문단을 합친 뒤 가운데에서 나눠도 양쪽 글이 제 서식을 지닌다: 합쳐진 조각의 글이 두 문단에 걸친다.
+#[test]
+fn split_inside_joined_paragraphs() {
+    let e = env();
+    let (a, b) = (std_p(&format!("가나다라 {}", t1("굵은 글 하나"))), std_p(&format!("{}마바사아 자차카타", t1("다른 굵은 글"))));
+    let (id, path) = e.open_body("예.odt", &format!("{a}\n{b}"));
+    e.edit(&id, vec![enter(0, 2)]).unwrap();
+    e.edit(&id, vec![join(2)]).unwrap();
+    assert_eq!(e.texts(&id), ["가나", "다라 굵은 글 하나다른 굵은 글마바사아 자차카타"]);
+    e.edit(&id, vec![enter(1, 19)]).unwrap();
+    let two = t1("굵은 글 하나다른 굵은 글");
+    let want = format!("{}{}{}\n", std_p("가나"), std_p(&format!("다라<text:s/>{two}마바")), std_p("사아 자차카타"));
+    assert_eq!(e.saved_body(&id, &path), want);
+}
+
+/// 서식을 잃는 옮김은 그 자리에서 거절하고 문서는 그대로다. 옮겨도 서식이 따라가면 받는다.
+#[test]
+fn losing_formatting_is_refused_at_edit_time() {
+    let e = env();
+    let body = std_p(&format!("앞 글 {} 뒤 글", t1("아주 굵은 글자")));
+    let (id, path) = e.open_body("예.odt", &body);
+    e.edit(&id, vec![enter(0, 13)]).unwrap();
+    // 굵은 글을 오려 뒤 문단에 붙이면 나뉜 자리만 옮긴 셈이라 굵기가 따라간다.
+    e.edit(&id, vec![delete((0, 4), (0, 12)), insert(1, 0, "아주 굵은 글자 ")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("앞 글<text:s text:c=\"2\"/>"), std_p(&format!("{} 뒤 글", t1("아주 굵은 글자")))));
+    e.m.undo(&id).unwrap();
+    // 앞으로 옮겨도 그렇다.
+    e.edit(&id, vec![delete((0, 4), (0, 12)), insert(0, 0, "아주 굵은 글자 ")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p(&format!("{}<text:s/>앞 글<text:s text:c=\"2\"/>", t1("아주 굵은 글자"))), std_p("뒤 글")));
+    while e.m.undo(&id).unwrap().is_some() {}
+    assert_eq!(e.saved_body(&id, &path), body);
+
+    // 서식이 다른 두 글의 차례를 바꾸면 하나는 서식을 잃는다.
+    let body = std_p(&format!("{}{} 뒤 글", t1("아주 굵은 글자"), t1("기울인 글자들").replace("T1", "T2")));
+    let (id, path) = e.open_body("둘.odt", &body);
+    e.edit(&id, vec![enter(0, 16)]).unwrap();
+    let before = (e.revision(&id), e.texts(&id));
+    assert_eq!(e.edit(&id, vec![delete((0, 0), (0, 8)), insert(0, 7, "아주 굵은 글자")]), Err(ErrorCode::OdtEditUnsupported));
+    assert_eq!((e.revision(&id), e.texts(&id)), before);
+    e.m.undo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+    // 종류를 바꾸는 명령은 ODT에서 아직 받지 않는다.
+    let kind = EditCmd::SetBlockKind { start: pos(0, 0), end: pos(0, 0), block: bitgeul_core::protocol::BlockKind::Heading(1) };
+    assert_eq!(e.edit(&id, vec![kind]), Err(ErrorCode::OdtEditUnsupported));
+}
+
+// ---------- 무작위 ----------
+
+/// 씨앗을 고정한 난수(xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, v: &[&'a str]) -> &'a str {
+        v[self.below(v.len())]
+    }
+}
+
+/// 원문에서 한글 글자마다의 (글자, span 스타일). 문단이 바뀌면 `\n`을 끼운다.
+fn hangul_marks(raw: &str) -> Vec<(char, String)> {
+    let (mut stack, mut out): (Vec<String>, Vec<(char, String)>) = (Vec::new(), Vec::new());
+    for piece in raw.split('<').skip(1) {
+        let (tag, text) = piece.split_once('>').unwrap();
+        if tag.starts_with("text:span") && !tag.ends_with('/') {
+            stack.push(tag.split("text:style-name=\"").nth(1).unwrap().split('"').next().unwrap().to_owned());
+        } else if tag == "/text:span" {
+            stack.pop();
+        } else {
+            // 문단 경계나 공백 태그: 여기서 이어진 글이 끊긴다.
+            out.push(('\n', String::new()));
+        }
+        out.extend(text.chars().map(|c| (c, stack.join("/"))));
+    }
+    out
+}
+
+/// 세션 길로 넣기·나누기·합치기·지우기·붙여넣기·되돌리기·저장을 섞는다. 받은 고침 뒤의 저장은 늘 성공하고 다시 연 글과 제목이
+/// 화면과 같다(`saved_body`). 거절한 고침은 문서를 바꾸지 않는다. 짝수 판은 글자가 모두 다른 문서라 이어서 남은 네 글자의 span을
+/// 견주고, 홀수 판은 같은 글자가 되풀이되는 문서라 애매한 맞추기를 두드린다. 판을 늘려 한 번 돌려 볼 만하다(씨앗 스물로 돌려 보았다).
+#[test]
+fn random_session_edits_always_save() {
+    let mut r = Rng(0x02_0d70_5eed_4321);
+    let e = env();
+    let (mut accepted, mut denied, mut saves, mut kept) = (0, 0, 0, 0);
+    for round in 0..4 {
+        let unique = round % 2 == 0;
+        let mut next = '가' as u32;
+        let mut word = |r: &mut Rng| -> String {
+            (0..2 + r.below(6))
+                .map(|_| {
+                    next += 1;
+                    if unique { char::from_u32(next).unwrap() } else { r.pick(&["을", "를", "다", " "]).chars().next().unwrap() }
+                })
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        };
+        let mut body = String::new();
+        for n in 0..2 + r.below(4) {
+            let mut w = || word(&mut r);
+            let inner = match (n + round) % 4 {
+                0 => w(),
+                1 => format!("{} {}", w(), t1(&w())),
+                2 => format!("{}{}{}", t1(&w()), t1(&w()).replace("T1", "T2"), w()),
+                _ => t1(&w()),
+            };
+            body.push_str(&match r.below(8) {
+                0 => TBL.to_owned(),
+                1 | 2 => format!("<text:h text:style-name=\"H{0}\" text:outline-level=\"{0}\">{inner}</text:h>\n", 1 + n % 2),
+                3 => "<text:p text:style-name=\"Standard\"/>".to_owned(),
+                _ => std_p(&inner),
+            });
+        }
+        body.push_str(&std_p(&word(&mut r)));
+        let (id, path) = e.open_body(&format!("무작위{round}.odt"), &body);
+        let before = hangul_marks(&body);
+        for step in 0..30 {
+            let texts = e.texts(&id);
+            let p = r.below(texts.len()) as u32;
+            let len = |p: u32| char_len(&texts[p as usize]) as usize;
+            let at = r.below(len(p) + 1) as u32;
+            let token = r.pick(&["a", " ", "bc d", "  ", "\t", "<&>", if unique { "e" } else { "을" }, if unique { "f" } else { "다를" }]);
+            let cmds = match r.below(12) {
+                0..=2 => vec![insert(p, at, token)],
+                3 | 4 => vec![enter(p, at)],
+                5 => vec![enter(p, if r.below(2) == 0 { 0 } else { len(p) as u32 })],
+                6 | 7 => vec![join(p)],
+                8 => paste(p, at, &[token, "g", ""]),
+                9 | 10 => {
+                    let q = (p as usize + r.below(3)).min(texts.len() - 1) as u32;
+                    let end = r.below(len(q) + 1) as u32;
+                    let (a, b) = if p == q { (at.min(end), at.max(end)) } else { (at, end) };
+                    let mut v = vec![delete((p, a), (q, b))];
+                    // 골라 놓고 Enter·글자.
+                    match r.below(3) {
+                        0 => v.push(enter(p, a)),
+                        1 => v.push(insert(p, a, token)),
+                        _ => {}
+                    }
+                    v
+                }
+                _ => {
+                    for _ in 0..1 + r.below(3) {
+                        e.m.undo(&id).unwrap();
+                    }
+                    if r.below(2) == 0 {
+                        e.m.redo(&id).unwrap();
+                    }
+                    Vec::new()
+                }
+            };
+            if !cmds.is_empty() {
+                let was = (e.revision(&id), e.kinds(&id));
+                match e.edit(&id, cmds.clone()) {
+                    Ok(()) => accepted += 1,
+                    Err(ErrorCode::OdtEditUnsupported | ErrorCode::PartLocked) => {
+                        denied += 1;
+                        assert_eq!((e.revision(&id), e.kinds(&id), e.texts(&id)), (was.0, was.1, texts), "{cmds:?}");
+                        continue;
+                    }
+                    Err(other) => panic!("{other:?}: {cmds:?}\n{body}"),
+                }
+            }
+            if step % 3 != 0 && step != 29 {
+                continue;
+            }
+            let saved = e.saved_body(&id, &path);
+            saves += 1;
+            if !unique {
+                continue;
+            }
+            let now = hangul_marks(&saved);
+            for w in now.windows(4) {
+                let found = before.windows(4).find(|o| o.iter().zip(w).all(|(a, b)| a.0 == b.0 && ('가'..='힣').contains(&a.0)));
+                if let Some(o) = found {
+                    assert_eq!(o, w, "{body}\n{saved}");
+                    kept += 1;
+                }
+            }
+        }
+        // 모두 되돌리면 받은 바이트 그대로다.
+        while e.m.undo(&id).unwrap().is_some() {}
+        assert_eq!(e.saved_body(&id, &path), body);
+        e.m.close(&id).ok();
+    }
+    println!("받음 {accepted}, 거절 {denied}, 저장 {saves}, 서식을 견준 네 글자 {kept}");
+    assert!(accepted > 70 && kept > 30, "받음 {accepted}, 거절 {denied}, 서식 {kept}");
 }

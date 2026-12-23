@@ -12,6 +12,7 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::engine::DocEngine;
+use bitgeul_core::odt::{new_doc, FragKind, OdtMap};
 use bitgeul_core::preserve::text_walk;
 use bitgeul_core::protocol::{
     CmdError, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, Motion, NewDocInfo, SaveReason, SaveState, TextPos,
@@ -1239,4 +1240,181 @@ fn md_emptied_new_doc_saves_without_failure() {
     assert_eq!(e.quiet_save(&id), SaveState::Saved);
     assert_eq!(e.untitled_bytes(&files[0]), b"");
     assert!(!e.history_dir_exists());
+}
+
+// ---- 새 ODT 문서(O2) ----
+
+/// `.odt` 바이트의 문단 글과 제목 수준(본문이면 `None`).
+fn odt_paras(bytes: &[u8]) -> Vec<(String, Option<u8>)> {
+    let map = OdtMap::parse(bytes).unwrap();
+    map.blocks()
+        .into_iter()
+        .map(|(f, _)| map.frag(f).unwrap())
+        .map(|f| (f.plain_text.clone(), if let FragKind::H { level } = f.kind { Some(level) } else { None }))
+        .collect()
+}
+
+fn body(texts: &[&str]) -> Vec<(String, Option<u8>)> {
+    texts.iter().map(|t| (t.to_string(), None)).collect()
+}
+
+impl Env {
+    fn new_odt(&self) -> DocSummary {
+        self.call("doc_new", json!({ "format": "odt" }))
+    }
+}
+
+#[test]
+fn doc_new_odt_opens_blank() {
+    let e = env();
+    let s = e.new_odt();
+    assert_eq!(s.name, "새 문서 1");
+    assert_eq!(s.new_doc, Some(NewDocInfo { untitled: true, blank: true }));
+    let r = e.wait_ready(&s.doc_id);
+    assert!(r.editable && !r.original_kept);
+    let s = e.summary(&s.doc_id);
+    assert_eq!(s.format, Some(DocFormat::Odt));
+    assert!(matches!(s.status, DocStatus::Ready { page_count: 1, .. }), "{:?}", s.status);
+    assert!(e.untitled_files().is_empty());
+}
+
+/// 글과 문단을 치면 이름 없는 `.odt`로 저장된다. 받은 원본도 지난 모습도 남기지 않는다. 저장의 기준은 늘 처음의 빈
+/// 문서다.
+#[test]
+fn odt_typing_autosaves_and_keeps_no_original() {
+    let e = env();
+    let id = e.new_odt().doc_id;
+    e.insert(&id, "가나다");
+    e.split(&id, 0);
+    let end = e.para_end(&id, 1);
+    e.edit(&id, EditCmd::InsertText { at: end, text: "라마".into() });
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    let files = e.untitled_files();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("-1.odt"), "{files:?}");
+    assert_eq!(odt_paras(&e.untitled_bytes(&files[0])), body(&["가나다", "라마"]));
+    assert!(!e.history_dir_exists(), "새 문서는 받은 원본이 없다");
+    // 두 번째 저장(지문이 있는 길)도 같다.
+    let end = e.para_end(&id, 1);
+    e.edit(&id, EditCmd::InsertText { at: end, text: "바".into() });
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(odt_paras(&e.untitled_bytes(&files[0])), body(&["가나다", "라마바"]));
+    // 모두 되돌리면 처음의 빈 문서 바이트다.
+    while e.core.docs.undo(&id).unwrap().is_some() {}
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert!(e.untitled_bytes(&files[0]) == new_doc().unwrap());
+    assert!(!e.history_dir_exists());
+    assert!(!e.summary(&id).ready().original_kept);
+}
+
+#[test]
+fn odt_new_doc_is_restored_and_saves_again() {
+    let e = env();
+    let id = e.new_odt().doc_id;
+    e.insert(&id, "가");
+    e.split(&id, 0);
+    let back = e.restart();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].name, "새 문서 1");
+    let id = back[0].doc_id.clone();
+    e.wait_ready(&id);
+    assert_eq!(e.summary(&id).format, Some(DocFormat::Odt));
+    assert_eq!(e.summary(&id).new_doc, Some(NewDocInfo { untitled: true, blank: false }));
+    assert_eq!(e.text(&id), "가\n");
+    let files = e.untitled_files();
+    let end = e.para_end(&id, 1);
+    e.edit(&id, EditCmd::InsertText { at: end, text: "나".into() });
+    e.split(&id, 1);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.untitled_files(), files);
+    assert_eq!(odt_paras(&e.untitled_bytes(&files[0])), body(&["가", "나", ""]));
+    assert!(!e.history_dir_exists());
+}
+
+#[test]
+fn odt_new_doc_save_as_moves_to_chosen_odt() {
+    let e = env();
+    let id = e.new_odt().doc_id;
+    e.insert(&id, "가");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(e.core.docs.save_as_hint(&id).unwrap(), ("새 문서 1.odt".to_string(), None));
+    // 확장자 없이 고르면 `.odt`가 붙는다.
+    let s = e.save_as(&id, &e.work_path("메모"));
+    assert_eq!(s.name, "메모.odt");
+    assert_eq!(s.new_doc, Some(NewDocInfo { untitled: false, blank: false }));
+    let dest = e.work_path("메모.odt");
+    assert_eq!(odt_paras(&std::fs::read(&dest).unwrap()), body(&["가"]));
+    assert!(e.untitled_files().is_empty());
+    e.split(&id, 0);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(odt_paras(&std::fs::read(&dest).unwrap()), body(&["가", ""]));
+    assert!(e.untitled_files().is_empty());
+    assert!(!e.history_dir_exists(), "이름을 정한 뒤에도 받은 원본은 없다");
+}
+
+#[test]
+fn odt_close_untouched_leaves_no_file() {
+    let e = env();
+    let id = e.new_odt().doc_id;
+    e.wait_ready(&id);
+    e.close(&id);
+    e.wait_closed();
+    assert!(e.untitled_files().is_empty());
+    assert!(!e.history_dir_exists());
+}
+
+#[test]
+fn odt_and_other_new_docs_share_numbers() {
+    let e = env();
+    let names = [e.new_doc().name, e.new_odt().name, e.new_md().name, e.new_odt().name];
+    assert_eq!(names, ["새 문서 1", "새 문서 2", "새 문서 3", "새 문서 4"]);
+    let id = e.core.docs.list()[1].doc_id.clone();
+    e.insert(&id, "가");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    e.close(&id);
+    e.wait_closed();
+    // 남은 `.odt` 파일의 번호도 피한다.
+    assert_eq!(e.new_odt().name, "새 문서 5");
+}
+
+#[test]
+fn odt_emptied_new_doc_saves_without_failure() {
+    let e = env();
+    let id = e.new_odt().doc_id;
+    e.insert(&id, "가");
+    e.delete_all(&id, 0);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    e.insert(&id, "나");
+    e.split(&id, 0);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    e.delete_all(&id, 1);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    let files = e.untitled_files();
+    assert_eq!(odt_paras(&e.untitled_bytes(&files[0])), body(&[""]));
+    // 되살린 문서(글과 문단이 있던 파일)를 모두 비우고 다시 써도 된다.
+    e.insert(&id, "다");
+    e.split(&id, 0);
+    let back = e.restart();
+    let id = back[0].doc_id.clone();
+    e.wait_ready(&id);
+    e.delete_all(&id, 1);
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(odt_paras(&e.untitled_bytes(&files[0])), body(&[""]));
+    e.insert(&id, "라");
+    assert_eq!(e.quiet_save(&id), SaveState::Saved);
+    assert_eq!(odt_paras(&e.untitled_bytes(&files[0])), body(&["라"]));
+    assert!(!e.history_dir_exists());
+}
+
+/// 이름 없는 ODT도 원문 지도로 열어 문단 글을 답한다(e2e가 저장된 글을 본다).
+#[test]
+fn dev_untitled_files_reads_odt() {
+    let e = env();
+    let id = e.new_odt().doc_id;
+    e.insert(&id, "가 <나>");
+    e.split(&id, 0);
+    assert_eq!(e.core.docs.save_now(&id).unwrap(), SaveState::Saved);
+    let v = e.raw("dev_untitled_files", json!({})).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["file"]["paragraphs"], json!(["가 <나>", ""]));
 }

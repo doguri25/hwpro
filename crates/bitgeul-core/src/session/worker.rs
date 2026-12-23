@@ -395,6 +395,7 @@ fn open(
         Source::Path(path) => super::source::open_as(path.as_os_str()),
         Source::Bytes(_) => super::source::open_as(std::ffi::OsStr::new(name)),
         Source::Blank(DocFormat::Markdown) => OpenAs::Markdown,
+        Source::Blank(DocFormat::Odt) => OpenAs::Odt,
         Source::Blank(_) => OpenAs::Hancom,
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -421,9 +422,12 @@ fn open(
                 (bytes, sha)
             }
             Source::Blank(format) => {
-                // 빈 마크다운 문서는 빈 바이트다. 한컴 문서만 빈 문서를 만든다.
+                // 빈 마크다운 문서는 빈 바이트다. 한컴 문서와 ODT는 빈 문서를 만든다.
                 let bytes = match format {
                     DocFormat::Markdown => Vec::new(),
+                    DocFormat::Odt => {
+                        crate::odt::new_doc().map_err(|code| OpenFail::Error(EngineError::new(code, "빈 문서 만들기")))?
+                    }
                     _ => crate::blank::blank_bytes(format)
                         .map_err(|e| OpenFail::Error(EngineError::new(e.code, "빈 문서 만들기")))?,
                 };

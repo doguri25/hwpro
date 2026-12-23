@@ -6,8 +6,8 @@
 //! - `added`: 조각 뒤(또는 맨 앞)에 새 문단. 모양은 이웃을 따른다(아래).
 //! - `removed`: 조각을 통째로 뺀다. 둘레의 빈틈은 그대로 둔다.
 //! - `regrouped`: 이웃한 조각들을 새 문단들로 다시 묶는다(나누기 1→n, 합치기 n→1). 첫 문단은 첫 조각의 여는 태그를 그대로
-//!   쓰고 나머지는 새 문단이다. **남은 글자는 자기 `text:span`을 지닌다** — 원래 글과 새 글을 맞춰(`align`) 나뉜 자리를 찾고,
-//!   그 자리에서 span을 닫고 새 문단에서 다시 연다.
+//!   쓰고 나머지는 새 문단이다. **남은 글자는 자기 `text:span`을 지닌다** — 원래 글과 새 글을 맞춰(`align`) 나뉜 자리와 문단마다
+//!   그대로 남은 토막들을 찾고, 나뉜 자리에서 span을 닫고 새 문단에서 다시 연다.
 //!
 //! 새 문단의 모양(`shape`):
 //! - 본문(`text:p`) 뒤: 그 문단의 스타일. 안쪽 전체를 감싼 span(`Frag::outer_span`)이 있으면 같은 span으로 감싼다.
@@ -20,8 +20,11 @@
 //! 서식을 조용히 잃지 않기(`Moved`): 지운 글과 새로 친 글을 이웃한 고침끼리 모아, 지운 글이 **다른 서식의** 새 글 안에
 //! 네 글자(그보다 짧으면 그 글 전체) 이어서 다시 나오면 "옮긴 글인데 span을 잃는다"고 보고 `ODT_EDIT_UNSUPPORTED`로 거절한다.
 //! 나누기를 `edited` + `added`로, 합치기를 `edited` + `removed`로 적어 보낸 경우도 여기서 걸린다.
+//! 문단이 어느 조각에서 왔는지 아는 쪽(세션)은 무리의 시작을 `runs`에 적는다(`divide.rs`). 그러면 무리 안에서만 견주고, 우연히
+//! 겹치기 쉬운 짧은 글(한 글자, 그리고 온통 새로 친 문단에서는 네 글자보다 짧은 글)은 옮긴 글로 보지 않는다. 그러지 않으면 굵은
+//! `을` 하나를 지운 뒤로는 이웃 문단에서 `을`을 칠 수 없다.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use super::read::{Frag, FragKind, OdtMap, Span, STANDARD};
@@ -42,6 +45,9 @@ pub struct OdtEdits {
     pub removed: Vec<usize>,
     /// 나누기·합치기.
     pub regrouped: Vec<Regroup>,
+    /// 무리가 시작하는 조각들: 이 조각부터의 고침에는 앞의 고침에서 옮겨 온 글이 없다고 부르는 쪽이 보장한다. 비었으면 이웃한
+    /// 고침을 모두 한 무리로 본다.
+    pub runs: BTreeSet<usize>,
 }
 
 impl OdtEdits {
@@ -56,6 +62,9 @@ impl OdtEdits {
 pub struct Regroup {
     pub frags: Vec<usize>,
     pub texts: Vec<String>,
+    /// 글마다 첫 조각과 같은 수준의 제목인가. 첫 조각이 제목일 때만 참이 올 수 있고 첫 값은 첫 조각과 맞아야 한다. 비었으면
+    /// 제목의 글을 이어받은 문단만 제목으로 본다.
+    pub heads: Vec<bool>,
 }
 
 /// `content.xml`에서 바꿀 곳 하나(빈 범위면 끼워 넣기).
@@ -300,9 +309,53 @@ fn settle(mut runs: Vec<Run>, want: &[char], prefix: &str) -> Result<Vec<Run>, E
 
 // ───────────────────────── 원래 글과 새 글 맞추기 ─────────────────────────
 
-/// 새 문단 하나가 이어받는 원래 글 `from..to`. 그 가운데 앞 `head`자와 뒤 `tail`자가 그대로 남고 사이가 바뀐다.
+/// 새 문단 하나가 이어받는 원래 글 `from..to`와 그 가운데 그대로 남은 토막들(차례대로, 맞닿은 것은 하나로).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Cut {
+    pub from: usize,
+    pub to: usize,
+    pub kept: Vec<Keep>,
+}
+
+/// 원래 글 `old..old + len`이 새 문단의 `new..new + len`에 그대로 있다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Cut {
+pub(super) struct Keep {
+    pub old: usize,
+    pub new: usize,
+    pub len: usize,
+}
+
+impl Cut {
+    /// 그대로 남은 글자 수.
+    pub fn len_kept(&self) -> usize {
+        self.kept.iter().map(|k| k.len).sum()
+    }
+
+    fn keep(&mut self, old: usize, new: usize, len: usize) {
+        match self.kept.last_mut() {
+            _ if len == 0 => {}
+            Some(k) if k.old + k.len == old && k.new + k.len == new => k.len += len,
+            _ => self.kept.push(Keep { old, new, len }),
+        }
+    }
+
+    /// 바뀐 곳들: (원래 글 범위, 새 글 범위). 길이가 `len`인 새 문단에서.
+    fn changes(&self, len: usize) -> Vec<(Range<usize>, Range<usize>)> {
+        let (mut o, mut n) = (self.from, 0);
+        let mut out = Vec::new();
+        for k in self.kept.iter().copied().chain([Keep { old: self.to, new: len, len: 0 }]) {
+            if o < k.old || n < k.new {
+                out.push((o..k.old, n..k.new));
+            }
+            (o, n) = (k.old + k.len, k.new + k.len);
+        }
+        out
+    }
+}
+
+/// `align`이 문단에 나눠 준 한 구간: 앞 `head`자와 뒤 `tail`자가 그대로 남고 사이가 바뀐다.
+#[derive(Debug, Clone, Copy)]
+struct Part {
     from: usize,
     to: usize,
     head: usize,
@@ -317,11 +370,20 @@ fn same_tail(a: &[char], b: &[char]) -> usize {
     a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count()
 }
 
-fn cut(old: &[char], from: usize, to: usize, text: &[char]) -> Cut {
+/// 원래 글 전체와 새 글 전체를 견준다(글 하나만 고친 조각).
+pub(super) fn cut(old: &[char], text: &[char]) -> Cut {
+    let p = part(old, 0, old.len(), text);
+    let mut c = Cut { from: 0, to: old.len(), kept: Vec::new() };
+    c.keep(0, 0, p.head);
+    c.keep(old.len() - p.tail, text.len() - p.tail, p.tail);
+    c
+}
+
+fn part(old: &[char], from: usize, to: usize, text: &[char]) -> Part {
     let o = &old[from..to];
     let head = same_head(o, text);
     let tail = same_tail(&o[head..], &text[head..]);
-    Cut { from, to, head, tail }
+    Part { from, to, head, tail }
 }
 
 /// 나뉜 자리 후보의 한도. 후보 수의 제곱 × 문단 수만큼 본다(글자를 칠 때마다 부른다).
@@ -329,9 +391,104 @@ const MAX_SPOTS: usize = 40;
 /// 나뉜 자리를 글자마다 재어 보는 한도(글자 수 × 문단 수).
 const MAX_PROBE: usize = 2_000_000;
 
-/// 원래 글 `old`(조각 경계 `breaks`)를 `texts`에 나눠 준다. 지우고 새로 친 글자 수의 합이 가장 작은 나눔을 고르고, 같으면 앞
-/// 문단에 많이 준다.
-fn align(old: &[char], breaks: &[usize], texts: &[Vec<char>]) -> Vec<Cut> {
+/// 못(`anchors`)의 길이.
+const ANCHOR: usize = 4;
+
+/// 네 글자가 나온 자리.
+struct Spot {
+    /// 원래 글 자리. 원래 글이나 새 글에 두 번 나오면 `None`.
+    old: Option<usize>,
+    /// 새 글의 (문단, 문단 안 자리).
+    new: Option<(usize, usize)>,
+}
+
+/// 원래 글과 새 글에 꼭 한 번씩 나오는 네 글자들 가운데 차례가 맞는 가장 긴 줄. 양 끝을 고친 문단의 가운데에 남은 글을 찾는다.
+/// 돌려주는 것은 (원래 글 자리, 문단, 문단 안 자리, 길이).
+fn anchors(old: &[char], texts: &[Vec<char>]) -> Vec<(usize, usize, usize, usize)> {
+    let mut at: HashMap<&[char], Spot> = HashMap::new();
+    for (o, w) in old.windows(ANCHOR).enumerate() {
+        at.entry(w).and_modify(|e| e.old = None).or_insert(Spot { old: Some(o), new: None });
+    }
+    if at.is_empty() {
+        return Vec::new();
+    }
+    for (j, t) in texts.iter().enumerate() {
+        for (n, w) in t.windows(ANCHOR).enumerate() {
+            match at.get_mut(w) {
+                Some(e) if e.new.is_some() => e.old = None,
+                Some(e) => e.new = Some((j, n)),
+                None => {}
+            }
+        }
+    }
+    let mut pairs: Vec<((usize, usize), usize)> = at.into_values().filter_map(|e| e.new.zip(e.old)).collect();
+    pairs.sort_unstable();
+    // 원래 글 자리가 늘어나는 가장 긴 줄: ends[k] = 길이 k+1인 줄의 가장 작은 끝.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut prev: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    for (i, (_, o)) in pairs.iter().enumerate() {
+        let k = ends.partition_point(|e| pairs[*e].1 < *o);
+        prev.push(k.checked_sub(1).map(|k| ends[k]));
+        if k == ends.len() {
+            ends.push(i);
+        } else {
+            ends[k] = i;
+        }
+    }
+    let mut chain = Vec::with_capacity(ends.len());
+    let mut i = ends.last().copied();
+    while let Some(k) = i {
+        chain.push(pairs[k]);
+        i = prev[k];
+    }
+    let mut out: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for ((j, n), o) in chain.into_iter().rev() {
+        match out.last_mut() {
+            Some((lo, lj, ln, len)) if o < *lo + *len || (j == *lj && n < *ln + *len) => {
+                // 겹친다: 나란하면 늘리고 아니면 버린다.
+                if j == *lj && o - *lo == n - *ln {
+                    *len = o + ANCHOR - *lo;
+                }
+            }
+            _ => out.push((o, j, n, ANCHOR)),
+        }
+    }
+    out
+}
+
+/// 원래 글 `old`(조각 경계 `breaks`)를 `texts`에 나눠 준다. `pins`면 먼저 양쪽에 하나뿐인 글(`anchors`)을 맞추고, 그 사이는
+/// 지우고 새로 친 글자 수의 합이 가장 작게 나눈다(`share`).
+pub(super) fn align(old: &[char], breaks: &[usize], texts: &[Vec<char>], pins: bool) -> Vec<Cut> {
+    let mut cuts = vec![Cut::default(); texts.len()];
+    let Some(last) = texts.len().checked_sub(1) else { return cuts };
+    let (mut o, mut j, mut n) = (0, 0, 0);
+    let pins = if pins { anchors(old, texts) } else { Vec::new() };
+    for (o1, j1, n1, len) in pins.into_iter().chain([(old.len(), last, texts[last].len(), 0)]) {
+        let between: Vec<&[char]> = if j == j1 {
+            vec![&texts[j][n..n1]]
+        } else {
+            let whole = texts[j + 1..j1].iter().map(Vec::as_slice);
+            [&texts[j][n..]].into_iter().chain(whole).chain([&texts[j1][..n1]]).collect()
+        };
+        let inner: Vec<usize> = breaks.iter().filter(|b| o < **b && **b < o1).map(|b| b - o).collect();
+        for (k, p) in share(&old[o..o1], &inner, &between).into_iter().enumerate() {
+            let c = &mut cuts[j + k];
+            let start = if k == 0 { n } else { 0 };
+            if k > 0 {
+                c.from = o + p.from;
+            }
+            c.to = o + p.to;
+            c.keep(o + p.from, start, p.head);
+            c.keep(o + p.to - p.tail, start + between[k].len() - p.tail, p.tail);
+        }
+        cuts[j1].keep(o1, n1, len);
+        (o, j, n) = (o1 + len, j1, n1 + len);
+    }
+    cuts
+}
+
+/// 원래 글 한 토막을 `texts`에 나눠 준다. 지우고 새로 친 글자 수의 합이 가장 작은 나눔을 고르고, 같으면 앞 문단에 많이 준다.
+fn share(old: &[char], breaks: &[usize], texts: &[&[char]]) -> Vec<Part> {
     let (n, len) = (texts.len(), old.len());
     let mut spots = BTreeSet::from([0, len]);
     if n > 1 && len > 0 {
@@ -346,7 +503,7 @@ fn align(old: &[char], breaks: &[usize], texts: &[Vec<char>]) -> Vec<Cut> {
         let mut scored: Vec<(usize, usize)> = Vec::new();
         if len.saturating_mul(n) <= MAX_PROBE {
             for w in texts.windows(2) {
-                let best = (1..len).map(|x| (same_tail(&old[..x], &w[0]) + same_head(&old[x..], &w[1]), x)).max();
+                let best = (1..len).map(|x| (same_tail(&old[..x], w[0]) + same_head(&old[x..], w[1]), x)).max();
                 scored.extend(best.filter(|(score, _)| *score > 1));
             }
             scored.sort_unstable_by(|a, b| b.cmp(a));
@@ -375,7 +532,7 @@ fn align(old: &[char], breaks: &[usize], texts: &[Vec<char>]) -> Vec<Cut> {
                 if rest[e] == usize::MAX {
                     continue;
                 }
-                let c = cut(old, spots[s], spots[e], &texts[j]);
+                let c = part(old, spots[s], spots[e], texts[j]);
                 let cost = rest[e] + (c.to - c.from) + texts[j].len() - 2 * (c.head + c.tail);
                 if cost < now[s] {
                     now[s] = cost;
@@ -391,7 +548,7 @@ fn align(old: &[char], breaks: &[usize], texts: &[Vec<char>]) -> Vec<Cut> {
         .enumerate()
         .map(|(j, t)| {
             let e = picks[j][s];
-            let c = cut(old, spots[s], spots[e], t);
+            let c = part(old, spots[s], spots[e], t);
             s = e;
             c
         })
@@ -404,7 +561,12 @@ fn align(old: &[char], breaks: &[usize], texts: &[Vec<char>]) -> Vec<Cut> {
 #[derive(Default)]
 struct Moved {
     gone: Vec<(String, String)>,
-    typed: Vec<(String, String)>,
+    /// (글, 서식, 온통 새로 친 문단인가).
+    typed: Vec<(String, String, bool)>,
+    /// 지금 적는 문단이 원래 글을 하나도 이어받지 않았는가.
+    fresh: bool,
+    /// 부르는 쪽이 무리를 적어 주었는가(`OdtEdits::runs`).
+    tracked: bool,
 }
 
 impl Moved {
@@ -413,28 +575,32 @@ impl Moved {
     }
 
     fn typed(&mut self, text: &[char], mark: String) {
-        self.typed.push((text.iter().collect(), mark));
+        self.typed.push((text.iter().collect(), mark, self.fresh));
     }
 
     /// 모은 것을 비우며, 지운 글이 다른 서식의 새 글로 옮겨 갔으면 거절한다.
     fn settle(&mut self) -> Result<(), ErrorCode> {
-        let Moved { gone, typed } = std::mem::take(self);
+        let (gone, typed) = (std::mem::take(&mut self.gone), std::mem::take(&mut self.typed));
+        if gone.is_empty() || typed.is_empty() {
+            return Ok(());
+        }
         // 서식마다 새 글을 줄바꿈으로 이어 둔다(지운 글에는 줄바꿈이 없다).
-        let mut by_mark: BTreeMap<&str, Vec<char>> = BTreeMap::new();
-        for (t, m) in &typed {
-            let all = by_mark.entry(m).or_default();
+        let mut by_mark: BTreeMap<(&str, bool), Vec<char>> = BTreeMap::new();
+        for (t, m, fresh) in &typed {
+            let all = by_mark.entry((m, *fresh)).or_default();
             all.extend(t.chars());
             all.push('\n');
         }
-        let mut parts: BTreeMap<(&str, usize), HashSet<&[char]>> = BTreeMap::new();
+        let mut parts: BTreeMap<(&str, bool, usize), HashSet<&[char]>> = BTreeMap::new();
         for (g, gm) in &gone {
             let g: Vec<char> = g.chars().collect();
             let k = g.len().min(4);
             if k == 0 {
                 continue;
             }
-            for (m, all) in by_mark.iter().filter(|(m, _)| **m != gm.as_str()) {
-                let parts = parts.entry((m, k)).or_insert_with(|| all.windows(k).collect());
+            let chance = |fresh: bool| self.tracked && (k == 1 || (fresh && k < 4));
+            for ((m, fresh), all) in by_mark.iter().filter(|((m, fresh), _)| *m != gm.as_str() && !chance(*fresh)) {
+                let parts = parts.entry((m, *fresh, k)).or_insert_with(|| all.windows(k).collect());
                 if g.windows(k).any(|w| parts.contains(w)) {
                     return Err(UNSUPPORTED);
                 }
@@ -444,14 +610,19 @@ impl Moved {
     }
 }
 
-/// 토막들(글자 수 `c.to - c.from`)의 가운데를 바꿔 새 글 `t`로 만든다. 새로 친 글은 바뀐 곳이 시작하는 토막(끼워 넣기면 왼쪽
-/// 토막)의 서식을 따른다. 글이 모두 지워진 토막은 버리되 문단이 비면 하나를 남긴다(다음에 칠 글의 서식).
-fn change(all: &Runs, runs: Vec<Run>, c: &Cut, t: &[char], prefix: &str, moved: &mut Moved) -> Vec<Run> {
-    let (m0, m1) = (c.head, c.to - c.from - c.tail);
-    let x = &t[c.head..t.len() - c.tail];
-    if m0 == m1 && x.is_empty() {
-        return runs;
+/// 토막들(`c`의 원래 글 `from..to`)의 바뀐 곳들을 고쳐 새 글 `t`로 만든다.
+fn change(all: &Runs, mut runs: Vec<Run>, c: &Cut, t: &[char], prefix: &str, moved: &mut Moved) -> Vec<Run> {
+    // 뒤에서부터 고치면 앞쪽 자리는 그대로다.
+    for (o, n) in c.changes(t.len()).into_iter().rev() {
+        runs = change_one(all, runs, o.start - c.from..o.end - c.from, &t[n], prefix, moved);
     }
+    runs
+}
+
+/// 토막들의 화면 글 `m0..m1`을 `x`로 바꾼다. 새로 친 글은 바뀐 곳이 시작하는 토막(끼워 넣기면 왼쪽 토막)의 서식을 따른다. 글이
+/// 모두 지워진 토막은 버리되 문단이 비면 하나를 남긴다(다음에 칠 글의 서식).
+fn change_one(all: &Runs, runs: Vec<Run>, m: Range<usize>, x: &[char], prefix: &str, moved: &mut Moved) -> Vec<Run> {
+    let (m0, m1) = (m.start, m.end);
     let mut starts = Vec::with_capacity(runs.len());
     let mut at = 0;
     for r in &runs {
@@ -664,6 +835,7 @@ enum Touch<'a> {
 
 struct Group {
     texts: Vec<Vec<char>>,
+    heads: Vec<bool>,
     runs: Runs,
     /// 첫 조각의 글자 수.
     first_len: usize,
@@ -673,13 +845,13 @@ struct Group {
 impl Group {
     /// 첫 조각이 그대로인가(뒤에 새 문단이 붙거나 뒤 조각만 사라짐).
     fn head_same(&self, f: &Frag) -> bool {
-        self.cuts[0].head == self.first_len && self.texts[0].len() == self.first_len && f.plain_text.chars().eq(self.texts[0].iter().copied())
+        self.cuts[0].len_kept() == self.first_len && self.texts[0].len() == self.first_len && f.plain_text.chars().eq(self.texts[0].iter().copied())
     }
 
     /// 새 문단 `j`가 첫 조각의 글(과 span)을 이어받는가. 아니면 새로 친 본문 문단이다.
     fn keeps(&self, f: &Frag, j: usize) -> bool {
         let c = &self.cuts[j];
-        f.kind == FragKind::P || (c.head + c.tail > 0 && c.from < self.first_len)
+        f.kind == FragKind::P || self.heads.get(j).copied().unwrap_or(!c.kept.is_empty() && c.from < self.first_len)
     }
 }
 
@@ -729,6 +901,10 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
         for i in &g.frags {
             once(*i)?;
         }
+        // 한 무리는 한 묶음 안에서 새로 시작하지 않는다.
+        if g.frags[1..].iter().any(|i| edits.runs.contains(i)) {
+            return Err(UNSUPPORTED);
+        }
         // 문서 차례이고, 사이에 보이는 다른 조각이 없다.
         let between = map.spans.iter().enumerate().take(last.saturating_add(1)).skip(head).filter(|(_, s)| shown(s)).map(|(i, _)| i);
         if !between.eq(g.frags.iter().copied()) {
@@ -737,6 +913,10 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
         let xml = map.content_xml();
         let decls = |f: &Frag| std::str::from_utf8(&xml[f.open_tag.clone()]).map(ns_decls).map_err(|_| ErrorCode::Corrupt);
         let first = open_frag(map, head)?;
+        let heading = first.kind != FragKind::P;
+        if !g.heads.is_empty() && (g.heads.len() != texts.len() || g.heads[0] != heading || (!heading && g.heads.contains(&true))) {
+            return Err(UNSUPPORTED);
+        }
         let mut runs = read_runs(map, first)?;
         let first_len = runs.text().len();
         let mut breaks = Vec::new();
@@ -751,8 +931,9 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
             l.touched.insert(i, Touch::Joined);
         }
         l.touched.insert(head, Touch::Head(l.groups.len()));
-        let cuts = align(&runs.text(), &breaks, &texts);
-        l.groups.push(Group { texts, runs, first_len, cuts });
+        // 못은 문단의 출처를 아는 쪽의 고침에만 쓴다. 그 밖에는 어느 글자가 남은 것인지 애매하면 거절한다.
+        let cuts = align(&runs.text(), &breaks, &texts, !edits.runs.is_empty());
+        l.groups.push(Group { texts, heads: g.heads.clone(), runs, first_len, cuts });
     }
     for (at, text) in &edits.added {
         match at {
@@ -815,6 +996,7 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
     for (j, (c, t)) in g.cuts.iter().zip(&g.texts).enumerate() {
         let keeps = j == 0 || g.keeps(f, j);
         let part = slice(&g.runs.runs, c.from, c.to, j == 0, prefix);
+        moved.fresh = j > 0 && c.from == c.to;
         if !keeps {
             for r in part.iter().filter(|r| !r.vis.is_empty()) {
                 moved.gone(&r.vis, g.runs.mark(&r.stack));
@@ -847,6 +1029,7 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
             rest.extend(new_paras(shape, &[&text], moved)?);
         }
     }
+    moved.fresh = false;
     Ok((head, rest))
 }
 
@@ -854,12 +1037,17 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
 pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
     let l = layout(map, edits)?;
     let mut ops: Vec<Op> = Vec::new();
-    let mut moved = Moved::default();
+    let mut moved = Moved { tracked: !edits.runs.is_empty(), ..Moved::default() };
     for (i, span) in map.spans.iter().enumerate() {
+        if edits.runs.contains(&i) {
+            moved.settle()?;
+        }
         if i == l.front_at && !l.front.is_empty() {
             let near = map.frag(i).filter(|f| f.shown).map(|_| i);
             let at = span.range().start;
+            moved.fresh = true;
             ops.push(Op { at: at..at, bytes: new_paras(&shape(map, near, false)?, &l.front, &mut moved)? });
+            moved.fresh = false;
         }
         let Span::Frag(f) = span else { continue };
         let mut tail = Vec::new();
@@ -885,7 +1073,9 @@ pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode>
             }
         }
         if let Some(texts) = l.after.get(&i) {
+            moved.fresh = true;
             tail.extend(new_paras(&shape(map, Some(i), false)?, texts, &mut moved)?);
+            moved.fresh = false;
         }
         if matches!(l.touched.get(&i), Some(Touch::Removed | Touch::Joined)) {
             ops.push(Op { at: f.range.clone(), bytes: tail });
@@ -903,7 +1093,7 @@ fn note_edit(map: &OdtMap, f: &Frag, text: &str, moved: &mut Moved) -> Result<()
     let runs = read_runs(map, f)?;
     let new: Vec<char> = text.chars().collect();
     let old = runs.text();
-    let c = cut(&old, 0, old.len(), &new);
+    let c = cut(&old, &new);
     let parts = runs.runs.clone();
     change(&runs, parts, &c, &new, text_prefix(&f.qname), moved);
     Ok(())
@@ -955,14 +1145,12 @@ pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected
                 for (j, (c, t)) in g.cuts.iter().zip(&g.texts).enumerate() {
                     let text: String = t.iter().collect();
                     let keeps = j == 0 || g.keeps(f, j);
-                    let marks: Marks = (0..t.len())
-                        .map(|k| match k {
-                            _ if !keeps => None,
-                            k if k < c.head => Some(old[c.from + k].clone()),
-                            k if k >= t.len() - c.tail => Some(old[c.to - (t.len() - k)].clone()),
-                            _ => None,
-                        })
-                        .collect();
+                    let mut marks: Marks = vec![None; t.len()];
+                    for k in c.kept.iter().filter(|_| keeps) {
+                        for i in 0..k.len {
+                            marks[k.new + i] = Some(old[k.old + i].clone());
+                        }
+                    }
                     let want = if j > 0 {
                         fresh(shape_once(&mut shapes, map, i, keeps)?, text, marks)
                     } else if g.head_same(f) {

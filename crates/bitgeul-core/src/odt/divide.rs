@@ -1,0 +1,147 @@
+//! 한 무리의 문단을 고침으로 나누기(O2). 세션은 지금 문단마다 어느 원본 조각에서 왔는지(또는 새 문단인지)만 안다. 원본 문단
+//! 하나와 뒤따르는 새 문단들, 그 뒤에서 사라진 원본 조각들이 한 무리다(`session/odt_blocks.rs`). 무리 안에서 어느 문단이 어느
+//! 조각의 자리를 이어받을지 여기서 정한다.
+//!
+//! - 문단은 자기 글이 나온 조각에 앉는다. 사라진 조각의 글이 그대로 남은 문단은, 종류가 같고 앞 문단이 앉은 조각의 글은 없을 때
+//!   그 사라진 조각에 앉는다. 그래서 새 문단을 다음 원본과 합치거나 첫 문단을 줄째로 지워도 남은 글의 문단 스타일과 span이 남는다.
+//!   무리의 글을 통틀어 맞춰서(`align`) 어디서 왔는지 모르면 조각 하나하나와 견주어 가장 비슷한 것을 고른다.
+//! - 앞 문단의 글이 나온 조각에는 앉지 않는다: 합친 뒤 다시 나눈 자리가 조각 한가운데면 앞 문단 쪽 글이 제 span을 잃는다.
+//! - 앉지 않은 문단은 앞 문단의 조각에서 나뉜 새 문단이고(`regrouped`), 앞에 앉은 문단이 없으면 무리의 맨 앞(문서 맨 앞이나 잠긴
+//!   조각 뒤)에 더한다(`added`).
+//! - 아무도 앉지 않은 조각은 앞 조각에 합쳐지거나, 앞이 없거나 앞 글이 그대로면 뺀다(`removed`).
+//! - 제목인 새 문단은 같은 수준의 제목 조각에 딸려야만 제목으로 저장된다. 딸릴 곳이 없으면 본문이고, 그 사실을 돌려준다(화면을
+//!   저장본에 맞춘다).
+
+use super::blocks::{align, cut, OdtEdits, Regroup};
+use super::read::{FragKind, OdtMap};
+use super::write::can_edit;
+
+/// 문단 하나: 글과 제목 수준(본문이면 `None`).
+pub(crate) type Para<'a> = (&'a str, Option<u8>);
+
+/// 무리 하나.
+pub(crate) struct Run<'a> {
+    /// 이 잠긴 조각 뒤의 새 문단들인가. `None`이면 `paras`의 첫 문단이 `frags`의 첫 조각이다.
+    pub after: Option<usize>,
+    /// 고칠 수 있는 조각들(`OdtMap::spans` 안의 자리, 문서 차례).
+    pub frags: &'a [usize],
+    pub paras: &'a [Para<'a>],
+    /// 첫 문단이 첫 조각을 떠날 수 없다(문서의 첫 무리가 아니거나, 첫 조각 앞에 문단을 둘 수 없는 문서).
+    pub pinned: bool,
+}
+
+/// 문단마다 자기 글이 나온 조각들(차례대로).
+fn touched(run: &Run, bases: &[&str]) -> Vec<Vec<usize>> {
+    // 조각이 하나면 옮겨 앉을 곳이 없다: 글을 맞춰 보지 않는다(글자를 칠 때마다 부른다).
+    if bases.len() < 2 && run.after.is_none() {
+        let same = |t: &str| bases.first().is_some_and(|b| *b == t && !b.is_empty());
+        return run.paras.iter().map(|p| if same(p.0) { vec![0] } else { Vec::new() }).collect();
+    }
+    let old: Vec<Vec<char>> = bases.iter().map(|b| b.chars().collect()).collect();
+    let texts: Vec<Vec<char>> = run.paras.iter().map(|p| p.0.chars().collect()).collect();
+    let mut ends = Vec::with_capacity(old.len());
+    for t in &old {
+        ends.push(ends.last().copied().unwrap_or(0) + t.len());
+    }
+    let breaks = ends.split_last().map_or(&[][..], |(_, b)| b);
+    align(&old.concat(), breaks, &texts, true)
+        .iter()
+        .zip(&texts)
+        .map(|(c, t)| {
+            let mut out: Vec<usize> = Vec::new();
+            for k in &c.kept {
+                let (a, b) = (ends.partition_point(|e| *e <= k.old), ends.partition_point(|e| *e < k.old + k.len));
+                out.extend((a..=b).filter(|i| !old[*i].is_empty()));
+            }
+            out.dedup();
+            if out.is_empty() {
+                // 조각마다 따로 견준다. 같은 만큼 비슷하면 앞의 것이다.
+                let mut best = 0;
+                for (i, o) in old.iter().enumerate() {
+                    let like = cut(o, t).len_kept();
+                    if like > best {
+                        (best, out) = (like, vec![i]);
+                    }
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// 무리를 고침으로 옮겨 `out`에 더하고, 문단마다 실제로 저장될 제목 수준을 준다. 적을 수 있는지는 `can_write`가 본다.
+pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<u8>> {
+    let n = run.frags.len();
+    let base = |i: usize| map.frag(run.frags[i]).map_or("", |f| f.plain_text.as_str());
+    let level = |i: usize| match map.frag(run.frags[i]).map(|f| f.kind) {
+        Some(FragKind::H { level }) => Some(level),
+        _ => None,
+    };
+    // 조각의 글 그대로인가.
+    let whole = |j: usize, i: usize| run.paras[j].0 == base(i) && !base(i).is_empty();
+    let touched = touched(run, &(0..n).map(base).collect::<Vec<_>>());
+
+    let mut levels = Vec::with_capacity(run.paras.len());
+    // (앉은 조각, 그 조각에서 나온 문단들). 조각이 없으면 무리의 맨 앞에 더할 문단들이다.
+    let mut seats: Vec<(Option<usize>, Vec<Para>)> = vec![(None, Vec::new())];
+    // 앞 문단들의 글이 나온 조각은 여기 앞이다. 그 조각에 앉으면 앞 문단의 글이 제 서식을 잃는다.
+    let mut free = 0;
+    for (j, &(text, want)) in run.paras.iter().enumerate() {
+        let now = seats.last().and_then(|s| s.0);
+        let mine = &touched[j];
+        let mut want = want.filter(|_| (now.unwrap_or(0)..n).any(|i| level(i) == want));
+        let seat = if j == 0 && run.pinned {
+            Some(0)
+        } else if now.is_some_and(|c| mine.contains(&c) && level(c) == want) {
+            None
+        } else {
+            let next = free.max(now.map_or(0, |c| c + 1))..n;
+            // 첫 문단은 첫 조각에 앉는다. 그 글을 뒤 문단이 그대로 지녔으면(문서 맨 앞에서 Enter) 뒤 문단에 내준다.
+            let first = j == 0
+                && run.after.is_none()
+                && n > 0
+                && level(0) == want
+                && !(1..run.paras.len()).any(|k| whole(k, 0) && run.paras[k].1 == want);
+            // 자기 글이 나온 첫 조각.
+            let own = mine.first().copied().filter(|i| next.contains(i));
+            // 새로 친 제목은 딸릴 제목 조각이 있어야 한다.
+            let head = || next.clone().find(|i| mine.is_empty() && want.is_some() && now.and_then(level) != want && level(*i) == want);
+            // 앉은 문단이 아직 없으면 종류가 달라도 자기 글이 나온 조각에 앉는다.
+            own.filter(|i| level(*i) == want).or(first.then_some(0)).or(own.filter(|_| now.is_none())).or_else(head)
+        };
+        free = mine.last().map_or(free, |i| free.max(i + 1));
+        if seat.is_some() {
+            seats.push((seat, Vec::new()));
+        }
+        if let Some((at, paras)) = seats.last_mut() {
+            // 조각에 앉은 문단은 그 조각의 태그를 이어받고, 뒤따르는 새 문단은 같은 수준의 제목이거나 본문이다.
+            let here = at.and_then(level);
+            want = if seat.is_some() { here } else { want.filter(|_| here == want) };
+            paras.push((text, want));
+        }
+        levels.push(want);
+    }
+
+    let mut end = n;
+    for (seat, paras) in seats.into_iter().rev() {
+        let Some(s) = seat else {
+            out.added.extend(paras.iter().map(|p| (run.after, p.0.to_owned())));
+            out.removed.extend(&run.frags[..end]);
+            break;
+        };
+        let frags = &run.frags[s..end];
+        end = s;
+        match (frags, paras.as_slice()) {
+            ([_], [p]) if p.0 == base(s) => {}
+            // 글 하나만 고친 것이면 한 토막 안의 고침만 받는다(`plan_frag`). 나뉘고 합쳐진 무리에서는 토막마다 다시 적는 길도 있다.
+            ([f], [p]) if (n == 1 && run.paras.len() == 1) || can_edit(map, *f, p.0) => out.edited.push((*f, p.0.to_owned())),
+            ([_, rest @ ..], [p]) if p.0 == base(s) => out.removed.extend(rest),
+            _ => out.regrouped.push(Regroup {
+                frags: frags.to_vec(),
+                texts: paras.iter().map(|p| p.0.to_owned()).collect(),
+                heads: paras.iter().map(|p| p.1.is_some()).collect(),
+            }),
+        }
+    }
+    levels
+}

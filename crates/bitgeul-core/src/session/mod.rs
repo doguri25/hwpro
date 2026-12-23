@@ -12,6 +12,7 @@
 
 pub mod gate;
 mod md_blocks;
+mod odt_blocks;
 pub(crate) mod preview;
 pub(crate) mod save;
 pub(crate) mod source;
@@ -252,10 +253,10 @@ impl DocManager {
     }
 
     /// 새 문서를 만든다(M3f). 바로 돌아온다: 여는 중 요약(`새 문서 N`, `newDoc.untitled`·`blank`).
-    /// 빈 문서 바이트는 작업 스레드가 만들어 받은 원본처럼 연다(마크다운은 빈 바이트 0). 이름 없는 파일은 처음 자동 저장할 때 생긴다.
-    /// hwp·hwpx·md 밖 형식은 `BAD_ARGS`, 이름 없는 폴더를 못 만들면 `WRITE_FAILED`.
+    /// 빈 문서 바이트는 작업 스레드가 만들어 받은 원본처럼 연다(마크다운은 빈 바이트 0, ODT는 `odt::new_doc`). 이름 없는 파일은 처음 자동 저장할 때 생긴다.
+    /// hwp·hwpx·md·odt 밖 형식은 `BAD_ARGS`, 이름 없는 폴더를 못 만들면 `WRITE_FAILED`.
     pub fn new_doc(&self, format: DocFormat) -> Result<DocSummary, CmdError> {
-        if !matches!(format, DocFormat::Hwp | DocFormat::Hwpx | DocFormat::Markdown) {
+        if !matches!(format, DocFormat::Hwp | DocFormat::Hwpx | DocFormat::Markdown | DocFormat::Odt) {
             return Err(CmdError::new(ErrorCode::BadArgs));
         }
         // 폴더 만들기·목록 읽기는 잠금 밖에서. 경로는 정규화해 둔다(저장 자리·같은 파일 가리기가 정규화 경로를 쓴다).

@@ -216,9 +216,9 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         "doc_new" => {
             let a: DocNewArgs = parse(args)?;
-            // 형식을 먼저 거른다(이름 없는 문서는 hwp·hwpx·md뿐).
+            // 형식을 먼저 거른다(이름 없는 문서는 hwp·hwpx·md·odt뿐).
             let format = match a.format.unwrap_or(DocFormat::Hwpx) {
-                f @ (DocFormat::Hwp | DocFormat::Hwpx | DocFormat::Markdown) => f,
+                f @ (DocFormat::Hwp | DocFormat::Hwpx | DocFormat::Markdown | DocFormat::Odt) => f,
                 _ => return Err(CmdError::new(ErrorCode::BadArgs)),
             };
             json(&core.docs.new_doc(format)?)
@@ -501,15 +501,14 @@ mod dev {
         Ok(target)
     }
 
-    /// 파일 하나를 다시 열어 본다. 마크다운은 rhwp가 읽지 못하므로 앱이 여는 길(원문 지도)로 연다.
+    /// 파일 하나를 다시 열어 본다. 마크다운과 ODT는 rhwp가 읽지 못하므로 앱이 여는 길(원문 지도)로 연다.
     fn inspect(path: &Path) -> Result<FileReport, CmdError> {
-        use crate::session::source::{open, wants_markdown, OpenAs};
+        use crate::session::source::{open, open_as};
         use sha2::{Digest, Sha256};
         let bytes = crate::fsio::read_plain(path).map_err(CmdError::new)?;
         let size = bytes.len() as u64;
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
-        let kind = if wants_markdown(path.as_os_str()) { OpenAs::Markdown } else { OpenAs::Hancom };
-        let (engine, _) = open(kind, bytes).map_err(|e| CmdError::new(e.code))?;
+        let (engine, _) = open(open_as(path.as_os_str()), bytes).map_err(|e| CmdError::new(e.code))?;
         Ok(FileReport {
             size,
             sha256: sha.iter().map(|b| format!("{b:02x}")).collect(),

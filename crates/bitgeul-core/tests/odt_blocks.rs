@@ -43,7 +43,7 @@ fn added(at: Option<usize>, texts: &[&str]) -> OdtEdits {
 }
 
 fn regroup(frags: &[usize], texts: &[&str]) -> OdtEdits {
-    let g = Regroup { frags: frags.to_vec(), texts: texts.iter().map(|t| t.to_string()).collect() };
+    let g = Regroup { frags: frags.to_vec(), texts: texts.iter().map(|t| t.to_string()).collect(), heads: vec![] };
     OdtEdits { regrouped: vec![g], ..Default::default() }
 }
 
@@ -335,6 +335,62 @@ fn losing_spans_is_refused_not_silent() {
     assert_eq!(saved_body(&orig, &map, &regroup(&ix, &["평문이다"])), "<text:p>평문이다</text:p>");
 }
 
+// ───────────────────────── 문단의 출처를 아는 쪽의 고침(O2) ─────────────────────────
+
+/// 글마다 제목인지를 적어 보낸다. 첫 조각과 어긋나거나 본문 조각에서 제목을 만들려 하면 거절한다.
+#[test]
+fn regroup_heads_decide_kind_and_are_checked() {
+    let h = |t: &str| format!("<text:h text:style-name=\"H1\" text:outline-level=\"1\">{t}</text:h>");
+    let p = |t: &str| format!("<text:p text:style-name=\"Body\">{t}</text:p>");
+    let orig = odt_body(&format!("{}{}", h("제목 글"), p("본문")));
+    let map = OdtMap::parse(&orig).unwrap();
+    let ix = shown(&map);
+    let with = |frag: usize, texts: &[&str], heads: &[bool]| {
+        let mut e = regroup(&[frag], texts);
+        e.regrouped[0].heads = heads.to_vec();
+        e
+    };
+    // 글을 이어받지 않은 문단도 제목일 수 있고, 이어받은 문단도 본문일 수 있다.
+    assert_eq!(saved_body(&orig, &map, &with(ix[0], &["제목 글", "새 제목"], &[true, true])), h("제목 글") + &h("새 제목") + &p("본문"));
+    assert_eq!(saved_body(&orig, &map, &with(ix[0], &["제목", " 글"], &[true, false])), h("제목") + &p("<text:s/>글") + &p("본문"));
+    assert_eq!(saved_body(&orig, &map, &with(ix[1], &["본", "문"], &[false, false])), h("제목 글") + &p("본") + &p("문"));
+    for bad in [
+        with(ix[0], &["제목", " 글"], &[true]),
+        with(ix[0], &["제목", " 글"], &[false, true]),
+        with(ix[1], &["본", "문"], &[true, false]),
+        with(ix[1], &["본", "문"], &[false, true]),
+    ] {
+        refused(&orig, &map, &bad, ErrorCode::OdtEditUnsupported);
+    }
+}
+
+/// 무리의 시작(`runs`)을 적으면 옮긴 글인지는 무리 안에서만 본다. 무리 안에서 서식을 잃는 고침은 여전히 거절한다.
+#[test]
+fn runs_bound_the_moved_text_check() {
+    let bold = |t: &str| format!("<text:p><text:span text:style-name=\"T1\">{t}</text:span></text:p>");
+    let plain = |t: &str| format!("<text:p>{t}</text:p>");
+    let orig = odt_body(&(bold("발표하였습니다") + &plain("그리고 정리를") + MIXED));
+    let map = OdtMap::parse(&orig).unwrap();
+    let ix = shown(&map);
+    let runs = |mut e: OdtEdits, at: &[usize]| {
+        e.runs = at.iter().copied().collect();
+        e
+    };
+    // 굵은 어미를 지우고 이웃 문단에 같은 어미를 새로 친 것.
+    let typed = OdtEdits { edited: vec![(ix[0], "발표".into()), (ix[1], "그리고 정리를 하였습니다".into())], ..Default::default() };
+    refused(&orig, &map, &typed, ErrorCode::OdtEditUnsupported);
+    assert_eq!(saved_body(&orig, &map, &runs(typed, &[ix[0], ix[1]])), bold("발표") + &plain("그리고 정리를 하였습니다") + MIXED);
+    // 앞부분만 고치고 뒷부분을 새 문단으로 적은 것은 한 무리다.
+    let split = OdtEdits { edited: vec![(ix[2], "앞 글 ".into())], added: vec![(Some(ix[2]), "굵은 글 뒤 기울 끝".into())], ..Default::default() };
+    refused(&orig, &map, &runs(split, &[ix[2]]), ErrorCode::OdtEditUnsupported);
+    // 문단의 출처를 알면 양 끝을 고친 문단의 가운데 글이 제 span을 지닌다.
+    let ends = runs(regroup(&[ix[2]], &["앞X 글 굵은 글 뒤 기울Y 끝", "둘째"]), &[ix[2]]);
+    let kept = MIXED.replace("앞 글 <", "앞X 글<text:s/><").replace("기울<", "기울Y<") + "<text:p text:style-name=\"P1\">둘째</text:p>";
+    assert_eq!(saved_body(&orig, &map, &ends), bold("발표하였습니다") + &plain("그리고 정리를") + &kept);
+    // 한 무리의 조각들 사이에서 다른 무리가 시작할 수는 없다.
+    refused(&orig, &map, &runs(regroup(&ix[..2], &["발표하였습니다그리고 정리를"]), &[ix[0], ix[1]]), ErrorCode::OdtEditUnsupported);
+}
+
 // ───────────────────────── 글자·공백·이름공간 ─────────────────────────
 
 #[test]
@@ -536,7 +592,7 @@ fn edits_of(map: &OdtMap, ix: &[usize], paras: &Paras, plain: bool) -> OdtEdits 
             out.added.extend(texts.drain(1..).map(|t| (frags.last().copied(), t)));
             out.removed.extend(&frags[1..]);
         } else {
-            out.regrouped.push(Regroup { frags, texts });
+            out.regrouped.push(Regroup { frags, texts, heads: vec![] });
         }
     }
     out
