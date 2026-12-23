@@ -227,7 +227,7 @@ export interface CheckFinding {
   sure: boolean; page: number | null; lastPage: number | null; locked: boolean;
 }
 export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
-export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
+export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd' | 'wordLeft' | 'wordRight';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
   /** `Caret.zone`·`Caret.after`와 같다. */
   zone?: CaretZone; after?: number }

@@ -81,14 +81,14 @@ impl DocEngine {
         }
     }
 
-    /// 번호의 앞뒤를 아는 커서 이동(`doc_move`). `after`는 지금 커서의 `Caret.after`다. 좌우는 번호 하나를 한 걸음으로 지나고, 줄 끝과
+    /// 번호의 앞뒤를 아는 커서 이동(`doc_move`). `after`는 지금 커서의 `Caret.after`다. 좌우와 낱말은 번호 하나를 한 걸음으로 지나고, 줄 끝과
     /// 문서 끝은 번호 뒤에 서고, 위아래는 `x`를 따라 앞뒤를 고른다.
     pub fn move_from(&mut self, pos: &TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let here = notes_at(&self.core, pos);
         let after = after.filter(|a| here.contains(a));
         let step = match motion {
-            Motion::Right => here.iter().find(|c| after.is_none_or(|a| **c > a)).map(|c| Some(*c)),
-            Motion::Left => after.map(|a| here.iter().rev().find(|c| **c < a).copied()),
+            Motion::Right | Motion::WordRight => here.iter().find(|c| after.is_none_or(|a| **c > a)).map(|c| Some(*c)),
+            Motion::Left | Motion::WordLeft => after.map(|a| here.iter().rev().find(|c| **c < a).copied()),
             _ => None,
         };
         if let Some(after) = step {
@@ -103,7 +103,7 @@ impl DocEngine {
         let mut m = self.move_caret(pos, motion, preferred_x)?;
         let limit = match motion {
             // 뒤에서 오면 번호 뒤에 먼저 닿는다.
-            Motion::Left if m.pos != *pos => return self.behind(m),
+            Motion::Left | Motion::WordLeft if m.pos != *pos => return self.behind(m),
             Motion::LineEnd | Motion::DocEnd => f64::INFINITY,
             Motion::Up | Motion::Down if m.pos == *pos => {
                 m.after = after;

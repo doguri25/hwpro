@@ -6,6 +6,21 @@ import type { Intent } from './intentQueue';
 type KeyEv = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { code?: string };
 
 const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+/** 낱말 이동(맥 Option, 우분투 Ctrl)과 줄·문서의 처음과 끝(맥 Cmd). */
+const WORD: Record<string, Motion> = { ArrowLeft: 'wordLeft', ArrowRight: 'wordRight' };
+const EDGE: Record<string, Motion> = { ArrowLeft: 'lineStart', ArrowRight: 'lineEnd', ArrowUp: 'docStart', ArrowDown: 'docEnd' };
+
+/** 꾸밈 글쇠 하나를 붙인 화살표와 지우기. 둘 이상이면 null이다(Shift는 이동에서 고른 곳을 넓히고, 지우기에서는 보지 않는다). */
+function farIntent({ key, ctrlKey, metaKey, altKey, shiftKey }: KeyEv, isMac: boolean): Intent | null {
+  if (Number(ctrlKey) + Number(metaKey) + Number(altKey) !== 1) return null;
+  const word = isMac ? altKey : ctrlKey;
+  const edge = isMac && metaKey;
+  if (word && key === 'Backspace') return { kind: 'backspace', by: 'wordLeft' };
+  if (word && key === 'Delete') return { kind: 'delete', by: 'wordRight' };
+  if (edge && key === 'Backspace') return { kind: 'backspace', by: 'lineStart' };
+  const motion = word ? WORD[key] : edge ? EDGE[key] : undefined;
+  return motion ? { kind: 'move', motion, extend: shiftKey } : null;
+}
 
 /**
  * Mod는 맥이면 Cmd, 아니면 Ctrl(Mod+S 지금 저장도 창 단축키라 null). 'copy'는 기본 동작을 막지 않고 copy 사건에서 처리한다는 뜻.
@@ -15,7 +30,8 @@ const ARROWS: Record<string, Motion> = { ArrowLeft: 'left', ArrowRight: 'right',
  * Mod+Enter는 쪽 나누기다. 칸 안에서는 나눌 수 없다: 표 길(아래 줄 넣기)이 먼저 받고, 받지 않은 것(맥 Cmd+Enter)은 삼킨다.
  */
 export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } = {}): Intent | 'copy' | 'swallow' | null {
-  if (e.altKey) return null;
+  const far = farIntent(e, isMac);
+  if (far || e.altKey) return far;
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const other = isMac ? e.ctrlKey : e.metaKey;
   if (other) return null;

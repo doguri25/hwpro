@@ -458,6 +458,21 @@ function mixOf<T extends object>(list: T[]): { [K in keyof T]: T[K] | null } {
 const cp = (s: string): string[] => Array.from(s);
 const cpLen = (s: string): number => cp(s).length;
 const at0 = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+
+/** 낱말 경계(핵심부 `caret/word.rs`의 규칙). `stops`는 글 사이에 놓인 개체의 자리. 그쪽에 글자가 없으면 null. */
+function wordEdge(text: string, offset: number, right: boolean, stops: number[]): number | null {
+  const kinds = cp(text).map((c) => (/\s/u.test(c) ? 'blank' : /[\p{L}\p{M}\p{N}]/u.test(c) ? 'letter' : 'sign'));
+  const step = right ? 1 : -1;
+  const next = (at: number) => kinds[right ? at : at - 1];
+  if (!next(offset)) return null;
+  let at = offset;
+  let last: string;
+  do {
+    last = next(at);
+    at += step;
+  } while (next(at) && !stops.includes(at) && (next(at) === last || (right ? next(at) : last) === 'blank'));
+  return at;
+}
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const MESSAGES = {
@@ -2905,8 +2920,10 @@ export class FakeBackend implements AppBackend {
       const key = this.zoneKey(m, pos);
       const own = (p: TextPos) => (which ? this.outer(m, which, p) : p);
       const here = this.notesAt(m, pos);
-      if (motion === 'right' && here.some((k) => k > (after ?? -1))) return { pos, rect: this.anyRect(m, pos), preferredX: null, after: here.find((k) => k > (after ?? -1)) };
-      if (motion === 'left' && after !== undefined && here.includes(after)) {
+      const word = motion === 'wordLeft' || motion === 'wordRight';
+      const [toLeft, toRight] = [motion === 'left' || motion === 'wordLeft', motion === 'right' || motion === 'wordRight'];
+      if (toRight && here.some((k) => k > (after ?? -1))) return { pos, rect: this.anyRect(m, pos), preferredX: null, after: here.find((k) => k > (after ?? -1)) };
+      if (toLeft && after !== undefined && here.includes(after)) {
         const left = here.filter((k) => k < after).at(-1);
         return { pos, rect: this.anyRect(m, pos), preferredX: null, ...(left === undefined ? {} : { after: left }) };
       }
@@ -2916,13 +2933,19 @@ export class FakeBackend implements AppBackend {
       const last = paras.length - 1;
       let np = at0(pos.para, pos.offset);
       let px: number | null = null;
+      const objects = which ? [] : [...notesIn(m.margins).map((n) => n.mark), ...m.pics].filter((o) => o.para === pos.para).map((o) => o.offset);
+      const edge = word ? wordEdge(paras[pos.para], pos.offset, toRight, objects) : null;
       switch (motion) {
         case 'left':
-          if (pos.offset > 0) np = at0(pos.para, pos.offset - 1);
+        case 'wordLeft':
+          if (edge !== null) np = at0(pos.para, edge);
+          else if (pos.offset > 0) np = at0(pos.para, pos.offset - 1);
           else if (pos.para > 0) np = at0(pos.para - 1, cpLen(paras[pos.para - 1]));
           break;
         case 'right':
-          if (pos.offset < cpLen(paras[pos.para])) np = at0(pos.para, pos.offset + 1);
+        case 'wordRight':
+          if (edge !== null) np = at0(pos.para, edge);
+          else if (pos.offset < cpLen(paras[pos.para])) np = at0(pos.para, pos.offset + 1);
           else if (pos.para < last) np = at0(pos.para + 1, 0);
           break;
         case 'up':
@@ -2949,7 +2972,7 @@ export class FakeBackend implements AppBackend {
           break;
       }
       np = afterNumber(which, np);
-      const behind = which || !['left', 'lineEnd', 'docEnd'].includes(motion) ? undefined : this.notesAt(m, np).at(-1);
+      const behind = which || !['left', 'wordLeft', 'lineEnd', 'docEnd'].includes(motion) ? undefined : this.notesAt(m, np).at(-1);
       return { pos: own(np), rect: this.anyRect(m, own(np)), preferredX: px, ...key, ...(behind === undefined ? {} : { after: behind }) };
     });
   }

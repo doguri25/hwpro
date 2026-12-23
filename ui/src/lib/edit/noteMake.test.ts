@@ -148,6 +148,23 @@ describe('지우기', () => {
     expect([seen(), said]).toEqual([['가[1]새', '라마바'], []]);
   });
 
+  test('낱말 지우기는 번호를 지우지도 넘지도 않는다', async () => {
+    const { s, send, seen, said, edits } = await setup(ONE, body(0, 3));
+    // 뒤에서 오면 번호 뒤에서 멈추고, 더 눌러도 그대로다.
+    await send({ kind: 'backspace', by: 'wordLeft' }, { kind: 'backspace', by: 'wordLeft' });
+    expect([seen(), s.caret?.after]).toEqual([['가나[1]', '라마바'], 100]);
+    // 앞에서 와도 같다. 문단 끝의 번호 뒤에서는 다음 문단과 합친다.
+    await send(move('left'), { kind: 'delete', by: 'wordRight' });
+    expect([seen(), edits().length]).toEqual([['가나[1]', '라마바'], 1]);
+    await send({ kind: 'move', motion: 'wordRight', extend: false }, { kind: 'delete', by: 'wordRight' });
+    expect([seen(), said]).toEqual([['가나[1]라마바'], []]);
+    // 줄 처음까지 지워도 커서 바로 앞의 번호는 남는다.
+    await send({ kind: 'backspace', by: 'lineStart' });
+    expect(seen()).toEqual(['[1]라마바']);
+    await send({ kind: 'move', motion: 'wordRight', extend: false }, { kind: 'backspace', by: 'lineStart' });
+    expect([seen(), s.caret?.after, said]).toEqual([['[1]라마바'], 100, []]);
+  });
+
   test('문단 맨 앞의 번호 뒤에서 Backspace는 문단을 잇지 않고 각주를 지운다', async () => {
     const { send, seen } = await setup([{ mark: { para: 1, offset: 0 }, paras: ['  처음'] }], body(1, 0));
     await send(move('right'), { kind: 'backspace' });

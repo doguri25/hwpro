@@ -211,6 +211,83 @@ describe('EditorSession', () => {
     expect(editCalls(fake)).toHaveLength(0);
   });
 
+  describe('낱말과 줄 단위', () => {
+    const word = (motion: 'wordLeft' | 'wordRight', extend = false) => ({ kind: 'move', motion, extend }) as const;
+    const back = (by: 'wordLeft' | 'lineStart') => ({ kind: 'backspace', by }) as const;
+    const ahead = { kind: 'delete', by: 'wordRight' } as const;
+    async function at(paras: string[], para: number, offset: number) {
+      const r = setup(paras, 0, () => 0);
+      await r.s.caretAt(pos(para, offset));
+      const run = async (...is: Parameters<EditorSession['dispatch']>[0][]) => {
+        is.forEach((i) => r.s.dispatch(i));
+        await r.s.idle();
+        return r.fake.textOf(r.id);
+      };
+      return { ...r, run };
+    }
+
+    test('지운 낱말은 저마다 되돌리기 한 번에 돌아온다', async () => {
+      const { s, run } = await at(['가나 다라, 마바 abc'], 0, 9);
+      const steps = ['가나 다라, 마바 abc', '가나 다라,  abc', '가나 다라, abc', '가나 다라, ', '가나 다라'];
+      expect(await run(back('wordLeft'))).toEqual([steps[1]]);
+      // 빈칸에서 시작하면 빈칸만 지운다.
+      expect(await run(ahead)).toEqual([steps[2]]);
+      expect(await run(ahead)).toEqual([steps[3]]);
+      expect(s.caret?.pos).toEqual(pos(0, 7));
+      expect(await run(back('wordLeft'))).toEqual([steps[4]]);
+      for (const text of [steps[3], steps[2], steps[1], steps[0]]) expect(await run({ kind: 'undo' })).toEqual([text]);
+    });
+
+    test('문단 처음과 끝에서는 보통 지우기처럼 문단을 합친다', async () => {
+      const left = await at(['가나', '다라 마'], 1, 0);
+      expect(await left.run(back('wordLeft'))).toEqual(['가나다라 마']);
+      const line = await at(['가나', '다라 마'], 1, 0);
+      expect(await line.run(back('lineStart'))).toEqual(['가나다라 마']);
+      const right = await at(['가나', '다라 마'], 0, 2);
+      expect(await right.run(ahead)).toEqual(['가나다라 마']);
+      // 새 쪽에서 시작하는 문단이면 쪽 나눔부터 지운다.
+      const page = await at(['가나'], 0, 2);
+      await page.run({ kind: 'pageBreak' }, { kind: 'type', text: '다' }, { kind: 'move', motion: 'lineStart', extend: false });
+      expect(await page.run(back('wordLeft'))).toEqual(['가나', '다']);
+      expect(await page.run(back('wordLeft'))).toEqual(['가나다']);
+      // 문서의 처음과 끝.
+      const only = await at(['가나'], 0, 0);
+      expect(await only.run(back('lineStart'))).toEqual(['가나']);
+      expect(await only.run({ kind: 'move', motion: 'docEnd', extend: false }, ahead)).toEqual(['가나']);
+    });
+
+    test('줄 처음까지 지운다', async () => {
+      const { s, run } = await at(['가나', '다라 마바'], 1, 4);
+      expect(await run(back('lineStart'))).toEqual(['가나', '바']);
+      expect(s.caret?.pos).toEqual(pos(1, 0));
+      expect(await run({ kind: 'undo' })).toEqual(['가나', '다라 마바']);
+    });
+
+    test('고른 글이 있으면 그것만 지운다', async () => {
+      for (const i of [back('wordLeft'), back('lineStart'), ahead]) {
+        const { run } = await at(['가나 다라 마바'], 0, 4);
+        expect(await run({ kind: 'move', motion: 'right', extend: true }, i)).toEqual(['가나 다 마바']);
+      }
+    });
+
+    test('이동은 낱말마다 서고 Shift는 고른 곳을 넓힌다', async () => {
+      const { s, run } = await at(['가나 다라, 마바', '사'], 0, 0);
+      const seen: TextPos[] = [];
+      for (let i = 0; i < 5; i++) {
+        await run(word('wordRight'));
+        seen.push(s.caret!.pos);
+      }
+      expect(seen).toEqual([pos(0, 3), pos(0, 5), pos(0, 7), pos(0, 9), pos(1, 0)]);
+      await run(word('wordLeft'), word('wordLeft', true), word('wordLeft', true));
+      expect([s.selectionText, s.caret?.pos]).toEqual([', 마바', pos(0, 5)]);
+      // 고른 채 그냥 옮기면 그쪽 끝에서 떠난다.
+      await run(word('wordRight'));
+      expect([s.selection, s.caret?.pos]).toEqual([null, pos(1, 0)]);
+      await run({ kind: 'move', motion: 'left', extend: true }, word('wordLeft'));
+      expect(s.caret?.pos).toEqual(pos(0, 7));
+    });
+  });
+
   test('selection replaced by typed text', async () => {
     const { fake, id, s } = setup(['hello'], 30, () => 0);
     place(s, 0, 1);

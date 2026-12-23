@@ -1,5 +1,5 @@
 // 편집: 누르고 치기, 나누기·합치기, 선택 바꾸기, 끌어 선택, 복사·붙여넣기, 되돌리기, 이동 글쇠, 빠르게 치기,
-// 표 칸, 전에는 잠겼던 표 칸, 머리말, 한글 상태 단축키, 표를 지키는 지우기, 고침 거절 알림, 잠긴 부분 알림.
+// 낱말 글쇠, 표 칸, 전에는 잠겼던 표 칸, 머리말, 한글 상태 단축키, 표를 지키는 지우기, 고침 거절 알림, 잠긴 부분 알림.
 // 장면마다 시험 문서의 사본(work/…)을 열고, 저장된 파일을 다시 열어(dev_inspect_file) 문단 글로 확인한다.
 // 모두 선택(Ctrl+A)과 끌어 선택 중 자동 스크롤은 M2에 없다(장면 없음).
 import type { APIRequestContext, Page } from '@playwright/test';
@@ -190,6 +190,48 @@ test('click in a table cell and type', async ({ page, request, theme }) => {
   const paras = await fileParas(request, path);
   expect(paras[0]).toBe('표 앞 문단');
   expect(paras).toContain('칸1');
+});
+
+test('우분투의 낱말 글쇠: Ctrl+화살표로 옮기고 넓히고, Ctrl+Backspace·Delete로 지우고, 한 번에 되돌린다. 조합 글도 함께 지운다', async ({ page, request, theme }) => {
+  const path = await openFour(page, request, theme, 'word');
+  await clickGlyph(page, '험');
+  await page.keyboard.press('Control+ArrowLeft');
+  await page.keyboard.type('Q');
+  await expectPara(request, path, 0, '빛글 Q시험 1-1');
+  // 조합 중에 온 글쇠: 조합 글을 넣은 뒤 그 낱말("Q한")을 지운다.
+  const cdp = await page.context().newCDPSession(page);
+  for (const text of ['ㅎ', '하', '한']) await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
+  await page.keyboard.press('Control+Backspace');
+  await expectPara(request, path, 0, P(1, 1));
+  await page.keyboard.press('Control+Delete');
+  await expectPara(request, path, 0, '빛글 1-1');
+  // 고른 글이 있으면 그것만 지운다.
+  await page.keyboard.press('Control+ArrowRight');
+  await page.keyboard.press('Control+Shift+ArrowRight');
+  await page.keyboard.press('Control+Shift+ArrowRight');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+  await page.keyboard.press('Control+Backspace');
+  await expectPara(request, path, 0, '빛글 1');
+  // 문단 끝에서는 다음 문단과 합친다.
+  await page.keyboard.press('Control+Delete');
+  await expectPara(request, path, 0, `빛글 1${P(1, 2)}`);
+  for (const want of ['빛글 1', '빛글 1-1', P(1, 1)]) {
+    await page.keyboard.press('Control+z');
+    await expectPara(request, path, 0, want);
+  }
+
+  // 표 칸: 칸 밖으로 나가지 않는다.
+  const cell = await workCopy(request, 'edit-table.hwp', 'word-cell');
+  await openForEdit(page, theme, cell);
+  await clickGlyph(page, '2');
+  await page.keyboard.press('Control+Backspace');
+  await expect.poll(async () => (await fileParas(request, cell)).includes('칸2'), { message: '칸 글' }).toBe(false);
+  await page.keyboard.press('Control+Backspace');
+  await page.keyboard.press('Control+ArrowLeft');
+  await page.keyboard.type('새');
+  await expect.poll(async () => (await fileParas(request, cell)).includes('새'), { message: '칸 글' }).toBe(true);
+  expect(await fileParas(request, cell)).toContain('칸1');
+  expect(await paperCells(page)).toBeGreaterThanOrEqual(4);
 });
 
 test('clicking the header gives no caret there and typing does not go into it', async ({ page, request, theme }) => {

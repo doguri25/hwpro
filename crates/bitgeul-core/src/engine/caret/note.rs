@@ -209,6 +209,8 @@ impl DocEngine {
         let to = match motion {
             Motion::Left => self.step_left(pos)?,
             Motion::Right => self.step_right(pos)?,
+            Motion::WordLeft => self.word_left(pos)?,
+            Motion::WordRight => self.word_right(pos)?,
             Motion::DocStart => n.start(&self.core),
             Motion::DocEnd => container_end(&self.core, pos)?,
             Motion::LineStart | Motion::LineEnd => {

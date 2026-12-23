@@ -112,6 +112,13 @@
     ta?.focus({ preventScroll: true });
   }
 
+  /** 꾸밈 글쇠를 붙인 이동·지우기(낱말, 줄, 문서)면 그 의도. */
+  function farKey(e: KeyboardEvent): Extract<Intent, { kind: 'move' | 'backspace' | 'delete' }> | null {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) return null;
+    const it = editIntent(e, isMac, { inCell: editor.inCell });
+    return it !== null && typeof it === 'object' && (it.kind === 'move' || it.kind === 'backspace' || it.kind === 'delete') ? it : null;
+  }
+
   /** 글을 치거나 커서를 옮기면 그림 고르기를 푼다(그 글쇠는 지금처럼 커서 자리로 간다). */
   function dropPicture(): void {
     if (pictures?.selected) pictures.select(null);
@@ -120,12 +127,14 @@
   /**
    * 그림이 골라졌을 때의 글쇠. 받았으면 true. Delete·Backspace = 지우기, Esc = 고르기 풀고 커서를 그림의 글 자리로,
    * Tab = 맥락 도구. 꾸밈 글쇠만 누른 것과 Ctrl/Cmd 조합(되돌리기·저장 따위)은 고르기를 그대로 두고, 나머지는 고르기를 푼다.
+   * 낱말·줄 지우기는 Delete·Backspace와 같고(보이지 않는 커서 자리의 글을 지우지 않는다), 낱말·줄 이동은 고르기를 푼다.
    */
   function pictureKey(e: KeyboardEvent): boolean {
     const it = pictures?.selected;
     if (!pictures || !it || e.isComposing || ime.composing) return false;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
-    if (plain && (e.key === 'Delete' || e.key === 'Backspace')) {
+    const far = farKey(e);
+    if ((plain && (e.key === 'Delete' || e.key === 'Backspace')) || (far && far.kind !== 'move')) {
       e.preventDefault();
       if (!it.locked) void pictures.remove(editor);
       return true;
@@ -142,7 +151,7 @@
       ontool();
       return true;
     }
-    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key) || e.ctrlKey || e.metaKey) return false;
+    if (!far && (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key) || e.ctrlKey || e.metaKey)) return false;
     dropPicture();
     return false;
   }
@@ -162,7 +171,12 @@
     if (!tables || !ontablekey) return false;
     const cellSel = tables.selection !== null;
     const inCell = editor.inCell;
-    const it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing: e.isComposing || ime.composing });
+    const composing = e.isComposing || ime.composing;
+    let it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing });
+    // 칸을 골랐을 때 표 글쇠가 아닌 낱말·줄 글쇠: 지우기는 Delete·Backspace와 같고, 이동은 칸 고르기를 풀고 커서에서 옮긴다.
+    const far = !it && cellSel && !composing ? farKey(e) : null;
+    if (far?.kind === 'move') tables.clear();
+    else if (far) it = { kind: 'clearCells' };
     if (!it) return false;
     const r = ontablekey(it);
     if (r === false) return false;
@@ -283,6 +297,16 @@
         e.stopPropagation();
         commitComposition(true);
         editor.dispatch(it);
+        return;
+      }
+      // 낱말·줄 이동과 지우기도 조합 글부터 넣는다. 입력기가 쓴 글쇠(229)는 확정한 뒤 제 이름으로 다시 오므로 그때 듣는다.
+      const far = e.keyCode === 229 ? null : farKey(e);
+      if (far) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitComposition(true);
+        typing = far.kind !== 'move';
+        editor.dispatch(far);
         return;
       }
     }

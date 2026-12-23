@@ -123,6 +123,17 @@ describe('그 안에서 고치기', () => {
     expect([text(1), rejected]).toEqual([['  새 글'], []]);
   });
 
+  test('낱말로 지우고 되돌린다. 번호 앞으로는 가지 않는다', async () => {
+    const { s, press, send, text } = await setup();
+    await press(2, 0);
+    await send({ kind: 'move', motion: 'lineEnd', extend: false }, { kind: 'backspace', by: 'wordLeft' }, { kind: 'backspace', by: 'wordLeft' });
+    expect([text(0), s.caret?.pos]).toEqual([['  '], inNote(0, 0, 0, 2)]);
+    await send({ kind: 'backspace', by: 'wordLeft' }, { kind: 'backspace', by: 'lineStart' }, { kind: 'move', motion: 'wordLeft', extend: false });
+    expect([text(0), s.caret?.pos]).toEqual([['  '], inNote(0, 0, 0, 2)]);
+    await send({ kind: 'undo' }, { kind: 'undo' });
+    expect(text(0)).toEqual(['  첫 각주']);
+  });
+
   test('화살표는 각주 안에서만 움직인다', async () => {
     const { s, press, send } = await setup();
     await press(3, 1);

@@ -479,6 +479,75 @@ describe('EditSurface', () => {
     expect((await fake.docPages(id)).pageCount).toBe(2);
   });
 
+  test('낱말 글쇠: 이동, 넓히기, 지우기가 브라우저로 새지 않는다', async () => {
+    const { ta, fake, id, editor } = await setup(['가나 다라 마바']);
+    const ctrl = { ctrlKey: true };
+    expect(key(ta, 'ArrowRight', ctrl).defaultPrevented).toBe(true);
+    expect(key(ta, 'ArrowRight', { ...ctrl, shiftKey: true }).defaultPrevented).toBe(true);
+    await editor.idle();
+    expect(editor.selectionText).toBe('다라 ');
+    // 고른 글이 있으면 그것만 지운다.
+    expect(key(ta, 'Backspace', ctrl).defaultPrevented).toBe(true);
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가나 마바']);
+    expect(key(ta, 'Delete', ctrl).defaultPrevented).toBe(true);
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가나 ']);
+    key(ta, 'z', ctrl);
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가나 마바']);
+  });
+
+  test('조합 중에 넘어온 낱말 글쇠는 조합 글을 먼저 넣고 한 번만 듣는다', async () => {
+    const start = async (at: number) => {
+      const r = await setup(['가나 다라']);
+      await r.editor.caretAt({ section: 0, para: 0, offset: at, cell: [] });
+      r.ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      r.ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '한' }));
+      return r;
+    };
+    const move = await start(5);
+    // 입력기가 쓴 글쇠(229)는 두고 본다: 입력기가 확정한 뒤 제 이름으로 다시 보낸다.
+    expect(key(move.ta, 'ArrowLeft', { ctrlKey: true, isComposing: true, keyCode: 229 }).defaultPrevented).toBe(false);
+    expect(key(move.ta, 'ArrowLeft', { ctrlKey: true, isComposing: true, keyCode: 37 }).defaultPrevented).toBe(true);
+    move.ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+    await move.editor.idle();
+    expect(move.fake.committedTextOf(move.id)).toEqual(['가나 다라한']);
+    expect(move.editor.caret?.pos.offset).toBe(3);
+    const erase = await start(5);
+    key(erase.ta, 'Backspace', { ctrlKey: true, isComposing: true, keyCode: 8 });
+    erase.ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+    await erase.editor.idle();
+    expect(erase.fake.committedTextOf(erase.id)).toEqual(['가나 ']);
+    // 입력기가 먼저 확정한 보통 차례.
+    const usual = await start(3);
+    usual.ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+    key(usual.ta, 'Delete', { ctrlKey: true, keyCode: 46 });
+    await usual.editor.idle();
+    expect(usual.fake.committedTextOf(usual.id)).toEqual(['가나 한']);
+  });
+
+  test('맥의 고쳐 쓰기: Option·Cmd 글쇠는 들고 있던 글자를 확정한 뒤 듣는다', async () => {
+    const { ta, fake, id, editor } = await setup(['가나 '], true);
+    await editor.caretAt({ section: 0, para: 0, offset: 3, cell: [] });
+    const ime = kim(ta);
+    ime.syllable(['ㄷ', '다']);
+    expect(ime.end('ArrowLeft', 37, { altKey: true }).defaultPrevented).toBe(true);
+    await editor.idle();
+    expect([fake.committedTextOf(id), editor.caret?.pos.offset]).toEqual([['가나 다'], 3]);
+    ime.syllable(['ㄹ', '라']);
+    ime.end('ArrowRight', 39, { metaKey: true });
+    ime.syllable(['ㅁ', '마']);
+    ime.end('Backspace', 8, { altKey: true });
+    await editor.idle();
+    // "라다마"가 한 낱말이다: 확정한 글자까지 함께 지운다.
+    expect([fake.committedTextOf(id), ta.value]).toEqual([['가나 '], '']);
+    ime.syllable(['ㅂ', '바']);
+    ime.end('Backspace', 8, { metaKey: true });
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['']);
+  });
+
   test('focus state is reported', async () => {
     const { ta, fake, id, editor, scroller } = await setup(['']);
     let focused = false;
@@ -604,6 +673,22 @@ describe('EditSurface pictures', () => {
     await refresh();
     expect(pictures.items.get(0)).toHaveLength(1);
     expect(pictures.selected).toBeNull();
+  });
+
+  test('그림을 골랐을 때 낱말 지우기는 그림을 지우고, 낱말 이동은 고르기를 푼다', async () => {
+    const { fake, id, editor, pictures, ta, it } = await setupPic();
+    pictures.select(it.at);
+    flushSync();
+    key(ta, 'ArrowRight', { ctrlKey: true });
+    await editor.idle();
+    expect([pictures.selected, editor.caret?.pos]).toEqual([null, pos(0, 3)]);
+    pictures.select(it.at);
+    flushSync();
+    expect(key(ta, 'Backspace', { ctrlKey: true }).defaultPrevented).toBe(true);
+    await wait();
+    await editor.idle();
+    expect(editCmds(fake).at(-1)).toEqual([{ kind: 'DeletePicture', target: it.at }]);
+    expect(fake.textOf(id)[0]).toBe('첫째 문단 글');
   });
 
   test('Esc puts caret at picture anchor', async () => {
@@ -882,6 +967,17 @@ describe('EditSurface tables', () => {
         { kind: 'DeleteRange', from: box(2, 1).start, to: box(2, 1).end },
       ],
     ]);
+  });
+
+  test('칸을 골랐을 때 낱말 지우기는 고른 칸을 비우고, 낱말 이동은 칸 고르기를 푼다', async () => {
+    const { tables, t, ta, edits, box } = await setupTable();
+    tables.adopt({ table: t.at, range: { top: 2, left: 0, bottom: 2, right: 0 } });
+    expect(key(ta, 'Backspace', { ctrlKey: true }).defaultPrevented).toBe(true);
+    await wait();
+    expect(edits()).toEqual([[{ kind: 'DeleteRange', from: box(2, 0).start, to: box(2, 0).end }]]);
+    expect(tables.selection).not.toBeNull();
+    expect(key(ta, 'ArrowLeft', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(tables.selection).toBeNull();
   });
 
   test('drag across cells becomes cell selection and drops the text selection', async () => {

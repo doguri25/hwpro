@@ -85,8 +85,36 @@ describe.each([
     for (const key of ['z', 'c', 'x', 'Home', 'ArrowLeft', 'Enter']) expect(editIntent(k(key, other), mac)).toBeNull();
   });
 
+  test('낱말 이동과 지우기: 맥은 Option, 우분투는 Ctrl', () => {
+    const word: Partial<K> = mac ? { altKey: true } : { ctrlKey: true };
+    for (const shiftKey of [false, true]) {
+      expect(editIntent(k('ArrowLeft', { ...word, shiftKey }), mac)).toEqual({ kind: 'move', motion: 'wordLeft', extend: shiftKey });
+      expect(editIntent(k('ArrowRight', { ...word, shiftKey }), mac)).toEqual({ kind: 'move', motion: 'wordRight', extend: shiftKey });
+      expect(editIntent(k('Backspace', { ...word, shiftKey }), mac)).toEqual({ kind: 'backspace', by: 'wordLeft' });
+      expect(editIntent(k('Delete', { ...word, shiftKey }), mac)).toEqual({ kind: 'delete', by: 'wordRight' });
+    }
+    // 다른 꾸밈 글쇠가 섞이면 우리 것이 아니다.
+    for (const more of [{ ctrlKey: true, altKey: true }, { metaKey: true, altKey: true }, { ctrlKey: true, metaKey: true }]) {
+      for (const key of ['ArrowLeft', 'ArrowUp', 'Backspace', 'Delete']) expect(editIntent(k(key, more), mac)).toBeNull();
+    }
+    for (const key of ['ArrowUp', 'ArrowDown']) expect(editIntent(k(key, word), mac)).toBeNull();
+  });
+
+  test('줄과 문서의 처음·끝, 줄 처음까지 지우기는 맥의 Cmd', () => {
+    const names = { ArrowLeft: 'lineStart', ArrowRight: 'lineEnd', ArrowUp: 'docStart', ArrowDown: 'docEnd' } as const;
+    for (const [key, motion] of Object.entries(names)) {
+      for (const shiftKey of [false, true]) {
+        expect(editIntent(k(key, { metaKey: true, shiftKey }), mac)).toEqual(mac ? { kind: 'move', motion, extend: shiftKey } : null);
+      }
+    }
+    expect(editIntent(k('Backspace', { metaKey: true }), mac)).toEqual(mac ? { kind: 'backspace', by: 'lineStart' } : null);
+    expect(editIntent(k('Delete', { metaKey: true }), mac)).toBeNull();
+  });
+
   test('alt combinations and plain letters are not ours', () => {
-    expect(editIntent(k('ArrowLeft', { altKey: true }), mac)).toBeNull();
+    if (!mac) for (const key of ['ArrowLeft', 'Backspace', 'Delete']) expect(editIntent(k(key, { altKey: true }), mac)).toBeNull();
+    expect(editIntent(k('Home', { altKey: true }), mac)).toBeNull();
+    expect(editIntent(k('n', { altKey: true }), mac)).toBeNull();
     expect(editIntent(k('a'), mac)).toBeNull();
     expect(editIntent(k('F5'), mac)).toBeNull();
     expect(editIntent(k('Escape'), mac)).toBeNull();

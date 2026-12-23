@@ -254,7 +254,7 @@ fn edges(run: &TextRunNode, width: f64) -> Option<Vec<f64>> {
 }
 
 /// 머리말 문단에서 쪽 번호·총 쪽수·파일 이름이 놓인 글 자리(차례대로): 표지 글자와, 자동 번호 컨트롤의 자리표.
-fn fields_of(para: &Paragraph, text: &[char]) -> Vec<usize> {
+pub(super) fn fields_of(para: &Paragraph, text: &[char]) -> Vec<usize> {
     let mark = |c: &char| ('\u{15}'..='\u{17}').contains(c);
     let mut out: Vec<usize> = (0..text.len()).filter(|&i| mark(&text[i])).collect();
     for (at, c) in positions_of(para).into_iter().zip(&para.controls) {

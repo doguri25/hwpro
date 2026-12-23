@@ -1291,7 +1291,9 @@ export class EditorSession {
         return this.edit(erase);
       case 'backspace': {
         if (sel) return this.edit(erase);
-        if (after !== undefined) return this.cutNote(at, after);
+        // 번호는 보통 Backspace로만 지운다. 낱말로는 그 앞에서 멈추고, 줄 처음까지 지울 때는 앞의 글만 지운다.
+        if (after !== undefined && !i.by) return this.cutNote(at, after);
+        if (after !== undefined && (i.by === 'wordLeft' || at.offset === 0)) return;
         if (at.offset === 0) {
           // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다). 제목·목록도 먼저 본문이 된다.
           const first = await this.firstState(at);
@@ -1299,7 +1301,9 @@ export class EditorSession {
           if (first?.block && first.block.kind !== 'body') return this.edit([{ kind: 'SetBlockKind', start: at, end: at, block: { kind: 'body' } }]);
           return this.edit([{ kind: 'JoinWithPrevious', at }]);
         }
-        const m = await this.backend.docMove(this.docId, at, 'left', null);
+        let m = await this.backend.docMove(this.docId, at, i.by ?? 'left', null);
+        // 접힌 줄의 맨 앞에서는 더 지울 줄이 없다: 맥의 글 칸처럼 앞 글자 하나를 지운다.
+        if (i.by === 'lineStart' && after === undefined && samePos(m.pos, at)) m = await this.backend.docMove(this.docId, at, 'left', null);
         if (samePos(m.pos, at)) return;
         const before = this.headAt(at);
         await this.edit([{ kind: 'DeleteRange', from: m.pos, to: at }]);
@@ -1307,8 +1311,9 @@ export class EditorSession {
       }
       case 'delete': {
         if (sel) return this.edit(erase);
-        const m = await this.backend.docMove(this.docId, at, 'right', null, after);
-        if (samePos(m.pos, at)) return m.after === undefined || m.after === after ? undefined : this.cutNote(at, m.after);
+        const m = await this.backend.docMove(this.docId, at, i.by ?? 'right', null, after);
+        // 움직임이 번호뿐이다. 낱말로는 번호를 지우지 않는다.
+        if (samePos(m.pos, at)) return i.by || m.after === undefined || m.after === after ? undefined : this.cutNote(at, m.after);
         return this.edit([{ kind: 'DeleteRange', from: at, to: m.pos }]);
       }
       case 'undo':
@@ -1328,7 +1333,7 @@ export class EditorSession {
         await this.leaveSlot();
         const here = this.caret?.pos ?? DOC_START;
         // 선택한 채 누른 화살표(넓히기 아님): 왼쪽·오른쪽은 선택의 앞·뒤 끝으로 접기만 하고(한 칸 더 가지 않는다),
-        // 위·아래는 그 끝에서 옮긴다. 줄·문서 처음/끝은 커서에서 옮긴다.
+        // 위·아래와 낱말은 그 끝에서 옮긴다. 줄·문서 처음/끝은 커서에서 옮긴다.
         const held = i.extend ? null : this.selRange();
         if (held && (i.motion === 'left' || i.motion === 'right')) {
           const pos = i.motion === 'left' ? held.from : held.to;
@@ -1340,7 +1345,8 @@ export class EditorSession {
           this.setSelection(null);
           return;
         }
-        const edge = held && i.motion === 'up' ? held.from : held && i.motion === 'down' ? held.to : null;
+        const [back, ahead] = [['up', 'wordLeft'].includes(i.motion), ['down', 'wordRight'].includes(i.motion)];
+        const edge = held && back ? held.from : held && ahead ? held.to : null;
         const from = edge ?? here;
         const vertical = i.motion === 'up' || i.motion === 'down';
         // 커서가 아닌 끝에서 떠나면 기억한 가로 자리는 맞지 않는다.

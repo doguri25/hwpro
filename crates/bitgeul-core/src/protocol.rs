@@ -1650,6 +1650,10 @@ pub enum Motion {
     LineEnd,
     DocStart,
     DocEnd,
+    /// 낱말 하나. 빈칸 / 글자(한글·한자·영문·숫자) / 그 밖의 부호가 바뀌는 곳이 경계다. 왼쪽은 빈칸을 건너뛴 뒤 한 갈래를,
+    /// 오른쪽은 한 갈래를 지난 뒤 빈칸을 건너뛴다. 글 사이에 놓인 개체 앞에서 멈추고, 문단 끝에서는 `Left`·`Right`와 같다.
+    WordLeft,
+    WordRight,
 }
 
 /// `doc_move`의 결과. `preferred_x`는 Up/Down일 때만 `Some`.
@@ -2121,6 +2125,7 @@ mod tests {
         assert_eq!(serde_json::to_value(ErrorCode::PageOutOfRange).unwrap(), "PAGE_OUT_OF_RANGE");
         assert_eq!(serde_json::to_value(ErrorCode::NotEditable).unwrap(), "NOT_EDITABLE");
         assert_eq!(serde_json::to_value(Motion::DocEnd).unwrap(), "docEnd");
+        assert_eq!(serde_json::to_value(Motion::WordLeft).unwrap(), "wordLeft");
         assert_eq!(serde_json::to_value(AlterOp::AppendByte).unwrap(), "appendByte");
         assert_eq!(
             serde_json::to_value(NotEditableReason::HwpxNotReady).unwrap(),

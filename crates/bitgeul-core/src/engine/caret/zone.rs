@@ -266,7 +266,7 @@ impl DocEngine {
             .collect()
     }
 
-    /// 위아래·줄 처음과 끝·목록 처음과 끝(좌우는 `step_left`·`step_right`가 목록 안에서 움직인다). 돌려주는 x는 위아래만.
+    /// 위아래·줄 처음과 끝·목록 처음과 끝(좌우와 낱말은 `step_*`·`word_*`가 목록 안에서 움직인다). 돌려주는 x는 위아래만.
     pub(super) fn margin_move(
         &self,
         m: &Margin,
@@ -277,6 +277,8 @@ impl DocEngine {
         let end = match motion {
             Motion::Left => return Ok((self.step_left(pos)?, None)),
             Motion::Right => return Ok((self.step_right(pos)?, None)),
+            Motion::WordLeft => return Ok((self.word_left(pos)?, None)),
+            Motion::WordRight => return Ok((self.word_right(pos)?, None)),
             Motion::DocStart => return Ok((m.start(), None)),
             Motion::DocEnd => return Ok((container_end(&self.core, pos)?, None)),
             Motion::Down | Motion::LineEnd => true,

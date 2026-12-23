@@ -12,6 +12,7 @@
 mod glyphs;
 mod mark;
 mod note;
+mod word;
 mod zone;
 
 use std::cmp::Ordering;
@@ -715,6 +716,8 @@ impl DocEngine {
         let (to, preferred_x) = match motion {
             Motion::Left => (self.step_left(pos)?, None),
             Motion::Right => (self.step_right(pos)?, None),
+            Motion::WordLeft => (self.word_left(pos)?, None),
+            Motion::WordRight => (self.word_right(pos)?, None),
             Motion::Up | Motion::Down => {
                 let (to, x) = self.step_vertical(pos, motion == Motion::Down, preferred_x)?;
                 (to, x)
@@ -769,6 +772,20 @@ impl DocEngine {
             }
         }
         Ok(pos.clone())
+    }
+
+    /// 낱말 하나 오른쪽. 문단 끝이면 `step_right`와 같다.
+    fn word_right(&self, pos: &TextPos) -> Result<TextPos, EngineError> {
+        para_text(&self.core, pos)?;
+        let to = word::right(&container(&self.core, pos)?[leaf(pos) as usize], pos.offset);
+        to.map_or_else(|| self.step_right(pos), |o| Ok(with_leaf(pos, leaf(pos), o)))
+    }
+
+    /// 낱말 하나 왼쪽. 문단 처음이면 `step_left`와 같다.
+    fn word_left(&self, pos: &TextPos) -> Result<TextPos, EngineError> {
+        para_text(&self.core, pos)?;
+        let to = word::left(&container(&self.core, pos)?[leaf(pos) as usize], pos.offset);
+        to.map_or_else(|| self.step_left(pos), |o| Ok(with_leaf(pos, leaf(pos), o)))
     }
 
     /// 위아래 이동 결과를 받아들이는가: 유효한 편집 위치(본문이나 표 칸 길)면 컨테이너가 달라도
