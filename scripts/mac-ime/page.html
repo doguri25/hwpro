@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8" />
+<body style="margin: 0; height: 100vh">
+<textarea id="ta" rows="1" style="position: absolute; left: 200px; top: 200px; width: 2px; height: 20px; opacity: 0; border: 0; padding: 0"></textarea>
+<script>
+  // ?plain: 아무것도 막지 않는다. ?app: 앱이 하던 대로 — 조합 밖의 글자는 막고 받아 적고, 확정마다 칸을 비우고, 지우기는 막고 받아 적는다.
+  const app = location.search === '?app';
+  const ta = document.getElementById('ta');
+  let text = '', mark = '';
+  window.report = () => (app ? `적은 글=${JSON.stringify(text)} 조합=${JSON.stringify(mark)} ` : '') + `칸=${JSON.stringify(ta.value)} 초점=${document.activeElement === ta}`;
+  if (app) {
+    ta.addEventListener('compositionupdate', (e) => (mark = e.data));
+    ta.addEventListener('compositionend', (e) => { mark = ''; text += e.data; if (e.data) ta.value = ''; });
+    ta.addEventListener('beforeinput', (e) => { if (e.inputType === 'insertText' && !e.isComposing) { e.preventDefault(); text += e.data ?? ''; } });
+    ta.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Backspace') { e.preventDefault(); text = text.slice(0, -1); }
+      if (e.key === 'Enter') { e.preventDefault(); text += '\n'; }
+    });
+  }
+  window.addEventListener('mousedown', (e) => e.preventDefault());
+  window.addEventListener('contextmenu', (e) => { e.preventDefault(); ta.focus(); });
+  ta.focus();
+</script>

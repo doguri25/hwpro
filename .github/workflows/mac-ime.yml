@@ -1,0 +1,30 @@
+name: 맥 한글 입력 기록
+
+# 맥의 진짜 두벌식 입력기가 웹뷰에 글을 넣는 순서를 적는다(scripts/mac-ime). 손으로만 돌린다. 저장소의 비밀은 쓰지 않는다.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 입력 기록
+        run: scripts/mac-ime/run.sh "$RUNNER_TEMP/ime"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-ime-${{ matrix.os }}
+          path: ${{ runner.temp }}/ime/*.log
+          retention-days: 14
