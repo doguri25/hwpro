@@ -17,7 +17,7 @@ afterEach(() => {
 const ref0: TableRef = { section: 0, para: 1, cell: [], control: 0 };
 const pos = { section: 0, para: 1, offset: 0, cell: [] };
 const box = (row: number, col: number, y: number): TableCellBox => ({
-  row, col, rowSpan: 1, colSpan: 1, x: 100 + col * 100, y, w: 100, h: 20, minW: 20, start: pos, end: pos,
+  row, col, rowSpan: 1, colSpan: 1, x: 100 + col * 100, y, w: 100, h: 20, minW: 20, align: 'middle', start: pos, end: pos,
 });
 
 /** 0쪽에 0·1줄, 1쪽에 1·2줄이 실린 3×2 표. */

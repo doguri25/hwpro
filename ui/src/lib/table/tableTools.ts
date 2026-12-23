@@ -1,7 +1,7 @@
 // 표 도구의 내용: 항목과 그 항목이 뜻하는 일(틀은 chrome/ContextTool).
 import type { ToolItem } from '../chrome/contextTool';
-import type { CellSel, TableItem, TextPos } from '../protocol';
-import { cursorCell, parseTableCmdParts, type TableCmd } from './tableCmds';
+import type { CellAlign, CellSel, TableItem, TextPos } from '../protocol';
+import { chosenCells, cursorCell, parseTableCmdParts, type TableCmd } from './tableCmds';
 import { FILL_COLORS, TABLE_TEXT } from './tableText';
 
 export const TABLE_TOOL_TEXT = {
@@ -11,6 +11,7 @@ export const TABLE_TOOL_TEXT = {
   delCols: '칸 지우기',
   fill: '배경',
   border: '테두리',
+  look: '칸 모양',
   merge: '합치기',
   split: '나누기',
   none: '없음',
@@ -18,7 +19,13 @@ export const TABLE_TOOL_TEXT = {
   allLines: '모든 선',
   outsideLines: '바깥 선',
   noLines: '선 없음',
+  top: '위',
+  middle: '가운데',
+  bottom: '아래',
 } as const;
+
+/** 둘째 줄을 연 쪽(`main`은 없음). */
+export type ToolRow = 'main' | 'fill' | 'border' | 'look';
 
 export interface TableToolCtx {
   /** 도구가 다룰 표(커서를 품은 가장 안쪽 표나 칸 선택의 표). */
@@ -26,15 +33,16 @@ export interface TableToolCtx {
   /** 이 표의 칸 선택. 있으면 선택 도구, 없으면 커서 도구. */
   selection: CellSel | null;
   caret: TextPos | null;
-  /** 둘째 줄을 연 쪽. */
-  open: 'main' | 'fill' | 'border';
+  open: ToolRow;
 }
 
 const FILL_PREFIX = 'fill:';
 const BORDER_PREFIX = 'border:';
+const ALIGN_PREFIX = 'align:';
+const ALIGNS: readonly CellAlign[] = ['top', 'middle', 'bottom'];
 
 /**
- * 표 도구의 항목. `open`이 'fill'·'border'면 둘째 줄이 `sub`에 담긴다.
+ * 표 도구의 항목. `open`이 'main'이 아니면 둘째 줄이 `sub`에 담긴다.
  * 잠긴 표는 자물쇠 한 줄뿐이다.
  */
 export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolItem[] } {
@@ -44,15 +52,16 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
   }
   const fill: ToolItem = { id: 'fill', label: TABLE_TOOL_TEXT.fill, pressed: open === 'fill' };
   const border: ToolItem = { id: 'border', label: TABLE_TOOL_TEXT.border, pressed: open === 'border' };
+  const look: ToolItem = { id: 'look', label: TABLE_TOOL_TEXT.look, pressed: open === 'look' };
   const delRows: ToolItem = { id: 'delRows', label: TABLE_TOOL_TEXT.delRows, danger: true };
   const delCols: ToolItem = { id: 'delCols', label: TABLE_TOOL_TEXT.delCols, danger: true };
   let items: ToolItem[];
   if (selection) {
     const r = selection.range;
     const oneCell = r.top === r.bottom && r.left === r.right;
-    items = [{ id: 'merge', label: TABLE_TOOL_TEXT.merge, disabled: oneCell }, fill, border, delRows, delCols];
+    items = [{ id: 'merge', label: TABLE_TOOL_TEXT.merge, disabled: oneCell }, fill, border, look, delRows, delCols];
   } else {
-    items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill];
+    items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill, look];
     const cell = cursorCell(table, caret);
     if (cell && (cell.rowSpan > 1 || cell.colSpan > 1)) items.push({ id: 'split', label: TABLE_TOOL_TEXT.split });
   }
@@ -74,11 +83,19 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     ];
     return { items, sub };
   }
+  if (open === 'look') {
+    const cells = chosenCells(table, selection, caret);
+    const sub: ToolItem[] = [
+      ...ALIGNS.map((a): ToolItem => ({ id: ALIGN_PREFIX + a, label: TABLE_TOOL_TEXT[a], pressed: cells.length > 0 && cells.every((c) => c.align === a) })),
+      back,
+    ];
+    return { items, sub };
+  }
   return { items, sub: [] };
 }
 
-/** 항목을 눌렀을 때 할 일. 표 명령이면 그 `TableCmd`(`toEdit`로 이어진다), 둘째 줄을 여닫는 일이면 문자열. */
-export function pickTableTool(id: string): TableCmd | 'openFill' | 'openBorder' | 'back' {
+/** 항목을 눌렀을 때 할 일. 표 명령이면 그 `TableCmd`(`toEdit`로 이어진다), 둘째 줄을 여닫는 일이면 `{open}`(이미 연 줄이면 닫는다). */
+export function pickTableTool(id: string): TableCmd | { open: ToolRow } {
   const cmd = (name: string, arg: string): TableCmd => {
     const c = parseTableCmdParts(name, arg);
     if (c === null || 'error' in c) throw new Error(`알 수 없는 표 도구: ${id}`);
@@ -91,9 +108,10 @@ export function pickTableTool(id: string): TableCmd | 'openFill' | 'openBorder' 
     case 'delCols': return cmd('칸지우기', '');
     case 'merge': return cmd('합치기', '');
     case 'split': return cmd('나누기', '');
-    case 'fill': return 'openFill';
-    case 'border': return 'openBorder';
-    case 'back': return 'back';
+    case 'fill':
+    case 'border':
+    case 'look': return { open: id };
+    case 'back': return { open: 'main' };
   }
   if (id.startsWith(FILL_PREFIX)) {
     const v = id.slice(FILL_PREFIX.length);
@@ -103,5 +121,7 @@ export function pickTableTool(id: string): TableCmd | 'openFill' | 'openBorder' 
     const v = id.slice(BORDER_PREFIX.length);
     return cmd('테두리', v === 'all' ? '모두' : v === 'outside' ? '바깥' : v === 'none' ? '없음' : '');
   }
+  const align = ALIGNS.find((a) => id === ALIGN_PREFIX + a);
+  if (align) return cmd('칸', TABLE_TOOL_TEXT[align]);
   throw new Error(`알 수 없는 표 도구: ${id}`);
 }

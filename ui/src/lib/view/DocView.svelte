@@ -67,7 +67,7 @@
   import { picBox } from '../edit/geometry';
   import { TableSession } from '../table/tableSession.svelte';
   import TableOverlay from '../table/TableOverlay.svelte';
-  import { tableTools, pickTableTool } from '../table/tableTools';
+  import { tableTools, pickTableTool, type ToolRow } from '../table/tableTools';
   import type { TableGroup } from '../table/tableCmds';
   import { TABLE_TEXT, announceText } from '../table/tableText';
   import FanStack from '../history/FanStack.svelte';
@@ -433,7 +433,7 @@
 
   let tableTool = $state<ReturnType<typeof ContextTool>>();
   /** 표 도구의 둘째 줄(배경·테두리). 다룰 표나 칸 선택이 바뀌면 첫 줄로. */
-  let tableOpen = $state<'main' | 'fill' | 'border'>('main');
+  let tableOpen = $state<ToolRow>('main');
   const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.zoneKind ? null : (editor.caret?.pos ?? null)) : null);
   const tableTargetKey = $derived(tableTarget ? JSON.stringify([tableTarget.table.at, tableTarget.selection?.range ?? null]) : '');
   $effect(() => {
@@ -477,9 +477,7 @@
     const h = tableHost;
     if (!h || id === 'locked') return;
     const a = pickTableTool(id);
-    if (a === 'openFill') tableOpen = tableOpen === 'fill' ? 'main' : 'fill';
-    else if (a === 'openBorder') tableOpen = tableOpen === 'border' ? 'main' : 'border';
-    else if (a === 'back') tableOpen = 'main';
+    if ('open' in a) tableOpen = tableOpen === a.open ? 'main' : a.open;
     else {
       tableOpen = 'main';
       void jobs.track(runTable(h, a));

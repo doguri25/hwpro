@@ -117,7 +117,7 @@ pub(crate) fn common_line(doc: &DocInfo, table: &Table) -> Side {
 }
 
 /// 범위와 겹치는 칸(줄 우선 모형 차례).
-fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl Iterator<Item = &'a GridCell> + 'a {
+pub(super) fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl Iterator<Item = &'a GridCell> + 'a {
     cells.iter().filter(move |g| {
         let (r1, c1) = (g.row.saturating_add(g.row_span).saturating_sub(1), g.col.saturating_add(g.col_span).saturating_sub(1));
         g.row <= r.bottom && r.top <= r1 && g.col <= r.right && r.left <= c1
@@ -125,7 +125,7 @@ fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl Iterator<Ite
 }
 
 /// 칸 하나에 rhwp 칸 속성 JSON을 입힌다. rhwp 자체 테두리 되돌리기 보관이 생기면 버린다.
-fn set_props(core: &mut DocumentCore, at: &TableAt, idx: usize, json: &str) -> Result<(), EngineError> {
+pub(super) fn set_props(core: &mut DocumentCore, at: &TableAt, idx: usize, json: &str) -> Result<(), EngineError> {
     let (s, p) = (at.section as usize, at.para as usize);
     let answer = if at.in_body() {
         core.set_cell_properties_native(s, p, at.control(), idx, json)
@@ -143,7 +143,7 @@ fn set_props(core: &mut DocumentCore, at: &TableAt, idx: usize, json: &str) -> R
 }
 
 /// 할 일이 없는 명령의 결과: `exec_one`이 기록하지 않는 빈 글 넣기로 답한다(문서·지도 그대로, 수정 번호 그대로).
-fn unchanged(table: &TableRef, grid: &super::grid::Grid, range: &CellRange) -> Applied {
+pub(super) fn unchanged(table: &TableRef, grid: &super::grid::Grid, range: &CellRange) -> Applied {
     let caret = super::cell_start(table, grid, range.top, range.left);
     let none = Undo::Delete { from: caret.clone(), to: caret.clone() };
     Applied { forward: EditCmd::InsertText { at: caret.clone(), text: String::new() }, undo: none, caret }

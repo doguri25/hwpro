@@ -13,7 +13,7 @@ function gridOf(rows: number, cols: number, merged: [number, number, number, num
       const paras = (texts[`${r}:${c}`] ?? '').split('\n');
       const at = (para: number) => [{ control: 0, cell: cells.length, para }];
       cells.push({
-        row: r, col: c, rowSpan: m?.[2] ?? 1, colSpan: m?.[3] ?? 1, x: c, y: r, w: 1, h: 1, minW: 0,
+        row: r, col: c, rowSpan: m?.[2] ?? 1, colSpan: m?.[3] ?? 1, x: c, y: r, w: 1, h: 1, minW: 0, align: 'middle',
         start: { section: 0, para: 1, offset: 0, cell: at(0) },
         end: { section: 0, para: 1, offset: paras[paras.length - 1].length, cell: at(paras.length - 1) },
       });

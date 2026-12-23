@@ -721,6 +721,9 @@ pub enum EditCmd {
         #[serde(rename = "border")]
         kind: BorderKind,
     },
+    /// 칸 글을 칸 높이의 위·가운데·아래에 놓는다. 이미 그런 칸은 그대로다.
+    #[serde(rename_all = "camelCase")]
+    TableAlign { table: TableRef, range: CellRange, align: CellAlign },
     #[serde(rename_all = "camelCase")]
     TableCreate { at: TextPos, rows: u16, cols: u16 },
     #[serde(rename_all = "camelCase")]
@@ -1303,6 +1306,15 @@ pub enum BorderKind {
     None,
 }
 
+/// 칸 글이 칸 높이의 어디에 놓이는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CellAlign {
+    Top,
+    Middle,
+    Bottom,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellSel {
     pub table: TableRef,
@@ -1331,6 +1343,7 @@ pub struct TableCellBox {
     pub h: f32,
     /// 최소 칸 너비 px.
     pub min_w: f32,
+    pub align: CellAlign,
     /// 칸 첫 글 자리.
     pub start: TextPos,
     /// 칸 마지막 문단 끝.

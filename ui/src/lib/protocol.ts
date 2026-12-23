@@ -117,6 +117,8 @@ export type EditCmd =
   | { kind: 'TableFill'; table: TableRef; range: CellRange; color: string | null }
   /** 태그가 `kind`라서 이 명령의 테두리 종류 열쇠는 `border`다(핵심부 `TableBorder.kind`의 직렬화 이름). */
   | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind }
+  /** 칸 글을 칸 높이의 위·가운데·아래에 놓는다. */
+  | { kind: 'TableAlign'; table: TableRef; range: CellRange; align: CellAlign }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef }
   | ZoneCmd
@@ -208,9 +210,10 @@ export type TableRef = PicRef;
 export interface CellAt { row: number; col: number }
 export interface CellRange { top: number; left: number; bottom: number; right: number }
 export type BorderKind = 'all' | 'outside' | 'none';
+export type CellAlign = 'top' | 'middle' | 'bottom';
 export interface CellSel { table: TableRef; range: CellRange }
 export interface TableCellBox { row: number; col: number; rowSpan: number; colSpan: number;
-  x: number; y: number; w: number; h: number; minW: number; start: TextPos; end: TextPos }
+  x: number; y: number; w: number; h: number; minW: number; align: CellAlign; start: TextPos; end: TextPos }
 export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: number; y: number; w: number; h: number;
   rows: number; cols: number; depth: number; placeW: number; locked: boolean; cells: TableCellBox[] }
 export interface DocTables { docId: string; revision: number; pages: { page: number; tables: TableItem[] }[] }
@@ -598,6 +601,7 @@ export function isTextPos(v: unknown): v is TextPos {
 const isCellAt = (v: unknown): v is CellAt => isRec(v) && hasExactKeys(v, ['row', 'col']) && isUint(v.row) && isUint(v.col);
 const isCellRange = (v: unknown): v is CellRange =>
   isRec(v) && hasExactKeys(v, ['top', 'left', 'bottom', 'right']) && isUint(v.top) && isUint(v.left) && isUint(v.bottom) && isUint(v.right);
+const isCellAlign = (v: unknown): v is CellAlign => v === 'top' || v === 'middle' || v === 'bottom';
 const isBorderKind = (v: unknown): v is BorderKind => v === 'all' || v === 'outside' || v === 'none';
 const isCellSel = (v: unknown): v is CellSel => isRec(v) && hasExactKeys(v, ['table', 'range']) && isPicRef(v.table) && isCellRange(v.range);
 
@@ -865,6 +869,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'table', 'range', 'color']) && isPicRef(v.table) && isCellRange(v.range) && (v.color === null || isStr(v.color));
     case 'TableBorder':
       return hasExactKeys(v, ['kind', 'table', 'range', 'border']) && isPicRef(v.table) && isCellRange(v.range) && isBorderKind(v.border);
+    case 'TableAlign':
+      return hasExactKeys(v, ['kind', 'table', 'range', 'align']) && isPicRef(v.table) && isCellRange(v.range) && isCellAlign(v.align);
     case 'TableCreate':
       return hasExactKeys(v, ['kind', 'at', 'rows', 'cols']) && isTextPos(v.at) && isUint(v.rows) && isUint(v.cols);
     case 'TableDelete':
@@ -1133,9 +1139,9 @@ export function isPagePictures(v: unknown): v is PagePictures {
 function isTableCellBox(v: unknown): v is TableCellBox {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['row', 'col', 'rowSpan', 'colSpan', 'x', 'y', 'w', 'h', 'minW', 'start', 'end']) &&
+    hasExactKeys(v, ['row', 'col', 'rowSpan', 'colSpan', 'x', 'y', 'w', 'h', 'minW', 'align', 'start', 'end']) &&
     isUint(v.row) && isUint(v.col) && isUint(v.rowSpan) && isUint(v.colSpan) &&
-    isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) && isNum(v.minW) &&
+    isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) && isNum(v.minW) && isCellAlign(v.align) &&
     isTextPos(v.start) && isTextPos(v.end)
   );
 }

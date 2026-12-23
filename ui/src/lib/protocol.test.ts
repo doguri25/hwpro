@@ -60,7 +60,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 40 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 41 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -603,7 +603,7 @@ describe('모양 계약', () => {
   });
 
   test('각주 넣기·지우기와 번호 뒤에 쓰기(N6)', async () => {
-    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(35) as any[];
+    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(35, 40) as any[];
     expect(cmds.map((c) => c.kind)).toEqual(['MakeNote', 'MakeNote', 'DropNote', 'DropNote', 'InsertTextAfter']);
     const [make, behind, drop, inBody, type] = cmds;
     expect(['after' in make, behind.after, 'control' in drop, inBody.control]).toEqual([false, 2, false, 2]);
@@ -768,10 +768,10 @@ describe('표 계약', () => {
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 
-  test('표 명령 가드는 열한 변형을 받고 모양이 다르면 거절한다', () => {
+  test('표 명령 가드는 열두 변형을 받고 모양이 다르면 거절한다', () => {
     const cmds = find('edit_cmds.json') as { kind: string }[];
     const kinds = new Set(cmds.map((c) => c.kind).filter((k) => k.startsWith('Table')));
-    expect(kinds.size).toBe(11);
+    expect(kinds.size).toBe(12);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: null })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2, 1] })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2] })).toBe(false);
@@ -783,6 +783,8 @@ describe('표 계약', () => {
     expect(isEditCmd({ kind: 'TableFill', table: R, range })).toBe(false);
     expect(isEditCmd({ kind: 'TableMoveLine', table: R, line: 2, delta: -750 })).toBe(true);
     expect(isEditCmd({ kind: 'TableMoveLine', table: R, line: 2, delta: 0.5 })).toBe(false);
+    expect(isEditCmd({ kind: 'TableAlign', table: R, range, align: 'middle' })).toBe(true);
+    expect(isEditCmd({ kind: 'TableAlign', table: R, range, align: 'center' })).toBe(false);
     expect(isEditCmd({ kind: 'TableCreate', at: P, rows: 3, cols: 4 })).toBe(true);
     expect(isEditCmd({ kind: 'TableCreate', at: P, rows: -1, cols: 4 })).toBe(false);
     expect(isEditCmd({ kind: 'TableDelete', table: R })).toBe(true);

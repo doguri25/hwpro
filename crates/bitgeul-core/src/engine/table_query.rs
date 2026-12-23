@@ -112,6 +112,7 @@ fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16)
         w,
         h,
         min_w,
+        align: super::table::look::align_of(model),
         start,
         end,
     })

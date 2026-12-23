@@ -546,5 +546,21 @@
     },
     "control": 2,
     "text": "글"
+  },
+  {
+    "kind": "TableAlign",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "align": "middle"
   }
 ]

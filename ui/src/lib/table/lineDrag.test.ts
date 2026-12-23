@@ -5,7 +5,7 @@ import { clamp, mmText, nearLine, newWidths, toCmd, type LineTable } from './lin
 const ref: TableRef = { section: 0, para: 1, cell: [], control: 0 };
 const pos = { section: 0, para: 1, offset: 0, cell: [] };
 const cell = (row: number, col: number, x: number, w: number, extra: Partial<TableCellBox> = {}): TableCellBox => ({
-  row, col, rowSpan: 1, colSpan: 1, x, y: 100 + row * 20, w, h: 20, minW: 10, start: pos, end: pos, ...extra,
+  row, col, rowSpan: 1, colSpan: 1, x, y: 100 + row * 20, w, h: 20, minW: 10, align: 'middle', start: pos, end: pos, ...extra,
 });
 
 /** 2×3 표: 금 1은 x=200, 금 2는 x=300, 오른쪽 끝 금 3은 x=400. 표 왼쪽 100, 놓일 자리 너비 500. */

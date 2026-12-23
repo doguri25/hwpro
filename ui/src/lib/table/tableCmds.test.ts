@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import type { CellSel, TableCellBox, TableItem, TextPos } from '../protocol';
-import { cursorCell, isTableCmdName, parseTableCmd, pickTableItem, toEdit, TABLE_COMMANDS, type TableCtx } from './tableCmds';
+import { chosenCells, cursorCell, isTableCmdName, parseTableCmd, pickTableItem, toEdit, TABLE_COMMANDS, type TableCtx } from './tableCmds';
 import { TABLE_TEXT } from './tableText';
 
 const AT = { section: 0, para: 1, cell: [], control: 0 };
 const pos = (cell: number, para = 0, offset = 0): TextPos => ({ section: 0, para: 1, offset, cell: [{ control: 0, cell, para }] });
 function box(row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 3 + col): TableCellBox {
-  return { row, col, rowSpan, colSpan, x: 0, y: 0, w: 10, h: 10, minW: 1, start: pos(idx), end: pos(idx, 0, 1) };
+  return { row, col, rowSpan, colSpan, x: 0, y: 0, w: 10, h: 10, minW: 1, align: 'middle', start: pos(idx), end: pos(idx, 0, 1) };
 }
 /** 3x3, (0,0)이 두 칸 가로 합침. */
 function table(rows = 3, locked = false): TableItem {
@@ -49,6 +49,12 @@ describe('parseTableCmd', () => {
     expect(parseTableCmd('/테두리')).toEqual({ error: TABLE_TEXT.borderArg });
     expect(parseTableCmd('/테두리 굵게')).toEqual({ error: TABLE_TEXT.borderArg });
   });
+  test('/칸 위|가운데|아래', () => {
+    expect(parseTableCmd('/칸 위')).toEqual({ name: '칸', align: 'top' });
+    expect(parseTableCmd('칸  가운데 ')).toEqual({ name: '칸', align: 'middle' });
+    expect(parseTableCmd('/칸 아래')).toEqual({ name: '칸', align: 'bottom' });
+    for (const t of ['/칸', '/칸 옆']) expect(parseTableCmd(t)).toEqual({ error: TABLE_TEXT.cellArg });
+  });
   test('/나누기 args', () => {
     expect(parseTableCmd('/나누기')).toEqual({ name: '나누기', into: null });
     expect(parseTableCmd('/나누기 2x1')).toEqual({ name: '나누기', into: [2, 1] });
@@ -61,8 +67,8 @@ describe('parseTableCmd', () => {
       expect(parseTableCmd(`/${n} 3`)).toEqual({ name: n });
     }
   });
-  test('table of commands has the twelve names and groups', () => {
-    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '표지우기']);
+  test('table of commands has the names and groups', () => {
+    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '표지우기']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'insert').map((d) => d.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'delete').map((d) => d.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
   });
@@ -133,6 +139,14 @@ describe('toEdit', () => {
     });
     expect(run('/테두리 없음', ctx({ selection: sel(1, 1, 2, 2) }))).toMatchObject({ cmd: { border: 'none' } });
   });
+  test('/칸 가운데 uses the selection, else the cursor cell', () => {
+    expect(run('/칸 가운데', ctx({ caret: pos(0) }))).toEqual({
+      cmd: { kind: 'TableAlign', table: AT, range: { top: 0, left: 0, bottom: 0, right: 1 }, align: 'middle' },
+      say: '칸 가운데로 맞춤',
+    });
+    expect(run('/칸 아래', ctx({ selection: sel(1, 1, 2, 2) }))).toMatchObject({ cmd: { range: { top: 1, left: 1, bottom: 2, right: 2 }, align: 'bottom' } });
+    expect(run('/칸 위', ctx({ table: null }))).toEqual({ error: TABLE_TEXT.notInTable });
+  });
   test('/표지우기 deletes the innermost table', () => {
     expect(run('/표지우기', ctx())).toEqual({ cmd: { kind: 'TableDelete', table: AT }, say: '표 지움' });
   });
@@ -146,6 +160,12 @@ describe('toEdit', () => {
 });
 
 describe('cursorCell / pickTableItem', () => {
+  test('chosenCells: cells touching the selection, else the cursor cell', () => {
+    const at = (cs: TableCellBox[]) => cs.map((c) => [c.row, c.col]);
+    expect(at(chosenCells(table(), sel(0, 1, 1, 1), null))).toEqual([[0, 0], [1, 1]]);
+    expect(at(chosenCells(table(), null, pos(4)))).toEqual([[1, 1]]);
+    expect(chosenCells(table(), null, null)).toEqual([]);
+  });
   test('cursorCell matches the cell step ignoring the paragraph', () => {
     expect(cursorCell(table(), pos(4, 3, 2))?.row).toBe(1);
     expect(cursorCell(table(), pos(0))?.colSpan).toBe(2);
@@ -155,6 +175,7 @@ describe('cursorCell / pickTableItem', () => {
     expect(pickTableItem({ id: 'tbl:줄위', name: '줄위' })).toEqual({ run: { name: '줄위', arg: '' } });
     expect(pickTableItem({ id: 'tbl:표', name: '표' })).toEqual({ fill: '/표 ' });
     expect(pickTableItem({ id: 'tbl:나누기', name: '나누기' })).toEqual({ fill: '/나누기 ' });
+    expect(pickTableItem({ id: 'tbl:칸 가운데', name: '칸 가운데' })).toEqual({ run: { name: '칸', arg: '가운데' } });
     expect(pickTableItem({ id: 'cmd:굵게', name: '굵게' })).toBeNull();
   });
 });

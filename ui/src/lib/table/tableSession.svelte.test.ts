@@ -22,7 +22,7 @@ const ref0: TableRef = { section: 0, para: 1, cell: [], control: 0 };
 const pos = { section: 0, para: 1, offset: 0, cell: [] };
 
 function box(row: number, col: number, y: number, rowSpan = 1, colSpan = 1): TableCellBox {
-  return { row, col, rowSpan, colSpan, x: 100 + col * 100, y, w: colSpan * 100, h: 20 * rowSpan, minW: 20, start: pos, end: pos };
+  return { row, col, rowSpan, colSpan, x: 100 + col * 100, y, w: colSpan * 100, h: 20 * rowSpan, minW: 20, align: 'middle', start: pos, end: pos };
 }
 
 function piece(page: number, cells: TableCellBox[], over: Partial<TableItem> = {}): TableItem {

@@ -39,6 +39,7 @@
               "w": 200.0,
               "h": 80.5,
               "minW": 13.5,
+              "align": "middle",
               "start": {
                 "section": 0,
                 "para": 1,

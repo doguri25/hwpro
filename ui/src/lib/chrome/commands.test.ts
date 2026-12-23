@@ -43,12 +43,13 @@ test('parseCommand finds table commands and keeps the argument', () => {
   for (const n of ['줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '표지우기']) {
     expect(parseCommand(`/${n}`)).toMatchObject({ kind: 'table', name: n });
   }
+  expect(parseCommand('/칸  가운데')).toEqual({ kind: 'table', name: '칸', arg: '가운데' });
   expect(parseCommand('/표지')).toEqual({ kind: 'unknown', name: '표지' });
 });
 
 test('command list: 표 무리, insert and delete filters', () => {
   const all = tableCommandItems();
-  expect(all.map((i) => i.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '표지우기']);
+  expect(all.map((i) => i.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '표지우기']);
   expect(all.every((i) => i.id.startsWith('tbl:'))).toBe(true);
   expect(all.find((i) => i.name === '표')?.hint).toBe('3x4');
   expect(tableCommandItems('insert').map((i) => i.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);

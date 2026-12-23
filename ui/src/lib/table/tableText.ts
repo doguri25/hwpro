@@ -7,6 +7,7 @@ export const TABLE_TEXT = {
   sizeArg: '표 크기는 3x4처럼 적어 주세요.',
   colorArg: '색은 노랑·연두·하늘·분홍·회색이나 #rrggbb로 적어 주세요.',
   borderArg: '테두리는 모두·바깥·없음 가운데 하나로 적어 주세요.',
+  cellArg: '칸 글을 놓을 자리는 위·가운데·아래 중 하나로 적어 주세요.',
   splitArg: '나누기는 2x1처럼 적어 주세요.',
   /** 계획에 글이 없는 곳(합치지 않은 칸을 `/나누기`만 쳤을 때). */
   notMerged: '합친 칸이 아닙니다. 나누려면 /나누기 2x1처럼 적어 주세요.',
@@ -63,6 +64,7 @@ export const announceText = {
   widthChanged: '칸 너비 바꿈',
   fillChanged: '배경 바꿈',
   borderChanged: '테두리 바꿈',
+  aligned: { top: '칸 위로 맞춤', middle: '칸 가운데로 맞춤', bottom: '칸 아래로 맞춤' },
   created: '표 넣음',
   deleted: '표 지움',
   selected: (rows: number, cols: number): string => `칸 ${rows}줄 ${cols}칸 고름`,

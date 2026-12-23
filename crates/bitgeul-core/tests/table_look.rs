@@ -1,4 +1,5 @@
-//! 표의 모양 값(칸 글의 세로 맞춤, 안 여백, 제목 줄, 쪽 나눔)이 저장본까지 그대로 가는가.
+//! 표의 모양 값(칸 글의 세로 맞춤, 안 여백, 제목 줄, 쪽 나눔)을 고치는 명령과, 그 값이 저장본까지 그대로 가는가.
+//! `cargo test -p bitgeul-core --all-features --test table_look`
 //!
 //! 표본: `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test table_look -- --ignored --nocapture`
 //! 환경 변수: `BITGEUL_CORPUS_SHARD`(`k/n`), `BITGEUL_CORPUS_DOC_SECS`(기본 120). 남의 문서이므로 이름·내용을 찍지 않는다.
@@ -10,11 +11,12 @@ use std::time::Duration;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::Need;
-use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellAlign, CellRange, CellSel, CellStep, EditCmd, ErrorCode, PicRef, TableRef, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
+use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
-use rhwp::model::table::Table;
+use rhwp::model::table::{Cell, Table, VerticalAlign};
 use rhwp::DocumentCore;
 
 /// 제품 저장 길. 거절되면 그 갈래 이름.
@@ -50,6 +52,108 @@ fn looks(core: &DocumentCore) -> Vec<(String, Vec<String>)> {
             (format!("{:?} {}", t.page_break, t.repeat_header), cells.collect())
         })
         .collect()
+}
+
+// ---- 명령 ----
+
+fn main_t() -> TableRef {
+    PicRef { section: 0, para: TABLE2_MAIN_PARA, cell: Vec::new(), control: 0 }
+}
+
+/// 큰 표 칸 13(3,3)의 칸 문단 1에 든 안쪽 2×2 표.
+fn inner_t() -> TableRef {
+    PicRef { section: 0, para: TABLE2_MAIN_PARA, cell: vec![CellStep { control: 0, cell: 13, para: 1 }], control: 0 }
+}
+
+fn rg(top: u16, left: u16, bottom: u16, right: u16) -> CellRange {
+    CellRange { top, left, bottom, right }
+}
+
+fn table<'a>(core: &'a DocumentCore, r: &TableRef) -> &'a Table {
+    let mut p = &core.document().sections[r.section as usize].paragraphs[r.para as usize];
+    let at = |p: &'a Paragraph, control: u32| match p.controls.get(control as usize) {
+        Some(Control::Table(t)) => t,
+        _ => panic!("표가 아님"),
+    };
+    for s in &r.cell {
+        p = &at(p, s.control).cells[s.cell as usize].paragraphs[s.para as usize];
+    }
+    at(p, r.control)
+}
+
+fn covers(c: &Cell, r: &CellRange) -> bool {
+    c.row <= r.bottom && r.top < c.row + c.row_span && c.col <= r.right && r.left < c.col + c.col_span
+}
+
+fn apply(e: &mut DocEngine, cmd: &EditCmd) -> bitgeul_core::protocol::EditResult {
+    e.apply(std::slice::from_ref(cmd), 0).unwrap_or_else(|x| panic!("{cmd:?}: {:?} {}", x.code, x.detail))
+}
+
+/// 저장본을 다시 연 값이 화면과 같고, 되돌리면 받은 바이트다.
+fn saves_and_undoes(e: &mut DocEngine, o: &[u8], what: &str) {
+    let out = save(e).unwrap_or_else(|why| panic!("{what}: 저장 거절 {why}"));
+    let back = DocumentCore::from_bytes(&out).expect("다시 열기");
+    assert!(looks(&back) == looks(e.core_for_test()), "{what}: 저장본의 표가 화면과 같다");
+    e.undo(10).unwrap().expect("되돌림");
+    assert!(save(e).expect("되돌린 뒤 저장") == o, "{what}: 되돌리면 받은 바이트");
+}
+
+/// 본문 표(합친 칸을 품은 범위)와 칸 안 표에서, hwp와 hwpx로.
+fn everywhere(mut f: impl FnMut(&mut DocEngine, &[u8], TableRef, CellRange, String)) {
+    for hwpx in [false, true] {
+        let o = table_fixture2(hwpx);
+        for (t, range) in [(main_t(), rg(1, 0, 1, 1)), (inner_t(), rg(0, 0, 0, 1))] {
+            let what = format!("hwpx={hwpx} 깊이={}", t.cell.len());
+            f(&mut DocEngine::open(&o).unwrap(), &o, t, range, what);
+        }
+    }
+}
+
+#[test]
+fn align_moves_the_text_of_the_chosen_cells() {
+    everywhere(|e, o, t, range, what| {
+        let before = table(e.core_for_test(), &t).clone();
+        let first = TextPos { cell: [t.cell.clone(), vec![CellStep { control: 0, cell: before.cells.iter().position(|c| covers(c, &range)).unwrap() as u32, para: 0 }]].concat(), ..TextPos { section: 0, para: t.para, offset: 0, cell: vec![] } };
+        let y0 = e.caret_rect(&first).unwrap().unwrap().y;
+        for (align, model) in [(CellAlign::Bottom, VerticalAlign::Bottom), (CellAlign::Top, VerticalAlign::Top)] {
+            let r = apply(e, &EditCmd::TableAlign { table: t.clone(), range, align });
+            assert_eq!(r.cells, Some(CellSel { table: t.clone(), range }), "{what}");
+            for (a, b) in before.cells.iter().zip(&table(e.core_for_test(), &t).cells) {
+                assert_eq!(b.vertical_align, if covers(a, &range) { model } else { a.vertical_align }, "{what} ({}, {})", a.row, a.col);
+            }
+            let rev = e.revision();
+            apply(e, &EditCmd::TableAlign { table: t.clone(), range, align });
+            assert_eq!(e.revision(), rev, "{what}: 이미 그런 칸이면 할 일이 없다");
+            let y = e.caret_rect(&first).unwrap().unwrap().y;
+            // 두 줄을 합친 칸이나 이웃보다 낮은 글은 칸 안에서 움직인다. 칸 높이가 글에 꼭 맞으면 그대로다.
+            assert!(if align == CellAlign::Bottom { y >= y0 } else { y <= y0 }, "{what}: {y0} → {y}");
+            let boxes = e.tables(&[0]).unwrap();
+            let item = boxes.pages[0].tables.iter().find(|x| x.at == t).unwrap();
+            assert!(item.cells.iter().filter(|c| c.row == range.top && c.col <= range.right).all(|c| c.align == align), "{what}: 쪽 위 표도 안다");
+            saves_and_undoes(e, o, &what);
+        }
+    });
+}
+
+#[test]
+fn a_tall_cell_shows_the_alignment() {
+    let mut e = DocEngine::open(&table_fixture2(true)).unwrap();
+    // (3,3)에는 안쪽 표가 있어 넷째 줄이 높다. (3,0)의 글은 위·가운데·아래로 움직인다.
+    let at = TextPos { section: 0, para: TABLE2_MAIN_PARA, offset: 0, cell: vec![CellStep { control: 0, cell: 10, para: 0 }] };
+    let ys = [CellAlign::Top, CellAlign::Middle, CellAlign::Bottom].map(|align| {
+        apply(&mut e, &EditCmd::TableAlign { table: main_t(), range: rg(3, 0, 3, 0), align });
+        e.caret_rect(&at).unwrap().unwrap().y
+    });
+    assert!(ys[0] + 5.0 < ys[1] && ys[1] + 5.0 < ys[2], "{ys:?}");
+    assert!((ys[1] - (ys[0] + ys[2]) / 2.0).abs() < 1.0, "{ys:?}");
+}
+
+#[test]
+fn look_commands_check_their_cells() {
+    let mut e = DocEngine::open(&table_fixture2(true)).unwrap();
+    let mut code = |range| e.apply(&[EditCmd::TableAlign { table: main_t(), range, align: CellAlign::Top }], 0).expect_err("거절").code;
+    assert_eq!(code(rg(2, 0, 1, 0)), ErrorCode::BadArgs);
+    assert_eq!(code(rg(0, 0, 4, 0)), ErrorCode::BadPosition);
 }
 
 // ---- 표본 ----

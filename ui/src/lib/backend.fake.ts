@@ -95,6 +95,7 @@ import type {
   Selection,
   SelRect,
   CellAt,
+  CellAlign,
   CellRange,
   CellSel,
   CellStep,
@@ -649,6 +650,7 @@ interface FakeCell {
   text: string;
   fill: string | null;
   sides: [boolean, boolean, boolean, boolean];
+  align: CellAlign;
   inner: FakeTable[];
 }
 /** 가짜 표. `para`·`offset`은 본문 표의 글 자리다(칸 안 표는 쓰지 않는다). 칸은 줄 우선 차례다. */
@@ -665,7 +667,7 @@ const sortCells = (t: FakeTable): void => {
   t.cells.sort((a, b) => a.row - b.row || a.col - b.col);
 };
 const newCell = (row: number, col: number, width: number): FakeCell => ({
-  row, col, rowSpan: 1, colSpan: 1, width, text: '', fill: null, sides: [true, true, true, true], inner: [],
+  row, col, rowSpan: 1, colSpan: 1, width, text: '', fill: null, sides: [true, true, true, true], align: 'middle', inner: [],
 });
 /** 줄 수 × 칸 수 표. 전체 너비를 칸 수로 고르게 나누고 나머지는 마지막 칸이 갖는다. */
 function makeTable(para: number, offset: number, rows: number, cols: number, total: number): FakeTable {
@@ -713,6 +715,10 @@ function colLines(t: FakeTable, skip?: FakeCell): number[] {
   }
   return out;
 }
+
+/** 범위와 겹치는 칸(합친 칸은 한 자리만 걸려도). */
+const cellsIn = (t: FakeTable, r: CellRange): FakeCell[] =>
+  t.cells.filter((x) => x.row <= r.bottom && x.row + x.rowSpan - 1 >= r.top && x.col <= r.right && x.col + x.colSpan - 1 >= r.left);
 
 /** 줄마다 높이(px). 칸 안 표가 든 한 줄 칸은 그 표 높이만큼 키운다. */
 function rowHeights(t: FakeTable): number[] {
@@ -1870,6 +1876,7 @@ export class FakeBackend implements AppBackend {
         x: x0 + lines[c.col] / HU_PER_PX, y: y0 + ys[c.row],
         w: (lines[c.col + c.colSpan] - lines[c.col]) / HU_PER_PX, h: ys[c.row + c.rowSpan] - ys[c.row],
         minW: CELL_MIN_HU / HU_PER_PX,
+        align: c.align,
         start: { section: 0, para: ref.para, offset: 0, cell: steps },
         end: { section: 0, para: ref.para, offset: cpLen(paras[paras.length - 1]), cell: last },
       };
@@ -2098,7 +2105,7 @@ export class FakeBackend implements AppBackend {
         const r = c.range;
         this.inTable(t, r);
         if (r.top === r.bottom && r.left === r.right) throw fail('BAD_ARGS');
-        const hit = t.cells.filter((x) => x.row <= r.bottom && x.row + x.rowSpan - 1 >= r.top && x.col <= r.right && x.col + x.colSpan - 1 >= r.left);
+        const hit = cellsIn(t, r);
         const inside = (x: FakeCell) => x.row >= r.top && x.row + x.rowSpan - 1 <= r.bottom && x.col >= r.left && x.col + x.colSpan - 1 <= r.right;
         if (!hit.every(inside)) throw fail('CELLS_NOT_RECT');
         if (hit.length === 1) throw fail('BAD_ARGS');
@@ -2107,7 +2114,7 @@ export class FakeBackend implements AppBackend {
           row: r.top, col: r.left, rowSpan: r.bottom - r.top + 1, colSpan: r.right - r.left + 1,
           width: hit.filter((x) => x.row === r.top).reduce((s, x) => s + x.width, 0),
           text: hit.map((x) => x.text).filter((x) => x !== '').join('\n'),
-          fill: first.fill, sides: [...first.sides], inner: hit.flatMap((x) => x.inner),
+          fill: first.fill, sides: [...first.sides], align: first.align, inner: hit.flatMap((x) => x.inner),
         };
         t.cells = [...t.cells.filter((x) => !hit.includes(x)), merged];
         sortCells(t);
@@ -2179,7 +2186,7 @@ export class FakeBackend implements AppBackend {
             const part = newCell(rr, cc, widths[j]);
             part.rowSpan = rsp;
             part.colSpan = csp;
-            if (i === 0 && j === 0) Object.assign(part, { text: cell.text, fill: cell.fill, sides: cell.sides, inner: cell.inner });
+            if (i === 0 && j === 0) Object.assign(part, { text: cell.text, fill: cell.fill, sides: cell.sides, align: cell.align, inner: cell.inner });
             parts.push(part);
             cc += csp;
           });
@@ -2205,16 +2212,14 @@ export class FakeBackend implements AppBackend {
       }
       case 'TableFill': {
         this.inTable(t, c.range);
-        const hit = t.cells.filter((x) => x.row <= c.range.bottom && x.row + x.rowSpan - 1 >= c.range.top && x.col <= c.range.right && x.col + x.colSpan - 1 >= c.range.left);
-        for (const cell of hit) cell.fill = c.color;
+        for (const cell of cellsIn(t, c.range)) cell.fill = c.color;
         w.cells = this.selOf(ref, c.range);
         return start(coverOf(t, c.range.top, c.range.left));
       }
       case 'TableBorder': {
         const r = c.range;
         this.inTable(t, r);
-        const hit = t.cells.filter((x) => x.row <= r.bottom && x.row + x.rowSpan - 1 >= r.top && x.col <= r.right && x.col + x.colSpan - 1 >= r.left);
-        for (const cell of hit) {
+        for (const cell of cellsIn(t, r)) {
           if (c.border === 'all') cell.sides = [true, true, true, true];
           else if (c.border === 'none') cell.sides = [false, false, false, false];
           else {
@@ -2227,6 +2232,12 @@ export class FakeBackend implements AppBackend {
         }
         w.cells = this.selOf(ref, r);
         return start(coverOf(t, r.top, r.left));
+      }
+      case 'TableAlign': {
+        this.inTable(t, c.range);
+        for (const cell of cellsIn(t, c.range)) cell.align = c.align;
+        w.cells = this.selOf(ref, c.range);
+        return start(coverOf(t, c.range.top, c.range.left));
       }
       case 'TableDelete': {
         const arr = owner ? list : w.tables;
@@ -2714,6 +2725,7 @@ export class FakeBackend implements AppBackend {
         break;
       case 'TableMerge':
       case 'TableBorder':
+      case 'TableAlign':
         if (!ordered(c.range)) throw fail('BAD_ARGS');
         break;
       case 'TableFill':

@@ -6,7 +6,7 @@
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain};
 use bitgeul_core::preserve::{merge, project_rows, table_walk, verify, verify_units, PreserveOptions, TableMap};
-use bitgeul_core::protocol::{BorderKind, CellAt, CellRange, CellStep, EditCmd, PicRef, TableRef, TextPos};
+use bitgeul_core::protocol::{BorderKind, CellAlign, CellAt, CellRange, CellStep, EditCmd, PicRef, TableRef, TextPos};
 use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, table_fixture2, TABLE2_FIRST_CONTROL, TABLE2_MAIN_PARA};
 use rhwp::DocumentCore;
 use std::io::{Cursor, Read};
@@ -325,6 +325,7 @@ fn all_ops() -> Vec<(EditCmd, Option<EditCmd>)> {
         (fill(main_t(), rg(1, 1, 2, 2), Some("#fff2cc")), None),
         (border(main_t(), rg(1, 1, 2, 2), BorderKind::None), None),
         (border(main_t(), rg(0, 0, 3, 3), BorderKind::Outside), Some(border(main_t(), rg(0, 0, 3, 3), BorderKind::None))),
+        (EditCmd::TableAlign { table: main_t(), range: rg(0, 0, 3, 3), align: CellAlign::Bottom }, None),
         (EditCmd::TableMerge { table: inner_t(), range: rg(0, 0, 1, 1) }, None),
         // 새 표·표 지우기(T7): 본문과 칸 안.
         (EditCmd::TableCreate { at: body(1, 2), rows: 2, cols: 2 }, None),

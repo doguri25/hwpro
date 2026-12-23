@@ -17,7 +17,8 @@
 //! (글도 컨트롤도 없는 문단이 있으면 그것)의 글 처음.
 //! 연산(하나씩 따로): 줄 넣기(맨 아래 줄 아래), 줄 지우기(맨 아래 줄), 칸 넣기(맨 오른쪽 칸 오른쪽), 합치기(이웃한 두 칸),
 //! 새 표(2×2), 표 지우기, 배경(첫 칸), 금 옮기기(첫 세로 금 300HU), 테두리 All(표 전체), 나누기(안 합친 첫 칸을 1줄 2칸).
-//! 배경·금 옮기기·나누기는 바뀐 것이 없거나 `TABLE_TOO_NARROW`면 다른 값(다른 색, 반대쪽, 2줄 1칸)으로 한 번 더 한다.
+//! 세로 맞춤(표 전체를 아래로).
+//! 배경·금 옮기기·나누기·세로 맞춤은 바뀐 것이 없거나 `TABLE_TOO_NARROW`면 다른 값(다른 색, 반대쪽, 2줄 1칸, 위로)으로 한 번 더 한다.
 //!
 //! 결과: 받음 / 건너뜀(까닭) / 바뀜 없음 / 편집 거절(오류 code) / 저장 거절(`PreserveError` 갈래) / 검증 거절
 //! (`VerifyFailure` 갈래) / 그 밖. 연산마다 그 뒤 되돌리고 저장한 것을 "되돌린 뒤 저장"으로 따로 센다(같음/다름/거절).
@@ -27,7 +28,7 @@
 //! 되돌린 뒤 저장이 다르면 순번과 함께 찍기만 한다.
 //! 문턱(어기면 실패): 받음 수 ≥ 조사 D2-2 값(`GOAL_*`). 나누지 않고 쪽 수 한도 없이 간격 10(조사와 같은 표본)이나
 //! 간격 1(전부)로 돌렸을 때만 본다. 칸 넣기는 계획이 막는 `TABLE_TOO_NARROW`를 받음과 함께 센다(`gate` 주석).
-//! 테두리·나누기는 잰 값만 찍는다. 되돌린 뒤 저장이 다르면 그 문서를 고치지 않고 저장한 것과도 견줘 따로 적는다
+//! 테두리·나누기와 그 뒤 연산은 잰 값만 찍는다. 되돌린 뒤 저장이 다르면 그 문서를 고치지 않고 저장한 것과도 견줘 따로 적는다
 //! (고치지 않고 저장해도 받은 바이트가 아닌 문서가 있다. 그래도 기준 ④ 어김으로 센다).
 #![cfg(feature = "testkit")]
 
@@ -43,7 +44,7 @@ use bitgeul_core::preserve::{
     merge, table_walk, text_walk, verify, verify_units, MergeReport, Need, PreserveError, PreserveOptions, TableMap,
     VerifyFailure,
 };
-use bitgeul_core::protocol::{BorderKind, CellAt, CellRange, DocFormat, EditCmd, PicRef, TableRef, TextPos};
+use bitgeul_core::protocol::{BorderKind, CellAlign, CellAt, CellRange, DocFormat, EditCmd, PicRef, TableRef, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{big_table_fixture, hwp_fixture, hwpx_fixture, locked_table_fixture, table_fixture2};
 use rhwp::model::control::Control;
@@ -51,8 +52,9 @@ use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 use sha2::{Digest, Sha256};
 
-const OPS: [&str; 10] =
-    ["줄 넣기", "줄 지우기", "칸 넣기", "합치기", "새 표", "표 지우기", "배경", "금 옮기기", "테두리 All", "나누기"];
+const OPS: [&str; 11] = [
+    "줄 넣기", "줄 지우기", "칸 넣기", "합치기", "새 표", "표 지우기", "배경", "금 옮기기", "테두리 All", "나누기", "세로 맞춤",
+];
 const MOVE_HU: i32 = 300;
 const FILL_A: &str = "#fff2cc";
 const FILL_B: &str = "#ddebf7";
@@ -387,10 +389,10 @@ fn neighbor_range(t: &Table) -> Option<CellRange> {
 }
 
 fn has_alt(op: &str) -> bool {
-    matches!(op, "배경" | "금 옮기기" | "나누기")
+    matches!(op, "배경" | "금 옮기기" | "나누기" | "세로 맞춤")
 }
 
-/// 연산 하나의 명령. 할 자리가 없으면 Err(까닭). `alt`면 다른 값(다른 색, 반대쪽, 2줄 1칸).
+/// 연산 하나의 명령. 할 자리가 없으면 Err(까닭). `alt`면 다른 값(다른 색, 반대쪽, 2줄 1칸, 위로).
 fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&TextPos>, alt: bool) -> Result<EditCmd, &'static str> {
     if op == "새 표" {
         let at = spot.ok_or("열린 문단 없음")?.clone();
@@ -403,6 +405,7 @@ fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&Text
         return Err("빈 표");
     }
     let table = r.clone();
+    let whole = CellRange { top: 0, left: 0, bottom: rows - 1, right: cols - 1 };
     Ok(match op {
         "줄 넣기" => EditCmd::TableInsertRow { table, row: rows - 1, below: true },
         "줄 지우기" if rows < 2 => return Err("줄 하나"),
@@ -417,10 +420,8 @@ fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&Text
         }
         "금 옮기기" if cols < 2 => return Err("칸 하나"),
         "금 옮기기" => EditCmd::TableMoveLine { table, line: 1, delta: if alt { -MOVE_HU } else { MOVE_HU } },
-        "테두리 All" => {
-            let range = CellRange { top: 0, left: 0, bottom: rows - 1, right: cols - 1 };
-            EditCmd::TableBorder { table, range, kind: BorderKind::All }
-        }
+        "테두리 All" => EditCmd::TableBorder { table, range: whole, kind: BorderKind::All },
+        "세로 맞춤" => EditCmd::TableAlign { table, range: whole, align: if alt { CellAlign::Top } else { CellAlign::Bottom } },
         "나누기" => {
             let c = t.cells.iter().find(|c| c.row_span == 1 && c.col_span == 1).ok_or("안 합친 칸 없음")?;
             let into = if alt { [2, 1] } else { [1, 2] };

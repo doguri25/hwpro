@@ -5,7 +5,7 @@ import { cellAt, expand, extend, lines, move, rangeOf, type Grid } from './grid'
 const pos = { section: 0, para: 0, offset: 0, cell: [] };
 
 function box(row: number, col: number, rowSpan = 1, colSpan = 1, x = col * 100, y = row * 20, w = colSpan * 100, h = rowSpan * 20): TableCellBox {
-  return { row, col, rowSpan, colSpan, x, y, w, h, minW: 20, start: pos, end: pos };
+  return { row, col, rowSpan, colSpan, x, y, w, h, minW: 20, align: 'middle', start: pos, end: pos };
 }
 
 /** 3×3, 첫 줄 앞 두 칸 합침, (0,2)~(1,2) 세로 합침. */

@@ -5,7 +5,7 @@
 //! (`forget_cell_lists`, 문단 수 차이) → `Guard::finish`(되돌리기 고르기) → 결과 커서·`cells`.
 //! rhwp가 거절하면 `Guard::abort`가 사본으로 되돌리고 `BAD_ARGS`(rhwp 글은 로그)로 답한다.
 //! 문서를 보지 않는 값 검사(`precheck`)와 표 자리·좌표 검사(`validate`)도 여기서 한다.
-//! 명령별 실행은 하위 모듈이 한다(T3 `rows`, T4 `merge`, T5 `width`, T6 `paint`, T7 `create`).
+//! 명령별 실행은 하위 모듈이 한다(T3 `rows`, T4 `merge`, T5 `width`, T6 `paint`, T7 `create`, 칸 글의 자리는 `look`).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -22,6 +22,7 @@ use crate::protocol::{
 
 pub(crate) mod create;
 pub(crate) mod grid;
+pub(crate) mod look;
 pub(crate) mod merge;
 pub(crate) mod paint;
 pub(crate) mod rows;
@@ -40,6 +41,7 @@ pub(crate) fn is_table_cmd(cmd: &EditCmd) -> bool {
             | EditCmd::TableMoveLine { .. }
             | EditCmd::TableFill { .. }
             | EditCmd::TableBorder { .. }
+            | EditCmd::TableAlign { .. }
             | EditCmd::TableCreate { .. }
             | EditCmd::TableDelete { .. }
     )
@@ -57,6 +59,7 @@ pub(crate) fn table_of(cmd: &EditCmd) -> Option<&TableRef> {
         | EditCmd::TableMoveLine { table, .. }
         | EditCmd::TableFill { table, .. }
         | EditCmd::TableBorder { table, .. }
+        | EditCmd::TableAlign { table, .. }
         | EditCmd::TableDelete { table } => Some(table),
         _ => None,
     }
@@ -81,7 +84,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     match cmd {
         EditCmd::TableDeleteRows { top, bottom, .. } if top > bottom => Err(bad_args("줄 범위 순서")),
         EditCmd::TableDeleteCols { left, right, .. } if left > right => Err(bad_args("칸 범위 순서")),
-        EditCmd::TableMerge { range, .. } | EditCmd::TableBorder { range, .. } if !range_ordered(range) => {
+        EditCmd::TableMerge { range, .. } | EditCmd::TableBorder { range, .. } | EditCmd::TableAlign { range, .. }
+            if !range_ordered(range) =>
+        {
             Err(bad_args("칸 범위 순서"))
         }
         EditCmd::TableFill { range, color, .. } => {
@@ -120,6 +125,7 @@ pub(crate) fn exec_table(
         EditCmd::TableMerge { .. } | EditCmd::TableSplit { .. } => merge::exec(core, journal, cmd),
         EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
         EditCmd::TableFill { .. } | EditCmd::TableBorder { .. } => paint::exec(core, journal, cmd),
+        EditCmd::TableAlign { .. } => look::exec(core, journal, cmd),
         EditCmd::TableCreate { .. } => create::exec_create(core, journal, cmd),
         EditCmd::TableDelete { .. } => create::exec_delete(core, journal, cmd),
         _ => Err(EngineError::bad_position()),
@@ -197,9 +203,10 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         EditCmd::TableInsertCol { col, .. } => *col < cols,
         EditCmd::TableDeleteRows { bottom, .. } => *bottom < rows,
         EditCmd::TableDeleteCols { right, .. } => *right < cols,
-        EditCmd::TableMerge { range, .. } | EditCmd::TableFill { range, .. } | EditCmd::TableBorder { range, .. } => {
-            in_range(range)
-        }
+        EditCmd::TableMerge { range, .. }
+        | EditCmd::TableFill { range, .. }
+        | EditCmd::TableBorder { range, .. }
+        | EditCmd::TableAlign { range, .. } => in_range(range),
         EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
         EditCmd::TableMoveLine { line, .. } => (1..=cols).contains(line),
         _ => true,

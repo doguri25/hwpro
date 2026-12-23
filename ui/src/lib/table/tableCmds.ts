@@ -5,6 +5,7 @@ import {
   TABLE_MAX_COLS,
   TABLE_MAX_ROWS,
   type BorderKind,
+  type CellAlign,
   type CellRange,
   type CellSel,
   type EditCmd,
@@ -18,7 +19,7 @@ import { FILL_COLORS, TABLE_TEXT, announceText } from './tableText';
 export type TableGroup = 'insert' | 'delete';
 
 export interface TableCmdDef {
-  /** 앞의 `/` 없는 이름. */
+  /** 앞의 `/` 없는 이름. 빈칸이 있으면 앞 낱말이 명령, 뒤가 인자다(`칸 가운데`). */
   name: string;
   /** 인자 안내. 있으면 고르면 막대에 `/이름 `을 채운다(인자가 꼭 필요하지 않은 `/나누기`도 그렇다). */
   guide?: string;
@@ -39,10 +40,13 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '나누기', guide: '2x1' },
   { name: '배경', guide: '노랑·#rrggbb·없음' },
   { name: '테두리', guide: '모두·바깥·없음' },
+  { name: '칸 위' },
+  { name: '칸 가운데' },
+  { name: '칸 아래' },
   { name: '표지우기', group: 'delete' },
 ];
 
-const NAMES = new Set(TABLE_COMMANDS.map((c) => c.name));
+const NAMES = new Set(TABLE_COMMANDS.map((c) => c.name.split(' ')[0]));
 export const isTableCmdName = (name: string): boolean => NAMES.has(name);
 
 /** 목록 줄 번호표 앞머리(`tbl:줄위`). 모양 명령은 `cmd:`·`arg:`다. */
@@ -53,7 +57,8 @@ export type TableCmd =
   | { name: '줄위' | '줄아래' | '칸왼쪽' | '칸오른쪽' | '줄지우기' | '칸지우기' | '합치기' | '표지우기' }
   | { name: '나누기'; into: [number, number] | null }
   | { name: '배경'; color: string | null }
-  | { name: '테두리'; border: BorderKind };
+  | { name: '테두리'; border: BorderKind }
+  | { name: '칸'; align: CellAlign };
 
 /** `3x4`·`3X4`·`3×4`(사이 공백 허용). */
 function parseDims(arg: string): [number, number] | null {
@@ -62,6 +67,7 @@ function parseDims(arg: string): [number, number] | null {
 }
 
 const BORDER_BY_NAME: Record<string, BorderKind> = { 모두: 'all', 바깥: 'outside', 없음: 'none' };
+const ALIGN_BY_NAME: Record<string, CellAlign> = { 위: 'top', 가운데: 'middle', 아래: 'bottom' };
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** 이름과 인자(앞뒤 공백 없음)로 표 명령을 읽는다. 표 명령이 아니면 null. */
@@ -91,6 +97,10 @@ export function parseTableCmdParts(name: string, arg: string): TableCmd | { erro
     case '테두리': {
       const b = BORDER_BY_NAME[arg];
       return b ? { name, border: b } : { error: TABLE_TEXT.borderArg };
+    }
+    case '칸': {
+      const align = ALIGN_BY_NAME[arg];
+      return align ? { name, align } : { error: TABLE_TEXT.cellArg };
     }
     default:
       return { name } as TableCmd;
@@ -125,6 +135,16 @@ export function cursorCell(table: TableItem, caret: TextPos | null): TableCellBo
       return a.every((s, i) => s.control === b[i].control && s.cell === b[i].cell && (i === a.length - 1 || s.para === b[i].para));
     }) ?? null
   );
+}
+
+/** 명령이 닿는 칸: 이 표의 칸 선택과 겹치는 칸, 선택이 없으면 커서가 든 칸. */
+export function chosenCells(table: TableItem, selection: CellSel | null, caret: TextPos | null): TableCellBox[] {
+  if (!selection) {
+    const c = cursorCell(table, caret);
+    return c ? [c] : [];
+  }
+  const r = selection.range;
+  return table.cells.filter((c) => c.row <= r.bottom && c.row + c.rowSpan > r.top && c.col <= r.right && c.col + c.colSpan > r.left);
 }
 
 const sameRef = (a: CellSel['table'], b: CellSel['table']): boolean =>
@@ -196,6 +216,8 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
       return { cmd: { kind: 'TableFill', table: ref, range: here, color: cmd.color }, say: announceText.fillChanged };
     case '테두리':
       return { cmd: { kind: 'TableBorder', table: ref, range: here, border: cmd.border }, say: announceText.borderChanged };
+    case '칸':
+      return { cmd: { kind: 'TableAlign', table: ref, range: here, align: cmd.align }, say: announceText.aligned[cmd.align] };
   }
 }
 
@@ -208,7 +230,9 @@ export function pickTableItem(item: CommandItem): { run: { name: string; arg: st
   const name = item.id.slice(ID_PREFIX.length);
   const def = TABLE_COMMANDS.find((d) => d.name === name);
   if (!def) return null;
-  return def.guide === undefined ? { run: { name, arg: '' } } : { fill: `/${name} ` };
+  if (def.guide !== undefined) return { fill: `/${name} ` };
+  const [head, ...arg] = name.split(' ');
+  return { run: { name: head, arg: arg.join(' ') } };
 }
 
 export const tableItemId = (name: string): string => ID_PREFIX + name;

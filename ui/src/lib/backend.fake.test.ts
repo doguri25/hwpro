@@ -1144,6 +1144,18 @@ describe('FakeBackend 표 모형 (M3e)', () => {
     await expect(fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 4, delta: 1 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
   });
 
+  test('align: cells in the range, shown by the page tables', async () => {
+    const { fake, id } = sample();
+    const aligns = async () => (await fake.tables(id, [0])).pages[0].tables[0].cells.map((c) => c.align);
+    const before = await aligns();
+    const r = await fake.docEdit(id, [{ kind: 'TableAlign', table: T0, range: range(1, 0, 1, 1), align: 'bottom' }]);
+    expect(r.cells).toEqual({ table: T0, range: range(1, 0, 1, 1) });
+    const after = await aligns();
+    expect(after.filter((a) => a === 'bottom')).toHaveLength(2);
+    await fake.docUndo(id);
+    expect(await aligns()).toEqual(before);
+  });
+
   test('fill and border: values, cells selection, noop', async () => {
     const { fake, id } = sample();
     let r = await fake.docEdit(id, [{ kind: 'TableFill', table: T0, range: range(1, 0, 1, 1), color: '#fff2cc' }]);
