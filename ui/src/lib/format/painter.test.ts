@@ -43,7 +43,7 @@ describe('서식 복사', () => {
     for (const c of [catalog({ fonts: ['돋움'] }), catalog({ fontAddable: false })]) {
       const out = m.step('paste', sel, state(), c) as { cmd: { props: object }; say: string };
       expect(out.cmd.props).not.toHaveProperty('font');
-      expect(out.say).toBe(PAINTER_TEXT.noFont);
+      expect(out.say).toBe(`${PAINTER_TEXT.pasted}. ${PAINTER_TEXT.noFont}`);
     }
   });
 
@@ -63,5 +63,32 @@ describe('서식 복사', () => {
     expect(m.step('toggle', sel, state(), catalog())).toEqual({ error: PAINTER_TEXT.nothing(false) });
     m.step('copy', caret, state(), catalog());
     expect(m.step('paste', caret, state(), catalog())).toEqual({ error: PAINTER_TEXT.selectFirst });
+  });
+
+  it('범위를 벗어난 값만 빼고 알린다', () => {
+    const m = painter();
+    m.step('copy', caret, state({ size: 50 }, { marginLeft: -1160, indent: -24128, spaceBefore: 30_000, lineSpacing: { kind: 'percent', value: 600 }, marginRight: 100 }), catalog());
+    const out = m.step('paste', sel, state(), catalog()) as { cmd: { props: object }; more: { props: object }[]; say: string };
+    expect(out.cmd.props).toMatchObject({ bold: true });
+    expect(out.cmd.props).not.toHaveProperty('size');
+    for (const k of ['marginLeft', 'indent', 'spaceBefore', 'lineSpacing']) expect(out.more[0].props).not.toHaveProperty(k);
+    expect(out.more[0].props).toMatchObject({ marginRight: 100 });
+    expect(out.say).toBe(`${PAINTER_TEXT.pasted}. 범위를 벗어난 크기·줄 간격·들여쓰기·왼쪽 여백·문단 위 간격은 뺐습니다`);
+  });
+
+  it('남은 값이 없는 명령은 만들지 않는다', () => {
+    const m = painter();
+    const none = { font: null, size: null, bold: null, italic: null, underline: null, color: null, spacing: null, ratio: null };
+    m.step('copy', caret, state(none), catalog());
+    const out = m.step('paste', sel, state(), catalog()) as { cmd: { kind: string }; more: object[] };
+    expect([out.cmd.kind, out.more.length]).toEqual(['FormatParas', 0]);
+  });
+
+  it('고른 칸마다 입힌다(빈 칸은 문단 모양만)', () => {
+    const m = painter();
+    expect(m.cells([], catalog())).toEqual({ error: PAINTER_TEXT.nothing(false) });
+    m.step('copy', caret, state(), catalog());
+    const out = m.cells([{ from: p(0), to: p(2) }, { from: p(0), to: p(0) }], catalog()) as { cmds: { kind: string }[] };
+    expect(out.cmds.map((c) => c.kind)).toEqual(['FormatChars', 'FormatParas', 'FormatParas']);
   });
 });

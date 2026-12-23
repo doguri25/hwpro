@@ -100,18 +100,24 @@
   });
 
   /** 그 문서(지금 문서)의 저장 카드를 연다(M3g: 저장 상태 때문에 돌아가기가 막혔을 때 App이 부른다). */
-  export function openCard(id: string): void {
+  export function openCard(id: string, back?: () => void): void {
     cardId = id;
+    goBack = back ?? null;
   }
+  /** 카드를 닫으면 갈 곳(막대에서 열었으면 종이). 없으면 상태 단추. */
+  let goBack: (() => void) | null = null;
 
   function toggleCard(id: string) {
+    goBack = null;
     cardId = cardId === id ? null : id;
   }
 
   function closeCard() {
     if (cardId === null) return;
     cardId = null;
-    void tick().then(() => statusBtn?.focus());
+    const back = goBack;
+    goBack = null;
+    void tick().then(() => (back ? back() : statusBtn?.focus()));
   }
 </script>
 

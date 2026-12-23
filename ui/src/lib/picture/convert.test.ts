@@ -40,4 +40,25 @@ describe('사진 형식 넓히기', () => {
       }),
     ).toEqual({ error: PICTURE_UNOPENABLE_TEXT });
   });
+
+  it('JPEG와 단계가 많은 회색 그림은 JPEG로, 색이 적거나 투명한 것은 PNG로', async () => {
+    const run = async (bytesIn: Uint8Array, pixel: (i: number) => number[]) => {
+      const types: string[] = [];
+      vi.stubGlobal('createImageBitmap', async () => ({ width: 16, height: 16, close: () => {} }));
+      const ctx = { drawImage: () => {}, fillRect: () => {}, getImageData: () => ({ data: new Uint8ClampedArray(Array.from({ length: 256 }, (_, i) => pixel(i)).flat()) }) };
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never);
+      vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, type) => (types.push(type!), done(new Blob(['x'], { type }))));
+      await preparePicture(file(bytesIn));
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      return types;
+    };
+    const gray = (i: number) => [i, i, i, 255];
+    const webp = bytes('RIFF', [0, 0, 0, 0], 'WEBP');
+    expect(await run(jpeg(6), gray)).toEqual(['image/jpeg']);
+    expect(await run(jpeg(6), () => [255, 255, 255, 255])).toEqual(['image/jpeg']);
+    expect(await run(webp, gray)).toEqual(['image/jpeg']);
+    expect(await run(webp, (i) => (i % 2 ? [0, 0, 0, 255] : [255, 255, 255, 255]))).toEqual(['image/png']);
+    expect(await run(webp, (i) => [i, i, i, i % 2 ? 0 : 255])).toEqual(['image/png']);
+  });
 });

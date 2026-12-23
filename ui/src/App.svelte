@@ -7,7 +7,7 @@
   import { DocsStore } from './lib/docs/docs.svelte';
   import { PageWatch } from './lib/docs/pageWatch';
   import { firstPage } from './lib/chrome/firstPage';
-  import { rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
+  import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
@@ -43,7 +43,8 @@
   import ExitCard from './lib/chrome/ExitCard.svelte';
   import ActionNote from './lib/chrome/ActionNote.svelte';
   import HistoryFanView from './lib/history/HistoryFanView.svelte';
-  import { FormatPainter, type PainterAct } from './lib/format/painter';
+  import { FormatPainter, PAINTER_TEXT, type PainterAct } from './lib/format/painter';
+  import { lockedSomeText } from './lib/format/formatText';
   import FontNote from './lib/fonts/FontNote.svelte';
   import { FontSubs } from './lib/fonts/substitutes.svelte';
   import ChangesList from './lib/history/ChangesList.svelte';
@@ -185,6 +186,13 @@
         formats.delete(id);
       }
     });
+  });
+  // 없는 글꼴을 찾으면 문서 글꼴 표를 물어 거기 든 이름만 알린다(못 읽으면 알리지 않는다).
+  $effect(() => {
+    const t = tab;
+    if (!t || t.status.state !== 'ready' || t.format === 'md' || fontSubs.count(t.docId) === 0) return;
+    const { docId } = t;
+    void backend.docCatalog(docId).then((c) => fontSubs.docFonts(docId, c.fonts), () => {});
   });
   /** 지금 탭의 편집 세션(편집할 수 없는 문서면 null). */
   const editorNow = (): EditorSession | null => docView?.editSession() ?? null;
@@ -636,6 +644,7 @@
       return false;
     }
     // 마크다운만 제목·목록으로 넣는다. 다른 형식은 글자 그대로다.
+    docView?.dropPicks();
     const r = await insertLines(ed, backend, t.docId, text, t.format === 'md' ? lines : undefined);
     if (r === 'noCaret') say(SUMMARY_TEXT.noCaret, 5000);
     if (r !== 'done') return false;
@@ -685,9 +694,11 @@
     if (parseCommand(text).kind === 'changes') {
       if (!t || t.status.state !== 'ready') return;
       t.view.bar = '';
-      return pillsView?.openCard(t.docId);
+      return pillsView?.openCard(t.docId, focusViewSoon);
     }
     const parsed = parseCommand(text);
+    // Esc로 닫은 기호 목록은 Enter로 다시 연다.
+    if (parsed.kind === 'symbol' && t && editorNow() && findSymbols(parsed.arg).length > 0) return bar?.openList(t.view.bar);
     if (parsed.kind === 'painter') {
       if (t && (await runPainter(parsed.act))) leaveBar(t);
       return;
@@ -779,6 +790,7 @@
     const ed = editorNow();
     if (!ed) return onbar();
     rememberSymbol(ch);
+    docView?.dropPicks();
     ed.dispatch({ kind: 'type', text: ch });
     leaveBar(t);
   }
@@ -886,16 +898,49 @@
     const g = formatTarget(false);
     if (!g) return false;
     const { ed, f, docId } = g;
+    const catalogNow = async () => (await f.ensureCatalog(ed.revision)) ?? f.catalog;
+    // 칸 고르기는 글 선택이 아니다: 빈 선택으로 보지 않고 고른 칸마다 입힌다. 기억한 것이 없으면 커서 칸을 기억한다.
+    const cells = docView?.pickedCells() ?? null;
+    if (cells && (act === 'paste' || (act === 'toggle' && painter.holds))) {
+      const out = painter.cells(cells, await catalogNow());
+      if ('error' in out) {
+        say(out.error, 5000);
+        return false;
+      }
+      const result = await ed.applyBatch(out.cmds);
+      if (!result) return false;
+      say(result.skipped > 0 ? `${out.say}. ${PAINTER_TEXT.lockedSome}` : out.say, 4000);
+      return true;
+    }
     let copied = false;
-    const applied = await applyFormat(ed, f, async (sel, pending) => {
-      const [state, catalog] = await Promise.all([stateFor(docId, sel, f, pending), f.ensureCatalog(ed.revision)]);
-      const out = painter.step(act, sel, state, catalog ?? f.catalog);
-      if (!('copied' in out)) return out;
-      copied = true;
-      say(out.copied, 6000);
-      return null;
+    let message = '';
+    let range: FormatSel | null = null;
+    const done = await ed.formatWith(async (sel, pending) => {
+      const [state, catalog] = await Promise.all([stateFor(docId, sel, f, pending), catalogNow()]);
+      const out = painter.step(act, sel, state, catalog);
+      if ('copied' in out) {
+        copied = true;
+        say(out.copied, 6000);
+        return null;
+      }
+      if (!('cmd' in out)) return out;
+      message = out.say;
+      range = sel;
+      return out;
     });
-    return applied || copied;
+    if (done && 'error' in done.step) say(done.step.error, 5000);
+    if (!done?.result || !range) return copied;
+    const { skipped } = done.result;
+    if (skipped === 0) say(message, 4000);
+    else {
+      // 핵심부는 명령마다 건너뛴 문단을 더해 준다. 빈 줄이 없으면 모든 명령이 같은 문단을 세므로 나누면 문단 수다.
+      const { start, end } = range as FormatSel;
+      const text = await backend.docText(docId, start, end).catch(() => '');
+      const count = 1 + ('more' in done.step ? (done.step.more?.length ?? 0) : 0);
+      const exact = text.split('\n').every((line) => line !== '') && skipped % count === 0;
+      say(`${message}. ${exact ? lockedSomeText(skipped / count) : PAINTER_TEXT.lockedSome}`, 4000);
+    }
+    return true;
   }
 
   /** 마크다운 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */
@@ -1238,7 +1283,7 @@
       // 조합 중 모양 단축키: 조합을 먼저 확정하고 입힌다(runAction).
       if (formatShortcut(e, true)) return;
       // 조합 중 Mod+S·Mod+W: 기본 동작(브라우저 저장 창·탭 닫기)을 막고 저장하거나 닫는다. 둘 다 먼저 조합을 확정한다(settleFor).
-      const a = keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, isComposing: false }, isMac);
+      const a = keyAction({ key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, isComposing: false }, isMac);
       // 조합 중 Mod+N: 브라우저 새 창을 막고, 조합 글을 확정해 줄에 넣은 뒤(모양 단축키와 같은 길) 새 문서를 만든다.
       if (a !== null && typeof a === 'object' && 'kind' in a) {
         e.preventDefault();

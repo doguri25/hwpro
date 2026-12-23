@@ -10,10 +10,14 @@ export const CHANGES_TEXT = {
   newDoc: '새로 만든 문서라 견줄 받은 원본이 없습니다.',
   format: '이 형식은 받은 원본과 견주기를 아직 할 수 없습니다.',
   viewOnly: '보기만 되는 문서라 이 앱에서는 고치지 않습니다.',
-  notYet: '아직 저장하지 않아 견줄 보관본이 없습니다. 파일은 원본 그대로이고, 저장하면 견줄 수 있습니다.',
+  notYet: '아직 저장하지 않아 견줄 보관본이 없습니다. 저장하면 견줄 수 있습니다.',
+  savedSince: '저장이 끝났습니다. 저장 상태를 다시 누르면 견줍니다.',
+  untouched: '연 뒤로 고치지 않았습니다. 견줄 보관본은 아직 없습니다.',
   noOriginal: '받은 원본 보관본이 없어 견줄 수 없습니다.',
   tooMany: '바뀐 곳이 너무 많아 하나씩 짚지 못합니다.',
-  unseen: '모양만 바꾼 곳, 그림·글상자·머리말·꼬리말·각주·용지는 여기서 세지 않습니다.',
+  fewer: '이어진 문단은 한 표시로 묶고, 자리를 재지 못한 곳은 표시하지 않습니다.',
+  capped: '표시는 앞의 500곳까지만 합니다.',
+  unseen: '표는 칸을 몇 개 고쳐도 한 곳으로 셉니다. 모양만 바꾼 곳, 그림·글상자·머리말·꼬리말·각주·용지는 여기서 세지 않습니다.',
   notInFile: '파일에는 아직 담기지 않았습니다.',
   move: '↑↓ 또는 Enter로 옮기기 · Esc 닫기',
 } as const;
@@ -36,6 +40,8 @@ export class ChangesSession {
   /** 견줄 수 없는 까닭. */
   why = $state<string | null>(null);
   diff = $state<HistoryDiff | null>(null);
+  /** 연 뒤로 고치지 않았고 보관본도 없다(지난번에 고친 파일일 수 있어 "원본 그대로"라고 하지 않는다). 견준 때의 수정 번호. */
+  untouched = $state<number | null>(null);
   /** 파일(또는 문서)이 받은 원본 그대로다. 견준 때의 수정 번호를 든다. */
   identical = $state<number | null>(null);
   index = $state(0);
@@ -52,6 +58,7 @@ export class ChangesSession {
     this.why = null;
     this.diff = null;
     this.identical = null;
+    this.untouched = null;
     this.index = 0;
   };
 
@@ -71,8 +78,7 @@ export class ChangesSession {
       await settle?.();
       const d = read();
       if (gen !== this.gen || !d) return;
-      // 이 앱이 한 번도 저장하지 않았고 고친 적도 없다.
-      if (!d.originalKept && d.revision === 0 && d.save.state === 'saved') return void (this.identical = d.revision);
+      if (!d.originalKept && d.revision === 0 && d.save.state === 'saved') return void (this.untouched = d.revision);
       // 탭 상태의 `originalKept`는 저장 직후 잠깐 늦을 수 있어, 보관본이 있는지는 목록으로 본다.
       const { entries } = await this.backend.historyList(d.docId);
       if (gen !== this.gen) return;
@@ -102,6 +108,9 @@ export class ChangesSession {
   };
 }
 
+/** 핵심부의 띠 상한(`history/diff.rs` `DIFF_MAX_MARKS`). */
+const MARKS_MAX = 500;
+
 export interface ChangesLines {
   title: string;
   note: string | null;
@@ -114,14 +123,17 @@ const only = (title: string): ChangesLines => ({ title, note: null, count: 0 });
 /** 카드에 적을 글. "원본 그대로"는 저장이 성공한(`saved`) 상태에서만 말한다. */
 export function changesLines(s: ChangesSession, doc: Pick<ChangesDoc, 'revision' | 'save'>): ChangesLines {
   if (s.busy) return only(CHANGES_TEXT.busy);
-  if (s.why !== null) return only(s.why);
+  if (s.why !== null) return only(s.why === CHANGES_TEXT.notYet && doc.save.state === 'saved' ? CHANGES_TEXT.savedSince : s.why);
+  if (s.untouched !== null) return only(doc.revision > s.untouched || doc.save.state !== 'saved' ? CHANGES_TEXT.stale : CHANGES_TEXT.untouched);
   if (s.identical !== null) {
     return only(doc.revision > s.identical || doc.save.state !== 'saved' ? CHANGES_TEXT.stale : '원본 그대로');
   }
   const d = s.diff;
   if (!d) return only('');
   if (!s.shown(doc.revision)) return only(CHANGES_TEXT.stale);
-  const n = d.marks.length || d.added + d.changed + d.removed;
+  // 띠는 이어진 문단을 묶고 500개에서 끊으며 자리를 못 재면 빠진다: 수는 핵심부가 센 문단 수다.
+  const n = d.added + d.changed + d.removed;
+  const short = d.tooMany || d.marks.length >= n ? '' : `${d.marks.length >= MARKS_MAX ? CHANGES_TEXT.capped : CHANGES_TEXT.fewer} `;
   const saved = doc.save.state === 'saved';
   const later = doc.save.state === 'pending' || doc.save.state === 'saving';
   const tail = later ? '아직 저장 전입니다' : '저장되지 않았습니다';
@@ -131,5 +143,5 @@ export function changesLines(s: ChangesSession, doc: Pick<ChangesDoc, 'revision'
     : n === 0
       ? saved ? '글은 원본 그대로' : `바뀐 글 없음 · ${tail}`
       : `글이 바뀐 곳 ${n} · ${saved ? '나머지 글은 원본 그대로' : tail}`;
-  return { title, note: notInFile + CHANGES_TEXT.unseen, count: d.marks.length };
+  return { title, note: notInFile + short + CHANGES_TEXT.unseen, count: d.marks.length };
 }

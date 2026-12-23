@@ -41,10 +41,11 @@ export function needsConvert(b: Uint8Array): boolean {
 /** 바꾸기. 풀지 못하면 null. */
 export type Convert = (file: Blob) => Promise<Blob | null>;
 
-export async function preparePicture(file: File, convert: Convert = browserConvert): Promise<{ blob: Blob } | { error: string }> {
+export async function preparePicture(file: File, convert: Convert = browserConvert, onConvert?: () => void): Promise<{ blob: Blob } | { error: string }> {
   // 머리(EXIF 포함)만 읽고 가린다.
   const head = await blobBytes(file.slice(0, 256 * 1024));
   if (!needsConvert(head)) return { blob: file };
+  onConvert?.();
   try {
     const blob = await convert(file);
     return blob ? { blob } : { error: PICTURE_UNOPENABLE_TEXT };
@@ -79,7 +80,7 @@ async function decode(file: Blob): Promise<Decoded> {
   }
 }
 
-/** 작게 뽑아 본 점들: 투명한 데가 있거나 색이 적으면 그림(PNG), 아니면 사진(JPEG). */
+/** 작게 뽑아 본 점들: 투명한 데가 있거나 색이 적으면 그림(PNG), 아니면 사진(JPEG). 단계가 많은 회색은 흑백 사진이다. */
 function looksDrawn(d: Decoded): boolean {
   const scale = Math.min(1, 256 / Math.max(d.width, d.height));
   const c = canvasOf(Math.max(1, Math.round(d.width * scale)), Math.max(1, Math.round(d.height * scale)));
@@ -87,12 +88,14 @@ function looksDrawn(d: Decoded): boolean {
   c.ctx.drawImage(d.image, 0, 0, c.el.width, c.el.height);
   const px = c.ctx.getImageData(0, 0, c.el.width, c.el.height).data;
   const colors = new Set<number>();
+  let gray = true;
   for (let i = 0; i < px.length; i += 4) {
     if (px[i + 3]! < 255) return true;
     colors.add((px[i]! << 16) | (px[i + 1]! << 8) | px[i + 2]!);
+    gray &&= px[i] === px[i + 1] && px[i] === px[i + 2];
     if (colors.size > 1024) return false;
   }
-  return true;
+  return !(gray && colors.size > 64);
 }
 
 function canvasOf(width: number, height: number) {
@@ -105,11 +108,13 @@ function canvasOf(width: number, height: number) {
 }
 
 const browserConvert: Convert = async (file) => {
+  // JPEG는 이미 손실 압축이고 투명이 없다: PNG로 바꾸면 몇 배로 커진다.
+  const jpeg = new Uint8Array(await blobBytes(file.slice(0, 2)));
   const d = await decode(file);
   try {
     const { el, ctx } = canvasOf(d.width, d.height);
     const encode = (type: string) => new Promise<Blob | null>((done) => el.toBlob(done, type, 0.92));
-    if (looksDrawn(d)) {
+    if (!(jpeg[0] === 0xff && jpeg[1] === 0xd8) && looksDrawn(d)) {
       ctx.drawImage(d.image, 0, 0);
       const png = await encode('image/png');
       if (png && png.size <= PICTURE_MAX_BYTES) return png;

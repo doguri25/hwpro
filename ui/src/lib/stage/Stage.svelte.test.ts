@@ -28,6 +28,38 @@ afterEach(() => {
 });
 
 describe('물러서기', () => {
+  test('배터리로 켜서 느려 멈춘 빛도, 전원을 꽂고 이미 골라진 "전체"를 다시 고르면 되살아난다', async () => {
+    // 그린 장은 45ms, 그리지 않은 갱신은 16ms가 걸리는 느린 그림판.
+    let cb: FrameRequestCallback | null = null;
+    vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => ((cb = f), 1));
+    vi.stubGlobal('cancelAnimationFrame', () => (cb = null));
+    try {
+      const gl = (made.gl = fakeGL());
+      let power = 'battery';
+      const el = show({ askPower: async () => power });
+      await vi.waitFor(() => expect(el.dataset.light).toBe('calm'));
+      for (let now = 1000, drew = false; cb && now < 10_000; now += drew ? 45 : 16) {
+        const before = gl.draw.mock.calls.length;
+        const f: FrameRequestCallback = cb;
+        cb = null;
+        f(now);
+        drew = gl.draw.mock.calls.length > before;
+      }
+      flushSync();
+      expect(el.dataset.light).toBe('still');
+      power = 'mains';
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r));
+      flushSync();
+      expect(el.dataset.light, '전원만으로는 되살리지 않는다').toBe('still');
+      root.dataset.effects = 'full'; // look.setEffects('full')이 하는 일: 같은 값을 다시 적는다
+      await vi.waitFor(() => expect(el.dataset.light).toBe('full'));
+      expect(cb, '다시 돈다').not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('WebGL2가 없으면 멈춘 CSS 그림', () => {
     const el = show();
     expect(el.dataset.light).toBe('css');

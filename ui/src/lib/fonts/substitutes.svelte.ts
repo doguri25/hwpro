@@ -84,6 +84,7 @@ export function browserFonts(): (name: string) => boolean {
 export class FontSubs {
   private docs = new SvelteMap<string, Substitute[]>();
   private tried = new Map<string, Set<string>>();
+  private names = new SvelteMap<string, Set<string>>();
 
   constructor(private available: (name: string) => boolean = browserFonts()) {}
 
@@ -106,7 +107,21 @@ export class FontSubs {
     this.docs.set(docId, list);
   }
 
+  /**
+   * 문서 글꼴 표의 이름(`doc_catalog`). 그린 SVG의 이름은 rhwp가 바꿔 쓴 것(HCI Poppy→Palatino Linotype)이나 수식의
+   * 정해 둔 글꼴일 수 있어, 이 표에 든 이름만 말한다.
+   */
+  docFonts(docId: string, fonts: readonly string[]): void {
+    this.names.set(docId, new Set(fonts));
+  }
+
+  /** 그린 쪽에서 찾은 없는 글꼴 수(거르기 전). */
+  count(docId: string): number {
+    return this.docs.get(docId)?.length ?? 0;
+  }
+
   list(docId: string): readonly Substitute[] {
-    return this.docs.get(docId) ?? [];
+    const names = this.names.get(docId);
+    return names ? (this.docs.get(docId) ?? []).filter((x) => names.has(x.name)) : [];
   }
 }

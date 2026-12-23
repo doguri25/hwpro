@@ -1,6 +1,6 @@
 // 화면만으로 되는 작은 기능: 대체 글꼴 알림, 서식 복사, 사진 형식, 화면 낭독기.
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { expect, openForEdit, test, workCopy } from './fixtures';
+import { docIdByName, docTablesAll, expect, openForEdit, pagePoint, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 
 const shot = async (page: Page, name: string) => {
@@ -50,6 +50,44 @@ test('서식 복사: Alt+C로 기억하고 고른 곳에 입히며 되돌리기 
   await page.keyboard.press('Control+z');
   await expect.poll(boldCount).toBe(first);
   await expect.poll(x).toBe(before);
+});
+
+test('서식 복사: 고른 칸마다 입히며 되돌리기 한 번', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'tables.hwpx', `painter-cells-${theme}`);
+  await openForEdit(page, theme, path);
+  await expect(page.locator('.overlay .caret')).toBeAttached({ timeout: 30_000 });
+  const docId = await docIdByName(request, path.slice(path.lastIndexOf('/') + 1));
+  const table = async () => (await docTablesAll(request, docId)).tables.find((t) => t.depth === 0)!;
+  const t = await table();
+  const c = t.cells[0];
+  const at = await pagePoint(page, { x: c.x + c.w / 2, y: c.y + c.h / 2 }, t.page);
+  await page.mouse.click(at.x, at.y);
+  await expect(page.getByRole('toolbar', { name: '표 도구' })).toBeVisible();
+  // 첫 칸을 굵게 만들고 그 모양을 기억한다.
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.press('Control+b');
+  const bold = () => page.locator(`.slot[data-page="${t.page}"] svg text[font-weight="bold"]`).count();
+  await expect.poll(bold).toBeGreaterThan(0);
+  const first = await bold();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Alt+c');
+  await expect(page.locator('p.note')).toContainText('서식을 기억했습니다');
+  // 끌어서 표 전체를 고른다.
+  const last = (await table()).cells.at(-1)!;
+  const [a, b] = [await pagePoint(page, { x: c.x + c.w / 2, y: c.y + c.h / 2 }, t.page), await pagePoint(page, { x: last.x + last.w / 2, y: last.y + last.h / 2 }, t.page)];
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.getByTestId('table-cell-sel').first()).toBeVisible();
+  await page.keyboard.press('Alt+c');
+  await expect(page.locator('p.note')).toContainText('서식을 입혔습니다');
+  await expect.poll(bold).toBeGreaterThan(first);
+  await shot(page, `painter-cells-${theme}`);
+  await page.keyboard.press('Control+z');
+  await expect.poll(bold).toBe(first);
 });
 
 /** 화면에서 만든 그림 파일을 `/그림`의 숨긴 파일 칸에 넣는다. 오른쪽 절반이 `alpha`만큼 투명하다. */

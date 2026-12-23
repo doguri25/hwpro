@@ -87,11 +87,32 @@ describe('바뀐 곳 견주기', () => {
     expect(lines(s).title).toBe(CHANGES_TEXT.format);
     expect(calls).toEqual([]);
     await s.open(doc({ originalKept: false, revision: 0 }));
-    expect(lines(s, doc({ revision: 0 })).title).toBe('원본 그대로');
+    expect(lines(s, doc({ revision: 0 })).title).toBe(CHANGES_TEXT.untouched);
+    expect(lines(s, doc({ revision: 1 })).title).toBe(CHANGES_TEXT.stale);
     await s.open(doc({ originalKept: false, save: { state: 'pending' } }));
     expect(lines(s, doc({ save: { state: 'pending' } })).title).toBe(CHANGES_TEXT.notYet);
     await s.open(doc());
     expect(lines(s).title).toBe(CHANGES_TEXT.noOriginal);
+  });
+
+  it('수는 더하고 바꾸고 지운 문단이며, 표시가 모자라면 그렇게 적는다', async () => {
+    const { s } = make([entry({})], diff({ changed: 3, added: 1, removed: 1, marks: [mark(40), mark(80)] }));
+    await s.open(doc());
+    expect(lines(s)).toEqual({ title: '글이 바뀐 곳 5 · 나머지 글은 원본 그대로', note: `${CHANGES_TEXT.fewer} ${CHANGES_TEXT.unseen}`, count: 2 });
+    expect(CHANGES_TEXT.unseen).toContain('표는 칸을 몇 개 고쳐도 한 곳');
+    const many = make([entry({})], diff({ changed: 600, marks: Array.from({ length: 500 }, (_, i) => mark(i)) })).s;
+    await many.open(doc());
+    expect(lines(many).title).toContain('600');
+    expect(lines(many).note).toContain(CHANGES_TEXT.capped);
+  });
+
+  it('첫 저장 전에 연 카드는 저장이 끝나면 "파일은 원본 그대로"라고 하지 않는다', async () => {
+    const { s } = make([]);
+    const before = doc({ originalKept: false, revision: 1, save: { state: 'pending' } });
+    await s.open(before);
+    expect(lines(s, before).title).toBe(CHANGES_TEXT.notYet);
+    expect(CHANGES_TEXT.notYet).not.toContain('원본 그대로');
+    expect(lines(s, doc({ revision: 1 })).title).toBe(CHANGES_TEXT.savedSince);
   });
 
   it('너무 많으면 그렇게 말한다', async () => {

@@ -163,8 +163,11 @@
 
   onMount(() => {
     // 테마·효과 단계는 <html>의 속성으로 온다(theme.ts).
-    const watch = new MutationObserver(() => {
-      effects = effectsNow();
+    const watch = new MutationObserver((records) => {
+      const to = effectsNow();
+      // 이미 골라진 단계를 다시 고르면 값이 같아 효과가 돌지 않는다. 멈춘 장을 되살리려면 여기서 따라간다.
+      if (to === effects && records.some((r) => r.attributeName === 'data-effects')) follow(to, power, 'user');
+      effects = to;
       if (isThemeKey(root.dataset.theme)) loop?.setTheme(root.dataset.theme);
     });
     watch.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-effects'] });

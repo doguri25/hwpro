@@ -53,6 +53,9 @@
   import PictureLayer from '../picture/PictureLayer.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
   import { insertAndSelect, pictureGate, type PictureSource } from '../picture/pictureRoutes';
+  import type { PictureEditor } from '../picture/insert';
+  import { PICTURE_CONVERTED_TEXT, PICTURE_CONVERTING_TEXT } from '../picture/pictureText';
+  import { pictureTurn } from '../picture/pictureTurn';
   import { isPictureCandidate } from '../picture/bytes';
   import { LOCKED_ANNOUNCE } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
@@ -193,6 +196,7 @@
     untrack(() => {
       const pl = places.find((p) => p.page === m.page);
       if (!pl || !scroller) return;
+      dropPicks();
       const next = scrollToReveal(scroller.scrollTop, vh, pl.top + m.y * pl.scale, m.height * pl.scale, BOTTOM_PAD);
       if (next === null) return;
       scroller.scrollTop = next;
@@ -469,13 +473,45 @@
 
   const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 
-  async function insertSrc(ed: EditorSession, at: TextPos, src: PictureSource): Promise<void> {
-    try {
-      const msg = await insertAndSelect(backend, ed, pictures, tab.docId, at, src);
+  /**
+   * 그림을 편집 줄의 제 차례에 넣는다: 바꾸기·올리기가 끝날 때까지 뒤에 친 글은 기다려 그림 뒤에 들어간다.
+   * `at`이 없으면 그 차례의 커서 자리에.
+   */
+  function insertSrc(ed: EditorSession, at: TextPos | null, src: PictureSource): Promise<void> {
+    const { docId } = tab;
+    const session = pictures;
+    // 넣는 동안 글쇠를 눌렀으면 넣은 그림을 고르지 않는다(뒤에 친 글을 지우려는 Backspace가 그림을 지운다).
+    let typed = false;
+    const onkey = () => (typed = true);
+    window.addEventListener('keydown', onkey, true);
+    window.addEventListener('beforeinput', onkey, true);
+    let busy: ReturnType<typeof setInterval> | undefined;
+    const converting = () => {
+      if (busy !== undefined) return;
+      onnotice?.(PICTURE_CONVERTING_TEXT);
+      busy = setInterval(() => onnotice?.(PICTURE_CONVERTING_TEXT), 4000);
+    };
+    surface?.commitComposition(true);
+    return pictureTurn(ed, async (queued, here) => {
+      let msg: string | null = null;
+      try {
+        if (ed.zoneKind) msg = refusedIn(ed.zoneKind, 'picture');
+        else {
+          dropPicks();
+          const pick = { select: (p: Parameters<PictureSession['select']>[0]) => void (!typed && editor === ed && session?.select(p)) };
+          msg = await insertAndSelect(backend, queued, pick, docId, at ?? here ?? DOC_START, src, converting);
+        }
+      } catch (e) {
+        msg = e instanceof Error ? e.message : '그림을 넣지 못했습니다.';
+      }
+      if (busy !== undefined) {
+        clearInterval(busy);
+        msg ??= PICTURE_CONVERTED_TEXT;
+      }
+      window.removeEventListener('keydown', onkey, true);
+      window.removeEventListener('beforeinput', onkey, true);
       if (msg) onnotice?.(msg);
-    } catch (e) {
-      onnotice?.(e instanceof Error ? e.message : '그림을 넣지 못했습니다.');
-    }
+    });
   }
 
   /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
@@ -494,17 +530,14 @@
       if (!at) return void onnotice?.(refusedIn(ed.zoneKind, 'picture'));
       await ed.leaveZone();
     }
-    await insertSrc(ed, at ?? ed.caret?.pos ?? DOC_START, src);
+    await insertSrc(ed, at, src);
   }
 
   /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
   export async function insertAtCaret(src: PictureSource): Promise<void> {
     const ed = editor;
     if (!ed || mode === 'grid') return;
-    await ed.idle();
-    if (editor !== ed) return;
-    if (ed.zoneKind) return void onnotice?.(refusedIn(ed.zoneKind, 'picture'));
-    await insertSrc(ed, ed.caret?.pos ?? DOC_START, src);
+    await insertSrc(ed, null, src);
   }
 
   /** 웹 끌어 놓기(개발 길): 종이 위에 놓은 파일 가운데 그림 후보가 있으면 받는다. 앱에서는 Rust가 받아 이 사건이 오지 않는다. */
@@ -531,6 +564,7 @@
       return false;
     }
     surface?.commitComposition(true);
+    dropPicks();
     return (await editor?.pageBreak()) ?? false;
   }
 
@@ -638,8 +672,7 @@
     numberTurn++;
     numberTool = null;
     if (setupOpen) closeSetupTool(false);
-    pictures?.select(null);
-    tables?.clear();
+    dropPicks();
     surface?.commitComposition(true);
     surface?.focusInput();
     const spot = inZone() && inZone() !== 'footnote' ? zoneSpot : spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh);
@@ -720,11 +753,28 @@
     }
     surface?.commitComposition(true);
     surface?.focusInput();
+    dropPicks();
     return (await (act === 'make' ? editor?.makeNote() : editor?.dropNote())) ?? false;
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */
   export function editSession(): EditorSession | null { return editor; }
+  /** 고른 그림과 칸을 푼다(글쇠를 거치지 않고 커서를 옮기거나 글을 넣기 전에). */
+  export function dropPicks(): void {
+    pictures?.select(null);
+    tables?.clear();
+  }
+  /** 고른 칸들의 글 범위(줄 우선). 칸을 고르지 않았으면 null. */
+  export function pickedCells(): { from: TextPos; to: TextPos }[] | null {
+    const sel = tables?.selection;
+    const grid = sel && tables?.grid(sel.table);
+    if (!sel || !grid) return null;
+    const r = sel.range;
+    return grid.cells
+      .filter((c) => c.row <= r.bottom && c.row + c.rowSpan - 1 >= r.top && c.col <= r.right && c.col + c.colSpan - 1 >= r.left)
+      .sort((a, b) => a.row - b.row || a.col - b.col)
+      .map((c) => ({ from: c.start, to: c.end }));
+  }
 
   let surface = $state<ReturnType<typeof EditSurface>>();
   /** 오른쪽 단추 메뉴가 떠 있다(다른 도구 띠를 숨긴다). */
@@ -934,6 +984,8 @@
     if (!scroller) return;
     const box = matchBoxes(places, rects).boxes[0];
     if (!box) return;
+    // 다른 곳으로 옮겨 갔다: 앞서 고른 것이 보이지 않는 채 글쇠를 받지 않게 푼다.
+    dropPicks();
     const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
     if (next !== null) {
       scroller.scrollTop = next;
@@ -1074,6 +1126,7 @@
     // 한글 조합 중이던 글을 먼저 확정해 줄에 넣는다(모두 보기에는 입력칸이 없어 조합이 끊기기 때문).
     await settle(true);
     if (pages.length === 0 || vw <= 0 || (mode as ViewMode) === 'grid') return;
+    dropPicks();
     const here = curIndex;
     lastSingleZoom = mode === 'single' ? zoom : (lastSingleZoom ?? zoom);
     const to = clampZoom(zoomForRatio(pages, vw, GRID_FIT_RATIO));
@@ -1085,6 +1138,7 @@
   /** 모두 보기에서 쪽을 눌렀다: 그 쪽을 한 쪽 보기로 화면 가운데에 놓는다. 확대는 모두 보기에 들어오기 전 값(없거나 너무 작으면 창에 맞춘 값). */
   async function leaveGrid(index: number): Promise<void> {
     if (pages.length === 0 || vw <= 0) return;
+    dropPicks();
     // 한 쪽 보기가 유지되려면 쪽 너비가 창의 TO_SINGLE 넘게 차지해야 한다. 모자라면 창에 맞춘 확대로 간다.
     const fit = defaultZoom(pages[0], vw);
     const keep = lastSingleZoom !== null && fitRatio(pages, lastSingleZoom, vw) > TO_SINGLE;
@@ -1109,6 +1163,7 @@
     pressTop = scroller.scrollTop;
     scroller.scrollTop = Math.max(0, slot.top - TOP_PAD);
     scrollTop = scroller.scrollTop;
+    dropPicks();
     if (editor && !inZone()) editor.dispatch({ kind: 'place', page: page.index, x: 0, y: (page.headerBottom ?? page.height * 0.1) + 4, extend: false });
     emit();
     return null;

@@ -62,5 +62,5 @@ const PARA_COMMANDS = new Set([
 
 export function scopeItems(items: CommandItem[], scope: CommandScope): CommandItem[] {
   if (scope === 'all') return items;
-  return items.filter((it) => it.id.startsWith('block:') || (it.id.startsWith('cmd:') && PARA_COMMANDS.has(it.id.slice(4))) || it.id.startsWith('arg:스타일:'));
+  return items.filter((it) => it.always || it.id.startsWith('block:') || (it.id.startsWith('cmd:') && PARA_COMMANDS.has(it.id.slice(4))) || it.id.startsWith('arg:스타일:'));
 }

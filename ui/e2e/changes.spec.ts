@@ -16,7 +16,8 @@ test('바뀐 곳: 원본 그대로, 고친 뒤 하나씩 옮기고 Esc로 닫는
   const path = await workCopy(request, 'four-pages.hwpx', `changes-${theme}`);
   await openForEdit(page, theme, path);
   await state(page).click();
-  await expect(changes(page)).toContainText('원본 그대로');
+  // 보관본이 없으면 "원본 그대로"라고 하지 않는다. 같은 내용을 앞서 저장한 적이 있으면(다른 테마의 시험) 견줄 수 있어 말한다.
+  await expect(changes(page)).toContainText(/연 뒤로 고치지 않았습니다|원본 그대로/);
   await expect(marks(page)).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(card(page)).toHaveCount(0);

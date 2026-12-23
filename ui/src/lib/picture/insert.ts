@@ -39,7 +39,7 @@ function failText(e: unknown): string {
 }
 
 /** 파일들을 올리고 넣는다(웹 끌어 놓기·붙여 넣기·웹 /그림). 올리기가 실패하면 거기서 멈춘다. */
-export async function insertFiles(backend: Backend, ed: PictureEditor, docId: DocId, at: TextPos, files: File[]): Promise<InsertOutcome> {
+export async function insertFiles(backend: Backend, ed: PictureEditor, docId: DocId, at: TextPos, files: File[], onConvert?: () => void): Promise<InsertOutcome> {
   const infos: PicInfo[] = [];
   const uploadFailed: InsertOutcome['failed'] = [];
   for (let i = 0; i < files.length; i++) {
@@ -51,7 +51,7 @@ export async function insertFiles(backend: Backend, ed: PictureEditor, docId: Do
     else if (!isPictureCandidate(f.name, f.type)) message = PICTURE_FORMAT_TEXT;
     else {
       try {
-        const ready = await preparePicture(f);
+        const ready = await preparePicture(f, undefined, onConvert);
         if ('error' in ready) message = ready.error;
         else if (tooLarge(ready.blob)) message = PICTURE_TOO_LARGE_TEXT;
         else infos.push(await backend.picPut(docId, await blobBytes(ready.blob)));

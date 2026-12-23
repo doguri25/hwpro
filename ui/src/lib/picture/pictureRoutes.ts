@@ -44,13 +44,14 @@ function codeText(code: ErrorCode): string {
 export async function insertAndSelect(
   backend: Backend,
   ed: PictureEditor,
-  session: PictureSession | null,
+  session: Pick<PictureSession, 'select'> | null,
   docId: DocId,
   at: TextPos,
   src: PictureSource,
+  onConvert?: () => void,
 ): Promise<string | null> {
   let o: InsertOutcome;
-  if (Array.isArray(src)) o = await insertFiles(backend, ed, docId, at, src);
+  if (Array.isArray(src)) o = await insertFiles(backend, ed, docId, at, src, onConvert);
   else {
     o = await insertPictures(ed, at, src.put);
     o.failed.push(...src.failed.map((f) => ({ name: f.name, message: codeText(f.code) })));

@@ -37,10 +37,27 @@ describe('대체 글꼴', () => {
     };
     subs.seen('a', page("'함초롬바탕','Batang',serif", "'함초롬바탕','Batang',serif", "'Batang',serif"));
     subs.seen('a', page("'휴먼명조',serif"));
+    // 문서 글꼴을 아직 모르면 아무것도 말하지 않는다.
+    expect(subs.list('a')).toEqual([]);
+    expect(subs.count('a')).toBe(2);
+    subs.docFonts('a', ['함초롬바탕', '휴먼명조']);
     expect(subs.list('a')).toEqual([
       { name: '함초롬바탕', shown: '바탕(앱에 든 무료 글꼴)' },
       { name: '휴먼명조', shown: '시스템 기본 글꼴' },
     ]);
     expect(subs.list('b')).toEqual([]);
+  });
+
+  it('문서 글꼴 표에 없는 이름(그리는 쪽이 바꿔 쓴 이름)은 보이지 않는다', () => {
+    const subs = new FontSubs(has('Batang'));
+    const root = document.createElement('div');
+    for (const f of ["'Palatino Linotype','Batang',serif", "'Haansoft Batang','한컴바탕','Batang',serif", "'함초롬바탕','Batang',serif"]) {
+      const t = document.createElement('text');
+      t.setAttribute('font-family', f);
+      root.append(t);
+    }
+    subs.seen('a', root);
+    subs.docFonts('a', ['함초롬바탕']);
+    expect(subs.list('a').map((x) => x.name)).toEqual(['함초롬바탕']);
   });
 });
