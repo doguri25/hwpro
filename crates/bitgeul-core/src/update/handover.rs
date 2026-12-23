@@ -172,7 +172,8 @@ mod tests {
         }
         fn set(&self, k: SecretKey, v: &str) -> Result<(), ErrorCode> {
             self.note("set");
-            if self.bad_set.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
+            if self.bad_set.load(SeqCst) > 0 {
+                self.bad_set.fetch_sub(1, SeqCst);
                 return Err(ErrorCode::KeyStoreUnavailable);
             }
             self.inner.set(k, v)
