@@ -505,7 +505,16 @@
     const nofocus = (e: MouseEvent) => {
       if (onPaper(e, el)) e.preventDefault();
     };
-    // 맥의 웹뷰는 오른쪽을 누르면 이 사건을 보내기 전에 누른 낱말을 골라 초점을 뺀다. 빠졌을 때만 되돌려 놓는다(메뉴는 App이 막는다).
+    // 맥의 웹뷰는 오른쪽을 누르면 가장 가까운 낱말을 스스로 고른다. 초점은 입력칸에 있는데 글이 들어갈 자리만 종이의 글로 옮겨 가,
+    // 글쇠로 하는 지우기는 되고 입력기가 넣는 글자는 사라진다. 고르기를 막고, 다른 길로 옮겨 갔어도 곧바로 입력칸으로 되돌린다.
+    const nopick = (e: Event) => {
+      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+    };
+    const regain = () => {
+      const at = document.activeElement === ta ? document.getSelection()?.anchorNode : null;
+      if (ta && at && !at.contains(ta)) ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
+    // 그 고르기로 초점까지 빠졌을 때만 되돌려 놓는다(메뉴는 App이 막는다).
     const menu = () => {
       const now = document.activeElement;
       if (!blocked && (now === null || now === document.body || now === el)) ta?.focus({ preventScroll: true });
@@ -525,6 +534,8 @@
     el.addEventListener('dblclick', twice);
     el.addEventListener('mousedown', nofocus);
     el.addEventListener('contextmenu', menu);
+    el.addEventListener('selectstart', nopick);
+    document.addEventListener('selectionchange', regain);
     el.addEventListener('focusin', refocus);
     el.addEventListener('drop', nodrop, true);
     window.addEventListener('pointermove', move);
@@ -539,6 +550,8 @@
       el.removeEventListener('dblclick', twice);
       el.removeEventListener('mousedown', nofocus);
       el.removeEventListener('contextmenu', menu);
+      el.removeEventListener('selectstart', nopick);
+      document.removeEventListener('selectionchange', regain);
       el.removeEventListener('focusin', refocus);
       el.removeEventListener('drop', nodrop, true);
       window.removeEventListener('pointermove', move);

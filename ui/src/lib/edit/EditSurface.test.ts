@@ -124,6 +124,45 @@ describe('EditSurface', () => {
     expect(fake.textOf(id)).toEqual(['다가나']);
   });
 
+  test('글이 들어갈 자리가 종이의 글로 옮겨 가면 입력칸으로 되돌린다', async () => {
+    const { ta, scroller } = await setup(['가나']);
+    const word = document.createElement('p');
+    word.textContent = '다라';
+    scroller.append(word);
+    const back = vi.spyOn(ta, 'setSelectionRange');
+    const pick = () => {
+      document.getSelection()!.selectAllChildren(word);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+    // 맥의 웹뷰는 오른쪽을 누르면 초점은 입력칸에 둔 채 가까운 낱말을 고른다. 그대로 두면 지우기만 되고 글이 들어가지 않는다.
+    ta.focus();
+    ta.value = '가';
+    pick();
+    expect(document.activeElement).toBe(ta);
+    expect(back).toHaveBeenLastCalledWith(1, 1);
+    // 다른 칸이 초점을 갖고 있으면(카드의 글을 골라 베끼기) 건드리지 않는다.
+    back.mockClear();
+    ta.blur();
+    pick();
+    expect(back).not.toHaveBeenCalled();
+  });
+
+  test('종이의 글은 웹뷰가 스스로 고르지 못한다', async () => {
+    const { scroller } = await setup(['가나']);
+    const word = document.createElement('p');
+    word.textContent = '다라';
+    scroller.append(word);
+    const from = (n: Node) => {
+      const e = new Event('selectstart', { bubbles: true, cancelable: true });
+      n.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(from(word.firstChild!)).toBe(true);
+    const field = document.createElement('input');
+    scroller.append(field);
+    expect(from(field)).toBe(false);
+  });
+
   test('Ctrl+click is the right button on a Mac only', async () => {
     for (const isMac of [true, false]) {
       const { editor, scroller } = await setup(['가나다'], isMac);
