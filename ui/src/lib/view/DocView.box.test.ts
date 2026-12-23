@@ -298,6 +298,30 @@ describe('표 위의 상자를 끌다가 답보다 먼저 뗀다', () => {
     }
   });
 
+  test('떼자마자 치거나 붙인 글도 칸이 아니라 상자의 고른 글을 갈음한다', async () => {
+    const paste = (data: Record<string, string>) => {
+      const e = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'clipboardData', { value: { files: [], items: [], getData: (t: string) => data[t] ?? '', setData: () => {} } });
+      document.querySelector('textarea')!.dispatchEvent(e);
+    };
+    const cases: [string, (h: Over) => void, string][] = [
+      ['글자', (h) => void (fast(h, '새'), h.typed('새')), '새'],
+      ['글', () => paste({ 'text/plain': '새글' }), '새글'],
+      ['표', () => paste({ 'text/plain': '1\t2', 'text/html': '<table><tr><td>1</td><td>2</td></tr></table>' }), '1\t2'],
+    ];
+    for (const [what, act, into] of cases) {
+      const h = await overTable();
+      h.slow('docHit');
+      const cells = h.texts();
+      drag(h, h.x + 1);
+      h.send('pointerup', h.x + 61, h.y);
+      act(h);
+      await h.settle(300);
+      expect([what, h.texts(), h.text(), h.view.pickedCells()]).toEqual([what, cells, [into + h.rest], null]);
+      clean();
+    }
+  });
+
   test('Esc는 상자에서 나오고, 뒤에 친 글은 그 자리에 들어간다', async () => {
     const h = await overTable();
     h.slow('docHit');
