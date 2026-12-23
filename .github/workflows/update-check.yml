@@ -1,0 +1,39 @@
+name: 업데이트 확인
+
+# 공개된 앞 판이 공개된 새 판으로 스스로 바뀌는지 진짜 기계에서 본다(scripts/update-check). 릴리스를 낸 뒤 손으로 돌린다. 저장소의 비밀은 쓰지 않는다.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: 앞 판 이름표에서 v를 뺀 것(0.1.0-demo.3)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 깔고, 켜고, 바뀌는지 보기
+        env:
+          FROM: ${{ inputs.from }}
+        run: scripts/update-check/${{ startsWith(matrix.os, 'mac') && 'mac' || 'ubuntu' }}.sh "$FROM" "$RUNNER_TEMP/up"
+
+      - name: 그림 적기
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/up"
+          for f in *.png; do
+            if command -v sips >/dev/null; then sips -s format jpeg -s formatOptions 50 -Z 1100 "$f" --out "${f%.png}.jpg" >/dev/null
+            else convert "$f" -resize 1100x -quality 60 "${f%.png}.jpg"; fi
+            echo "#### 그림 ${f%.png}.jpg"; base64 <"${f%.png}.jpg" | tr -d '\n' | fold -w 1000; echo; echo "#### 끝"
+          done
