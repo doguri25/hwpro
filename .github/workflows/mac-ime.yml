@@ -64,7 +64,7 @@ jobs:
 
   update:
     name: 업데이트 ${{ matrix.os }}
-    if: ${{ inputs.update_from != '' }}
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -87,7 +87,7 @@ jobs:
 
   app:
     name: 진짜 앱 ${{ matrix.os }}
-    if: ${{ inputs.app_ref != '' }}
+    if: ${{ inputs.app_ref != '' || inputs.update_from != '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -99,7 +99,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.app_ref }}
+          ref: ${{ inputs.app_ref || github.sha }}
           path: app
 
       - uses: pnpm/action-setup@v4
@@ -124,9 +124,22 @@ jobs:
         working-directory: app
         env:
           APPLE_SIGNING_IDENTITY: '-'
+          BITGEUL_VERSION: ${{ inputs.update_from }}
+          BITGEUL_UPDATE_TARGET: ${{ inputs.update_from && 'macos-arm64' || '' }}
         run: |
           pnpm -C ui install --frozen-lockfile
           pnpm tauri build --bundles app
 
+      - name: 업데이트 보기
+        if: ${{ inputs.update_from != '' }}
+        run: |
+          UPDATE_OLD_APP="$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" scripts/update-check/mac.sh "${{ inputs.update_from }}" "$RUNNER_TEMP/up" || true
+          cd "$RUNNER_TEMP/up"
+          for f in *.png; do
+            sips -s format jpeg -s formatOptions 50 -Z 1100 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "#### 그림 ${f%.png}.jpg"; base64 <"${f%.png}.jpg" | tr -d '\n' | fold -w 1000; echo; echo "#### 끝"
+          done
+
       - name: 진짜 앱 몰기
+        if: ${{ inputs.app_ref != '' }}
         run: scripts/mac-ime/drive.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/drive"
