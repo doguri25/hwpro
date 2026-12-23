@@ -34,6 +34,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
+use super::hold;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
@@ -196,7 +197,7 @@ impl UndoStack {
     /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
-    /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다.
+    /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
     pub fn record(
         &mut self,
         core: &mut DocumentCore,
@@ -230,9 +231,10 @@ impl UndoStack {
         self.enforce_limits(core);
     }
 
-    /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`).
+    /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한
+    /// 일을 되돌릴 수 없으면 안 된다.
     fn enforce_limits(&mut self, core: &mut DocumentCore) {
-        while !self.undo.is_empty()
+        while self.undo.len() > 1
             && (self.undo.len() > UNDO_MAX_GROUPS
                 || self.fragments() > UNDO_MAX_FRAGMENTS
                 || self.snapshots() > self.snapshot_cap)
@@ -352,6 +354,7 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
+        journal.set_many(hold::worth(core, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
         for (k, a) in group.items.iter().enumerate() {
             let step = match self.injected_failure(k) {
@@ -506,6 +509,81 @@ mod tests {
         assert_eq!(e.history.len(), (UNDO_MAX_FRAGMENTS, 0));
         assert!(!frag_ids(&e).contains(&first_frag_group_ids[0]));
         assert_gone(&mut e, &first_frag_group_ids);
+    }
+
+    /// 방금 한 일은 혼자 조각 한도를 넘어도 되돌릴 수 있다. 다음 일을 하면 그때 한도에 맞춘다.
+    #[test]
+    fn the_last_group_survives_every_limit() {
+        let mut e = plain();
+        e.apply(&[insert(0, 0, &"나".repeat(40))], 0).unwrap();
+        let before = texts(&e);
+        // 문단 0과 1을 번갈아 고쳐 조각을 나눠 쓰지 못하게 한다.
+        let cmds: Vec<EditCmd> = (0..UNDO_MAX_FRAGMENTS + 1).flat_map(|_| [delete((0, 0), (0, 1)), insert(1, 0, "가")]).collect();
+        e.apply(&cmds, 5000).unwrap();
+        let after = texts(&e);
+        assert_eq!((e.history.fragments(), e.history.len()), (UNDO_MAX_FRAGMENTS + 1, (1, 0)), "앞 묶음은 한도 때문에 빠진다");
+        let ids = frag_ids(&e);
+        e.undo(6000).unwrap().expect("되돌림");
+        assert_eq!(texts(&e), before);
+        e.redo(7000).unwrap().expect("다시 함");
+        assert_eq!(texts(&e), after);
+        assert_eq!(e.history.len(), (1, 0), "다시 한 묶음도 남는다");
+        assert_gone(&mut e, &ids);
+        let ids = frag_ids(&e);
+        e.apply(&[insert(3, 0, "새")], 20_000).unwrap();
+        assert_eq!((e.history.fragments(), e.history.len()), (0, (1, 0)), "새 묶음이 오면 넘친 묶음이 빠진다");
+        assert_gone(&mut e, &ids);
+    }
+
+    /// 같은 문단을 거듭 고치면 조각은 하나다. 문단 밖을 고치면 놓고, 돌아오면 새로 잡는다.
+    #[test]
+    fn a_request_captures_each_paragraph_once() {
+        let mut e = plain();
+        e.apply(&[insert(0, 0, &"나".repeat(40))], 0).unwrap();
+        let before = texts(&e);
+        let cmds: Vec<EditCmd> = (0..50).flat_map(|_| [delete((0, 0), (0, 1)), insert(0, 3, "가")]).collect();
+        e.apply(&cmds, 5000).unwrap();
+        assert_eq!((e.history.fragments(), e.history.len()), (1, (2, 0)));
+        assert_eq!(e.journal().held(), None, "요청이 끝나면 놓는다");
+        e.undo(6000).unwrap().expect("되돌림");
+        assert_eq!(texts(&e), before);
+        e.redo(7000).unwrap().expect("다시 함");
+        assert_eq!(e.history.fragments(), 1);
+        e.undo(8000).unwrap().expect("되돌림");
+        let split = |para, offset| EditCmd::SplitParagraph { at: pos(para, offset) };
+        e.apply(&[delete((0, 0), (0, 1)), delete((0, 0), (0, 1)), split(1, 1), delete((0, 0), (0, 1)), delete((0, 0), (0, 1))], 20_000).unwrap();
+        assert_eq!(e.history.fragments(), 2);
+        e.undo(21_000).unwrap().expect("되돌림");
+        assert_eq!(texts(&e), before);
+    }
+
+    /// 조각을 나눠 쓰는 묶음이 되돌리기나 다시 하기 도중 어디서 실패해도 하기 전 그대로다.
+    #[test]
+    fn a_shared_fragment_survives_failing_undo_and_redo() {
+        let split = |para, offset| EditCmd::SplitParagraph { at: pos(para, offset) };
+        let cmds = [insert(3, 0, "앞"), delete((0, 0), (0, 1)), insert(0, 0, "덮"), delete((0, 1), (0, 2)), split(2, 1), delete((0, 0), (0, 1)), insert(0, 0, "끝")];
+        for redo in [false, true] {
+            for k in 0..cmds.len() {
+                let why = format!("redo={redo} {k}");
+                let mut e = plain();
+                let received = texts(&e);
+                e.apply(&cmds, 0).unwrap();
+                assert_eq!(e.history.fragments(), 2);
+                if redo {
+                    e.undo(10_000).unwrap().unwrap();
+                    assert_eq!(texts(&e), received, "{why}");
+                }
+                let (before, was, journal) = (e.export_for_save().unwrap().r1, texts(&e), e.journal().clone());
+                let ids = frag_ids(&e);
+                e.history.fail_after = Some(k);
+                let err = if redo { e.redo(20_000) } else { e.undo(20_000) }.unwrap_err();
+                assert_eq!(err.code, ErrorCode::EditFailed, "{why}");
+                assert_eq!(texts(&e), was, "{why}");
+                assert!(e.export_for_save().unwrap().r1 == before, "{why}: 하기 전 그대로");
+                assert_eq!((e.journal(), e.history.len(), e.history.fragments()), (&journal, (0, 0), 0), "{why}");
+                assert_gone(&mut e, &ids);
+            }
+        }
     }
 
     #[test]

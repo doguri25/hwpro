@@ -172,7 +172,7 @@ pub(crate) fn exec(
                 (tp, to.offset),
                 true,
             )?;
-            let undo = capture_delete(core, from, to)?;
+            let undo = if journal.holds(from) { Undo::Held } else { capture_delete(core, from, to)? };
             touch(core, journal, from)?;
             let deleted = match &plan {
                 None => core
@@ -220,7 +220,9 @@ pub(crate) fn exec(
             let meta = cell_paragraph(core, p)?.capture_meta();
             let caret = at(p, prev, prev_len);
             // 앞 문단 끝에 개체가 있거나 뒤 문단에 앞에 남는 것이 있으면 부모 문단 조각으로 되돌린다(본문과 같다).
-            let undo = if whole {
+            let undo = if journal.holds(p) {
+                Undo::Held
+            } else if whole {
                 let (sec, parent) = (p.section as usize, p.para as usize);
                 let frag = core
                     .capture_delete_range_native(sec, parent, parent)
@@ -600,7 +602,7 @@ pub(crate) fn exec_undo(
             Ok(at(start, cell_para_of(start), start.offset + n))
         }
         // 조각·그림·표 사본 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
-        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) => {
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) | Undo::Held => {
             Err(EngineError::unsupported())
         }
         // 모양 역연산은 칸 길도 `format.rs`가 되돌린다.

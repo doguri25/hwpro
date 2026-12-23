@@ -59,6 +59,8 @@ pub(crate) enum Undo {
     Snapshot { id: u32, journal: JournalSnapshot },
     /// 머리말·꼬리말·각주 글 명령 되돌리기(N5·N6, `zone_edit.rs`): 명령 **전** 그 컨트롤의 문단 목록 사본.
     Paras(ParasSave),
+    /// 같은 요청의 앞 명령이 잡은 `Fragment`가 이 명령까지 되돌린다(`hold.rs`). 되돌릴 때 건너뛴다.
+    Held,
 }
 
 /// 지운 문단 하나 몫의 글. `runs`는 `get_char_shape_runs_*` JSON 그대로(offset은 원래 문단 기준이며,
@@ -464,7 +466,7 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
                 (to.para, to.offset),
                 false,
             )?;
-            let undo = capture_delete(core, from, to)?;
+            let undo = if journal.holds(from) { Undo::Held } else { capture_delete(core, from, to)? };
             touch(core, journal, from.section)?;
             let deleted = match &plan {
                 None => core
@@ -880,14 +882,14 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Reinsert { at, .. } | Undo::Join { at, .. } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
         Undo::Restyle { saves } => saves.first().map(|s| &s.at),
-        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) => None,
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) | Undo::Held => None,
     }
 }
 
 /// `older` 바로 뒤의 명령을 되돌리는 `u`를 건너뛰어도 되는가: 둘 다 같은 머리말·꼬리말·각주의 사본이면 더 오래된 것이 덮어쓴다.
-/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다.
+/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. `Held`는 앞의 조각이 덮어쓴다.
 pub(crate) fn overwritten(u: &Undo, older: &Undo) -> bool {
-    matches!((u, older), (Undo::Paras(a), Undo::Paras(b)) if a.at() == b.at())
+    matches!(u, Undo::Held) || matches!((u, older), (Undo::Paras(a), Undo::Paras(b)) if a.at() == b.at())
 }
 
 /// 역연산 하나를 실행하고 그 뒤 커서를 돌려준다(Delete → from, Reinsert → 되살린 글 끝,
@@ -1017,6 +1019,8 @@ pub(crate) fn exec_undo(
                 .unwrap_or(0) as u32;
             Ok(TextPos { section: *section, para, offset: 0, cell: Vec::new() })
         }
+        // 앞의 조각이 되살린다. 돌려주는 자리는 쓰이지 않는다.
+        Undo::Held => Ok(TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }),
         Undo::PicRestore { .. } => picture::exec_undo(core, journal, u),
         Undo::Restyle { saves } => format::undo_restyle(core, journal, saves),
         Undo::Paras(save) => {
@@ -1072,6 +1076,8 @@ pub enum UndoView {
     Snapshot,
     /// 머리말·꼬리말·각주의 문단 목록 사본(N5·N6).
     Paras { at: TextPos },
+    /// 같은 요청의 앞 조각이 되돌린다.
+    Held,
 }
 
 #[cfg(feature = "testkit")]
@@ -1112,6 +1118,7 @@ impl Applied {
             Undo::Restyle { saves } => UndoView::Restyle { paras: saves.iter().map(|s| s.at.clone()).collect() },
             Undo::Snapshot { .. } => UndoView::Snapshot,
             Undo::Paras(save) => UndoView::Paras { at: save.at().clone() },
+            Undo::Held => UndoView::Held,
         };
         AppliedView { forward: self.forward.clone(), undo, caret: self.caret.clone() }
     }

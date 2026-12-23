@@ -71,6 +71,10 @@ pub struct EditJournal {
     marked: bool,
     /// 각주를 넣거나 지워 각주 번호를 다시 매긴 구역.
     renoted: BTreeSet<u32>,
+    /// 지금 요청에서 되돌리기 조각을 잡아 둔 최상위 문단(구역, 문단)과, 명령이 많아 처음부터 잡을 것인가(`engine/hold.rs`).
+    /// 지도가 아니라 배치 하나 동안만 쓰는 값이다.
+    held: Option<(u32, u32)>,
+    many: bool,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -96,6 +100,27 @@ impl EditJournal {
 
     pub(crate) fn marked(&self) -> bool {
         self.marked
+    }
+
+    pub(crate) fn hold(&mut self, top: Option<(u32, u32)>) {
+        self.held = top;
+    }
+
+    pub(crate) fn held(&self) -> Option<(u32, u32)> {
+        self.held
+    }
+
+    /// 이 문단의 조각을 이미 잡았는가(그러면 역연산을 잡지 않는다).
+    pub(crate) fn holds(&self, at: &TextPos) -> bool {
+        self.held == Some((at.section, at.para))
+    }
+
+    pub(crate) fn set_many(&mut self, many: bool) {
+        self.many = many;
+    }
+
+    pub(crate) fn many(&self) -> bool {
+        self.many
     }
 
     fn slot(&mut self, section: u32) -> &mut Option<Vec<Option<u32>>> {

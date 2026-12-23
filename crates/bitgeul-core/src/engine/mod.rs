@@ -21,6 +21,7 @@ pub mod error;
 pub mod find;
 pub(crate) mod format;
 pub mod history;
+mod hold;
 pub mod journal;
 mod look;
 pub(crate) mod marks;
@@ -448,6 +449,7 @@ impl DocEngine {
             }
             return Err(e);
         }
+        self.journal.set_many(hold::worth(&self.core, cmds.iter()));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
         let mut skipped = 0u32;
@@ -566,7 +568,13 @@ impl DocEngine {
             edit::validate(&self.core, cmd)?;
         }
         if format::is_format_cmd(cmd) {
-            return self.exec_format(index, cmd, base);
+            let ready = hold::before(&mut self.core, &mut self.journal, cmd)?;
+            let mut step = self.exec_format(index, cmd, base);
+            match &mut step {
+                Ok(s) => ready.done(&mut self.core, &mut self.journal, &mut s.applied),
+                Err(_) => ready.failed(&mut self.core, &mut self.journal),
+            }
+            return step;
         }
         if matches!(cmd, EditCmd::PageBreak { .. }) {
             return self.exec_page_break(index, cmd, base);
@@ -1012,6 +1020,8 @@ impl DocEngine {
     /// 표시가 없어 고친 화면과 저장본이 달라진다.
     pub(crate) fn begin_batch(&mut self) -> Result<(), EngineError> {
         self.release_heights();
+        self.journal.hold(None);
+        self.journal.set_many(false);
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
@@ -1027,6 +1037,8 @@ impl DocEngine {
     /// 봉인은 원본 바이트가 남은 구역에만 돌려놓는다: 바이트를 다시 써도 되는지는 봉인이 지킨다. 원본 바이트는 받은 파일의 것뿐이므로
     /// 문서 사본을 되살린 뒤에도 처음 봉인이 맞다.
     pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
+        self.journal.hold(None);
+        self.journal.set_many(false);
         self.renumber();
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();

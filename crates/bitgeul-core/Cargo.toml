@@ -292,6 +292,10 @@ name = "undo_bytes"
 required-features = ["testkit"]
 
 [[test]]
+name = "request_undo"
+required-features = ["testkit"]
+
+[[test]]
 name = "history_store"
 required-features = ["testkit"]
 

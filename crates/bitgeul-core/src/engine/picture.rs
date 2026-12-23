@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::format;
+use super::hold;
 use super::journal::EditJournal;
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
@@ -404,7 +405,13 @@ pub(crate) fn exec_cmd(
     cmd: &EditCmd,
 ) -> Result<Applied, EngineError> {
     if !is_picture_cmd(cmd) {
-        return edit::exec(core, journal, cmd);
+        let ready = hold::before(core, journal, cmd)?;
+        let mut done = edit::exec(core, journal, cmd);
+        match &mut done {
+            Ok(a) => ready.done(core, journal, std::slice::from_mut(a)),
+            Err(_) => ready.failed(core, journal),
+        }
+        return done;
     }
     match cmd {
         EditCmd::InsertPicture { at, name, width, height, placement } => {
