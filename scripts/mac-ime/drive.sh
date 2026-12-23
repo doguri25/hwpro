@@ -8,10 +8,10 @@ out="${2:-$here/out}"
 mkdir -p "$out"
 clang -fobjc-arc -O1 -framework Cocoa -framework Carbon "$here/drive.m" -o "$out/drive"
 sw_vers
-# 견줄 것: 입력기가 막 켜졌을 때 애플의 앱도 첫 글쇠를 잃는가. 우리 앱보다 먼저 친다.
+# 입력기를 막 고른 기계에서는 처음 치는 낱말이 사라진다(M2-조사 §7.5). 텍스트 편집기에서 먼저 쳐서 입력기를 깨워 두고 우리 앱을 본다.
 mkdir -p "$out/edit"; : >"$out/note.txt"; open -a TextEdit "$out/note.txt"
 "$out/drive" com.apple.TextEdit "$out/edit" "S" "gksrmf dlqfurS" "~S" "^gksrmfS" || echo "끝난 값 $?"
-for f in "$out"/edit/*.png; do mv "$f" "$out/edit-$(basename "$f")"; done
+for f in "$out"/edit/*.png; do [ ! -f "$f" ] || mv "$f" "$out/edit-$(basename "$f")"; done
 killall TextEdit || true
 "$app/Contents/MacOS/"* >"$out/app.log" 2>&1 &
 pid=$!
