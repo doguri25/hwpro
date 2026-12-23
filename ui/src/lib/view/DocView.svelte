@@ -514,9 +514,8 @@
     if (!ed || !scroller || mode === 'grid') return;
     const r = scroller.getBoundingClientRect();
     const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
-    const { docId } = tab;
     await insertSrc(ed, src, async (here) => {
-      const hit = p ? await backend.docHit(docId, p.page, p.x, p.y).catch(() => null) : null;
+      const hit = p ? await ed.peek(p.page, p.x, p.y) : null;
       if (hit?.zone) return refused(hit.zone);
       if (ed.zoneKind) {
         // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
@@ -1370,7 +1369,6 @@
     {/if}
     <PaperMenu
       {editor}
-      {backend}
       docId={tab.docId}
       {places}
       {scroller}

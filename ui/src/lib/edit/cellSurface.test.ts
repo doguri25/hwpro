@@ -51,7 +51,7 @@ async function setup(isMac = false) {
   const props = { editor, backend: fake, docId, places, scroller, isMac, tables, cells: new CellClipboard(host, fake, docId), ontablekey: (it: TableIntent) => tableKey(host, it) };
   const surface = mount(EditSurface, { target: scroller, props });
   const view = { left: 0, top: 0, width: 800, height: 600 };
-  const menu = mount(PaperMenu, { target: scroller, props: { editor, docId, backend: fake, places, scroller, view, surface: () => surface as never, isMac, tables, say: (m: string) => said.push(m) } });
+  const menu = mount(PaperMenu, { target: scroller, props: { editor, docId, places, scroller, view, surface: () => surface as never, isMac, tables, say: (m: string) => said.push(m) } });
   flushSync();
   cleanup.push(() => void unmount(menu), () => void unmount(surface), () => editor.dispose());
   const settle = async (ms = 0) => {

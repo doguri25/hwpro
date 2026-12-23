@@ -646,6 +646,17 @@ export class EditorSession {
     });
   }
 
+  /**
+   * 커서를 옮기지 않고 그 점의 자리만 묻는다. `inTurn`의 `ready` 안에서 부른다. 점을 물으면 핵심부가 들어와 있는 머리말의 쪽을 잊어
+   * 다음 고침 뒤에 첫 쪽의 머리말로 튀므로, 들어와 있었으면 그 쪽을 다시 알린다.
+   */
+  async peek(page: number, x: number, y: number): Promise<Caret | null> {
+    const [which, from] = [this.zone?.which, this.zonePage];
+    const hit = await this.backend.docHit(this.docId, page, x, y).catch(() => null);
+    if (which && from !== null) await this.backend.docZone(this.docId, from, which).catch(() => null);
+    return hit;
+  }
+
   /** 머리말·꼬리말에 놓인 표의 칸 `here`의 다음(1)·앞(-1) 칸의 처음. 그런 칸이 없으면 null. 핵심부에 있는지만 묻는다. */
   async marginCellBeside(here: TextPos, dir: 1 | -1): Promise<TextPos | null> {
     const own = here.cell[1];

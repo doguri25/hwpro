@@ -1,7 +1,7 @@
 // 머리말·꼬리말에 들어가 고치기(N5 ⑥)의 화면: 쪽 보기를 통째로 띄워 두 번 누르기·쪽 번호 판·Esc·글쇠를 본다.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { FAKE_FIELD, FakeBackend, type FakeMargin } from '../backend.fake';
+import { FAKE_FIELD, FAKE_MODEL, FakeBackend, type FakeMargin } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
 import type { MarginKind, TextPos } from '../protocol';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
@@ -464,6 +464,94 @@ describe('없는 머리말을 치는 대로 만들기', () => {
     const menu = document.querySelector(`[aria-label="${PAPER_MENU_TEXT.label}"]`)!;
     expect([...menu.querySelectorAll('button')].filter((b) => b.getAttribute('aria-disabled') !== 'true').map((b) => b.textContent?.trim())).toEqual([PAPER_MENU_TEXT.paste]);
     expect(h.editor.zone?.exists).toBe(false);
+  });
+});
+
+describe('머리말 안에서 다른 여백을 오른쪽 단추로 누른다', () => {
+  /** 진짜 핵심부는 글이 없는 여백을 눌러도 가까운 본문의 자리를 답하고, 그때 들어온 쪽을 잊는다. */
+  const nearest = (fake: FakeBackend) => {
+    const real = fake.docHit.bind(fake);
+    fake.docHit = async (id, page, x, y) => (await real(id, page, x, y)) ?? real(id, page, x, FAKE_MODEL.originY + 2);
+  };
+  const right = async (h: Awaited<ReturnType<typeof setup>>, x: number, y: number, page: number) => {
+    h.send('pointerdown', x, y, page, { button: 2 });
+    const p = document.querySelectorAll<HTMLElement>('.slot')[page];
+    const at = { clientX: parseFloat(p.style.left) + x, clientY: parseFloat(p.style.top) - h.scroller.scrollTop + y };
+    h.scroller.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, ...at }));
+    await h.settle();
+  };
+  const menu = () => document.querySelector(`[aria-label="${PAPER_MENU_TEXT.label}"]`);
+
+  test('메뉴를 닫고 이어 치면 들어온 쪽의 머리말에 그대로 있다', async () => {
+    const h = await setup({ header: { paras: ['머리말'], apply: 'both' } }, LONG);
+    nearest(h.fake);
+    h.twice(72, HEAD, 1);
+    await h.settle();
+    const top = h.scroller.scrollTop;
+    expect([h.fake.zonePageOf(h.id), h.editor.caretRect?.page]).toEqual([1, 1]);
+    await right(h, 300, 1123 - 6, 1);
+    expect(menu()).not.toBeNull();
+    expect([h.fake.zonePageOf(h.id), h.editor.zone?.which]).toEqual([1, 'header']);
+    h.key('Escape');
+    await h.settle();
+    expect(menu()).toBeNull();
+    h.typed('새');
+    await h.settle();
+    expect(h.fake.marginTextOf(h.id, 'header')).toEqual(['새머리말']);
+    expect([h.fake.zonePageOf(h.id), h.editor.caretRect?.page, h.editor.zonePage, h.scroller.scrollTop]).toEqual([1, 1, 1, top]);
+    h.key('ArrowRight');
+    await h.settle();
+    expect([h.editor.caretRect?.page, h.scroller.scrollTop]).toEqual([1, top]);
+  });
+
+  test('메뉴가 뜨기 전에 친 글도 들어온 쪽의 머리말에 들어가고, 화면은 그대로다', async () => {
+    const h = await setup({ header: { paras: ['머리말'], apply: 'both' } }, LONG);
+    nearest(h.fake);
+    h.twice(72, HEAD, 1);
+    await h.settle();
+    const top = h.scroller.scrollTop;
+    h.typed('앞');
+    const opened = right(h, 300, 1123 - 6, 1);
+    h.typed('뒤');
+    await opened;
+    expect([menu(), h.fake.marginTextOf(h.id, 'header')]).toEqual([null, ['앞뒤머리말']]);
+    expect([h.fake.zonePageOf(h.id), h.editor.caretRect?.page, h.scroller.scrollTop]).toEqual([1, 1, top]);
+  });
+
+  /** 둘째 쪽 아래 여백에 글상자가 놓인 문서의 둘째 쪽 머리말에 들어가 있다. */
+  const withBox = async () => {
+    const y = 1123 - 40;
+    const h = await setup({ header: { paras: ['머리말'], apply: 'both' } }, LONG, (f) => {
+      const sum = f.addEditable('a.hwp', LONG);
+      f.setBox(sum.docId, { mark: { para: 25, offset: 1 }, paras: ['상자글'], frame: { x: 300, y, lines: 1 } });
+      return sum;
+    });
+    h.twice(72, HEAD, 1);
+    await h.settle();
+    expect([h.fake.zonePageOf(h.id), h.editor.zone?.which]).toEqual([1, 'header']);
+    return { ...h, y: y + 5 };
+  };
+
+  test('그 여백의 글상자면 상자로 옮긴다', async () => {
+    const h = await withBox();
+    await right(h, 312, h.y, 1);
+    expect([menu() !== null, h.editor.zoneKind, h.editor.caret?.pos.offset]).toEqual([true, 'textBox', 1]);
+  });
+
+  test('글상자를 눌렀어도 답이 오기 전에 메뉴를 거두었으면 머리말에 그대로 있다', async () => {
+    const h = await withBox();
+    const opened = right(h, 312, h.y, 1);
+    h.key('Escape');
+    await opened;
+    expect([menu(), h.editor.zone?.which, h.fake.zonePageOf(h.id), h.editor.caretRect?.page]).toEqual([null, 'header', 1, 1]);
+  });
+
+  test('그림을 글상자 위에 끌어 놓아 거절해도 들어온 쪽을 잊지 않는다', async () => {
+    const h = await withBox();
+    const p = document.querySelectorAll<HTMLElement>('.slot')[1];
+    await h.view.dropAt(parseFloat(p.style.left) + 312, parseFloat(p.style.top) - h.scroller.scrollTop + h.y, []);
+    await h.settle();
+    expect([h.notes.length, h.editor.zone?.which, h.fake.zonePageOf(h.id)]).toEqual([1, 'header', 1]);
   });
 });
 
