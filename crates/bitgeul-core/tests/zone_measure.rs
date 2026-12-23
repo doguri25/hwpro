@@ -31,6 +31,10 @@
 //!   찍는다.
 //! - `body_edits`: 본문 첫 문단에 글자 하나(또는 긴 글)를 넣은 화면과 저장본을 막 연 화면, 고친 문단 밖에서 움직인 글자, 겹친 글자.
 //!   지금 제품의 길과, 고치기 직전에 구역의 봉인을 떼는 길을 나란히 본다.
+//! - `box_ratios`: 본문에 붙은 글상자가 든 단위가 얼마나 열리는지, 글을 넣은 뒤 도형의 나머지 바이트가 그대로인지.
+//! - `box_edits`: 제품의 명령으로 글상자(묶음 안의 것, 그 안 표의 칸은 따로. 문서마다 열두 자리까지) 첫 문단에 글자 하나를, 따로 긴 글과 Enter를, 따로 크고 굵은
+//!   글자와 가운데 정렬을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 커서 네모가 있는지, 그 네모를 누르면 그 자리로 가는지도 본다.
+//!   `BITGEUL_BOX_ONLY=0/1`이면 종류(홑, 묶음, 칸)와 고침(글자, 긴 글, 모양) 가운데 그 하나만 한다.
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
 //! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. `BITGEUL_ZONE_LIST=1`이면 잰 문서의
@@ -48,7 +52,7 @@ use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{self, cfb_streams, compressed, parse_recs, plain, section_names, units};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
-    merge, note_bad_refs, note_format_walk, note_walk, verify, verify_units, PreserveOptions, UnitLock,
+    box_walk, merge, note_bad_refs, note_format_walk, note_walk, verify, verify_units, PreserveOptions, UnitLock,
 };
 use bitgeul_core::protocol::{
     Align, ApplyPages, CellStep, CharProps, EditCmd, FirstHidden, MarginKind, Motion, ParaProps, TextPos, ZoneField,
@@ -99,9 +103,14 @@ fn doc_secs() -> u64 {
 
 /// 문서마다 따로 난 실에서 잰다. 돌려주는 것: (순번, 값)들. 시간 초과와 패닉은 순번만 찍는다.
 fn each<T: Send + 'static>(ext: &str, hwpx: bool, f: fn(Vec<u8>, bool) -> T) -> Vec<(usize, T)> {
+    each_of(ext, hwpx, |_| true, f)
+}
+
+/// `each`와 같되 `want`가 고른 순번만 잰다.
+fn each_of<T: Send + 'static>(ext: &str, hwpx: bool, want: impl Fn(usize) -> bool, f: fn(Vec<u8>, bool) -> T) -> Vec<(usize, T)> {
     let secs = doc_secs();
     let (mut out, mut late, mut panics) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, p) in corpus(ext) {
+    for (i, p) in corpus(ext).into_iter().filter(|(i, _)| want(*i)) {
         let Ok(bytes) = std::fs::read(&p) else { continue };
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -759,7 +768,10 @@ fn save_or_why(e: &mut DocEngine) -> Result<Vec<u8>, String> {
     save(e).map_err(|at| {
         let mut why = || {
             let snap = e.export_for_save().ok()?;
-            let (x, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).ok()?;
+            let (x, _) = match merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()) {
+                Ok(x) => x,
+                Err(x) => return Some(format!("{x:?}")),
+            };
             let unit = verify_units(&snap.base, &x, &snap.r1, &snap.journal).err();
             unit.or_else(|| verify(&x, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).err()).map(|f| format!("{f:?}"))
         };
@@ -1049,6 +1061,7 @@ fn hosts_object(e: &DocEngine, at: &TextPos) -> bool {
     let c = &e.core_for_test().document().sections[at.section as usize].paragraphs[at.para as usize].controls[at.cell[0].control as usize];
     let inside = match c {
         Control::Footnote(n) => &n.paragraphs[..],
+        Control::Shape(_) if at.cell.len() == 1 => boxes_of(c)[at.cell[0].cell as usize].0,
         c => head_foot(c).map_or(&[][..], |h| h.2),
     };
     let object = |c: &Control| {
@@ -1148,7 +1161,7 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     out.units = a.len().abs_diff(b.len()) + a.iter().zip(&b).filter(|(a, b)| a != b).count();
     a.iter().zip(&b).for_each(|(a, b)| changed_nodes(a, b, hwpx, &mut out.nodes));
     let mut again = DocEngine::open(&saved).ok()?;
-    let walks = |e: &DocEngine| (note_walk(e.core_for_test()), note_format_walk(e.core_for_test()));
+    let walks = |e: &DocEngine| (note_walk(e.core_for_test()), note_format_walk(e.core_for_test()), box_walk(e.core_for_test()));
     out.text_differs = walks(&again) != walks(&e);
     out.as_opened = unlike(&shown(&e), &shown(&again));
     let now = drawn(&mut e);
@@ -2476,5 +2489,288 @@ fn zone_times() {
         print_notes(&format!("testkit 빽빽한 쪽, 각주 없음 {ext}"), &caret_times(&dense(hwpx, false), |_| true));
         let all: Vec<[f64; 4]> = each(ext, hwpx, note_times).into_iter().flat_map(|(_, v)| v).collect();
         print_notes(&format!("표본의 각주가 든 문단 {ext}"), &all);
+    }
+}
+
+// ---- 글상자의 글을 열기 전에 재기 ----
+
+/// 그리기 개체의 글상자들(묶음이면 rhwp의 순번 차례)의 문단 목록과 목록 속성.
+fn boxes_of(c: &Control) -> Vec<(&[Paragraph], u32)> {
+    let Control::Shape(s) = c else { return Vec::new() };
+    (0..s.textbox_shape_count())
+        .filter_map(|i| s.textbox_shape_at(i)?.drawing()?.text_box.as_ref())
+        .map(|t| (&t.paragraphs[..], t.list_attr))
+        .collect()
+}
+
+fn tree_of(u: &[u8], hwpx: bool) -> Option<Node> {
+    if hwpx { hwpx_tree(std::str::from_utf8(u).ok()?) } else { hwp_tree(u) }
+}
+
+fn own_bytes(u: &[u8], n: &Node) -> Vec<u8> {
+    n.own().flat_map(|r| u[r.clone()].iter().copied()).collect()
+}
+
+#[derive(Debug, Default)]
+struct BoxState {
+    group: bool,
+    state: u8,
+    vertical: bool,
+    tables: bool,
+    objects: bool,
+    /// 나무와 모형의 그리기 개체 수가 같고 이 개체의 글상자 목록 수·문단 수도 같다.
+    paired: bool,
+    /// 원본과 R0'에서: 개체 자기 부분, 목록 머리, (자기 글이 같은 문단, 문단).
+    own: bool,
+    paras: (usize, usize),
+    /// 첫 글상자 첫 문단에 글자를 넣은 R1과 R0': 개체 자기 부분, 목록 머리가 같다. 넣지 못하면 None.
+    kept: Option<(bool, bool)>,
+    other: bool,
+}
+
+fn box_states(o: Vec<u8>, hwpx: bool) -> Option<Vec<BoxState>> {
+    let mut e = open(&o)?;
+    e.keep_r0_for_test();
+    let base = e.ensure_base_for_test().ok();
+    let ou = unit_bytes(&o, hwpx)?;
+    let r0 = e.r0_for_test().and_then(|x| unit_bytes(x, hwpx));
+    let mut spots = Vec::new();
+    let mut out = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            let draws: Vec<usize> = (0..para.controls.len()).filter(|&c| matches!(para.controls[c], Control::Shape(_) | Control::Picture(_))).collect();
+            for (nth, &c) in draws.iter().enumerate() {
+                let boxes = boxes_of(&para.controls[c]);
+                if boxes.is_empty() {
+                    continue;
+                }
+                let all = || boxes.iter().flat_map(|b| b.0).flat_map(|q| &q.controls);
+                let mut b = BoxState {
+                    group: matches!(&para.controls[c], Control::Shape(s) if matches!(**s, rhwp::model::shape::ShapeObject::Group(_))),
+                    state: 2,
+                    vertical: boxes.iter().any(|x| x.1 & 7 != 0),
+                    tables: all().any(|c| matches!(c, Control::Table(_))),
+                    objects: all().any(|c| matches!(c, Control::Picture(_) | Control::Shape(_) | Control::Equation(_) | Control::Form(_))),
+                    ..BoxState::default()
+                };
+                b.state = match base.as_ref().map(|x| x.unit_lock(s as u32, p as u32)) {
+                    Some(UnitLock::Open) => 0,
+                    Some(UnitLock::Inner(_)) => 1,
+                    _ => 2,
+                };
+                let mut look = || {
+                    let (x, y) = (ou.get(s)?.get(p)?, r0.as_ref()?.get(s)?.get(p)?);
+                    let (ot, bt) = (tree_of(x, hwpx)?, tree_of(y, hwpx)?);
+                    let find = |t: &Node| -> Option<Node> {
+                        let v: Vec<&Node> = t.children().filter(|n| n.is_drawing()).collect();
+                        (v.len() == draws.len()).then(|| v[nth].clone())
+                    };
+                    let (on, bn) = (find(&ot)?, find(&bt)?);
+                    // hwp 개체의 캡션 목록은 앞에 온다: 글상자 목록은 뒤의 `boxes`개다.
+                    let lists = |n: &Node| -> Option<Vec<Node>> {
+                        let v: Vec<Node> = n.children().filter(|l| !l.caption).cloned().collect();
+                        let v = v[v.len().checked_sub(boxes.len())?..].to_vec();
+                        v.iter().zip(&boxes).all(|(l, b)| l.children().count() == b.0.len()).then_some(v)
+                    };
+                    let (ol, bl) = (lists(&on)?, lists(&bn)?);
+                    b.paired = true;
+                    b.own = same_node(&own_bytes(x, &on), &own_bytes(y, &bn), hwpx);
+                    for (m, n) in ol.iter().flat_map(|l| l.children()).zip(bl.iter().flat_map(|l| l.children())) {
+                        b.paras.1 += 1;
+                        b.paras.0 += usize::from(same_node(&own_bytes(x, m), &own_bytes(y, n), hwpx));
+                    }
+                    Some(())
+                };
+                let _ = look();
+                spots.push((s, p, c, nth, draws.len(), out.len()));
+                out.push(b);
+            }
+        }
+    }
+    let r0 = r0?;
+    for (s, p, c, nth, n, i) in spots {
+        let core = e.core_mut_for_test();
+        if core.insert_text_in_cell_by_path(s, p, &[(c, 0, 0)], 0, "가").is_err() {
+            continue;
+        }
+        let r1 = e.export_for_save().ok().and_then(|x| unit_bytes(&x.r1, hwpx));
+        let _ = e.core_mut_for_test().delete_text_in_cell_by_path(s, p, &[(c, 0, 0)], 0, 1);
+        let look = || {
+            let r1 = r1?;
+            let (y, z) = (r0.get(s)?.get(p)?, r1.get(s)?.get(p)?);
+            let (bt, rt) = (tree_of(y, hwpx)?, tree_of(z, hwpx)?);
+            let find = |t: &Node| -> Option<Node> {
+                let v: Vec<&Node> = t.children().filter(|x| x.is_drawing()).collect();
+                (v.len() == n).then(|| v[nth].clone())
+            };
+            let (bn, rn) = (find(&bt)?, find(&rt)?);
+            let own = own_bytes(y, &bn) == own_bytes(z, &rn);
+            let heads = |u: &[u8], n: &Node| -> Vec<Vec<u8>> { n.children().map(|l| own_bytes(u, l)).collect() };
+            out[i].other = r0.iter().flatten().zip(r1.iter().flatten()).filter(|(a, b)| a != b).count() > 1;
+            out[i].kept = Some((own, heads(y, &bn) == heads(z, &rn)));
+            Some(())
+        };
+        let _ = look();
+    }
+    Some(out)
+}
+
+#[test]
+#[ignore = "글상자 측정: release로 --ignored"]
+fn box_ratios() {
+    for (ext, hwpx) in EXTS {
+        let docs: Vec<(usize, Vec<BoxState>)> = each(ext, hwpx, box_states).into_iter().filter_map(|(i, d)| Some((i, d.filter(|v| !v.is_empty())?))).collect();
+        for group in [false, true] {
+            let all: Vec<(usize, &BoxState)> = docs.iter().flat_map(|(i, v)| v.iter().map(move |b| (*i, b))).filter(|(_, b)| b.group == group).collect();
+            let n = |f: &dyn Fn(&BoxState) -> bool| {
+                let v: Vec<usize> = all.iter().filter(|(_, b)| f(b)).map(|(i, _)| *i).collect();
+                format!("{}개/{}문서", v.len(), v.iter().collect::<BTreeSet<_>>().len())
+            };
+            eprintln!("  {} 전체 {}", if group { "묶음" } else { "홑" }, n(&|_| true));
+            for (k, name) in ["열림", "안쪽만", "잠김"].iter().enumerate() {
+                let k = k as u8;
+                eprintln!("    {name}: {} / 세로 {} / 표 {} / 개체 {}", n(&|b| b.state == k), n(&|b| b.state == k && b.vertical), n(&|b| b.state == k && b.tables), n(&|b| b.state == k && b.objects));
+                eprintln!(
+                    "      짝 {}, 자기 부분 같음 {}, 모든 문단 같음 {}, 어느 문단 같음 {}",
+                    n(&|b| b.state == k && b.paired),
+                    n(&|b| b.state == k && b.paired && b.own),
+                    n(&|b| b.state == k && b.paired && b.paras.0 == b.paras.1),
+                    n(&|b| b.state == k && b.paired && b.paras.0 > 0)
+                );
+                eprintln!(
+                    "      글을 넣어 봄 {}, 개체 자기 부분 그대로 {}, 목록 머리 그대로 {}, 다른 단위도 달라짐 {}",
+                    n(&|b| b.state == k && b.kept.is_some()),
+                    n(&|b| b.state == k && b.kept.is_some_and(|x| x.0)),
+                    n(&|b| b.state == k && b.kept.is_some_and(|x| x.1)),
+                    n(&|b| b.state == k && b.other)
+                );
+            }
+        }
+        for (i, v) in &docs {
+            for b in v.iter().filter(|b| b.kept.is_some_and(|k| !k.0 || !k.1) || (!b.paired && b.state < 2)) {
+                eprintln!("    #{i}: {b:?}");
+            }
+        }
+    }
+}
+
+// ---- 본문에 붙은 글상자의 글 고치기 ----
+
+const BOX_KINDS: [&str; 3] = ["홑 글상자", "묶음 안 글상자", "글상자 안 표 칸"];
+type BoxAct = fn(TextPos, TextPos) -> Vec<EditCmd>;
+const BOX_ACTS: [(&str, BoxAct); 3] = [("글자", box_letter), ("긴 글", box_long), ("모양", box_shape)];
+
+fn box_letter(start: TextPos, end: TextPos) -> Vec<EditCmd> {
+    vec![EditCmd::InsertText { at: TextPos { offset: end.offset.min(1), ..start }, text: "가".into() }]
+}
+
+fn box_long(start: TextPos, end: TextPos) -> Vec<EditCmd> {
+    let long = "상자가 좁으면 줄이 늘고 넘친다 ".repeat(6);
+    let at = TextPos { offset: end.offset.min(1), ..start };
+    let cut = TextPos { offset: at.offset + 5, ..at.clone() };
+    vec![EditCmd::InsertText { at, text: long }, EditCmd::SplitParagraph { at: cut }]
+}
+
+fn box_shape(start: TextPos, end: TextPos) -> Vec<EditCmd> {
+    let at = TextPos { offset: end.offset.min(1), ..start };
+    let to = TextPos { offset: at.offset + 1, ..at.clone() };
+    let props = CharProps { bold: Some(true), size: Some(1730), ..CharProps::default() };
+    let center = ParaProps { align: Some(Align::Center), ..ParaProps::default() };
+    vec![
+        EditCmd::InsertText { at: at.clone(), text: "가".into() },
+        EditCmd::FormatChars { start: at.clone(), end: to, props },
+        EditCmd::FormatParas { start: at.clone(), end: at, props: center },
+    ]
+}
+
+/// 문서 하나에서 종류마다 고쳐 볼 자리의 수. 더 많으면 처음부터 끝까지 고르게 고른다.
+const BOX_MOST: usize = 12;
+
+/// 그 종류의 글상자(칸)의 첫 문단. `BOX_MOST`개까지.
+fn box_spots(core: &DocumentCore, kind: usize) -> Vec<Spot> {
+    let mut out = Vec::new();
+    let mut push = |at: (usize, usize), cell: Vec<CellStep>, p: &Paragraph| {
+        let start = TextPos { section: at.0 as u32, para: at.1 as u32, offset: 0, cell };
+        out.push((start.clone(), TextPos { offset: p.text.chars().count() as u32, ..start }));
+    };
+    let step = |control: usize, cell: usize, para: usize| CellStep { control: control as u32, cell: cell as u32, para: para as u32 };
+    for (s, sec) in core.document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            for (c, ctrl) in para.controls.iter().enumerate() {
+                let group = matches!(ctrl, Control::Shape(s) if matches!(**s, rhwp::model::shape::ShapeObject::Group(_)));
+                for (b, (paras, _)) in boxes_of(ctrl).into_iter().enumerate() {
+                    if kind < 2 && group == (kind == 1) && !paras.is_empty() {
+                        push((s, p), vec![step(c, b, 0)], &paras[0]);
+                    }
+                    for (q, inner) in paras.iter().enumerate().filter(|_| kind == 2) {
+                        for (t, x) in inner.controls.iter().enumerate() {
+                            let Control::Table(table) = x else { continue };
+                            for (k, cell) in table.cells.iter().enumerate().filter(|(_, c)| !c.paragraphs.is_empty()) {
+                                push((s, p), vec![step(c, b, q), step(t, k, 0)], &cell.paragraphs[0]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let step = out.len().div_ceil(BOX_MOST).max(1);
+    out.into_iter().step_by(step).collect()
+}
+
+/// 커서 네모가 있는 자리, 그 네모를 누르면 같은 문단으로 가는 자리.
+fn box_presses(o: &[u8], kind: usize) -> Option<(usize, usize, usize)> {
+    let mut e = open(o)?;
+    let spots = box_spots(e.core_for_test(), kind);
+    let (mut shown, mut pressed) = (0, 0);
+    for (at, _) in &spots {
+        let Ok(Some(r)) = e.caret_rect(at) else { continue };
+        shown += 1;
+        let hit = e.hit(r.page, r.x + 0.5, r.y + r.height / 2.0);
+        pressed += usize::from(hit.is_ok_and(|h| h.is_some_and(|h| h.pos.para == at.para && h.pos.cell == at.cell)));
+    }
+    Some((spots.len(), shown, pressed))
+}
+
+/// 문서에 종류마다 글상자(칸)가 있는가.
+fn box_kinds(o: Vec<u8>, _hwpx: bool) -> [bool; 3] {
+    DocEngine::open(&o).map_or([false; 3], |e| [0, 1, 2].map(|k| !box_spots(e.core_for_test(), k).is_empty()))
+}
+
+fn box_doc<const K: usize, const A: usize>(o: Vec<u8>, _hwpx: bool) -> Option<(Edited, (usize, usize, usize))> {
+    let done = edit_spots(&o, |e| box_spots(e.core_for_test(), K), BOX_ACTS[A].1)?;
+    Some((done, if A == 0 { box_presses(&o, K)? } else { (0, 0, 0) }))
+}
+
+#[test]
+#[ignore = "글상자 고치기 표본: release로 --ignored"]
+fn box_edits() {
+    type Doc = fn(Vec<u8>, bool) -> Option<(Edited, (usize, usize, usize))>;
+    let all: [[Doc; 3]; 3] = [
+        [box_doc::<0, 0>, box_doc::<0, 1>, box_doc::<0, 2>],
+        [box_doc::<1, 0>, box_doc::<1, 1>, box_doc::<1, 2>],
+        [box_doc::<2, 0>, box_doc::<2, 1>, box_doc::<2, 2>],
+    ];
+    let only = std::env::var("BITGEUL_BOX_ONLY").ok();
+    // 종류마다 그런 글상자가 있는 문서만 돌린다. 시간을 넘긴 문서는 다음 고침에서 뺀다(그 실이 남아 다른 문서까지 느려진다).
+    let mut left = EXTS.map(|(ext, hwpx)| each(ext, hwpx, box_kinds).into_iter().collect::<BTreeMap<_, _>>());
+    for (k, row) in all.iter().enumerate() {
+        for (a, doc) in row.iter().enumerate() {
+            if only.as_ref().is_some_and(|x| *x != format!("{k}/{a}")) {
+                continue;
+            }
+            for ((ext, hwpx), left) in EXTS.into_iter().zip(&mut left) {
+                eprintln!("== {} {} {ext}", BOX_KINDS[k], BOX_ACTS[a].0);
+                let docs = each_of(ext, hwpx, |i| left.get(&i).is_some_and(|has| has[k]), *doc);
+                let done: BTreeSet<usize> = docs.iter().map(|d| d.0).collect();
+                left.retain(|i, has| !has[k] || done.contains(i));
+                let docs: Vec<_> = docs.into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+                if a == 0 {
+                    let sum = |f: fn(&(usize, usize, usize)) -> usize| docs.iter().map(|(_, (_, p))| f(p)).sum::<usize>();
+                    eprintln!("  자리 {}, 커서 네모가 있음 {}, 그 네모를 누르면 그 자리 {}", sum(|p| p.0), sum(|p| p.1), sum(|p| p.2));
+                }
+                print_docs(BOX_KINDS[k], &docs.into_iter().map(|(i, (d, _))| (i, d)).collect::<Vec<_>>());
+            }
+        }
     }
 }
