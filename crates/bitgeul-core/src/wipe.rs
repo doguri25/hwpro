@@ -83,6 +83,7 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// | `models` | 음성 모델 `stt/model.rs`(E2) `models/<file>`(해시가 맞은 것만) |
 /// | `cache` | `CoreConfig::cache_dir`의 기본 자리(`data_dir/cache`): (앞으로) 인쇄 임시 PDF B2 `cache/print/`, 모델 내려받기 단계 파일 E2 `cache/downloads/`, 받은 새 버전 U2 `cache/updates/` |
 /// | `logs` | (앞으로) 오류 기록(기술문서 "앱 데이터가 놓이는 곳": 우분투는 데이터 폴더의 `logs`). 지금은 파일로 남기지 않는다 |
+/// | `words.json` | 낱말 목록 `rec/vocab.rs`(R3b) |
 /// | `reopen.json` | 새 버전으로 다시 켠 뒤 열 문서 경로 `update/reopen.rs`(U2). 시작할 때 한 번 읽고 지운다 |
 /// | `settings.json` | 설정 파일 `update/settings.rs`(U2, 자동 업데이트 켬·끔) |
 const DATA_ENTRIES: &[(&str, WipeKind)] = &[
@@ -92,6 +93,7 @@ const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("models", WipeKind::Models),
     ("cache", WipeKind::Cache),
     ("logs", WipeKind::Logs),
+    ("words.json", WipeKind::Settings),
     ("reopen.json", WipeKind::Settings),
     ("settings.json", WipeKind::Settings),
 ];

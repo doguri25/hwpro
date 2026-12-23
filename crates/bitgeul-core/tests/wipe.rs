@@ -514,6 +514,17 @@ fn marker_by_name_not_placed_through_symlink_to_other_name() {
     assert!(!target.join(MARKER_NAME).exists(), "링크가 가리키는 다른 이름의 폴더에는 표식을 두지 않는다");
 }
 
+/// 낱말 목록에는 사람 이름이 들 수 있다: 모두 제거가 지운다.
+#[test]
+fn word_list_is_removed() {
+    let t = env();
+    dispatch(&t.core, "rec_words_set", json!({ "words": ["김민수"] })).unwrap();
+    let bytes = std::fs::metadata(t.data.join("words.json")).unwrap().len();
+    assert_eq!(item(&plan(&t), "settings"), (1, bytes));
+    assert_eq!(run(&t).unwrap()["leftover"], 0);
+    assert!(!t.data.join("words.json").exists());
+}
+
 // ---- 자동 업데이트(U2)가 만드는 것 ----
 
 #[test]

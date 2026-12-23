@@ -317,6 +317,16 @@ export interface HistoryList { docId: DocId; entries: HistoryEntry[] }
 export interface HistorySvg { docId: DocId; version: number; page: number; pageCount: number; svg: string }
 /** `rec_audio`의 답(두 번째 바퀴 H1): 16kHz 한 채널 16비트 WAV 조각(base64). `ms`는 실제로 담긴 길이(끝을 넘은 자리면 0). */
 export interface RecAudio { wav: string; fromMs: number; ms: number; totalMs: number }
+
+/** `rec_edit`가 받는 고침 한 줄(R3b). `was`는 화면이 보던 글이다(그사이 달라졌으면 고치지 않는다). */
+export interface LineEdit { line: number; was: string; text: string }
+/** `rec_edit`의 답. `word`는 고친 낱말과 바뀐 곳의 수(손수 고친 곳까지), `undo`는 함께 바뀐 곳만 되돌리는 고침이다. */
+export interface RecEdited {
+  recId: string;
+  lines: { startMs: number; endMs: number; text: string }[];
+  word: { from: string; to: string; count: number } | null;
+  undo: LineEdit[];
+}
 export type DiffKind = 'added' | 'changed' | 'removed';
 export interface DiffMark { kind: DiffKind; at: TextPos; page: number; y: number; height: number }
 export interface HistoryDiff { docId: DocId; version: number; revision: number; tooMany: boolean; added: number; changed: number; removed: number; marks: DiffMark[] }
@@ -1174,6 +1184,22 @@ export function isHistorySvg(v: unknown): v is HistorySvg {
 
 export function isRecAudio(v: unknown): v is RecAudio {
   return isRec(v) && hasExactKeys(v, ['wav', 'fromMs', 'ms', 'totalMs']) && isStr(v.wav) && isUint(v.fromMs) && isUint(v.ms) && isUint(v.totalMs);
+}
+
+export function isRecEdited(v: unknown): v is RecEdited {
+  const line = (l: unknown) => isRec(l) && hasExactKeys(l, ['startMs', 'endMs', 'text']) && isUint(l.startMs) && isUint(l.endMs) && isStr(l.text);
+  const edit = (e: unknown) => isRec(e) && hasExactKeys(e, ['line', 'was', 'text']) && isUint(e.line) && isStr(e.was) && isStr(e.text);
+  const word = (w: unknown) => w === null || (isRec(w) && hasExactKeys(w, ['from', 'to', 'count']) && isStr(w.from) && isStr(w.to) && isUint(w.count));
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['recId', 'lines', 'word', 'undo']) &&
+    isStr(v.recId) &&
+    Array.isArray(v.lines) &&
+    v.lines.every(line) &&
+    word(v.word) &&
+    Array.isArray(v.undo) &&
+    v.undo.every(edit)
+  );
 }
 
 function isDiffMark(v: unknown): v is DiffMark {

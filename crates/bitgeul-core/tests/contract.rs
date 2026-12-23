@@ -20,6 +20,7 @@ use bitgeul_core::protocol::{
     ApplyPages, CaretAt, FirstHidden, MarginKind, ZoneField, ZoneInfo,
 };
 use bitgeul_core::rec::audio::AudioChunk;
+use bitgeul_core::rec::{LineEdit, RecEdited, RecLine, WordFix};
 use bitgeul_core::AppInfo;
 use serde::Serialize;
 use serde_json::Value;
@@ -570,6 +571,17 @@ fn rec_audio() -> AudioChunk {
     }
 }
 
+/// `rec_edit`의 답 한 건(R3b). 첫 줄을 손수 고쳤고 둘째 줄이 함께 바뀌었다.
+fn rec_edited() -> RecEdited {
+    let line = |start_ms: u64, text: &str| RecLine { start_ms, end_ms: start_ms + 2000, text: text.into() };
+    RecEdited {
+        rec_id: "1734500000000-0".into(),
+        lines: vec![line(0, "행정실에서 받았습니다."), line(2000, "행정실은 어디죠?")],
+        word: Some(WordFix { from: "행전실".into(), to: "행정실".into(), count: 2 }),
+        undo: vec![LineEdit { line: 1, was: "행정실은 어디죠?".into(), text: "행전실은 어디죠?".into() }],
+    }
+}
+
 fn history_svg() -> HistorySvg {
     HistorySvg {
         doc_id: "d1".into(),
@@ -659,6 +671,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("history_restored.json", j(&history_restored())),
         ("file_report.json", j(&file_report())),
         ("rec_audio.json", j(&rec_audio())),
+        ("rec_edited.json", j(&rec_edited())),
         // 모든 오류 코드와 사용자 문구(선언 순서). 코드를 더하거나 문구를 바꾸면 이 파일도 바뀌어야 한다.
         (
             "error_codes.json",
@@ -1371,6 +1384,15 @@ fn rec_audio_matches_contract() {
     assert_eq!(v["totalMs"], 9000);
     let back: AudioChunk = serde_json::from_value(v).unwrap();
     assert_eq!(back, rec_audio());
+}
+
+#[test]
+fn rec_edited_matches_contract() {
+    let v = stored("rec_edited.json");
+    assert_eq!(v["word"]["count"], 2);
+    assert_eq!(v["undo"][0]["was"], v["lines"][1]["text"]);
+    let back: RecEdited = serde_json::from_value(v).unwrap();
+    assert_eq!(back, rec_edited());
 }
 
 #[test]

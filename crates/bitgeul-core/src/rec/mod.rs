@@ -22,6 +22,8 @@
 //!   실패하거나 멈춰도(패닉 포함) 녹음·소리 파일은 그대로다. 한 번에 하나만 듣는다: 새 녹음이 시작되면 앞 녹음의 정밀
 //!   전사는 그만두고 그 녹음은 실시간 줄로 남는다.
 //! - [`Recorder::start`]의 `tap`은 5초 조각([`Chunk`])을 그대로 흘려보낸다(시험이 쓴다. 제한 없는 통로).
+//! - **받아 적은 글 고치기**([`Recorder::edit`]): 쓰는 스레드가 없는 녹음만, 상태 잠금을 쥔 채 파일과 보이는 줄을 함께 바꾼다.
+//!   낱말을 고쳤으면 다른 줄의 같은 낱말도 바꾼다([`spread`]). 낱말 목록([`vocab`])은 받아 적기를 시작할 때 한 번 읽는다.
 //! - **목소리 크기**([`level`])는 소리 콜백이 원자 값에 적고 [`Recorder::level`]이 읽기만 한다(잠금 없음).
 
 pub mod audio;
@@ -33,7 +35,9 @@ mod measure;
 pub mod resample;
 pub mod store;
 pub(crate) mod talk;
+mod spread;
 mod transcribe;
+pub mod vocab;
 mod words;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -273,6 +277,92 @@ pub fn read_transcript(data_dir: &std::path::Path, rec_id: &str) -> Option<Trans
     let dir = store::rec_dir(data_dir, rec_id)?;
     let bytes = std::fs::read(dir.join(store::TRANSCRIPT_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// 한 줄을 이렇게 바꾼다(`rec_edit`). `was`는 화면이 보고 있던 글이다: 그사이 달라졌으면 그 줄은 바꾸지 않는다.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineEdit {
+    pub line: u32,
+    pub was: String,
+    pub text: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for LineEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineEdit").field("line", &self.line).finish_non_exhaustive()
+    }
+}
+
+/// 고친 낱말과 바뀐 곳의 수(손수 고친 곳까지).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordFix {
+    pub from: String,
+    pub to: String,
+    pub count: u32,
+}
+
+/// 낱말은 사람 이름일 수 있어 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for WordFix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WordFix").field("count", &self.count).finish_non_exhaustive()
+    }
+}
+
+/// `rec_edit`의 답.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecEdited {
+    pub rec_id: RecId,
+    /// 고친 뒤의 모든 줄(줄 번호는 그대로다. 비운 줄은 빈 글로 남는다).
+    pub lines: Vec<RecLine>,
+    /// 낱말을 고친 것이면 그 낱말. 아니면 `null`.
+    pub word: Option<WordFix>,
+    /// 함께 바꾼 줄을 되돌리는 고침(손수 고친 것은 남는다). `edits`로 그대로 보내면 된다.
+    pub undo: Vec<LineEdit>,
+}
+
+/// 고친 줄 하나의 길이 한도(글자 수).
+pub const MAX_LINE_CHARS: usize = 2000;
+
+/// 줄바꿈·제어 문자·겹친 빈칸을 빈칸 하나로.
+fn one_line(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 줄들을 고친다. `spread`면 고친 낱말을 다른 곳에도 퍼뜨린다. 맞는 고침이 하나도 없으면 `BAD_ARGS`.
+fn edit_lines(lines: &mut [RecLine], edits: &[LineEdit], spread: bool) -> Result<(Option<WordFix>, Vec<LineEdit>), ErrorCode> {
+    if edits.iter().any(|e| e.text.chars().count() > MAX_LINE_CHARS) {
+        return Err(ErrorCode::BadArgs);
+    }
+    let before: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    let mut hit = Vec::new();
+    for e in edits {
+        if let Some(l) = lines.get_mut(e.line as usize).filter(|l| l.text == e.was) {
+            l.text = one_line(&e.text);
+            hit.push(e.line as usize);
+        }
+    }
+    // 낱말 하나를 손수 고친 것만 퍼뜨린다.
+    let &[first, ..] = hit.as_slice() else { return Err(ErrorCode::BadArgs) };
+    if !spread || hit.len() > 1 {
+        return Ok((None, Vec::new()));
+    }
+    let all: Vec<&str> = before.iter().map(String::as_str).collect();
+    let Some(found) = spread::find(&before[first], &lines[first].text, &all) else { return Ok((None, Vec::new())) };
+    let mut count = found.done.len();
+    let mut undo = Vec::new();
+    for (i, l) in lines.iter_mut().enumerate() {
+        let done = if i == first { found.done.as_slice() } else { &[] };
+        if let Some((text, n)) = spread::swap(&l.text, &found.pair, done) {
+            count += n;
+            undo.push(LineEdit { line: i as u32, was: text.clone(), text: std::mem::replace(&mut l.text, text) });
+        }
+    }
+    Ok((Some(WordFix { from: found.pair.from, to: found.pair.to, count: count as u32 }), undo))
 }
 
 /// 소리 콜백과 쓰기 스레드가 나누는 것.
@@ -602,7 +692,8 @@ impl Recorder {
         self.jobs.quit_all();
         let track = Arc::new(Track::default());
         if let Some(ask) = ask {
-            self.spawn_job(&rec_id, Job { ask, tape, track: track.clone(), dir, follow: true });
+            let words = vocab::load(data_dir);
+            self.spawn_job(&rec_id, Job { ask, tape, track: track.clone(), dir, follow: true, words });
         }
         opening.done(Active {
             live: Live { rec_id: rec_id.clone(), shared, track },
@@ -663,7 +754,8 @@ impl Recorder {
         let rev = s.last.as_ref().filter(|l| l.rec_id == rec_id).map_or(0, |l| l.track.text().rev);
         let track = Arc::new(Track::stored(lines, rev));
         s.last = Some(Last { rec_id: info.rec_id.clone(), ms, track: track.clone() });
-        self.spawn_job(&info.rec_id, Job { ask, tape: Arc::new(Tape::finished(frames)), track, dir, follow: false });
+        let words = vocab::load(data_dir);
+        self.spawn_job(&info.rec_id, Job { ask, tape: Arc::new(Tape::finished(frames)), track, dir, follow: false, words });
         Ok(info)
     }
 
@@ -682,6 +774,48 @@ impl Recorder {
         store::delete(&dir)?;
         s.last.take_if(|l| l.rec_id == rec_id);
         Ok(())
+    }
+
+    /// 받아 적은 글을 고친다. 고치기 앞의 줄과 답을 돌려준다. 없는 녹음(글이 없는 것 포함) `NOT_FOUND`, 아직 쓰고 있거나
+    /// (녹음·전사 중, 모델 기다림) 모두 제거가 지우는 중이면 `REC_BUSY`, 줄이 그사이 달라졌거나 너무 길면 `BAD_ARGS`.
+    /// 쓰지 못하면 아무것도 바뀌지 않는다.
+    pub fn edit(
+        &self,
+        data_dir: &std::path::Path,
+        rec_id: &str,
+        edits: &[LineEdit],
+        spread: bool,
+    ) -> Result<(Vec<RecLine>, RecEdited), ErrorCode> {
+        let (dir, _) = store::find(data_dir, rec_id)?;
+        // 지우기와 같다: 읽고 쓰는 동안 다시 듣기가 시작되거나 지워지지 못하게 상태를 쥔다.
+        let s = self.state();
+        let capturing = match &s.phase {
+            Phase::Recording(Active { live, .. }) | Phase::Stopping(live) => live.rec_id == rec_id,
+            Phase::Idle | Phase::Opening => false,
+        };
+        if s.holds > 0 || capturing || self.jobs.has(rec_id) {
+            return Err(ErrorCode::RecBusy);
+        }
+        let before = read_transcript(data_dir, rec_id).ok_or(ErrorCode::NotFound)?;
+        let mut after = before.clone();
+        let (word, undo) = edit_lines(&mut after.lines, edits, spread)?;
+        let bytes = serde_json::to_vec_pretty(&after).map_err(|_| ErrorCode::WriteFailed)?;
+        store::write_private(&dir.join(store::TRANSCRIPT_FILE), &bytes)?;
+        if let Some(last) = s.last.as_ref().filter(|l| l.rec_id == rec_id) {
+            let mut text = last.track.text();
+            text.lines = after.lines.clone();
+            text.rev += 1;
+        }
+        Ok((before.lines, RecEdited { rec_id: rec_id.to_string(), lines: after.lines, word, undo }))
+    }
+
+    /// 낱말 목록을 바꾼다. 모두 제거가 지우는 중이면 `REC_BUSY`(지운 목록이 되살아나지 않게).
+    pub fn set_words(&self, data_dir: &std::path::Path, words: &[String]) -> Result<Vec<String>, ErrorCode> {
+        let s = self.state();
+        if s.holds > 0 {
+            return Err(ErrorCode::RecBusy);
+        }
+        vocab::save(data_dir, words)
     }
 
     /// 녹음을 멈추고 파일을 닫는다. 녹음 중이 아니면(여는 중·이미 멈추는 중 포함) `BAD_ARGS`.

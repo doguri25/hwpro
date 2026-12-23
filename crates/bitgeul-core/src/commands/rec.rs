@@ -26,6 +26,14 @@
 //!   `docId`를 주면 그 문서의 것만(`mine: true`), 안 주면 모든 녹음(`mine: false`). 새 문서의 녹음도 이어진다.
 //! - `rec_open { recId }` → `{ item: RecItem, lines }`(`item.mine`은 false). 없는 녹음 `NOT_FOUND`, 번호 꼴이 아니면 `BAD_ARGS`, 녹음 중인 것 `REC_BUSY`.
 //! - `rec_delete { recId }` → `{}`. 소리·글·요약을 지운다. 없는 녹음 `NOT_FOUND`, 번호 꼴이 아니면 `BAD_ARGS`, 녹음 중이거나 전사 중인 것 `REC_BUSY`.
+//! - `rec_edit { recId, edits: [{ line, was, text }], spread }` → `{ recId, lines, word, undo }`(R3b). 받아 적은 줄을 고쳐 저장한다.
+//!   `was`는 화면이 보던 글이다: 그사이 달라진 줄은 건너뛰고, 맞는 줄이 하나도 없거나 글이 2000자를 넘으면 `BAD_ARGS`.
+//!   `spread`이고 고친 것이 낱말이면 다른 곳의 같은 낱말도 바꾼다(규칙은 `crate::rec::spread`). `word`는 그 낱말과 바뀐 곳의 수
+//!   (`{ from, to, count }`, 손수 고친 곳까지, 낱말이 아니면 `null`), `undo`는 함께 바뀐 곳만 되돌리는 `edits`다.
+//!   만들어 둔 요약은 그대로 두고 `ai_summarize`의 답에 `stale`로 알린다.
+//!   없는 녹음·글이 없는 녹음 `NOT_FOUND`, 번호 꼴이 아니면 `BAD_ARGS`, 녹음 중이거나 전사 중인 것 `REC_BUSY`.
+//! - `rec_words {}` → `{ words }`, `rec_words_set { words }` → `{ words }`(다듬은 것). 낱말 목록(R3b, `crate::rec::vocab`). 다음 받아 적기부터
+//!   쓴다. 200개나 한 낱말 40자를 넘으면 쓰지 않고 `BAD_ARGS`.
 //!
 //! 전사(규칙은 `crate::rec::transcribe`·`crate::stt`): 녹음마다 전사 스레드가 뜬다. 음성 모델이 아직 없으면 기다리다가, 놓이면
 //! 처음 소리부터 따라잡는다. 멈춘 뒤에는 처음부터 다시 듣고 줄을 바꿔 놓는다(새 녹음을 시작하면 그만둔다).
@@ -46,9 +54,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Core;
+use crate::ai::summary;
 use crate::config::CoreConfig;
 use crate::protocol::{CmdError, DocArgs, ErrorCode};
-use crate::rec::{audio, item, store, RecItem, VoiceAsk};
+use crate::rec::{audio, item, store, vocab, LineEdit, RecItem, VoiceAsk};
 
 pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Value, CmdError>> {
     Some(match name {
@@ -62,6 +71,9 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "rec_list" => rec_list(core, args),
         "rec_open" => rec_open(core, args),
         "rec_delete" => rec_delete(core, args),
+        "rec_edit" => rec_edit(core, args),
+        "rec_words" => Ok(serde_json::json!({ "words": vocab::load(&core.config().data_dir) })),
+        "rec_words_set" => rec_words_set(core, args),
         "rec_transcribe" => rec_transcribe(core, args),
         "rec_audio" => rec_audio(core, args),
         "model_status" => {
@@ -170,6 +182,39 @@ fn rec_delete(core: &Core, args: Value) -> Result<Value, CmdError> {
     let cfg = core.config();
     cfg.recorder.delete(&cfg.data_dir, &a.rec_id).map_err(CmdError::new)?;
     Ok(serde_json::json!({}))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditArgs {
+    rec_id: String,
+    edits: Vec<LineEdit>,
+    #[serde(default)]
+    spread: bool,
+}
+
+fn rec_edit(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: EditArgs = super::parse(args)?;
+    let cfg = core.config();
+    let _one = store::text_lock();
+    let (before, done) = cfg.recorder.edit(&cfg.data_dir, &a.rec_id, &a.edits, a.spread).map_err(CmdError::new)?;
+    if let Some(dir) = store::rec_dir(&cfg.data_dir, &a.rec_id) {
+        summary::follow(&dir, &before, &done.lines);
+    }
+    super::json(&done)
+}
+
+/// 낱말은 사람 이름일 수 있어 `Debug`를 두지 않는다.
+#[derive(Deserialize)]
+struct WordsArgs {
+    words: Vec<String>,
+}
+
+fn rec_words_set(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: WordsArgs = super::parse(args)?;
+    let cfg = core.config();
+    let words = cfg.recorder.set_words(&cfg.data_dir, &a.words).map_err(CmdError::new)?;
+    Ok(serde_json::json!({ "words": words }))
 }
 
 #[derive(Debug, Deserialize)]

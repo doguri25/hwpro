@@ -130,7 +130,7 @@ mod tests {
             cuts.windows(2)
                 .flat_map(|w| {
                     let pcm = vec![0.0f32; (w[1] - w[0]) as usize * 16];
-                    let how = Hear { at_ms: w[0], pass: crate::stt::Pass::Live, quit: &quit };
+                    let how = Hear { at_ms: w[0], pass: crate::stt::Pass::Live, quit: &quit, words: &[] };
                     let segs = t.hear(&pcm, &how).unwrap();
                     segs.into_iter().map(|s| (w[0] + s.start_ms, s.text)).collect::<Vec<_>>()
                 })

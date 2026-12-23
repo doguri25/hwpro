@@ -2,7 +2,8 @@
 //!
 //! `BITGEUL_WHISPER_MODEL=<모델> BITGEUL_WHISPER_WAV=<16kHz 한 채널 16비트 WAV> BITGEUL_WHISPER_REF=<맞는 글>
 //! cargo test -p bitgeul-core --all-features --lib -- --ignored error_rates --nocapture`
-//! `BITGEUL_WHISPER_ONLY=chunk,live,refine` 가운데 몇만 고를 수 있다.
+//! `BITGEUL_WHISPER_ONLY=chunk,live,refine` 가운데 몇만 고를 수 있다. `BITGEUL_WHISPER_WORDS=<한 줄에 한 낱말인 파일>`을 주면
+//! 그 낱말 목록을 지시문으로 주고(5초 토막은 빼고), 맞는 글에 나온 만큼 받아 적었는지도 센다.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -45,6 +46,7 @@ const PRETEND: Duration = Duration::from_millis(1_600);
 struct Pretend<'a> {
     pcm: &'a [f32],
     t: &'a mut WhisperTranscriber,
+    words: &'a [String],
     /// 방금 인식했다(시계를 그만큼 돌린다).
     heard: bool,
     times: usize,
@@ -60,7 +62,7 @@ impl Booth for Pretend<'_> {
         (self.heard, self.times) = (true, self.times + 1);
         // 오래 걸리므로 어디까지 왔는지 보인다.
         eprintln!("{}: {}~{}ms", self.times, super::frames_to_ms(at), super::frames_to_ms(at + pcm.len() as u64));
-        let how = Hear { at_ms: super::frames_to_ms(at), pass: Pass::Live, quit: &AtomicBool::new(false) };
+        let how = Hear { at_ms: super::frames_to_ms(at), pass: Pass::Live, quit: &AtomicBool::new(false), words: self.words };
         (self.t.hear(pcm, &how).ok(), PRETEND)
     }
 }
@@ -72,6 +74,9 @@ fn error_rates() {
     let (model, wav) = (var("BITGEUL_WHISPER_MODEL"), var("BITGEUL_WHISPER_WAV"));
     let want = std::fs::read_to_string(var("BITGEUL_WHISPER_REF")).unwrap();
     let only = std::env::var("BITGEUL_WHISPER_ONLY").unwrap_or_else(|_| "chunk,live,refine".into());
+    let words: Vec<String> = std::env::var_os("BITGEUL_WHISPER_WORDS")
+        .map(|p| std::fs::read_to_string(p).unwrap().lines().map(str::to_string).collect())
+        .unwrap_or_default();
     let mut r = hound::WavReader::open(&wav).unwrap();
     let pcm: Vec<f32> = r.samples::<i16>().map(|s| f32::from(s.unwrap()) / 32768.0).collect();
     let secs = pcm.len() as f64 / f64::from(SAMPLE_RATE);
@@ -80,6 +85,13 @@ fn error_rates() {
         let text = lines.join("\n");
         let took = begun.elapsed().as_secs_f64() / secs;
         println!("== {name}: 글자 오류율 {:.1}%, 줄 {}, 소리 길이의 {took:.2}배\n{text}", error_rate(&want, &text), lines.len());
+        // 띄어쓰기를 빼고 센다(맞는 글에 나온 번수까지만).
+        let bare = |s: &str| s.split_whitespace().collect::<String>();
+        for w in &words {
+            let (w, had) = (bare(w), bare(&text));
+            let due = bare(&want).matches(&w).count();
+            println!("낱말 {w}: 맞는 글 {due}번, 받아 적은 글 {}번", had.matches(&w).count());
+        }
     };
     let texts = |lines: &[RecLine]| lines.iter().map(|l| format!("{:>6} {}", l.start_ms, l.text)).collect::<Vec<_>>();
     let plain = |lines: &[RecLine]| lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
@@ -92,7 +104,7 @@ fn error_rates() {
     if only.contains("live") {
         let begun = Instant::now();
         let (mut live, track) = (Live::new(), Track::default());
-        let mut booth = Pretend { pcm: &pcm, t: &mut t, heard: false, times: 0 };
+        let mut booth = Pretend { pcm: &pcm, t: &mut t, words: &words, heard: false, times: 0 };
         let mut end = 0u64;
         loop {
             let step = if std::mem::take(&mut booth.heard) { PRETEND } else { Duration::from_millis(200) };
@@ -116,6 +128,7 @@ fn error_rates() {
             track: Arc::new(Track::default()),
             dir: tmp.path().into(),
             follow: false,
+            words: words.clone(),
         };
         let begun = Instant::now();
         refine(&job, &mut t).unwrap();

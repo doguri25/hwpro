@@ -284,6 +284,8 @@ pub(super) struct Job {
     pub dir: PathBuf,
     /// 녹음을 따라가며 받아 적는가. 거짓이면(저장된 녹음) 곧바로 정밀 전사.
     pub follow: bool,
+    /// 낱말 목록([`super::vocab`]). 전사를 시작할 때 읽어 둔 것.
+    pub words: Vec<String>,
 }
 
 /// 전사 스레드 하나의 처음부터 끝까지. `first`는 띄우며 물은 답, `pending`은 끝날 때 떨어진다.
@@ -500,7 +502,7 @@ fn hear(job: &Job, t: &mut dyn Transcriber, pos: u64, pcm: &[f32], pass: Pass) -
         Pass::Live => &job.track.halt,
         Pass::Refine => &job.track.quit,
     };
-    t.hear(pcm, &Hear { at_ms: frames_to_ms(pos), pass, quit })
+    t.hear(pcm, &Hear { at_ms: frames_to_ms(pos), pass, quit, words: &job.words })
 }
 
 /// `transcript.json`을 원자적으로 바꿔 쓴다. 썼으면 true(막혔거나 못 쓰면 false).

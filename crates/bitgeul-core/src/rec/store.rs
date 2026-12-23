@@ -187,6 +187,12 @@ pub fn finish_meta(dir: &Path, mut meta: RecMeta) -> Result<(), ErrorCode> {
     write_meta(dir, &meta)
 }
 
+/// 받아 적은 글과 거기서 만든 요약을 함께 바꾸는 동안 쥔다(글 고치기와 요약 저장이 엇갈리지 않게).
+pub(crate) fn text_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEXT: Mutex<()> = Mutex::new(());
+    TEXT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 녹음 한 건을 지운다: 우리가 쓴 파일(쓰다 만 임시 파일 포함)만, 링크는 링크만. 메타를 맨 나중에 지우므로 도중에 막히면
 /// 목록에 남아 다시 지울 수 있다. 우리 것이 아닌 파일이 있으면 그 파일과 폴더는 남긴다.
 pub fn delete(dir: &Path) -> Result<(), ErrorCode> {

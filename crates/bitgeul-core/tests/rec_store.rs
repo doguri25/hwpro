@@ -240,6 +240,97 @@ fn past_recordings_are_listed_and_opened() {
     }
 }
 
+/// 줄 글들(차례대로).
+fn texts(lines: &Value) -> Vec<&str> {
+    lines.as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).collect()
+}
+
+fn edit(t: &Env, id: &str, line: u32, was: &str, text: &str) -> Result<Value, ErrorCode> {
+    cmd(t, "rec_edit", json!({ "recId": id, "edits": [{ "line": line, "was": was, "text": text }], "spread": true }))
+}
+
+#[test]
+fn edited_word_changes_everywhere_and_undo_keeps_the_edited_line() {
+    let t = env();
+    let (doc, _) = open_doc(&t);
+    let (info, dir) = record(&t, &doc, 200);
+    let id = info["recId"].as_str().unwrap();
+    let talk = ["행전실에서 받았습니다.", "행전실은 행전실장이", "그날 행전실, 행전실", "끝"];
+    let lines: Vec<Value> = talk.iter().enumerate().map(|(i, x)| json!({ "startMs": i * 10, "endMs": i * 10 + 10, "text": x })).collect();
+    write_lines(&dir, json!(lines));
+    let done = edit(&t, id, 0, talk[0], "  행정실에서\n받았습니다. ").unwrap();
+    let want = ["행정실에서 받았습니다.", "행정실은 행전실장이", "그날 행정실, 행정실", "끝"];
+    assert_eq!(texts(&done["lines"]), want);
+    assert_eq!(done["word"], json!({ "from": "행전실", "to": "행정실", "count": 4 }));
+    assert_eq!((&done["recId"], &done["lines"][1]["startMs"]), (&json!(id), &json!(10)), "시각과 줄 번호는 그대로");
+    // 파일에 남아 다시 열어도 그대로다. 쓰다 만 임시 파일은 없다.
+    assert_eq!(texts(&cmd(&t, "rec_open", json!({ "recId": id })).unwrap()["lines"]), want);
+    assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    // 되돌리면 손수 고친 한 곳만 남는다.
+    let back = cmd(&t, "rec_edit", json!({ "recId": id, "edits": done["undo"] })).unwrap();
+    assert_eq!(texts(&back["lines"]), [want[0], talk[1], talk[2], talk[3]]);
+    assert_eq!((&back["word"], &back["undo"]), (&Value::Null, &json!([])));
+    assert_eq!(texts(&cmd(&t, "rec_open", json!({ "recId": id })).unwrap()["lines"])[1], talk[1]);
+    // 되돌리기를 또 눌러도 바뀌지 않는다(그 글이 아니다).
+    assert_eq!(cmd(&t, "rec_edit", json!({ "recId": id, "edits": done["undo"] })).unwrap_err(), ErrorCode::BadArgs);
+    // 한 줄에 두 번: 하나만 고치면 나머지도 바뀌고, 되돌리면 그 하나만 남는다.
+    let done = edit(&t, id, 2, talk[2], "그날 행정실, 행전실").unwrap();
+    assert_eq!(texts(&done["lines"])[2], "그날 행정실, 행정실");
+    let back = cmd(&t, "rec_edit", json!({ "recId": id, "edits": done["undo"] })).unwrap();
+    assert_eq!(texts(&back["lines"])[1..3], [talk[1], "그날 행정실, 행전실"]);
+}
+
+#[test]
+fn edit_checks_what_the_screen_saw() {
+    let t = env();
+    let (doc, _) = open_doc(&t);
+    let (info, dir) = record(&t, &doc, 200);
+    let id = info["recId"].as_str().unwrap();
+    assert_eq!(edit(&t, id, 0, "", "글").unwrap_err(), ErrorCode::NotFound, "글이 없는 녹음");
+    write_lines(&dir, json!([{ "startMs": 0, "endMs": 10, "text": "하나" }, { "startMs": 10, "endMs": 20, "text": "둘" }]));
+    let file = std::fs::read(dir.join("transcript.json")).unwrap();
+    for (bad, code) in [("../x", ErrorCode::BadArgs), ("nope", ErrorCode::BadArgs), ("1-0", ErrorCode::NotFound)] {
+        assert_eq!(edit(&t, bad, 0, "하나", "글").unwrap_err(), code, "{bad}");
+    }
+    assert_eq!(edit(&t, id, 0, "다른 글", "글").unwrap_err(), ErrorCode::BadArgs, "그사이 달라졌다");
+    assert_eq!(edit(&t, id, 9, "하나", "글").unwrap_err(), ErrorCode::BadArgs, "없는 줄");
+    assert_eq!(edit(&t, id, 0, "하나", &"가".repeat(2001)).unwrap_err(), ErrorCode::BadArgs, "너무 긴 줄");
+    assert_eq!(std::fs::read(dir.join("transcript.json")).unwrap(), file, "거절하면 쓰지 않는다");
+    // 비운 줄은 자리를 지킨다(요약의 근거가 줄 번호를 쓴다).
+    let done = edit(&t, id, 0, "하나", " ").unwrap();
+    assert_eq!((texts(&done["lines"]), &done["word"]), (vec!["", "둘"], &Value::Null));
+    assert_eq!(cmd(&t, "rec_open", json!({ "recId": id })).unwrap()["item"]["firstText"], "둘");
+}
+
+#[test]
+fn word_list_is_kept_private_and_within_limits() {
+    let t = env();
+    let words = || cmd(&t, "rec_words", json!({})).unwrap()["words"].clone();
+    let set = |w: Value| cmd(&t, "rec_words_set", json!({ "words": w }));
+    assert_eq!(words(), json!([]));
+    assert_eq!(set(json!([" 행정실 ", "", "김\t민수", "행정실", "  "])).unwrap(), json!({ "words": ["행정실", "김 민수"] }));
+    assert_eq!(words(), json!(["행정실", "김 민수"]));
+    let file = t.data.join("words.json");
+    #[cfg(unix)]
+    assert_eq!(mode(&file), 0o600);
+    // 한도를 넘으면 자르지 않고 거절하고, 있던 것은 그대로다.
+    assert_eq!(set(json!(["가".repeat(41)])).unwrap_err(), ErrorCode::BadArgs);
+    let many: Vec<String> = (0..201).map(|n| format!("낱말{n}")).collect();
+    assert_eq!(set(json!(many)).unwrap_err(), ErrorCode::BadArgs);
+    assert_eq!(words(), json!(["행정실", "김 민수"]));
+    set(json!(many[..200])).unwrap();
+    assert_eq!(words().as_array().unwrap().len(), 200);
+    // 모두 제거가 지우는 동안에는 쓰지 않는다.
+    let hold = t.core.config().recorder.hold_start().unwrap();
+    assert_eq!(set(json!([])).unwrap_err(), ErrorCode::RecBusy);
+    drop(hold);
+    // 깨진 파일은 빈 목록이고, 다시 적으면 낫는다.
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(words(), json!([]));
+    assert_eq!(set(json!(["교무실"])).unwrap(), json!({ "words": ["교무실"] }));
+    assert_eq!(words(), json!(["교무실"]));
+}
+
 #[test]
 fn deleting_takes_only_our_files() {
     let t = env();

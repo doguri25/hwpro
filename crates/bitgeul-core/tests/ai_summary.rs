@@ -287,6 +287,77 @@ fn summary_reused_without_second_call() {
     assert_eq!(ai.summary_calls(), 4);
 }
 
+fn edit(t: &Env, id: &str, edits: Value, spread: bool) -> Value {
+    dispatch(&t.core, "rec_edit", json!({ "recId": id, "edits": edits, "spread": spread })).unwrap()
+}
+
+/// `rec_edit`가 찾는 온전한 녹음(메타까지).
+fn full_recording(t: &Env, texts: &[&str]) -> (String, PathBuf) {
+    let (id, dir) = recording(t, texts);
+    let meta = store::RecMeta {
+        version: 1, rec_id: id.clone(), archive_id: None, started_at_ms: 1_700_000_000_000, ms: 15_000, sample_rate: 16_000, finished: true,
+    };
+    store::write_meta(&dir, &meta).unwrap();
+    (id, dir)
+}
+
+/// 고친 글로 요약하고, 만들어 둔 요약은 글을 고쳐도 다시 보내지 않고 바뀌었다고만 알린다.
+#[test]
+fn edited_text_is_summarized_and_old_summary_is_marked_stale() {
+    let ai = fake();
+    let t = env(Some(ai.clone()));
+    let (id, _) = full_recording(&t, &["행전실에서 모읍니다.", "행전실로 주세요.", "좋습니다."]);
+    let done = edit(&t, &id, json!([{ "line": 0, "was": "행전실에서 모읍니다.", "text": "행정실에서 모읍니다." }]), true);
+    let first = summarize(&t.core, &id).unwrap();
+    let sent = ai.last_user().unwrap();
+    assert!(sent.contains(">행정실에서 모읍니다.<") && sent.contains(">행정실로 주세요.<") && !sent.contains("행전실"), "{sent}");
+    assert!(first.get("stale").is_none());
+    // 함께 바꾼 것을 되돌렸다: 요약은 그대로 주고 바뀌었다고 알린다. 보내지 않는다.
+    let back = edit(&t, &id, done["undo"].clone(), false);
+    let mut stale = summarize(&t.core, &id).unwrap();
+    assert_eq!(stale["stale"], true);
+    stale.as_object_mut().unwrap().remove("stale");
+    assert_eq!(stale, first);
+    // 만들 때의 글로 돌아오면 바뀐 것이 아니다.
+    edit(&t, &id, json!([{ "line": 1, "was": back["lines"][1]["text"], "text": "행정실로 주세요." }]), false);
+    assert_eq!(summarize(&t.core, &id).unwrap(), first);
+    assert_eq!(ai.summary_calls(), 1);
+    // 다시 요약하면 고친 글로 새로 만든다.
+    edit(&t, &id, json!([{ "line": 2, "was": "좋습니다.", "text": "그럽시다." }]), false);
+    let again = dispatch(&t.core, "ai_summarize", json!({ "recId": id, "again": true })).unwrap();
+    assert!(again.get("stale").is_none() && ai.last_user().unwrap().contains("그럽시다."));
+    assert_eq!(summarize(&t.core, &id).unwrap(), again);
+    assert_eq!(ai.summary_calls(), 2);
+}
+
+/// 요약을 기다리는 사이 글을 고쳤으면, 온 요약에도 바뀌었다고 적힌다.
+#[test]
+fn edit_while_summarizing_marks_the_answer_stale() {
+    let g = gated();
+    let (id, _) = full_recording(&g.t, &TALK);
+    let h = spawn_summary(&g.t, &id);
+    assert_eq!(g.entered.recv_timeout(SETTLE).unwrap(), "summary");
+    edit(&g.t, &id, json!([{ "line": 2, "was": TALK[2], "text": "그럽시다." }]), true);
+    g.summary.send(()).unwrap();
+    let v = h.join().unwrap().unwrap();
+    assert_eq!(v["stale"], true);
+    assert_eq!(summarize(&g.t.core, &id).unwrap(), v, "만들어 둔 것을 준다");
+}
+
+/// 낱말 목록에는 사람 이름이 들 수 있다. 요약 요청에 싣지 않는다.
+#[test]
+fn word_list_is_never_sent_to_ai() {
+    let ok = json!({ "summary": "요약", "decisions": [], "todos": [] }).to_string();
+    let (base, _, rx) = serve(message(&ok, "end_turn"), Duration::ZERO);
+    let t = env(Some(Arc::new(ClaudeProvider::new(with_key()).with_test_server(&base).unwrap())));
+    dispatch(&t.core, "rec_words_set", json!({ "words": ["김가상", "가상초등학교 행정실"] })).unwrap();
+    let (id, _) = recording(&t, &TALK);
+    summarize(&t.core, &id).unwrap();
+    let body = rx.recv_timeout(Duration::from_secs(5)).unwrap().to_string();
+    assert!(body.contains("발표 자료는 제가 모으겠습니다."));
+    assert!(!body.contains("김가상") && !body.contains("가상초등학교"), "낱말 목록을 보냈다");
+}
+
 #[test]
 fn summary_empty_transcript_not_sent() {
     let ai = fake();
@@ -694,7 +765,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
     let line = RecLine { start_ms: 1, end_ms: 2, text: text() };
     let item = Item { text: text(), sources: vec![], grounded: false };
     let todo = Todo { text: text(), owner: Some(text()), due: Some(text()), sources: vec![], grounded: false };
-    let resp = SummaryResp { rec_id: "1-0".into(), summary: text(), decisions: vec![item.clone()], todos: vec![todo.clone()] };
+    let resp = SummaryResp { rec_id: "1-0".into(), summary: text(), decisions: vec![item.clone()], todos: vec![todo.clone()], stale: false };
     let para = ParaText { at: at.clone(), text: text() };
     let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
     let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text() };

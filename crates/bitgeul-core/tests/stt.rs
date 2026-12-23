@@ -386,6 +386,66 @@ fn refine_replaces_lines_and_bumps_rev() {
     assert_eq!(saved(&t, &id).unwrap(), ["고른 글"]);
 }
 
+/// 받아 적은 글은 정밀 전사까지 끝난 뒤에만 고친다. 고친 글은 방금 녹음의 줄에도 보이고(`rev`), 다시 받아 적으면 사라진다.
+#[test]
+fn edit_waits_for_the_refine_and_shows_in_status() {
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    let e = ear(true, move |pcm, how| match how.pass {
+        Pass::Live => line("거친 글", pcm),
+        Pass::Refine => {
+            wait_until("시험이 열어 줌", LONG, || g.load(Ordering::SeqCst));
+            line("고른 글", pcm)
+        }
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let edit = |id: &str, was: &str, text: &str| {
+        cmd(&t, "rec_edit", json!({ "recId": id, "edits": [{ "line": 0, "was": was, "text": text }], "spread": true }))
+    };
+    let id = start(&t, &doc);
+    mic.push(4.0, 0.3);
+    wait_status(&t, "글", |s| !s["tail"].is_null());
+    assert_eq!(edit(&id, "거친 글", "고친 글").unwrap_err(), ErrorCode::RecBusy, "녹음 중");
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    assert_eq!(status(&t)["stage"], "refine");
+    assert_eq!(edit(&id, "거친 글", "고친 글").unwrap_err(), ErrorCode::RecBusy, "다시 듣는 중");
+    go.store(true, Ordering::SeqCst);
+    wait_status(&t, "바로잡음", |s| s["transcribing"] == false);
+    assert_eq!(texts(&edit(&id, "고른 글", "고친 글").unwrap()["lines"]), ["고친 글"]);
+    let st = status(&t);
+    assert_eq!((texts(&st["lines"]), &st["rev"]), (vec!["고친 글"], &json!(2)));
+    assert_eq!(saved(&t, &id).unwrap(), ["고친 글"]);
+    cmd(&t, "rec_transcribe", json!({ "recId": id })).unwrap();
+    let st = wait_status(&t, "다시 받아 적음", |s| s["transcribing"] == false);
+    assert_eq!((texts(&st["lines"]), saved(&t, &id).unwrap()), (vec!["고른 글"], vec!["고른 글".to_string()]));
+}
+
+/// 낱말 목록은 받아 적기를 시작할 때 읽는다: 녹음하는 사이 고친 목록은 다음 것부터 쓴다.
+#[test]
+fn word_list_reaches_the_next_transcription() {
+    /// 정밀 전사였는가와, 그때 받은 낱말 목록.
+    type Heard = Vec<(bool, Vec<String>)>;
+    let heard = Arc::new(Mutex::new(Heard::new()));
+    let h = heard.clone();
+    let e = ear(true, move |pcm, how| {
+        h.lock().unwrap().push((how.pass == Pass::Refine, how.words.to_vec()));
+        line("글", pcm)
+    });
+    let (t, mic, doc) = ear_env(&e);
+    let set = |w: &[&str]| cmd(&t, "rec_words_set", json!({ "words": w })).unwrap();
+    set(&["행정실", "김민수"]);
+    let id = start(&t, &doc);
+    set(&["교무실"]);
+    mic.push(3.0, 0.3);
+    cmd(&t, "rec_stop", json!({})).unwrap();
+    wait_status(&t, "끝", |s| s["transcribing"] == false);
+    let first = std::mem::take(&mut *heard.lock().unwrap());
+    assert!(first.iter().any(|(refine, _)| *refine) && first.iter().all(|(_, w)| *w == ["행정실", "김민수"]));
+    cmd(&t, "rec_transcribe", json!({ "recId": id })).unwrap();
+    wait_status(&t, "끝", |s| s["transcribing"] == false);
+    assert!(heard.lock().unwrap().iter().all(|(_, w)| *w == ["교무실"]));
+}
+
 /// 정밀 전사가 말이 있는 자리를 글 없이 넘기면(긴 조각에서 인식기가 그럴 때가 있다) 그 자리의 실시간 줄을 남긴다.
 #[test]
 fn refine_never_drops_what_was_already_heard() {

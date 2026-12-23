@@ -29,6 +29,7 @@ import {
   isHistoryRestored,
   isHistorySvg,
   isRecAudio,
+  isRecEdited,
   isMoved,
   isPageSvg,
   isPageNumberState,
@@ -85,6 +86,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['history_diff', isHistoryDiff],
   ['history_restored', isHistoryRestored],
   ['rec_audio', isRecAudio],
+  ['rec_edited', isRecEdited],
 ];
 
 const READY = {
@@ -823,6 +825,15 @@ describe('M3g 지난 모습 규약', () => {
     expect(isRecAudio({ ...a, ms: -1 })).toBe(false);
     expect(isRecAudio({ ...a, extra: 1 })).toBe(false);
     expect(isRecAudio({ wav: '', fromMs: 0, ms: 0 })).toBe(false);
+  });
+
+  test('isRecEdited는 모양이 다르면 거절한다', () => {
+    const a = find('rec_edited.json');
+    expect(isRecEdited(a)).toBe(true);
+    expect(isRecEdited({ ...a, word: null, undo: [] })).toBe(true);
+    expect(isRecEdited({ ...a, word: { from: '가', to: '나' } })).toBe(false);
+    expect(isRecEdited({ ...a, undo: [{ line: -1, was: '', text: '' }] })).toBe(false);
+    expect(isRecEdited({ ...a, extra: 1 })).toBe(false);
   });
 
   test('isHistorySvg·isHistoryDiff·isHistoryRestored는 모양이 다르면 거절한다', () => {

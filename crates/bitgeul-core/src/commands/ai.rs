@@ -25,6 +25,7 @@
 //! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
 //!   todos: [{ text, owner?, due?, sources, grounded }] }`. 받아 적은 글만 가려서 보낸다(소리는 보내지 않는다).
 //!   같은 전사로 만들어 둔 `summary.json`이 있고 `again`이 아니면 보내지 않고 그것을 준다(키가 없어도 된다).
+//!   만든 뒤 사용자가 글을 고쳤으면(`rec_edit`) 그래도 그것을 주고 `stale: true`를 붙인다.
 //! - 거절: 번호 꼴이 틀리면 `BAD_ARGS`(경로를 짜기 전), 그 녹음 폴더에 아직 쓰고 있으면(녹음 중·멈추는 중·멈춘 뒤 받아 적기
 //!   마무리 중) `REC_BUSY`, 받아 적은 글이 없으면 `NO_TRANSCRIPT`, 20만 자를 넘으면 `BAD_ARGS`, 앞 요약이 아직 돌고 있으면
 //!   `AI_BUSY`, 그만뒀으면 `AI_CANCELLED`, 나머지는 고치기와 같다.
@@ -225,9 +226,13 @@ fn summarize(core: &Core, a: SummarizeArgs) -> Result<summary::SummaryResp, Erro
             return Ok(saved);
         }
     }
-    let resp = lane.run(ticket, req.clone(), provider(core))?;
+    let mut resp = lane.run(ticket, req.clone(), provider(core))?;
+    let _one = store::text_lock();
+    // 요약하는 사이 글을 고쳤을 수 있다.
+    let now = read_transcript(&cfg.data_dir, &req.rec_id).map_or_else(|| req.lines.clone(), |t| t.lines);
     // 저장은 덤이다: 못 해도(그사이 폴더가 지워짐 등) 답은 준다.
-    let _ = summary::save(&dir, &req, &resp);
+    let _ = summary::save(&dir, &req, &resp, &now);
+    resp.stale = now != req.lines;
     Ok(resp)
 }
 

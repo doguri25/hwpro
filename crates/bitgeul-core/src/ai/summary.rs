@@ -9,7 +9,8 @@
 //! - 틀에 안 맞거나 한도([`MAX_ITEMS`]·[`MAX_SUMMARY`]·[`MAX_ITEM`]·[`MAX_FIELD`])를 넘거나 요약 글이 비면 답 전체가 `AI_REFUSED`.
 //! - 받아 적은 글이 비었으면 보내지 않고 `NO_TRANSCRIPT`, [`MAX_CHARS`]자를 넘으면 자르지 않고 `BAD_ARGS`(고치기와 같은 코드).
 //!
-//! 보관: 녹음 폴더의 `summary.json`에 전사의 해시와 함께 둔다([`save`]·[`load`]). 전사가 바뀌면 쓰지 않는다.
+//! 보관: 녹음 폴더의 `summary.json`에 전사의 해시와 함께 둔다([`save`]·[`load`]). 다시 받아 적어 전사가 바뀌면 쓰지 않는다.
+//! 사용자가 글을 고친 것이면([`follow`]) 그대로 두고 `stale`로 알린다: 고칠 때마다 AI에 다시 보내지 않는다.
 //! 도는 자리: [`SummaryLane`] — 고치기와 따로 된 스레드 하나(동시에 하나), 따로 된 취소 번호표.
 //! 오류·로그 어디에도 경로·전사 글·키를 싣지 않는다.
 
@@ -130,6 +131,9 @@ pub struct SummaryResp {
     pub summary: String,
     pub decisions: Vec<Item>,
     pub todos: Vec<Todo>,
+    /// 이 요약을 만든 뒤 받아 적은 글을 고쳤다. 아니면 답에서 빠진다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -287,7 +291,7 @@ fn check(answer: &str, req: &SummaryReq, mapping: &Mapping) -> Result<SummaryRes
         let sources = sources(&raw.sources, &req.lines);
         todos.push(Todo { text, owner, due, grounded: known && !sources.is_empty(), sources });
     }
-    Ok(SummaryResp { rec_id: req.rec_id.clone(), summary, decisions, todos })
+    Ok(SummaryResp { rec_id: req.rec_id.clone(), summary, decisions, todos, stale: false })
 }
 
 /// 줄바꿈·제어 문자·겹친 빈칸을 빈칸 하나로(문서에 한 문단으로 들어간다).
@@ -324,10 +328,13 @@ fn line_index(id: &str) -> Option<usize> {
 struct Saved {
     version: u32,
     transcript_lines: usize,
+    /// 지금 전사의 해시.
     transcript_hash: String,
+    /// 요약을 만든 글의 해시. 그 뒤 글을 고쳤을 때만 있다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made_from: Option<String>,
     result: SummaryResp,
 }
-
 const SAVED_VERSION: u32 = 1;
 
 /// 전사 내용(줄마다의 시각과 글)의 SHA-256(16진).
@@ -342,27 +349,59 @@ fn transcript_hash(lines: &[RecLine]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 이 전사로 만들어 둔 요약. 없거나 읽히지 않거나 전사가 바뀌었으면 `None`.
-pub fn load(dir: &Path, req: &SummaryReq) -> Option<SummaryResp> {
+fn read_saved(dir: &Path) -> Option<Saved> {
     let bytes = std::fs::read(dir.join(store::SUMMARY_FILE)).ok()?;
-    let s: Saved = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_saved(dir: &Path, saved: &Saved) -> Result<(), ErrorCode> {
+    let bytes = serde_json::to_vec_pretty(saved).map_err(|_| ErrorCode::WriteFailed)?;
+    store::write_private(&dir.join(store::SUMMARY_FILE), &bytes)
+}
+
+/// 이 전사로 만들어 둔 요약. 없거나 읽히지 않거나 다시 받아 적어 전사가 바뀌었으면 `None`. 글을 고친 것이면 `stale`이 참이다.
+pub fn load(dir: &Path, req: &SummaryReq) -> Option<SummaryResp> {
+    let s = read_saved(dir)?;
     let same = s.version == SAVED_VERSION
         && s.transcript_lines == req.lines.len()
         && s.result.rec_id == req.rec_id
         && s.transcript_hash == transcript_hash(&req.lines);
-    same.then_some(s.result)
+    same.then_some(SummaryResp { stale: s.made_from.is_some(), ..s.result })
 }
 
 /// 요약을 녹음 폴더에 둔다. 폴더가 그사이 지워졌으면 다시 만들지 않고 실패한다(부르는 쪽은 답만 준다).
-pub fn save(dir: &Path, req: &SummaryReq, resp: &SummaryResp) -> Result<(), ErrorCode> {
+/// `now`는 지금 전사다: 요약하는 사이 글을 고쳤으면 `req`와 다르고, 그때는 고친 글을 따른다([`follow`]).
+pub fn save(dir: &Path, req: &SummaryReq, resp: &SummaryResp, now: &[RecLine]) -> Result<(), ErrorCode> {
     let saved = Saved {
         version: SAVED_VERSION,
         transcript_lines: req.lines.len(),
         transcript_hash: transcript_hash(&req.lines),
-        result: resp.clone(),
+        made_from: None,
+        result: SummaryResp { stale: false, ..resp.clone() },
     };
-    let bytes = serde_json::to_vec_pretty(&saved).map_err(|_| ErrorCode::WriteFailed)?;
-    store::write_private(&dir.join(store::SUMMARY_FILE), &bytes)
+    // 줄의 시각까지 같아야 고친 글이다(다시 받아 적은 글이면 근거 줄이 맞지 않는다).
+    let edited = now.len() == req.lines.len() && now.iter().zip(&req.lines).all(|(a, b)| a.start_ms == b.start_ms);
+    write_saved(dir, &if edited { moved(saved, now) } else { saved })
+}
+
+/// 글을 고쳤을 때 만들어 둔 요약이 새 글을 따르게 한다(내용은 그대로, 다음 [`load`]부터 `stale`). 고친 것을 모두 되돌려
+/// 만들 때의 글이 되면 다시 `stale`이 아니다. 요약이 없거나 `before`의 것이 아니면 아무것도 하지 않는다.
+pub fn follow(dir: &Path, before: &[RecLine], after: &[RecLine]) {
+    if let Some(s) = read_saved(dir).filter(|s| s.version == SAVED_VERSION && s.transcript_hash == transcript_hash(before)) {
+        // 못 적으면 다음 요약 때 새로 만든다(예전과 같다).
+        let _ = write_saved(dir, &moved(s, after));
+    }
+}
+
+/// 줄은 그대로이고 글만 바뀐 전사로 옮긴다.
+fn moved(mut s: Saved, now: &[RecLine]) -> Saved {
+    let hash = transcript_hash(now);
+    if hash != s.transcript_hash {
+        let made = s.made_from.take().unwrap_or(s.transcript_hash);
+        s.made_from = (made != hash).then_some(made);
+        s.transcript_hash = hash;
+    }
+    s
 }
 
 // ---- 도는 자리 ----
