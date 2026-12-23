@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use rhwp::model::table::{CellSizeAxis, Table};
+use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
 use super::grid::Grid;
@@ -130,32 +130,8 @@ fn set_total(table: &mut Table, height: i64) {
     }
 }
 
-/// hwp를 고치는 동안 rhwp는 처음 잰 줄 높이를 하한으로 삼는다. 그대로 두면 줄인 줄이 다시 열 때까지 옛 높이로 보인다.
-/// rhwp의 '같게 나누기'는 그 하한을 버린다. 칸 하나만 골라 부르면 표는 그대로다(그 칸의 높이와 표 높이는 부른 쪽이 다시 적는다).
-fn forget_floor(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<(), EngineError> {
-    let tbl = model(core, table)?;
-    // 줄마다 시작하는 칸이 있고 칸이 줄·칸 차례여야 rhwp가 격자와 칸 순번을 바꾸지 않는다.
-    let sorted = tbl.cells.windows(2).all(|c| (c[0].row, c[0].col) < (c[1].row, c[1].col));
-    let every = (0..tbl.row_count).all(|r| tbl.cells.iter().any(|c| c.row == r));
-    let Some(c) = tbl.cells.first().filter(|_| sorted && every && at.in_body()) else { return Ok(()) };
-    let block = (c.row, c.col, c.row + c.row_span.max(1) - 1, c.col + c.col_span.max(1) - 1);
-    let (height, size) = (c.height, (tbl.row_count, tbl.col_count, tbl.cells.len()));
-    let (s, p) = (at.section as usize, at.para as usize);
-    // 되지 않는 표(그림으로 그린 테두리가 있는 표)에서는 하한이 남는다.
-    drop(core.equalize_table_cell_sizes_native(s, p, at.control(), block, CellSizeAxis::Height));
-    let tbl = model_mut(core, table)?;
-    if (tbl.row_count, tbl.col_count, tbl.cells.len()) != size {
-        return Err(bad_args("줄 높이: 격자가 바뀜"));
-    }
-    tbl.cells[0].height = height;
-    Ok(())
-}
-
 /// 칸 높이와 표 높이를 적고 다시 짜게 한다.
 fn write(core: &mut DocumentCore, at: &TableAt, table: &TableRef, cells: &[(usize, i64)], total: i64) -> Result<(), EngineError> {
-    if core.document().layout_profile().hwp5_container() {
-        forget_floor(core, at, table)?;
-    }
     let resize = |core: &mut DocumentCore, json: Vec<serde_json::Value>| {
         core.resize_table_cells_by_cell_path_native(at.section as usize, at.para as usize, &at.path, &serde_json::Value::Array(json).to_string())
             .map(drop)
@@ -183,8 +159,9 @@ fn set_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, b
     let hit: Vec<Option<i64>> = before.rows.chosen(top, bottom).iter().map(|n| (*n > 0).then_some(n * height)).collect();
     let sum = |rows: &[i64]| rows.iter().sum::<i64>() + before.rows.gap * (rows.len() as i64 + 1);
     let chosen = |now: &Bands| -> Vec<i64> { (0..hit.len()).filter(|b| hit[*b].is_some()).map(|b| now.heights[b]).collect() };
-    // 글 높이는 그려 봐야 안다. 글자처럼 놓인 표는 표 높이가 작으면 줄을 줄이고, 아니면 크면 늘이므로 그 반대쪽으로 어림한다.
-    let tac = tbl.common.treat_as_char;
+    // 글 높이는 그려 봐야 안다. 본문에 글자처럼 놓인 표는 표 높이가 작으면 줄을 줄이고, 그 밖의 표(칸 안의 표도)는 크면 끝 줄을 늘이므로
+    // 그 반대쪽으로 어림한다.
+    let tac = tbl.common.treat_as_char && at.in_body();
     let guess: Vec<i64> = hit.iter().zip(was).map(|(h, w)| h.map_or(*w, |h| if tac { h.max(*w) } else { h })).collect();
     let aim: Vec<i64> = hit.iter().zip(was).map(|(h, w)| h.unwrap_or(*w)).collect();
     let mut ask = hit.clone();
