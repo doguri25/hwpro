@@ -277,6 +277,7 @@ pub(crate) fn exec(
         | EditCmd::TableCreate { .. }
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
+        | EditCmd::TableTitle { .. }
         | EditCmd::TableDelete { .. } => Err(EngineError::bad_position()),
     }
 }

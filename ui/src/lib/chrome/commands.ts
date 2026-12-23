@@ -14,7 +14,7 @@ import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
-import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
+import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
 import type { CommandItem } from './commandList';
 import { NEW_DOC_TEXT } from './newDocText';
 
@@ -100,9 +100,9 @@ export function parseCommand(text: string): BarCommand {
   // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
   const feature = Object.hasOwn(FEATURE_NAMES, name.toLowerCase()) ? FEATURE_NAMES[name.toLowerCase()] : undefined;
   if (feature) return { kind: feature, arg: rest };
+  if (isTableCmd(name, rest)) return { kind: 'table', name, arg: rest };
   // `/제목`·`/본문`은 마크다운에서만 되는 이름이다. 다른 형식에서는 모양 명령의 길이 없는 명령이라고 알린다.
   if (isFormatCmdName(name) || isBlockCmdName(name)) return { kind: 'format', name, arg: (m?.[2] ?? '').trim() };
-  if (isTableCmdName(name)) return { kind: 'table', name, arg: (m?.[2] ?? '').trim() };
   return { kind: 'unknown', name };
 }
 

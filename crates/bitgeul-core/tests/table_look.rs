@@ -13,13 +13,14 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::Need;
 use bitgeul_core::protocol::{
     CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, ErrorCode, PicRef, TableRef, TextPos, CELL_PAD_MAX_HU,
+    TITLE_ROWS_MAX,
 };
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::Padding;
-use rhwp::model::table::{Cell, Table, VerticalAlign};
+use rhwp::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 use rhwp::DocumentCore;
 
 /// 제품 저장 길. 거절되면 그 갈래 이름.
@@ -240,6 +241,135 @@ fn pad_refuses_what_leaves_no_room() {
     assert_eq!(code(CellPad { top: Some(CELL_PAD_MAX_HU + 1), ..CellPad::default() }), ErrorCode::BadArgs);
     assert_eq!(code(CellPad { left: max, right: max, ..CellPad::default() }), ErrorCode::TableTooNarrow);
     assert!(save(&mut e).unwrap() == o, "거절하면 문서는 그대로다");
+}
+
+/// 쪽을 넘는 `rows`줄 표가 든 문서와 그 표. `edit`로 표를 더 고친 뒤 저장한 것이다.
+fn long_table(hwpx: bool, rows: u16, edit: impl Fn(&mut Table)) -> (Vec<u8>, TableRef) {
+    let mut e = DocEngine::open(&table_fixture2(hwpx)).unwrap();
+    let r = apply(&mut e, &EditCmd::TableCreate { at: TextPos { section: 0, para: 1, offset: 0, cell: vec![] }, rows, cols: 2 });
+    let t = PicRef { section: 0, para: r.caret.pos.para, cell: vec![], control: r.caret.pos.cell[0].control };
+    let mut core = DocumentCore::from_bytes(&save(&mut e).unwrap()).unwrap();
+    let doc = core.document_mut();
+    doc.sections[0].raw_stream = None;
+    let Control::Table(m) = &mut doc.sections[0].paragraphs[t.para as usize].controls[t.control as usize] else { panic!("표") };
+    edit(m);
+    (if hwpx { core.export_hwpx_native().unwrap() } else { core.export_hwp_native().unwrap() }, t)
+}
+
+/// 쪽마다 그 쪽에 보이는 표 `t`의 줄(첫 칸이 보이는 줄, 위에서부터).
+fn rows_by_page(e: &mut DocEngine, t: &TableRef) -> Vec<Vec<u16>> {
+    let n = e.core_for_test().page_count();
+    let items = (0..n).flat_map(|p| e.tables(&[p]).unwrap().pages).flat_map(|p| p.tables).filter(|i| i.at == *t);
+    items
+        .map(|i| {
+            let mut v: Vec<(i64, u16)> = i.cells.iter().filter(|c| c.col == 0).map(|c| ((c.y * 10.0) as i64, c.row)).collect();
+            v.sort_unstable();
+            v.into_iter().map(|(_, r)| r).collect()
+        })
+        .collect()
+}
+
+fn title(e: &mut DocEngine, t: &TableRef) -> (u16, bool) {
+    let n = e.core_for_test().page_count();
+    let item = (0..n).flat_map(|p| e.tables(&[p]).unwrap().pages).flat_map(|p| p.tables).find(|i| i.at == *t).unwrap();
+    (item.title_rows, item.splits)
+}
+
+#[test]
+fn title_rows_repeat_on_every_page() {
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let (o, t) = long_table(hwpx, 100, |_| {});
+        let mut e = DocEngine::open(&o).unwrap();
+        let plain = rows_by_page(&mut e, &t);
+        assert!(plain.len() > 1 && plain[1][0] > 0, "{what}: 처음에는 되풀이가 없다 {plain:?}");
+        assert_eq!(title(&mut e, &t), (0, true), "{what}");
+        let set = |rows| EditCmd::TableTitle { table: t.clone(), rows };
+        for rows in [2u16, 1] {
+            let r = apply(&mut e, &set(rows));
+            assert_eq!(r.cells, None, "{what}");
+            assert_eq!(title(&mut e, &t).0, rows, "{what}");
+            let now = rows_by_page(&mut e, &t);
+            let head: Vec<u16> = (0..rows).collect();
+            for (k, v) in now.iter().enumerate() {
+                assert_eq!(v[..rows as usize], head[..], "{what} {rows}줄, 조각 {k}: 맨 위에 제목 줄이 있다");
+                assert!(v[rows as usize] >= rows, "{what} {rows}줄, 조각 {k}: 정한 줄까지만 되풀이된다");
+            }
+            let mut body: Vec<u16> = now.iter().flat_map(|v| v[rows as usize..].to_vec()).collect();
+            body.dedup();
+            assert_eq!(body, (rows..100).collect::<Vec<_>>(), "{what}: 빠지거나 겹치는 줄이 없다");
+            let rev = e.revision();
+            apply(&mut e, &set(rows));
+            assert_eq!(e.revision(), rev, "{what}: 이미 그런 표면 할 일이 없다");
+            if rows == 2 {
+                saves_and_undoes(&mut e, &o, &what);
+                assert_eq!(rows_by_page(&mut e, &t), plain, "{what}: 되돌린 화면");
+                apply(&mut e, &set(2));
+            }
+        }
+        // 없애면 처음 모습이다.
+        apply(&mut e, &set(0));
+        assert_eq!((title(&mut e, &t), rows_by_page(&mut e, &t)), ((0, true), plain), "{what}");
+        let out = save(&mut e).unwrap();
+        assert!(looks(&DocumentCore::from_bytes(&out).unwrap()) == looks(e.core_for_test()), "{what}");
+        while e.undo(0).unwrap().is_some() {}
+        assert!(save(&mut e).unwrap() == o, "{what}: 모두 되돌리면 받은 바이트다");
+    }
+}
+
+#[test]
+fn title_follows_merged_cells_and_the_repeat_switch() {
+    for hwpx in [false, true] {
+        // 첫 칸이 두 줄에 걸치고, 되풀이가 꺼져 있고, 셋째 줄과 다섯째 줄에 제목 칸이 흩어져 있는 표.
+        let (o, t) = long_table(hwpx, 100, |m| {
+            m.repeat_header = false;
+            let gone = m.cells.iter().position(|c| (c.row, c.col) == (1, 0)).unwrap();
+            m.cells.remove(gone);
+            m.cells[0].row_span = 2;
+            m.cells[0].height *= 2;
+            m.cells.iter_mut().filter(|c| c.row == 2 || c.row == 4).for_each(|c| c.set_header(true));
+            m.rebuild_grid();
+        });
+        let mut e = DocEngine::open(&o).unwrap();
+        assert_eq!(title(&mut e, &t).0, 0);
+        apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 1 });
+        let m = table(e.core_for_test(), &t);
+        let heads: Vec<(u16, u16)> = m.cells.iter().filter(|c| c.is_header).map(|c| (c.row, c.col)).collect();
+        assert_eq!(heads, [(0, 0), (0, 1), (1, 1), (4, 0), (4, 1)], "hwpx={hwpx}: 걸친 줄까지 제목, 바로 아래의 것은 끄고 떨어진 것은 둔다");
+        assert!(m.repeat_header);
+        assert_eq!(title(&mut e, &t).0, 2);
+        saves_and_undoes(&mut e, &o, "걸친 제목");
+        let rev = e.revision();
+        apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 0 });
+        assert_eq!(e.revision(), rev, "되풀이가 꺼진 표에는 없앨 제목 줄이 없다");
+        let mut code = |rows| e.apply(&[EditCmd::TableTitle { table: t.clone(), rows }], 0).expect_err("거절").code;
+        assert_eq!((code(TITLE_ROWS_MAX + 1), code(100), code(101)), (ErrorCode::BadArgs, ErrorCode::BadArgs, ErrorCode::BadPosition));
+        assert!(save(&mut e).unwrap() == o);
+    }
+}
+
+/// 쪽에서 나뉘지 않는다고 알리는 표는 정말로 한 쪽에만 놓인다.
+#[test]
+fn a_table_that_does_not_split_says_so() {
+    for hwpx in [false, true] {
+        for tac in [false, true] {
+            let (o, t) = long_table(hwpx, 100, |m| {
+                if tac {
+                    m.common.treat_as_char = true;
+                    m.common.attr |= 1;
+                    m.attr |= 1;
+                } else {
+                    m.page_break = TablePageBreak::None;
+                }
+            });
+            let mut e = DocEngine::open(&o).unwrap();
+            apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 1 });
+            assert_eq!(title(&mut e, &t), (1, false), "hwpx={hwpx} 글자처럼={tac}");
+            let pages = rows_by_page(&mut e, &t);
+            assert_eq!(pages.len(), 1, "hwpx={hwpx} 글자처럼={tac}: {pages:?}");
+            saves_and_undoes(&mut e, &o, "안 나뉘는 표");
+        }
+    }
 }
 
 #[test]

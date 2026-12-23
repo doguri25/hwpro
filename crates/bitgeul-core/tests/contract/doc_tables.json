@@ -28,6 +28,8 @@
           "depth": 0,
           "placeW": 600.0,
           "locked": false,
+          "titleRows": 1,
+          "splits": true,
           "cells": [
             {
               "row": 0,

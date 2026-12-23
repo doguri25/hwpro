@@ -43,6 +43,7 @@ pub(crate) fn is_table_cmd(cmd: &EditCmd) -> bool {
             | EditCmd::TableBorder { .. }
             | EditCmd::TableAlign { .. }
             | EditCmd::TablePad { .. }
+            | EditCmd::TableTitle { .. }
             | EditCmd::TableCreate { .. }
             | EditCmd::TableDelete { .. }
     )
@@ -62,6 +63,7 @@ pub(crate) fn table_of(cmd: &EditCmd) -> Option<&TableRef> {
         | EditCmd::TableBorder { table, .. }
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
+        | EditCmd::TableTitle { table, .. }
         | EditCmd::TableDelete { table } => Some(table),
         _ => None,
     }
@@ -131,7 +133,7 @@ pub(crate) fn exec_table(
         EditCmd::TableMerge { .. } | EditCmd::TableSplit { .. } => merge::exec(core, journal, cmd),
         EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
         EditCmd::TableFill { .. } | EditCmd::TableBorder { .. } => paint::exec(core, journal, cmd),
-        EditCmd::TableAlign { .. } | EditCmd::TablePad { .. } => look::exec(core, journal, cmd),
+        EditCmd::TableAlign { .. } | EditCmd::TablePad { .. } | EditCmd::TableTitle { .. } => look::exec(core, journal, cmd),
         EditCmd::TableCreate { .. } => create::exec_create(core, journal, cmd),
         EditCmd::TableDelete { .. } => create::exec_delete(core, journal, cmd),
         _ => Err(EngineError::bad_position()),
@@ -215,6 +217,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         | EditCmd::TableAlign { range, .. }
         | EditCmd::TablePad { range, .. } => in_range(range),
         EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
+        EditCmd::TableTitle { rows: n, .. } => *n <= rows,
         EditCmd::TableMoveLine { line, .. } => (1..=cols).contains(line),
         _ => true,
     };

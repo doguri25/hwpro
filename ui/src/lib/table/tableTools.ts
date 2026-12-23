@@ -23,6 +23,7 @@ export const TABLE_TOOL_TEXT = {
   middle: '가운데',
   bottom: '아래',
   pad: '여백',
+  title: '제목 줄',
 } as const;
 
 /** 둘째 줄을 연 쪽(`main`은 없음). */
@@ -89,6 +90,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     const sub: ToolItem[] = [
       ...ALIGNS.map((a): ToolItem => ({ id: ALIGN_PREFIX + a, label: TABLE_TOOL_TEXT[a], pressed: cells.length > 0 && cells.every((c) => c.align === a) })),
       { id: 'pad', label: TABLE_TOOL_TEXT.pad },
+      { id: table.titleRows > 0 ? 'title:off' : 'title:on', label: TABLE_TOOL_TEXT.title, pressed: table.titleRows > 0 },
       back,
     ];
     return { items, sub };
@@ -117,6 +119,8 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'border':
     case 'look': return { open: id };
     case 'back': return { open: 'main' };
+    case 'title:on': return cmd('제목', '줄');
+    case 'title:off': return cmd('제목', '줄 없음');
     case 'pad': return { bar: '/칸 여백 ' };
   }
   if (id.startsWith(FILL_PREFIX)) {

@@ -179,6 +179,7 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::InsertTextAfter { at: body(1, 4), control: 2, text: "글".into() },
         EditCmd::TableAlign { table: tbl_ref(), range: tbl_range(), align: CellAlign::Middle },
         EditCmd::TablePad { table: tbl_ref(), range: tbl_range(), pad: CellPad { left: Some(850), top: Some(0), ..CellPad::default() } },
+        EditCmd::TableTitle { table: tbl_ref(), rows: 1 },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -229,6 +230,8 @@ fn doc_tables() -> DocTables {
                     depth: 0,
                     place_w: 600.0,
                     locked: false,
+                    title_rows: 1,
+                    splits: true,
                     cells: vec![TableCellBox {
                         row: 0,
                         col: 0,
@@ -820,7 +823,8 @@ fn edit_cmds_roundtrip() {
             "DropNote",
             "InsertTextAfter",
             "TableAlign",
-            "TablePad"
+            "TablePad",
+            "TableTitle"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

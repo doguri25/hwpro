@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { CellSel, TableCellBox, TableItem, TextPos } from '../protocol';
-import { chosenCells, cursorCell, isTableCmdName, parseTableCmd, pickTableItem, toEdit, TABLE_COMMANDS, type TableCtx } from './tableCmds';
+import { chosenCells, cursorCell, isTableCmd, parseTableCmd, pickTableItem, toEdit, TABLE_COMMANDS, type TableCtx } from './tableCmds';
 import { TABLE_TEXT } from './tableText';
 
 const AT = { section: 0, para: 1, cell: [], control: 0 };
@@ -12,7 +12,7 @@ function box(row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 3 +
 function table(rows = 3, locked = false): TableItem {
   const cells: TableCellBox[] = [box(0, 0, 1, 2, 0), box(0, 2, 1, 1, 1)];
   for (let r = 1; r < rows; r++) for (let c = 0; c < 3; c++) cells.push(box(r, c, 1, 1, r * 3 + c));
-  return { at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 30, h: 30, rows, cols: 3, depth: 0, placeW: 30, locked, cells };
+  return { at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 30, h: 30, rows, cols: 3, depth: 0, placeW: 30, locked, titleRows: 0, splits: true, cells };
 }
 const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });
 const ctx = (over: Partial<TableCtx> = {}): TableCtx => ({ caret: pos(4), selection: null, table: table(), ...over });
@@ -32,8 +32,11 @@ describe('parseTableCmd', () => {
   test('non-table text is null', () => {
     expect(parseTableCmd('/굵게')).toBeNull();
     expect(parseTableCmd('')).toBeNull();
-    expect(isTableCmdName('표')).toBe(true);
-    expect(isTableCmdName('굵게')).toBe(false);
+    expect(isTableCmd('표', '')).toBe(true);
+    expect(isTableCmd('굵게', '')).toBe(false);
+    // `/제목 2`는 마크다운의 문단 명령이다.
+    for (const arg of ['', '2', '줄거리']) expect(isTableCmd('제목', arg), arg).toBe(false);
+    for (const arg of ['줄', '줄 2', '줄 없음']) expect(isTableCmd('제목', arg), arg).toBe(true);
   });
   test('/배경 노랑, #12ab34, 없음; bad color message', () => {
     expect(parseTableCmd('/배경 노랑')).toEqual({ name: '배경', color: '#fff2cc' });
@@ -68,7 +71,7 @@ describe('parseTableCmd', () => {
     }
   });
   test('table of commands has the names and groups', () => {
-    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '표지우기']);
+    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '제목 줄', '제목 줄 없음', '표지우기']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'insert').map((d) => d.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'delete').map((d) => d.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
   });
@@ -158,6 +161,26 @@ describe('toEdit', () => {
       say: '칸 여백 바꿈',
     });
     expect(pickTableItem({ id: 'tbl:칸 여백', name: '칸 여백' })).toEqual({ fill: '/칸 여백 ' });
+  });
+
+  test('/제목 줄: the top row, the selected top rows or a number', () => {
+    const at = (t: string, more: Partial<TableCtx> = {}) => run(t, ctx({ caret: pos(4), ...more }));
+    const title = (rows: number, say: string) => ({ cmd: { kind: 'TableTitle', table: AT, rows }, say });
+    const set = '제목 줄 정함. 표가 다음 쪽으로 이어지면 되풀이됩니다.';
+    expect(at('/제목 줄')).toEqual(title(1, set));
+    expect(at('/제목  줄 2')).toEqual(title(2, set));
+    expect(at('/제목 줄', { selection: sel(0, 1, 1, 1) })).toEqual(title(2, set));
+    expect(at('/제목 줄', { selection: sel(1, 0, 1, 1) })).toEqual({ error: TABLE_TEXT.titleTop });
+    expect(at('/제목 줄 3')).toEqual({ error: TABLE_TEXT.titleRows });
+    expect(at('/제목 줄', { selection: sel(0, 0, 2, 2) })).toEqual({ error: TABLE_TEXT.titleRows });
+    expect(at('/제목 줄 11', { table: { ...table(), rows: 100 } })).toEqual({ error: TABLE_TEXT.titleRows });
+    expect(at('/제목 줄 없음')).toEqual({ error: TABLE_TEXT.titleNone });
+    expect(at('/제목 줄 없음', { table: { ...table(), titleRows: 1 } })).toEqual(title(0, '제목 줄 없앰'));
+    expect(at('/제목 줄', { table: null })).toEqual({ error: TABLE_TEXT.notInTable });
+    for (const t of ['/제목 줄 0', '/제목 줄 둘', '/제목 줄 -1']) expect(parseTableCmd(t), t).toEqual({ error: TABLE_TEXT.titleArg });
+    // 보이는 것이 없는 표에서는 까닭을 말한다.
+    expect(at('/제목 줄', { table: { ...table(), splits: false } })).toEqual(title(1, '제목 줄 정함. 이 표는 쪽에서 나뉘지 않아 되풀이되지는 않습니다.'));
+    expect(pickTableItem({ id: 'tbl:제목 줄 없음', name: '제목 줄 없음' })).toEqual({ run: { name: '제목', arg: '줄 없음' } });
   });
 
   test('/칸 가운데 uses the selection, else the cursor cell', () => {

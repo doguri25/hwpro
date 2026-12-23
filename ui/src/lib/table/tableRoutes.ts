@@ -75,8 +75,8 @@ export function toolAnchorPart(tables: TableSession, table: TableRef, at: CellAt
 
 /**
  * 표 명령 하나를 혼자 보낸다. 거절이면 표 글귀(줄 하나뿐 표·좁아짐·부작용 따위)로 알리고, 표 글귀가 없는 거절(잠김 등)은
- * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받고(없으면 옛 선택을 버린다), 금 옮기기는 커서와
- * 칸 선택을 지킨다. 보냈으면 true.
+ * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받고(없으면 옛 선택을 버린다), 금 옮기기와 제목 줄은
+ * 커서와 칸 선택을 지킨다. 보냈으면 true.
  */
 export async function sendTable(host: TableHost, cmd: EditCmd, say: string | null, size: { rows?: number; cols?: number } = {}): Promise<boolean> {
   const ed = host.editor;
@@ -89,8 +89,8 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
     return false;
   }
   if (!out.result) return false;
-  if (cmd.kind === 'TableMoveLine') {
-    // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 너비만 바뀌어 그대로다).
+  if (cmd.kind === 'TableMoveLine' || cmd.kind === 'TableTitle') {
+    // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 그대로다).
     if (before) await ed.caretAt(before.pos, before.zone);
   } else host.tables.adopt(out.result.cells);
   if (say) host.say(say, true);

@@ -31,7 +31,7 @@ const splitBackend = {
         tables:
           page > 1 ? []
           : [{
-              at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false,
+              at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false, titleRows: 0, splits: true,
               cells: page === 0 ? [box(0, 0, 900), box(0, 1, 900), box(1, 0, 920), box(1, 1, 920)] : [box(1, 0, 40), box(1, 1, 40), box(2, 0, 60), box(2, 1, 60)],
             }],
       })),

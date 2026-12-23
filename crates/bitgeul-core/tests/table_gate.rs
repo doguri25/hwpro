@@ -17,7 +17,7 @@
 //! (글도 컨트롤도 없는 문단이 있으면 그것)의 글 처음.
 //! 연산(하나씩 따로): 줄 넣기(맨 아래 줄 아래), 줄 지우기(맨 아래 줄), 칸 넣기(맨 오른쪽 칸 오른쪽), 합치기(이웃한 두 칸),
 //! 새 표(2×2), 표 지우기, 배경(첫 칸), 금 옮기기(첫 세로 금 300HU), 테두리 All(표 전체), 나누기(안 합친 첫 칸을 1줄 2칸).
-//! 세로 맞춤(표 전체를 아래로), 칸 여백(첫 칸의 왼쪽만 1.5mm).
+//! 세로 맞춤(표 전체를 아래로), 칸 여백(첫 칸의 왼쪽만 1.5mm), 제목 줄(맨 위 줄. 이미 제목이면 없애기).
 //! 배경·금 옮기기·나누기·세로 맞춤은 바뀐 것이 없거나 `TABLE_TOO_NARROW`면 다른 값(다른 색, 반대쪽, 2줄 1칸, 위로)으로 한 번 더 한다.
 //!
 //! 결과: 받음 / 건너뜀(까닭) / 바뀜 없음 / 편집 거절(오류 code) / 저장 거절(`PreserveError` 갈래) / 검증 거절
@@ -52,9 +52,9 @@ use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
 use sha2::{Digest, Sha256};
 
-const OPS: [&str; 12] = [
+const OPS: [&str; 13] = [
     "줄 넣기", "줄 지우기", "칸 넣기", "합치기", "새 표", "표 지우기", "배경", "금 옮기기", "테두리 All", "나누기", "세로 맞춤",
-    "칸 여백",
+    "칸 여백", "제목 줄",
 ];
 const MOVE_HU: i32 = 300;
 const PAD_HU: u16 = 425;
@@ -427,6 +427,8 @@ fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&Text
             let c = t.cells.iter().min_by_key(|c| (c.row, c.col)).ok_or("빈 표")?;
             EditCmd::TablePad { table, range: cell_range(c), pad: CellPad { left: Some(PAD_HU), ..CellPad::default() } }
         }
+        "제목 줄" if rows < 2 => return Err("줄 하나"),
+        "제목 줄" => EditCmd::TableTitle { table, rows: u16::from(!t.repeat_header || t.leading_header_rows().is_empty()) },
         "금 옮기기" if cols < 2 => return Err("칸 하나"),
         "금 옮기기" => EditCmd::TableMoveLine { table, line: 1, delta: if alt { -MOVE_HU } else { MOVE_HU } },
         "테두리 All" => EditCmd::TableBorder { table, range: whole, kind: BorderKind::All },

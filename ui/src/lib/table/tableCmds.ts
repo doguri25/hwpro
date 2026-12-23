@@ -3,6 +3,7 @@
 import {
   CELL_PAD_MAX_HU,
   SPLIT_MAX,
+  TITLE_ROWS_MAX,
   TABLE_MAX_COLS,
   TABLE_MAX_ROWS,
   type BorderKind,
@@ -47,11 +48,14 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '칸 가운데' },
   { name: '칸 아래' },
   { name: '칸 여백', guide: '3·왼쪽 3' },
+  { name: '제목 줄' },
+  { name: '제목 줄 없음' },
   { name: '표지우기', group: 'delete' },
 ];
 
 const NAMES = new Set(TABLE_COMMANDS.map((c) => c.name.split(' ')[0]));
-export const isTableCmdName = (name: string): boolean => NAMES.has(name);
+/** 인자까지 보고 표 명령인지 가린다. `/제목 2`는 마크다운의 문단 명령이고 `/제목 줄`만 표 명령이다. */
+export const isTableCmd = (name: string, arg: string): boolean => (name === '제목' ? /^줄(?!\S)/.test(arg) : NAMES.has(name));
 
 /** 목록 줄 번호표 앞머리(`tbl:줄위`). 모양 명령은 `cmd:`·`arg:`다. */
 const ID_PREFIX = 'tbl:';
@@ -63,7 +67,9 @@ export type TableCmd =
   | { name: '배경'; color: string | null }
   | { name: '테두리'; border: BorderKind }
   | { name: '칸'; align: CellAlign }
-  | { name: '칸 여백'; pad: CellPad };
+  | { name: '칸 여백'; pad: CellPad }
+  /** `rows`가 null이면 고른 줄까지, 고른 칸이 없으면 맨 위 줄 하나. */
+  | { name: '제목 줄'; rows: number | null };
 
 /** `3x4`·`3X4`·`3×4`(사이 공백 허용). */
 function parseDims(arg: string): [number, number] | null {
@@ -105,7 +111,7 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** 이름과 인자(앞뒤 공백 없음)로 표 명령을 읽는다. 표 명령이 아니면 null. */
 export function parseTableCmdParts(name: string, arg: string): TableCmd | { error: string } | null {
-  if (!isTableCmdName(name)) return null;
+  if (!isTableCmd(name, arg)) return null;
   switch (name) {
     case '표': {
       const d = parseDims(arg);
@@ -136,6 +142,11 @@ export function parseTableCmdParts(name: string, arg: string): TableCmd | { erro
       if (pad) return parsePad(pad[1]);
       const align = ALIGN_BY_NAME[arg];
       return align ? { name, align } : { error: TABLE_TEXT.cellArg };
+    }
+    case '제목': {
+      const n = arg.slice(1).trim();
+      if (n === '' || n === '없음') return { name: '제목 줄', rows: n === '' ? null : 0 };
+      return /^\d{1,3}$/.test(n) && Number(n) > 0 ? { name: '제목 줄', rows: Number(n) } : { error: TABLE_TEXT.titleArg };
     }
     default:
       return { name } as TableCmd;
@@ -207,6 +218,14 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
   // 칸 선택도 커서 칸도 없으면 어느 칸인지 모른다.
   const here: CellRange | null = sel ?? (cell ? cellRange(cell) : null);
   if (cmd.name === '표지우기') return { cmd: { kind: 'TableDelete', table: ref }, say: announceText.deleted };
+  if (cmd.name === '제목 줄') {
+    if (cmd.rows === null && sel && sel.top > 0) return { error: TABLE_TEXT.titleTop };
+    const rows = cmd.rows ?? (sel ? sel.bottom + 1 : 1);
+    if (rows === 0 && table.titleRows === 0) return { error: TABLE_TEXT.titleNone };
+    if (rows > TITLE_ROWS_MAX || rows >= table.rows) return { error: TABLE_TEXT.titleRows };
+    const say = rows === 0 ? announceText.titleCleared : table.splits ? announceText.titleSet : announceText.titleHidden;
+    return { cmd: { kind: 'TableTitle', table: ref, rows }, say };
+  }
   if (!here) return { error: TABLE_TEXT.notInTable };
   switch (cmd.name) {
     case '줄위':

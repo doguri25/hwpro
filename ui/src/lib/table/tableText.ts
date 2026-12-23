@@ -10,6 +10,10 @@ export const TABLE_TEXT = {
   cellArg: '칸 가운데나 칸 여백 3처럼 적어 주세요. 글을 놓을 자리는 위·가운데·아래입니다.',
   padArg: '칸 여백은 칸 여백 3이나 칸 여백 왼쪽 3처럼 밀리미터로 적어 주세요.',
   padRange: '칸 여백은 0에서 20mm까지입니다.',
+  titleArg: '제목 줄은 /제목 줄, /제목 줄 2, /제목 줄 없음처럼 적어 주세요.',
+  titleTop: '제목 줄은 표의 맨 위 줄부터입니다. 맨 위 줄을 넣어 고르거나, 고른 칸 없이 다시 해 주세요.',
+  titleRows: '제목 줄은 맨 위 10줄까지이고 표 전체일 수는 없습니다. 합친 칸이 걸친 줄도 함께 셉니다.',
+  titleNone: '이 표에는 제목 줄이 없습니다.',
   splitArg: '나누기는 2x1처럼 적어 주세요.',
   /** 계획에 글이 없는 곳(합치지 않은 칸을 `/나누기`만 쳤을 때). */
   notMerged: '합친 칸이 아닙니다. 나누려면 /나누기 2x1처럼 적어 주세요.',
@@ -68,6 +72,9 @@ export const announceText = {
   borderChanged: '테두리 바꿈',
   aligned: { top: '칸 위로 맞춤', middle: '칸 가운데로 맞춤', bottom: '칸 아래로 맞춤' },
   padChanged: '칸 여백 바꿈',
+  titleSet: '제목 줄 정함. 표가 다음 쪽으로 이어지면 되풀이됩니다.',
+  titleHidden: '제목 줄 정함. 이 표는 쪽에서 나뉘지 않아 되풀이되지는 않습니다.',
+  titleCleared: '제목 줄 없앰',
   created: '표 넣음',
   deleted: '표 지움',
   selected: (rows: number, cols: number): string => `칸 ${rows}줄 ${cols}칸 고름`,
@@ -88,6 +95,8 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
       return ctx.cols === 1 ? TABLE_TEXT.oneCol : TABLE_TEXT.lastCol;
     case 'TABLE_SIZE':
       return TABLE_TEXT.tableSize;
+    case 'BAD_ARGS':
+      return ctx.cmdKind === 'TableTitle' ? TABLE_TEXT.titleRows : null;
     case 'TABLE_TOO_NARROW':
       return TABLE_TEXT.tooNarrow;
     case 'SIDE_EFFECT_LOCKED':

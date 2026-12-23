@@ -27,7 +27,7 @@ function box(row: number, col: number, y: number, rowSpan = 1, colSpan = 1): Tab
 
 function piece(page: number, cells: TableCellBox[], over: Partial<TableItem> = {}): TableItem {
   return {
-    at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false, cells, ...over,
+    at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false, titleRows: 0, splits: true, cells, ...over,
   };
 }
 

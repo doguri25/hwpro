@@ -60,7 +60,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 42 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 43 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -768,10 +768,10 @@ describe('표 계약', () => {
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 
-  test('표 명령 가드는 열세 변형을 받고 모양이 다르면 거절한다', () => {
+  test('표 명령 가드는 열네 변형을 받고 모양이 다르면 거절한다', () => {
     const cmds = find('edit_cmds.json') as { kind: string }[];
     const kinds = new Set(cmds.map((c) => c.kind).filter((k) => k.startsWith('Table')));
-    expect(kinds.size).toBe(13);
+    expect(kinds.size).toBe(14);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: null })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2, 1] })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2] })).toBe(false);
@@ -787,6 +787,8 @@ describe('표 계약', () => {
     expect(isEditCmd({ kind: 'TableAlign', table: R, range, align: 'center' })).toBe(false);
     const pad = { left: 850, right: null, top: 0, bottom: null };
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad })).toBe(true);
+    expect(isEditCmd({ kind: 'TableTitle', table: R, rows: 1 })).toBe(true);
+    expect(isEditCmd({ kind: 'TableTitle', table: R, rows: -1 })).toBe(false);
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad: { left: 850 } })).toBe(false);
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad: { ...pad, top: -1 } })).toBe(false);
     expect(isEditCmd({ kind: 'TableCreate', at: P, rows: 3, cols: 4 })).toBe(true);

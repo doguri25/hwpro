@@ -1144,6 +1144,19 @@ describe('FakeBackend 표 모형 (M3e)', () => {
     await expect(fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 4, delta: 1 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
   });
 
+  test('title: the top rows, shown by the page tables', async () => {
+    const { fake, id } = sample();
+    const rows = async () => (await fake.tables(id, [0])).pages[0].tables[0].titleRows;
+    expect(await rows()).toBe(0);
+    await fake.docEdit(id, [{ kind: 'TableTitle', table: T0, rows: 1 }]);
+    expect(await rows()).toBe(1);
+    await fake.docUndo(id);
+    expect(await rows()).toBe(0);
+    const all = fake.tableState(id, T0).rows;
+    await expect(fake.docEdit(id, [{ kind: 'TableTitle', table: T0, rows: all }])).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(fake.docEdit(id, [{ kind: 'TableTitle', table: T0, rows: all + 1 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+  });
+
   test('pad: only the given sides; no room for text is refused', async () => {
     const { fake, id } = sample();
     const pads = () => fake.tableState(id, T0).cells.map((c) => c.pad);

@@ -727,6 +727,9 @@ pub enum EditCmd {
     /// 칸의 안 여백. 정하지 않은 변은 지금 보이는 값 그대로다. 칸이 좁아 글 자리가 없으면 `TABLE_TOO_NARROW`.
     #[serde(rename_all = "camelCase")]
     TablePad { table: TableRef, range: CellRange, pad: CellPad },
+    /// 표가 쪽을 넘을 때 쪽마다 되풀이할 맨 위 줄 수(0 = 없애기). 합친 칸이 걸치면 그 끝 줄까지 늘린다. 그렇게 센 줄이
+    /// `TITLE_ROWS_MAX`를 넘거나 표 전체면 `BAD_ARGS`.
+    TableTitle { table: TableRef, rows: u16 },
     #[serde(rename_all = "camelCase")]
     TableCreate { at: TextPos, rows: u16, cols: u16 },
     #[serde(rename_all = "camelCase")]
@@ -1281,6 +1284,8 @@ pub const SPLIT_MAX: u16 = 10;
 pub const CELL_MIN_TEXT_HU: u32 = 1_000;
 /// 칸 안 여백 한 변의 상한(20mm).
 pub const CELL_PAD_MAX_HU: u16 = 5_669;
+/// 제목 줄 수의 상한. 제목 줄이 쪽 하나를 채우면 쪽마다 한 줄씩만 나아가 쪽 수가 줄 수만큼 는다.
+pub const TITLE_ROWS_MAX: u16 = 10;
 pub const NEW_TABLE_SIDE_GAP_HU: u32 = 566;
 pub const TABLES_PAGES_MAX: usize = 8;
 
@@ -1384,6 +1389,10 @@ pub struct TableItem {
     /// 놓일 자리 너비 px(오른쪽 끝 금 끌기 상한).
     pub place_w: f32,
     pub locked: bool,
+    /// 쪽을 넘으면 되풀이할 맨 위 줄 수.
+    pub title_rows: u16,
+    /// 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다.
+    pub splits: bool,
     pub cells: Vec<TableCellBox>,
 }
 

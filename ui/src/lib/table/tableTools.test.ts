@@ -9,7 +9,7 @@ const box = (row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 2 +
   row, col, rowSpan, colSpan, x: 0, y: 0, w: 1, h: 1, minW: 1, align: 'middle', start: pos(idx), end: pos(idx),
 });
 const item = (locked = false): TableItem => ({
-  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked,
+  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked, titleRows: 0, splits: true,
   cells: [box(0, 0, 1, 2, 0), box(1, 0, 1, 1, 2), box(1, 1, 1, 1, 3)],
 });
 const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });
@@ -48,10 +48,12 @@ describe('tableTools', () => {
     const pressed = (s: CellSel | null, caret: TextPos | null) => tableTools({ table: t, selection: s, caret, open: 'look' }).sub.filter((i) => i.pressed).map((i) => i.label);
     const open = tableTools({ table: t, selection: null, caret: pos(2), open: 'look' });
     expect(open.items.find((i) => i.id === 'look')?.pressed).toBe(true);
-    expect(labels(open.sub)).toEqual(['위', '가운데', '아래', '여백', '돌아가기']);
+    expect(labels(open.sub)).toEqual(['위', '가운데', '아래', '여백', '제목 줄', '돌아가기']);
     expect(pressed(null, pos(2))).toEqual(['위']);
     expect(pressed(sel(1, 1, 1, 1), null)).toEqual(['가운데']);
     expect(pressed(sel(1, 0, 1, 1), null)).toEqual([]);
+    t.titleRows = 1;
+    expect(pressed(sel(1, 0, 1, 1), null)).toEqual(['제목 줄']);
   });
   test('locked shows only the lock line, no sub row', () => {
     const t = tableTools({ table: item(true), selection: null, caret: pos(2), open: 'fill' });
@@ -80,6 +82,8 @@ describe('tableTools', () => {
     expect(pickTableTool('border')).toEqual({ open: 'border' });
     expect(pickTableTool('back')).toEqual({ open: 'main' });
     expect(pickTableTool('pad')).toEqual({ bar: '/칸 여백 ' });
+    expect(pickTableTool('title:on')).toEqual({ name: '제목 줄', rows: null });
+    expect(pickTableTool('title:off')).toEqual({ name: '제목 줄', rows: 0 });
     expect(pickTableTool('fill:#fff2cc')).toEqual({ name: '배경', color: '#fff2cc' });
     expect(pickTableTool('fill:none')).toEqual({ name: '배경', color: null });
     expect(pickTableTool('border:outside')).toEqual({ name: '테두리', border: 'outside' });

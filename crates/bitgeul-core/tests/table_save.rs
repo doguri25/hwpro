@@ -327,6 +327,7 @@ fn all_ops() -> Vec<(EditCmd, Option<EditCmd>)> {
         (border(main_t(), rg(0, 0, 3, 3), BorderKind::Outside), Some(border(main_t(), rg(0, 0, 3, 3), BorderKind::None))),
         (EditCmd::TableAlign { table: main_t(), range: rg(0, 0, 3, 3), align: CellAlign::Bottom }, None),
         (EditCmd::TablePad { table: main_t(), range: rg(0, 0, 3, 3), pad: CellPad { left: Some(850), ..CellPad::default() } }, None),
+        (EditCmd::TableTitle { table: main_t(), rows: 1 }, None),
         (EditCmd::TableMerge { table: inner_t(), range: rg(0, 0, 1, 1) }, None),
         // 새 표·표 지우기(T7): 본문과 칸 안.
         (EditCmd::TableCreate { at: body(1, 2), rows: 2, cols: 2 }, None),

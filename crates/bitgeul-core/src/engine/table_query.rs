@@ -20,6 +20,7 @@ use serde_json::Value;
 use super::error::EngineError;
 use super::picture::anchor_of;
 use super::place;
+use super::table::look;
 use super::DocEngine;
 use crate::preserve::PreserveBase;
 use crate::protocol::{
@@ -88,6 +89,12 @@ fn place_width(core: &DocumentCore, at: &TableRef, page: u32) -> Option<f32> {
     Some(hu as f32 / HU_PER_PX as f32)
 }
 
+/// 표 `at`와 그것을 품은 표가 모두 쪽에서 나뉘는가(품은 표가 안 나뉘면 안쪽 표도 안 나뉜다).
+fn splits(core: &DocumentCore, at: &TableRef) -> bool {
+    let outer = (0..at.cell.len()).map(|n| TableRef { cell: at.cell[..n].to_vec(), control: at.cell[n].control, ..at.clone() });
+    outer.chain([at.clone()]).all(|r| resolve_table(core, &r).is_some_and(look::splits))
+}
+
 /// 칸 하나의 항목. 모형 칸을 못 찾으면 None.
 fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16), usize>) -> Option<TableCellBox> {
     let (row, col) = (num16(c, "row")?, num16(c, "col")?);
@@ -112,7 +119,7 @@ fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16)
         w,
         h,
         min_w,
-        align: super::table::look::align_of(model),
+        align: look::align_of(model),
         start,
         end,
     })
@@ -143,6 +150,7 @@ fn page_items(core: &DocumentCore, page: u32) -> Vec<TableItem> {
         let anchor = anchor_of(core, &at);
         let place_w = place_width(core, &at, page).unwrap_or(w);
         let depth = u8::try_from(at.cell.len()).unwrap_or(u8::MAX);
+        let splits = splits(core, &at);
         out.push(TableItem {
             at,
             anchor,
@@ -156,6 +164,8 @@ fn page_items(core: &DocumentCore, page: u32) -> Vec<TableItem> {
             depth,
             place_w,
             locked: true,
+            title_rows: look::title_rows(table),
+            splits,
             cells,
         });
     }

@@ -94,6 +94,7 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::InsertTextAfter { at, control: 0, text: "가".into() },
         EditCmd::TableAlign { table: t(), range, align: CellAlign::Top },
         EditCmd::TablePad { table: t(), range, pad: CellPad { left: Some(1), ..CellPad::default() } },
+        EditCmd::TableTitle { table: t(), rows: 1 },
     ]
 }
 
@@ -132,6 +133,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::InsertTextAfter { .. } => 29,
         EditCmd::TableAlign { .. } => 30,
         EditCmd::TablePad { .. } => 31,
+        EditCmd::TableTitle { .. } => 32,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -157,7 +159,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=31).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=32).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

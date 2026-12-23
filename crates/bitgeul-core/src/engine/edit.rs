@@ -128,6 +128,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::TableBorder { table, .. }
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
+        | EditCmd::TableTitle { table, .. }
         | EditCmd::TableDelete { table } => vec![pic_para_pos(table)],
     }
 }
@@ -171,6 +172,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::TableBorder { table, .. }
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
+        | EditCmd::TableTitle { table, .. }
         | EditCmd::TableDelete { table } => pic_para_pos(table),
     }
 }
@@ -222,6 +224,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::TableCreate { .. }
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
+        | EditCmd::TableTitle { .. }
         | EditCmd::TableDelete { .. } => false,
     }
 }
@@ -291,6 +294,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         | EditCmd::TableCreate { .. }
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
+        | EditCmd::TableTitle { .. }
         | EditCmd::TableDelete { .. } => table::precheck(cmd)?,
     }
     Ok(())
@@ -590,6 +594,7 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         | EditCmd::TableCreate { .. }
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
+        | EditCmd::TableTitle { .. }
         | EditCmd::TableDelete { .. } => table::exec_table(core, journal, cmd).map(|(a, _)| a),
     }
 }

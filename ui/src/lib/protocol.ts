@@ -121,6 +121,8 @@ export type EditCmd =
   | { kind: 'TableAlign'; table: TableRef; range: CellRange; align: CellAlign }
   /** 칸의 안 여백. null인 변은 지금 보이는 값 그대로다. */
   | { kind: 'TablePad'; table: TableRef; range: CellRange; pad: CellPad }
+  /** 표가 쪽을 넘을 때 쪽마다 되풀이할 맨 위 줄 수(0 = 없애기). */
+  | { kind: 'TableTitle'; table: TableRef; rows: number }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef }
   | ZoneCmd
@@ -219,11 +221,16 @@ export interface CellSel { table: TableRef; range: CellRange }
 export interface TableCellBox { row: number; col: number; rowSpan: number; colSpan: number;
   x: number; y: number; w: number; h: number; minW: number; align: CellAlign; start: TextPos; end: TextPos }
 export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: number; y: number; w: number; h: number;
-  rows: number; cols: number; depth: number; placeW: number; locked: boolean; cells: TableCellBox[] }
+  rows: number; cols: number; depth: number; placeW: number; locked: boolean;
+  /** 쪽을 넘으면 되풀이할 맨 위 줄 수. */
+  titleRows: number;
+  /** 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다. */
+  splits: boolean; cells: TableCellBox[] }
 export interface DocTables { docId: string; revision: number; pages: { page: number; tables: TableItem[] }[] }
 export const TABLE_MAX_ROWS = 200, TABLE_MAX_COLS = 20, SPLIT_MAX = 10;
 /** 칸 안 여백 한 변의 상한(20mm). */
 export const CELL_PAD_MAX_HU = 5669;
+export const TITLE_ROWS_MAX = 10;
 export const TABLES_PAGES_MAX = 8;
 export interface PicPutResult { put: PicInfo[]; failed: { name: string; code: ErrorCode }[] }
 // ---- M3b 찾기·바꾸기 ----
@@ -881,6 +888,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'table', 'range', 'align']) && isPicRef(v.table) && isCellRange(v.range) && isCellAlign(v.align);
     case 'TablePad':
       return hasExactKeys(v, ['kind', 'table', 'range', 'pad']) && isPicRef(v.table) && isCellRange(v.range) && isCellPad(v.pad);
+    case 'TableTitle':
+      return hasExactKeys(v, ['kind', 'table', 'rows']) && isPicRef(v.table) && isUint(v.rows);
     case 'TableCreate':
       return hasExactKeys(v, ['kind', 'at', 'rows', 'cols']) && isTextPos(v.at) && isUint(v.rows) && isUint(v.cols);
     case 'TableDelete':
@@ -1159,10 +1168,10 @@ function isTableCellBox(v: unknown): v is TableCellBox {
 function isTableItem(v: unknown): v is TableItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'cells']) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'cells']) &&
     isPicRef(v.at) && isTextPos(v.anchor) && isUint(v.page) &&
     isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) &&
-    isUint(v.rows) && isUint(v.cols) && isUint(v.depth) && isNum(v.placeW) && isBool(v.locked) &&
+    isUint(v.rows) && isUint(v.cols) && isUint(v.depth) && isNum(v.placeW) && isBool(v.locked) && isUint(v.titleRows) && isBool(v.splits) &&
     Array.isArray(v.cells) && v.cells.every(isTableCellBox)
   );
 }

@@ -25,6 +25,7 @@ import {
   TABLE_MAX_ROWS,
   SPLIT_MAX,
   CELL_PAD_MAX_HU,
+  TITLE_ROWS_MAX,
   RATIO_MAX,
   RATIO_MIN,
   SIZE_MAX_HU,
@@ -663,6 +664,8 @@ interface FakeTable {
   rows: number;
   cols: number;
   cells: FakeCell[];
+  /** 되풀이할 맨 위 줄 수(없으면 0). */
+  titleRows?: number;
 }
 
 const cloneTables = (t: FakeTable[]): FakeTable[] => JSON.parse(JSON.stringify(t)) as FakeTable[];
@@ -2254,6 +2257,14 @@ export class FakeBackend implements AppBackend {
         w.cells = this.selOf(ref, c.range);
         return start(coverOf(t, c.range.top, c.range.left));
       }
+      case 'TableTitle': {
+        if (c.rows > t.rows) throw fail('BAD_POSITION');
+        let rows = c.rows;
+        for (const cell of t.cells) if (cell.row < rows) rows = Math.max(rows, cell.row + cell.rowSpan);
+        if (rows > TITLE_ROWS_MAX || (rows > 0 && rows >= t.rows)) throw fail('BAD_ARGS');
+        t.titleRows = rows;
+        return start(t.cells[0]);
+      }
       case 'TableDelete': {
         const arr = owner ? list : w.tables;
         arr.splice(arr.indexOf(t), 1);
@@ -2785,6 +2796,7 @@ export class FakeBackend implements AppBackend {
               page: p.page, x: p.x, y: p.y, w: p.w, h: p.h,
               rows: p.t.rows, cols: p.t.cols, depth: p.depth, placeW: p.placeW,
               locked: m.viewOnly !== undefined || (locks?.has(p.ref.para) ?? false),
+              titleRows: p.t.titleRows ?? 0, splits: true,
               cells: p.boxes,
             })),
         })),
