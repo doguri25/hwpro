@@ -113,7 +113,8 @@ describe('replaceAll', () => {
     });
     expect(order).toEqual(['settle', 'batch']);
     expect(o).toEqual({ kind: 'done', replaced: 2, locked: 0, more: false });
-    expect(replaceNotice(o)).toBe('2곳을 바꿨습니다.');
+    expect(replaceNotice(o)).toEqual({ did: '2곳을 바꿨습니다.', missed: '' });
+    expect(replaceNotice({ kind: 'done', replaced: 2000, locked: 2, more: true })).toEqual({ did: '2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.', missed: '잠긴 2곳은 그대로입니다.' });
   });
 
   test('stale revision sends nothing and says STALE_NOTICE', async () => {
@@ -123,7 +124,7 @@ describe('replaceAll', () => {
     const o = await replaceAll(s, editor, async () => {});
     expect(o).toEqual({ kind: 'stale' });
     expect(sent).toBe(0);
-    expect(replaceNotice(o)).toBe(STALE_NOTICE);
+    expect(replaceNotice(o)).toEqual({ did: '', missed: STALE_NOTICE });
   });
 
   test('only locked: nothing sent, notice tells locked count', async () => {
@@ -137,7 +138,7 @@ describe('replaceAll', () => {
     const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => (sent++, null) }, async () => {});
     expect(o).toEqual({ kind: 'nothing', locked: 1 });
     expect(sent).toBe(0);
-    expect(replaceNotice(o)).toBe('바꿀 수 있는 곳이 없습니다. 잠긴 1곳은 그대로입니다.');
+    expect(replaceNotice(o)).toEqual({ did: '', missed: '바꿀 수 있는 곳이 없습니다. 잠긴 1곳은 그대로입니다.' });
   });
 
   test('second Enter while replacing is dropped', async () => {

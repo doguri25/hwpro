@@ -17,14 +17,15 @@ export function liveText(current: number, total: number, stepped: boolean): stri
   return `${num(total)}곳을 찾았습니다.`;
 }
 
-const LOCKED_KEPT = (k: number) => ` 잠긴 ${num(k)}곳은 그대로입니다.`;
+/** 잠겨서 바꾸지 못한 곳(없으면 빈 글). */
+export const lockedKept = (k: number) => (k > 0 ? `잠긴 ${num(k)}곳은 그대로입니다.` : '');
 
-export function replacedNotice(replaced: number, locked: number, more: boolean): string {
-  return `${num(replaced)}곳을 바꿨습니다.` + (locked > 0 ? LOCKED_KEPT(locked) : '') + (more ? ' 남은 곳은 다시 찾았습니다.' : '');
+export function replacedNotice(replaced: number, more: boolean): string {
+  return `${num(replaced)}곳을 바꿨습니다.` + (more ? ' 남은 곳은 다시 찾았습니다.' : '');
 }
 
 export function nothingToReplaceNotice(locked: number): string {
-  return '바꿀 수 있는 곳이 없습니다.' + (locked > 0 ? LOCKED_KEPT(locked) : '');
+  return `바꿀 수 있는 곳이 없습니다. ${lockedKept(locked)}`.trim();
 }
 
 export const STALE_NOTICE = '문서가 바뀌어 다시 찾았습니다. 확인하고 Enter를 다시 눌러 주세요.';

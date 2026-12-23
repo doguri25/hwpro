@@ -357,7 +357,7 @@
 
   /** 명령의 끝을 낸 문서의 일로 알린다. 그 문서를 보고 있지 않으면 한 일(`did`)은 말하지 않고, 못 한 일(`missed`)만 이름과 함께. */
   function tell(docId: string, did: string | undefined, missed = '', ms = missed && !did ? 5000 : 4000) {
-    const msg = [docId === store.activeId ? did : '', missed].filter((x) => !!x).join('. ');
+    const msg = [docId === store.activeId ? did : '', missed].filter((x) => !!x).join('. ').replace('.. ', '. ');
     if (msg) say(ofDoc(docId, msg), ms);
   }
 
@@ -387,7 +387,7 @@
       if (!wanted && !exitAsk && inputs === at.inputs && store.activeId === at.tab) store.activate(docId);
       else if (!wanted || !ask.late) say(ofDoc(docId, ask.untitled ? CLOSE_TEXT.untitled : ask.late ? CLOSE_TEXT.late : CLOSE_TEXT.unsaved), 6000);
     } catch (e) {
-      onerr(e);
+      onerr(e, docId);
     }
   }
 
@@ -414,7 +414,7 @@
     try {
       saved = ask.untitled ? await nameDoc(docId) : await store.saveAs(docId);
     } catch (e) {
-      onerr(e);
+      onerr(e, docId);
     }
     if (closeAsks[docId] !== ask) return;
     if (!saved) {
@@ -432,12 +432,12 @@
         await store.discard(docId);
         setCloseAsk(docId, null);
       } catch (e) {
-        onerr(e);
+        onerr(e, docId);
       }
       return;
     }
     setCloseAsk(docId, null);
-    void store.close(docId).catch(onerr);
+    void store.close(docId).catch((e: unknown) => onerr(e, docId));
   }
 
   /**
@@ -554,7 +554,7 @@
       if (store.tabs.find((t) => t.docId === docId)?.newDoc?.untitled) await nameDoc(docId);
       else await store.saveAs(docId);
     } catch (e) {
-      onerr(e);
+      onerr(e, docId);
     }
   }
 
@@ -612,9 +612,9 @@
     const s = find;
     const ed = docView?.editSession() ?? null;
     if (!t || !s || !ed || t.status.state !== 'ready' || !t.status.editable.editable) return onbar();
-    const o = await replaceAll(s, ed, settleFor(t.docId, false)).catch((e: unknown) => void onerr(e));
-    const msg = o ? replaceNotice(o) : null;
-    if (msg) say(msg, 5000);
+    const o = await replaceAll(s, ed, settleFor(t.docId, false)).catch((e: unknown) => void onerr(e, t.docId));
+    const n = o ? replaceNotice(o) : null;
+    if (n) tell(t.docId, n.did, n.missed, 5000);
     // 남은 곳이 없으면 막대를 비우고 문서로. 2,000곳 넘게 남았으면 막대를 두고 다시 찾는다(replaceAll이 알렸다).
     if (o?.kind === 'done' && !o.more) {
       t.view.bar = '';
@@ -1141,13 +1141,13 @@
   }
 
   function fanError(docId: string, e: unknown) {
-    if (e instanceof BackendError && e.code === 'HISTORY_UNREADABLE') return say(HISTORY_TEXT.unreadable, 5000);
+    if (e instanceof BackendError && e.code === 'HISTORY_UNREADABLE') return say(ofDoc(docId, HISTORY_TEXT.unreadable), 5000);
     blockedNotice(docId, e, false);
   }
 
   /** 오류를 알리고, 저장 상태 때문에 막혔으면(RESTORE_BLOCKED) 그 탭 저장 카드를 연다. `afterCardClose`면 카드가 닫힌 다음 틱에 연다. */
   function blockedNotice(docId: string, e: unknown, afterCardClose: boolean) {
-    onerr(e);
+    onerr(e, docId);
     if (!(e instanceof BackendError && e.code === 'RESTORE_BLOCKED')) return;
     const open = () => {
       if (store.activeId === docId) pillsView?.openCard(docId);
@@ -1193,8 +1193,10 @@
     noticeTimer = setTimeout(() => (notice = ''), ms);
   }
 
-  function onerr(e: unknown) {
-    say(e instanceof Error ? e.message : '문서를 열지 못했습니다.', 6000);
+  /** `docId`를 주면 그 문서의 일로 알린다(보고 있지 않으면 이름과 함께). */
+  function onerr(e: unknown, docId?: string) {
+    const msg = e instanceof Error ? e.message : '문서를 열지 못했습니다.';
+    say(docId === undefined ? msg : ofDoc(docId, msg), 6000);
   }
 
   async function openDialog() {
@@ -1485,7 +1487,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); }} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={on && ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); }} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={on && ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {dragging} />{/if}

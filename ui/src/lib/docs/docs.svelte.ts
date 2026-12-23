@@ -371,6 +371,12 @@ export class DocsStore {
     this.armSavePoll();
   };
 
+  /** 이 문서의 가장 최근 수정 번호. 다시 띄운 보기의 편집 세션이 여기서 이어 센다. */
+  revisionOf = (docId: DocId): number => {
+    const st = this.tab(docId)?.status;
+    return Math.max(st?.state === 'ready' ? st.revision : 0, this.editedRev.get(docId) ?? 0);
+  };
+
   /**
    * 받은 원본으로 되돌린다. 돌아온 요약(다시 여는 중 → 준비)으로 같은 탭을 갱신한다. 실패는 던진다.
    * `settle`(화면에 남은 고침 보내기)을 먼저 기다린다: 되돌린 뒤 옛 고침이 다시 연 문서에 들어가면 안 된다.

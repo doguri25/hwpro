@@ -5,7 +5,7 @@ import type { Backend, DocId, EditCmd, EditResult, TextPos } from '../protocol';
 import { detectMode } from '../chrome/inputMode';
 import { findBarValue } from './findQuery';
 import { FindSession, type Timers } from './findSession.svelte';
-import { nothingToReplaceNotice, replacedNotice, STALE_NOTICE } from './findText';
+import { lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE } from './findText';
 
 /** 탭마다 찾기 세션 하나. 탭이 닫히면(sync) 또는 문서를 다시 열면(쪽 정보가 새 배열) 옛 세션을 내린다. */
 export class FindSessions {
@@ -108,17 +108,17 @@ export async function replaceAll(session: FindSession, editor: BatchEditor, sett
 }
 const busy = new WeakSet<FindSession>();
 
-/** 모두 바꾸기 결과의 알림 글. 거절은 편집 세션의 거절 알림이 따로 뜨므로 null, 겹친 Enter도 null. */
-export function replaceNotice(o: ReplaceOutcome): string | null {
+/** 모두 바꾸기 결과의 알림: 한 일과 못 한 일. 거절은 편집 세션의 거절 알림이 따로 뜨므로 null, 겹친 Enter도 null. */
+export function replaceNotice(o: ReplaceOutcome): { did: string; missed: string } | null {
   switch (o.kind) {
     case 'stale':
-      return STALE_NOTICE;
+      return { did: '', missed: STALE_NOTICE };
     case 'nothing':
-      return nothingToReplaceNotice(o.locked);
+      return { did: '', missed: nothingToReplaceNotice(o.locked) };
     case 'busy':
     case 'rejected':
       return null;
     case 'done':
-      return replacedNotice(o.replaced, o.locked, o.more);
+      return { did: replacedNotice(o.replaced, o.more), missed: lockedKept(o.locked) };
   }
 }

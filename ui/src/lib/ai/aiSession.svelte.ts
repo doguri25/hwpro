@@ -68,6 +68,8 @@ export class AiSession {
     this.say(AI_TEXT.asking, 60_000);
     try {
       await t.settle?.();
+      // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
+      if (my <= this.cancelledSeq) return 'cancelled';
       const revision = t.editor.revision;
       const resp = await this.backend.aiSuggest(t.docId, t.range.from, t.range.to, prompt);
       if (my <= this.cancelledSeq) return 'cancelled';

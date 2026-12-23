@@ -16,7 +16,7 @@ const FINISH_MS = 4_500;
 /** 숨은 문서의 일이 늦을 때의 알림. */
 export const STUCK_TEXT = '하던 일이 아직 끝나지 않았습니다. 끝나는 대로 이어서 합니다.';
 /** 되돌리기를 그만둔 까닭(닫기는 확인 카드가 묻는다). */
-export const LATE_TEXT = '하던 일이 아직 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.';
+export const LATE_TEXT = '하던 일이 아직 끝나지 않아 되돌리지 않았습니다. 끝난 뒤 다시 해 주세요.';
 
 /** 문서 보기(DocView)가 내놓는 것. */
 export interface LiveView {

@@ -165,6 +165,22 @@ describe('AiSession', () => {
     expect(ai.cancel()).toBe(false);
   });
 
+  test('밀린 고침을 기다리는 동안 그만두면 문서 글을 보내지 않는다', async () => {
+    const s = setup();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const range = { from: at(0, 0), to: at(0, 1) };
+    const p = s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor, settle: () => held });
+    expect(s.ai.cancel()).toBe(true);
+    // 그만둔 뒤 다시 시킨 것은 나간다.
+    const again = s.ai.send('다시', { docId: s.docId, range, editor: s.editor });
+    release();
+    expect(await p).toBe('cancelled');
+    expect(await again).toBe('shown');
+    expect(s.names().filter((n) => n === 'ai_suggest')).toHaveLength(1);
+    expect(s.said).not.toContain(AI_TEXT.stale);
+  });
+
   test('오류 코드마다 사용자 말 한 줄', () => {
     for (const c of ['AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_TIMEOUT', 'AI_REFUSED', 'AI_NOT_FOUND'] as const) {
       expect(AI_ERROR_TEXT[c], c).toMatch(/[가-힣]/);

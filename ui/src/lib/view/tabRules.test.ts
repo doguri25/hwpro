@@ -208,6 +208,44 @@ describe('알림과 초점', () => {
     }
   });
 
+  test('모두 바꾸기도 같다', async () => {
+    const enter = async (s: TestApp, text: string) => {
+      const bar = document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+      bar.focus();
+      bar.value = text;
+      bar.dispatchEvent(new Event('input', { bubbles: true }));
+      await s.flush(250); // 찾기가 끝난다
+      key(bar, 'Enter');
+    };
+    for (const leave of [false, true]) {
+      const s = await setup({ edit: 300, ask: 5 });
+      s.go('나.hwp');
+      s.pressBody(0);
+      await s.calm();
+      await enter(s, '"둘째" "셋째"');
+      if (leave) s.go('가.hwp');
+      await s.flush(600);
+      await s.calm(12);
+      expect(s.fake.textOf(s.b)[0]).toBe('셋째 문서');
+      expect(s.notice()).toBe(leave ? '' : '1곳을 바꿨습니다.');
+      // 다시 띄운 보기도 수정 번호를 이어 센다: 종이를 누르지 않아도 바꾼다.
+      s.go('나.hwp');
+      await s.calm(12);
+      await enter(s, '"문서" "글"');
+      await s.flush(600);
+      await s.calm(12);
+      expect(s.notice()).toBe('1곳을 바꿨습니다.');
+      s.fake.lockParagraph(s.b, 0);
+      await enter(s, '"셋째" "넷째"');
+      if (leave) s.go('가.hwp');
+      await s.flush(600);
+      await s.calm(12);
+      expect(s.notice()).toBe(`${leave ? '나.hwp: ' : ''}바꿀 수 있는 곳이 없습니다. 잠긴 1곳은 그대로입니다.`);
+      await s.close();
+      document.body.innerHTML = '';
+    }
+  });
+
   test('숨은 보기는 끝날 때까지 초점을 빼앗지 않고, 친 글은 보는 문서에만 들어간다', async () => {
     const s = await setup();
     s.pressBody(6);
@@ -496,7 +534,7 @@ describe('답이 늦은 문서', () => {
     }
   });
 
-  test('한도까지 끝나지 않으면 원본으로 되돌리지 않고 까닭을 알린다', async () => {
+  for (const leave of [false, true]) test(`한도까지 끝나지 않으면 원본으로 되돌리지 않고 까닭을 알린다${leave ? '(다른 문서를 보고 있으면 이름과 함께)' : ''}`, async () => {
     const s = await setup({ edit: 5, ask: 1 });
     s.pressBody(0);
     await s.calm();
@@ -512,9 +550,17 @@ describe('답이 늦은 문서', () => {
     press('받은 원본으로 되돌리기');
     await pass(500);
     press('되돌리기');
-    await pass(32_000);
-    expect(s.notice()).toBe(LATE_TEXT);
-    await pass(40_000);
+    if (leave) {
+      await pass(2_000);
+      s.go('나.hwp');
+    }
+    await pass(leave ? 28_500 : 32_000);
+    expect(LATE_TEXT).toContain('되돌리지 않았습니다');
+    expect(s.notice()).toBe(leave ? `가.hwp: ${LATE_TEXT}` : LATE_TEXT);
+    // 이어서 한다는 말이 덮지 않는다.
+    await pass(4_000);
+    expect(s.notice()).not.toContain(STUCK_TEXT);
+    await pass(36_000);
     expect(names(s, 0)).not.toContain('doc_revert_original');
     expect(s.fake.textOf(s.a)[0]).toBe('처음가표 앞 문단입니다.');
   });

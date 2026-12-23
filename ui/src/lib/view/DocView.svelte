@@ -80,6 +80,7 @@
   let {
     backend,
     tab,
+    revision,
     onview,
     onpageerror,
     onEdited,
@@ -104,6 +105,8 @@
   }: {
     backend: Backend;
     tab: DocTab;
+    /** 이 문서의 지금 수정 번호(탭을 오가며 다시 띄운 편집 세션이 이어 센다). 없으면 0부터. */
+    revision?: () => number;
     onview?: (v: ViewState) => void;
     /** 쪽을 그리다 난 오류의 코드. 엔진이 죽은 오류면 위쪽이 문서 상태를 다시 물어 탭을 실패로 바꾼다. */
     onpageerror?: (code: ErrorCode) => void;
@@ -348,6 +351,7 @@
       }
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
+    s.revision = untrack(() => revision?.() ?? 0);
     s.blocks = untrack(() => docCaps(tab.format).blocks);
     s.onNote = (m) => {
       // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
