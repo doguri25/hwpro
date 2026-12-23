@@ -1449,7 +1449,7 @@
                 if (tableHost) void jobs.track(lineDrop(tableHost, c, from));
               }
             : undefined}
-          covered={(page, x, y) => !!pictures?.pick(page, x, y) || (!!editor && jobs.track(editor.boxAt(page, x, y)))}
+          covered={(page, x, y) => !!pictures?.pick(page, x, y)}
         />
         {#if tableToolShown && tableAnchor}
           <ContextTool

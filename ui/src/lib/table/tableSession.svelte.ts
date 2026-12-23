@@ -33,6 +33,9 @@ export interface CellPaint {
 const inBox = (c: { x: number; y: number; w: number; h: number }, x: number, y: number) =>
   x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
 
+/** 그 점에서 이 표 위에 글상자가 놓였는가. */
+const isOver = (t: TableItem, px: number, py: number) => t.over.some(([x, y, w, h]) => inBox({ x, y, w, h }, px, py));
+
 const sameRange = (a: CellRange, b: CellRange) => a.top === b.top && a.left === b.left && a.bottom === b.bottom && a.right === b.right;
 
 /** 칸의 표 정보를 기다리는 가장 긴 때(ms). 이보다 늦으면 그 글쇠는 버린다(줄이 오래 멈추지 않게). */
@@ -385,6 +388,11 @@ export class TableSession {
     return out.sort((a, b) => a.table.depth - b.table.depth);
   }
 
+  /** 그 점에서 표 위에 글상자가 놓였는가. */
+  boxed(page: number, x: number, y: number): boolean {
+    return (this.items.get(page) ?? []).some((t) => isOver(t, x, y));
+  }
+
   /** 그 점을 덮는 가장 깊은 표의 칸. 없으면 null. */
   hit(page: number, x: number, y: number): Hit | null {
     const hs = this.hits(page, x, y);
@@ -544,7 +552,7 @@ export class TableSession {
    * 표는 누르지 않은 것이다: 끌면 상자의 글을 고른다.
    */
   press(page: number, x: number, y: number): void {
-    this.pressed = this.hits(page, x, y).filter((hit) => !hit.table.over.some(([left, top, w, h]) => inBox({ x: left, y: top, w, h }, x, y)));
+    this.pressed = this.hits(page, x, y).filter((hit) => !isOver(hit.table, x, y));
     this.cellDrag = false;
   }
 

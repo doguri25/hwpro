@@ -229,49 +229,32 @@ describe('TableOverlay', () => {
     });
 
     test('a press on a line covered by a picture or a text box goes to the paper', async () => {
-      let answer: boolean | Promise<boolean> = true;
+      let picture = true;
       const asked: unknown[] = [];
-      const { parent, sent, t } = await setup(false, { covered: (...at: unknown[]) => (asked.push(at), answer) });
+      const { s, parent, sent, t } = await setup(false, { covered: (...at: unknown[]) => (asked.push(at), picture) });
       const h = handles(parent)[0];
       const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
       const y = t.y + 5;
-      const paper: string[] = [];
-      parent.addEventListener('pointerdown', (e) => paper.push(`down ${(e as MouseEvent).clientX - x}`));
-      const up = () => paper.push('up');
-      window.addEventListener('pointerup', up);
-      cleanup.push(() => window.removeEventListener('pointerup', up));
+      const paper: number[] = [];
+      parent.addEventListener('pointerdown', (e) => paper.push((e as MouseEvent).clientX - x));
+      const shown = () => (flushSync(), parent.querySelector('[data-testid="table-line-preview"]') !== null);
       const drag = () => {
-        pointer(h, 'pointerdown', x, y);
+        pointer(handles(parent)[0], 'pointerdown', x, y);
         pointer(window, 'pointermove', x + 30, y);
-        flushSync();
+        const seen = shown();
+        pointer(window, 'pointerup', x + 30, y);
+        return seen;
       };
-      const shown = () => parent.querySelector('[data-testid="table-line-preview"]') !== null;
-      drag();
-      expect([asked, paper, shown()]).toEqual([[[0, x, y]], ['down 0'], false]);
-      pointer(window, 'pointerup', x + 30, y);
-      // 답을 기다리는 동안은 끌리고, 글상자라는 답이 오면 끌기를 거두고 누름을 넘긴다.
-      paper.length = 0;
-      answer = Promise.resolve(true);
-      drag();
-      expect(shown()).toBe(true);
-      await wait();
+      expect([drag(), asked, paper, sent]).toEqual([false, [[0, x, y]], [0], []]);
+      // 글상자는 표 목록이 안다: 누르자마자 넘긴다.
+      picture = false;
+      s.items = new Map([[0, [{ ...t, over: [[x - 10, y - 5, 20, 10]] }]]]);
       flushSync();
-      expect([paper, shown()]).toEqual([['down 0'], false]);
-      pointer(window, 'pointerup', x + 30, y);
-      // 답보다 먼저 놓았으면 누름과 뗌을 함께 넘긴다.
-      paper.length = 0;
-      drag();
-      pointer(window, 'pointerup', x + 30, y);
-      await wait();
-      expect(paper).toEqual(['up', 'down 0', 'up']);
+      expect([drag(), paper, sent]).toEqual([false, [0, 0], []]);
       // 빈 금이면 그대로 끌린다.
-      paper.length = 0;
-      answer = Promise.resolve(false);
-      drag();
-      pointer(window, 'pointerup', x + 30, y);
-      expect(sent).toEqual([]);
-      await wait();
-      expect([paper, sent.map((c) => c.kind)]).toEqual([['up'], ['TableMoveLine']]);
+      s.items = new Map([[0, [{ ...t, over: [[x - 10, y + 5, 20, 10]] }]]]);
+      flushSync();
+      expect([drag(), paper, sent.map((c) => c.kind)]).toEqual([true, [0, 0], ['TableMoveLine']]);
     });
 
     test('a row cut by the page edge has no handle on either page', async () => {

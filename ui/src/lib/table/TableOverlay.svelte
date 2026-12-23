@@ -30,8 +30,8 @@
     labels?: { chosen: (rows: number, cols: number) => string; cleared: string };
     /** 금을 놓았을 때 보낼 `TableMoveLine`이나 `TableRowHeight`. 없으면 금 손잡이를 두지 않는다. */
     onLineDrop?: (cmd: LineCmd, revision: number) => void;
-    /** 그 점(쪽 px)의 금이 표 위에 놓인 것에 가렸는가. 그림은 바로 알고, 글상자는 핵심부에 물어야 안다. */
-    covered?: (page: number, x: number, y: number) => boolean | Promise<boolean>;
+    /** 그 점(쪽 px)의 금이 표 위에 놓인 그림에 가렸는가(글상자는 표 목록이 안다). */
+    covered?: (page: number, x: number, y: number) => boolean;
   } = $props();
 
   let layer = $state<HTMLElement | null>(null);
@@ -140,29 +140,21 @@
   function follow(e: PointerEvent, page: number, move: (dx: number, dy: number) => void, cmd: () => LineCmd | null) {
     const start = toPagePx(e, page);
     if (e.button !== 0 || !onLineDrop || !start) return;
-    const over = covered?.(page, start.x, start.y) ?? false;
-    if (over === true) return void onPaper(e);
+    // 위에 놓인 것을 눌렀으면 그 아래 편집면이 받은 것으로 한다.
+    if (session.boxed(page, start.x, start.y) || covered?.(page, start.x, start.y)) return void layer?.dispatchEvent(new PointerEvent('pointerdown', e));
     e.preventDefault();
     stopDrag?.();
     const rev = session.revision;
-    let moved: PointerEvent | null = null;
-    let released: PointerEvent | null = null;
     move(0, 0);
     const onmove = (ev: PointerEvent) => {
-      moved = ev;
       const q = toPagePx(ev, page);
       if (q) move(q.x - start.x, q.y - start.y);
     };
     const onup = (ev: PointerEvent) => {
-      const last = moved;
       onmove(ev);
-      moved = last;
-      released = ev;
       const c = cmd();
       finish();
-      const drop = () => c && onLineDrop?.(c, rev);
-      if (over) void over.then((yes) => yes || drop());
-      else drop();
+      if (c) onLineDrop?.(c, rev);
     };
     const onkey = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') return;
@@ -184,20 +176,6 @@
     window.addEventListener('pointercancel', finish);
     window.addEventListener('keydown', onkey, true);
     stopDrag = finish;
-    // 글상자였으면 끌기를 거두고 그사이의 누름·움직임·뗌을 편집면에 넘긴다. Esc로 그만두었거나 내려갔으면 넘기지 않는다.
-    if (over)
-      void over.then((yes) => {
-        if (!yes || (stopDrag !== finish && !released)) return;
-        if (!released) finish();
-        onPaper(e);
-        if (moved) window.dispatchEvent(new PointerEvent('pointermove', moved));
-        if (released) window.dispatchEvent(new PointerEvent('pointerup', released));
-      });
-  }
-
-  /** 손잡이가 받은 누름을 그 아래 편집면이 받은 것으로 한다. */
-  function onPaper(e: PointerEvent): void {
-    layer?.dispatchEvent(new PointerEvent('pointerdown', e));
   }
 
   // 내려가면 끄는 중이던 것을 버린다.

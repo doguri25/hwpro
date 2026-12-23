@@ -531,3 +531,41 @@ test('표의 금 위에 놓인 글상자를 누르면 글상자에 들어간다.
   await pull(h, lineHandle(1), 10, 0, inBox + FAKE_MODEL.lineHeight);
   expect((await width()).w).toBeCloseTo(before.w + 10);
 });
+
+test('금이 지나는 상자를 누르고 바로 한 것도 앞 커서 자리나 앞서 고른 글이 아니라 상자에 한다', async () => {
+  // 상자의 '상자' 뒤를 누른다. 앞서 본문 첫 문단을 골라 두었는가, 하는 일, 상자에 남는 글.
+  const cases: [boolean, (h: Awaited<ReturnType<typeof setup>>) => unknown, string][] = [
+    [false, (h) => h.typed('새'), '새'],
+    [true, (h) => h.typed('새'), '새'],
+    [true, () => document.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })), ''],
+  ];
+  for (const [picked, act, into] of cases)
+    for (const which of ['세로 금', '가로 금']) {
+      const h = await setup(async (f) => {
+        const id = f.addTableSample('t.hwp').docId;
+        const c = (await f.tables(id, [0])).pages[0].tables[0].cells.find((x) => x.row === 1 && x.col === 0)!;
+        f.setBox(id, { mark: { para: 0, offset: 2 }, paras: ['상자의 글'], frame: { x: c.x + c.w - 40, y: which === '세로 금' ? c.y : c.y - 8, lines: 1 } });
+        return id;
+      });
+      await h.settle(150);
+      const cell = (await h.fake.tables(h.id, [0])).pages[0].tables[0].cells.find((c) => c.row === 1 && c.col === 0)!;
+      await h.editor.caretAt({ section: 0, para: 0, offset: 0, cell: [] });
+      if (picked) await h.key('End', { shiftKey: true });
+      expect(h.editor.hasSelection).toBe(picked);
+      const body = h.fake.textOf(h.id)[0];
+      h.fake.setLatency(30);
+      const el = which === '세로 금' ? lineHandle(1) : rowHandle(0);
+      const slot = document.querySelector<HTMLElement>('.slot')!;
+      const [left, top] = [parseFloat(slot.style.left), parseFloat(slot.style.top)];
+      const [x, y] = which === '세로 금' ? [cell.x + cell.w, cell.y + 5] : [cell.x + cell.w - 15, cell.y];
+      const at = { clientX: left + x, clientY: top + y - h.scroller.scrollTop, button: 0, bubbles: true, cancelable: true };
+      el.dispatchEvent(new PointerEvent('pointerdown', at));
+      window.dispatchEvent(new PointerEvent('pointerup', at));
+      void act(h);
+      await h.settle(400);
+      const [text] = h.text();
+      expect([which, picked, h.editor.zoneKind, h.fake.textOf(h.id)[0]]).toEqual([which, picked, 'textBox', body]);
+      expect([which, picked, text.length, text.includes('새')]).toEqual([which, picked, into === '' ? 4 : 6, into !== '']);
+      clean();
+    }
+});

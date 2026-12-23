@@ -701,13 +701,6 @@ export class EditorSession {
     return this.backend.docCaret(this.docId, to).then(() => to, () => null);
   }
 
-  /** 그 점에 글상자가 놓였는가(표의 금을 누른 것인지 가른다). 제 차례에 묻는다. */
-  async boxAt(page: number, x: number, y: number): Promise<boolean> {
-    let hit: Caret | null = null;
-    await this.inTurn(async () => (hit = await this.peek(page, x, y)), () => {});
-    return (hit as Caret | null)?.zone === 'textBox';
-  }
-
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
   idle(): Promise<void> {
     if (!this.running && this.queue.size === 0) return Promise.resolve();
