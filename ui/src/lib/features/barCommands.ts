@@ -16,6 +16,7 @@ import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { docCaps } from '../format/docCaps';
 import { newestFirst } from '../rec/recList';
+import { runLook } from '../theme/lookCommand';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
 import { CHECK_TEXT } from '../check/checkText';
@@ -142,6 +143,9 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       ctx.layer.openPrint(deps, printers);
       return true;
     }
+    case 'theme':
+    case 'effects':
+      return runLook(cmd.kind, cmd.arg, ctx.say);
     case 'pages': // B4: 모두 보기
       if (!ctx.view) return false;
       await ctx.view.showAll();

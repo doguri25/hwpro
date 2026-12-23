@@ -12,6 +12,10 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+/* 스크립트가 테마를 입히기 전의 바탕: 밝은 모드(기본이 홀로그램)에서 어두운 바탕이 번쩍이지 않게(tokens.json의 holo.bg). */
+@media (prefers-color-scheme: light) {
+  html:not([data-theme]) body { background: #f1effa; }
+}
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 

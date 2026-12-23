@@ -7,6 +7,8 @@
 //   L1: { id: 'licenses', title: '쓴 꾸러미와 허가서', component: LicensesSection } (넣음)
 // 구역 컴포넌트는 props 없이 그려진다(필요한 것은 스스로 `backend`에서 읽는다). 경로는 보이지 않는다(이름·크기만).
 import type { Component } from 'svelte';
+import LookSection from './LookSection.svelte';
+import { LOOK_TEXT } from '../theme/lookText';
 import KeySection from './KeySection.svelte';
 import ModelSection from './ModelSection.svelte';
 import WordsSection from './WordsSection.svelte';
@@ -29,6 +31,7 @@ export interface SettingsSection {
 }
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
+  { id: 'look', title: LOOK_TEXT.title, component: LookSection },
   { id: 'key', title: KEY_TEXT.title, component: KeySection },
   { id: 'model', title: MODEL_TEXT.title, component: ModelSection },
   { id: 'words', title: WORDS_TEXT.title, component: WordsSection },

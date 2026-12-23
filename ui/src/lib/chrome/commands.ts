@@ -10,6 +10,7 @@ import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
+import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
@@ -28,7 +29,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'update' | 'words';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'update' | 'words' | 'theme' | 'effects';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -59,6 +60,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   각주지우기: 'dropNote',
   검사: 'check',
   업데이트: 'update',
+  테마: 'theme',
+  효과: 'effects',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
@@ -188,6 +191,14 @@ export function recCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
     { id: 'record', name: '녹음', hint: REC_TEXT.commandHint, keys: keysFor(REC_TEXT.barKeys, opts.mac ?? false) },
     { id: 'recordings', name: '녹음목록', hint: REC_TEXT.listCommandHint },
     { id: 'words', name: '낱말', hint: WORDS_TEXT.commandHint },
+  ];
+}
+
+/** 명령 목록의 겉모습 줄(`/테마`·`/효과`). 문서를 고치지 않으므로 늘 켜져 있다. */
+export function lookCommandItems(): CommandItem[] {
+  return [
+    { id: 'theme', name: '테마', hint: LOOK_TEXT.themeCommandHint },
+    { id: 'effects', name: '효과', hint: LOOK_TEXT.effectsCommandHint },
   ];
 }
 
