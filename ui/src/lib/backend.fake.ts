@@ -1435,7 +1435,7 @@ export class FakeBackend implements AppBackend {
     if (this.latencyMs > 0) await this.sleep();
     const reject = this.docNewRejects.shift();
     if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
-    if (format !== 'hwpx' && format !== 'hwp' && format !== 'md') throw fail('BAD_ARGS');
+    if (format !== 'hwpx' && format !== 'hwp' && format !== 'md' && format !== 'odt') throw fail('BAD_ARGS');
     const number = this.freeNumber();
     const doc = this.addEditable(`새 문서 ${number}`, ['']);
     const entry = this.find(doc.docId);
@@ -3821,8 +3821,8 @@ export class FakeBackend implements AppBackend {
     if (base === '') throw fail('BAD_ARGS');
     e.doc.name = base;
     if (e.newDoc) {
-      const ext = /\.(hwpx|hwp|md)$/i.exec(base)?.[1]?.toLowerCase();
-      if (ext === 'hwp' || ext === 'hwpx' || ext === 'md') e.newDoc.format = ext;
+      const ext = /\.(hwpx|hwp|md|odt)$/i.exec(base)?.[1]?.toLowerCase();
+      if (ext === 'hwp' || ext === 'hwpx' || ext === 'md' || ext === 'odt') e.newDoc.format = ext;
       e.newDoc.untitled = false; // 이름 없는 파일을 지웠다: 번호가 돌아온다
     }
     if (e.model) e.model.save = { state: 'saved' };

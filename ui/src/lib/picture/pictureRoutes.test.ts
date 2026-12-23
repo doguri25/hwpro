@@ -109,11 +109,11 @@ describe('barCommand', () => {
     expect(await barCommand('열기', locked, deps)).toBe(true);
     expect(open).toHaveBeenCalledTimes(1);
     // 알 수 없는 인자는 실행하지 않고 알린다.
-    expect(await barCommand('새문서 odt', locked, deps)).toBe(false);
+    expect(await barCommand('새문서 pdf', locked, deps)).toBe(false);
     expect(await barCommand('열기 무엇', locked, deps)).toBe(false);
     expect(newDoc).toHaveBeenCalledTimes(2);
     expect(open).toHaveBeenCalledTimes(1);
-    expect(said).toEqual([unknownCommandText('새문서 odt'), unknownCommandText('열기 무엇')]);
+    expect(said).toEqual([unknownCommandText('새문서 pdf'), unknownCommandText('열기 무엇')]);
   });
 
   test('/그림 in app asks the picture dialog and inserts at caret', async () => {

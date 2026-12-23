@@ -4,8 +4,8 @@ import type { ErrorCode } from '../protocol';
 export const ODT_TEXT = {
   /** .odt를 열면 한 번 보이는 알림. */
   openNotice: '화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.',
-  /** 문단 나누기·합치기, 여러 문단에 걸친 고침, 모양 명령, 서식을 잃을 고침을 거절했을 때. */
-  editUnsupported: 'ODT에서는 아직 이렇게 고칠 수 없습니다. 문단 안의 글만 고칠 수 있습니다.',
+  /** 원본에 있던 서식을 잃을 고침이나 모양 명령을 거절했을 때. */
+  editUnsupported: 'ODT의 원래 서식을 지킬 수 없어 고치지 않았습니다.',
   /** 암호가 걸린 ODT를 열지 못했을 때(열기 오류 카드). */
   encrypted: '암호가 걸린 ODT는 열 수 없습니다.',
 } as const;

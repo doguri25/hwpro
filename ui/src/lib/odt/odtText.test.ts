@@ -4,7 +4,7 @@ import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './odtText';
 describe('odtText', () => {
   it('글귀는 글자 그대로', () => {
     expect(ODT_TEXT.openNotice).toBe('화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.');
-    expect(ODT_TEXT.editUnsupported).toBe('ODT에서는 아직 이렇게 고칠 수 없습니다. 문단 안의 글만 고칠 수 있습니다.');
+    expect(ODT_TEXT.editUnsupported).toBe('ODT의 원래 서식을 지킬 수 없어 고치지 않았습니다.');
     expect(ODT_TEXT.encrypted).toBe('암호가 걸린 ODT는 열 수 없습니다.');
   });
 

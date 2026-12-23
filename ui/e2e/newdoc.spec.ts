@@ -366,6 +366,36 @@ test.describe('new document', () => {
     await expect.poll(async () => paperSvg(page).evaluate((el) => [...el.querySelectorAll('text')].map((t) => t.textContent).join(''))).toBe('마크');
   });
 
+  test('/새odt: paragraphs autosave, come back after restart and take a name', async ({ page, request, theme }) => {
+    await withReceived(page, request, theme, 'nd-odt');
+    await barCmd(page, '/새odt');
+    await expectNewTab(page, '새 문서 1');
+    const s = await cmd<{ format: string | null }>(request, 'doc_status', { docId: await docIdByName(request, '새 문서 1') });
+    expect(s.format).toBe('odt');
+    await typeSaved(page, '가나');
+    await page.keyboard.press('Enter');
+    await typeSaved(page, '다라');
+    const files = await untitledFiles(request);
+    expect(files.map((f) => f.fileName)).toEqual([expect.stringMatching(/^\d+-1\.odt$/)]);
+    expect(files[0].file.paragraphs).toEqual(['가나', '다라']);
+    const back = await restart(request);
+    expect(back.map((x) => x.name)).toEqual(['새 문서 1']);
+    await home(page, theme);
+    await expect(currentTab(page)).toContainText('새 문서 1');
+    // 되살린 문서도 문단을 합치고 이어 쓴다.
+    await focusPaper(page);
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Backspace');
+    await expect.poll(async () => (await untitledFiles(request))[0].file.paragraphs).toEqual(['가나다라']);
+    // 이름을 정하면 이름 없는 파일은 없어지고 고른 `.odt`에 이어 저장한다.
+    const id = await docIdByName(request, '새 문서 1');
+    const named = `work/nd-odt-${theme}.odt`;
+    await cmd(request, 'dev_save_as', { docId: id, path: named });
+    expect(await untitledFiles(request)).toEqual([]);
+    expect((await inspectFile(request, named)).paragraphs).toEqual(['가나다라']);
+  });
+
   test('numbers: after discarding 새 문서 1 the next one is 1 again, then 3', async ({ page, request, theme }) => {
     await home(page, theme);
     await page.getByRole('button', { name: '새 문서', exact: true }).click();

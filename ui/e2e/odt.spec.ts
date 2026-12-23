@@ -1,5 +1,5 @@
 // ODT(첫 바퀴 F3): 열면 안내 한 줄, 문단 안 글 고치기는 자동 저장되고 고친 조각 밖과 다른 zip 항목은 바이트 그대로,
-// 문단 나누기(Enter)는 알림만 뜨고 파일은 그대로. 시험 문서 `odt-sample.odt`(testkit `odt_sample`)의 사본(work/…)을 연다.
+// 문단 나누기(Enter)·합치기(Backspace)도 저장되며, 원본 서식을 잃을 고침은 알림만 뜨고 파일은 그대로다. 시험 문서 `odt-sample.odt`(testkit `odt_sample`)의 사본(work/…)을 연다.
 // 저장된 파일은 시험 문서 폴더에서 바로 읽어 zip 항목을 견준다(`dev_inspect_file`은 한컴 문서만 다시 연다).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { FIXTURE_DIR } from './env';
 import { clickGlyph, editBox, expect, notice, openForEdit, paperText, pillState, settled, test, workCopy, type Theme } from './fixtures';
 
 const OPEN_NOTICE = '화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.';
-const EDIT_REFUSED = 'ODT에서는 아직 이렇게 고칠 수 없습니다. 문단 안의 글만 고칠 수 있습니다.';
+const EDIT_REFUSED = 'ODT의 원래 서식을 지킬 수 없어 고치지 않았습니다.';
 
 interface Entry {
   name: string;
@@ -87,13 +87,32 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       // content.xml도 그 문단의 글 말고는 바이트 그대로(여는 태그·span·표·다른 문단).
       expect(contentXml(saved)).toBe(contentXml(orig).replace('첫 문단입니다.', '첫번째 문단입니다.'));
 
-      // 문단 나누기(Enter)는 알림만 뜨고 문서·파일은 그대로다.
+      // 문단 나누기(Enter): 같은 스타일의 새 문단이 생기고 그 밖은 바이트 그대로다.
+      const body = contentXml(saved);
+      const open = body.slice(body.lastIndexOf('<text:p', body.indexOf('첫번째 문단')), body.indexOf('첫번째 문단'));
       await page.keyboard.press('Enter');
+      const split = body.replace('첫번째 문단입니다.', `첫번째</text:p>${open}<text:s/>문단입니다.`);
+      await expect.poll(() => contentXml(readFileSync(file)), { message: 'Enter 뒤 저장된 글' }).toBe(split);
+      expectOtherEntriesSame(orig, readFileSync(file));
+      // 새 문단 맨 앞 Backspace: 도로 합쳐져 나누기 전 파일과 같다.
+      await page.keyboard.press('Backspace');
+      await expect.poll(() => readFileSync(file).equals(saved), { message: 'Backspace 뒤 파일' }).toBe(true);
+      await expect(pillState(page)).toHaveText('저장됨');
+
+      // 서식이 섞인 문단의 두 토막을 한꺼번에 바꾸면 알림만 뜨고 문서·파일은 그대로다.
+      await clickGlyph(page, '굵');
+      await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.press('Shift+ArrowRight');
+      await page.keyboard.press('Shift+ArrowRight');
+      const before = await paperText(page);
+      await page.keyboard.press('Delete');
       await expect(notice(page)).toHaveText(EDIT_REFUSED);
       await settled(page);
-      expect(await paperText(page)).toContain('첫번째문단입니다.');
+      expect(await paperText(page)).toBe(before);
       await expect(pillState(page)).toHaveText('저장됨');
-      expect(readFileSync(file).equals(saved), 'Enter 뒤 파일 그대로').toBe(true);
+      expect(readFileSync(file).equals(saved), '거절 뒤 파일 그대로').toBe(true);
     });
   });
 }

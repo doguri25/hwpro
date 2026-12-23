@@ -68,15 +68,17 @@ export function parseCommand(text: string): BarCommand {
   const name = m?.[1] ?? '';
   if (name === '그림') return { kind: 'picture' };
   const rest = (m?.[2] ?? '').trim();
-  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`·`md`(`마크다운`)만 받는다. 새마크다운은 `/새문서 md`와 같고 인자가 없다. 열기는 인자를 받지 않는다.
+  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`·`md`(`마크다운`)·`odt`만 받는다. 새마크다운·새odt는 `/새문서 md`·`/새문서 odt`와 같고 인자가 없다. 열기는 인자를 받지 않는다.
   if (name === '새문서') {
     const f = rest.toLowerCase();
     if (f === '' || f === 'hwpx') return { kind: 'newDoc', format: 'hwpx' };
     if (f === 'hwp') return { kind: 'newDoc', format: 'hwp' };
     if (f === 'md' || f === '마크다운') return { kind: 'newDoc', format: 'md' };
+    if (f === 'odt') return { kind: 'newDoc', format: 'odt' };
     return { kind: 'unknown', name: t };
   }
   if (name === '새마크다운') return rest === '' ? { kind: 'newDoc', format: 'md' } : { kind: 'unknown', name: t };
+  if (name.toLowerCase() === '새odt') return rest === '' ? { kind: 'newDoc', format: 'odt' } : { kind: 'unknown', name: t };
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
   // 기록 부채 펼치기. 인자를 받지 않는다.
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
@@ -110,6 +112,11 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
 /** 명령 목록의 새 마크다운 줄(`/새문서 md`와 같다). `md`로 쳐도, `마크다운`으로 쳐도 걸린다. 문서 줄처럼 늘 켜져 있다. */
 export function newMarkdownItem(): CommandItem {
   return { id: 'newMarkdown', name: '새마크다운', alias: 'md', hint: NEW_DOC_TEXT.markdownCommandHint };
+}
+
+/** 명령 목록의 새 ODT 줄(`/새문서 odt`와 같다). 새 마크다운 줄처럼 늘 켜져 있다. */
+export function newOdtItem(): CommandItem {
+  return { id: 'newOdt', name: '새odt', alias: 'odt', hint: NEW_DOC_TEXT.odtCommandHint };
 }
 
 /** 명령 목록의 쪽 나누기 줄. 쪽을 나눌 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */

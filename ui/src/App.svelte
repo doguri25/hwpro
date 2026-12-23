@@ -9,7 +9,7 @@
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, marginItems, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -233,7 +233,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     return rows;
@@ -679,6 +679,7 @@
     if (item.id === 'picture' || item.id.startsWith('block:')) return void runCommand(item.name);
     if (item.id === 'newDoc') return void runCommand('새문서');
     if (item.id === 'newMarkdown') return void runCommand('새마크다운');
+    if (item.id === 'newOdt') return void runCommand('새odt');
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     if ((Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);
@@ -979,11 +980,11 @@
     ed.onUndoEmpty = () => undoRestore(id);
   });
 
-  // ODT를 열면 한 번 알린다(첫 바퀴 F3): 화면 배치는 다를 수 있어도 저장은 원본 그대로.
+  // ODT를 열면 한 번 알린다(첫 바퀴 F3): 화면 배치는 다를 수 있어도 저장은 원본 그대로. 여기서 만든 문서에는 다른 원본이 없다.
   const odtNoticed = new Set<string>();
   $effect(() => {
     for (const t of store.tabs) {
-      if (t.status.state !== 'ready' || !isOdtName(t.name) || odtNoticed.has(t.docId)) continue;
+      if (t.status.state !== 'ready' || t.newDoc || !isOdtName(t.name) || odtNoticed.has(t.docId)) continue;
       odtNoticed.add(t.docId);
       untrack(() => say(ODT_TEXT.openNotice, 6000));
     }
