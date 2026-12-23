@@ -4,7 +4,7 @@
 // 내려가기(dispose: 탭 바꾸기·보기 다시 만들기·닫기): 줄에 남은 고침(글 넣기·지우기·나누기·합치기·붙여넣기·되돌리기)과
 // 조합 중이던 글(확정으로)은 버리지 않고 끝까지 핵심부에 보낸다. 화면 상태(커서·선택·미리 보이기)와 알림 콜백은 더
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
-// 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
+// 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, onlyOff, stackPending } from '../format/pending';
@@ -59,11 +59,6 @@ export function drained(docId: DocId): Promise<void> {
 /** 내려간 세션이 아직 보내는 중인 문서들. */
 export function drainingDocs(): DocId[] {
   return [...draining.keys()];
-}
-
-/** 모든 문서의 내려간 세션이 다 보낼 때 풀린다. */
-export function drainedAll(): Promise<void> {
-  return Promise.all([...draining.values()].flatMap((set) => [...set])).then(() => {});
 }
 
 function samePos(a: TextPos, b: TextPos): boolean {

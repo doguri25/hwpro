@@ -11,8 +11,8 @@ let last: LastCopy | null = null;
 let started = 0;
 /** 클립보드에 쓴 복사 가운데 가장 늦게 시작한 것의 번호. */
 let written = 0;
-/** 아직 다 쓰지 못한 복사와 그 글(시작한 차례대로). */
-let waiting: { turn: number; text: Promise<string | null> }[] = [];
+/** 아직 다 쓰지 못한 복사와 그 글(시작한 차례대로). `over`는 붙여넣기가 더 기다리지 않기로 하면(`giveUp`) 거절된다. */
+let waiting: { turn: number; text: Promise<string | null>; over: Promise<never>; giveUp: () => void }[] = [];
 
 export const lastCopy = (): LastCopy | null => last;
 
@@ -44,7 +44,10 @@ export class LateCopy {
    * 풀린다: 답이 없는 문서를 닫았으면 그 복사를 더 기다리지 않는다.
    */
   follow<T>(text: Promise<string | null>, done: Promise<T>, gone: Promise<void> = new Promise(() => {})): Promise<T> {
-    waiting.push({ turn: this.turn, text: Promise.race([text, gone.then(() => null)]) });
+    let giveUp = () => {};
+    const over = new Promise<never>((_, reject) => (giveUp = () => reject(new Error(COPIES_TEXT.notReady))));
+    over.catch(() => {});
+    waiting.push({ turn: this.turn, text: Promise.race([text, gone.then(() => null)]), over, giveUp });
     const leave = () => this.leave();
     done.then(leave, leave);
     return done;
@@ -53,6 +56,11 @@ export class LateCopy {
   private leave(): void {
     waiting = waiting.filter((c) => c.turn !== this.turn);
   }
+}
+
+/** 쓰는 중인 복사를 붙여넣기가 더 기다리지 않게 한다: 뒤에 친 글이 갇힌 채 앱이 끝나지 않게(DocViews). 복사는 이어진다. */
+export function stopWaiting(): void {
+  for (const c of waiting) c.giveUp();
 }
 
 /** 편집 줄을 거치지 않는 복사(받아 적은 글, 요약). */
@@ -68,11 +76,12 @@ export function copyInFlight(late: () => void, otherwise: () => Promise<string |
   if (ahead.length === 0) return null;
   const find = async () => {
     for (const c of ahead) {
-      const t = await c.text;
+      const t = await Promise.race([c.text, c.over]);
       if (t !== null) return t;
     }
     return otherwise();
   };
   const text = find();
+  text.catch(() => {});
   return () => inTime(text).catch(() => (late(), ''));
 }

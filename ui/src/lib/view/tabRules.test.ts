@@ -470,9 +470,12 @@ describe('답이 늦은 문서', () => {
     }
   });
 
-  test('숨은 문서든 보고 있는 문서든 한도까지 끝나지 않으면 묻고 나서 닫는다. 남은 일은 그대로 이어진다', async () => {
+  test('숨은 문서든 보고 있는 문서든 한도까지 끝나지 않으면 묻는다. 남은 일이 이어져 끝나면 저장하고 닫는다', async () => {
     for (const leave of [true, false]) {
       const s = await busy(62_000);
+      let last: string[] = [];
+      const { docClose } = s.fake;
+      s.fake.docClose = async (id) => ((last = s.fake.textOf(id)), docClose.call(s.fake, id));
       type(s.ta(), '글');
       key(s.ta(), 'Enter');
       type(s.ta(), '둘');
@@ -485,8 +488,8 @@ describe('답이 늦은 문서', () => {
       expect([tabs(), card()]).toEqual([2, true]);
       expect(names(s, 0)).not.toContain('doc_close');
       await pass(40_000);
-      expect(s.fake.textOf(s.a).slice(0, 2)).toEqual(['글', '둘표 앞 문단입니다.']);
-      expect(tabs()).toBe(2);
+      expect(last.slice(0, 2)).toEqual(['글', '둘표 앞 문단입니다.']);
+      expect(tabs()).toBe(1);
       vi.useRealTimers();
       await s.close();
       document.body.innerHTML = '';

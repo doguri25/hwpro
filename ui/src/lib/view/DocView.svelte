@@ -516,7 +516,7 @@
 
   /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
   export function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
-    return jobs.track(dropHere(clientX, clientY, src));
+    return jobs.trackPicture(dropHere(clientX, clientY, src));
   }
   async function dropHere(clientX: number, clientY: number, src: PictureSource): Promise<void> {
     const ed = editor;
@@ -543,7 +543,7 @@
 
   /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
   export function insertAtCaret(src: PictureSource): Promise<void> {
-    return jobs.track(insertHere(src));
+    return jobs.trackPicture(insertHere(src));
   }
   async function insertHere(src: PictureSource): Promise<void> {
     const ed = editor;
@@ -899,8 +899,13 @@
    */
   export async function settle(force = false): Promise<void> {
     surface?.commitComposition(force);
-    await editor?.tidy();
-    await editor?.idle();
+    for (;;) {
+      await editor?.tidy();
+      await editor?.idle();
+      if (!force || !holds()) return;
+      // 줄 밖의 일(표 명령, 복사)이 끝나면 고침을 줄에 넣을 수 있다.
+      await new Promise((r) => setTimeout(r, 10));
+    }
   }
 
   // ---- 숨기(다른 탭을 볼 때) ----
@@ -938,6 +943,11 @@
   /** 사용자가 시킨 일이 남았다(새로 뜨며 커서를 놓는 것은 치지 않는다). */
   export function owes(): boolean {
     return jobs.owes || !!setups?.busy || !!editor?.owes;
+  }
+
+  /** 닫기 전에 끝나야 하는 일이 남았다: 바꾸는 중인 사진 말고 모두. */
+  export function holds(): boolean {
+    return jobs.holds || !!setups?.busy || !!editor?.owes;
   }
 
   /** 바꾸는 중인 사진을 그만둔다(앱 끝내기는 기다리지 않는다). 못 넣은 것은 알린다. */

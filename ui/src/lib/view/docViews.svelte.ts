@@ -3,11 +3,16 @@
 // 않은 때와 똑같이 끝난다. 남은 일이 없으면 곧바로 내린다(보기는 지금 탭의 것 하나뿐이다).
 import { untrack } from 'svelte';
 import type { DocTab } from '../docs/docs.svelte';
-import { drained, drainedAll, drainingDocs } from '../edit/editor.svelte';
+import { stopWaiting } from '../edit/copies';
+import { drained, drainingDocs } from '../edit/editor.svelte';
 import type { DocId } from '../protocol';
 
 /** 문서가 이만큼 아무 답도 없으면 늦는 것으로 본다. */
 const STALL_MS = 30_000;
+/** 끝내기 마무리가 다른 문서의 복사를 기다리는 붙여넣기를 이만큼 뒤에 놓아준다(뒤에 친 글이 끝내기의 5초 안에 들어가게). */
+const PASTE_WAIT_MS = 3_000;
+/** 새 버전을 깔기 전에 하던 일을 이만큼 기다린다. */
+const FINISH_MS = 4_500;
 /** 숨은 문서의 일이 늦을 때의 알림. */
 export const STUCK_TEXT = '하던 일이 아직 끝나지 않았습니다. 끝나는 대로 이어서 합니다.';
 /** 되돌리기를 그만둔 까닭(닫기는 확인 카드가 묻는다). */
@@ -21,6 +26,7 @@ export interface LiveView {
   rest(): Promise<void>;
   /** 사용자가 시킨 일(고치기, 복사)이 남았다. 커서 옮기기만이면 false. */
   owes(): boolean;
+  holds(): boolean;
   /** 바꾸는 중인 사진을 그만둔다. */
   quitPictures(): void;
   settle(force?: boolean): Promise<void>;
@@ -35,8 +41,10 @@ export class DocViews<V extends LiveView> {
   readonly live = $state<Record<DocId, V | null | undefined>>({});
   /** 띄운 뒤 아직 내리지 않은 문서. */
   private up = $state.raw<readonly DocId[]>([]);
-  /** 숨어서 남은 일을 하는 문서와, 그것이 끝나는(내리거나 다시 보이는) 약속. */
-  private readonly hidden = new Map<DocId, { done: Promise<void>; end: () => void }>();
+  /** 숨어서 남은 일을 하는 문서와, 그것이 끝나는(내리거나 다시 보이는) 약속. `told`: 늦는다는 말을 이미 했다. */
+  private readonly hidden = new Map<DocId, { done: Promise<void>; end: () => void; told: boolean }>();
+  /** 닫기·되돌리기가 기다리는 중인 문서: 늦으면 그쪽이 제 말로 알린다. */
+  private readonly awaited: DocId[] = [];
   /** 문서마다 받은 답의 수: 나아가고 있는지 본다. */
   private readonly answers = new Map<DocId, number>();
 
@@ -105,11 +113,11 @@ export class DocViews<V extends LiveView> {
     if (!v || v.atRest()) return this.drop(id);
     let end = () => {};
     const done = new Promise<void>((r) => (end = r));
-    const h = { done, end: () => (this.hidden.delete(id), end()) };
+    const h = { done, end: () => (this.hidden.delete(id), end()), told: false };
     this.hidden.set(id, h);
     const over = Promise.race([v.rest().catch(() => {}), done]);
     // 늦으면 한 번 알리고 계속 기다린다. 사용자가 시킨 일이 없으면(들렀다 떠났다) 말하지 않는다.
-    if (!(await this.ends(id, over)) && this.hidden.get(id) === h && v.owes()) this.onlate(id);
+    if (!(await this.ends(id, over)) && this.hidden.get(id) === h && v.owes() && !h.told && !this.awaited.includes(id)) this.onlate(id);
     await over;
     if (this.hidden.get(id) !== h) return; // 돌아왔거나 닫혔다
     this.drop(id);
@@ -127,8 +135,13 @@ export class DocViews<V extends LiveView> {
    */
   async settle(docId: DocId, force: boolean): Promise<void> {
     const all = this.settled(docId, force);
-    if (force && !(await this.ends(docId, all))) throw new Error(LATE_TEXT);
-    return all;
+    if (!force) return all;
+    this.awaited.push(docId);
+    const ended = await this.ends(docId, all).finally(() => void this.awaited.splice(this.awaited.indexOf(docId), 1));
+    if (ended) return all;
+    const h = this.hidden.get(docId);
+    if (h) h.told = true;
+    throw new Error(LATE_TEXT);
   }
 
   private async settled(docId: DocId, force: boolean): Promise<void> {
@@ -138,19 +151,44 @@ export class DocViews<V extends LiveView> {
     await drained(docId);
   }
 
-  /** 사용자가 시킨 일이 아직 핵심부에 닿지 않은 문서들(앱 끝내기가 더 기다릴지 묻는다). */
-  owing(): DocId[] {
-    const ids = Object.keys(this.live).filter((id) => (this.live[id] as V | null | undefined)?.owes());
-    return [...new Set([...ids, ...drainingDocs()])];
+  /** 사용자가 시킨 일이 아직 핵심부에 닿지 않았다. */
+  owes(docId: DocId): boolean {
+    return !!this.live[docId]?.owes() || drainingDocs().includes(docId);
   }
 
-  /** 앱 끝내기 마무리: 보이는 보기의 조합 확정과 줄 비우기, 숨은 보기와 내려간 세션이 남은 일을 다 하기. 하나가 못 해도 나머지는 한다. */
+  /** 그런 문서들(앱 끝내기가 더 기다릴지 묻는다). 저장하지 않고 닫은 문서는 세지 않는다. */
+  owing(): DocId[] {
+    return this.store.tabs.map((t) => t.docId).filter((id) => this.owes(id));
+  }
+
+  /** 닫기 전에 끝나야 하는 일이 남았다(`settle`이 기다리는 것). */
+  holds(docId: DocId): boolean {
+    return !!this.live[docId]?.holds() || drainingDocs().includes(docId);
+  }
+
+  /**
+   * 앱 끝내기 마무리: 보이는 보기의 조합 확정과 줄 비우기, 숨은 보기와 열린 문서의 내려간 세션이 남은 일을 다 하기. 하나가 못
+   * 해도 나머지는 한다.
+   */
   async settleForExit(): Promise<void> {
     // 바꾸는 중인 사진은 기다리지 않는다: 친 글은 이미 핵심부에 있다.
     for (const v of Object.values(this.live)) (v as V | null | undefined)?.quitPictures();
-    await Promise.allSettled([this.active?.settleForExit(), ...[...this.hidden.values()].map((h) => h.done)]);
-    // 그 사이 다시 보인 것이 있으면 그것까지.
-    await this.active?.settle(true).catch(() => {});
-    await drainedAll();
+    const release = setTimeout(stopWaiting, PASTE_WAIT_MS);
+    try {
+      await Promise.allSettled([this.active?.settleForExit(), ...[...this.hidden.values()].map((h) => h.done)]);
+      // 그 사이 다시 보인 것이 있으면 그것까지.
+      await this.active?.settle(true).catch(() => {});
+      await Promise.all(this.store.tabs.map((t) => drained(t.docId)));
+    } finally {
+      clearTimeout(release);
+    }
+  }
+
+  /** 새 버전을 깔거나 앱을 옮기기 전의 마무리. 한도 안에 다 했으면 true. */
+  async finish(): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((r) => (timer = setTimeout(r, FINISH_MS)));
+    await Promise.race([this.settleForExit(), late]).finally(() => clearTimeout(timer));
+    return this.owing().length === 0;
   }
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, type FakeDoc } from '../backend.fake';
 import { BackendError, createBackend } from '../backend';
-import { DocsStore, SAVE_POLL_MS } from './docs.svelte';
+import { CLOSE_AGAIN_MS, DocsStore, SAVE_POLL_MS } from './docs.svelte';
 
 const pages = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ index: i, width: 794, height: 1123, pageNumber: i + 1 }));
@@ -525,7 +525,7 @@ describe('requestClose (잃지 않는 닫기)', () => {
     fake.setSaveState(a.docId, { state: 'pending' });
     fake.setFlushOutcome(a.docId, { state: 'saving' });
     await store.start();
-    expect(await store.requestClose(a.docId)).toEqual({ kind: 'ask', timedOut: true });
+    expect(await store.requestClose(a.docId)).toEqual({ kind: 'ask', timedOut: true, late: true });
     expect(store.tabs.length).toBe(1);
 
     const b = fake.addEditable('b.hwp', ['나']);
@@ -535,6 +535,50 @@ describe('requestClose (잃지 않는 닫기)', () => {
     fake.rejectNextFlush(b.docId, 'ENGINE_GONE');
     expect(await store.requestClose(b.docId)).toEqual({ kind: 'ask', timedOut: true });
     expect(store.tabs.some((t) => t.docId === b.docId)).toBe(true);
+  });
+
+  test('화면의 마무리가 늦으면(던지면) 늦었다고 답하고 저장하지 않는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    expect(await store.requestClose(a.docId, () => Promise.reject(new Error('늦음')))).toEqual({ kind: 'ask', timedOut: true, late: true });
+    expect(flushCalls().length).toBe(0);
+  });
+
+  test('저장하는 사이에 더 친 것이 있으면 그것까지 보내고 저장한 뒤에 닫는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    let settled = 0;
+    // 두 번은 저장이 끝났을 때 새 고침이 줄에 있다.
+    const r = store.requestClose(a.docId, async () => void settled++, { owes: () => settled < 3 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await r).toEqual({ kind: 'closed' });
+    expect(settled).toBe(3);
+    expect(flushCalls().length).toBe(3);
+  });
+
+  test('저장해도 남은 일이 줄지 않으면 화면을 멈추지 않고 되풀이하다 늦었다고 묻는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    const r = store.requestClose(a.docId, async () => {}, { owes: () => true });
+    await vi.advanceTimersByTimeAsync(CLOSE_AGAIN_MS + 100);
+    expect(await r).toEqual({ kind: 'ask', timedOut: true, late: true });
+    expect(store.isClosing(a.docId)).toBe(false);
+  });
+
+  test('기다리는 동안 그만두면 닫지 않는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    let on = true;
+    expect(await store.requestClose(a.docId, async () => void (on = false), { wanted: () => on })).toEqual({ kind: 'busy' });
+    expect(flushCalls().length).toBe(0);
+    const flush = fake.docFlush.bind(fake);
+    fake.docFlush = async (id) => ((on = false), flush(id));
+    on = true;
+    expect(await store.requestClose(a.docId, undefined, { wanted: () => on })).toEqual({ kind: 'busy' });
+    expect(store.tabs.length).toBe(1);
+    expect(store.isClosing(a.docId)).toBe(false);
   });
 
   test('저장 중 문서가 사라졌으면(UNKNOWN_DOC) 탭만 치운다', async () => {

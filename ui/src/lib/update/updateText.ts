@@ -6,6 +6,8 @@ export const UPDATE_TEXT = {
   commandHint: '새 버전 확인',
   ready: '새 버전 준비됨 · 다시 켜기',
   recording: '새 버전 준비됨 · 녹음이 끝나면 다시 켤 수 있습니다',
+  settling: '하던 일을 마치는 중',
+  unfinished: '하던 일이 아직 끝나지 않았습니다. 끝난 뒤 다시 눌러 주세요.',
   installing: '새 버전을 까는 중',
   installingAsks: '새 버전을 까는 중 · 암호를 물으면 넣어 주세요',
   dismiss: '새 버전 알림 숨기기',

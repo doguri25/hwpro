@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import EditSurface from './EditSurface.svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
-import { COMPOSE_LIVE_MAX_MS, drained, drainedAll, EditorSession } from './editor.svelte';
+import { COMPOSE_LIVE_MAX_MS, drained, EditorSession } from './editor.svelte';
 import type { BackendError } from '../backend';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 
@@ -723,7 +723,6 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     expect(done).toBe(false);
     await p;
     expect(fake.textOf(id)).toEqual(['xyab']);
-    await drainedAll();
 
     const b = setup(['ab'], 20, () => 0);
     b.fake.rejectNextEdit('UNKNOWN_DOC');
@@ -731,7 +730,6 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     b.s.dispatch({ kind: 'type', text: 'y' });
     b.s.dispose();
     await drained(b.id);
-    await drainedAll();
     expect(b.s.error).toBeNull();
   });
 

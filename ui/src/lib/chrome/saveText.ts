@@ -72,11 +72,23 @@ export interface CloseLines {
   canSaveAs: boolean;
 }
 
-/** 이름 없는 새 문서를 닫을 때의 확인 카드 글. `failed`면 되살리다 열지 못한 문서(이름 정하기 없음). */
+/** 이름 없는 새 문서를 닫을 때의 확인 카드 글. `failed`면 되살리다 열지 못한 문서(이름 정하기 없음), `late`면 하던 일이 남았다. */
 export interface UntitledCloseOpts {
   untitled: true;
   failed?: boolean;
+  late?: boolean;
 }
+
+/** 닫지 못한 까닭과 표시. `late`는 하던 일이 남아 다 되면 저장하고 닫는다. */
+export const CLOSE_TEXT = {
+  /** 물을 것이 있어 닫지 않은 탭의 알약 글. */
+  pill: '닫지 않음',
+  late: '하던 일이 아직 끝나지 않아 닫지 않았습니다. 다 되면 저장하고 닫습니다.',
+  lateBody: '저장이 아직 끝나지 않았습니다. 다 되면 저장하고 닫습니다. 지금 닫으면 고친 내용이 사라질 수 있습니다.',
+  lateUntitled: '하던 일이 아직 끝나지 않았습니다.',
+  untitled: '이름을 정하지 않은 문서라 닫지 않았습니다. 그 문서로 가서 정해 주세요.',
+  unsaved: '저장하지 못한 고침이 있어 닫지 않았습니다. 그 문서로 가서 정해 주세요.',
+} as const;
 
 export interface UntitledCloseLines {
   title: string;
@@ -88,21 +100,23 @@ export interface UntitledCloseLines {
 
 /**
  * 저장 안 된 고침이 있는 탭을 닫으려 할 때의 확인 카드. `timedOut`이면(또는 아직 고치는 중·저장 중이면)
- * 이유 대신 "저장이 아직 끝나지 않았습니다."와 "사라질 수 있습니다."를 쓴다. 다른 곳에 저장은 `cardLines`와 같은 조건.
+ * 이유 대신 "저장이 아직 끝나지 않았습니다."와 "사라질 수 있습니다."를 쓴다. `late`면 다 되는 대로 닫는다는 말을 더한다.
+ * 다른 곳에 저장은 `cardLines`와 같은 조건.
  */
-export function closeLines(s: DocStatus, timedOut: boolean): CloseLines;
+export function closeLines(s: DocStatus, timedOut: boolean, late?: boolean): CloseLines;
 export function closeLines(s: DocStatus, opts: UntitledCloseOpts): UntitledCloseLines;
-export function closeLines(s: DocStatus, arg: boolean | UntitledCloseOpts): CloseLines | UntitledCloseLines {
+export function closeLines(s: DocStatus, arg: boolean | UntitledCloseOpts, late = false): CloseLines | UntitledCloseLines {
   if (typeof arg === 'object') {
+    const body = arg.late ? `${CLOSE_TEXT.lateUntitled} ${NEW_DOC_TEXT.closeBody}` : NEW_DOC_TEXT.closeBody;
     return arg.failed
       ? { title: NEW_DOC_TEXT.failedTitle, detail: NEW_DOC_TEXT.failedBody, saveLabel: null, discardLabel: NEW_DOC_TEXT.discard }
-      : { title: NEW_DOC_TEXT.closeTitle, detail: NEW_DOC_TEXT.closeBody, saveLabel: NEW_DOC_TEXT.name, discardLabel: NEW_DOC_TEXT.discard };
+      : { title: NEW_DOC_TEXT.closeTitle, detail: body, saveLabel: NEW_DOC_TEXT.name, discardLabel: NEW_DOC_TEXT.discard };
   }
   const timedOut = arg;
   const title = '저장되지 않은 고침이 있습니다';
   const reason = s.state === 'ready' ? reasonOf(s.save) : null;
   if (timedOut || reason === null) {
-    return { title, detail: '저장이 아직 끝나지 않았습니다. 닫으면 고친 내용이 사라질 수 있습니다.', canSaveAs: false };
+    return { title, detail: late ? CLOSE_TEXT.lateBody : '저장이 아직 끝나지 않았습니다. 닫으면 고친 내용이 사라질 수 있습니다.', canSaveAs: false };
   }
   return { title, detail: `${reason} 닫으면 고친 내용이 사라집니다.`, canSaveAs: cardLines(s).canSaveAs };
 }

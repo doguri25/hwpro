@@ -806,6 +806,26 @@ mod tests {
         assert!(!ExitGate::default().can_ask(false, false));
     }
 
+    /// 남은 일이 있다고 답한 화면은 이어서 몇 번을 끝내도 묻는다(멈춘 화면으로 세지 않는다).
+    #[test]
+    fn a_screen_with_work_left_is_asked_every_time() {
+        let gate = ExitGate::default();
+        for _ in 0..3 {
+            assert_eq!(gate.step(true, false), OnRequest::PreventAndFlush { ask: true });
+            let token = gate.settle.begin();
+            let end = gate.settle.wait(Duration::from_millis(60), Duration::from_millis(5), |what| match what {
+                SettleTell::Ping => gate.busy(token, doc()),
+                SettleTell::Ask(ids) => {
+                    assert_eq!(ids, doc());
+                    gate.order(Order::Cancel);
+                }
+            });
+            assert_eq!(end, SettleEnd::Cancelled);
+            assert!(gate.can_ask(true, end == SettleEnd::TimedOut { alive: false }));
+            gate.set(Phase::Idle);
+        }
+    }
+
     #[test]
     fn settle_only_with_a_window() {
         assert!(needs_settle(true));

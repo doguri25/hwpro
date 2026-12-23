@@ -125,7 +125,7 @@ describe('설정의 업데이트 구역: 이번 판에서 바뀐 것', () => {
 describe('설정의 업데이트 구역: 깔 수 없는 자리', () => {
   function deps(log: string[], blocked = false): InstallDeps {
     return {
-      settle: async () => void log.push('settle'),
+      settle: async () => (log.push('settle'), true),
       restart: async () => void log.push('restart'),
       blocked: () => blocked,
       say: (m) => void log.push(`say:${m}`),

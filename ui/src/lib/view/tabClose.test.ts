@@ -1,0 +1,341 @@
+// 답이 늦은 문서를 닫거나 앱을 끝낼 때 친 글을 잃지 않고, 다른 문서에서 하던 일을 끊지 않는다(App의 닫기 물음, DocViews의 마무리).
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { flushSync } from 'svelte';
+import { NEW_DOC_TEXT } from '../chrome/newDocText';
+import { CLOSE_TEXT } from '../chrome/saveText';
+import { UPDATE_TEXT } from '../update/updateText';
+import { updateSession } from '../update/updateSession.svelte';
+import { clip, key, sleep, tabApps, type, type TestApp } from './tabFixture';
+
+// 앱을 통째로 띄운다: 붐비는 기계에서는 첫 시험이 5초를 넘긴다.
+vi.setConfig({ testTimeout: 30_000 });
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: async () => undefined }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: async () => () => {} }) }));
+vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
+let exitSteps: () => (() => Promise<void>)[] = () => [];
+let exitOwing: () => string[] = () => [];
+vi.mock('../native', async (original) => ({
+  ...((await original()) as Record<string, unknown>),
+  onExitSettle: (f: typeof exitSteps) => ((exitSteps = f), () => {}),
+  onExitWaiting: (f: typeof exitOwing) => ((exitOwing = f), () => {}),
+}));
+
+const { os, setup } = tabApps();
+const buttons = () => [...document.querySelectorAll<HTMLElement>('button')];
+const press = (label: string) => {
+  const b = buttons().find((x) => (x.getAttribute('aria-label') ?? x.textContent?.trim()) === label);
+  if (!b) throw new Error(`단추 없음: ${label}`);
+  window.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  b.click();
+  flushSync();
+};
+const card = () => document.querySelector('.closecard')?.textContent ?? null;
+const tabs = () => [...document.querySelectorAll('[role="tab"] .name')].map((t) => t.textContent);
+const now = () => document.querySelector('[role="tab"][aria-selected="true"] .name')?.textContent;
+/** 가짜 시계로 `ms`를 보낸다. 화면이 따라오게 잘게 나눈다. */
+const pass = async (ms: number, step = 500) => {
+  for (let t = 0; t < ms; t += step) await vi.advanceTimersByTimeAsync(Math.min(step, ms - t));
+};
+const clock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+/** 붙들어 둔 문서를 풀고 밀린 일을 다 하게 한다: 내려간 편집 세션은 다음 시험의 같은 번호 문서에 이어진다. */
+let unjam = () => {};
+const calm = async () => {
+  unjam();
+  if (vi.isFakeTimers()) await pass(120_000, 2_000);
+  vi.useRealTimers();
+};
+/** 쳤을 때처럼: 글쇠를 누르고 글을 넣는다. */
+const keyed = (s: TestApp, t: string) => {
+  key(s.ta(), t);
+  type(s.ta(), t);
+};
+
+/** 닫을 때의 글과, 닫힌 뒤에 간 고침의 수를 적는다. */
+function watchClose(s: TestApp) {
+  const seen = { text: new Map<string, string[]>(), late: 0 };
+  const { docClose, docEdit } = s.fake;
+  s.fake.docClose = async (id) => {
+    seen.text.set(id, s.fake.textOf(id));
+    return docClose.call(s.fake, id);
+  };
+  s.fake.docEdit = async (id, cmds) => {
+    if (seen.text.has(id)) seen.late++;
+    return docEdit.call(s.fake, id, cmds);
+  };
+  return seen;
+}
+
+beforeEach(() => {
+  updateSession.status = null;
+  updateSession.dismissed = false;
+});
+afterEach(calm);
+
+describe('닫기', () => {
+  test("늦어서 뜬 카드에서 '이름 정하기'를 골라도 줄에 남은 글을 다 저장하고 닫는다", async () => {
+    const s = await setup({ edit: 60, ask: 1 });
+    key(document.body, 'n', { code: 'KeyN', ctrlKey: true });
+    await s.calm(12);
+    const id = (await s.fake.docList()).find((d) => d.newDoc)!.docId;
+    s.pressBody(0);
+    await s.calm();
+    const seen = watchClose(s);
+    // 저장 창에서 3초 만에 고른다. 글은 핵심부의 줄에서 뜨고, 검증하고 쓰는 동안(0.5초)에는 줄이 비어 있다.
+    s.fake.saveAsDialog = async (docId) => {
+      s.fake.calls.push({ name: 'save_as_dialog', args: { docId } });
+      await sleep(3_000);
+      await s.fake.docCaret(docId, { section: 0, para: 0, offset: 0, cell: [] });
+      await sleep(500);
+      const e = (s.fake as unknown as { find(id: string): { newDoc: unknown; doc: { name: string } } }).find(docId);
+      e.newDoc = null;
+      return s.fake.docStatus(docId);
+    };
+    clock();
+    s.jam(id, sleep(62_000));
+    for (let i = 0; i < 30; i++) {
+      if (i > 0) key(s.ta(), 'Enter');
+      type(s.ta(), `줄${i}`);
+      await pass(250, 250);
+    }
+    press(`${NEW_DOC_TEXT.pillAria} 1 닫기`);
+    await pass(31_000);
+    expect(card()).toContain(NEW_DOC_TEXT.closeTitle);
+    press(NEW_DOC_TEXT.name);
+    await pass(60_000);
+    expect(tabs()).toEqual(['가.hwp', '나.hwp']);
+    expect(seen.text.get(id)).toEqual(Array.from({ length: 30 }, (_, i) => `줄${i}`));
+    expect(seen.late).toBe(0);
+  });
+
+  test('저장을 기다리는 동안 그 문서에 친 글도 다 저장하고 닫는다', async () => {
+    for (const leave of [true, false]) {
+      const s = await setup({ edit: 2_100, ask: 5 });
+      s.pressBody(0);
+      await s.calm();
+      const seen = watchClose(s);
+      const flush = s.fake.docFlush.bind(s.fake);
+      s.fake.docFlush = async (id) => (await sleep(4_000), flush(id));
+      clock();
+      type(s.ta(), '처음');
+      if (leave) s.go('나.hwp');
+      press('가.hwp 닫기');
+      await pass(4_500);
+      if (leave) s.go('가.hwp');
+      type(s.ta(), '가');
+      key(s.ta(), 'Enter');
+      type(s.ta(), '나');
+      await pass(40_000);
+      expect(tabs()).toEqual(['나.hwp']);
+      // 떠났다 돌아오면 커서는 문서 맨 앞이다.
+      expect(seen.text.get(s.a)!.slice(0, 2)).toEqual(leave ? ['가', '나처음표 앞 문단입니다.'] : ['처음가', '나표 앞 문단입니다.']);
+      expect(seen.late).toBe(0);
+      await calm();
+      await s.close();
+      document.body.innerHTML = '';
+    }
+  });
+
+  test('클립보드에 쓰는 중인 잘라내기도 다 지우고 닫는다', async () => {
+    const s = await setup({ edit: 300, ask: 5 });
+    s.pressBody(0);
+    await s.calm();
+    const seen = watchClose(s);
+    os().write = async (t) => (await sleep(1_500), void (os().board = t));
+    type(s.ta(), '글');
+    key(s.ta(), 'End', { shiftKey: true });
+    clip(s.ta(), 'cut');
+    await s.flush(800); // 글은 읽었고 클립보드에 쓰는 중이다. 줄은 비었다.
+    press('가.hwp 닫기');
+    await vi.waitFor(() => expect(tabs()).toEqual(['나.hwp']), { timeout: 15_000 });
+    expect(os().board).toBe('표 앞 문단입니다.');
+    expect(seen.text.get(s.a)![0]).toBe('글');
+    expect(seen.late).toBe(0);
+  });
+
+  /** 가.hwp(와 `both`면 나.hwp도)가 `ms` 동안 바쁘고, 고침이 줄에 있다. 지금 탭은 나.hwp. */
+  const busy = async (ms: number, both = false) => {
+    const s = await setup({ edit: 5, ask: 1 });
+    s.go('나.hwp');
+    s.pressBody(0);
+    await s.calm();
+    s.go('가.hwp');
+    s.pressBody(0);
+    await s.calm();
+    clock();
+    s.jam(s.a, sleep(ms));
+    type(s.ta(), '글');
+    if (both) {
+      s.jam(s.b, sleep(ms));
+      s.go('나.hwp');
+      type(s.ta(), '글');
+    }
+    return s;
+  };
+
+  test('다른 문서에서 치고 있으면 탭을 빼앗지 않는다. 이름과 함께 알리고, 그 문서로 가면 묻는다', async () => {
+    const s = await busy(90_000);
+    press('가.hwp 닫기');
+    s.go('나.hwp');
+    s.pressBody(0);
+    for (let i = 0; i < 40; i++) {
+      keyed(s, String(i % 10));
+      await pass(1_000);
+      if (i === 31) expect(s.notice()).toBe(`가.hwp: ${CLOSE_TEXT.late}`);
+    }
+    expect(now()).toBe('나.hwp');
+    expect(card()).toBeNull();
+    expect(s.fake.textOf(s.b)[0]).toBe('0123456789'.repeat(4) + '둘째 문서');
+    expect(document.querySelector('[role="tab"]')?.textContent).toContain(CLOSE_TEXT.pill);
+    s.go('가.hwp');
+    await pass(500);
+    expect(card()).toContain('저장이 아직 끝나지 않았습니다');
+    press('취소');
+    await pass(60_000);
+    expect(tabs()).toEqual(['가.hwp', '나.hwp']);
+    expect(s.fake.textOf(s.a)[0]).toBe('글표 앞 문단입니다.');
+    expect(document.querySelector('[role="tab"]')?.textContent).not.toContain(CLOSE_TEXT.pill);
+  });
+
+  test('누른 뒤 아무것도 하지 않고 기다렸으면 그 문서로 가서 묻는다', async () => {
+    const s = await busy(90_000);
+    s.go('나.hwp');
+    press('가.hwp 닫기');
+    await pass(32_000);
+    expect(now()).toBe('가.hwp');
+    expect(card()).toContain('저장이 아직 끝나지 않았습니다');
+  });
+
+  test('잇달아 닫은 두 문서를 저마다 묻는다', async () => {
+    const s = await busy(90_000, true);
+    press('가.hwp 닫기');
+    await pass(1_000);
+    press('나.hwp 닫기');
+    await pass(32_000);
+    expect([now(), card() !== null]).toEqual(['나.hwp', true]);
+    s.go('가.hwp');
+    await pass(500);
+    expect(card()).not.toBeNull();
+    press('취소');
+    await pass(500);
+    expect(card()).toBeNull();
+    s.go('나.hwp');
+    await pass(500);
+    expect(card()).not.toBeNull();
+  });
+
+  test('카드가 떠 있는 동안 하던 일이 끝나면 저장하고 닫는다. 그만두면 닫지 않는다', async () => {
+    for (const cancel of [false, true]) {
+      const s = await busy(40_000);
+      const seen = watchClose(s);
+      const flush = s.fake.docFlush.bind(s.fake);
+      s.fake.docFlush = async (id) => (await sleep(2_000), flush(id));
+      press('가.hwp 닫기');
+      await pass(32_000);
+      expect(card()).toContain(CLOSE_TEXT.lateBody);
+      // 40초에 풀려 저장하는 중에 그만둔다.
+      await pass(8_600);
+      if (cancel) press('취소');
+      await pass(10_000);
+      expect(tabs()).toEqual(cancel ? ['가.hwp', '나.hwp'] : ['나.hwp']);
+      expect(card()).toBeNull();
+      expect(s.fake.calls.filter((c) => c.name === 'doc_edit').length).toBeGreaterThan(0);
+      if (!cancel) expect(seen.text.get(s.a)![0]).toBe('글표 앞 문단입니다.');
+      await calm();
+      await s.close();
+      document.body.innerHTML = '';
+    }
+  });
+});
+
+describe('앱 끝내기와 새 버전', () => {
+  /** 영영 답하지 않는 가.hwp에 글을 치고 나.hwp로 온다. */
+  const stuck = async () => {
+    const s = await setup({ edit: 5, ask: 1 });
+    s.pressBody(0);
+    await s.calm();
+    clock();
+    s.jam(s.a, new Promise<void>((r) => (unjam = r)));
+    type(s.ta(), '글');
+    s.go('나.hwp');
+    return { s, free: async () => (unjam(), await pass(1_000)) };
+  };
+  const ready = () => {
+    updateSession.apply({ ...updateSession.status!, phase: 'ready' });
+    flushSync();
+  };
+  const pill = () => document.querySelector<HTMLElement>('[data-testid="update-pill"] .main')!;
+  const installs = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'update_install').length;
+
+  test("'저장하지 않고 닫기'로 닫은 문서는 끝내기도 새 버전도 기다리지 않는다", async () => {
+    const { s } = await stuck();
+    press('가.hwp 닫기');
+    await pass(32_000);
+    press('저장하지 않고 닫기');
+    await pass(1_000);
+    expect(tabs()).toEqual(['나.hwp']);
+    expect(exitOwing()).toEqual([]);
+    let done = false;
+    void exitSteps()[0]().then(() => (done = true));
+    await pass(1_000);
+    expect(done).toBe(true);
+    ready();
+    pill().click();
+    await pass(2_000);
+    expect(installs(s)).toBe(1);
+  });
+
+  test('하던 일이 남아 있으면 새 버전을 깔지 않고 까닭을 말한다. 기다리는 동안은 까는 중이라고 하지 않는다', async () => {
+    const { s, free } = await stuck();
+    ready();
+    pill().click();
+    await pass(1_000);
+    expect(pill().textContent).toContain(UPDATE_TEXT.settling);
+    await pass(5_000);
+    expect(updateSession.installing).toBe(false);
+    expect(pill().textContent).toContain(UPDATE_TEXT.ready);
+    expect(s.notice()).toBe(UPDATE_TEXT.unfinished);
+    expect(installs(s)).toBe(0);
+    await free();
+    pill().click();
+    await pass(2_000);
+    expect(installs(s)).toBe(1);
+    expect(s.fake.textOf(s.a)[0]).toBe('글표 앞 문단입니다.');
+  });
+
+  test('응용 프로그램으로 옮기기도 같다', async () => {
+    const { s } = await stuck();
+    updateSession.apply({ ...updateSession.status!, misplaced: true });
+    flushSync();
+    pill().click();
+    await pass(1_000);
+    expect(pill().textContent).toContain(UPDATE_TEXT.settling);
+    await pass(5_000);
+    expect(updateSession.moving).toBe(false);
+    expect(s.notice()).toBe(UPDATE_TEXT.unfinished);
+    expect(s.fake.calls.some((c) => c.name === 'update_relocate')).toBe(false);
+  });
+
+  test('다른 문서의 복사를 기다리는 붙이기 뒤에 친 글은 끝내기를 시작하고 5초 안에 들어간다', async () => {
+    const s = await setup({ edit: 5, ask: 1 });
+    s.go('나.hwp');
+    s.pressBody(0);
+    await s.calm();
+    s.go('가.hwp');
+    s.pressBody(0);
+    await s.calm();
+    clock();
+    s.jam(s.a, sleep(62_000));
+    key(s.ta(), 'End', { shiftKey: true });
+    clip(s.ta(), 'copy');
+    s.go('나.hwp');
+    clip(s.ta(), 'paste', { 'text/plain': os().board });
+    type(s.ta(), '새로 친 글');
+    await pass(2_000);
+    expect(exitOwing()).toContain(s.b);
+    void exitSteps()[0]();
+    await pass(5_000);
+    expect(s.fake.textOf(s.b)).toEqual(['새로 친 글둘째 문서']);
+    expect(exitOwing()).not.toContain(s.b);
+  });
+});

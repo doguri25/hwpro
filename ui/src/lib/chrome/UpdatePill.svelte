@@ -17,7 +17,7 @@
     onnotes,
   }: {
     session?: UpdateSession;
-    settle: () => Promise<void>;
+    settle: () => Promise<boolean>;
     restart: () => Promise<void>;
     recording?: boolean;
     say: (message: string) => void;
@@ -38,6 +38,7 @@
   const busy = $derived(session.installing || session.moving || session.status?.phase === 'installing');
   const label = $derived.by(() => {
     if (kind === 'arrived') return arrivedText(session.status!.current);
+    if (session.settling) return UPDATE_TEXT.settling;
     if (kind === 'move') return busy ? UPDATE_TEXT.relocating : recording ? UPDATE_TEXT.relocateRecording : UPDATE_TEXT.relocate;
     return busy ? installingText() : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready;
   });

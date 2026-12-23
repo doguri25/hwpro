@@ -75,7 +75,7 @@
     {#if status.misplaced}
       <p class="line" data-testid="update-misplaced">{UPDATE_TEXT.misplaced}</p>
       <button class="ghost move" onclick={relocate} disabled={session.moving || recording}>
-        {session.moving ? UPDATE_TEXT.relocating : recording ? UPDATE_TEXT.relocateRecording : UPDATE_TEXT.relocate}
+        {session.moving && session.settling ? UPDATE_TEXT.settling : session.moving ? UPDATE_TEXT.relocating : recording ? UPDATE_TEXT.relocateRecording : UPDATE_TEXT.relocate}
       </button>
     {/if}
     <p class="line sub" data-testid="update-checked">{checkedLine(status.checkedAt)}</p>

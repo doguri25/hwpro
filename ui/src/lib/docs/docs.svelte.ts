@@ -21,15 +21,22 @@ export interface DocTab {
 }
 
 /**
- * 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다).
+ * 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다). `busy`는 이미 닫는 중이거나 그 사이 그만뒀다.
+ * `late`면 하던 일이나 저장이 늦을 뿐이다: 끝난 뒤 다시 청하면 닫힐 수 있다.
  * 이름 없는 문서(M3f)의 `ask`는 `untitled: true`를 단다: `failed`면 되살리다 열지 못한 문서(버리기·취소만),
  * 아니면 고친 이름 없는 문서(이름 정하기·버리기·취소). 받은 문서의 `ask`에는 이 키가 없다.
  */
 export type CloseOutcome =
   | { kind: 'closed' }
   | { kind: 'busy' }
-  | { kind: 'ask'; timedOut: boolean }
-  | { kind: 'ask'; timedOut: boolean; untitled: true; failed: boolean };
+  | { kind: 'ask'; timedOut: boolean; late?: true }
+  | { kind: 'ask'; timedOut: boolean; late?: true; untitled: true; failed: boolean };
+
+/** 닫기가 물어보는 것. `owes`: 화면에 아직 보내지 못한 일이 있는가. `wanted`: 아직 닫으려 하는가. */
+export interface CloseChecks {
+  owes?: () => boolean;
+  wanted?: () => boolean;
+}
 
 /** 지금 저장의 결과. `viewOnly`면 위쪽이 "보기만" 이유를 보인다. */
 export type SaveNowOutcome = 'done' | 'viewOnly' | 'skipped';
@@ -42,6 +49,8 @@ export type Settle = () => Promise<void>;
  * 자동 저장은 마지막 고침 뒤 1.5초 조용하면 시작하므로, PRD의 "마지막 글자 뒤 2초 안에 저장됨"을 지키려면 짧아야 한다.
  */
 export const SAVE_POLL_MS = 250;
+/** 닫으려는 문서를 계속 고치면 여기까지만 되풀이해 저장하고, 그래도 남은 일이 있으면 묻는다(ms). */
+export const CLOSE_AGAIN_MS = 10_000;
 
 export class DocsStore {
   tabs = $state<DocTab[]>([]);
@@ -212,8 +221,9 @@ export class DocsStore {
    * 기다려도 아직 고치는 중·저장 중이거나 오류면 `ask{timedOut:true}`. 이미 기다리는 중인 탭이면 `busy`.
    * 이름 없는 문서(M3f): 되살리다 열지 못했으면 `ask{untitled, failed:true}`. 준비된 것은 확정·지금 저장 뒤 손대지
    * 않았으면(`blank`) 묻지 않고 닫고, 손댔으면(저장됐어도) `ask{untitled, failed:false}`.
+   * 저장하는 사이에 더 친 것이 있으면(`owes`) 그것까지 보내고 저장한 뒤에 닫는다.
    */
-  requestClose = async (docId: DocId, settle?: Settle): Promise<CloseOutcome> => {
+  requestClose = async (docId: DocId, settle?: Settle, { owes, wanted }: CloseChecks = {}): Promise<CloseOutcome> => {
     const t = this.tab(docId);
     if (!t) return { kind: 'closed' };
     if (this.isClosing(docId)) return { kind: 'busy' };
@@ -228,18 +238,34 @@ export class DocsStore {
 
     this.closingIds.push(docId);
     let failed = false;
+    let settling = true;
     try {
-      // 편집기 줄에 남은 고침(아직 답이 오지 않은 편집)이 있을 수 있어 "저장됨"을 믿기 전에 먼저 확정·비우기를 기다린다.
-      await settle?.();
-      const st = this.tab(docId)?.status;
-      if (!st) return { kind: 'closed' };
-      const untitled = this.tab(docId)?.newDoc?.untitled === true;
-      if (!untitled && st.state === 'ready' && (st.save.state === 'needsLocation' || st.save.state === 'problem')) {
-        return { kind: 'ask', timedOut: false };
+      const until = Date.now() + CLOSE_AGAIN_MS;
+      for (;;) {
+        // 편집기 줄에 남은 고침(아직 답이 오지 않은 편집)이 있을 수 있어 "저장됨"을 믿기 전에 먼저 확정·비우기를 기다린다.
+        settling = true;
+        await settle?.();
+        settling = false;
+        if (wanted && !wanted()) return { kind: 'busy' };
+        const st = this.tab(docId)?.status;
+        if (!st) return { kind: 'closed' };
+        const untitled = this.tab(docId)?.newDoc?.untitled === true;
+        if (!untitled && st.state === 'ready' && (st.save.state === 'needsLocation' || st.save.state === 'problem')) {
+          return { kind: 'ask', timedOut: false };
+        }
+        // 화면이 아는 "저장됨"은 낡았을 수 있다(상태를 묻는 사이에 고친 경우). 닫기 전에는 늘 핵심부에 묻는다.
+        // 고친 것이 없으면 `doc_flush`는 바로 답한다.
+        const s = await this.backend.docFlush(docId);
+        if (wanted && !wanted()) return { kind: 'busy' };
+        if (!owes?.() && !this.stale(s)) {
+          this.applySummary(s, false);
+          break;
+        }
+        // 늘 남은 일이 있으면 늦은 것으로 치고 묻는다. 되풀이하는 사이에도 화면은 움직여야 한다.
+        settling = true;
+        if (Date.now() > until) throw new Error('닫기를 마치지 못했습니다');
+        await new Promise((r) => setTimeout(r, 10));
       }
-      // 화면이 아는 "저장됨"은 낡았을 수 있다(상태를 묻는 사이에 고친 경우). 닫기 전에는 늘 핵심부에 묻는다.
-      // 고친 것이 없으면 `doc_flush`는 바로 답한다.
-      this.applySummary(await this.backend.docFlush(docId), false);
     } catch (e) {
       if (e instanceof BackendError && e.code === 'UNKNOWN_DOC') {
         this.removeTab(docId);
@@ -251,12 +277,13 @@ export class DocsStore {
     }
     const after = this.tab(docId);
     if (!after) return { kind: 'closed' };
+    const late = settling ? { late: true as const } : {};
     if (after.newDoc?.untitled) {
       if (!failed && after.newDoc.blank) {
         await this.close(docId);
         return { kind: 'closed' };
       }
-      return { kind: 'ask', timedOut: failed, untitled: true, failed: false };
+      return { kind: 'ask', timedOut: failed, ...late, untitled: true, failed: false };
     }
     const now = after.status;
     if (!failed && now.state === 'ready' && now.save.state === 'saved') {
@@ -264,7 +291,8 @@ export class DocsStore {
       return { kind: 'closed' };
     }
     const attention = now.state === 'ready' && (now.save.state === 'needsLocation' || now.save.state === 'problem');
-    return { kind: 'ask', timedOut: failed || !attention };
+    // 저장이 한도까지 끝나지 않은 것도 늦을 뿐이다. 저장이 거절됐으면(`failed`) 기다려도 같다.
+    return { kind: 'ask', timedOut: failed || !attention, ...(!failed && !attention ? { late: true as const } : late) };
   };
 
   activate = (docId: DocId): void => {
@@ -502,17 +530,18 @@ export class DocsStore {
           if (t.status.state !== 'ready') return;
           // 묻는 사이에 더 고쳤으면 이 "저장됨"은 앞선 수정 번호의 것이다. 받으면 알약이 거짓으로 "저장됨"이 되고
           // 묻기도 멈춘다. 버리고 다음 묻기를 기다린다.
-          const stale =
-            s.status.state === 'ready' &&
-            s.status.save.state === 'saved' &&
-            s.status.revision < (this.editedRev.get(docId) ?? 0);
-          if (!stale) this.take(t, s);
+          if (!this.stale(s)) this.take(t, s);
         } catch (e) {
           this.onError(docId, e);
         }
       }),
     );
     this.armSavePoll();
+  }
+
+  /** 이 "저장됨"이 더 고치기 전의 것인가. */
+  private stale(s: DocSummary): boolean {
+    return s.status.state === 'ready' && s.status.save.state === 'saved' && s.status.revision < (this.editedRev.get(s.docId) ?? 0);
   }
 
   private stopPoll(docId: DocId) {

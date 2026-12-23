@@ -21,7 +21,7 @@ async function settleUi(): Promise<void> {
   flushSync();
 }
 
-async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void>; restart?: () => Promise<void>; arrived?: boolean; misplaced?: boolean } = {}) {
+async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<boolean>; restart?: () => Promise<void>; arrived?: boolean; misplaced?: boolean } = {}) {
   const backend = new FakeBackend();
   backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4', arrived: opts.arrived ? { notes: ['고침 하나'] } : null, misplaced: !!opts.misplaced };
   const session = new UpdateSession(backend, 100_000);
@@ -44,7 +44,7 @@ async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle
     props: {
       session,
       recording: opts.recording,
-      settle: opts.settle ?? (async () => void log.push('settle')),
+      settle: opts.settle ?? (async () => (log.push('settle'), true)),
       restart: opts.restart ?? (async () => void log.push('restart')),
       say: (m: string) => log.push(`say:${m}`),
       onnotes: () => void log.push('notes'),
@@ -77,24 +77,25 @@ describe('새 버전 알약', () => {
   });
 
   test('누르면 마무리 → 설치 → 다시 켜기, 두 번 눌러도 한 번만', async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    let release!: (done: boolean) => void;
+    const gate = new Promise<boolean>((r) => (release = r));
     let settled = 0;
     const m = await mountPill('ready', {
       settle: async () => {
         settled++;
         m.log.push('settle');
-        await gate;
+        return gate;
       },
     });
     m.main().click();
     m.main().click();
     await settleUi();
-    expect(m.main().textContent?.trim()).toBe(installingText(false));
+    expect(m.main().textContent?.trim()).toBe(UPDATE_TEXT.settling);
+    expect(m.main().getAttribute('aria-disabled')).toBe('true');
     expect(installingText(false)).toContain('암호를 물으면');
     expect(installingText(true)).not.toContain('암호');
     expect(m.log).toEqual(['settle']);
-    release();
+    release(true);
     await settleUi();
     expect(m.log).toEqual(['settle', 'install', 'restart']);
     expect(settled).toBe(1);
@@ -229,17 +230,17 @@ describe('응용 프로그램으로 옮기는 알약', () => {
   });
 
   test('한 번 누르면 마무리 → 옮기기 → 다시 켜기, 두 번 눌러도 한 번만', async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    let release!: (done: boolean) => void;
+    const gate = new Promise<boolean>((r) => (release = r));
     const m = await mountPill('idle', { misplaced: true, settle: () => gate });
     m.main().click();
     m.main().click();
     await settleUi();
-    expect(m.main().textContent?.trim()).toBe(UPDATE_TEXT.relocating);
+    expect(m.main().textContent?.trim()).toBe(UPDATE_TEXT.settling);
     expect(m.main().getAttribute('aria-disabled')).toBe('true');
     expect(m.pill()!.querySelector('.close')).toBeNull();
     expect(m.log).toEqual([]);
-    release();
+    release(true);
     await settleUi();
     expect(m.log).toEqual(['relocate', 'restart']);
   });

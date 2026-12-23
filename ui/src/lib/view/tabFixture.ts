@@ -101,7 +101,7 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
   const views = () => [...document.querySelectorAll<HTMLElement>('.scroller')];
   const ta = () => view().querySelector<HTMLTextAreaElement>('textarea.surface')!;
   /** 탭을 누른다. 화면은 누른 그 자리에서 바뀐다. */
-  const go = (name: '가.hwp' | '나.hwp') => {
+  const go = (name: string) => {
     [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.querySelector('.name')?.textContent === name)!.click();
     flushSync();
   };
