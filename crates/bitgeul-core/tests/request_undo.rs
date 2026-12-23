@@ -77,8 +77,11 @@ fn open(o: &[u8], hwpx: bool) -> DocEngine {
     e
 }
 
-/// 표의 칸마다 문단 글과 컨트롤 수.
-fn cells(e: &DocEngine) -> Vec<Vec<(String, usize)>> {
+/// 칸 하나의 문단마다 글과 컨트롤 수.
+type CellText = Vec<(String, usize)>;
+
+/// 표의 칸들.
+fn cells(e: &DocEngine) -> Vec<CellText> {
     let ps = &e.core_for_test().document().sections[0].paragraphs;
     let t = ps.iter().find_map(|p| p.controls.iter().find_map(|c| if let Control::Table(t) = c { Some(t) } else { None })).expect("표");
     t.cells.iter().map(|c| c.paragraphs.iter().map(|p| (p.text.clone(), p.controls.len())).collect()).collect()
@@ -96,7 +99,7 @@ fn views(e: &DocEngine) -> (usize, usize, usize) {
 }
 
 /// 되돌리고 다시 하기를 두 번 돌려 본다. 되돌리면 글과 저장본이 고치기 전 그대로고, 다시 하면 고친 뒤 그대로다.
-fn there_and_back(e: &mut DocEngine, before: (&[u8], &[Vec<(String, usize)>], &[String]), now: u64, why: &str) {
+fn there_and_back(e: &mut DocEngine, before: (&[u8], &[CellText], &[String]), now: u64, why: &str) {
     let after = (cells(e), body_texts(e), save(e), e.journal().clone());
     for round in 0..2u64 {
         e.undo(now + 1000 * round).unwrap().unwrap_or_else(|| panic!("{why}: 되돌릴 것이 있어야 함"));
