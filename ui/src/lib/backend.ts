@@ -13,6 +13,7 @@ import {
   type CheckResult,
   type CmdError,
   type DocCatalog,
+  type DocMemos,
   type PageNumberState,
   type DocId,
   type DocSummary,
@@ -28,6 +29,7 @@ import {
   type HistoryList,
   type HistoryRestored,
   type HistorySvg,
+  type LinkAt,
   type MarginKind,
   type Motion,
   type Moved,
@@ -428,6 +430,8 @@ export function createBackend(): AppBackend {
     docFindRects: (docId: DocId, ranges: FindRange[]) =>
       call<FindRects>('doc_find_rects', { docId, ranges }),
     docCheck: (docId: DocId) => call<CheckResult>('doc_check', { docId }),
+    docMemos: (docId: DocId) => call<DocMemos>('doc_memos', { docId }),
+    docLinkAt: (docId: DocId, page: number, x: number, y: number) => call<LinkAt | null>('doc_link_at', { docId, page, x, y }),
     docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
     // ---- M3f 새 문서 ----
     docNew: (format?: NewDocFormat) => call<DocSummary>('doc_new', format === undefined ? {} : { format }),

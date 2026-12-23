@@ -104,6 +104,11 @@ fn para_text<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a str, Engin
     Ok(&para.text)
 }
 
+/// 글 자리로 쓸 수 있는가(커서가 갈 수 있는 자리).
+pub(super) fn has_text_at(core: &DocumentCore, pos: &TextPos) -> bool {
+    para_text(core, pos).is_ok()
+}
+
 /// 글자와 함께 한 칸을 차지하는 개체(각주, 글자처럼 놓인 그림·표)가 든 문단인가.
 fn has_inline(p: &Paragraph) -> bool {
     p.controls.iter().any(Control::is_logical_inline)

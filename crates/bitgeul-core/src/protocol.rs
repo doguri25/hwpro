@@ -1607,6 +1607,40 @@ pub struct CheckResult {
     pub findings: Vec<CheckFinding>,
 }
 
+/// 받은 문서의 메모 하나(읽기만). 커서가 갈 수 없는 자리의 메모면 `start`·`end`·`page`가 없다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Memo {
+    /// 단 사람. 적히지 않았으면 빈 글.
+    pub author: String,
+    pub text: String,
+    /// 메모가 걸린 글(길면 앞부분).
+    pub quote: String,
+    pub start: Option<TextPos>,
+    pub end: Option<TextPos>,
+    pub page: Option<u32>,
+}
+
+/// `doc_memos`의 결과. 문서 차례. 너무 많으면 앞의 것만 주고 `total`은 실제 수.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocMemos {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub total: u32,
+    pub memos: Vec<Memo>,
+}
+
+/// `doc_link_at`의 결과: 누른 자리의 링크.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkAt {
+    /// 문서에 적힌 주소(보이는 것).
+    pub address: String,
+    /// 브라우저(메일 프로그램)에 넘길 주소. 열지 않을 주소면 없다(`link::openable`).
+    pub url: Option<String>,
+}
+
 /// 커서 사각형. 쪽 px@96dpi.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -274,6 +274,12 @@ export interface CheckFinding {
   sure: boolean; page: number | null; lastPage: number | null; locked: boolean;
 }
 export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
+/** 받은 문서의 메모 하나. `quote`는 메모가 걸린 글(앞부분만). 커서가 갈 수 없는 자리면 `start`·`end`·`page`가 null이다. */
+export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null }
+/** 문서 차례의 메모. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
+export interface DocMemos { docId: DocId; revision: number; total: number; memos: Memo[] }
+/** 누른 자리의 링크. `url`은 브라우저(메일 프로그램)에 넘길 주소이고, 열지 않을 주소(파일·책갈피·다른 프로그램)면 null이다. */
+export interface LinkAt { address: string; url: string | null }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd' | 'wordLeft' | 'wordRight';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
   /** `Caret.zone`·`Caret.after`와 같다. */
@@ -431,6 +437,10 @@ export interface Backend {
   docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
   // ---- K1 공문 표기 검사 ----
   docCheck(docId: DocId): Promise<CheckResult>;
+  /** 문서의 메모(읽기만). */
+  docMemos(docId: DocId): Promise<DocMemos>;
+  /** 쪽 `page`의 `x`,`y`(쪽 px)에 보이는 링크. 없으면 null. */
+  docLinkAt(docId: DocId, page: number, x: number, y: number): Promise<LinkAt | null>;
   // ---- M3c 그림 넣기 ----
   picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo>; // base64로 바꿔 pic_put
   docPictures(docId: DocId, pages: number[]): Promise<PagePictures>;
@@ -1098,6 +1108,33 @@ export function isCheckResult(v: unknown): v is CheckResult {
     Array.isArray(v.findings) &&
     v.findings.every(isCheckFinding)
   );
+}
+
+function isMemo(v: unknown): v is Memo {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['author', 'text', 'quote', 'start', 'end', 'page']) &&
+    isStr(v.author) &&
+    isStr(v.text) &&
+    isStr(v.quote) &&
+    (v.start === null ? v.end === null && v.page === null : isTextPos(v.start) && isTextPos(v.end) && (v.page === null || isUint(v.page)))
+  );
+}
+
+export function isDocMemos(v: unknown): v is DocMemos {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'total', 'memos']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.total) &&
+    Array.isArray(v.memos) &&
+    v.memos.every(isMemo)
+  );
+}
+
+export function isLinkAt(v: unknown): v is LinkAt {
+  return isRec(v) && hasExactKeys(v, ['address', 'url']) && isStr(v.address) && (v.url === null || isStr(v.url));
 }
 
 export function isFindRects(v: unknown): v is FindRects {

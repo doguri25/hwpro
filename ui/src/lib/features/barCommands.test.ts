@@ -58,6 +58,7 @@ describe('기능 명령 읽기', () => {
       ['/머리말', 'header'],
       ['/꼬리말', 'footer'],
       ['/검사', 'check'],
+      ['/메모', 'memo'],
     ];
     for (const [text, kind] of want) {
       const c = parseCommand(text);
@@ -388,6 +389,22 @@ describe('runFeature', () => {
     // 문서가 없으면 알리기만 한다.
     const none = ctx({ check });
     expect(await runFeature({ kind: 'check', arg: '' }, none.c)).toBe(false);
+    expect(none.said).toHaveLength(1);
+  });
+
+  test('/메모는 보기만 되는 문서에서도 목록을 열고, 메모가 없으면 종이로 돌아간다', async () => {
+    const ready = { state: 'ready', pageCount: 1, editable: { editable: false, reason: 'DISTRIBUTION' }, save: { state: 'saved' }, originalKept: false, historyCount: 0 };
+    const tab = { docId: 'd1', name: 'a.hwp', status: ready } as unknown as NonNullable<FeatureCtx['tab']>;
+    const memo = { shown: null as unknown, open: vi.fn(async () => true) };
+    const { c } = ctx({ tab, memo });
+    expect(await runFeature({ kind: 'memo', arg: '' }, c)).toBe(true);
+    expect(memo.open).toHaveBeenCalledWith('d1');
+    expect(c.focusDoc).toHaveBeenCalledTimes(1);
+    memo.shown = {};
+    expect(await runFeature({ kind: 'memo', arg: '' }, c)).toBe(true);
+    expect(c.focusDoc).toHaveBeenCalledTimes(1);
+    const none = ctx({ memo });
+    expect(await runFeature({ kind: 'memo', arg: '' }, none.c)).toBe(false);
     expect(none.said).toHaveLength(1);
   });
 

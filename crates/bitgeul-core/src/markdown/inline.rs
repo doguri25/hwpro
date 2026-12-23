@@ -258,6 +258,14 @@ struct Delim {
     mark: Mark,
 }
 
+/// 링크 글 뒤의 원문(`](주소 "제목")`)에 적힌 주소.
+pub(crate) fn link_address(tail: &str) -> Option<String> {
+    pulldown_cmark::Parser::new(&format!("[a{tail}")).find_map(|e| match e {
+        Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.into_string()),
+        _ => None,
+    })
+}
+
 /// 읽은 줄 안 내용. 링크 번호는 `links`(이 조각의 것) 안의 번호다.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Read {

@@ -1,0 +1,151 @@
+// 받은 문서의 메모 보기(`/메모`). 메모를 달거나 지우지 않는다. 문서 글을 콘솔에 찍지 않는다.
+import type { DocId, DocMemos, FindRange, FindRects, CaretAt, Memo, SelRect, TextPos } from '../protocol';
+import { MEMO_TEXT } from './memoText';
+
+/** 이 세션이 쓰는 백엔드 몫. */
+export interface MemoBackend {
+  docMemos(docId: DocId): Promise<DocMemos>;
+  docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
+  docCaret(docId: DocId, pos: TextPos): Promise<CaretAt | null>;
+}
+
+export interface MemoHost {
+  say(text: string, ms?: number): void;
+  /** 밀린 입력이 핵심부에 닿을 때까지 기다린다. */
+  settle(docId: DocId): Promise<void>;
+  /** 그 네모가 보이게 스크롤한다. */
+  reveal(rects: SelRect[]): void;
+  /** 커서를 그 자리에 둔다. 보기만 되는 문서면 아무 일도 없다. */
+  caretAt(pos: TextPos): void;
+}
+
+/** 목록을 띄운 채 문서를 고치면 이만큼 조용한 뒤에 다시 읽는다. */
+const REREAD_MS = 600;
+
+export class MemoSession {
+  /** 띄운 목록(메모가 하나 이상). 없으면 카드가 없다. */
+  shown = $state.raw<DocMemos | null>(null);
+  docId = $state<DocId | null>(null);
+  at = $state(0);
+  /** 지금 메모가 걸린 글의 네모. */
+  rects = $state.raw<SelRect[]>([]);
+
+  readonly current = $derived<Memo | null>(this.shown?.memos[this.at] ?? null);
+
+  /** 막 열었을 때 센 메모 수(명령 목록에 `/메모` 줄을 보일지 정한다). */
+  counts = $state.raw<Readonly<Record<DocId, number>>>({});
+
+  private told = new Set<DocId>();
+  private gen = 0;
+  private looked = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private backend: MemoBackend,
+    private host: MemoHost,
+  ) {}
+
+  /** 막 연 문서에 메모가 있으면 한 번 알린다. */
+  async tell(docId: DocId): Promise<void> {
+    if (this.told.has(docId)) return;
+    this.told.add(docId);
+    const n = await this.backend.docMemos(docId).then((m) => m.total, () => 0);
+    this.counts = { ...this.counts, [docId]: n };
+    if (n > 0 && this.docId === null) this.host.say(MEMO_TEXT.opened(n), 6000);
+  }
+
+  /** `/메모`. 읽었으면(메모가 없어도) true. */
+  async open(docId: DocId): Promise<boolean> {
+    this.close();
+    this.told.add(docId);
+    this.docId = docId;
+    const my = this.gen;
+    await this.host.settle(docId);
+    if (my !== this.gen) return false;
+    const ok = await this.read();
+    if (my !== this.gen) return false;
+    if (!ok) this.host.say(MEMO_TEXT.failed, 5000);
+    else if (!this.shown) this.host.say(MEMO_TEXT.none, 4000);
+    if (!this.shown) this.docId = null;
+    else void this.look(true);
+    return ok;
+  }
+
+  close(): void {
+    this.gen++;
+    this.looked++;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.shown = null;
+    this.docId = null;
+    this.at = 0;
+    this.rects = [];
+  }
+
+  /** `i`번 메모로 옮기고 그 자리를 보인다. */
+  select(i: number): void {
+    const n = this.shown?.memos.length ?? 0;
+    if (n === 0) return;
+    this.at = Math.max(0, Math.min(n - 1, i));
+    void this.look(true);
+  }
+
+  /** 지금 메모의 자리에 커서를 두고 닫는다. 갈 수 없는 자리면 false이고 닫지 않는다. */
+  go(): boolean {
+    const m = this.current;
+    if (!m?.start) return false;
+    const to = m.start;
+    this.close();
+    this.host.caretAt(to);
+    return true;
+  }
+
+  /** 문서가 바뀌었다: 조용해지면 자리를 다시 읽는다. */
+  docChanged(docId: DocId, revision: number): void {
+    if (!this.shown || docId !== this.docId || revision === this.shown.revision) return;
+    this.rects = [];
+    this.looked++;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const my = this.gen;
+      void this.read().then((ok) => {
+        if (!ok || my !== this.gen) return;
+        if (this.shown) void this.look(false);
+        else this.close();
+      });
+    }, REREAD_MS);
+  }
+
+  private async read(): Promise<boolean> {
+    const my = this.gen;
+    if (this.docId === null) return false;
+    try {
+      const m = await this.backend.docMemos(this.docId);
+      if (my !== this.gen) return false;
+      this.shown = m.memos.length > 0 ? m : null;
+      this.at = Math.min(this.at, Math.max(0, m.memos.length - 1));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 지금 메모가 걸린 글의 네모를 묻는다. 걸린 글이 없으면 커서 자리다. */
+  private async look(reveal: boolean): Promise<void> {
+    const my = ++this.looked;
+    const [m, docId] = [this.current, this.docId];
+    this.rects = [];
+    if (!m?.start || !m.end || docId === null) return;
+    const { start, end } = m;
+    let rects = m.quote === '' ? [] : await this.backend.docFindRects(docId, [{ start, end }]).then((r) => r.rects[0] ?? [], () => []);
+    if (my !== this.looked) return;
+    if (rects.length === 0) {
+      const c = await this.backend.docCaret(docId, start).catch(() => null);
+      if (my !== this.looked) return;
+      if (c) rects = [{ page: c.page, x: c.x, y: c.y, width: 3, height: c.height }];
+    }
+    this.rects = rects;
+    if (reveal && rects.length > 0) this.host.reveal(rects);
+  }
+}

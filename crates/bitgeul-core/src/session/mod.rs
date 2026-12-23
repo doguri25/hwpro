@@ -35,7 +35,7 @@ use crate::engine::Brush;
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocTables, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
+    DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
@@ -434,6 +434,16 @@ impl DocManager {
     /// 공문 표기 검사(K1). 찾기처럼 조합 칸을 비우고 병합 기준을 먼저 만든다.
     pub fn check(&self, id: &str) -> Result<CheckResult, ErrorCode> {
         self.call(id, None, Job::Check)
+    }
+
+    /// 받은 문서의 메모(읽기만).
+    pub fn memos(&self, id: &str) -> Result<DocMemos, ErrorCode> {
+        self.call(id, None, Job::Memos)
+    }
+
+    /// 쪽 `page`의 그 점에 그려진 링크. 없으면 None. 여는 일은 하지 않는다.
+    pub fn link_at(&self, id: &str, page: u32, x: f32, y: f32) -> Result<Option<LinkAt>, ErrorCode> {
+        self.call(id, None, |reply| Job::LinkAt { page, x, y, reply })
     }
 
     /// 찾은 곳 네모. 맞지 않는 범위는 빈 열.

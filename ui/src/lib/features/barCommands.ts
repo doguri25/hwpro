@@ -1,4 +1,4 @@
-// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/업데이트`)과
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/메모`·`/업데이트`)과
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
@@ -21,6 +21,7 @@ import { findSymbols } from '../symbols/symbols';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
 import { CHECK_TEXT } from '../check/checkText';
+import { MEMO_TEXT } from '../memo/memoText';
 import type DocView from '../view/DocView.svelte';
 
 /** `/녹음`·`/요약`이 쓰는 녹음 세션의 몫(`RecSession`). */
@@ -44,6 +45,13 @@ export interface SummaryControl {
 export interface CheckControl {
   readonly shown: unknown;
   /** 지금 문서를 살펴 카드를 띄운다. 찾은 곳이 없으면 알린다. */
+  open(docId: DocId): Promise<boolean>;
+}
+
+/** `/메모`가 쓰는 메모 목록 세션의 몫(`MemoSession`). */
+export interface MemoControl {
+  readonly shown: unknown;
+  /** 지금 문서의 메모를 읽어 목록을 띄운다. 메모가 없으면 알린다. */
   open(docId: DocId): Promise<boolean>;
 }
 
@@ -79,6 +87,8 @@ export interface FeatureCtx {
   summary?: SummaryControl;
   /** 표기 검사 세션(K1). 없으면 `/검사`는 마치지 못한다. */
   check?: CheckControl;
+  /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
+  memo?: MemoControl;
   /** 새 문서를 만들고 열린 뒤 그 번호를 준다. 못 만들었거나 이미 만드는 중이면 null(까닭은 저장소가 알린다). 없으면 문서 없이 녹음을 시작하지 못한다. */
   newReadyDoc?: () => Promise<DocId | null>;
   /** 가운데 아래 알림 한 줄. */
@@ -262,6 +272,17 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       const done = await ctx.check.open(ctx.tab.docId);
       if (done && !ctx.check.shown) ctx.focusDoc();
+      return done;
+    }
+    case 'memo': {
+      // 읽기만 하므로 보기만 되는 문서에서도 된다. 목록이 뜨면 카드가 초점을 받는다.
+      if (!ctx.memo) return false;
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(MEMO_TEXT.noDoc);
+        return false;
+      }
+      const done = await ctx.memo.open(ctx.tab.docId);
+      if (done && !ctx.memo.shown) ctx.focusDoc();
       return done;
     }
     case 'record': {

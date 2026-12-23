@@ -16,6 +16,8 @@ import {
   isDocSummary,
   isEditCmd,
   isCheckResult,
+  isDocMemos,
+  isLinkAt,
   isFindRects,
   isFindResult,
   isEditResult,
@@ -68,6 +70,8 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['find_result', isFindResult],
   ['find_rects', isFindRects],
   ['check_result', isCheckResult],
+  ['doc_memos', isDocMemos],
+  ['links', (v) => Array.isArray(v) && v.length === 2 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
@@ -421,6 +425,19 @@ describe('표기 검사 계약', () => {
     expect(isCheckResult({ ...json, findings: [{ ...first, fix: undefined }] })).toBe(false);
     expect(isCheckResult({ ...json, findings: [{ ...first, rule: 'spell' }] })).toBe(false);
     expect(isCheckResult({ ...json, findings: [{ ...first, sure: 1 }] })).toBe(false);
+  });
+});
+
+describe('메모와 링크 계약', () => {
+  test('자리가 반쯤만 있거나 주소가 없으면 거절한다', () => {
+    const json = files[Object.keys(files).find((p) => p.endsWith('/doc_memos.json')) as string] as any;
+    const [first] = json.memos;
+    expect(isDocMemos({ ...json, memos: [{ ...first, page: null }] })).toBe(true);
+    expect(isDocMemos({ ...json, memos: [{ ...first, end: null }] })).toBe(false);
+    expect(isDocMemos({ ...json, memos: [{ ...first, start: null }] })).toBe(false);
+    expect(isDocMemos({ ...json, memos: [{ ...first, author: null }] })).toBe(false);
+    expect(isLinkAt({ address: 'a', url: undefined })).toBe(false);
+    expect(isLinkAt({ url: null })).toBe(false);
   });
 });
 

@@ -13,6 +13,10 @@
   import type { AiSession } from '../ai/aiSession.svelte';
   import CheckCard from '../check/CheckCard.svelte';
   import type { CheckSession } from '../check/checkSession.svelte';
+  import LinkCard from '../link/LinkCard.svelte';
+  import type { LinkSession } from '../link/linkSession.svelte';
+  import MemoCard from '../memo/MemoCard.svelte';
+  import type { MemoSession } from '../memo/memoSession.svelte';
   import RecordPanel from '../rec/RecordPanel.svelte';
   import type { RecSession } from '../rec/recSession.svelte';
   import type { RecPlayer } from '../rec/player.svelte';
@@ -36,6 +40,8 @@
     recordings = null,
     player = null,
     check = null,
+    memo = null,
+    link = null,
   }: {
     onfocusreturn?: () => void;
     ai?: AiSession | null;
@@ -52,6 +58,10 @@
     /** H1: 받아 적은 줄·요약 근거를 눌러 듣기. App이 하나 만든다. */
     player?: RecPlayer | null;
     check?: CheckSession | null;
+    /** 받은 문서의 메모 목록(`/메모`). */
+    memo?: MemoSession | null;
+    /** 누른 링크를 열지 묻기. */
+    link?: LinkSession | null;
   } = $props();
 
   let settingsOpen = $state(false);
@@ -106,13 +116,17 @@
   let recPanel = $state<ReturnType<typeof RecordPanel>>();
   const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
-  const others = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
+  const front = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
+  // 링크를 열지 묻는 동안에는 검사·목록·요약이 물러난다.
+  const linkShown = $derived(!!link?.shown && link.shown.docId === activeDocId && !front);
+  const others = $derived(front || linkShown);
   // 지난 녹음 목록도 같은 자리다. 검사 카드와 요약 카드는 그동안 물러나고, 닫으면 다시 보인다.
   let listOpen = $state(false);
   const listShown = $derived(listOpen && !!rec && !!recordings && !others);
-  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others && !listShown);
+  const memoShown = $derived(!!memo?.shown && memo.docId === activeDocId && !others && !listShown);
+  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others && !listShown && !memoShown);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
-  const covered = $derived(others || checkShown || listShown);
+  const covered = $derived(others || checkShown || listShown || memoShown);
   const summaryShown = $derived(!!summary?.open && !covered);
 
   let listView = $state<ReturnType<typeof RecordingsCard>>();
@@ -154,6 +168,8 @@
     const id = activeDocId;
     untrack(() => {
       if (check && check.docId !== null && check.docId !== id) check.close();
+      if (memo && memo.docId !== null && memo.docId !== id) memo.close();
+      if (link?.shown && link.shown.docId !== id) link.close();
     });
   });
   // 고칠 곳이 없어져 카드가 스스로 사라졌으면 초점을 종이로 돌린다(요약 카드와 같다).
@@ -189,6 +205,14 @@
 {/if}
 {#if ai?.shown && aiCard}
   {#key ai.shown}<AiCard resp={ai.shown.resp} onaccept={() => void ai.accept().then(() => onfocusreturn?.())} ondismiss={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
+{/if}
+{#if link?.shown && linkShown}
+  {#key link.shown}
+    <LinkCard link={link.shown} onopen={() => { void link.open(); onfocusreturn?.(); }} onclose={() => { link.close(); onfocusreturn?.(); }} />
+  {/key}
+{/if}
+{#if memo && memoShown}
+  <MemoCard session={memo} onclose={() => { memo.close(); onfocusreturn?.(); }} />
 {/if}
 {#if check && checkShown}
   <CheckCard session={check} onclose={() => { check.close(); onfocusreturn?.(); }} />

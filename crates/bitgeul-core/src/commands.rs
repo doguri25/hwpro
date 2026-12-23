@@ -129,6 +129,14 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: HitArgs = parse(args)?;
             json_short(&core.docs.hit(&a.doc_id, a.page, a.x, a.y).map_err(CmdError::new)?)
         }
+        "doc_memos" => {
+            let a: DocArgs = parse(args)?;
+            json_short(&core.docs.memos(&a.doc_id).map_err(CmdError::new)?)
+        }
+        "doc_link_at" => {
+            let a: HitArgs = parse(args)?;
+            json_short(&core.docs.link_at(&a.doc_id, a.page, a.x, a.y).map_err(CmdError::new)?)
+        }
         "doc_caret" => {
             let a: PosArgs = parse(args)?;
             json_short(&core.docs.caret_beside(&a.doc_id, a.pos, a.after).map_err(CmdError::new)?)

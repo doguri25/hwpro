@@ -2,6 +2,7 @@ mod audio;
 mod clipboard;
 mod exit;
 mod ime;
+mod link;
 mod mic;
 mod open;
 mod pdf_place;
@@ -129,7 +130,8 @@ pub fn run() {
             mic::mic_settings,
             clipboard::clip_mark,
             clipboard::clip_read,
-            clipboard::clip_write
+            clipboard::clip_write,
+            link::open_link
         ])
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));

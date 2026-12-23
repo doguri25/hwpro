@@ -102,6 +102,7 @@
     check = null,
     menuBlocked = false,
     hidden = false,
+    onlink,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -148,6 +149,8 @@
     menuBlocked?: boolean;
     /** 다른 탭을 보고 있다: 그리지 않고 초점과 글쇠를 받지 않으며, 하던 일만 마친다(DocViews가 띄우고 내린다). */
     hidden?: boolean;
+    /** Ctrl(맥은 ⌘)을 누른 채 종이를 눌렀다(쪽 좌표). 링크인지는 위쪽이 묻는다. */
+    onlink?: (page: number, x: number, y: number) => void;
   } = $props();
 
   /** 알린다. 숨어 있는 동안에는 못 한 일만 알린다(`done`: 한 일을 알리는 글). */
@@ -1291,11 +1294,20 @@
     return !!g && e.clientX >= g.left && e.clientX <= g.right && e.clientY >= g.top && e.clientY <= g.bottom;
   }
 
+  /** 링크를 누른 것일 수 있다: 누른 쪽 자리를 위쪽에 알린다. 끌어서 고르다 뗀 것이면(고른 글이 있으면) 아니다. */
+  function pressLink(e: MouseEvent) {
+    if (!onlink || !scroller || editor?.hasSelection) return;
+    const r = scroller.getBoundingClientRect();
+    const p = toPage(places, e.clientX - r.left + scroller.scrollLeft, e.clientY - r.top + scroller.scrollTop);
+    if (p) onlink(p.page, p.x, p.y);
+  }
+
   function onclick(e: MouseEvent) {
     if (e.button !== 0) return;
     // 화면 아래 큰 쪽 번호를 누르면 `/쪽`과 같이 모두 보기로 간다.
     if (mode !== 'grid') {
       if (onBigPageNumber(e)) void showAll();
+      else if ((isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !fan?.open) pressLink(e);
       return;
     }
     const hit = pageAt(e);

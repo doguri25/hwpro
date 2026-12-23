@@ -1,0 +1,10 @@
+[
+  {
+    "address": "https://example.com/길",
+    "url": "https://example.com/%EA%B8%B8"
+  },
+  {
+    "address": "file:///home/a.hwp",
+    "url": null
+  }
+]

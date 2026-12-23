@@ -79,6 +79,9 @@ import type {
   FindResult,
   CheckFinding,
   CheckResult,
+  DocMemos,
+  LinkAt,
+  Memo,
   FormatState,
   PageSetup,
   MarginKind,
@@ -3416,6 +3419,36 @@ export class FakeBackend implements AppBackend {
       }),
     );
     return { docId, revision: m.revision, total: findings.length, findings: findings.map((f, id) => ({ ...f, id })) };
+  }
+
+  // ---- 메모와 링크 ----
+  private memosOf = new Map<DocId, Memo[]>();
+  private linksOf = new Map<DocId, { page: number; from: number; to: number; link: LinkAt }[]>();
+
+  /** 문서에 메모를 달아 둔다(핵심부는 받은 파일에서 읽는다). */
+  setMemos(docId: DocId, memos: Memo[]): void {
+    this.memosOf.set(docId, memos);
+  }
+
+  /** 쪽 `page`의 가로 `from`~`to`(쪽 px)를 링크로 둔다. */
+  setLink(docId: DocId, page: number, from: number, to: number, link: LinkAt): void {
+    this.linksOf.set(docId, [...(this.linksOf.get(docId) ?? []), { page, from, to, link }]);
+  }
+
+  async docMemos(docId: DocId): Promise<DocMemos> {
+    this.record('doc_memos', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const memos = this.memosOf.get(docId) ?? [];
+    return { docId, revision: e.model?.revision ?? 0, total: memos.length, memos };
+  }
+
+  async docLinkAt(docId: DocId, page: number, x: number, y: number): Promise<LinkAt | null> {
+    this.record('doc_link_at', { docId, page, x, y });
+    if (this.latencyMs > 0) await this.sleep();
+    if (this.status(this.find(docId)).state !== 'ready') throw fail('NOT_READY');
+    return this.linksOf.get(docId)?.find((l) => l.page === page && x >= l.from && x <= l.to)?.link ?? null;
   }
 
   // ---- M3g 지난 모습 ----

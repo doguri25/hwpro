@@ -6,6 +6,7 @@ pub mod inline;
 pub mod map;
 pub mod write;
 
+pub(crate) use inline::link_address;
 pub use inline::{Mark, Rich};
 pub use map::{Block, Eol, Frag, FragKind, SourceMap, Span, MAX_MD_BYTES};
 pub(crate) use write::writable;

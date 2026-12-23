@@ -10,6 +10,7 @@ import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
+import { MEMO_TEXT } from '../memo/memoText';
 import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
@@ -31,7 +32,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'update' | 'words' | 'theme' | 'effects' | 'symbol';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -61,6 +62,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   각주: 'footnote',
   각주지우기: 'dropNote',
   검사: 'check',
+  메모: 'memo',
   업데이트: 'update',
   테마: 'theme',
   효과: 'effects',
@@ -191,6 +193,11 @@ export function zoneToolItems(z: ZoneInfo): CommandItem[] {
  */
 export function changesCommandItem(): CommandItem {
   return { id: 'changes', name: '바뀐 곳', alias: '바뀐곳', hint: '받은 원본과 견주어 바뀐 곳 보기' };
+}
+
+/** 메모 줄(`/메모`). 메모가 있는 문서에서만 부르는 쪽이 넣는다. 읽기만 하므로 보기만 되는 문서에서도 켜져 있다. */
+export function memoItem(): CommandItem {
+  return { id: 'memo', name: MEMO_TEXT.commandName, hint: MEMO_TEXT.commandHint };
 }
 
 /** 서식 복사·붙이기 줄. 고칠 수 없는 문서에서는 꺼진다. */

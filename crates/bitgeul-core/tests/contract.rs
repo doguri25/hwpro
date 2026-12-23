@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CheckFinding, CheckResult, DocFont, LeftOut, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift,
+    CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -392,6 +392,30 @@ fn find_result() -> FindResult {
         }],
     }
 }
+fn doc_memos() -> DocMemos {
+    DocMemos {
+        doc_id: "d1".into(),
+        revision: 3,
+        total: 2,
+        memos: vec![
+            Memo {
+                author: "홍길동".into(),
+                text: "첫 줄\n둘째 줄".into(),
+                quote: "걸린 글".into(),
+                start: Some(body(4, 3)),
+                end: Some(body(4, 7)),
+                page: Some(0),
+            },
+            Memo { author: String::new(), text: "갈 수 없는 자리".into(), quote: String::new(), start: None, end: None, page: None },
+        ],
+    }
+}
+fn links() -> Vec<LinkAt> {
+    vec![
+        LinkAt { address: "https://example.com/길".into(), url: Some("https://example.com/%EA%B8%B8".into()) },
+        LinkAt { address: "file:///home/a.hwp".into(), url: None },
+    ]
+}
 fn check_result() -> CheckResult {
     CheckResult {
         doc_id: "d1".into(),
@@ -706,6 +730,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("find_result.json", j(&find_result())),
         ("find_rects.json", j(&find_rects())),
         ("check_result.json", j(&check_result())),
+        ("doc_memos.json", j(&doc_memos())),
+        ("links.json", j(&links())),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
         ("caret_zones.json", j(&caret_zones())),
@@ -1115,6 +1141,23 @@ fn find_result_matches_json() {
     assert_eq!(v.matches[0].last_page, Some(0));
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     assert_eq!(v, find_result());
+}
+
+#[test]
+fn memos_and_links_match_json() {
+    let file = stored("doc_memos.json");
+    let v: DocMemos = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, doc_memos());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    // 갈 수 없는 자리여도 키는 있다.
+    assert!(file["memos"][1]["start"].is_null() && file["memos"][1].get("page").is_some());
+    let file = stored("links.json");
+    let v: Vec<LinkAt> = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, links());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    for l in links() {
+        assert_eq!(bitgeul_core::link::openable(&l.address), l.url);
+    }
 }
 
 #[test]

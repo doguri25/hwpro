@@ -1,0 +1,272 @@
+//! 문단 안 줄 나눔 관문: hwp·hwpx 표본의 본문과 칸에서 글 가운데에 줄 나눔을 넣어 제품 저장 길로 저장해 보고, 되돌려 받은 바이트와
+//! 견준다. 메모와 링크를 읽는 것도 함께 돌려 본다(읽기만, 숫자만).
+//!
+//! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test break_gate -- --ignored --nocapture`
+//!
+//! 환경 변수는 `brush_gate`와 같다: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_SHARD`(`k/n`), `BITGEUL_FORMAT_STRIDE`(기본 10),
+//! `BITGEUL_CORPUS_DOC_SECS`(기본 120), `BITGEUL_GATE_FORMATS`(기본 `hwp,hwpx`). 남의 문서이므로 형식과 순번, 숫자만 찍는다.
+//!
+//! 기준(어기면 실패): ① 줄 나눔이 글에 하나 늘고 문단 수는 그대로다. ② 저장이 되고 다시 연 글이 같다. 저장이 거절되면 같은 자리에 글자
+//! 하나를 넣은 것도 거절된다. ③ 되돌린 저장본은 받은 바이트와 같다. ④ 메모와 링크를 읽어도 저장본이 받은 바이트와 같다. ⑤ 패닉이 없다.
+#![cfg(feature = "testkit")]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, PreserveOptions};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
+use bitgeul_core::session::WORKER_STACK_BYTES;
+use rhwp::model::control::Control;
+use rhwp::paint::RenderProfile;
+
+fn env_usize(name: &str) -> Option<usize> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
+fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for p in rd.flatten().map(|e| e.path()) {
+        if p.is_dir() {
+            collect(&p, ext, out);
+        } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+            out.push(p);
+        }
+    }
+}
+
+/// 오류의 이름만(값에는 글이 들 수 있다).
+fn short(x: &impl std::fmt::Debug) -> String {
+    let s = format!("{x:?}");
+    s.split([' ', '(', '{']).next().unwrap_or("").to_string()
+}
+
+fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    let snap = e.export_for_save().map_err(|x| format!("내보내기 {:?}", x.code))?;
+    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|x| short(&x))?;
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|x| short(&x))?;
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|x| short(&x))?;
+    Ok(out)
+}
+
+#[derive(Default)]
+struct Out {
+    counts: BTreeMap<String, usize>,
+    bad: Vec<String>,
+}
+
+impl Out {
+    fn add(&mut self, k: impl Into<String>, n: usize) {
+        *self.counts.entry(k.into()).or_default() += n;
+    }
+}
+
+/// 잠기지 않은 문단의 글 가운데: 본문 둘, 칸 둘까지.
+fn spots(e: &mut DocEngine) -> Vec<TextPos> {
+    let (mut body, mut cells) = (Vec::new(), Vec::new());
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            let at = |n: usize, cell| TextPos { section: s as u32, para: p as u32, offset: n as u32 / 2, cell };
+            let n = para.text.chars().count();
+            if n > 1 {
+                body.push(at(n, vec![]));
+            }
+            for (ci, c) in para.controls.iter().enumerate() {
+                let Control::Table(t) = c else { continue };
+                for (cj, cell) in t.cells.iter().enumerate() {
+                    for (k, cp) in cell.paragraphs.iter().enumerate() {
+                        let n = cp.text.chars().count();
+                        if n > 1 {
+                            cells.push(at(n, vec![CellStep { control: ci as u32, cell: cj as u32, para: k as u32 }]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for v in [body, cells] {
+        let mut got = 0;
+        for at in v.into_iter().take(200) {
+            if got == 2 {
+                break;
+            }
+            if !e.pos_locked_for_test(&at).unwrap_or(true) {
+                out.push(at);
+                got += 1;
+            }
+        }
+    }
+    out
+}
+
+fn insert(at: &TextPos, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: at.clone(), text: text.into() }
+}
+
+fn breaks(core: &rhwp::DocumentCore) -> usize {
+    text_walk(core).iter().map(|t| t.matches('\n').count()).sum()
+}
+
+fn run_doc(o: &[u8]) -> Out {
+    let mut out = Out::default();
+    let Ok(mut e) = DocEngine::open(o) else {
+        out.add("열지 못함", 1);
+        return out;
+    };
+    if !matches!(e.format(), DocFormat::Hwp | DocFormat::Hwpx) || !e.editability().editable || e.ensure_base_for_test().is_err() {
+        out.add("보기만", 1);
+        return out;
+    }
+    out.add("문서", 1);
+    let (paras, had) = (text_walk(e.core_for_test()).len(), breaks(e.core_for_test()));
+    let mut done = Vec::new();
+    for at in spots(&mut e) {
+        let kind = if at.cell.is_empty() { "본문" } else { "칸" };
+        match e.apply(&[insert(&at, "\n")], 0) {
+            Ok(r) => {
+                out.add(format!("넣음 {kind}"), 1);
+                if r.caret.pos != (TextPos { offset: at.offset + 1, ..at.clone() }) {
+                    out.bad.push(format!("{kind}: 커서 자리"));
+                }
+                if r.caret.rect.is_none() {
+                    out.add(format!("커서 네모 없음 {kind}"), 1);
+                }
+                done.push(at);
+            }
+            Err(x) => out.add(format!("{kind} 거절 {:?}", x.code), 1),
+        }
+    }
+    if text_walk(e.core_for_test()).len() != paras || breaks(e.core_for_test()) != had + done.len() {
+        out.bad.push("문단이나 줄 나눔 수".into());
+    }
+    if !done.is_empty() {
+        match save(&mut e) {
+            Ok(b) => match DocEngine::open(&b) {
+                Ok(again) if text_walk(again.core_for_test()) == text_walk(e.core_for_test()) => out.add("저장", 1),
+                _ => out.bad.push("다시 연 글이 다름".into()),
+            },
+            Err(why) => {
+                let mut plain = DocEngine::open(o).expect("다시 열기");
+                for at in &done {
+                    let _ = plain.apply(&[insert(at, "가")], 0);
+                }
+                match save(&mut plain) {
+                    Err(w) => out.add(format!("거절 {why}(글자도 {w})"), 1),
+                    Ok(_) => out.bad.push(format!("거절 {why}: 글자는 저장된다")),
+                }
+            }
+        }
+    }
+    for _ in 0..done.len() {
+        if !matches!(e.undo(0), Ok(Some(_))) {
+            out.bad.push("되돌리기 안 됨".into());
+            return out;
+        }
+    }
+    // 메모와 링크.
+    match e.memos() {
+        Ok(m) if m.total > 0 => {
+            out.add("메모 든 문서", 1);
+            out.add("메모", m.total as usize);
+            out.add("자리를 아는 메모", m.memos.iter().filter(|m| m.start.is_some()).count());
+            out.add("글이 있는 메모", m.memos.iter().filter(|m| !m.text.is_empty()).count());
+            out.add("단 사람이 있는 메모", m.memos.iter().filter(|m| !m.author.is_empty()).count());
+        }
+        Ok(_) => {}
+        Err(x) => out.bad.push(format!("메모 {:?}", x.code)),
+    }
+    for page in 0..e.page_count().min(5) {
+        let links = e.core_for_test().build_page_layer_tree_with_profile(page, RenderProfile::Screen);
+        let Ok(links) = links.and_then(|t| e.core_for_test().pdf_links_in_layer_tree(&t)) else {
+            out.add("링크를 못 읽은 쪽", 1);
+            continue;
+        };
+        for l in links {
+            let (x, y) = (l.rect.x + l.rect.width / 2.0, l.rect.y + l.rect.height / 2.0);
+            match e.link_at(page, x as f32, y as f32) {
+                Ok(Some(a)) if bitgeul_core::link::openable(&a).is_some() => out.add("여는 링크 네모", 1),
+                Ok(Some(_)) => out.add("보이기만 하는 링크 네모", 1),
+                Ok(None) => out.add("찾지 못한 링크 네모", 1),
+                Err(x) => out.bad.push(format!("링크 {:?}", x.code)),
+            }
+        }
+    }
+    match save(&mut e) {
+        Ok(b) if b == o => out.add("되돌림 같음", 1),
+        Ok(_) => out.bad.push("되돌린 저장본이 다름".into()),
+        Err(w) => out.add(format!("되돌린 저장 거절 {w}"), 1),
+    }
+    out
+}
+
+fn run(dir: &Path, ext: &str, total: &mut Out) {
+    let stride = env_usize("BITGEUL_FORMAT_STRIDE").unwrap_or(10).max(1);
+    let secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(120) as u64;
+    let shard = std::env::var("BITGEUL_CORPUS_SHARD").ok().and_then(|v| {
+        let (k, n) = v.split_once('/')?;
+        Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?)).filter(|(k, n)| k < n)
+    });
+    let mut files = Vec::new();
+    collect(dir, ext, &mut files);
+    files.sort();
+    for (n, (i, path)) in files.into_iter().enumerate().step_by(stride).enumerate() {
+        if shard.is_some_and(|(k, m)| n % m != k) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || {
+                let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_doc(&bytes))));
+            })
+            .expect("스레드");
+        match rx.recv_timeout(Duration::from_secs(secs)) {
+            Ok(Ok(r)) => {
+                for (k, n) in r.counts {
+                    total.add(format!("{ext} {k}"), n);
+                }
+                for b in r.bad {
+                    eprintln!("BAD {ext}#{i} {b}");
+                    total.bad.push(format!("{ext}#{i} {b}"));
+                }
+            }
+            Ok(Err(_)) => {
+                eprintln!("BAD {ext}#{i} 패닉");
+                total.bad.push(format!("{ext}#{i} 패닉"));
+            }
+            Err(_) => total.add(format!("{ext} 시간 넘김"), 1),
+        }
+    }
+}
+
+#[test]
+#[ignore = "줄 나눔 관문: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn break_gate() {
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
+    let formats = std::env::var("BITGEUL_GATE_FORMATS").unwrap_or_else(|_| "hwp,hwpx".into());
+    let mut total = Out::default();
+    for ext in formats.split(',') {
+        run(Path::new(&dir), ext.trim(), &mut total);
+    }
+    for (k, n) in &total.counts {
+        eprintln!("SUM\t{k}\t{n}");
+    }
+    assert!(total.bad.is_empty(), "기준 어김 {}건", total.bad.len());
+}
+
+/// 표본 없이도 몸통이 돈다.
+#[test]
+fn break_gate_body_on_testkit() {
+    for hwpx in [false, true] {
+        let r = run_doc(&bitgeul_core::testkit::memo_link_fixture(hwpx));
+        assert!(r.bad.is_empty(), "{:?}", r.bad);
+        eprintln!("{:?}", r.counts);
+        for k in ["넣음 본문", "넣음 칸", "저장", "메모 든 문서", "여는 링크 네모", "되돌림 같음"] {
+            assert!(r.counts.contains_key(k), "hwpx={hwpx} {k}: {:?}", r.counts);
+        }
+    }
+}

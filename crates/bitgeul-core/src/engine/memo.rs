@@ -1,0 +1,163 @@
+//! 받은 문서의 메모(읽기만). 메모는 글의 한 범위에 걸린 필드이고, 그 내용은 필드에 딸린 문단들이다(hwp는 구역 끝의 메모 목록,
+//! hwpx는 `<hp:fieldBegin type="MEMO">` 안. 둘 다 rhwp가 필드에 달아 준다). 새로 달거나 지우지 않는다.
+
+use rhwp::model::control::{Control, Field, FieldType};
+use rhwp::model::paragraph::Paragraph;
+
+use super::caret::has_text_at;
+use super::edit::{positions_of, range_text};
+use super::{DocEngine, EngineError};
+use crate::protocol::{CellStep, DocMemos, Memo, TextPos};
+
+/// 한 번에 주는 메모 수. 넘으면 `total`이 더 크다.
+const MEMO_MAX: usize = 500;
+/// 메모와 메모가 걸린 글을 이만큼까지만 준다(글자).
+const TEXT_MAX: usize = 4_000;
+const QUOTE_MAX: usize = 200;
+/// 칸 안의 칸, 글상자 안의 글상자를 이보다 깊이 들어가지 않는다.
+const DEPTH_MAX: usize = 32;
+
+fn is_memo(f: &Field) -> bool {
+    f.field_type == FieldType::Memo || f.command.starts_with("MEMO/")
+}
+
+/// `MEMO/<모양>/<번호>/<id>/<id>/<작성자>/\;;`의 작성자. 없으면 빈 글.
+fn author(command: &str) -> String {
+    let name = command.strip_prefix("MEMO/").and_then(|c| c.split('/').nth(4)).unwrap_or("");
+    // 끝맺는 표지(`\;;`)만 남은 자리는 이름이 아니다.
+    if name.starts_with("\\;") { String::new() } else { name.trim().to_string() }
+}
+
+fn cut(s: String, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s,
+    }
+}
+
+/// 문단들의 글을 줄바꿈으로 잇는다. 메모 안의 표는 칸의 글을 잇는다.
+fn text_of(paras: &[Paragraph], depth: usize, out: &mut String) {
+    for p in paras {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.extend(p.text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')));
+        for c in &p.controls {
+            if let (Control::Table(t), true) = (c, depth < DEPTH_MAX) {
+                t.cells.iter().for_each(|cell| text_of(&cell.paragraphs, depth + 1, out));
+            }
+        }
+    }
+}
+
+struct Found<'a> {
+    field: &'a Field,
+    quote: String,
+    start: TextPos,
+    end: TextPos,
+}
+
+fn walk<'a>(paras: &'a [Paragraph], at: &TextPos, out: &mut Vec<Found<'a>>) {
+    for (i, p) in paras.iter().enumerate() {
+        let mut here = TextPos { offset: 0, ..at.clone() };
+        match here.cell.last_mut() {
+            Some(step) => step.para = i as u32,
+            None => here.para = i as u32,
+        }
+        let spots = positions_of(p);
+        for (c, control) in p.controls.iter().enumerate() {
+            let inside = |cell: usize| {
+                let mut cells = here.cell.clone();
+                cells.push(CellStep { control: c as u32, cell: cell as u32, para: 0 });
+                TextPos { cell: cells, ..here.clone() }
+            };
+            match control {
+                Control::Field(field) if is_memo(field) => {
+                    let (a, b) = match p.field_ranges.iter().find(|r| r.control_idx == c) {
+                        Some(r) => (r.start_char_idx, r.end_char_idx.max(r.start_char_idx)),
+                        // 다른 문단에서 끝나는 메모: 시작한 문단의 끝까지.
+                        None => (spots[c], p.text.chars().count()),
+                    };
+                    let (a, b) = (a as u32, b as u32);
+                    out.push(Found {
+                        field,
+                        quote: range_text(p, a, b),
+                        start: TextPos { offset: a, ..here.clone() },
+                        end: TextPos { offset: b, ..here.clone() },
+                    });
+                }
+                _ if here.cell.len() >= DEPTH_MAX => {}
+                Control::Table(t) => t.cells.iter().enumerate().for_each(|(k, cell)| walk(&cell.paragraphs, &inside(k), out)),
+                Control::Header(h) => walk(&h.paragraphs, &inside(0), out),
+                Control::Footer(h) => walk(&h.paragraphs, &inside(0), out),
+                Control::Footnote(n) => walk(&n.paragraphs, &inside(0), out),
+                Control::Endnote(n) => walk(&n.paragraphs, &inside(0), out),
+                Control::Shape(s) => {
+                    for k in 0.. {
+                        let Some(shape) = s.textbox_shape_at(k) else { break };
+                        if let Some(text) = shape.drawing().and_then(|d| d.text_box.as_ref()) {
+                            walk(&text.paragraphs, &inside(k), out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl DocEngine {
+    /// 문서의 메모를 문서 차례로. 문서를 바꾸지 않는다. 결과의 `doc_id`는 비워 둔다.
+    pub fn memos(&mut self) -> Result<DocMemos, EngineError> {
+        let mut found = Vec::new();
+        for (s, section) in self.core.document().sections.iter().enumerate() {
+            walk(&section.paragraphs, &TextPos { section: s as u32, para: 0, offset: 0, cell: vec![] }, &mut found);
+        }
+        let total = found.len() as u32;
+        let mut memos: Vec<Memo> = found
+            .into_iter()
+            .take(MEMO_MAX)
+            .map(|f| {
+                let mut text = String::new();
+                text_of(&f.field.memo_paragraphs, 0, &mut text);
+                // 커서가 갈 수 없는 자리(미주, 묶은 개체 따위)의 메모는 글만 준다.
+                let there = has_text_at(&self.core, &f.start);
+                Memo {
+                    author: author(&f.field.command),
+                    text: cut(text.trim_matches('\n').to_string(), TEXT_MAX),
+                    quote: cut(f.quote, QUOTE_MAX),
+                    page: None,
+                    start: there.then(|| f.start.clone()),
+                    end: there.then_some(f.end),
+                }
+            })
+            .collect();
+        if !memos.is_empty() {
+            self.ensure_page_index();
+            for m in &mut memos {
+                m.page = m.start.as_ref().and_then(|at| self.page_index.hint((at.section, at.para)).0);
+            }
+        }
+        Ok(DocMemos { doc_id: String::new(), revision: self.revision, total, memos })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_author_is_read_from_the_command() {
+        assert_eq!(author("MEMO/65535/2/1650281184/31247371/홍길동/\\;;"), "홍길동");
+        assert_eq!(author("MEMO/65535/2/1650281184/31247371/\\;;"), "");
+        for c in ["", "MEMO/", "MEMO/1/2", "Clickhere:set:1"] {
+            assert_eq!(author(c), "", "{c}");
+        }
+    }
+
+    #[test]
+    fn long_text_is_cut_at_a_character() {
+        assert_eq!(cut("가나다".into(), 3), "가나다");
+        assert_eq!(cut("가나다라".into(), 3), "가나다…");
+    }
+}

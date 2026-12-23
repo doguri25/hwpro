@@ -16,7 +16,7 @@ use tauri::AppHandle;
 const WAIT: Duration = Duration::from_secs(1);
 
 /// `f`를 주 스레드에서 부르고 답을 기다린다(GTK는 주 스레드에서만 부른다). 부를 수 없거나 한도를 넘으면 None.
-async fn on_main<T: Send + 'static>(app: AppHandle, f: impl FnOnce(SyncSender<T>) + Send + 'static) -> Option<T> {
+pub(crate) async fn on_main<T: Send + 'static>(app: AppHandle, f: impl FnOnce(SyncSender<T>) + Send + 'static) -> Option<T> {
     tauri::async_runtime::spawn_blocking(move || {
         let (tx, rx) = sync_channel(1);
         app.run_on_main_thread(move || f(tx)).ok()?;

@@ -432,3 +432,11 @@ required-features = ["testkit"]
 [[test]]
 name = "line_break"
 required-features = ["testkit"]
+
+[[test]]
+name = "memo_link"
+required-features = ["testkit"]
+
+[[test]]
+name = "break_gate"
+required-features = ["testkit"]

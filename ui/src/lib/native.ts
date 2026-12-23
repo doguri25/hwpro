@@ -148,6 +148,12 @@ export function onPicturesDropped(cb: (p: PicturesDropped) => void): () => void 
   return subscribe(() => listen<PicturesDropped>(PICTURES_DROPPED, (ev) => cb(ev.payload)));
 }
 
+/** 웹 주소나 메일 주소를 시스템의 브라우저(메일 프로그램)로 연다. 앱이 주소를 다시 가리고, 열지 못하면 거절한다. 브라우저에서는 새 창. */
+export async function openLink(url: string): Promise<void> {
+  if (isTauri()) await invoke('open_link', { url });
+  else window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 /** 업데이트 상태가 바뀔 때마다 오는 이벤트. 페이로드: `UpdateStatus`. */
 export const UPDATE_EVENT = 'bitgeul://update';
 

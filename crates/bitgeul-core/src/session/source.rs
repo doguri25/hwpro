@@ -309,6 +309,17 @@ pub(crate) fn block_state(kind: &SourceKind, engine: &DocEngine, start: &TextPos
     }
 }
 
+/// 그 점에 그려진 링크의 주소(문서에 적힌 그대로).
+pub(crate) fn link_at(kind: &SourceKind, engine: &mut DocEngine, page: u32, x: f32, y: f32) -> Result<Option<String>, EngineError> {
+    match kind {
+        SourceKind::Markdown(md) => {
+            let n = engine.link_mark_at(page, x, y)?;
+            Ok(n.and_then(|n| md.map.links().get(usize::from(n) - 1)).and_then(|tail| markdown::link_address(tail)))
+        }
+        SourceKind::Hancom | SourceKind::Odt(_) => engine.link_at(page, x, y),
+    }
+}
+
 /// 조합 글(입력기)을 넣기 전에 본다(마크다운·ODT). 잠긴 조각이면 `PART_LOCKED`. 빈 글(취소)은 늘 받는다.
 pub(crate) fn check_compose(kind: &SourceKind, engine: &DocEngine, at: &TextPos, text: &str) -> Result<(), EngineError> {
     let md = match kind {

@@ -245,6 +245,12 @@ pub(super) fn rebase(core: &mut DocumentCore, section: usize, at: usize, kind: P
 }
 
 impl DocEngine {
+    /// 본문 글자 하나의 표시. 그 자리에 글자가 없으면 None.
+    pub(crate) fn mark_of_char(&self, at: &TextPos) -> Option<Mark> {
+        let p = self.core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?;
+        ids(p).nth(at.offset as usize).filter(|_| at.cell.is_empty()).map(|id| mark_by_id(&self.core, id))
+    }
+
     /// 구역 0의 최상위 문단 하나의 글과 표시. 조합 중인 임시 글도 든다.
     pub fn para_rich(&self, at: u32) -> Option<Rich> {
         para(&self.core, at as usize).map(|p| rich_of(&self.core, p))

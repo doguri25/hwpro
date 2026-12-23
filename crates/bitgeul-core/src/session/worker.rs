@@ -28,7 +28,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
-    DocCatalog, DocTables, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    DocCatalog, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, TextPos, ZoneInfo,
 };
 
@@ -75,6 +75,8 @@ pub(crate) enum Job {
     Catalog(Reply<DocCatalog>),
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
     Check(Reply<CheckResult>),
+    Memos(Reply<DocMemos>),
+    LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
     /// 지난 모습의 견주는 줄과 지금 문서를 견준다(M3g). 문서를 바꾸지 않는다. 답의 `version`은 부른 쪽이 채운다.
@@ -138,6 +140,12 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Check(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Memos(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::LinkAt { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::FindRects { reply, .. } => {
@@ -599,6 +607,16 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 });
                 publish(shared, e, revision, side);
                 r
+            }),
+            Job::Memos(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                e.memos().map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                })
+            }),
+            Job::LinkAt { page, x, y, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let address = super::source::link_at(side.kind(), e, page, x, y)?;
+                Ok(address.map(|address| LinkAt { url: crate::link::openable(&address), address }))
             }),
             Job::FindRects { ranges, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 e.find_rects(&ranges).map(|mut r| {

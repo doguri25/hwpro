@@ -1224,6 +1224,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("cell-note.hwpx", cell_note_fixture(true, false)),
         ("boxes.hwp", box_fixture(false, false)),
         ("boxes.hwpx", box_fixture(true, true)),
+        ("memo-link.hwp", memo_link_fixture(false)),
+        ("memo-link.hwpx", memo_link_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1634,6 +1636,73 @@ pub fn margin_table_fixture(hwpx: bool) -> Vec<u8> {
             crate::engine::into_field(&mut t.cells[5].paragraphs[0], 3, Control::AutoNumber(number)).expect("쪽 번호");
         }
     }
+    doc.refresh_section_native(0).expect("다시 조판");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 메모와 링크가 든 문서(`tests/memo_link.rs`, `e2e/memo-link.spec.ts`).
+///
+/// | 문단 | 글 | 든 것 |
+/// |---|---|---|
+/// | 0 | "메모 둘과 링크" | 0..2 메모(쓴 이 "홍길동", "첫 메모"/"둘째 줄") |
+/// | 1 | 2×2 표 | 칸 1 "칸2" 메모(쓴 이 없음, "칸 메모"), 칸 3 "칸4" 메일 링크 |
+/// | 2 | (빈 문단) | |
+/// | 3 | "웹 주소와 파일 주소" | 0..4 웹 링크, 6..11 파일 링크 |
+/// | 4 | "마지막 문단" | |
+pub fn memo_link_fixture(hwpx: bool) -> Vec<u8> {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    use rhwp::model::control::{Control, FieldType};
+    use rhwp::model::paragraph::Paragraph;
+
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["메모 둘과 링크", "", "웹 주소와 파일 주소", "마지막 문단"]);
+    doc.create_table_native(0, 1, 0, 2, 2).expect("표 만들기");
+    for (cell, text) in ["칸1", "칸2", "칸3", "칸4"].iter().enumerate() {
+        doc.insert_text_in_cell_by_path(0, 1, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    let body = |p| HyperlinkTarget::body(0, p);
+    let cell = |c| HyperlinkTarget { section: 0, para: 1, cell_path: vec![(0, c, 0)] };
+    let web = doc.document().sections[0].paragraphs.iter().position(|p| p.text.starts_with("웹")).expect("링크 문단");
+    // 메모도 링크처럼 글의 범위에 걸린 필드다. rhwp의 링크 넣기로 자리를 잡고 종류와 내용을 바꾼다.
+    let spots = [
+        (body(0), 0, 2, "https://a.kr"),
+        (cell(1), 0, 2, "https://a.kr"),
+        (cell(3), 0, 2, "mailto:a@example.com"),
+        (body(web), 0, 4, "https://example.com/길?a=1"),
+        (body(web), 6, 11, "https://a.kr"),
+    ];
+    for (at, from, to, uri) in &spots {
+        doc.insert_hyperlink_native(at, *from, *to, uri).expect("링크 넣기");
+    }
+    let sec = &mut doc.document_mut().sections[0];
+    sec.raw_stream = None;
+    let field = |p: &mut Paragraph, f: &mut dyn FnMut(&mut rhwp::model::control::Field)| {
+        let last = p.controls.iter_mut().rev().find_map(|c| if let Control::Field(x) = c { Some(x) } else { None });
+        f(last.expect("필드"));
+    };
+    let memo = |n: u32, author: &'static str, texts: &'static [&'static str]| {
+        move |f: &mut rhwp::model::control::Field| {
+            f.field_type = FieldType::Memo;
+            f.ctrl_id = rhwp::parser::tags::FIELD_MEMO;
+            f.command = format!("MEMO/65535/{n}/1650281184/31247371/{author}{}\\;;", if author.is_empty() { "" } else { "/" });
+            f.memo_index = n;
+            f.hyperlink_format = None;
+            f.memo_paragraphs = texts.iter().map(|t| Paragraph { text: (*t).into(), ..Paragraph::new_empty() }).collect();
+            for p in &mut f.memo_paragraphs {
+                p.char_offsets = (0..p.text.chars().count() as u32).collect();
+                p.char_count = p.char_offsets.len() as u32 + 1;
+            }
+        }
+    };
+    field(&mut sec.paragraphs[0], &mut memo(1, "홍길동", &["첫 메모", "둘째 줄"]));
+    if let Some(Control::Table(t)) = sec.paragraphs[1].controls.iter_mut().find(|c| matches!(c, Control::Table(_))) {
+        field(&mut t.cells[1].paragraphs[0], &mut memo(2, "", &["칸 메모"]));
+    }
+    field(&mut sec.paragraphs[web], &mut |f| f.command = "file\\:///home/a.hwp;1;0;0;".into());
     doc.refresh_section_native(0).expect("다시 조판");
     if hwpx {
         doc.export_hwpx_native().expect("hwpx 내보내기")
