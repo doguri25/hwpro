@@ -64,7 +64,7 @@ jobs:
 
   update:
     name: 업데이트 ${{ matrix.os }}
-    if: ${{ inputs.update_from != '' }}
+    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -84,6 +84,19 @@ jobs:
             else convert "$f" -resize 1100x -quality 60 "${f%.png}.jpg"; fi
             echo "#### 그림 ${f%.png}.jpg"; base64 <"${f%.png}.jpg" | tr -d '\n' | fold -w 1000; echo; echo "#### 끝"
           done
+
+  keychain:
+    name: 열쇠고리 ${{ matrix.os }}
+    if: ${{ inputs.update_from == 'keychain' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/keychain-check/run.sh
 
   app:
     name: 진짜 앱 ${{ matrix.os }}
