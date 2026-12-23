@@ -432,6 +432,8 @@ export async function openForEdit(page: Page, theme: Theme, file: string): Promi
   await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
   await expect(paperSvg(page).locator('text').first()).toBeAttached();
   await expect(editBox(page)).toBeAttached();
+  // 종이의 글꼴은 문서 보기가 뜰 때 읽힌다. 붐비는 기계에서 글자가 먼저 그려지면 글꼴이 바뀌며 글자 상자가 1px 움직인다.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 /** 쪽 그림에서 `ch` 글자(`nth`번째, 0부터)가 화면에 놓인 네모. */
