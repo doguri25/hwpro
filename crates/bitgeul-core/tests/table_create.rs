@@ -3,10 +3,11 @@
 //! 측정: `cargo test -p bitgeul-core --all-features --release --test table_create -- --ignored side_effect_check_timing --nocapture`
 #![cfg(feature = "testkit")]
 
+use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::{DocEngine, UndoView};
-use bitgeul_core::preserve::{table_walk, UnitLock};
+use bitgeul_core::preserve::{merge, table_walk, verify, verify_units, PreserveOptions, UnitLock};
 use bitgeul_core::protocol::{
-    CellStep, EditCmd, EditResult, ErrorCode, PicRef, TableRef, TextPos, HU_PER_PX, NEW_TABLE_SIDE_GAP_HU,
+    CellStep, DocFormat, EditCmd, EditResult, ErrorCode, PicRef, TableRef, TextPos, HU_PER_PX, NEW_TABLE_SIDE_GAP_HU,
 };
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, hwp_fixture, locked_table_fixture, table_fixture2, TABLE2_FIRST_CONTROL,
@@ -14,7 +15,7 @@ use bitgeul_core::testkit::{
 };
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
-use rhwp::model::table::Table;
+use rhwp::model::table::{Table, TablePageBreak};
 use rhwp::DocumentCore;
 use serde_json::Value;
 
@@ -308,6 +309,110 @@ fn create_undo_bytes_and_redo() {
             assert_eq!(para_count(&e), n1);
             journal_matches(&e);
             assert_eq!(table_walk(e.core_for_test()), w1, "hwpx={hwpx} {at:?}");
+        }
+    }
+}
+
+// ---- 새 표와 쪽 나눔 ----
+
+/// 저장본을 제품 길로 만든다: 내보내기 → 병합 → 단위 검사 → 검증.
+fn save(e: &mut DocEngine) -> Vec<u8> {
+    let snap = e.export_for_save().expect("내보내기");
+    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
+    verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
+    out
+}
+
+/// 쪽마다의 (쪽, 표 네모, 칸 네모들)과 종이 높이.
+type Boxes = Vec<(u32, [f32; 4], Vec<(u16, u16, [f32; 4])>)>;
+
+fn boxes(e: &mut DocEngine, control_para: u32) -> Boxes {
+    let pages: Vec<u32> = (0..e.core_for_test().page_count()).collect();
+    let mut out = Vec::new();
+    for chunk in pages.chunks(8) {
+        for p in e.tables(chunk).unwrap().pages {
+            for t in p.tables.into_iter().filter(|t| t.at.para == control_para && t.at.cell.is_empty()) {
+                let cells = t.cells.iter().map(|c| (c.row, c.col, [c.x, c.y, c.w, c.h])).collect();
+                out.push((p.page, [t.x, t.y, t.w, t.h], cells));
+            }
+        }
+    }
+    out
+}
+
+/// 쪽마다 같은 줄이 같은 크기로 놓인다. 위쪽 자리는 표의 위 바깥 여백(283HU, 3.8px)까지 다를 수 있다: 빈 hwp 문서 맨 위의
+/// 긴 표는 다시 열면 rhwp가 첫 조각에서만 그 여백을 그리지 않는다.
+fn same_look(a: &Boxes, b: &Boxes) {
+    assert_eq!(a.len(), b.len(), "조각 수");
+    for ((pa, ta, ca), (pb, tb, cb)) in a.iter().zip(b) {
+        assert_eq!((pa, ta[0], ta[2], ta[3], ca.len()), (pb, tb[0], tb[2], tb[3], cb.len()));
+        let dy = tb[1] - ta[1];
+        assert!(dy.abs() < 3.9, "쪽 {pa}: 위쪽 자리 {} {}", ta[1], tb[1]);
+        for ((ra, xa, ba), (rb, xb, bb)) in ca.iter().zip(cb) {
+            assert_eq!((ra, xa, ba[0], ba[2], ba[3]), (rb, xb, bb[0], bb[2], bb[3]));
+            assert!((bb[1] - ba[1] - dy).abs() < 0.2, "쪽 {pa} 칸 {ra},{xa}");
+        }
+    }
+}
+
+fn page_height(core: &DocumentCore, page: u32) -> f32 {
+    let v: Value = serde_json::from_str(&core.get_page_info_native(page).unwrap()).unwrap();
+    v["height"].as_f64().unwrap() as f32
+}
+
+/// 한 쪽보다 긴 새 표는 한컴 새 표처럼 줄 단위로 쪽에서 나뉜다. 모든 칸이 종이 안에 있고, 저장본을 다시 연 모습도 같다.
+#[test]
+fn a_long_new_table_splits_by_rows() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        let hwpx = format == DocFormat::Hwpx;
+        let blank = blank_bytes(format).unwrap();
+        for (o, at) in [(blank, body(0, 0)), (table_fixture2(hwpx), body(1, 2))] {
+            let mut e = DocEngine::open(&o).unwrap();
+            let r = apply1(&mut e, EditCmd::TableCreate { at, rows: 100, cols: 3 });
+            let t = table(e.core_for_test(), &t_at(r.caret.pos.para, r.caret.pos.cell[0].control));
+            assert_eq!(t.page_break, TablePageBreak::RowBreak);
+            assert!(t.repeat_header && t.cells.iter().all(|c| !c.is_header), "한컴 새 표: 되풀이는 켜 있고 제목 칸은 없다");
+            let now = boxes(&mut e, r.caret.pos.para);
+            assert!(now.len() > 1, "hwpx={hwpx}: 여러 쪽");
+            let mut seen: Vec<(u16, u16)> = Vec::new();
+            for (page, _, cells) in &now {
+                let h = page_height(e.core_for_test(), *page);
+                for (row, col, b) in cells {
+                    assert!(b[1] >= 0.0 && b[1] + b[3] <= h, "hwpx={hwpx}: {row},{col} 쪽 {page} 밖");
+                    seen.push((*row, *col));
+                }
+            }
+            let want: Vec<(u16, u16)> = (0..100).flat_map(|r| (0..3).map(move |c| (r, c))).collect();
+            assert_eq!(seen, want, "hwpx={hwpx}: 모든 칸이 한 번씩, 차례대로");
+            let saved = save(&mut e);
+            let mut back = DocEngine::open(&saved).unwrap();
+            assert_eq!(back.core_for_test().page_count(), e.core_for_test().page_count());
+            same_look(&boxes(&mut back, r.caret.pos.para), &now);
+            e.undo(10).unwrap().expect("되돌림");
+            assert!(save(&mut e) == o, "hwpx={hwpx}: 되돌리면 받은 바이트");
+        }
+    }
+}
+
+/// 한 쪽에 드는 새 표는 나뉘지 않는 표와 같은 자리에 놓인다.
+#[test]
+fn a_short_new_table_stays_where_it_was() {
+    for hwpx in [false, true] {
+        for (at, rows) in [(body(1, 0), 2u16), (body(1, 2), 5), (body(1, 5), 12)] {
+            let o = table_fixture2(hwpx);
+            let mut e = DocEngine::open(&o).unwrap();
+            let r = apply1(&mut e, EditCmd::TableCreate { at, rows, cols: 3 });
+            let now = boxes(&mut e, r.caret.pos.para);
+            let mut plain = reopen(&e, hwpx);
+            plain
+                .set_table_properties_native(0, r.caret.pos.para as usize, r.caret.pos.cell[0].control as usize, r#"{"pageBreak":0,"repeatHeader":false}"#)
+                .unwrap();
+            let bytes = if hwpx { plain.export_hwpx_native() } else { plain.export_hwp_native() }.unwrap();
+            let mut plain = DocEngine::open(&bytes).unwrap();
+            assert_eq!(table(plain.core_for_test(), &t_at(r.caret.pos.para, r.caret.pos.cell[0].control)).page_break, TablePageBreak::None);
+            assert_eq!(plain.core_for_test().page_count(), e.core_for_test().page_count());
+            assert_eq!(boxes(&mut plain, r.caret.pos.para), now, "hwpx={hwpx} 줄 {rows}");
         }
     }
 }

@@ -3,7 +3,8 @@
 //! - 새 표(`TableCreate`): 놓일 자리 너비 `W`(`place::place_width`)에서 `NEW_TABLE_SIDE_GAP_HU`를 뺀 너비를 칸 수로
 //!   고르게 나눈다(나머지는 마지막 칸). 칸 하나가 최소 너비(새 표 안 여백 510 + 510 + `CELL_MIN_TEXT_HU`)보다 좁으면
 //!   `TABLE_TOO_NARROW`이고 문서는 그대로다. 본문은 rhwp `create_table_with_options_native`(`Absolute` 너비), 칸 안은
-//!   `create_table_in_cell_by_path_native`(같은 너비, 글자처럼 취급)다. 결과 커서는 새 표 (0,0) 칸 첫 자리.
+//!   `create_table_in_cell_by_path_native`(같은 너비, 글자처럼 취급)다. 본문 새 표는 한컴 새 표처럼 쪽에서 줄 단위로
+//!   나뉜다. 결과 커서는 새 표 (0,0) 칸 첫 자리.
 //!   본문 새 표는 최상위 문단 수를 바꾼다(빈 문단이면 +1, 표만 든 문단 끝이면 +2, 글 가운데면 앞 글·표·빈 문단·뒤 글로 +3).
 //!   지도는 `Guard::map`이 그만큼 나누기로 적는다.
 //! - 표 지우기(`TableDelete`): 본문은 `delete_table_control_native`, 칸 안은 `delete_cell_table_control_by_path_native`.
@@ -98,12 +99,22 @@ pub(crate) fn exec_create(
 fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &[u32]) -> Result<TableRef, EngineError> {
     let (s, p, off) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
-        let opts = TableCreationOptions { column_widths: Some(TableColumnWidths::Absolute(widths.to_vec())), ..Default::default() };
+        // `repeat_header`를 주면 쪽에서 줄 단위로 나뉘는 표가 된다(안 주면 한 쪽을 넘는 줄이 종이 밖으로 나간다).
+        let opts = TableCreationOptions {
+            column_widths: Some(TableColumnWidths::Absolute(widths.to_vec())),
+            repeat_header: Some(false),
+            ..Default::default()
+        };
         let out = core.create_table_with_options_native(s, p, off, rows, cols, &opts).map_err(rhwp_refused("새 표"))?;
         let v: Value = serde_json::from_str(&out).map_err(|e| EngineError::edit_failed(format!("새 표 결과: {e}")))?;
         let (Some(para), Some(control)) = (json_u32(&v, "paraIdx"), json_u32(&v, "controlIdx")) else {
             return Err(EngineError::edit_failed("새 표 결과에 자리 없음"));
         };
+        // 한컴 새 표는 제목 줄 되풀이가 켜 있고 제목 칸만 없다. 제목 칸이 없으면 모습은 같으니 다시 조판하지 않는다.
+        let host = core.document_mut().sections.get_mut(s).and_then(|x| x.paragraphs.get_mut(para as usize));
+        if let Some(Control::Table(t)) = host.and_then(|p| p.controls.get_mut(control as usize)) {
+            t.repeat_header = true;
+        }
         Ok(TableRef { section: at.section, para, cell: Vec::new(), control })
     } else {
         let path: Vec<(usize, usize, usize)> =

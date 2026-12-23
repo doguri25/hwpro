@@ -377,8 +377,8 @@ test('붙이고 곧바로 탭을 바꿔도 새 표와 칸이 끝까지 채워져
   await expect.poll(async () => (await inspectFile(request, a)).paragraphs).toContain('1뒤');
 });
 
-// 핵심부의 새 표가 쪽에서 나뉘게 된 뒤에 켠다: 지금은 긴 새 표가 한 쪽에만 놓여 아랫줄이 종이 밖으로 나간다.
-test.skip('한 쪽보다 긴 묶음을 본문에 붙이면 새 표의 모든 칸이 종이 안에 놓인다', async ({ page, request, context, theme }) => {
+// 새 표는 한컴 새 표처럼 쪽에서 줄 단위로 나뉜다.
+test('한 쪽보다 긴 묶음을 본문에 붙이면 새 표의 모든 칸이 종이 안에 놓인다', async ({ page, request, context, theme }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
   await newDocCmd(request, 'hwpx');
   await page.goto(`/?theme=${theme}&effects=plain`);
