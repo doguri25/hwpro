@@ -134,6 +134,8 @@ pub(crate) struct PageIndex {
     built: Option<(u64, PageStarts)>,
     /// 머리말·꼬리말(구역, 문단, 컨트롤)이 그려지는 쪽. 찾은 것이 든 것만 그 수정 번호에서 한 번 본다.
     margins: HashMap<(u32, u32, u32), Pages>,
+    /// 표로는 앞 쪽에서 넘어왔는지 모르는 문단(구역, 문단)의 첫 쪽.
+    firsts: HashMap<(u32, u32), Option<u32>>,
 }
 
 /// 찾기 한 번에 머리말이 보이는 쪽을 가리려고 짓는 그림 나무 수.
@@ -251,6 +253,12 @@ fn page_starts(core: &DocumentCore, page_count: u32) -> PageStarts {
     Some(starts)
 }
 
+/// 최상위 문단 `key`가 시작하는 쪽.
+fn first_page(core: &DocumentCore, (section, para): (u32, u32)) -> Option<u32> {
+    let v: serde_json::Value = serde_json::from_str(&core.get_page_of_position_native(section as usize, para as usize).ok()?).ok()?;
+    u32::try_from(v.get("page")?.as_u64()?).ok()
+}
+
 /// 최상위 문단 `key`의 (첫 쪽 길잡이, 끝 쪽 길잡이). `lastPage` = `starts[i] <= key`인 가장 큰 i,
 /// `page` = `starts[i] < key`인 가장 큰 i(없으면 `starts[i] == key`인 가장 작은 i).
 fn page_hint(starts: &[(u32, u32)], key: (u32, u32)) -> (Option<u32>, Option<u32>) {
@@ -348,8 +356,14 @@ impl DocEngine {
                 Pages::Unknown => {}
             }
         }
-        let (page, last_page) = self.page_index.hint((f.start.section, f.start.para));
-        (page, last_page, false)
+        let key = (f.start.section, f.start.para);
+        let (page, last_page) = self.page_index.hint(key);
+        if page == last_page {
+            return (page, last_page, false);
+        }
+        // 쪽 첫머리의 문단이다. 앞 쪽에서 넘어온 것인지는 표만으로 모르므로 rhwp에 묻는다.
+        let first = *self.page_index.firsts.entry(key).or_insert_with(|| first_page(&self.core, key));
+        (first.filter(|p| page <= Some(*p) && Some(*p) <= last_page).or(page), last_page, false)
     }
 
     /// 찾은 곳 네모. 범위마다 `select`. 맞지 않는 범위와 글 자리가 아닌 곳(미주·캡션 따위)은 `[]`, 다른 오류는 그대로 올린다.
@@ -379,7 +393,7 @@ impl DocEngine {
             return;
         }
         let starts = page_starts(&self.core, self.page_count());
-        self.page_index = PageIndex { built: Some((self.revision, starts)), margins: HashMap::new() };
+        self.page_index = PageIndex { built: Some((self.revision, starts)), ..PageIndex::default() };
     }
 
     #[cfg(feature = "testkit")]

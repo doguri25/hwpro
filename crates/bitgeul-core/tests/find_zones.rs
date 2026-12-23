@@ -2,7 +2,7 @@
 //! `cargo test -p bitgeul-core --all-features --test find_zones`
 //!
 //! 글 하나는 한 곳이다(머리말이 쪽마다 보여도 하나). 고칠 수 없는 자리도 찾되 잠긴 곳이고, 잠긴 곳을 뺀 나머지는 한 번에 바뀐다.
-//! 표본은 `BITGEUL_CORPUS_DIR=<폴더> cargo test --release … --test find_measure -- --ignored --nocapture`가 잰다.
+//! 표본은 `BITGEUL_CORPUS_DIR=<폴더> cargo test --release … --test zone_measure replace_all -- --ignored --nocapture`가 잰다.
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
@@ -134,6 +134,18 @@ fn every_place_we_can_edit_is_found() {
         // 머리말 표의 안쪽 표는 글 자리가 아니라 잠긴 곳이다.
         let deep: Vec<_> = r.matches.iter().map(|m| (m.start.cell.len(), m.locked)).collect();
         assert_eq!(deep, [(2, false), (3, true), (2, false), (2, false), (2, false), (1, false), (2, false), (1, false), (1, false), (1, false)], "hwpx={hwpx}");
+    }
+}
+
+/// 쪽 첫머리의 문단은 그 쪽에만 있다. 앞 쪽에서 넘어온 것으로 답하면 화면이 다른 쪽에 있는 곳을 덜 센다.
+#[test]
+fn a_paragraph_at_the_top_of_a_page_is_only_there() {
+    for hwpx in FORMATS {
+        let mut e = open(&wide_fixture(hwpx, 3, |_| {}));
+        let r = find(&mut e, "시험");
+        let body: Vec<_> = r.matches.iter().filter(|m| m.zone.is_none()).map(|m| (m.page, m.last_page)).collect();
+        let want: Vec<_> = (0..30).map(|i| (Some(i / 10), Some(i / 10))).collect();
+        assert_eq!(body, want, "hwpx={hwpx}");
     }
 }
 
