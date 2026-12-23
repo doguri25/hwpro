@@ -13,12 +13,13 @@
 //!   `discard_border_paint_undo_native`로 바로 버린다. 되돌리기는 `Guard`의 조각·사본이 한다(정의가 늘면 사본).
 
 use rhwp::model::document::DocInfo;
-use rhwp::model::style::{BorderFill, FillType};
+use rhwp::model::style::{BorderFill, BorderLineType, FillType};
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
+use super::edges::{Edges, Lines, Sides};
 use super::grid::GridCell;
-use super::{bad_args, color_ok, model, resolve, rhwp_refused, run, TableAt};
+use super::{bad_args, color_ok, model, model_mut, resolve, rhwp_refused, run, TableAt};
 use crate::engine::edit::{Applied, Undo};
 use crate::engine::error::EngineError;
 use crate::engine::journal::EditJournal;
@@ -93,6 +94,15 @@ fn sides_of(doc: &DocInfo, id: u16) -> [Side; 4] {
             Side { kind, width: b.width, color: b.color & 0x00ff_ffff }
         }
     })
+}
+
+fn line_type(kind: u8) -> BorderLineType {
+    use BorderLineType::*;
+    const ALL: [BorderLineType; 18] = [
+        None, Solid, Dash, Dot, DashDot, DashDotDot, LongDash, Circle, Double, ThinThickDouble, ThickThinDouble, ThinThickThinTriple, Wave,
+        DoubleWave, Thick3D, Thick3DReverse, Thin3D, Thin3DReverse,
+    ];
+    ALL.get(usize::from(kind)).copied().unwrap_or(None)
 }
 
 /// 테두리 선 `L`: 표의 모든 칸 네 변에서 가장 많이 쓰인 선(종류 0 제외, 같으면 먼저 만난 것). 없으면 `Side::DEFAULT`.
@@ -248,14 +258,14 @@ fn touching<'a>(cells: &'a [GridCell], g: &'a GridCell, i: usize) -> impl Iterat
     cells.iter().filter(move |o| o.idx != g.idx && hit(o)).map(move |o| (o.idx, [1, 0, 3, 2][i]))
 }
 
-/// 칸 하나의 테두리 JSON(지금 값이나 맞닿은 이웃의 변과 다른 변만). 다를 것이 없으면 None.
-fn border_json(doc: &DocInfo, tbl: &Table, cells: &[GridCell], g: &GridCell, want: &[Option<Side>; 4]) -> Option<String> {
+/// 칸 하나의 테두리 JSON(지금 값과 다르거나, 풀이가 같은 선으로 맞추라는 이웃의 변과 다른 변만). 다를 것이 없으면 None.
+fn border_json(doc: &DocInfo, tbl: &Table, cells: &[GridCell], g: &GridCell, want: &[Option<Side>; 4], plan: &Lines) -> Option<String> {
     let now = sides_of(doc, tbl.cells.get(g.idx)?.border_fill_id);
     let send: [Option<&Side>; 4] = std::array::from_fn(|i| {
         want[i].as_ref().filter(|w| {
             // 테두리 번호가 없는 이웃은 rhwp가 건드리지 않는다.
             let id = |n: usize| tbl.cells.get(n).map_or(0, |c| c.border_fill_id);
-            **w != now[i] || touching(cells, g, i).any(|(n, j)| id(n) != 0 && sides_of(doc, id(n))[j] != **w)
+            **w != now[i] || touching(cells, g, i).any(|(n, j)| id(n) != 0 && plan.cells[n][j] == **w && sides_of(doc, id(n))[j] != **w)
         })
     });
     if send.iter().all(Option::is_none) {
@@ -266,7 +276,53 @@ fn border_json(doc: &DocInfo, tbl: &Table, cells: &[GridCell], g: &GridCell, wan
     Some(format!("{{{parts}\"borderPaintSides\":{:?}}}", send.map(|s| s.is_some())))
 }
 
-/// `TableBorder`: 범위 칸 테두리를 `kind`대로.
+/// 표의 칸과 셀 영역이 지금 긋는 변.
+fn lines_of(doc: &DocInfo, tbl: &Table) -> Lines {
+    Lines {
+        cells: tbl.cells.iter().map(|c| sides_of(doc, c.border_fill_id)).collect(),
+        zones: tbl.zones.iter().map(|z| sides_of(doc, z.border_fill_id)).collect(),
+    }
+}
+
+/// `base` 정의에서 네 변만 `sides`로 바꾼 테두리 번호. 같은 정의가 있으면 그것을, 없으면 뒤에 덧붙여 쓴다.
+fn fill_with(doc: &mut DocInfo, base: u16, sides: &Sides) -> Result<u16, EngineError> {
+    let mut fill = border_fill(doc, base).cloned().unwrap_or_default();
+    fill.raw_data = None;
+    for (b, s) in fill.borders.iter_mut().zip(sides) {
+        *b = rhwp::model::style::BorderLine { line_type: line_type(s.kind), width: s.width, color: s.color };
+    }
+    let same = |f: &BorderFill| BorderFill { raw_data: None, ..f.clone() } == fill;
+    if let Some(i) = doc.border_fills.iter().position(same) {
+        return Ok(i as u16 + 1);
+    }
+    let id = u16::try_from(doc.border_fills.len() + 1).map_err(|_| bad_args("테두리 정의가 너무 많음"))?;
+    doc.border_fills.push(fill);
+    doc.raw_stream_dirty = true;
+    Ok(id)
+}
+
+/// rhwp가 옮긴 뒤에도 풀이와 다른 변을 바로 적는다: 이웃한 합친 칸의 변, 고르지 않은 칸이 넘겨받는 선, 셀 영역의 변.
+/// `old`는 고치기 전의 테두리 번호(칸, 영역)다.
+fn settle_lines(core: &mut DocumentCore, at: &TableAt, table: &TableRef, plan: &Lines, was: &Lines, old: &(Vec<u16>, Vec<u16>)) -> Result<(), EngineError> {
+    let now = lines_of(&core.document().doc_info, model(core, table)?);
+    let differ = |now: &[Sides], plan: &[Sides]| -> Vec<usize> { (0..plan.len()).filter(|i| now[*i] != plan[*i]).collect() };
+    let (cells, zones) = (differ(&now.cells, &plan.cells), differ(&now.zones, &plan.zones));
+    if cells.is_empty() && zones.is_empty() {
+        return Ok(());
+    }
+    let doc = &mut core.document_mut().doc_info;
+    let mut id = |i: usize, plan: &[Sides], was: &[Sides], old: &[u16]| if plan[i] == was[i] { Ok(old[i]) } else { fill_with(doc, old[i], &plan[i]) };
+    let cells = cells.into_iter().map(|i| Ok((i, id(i, &plan.cells, &was.cells, &old.0)?))).collect::<Result<Vec<_>, EngineError>>()?;
+    let zones = zones.into_iter().map(|i| Ok((i, id(i, &plan.zones, &was.zones, &old.1)?))).collect::<Result<Vec<_>, EngineError>>()?;
+    let tbl = model_mut(core, table)?;
+    cells.into_iter().for_each(|(i, id)| tbl.cells[i].border_fill_id = id);
+    zones.into_iter().for_each(|(i, id)| tbl.zones[i].border_fill_id = id);
+    // 바깥 표의 빈 번호 대입은 선 모양을 다시 읽고 구역을 다시 짜기만 한다.
+    let outer = at.path.first().map_or(0, |s| s.0);
+    core.apply_cell_border_fill_ids_native(at.section as usize, at.para as usize, outer, "{}").map(drop).map_err(rhwp_refused("테두리"))
+}
+
+/// `TableBorder`: 범위 칸 테두리를 `kind`대로. 고르지 않은 자리의 선은 그대로 보인다.
 pub(crate) fn exec_border(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
@@ -281,22 +337,29 @@ pub(crate) fn exec_border(
     let doc = &core.document().doc_info;
     let line = line_of(line, common_line(doc, tbl));
     let all = &at.grid.cells;
-    let cells: Vec<GridCell> = overlapping(&at.grid.cells, range).copied().collect();
-    if !cells.iter().any(|g| border_json(doc, tbl, all, g, &wanted(kind, line, g, range)).is_some()) {
+    let cells: Vec<GridCell> = overlapping(all, range).copied().collect();
+    let was = lines_of(doc, tbl);
+    let want: Vec<(usize, usize, Side)> = cells
+        .iter()
+        .flat_map(|g| wanted(kind, line, g, range).into_iter().enumerate().filter_map(|(i, s)| s.map(|s| (g.idx, i, s))))
+        .collect();
+    let plan = Edges::new(tbl, all).plan(&was, &want).ok_or_else(|| bad_args("고르지 않은 칸의 선이 바뀌는 테두리"))?;
+    if plan == was {
         return Ok((unchanged(table, &at.grid, range), None));
     }
+    let old = (tbl.cells.iter().map(|c| c.border_fill_id).collect(), tbl.zones.iter().map(|z| z.border_fill_id).collect());
     // 앞 칸을 칠하면 rhwp가 이웃 칸의 공유 변도 바꾸므로, 칸마다 지금 값을 다시 읽어 다른 변만 보낸다.
     let op = |core: &mut DocumentCore, at: &TableAt| {
         for g in &cells {
             let json = {
                 let tbl = model(core, table)?;
-                border_json(&core.document().doc_info, tbl, &at.grid.cells, g, &wanted(kind, line, g, range))
+                border_json(&core.document().doc_info, tbl, &at.grid.cells, g, &wanted(kind, line, g, range), &plan)
             };
             if let Some(json) = json {
                 set_props(core, at, g.idx, &json)?;
             }
         }
-        Ok(())
+        settle_lines(core, at, table, &plan, &was, &old)
     };
     let (top, left) = (range.top, range.left);
     let a = run(core, journal, cmd, table, op, |_| (top, left))?;

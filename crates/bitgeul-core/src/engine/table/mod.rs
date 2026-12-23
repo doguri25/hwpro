@@ -21,6 +21,7 @@ use crate::protocol::{
 };
 
 pub(crate) mod create;
+mod edges;
 pub(crate) mod grid;
 pub(crate) mod height;
 pub(crate) mod look;
