@@ -323,36 +323,51 @@ fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
 }
 
 /// 머리말·꼬리말 표의 칸이나 글상자면 줄 배치가 없는 문단들의 줄을 재어 둔 채로 `f`를 한다. rhwp는 칸의 문단 하나를 고치면 그 아래
-/// 문단들의 자리를 다시 세는데, 줄이 없는 문단은 높이 0으로 센다. 그러면 아래 문단이 위로 올라와 겹치고 그 값이 저장된다(글상자는 rhwp의
-/// 화면에서는 겹치지 않아도 저장된 줄의 자리가 틀린다. hwpx는 고친 문단의 줄을 비우므로(`as_saved`) 잇달아 고치기만 해도 섞인다). 다 하면
+/// 문단들의 자리를 다시 세는데, 줄이 없는 문단은 높이 0으로 센다. 그러면 아래 문단이 위로 올라와 겹치고 그 값이 저장된다. 다 하면
 /// `touched`(고치는 문단들. 순서대로) 밖의 문단은 도로 비운다. 본문 표의 칸은 rhwp가 열 때 줄을 채운다.
+///
+/// 글상자는 고친 문단도 줄 없이 받았으면 비운다. rhwp는 글상자의 모든 문단에 줄이 없어야 글 높이를 흐름대로 세고, 하나라도 있으면 줄이
+/// 있는 마지막 문단의 아래 끝까지만 센다. 고친 문단에만 줄이 남으면 가운데·아래로 맞춘 글이 통째로 밀려 상자 밖으로 나간다.
 fn with_lines<T>(
     core: &mut DocumentCore,
     at: &TextPos,
     touched: &[usize],
     f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
-    let old: Vec<_> = match place_at(core, at) {
-        Some(Place::MarginCell | Place::Box) => zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(),
-        _ => Vec::new(),
+    let (old, boxed): (Vec<_>, _) = match place_at(core, at) {
+        Some(place @ (Place::MarginCell | Place::Box)) => {
+            (zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(), matches!(place, Place::Box))
+        }
+        _ => return f(core),
     };
     let bare = |i: usize| old.get(i).is_some_and(Vec::is_empty);
-    if old.len() < 2 || !(0..old.len()).any(bare) {
+    if !(0..old.len()).any(bare) || (!boxed && old.len() < 2) {
         return f(core);
     }
-    for i in (0..old.len()).filter(|&i| bare(i)) {
-        core.insert_text_in_cell_by_path(at.section as usize, at.para as usize, &path_of(&spot(at, i, 0)), 0, "").map_err(failed("칸의 줄 재기"))?;
-    }
-    // 재는 동안에도 아래 문단이 밀리므로 받은 줄은 받은 값으로 되돌려 놓고 시작한다.
-    for (p, l) in paras_mut(core, at)?.iter_mut().zip(&old).filter(|(_, l)| !l.is_empty()) {
-        p.line_segs.clone_from(l);
+    // 글상자의 줄을 다 비울 것이면 잴 것도 없다.
+    if !(boxed && (0..old.len()).all(bare)) {
+        for i in (0..old.len()).filter(|&i| bare(i)) {
+            core.insert_text_in_cell_by_path(at.section as usize, at.para as usize, &path_of(&spot(at, i, 0)), 0, "")
+                .map_err(failed("칸의 줄 재기"))?;
+        }
+        // 재는 동안에도 아래 문단이 밀리므로 받은 줄은 받은 값으로 되돌려 놓고 시작한다.
+        for (p, l) in paras_mut(core, at)?.iter_mut().zip(&old).filter(|(_, l)| !l.is_empty()) {
+            p.line_segs.clone_from(l);
+        }
     }
     let out = f(core)?;
     let paras = paras_mut(core, at)?;
-    // 고친 문단 아래는 늘거나 준 문단만큼 밀렸다.
-    let (n, last) = (paras.len(), touched.last().copied().unwrap_or(0));
-    for i in (0..old.len()).filter(|&i| bare(i) && !touched.contains(&i)) {
-        if let Some(p) = paras.get_mut(if i < last { i } else { i + n - old.len() }) {
+    let (n, first, last) = (paras.len(), touched.first().copied().unwrap_or(0), touched.last().copied().unwrap_or(0));
+    for (i, p) in paras.iter_mut().enumerate() {
+        // 받은 문단의 순번. 고친 문단 아래는 늘거나 준 문단만큼 밀렸고, 나누거나 합친 문단은 첫 문단을 따른다.
+        let was = if n == old.len() || i < first {
+            i
+        } else if i + old.len() > last + n {
+            i + old.len() - n
+        } else {
+            first
+        };
+        if bare(was) && (boxed || !touched.contains(&was)) {
             page_fit::clear_lines(p);
         }
     }
@@ -459,7 +474,7 @@ pub(crate) fn restyle(
     touch(core, journal, at)?;
     let work: Vec<_> = targets.iter().zip(jobs).filter_map(|(t, json)| Some((t, json.as_ref()?))).collect();
     let touched: Vec<usize> = work.iter().map(|(t, _)| leaf(&t.pos)).collect();
-    let mut run = || {
+    let run = |core: &mut DocumentCore| {
         with_lines(core, at, &touched, |core| work.iter().try_for_each(|(t, json)| format_one(core, cmd, t, json)))?;
         if save.same_shapes(core, at)? {
             // 모양은 같아도 줄은 다시 쟀을 수 있다.
@@ -473,7 +488,7 @@ pub(crate) fn restyle(
         as_saved(core, at)?;
         Ok(Executed::Changed)
     };
-    match run() {
+    match run(core) {
         Ok(executed) => Ok((Undo::Paras(save), executed)),
         Err(e) => {
             if let Err(back) = save.put(core) {
