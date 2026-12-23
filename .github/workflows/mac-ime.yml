@@ -70,18 +70,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [ubuntu-22.04, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
       - name: 업데이트 보기
-        run: scripts/update-check/mac.sh "${{ inputs.update_from }}" "$RUNNER_TEMP/up"
+        run: scripts/update-check/${{ startsWith(matrix.os, 'mac') && 'mac' || 'ubuntu' }}.sh "${{ inputs.update_from }}" "$RUNNER_TEMP/up"
       - name: 그림 적기
         if: always()
         run: |
           cd "$RUNNER_TEMP/up"
           for f in *.png; do
-            sips -s format jpeg -s formatOptions 50 -Z 1100 "$f" --out "${f%.png}.jpg" >/dev/null
-            echo "#### 그림 ${f%.png}.jpg"; base64 -b 1000 -i "${f%.png}.jpg"; echo "#### 끝"
+            if command -v sips >/dev/null; then sips -s format jpeg -s formatOptions 50 -Z 1100 "$f" --out "${f%.png}.jpg" >/dev/null
+            else convert "$f" -resize 1100x -quality 60 "${f%.png}.jpg"; fi
+            echo "#### 그림 ${f%.png}.jpg"; base64 <"${f%.png}.jpg" | tr -d '\n' | fold -w 1000; echo; echo "#### 끝"
           done
 
   app:
