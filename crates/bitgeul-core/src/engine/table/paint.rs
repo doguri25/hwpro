@@ -124,6 +124,17 @@ pub(super) fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl I
     })
 }
 
+/// 본문 표의 칸 속성을 바꾼 뒤 줄 높이를 다시 재게 한다. rhwp는 묶음 안에서 칸 속성을 바꾸면 그 문단을 '바뀜'으로 적지 않아,
+/// 묶음이 끝나도 앞서 잰 줄 높이를 그대로 쓴다. 바꿀 것이 없는 테두리 번호 대입이 구역을 다시 짜기만 한다. 칸 안 표는 칸마다 이미 다시 짠다.
+pub(super) fn remeasure(core: &mut DocumentCore, at: &TableAt) -> Result<(), EngineError> {
+    if !at.in_body() {
+        return Ok(());
+    }
+    core.apply_cell_border_fill_ids_native(at.section as usize, at.para as usize, at.control(), "{}")
+        .map(drop)
+        .map_err(rhwp_refused("줄 높이 다시 재기"))
+}
+
 /// 칸 하나에 rhwp 칸 속성 JSON을 입힌다. rhwp 자체 테두리 되돌리기 보관이 생기면 버린다.
 pub(super) fn set_props(core: &mut DocumentCore, at: &TableAt, idx: usize, json: &str) -> Result<(), EngineError> {
     let (s, p) = (at.section as usize, at.para as usize);

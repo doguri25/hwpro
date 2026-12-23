@@ -5,7 +5,7 @@
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{
-    BorderKind, CellAlign, CellAt, CellRange, EditCmd, ErrorCode, PicRef, TextPos, TableRef,
+    BorderKind, CellAlign, CellPad, CellAt, CellRange, EditCmd, ErrorCode, PicRef, TextPos, TableRef,
 };
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
 use serde_json::json;
@@ -36,6 +36,7 @@ fn all_table_cmds() -> Vec<EditCmd> {
         EditCmd::TableFill { table: tref(), range: range(), color: None },
         EditCmd::TableBorder { table: tref(), range: range(), kind: BorderKind::All },
         EditCmd::TableAlign { table: tref(), range: range(), align: CellAlign::Middle },
+        EditCmd::TablePad { table: tref(), range: range(), pad: CellPad { left: Some(850), ..CellPad::default() } },
         EditCmd::TableCreate { at: body(2, 0), rows: 3, cols: 4 },
         EditCmd::TableDelete { table: tref() },
     ]
@@ -51,11 +52,11 @@ fn table_cmds_roundtrip_json() {
     let v = serde_json::to_value(&cmds).unwrap();
     let back: Vec<EditCmd> = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(back, cmds);
-    // 열두 변형이 모두 있다.
+    // 열세 변형이 모두 있다.
     let mut kinds: Vec<&str> = v.as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
     kinds.sort_unstable();
     kinds.dedup();
-    assert_eq!(kinds.len(), 12, "{kinds:?}");
+    assert_eq!(kinds.len(), 13, "{kinds:?}");
     // 이름·모양은 규약 그대로.
     assert_eq!(v[0], json!({"kind":"TableInsertRow","table":{"section":0,"para":1,"cell":[],"control":0},"row":1,"below":true}));
     assert_eq!(v[5]["into"], json!(null));

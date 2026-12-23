@@ -15,7 +15,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    BlockKind, BorderKind, CellAlign, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
+    BlockKind, BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
     TextPos, ZoneField,
 };
 use bitgeul_core::session::DocManager;
@@ -93,6 +93,7 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::DropNote { at: at.clone(), control: None },
         EditCmd::InsertTextAfter { at, control: 0, text: "가".into() },
         EditCmd::TableAlign { table: t(), range, align: CellAlign::Top },
+        EditCmd::TablePad { table: t(), range, pad: CellPad { left: Some(1), ..CellPad::default() } },
     ]
 }
 
@@ -130,6 +131,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::DropNote { .. } => 28,
         EditCmd::InsertTextAfter { .. } => 29,
         EditCmd::TableAlign { .. } => 30,
+        EditCmd::TablePad { .. } => 31,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -155,7 +157,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=30).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=31).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

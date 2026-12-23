@@ -42,6 +42,7 @@ pub(crate) fn is_table_cmd(cmd: &EditCmd) -> bool {
             | EditCmd::TableFill { .. }
             | EditCmd::TableBorder { .. }
             | EditCmd::TableAlign { .. }
+            | EditCmd::TablePad { .. }
             | EditCmd::TableCreate { .. }
             | EditCmd::TableDelete { .. }
     )
@@ -60,12 +61,13 @@ pub(crate) fn table_of(cmd: &EditCmd) -> Option<&TableRef> {
         | EditCmd::TableFill { table, .. }
         | EditCmd::TableBorder { table, .. }
         | EditCmd::TableAlign { table, .. }
+        | EditCmd::TablePad { table, .. }
         | EditCmd::TableDelete { table } => Some(table),
         _ => None,
     }
 }
 
-fn bad_args(why: &'static str) -> EngineError {
+pub(super) fn bad_args(why: &'static str) -> EngineError {
     EngineError::new(ErrorCode::BadArgs, why)
 }
 
@@ -84,7 +86,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     match cmd {
         EditCmd::TableDeleteRows { top, bottom, .. } if top > bottom => Err(bad_args("줄 범위 순서")),
         EditCmd::TableDeleteCols { left, right, .. } if left > right => Err(bad_args("칸 범위 순서")),
-        EditCmd::TableMerge { range, .. } | EditCmd::TableBorder { range, .. } | EditCmd::TableAlign { range, .. }
+        EditCmd::TableMerge { range, .. }
+        | EditCmd::TableBorder { range, .. }
+        | EditCmd::TableAlign { range, .. }
+        | EditCmd::TablePad { range, .. }
             if !range_ordered(range) =>
         {
             Err(bad_args("칸 범위 순서"))
@@ -95,6 +100,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
             Ok(())
         }
+        EditCmd::TablePad { pad, .. } => look::check_pad(pad),
         // 나누기 수는 1~10, 둘 다 1이면 나눌 것이 없다(합침 풀기는 `into: None`).
         EditCmd::TableSplit { into: Some([n, m]), .. } if *n < 1 || *m < 1 || *n > SPLIT_MAX || *m > SPLIT_MAX || (*n == 1 && *m == 1) => {
             Err(bad_args("나누기 수"))
@@ -125,7 +131,7 @@ pub(crate) fn exec_table(
         EditCmd::TableMerge { .. } | EditCmd::TableSplit { .. } => merge::exec(core, journal, cmd),
         EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
         EditCmd::TableFill { .. } | EditCmd::TableBorder { .. } => paint::exec(core, journal, cmd),
-        EditCmd::TableAlign { .. } => look::exec(core, journal, cmd),
+        EditCmd::TableAlign { .. } | EditCmd::TablePad { .. } => look::exec(core, journal, cmd),
         EditCmd::TableCreate { .. } => create::exec_create(core, journal, cmd),
         EditCmd::TableDelete { .. } => create::exec_delete(core, journal, cmd),
         _ => Err(EngineError::bad_position()),
@@ -206,7 +212,8 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         EditCmd::TableMerge { range, .. }
         | EditCmd::TableFill { range, .. }
         | EditCmd::TableBorder { range, .. }
-        | EditCmd::TableAlign { range, .. } => in_range(range),
+        | EditCmd::TableAlign { range, .. }
+        | EditCmd::TablePad { range, .. } => in_range(range),
         EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
         EditCmd::TableMoveLine { line, .. } => (1..=cols).contains(line),
         _ => true,

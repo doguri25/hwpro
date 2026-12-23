@@ -217,6 +217,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::TableFill { .. }
         | EditCmd::TableBorder { .. }
         | EditCmd::TableAlign { .. }
+        | EditCmd::TablePad { .. }
         | EditCmd::TableDelete { .. }
         | EditCmd::PageBreak { .. }
         | EditCmd::SetPageNumber { .. }

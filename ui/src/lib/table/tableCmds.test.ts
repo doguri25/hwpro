@@ -68,7 +68,7 @@ describe('parseTableCmd', () => {
     }
   });
   test('table of commands has the names and groups', () => {
-    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '표지우기']);
+    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '표지우기']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'insert').map((d) => d.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'delete').map((d) => d.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
   });
@@ -139,6 +139,27 @@ describe('toEdit', () => {
     });
     expect(run('/테두리 없음', ctx({ selection: sel(1, 1, 2, 2) }))).toMatchObject({ cmd: { border: 'none' } });
   });
+  test('/칸 여백: millimetres for all sides or the named ones', () => {
+    const none = { left: null, right: null, top: null, bottom: null };
+    const pad = (t: string) => {
+      const c = parseTableCmd(t);
+      return c && 'pad' in c ? c.pad : c;
+    };
+    expect(pad('/칸 여백 3')).toEqual({ left: 850, right: 850, top: 850, bottom: 850 });
+    expect(pad('/칸 여백 3 mm')).toEqual({ left: 850, right: 850, top: 850, bottom: 850 });
+    expect(pad('/칸  여백 왼쪽 1.5mm')).toEqual({ ...none, left: 425 });
+    expect(pad('칸 여백 위아래 0 양옆 20')).toEqual({ left: 5669, right: 5669, top: 0, bottom: 0 });
+    expect(pad('/칸 여백 2 아래 1')).toEqual({ left: 567, right: 567, top: 567, bottom: 283 });
+    for (const t of ['/칸 여백', '/칸 여백 넓게', '/칸 여백 왼쪽', '/칸 여백 왼쪽 위 3', '/칸 여백 -1', '/칸 여백 constructor 3']) expect(pad(t), t).toEqual({ error: TABLE_TEXT.padArg });
+    expect(pad('/칸 여백 20.1')).toEqual({ error: TABLE_TEXT.padRange });
+    expect(pad('/칸 여백3')).toEqual({ left: 850, right: 850, top: 850, bottom: 850 });
+    expect(run('/칸 여백 왼쪽 3', ctx({ selection: sel(1, 1, 2, 2) }))).toEqual({
+      cmd: { kind: 'TablePad', table: AT, range: { top: 1, left: 1, bottom: 2, right: 2 }, pad: { ...none, left: 850 } },
+      say: '칸 여백 바꿈',
+    });
+    expect(pickTableItem({ id: 'tbl:칸 여백', name: '칸 여백' })).toEqual({ fill: '/칸 여백 ' });
+  });
+
   test('/칸 가운데 uses the selection, else the cursor cell', () => {
     expect(run('/칸 가운데', ctx({ caret: pos(0) }))).toEqual({
       cmd: { kind: 'TableAlign', table: AT, range: { top: 0, left: 0, bottom: 0, right: 1 }, align: 'middle' },

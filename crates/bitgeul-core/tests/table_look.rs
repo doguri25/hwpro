@@ -11,11 +11,14 @@ use std::time::Duration;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::Need;
-use bitgeul_core::protocol::{CellAlign, CellRange, CellSel, CellStep, EditCmd, ErrorCode, PicRef, TableRef, TextPos};
+use bitgeul_core::protocol::{
+    CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, ErrorCode, PicRef, TableRef, TextPos, CELL_PAD_MAX_HU,
+};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::model::Padding;
 use rhwp::model::table::{Cell, Table, VerticalAlign};
 use rhwp::DocumentCore;
 
@@ -89,11 +92,27 @@ fn apply(e: &mut DocEngine, cmd: &EditCmd) -> bitgeul_core::protocol::EditResult
     e.apply(std::slice::from_ref(cmd), 0).unwrap_or_else(|x| panic!("{cmd:?}: {:?} {}", x.code, x.detail))
 }
 
-/// 저장본을 다시 연 값이 화면과 같고, 되돌리면 받은 바이트다.
+/// 쪽마다 표와 칸의 네모(1/10px).
+fn boxes(e: &mut DocEngine) -> Vec<[i64; 7]> {
+    let n = e.core_for_test().page_count();
+    let r = |v: f32| (f64::from(v) * 10.0).round() as i64;
+    let pages = (0..n).flat_map(|p| e.tables(&[p]).unwrap().pages).flat_map(|p| p.tables);
+    let mut out = Vec::new();
+    for t in pages {
+        out.push([i64::from(t.page), -1, -1, r(t.x), r(t.y), r(t.w), r(t.h)]);
+        out.extend(t.cells.iter().map(|c| [i64::from(t.page), i64::from(c.row), i64::from(c.col), r(c.x), r(c.y), r(c.w), r(c.h)]));
+    }
+    out
+}
+
+/// 저장본을 다시 연 값과 칸의 자리가 화면과 같고, 되돌리면 받은 바이트다.
 fn saves_and_undoes(e: &mut DocEngine, o: &[u8], what: &str) {
     let out = save(e).unwrap_or_else(|why| panic!("{what}: 저장 거절 {why}"));
     let back = DocumentCore::from_bytes(&out).expect("다시 열기");
     assert!(looks(&back) == looks(e.core_for_test()), "{what}: 저장본의 표가 화면과 같다");
+    let (now, then) = (boxes(e), boxes(&mut DocEngine::open(&out).unwrap()));
+    let far = now.iter().zip(&then).find(|(a, b)| a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 5));
+    assert!(now.len() == then.len() && far.is_none(), "{what}: 저장본의 칸이 화면과 같은 자리에 있다 {far:?}");
     e.undo(10).unwrap().expect("되돌림");
     assert!(save(e).expect("되돌린 뒤 저장") == o, "{what}: 되돌리면 받은 바이트");
 }
@@ -113,7 +132,7 @@ fn everywhere(mut f: impl FnMut(&mut DocEngine, &[u8], TableRef, CellRange, Stri
 fn align_moves_the_text_of_the_chosen_cells() {
     everywhere(|e, o, t, range, what| {
         let before = table(e.core_for_test(), &t).clone();
-        let first = TextPos { cell: [t.cell.clone(), vec![CellStep { control: 0, cell: before.cells.iter().position(|c| covers(c, &range)).unwrap() as u32, para: 0 }]].concat(), ..TextPos { section: 0, para: t.para, offset: 0, cell: vec![] } };
+        let first = first_text(e, &t, &range);
         let y0 = e.caret_rect(&first).unwrap().unwrap().y;
         for (align, model) in [(CellAlign::Bottom, VerticalAlign::Bottom), (CellAlign::Top, VerticalAlign::Top)] {
             let r = apply(e, &EditCmd::TableAlign { table: t.clone(), range, align });
@@ -146,6 +165,81 @@ fn a_tall_cell_shows_the_alignment() {
     });
     assert!(ys[0] + 5.0 < ys[1] && ys[1] + 5.0 < ys[2], "{ys:?}");
     assert!((ys[1] - (ys[0] + ys[2]) / 2.0).abs() < 1.0, "{ys:?}");
+}
+
+/// 칸이 제 여백을 쓰지 않는데 엉뚱한 값이 남아 있는 문서(실제 문서에 흔하다).
+fn leftover_pads(hwpx: bool) -> Vec<u8> {
+    fn each(p: &mut Paragraph) {
+        for c in &mut p.controls {
+            let Control::Table(t) = c else { continue };
+            for c in &mut t.cells {
+                c.padding = Padding { left: 2000, right: 2000, top: 1500, bottom: 1500 };
+                c.set_apply_inner_margin(false);
+                c.paragraphs.iter_mut().for_each(each);
+            }
+        }
+    }
+    let mut core = DocumentCore::from_bytes(&table_fixture2(hwpx)).unwrap();
+    for s in &mut core.document_mut().sections {
+        s.raw_stream = None;
+        s.paragraphs.iter_mut().for_each(each);
+    }
+    if hwpx { core.export_hwpx_native().unwrap() } else { core.export_hwp_native().unwrap() }
+}
+
+fn first_text(e: &DocEngine, t: &TableRef, range: &CellRange) -> TextPos {
+    let cell = table(e.core_for_test(), t).cells.iter().position(|c| covers(c, range)).unwrap() as u32;
+    let path = [t.cell.clone(), vec![CellStep { control: t.control, cell, para: 0 }]].concat();
+    TextPos { section: 0, para: t.para, offset: 0, cell: path }
+}
+
+#[test]
+fn pad_changes_only_the_given_sides() {
+    for hwpx in [false, true] {
+        let o = leftover_pads(hwpx);
+        for (t, range) in [(main_t(), rg(1, 0, 1, 1)), (inner_t(), rg(0, 0, 0, 1))] {
+            let what = format!("hwpx={hwpx} 깊이={}", t.cell.len());
+            let mut e = DocEngine::open(&o).unwrap();
+            let before = table(e.core_for_test(), &t).clone();
+            let at = first_text(&e, &t, &range);
+            let x0 = e.caret_rect(&at).unwrap().unwrap().x;
+            let all = before.padding;
+            assert!(before.cells.iter().all(|c| c.effective_padding(&all) == all), "{what}: 처음에는 모두 표의 여백");
+            // 왼쪽만 3mm.
+            let cmd = EditCmd::TablePad { table: t.clone(), range, pad: CellPad { left: Some(850), ..CellPad::default() } };
+            assert_eq!(apply(&mut e, &cmd).cells, Some(CellSel { table: t.clone(), range }), "{what}");
+            for (a, b) in before.cells.iter().zip(&table(e.core_for_test(), &t).cells) {
+                let want = if covers(a, &range) { Padding { left: 850, ..all } } else { all };
+                assert_eq!(b.effective_padding(&all), want, "{what} ({}, {})", a.row, a.col);
+                assert_eq!((b.width, b.apply_inner_margin), (a.width, covers(a, &range)), "{what}: 고르지 않은 칸은 그대로");
+            }
+            let x = e.caret_rect(&at).unwrap().unwrap().x;
+            assert!((x - x0 - f32::from(850 - all.left) / 75.0).abs() < 0.2, "{what}: 글이 그만큼 옮는다 {x0} → {x}");
+            let rev = e.revision();
+            apply(&mut e, &cmd);
+            assert_eq!(e.revision(), rev, "{what}: 이미 그런 칸이면 할 일이 없다");
+            saves_and_undoes(&mut e, &o, &what);
+            // 네 변 모두 4mm: 글 자리가 좁아지고 줄이 높아진다.
+            let h0 = boxes(&mut e);
+            let wide = Some(1134);
+            apply(&mut e, &EditCmd::TablePad { table: t.clone(), range, pad: CellPad { left: wide, right: wide, top: wide, bottom: wide } });
+            assert!(boxes(&mut e) != h0, "{what}: 줄 높이가 는다");
+            saves_and_undoes(&mut e, &o, &what);
+            assert_eq!(boxes(&mut e), h0, "{what}: 되돌리면 화면도 처음과 같다");
+        }
+    }
+}
+
+#[test]
+fn pad_refuses_what_leaves_no_room() {
+    let o = table_fixture2(true);
+    let mut e = DocEngine::open(&o).unwrap();
+    let mut code = |pad| e.apply(&[EditCmd::TablePad { table: inner_t(), range: rg(0, 0, 1, 1), pad }], 0).expect_err("거절").code;
+    let max = Some(CELL_PAD_MAX_HU);
+    assert_eq!(code(CellPad::default()), ErrorCode::BadArgs);
+    assert_eq!(code(CellPad { top: Some(CELL_PAD_MAX_HU + 1), ..CellPad::default() }), ErrorCode::BadArgs);
+    assert_eq!(code(CellPad { left: max, right: max, ..CellPad::default() }), ErrorCode::TableTooNarrow);
+    assert!(save(&mut e).unwrap() == o, "거절하면 문서는 그대로다");
 }
 
 #[test]

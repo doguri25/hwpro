@@ -724,6 +724,9 @@ pub enum EditCmd {
     /// 칸 글을 칸 높이의 위·가운데·아래에 놓는다. 이미 그런 칸은 그대로다.
     #[serde(rename_all = "camelCase")]
     TableAlign { table: TableRef, range: CellRange, align: CellAlign },
+    /// 칸의 안 여백. 정하지 않은 변은 지금 보이는 값 그대로다. 칸이 좁아 글 자리가 없으면 `TABLE_TOO_NARROW`.
+    #[serde(rename_all = "camelCase")]
+    TablePad { table: TableRef, range: CellRange, pad: CellPad },
     #[serde(rename_all = "camelCase")]
     TableCreate { at: TextPos, rows: u16, cols: u16 },
     #[serde(rename_all = "camelCase")]
@@ -1276,6 +1279,8 @@ pub const TABLE_MAX_ROWS: u16 = 200;
 pub const TABLE_MAX_COLS: u16 = 20;
 pub const SPLIT_MAX: u16 = 10;
 pub const CELL_MIN_TEXT_HU: u32 = 1_000;
+/// 칸 안 여백 한 변의 상한(20mm).
+pub const CELL_PAD_MAX_HU: u16 = 5_669;
 pub const NEW_TABLE_SIDE_GAP_HU: u32 = 566;
 pub const TABLES_PAGES_MAX: usize = 8;
 
@@ -1313,6 +1318,16 @@ pub enum CellAlign {
     Top,
     Middle,
     Bottom,
+}
+
+/// 칸의 안 여백(HU, 0~`CELL_PAD_MAX_HU`). 없는 변은 그대로 둔다. 하나는 있어야 한다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellPad {
+    pub left: Option<u16>,
+    pub right: Option<u16>,
+    pub top: Option<u16>,
+    pub bottom: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

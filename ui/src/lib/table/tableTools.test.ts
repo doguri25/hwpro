@@ -48,7 +48,7 @@ describe('tableTools', () => {
     const pressed = (s: CellSel | null, caret: TextPos | null) => tableTools({ table: t, selection: s, caret, open: 'look' }).sub.filter((i) => i.pressed).map((i) => i.label);
     const open = tableTools({ table: t, selection: null, caret: pos(2), open: 'look' });
     expect(open.items.find((i) => i.id === 'look')?.pressed).toBe(true);
-    expect(labels(open.sub)).toEqual(['위', '가운데', '아래', '돌아가기']);
+    expect(labels(open.sub)).toEqual(['위', '가운데', '아래', '여백', '돌아가기']);
     expect(pressed(null, pos(2))).toEqual(['위']);
     expect(pressed(sel(1, 1, 1, 1), null)).toEqual(['가운데']);
     expect(pressed(sel(1, 0, 1, 1), null)).toEqual([]);
@@ -79,6 +79,7 @@ describe('tableTools', () => {
     expect(pickTableTool('fill')).toEqual({ open: 'fill' });
     expect(pickTableTool('border')).toEqual({ open: 'border' });
     expect(pickTableTool('back')).toEqual({ open: 'main' });
+    expect(pickTableTool('pad')).toEqual({ bar: '/칸 여백 ' });
     expect(pickTableTool('fill:#fff2cc')).toEqual({ name: '배경', color: '#fff2cc' });
     expect(pickTableTool('fill:none')).toEqual({ name: '배경', color: null });
     expect(pickTableTool('border:outside')).toEqual({ name: '테두리', border: 'outside' });

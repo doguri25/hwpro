@@ -22,6 +22,7 @@ export const TABLE_TOOL_TEXT = {
   top: '위',
   middle: '가운데',
   bottom: '아래',
+  pad: '여백',
 } as const;
 
 /** 둘째 줄을 연 쪽(`main`은 없음). */
@@ -87,6 +88,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     const cells = chosenCells(table, selection, caret);
     const sub: ToolItem[] = [
       ...ALIGNS.map((a): ToolItem => ({ id: ALIGN_PREFIX + a, label: TABLE_TOOL_TEXT[a], pressed: cells.length > 0 && cells.every((c) => c.align === a) })),
+      { id: 'pad', label: TABLE_TOOL_TEXT.pad },
       back,
     ];
     return { items, sub };
@@ -94,8 +96,11 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
   return { items, sub: [] };
 }
 
-/** 항목을 눌렀을 때 할 일. 표 명령이면 그 `TableCmd`(`toEdit`로 이어진다), 둘째 줄을 여닫는 일이면 `{open}`(이미 연 줄이면 닫는다). */
-export function pickTableTool(id: string): TableCmd | { open: ToolRow } {
+/**
+ * 항목을 눌렀을 때 할 일. 표 명령이면 그 `TableCmd`(`toEdit`로 이어진다), 둘째 줄을 여닫는 일이면 `{open}`(이미 연 줄이면 닫는다),
+ * 값을 적어야 하는 일이면 입력 막대에 채울 글 `{bar}`다.
+ */
+export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar: string } {
   const cmd = (name: string, arg: string): TableCmd => {
     const c = parseTableCmdParts(name, arg);
     if (c === null || 'error' in c) throw new Error(`알 수 없는 표 도구: ${id}`);
@@ -112,6 +117,7 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } {
     case 'border':
     case 'look': return { open: id };
     case 'back': return { open: 'main' };
+    case 'pad': return { bar: '/칸 여백 ' };
   }
   if (id.startsWith(FILL_PREFIX)) {
     const v = id.slice(FILL_PREFIX.length);

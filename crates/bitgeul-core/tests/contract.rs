@@ -14,7 +14,7 @@ use bitgeul_core::protocol::{
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
-    BorderKind, CellAlign, CellAt, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
+    BorderKind, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
     ApplyPages, CaretAt, FirstHidden, MarginKind, NoNote, ZoneField, ZoneInfo,
@@ -178,6 +178,7 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::DropNote { at: body(1, 4), control: Some(2) },
         EditCmd::InsertTextAfter { at: body(1, 4), control: 2, text: "글".into() },
         EditCmd::TableAlign { table: tbl_ref(), range: tbl_range(), align: CellAlign::Middle },
+        EditCmd::TablePad { table: tbl_ref(), range: tbl_range(), pad: CellPad { left: Some(850), top: Some(0), ..CellPad::default() } },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -818,7 +819,8 @@ fn edit_cmds_roundtrip() {
             "DropNote",
             "DropNote",
             "InsertTextAfter",
-            "TableAlign"
+            "TableAlign",
+            "TablePad"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

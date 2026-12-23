@@ -17,7 +17,7 @@
 //! (글도 컨트롤도 없는 문단이 있으면 그것)의 글 처음.
 //! 연산(하나씩 따로): 줄 넣기(맨 아래 줄 아래), 줄 지우기(맨 아래 줄), 칸 넣기(맨 오른쪽 칸 오른쪽), 합치기(이웃한 두 칸),
 //! 새 표(2×2), 표 지우기, 배경(첫 칸), 금 옮기기(첫 세로 금 300HU), 테두리 All(표 전체), 나누기(안 합친 첫 칸을 1줄 2칸).
-//! 세로 맞춤(표 전체를 아래로).
+//! 세로 맞춤(표 전체를 아래로), 칸 여백(첫 칸의 왼쪽만 1.5mm).
 //! 배경·금 옮기기·나누기·세로 맞춤은 바뀐 것이 없거나 `TABLE_TOO_NARROW`면 다른 값(다른 색, 반대쪽, 2줄 1칸, 위로)으로 한 번 더 한다.
 //!
 //! 결과: 받음 / 건너뜀(까닭) / 바뀜 없음 / 편집 거절(오류 code) / 저장 거절(`PreserveError` 갈래) / 검증 거절
@@ -44,18 +44,20 @@ use bitgeul_core::preserve::{
     merge, table_walk, text_walk, verify, verify_units, MergeReport, Need, PreserveError, PreserveOptions, TableMap,
     VerifyFailure,
 };
-use bitgeul_core::protocol::{BorderKind, CellAlign, CellAt, CellRange, DocFormat, EditCmd, PicRef, TableRef, TextPos};
+use bitgeul_core::protocol::{BorderKind, CellAlign, CellPad, CellAt, CellRange, DocFormat, EditCmd, PicRef, TableRef, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{big_table_fixture, hwp_fixture, hwpx_fixture, locked_table_fixture, table_fixture2};
 use rhwp::model::control::Control;
-use rhwp::model::table::Table;
+use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
 use sha2::{Digest, Sha256};
 
-const OPS: [&str; 11] = [
+const OPS: [&str; 12] = [
     "줄 넣기", "줄 지우기", "칸 넣기", "합치기", "새 표", "표 지우기", "배경", "금 옮기기", "테두리 All", "나누기", "세로 맞춤",
+    "칸 여백",
 ];
 const MOVE_HU: i32 = 300;
+const PAD_HU: u16 = 425;
 const FILL_A: &str = "#fff2cc";
 const FILL_B: &str = "#ddebf7";
 
@@ -392,6 +394,10 @@ fn has_alt(op: &str) -> bool {
     matches!(op, "배경" | "금 옮기기" | "나누기" | "세로 맞춤")
 }
 
+fn cell_range(c: &Cell) -> CellRange {
+    CellRange { top: c.row, left: c.col, bottom: last(c.row, c.row_span), right: last(c.col, c.col_span) }
+}
+
 /// 연산 하나의 명령. 할 자리가 없으면 Err(까닭). `alt`면 다른 값(다른 색, 반대쪽, 2줄 1칸, 위로).
 fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&TextPos>, alt: bool) -> Result<EditCmd, &'static str> {
     if op == "새 표" {
@@ -415,8 +421,11 @@ fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&Text
         "표 지우기" => EditCmd::TableDelete { table },
         "배경" => {
             let c = t.cells.iter().min_by_key(|c| (c.row, c.col)).ok_or("빈 표")?;
-            let range = CellRange { top: c.row, left: c.col, bottom: last(c.row, c.row_span), right: last(c.col, c.col_span) };
-            EditCmd::TableFill { table, range, color: Some(if alt { FILL_B } else { FILL_A }.into()) }
+            EditCmd::TableFill { table, range: cell_range(c), color: Some(if alt { FILL_B } else { FILL_A }.into()) }
+        }
+        "칸 여백" => {
+            let c = t.cells.iter().min_by_key(|c| (c.row, c.col)).ok_or("빈 표")?;
+            EditCmd::TablePad { table, range: cell_range(c), pad: CellPad { left: Some(PAD_HU), ..CellPad::default() } }
         }
         "금 옮기기" if cols < 2 => return Err("칸 하나"),
         "금 옮기기" => EditCmd::TableMoveLine { table, line: 1, delta: if alt { -MOVE_HU } else { MOVE_HU } },

@@ -24,6 +24,7 @@ import {
   TABLE_MAX_COLS,
   TABLE_MAX_ROWS,
   SPLIT_MAX,
+  CELL_PAD_MAX_HU,
   RATIO_MAX,
   RATIO_MIN,
   SIZE_MAX_HU,
@@ -651,6 +652,8 @@ interface FakeCell {
   fill: string | null;
   sides: [boolean, boolean, boolean, boolean];
   align: CellAlign;
+  /** 안 여백(HU). */
+  pad: { left: number; right: number; top: number; bottom: number };
   inner: FakeTable[];
 }
 /** 가짜 표. `para`·`offset`은 본문 표의 글 자리다(칸 안 표는 쓰지 않는다). 칸은 줄 우선 차례다. */
@@ -667,7 +670,7 @@ const sortCells = (t: FakeTable): void => {
   t.cells.sort((a, b) => a.row - b.row || a.col - b.col);
 };
 const newCell = (row: number, col: number, width: number): FakeCell => ({
-  row, col, rowSpan: 1, colSpan: 1, width, text: '', fill: null, sides: [true, true, true, true], align: 'middle', inner: [],
+  row, col, rowSpan: 1, colSpan: 1, width, text: '', fill: null, sides: [true, true, true, true], align: 'middle', pad: { left: 510, right: 510, top: 141, bottom: 141 }, inner: [],
 });
 /** 줄 수 × 칸 수 표. 전체 너비를 칸 수로 고르게 나누고 나머지는 마지막 칸이 갖는다. */
 function makeTable(para: number, offset: number, rows: number, cols: number, total: number): FakeTable {
@@ -1928,11 +1931,11 @@ export class FakeBackend implements AppBackend {
   }
 
   /** 시험이 표 모양을 들여다보는 손잡이. 못 찾으면 BAD_POSITION. */
-  tableState(docId: DocId, ref: TableRef): { rows: number; cols: number; cells: { row: number; col: number; rowSpan: number; colSpan: number; width: number; text: string; fill: string | null; sides: boolean[]; inner: number }[] } {
+  tableState(docId: DocId, ref: TableRef): { rows: number; cols: number; cells: { row: number; col: number; rowSpan: number; colSpan: number; width: number; text: string; fill: string | null; sides: boolean[]; pad: number[]; inner: number }[] } {
     const { t } = this.tableAt(this.model(docId).tables, ref);
     return {
       rows: t.rows, cols: t.cols,
-      cells: t.cells.map((c) => ({ row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan, width: c.width, text: c.text, fill: c.fill, sides: [...c.sides], inner: c.inner.length })),
+      cells: t.cells.map((c) => ({ row: c.row, col: c.col, rowSpan: c.rowSpan, colSpan: c.colSpan, width: c.width, text: c.text, fill: c.fill, sides: [...c.sides], pad: [c.pad.left, c.pad.right, c.pad.top, c.pad.bottom], inner: c.inner.length })),
     };
   }
 
@@ -2114,7 +2117,7 @@ export class FakeBackend implements AppBackend {
           row: r.top, col: r.left, rowSpan: r.bottom - r.top + 1, colSpan: r.right - r.left + 1,
           width: hit.filter((x) => x.row === r.top).reduce((s, x) => s + x.width, 0),
           text: hit.map((x) => x.text).filter((x) => x !== '').join('\n'),
-          fill: first.fill, sides: [...first.sides], align: first.align, inner: hit.flatMap((x) => x.inner),
+          fill: first.fill, sides: [...first.sides], align: first.align, pad: first.pad, inner: hit.flatMap((x) => x.inner),
         };
         t.cells = [...t.cells.filter((x) => !hit.includes(x)), merged];
         sortCells(t);
@@ -2186,7 +2189,7 @@ export class FakeBackend implements AppBackend {
             const part = newCell(rr, cc, widths[j]);
             part.rowSpan = rsp;
             part.colSpan = csp;
-            if (i === 0 && j === 0) Object.assign(part, { text: cell.text, fill: cell.fill, sides: cell.sides, align: cell.align, inner: cell.inner });
+            if (i === 0 && j === 0) Object.assign(part, { text: cell.text, fill: cell.fill, sides: cell.sides, align: cell.align, pad: cell.pad, inner: cell.inner });
             parts.push(part);
             cc += csp;
           });
@@ -2236,6 +2239,18 @@ export class FakeBackend implements AppBackend {
       case 'TableAlign': {
         this.inTable(t, c.range);
         for (const cell of cellsIn(t, c.range)) cell.align = c.align;
+        w.cells = this.selOf(ref, c.range);
+        return start(coverOf(t, c.range.top, c.range.left));
+      }
+      case 'TablePad': {
+        this.inTable(t, c.range);
+        const hit = cellsIn(t, c.range);
+        const sum = (p: FakeCell['pad']) => p.left + p.right;
+        const pads = hit.map(({ pad: p }) => ({
+          left: c.pad.left ?? p.left, right: c.pad.right ?? p.right, top: c.pad.top ?? p.top, bottom: c.pad.bottom ?? p.bottom,
+        }));
+        if (hit.some((x, i) => sum(pads[i]) > sum(x.pad) && sum(pads[i]) + CELL_MIN_TEXT_HU > x.width)) throw fail('TABLE_TOO_NARROW');
+        hit.forEach((x, i) => (x.pad = pads[i]));
         w.cells = this.selOf(ref, c.range);
         return start(coverOf(t, c.range.top, c.range.left));
       }
@@ -2728,6 +2743,11 @@ export class FakeBackend implements AppBackend {
       case 'TableAlign':
         if (!ordered(c.range)) throw fail('BAD_ARGS');
         break;
+      case 'TablePad': {
+        const p = [c.pad.left, c.pad.right, c.pad.top, c.pad.bottom].filter((v) => v !== null);
+        if (!ordered(c.range) || p.length === 0 || p.some((v) => v > CELL_PAD_MAX_HU)) throw fail('BAD_ARGS');
+        break;
+      }
       case 'TableFill':
         if (!ordered(c.range) || (c.color !== null && !/^#[0-9a-fA-F]{6}$/.test(c.color))) throw fail('BAD_ARGS');
         break;

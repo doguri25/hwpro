@@ -1,11 +1,13 @@
 // 표 명령의 내용: 명령 표(이름·인자 안내·무리)와 입력 막대 글·도구 항목을 `EditCmd`로 만드는 계산.
 // 틀(걸러 내기·목록)은 chrome/commandList가 맡고, 화면 글귀는 `tableText`.
 import {
+  CELL_PAD_MAX_HU,
   SPLIT_MAX,
   TABLE_MAX_COLS,
   TABLE_MAX_ROWS,
   type BorderKind,
   type CellAlign,
+  type CellPad,
   type CellRange,
   type CellSel,
   type EditCmd,
@@ -14,6 +16,7 @@ import {
   type TextPos,
 } from '../protocol';
 import type { CommandItem } from '../chrome/commandList';
+import { parseMm, toHu } from '../edit/pageSetup';
 import { FILL_COLORS, TABLE_TEXT, announceText } from './tableText';
 
 export type TableGroup = 'insert' | 'delete';
@@ -43,6 +46,7 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '칸 위' },
   { name: '칸 가운데' },
   { name: '칸 아래' },
+  { name: '칸 여백', guide: '3·왼쪽 3' },
   { name: '표지우기', group: 'delete' },
 ];
 
@@ -58,7 +62,8 @@ export type TableCmd =
   | { name: '나누기'; into: [number, number] | null }
   | { name: '배경'; color: string | null }
   | { name: '테두리'; border: BorderKind }
-  | { name: '칸'; align: CellAlign };
+  | { name: '칸'; align: CellAlign }
+  | { name: '칸 여백'; pad: CellPad };
 
 /** `3x4`·`3X4`·`3×4`(사이 공백 허용). */
 function parseDims(arg: string): [number, number] | null {
@@ -68,6 +73,34 @@ function parseDims(arg: string): [number, number] | null {
 
 const BORDER_BY_NAME: Record<string, BorderKind> = { 모두: 'all', 바깥: 'outside', 없음: 'none' };
 const ALIGN_BY_NAME: Record<string, CellAlign> = { 위: 'top', 가운데: 'middle', 아래: 'bottom' };
+type PadSide = keyof CellPad;
+const PAD_ALL: readonly PadSide[] = ['left', 'right', 'top', 'bottom'];
+const PAD_SIDES: Record<string, readonly PadSide[]> = {
+  왼쪽: ['left'], 오른쪽: ['right'], 위: ['top'], 아래: ['bottom'], 양옆: ['left', 'right'], 좌우: ['left', 'right'], 위아래: ['top', 'bottom'],
+};
+
+/** `3`(네 변), `왼쪽 3`, `위아래 2 양옆 4`처럼 변과 밀리미터를 읽는다. 변 이름이 없는 수는 네 변이다. */
+function parsePad(arg: string): TableCmd | { error: string } {
+  const pad: CellPad = { left: null, right: null, top: null, bottom: null };
+  let sides: readonly PadSide[] | null = null;
+  let some = false;
+  // `3 mm`의 단위는 수에 붙인다.
+  for (const word of arg.replace(/\s+(?=mm)/gi, '').split(/\s+/)) {
+    if (sides === null && Object.hasOwn(PAD_SIDES, word)) {
+      sides = PAD_SIDES[word];
+      continue;
+    }
+    const mm = parseMm(word);
+    if (mm === null) return { error: TABLE_TEXT.padArg };
+    const hu = toHu(mm);
+    if (hu > CELL_PAD_MAX_HU) return { error: TABLE_TEXT.padRange };
+    for (const s of sides ?? PAD_ALL) pad[s] = hu;
+    sides = null;
+    some = true;
+  }
+  return some && sides === null ? { name: '칸 여백', pad } : { error: TABLE_TEXT.padArg };
+}
+
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** 이름과 인자(앞뒤 공백 없음)로 표 명령을 읽는다. 표 명령이 아니면 null. */
@@ -99,6 +132,8 @@ export function parseTableCmdParts(name: string, arg: string): TableCmd | { erro
       return b ? { name, border: b } : { error: TABLE_TEXT.borderArg };
     }
     case '칸': {
+      const pad = /^여백\s*([\s\S]*)$/.exec(arg);
+      if (pad) return parsePad(pad[1]);
       const align = ALIGN_BY_NAME[arg];
       return align ? { name, align } : { error: TABLE_TEXT.cellArg };
     }
@@ -218,6 +253,8 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
       return { cmd: { kind: 'TableBorder', table: ref, range: here, border: cmd.border }, say: announceText.borderChanged };
     case '칸':
       return { cmd: { kind: 'TableAlign', table: ref, range: here, align: cmd.align }, say: announceText.aligned[cmd.align] };
+    case '칸 여백':
+      return { cmd: { kind: 'TablePad', table: ref, range: here, pad: cmd.pad }, say: announceText.padChanged };
   }
 }
 

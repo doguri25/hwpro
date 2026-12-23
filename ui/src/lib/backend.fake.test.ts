@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from './backend.fake';
 import { FIXED_FONTS } from './protocol';
-import type { CharProps, EditCmd, ParaProps, TableRef, TextPos } from './protocol';
+import type { CellPad, CharProps, EditCmd, ParaProps, TableRef, TextPos } from './protocol';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const ins = (para: number, offset: number, text: string): EditCmd => ({ kind: 'InsertText', at: pos(para, offset), text });
@@ -1142,6 +1142,22 @@ describe('FakeBackend 표 모형 (M3e)', () => {
     expect((await fake.docStatus(id)).status).toEqual(rev2);
     expect(rev).not.toEqual(rev2);
     await expect(fake.docEdit(id, [{ kind: 'TableMoveLine', table: T0, line: 4, delta: 1 }])).rejects.toMatchObject({ code: 'BAD_POSITION' });
+  });
+
+  test('pad: only the given sides; no room for text is refused', async () => {
+    const { fake, id } = sample();
+    const pads = () => fake.tableState(id, T0).cells.map((c) => c.pad);
+    const before = pads();
+    const r = await fake.docEdit(id, [{ kind: 'TablePad', table: T0, range: range(0, 0, 0, 0), pad: { left: 850, right: null, top: null, bottom: 0 } }]);
+    expect(r.cells).toEqual({ table: T0, range: range(0, 0, 0, 0) });
+    expect(pads()[0]).toEqual([850, before[0][1], before[0][2], 0]);
+    expect(pads().slice(1)).toEqual(before.slice(1));
+    await fake.docUndo(id);
+    expect(pads()).toEqual(before);
+    const none = { left: null, right: null, top: null, bottom: null };
+    const refused = (pad: CellPad) => fake.docEdit(id, [{ kind: 'TablePad', table: T0, range: range(0, 0, 0, 0), pad }]);
+    await expect(refused(none)).rejects.toMatchObject({ code: 'BAD_ARGS' });
+    await expect(refused({ ...none, top: 5670 })).rejects.toMatchObject({ code: 'BAD_ARGS' });
   });
 
   test('align: cells in the range, shown by the page tables', async () => {

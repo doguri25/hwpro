@@ -480,7 +480,8 @@
     if ('open' in a) tableOpen = tableOpen === a.open ? 'main' : a.open;
     else {
       tableOpen = 'main';
-      void jobs.track(runTable(h, a));
+      if ('bar' in a) h.openBar?.(a.bar);
+      else void jobs.track(runTable(h, a));
     }
   }
 
