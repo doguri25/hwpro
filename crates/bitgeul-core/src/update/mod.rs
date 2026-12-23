@@ -1,6 +1,7 @@
 //! 자동 업데이트: 새 버전 목록 확인 → 받기 → 깔기(`update_status`·`update_check`·`update_auto`·`update_install`).
 //!
-//! - 열쇠·목록 꼴은 [`manifest`], 까는 일은 [`install`], 켬·끔은 [`settings`], 다시 열 문서는 [`reopen`].
+//! - 열쇠·목록 꼴은 [`manifest`], 까는 일은 [`install`], 맥에서 새 판에 API 키 넘기기는 [`handover`], 켬·끔은 [`settings`], 다시 열
+//!   문서는 [`reopen`].
 //! - 새 판으로 처음 켜면 그 실행 동안 [`UpdateStatus::arrived`]에 바뀐 것을 담는다([`arrive`]).
 //! - **무엇을 받을지는 서명이 맞은 목록만 정한다.** 목록의 버전이 지금보다 높고(semver) 이 판의 갈래가 있을 때만 그 파일을
 //!   받고, 크기와 SHA-256이 목록과 같을 때만 [`UpdatePhase::Ready`]가 된다. 틀리면 받은 것을 지운다. 확인을 끄는 길은 없다.
@@ -11,6 +12,7 @@
 //! - 저절로 확인하는 때는 앱이 정한다([`auto_check`]를 앱만 부른다). 핵심부 스스로는 나가지 않는다.
 //! - 답·오류·이벤트에 경로가 없다.
 
+pub mod handover;
 pub mod install;
 pub mod manifest;
 mod notes;
@@ -724,7 +726,12 @@ fn place(cfg: &CoreConfig, u: &UpdateConfig, offer: &Offer) -> Result<(), ErrorC
         return Ok(());
     }
     let file = std::path::absolute(updates_dir(cfg).join(&offer.file.name)).map_err(|_| ErrorCode::UpdateFailed)?;
-    install::install(&Install { target: u.target, exe: &u.exe, file: &file, entry: &offer.file, runner: &*cfg.runner })
+    install::install(&Install { target: u.target, exe: &u.exe, file: &file, entry: &offer.file, runner: &*cfg.runner })?;
+    // 맥은 새 판이 옛 판의 키를 읽으려 하면 암호를 묻는다. 옛 판이 아직 도는 지금 넘긴다(handover.rs).
+    if let Some(exe) = u.exe.to_str().filter(|_| u.target.is_macos()) {
+        handover::hand_over(&*cfg.secret, &*cfg.runner, exe);
+    }
+    Ok(())
 }
 
 /// 깔기가 끝났다: 상태를 바꾸고, 더 쓰지 않을 파일(다 깔았거나 틀린 것)을 지운다.

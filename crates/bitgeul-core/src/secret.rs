@@ -73,6 +73,12 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, k: SecretKey) -> Result<(), ErrorCode>;
     /// 저장소를 쓸 수 있는가(화면의 "저장할 수 없음" 표시용).
     fn available(&self) -> bool;
+    /// 운영체제가 사람에게 묻지(암호 창을 띄우지) 못하게 해 두고 `f`를 부른다. 물어야 하는 일은 그동안 오류가 된다.
+    /// 그렇게 할 수 없으면 `f`를 부르지 않고 거짓. 묻는 일이 없는 저장소는 그냥 부른다.
+    fn quietly(&self, f: &mut dyn FnMut()) -> bool {
+        f();
+        true
+    }
 }
 
 /// 메모리에만 두는 저장소(앱을 끄면 사라진다). 핵심부 기본값, 시험, 개발 서버.

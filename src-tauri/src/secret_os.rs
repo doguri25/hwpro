@@ -6,6 +6,8 @@
 //! - 저장소에 닿지 못하면(리눅스에 Secret Service가 없음, 잠김 등) `KEY_STORE_UNAVAILABLE`. 패닉하지 않는다.
 //! - 운영체제가 준 자세한 오류는 표준 오류에만 찍는다. 키가 들 수 있는 오류(`BadEncoding`·`BadDataFormat`)는
 //!   갈래 이름만 찍는다. 화면으로는 오류 코드만 간다.
+//! - 맥의 열쇠고리는 다른 판이 넣은 것을 읽을 때 로그인 암호를 묻는다. 업데이트 때 새 판에 키를 넘기는 동안에는 묻지 못하게 한다
+//!   ([`SecretStore::quietly`], 까닭은 핵심부의 `update::handover`).
 //! - 저장소 연결은 처음 쓸 때 한 번 한다(`keyring`의 `Entry::store_status`). 앱 시작을 늦추지 않는다.
 
 use bitgeul_core::protocol::ErrorCode;
@@ -80,6 +82,35 @@ impl SecretStore for OsStore {
             }
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn quietly(&self, f: &mut dyn FnMut()) -> bool {
+        /// 끝나거나 패닉해도 다시 물을 수 있게 되돌린다.
+        struct AskAgain;
+        impl Drop for AskAgain {
+            fn drop(&mut self) {
+                allow_prompts(true);
+            }
+        }
+        if !allow_prompts(false) {
+            return false;
+        }
+        let _again = AskAgain;
+        f();
+        true
+    }
+}
+
+/// 열쇠고리가 이 프로세스에서 창을 띄워 물어도 되는가를 정한다(처음에는 된다). 정했으면 참.
+#[cfg(target_os = "macos")]
+fn allow_prompts(on: bool) -> bool {
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        /// `OSStatus SecKeychainSetUserInteractionAllowed(Boolean state)`.
+        fn SecKeychainSetUserInteractionAllowed(state: u8) -> i32;
+    }
+    // SAFETY: 값 하나만 넘기는 부름이다. 0이면 성공.
+    unsafe { SecKeychainSetUserInteractionAllowed(u8::from(on)) == 0 }
 }
 
 #[cfg(test)]

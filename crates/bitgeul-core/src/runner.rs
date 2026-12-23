@@ -2,8 +2,13 @@
 //!
 //! - 셸을 거치지 않는다(`sh -c` 금지). 프로그램 이름과 인자를 따로 넘겨 인자 안의 글자가 명령으로 읽히지 않는다.
 //! - 자식 환경은 비우고 `PATH`(부모 값)와 `LANG=C`만 둔다. 더 넘길 이름은 `env_keep`으로 하나씩 받는다.
-//! - 표준 입력은 비운다(`null`). 시간 제한은 아직 없다(두 번째 바퀴).
+//! - 표준 입력은 비운다(`null`). 시간 제한은 아직 없다(두 번째 바퀴). 비밀 하나를 표준 입력으로 주는 것만 따로 있고
+//!   ([`CmdRunner::hand`]) 이것에는 시간 제한이 있다.
 //! - 시험은 `FakeRunner`(정해 둔 답을 차례로 주고 부른 것을 적는다)를 쓴다.
+
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::protocol::ErrorCode;
 
@@ -28,16 +33,35 @@ pub trait CmdRunner: Send + Sync {
     /// 프로그램이 없으면 `NOT_FOUND`, 띄우지 못했으면 `READ_FAILED`(부르는 기능이 자기 코드로 바꾼다).
     /// 0이 아닌 종료 코드는 오류가 아니라 `RunOut.code`로 돌려준다.
     fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode>;
+
+    /// 비밀 하나를 `prog`의 **표준 입력으로만** 넘긴다(인자·환경 변수에 두지 않는다. 환경은 `run`과 같은 규칙).
+    ///
+    /// `prog`가 표준 출력의 첫 줄에 `ready`를 쓰면 `give`를 한 번 부르고 입력을 닫은 뒤 끝나기를 기다린다. 다른 말을 하거나
+    /// 말하기 전에 끝나거나 `limit` 안에 말하지 않으면 `give`를 부르지 않는다. 준 뒤에도 `limit` 안에 끝나야 한다. 넘으면 끈다.
+    /// 0으로 끝났으면 참. 띄우지 못했으면 `run`과 같은 오류. 돌려줄 때 `prog`는 이미 끝나 있다.
+    fn hand(
+        &self,
+        prog: &str,
+        args: &[&str],
+        env_keep: &[&str],
+        ready: &str,
+        limit: Duration,
+        give: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> Result<bool, ErrorCode> {
+        let _ = (prog, args, env_keep, ready, limit, give);
+        Err(ErrorCode::NotFound)
+    }
 }
 
 /// 실제 프로그램을 띄우는 실행기.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
-impl CmdRunner for SystemRunner {
-    fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode> {
-        let mut cmd = std::process::Command::new(prog);
-        cmd.args(args).env_clear().stdin(std::process::Stdio::null());
+impl SystemRunner {
+    /// 환경을 비우고 `PATH`·`LANG=C`와 `env_keep`만 넣은 명령. 표준 입력은 비어 있다.
+    fn command(prog: &str, args: &[&str], env_keep: &[&str]) -> Command {
+        let mut cmd = Command::new(prog);
+        cmd.args(args).env_clear().stdin(Stdio::null());
         if let Some(path) = std::env::var_os("PATH") {
             cmd.env("PATH", path);
         }
@@ -50,15 +74,75 @@ impl CmdRunner for SystemRunner {
                 cmd.env(name, v);
             }
         }
-        let out = cmd.output().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => ErrorCode::NotFound,
-            _ => ErrorCode::ReadFailed,
-        })?;
+        cmd
+    }
+}
+
+/// 띄우지 못한 까닭.
+fn not_started(e: io::Error) -> ErrorCode {
+    match e.kind() {
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        _ => ErrorCode::ReadFailed,
+    }
+}
+
+/// `out`의 첫 줄이 `ready`인지 `limit` 안에 본다. 그 뒤의 출력은 버린다(받는 쪽이 쓰다가 막히지 않게 끝까지 읽는다).
+fn says_ready(out: impl Read + Send + 'static, ready: &str, limit: Duration) -> bool {
+    let want = format!("{ready}\n").into_bytes();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = out;
+        let mut first = vec![0u8; want.len()];
+        let _ = tx.send(out.read_exact(&mut first).is_ok() && first == want);
+        let _ = io::copy(&mut out, &mut io::sink());
+    });
+    rx.recv_timeout(limit).unwrap_or(false)
+}
+
+/// `limit` 안에 스스로 끝났으면 그 상태.
+fn wait_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => return None,
+        }
+    }
+}
+
+impl CmdRunner for SystemRunner {
+    fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode> {
+        let out = Self::command(prog, args, env_keep).output().map_err(not_started)?;
         Ok(RunOut {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    fn hand(
+        &self,
+        prog: &str,
+        args: &[&str],
+        env_keep: &[&str],
+        ready: &str,
+        limit: Duration,
+        give: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> Result<bool, ErrorCode> {
+        let mut cmd = Self::command(prog, args, env_keep);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(not_started)?;
+        let given = match (child.stdin.take(), child.stdout.take()) {
+            // `to`는 여기서 떨어져 닫힌다.
+            (Some(mut to), Some(out)) => says_ready(out, ready, limit) && give(&mut to).is_ok(),
+            _ => false,
+        };
+        let status = if given { wait_within(&mut child, limit) } else { None };
+        // 이미 끝났으면 아무 일도 하지 않는다.
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(status.is_some_and(|s| s.success()))
     }
 }
 
@@ -163,5 +247,66 @@ mod tests {
         let echo = r.run("echo", &["$HOME;", "a|b"], &[]).unwrap();
         assert_eq!(echo.stdout, "$HOME; a|b\n");
         assert_eq!(r.run("bitgeul-no-such-program-xyz", &[], &[]), Err(ErrorCode::NotFound));
+    }
+
+    // ---- 비밀 넘기기 ----
+
+    const FAKE: &str = "test-key-not-real";
+
+    /// `/bin/sh` 글 하나를 받는 쪽으로 삼아 가짜 키를 넘긴다. `give`를 부른 수와 걸린 때도 준다.
+    #[cfg(unix)]
+    fn hand(script: &str, limit_ms: u64) -> (Result<bool, ErrorCode>, u32, Duration) {
+        let started = std::time::Instant::now();
+        let mut gave = 0;
+        let got = SystemRunner.hand("/bin/sh", &["-c", script], &["HOME"], "READY", Duration::from_millis(limit_ms), &mut |to| {
+            gave += 1;
+            writeln!(to, "{FAKE}")
+        });
+        (got, gave, started.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hand_gives_the_secret_only_on_stdin_and_only_when_ready() {
+        // 받은 것이 맞고, 인자와 환경에는 없다.
+        let ok = format!("echo READY; read k; rest=$(cat); [ \"$k\" = {FAKE} ] && [ -z \"$rest\" ] && ! env | grep -q not-real");
+        let (got, gave, _) = hand(&ok, 10_000);
+        assert_eq!((got, gave), (Ok(true), 1));
+        for (script, gave) in [
+            ("echo READY; read k; exit 3", 1),
+            ("echo OTHER; read k; exit 0", 0),
+            ("exit 0", 0),
+        ] {
+            let (got, n, _) = hand(script, 10_000);
+            assert_eq!(n, gave, "{script}");
+            assert_eq!(got, Ok(false), "{script}");
+        }
+        assert_eq!(SystemRunner.hand("/no/such", &[], &[], "READY", Duration::from_secs(1), &mut |_| panic!()), Err(ErrorCode::NotFound));
+    }
+
+    /// 준비됐다고 하지 않는 것, 받고 끝나지 않는 것은 한도에서 끈다. 돌아왔을 때는 이미 끝나 있다.
+    #[cfg(unix)]
+    #[test]
+    fn hand_stops_what_hangs() {
+        for (script, gave) in [("exec sleep 30", 0), ("echo READY; read k; exec sleep 30", 1)] {
+            let (got, n, took) = hand(script, 300);
+            assert_eq!((got, n), (Ok(false), gave), "{script}");
+            assert!(took < Duration::from_secs(10), "{script}: {took:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let late = tmp.path().join("late");
+        let _ = hand(&format!("echo READY; read k; sleep 1; echo x > {}", late.display()), 200);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!late.exists(), "끈 뒤에는 아무 일도 하지 못한다");
+    }
+
+    /// 넘기는 쪽이 도중에 그만두면(지우지 못함 등) 입력만 닫힌다.
+    #[cfg(unix)]
+    #[test]
+    fn hand_closes_stdin_when_the_giver_gives_up() {
+        let got = SystemRunner.hand("/bin/sh", &["-c", "echo READY; read k && exit 0; exit 4"], &[], "READY", Duration::from_secs(10), &mut |_| {
+            Err(io::ErrorKind::Other.into())
+        });
+        assert_eq!(got, Ok(false));
     }
 }

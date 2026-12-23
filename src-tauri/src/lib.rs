@@ -19,6 +19,7 @@ use std::time::Duration;
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
+use bitgeul_core::update::handover;
 use serde_json::Value;
 use tauri::{Emitter, Manager};
 
@@ -83,6 +84,10 @@ fn side_job(first: Option<&std::ffi::OsStr>) -> Option<i32> {
     }
     match first?.to_str()? {
         relaunch::WAIT_ARG => Some(relaunch::helper_main()),
+        handover::TAKE_ARG => {
+            let taken = handover::take(&secret_os::OsStore::new(), std::io::stdin(), std::io::stdout());
+            Some(i32::from(!taken))
+        }
         _ => None,
     }
 }

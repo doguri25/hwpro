@@ -18,10 +18,11 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{DocStatus, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::rec::{Recorder, SineSource};
 use bitgeul_core::runner::{CmdRunner, FakeRunner, RunOut, SystemRunner};
+use bitgeul_core::secret::{MemoryStore, SecretKey, SecretStore};
 use bitgeul_core::testkit::hwpx_fixture;
 use bitgeul_core::update::install::Target;
 use bitgeul_core::update::testsign::{latest_json, TestKey};
-use bitgeul_core::update::{self, reopen, settings, Source, UpdateConfig, UpdatePhase};
+use bitgeul_core::update::{self, handover, reopen, settings, Source, UpdateConfig, UpdatePhase};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -157,10 +158,15 @@ fn config(server: &Server, target: Target, exe: PathBuf, current: &str) -> Updat
 }
 
 fn env_with(tmp: TempDir, update: Option<UpdateConfig>, runner: Arc<dyn CmdRunner>) -> Env {
+    env_with_keys(tmp, update, runner, Arc::new(MemoryStore::new()))
+}
+
+fn env_with_keys(tmp: TempDir, update: Option<UpdateConfig>, runner: Arc<dyn CmdRunner>, secret: Arc<MemoryStore>) -> Env {
     let data = tmp.path().join("app").join("data");
     let mut cfg = CoreConfig::new(data.clone());
     cfg.update = update;
     cfg.runner = runner;
+    cfg.secret = secret;
     cfg.recorder = Arc::new(Recorder::new(SineSource::opener(48_000, 1)));
     Env { core: Core::with_config(cfg), tmp, data }
 }
@@ -610,9 +616,10 @@ fn make_app(app: &Path, text: &str) -> PathBuf {
     exe
 }
 
-#[test]
-fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
-    const MAC: Target = Target::MacosArm64;
+const MAC: Target = Target::MacosArm64;
+
+/// 맥의 새 판 0.2.0("새 판")을 올린 서버.
+fn mac_server() -> Server {
     let src = tempfile::tempdir().unwrap();
     make_app(&src.path().join("빛글.app"), "새 판");
     let packed = src.path().join("x.tar.gz");
@@ -621,7 +628,12 @@ fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
     assert!(tar.status().unwrap().success());
     let server = Server::start();
     server.publish("0.2.0", MAC, &std::fs::read(&packed).unwrap());
+    server
+}
 
+#[test]
+fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
+    let server = mac_server();
     let tmp = tempfile::tempdir().unwrap();
     let exe = make_app(&tmp.path().join("Applications/빛글.app"), "옛 판");
     let t = env_with(tmp, Some(config(&server, MAC, exe.clone(), "0.1.0")), Arc::new(MacRunner));
@@ -638,6 +650,58 @@ fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
     assert_eq!(installed(), "새 판");
     assert_eq!(t.status()["phase"], "installed");
     assert!(!t.data.join(reopen::FILE_NAME).exists(), "끌 때 바꾼 것은 문서를 다시 열지 않는다");
+}
+
+/// 새 판을 제자리에 넣은 바로 뒤, 알약으로 깔 때와 끌 때 모두 새 판이 키를 받아 제 이름으로 다시 넣는다. 넣지 못한 때는 하지 않는다.
+#[test]
+fn mac_hands_the_key_to_the_new_version_right_after_the_swap() {
+    const FAKE: &str = "test-key-not-real";
+    /// 새 판까지 흉내 낸다. 부른 때 그 자리에 있던 앱과, 새 판이 키를 넣었는지를 적는다.
+    struct NewVersion(Arc<MemoryStore>, bool, Mutex<Vec<(String, bool)>>);
+    impl CmdRunner for NewVersion {
+        fn run(&self, prog: &str, args: &[&str], keep: &[&str]) -> Result<RunOut, ErrorCode> {
+            match prog {
+                "/usr/bin/codesign" if !self.1 => Ok(RunOut { code: Some(1), ..RunOut::default() }),
+                _ => MacRunner.run(prog, args, keep),
+            }
+        }
+        fn hand(
+            &self,
+            prog: &str,
+            args: &[&str],
+            _: &[&str],
+            _: &str,
+            _: Duration,
+            give: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+        ) -> Result<bool, ErrorCode> {
+            assert_eq!(args, [handover::TAKE_ARG]);
+            let mut pipe = Vec::new();
+            give(&mut pipe).unwrap();
+            assert!(self.0.get(SecretKey::Anthropic).unwrap().is_none(), "옛 판이 먼저 지운다");
+            let done = handover::take(&*self.0, &pipe[..], std::io::sink());
+            self.2.lock().unwrap().push((std::fs::read_to_string(prog).unwrap(), done));
+            Ok(done)
+        }
+    }
+    let server = mac_server();
+    for (quitting, signed) in [(false, true), (true, true), (false, false), (true, false)] {
+        let keys = Arc::new(MemoryStore::new());
+        keys.set(SecretKey::Anthropic, FAKE).unwrap();
+        let runner = Arc::new(NewVersion(keys.clone(), signed, Mutex::default()));
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = make_app(&tmp.path().join("Applications/빛글.app"), "옛 판");
+        let t = env_with_keys(tmp, Some(config(&server, MAC, exe, "0.1.0")), runner.clone(), keys.clone());
+        assert_eq!(t.check()["phase"], "ready");
+        if quitting {
+            update::install_on_exit(t.core.config(), Duration::ZERO);
+        } else {
+            assert_eq!(t.cmd("update_install", json!({})).is_ok(), signed);
+        }
+        let want = if signed { vec![("새 판".to_owned(), true)] } else { vec![] };
+        assert_eq!(*runner.2.lock().unwrap(), want, "끌 때 {quitting}, 서명 {signed}");
+        assert_eq!(keys.get(SecretKey::Anthropic).unwrap().unwrap().expose(), FAKE);
+        assert!(!t.status().to_string().contains(FAKE));
+    }
 }
 
 /// 우분투는 암호가 필요하므로 끌 때 하지 않는다.
