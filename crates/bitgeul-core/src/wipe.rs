@@ -161,11 +161,14 @@ fn recording_active(docs: &DocManager) -> bool {
 /// 예외 하나: `cfg.own_dir_name`이 있고 데이터 폴더의 마지막 마디가 그 이름과 정확히 같으면, 비어 있지 않아도 표식을 둔다
 /// (우분투에서는 웹뷰가 창을 만들면서 같은 폴더에 먼저 파일을 쓴다). 이 길도 아래의 안전 확인을 모두 거친다.
 /// `cache_dir`가 기본 자리(`data_dir/cache`)가 아니면 그 폴더에도 같은 규칙(이름 예외는 없다). 실패해도 시작을 막지 않는다(그러면 모두 제거가 막힌다).
-pub fn ensure_marker(cfg: &CoreConfig) {
+pub fn ensure_marker(cfg: &CoreConfig) -> bool {
+    // 두기 전에 본다: 이미 있었으면 전에 쓴 적이 있는 데이터 폴더다("새 버전으로 바뀌었습니다"가 본다).
+    let had = fs::symlink_metadata(cfg.data_dir.join(MARKER_NAME)).is_ok_and(|m| m.file_type().is_file());
     place_marker(&cfg.data_dir, cfg.own_dir_name.as_deref());
     if cfg.cache_dir != cfg.data_dir.join("cache") && !cfg.cache_dir.starts_with(&cfg.data_dir) {
         place_marker(&cfg.cache_dir, None);
     }
+    had
 }
 
 /// 경로의 마지막 마디가 `name`과 정확히 같은가(대소문자 구분).

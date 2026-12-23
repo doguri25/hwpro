@@ -3697,7 +3697,7 @@ export class FakeBackend implements AppBackend {
 
   // ---- 자동 업데이트: 시험이 `update`(지금 상태)·`updateFound`(다음 확인의 결과)를 바꿔 상태를 만든다. ----
   update: UpdateStatus = {
-    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null,
+    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null, arrived: null,
   };
   updateFound: Partial<UpdateStatus> = { phase: 'idle', error: null };
   private updateInstallRejects: ErrorCode[] = [];

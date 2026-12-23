@@ -3,7 +3,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import type { UpdatePhase } from '../protocol';
 import { UpdateSession } from '../update/updateSession.svelte';
-import { installingText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
+import { arrivedText, installingText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
 import UpdatePill from './UpdatePill.svelte';
 
 let cleanup: (() => void)[] = [];
@@ -21,9 +21,9 @@ async function settleUi(): Promise<void> {
   flushSync();
 }
 
-async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void> } = {}) {
+async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void>; arrived?: boolean } = {}) {
   const backend = new FakeBackend();
-  backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4' };
+  backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4', arrived: opts.arrived ? { notes: ['고침 하나'] } : null };
   const session = new UpdateSession(backend, 100_000);
   await session.refresh();
   const log: string[] = [];
@@ -42,6 +42,8 @@ async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle
       settle: opts.settle ?? (async () => void log.push('settle')),
       restart: async () => void log.push('restart'),
       say: (m: string) => log.push(`say:${m}`),
+      onnotes: () => void log.push('notes'),
+      onfocusreturn: () => void log.push('focus'),
     },
   });
   cleanup.push(() => {
@@ -155,5 +157,60 @@ describe('새 버전 알약', () => {
     expect(pill()).toBeNull();
     expect(live()).toBe('');
     expect(log).toEqual([]);
+  });
+});
+
+describe('새 버전으로 바뀌었다는 알약', () => {
+  const text = '0.1.0-demo.3으로 바뀌었습니다 · 바뀐 것 보기';
+
+  test.each([
+    ['0.1.0-demo.0', '으로'], ['0.1.0-demo.1', '로'], ['0.1.0-demo.2', '로'], ['0.1.0-demo.3', '으로'], ['0.1.0-demo.4', '로'],
+    ['0.1.0-demo.5', '로'], ['0.1.0-demo.6', '으로'], ['0.1.0-demo.7', '로'], ['0.1.0-demo.8', '로'], ['0.1.0-demo.9', '로'],
+    ['0.1.0-demo.10', '으로'], ['1.2.0', '으로'],
+  ])('조사는 끝 숫자를 읽는 대로: %s%s', (version, ro) => {
+    expect(arrivedText(version)).toBe(`${version}${ro} 바뀌었습니다 · 바뀐 것 보기`);
+  });
+
+  test('새 판 알약이 없으면 같은 자리에 뜨고, 초점을 뺏지 않고, 낭독기에 알린다', async () => {
+    const { main, live } = await mountPill('idle', { arrived: true });
+    expect(main().textContent?.trim()).toBe(text);
+    expect(live()).toBe(text);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test.each(['ready', 'installed', 'installing'] as const)('%s에서는 새 버전 알약이 먼저다', async (phase) => {
+    const { pill, target, live } = await mountPill(phase, { arrived: true });
+    expect(pill()?.textContent).not.toContain('바뀌었습니다');
+    expect(target.querySelectorAll('[data-testid="update-pill"]')).toHaveLength(1);
+    expect(live()).not.toContain('바뀌었습니다');
+  });
+
+  test('새 버전 알약을 닫아도 그 자리에 나타나지 않는다', async () => {
+    const { pill } = await mountPill('ready', { arrived: true });
+    pill()!.querySelector<HTMLButtonElement>('.close')!.click();
+    await settleUi();
+    expect(pill()).toBeNull();
+  });
+
+  test('누르면 바뀐 것을 열고 알약은 사라진다', async () => {
+    const { main, pill, log, live, session } = await mountPill('idle', { arrived: true });
+    main().click();
+    await settleUi();
+    expect(log).toEqual(['notes']);
+    expect(pill()).toBeNull();
+    expect(live()).toBe('');
+    await session.refresh();
+    await settleUi();
+    expect(pill()).toBeNull();
+  });
+
+  test('닫기 단추로도 사라지고, 초점이 알약에 있었으면 종이로', async () => {
+    const { pill, log } = await mountPill('idle', { arrived: true });
+    const close = pill()!.querySelector<HTMLButtonElement>('.close')!;
+    close.focus();
+    close.click();
+    await settleUi();
+    expect(pill()).toBeNull();
+    expect(log).toEqual(['focus']);
   });
 });

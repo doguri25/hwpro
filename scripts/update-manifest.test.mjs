@@ -79,3 +79,10 @@ test('바뀐 것 글: 달라진 것 절의 목록만, 다섯 줄·120자까지',
   assert.equal([...notes[1]].length, 120);
   assert.deepEqual(notesFromText('한 줄\n\n- 두 줄\n'), ['한 줄', '두 줄']);
 });
+
+// 같은 사례를 핵심부(`update::notes`)의 시험도 읽는다: 앱이 보이는 "이번 판에서 바뀐 것"과 게시한 목록의 글이 어긋나지 않게.
+test('바뀐 것 글: 앱과 함께 쓰는 사례', () => {
+  const cases = JSON.parse(fs.readFileSync(new URL('./fixtures/notes-cases.json', import.meta.url), 'utf8'));
+  assert.ok(cases.length > 0);
+  for (const c of cases) assert.deepEqual(notesFromText(c.text), c.notes, c.name);
+});

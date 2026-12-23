@@ -30,8 +30,8 @@ pub const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
 /// `keys.txt`에서 받는 열쇠 수(열쇠를 바꾸는 동안만 둘이다).
 pub const MAX_KEYS: usize = 2;
 
-const MAX_NOTES: usize = 5;
-const MAX_NOTE_CHARS: usize = 120;
+pub(super) const MAX_NOTES: usize = 5;
+pub(super) const MAX_NOTE_CHARS: usize = 120;
 const MAX_NAME_LEN: usize = 128;
 const MAX_VERSION_LEN: usize = 64;
 

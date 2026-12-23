@@ -1,7 +1,7 @@
 //! 자동 업데이트의 앱 쪽: 언제 확인하는가, 화면에 알리기, 끌 때 할 일. 확인·받기·깔기 자체는 핵심부(`bitgeul_core::update`)가 한다.
 //!
-//! - 켜고 15초 뒤와 그 뒤 24시간마다 저절로 확인한다(자동 업데이트를 켰을 때만). 인터넷에 닿지 못했거나 꺼 두었으면 10분마다
-//!   다시 본다(노트북을 열자마자 켜면 15초 안에 아직 이어지지 않은 때가 많다. 그때마다 하루를 미루면 새 버전이 오지 않는다).
+//! - 켜고 15초 뒤와 그 뒤 세 시간마다 저절로 확인한다(자동 업데이트를 켰을 때만). 인터넷에 닿지 못했거나 꺼 두었으면 10분마다
+//!   다시 본다(노트북을 열자마자 켜면 15초 안에 아직 이어지지 않은 때가 많다. 그때마다 세 시간을 미루면 새 버전이 늦게 온다).
 //! - 상태가 바뀔 때마다 `bitgeul://update`를 보낸다(내용: `UpdateStatus`, 경로 없음).
 //! - 끌 때([`on_exit`]): 문서 저장이 끝난 뒤 맥이면 받아 둔 새 버전으로 바꿔 넣고, 다시 열 문서를 남기거나 지운다.
 
@@ -87,12 +87,13 @@ mod tests {
     use bitgeul_core::update::UpdateConfig;
 
     #[test]
-    fn looks_once_a_day_and_only_when_auto_is_on() {
+    fn looks_every_three_hours_and_only_when_auto_is_on() {
         let base = std::env::temp_dir().join(format!("bitgeul-update-timer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let mut cfg = CoreConfig::new(base.join("data"));
         cfg.update = Some(UpdateConfig::fake());
-        let day = update::AUTO_EVERY.as_millis() as u64;
+        let every = update::AUTO_EVERY.as_millis() as u64;
+        assert_eq!(every, 3 * 60 * 60 * 1000);
         let mut last = None;
         update::set_auto(&cfg, false).unwrap();
         look(&cfg, &mut last);
@@ -101,15 +102,15 @@ mod tests {
         look(&cfg, &mut last);
         let first = last.expect("켜면 다음에 볼 때 한다");
         look(&cfg, &mut last);
-        assert_eq!(last, Some(first), "하루가 지나지 않았다");
-        // 사람이 누른 확인이 있었으면 그때부터 하루다(가짜는 확인한 때를 곧바로 적는다).
-        let mut old = Some(first - 2 * day);
+        assert_eq!(last, Some(first), "세 시간이 지나지 않았다");
+        // 사람이 누른 확인이 있었으면 그때부터 센다(가짜는 확인한 때를 곧바로 적는다).
+        let mut old = Some(first - 2 * every);
         look(&cfg, &mut old);
-        assert_eq!(old, Some(first - 2 * day));
+        assert_eq!(old, Some(first - 2 * every));
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// 인터넷에 닿지 못한 확인은 하루를 기다리지 않고 다음에 볼 때 다시 한다.
+    /// 인터넷에 닿지 못한 확인은 세 시간을 기다리지 않고 다음에 볼 때 다시 한다.
     #[test]
     fn looks_again_soon_after_being_offline() {
         use bitgeul_core::update::{install::Target, testsign::TestKey, Source, UpdatePhase};

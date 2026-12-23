@@ -239,7 +239,7 @@ fn check_downloads_and_becomes_ready() {
     assert_eq!(
         before,
         json!({ "phase": "idle", "current": "0.1.0", "latest": null, "notes": [], "received": 0, "bytes": 0,
-                "auto": true, "checkedAt": null, "error": null })
+                "auto": true, "checkedAt": null, "error": null, "arrived": null })
     );
     let st = t.check();
     assert_eq!(st["phase"], "ready", "{st}");
@@ -702,4 +702,113 @@ fn wipe_is_blocked_while_installing() {
     let core = core.get().unwrap();
     assert_eq!(dispatch(core, "update_install", json!({})).unwrap()["phase"], "installed");
     assert_eq!(dispatch(core, "wipe_run", json!({})).unwrap()["leftover"], 0);
+}
+
+// ---- "새 버전으로 바뀌었습니다"(`arrived`, `settings.json`의 `lastVersion`) ----
+
+/// 데이터 폴더를 `before`로 꾸며 놓고 `current` 판을 켠다. 켜기만 하므로 밖에 나가지 않는다.
+fn start_with(current: &str, before: impl FnOnce(&Path)) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    before(&tmp.path().join("app").join("data"));
+    let keys = vec![TestKey::from_seed(SEED).public()];
+    let cfg = UpdateConfig::new(DEB, "/usr/bin/bitgeul".into(), current.parse().unwrap(), keys, Source::github());
+    env_with(tmp, cfg, no_runner())
+}
+
+/// 전에 쓰던 데이터 폴더: 표식이 있고, `settings`가 있으면 그 글의 설정 파일도.
+fn used(data: &Path, settings: Option<&str>) {
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(data.join(bitgeul_core::wipe::MARKER_NAME), "x").unwrap();
+    if let Some(text) = settings {
+        std::fs::write(data.join(settings::FILE_NAME), text).unwrap();
+    }
+}
+
+fn saved(t: &Env) -> Value {
+    serde_json::from_slice(&std::fs::read(t.data.join(settings::FILE_NAME)).unwrap()).unwrap()
+}
+
+#[test]
+fn first_install_is_not_told_but_the_version_is_kept() {
+    let t = start_with("0.1.0-demo.5", |_| {});
+    assert_eq!(t.status()["arrived"], Value::Null);
+    assert_eq!(saved(&t), json!({ "lastVersion": "0.1.0-demo.5" }));
+    // 표식 없이 다른 것만 있는 폴더(웹뷰가 먼저 쓴 첫 설치)도 알리지 않는다.
+    let t = start_with("0.1.0-demo.5", |data| {
+        std::fs::create_dir_all(data.join("webview")).unwrap();
+    });
+    assert_eq!(t.status()["arrived"], Value::Null);
+}
+
+#[test]
+fn a_data_folder_from_an_older_demo_is_told_once() {
+    let t = start_with("0.1.0-demo.5", |data| used(data, None));
+    let notes = t.status()["arrived"]["notes"].as_array().unwrap().clone();
+    assert!(!notes.is_empty() && notes.len() <= 5);
+    assert_eq!(saved(&t)["lastVersion"], "0.1.0-demo.5");
+    // 다음에 켜면 다시 알리지 않는다.
+    let again = Env { core: Core::with_config({ let mut c = CoreConfig::new(t.data.clone()); c.update = t.core.config().update.clone(); c }), ..t };
+    assert_eq!(again.status()["arrived"], Value::Null);
+}
+
+#[test]
+fn only_a_lower_recorded_version_counts_as_changed() {
+    for (last, arrived) in [
+        ("0.1.0-demo.4", true),
+        ("0.0.9", true),
+        ("0.1.0-demo.9", false),
+        ("0.1.0-demo.10", false),
+        ("0.1.0", false),
+        ("오늘", false),
+    ] {
+        let text = json!({ "autoUpdate": false, "lastVersion": last, "later": [1] }).to_string();
+        let t = start_with("0.1.0-demo.9", |data| used(data, Some(&text)));
+        assert_eq!(!t.status()["arrived"].is_null(), arrived, "{last}");
+        assert_eq!(saved(&t), json!({ "autoUpdate": false, "lastVersion": "0.1.0-demo.9", "later": [1] }), "{last}");
+    }
+    // 번호는 글자가 아니라 수로 견준다.
+    let t = start_with("0.1.0-demo.10", |data| used(data, Some(r#"{"lastVersion":"0.1.0-demo.9"}"#)));
+    assert!(!t.status()["arrived"].is_null());
+}
+
+/// 가를 수 없으면 알리지 않는다. 적지 못해도 앱은 돈다.
+#[test]
+fn unsure_means_quiet() {
+    for text in ["{\"lastVer", "[1]", r#"{"lastVersion":5}"#] {
+        let t = start_with("0.2.0", |data| used(data, Some(text)));
+        assert_eq!(t.status()["arrived"], Value::Null, "{text}");
+        assert_eq!(saved(&t)["lastVersion"], "0.2.0", "{text}");
+    }
+    let t = start_with("0.2.0", |data| {
+        used(data, None);
+        std::fs::create_dir(data.join(settings::FILE_NAME)).unwrap();
+    });
+    assert_eq!(t.status()["arrived"], Value::Null);
+    assert_eq!(t.status()["phase"], "idle");
+    assert!(t.data.join(settings::FILE_NAME).is_dir());
+}
+
+#[test]
+fn builds_without_update_support_record_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    used(&tmp.path().join("app").join("data"), None);
+    let t = env_with(tmp, None, no_runner());
+    assert_eq!(t.status()["arrived"], Value::Null);
+    assert!(!t.data.join(settings::FILE_NAME).exists());
+}
+
+/// 개발 서버의 가짜는 저절로 알리지 않는다. 브라우저 시험이 따로 켜고 끈다.
+#[test]
+fn dev_server_fake_tells_only_when_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    used(&tmp.path().join("app").join("data"), None);
+    let t = env_with(tmp, Some(UpdateConfig::fake()), no_runner());
+    assert_eq!(t.status()["arrived"], Value::Null);
+    t.cmd("update_check", json!({})).unwrap();
+    t.cmd("update_install", json!({})).unwrap();
+    update::fake_reset(t.core.config(), true);
+    assert_eq!(t.status()["phase"], "idle", "깐 것도 되돌린다");
+    assert!(!t.status()["arrived"]["notes"].as_array().unwrap().is_empty());
+    update::fake_reset(t.core.config(), false);
+    assert_eq!(t.status()["arrived"], Value::Null);
 }

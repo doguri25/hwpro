@@ -77,6 +77,11 @@
       <ul data-testid="update-notes">
         {#each status.notes as n}<li>{n}</li>{/each}
       </ul>
+    {:else if !status.latest && status.arrived && status.arrived.notes.length > 0}
+      <p class="line sub">{UPDATE_TEXT.arrivedTitle}</p>
+      <ul data-testid="update-notes">
+        {#each status.arrived.notes as n}<li>{n}</li>{/each}
+      </ul>
     {/if}
     <p class="line sub">{UPDATE_TEXT.outbound}</p>
   {/if}

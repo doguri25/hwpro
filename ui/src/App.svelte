@@ -1279,6 +1279,7 @@
       recording={rec.recording || rec.state === 'starting'}
       say={(m) => say(m, 6000)}
       onfocusreturn={focusViewSoon}
+      onnotes={() => void feature({ kind: 'update', arg: '' })}
     />
   </header>
 

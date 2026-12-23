@@ -18,7 +18,8 @@ export const UPDATE_TEXT = {
   never: '이번에 켠 뒤로 확인하지 않았습니다',
   latest: '최신 버전입니다.',
   installed: '새 버전을 깔았습니다. 다시 켜면 바뀝니다.',
-  outbound: '하루에 한 번 GitHub에서 새 버전 목록을 읽습니다. 문서나 사용자 정보는 보내지 않습니다.',
+  arrivedTitle: '이번 판에서 바뀐 것',
+  outbound: '켤 때와 그 뒤 세 시간마다 GitHub에서 새 버전 목록을 읽습니다. 문서나 사용자 정보는 보내지 않습니다.',
   statusFailed: '업데이트 상태를 확인하지 못했습니다.',
   autoFailed: '설정을 바꾸지 못했습니다.',
   restartFailed: '다시 켜지 못했습니다. 빛글을 껐다 켜 주세요.',
@@ -50,6 +51,11 @@ export function readyLine(latest: string | null): string {
 
 export function notesTitle(latest: string): string {
   return `${latest}에서 바뀐 것`;
+}
+
+/** 새 판으로 처음 켠 알약. 조사는 버전 끝 숫자를 읽는 대로 고른다: 영·삼·육 뒤에는 "으로", 나머지(받침이 없거나 ㄹ)는 "로". */
+export function arrivedText(version: string): string {
+  return `${version}${/[036]$/.test(version) ? '으로' : '로'} 바뀌었습니다 · 바뀐 것 보기`;
 }
 
 export function updateErrorText(code: ErrorCode): string {

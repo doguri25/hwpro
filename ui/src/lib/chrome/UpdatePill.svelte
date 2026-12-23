@@ -1,8 +1,9 @@
 <script lang="ts">
   // 새 버전 알약. 다 받았을 때(`ready`)와 깔았을 때(`installed`)만 하나 뜨고, 초점을 가져가지 않는다.
+  // 그 알약이 없을 때 새 판으로 처음 켰으면 같은 자리에 "바뀌었습니다" 알약(누르면 바뀐 것).
   // 화면 낭독기에는 늘 있는 `status` 칸에 말이 생길 때 한 번 알린다.
   import { updateSession, type UpdateSession } from '../update/updateSession.svelte';
-  import { installingText, UPDATE_TEXT } from '../update/updateText';
+  import { arrivedText, installingText, UPDATE_TEXT } from '../update/updateText';
 
   let {
     session = updateSession,
@@ -11,6 +12,7 @@
     recording = false,
     say,
     onfocusreturn,
+    onnotes,
   }: {
     session?: UpdateSession;
     settle: () => Promise<void>;
@@ -18,21 +20,37 @@
     recording?: boolean;
     say: (message: string) => void;
     onfocusreturn?: () => void;
+    /** "바뀐 것 보기"를 눌렀다. */
+    onnotes?: () => void;
   } = $props();
 
   const phase = $derived(session.status?.phase);
   const busy = $derived(session.installing || phase === 'installing');
   const shown = $derived(busy || (!session.dismissed && (phase === 'ready' || phase === 'installed')));
-  const label = $derived(busy ? installingText() : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready);
+  // 새 버전이 기다리면 그쪽이 먼저다(그 알약을 닫았어도 이 알약으로 갈아 끼우지 않는다).
+  const arrived = $derived(
+    !busy && phase !== 'ready' && phase !== 'installed' && !!session.status?.arrived && !session.arrivedSeen,
+  );
+  const label = $derived(
+    arrived ? arrivedText(session.status!.current) : busy ? installingText() : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready,
+  );
+  /** 녹음 중·까는 중에는 누를 수 없다("바뀌었습니다"는 늘 누를 수 있다). */
+  const stuck = $derived(!arrived && (busy || recording));
 
   function press() {
+    if (arrived) {
+      session.arrivedSeen = true;
+      onnotes?.();
+      return;
+    }
     if (busy || recording) return;
     void session.install({ settle, restart, blocked: () => recording, say });
   }
 
   function dismiss() {
     const had = !!document.activeElement?.closest('.update');
-    session.dismissed = true;
+    if (arrived) session.arrivedSeen = true;
+    else session.dismissed = true;
     if (had) onfocusreturn?.();
   }
 
@@ -40,10 +58,10 @@
   const keepFocus = (e: MouseEvent) => e.preventDefault();
 </script>
 
-<span class="sr-only" role="status" data-testid="update-live">{shown ? label : ''}</span>
-{#if shown}
+<span class="sr-only" role="status" data-testid="update-live">{shown || arrived ? label : ''}</span>
+{#if shown || arrived}
   <div class="update glass" data-testid="update-pill">
-    <button type="button" class="main" aria-disabled={busy || recording} onmousedown={keepFocus} onclick={press}>
+    <button type="button" class="main" aria-disabled={stuck} onmousedown={keepFocus} onclick={press}>
       <span class="dot" aria-hidden="true"></span>{label}
     </button>
     {#if !busy}

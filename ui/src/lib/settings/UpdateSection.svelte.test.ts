@@ -44,7 +44,7 @@ describe('설정의 업데이트 구역', () => {
     const { backend, target, q, toggle } = await mountSection();
     expect(q('version')?.textContent).toBe('지금 버전 0.1.0-demo.3');
     expect(q('checked')?.textContent).toBe(UPDATE_TEXT.never);
-    expect(target.textContent).toContain('문서나 사용자 정보는 보내지 않습니다.');
+    expect(target.textContent).toContain('켤 때와 그 뒤 세 시간마다 GitHub에서 새 버전 목록을 읽습니다. 문서나 사용자 정보는 보내지 않습니다.');
     expect(toggle().getAttribute('aria-checked')).toBe('true');
     toggle().click();
     await settleUi();
@@ -99,5 +99,24 @@ describe('설정의 업데이트 구역', () => {
     expect(done).toBe(true);
     expect(opened).toBe(1);
     expect(document.activeElement).toBe(section);
+  });
+});
+
+describe('설정의 업데이트 구역: 이번 판에서 바뀐 것', () => {
+  test('새 판이 없으면 바뀐 것을 보인다', async () => {
+    const backend = new FakeBackend();
+    backend.update = { ...backend.update, arrived: { notes: ['고침 하나', '고침 둘'] } };
+    const { target, q } = await mountSection(backend);
+    expect(target.textContent).toContain('이번 판에서 바뀐 것');
+    expect(q('notes')?.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  test('새 판이 있으면 새 판의 것만', async () => {
+    const backend = new FakeBackend();
+    backend.update = { ...backend.update, phase: 'ready', latest: '0.1.0-demo.4', notes: ['새것'], arrived: { notes: ['지난 것'] } };
+    const { target } = await mountSection(backend);
+    expect(target.textContent).toContain('0.1.0-demo.4에서 바뀐 것');
+    expect(target.textContent).not.toContain('이번 판에서 바뀐 것');
+    expect(target.textContent).not.toContain('지난 것');
   });
 });

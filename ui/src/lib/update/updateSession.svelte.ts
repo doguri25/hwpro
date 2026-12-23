@@ -19,6 +19,8 @@ export class UpdateSession {
   status = $state<UpdateStatus | null>(null);
   /** 알약을 닫았다(이번 실행 동안). */
   dismissed = $state(false);
+  /** "새 버전으로 바뀌었습니다"를 보았거나 닫았다. */
+  arrivedSeen = $state(false);
   /** 누른 뒤 마무리·설치·다시 켜기가 도는 중. */
   installing = $state(false);
   private timer: ReturnType<typeof setTimeout> | undefined;

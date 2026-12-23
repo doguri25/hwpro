@@ -1289,4 +1289,6 @@ export interface UpdateStatus {
   checkedAt: number | null;
   /** 마지막 확인·받기·설치의 실패. */
   error: ErrorCode | null;
+  /** 이번에 켜면서 새 판으로 바뀌었으면 바뀐 것(버전은 `current`). */
+  arrived: { notes: string[] } | null;
 }

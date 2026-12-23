@@ -197,7 +197,9 @@ impl DocManager {
 
     fn build(cfg: Arc<CoreConfig>, hook: Option<OpenHook>) -> Self {
         // 데이터 폴더를 새로 만들 때(없거나 비어 있을 때)만 표식을 둔다 — 모두 제거(A3)는 표식이 있는 폴더만 지운다.
-        crate::wipe::ensure_marker(&cfg);
+        let used_before = crate::wipe::ensure_marker(&cfg);
+        // 새 판으로 처음 켰는지 본다("새 버전으로 바뀌었습니다"). 표식을 보아야 하므로 여기서 한다.
+        crate::update::arrive(&cfg, used_before);
         let gate = OpenGate::new(OPEN_SLOTS);
         DocManager {
             inner: Mutex::new(Inner::default()),

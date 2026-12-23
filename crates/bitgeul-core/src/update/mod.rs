@@ -1,6 +1,7 @@
 //! 자동 업데이트: 새 버전 목록 확인 → 받기 → 깔기(`update_status`·`update_check`·`update_auto`·`update_install`).
 //!
 //! - 열쇠·목록 꼴은 [`manifest`], 까는 일은 [`install`], 켬·끔은 [`settings`], 다시 열 문서는 [`reopen`].
+//! - 새 판으로 처음 켜면 그 실행 동안 [`UpdateStatus::arrived`]에 바뀐 것을 담는다([`arrive`]).
 //! - **무엇을 받을지는 서명이 맞은 목록만 정한다.** 목록의 버전이 지금보다 높고(semver) 이 판의 갈래가 있을 때만 그 파일을
 //!   받고, 크기와 SHA-256이 목록과 같을 때만 [`UpdatePhase::Ready`]가 된다. 틀리면 받은 것을 지운다. 확인을 끄는 길은 없다.
 //! - 나가는 길은 `net::get_to_file`뿐이고 허용 목록은 일마다 따로다([`Source`]). 주소만 부른다(버전·운영체제·식별 값 없음).
@@ -12,6 +13,7 @@
 
 pub mod install;
 pub mod manifest;
+mod notes;
 pub mod reopen;
 pub mod settings;
 #[cfg(any(test, feature = "testkit"))]
@@ -38,7 +40,7 @@ use manifest::{FileEntry, Manifest, PublicKey, MAX_LATEST_BYTES};
 /// 캐시 폴더 아래 받은 설치 파일을 두는 폴더(모두 제거: `wipe::CACHE_ENTRIES`의 `updates`).
 pub const DIR_NAME: &str = "updates";
 /// 저절로 확인하는 간격.
-pub const AUTO_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+pub const AUTO_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 
 const LATEST_URL: &str = "https://raw.githubusercontent.com/doguri25/hwpro/updates/latest.json";
 const DOWNLOAD_BASE: &str = "https://github.com/doguri25/hwpro/releases/download";
@@ -184,6 +186,14 @@ pub struct UpdateStatus {
     pub checked_at: Option<u64>,
     /// 마지막 확인·받기·설치가 실패한 까닭. 새로 시작하면 지운다.
     pub error: Option<ErrorCode>,
+    /// 이번에 켜면서 새 판으로 바뀌었으면 바뀐 것. 아니면 `null`.
+    pub arrived: Option<Arrived>,
+}
+
+/// 새 판으로 바뀐 것을 알릴 때의 내용. 버전은 [`UpdateStatus::current`]다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Arrived {
+    pub notes: Vec<String>,
 }
 
 /// 받을 것 하나(서명이 맞은 목록에서 이 판의 갈래만 뽑은 것).
@@ -229,6 +239,9 @@ struct State {
     next_seq: u64,
     /// 모두 제거를 한 뒤: 이번 실행 동안 저절로 확인하지 않는다.
     paused: bool,
+    /// 켠 판을 견주었다(한 실행에 한 번).
+    compared: bool,
+    arrived: Option<Arrived>,
 }
 
 type Listener = Box<dyn Fn(&UpdateStatus) + Send + Sync>;
@@ -317,6 +330,7 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
             auto,
             checked_at: None,
             error: None,
+            arrived: None,
         };
     };
     let st = cfg.updater.lock();
@@ -343,7 +357,40 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
         auto,
         checked_at: st.checked_at,
         error: st.error,
+        arrived: st.arrived.clone(),
     }
+}
+
+/// 앱을 켤 때 한 번(`DocManager`를 만들 때): 지난번에 켠 판보다 높으면 "바뀌었다"고 담고, 지금 판을 적는다.
+/// `used_before`는 이 데이터 폴더를 전에 쓴 적이 있는가(켜기 전에 표식이 있었는가)다. `lastVersion`이 없던
+/// 데모 4까지와 처음 깐 것을 가른다. 업데이트를 받지 않는 판은 아무것도 하지 않고, 개발 서버의 가짜도 그렇다.
+pub(crate) fn arrive(cfg: &CoreConfig, used_before: bool) {
+    let Some(u) = cfg.update.as_ref().filter(|u| !u.is_fake()) else { return };
+    let mut st = cfg.updater.lock();
+    if std::mem::replace(&mut st.compared, true) {
+        return;
+    }
+    if settings::record_version(&cfg.data_dir, &u.current, used_before) {
+        st.arrived = Some(Arrived { notes: notes::current() });
+    }
+}
+
+/// 화면 시험용(개발 서버의 가짜): 받거나 깐 것이 없는 처음 상태로 되돌리고(장면끼리 상태를 나눠 쓴다),
+/// `arrived`면 "새 버전으로 바뀌었습니다"를 켠다.
+#[cfg(any(test, feature = "testkit"))]
+pub fn fake_reset(cfg: &CoreConfig, arrived: bool) {
+    if !cfg.update.as_ref().is_some_and(UpdateConfig::is_fake) {
+        return;
+    }
+    {
+        let mut st = cfg.updater.lock();
+        st.ready = None;
+        st.installing = Installing::No;
+        st.checked_at = None;
+        st.error = None;
+        st.arrived = arrived.then(|| Arrived { notes: notes::current() });
+    }
+    cfg.updater.notify(cfg);
 }
 
 /// 사람이 누른 확인(`update_check`). 뒤에서 돌고 곧바로 답한다. 새것이 있으면 받기까지 이어 간다.
@@ -758,11 +805,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_check_is_due_once_a_day() {
-        let day = AUTO_EVERY.as_millis() as u64;
+    fn auto_check_is_due_every_three_hours() {
+        assert_eq!(AUTO_EVERY, Duration::from_secs(3 * 60 * 60));
+        let every = AUTO_EVERY.as_millis() as u64;
         assert!(auto_due(None, 5));
-        assert!(!auto_due(Some(100), 100 + day - 1));
-        assert!(auto_due(Some(100), 100 + day));
+        assert!(!auto_due(Some(100), 100 + every - 1));
+        assert!(auto_due(Some(100), 100 + every));
         assert!(auto_due(Some(100), 99), "시계를 뒤로 돌림");
     }
 }
