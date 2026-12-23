@@ -1,11 +1,14 @@
-// 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)과 각주(N6 ①)의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
+// 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)과 각주(N6 ①), 글상자의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
 import type { Caret, CaretZone, MarginKind, NoNote, ZoneInfo } from '../protocol';
 
-/** 커서가 표 칸 안인가. 머리말·꼬리말·각주 자리에도 `cell`에 걸음이 있어 `cell`만으로는 표 칸과 가를 수 없다. */
+/** 커서가 표 칸 안인가. 머리말·꼬리말·각주·글상자 자리에도 `cell`에 걸음이 있어 `cell`만으로는 표 칸과 가를 수 없다. */
 export const inTableCell = (c: Caret | null | undefined): boolean => !!c && !c.zone && c.pos.cell.length > 0;
 
+/** 머리말이나 꼬리말인가(각주·글상자나 본문이면 거짓). */
+export const isMargin = (z: CaretZone | null | undefined): z is MarginKind => z === 'header' || z === 'footer';
+
 /** 커서가 머리말·꼬리말에 놓인 표의 칸 안인가: 머리말 걸음 뒤에 표 걸음이 하나 더 있다. */
-export const inMarginCell = (c: Caret | null | undefined): boolean => (c?.zone === 'header' || c?.zone === 'footer') && c.pos.cell.length > 1;
+export const inMarginCell = (c: Caret | null | undefined): boolean => isMargin(c?.zone) && c!.pos.cell.length > 1;
 
 export const MARGIN_NAMES: Readonly<Record<MarginKind, string>> = { header: '머리말', footer: '꼬리말' };
 
@@ -100,9 +103,26 @@ export const NOTE_TEXT = {
   summary: '각주에는 녹음 글을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
 } as const;
 
-/** 머리말·꼬리말이나 각주 안에서 안 되는 일의 까닭. */
+export const BOX_TEXT = {
+  /** 읽기 도구에 한 번. */
+  entered: '글상자. Esc로 본문에 돌아갑니다.',
+  /** 고친 글이 상자 밖으로 넘쳐 커서가 보이지 않는다. */
+  cut: '글상자보다 글이 길어 넘친 줄이 보이지 않습니다. 글은 그대로 저장됩니다.',
+  // ---- 그 안에서 아직 안 되는 일 ----
+  note: '글상자에는 아직 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  table: '글상자에서는 아직 표를 넣거나 고칠 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
+  picture: '글상자에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  style: '글상자에는 아직 스타일을 입힐 수 없습니다. 글자와 문단 모양은 바꿀 수 있습니다.',
+  pageBreak: '글상자에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
+  pageSetup: '글상자에서는 용지를 바꿀 수 없습니다. Esc로 본문에 나온 뒤 바꾸세요.',
+  pageNumber: '글상자에서는 쪽 번호를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  ai: '글상자의 글은 아직 AI로 고칠 수 없습니다.',
+  summary: '글상자에는 녹음 글을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+} as const;
+
+/** 머리말·꼬리말이나 각주, 글상자 안에서 안 되는 일의 까닭. */
 export const refusedIn = (z: CaretZone, what: 'table' | 'picture' | 'style' | 'pageBreak' | 'pageSetup' | 'ai' | 'summary'): string =>
-  (z === 'footnote' ? NOTE_TEXT : ZONE_TEXT)[what];
+  (z === 'footnote' ? NOTE_TEXT : z === 'textBox' ? BOX_TEXT : ZONE_TEXT)[what];
 
 /**
  * 띠 한 줄: 무엇에 들어와 있고, 고치면 어디까지 바뀌는가. 아직 없음 > 고칠 수 없음 > 감춤 > 이어받음 > 적용 쪽 가운데 하나만

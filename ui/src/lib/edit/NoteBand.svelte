@@ -1,11 +1,12 @@
 <script lang="ts">
   // 각주에 커서가 있는 동안의 덧그림: 그 각주의 왼쪽에 얇은 금과 "각주" 이름표, 그리고 지우기 단추 하나. 본문은 흐리지 않고, 단추
-  // 말고는 누르기도 막지 않는다. 단추는 글쇠로 닿지 않는다: 글쇠로는 입력 막대의 `/각주지우기`를 쓴다.
+  // 말고는 누르기도 막지 않는다. 단추는 글쇠로 닿지 않는다: 글쇠로는 입력 막대의 `/각주지우기`를 쓴다. 글상자는 테두리가 이미 있어
+  // 읽기 도구에 알리기만 한다.
   import type { Backend, DocId, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
   import type { PagePlace } from './geometry';
   import { noteMarks, type NoteMark } from './noteBand';
-  import { NOTE_TEXT } from './zoneText';
+  import { BOX_TEXT, NOTE_TEXT } from './zoneText';
 
   let { places, editor, backend, docId, ondrop }: {
     /** 보이는 쪽들의 자리. */
@@ -97,7 +98,7 @@
   >
 {/each}
 <!-- 읽기 도구에는 들어갈 때 한 번. 상자는 늘 있고 글만 바뀌어야 읽는다. -->
-<p class="note-say sr-only" role="status">{note === '' ? '' : NOTE_TEXT.entered}</p>
+<p class="note-say sr-only" role="status">{note !== '' ? NOTE_TEXT.entered : editor.caret?.zone === 'textBox' ? BOX_TEXT.entered : ''}</p>
 
 <style>
   .layer { position: absolute; inset: 0; pointer-events: none; }

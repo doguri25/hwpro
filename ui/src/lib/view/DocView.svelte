@@ -39,7 +39,7 @@
   import NoteBand from '../edit/NoteBand.svelte';
   import ZoneBand from '../edit/ZoneBand.svelte';
   import { keysFor } from '../keys';
-  import { NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
+  import { BOX_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
@@ -611,18 +611,19 @@
 
   /**
    * 지금 쪽의 아래 여백에 쪽 번호 판을 연다(막대 `/쪽번호`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false.
-   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣고, 각주 안이면 까닭을 말한다.
+   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣고, 각주나 글상자 안이면 까닭을 말한다.
    */
   export function pageNumber(): boolean | Promise<boolean> {
     if (mode === 'grid') {
       onnotice?.(PAGE_NUMBER_TEXT.grid);
       return false;
     }
-    if (inZone() === 'footnote') {
-      onnotice?.(NOTE_TEXT.pageNumber);
+    const inside = inZone();
+    if (isMargin(inside)) return zoneTool('page');
+    if (inside) {
+      onnotice?.((inside === 'footnote' ? NOTE_TEXT : BOX_TEXT).pageNumber);
       return false;
     }
-    if (inZone()) return zoneTool('page');
     const b = boxOf(curIndex);
     if (!editor || !b) return false;
     surface?.commitComposition(true);
@@ -645,7 +646,7 @@
 
   // ---- 머리말·꼬리말에 들어가 고치기(N5) ----
   const zone = $derived(editor?.zone ?? null);
-  /** 커서가 든 머리말·꼬리말·각주. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
+  /** 커서가 든 머리말·꼬리말·각주·글상자. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
   export function inZone(): CaretZone | null { return editor?.zoneKind ?? null; }
   /** 들어오기 전에 보던 곳(Esc가 되돌린다). */
   let zoneSpot: Spot | null = null;
@@ -675,7 +676,7 @@
     dropPicks();
     surface?.commitComposition(true);
     surface?.focusInput();
-    const spot = inZone() && inZone() !== 'footnote' ? zoneSpot : spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh);
+    const spot = isMargin(inZone()) ? zoneSpot : spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh);
     const r = await ed.enterZone(page, which, at, numberAsks);
     if (ed !== editor) return false;
     const ok = r === 'in' || r === 'draft';
@@ -694,13 +695,13 @@
     return b ? enterZone(b.index, which) : false;
   }
 
-  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주면 그 번호로(안 보이면 보이게). */
+  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주와 글상자면 그것이 달린 자리로(안 보이면 보이게). */
   async function leaveZone(): Promise<void> {
     const ed = editor;
     const was = zoneSpot;
-    const note = inZone() === 'footnote';
+    const margin = isMargin(inZone());
     await ed?.leaveZone();
-    if (!note) return backTo(was, ed);
+    if (margin) return backTo(was, ed);
     await tick();
     if (ed && ed === editor && ed.caret === ed.returned) revealCaret();
   }

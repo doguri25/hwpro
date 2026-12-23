@@ -173,8 +173,10 @@ export interface FakeMargin {
   fixed?: boolean;
   /** 표나 그림이 들었다: 홀짝으로 나눌 수 없다. */
   objects?: boolean;
-  /** 각주(`setNotes`)만: 번호가 달린 자리. */
+  /** 각주(`setNotes`)와 글상자(`setBox`)만: 그것이 달린 자리(글상자는 늘 본문). */
   mark?: FakeMark;
+  /** 글상자만: 쪽 안의 왼쪽 위(px)와 보이는 줄 수. 넘친 줄에는 커서 네모가 없다. */
+  frame?: { x: number; y: number; lines: number };
 }
 
 /** 각주 번호가 달린 자리: 본문이나 본문 표의 칸(`cell` 한 걸음). 칸의 글은 가짜 문서가 고치지 않아 칸의 번호는 움직이지 않는다. */
@@ -185,6 +187,9 @@ export interface FakeMark {
 }
 const markPos = ({ para, offset, cell }: FakeMark): TextPos => ({ section: 0, para, offset, cell: cell ?? [] });
 const samePath = (a: CellStep[], b: CellStep[]): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** 가짜 문서의 글상자 하나(`setBox`). */
+export type FakeBox = Required<Pick<FakeMargin, 'paras' | 'mark' | 'frame'>> & Pick<FakeMargin, 'locked'>;
 
 /** 가짜 문서의 각주 하나(`setNotes`). 첫 문단의 글은 핵심부처럼 번호 자리표와 빈칸 두 글자로 시작한다. */
 export type FakeNote = Required<Pick<FakeMargin, 'paras' | 'mark'>> & Pick<FakeMargin, 'locked'>;
@@ -205,15 +210,19 @@ const MARGIN_SLOTS = ['header', 'headerEven', 'footer', 'footerEven'] as const;
 type NoteSlot = `note${number}`;
 /** 머리말·꼬리말에 놓인 표의 칸(`setMarginCells`). 순번은 칸 번호다. */
 type CellSlot = `${MarginKind}Cell${number}`;
-type Slot = MarginSlot | NoteSlot | CellSlot;
+type Slot = MarginSlot | NoteSlot | CellSlot | 'box';
 /** 그 표는 머리말 첫 문단의 이 컨트롤이고, 칸들은 글의 오른쪽에 나란히 놓인다(px). */
 const MARGIN_TABLE = { control: 0, x: 300, width: 100 } as const;
 const cellOf = (s: Slot): number | null => (/Cell\d+$/.test(s) ? Number(s.split('Cell')[1]) : null);
 const NOTE_CONTROL = 100;
+/** 글상자는 그것이 달린 본문 문단의 컨트롤이다. */
+const BOX_CONTROL = 80;
+/** 글상자의 너비(글자 수). */
+const BOX_COLS = 20;
 /** 각주 첫 문단에서 커서가 설 수 있는 가장 앞 글자(번호 자리표와 빈칸 뒤). */
 export const FAKE_NOTE_START = 2;
 const isNote = (s: Slot | null): s is NoteSlot => !!s?.startsWith('note');
-const zoneOf = (s: Slot): CaretZone => (isNote(s) ? 'footnote' : slotKind(s));
+const zoneOf = (s: Slot): CaretZone => (isNote(s) ? 'footnote' : s === 'box' ? 'textBox' : slotKind(s));
 const notesIn = (margins: EditModel['margins']): FakeNote[] => (Object.keys(margins ?? {}) as Slot[]).filter(isNote).sort((a, b) => Number(a.slice(4)) - Number(b.slice(4))).map((k) => margins![k] as FakeNote);
 /** 각주들을 바꿔 끼운다. 순번은 놓인 차례다(핵심부가 다시 매기는 번호와 같다). */
 const withNotes = (margins: EditModel['margins'], notes: FakeNote[]): NonNullable<EditModel['margins']> => ({
@@ -246,14 +255,14 @@ const MARGIN_PAD = 20;
 const innerPos = (p: TextPos): TextPos => at0(p.cell.at(-1)!.para, p.offset);
 const outerPos = (which: Slot, p: TextPos, host: FakeMark = { para: 0, offset: 0 }): TextPos => {
   const cell = cellOf(which);
-  const control = isNote(which) ? NOTE_CONTROL + Number(which.slice(4)) : MARGIN_CONTROL[cell === null ? (which as MarginSlot) : slotKind(which as CellSlot)];
+  const control = isNote(which) ? NOTE_CONTROL + Number(which.slice(4)) : which === 'box' ? BOX_CONTROL : MARGIN_CONTROL[cell === null ? (which as MarginSlot) : slotKind(which as CellSlot)];
   const own = { control, cell: 0, para: cell === null ? p.para : 0 };
   return { section: 0, para: host.para, offset: p.offset, cell: cell === null ? [...(host.cell ?? []), own] : [own, { control: MARGIN_TABLE.control, cell, para: p.para }] };
 };
 
 /** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
 interface EditModel {
-  /** 머리말·꼬리말(`setMargin`)과 각주(`setNotes`). */
+  /** 머리말·꼬리말(`setMargin`)과 각주(`setNotes`), 글상자(`setBox`). */
   margins?: Partial<Record<Slot, FakeMargin>>;
   zoneRules?: FakeZoneRules;
   /** 머리말·꼬리말에 들어온 쪽(핵심부 `zone_page`). 본문이나 칸의 자리를 물으면 잊는다. */
@@ -875,6 +884,12 @@ export class FakeBackend implements AppBackend {
     m.margins = withNotes(m.margins, notes);
   }
 
+  /** 글상자를 둔다. 줄마다 글자 하나 높이이고 너비는 글자 스무 자다. */
+  setBox(docId: DocId, box: FakeBox): void {
+    const m = this.model(docId);
+    m.margins = { ...m.margins, box };
+  }
+
   /** 지금 각주들: 번호가 달린 본문 자리와 글(번호 자리표는 뺀다). */
   notesOf(docId: DocId): { para: number; offset: number; text: string }[] {
     return notesIn(this.model(docId).margins).map((n) => ({ ...n.mark, text: n.paras.join('\n').slice(FAKE_NOTE_START) }));
@@ -885,7 +900,7 @@ export class FakeBackend implements AppBackend {
     this.model(docId).zoneRules = rules;
   }
 
-  /** 지금 머리말(꼬리말)의 문단들(조합 중이면 임시 글이 들어 있다). 없으면 빈 배열. 짝수 쪽용은 `headerEven`·`footerEven`, 각주는 `note0`부터. */
+  /** 지금 머리말(꼬리말)의 문단들(조합 중이면 임시 글이 들어 있다). 없으면 빈 배열. 짝수 쪽용은 `headerEven`·`footerEven`, 각주는 `note0`부터, 글상자는 `box`. */
   marginTextOf(docId: DocId, which: Slot): string[] {
     return this.marginParas(this.model(docId), which);
   }
@@ -1154,7 +1169,7 @@ export class FakeBackend implements AppBackend {
 
   // ---- 머리말·꼬리말 자리(N5) ----
 
-  /** 머리말·꼬리말·각주 자리면 그것. */
+  /** 머리말·꼬리말·각주·글상자 자리면 그것. */
   private marginOf(m: EditModel, p: TextPos): Slot | null {
     if (p.section !== 0 || p.cell.length === 0) return null;
     const [last, ...hosts] = [p.cell[p.cell.length - 1], ...p.cell.slice(0, -1)];
@@ -1162,6 +1177,7 @@ export class FakeBackend implements AppBackend {
     const mark = last.cell === 0 ? m.margins?.[note]?.mark : undefined;
     if (mark && mark.para === p.para && samePath(mark.cell ?? [], hosts)) return note;
     if (p.cell[0].cell !== 0) return null;
+    if (p.cell.length === 1 && p.cell[0].control === BOX_CONTROL) return m.margins?.box?.mark?.para === p.para ? 'box' : null;
     if (p.cell.length > 1) {
       const kind = (['header', 'footer'] as const).find((w) => MARGIN_CONTROL[w] === p.cell[0].control);
       const slot: CellSlot = `${kind ?? 'header'}Cell${p.cell[1].cell}`;
@@ -1216,6 +1232,13 @@ export class FakeBackend implements AppBackend {
       const row = lines.findIndex((l) => l.slot === which && l.para === innerPos(p).para);
       const { offset } = afterNumber(which, innerPos(p));
       return { page, x: FAKE_MODEL.originX + offset * FAKE_MODEL.charWidth, y: top + row * FAKE_MODEL.lineHeight, height: FAKE_MODEL.lineHeight };
+    }
+    if (which === 'box') {
+      const { x, y, lines } = z.frame!;
+      const { para, offset } = innerPos(p);
+      if (para >= lines) return null;
+      const page = pageStarts(m.shapes).findLastIndex((s) => s <= z.mark!.para);
+      return { page, x: x + offset * FAKE_MODEL.charWidth, y: y + para * FAKE_MODEL.lineHeight, height: FAKE_MODEL.lineHeight };
     }
     const at = m.zonePage ?? 0;
     const page = pageStarts(m.shapes)
@@ -1281,7 +1304,7 @@ export class FakeBackend implements AppBackend {
     }
     const found = this.marginOf(m, c.at);
     if (!found) throw fail('BAD_POSITION');
-    if (isNote(found) || cellOf(found) !== null) throw fail('ZONE_UNSUPPORTED');
+    if (isNote(found) || found === 'box' || cellOf(found) !== null) throw fail('ZONE_UNSUPPORTED');
     const slot = found as MarginSlot;
     const z = margins[slot]!;
     if (z.locked || z.fixed) throw fail('PART_LOCKED');
@@ -1364,7 +1387,7 @@ export class FakeBackend implements AppBackend {
     return slotsOf(which).find((s) => m.margins?.[s] && this.marginOn(m.margins[s], page)) ?? null;
   }
 
-  /** 머리말·꼬리말·각주 안의 고침: 그 문단 목록만 든 작업 사본에 본문과 같은 명령을 적용한다. */
+  /** 머리말·꼬리말·각주·글상자 안의 고침: 그 문단 목록만 든 작업 사본에 본문과 같은 명령을 적용한다. */
   private editMargin(e: Entry, m: EditModel, which: Slot, cmds: EditCmd[]): EditResult {
     const z = m.margins![which]!;
     const paras = [...z.paras];
@@ -1380,7 +1403,7 @@ export class FakeBackend implements AppBackend {
     let first: TextPos | null = null;
     for (const c of cmds) {
       let own: EditCmd;
-      if (isNote(which) && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
+      if ((isNote(which) || which === 'box') && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
       else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas') own = { ...c, start: inside(c.start), end: inside(c.end) };
@@ -2908,6 +2931,18 @@ export class FakeBackend implements AppBackend {
         m.zonePage = null;
         return { pos, rect: this.anyRect(m, pos), zone: 'footnote' };
       }
+      const box = m.margins?.box;
+      const f = box?.frame;
+      if (f && pageStarts(m.shapes).findLastIndex((s) => s <= box.mark!.para) === page) {
+        const [col, para] = [Math.floor((x - f.x) / FAKE_MODEL.charWidth), Math.floor((y - f.y) / FAKE_MODEL.lineHeight)];
+        if (col >= 0 && col < BOX_COLS && para >= 0 && para < f.lines) {
+          const texts = this.marginParas(m, 'box');
+          const row = Math.min(para, texts.length - 1);
+          const pos = this.outer(m, 'box', at0(row, Math.min(col, cpLen(texts[row]))));
+          m.zonePage = null;
+          return { pos, rect: this.anyRect(m, pos), zone: 'textBox' };
+        }
+      }
       const line = Math.floor((y - FAKE_MODEL.originY) / FAKE_MODEL.lineHeight);
       if (y < FAKE_MODEL.originY || line >= FAKE_MODEL.parasPerPage) return null;
       const starts = pageStarts(m.shapes);
@@ -2944,8 +2979,8 @@ export class FakeBackend implements AppBackend {
     return this.request('doc_select', { docId, anchor, focus }, docId, (_e, m) => {
       const which = this.marginOf(m, anchor);
       const to = this.marginOf(m, focus);
-      // 본문에서 각주까지 고르면 그 번호가 달린 자리에서 멈춘다.
-      if (which === null && isNote(to)) focus = markPos(m.margins![to]!.mark!);
+      // 본문에서 각주나 글상자까지 고르면 그것이 달린 자리에서 멈춘다.
+      if (which === null && (isNote(to) || to === 'box')) focus = markPos(m.margins![to]!.mark!);
       else if (which !== to) throw fail('BAD_POSITION');
       if (which === null && isNote(to) && focus.cell.length > 0) {
         if (!samePath(anchor.cell, focus.cell)) throw fail('BAD_POSITION');
