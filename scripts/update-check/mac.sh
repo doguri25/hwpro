@@ -21,11 +21,12 @@ mkdir -p "$out/new"; LC_ALL=en_US.UTF-8 tar -xzf "$out/new.tar.gz" -C "$out/new"
 sum() { shasum -a 256 "$1"/Contents/MacOS/* | cut -c1-64; }
 want="$(sum "$out"/new/*.app)"
 was="$(sum "$UPDATE_OLD_APP")"
-running() { pgrep -f "$app/Contents/MacOS/" || true; }
+running() { pgrep -x bitgeul || true; }   # 경로의 한글은 맥이 풀어 적어 견줄 수 없다
 shot() { screencapture -x "$out/$1.png" || true; }
 setup() {
   local pid; pid="$(running)"; [ -z "$pid" ] || kill $pid || true
-  sleep 2; rm -rf "$app" "$data"
+  local n; for n in $(seq 20); do [ -z "$(running)" ] && break; sleep 1; done
+  rm -rf "$app" "$data"
   ditto "$UPDATE_OLD_APP" "$app"
   # 사파리로 받아 "그래도 열기"를 누른 앱과 같은 표시.
   xattr -w com.apple.quarantine "01e3;$(printf %x "$(date +%s)");Safari;" "$app"
@@ -50,13 +51,19 @@ if setup press; then
   shot press-1; old="$(running)"
   "$out/press" $id "다시 켜기" || { echo "[press] 알약을 찾지 못함"; bad=1; }
   for i in $(seq 40); do p="$(running)"; [ -n "$p" ] && [ "$p" != "$old" ] && break; sleep 1; done
-  sleep 6; shot press-2; echo "[press] 앞 번호 $old, 지금 번호 $(running)"; judge press
+  sleep 6; shot press-2; p="$(running)"; echo "[press] 앞 번호 $old, 지금 번호 $p"; judge press
+  { [ -n "$p" ] && [ "$p" != "$old" ]; } || { echo "[press] 다시 켜지지 않음"; bad=1; }
 else shot press-1; bad=1; fi
 
 if setup quit; then
   osascript -e "quit app id \"$id\"" || true
   for i in $(seq 40); do [ -z "$(running)" ] && break; sleep 1; done
-  echo "[quit] 꺼짐 $i초, 남은 번호 '$(running)'"; judge quit
-  open -a "$app"; sleep 8; shot quit-2; echo "[quit] 다시 연 번호 $(running)"
+  echo "[quit] 꺼짐 ${i}초, 남은 번호 '$(running)'"; judge quit
+  open -a "$app"; sleep 8; shot quit-2; p="$(running)"; echo "[quit] 다시 연 번호 $p"; [ -n "$p" ] || bad=1
 else shot quit-1; bad=1; fi
+
+# 옮기지 않고 dmg 안에서 바로 연 앱. 깔 수 없는 자리이므로 화면만 남긴다.
+pid="$(running)"; [ -z "$pid" ] || kill $pid || true; sleep 3; rm -rf "$app" "$data"
+open -a "$UPDATE_OLD_APP"; sleep 40; shot dmg-1
+"$out/press" $id "다시 켜기" || true; sleep 5; shot dmg-2; echo "[dmg] 도는 자리 $(ps -o comm= -p "$(running)" 2>/dev/null || true)"
 exit $bad

@@ -64,13 +64,13 @@ jobs:
 
   update:
     name: 업데이트 ${{ matrix.os }}
-    if: false
+    if: ${{ inputs.update_from != '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v4
       - name: 업데이트 보기
@@ -87,7 +87,7 @@ jobs:
 
   app:
     name: 진짜 앱 ${{ matrix.os }}
-    if: ${{ inputs.app_ref != '' || inputs.update_from != '' }}
+    if: ${{ inputs.app_ref != '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
