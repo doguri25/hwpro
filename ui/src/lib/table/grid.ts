@@ -11,6 +11,15 @@ export interface Grid {
   cells: TableCellBox[];
 }
 
+/** 가로 금 하나(쪽 px). `row` 줄의 아래 끝이고 `h`는 그 줄의 높이다. */
+export interface RowLine {
+  row: number;
+  y: number;
+  left: number;
+  right: number;
+  h: number;
+}
+
 /** 세로 금 하나(쪽 px). line은 1..=cols(오른쪽 끝 금이 cols). */
 export interface Line {
   line: number;
@@ -134,4 +143,28 @@ export function lines(table: Grid): Line[] {
     });
   }
   return out;
+}
+
+/** 줄마다 그 줄에만 있는 칸의 높이(쪽 px). 합친 칸뿐인 줄은 없다. */
+export function rowHeights(table: Grid): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const c of table.cells) if (c.rowSpan === 1) out.set(c.row, Math.max(out.get(c.row) ?? 0, c.h));
+  return out;
+}
+
+/**
+ * 한 쪽 조각의 가로 금. 앞뒤 줄이 같은 쪽에 있는 줄(또는 표의 첫 줄·끝 줄)만이다: 쪽에서 나뉜 줄은 이 쪽에 보이는 만큼만
+ * 높이로 오므로 끌 수 없다. 끝 줄이 다음 쪽(`next`)에도 있으면 나뉜 것이다.
+ */
+export function rowLines(part: Grid, next: Grid | null = null): RowLine[] {
+  const here = new Set(part.cells.flatMap((c) => Array.from({ length: c.rowSpan }, (_, i) => c.row + i)));
+  const out: RowLine[] = [];
+  for (const [row, h] of rowHeights(part)) {
+    if ((row > 0 && !here.has(row - 1)) || (row < part.rows - 1 && !here.has(row + 1))) continue;
+    if (row === part.rows - 1 && next?.cells.some((c) => c.row === row)) continue;
+    const cs = part.cells.filter((c) => c.row + c.rowSpan - 1 === row);
+    const own = cs.find((c) => c.rowSpan === 1)!;
+    out.push({ row, y: own.y + h, left: Math.min(...cs.map((c) => c.x)), right: Math.max(...cs.map((c) => c.x + c.w)), h });
+  }
+  return out.sort((a, b) => a.row - b.row);
 }

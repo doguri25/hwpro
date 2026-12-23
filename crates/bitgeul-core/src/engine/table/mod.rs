@@ -16,12 +16,13 @@ use super::edit::{Applied, Undo};
 use super::error::EngineError;
 use super::journal::{EditJournal, JournalSnapshot};
 use crate::protocol::{
-    CellRange, CellSel, CellStep, EditCmd, ErrorCode, TableRef, TextPos, SPLIT_MAX, TABLE_MAX_COLS,
+    CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, TableRef, TextPos, ROW_HEIGHT_HU, SPLIT_MAX, TABLE_MAX_COLS,
     TABLE_MAX_ROWS,
 };
 
 pub(crate) mod create;
 pub(crate) mod grid;
+pub(crate) mod height;
 pub(crate) mod look;
 pub(crate) mod merge;
 pub(crate) mod paint;
@@ -44,6 +45,8 @@ pub(crate) fn is_table_cmd(cmd: &EditCmd) -> bool {
             | EditCmd::TableAlign { .. }
             | EditCmd::TablePad { .. }
             | EditCmd::TableTitle { .. }
+            | EditCmd::TableRowHeight { .. }
+            | EditCmd::TableEqualize { .. }
             | EditCmd::TableCreate { .. }
             | EditCmd::TableDelete { .. }
     )
@@ -64,6 +67,8 @@ pub(crate) fn table_of(cmd: &EditCmd) -> Option<&TableRef> {
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
         | EditCmd::TableTitle { table, .. }
+        | EditCmd::TableRowHeight { table, .. }
+        | EditCmd::TableEqualize { table, .. }
         | EditCmd::TableDelete { table } => Some(table),
         _ => None,
     }
@@ -104,6 +109,16 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         }
         EditCmd::TablePad { pad, .. } => look::check_pad(pad),
         EditCmd::TableBorder { line: Some(line), .. } => paint::check_line(line),
+        EditCmd::TableRowHeight { top, bottom, height, .. } if top > bottom || !ROW_HEIGHT_HU.contains(height) => {
+            Err(bad_args("줄 범위 순서 또는 높이"))
+        }
+        EditCmd::TableEqualize { range, axis, .. } => {
+            let many = match axis {
+                EqualAxis::Width => range.left < range.right,
+                EqualAxis::Height => range.top < range.bottom,
+            };
+            if range_ordered(range) && many { Ok(()) } else { Err(bad_args("같게 나눌 칸이 하나")) }
+        }
         // 나누기 수는 1~10, 둘 다 1이면 나눌 것이 없다(합침 풀기는 `into: None`).
         EditCmd::TableSplit { into: Some([n, m]), .. } if *n < 1 || *m < 1 || *n > SPLIT_MAX || *m > SPLIT_MAX || (*n == 1 && *m == 1) => {
             Err(bad_args("나누기 수"))
@@ -132,7 +147,10 @@ pub(crate) fn exec_table(
         | EditCmd::TableDeleteRows { .. }
         | EditCmd::TableDeleteCols { .. } => rows::exec(core, journal, cmd),
         EditCmd::TableMerge { .. } | EditCmd::TableSplit { .. } => merge::exec(core, journal, cmd),
-        EditCmd::TableMoveLine { .. } => width::exec(core, journal, cmd),
+        EditCmd::TableMoveLine { .. } | EditCmd::TableEqualize { axis: EqualAxis::Width, .. } => width::exec(core, journal, cmd),
+        EditCmd::TableRowHeight { .. } | EditCmd::TableEqualize { axis: EqualAxis::Height, .. } => {
+            height::exec(core, journal, cmd)
+        }
         EditCmd::TableFill { .. } | EditCmd::TableBorder { .. } => paint::exec(core, journal, cmd),
         EditCmd::TableAlign { .. } | EditCmd::TablePad { .. } | EditCmd::TableTitle { .. } => look::exec(core, journal, cmd),
         EditCmd::TableCreate { .. } => create::exec_create(core, journal, cmd),
@@ -216,9 +234,11 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         | EditCmd::TableFill { range, .. }
         | EditCmd::TableBorder { range, .. }
         | EditCmd::TableAlign { range, .. }
-        | EditCmd::TablePad { range, .. } => in_range(range),
+        | EditCmd::TablePad { range, .. }
+        | EditCmd::TableEqualize { range, .. } => in_range(range),
         EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
         EditCmd::TableTitle { rows: n, .. } => *n <= rows,
+        EditCmd::TableRowHeight { bottom, .. } => *bottom < rows,
         EditCmd::TableMoveLine { line, .. } => (1..=cols).contains(line),
         _ => true,
     };

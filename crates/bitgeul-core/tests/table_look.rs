@@ -12,9 +12,8 @@ use std::time::Duration;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::Need;
 use bitgeul_core::protocol::{
-    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, ErrorCode, LineStyle, PicRef, TableRef, TextPos,
-    BORDER_WIDTHS, CELL_PAD_MAX_HU,
-    TITLE_ROWS_MAX,
+    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, LineStyle, PicRef, TableRef,
+    TextPos, BORDER_WIDTHS, CELL_PAD_MAX_HU, ROW_HEIGHT_HU, TITLE_ROWS_MAX,
 };
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
@@ -167,6 +166,146 @@ fn a_tall_cell_shows_the_alignment() {
     });
     assert!(ys[0] + 5.0 < ys[1] && ys[1] + 5.0 < ys[2], "{ys:?}");
     assert!((ys[1] - (ys[0] + ys[2]) / 2.0).abs() < 1.0, "{ys:?}");
+}
+
+/// 그 줄에만 있는 칸들의 그린 높이(1/10px).
+fn row_height(e: &mut DocEngine, t: &TableRef, row: u16) -> i64 {
+    let n = e.core_for_test().page_count();
+    let pages: Vec<u32> = (0..n).collect();
+    let all = e.tables(&pages).unwrap().pages.into_iter().flat_map(|p| p.tables).filter(|x| x.at == *t);
+    let cell = all.flat_map(|x| x.cells).find(|c| c.row == row && c.row_span == 1).expect("줄에만 있는 칸");
+    (f64::from(cell.h) * 10.0).round() as i64
+}
+
+fn row_heights(e: &mut DocEngine, t: &TableRef, rows: std::ops::RangeInclusive<u16>) -> Vec<i64> {
+    rows.map(|r| row_height(e, t, r)).collect()
+}
+
+/// 바란 높이가 화면과 저장본에 그대로 나오고, 글보다 낮추면 글 높이에서 멈춘다. 걸친 합친 칸도 같이 늘고 준다.
+#[test]
+fn row_height_is_what_was_asked() {
+    everywhere(|e, o, t, _, what| {
+        let text = row_heights(e, &t, 0..=1);
+        let set = |height| EditCmd::TableRowHeight { table: t.clone(), top: 0, bottom: 1, height };
+        for (height, want) in [(3000, 400), (6000, 800), (2250, 300)] {
+            let mut e = DocEngine::open(o).unwrap();
+            apply(&mut e, &set(9000));
+            let r = apply(&mut e, &set(height));
+            assert_eq!(r.cells, None, "{what}");
+            assert_eq!(row_heights(&mut e, &t, 0..=1), [want; 2], "{what}");
+            let rev = e.revision();
+            apply(&mut e, &set(height));
+            assert_eq!(e.revision(), rev, "{what}: 같은 높이는 할 일이 없다");
+            e.undo(1).unwrap().expect("되돌림");
+            e.undo(2).unwrap().expect("되돌림");
+            apply(&mut e, &set(height));
+            saves_and_undoes(&mut e, o, &what);
+        }
+        apply(e, &set(9000));
+        apply(e, &set(*ROW_HEIGHT_HU.start()));
+        assert_eq!(row_heights(e, &t, 0..=1), text, "{what}: 글보다 낮아지지 않는다");
+        let mut code = |top, bottom, height| {
+            let cmd = EditCmd::TableRowHeight { table: t.clone(), top, bottom, height };
+            e.apply(&[cmd], 0).expect_err("거절").code
+        };
+        assert_eq!(code(1, 0, 3000), ErrorCode::BadArgs);
+        assert_eq!(code(0, 0, ROW_HEIGHT_HU.start() - 1), ErrorCode::BadArgs);
+        assert_eq!(code(0, 0, ROW_HEIGHT_HU.end() + 1), ErrorCode::BadArgs);
+        assert_eq!(code(0, 9, 3000), ErrorCode::BadPosition);
+    });
+}
+
+fn equalize(t: &TableRef, range: CellRange, axis: EqualAxis) -> EditCmd {
+    EditCmd::TableEqualize { table: t.clone(), range, axis }
+}
+
+/// 높이의 합은 그대로 두고 고르게 나눈다. 글이 평균보다 높은 줄이 있으면 모두 그 높이다.
+#[test]
+fn rows_become_equally_tall() {
+    everywhere(|e, o, t, _, what| {
+        let two = equalize(&t, rg(0, 0, 1, 0), EqualAxis::Height);
+        let rev = e.revision();
+        apply(e, &two);
+        assert_eq!(e.revision(), rev, "{what}: 이미 같다");
+        apply(e, &EditCmd::TableRowHeight { table: t.clone(), top: 0, bottom: 0, height: 3000 });
+        let before = row_heights(e, &t, 0..=1);
+        apply(e, &two);
+        let now = row_heights(e, &t, 0..=1);
+        let mean = (before[0] + before[1]) / 2;
+        assert!(before[0] != before[1] && now[0] == now[1] && (now[0] - mean).abs() <= 1, "{what}: {before:?} -> {now:?}");
+        let out = save(e).unwrap();
+        assert_eq!(row_heights(&mut DocEngine::open(&out).unwrap(), &t, 0..=1), now, "{what}: 저장본");
+        e.undo(1).unwrap().expect("되돌림");
+        assert_eq!(row_heights(e, &t, 0..=1), before, "{what}: 되돌림");
+        e.redo(2).unwrap().expect("다시 하기");
+        assert_eq!(row_heights(e, &t, 0..=1), now, "{what}: 다시 하기");
+        while e.undo(3).unwrap().is_some() {}
+        assert!(save(e).unwrap() == o, "{what}: 받은 바이트");
+    });
+    for hwpx in [false, true] {
+        // 큰 표의 맨 아래 줄은 안에 표가 있어 높다.
+        let o = table_fixture2(hwpx);
+        let mut e = DocEngine::open(&o).unwrap();
+        let before = row_heights(&mut e, &main_t(), 2..=3);
+        apply(&mut e, &equalize(&main_t(), rg(2, 1, 3, 1), EqualAxis::Height));
+        let now = row_heights(&mut e, &main_t(), 2..=3);
+        assert!(before[0] * 2 < before[1] && now.iter().all(|h| (h - before[1]).abs() <= 1), "hwpx={hwpx}: {before:?} -> {now:?}");
+        saves_and_undoes(&mut e, &o, "높은 글");
+    }
+}
+
+/// 고른 세로줄만 같은 너비로 나누고, 표의 너비와 다른 세로줄은 그대로다.
+#[test]
+fn columns_become_equally_wide() {
+    everywhere(|e, o, t, _, what| {
+        let last = table(e.core_for_test(), &t).col_count - 1;
+        let widths = |e: &mut DocEngine| {
+            let tables = e.tables(&[0]).unwrap().pages.remove(0).tables;
+            let mut cells = tables.into_iter().find(|x| x.at == t).unwrap().cells;
+            cells.retain(|c| c.col_span == 1 && c.row + c.row_span > last.min(1));
+            cells.sort_by_key(|c| c.col);
+            cells.iter().map(|c| (c.col, (f64::from(c.w) * 10.0).round() as i64)).collect::<Vec<_>>()
+        };
+        let first = widths(e);
+        apply(e, &EditCmd::TableMoveLine { table: t.clone(), line: 1, delta: 1500 });
+        assert_ne!(widths(e), first, "{what}");
+        let r = apply(e, &equalize(&t, rg(0, 0, 0, 1), EqualAxis::Width));
+        assert_eq!(r.cells, None);
+        let now = widths(e);
+        assert!(now.iter().zip(&first).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() <= 1), "{what}: {first:?} -> {now:?}");
+        let rev = e.revision();
+        apply(e, &equalize(&t, rg(0, 0, 0, 1), EqualAxis::Width));
+        assert_eq!(e.revision(), rev, "{what}: 이미 같다");
+        let out = save(e).unwrap();
+        assert_eq!(widths(&mut DocEngine::open(&out).unwrap()), now, "{what}: 저장본");
+        while e.undo(1).unwrap().is_some() {}
+        assert!(save(e).unwrap() == o, "{what}: 받은 바이트");
+        let mut code = |range, axis| e.apply(&[equalize(&t, range, axis)], 0).expect_err("거절").code;
+        assert_eq!(code(rg(0, 0, 1, 0), EqualAxis::Width), ErrorCode::BadArgs);
+        assert_eq!(code(rg(0, 0, 0, 1), EqualAxis::Height), ErrorCode::BadArgs);
+        assert_eq!(code(rg(0, 0, 0, 9), EqualAxis::Width), ErrorCode::BadPosition);
+    });
+    // 줄마다 금이 다른 표는 어느 금을 맞출지 알 수 없다.
+    let (o, t) = long_table(false, 3, |m| {
+        m.cells[0].width += 900;
+        m.cells[1].width -= 900;
+    });
+    let err = DocEngine::open(&o).unwrap().apply(&[equalize(&t, rg(0, 0, 0, 1), EqualAxis::Width)], 0).expect_err("거절");
+    assert_eq!(err.code, ErrorCode::BadArgs);
+}
+
+/// 쪽을 넘는 표에서도 되풀이된 제목 줄에 속지 않고 줄 높이를 잰다.
+#[test]
+fn rows_on_the_next_page_become_equally_tall() {
+    let (o, t) = long_table(false, 100, |_| ());
+    let mut e = DocEngine::open(&o).unwrap();
+    apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 1 });
+    apply(&mut e, &EditCmd::TableRowHeight { table: t.clone(), top: 70, bottom: 70, height: 6000 });
+    let before = row_heights(&mut e, &t, 70..=71);
+    apply(&mut e, &equalize(&t, rg(70, 0, 71, 0), EqualAxis::Height));
+    let now = row_heights(&mut e, &t, 70..=71);
+    assert!(before[0] == 800 && now[0] == now[1] && (now[0] - (before[0] + before[1]) / 2).abs() <= 1, "{before:?} -> {now:?}");
+    save(&mut e).expect("저장");
 }
 
 /// 가장 굵은 선을 그어도 저장본의 칸이 화면과 같은 자리에 있다.
@@ -454,9 +593,93 @@ fn run(o: Vec<u8>) -> Vec<(&'static str, String)> {
     out
 }
 
+/// 첫 열린 최상위 표에서 줄 높이와 같게 나누기를 해 본다. 화면·저장본·바란 값을 견준다.
+fn run_sizes(o: Vec<u8>) -> Vec<(&'static str, String)> {
+    let Ok(mut e) = DocEngine::open(&o) else { return vec![("열기", "안 됨".into())] };
+    let Some(base) = e.editability().editable.then(|| e.ensure_base_for_test().ok()).flatten() else { return vec![("열기", "못 고침".into())] };
+    let core = e.core_for_test();
+    let open = core.document().sections.iter().enumerate().find_map(|(s, sec)| {
+        sec.paragraphs.iter().enumerate().find_map(|(p, para)| {
+            let free = base.unit_open(s as u32, p as u32) && !base.lock_at(s as u32, p as u32, &[], Need::Whole);
+            let control = para.controls.iter().position(|c| matches!(c, Control::Table(t) if t.row_count > 1 && t.col_count > 1))?;
+            free.then(|| PicRef { section: s as u32, para: p as u32, cell: vec![], control: control as u32 })
+        })
+    });
+    let Some(t) = open else { return vec![("열기", "열린 표 없음".into())] };
+    let page = core.get_page_of_position_native(t.section as usize, t.para as usize).unwrap();
+    let page = serde_json::from_str::<serde_json::Value>(&page).unwrap()["page"].as_u64().unwrap() as u32;
+    // 표가 한 쪽에 다 있을 때만 잰다. 줄마다의 높이와 맨 위 줄부터 만난 세로 칸 너비.
+    let measure = |e: &mut DocEngine| -> Option<(Vec<Option<f32>>, Vec<Option<f32>>)> {
+        let n = e.core_for_test().page_count();
+        let on = |e: &mut DocEngine, p: u32| e.tables(&[p]).ok()?.pages.into_iter().flat_map(|p| p.tables).find(|x| x.at == t);
+        let item = on(e, page).filter(|_| page + 1 >= n || on(e, page + 1).is_none())?;
+        let (mut rows, mut cols) = (vec![None; usize::from(item.rows)], vec![None; usize::from(item.cols)]);
+        for c in &item.cells {
+            if c.row_span == 1 {
+                rows[usize::from(c.row)] = Some(c.h);
+            }
+            if c.col_span == 1 {
+                cols[usize::from(c.col)] = Some(c.w);
+            }
+        }
+        Some((rows, cols))
+    };
+    let Some((rows, cols)) = measure(&mut e) else { return vec![("열기", "쪽을 넘는 표".into())] };
+    let Some((row, h)) = rows.iter().enumerate().skip(rows.len() / 2).find_map(|(i, h)| Some((i as u16, (*h)?))) else {
+        return vec![("열기", "합친 줄뿐".into())];
+    };
+    let mut out = Vec::new();
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    let mut act = |what: &'static str, cmd: EditCmd, good: &dyn Fn(&[Option<f32>], &[Option<f32>]) -> Option<String>| {
+        let mut e = DocEngine::open(&o).unwrap();
+        if let Err(x) = e.apply(&[cmd], 0) {
+            return out.push((what, format!("거절 {:?}", x.code)));
+        }
+        let Some(now) = measure(&mut e) else { return out.push((what, "쪽을 넘게 됨".into())) };
+        let screen = good(&now.0, &now.1).unwrap_or("맞음".into());
+        let saved = match save(&mut e) {
+            Err(why) => format!("저장 거절 {why}"),
+            Ok(b) => match DocEngine::open(&b).ok().and_then(|mut e| measure(&mut e)) {
+                Some(then) => {
+                    let same = |a: &[Option<f32>], b: &[Option<f32>]| a.iter().zip(b).all(|(a, b)| near(a.unwrap_or(0.0), b.unwrap_or(0.0)));
+                    if same(&then.0, &now.0) && same(&then.1, &now.1) { "저장본 같음".into() } else { "저장본 다름".into() }
+                }
+                None => "저장본에서 쪽을 넘음".to_string(),
+            },
+        };
+        out.push((what, format!("화면 {screen}, {saved}")));
+    };
+    let set = |height: f32| EditCmd::TableRowHeight { table: t.clone(), top: row, bottom: row, height: (height * 75.0) as u32 };
+    let i = usize::from(row);
+    let one = |want: f32| move |rows: &[Option<f32>], _: &[Option<f32>]| (!near(rows[i].unwrap(), want)).then(|| "바란 값과 다름".to_string());
+    act("10mm 높게", set(h + 37.8), &one(h + 37.8));
+    act("20% 낮게", set((h * 0.8).max(3.0)), &|rows, _| {
+        let now = rows[i].unwrap();
+        (!near(now, h * 0.8)).then(|| if near(now, h) { "글에 막혀 그대로" } else if now < h { "글까지 낮아짐" } else { "도리어 높아짐" }.to_string())
+    });
+    let even = |v: &[Option<f32>]| {
+        let v: Vec<f32> = v.iter().copied().flatten().collect();
+        (!v.iter().all(|x| near(*x, v[0]))).then(|| "안 고름".to_string())
+    };
+    let whole = rg(0, 0, rows.len() as u16 - 1, cols.len() as u16 - 1);
+    act("높이 같게", equalize(&t, whole, EqualAxis::Height), &|rows, _| even(rows));
+    act("너비 같게", equalize(&t, whole, EqualAxis::Width), &|_, cols| even(cols));
+    out
+}
+
+#[test]
+#[ignore = "표본: BITGEUL_CORPUS_DIR"]
+fn corpus_sizes() {
+    over_corpus(run_sizes);
+}
+
 #[test]
 #[ignore = "표본: BITGEUL_CORPUS_DIR"]
 fn corpus_keeps_table_looks() {
+    over_corpus(run);
+}
+
+fn over_corpus(run: fn(Vec<u8>) -> Vec<(&'static str, String)>) {
     let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
     let var = |k: &str| std::env::var(k).ok();
     let shard = var("BITGEUL_CORPUS_SHARD").and_then(|v| v.split_once('/').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((0usize, 1usize));

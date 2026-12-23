@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { TableCellBox, TableRef } from '../protocol';
-import { clamp, mmText, nearLine, newWidths, toCmd, type LineTable } from './lineDrag';
+import { clamp, mmText, nearLine, newWidths, rowHeight, toCmd, toRowCmd, type LineTable } from './lineDrag';
 
 const ref: TableRef = { section: 0, para: 1, cell: [], control: 0 };
 const pos = { section: 0, para: 1, offset: 0, cell: [] };
@@ -15,6 +15,13 @@ const table: LineTable = {
 };
 
 describe('lineDrag', () => {
+  test('a dragged row gets its drawn height plus the move, never outside the allowed range', () => {
+    expect(toRowCmd(ref, 1, 20, 2)).toBeNull();
+    expect(toRowCmd(ref, 1, 20, 10)).toEqual({ kind: 'TableRowHeight', table: ref, top: 1, bottom: 1, height: 2250 });
+    expect(toRowCmd(ref, 1, 20, -500)).toMatchObject({ height: 200 });
+    expect(toRowCmd(ref, 1, 20, 5000)).toMatchObject({ height: 56693 });
+    expect(rowHeight(20, 5)).toBe(25);
+  });
   test('near inner line and right edge', () => {
     expect(nearLine(table, 202, 110)?.line).toBe(1);
     expect(nearLine(table, 297, 130)?.line).toBe(2);

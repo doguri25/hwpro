@@ -129,6 +129,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
         | EditCmd::TableTitle { table, .. }
+        | EditCmd::TableRowHeight { table, .. }
+        | EditCmd::TableEqualize { table, .. }
         | EditCmd::TableDelete { table } => vec![pic_para_pos(table)],
     }
 }
@@ -173,6 +175,8 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
         | EditCmd::TableTitle { table, .. }
+        | EditCmd::TableRowHeight { table, .. }
+        | EditCmd::TableEqualize { table, .. }
         | EditCmd::TableDelete { table } => pic_para_pos(table),
     }
 }
@@ -225,6 +229,8 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TableRowHeight { .. }
+        | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => false,
     }
 }
@@ -295,6 +301,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TableRowHeight { .. }
+        | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => table::precheck(cmd)?,
     }
     Ok(())
@@ -595,6 +603,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TableRowHeight { .. }
+        | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => table::exec_table(core, journal, cmd).map(|(a, _)| a),
     }
 }

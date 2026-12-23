@@ -1,7 +1,7 @@
 // 표 도구의 내용: 항목과 그 항목이 뜻하는 일(틀은 chrome/ContextTool).
 import type { ToolItem } from '../chrome/contextTool';
 import type { CellAlign, CellSel, TableItem, TextPos } from '../protocol';
-import { chosenCells, cursorCell, parseTableCmdParts, type TableCmd } from './tableCmds';
+import { chosenCells, cursorCell, parseTableCmdParts, severalIn, wholeRange, type TableCmd } from './tableCmds';
 import { FILL_COLORS, TABLE_TEXT } from './tableText';
 
 export const TABLE_TOOL_TEXT = {
@@ -25,6 +25,8 @@ export const TABLE_TOOL_TEXT = {
   bottom: '아래',
   pad: '여백',
   title: '제목 줄',
+  equalWidth: '너비 같게',
+  equalHeight: '높이 같게',
 } as const;
 
 /** 둘째 줄을 연 쪽(`main`은 없음). */
@@ -89,10 +91,13 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
   }
   if (open === 'look') {
     const cells = chosenCells(table, selection, caret);
+    const range = selection?.range ?? wholeRange(table);
     const sub: ToolItem[] = [
       ...ALIGNS.map((a): ToolItem => ({ id: ALIGN_PREFIX + a, label: TABLE_TOOL_TEXT[a], pressed: cells.length > 0 && cells.every((c) => c.align === a) })),
       { id: 'pad', label: TABLE_TOOL_TEXT.pad },
       { id: table.titleRows > 0 ? 'title:off' : 'title:on', label: TABLE_TOOL_TEXT.title, pressed: table.titleRows > 0 },
+      { id: 'equal:width', label: TABLE_TOOL_TEXT.equalWidth, disabled: !severalIn(range, 'width') },
+      { id: 'equal:height', label: TABLE_TOOL_TEXT.equalHeight, disabled: !severalIn(range, 'height') },
       back,
     ];
     return { items, sub };
@@ -123,6 +128,8 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'back': return { open: 'main' };
     case 'title:on': return cmd('제목', '줄');
     case 'title:off': return cmd('제목', '줄 없음');
+    case 'equal:width': return cmd('칸', '너비 같게');
+    case 'equal:height': return cmd('줄', '높이 같게');
     case 'pad': return { bar: '/칸 여백 ' };
     case 'lineKind': return { bar: '/테두리 ' };
   }

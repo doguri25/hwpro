@@ -278,6 +278,8 @@ pub(crate) fn exec(
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TableRowHeight { .. }
+        | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => Err(EngineError::bad_position()),
     }
 }

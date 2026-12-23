@@ -88,7 +88,7 @@ describe('parseTableCmd', () => {
     }
   });
   test('table of commands has the names and groups', () => {
-    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '제목 줄', '제목 줄 없음', '표지우기']);
+    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '칸 너비 같게', '줄 높이', '줄 높이 같게', '제목 줄', '제목 줄 없음', '표지우기']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'insert').map((d) => d.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'delete').map((d) => d.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
   });
@@ -178,6 +178,26 @@ describe('toEdit', () => {
       say: '칸 여백 바꿈',
     });
     expect(pickTableItem({ id: 'tbl:칸 여백', name: '칸 여백' })).toEqual({ fill: '/칸 여백 ' });
+  });
+
+  test('/줄 높이 and 같게: the chosen rows, else the cursor row or the whole table', () => {
+    const t = table();
+    const h = t.cells[2].h * 75;
+    const set = (text: string, more: Partial<TableCtx> = {}) => run(text, ctx({ caret: pos(4), ...more }));
+    const rows = (top: number, bottom: number, height: number) => ({ kind: 'TableRowHeight', table: AT, top, bottom, height });
+    expect(set('/줄 높이 20')).toEqual({ cmd: rows(1, 1, 5669), say: '줄 높이 바꿈' });
+    expect(set('/줄  높이 20 mm', { selection: sel(0, 0, 1, 1) })).toEqual({ cmd: rows(0, 1, 5669), say: '줄 높이 바꿈' });
+    expect(h).toBeGreaterThan(283);
+    expect(set('/줄 높이 1')).toEqual({ cmd: rows(1, 1, 283), say: '줄 높이 바꿈. 글보다 낮아지지는 않습니다.' });
+    for (const x of ['/줄', '/줄 높이', '/줄 높이 높게', '/줄 간격 2']) expect(parseTableCmd(x), x).toEqual({ error: TABLE_TEXT.rowArg });
+    for (const x of ['/줄 높이 0', '/줄 높이 0.5', '/줄 높이 200.1']) expect(parseTableCmd(x), x).toEqual({ error: TABLE_TEXT.rowRange });
+    const equal = (range: object, axis: string, say: string) => ({ cmd: { kind: 'TableEqualize', table: AT, range, axis }, say });
+    const whole = { top: 0, left: 0, bottom: 2, right: 2 };
+    expect(set('/칸 너비 같게')).toEqual(equal(whole, 'width', '칸 너비를 같게 함'));
+    expect(set('/줄 높이 같게')).toEqual(equal(whole, 'height', '줄 높이를 같게 함'));
+    expect(set('/칸 너비 같게', { selection: sel(1, 1, 1, 2) })).toEqual(equal({ top: 1, left: 1, bottom: 1, right: 2 }, 'width', '칸 너비를 같게 함'));
+    expect(set('/줄 높이 같게', { selection: sel(1, 1, 1, 2) })).toEqual({ error: TABLE_TEXT.equalOne });
+    expect(set('/칸 너비 같게', { table: null })).toEqual({ error: TABLE_TEXT.notInTable });
   });
 
   test('/제목 줄: the top row, the selected top rows or a number', () => {

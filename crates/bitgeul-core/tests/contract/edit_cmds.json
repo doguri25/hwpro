@@ -614,5 +614,33 @@
       "width": 7,
       "color": null
     }
+  },
+  {
+    "kind": "TableRowHeight",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "top": 1,
+    "bottom": 1,
+    "height": 2835
+  },
+  {
+    "kind": "TableEqualize",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "axis": "width"
   }
 ]

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { TableCellBox } from '../protocol';
-import { cellAt, expand, extend, lines, move, rangeOf, type Grid } from './grid';
+import { cellAt, expand, extend, lines, move, rangeOf, rowHeights, rowLines, type Grid } from './grid';
 
 const pos = { section: 0, para: 0, offset: 0, cell: [] };
 
@@ -73,5 +73,30 @@ describe('grid', () => {
     // 줄마다 x가 조금 다르면 가운뎃값
     const g: Grid = { rows: 3, cols: 1, cells: [box(0, 0, 1, 1, 0, 0, 101), box(1, 0, 1, 1, 0, 20, 99), box(2, 0, 1, 1, 0, 40, 100)] };
     expect(lines(g)[0].x).toBe(100);
+  });
+});
+
+describe('row lines', () => {
+  const pos = { section: 0, para: 1, offset: 0, cell: [] };
+  const box = (row: number, col: number, y: number, h: number, more: Partial<TableCellBox> = {}): TableCellBox => ({
+    row, col, rowSpan: 1, colSpan: 1, x: 100 + col * 50, y, w: 50, h, minW: 10, align: 'middle', start: pos, end: pos, ...more,
+  });
+  test('a line runs under every cell that ends at the row; rows made only of merged cells have none', () => {
+    const t: Grid = { rows: 3, cols: 2, cells: [box(0, 0, 10, 20), box(0, 1, 10, 50, { rowSpan: 2 }), box(1, 0, 30, 30), box(2, 0, 60, 20, { colSpan: 2, w: 100 })] };
+    expect(rowLines(t)).toEqual([
+      { row: 0, y: 30, left: 100, right: 150, h: 20 },
+      { row: 1, y: 60, left: 100, right: 200, h: 30 },
+      { row: 2, y: 80, left: 100, right: 200, h: 20 },
+    ]);
+    const merged: Grid = { rows: 2, cols: 1, cells: [box(0, 0, 10, 40, { rowSpan: 2 })] };
+    expect([rowLines(merged), [...rowHeights(merged)]]).toEqual([[], []]);
+  });
+  test('rows cut by a page edge have no line', () => {
+    const part = (rows: number[]): Grid => ({ rows: 6, cols: 1, cells: rows.map((r, i) => box(r, 0, i * 20, 20)) });
+    expect(rowLines(part([0, 1, 2])).map((l) => l.row)).toEqual([0, 1]);
+    // 되풀이된 제목 줄 0 뒤에 줄 2가 이어진다.
+    expect(rowLines(part([0, 2, 3, 4])).map((l) => l.row)).toEqual([3]);
+    expect(rowLines(part([3, 4, 5])).map((l) => l.row)).toEqual([4, 5]);
+    expect(rowLines(part([3, 4, 5]), part([5])).map((l) => l.row)).toEqual([4]);
   });
 });

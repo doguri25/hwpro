@@ -60,7 +60,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 44 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 46 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -768,10 +768,10 @@ describe('표 계약', () => {
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 
-  test('표 명령 가드는 열네 변형을 받고 모양이 다르면 거절한다', () => {
+  test('표 명령 가드는 열여섯 변형을 받고 모양이 다르면 거절한다', () => {
     const cmds = find('edit_cmds.json') as { kind: string }[];
     const kinds = new Set(cmds.map((c) => c.kind).filter((k) => k.startsWith('Table')));
-    expect(kinds.size).toBe(14);
+    expect(kinds.size).toBe(16);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: null })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2, 1] })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2] })).toBe(false);
@@ -788,6 +788,10 @@ describe('표 계약', () => {
     const pad = { left: 850, right: null, top: 0, bottom: null };
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad })).toBe(true);
     expect(isEditCmd({ kind: 'TableTitle', table: R, rows: 1 })).toBe(true);
+    expect(isEditCmd({ kind: 'TableRowHeight', table: R, top: 1, bottom: 1, height: 2835 })).toBe(true);
+    expect(isEditCmd({ kind: 'TableRowHeight', table: R, top: 1, bottom: 1, height: -1 })).toBe(false);
+    expect(isEditCmd({ kind: 'TableEqualize', table: R, range, axis: 'height' })).toBe(true);
+    expect(isEditCmd({ kind: 'TableEqualize', table: R, range, axis: 'both' })).toBe(false);
     const line = { style: 'dot', width: 15, color: null };
     const border = { kind: 'TableBorder', table: R, range, border: 'all' };
     expect(isEditCmd({ ...border, line })).toBe(true);

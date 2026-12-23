@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
     CheckFinding, CheckResult, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
-    CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd,
+    CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
@@ -186,6 +186,8 @@ fn edit_cmds() -> Vec<EditCmd> {
             kind: BorderKind::All,
             line: Some(BorderLine { style: Some(LineStyle::DashDot), width: Some(7), color: None }),
         },
+        EditCmd::TableRowHeight { table: tbl_ref(), top: 1, bottom: 1, height: 2835 },
+        EditCmd::TableEqualize { table: tbl_ref(), range: tbl_range(), axis: EqualAxis::Width },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -831,7 +833,9 @@ fn edit_cmds_roundtrip() {
             "TableAlign",
             "TablePad",
             "TableTitle",
-            "TableBorder"
+            "TableBorder",
+            "TableRowHeight",
+            "TableEqualize"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

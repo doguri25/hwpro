@@ -5,7 +5,7 @@ import type { EditorSession } from '../edit/editor.svelte';
 import { refusedIn, ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, type Grid } from './grid';
-import { parseTableCmdParts, toEdit, type TableCmd, type TableGroup } from './tableCmds';
+import { parseTableCmdParts, rowSay, toEdit, type TableCmd, type TableGroup } from './tableCmds';
 import type { TableIntent } from './tableKeys';
 import { sameTableRef, type TableSession } from './tableSession.svelte';
 import { announceText, tableErrorText } from './tableText';
@@ -75,7 +75,7 @@ export function toolAnchorPart(tables: TableSession, table: TableRef, at: CellAt
 
 /**
  * 표 명령 하나를 혼자 보낸다. 거절이면 표 글귀(줄 하나뿐 표·좁아짐·부작용 따위)로 알리고, 표 글귀가 없는 거절(잠김 등)은
- * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받고(없으면 옛 선택을 버린다), 금 옮기기와 제목 줄은
+ * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받고(없으면 옛 선택을 버린다), 금 옮기기·줄 높이·같게·제목 줄은
  * 커서와 칸 선택을 지킨다. 보냈으면 true.
  */
 export async function sendTable(host: TableHost, cmd: EditCmd, say: string | null, size: { rows?: number; cols?: number } = {}): Promise<boolean> {
@@ -89,7 +89,7 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
     return false;
   }
   if (!out.result) return false;
-  if (cmd.kind === 'TableMoveLine' || cmd.kind === 'TableTitle') {
+  if (cmd.kind === 'TableMoveLine' || cmd.kind === 'TableTitle' || cmd.kind === 'TableRowHeight' || cmd.kind === 'TableEqualize') {
     // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 그대로다).
     if (before) await ed.caretAt(before.pos, before.zone);
   } else host.tables.adopt(out.result.cells);
@@ -154,9 +154,10 @@ export async function runBar(host: TableHost, name: string, arg: string): Promis
   return runTable(host, c);
 }
 
-/** 금 끌기를 놓았다: `TableMoveLine` 하나를 보낸다(되돌리기 한 번). */
+/** 금 끌기를 놓았다: `TableMoveLine`이나 `TableRowHeight` 하나를 보낸다(되돌리기 한 번). */
 export function lineDrop(host: TableHost, cmd: EditCmd): Promise<boolean> {
-  return sendTable(host, cmd, announceText.widthChanged);
+  const say = cmd.kind === 'TableRowHeight' ? rowSay(host.tables.grid(cmd.table), cmd.top, cmd.bottom, cmd.height) : announceText.widthChanged;
+  return sendTable(host, cmd, say);
 }
 
 /** 칸 선택의 칸마다 글 지우기(묶음 하나, 되돌리기 한 번). 빈 칸은 건너뛴다. */

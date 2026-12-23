@@ -1,4 +1,4 @@
-// 표 고치기(M3e): 표 도구로 줄·칸 넣기·지우기, 칸 끌어 고르기와 합치기(M)·나누기(S, /나누기 2x1), 세로 금 끌기와 되돌리기,
+// 표 고치기(M3e): 표 도구로 줄·칸 넣기·지우기, 칸 끌어 고르기와 합치기(M)·나누기(S, /나누기 2x1), 세로 금 끌기와 되돌리기, 가로 금 끌기와 같게 나누기,
 // 배경·테두리, 칸 맞춤·여백·제목 줄·선 종류, /표 3x4(본문·칸 안), /표지우기와 되돌리기, 한컴 글쇠, 칸 안 표, 잠긴 표, 되돌리기·다시 하기 뒤 저장. hwp·hwpx 둘 다.
 // 시험 문서 tables.*(testkit `table_fixture2`): 문단 0 = 구역 첫 문단 2×2 표("첫rc"), 문단 1 "표 앞 문단",
 // 문단 2 = 4×4 큰 표("칸rc", 세로 합친 칸 (1,0)–(2,0), 가로 합친 칸 (0,2)–(0,3), 칸 (3,3) 안에 2×2 표 "안rc"), 문단 3 "표 뒤 문단",
@@ -226,6 +226,63 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Control+z');
     await expect.poll(async () => Math.round(cellOf(await main(), 0, 0).w)).toBe(Math.round(c00.w));
     expect(shape(await main())).toEqual(shape(before));
+  });
+
+  test(`${ext}: drag a row line, then make rows and columns equal`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-row-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    const before = await main();
+    const h = (t: TableEntry, row: number) => Math.round(cellOf(t, row, 1).h);
+    await clickCell(page, before, 0, 1);
+    const c = cellOf(before, 0, 1);
+    const at = await pagePoint(page, { x: c.x + c.w / 2, y: c.y + c.h }, before.page);
+    const scale = ((await pagePoint(page, { x: 0, y: 100 })).y - (await pagePoint(page, { x: 0, y: 0 })).y) / 100;
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x, at.y + 20, { steps: 3 });
+    await page.mouse.move(at.x, at.y + 40, { steps: 3 });
+    await expect(page.getByTestId('table-row-preview')).toBeVisible();
+    await expect(page.getByTestId('table-line-label')).toContainText('mm');
+    if (process.env.TABLE_SHOT) await page.screenshot({ path: `${process.env.TABLE_SHOT}-row-${ext}.png` });
+    await page.mouse.up();
+    await expect(notice(page)).toHaveText('줄 높이 바꿈');
+    // 끈 줄만 높아지고 아래는 밀린다. 커서는 있던 칸에 남는다.
+    await expect.poll(async () => Math.abs(cellOf(await main(), 0, 1).h - c.h - 40 / scale)).toBeLessThan(1);
+    const tall = await main();
+    expect([h(tall, 1), h(tall, 2), h(tall, 3)]).toEqual([h(before, 1), h(before, 2), h(before, 3)]);
+    expect(cellOf(tall, 3, 1).y - cellOf(before, 3, 1).y).toBeCloseTo(cellOf(tall, 0, 1).h - c.h, 1);
+    await expect(toolBtn(page, '줄 넣기')).toBeVisible();
+    // 글보다 낮추면 글 높이에서 멈춘다.
+    await changes(request, s, () => barCmd(page, '/줄 높이 1'));
+    await expect(notice(page)).toHaveText('줄 높이 바꿈. 글보다 낮아지지는 않습니다.');
+    expect(h(await main(), 0)).toBe(h(before, 0));
+    // 고른 두 줄을 같게: 합은 그대로다.
+    await changes(request, s, () => barCmd(page, '/줄 높이 12'));
+    const uneven = await main();
+    await dragCells(page, uneven, [0, 0], [1, 1]);
+    await toolBtn(page, '칸 모양').click();
+    await changes(request, s, () => toolBtn(page, '높이 같게').click());
+    await expect(notice(page)).toHaveText('줄 높이를 같게 함');
+    // 세로로 합친 칸 때문에 고른 범위가 셋째 줄까지 넓어진다.
+    const even = await main();
+    expect(new Set([h(even, 0), h(even, 1), h(even, 2)]).size).toBe(1);
+    expect(even.h).toBeCloseTo(uneven.h, 0);
+    // 너비: 고른 칸이 없으면 표 전체다.
+    await clickCell(page, even, 0, 0);
+    const side = cellOf(even, 0, 0);
+    const edge = await pagePoint(page, { x: side.x + side.w, y: side.y + side.h / 2 }, even.page);
+    await page.mouse.move(edge.x, edge.y);
+    await page.mouse.down();
+    await page.mouse.move(edge.x + 30, edge.y, { steps: 4 });
+    await changes(request, s, () => page.mouse.up());
+    await changes(request, s, () => barCmd(page, '/칸 너비 같게'));
+    await expect(notice(page)).toHaveText('칸 너비를 같게 함');
+    const wide = await main();
+    expect(Math.max(...[0, 1, 2, 3].map((k) => cellOf(wide, 3, k).w)) - Math.min(...[0, 1, 2, 3].map((k) => cellOf(wide, 3, k).w))).toBeLessThan(0.1);
+    expect(wide.w).toBeCloseTo(before.w, 0);
+    const looks = (t: TableEntry) => ({ ...shape(t), heights: t.cells.map((x) => Math.round(x.h)) });
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(looks(bodyTable(await reopenTables(request, s.path), 2))).toEqual(looks(wide));
   });
 
   test(`${ext}: background swatch and border all/outside/none`, async ({ page, request, theme }) => {

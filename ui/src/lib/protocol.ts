@@ -123,6 +123,10 @@ export type EditCmd =
   | { kind: 'TablePad'; table: TableRef; range: CellRange; pad: CellPad }
   /** 표가 쪽을 넘을 때 쪽마다 되풀이할 맨 위 줄 수(0 = 없애기). */
   | { kind: 'TableTitle'; table: TableRef; rows: number }
+  /** 줄 `top..=bottom`의 높이(HU, 안 여백까지). 글이 더 높으면 글에 맞춰 그려진다. */
+  | { kind: 'TableRowHeight'; table: TableRef; top: number; bottom: number; height: number }
+  /** 범위의 칸 너비(그 세로줄 전체)나 줄 높이를 같게 나눈다. */
+  | { kind: 'TableEqualize'; table: TableRef; range: CellRange; axis: EqualAxis }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef }
   | ZoneCmd
@@ -236,6 +240,10 @@ export const TABLE_MAX_ROWS = 200, TABLE_MAX_COLS = 20, SPLIT_MAX = 10;
 /** 칸 안 여백 한 변의 상한(20mm). */
 export const CELL_PAD_MAX_HU = 5669;
 export const TITLE_ROWS_MAX = 10;
+export type EqualAxis = 'width' | 'height';
+/** 줄 높이로 정할 수 있는 값(HU). */
+export const ROW_HEIGHT_MIN_HU = 200;
+export const ROW_HEIGHT_MAX_HU = 56693;
 export const TABLES_PAGES_MAX = 8;
 export interface PicPutResult { put: PicInfo[]; failed: { name: string; code: ErrorCode }[] }
 // ---- M3b 찾기·바꾸기 ----
@@ -902,6 +910,10 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'table', 'range', 'pad']) && isPicRef(v.table) && isCellRange(v.range) && isCellPad(v.pad);
     case 'TableTitle':
       return hasExactKeys(v, ['kind', 'table', 'rows']) && isPicRef(v.table) && isUint(v.rows);
+    case 'TableRowHeight':
+      return hasExactKeys(v, ['kind', 'table', 'top', 'bottom', 'height']) && isPicRef(v.table) && isUint(v.top) && isUint(v.bottom) && isUint(v.height);
+    case 'TableEqualize':
+      return hasExactKeys(v, ['kind', 'table', 'range', 'axis']) && isPicRef(v.table) && isCellRange(v.range) && (v.axis === 'width' || v.axis === 'height');
     case 'TableCreate':
       return hasExactKeys(v, ['kind', 'at', 'rows', 'cols']) && isTextPos(v.at) && isUint(v.rows) && isUint(v.cols);
     case 'TableDelete':

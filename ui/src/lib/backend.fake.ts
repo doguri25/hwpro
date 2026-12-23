@@ -25,6 +25,8 @@ import {
   TABLE_MAX_ROWS,
   SPLIT_MAX,
   CELL_PAD_MAX_HU,
+  ROW_HEIGHT_MAX_HU,
+  ROW_HEIGHT_MIN_HU,
   BORDER_WIDTHS_MM,
   TITLE_ROWS_MAX,
   RATIO_MAX,
@@ -667,6 +669,8 @@ interface FakeTable {
   cells: FakeCell[];
   /** 되풀이할 맨 위 줄 수(없으면 0). */
   titleRows?: number;
+  /** 줄마다 정한 높이(px). 없는 줄은 글 높이다. 줄을 넣거나 지우면 버린다. */
+  heights?: Record<number, number>;
 }
 
 const cloneTables = (t: FakeTable[]): FakeTable[] => JSON.parse(JSON.stringify(t)) as FakeTable[];
@@ -733,7 +737,7 @@ function rowHeights(t: FakeTable): number[] {
   for (const c of t.cells) {
     if (c.rowSpan === 1 && c.inner.length > 0) h[c.row] = Math.max(h[c.row], innerHeight(c) + 2 * CELL_PAD_PX);
   }
-  return h;
+  return h.map((x, r) => Math.max(x, t.heights?.[r] ?? 0));
 }
 const innerHeight = (c: FakeCell): number => c.inner.reduce((s, x) => s + rowHeights(x).reduce((a, b) => a + b, 0), 0);
 
@@ -2036,6 +2040,7 @@ export class FakeBackend implements AppBackend {
           else if (cell.row + cell.rowSpan > n) cell.rowSpan++;
         }
         t.rows++;
+        delete t.heights;
         for (let k = 0; k < t.cols; k++) if (!coverOf(t, n, k)) t.cells.push(newCell(n, k, lines[k + 1] - lines[k]));
         sortCells(t);
         return start(coverOf(t, n, 0));
@@ -2084,6 +2089,7 @@ export class FakeBackend implements AppBackend {
           return true;
         });
         t.rows -= k;
+        delete t.heights;
         return start(coverOf(t, c.top < t.rows ? c.top : c.top - 1, 0));
       }
       case 'TableDeleteCols': {
@@ -2257,6 +2263,29 @@ export class FakeBackend implements AppBackend {
         hit.forEach((x, i) => (x.pad = pads[i]));
         w.cells = this.selOf(ref, c.range);
         return start(coverOf(t, c.range.top, c.range.left));
+      }
+      case 'TableRowHeight': {
+        if (c.top > c.bottom || c.height < ROW_HEIGHT_MIN_HU || c.height > ROW_HEIGHT_MAX_HU) throw fail('BAD_ARGS');
+        if (c.bottom >= t.rows) throw fail('BAD_POSITION');
+        t.heights = { ...t.heights };
+        for (let r = c.top; r <= c.bottom; r++) t.heights[r] = c.height / HU_PER_PX;
+        return start(t.cells[0]);
+      }
+      case 'TableEqualize': {
+        const r = c.range;
+        if (c.axis === 'width' ? r.left >= r.right : r.top >= r.bottom) throw fail('BAD_ARGS');
+        this.inTable(t, r);
+        if (c.axis === 'height') {
+          const hs = rowHeights(t).slice(r.top, r.bottom + 1);
+          t.heights = { ...t.heights };
+          for (let k = r.top; k <= r.bottom; k++) t.heights[k] = hs.reduce((a, b) => a + b, 0) / hs.length;
+          return start(t.cells[0]);
+        }
+        const lines = colLines(t);
+        const [a, b] = [lines[r.left], lines[r.right + 1]];
+        for (let k = r.left; k <= r.right; k++) lines[k] = a + Math.floor(((b - a) * (k - r.left)) / (r.right + 1 - r.left));
+        for (const cell of t.cells) cell.width = lines[cell.col + cell.colSpan] - lines[cell.col];
+        return start(t.cells[0]);
       }
       case 'TableTitle': {
         if (c.rows > t.rows) throw fail('BAD_POSITION');

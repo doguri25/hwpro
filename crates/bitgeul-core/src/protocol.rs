@@ -733,6 +733,13 @@ pub enum EditCmd {
     /// 표가 쪽을 넘을 때 쪽마다 되풀이할 맨 위 줄 수(0 = 없애기). 합친 칸이 걸치면 그 끝 줄까지 늘린다. 그렇게 센 줄이
     /// `TITLE_ROWS_MAX`를 넘거나 표 전체면 `BAD_ARGS`.
     TableTitle { table: TableRef, rows: u16 },
+    /// 줄 `top..=bottom`의 높이(HU, 안 여백까지). 글이 더 높으면 화면은 글에 맞춘다.
+    #[serde(rename_all = "camelCase")]
+    TableRowHeight { table: TableRef, top: u16, bottom: u16, height: u32 },
+    /// 범위의 칸 너비(그 세로줄 전체)나 줄 높이를 같게 나눈다. 차지하던 자리의 합은 그대로이되, 글이 더 높은 줄이 있으면
+    /// 고른 줄이 모두 그 줄만큼 높아진다.
+    #[serde(rename_all = "camelCase")]
+    TableEqualize { table: TableRef, range: CellRange, axis: EqualAxis },
     #[serde(rename_all = "camelCase")]
     TableCreate { at: TextPos, rows: u16, cols: u16 },
     #[serde(rename_all = "camelCase")]
@@ -1345,6 +1352,16 @@ pub enum LineStyle {
 
 /// 한글이 쓰는 테두리 굵기의 수: 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5mm.
 pub const BORDER_WIDTHS: u8 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EqualAxis {
+    Width,
+    Height,
+}
+
+/// 줄 높이로 정할 수 있는 값(HU). 아래는 rhwp가 받는 가장 낮은 값, 위는 200mm.
+pub const ROW_HEIGHT_HU: std::ops::RangeInclusive<u32> = 200..=56_693;
 
 /// 칸 글이 칸 높이의 어디에 놓이는가.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

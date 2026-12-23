@@ -159,6 +159,25 @@ describe('TableOverlay', () => {
       expect(sent).toEqual([{ kind: 'TableMoveLine', table: t.at, line: 2, delta: 1500 }]);
     });
 
+    test('row handles drag the height and show it in millimetres', async () => {
+      const { parent, sent, t } = await setup();
+      const hs = [...parent.querySelectorAll<HTMLElement>('[data-testid="table-row-handle"]')];
+      expect(hs.map((h) => h.dataset.row)).toEqual(['0', '1', '2']);
+      expect(hs.every((h) => h.style.cursor === 'row-resize')).toBe(true);
+      const row = t.cells.find((c) => c.row === 1)!;
+      const y = row.y + row.h;
+      expect(parseFloat(hs[1].style.top) + parseFloat(hs[1].style.height) / 2).toBeCloseTo(y);
+      pointer(hs[1], 'pointerdown', t.x + 5, y);
+      pointer(window, 'pointermove', t.x + 5, y + 20);
+      flushSync();
+      expect(parseFloat(parent.querySelector<HTMLElement>('[data-testid="table-row-preview"]')!.style.top)).toBeCloseTo(y + 20);
+      expect(parent.querySelector('[data-testid="table-line-label"]')!.textContent).toBe(`${(((row.h + 20) * 75 * 25.4) / 7200).toFixed(1)}mm`);
+      pointer(window, 'pointerup', t.x + 5, y + 20);
+      flushSync();
+      expect(parent.querySelector('[data-testid="table-row-preview"]')).toBeNull();
+      expect(sent).toEqual([{ kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: Math.round((row.h + 20) * 75) }]);
+    });
+
     test('small move sends nothing', async () => {
       const { parent, sent, t } = await setup();
       const h = handles(parent)[0];

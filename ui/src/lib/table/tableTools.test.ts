@@ -48,10 +48,14 @@ describe('tableTools', () => {
     const pressed = (s: CellSel | null, caret: TextPos | null) => tableTools({ table: t, selection: s, caret, open: 'look' }).sub.filter((i) => i.pressed).map((i) => i.label);
     const open = tableTools({ table: t, selection: null, caret: pos(2), open: 'look' });
     expect(open.items.find((i) => i.id === 'look')?.pressed).toBe(true);
-    expect(labels(open.sub)).toEqual(['위', '가운데', '아래', '여백', '제목 줄', '돌아가기']);
+    expect(labels(open.sub)).toEqual(['위', '가운데', '아래', '여백', '제목 줄', '너비 같게', '높이 같게', '돌아가기']);
     expect(pressed(null, pos(2))).toEqual(['위']);
     expect(pressed(sel(1, 1, 1, 1), null)).toEqual(['가운데']);
     expect(pressed(sel(1, 0, 1, 1), null)).toEqual([]);
+    const off = (s: CellSel | null) => tableTools({ table: t, selection: s, caret: pos(2), open: 'look' }).sub.filter((i) => i.disabled).map((i) => i.label);
+    expect([off(null), off(sel(1, 0, 1, 1)), off(sel(0, 0, 1, 1))]).toEqual([[], ['높이 같게'], []]);
+    expect(pickTableTool('equal:width')).toEqual({ name: '같게', axis: 'width' });
+    expect(pickTableTool('equal:height')).toEqual({ name: '같게', axis: 'height' });
     t.titleRows = 1;
     expect(pressed(sel(1, 0, 1, 1), null)).toEqual(['제목 줄']);
   });

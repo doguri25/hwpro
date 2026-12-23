@@ -3,6 +3,8 @@
 import {
   BORDER_WIDTHS_MM,
   CELL_PAD_MAX_HU,
+  HU_PER_PX,
+  ROW_HEIGHT_MAX_HU,
   SPLIT_MAX,
   TITLE_ROWS_MAX,
   TABLE_MAX_COLS,
@@ -14,6 +16,7 @@ import {
   type CellRange,
   type CellSel,
   type EditCmd,
+  type EqualAxis,
   type LineStyle,
   type TableCellBox,
   type TableItem,
@@ -22,6 +25,7 @@ import {
 import type { CommandItem } from '../chrome/commandList';
 import { parseMm, toHu } from '../edit/pageSetup';
 import { parseColor } from '../format/units';
+import { rowHeights, type Grid } from './grid';
 import { FILL_COLORS, TABLE_TEXT, announceText } from './tableText';
 
 export type TableGroup = 'insert' | 'delete';
@@ -52,6 +56,9 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '칸 가운데' },
   { name: '칸 아래' },
   { name: '칸 여백', guide: '3·왼쪽 3' },
+  { name: '칸 너비 같게' },
+  { name: '줄 높이', guide: '10' },
+  { name: '줄 높이 같게' },
   { name: '제목 줄' },
   { name: '제목 줄 없음' },
   { name: '표지우기', group: 'delete' },
@@ -72,6 +79,9 @@ export type TableCmd =
   | { name: '테두리'; border: BorderKind; line?: BorderLine }
   | { name: '칸'; align: CellAlign }
   | { name: '칸 여백'; pad: CellPad }
+  /** 고른 칸이 없으면 표 전체를 같게 나눈다. */
+  | { name: '같게'; axis: EqualAxis }
+  | { name: '줄 높이'; height: number }
   /** `rows`가 null이면 고른 줄까지, 고른 칸이 없으면 맨 위 줄 하나. */
   | { name: '제목 줄'; rows: number | null };
 
@@ -168,8 +178,16 @@ export function parseTableCmdParts(name: string, arg: string): TableCmd | { erro
     case '칸': {
       const pad = /^여백\s*([\s\S]*)$/.exec(arg);
       if (pad) return parsePad(pad[1]);
+      if (/^너비\s*같게$/.test(arg)) return { name: '같게', axis: 'width' };
       const align = ALIGN_BY_NAME[arg];
       return align ? { name, align } : { error: TABLE_TEXT.cellArg };
+    }
+    case '줄': {
+      const m = /^높이\s*(\S[\s\S]*)$/.exec(arg);
+      if (m?.[1] === '같게') return { name: '같게', axis: 'height' };
+      const mm = m ? parseMm(m[1]) : null;
+      if (mm === null) return { error: TABLE_TEXT.rowArg };
+      return mm >= 1 && toHu(mm) <= ROW_HEIGHT_MAX_HU ? { name: '줄 높이', height: toHu(mm) } : { error: TABLE_TEXT.rowRange };
     }
     case '제목': {
       const n = arg.slice(1).trim();
@@ -232,6 +250,16 @@ export type EditBuild = { cmd: EditCmd; say: string } | { error: string };
 
 const cellRange = (c: TableCellBox): CellRange => ({ top: c.row, left: c.col, bottom: c.row + c.rowSpan - 1, right: c.col + c.colSpan - 1 });
 
+export const wholeRange = (t: Grid): CellRange => ({ top: 0, left: 0, bottom: t.rows - 1, right: t.cols - 1 });
+/** 이 쪽으로 나눌 칸이 둘 이상인가. */
+export const severalIn = (r: CellRange, axis: EqualAxis): boolean => (axis === 'width' ? r.left < r.right : r.top < r.bottom);
+
+/** 줄 높이를 바꾼 뒤 읽을 글. 낮출 때는 글 높이에서 멈출 수 있다고 알린다. */
+export function rowSay(table: Grid | null, top: number, bottom: number, height: number): string {
+  const lower = [...(table ? rowHeights(table) : [])].some(([row, h]) => row >= top && row <= bottom && height < h * HU_PER_PX - 1);
+  return lower ? announceText.rowLowered : announceText.rowChanged;
+}
+
 /** 표 명령을 `EditCmd`로. 표 밖·칸 선택 없음 같은 막힘은 `{error}`(화면 글귀)다. */
 export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
   if (cmd.name === '표') {
@@ -253,6 +281,11 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
     if (rows > TITLE_ROWS_MAX || rows >= table.rows) return { error: TABLE_TEXT.titleRows };
     const say = rows === 0 ? announceText.titleCleared : table.splits ? announceText.titleSet : announceText.titleHidden;
     return { cmd: { kind: 'TableTitle', table: ref, rows }, say };
+  }
+  if (cmd.name === '같게') {
+    const range = sel ?? wholeRange(table);
+    if (!severalIn(range, cmd.axis)) return { error: TABLE_TEXT.equalOne };
+    return { cmd: { kind: 'TableEqualize', table: ref, range, axis: cmd.axis }, say: announceText.equal[cmd.axis] };
   }
   if (!here) return { error: TABLE_TEXT.notInTable };
   switch (cmd.name) {
@@ -303,6 +336,8 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
       };
     case '칸':
       return { cmd: { kind: 'TableAlign', table: ref, range: here, align: cmd.align }, say: announceText.aligned[cmd.align] };
+    case '줄 높이':
+      return { cmd: { kind: 'TableRowHeight', table: ref, top: here.top, bottom: here.bottom, height: cmd.height }, say: rowSay(table, here.top, here.bottom, cmd.height) };
     case '칸 여백':
       return { cmd: { kind: 'TablePad', table: ref, range: here, pad: cmd.pad }, say: announceText.padChanged };
   }

@@ -8,9 +8,13 @@ export const TABLE_TEXT = {
   colorArg: '색은 노랑·연두·하늘·분홍·회색이나 #rrggbb로 적어 주세요.',
   borderArg: '테두리는 모두·바깥·없음이나 점선 0.5 빨강처럼 적어 주세요. 선은 실선·파선·긴파선·점선·일점쇄선·이점쇄선·이중선·삼중선입니다.',
   borderWidth: `테두리 굵기는 ${BORDER_WIDTHS_MM.join('·')}mm 중 하나로 적어 주세요.`,
-  cellArg: '칸 가운데나 칸 여백 3처럼 적어 주세요. 글을 놓을 자리는 위·가운데·아래입니다.',
+  cellArg: '칸 가운데나 칸 여백 3, 칸 너비 같게처럼 적어 주세요. 글을 놓을 자리는 위·가운데·아래입니다.',
   padArg: '칸 여백은 칸 여백 3이나 칸 여백 왼쪽 3처럼 밀리미터로 적어 주세요.',
   padRange: '칸 여백은 0에서 20mm까지입니다.',
+  rowArg: '줄 높이는 줄 높이 10이나 줄 높이 같게처럼 적어 주세요.',
+  rowRange: '줄 높이는 1에서 200mm까지입니다.',
+  equalOne: '같게 나눌 칸이 하나뿐입니다. 두 칸 이상 골라 주세요.',
+  equalUneven: '줄마다 칸의 경계가 다르거나 합친 칸에 가린 줄이 있어 같게 나눌 수 없습니다.',
   titleArg: '제목 줄은 /제목 줄, /제목 줄 2, /제목 줄 없음처럼 적어 주세요.',
   titleTop: '제목 줄은 표의 맨 위 줄부터입니다. 맨 위 줄을 넣어 고르거나, 고른 칸 없이 다시 해 주세요.',
   titleRows: '제목 줄은 맨 위 10줄까지이고 표 전체일 수는 없습니다. 합친 칸이 걸친 줄도 함께 셉니다.',
@@ -76,6 +80,9 @@ export const announceText = {
   titleSet: '제목 줄 정함. 표가 다음 쪽으로 이어지면 되풀이됩니다.',
   titleHidden: '제목 줄 정함. 이 표는 쪽에서 나뉘지 않아 되풀이되지는 않습니다.',
   titleCleared: '제목 줄 없앰',
+  rowChanged: '줄 높이 바꿈',
+  rowLowered: '줄 높이 바꿈. 글보다 낮아지지는 않습니다.',
+  equal: { width: '칸 너비를 같게 함', height: '줄 높이를 같게 함' },
   created: '표 넣음',
   deleted: '표 지움',
   selected: (rows: number, cols: number): string => `칸 ${rows}줄 ${cols}칸 고름`,
@@ -97,6 +104,7 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
     case 'TABLE_SIZE':
       return TABLE_TEXT.tableSize;
     case 'BAD_ARGS':
+      if (ctx.cmdKind === 'TableEqualize') return TABLE_TEXT.equalUneven;
       return ctx.cmdKind === 'TableTitle' ? TABLE_TEXT.titleRows : null;
     case 'TABLE_TOO_NARROW':
       return TABLE_TEXT.tooNarrow;

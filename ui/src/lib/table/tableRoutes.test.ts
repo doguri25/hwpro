@@ -344,6 +344,26 @@ describe('table routes', () => {
     expect(box(1, 1).w).toBeCloseTo(w0[1]);
   });
 
+  test('row drop and equalize keep the caret and the selection', async () => {
+    const { host, tables, editor, box, refresh, t, said } = await setup();
+    const h0 = box(1, 0).h;
+    const caret = editor.caret!.pos;
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 4500 })).toBe(true);
+    expect(said.at(-1)).toBe(announceText.rowChanged);
+    await refresh();
+    expect(box(1, 0).h).toBeCloseTo(60);
+    const sel = { table: t.at, range: { top: 1, left: 0, bottom: 2, right: 1 } };
+    tables.adopt(sel);
+    expect(await runBar(host, '줄', '높이 같게')).toBe(true);
+    expect(said.at(-1)).toBe(announceText.equal.height);
+    expect(editor.caret!.pos).toEqual(caret);
+    expect(tables.selection?.range).toEqual(sel.range);
+    await refresh();
+    expect([box(1, 0).h, box(2, 0).h]).toEqual([(60 + h0) / 2, (60 + h0) / 2]);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 300 })).toBe(true);
+    expect(said.at(-1)).toBe(announceText.rowLowered);
+  });
+
   test('tab switch mid-op keeps sessions apart', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const a = await setup({ fake });

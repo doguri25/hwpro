@@ -1,7 +1,8 @@
-// 칸 세로 금 끌기 계산(순수 함수). 자리·너비는 쪽 px이고, 보낼 때만 HU(`HU_PER_PX`)로 바꾼다.
+// 칸 금 끌기 계산(순수 함수). 자리·너비는 쪽 px이고, 보낼 때만 HU(`HU_PER_PX`)로 바꾼다.
 // 금 번호는 1..=cols(오른쪽 끝 금이 cols). 금 L을 dx 옮기면 L에서 끝나는 칸은 dx만큼 넓어지고 L에서 시작하는 칸은
 // 그만큼 좁아진다(핵심부 `TableMoveLine`과 같다). 오른쪽 끝 금은 표 너비를 바꾼다.
-import { HU_PER_PX } from '../protocol';
+// 가로 금은 그 줄의 높이만 바꾸고 아래 줄은 밀린다(`TableRowHeight`).
+import { HU_PER_PX, ROW_HEIGHT_MAX_HU, ROW_HEIGHT_MIN_HU } from '../protocol';
 import type { EditCmd, TableRef } from '../protocol';
 import { lines, type Grid, type Line } from './grid';
 
@@ -14,6 +15,8 @@ export interface LineTable extends Grid {
 
 /** 금 가까이로 치는 거리(쪽 px). */
 export const LINE_TOL = 3;
+/** 가로 금은 더 가깝게 친다. 줄이 낮아 글을 누르려다 잡히기 쉽다. */
+export const ROW_TOL = 2;
 /** 이만큼(쪽 px) 안 움직임은 보내지 않는다. */
 export const LINE_MIN_MOVE = 3;
 
@@ -55,6 +58,15 @@ export function toCmd(table: { at: TableRef }, line: number, dxPx: number): Edit
   const delta = Math.round(dxPx * HU_PER_PX);
   if (delta === 0) return null;
   return { kind: 'TableMoveLine', table: table.at, line, delta };
+}
+
+/** 줄 높이 `h`에서 `dy`만큼 끈 새 높이(쪽 px). */
+export const rowHeight = (h: number, dy: number): number => Math.min(ROW_HEIGHT_MAX_HU / HU_PER_PX, Math.max(ROW_HEIGHT_MIN_HU / HU_PER_PX, h + dy));
+
+/** 가로 금을 놓을 때 보낼 명령. 3px 안 움직임이면 null. */
+export function toRowCmd(table: TableRef, row: number, h: number, dy: number): EditCmd | null {
+  if (Math.abs(dy) < LINE_MIN_MOVE) return null;
+  return { kind: 'TableRowHeight', table, top: row, bottom: row, height: Math.round(rowHeight(h, dy) * HU_PER_PX) };
 }
 
 /**

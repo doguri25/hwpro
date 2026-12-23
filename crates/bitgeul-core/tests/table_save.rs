@@ -6,7 +6,7 @@
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain};
 use bitgeul_core::preserve::{merge, project_rows, table_walk, verify, verify_units, PreserveOptions, TableMap};
-use bitgeul_core::protocol::{BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, EditCmd, PicRef, TableRef, TextPos};
+use bitgeul_core::protocol::{BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, EditCmd, EqualAxis, PicRef, TableRef, TextPos};
 use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, table_fixture2, TABLE2_FIRST_CONTROL, TABLE2_MAIN_PARA};
 use rhwp::DocumentCore;
 use std::io::{Cursor, Read};
@@ -328,6 +328,12 @@ fn all_ops() -> Vec<(EditCmd, Option<EditCmd>)> {
         (EditCmd::TableAlign { table: main_t(), range: rg(0, 0, 3, 3), align: CellAlign::Bottom }, None),
         (EditCmd::TablePad { table: main_t(), range: rg(0, 0, 3, 3), pad: CellPad { left: Some(850), ..CellPad::default() } }, None),
         (EditCmd::TableTitle { table: main_t(), rows: 1 }, None),
+        (EditCmd::TableRowHeight { table: main_t(), top: 1, bottom: 1, height: 3000 }, None),
+        (EditCmd::TableEqualize { table: main_t(), range: rg(2, 0, 3, 0), axis: EqualAxis::Height }, None),
+        (
+            EditCmd::TableEqualize { table: main_t(), range: rg(0, 0, 0, 3), axis: EqualAxis::Width },
+            Some(EditCmd::TableMoveLine { table: main_t(), line: 1, delta: 300 }),
+        ),
         (EditCmd::TableMerge { table: inner_t(), range: rg(0, 0, 1, 1) }, None),
         // 새 표·표 지우기(T7): 본문과 칸 안.
         (EditCmd::TableCreate { at: body(1, 2), rows: 2, cols: 2 }, None),
