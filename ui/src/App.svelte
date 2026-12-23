@@ -12,7 +12,7 @@
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, changesCommandItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -43,6 +43,8 @@
   import ExitCard from './lib/chrome/ExitCard.svelte';
   import ActionNote from './lib/chrome/ActionNote.svelte';
   import HistoryFanView from './lib/history/HistoryFanView.svelte';
+  import ChangesList from './lib/history/ChangesList.svelte';
+  import { ChangesSession, type ChangesDoc } from './lib/history/changes.svelte';
   import { HISTORY_TEXT } from './lib/history/historyText';
   import type { FanNotice } from './lib/history/historyFan.svelte';
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
@@ -74,6 +76,7 @@
   const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const pageWatch = new PageWatch((text) => say(text, 5000), undefined, (docId) => store.activeId === docId);
+  const changesSession = new ChangesSession(backend);
 
   let started = $state(false);
   let dragging = $state(false);
@@ -245,7 +248,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), changesCommandItem(), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -673,6 +676,12 @@
       await openFan(t.docId);
       return;
     }
+    // `/바뀐 곳`: 저장 카드를 연다(견주기는 카드가 열릴 때 시작한다).
+    if (parseCommand(text).kind === 'changes') {
+      if (!t || t.status.state !== 'ready') return;
+      t.view.bar = '';
+      return pillsView?.openCard(t.docId);
+    }
     // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
     const fc = parseCommand(text);
     if (isFeatureCommand(fc)) {
@@ -713,6 +722,7 @@
     if (item.id === 'newOdt') return void runCommand('새odt');
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
+    if (item.id === 'changes') return void runCommand('바뀐 곳');
     if (item.id === 'symbol') {
       t.view.bar = '/기호 ';
       await tick();
@@ -952,6 +962,19 @@
     const files = [...(input.files ?? [])];
     input.value = '';
     if (files.length > 0) void docView?.insertAtCaret(files);
+  }
+
+  // ---- 바뀐 곳 보기 ----
+  function changesDoc(docId: string): ChangesDoc | null {
+    const t = store.tabs.find((x) => x.docId === docId);
+    if (!t || t.status.state !== 'ready') return null;
+    const s = t.status;
+    return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save };
+  }
+
+  function onSaveCard(docId: string | null) {
+    if (docId === null) return changesSession.close();
+    void changesSession.open(() => changesDoc(docId), settleFor(docId, false));
   }
 
   // ---- 기록 부채(M3g) ----
@@ -1310,7 +1333,13 @@
         onclosesaveas={closeSaveAs}
         onclosediscard={closeDiscard}
         onclosecancel={() => (closeAsk = null)}
-      />
+        oncard={onSaveCard}
+      >
+        {#snippet changes(docId: string)}
+          {@const doc = changesDoc(docId)}
+          {#if doc && changesSession.docId === docId}<ChangesList session={changesSession} {doc} />{/if}
+        {/snippet}
+      </DocPills>
     {:else}
       <div class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
     {/if}
@@ -1339,7 +1368,7 @@
       <OpenError name={tab.name} message={openErrorText(st.error.code, st.error.message)} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => { store.setPageCount(tab.docId, n); pageWatch.note(tab, n); }} historyCount={st.historyCount} {fan} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); check.docChanged(tab.docId, rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} check={check.docId === tab.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => { store.setPageCount(tab.docId, n); pageWatch.note(tab, n); }} historyCount={st.historyCount} {fan} changes={changesSession} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); check.docChanged(tab.docId, rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} check={check.docId === tab.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
       {/key}
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />

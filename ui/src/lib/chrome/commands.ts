@@ -23,6 +23,7 @@ export type BarCommand =
   | { kind: 'newDoc'; format: NewDocFormat }
   | { kind: 'open' }
   | { kind: 'history' }
+  | { kind: 'changes' }
   | { kind: 'format'; name: string; arg: string }
   | { kind: 'table'; name: string; arg: string }
   | FeatureCommand
@@ -91,6 +92,8 @@ export function parseCommand(text: string): BarCommand {
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
   // 기록 부채 펼치기. 인자를 받지 않는다.
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
+  // 바뀐 곳 보기(`/바뀐 곳`).
+  if ((name === '바뀐' && rest === '곳') || (name === '바뀐곳' && rest === '')) return { kind: 'changes' };
   // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
   const feature = Object.hasOwn(FEATURE_NAMES, name.toLowerCase()) ? FEATURE_NAMES[name.toLowerCase()] : undefined;
   if (feature) return { kind: feature, arg: rest };
@@ -183,6 +186,10 @@ export function zoneToolItems(z: ZoneInfo): CommandItem[] {
  * 명령 목록의 기록 줄(`/기록`: 지금 탭의 기록 부채 펼치기). 문서를 고치지 않으므로 보기 전용·잠긴 문서에서도 켜져 있고,
  * 지난 모습이 없어도 켜져 있다(펼치면 빈 상태를 보인다). 여는 글쇠는 두지 않는다(계획 "정해 둔 것").
  */
+export function changesCommandItem(): CommandItem {
+  return { id: 'changes', name: '바뀐 곳', alias: '바뀐곳', hint: '받은 원본과 견주어 바뀐 곳 보기' };
+}
+
 export function historyCommandItems(): CommandItem[] {
   return [{ id: 'history', name: HISTORY_TEXT.commandName, hint: HISTORY_TEXT.commandHint }];
 }

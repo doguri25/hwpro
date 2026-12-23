@@ -14,7 +14,7 @@
 </script>
 
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import SaveCard from './SaveCard.svelte';
   import CloseCard from './CloseCard.svelte';
   import PageThumb from './PageThumb.svelte';
@@ -38,6 +38,8 @@
     onclosesaveas,
     onclosediscard,
     onclosecancel,
+    changes,
+    oncard,
   }: {
     docs: PillDoc[];
     currentId: string | null;
@@ -61,6 +63,10 @@
     onclosesaveas?: (id: string) => void | Promise<void>;
     onclosediscard?: (id: string) => void;
     onclosecancel?: (id: string) => void;
+    /** 저장 카드 안에 덧붙는 것(바뀐 곳). */
+    changes?: Snippet<[string]>;
+    /** 저장 카드가 열리고(문서 번호) 닫힐 때(null). */
+    oncard?: (id: string | null) => void;
   } = $props();
 
   /** 알약의 이름 단추들(닫기 확인을 취소하면 초점을 돌려 놓는다). */
@@ -83,6 +89,11 @@
     if (cardId !== null && (cardId !== currentId || !docs.some((d) => d.id === cardId && d.save))) cardId = null;
   });
 
+  $effect(() => {
+    const id = cardId;
+    untrack(() => oncard?.(id));
+  });
+
   // 닫기 확인 카드가 열리면 저장 카드는 거둔다(한 자리에 카드 하나).
   $effect(() => {
     if (closeAsk) cardId = null;
@@ -103,6 +114,8 @@
     void tick().then(() => statusBtn?.focus());
   }
 </script>
+
+{#snippet cardExtra()}{#if cardId !== null}{@render changes?.(cardId)}{/if}{/snippet}
 
 <div class="row">
   <div class="tabs" role="tablist" aria-label="열린 문서">
@@ -171,6 +184,7 @@
           canSaveAs={d.save.canSaveAs && !!onsaveas}
           saveLabel={d.save.saveLabel}
           anchor={statusBtn}
+          extra={changes ? cardExtra : undefined}
           onrevert={() => onrevert?.(d.id)}
           onsaveas={() => onsaveas?.(d.id)}
           onclose={closeCard}

@@ -66,6 +66,7 @@
   import { TABLE_TEXT, announceText } from '../table/tableText';
   import FanStack from '../history/FanStack.svelte';
   import ChangeMarks from '../history/ChangeMarks.svelte';
+  import type { ChangesSession } from '../history/changes.svelte';
   import type { HistoryFan } from '../history/historyFan.svelte';
   import { lineDrop, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
@@ -86,6 +87,7 @@
     ontablelist,
     historyCount = 0,
     fan = null,
+    changes = null,
     onfanopen,
     aiMarks = [],
     check = null,
@@ -120,6 +122,8 @@
     historyCount?: number;
     /** 이 탭의 기록 부채 상태. 펼쳐져 있으면 겹친 종이 대신, 고른 모습과 다른 곳을 쪽 왼쪽 바깥 빛 띠로 그린다. */
     fan?: HistoryFan | null;
+    /** 바뀐 곳 보기(저장 카드가 연다). 부채가 펼쳐져 있으면 부채의 것이 먼저다. */
+    changes?: ChangesSession | null;
     /** 겹친 종이 가장자리를 누르거나 끌었다(펼치기는 위쪽이 한다). */
     onfanopen?: () => void;
     /** AI 제안의 바뀔 곳 네모(첫 바퀴 D3, 찾기 덧그림과 같은 자리 계산). */
@@ -169,13 +173,26 @@
   const STACK_ROOM = 0.25;
   /** 바뀐 곳 빛 띠: 펼친 부채에서 고른 모습의 견주기 답이 지금 수정 번호와 같을 때만. 보이는 쪽 것만. */
   const markDiff = $derived.by(() => {
-    const d = fan?.open ? fan.diff : null;
-    if (!d || fan?.selected !== d.version) return null;
+    const d = fan?.open ? (fan.selected === fan.diff?.version ? fan.diff : null) : changes?.docId === tab.docId ? changes.diff : null;
+    if (!d) return null;
     // 지금 수정 번호: 편집 세션이 아는 것과 탭 상태가 아는 것 가운데 새것(편집 세션은 첫 편집 전까지 0이다).
     const st = tab.status;
     const now = Math.max(editor?.revision ?? -1, st.state === 'ready' ? st.revision : -1);
-    if (now >= 0 && d.revision !== now) return null;
+    if (now >= 0 && (fan?.open ? d.revision !== now : d.revision < now)) return null;
     return d;
+  });
+  // 바뀐 곳 보기에서 옮겨 간 곳이 보이게 굴린다.
+  $effect(() => {
+    const m = changes?.docId === tab.docId ? changes.current : null;
+    if (!m) return;
+    untrack(() => {
+      const pl = places.find((p) => p.page === m.page);
+      if (!pl || !scroller) return;
+      const next = scrollToReveal(scroller.scrollTop, vh, pl.top + m.y * pl.scale, m.height * pl.scale, BOTTOM_PAD);
+      if (next === null) return;
+      scroller.scrollTop = next;
+      scrollTop = scroller.scrollTop;
+    });
   });
   const visiblePlaces = $derived(positions.map((pos) => places[pos]).filter((p) => p !== undefined));
 
@@ -1223,7 +1240,7 @@
       <CheckMarks session={check} {places} {zoom} bars={mode !== 'grid' && !markDiff} />
     {/if}
     {#if markDiff && mode !== 'grid'}
-      <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} />
+      <ChangeMarks marks={markDiff.marks} places={visiblePlaces} {zoom} current={fan?.open ? null : (changes?.current ?? null)} right={!fan?.open} />
     {/if}
     <PaperMenu
       {editor}

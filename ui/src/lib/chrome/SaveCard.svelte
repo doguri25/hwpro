@@ -1,7 +1,7 @@
 <script lang="ts">
   // 알약 아래에 열리는 작은 카드: 저장 상태 글, 이유, 그리고 "받은 원본으로 되돌리기"(확인 한 번)와 "다른 곳에 저장".
   // Esc나 카드·상태 단추 밖을 누르면 닫는다. 초점을 상태 단추로 돌려 놓는 일은 연 쪽(DocPills)이 한다.
-  import { tick } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
 
   let {
     id,
@@ -12,6 +12,7 @@
     canSaveAs,
     saveLabel = '다른 곳에 저장',
     anchor,
+    extra,
     onrevert,
     onsaveas,
     onclose,
@@ -26,6 +27,8 @@
     saveLabel?: string;
     /** 이 카드를 연 상태 단추. 이것을 누르는 것은 "바깥"이 아니다(단추가 스스로 여닫는다). */
     anchor?: HTMLElement | null;
+    /** 이유 글 아래에 덧붙는 것(바뀐 곳). */
+    extra?: Snippet;
     onrevert?: () => void | Promise<void>;
     onsaveas?: () => void | Promise<void>;
     onclose?: () => void;
@@ -73,6 +76,7 @@
 <section {id} bind:this={root} class="savecard glass card" class:attention aria-label="저장 상태">
   <h3>{title}</h3>
   {#if detail}<p class="detail">{detail}</p>{/if}
+  {@render extra?.()}
   {#if confirming}
     <p class="ask" role="alert">지금 고친 내용은 보관함에 남고 파일은 받은 원본으로 돌아갑니다. 되돌릴까요?</p>
     <div class="btns">
