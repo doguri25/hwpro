@@ -180,6 +180,24 @@ test('칸을 고르고 Alt+C를 누르면 고른 칸마다 입히고 기억은 �
   expect(edits().map((c) => c.kind)).toEqual(['PasteFormat']);
 });
 
+test('고른 칸 가운데 잠긴 칸이 있어도 나머지에는 입히고 몇 문단을 두었는지 말한다', async () => {
+  const altC = () => key(paper(), 'c', { code: 'KeyC', altKey: true });
+  await openCells(async () => {
+    await press(80, 80);
+    await altC();
+  });
+  const { docEdit } = h.fake;
+  const [{ docId }] = await h.fake.docList();
+  h.fake.lockParagraph(docId, 6);
+  // 칸 3의 문단을 잠긴 본문 문단 6으로 바꿔 실행한다.
+  vi.spyOn(h.fake, 'docEdit').mockImplementation((id, cmds) => {
+    const body = (p: TextPos): TextPos => ({ ...p, para: p.cell[0].cell === 3 ? 6 : 0, offset: 0, cell: [] });
+    return docEdit.call(h.fake, id, cmds.map((c) => ('start' in c ? { ...c, start: body(c.start), end: body(c.end) } : c) as EditCmd));
+  });
+  await altC();
+  expect(note()).toContain('잠긴 문단 1개는 그대로 두었습니다');
+});
+
 test('조합 중 Alt+G도 조합 글을 넣고 쪽 막대를 연다', async () => {
   h.fake.emitDocsAdded([h.fake.addEditable('글.hwp', LONG)]);
   await settle();

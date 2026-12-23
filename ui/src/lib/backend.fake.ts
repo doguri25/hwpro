@@ -397,6 +397,8 @@ interface Work {
   cfg: FormatCfg;
   /** 잠겨서 건너뛴 문단 수(요청 전체). */
   skipped: number;
+  /** 문단이 모두 잠겨 아무것도 하지 않은 `PasteFormat` 수. 요청의 명령이 모두 그러면 PART_LOCKED다. */
+  shut: number;
   /** `PasteFormat`이 이 문서에 없어 뺀 것. */
   leftOut: LeftOut[];
   pics: FakePic[];
@@ -1430,7 +1432,7 @@ export class FakeBackend implements AppBackend {
     const paras = [...z.paras];
     const work: Work = {
       paras, pics: [], picture: null, tables: [], cells: null, shapes: z.shapes ? cloneShapes(z.shapes) : paras.map((t) => newShape(cpLen(t))),
-      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, leftOut: [],
+      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, shut: 0, leftOut: [],
     };
     const inside = (p: TextPos) => {
       if (this.marginOf(m, p) !== which) throw fail('BAD_POSITION');
@@ -2672,7 +2674,8 @@ export class FakeBackend implements AppBackend {
 
   /**
    * 모양 명령 하나. 검사 차례는 핵심부와 같다: ① 고칠 수 있는 문서(docEdit가 먼저 본다) ② 범위 규칙(같은 그릇, start ≤ end:
-   * BAD_POSITION) ③ 값(BAD_ARGS) ④ 문서 위치(BAD_POSITION) ⑤ 잠금(모두 잠김 PART_LOCKED, 일부면 건너뛰고 `w.skipped`에 센다)
+   * BAD_POSITION) ③ 값(BAD_ARGS) ④ 문서 위치(BAD_POSITION) ⑤ 잠금(모두 잠김 PART_LOCKED, 일부면 건너뛰고 `w.skipped`에 센다.
+   * `PasteFormat`은 모두 잠겨도 건너뛰기만 하고 요청의 명령이 모두 그럴 때 거절한다)
    * ⑥ 문서를 보는 검사(`checkDoc`) ⑦ 실행. 칠 곳이 없으면(빈 구간뿐) ⑤·⑥ 없이 아무것도 안 한다.
    */
   private applyFormat(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' | 'PasteFormat' }>, locks: Set<number> | undefined): TextPos {
@@ -2698,7 +2701,12 @@ export class FakeBackend implements AppBackend {
     }
     if (targets.length === 0) return caret;
     const open = targets.filter((t) => !locks?.has(t.para));
-    if (open.length === 0) throw fail('PART_LOCKED');
+    if (open.length === 0) {
+      if (c.kind !== 'PasteFormat') throw fail('PART_LOCKED');
+      w.skipped += targets.length;
+      w.shut++;
+      return caret;
+    }
     this.checkDoc(w, c);
     w.skipped += targets.length - open.length;
     for (const t of open) {
@@ -2910,7 +2918,7 @@ export class FakeBackend implements AppBackend {
       }
       const work: Work = {
         paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
-        shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, leftOut: [],
+        shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, shut: 0, leftOut: [],
       };
       let caret = at0(0, 0);
       const locks = this.locked.get(docId);
@@ -2937,6 +2945,7 @@ export class FakeBackend implements AppBackend {
         caret = this.applyCmd(work, own, locks, (name) => store?.get(name));
         notes = notes.map((n, i) => ({ ...n, mark: movedMark(n.mark, i, c) }));
       }
+      if (work.shut === cmds.length) throw fail('PART_LOCKED');
       const margins = notes.length > 0 ? { before: m.margins, after: withNotes(m.margins, notes) } : undefined;
       // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
       const cleared = this.clearCompose(m);
@@ -3719,12 +3728,15 @@ export class FakeBackend implements AppBackend {
     }
     const colors = [...counts].sort((x, y) => y[1] - x[1]).slice(0, USED_COLORS_MAX).map(([c]) => c);
     const cfg = m?.cfg ?? DEFAULT_CFG;
+    // 글꼴 표 가운데 글에 쓰인 것만(핵심부와 같다).
+    const shapes = [...(m?.shapes ?? []), ...Object.values(m?.margins ?? {}).flatMap((z) => z?.shapes ?? [])];
+    const used = new Set(shapes.flatMap((sh) => sh.chars.map((c) => c.font)));
     return {
       docId,
       revision: m?.revision ?? 0,
       styles: STYLES.map((x) => ({ id: x.id, name: x.name })),
       fonts: [BASE_FONT, ...FIXED_FONTS.filter((f) => f !== BASE_FONT)],
-      docFonts: [{ name: BASE_FONT, drawn: BASE_FONT }],
+      docFonts: (m ? [...m.fonts].filter((f) => used.has(f)) : [BASE_FONT]).map((name) => ({ name, drawn: name })),
       colors,
       bullet: cfg.bullet,
       numbering: cfg.numbering,

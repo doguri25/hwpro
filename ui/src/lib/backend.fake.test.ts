@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from './backend.fake';
+import { FontSubs } from './fonts/substitutes.svelte';
 import { FIXED_FONTS } from './protocol';
 import type { CellPad, CharProps, EditCmd, ParaProps, TableRef, TextPos } from './protocol';
 
@@ -732,6 +733,38 @@ describe('FakeBackend 모양 모형', () => {
     await expect(fake.docEdit(id, [paras(pos(1, 0), pos(1, 0), { align: 'center' })])).rejects.toMatchObject({ code: 'PART_LOCKED' });
     await expect(fake.docEdit(id, [{ kind: 'ApplyStyle', start: pos(1, 0), end: pos(1, 0), style: 1 }])).rejects.toMatchObject({ code: 'PART_LOCKED' });
     expect(await rev(fake, id)).toBe(before);
+  });
+
+  test('서식 붙이기: 모두 잠긴 범위는 건너뛰고, 요청 전부가 그러면 PART_LOCKED', async () => {
+    const { fake, id } = setup(['가나', '다라', '마바']);
+    await fake.docEdit(id, [bold(pos(0, 0), pos(0, 2))]);
+    await fake.docCopyFormat(id, pos(0, 0), pos(0, 2));
+    fake.lockParagraph(id, 2);
+    const put = (p: number): EditCmd => ({ kind: 'PasteFormat', start: pos(p, 0), end: pos(p, 2) });
+    const r = await fake.docEdit(id, [put(1), put(2)]);
+    expect(r.skipped).toBe(1);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars.bold).toBe(true);
+    const before = await rev(fake, id);
+    await expect(fake.docEdit(id, [put(2)])).rejects.toMatchObject({ code: 'PART_LOCKED' });
+    expect(await rev(fake, id)).toBe(before);
+    expect((await fake.docFormat(id, pos(2, 0), pos(2, 2))).chars.bold).toBe(false);
+  });
+
+  test('docFonts는 글에 쓰인 글꼴만이고, 그린 글꼴의 대체 알림에 쓰인다', async () => {
+    const { fake, id } = setup(['가나', '다라']);
+    const fonts = async () => (await fake.docCatalog(id)).docFonts;
+    expect(await fonts()).toEqual([{ name: '함초롬바탕', drawn: '함초롬바탕' }]);
+    const font = (p: number): EditCmd => ({ kind: 'FormatChars', start: pos(p, 0), end: pos(p, 2), props: { font: '함초롬돋움' } });
+    await fake.docEdit(id, [font(0)]);
+    expect((await fonts()).map((f) => f.name)).toEqual(['함초롬바탕', '함초롬돋움']);
+    await fake.docEdit(id, [font(1)]);
+    expect((await fonts()).map((f) => f.name)).toEqual(['함초롬돋움']);
+    const subs = new FontSubs(() => false);
+    const page = document.createElement('div');
+    page.innerHTML = '<svg><text font-family="\'함초롬돋움\',sans-serif">가</text></svg>';
+    subs.seen('a', page);
+    subs.docFonts('a', await fonts());
+    expect(subs.list('a').map((x) => x.name)).toEqual(['함초롬돋움']);
   });
 
   test('catalog lists styles fonts colors', async () => {
