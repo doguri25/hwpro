@@ -25,14 +25,15 @@ sw_vers
 export PROBE_TAP="$here/tap.js"
 # 지우고 다시 치기, Enter, 오른쪽 누르기, 지우기를 길게 누르기를 섞는다. 결과만 먼저 보이고 사건은 뒤에 모두 적는다.
 keys=("gksrmf dlqfur gk" "rksk|<<<<<<|ekfk" "gksrmf gk" "r<<|rk<<<<|sk" "rk^sk^<<<<<<|ek"
-  "rkskek|M|<<<<<<<<<|rksk" "rkskek|M|H|rksk" "rksk^ekfk|H|||rksk|<<<<|ek" "rkMsk|H|ek" "gksrmf|M|H||||||gksrmf")
+  "rkskek|M|<<<<<<<<<|rksk" "rkskek|M|H|rksk" "rksk^ekfk|H|||rksk|<<<<|ek" "rkMsk|H|ek" "gksrmf|M|H||||||gksrmf"
+  "gksrmf dlqfurO|rk" "gksrmf O|rk" "gksrmf dlqfurL|rk" "gksrmf dlqfurW|rk" "gksrmf W|rk" "gksrmf dlqfurB|rk")
 for how in bundle bare; do
   bin="$out/probe"; [ $how = bundle ] && bin="$out/Probe.app/Contents/MacOS/probe"
   for page in plain app ${PROBE_APP_URL:+real}; do
     [ $how$page = bareplain ] && continue
     where="$here/page.html"; [ $page = real ] && where="$PROBE_APP_URL"
     echo "#### $how $page"
-    perl -e 'alarm shift; exec @ARGV' 300 "$bin" "$where" $page "${keys[@]}" >"$out/$how-$page.log" 2>&1 || echo "끝난 값 $?"
+    perl -e 'alarm shift; exec @ARGV' 420 "$bin" "$where" $page "${keys[@]}" >"$out/$how-$page.log" 2>&1 || echo "끝난 값 $?"
     grep "=====\|끝:" "$out/$how-$page.log"
   done
 done

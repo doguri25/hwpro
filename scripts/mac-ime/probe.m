@@ -1,6 +1,7 @@
 // 맥 한글 입력 기록기: 웹뷰 하나에 진짜 두벌식 입력기로 글쇠를 넣고, 입력기가 부르는 것과 페이지에 오는 사건을 차례대로 적는다.
 // 사용법: probe <page.html 또는 http 주소> <이름> <글쇠 줄>...   (run.sh가 부른다)
-// 글쇠 줄: 영문 소문자 = 그 자리의 글쇠(두벌식), 빈칸, '<' = 지우기, '^' = Enter, 'H' = 지우기를 2초 누르고 있기, '|' = 0.8초 쉬기, 'M' = 오른쪽 누르기, 'C' = 왼쪽 누르기.
+// 글쇠 줄: 영문 소문자 = 그 자리의 글쇠(두벌식), 빈칸, '<' = 지우기, '^' = Enter, 'H' = 지우기를 2초 누르고 있기, '|' = 0.8초 쉬기, 'M' = 오른쪽 누르기, 'C' = 왼쪽 누르기,
+// 'O' = Option+지우기, 'L' = Cmd+지우기, 'W' = Option+←, 'B' = Cmd+←.
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -102,9 +103,12 @@ static BOOL korean(void) {
 }
 
 - (void)key:(CGKeyCode)code {
+    [self key:code with:0];
+}
+- (void)key:(CGKeyCode)code with:(CGEventFlags)flags {
     for (int down = 1; down >= 0; down--) {
         CGEventRef e = CGEventCreateKeyboardEvent(NULL, code, down);
-        CGEventSetFlags(e, 0);
+        CGEventSetFlags(e, flags);
         if (self.system) CGEventPost(kCGHIDEventTap, e);
         else [NSApp postEvent:[NSEvent eventWithCGEvent:e] atStart:NO];
         CFRelease(e);
@@ -145,6 +149,10 @@ static BOOL korean(void) {
         else if (c == ' ') [self key:49];
         else if (c == '<') [self key:51];
         else if (c == '^') [self key:36];
+        else if (c == 'O') [self key:51 with:kCGEventFlagMaskAlternate];
+        else if (c == 'L') [self key:51 with:kCGEventFlagMaskCommand];
+        else if (c == 'W') [self key:123 with:kCGEventFlagMaskAlternate | kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn];
+        else if (c == 'B') [self key:123 with:kCGEventFlagMaskCommand | kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn];
         else if (c == 'H') [self hold:51];
         else if (c == '|') pause_(0.8);
         else if (c == 'M' || c == 'C') [self click:c == 'M'];
