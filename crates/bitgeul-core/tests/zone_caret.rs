@@ -317,6 +317,26 @@ fn asking_about_the_body_forgets_the_page() {
     }
 }
 
+/// 머리말·꼬리말 상자는 답하지 않지만, 상자 밖의 여백(종이의 위아래 끝, 옆)은 가장 가까운 본문을 답한다. 그래서 끌어 놓은 그림이 여백에
+/// 떨어졌는지는 화면이 가린다(`DocView`의 `dropHere`, 가짜 핵심부의 `docHit`도 이 규칙이다).
+#[test]
+fn a_blank_margin_answers_the_nearest_body() {
+    for hwpx in FORMATS {
+        let mut e = made(EditFixture::Plain { pages: 3 }, hwpx, |d| put(d, 0, Header, BOTH, &["머리말"]));
+        let height = e.pages()[1].height;
+        for which in [Header, Footer] {
+            let area = zone(&mut e, 1, which).rect;
+            let x = area.x + area.width / 2.0;
+            assert_eq!(e.hit(1, x, area.y + area.height / 2.0).unwrap(), None, "hwpx={hwpx} {which:?}");
+            let edge = if which == Header { 2.0 } else { height - 2.0 };
+            for (x, y) in [(x, edge), (2.0, area.y + area.height / 2.0)] {
+                let c = e.hit(1, x, y).unwrap().unwrap_or_else(|| panic!("hwpx={hwpx} {which:?} ({x}, {y})"));
+                assert_eq!((c.zone, c.pos.cell.len(), c.rect.map(|r| r.page)), (None, 0, Some(1)), "hwpx={hwpx} {which:?} ({x}, {y})");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_page_that_goes_away_leaves_the_nearest_one() {
     for hwpx in FORMATS {
