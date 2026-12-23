@@ -2,11 +2,12 @@
 //! `cargo test -p bitgeul-core --all-features --test table_look`
 //!
 //! 표본: `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test table_look -- --ignored --nocapture`
-//! 환경 변수: `BITGEUL_CORPUS_SHARD`(`k/n`), `BITGEUL_CORPUS_DOC_SECS`(기본 120). 남의 문서이므로 이름·내용을 찍지 않는다.
+//! 환경 변수: `BITGEUL_CORPUS_SHARD`(`k/n`), `BITGEUL_CORPUS_EXT`(`hwp`나 `hwpx`만), `BITGEUL_CORPUS_ONLY`(형식별 정렬 순번을 쉼표로), `BITGEUL_CORPUS_DOC_SECS`(기본 120). 남의 문서이므로 이름·내용을 찍지 않는다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use bitgeul_core::engine::DocEngine;
@@ -593,6 +594,11 @@ fn run(o: Vec<u8>) -> Vec<(&'static str, String)> {
     out
 }
 
+/// 줄이나 세로 칸마다의 크기(px). 합친 칸뿐이면 None.
+type Sizes = Vec<Option<f32>>;
+/// 그려진 (줄 높이, 칸 너비)가 바란 것과 다르면 그 갈래 이름.
+type Judge<'a> = &'a dyn Fn(&[Option<f32>], &[Option<f32>]) -> Option<String>;
+
 /// 첫 열린 최상위 표에서 줄 높이와 같게 나누기를 해 본다. 화면·저장본·바란 값을 견준다.
 fn run_sizes(o: Vec<u8>) -> Vec<(&'static str, String)> {
     let Ok(mut e) = DocEngine::open(&o) else { return vec![("열기", "안 됨".into())] };
@@ -609,7 +615,7 @@ fn run_sizes(o: Vec<u8>) -> Vec<(&'static str, String)> {
     let page = core.get_page_of_position_native(t.section as usize, t.para as usize).unwrap();
     let page = serde_json::from_str::<serde_json::Value>(&page).unwrap()["page"].as_u64().unwrap() as u32;
     // 표가 한 쪽에 다 있을 때만 잰다. 줄마다의 높이와 맨 위 줄부터 만난 세로 칸 너비.
-    let measure = |e: &mut DocEngine| -> Option<(Vec<Option<f32>>, Vec<Option<f32>>)> {
+    let measure = |e: &mut DocEngine| -> Option<(Sizes, Sizes)> {
         let n = e.core_for_test().page_count();
         let on = |e: &mut DocEngine, p: u32| e.tables(&[p]).ok()?.pages.into_iter().flat_map(|p| p.tables).find(|x| x.at == t);
         let item = on(e, page).filter(|_| page + 1 >= n || on(e, page + 1).is_none())?;
@@ -630,7 +636,7 @@ fn run_sizes(o: Vec<u8>) -> Vec<(&'static str, String)> {
     };
     let mut out = Vec::new();
     let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
-    let mut act = |what: &'static str, cmd: EditCmd, good: &dyn Fn(&[Option<f32>], &[Option<f32>]) -> Option<String>| {
+    let mut act = |what: &'static str, cmd: EditCmd, good: Judge| {
         let mut e = DocEngine::open(&o).unwrap();
         if let Err(x) = e.apply(&[cmd], 0) {
             return out.push((what, format!("거절 {:?}", x.code)));
@@ -683,22 +689,28 @@ fn over_corpus(run: fn(Vec<u8>) -> Vec<(&'static str, String)>) {
     let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
     let var = |k: &str| std::env::var(k).ok();
     let shard = var("BITGEUL_CORPUS_SHARD").and_then(|v| v.split_once('/').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((0usize, 1usize));
+    let only: Option<Vec<usize>> = var("BITGEUL_CORPUS_ONLY").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect());
     let secs = var("BITGEUL_CORPUS_DOC_SECS").and_then(|v| v.parse().ok()).unwrap_or(120);
-    for ext in ["hwp", "hwpx"] {
+    let kind = var("BITGEUL_CORPUS_EXT");
+    for ext in ["hwp", "hwpx"].into_iter().filter(|x| kind.as_deref().is_none_or(|k| k == *x)) {
         let mut files = Vec::new();
         collect(Path::new(&dir), ext, &mut files);
         files.sort();
         let mut sum: BTreeMap<(&str, String), Vec<usize>> = BTreeMap::new();
-        for (i, f) in files.iter().enumerate().filter(|(i, _)| i % shard.1 == shard.0) {
+        let chosen = |i: usize| only.as_ref().map_or(i % shard.1 == shard.0, |v| v.contains(&i));
+        for (i, f) in files.iter().enumerate().filter(|(i, _)| chosen(*i)) {
             let o = std::fs::read(f).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::Builder::new().stack_size(WORKER_STACK_BYTES).spawn(move || drop(tx.send(run(o)))).unwrap();
-            for (what, why) in rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_else(|_| vec![("열기", "멈춤이나 패닉".into())]) {
+            let done = rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_else(|e| {
+                vec![("열기", if e == RecvTimeoutError::Timeout { "시간 넘김" } else { "패닉" }.into())]
+            });
+            for (what, why) in done {
                 sum.entry((what, why)).or_default().push(i);
             }
         }
         for ((what, why), v) in &sum {
-            let which = if why.starts_with("통과, 값 같음") || what == &"열기" { String::new() } else { format!(" {:?}", &v[..v.len().min(40)]) };
+            let which = if why.starts_with("통과, 값 같음") { String::new() } else { format!(" {:?}", &v[..v.len().min(40)]) };
             println!("LOOK {ext} | {what} | {why} | {}{which}", v.len());
         }
     }
