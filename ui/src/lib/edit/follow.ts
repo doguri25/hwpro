@@ -87,7 +87,8 @@ function split(pos: TextPos, at: TextPos): TextPos | null {
 
 /** 용지·모양은 글 자리를 옮기지 않는다. */
 const STAYS = new Set<EditCmd['kind']>([
-  'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'SetBlockKind', 'TableMoveLine', 'TableFill', 'TableBorder',
+  'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
+  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize',
 ]);
 
 /** `result`는 그 명령 하나만 보낸 답이다(묶음이면 null): 합친 자리처럼 명령만으로는 모르는 것을 읽는다. */

@@ -47,6 +47,21 @@ describe('자리 지킴이의 셈', () => {
     expect(run(at(5, 1), { kind: 'SplitParagraph', at: inCell(4, 1, 0, 0) })).toEqual(at(5, 1));
   });
 
+  it('모양만 바꾸는 명령은 자리를 옮기지 않고, 줄 나눔은 글자 하나다', () => {
+    const table = { section: 0, para: 4, cell: [], control: 0 };
+    const range = { top: 0, left: 0, bottom: 1, right: 1 };
+    const stays: EditCmd[] = [
+      { kind: 'PasteFormat', start: at(0, 0), end: at(5, 1) },
+      { kind: 'TableAlign', table, range, align: 'middle' },
+      { kind: 'TablePad', table, range, pad: { left: 1, right: null, top: null, bottom: null } },
+      { kind: 'TableTitle', table, rows: 1 },
+      { kind: 'TableRowHeight', table, top: 0, bottom: 0, height: 3000 },
+      { kind: 'TableEqualize', table, range, axis: 'width' },
+    ];
+    for (const cmd of stays) for (const pos of [at(3, 2), inCell(4, 1, 2, 3)]) expect(run(pos, cmd), cmd.kind).toEqual(pos);
+    expect(run(at(2, 3), { kind: 'InsertText', at: at(2, 1), text: '\n' })).toEqual(at(2, 4));
+  });
+
   it('표를 만들거나 여러 곳을 바꾸면 뒤의 자리는 모른다고 한다', () => {
     expect(run(at(1, 0), { kind: 'TableCreate', at: at(2, 0), rows: 1, cols: 1 })).toEqual(at(1, 0));
     expect(run(at(3, 0), { kind: 'TableCreate', at: at(2, 0), rows: 1, cols: 1 })).toBeNull();
