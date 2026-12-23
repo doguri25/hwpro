@@ -23,14 +23,17 @@ cp "$out/probe" "$out/Probe.app/Contents/MacOS/probe"
 codesign --force --sign - "$out/Probe.app"
 sw_vers
 export PROBE_TAP="$here/tap.js"
-# 가나|지우기 여섯|다라 · 한글 하 · 치다가 오른쪽 누르고 끝까지 지우고 다시 치기 · 자모 하나 지우고 다시 치기 · Enter
-keys=("rksk|<<<<<<|ekfk" "gksrmf gk" "rkskek|M|<<<<<<<<<|rksk" "r<<|rk<<<<|sk" "rk^sk^<<<<<<|ek")
+# 지우고 다시 치기, Enter, 오른쪽 누르기, 지우기를 길게 누르기를 섞는다. 결과만 먼저 보이고 사건은 뒤에 모두 적는다.
+keys=("rksk|<<<<<<|ekfk" "gksrmf gk" "r<<|rk<<<<|sk" "rk^sk^<<<<<<|ek"
+  "rkskek|M|<<<<<<<<<|rksk" "rkskek|M|H|rksk" "rksk^ekfk|H|||rksk|<<<<|ek" "rkMsk|H|ek" "gksrmf|M|H||||||gksrmf")
 for how in bundle bare; do
   bin="$out/probe"; [ $how = bundle ] && bin="$out/Probe.app/Contents/MacOS/probe"
   for page in plain app ${PROBE_APP_URL:+real}; do
+    [ $how$page = bareplain ] && continue
     where="$here/page.html"; [ $page = real ] && where="$PROBE_APP_URL"
     echo "#### $how $page"
-    perl -e 'alarm shift; exec @ARGV' 240 "$bin" "$where" $page "${keys[@]}" >"$out/$how-$page.log" 2>&1 || echo "끝난 값 $?"
-    grep -v "물음" "$out/$how-$page.log" | head -${PROBE_LINES:-400}
+    perl -e 'alarm shift; exec @ARGV' 300 "$bin" "$where" $page "${keys[@]}" >"$out/$how-$page.log" 2>&1 || echo "끝난 값 $?"
+    grep "=====\|끝:" "$out/$how-$page.log"
   done
 done
+for f in "$out"/*.log; do echo "######## $(basename "$f")"; cat "$f"; done

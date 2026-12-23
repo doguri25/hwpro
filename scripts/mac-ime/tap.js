@@ -3,9 +3,9 @@
   const q = (v) => (v === null || v === undefined ? '-' : JSON.stringify(v));
   const say = (t) => window.webkit.messageHandlers.probe.postMessage(t);
   const field = (e) => (e.target instanceof HTMLTextAreaElement ? ` 칸=${q(e.target.value)} ${e.target.selectionStart}~${e.target.selectionEnd}` : ` <${e.target?.nodeName ?? ''}>`);
-  for (const t of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'focusin', 'focusout']) {
+  for (const t of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'focusin', 'focusout', 'contextmenu', 'pointerdown']) {
     window.addEventListener(t, (e) => {
-      const more = t === 'keydown' ? ` ${e.key} ${e.code} ${e.keyCode}` : t.startsWith('focus') ? '' : ` ${e.inputType ?? ''} ${q(e.data)}`;
+      const more = t === 'keydown' ? ` ${e.key} ${e.code} ${e.keyCode}` : !('data' in e) ? '' : ` ${e.inputType ?? ''} ${q(e.data)}`;
       say(`${t}${more}${e.isComposing ? ' 조합' : ''}${field(e)}`);
     }, true);
   }

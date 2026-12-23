@@ -1,6 +1,6 @@
 // 맥 한글 입력 기록기: 웹뷰 하나에 진짜 두벌식 입력기로 글쇠를 넣고, 입력기가 부르는 것과 페이지에 오는 사건을 차례대로 적는다.
 // 사용법: probe <page.html 또는 http 주소> <이름> <글쇠 줄>...   (run.sh가 부른다)
-// 글쇠 줄: 영문 소문자 = 그 자리의 글쇠(두벌식), 빈칸, '<' = 지우기, '^' = Enter, '|' = 0.8초 쉬기, 'M' = 오른쪽 누르기, 'C' = 왼쪽 누르기.
+// 글쇠 줄: 영문 소문자 = 그 자리의 글쇠(두벌식), 빈칸, '<' = 지우기, '^' = Enter, 'H' = 지우기를 2초 누르고 있기, '|' = 0.8초 쉬기, 'M' = 오른쪽 누르기, 'C' = 왼쪽 누르기.
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -112,8 +112,20 @@ static BOOL korean(void) {
     }
 }
 
+- (void)hold:(CGKeyCode)code {
+    for (int i = 0; i <= 60; i++) {
+        CGEventRef e = CGEventCreateKeyboardEvent(NULL, code, i < 60);
+        CGEventSetFlags(e, 0);
+        if (i > 0 && i < 60) CGEventSetIntegerValueField(e, kCGKeyboardEventAutorepeat, 1);
+        if (self.system) CGEventPost(kCGHIDEventTap, e);
+        else [NSApp postEvent:[NSEvent eventWithCGEvent:e] atStart:NO];
+        CFRelease(e);
+        pause_(i == 0 ? 0.4 : 0.03);
+    }
+}
+
 - (void)click:(BOOL)right {
-    NSPoint p = NSMakePoint(300, 120);
+    NSPoint p = NSMakePoint(500, 400);
     NSEventType kinds[] = {right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown, right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp};
     for (int i = 0; i < 2; i++) {
         [self.window sendEvent:[NSEvent mouseEventWithType:kinds[i] location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
@@ -133,6 +145,7 @@ static BOOL korean(void) {
         else if (c == ' ') [self key:49];
         else if (c == '<') [self key:51];
         else if (c == '^') [self key:36];
+        else if (c == 'H') [self hold:51];
         else if (c == '|') pause_(0.8);
         else if (c == 'M' || c == 'C') [self click:c == 'M'];
     }
