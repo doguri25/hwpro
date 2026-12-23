@@ -10,6 +10,10 @@ export interface CommandItem {
   keys?: string;
   value?: string;
   disabled?: boolean;
+  /** 이름(`/이름`) 대신 보일 글(기호 목록의 글자). */
+  label?: string;
+  /** 부르는 쪽이 이미 걸렀다: 막대 글로 다시 거르지 않고 준 차례대로 둔다. */
+  always?: boolean;
 }
 
 /** 화면(뷰포트) px의 네모. `DOMRect`도 그대로 받는다. */
@@ -47,7 +51,8 @@ export function filterItems(items: readonly CommandItem[], query: string): Comma
   const contains: CommandItem[] = [];
   for (const it of items) {
     const names = namesOf(it);
-    if (names.includes(q)) exact.push(it);
+    if (it.always) exact.push(it);
+    else if (names.includes(q)) exact.push(it);
     else if (names.some((n) => n.startsWith(q))) starts.push(it);
     else if (names.some((n) => n.includes(q))) contains.push(it);
   }

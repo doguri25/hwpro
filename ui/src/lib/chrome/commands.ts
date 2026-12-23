@@ -29,7 +29,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'update' | 'words' | 'theme' | 'effects';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'update' | 'words' | 'theme' | 'effects' | 'symbol';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -62,6 +62,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   업데이트: 'update',
   테마: 'theme',
   효과: 'effects',
+  기호: 'symbol',
+  특수문자: 'symbol',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
@@ -197,6 +199,12 @@ export function recCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
 /** 명령 목록의 쪽 줄(`/쪽`: 모두 보기, `/쪽 12`: 그 쪽으로). `/쪽`만 치고 Enter를 누르면 이 줄이 먼저 걸린다. */
 export function pagesItem(): CommandItem {
   return { id: 'pages', name: '쪽', hint: '모두 보기 · /쪽 12로 바로 가기', keys: 'Alt+G' };
+}
+
+/** 명령 목록의 기호 줄(`/기호`·`/특수문자`). 고르면 기호 목록이 뜬다. 보기만 문서면 부르는 쪽이 끈다. */
+export function symbolItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'symbol', name: '기호', alias: '특수문자', hint: '○ ※ → ① ㎡ 따위 넣기' };
+  return opts.disabled ? { ...row, disabled: true } : row;
 }
 
 /** 명령 목록의 겉모습 줄(`/테마`·`/효과`). 문서를 고치지 않으므로 늘 켜져 있다. */

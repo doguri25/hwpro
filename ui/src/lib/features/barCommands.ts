@@ -17,6 +17,7 @@ import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { docCaps } from '../format/docCaps';
 import { newestFirst } from '../rec/recList';
 import { runLook } from '../theme/lookCommand';
+import { findSymbols } from '../symbols/symbols';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
 import { CHECK_TEXT } from '../check/checkText';
@@ -142,6 +143,16 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       ctx.layer.openPrint(deps, printers);
       return true;
+    }
+    case 'symbol': {
+      // 고르기는 막대 목록이 한다(App). 여기 오는 것은 목록이 없을 때의 Enter: 맞는 기호가 없거나 고칠 수 없는 문서.
+      const t = ctx.tab;
+      if (!t || t.status.state !== 'ready') return false;
+      const { editable, reason } = t.status.editable;
+      if (!editable) ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.', 5000);
+      else if (findSymbols(cmd.arg).length === 0) ctx.say(`'${cmd.arg}'에 맞는 기호가 없습니다.`);
+      else ctx.say('목록에서 ↑↓로 골라 Enter를 눌러 주세요.');
+      return false;
     }
     case 'theme':
     case 'effects':

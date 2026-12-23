@@ -137,7 +137,7 @@
           onclick={() => pick(i)}
           tabindex="-1"
         >
-          <span class="name">/{it.name}</span>
+          <span class="name" class:glyph={it.label !== undefined}>{it.label ?? `/${it.name}`}</span>
           {#if it.hint}<span class="hint">{it.hint}</span>{/if}
           <span class="fill"></span>
           {#if it.value}<span class="value">{it.value}</span>{/if}
@@ -173,6 +173,7 @@
     cursor: pointer;
   }
   .name { font-weight: 600; }
+  .glyph { min-width: 24px; text-align: center; font-size: 17px; }
   .hint { color: var(--sub); font-size: 12px; }
   .fill { flex: 1; }
   .value { color: var(--sub); font-size: 12px; }

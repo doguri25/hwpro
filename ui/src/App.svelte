@@ -6,11 +6,12 @@
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { PageWatch } from './lib/docs/pageWatch';
+  import { rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -220,6 +221,9 @@
     const raw = t?.view.bar ?? '';
     if (!t || detectMode(raw) !== 'command') return [];
     const canEdit = t.status.state === 'ready' && t.status.editable.editable;
+    // `/기호`·`/특수문자`는 목록이 통째로 기호표다.
+    const asked = parseCommand(raw);
+    if (asked.kind === 'symbol') return symbolItems(asked.arg, { disabled: !canEdit });
     // 머리말·꼬리말·각주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
@@ -240,7 +244,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), pagesItem(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -707,6 +711,13 @@
     if (item.id === 'newOdt') return void runCommand('새odt');
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
+    if (item.id === 'symbol') {
+      t.view.bar = '/기호 ';
+      await tick();
+      return bar?.focus();
+    }
+    const sym = symbolOfId(item.id);
+    if (sym !== null) return insertSymbol(t, sym);
     if ((Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);
     const tp = pickTableItem(item);
     if (tp) {
@@ -737,6 +748,15 @@
     } catch (e) {
       onerr(e);
     }
+  }
+
+  /** 고른 기호를 커서 자리에 넣는다: 친 글과 같은 편집 줄을 지나 되돌리기·저장·칸·머리말에서 그대로 듣는다. */
+  function insertSymbol(t: NonNullable<typeof tab>, ch: string) {
+    const ed = editorNow();
+    if (!ed) return onbar();
+    rememberSymbol(ch);
+    ed.dispatch({ kind: 'type', text: ch });
+    leaveBar(t);
   }
 
   // ---- 표 명령 실행 ----

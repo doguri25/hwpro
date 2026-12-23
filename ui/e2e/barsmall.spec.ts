@@ -45,3 +45,26 @@ test('/쪽 3 and Alt+G jump to a page and typing goes there', async ({ page, req
   await command(page, '/쪽');
   await expect(page.getByRole('document', { name: '문서 쪽 보기' })).toHaveAttribute('data-view-mode', 'grid');
 });
+
+test('/기호 inserts a symbol at the caret, newest first, and one undo takes it back', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `symbol-${theme}`));
+  const list = page.getByTestId('command-list');
+  const typed = (ch: string) => page.locator('.slot[data-page="0"] svg text').filter({ hasText: new RegExp(`^${ch}$`) });
+  await bar(page).fill('/기호');
+  await expect(list.getByRole('option').first()).toContainText('○');
+  await shot(page, `symbols-${theme}`);
+  await bar(page).fill('/기호 화살표');
+  await bar(page).press('Enter');
+  await expect(bar(page)).toHaveValue('');
+  await expect(typed('→')).toBeAttached();
+  await expect(editBox(page)).toBeFocused();
+  // 최근 쓴 것이 앞에. 누르기로도 들어간다.
+  await bar(page).fill('/특수문자');
+  await expect(list.getByRole('option').first()).toContainText('→');
+  await list.getByRole('option', { name: /참고/ }).click();
+  await expect(typed('※')).toBeAttached();
+  await page.keyboard.press('Control+z');
+  await expect(typed('※')).toHaveCount(0);
+  await command(page, '/기호 없는말');
+  await expect(note(page)).toHaveText("'없는말'에 맞는 기호가 없습니다.");
+});
