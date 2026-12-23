@@ -1,15 +1,16 @@
 //! 견주기의 문단 글(M3g T6, 계획서 "견주는 글"). 구역마다 최상위 문단 하나가 한 줄이다: 그 문단 글 뒤에
-//! 그 문단 표 칸 문단 글들을 `preserve::text_walk`와 같은 차례(칸 안 표는 재귀)로 `\u{1F}`를 앞에 붙여 잇는다.
-//! 칸 문단은 따로 줄이 없다(표 칸을 고치면 표가 든 문단이 바뀐다).
+//! 그 문단 표 칸 문단 글들을 `preserve::text_walk`와 같은 차례(칸 안 표는 재귀)로 `\u{1F}`를 앞에 붙여 잇는다. 그 문단에 붙은
+//! 글상자의 글도 컨트롤 차례로 그렇게 잇는다(고칠 수 있는 글상자만. `zone::box_of`).
+//! 칸과 글상자의 문단은 따로 줄이 없다(표 칸을 고치면 표가 든 문단이 바뀐다).
 //!
 //! - 글 안의 `\u{1E}`·`\u{1F}`는 `\u{FFFD}`로 바꾼다. 그래서 글 줄은 구역 경계 줄(`\u{1E}` 하나)이나 칸 구분과
 //!   같아질 수 없다(지난 모습 바이트는 믿지 않는 입력이다).
-//! - 그림·글상자·머리말 같은 다른 개체의 글은 넣지 않는다(문단 글에 없는 개체는 견주지 못한다 — 알려진 한계).
+//! - 그림·머리말 같은 다른 개체의 글은 넣지 않는다(문단 글에 없는 개체는 견주지 못한다 — 알려진 한계).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 
-use super::DocEngine;
+use super::{zone, DocEngine};
 
 /// 칸 글 구분.
 pub(crate) const CELL_SEP: char = '\u{1F}';
@@ -92,21 +93,26 @@ fn own_text(para: &Paragraph) -> String {
 
 fn row_text(para: &Paragraph) -> String {
     let mut text = own_text(para);
-    fold_cells(para, &mut text);
+    fold(para, true, &mut text);
     text
 }
 
-/// 문단의 표 칸 문단 글을 `text_walk` 차례로 잇는다(칸 안 표는 재귀).
-fn fold_cells(para: &Paragraph, out: &mut String) {
+/// 문단의 표 칸 문단 글을 `text_walk` 차례로 잇는다(칸 안 표는 재귀). `top`이면 거기 붙은 글상자의 글도.
+fn fold(para: &Paragraph, top: bool, out: &mut String) {
+    let mut list = |paras: &[Paragraph]| {
+        for p in paras {
+            out.push(CELL_SEP);
+            push_clean(out, &p.text);
+            fold(p, false, out);
+        }
+    };
     for control in &para.controls {
-        if let Control::Table(table) = control {
-            for cell in &table.cells {
-                for p in &cell.paragraphs {
-                    out.push(CELL_SEP);
-                    push_clean(out, &p.text);
-                    fold_cells(p, out);
-                }
+        match control {
+            Control::Table(table) => table.cells.iter().for_each(|c| list(&c.paragraphs)),
+            Control::Shape(shape) if top => {
+                (0..shape.textbox_shape_count()).filter_map(|i| zone::box_of(shape, i as u32)).for_each(|b| list(&b.paragraphs));
             }
+            _ => {}
         }
     }
 }
@@ -119,7 +125,7 @@ fn push_clean(out: &mut String, text: &str) {
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::*;
-    use crate::testkit::{hwp_fixture, long_table_fixture, LONG_TABLE_ROWS};
+    use crate::testkit::{box_fixture, hwp_fixture, long_table_fixture, LONG_TABLE_ROWS};
 
     #[test]
     fn table_cells_fold_into_their_paragraph() {
@@ -136,6 +142,18 @@ mod tests {
         assert_eq!(&cells[..3], &["행1-1", "행1-2", "행2-1"]);
         let rows2 = e.para_rows();
         assert_eq!(rows2[0].own_len, 6, "표 앞 문단");
+    }
+
+    /// 본문 문단에 붙은 글상자의 글은 그 문단의 줄에 이어진다(그 안의 표도). 고칠 수 없는 글상자(세로쓰기, 표 칸 안)는 뺀다.
+    #[test]
+    fn boxes_fold_into_their_paragraph() {
+        let e = DocEngine::open(&box_fixture(true, false)).unwrap();
+        let rows: Vec<Vec<String>> = e.para_texts().iter().map(|r| r.2.split(CELL_SEP).map(str::to_string).collect()).collect();
+        assert_eq!(rows[0], ["첫째 문단", "상자 첫째", "상자 둘째", "상자 셋째"]);
+        assert_eq!(rows[1], ["둘째 문단", "묶음 하나", "묶음 둘"]);
+        assert_eq!(rows[2], ["셋째 문단", "표 앞", "", "왼칸", "오른칸"]);
+        assert_eq!(rows[4], ["다섯째 문단"]);
+        assert!(rows[5].iter().all(|t| !t.contains("칸 안 상자")), "{:?}", rows[5]);
     }
 
     #[test]

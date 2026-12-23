@@ -1,4 +1,4 @@
-// 바뀐 곳 보기: 저장 카드를 열었을 때만 받은 원본(0번)과 견준다. 견줌은 문단 글(표 칸 글 포함)만 본다
+// 바뀐 곳 보기: 저장 카드를 열었을 때만 받은 원본(0번)과 견준다. 견줌은 문단 글(표 칸과 글상자의 글 포함)만 본다
 // (핵심부 `history/diff.rs`·`engine/para_text.rs`). 모양·그림·머리말 따위는 보지 못하므로 글은 그만큼만 말한다.
 import { BackendError, type AppBackend } from '../backend';
 import type { DiffMark, DocId, HistoryDiff, SaveState } from '../protocol';
@@ -17,7 +17,7 @@ export const CHANGES_TEXT = {
   tooMany: '바뀐 곳이 너무 많아 하나씩 짚지 못합니다.',
   fewer: '이어진 문단은 한 표시로 묶고, 자리를 재지 못한 곳은 표시하지 않습니다.',
   capped: '표시는 앞의 500곳까지만 합니다.',
-  unseen: '표는 칸을 몇 개 고쳐도 한 곳으로 셉니다. 모양만 바꾼 곳, 그림·글상자·머리말·꼬리말·각주·용지는 여기서 세지 않습니다.',
+  unseen: '표나 글상자는 안의 글을 몇 군데 고쳐도 한 곳으로 셉니다. 모양만 바꾼 곳, 그림·머리말·꼬리말·각주·용지는 여기서 세지 않습니다.',
   notInFile: '파일에는 아직 담기지 않았습니다.',
   move: '↑↓ 또는 Enter로 옮기기 · Esc 닫기',
 } as const;

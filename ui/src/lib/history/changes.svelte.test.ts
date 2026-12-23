@@ -99,7 +99,7 @@ describe('바뀐 곳 견주기', () => {
     const { s } = make([entry({})], diff({ changed: 3, added: 1, removed: 1, marks: [mark(40), mark(80)] }));
     await s.open(doc());
     expect(lines(s)).toEqual({ title: '글이 바뀐 곳 5 · 나머지 글은 원본 그대로', note: `${CHANGES_TEXT.fewer} ${CHANGES_TEXT.unseen}`, count: 2 });
-    expect(CHANGES_TEXT.unseen).toContain('표는 칸을 몇 개 고쳐도 한 곳');
+    expect(CHANGES_TEXT.unseen).toContain('표나 글상자는 안의 글을 몇 군데 고쳐도 한 곳');
     const many = make([entry({})], diff({ changed: 600, marks: Array.from({ length: 500 }, (_, i) => mark(i)) })).s;
     await many.open(doc());
     expect(lines(many).title).toContain('600');
