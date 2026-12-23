@@ -1450,7 +1450,7 @@
     bind:this={pictureInput}
     type="file"
     multiple
-    accept="image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp"
+    accept="image/png,image/jpeg,image/gif,image/bmp,image/webp,image/tiff,image/heic,image/heif,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff,.heic,.heif"
     hidden
     data-testid="picture-input"
     onchange={onPicturesPicked}

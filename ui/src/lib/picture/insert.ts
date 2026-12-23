@@ -2,6 +2,7 @@
 import { BackendError } from '../backend';
 import type { Backend, DocId, EditCmd, EditResult, PicInfo, PicRef, TextPos } from '../protocol';
 import { blobBytes, isPictureCandidate, tooLarge } from './bytes';
+import { preparePicture } from './convert';
 import { PICTURE_FORMAT_TEXT, PICTURE_TOO_LARGE_TEXT, partialText } from './pictureText';
 
 export interface InsertOutcome {
@@ -44,11 +45,16 @@ export async function insertFiles(backend: Backend, ed: PictureEditor, docId: Do
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     let message: string | null = null;
-    if (tooLarge(f)) message = PICTURE_TOO_LARGE_TEXT;
+    // 바꿔 넣는 형식은 원본이 커도 바꾼 뒤에 작아질 수 있다. 나머지는 읽기 전에 거른다.
+    const convertible = /\.(webp|tiff?|heic|heif|avif)$/i.test(f.name) || /^image\/(webp|tiff|heic|heif|avif)$/i.test(f.type);
+    if (tooLarge(f) && !convertible) message = PICTURE_TOO_LARGE_TEXT;
     else if (!isPictureCandidate(f.name, f.type)) message = PICTURE_FORMAT_TEXT;
     else {
       try {
-        infos.push(await backend.picPut(docId, await blobBytes(f)));
+        const ready = await preparePicture(f);
+        if ('error' in ready) message = ready.error;
+        else if (tooLarge(ready.blob)) message = PICTURE_TOO_LARGE_TEXT;
+        else infos.push(await backend.picPut(docId, await blobBytes(ready.blob)));
       } catch (e) {
         message = failText(e);
       }

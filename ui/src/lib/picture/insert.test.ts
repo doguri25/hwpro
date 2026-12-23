@@ -70,8 +70,8 @@ describe('insertFiles', () => {
     const webp = new File([new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 ') as BlobPart], 'fake.png', { type: 'image/png' });
     const o = await insertFiles(fake, ed, id, at, [webp]);
     expect(o.inserted).toEqual([]);
-    expect(o.failed).toEqual([{ name: 'fake.png', message: '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.' }]);
-    expect(outcomeNotice(o)).toBe('이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.');
+    expect(o.failed).toEqual([{ name: 'fake.png', message: '이 컴퓨터에서 열 수 없는 형식입니다. PNG나 JPG로 바꿔 주세요.' }]);
+    expect(outcomeNotice(o)).toBe('이 컴퓨터에서 열 수 없는 형식입니다. PNG나 JPG로 바꿔 주세요.');
   });
 
   test('upload failure after good files keeps them and counts the rest', async () => {

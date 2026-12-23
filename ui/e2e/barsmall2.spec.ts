@@ -51,3 +51,43 @@ test('서식 복사: Alt+C로 기억하고 고른 곳에 입히며 되돌리기 
   await expect.poll(boldCount).toBe(first);
   await expect.poll(x).toBe(before);
 });
+
+/** 화면에서 만든 그림 파일을 `/그림`의 숨긴 파일 칸에 넣는다. 오른쪽 절반이 `alpha`만큼 투명하다. */
+async function pick(page: Page, type: string, name: string) {
+  const b64 = await page.evaluate(async (type) => {
+    const c = document.createElement('canvas');
+    c.width = 120;
+    c.height = 80;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#c33';
+    g.fillRect(0, 0, 60, 80);
+    const blob = await new Promise<Blob>((done) => c.toBlob((b) => done(b!), type));
+    let s = '';
+    for (const x of new Uint8Array(await blob.arrayBuffer())) s += String.fromCharCode(x);
+    return btoa(s);
+  }, type);
+  let buffer = Buffer.from(b64, 'base64');
+  if (type === 'image/jpeg') {
+    // EXIF 회전 6(시계로 90도)을 머리에 끼운다.
+    const exif = Buffer.from([0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+    buffer = Buffer.concat([buffer.subarray(0, 2), exif, buffer.subarray(2)]);
+  }
+  await page.locator('input[type="file"][accept*="image/webp"]').setInputFiles({ name, mimeType: type, buffer });
+}
+
+test('사진 형식: WebP와 돌려 찍은 사진이 바로 선 채 들어간다', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `photo-${theme}`));
+  const images = page.locator('.slot[data-page="0"] svg image');
+  await pick(page, 'image/webp', 'a.webp');
+  await expect(images).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowDown');
+  await pick(page, 'image/jpeg', 'b.jpg');
+  await expect(images).toHaveCount(2);
+  // 120×80을 돌리면 세로가 더 길다.
+  const tall = await images.evaluateAll((els) => els.filter((e) => Number(e.getAttribute('height')) > Number(e.getAttribute('width'))).length);
+  expect(tall).toBe(1);
+  await shot(page, `photo-${theme}`);
+  await page.locator('input[type="file"][accept*="image/webp"]').setInputFiles({ name: 'c.heic', mimeType: 'image/heic', buffer: Buffer.from('\0\0\0\x18ftypheic-broken') });
+  await expect(page.locator('p.note')).toContainText('이 컴퓨터에서 열 수 없는 형식입니다.');
+});
