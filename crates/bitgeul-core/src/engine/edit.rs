@@ -32,17 +32,17 @@ use crate::protocol::{EditCmd, PicRef, TextPos};
 pub(crate) enum Undo {
     /// 넣은 글 지우기(`from == to`면 할 일 없음).
     Delete { from: TextPos, to: TextPos },
-    /// 지운 글 되살리기(지울 범위 문단에 컨트롤이 없을 때). `at`에서부터 조각을 차례로 넣는다.
-    Reinsert { at: TextPos, pieces: Vec<Piece> },
+    /// 지운 글 되살리기(지울 범위 문단에 컨트롤이 없을 때). `at`에서부터 조각을 차례로 넣고 `looks`를 되살린다.
+    Reinsert { at: TextPos, pieces: Vec<Piece>, looks: Vec<EndLook> },
     /// 나눈 문단 다시 합치기. `at`은 나뉜 뒤 문단의 처음, `runs`는 나누기 전 글자 모양 구간(`char_runs`).
     Join { at: TextPos, runs: Vec<(u32, u32)> },
-    /// 합친 문단 다시 나누기. `at`은 합친 자리, `meta`는 사라졌던 뒤 문단의 메타.
-    Split { at: TextPos, meta: ParaMeta },
+    /// 합친 문단 다시 나누기. `at`은 합친 자리, `meta`는 사라졌던 뒤 문단의 메타, `looks`는 두 문단의 것.
+    Split { at: TextPos, meta: ParaMeta, looks: Vec<EndLook> },
     /// rhwp 문단 조각(`capture_delete_range_native`)으로 되살리기. 복원은 전체 재조판이라 비싸다.
     Fragment { section: u32, frag: u32 },
-    /// 바꾼 글 되돌리기: `[start, end)`(새 글)를 `old.text`로 바꾸고 `old.runs`를 입힌다(조각 없음).
+    /// 바꾼 글 되돌리기: `[start, end)`(새 글)를 `old.text`로 바꾸고 `old.runs`와 `looks`를 입힌다(조각 없음).
     /// `old.next_meta`는 늘 None이다.
-    Unreplace { start: TextPos, end: TextPos, old: Piece },
+    Unreplace { start: TextPos, end: TextPos, old: Piece, looks: Vec<EndLook> },
     /// 그림 명령 되돌리기(M3c, `picture.rs`): 명령 **전에** 그 최상위 문단 하나를 잡은 rhwp 조각(`frag`)과 뒤 문단들의
     /// 배치 표지(`marks`)로 되살린다(줄 배치·화면까지 명령 전으로 돌아온다). `inserted`는 넣기면 넣은 그림 자리
     /// (결과·커서). 조각 수명은 `Fragment`와 같다.
@@ -65,6 +65,17 @@ pub(crate) struct Piece {
     pub text: String,
     pub runs: String,
     pub next_meta: Option<ParaMeta>,
+}
+
+/// 글 없이 문단 끝에만 걸린 글자 모양이 있는 문단(빈 문단은 늘 그렇다)의 글자 모양 구간. 글을 따라다니는 구간(`Piece::runs`)에는
+/// 잡히지 않아 따로 적어 둔다. 공문의 글자 크기를 줄인 빈 줄이 되돌린 뒤 앞 문단의 크기로 돌아오지 않게 한다.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EndLook {
+    /// 그 그릇(본문·칸) 안의 문단 번호.
+    para: u32,
+    /// 글자 자리. 되살린 문단이 이것과 같을 때만 구간을 되살린다.
+    offsets: Vec<u32>,
+    runs: Vec<(u32, u32)>,
 }
 
 /// 실행한 명령 하나. `forward`는 정규화한 명령(경계 지우기 → 합치기), `caret`은 결과 커서.
@@ -444,7 +455,9 @@ pub(crate) fn exec(
             let (sec, para) = (s(start), start.para as usize);
             let (a, b) = (start.offset, end.offset);
             // 옛 글·구간은 rhwp를 부르기 전에 잡는다(조각은 쓰지 않는다).
-            let old_text = range_text(&core.document().sections[sec].paragraphs[para], a, b);
+            let paragraph = &core.document().sections[sec].paragraphs[para];
+            let old_text = range_text(paragraph, a, b);
+            let looks = end_looks(std::slice::from_ref(paragraph), start.para);
             let old_runs = core
                 .get_char_shape_runs_native(sec, para, a as usize, b as usize)
                 .map_err(rhwp_err("바꿀 글자 모양 구간"))?;
@@ -455,7 +468,7 @@ pub(crate) fn exec(
             let old = Piece { text: old_text, runs: old_runs, next_meta: None };
             Ok(Applied {
                 forward: cmd.clone(),
-                undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old },
+                undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old, looks },
                 caret,
             })
         }
@@ -479,7 +492,7 @@ pub(crate) fn exec(
                     .map_err(rhwp_err("조각 잡기"))?;
                 Undo::Fragment { section: p.section, frag }
             } else {
-                Undo::Split { at: caret.clone(), meta }
+                Undo::Split { at: caret.clone(), meta, looks: end_looks(&paragraphs[p.para as usize - 1..=p.para as usize], p.para - 1) }
             };
             touch(core, journal, p.section)?;
             if let Err(e) = core.merge_paragraph_native(s(p), p.para as usize) {
@@ -628,6 +641,12 @@ pub(crate) fn char_runs(p: &Paragraph) -> Vec<(u32, u32)> {
 
 /// `at` 문단(본문·칸)의 글자 모양 구간을 `runs`로 바꾼다.
 pub(crate) fn put_char_runs(core: &mut DocumentCore, at: &TextPos, runs: &[(u32, u32)]) -> Result<(), EngineError> {
+    paragraph_mut(core, at)?.char_shapes = runs.iter().map(|&(start_pos, char_shape_id)| CharShapeRef { start_pos, char_shape_id }).collect();
+    Ok(())
+}
+
+/// `at` 문단(본문·칸).
+fn paragraph_mut<'a>(core: &'a mut DocumentCore, at: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
     let section = core.document_mut().sections.get_mut(at.section as usize).ok_or_else(EngineError::bad_position)?;
     let mut p = section.paragraphs.get_mut(at.para as usize).ok_or_else(EngineError::bad_position)?;
     for step in &at.cell {
@@ -637,7 +656,42 @@ pub(crate) fn put_char_runs(core: &mut DocumentCore, at: &TextPos, runs: &[(u32,
         let cell = t.cells.get_mut(step.cell as usize).ok_or_else(EngineError::bad_position)?;
         p = cell.paragraphs.get_mut(step.para as usize).ok_or_else(EngineError::bad_position)?;
     }
-    p.char_shapes = runs.iter().map(|&(start_pos, char_shape_id)| CharShapeRef { start_pos, char_shape_id }).collect();
+    Ok(p)
+}
+
+/// 이어진 문단들(첫 문단의 번호 `first`)에서 문단 끝에만 걸린 글자 모양이 있는 것.
+pub(crate) fn end_looks(paras: &[Paragraph], first: u32) -> Vec<EndLook> {
+    let only_end = |p: &Paragraph| p.char_shapes.last().is_some_and(|r| p.char_offsets.last().is_none_or(|last| r.start_pos > *last));
+    (first..)
+        .zip(paras)
+        .filter(|(_, p)| only_end(p))
+        .map(|(para, p)| EndLook { para, offsets: p.char_offsets.clone(), runs: char_runs(p) })
+        .collect()
+}
+
+/// 되살린 문단들(`near`와 같은 그릇)에 `looks`를 입히고, 바뀐 문단만 줄을 다시 잰다.
+pub(crate) fn put_end_looks(core: &mut DocumentCore, near: &TextPos, looks: &[EndLook]) -> Result<(), EngineError> {
+    for look in looks {
+        let mut pos = TextPos { offset: 0, ..near.clone() };
+        match pos.cell.last_mut() {
+            Some(step) => step.para = look.para,
+            None => pos.para = look.para,
+        }
+        let p = paragraph_mut(core, &pos)?;
+        if p.char_offsets != look.offsets || char_runs(p) == look.runs {
+            continue;
+        }
+        let shape = p.para_shape_id;
+        put_char_runs(core, &pos, &look.runs)?;
+        let (sec, para) = (pos.section as usize, pos.para as usize);
+        if pos.cell.is_empty() {
+            core.reflow_body_paragraph_range_native(sec, para..para + 1)
+        } else {
+            // 지금 문단 모양을 다시 입히면 그 칸 문단의 줄을 다시 잰다.
+            core.set_cell_para_shape_id_by_path(sec, para, &cell::path_of(&pos), shape).map(drop)
+        }
+        .map_err(rhwp_err("되돌리기: 문단 끝 글자 모양"))?;
+    }
     Ok(())
 }
 
@@ -835,7 +889,8 @@ fn capture_delete(core: &mut DocumentCore, from: &TextPos, to: &TextPos) -> Resu
             .then(|| core.document().sections[sec].paragraphs[(p + 1) as usize].capture_meta());
         pieces.push(Piece { text, runs, next_meta });
     }
-    Ok(Undo::Reinsert { at: from.clone(), pieces })
+    let looks = end_looks(&core.document().sections[sec].paragraphs[from.para as usize..=to.para as usize], from.para);
+    Ok(Undo::Reinsert { at: from.clone(), pieces, looks })
 }
 
 /// 역연산의 기준 위치(본문·칸 가르기에 쓴다). 조각은 늘 본문 길로 되돌린다.
@@ -895,7 +950,7 @@ pub(crate) fn exec_undo(
             .map_err(rhwp_err("되돌리기: 지우기"))?;
             Ok(from.clone())
         }
-        Undo::Reinsert { at: start, pieces } => {
+        Undo::Reinsert { at: start, pieces, looks } => {
             let sec = start.section as usize;
             touch(core, journal, start.section)?;
             let mut cur = start.clone();
@@ -921,6 +976,7 @@ pub(crate) fn exec_undo(
                     cur = at(&cur, cur.para + 1, 0);
                 }
             }
+            put_end_looks(core, start, looks)?;
             Ok(cur)
         }
         Undo::Join { at: p, runs } => {
@@ -933,13 +989,14 @@ pub(crate) fn exec_undo(
             put_char_runs(core, &joined, runs)?;
             Ok(joined)
         }
-        Undo::Split { at: p, meta } => {
+        Undo::Split { at: p, meta, looks } => {
             touch(core, journal, p.section)?;
             split_body(core, p, EndKeep::Nothing, Some(meta.clone())).map_err(rhwp_err("되돌리기: 나누기"))?;
             journal.split(p.section, p.para);
+            put_end_looks(core, p, looks)?;
             Ok(p.clone())
         }
-        Undo::Unreplace { start, end, old } => {
+        Undo::Unreplace { start, end, old, looks } => {
             let (sec, para) = (start.section as usize, start.para as usize);
             if end.para != start.para || end.offset < start.offset {
                 return Err(EngineError::edit_failed("되돌리기: 바꾼 글 범위가 한 문단이 아님"));
@@ -966,6 +1023,7 @@ pub(crate) fn exec_undo(
                 )
                 .map_err(rhwp_err("되돌리기: 글자 모양"))?;
             }
+            put_end_looks(core, start, looks)?;
             Ok(at(start, start.para, start.offset + n))
         }
         Undo::Fragment { section, frag } => {
@@ -1050,7 +1108,7 @@ impl Applied {
     pub(crate) fn view(&self) -> AppliedView {
         let undo = match &self.undo {
             Undo::Delete { from, to } => UndoView::Delete { from: from.clone(), to: to.clone() },
-            Undo::Reinsert { at, pieces } => UndoView::Reinsert {
+            Undo::Reinsert { at, pieces, .. } => UndoView::Reinsert {
                 at: at.clone(),
                 pieces: pieces
                     .iter()
@@ -1064,7 +1122,7 @@ impl Applied {
             Undo::Join { at, .. } => UndoView::Join { at: at.clone() },
             Undo::Split { at, .. } => UndoView::Split { at: at.clone() },
             Undo::Fragment { section, .. } => UndoView::Fragment { section: *section },
-            Undo::Unreplace { start, end, old } => UndoView::Unreplace {
+            Undo::Unreplace { start, end, old, .. } => UndoView::Unreplace {
                 start: start.clone(),
                 end: end.clone(),
                 old: PieceView { text: old.text.clone(), runs: old.runs.clone(), next_meta: false },

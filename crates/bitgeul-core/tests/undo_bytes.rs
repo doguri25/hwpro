@@ -284,3 +284,187 @@ fn untouched_section_with_non_layout_change_is_not_kept() {
         assert_eq!(rep.grafted, 0, "hwpx {hwpx}: 손대지 않은 구역은 이식하지 않는다");
     }
 }
+
+// ── 지우고 합친 것을 되돌리면 빈 줄의 글자 모양도 돌아온다 ──
+// 공문은 글자 크기를 줄인 빈 줄로 간격을 맞춘다. 빈 줄에는 글이 없어 "글과 글자 모양 구간"만 적어 두면 되돌린 빈 줄이 앞 문단의
+// 글자 모양을 물려받았다. 문단 끝(글 뒤)에만 따로 있는 글자 모양도 같다.
+
+/// 문단들을 글과 글자 모양(글 자리마다의 id, 마지막은 문단 끝)으로 다시 채운다.
+fn fill(paras: &mut [Paragraph], rows: &[(&str, &[u32])]) {
+    for (p, (text, ids)) in paras.iter_mut().zip(rows) {
+        assert_eq!(ids.len(), text.chars().count() + 1, "글자마다 하나와 문단 끝 하나");
+        assert!(p.controls.is_empty(), "시험 문단에는 컨트롤이 없다");
+        p.text = (*text).into();
+        p.char_offsets = (0..text.chars().count() as u32).collect();
+        p.char_count = ids.len() as u32;
+        p.has_para_text = !text.is_empty(); // 한/글은 빈 문단에 글 레코드를 두지 않는다
+        p.char_shapes.clear();
+        for (k, id) in ids.iter().enumerate() {
+            if p.char_shapes.last().is_none_or(|r| r.char_shape_id != *id) {
+                p.char_shapes.push(rhwp::model::paragraph::CharShapeRef { start_pos: k as u32, char_shape_id: *id });
+            }
+        }
+    }
+}
+
+/// 빈 줄과 문단 끝의 글자 모양이 이웃과 다른 문서. 본문은 문단 1~5, 칸은 문단 1(표)의 칸 3.
+const ROWS: [(&str, &[u32]); 5] = [("가나", &[0, 0, 0]), ("", &[2]), ("다라", &[1, 1, 2]), ("", &[1]), ("마", &[0, 0])];
+
+fn spaced_doc(cell: bool, hwpx: bool) -> Vec<u8> {
+    let src = edit_fixture(if cell { EditFixture::Table } else { EditFixture::Plain { pages: 1 } });
+    let mut core = DocumentCore::from_bytes(&src).expect("testkit 문서 열기");
+    let doc = core.document_mut();
+    let base = doc.doc_info.char_shapes[0].clone();
+    doc.doc_info.char_shapes.truncate(1);
+    for size in [500, 300] {
+        doc.doc_info.char_shapes.push(rhwp::model::style::CharShape { base_size: size, raw_data: None, ..base.clone() });
+    }
+    doc.doc_info.raw_stream = None;
+    let s = &mut doc.sections[0];
+    s.raw_stream = None;
+    if cell {
+        let Control::Table(t) = &mut s.paragraphs[1].controls[0] else { panic!("표") };
+        let paras = &mut t.cells[3].paragraphs;
+        let one = Paragraph { controls: vec![], ..paras[0].clone() };
+        *paras = vec![one; ROWS.len()];
+        fill(paras, &ROWS);
+    } else {
+        fill(&mut s.paragraphs[1..=ROWS.len()], &ROWS);
+    }
+    if hwpx {
+        core.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        core.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+fn spaced_paras(core: &DocumentCore, cell: bool) -> &[Paragraph] {
+    let paras = &core.document().sections[0].paragraphs;
+    if !cell {
+        return &paras[1..=ROWS.len()];
+    }
+    let Control::Table(t) = &paras[1].controls[0] else { panic!("표") };
+    &t.cells[3].paragraphs
+}
+
+/// 문단마다 글과 글자 모양 구간(자리, 글자 크기).
+fn looks(core: &DocumentCore, cell: bool) -> Vec<(String, Vec<(u32, i32)>)> {
+    let shapes = &core.document().doc_info.char_shapes;
+    spaced_paras(core, cell)
+        .iter()
+        .map(|p| (p.text.clone(), p.char_shapes.iter().map(|r| (r.start_pos, shapes[r.char_shape_id as usize].base_size)).collect()))
+        .collect()
+}
+
+#[test]
+fn undone_delete_and_join_bring_back_the_look_of_empty_lines() {
+    for (cell, hwpx) in [(false, false), (false, true), (true, false), (true, true)] {
+        let o = spaced_doc(cell, hwpx);
+        let at = |row: u32, offset: u32| match cell {
+            true => TextPos { offset, cell: vec![CellStep { control: 0, cell: 3, para: row }], ..body(0, 1) },
+            false => TextPos { offset, ..body(0, 1 + row) },
+        };
+        let del = |a: (u32, u32), b: (u32, u32)| EditCmd::DeleteRange { from: at(a.0, a.1), to: at(b.0, b.1) };
+        let join = |row: u32| EditCmd::JoinWithPrevious { at: at(row, 0) };
+        let cases = [
+            ("빈 줄을 앞에 합침", vec![join(1)]),
+            ("빈 줄에 뒤 문단을 합침", vec![join(2)]),
+            ("잇달아 합침", vec![join(1), join(1), join(1)]),
+            ("빈 줄을 낀 지우기", vec![del((0, 1), (2, 1))]),
+            ("빈 줄 둘을 낀 지우기", vec![del((0, 0), (4, 1))]),
+            ("빈 줄에서 시작", vec![del((1, 0), (2, 2))]),
+            ("빈 줄에서 끝남", vec![del((0, 2), (3, 0))]),
+            ("문단 글 전체", vec![del((2, 0), (2, 2))]),
+            ("문단 끝 글자", vec![del((2, 1), (2, 2))]),
+            ("글 바꾸기", vec![EditCmd::ReplaceRange { start: at(2, 0), end: at(2, 2), text: "바사아".into(), expect: "다라".into() }]),
+            ("빈 줄에 글 넣기", vec![EditCmd::InsertText { at: at(1, 0), text: "바".into() }]),
+            ("빈 줄 나누기", vec![EditCmd::SplitParagraph { at: at(3, 0) }]),
+        ];
+        let mut e = open(&o, hwpx);
+        let before = looks(e.core_for_test(), cell);
+        assert_eq!(before.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ROWS.map(|r| r.0));
+        assert_eq!(before[1].1, [(0, 300)], "빈 줄의 글자 크기");
+        for (k, (name, cmds)) in cases.into_iter().enumerate() {
+            let why = format!("칸 {cell}, hwpx {hwpx}, {name}");
+            let now = 100_000 * (k as u64 + 1);
+            e.apply(&cmds, now).unwrap_or_else(|x| panic!("{why}: {x:?}"));
+            undo(&mut e, now + 10_000);
+            assert_eq!(looks(e.core_for_test(), cell), before, "{why}: 되돌린 뒤");
+            e.redo(now + 20_000).expect("다시 하기").expect("다시 할 것");
+            undo(&mut e, now + 30_000);
+            assert_eq!(looks(e.core_for_test(), cell), before, "{why}: 다시 하고 되돌린 뒤");
+            // 칸은 시험 문서의 표 높이가 내용과 맞지 않아 rhwp가 표 크기를 다시 잰다(머리 주석의 고침 밖 경우).
+            assert!(cell || save(&mut e) == o, "{why}: 되돌린 뒤 저장은 받은 바이트");
+        }
+        // 다른 곳을 고치고 저장해도 빈 줄은 받은 모양이다.
+        insert(&mut e, body(0, 0), "가", 9_000_000);
+        let out = save(&mut e);
+        assert_eq!(looks(DocEngine::open(&out).expect("저장본 열기").core_for_test(), cell), before, "칸 {cell}, hwpx {hwpx}: 다른 곳을 고친 저장본");
+    }
+}
+
+/// 표본 문서(`BITGEUL_CORPUS_DIR`)의 본문 빈 줄(문서마다 12곳까지)을 앞에 합치고, 뒤 문단과 함께 지우고, 되돌린다. 되돌린 뒤 글자 모양이
+/// 처음과 다른 문서와 저장본이 받은 바이트와 다른 문서를 센다. `BITGEUL_CORPUS_SHARD=k/n`으로 나눈다. 순번과 숫자만 찍는다.
+#[test]
+#[ignore = "표본: BITGEUL_CORPUS_DIR, --release --ignored --nocapture"]
+fn undone_empty_lines_corpus() {
+    fn collect(dir: &std::path::Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
+        for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                collect(&p, ext, out);
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+                out.push(p);
+            }
+        }
+    }
+    let shapes = |e: &DocEngine| -> Vec<Vec<(u32, u32)>> {
+        let paras = &e.core_for_test().document().sections[0].paragraphs;
+        paras.iter().map(|p| p.char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect()).collect()
+    };
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
+    let shard = std::env::var("BITGEUL_CORPUS_SHARD").ok();
+    let (k, n) = shard.as_deref().and_then(|v| v.split_once('/')).map_or((0, 1), |(k, n)| (k.parse().unwrap(), n.parse().unwrap()));
+    let mut bad = Vec::new();
+    for ext in ["hwp", "hwpx"] {
+        let mut files = Vec::new();
+        collect(std::path::Path::new(&dir), ext, &mut files);
+        files.sort();
+        let (mut docs, mut edits, mut bytes) = (0, 0, Vec::new());
+        for (i, p) in files.iter().enumerate().filter(|(i, _)| i % n == k) {
+            let Ok(o) = std::fs::read(p) else { continue };
+            let run = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+                let mut e = DocEngine::open(&o).ok().filter(|e| e.editability().editable && e.core_for_test().page_count() <= 60)?;
+                let paras = &e.core_for_test().document().sections.first()?.paragraphs;
+                let empty = |p: &Paragraph| p.text.is_empty() && p.controls.is_empty();
+                let rows: Vec<u32> = (1..paras.len().saturating_sub(1)).filter(|i| empty(&paras[*i])).map(|i| i as u32).collect();
+                let step = rows.len().div_ceil(12).max(1);
+                let before = shapes(&e);
+                let (mut did, mut now) = (0, 0);
+                for row in rows.into_iter().step_by(step) {
+                    let end = TextPos { offset: 0, ..body(0, row + 1) };
+                    for cmd in [EditCmd::JoinWithPrevious { at: body(0, row) }, EditCmd::DeleteRange { from: body(0, row), to: end }] {
+                        now += 100_000;
+                        if e.apply(&[cmd], now).is_ok() {
+                            did += 1;
+                            undo(&mut e, now + 10_000);
+                        }
+                    }
+                }
+                let kept = did == 0 || save(&mut e) == o;
+                Some((did, shapes(&e) == before, kept))
+            });
+            match run.expect("스레드").join() {
+                Ok(None) => {}
+                Ok(Some((did, same, kept))) => {
+                    docs += usize::from(did > 0);
+                    edits += did;
+                    bad.extend((!same).then_some((ext, i, "글자 모양")));
+                    bytes.extend((!kept).then_some(i));
+                }
+                Err(_) => bad.push((ext, i, "패닉")),
+            }
+        }
+        eprintln!("{ext}: 문서 {docs}, 하고 되돌린 것 {edits}, 저장본이 받은 바이트와 다른 문서 {}개 {bytes:?}", bytes.len());
+    }
+    assert!(bad.is_empty(), "다름(형식, 순번, 곳) {}개: {bad:?}", bad.len());
+}

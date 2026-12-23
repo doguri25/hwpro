@@ -19,13 +19,11 @@ use super::error::EngineError;
 use super::journal::EditJournal;
 use crate::protocol::{EditCmd, TextPos};
 
-type Path = Vec<(usize, usize, usize)>;
-
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
     move |e| EngineError::edit_failed(format!("{what}: {e}"))
 }
 
-fn path_of(pos: &TextPos) -> Path {
+pub(crate) fn path_of(pos: &TextPos) -> Vec<(usize, usize, usize)> {
     pos.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).collect()
 }
 
@@ -222,7 +220,8 @@ pub(crate) fn exec(
                     .map_err(rhwp_err("조각 잡기"))?;
                 Undo::Fragment { section: p.section, frag }
             } else {
-                Undo::Split { at: caret.clone(), meta }
+                let looks = edit::end_looks(&cell_paragraphs(core, p)?[prev as usize..=cp as usize], prev);
+                Undo::Split { at: caret.clone(), meta, looks }
             };
             touch(core, journal, p)?;
             let (sec, parent) = (p.section as usize, p.para as usize);
@@ -283,6 +282,7 @@ pub(crate) fn exec_replace(
     // 옛 글·구간은 rhwp를 부르기 전에 잡는다(조각은 쓰지 않는다).
     let para = cell_paragraph(core, start)?;
     let old_text = edit::range_text(para, a, b);
+    let looks = edit::end_looks(std::slice::from_ref(para), cell_para_of(start));
     let shaped = !para.char_shapes.is_empty();
     let old_runs = core
         .get_char_shape_runs_in_cell_by_path_native(sec, parent, &path, a as usize, b as usize)
@@ -299,7 +299,7 @@ pub(crate) fn exec_replace(
         // 지운 뒤 실패: 넣은 데까지를 옛 글로 되돌려 본다(되돌리지 못하면 로그만).
         let len = cell_paragraph(core, start).map(text_len).unwrap_or(a);
         let end = at(start, cell_para_of(start), (a + n).min(len).max(a));
-        let partial = Undo::Unreplace { start: start.clone(), end, old };
+        let partial = Undo::Unreplace { start: start.clone(), end, old, looks };
         if let Err(re) = exec_undo(core, journal, &partial) {
             eprintln!("빛글: 실패한 칸 바꾸기 되살리기 실패: {}", re.detail);
         }
@@ -311,7 +311,7 @@ pub(crate) fn exec_replace(
         text: text.to_string(),
         expect: old.text.clone(),
     };
-    Ok(Applied { forward, undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old }, caret })
+    Ok(Applied { forward, undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old, looks }, caret })
 }
 
 /// 지운 자리(`start`)에 새 글을 넣고 이은 구간(`runs`, 있으면)을 입힌다.
@@ -471,7 +471,8 @@ fn capture_delete(core: &mut DocumentCore, from: &TextPos, to: &TextPos) -> Resu
         };
         pieces.push(Piece { text, runs, next_meta });
     }
-    Ok(Undo::Reinsert { at: from.clone(), pieces })
+    let looks = edit::end_looks(&cell_paragraphs(core, from)?[fp as usize..=tp as usize], fp);
+    Ok(Undo::Reinsert { at: from.clone(), pieces, looks })
 }
 
 /// 칸 안 역연산 하나(`Delete`·`Reinsert`·`Join`·`Split`·`Unreplace`)를 실행하고 커서를 돌려준다.
@@ -500,7 +501,7 @@ pub(crate) fn exec_undo(
             .map_err(rhwp_err("되돌리기: 칸 지우기"))?;
             Ok(from.clone())
         }
-        Undo::Reinsert { at: start, pieces } => {
+        Undo::Reinsert { at: start, pieces, looks } => {
             let (sec, parent) = (start.section as usize, start.para as usize);
             touch(core, journal, start)?;
             let mut cur = start.clone();
@@ -532,6 +533,7 @@ pub(crate) fn exec_undo(
                     cur = at(&cur, cell_para_of(&cur) + 1, 0);
                 }
             }
+            edit::put_end_looks(core, start, looks)?;
             Ok(cur)
         }
         Undo::Join { at: p, runs } => {
@@ -545,13 +547,14 @@ pub(crate) fn exec_undo(
             edit::put_char_runs(core, &joined, runs)?;
             Ok(joined)
         }
-        Undo::Split { at: p, meta } => {
+        Undo::Split { at: p, meta, looks } => {
             touch(core, journal, p)?;
             split_cell(core, p, EndKeep::Nothing, Some(meta.clone()), "되돌리기: 칸 나누기")?;
             journal.cell_split(p);
+            edit::put_end_looks(core, p, looks)?;
             Ok(p.clone())
         }
-        Undo::Unreplace { start, end, old } => {
+        Undo::Unreplace { start, end, old, looks } => {
             if cell_para_of(start) != cell_para_of(end) || end.offset < start.offset {
                 return Err(EngineError::edit_failed("되돌리기: 바꾼 글 범위가 한 칸 문단이 아님"));
             }
@@ -583,6 +586,7 @@ pub(crate) fn exec_undo(
                     .map_err(rhwp_err("되돌리기: 칸 글자 모양"))?;
                 }
             }
+            edit::put_end_looks(core, start, looks)?;
             Ok(at(start, cell_para_of(start), start.offset + n))
         }
         // 조각·그림·표 사본 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
