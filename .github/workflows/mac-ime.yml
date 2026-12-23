@@ -110,7 +110,7 @@ jobs:
         os: ${{ fromJSON(inputs.update_from == 'gl-intel' && '["macos-26-intel"]' || inputs.update_from == 'gl-26' && '["macos-26"]' || (inputs.update_from == 'gl-15' || inputs.update_from == 'gl-speed') && '["macos-15"]' || '["macos-26-intel","macos-26","macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl" ${{ inputs.update_from == 'gl-speed' && 'mode=stage-bare mode=stage-moving mode=stage-copy mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-copy mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-copy mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-copy mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-copy mode=stage-moving mode=stage-bare' || '' }}
+      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl" ${{ inputs.update_from == 'gl-speed' && 'mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare' || '' }}
         env:
           GL_WAIT: ${{ inputs.update_from == 'gl-speed' && '9' || '5' }}
 

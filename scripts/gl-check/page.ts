@@ -67,7 +67,7 @@ if (mode.startsWith('stage')) {
       return gl;
     };
   }
-  if (mode === 'stage-bare') Object.defineProperty(navigator, 'platform', { get: () => 'Linux' });
+  if (mode === 'stage-bare' || mode === 'stage-copy') Object.defineProperty(navigator, 'platform', { get: () => 'Linux' });
   if (mode === 'stage-moving' || mode === 'stage-bare') {
     const draw = WebGL2RenderingContext.prototype.drawArrays;
     WebGL2RenderingContext.prototype.drawArrays = function (m, f, c) { drawn++; draw.call(this, m, f, c); };

@@ -1,5 +1,5 @@
 diff --git "a/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md" "b/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md"
-index f43b22d..121c261 100644
+index f43b22d..8fe594e 100644
 --- "a/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md"
 +++ "b/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md"
 @@ -1124,7 +1124,7 @@ history/<문서 번호>/
@@ -7,12 +7,12 @@ index f43b22d..121c261 100644
  
  1. 화면부가 빛 무대의 첫 장을 그리면 핵심부에 '그렸음'을 알린다.
 -2. WebGL2를 만들지 못하거나 쓰다가 컨텍스트를 잃으면 빛 무대 대신 같은 토큰의 멈춘 CSS 그림을 쓴다.
-+2. WebGL2를 만들지 못하거나, 쓰다가 컨텍스트를 잃거나, 첫 장을 그렸는데 비어 있으면(가운데 한 줄이 한 색) 빛 무대 대신 같은 토큰의 멈춘 CSS 그림을 쓴다. 바르게 그리고도 화면에 합쳐지지 않는 것은 화면 안에서 알 수 없다(애플 실리콘 가상 기계의 macOS 26에서 확인). 그래서 맥에서는 캔버스 밑에 CSS 그림을 늘 깔아 둔다.
++2. WebGL2를 만들지 못하거나, 쓰다가 컨텍스트를 잃거나, 첫 장을 그렸는데 비어 있으면(가운데 한 줄이 한 색) 빛 무대 대신 같은 토큰의 멈춘 CSS 그림을 쓴다. 바르게 그리고도 화면에 합쳐지지 않는 것은 화면 안에서 알 수 없다(애플 실리콘 가상 기계의 macOS 26에서 확인). 2D 캔버스는 거기서도 합쳐지므로, 맥에서는 첫 장과 크기·테마가 바뀐 장을 캔버스 밑의 2D 캔버스에 한 번 옮겨 둔다.
  3. 핵심부가 3초 안에 '그렸음'을 받지 못하면 창이 비어 보이는 상황으로 본다. Ubuntu에서는 웹뷰의 그리기 방식을 바꾸는 환경 변수(`WEBKIT_DISABLE_DMABUF_RENDERER=1`, 그래도 안 되면 `WEBKIT_DISABLE_COMPOSITING_MODE=1`)를 켜고 다시 시작한다.
  4. 통한 설정을 기억해 다음부터는 바로 그 설정으로 켠다.
  
 diff --git a/ui/src/lib/stage/Stage.svelte b/ui/src/lib/stage/Stage.svelte
-index 6f045ae..e636588 100644
+index 6f045ae..6f844f5 100644
 --- a/ui/src/lib/stage/Stage.svelte
 +++ b/ui/src/lib/stage/Stage.svelte
 @@ -14,7 +14,8 @@
@@ -20,61 +20,73 @@ index 6f045ae..e636588 100644
  <script lang="ts">
    // 빛 무대: 종이 뒤에 깔리는 빛 덩어리, 빛줄기, 빛 띠, 큰 글자. 좌표는 1440x900 판 한 장에 그려 화면을 덮게 키운다.
 -  // 빛은 WebGL2 캔버스 한 장(lightGL.ts)이 그리고, 만들지 못하거나 컨텍스트를 잃으면 같은 토큰의 멈춘 CSS 그림으로 물러선다.
-+  // 빛은 WebGL2 캔버스 한 장(lightGL.ts)이 그리고, 만들지 못하거나 컨텍스트를 잃거나 첫 장이 비어 있으면 같은 토큰의 멈춘
-+  // CSS 그림으로 물러선다. 그림은 늘 캔버스 아래에 놓인다: 불투명한 캔버스가 덮으므로 보통은 캔버스가 켜지면 뺀다.
++  // 빛은 WebGL2 캔버스 한 장(lightGL.ts)이 그리고, 만들지 못하거나 컨텍스트를 잃거나 첫 장이 비어 있으면
++  // 같은 토큰의 멈춘 CSS 그림으로 물러선다.
    // 신호(저장·AI 처리·녹음)는 부르는 쪽이 지금 상태만 넘기고, 언제 빛을 낼지는 여기서 정한다. 상태를 말하는 한 줄 글은 화면 쪽에 따로 있다.
    import { onMount, untrack } from 'svelte';
    import type { Power } from '../protocol';
-@@ -57,7 +58,11 @@
-   let vw = $state(1440);
+@@ -58,11 +59,16 @@
    let vh = $state(900);
    const cover = $derived(Math.max(vw / 1440, vh / 900));
-+  const board = $derived(`translate(-50%, -50%) scale(${cover})`);
    const RAY_ANGLE = -26.565; // 기울기 -0.5 (시안의 빛줄기)
 +  // 애플 실리콘 가상 기계의 맥 26은 WebGL을 바르게 그리고도(읽으면 빛이 있다) 화면에 합치지 않아 배경이 비었다.
-+  // 화면 안에서는 이를 알 길이 없으므로, 맥에서는 캔버스가 켜져도 CSS 그림을 밑에 깔아 둔다(움직이지 않아 한 번만 칠한다).
++  // 화면 안에서는 이를 알 길이 없다. 2D 캔버스는 거기서도 합쳐지므로, 맥에서는 그린 장을 캔버스 밑에 늘 한 장 옮겨 둔다.
++  // (CSS 그림을 깔면 처음 칠할 때 화면이 0.5초 넘게 멎는다.)
 +  const keepUnder = /Mac/.test(navigator.platform);
  
    const root = document.documentElement;
    const effectsNow = (): EffectsLevel => (isEffects(root.dataset.effects) ? root.dataset.effects : 'full');
-@@ -92,6 +97,7 @@
+   let effects = $state(effectsNow());
+   let canvas = $state<HTMLCanvasElement>();
++  let under = $state<HTMLCanvasElement>();
+   let loop = $state.raw<LightLoop | null>(null);
+   let level = $state<LightLevel>('full');
+ 
+@@ -74,6 +80,14 @@
+   }
+   const aim = (l: LightLoop) => l.focus(...spot('.bar[data-mode]', [720, 834]));
+ 
++  /** 방금 그린 장을 밑그림으로 옮긴다. */
++  function copyUnder() {
++    const flat = under?.getContext('2d', { alpha: false });
++    if (!flat || !canvas) return;
++    [flat.canvas.width, flat.canvas.height] = [canvas.width, canvas.height];
++    flat.drawImage(canvas, 0, 0);
++  }
++
+   function start(el: HTMLCanvasElement) {
+     const gl = createLightGL(el);
+     if (!gl) return;
+@@ -92,6 +106,8 @@
          // 느린 컴퓨터다: 빛만이 아니라 화면의 다른 움직임도 함께 쉬게 한다.
          if (to === 'calm') root.dataset.effects = 'calm';
        },
++      onstill: copyUnder,
 +      onblank: stop,
      });
      l.setHidden(document.hidden);
      loop = l;
-@@ -182,11 +188,8 @@
- <svelte:document onvisibilitychange={() => { loop?.setHidden(document.hidden); askNow(); }} />
+@@ -183,6 +199,7 @@
  
  <div class="stage" aria-hidden="true" data-light={effects === 'plain' ? 'off' : loop ? level : 'css'}>
--  {#if effects !== 'plain'}
--    <canvas class="gl" class:on={loop} bind:this={canvas}></canvas>
--  {/if}
--  <div class="canvas" style:transform="translate(-50%, -50%) scale({cover})">
--    {#if !loop}
-+  {#if !loop || keepUnder}
-+    <div class="canvas" style:transform={board}>
-       <div class="lights"></div>
-       <div class="curtains"></div>
-       <div class="gather"></div>
-@@ -200,7 +203,12 @@
-       <div class="ray" style="left: 1200px; top: 655px; --h: 54px; --o: var(--ray-op-1);"></div>
-       <div class="line" style="left: 240px; top: 625px;"></div>
-       <div class="line" style="left: 1200px; top: 655px;"></div>
--    {/if}
-+    </div>
-+  {/if}
-+  {#if effects !== 'plain'}
-+    <canvas class="gl" class:on={loop} bind:this={canvas}></canvas>
-+  {/if}
-+  <div class="canvas" style:transform={board}>
-     {#each glyphs as g, gi (gi)}
-       <div
-         class="glyph"
+   {#if effects !== 'plain'}
++    {#if keepUnder}<canvas class="under" class:on={loop} bind:this={under}></canvas>{/if}
+     <canvas class="gl" class:on={loop} bind:this={canvas}></canvas>
+   {/if}
+   <div class="canvas" style:transform="translate(-50%, -50%) scale({cover})">
+@@ -218,8 +235,8 @@
+ 
+ <style>
+   .stage { position: fixed; inset: 0; overflow: hidden; background: var(--bg); z-index: 0; }
+-  .gl { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden; }
+-  .gl.on { visibility: visible; }
++  .gl, .under { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden; }
++  .gl.on, .under.on { visibility: visible; }
+   .canvas { position: absolute; left: 50%; top: 50%; width: 1440px; height: 900px; transform-origin: 50% 50%; }
+   .canvas > * { position: absolute; }
+ 
 diff --git a/ui/src/lib/stage/Stage.svelte.test.ts b/ui/src/lib/stage/Stage.svelte.test.ts
-index 09aba3e..e50078d 100644
+index 09aba3e..ca3bc37 100644
 --- a/ui/src/lib/stage/Stage.svelte.test.ts
 +++ b/ui/src/lib/stage/Stage.svelte.test.ts
 @@ -7,7 +7,7 @@ const made = vi.hoisted(() => ({ gl: null as LightGL | null }));
@@ -86,7 +98,16 @@ index 09aba3e..e50078d 100644
  const root = document.documentElement;
  let app: Record<string, unknown> | null = null;
  const show = (props: Record<string, unknown> = {}) => {
-@@ -56,6 +56,32 @@ describe('물러서기', () => {
+@@ -41,7 +41,7 @@ describe('물러서기', () => {
+     const el = show();
+     expect(el.dataset.light).toBe('full');
+     expect(gl.draw).toHaveBeenCalled();
+-    expect(el.querySelector('.lights, .ray')).toBeNull();
++    expect(el.querySelector('.lights, .ray, .under')).toBeNull();
+     expect(el.querySelector('.glyph')).not.toBeNull();
+     const canvas = el.querySelector('canvas')!;
+     const lost = new Event('webglcontextlost', { cancelable: true });
+@@ -56,6 +56,44 @@ describe('물러서기', () => {
      expect(el.querySelector('.lights')).toBeNull();
    });
  
@@ -101,19 +122,31 @@ index 09aba3e..e50078d 100644
 +    expect(el.querySelector('.gl')!.classList.contains('on')).toBe(false);
 +  });
 +
-+  // 맥 26의 가상 기계는 WebGL을 바르게 그리고도 화면에 합치지 않는다. 화면 안에서는 알 길이 없어 밑그림을 깔아 둔다.
-+  test('맥에서는 캔버스가 켜져도 그 밑에 CSS 그림을 남긴다', () => {
++  // 맥 26의 가상 기계는 WebGL을 바르게 그리고도 화면에 합치지 않는다. 화면 안에서는 알 길이 없어 그린 장을 밑에 옮겨 둔다.
++  test('맥에서는 그린 장을 캔버스 밑에 한 장 옮겨 두고, 크기나 테마가 바뀔 때만 다시 옮긴다', async () => {
 +    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
-+    made.gl = fakeGL();
++    const flat = { drawImage: vi.fn(), canvas: { width: 0, height: 0 } };
++    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(flat as unknown as RenderingContext);
++    const gl = (made.gl = fakeGL());
 +    const el = show();
++    const [under, canvas] = el.querySelectorAll('canvas');
++    expect(under.className).toContain('under');
++    expect(canvas.classList.contains('gl'), '밑그림이 캔버스 앞(아래)에 있다').toBe(true);
++    expect(under.classList.contains('on')).toBe(true);
++    expect(el.querySelector('.lights'), 'CSS 그림은 칠하지 않는다(처음 칠할 때 화면이 멎는다)').toBeNull();
++    expect(flat.drawImage).toHaveBeenCalledWith(canvas, 0, 0);
++    expect(flat.drawImage.mock.invocationCallOrder[0]).toBeGreaterThan(gl.draw.mock.invocationCallOrder[0]);
++    const once = flat.drawImage.mock.calls.length;
++    await new Promise((done) => setTimeout(done, 100));
++    expect(flat.drawImage, '장마다 옮기지 않는다').toHaveBeenCalledTimes(once);
++    root.dataset.theme = 'holo';
++    await vi.waitFor(() => expect(flat.drawImage).toHaveBeenCalledTimes(once + 1));
++    canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
++    flushSync();
++    expect(under.classList.contains('on')).toBe(false);
++    expect(el.querySelector('.lights')).not.toBeNull();
 +    platform.mockRestore();
-+    expect(el.dataset.light).toBe('full');
-+    expect(el.querySelectorAll('.lights, .ray, .ribbon')).toHaveLength(5);
-+    const canvas = el.querySelector('canvas')!;
-+    const after = (sel: string) => canvas.compareDocumentPosition(el.querySelector(sel)!) & Node.DOCUMENT_POSITION_FOLLOWING;
-+    expect(after('.lights'), '밑그림은 캔버스 앞(아래)').toBe(0);
-+    expect(after('.ray'), '빛줄기도').toBe(0);
-+    expect(after('.glyph'), '큰 글자는 캔버스 뒤(위)').not.toBe(0);
++    context.mockRestore();
 +  });
 +
    test('정지(plain)면 캔버스를 만들지 않고, 단계를 바꾸면 따라간다', async () => {
@@ -232,7 +265,7 @@ index 674b665..247b879 100644
        gl.deleteProgram(prog);
      },
 diff --git a/ui/src/lib/stage/lightLoop.test.ts b/ui/src/lib/stage/lightLoop.test.ts
-index 340a607..adb463a 100644
+index 340a607..f8191dd 100644
 --- a/ui/src/lib/stage/lightLoop.test.ts
 +++ b/ui/src/lib/stage/lightLoop.test.ts
 @@ -8,7 +8,7 @@ function setup(over: Partial<LoopDeps> = {}) {
@@ -244,10 +277,21 @@ index 340a607..adb463a 100644
    const onlower = vi.fn();
    const loop = new LightLoop({
      gl, theme: 'aurora', level: 'full', now: () => now, onlower,
-@@ -42,6 +42,26 @@ describe('고리', () => {
+@@ -42,6 +42,37 @@ describe('고리', () => {
      expect(s.frames.at(-1)!.uL[0]).not.toBe(s.frames[0].uL[0]);
    });
  
++  test('곧바로 그린 장(첫 장, 크기·테마가 바뀜)만 그린 뒤에 알린다', async () => {
++    const seen: number[] = [];
++    const s = setup({ onstill: () => seen.push(s.frames.length) });
++    s.loop.resize(1440, 900, 1);
++    expect(seen).toEqual([1]);
++    await s.run(1000);
++    expect(seen).toHaveLength(1);
++    s.loop.setTheme('holo');
++    expect(seen).toEqual([1, s.frames.length]);
++  });
++
 +  test('첫 장만 살핀다. 비어 있으면 알리고, 그 사이에 버린 고리면 알리지 않는다', async () => {
 +    const onblank = vi.fn();
 +    const s = setup({ onblank });
@@ -272,19 +316,21 @@ index 340a607..adb463a 100644
      const s = setup();
      s.loop.resize(1440, 900, 1);
 diff --git a/ui/src/lib/stage/lightLoop.ts b/ui/src/lib/stage/lightLoop.ts
-index ee1a43b..f2ea5e0 100644
+index ee1a43b..3c281cf 100644
 --- a/ui/src/lib/stage/lightLoop.ts
 +++ b/ui/src/lib/stage/lightLoop.ts
-@@ -49,6 +49,8 @@ export interface LoopDeps {
+@@ -49,6 +49,10 @@ export interface LoopDeps {
    askVoice?: () => Promise<number>;
    /** 느려서 스스로 낮췄다. */
    onlower?: (level: LightLevel) => void;
++  /** 곧바로 한 장을 그렸다(첫 장, 크기·테마가 바뀜). 그린 것이 아직 캔버스에 남아 있는 때에 부른다. */
++  onstill?: () => void;
 +  /** 첫 장을 그렸는데 비어 있다. 부른 쪽이 고리를 버리고 물러선다. */
 +  onblank?: () => void;
  }
  
  export class LightLoop {
-@@ -65,6 +67,8 @@ export class LightLoop {
+@@ -65,6 +69,8 @@ export class LightLoop {
    private voiceAt = -Infinity;
    private asking = false;
    private theme: ThemeKey;
@@ -293,9 +339,11 @@ index ee1a43b..f2ea5e0 100644
  
    constructor(private d: LoopDeps) {
      this.pace = new Pace(d.level);
-@@ -91,6 +95,9 @@ export class LightLoop {
+@@ -90,7 +96,11 @@ export class LightLoop {
+   /** 한 장을 곧바로 그리고(첫 장, 크기·테마가 바뀜), 움직일 수 있으면 이어서 돈다. */
    refresh(): void {
      this.draw(this.d.now());
++    this.d.onstill?.();
      this.wake();
 +    if (this.checked) return;
 +    this.checked = true;
@@ -303,7 +351,7 @@ index ee1a43b..f2ea5e0 100644
    }
  
    resize(vw: number, vh: number, dpr: number): void {
-@@ -145,6 +152,7 @@ export class LightLoop {
+@@ -145,6 +155,7 @@ export class LightLoop {
    }
  
    dispose(): void {
