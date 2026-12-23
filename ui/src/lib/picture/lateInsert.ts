@@ -4,7 +4,7 @@ import type { EditorSession, Follower } from '../edit/editor.svelte';
 import type { Backend, DocId, PicRef, TextPos } from '../protocol';
 import { prepareFiles, uploader, type PictureEditor, type Prepared, type Upload } from './insert';
 import {
-  PICTURE_CLOSED_TEXT, PICTURE_CONVERTED_TEXT, PICTURE_CONVERTING_TEXT, PICTURE_MOVED_TEXT, PICTURE_QUIT_TEXT,
+  PICTURE_CLOSED_TEXT, PICTURE_CONVERTED_TEXT, PICTURE_CONVERTING_TEXT, PICTURE_MOVED_TEXT, PICTURE_QUIT_TEXT, quitPartialText,
 } from './pictureText';
 import { fromPut, insertAndSelect, type PictureSource } from './pictureRoutes';
 
@@ -80,7 +80,13 @@ export function insertLate(
     quit.addEventListener('abort', () => r(null), { once: true, signal: over.signal });
     leave = ed.onLeft(() => r(null));
   });
-  const upload: Upload = async (blob) => (stopped() ? null : Promise.race([uploader(backend, docId)(blob), halted]));
+  // 그만두기 때문에 남은 사진을 올리지 않았다.
+  let cut = false;
+  const upload: Upload = async (blob) => {
+    const info = stopped() ? null : await Promise.race([uploader(backend, docId)(blob), halted]);
+    cut ||= !info && quit.aborted;
+    return info;
+  };
   const run = async (): Promise<void> => {
     await placed;
     if (!kept) return void (ed.left && host.say(PICTURE_CLOSED_TEXT));
@@ -91,10 +97,11 @@ export function insertLate(
     const where: Follower = kept;
     if (!ready) return;
     let moved = false;
-    let landed = false;
+    /** 문서에 들어간 장수. */
+    let landed = 0;
     const editor: PictureEditor = {
-      applyBatch: (cmds) =>
-        ed.insertLate(
+      applyBatch: async (cmds) => {
+        const r = await ed.insertLate(
           () => {
             const at = where.at();
             moved ||= at === null;
@@ -102,16 +109,19 @@ export function insertLate(
             return cmds.map((c) => (c.kind === 'InsertPicture' ? { ...c, at: to } : c));
           },
           () => touched || !host.shown(),
-        ),
+        );
+        if (r) landed++;
+        return r;
+      },
     };
     const pick = {
       select: (p: PicRef) => {
-        landed = true;
         if (!touched && host.shown()) host.select(p);
       },
     };
     const failure = await insertAndSelect(backend, editor, pick, docId, START, ready, upload);
-    if (quit.aborted) return host.say(PICTURE_QUIT_TEXT);
+    // 이미 들어간 것은 넣지 않았다고 하지 않는다(끝내기가 그만둔 뒤에도 나간 넣기는 들어간다).
+    if (cut) return host.say(landed ? quitPartialText(landed) : PICTURE_QUIT_TEXT);
     if (ed.left && !landed) return host.say(PICTURE_CLOSED_TEXT);
     // 거절의 까닭은 이미 알렸다: 정말 들어갔을 때만 넣었다고 한다.
     const msg = failure ?? (landed && converted ? PICTURE_CONVERTED_TEXT : null);

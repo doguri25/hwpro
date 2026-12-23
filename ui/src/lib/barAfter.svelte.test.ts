@@ -556,3 +556,112 @@ test('끝내기로 그만둔 뒤에는 남은 사진을 바꾸지 않고 "바꾸
   expect(h.fake.calls.filter((c) => c.name === 'pic_put')).toHaveLength(0);
   await second();
 }, 10_000);
+
+/** 문단 3에 크기가 다른 그림 가(40)·나(30)가 든 문서. */
+async function openTwo(): Promise<string> {
+  const { docId } = h.fake.addEditable('글.hwp', LONG);
+  for (const [px, offset] of [[40, 2], [30, 4]]) {
+    const { name } = await h.fake.picPut(docId, png(px));
+    await h.fake.docEdit(docId, [{ kind: 'InsertPicture', at: { section: 0, para: 3, offset, cell: [] }, name, width: null, height: null, placement: 'inline' }]);
+  }
+  h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
+  await settle();
+  return docId;
+}
+/** 크기가 `px`인 그림을 눌러 고른다. */
+async function pickPicture(docId: string, px: number): Promise<void> {
+  const it = (await inDoc(docId)).find((p) => p.natural?.[0] === px)!;
+  await press(it.x + it.width - 3, it.y + it.height - 3);
+}
+const sizes = async (docId: string) => (await inDoc(docId)).map((p) => p.natural?.[0]);
+const ctrl = (code: 'KeyZ' | 'KeyY') => key(paper(), code.slice(3).toLowerCase(), { code, ctrlKey: true });
+
+test('되돌리기로 사진이 빠지면 그림 고르기를 풀어 Delete가 옆 그림을 지우지 않는다', async () => {
+  const docId = await openTwo();
+  await pressAt(3, 0);
+  await paste();
+  await pickPicture(docId, 40);
+  await ctrl('KeyZ');
+  await key(paper(), 'Delete');
+  expect(edits().filter((c) => c.kind === 'DeletePicture')).toHaveLength(0);
+  expect(await sizes(docId)).toEqual([40, 30]);
+});
+
+test('다시 하기로 사진이 들어와도 그림 고르기를 풀어 Delete가 되살린 사진을 지우지 않는다', async () => {
+  const docId = await openTwo();
+  await pressAt(3, 0);
+  await paste();
+  await ctrl('KeyZ');
+  await pickPicture(docId, 40);
+  await ctrl('KeyY');
+  await key(paper(), 'Delete');
+  expect(edits().filter((c) => c.kind === 'DeletePicture')).toHaveLength(0);
+  expect(await sizes(docId)).toEqual([50, 40, 30]);
+});
+
+test.each(['KeyZ', 'KeyY'] as const)('되돌리기·다시 하기는 고른 칸을 푼다(%s)', async (code) => {
+  await openCells(async () => {
+    await typeText('글');
+    await typeText('둘');
+    await ctrl('KeyZ');
+    if (code === 'KeyZ') await ctrl('KeyY');
+  });
+  await ctrl(code);
+  h.fake.calls.length = 0;
+  await key(paper(), 'Delete');
+  // 고른 칸이 남았으면 칸마다 지우기가 나간다.
+  expect(edits().filter((c) => c.kind === 'DeleteRange' && c.from.cell.length > 0)).toHaveLength(0);
+});
+
+test('칸을 끌어 고르는 중에 다른 문단에 사진이 들어와도 끌기가 이어진다', async () => {
+  const { docId } = h.fake.addTableSample('표.hwp');
+  h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
+  await settle();
+  const done = hold();
+  await paste();
+  const center = async (row: number, col: number) => {
+    const c = (await h.fake.tables(docId, [0])).pages[0].tables[0].cells.find((x) => x.row === row && x.col === col)!;
+    const box = document.querySelector<HTMLElement>('.canvas .slot')!.style;
+    const zoom = parseFloat(box.width) / 794;
+    const scroller = document.querySelector<HTMLElement>('.scroller')!;
+    return { clientX: parseFloat(box.left) + (c.x + c.w / 2) * zoom, clientY: parseFloat(box.top) - scroller.scrollTop + (c.y + c.h / 2) * zoom, button: 0, buttons: 1, bubbles: true, cancelable: true };
+  };
+  const send = async (target: EventTarget, type: string, row: number, col: number) => {
+    target.dispatchEvent(new PointerEvent(type, await center(row, col)));
+    await settle();
+  };
+  await send(document.querySelector('.scroller')!, 'pointerdown', 1, 0);
+  await send(window, 'pointermove', 1, 1);
+  await done();
+  await send(window, 'pointermove', 2, 1);
+  await send(window, 'pointerup', 2, 1);
+  h.fake.calls.length = 0;
+  await key(paper(), 'Delete');
+  expect(edits().filter((c) => c.kind === 'DeleteRange')).toHaveLength(4);
+});
+
+/** 그림 넣기를 300ms 늦춘다. */
+function slowInsert() {
+  const { docEdit } = h.fake;
+  vi.spyOn(h.fake, 'docEdit').mockImplementation(async (id, cmds) => {
+    if (cmds[0].kind === 'InsertPicture') await new Promise((r) => setTimeout(r, 300));
+    return docEdit.call(h.fake, id, cmds);
+  });
+}
+
+test.each([
+  [1, ''],
+  [2, '사진 1장은 넣었고'],
+])('넣는 중이던 사진이 들어갔으면 넣지 않았다고 하지 않는다(%i장)', async (n, partial) => {
+  const docId = await openLong();
+  slowInsert();
+  await pasteFiles(photos(n));
+  tauri.invoked.length = 0;
+  tauri.handlers.get('bitgeul://exit-settle')!({ payload: { token: 4 } });
+  await vi.waitFor(() => expect(tauri.invoked).toContain('exit_settled'), { timeout: 4500 });
+  await new Promise((r) => setTimeout(r, 400));
+  await settle();
+  expect(await inDoc(docId)).toHaveLength(1);
+  if (partial) expect(note()).toContain(partial);
+  else expect(note() ?? '').not.toContain('넣지 않았습니다');
+}, 10_000);

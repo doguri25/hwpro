@@ -320,6 +320,12 @@ export class EditorSession {
   /** 그림 명령이 컨트롤 순번을 밀었다(고른 그림·표를 쥔 쪽이 맞춘다). 목록을 다시 묻기 전에 부른다. */
   onShift?: (shift: Shift) => void;
 
+  /**
+   * 되돌리기·다시 하기가 문서를 바꿨다: 컨트롤 순번이 어떻게 달라졌는지는 답에 없으므로, 고른 그림·칸을 쥔 쪽은 푼다.
+   * 목록을 다시 묻기 전에 부른다.
+   */
+  onTurned?: () => void;
+
   /** `whenLeft`와 같되 뗄 수 있다: 내려가면 `f`를 부른다(이미 내려갔으면 바로). 돌려주는 것으로 뗀다. */
   onLeft(f: () => void): () => void {
     if (this.disposed) f();
@@ -1186,6 +1192,7 @@ export class EditorSession {
     this.stale = true;
     if (!r) return null;
     for (const f of this.followers) f.pos = null;
+    if (!r.keepCaret && !this.disposed) this.onTurned?.();
     const m = this.made;
     if (m) {
       const pair = kind === 'undo' && m.edits === 1 && !r.keepCaret && r.caret.zone === m.which;

@@ -192,9 +192,16 @@ export class TableSession {
     }
   }
 
-  /** 그림이 들어오거나 지워져 표의 순번이 밀렸다: 목록이 다시 오기 전에 고른 자리를 맞춘다. */
-  shift(shift: Shift): void {
+  /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 칸 고르기와 끌기를 풀고 오가던 목록 요청을 버린다. */
+  forget(): void {
     this.pressed = null;
+    this.gen++;
+    this.asking.clear();
+    this.setSel(null);
+  }
+
+  /** 그림이 들어오거나 지워져 표의 순번이 밀렸다: 목록이 다시 오기 전에 고른 자리(끄는 중이면 누른 표도)를 맞춘다. */
+  shift(shift: Shift): void {
     this.gen++;
     this.asking.clear();
     const move = (t: TableItem): TableItem[] => {
@@ -202,6 +209,7 @@ export class TableSession {
       return at ? [{ ...t, at }] : [];
     };
     this.items = new Map([...this.items].map(([page, list]) => [page, list.flatMap(move)]));
+    this.pressed = this.pressed?.flatMap((h) => move(h.table).map((table) => ({ ...h, table }))) ?? null;
     const sel = this.selection;
     if (!sel) return;
     const table = shiftRef(sel.table, shift);

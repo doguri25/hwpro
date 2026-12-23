@@ -367,6 +367,10 @@
       ps.shift(shift);
       ts.shift(shift);
     };
+    s.onTurned = () => {
+      ps.forget();
+      ts.forget();
+    };
     // 처음 커서는 문서 처음. 세션 상태를 읽으므로 이 효과가 그것에 매이지 않게 한다.
     untrack(() => s.dispatch({ kind: 'move', motion: 'docStart', extend: false }));
     return () => {

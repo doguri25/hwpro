@@ -141,6 +141,13 @@ export class PictureSession {
     this.selected = at ? this.findItem(at) : null;
   }
 
+  /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 고르기를 풀고 오가던 목록 요청을 버린다. */
+  forget(): void {
+    this.gen++;
+    this.asking.clear();
+    this.select(null);
+  }
+
   /** 그림이 들어오거나 지워져 순번이 밀렸다. 목록이 다시 오기 전에 고른 자리와 아는 항목을 맞춘다. 끄는 중이면 버린다. */
   shift(shift: Shift): void {
     this.cancelDrag();

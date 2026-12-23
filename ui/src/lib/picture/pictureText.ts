@@ -11,6 +11,7 @@ export const PICTURE_CONVERTED_TEXT = '사진을 넣었습니다.';
 export const PICTURE_SLOW_TEXT = '사진을 30초 안에 바꾸지 못해 넣지 않았습니다.';
 export const PICTURE_CLOSED_TEXT = '문서 화면이 닫혀 사진을 넣지 못했습니다.';
 export const PICTURE_QUIT_TEXT = '앱을 끝내느라 바꾸는 중이던 사진은 넣지 않았습니다.';
+export const quitPartialText = (n: number) => `사진 ${n}장은 넣었고, 나머지는 앱을 끝내느라 넣지 않았습니다.`;
 export const PICTURE_MOVED_TEXT = '붙인 자리를 따라가지 못해 지금 커서 자리에 넣었습니다.';
 export const NO_DOC_TEXT = '그림을 넣을 문서를 먼저 열어 주세요.';
 
