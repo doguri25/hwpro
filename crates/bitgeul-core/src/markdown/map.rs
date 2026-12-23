@@ -6,17 +6,21 @@
 //! - YAML(`---`) 머리말은 문서 가운데서도 잡히므로 맨 앞 것만 FrontMatter로 본다. 링크 참조 정의(꺼 둔 각주 정의 `[^1]:` 포함)는 이벤트가 없다. CJK 강조 옵션은 0.13.6에 없다.
 //!
 //! 약속(뒤 과제용):
-//! - `Frag.range`는 줄머리도 끝 줄바꿈도 **포함하지 않는다**. 제목·문단·목록 항목 문단은 화면 글의 첫 바이트부터
-//!   끝 바이트까지다(ATX의 `# `와 닫는 `#`, 끝 공백, Setext 밑줄 줄은 빈틈에 든다). 그 밖의 조각은 블록 첫 바이트부터
-//!   마지막 줄 끝(줄바꿈 앞)까지다.
+//! - `Frag.range`는 줄머리도 끝 줄바꿈도 **포함하지 않는다**. 제목·문단·목록 항목 문단은 줄 안 내용의 첫 바이트(표시 기호와
+//!   막는 역빗금까지)부터 끝 바이트까지다(ATX의 `# `와 닫는 `#`, 끝 공백, Setext 밑줄 줄은 빈틈에 든다). 그 밖의 조각은
+//!   블록 첫 바이트부터 마지막 줄 끝(줄바꿈 앞)까지다.
 //! - `Frag.prefix`는 같은 줄에서 `range.start` 앞에 있는 바이트(목록 기호·들여쓰기·`> `·`# `)를 베낀 것이다. 그 바이트는 빈틈에 있다.
-//! - `editable`인 조각은 한 줄이고 `range`의 바이트가 화면 글과 글자 그대로 같다. 그래서 그 범위만 새 글로 바꿔 끼우면 된다.
+//! - `editable`인 조각은 `range`의 바이트를 줄 안 내용(`inline::Read`)이 남김없이 설명한다(W3): 화면 글자마다 원문 자리를 알고,
+//!   나머지는 굵게·기울임·취소선·코드·링크의 기호다. 그래서 그 범위만 새 내용으로 바꿔 끼우면 된다. 글과 모양 구간은
+//!   `Block.text`·`Block.runs`에, 링크의 주소·제목 원문은 문서의 표 `SourceMap::links`에 있다.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use sha2::{Digest, Sha256};
 
+use super::inline::{Mark, Read, Reader, Rich, MAX_LINKS};
 use crate::protocol::ErrorCode;
 
 /// 지도를 만들 수 있는 가장 큰 파일. 파일 읽기 한도(`fsio::MAX_FILE_BYTES`, 256MiB)와 같게 둔다
@@ -25,11 +29,6 @@ pub const MAX_MD_BYTES: usize = crate::fsio::MAX_FILE_BYTES as usize;
 
 /// 목록·인용이 이보다 깊게 겹친 조각은 잠근다.
 const MAX_EDIT_DEPTH: usize = 3;
-
-/// 이 글자가 하나라도 든 조각은 첫 바퀴에서 잠근다. 줄 안 문법이거나, 꺼 둔 확장(각주·수식·위키링크)의 시작일 수 있다.
-const RISKY: &[char] = &[
-    '*', '_', '`', '[', ']', '<', '>', '&', '\\', '|', '~', '$', '^', '#',
-];
 
 /// 문서의 줄 끝. 줄바꿈이 하나도 없으면 `Lf`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,10 +95,19 @@ pub struct Block {
     pub kind: FragKind,
     /// 화면 글. 줄 안 기호를 걷어 냈고 줄바꿈은 `\n`이다. 잠긴 조각도 글은 준다.
     pub text: String,
+    /// 고칠 수 있는 조각이면 글의 모양 구간(글자 수와 모양). 잠긴 조각은 비었다.
+    pub runs: Vec<(u32, Mark)>,
     /// 목록 겹 깊이(목록 밖 0, 맨 위 목록 1).
     pub depth: u8,
     /// 가장 바깥이 목록이면 그 목록이 문서에서 몇 번째인가(같은 목록의 조각은 같은 수). 목록 밖·인용 안이면 None.
     pub list: Option<u32>,
+}
+
+impl Block {
+    /// 줄 안 내용. 잠긴 조각은 모양 없는 글이다.
+    pub fn rich(&self) -> Rich {
+        Rich::new(self.text.clone(), &self.runs).unwrap_or_else(|| Rich::from(self.text.as_str()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +118,7 @@ pub struct SourceMap {
     pub final_newline: bool,
     src: String,
     blocks: Vec<Block>,
+    links: Vec<String>,
     crlf_count: usize,
     lf_count: usize,
 }
@@ -139,7 +148,7 @@ impl SourceMap {
 
         let (mut pieces, top) = walk(&src, body_start);
         pieces.extend(raw_pieces(&src, body_start, &top));
-        let (spans, blocks) = assemble(&src, body_start, pieces);
+        let (spans, blocks, links) = assemble(&src, body_start, pieces);
         let map = SourceMap {
             spans,
             eol,
@@ -147,6 +156,7 @@ impl SourceMap {
             final_newline,
             src,
             blocks,
+            links,
             crlf_count: crlf,
             lf_count: lf + cr,
         };
@@ -185,6 +195,11 @@ impl SourceMap {
         &self.blocks
     }
 
+    /// 고칠 수 있는 조각의 링크마다 글 뒤의 원문(`](주소 "제목")`). `Mark::link`가 이 표의 번호(1부터)다.
+    pub fn links(&self) -> &[String] {
+        &self.links
+    }
+
     /// 새 조각에 쓸 줄 끝: 문서에서 더 많이 쓴 것.
     pub fn new_line(&self) -> &'static str {
         if self.crlf_count > self.lf_count {
@@ -211,7 +226,8 @@ impl SourceMap {
 struct Piece {
     range: Range<usize>,
     kind: FragKind,
-    editable: bool,
+    /// 읽은 줄 안 내용. 있으면 고칠 수 있다.
+    read: Option<Read>,
     text: String,
     depth: u8,
     list: Option<u32>,
@@ -231,11 +247,11 @@ struct Leaf {
     block: Range<usize>,
     inline: Option<Range<usize>>,
     text: String,
-    plain: bool,
+    /// 고칠 수 있는 자리의 글 조각이면 줄 안 내용을 함께 읽는다.
+    reader: Option<Reader>,
     nest: u32,
     /// 빽빽한 목록 항목처럼 Paragraph 없이 시작한 글 덩어리.
     implicit: bool,
-    locked: bool,
     depth: u8,
     list: Option<u32>,
     cells: usize,
@@ -299,7 +315,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
     for (ev, r) in Parser::new_ext(body, options()).into_offset_iter() {
         let r = (r.start + off)..(r.end + off);
         if let Some(mut leaf) = cur.take() {
-            match feed(&mut leaf, &ev, &r) {
+            match feed(src, &mut leaf, &ev, &r) {
                 Fed::Continue => {
                     cur = Some(leaf);
                     continue;
@@ -360,7 +376,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                 t if is_inline_tag(&t) => {
                     let kind = para_kind(&mut ctx);
                     let mut leaf = new_leaf(kind, r.clone(), &ctx, true);
-                    feed(&mut leaf, &Event::Start(t), &r);
+                    feed(src, &mut leaf, &Event::Start(t), &r);
                     cur = Some(leaf);
                 }
                 _ => ctx.push(Ctx::Other),
@@ -373,7 +389,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                 pieces.push(Piece {
                     range,
                     kind: FragKind::Rule,
-                    editable: false,
+                    read: None,
                     text: String::new(),
                     depth: list_depth(&ctx),
                     list: top_list(&ctx),
@@ -383,7 +399,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                 // 빽빽한 목록 항목의 글: Paragraph 없이 온다.
                 let kind = para_kind(&mut ctx);
                 let mut leaf = new_leaf(kind, r.clone(), &ctx, true);
-                feed(&mut leaf, &other, &r);
+                feed(src, &mut leaf, &other, &r);
                 cur = Some(leaf);
             }
         }
@@ -415,15 +431,15 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
         || ctx
             .iter()
             .any(|c| matches!(c, Ctx::Quote | Ctx::Table | Ctx::Other));
+    let reader = (is_text(&kind) && !locked).then(Reader::default);
     Leaf {
         kind,
         block,
         inline: None,
         text: String::new(),
-        plain: true,
+        reader,
         nest: 0,
         implicit,
-        locked,
         depth: list_depth(ctx),
         list: top_list(ctx),
         cells: 0,
@@ -486,7 +502,20 @@ fn extend(inline: &mut Option<Range<usize>>, r: &Range<usize>) {
     });
 }
 
-fn feed(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
+/// 줄 안 내용이 있는 조각의 종류인가.
+fn is_text(kind: &FragKind) -> bool {
+    matches!(kind, FragKind::Heading { .. } | FragKind::Para | FragKind::ListItemPara { .. })
+}
+
+fn feed(src: &str, leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
+    let fed = feed_text(leaf, ev, r);
+    if let (Fed::Continue, Some(reader)) = (&fed, leaf.reader.as_mut()) {
+        reader.feed(src, ev, r);
+    }
+    fed
+}
+
+fn feed_text(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
     match ev {
         Event::Start(tag) => {
             if leaf.implicit && leaf.nest == 0 && !is_inline_tag(tag) {
@@ -499,8 +528,6 @@ fn feed(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
                     leaf.text.push_str(" | ");
                 }
                 leaf.cells += 1;
-            } else {
-                leaf.plain = false;
             }
         }
         Event::End(_) => {
@@ -529,29 +556,24 @@ fn feed(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
         | Event::InlineHtml(s) => {
             extend(&mut leaf.inline, r);
             leaf.text.push_str(s);
-            leaf.plain = false;
         }
         Event::FootnoteReference(s) => {
             extend(&mut leaf.inline, r);
             leaf.text.push_str("[^");
             leaf.text.push_str(s);
             leaf.text.push(']');
-            leaf.plain = false;
         }
         Event::SoftBreak => {
             extend(&mut leaf.inline, r);
             leaf.text.push(' ');
-            leaf.plain = false;
         }
         Event::HardBreak => {
             extend(&mut leaf.inline, r);
             leaf.text.push('\n');
-            leaf.plain = false;
         }
         Event::TaskListMarker(done) => {
             extend(&mut leaf.inline, r);
             leaf.text.push_str(if *done { "☑ " } else { "☐ " });
-            leaf.plain = false;
         }
     }
     Fed::Continue
@@ -563,28 +585,22 @@ fn normalize_eol(s: &str) -> String {
 }
 
 fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
-    let text_kind = matches!(
-        leaf.kind,
-        FragKind::Heading { .. } | FragKind::Para | FragKind::ListItemPara { .. }
-    );
-    let range = match (&leaf.inline, text_kind) {
-        (Some(r), true) => trim_eol(src, r.clone()),
+    let mut range = match &leaf.inline {
+        Some(r) if is_text(&leaf.kind) => trim_eol(src, r.clone()),
         _ => trim_eol(src, leaf.block.clone()),
-    };
-    let Some(slice) = src.get(range.clone()) else {
-        return; // 범위가 이상하면 조각을 만들지 않는다(바이트는 빈틈에 남는다).
     };
     if range.is_empty() {
         return;
     }
-    let editable = text_kind
-        && !leaf.locked
-        && leaf.plain
-        && leaf.inline.is_some()
-        && slice == leaf.text
-        && !slice.contains(['\n', '\r'])
-        && !slice.contains(RISKY)
-        && !slice.chars().any(|c| c.is_control() && c != '\t');
+    if is_text(&leaf.kind) && leaf.inline.is_some() && range.start > 0 && src.as_bytes()[range.start - 1] == b'\\' {
+        // 막은 글자로 시작하면 파서는 역빗금 뒤부터 준다. 줄머리에는 역빗금이 없으므로 이 역빗금은 글의 것이다.
+        range.start -= 1;
+    }
+    let Some(slice) = src.get(range.clone()) else {
+        return; // 범위가 이상하면 조각을 만들지 않는다(바이트는 빈틈에 남는다).
+    };
+    let read = leaf.reader.and_then(|r| r.finish(src, &range));
+    let read = read.filter(|r| r.rich.text == leaf.text && !leaf.text.chars().any(|c| c.is_control() && c != '\t'));
     let text = match leaf.kind {
         FragKind::CodeBlock | FragKind::FrontMatter => {
             let t = normalize_eol(&leaf.text);
@@ -596,7 +612,7 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
     pieces.push(Piece {
         range,
         kind: leaf.kind,
-        editable,
+        read,
         text,
         depth: leaf.depth,
         list: leaf.list,
@@ -636,7 +652,7 @@ fn raw_pieces(src: &str, off: usize, top: &[Range<usize>]) -> Vec<Piece> {
                         out.push(Piece {
                             range: line,
                             kind: FragKind::Raw,
-                            editable: false,
+                            read: None,
                             text: s.to_owned(),
                             depth: 0,
                             list: None,
@@ -661,7 +677,40 @@ fn prefix_of(src: &str, off: usize, start: usize) -> String {
 }
 
 /// 후보를 차례로 놓고 사이를 빈틈으로 채운다. 겹치는 후보는 하나의 잠긴 Raw로 합친다.
-fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Block>) {
+/// 문서의 링크 표. 원문이 같으면 한 번호다(나눈 링크를 다시 붙이면 하나가 된다).
+#[derive(Default)]
+struct Links {
+    all: Vec<String>,
+    seen: HashMap<String, u16>,
+}
+
+impl Links {
+    /// 이 원문의 번호. 표가 가득 찼으면 `None`.
+    fn number(&mut self, raw: &str) -> Option<u16> {
+        if let Some(n) = self.seen.get(raw) {
+            return Some(*n);
+        }
+        let n = u16::try_from(self.all.len() + 1).ok().filter(|n| usize::from(*n) <= MAX_LINKS)?;
+        self.all.push(raw.to_owned());
+        self.seen.insert(raw.to_owned(), n);
+        Some(n)
+    }
+
+    /// `from`의 번호를 쓴 구간들을 이 표의 번호로.
+    fn renumber(&mut self, text: &Rich, from: &[String]) -> Option<Vec<(u32, Mark)>> {
+        let mut runs = Vec::with_capacity(text.runs().len());
+        for (n, m) in text.runs() {
+            let link = match m.link.checked_sub(1) {
+                Some(i) => self.number(from.get(usize::from(i))?)?,
+                None => 0,
+            };
+            runs.push((*n, Mark { link, ..*m }));
+        }
+        Rich::new(text.text.clone(), &runs).map(|r| r.runs().to_vec())
+    }
+}
+
+fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Block>, Vec<String>) {
     pieces.sort_by_key(|p| p.range.start);
     let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
     for p in pieces {
@@ -669,7 +718,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
             if p.range.start < last.range.end {
                 last.range.end = last.range.end.max(p.range.end);
                 last.kind = FragKind::Raw;
-                last.editable = false;
+                last.read = None;
                 last.text = normalize_eol(src.get(last.range.clone()).unwrap_or(""));
                 continue;
             }
@@ -678,6 +727,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
     }
     let mut spans = Vec::with_capacity(merged.len() * 2 + 1);
     let mut blocks = Vec::with_capacity(merged.len());
+    let mut links = Links::default();
     let mut cursor = 0;
     for p in merged {
         let Some(slice) = src.get(p.range.clone()) else {
@@ -689,17 +739,22 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
         let hash: [u8; 32] = Sha256::digest(slice.as_bytes()).into();
         let prefix = prefix_of(src, off, p.range.start);
         cursor = p.range.end;
+        // 조각 안 링크 번호를 문서의 번호로.
+        let runs = p.read.and_then(|r| links.renumber(&r.rich, &r.links));
+        let editable = runs.is_some();
+        let runs = runs.unwrap_or_default();
         spans.push(Span::Frag(Frag {
             range: p.range,
             kind: p.kind.clone(),
             hash,
             prefix,
-            editable: p.editable,
+            editable,
         }));
         blocks.push(Block {
             frag: spans.len() - 1,
             kind: p.kind,
             text: p.text,
+            runs,
             depth: p.depth,
             list: p.list,
         });
@@ -707,5 +762,20 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
     if cursor < src.len() {
         spans.push(Span::Gap(cursor..src.len()));
     }
-    (spans, blocks)
+    (spans, blocks, links.all)
+}
+
+/// 줄머리 `head` 뒤에 놓인 줄 안 내용 `text`만 따로 파싱한다. 조각이 꼭 하나이고 그 내용이 `text`를 처음부터 끝까지
+/// 설명할 때만 준다(자리는 `text` 안의 것). 편집 전 검사와 쓰기가 문서 전체를 파싱하지 않고 확인하는 길이다.
+pub(super) fn read_alone(head: &str, text: &str) -> Option<Read> {
+    let src = [head, text].concat();
+    let (pieces, top) = walk(&src, 0);
+    let mut it = pieces.into_iter();
+    let p = it.next().filter(|p| it.next().is_none() && top.len() == 1 && p.range == (head.len()..src.len()))?;
+    let kind = match head {
+        "" => p.kind == FragKind::Para,
+        _ if head.starts_with('#') => matches!(p.kind, FragKind::Heading { setext: false, .. }),
+        _ => matches!(p.kind, FragKind::ListItemPara { .. }),
+    };
+    p.read.filter(|_| kind).map(|r| r.moved(head.len()))
 }

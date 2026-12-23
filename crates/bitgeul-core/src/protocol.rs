@@ -894,6 +894,12 @@ pub struct CharProps {
     pub color: Option<String>,
     pub spacing: Option<i32>,
     pub ratio: Option<u32>,
+    /// 취소선(W3, 마크다운만. 다른 형식이면 BAD_ARGS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike: Option<bool>,
+    /// 줄 안 코드(W3, 마크다운만).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1041,6 +1047,12 @@ pub struct FormatState {
     /// 마크다운에서 종류를 바꿀 수 있는 첫 문단의 종류(W2). 다른 형식이거나 바꿀 수 없으면 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<BlockKind>,
+    /// 마크다운에서 범위(커서면 앞 글자)의 글이 모두 취소선인가(W3). 다른 형식이면 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike: Option<bool>,
+    /// `strike`와 같은 물음을 줄 안 코드에.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<bool>,
 }
 
 /// `doc_page_number`의 결과: 물은 쪽이 든 구역의 쪽 번호(N2).

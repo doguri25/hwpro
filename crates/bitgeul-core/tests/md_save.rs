@@ -266,9 +266,18 @@ fn format_cmd_refused() {
     let path = e.put("짧은.md", &sample("20-short.md"));
     let id = e.open(&path);
     let before = revision(&e.summary(&id));
-    let bold = CharProps { bold: Some(true), ..Default::default() };
-    let r = e.edit(&id, vec![EditCmd::FormatChars { start: pos(0, 0), end: pos(0, 2), props: bold.clone() }]);
-    assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
+    // 굵게·기울임·취소선·코드는 받지만(W3, `md_inline.rs`), 마크다운에 없는 속성이 하나라도 섞이면 거절한다.
+    let bold = CharProps { bold: Some(true), size: Some(1200), ..Default::default() };
+    for props in [
+        bold.clone(),
+        CharProps { size: Some(1200), ..Default::default() },
+        CharProps { underline: Some(true), ..Default::default() },
+        CharProps { color: Some("#ff0000".into()), ..Default::default() },
+        CharProps { font: Some("바탕".into()), ..Default::default() },
+    ] {
+        let r = e.edit(&id, vec![EditCmd::FormatChars { start: pos(0, 0), end: pos(0, 2), props }]);
+        assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
+    }
     let center = ParaProps { align: Some(bitgeul_core::protocol::Align::Center), ..Default::default() };
     let r = e.edit(&id, vec![EditCmd::FormatParas { start: pos(0, 0), end: pos(0, 0), props: center }]);
     assert_eq!(r, Err(ErrorCode::MdEditUnsupported));

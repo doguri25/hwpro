@@ -10,6 +10,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::edit;
 use super::error::EngineError;
+use super::marks;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::DocEngine;
@@ -36,13 +37,16 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
 }
 
 /// `at`에 글을 넣는다(본문·칸·머리말·각주). 편집 지도·되돌리기에는 손대지 않는다.
-fn put(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+/// `marked`는 마크다운 문서인가(친 글의 표시를 정한다, `marks.rs`).
+fn put(core: &mut DocumentCore, at: &TextPos, text: &str, marked: bool) -> Result<(), EngineError> {
     if zone_edit::is_in(core, at) {
         return zone_edit::insert(core, at, text);
     }
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
-        core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기"))
+        let mark = marked.then(|| marks::typed_at(core, at));
+        core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기"))?;
+        mark.map_or(Ok(()), |m| marks::settle(core, at, text.chars().count() as u32, m))
     } else {
         core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text)
             .map(drop)
@@ -136,7 +140,7 @@ impl DocEngine {
             Err(e) => {
                 let Some(old) = old else { return Err((e, false)) };
                 // 옛 임시 글을 되돌려 놓는다. 되돌리면 문서·칸이 처음과 같다.
-                match put(&mut self.core, &old.at, &old.text) {
+                match put(&mut self.core, &old.at, &old.text, self.journal.marked()) {
                     Ok(()) => {
                         self.composition = Some(old);
                         Err((e, false))
@@ -161,7 +165,7 @@ impl DocEngine {
             return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
         }
         let saved = zone_edit::is_in(&self.core, at).then(|| ParasSave::of(&self.core, at)).transpose()?;
-        put(&mut self.core, at, text)?;
+        put(&mut self.core, at, text, self.journal.marked())?;
         Ok(saved)
     }
 

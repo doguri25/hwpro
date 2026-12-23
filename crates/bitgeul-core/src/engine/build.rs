@@ -30,7 +30,8 @@ use rhwp::model::paragraph::{CharShapeRef, NumberingRestart, Paragraph};
 use rhwp::model::style::{CharShape, HeadType, LineSpacingType, ParaShape, NUMBERING_LEVELS};
 use rhwp::{DocumentCore, HwpError};
 
-use super::DocEngine;
+use super::{marks, DocEngine};
+use crate::markdown::Mark;
 use crate::protocol::ErrorCode;
 
 /// 원문에서 뽑은 블록 하나. 블록 하나가 최상위 문단 하나가 된다.
@@ -226,6 +227,10 @@ fn shape_kind(ps: &ParaShape) -> Option<ParaKind> {
 
 /// 글자 모양이 정하는 종류: 굵으면 제목(크기로 수준), 코드 글꼴이면 코드, 그 밖은 본문. 지은 모양이 아니면 None.
 fn font_kind(core: &DocumentCore, cs: &CharShape) -> Option<ParaKind> {
+    if let Some((base, _)) = marks::read_tag(cs) {
+        // 표시를 단 글자(W3)는 바탕이 적혀 있다.
+        return Some(base);
+    }
     let face = core.document().doc_info.font_faces.first().and_then(|l| l.get(usize::from(cs.font_ids[0])));
     let code = face.is_some_and(|f| f.name == CODE_FONT);
     match (cs.bold, code) {
@@ -248,7 +253,7 @@ fn join_kinds(shape: ParaKind, font: ParaKind) -> Option<ParaKind> {
 }
 
 /// 문단의 종류를 모양에서 되읽는다. 지은 모양이 아니면 None. 글자 모양은 마지막 구간을 본다(첫 문단 앞머리에는 구역·단
-/// 정의 개체의 구간이 있다. 한 문단의 글은 늘 한 모양이다).
+/// 정의 개체의 구간이 있다. 한 문단의 글은 바탕이 늘 하나다).
 pub(crate) fn kind_of(core: &DocumentCore, p: &Paragraph) -> Option<ParaKind> {
     let info = &core.document().doc_info;
     let shape = shape_kind(info.para_shapes.get(usize::from(p.para_shape_id))?)?;
@@ -263,9 +268,9 @@ pub(crate) fn ids_of(core: &DocumentCore, kind: ParaKind) -> Option<(u16, u32)> 
         ParaKind::Body | ParaKind::Heading(_) | ParaKind::Code => (ParaKind::Body, kind),
         ParaKind::Item { .. } | ParaKind::Follow { .. } => (kind, ParaKind::Body),
     };
-    // 글자 모양은 뒤에서부터 찾는다: 바탕 문서의 기본 스타일에 크기가 같고 글꼴이 다른 모양이 먼저 있다.
+    // 글자 모양은 뒤에서부터 찾는다: 바탕 문서의 기본 스타일에 크기가 같고 글꼴이 다른 모양이 먼저 있다. 표시를 단 모양은 뺀다.
     let pid = info.para_shapes.iter().position(|ps| shape_kind(ps) == Some(shape))?;
-    let cid = info.char_shapes.iter().rposition(|cs| font_kind(core, cs) == Some(font))?;
+    let cid = info.char_shapes.iter().rposition(|cs| marks::read_tag(cs).is_none() && font_kind(core, cs) == Some(font))?;
     Some((u16::try_from(pid).ok()?, u32::try_from(cid).ok()?))
 }
 
@@ -308,7 +313,7 @@ fn set_ids(core: &mut DocumentCore, para: usize, (pid, cid): (u16, u32)) {
 }
 
 /// 문단의 글 전체를 글자 모양 하나로 둔다(모형만. 줄을 다시 재는 것은 부르는 쪽).
-pub(crate) fn set_chars(core: &mut DocumentCore, section: usize, para: usize, cid: u32) {
+fn set_chars(core: &mut DocumentCore, section: usize, para: usize, cid: u32) {
     let p = &mut core.document_mut().sections[section].paragraphs[para];
     p.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: cid }];
 }
@@ -339,8 +344,20 @@ pub(crate) fn clean_text(text: &str, keep_newlines: bool) -> String {
     out
 }
 
-/// 블록을 rhwp 모형으로 짓고 hwpx 바이트로 내보낸다.
-fn build_hwpx(blocks: &[BuildBlock]) -> Result<Vec<u8>, ErrorCode> {
+/// 글머리표와 번호를 본문 글자 모양 `cid`로 그리게 한다. 정하지 않으면 rhwp는 항목 끝 글의 모양을 따라가, 링크로 끝나는
+/// 항목의 점이 파랗고 밑줄이 그어진다.
+fn plain_heads(core: &mut DocumentCore, cid: u32) {
+    let info = &mut core.document_mut().doc_info;
+    for b in &mut info.bullets {
+        b.char_shape_id = cid;
+    }
+    for h in info.numberings.iter_mut().flat_map(|n| &mut n.heads) {
+        h.char_shape_id = cid;
+    }
+}
+
+/// 블록을 rhwp 모형으로 짓고 hwpx 바이트로 내보낸다. `runs`가 있으면 글자 표시를 다는 문서(마크다운)다.
+fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>) -> Result<Vec<u8>, ErrorCode> {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().map_err(fail)?;
     let page = format!(
@@ -352,6 +369,9 @@ fn build_hwpx(blocks: &[BuildBlock]) -> Result<Vec<u8>, ErrorCode> {
     );
     core.set_page_def_native(0, &page).map_err(fail)?;
     let sheet = Sheet::discover(&mut core)?;
+    if runs.is_some() {
+        plain_heads(&mut core, sheet.ids(ParaKind::Body)?.1);
+    }
     if blocks.is_empty() {
         set_ids(&mut core, 0, sheet.ids(ParaKind::Body)?);
         core.refresh_section_native(0).map_err(fail)?;
@@ -359,15 +379,15 @@ fn build_hwpx(blocks: &[BuildBlock]) -> Result<Vec<u8>, ErrorCode> {
     }
 
     core.begin_batch_native().map_err(fail)?;
-    let built = fill(&mut core, &sheet, blocks);
+    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default());
     let ended = core.end_batch_native().map_err(fail);
     built?;
     ended?;
     core.export_hwpx_native().map_err(fail)
 }
 
-/// 블록마다: (첫 블록 밖이면) 앞 문단 끝에서 나눠 새 문단을 만들고, 모양 id를 주고, 글을 넣는다.
-fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock]) -> Result<(), ErrorCode> {
+/// 블록마다(`runs`는 블록마다의 표시 구간, 모자라면 없는 것): (첫 블록 밖이면) 앞 문단 끝에서 나눠 새 문단을 만들고, 모양 id를 주고, 글을 넣는다.
+fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>]) -> Result<(), ErrorCode> {
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
             let len = core.get_paragraph_length_native(0, i - 1).map_err(fail)?;
@@ -385,6 +405,14 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock]) -> Result
         } else {
             set_ids(core, i, ids);
             core.insert_text_native(0, i, 0, &text).map_err(fail)?;
+            let runs = runs.get(i).filter(|r| r.iter().any(|(_, m)| *m != Mark::default()));
+            // 글이 달라졌으면(제어 문자를 걸렀다) 표시를 달 자리를 모른다. 되읽은 것이 원문과 달라 부르는 쪽이 잠근다.
+            if let Some(runs) = runs.filter(|r| r.iter().map(|(n, _)| *n as usize).sum::<usize>() == text.chars().count()) {
+                marks::build_runs(core, i, b.kind(), runs).map_err(|e| {
+                    eprintln!("빛글: 표시 달기 실패: {}", e.detail);
+                    ErrorCode::EditFailed
+                })?;
+            }
         }
     }
     core.refresh_section_native(0).map_err(fail)
@@ -405,6 +433,7 @@ impl DocEngine {
     pub(crate) fn set_list_places(&mut self, places: Vec<ListPlace>) {
         let numbered = places.iter().any(|l| l.number.is_some());
         self.lists = Some(places);
+        self.journal.set_marked();
         if !numbered {
             return;
         }
@@ -489,10 +518,19 @@ impl DocEngine {
     /// 빈 대응표. 지은 직후의 엔진은 고친 적 없는 상태다(수정 번호 0, 되돌릴 것 없음). 실패는 `EDIT_FAILED`,
     /// 블록이 `MAX_BLOCKS`를 넘으면 `TOO_LARGE`.
     pub fn from_blocks(blocks: &[BuildBlock]) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
+        DocEngine::build(blocks, None)
+    }
+
+    /// `from_blocks`와 같고 블록마다 글자 표시 구간(`marks.rs`)도 입힌다.
+    pub(crate) fn from_marked_blocks(blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>]) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
+        DocEngine::build(blocks, Some(runs))
+    }
+
+    fn build(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
         if blocks.len() > MAX_BLOCKS {
             return Err(ErrorCode::TooLarge);
         }
-        let bytes = build_hwpx(blocks)?;
+        let bytes = build_hwpx(blocks, runs)?;
         let engine = DocEngine::open_owned(Arc::from(bytes)).map_err(|e| {
             eprintln!("빛글: 지은 문서 다시 열기 실패: {}", e.detail);
             ErrorCode::EditFailed

@@ -21,6 +21,7 @@ use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
 use super::look::{keeping_space_marks, look_of, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
+use super::marks;
 use super::picture;
 use super::table;
 use super::zone;
@@ -413,8 +414,12 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         EditCmd::InsertText { at: p, text } => {
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
+            let mark = journal.marked().then(|| marks::typed_at(core, p));
             core.insert_text_native(s(p), p.para as usize, p.offset as usize, text)
                 .map_err(rhwp_err("넣기"))?;
+            if let Some(m) = mark {
+                marks::settle(core, p, caret.offset - p.offset, m)?;
+            }
             Ok(Applied {
                 forward: cmd.clone(),
                 undo: Undo::Delete { from: p.clone(), to: caret.clone() },

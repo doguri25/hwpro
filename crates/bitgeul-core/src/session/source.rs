@@ -3,15 +3,17 @@
 //!
 //! 마크다운 문서의 길:
 //! - 열기: 확장자(`.md`·`.markdown`, 대소문자 무시)로 고른다(rhwp의 형식 판별보다 앞). 원문 지도(`SourceMap`) →
-//!   블록 → `DocEngine::from_blocks`(문서 작업 스레드에서). 블록 하나 = 최상위 문단 하나. 지은 직후의 문단 글을 블록마다
-//!   적어 두고(`base`), 지도가 고칠 수 있다고 한 조각 가운데 그 글이 화면 글과 글자 그대로 같은 것만 고칠 수 있다.
+//!   블록 → `DocEngine::from_marked_blocks`(문서 작업 스레드에서). 블록 하나 = 최상위 문단 하나. 지은 직후의 문단 글과
+//!   글자 표시(굵게·링크 따위, W3 `engine/marks.rs`)를 블록마다 적어 두고(`base`), 지도가 고칠 수 있다고 한 조각 가운데
+//!   글도 표시도 원문에서 읽은 것과 같은 것만 고칠 수 있다.
 //!   지문·받은 원본 보관·바깥 변경 감지는 원문 md 바이트로 한다(엔진의 `original()`은 지은 hwpx 바이트라 쓰지 않는다).
 //! - 편집: 엔진을 바꾸기 **전에** 묶음 전체를 본다(`check_edit`). 글 넣기·지우기·바꾸기·문단 나누기·합치기·종류 바꾸기는
-//!   건드리는 문단이 모두 고칠 수 있는 조각이거나 새 문단이면 받고, 잠긴 조각이면 `PART_LOCKED`. 모양·그림·표 명령은
-//!   `MD_EDIT_UNSUPPORTED`. 하나라도 거절이면 묶음 전체를 거절한다. 나누기·합치기는 제목·목록에 맞게 종류 명령을 끼워
+//!   건드리는 문단이 모두 고칠 수 있는 조각이거나 새 문단이면 받고, 잠긴 조각이면 `PART_LOCKED`. 글자 모양은 굵게·기울임·
+//!   취소선·코드만 받는다(W3). 다른 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`. 표시가 든 문단은 고친 뒤의 글을 그 문단만
+//!   적어 보고(`markdown::writable`, 저장과 같은 쓰기) 적을 수 없으면 `MD_EDIT_UNSUPPORTED`. 하나라도 거절이면 묶음 전체를 거절한다. 나누기·합치기는 제목·목록에 맞게 종류 명령을 끼워
 //!   돌려준다(W2, `md_blocks.rs`).
-//! - 저장: 지금 문단 글·종류와 일지의 원본 번호(`journal().origin`)로 "블록마다의 문단 무리"를 만든다(원본 문단 하나와 그
-//!   뒤의 새 문단들). 빈 문단은 마크다운에 없으므로 건너뛰고, 무리에서 원래와 글·종류가 같은 문단(없으면 종류가 같은 첫
+//! - 저장: 지금 문단 글·표시·종류와 일지의 원본 번호(`journal().origin`)로 "블록마다의 문단 무리"를 만든다(원본 문단 하나와 그
+//!   뒤의 새 문단들). 빈 문단은 마크다운에 없으므로 건너뛰고, 무리에서 원래와 글·표시·종류가 같은 문단(없으면 종류가 같은 첫
 //!   문단, 없으면 첫 문단)이 그 조각이 되고 나머지는 그 앞뒤의 새 조각이 된다. 무리가 모두 비었거나 원본 문단이
 //!   사라졌으면(합치기) 그 조각을 지운다. → `markdown::write_checked`(쓰기 + 검증) →
 //!   단계 쓰기(다시 읽기 → 지문 확인 → 받은 원본 보관 → 바꿔 넣기 → 색인). 지난 모습은 남기지 않는다(G5).
@@ -28,9 +30,10 @@ use sha2::{Digest, Sha256};
 
 use crate::archive::archive_id;
 use crate::engine::journal::Origin;
+use crate::engine::marks::only_marks;
 use crate::engine::{BuildBlock, DocEngine, EngineError, ListPlace, ParaKind, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
-use crate::markdown::{self, Block, FragKind, MdEdits, NewFrag, SourceMap, Span, VerifyFail};
+use crate::markdown::{self, Block, FragKind, MdEdits, NewFrag, Rich, SourceMap, Span, VerifyFail};
 use crate::odt::{self, FragKind as OdtFragKind, OdtMap, SaveError as OdtSaveError};
 use crate::protocol::{BlockKind, DocFormat, EditCmd, ErrorCode, SaveReason, TextPos};
 
@@ -74,8 +77,8 @@ pub(crate) struct MdDoc {
     pub(super) frags: Vec<usize>,
     /// 블록마다 문단 종류.
     pub(super) kinds: Vec<ParaKind>,
-    /// 블록마다 지은 직후의 문단 글.
-    base: Vec<String>,
+    /// 블록마다 지은 직후의 문단 글과 표시(링크 번호는 `map.links`의 것이고, 문서를 닫을 때까지 바뀌지 않는다).
+    base: Vec<Rich>,
     /// 블록마다 잠김.
     pub(super) locked: Vec<bool>,
     /// 마지막으로 읽거나 쓴 바이트의 지도(바꿀 것이 없는지 가린다). 끝 잠금(다른 잠금을 쥔 채 잡지 않는다).
@@ -170,16 +173,18 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>) -> Result<(DocEngine, SourceKin
     drop(bytes);
     let blocks = map.blocks();
     let build: Vec<BuildBlock> = blocks.iter().map(build_block).collect();
-    let (mut engine, links) = DocEngine::from_blocks(&build).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
+    let runs: Vec<_> = blocks.iter().map(|b| b.runs.clone()).collect();
+    let (mut engine, links) =
+        DocEngine::from_marked_blocks(&build, &runs).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
     engine.set_list_places(blocks.iter().map(list_place).collect());
-    let texts: Vec<String> = engine.para_texts().into_iter().filter(|r| r.0 == 0).map(|r| r.2).collect();
+    let mut texts = engine.para_riches().into_iter();
     let mut base = Vec::with_capacity(blocks.len());
     let mut locked = Vec::with_capacity(blocks.len());
-    for (i, b) in blocks.iter().enumerate() {
-        let text = texts.get(i).cloned().unwrap_or_default();
+    for b in &blocks {
+        let text = texts.next().unwrap_or_default();
         let editable = match map.spans.get(b.frag) {
             Some(Span::Frag(f)) => {
                 f.editable
@@ -187,8 +192,8 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>) -> Result<(DocEngine, SourceKin
             }
             _ => false,
         };
-        // 화면 글이 원문 글과 글자 그대로 같을 때만 고칠 수 있다(지은 글이 다르면 저장이 맞출 수 없다).
-        locked.push(!(editable && text == b.text));
+        // 화면에서 되읽은 글과 표시가 원문 것과 그대로 같을 때만 고칠 수 있다(다르면 저장이 맞출 수 없다).
+        locked.push(!(editable && text == b.rich()));
         base.push(text);
     }
     let frags = blocks.iter().map(|b| b.frag).collect();
@@ -234,7 +239,7 @@ fn need(states: &[bool], a: &TextPos, b: &TextPos) -> Option<Result<(), EngineEr
     }
 }
 
-/// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
+/// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 마크다운에 적을 수 없는 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
 /// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
 /// 끼워진다, 마크다운은 `md_blocks::expand`, ODT는 `odt_blocks::expand`).
 pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCmd>) -> Result<Vec<EditCmd>, EngineError> {
@@ -255,7 +260,7 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
                 | EditCmd::JoinWithPrevious { .. }
                 | EditCmd::ReplaceRange { .. }
                 | EditCmd::SetBlockKind { .. }
-        )
+        ) || matches!(c, EditCmd::FormatChars { props, .. } if only_marks(props))
     };
     if !cmds.iter().all(text_cmd) {
         return Err(unsupported());
@@ -265,18 +270,23 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
     }
     // 글자 치기: 문단이 늘거나 줄지 않으므로 건드리는 문단만 본다.
     let states = para_states(md, engine);
+    let mut trial = md_blocks::Trial::new(md, engine);
     for cmd in &cmds {
-        let checked = match cmd {
-            EditCmd::InsertText { at, .. } => need(&states, at, at),
-            EditCmd::DeleteRange { from: a, to: b } | EditCmd::ReplaceRange { start: a, end: b, .. } => need(&states, a, b),
+        let (a, b) = match cmd {
+            EditCmd::InsertText { at, .. } => (at, at),
+            EditCmd::DeleteRange { from: a, to: b }
+            | EditCmd::ReplaceRange { start: a, end: b, .. }
+            | EditCmd::FormatChars { start: a, end: b, .. } => (a, b),
             _ => return Err(unsupported()),
         };
-        match checked {
+        match need(&states, a, b) {
             Some(r) => r?,
             // 자리가 틀렸다: 엔진이 묶음 전체를 거절한다(그 뒤 명령은 볼 필요가 없다).
-            None => break,
+            None => return Ok(cmds),
         }
+        trial.act(cmd, a, b);
     }
+    trial.check()?;
     Ok(cmds)
 }
 
@@ -310,8 +320,8 @@ pub(crate) enum SaveBody {
     Odt(OdtSnap),
 }
 
-/// 마크다운 문서의 지금 최상위 문단 하나: 원본 번호, 글, 종류.
-pub(crate) type MdPara = (Origin, String, ParaKind);
+/// 마크다운 문서의 지금 최상위 문단 하나: 원본 번호, 글과 표시, 종류.
+pub(crate) type MdPara = (Origin, Rich, ParaKind);
 
 /// 마크다운 문서의 저장 한 벌.
 pub(crate) struct MdSnap {
@@ -329,14 +339,8 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
                 return Err(EngineError::edit_failed("composing"));
             }
             let journal = engine.journal();
-            let paras = engine
-                .para_texts()
-                .into_iter()
-                .map(|(s, p, t)| {
-                    let origin = if s == 0 { journal.origin(0, p, &[]) } else { Origin::Unknown };
-                    (origin, t, engine.para_kind(p).unwrap_or(ParaKind::Body))
-                })
-                .collect();
+            let paras = engine.para_riches().into_iter().zip(0..);
+            let paras = paras.map(|(t, p)| (journal.origin(0, p, &[]), t, engine.para_kind(p).unwrap_or(ParaKind::Body))).collect();
             Ok(SaveBody::Markdown(MdSnap { doc: md.clone(), revision: engine.revision(), paras }))
         }
         SourceKind::Odt(odt) => {
@@ -349,16 +353,16 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
     }
 }
 
-/// 지금 문단들을 원문 고침으로 옮긴다. 옮길 수 없으면(잠긴 조각이 바뀜·사라짐, 지도 밖 문단, 차례가 뒤집힘) 그 이유.
+/// 지금 문단들을 원문 고침으로 옮긴다. 낱말 끝 빈칸에만 걸린 굵게·기울임·취소선은 떼고 적는다(`Rich::tidy`). 옮길 수 없으면(잠긴 조각이 바뀜·사라짐, 지도 밖 문단, 차례가 뒤집힘) 그 이유.
 pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str> {
     let n = md.frags.len();
     // (원본 블록, 그 무리의 글과 종류). 원본 블록이 `None`이면 문서 맨 앞에 놓인다.
-    type Run<'a> = (Option<usize>, Vec<(&'a str, ParaKind)>);
+    type Run<'a> = (Option<usize>, Vec<(&'a Rich, ParaKind)>);
     let mut runs: Vec<Run> = Vec::new();
     let mut seen = vec![false; n];
     let mut last = None;
     for (origin, text, kind) in paras {
-        let para = (text.as_str(), *kind);
+        let para = (text, *kind);
         match origin {
             Origin::Orig { para: b, cell } if cell.is_empty() => {
                 let b = *b as usize;
@@ -390,12 +394,12 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str
         }
         edits.removed.push(md.frags[b]);
     }
-    let mut add = |after: Option<usize>, paras: &[(&str, ParaKind)]| {
+    let mut add = |after: Option<usize>, paras: &[(&Rich, ParaKind)]| {
         let after = after.map(|b| md.frags[b]);
         edits.added.extend(paras.iter().filter(|p| !p.0.is_empty()).map(|(t, kind)| NewFrag {
             after,
             kind: *kind,
-            text: t.to_string(),
+            text: t.tidy(),
         }));
     };
     for (anchor, paras) in runs {
@@ -403,9 +407,9 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str
             add(None, &paras);
             continue;
         };
-        let (frag, base, kind) = (md.frags[b], md.base[b].as_str(), md.kinds[b]);
+        let (frag, base, kind) = (md.frags[b], &md.base[b], md.kinds[b]);
         if md.locked[b] {
-            if paras[0].0 != base {
+            if paras[0].0.text != base.text {
                 return Err("잠긴 조각의 글이 바뀜");
             }
             add(Some(b), &paras[1..]);
@@ -413,10 +417,10 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str
         }
         // 원래 조각으로 볼 문단: 글과 종류가 그대로인 것, 없으면 종류가 같은 첫 글, 없으면 첫 글. 딸린 문단은 앞에 새 글을
         // 두면 매달릴 항목이 없을 수 있어(`- - 가`) 늘 첫 글이 그 자리를 잇는다.
-        let find = |f: &dyn Fn(&(&str, ParaKind)) -> bool| paras.iter().position(|p| !p.0.is_empty() && f(p));
-        let same = |p: &(&str, ParaKind)| p.1 == kind;
+        let find = |f: &dyn Fn(&(&Rich, ParaKind)) -> bool| paras.iter().position(|p| !p.0.is_empty() && f(p));
+        let same = |p: &(&Rich, ParaKind)| p.1 == kind;
         let alone = !matches!(kind, ParaKind::Follow { .. } | ParaKind::Item { depth: 1.., .. });
-        let Some(k) = find(&|p| alone && same(p) && p.0 == base).or_else(|| find(&same)).or_else(|| find(&|_| true)) else {
+        let Some(k) = find(&|p| alone && same(p) && p.0.same_look(base)).or_else(|| find(&same)).or_else(|| find(&|_| true)) else {
             edits.removed.push(frag);
             continue;
         };
@@ -424,9 +428,9 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str
         add(Some(b), &paras[k + 1..]);
         let (text, now) = paras[k];
         if now != kind {
-            edits.rekind.push((frag, now, text.to_string()));
-        } else if text != base {
-            edits.edited.push((frag, text.to_string()));
+            edits.rekind.push((frag, now, text.tidy()));
+        } else if !text.same_look(base) {
+            edits.edited.push((frag, text.tidy()));
         }
     }
     edits.removed.sort_unstable();
@@ -441,7 +445,7 @@ pub(crate) fn fill_blanks(md: &MdDoc, paras: &[MdPara], with: &str) -> Vec<MdPar
         .iter()
         .map(|(o, text, kind)| {
             let fill = text.is_empty() && *kind != ParaKind::Body && !locked(o);
-            (o.clone(), if fill { with.to_owned() } else { text.clone() }, *kind)
+            (o.clone(), if fill { with.into() } else { text.clone() }, *kind)
         })
         .collect()
 }
@@ -457,7 +461,7 @@ fn bridge(paras: &[MdPara]) -> Vec<MdPara> {
             ParaKind::Follow { depth } => (depth + 1, depth + 1),
             _ => (0, 0),
         };
-        out.extend((open..need).map(|depth| (Origin::New, " ".to_owned(), ParaKind::Item { depth, ordered: false })));
+        out.extend((open..need).map(|depth| (Origin::New, " ".into(), ParaKind::Item { depth, ordered: false })));
         out.push(p.clone());
         open = now;
     }

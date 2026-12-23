@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use bitgeul_core::markdown::{Block, Eol, FragKind, SourceMap, Span};
+use bitgeul_core::markdown::{Block, Eol, FragKind, Mark, SourceMap, Span};
 use bitgeul_core::protocol::ErrorCode;
 use sha2::{Digest, Sha256};
 
@@ -98,10 +98,6 @@ fn check_map(name: &str, bytes: &[u8], map: &SourceMap) {
             assert!(!f.prefix.contains(['\n', '\r']), "{name}: 줄머리에 줄바꿈");
             if f.editable {
                 assert!(
-                    !slice.contains(&b'\n') && !slice.contains(&b'\r'),
-                    "{name}: 고칠 수 있는 조각이 여러 줄"
-                );
-                assert!(
                     matches!(
                         f.kind,
                         FragKind::Heading { .. } | FragKind::Para | FragKind::ListItemPara { .. }
@@ -129,6 +125,14 @@ fn check_map(name: &str, bytes: &[u8], map: &SourceMap) {
         };
         assert_eq!(f.kind, b.kind, "{name}");
         assert!(!b.text.contains('\r'), "{name}: 화면 글에 CR");
+        if f.editable {
+            // 고칠 수 있는 조각의 글은 한 줄이고, 원문의 줄바꿈마다 그 자리를 아는 빈칸이 하나 있다(W3).
+            assert!(!b.text.contains('\n'), "{name}: 고칠 수 있는 글에 줄바꿈");
+            let slice = std::str::from_utf8(&bytes[f.range.clone()]).unwrap();
+            let lines = slice.replace("\r\n", "\n").matches(['\n', '\r']).count();
+            let breaks: Vec<char> = b.rich().chars().filter(|(_, m)| m.soft).map(|(c, _)| c).collect();
+            assert_eq!(breaks, vec![' '; lines], "{name}: {slice:?}");
+        }
     }
 }
 
@@ -412,6 +416,7 @@ fn front_matter_is_one_frag() {
     }
 }
 
+/// 줄 안 서식이 든 문단은 서식을 알고 연다(W3). 똑같이 다시 적는다고 증명할 수 없는 것은 잠근다.
 #[test]
 fn inline_markup_para_is_locked() {
     let all = samples();
@@ -424,24 +429,24 @@ fn inline_markup_para_is_locked() {
     };
 
     let map = parse_ok("16", &get("16-"));
-    for t in [
-        "이 문단은 굵게와 기울임을 쓴다.",
-        "이 문단은 코드와 링크를 쓴다.",
-        "지운 글도 있다.",
+    const NONE: Mark = Mark { bold: 0, italic: 0, strike: 0, code: 0, link: 0, soft: false };
+    for (t, runs) in [
+        ("이 문단은 굵게와 기울임을 쓴다.", vec![(6, NONE), (2, Mark { bold: 1, ..NONE }), (2, NONE), (3, Mark { italic: 1, ..NONE }), (5, NONE)]),
+        ("이 문단은 코드와 링크를 쓴다.", vec![(6, NONE), (2, Mark { code: 1, ..NONE }), (2, NONE), (2, Mark { link: 1, ..NONE }), (5, NONE)]),
+        ("지운 글도 있다.", vec![(4, Mark { strike: 1, ..NONE }), (5, NONE)]),
     ] {
-        assert!(!frag_of(&map, &block_by_text(&map, t)).editable, "{t}");
+        let b = block_by_text(&map, t);
+        assert!(frag_of(&map, &b).editable, "{t}");
+        assert_eq!(b.runs, runs, "{t}");
     }
+    assert_eq!(map.links(), ["](https://example.invalid)"]);
     assert!(frag_of(&map, &block_by_text(&map, "꾸밈 없는 문단.")).editable);
 
     let map = parse_ok("18", &get("18-"));
-    assert!(
-        !frag_of(&map, &block_by_text(&map, "별표 *하나*는 기울임이 아니다.")).editable,
-        "이스케이프"
-    );
-    assert!(
-        !frag_of(&map, &block_by_text(&map, "<태그>처럼 보이는 글.")).editable,
-        "문자 참조"
-    );
+    for (t, why) in [("별표 *하나*는 기울임이 아니다.", "이스케이프"), ("<태그>처럼 보이는 글.", "문자 참조")] {
+        let b = block_by_text(&map, t);
+        assert!(frag_of(&map, &b).editable && b.rich().is_plain(), "{why}");
+    }
     assert!(frag_of(&map, &block_by_text(&map, "보통 문단.")).editable);
 
     let map = parse_ok("10", &get("10-"));
@@ -455,16 +460,15 @@ fn inline_markup_para_is_locked() {
     );
 
     let map = parse_ok("19", &get("19-"));
-    for b in map.blocks().iter().filter(|b| b.kind == FragKind::Para) {
-        assert!(
-            !frag_of(&map, b).editable,
-            "여러 줄 문단은 잠근다: {:?}",
-            b.text
-        );
-    }
+    let b = block_by_text(&map, "이 문단은 여든 칸에서 줄을 접어 썼다. 다음 줄로 이어지는 글이 한 문단을 이룬다. 마지막 줄은 여기까지다.");
+    assert!(frag_of(&map, &b).editable, "접어 쓴 문단");
+    let hard = map.blocks().into_iter().find(|b| b.text.starts_with("줄 끝 공백 두 개로")).unwrap();
+    assert!(!frag_of(&map, &hard).editable, "강제 줄바꿈은 잠근다");
 
     let map = parse_ok("빽빽한 항목", "- 가 **굵**\n- 꾸밈 없음\n".as_bytes());
-    assert!(!frag_of(&map, &block_by_text(&map, "가 굵")).editable);
+    let b = block_by_text(&map, "가 굵");
+    assert!(frag_of(&map, &b).editable);
+    assert_eq!(b.runs, [(2, NONE), (1, Mark { bold: 1, ..NONE })]);
     assert!(frag_of(&map, &block_by_text(&map, "꾸밈 없음")).editable);
 
     let map = parse_ok("03", &get("03-"));
@@ -476,22 +480,23 @@ fn inline_markup_para_is_locked() {
 fn plain_para_text_equals_source_slice() {
     let mut total = 0;
     let mut open = 0;
+    let mut plain = 0;
     for (name, bytes) in samples() {
         let map = parse_ok(&name, &bytes);
         for b in map.blocks() {
             total += 1;
             if frag_of(&map, &b).editable {
                 open += 1;
-                assert_eq!(
-                    frag_text(&map, &b),
-                    b.text,
-                    "{name}: 고칠 수 있는 조각은 원문 글 = 화면 글"
-                );
+                // 서식도 막은 글자도 여러 줄도 아닌 조각은 원문 글 그대로다.
+                if b.rich().is_plain() && !frag_text(&map, &b).contains(['\\', '&', '\n', '\r']) {
+                    plain += 1;
+                    assert_eq!(frag_text(&map, &b), b.text, "{name}: 고칠 수 있는 조각은 원문 글 = 화면 글");
+                }
             }
         }
     }
     eprintln!("예문 고칠 수 있는 조각: {open}/{total}");
-    assert!(open * 3 >= total, "너무 많이 잠갔다: {open}/{total}");
+    assert!(open * 3 >= total && plain * 3 >= total, "너무 많이 잠갔다: {open}, {plain}/{total}");
 
     let all = samples();
     let get = |p: &str| {

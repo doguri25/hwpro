@@ -67,6 +67,8 @@ pub struct EditJournal {
     lists: BTreeMap<ListKey, ListMap>,
     /// 본문을 새 폭으로 다시 접은 구역.
     refolded: BTreeSet<u32>,
+    /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
+    marked: bool,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -82,6 +84,14 @@ pub struct JournalSnapshot {
 impl EditJournal {
     pub fn new(section_count: usize) -> Self {
         EditJournal { sections: vec![None; section_count], ..EditJournal::default() }
+    }
+
+    pub(crate) fn set_marked(&mut self) {
+        self.marked = true;
+    }
+
+    pub(crate) fn marked(&self) -> bool {
+        self.marked
     }
 
     fn slot(&mut self, section: u32) -> &mut Option<Vec<Option<u32>>> {

@@ -2,8 +2,8 @@
 //! 바이트(빈틈·안 고친 조각)는 원문 그대로 둔다.
 //!
 //! 문서를 조각의 줄(줄머리부터 마지막 줄 끝까지)과 그 사이 빈틈으로 보고 차례로 잇는다.
-//! - 글 바꾸기: 고칠 수 있는 조각(`Frag.editable`, 한 줄)의 `range`만 이스케이프한 새 글로 바꾼다. 줄머리(`# `·`- `·
-//!   들여쓰기)와 줄 끝은 그대로다.
+//! - 글 바꾸기: 고칠 수 있는 조각(`Frag.editable`)의 `range`만 새 줄 안 내용(`inline::write`, W3)으로 바꾼다. 줄머리
+//!   (`# `·`- `·들여쓰기)와 줄 끝은 그대로다. 줄 안 내용은 바뀐 글자만 새로 쓰고 나머지 바이트를 지킨다.
 //! - 종류 바꾸기: 그 조각의 줄 전체를 새 줄머리와 글로 다시 쓴다(닫는 `#`은 없앤다).
 //! - 새 조각: 이웃 조각 다음 줄에 넣는다. 제목은 `#`×수준과 빈칸, 본문은 이웃 문단의 들여쓰기.
 //!   글머리표는 이어지는 목록의 기호, 없으면 바로 뒤 목록의 것, 없으면 문서에서 가장 많이 쓴 것, 없으면 `-`.
@@ -18,10 +18,10 @@
 //!   줄 앞의 `-`·`+`·`=`·번호 뒤 `.`/`)`는 그 자리에서 역빗금으로 막는다. 앞뒤 공백·탭은 문자 참조(`&#32;`·`&#9;`)로
 //!   쓴다(파서가 앞뒤 공백을 걷어 내므로). 기준은 "다시 파싱한 그 조각의 글이 화면 글과 같다"이고, 넘치게 막아도 된다.
 //!
-//! 검증(`verify`) 넷: ① 새 지도의 구간을 이으면 출력과 같다 ② 안 고친 조각의 바이트(해시)·종류·목록 깊이가 원래와 같고,
+//! 검증(`verify`) 넷: ① 새 지도의 구간을 이으면 출력과 같다 ② 안 고친 조각의 바이트(해시)·종류·목록 깊이와 읽은 글·구간이 원래와 같고,
 //! 차례가 그대로인 이웃 조각 사이·맨 앞·맨 끝 빈틈 바이트도 원래와 같다. 새 조각·종류를 바꾼 조각·지운 조각에 닿은 빈틈에는
 //! 공백·줄바꿈·그 조각의 줄머리와, 원래 거기 있던 글 줄(표 정렬 줄 따위)만 있다 ③ 다시 파싱한 고친·새 조각의 글이 화면
-//! 글과 같고, 종류가 바뀐 조각과 새 조각의 종류·목록 깊이가 정한 것과 정확히 같다. 조각 수와 차례가 기대와 같다
+//! 글과, 모양 구간(굵게·기울임·취소선·코드, 링크의 주소·제목 바이트)이 화면 모양과 같고, 종류가 바뀐 조각과 새 조각의 종류·목록 깊이가 정한 것과 정확히 같다. 조각 수와 차례가 기대와 같다
 //! ④ 줄 끝 종류·BOM·끝 줄바꿈이 같다.
 //!
 //! `write_checked`는 쓰고 검증해서, 어긋난 까닭이 지운 조각이면(딸린 목록이 부모를 잃는 따위) 그 조각의 줄머리만 남기거나
@@ -30,18 +30,20 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
+use super::inline::{self, escape_in, Rich, ATX, ITEM};
 use super::map::{Block, Frag, FragKind, SourceMap, Span};
 use crate::engine::ParaKind;
 use crate::protocol::ErrorCode;
 
-/// 저장할 고침. 조각 번호는 `SourceMap::spans` 안의 자리(그 자리는 늘 `Span::Frag`).
+/// 저장할 고침. 조각 번호는 `SourceMap::spans` 안의 자리(그 자리는 늘 `Span::Frag`), 링크 번호는 `SourceMap::links`의 것.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MdEdits {
     /// 글을 바꿀 조각(고칠 수 있는 조각만)과 새 글.
-    pub edited: Vec<(usize, String)>,
+    pub edited: Vec<(usize, Rich)>,
     /// 종류를 바꿀 조각(고칠 수 있는 조각만)과 새 종류, 글(그대로여도 적는다).
-    pub rekind: Vec<(usize, ParaKind, String)>,
+    pub rekind: Vec<(usize, ParaKind, Rich)>,
     /// 새 조각. 같은 자리는 적은 차례대로 놓인다.
     pub added: Vec<NewFrag>,
     /// 지울 조각(고칠 수 있는 조각만).
@@ -57,7 +59,7 @@ pub struct MdEdits {
 pub struct NewFrag {
     pub after: Option<usize>,
     pub kind: ParaKind,
-    pub text: String,
+    pub text: Rich,
 }
 
 /// 지운 조각의 자리를 남기는 방법.
@@ -96,8 +98,8 @@ pub enum VerifyFail {
     Gap(usize),
 }
 
-/// 글자 그대로 쓰면 줄 안 문법이 될 수 있는 글자(지도의 잠금 기준 `RISKY`와 같고 표 칸 `|`를 더했다).
-const SPECIAL: &[char] = &['\\', '`', '*', '_', '[', ']', '<', '>', '&', '|', '~', '#', '$', '^'];
+/// 지운 조각 자리에 남기는 글(`Keep::Blank`).
+static BLANK: LazyLock<Rich> = LazyLock::new(|| Rich::from(" "));
 
 fn is_eol(b: u8) -> bool {
     b == b'\n' || b == b'\r'
@@ -162,38 +164,23 @@ pub fn escape(text: &str) -> String {
     escape_in(text, false)
 }
 
-/// `heading`이면 `# ` 뒤에 올 글이라 줄 앞 자리의 `-`·`1.` 따위를 막지 않는다.
-fn escape_in(text: &str, heading: bool) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let ws = |c: &char| *c == ' ' || *c == '\t';
-    let lead = chars.iter().take_while(|c| ws(c)).count();
-    let trail = if lead == chars.len() { 0 } else { chars.iter().rev().take_while(|c| ws(c)).count() };
-    // 줄 앞 자리에서 뜻을 갖는 글자: 맨 앞(앞 공백이 없을 때)의 -·+·=, 번호(1~9자리) 뒤 .·).
-    let mut block_mark: Option<usize> = None;
-    if lead == 0 && !heading {
-        match chars.first() {
-            Some('-' | '+' | '=') => block_mark = Some(0),
-            Some(c) if c.is_ascii_digit() => {
-                let digits = chars.iter().take_while(|c| c.is_ascii_digit()).count();
-                if digits <= 9 && matches!(chars.get(digits), Some('.' | ')')) {
-                    block_mark = Some(digits);
-                }
-            }
-            _ => {}
-        }
+/// 줄머리 `kind` 뒤에 이 줄 안 내용을 적을 수 있는가. 고침을 받기 전에 묻는다: 여기서 되면 저장 때도 된다(저장은 원문을
+/// 살린 꼴을 먼저 해 보고, 안 되면 여기서 만든 꼴을 쓴다).
+pub(crate) fn writable(kind: ParaKind, text: &Rich, links: &[String]) -> bool {
+    inline::write(text, None, &inline::Place { head: head_kind(kind), eol: "\n", indent: "", links }).is_some()
+}
+
+fn head_kind(kind: ParaKind) -> &'static str {
+    match kind {
+        ParaKind::Heading(_) => ATX,
+        ParaKind::Item { .. } => ITEM,
+        _ => "",
     }
-    let mut out = String::with_capacity(text.len() + 8);
-    for (i, c) in chars.iter().enumerate() {
-        if i < lead || i >= chars.len() - trail {
-            out.push_str(if *c == '\t' { "&#9;" } else { "&#32;" });
-        } else if SPECIAL.contains(c) || block_mark == Some(i) {
-            out.push('\\');
-            out.push(*c);
-        } else {
-            out.push(*c);
-        }
-    }
-    out
+}
+
+/// 줄머리와 폭이 같은 빈칸(이어지는 줄의 들여쓰기).
+fn blank_of(head: &str) -> String {
+    head.chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect()
 }
 
 // ───────────────────────── 줄과 빈틈 ─────────────────────────
@@ -206,9 +193,13 @@ struct Line<'a> {
     lines: Range<usize>,
 }
 
-impl Line<'_> {
+impl<'a> Line<'a> {
     fn is_item(&self) -> bool {
         matches!(self.frag.kind, FragKind::ListItemPara { .. })
+    }
+
+    fn text(&self, src: &'a [u8]) -> &'a str {
+        std::str::from_utf8(&src[self.frag.range.clone()]).unwrap_or("")
     }
 
     /// 빈 줄 없이 다음 블록이 와도 되는 블록(한 줄로 끝나는 제목).
@@ -348,11 +339,11 @@ enum What<'a> {
     /// 안 고친 원래 조각.
     Same,
     /// 글을 바꾼 원래 조각.
-    Edited(&'a str),
+    Edited(&'a Rich),
     /// 종류를 바꾼 원래 조각.
-    Rekind(ParaKind, &'a str),
+    Rekind(ParaKind, &'a Rich),
     /// 새 조각.
-    New(ParaKind, &'a str),
+    New(ParaKind, &'a Rich),
     /// 지웠지만 줄머리는 남긴 원래 조각(다시 파싱하면 조각이 아니다).
     Marker,
 }
@@ -367,7 +358,7 @@ struct Exp<'a> {
 
 impl<'a> Exp<'a> {
     /// 줄머리까지 새로 쓰는 조각의 종류와 글.
-    fn fresh(&self) -> Option<(ParaKind, &'a str)> {
+    fn fresh(&self) -> Option<(ParaKind, &'a Rich)> {
         match self.what {
             What::Rekind(k, t) | What::New(k, t) => Some((k, t)),
             _ => None,
@@ -387,7 +378,7 @@ impl<'a> Exp<'a> {
 
 /// 고침대로 했을 때의 차례와, 맨 끝에 놓일 빈틈들.
 fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usize>), ErrorCode> {
-    let good = |t: &str| !t.is_empty() && !t.contains(['\n', '\r']);
+    let good = |t: &Rich| !t.is_empty() && !t.text.contains(['\n', '\r']);
     let mut change: BTreeMap<usize, Option<What>> = BTreeMap::new();
     let mut put = |span: usize, what: Option<What<'a>>| {
         let i = doc.index_of(span)?;
@@ -405,7 +396,7 @@ fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usiz
     for i in &edits.removed {
         let keep = edits.kept.iter().find(|(k, _)| k == i).map(|(_, k)| match k {
             Keep::Marker => What::Marker,
-            Keep::Blank => What::Edited(" "),
+            Keep::Blank => What::Edited(&BLANK),
         });
         put(*i, keep)?;
     }
@@ -418,7 +409,7 @@ fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usiz
     let texts = edits.edited.iter().map(|(_, t)| t).chain(edits.rekind.iter().map(|(_, _, t)| t));
     let bad_kind = |k: &ParaKind| matches!(k, ParaKind::Code | ParaKind::Heading(0 | 7..));
     if fresh.into_iter().any(bad_kind)
-        || !texts.chain(edits.added.iter().map(|n| &n.text)).all(|t| good(t))
+        || !texts.chain(edits.added.iter().map(|n| &n.text)).all(good)
         || edits.kept.iter().any(|(k, _)| !edits.removed.contains(k))
     {
         return Err(ErrorCode::BadArgs);
@@ -754,14 +745,31 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
         match (e.what, line) {
             (What::Same, Some(l)) => out.extend_from_slice(&doc.src[l.lines.clone()]),
             (What::Edited(t), Some(l)) => {
+                let was = l.text(doc.src);
+                let head = if l.is_atx() { ATX } else if l.is_item() { ITEM } else { "" };
+                // 이어지는 줄은 원래 이어지던 줄의 줄 끝과 들여쓰기를 따른다.
+                let (eol, indent) = match was.find(['\n', '\r']) {
+                    Some(p) => {
+                        let rest = was[p..].trim_start_matches(['\n', '\r']);
+                        let indent = &rest[..rest.len() - rest.trim_start_matches([' ', '\t']).len()];
+                        (eol_at(map, l.frag.range.start + p), indent.to_owned())
+                    }
+                    None => (eol_at(map, l.lines.end), blank_of(&l.frag.prefix)),
+                };
+                let at = inline::Place { head, eol, indent: &indent, links: map.links() };
+                let text = inline::write(t, Some((&l.block.rich(), was)), &at).ok_or(ErrorCode::MdEditUnsupported)?;
                 out.extend_from_slice(&doc.src[l.lines.start..l.frag.range.start]);
-                out.extend_from_slice(escape_in(t, l.is_atx()).as_bytes());
+                out.extend_from_slice(text.as_bytes());
                 out.extend_from_slice(&doc.src[l.frag.range.end..l.lines.end]);
             }
             (What::Marker, Some(l)) => out.extend_from_slice(l.frag.prefix.trim_end().as_bytes()),
             (What::Rekind(kind, t) | What::New(kind, t), _) => {
+                let at = inline::Place { head: head_kind(kind), eol: doc.eol_after(last), indent: &blank_of(&head), links: map.links() };
+                // 여러 줄이던 글은 들여쓰기가 달라지므로 새로 쓴다.
+                let was = line.map(|l| (l.block.rich(), l.text(doc.src))).filter(|(_, w)| !w.contains(['\n', '\r']));
+                let text = inline::write(t, was.as_ref().map(|(r, w)| (r, *w)), &at).ok_or(ErrorCode::MdEditUnsupported)?;
                 out.extend_from_slice(head.as_bytes());
-                out.extend_from_slice(escape_in(t, matches!(kind, ParaKind::Heading(_))).as_bytes());
+                out.extend_from_slice(text.as_bytes());
             }
             _ => return Err(ErrorCode::BadArgs),
         }
@@ -806,14 +814,6 @@ fn eol_kinds(src: &[u8]) -> [bool; 3] {
     kinds
 }
 
-/// 막은 글자(`\-` 등)로 시작한 글은 파서가 조각을 그 글자부터 잡아 역빗금 하나가 앞 빈틈에 붙는다 — 그것 하나만 뗀다.
-fn strip_guard<'b>(head: &'b [u8], text: &str) -> &'b [u8] {
-    match head.strip_suffix(b"\\") {
-        Some(h) if escape(text).starts_with('\\') => h,
-        _ => head,
-    }
-}
-
 /// 새로 쓴 줄머리가 그 종류의 꼴인가.
 fn head_ok(kind: ParaKind, head: &[u8]) -> bool {
     let Ok(head) = std::str::from_utf8(head) else { return false };
@@ -854,14 +854,18 @@ fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line) -> Option<Verify
     let was = e.orig.map(|i| &old.lines[i]);
     let same_kind = was.is_some_and(|w| w.frag.kind == l.frag.kind && w.block.depth == l.block.depth);
     let bytes = |d: &Doc, l: &Line| d.src[l.frag.range.clone()].to_vec();
+    // 글과 모양 구간. 읽지 못해 잠긴 조각은 모양을 모르므로 고친 조각일 수 없다.
+    let reads = |t: &Rich| inline::same(&l.block.rich(), new.map.links(), t, old.map.links());
     match e.what {
         What::Same => {
-            let same = was.is_some_and(|w| w.frag.hash == l.frag.hash && bytes(old, w) == bytes(new, l));
+            let same = was.is_some_and(|w| {
+                w.frag.hash == l.frag.hash && bytes(old, w) == bytes(new, l) && w.frag.editable == l.frag.editable && reads(&w.block.rich())
+            });
             (!same || !same_kind).then(|| VerifyFail::Untouched(was.map_or(0, |w| w.span)))
         }
-        What::Edited(t) => (l.block.text != t || !same_kind).then_some(VerifyFail::Text(k)),
+        What::Edited(t) => (!l.frag.editable || !reads(t) || !same_kind).then_some(VerifyFail::Text(k)),
         What::Rekind(kind, t) | What::New(kind, t) => {
-            (l.block.text != t || !kind_ok(kind, l)).then_some(VerifyFail::Text(k))
+            (!l.frag.editable || !reads(t) || !kind_ok(kind, l)).then_some(VerifyFail::Text(k))
         }
         What::Marker => Some(VerifyFail::Text(k)),
     }
@@ -882,10 +886,12 @@ fn check(orig: &SourceMap, out: &[u8], edits: &MdEdits) -> Result<SourceMap, (Ve
     }
     let (old_doc, new_doc) = (Doc::new(orig), Doc::new(&new));
     let (exps, tail) = expect(&old_doc, edits).map_err(|c| whole(VerifyFail::Write(c)))?;
-    // ④ 줄을 지우거나 다시 썼으면 줄 끝 종류가 줄 수는 있어도 늘지는 않는다.
+    // ④ 줄을 지우거나 다시 썼으면(여러 줄이던 문단의 글을 고친 것도) 줄 끝 종류가 줄 수는 있어도 늘지는 않는다.
     let (was, now) = (eol_kinds(orig.bytes()), eol_kinds(out));
     let first_eol = was == [false; 3] && now == [false, true, false];
-    let fewer = !(edits.removed.is_empty() && edits.rekind.is_empty()) && was.iter().zip(now).all(|(w, n)| *w || !n);
+    let many = |i: &usize| matches!(orig.spans.get(*i), Some(Span::Frag(f)) if orig.bytes()[f.range.clone()].iter().any(|b| is_eol(*b)));
+    let cut = !(edits.removed.is_empty() && edits.rekind.is_empty()) || edits.edited.iter().any(|(i, _)| many(i));
+    let fewer = cut && was.iter().zip(now).all(|(w, n)| *w || !n);
     if !(was == now || first_eol || fewer) || new.bom != orig.bom || new.final_newline != orig.final_newline {
         return Err(whole(VerifyFail::LineEnds));
     }
@@ -929,12 +935,8 @@ fn gap_ok(old: &Doc, new: &Doc, exps: &[Exp], tail: &Range<usize>, from: usize, 
     let lead_ok = |e: &Exp, l: &Line| {
         let now = &new.src[l.lines.start..l.frag.range.start];
         match (e.what, e.orig.map(|i| &old.lines[i])) {
-            (What::Same, Some(w)) => now == &old.src[w.lines.start..w.frag.range.start],
-            (What::Edited(t), Some(w)) => {
-                let was = &old.src[w.lines.start..w.frag.range.start];
-                now == was || strip_guard(now, t) == was
-            }
-            (What::Rekind(k, t) | What::New(k, t), _) => head_ok(k, now) || head_ok(k, strip_guard(now, t)),
+            (What::Same | What::Edited(_), Some(w)) => now == &old.src[w.lines.start..w.frag.range.start],
+            (What::Rekind(k, _) | What::New(k, _), _) => head_ok(k, now),
             _ => false,
         }
     };
@@ -1067,7 +1069,7 @@ mod tests {
         let map = SourceMap::parse(src.as_bytes()).unwrap();
         for t in ["-빼기", "# 샵", "1. 번호", " 앞 공백", "\t탭", "*별*", "뒤 공백 ", "+", "="] {
             for target in ["제목", "항목", "문단 글"] {
-                let edits = MdEdits { edited: vec![(frag_of(&map, target), t.to_string())], ..Default::default() };
+                let edits = MdEdits { edited: vec![(frag_of(&map, target), t.into())], ..Default::default() };
                 let out = write(&map, &edits).unwrap();
                 verify(&map, &out, &edits).unwrap_or_else(|f| panic!("{target} ← {t:?}: {f:?} {:?}", String::from_utf8_lossy(&out)));
             }
@@ -1108,12 +1110,12 @@ mod tests {
 
     fn edits(map: &SourceMap, f: &Fix) -> MdEdits {
         MdEdits {
-            edited: f.edit.iter().map(|(a, b)| (frag_of(map, a), b.to_string())).collect(),
-            rekind: f.turn.iter().map(|(t, k)| (frag_of(map, t), *k, t.to_string())).collect(),
+            edited: f.edit.iter().map(|(a, b)| (frag_of(map, a), Rich::from(*b))).collect(),
+            rekind: f.turn.iter().map(|(t, k)| (frag_of(map, t), *k, Rich::from(*t))).collect(),
             added: f
                 .add
                 .iter()
-                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: t.to_string() })
+                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t) })
                 .collect(),
             removed: f.cut.iter().map(|t| frag_of(map, t)).collect(),
             ..Default::default()
@@ -1255,6 +1257,45 @@ mod tests {
     }
 
     /// 규칙마다 하나씩: 어긋난 출력은 거절한다.
+    /// 구간의 모양이나 링크 주소가 하나라도 다르면 받지 않는다. 고친 조각도, 고치지 않은 조각도.
+    #[test]
+    fn verify_refuses_changed_marks_and_addresses() {
+        let src = "앞 **굵은** [글](<a b> \"제\") `코드` 뒤\n\n끝 *글*\n";
+        let map = SourceMap::parse(src.as_bytes()).unwrap();
+        let block = map.blocks().into_iter().next().unwrap();
+        let mut text = block.rich();
+        text.splice(1, 1, &Rich::from("쪽"));
+        let edits = MdEdits { edited: vec![(block.frag, text)], ..Default::default() };
+        let good = src.replacen("앞", "앞쪽", 1);
+        assert_eq!(String::from_utf8(write(&map, &edits).unwrap()).unwrap(), good);
+        verify(&map, good.as_bytes(), &edits).unwrap();
+        for (from, to) in [
+            ("**굵은**", "굵은"),
+            ("**굵은**", "*굵은*"),
+            ("**굵은**", "**굵**은"),
+            ("**굵은** ", "**굵은 **"),
+            ("`코드`", "코드"),
+            ("`코드`", "`코`드"),
+            ("(<a b>", "(<a c>"),
+            ("(<a b>", "(<a  b>"),
+            ("\"제\"", "'제'"),
+            ("\"제\"", "\"재\""),
+            (" \"제\"", ""),
+            ("[글](<a b> \"제\")", "글"),
+            ("뒤", "~~뒤~~"),
+        ] {
+            let bad = good.replacen(from, to, 1);
+            assert_ne!(bad, good);
+            let r = verify(&map, bad.as_bytes(), &edits).map(drop);
+            assert_eq!(r, Err(VerifyFail::Text(0)), "{bad:?}");
+        }
+        // 고치지 않은 조각은 기호의 꼴만 달라도 안 된다.
+        let bad = good.replacen("*글*", "_글_", 1);
+        assert!(matches!(verify(&map, bad.as_bytes(), &edits).map(drop), Err(VerifyFail::Untouched(_))));
+        // 고친 조각의 꼴이 다른 것은 같은 글이다(쓰기는 원래 꼴을 지킨다).
+        verify(&map, good.replacen("**굵은**", "__굵은__", 1).as_bytes(), &edits).unwrap();
+    }
+
     #[test]
     fn verify_refuses_wrong_kinds_and_gaps() {
         #[track_caller]

@@ -6,13 +6,18 @@
 //!   항목(맨 위 목록)이면 나누지 않고 본문으로 바꾼다(그 Enter 하나만 온 묶음에서만). 그 밖(목록 항목, 제목 가운데)은 둘 다 같은 종류다.
 //! - 합치기(`JoinWithPrevious`, 여러 문단 `DeleteRange`): 앞 문단의 종류를 따르고, 앞에 남는 글이 없으면 뒤 문단의 종류를
 //!   따른다. 제목이 끼면 글자 크기가 섞이지 않게 합치기 전에 종류를 맞춘다.
+//! - 글자 표시(W3, `FormatChars`의 굵게·기울임·취소선·코드): 문단 구조를 바꾸지 않는다. 표시가 든 문단을 고치는 묶음은 고친
+//!   뒤의 글을 미리 만들어(`act`, 엔진이 하는 것과 같은 규칙) 그 문단만 적어 본다(`check_text`). 문서 전체를 파싱하지 않는다.
 //! - `SetBlockKind`: 범위의 문단이 모두 바꿀 수 있어야 한다(`Row::turnable`). 잠긴 조각이면 `PART_LOCKED`, 겹 목록·밑줄
 //!   제목·딸린 글이 있는 항목이면 `MD_BLOCK_KIND`. 받기 전에 저장까지 미리 해 보고(`markdown::write_checked`) 적을 수
 //!   없으면 거절한다. 그래서 받은 종류 바꾸기 때문에 저장이 막히지 않는다.
 
+use std::collections::BTreeMap;
+
 use crate::engine::journal::Origin;
+use crate::engine::marks::apply_props;
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::markdown;
+use crate::markdown::{self, Mark, Rich};
 use crate::protocol::{BlockKind, EditCmd, ErrorCode, TextPos};
 
 use super::source::{fill_blanks, plan, unsupported, MdDoc};
@@ -21,7 +26,11 @@ use super::source::{fill_blanks, plan, unsupported, MdDoc};
 #[derive(Clone)]
 struct Row {
     origin: Origin,
-    text: String,
+    text: Rich,
+    /// 문단이 비었을 때 칠 글의 표시.
+    blank: Mark,
+    /// 이 묶음이 글이나 종류를 바꿨다.
+    touched: bool,
     kind: ParaKind,
     /// 고칠 수 있는 조각이거나 새 문단.
     free: bool,
@@ -32,9 +41,9 @@ struct Row {
 }
 
 impl Row {
-    fn new_after(&self, text: String) -> Row {
+    fn new_after(&self, text: Rich) -> Row {
         let inner = self.kind.list_depth().is_some_and(|d| d > 0 || matches!(self.kind, ParaKind::Follow { .. }));
-        Row { origin: Origin::New, text, kind: self.kind, free: true, inner, fixed: false }
+        Row { origin: Origin::New, text, blank: self.blank, touched: true, kind: self.kind, free: true, inner, fixed: false }
     }
 
     /// 화면에서 고르는 종류. 겹 항목·이어지는 문단·코드는 없다.
@@ -70,9 +79,9 @@ fn row_of(md: &MdDoc, block: usize) -> (ParaKind, bool, bool) {
 
 fn rows(md: &MdDoc, engine: &DocEngine) -> Vec<Row> {
     let journal = engine.journal();
-    let texts = engine.para_texts().into_iter().filter(|r| r.0 == 0);
-    texts
-        .map(|(_, p, text)| {
+    (0..engine.top_count() as u32)
+        .map(|p| {
+            let (text, blank) = now(engine, p);
             let origin = journal.origin(0, p, &[]);
             let kind = engine.para_kind(p);
             let block = match &origin {
@@ -84,12 +93,14 @@ fn rows(md: &MdDoc, engine: &DocEngine) -> Vec<Row> {
                     let (was, inner, fixed) = row_of(md, b);
                     let kind = if md.locked[b] { was } else { kind.unwrap_or(was) };
                     // 종류를 바꾼 원래 문단은 이제 딸린 문단이 아니다.
-                    Row { origin, text, kind, free: !md.locked[b], inner: inner && kind == was, fixed: fixed && kind == was }
+                    let (inner, fixed) = (inner && kind == was, fixed && kind == was);
+                    Row { origin, text, blank, touched: false, kind, free: !md.locked[b], inner, fixed }
                 }
                 None => {
                     let free = matches!(origin, Origin::New) || md.frags.is_empty();
-                    let row = Row { origin: Origin::New, text: String::new(), kind: kind.unwrap_or(ParaKind::Body), free, inner: false, fixed: false };
-                    Row { origin, ..row.new_after(text) }
+                    let kind = kind.unwrap_or(ParaKind::Body);
+                    let row = Row { origin: Origin::New, text: Rich::default(), blank, touched: false, kind, free, inner: false, fixed: false };
+                    Row { origin, touched: false, ..row.new_after(text) }
                 }
             }
         })
@@ -113,9 +124,85 @@ fn to_kind(block: BlockKind) -> Option<ParaKind> {
     crate::engine::block_target(block).ok()
 }
 
-/// 글자 자리 → 바이트 자리.
-fn byte_at(s: &str, chars: u32) -> usize {
-    s.char_indices().nth(chars as usize).map_or(s.len(), |(i, _)| i)
+/// 문단의 지금 글과, 비었을 때 칠 글의 표시. 조합 중인 임시 글은 뺀다(명령의 자리는 그 글이 없는 문서 기준이다).
+fn now(engine: &DocEngine, p: u32) -> (Rich, Mark) {
+    let mut text = engine.para_rich(p).unwrap_or_default();
+    if let Some((at, len)) = engine.composition_span().filter(|(at, _)| at.section == 0 && at.para == p && at.cell.is_empty()) {
+        text.splice(at.offset, at.offset + len, &Rich::default());
+    }
+    (text, engine.empty_mark(p))
+}
+
+/// 문단 안 명령 하나(글자 `a..b`)를 그 문단의 글에 해 본다. 엔진의 결과와 같아야 한다(`engine/marks.rs`).
+fn act(text: &mut Rich, blank: &mut Mark, kind: ParaKind, cmd: &EditCmd, a: u32, b: u32) {
+    let b = b.min(text.len());
+    if a > b {
+        return; // 엔진이 거절한다.
+    }
+    let with = |t: &str, m: &dyn Fn(usize) -> Mark| t.chars().enumerate().map(|(i, c)| (c, m(i))).collect::<Rich>();
+    match cmd {
+        EditCmd::InsertText { text: t, .. } => {
+            let m = if text.is_empty() { *blank } else { text.typed_mark(a) };
+            text.splice(a, a, &with(t, &|_| m));
+        }
+        EditCmd::ReplaceRange { text: t, .. } => {
+            // 새 글자는 바꾼 글자의 표시를 자리대로 잇는다.
+            let old: Vec<Mark> = text.marks().skip(a as usize).take((b - a) as usize).collect();
+            text.splice(a, b, &with(t, &|i| old.get(i).or(old.last()).copied().unwrap_or_default()));
+        }
+        EditCmd::DeleteRange { .. } => {
+            let first = text.marks().nth(a as usize).unwrap_or_default();
+            text.splice(a, b, &Rich::default());
+            if text.is_empty() {
+                *blank = Mark { code: 0, link: 0, soft: false, ..first };
+            }
+        }
+        EditCmd::FormatChars { props, .. } => {
+            let heading = matches!(kind, ParaKind::Heading(_));
+            text.update(a, b, |m| apply_props(m, props, heading));
+        }
+        _ => {}
+    }
+}
+
+/// 이 글을 그 종류의 문단으로 적을 수 있는가. 표시가 없는 글은 늘 적을 수 있다.
+fn check_text(md: &MdDoc, kind: ParaKind, text: &Rich) -> Result<(), EngineError> {
+    if text.is_plain() || markdown::writable(kind, &text.tidy(), md.map.links()) {
+        Ok(())
+    } else {
+        Err(unsupported())
+    }
+}
+
+/// 문단 수가 그대로인 묶음을 건드린 문단에만 해 본다.
+pub(super) struct Trial<'a> {
+    md: &'a MdDoc,
+    engine: &'a DocEngine,
+    paras: BTreeMap<u32, (Rich, Mark, ParaKind)>,
+}
+
+impl<'a> Trial<'a> {
+    pub(super) fn new(md: &'a MdDoc, engine: &'a DocEngine) -> Self {
+        Trial { md, engine, paras: BTreeMap::new() }
+    }
+
+    /// 자리는 부르는 쪽이 본 것이다(`source::need`).
+    pub(super) fn act(&mut self, cmd: &EditCmd, a: &TextPos, b: &TextPos) {
+        for p in a.para..=b.para {
+            let engine = self.engine;
+            let (text, blank, kind) = self.paras.entry(p).or_insert_with(|| {
+                let (text, blank) = now(engine, p);
+                (text, blank, engine.para_kind(p).unwrap_or(ParaKind::Body))
+            });
+            let from = if p == a.para { a.offset } else { 0 };
+            let to = if p == b.para { b.offset } else { u32::MAX };
+            act(text, blank, *kind, cmd, from, to);
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), EngineError> {
+        self.paras.values().try_for_each(|(text, _, kind)| check_text(self.md, *kind, text))
+    }
 }
 
 /// 이 묶음에 문단 구조를 바꾸는 명령이 있는가. 없으면(글자 치기) 문단을 훑지 않는다.
@@ -148,6 +235,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
             }
             EditCmd::DeleteRange { from: a, to: b }
             | EditCmd::ReplaceRange { start: a, end: b, .. }
+            | EditCmd::FormatChars { start: a, end: b, .. }
             | EditCmd::SetBlockKind { start: a, end: b, .. } => (a.clone(), b.clone()),
             _ => return Err(unsupported()),
         };
@@ -163,34 +251,14 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
             return Err(EngineError::part_locked(0, l as u32));
         }
         match cmd {
-            EditCmd::InsertText { text, .. } => {
-                let k = byte_at(&rows[p].text, a.offset);
-                rows[p].text.insert_str(k, text);
-                out.push(cmd.clone());
-            }
-            EditCmd::ReplaceRange { text, .. } => {
-                // 한 문단 안에서만 온다. 여러 문단이면 엔진이 거절한다.
-                let r = byte_at(&rows[p].text, a.offset)..byte_at(&rows[p].text, b.offset);
-                if p == q && r.start <= r.end {
-                    rows[p].text.replace_range(r, text);
-                }
-                out.push(cmd.clone());
-            }
-            EditCmd::DeleteRange { .. } if p == q => {
-                let r = byte_at(&rows[p].text, a.offset)..byte_at(&rows[p].text, b.offset);
-                if r.start <= r.end {
-                    rows[p].text.replace_range(r, "");
-                }
-                out.push(cmd.clone());
-            }
-            EditCmd::DeleteRange { .. } => {
-                let tail = rows[q].text[byte_at(&rows[q].text, b.offset)..].to_owned();
+            EditCmd::DeleteRange { .. } if p != q => {
+                let tail = rows[q].text.split_off(b.offset);
                 merge(&mut rows, p, q, a.offset, tail, &mut out);
                 out.push(cmd.clone());
             }
             EditCmd::JoinWithPrevious { .. } => {
                 if p < q {
-                    let (keep, tail) = (rows[p].text.chars().count() as u32, rows[q].text.clone());
+                    let (keep, tail) = (rows[p].text.len(), rows[q].text.clone());
                     merge(&mut rows, p, q, keep, tail, &mut out);
                 }
                 out.push(cmd.clone());
@@ -207,12 +275,24 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
                         return Err(denied());
                     }
                     rows[l].kind = kind;
+                    rows[l].touched = true;
                     chosen = true;
                 }
                 out.push(cmd.clone());
             }
-            _ => return Err(unsupported()),
+            // 한 문단 안의 글자 고치기와 글자 표시. 여러 문단에 걸친 바꾸기는 엔진이 거절한다.
+            _ => {
+                for (l, row) in rows.iter_mut().enumerate().take(q + 1).skip(p) {
+                    let (from, to) = (if l == p { a.offset } else { 0 }, if l == q { b.offset } else { u32::MAX });
+                    act(&mut row.text, &mut row.blank, row.kind, cmd, from, to);
+                    row.touched = true;
+                }
+                out.push(cmd.clone());
+            }
         }
+    }
+    for row in rows.iter().filter(|r| r.touched) {
+        check_text(md, row.kind, &row.text)?;
     }
     if chosen && !can_save(md, &rows) {
         return Err(denied());
@@ -221,7 +301,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
 }
 
 /// 문단 `p`의 앞 `keep`글자와 문단 `q`의 남은 글 `tail`이 한 문단이 된다. 필요하면 종류 명령을 먼저 붙인다.
-fn merge(rows: &mut Vec<Row>, p: usize, q: usize, keep: u32, tail: String, out: &mut Vec<EditCmd>) {
+fn merge(rows: &mut Vec<Row>, p: usize, q: usize, keep: u32, tail: Rich, out: &mut Vec<EditCmd>) {
     let follow_tail = keep == 0 && !tail.is_empty() && rows[p].turnable();
     match rows[q].block().filter(|_| follow_tail && !rows[q].fixed) {
         Some(b) => {
@@ -237,17 +317,16 @@ fn merge(rows: &mut Vec<Row>, p: usize, q: usize, keep: u32, tail: String, out: 
         }
         None => {}
     }
-    let k = byte_at(&rows[p].text, keep);
-    rows[p].text.truncate(k);
-    rows[p].text.push_str(&tail);
+    rows[p].text.splice(keep, u32::MAX, &tail);
+    rows[p].touched = true;
     rows.drain(p + 1..=q);
 }
 
 /// 문단 나누기 하나를 푼다(머리 주석). `typed`: 사람이 친 Enter라 빈 항목이면 목록을 끝낸다.
 fn split(md: &MdDoc, rows: &mut Vec<Row>, p: usize, offset: u32, typed: bool, out: &mut Vec<EditCmd>) -> Result<(), EngineError> {
     let cut = EditCmd::SplitParagraph { at: TextPos { offset, ..at(p) } };
-    let k = byte_at(&rows[p].text, offset);
-    let (head, tail) = (rows[p].text[..k].to_owned(), rows[p].text[k..].to_owned());
+    let mut head = rows[p].text.clone();
+    let tail = head.split_off(offset);
     let inner_next = rows.get(p + 1).is_some_and(|n| n.inner);
     let row = &rows[p];
     if row.fixed && row.inner && inner_next {
@@ -282,6 +361,7 @@ fn split(md: &MdDoc, rows: &mut Vec<Row>, p: usize, offset: u32, typed: bool, ou
         out.push(cut);
     }
     rows[p].text = head;
+    rows[p].touched = true;
     rows.insert(p + 1, new);
     Ok(())
 }

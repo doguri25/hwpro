@@ -299,6 +299,8 @@ fn format_state() -> FormatState {
         locked: false,
         page_break: false,
         block: Some(BlockKind::Heading(2)),
+        strike: None,
+        code: None,
     }
 }
 fn doc_catalog() -> DocCatalog {

@@ -22,6 +22,7 @@ pub(crate) mod format;
 pub mod history;
 pub mod journal;
 mod look;
+pub(crate) mod marks;
 pub(crate) mod page_break;
 mod page_fit;
 pub(crate) mod page_number;
@@ -725,6 +726,9 @@ impl DocEngine {
     fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
         if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
             return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
+        }
+        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.strike.is_some() || props.code.is_some()) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "취소선과 코드는 마크다운에서만 바꾼다"));
         }
         let mut groups: Vec<Vec<format::Target>> = Vec::new();
         let mut open_run = false;

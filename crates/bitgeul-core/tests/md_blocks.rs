@@ -305,7 +305,7 @@ fn join_rules() {
 #[test]
 fn locked_and_nested_are_refused() {
     let e = env();
-    let src = "- 가\n  - 안\n- 나\n\n  딸린 글\n- 다\n\n밑줄 제목\n===\n\n| 표 |\n|---|\n\n**굵게**\n\n끝\n";
+    let src = "- 가\n  - 안\n- 나\n\n  딸린 글\n- 다\n\n밑줄 제목\n===\n\n| 표 |\n|---|\n\n![굵게](a.png)\n\n끝\n";
     let d = e.open(src);
     let shown = d.screen();
     let at = |t: &str| shown.iter().position(|r| r.1 == t).unwrap() as u32;

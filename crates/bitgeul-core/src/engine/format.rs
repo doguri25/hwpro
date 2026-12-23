@@ -34,7 +34,7 @@ use super::cell;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{style, zone, zone_edit};
+use super::{marks, style, zone, zone_edit};
 use crate::protocol::{
     Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -637,8 +637,9 @@ fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json: &str) -> 
     let (s, e) = (t.span.0 as usize, t.span.1 as usize);
     let body = path.is_empty();
     if let EditCmd::SetBlockKind { block, .. } = cmd {
-        let (pid, cid) = build::ids_of(core, block_target(*block)?).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
-        build::set_chars(core, sec, parent, cid);
+        let kind = block_target(*block)?;
+        let (pid, _) = build::ids_of(core, kind).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
+        marks::rebase(core, sec, parent, kind)?;
         // 문단 모양이 같아도(제목 ↔ 본문) 부른다: 글자 크기가 달라져 줄을 다시 재야 한다.
         return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
     }
@@ -909,6 +910,10 @@ pub(crate) fn exec_targets(
         let (undo, executed) = exec_block(core, journal, cmd, *block, targets)?;
         return Ok((Applied { forward, undo, caret }, executed));
     }
+    if let (EditCmd::FormatChars { props, .. }, true) = (cmd, journal.marked()) {
+        let (undo, executed) = exec_marks(core, journal, props, targets)?;
+        return Ok((Applied { forward, undo, caret }, executed));
+    }
     check_doc(core, cmd, font_addable)?;
     let shared = match cmd {
         EditCmd::FormatChars { props, .. } => char_json(props),
@@ -981,7 +986,33 @@ pub(crate) fn block_target(block: BlockKind) -> Result<ParaKind, EngineError> {
     })
 }
 
-/// `SetBlockKind` 하나(W2): 문단마다 글 전체를 그 종류의 글자 모양 하나로 두고 문단 모양을 바꾼다. 모양 id는 문서의 모양
+/// 마크다운 문서의 `FormatChars` 하나(W3): 문단마다 표시(`marks.rs`)를 바꿔 글자 모양 구간을 다시 입힌다. 이미 그 값인
+/// 문단은 건드리지 않는다. 되돌리기는 다른 모양 명령과 같은 갈무리(`Undo::Restyle`)다.
+fn exec_marks(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    props: &CharProps,
+    targets: &[Target],
+) -> Result<(Undo, Executed), EngineError> {
+    let todo: Vec<_> = targets.iter().filter_map(|t| marks::plan(core, &t.pos, t.span, props).map(|new| (&t.pos, new))).collect();
+    let (Some((first, _)), Some((last, _))) = (todo.first(), todo.last()) else {
+        return Ok((Undo::Restyle { saves: Saves::default() }, Executed::Unchanged));
+    };
+    let paras = todo.iter().map(|(pos, _)| capture(core, pos)).collect::<Result<Vec<_>, _>>()?;
+    touch(core, journal, first)?;
+    let pending = Pending::begin(core, first.section, first.para as usize, last.para as usize)?;
+    let done = todo.iter().try_for_each(|(pos, new)| marks::put(core, pos, new));
+    if let Err(e) = done {
+        if let Err(re) = pending.finish(core).put(core) {
+            eprintln!("빛글: 실패한 표시 입히기 되살리기 실패: {}", re.detail);
+        }
+        return Err(e);
+    }
+    let saves = Saves { paras, layout: Some(Box::new(pending.finish(core))) };
+    Ok((Undo::Restyle { saves }, Executed::Changed))
+}
+
+/// `SetBlockKind` 하나(W2): 문단마다 글자의 바탕을 그 종류의 글자 모양으로 두고(표시는 그대로, W3) 문단 모양을 바꾼다. 모양 id는 문서의 모양
 /// 표에서 찾는다(`build::ids_of`. 없으면 지은 문서가 아니므로 거절). 이미 그 종류인 문단은 건드리지 않는다. 되돌리기는
 /// 다른 모양 명령과 같은 갈무리(`Undo::Restyle`)다. 고칠 수 있는 문서인지는 부르는 쪽(`DocEngine::exec_format`)이 본다.
 fn exec_block(

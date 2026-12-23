@@ -19,10 +19,12 @@ use rhwp::DocumentCore;
 use super::caret::{cmp_pos, same_container};
 use super::error::EngineError;
 use super::format::{self, paragraph};
+use super::marks;
 use super::page_break;
 use super::style;
 use super::zone_edit;
 use super::DocEngine;
+use crate::markdown::Mark;
 use crate::preserve::Need;
 use crate::protocol::{
     Align, CharMix, CharVals, DocCatalog, FormatState, HeadKind, LineSpacingVal, ParaMix, ParaVals, TextPos,
@@ -283,6 +285,8 @@ impl DocEngine {
         // 같은 종류의 뒤엣것은 고칠 수 없다(`zone::check`).
         let later = zone_edit::is_margin(&self.core, start) && !zone_edit::is_first(&self.core, start);
         let locked = later || self.range_locked(&positions);
+        let marked = |on: fn(&Mark) -> bool| self.has_blocks().then(|| ids.iter().all(|id| on(&marks::mark_by_id(&self.core, *id))));
+        let (strike, code) = (marked(|m| m.strike > 0), marked(|m| m.code > 0));
         let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);
         Ok(FormatState {
             doc_id: String::new(),
@@ -295,6 +299,8 @@ impl DocEngine {
             locked,
             page_break,
             block: None,
+            strike,
+            code,
         })
     }
 
