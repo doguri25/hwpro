@@ -1,7 +1,7 @@
 // 머리말·꼬리말에 들어가 고치기(N5): 위 여백을 두 번 눌러 들어가고, 한글을 치면 다른 쪽의 머리말도 함께 바뀌고, Esc로 나온 뒤
 // 저장된 파일을 다시 열어 본다. 핵심부가 머리말의 글을 고칠 수 있어야(N5 ②) 통과한다.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperText, pillState, savedFormat, settled, test, workCopy } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('zone-band');
@@ -60,6 +60,42 @@ test('두 번 눌러 들어가 한글을 치면 둘째 쪽에도 보이고, Esc�
   await openForEdit(page, theme, path);
   await expect.poll(() => flat(page, 0)).toContain('새머리말글');
   await expect.poll(() => flat(page, 0)).toContain('본문첫문단');
+});
+
+test('둘째 쪽 머리말에서 다른 여백을 오른쪽 단추로 눌렀다가 이어 쳐도 둘째 쪽에 머문다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'edit-header.hwp', 'zone-right');
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '단');
+  await page.keyboard.press('Control+Enter');
+  await page.keyboard.type('둘째');
+  await expect.poll(async () => (await inspectFile(request, path)).pageCount).toBe(2);
+  await expect.poll(() => flat(page, 1)).toContain('둘째');
+
+  // 둘째 쪽의 머리말에 들어간다.
+  const head = await glyphBox(page, '머', { index: 1 });
+  await page.mouse.dblclick(head.x + 1, head.y + head.h / 2);
+  await expect(band(page)).toBeVisible();
+  const paper = page.locator(paperSel(1));
+  const caretIn = async () => {
+    const [p, c] = [(await paper.boundingBox())!, (await page.locator('.caret').boundingBox())!];
+    return c.y > p.y && c.y < p.y + p.height;
+  };
+  expect(await caretIn()).toBe(true);
+
+  // 종이 맨 아래 띠: 글도 꼬리말도 없어 핵심부가 가까운 본문을 답하는 자리.
+  await page.locator('.scroller').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const p = (await paper.boundingBox())!;
+  const near = page.waitForResponse((r) => r.url().includes('doc_hit'));
+  await page.mouse.click(p.x + p.width / 2, p.y + p.height - 6, { button: 'right' });
+  expect(await (await near).json()).toMatchObject({ pos: { cell: [] } });
+  await expect(page.getByRole('toolbar', { name: '편집 메뉴' })).toBeVisible();
+  await expect(band(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('toolbar', { name: '편집 메뉴' })).toHaveCount(0);
+  await page.keyboard.type('새');
+  await expect.poll(() => flat(page, 1)).toContain('새머리말글');
+  await settled(page);
+  expect(await caretIn()).toBe(true);
 });
 
 test('아래 여백을 두 번 누르면 쪽 번호 판이 남지 않고, 꼬리말이 없으면 만들기 전 띠가 선다. Esc로 나오면 그대로다', async ({ page, request, theme }) => {
