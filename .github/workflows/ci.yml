@@ -72,6 +72,10 @@ jobs:
         if: runner.os == 'Linux'
         run: node --test 'scripts/**/*.test.mjs'
 
+      # 아래 시험과 검사는 모두 시험용 기능(testkit)을 켠 채 돈다. 앱의 본 빌드는 그것 없이 짓는다.
+      - name: 시험 기능 없이 핵심부가 지어지는지
+        run: cargo check -p bitgeul-core
+
       - name: Rust 시험
         # 하나가 실패해도 끝까지 돌려 실패를 한 번에 모두 본다(맥 기계는 기다리는 때가 길다).
         run: cargo test --workspace --all-features --no-fail-fast
