@@ -11,15 +11,40 @@ jobs:
   record:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-26]
+        os: [macos-15-intel, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 앱의 진짜 화면을 크로미움 시험과 같은 길(개발 서버 + vite)로 띄운다.
+      - name: 화면과 개발 서버
+        run: |
+          pnpm -C ui install --frozen-lockfile
+          cargo build -p bitgeul-devserver
+          BITGEUL_DATA_DIR="$RUNNER_TEMP/data" nohup ./target/debug/bitgeul-devserver >"$RUNNER_TEMP/dev.log" 2>&1 &
+          nohup pnpm -C ui dev >"$RUNNER_TEMP/vite.log" 2>&1 &
+          for i in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:5173/ && break; sleep 1; done
+
       - name: 입력 기록
+        env:
+          PROBE_APP_URL: http://127.0.0.1:5173/?effects=plain
         run: scripts/mac-ime/run.sh "$RUNNER_TEMP/ime"
 
       - uses: actions/upload-artifact@v4

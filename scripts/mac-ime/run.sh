@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 사용법: scripts/mac-ime/run.sh [나온 것을 둘 폴더]   (맥에서만. 입력기 고르기를 바꾸므로 GitHub의 맥에서 돌린다: .github/workflows/mac-ime.yml)
 # 애플 두벌식 입력기가 웹뷰의 숨은 입력칸에 글을 넣는 순서를 적는다. 묶음 앱(.app)과 맨 실행 파일을 둘 다 본다.
+# PROBE_APP_URL이 있으면 거기 떠 있는 앱의 진짜 화면(개발 서버와 `vite`)에도 같은 글쇠를 넣고 종이에 적힌 글을 본다.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$here/out}"
@@ -14,6 +15,7 @@ cat >"$out/Probe.app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>probe</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict></plist>
 PLIST
 clang -fobjc-arc -O1 -framework Cocoa -framework WebKit -framework Carbon "$here/probe.m" -o "$out/probe"
@@ -25,9 +27,10 @@ export PROBE_TAP="$here/tap.js"
 keys=("rksk|<<<<<<|ekfk" "gksrmf gk" "rkskek|M|<<<<<<<<<|rksk" "r<<|rk<<<<|sk" "rk^sk^<<<<<<|ek")
 for how in bundle bare; do
   bin="$out/probe"; [ $how = bundle ] && bin="$out/Probe.app/Contents/MacOS/probe"
-  for page in plain app; do
+  for page in plain app ${PROBE_APP_URL:+real}; do
+    where="$here/page.html"; [ $page = real ] && where="$PROBE_APP_URL"
     echo "#### $how $page"
-    perl -e 'alarm shift; exec @ARGV' 180 "$bin" "$here/page.html" $page "${keys[@]}" >"$out/$how-$page.log" 2>&1 || echo "끝난 값 $?"
+    perl -e 'alarm shift; exec @ARGV' 240 "$bin" "$where" $page "${keys[@]}" >"$out/$how-$page.log" 2>&1 || echo "끝난 값 $?"
     grep -v "물음" "$out/$how-$page.log" | head -${PROBE_LINES:-400}
   done
 done

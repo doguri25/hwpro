@@ -9,4 +9,16 @@
       say(`${t}${more}${e.isComposing ? ' 조합' : ''}${field(e)}`);
     }, true);
   }
+  if (!location.protocol.startsWith('http')) return;
+  // 앱의 진짜 화면: 새 문서를 만들고, 끝에 종이의 글을 읽는다.
+  let asked = false;
+  window.begin = () => {
+    const make = [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent ?? '').trim() === '새 문서');
+    if (!asked && make) {
+      asked = true;
+      make.click();
+    }
+    return !!document.querySelector('.scroller .slot svg') && document.activeElement?.getAttribute('aria-label') === '문서 편집';
+  };
+  window.report = () => `종이=${q([...document.querySelectorAll('.scroller .slot[data-page="0"] svg text')].map((t) => t.textContent).join(''))} 미리=${q(document.querySelector('.overlay .preview')?.textContent)} 초점=<${document.activeElement?.nodeName}>`;
 })();

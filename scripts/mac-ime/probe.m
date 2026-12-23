@@ -146,7 +146,7 @@ static BOOL korean(void) {
     NSString *dir = [NSProcessInfo.processInfo.arguments[1] stringByDeletingLastPathComponent];
     NSString *tap = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:getenv("PROBE_TAP") ?: ""] encoding:NSUTF8StringEncoding error:nil];
     [conf.userContentController addUserScript:[[WKUserScript alloc] initWithSource:tap ?: @"" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 1000, 700) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 1200, 800) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     self.web = [[View alloc] initWithFrame:self.window.contentView.bounds configuration:conf];
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
@@ -163,12 +163,20 @@ static BOOL korean(void) {
         if (url.isFileURL) [self.web loadFileURL:url.absoluteURL allowingReadAccessToURL:[NSURL fileURLWithPath:dir]];
         else [self.web loadRequest:[NSURLRequest requestWithURL:url]];
         while (!self.loaded) pause_(0.1);
+        // 진짜 화면이면 새 문서를 만들고 편집칸에 초점이 갈 때까지 기다린다(tap.js의 `begin`).
+        for (int i = 0; i < 300; i++) {
+            __block int ready = -1;
+            [self.web evaluateJavaScript:@"window.begin ? begin() : true" completionHandler:^(id v, NSError *e) { ready = [v boolValue]; }];
+            while (ready < 0) pause_(0.05);
+            if (ready) break;
+            pause_(0.1);
+        }
         pause_(0.7);
         say([NSString stringWithFormat:@"\n===== %@ [%@]", NSProcessInfo.processInfo.arguments[2], line]);
         [self type:line];
         __block BOOL done = NO;
         [self.web evaluateJavaScript:@"window.report ? report() : ''" completionHandler:^(id v, NSError *e) {
-            say([NSString stringWithFormat:@"끝: %@", v ?: e]);
+            say([NSString stringWithFormat:@"끝: %@", v ?: e.localizedDescription]);
             done = YES;
         }];
         while (!done) pause_(0.05);
