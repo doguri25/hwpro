@@ -1,14 +1,18 @@
 // ODT(첫 바퀴 F3): 열면 안내 한 줄, 문단 안 글 고치기는 자동 저장되고 고친 조각 밖과 다른 zip 항목은 바이트 그대로,
-// 문단 나누기(Enter)·합치기(Backspace)도 저장되며, 원본 서식을 잃을 고침은 알림만 뜨고 파일은 그대로다. 시험 문서 `odt-sample.odt`(testkit `odt_sample`)의 사본(work/…)을 연다.
+// 문단 나누기(Enter)·합치기(Backspace)도 저장되며, 원본 서식을 잃을 고침은 알림만 뜨고 파일은 그대로다.
+// 표 칸은 Tab으로 옮겨 다니며 고치고, 고친 문단 밖은 여기서도 바이트 그대로다(`odt-table.odt`, testkit `odt_table_sample`).
+// 시험 문서 `odt-sample.odt`(testkit `odt_sample`)의 사본(work/…)을 연다.
 // 저장된 파일은 시험 문서 폴더에서 바로 읽어 zip 항목을 견준다(`dev_inspect_file`은 한컴 문서만 다시 연다).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, editBox, expect, notice, openForEdit, paperText, pillState, settled, test, workCopy, type Theme } from './fixtures';
+import { clickGlyph, editBox, expect, notice, openForEdit, paperCells, paperText, pillState, settled, test, workCopy, type Theme } from './fixtures';
 
 const OPEN_NOTICE = '화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.';
 const EDIT_REFUSED = 'ODT의 원래 서식을 지킬 수 없어 고치지 않았습니다.';
+const CELLS_ONLY = 'ODT의 표는 칸 안의 글만 고칠 수 있습니다.';
+const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
 
 interface Entry {
   name: string;
@@ -113,6 +117,61 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       expect(await paperText(page)).toBe(before);
       await expect(pillState(page)).toHaveText('저장됨');
       expect(readFileSync(file).equals(saved), '거절 뒤 파일 그대로').toBe(true);
+    });
+
+    test('odt_table_cells_type_tab_save', async ({ page, request, theme }) => {
+      const path = await workCopy(request, 'odt-table.odt', `odt-table-${theme}`);
+      const file = join(FIXTURE_DIR, path);
+      const orig = readFileSync(file);
+      const xml = () => contentXml(readFileSync(file));
+
+      await openForEdit(page, theme, path);
+      await expect(pillState(page)).toHaveText('저장됨');
+      // 진짜 표로 보인다(칸 일곱: 합친 제목 칸 하나와 두 칸짜리 줄 셋).
+      expect(await paperCells(page)).toBe(7);
+
+      // 이름 칸에서 Tab으로 빈 칸에 가서 값을 적는다. 문단이 없던 칸에 문단 하나가 생긴다.
+      await clickGlyph(page, '름');
+      await expect(editBox(page)).toBeFocused();
+      await page.keyboard.press('Tab');
+      await page.keyboard.type('가람');
+      await expect.poll(() => paperText(page)).toContain('이름가람금액');
+      const typed = contentXml(orig).replace(
+        '>이름</text:p></table:table-cell><table:table-cell/>',
+        '>이름</text:p></table:table-cell><table:table-cell><text:p text:style-name="Standard">가람</text:p></table:table-cell>',
+      );
+      expect(typed).not.toBe(contentXml(orig));
+      await expect.poll(xml, { message: '칸에 친 뒤 저장된 글' }).toBe(typed);
+      expectOtherEntriesSame(orig, readFileSync(file));
+
+      // 다음 칸들(금액, 1,000). 값을 지닌 칸은 잠겨 있다고 알리고 파일은 그대로다.
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await page.keyboard.type('5');
+      await expect(notice(page)).toHaveText(LOCKED);
+      // 표 도구 띠는 뜨지 않는다(줄·칸은 고칠 수 없다).
+      await expect(page.getByRole('toolbar', { name: '표 도구' })).toHaveCount(0);
+      // Shift+Tab으로 금액 칸에 돌아와 끝에서 Enter: 칸 안에 새 문단.
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('(원)');
+      const split = typed.replace('>금액</text:p>', '>금액</text:p><text:p text:style-name="Standard">(원)</text:p>');
+      await expect.poll(xml, { message: '칸 안에서 나눈 뒤 저장된 글' }).toBe(split);
+
+      // 마지막 칸의 Tab은 줄을 넣지 않는다.
+      await clickGlyph(page, '음');
+      await page.keyboard.press('Tab');
+      await expect(notice(page)).toHaveText(CELLS_ONLY);
+      await settled(page);
+      expect(await paperCells(page)).toBe(7);
+
+      // 모두 되돌리면 받은 파일과 바이트가 같다.
+      await expect(async () => {
+        await page.keyboard.press('Control+z');
+        await expect.poll(() => readFileSync(file).equals(orig), { timeout: 1500 }).toBe(true);
+      }).toPass({ timeout: 20_000 });
+      await expect(pillState(page)).toHaveText('저장됨');
     });
   });
 }

@@ -409,6 +409,7 @@
   });
   const tableToolShown = $derived.by(
     () =>
+      docCaps(tab.format).tables &&
       tableAnchor !== null &&
       toolVisible({
         picture: !!pictures?.selected,
@@ -1242,9 +1243,11 @@
           {places}
           session={tables}
           labels={TABLE_LABELS}
-          onLineDrop={(c) => {
-            if (tableHost) void lineDrop(tableHost, c);
-          }}
+          onLineDrop={docCaps(tab.format).tables
+            ? (c) => {
+                if (tableHost) void lineDrop(tableHost, c);
+              }
+            : undefined}
           revision={() => editor?.revision ?? -1}
         />
         {#if tableToolShown && tableAnchor}

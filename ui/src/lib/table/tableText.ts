@@ -25,6 +25,8 @@ export const TABLE_TEXT = {
   deleteSideEffect: '이 표를 지우면 고칠 수 없는 다른 곳이 바뀌어 그대로 두었습니다.',
   createSideEffect: '여기에 표를 넣으면 고칠 수 없는 다른 곳이 바뀌어 넣지 않았습니다.',
   locked: '이 표는 원본 서식을 지키려고 잠겨 있습니다.',
+  /** ODT 표의 줄·칸·모양을 바꾸려 할 때(마지막 칸의 Tab 따위). */
+  odtCellsOnly: 'ODT의 표는 칸 안의 글만 고칠 수 있습니다.',
   toolLabel: '표 도구',
 } as const;
 
@@ -74,6 +76,9 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
       if (ctx.cmdKind === 'TableDelete') return TABLE_TEXT.deleteSideEffect;
       if (ctx.cmdKind === 'TableCreate') return TABLE_TEXT.createSideEffect;
       return TABLE_TEXT.sideEffect;
+    case 'ODT_EDIT_UNSUPPORTED':
+      // 표 넣기는 표가 아닌 다른 고침 거절과 같은 글로 알린다.
+      return ctx.cmdKind === 'TableCreate' ? null : TABLE_TEXT.odtCellsOnly;
     default:
       return null;
   }

@@ -51,6 +51,8 @@ describe('tableText', () => {
     expect(tableErrorText('SIDE_EFFECT_LOCKED', { cmdKind: 'TableDelete' })).toBe('이 표를 지우면 고칠 수 없는 다른 곳이 바뀌어 그대로 두었습니다.');
     expect(tableErrorText('SIDE_EFFECT_LOCKED', { cmdKind: 'TableCreate' })).toBe('여기에 표를 넣으면 고칠 수 없는 다른 곳이 바뀌어 넣지 않았습니다.');
     expect(tableErrorText('SIDE_EFFECT_LOCKED', { cmdKind: 'TableMerge' })).toBe('고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.');
+    expect(tableErrorText('ODT_EDIT_UNSUPPORTED', { cmdKind: 'TableInsertRow' })).toBe('ODT의 표는 칸 안의 글만 고칠 수 있습니다.');
+    expect(tableErrorText('ODT_EDIT_UNSUPPORTED', { cmdKind: 'TableCreate' })).toBeNull();
     expect(tableErrorText('NOT_FOUND')).toBeNull();
     for (const c of ERROR_CODES) expect(() => tableErrorText(c)).not.toThrow();
   });
