@@ -37,3 +37,29 @@ test('update_arrived_pill_opens_notes', async ({ page, request, theme }) => {
   await expect(pill).toHaveCount(0);
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/arrived-section-${theme}.png` });
 });
+
+// 가짜의 "깔 수 없는 자리"도 따로 켠다. 옮기는 명령까지 보고, 설정 구역의 단추와 두 알약의 차례를 확인한다.
+test('update_misplaced_pill_and_section', async ({ page, request, theme }) => {
+  await cmd(request, 'test_update_fake', { misplaced: true, arrived: true });
+  await openForEdit(page, theme, await workCopy(request, 'edit-table.hwpx', `misplaced-${theme}`));
+  const pill = page.getByTestId('update-pill');
+  const label = '응용 프로그램으로 옮기고 다시 켜기';
+  await expect(pill).toHaveCount(1);
+  await expect(pill).toContainText(label);
+  await expect(page.getByTestId('update-live')).toHaveText(label);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/misplaced-pill-${theme}.png` });
+  let moved = page.waitForResponse((r) => r.url().endsWith('/cmd/update_relocate') && r.ok());
+  await pill.getByRole('button', { name: label }).click();
+  await moved;
+  await pill.getByRole('button', { name: '옮기기 알림 숨기기' }).click();
+  await expect(pill).toHaveCount(0);
+
+  await page.getByLabel('입력 막대').fill('/업데이트');
+  await page.keyboard.press('Enter');
+  const section = page.getByTestId('update-section');
+  await expect(section).toContainText('지금 자리에서는 새 버전을 깔 수 없습니다.');
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/misplaced-section-${theme}.png` });
+  moved = page.waitForResponse((r) => r.url().endsWith('/cmd/update_relocate') && r.ok());
+  await section.getByRole('button', { name: label }).click();
+  await moved;
+});

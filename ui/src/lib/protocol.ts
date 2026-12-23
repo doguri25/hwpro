@@ -42,6 +42,8 @@ export const ERROR_CODES = [
   'MIC_DENIED',
   // 마크다운 문단 종류: 이 문단은 종류를 바꿀 수 없음(겹친 목록, 밑줄 제목, 딸린 글이 있는 항목).
   'MD_BLOCK_KIND',
+  // 맥 앱 옮기기: 응용 프로그램 폴더에 쓸 권한이 없음(관리자가 아님).
+  'UPDATE_MOVE_DENIED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -1273,7 +1275,7 @@ export function isHistoryRestored(v: unknown): v is HistoryRestored {
   );
 }
 
-// ---- 자동 업데이트 (`update_status`·`update_check`·`update_auto`·`update_install`, 이벤트 `bitgeul://update`) ----
+// ---- 자동 업데이트 (`update_status`·`update_check`·`update_auto`·`update_install`·`update_relocate`, 이벤트 `bitgeul://update`) ----
 /** `off`: 이 판은 업데이트를 받지 못한다(개발 빌드, 공개 열쇠 없음). */
 export type UpdatePhase = 'off' | 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'installed';
 export interface UpdateStatus {
@@ -1291,4 +1293,6 @@ export interface UpdateStatus {
   error: ErrorCode | null;
   /** 이번에 켜면서 새 판으로 바뀌었으면 바뀐 것(버전은 `current`). */
   arrived: { notes: string[] } | null;
+  /** 맥에서 새 버전을 깔 수 없는 자리의 앱이다(dmg 안, 내려받은 뒤 옮기지 않고 연 것). 이 실행 동안 바뀌지 않는다. */
+  misplaced: boolean;
 }

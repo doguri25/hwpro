@@ -3,7 +3,7 @@
 import { backend as appBackend, BackendError, type AppBackend } from '../backend';
 import { onUpdate } from '../native';
 import type { UpdateStatus } from '../protocol';
-import { UPDATE_TEXT, updateErrorText } from './updateText';
+import { relocateErrorText, UPDATE_TEXT, updateErrorText } from './updateText';
 
 export interface InstallDeps {
   /** 조합 글과 보내지 못한 고침을 마무리한다(앱 끝내기의 길). */
@@ -23,6 +23,10 @@ export class UpdateSession {
   arrivedSeen = $state(false);
   /** 누른 뒤 마무리·설치·다시 켜기가 도는 중. */
   installing = $state(false);
+  /** 응용 프로그램 폴더로 옮기고 다시 켜기가 도는 중. */
+  moving = $state(false);
+  /** 앱이 주는 길. 늘 떠 있는 알약이 넣고, 설정 구역의 단추도 이것을 쓴다. */
+  deps = $state.raw<InstallDeps | null>(null);
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -67,10 +71,33 @@ export class UpdateSession {
     this.apply(await this.backend.updateAuto(on));
   }
 
+  /** 응용 프로그램으로 옮기기(알약과 설정 구역): 마무리 → 옮기기 → 다시 켜기. 실패하면 `say`로 까닭을 말하고 앱은 그대로 돈다. */
+  async relocate(say?: (message: string) => void): Promise<void> {
+    const deps = this.deps;
+    if (!deps || this.moving || this.installing || !this.status?.misplaced || deps.blocked()) return;
+    const tell = say ?? deps.say;
+    this.moving = true;
+    try {
+      await deps.settle();
+      if (deps.blocked()) return;
+      // 이미 옮겼으면(다시 켜기를 그만둔 뒤) 핵심부가 다시 베끼지 않고 곧바로 답한다.
+      this.apply(await this.backend.updateRelocate());
+      try {
+        await deps.restart();
+      } catch {
+        tell(UPDATE_TEXT.relocatedNotRestarted);
+      }
+    } catch (e) {
+      tell(relocateErrorText(e instanceof BackendError ? e.code : 'UPDATE_FAILED'));
+    } finally {
+      this.moving = false;
+    }
+  }
+
   /** 알약을 눌렀다: 마무리 → 설치 → 다시 켜기. 도는 동안 또 누르면 아무 일도 없다. */
   async install(deps: InstallDeps): Promise<void> {
     const phase = this.status?.phase;
-    if (this.installing || (phase !== 'ready' && phase !== 'installed') || deps.blocked()) return;
+    if (this.installing || this.moving || (phase !== 'ready' && phase !== 'installed') || deps.blocked()) return;
     this.installing = true;
     try {
       // 마무리가 실패하면 깔지 않는다(고침을 잃지 않게).

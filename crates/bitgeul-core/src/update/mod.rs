@@ -42,6 +42,8 @@ pub const DIR_NAME: &str = "updates";
 /// 저절로 확인하는 간격.
 pub const AUTO_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 
+/// 맥의 응용 프로그램 폴더.
+const APPLICATIONS: &str = "/Applications";
 const LATEST_URL: &str = "https://raw.githubusercontent.com/doguri25/hwpro/updates/latest.json";
 const DOWNLOAD_BASE: &str = "https://github.com/doguri25/hwpro/releases/download";
 /// 목록을 읽을 때 나갈 수 있는 곳.
@@ -103,6 +105,8 @@ pub struct UpdateConfig {
     current: Version,
     keys: Vec<PublicKey>,
     source: Source,
+    /// 맥의 응용 프로그램 폴더([`relocate`]가 넣는 곳).
+    apps: PathBuf,
     /// 화면 시험용(개발 서버의 `BITGEUL_UPDATE_FAKE=1`): 나가지도 깔지도 않고 단계만 흉내 낸다.
     #[cfg(any(test, feature = "testkit"))]
     fake: bool,
@@ -117,6 +121,7 @@ impl UpdateConfig {
             current,
             keys,
             source,
+            apps: APPLICATIONS.into(),
             #[cfg(any(test, feature = "testkit"))]
             fake: false,
         })
@@ -138,8 +143,15 @@ impl UpdateConfig {
             current: Version::parse(&crate::app_info().version).unwrap_or(Version::new(0, 1, 0)),
             keys: Vec::new(),
             source: Source::github(),
+            apps: APPLICATIONS.into(),
             fake: true,
         }
+    }
+
+    /// 응용 프로그램 폴더를 바꾼다(시험은 진짜 폴더에 넣지 않는다).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_apps(self, apps: PathBuf) -> Self {
+        UpdateConfig { apps, ..self }
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -188,6 +200,8 @@ pub struct UpdateStatus {
     pub error: Option<ErrorCode>,
     /// 이번에 켜면서 새 판으로 바뀌었으면 바뀐 것. 아니면 `null`.
     pub arrived: Option<Arrived>,
+    /// 맥에서 새 버전을 깔 수 없는 자리의 앱이다(dmg 안, 내려받은 뒤 옮기지 않고 연 것). 이 실행이 끝날 때까지 바뀌지 않는다.
+    pub misplaced: bool,
 }
 
 /// 새 판으로 바뀐 것을 알릴 때의 내용. 버전은 [`UpdateStatus::current`]다.
@@ -242,6 +256,19 @@ struct State {
     /// 켠 판을 견주었다(한 실행에 한 번).
     compared: bool,
     arrived: Option<Arrived>,
+    /// 응용 프로그램 폴더로 옮기는 중.
+    moving: bool,
+    /// 옮겨 넣은 앱의 실행 파일. 다시 켤 때 이것을 연다.
+    moved: Option<PathBuf>,
+    #[cfg(any(test, feature = "testkit"))]
+    fake_misplaced: bool,
+}
+
+impl State {
+    /// 앱 폴더나 꾸러미를 바꾸는 중이라 끊으면 안 되는가.
+    fn busy(&self) -> bool {
+        self.installing == Installing::Now || self.moving
+    }
 }
 
 type Listener = Box<dyn Fn(&UpdateStatus) + Send + Sync>;
@@ -250,7 +277,7 @@ type Listener = Box<dyn Fn(&UpdateStatus) + Send + Sync>;
 #[derive(Default)]
 pub struct Updater {
     state: Mutex<State>,
-    /// `installing`이 바뀌면 깨운다.
+    /// `installing`이나 `moving`이 바뀌면 깨운다.
     changed: Condvar,
     listener: Mutex<Option<Listener>>,
 }
@@ -331,6 +358,7 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
             checked_at: None,
             error: None,
             arrived: None,
+            misplaced: false,
         };
     };
     let st = cfg.updater.lock();
@@ -358,7 +386,18 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
         checked_at: st.checked_at,
         error: st.error,
         arrived: st.arrived.clone(),
+        misplaced: misplaced(u, &st),
     }
+}
+
+/// 업데이트할 수 없는 자리의 맥 앱인가.
+fn misplaced(u: &UpdateConfig, st: &State) -> bool {
+    #[cfg(any(test, feature = "testkit"))]
+    if u.is_fake() {
+        return st.fake_misplaced;
+    }
+    let _ = st;
+    install::misplaced(u.target, &u.exe)
 }
 
 /// 앱을 켤 때 한 번(`DocManager`를 만들 때): 지난번에 켠 판보다 높으면 "바뀌었다"고 담고, 지금 판을 적는다.
@@ -376,9 +415,9 @@ pub(crate) fn arrive(cfg: &CoreConfig, used_before: bool) {
 }
 
 /// 화면 시험용(개발 서버의 가짜): 받거나 깐 것이 없는 처음 상태로 되돌리고(장면끼리 상태를 나눠 쓴다),
-/// `arrived`면 "새 버전으로 바뀌었습니다"를 켠다.
+/// `arrived`면 "새 버전으로 바뀌었습니다"를, `misplaced`면 "응용 프로그램으로 옮기기"를 켠다.
 #[cfg(any(test, feature = "testkit"))]
-pub fn fake_reset(cfg: &CoreConfig, arrived: bool) {
+pub fn fake_reset(cfg: &CoreConfig, arrived: bool, misplaced: bool) {
     if !cfg.update.as_ref().is_some_and(UpdateConfig::is_fake) {
         return;
     }
@@ -389,6 +428,8 @@ pub fn fake_reset(cfg: &CoreConfig, arrived: bool) {
         st.checked_at = None;
         st.error = None;
         st.arrived = arrived.then(|| Arrived { notes: notes::current() });
+        st.fake_misplaced = misplaced;
+        st.moved = None;
     }
     cfg.updater.notify(cfg);
 }
@@ -400,9 +441,10 @@ pub fn check(cfg: &CoreConfig) -> UpdateStatus {
     status(cfg)
 }
 
-/// 저절로 하는 확인. 자동 업데이트를 껐거나 모두 제거를 한 뒤면 하지 않는다. 시작했으면 참.
+/// 저절로 하는 확인. 자동 업데이트를 껐거나 모두 제거를 한 뒤, 받아도 깔 수 없는 자리의 앱이면 하지 않는다. 시작했으면 참.
 pub fn auto_check(cfg: &CoreConfig) -> bool {
-    settings::auto_update(&cfg.data_dir) && start(cfg, true)
+    let here = |u| !misplaced(u, &cfg.updater.lock());
+    cfg.update.as_ref().is_some_and(here) && settings::auto_update(&cfg.data_dir) && start(cfg, true)
 }
 
 /// 저절로 확인할 때가 됐는가. `last`는 지난번에 시작한 때, `now`와 함께 벽시계의 밀리초다
@@ -428,11 +470,11 @@ pub fn stop(cfg: &CoreConfig, wait: Duration) {
 }
 
 /// 모두 제거 앞에: 하던 일을 그만두고 받아 둔 것을 잊는다. 이번 실행 동안 저절로 확인하지 않는다.
-/// 까는 중이면 거짓(지우지 못한다).
+/// 까는 중이거나 옮기는 중이면 거짓(지우지 못한다).
 pub(crate) fn stop_for_wipe(cfg: &CoreConfig, wait: Duration) -> bool {
     {
         let mut st = cfg.updater.lock();
-        if st.installing == Installing::Now {
+        if st.busy() {
             return false;
         }
         Updater::cancel(&mut st);
@@ -704,15 +746,16 @@ fn settle(cfg: &CoreConfig, offer: &Offer, res: Result<(), ErrorCode>) {
 
 /// 앱을 끌 때. **문서 저장이 끝난 뒤** 부른다. 실패해도 끝내기를 막지 않는다.
 ///
-/// - 까는 중이면 끝나기를 `wait`까지 기다린다(앱 폴더를 바꾸거나 꾸러미를 까는 가운데 끊지 않게).
-/// - 맥: 받아 둔 새 버전이 있고 자동 업데이트를 켰으면 바꿔 넣는다. 우분투는 암호가 필요하므로 하지 않는다.
+/// - 까는 중이거나 옮기는 중이면 끝나기를 `wait`까지 기다린다(앱 폴더를 바꾸거나 꾸러미를 까는 가운데 끊지 않게).
+/// - 맥: 받아 둔 새 버전이 있고 자동 업데이트를 켰으면 바꿔 넣는다(깔 수 없는 자리의 앱이면 하지 않는다). 우분투는 암호가
+///   필요하므로 하지 않는다.
 pub fn install_on_exit(cfg: &CoreConfig, wait: Duration) {
     let Some(u) = &cfg.update else { return };
     let offer = {
         let st = cfg.updater.lock();
-        let busy = |s: &mut State| s.installing == Installing::Now;
-        let (mut st, _) = cfg.updater.changed.wait_timeout_while(st, wait, busy).unwrap_or_else(|e| e.into_inner());
-        if !u.target.is_macos() || st.installing != Installing::No || !settings::auto_update(&cfg.data_dir) || cfg.recorder.is_listening() {
+        let (mut st, _) = cfg.updater.changed.wait_timeout_while(st, wait, |s| s.busy()).unwrap_or_else(|e| e.into_inner());
+        let can = u.target.is_macos() && !misplaced(u, &st) && st.installing == Installing::No;
+        if !can || !settings::auto_update(&cfg.data_dir) || cfg.recorder.is_listening() {
             return;
         }
         let Some(offer) = st.ready.clone() else { return };
@@ -727,11 +770,42 @@ pub fn install_on_exit(cfg: &CoreConfig, wait: Duration) {
     settle(cfg, &offer, res);
 }
 
-/// 맥에서 끝낸 뒤 다시 켤 실행 파일(앱 묶음 안의 것). 우분투이거나 업데이트를 받지 않는 판, 묶지 않은 판이면 `None`
+/// 업데이트할 수 없는 자리의 맥 앱을 응용 프로그램 폴더로 옮긴다(`update_relocate`). 끝날 때까지 돌아오지 않는다.
+///
+/// 성공하면 [`restart_exe`]가 옮긴 자리를 준다. 지금 실행은 옛 자리에서 그대로 돌고, 다시 켜기는 앱이 문지기를 거쳐 한다
+/// (그때 문서를 저장하고 묻는다). 이미 옮겼거나 옮기는 중이면 지금 상태만 준다. 실패하면 아무것도 바뀌지 않고, 상태의
+/// `error`에도 남기지 않는다(업데이트의 오류가 아니다). 녹음 중이면 `UPDATE_BUSY`(옮기는 동안에는 새 녹음도 막는다).
+pub fn relocate(cfg: &CoreConfig) -> Result<UpdateStatus, ErrorCode> {
+    let Some(u) = &cfg.update else { return Err(ErrorCode::UpdateFailed) };
+    let _hold = {
+        let mut st = cfg.updater.lock();
+        if !misplaced(u, &st) {
+            return Err(ErrorCode::UpdateFailed);
+        }
+        let hold = cfg.recorder.hold_start().ok_or(ErrorCode::UpdateBusy)?;
+        if st.moving || st.moved.is_some() {
+            drop(st);
+            return Ok(status(cfg));
+        }
+        st.moving = true;
+        hold
+    };
+    let res = if u.is_fake() { Ok(u.exe.clone()) } else { install::relocate(&u.exe, &u.apps, &*cfg.runner) };
+    let res = {
+        let mut st = cfg.updater.lock();
+        st.moving = false;
+        res.map(|exe| st.moved = Some(exe))
+    };
+    cfg.updater.changed.notify_all();
+    res.map(|()| status(cfg))
+}
+
+/// 맥에서 끝낸 뒤 다시 켤 실행 파일(앱 묶음 안의 것). 응용 프로그램 폴더로 옮겼으면 옮긴 자리의 것이다. 우분투이거나 업데이트를 받지 않는 판, 묶지 않은 판이면 `None`
 /// (그때는 앱이 지금 실행 파일을 그대로 다시 연다).
 pub fn restart_exe(cfg: &CoreConfig) -> Option<PathBuf> {
     let u = cfg.update.as_ref().filter(|u| u.target.is_macos())?;
-    install::bundle_of(&u.exe).map(|_| u.exe.clone())
+    let exe = cfg.updater.lock().moved.clone().unwrap_or_else(|| u.exe.clone());
+    install::bundle_of(&exe).is_some().then_some(exe)
 }
 
 /// 지금 열린 문서의 경로를 `reopen.json`에 남긴다(이름 없는 문서는 빼고). 다시 켜기 바로 앞에도 부른다.

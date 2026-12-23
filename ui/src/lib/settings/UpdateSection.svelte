@@ -43,6 +43,14 @@
     }
   }
 
+  /** 녹음 중. 알약과 같은 규칙으로 막는다. */
+  const recording = $derived(session.deps?.blocked() ?? false);
+
+  function relocate(): void {
+    note = '';
+    void session.relocate((m) => (note = m));
+  }
+
   async function toggle(): Promise<void> {
     if (!status) return;
     note = '';
@@ -64,6 +72,12 @@
       <span class="state" data-testid="update-version">{versionLine(status.current)}</span>
       <button class="ghost" onclick={() => void check()} disabled={working}>{UPDATE_TEXT.check}</button>
     </div>
+    {#if status.misplaced}
+      <p class="line" data-testid="update-misplaced">{UPDATE_TEXT.misplaced}</p>
+      <button class="ghost move" onclick={relocate} disabled={session.moving || recording}>
+        {session.moving ? UPDATE_TEXT.relocating : recording ? UPDATE_TEXT.relocateRecording : UPDATE_TEXT.relocate}
+      </button>
+    {/if}
     <p class="line sub" data-testid="update-checked">{checkedLine(status.checkedAt)}</p>
     <div class="row">
       <span>{UPDATE_TEXT.auto}</span>
@@ -114,6 +128,8 @@
     color: var(--accent);
     cursor: pointer;
   }
+  /* 왼쪽 글 줄에 맞춘다(단추 안쪽 여백만큼 당긴다). */
+  .move { align-self: flex-start; margin-left: -10px; }
   .switch {
     all: unset;
     flex: none;

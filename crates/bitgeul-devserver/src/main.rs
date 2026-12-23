@@ -106,9 +106,10 @@ pub fn route(core: &Core, port: u16, req: &Req) -> Reply {
         let args: Result<Value, _> =
             if req.body.trim().is_empty() { Ok(Value::Null) } else { serde_json::from_str(req.body) };
         match args.map_err(|_| CmdError::new(ErrorCode::BadArgs)).and_then(|a| match name {
-            // 브라우저 시험 전용(앱에는 없다): 가짜 업데이트를 처음 상태로 되돌리고, `arrived`면 "바뀌었습니다"를 켠다.
+            // 브라우저 시험 전용(앱에는 없다): 가짜 업데이트를 처음 상태로 되돌리고, `arrived`면 "바뀌었습니다"를,
+            // `misplaced`면 "응용 프로그램으로 옮기기"를 켠다.
             "test_update_fake" => {
-                bitgeul_core::update::fake_reset(core.config(), a["arrived"].as_bool() == Some(true));
+                bitgeul_core::update::fake_reset(core.config(), a["arrived"] == true, a["misplaced"] == true);
                 Ok(Value::Null)
             }
             _ => dispatch(core, name, a),

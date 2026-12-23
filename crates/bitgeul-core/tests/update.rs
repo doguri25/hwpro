@@ -239,7 +239,7 @@ fn check_downloads_and_becomes_ready() {
     assert_eq!(
         before,
         json!({ "phase": "idle", "current": "0.1.0", "latest": null, "notes": [], "received": 0, "bytes": 0,
-                "auto": true, "checkedAt": null, "error": null, "arrived": null })
+                "auto": true, "checkedAt": null, "error": null, "arrived": null, "misplaced": false })
     );
     let st = t.check();
     assert_eq!(st["phase"], "ready", "{st}");
@@ -586,7 +586,7 @@ fn dev_server_fake_walks_through_the_phases() {
 
 // ---- 맥: 끌 때 바꿔 넣기 ----
 
-/// tar만 진짜로 돌린다. codesign은 늘 맞다고 한다.
+/// tar는 진짜로 돌리고 ditto는 여기서 베낀다. codesign은 늘 맞다고 한다.
 struct MacRunner;
 
 impl CmdRunner for MacRunner {
@@ -594,6 +594,10 @@ impl CmdRunner for MacRunner {
         match prog {
             "/usr/bin/env" => SystemRunner.run(prog, args, keep),
             "/usr/bin/codesign" => Ok(RunOut { code: Some(0), ..RunOut::default() }),
+            "/usr/bin/ditto" => {
+                make_app(Path::new(args[1]), &std::fs::read_to_string(Path::new(args[0]).join("Contents/MacOS/bitgeul")).unwrap());
+                Ok(RunOut { code: Some(0), ..RunOut::default() })
+            }
             _ => Err(ErrorCode::NotFound),
         }
     }
@@ -647,6 +651,141 @@ fn ubuntu_never_installs_when_quitting() {
     update::install_on_exit(t.core.config(), Duration::ZERO);
     assert!(runner.calls().is_empty());
     assert_eq!(t.status()["phase"], "ready");
+}
+
+// ---- 맥: 응용 프로그램 폴더로 옮기기(`misplaced`, `update_relocate`) ----
+
+/// 내려받은 뒤 옮기지 않고 연 맥 앱. 응용 프로그램 폴더는 임시 폴더다. 새 판 0.2.0이 올라와 있다.
+fn translocated(server: &Server, runner: Arc<dyn CmdRunner>) -> (Env, PathBuf) {
+    server.publish("0.2.0", Target::MacosArm64, &body());
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = make_app(&tmp.path().join("AppTranslocation/1-2/d/빛글.app"), "연 판");
+    let apps = tmp.path().join("Applications");
+    std::fs::create_dir(&apps).unwrap();
+    let update = config(server, Target::MacosArm64, exe, "0.1.0").with_apps(apps.clone());
+    (env_with(tmp, Some(update), runner), apps.join("빛글.app/Contents/MacOS/bitgeul"))
+}
+
+/// 깔 수 없는 자리에서는 저절로 확인하지도 받지도 않는다. 사람이 누른 확인은 된다. 끌 때 깔기도 하지 않는다.
+#[test]
+fn misplaced_app_checks_only_when_asked() {
+    let server = Server::start();
+    let (t, moved) = translocated(&server, Arc::new(MacRunner));
+    assert_eq!(t.status()["misplaced"], true);
+    assert!(!update::auto_check(t.core.config()));
+    assert!(server.paths().is_empty());
+    assert_eq!(t.check()["phase"], "ready");
+    update::install_on_exit(t.core.config(), Duration::ZERO);
+    let st = t.status();
+    assert_eq!((&st["phase"], &st["error"]), (&json!("ready"), &Value::Null), "해 보지도 않는다");
+    assert!(!moved.exists());
+}
+
+#[test]
+fn relocate_moves_the_app_and_restarts_from_there() {
+    let server = Server::start();
+    let (t, moved) = translocated(&server, Arc::new(MacRunner));
+    let from = update::restart_exe(t.core.config()).unwrap();
+    // 녹음 중이면 새 버전 깔기와 같이 막는다.
+    let (doc, _) = t.open_doc("a.hwpx");
+    t.cmd("rec_start", json!({ "docId": doc })).unwrap();
+    assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateBusy));
+    assert!(!moved.exists());
+    t.cmd("rec_stop", json!({})).unwrap();
+
+    let st = t.cmd("update_relocate", json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "연 판");
+    assert_eq!(std::fs::read_to_string(&from).unwrap(), "연 판", "원본은 그대로다");
+    assert_eq!(update::restart_exe(t.core.config()), Some(moved.clone()));
+    assert_eq!((&st["phase"], &st["misplaced"]), (&json!("idle"), &json!(true)), "이 실행은 아직 옛 자리에서 돈다");
+    let text = st.to_string();
+    assert!(!text.contains("Applications") && !text.contains("빛글.app"), "{text}");
+    // 다시 켜기를 그만둔 뒤 또 누르면 다시 베끼지 않고 켤 자리만 그대로다.
+    std::fs::write(&moved, "표시").unwrap();
+    t.cmd("update_relocate", json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "표시");
+    // 새 녹음을 막던 것이 풀렸다.
+    t.cmd("rec_start", json!({ "docId": doc })).unwrap();
+    t.cmd("rec_stop", json!({})).unwrap();
+}
+
+/// 옮기지 못하면 지금 앱은 그대로 돌고, 다시 켜는 자리도 바뀌지 않으며, 다시 해 볼 수 있다.
+#[test]
+fn relocate_failure_changes_nothing() {
+    let server = Server::start();
+    let (t, moved) = translocated(&server, no_runner());
+    let from = update::restart_exe(t.core.config());
+    for _ in 0..2 {
+        assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateFailed));
+        assert_eq!(update::restart_exe(t.core.config()), from);
+        assert!(!moved.exists());
+    }
+    let st = t.status();
+    assert_eq!((&st["phase"], &st["error"]), (&json!("idle"), &Value::Null), "업데이트의 오류가 아니다");
+}
+
+/// 제자리에 있는 앱, 우분투, 업데이트를 받지 않는 판은 옮길 것이 없다.
+#[test]
+fn relocate_is_only_for_a_misplaced_mac_app() {
+    let server = Server::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = make_app(&tmp.path().join("Applications/빛글.app"), "제자리");
+    let mac = config(&server, Target::MacosArm64, exe, "0.1.0").with_apps(tmp.path().join("Other"));
+    for (tmp, update) in [
+        (tmp, Some(mac)),
+        (tempfile::tempdir().unwrap(), Some(config(&server, DEB, "/usr/bin/bitgeul".into(), "0.1.0"))),
+        (tempfile::tempdir().unwrap(), None),
+    ] {
+        let runner = Arc::new(FakeRunner::default());
+        let t = env_with(tmp, update, runner.clone());
+        assert_eq!(t.status()["misplaced"], false);
+        assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateFailed));
+        assert!(runner.calls().is_empty());
+    }
+}
+
+/// 옮기는 가운데 끄거나 모두 제거를 하면: 끝나기를 기다리고, 지우기는 막는다.
+#[test]
+fn quitting_waits_for_a_move_in_progress() {
+    struct Slow(Arc<OnceLock<(Core, String)>>);
+    impl CmdRunner for Slow {
+        fn run(&self, prog: &str, args: &[&str], keep: &[&str]) -> Result<RunOut, ErrorCode> {
+            if prog == "/usr/bin/ditto" {
+                let (core, doc) = self.0.get().unwrap();
+                assert_eq!(dispatch(core, "wipe_run", json!({})).unwrap_err().code, ErrorCode::WipeBlocked);
+                assert_eq!(dispatch(core, "rec_start", json!({ "docId": doc })).unwrap_err().code, ErrorCode::RecBusy);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            MacRunner.run(prog, args, keep)
+        }
+    }
+    let server = Server::start();
+    let core: Arc<OnceLock<(Core, String)>> = Arc::default();
+    let (t, moved) = translocated(&server, Arc::new(Slow(core.clone())));
+    let (doc, _) = t.open_doc("a.hwpx");
+    let Env { core: owned, tmp: _tmp, .. } = t;
+    assert!(core.set((owned, doc)).is_ok());
+    let (core, _) = core.get().unwrap();
+    std::thread::scope(|s| {
+        let job = s.spawn(|| dispatch(core, "update_relocate", json!({})));
+        let apps = moved.ancestors().nth(4).unwrap();
+        wait_until("옮기기 시작", || std::fs::read_dir(apps).unwrap().count() > 0);
+        update::install_on_exit(core.config(), LONG);
+        assert!(moved.exists(), "끝난 뒤에 돌아온다");
+        assert!(job.join().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn dev_server_fake_can_be_misplaced() {
+    let t = env_with(tempfile::tempdir().unwrap(), Some(UpdateConfig::fake()), no_runner());
+    assert_eq!(t.status()["misplaced"], false);
+    assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateFailed));
+    update::fake_reset(t.core.config(), false, true);
+    assert_eq!(t.status()["misplaced"], true);
+    assert_eq!(t.cmd("update_relocate", json!({})).unwrap()["phase"], "idle");
+    update::fake_reset(t.core.config(), false, false);
+    assert_eq!(t.status()["misplaced"], false);
 }
 
 // ---- 모두 제거 ----
@@ -806,9 +945,9 @@ fn dev_server_fake_tells_only_when_asked() {
     assert_eq!(t.status()["arrived"], Value::Null);
     t.cmd("update_check", json!({})).unwrap();
     t.cmd("update_install", json!({})).unwrap();
-    update::fake_reset(t.core.config(), true);
+    update::fake_reset(t.core.config(), true, false);
     assert_eq!(t.status()["phase"], "idle", "깐 것도 되돌린다");
     assert!(!t.status()["arrived"]["notes"].as_array().unwrap().is_empty());
-    update::fake_reset(t.core.config(), false);
+    update::fake_reset(t.core.config(), false, false);
     assert_eq!(t.status()["arrived"], Value::Null);
 }

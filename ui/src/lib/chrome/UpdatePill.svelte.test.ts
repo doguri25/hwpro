@@ -3,7 +3,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import type { UpdatePhase } from '../protocol';
 import { UpdateSession } from '../update/updateSession.svelte';
-import { arrivedText, installingText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
+import { arrivedText, installingText, relocateErrorText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
 import UpdatePill from './UpdatePill.svelte';
 
 let cleanup: (() => void)[] = [];
@@ -21,9 +21,9 @@ async function settleUi(): Promise<void> {
   flushSync();
 }
 
-async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void>; arrived?: boolean } = {}) {
+async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void>; restart?: () => Promise<void>; arrived?: boolean; misplaced?: boolean } = {}) {
   const backend = new FakeBackend();
-  backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4', arrived: opts.arrived ? { notes: ['고침 하나'] } : null };
+  backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4', arrived: opts.arrived ? { notes: ['고침 하나'] } : null, misplaced: !!opts.misplaced };
   const session = new UpdateSession(backend, 100_000);
   await session.refresh();
   const log: string[] = [];
@@ -34,13 +34,18 @@ async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle
     log.push('install');
     return install();
   };
+  const relocate = backend.updateRelocate.bind(backend);
+  backend.updateRelocate = async () => {
+    log.push('relocate');
+    return relocate();
+  };
   const comp = mount(UpdatePill, {
     target,
     props: {
       session,
       recording: opts.recording,
       settle: opts.settle ?? (async () => void log.push('settle')),
-      restart: async () => void log.push('restart'),
+      restart: opts.restart ?? (async () => void log.push('restart')),
       say: (m: string) => log.push(`say:${m}`),
       onnotes: () => void log.push('notes'),
       onfocusreturn: () => void log.push('focus'),
@@ -212,5 +217,75 @@ describe('새 버전으로 바뀌었다는 알약', () => {
     await settleUi();
     expect(pill()).toBeNull();
     expect(log).toEqual(['focus']);
+  });
+});
+
+describe('응용 프로그램으로 옮기는 알약', () => {
+  test('켜자마자 뜨고, 초점을 뺏지 않고, 낭독기에 알린다', async () => {
+    const { main, live } = await mountPill('idle', { misplaced: true });
+    expect(main().textContent?.trim()).toBe('응용 프로그램으로 옮기고 다시 켜기');
+    expect(live()).toBe(UPDATE_TEXT.relocate);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test('한 번 누르면 마무리 → 옮기기 → 다시 켜기, 두 번 눌러도 한 번만', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const m = await mountPill('idle', { misplaced: true, settle: () => gate });
+    m.main().click();
+    m.main().click();
+    await settleUi();
+    expect(m.main().textContent?.trim()).toBe(UPDATE_TEXT.relocating);
+    expect(m.main().getAttribute('aria-disabled')).toBe('true');
+    expect(m.pill()!.querySelector('.close')).toBeNull();
+    expect(m.log).toEqual([]);
+    release();
+    await settleUi();
+    expect(m.log).toEqual(['relocate', 'restart']);
+  });
+
+  test.each(['ready', 'installed', 'checking'] as const)('%s이거나 바뀐 것이 있어도 이것이 먼저이고, 닫으면 다른 알약으로 바뀌지 않는다', async (phase) => {
+    const { pill, main, target, session } = await mountPill(phase, { misplaced: true, arrived: true });
+    expect(target.querySelectorAll('[data-testid="update-pill"]')).toHaveLength(1);
+    expect(main().textContent?.trim()).toBe(UPDATE_TEXT.relocate);
+    const close = pill()!.querySelector<HTMLButtonElement>('.close')!;
+    expect(close.getAttribute('aria-label')).toBe(UPDATE_TEXT.relocateDismiss);
+    close.click();
+    await settleUi();
+    expect(pill()).toBeNull();
+    await session.check();
+    await settleUi();
+    expect(main().textContent?.trim()).toBe(UPDATE_TEXT.relocate);
+  });
+
+  test('녹음 중에는 누를 수 없고 까닭을 말한다', async () => {
+    const { main, log } = await mountPill('idle', { misplaced: true, recording: true });
+    expect(main().getAttribute('aria-disabled')).toBe('true');
+    expect(main().textContent).toContain('녹음이 끝나면');
+    main().click();
+    await settleUi();
+    expect(log).toEqual([]);
+  });
+
+  test.each(['UPDATE_MOVE_DENIED', 'UPDATE_FAILED', 'UPDATE_BUSY'] as const)('%s: 까닭을 말하고 다시 켜지 않으며, 다시 누를 수 있다', async (code) => {
+    const { backend, main, log } = await mountPill('idle', { misplaced: true });
+    backend.failNextUpdateRelocate(code);
+    main().click();
+    await settleUi();
+    expect(log).toEqual(['settle', 'relocate', `say:${relocateErrorText(code)}`]);
+    main().click();
+    await settleUi();
+    expect(log.slice(3)).toEqual(['settle', 'relocate', 'restart']);
+  });
+
+  test('마무리가 실패하면 옮기지 않고, 다시 켜지 못하면 옮긴 자리를 알려 준다', async () => {
+    const a = await mountPill('idle', { misplaced: true, settle: () => Promise.reject(new Error('x')) });
+    a.main().click();
+    await settleUi();
+    expect(a.log).toEqual([`say:${relocateErrorText('UPDATE_FAILED')}`]);
+    const b = await mountPill('idle', { misplaced: true, restart: () => Promise.reject(new Error('x')) });
+    b.main().click();
+    await settleUi();
+    expect(b.log).toEqual(['settle', 'relocate', `say:${UPDATE_TEXT.relocatedNotRestarted}`]);
   });
 });

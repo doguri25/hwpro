@@ -62,8 +62,29 @@ if setup quit; then
   open -a "$app"; sleep 8; shot quit-2; p="$(running)"; echo "[quit] 다시 연 번호 $p"; [ -n "$p" ] || bad=1
 else shot quit-1; bad=1; fi
 
-# 옮기지 않고 dmg 안에서 바로 연 앱. 깔 수 없는 자리이므로 화면만 남긴다.
-pid="$(running)"; [ -z "$pid" ] || kill $pid || true; sleep 3; rm -rf "$app" "$data"
-open -a "$UPDATE_OLD_APP"; sleep 40; shot dmg-1
-"$out/press" $id "다시 켜기" || true; sleep 5; shot dmg-2; echo "[dmg] 도는 자리 $(ps -o comm= -p "$(running)" 2>/dev/null || true)"
+# 옮기지 않고 dmg 안에서 바로 연 새 판: 알약을 한 번 누르면 응용 프로그램 폴더로 옮겨지고 그 자리에서 다시 켜지는가.
+# 앞 판에는 이 알약이 없을 수 있으므로 새 판의 dmg로 본다(UPDATE_DMG가 있으면 그 파일로). 두 번 본다: 폴더가 빈 때, 앞 판이 있는 때.
+move() {
+  local pid old p i now shown; pid="$(running)"; [ -z "$pid" ] || kill $pid || true; sleep 3; rm -rf "$app" "$data"
+  [ "$2" = empty ] || ditto "$UPDATE_OLD_APP" "$app"
+  open --stdout "$out/$1.log" --stderr "$out/$1.log" -a "$from_dmg"; sleep 15; shot "$1-1"; old="$(running)"
+  "$out/press" $id "옮기고 다시 켜기" || { echo "[$1] 알약을 찾지 못함"; bad=1; }
+  for i in $(seq 60); do p="$(running)"; [ -n "$p" ] && [ "$p" != "$old" ] && break; sleep 1; done
+  sleep 8; shot "$1-2"; p="$(running)"; now="$(sum "$app" || true)"
+  shown="$(ps -o comm= -p "${p:-0}" 2>/dev/null || true)"; echo "[$1] 앞 번호 ${old}, 지금 번호 ${p}, 도는 자리 ${shown}"
+  if [ -n "$p" ] && [ "$p" != "$old" ] && [ "$now" = "$(sum "$from_dmg")" ]; then echo "[$1] 옮겨지고 다시 켜짐"
+  else echo "[$1] 안 됨: 옮겨지지 않았거나 다시 켜지지 않음"; bad=1; fi
+  case "$shown" in /Applications/*) ;; *) echo "[$1] 안 됨: 응용 프로그램 폴더에서 돌지 않음"; bad=1;; esac
+  codesign --verify --deep --strict "$app" && echo "[$1] 서명 온전" || bad=1
+  ! xattr -p com.apple.quarantine "$app" 2>/dev/null || { echo "[$1] 격리 표시가 남음"; bad=1; }
+  ! ls -a /Applications | grep bitgeul-update || { echo "[$1] 스테이징이 남음"; bad=1; }
+  # Dock에 아이콘이 하나인지는 그림(${1}-2)과 이 목록으로 본다.
+  lsappinfo list 2>/dev/null | grep -i "$id" || true
+}
+if [ "$(uname -m)" = arm64 ] || [ -n "${UPDATE_DMG:-}" ]; then
+  if [ -z "${UPDATE_DMG:-}" ]; then UPDATE_DMG="$out/new.dmg"; curl -fsSL -o "$UPDATE_DMG" "$web/v$to/bitgeul_${to}_macos_arm64.dmg"; fi
+  hdiutil attach -nobrowse -mountpoint /Volumes/bitgeul-check "$UPDATE_DMG" >/dev/null
+  from_dmg="$(ls -d /Volumes/bitgeul-check/*.app)"
+  move dmg empty; move dmg-over old
+fi
 exit $bad

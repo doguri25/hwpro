@@ -190,11 +190,14 @@ pub enum ErrorCode {
     // 마크다운 제목·목록(W2)
     /// 마크다운에서 제목·목록·본문으로 바꿀 수 없는 문단(겹친 목록, 밑줄로 그은 제목, 딸린 글이 있는 항목).
     MdBlockKind,
+    // 자동 업데이트: 맥 앱을 응용 프로그램 폴더로 옮기기
+    /// 응용 프로그램 폴더에 쓸 권한이 없음(관리자가 아님). 지금 앱도 이미 있던 앱도 그대로다.
+    UpdateMoveDenied,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 76] = [
+    pub const ALL: [ErrorCode; 77] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -271,6 +274,7 @@ impl ErrorCode {
         ErrorCode::UpdateBusy,
         ErrorCode::MicDenied,
         ErrorCode::MdBlockKind,
+        ErrorCode::UpdateMoveDenied,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -352,6 +356,7 @@ impl ErrorCode {
             ErrorCode::UpdateBusy => 73,
             ErrorCode::MicDenied => 74,
             ErrorCode::MdBlockKind => 75,
+            ErrorCode::UpdateMoveDenied => 76,
         }
     }
 }
@@ -552,6 +557,7 @@ impl CmdError {
             ErrorCode::UpdateBusy => "녹음 중에는 새 버전을 깔 수 없습니다. 녹음을 멈춘 뒤 다시 해 주세요.",
             ErrorCode::MicDenied => "마이크가 막혀 있습니다. 시스템 설정에서 빛글이 마이크를 쓰도록 허락해 주세요.",
             ErrorCode::MdBlockKind => "이 문단은 종류를 바꿀 수 없습니다. 겹친 목록이거나, 밑줄로 그은 제목이거나, 딸린 글이 있는 목록 항목입니다.",
+            ErrorCode::UpdateMoveDenied => "응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

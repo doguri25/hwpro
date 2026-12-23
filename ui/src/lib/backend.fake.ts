@@ -3697,13 +3697,18 @@ export class FakeBackend implements AppBackend {
 
   // ---- 자동 업데이트: 시험이 `update`(지금 상태)·`updateFound`(다음 확인의 결과)를 바꿔 상태를 만든다. ----
   update: UpdateStatus = {
-    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null, arrived: null,
+    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null, arrived: null, misplaced: false,
   };
   updateFound: Partial<UpdateStatus> = { phase: 'idle', error: null };
   private updateInstallRejects: ErrorCode[] = [];
+  private updateRelocateRejects: ErrorCode[] = [];
 
   failNextUpdateInstall(code: ErrorCode): void {
     this.updateInstallRejects.push(code);
+  }
+
+  failNextUpdateRelocate(code: ErrorCode): void {
+    this.updateRelocateRejects.push(code);
   }
 
   async updateStatus(): Promise<UpdateStatus> {
@@ -3728,6 +3733,13 @@ export class FakeBackend implements AppBackend {
     const code = this.updateInstallRejects.shift();
     if (code) throw new BackendError({ code, message: `가짜 실패(${code})` });
     this.update = { ...this.update, phase: 'installed', error: null };
+    return { ...this.update };
+  }
+
+  async updateRelocate(): Promise<UpdateStatus> {
+    this.record('update_relocate', null);
+    const code = this.updateRelocateRejects.shift();
+    if (code) throw new BackendError({ code, message: `가짜 실패(${code})` });
     return { ...this.update };
   }
 

@@ -9,6 +9,11 @@ export const UPDATE_TEXT = {
   installing: '새 버전을 까는 중',
   installingAsks: '새 버전을 까는 중 · 암호를 물으면 넣어 주세요',
   dismiss: '새 버전 알림 숨기기',
+  relocate: '응용 프로그램으로 옮기고 다시 켜기',
+  relocateRecording: '녹음이 끝나면 응용 프로그램으로 옮길 수 있습니다',
+  relocating: '응용 프로그램으로 옮기는 중',
+  relocateDismiss: '옮기기 알림 숨기기',
+  misplaced: '지금 자리에서는 새 버전을 깔 수 없습니다.',
   loading: '확인하는 중…',
   off: '이 판은 자동 업데이트를 받지 않습니다.',
   auto: '자동 업데이트',
@@ -23,6 +28,7 @@ export const UPDATE_TEXT = {
   statusFailed: '업데이트 상태를 확인하지 못했습니다.',
   autoFailed: '설정을 바꾸지 못했습니다.',
   restartFailed: '다시 켜지 못했습니다. 빛글을 껐다 켜 주세요.',
+  relocatedNotRestarted: '옮겼지만 다시 켜지 못했습니다. 빛글을 끄고 응용 프로그램 폴더에서 열어 주세요.',
 } as const;
 
 /** 까는 동안의 말. 우분투는 운영체제가 암호를 묻는데, 그 창이 뒤에 뜨면 까닭 없이 멈춘 것처럼 보인다. */
@@ -56,6 +62,13 @@ export function notesTitle(latest: string): string {
 /** 새 판으로 처음 켠 알약. 조사는 버전 끝 숫자를 읽는 대로 고른다: 영·삼·육 뒤에는 "으로", 나머지(받침이 없거나 ㄹ)는 "로". */
 export function arrivedText(version: string): string {
   return `${version}${/[036]$/.test(version) ? '으로' : '로'} 바뀌었습니다 · 바뀐 것 보기`;
+}
+
+/** 옮기지 못한 까닭. 지금 앱은 그대로 돈다. */
+export function relocateErrorText(code: ErrorCode): string {
+  if (code === 'UPDATE_BUSY') return updateErrorText(code);
+  if (code === 'UPDATE_MOVE_DENIED') return '응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.';
+  return '옮기지 못했습니다. Finder에서 빛글을 응용 프로그램 폴더로 끌어다 놓고, 거기서 열어 주세요.';
 }
 
 export function updateErrorText(code: ErrorCode): string {

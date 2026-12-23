@@ -140,6 +140,8 @@ export interface AppBackend extends Backend {
   updateAuto(on: boolean): Promise<UpdateStatus>;
   /** 받은 파일을 다시 확인하고 깐다. 끝나면 `installed`. */
   updateInstall(): Promise<UpdateStatus>;
+  /** `misplaced`인 맥 앱을 응용 프로그램 폴더로 옮긴다. 성공한 뒤 다시 켜면 옮긴 자리의 앱이 열린다. */
+  updateRelocate(): Promise<UpdateStatus>;
 }
 
 /** `ai_cancel`이 그만둘 것. */
@@ -499,6 +501,7 @@ export function createBackend(): AppBackend {
     updateCheck: () => call<UpdateStatus>('update_check', {}),
     updateAuto: (on: boolean) => call<UpdateStatus>('update_auto', { on }),
     updateInstall: () => call<UpdateStatus>('update_install', {}),
+    updateRelocate: () => call<UpdateStatus>('update_relocate', {}),
     // ---- 첫 바퀴 B4 PDF·인쇄 ----
     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),
     pdfSaveDialog: async (docId: DocId, range?: string) => {

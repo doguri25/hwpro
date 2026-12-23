@@ -10,6 +10,10 @@
 //! 식별자 확인 → `renamex_np(RENAME_SWAP)`로 한 번에 맞바꾼다. 맞바꾸기를 못 하는 파일 시스템이면 옛 앱을 옆으로 옮기고
 //! 새 앱을 넣고, 넣지 못하면 옛 앱을 되돌린다. 되돌리기까지 실패하면 옛 앱이 든 폴더를 지우지 않는다.
 //! 앱을 응용 프로그램 폴더로 옮기지 않고 열었으면(`AppTranslocation`, dmg 안 `/Volumes/`) 바꿀 수 없으므로 `UPDATE_MOVE_APP`.
+//!
+//! **맥, 옮기기**(`relocate`): 그런 자리에서 연 앱을 응용 프로그램 폴더로 베껴 넣는다. 그 폴더의 스테이징에 `ditto`로 베끼고 →
+//! 격리 표시를 떼고 → 설치와 같은 `codesign` 확인을 거쳐 → 그 자리가 비었으면 덮어쓰지 않는 이름 바꾸기로, 빛글이 있으면
+//! 설치와 같은 맞바꾸기로 넣는다. 그 자리의 것이 빛글이 아니면 건드리지 않는다. 원본은 지우지 않는다.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -134,26 +138,86 @@ fn app_bundle(exe: &Path) -> Result<PathBuf, ErrorCode> {
     bundle_of(exe).ok_or(ErrorCode::UpdateMoveApp)
 }
 
+/// 맥에서 업데이트할 수 없는 자리의 앱인가(dmg 안, 내려받은 뒤 옮기지 않고 연 것).
+pub(super) fn misplaced(target: Target, exe: &Path) -> bool {
+    target.is_macos() && app_bundle(exe).is_err()
+}
+
+/// 지금 도는 앱 묶음을 `apps`(응용 프로그램 폴더)로 옮긴다(베낀다). 끝나면 새 자리의 실행 파일.
+pub(super) fn relocate(exe: &Path, apps: &Path, runner: &dyn CmdRunner) -> Result<PathBuf, ErrorCode> {
+    relocate_with(exe, apps, runner, &SystemMover)
+}
+
+fn relocate_with(exe: &Path, apps: &Path, runner: &dyn CmdRunner, mover: &dyn Mover) -> Result<PathBuf, ErrorCode> {
+    let app = bundle_of(exe).filter(|a| is_real_dir(a)).ok_or(ErrorCode::UpdateFailed)?;
+    let (Some(name), Some(program)) = (app.file_name(), exe.file_name()) else { return Err(ErrorCode::UpdateFailed) };
+    let place = apps.join(name);
+    let occupied = match std::fs::symlink_metadata(&place) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Ok(m) if m.is_dir() => true,
+        // 파일, 링크, 볼 수 없는 것.
+        _ => return Err(ErrorCode::UpdateFailed),
+    };
+    // 그 자리에 다른 앱이 있으면 베끼기 전에 그만둔다.
+    if occupied {
+        verify_app(runner, &place).map_err(|_| ErrorCode::UpdateFailed)?;
+    }
+    let mut stage = Stage::new(apps, KeepOld::Yes).map_err(|e| denied_or_failed(&e))?;
+    let fresh = stage.new_dir()?.join(name);
+    let (Some(from), Some(copy)) = (app.to_str(), fresh.to_str()) else { return Err(ErrorCode::UpdateFailed) };
+    run_ok(runner, "/usr/bin/ditto", &[from, copy]).map_err(|_| ErrorCode::UpdateFailed)?;
+    // 사용자가 이미 열기를 허락해 지금 돌고 있는 앱이다. 표시가 남으면 새 자리에서도 읽기 전용 자리로 옮겨져 열린다.
+    let _ = run_ok(runner, "/usr/bin/xattr", &["-dr", "com.apple.quarantine", copy]);
+    verify_app(runner, &fresh)?;
+    if occupied {
+        swap_in(&mut stage, &fresh, &place, mover)?;
+    } else {
+        mover.rename_new(&fresh, &place).map_err(|_| ErrorCode::UpdateFailed)?;
+    }
+    Ok(place.join("Contents/MacOS").join(program))
+}
+
+/// 응용 프로그램 폴더에 스테이징 폴더를 만들지 못한 까닭.
+fn denied_or_failed(e: &io::Error) -> ErrorCode {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => ErrorCode::UpdateMoveDenied,
+        _ => ErrorCode::UpdateFailed,
+    }
+}
+
 /// 폴더 옮기기. 시험이 실패를 흉내 내려고 갈라 둔다.
 trait Mover {
     /// 두 폴더를 한 번에 맞바꾼다. 못 하는 곳이면 오류(아무것도 바뀌지 않는다).
     fn swap(&self, a: &Path, b: &Path) -> io::Result<()>;
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// 그 자리에 아무것도 없을 때만 옮긴다(빈 폴더도 덮어쓰지 않는다).
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;
 }
 
 struct SystemMover;
 
+/// 깃발을 준 이름 바꾸기(맥 `renamex_np`, 우분투 `renameat2`).
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+fn rename_with(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: 둘 다 이 부름이 끝날 때까지 사는 NUL로 끝나는 문자열이다.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) };
+    // SAFETY: 위와 같다.
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), flags) };
+    match done {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 impl Mover for SystemMover {
     #[cfg(target_os = "macos")]
     fn swap(&self, a: &Path, b: &Path) -> io::Result<()> {
-        use std::os::unix::ffi::OsStrExt;
-        let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
-        let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
-        // SAFETY: 둘 다 이 부름이 끝날 때까지 사는 NUL로 끝나는 문자열이다.
-        match unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
+        rename_with(a, b, libc::RENAME_SWAP)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -164,6 +228,18 @@ impl Mover for SystemMover {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)
     }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        return rename_with(from, to, libc::RENAME_EXCL);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        return rename_with(from, to, libc::RENAME_NOREPLACE);
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+        {
+            let _ = (from, to);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
 }
 
 /// 스테이징 폴더. 떨어질 때 통째로 지운다. `keep`이면(옛 앱을 되돌리지 못해 안에 들어 있으면) 지우지 않는다.
@@ -172,13 +248,22 @@ struct Stage {
     keep: bool,
 }
 
+/// 오래된 스테이징 폴더에 되돌리지 못한 앱(`old.app`)이 들어 있으면 남기는가.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeepOld {
+    /// 응용 프로그램 폴더 밖에서 옮겨 올 때: 그것이 하나뿐인 앱일 수 있다.
+    Yes,
+    /// 그 옆에서 도는 앱을 바꿀 때: 지금 앱이 제자리에 있으므로 쓰지 않는 것이다.
+    No,
+}
+
 impl Stage {
-    fn new(parent: &Path) -> Result<Stage, ErrorCode> {
-        remove_stale_stages(parent);
+    fn new(parent: &Path, keep_old: KeepOld) -> io::Result<Stage> {
+        remove_stale_stages(parent, keep_old);
         let dir = parent.join(format!("{STAGE_PREFIX}{}", std::process::id()));
         // 같은 번호의 남은 것(앞서 실패한 설치가 지우지 못한 것 등). 옛 앱이 든 것일 수 있으면 건드리지 않는다.
         if dir.join(OLD_APP).exists() {
-            return Err(ErrorCode::UpdateFailed);
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
         let _ = std::fs::remove_dir_all(&dir);
         let mut b = std::fs::DirBuilder::new();
@@ -187,12 +272,15 @@ impl Stage {
             use std::os::unix::fs::DirBuilderExt;
             b.mode(0o700);
         }
-        b.create(&dir).map_err(|e| match e.kind() {
-            // dmg처럼 읽기 전용 자리에서 연 앱.
-            io::ErrorKind::ReadOnlyFilesystem => ErrorCode::UpdateMoveApp,
-            _ => ErrorCode::UpdateFailed,
-        })?;
+        b.create(&dir)?;
         Ok(Stage { dir, keep: false })
+    }
+
+    /// 새 앱을 풀거나 베낄 빈 폴더.
+    fn new_dir(&self) -> Result<PathBuf, ErrorCode> {
+        let dir = self.dir.join(NEW_DIR);
+        std::fs::create_dir(&dir).map_err(|_| ErrorCode::UpdateFailed)?;
+        Ok(dir)
     }
 }
 
@@ -204,9 +292,8 @@ impl Drop for Stage {
     }
 }
 
-/// 꺼졌을 때 남은 스테이징 폴더를 지운다. 지금 앱이 제자리에서 돌고 있으므로(여기까지 왔다) 안에 든 것은 쓰지 않는다.
-/// 다른 사용자가 지금 까는 중일 수 있으므로 오래된 것만 지운다.
-fn remove_stale_stages(parent: &Path) {
+/// 꺼졌을 때 남은 스테이징 폴더를 지운다. 다른 사용자가 지금 까는 중일 수 있으므로 오래된 것만 지운다.
+fn remove_stale_stages(parent: &Path, keep_old: KeepOld) {
     let Ok(rd) = std::fs::read_dir(parent) else { return };
     for e in rd.flatten() {
         let name = e.file_name();
@@ -218,7 +305,8 @@ fn remove_stale_stages(parent: &Path) {
             let m = std::fs::symlink_metadata(e.path()).ok()?;
             Some(m.is_dir() && m.modified().ok()?.elapsed().ok()? > STALE_STAGE)
         };
-        if ours && old() == Some(true) {
+        let holds_app = keep_old == KeepOld::Yes && e.path().join(OLD_APP).exists();
+        if ours && !holds_app && old() == Some(true) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -232,9 +320,12 @@ fn install_app(job: &Install<'_>, app: &Path, mover: &dyn Mover) -> Result<(), E
     if !is_real_dir(app) {
         return Err(ErrorCode::UpdateFailed);
     }
-    let mut stage = Stage::new(parent)?;
-    let new_dir = stage.dir.join(NEW_DIR);
-    std::fs::create_dir(&new_dir).map_err(|_| ErrorCode::UpdateFailed)?;
+    let mut stage = Stage::new(parent, KeepOld::No).map_err(|e| match e.kind() {
+        // dmg처럼 읽기 전용 자리에서 연 앱.
+        io::ErrorKind::ReadOnlyFilesystem => ErrorCode::UpdateMoveApp,
+        _ => ErrorCode::UpdateFailed,
+    })?;
+    let new_dir = stage.new_dir()?;
     let (file, dir) = match (job.file.to_str(), new_dir.to_str()) {
         (Some(f), Some(d)) => (f, d),
         _ => return Err(ErrorCode::UpdateFailed),
@@ -243,16 +334,25 @@ fn install_app(job: &Install<'_>, app: &Path, mover: &dyn Mover) -> Result<(), E
     run_ok(job.runner, "/usr/bin/env", &["LC_ALL=en_US.UTF-8", "/usr/bin/tar", "-xzf", file, "-C", dir])
         .map_err(|_| ErrorCode::UpdateFailed)?;
     let fresh = only_app(&new_dir).ok_or(ErrorCode::UpdateRejected)?;
-    let fresh_text = fresh.to_str().ok_or(ErrorCode::UpdateFailed)?;
+    verify_app(job.runner, &fresh)?;
+    swap_in(&mut stage, &fresh, app, mover)
+}
+
+/// 서명이 온전한 빛글인가. 아니면 `UPDATE_REJECTED`, 확인을 돌리지 못했으면 `UPDATE_FAILED`.
+fn verify_app(runner: &dyn CmdRunner, app: &Path) -> Result<(), ErrorCode> {
+    let app = app.to_str().ok_or(ErrorCode::UpdateFailed)?;
     let requirement = format!("=identifier \"{APP_ID}\"");
-    run_ok(job.runner, "/usr/bin/codesign", &["--verify", "--deep", "--strict", "-R", &requirement, fresh_text]).map_err(
-        |ran| if ran { ErrorCode::UpdateRejected } else { ErrorCode::UpdateFailed },
-    )?;
-    if mover.swap(&fresh, app).is_ok() {
+    run_ok(runner, "/usr/bin/codesign", &["--verify", "--deep", "--strict", "-R", &requirement, app])
+        .map_err(|ran| if ran { ErrorCode::UpdateRejected } else { ErrorCode::UpdateFailed })
+}
+
+/// 확인을 마친 새 앱을 이미 있는 앱의 자리에 넣는다: 한 번에 맞바꾸고, 못 하는 곳이면 두 번 이름을 바꾼다.
+fn swap_in(stage: &mut Stage, fresh: &Path, app: &Path, mover: &dyn Mover) -> Result<(), ErrorCode> {
+    if mover.swap(fresh, app).is_ok() {
         return Ok(());
     }
     let old = stage.dir.join(OLD_APP);
-    replace(&fresh, app, &old, mover).map_err(|lost| {
+    replace(fresh, app, &old, mover).map_err(|lost| {
         // 옛 앱을 되돌리지 못했다. 이 폴더를 지우면 앱이 사라지므로 남긴다.
         stage.keep = lost;
         ErrorCode::UpdateFailed
@@ -491,6 +591,13 @@ mod tests {
             }
             std::fs::rename(from, to)
         }
+
+        fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if to.exists() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            self.rename(from, to)
+        }
     }
 
     #[test]
@@ -582,5 +689,257 @@ mod tests {
         m.exe = link.join("Contents/MacOS/bitgeul");
         assert_eq!(m.run(&MacRunner::new(Ok(out(0))), &FakeMover::default()), Err(ErrorCode::UpdateFailed));
         assert_eq!(m.installed(), "옛 판");
+    }
+
+    // ---- 맥: 응용 프로그램 폴더로 옮기기 ----
+
+    /// dmg에서 바로 연 앱과 응용 프로그램 폴더. `installed`가 있으면 그 폴더에 같은 이름의 앱이 이미 있다.
+    struct Dmg {
+        tmp: tempfile::TempDir,
+        exe: PathBuf,
+    }
+
+    fn dmg(installed: Option<&str>) -> Dmg {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("dmg/빛글.app");
+        make_app(&app, "연 판");
+        std::fs::create_dir(tmp.path().join("Applications")).unwrap();
+        if let Some(text) = installed {
+            make_app(&tmp.path().join("Applications/빛글.app"), text);
+        }
+        Dmg { exe: app.join("Contents/MacOS/bitgeul"), tmp }
+    }
+
+    impl Dmg {
+        fn apps(&self) -> PathBuf {
+            self.tmp.path().join("Applications")
+        }
+
+        fn run(&self, r: &MoveRunner, mover: &dyn Mover) -> Result<PathBuf, ErrorCode> {
+            relocate_with(&self.exe, &self.apps(), r, mover)
+        }
+
+        /// 응용 프로그램 폴더의 앱(없으면 `None`)과 그 폴더에 든 이름들. 원본은 늘 그대로여야 한다.
+        fn state(&self) -> (Option<String>, Vec<String>) {
+            assert_eq!(std::fs::read_to_string(&self.exe).unwrap(), "연 판", "원본은 지우거나 바꾸지 않는다");
+            let rd = std::fs::read_dir(self.apps()).unwrap();
+            let names = rd.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            (std::fs::read_to_string(self.apps().join("빛글.app/Contents/MacOS/bitgeul")).ok(), names)
+        }
+    }
+
+    /// `ditto`는 폴더를 진짜로 베끼고, 나머지는 정해 둔 답을 준다.
+    struct MoveRunner {
+        ditto: Option<i32>,
+        xattr: Option<i32>,
+        /// `codesign`의 끝 코드: (베낀 것, 이미 있던 것).
+        codesign: (Option<i32>, Option<i32>),
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl Default for MoveRunner {
+        fn default() -> Self {
+            MoveRunner { ditto: Some(0), xattr: Some(0), codesign: (Some(0), Some(0)), calls: Mutex::default() }
+        }
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let to = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_dir(&e.path(), &to);
+            } else {
+                std::fs::copy(e.path(), to).unwrap();
+            }
+        }
+    }
+
+    impl CmdRunner for MoveRunner {
+        fn run(&self, prog: &str, args: &[&str], _: &[&str]) -> Result<RunOut, ErrorCode> {
+            self.calls.lock().unwrap().push([&[prog], args].concat().iter().map(|s| s.to_string()).collect());
+            let code = match prog {
+                "/usr/bin/ditto" => {
+                    // 실패한 `ditto`도 베끼다 만 것을 남긴다.
+                    if self.ditto.is_some() {
+                        copy_dir(Path::new(args[0]), Path::new(args[1]));
+                    }
+                    self.ditto
+                }
+                "/usr/bin/xattr" => self.xattr,
+                "/usr/bin/codesign" if args[args.len() - 1].contains(STAGE_PREFIX) => self.codesign.0,
+                "/usr/bin/codesign" => self.codesign.1,
+                _ => None,
+            };
+            code.map(out).ok_or(ErrorCode::NotFound)
+        }
+    }
+
+    #[test]
+    fn relocate_puts_a_checked_copy_in_the_empty_place() {
+        let d = dmg(None);
+        let r = MoveRunner::default();
+        let exe = d.apps().join("빛글.app/Contents/MacOS/bitgeul");
+        assert_eq!(d.run(&r, &SystemMover), Ok(exe));
+        assert_eq!(d.state(), (Some("연 판".into()), vec!["빛글.app".into()]));
+        let calls = r.calls.lock().unwrap();
+        let copy = calls[0][2].clone();
+        assert!(Path::new(&copy).starts_with(d.apps()) && copy.contains(STAGE_PREFIX) && copy.ends_with("/new/빛글.app"), "{copy}");
+        let from = d.tmp.path().join("dmg/빛글.app").to_str().unwrap().to_owned();
+        assert_eq!(calls[0], ["/usr/bin/ditto", &from, &copy]);
+        assert_eq!(calls[1], ["/usr/bin/xattr", "-dr", "com.apple.quarantine", &copy]);
+        let requirement = "=identifier \"kr.bitgeul.editor\"";
+        assert_eq!(calls[2], ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, &copy]);
+        assert_eq!(calls.len(), 3);
+    }
+
+    /// 이미 있던 빛글은 맞바꾸기로도, 두 번 이름 바꾸기로도 바뀐다. 격리 표시를 떼지 못한 것은 실패가 아니다.
+    #[test]
+    fn relocate_replaces_our_own_app_both_ways() {
+        for (swap, xattr) in [(true, Some(0)), (false, Some(1)), (false, None)] {
+            let d = dmg(Some("있던 판"));
+            let r = MoveRunner { xattr, ..Default::default() };
+            assert!(d.run(&r, &FakeMover { swap, ..Default::default() }).is_ok());
+            assert_eq!(d.state(), (Some("연 판".into()), vec!["빛글.app".into()]), "{swap} {xattr:?}");
+            let there = d.apps().join("빛글.app");
+            let checked = |c: &Vec<String>| c[0] == "/usr/bin/codesign" && c.last().unwrap() == there.to_str().unwrap();
+            assert!(r.calls.lock().unwrap().iter().any(checked), "있던 앱이 빛글인지 본다");
+        }
+    }
+
+    /// 어느 단계에서 실패해도 이미 있던 앱과 원본이 그대로이고 스테이징이 남지 않는다.
+    #[test]
+    fn relocate_failures_leave_everything_as_it_was() {
+        use ErrorCode::{UpdateFailed, UpdateRejected};
+        let good = MoveRunner::default;
+        let fails = |fail: Vec<usize>| FakeMover { fail, ..Default::default() };
+        for installed in [None, Some("있던 판")] {
+            let cases = [
+                ("ditto가 없음", MoveRunner { ditto: None, ..good() }, fails(vec![]), UpdateFailed),
+                ("베끼다 실패", MoveRunner { ditto: Some(1), ..good() }, fails(vec![]), UpdateFailed),
+                ("베낀 것의 서명이 깨짐", MoveRunner { codesign: (Some(1), Some(0)), ..good() }, fails(vec![]), UpdateRejected),
+                ("codesign이 없음", MoveRunner { codesign: (None, None), ..good() }, fails(vec![]), UpdateFailed),
+                ("첫 이름 바꾸기", good(), fails(vec![1]), UpdateFailed),
+            ];
+            for (what, r, mover, want) in cases {
+                let d = dmg(installed);
+                assert_eq!(d.run(&r, &mover), Err(want), "{what}");
+                let names: Vec<String> = installed.iter().map(|_| "빛글.app".to_owned()).collect();
+                assert_eq!(d.state(), (installed.map(str::to_owned), names), "{what}");
+                // 까닭이 사라지면 다시 해서 된다.
+                assert!(d.run(&good(), &fails(vec![])).is_ok(), "{what}");
+            }
+        }
+        // 있던 앱을 옆으로 옮긴 뒤 새것을 넣지 못함: 되돌린다.
+        let d = dmg(Some("있던 판"));
+        assert_eq!(d.run(&good(), &fails(vec![2])), Err(UpdateFailed));
+        assert_eq!(d.state(), (Some("있던 판".into()), vec!["빛글.app".into()]));
+        // 되돌리지도 못함: 있던 앱이 든 폴더를 지우지 않고, 다음 옮기기도 지우지 않는다.
+        assert_eq!(d.run(&good(), &fails((2..=20).collect())), Err(UpdateFailed));
+        let (none, names) = d.state();
+        assert_eq!((none, names.len()), (None, 1));
+        let kept = d.apps().join(&names[0]).join(OLD_APP).join("Contents/MacOS/bitgeul");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "있던 판");
+        assert_eq!(d.run(&good(), &fails(vec![])), Err(UpdateFailed));
+        assert!(kept.exists());
+    }
+
+    /// 같은 이름의 다른 앱·파일·링크는 건드리지 않는다. 다른 앱이면 베끼지도 않는다.
+    #[test]
+    fn relocate_never_touches_what_is_not_ours() {
+        let d = dmg(Some("남의 앱"));
+        let r = MoveRunner { codesign: (Some(0), Some(3)), ..Default::default() };
+        assert_eq!(d.run(&r, &FakeMover { swap: true, ..Default::default() }), Err(ErrorCode::UpdateFailed));
+        assert_eq!(d.state(), (Some("남의 앱".into()), vec!["빛글.app".into()]));
+        assert!(r.calls.lock().unwrap().iter().all(|c| c[0] == "/usr/bin/codesign"));
+
+        let d = dmg(None);
+        let there = d.apps().join("빛글.app");
+        std::fs::write(&there, "파일").unwrap();
+        assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateFailed));
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "파일");
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&there).unwrap();
+            let other = d.tmp.path().join("다른 자리.app");
+            make_app(&other, "링크 너머");
+            std::os::unix::fs::symlink(&other, &there).unwrap();
+            assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateFailed));
+            assert!(std::fs::symlink_metadata(&there).unwrap().is_symlink());
+            assert_eq!(std::fs::read_to_string(other.join("Contents/MacOS/bitgeul")).unwrap(), "링크 너머");
+        }
+    }
+
+    /// 확인한 뒤 옮기는 사이에 그 자리에 무엇이 생겼어도 덮어쓰지 않는다. 이 기계의 실제 이름 바꾸기로 본다(빈 폴더 포함).
+    #[test]
+    fn rename_new_never_overwrites() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a.app"), tmp.path().join("b.app"));
+        make_app(&from, "새것");
+        std::fs::create_dir(&to).unwrap();
+        assert!(SystemMover.rename_new(&from, &to).is_err());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        std::fs::remove_dir(&to).unwrap();
+        SystemMover.rename_new(&from, &to).unwrap();
+        assert!(!from.exists() && to.join("Contents/MacOS/bitgeul").exists());
+    }
+
+    /// 꺼졌을 때 남은 스테이징에 되돌리지 못한 앱이 들어 있으면, 옮기기는 오래됐어도 지우지 않는다(하나뿐인 앱일 수 있다).
+    #[test]
+    fn relocate_keeps_an_app_left_in_an_old_stage() {
+        let d = dmg(None);
+        let old = std::time::SystemTime::now() - 2 * STALE_STAGE;
+        for (dir, app) in [(".bitgeul-update-1", OLD_APP), (".bitgeul-update-2", "new")] {
+            let dir = d.apps().join(dir);
+            make_app(&dir.join(app), "남은 것");
+            std::fs::File::open(&dir).unwrap().set_modified(old).unwrap();
+        }
+        assert!(d.run(&MoveRunner::default(), &SystemMover).is_ok());
+        let (_, mut names) = d.state();
+        names.sort();
+        assert_eq!(names, [".bitgeul-update-1", "빛글.app"]);
+    }
+
+    /// 관리자가 아니라 응용 프로그램 폴더에 쓸 수 없음.
+    #[test]
+    fn relocate_without_permission_is_told_apart() {
+        for (kind, want) in [
+            (io::ErrorKind::PermissionDenied, ErrorCode::UpdateMoveDenied),
+            (io::ErrorKind::ReadOnlyFilesystem, ErrorCode::UpdateMoveDenied),
+            (io::ErrorKind::NotFound, ErrorCode::UpdateFailed),
+            (io::ErrorKind::StorageFull, ErrorCode::UpdateFailed),
+        ] {
+            assert_eq!(denied_or_failed(&kind.into()), want, "{kind:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let d = dmg(Some("있던 판"));
+            std::fs::set_permissions(d.apps(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            // 관리자(root)로 돌리면 권한이 막지 않으므로 볼 것이 없다.
+            if std::fs::create_dir(d.apps().join("x")).is_err() {
+                assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateMoveDenied));
+                assert_eq!(d.state(), (Some("있던 판".into()), vec!["빛글.app".into()]));
+            }
+            std::fs::set_permissions(d.apps(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // 폴더가 아예 없으면 만들지 않는다.
+        let d = dmg(None);
+        std::fs::remove_dir(d.apps()).unwrap();
+        assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateFailed));
+        assert!(!d.apps().exists());
+    }
+
+    #[test]
+    fn misplaced_is_a_mac_only_notion() {
+        for (exe, want) in [
+            ("/Applications/빛글.app/Contents/MacOS/bitgeul", false),
+            ("/Users/a/Applications/빛글.app/Contents/MacOS/bitgeul", false),
+            ("/Volumes/빛글/빛글.app/Contents/MacOS/bitgeul", true),
+            ("/private/var/folders/x/T/AppTranslocation/1-2/d/빛글.app/Contents/MacOS/bitgeul", true),
+        ] {
+            assert_eq!(misplaced(Target::MacosArm64, Path::new(exe)), want, "{exe}");
+            assert!(!misplaced(Target::Ubuntu2404Amd64, Path::new(exe)));
+        }
     }
 }

@@ -3,8 +3,8 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import { parseCommand, updateCommandItem } from '../chrome/commands';
 import { runFeature, type FeatureCtx } from '../features/barCommands';
-import { UpdateSession } from '../update/updateSession.svelte';
-import { UPDATE_TEXT, updateErrorText } from '../update/updateText';
+import { UpdateSession, type InstallDeps } from '../update/updateSession.svelte';
+import { relocateErrorText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
 import { SETTINGS_SECTIONS } from './sections';
 import UpdateSection from './UpdateSection.svelte';
 
@@ -23,8 +23,9 @@ async function settleUi(): Promise<void> {
   flushSync();
 }
 
-async function mountSection(backend = new FakeBackend()) {
+async function mountSection(backend = new FakeBackend(), deps: InstallDeps | null = null) {
   const session = new UpdateSession(backend, 100_000);
+  session.deps = deps;
   const target = document.createElement('div');
   document.body.append(target);
   const comp = mount(UpdateSection, { target, props: { session } });
@@ -36,7 +37,7 @@ async function mountSection(backend = new FakeBackend()) {
   const q = (id: string) => target.querySelector(`[data-testid="update-${id}"]`);
   const button = (label: string) => [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
   const toggle = () => target.querySelector<HTMLButtonElement>('[role="switch"]')!;
-  return { backend, target, q, button, toggle };
+  return { backend, session, target, q, button, toggle };
 }
 
 describe('설정의 업데이트 구역', () => {
@@ -118,5 +119,51 @@ describe('설정의 업데이트 구역: 이번 판에서 바뀐 것', () => {
     expect(target.textContent).toContain('0.1.0-demo.4에서 바뀐 것');
     expect(target.textContent).not.toContain('이번 판에서 바뀐 것');
     expect(target.textContent).not.toContain('지난 것');
+  });
+});
+
+describe('설정의 업데이트 구역: 깔 수 없는 자리', () => {
+  function deps(log: string[], blocked = false): InstallDeps {
+    return {
+      settle: async () => void log.push('settle'),
+      restart: async () => void log.push('restart'),
+      blocked: () => blocked,
+      say: (m) => void log.push(`say:${m}`),
+    };
+  }
+  function misplaced(): FakeBackend {
+    const backend = new FakeBackend();
+    backend.update = { ...backend.update, misplaced: true };
+    return backend;
+  }
+
+  test('까닭 한 줄과 옮기는 단추, 누르면 알약과 같은 길', async () => {
+    const log: string[] = [];
+    const { backend, q, button } = await mountSection(misplaced(), deps(log));
+    expect(q('misplaced')?.textContent).toBe('지금 자리에서는 새 버전을 깔 수 없습니다.');
+    button('응용 프로그램으로 옮기고 다시 켜기').click();
+    await settleUi();
+    expect(log).toEqual(['settle', 'restart']);
+    expect(backend.calls.filter((c) => c.name === 'update_relocate')).toHaveLength(1);
+  });
+
+  test('실패한 까닭은 이 구역 안에 보인다', async () => {
+    const log: string[] = [];
+    const backend = misplaced();
+    backend.failNextUpdateRelocate('UPDATE_MOVE_DENIED');
+    const { q, button } = await mountSection(backend, deps(log));
+    button(UPDATE_TEXT.relocate).click();
+    await settleUi();
+    expect(q('note')?.textContent).toBe(relocateErrorText('UPDATE_MOVE_DENIED'));
+    expect(log).toEqual(['settle']);
+  });
+
+  test('녹음 중에는 누를 수 없고, 제자리의 앱에는 보이지 않는다', async () => {
+    const { q, button } = await mountSection(misplaced(), deps([], true));
+    expect(button(UPDATE_TEXT.relocateRecording).disabled).toBe(true);
+    expect(q('misplaced')).not.toBeNull();
+    const here = await mountSection();
+    expect(here.q('misplaced')).toBeNull();
+    expect(here.target.textContent).not.toContain('응용 프로그램');
   });
 });
