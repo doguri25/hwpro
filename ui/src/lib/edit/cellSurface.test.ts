@@ -313,6 +313,22 @@ describe('칸 복사·붙여넣기(오른쪽 단추 메뉴)', () => {
     expect((await paste('"a\tb"', at(1, 0)))[1]).toEqual(['"a\tb"', 'E', 'F']);
   });
 
+  test('들여쓴 문장과 번호 목록은 메뉴로 붙여도(글만 읽는다) 그 칸의 글이고 옆 칸은 그대로다', async () => {
+    for (const text of ['\t들여쓴 문장', '1.\t목적\n2.\t범위']) {
+      const s = await setup();
+      board = text;
+      const d = s.box(1, 0);
+      // 가짜는 누른 자리의 칸을 모른다.
+      vi.spyOn(s.fake, 'docHit').mockResolvedValue({ pos: d.start, rect: { page: 0, x: d.x + 2, y: d.y + 2, height: 20 } });
+      await open(s, 1, 0);
+      item(T.paste).click();
+      await s.settle();
+      expect(s.texts()[1].slice(1)).toEqual(['E', 'F']);
+      expect(s.texts()[2]).toEqual(['G', 'H', 'I']);
+      expect(s.texts()[1][0]).toContain(text.split('\n')[0].trim());
+    }
+  });
+
   test('이 앱에서 글로 복사한 여러 줄은 메뉴로 한 열에 붙여도 칸마다 그 글이다', async () => {
     const s = await setup();
     board = '10\n20';

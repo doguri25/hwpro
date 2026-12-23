@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { CLIP_WAIT_MS } from './clipboard';
 import { copyInFlight, copyText, lastCopy, LateCopy, noteCopy } from './copies';
 
+/** 클립보드가 바뀐 횟수를 묻는 명령. 셀 수 없는 곳이면 null을 답한다. */
+let changes: () => Promise<number | null> = async () => null;
+vi.mock('../native', async (original) => ({ ...((await original()) as Record<string, unknown>), clipChanges: () => changes() }));
+
 let board = '';
-const put = async (t: string) => void (board = t);
+const put = async (t: string): Promise<void> => void (board = t);
 /** 밖에서 푸는 약속. */
 function gate<T>() {
   let open: (v: T) => void = () => {};
@@ -12,6 +16,7 @@ function gate<T>() {
 }
 beforeEach(() => {
   board = '';
+  changes = async () => null;
   noteCopy('', false);
 });
 afterEach(() => void vi.useRealTimers());
@@ -23,7 +28,7 @@ function late(write = put) {
   const done = c.follow(p, p.then(async (t) => (t === null ? false : (await c.write(t), true))));
   return { open, done };
 }
-const waiting = async () => (await copyInFlight(() => {})?.()) ?? null;
+const waiting = async () => (await copyInFlight(() => {}, '')?.()) ?? null;
 
 describe('복사의 차례', () => {
   test('늦게 시작한 것이 이미 썼으면 쓰지 않는다. 시작만 하고 쓸 글이 없었으면 앞 것이 남는다', async () => {
@@ -45,7 +50,7 @@ describe('복사의 차례', () => {
     vi.stubGlobal('navigator', { clipboard: { writeText: put } });
     const a = late();
     await copyText('요약');
-    expect(copyInFlight(() => {})).toBeNull();
+    expect(copyInFlight(() => {}, '')).toBeNull();
     a.open('늦은 글');
     await a.done;
     expect([board, lastCopy()]).toEqual(['요약', { text: '요약', cells: false }]);
@@ -73,17 +78,17 @@ describe('복사의 차례', () => {
 
 describe('쓰는 중인 복사를 기다려 붙이기', () => {
   test('쓰는 중인 것이 없거나 더 새 복사가 썼으면 기다리지 않는다', async () => {
-    expect(copyInFlight(() => {})).toBeNull();
+    expect(copyInFlight(() => {}, '')).toBeNull();
     const a = late();
-    expect(copyInFlight(() => {})).not.toBeNull();
+    expect(copyInFlight(() => {}, '')).not.toBeNull();
     noteCopy('사건', false);
-    expect(copyInFlight(() => {})).toBeNull();
+    expect(copyInFlight(() => {}, '')).toBeNull();
     a.open('늦은 글');
     await a.done;
     const b = late();
     b.open('글');
     await b.done;
-    expect(copyInFlight(() => {})).toBeNull();
+    expect(copyInFlight(() => {}, '')).toBeNull();
   });
 
   test('가장 새 것의 글이고, 고른 것이 없던 복사는 앞의 것으로, 모두 그랬으면 주는 글로 넘어간다', async () => {
@@ -102,10 +107,10 @@ describe('쓰는 중인 복사를 기다려 붙이기', () => {
     const c = new LateCopy(put);
     const erased = gate<boolean>();
     void c.follow(Promise.resolve('글'), c.write('글').then(() => erased.p));
-    expect(copyInFlight(() => {})).not.toBeNull();
+    expect(copyInFlight(() => {}, '')).not.toBeNull();
     await new Promise((r) => setTimeout(r));
     expect(board).toBe('글');
-    expect(copyInFlight(() => {})).toBeNull();
+    expect(copyInFlight(() => {}, '')).toBeNull();
     erased.open(true);
   });
 
@@ -113,7 +118,7 @@ describe('쓰는 중인 복사를 기다려 붙이기', () => {
     vi.useFakeTimers();
     late();
     const said = vi.fn();
-    const take = copyInFlight(said)!;
+    const take = copyInFlight(said, '')!;
     await vi.advanceTimersByTimeAsync(CLIP_WAIT_MS * 2);
     expect(said).not.toHaveBeenCalled();
     let got: string | null = null;
@@ -123,5 +128,75 @@ describe('쓰는 중인 복사를 기다려 붙이기', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(got).toBe('');
     expect(said).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('이 앱의 쓰기도 세는 곳(맥)', () => {
+  let n = 0;
+  const own = async (t: string) => {
+    await rest(2);
+    board = t;
+    n++;
+  };
+  const outside = (t: string) => {
+    board = t;
+    n++;
+  };
+  const rest = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** 묻는 데 `ms`가 걸린다. 횟수는 물은 때의 것이다. */
+  const asks = (ms: number) => {
+    changes = () => {
+      const was = n;
+      return rest(ms).then(() => was);
+    };
+  };
+  beforeEach(() => rest(60)); // 앞의 noteCopy가 닿는다
+
+  test('앞선 복사가 쓰는 동안 붙여도, 이 앱이 쓴 것을 밖에서 복사한 것으로 보지 않는다', async () => {
+    for (const ms of [0, 5]) {
+      for (const at of [0, 1, 6, 8]) {
+        asks(ms);
+        board = '옛글';
+        const c = late(own);
+        await rest(20);
+        c.open('늦은 글');
+        await rest(at);
+        const take = copyInFlight(() => {}, '옛글');
+        expect(take ? await take() : board, `${ms}/${at}`).toBe('늦은 글');
+        await c.done;
+      }
+    }
+  });
+
+  test('이 앱이 잇따라 쓴 것은 차례대로, 밖에서 복사한 것은 덮지 않는다', async () => {
+    for (const ms of [0, 5]) {
+      asks(ms);
+      const [a, b] = [late(own), late(own)];
+      await rest(20);
+      a.open('하나');
+      b.open('둘');
+      await Promise.all([a.done, b.done]);
+      expect(board).toBe('둘');
+      const [c, d] = [late(own), late(own)];
+      await rest(20);
+      c.open('셋');
+      await c.done;
+      await rest(20);
+      expect(board).toBe('셋');
+      outside('밖');
+      d.open('넷');
+      await d.done;
+      expect(board).toBe('밖');
+    }
+  });
+
+  test('사건 안에서 쓴 글이 늦게 닿아도 바로 뒤의 늦은 복사를 버리지 않는다', async () => {
+    asks(0);
+    noteCopy('사건', false);
+    setTimeout(() => n++, 10);
+    const c = late(own);
+    c.open('늦은 글');
+    await c.done;
+    expect(board).toBe('늦은 글');
   });
 });

@@ -169,6 +169,15 @@ export async function clipRead(): Promise<string | null> {
   return invoke<string | null>('clip_read');
 }
 
+/**
+ * 운영체제 클립보드가 바뀐 횟수. 글은 읽지 않는다. 앞에 물은 것과 다르면 그 사이 바뀌었다(맥은 이 앱의 쓰기도 세고 리눅스는 밖의
+ * 것만 센다). 셀 수 없으면 null(브라우저, 웨이랜드).
+ */
+export async function clipChanges(): Promise<number | null> {
+  if (!isTauri()) return null;
+  return (await invoke<number | null>('clip_changes')) ?? null;
+}
+
 /** 운영체제 클립보드에 글을 쓴다. 못 쓰면 던진다. */
 export async function clipWrite(text: string): Promise<void> {
   if (!isTauri()) return navigator.clipboard.writeText(text);

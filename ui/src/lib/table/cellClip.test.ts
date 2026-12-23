@@ -106,6 +106,16 @@ describe('붙일 글이 칸 묶음인가', () => {
     expect(block('')).toBeNull();
   });
 
+  test('표가 없고 첫 열이 모두 비었거나 목록 표시뿐이면 글이다(들여쓴 문장, 번호 목록)', () => {
+    for (const text of ['\t들여쓴 문장', '\t첫 줄\n\t둘째 줄', '1.\t목적\r\n2.\t범위\r\n', '•\t가\n•\t나', '가)\t하나\n나)\t둘', '(1)\t하나\n(2)\t둘', '①\t하나\n②\t둘', 'a.\t하나\nb.\t둘', 'iv)\t넷', '-\t하나', '1.1.\t하나\n1.2.\t둘', '○\t하나\n\t이어서'])
+      expect(readClip({ text, html: '' }, null), text).toEqual({ text: text.replace(/\r\n/g, '\n'), block: null });
+    // 표시 없는 숫자나 낱말의 열은 칸이다. 표시가 아닌 첫 칸이 하나라도 있어도 칸이다.
+    for (const text of ['1\t목적\n2\t범위', '가\t1\n나\t2', '\t1월\n매출\t10', '3.5\t1\n4.5\t2', '-3\t1', '1.\t목적\n합계\t2']) expect(block(text), text).not.toBeNull();
+    // 이 앱이 칸으로 복사한 것은 그대로 칸이고, 표가 함께 오면 표를 따른다.
+    expect(block('\tE', '', { text: '\tE', cells: true })).toEqual([['', 'E']]);
+    expect(block('\tE', table(['', 'E']))).toEqual([['', 'E']]);
+  });
+
   test('글과 표가 섞인 웹 글이나 한 칸에 글을 앉힌 웹 쪽은 글이다', () => {
     expect(block('머리\n1\t2\n', `<p>머리</p>${table(['1', '2'])}`)).toBeNull();
     expect(block('첫 줄\n둘째 줄\n셋째 줄', table(['<p>첫 줄</p><p>둘째 줄</p><p>셋째 줄</p>']))).toBeNull();

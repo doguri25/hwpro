@@ -127,6 +127,7 @@ pub fn run() {
             exit::exit_settled,
             exit::restart_app,
             mic::mic_settings,
+            clipboard::clip_changes,
             clipboard::clip_read,
             clipboard::clip_write
         ])
@@ -145,6 +146,7 @@ pub fn run() {
             }
             update::start(app.handle(), &core);
             ime::enable_preedit(app.handle());
+            clipboard::watch();
             Ok(())
         })
         .on_window_event(|window, event| match event {

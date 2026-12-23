@@ -4,7 +4,7 @@ import { flushSync, mount, tick, unmount, type Component } from 'svelte';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocId, EditResult, TableCellBox, TextPos } from '../protocol';
-import { noteCopy } from '../edit/copies';
+import { noteCopy, sawClipboard } from '../edit/copies';
 
 /** 지금 시험이 쓰는 가짜. 앱은 `backend`를 모듈에서 바로 가져오므로 시험마다 갈아 끼운다. */
 let now: FakeBackend;
@@ -23,10 +23,32 @@ export async function fakeModule(original: () => Promise<unknown>): Promise<Reco
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const SIZE = { width: 1000, height: 900 };
 
-/** 화면 크기와 클립보드가 있는 척한다. `board`는 운영체제 클립보드. */
-export function pretend(): { board: string; read: () => Promise<string>; write: (t: string) => Promise<void> } {
-  const os = { board: '', read: async () => os.board, write: async (t: string) => void (os.board = t) };
+/** 운영체제 클립보드. `changes`는 밖에서 바뀐 횟수(`clipChanges`의 답), null이면 셀 수 없는 곳(브라우저)이다. */
+export interface FakeClipboard {
+  board: string;
+  changes: number | null;
+  read: () => Promise<string>;
+  write: (t: string) => Promise<void>;
+  /** 다른 프로그램에 가서 복사하고 돌아온다. */
+  outside: (t: string) => void;
+}
+
+/** 화면 크기와 클립보드가 있는 척한다. */
+export function pretend(): FakeClipboard {
+  const os: FakeClipboard = {
+    board: '',
+    changes: 0,
+    read: async () => os.board,
+    write: async (t) => void (os.board = t),
+    outside: (t) => {
+      window.dispatchEvent(new Event('blur'));
+      os.board = t;
+      if (os.changes !== null) os.changes++;
+      window.dispatchEvent(new Event('focus'));
+    },
+  };
   noteCopy('', false);
+  sawClipboard('');
   vi.stubGlobal('ResizeObserver', class {
     constructor(private cb: ResizeObserverCallback) {}
     observe(el: Element) { this.cb([{ target: el } as ResizeObserverEntry], this as unknown as ResizeObserver); }
@@ -205,6 +227,8 @@ export function tabApps() {
     os = pretend();
   });
   afterEach(async () => {
+    // 밀린 일을 다 하게 한다: 끝나지 않은 편집 세션은 다음 시험의 같은 번호 문서를 붙든다.
+    if (vi.isFakeTimers()) for (let i = 0; i < 60; i++) await vi.advanceTimersByTimeAsync(2_000);
     vi.useRealTimers();
     for (const s of open) await s.close();
     open = [];

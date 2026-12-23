@@ -32,6 +32,7 @@
   import { stageGlyphs } from './lib/stage/glyphs';
   import { shownPage } from './lib/stage/pageTotal';
   import DocView, { type ViewState } from './lib/view/DocView.svelte';
+  import { noteFieldCopy } from './lib/edit/copies';
   import { DocViews, STUCK_TEXT } from './lib/view/docViews.svelte';
   import DocPills from './lib/chrome/DocPills.svelte';
   import UpdatePill from './lib/chrome/UpdatePill.svelte';
@@ -1418,6 +1419,8 @@
   bind:innerWidth
   onkeydowncapture={() => inputs++}
   onpointerdowncapture={() => inputs++}
+  oncopy={noteFieldCopy}
+  oncut={noteFieldCopy}
   {onkeydown}
   ondragover={(e) => e.preventDefault()}
   ondrop={(e) => e.preventDefault()}

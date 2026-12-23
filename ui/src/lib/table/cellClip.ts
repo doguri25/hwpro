@@ -129,11 +129,15 @@ const fits = (rows: Block, grid: Block, broken: boolean): boolean =>
     }),
   );
 
+/** 빈칸이거나 목록 표시뿐인 첫 칸: `1.` `(가)` `iv)` `1.2.` `①` `•`. 표시 없는 숫자나 낱말은 아니다. */
+const MARK = /^(?:|\(?(?:\d{1,3}(?:[.-]\d{1,3})*|[가-힣ㄱ-ㅎa-zA-Z]|[ivxlcdm]+|[IVXLCDM]+)[.)]|[\u2460-\u24ff\u2776-\u2793\u3200-\u321e\u3260-\u327b]|[-–—*•·‧∙●○◦■□▪▫◆◇▶▷►▸➢✓✔※o\uf000-\uf0ff])$/;
+
 /**
  * 클립보드에서 읽은 것. `block`은 칸 묶음(줄마다 칸 수를 맞춘 것), 묶음이 아니면 null이고 `text`를 글로 붙인다.
  *
  * HTML이 있으면 그것이 표 하나뿐일 때만 묶음이다. 글이 그 표의 격자와 같으면 글을 쓰고(빈칸과 탭이 그대로다), 어긋나면 격자를
- * 믿는다. HTML이 없으면 모든 줄의 칸 수가 같고 둘 이상일 때 묶음이고, 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
+ * 믿는다. HTML이 없으면 모든 줄의 칸 수가 같고 둘 이상일 때 묶음이다. 다만 첫 칸이 모두 비었거나 목록 표시뿐이면 들여쓴 문장이나
+ * 번호 목록이다(오른쪽 단추 메뉴는 글만 읽는다). 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
  */
 export function readClip(data: { text: string; html: string }, last: LastCopy | null): { text: string; block: Block | null } {
   const raw = normalizeNewlines(data.text);
@@ -159,7 +163,8 @@ export function readClip(data: { text: string; html: string }, last: LastCopy | 
   // 여느 글(대부분)은 나눠 보지 않는다.
   if (mine ? !mine.cells : !raw.includes('\t')) return none;
   const rows = parseTsv(raw);
-  return mine || (rows[0].length > 1 && rows.every((r) => r.length === rows[0].length)) ? shape(rows) : none;
+  if (mine) return shape(rows);
+  return rows[0].length > 1 && rows.every((r) => r.length === rows[0].length) && !rows.every((r) => MARK.test(r[0].trim())) ? shape(rows) : none;
 }
 
 // ---- 칸에 나눠 넣기 ----
