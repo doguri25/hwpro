@@ -70,11 +70,14 @@ for (const ext of ['hwp', 'hwpx']) {
     const path = await workCopy(request, `boxes.${ext}`, `box-find-${ext}`);
     await openForEdit(page, theme, path);
     await bar(page).fill('"상자');
-    await expect(page.getByTestId('find-count')).toHaveText('1 / 4');
+    await expect(page.getByTestId('find-count')).toHaveText('1 / 6 · 글상자');
+    // 칸 안에 든 상자의 글과 상자의 캡션은 잠긴 곳이다. 글 자리가 아니라 표시는 없다.
+    await expect(page.getByTestId('find-where')).toHaveText('글상자 5곳 · 캡션 1곳 · 잠긴 2곳');
     await expect(page.getByTestId('find-mark')).toHaveCount(4);
     await bar(page).fill('"상자" "네모"');
-    await expect(page.getByTestId('find-count')).toHaveText('1 / 4');
+    await expect(page.getByTestId('find-count')).toHaveText('1 / 6 · 글상자');
     await bar(page).press('Enter');
+    await expect(notice(page)).toHaveText('4곳을 바꿨습니다(글상자 4곳). 잠긴 2곳은 그대로입니다.');
     await expect.poll(() => flat(page)).toContain('네모첫째');
     await expect.poll(() => flat(page)).toContain('줄안네모');
     // 칸 안에 든 상자는 아직 고치지 않는다.
