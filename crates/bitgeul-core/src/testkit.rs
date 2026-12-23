@@ -1192,6 +1192,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `letter-locked.hwpx`: `locked_letter_fixture()` — 찾은 곳 하나가 잠긴 공문.
 /// - `margin-table.hwp`·`.hwpx`: `margin_table_fixture(false/true)` — 머리말·꼬리말 안의 표 장면.
 /// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
+/// - `wide.hwp`·`.hwpx`: `wide_fixture(false/true, 3, ..)` — 머리말·꼬리말·각주까지 찾는 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1222,6 +1223,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("margin-table.hwpx", margin_table_fixture(true)),
         ("cell-note.hwp", cell_note_fixture(false, false)),
         ("cell-note.hwpx", cell_note_fixture(true, false)),
+        ("wide.hwp", wide_fixture(false, 3, |_| {})),
+        ("wide.hwpx", wide_fixture(true, 3, |_| {})),
         ("boxes.hwp", box_fixture(false, false)),
         ("boxes.hwpx", box_fixture(true, true)),
         ("memo-link.hwp", memo_link_fixture(false)),
@@ -1537,6 +1540,34 @@ impl ZoneSpot {
             }
         }
     }
+}
+
+/// 구역의 머리말(`header`)이나 꼬리말을 만들고 글을 넣는다. `apply`는 0 양쪽, 1 짝수, 2 홀수.
+pub fn put_margin(d: &mut DocumentCore, section: usize, header: bool, apply: u8, text: &str) {
+    d.create_header_footer_native(section, header, apply).expect("머리말 만들기");
+    d.insert_text_in_header_footer_native(section, header, apply, 0, 0, text).expect("머리말 글");
+}
+
+/// 구역 0의 본문 문단 `para`의 글자 1에 각주를 달고 글을 넣는다. 그 문단에 각주가 없어야 한다.
+pub fn put_note(d: &mut DocumentCore, para: usize, text: &str) {
+    use rhwp::model::control::Control;
+
+    d.insert_footnote_native(0, para, 1).expect("각주 넣기");
+    let c = d.document().sections[0].paragraphs[para].controls.iter().position(|c| matches!(c, Control::Footnote(_))).expect("각주");
+    d.insert_text_in_footnote_native(0, para, c, 0, 2, text).expect("각주 글");
+}
+
+/// `EditFixture::Plain`(쪽마다 열 문단, "빛글 시험 …")에 모든 쪽의 머리말 "시험 머리말"과 꼬리말 "시험 꼬리말", 문단 2와 4의 각주("시험
+/// 각주", "둘째 시험 각주")를 더하고 `f`로 고친 문서.
+pub fn wide_fixture(hwpx: bool, pages: u32, f: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
+    let mut doc = build_edit(EditFixture::Plain { pages });
+    put_margin(&mut doc, 0, true, 0, "시험 머리말");
+    put_margin(&mut doc, 0, false, 0, "시험 꼬리말");
+    put_note(&mut doc, 2, "시험 각주");
+    put_note(&mut doc, 4, "둘째 시험 각주");
+    f(&mut doc);
+    doc.document_mut().sections.iter_mut().for_each(|s| s.raw_stream = None);
+    if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기")
 }
 
 /// `EditFixture::Table`에 머리말(문단 0 "머리말 글", 문단 1 표), 꼬리말("꼬리말 글"), 본문 문단 2의 각주("각주 글")와 미주, 칸 3 안의

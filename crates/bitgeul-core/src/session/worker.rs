@@ -27,7 +27,7 @@ use crate::engine::{Brush, DocEngine, EngineError};
 use crate::fsio;
 use crate::history;
 use crate::protocol::{
-    Caret, CaretAt, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindRange, FindRects,
+    Caret, CaretAt, CaretSpot, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
     DocCatalog, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, TextPos, ZoneInfo,
 };
@@ -48,9 +48,9 @@ pub type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub(crate) enum Job {
     /// 쪽 SVG와 그릴 때의 수정 번호.
     Svg(u32, Reply<(Arc<str>, u64)>),
-    Edit { cmds: Vec<EditCmd>, reply: Reply<EditResult> },
-    Undo(Reply<Option<EditResult>>),
-    Redo(Reply<Option<EditResult>>),
+    Edit { cmds: Vec<EditCmd>, caret: Option<CaretSpot>, reply: Reply<EditResult> },
+    Undo { caret: Option<CaretSpot>, reply: Reply<Option<EditResult>> },
+    Redo { caret: Option<CaretSpot>, reply: Reply<Option<EditResult>> },
     Compose { at: TextPos, after: Option<u32>, text: String, reply: Reply<EditResult> },
     Hit { page: u32, x: f32, y: f32, reply: Reply<Option<Caret>> },
     Caret { pos: TextPos, after: Option<u32>, reply: Reply<Option<CaretAt>> },
@@ -58,7 +58,7 @@ pub(crate) enum Job {
     Move { pos: TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
     /// 찾기(M3b). 조합 칸을 비우거나 기준을 만들다 보기만으로 바뀔 수 있어 편집처럼 상태를 새로 적는다.
-    Find { query: String, reply: Reply<FindResult> },
+    Find { query: String, options: FindOptions, reply: Reply<FindResult> },
     /// 그림 올리기(M3c). 그림 표에만 담고 문서는 바꾸지 않는다.
     PutPicture { bytes: Vec<u8>, reply: Reply<PicInfo> },
     /// 쪽 그림 목록(M3c). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
@@ -78,7 +78,7 @@ pub(crate) enum Job {
     Memos(Reply<DocMemos>),
     LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
-    FindRects { ranges: Vec<FindRange>, reply: Reply<FindRects> },
+    FindRects { ranges: Vec<FindRange>, pages: Option<(u32, u32)>, reply: Reply<FindRects> },
     /// 지난 모습의 견주는 줄과 지금 문서를 견준다(M3g). 문서를 바꾸지 않는다. 답의 `version`은 부른 쪽이 채운다.
     HistoryDiff { past: Arc<Vec<String>>, reply: Reply<HistoryDiff> },
     /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
@@ -125,7 +125,7 @@ impl Job {
             Job::Edit { reply, .. } | Job::Compose { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
-            Job::Undo(reply) | Job::Redo(reply) => {
+            Job::Undo { reply, .. } | Job::Redo { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::Hit { reply, .. } => {
@@ -583,12 +583,12 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 job.refuse(ErrorCode::NotReady);
                 continue;
             }
-            job @ (Job::Edit { .. } | Job::Compose { .. } | Job::Undo(_) | Job::Redo(_)) if paused > 0 => {
+            job @ (Job::Edit { .. } | Job::Compose { .. } | Job::Undo { .. } | Job::Redo { .. }) if paused > 0 => {
                 job.refuse(ErrorCode::NotReady);
                 continue;
             }
             // 닫은 뒤에도 닫기 전에 보낸 편집은 한다(마지막 글자를 잃지 않게). 닫기의 저장이 그 뒤에 온다.
-            job @ (Job::Edit { .. } | Job::Undo(_) | Job::Redo(_)) => job,
+            job @ (Job::Edit { .. } | Job::Undo { .. } | Job::Redo { .. }) => job,
             job if shared.is_closed() => {
                 job.refuse(ErrorCode::UnknownDoc);
                 continue;
@@ -602,7 +602,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Svg(page, reply) => {
                 run_job(id, &mut engine, shared, reply, |e| Ok((e.render_svg(page)?, e.revision())))
             }
-            Job::Edit { cmds, reply } => run_job(id, &mut engine, shared, reply, |e| {
+            Job::Edit { cmds, caret, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 // 찾아 바꾸기만 `ReplaceRange`를 보낸다. 그 밖의 편집은 직접 고침.
                 let source = if cmds.iter().any(|c| matches!(c, EditCmd::ReplaceRange { .. })) {
                     HistorySource::Replace
@@ -611,20 +611,20 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 };
                 // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
                 let r = super::source::check_edit(side.kind(), e, cmds)
-                    .and_then(|cmds| e.apply(&cmds, now()))
+                    .and_then(|cmds| e.apply_held(&cmds, caret.as_ref(), now()))
                     .map(|r| with_id(r, id));
                 note_source(e, revision, side, source);
                 publish(shared, e, revision, side);
                 r
             }),
-            Job::Undo(reply) => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.undo(now()).map(|r| r.map(|r| with_id(r, id)));
+            Job::Undo { caret, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.undo_held(caret.as_ref(), now()).map(|r| r.map(|r| with_id(r, id)));
                 note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
                 r
             }),
-            Job::Redo(reply) => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.redo(now()).map(|r| r.map(|r| with_id(r, id)));
+            Job::Redo { caret, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.redo_held(caret.as_ref(), now()).map(|r| r.map(|r| with_id(r, id)));
                 note_source(e, revision, side, HistorySource::Typed);
                 publish(shared, e, revision, side);
                 r
@@ -648,8 +648,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |e| e.move_from(&pos, after, motion, preferred_x))
             }
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
-            Job::Find { query, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.find(&query).map(|mut r| {
+            Job::Find { query, options, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.find_with(&query, &options).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });
@@ -674,8 +674,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let address = super::source::link_at(side.kind(), e, page, x, y)?;
                 Ok(address.map(crate::link::describe))
             }),
-            Job::FindRects { ranges, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                e.find_rects(&ranges).map(|mut r| {
+            Job::FindRects { ranges, pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                e.find_rects_on(&ranges, pages).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 })

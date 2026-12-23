@@ -34,11 +34,12 @@ use rhwp::DocumentCore;
 
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
+use super::held;
 use super::hold;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
-use crate::protocol::{EditCmd, ErrorCode, PicName, TextPos};
+use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
@@ -80,6 +81,8 @@ pub(crate) struct Group {
     pub after: JournalSnapshot,
     pub caret_before: TextPos,
     pub last_ms: u64,
+    /// 커서를 지키는 묶음(`held.rs`).
+    pub held: bool,
 }
 
 impl Default for UndoStack {
@@ -227,9 +230,23 @@ impl UndoStack {
                 top.after = after;
                 top.last_ms = now_ms;
             }
-            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms }),
+            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms, held: false }),
         }
         self.enforce_limits(core);
+    }
+
+    /// 방금 기록한 묶음은 커서를 지킨다.
+    pub(crate) fn hold_last(&mut self) {
+        if let Some(top) = self.undo.last_mut() {
+            top.held = true;
+        }
+    }
+
+    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 커서를 지키는 것이면, 지금 `spot`에 있는 커서가 그 뒤에 있을 자리.
+    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot) -> Option<CaretSpot> {
+        let g = if redo { self.redo.last() } else { self.undo.last() }.filter(|g| g.held)?;
+        let cmds = g.items.iter().map(|a| &a.forward);
+        Some(if redo { held::follow(spot, cmds, false) } else { held::follow(spot, cmds.rev(), true) })
     }
 
     /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한

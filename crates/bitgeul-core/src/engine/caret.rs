@@ -40,6 +40,7 @@ use super::edit::{positions_of, split_slot, EndKeep};
 use super::error::EngineError;
 use super::place::page_range;
 use self::zone::Margin;
+pub(crate) use self::zone::{Pages, Trees};
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -617,23 +618,29 @@ impl DocEngine {
     pub fn select(&mut self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
         self.note_place(anchor);
         self.settle();
-        self.selection_of(anchor, focus)
+        self.selection_of(anchor, focus, None, &mut Trees::default())
     }
 
-    /// `select`에서 들어온 쪽을 잊는 일만 뺀 것(찾은 곳 네모가 쓴다).
-    pub(crate) fn selection_of(&self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
+    /// `select`에서 들어온 쪽을 잊는 일만 뺀 것(찾은 곳 네모가 쓴다). `pages`는 머리말·꼬리말의 네모를 볼 쪽이다(`margin_boxes`).
+    pub(crate) fn selection_of(
+        &self,
+        anchor: &TextPos,
+        focus: &TextPos,
+        pages: Option<(u32, u32)>,
+        trees: &mut Trees,
+    ) -> Result<Selection, EngineError> {
         let focus = clamp_to_container(&self.core, anchor, focus)?;
         if let Some(m) = Margin::of(&self.core, anchor) {
-            let rects = self.margin_boxes(&m, anchor, &focus);
+            let rects = self.margin_boxes(&m, anchor, &focus, pages, trees);
             return Ok(Selection { anchor: anchor.clone(), focus, rects, zone: caret_zone(&self.core, anchor) });
         }
         if let Some(n) = Note::of(&self.core, anchor) {
             let (anchor, focus) = (note::after_number(&self.core, anchor), note::after_number(&self.core, &focus));
-            let rects = self.note_boxes(&n, &anchor, &focus);
+            let rects = self.note_boxes(&n, &anchor, &focus, trees);
             return Ok(Selection { zone: caret_zone(&self.core, &anchor), anchor, focus, rects });
         }
         if boxed::is_in(&self.core, anchor) {
-            let rects = self.box_boxes(anchor, &focus);
+            let rects = self.box_boxes(anchor, &focus, trees);
             return Ok(Selection { zone: caret_zone(&self.core, anchor), anchor: anchor.clone(), focus, rects });
         }
         let selection = NativeTextSelection { anchor: to_native(anchor), focus: to_native(&focus) };

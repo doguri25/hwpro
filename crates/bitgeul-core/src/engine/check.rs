@@ -1,5 +1,6 @@
 //! 공문 표기 검사(두 번째 바퀴 K1)에 문서의 글을 건네고, 찾은 곳에 문서 자리·잠김·쪽을 붙인다.
-//! 규칙은 모두 `crate::check`에 있다. 걷는 차례는 찾기(`find.rs`)와 같다(문단 글 → 그 문단의 표 칸 문단).
+//! 규칙은 모두 `crate::check`에 있다. 본문과 표 칸만 걷는다(문단 글 → 그 문단의
+//! 표 칸 문단). 찾기(`find.rs`)와 달리 머리말·각주·글상자의 글은 보지 않는다.
 
 use rhwp::model::control::Control;
 use rhwp::model::document::Document;

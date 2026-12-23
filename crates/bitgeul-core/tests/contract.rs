@@ -8,8 +8,8 @@ use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
     SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
-    EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
-    FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
+    EditArgs, EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
+    FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicRef, PickedFile, PickedPictures, PicturesArgs, Placement,
@@ -386,6 +386,8 @@ fn find_result() -> FindResult {
             page: Some(0),
             last_page: Some(0),
             locked: false,
+            zone: None,
+            hidden: false,
         }],
     }
 }
@@ -419,6 +421,26 @@ fn links() -> Vec<LinkAt> {
         LinkAt { address: "file:///home/a.hwp".into(), url: None, host: None, odd: false },
         LinkAt { address: "https://example.com⁄a.example.net/".into(), url: None, host: None, odd: true },
     ]
+}
+/// 본문 밖에서 찾은 곳: 종류마다 하나. 어느 쪽에도 안 보이는 머리말만 `hidden` 키가 있고, 캡션은 자리의 `cell`이 `CAPTION_STEP`이다.
+fn find_zones() -> Vec<FindMatch> {
+    [
+        (FindZone::Header, 0, false),
+        (FindZone::Footer, 0, false),
+        (FindZone::Footnote, 0, false),
+        (FindZone::Endnote, 0, true),
+        (FindZone::TextBox, 1, false),
+        (FindZone::Caption, CAPTION_STEP, true),
+    ]
+    .into_iter()
+    .zip(2..)
+    .map(|((zone, cell, locked), control)| {
+        let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![CellStep { control, cell, para: 0 }] };
+        let hidden = zone == FindZone::Header;
+        let page = (!hidden).then_some(1);
+        FindMatch { start: at(3), end: at(5), text: "시험".into(), page, last_page: page, locked, zone: Some(zone), hidden }
+    })
+    .collect()
 }
 fn check_result() -> CheckResult {
     CheckResult {
@@ -488,6 +510,7 @@ fn edit_result() -> EditResult {
             ControlShift { at: PicRef { section: 0, para: 0, cell: vec![], control: 3 }, delta: -1 },
             ControlShift { at: PicRef { section: 0, para: 0, cell: vec![], control: 2 }, delta: 1 },
         ],
+        held_caret: false,
     }
 }
 /// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
@@ -741,6 +764,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
         ("edit_cmds.json", j(&edit_cmds())),
         ("find_result.json", j(&find_result())),
+        ("find_zones.json", j(&find_zones())),
         ("find_rects.json", j(&find_rects())),
         ("check_result.json", j(&check_result())),
         ("doc_memos.json", j(&doc_memos())),
@@ -1208,7 +1232,38 @@ fn find_args_shapes() {
     assert!(a.ranges.is_empty());
     assert!(serde_json::from_str::<FindArgs>(r#"{"docId":"d1"}"#).is_err());
     let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험"}"#).unwrap();
-    assert_eq!(f.query, "시험");
+    assert_eq!((f.query.as_str(), f.options), ("시험", FindOptions::default()));
+    // 켠 것만 보낸다.
+    let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험","options":{"ignoreSpace":true,"wholeWord":true}}"#).unwrap();
+    assert_eq!(f.options, FindOptions { ignore_space: true, match_case: false, whole_word: true });
+    assert_eq!(a.pages, None);
+    let a: FindRectsArgs = serde_json::from_str(r#"{"docId":"d1","ranges":[],"pages":[3,6]}"#).unwrap();
+    assert_eq!(a.pages, Some((3, 6)));
+}
+
+#[test]
+fn find_zones_match_json() {
+    let file = stored("find_zones.json");
+    let v: Vec<FindMatch> = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, find_zones());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    let names: Vec<_> = v.iter().map(|m| serde_json::to_value(m.zone).unwrap()).collect();
+    assert_eq!(names, ["header", "footer", "footnote", "endnote", "textBox", "caption"]);
+    assert_eq!((file[0]["hidden"].clone(), file[1].get("hidden")), (true.into(), None));
+}
+
+/// 커서를 지키는 묶음은 커서를 함께 보내고(`doc_edit`·`doc_undo`·`doc_redo`), 답에 `heldCaret`이 있다.
+#[test]
+fn held_caret_shapes() {
+    let spot = r#"{"pos":{"section":0,"para":4,"offset":3,"cell":[]},"after":1}"#;
+    let a: EditArgs = serde_json::from_str(&format!(r#"{{"docId":"d1","cmds":[],"caret":{spot}}}"#)).unwrap();
+    let u: UndoArgs = serde_json::from_str(&format!(r#"{{"docId":"d1","caret":{spot}}}"#)).unwrap();
+    assert_eq!(a.caret, u.caret);
+    assert_eq!(a.caret.map(|c| (c.pos, c.after)), Some((body(4, 3), Some(1))));
+    assert_eq!(serde_json::from_str::<UndoArgs>(r#"{"docId":"d1"}"#).unwrap().caret, None);
+    let held = serde_json::to_value(EditResult { held_caret: true, ..edit_result() }).unwrap();
+    assert_eq!(held["heldCaret"], true);
+    assert!(stored("edit_result.json").get("heldCaret").is_none());
 }
 
 #[test]

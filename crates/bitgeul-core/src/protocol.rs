@@ -1603,7 +1603,39 @@ pub const FIND_QUERY_MAX_CHARS: usize = 256;
 pub struct FindArgs {
     pub doc_id: DocId,
     pub query: String,
+    /// 없으면 모두 끈 것.
+    #[serde(default)]
+    pub options: FindOptions,
 }
+
+/// 찾는 법. 묶음 빈칸과 고정폭 빈칸은 늘 보통 빈칸과 같게 본다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FindOptions {
+    /// 빈칸을 빼고 견준다. 찾은 자리는 맞은 첫 글자부터 끝 글자까지다(사이의 빈칸은 든다).
+    pub ignore_space: bool,
+    /// 대소문자를 가린다.
+    pub match_case: bool,
+    /// 끝이 숫자나 로마자면 거기 이어진 숫자·로마자가 없어야 한다("3"은 "13"에서 맞지 않는다). 한글에는 뜻이 없다.
+    pub whole_word: bool,
+}
+
+/// 찾은 곳이 든 그릇. 본문과 본문 표의 칸이면 없다. 머리말 안의 것은 무엇이든 머리말이고, 각주에 든 글상자는 각주다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FindZone {
+    Header,
+    Footer,
+    Footnote,
+    /// 글을 고칠 수 없다(늘 잠긴 곳).
+    Endnote,
+    TextBox,
+    /// 표·그림·도형의 캡션. 글을 고칠 수 없다(늘 잠긴 곳). 걸음의 `cell`은 `CAPTION_STEP`이다.
+    Caption,
+}
+
+/// 캡션에서 찾은 곳의 걸음(`CellStep.cell`). 글 자리가 아니라 다른 물음에는 `BAD_POSITION`이다.
+pub const CAPTION_STEP: u32 = u32::MAX;
 
 /// 찾은 곳 하나.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1613,9 +1645,16 @@ pub struct FindMatch {
     pub end: TextPos,
     /// 찾은 자리의 지금 글(찾을 말과 대소문자가 다를 수 있다). `ReplaceRange.expect`로 그대로 돌려보낸다.
     pub text: String,
+    /// 그려진 쪽의 길잡이. 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이다.
     pub page: Option<u32>,
     pub last_page: Option<u32>,
     pub locked: bool,
+    /// 본문과 표 칸이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<FindZone>,
+    /// 어느 쪽에도 그려지지 않는 머리말·꼬리말이다(홀짝이 맞는 쪽이 없거나 다른 것에 가렸다). 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// `doc_find`의 결과.
@@ -1643,9 +1682,12 @@ pub struct FindRange {
 pub struct FindRectsArgs {
     pub doc_id: DocId,
     pub ranges: Vec<FindRange>,
+    /// 보고 있는 쪽(처음과 끝, 0부터). 머리말·꼬리말은 쪽마다 그려지므로 이 쪽들의 네모를 모두 준다. 없으면 한 쪽의 것만.
+    #[serde(default)]
+    pub pages: Option<(u32, u32)>,
 }
 
-/// `doc_find_rects`의 결과. 범위마다 네모 열(맞지 않는 범위는 `[]`).
+/// `doc_find_rects`의 결과. 범위마다 네모 열(맞지 않거나 글 자리가 아니라 네모를 모르는 범위는 `[]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FindRects {
@@ -1873,6 +1915,10 @@ pub struct EditResult {
     /// 자리는 앞엣것까지 맞춘 뒤의 자리다). 그림 넣기·지우기는 `picture`와 명령으로 안다. 없으면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shifts: Vec<ControlShift>,
+    /// 커서를 지키는 묶음(`EditArgs.caret`)의 답, 또는 그 묶음의 되돌리기·다시 하기면 참: `caret`은 화면이 보낸 커서가 있던 글
+    /// 자리다. 화면은 선택을 풀고 거기 두되 보던 곳을 옮기지 않는다. 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_caret: bool,
 }
 
 /// `at`에 컨트롤이 끼었거나(`delta` 1. 그 순번부터 뒤가 하나씩 밀린다) `at`의 것이 빠졌다(-1. 그 뒤가 하나씩 당겨진다).
@@ -2064,6 +2110,29 @@ pub struct UntitledFileReport {
 pub struct EditArgs {
     pub doc_id: DocId,
     pub cmds: Vec<EditCmd>,
+    /// 있으면 커서를 지키는 묶음이다(모두 바꾸기): 결과 커서가 고친 자리가 아니라 여기다(`EditResult.held_caret`).
+    #[serde(default)]
+    pub caret: Option<CaretSpot>,
+}
+
+/// 화면의 커서가 선 글 자리(`Caret`에서 네모를 뺀 것).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaretSpot {
+    pub pos: TextPos,
+    /// `Caret.after`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
+}
+
+/// `doc_undo`·`doc_redo`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoArgs {
+    pub doc_id: DocId,
+    /// 지금 커서. 커서를 지키는 묶음(`EditArgs.caret`)을 되돌리거나 다시 할 때만 쓴다.
+    #[serde(default)]
+    pub caret: Option<CaretSpot>,
 }
 
 /// `doc_compose`의 인자. `text`가 `""`이면 조합 취소.

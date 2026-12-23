@@ -17,6 +17,7 @@ use rhwp::renderer::pagination::{ActiveHeaderFooter, HeaderFooterRef, HeaderFoot
 use rhwp::renderer::render_tree::{PageRenderTree, RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use serde::Deserialize;
+use std::collections::VecDeque;
 
 use super::glyphs::{self, ParaGlyphs, Spot};
 use super::linked::link_on;
@@ -36,6 +37,43 @@ use crate::protocol::{
 /// 보이는 쪽을 찾을 때 그림 나무를 지어 보는 최대 쪽 수. 나무를 짓기 전에 (구역, 적용 쪽)으로 거르므로, 같은 적용 쪽의 머리말이
 /// 한 구역에 여럿이거나 감춘 쪽이 이어질 때만 여러 번 짓는다.
 const TREES_MAX: u32 = 16;
+
+/// 한 물음 안에서 나눠 쓰는 쪽 그림 나무들. rhwp는 나무를 물을 때마다 새로 짓는다. 문서를 고친 뒤에는 쓰지 않는다.
+#[derive(Default)]
+pub(crate) struct Trees {
+    kept: VecDeque<(u32, Option<PageRenderTree>)>,
+    /// 지금까지 지은 수.
+    built: u32,
+}
+
+/// `Trees`가 한꺼번에 드는 쪽 수(찾은 곳은 쪽 차례로 묻는다).
+const TREES_KEPT: usize = 4;
+
+impl Trees {
+    pub(super) fn get(&mut self, core: &DocumentCore, page: u32) -> Option<&PageRenderTree> {
+        let at = match self.kept.iter().position(|(p, _)| *p == page) {
+            Some(at) => at,
+            None => {
+                self.kept.truncate(TREES_KEPT - 1);
+                self.kept.push_front((page, core.build_page_render_tree(page).ok()));
+                self.built += 1;
+                0
+            }
+        };
+        self.kept.get(at)?.1.as_ref()
+    }
+}
+
+/// 머리말·꼬리말이 그려지는 쪽.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pages {
+    /// 처음 보이는 쪽과 끝으로 보일 쪽(끝은 걸린 종류로만 어림한다).
+    On(u32, u32),
+    /// 어느 쪽에도 그려지지 않는다.
+    Nowhere,
+    /// 다 보지 못했다.
+    Unknown,
+}
 
 /// 머리말·꼬리말 컨트롤 하나의 글, 또는 거기 바로 놓인 표의 칸 하나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,54 +294,91 @@ impl DocEngine {
         }
     }
 
-    /// `m`이 `page`에 그려졌으면 그 그림. `trees`는 더 지어 볼 수 있는 나무 수.
-    fn margin_on(&self, m: &Margin, page: u32, trees: &mut u32) -> Option<View> {
+    /// `page`에 걸린 머리말(꼬리말)이 `m`과 같은 구역의 같은 적용 쪽 것인가. 나무를 짓지 않고 거른다.
+    fn may_show(&self, m: &Margin, page: u32) -> bool {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Target {
             section_index: u32,
             apply_to: u8,
         }
-        let json = self.core.get_header_footer_edit_target_native(page, m.kind == MarginKind::Header).ok()?;
-        let t: Target = serde_json::from_str(&json).ok()?;
+        let json = self.core.get_header_footer_edit_target_native(page, m.kind == MarginKind::Header).ok();
+        let Some(t) = json.and_then(|j| serde_json::from_str::<Target>(&j).ok()) else { return false };
         let apply = match m.apply {
             ApplyPages::Both => 0,
             ApplyPages::Even => 1,
             ApplyPages::Odd => 2,
         };
-        if (t.section_index, t.apply_to) != (m.section, apply) || *trees == 0 {
+        (t.section_index, t.apply_to) == (m.section, apply)
+    }
+
+    /// `m`이 `page`에 그려졌으면 그 마디.
+    fn margin_node<'t>(&self, m: &Margin, page: u32, trees: &'t mut Trees) -> Option<&'t RenderNode> {
+        if !self.may_show(m, page) {
             return None;
         }
-        *trees -= 1;
-        let tree = self.core.build_page_render_tree(page).ok()?;
-        let node = node_of(&tree, m.kind)?;
-        if source_of(node)? != (m.section, m.para, m.control) {
-            return None;
-        }
+        let node = node_of(trees.get(&self.core, page)?, m.kind)?;
+        (source_of(node)? == (m.section, m.para, m.control)).then_some(node)
+    }
+
+    /// `m`이 `page`에 그려졌으면 그 그림.
+    fn margin_on(&self, m: &Margin, page: u32, trees: &mut Trees) -> Option<View> {
+        let node = self.margin_node(m, page, trees)?;
         let area = pages::margin_of(&self.page_info(page).ok()?, m.kind).ok()?;
         View::of(&self.core, node, page, m, &area)
     }
 
     /// `m`이 보이는 쪽의 그림: 들어온 쪽에서 가장 가까운 쪽(같은 거리면 앞쪽), 기억이 없으면 처음 보이는 쪽.
-    fn margin_view(&self, m: &Margin) -> Option<View> {
-        let count = self.page_count();
-        if let Some(at) = self.zone_page.map(|p| p.min(count.saturating_sub(1))) {
-            let mut trees = TREES_MAX;
-            for d in 0..count {
-                let near = [at.checked_sub(d), at.checked_add(d).filter(|_| d > 0)];
-                for page in near.into_iter().flatten().filter(|&p| p < count) {
-                    if let Some(v) = self.margin_on(m, page, &mut trees) {
-                        return Some(v);
-                    }
-                }
-                if trees == 0 {
-                    break;
-                }
-            }
+    fn margin_view(&self, m: &Margin, trees: &mut Trees) -> Option<View> {
+        if let Some(v) = self.zone_page.and_then(|p| self.margin_near(m, p, trees)) {
+            return Some(v);
         }
         // 머리말은 그 컨트롤이 놓인 문단의 쪽부터 그려진다.
-        let mut trees = TREES_MAX;
-        (page_range(&self.core, m.section, m.para).0..count).find_map(|page| self.margin_on(m, page, &mut trees))
+        let stop = trees.built + TREES_MAX;
+        for page in page_range(&self.core, m.section, m.para).0..self.page_count() {
+            if let Some(v) = self.margin_on(m, page, trees) {
+                return Some(v);
+            }
+            if trees.built >= stop {
+                break;
+            }
+        }
+        None
+    }
+
+    /// `page`에서 가장 가까운, `m`이 보이는 쪽의 그림(같은 거리면 앞쪽).
+    fn margin_near(&self, m: &Margin, page: u32, trees: &mut Trees) -> Option<View> {
+        let count = self.page_count();
+        let at = page.min(count.saturating_sub(1));
+        let stop = trees.built + TREES_MAX;
+        for d in 0..count {
+            let near = [at.checked_sub(d), at.checked_add(d).filter(|_| d > 0)];
+            for page in near.into_iter().flatten().filter(|&p| p < count) {
+                if let Some(v) = self.margin_on(m, page, trees) {
+                    return Some(v);
+                }
+            }
+            if trees.built >= stop {
+                break;
+            }
+        }
+        None
+    }
+
+    /// 본문 문단에 바로 붙은 머리말·꼬리말 컨트롤이 그려지는 쪽. 나무는 `trees`가 모두 `most`개 지을 때까지만 짓는다.
+    pub(in crate::engine) fn margin_pages(&self, (section, para, control): (u32, u32, u32), most: u32, trees: &mut Trees) -> Pages {
+        let Some(m) = Margin::at(&self.core, section, para, control) else { return Pages::Unknown };
+        let (from, count) = (page_range(&self.core, section, para).0, self.page_count());
+        for page in from..count {
+            if trees.built >= most && self.may_show(&m, page) {
+                return Pages::Unknown;
+            }
+            if self.margin_node(&m, page, trees).is_some() {
+                let last = (page..count).rev().find(|&p| self.may_show(&m, p)).unwrap_or(page);
+                return Pages::On(page, last);
+            }
+        }
+        Pages::Nowhere
     }
 
     /// 그 점에 그려진 머리말·꼬리말(거기 바로 놓인 표의 칸까지) 글자의 링크 주소(`linked.rs`).
@@ -324,21 +399,27 @@ impl DocEngine {
 
     /// 머리말·꼬리말 자리의 커서 네모.
     pub(super) fn margin_rect(&self, m: &Margin, pos: &TextPos) -> Option<CaretRect> {
-        self.margin_view(m)?.caret(pos).map(|s| s.rect)
+        self.margin_view(m, &mut Trees::default())?.caret(pos).map(|s| s.rect)
     }
 
-    /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `m` 안이다.
-    pub(super) fn margin_boxes(&self, m: &Margin, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
-        let (start, end) = if cmp_pos(a, b).is_le() { (a, b) } else { (b, a) };
-        let Some(view) = self.margin_view(m).filter(|_| start != end) else { return Vec::new() };
-        (leaf(start)..=leaf(end))
-            .filter_map(|p| {
-                let from = if p == leaf(start) { start.offset } else { 0 };
-                let to = if p == leaf(end) { end.offset } else { u32::MAX };
-                Some(view.para(p)?.boxes(from, to))
-            })
-            .flatten()
-            .collect()
+    /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `m` 안이다. `pages`(처음과 끝)가 있으면 그 쪽들에 보이는 것을 모두 주고, 거기
+    /// 없으면 가장 가까운 쪽의 것을 준다.
+    pub(super) fn margin_boxes(&self, m: &Margin, a: &TextPos, b: &TextPos, pages: Option<(u32, u32)>, trees: &mut Trees) -> Vec<SelRect> {
+        if a == b {
+            return Vec::new();
+        }
+        let views: Vec<View> = match pages {
+            None => self.margin_view(m, trees).into_iter().collect(),
+            Some((lo, hi)) => {
+                let last = hi.min(self.page_count().saturating_sub(1)).min(lo.saturating_add(TREES_MAX - 1));
+                let mut on: Vec<View> = (lo..=last).filter_map(|page| self.margin_on(m, page, trees)).collect();
+                if on.is_empty() {
+                    on.extend(self.margin_near(m, lo, trees));
+                }
+                on
+            }
+        };
+        views.iter().flat_map(|v| View::boxes(std::iter::once(v), a, b)).collect()
     }
 
     /// 위아래·줄 처음과 끝·목록 처음과 끝(좌우와 낱말은 `step_*`·`word_*`가 목록 안에서 움직인다). 돌려주는 x는 위아래만.
@@ -359,7 +440,7 @@ impl DocEngine {
             Motion::Down | Motion::LineEnd => true,
             Motion::Up | Motion::LineStart => false,
         };
-        let view = self.margin_view(m);
+        let view = self.margin_view(m, &mut Trees::default());
         let spot = view.as_ref().and_then(|v| Some((v, v.caret(pos)?)));
         if matches!(motion, Motion::LineStart | Motion::LineEnd) {
             let edge = spot.and_then(|(v, s)| v.para(leaf(pos))?.row_ends(s.row));

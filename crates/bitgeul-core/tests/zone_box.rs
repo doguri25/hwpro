@@ -1130,19 +1130,22 @@ fn find_sees_the_boxes_and_replaces_all() {
     for (hwpx, differ) in KINDS {
         let o = box_fixture(hwpx, differ);
         let mut e = open(&o);
-        // "상자"는 떠 있는 글상자에 셋, 글줄 안에 하나다. 칸 안 글상자와 세로쓰기 글상자는 커서가 서지 않아 찾지 않는다.
+        // "상자"는 떠 있는 글상자에 셋, 글줄 안에 하나다. 칸 안 글상자와 세로쓰기 글상자, 글상자의 캡션은 커서가 서지 않아 잠긴 곳이다.
         let r = e.find("상자").expect("찾기");
+        let open_ones: Vec<_> = r.matches.iter().filter(|m| !m.locked).collect();
         let want: Vec<TextPos> = (0..3).map(|p| at(&e, BoxSpot::Plain, p, 0)).chain([at(&e, BoxSpot::Inline, 0, 4)]).collect();
-        assert_eq!(r.matches.iter().map(|m| m.start.clone()).collect::<Vec<_>>(), want, "hwpx={hwpx}");
-        assert!(r.matches.iter().all(|m| !m.locked && m.page == Some(0)), "hwpx={hwpx} differ={differ}");
-        assert_eq!((e.find("세로").expect("찾기").total, e.find("캡션").expect("찾기").total), (0, 0));
+        assert_eq!(open_ones.iter().map(|m| m.start.clone()).collect::<Vec<_>>(), want, "hwpx={hwpx}");
+        assert!(open_ones.iter().all(|m| m.page == Some(0)), "hwpx={hwpx} differ={differ}");
+        assert_eq!(r.matches.len(), 6, "hwpx={hwpx} differ={differ}");
+        for q in ["세로", "캡션"] {
+            assert_eq!(e.find(q).expect("찾기").matches.iter().map(|m| m.locked).collect::<Vec<_>>(), [true], "hwpx={hwpx} {q}");
+        }
         assert_eq!(e.find("왼칸").expect("찾기").matches[0].start, at(&e, BoxSpot::TableCell(0), 0, 0).clone());
-        let ranges: Vec<_> = r.matches.iter().map(|m| FindRange { start: m.start.clone(), end: m.end.clone() }).collect();
+        let ranges: Vec<_> = open_ones.iter().map(|m| FindRange { start: m.start.clone(), end: m.end.clone() }).collect();
         let rects = e.find_rects(&ranges).expect("네모").rects;
         assert!(rects.iter().all(|r| r.len() == 1), "hwpx={hwpx}: {rects:?}");
 
-        let cmds: Vec<EditCmd> = r
-            .matches
+        let cmds: Vec<EditCmd> = open_ones
             .iter()
             .rev()
             .map(|m| EditCmd::ReplaceRange { start: m.start.clone(), end: m.end.clone(), text: "네모".into(), expect: m.text.clone() })

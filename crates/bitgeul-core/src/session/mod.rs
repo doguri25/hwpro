@@ -34,8 +34,8 @@ use crate::config::CoreConfig;
 use crate::engine::Brush;
 use crate::fsio;
 use crate::protocol::{
-    Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
+    Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
+    DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
@@ -400,13 +400,18 @@ impl DocManager {
     // ---- M2 편집·질의. 모두 그 문서의 작업 스레드에서 차례로 한다. ----
 
     /// 편집 요청 하나(배치 하나). 고칠 수 없는 문서면 `NotEditable`.
-    pub fn edit(&self, id: &str, mut cmds: Vec<EditCmd>) -> Result<EditResult, ErrorCode> {
+    pub fn edit(&self, id: &str, cmds: Vec<EditCmd>) -> Result<EditResult, ErrorCode> {
+        self.edit_held(id, cmds, None)
+    }
+
+    /// `edit`과 같다. `caret`이 있으면 커서를 지키는 묶음이다(`EditArgs.caret`).
+    pub fn edit_held(&self, id: &str, mut cmds: Vec<EditCmd>, caret: Option<CaretSpot>) -> Result<EditResult, ErrorCode> {
         for cmd in &mut cmds {
             if let EditCmd::PasteFormat { brush, .. } = cmd {
                 *brush = self.brush_for(id);
             }
         }
-        self.call(id, None, |reply| Job::Edit { cmds, reply })
+        self.call(id, None, |reply| Job::Edit { cmds, caret, reply })
     }
 
     /// 뜬 서식을 문서 `id`에 입힐 꼴로. 뜬 적이 없으면 `None`.
@@ -426,12 +431,22 @@ impl DocManager {
 
     /// 되돌리기. 할 것이 없으면 `None`.
     pub fn undo(&self, id: &str) -> Result<Option<EditResult>, ErrorCode> {
-        self.call(id, None, Job::Undo)
+        self.undo_held(id, None)
+    }
+
+    /// `undo`와 같다. `caret`은 지금 커서다(`UndoArgs.caret`).
+    pub fn undo_held(&self, id: &str, caret: Option<CaretSpot>) -> Result<Option<EditResult>, ErrorCode> {
+        self.call(id, None, |reply| Job::Undo { caret, reply })
     }
 
     /// 다시 하기. 할 것이 없으면 `None`.
     pub fn redo(&self, id: &str) -> Result<Option<EditResult>, ErrorCode> {
-        self.call(id, None, Job::Redo)
+        self.redo_held(id, None)
+    }
+
+    /// `redo`와 같다. `caret`은 지금 커서다(`UndoArgs.caret`).
+    pub fn redo_held(&self, id: &str, caret: Option<CaretSpot>) -> Result<Option<EditResult>, ErrorCode> {
+        self.call(id, None, |reply| Job::Redo { caret, reply })
     }
 
     /// 조합 중 글을 문서에 임시로 넣는다(`""`이면 취소).
@@ -492,7 +507,11 @@ impl DocManager {
 
     /// 찾기. 조합 칸을 비우고, 고칠 수 있는 문서면 병합 기준을 먼저 만든다(못 만들면 보기만으로 바뀐다).
     pub fn find(&self, id: &str, query: String) -> Result<FindResult, ErrorCode> {
-        self.call(id, None, |reply| Job::Find { query, reply })
+        self.find_with(id, query, FindOptions::default())
+    }
+
+    pub fn find_with(&self, id: &str, query: String, options: FindOptions) -> Result<FindResult, ErrorCode> {
+        self.call(id, None, |reply| Job::Find { query, options, reply })
     }
 
     /// 공문 표기 검사(K1). 찾기처럼 조합 칸을 비우고 병합 기준을 먼저 만든다.
@@ -512,7 +531,12 @@ impl DocManager {
 
     /// 찾은 곳 네모. 맞지 않는 범위는 빈 열.
     pub fn find_rects(&self, id: &str, ranges: Vec<FindRange>) -> Result<FindRects, ErrorCode> {
-        self.call(id, None, |reply| Job::FindRects { ranges, reply })
+        self.find_rects_on(id, ranges, None)
+    }
+
+    /// `find_rects`와 같다. `pages`는 보고 있는 쪽이다(`FindRectsArgs.pages`).
+    pub fn find_rects_on(&self, id: &str, ranges: Vec<FindRange>, pages: Option<(u32, u32)>) -> Result<FindRects, ErrorCode> {
+        self.call(id, None, |reply| Job::FindRects { ranges, pages, reply })
     }
 
     // ---- M3d 지금 값 ----

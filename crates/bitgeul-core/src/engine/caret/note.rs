@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::glyphs::{self, ParaGlyphs};
 use super::linked::link_on;
-use super::zone::{gaps, nearer, whole, View};
+use super::zone::{gaps, nearer, whole, Trees, View};
 use super::{char_len, container, leaf, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::place::page_range;
@@ -171,16 +171,12 @@ fn read(area: &RenderNode, page: u32, index: usize, paras: &[Paragraph], floor: 
 
 impl DocEngine {
     /// 각주의 조각들(차례대로).
-    fn note_views(&self, n: &Note) -> Vec<View> {
+    fn note_views(&self, n: &Note, trees: &mut Trees) -> Vec<View> {
         let start = n.start(&self.core);
         let Ok(paras) = container(&self.core, &start) else { return Vec::new() };
         let mut out = Vec::new();
-        let mut tree: Option<(u32, PageRenderTree)> = None;
         for (page, index) in n.pages(&self.core) {
-            if tree.as_ref().is_none_or(|t| t.0 != page) {
-                tree = self.core.build_page_render_tree(page).ok().map(|t| (page, t));
-            }
-            let Some((_, tree)) = &tree else { continue };
+            let Some(tree) = trees.get(&self.core, page) else { continue };
             if let Some(area) = areas(tree).find(|a| indices(a).contains(&index)) {
                 out.push(read(area, page, index, paras, start.offset));
             }
@@ -190,22 +186,22 @@ impl DocEngine {
 
     /// 각주 자리의 커서 네모.
     pub(super) fn note_rect(&self, n: &Note, pos: &TextPos) -> Option<CaretRect> {
-        View::spot(self.note_views(n).iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
+        View::spot(self.note_views(n, &mut Trees::default()).iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `n` 안의 번호 뒤 자리다.
-    pub(super) fn note_boxes(&self, n: &Note, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
+    pub(super) fn note_boxes(&self, n: &Note, a: &TextPos, b: &TextPos, trees: &mut Trees) -> Vec<SelRect> {
         if a == b {
             return Vec::new();
         }
-        View::boxes(self.note_views(n).iter(), a, b)
+        View::boxes(self.note_views(n, trees).iter(), a, b)
     }
 
     /// 각주 안의 이동. 모든 이동이 그 각주 안에서 멈추고, 위로는 번호 바로 뒤까지만 간다. `preferred_x`는 위아래만 쓰고 돌려준다.
     pub(super) fn note_move(&self, n: &Note, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let pos = &after_number(&self.core, pos);
         // 쪽마다 그림 나무를 지으므로 한 번만 읽는다.
-        let views = self.note_views(n);
+        let views = self.note_views(n, &mut Trees::default());
         let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
         let to = after_number(&self.core, &to);
         let rect = View::spot(views.iter(), &to).map(|(_, s)| s.rect);

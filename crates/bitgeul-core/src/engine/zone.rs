@@ -155,15 +155,18 @@ pub(crate) fn caret_zone(core: &DocumentCore, pos: &TextPos) -> Option<CaretZone
 /// 그 문단에서 글을 고치고 커서가 설 수 있는 가장 앞 글자. 각주 첫 문단이면 번호 바로 뒤이고, 그 밖의 자리면 0이다.
 pub(crate) fn floor(core: &DocumentCore, pos: &TextPos) -> u32 {
     match locate(core, pos) {
-        Ok((Zone::Footnote | Zone::CellFootnote, [first, ..])) if pos.cell.last().is_some_and(|s| s.para == 0) => after_number(first),
+        Ok((Zone::Footnote | Zone::CellFootnote, [first, ..])) if pos.cell.last().is_some_and(|s| s.para == 0) => {
+            after_number(first, AutoNumberType::Footnote)
+        }
         _ => 0,
     }
 }
 
-/// 각주 첫 문단에서 번호가 끝나는 글자: 번호 컨트롤의 자리표 한 글자와, 번호와 글을 띄우는 빈칸 하나가 있으면 그것까지. 번호가 없으면 0.
-fn after_number(p: &Paragraph) -> u32 {
+/// 각주(미주) 첫 문단에서 번호가 끝나는 글자: 번호 컨트롤(`kind`)의 자리표 한 글자와, 번호와 글을 띄우는 빈칸 하나가 있으면 그것까지.
+/// 번호가 없으면 0.
+pub(crate) fn after_number(p: &Paragraph, kind: AutoNumberType) -> u32 {
     let text: Vec<char> = p.text.chars().collect();
-    let number = |c: &Control| matches!(c, Control::AutoNumber(n) if n.number_type == AutoNumberType::Footnote);
+    let number = |c: &Control| matches!(c, Control::AutoNumber(n) if n.number_type == kind);
     let Some(i) = p.controls.iter().position(number) else { return 0 };
     let Some(at) = edit::positions_of(p).get(i).copied() else { return 0 };
     // 글 끝에 놓인 번호는 자리표 뒤를 가리키기도 한다.

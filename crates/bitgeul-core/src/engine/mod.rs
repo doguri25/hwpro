@@ -23,6 +23,7 @@ pub mod error;
 pub mod find;
 pub(crate) mod format;
 pub mod history;
+mod held;
 mod hold;
 pub mod journal;
 mod link;
@@ -87,7 +88,7 @@ pub use save::SaveSnapshot;
 
 use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions};
 use crate::protocol::{
-    Caret, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
+    Caret, CaretSpot, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     PageNumberState, ParaProps, PicInfo, TextPos,
 };
 use crate::redraw;
@@ -402,6 +403,12 @@ impl DocEngine {
     /// 중간에 실패하면 실행한 명령을 거꾸로 되돌리고 `end_batch` 뒤 그 오류(`BAD_POSITION`·`EDIT_FAILED`)로 답한다.
     /// 결과의 `doc_id`는 비어 있다(문서 관리자가 채운다).
     pub fn apply(&mut self, cmds: &[EditCmd], now_ms: u64) -> Result<EditResult, EngineError> {
+        self.apply_held(cmds, None, now_ms)
+    }
+
+    /// `apply`와 같다. `spot`(화면의 커서)이 있으면 커서를 지키는 묶음이다(`held.rs`): 결과 커서가 고친 자리가 아니라 그 커서가 있던
+    /// 글 자리이고(`EditResult.held_caret`), 이 묶음의 되돌리기와 다시 하기도 그렇게 답한다.
+    pub fn apply_held(&mut self, cmds: &[EditCmd], spot: Option<&CaretSpot>, now_ms: u64) -> Result<EditResult, EngineError> {
         self.ensure_editable()?;
         let Some(first) = cmds.first() else {
             return Err(EngineError::bad_position());
@@ -581,13 +588,18 @@ impl DocEngine {
             (EditCmd::SetPicture { target, .. }, _) => Some(target.clone()),
             _ => None,
         });
+        let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), false));
         self.history.record(&mut self.core, done, before, after, caret_before, now_ms);
         self.after_change();
         self.pictures.retain(self.history.picture_names());
+        if let Some(spot) = held {
+            self.history.hold_last();
+            return Ok(EditResult { skipped, ..self.held_result(spot) });
+        }
         if let (EditCmd::InsertPicture { .. }, Some(r)) = (first, &picture) {
             if !self.picture_renders(r) {
                 // 그 쪽을 그릴 수 없다: 방금 묶음을 되돌리고 다시 하기 목록에서도 뺀다(계획 "그려 보기").
-                match self.history_step(false, now_ms) {
+                match self.history_step(false, None, now_ms) {
                     Ok(_) => self.history.drop_redo_top(&mut self.core),
                     Err(e) => eprintln!("빛글: 그릴 수 없는 그림 넣기 되돌리기 실패: {}", e.detail),
                 }
@@ -907,17 +919,27 @@ impl DocEngine {
 
     /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.
     pub fn undo(&mut self, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
-        self.history_step(false, now_ms)
+        self.undo_held(None, now_ms)
+    }
+
+    /// `undo`와 같다. `caret`은 지금 커서이고 커서를 지키는 묶음(`apply_held`)에만 쓴다.
+    pub fn undo_held(&mut self, caret: Option<&CaretSpot>, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
+        self.history_step(false, caret, now_ms)
     }
 
     /// 다시 하기(`history.rs`로 넘김). 할 것이 없으면 `None`.
     pub fn redo(&mut self, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
-        self.history_step(true, now_ms)
+        self.redo_held(None, now_ms)
+    }
+
+    /// `redo`와 같다. `caret`은 지금 커서이고 커서를 지키는 묶음(`apply_held`)에만 쓴다.
+    pub fn redo_held(&mut self, caret: Option<&CaretSpot>, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
+        self.history_step(true, caret, now_ms)
     }
 
     /// 조합 칸을 비우고, 기록이 있으면 배치 하나 안에서 `UndoStack::undo/redo`를 부른다.
     /// 문서가 바뀌었거나(Some) 바뀌었을지 모르면(Err) `after_change`. `now_ms`는 지금 쓰지 않는다.
-    fn history_step(&mut self, redo: bool, _now_ms: u64) -> Result<Option<EditResult>, EngineError> {
+    fn history_step(&mut self, redo: bool, caret: Option<&CaretSpot>, _now_ms: u64) -> Result<Option<EditResult>, EngineError> {
         self.ensure_editable()?;
         self.clear_composition()?;
         let (undo_len, redo_len) = self.history.len();
@@ -929,6 +951,7 @@ impl DocEngine {
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
         let was = control_shift::section_of(self.history.next_cmds(redo)).map(|s| Controls::of(&self.core, s));
+        let held = caret.and_then(|c| self.history.held_caret(redo, c));
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -946,6 +969,9 @@ impl DocEngine {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
                 self.after_change();
+                if let Some(spot) = held {
+                    return Ok(Some(self.held_result(spot)));
+                }
                 if let Some(page) = self.history.made_page().filter(|_| redo) {
                     self.zone_page = Some(page);
                 }
@@ -1161,7 +1187,23 @@ impl DocEngine {
             keep_caret: false,
             left_out: Vec::new(),
             shifts: Vec::new(),
+            held_caret: false,
         }
+    }
+
+    /// 커서를 지키는 묶음의 결과. 그 자리가 문서에 없으면(화면이 낡은 커서를 보냈다) 품은 문단의 처음, 그것도 없으면 문서의 처음이다.
+    fn held_result(&mut self, spot: CaretSpot) -> EditResult {
+        let host = TextPos { offset: 0, cell: Vec::new(), ..spot.pos.clone() };
+        let there = |pos: &TextPos| {
+            let leaf = pos.cell.last().map_or(pos.para, |s| s.para);
+            let paras = zone::paragraphs(&self.core, pos).unwrap_or_default();
+            paras.get(leaf as usize).is_some_and(|p| pos.offset as usize <= p.text.chars().count())
+        };
+        let (pos, after) = [(spot.pos, spot.after), (host, None)]
+            .into_iter()
+            .find(|(pos, _)| there(pos))
+            .unwrap_or((TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }, None));
+        EditResult { held_caret: true, ..self.edit_result_at(pos, after) }
     }
 
     /// 시험용: 되돌리기 기록이 들 수 있는 문서 사본 수 상한을 바꾼다(M3e, 지금 기록에도 곧바로 맞춘다).

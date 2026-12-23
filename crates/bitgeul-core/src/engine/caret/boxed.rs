@@ -13,7 +13,7 @@ use rhwp::renderer::render_tree::{BoundingBox, PageRenderTree, RenderNode, Rende
 use rhwp::DocumentCore;
 
 use super::glyphs::{self, ParaGlyphs};
-use super::zone::{gaps, nearer, whole, View};
+use super::zone::{gaps, nearer, whole, Trees, View};
 use super::{container, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::place::page_range;
@@ -234,13 +234,13 @@ pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
 
 impl DocEngine {
     /// `pos`의 글상자가 그려진 쪽에서 읽은 것들. 글이 이어진 다른 글상자로 넘친 것이면 여럿이다.
-    fn box_shown(&self, pos: &TextPos) -> Vec<Shown> {
+    fn box_shown(&self, pos: &TextPos, trees: &mut Trees) -> Vec<Shown> {
         let (first, last) = page_range(&self.core, pos.section, pos.para);
         let end = self.page_count().min(last.saturating_add(LATER_PAGES + 1));
         for page in first..end {
-            let Ok(tree) = self.core.build_page_render_tree(page) else { continue };
+            let Some(tree) = trees.get(&self.core, page) else { continue };
             let ours = |n: &&RenderNode| first_place(n).is_some_and(|p| same_box(&p, pos));
-            let nodes = boxes(&tree).into_iter().map(|(_, n)| n).filter(ours);
+            let nodes = boxes(tree).into_iter().map(|(_, n)| n).filter(ours);
             let out: Vec<Shown> = nodes.filter_map(|n| Shown::read(&self.core, n, page, pos)).collect();
             if !out.is_empty() {
                 return out;
@@ -251,23 +251,23 @@ impl DocEngine {
 
     /// 글상자 자리의 커서 네모. 글상자 밖으로 넘쳐 그려지지 않는 줄이면 None.
     pub(super) fn box_rect(&self, pos: &TextPos) -> Option<CaretRect> {
-        let shown = self.box_shown(pos);
+        let shown = self.box_shown(pos, &mut Trees::default());
         let (i, spot) = View::spot(shown.iter().map(|s| &s.view), pos)?;
         shown[i].seen(spot.rect.y, spot.rect.height).then_some(spot.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모 가운데 보이는 것. 둘 다 같은 문단 목록의 자리다.
-    pub(super) fn box_boxes(&self, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
+    pub(super) fn box_boxes(&self, a: &TextPos, b: &TextPos, trees: &mut Trees) -> Vec<SelRect> {
         if a == b {
             return Vec::new();
         }
         let boxes = |s: Shown| View::boxes(std::iter::once(&s.view), a, b).into_iter().filter(|r| s.seen(r.y, r.height)).collect::<Vec<_>>();
-        self.box_shown(a).into_iter().flat_map(boxes).collect()
+        self.box_shown(a, trees).into_iter().flat_map(boxes).collect()
     }
 
     /// 글상자 안의 이동. 모든 이동이 그 문단 목록(글상자, 또는 그 안 표의 칸 하나) 안에서 멈춘다.
     pub(super) fn box_move(&self, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
-        let (views, clips): (Vec<View>, Vec<(f64, f64)>) = self.box_shown(pos).into_iter().map(|s| (s.view, s.clip)).unzip();
+        let (views, clips): (Vec<View>, Vec<(f64, f64)>) = self.box_shown(pos, &mut Trees::default()).into_iter().map(|s| (s.view, s.clip)).unzip();
         let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
         let seen = |(i, r): &(usize, CaretRect)| f64::from(r.y) < clips[*i].1 && f64::from(r.y + r.height) > clips[*i].0;
         let rect = View::spot(views.iter(), &to).map(|(i, s)| (i, s.rect)).filter(seen).map(|(_, r)| r);

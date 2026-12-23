@@ -314,12 +314,16 @@ export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' |
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 표의 금·줄 높이·같게·제목 줄, 그리고 이것들과 쪽 번호의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true;
+  /** 커서를 지키는 묶음(`docEdit`의 `caret`)이나 그 되돌리기·다시 하기의 답: `caret`은 보낸 커서가 있던 글 자리다. 선택은 풀고 보던 곳은 그대로 둔다. */
+  heldCaret?: true;
   /** `PasteFormat`이 빼고 입힌 것. */
   leftOut?: LeftOut[];
   /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
   shifts?: ControlShift[] }
 /** `at`에 컨트롤이 끼었거나(1. 그 순번부터 뒤가 밀린다) `at`의 것이 빠졌다(-1. 그 뒤가 당겨진다). */
 export interface ControlShift { at: PicRef; delta: 1 | -1 }
+/** 화면의 커서가 선 글 자리(`Caret`에서 네모를 뺀 것). */
+export interface CaretSpot { pos: TextPos; after?: number }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[];
   /** `Caret.zone`과 같다. */
@@ -380,7 +384,23 @@ export interface PickedPictures { pick: number; files: { name: string; bytes: nu
 export const FIND_MAX_MATCHES = 2000;
 export const FIND_RECTS_MAX = 64;
 export const FIND_QUERY_MAX_CHARS = 256;
-export interface FindMatch { start: TextPos; end: TextPos; text: string; page: number | null; lastPage: number | null; locked: boolean }
+/** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
+export interface FindOptions {
+  /** 빈칸을 빼고 견준다. */
+  ignoreSpace?: boolean;
+  /** 대소문자를 가린다. */
+  matchCase?: boolean;
+  /** 끝이 숫자나 로마자면 거기 이어진 숫자·로마자가 없어야 한다. 한글에는 뜻이 없다. */
+  wholeWord?: boolean }
+/** 찾은 곳이 든 그릇. 미주와 캡션은 늘 잠긴 곳이다. */
+export type FindZone = 'header' | 'footer' | 'footnote' | 'endnote' | 'textBox' | 'caption';
+export interface FindMatch { start: TextPos; end: TextPos; text: string;
+  /** 길잡이. 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이다. */
+  page: number | null; lastPage: number | null; locked: boolean;
+  /** 본문과 표 칸이면 없다. */
+  zone?: FindZone;
+  /** 어느 쪽에도 그려지지 않는 머리말·꼬리말이다. */
+  hidden?: true }
 export interface FindResult { docId: DocId; revision: number; total: number; truncated: boolean; matches: FindMatch[] }
 export interface FindRange { start: TextPos; end: TextPos }
 export interface FindRects { docId: DocId; revision: number; rects: SelRect[][] }
@@ -535,9 +555,11 @@ export interface Backend {
   devOpenPath(path: string): Promise<DocSummary>; // Tauri에서는 FORBIDDEN
   onDocsAdded(cb: (docs: DocSummary[]) => void): () => void; // 브라우저에서는 아무 일도 안 하는 해제 함수
   // ---- M2 편집·저장 ----
-  docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult>;
-  docUndo(docId: DocId): Promise<EditResult | null>;
-  docRedo(docId: DocId): Promise<EditResult | null>;
+  /** `caret`(지금 커서)을 주면 커서를 지키는 묶음이다(모두 바꾸기): 결과 커서가 고친 곳이 아니라 그 자리다(`heldCaret`). */
+  docEdit(docId: DocId, cmds: EditCmd[], caret?: CaretSpot): Promise<EditResult>;
+  /** `caret`은 지금 커서다. 커서를 지키는 묶음을 되돌릴 때만 쓰인다. */
+  docUndo(docId: DocId, caret?: CaretSpot): Promise<EditResult | null>;
+  docRedo(docId: DocId, caret?: CaretSpot): Promise<EditResult | null>;
   docCompose(docId: DocId, at: TextPos, text: string, after?: number): Promise<EditResult>;
   docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null>;
   docCaret(docId: DocId, pos: TextPos, after?: number): Promise<CaretAt | null>;
@@ -552,8 +574,9 @@ export interface Backend {
   historyClose(docId: DocId): Promise<void>;
   historyRestore(docId: DocId, version: number): Promise<HistoryRestored>;
   // ---- M3b 찾기·바꾸기 ----
-  docFind(docId: DocId, query: string): Promise<FindResult>;
-  docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
+  docFind(docId: DocId, query: string, options?: FindOptions): Promise<FindResult>;
+  /** `pages`(처음과 끝)는 보고 있는 쪽이다: 머리말·꼬리말은 그 쪽마다의 네모를 준다. */
+  docFindRects(docId: DocId, ranges: FindRange[], pages?: [number, number]): Promise<FindRects>;
   // ---- K1 공문 표기 검사 ----
   docCheck(docId: DocId): Promise<CheckResult>;
   /** 문서의 메모(읽기만). */
@@ -1152,8 +1175,9 @@ const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKe
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...(v.keepCaret === undefined ? [] : ['keepCaret']), ...(v.leftOut === undefined ? [] : ['leftOut']), ...(v.shifts === undefined ? [] : ['shifts'])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'leftOut', 'shifts'])]) &&
     (v.keepCaret === undefined || v.keepCaret === true) &&
+    (v.heldCaret === undefined || v.heldCaret === true) &&
     (v.leftOut === undefined || (Array.isArray(v.leftOut) && v.leftOut.length > 0 && v.leftOut.every(isLeftOut))) &&
     (v.shifts === undefined || (Array.isArray(v.shifts) && v.shifts.length > 0 && v.shifts.every(isControlShift))) &&
     isStr(v.docId) &&
@@ -1194,10 +1218,14 @@ function isPageHint(v: unknown): v is number | null {
   return v === null || isUint(v);
 }
 
+const FIND_ZONES: readonly unknown[] = ['header', 'footer', 'footnote', 'endnote', 'textBox', 'caption'] satisfies FindZone[];
+
 function isFindMatch(v: unknown): v is FindMatch {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['start', 'end', 'text', 'page', 'lastPage', 'locked']) &&
+    hasExactKeys(v, ['start', 'end', 'text', 'page', 'lastPage', 'locked', ...given(v, ['zone', 'hidden'])]) &&
+    (v.zone === undefined || FIND_ZONES.includes(v.zone)) &&
+    (v.hidden === undefined || v.hidden === true) &&
     isTextPos(v.start) &&
     isTextPos(v.end) &&
     isStr(v.text) &&

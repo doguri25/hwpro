@@ -17,7 +17,7 @@ use crate::config::CoreConfig;
 use crate::protocol::{
     CatalogArgs, CmdError, ComposeArgs, DocArgs, DocDiscardArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
     HistoryArgs, HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
-    FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX, ZoneArgs,
+    FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX, UndoArgs, ZoneArgs,
 };
 use crate::session::{default_config, DocManager};
 
@@ -115,15 +115,15 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             if a.cmds.is_empty() {
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
-            json_short(&core.docs.edit(&a.doc_id, a.cmds).map_err(CmdError::new)?)
+            json_short(&core.docs.edit_held(&a.doc_id, a.cmds, a.caret).map_err(CmdError::new)?)
         }
         "doc_undo" => {
-            let a: DocArgs = parse(args)?;
-            json_short(&core.docs.undo(&a.doc_id).map_err(CmdError::new)?)
+            let a: UndoArgs = parse(args)?;
+            json_short(&core.docs.undo_held(&a.doc_id, a.caret).map_err(CmdError::new)?)
         }
         "doc_redo" => {
-            let a: DocArgs = parse(args)?;
-            json_short(&core.docs.redo(&a.doc_id).map_err(CmdError::new)?)
+            let a: UndoArgs = parse(args)?;
+            json_short(&core.docs.redo_held(&a.doc_id, a.caret).map_err(CmdError::new)?)
         }
         "doc_compose" => {
             let a: ComposeArgs = parse(args)?;
@@ -166,14 +166,14 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             if a.query.chars().count() > FIND_QUERY_MAX_CHARS {
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
-            json(&core.docs.find(&a.doc_id, a.query).map_err(CmdError::new)?)
+            json(&core.docs.find_with(&a.doc_id, a.query, a.options).map_err(CmdError::new)?)
         }
         "doc_find_rects" => {
             let a: FindRectsArgs = parse(args)?;
             if a.ranges.len() > FIND_RECTS_MAX {
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
-            json_short(&core.docs.find_rects(&a.doc_id, a.ranges).map_err(CmdError::new)?)
+            json_short(&core.docs.find_rects_on(&a.doc_id, a.ranges, a.pages).map_err(CmdError::new)?)
         }
         "pic_put" => {
             use base64::engine::general_purpose::STANDARD;

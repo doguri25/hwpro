@@ -79,6 +79,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['picked_pictures', isPickedPictures],
   ['doc_tables', isDocTables],
   ['find_result', isFindResult],
+  ['find_zones', (v: unknown) => Array.isArray(v) && isFindResult({ docId: 'd1', revision: 0, total: v.length, truncated: false, matches: v })],
   ['find_rects', isFindRects],
   ['check_result', isCheckResult],
   ['doc_memos', isDocMemos],
@@ -421,6 +422,20 @@ describe('찾기 계약', () => {
     expect(isFindRects({ ...rectsJson, rects: [[{ page: 0 }]] })).toBe(false);
     const cmds = find('edit_cmds.json') as { kind: string }[];
     expect(isEditCmd(cmds.find((c) => c.kind === 'ReplaceRange'))).toBe(true);
+  });
+  test('본문 밖에서 찾은 곳은 그릇 이름을 달고, 안 보이는 것만 hidden이다', () => {
+    const zones = find('find_zones.json') as Record<string, unknown>[];
+    const with_ = (m: Record<string, unknown>) => ({ ...resultJson, matches: [m] });
+    expect(isFindResult({ ...resultJson, matches: zones })).toBe(true);
+    expect(zones.map((m) => m.zone)).toEqual(['header', 'footer', 'footnote', 'endnote', 'textBox', 'caption']);
+    expect(zones.map((m) => m.hidden)).toEqual([true, undefined, undefined, undefined, undefined, undefined]);
+    expect(isFindResult(with_({ ...zones[1], zone: 'memo' }))).toBe(false);
+    expect(isFindResult(with_({ ...zones[1], hidden: false }))).toBe(false);
+  });
+  test('커서를 지킨 답은 heldCaret이 참이다', () => {
+    const r = find('edit_result.json');
+    expect(isEditResult({ ...r, heldCaret: true })).toBe(true);
+    expect(isEditResult({ ...r, heldCaret: false })).toBe(false);
   });
   test('가짜 백엔드의 찾기는 없는 문서를 UNKNOWN_DOC으로 거절한다', async () => {
     const b = new FakeBackend();
