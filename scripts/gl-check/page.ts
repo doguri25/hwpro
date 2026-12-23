@@ -19,7 +19,8 @@ const log: string[] = [];
 const say = (...a: unknown[]) => log.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
 let frames = 0;
 let drawn = 0;
-const count = () => (frames++, requestAnimationFrame(count));
+const ticks: number[] = [];
+const count = () => (frames++, ticks.push(performance.now()), requestAnimationFrame(count));
 requestAnimationFrame(count);
 addEventListener('error', (e) => say('오류', e.message));
 for (const k of ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror'])
@@ -339,6 +340,14 @@ async function other(cell: Cell, c: HTMLCanvasElement, say1: (...a: unknown[]) =
   go();
 }
 
+// 시작할 때와 그 뒤를 갈라 본다: 켠 뒤 2초부터 끝까지의 장수와, 두 장 넘게 벌어진 틈.
+function pace(): string {
+  const gaps = ticks.slice(1).map((t, i) => [Math.round(ticks[i]), Math.round(t - ticks[i])]).filter(([, d]) => d > 30);
+  const late = ticks.filter((t) => t >= 2000);
+  const rate = (a: number[]) => (((a.length - 1) * 1000) / (a[a.length - 1] - a[0])).toFixed(1);
+  return `빠르기 첫 갱신 ${Math.round(ticks[0])}ms, 2초까지 ${ticks.length - late.length}번, 그 뒤 초당 ${rate(late)}번, 그 뒤의 틈 ${gaps.filter(([t]) => t >= 2000).length}곳, 시작할 때의 틈(시각,길이) ${JSON.stringify(gaps.filter(([t]) => t < 2000).slice(0, 12))}`;
+}
+
 Object.assign(window, {
   report() {
     const el = document.querySelector<HTMLElement>('.stage');
@@ -347,6 +356,7 @@ Object.assign(window, {
     return [
       `mode ${mode}, 창 ${innerWidth}x${innerHeight} 배율 ${devicePixelRatio}, 가려짐 ${document.hidden}, 갱신 ${frames}번(그린 장 ${drawn})/${Math.round(performance.now())}ms`,
       `움직임 줄이기 ${matchMedia('(prefers-reduced-motion: reduce)').matches}, data-effects ${r.dataset.effects}, data-light ${el?.dataset.light}, 캔버스 ${c?.width}x${c?.height} ${c?.className} ${c ? getComputedStyle(c).visibility : ''}`,
+      pace(),
       ...log,
     ].join('\n');
   },
