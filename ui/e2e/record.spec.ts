@@ -17,6 +17,11 @@ const shot = async (page: Page, name: string) => {
   if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
 };
 
+// 실패한 장면이 녹음을 켠 채 끝나면 뒤의 녹음 장면이 모두 막힌다.
+test.afterEach(async ({ request }) => {
+  await cmd(request, 'rec_stop', {}).catch(() => {});
+});
+
 test('record_start_panel_stop', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwpx', `rec-${theme}`);
   await openForEdit(page, theme, path);
@@ -385,17 +390,21 @@ test('record_model_download_stops_and_resumes', async ({ page, request, theme })
   const panel = recPanel(page);
   const card = panel.getByTestId('rec-model');
   await card.getByRole('button', { name: '받기', exact: true }).click();
+  // 누른 요청이 답을 받은 뒤에 바꾼다. 먼저 바꾸면 늦게 온 요청의 답이 0으로 덮는다.
+  const stop = card.getByRole('button', { name: '받기 멈추기' });
+  await expect(stop).toBeVisible();
   answer({ received: Math.round(bytes * 0.6) });
   await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', /^(59|60)$/);
   await shot(page, `model-downloading-${theme}`);
 
-  await card.getByRole('button', { name: '받기 멈추기' }).click();
+  await stop.click();
   const resume = card.getByRole('button', { name: '이어 받기 · 219MB 남음' });
   await expect(resume).toBeVisible();
   await shot(page, `model-stopped-${theme}`);
 
   // 끊겨서 실패해도 같은 단추다.
   await resume.click();
+  await expect(stop).toBeVisible();
   answer({ downloading: false, received: 0, kept: Math.round(bytes * 0.6), error: 'MODEL_DOWNLOAD_FAILED' });
   await expect(card.getByRole('status')).toContainText('음성 모델을 받지 못했습니다.');
   await expect(resume).toBeVisible();
