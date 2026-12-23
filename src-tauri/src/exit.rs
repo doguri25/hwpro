@@ -23,6 +23,9 @@
 //! - 새 실행이 옛 실행으로 넘어가지 않는 까닭: tauri의 `App::run`은 `RuntimeRunEvent::Exit`에서 우리 `RunEvent::Exit` →
 //!   `cleanup_before_exit()` → `process::restart` 차례로 부른다. `cleanup_before_exit`가 자원표를 비우며 single-instance
 //!   (2.5.5)의 잠금을 놓으므로(리눅스는 D-Bus 이름 반납, 맥은 소켓 파일 지움) 새 실행은 잠금이 없는 때에 시작한다.
+//! - 맥은 `process::restart` 앞에서 우리가 연다(`relaunch.rs`): 우리 `RunEvent::Exit` 안에서 `cleanup_before_exit()`를 먼저 부르고
+//!   심부름꾼을 띄운 뒤 끝낸다. 띄우지 못하면 돌아가 위의 차례를 그대로 탄다(`cleanup_before_exit`는 두 번 불러도 된다: 비운
+//!   자원표를 다시 비운다).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};

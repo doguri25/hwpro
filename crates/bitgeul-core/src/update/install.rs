@@ -118,18 +118,20 @@ const STAGE_PREFIX: &str = ".bitgeul-update-";
 /// 이만큼 지난 스테이징 폴더는 꺼졌을 때 남은 것으로 본다.
 const STALE_STAGE: Duration = Duration::from_secs(60 * 60);
 
-/// `X.app/Contents/MacOS/<실행 파일>`에서 `X.app`. 옮기지 않고 연 앱이거나 앱 묶음이 아니면 `UPDATE_MOVE_APP`.
+/// `X.app/Contents/MacOS/<실행 파일>`에서 `X.app`. 앱 묶음 안의 것이 아니면 `None`.
+pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent().filter(|p| p.ends_with("Contents/MacOS"))?;
+    let app = macos.parent()?.parent()?;
+    (app.extension().is_some_and(|e| e == "app") && app.is_absolute()).then(|| app.to_path_buf())
+}
+
+/// 업데이트할 수 있는 자리의 앱 묶음. 옮기지 않고 연 앱이거나 앱 묶음이 아니면 `UPDATE_MOVE_APP`.
 fn app_bundle(exe: &Path) -> Result<PathBuf, ErrorCode> {
     let translocated = exe.components().any(|c| c.as_os_str() == "AppTranslocation");
     if translocated || exe.starts_with("/Volumes") {
         return Err(ErrorCode::UpdateMoveApp);
     }
-    let macos = exe.parent().filter(|p| p.ends_with("Contents/MacOS"));
-    macos
-        .and_then(|p| p.parent()?.parent())
-        .filter(|a| a.extension().is_some_and(|e| e == "app") && a.is_absolute())
-        .map(Path::to_path_buf)
-        .ok_or(ErrorCode::UpdateMoveApp)
+    bundle_of(exe).ok_or(ErrorCode::UpdateMoveApp)
 }
 
 /// 폴더 옮기기. 시험이 실패를 흉내 내려고 갈라 둔다.

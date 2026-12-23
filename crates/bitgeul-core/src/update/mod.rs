@@ -727,6 +727,13 @@ pub fn install_on_exit(cfg: &CoreConfig, wait: Duration) {
     settle(cfg, &offer, res);
 }
 
+/// 맥에서 끝낸 뒤 다시 켤 실행 파일(앱 묶음 안의 것). 우분투이거나 업데이트를 받지 않는 판, 묶지 않은 판이면 `None`
+/// (그때는 앱이 지금 실행 파일을 그대로 다시 연다).
+pub fn restart_exe(cfg: &CoreConfig) -> Option<PathBuf> {
+    let u = cfg.update.as_ref().filter(|u| u.target.is_macos())?;
+    install::bundle_of(&u.exe).map(|_| u.exe.clone())
+}
+
 /// 지금 열린 문서의 경로를 `reopen.json`에 남긴다(이름 없는 문서는 빼고). 다시 켜기 바로 앞에도 부른다.
 pub fn remember_open_docs(cfg: &CoreConfig, docs: &DocManager) -> Result<(), ErrorCode> {
     reopen::save(&cfg.data_dir, &docs.open_files())
@@ -736,6 +743,8 @@ pub fn remember_open_docs(cfg: &CoreConfig, docs: &DocManager) -> Result<(), Err
 mod tests {
     use super::*;
     use testsign::TestKey;
+
+    const DEB: Target = Target::Ubuntu2404Amd64;
 
     fn cfg_at(dir: &Path, current: &str, target: Target) -> UpdateConfig {
         let keys = vec![TestKey::from_seed(1).public()];
@@ -802,6 +811,20 @@ mod tests {
         if option_env!("BITGEUL_UPDATE_TARGET").is_none() {
             assert!(UpdateConfig::from_build("/x".into()).is_none());
         }
+    }
+
+    #[test]
+    fn only_a_mac_bundle_is_reopened_by_us() {
+        let exe = |target, exe: &str| {
+            let mut cfg = CoreConfig::new("/data".into());
+            cfg.update = Some(UpdateConfig { exe: exe.into(), ..cfg_at(Path::new("/x"), "0.1.0", target) });
+            restart_exe(&cfg)
+        };
+        let app = "/Applications/빛글.app/Contents/MacOS/bitgeul";
+        assert_eq!(exe(Target::MacosArm64, app), Some(app.into()));
+        assert_eq!(exe(Target::MacosArm64, "/usr/local/bin/bitgeul"), None);
+        assert_eq!(exe(DEB, "/usr/bin/bitgeul"), None);
+        assert_eq!(restart_exe(&CoreConfig::new("/data".into())), None);
     }
 
     #[test]

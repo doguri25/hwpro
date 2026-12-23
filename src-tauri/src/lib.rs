@@ -6,6 +6,7 @@ mod mic;
 mod open;
 mod pdf_place;
 mod pictures;
+mod relaunch;
 mod secret_os;
 mod update;
 
@@ -75,8 +76,23 @@ fn focus_main(app: &tauri::AppHandle) {
     }
 }
 
+/// 첫 인자가 맥의 심부름이면 그 일을 하고 끝 코드를 준다. 보통 실행이면 `None`.
+fn side_job(first: Option<&std::ffi::OsStr>) -> Option<i32> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    match first?.to_str()? {
+        relaunch::WAIT_ARG => Some(relaunch::helper_main()),
+        _ => None,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 창 없이 한 가지 일만 하고 끝나는 실행. 창·single-instance·스레드가 생기기 전에 갈라진다.
+    if let Some(code) = side_job(std::env::args_os().nth(1).as_deref()) {
+        std::process::exit(code);
+    }
     bitgeul_core::env::scrub_rhwp_env();
     // 답하지 않는 세션 버스는 GTK·single-instance를 끝없이 기다리게 한다. 스레드가 생기기 전에 본다.
     #[cfg(target_os = "linux")]
@@ -167,7 +183,11 @@ pub fn run() {
                 // 녹음 중이면 멈춰 소리 파일을 닫는다. 멈춘 뒤의 정밀 전사는 마저 하지 않는다(받아 적은 줄은 남는다).
                 core.config().recorder.shut_down(EXIT_REC);
                 // 저장이 끝난 뒤: 다시 열 문서 남기기, 맥에서 새 버전으로 바꿔 넣기(update.rs).
-                update::on_exit(&core, gate.is_some_and(|g| g.restarting()));
+                let restarting = gate.is_some_and(|g| g.restarting());
+                update::on_exit(&core, restarting);
+                if restarting {
+                    relaunch::at_exit(app, &core);
+                }
             }
         }
         // macOS: Finder에서 문서를 더블클릭하거나 Dock에 놓았을 때.
