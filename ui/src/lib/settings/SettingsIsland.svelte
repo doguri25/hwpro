@@ -28,45 +28,54 @@
   }
 </script>
 
-<div
-  class="island glass card"
-  bind:this={root}
-  tabindex="-1"
-  role="dialog"
-  aria-modal="false"
-  aria-labelledby="settings-island-title"
-  data-testid="settings-island"
-  {onkeydown}
->
-  <div class="head">
-    <h2 id="settings-island-title">{SETTINGS_TEXT.title}</h2>
-    <button class="close" aria-label={SETTINGS_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
+<!-- 유리 테두리는 상자 안쪽에 그려지므로, 굴러가는 상자는 유리 안에 따로 둔다(테두리가 내용과 함께 올라가지 않게). -->
+<div class="frame glass card">
+  <div
+    class="island"
+    bind:this={root}
+    tabindex="-1"
+    role="dialog"
+    aria-modal="false"
+    aria-labelledby="settings-island-title"
+    data-testid="settings-island"
+    {onkeydown}
+  >
+    <div class="head">
+      <h2 id="settings-island-title">{SETTINGS_TEXT.title}</h2>
+      <button class="close" aria-label={SETTINGS_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
+    </div>
+    {#if sections.length === 0}
+      <p class="empty">{SETTINGS_TEXT.empty}</p>
+    {:else}
+      {#each sections as s (s.id)}
+        {@const Section = s.component}
+        <section aria-labelledby="settings-section-{s.id}" data-section={s.id}>
+          <h3 id="settings-section-{s.id}">{s.title}</h3>
+          <Section />
+        </section>
+      {/each}
+    {/if}
   </div>
-  {#if sections.length === 0}
-    <p class="empty">{SETTINGS_TEXT.empty}</p>
-  {:else}
-    {#each sections as s (s.id)}
-      {@const Section = s.component}
-      <section aria-labelledby="settings-section-{s.id}" data-section={s.id}>
-        <h3 id="settings-section-{s.id}">{s.title}</h3>
-        <Section />
-      </section>
-    {/each}
-  {/if}
 </div>
 
 <style>
-  .island {
+  .frame {
     position: absolute;
     right: 29px;
     top: 75px;
+    display: flex;
+    flex-direction: column;
     width: min(380px, calc(100vw - 58px));
     max-height: calc(100vh - 200px);
-    overflow: auto;
-    padding: 16px 18px 18px;
     border-radius: 22px;
     z-index: 8;
     color: var(--text);
+  }
+  .island {
+    min-height: 0;
+    overflow: auto;
+    padding: 16px 18px 18px;
+    border-radius: inherit;
   }
   .island:focus { outline: none; }
   .island:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

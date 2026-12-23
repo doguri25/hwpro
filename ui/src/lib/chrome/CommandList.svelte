@@ -118,30 +118,33 @@
     style:--list-pad="{LIST_PAD}px"
     onmousedown={(e) => e.preventDefault()}
   >
-    {#each rows as it, i (it.id)}
-      <!-- 글쇠는 입력칸이 handleKey로 넘겨 받는다(초점은 입력칸에 남는다). 누르기는 마우스 전용 보조. -->
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <div
-        id={optId(it)}
-        class="row"
-        class:active={i === active}
-        role="option"
-        aria-selected={i === active}
-        aria-disabled={it.disabled ? 'true' : undefined}
-        data-id={it.id}
-        onmousemove={() => {
-          if (!it.disabled && active !== i) active = i;
-        }}
-        onclick={() => pick(i)}
-        tabindex="-1"
-      >
-        <span class="name">/{it.name}</span>
-        {#if it.hint}<span class="hint">{it.hint}</span>{/if}
-        <span class="fill"></span>
-        {#if it.value}<span class="value">{it.value}</span>{/if}
-        {#if it.keys}<span class="keycap keys">{it.keys}</span>{/if}
-      </div>
-    {/each}
+    <!-- 유리 테두리가 줄과 함께 올라가지 않게, 굴러가는 상자는 유리 안에 따로 둔다. -->
+    <div class="rows" role="presentation">
+      {#each rows as it, i (it.id)}
+        <!-- 글쇠는 입력칸이 handleKey로 넘겨 받는다(초점은 입력칸에 남는다). 누르기는 마우스 전용 보조. -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          id={optId(it)}
+          class="row"
+          class:active={i === active}
+          role="option"
+          aria-selected={i === active}
+          aria-disabled={it.disabled ? 'true' : undefined}
+          data-id={it.id}
+          onmousemove={() => {
+            if (!it.disabled && active !== i) active = i;
+          }}
+          onclick={() => pick(i)}
+          tabindex="-1"
+        >
+          <span class="name">/{it.name}</span>
+          {#if it.hint}<span class="hint">{it.hint}</span>{/if}
+          <span class="fill"></span>
+          {#if it.value}<span class="value">{it.value}</span>{/if}
+          {#if it.keys}<span class="keycap keys">{it.keys}</span>{/if}
+        </div>
+      {/each}
+    </div>
   </div>
 {/if}
 
@@ -149,10 +152,14 @@
   .list {
     position: fixed;
     z-index: 6;
-    overflow-y: auto;
-    padding: var(--list-pad);
     border-radius: 18px;
     color: var(--text);
+  }
+  .rows {
+    height: 100%;
+    overflow-y: auto;
+    padding: var(--list-pad);
+    border-radius: inherit;
   }
   .row {
     display: flex;
