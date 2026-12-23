@@ -64,7 +64,7 @@ jobs:
 
   update:
     name: 업데이트 ${{ matrix.os }}
-    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' && !startsWith(inputs.update_from, 'gl') && !startsWith(inputs.update_from, 'quit') }}
+    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' && !startsWith(inputs.update_from, 'gl') && !startsWith(inputs.update_from, 'quit') && inputs.update_from != 'move' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -231,6 +231,62 @@ jobs:
         env:
           WHAT: ${{ inputs.update_from }}
         run: scripts/quit-check/quit.sh after "$PWD/built/after.app" "$RUNNER_TEMP/quit" "$(sed 's/^[^:]*:*//' <<<"$WHAT")"
+
+  # update_from: move. 다음 판이 될 소스(base + app.patch)로 두 판을 지어 키 받기와 응용 프로그램 폴더로 옮기기를 본다.
+  move:
+    name: 옮기기 ${{ matrix.os }}
+    if: ${{ inputs.update_from == 'move' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - id: base
+        run: echo "ref=$(cat scripts/move-check/base)" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.base.outputs.ref }}
+          path: app
+      - run: git -C app apply ../scripts/move-check/app.patch
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          key: move
+          cache-on-failure: true
+      - name: 앱 짓기(두 판)
+        working-directory: app
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          BITGEUL_UPDATE_TARGET: macos-arm64
+        run: |
+          pnpm -C ui install --frozen-lockfile
+          mkdir -p ../built
+          BITGEUL_VERSION=0.1.0-demo.7 pnpm tauri build --bundles app
+          ditto target/release/bundle/macos/*.app ../built/one.app
+          BITGEUL_VERSION=0.1.0-demo.8 pnpm tauri build --bundles app,dmg
+          mv target/release/bundle/dmg/*.dmg ../built/two.dmg
+      - name: 옮기기
+        run: UPDATE_ONLY=move UPDATE_OLD_APP="$PWD/built/one.app" UPDATE_DMG="$PWD/built/two.dmg" app/scripts/update-check/mac.sh 0.1.0-demo.7 "$RUNNER_TEMP/up"
+      - name: 키 받기
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p two; vol="$(ls -d /Volumes/*/*.app | tail -n 1)"; ditto "$vol" two/two.app
+          scripts/move-check/key.sh "$PWD/built/one.app" "$PWD/two/two.app"
+      - name: 그림 적기
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/up"
+          for f in *.png; do
+            sips -s format jpeg -s formatOptions 50 -Z 1100 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "#### 그림 ${f%.png}.jpg"; base64 <"${f%.png}.jpg" | tr -d '\n' | fold -w 1000; echo; echo "#### 끝"
+          done
 
   app:
     name: 진짜 앱 ${{ matrix.os }}

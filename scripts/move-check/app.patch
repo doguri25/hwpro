@@ -1,0 +1,3775 @@
+diff --git a/crates/bitgeul-core/src/commands/update.rs b/crates/bitgeul-core/src/commands/update.rs
+index 3560237..8651de3 100644
+--- a/crates/bitgeul-core/src/commands/update.rs
++++ b/crates/bitgeul-core/src/commands/update.rs
+@@ -1,11 +1,13 @@
+ //! 자동 업데이트(`update_*`, 규칙은 `crate::update`). 답은 모두 `UpdateStatus { phase, current, latest, notes, received, bytes, auto,
+-//! checkedAt, error }`이고 경로가 없다.
++//! checkedAt, error, arrived, misplaced }`이고 경로가 없다.
+ //!
+ //! - `update_status {}`: 지금 상태. 이 판이 업데이트를 받지 못하면(개발 빌드, 공개 열쇠 없음) `phase: "off"`.
+ //! - `update_check {}`: 사람이 누른 확인. 뒤에서 돌고 곧바로 답한다. 새것이 있으면 받기까지 이어 간다. 실패는 다음 상태의 `error`로.
+ //! - `update_auto { on }`: 자동 업데이트 켬·끔을 `settings.json`에 남긴다. 끄면 하던 확인·받기도 그만둔다. 쓰지 못하면 `WRITE_FAILED`.
+ //! - `update_install {}`: 열린 문서를 저장하고 받아 둔 것을 깐다(끝날 때까지 답하지 않는다). 녹음 중이면 `UPDATE_BUSY`,
+ //!   받아 둔 것이 없거나 깔지 못하면 `UPDATE_*` 오류. 끝나면 `installed`.
++//! - `update_relocate {}`: `misplaced`인 맥 앱을 응용 프로그램 폴더로 옮긴다(끝날 때까지 답하지 않는다). 성공한 뒤 앱이 다시 켜면
++//!   옮긴 자리의 앱이 열린다. 녹음 중이면 `UPDATE_BUSY`, 그 폴더에 쓸 수 없으면 `UPDATE_MOVE_DENIED`, 나머지는 `UPDATE_*`.
+ 
+ use serde::Deserialize;
+ use serde_json::Value;
+@@ -28,6 +30,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
+             .and_then(|a: AutoArgs| update::set_auto(cfg, a.on).map_err(CmdError::new))
+             .and_then(|s| super::json(&s)),
+         "update_install" => update::install(cfg, &core.docs).map_err(CmdError::new).and_then(|s| super::json(&s)),
++        "update_relocate" => update::relocate(cfg).map_err(CmdError::new).and_then(|s| super::json(&s)),
+         _ => return None,
+     })
+ }
+diff --git a/crates/bitgeul-core/src/protocol.rs b/crates/bitgeul-core/src/protocol.rs
+index 8a22113..d736e5f 100644
+--- a/crates/bitgeul-core/src/protocol.rs
++++ b/crates/bitgeul-core/src/protocol.rs
+@@ -190,11 +190,14 @@ pub enum ErrorCode {
+     // 마크다운 제목·목록(W2)
+     /// 마크다운에서 제목·목록·본문으로 바꿀 수 없는 문단(겹친 목록, 밑줄로 그은 제목, 딸린 글이 있는 항목).
+     MdBlockKind,
++    // 자동 업데이트: 맥 앱을 응용 프로그램 폴더로 옮기기
++    /// 응용 프로그램 폴더에 쓸 권한이 없음(관리자가 아님). 지금 앱도 이미 있던 앱도 그대로다.
++    UpdateMoveDenied,
+ }
+ 
+ impl ErrorCode {
+     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
+-    pub const ALL: [ErrorCode; 76] = [
++    pub const ALL: [ErrorCode; 77] = [
+         ErrorCode::NotFound,
+         ErrorCode::ReadFailed,
+         ErrorCode::TooLarge,
+@@ -271,6 +274,7 @@ impl ErrorCode {
+         ErrorCode::UpdateBusy,
+         ErrorCode::MicDenied,
+         ErrorCode::MdBlockKind,
++        ErrorCode::UpdateMoveDenied,
+     ];
+ 
+     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
+@@ -352,6 +356,7 @@ impl ErrorCode {
+             ErrorCode::UpdateBusy => 73,
+             ErrorCode::MicDenied => 74,
+             ErrorCode::MdBlockKind => 75,
++            ErrorCode::UpdateMoveDenied => 76,
+         }
+     }
+ }
+@@ -552,6 +557,7 @@ impl CmdError {
+             ErrorCode::UpdateBusy => "녹음 중에는 새 버전을 깔 수 없습니다. 녹음을 멈춘 뒤 다시 해 주세요.",
+             ErrorCode::MicDenied => "마이크가 막혀 있습니다. 시스템 설정에서 빛글이 마이크를 쓰도록 허락해 주세요.",
+             ErrorCode::MdBlockKind => "이 문단은 종류를 바꿀 수 없습니다. 겹친 목록이거나, 밑줄로 그은 제목이거나, 딸린 글이 있는 목록 항목입니다.",
++            ErrorCode::UpdateMoveDenied => "응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.",
+             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
+                 let name = serde_json::to_value(code)
+                     .ok()
+diff --git a/crates/bitgeul-core/src/runner.rs b/crates/bitgeul-core/src/runner.rs
+index a3cf34b..35e4487 100644
+--- a/crates/bitgeul-core/src/runner.rs
++++ b/crates/bitgeul-core/src/runner.rs
+@@ -2,9 +2,14 @@
+ //!
+ //! - 셸을 거치지 않는다(`sh -c` 금지). 프로그램 이름과 인자를 따로 넘겨 인자 안의 글자가 명령으로 읽히지 않는다.
+ //! - 자식 환경은 비우고 `PATH`(부모 값)와 `LANG=C`만 둔다. 더 넘길 이름은 `env_keep`으로 하나씩 받는다.
+-//! - 표준 입력은 비운다(`null`). 시간 제한은 아직 없다(두 번째 바퀴).
++//! - 표준 입력은 비운다(`null`). 시간 제한은 아직 없다(두 번째 바퀴). 비밀 하나를 표준 입력으로 주는 것만 따로 있고
++//!   ([`CmdRunner::hand`]) 이것에는 시간 제한이 있다.
+ //! - 시험은 `FakeRunner`(정해 둔 답을 차례로 주고 부른 것을 적는다)를 쓴다.
+ 
++use std::io::{self, Read, Write};
++use std::process::{Child, Command, ExitStatus, Stdio};
++use std::time::{Duration, Instant};
++
+ use crate::protocol::ErrorCode;
+ 
+ /// 실행 결과. `code`는 신호로 끝났으면 `None`. 출력은 UTF-8로 읽고 깨진 바이트는 대체 글자로 바꾼다.
+@@ -28,16 +33,35 @@ pub trait CmdRunner: Send + Sync {
+     /// 프로그램이 없으면 `NOT_FOUND`, 띄우지 못했으면 `READ_FAILED`(부르는 기능이 자기 코드로 바꾼다).
+     /// 0이 아닌 종료 코드는 오류가 아니라 `RunOut.code`로 돌려준다.
+     fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode>;
++
++    /// 비밀 하나를 `prog`의 **표준 입력으로만** 넘긴다(인자·환경 변수에 두지 않는다. 환경은 `run`과 같은 규칙).
++    ///
++    /// `prog`가 표준 출력의 첫 줄에 `ready`를 쓰면 `give`를 한 번 부르고 입력을 닫은 뒤 끝나기를 기다린다. 다른 말을 하거나
++    /// 말하기 전에 끝나거나 `limit` 안에 말하지 않으면 `give`를 부르지 않는다. 준 뒤에도 `limit` 안에 끝나야 한다. 넘으면 끈다.
++    /// 0으로 끝났으면 참. 띄우지 못했으면 `run`과 같은 오류. 돌려줄 때 `prog`는 이미 끝나 있다.
++    fn hand(
++        &self,
++        prog: &str,
++        args: &[&str],
++        env_keep: &[&str],
++        ready: &str,
++        limit: Duration,
++        give: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
++    ) -> Result<bool, ErrorCode> {
++        let _ = (prog, args, env_keep, ready, limit, give);
++        Err(ErrorCode::NotFound)
++    }
+ }
+ 
+ /// 실제 프로그램을 띄우는 실행기.
+ #[derive(Debug, Default, Clone, Copy)]
+ pub struct SystemRunner;
+ 
+-impl CmdRunner for SystemRunner {
+-    fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode> {
+-        let mut cmd = std::process::Command::new(prog);
+-        cmd.args(args).env_clear().stdin(std::process::Stdio::null());
++impl SystemRunner {
++    /// 환경을 비우고 `PATH`·`LANG=C`와 `env_keep`만 넣은 명령. 표준 입력은 비어 있다.
++    fn command(prog: &str, args: &[&str], env_keep: &[&str]) -> Command {
++        let mut cmd = Command::new(prog);
++        cmd.args(args).env_clear().stdin(Stdio::null());
+         if let Some(path) = std::env::var_os("PATH") {
+             cmd.env("PATH", path);
+         }
+@@ -50,16 +74,76 @@ impl CmdRunner for SystemRunner {
+                 cmd.env(name, v);
+             }
+         }
+-        let out = cmd.output().map_err(|e| match e.kind() {
+-            std::io::ErrorKind::NotFound => ErrorCode::NotFound,
+-            _ => ErrorCode::ReadFailed,
+-        })?;
++        cmd
++    }
++}
++
++/// 띄우지 못한 까닭.
++fn not_started(e: io::Error) -> ErrorCode {
++    match e.kind() {
++        io::ErrorKind::NotFound => ErrorCode::NotFound,
++        _ => ErrorCode::ReadFailed,
++    }
++}
++
++/// `out`의 첫 줄이 `ready`인지 `limit` 안에 본다. 그 뒤의 출력은 버린다(받는 쪽이 쓰다가 막히지 않게 끝까지 읽는다).
++fn says_ready(out: impl Read + Send + 'static, ready: &str, limit: Duration) -> bool {
++    let want = format!("{ready}\n").into_bytes();
++    let (tx, rx) = std::sync::mpsc::channel();
++    std::thread::spawn(move || {
++        let mut out = out;
++        let mut first = vec![0u8; want.len()];
++        let _ = tx.send(out.read_exact(&mut first).is_ok() && first == want);
++        let _ = io::copy(&mut out, &mut io::sink());
++    });
++    rx.recv_timeout(limit).unwrap_or(false)
++}
++
++/// `limit` 안에 스스로 끝났으면 그 상태.
++fn wait_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
++    let deadline = Instant::now() + limit;
++    loop {
++        match child.try_wait() {
++            Ok(Some(status)) => return Some(status),
++            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
++            _ => return None,
++        }
++    }
++}
++
++impl CmdRunner for SystemRunner {
++    fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode> {
++        let out = Self::command(prog, args, env_keep).output().map_err(not_started)?;
+         Ok(RunOut {
+             code: out.status.code(),
+             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+         })
+     }
++
++    fn hand(
++        &self,
++        prog: &str,
++        args: &[&str],
++        env_keep: &[&str],
++        ready: &str,
++        limit: Duration,
++        give: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
++    ) -> Result<bool, ErrorCode> {
++        let mut cmd = Self::command(prog, args, env_keep);
++        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
++        let mut child = cmd.spawn().map_err(not_started)?;
++        let given = match (child.stdin.take(), child.stdout.take()) {
++            // `to`는 여기서 떨어져 닫힌다.
++            (Some(mut to), Some(out)) => says_ready(out, ready, limit) && give(&mut to).is_ok(),
++            _ => false,
++        };
++        let status = if given { wait_within(&mut child, limit) } else { None };
++        // 이미 끝났으면 아무 일도 하지 않는다.
++        let _ = child.kill();
++        let _ = child.wait();
++        Ok(status.is_some_and(|s| s.success()))
++    }
+ }
+ 
+ /// 시험용 부름 기록 하나.
+@@ -164,4 +248,65 @@ mod tests {
+         assert_eq!(echo.stdout, "$HOME; a|b\n");
+         assert_eq!(r.run("bitgeul-no-such-program-xyz", &[], &[]), Err(ErrorCode::NotFound));
+     }
++
++    // ---- 비밀 넘기기 ----
++
++    const FAKE: &str = "test-key-not-real";
++
++    /// `/bin/sh` 글 하나를 받는 쪽으로 삼아 가짜 키를 넘긴다. `give`를 부른 수와 걸린 때도 준다.
++    #[cfg(unix)]
++    fn hand(script: &str, limit_ms: u64) -> (Result<bool, ErrorCode>, u32, Duration) {
++        let started = std::time::Instant::now();
++        let mut gave = 0;
++        let got = SystemRunner.hand("/bin/sh", &["-c", script], &["HOME"], "READY", Duration::from_millis(limit_ms), &mut |to| {
++            gave += 1;
++            writeln!(to, "{FAKE}")
++        });
++        (got, gave, started.elapsed())
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn hand_gives_the_secret_only_on_stdin_and_only_when_ready() {
++        // 받은 것이 맞고, 인자와 환경에는 없다.
++        let ok = format!("echo READY; read k; rest=$(cat); [ \"$k\" = {FAKE} ] && [ -z \"$rest\" ] && ! env | grep -q not-real");
++        let (got, gave, _) = hand(&ok, 10_000);
++        assert_eq!((got, gave), (Ok(true), 1));
++        for (script, gave) in [
++            ("echo READY; read k; exit 3", 1),
++            ("echo OTHER; read k; exit 0", 0),
++            ("exit 0", 0),
++        ] {
++            let (got, n, _) = hand(script, 10_000);
++            assert_eq!(n, gave, "{script}");
++            assert_eq!(got, Ok(false), "{script}");
++        }
++        assert_eq!(SystemRunner.hand("/no/such", &[], &[], "READY", Duration::from_secs(1), &mut |_| panic!()), Err(ErrorCode::NotFound));
++    }
++
++    /// 준비됐다고 하지 않는 것, 받고 끝나지 않는 것은 한도에서 끈다. 돌아왔을 때는 이미 끝나 있다.
++    #[cfg(unix)]
++    #[test]
++    fn hand_stops_what_hangs() {
++        for (script, gave) in [("exec sleep 30", 0), ("echo READY; read k; exec sleep 30", 1)] {
++            let (got, n, took) = hand(script, 300);
++            assert_eq!((got, n), (Ok(false), gave), "{script}");
++            assert!(took < Duration::from_secs(10), "{script}: {took:?}");
++        }
++        let tmp = tempfile::tempdir().unwrap();
++        let late = tmp.path().join("late");
++        let _ = hand(&format!("echo READY; read k; sleep 1; echo x > {}", late.display()), 200);
++        std::thread::sleep(Duration::from_millis(1500));
++        assert!(!late.exists(), "끈 뒤에는 아무 일도 하지 못한다");
++    }
++
++    /// 넘기는 쪽이 도중에 그만두면(지우지 못함 등) 입력만 닫힌다.
++    #[cfg(unix)]
++    #[test]
++    fn hand_closes_stdin_when_the_giver_gives_up() {
++        let got = SystemRunner.hand("/bin/sh", &["-c", "echo READY; read k && exit 0; exit 4"], &[], "READY", Duration::from_secs(10), &mut |_| {
++            Err(io::ErrorKind::Other.into())
++        });
++        assert_eq!(got, Ok(false));
++    }
+ }
+diff --git a/crates/bitgeul-core/src/secret.rs b/crates/bitgeul-core/src/secret.rs
+index 11f1d3e..c081703 100644
+--- a/crates/bitgeul-core/src/secret.rs
++++ b/crates/bitgeul-core/src/secret.rs
+@@ -73,6 +73,12 @@ pub trait SecretStore: Send + Sync {
+     fn delete(&self, k: SecretKey) -> Result<(), ErrorCode>;
+     /// 저장소를 쓸 수 있는가(화면의 "저장할 수 없음" 표시용).
+     fn available(&self) -> bool;
++    /// 운영체제가 사람에게 묻지(암호 창을 띄우지) 못하게 해 두고 `f`를 부른다. 물어야 하는 일은 그동안 오류가 된다.
++    /// 그렇게 할 수 없으면 `f`를 부르지 않고 거짓. 묻는 일이 없는 저장소는 그냥 부른다.
++    fn quietly(&self, f: &mut dyn FnMut()) -> bool {
++        f();
++        true
++    }
+ }
+ 
+ /// 메모리에만 두는 저장소(앱을 끄면 사라진다). 핵심부 기본값, 시험, 개발 서버.
+diff --git a/crates/bitgeul-core/src/session/mod.rs b/crates/bitgeul-core/src/session/mod.rs
+index 7294e14..c5988e5 100644
+--- a/crates/bitgeul-core/src/session/mod.rs
++++ b/crates/bitgeul-core/src/session/mod.rs
+@@ -197,7 +197,9 @@ impl DocManager {
+ 
+     fn build(cfg: Arc<CoreConfig>, hook: Option<OpenHook>) -> Self {
+         // 데이터 폴더를 새로 만들 때(없거나 비어 있을 때)만 표식을 둔다 — 모두 제거(A3)는 표식이 있는 폴더만 지운다.
+-        crate::wipe::ensure_marker(&cfg);
++        let used_before = crate::wipe::ensure_marker(&cfg);
++        // 새 판으로 처음 켰는지 본다("새 버전으로 바뀌었습니다"). 표식을 보아야 하므로 여기서 한다.
++        crate::update::arrive(&cfg, used_before);
+         let gate = OpenGate::new(OPEN_SLOTS);
+         DocManager {
+             inner: Mutex::new(Inner::default()),
+diff --git a/crates/bitgeul-core/src/update/handover.rs b/crates/bitgeul-core/src/update/handover.rs
+new file mode 100644
+index 0000000..db8cdf7
+--- /dev/null
++++ b/crates/bitgeul-core/src/update/handover.rs
+@@ -0,0 +1,367 @@
++//! 맥: 새 판으로 바꾼 바로 뒤, 아직 도는 옛 판이 API 키를 새 판에게 넘긴다.
++//!
++//! 까닭: 임시 서명한 앱이 열쇠고리에 넣은 것은 그 판의 해시(cdhash)에 묶여, 새 판이 읽으면 맥이 로그인 암호를 묻는다. 새 판이
++//! 스스로 넣은 것은 묻지 않는다. 애플 개발자 인증서로 서명한 판에는 필요 없지만 해도 달라지는 것이 없다.
++//!
++//! 차례([`hand_over`]): 옛 판이 키를 읽는다 → 새 판을 [`TAKE_ARG`]로 띄운다 → 새 판이 받을 준비가 됐다고 하면([`READY`]) 그때
++//! 지우고 → 표준 입력으로 준다 → 새 판([`take`])이 넣고, 읽어 보고, 0으로 끝난다. 아니면 옛 판이 다시 넣는다.
++//! - **지우기가 먼저여야 한다:** 옛 판이 넣은 것이 남아 있으면 `keyring`의 맥 구현(`set_generic_password`)이 고치려고 그 암호를
++//!   읽는다(→ 묻는다). 지우기(`SecItemDelete`)는 읽지 않는다.
++//! - **지우기는 새 판이 준비된 다음에만 한다:** 새 판이 뜨지 못하거나 이 인자를 모르는 판이면 아무것도 건드리지 않는다. 키가
++//!   저장소에 없는 동안도 새 판이 넣는 잠깐뿐이다.
++//! - 읽기부터 되돌리기까지 저장소가 사람에게 묻지 못하게 해 둔다([`SecretStore::quietly`]). 옛 판에도 권한이 없으면 읽기가
++//!   실패하고, 거기서 그만둔다(다음에 켠 새 판이 지금까지처럼 묻는다).
++//! - 키는 표준 입력으로만 간다. 인자·환경 변수·파일·기록·오류에는 나오지 않는다.
++
++use std::io::{self, Read, Write};
++use std::time::Duration;
++
++use crate::runner::CmdRunner;
++use crate::secret::{Secret, SecretKey, SecretStore};
++
++/// 새 판이 키를 받아 넣기만 하고 끝나게 하는 인자. 앱은 창·single-instance보다 먼저 이것을 본다.
++pub const TAKE_ARG: &str = "--take-key";
++/// 새 판이 받을 준비가 됐을 때 표준 출력에 쓰는 한 줄.
++pub const READY: &str = "bitgeul-take-key";
++/// 새 판이 준비되기까지, 그리고 키를 준 뒤 끝나기까지의 한도(각각).
++const WAIT: Duration = Duration::from_secs(5);
++/// 넘기는 키의 가장 긴 길이. 파이프에 한 번에 들어간다.
++const MAX_LEN: usize = 4096;
++/// 되돌려 넣기를 다시 해 보기 전에 쉬는 때.
++const RETRY: [Duration; 3] = [Duration::ZERO, Duration::from_millis(100), Duration::from_millis(500)];
++const KEY: SecretKey = SecretKey::Anthropic;
++
++/// 넘기기의 끝. 키는 들어 있지 않다.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(super) enum Handed {
++    /// 새 판이 넣었다.
++    Taken,
++    /// 넘기지 않았다. 옛 판이 넣은 것이 저장소에 그대로 있거나(다시 넣은 것 포함), 처음부터 없다.
++    Kept,
++    /// 넘기지도 다시 넣지도 못했다(저장소가 도중에 막힘). 사람이 설정에서 다시 넣어야 한다.
++    Lost,
++}
++
++/// 옛 판: 새 판의 실행 파일 `exe`에게 키를 넘긴다. 실패해도 업데이트는 이어진다.
++pub(super) fn hand_over(store: &dyn SecretStore, runner: &dyn CmdRunner, exe: &str) -> Handed {
++    let mut end = Handed::Kept;
++    if !store.quietly(&mut || end = hand_over_quietly(store, runner, exe)) {
++        eprintln!("빛글: 새 판에 키를 넘기지 않음(저장소가 묻지 못하게 할 수 없음)");
++    }
++    end
++}
++
++fn hand_over_quietly(store: &dyn SecretStore, runner: &dyn CmdRunner, exe: &str) -> Handed {
++    let Ok(Some(key)) = store.get(KEY) else { return Handed::Kept };
++    if key.expose().is_empty() || key.expose().len() > MAX_LEN || key.expose().contains('\n') {
++        return Handed::Kept;
++    }
++    let mut touched = false;
++    let taken = runner.hand(exe, &[TAKE_ARG], &["HOME", "USER", "LOGNAME"], READY, WAIT, &mut |to| {
++        // 지우기가 오류를 내도 이미 지워졌을 수 있다.
++        touched = true;
++        store.delete(KEY).map_err(|_| io::ErrorKind::Other)?;
++        to.write_all(key.expose().as_bytes())?;
++        // 줄 끝까지 와야 온전한 것이다(옛 판이 쓰다가 꺼지면 새 판이 넣지 않는다).
++        to.write_all(b"\n")
++    });
++    if taken == Ok(true) {
++        return Handed::Taken;
++    }
++    eprintln!("빛글: 새 판에 키를 넘기지 못함");
++    if !touched || put_back(store, &key) {
++        return Handed::Kept;
++    }
++    eprintln!("빛글: 키를 다시 넣지 못함");
++    Handed::Lost
++}
++
++/// 지운 키를 다시 넣는다. 그사이 저장소에 있으면(지워지지 않았거나 사람이 새로 넣음) 그대로 둔다.
++fn put_back(store: &dyn SecretStore, key: &Secret) -> bool {
++    RETRY.iter().any(|wait| {
++        std::thread::sleep(*wait);
++        matches!(store.get(KEY), Ok(Some(_))) || store.set(KEY, key.expose()).is_ok()
++    })
++}
++
++/// 새 판(`--take-key`): 준비됐다고 알리고, 표준 입력으로 받은 키를 넣는다. 넣고 읽어 보기까지 됐으면 참.
++pub fn take(store: &dyn SecretStore, input: impl Read, mut ready: impl Write) -> bool {
++    if writeln!(ready, "{READY}").and_then(|()| ready.flush()).is_err() {
++        return false;
++    }
++    let Some(line) = read_line(input) else { return false };
++    let Some(key) = line.expose().strip_suffix('\n').filter(|k| !k.is_empty()) else { return false };
++    let mut done = false;
++    let asked = store.quietly(&mut || {
++        // 비어 있을 때만 넣는다. 있던 것을 고치려면 읽어야 해서 물어야 한다.
++        if !matches!(store.get(KEY), Ok(None)) || store.set(KEY, key).is_err() {
++            return;
++        }
++        done = matches!(store.get(KEY), Ok(Some(saved)) if saved.expose() == key);
++        if !done {
++            let _ = store.delete(KEY);
++        }
++    });
++    asked && done
++}
++
++/// 끝까지 읽은 한 줄(줄 끝 포함). 너무 길거나 글이 아니면 `None`.
++fn read_line(input: impl Read) -> Option<Secret> {
++    let most = MAX_LEN + 1;
++    // 자라면서 옛 자리에 사본을 남기지 않게 처음부터 넉넉히 잡는다.
++    let mut buf = Vec::with_capacity(2 * most);
++    input.take(most as u64 + 1).read_to_end(&mut buf).ok()?;
++    let line = Secret::new(String::from_utf8(buf).ok()?);
++    (line.expose().len() <= most).then_some(line)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::protocol::ErrorCode;
++    use crate::secret::MemoryStore;
++    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
++    use std::sync::Mutex;
++
++    const FAKE: &str = "test-key-not-real";
++    const EXE: &str = "/Applications/빛글.app/Contents/MacOS/bitgeul";
++
++    /// 부른 차례를 적고 정해 둔 데서 실패하는 저장소. 묻지 못하게 해 두지 않고 쓰면 패닉한다.
++    #[derive(Default)]
++    struct Store {
++        inner: MemoryStore,
++        log: Mutex<Vec<&'static str>>,
++        quiet: AtomicBool,
++        cannot_quiet: bool,
++        /// 권한이 없어 읽기가 실패한다.
++        no_read: AtomicBool,
++        /// 지우기가 실패한다(지운 뒤에 실패하면 `Some(true)`).
++        bad_delete: Option<bool>,
++        /// 앞으로 실패할 넣기의 수.
++        bad_set: AtomicUsize,
++    }
++
++    impl Store {
++        fn with(key: &str) -> Store {
++            let s = Store::default();
++            s.inner.set(KEY, key).unwrap();
++            s
++        }
++
++        fn note(&self, what: &'static str) {
++            assert!(self.quiet.load(SeqCst), "묻지 못하게 해 두고 써야 한다: {what}");
++            self.log.lock().unwrap().push(what);
++        }
++
++        fn saved(&self) -> Option<String> {
++            self.inner.get(KEY).unwrap().map(|s| s.expose().to_owned())
++        }
++
++        fn log(&self) -> Vec<&'static str> {
++            self.log.lock().unwrap().clone()
++        }
++    }
++
++    impl SecretStore for Store {
++        fn get(&self, k: SecretKey) -> Result<Option<Secret>, ErrorCode> {
++            self.note("get");
++            if self.no_read.load(SeqCst) {
++                return Err(ErrorCode::KeyStoreUnavailable);
++            }
++            self.inner.get(k)
++        }
++        fn set(&self, k: SecretKey, v: &str) -> Result<(), ErrorCode> {
++            self.note("set");
++            if self.bad_set.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
++                return Err(ErrorCode::KeyStoreUnavailable);
++            }
++            self.inner.set(k, v)
++        }
++        fn delete(&self, k: SecretKey) -> Result<(), ErrorCode> {
++            self.note("delete");
++            if self.bad_delete != Some(false) {
++                self.inner.delete(k)?;
++            }
++            self.bad_delete.map_or(Ok(()), |_| Err(ErrorCode::KeyStoreUnavailable))
++        }
++        fn available(&self) -> bool {
++            true
++        }
++        fn quietly(&self, f: &mut dyn FnMut()) -> bool {
++            if self.cannot_quiet {
++                return false;
++            }
++            self.quiet.store(true, SeqCst);
++            f();
++            self.quiet.store(false, SeqCst);
++            true
++        }
++    }
++
++    /// 새 판을 흉내 낸다. `NewApp::Takes`는 진짜 [`take`]를 같은 저장소로 돌린다.
++    #[derive(Clone, Copy, PartialEq, Debug)]
++    enum NewApp {
++        Takes,
++        DoesNotStart,
++        NeverReady,
++        ClosesInput,
++        ExitsWithError,
++        Hangs,
++    }
++
++    struct Runner<'a> {
++        store: &'a Store,
++        app: NewApp,
++        calls: Mutex<Vec<String>>,
++    }
++
++    struct Closed;
++    impl Write for Closed {
++        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
++            Err(io::ErrorKind::BrokenPipe.into())
++        }
++        fn flush(&mut self) -> io::Result<()> {
++            Ok(())
++        }
++    }
++
++    impl CmdRunner for Runner<'_> {
++        fn run(&self, _: &str, _: &[&str], _: &[&str]) -> Result<crate::runner::RunOut, ErrorCode> {
++            unreachable!("키를 넘길 때는 `hand`만 쓴다")
++        }
++        fn hand(
++            &self,
++            prog: &str,
++            args: &[&str],
++            env_keep: &[&str],
++            ready: &str,
++            limit: Duration,
++            give: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
++        ) -> Result<bool, ErrorCode> {
++            self.calls.lock().unwrap().push(format!("{prog} {args:?} {env_keep:?} {ready} {limit:?}"));
++            assert_eq!(self.store.saved().as_deref(), Some(FAKE), "새 판이 준비되기 전에는 지우지 않는다");
++            let mut pipe = Vec::new();
++            match self.app {
++                NewApp::DoesNotStart => return Err(ErrorCode::NotFound),
++                NewApp::NeverReady => return Ok(false),
++                NewApp::ClosesInput => {
++                    let _ = give(&mut Closed);
++                    return Ok(false);
++                }
++                _ => {
++                    let _ = give(&mut pipe);
++                }
++            }
++            if self.app != NewApp::Takes {
++                return Ok(false);
++            }
++            // 새 판은 다른 프로세스라 제가 따로 묻지 못하게 한다.
++            self.store.quiet.store(false, SeqCst);
++            let done = take(self.store, &pipe[..], io::sink());
++            self.store.quiet.store(true, SeqCst);
++            Ok(done)
++        }
++    }
++
++    fn run(store: &Store, app: NewApp) -> (Handed, Vec<String>) {
++        let r = Runner { store, app, calls: Mutex::default() };
++        let got = hand_over(store, &r, EXE);
++        (got, r.calls.into_inner().unwrap())
++    }
++
++    #[test]
++    fn the_new_version_stores_the_key_itself() {
++        let s = Store::with(FAKE);
++        let (got, calls) = run(&s, NewApp::Takes);
++        assert_eq!(got, Handed::Taken);
++        assert_eq!(s.saved().as_deref(), Some(FAKE));
++        // 옛 판: 읽기 → 지우기. 새 판: 비었는지 보기 → 넣기 → 읽어 보기.
++        assert_eq!(s.log(), ["get", "delete", "get", "set", "get"]);
++        assert_eq!(calls, [format!("{EXE} [\"--take-key\"] [\"HOME\", \"USER\", \"LOGNAME\"] {READY} 5s")]);
++    }
++
++    #[test]
++    fn nothing_happens_without_a_key_or_without_permission() {
++        let empty = Store::default();
++        assert_eq!(run(&empty, NewApp::Takes), (Handed::Kept, vec![]));
++        assert_eq!(empty.log(), ["get"]);
++        // 옛 판에게도 권한이 없다(묻지 못하게 했으므로 읽기가 실패한다).
++        let denied = Store { no_read: true.into(), ..Store::with(FAKE) };
++        assert_eq!(run(&denied, NewApp::Takes), (Handed::Kept, vec![]));
++        assert_eq!((denied.saved().as_deref(), denied.log()), (Some(FAKE), vec!["get"]));
++        // 묻지 못하게 할 수 없으면 읽지도 않는다.
++        let loud = Store { cannot_quiet: true, ..Store::with(FAKE) };
++        assert_eq!(run(&loud, NewApp::Takes), (Handed::Kept, vec![]));
++        assert_eq!((loud.saved().as_deref(), loud.log()), (Some(FAKE), vec![]));
++    }
++
++    /// 새 판이 받을 준비가 됐다고 하지 않으면 지우지도 않는다(이 인자를 모르는 판, 뜨지 못한 판).
++    #[test]
++    fn the_key_is_not_touched_until_the_new_version_is_ready() {
++        for app in [NewApp::DoesNotStart, NewApp::NeverReady] {
++            let s = Store::with(FAKE);
++            assert_eq!(run(&s, app).0, Handed::Kept, "{app:?}");
++            assert_eq!((s.saved().as_deref(), s.log()), (Some(FAKE), vec!["get"]), "{app:?}");
++        }
++    }
++
++    /// 어디서 실패해도 끝에는 키가 저장소에 있다. 되돌려 넣기도 두 번까지 실패할 수 있다.
++    #[test]
++    fn the_key_never_disappears() {
++        use NewApp::*;
++        for app in [ClosesInput, ExitsWithError, Hangs, Takes] {
++            for bad_delete in [None, Some(false), Some(true)] {
++                for bad_set in 0..=2 {
++                    let s = Store { bad_delete, bad_set: bad_set.into(), ..Store::with(FAKE) };
++                    let (got, _) = run(&s, app);
++                    assert_eq!(s.saved().as_deref(), Some(FAKE), "{app:?} {bad_delete:?} {bad_set}");
++                    assert_ne!(got, Handed::Lost);
++                }
++            }
++        }
++        // 저장소가 아예 막히면 되돌릴 길이 없다. 그것을 숨기지 않는다.
++        let s = Store { bad_set: usize::MAX.into(), ..Store::with(FAKE) };
++        assert_eq!(run(&s, ExitsWithError).0, Handed::Lost);
++    }
++
++    /// 한 줄로 온전히 보낼 수 없는 값은 넘기지 않는다.
++    #[test]
++    fn odd_values_stay_where_they_are() {
++        for odd in ["two\nlines".to_owned(), "x".repeat(MAX_LEN + 1), String::new()] {
++            let s = Store::with(&odd);
++            assert_eq!(run(&s, NewApp::Takes), (Handed::Kept, vec![]));
++            assert_eq!((s.saved().as_deref(), s.log()), (Some(odd.as_str()), vec!["get"]));
++        }
++    }
++
++    #[test]
++    fn take_stores_only_a_whole_key_into_an_empty_place() {
++        let line = format!("{FAKE}\n");
++        let mut said = Vec::new();
++        let s = Store::default();
++        assert!(take(&s, line.as_bytes(), &mut said));
++        assert_eq!(s.saved().as_deref(), Some(FAKE));
++        assert_eq!(String::from_utf8(said).unwrap(), format!("{READY}\n"), "키를 되뇌지 않는다");
++        // 끊긴 것(줄 끝이 없음), 빈 것, 긴 것, 글이 아닌 것은 넣지 않는다.
++        let long = [vec![b'x'; MAX_LEN + 1], b"\n".to_vec()].concat();
++        for bad in [&FAKE.as_bytes()[..7], b"", b"\n", &long, &[0xff, 0xfe, b'\n']] {
++            let s = Store::default();
++            assert!(!take(&s, bad, io::sink()));
++            assert_eq!((s.saved(), s.log()), (None, vec![]));
++        }
++        // 이미 있는 것은 고치지 않는다(고치려면 읽어야 해서 맥이 묻는다).
++        let s = Store::with("test-key-other");
++        assert!(!take(&s, line.as_bytes(), io::sink()));
++        assert_eq!((s.saved().as_deref(), s.log()), (Some("test-key-other"), vec!["get"]));
++        // 넣지 못했거나 묻지 못하게 할 수 없으면 실패로 끝난다.
++        let s = Store { bad_set: 1.into(), ..Store::default() };
++        assert!(!take(&s, line.as_bytes(), io::sink()));
++        let s = Store { cannot_quiet: true, ..Store::default() };
++        assert!(!take(&s, line.as_bytes(), io::sink()));
++        assert_eq!(s.saved(), None);
++        // 준비됐다는 말을 전하지 못하면 받지 않는다.
++        let s = Store::default();
++        assert!(!take(&s, line.as_bytes(), Closed));
++        assert_eq!(s.saved(), None);
++    }
++}
+diff --git a/crates/bitgeul-core/src/update/install.rs b/crates/bitgeul-core/src/update/install.rs
+index 1ed088e..88c04d8 100644
+--- a/crates/bitgeul-core/src/update/install.rs
++++ b/crates/bitgeul-core/src/update/install.rs
+@@ -10,6 +10,10 @@
+ //! 식별자 확인 → `renamex_np(RENAME_SWAP)`로 한 번에 맞바꾼다. 맞바꾸기를 못 하는 파일 시스템이면 옛 앱을 옆으로 옮기고
+ //! 새 앱을 넣고, 넣지 못하면 옛 앱을 되돌린다. 되돌리기까지 실패하면 옛 앱이 든 폴더를 지우지 않는다.
+ //! 앱을 응용 프로그램 폴더로 옮기지 않고 열었으면(`AppTranslocation`, dmg 안 `/Volumes/`) 바꿀 수 없으므로 `UPDATE_MOVE_APP`.
++//!
++//! **맥, 옮기기**(`relocate`): 그런 자리에서 연 앱을 응용 프로그램 폴더로 베껴 넣는다. 그 폴더의 스테이징에 `ditto`로 베끼고 →
++//! 격리 표시를 떼고 → 설치와 같은 `codesign` 확인을 거쳐 → 그 자리가 비었으면 덮어쓰지 않는 이름 바꾸기로, 빛글이 있으면
++//! 설치와 같은 맞바꾸기로 넣는다. 그 자리의 것이 빛글이 아니면 건드리지 않는다. 원본은 지우지 않는다.
+ 
+ use std::io;
+ use std::path::{Path, PathBuf};
+@@ -118,18 +122,67 @@ const STAGE_PREFIX: &str = ".bitgeul-update-";
+ /// 이만큼 지난 스테이징 폴더는 꺼졌을 때 남은 것으로 본다.
+ const STALE_STAGE: Duration = Duration::from_secs(60 * 60);
+ 
+-/// `X.app/Contents/MacOS/<실행 파일>`에서 `X.app`. 옮기지 않고 연 앱이거나 앱 묶음이 아니면 `UPDATE_MOVE_APP`.
++/// `X.app/Contents/MacOS/<실행 파일>`에서 `X.app`. 앱 묶음 안의 것이 아니면 `None`.
++pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
++    let macos = exe.parent().filter(|p| p.ends_with("Contents/MacOS"))?;
++    let app = macos.parent()?.parent()?;
++    (app.extension().is_some_and(|e| e == "app") && app.is_absolute()).then(|| app.to_path_buf())
++}
++
++/// 업데이트할 수 있는 자리의 앱 묶음. 옮기지 않고 연 앱이거나 앱 묶음이 아니면 `UPDATE_MOVE_APP`.
+ fn app_bundle(exe: &Path) -> Result<PathBuf, ErrorCode> {
+     let translocated = exe.components().any(|c| c.as_os_str() == "AppTranslocation");
+     if translocated || exe.starts_with("/Volumes") {
+         return Err(ErrorCode::UpdateMoveApp);
+     }
+-    let macos = exe.parent().filter(|p| p.ends_with("Contents/MacOS"));
+-    macos
+-        .and_then(|p| p.parent()?.parent())
+-        .filter(|a| a.extension().is_some_and(|e| e == "app") && a.is_absolute())
+-        .map(Path::to_path_buf)
+-        .ok_or(ErrorCode::UpdateMoveApp)
++    bundle_of(exe).ok_or(ErrorCode::UpdateMoveApp)
++}
++
++/// 맥에서 업데이트할 수 없는 자리의 앱인가(dmg 안, 내려받은 뒤 옮기지 않고 연 것).
++pub(super) fn misplaced(target: Target, exe: &Path) -> bool {
++    target.is_macos() && app_bundle(exe).is_err()
++}
++
++/// 지금 도는 앱 묶음을 `apps`(응용 프로그램 폴더)로 옮긴다(베낀다). 끝나면 새 자리의 실행 파일.
++pub(super) fn relocate(exe: &Path, apps: &Path, runner: &dyn CmdRunner) -> Result<PathBuf, ErrorCode> {
++    relocate_with(exe, apps, runner, &SystemMover)
++}
++
++fn relocate_with(exe: &Path, apps: &Path, runner: &dyn CmdRunner, mover: &dyn Mover) -> Result<PathBuf, ErrorCode> {
++    let app = bundle_of(exe).filter(|a| is_real_dir(a)).ok_or(ErrorCode::UpdateFailed)?;
++    let (Some(name), Some(program)) = (app.file_name(), exe.file_name()) else { return Err(ErrorCode::UpdateFailed) };
++    let place = apps.join(name);
++    let occupied = match std::fs::symlink_metadata(&place) {
++        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
++        Ok(m) if m.is_dir() => true,
++        // 파일, 링크, 볼 수 없는 것.
++        _ => return Err(ErrorCode::UpdateFailed),
++    };
++    // 그 자리에 다른 앱이 있으면 베끼기 전에 그만둔다.
++    if occupied {
++        verify_app(runner, &place).map_err(|_| ErrorCode::UpdateFailed)?;
++    }
++    let mut stage = Stage::new(apps, KeepOld::Yes).map_err(|e| denied_or_failed(&e))?;
++    let fresh = stage.new_dir()?.join(name);
++    let (Some(from), Some(copy)) = (app.to_str(), fresh.to_str()) else { return Err(ErrorCode::UpdateFailed) };
++    run_ok(runner, "/usr/bin/ditto", &[from, copy]).map_err(|_| ErrorCode::UpdateFailed)?;
++    // 사용자가 이미 열기를 허락해 지금 돌고 있는 앱이다. 표시가 남으면 새 자리에서도 읽기 전용 자리로 옮겨져 열린다.
++    let _ = run_ok(runner, "/usr/bin/xattr", &["-dr", "com.apple.quarantine", copy]);
++    verify_app(runner, &fresh)?;
++    if occupied {
++        swap_in(&mut stage, &fresh, &place, mover)?;
++    } else {
++        mover.rename_new(&fresh, &place).map_err(|_| ErrorCode::UpdateFailed)?;
++    }
++    Ok(place.join("Contents/MacOS").join(program))
++}
++
++/// 응용 프로그램 폴더에 스테이징 폴더를 만들지 못한 까닭.
++fn denied_or_failed(e: &io::Error) -> ErrorCode {
++    match e.kind() {
++        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => ErrorCode::UpdateMoveDenied,
++        _ => ErrorCode::UpdateFailed,
++    }
+ }
+ 
+ /// 폴더 옮기기. 시험이 실패를 흉내 내려고 갈라 둔다.
+@@ -137,21 +190,34 @@ trait Mover {
+     /// 두 폴더를 한 번에 맞바꾼다. 못 하는 곳이면 오류(아무것도 바뀌지 않는다).
+     fn swap(&self, a: &Path, b: &Path) -> io::Result<()>;
+     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
++    /// 그 자리에 아무것도 없을 때만 옮긴다(빈 폴더도 덮어쓰지 않는다).
++    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;
+ }
+ 
+ struct SystemMover;
+ 
++/// 깃발을 준 이름 바꾸기(맥 `renamex_np`, 우분투 `renameat2`).
++#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
++fn rename_with(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
++    use std::os::unix::ffi::OsStrExt;
++    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
++    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
++    // SAFETY: 둘 다 이 부름이 끝날 때까지 사는 NUL로 끝나는 문자열이다.
++    #[cfg(target_os = "macos")]
++    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) };
++    // SAFETY: 위와 같다.
++    #[cfg(target_os = "linux")]
++    let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), flags) };
++    match done {
++        0 => Ok(()),
++        _ => Err(io::Error::last_os_error()),
++    }
++}
++
+ impl Mover for SystemMover {
+     #[cfg(target_os = "macos")]
+     fn swap(&self, a: &Path, b: &Path) -> io::Result<()> {
+-        use std::os::unix::ffi::OsStrExt;
+-        let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+-        let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+-        // SAFETY: 둘 다 이 부름이 끝날 때까지 사는 NUL로 끝나는 문자열이다.
+-        match unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } {
+-            0 => Ok(()),
+-            _ => Err(io::Error::last_os_error()),
+-        }
++        rename_with(a, b, libc::RENAME_SWAP)
+     }
+ 
+     #[cfg(not(target_os = "macos"))]
+@@ -162,6 +228,18 @@ impl Mover for SystemMover {
+     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+         std::fs::rename(from, to)
+     }
++
++    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
++        #[cfg(target_os = "macos")]
++        return rename_with(from, to, libc::RENAME_EXCL);
++        #[cfg(all(target_os = "linux", target_env = "gnu"))]
++        return rename_with(from, to, libc::RENAME_NOREPLACE);
++        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
++        {
++            let _ = (from, to);
++            Err(io::ErrorKind::Unsupported.into())
++        }
++    }
+ }
+ 
+ /// 스테이징 폴더. 떨어질 때 통째로 지운다. `keep`이면(옛 앱을 되돌리지 못해 안에 들어 있으면) 지우지 않는다.
+@@ -170,13 +248,22 @@ struct Stage {
+     keep: bool,
+ }
+ 
++/// 오래된 스테이징 폴더에 되돌리지 못한 앱(`old.app`)이 들어 있으면 남기는가.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum KeepOld {
++    /// 응용 프로그램 폴더 밖에서 옮겨 올 때: 그것이 하나뿐인 앱일 수 있다.
++    Yes,
++    /// 그 옆에서 도는 앱을 바꿀 때: 지금 앱이 제자리에 있으므로 쓰지 않는 것이다.
++    No,
++}
++
+ impl Stage {
+-    fn new(parent: &Path) -> Result<Stage, ErrorCode> {
+-        remove_stale_stages(parent);
++    fn new(parent: &Path, keep_old: KeepOld) -> io::Result<Stage> {
++        remove_stale_stages(parent, keep_old);
+         let dir = parent.join(format!("{STAGE_PREFIX}{}", std::process::id()));
+         // 같은 번호의 남은 것(앞서 실패한 설치가 지우지 못한 것 등). 옛 앱이 든 것일 수 있으면 건드리지 않는다.
+         if dir.join(OLD_APP).exists() {
+-            return Err(ErrorCode::UpdateFailed);
++            return Err(io::ErrorKind::AlreadyExists.into());
+         }
+         let _ = std::fs::remove_dir_all(&dir);
+         let mut b = std::fs::DirBuilder::new();
+@@ -185,13 +272,16 @@ impl Stage {
+             use std::os::unix::fs::DirBuilderExt;
+             b.mode(0o700);
+         }
+-        b.create(&dir).map_err(|e| match e.kind() {
+-            // dmg처럼 읽기 전용 자리에서 연 앱.
+-            io::ErrorKind::ReadOnlyFilesystem => ErrorCode::UpdateMoveApp,
+-            _ => ErrorCode::UpdateFailed,
+-        })?;
++        b.create(&dir)?;
+         Ok(Stage { dir, keep: false })
+     }
++
++    /// 새 앱을 풀거나 베낄 빈 폴더.
++    fn new_dir(&self) -> Result<PathBuf, ErrorCode> {
++        let dir = self.dir.join(NEW_DIR);
++        std::fs::create_dir(&dir).map_err(|_| ErrorCode::UpdateFailed)?;
++        Ok(dir)
++    }
+ }
+ 
+ impl Drop for Stage {
+@@ -202,9 +292,8 @@ impl Drop for Stage {
+     }
+ }
+ 
+-/// 꺼졌을 때 남은 스테이징 폴더를 지운다. 지금 앱이 제자리에서 돌고 있으므로(여기까지 왔다) 안에 든 것은 쓰지 않는다.
+-/// 다른 사용자가 지금 까는 중일 수 있으므로 오래된 것만 지운다.
+-fn remove_stale_stages(parent: &Path) {
++/// 꺼졌을 때 남은 스테이징 폴더를 지운다. 다른 사용자가 지금 까는 중일 수 있으므로 오래된 것만 지운다.
++fn remove_stale_stages(parent: &Path, keep_old: KeepOld) {
+     let Ok(rd) = std::fs::read_dir(parent) else { return };
+     for e in rd.flatten() {
+         let name = e.file_name();
+@@ -216,7 +305,8 @@ fn remove_stale_stages(parent: &Path) {
+             let m = std::fs::symlink_metadata(e.path()).ok()?;
+             Some(m.is_dir() && m.modified().ok()?.elapsed().ok()? > STALE_STAGE)
+         };
+-        if ours && old() == Some(true) {
++        let holds_app = keep_old == KeepOld::Yes && e.path().join(OLD_APP).exists();
++        if ours && !holds_app && old() == Some(true) {
+             let _ = std::fs::remove_dir_all(e.path());
+         }
+     }
+@@ -230,9 +320,12 @@ fn install_app(job: &Install<'_>, app: &Path, mover: &dyn Mover) -> Result<(), E
+     if !is_real_dir(app) {
+         return Err(ErrorCode::UpdateFailed);
+     }
+-    let mut stage = Stage::new(parent)?;
+-    let new_dir = stage.dir.join(NEW_DIR);
+-    std::fs::create_dir(&new_dir).map_err(|_| ErrorCode::UpdateFailed)?;
++    let mut stage = Stage::new(parent, KeepOld::No).map_err(|e| match e.kind() {
++        // dmg처럼 읽기 전용 자리에서 연 앱.
++        io::ErrorKind::ReadOnlyFilesystem => ErrorCode::UpdateMoveApp,
++        _ => ErrorCode::UpdateFailed,
++    })?;
++    let new_dir = stage.new_dir()?;
+     let (file, dir) = match (job.file.to_str(), new_dir.to_str()) {
+         (Some(f), Some(d)) => (f, d),
+         _ => return Err(ErrorCode::UpdateFailed),
+@@ -241,16 +334,25 @@ fn install_app(job: &Install<'_>, app: &Path, mover: &dyn Mover) -> Result<(), E
+     run_ok(job.runner, "/usr/bin/env", &["LC_ALL=en_US.UTF-8", "/usr/bin/tar", "-xzf", file, "-C", dir])
+         .map_err(|_| ErrorCode::UpdateFailed)?;
+     let fresh = only_app(&new_dir).ok_or(ErrorCode::UpdateRejected)?;
+-    let fresh_text = fresh.to_str().ok_or(ErrorCode::UpdateFailed)?;
++    verify_app(job.runner, &fresh)?;
++    swap_in(&mut stage, &fresh, app, mover)
++}
++
++/// 서명이 온전한 빛글인가. 아니면 `UPDATE_REJECTED`, 확인을 돌리지 못했으면 `UPDATE_FAILED`.
++fn verify_app(runner: &dyn CmdRunner, app: &Path) -> Result<(), ErrorCode> {
++    let app = app.to_str().ok_or(ErrorCode::UpdateFailed)?;
+     let requirement = format!("=identifier \"{APP_ID}\"");
+-    run_ok(job.runner, "/usr/bin/codesign", &["--verify", "--deep", "--strict", "-R", &requirement, fresh_text]).map_err(
+-        |ran| if ran { ErrorCode::UpdateRejected } else { ErrorCode::UpdateFailed },
+-    )?;
+-    if mover.swap(&fresh, app).is_ok() {
++    run_ok(runner, "/usr/bin/codesign", &["--verify", "--deep", "--strict", "-R", &requirement, app])
++        .map_err(|ran| if ran { ErrorCode::UpdateRejected } else { ErrorCode::UpdateFailed })
++}
++
++/// 확인을 마친 새 앱을 이미 있는 앱의 자리에 넣는다: 한 번에 맞바꾸고, 못 하는 곳이면 두 번 이름을 바꾼다.
++fn swap_in(stage: &mut Stage, fresh: &Path, app: &Path, mover: &dyn Mover) -> Result<(), ErrorCode> {
++    if mover.swap(fresh, app).is_ok() {
+         return Ok(());
+     }
+     let old = stage.dir.join(OLD_APP);
+-    replace(&fresh, app, &old, mover).map_err(|lost| {
++    replace(fresh, app, &old, mover).map_err(|lost| {
+         // 옛 앱을 되돌리지 못했다. 이 폴더를 지우면 앱이 사라지므로 남긴다.
+         stage.keep = lost;
+         ErrorCode::UpdateFailed
+@@ -489,6 +591,13 @@ mod tests {
+             }
+             std::fs::rename(from, to)
+         }
++
++        fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
++            if to.exists() {
++                return Err(io::ErrorKind::AlreadyExists.into());
++            }
++            self.rename(from, to)
++        }
+     }
+ 
+     #[test]
+@@ -581,4 +690,256 @@ mod tests {
+         assert_eq!(m.run(&MacRunner::new(Ok(out(0))), &FakeMover::default()), Err(ErrorCode::UpdateFailed));
+         assert_eq!(m.installed(), "옛 판");
+     }
++
++    // ---- 맥: 응용 프로그램 폴더로 옮기기 ----
++
++    /// dmg에서 바로 연 앱과 응용 프로그램 폴더. `installed`가 있으면 그 폴더에 같은 이름의 앱이 이미 있다.
++    struct Dmg {
++        tmp: tempfile::TempDir,
++        exe: PathBuf,
++    }
++
++    fn dmg(installed: Option<&str>) -> Dmg {
++        let tmp = tempfile::tempdir().unwrap();
++        let app = tmp.path().join("dmg/빛글.app");
++        make_app(&app, "연 판");
++        std::fs::create_dir(tmp.path().join("Applications")).unwrap();
++        if let Some(text) = installed {
++            make_app(&tmp.path().join("Applications/빛글.app"), text);
++        }
++        Dmg { exe: app.join("Contents/MacOS/bitgeul"), tmp }
++    }
++
++    impl Dmg {
++        fn apps(&self) -> PathBuf {
++            self.tmp.path().join("Applications")
++        }
++
++        fn run(&self, r: &MoveRunner, mover: &dyn Mover) -> Result<PathBuf, ErrorCode> {
++            relocate_with(&self.exe, &self.apps(), r, mover)
++        }
++
++        /// 응용 프로그램 폴더의 앱(없으면 `None`)과 그 폴더에 든 이름들. 원본은 늘 그대로여야 한다.
++        fn state(&self) -> (Option<String>, Vec<String>) {
++            assert_eq!(std::fs::read_to_string(&self.exe).unwrap(), "연 판", "원본은 지우거나 바꾸지 않는다");
++            let rd = std::fs::read_dir(self.apps()).unwrap();
++            let names = rd.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
++            (std::fs::read_to_string(self.apps().join("빛글.app/Contents/MacOS/bitgeul")).ok(), names)
++        }
++    }
++
++    /// `ditto`는 폴더를 진짜로 베끼고, 나머지는 정해 둔 답을 준다.
++    struct MoveRunner {
++        ditto: Option<i32>,
++        xattr: Option<i32>,
++        /// `codesign`의 끝 코드: (베낀 것, 이미 있던 것).
++        codesign: (Option<i32>, Option<i32>),
++        calls: Mutex<Vec<Vec<String>>>,
++    }
++
++    impl Default for MoveRunner {
++        fn default() -> Self {
++            MoveRunner { ditto: Some(0), xattr: Some(0), codesign: (Some(0), Some(0)), calls: Mutex::default() }
++        }
++    }
++
++    fn copy_dir(from: &Path, to: &Path) {
++        std::fs::create_dir(to).unwrap();
++        for e in std::fs::read_dir(from).unwrap().flatten() {
++            let to = to.join(e.file_name());
++            if e.file_type().unwrap().is_dir() {
++                copy_dir(&e.path(), &to);
++            } else {
++                std::fs::copy(e.path(), to).unwrap();
++            }
++        }
++    }
++
++    impl CmdRunner for MoveRunner {
++        fn run(&self, prog: &str, args: &[&str], _: &[&str]) -> Result<RunOut, ErrorCode> {
++            self.calls.lock().unwrap().push([&[prog], args].concat().iter().map(|s| s.to_string()).collect());
++            let code = match prog {
++                "/usr/bin/ditto" => {
++                    // 실패한 `ditto`도 베끼다 만 것을 남긴다.
++                    if self.ditto.is_some() {
++                        copy_dir(Path::new(args[0]), Path::new(args[1]));
++                    }
++                    self.ditto
++                }
++                "/usr/bin/xattr" => self.xattr,
++                "/usr/bin/codesign" if args[args.len() - 1].contains(STAGE_PREFIX) => self.codesign.0,
++                "/usr/bin/codesign" => self.codesign.1,
++                _ => None,
++            };
++            code.map(out).ok_or(ErrorCode::NotFound)
++        }
++    }
++
++    #[test]
++    fn relocate_puts_a_checked_copy_in_the_empty_place() {
++        let d = dmg(None);
++        let r = MoveRunner::default();
++        let exe = d.apps().join("빛글.app/Contents/MacOS/bitgeul");
++        assert_eq!(d.run(&r, &SystemMover), Ok(exe));
++        assert_eq!(d.state(), (Some("연 판".into()), vec!["빛글.app".into()]));
++        let calls = r.calls.lock().unwrap();
++        let copy = calls[0][2].clone();
++        assert!(Path::new(&copy).starts_with(d.apps()) && copy.contains(STAGE_PREFIX) && copy.ends_with("/new/빛글.app"), "{copy}");
++        let from = d.tmp.path().join("dmg/빛글.app").to_str().unwrap().to_owned();
++        assert_eq!(calls[0], ["/usr/bin/ditto", &from, &copy]);
++        assert_eq!(calls[1], ["/usr/bin/xattr", "-dr", "com.apple.quarantine", &copy]);
++        let requirement = "=identifier \"kr.bitgeul.editor\"";
++        assert_eq!(calls[2], ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, &copy]);
++        assert_eq!(calls.len(), 3);
++    }
++
++    /// 이미 있던 빛글은 맞바꾸기로도, 두 번 이름 바꾸기로도 바뀐다. 격리 표시를 떼지 못한 것은 실패가 아니다.
++    #[test]
++    fn relocate_replaces_our_own_app_both_ways() {
++        for (swap, xattr) in [(true, Some(0)), (false, Some(1)), (false, None)] {
++            let d = dmg(Some("있던 판"));
++            let r = MoveRunner { xattr, ..Default::default() };
++            assert!(d.run(&r, &FakeMover { swap, ..Default::default() }).is_ok());
++            assert_eq!(d.state(), (Some("연 판".into()), vec!["빛글.app".into()]), "{swap} {xattr:?}");
++            let there = d.apps().join("빛글.app");
++            let checked = |c: &Vec<String>| c[0] == "/usr/bin/codesign" && c.last().unwrap() == there.to_str().unwrap();
++            assert!(r.calls.lock().unwrap().iter().any(checked), "있던 앱이 빛글인지 본다");
++        }
++    }
++
++    /// 어느 단계에서 실패해도 이미 있던 앱과 원본이 그대로이고 스테이징이 남지 않는다.
++    #[test]
++    fn relocate_failures_leave_everything_as_it_was() {
++        use ErrorCode::{UpdateFailed, UpdateRejected};
++        let good = MoveRunner::default;
++        let fails = |fail: Vec<usize>| FakeMover { fail, ..Default::default() };
++        for installed in [None, Some("있던 판")] {
++            let cases = [
++                ("ditto가 없음", MoveRunner { ditto: None, ..good() }, fails(vec![]), UpdateFailed),
++                ("베끼다 실패", MoveRunner { ditto: Some(1), ..good() }, fails(vec![]), UpdateFailed),
++                ("베낀 것의 서명이 깨짐", MoveRunner { codesign: (Some(1), Some(0)), ..good() }, fails(vec![]), UpdateRejected),
++                ("codesign이 없음", MoveRunner { codesign: (None, None), ..good() }, fails(vec![]), UpdateFailed),
++                ("첫 이름 바꾸기", good(), fails(vec![1]), UpdateFailed),
++            ];
++            for (what, r, mover, want) in cases {
++                let d = dmg(installed);
++                assert_eq!(d.run(&r, &mover), Err(want), "{what}");
++                let names: Vec<String> = installed.iter().map(|_| "빛글.app".to_owned()).collect();
++                assert_eq!(d.state(), (installed.map(str::to_owned), names), "{what}");
++                // 까닭이 사라지면 다시 해서 된다.
++                assert!(d.run(&good(), &fails(vec![])).is_ok(), "{what}");
++            }
++        }
++        // 있던 앱을 옆으로 옮긴 뒤 새것을 넣지 못함: 되돌린다.
++        let d = dmg(Some("있던 판"));
++        assert_eq!(d.run(&good(), &fails(vec![2])), Err(UpdateFailed));
++        assert_eq!(d.state(), (Some("있던 판".into()), vec!["빛글.app".into()]));
++        // 되돌리지도 못함: 있던 앱이 든 폴더를 지우지 않고, 다음 옮기기도 지우지 않는다.
++        assert_eq!(d.run(&good(), &fails((2..=20).collect())), Err(UpdateFailed));
++        let (none, names) = d.state();
++        assert_eq!((none, names.len()), (None, 1));
++        let kept = d.apps().join(&names[0]).join(OLD_APP).join("Contents/MacOS/bitgeul");
++        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "있던 판");
++        assert_eq!(d.run(&good(), &fails(vec![])), Err(UpdateFailed));
++        assert!(kept.exists());
++    }
++
++    /// 같은 이름의 다른 앱·파일·링크는 건드리지 않는다. 다른 앱이면 베끼지도 않는다.
++    #[test]
++    fn relocate_never_touches_what_is_not_ours() {
++        let d = dmg(Some("남의 앱"));
++        let r = MoveRunner { codesign: (Some(0), Some(3)), ..Default::default() };
++        assert_eq!(d.run(&r, &FakeMover { swap: true, ..Default::default() }), Err(ErrorCode::UpdateFailed));
++        assert_eq!(d.state(), (Some("남의 앱".into()), vec!["빛글.app".into()]));
++        assert!(r.calls.lock().unwrap().iter().all(|c| c[0] == "/usr/bin/codesign"));
++
++        let d = dmg(None);
++        let there = d.apps().join("빛글.app");
++        std::fs::write(&there, "파일").unwrap();
++        assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateFailed));
++        assert_eq!(std::fs::read_to_string(&there).unwrap(), "파일");
++        #[cfg(unix)]
++        {
++            std::fs::remove_file(&there).unwrap();
++            let other = d.tmp.path().join("다른 자리.app");
++            make_app(&other, "링크 너머");
++            std::os::unix::fs::symlink(&other, &there).unwrap();
++            assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateFailed));
++            assert!(std::fs::symlink_metadata(&there).unwrap().is_symlink());
++            assert_eq!(std::fs::read_to_string(other.join("Contents/MacOS/bitgeul")).unwrap(), "링크 너머");
++        }
++    }
++
++    /// 확인한 뒤 옮기는 사이에 그 자리에 무엇이 생겼어도 덮어쓰지 않는다. 이 기계의 실제 이름 바꾸기로 본다(빈 폴더 포함).
++    #[test]
++    fn rename_new_never_overwrites() {
++        let tmp = tempfile::tempdir().unwrap();
++        let (from, to) = (tmp.path().join("a.app"), tmp.path().join("b.app"));
++        make_app(&from, "새것");
++        std::fs::create_dir(&to).unwrap();
++        assert!(SystemMover.rename_new(&from, &to).is_err());
++        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
++        std::fs::remove_dir(&to).unwrap();
++        SystemMover.rename_new(&from, &to).unwrap();
++        assert!(!from.exists() && to.join("Contents/MacOS/bitgeul").exists());
++    }
++
++    /// 꺼졌을 때 남은 스테이징에 되돌리지 못한 앱이 들어 있으면, 옮기기는 오래됐어도 지우지 않는다(하나뿐인 앱일 수 있다).
++    #[test]
++    fn relocate_keeps_an_app_left_in_an_old_stage() {
++        let d = dmg(None);
++        let old = std::time::SystemTime::now() - 2 * STALE_STAGE;
++        for (dir, app) in [(".bitgeul-update-1", OLD_APP), (".bitgeul-update-2", "new")] {
++            let dir = d.apps().join(dir);
++            make_app(&dir.join(app), "남은 것");
++            std::fs::File::open(&dir).unwrap().set_modified(old).unwrap();
++        }
++        assert!(d.run(&MoveRunner::default(), &SystemMover).is_ok());
++        let (_, mut names) = d.state();
++        names.sort();
++        assert_eq!(names, [".bitgeul-update-1", "빛글.app"]);
++    }
++
++    /// 관리자가 아니라 응용 프로그램 폴더에 쓸 수 없음.
++    #[test]
++    fn relocate_without_permission_is_told_apart() {
++        for (kind, want) in [
++            (io::ErrorKind::PermissionDenied, ErrorCode::UpdateMoveDenied),
++            (io::ErrorKind::ReadOnlyFilesystem, ErrorCode::UpdateMoveDenied),
++            (io::ErrorKind::NotFound, ErrorCode::UpdateFailed),
++            (io::ErrorKind::StorageFull, ErrorCode::UpdateFailed),
++        ] {
++            assert_eq!(denied_or_failed(&kind.into()), want, "{kind:?}");
++        }
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::PermissionsExt;
++            let d = dmg(Some("있던 판"));
++            std::fs::set_permissions(d.apps(), std::fs::Permissions::from_mode(0o555)).unwrap();
++            // 관리자(root)로 돌리면 권한이 막지 않으므로 볼 것이 없다.
++            if std::fs::create_dir(d.apps().join("x")).is_err() {
++                assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateMoveDenied));
++                assert_eq!(d.state(), (Some("있던 판".into()), vec!["빛글.app".into()]));
++            }
++            std::fs::set_permissions(d.apps(), std::fs::Permissions::from_mode(0o755)).unwrap();
++        }
++        // 폴더가 아예 없으면 만들지 않는다.
++        let d = dmg(None);
++        std::fs::remove_dir(d.apps()).unwrap();
++        assert_eq!(d.run(&MoveRunner::default(), &SystemMover), Err(ErrorCode::UpdateFailed));
++        assert!(!d.apps().exists());
++    }
++
++    #[test]
++    fn misplaced_is_a_mac_only_notion() {
++        for (exe, want) in [
++            ("/Applications/빛글.app/Contents/MacOS/bitgeul", false),
++            ("/Users/a/Applications/빛글.app/Contents/MacOS/bitgeul", false),
++            ("/Volumes/빛글/빛글.app/Contents/MacOS/bitgeul", true),
++            ("/private/var/folders/x/T/AppTranslocation/1-2/d/빛글.app/Contents/MacOS/bitgeul", true),
++        ] {
++            assert_eq!(misplaced(Target::MacosArm64, Path::new(exe)), want, "{exe}");
++            assert!(!misplaced(Target::Ubuntu2404Amd64, Path::new(exe)));
++        }
++    }
+ }
+diff --git a/crates/bitgeul-core/src/update/manifest.rs b/crates/bitgeul-core/src/update/manifest.rs
+index 4d84cca..a1e5f67 100644
+--- a/crates/bitgeul-core/src/update/manifest.rs
++++ b/crates/bitgeul-core/src/update/manifest.rs
+@@ -30,8 +30,8 @@ pub const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
+ /// `keys.txt`에서 받는 열쇠 수(열쇠를 바꾸는 동안만 둘이다).
+ pub const MAX_KEYS: usize = 2;
+ 
+-const MAX_NOTES: usize = 5;
+-const MAX_NOTE_CHARS: usize = 120;
++pub(super) const MAX_NOTES: usize = 5;
++pub(super) const MAX_NOTE_CHARS: usize = 120;
+ const MAX_NAME_LEN: usize = 128;
+ const MAX_VERSION_LEN: usize = 64;
+ 
+diff --git a/crates/bitgeul-core/src/update/mod.rs b/crates/bitgeul-core/src/update/mod.rs
+index 65b3321..530af8f 100644
+--- a/crates/bitgeul-core/src/update/mod.rs
++++ b/crates/bitgeul-core/src/update/mod.rs
+@@ -1,6 +1,8 @@
+ //! 자동 업데이트: 새 버전 목록 확인 → 받기 → 깔기(`update_status`·`update_check`·`update_auto`·`update_install`).
+ //!
+-//! - 열쇠·목록 꼴은 [`manifest`], 까는 일은 [`install`], 켬·끔은 [`settings`], 다시 열 문서는 [`reopen`].
++//! - 열쇠·목록 꼴은 [`manifest`], 까는 일은 [`install`], 맥에서 새 판에 API 키 넘기기는 [`handover`], 켬·끔은 [`settings`], 다시 열
++//!   문서는 [`reopen`].
++//! - 새 판으로 처음 켜면 그 실행 동안 [`UpdateStatus::arrived`]에 바뀐 것을 담는다([`arrive`]).
+ //! - **무엇을 받을지는 서명이 맞은 목록만 정한다.** 목록의 버전이 지금보다 높고(semver) 이 판의 갈래가 있을 때만 그 파일을
+ //!   받고, 크기와 SHA-256이 목록과 같을 때만 [`UpdatePhase::Ready`]가 된다. 틀리면 받은 것을 지운다. 확인을 끄는 길은 없다.
+ //! - 나가는 길은 `net::get_to_file`뿐이고 허용 목록은 일마다 따로다([`Source`]). 주소만 부른다(버전·운영체제·식별 값 없음).
+@@ -10,8 +12,10 @@
+ //! - 저절로 확인하는 때는 앱이 정한다([`auto_check`]를 앱만 부른다). 핵심부 스스로는 나가지 않는다.
+ //! - 답·오류·이벤트에 경로가 없다.
+ 
++pub mod handover;
+ pub mod install;
+ pub mod manifest;
++mod notes;
+ pub mod reopen;
+ pub mod settings;
+ #[cfg(any(test, feature = "testkit"))]
+@@ -38,8 +42,10 @@ use manifest::{FileEntry, Manifest, PublicKey, MAX_LATEST_BYTES};
+ /// 캐시 폴더 아래 받은 설치 파일을 두는 폴더(모두 제거: `wipe::CACHE_ENTRIES`의 `updates`).
+ pub const DIR_NAME: &str = "updates";
+ /// 저절로 확인하는 간격.
+-pub const AUTO_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
++pub const AUTO_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
+ 
++/// 맥의 응용 프로그램 폴더.
++const APPLICATIONS: &str = "/Applications";
+ const LATEST_URL: &str = "https://raw.githubusercontent.com/doguri25/hwpro/updates/latest.json";
+ const DOWNLOAD_BASE: &str = "https://github.com/doguri25/hwpro/releases/download";
+ /// 목록을 읽을 때 나갈 수 있는 곳.
+@@ -101,6 +107,8 @@ pub struct UpdateConfig {
+     current: Version,
+     keys: Vec<PublicKey>,
+     source: Source,
++    /// 맥의 응용 프로그램 폴더([`relocate`]가 넣는 곳).
++    apps: PathBuf,
+     /// 화면 시험용(개발 서버의 `BITGEUL_UPDATE_FAKE=1`): 나가지도 깔지도 않고 단계만 흉내 낸다.
+     #[cfg(any(test, feature = "testkit"))]
+     fake: bool,
+@@ -115,6 +123,7 @@ impl UpdateConfig {
+             current,
+             keys,
+             source,
++            apps: APPLICATIONS.into(),
+             #[cfg(any(test, feature = "testkit"))]
+             fake: false,
+         })
+@@ -136,10 +145,17 @@ impl UpdateConfig {
+             current: Version::parse(&crate::app_info().version).unwrap_or(Version::new(0, 1, 0)),
+             keys: Vec::new(),
+             source: Source::github(),
++            apps: APPLICATIONS.into(),
+             fake: true,
+         }
+     }
+ 
++    /// 응용 프로그램 폴더를 바꾼다(시험은 진짜 폴더에 넣지 않는다).
++    #[cfg(any(test, feature = "testkit"))]
++    pub fn with_apps(self, apps: PathBuf) -> Self {
++        UpdateConfig { apps, ..self }
++    }
++
+     #[cfg(any(test, feature = "testkit"))]
+     fn is_fake(&self) -> bool {
+         self.fake
+@@ -184,6 +200,16 @@ pub struct UpdateStatus {
+     pub checked_at: Option<u64>,
+     /// 마지막 확인·받기·설치가 실패한 까닭. 새로 시작하면 지운다.
+     pub error: Option<ErrorCode>,
++    /// 이번에 켜면서 새 판으로 바뀌었으면 바뀐 것. 아니면 `null`.
++    pub arrived: Option<Arrived>,
++    /// 맥에서 새 버전을 깔 수 없는 자리의 앱이다(dmg 안, 내려받은 뒤 옮기지 않고 연 것). 이 실행이 끝날 때까지 바뀌지 않는다.
++    pub misplaced: bool,
++}
++
++/// 새 판으로 바뀐 것을 알릴 때의 내용. 버전은 [`UpdateStatus::current`]다.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
++pub struct Arrived {
++    pub notes: Vec<String>,
+ }
+ 
+ /// 받을 것 하나(서명이 맞은 목록에서 이 판의 갈래만 뽑은 것).
+@@ -229,6 +255,22 @@ struct State {
+     next_seq: u64,
+     /// 모두 제거를 한 뒤: 이번 실행 동안 저절로 확인하지 않는다.
+     paused: bool,
++    /// 켠 판을 견주었다(한 실행에 한 번).
++    compared: bool,
++    arrived: Option<Arrived>,
++    /// 응용 프로그램 폴더로 옮기는 중.
++    moving: bool,
++    /// 옮겨 넣은 앱의 실행 파일. 다시 켤 때 이것을 연다.
++    moved: Option<PathBuf>,
++    #[cfg(any(test, feature = "testkit"))]
++    fake_misplaced: bool,
++}
++
++impl State {
++    /// 앱 폴더나 꾸러미를 바꾸는 중이라 끊으면 안 되는가.
++    fn busy(&self) -> bool {
++        self.installing == Installing::Now || self.moving
++    }
+ }
+ 
+ type Listener = Box<dyn Fn(&UpdateStatus) + Send + Sync>;
+@@ -237,7 +279,7 @@ type Listener = Box<dyn Fn(&UpdateStatus) + Send + Sync>;
+ #[derive(Default)]
+ pub struct Updater {
+     state: Mutex<State>,
+-    /// `installing`이 바뀌면 깨운다.
++    /// `installing`이나 `moving`이 바뀌면 깨운다.
+     changed: Condvar,
+     listener: Mutex<Option<Listener>>,
+ }
+@@ -317,6 +359,8 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
+             auto,
+             checked_at: None,
+             error: None,
++            arrived: None,
++            misplaced: false,
+         };
+     };
+     let st = cfg.updater.lock();
+@@ -343,7 +387,53 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
+         auto,
+         checked_at: st.checked_at,
+         error: st.error,
++        arrived: st.arrived.clone(),
++        misplaced: misplaced(u, &st),
++    }
++}
++
++/// 업데이트할 수 없는 자리의 맥 앱인가.
++fn misplaced(u: &UpdateConfig, st: &State) -> bool {
++    #[cfg(any(test, feature = "testkit"))]
++    if u.is_fake() {
++        return st.fake_misplaced;
++    }
++    let _ = st;
++    install::misplaced(u.target, &u.exe)
++}
++
++/// 앱을 켤 때 한 번(`DocManager`를 만들 때): 지난번에 켠 판보다 높으면 "바뀌었다"고 담고, 지금 판을 적는다.
++/// `used_before`는 이 데이터 폴더를 전에 쓴 적이 있는가(켜기 전에 표식이 있었는가)다. `lastVersion`이 없던
++/// 데모 4까지와 처음 깐 것을 가른다. 업데이트를 받지 않는 판은 아무것도 하지 않고, 개발 서버의 가짜도 그렇다.
++pub(crate) fn arrive(cfg: &CoreConfig, used_before: bool) {
++    let Some(u) = cfg.update.as_ref().filter(|u| !u.is_fake()) else { return };
++    let mut st = cfg.updater.lock();
++    if std::mem::replace(&mut st.compared, true) {
++        return;
++    }
++    if settings::record_version(&cfg.data_dir, &u.current, used_before) {
++        st.arrived = Some(Arrived { notes: notes::current() });
++    }
++}
++
++/// 화면 시험용(개발 서버의 가짜): 받거나 깐 것이 없는 처음 상태로 되돌리고(장면끼리 상태를 나눠 쓴다),
++/// `arrived`면 "새 버전으로 바뀌었습니다"를, `misplaced`면 "응용 프로그램으로 옮기기"를 켠다.
++#[cfg(any(test, feature = "testkit"))]
++pub fn fake_reset(cfg: &CoreConfig, arrived: bool, misplaced: bool) {
++    if !cfg.update.as_ref().is_some_and(UpdateConfig::is_fake) {
++        return;
++    }
++    {
++        let mut st = cfg.updater.lock();
++        st.ready = None;
++        st.installing = Installing::No;
++        st.checked_at = None;
++        st.error = None;
++        st.arrived = arrived.then(|| Arrived { notes: notes::current() });
++        st.fake_misplaced = misplaced;
++        st.moved = None;
+     }
++    cfg.updater.notify(cfg);
+ }
+ 
+ /// 사람이 누른 확인(`update_check`). 뒤에서 돌고 곧바로 답한다. 새것이 있으면 받기까지 이어 간다.
+@@ -353,9 +443,10 @@ pub fn check(cfg: &CoreConfig) -> UpdateStatus {
+     status(cfg)
+ }
+ 
+-/// 저절로 하는 확인. 자동 업데이트를 껐거나 모두 제거를 한 뒤면 하지 않는다. 시작했으면 참.
++/// 저절로 하는 확인. 자동 업데이트를 껐거나 모두 제거를 한 뒤, 받아도 깔 수 없는 자리의 앱이면 하지 않는다. 시작했으면 참.
+ pub fn auto_check(cfg: &CoreConfig) -> bool {
+-    settings::auto_update(&cfg.data_dir) && start(cfg, true)
++    let here = |u| !misplaced(u, &cfg.updater.lock());
++    cfg.update.as_ref().is_some_and(here) && settings::auto_update(&cfg.data_dir) && start(cfg, true)
+ }
+ 
+ /// 저절로 확인할 때가 됐는가. `last`는 지난번에 시작한 때, `now`와 함께 벽시계의 밀리초다
+@@ -381,11 +472,11 @@ pub fn stop(cfg: &CoreConfig, wait: Duration) {
+ }
+ 
+ /// 모두 제거 앞에: 하던 일을 그만두고 받아 둔 것을 잊는다. 이번 실행 동안 저절로 확인하지 않는다.
+-/// 까는 중이면 거짓(지우지 못한다).
++/// 까는 중이거나 옮기는 중이면 거짓(지우지 못한다).
+ pub(crate) fn stop_for_wipe(cfg: &CoreConfig, wait: Duration) -> bool {
+     {
+         let mut st = cfg.updater.lock();
+-        if st.installing == Installing::Now {
++        if st.busy() {
+             return false;
+         }
+         Updater::cancel(&mut st);
+@@ -635,7 +726,12 @@ fn place(cfg: &CoreConfig, u: &UpdateConfig, offer: &Offer) -> Result<(), ErrorC
+         return Ok(());
+     }
+     let file = std::path::absolute(updates_dir(cfg).join(&offer.file.name)).map_err(|_| ErrorCode::UpdateFailed)?;
+-    install::install(&Install { target: u.target, exe: &u.exe, file: &file, entry: &offer.file, runner: &*cfg.runner })
++    install::install(&Install { target: u.target, exe: &u.exe, file: &file, entry: &offer.file, runner: &*cfg.runner })?;
++    // 맥은 새 판이 옛 판의 키를 읽으려 하면 암호를 묻는다. 옛 판이 아직 도는 지금 넘긴다(handover.rs).
++    if let Some(exe) = u.exe.to_str().filter(|_| u.target.is_macos()) {
++        handover::hand_over(&*cfg.secret, &*cfg.runner, exe);
++    }
++    Ok(())
+ }
+ 
+ /// 깔기가 끝났다: 상태를 바꾸고, 더 쓰지 않을 파일(다 깔았거나 틀린 것)을 지운다.
+@@ -657,15 +753,16 @@ fn settle(cfg: &CoreConfig, offer: &Offer, res: Result<(), ErrorCode>) {
+ 
+ /// 앱을 끌 때. **문서 저장이 끝난 뒤** 부른다. 실패해도 끝내기를 막지 않는다.
+ ///
+-/// - 까는 중이면 끝나기를 `wait`까지 기다린다(앱 폴더를 바꾸거나 꾸러미를 까는 가운데 끊지 않게).
+-/// - 맥: 받아 둔 새 버전이 있고 자동 업데이트를 켰으면 바꿔 넣는다. 우분투는 암호가 필요하므로 하지 않는다.
++/// - 까는 중이거나 옮기는 중이면 끝나기를 `wait`까지 기다린다(앱 폴더를 바꾸거나 꾸러미를 까는 가운데 끊지 않게).
++/// - 맥: 받아 둔 새 버전이 있고 자동 업데이트를 켰으면 바꿔 넣는다(깔 수 없는 자리의 앱이면 하지 않는다). 우분투는 암호가
++///   필요하므로 하지 않는다.
+ pub fn install_on_exit(cfg: &CoreConfig, wait: Duration) {
+     let Some(u) = &cfg.update else { return };
+     let offer = {
+         let st = cfg.updater.lock();
+-        let busy = |s: &mut State| s.installing == Installing::Now;
+-        let (mut st, _) = cfg.updater.changed.wait_timeout_while(st, wait, busy).unwrap_or_else(|e| e.into_inner());
+-        if !u.target.is_macos() || st.installing != Installing::No || !settings::auto_update(&cfg.data_dir) || cfg.recorder.is_listening() {
++        let (mut st, _) = cfg.updater.changed.wait_timeout_while(st, wait, |s| s.busy()).unwrap_or_else(|e| e.into_inner());
++        let can = u.target.is_macos() && !misplaced(u, &st) && st.installing == Installing::No;
++        if !can || !settings::auto_update(&cfg.data_dir) || cfg.recorder.is_listening() {
+             return;
+         }
+         let Some(offer) = st.ready.clone() else { return };
+@@ -680,6 +777,44 @@ pub fn install_on_exit(cfg: &CoreConfig, wait: Duration) {
+     settle(cfg, &offer, res);
+ }
+ 
++/// 업데이트할 수 없는 자리의 맥 앱을 응용 프로그램 폴더로 옮긴다(`update_relocate`). 끝날 때까지 돌아오지 않는다.
++///
++/// 성공하면 [`restart_exe`]가 옮긴 자리를 준다. 지금 실행은 옛 자리에서 그대로 돌고, 다시 켜기는 앱이 문지기를 거쳐 한다
++/// (그때 문서를 저장하고 묻는다). 이미 옮겼거나 옮기는 중이면 지금 상태만 준다. 실패하면 아무것도 바뀌지 않고, 상태의
++/// `error`에도 남기지 않는다(업데이트의 오류가 아니다). 녹음 중이면 `UPDATE_BUSY`(옮기는 동안에는 새 녹음도 막는다).
++pub fn relocate(cfg: &CoreConfig) -> Result<UpdateStatus, ErrorCode> {
++    let Some(u) = &cfg.update else { return Err(ErrorCode::UpdateFailed) };
++    let _hold = {
++        let mut st = cfg.updater.lock();
++        if !misplaced(u, &st) {
++            return Err(ErrorCode::UpdateFailed);
++        }
++        let hold = cfg.recorder.hold_start().ok_or(ErrorCode::UpdateBusy)?;
++        if st.moving || st.moved.is_some() {
++            drop(st);
++            return Ok(status(cfg));
++        }
++        st.moving = true;
++        hold
++    };
++    let res = if u.is_fake() { Ok(u.exe.clone()) } else { install::relocate(&u.exe, &u.apps, &*cfg.runner) };
++    let res = {
++        let mut st = cfg.updater.lock();
++        st.moving = false;
++        res.map(|exe| st.moved = Some(exe))
++    };
++    cfg.updater.changed.notify_all();
++    res.map(|()| status(cfg))
++}
++
++/// 맥에서 끝낸 뒤 다시 켤 실행 파일(앱 묶음 안의 것). 응용 프로그램 폴더로 옮겼으면 옮긴 자리의 것이다. 우분투이거나 업데이트를 받지 않는 판, 묶지 않은 판이면 `None`
++/// (그때는 앱이 지금 실행 파일을 그대로 다시 연다).
++pub fn restart_exe(cfg: &CoreConfig) -> Option<PathBuf> {
++    let u = cfg.update.as_ref().filter(|u| u.target.is_macos())?;
++    let exe = cfg.updater.lock().moved.clone().unwrap_or_else(|| u.exe.clone());
++    install::bundle_of(&exe).is_some().then_some(exe)
++}
++
+ /// 지금 열린 문서의 경로를 `reopen.json`에 남긴다(이름 없는 문서는 빼고). 다시 켜기 바로 앞에도 부른다.
+ pub fn remember_open_docs(cfg: &CoreConfig, docs: &DocManager) -> Result<(), ErrorCode> {
+     reopen::save(&cfg.data_dir, &docs.open_files())
+@@ -690,6 +825,8 @@ mod tests {
+     use super::*;
+     use testsign::TestKey;
+ 
++    const DEB: Target = Target::Ubuntu2404Amd64;
++
+     fn cfg_at(dir: &Path, current: &str, target: Target) -> UpdateConfig {
+         let keys = vec![TestKey::from_seed(1).public()];
+         UpdateConfig::new(target, dir.join("bitgeul"), Version::parse(current).unwrap(), keys, Source::github()).unwrap()
+@@ -758,11 +895,26 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn auto_check_is_due_once_a_day() {
+-        let day = AUTO_EVERY.as_millis() as u64;
++    fn only_a_mac_bundle_is_reopened_by_us() {
++        let exe = |target, exe: &str| {
++            let mut cfg = CoreConfig::new("/data".into());
++            cfg.update = Some(UpdateConfig { exe: exe.into(), ..cfg_at(Path::new("/x"), "0.1.0", target) });
++            restart_exe(&cfg)
++        };
++        let app = "/Applications/빛글.app/Contents/MacOS/bitgeul";
++        assert_eq!(exe(Target::MacosArm64, app), Some(app.into()));
++        assert_eq!(exe(Target::MacosArm64, "/usr/local/bin/bitgeul"), None);
++        assert_eq!(exe(DEB, "/usr/bin/bitgeul"), None);
++        assert_eq!(restart_exe(&CoreConfig::new("/data".into())), None);
++    }
++
++    #[test]
++    fn auto_check_is_due_every_three_hours() {
++        assert_eq!(AUTO_EVERY, Duration::from_secs(3 * 60 * 60));
++        let every = AUTO_EVERY.as_millis() as u64;
+         assert!(auto_due(None, 5));
+-        assert!(!auto_due(Some(100), 100 + day - 1));
+-        assert!(auto_due(Some(100), 100 + day));
++        assert!(!auto_due(Some(100), 100 + every - 1));
++        assert!(auto_due(Some(100), 100 + every));
+         assert!(auto_due(Some(100), 99), "시계를 뒤로 돌림");
+     }
+ }
+diff --git a/crates/bitgeul-core/src/update/notes.rs b/crates/bitgeul-core/src/update/notes.rs
+new file mode 100644
+index 0000000..406c7e9
+--- /dev/null
++++ b/crates/bitgeul-core/src/update/notes.rs
+@@ -0,0 +1,74 @@
++//! "이번 판에서 바뀐 것" 글. 앱을 지을 때 `docs/release/demo-notes.md`를 넣고, 게시하는 목록의 `notes`를 뽑는
++//! `scripts/update-manifest.mjs`(`notesFromText`)와 **같은 규칙**으로 뽑는다. 두 쪽의 시험은
++//! `scripts/fixtures/notes-cases.json`을 함께 읽는다. 네트워크를 쓰지 않는다.
++
++use super::manifest::{MAX_NOTES, MAX_NOTE_CHARS};
++
++const TEXT: &str = include_str!("../../../../docs/release/demo-notes.md");
++
++/// 이 판의 바뀐 것.
++pub(super) fn current() -> Vec<String> {
++    from_text(TEXT)
++}
++
++/// 자바스크립트의 `\s`와 같은 빈칸.
++fn is_space(c: char) -> bool {
++    c != '\u{85}' && (c.is_whitespace() || c == '\u{feff}')
++}
++
++/// `prefix` 바로 뒤에 빈칸이 오면 그 뒤(빈칸 포함).
++fn after<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
++    line.strip_prefix(prefix).filter(|rest| rest.starts_with(is_space))
++}
++
++/// 목록 줄(`- …`)이면 표시와 빈칸을 뗀 글.
++fn item(line: &str) -> Option<&str> {
++    after(line.trim_start_matches(is_space), "-").map(|rest| rest.trim_start_matches(is_space))
++}
++
++/// "## …달라진 것" 절이 있으면 그 절의 목록 줄, 없으면 빈 줄이 아닌 모든 줄. [`MAX_NOTES`]줄·[`MAX_NOTE_CHARS`]자까지.
++fn from_text(text: &str) -> Vec<String> {
++    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
++    let start = lines.iter().position(|l| after(l, "##").is_some_and(|rest| rest.contains("달라진 것")));
++    let picked: Vec<&str> = match start {
++        Some(at) => lines[at + 1..].iter().copied().take_while(|l| after(l, "##").is_none()).filter(|l| item(l).is_some()).collect(),
++        None => lines,
++    };
++    picked
++        .into_iter()
++        .map(|l| item(l).unwrap_or(l).replace("**", "").replace('`', ""))
++        .map(|l| l.trim_matches(is_space).to_owned())
++        .filter(|l| !l.is_empty())
++        .take(MAX_NOTES)
++        .map(|l| {
++            if l.chars().count() > MAX_NOTE_CHARS {
++                l.chars().take(MAX_NOTE_CHARS - 1).chain(['…']).collect()
++            } else {
++                l
++            }
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// `scripts/update-manifest.test.mjs`와 같은 사례.
++    #[test]
++    fn same_rules_as_the_manifest_script() {
++        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../../scripts/fixtures/notes-cases.json")).unwrap();
++        let cases = cases.as_array().unwrap();
++        assert!(!cases.is_empty());
++        for c in cases {
++            let got = serde_json::json!(from_text(c["text"].as_str().unwrap()));
++            assert_eq!(got, c["notes"], "{}", c["name"]);
++        }
++    }
++
++    #[test]
++    fn this_build_has_notes() {
++        let notes = current();
++        assert!(!notes.is_empty() && notes.len() <= MAX_NOTES, "{notes:?}");
++    }
++}
+diff --git a/crates/bitgeul-core/src/update/settings.rs b/crates/bitgeul-core/src/update/settings.rs
+index bd33989..b36cf96 100644
+--- a/crates/bitgeul-core/src/update/settings.rs
++++ b/crates/bitgeul-core/src/update/settings.rs
+@@ -1,4 +1,4 @@
+-//! 설정 파일(`<data_dir>/settings.json`). 지금 있는 칸은 `autoUpdate` 하나다(처음 값 켬).
++//! 설정 파일(`<data_dir>/settings.json`). 칸은 `autoUpdate`(처음 값 켬)와 `lastVersion`(마지막으로 켠 판)이다.
+ //!
+ //! - 모르는 칸은 읽을 때 무시하고 쓸 때 그대로 남긴다(뒤에 다른 설정이 같은 파일을 나눠 쓴다).
+ //! - 없거나 깨졌으면 기본값. 깨진 파일은 다음에 쓸 때 새 파일로 바뀐다. 읽을 수 없는 파일(권한 따위)은 덮어쓰지 않는다.
+@@ -9,6 +9,7 @@
+ use std::path::Path;
+ use std::sync::Mutex;
+ 
++use semver::Version;
+ use serde_json::{Map, Value};
+ 
+ use crate::fsio;
+@@ -17,6 +18,7 @@ use crate::protocol::ErrorCode;
+ /// 설정 파일 이름(데이터 폴더 바로 아래).
+ pub const FILE_NAME: &str = "settings.json";
+ const AUTO_UPDATE: &str = "autoUpdate";
++const LAST_VERSION: &str = "lastVersion";
+ 
+ /// 읽고 고쳐 쓰는 동안 겹치지 않게(한 프로세스 안).
+ static WRITE: Mutex<()> = Mutex::new(());
+@@ -43,7 +45,35 @@ pub fn set_auto_update(data_dir: &Path, on: bool) -> Result<(), ErrorCode> {
+         return Ok(());
+     }
+     map.insert(AUTO_UPDATE.to_owned(), Value::Bool(on));
+-    let mut text = serde_json::to_vec_pretty(&map).map_err(|_| ErrorCode::WriteFailed)?;
++    save(data_dir, &map)
++}
++
++/// 지금 켠 판을 적고, 지난번보다 높은 판인지 답한다. 다른 칸은 그대로 둔다. 적지 못해도 오류가 아니다.
++/// 적힌 판이 없으면 `used_before`(전에 쓴 데이터 폴더인가)를 따른다. 파일이 깨졌거나 읽지 못하거나 적힌 값이
++/// 버전이 아니면 가를 수 없으므로 거짓이다.
++pub(super) fn record_version(data_dir: &Path, current: &Version, used_before: bool) -> bool {
++    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
++    let (mut map, broken) = match fsio::read_plain(&data_dir.join(FILE_NAME)) {
++        Ok(bytes) => serde_json::from_slice(&bytes).map_or_else(|_| (Map::new(), true), |m| (m, false)),
++        Err(ErrorCode::NotFound) => (Map::new(), false),
++        Err(_) => return false,
++    };
++    let higher = match map.get(LAST_VERSION) {
++        None => !broken && used_before,
++        Some(v) => v.as_str().and_then(|s| Version::parse(s).ok()).is_some_and(|last| last < *current),
++    };
++    let now = Value::String(current.to_string());
++    if map.get(LAST_VERSION) != Some(&now) {
++        map.insert(LAST_VERSION.to_owned(), now);
++        if save(data_dir, &map).is_err() {
++            eprintln!("빛글: 켠 버전을 적지 못함");
++        }
++    }
++    higher
++}
++
++fn save(data_dir: &Path, map: &Map<String, Value>) -> Result<(), ErrorCode> {
++    let mut text = serde_json::to_vec_pretty(map).map_err(|_| ErrorCode::WriteFailed)?;
+     text.push(b'\n');
+     fsio::ensure_private_dir(data_dir)?;
+     fsio::write_atomic(&data_dir.join(FILE_NAME), &text)
+diff --git a/crates/bitgeul-core/src/wipe.rs b/crates/bitgeul-core/src/wipe.rs
+index cdc1639..0548b97 100644
+--- a/crates/bitgeul-core/src/wipe.rs
++++ b/crates/bitgeul-core/src/wipe.rs
+@@ -161,11 +161,14 @@ fn recording_active(docs: &DocManager) -> bool {
+ /// 예외 하나: `cfg.own_dir_name`이 있고 데이터 폴더의 마지막 마디가 그 이름과 정확히 같으면, 비어 있지 않아도 표식을 둔다
+ /// (우분투에서는 웹뷰가 창을 만들면서 같은 폴더에 먼저 파일을 쓴다). 이 길도 아래의 안전 확인을 모두 거친다.
+ /// `cache_dir`가 기본 자리(`data_dir/cache`)가 아니면 그 폴더에도 같은 규칙(이름 예외는 없다). 실패해도 시작을 막지 않는다(그러면 모두 제거가 막힌다).
+-pub fn ensure_marker(cfg: &CoreConfig) {
++pub fn ensure_marker(cfg: &CoreConfig) -> bool {
++    // 두기 전에 본다: 이미 있었으면 전에 쓴 적이 있는 데이터 폴더다("새 버전으로 바뀌었습니다"가 본다).
++    let had = fs::symlink_metadata(cfg.data_dir.join(MARKER_NAME)).is_ok_and(|m| m.file_type().is_file());
+     place_marker(&cfg.data_dir, cfg.own_dir_name.as_deref());
+     if cfg.cache_dir != cfg.data_dir.join("cache") && !cfg.cache_dir.starts_with(&cfg.data_dir) {
+         place_marker(&cfg.cache_dir, None);
+     }
++    had
+ }
+ 
+ /// 경로의 마지막 마디가 `name`과 정확히 같은가(대소문자 구분).
+diff --git a/crates/bitgeul-core/tests/contract.rs b/crates/bitgeul-core/tests/contract.rs
+index d092031..e6bc443 100644
+--- a/crates/bitgeul-core/tests/contract.rs
++++ b/crates/bitgeul-core/tests/contract.rs
+@@ -996,6 +996,8 @@ fn error_codes_all_have_korean_message() {
+             "MIC_DENIED",
+             // 마크다운 제목·목록(W2)
+             "MD_BLOCK_KIND",
++            // 맥 앱 옮기기
++            "UPDATE_MOVE_DENIED",
+         ]
+     );
+     for (code, text) in [
+@@ -1037,9 +1039,9 @@ fn error_codes_json_lists_all() {
+         .collect();
+     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
+     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
+-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, 맨 끝에 W2 코드 하나가 붙는다.
++    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맨 끝에 맥 앱 옮기기 코드 하나가 붙는다.
+     // 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
+-    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1 - 1;
++    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1 - 1 - 1;
+     assert_eq!(
+         &codes[end - 9..end],
+         [
+@@ -1281,7 +1283,7 @@ fn edit_result_has_skipped_key() {
+ 
+ #[test]
+ fn error_codes_include_format() {
+-    assert_eq!(ErrorCode::ALL.len(), 76);
++    assert_eq!(ErrorCode::ALL.len(), 77);
+     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
+     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
+     assert_eq!(
+@@ -1362,7 +1364,7 @@ fn edit_result_has_cells_key() {
+ 
+ #[test]
+ fn error_codes_include_tables() {
+-    assert_eq!(ErrorCode::ALL.len(), 76);
++    assert_eq!(ErrorCode::ALL.len(), 77);
+     for (code, name, msg) in [
+         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
+         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
+@@ -1466,7 +1468,7 @@ fn history_restored_matches_contract() {
+ 
+ #[test]
+ fn error_codes_has_40_in_order() {
+-    assert_eq!(ErrorCode::ALL.len(), 76);
++    assert_eq!(ErrorCode::ALL.len(), 77);
+     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
+     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
+     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);
+diff --git a/crates/bitgeul-core/tests/contract/error_codes.json b/crates/bitgeul-core/tests/contract/error_codes.json
+index bd6169b..3d23148 100644
+--- a/crates/bitgeul-core/tests/contract/error_codes.json
++++ b/crates/bitgeul-core/tests/contract/error_codes.json
+@@ -302,5 +302,9 @@
+   {
+     "code": "MD_BLOCK_KIND",
+     "message": "이 문단은 종류를 바꿀 수 없습니다. 겹친 목록이거나, 밑줄로 그은 제목이거나, 딸린 글이 있는 목록 항목입니다."
++  },
++  {
++    "code": "UPDATE_MOVE_DENIED",
++    "message": "응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요."
+   }
+ ]
+diff --git a/crates/bitgeul-core/tests/table_rows.rs b/crates/bitgeul-core/tests/table_rows.rs
+index f572aa2..6a680c6 100644
+--- a/crates/bitgeul-core/tests/table_rows.rs
++++ b/crates/bitgeul-core/tests/table_rows.rs
+@@ -110,9 +110,9 @@ fn error_codes_are_38() {
+     // 63개, 첫 바퀴 E2가 하나(MODEL_UNAVAILABLE)를 더해 64개, 첫 바퀴 E3이 둘(NO_TRANSCRIPT, AI_BUSY)을 더해 66개,
+     // 첫 바퀴 S2가 하나(NAME_TAKEN)를 더해 67개, 두 번째 바퀴 N5가 하나(ZONE_UNSUPPORTED)를 더해 68개, 자동 업데이트(U2)가
+     // 여섯을 더해 74개, 녹음(Q1)이 하나(MIC_DENIED)를 더해 75개, 마크다운(W2)이
+-    // 하나(MD_BLOCK_KIND)를 더해 76개가 됐다.
++    // 하나(MD_BLOCK_KIND)를 더해 76개, 맥 앱 옮기기가 하나(UPDATE_MOVE_DENIED)를 더해 77개가 됐다.
+     // 표 코드 여섯은 그대로 32..38 자리다.
+-    assert_eq!(ErrorCode::ALL.len(), 76);
++    assert_eq!(ErrorCode::ALL.len(), 77);
+     assert_eq!(
+         &ErrorCode::ALL[32..38],
+         [
+diff --git a/crates/bitgeul-core/tests/update.rs b/crates/bitgeul-core/tests/update.rs
+index a8be80b..3501984 100644
+--- a/crates/bitgeul-core/tests/update.rs
++++ b/crates/bitgeul-core/tests/update.rs
+@@ -18,10 +18,11 @@ use bitgeul_core::config::CoreConfig;
+ use bitgeul_core::protocol::{DocStatus, EditCmd, ErrorCode, TextPos};
+ use bitgeul_core::rec::{Recorder, SineSource};
+ use bitgeul_core::runner::{CmdRunner, FakeRunner, RunOut, SystemRunner};
++use bitgeul_core::secret::{MemoryStore, SecretKey, SecretStore};
+ use bitgeul_core::testkit::hwpx_fixture;
+ use bitgeul_core::update::install::Target;
+ use bitgeul_core::update::testsign::{latest_json, TestKey};
+-use bitgeul_core::update::{self, reopen, settings, Source, UpdateConfig, UpdatePhase};
++use bitgeul_core::update::{self, handover, reopen, settings, Source, UpdateConfig, UpdatePhase};
+ use serde_json::{json, Value};
+ use sha2::{Digest, Sha256};
+ use tempfile::TempDir;
+@@ -157,10 +158,15 @@ fn config(server: &Server, target: Target, exe: PathBuf, current: &str) -> Updat
+ }
+ 
+ fn env_with(tmp: TempDir, update: Option<UpdateConfig>, runner: Arc<dyn CmdRunner>) -> Env {
++    env_with_keys(tmp, update, runner, Arc::new(MemoryStore::new()))
++}
++
++fn env_with_keys(tmp: TempDir, update: Option<UpdateConfig>, runner: Arc<dyn CmdRunner>, secret: Arc<MemoryStore>) -> Env {
+     let data = tmp.path().join("app").join("data");
+     let mut cfg = CoreConfig::new(data.clone());
+     cfg.update = update;
+     cfg.runner = runner;
++    cfg.secret = secret;
+     cfg.recorder = Arc::new(Recorder::new(SineSource::opener(48_000, 1)));
+     Env { core: Core::with_config(cfg), tmp, data }
+ }
+@@ -239,7 +245,7 @@ fn check_downloads_and_becomes_ready() {
+     assert_eq!(
+         before,
+         json!({ "phase": "idle", "current": "0.1.0", "latest": null, "notes": [], "received": 0, "bytes": 0,
+-                "auto": true, "checkedAt": null, "error": null })
++                "auto": true, "checkedAt": null, "error": null, "arrived": null, "misplaced": false })
+     );
+     let st = t.check();
+     assert_eq!(st["phase"], "ready", "{st}");
+@@ -586,7 +592,7 @@ fn dev_server_fake_walks_through_the_phases() {
+ 
+ // ---- 맥: 끌 때 바꿔 넣기 ----
+ 
+-/// tar만 진짜로 돌린다. codesign은 늘 맞다고 한다.
++/// tar는 진짜로 돌리고 ditto는 여기서 베낀다. codesign은 늘 맞다고 한다.
+ struct MacRunner;
+ 
+ impl CmdRunner for MacRunner {
+@@ -594,6 +600,10 @@ impl CmdRunner for MacRunner {
+         match prog {
+             "/usr/bin/env" => SystemRunner.run(prog, args, keep),
+             "/usr/bin/codesign" => Ok(RunOut { code: Some(0), ..RunOut::default() }),
++            "/usr/bin/ditto" => {
++                make_app(Path::new(args[1]), &std::fs::read_to_string(Path::new(args[0]).join("Contents/MacOS/bitgeul")).unwrap());
++                Ok(RunOut { code: Some(0), ..RunOut::default() })
++            }
+             _ => Err(ErrorCode::NotFound),
+         }
+     }
+@@ -606,9 +616,10 @@ fn make_app(app: &Path, text: &str) -> PathBuf {
+     exe
+ }
+ 
+-#[test]
+-fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
+-    const MAC: Target = Target::MacosArm64;
++const MAC: Target = Target::MacosArm64;
++
++/// 맥의 새 판 0.2.0("새 판")을 올린 서버.
++fn mac_server() -> Server {
+     let src = tempfile::tempdir().unwrap();
+     make_app(&src.path().join("빛글.app"), "새 판");
+     let packed = src.path().join("x.tar.gz");
+@@ -617,7 +628,12 @@ fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
+     assert!(tar.status().unwrap().success());
+     let server = Server::start();
+     server.publish("0.2.0", MAC, &std::fs::read(&packed).unwrap());
++    server
++}
+ 
++#[test]
++fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
++    let server = mac_server();
+     let tmp = tempfile::tempdir().unwrap();
+     let exe = make_app(&tmp.path().join("Applications/빛글.app"), "옛 판");
+     let t = env_with(tmp, Some(config(&server, MAC, exe.clone(), "0.1.0")), Arc::new(MacRunner));
+@@ -636,6 +652,58 @@ fn mac_swaps_the_app_when_quitting_only_if_auto_is_on() {
+     assert!(!t.data.join(reopen::FILE_NAME).exists(), "끌 때 바꾼 것은 문서를 다시 열지 않는다");
+ }
+ 
++/// 새 판을 제자리에 넣은 바로 뒤, 알약으로 깔 때와 끌 때 모두 새 판이 키를 받아 제 이름으로 다시 넣는다. 넣지 못한 때는 하지 않는다.
++#[test]
++fn mac_hands_the_key_to_the_new_version_right_after_the_swap() {
++    const FAKE: &str = "test-key-not-real";
++    /// 새 판까지 흉내 낸다. 부른 때 그 자리에 있던 앱과, 새 판이 키를 넣었는지를 적는다.
++    struct NewVersion(Arc<MemoryStore>, bool, Mutex<Vec<(String, bool)>>);
++    impl CmdRunner for NewVersion {
++        fn run(&self, prog: &str, args: &[&str], keep: &[&str]) -> Result<RunOut, ErrorCode> {
++            match prog {
++                "/usr/bin/codesign" if !self.1 => Ok(RunOut { code: Some(1), ..RunOut::default() }),
++                _ => MacRunner.run(prog, args, keep),
++            }
++        }
++        fn hand(
++            &self,
++            prog: &str,
++            args: &[&str],
++            _: &[&str],
++            _: &str,
++            _: Duration,
++            give: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
++        ) -> Result<bool, ErrorCode> {
++            assert_eq!(args, [handover::TAKE_ARG]);
++            let mut pipe = Vec::new();
++            give(&mut pipe).unwrap();
++            assert!(self.0.get(SecretKey::Anthropic).unwrap().is_none(), "옛 판이 먼저 지운다");
++            let done = handover::take(&*self.0, &pipe[..], std::io::sink());
++            self.2.lock().unwrap().push((std::fs::read_to_string(prog).unwrap(), done));
++            Ok(done)
++        }
++    }
++    let server = mac_server();
++    for (quitting, signed) in [(false, true), (true, true), (false, false), (true, false)] {
++        let keys = Arc::new(MemoryStore::new());
++        keys.set(SecretKey::Anthropic, FAKE).unwrap();
++        let runner = Arc::new(NewVersion(keys.clone(), signed, Mutex::default()));
++        let tmp = tempfile::tempdir().unwrap();
++        let exe = make_app(&tmp.path().join("Applications/빛글.app"), "옛 판");
++        let t = env_with_keys(tmp, Some(config(&server, MAC, exe, "0.1.0")), runner.clone(), keys.clone());
++        assert_eq!(t.check()["phase"], "ready");
++        if quitting {
++            update::install_on_exit(t.core.config(), Duration::ZERO);
++        } else {
++            assert_eq!(t.cmd("update_install", json!({})).is_ok(), signed);
++        }
++        let want = if signed { vec![("새 판".to_owned(), true)] } else { vec![] };
++        assert_eq!(*runner.2.lock().unwrap(), want, "끌 때 {quitting}, 서명 {signed}");
++        assert_eq!(keys.get(SecretKey::Anthropic).unwrap().unwrap().expose(), FAKE);
++        assert!(!t.status().to_string().contains(FAKE));
++    }
++}
++
+ /// 우분투는 암호가 필요하므로 끌 때 하지 않는다.
+ #[test]
+ fn ubuntu_never_installs_when_quitting() {
+@@ -649,6 +717,141 @@ fn ubuntu_never_installs_when_quitting() {
+     assert_eq!(t.status()["phase"], "ready");
+ }
+ 
++// ---- 맥: 응용 프로그램 폴더로 옮기기(`misplaced`, `update_relocate`) ----
++
++/// 내려받은 뒤 옮기지 않고 연 맥 앱. 응용 프로그램 폴더는 임시 폴더다. 새 판 0.2.0이 올라와 있다.
++fn translocated(server: &Server, runner: Arc<dyn CmdRunner>) -> (Env, PathBuf) {
++    server.publish("0.2.0", Target::MacosArm64, &body());
++    let tmp = tempfile::tempdir().unwrap();
++    let exe = make_app(&tmp.path().join("AppTranslocation/1-2/d/빛글.app"), "연 판");
++    let apps = tmp.path().join("Applications");
++    std::fs::create_dir(&apps).unwrap();
++    let update = config(server, Target::MacosArm64, exe, "0.1.0").with_apps(apps.clone());
++    (env_with(tmp, Some(update), runner), apps.join("빛글.app/Contents/MacOS/bitgeul"))
++}
++
++/// 깔 수 없는 자리에서는 저절로 확인하지도 받지도 않는다. 사람이 누른 확인은 된다. 끌 때 깔기도 하지 않는다.
++#[test]
++fn misplaced_app_checks_only_when_asked() {
++    let server = Server::start();
++    let (t, moved) = translocated(&server, Arc::new(MacRunner));
++    assert_eq!(t.status()["misplaced"], true);
++    assert!(!update::auto_check(t.core.config()));
++    assert!(server.paths().is_empty());
++    assert_eq!(t.check()["phase"], "ready");
++    update::install_on_exit(t.core.config(), Duration::ZERO);
++    let st = t.status();
++    assert_eq!((&st["phase"], &st["error"]), (&json!("ready"), &Value::Null), "해 보지도 않는다");
++    assert!(!moved.exists());
++}
++
++#[test]
++fn relocate_moves_the_app_and_restarts_from_there() {
++    let server = Server::start();
++    let (t, moved) = translocated(&server, Arc::new(MacRunner));
++    let from = update::restart_exe(t.core.config()).unwrap();
++    // 녹음 중이면 새 버전 깔기와 같이 막는다.
++    let (doc, _) = t.open_doc("a.hwpx");
++    t.cmd("rec_start", json!({ "docId": doc })).unwrap();
++    assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateBusy));
++    assert!(!moved.exists());
++    t.cmd("rec_stop", json!({})).unwrap();
++
++    let st = t.cmd("update_relocate", json!({})).unwrap();
++    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "연 판");
++    assert_eq!(std::fs::read_to_string(&from).unwrap(), "연 판", "원본은 그대로다");
++    assert_eq!(update::restart_exe(t.core.config()), Some(moved.clone()));
++    assert_eq!((&st["phase"], &st["misplaced"]), (&json!("idle"), &json!(true)), "이 실행은 아직 옛 자리에서 돈다");
++    let text = st.to_string();
++    assert!(!text.contains("Applications") && !text.contains("빛글.app"), "{text}");
++    // 다시 켜기를 그만둔 뒤 또 누르면 다시 베끼지 않고 켤 자리만 그대로다.
++    std::fs::write(&moved, "표시").unwrap();
++    t.cmd("update_relocate", json!({})).unwrap();
++    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "표시");
++    // 새 녹음을 막던 것이 풀렸다.
++    t.cmd("rec_start", json!({ "docId": doc })).unwrap();
++    t.cmd("rec_stop", json!({})).unwrap();
++}
++
++/// 옮기지 못하면 지금 앱은 그대로 돌고, 다시 켜는 자리도 바뀌지 않으며, 다시 해 볼 수 있다.
++#[test]
++fn relocate_failure_changes_nothing() {
++    let server = Server::start();
++    let (t, moved) = translocated(&server, no_runner());
++    let from = update::restart_exe(t.core.config());
++    for _ in 0..2 {
++        assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateFailed));
++        assert_eq!(update::restart_exe(t.core.config()), from);
++        assert!(!moved.exists());
++    }
++    let st = t.status();
++    assert_eq!((&st["phase"], &st["error"]), (&json!("idle"), &Value::Null), "업데이트의 오류가 아니다");
++}
++
++/// 제자리에 있는 앱, 우분투, 업데이트를 받지 않는 판은 옮길 것이 없다.
++#[test]
++fn relocate_is_only_for_a_misplaced_mac_app() {
++    let server = Server::start();
++    let tmp = tempfile::tempdir().unwrap();
++    let exe = make_app(&tmp.path().join("Applications/빛글.app"), "제자리");
++    let mac = config(&server, Target::MacosArm64, exe, "0.1.0").with_apps(tmp.path().join("Other"));
++    for (tmp, update) in [
++        (tmp, Some(mac)),
++        (tempfile::tempdir().unwrap(), Some(config(&server, DEB, "/usr/bin/bitgeul".into(), "0.1.0"))),
++        (tempfile::tempdir().unwrap(), None),
++    ] {
++        let runner = Arc::new(FakeRunner::default());
++        let t = env_with(tmp, update, runner.clone());
++        assert_eq!(t.status()["misplaced"], false);
++        assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateFailed));
++        assert!(runner.calls().is_empty());
++    }
++}
++
++/// 옮기는 가운데 끄거나 모두 제거를 하면: 끝나기를 기다리고, 지우기는 막는다.
++#[test]
++fn quitting_waits_for_a_move_in_progress() {
++    struct Slow(Arc<OnceLock<(Core, String)>>);
++    impl CmdRunner for Slow {
++        fn run(&self, prog: &str, args: &[&str], keep: &[&str]) -> Result<RunOut, ErrorCode> {
++            if prog == "/usr/bin/ditto" {
++                let (core, doc) = self.0.get().unwrap();
++                assert_eq!(dispatch(core, "wipe_run", json!({})).unwrap_err().code, ErrorCode::WipeBlocked);
++                assert_eq!(dispatch(core, "rec_start", json!({ "docId": doc })).unwrap_err().code, ErrorCode::RecBusy);
++                std::thread::sleep(Duration::from_millis(300));
++            }
++            MacRunner.run(prog, args, keep)
++        }
++    }
++    let server = Server::start();
++    let core: Arc<OnceLock<(Core, String)>> = Arc::default();
++    let (t, moved) = translocated(&server, Arc::new(Slow(core.clone())));
++    let (doc, _) = t.open_doc("a.hwpx");
++    let Env { core: owned, tmp: _tmp, .. } = t;
++    assert!(core.set((owned, doc)).is_ok());
++    let (core, _) = core.get().unwrap();
++    std::thread::scope(|s| {
++        let job = s.spawn(|| dispatch(core, "update_relocate", json!({})));
++        let apps = moved.ancestors().nth(4).unwrap();
++        wait_until("옮기기 시작", || std::fs::read_dir(apps).unwrap().count() > 0);
++        update::install_on_exit(core.config(), LONG);
++        assert!(moved.exists(), "끝난 뒤에 돌아온다");
++        assert!(job.join().unwrap().is_ok());
++    });
++}
++
++#[test]
++fn dev_server_fake_can_be_misplaced() {
++    let t = env_with(tempfile::tempdir().unwrap(), Some(UpdateConfig::fake()), no_runner());
++    assert_eq!(t.status()["misplaced"], false);
++    assert_eq!(t.cmd("update_relocate", json!({})), Err(ErrorCode::UpdateFailed));
++    update::fake_reset(t.core.config(), false, true);
++    assert_eq!(t.status()["misplaced"], true);
++    assert_eq!(t.cmd("update_relocate", json!({})).unwrap()["phase"], "idle");
++    update::fake_reset(t.core.config(), false, false);
++    assert_eq!(t.status()["misplaced"], false);
++}
++
+ // ---- 모두 제거 ----
+ 
+ /// 받아 둔 것·받는 중인 것·설정·다시 열 목록을 모두 지우고, 이번 실행 동안 저절로 확인하지 않는다.
+@@ -703,3 +906,112 @@ fn wipe_is_blocked_while_installing() {
+     assert_eq!(dispatch(core, "update_install", json!({})).unwrap()["phase"], "installed");
+     assert_eq!(dispatch(core, "wipe_run", json!({})).unwrap()["leftover"], 0);
+ }
++
++// ---- "새 버전으로 바뀌었습니다"(`arrived`, `settings.json`의 `lastVersion`) ----
++
++/// 데이터 폴더를 `before`로 꾸며 놓고 `current` 판을 켠다. 켜기만 하므로 밖에 나가지 않는다.
++fn start_with(current: &str, before: impl FnOnce(&Path)) -> Env {
++    let tmp = tempfile::tempdir().unwrap();
++    before(&tmp.path().join("app").join("data"));
++    let keys = vec![TestKey::from_seed(SEED).public()];
++    let cfg = UpdateConfig::new(DEB, "/usr/bin/bitgeul".into(), current.parse().unwrap(), keys, Source::github());
++    env_with(tmp, cfg, no_runner())
++}
++
++/// 전에 쓰던 데이터 폴더: 표식이 있고, `settings`가 있으면 그 글의 설정 파일도.
++fn used(data: &Path, settings: Option<&str>) {
++    std::fs::create_dir_all(data).unwrap();
++    std::fs::write(data.join(bitgeul_core::wipe::MARKER_NAME), "x").unwrap();
++    if let Some(text) = settings {
++        std::fs::write(data.join(settings::FILE_NAME), text).unwrap();
++    }
++}
++
++fn saved(t: &Env) -> Value {
++    serde_json::from_slice(&std::fs::read(t.data.join(settings::FILE_NAME)).unwrap()).unwrap()
++}
++
++#[test]
++fn first_install_is_not_told_but_the_version_is_kept() {
++    let t = start_with("0.1.0-demo.5", |_| {});
++    assert_eq!(t.status()["arrived"], Value::Null);
++    assert_eq!(saved(&t), json!({ "lastVersion": "0.1.0-demo.5" }));
++    // 표식 없이 다른 것만 있는 폴더(웹뷰가 먼저 쓴 첫 설치)도 알리지 않는다.
++    let t = start_with("0.1.0-demo.5", |data| {
++        std::fs::create_dir_all(data.join("webview")).unwrap();
++    });
++    assert_eq!(t.status()["arrived"], Value::Null);
++}
++
++#[test]
++fn a_data_folder_from_an_older_demo_is_told_once() {
++    let t = start_with("0.1.0-demo.5", |data| used(data, None));
++    let notes = t.status()["arrived"]["notes"].as_array().unwrap().clone();
++    assert!(!notes.is_empty() && notes.len() <= 5);
++    assert_eq!(saved(&t)["lastVersion"], "0.1.0-demo.5");
++    // 다음에 켜면 다시 알리지 않는다.
++    let again = Env { core: Core::with_config({ let mut c = CoreConfig::new(t.data.clone()); c.update = t.core.config().update.clone(); c }), ..t };
++    assert_eq!(again.status()["arrived"], Value::Null);
++}
++
++#[test]
++fn only_a_lower_recorded_version_counts_as_changed() {
++    for (last, arrived) in [
++        ("0.1.0-demo.4", true),
++        ("0.0.9", true),
++        ("0.1.0-demo.9", false),
++        ("0.1.0-demo.10", false),
++        ("0.1.0", false),
++        ("오늘", false),
++    ] {
++        let text = json!({ "autoUpdate": false, "lastVersion": last, "later": [1] }).to_string();
++        let t = start_with("0.1.0-demo.9", |data| used(data, Some(&text)));
++        assert_eq!(!t.status()["arrived"].is_null(), arrived, "{last}");
++        assert_eq!(saved(&t), json!({ "autoUpdate": false, "lastVersion": "0.1.0-demo.9", "later": [1] }), "{last}");
++    }
++    // 번호는 글자가 아니라 수로 견준다.
++    let t = start_with("0.1.0-demo.10", |data| used(data, Some(r#"{"lastVersion":"0.1.0-demo.9"}"#)));
++    assert!(!t.status()["arrived"].is_null());
++}
++
++/// 가를 수 없으면 알리지 않는다. 적지 못해도 앱은 돈다.
++#[test]
++fn unsure_means_quiet() {
++    for text in ["{\"lastVer", "[1]", r#"{"lastVersion":5}"#] {
++        let t = start_with("0.2.0", |data| used(data, Some(text)));
++        assert_eq!(t.status()["arrived"], Value::Null, "{text}");
++        assert_eq!(saved(&t)["lastVersion"], "0.2.0", "{text}");
++    }
++    let t = start_with("0.2.0", |data| {
++        used(data, None);
++        std::fs::create_dir(data.join(settings::FILE_NAME)).unwrap();
++    });
++    assert_eq!(t.status()["arrived"], Value::Null);
++    assert_eq!(t.status()["phase"], "idle");
++    assert!(t.data.join(settings::FILE_NAME).is_dir());
++}
++
++#[test]
++fn builds_without_update_support_record_nothing() {
++    let tmp = tempfile::tempdir().unwrap();
++    used(&tmp.path().join("app").join("data"), None);
++    let t = env_with(tmp, None, no_runner());
++    assert_eq!(t.status()["arrived"], Value::Null);
++    assert!(!t.data.join(settings::FILE_NAME).exists());
++}
++
++/// 개발 서버의 가짜는 저절로 알리지 않는다. 브라우저 시험이 따로 켜고 끈다.
++#[test]
++fn dev_server_fake_tells_only_when_asked() {
++    let tmp = tempfile::tempdir().unwrap();
++    used(&tmp.path().join("app").join("data"), None);
++    let t = env_with(tmp, Some(UpdateConfig::fake()), no_runner());
++    assert_eq!(t.status()["arrived"], Value::Null);
++    t.cmd("update_check", json!({})).unwrap();
++    t.cmd("update_install", json!({})).unwrap();
++    update::fake_reset(t.core.config(), true, false);
++    assert_eq!(t.status()["phase"], "idle", "깐 것도 되돌린다");
++    assert!(!t.status()["arrived"]["notes"].as_array().unwrap().is_empty());
++    update::fake_reset(t.core.config(), false, false);
++    assert_eq!(t.status()["arrived"], Value::Null);
++}
+diff --git a/crates/bitgeul-devserver/src/main.rs b/crates/bitgeul-devserver/src/main.rs
+index cde6704..1f52f10 100644
+--- a/crates/bitgeul-devserver/src/main.rs
++++ b/crates/bitgeul-devserver/src/main.rs
+@@ -105,7 +105,15 @@ pub fn route(core: &Core, port: u16, req: &Req) -> Reply {
+         let name = &req.url["/cmd/".len()..];
+         let args: Result<Value, _> =
+             if req.body.trim().is_empty() { Ok(Value::Null) } else { serde_json::from_str(req.body) };
+-        match args.map_err(|_| CmdError::new(ErrorCode::BadArgs)).and_then(|a| dispatch(core, name, a)) {
++        match args.map_err(|_| CmdError::new(ErrorCode::BadArgs)).and_then(|a| match name {
++            // 브라우저 시험 전용(앱에는 없다): 가짜 업데이트를 처음 상태로 되돌리고, `arrived`면 "바뀌었습니다"를,
++            // `misplaced`면 "응용 프로그램으로 옮기기"를 켠다.
++            "test_update_fake" => {
++                bitgeul_core::update::fake_reset(core.config(), a["arrived"] == true, a["misplaced"] == true);
++                Ok(Value::Null)
++            }
++            _ => dispatch(core, name, a),
++        }) {
+             Ok(v) => (200, v.to_string()),
+             Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+         }
+diff --git "a/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md" "b/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md"
+index bcbf396..bac6062 100644
+--- "a/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md"
++++ "b/docs/\352\270\260\354\210\240\353\254\270\354\204\234.md"
+@@ -1045,6 +1045,7 @@ history/<문서 번호>/
+ ### 키 보관
+ 
+ - Rust의 `keyring` 4.x를 쓴다. macOS에서는 키체인, Ubuntu에서는 Secret Service(GNOME 키링)에 저장한다.
++- 임시 서명한 macOS 판이 넣은 키는 그 판에 묶여, 새 판이 읽으면 맥이 로그인 암호를 묻는다. 그래서 업데이트로 앱을 바꾼 바로 뒤에 옛 판이 새 판을 창 없이 띄워(`--take-key`) 키를 표준 입력으로 넘기고, 새 판이 제 이름으로 다시 넣는다(`update/handover.rs`). 새 판이 받을 준비가 된 다음에만 지우고, 넣지 못하면 옛 판이 되돌려 넣는다. 그동안 맥이 묻지 못하게 하며, 옛 판에도 권한이 없으면 넘기지 않는다. 사람이 dmg로 앱을 바꾼 때는 맥이 한 번 묻는다.
+ - 키는 요청 직전에 읽고, 쓰고 나면 메모리에서 지운다.
+ - 화면부는 키를 들고 있지 않는다. 입력 칸에 적은 키는 곧바로 핵심부로 넘기고, 화면에는 '저장됨'과 끝 네 글자만 보인다.
+ - Secret Service가 없는 Ubuntu 환경에서는 키를 저장할 수 없다고 알리고, 앱을 켜 둔 동안만 메모리에 두는 선택지를 준다. 평문 파일로는 저장하지 않는다.
+@@ -1193,8 +1194,11 @@ Tauri의 묶음 기능으로 dmg, deb, AppImage를 만든다. 업데이트는 
+ - 공개 열쇠는 `crates/bitgeul-core/src/update/keys.txt`에 둔다(둘까지). 비어 있거나 묶을 때 갈래 이름(`BITGEUL_UPDATE_TARGET`)을 넣지 않은 판은 업데이트를 받지 않는다. 비밀 열쇠는 빌드 서버의 비밀 값(`UPDATE_SIGNING_KEY`)에 둔다. 만들기와 바꾸기는 `docs/release/업데이트-열쇠.md`.
+ - 묶음 작업은 서명을 `keys.txt`로 확인하고, 올라간 파일의 SHA-256까지 확인한 뒤에야 목록을 바꾼다. 지금 목록보다 높은 버전만 올린다. 앱도 지금보다 높은 버전만 받는다.
+ - 나가는 곳은 `raw.githubusercontent.com`(목록), `github.com`(파일), `release-assets.githubusercontent.com`과 `objects.githubusercontent.com`(내려받기가 넘어가는 곳) 네 곳뿐이고, 이름이 정확히 같아야 한다.
+-- 확인은 앱을 켠 뒤와 하루에 한 번 한다. 주소만 부르고 버전·운영체제·식별 값·쿠키를 싣지 않는다. 받는 쪽(GitHub)은 IP 주소를 본다. 설정에서 끌 수 있다.
++- 확인은 켤 때와 그 뒤 세 시간마다 한다. 주소만 부르고 버전·운영체제·식별 값·쿠키를 싣지 않는다. 받는 쪽(GitHub)은 IP 주소를 본다. 설정에서 끌 수 있다.
+ - 설치 전에 열린 문서를 모두 저장한다. 녹음 중이면 설치하지 않는다. 다시 시작한 뒤에는 열려 있던 문서를 다시 연다.
++- macOS에서 dmg 안이나 내려받은 자리에서 바로 연 앱은 읽기 전용 자리에서 돌아 바꿀 수 없다. 이때는 저절로 확인하거나 받지 않고, 켜자마자 "응용 프로그램으로 옮기고 다시 켜기"를 알린다. 누르면 `/Applications` 안의 스테이징 폴더에 `ditto`로 베끼고, 격리 표시를 떼고, 설치와 같은 `codesign` 확인을 거친 뒤 넣는다. 그 자리가 비었으면 덮어쓰지 않는 이름 바꾸기로, 빛글이 있으면 맞바꾸기로 넣고, 다른 앱이면 건드리지 않는다. 원본은 지우지 않는다. 관리자가 아니라 쓸 수 없으면 까닭을 알리고 그대로 둔다.
++- macOS에서 다시 시작할 때는 옛 실행이 끝난 다음에 `/usr/bin/open -n`으로 연다. 옛 실행이 살아 있을 때 열면 Dock에 아이콘이 둘 생긴다. 기다리는 일은 새 앱의 실행 파일이 창 없이 맡는다(`src-tauri/src/relaunch.rs`). 띄우지 못하면 Tauri의 다시 시작으로 물러선다. Ubuntu는 Tauri의 다시 시작을 그대로 쓴다.
++- 새 판으로 처음 켜면 바뀐 것을 알린다. `settings.json`의 `lastVersion`(마지막으로 켠 판)이 지금 판보다 낮을 때다. 이 칸이 없으면(데모 4까지) 켜기 전에 데이터 폴더 표식(`.bitgeul-data`)이 이미 있었을 때만 알려서 처음 깐 것과 가른다. 가를 수 없으면 알리지 않는다. 바뀐 것 글은 묶을 때 앱에 넣은 `docs/release/demo-notes.md`에서 목록의 `notes`와 같은 규칙으로 뽑으며, 인터넷을 쓰지 않는다. 끌 때 조용히 바뀐 맥에서도 다음에 켤 때 알 수 있다.
+ 
+ 한계:
+ 
+@@ -1239,7 +1243,7 @@ PRD의 설치 파일 30MB 기준은 dmg와 deb에 적용하고, 웹 엔진을 
+ 
+ | 나가는 것 | 언제 | 어디로 | 기본값 |
+ | --- | --- | --- | --- |
+-| 업데이트 목록 파일 읽기 | 앱을 켠 뒤와 하루에 한 번. 주소만 부른다 | `raw.githubusercontent.com` | 켜짐. 설정에서 끈다 |
++| 업데이트 목록 파일 읽기 | 켤 때와 그 뒤 세 시간마다. 주소만 부른다 | `raw.githubusercontent.com` | 켜짐. 설정에서 끈다 |
+ | 업데이트 파일 내려받기 | 새 버전이 있을 때 | `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | 켜짐. 설정에서 끈다 |
+ | 음성 모델과 글꼴 묶음 내려받기 | 처음 녹음할 때, 글꼴을 받겠다고 할 때 | 배포 서버 | 사용자가 시작할 때만 |
+ | AI 요청. 사용자가 고른 범위의 글을 가림 처리한 것 | 키를 넣고 AI 기능을 쓸 때 | Claude API | 꺼짐. 키가 없으면 요청이 없다 |
+diff --git "a/docs/\354\202\254\354\232\251\354\225\210\353\202\264.md" "b/docs/\354\202\254\354\232\251\354\225\210\353\202\264.md"
+index 15bd0d2..54d57a0 100644
+--- "a/docs/\354\202\254\354\232\251\354\225\210\353\202\264.md"
++++ "b/docs/\354\202\254\354\232\251\354\225\210\353\202\264.md"
+@@ -25,7 +25,7 @@
+   - 우분투에서는 받아 적기에 AVX2를 쓰는 CPU(대략 2013년 이후의 인텔·AMD)가 필요합니다.
+ - **녹음 요약**: 녹음을 멈춘 뒤 "요약하기"를 누르거나 `/요약`을 칩니다. 받아 적은 글만 가려서 AI에 보냅니다(소리는 보내지 않습니다). 전화번호·주민등록번호 같은 것은 자리표로 바꿔 보내지만 놓치는 것이 있을 수 있습니다. 근거가 된 시각이 붙은 요약이 나오고, "문서에 넣기"로 커서가 있는 문단 뒤에 한 번에 넣습니다. 근거를 찾지 못한 항목은 표시만 하고 넣지 않습니다. 한 번 만든 요약은 녹음과 함께 남아, 같은 녹음을 다시 열면 AI에 다시 보내지 않습니다. 진짜 AI 응답으로는 아직 써 보지 못했습니다.
+ - **파일 연결**: hwp·hwpx·odt·md 파일을 파일 관리자에서 "다음으로 열기"로 고르면 빛글로 열 수 있습니다. 기본 앱은 바꾸지 않습니다.
+-- **업데이트**: 새 버전이 있으면 뒤에서 받아 두고 `새 버전 준비됨 · 다시 켜기` 알약을 띄웁니다. 누르면 문서를 저장하고 새 버전을 깐 뒤 다시 켭니다(우분투는 암호를 묻습니다). `/업데이트`에서 지금 확인하거나 자동 업데이트를 끌 수 있고, 하루에 한 번 GitHub에서 새 버전 목록을 읽을 뿐 문서나 사용자 정보는 보내지 않습니다.
++- **업데이트**: 새 버전이 있으면 뒤에서 받아 두고 `새 버전 준비됨 · 다시 켜기` 알약을 띄웁니다. 누르면 문서를 저장하고 새 버전을 깐 뒤 다시 켭니다(우분투는 암호를 묻습니다). 새 버전으로 바뀌어 처음 켜면 `바뀌었습니다 · 바뀐 것 보기` 알약이 한 번 뜨고, 누르면 이번 판에서 바뀐 것을 보여 줍니다(맥은 앱을 끌 때 저절로 바뀌기도 합니다). 맥에서 내려받은 파일 안의 앱을 바로 열면 새 버전을 깔 수 없으므로 `응용 프로그램으로 옮기고 다시 켜기` 알약이 뜹니다. 한 번 누르면 응용 프로그램 폴더로 옮긴 뒤 거기서 다시 켭니다. `/업데이트`에서 지금 확인하거나 자동 업데이트를 끌 수 있고, 켤 때와 그 뒤 세 시간마다 GitHub에서 새 버전 목록을 읽을 뿐 문서나 사용자 정보는 보내지 않습니다.
+ - **설정과 지우기**: `/설정`. 앱이 남긴 것(자동 저장, 지난 모습, 녹음, 받은 음성 모델, 보관한 키)은 `/설정`의 "빛글과 데이터 모두 제거"나 `/모두제거`로 지웁니다. 문서 파일은 건드리지 않습니다.
+ - **앱을 지워도 남는 것**: 앱을 지워도 이름을 정하지 않은 새 문서는 앱 자료 폴더의 `untitled` 폴더(맥 `~/Library/Application Support/kr.bitgeul.editor/untitled`, 우분투 `~/.local/share/kr.bitgeul.editor/untitled`)에 남습니다. 지우기 전에 이름을 정해 두세요.
+ 
+diff --git a/scripts/fixtures/notes-cases.json b/scripts/fixtures/notes-cases.json
+new file mode 100644
+index 0000000..feb92d2
+--- /dev/null
++++ b/scripts/fixtures/notes-cases.json
+@@ -0,0 +1,50 @@
++[
++ {
++  "name": "달라진 것 절의 목록만, 꾸밈표를 벗기고 다섯 줄까지",
++  "text": "# 제목\n## 데모 1에서 달라진 것\n**고친 것**\n- `가` **나**\n- 둘\n- 셋\n- 넷\n- 다섯\n- 여섯\n## 설치\n- 밖",
++  "notes": [
++   "가 나",
++   "둘",
++   "셋",
++   "넷",
++   "다섯"
++  ]
++ },
++ {
++  "name": "120자를 넘으면 119자와 줄임표",
++  "text": "- 다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다",
++  "notes": [
++   "다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다다…"
++  ]
++ },
++ {
++  "name": "120자는 그대로",
++  "text": "- 라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라",
++  "notes": [
++   "라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라라"
++  ]
++ },
++ {
++  "name": "절이 없으면 빈 줄이 아닌 모든 줄",
++  "text": "한 줄\r\n\r\n- 두 줄\r\n  - 들여 쓴 줄  \r\n",
++  "notes": [
++   "한 줄",
++   "두 줄",
++   "들여 쓴 줄"
++  ]
++ },
++ {
++  "name": "절은 다음 ## 앞까지, ###는 끊지 않는다",
++  "text": "## 달라진 것\r\n- 하나\r\n### 작은 제목\r\n  - 둘\r\n-붙여 쓴 줄\r\n- ** **\r\n- ***셋***\r\n\r\n## 다음\r\n- 밖",
++  "notes": [
++   "하나",
++   "둘",
++   "*셋*"
++  ]
++ },
++ {
++  "name": "절에 목록이 없으면 빈 것",
++  "text": "## 달라진 것\n글만 있습니다.\n## 다음\n- 밖",
++  "notes": []
++ }
++]
+\ No newline at end of file
+diff --git a/scripts/update-check/mac.sh b/scripts/update-check/mac.sh
+index 3eb2028..66eed14 100755
+--- a/scripts/update-check/mac.sh
++++ b/scripts/update-check/mac.sh
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env bash
+ # 사용법: scripts/update-check/mac.sh <앞 판, 예: 0.1.0-demo.3> <나온 것을 둘 폴더>   (GitHub의 애플 실리콘 맥에서만: 응용 프로그램 폴더의 앱과 앱 자료를 지운다)
+ # UPDATE_OLD_APP이 있으면 공개된 앞 판 대신 그 앱에서 시작한다(인텔 맥에서 바꿔 넣기까지만 볼 때. 새 판은 애플 실리콘용이라 다시 켜지지 않는다).
++# UPDATE_ONLY=move면 응용 프로그램 폴더로 옮기기만 본다(UPDATE_OLD_APP과 UPDATE_DMG를 함께 준다).
+ # 공개된 앞 판을 사람이 까는 대로 깔고, 공개된 새 판으로 스스로 바뀌는지 두 길로 본다: 알약 누르기, 그냥 끄기.
+ set -euo pipefail
+ from="$1"; out="$2"; here="$(cd "$(dirname "$0")" && pwd)"
+@@ -16,10 +17,12 @@ if [ -z "${UPDATE_OLD_APP:-}" ]; then
+   hdiutil attach -nobrowse -mountpoint "$out/dmg" "$out/old.dmg" >/dev/null
+   UPDATE_OLD_APP="$(ls -d "$out"/dmg/*.app)"
+ fi
+-curl -fsSL -o "$out/new.tar.gz" "$web/v$to/bitgeul_${to}_macos_arm64.app.tar.gz"
+-mkdir -p "$out/new"; LC_ALL=en_US.UTF-8 tar -xzf "$out/new.tar.gz" -C "$out/new"
+ sum() { shasum -a 256 "$1"/Contents/MacOS/* | cut -c1-64; }
+-want="$(sum "$out"/new/*.app)"
++if [ "${UPDATE_ONLY:-}" != move ]; then
++  curl -fsSL -o "$out/new.tar.gz" "$web/v$to/bitgeul_${to}_macos_arm64.app.tar.gz"
++  mkdir -p "$out/new"; LC_ALL=en_US.UTF-8 tar -xzf "$out/new.tar.gz" -C "$out/new"
++  want="$(sum "$out"/new/*.app)"
++fi
+ was="$(sum "$UPDATE_OLD_APP")"
+ running() { pgrep -x bitgeul || true; }   # 경로의 한글은 맥이 풀어 적어 견줄 수 없다
+ shot() { screencapture -x "$out/$1.png" || true; }
+@@ -47,7 +50,8 @@ judge() {
+ }
+ trap 'shot last; for f in "$out"/*.log; do echo "#### $f"; tail -20 "$f"; done; log show --last 6m --style compact --predicate "(subsystem == \"com.apple.TCC\" OR process == \"syspolicyd\") AND (eventMessage CONTAINS \"bitgeul\" OR eventMessage CONTAINS \"AppBundles\")" 2>/dev/null | tail -25 | cut -c1-400 || true' EXIT
+ 
+-if setup press; then
++if [ "${UPDATE_ONLY:-}" = move ]; then :
++elif setup press; then
+   shot press-1; old="$(running)"
+   "$out/press" $id "다시 켜기" || { echo "[press] 알약을 찾지 못함"; bad=1; }
+   for i in $(seq 40); do p="$(running)"; [ -n "$p" ] && [ "$p" != "$old" ] && break; sleep 1; done
+@@ -55,15 +59,42 @@ if setup press; then
+   { [ -n "$p" ] && [ "$p" != "$old" ]; } || { echo "[press] 다시 켜지지 않음"; bad=1; }
+ else shot press-1; bad=1; fi
+ 
+-if setup quit; then
++if [ "${UPDATE_ONLY:-}" = move ]; then :
++elif setup quit; then
+   osascript -e "quit app id \"$id\"" || true
+   for i in $(seq 40); do [ -z "$(running)" ] && break; sleep 1; done
+   echo "[quit] 꺼짐 ${i}초, 남은 번호 '$(running)'"; judge quit
+   open -a "$app"; sleep 8; shot quit-2; p="$(running)"; echo "[quit] 다시 연 번호 $p"; [ -n "$p" ] || bad=1
+ else shot quit-1; bad=1; fi
+ 
+-# 옮기지 않고 dmg 안에서 바로 연 앱. 깔 수 없는 자리이므로 화면만 남긴다.
+-pid="$(running)"; [ -z "$pid" ] || kill $pid || true; sleep 3; rm -rf "$app" "$data"
+-open -a "$UPDATE_OLD_APP"; sleep 40; shot dmg-1
+-"$out/press" $id "다시 켜기" || true; sleep 5; shot dmg-2; echo "[dmg] 도는 자리 $(ps -o comm= -p "$(running)" 2>/dev/null || true)"
++# 옮기지 않고 바로 연 새 판: 알약을 한 번 누르면 응용 프로그램 폴더로 옮겨지고 그 자리에서 다시 켜지는가.
++# 앞 판에는 이 알약이 없을 수 있으므로 새 판의 dmg로 본다(UPDATE_DMG가 있으면 그 파일로).
++move() { # <이름> <empty|old: 응용 프로그램 폴더에 있던 것> <여는 앱>
++  local pid old p i now shown; pid="$(running)"; [ -z "$pid" ] || kill $pid || true; sleep 3; rm -rf "$app" "$data"
++  [ "$2" = empty ] || ditto "$UPDATE_OLD_APP" "$app"
++  open --stdout "$out/$1.log" --stderr "$out/$1.log" -a "$3"; sleep 15; shot "$1-1"; old="$(running)"
++  echo "[$1] 처음 도는 자리 $(ps -o comm= -p "${old:-0}" 2>/dev/null || true)"
++  "$out/press" $id "옮기고 다시 켜기" || { echo "[$1] 알약을 찾지 못함"; bad=1; }
++  for i in $(seq 60); do p="$(running)"; [ -n "$p" ] && [ "$p" != "$old" ] && break; sleep 1; done
++  sleep 8; shot "$1-2"; p="$(running)"; now="$(sum "$app" || true)"
++  shown="$(ps -o comm= -p "${p:-0}" 2>/dev/null || true)"; echo "[$1] 앞 번호 ${old}, 지금 번호 ${p}, 도는 자리 ${shown}"
++  if [ -n "$p" ] && [ "$p" != "$old" ] && [ "$now" = "$(sum "$3")" ]; then echo "[$1] 옮겨지고 다시 켜짐"
++  else echo "[$1] 안 됨: 옮겨지지 않았거나 다시 켜지지 않음"; bad=1; fi
++  case "$shown" in /Applications/*) ;; *) echo "[$1] 안 됨: 응용 프로그램 폴더에서 돌지 않음"; bad=1;; esac
++  codesign --verify --deep --strict "$app" && echo "[$1] 서명 온전" || bad=1
++  ! xattr -p com.apple.quarantine "$app" 2>/dev/null || { echo "[$1] 격리 표시가 남음"; bad=1; }
++  ! ls -a /Applications | grep bitgeul-update || { echo "[$1] 스테이징이 남음"; bad=1; }
++  # Dock에 아이콘이 하나인지는 그림(${1}-2)과 이 목록으로 본다.
++  lsappinfo list 2>/dev/null | grep -i "$id" || true
++}
++if [ "$(uname -m)" = arm64 ] || [ -n "${UPDATE_DMG:-}" ]; then
++  if [ -z "${UPDATE_DMG:-}" ]; then UPDATE_DMG="$out/new.dmg"; curl -fsSL -o "$UPDATE_DMG" "$web/v$to/bitgeul_${to}_macos_arm64.dmg"; fi
++  vol="$(hdiutil attach -nobrowse "$UPDATE_DMG" | sed -n 's#.*\(/Volumes/.*\)$#\1#p' | tail -n 1)"
++  from_dmg="$(ls -d "$vol"/*.app)"
++  move dmg empty "$from_dmg"; move dmg-over old "$from_dmg"
++  # 내려받은 폴더에서 바로 연 앱: "그래도 열기"를 누른 표시(00e3)만 있고 옮긴 표시(0100)가 없으면 맥이 읽기 전용 자리에서 연다.
++  mkdir -p "$HOME/Downloads"; got="$HOME/Downloads/빛글.app"; rm -rf "$got"; ditto "$from_dmg" "$got"
++  xattr -w com.apple.quarantine "00e3;$(printf %x "$(date +%s)");Safari;" "$got"
++  move downloads empty "$got"
++fi
+ exit $bad
+diff --git a/scripts/update-manifest.test.mjs b/scripts/update-manifest.test.mjs
+index 43bdec8..6cd4337 100644
+--- a/scripts/update-manifest.test.mjs
++++ b/scripts/update-manifest.test.mjs
+@@ -79,3 +79,10 @@ test('바뀐 것 글: 달라진 것 절의 목록만, 다섯 줄·120자까지',
+   assert.equal([...notes[1]].length, 120);
+   assert.deepEqual(notesFromText('한 줄\n\n- 두 줄\n'), ['한 줄', '두 줄']);
+ });
++
++// 같은 사례를 핵심부(`update::notes`)의 시험도 읽는다: 앱이 보이는 "이번 판에서 바뀐 것"과 게시한 목록의 글이 어긋나지 않게.
++test('바뀐 것 글: 앱과 함께 쓰는 사례', () => {
++  const cases = JSON.parse(fs.readFileSync(new URL('./fixtures/notes-cases.json', import.meta.url), 'utf8'));
++  assert.ok(cases.length > 0);
++  for (const c of cases) assert.deepEqual(notesFromText(c.text), c.notes, c.name);
++});
+diff --git a/src-tauri/src/exit.rs b/src-tauri/src/exit.rs
+index fcbfed8..f00584a 100644
+--- a/src-tauri/src/exit.rs
++++ b/src-tauri/src/exit.rs
+@@ -23,6 +23,9 @@
+ //! - 새 실행이 옛 실행으로 넘어가지 않는 까닭: tauri의 `App::run`은 `RuntimeRunEvent::Exit`에서 우리 `RunEvent::Exit` →
+ //!   `cleanup_before_exit()` → `process::restart` 차례로 부른다. `cleanup_before_exit`가 자원표를 비우며 single-instance
+ //!   (2.5.5)의 잠금을 놓으므로(리눅스는 D-Bus 이름 반납, 맥은 소켓 파일 지움) 새 실행은 잠금이 없는 때에 시작한다.
++//! - 맥은 `process::restart` 앞에서 우리가 연다(`relaunch.rs`): 우리 `RunEvent::Exit` 안에서 `cleanup_before_exit()`를 먼저 부르고
++//!   심부름꾼을 띄운 뒤 끝낸다. 띄우지 못하면 돌아가 위의 차례를 그대로 탄다(`cleanup_before_exit`는 두 번 불러도 된다: 비운
++//!   자원표를 다시 비운다).
+ 
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+ use std::time::{Duration, Instant};
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index c1e6e49..bd21946 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -6,6 +6,7 @@ mod mic;
+ mod open;
+ mod pdf_place;
+ mod pictures;
++mod relaunch;
+ mod secret_os;
+ mod update;
+ 
+@@ -18,6 +19,7 @@ use std::time::Duration;
+ use bitgeul_core::commands::{dispatch, Core};
+ use bitgeul_core::config::CoreConfig;
+ use bitgeul_core::protocol::{CmdError, ErrorCode};
++use bitgeul_core::update::handover;
+ use serde_json::Value;
+ use tauri::{Emitter, Manager};
+ 
+@@ -75,8 +77,27 @@ fn focus_main(app: &tauri::AppHandle) {
+     }
+ }
+ 
++/// 첫 인자가 맥의 심부름이면 그 일을 하고 끝 코드를 준다. 보통 실행이면 `None`.
++fn side_job(first: Option<&std::ffi::OsStr>) -> Option<i32> {
++    if !cfg!(target_os = "macos") {
++        return None;
++    }
++    match first?.to_str()? {
++        relaunch::WAIT_ARG => Some(relaunch::helper_main()),
++        handover::TAKE_ARG => {
++            let taken = handover::take(&secret_os::OsStore::new(), std::io::stdin(), std::io::stdout());
++            Some(i32::from(!taken))
++        }
++        _ => None,
++    }
++}
++
+ #[cfg_attr(mobile, tauri::mobile_entry_point)]
+ pub fn run() {
++    // 창 없이 한 가지 일만 하고 끝나는 실행. 창·single-instance·스레드가 생기기 전에 갈라진다.
++    if let Some(code) = side_job(std::env::args_os().nth(1).as_deref()) {
++        std::process::exit(code);
++    }
+     bitgeul_core::env::scrub_rhwp_env();
+     // 답하지 않는 세션 버스는 GTK·single-instance를 끝없이 기다리게 한다. 스레드가 생기기 전에 본다.
+     #[cfg(target_os = "linux")]
+@@ -167,7 +188,11 @@ pub fn run() {
+                 // 녹음 중이면 멈춰 소리 파일을 닫는다. 멈춘 뒤의 정밀 전사는 마저 하지 않는다(받아 적은 줄은 남는다).
+                 core.config().recorder.shut_down(EXIT_REC);
+                 // 저장이 끝난 뒤: 다시 열 문서 남기기, 맥에서 새 버전으로 바꿔 넣기(update.rs).
+-                update::on_exit(&core, gate.is_some_and(|g| g.restarting()));
++                let restarting = gate.is_some_and(|g| g.restarting());
++                update::on_exit(&core, restarting);
++                if restarting {
++                    relaunch::at_exit(app, &core);
++                }
+             }
+         }
+         // macOS: Finder에서 문서를 더블클릭하거나 Dock에 놓았을 때.
+diff --git a/src-tauri/src/relaunch.rs b/src-tauri/src/relaunch.rs
+new file mode 100644
+index 0000000..ab54f10
+--- /dev/null
++++ b/src-tauri/src/relaunch.rs
+@@ -0,0 +1,180 @@
++//! 맥에서 끝낸 뒤 다시 켜기(새 버전을 깐 뒤). **옛 실행이 끝난 다음에** `/usr/bin/open -n <앱 묶음>`으로 연다.
++//!
++//! - `tauri::process::restart`(2.13.1 `process.rs`)는 옛 실행이 아직 살아 있을 때 `open -n -g`를 부른다. 그러면 Dock은 둘이 함께
++//!   도는 것으로 보고 아이콘을 하나 더 만들고, 옛것은 점 없이 남는다. `-g`라 새 창이 뒤에 뜨기도 한다.
++//! - 그래서 새 자리의 실행 파일을 심부름꾼([`WAIT_ARG`])으로 먼저 띄운다. 심부름꾼은 창도 single-instance도 띄우지 않고 표준 입력이
++//!   닫히기를 기다린다. 쓰는 쪽은 옛 실행이 쥐고 있으므로 닫혔으면 옛 실행이 끝난 것이다(번호를 들여다보지 않아도 된다).
++//! - 부르는 자리는 `cleanup_before_exit()` 뒤다(single-instance 잠금이 풀린 뒤, `exit.rs` 머리말).
++//! - 물러서는 차례: 심부름꾼을 띄우지 못하면 여기서 바로 `open -n`, 그것도 안 되면 tauri의 다시 켜기.
++//!
++//! `open`은 자기 환경을 새 앱에 물려주므로 환경을 비우는 `CmdRunner`로 부르지 않는다(비우면 새 앱에 `HOME`도 없다).
++
++use std::io::{self, Read};
++use std::path::Path;
++use std::process::{ChildStdin, Command, Stdio};
++use std::time::Duration;
++
++use bitgeul_core::commands::Core;
++use bitgeul_core::update::install::bundle_of;
++use bitgeul_core::update::restart_exe;
++
++/// 옛 실행이 끝나기를 기다렸다가 앱을 여는 심부름꾼으로 켜는 인자.
++pub const WAIT_ARG: &str = "--open-after-exit";
++
++/// 옛 실행이 끝나기를 기다리는 한도. 넘으면 그냥 연다(잠금은 이미 풀려 있다).
++const EXIT_WAIT: Duration = Duration::from_secs(20);
++/// 옛 실행이 끝난 것을 Dock이 알아차릴 틈.
++const DOCK_SETTLE: Duration = Duration::from_millis(500);
++
++/// 다시 켜기로 하고 끝날 때(`RunEvent::Exit`의 맨 끝). 맥에서 다시 켤 준비가 되면 여기서 끝낸다. 우분투이거나 켜지 못하면
++/// 그대로 돌아가고, tauri의 다시 켜기가 이어진다.
++pub fn at_exit(app: &tauri::AppHandle, core: &Core) {
++    let Some(exe) = restart_exe(core.config()) else { return };
++    app.cleanup_before_exit();
++    if relaunch(&exe) {
++        std::process::exit(0);
++    }
++}
++
++/// 다시 켤 준비를 마쳤으면 참(부른 쪽은 곧바로 끝낸다). 거짓이면 tauri의 다시 켜기로 물러선다.
++fn relaunch(exe: &Path) -> bool {
++    if bundle_of(exe).is_none() {
++        return false;
++    }
++    match start_helper(exe) {
++        Ok(held) => {
++            // 떨어뜨리면 지금 닫힌다. 이 실행이 끝날 때 운영체제가 닫게 한다.
++            std::mem::forget(held);
++            true
++        }
++        Err(e) => {
++            eprintln!("빛글: 다시 켤 심부름꾼을 띄우지 못함: {:?}", e.kind());
++            open_bundle(exe)
++        }
++    }
++}
++
++/// 심부름꾼을 띄운다. 돌려준 것이 닫히면(이 실행이 끝나면) 심부름꾼이 앱을 연다.
++fn start_helper(exe: &Path) -> io::Result<ChildStdin> {
++    let mut child = apart(Command::new(exe).arg(WAIT_ARG)).stdin(Stdio::piped()).spawn()?;
++    child.stdin.take().ok_or_else(|| io::ErrorKind::BrokenPipe.into())
++}
++
++/// 이 실행이 끝나도 함께 끝나지 않게: 표준 입출력과 프로세스 묶음을 나누지 않는다.
++fn apart(cmd: &mut Command) -> &mut Command {
++    #[cfg(unix)]
++    std::os::unix::process::CommandExt::process_group(cmd, 0);
++    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
++}
++
++/// 심부름꾼이 하는 일: `alive`가 닫히거나 `limit`이 지나면 `settle`만큼 두었다가 앱을 연다.
++/// 여는 길을 차례로 해 보고, 하나라도 되면 참.
++fn open_after(mut alive: impl Read + Send + 'static, limit: Duration, settle: Duration, ways: &[&dyn Fn() -> bool]) -> bool {
++    let (tx, rx) = std::sync::mpsc::channel();
++    std::thread::spawn(move || {
++        let _ = io::copy(&mut alive, &mut io::sink());
++        let _ = tx.send(());
++    });
++    let _ = rx.recv_timeout(limit);
++    std::thread::sleep(settle);
++    ways.iter().any(|open| open())
++}
++
++/// 심부름꾼의 `main`. 돌려준 값은 끝 코드다.
++pub fn helper_main() -> i32 {
++    let Ok(exe) = std::env::current_exe() else { return 1 };
++    // `open`이 안 되면 실행 파일을 바로 띄운다. 이때는 아이콘이 따로 뜨더라도 켜지는 것이 먼저다.
++    let direct = || apart(&mut Command::new(&exe)).spawn().is_ok();
++    let opened = open_after(io::stdin(), EXIT_WAIT, DOCK_SETTLE, &[&|| open_bundle(&exe), &direct]);
++    i32::from(!opened)
++}
++
++/// `/usr/bin/open -n <앱 묶음>`. 연 것을 확인했으면 참.
++fn open_bundle(exe: &Path) -> bool {
++    let Some(app) = bundle_of(exe) else { return false };
++    apart(Command::new("/usr/bin/open").arg("-n").arg(app)).status().is_ok_and(|s| s.success())
++}
++
++#[cfg(all(test, unix))]
++mod tests {
++    use super::*;
++    use std::cell::RefCell;
++    use std::time::Instant;
++
++    const LONG: Duration = Duration::from_secs(30);
++
++    #[test]
++    fn opens_only_after_the_old_run_is_gone() {
++        let (alive, old_run) = std::io::pipe().unwrap();
++        let start = Instant::now();
++        let h = std::thread::spawn(move || {
++            let opened = RefCell::new(None);
++            let ok = open_after(alive, LONG, Duration::ZERO, &[&|| opened.replace(Some(start.elapsed())).is_none()]);
++            (ok, opened.into_inner())
++        });
++        std::thread::sleep(Duration::from_millis(200));
++        assert!(!h.is_finished(), "옛 실행이 아직 돈다");
++        drop(old_run);
++        let (ok, at) = h.join().unwrap();
++        assert!(ok);
++        assert!(at.unwrap() >= Duration::from_millis(200));
++    }
++
++    #[test]
++    fn opens_anyway_when_the_old_run_hangs() {
++        let (alive, _old_run) = std::io::pipe().unwrap();
++        assert!(open_after(alive, Duration::from_millis(50), Duration::ZERO, &[&|| true]));
++    }
++
++    #[test]
++    fn tries_the_next_way_when_one_fails() {
++        let log = RefCell::new(Vec::new());
++        let way = |name: &'static str, ok: bool| {
++            let log = &log;
++            move || {
++                log.borrow_mut().push(name);
++                ok
++            }
++        };
++        let (open, direct, never) = (way("open", false), way("direct", true), way("never", true));
++        assert!(open_after(io::empty(), LONG, Duration::ZERO, &[&open, &direct, &never]));
++        assert_eq!(*log.borrow(), ["open", "direct"]);
++        assert!(!open_after(io::empty(), LONG, Duration::ZERO, &[&open]));
++    }
++
++    /// 진짜 프로세스로: 심부름꾼은 정한 인자로 뜨고, 쥔 것을 놓을 때까지 기다린다.
++    #[test]
++    fn helper_starts_from_the_given_program_and_waits_for_us() {
++        use std::os::unix::fs::PermissionsExt;
++        let dir = std::env::temp_dir().join(format!("bitgeul-relaunch-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let (exe, up, done) = (dir.join("빛글"), dir.join("up"), dir.join("done"));
++        let text = format!("#!/bin/sh\necho \"$*\" > '{}'\ncat\nmv '{}' '{}'\n", up.display(), up.display(), done.display());
++        std::fs::write(&exe, text).unwrap();
++        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
++        let wait_for = |p: &Path| {
++            let end = Instant::now() + LONG;
++            while !p.exists() {
++                assert!(Instant::now() < end, "{p:?}");
++                std::thread::sleep(Duration::from_millis(10));
++            }
++        };
++        let held = start_helper(&exe).unwrap();
++        wait_for(&up);
++        std::thread::sleep(Duration::from_millis(100));
++        assert!(!done.exists());
++        drop(held);
++        wait_for(&done);
++        assert_eq!(std::fs::read_to_string(&done).unwrap(), format!("{WAIT_ARG}\n"));
++        assert!(start_helper(&dir.join("없음")).is_err());
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    /// 앱 묶음이 아니면(개발 빌드) 여기서 켜지 않고 tauri에 맡긴다.
++    #[test]
++    fn programs_outside_a_bundle_are_left_to_tauri() {
++        assert!(!relaunch(Path::new("/usr/bin/bitgeul")));
++        assert!(!open_bundle(Path::new("/usr/bin/bitgeul")));
++    }
++}
+diff --git a/src-tauri/src/secret_os.rs b/src-tauri/src/secret_os.rs
+index 5c7f5b5..3d5090f 100644
+--- a/src-tauri/src/secret_os.rs
++++ b/src-tauri/src/secret_os.rs
+@@ -6,6 +6,8 @@
+ //! - 저장소에 닿지 못하면(리눅스에 Secret Service가 없음, 잠김 등) `KEY_STORE_UNAVAILABLE`. 패닉하지 않는다.
+ //! - 운영체제가 준 자세한 오류는 표준 오류에만 찍는다. 키가 들 수 있는 오류(`BadEncoding`·`BadDataFormat`)는
+ //!   갈래 이름만 찍는다. 화면으로는 오류 코드만 간다.
++//! - 맥의 열쇠고리는 다른 판이 넣은 것을 읽을 때 로그인 암호를 묻는다. 업데이트 때 새 판에 키를 넘기는 동안에는 묻지 못하게 한다
++//!   ([`SecretStore::quietly`], 까닭은 핵심부의 `update::handover`).
+ //! - 저장소 연결은 처음 쓸 때 한 번 한다(`keyring`의 `Entry::store_status`). 앱 시작을 늦추지 않는다.
+ 
+ use bitgeul_core::protocol::ErrorCode;
+@@ -80,6 +82,35 @@ impl SecretStore for OsStore {
+             }
+         }
+     }
++
++    #[cfg(target_os = "macos")]
++    fn quietly(&self, f: &mut dyn FnMut()) -> bool {
++        /// 끝나거나 패닉해도 다시 물을 수 있게 되돌린다.
++        struct AskAgain;
++        impl Drop for AskAgain {
++            fn drop(&mut self) {
++                allow_prompts(true);
++            }
++        }
++        if !allow_prompts(false) {
++            return false;
++        }
++        let _again = AskAgain;
++        f();
++        true
++    }
++}
++
++/// 열쇠고리가 이 프로세스에서 창을 띄워 물어도 되는가를 정한다(처음에는 된다). 정했으면 참.
++#[cfg(target_os = "macos")]
++fn allow_prompts(on: bool) -> bool {
++    #[link(name = "Security", kind = "framework")]
++    extern "C" {
++        /// `OSStatus SecKeychainSetUserInteractionAllowed(Boolean state)`.
++        fn SecKeychainSetUserInteractionAllowed(state: u8) -> i32;
++    }
++    // SAFETY: 값 하나만 넘기는 부름이다. 0이면 성공.
++    unsafe { SecKeychainSetUserInteractionAllowed(u8::from(on)) == 0 }
+ }
+ 
+ #[cfg(test)]
+diff --git a/src-tauri/src/update.rs b/src-tauri/src/update.rs
+index 169363a..19c552f 100644
+--- a/src-tauri/src/update.rs
++++ b/src-tauri/src/update.rs
+@@ -1,7 +1,7 @@
+ //! 자동 업데이트의 앱 쪽: 언제 확인하는가, 화면에 알리기, 끌 때 할 일. 확인·받기·깔기 자체는 핵심부(`bitgeul_core::update`)가 한다.
+ //!
+-//! - 켜고 15초 뒤와 그 뒤 24시간마다 저절로 확인한다(자동 업데이트를 켰을 때만). 인터넷에 닿지 못했거나 꺼 두었으면 10분마다
+-//!   다시 본다(노트북을 열자마자 켜면 15초 안에 아직 이어지지 않은 때가 많다. 그때마다 하루를 미루면 새 버전이 오지 않는다).
++//! - 켜고 15초 뒤와 그 뒤 세 시간마다 저절로 확인한다(자동 업데이트를 켰을 때만). 인터넷에 닿지 못했거나 꺼 두었으면 10분마다
++//!   다시 본다(노트북을 열자마자 켜면 15초 안에 아직 이어지지 않은 때가 많다. 그때마다 세 시간을 미루면 새 버전이 늦게 온다).
+ //! - 상태가 바뀔 때마다 `bitgeul://update`를 보낸다(내용: `UpdateStatus`, 경로 없음).
+ //! - 끌 때([`on_exit`]): 문서 저장이 끝난 뒤 맥이면 받아 둔 새 버전으로 바꿔 넣고, 다시 열 문서를 남기거나 지운다.
+ 
+@@ -87,12 +87,13 @@ mod tests {
+     use bitgeul_core::update::UpdateConfig;
+ 
+     #[test]
+-    fn looks_once_a_day_and_only_when_auto_is_on() {
++    fn looks_every_three_hours_and_only_when_auto_is_on() {
+         let base = std::env::temp_dir().join(format!("bitgeul-update-timer-{}", std::process::id()));
+         let _ = std::fs::remove_dir_all(&base);
+         let mut cfg = CoreConfig::new(base.join("data"));
+         cfg.update = Some(UpdateConfig::fake());
+-        let day = update::AUTO_EVERY.as_millis() as u64;
++        let every = update::AUTO_EVERY.as_millis() as u64;
++        assert_eq!(every, 3 * 60 * 60 * 1000);
+         let mut last = None;
+         update::set_auto(&cfg, false).unwrap();
+         look(&cfg, &mut last);
+@@ -101,15 +102,15 @@ mod tests {
+         look(&cfg, &mut last);
+         let first = last.expect("켜면 다음에 볼 때 한다");
+         look(&cfg, &mut last);
+-        assert_eq!(last, Some(first), "하루가 지나지 않았다");
+-        // 사람이 누른 확인이 있었으면 그때부터 하루다(가짜는 확인한 때를 곧바로 적는다).
+-        let mut old = Some(first - 2 * day);
++        assert_eq!(last, Some(first), "세 시간이 지나지 않았다");
++        // 사람이 누른 확인이 있었으면 그때부터 센다(가짜는 확인한 때를 곧바로 적는다).
++        let mut old = Some(first - 2 * every);
+         look(&cfg, &mut old);
+-        assert_eq!(old, Some(first - 2 * day));
++        assert_eq!(old, Some(first - 2 * every));
+         let _ = std::fs::remove_dir_all(&base);
+     }
+ 
+-    /// 인터넷에 닿지 못한 확인은 하루를 기다리지 않고 다음에 볼 때 다시 한다.
++    /// 인터넷에 닿지 못한 확인은 세 시간을 기다리지 않고 다음에 볼 때 다시 한다.
+     #[test]
+     fn looks_again_soon_after_being_offline() {
+         use bitgeul_core::update::{install::Target, testsign::TestKey, Source, UpdatePhase};
+diff --git a/ui/e2e/settings.spec.ts b/ui/e2e/settings.spec.ts
+index 6b28b26..a09d4c2 100644
+--- a/ui/e2e/settings.spec.ts
++++ b/ui/e2e/settings.spec.ts
+@@ -30,3 +30,38 @@ test('settings island shows the licence notices and folds them back', async ({ p
+   await expect(island).toHaveCount(0);
+   expect(foreignRequests(guard.requests())).toEqual([]);
+ });
++
++// 유리 테두리(`.glass::before`)는 상자 안쪽에 그려진다. 그 상자가 스스로 굴러가면 테두리도 함께 올라가 내용을 가로지른다.
++// 그래서 굴러가는 것은 늘 유리 안의 다른 상자여야 한다.
++test('glass edges stay put while the content scrolls', async ({ page, request, theme }) => {
++  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `glass-${theme}`));
++  const bar = page.getByLabel('입력 막대');
++  const dir = process.env.SHOT_DIR;
++  /** 스스로 굴러가는 유리 상자의 수, 그리고 유리 안에서 굴러간 것 가운데 가장 많이 굴러간 만큼. */
++  const glass = () =>
++    page.evaluate(() => {
++      const rolls = (el: Element) => /auto|scroll/.test(getComputedStyle(el).overflowY);
++      const inside = [...document.querySelectorAll('.glass *')].filter(rolls);
++      return { rolling: [...document.querySelectorAll('.glass')].filter(rolls).length, moved: Math.max(0, ...inside.map((el) => el.scrollTop)) };
++    });
++
++  await bar.fill('/');
++  await expect(page.getByTestId('command-list')).toBeVisible();
++  await page.keyboard.press('End');
++  if (dir) await page.screenshot({ path: `${dir}/command-list-scrolled-${theme}.png` });
++  let now = await glass();
++  expect(now.rolling).toBe(0);
++  expect(now.moved).toBeGreaterThan(0);
++  await page.keyboard.press('Escape');
++
++  await bar.fill('/설정');
++  await page.keyboard.press('Enter');
++  const island = page.getByTestId('settings-island');
++  await expect(island).toBeFocused();
++  // 섬에 초점이 있으면 글쇠로 굴러간다.
++  await page.keyboard.press('PageDown');
++  await expect.poll(async () => (await glass()).moved).toBeGreaterThan(100);
++  if (dir) await page.screenshot({ path: `${dir}/settings-scrolled-${theme}.png` });
++  now = await glass();
++  expect(now.rolling).toBe(0);
++});
+diff --git a/ui/e2e/update.spec.ts b/ui/e2e/update.spec.ts
+index 59a0ea9..f128efa 100644
+--- a/ui/e2e/update.spec.ts
++++ b/ui/e2e/update.spec.ts
+@@ -1,6 +1,10 @@
+ // 자동 업데이트 화면: `/업데이트` → `지금 확인` → 알약 → 누르기. 개발 서버의 가짜(`BITGEUL_UPDATE_FAKE=1`)를 쓴다.
+ // 브라우저에는 다시 켜기가 없으므로 설치 명령까지 보고, 알약이 남는 것을 확인한다.
+-import { expect, openForEdit, test, workCopy } from './fixtures';
++import { cmd, expect, openForEdit, test, workCopy } from './fixtures';
++
++// 가짜의 상태는 개발 서버에 남는다. 장면마다 처음으로 되돌린다(시험 손잡이, 앱에는 없다).
++test.beforeEach(async ({ request }) => void (await cmd(request, 'test_update_fake')));
++test.afterEach(async ({ request }) => void (await cmd(request, 'test_update_fake')));
+ 
+ test('update_pill_after_manual_check', async ({ page, request, theme }) => {
+   await openForEdit(page, theme, await workCopy(request, 'edit-table.hwpx', `update-${theme}`));
+@@ -16,3 +20,46 @@ test('update_pill_after_manual_check', async ({ page, request, theme }) => {
+   await installed;
+   await expect(pill).toBeVisible();
+ });
++
++// 가짜의 "바뀌었습니다"는 따로 켠다(다른 장면에는 뜨지 않는다).
++test('update_arrived_pill_opens_notes', async ({ page, request, theme }) => {
++  await cmd(request, 'test_update_fake', { arrived: true });
++  await openForEdit(page, theme, await workCopy(request, 'edit-table.hwpx', `arrived-${theme}`));
++  const pill = page.getByTestId('update-pill');
++  await expect(pill).toContainText(/(로|으로) 바뀌었습니다 · 바뀐 것 보기/);
++  await expect(page.getByTestId('update-live')).toContainText('바뀌었습니다');
++  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/arrived-pill-${theme}.png` });
++  await pill.getByRole('button', { name: '바뀌었습니다' }).click();
++  const section = page.getByTestId('update-section');
++  await expect(section).toBeFocused();
++  await expect(section).toContainText('이번 판에서 바뀐 것');
++  await expect(section.getByTestId('update-notes').locator('li').first()).toBeVisible();
++  await expect(pill).toHaveCount(0);
++  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/arrived-section-${theme}.png` });
++});
++
++// 가짜의 "깔 수 없는 자리"도 따로 켠다. 옮기는 명령까지 보고, 설정 구역의 단추와 두 알약의 차례를 확인한다.
++test('update_misplaced_pill_and_section', async ({ page, request, theme }) => {
++  await cmd(request, 'test_update_fake', { misplaced: true, arrived: true });
++  await openForEdit(page, theme, await workCopy(request, 'edit-table.hwpx', `misplaced-${theme}`));
++  const pill = page.getByTestId('update-pill');
++  const label = '응용 프로그램으로 옮기고 다시 켜기';
++  await expect(pill).toHaveCount(1);
++  await expect(pill).toContainText(label);
++  await expect(page.getByTestId('update-live')).toHaveText(label);
++  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/misplaced-pill-${theme}.png` });
++  let moved = page.waitForResponse((r) => r.url().endsWith('/cmd/update_relocate') && r.ok());
++  await pill.getByRole('button', { name: label }).click();
++  await moved;
++  await pill.getByRole('button', { name: '옮기기 알림 숨기기' }).click();
++  await expect(pill).toHaveCount(0);
++
++  await page.getByLabel('입력 막대').fill('/업데이트');
++  await page.keyboard.press('Enter');
++  const section = page.getByTestId('update-section');
++  await expect(section).toContainText('지금 자리에서는 새 버전을 깔 수 없습니다.');
++  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/misplaced-section-${theme}.png` });
++  moved = page.waitForResponse((r) => r.url().endsWith('/cmd/update_relocate') && r.ok());
++  await section.getByRole('button', { name: label }).click();
++  await moved;
++});
+diff --git a/ui/src/App.svelte b/ui/src/App.svelte
+index 5bb5b1d..628fa39 100644
+--- a/ui/src/App.svelte
++++ b/ui/src/App.svelte
+@@ -1279,6 +1279,7 @@
+       recording={rec.recording || rec.state === 'starting'}
+       say={(m) => say(m, 6000)}
+       onfocusreturn={focusViewSoon}
++      onnotes={() => void feature({ kind: 'update', arg: '' })}
+     />
+   </header>
+ 
+diff --git a/ui/src/lib/backend.fake.ts b/ui/src/lib/backend.fake.ts
+index fe1d2c0..8b4025d 100644
+--- a/ui/src/lib/backend.fake.ts
++++ b/ui/src/lib/backend.fake.ts
+@@ -3697,15 +3697,20 @@ export class FakeBackend implements AppBackend {
+ 
+   // ---- 자동 업데이트: 시험이 `update`(지금 상태)·`updateFound`(다음 확인의 결과)를 바꿔 상태를 만든다. ----
+   update: UpdateStatus = {
+-    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null,
++    phase: 'idle', current: '0.1.0-demo.3', latest: null, notes: [], received: 0, bytes: 0, auto: true, checkedAt: null, error: null, arrived: null, misplaced: false,
+   };
+   updateFound: Partial<UpdateStatus> = { phase: 'idle', error: null };
+   private updateInstallRejects: ErrorCode[] = [];
++  private updateRelocateRejects: ErrorCode[] = [];
+ 
+   failNextUpdateInstall(code: ErrorCode): void {
+     this.updateInstallRejects.push(code);
+   }
+ 
++  failNextUpdateRelocate(code: ErrorCode): void {
++    this.updateRelocateRejects.push(code);
++  }
++
+   async updateStatus(): Promise<UpdateStatus> {
+     this.record('update_status', null);
+     return { ...this.update };
+@@ -3731,6 +3736,13 @@ export class FakeBackend implements AppBackend {
+     return { ...this.update };
+   }
+ 
++  async updateRelocate(): Promise<UpdateStatus> {
++    this.record('update_relocate', null);
++    const code = this.updateRelocateRejects.shift();
++    if (code) throw new BackendError({ code, message: `가짜 실패(${code})` });
++    return { ...this.update };
++  }
++
+   // ---- 첫 바퀴 E2 음성 모델: 앱과 같이 받을 모델이 정해져 있고(약 550MB) 아직 없다. 시험은 `voiceModel`을 바꿔 다른 상태를 만든다. ----
+   /** 시험 손잡이. `available`이 참이면 `modelDownload`가 곧바로 받은 것으로 친다. */
+   voiceModel: ModelStatus = { present: false, bytes: 574_041_195, received: 0, kept: 0, downloading: false, available: true, error: null };
+diff --git a/ui/src/lib/backend.ts b/ui/src/lib/backend.ts
+index ae713af..986609b 100644
+--- a/ui/src/lib/backend.ts
++++ b/ui/src/lib/backend.ts
+@@ -140,6 +140,8 @@ export interface AppBackend extends Backend {
+   updateAuto(on: boolean): Promise<UpdateStatus>;
+   /** 받은 파일을 다시 확인하고 깐다. 끝나면 `installed`. */
+   updateInstall(): Promise<UpdateStatus>;
++  /** `misplaced`인 맥 앱을 응용 프로그램 폴더로 옮긴다. 성공한 뒤 다시 켜면 옮긴 자리의 앱이 열린다. */
++  updateRelocate(): Promise<UpdateStatus>;
+ }
+ 
+ /** `ai_cancel`이 그만둘 것. */
+@@ -499,6 +501,7 @@ export function createBackend(): AppBackend {
+     updateCheck: () => call<UpdateStatus>('update_check', {}),
+     updateAuto: (on: boolean) => call<UpdateStatus>('update_auto', { on }),
+     updateInstall: () => call<UpdateStatus>('update_install', {}),
++    updateRelocate: () => call<UpdateStatus>('update_relocate', {}),
+     // ---- 첫 바퀴 B4 PDF·인쇄 ----
+     pdfExport: (docId: DocId, range?: string) => call<PdfExported>('pdf_export', range === undefined ? { docId } : { docId, range }),
+     pdfSaveDialog: async (docId: DocId, range?: string) => {
+diff --git a/ui/src/lib/chrome/CommandList.svelte b/ui/src/lib/chrome/CommandList.svelte
+index 2f58fde..95c807c 100644
+--- a/ui/src/lib/chrome/CommandList.svelte
++++ b/ui/src/lib/chrome/CommandList.svelte
+@@ -118,30 +118,33 @@
+     style:--list-pad="{LIST_PAD}px"
+     onmousedown={(e) => e.preventDefault()}
+   >
+-    {#each rows as it, i (it.id)}
+-      <!-- 글쇠는 입력칸이 handleKey로 넘겨 받는다(초점은 입력칸에 남는다). 누르기는 마우스 전용 보조. -->
+-      <!-- svelte-ignore a11y_click_events_have_key_events -->
+-      <div
+-        id={optId(it)}
+-        class="row"
+-        class:active={i === active}
+-        role="option"
+-        aria-selected={i === active}
+-        aria-disabled={it.disabled ? 'true' : undefined}
+-        data-id={it.id}
+-        onmousemove={() => {
+-          if (!it.disabled && active !== i) active = i;
+-        }}
+-        onclick={() => pick(i)}
+-        tabindex="-1"
+-      >
+-        <span class="name">/{it.name}</span>
+-        {#if it.hint}<span class="hint">{it.hint}</span>{/if}
+-        <span class="fill"></span>
+-        {#if it.value}<span class="value">{it.value}</span>{/if}
+-        {#if it.keys}<span class="keycap keys">{it.keys}</span>{/if}
+-      </div>
+-    {/each}
++    <!-- 유리 테두리가 줄과 함께 올라가지 않게, 굴러가는 상자는 유리 안에 따로 둔다. -->
++    <div class="rows" role="presentation">
++      {#each rows as it, i (it.id)}
++        <!-- 글쇠는 입력칸이 handleKey로 넘겨 받는다(초점은 입력칸에 남는다). 누르기는 마우스 전용 보조. -->
++        <!-- svelte-ignore a11y_click_events_have_key_events -->
++        <div
++          id={optId(it)}
++          class="row"
++          class:active={i === active}
++          role="option"
++          aria-selected={i === active}
++          aria-disabled={it.disabled ? 'true' : undefined}
++          data-id={it.id}
++          onmousemove={() => {
++            if (!it.disabled && active !== i) active = i;
++          }}
++          onclick={() => pick(i)}
++          tabindex="-1"
++        >
++          <span class="name">/{it.name}</span>
++          {#if it.hint}<span class="hint">{it.hint}</span>{/if}
++          <span class="fill"></span>
++          {#if it.value}<span class="value">{it.value}</span>{/if}
++          {#if it.keys}<span class="keycap keys">{it.keys}</span>{/if}
++        </div>
++      {/each}
++    </div>
+   </div>
+ {/if}
+ 
+@@ -149,11 +152,15 @@
+   .list {
+     position: fixed;
+     z-index: 6;
+-    overflow-y: auto;
+-    padding: var(--list-pad);
+     border-radius: 18px;
+     color: var(--text);
+   }
++  .rows {
++    height: 100%;
++    overflow-y: auto;
++    padding: var(--list-pad);
++    border-radius: inherit;
++  }
+   .row {
+     display: flex;
+     align-items: center;
+diff --git a/ui/src/lib/chrome/UpdatePill.svelte b/ui/src/lib/chrome/UpdatePill.svelte
+index 76c9c35..2e13ccc 100644
+--- a/ui/src/lib/chrome/UpdatePill.svelte
++++ b/ui/src/lib/chrome/UpdatePill.svelte
+@@ -1,8 +1,11 @@
+ <script lang="ts">
+   // 새 버전 알약. 다 받았을 때(`ready`)와 깔았을 때(`installed`)만 하나 뜨고, 초점을 가져가지 않는다.
++  // 그 알약이 없을 때 새 판으로 처음 켰으면 같은 자리에 "바뀌었습니다" 알약(누르면 바뀐 것).
++  // 맥에서 깔 수 없는 자리의 앱이면(`misplaced`) 켜자마자 같은 자리에 "응용 프로그램으로 옮기고 다시 켜기" 알약이 먼저 뜬다.
+   // 화면 낭독기에는 늘 있는 `status` 칸에 말이 생길 때 한 번 알린다.
+-  import { updateSession, type UpdateSession } from '../update/updateSession.svelte';
+-  import { installingText, UPDATE_TEXT } from '../update/updateText';
++  import { onMount } from 'svelte';
++  import { updateSession, type InstallDeps, type UpdateSession } from '../update/updateSession.svelte';
++  import { arrivedText, installingText, UPDATE_TEXT } from '../update/updateText';
+ 
+   let {
+     session = updateSession,
+@@ -11,6 +14,7 @@
+     recording = false,
+     say,
+     onfocusreturn,
++    onnotes,
+   }: {
+     session?: UpdateSession;
+     settle: () => Promise<void>;
+@@ -18,21 +22,54 @@
+     recording?: boolean;
+     say: (message: string) => void;
+     onfocusreturn?: () => void;
++    /** "바뀐 것 보기"를 눌렀다. */
++    onnotes?: () => void;
+   } = $props();
+ 
+-  const phase = $derived(session.status?.phase);
+-  const busy = $derived(session.installing || phase === 'installing');
+-  const shown = $derived(busy || (!session.dismissed && (phase === 'ready' || phase === 'installed')));
+-  const label = $derived(busy ? installingText() : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready);
++  /** 지금 보일 알약 하나. 앞의 것을 닫았어도 뒤의 것으로 갈아 끼우지 않는다. */
++  const kind = $derived.by((): 'move' | 'install' | 'arrived' | null => {
++    const st = session.status;
++    if (session.installing || st?.phase === 'installing') return 'install';
++    // 깔 수 없는 자리면 옮기기가 먼저다(받아 둔 것이 있어도 깔리지 않는다).
++    if (st?.misplaced) return session.moving || !session.dismissed ? 'move' : null;
++    if (st?.phase === 'ready' || st?.phase === 'installed') return session.dismissed ? null : 'install';
++    return st?.arrived && !session.arrivedSeen ? 'arrived' : null;
++  });
++  const busy = $derived(session.installing || session.moving || session.status?.phase === 'installing');
++  const label = $derived.by(() => {
++    if (kind === 'arrived') return arrivedText(session.status!.current);
++    if (kind === 'move') return busy ? UPDATE_TEXT.relocating : recording ? UPDATE_TEXT.relocateRecording : UPDATE_TEXT.relocate;
++    return busy ? installingText() : recording ? UPDATE_TEXT.recording : UPDATE_TEXT.ready;
++  });
++  /** 녹음 중·까는 중·옮기는 중에는 누를 수 없다("바뀌었습니다"는 늘 누를 수 있다). */
++  const stuck = $derived(kind !== 'arrived' && (busy || recording));
++
++  // 이 알약은 보이지 않을 때도 떠 있으므로, 설정 구역의 "옮기고 다시 켜기"도 여기서 넣은 길을 쓴다.
++  const deps: InstallDeps = {
++    settle: () => settle(),
++    restart: () => restart(),
++    blocked: () => recording,
++    say: (m) => say(m),
++  };
++  onMount(() => {
++    session.deps = deps;
++    return () => (session.deps = null);
++  });
+ 
+   function press() {
++    if (kind === 'arrived') {
++      session.arrivedSeen = true;
++      onnotes?.();
++      return;
++    }
+     if (busy || recording) return;
+-    void session.install({ settle, restart, blocked: () => recording, say });
++    void (kind === 'move' ? session.relocate() : session.install(deps));
+   }
+ 
+   function dismiss() {
+     const had = !!document.activeElement?.closest('.update');
+-    session.dismissed = true;
++    if (kind === 'arrived') session.arrivedSeen = true;
++    else session.dismissed = true;
+     if (had) onfocusreturn?.();
+   }
+ 
+@@ -40,14 +77,14 @@
+   const keepFocus = (e: MouseEvent) => e.preventDefault();
+ </script>
+ 
+-<span class="sr-only" role="status" data-testid="update-live">{shown ? label : ''}</span>
+-{#if shown}
++<span class="sr-only" role="status" data-testid="update-live">{kind ? label : ''}</span>
++{#if kind}
+   <div class="update glass" data-testid="update-pill">
+-    <button type="button" class="main" aria-disabled={busy || recording} onmousedown={keepFocus} onclick={press}>
++    <button type="button" class="main" aria-disabled={stuck} onmousedown={keepFocus} onclick={press}>
+       <span class="dot" aria-hidden="true"></span>{label}
+     </button>
+     {#if !busy}
+-      <button type="button" class="close" aria-label={UPDATE_TEXT.dismiss} onmousedown={keepFocus} onclick={dismiss}>
++      <button type="button" class="close" aria-label={kind === 'move' ? UPDATE_TEXT.relocateDismiss : UPDATE_TEXT.dismiss} onmousedown={keepFocus} onclick={dismiss}>
+         <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+       </button>
+     {/if}
+diff --git a/ui/src/lib/chrome/UpdatePill.svelte.test.ts b/ui/src/lib/chrome/UpdatePill.svelte.test.ts
+index 77c5a8a..2d52d80 100644
+--- a/ui/src/lib/chrome/UpdatePill.svelte.test.ts
++++ b/ui/src/lib/chrome/UpdatePill.svelte.test.ts
+@@ -3,7 +3,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
+ import { FakeBackend } from '../backend.fake';
+ import type { UpdatePhase } from '../protocol';
+ import { UpdateSession } from '../update/updateSession.svelte';
+-import { installingText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
++import { arrivedText, installingText, relocateErrorText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
+ import UpdatePill from './UpdatePill.svelte';
+ 
+ let cleanup: (() => void)[] = [];
+@@ -21,9 +21,9 @@ async function settleUi(): Promise<void> {
+   flushSync();
+ }
+ 
+-async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void> } = {}) {
++async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle?: () => Promise<void>; restart?: () => Promise<void>; arrived?: boolean; misplaced?: boolean } = {}) {
+   const backend = new FakeBackend();
+-  backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4' };
++  backend.update = { ...backend.update, phase, latest: '0.1.0-demo.4', arrived: opts.arrived ? { notes: ['고침 하나'] } : null, misplaced: !!opts.misplaced };
+   const session = new UpdateSession(backend, 100_000);
+   await session.refresh();
+   const log: string[] = [];
+@@ -34,14 +34,21 @@ async function mountPill(phase: UpdatePhase, opts: { recording?: boolean; settle
+     log.push('install');
+     return install();
+   };
++  const relocate = backend.updateRelocate.bind(backend);
++  backend.updateRelocate = async () => {
++    log.push('relocate');
++    return relocate();
++  };
+   const comp = mount(UpdatePill, {
+     target,
+     props: {
+       session,
+       recording: opts.recording,
+       settle: opts.settle ?? (async () => void log.push('settle')),
+-      restart: async () => void log.push('restart'),
++      restart: opts.restart ?? (async () => void log.push('restart')),
+       say: (m: string) => log.push(`say:${m}`),
++      onnotes: () => void log.push('notes'),
++      onfocusreturn: () => void log.push('focus'),
+     },
+   });
+   cleanup.push(() => {
+@@ -157,3 +164,128 @@ describe('새 버전 알약', () => {
+     expect(log).toEqual([]);
+   });
+ });
++
++describe('새 버전으로 바뀌었다는 알약', () => {
++  const text = '0.1.0-demo.3으로 바뀌었습니다 · 바뀐 것 보기';
++
++  test.each([
++    ['0.1.0-demo.0', '으로'], ['0.1.0-demo.1', '로'], ['0.1.0-demo.2', '로'], ['0.1.0-demo.3', '으로'], ['0.1.0-demo.4', '로'],
++    ['0.1.0-demo.5', '로'], ['0.1.0-demo.6', '으로'], ['0.1.0-demo.7', '로'], ['0.1.0-demo.8', '로'], ['0.1.0-demo.9', '로'],
++    ['0.1.0-demo.10', '으로'], ['1.2.0', '으로'],
++  ])('조사는 끝 숫자를 읽는 대로: %s%s', (version, ro) => {
++    expect(arrivedText(version)).toBe(`${version}${ro} 바뀌었습니다 · 바뀐 것 보기`);
++  });
++
++  test('새 판 알약이 없으면 같은 자리에 뜨고, 초점을 뺏지 않고, 낭독기에 알린다', async () => {
++    const { main, live } = await mountPill('idle', { arrived: true });
++    expect(main().textContent?.trim()).toBe(text);
++    expect(live()).toBe(text);
++    expect(document.activeElement).toBe(document.body);
++  });
++
++  test.each(['ready', 'installed', 'installing'] as const)('%s에서는 새 버전 알약이 먼저다', async (phase) => {
++    const { pill, target, live } = await mountPill(phase, { arrived: true });
++    expect(pill()?.textContent).not.toContain('바뀌었습니다');
++    expect(target.querySelectorAll('[data-testid="update-pill"]')).toHaveLength(1);
++    expect(live()).not.toContain('바뀌었습니다');
++  });
++
++  test('새 버전 알약을 닫아도 그 자리에 나타나지 않는다', async () => {
++    const { pill } = await mountPill('ready', { arrived: true });
++    pill()!.querySelector<HTMLButtonElement>('.close')!.click();
++    await settleUi();
++    expect(pill()).toBeNull();
++  });
++
++  test('누르면 바뀐 것을 열고 알약은 사라진다', async () => {
++    const { main, pill, log, live, session } = await mountPill('idle', { arrived: true });
++    main().click();
++    await settleUi();
++    expect(log).toEqual(['notes']);
++    expect(pill()).toBeNull();
++    expect(live()).toBe('');
++    await session.refresh();
++    await settleUi();
++    expect(pill()).toBeNull();
++  });
++
++  test('닫기 단추로도 사라지고, 초점이 알약에 있었으면 종이로', async () => {
++    const { pill, log } = await mountPill('idle', { arrived: true });
++    const close = pill()!.querySelector<HTMLButtonElement>('.close')!;
++    close.focus();
++    close.click();
++    await settleUi();
++    expect(pill()).toBeNull();
++    expect(log).toEqual(['focus']);
++  });
++});
++
++describe('응용 프로그램으로 옮기는 알약', () => {
++  test('켜자마자 뜨고, 초점을 뺏지 않고, 낭독기에 알린다', async () => {
++    const { main, live } = await mountPill('idle', { misplaced: true });
++    expect(main().textContent?.trim()).toBe('응용 프로그램으로 옮기고 다시 켜기');
++    expect(live()).toBe(UPDATE_TEXT.relocate);
++    expect(document.activeElement).toBe(document.body);
++  });
++
++  test('한 번 누르면 마무리 → 옮기기 → 다시 켜기, 두 번 눌러도 한 번만', async () => {
++    let release!: () => void;
++    const gate = new Promise<void>((r) => (release = r));
++    const m = await mountPill('idle', { misplaced: true, settle: () => gate });
++    m.main().click();
++    m.main().click();
++    await settleUi();
++    expect(m.main().textContent?.trim()).toBe(UPDATE_TEXT.relocating);
++    expect(m.main().getAttribute('aria-disabled')).toBe('true');
++    expect(m.pill()!.querySelector('.close')).toBeNull();
++    expect(m.log).toEqual([]);
++    release();
++    await settleUi();
++    expect(m.log).toEqual(['relocate', 'restart']);
++  });
++
++  test.each(['ready', 'installed', 'checking'] as const)('%s이거나 바뀐 것이 있어도 이것이 먼저이고, 닫으면 다른 알약으로 바뀌지 않는다', async (phase) => {
++    const { pill, main, target, session } = await mountPill(phase, { misplaced: true, arrived: true });
++    expect(target.querySelectorAll('[data-testid="update-pill"]')).toHaveLength(1);
++    expect(main().textContent?.trim()).toBe(UPDATE_TEXT.relocate);
++    const close = pill()!.querySelector<HTMLButtonElement>('.close')!;
++    expect(close.getAttribute('aria-label')).toBe(UPDATE_TEXT.relocateDismiss);
++    close.click();
++    await settleUi();
++    expect(pill()).toBeNull();
++    await session.check();
++    await settleUi();
++    expect(main().textContent?.trim()).toBe(UPDATE_TEXT.relocate);
++  });
++
++  test('녹음 중에는 누를 수 없고 까닭을 말한다', async () => {
++    const { main, log } = await mountPill('idle', { misplaced: true, recording: true });
++    expect(main().getAttribute('aria-disabled')).toBe('true');
++    expect(main().textContent).toContain('녹음이 끝나면');
++    main().click();
++    await settleUi();
++    expect(log).toEqual([]);
++  });
++
++  test.each(['UPDATE_MOVE_DENIED', 'UPDATE_FAILED', 'UPDATE_BUSY'] as const)('%s: 까닭을 말하고 다시 켜지 않으며, 다시 누를 수 있다', async (code) => {
++    const { backend, main, log } = await mountPill('idle', { misplaced: true });
++    backend.failNextUpdateRelocate(code);
++    main().click();
++    await settleUi();
++    expect(log).toEqual(['settle', 'relocate', `say:${relocateErrorText(code)}`]);
++    main().click();
++    await settleUi();
++    expect(log.slice(3)).toEqual(['settle', 'relocate', 'restart']);
++  });
++
++  test('마무리가 실패하면 옮기지 않고, 다시 켜지 못하면 옮긴 자리를 알려 준다', async () => {
++    const a = await mountPill('idle', { misplaced: true, settle: () => Promise.reject(new Error('x')) });
++    a.main().click();
++    await settleUi();
++    expect(a.log).toEqual([`say:${relocateErrorText('UPDATE_FAILED')}`]);
++    const b = await mountPill('idle', { misplaced: true, restart: () => Promise.reject(new Error('x')) });
++    b.main().click();
++    await settleUi();
++    expect(b.log).toEqual(['settle', 'relocate', `say:${UPDATE_TEXT.relocatedNotRestarted}`]);
++  });
++});
+diff --git a/ui/src/lib/protocol.test.ts b/ui/src/lib/protocol.test.ts
+index ea89fb8..e50c16b 100644
+--- a/ui/src/lib/protocol.test.ts
++++ b/ui/src/lib/protocol.test.ts
+@@ -151,6 +151,8 @@ describe('계약 JSON', () => {
+       'MIC_DENIED',
+       // 마크다운 문단 종류
+       'MD_BLOCK_KIND',
++      // 맥 앱 옮기기
++      'UPDATE_MOVE_DENIED',
+     ]);
+   });
+ });
+@@ -710,7 +712,7 @@ describe('모양 계약', () => {
+   });
+ 
+   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
+-    expect(ERROR_CODES).toHaveLength(76); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 맨 뒤 하나는 마크다운 문단 종류 코드
++    expect(ERROR_CODES).toHaveLength(77); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 맨 뒤 하나는 마크다운 문단 종류 코드
+     expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
+   });
+ 
+@@ -757,7 +759,7 @@ describe('표 계약', () => {
+     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
+     expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
+     const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
+-    expect(codes).toHaveLength(76); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나가 뒤에 붙었다
++    expect(codes).toHaveLength(77); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나가 뒤에 붙었다
+     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
+   });
+ 
+diff --git a/ui/src/lib/protocol.ts b/ui/src/lib/protocol.ts
+index 5a8c32a..3f0ce76 100644
+--- a/ui/src/lib/protocol.ts
++++ b/ui/src/lib/protocol.ts
+@@ -42,6 +42,8 @@ export const ERROR_CODES = [
+   'MIC_DENIED',
+   // 마크다운 문단 종류: 이 문단은 종류를 바꿀 수 없음(겹친 목록, 밑줄 제목, 딸린 글이 있는 항목).
+   'MD_BLOCK_KIND',
++  // 맥 앱 옮기기: 응용 프로그램 폴더에 쓸 권한이 없음(관리자가 아님).
++  'UPDATE_MOVE_DENIED',
+ ] as const;
+ export type ErrorCode = (typeof ERROR_CODES)[number];
+ export interface CmdError { code: ErrorCode; message: string }
+@@ -1273,7 +1275,7 @@ export function isHistoryRestored(v: unknown): v is HistoryRestored {
+   );
+ }
+ 
+-// ---- 자동 업데이트 (`update_status`·`update_check`·`update_auto`·`update_install`, 이벤트 `bitgeul://update`) ----
++// ---- 자동 업데이트 (`update_status`·`update_check`·`update_auto`·`update_install`·`update_relocate`, 이벤트 `bitgeul://update`) ----
+ /** `off`: 이 판은 업데이트를 받지 못한다(개발 빌드, 공개 열쇠 없음). */
+ export type UpdatePhase = 'off' | 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'installed';
+ export interface UpdateStatus {
+@@ -1289,4 +1291,8 @@ export interface UpdateStatus {
+   checkedAt: number | null;
+   /** 마지막 확인·받기·설치의 실패. */
+   error: ErrorCode | null;
++  /** 이번에 켜면서 새 판으로 바뀌었으면 바뀐 것(버전은 `current`). */
++  arrived: { notes: string[] } | null;
++  /** 맥에서 새 버전을 깔 수 없는 자리의 앱이다(dmg 안, 내려받은 뒤 옮기지 않고 연 것). 이 실행 동안 바뀌지 않는다. */
++  misplaced: boolean;
+ }
+diff --git a/ui/src/lib/settings/SettingsIsland.svelte b/ui/src/lib/settings/SettingsIsland.svelte
+index e0a46a5..9e99de0 100644
+--- a/ui/src/lib/settings/SettingsIsland.svelte
++++ b/ui/src/lib/settings/SettingsIsland.svelte
+@@ -28,46 +28,55 @@
+   }
+ </script>
+ 
+-<div
+-  class="island glass card"
+-  bind:this={root}
+-  tabindex="-1"
+-  role="dialog"
+-  aria-modal="false"
+-  aria-labelledby="settings-island-title"
+-  data-testid="settings-island"
+-  {onkeydown}
+->
+-  <div class="head">
+-    <h2 id="settings-island-title">{SETTINGS_TEXT.title}</h2>
+-    <button class="close" aria-label={SETTINGS_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
++<!-- 유리 테두리는 상자 안쪽에 그려지므로, 굴러가는 상자는 유리 안에 따로 둔다(테두리가 내용과 함께 올라가지 않게). -->
++<div class="frame glass card">
++  <div
++    class="island"
++    bind:this={root}
++    tabindex="-1"
++    role="dialog"
++    aria-modal="false"
++    aria-labelledby="settings-island-title"
++    data-testid="settings-island"
++    {onkeydown}
++  >
++    <div class="head">
++      <h2 id="settings-island-title">{SETTINGS_TEXT.title}</h2>
++      <button class="close" aria-label={SETTINGS_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
++    </div>
++    {#if sections.length === 0}
++      <p class="empty">{SETTINGS_TEXT.empty}</p>
++    {:else}
++      {#each sections as s (s.id)}
++        {@const Section = s.component}
++        <section aria-labelledby="settings-section-{s.id}" data-section={s.id}>
++          <h3 id="settings-section-{s.id}">{s.title}</h3>
++          <Section />
++        </section>
++      {/each}
++    {/if}
+   </div>
+-  {#if sections.length === 0}
+-    <p class="empty">{SETTINGS_TEXT.empty}</p>
+-  {:else}
+-    {#each sections as s (s.id)}
+-      {@const Section = s.component}
+-      <section aria-labelledby="settings-section-{s.id}" data-section={s.id}>
+-        <h3 id="settings-section-{s.id}">{s.title}</h3>
+-        <Section />
+-      </section>
+-    {/each}
+-  {/if}
+ </div>
+ 
+ <style>
+-  .island {
++  .frame {
+     position: absolute;
+     right: 29px;
+     top: 75px;
++    display: flex;
++    flex-direction: column;
+     width: min(380px, calc(100vw - 58px));
+     max-height: calc(100vh - 200px);
+-    overflow: auto;
+-    padding: 16px 18px 18px;
+     border-radius: 22px;
+     z-index: 8;
+     color: var(--text);
+   }
++  .island {
++    min-height: 0;
++    overflow: auto;
++    padding: 16px 18px 18px;
++    border-radius: inherit;
++  }
+   .island:focus { outline: none; }
+   .island:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+diff --git a/ui/src/lib/settings/UpdateSection.svelte b/ui/src/lib/settings/UpdateSection.svelte
+index a953441..f7de3b9 100644
+--- a/ui/src/lib/settings/UpdateSection.svelte
++++ b/ui/src/lib/settings/UpdateSection.svelte
+@@ -43,6 +43,14 @@
+     }
+   }
+ 
++  /** 녹음 중. 알약과 같은 규칙으로 막는다. */
++  const recording = $derived(session.deps?.blocked() ?? false);
++
++  function relocate(): void {
++    note = '';
++    void session.relocate((m) => (note = m));
++  }
++
+   async function toggle(): Promise<void> {
+     if (!status) return;
+     note = '';
+@@ -64,6 +72,12 @@
+       <span class="state" data-testid="update-version">{versionLine(status.current)}</span>
+       <button class="ghost" onclick={() => void check()} disabled={working}>{UPDATE_TEXT.check}</button>
+     </div>
++    {#if status.misplaced}
++      <p class="line" data-testid="update-misplaced">{UPDATE_TEXT.misplaced}</p>
++      <button class="ghost move" onclick={relocate} disabled={session.moving || recording}>
++        {session.moving ? UPDATE_TEXT.relocating : recording ? UPDATE_TEXT.relocateRecording : UPDATE_TEXT.relocate}
++      </button>
++    {/if}
+     <p class="line sub" data-testid="update-checked">{checkedLine(status.checkedAt)}</p>
+     <div class="row">
+       <span>{UPDATE_TEXT.auto}</span>
+@@ -77,6 +91,11 @@
+       <ul data-testid="update-notes">
+         {#each status.notes as n}<li>{n}</li>{/each}
+       </ul>
++    {:else if !status.latest && status.arrived && status.arrived.notes.length > 0}
++      <p class="line sub">{UPDATE_TEXT.arrivedTitle}</p>
++      <ul data-testid="update-notes">
++        {#each status.arrived.notes as n}<li>{n}</li>{/each}
++      </ul>
+     {/if}
+     <p class="line sub">{UPDATE_TEXT.outbound}</p>
+   {/if}
+@@ -109,6 +128,8 @@
+     color: var(--accent);
+     cursor: pointer;
+   }
++  /* 왼쪽 글 줄에 맞춘다(단추 안쪽 여백만큼 당긴다). */
++  .move { align-self: flex-start; margin-left: -10px; }
+   .switch {
+     all: unset;
+     flex: none;
+diff --git a/ui/src/lib/settings/UpdateSection.svelte.test.ts b/ui/src/lib/settings/UpdateSection.svelte.test.ts
+index bc6d54f..e9125eb 100644
+--- a/ui/src/lib/settings/UpdateSection.svelte.test.ts
++++ b/ui/src/lib/settings/UpdateSection.svelte.test.ts
+@@ -3,8 +3,8 @@ import { flushSync, mount, tick, unmount } from 'svelte';
+ import { FakeBackend } from '../backend.fake';
+ import { parseCommand, updateCommandItem } from '../chrome/commands';
+ import { runFeature, type FeatureCtx } from '../features/barCommands';
+-import { UpdateSession } from '../update/updateSession.svelte';
+-import { UPDATE_TEXT, updateErrorText } from '../update/updateText';
++import { UpdateSession, type InstallDeps } from '../update/updateSession.svelte';
++import { relocateErrorText, UPDATE_TEXT, updateErrorText } from '../update/updateText';
+ import { SETTINGS_SECTIONS } from './sections';
+ import UpdateSection from './UpdateSection.svelte';
+ 
+@@ -23,8 +23,9 @@ async function settleUi(): Promise<void> {
+   flushSync();
+ }
+ 
+-async function mountSection(backend = new FakeBackend()) {
++async function mountSection(backend = new FakeBackend(), deps: InstallDeps | null = null) {
+   const session = new UpdateSession(backend, 100_000);
++  session.deps = deps;
+   const target = document.createElement('div');
+   document.body.append(target);
+   const comp = mount(UpdateSection, { target, props: { session } });
+@@ -36,7 +37,7 @@ async function mountSection(backend = new FakeBackend()) {
+   const q = (id: string) => target.querySelector(`[data-testid="update-${id}"]`);
+   const button = (label: string) => [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+   const toggle = () => target.querySelector<HTMLButtonElement>('[role="switch"]')!;
+-  return { backend, target, q, button, toggle };
++  return { backend, session, target, q, button, toggle };
+ }
+ 
+ describe('설정의 업데이트 구역', () => {
+@@ -44,7 +45,7 @@ describe('설정의 업데이트 구역', () => {
+     const { backend, target, q, toggle } = await mountSection();
+     expect(q('version')?.textContent).toBe('지금 버전 0.1.0-demo.3');
+     expect(q('checked')?.textContent).toBe(UPDATE_TEXT.never);
+-    expect(target.textContent).toContain('문서나 사용자 정보는 보내지 않습니다.');
++    expect(target.textContent).toContain('켤 때와 그 뒤 세 시간마다 GitHub에서 새 버전 목록을 읽습니다. 문서나 사용자 정보는 보내지 않습니다.');
+     expect(toggle().getAttribute('aria-checked')).toBe('true');
+     toggle().click();
+     await settleUi();
+@@ -101,3 +102,68 @@ describe('설정의 업데이트 구역', () => {
+     expect(document.activeElement).toBe(section);
+   });
+ });
++
++describe('설정의 업데이트 구역: 이번 판에서 바뀐 것', () => {
++  test('새 판이 없으면 바뀐 것을 보인다', async () => {
++    const backend = new FakeBackend();
++    backend.update = { ...backend.update, arrived: { notes: ['고침 하나', '고침 둘'] } };
++    const { target, q } = await mountSection(backend);
++    expect(target.textContent).toContain('이번 판에서 바뀐 것');
++    expect(q('notes')?.querySelectorAll('li')).toHaveLength(2);
++  });
++
++  test('새 판이 있으면 새 판의 것만', async () => {
++    const backend = new FakeBackend();
++    backend.update = { ...backend.update, phase: 'ready', latest: '0.1.0-demo.4', notes: ['새것'], arrived: { notes: ['지난 것'] } };
++    const { target } = await mountSection(backend);
++    expect(target.textContent).toContain('0.1.0-demo.4에서 바뀐 것');
++    expect(target.textContent).not.toContain('이번 판에서 바뀐 것');
++    expect(target.textContent).not.toContain('지난 것');
++  });
++});
++
++describe('설정의 업데이트 구역: 깔 수 없는 자리', () => {
++  function deps(log: string[], blocked = false): InstallDeps {
++    return {
++      settle: async () => void log.push('settle'),
++      restart: async () => void log.push('restart'),
++      blocked: () => blocked,
++      say: (m) => void log.push(`say:${m}`),
++    };
++  }
++  function misplaced(): FakeBackend {
++    const backend = new FakeBackend();
++    backend.update = { ...backend.update, misplaced: true };
++    return backend;
++  }
++
++  test('까닭 한 줄과 옮기는 단추, 누르면 알약과 같은 길', async () => {
++    const log: string[] = [];
++    const { backend, q, button } = await mountSection(misplaced(), deps(log));
++    expect(q('misplaced')?.textContent).toBe('지금 자리에서는 새 버전을 깔 수 없습니다.');
++    button('응용 프로그램으로 옮기고 다시 켜기').click();
++    await settleUi();
++    expect(log).toEqual(['settle', 'restart']);
++    expect(backend.calls.filter((c) => c.name === 'update_relocate')).toHaveLength(1);
++  });
++
++  test('실패한 까닭은 이 구역 안에 보인다', async () => {
++    const log: string[] = [];
++    const backend = misplaced();
++    backend.failNextUpdateRelocate('UPDATE_MOVE_DENIED');
++    const { q, button } = await mountSection(backend, deps(log));
++    button(UPDATE_TEXT.relocate).click();
++    await settleUi();
++    expect(q('note')?.textContent).toBe(relocateErrorText('UPDATE_MOVE_DENIED'));
++    expect(log).toEqual(['settle']);
++  });
++
++  test('녹음 중에는 누를 수 없고, 제자리의 앱에는 보이지 않는다', async () => {
++    const { q, button } = await mountSection(misplaced(), deps([], true));
++    expect(button(UPDATE_TEXT.relocateRecording).disabled).toBe(true);
++    expect(q('misplaced')).not.toBeNull();
++    const here = await mountSection();
++    expect(here.q('misplaced')).toBeNull();
++    expect(here.target.textContent).not.toContain('응용 프로그램');
++  });
++});
+diff --git a/ui/src/lib/update/updateSession.svelte.ts b/ui/src/lib/update/updateSession.svelte.ts
+index ba57acc..2df689c 100644
+--- a/ui/src/lib/update/updateSession.svelte.ts
++++ b/ui/src/lib/update/updateSession.svelte.ts
+@@ -3,7 +3,7 @@
+ import { backend as appBackend, BackendError, type AppBackend } from '../backend';
+ import { onUpdate } from '../native';
+ import type { UpdateStatus } from '../protocol';
+-import { UPDATE_TEXT, updateErrorText } from './updateText';
++import { relocateErrorText, UPDATE_TEXT, updateErrorText } from './updateText';
+ 
+ export interface InstallDeps {
+   /** 조합 글과 보내지 못한 고침을 마무리한다(앱 끝내기의 길). */
+@@ -19,8 +19,14 @@ export class UpdateSession {
+   status = $state<UpdateStatus | null>(null);
+   /** 알약을 닫았다(이번 실행 동안). */
+   dismissed = $state(false);
++  /** "새 버전으로 바뀌었습니다"를 보았거나 닫았다. */
++  arrivedSeen = $state(false);
+   /** 누른 뒤 마무리·설치·다시 켜기가 도는 중. */
+   installing = $state(false);
++  /** 응용 프로그램 폴더로 옮기고 다시 켜기가 도는 중. */
++  moving = $state(false);
++  /** 앱이 주는 길. 늘 떠 있는 알약이 넣고, 설정 구역의 단추도 이것을 쓴다. */
++  deps = $state.raw<InstallDeps | null>(null);
+   private timer: ReturnType<typeof setTimeout> | undefined;
+ 
+   constructor(
+@@ -65,10 +71,33 @@ export class UpdateSession {
+     this.apply(await this.backend.updateAuto(on));
+   }
+ 
++  /** 응용 프로그램으로 옮기기(알약과 설정 구역): 마무리 → 옮기기 → 다시 켜기. 실패하면 `say`로 까닭을 말하고 앱은 그대로 돈다. */
++  async relocate(say?: (message: string) => void): Promise<void> {
++    const deps = this.deps;
++    if (!deps || this.moving || this.installing || !this.status?.misplaced || deps.blocked()) return;
++    const tell = say ?? deps.say;
++    this.moving = true;
++    try {
++      await deps.settle();
++      if (deps.blocked()) return;
++      // 이미 옮겼으면(다시 켜기를 그만둔 뒤) 핵심부가 다시 베끼지 않고 곧바로 답한다.
++      this.apply(await this.backend.updateRelocate());
++      try {
++        await deps.restart();
++      } catch {
++        tell(UPDATE_TEXT.relocatedNotRestarted);
++      }
++    } catch (e) {
++      tell(relocateErrorText(e instanceof BackendError ? e.code : 'UPDATE_FAILED'));
++    } finally {
++      this.moving = false;
++    }
++  }
++
+   /** 알약을 눌렀다: 마무리 → 설치 → 다시 켜기. 도는 동안 또 누르면 아무 일도 없다. */
+   async install(deps: InstallDeps): Promise<void> {
+     const phase = this.status?.phase;
+-    if (this.installing || (phase !== 'ready' && phase !== 'installed') || deps.blocked()) return;
++    if (this.installing || this.moving || (phase !== 'ready' && phase !== 'installed') || deps.blocked()) return;
+     this.installing = true;
+     try {
+       // 마무리가 실패하면 깔지 않는다(고침을 잃지 않게).
+diff --git a/ui/src/lib/update/updateText.ts b/ui/src/lib/update/updateText.ts
+index 3aeaaaf..69796f1 100644
+--- a/ui/src/lib/update/updateText.ts
++++ b/ui/src/lib/update/updateText.ts
+@@ -9,6 +9,11 @@ export const UPDATE_TEXT = {
+   installing: '새 버전을 까는 중',
+   installingAsks: '새 버전을 까는 중 · 암호를 물으면 넣어 주세요',
+   dismiss: '새 버전 알림 숨기기',
++  relocate: '응용 프로그램으로 옮기고 다시 켜기',
++  relocateRecording: '녹음이 끝나면 응용 프로그램으로 옮길 수 있습니다',
++  relocating: '응용 프로그램으로 옮기는 중',
++  relocateDismiss: '옮기기 알림 숨기기',
++  misplaced: '지금 자리에서는 새 버전을 깔 수 없습니다.',
+   loading: '확인하는 중…',
+   off: '이 판은 자동 업데이트를 받지 않습니다.',
+   auto: '자동 업데이트',
+@@ -18,10 +23,12 @@ export const UPDATE_TEXT = {
+   never: '이번에 켠 뒤로 확인하지 않았습니다',
+   latest: '최신 버전입니다.',
+   installed: '새 버전을 깔았습니다. 다시 켜면 바뀝니다.',
+-  outbound: '하루에 한 번 GitHub에서 새 버전 목록을 읽습니다. 문서나 사용자 정보는 보내지 않습니다.',
++  arrivedTitle: '이번 판에서 바뀐 것',
++  outbound: '켤 때와 그 뒤 세 시간마다 GitHub에서 새 버전 목록을 읽습니다. 문서나 사용자 정보는 보내지 않습니다.',
+   statusFailed: '업데이트 상태를 확인하지 못했습니다.',
+   autoFailed: '설정을 바꾸지 못했습니다.',
+   restartFailed: '다시 켜지 못했습니다. 빛글을 껐다 켜 주세요.',
++  relocatedNotRestarted: '옮겼지만 다시 켜지 못했습니다. 빛글을 끄고 응용 프로그램 폴더에서 열어 주세요.',
+ } as const;
+ 
+ /** 까는 동안의 말. 우분투는 운영체제가 암호를 묻는데, 그 창이 뒤에 뜨면 까닭 없이 멈춘 것처럼 보인다. */
+@@ -52,6 +59,18 @@ export function notesTitle(latest: string): string {
+   return `${latest}에서 바뀐 것`;
+ }
+ 
++/** 새 판으로 처음 켠 알약. 조사는 버전 끝 숫자를 읽는 대로 고른다: 영·삼·육 뒤에는 "으로", 나머지(받침이 없거나 ㄹ)는 "로". */
++export function arrivedText(version: string): string {
++  return `${version}${/[036]$/.test(version) ? '으로' : '로'} 바뀌었습니다 · 바뀐 것 보기`;
++}
++
++/** 옮기지 못한 까닭. 지금 앱은 그대로 돈다. */
++export function relocateErrorText(code: ErrorCode): string {
++  if (code === 'UPDATE_BUSY') return updateErrorText(code);
++  if (code === 'UPDATE_MOVE_DENIED') return '응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.';
++  return '옮기지 못했습니다. Finder에서 빛글을 응용 프로그램 폴더로 끌어다 놓고, 거기서 열어 주세요.';
++}
++
+ export function updateErrorText(code: ErrorCode): string {
+   if (code === 'UPDATE_OFFLINE') return '새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.';
+   if (code === 'UPDATE_REJECTED') return '받은 파일이 올바르지 않아 쓰지 않았습니다.';
