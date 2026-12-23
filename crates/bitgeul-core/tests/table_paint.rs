@@ -702,7 +702,7 @@ fn a_merged_neighbor_keeps_the_line_beside_the_other_cells() {
                     if drawn_by_neighbor {
                         // 고르지 않은 칸의 제 변은 '없음'이고 합친 이웃만 긋는다.
                         let i = idx_at(table(&core, &last_t()), other.0, other.1);
-                        set_side(&mut core, &last_t(), i, side, BorderLineType::None);
+                        set_side(&mut core, &last_t(), i, side, |b| b.line_type = BorderLineType::None);
                     }
                     if hwpx { core.export_hwpx_native().unwrap() } else { core.export_hwp_native().unwrap() }
                 };
@@ -734,17 +734,78 @@ fn a_merged_neighbor_keeps_the_line_beside_the_other_cells() {
     }
 }
 
-/// 칸 하나의 한 변만 종류를 바꾼 새 테두리 정의를 준다.
-fn set_side(core: &mut DocumentCore, tr: &TableRef, cell: usize, side: usize, kind: BorderLineType) {
+/// 칸 하나의 한 변만 고친 새 테두리 정의를 준다.
+fn set_side(core: &mut DocumentCore, tr: &TableRef, cell: usize, side: usize, edit: impl Fn(&mut rhwp::model::style::BorderLine)) {
     let doc = core.document_mut();
     let Control::Table(t) = &mut doc.sections[0].paragraphs[tr.para as usize].controls[tr.control as usize] else { panic!("표") };
     let mut bf = doc.doc_info.border_fills[usize::from(t.cells[cell].border_fill_id) - 1].clone();
     bf.raw_data = None;
-    bf.borders[side].line_type = kind;
+    edit(&mut bf.borders[side]);
     doc.doc_info.border_fills.push(bf);
     doc.doc_info.raw_stream_dirty = true;
     t.cells[cell].border_fill_id = doc.doc_info.border_fills.len() as u16;
     doc.sections[0].raw_stream = None;
+}
+
+/// 칸 사이에 간격이 있는 표는 칸마다 제 네 변을 긋는다. 고른 칸의 변만 바뀌고 이웃 칸의 변은 값까지 그대로다.
+#[test]
+fn cells_with_space_between_keep_their_own_lines() {
+    for hwpx in [false, true] {
+        for merged in [false, true] {
+            let o = {
+                let mut e = DocEngine::open(&with_last_table(hwpx, |t, _| t.cell_spacing = 600)).unwrap();
+                if merged {
+                    apply1(&mut e, EditCmd::TableMerge { table: last_t(), range: rg(0, 1, 1, 1) });
+                }
+                export(&e, hwpx)
+            };
+            let sides_now = |e: &DocEngine| -> Vec<[Side; 4]> { paint_of(e.core_for_test(), table(e.core_for_test(), &last_t())).into_iter().map(|c| c.6).collect() };
+            let one = rg(0, 0, 0, 0);
+            let red = lined(last_t(), one, BorderKind::Outside, line(LineStyle::Solid, 10, "#ff0000"));
+            for (cmd, want) in [(border(last_t(), one, BorderKind::None), None), (red, Some(("#ff0000".to_owned(), 384)))] {
+                let what = format!("hwpx={hwpx} 합침={merged} {cmd:?}");
+                let mut e = DocEngine::open(&o).unwrap();
+                e.ensure_base_for_test().unwrap();
+                assert_eq!(table(e.core_for_test(), &last_t()).cell_spacing, 600, "{what}");
+                let (was, below) = (sides_now(&e), seen_sides(&mut e, &last_t(), 1, 0));
+                assert!(below.iter().all(Option::is_some), "{what}: 칸마다 네 변이 보인다 {below:?}");
+                apply1(&mut e, cmd);
+                let mut back = DocEngine::open(&saved(&mut e).unwrap_or_else(|why| panic!("{what}: 저장 거절 {why}"))).unwrap();
+                for e in [&mut e, &mut back] {
+                    assert_eq!(seen_sides(e, &last_t(), 0, 0), std::array::from_fn(|_| want.clone()), "{what}: 고른 칸");
+                    assert_eq!(sides_now(e)[1..], was[1..], "{what}: 다른 칸의 변");
+                    assert_eq!(seen_sides(e, &last_t(), 1, 0), below, "{what}: 아래 칸");
+                }
+                e.undo(1).unwrap().expect("되돌림");
+                assert!(saved(&mut e).unwrap() == o, "{what}: 되돌리면 받은 바이트");
+            }
+        }
+    }
+}
+
+/// 합친 칸이 엇갈려 어떤 값으로도 고르지 않은 선을 지킬 수 없으면, 아무것도 바꾸지 않고 거절한다.
+#[test]
+fn a_border_that_would_move_other_lines_is_refused() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&with_last_table(hwpx, |_, _| ())).unwrap();
+        apply1(&mut e, EditCmd::TableInsertCol { table: last_t(), col: 1, right: true });
+        apply1(&mut e, EditCmd::TableMerge { table: last_t(), range: rg(0, 0, 0, 1) });
+        apply1(&mut e, EditCmd::TableMerge { table: last_t(), range: rg(1, 1, 1, 2) });
+        let mut core = DocumentCore::from_bytes(&export(&e, hwpx)).unwrap();
+        let at = |core: &DocumentCore, r, c| idx_at(table(core, &last_t()), r, c);
+        let (wide, right) = (at(&core, 0, 0), at(&core, 0, 2));
+        set_side(&mut core, &last_t(), wide, 3, |b| b.width = 6);
+        set_side(&mut core, &last_t(), right, 3, |b| b.line_type = BorderLineType::None);
+        let o = if hwpx { core.export_hwpx_native().unwrap() } else { core.export_hwp_native().unwrap() };
+        let mut e = DocEngine::open(&o).unwrap();
+        e.ensure_base_for_test().unwrap();
+        let rev = e.revision();
+        let err = e.apply(&[border(last_t(), rg(1, 0, 1, 0), BorderKind::None)], 0).expect_err("거절");
+        assert_eq!((err.code, e.revision()), (ErrorCode::BadArgs, rev), "hwpx={hwpx}");
+        assert!(e.undo(1).unwrap().is_none() && saved(&mut e).unwrap() == o, "hwpx={hwpx}: 문서는 그대로다");
+        // 맞닿은 칸까지 고르면 된다.
+        apply1(&mut e, border(last_t(), rg(0, 0, 1, 2), BorderKind::None));
+    }
 }
 
 /// 셀 영역(cellzone)의 테두리는 칸의 선을 덮는다. 고른 변은 새 선으로 보이고, 고르지 않은 변은 영역이 긋던 선 그대로다.

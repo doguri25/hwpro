@@ -5,6 +5,10 @@
 //! - 고른 칸의 변은 새 선이다.
 //! - 이웃의 변이 가로막으면: 그 변의 자리가 모두 한 선이면 그 선으로, 아니면 '없음'으로 하고 맞은편 칸들이 제 선을 긋는다.
 //! - 셀 영역의 변은 칸의 선을 덮는다. 새 선이 가려지면 그 변을 '없음'으로 하고, 영역이 긋던 선은 고르지 않은 칸의 변으로 옮긴다.
+//! - 칸 사이에 간격이 있는 표는 칸마다 제 네 변을 따로 긋는다. 맞닿은 변이 없으므로 이웃의 변은 건드리지 않는다.
+//!
+//! 표를 한 장으로 보고 푼다. rhwp는 쪽마다 그 쪽에 든 칸과 영역의 변만으로 맨 윗선과 아랫선을 긋는데, 쪽이 나뉘는 자리는 조판이 정하고
+//! 바뀔 수 있어 변의 값에 담지 않는다.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,15 +17,16 @@ use rhwp::model::table::Table;
 use super::grid::GridCell;
 use super::paint::Side;
 
-/// 격자의 한 토막: 누운 선인가, 몇째 금인가, 그 금에서 몇째 칸(줄)인가.
-type Bit = (bool, u16, u16);
+/// 격자의 한 토막: 누운 선인가, 몇째 금인가, 그 금에서 몇째 칸(줄)인가, 그리고 누구의 것인가.
+/// 맞닿은 두 칸이 함께 쓰는 토막은 0이고, 칸 사이에 간격이 있는 표에서는 칸마다(순번 + 1) 제 토막이 있다.
+type Bit = (bool, u16, u16, usize);
 /// 왼, 오른, 위, 아래.
 pub(super) type Sides = [Side; 4];
 
 /// 칸 하나나 셀 영역 하나의 네 변이 지나는 토막.
-fn bits(top: u16, left: u16, bottom: u16, right: u16) -> [Vec<Bit>; 4] {
-    let down = |line: u16| (top..bottom).map(|r| (false, line, r)).collect();
-    let across = |line: u16| (left..right).map(|c| (true, line, c)).collect();
+fn bits([top, left, bottom, right]: [u16; 4], owner: usize) -> [Vec<Bit>; 4] {
+    let down = |line: u16| (top..bottom).map(|r| (false, line, r, owner)).collect();
+    let across = |line: u16| (left..right).map(|c| (true, line, c, owner)).collect();
     [down(left), down(right), across(top), across(bottom)]
 }
 
@@ -64,12 +69,12 @@ fn seen(first: Side, second: Side, first_is_drawn_first: bool) -> Side {
 
 impl Edges {
     pub fn new(table: &Table, grid: &[GridCell]) -> Edges {
-        let (rows, cols) = (table.row_count, table.col_count);
+        let (rows, cols, apart) = (table.row_count, table.col_count, table.cell_spacing > 0);
+        let rect = |g: &GridCell| [g.row, g.col, g.row.saturating_add(g.row_span).min(rows), g.col.saturating_add(g.col_span).min(cols)];
         let mut cells = vec![<[Vec<Bit>; 4]>::default(); table.cells.len()];
         let mut owners: BTreeMap<Bit, [Option<(usize, usize)>; 2]> = BTreeMap::new();
         for g in grid {
-            let (bottom, right) = (g.row.saturating_add(g.row_span).min(rows), g.col.saturating_add(g.col_span).min(cols));
-            let sides = bits(g.row, g.col, bottom, right);
+            let sides = bits(rect(g), if apart { g.idx + 1 } else { 0 });
             for (i, side) in sides.iter().enumerate() {
                 // 칸의 왼·위 변에서 이 칸은 뒤(오른쪽·아래) 칸이다.
                 let slot = usize::from(i % 2 == 0);
@@ -81,16 +86,36 @@ impl Edges {
         let zone = |z: &rhwp::model::table::TableZone| {
             let end = table.cells.iter().find(|c| (c.row, c.col) == (z.end_row, z.end_col));
             let (h, w) = end.map_or((1, 1), |c| (c.row_span.max(1), c.col_span.max(1)));
-            bits(z.start_row, z.start_col, z.end_row.saturating_add(h).min(rows), z.end_col.saturating_add(w).min(cols))
+            let all = [z.start_row, z.start_col, z.end_row.saturating_add(h).min(rows), z.end_col.saturating_add(w).min(cols)];
+            if !apart {
+                return bits(all, 0);
+            }
+            // 간격이 있으면 영역에 통째로 든 칸들의 바깥 변이 영역의 변이다.
+            let mut out = <[Vec<Bit>; 4]>::default();
+            let inside = |c: &[u16; 4]| c[0] >= all[0] && c[1] >= all[1] && c[2] <= all[2] && c[3] <= all[3];
+            for (g, c) in grid.iter().map(|g| (g, rect(g))).filter(|(_, c)| inside(c)) {
+                for (i, k) in [1, 3, 0, 2].into_iter().enumerate() {
+                    if c[k] == all[k] {
+                        out[i].extend(&cells[g.idx][i]);
+                    }
+                }
+            }
+            out
         };
-        Edges { cells, zones: table.zones.iter().map(zone).collect(), owners }
+        let zones = table.zones.iter().map(zone).collect();
+        Edges { cells, zones, owners }
     }
 
-    /// 토막 `bit`에 보이는 선. 영역은 뒤의 것이 앞의 것을 덮고, 영역의 '없음'은 덮지 않는다.
+    /// 토막 `bit`를 덮은 영역의 변(영역, 변). 뒤의 영역이 앞의 것을 덮고, '없음'은 덮지 않는다.
+    fn cover(&self, lines: &Lines, bit: Bit) -> Option<(usize, usize)> {
+        let sides = (0..self.zones.len()).rev().flat_map(|z| (0..4).rev().map(move |i| (z, i)));
+        sides.into_iter().find(|(z, i)| lines.zones[*z][*i].kind != 0 && self.zones[*z][*i].contains(&bit))
+    }
+
+    /// 토막 `bit`에 보이는 선.
     fn shown(&self, lines: &Lines, bit: Bit) -> Side {
-        let over = self.zones.iter().zip(&lines.zones).rev().flat_map(|(bits, sides)| bits.iter().zip(sides).rev());
-        if let Some((_, side)) = over.filter(|(_, s)| s.kind != 0).find(|(bits, _)| bits.contains(&bit)) {
-            return *side;
+        if let Some((z, i)) = self.cover(lines, bit) {
+            return lines.zones[z][i];
         }
         let [first, second] = self.owners.get(&bit).copied().unwrap_or_default();
         let side = |at: Option<(usize, usize)>| at.map_or(Side::NONE, |(c, i)| lines.cells[c][i]);
@@ -131,12 +156,16 @@ impl Edges {
             }
         }
         // 다르게 보이는 토막마다 그 양쪽 변을 고친다. 고친 변이 다른 토막을 바꾸면 그 토막을 다시 본다.
+        // 위의 영역이 비켜서 드러난 아래 영역의 변도 비운다. 그 변이 긋던 다른 토막은 다음 바퀴에 칸의 변이 맡는다.
         loop {
             let wrong: Vec<Bit> = show.iter().filter(|(b, line)| self.shown(&out, **b) != **line).map(|(b, _)| *b).collect();
             if wrong.is_empty() {
                 return Some(out);
             }
             let before = out.clone();
+            for (z, i) in wrong.iter().filter_map(|b| self.cover(&before, *b)) {
+                out.zones[z][i] = Side::NONE;
+            }
             for owner in wrong.iter().flat_map(near) {
                 out.cells[owner.0][owner.1] = even(owner).unwrap_or(Side::NONE);
             }
@@ -210,6 +239,52 @@ mod tests {
         assert_eq!((out.cells[0][2], out.cells[2][2]), (RED_THIN, RED_THIN));
         // 영역 안쪽 선은 영역을 건드리지 않는다.
         assert_eq!(check(&e, &now, &[(4, 1, RED)]).zones, now.zones);
+    }
+
+    #[test]
+    fn a_zone_under_another_zone_gives_way_too() {
+        // 뒤의 영역(표 전체)이 앞의 영역을 덮는다. 뒤의 왼변을 비우면 앞의 왼변이 드러난다.
+        const DOT: Side = Side { kind: 3, width: 1, color: 0 };
+        let zone = |end_row| TableZone { start_row: 0, start_col: 0, end_row, end_col: 1, border_fill_id: 1 };
+        let grid: Vec<[u16; 4]> = (0..6).map(|i| [i / 2, i % 2, 1, 1]).collect();
+        for ends in [vec![0, 2], vec![0, 0, 2], vec![0, 1, 2]] {
+            let (mut t, g) = table(3, 2, &grid);
+            t.zones = ends.iter().map(|end| zone(*end)).collect();
+            let e = Edges::new(&t, &g);
+            let mut now = lines(&t, Side::NONE);
+            now.zones = vec![[THIN; 4]; ends.len() - 1];
+            now.zones.push([DOT; 4]);
+            for new in [Side::NONE, RED] {
+                let all: Vec<_> = (0..4).map(|i| (2, i, new)).collect();
+                check(&e, &now, &all);
+            }
+        }
+    }
+
+    #[test]
+    fn cells_with_space_between_keep_their_own_lines() {
+        let whole = |t: &Table| vec![TableZone { start_row: 0, start_col: 0, end_row: t.row_count - 1, end_col: 1, border_fill_id: 1 }];
+        for cells in [vec![[0, 0, 1, 1], [0, 1, 1, 1], [1, 0, 1, 1], [1, 1, 1, 1]], vec![[0, 0, 1, 1], [0, 1, 2, 1], [1, 0, 1, 1]]] {
+            for zones in [false, true] {
+                let (mut t, g) = table(2, 2, &cells);
+                t.cell_spacing = 300;
+                let mut now = lines(&t, THIN);
+                if zones {
+                    // 영역의 변은 그 변에 닿은 칸마다 따로 긋는다. 오른쪽 아래 칸이 합친 칸이면 끝 주소는 그 칸이다.
+                    t.zones = whole(&t);
+                    t.zones[0].end_row = cells[cells.len() - 1][0].min(cells.iter().rfind(|c| c[1] == 1).unwrap()[0]);
+                    now.zones = vec![[RED_THIN; 4]];
+                }
+                let e = Edges::new(&t, &g);
+                for new in [Side::NONE, RED] {
+                    let all: Vec<_> = (0..4).map(|i| (0, i, new)).collect();
+                    let out = check(&e, &now, &all);
+                    if !zones {
+                        assert_eq!(out.cells[1..], now.cells[1..], "다른 칸의 변은 그대로다");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
