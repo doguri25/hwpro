@@ -112,7 +112,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl"
 
-  # update_from: quit-probe(AppKit의 끝내기 물음을 잰다), quit(Cmd+Q에 글이 남는지 고치기 앞뒤의 앱으로 본다. 지을 것은 scripts/quit-check/base와 app.patch).
+  # update_from: quit-probe(AppKit의 끝내기 물음을 잰다), quit(Cmd+Q에 글이 남는지 고치기 앞뒤의 앱으로 본다), quit-after(뒤만). 'quit:risky'처럼 볼 장면을 고를 수 있다.
   quit:
     name: 끝내기 ${{ matrix.os }}
     if: ${{ startsWith(inputs.update_from, 'quit') }}
@@ -127,6 +127,61 @@ jobs:
       - name: AppKit 재기
         if: ${{ inputs.update_from == 'quit-probe' }}
         run: scripts/quit-check/probe.sh "$RUNNER_TEMP/probe"
+      # 고치기 앞(base)과 뒤(base + app.patch)의 앱. 한 번 지으면 두고 쓴다.
+      - uses: actions/cache/restore@v4
+        id: built
+        if: ${{ inputs.update_from != 'quit-probe' }}
+        with:
+          path: built
+          key: quit-${{ matrix.os }}-${{ hashFiles('scripts/quit-check/base', 'scripts/quit-check/app.patch') }}
+      - id: base
+        run: echo "ref=$(cat scripts/quit-check/base)" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: ${{ inputs.update_from != 'quit-probe' && steps.built.outputs.cache-hit != 'true' }}
+        with:
+          ref: ${{ steps.base.outputs.ref }}
+          path: app
+      - uses: pnpm/action-setup@v4
+        if: ${{ inputs.update_from != 'quit-probe' && steps.built.outputs.cache-hit != 'true' }}
+        with:
+          version: 10
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ inputs.update_from != 'quit-probe' && steps.built.outputs.cache-hit != 'true' }}
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ inputs.update_from != 'quit-probe' && steps.built.outputs.cache-hit != 'true' }}
+        with:
+          workspaces: app
+          key: quit
+          cache-on-failure: true
+      - name: 앱 짓기(앞과 뒤)
+        if: ${{ inputs.update_from != 'quit-probe' && steps.built.outputs.cache-hit != 'true' }}
+        working-directory: app
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          pnpm -C ui install --frozen-lockfile
+          mkdir -p ../built
+          pnpm tauri build --bundles app
+          ditto target/release/bundle/macos/*.app ../built/before.app
+          git apply ../scripts/quit-check/app.patch
+          pnpm tauri build --bundles app
+          ditto target/release/bundle/macos/*.app ../built/after.app
+      - uses: actions/cache/save@v4
+        if: ${{ inputs.update_from != 'quit-probe' && steps.built.outputs.cache-hit != 'true' }}
+        with:
+          path: built
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      # update_from의 'quit:' 뒤는 볼 장면(정규식).
+      - name: 고치기 앞
+        if: ${{ inputs.update_from != 'quit-probe' && !startsWith(inputs.update_from, 'quit-after') }}
+        env:
+          WHAT: ${{ inputs.update_from }}
+        run: scripts/quit-check/quit.sh before "$PWD/built/before.app" "$RUNNER_TEMP/quit" "$(sed 's/^[^:]*:*//' <<<"$WHAT")"
+      - name: 고친 뒤
+        if: ${{ inputs.update_from != 'quit-probe' }}
+        env:
+          WHAT: ${{ inputs.update_from }}
+        run: scripts/quit-check/quit.sh after "$PWD/built/after.app" "$RUNNER_TEMP/quit" "$(sed 's/^[^:]*:*//' <<<"$WHAT")"
 
   app:
     name: 진짜 앱 ${{ matrix.os }}

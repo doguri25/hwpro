@@ -1,0 +1,528 @@
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index e2a7af4..f54d221 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -30,9 +30,9 @@ webkit2gtk = { version = "=3.1.0", features = ["v2_38"] }
+ gtk = "0.19"
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+-# 마이크 권한(src/mic.rs).
++objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSResponder"] }
++objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString"] }
++# 마이크 권한(src/mic.rs), 끝내기 물음에 답하기(src/quit_mac.rs).
+ block2 = "0.6.2"
+ objc2 = "0.6.5"
+ objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+diff --git a/src-tauri/src/exit.rs b/src-tauri/src/exit.rs
+index fcbfed8..f2c6094 100644
+--- a/src-tauri/src/exit.rs
++++ b/src-tauri/src/exit.rs
+@@ -9,15 +9,17 @@
+ //! - 화면이 "저장하지 않고 끝내기"를 고르면 `exit_confirmed` → 확인 표시를 세우고 끝낸다. 확인된 뒤의 요청은 막지 않는다.
+ //! - 창이 이미 없어진 뒤 온 끝내기 요청(화면에 물을 수 없다)은 저장만 하고 끝낸다.
+ //!
+-//! 맥의 Cmd+Q(기본 메뉴의 끝내기 = `terminate:`)는 tao 0.38에서 `applicationWillTerminate` → `RunEvent::Exit`으로 오고
+-//! `ExitRequested`를 거치지 않는다(읽은 근거, 맥에서 확인하지 못함). 그래서 막을 수는 없고, `Exit`에서 남은 저장만 한다.
+-//! 이 길은 화면에 마무리를 시키지 못하므로 화면에 남은 글(조합 중 글, 아직 보내지 못한 고침)은 못 건진다.
++//! - 화면이 두 번 이어서 마무리를 답하지 않으면 묻지 않고 끝낸다: 멈춘 화면에는 물어도 답할 사람이 없어 앱이 끝나지 않는다.
++//!   늦게라도 답이 오면(느릴 뿐 살아 있는 화면) 다시 센다.
++//!
++//! 맥의 Cmd+Q·Dock의 종료·로그아웃(`terminate:`)은 `ExitRequested`를 거치지 않고 `RunEvent::Exit`으로 바로 온다. 그래서 맥이
++//! 끝내도 되는지 먼저 물을 때(`applicationShouldTerminate:`) 이 문지기에 잇는다([`ExitGate::request_quit`], quit_mac.rs).
+ //!
+ //! 끝낸 뒤 다시 켜기(`restart_app`, U2: 새 버전을 깐 뒤): 같은 길로 끝내되 마지막에 `exit(0)` 대신 `request_restart()`를 부른다.
+ //! - 문서가 막으면 지금처럼 묻는다(`EXIT_BLOCKED`의 `restart: true`). "저장하지 않고 끝내기"를 고르면 끝낸 뒤 다시 켠다.
+ //!   모두 저장하고 이어 가려면 화면이 `restart_app`을 다시 부른다.
+ //! - 그만두면 다시 켜기도 잊는다. 따로 알릴 것은 없다: 다시 켤지는 요청마다 새로 정하고(마지막 요청을 따른다), 그만둔 뒤에는
+-//!   새 요청 없이 끝나는 길이 없다(문지기를 거치지 않는 맥 Cmd+Q는 다시 켜지 않는다).
++//!   새 요청 없이 끝나는 길이 없다(문지기를 거치지 못한 끝내기는 다시 켜지 않는다).
+ //! - `request_restart`는 막을 수도 되돌릴 수도 없으므로(tauri 2.13.1 `app.rs`: `prevent_exit`는 `RESTART_EXIT_CODE`를 무시,
+ //!   `restart_on_exit`는 `OnceLock`) 저장과 물음이 모두 끝난 뒤에만 부른다.
+ //! - 새 실행이 옛 실행으로 넘어가지 않는 까닭: tauri의 `App::run`은 `RuntimeRunEvent::Exit`에서 우리 `RunEvent::Exit` →
+@@ -32,6 +34,8 @@ use bitgeul_core::protocol::DocSummary;
+ use serde_json::json;
+ use tauri::{AppHandle, Emitter, Manager};
+ 
++use crate::quit_mac;
++
+ /// 끝내기가 멈췄을 때 화면에 보내는 이벤트(페이로드: `{docs: [{docId, name}], restart}`, `restart`는 다시 켜기를 물은 것인가).
+ pub const EXIT_BLOCKED: &str = "bitgeul://exit-blocked";
+ 
+@@ -91,6 +95,27 @@ pub fn after_flush(ask: bool, at_risk: bool) -> (AfterFlush, Phase) {
+     }
+ }
+ 
++/// 맥이 끝내도 되는지 물을 때(`applicationShouldTerminate:`) 하는 답.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum QuitAnswer {
++    /// 지금 끝낸다.
++    Now,
++    /// 멈춘다. 문지기가 창 닫기와 같은 길로 끝낸다.
++    Cancel,
++    /// 나중에 답한다.
++    Later,
++}
++
++/// 맥에 하는 답. 멈춤(`Cancel`)으로 답하면 로그아웃·재시동·시스템 종료(`leaving`)가 통째로 멈추므로 그때만 답을 미룬다.
++/// 이미 미뤄 둔 답이 있으면(`held`) 또 미루지 않는다(답은 한 번만 한다).
++pub fn quit_answer(on: OnRequest, leaving: bool, held: bool) -> QuitAnswer {
++    match on {
++        OnRequest::Allow => QuitAnswer::Now,
++        _ if leaving && !held => QuitAnswer::Later,
++        _ => QuitAnswer::Cancel,
++    }
++}
++
+ /// 요청이 온 뒤의 "끝낸 뒤 다시 켜기": 마지막 요청을 따른다. 이미 끝내기로 했으면(`Confirmed`) 바꾸지 않는다
+ /// (우리 `exit(0)`·`request_restart()`가 부른 요청도 여기로 온다).
+ pub fn restart_after(phase: Phase, was: bool, wants: bool) -> bool {
+@@ -201,11 +226,15 @@ struct GateState {
+     phase: Phase,
+     /// 끝낸 뒤 다시 켠다. 요청마다 새로 정한다([`restart_after`]).
+     restart: bool,
++    /// 맥에 답을 미뤄 두었다([`QuitAnswer::Later`]). 끝내기로 하거나 멈출 때 한 번 답한다.
++    held: bool,
++    /// 앞선 마무리에 화면이 답하지 않았다.
++    silent: bool,
+ }
+ 
+ impl Default for ExitGate {
+     fn default() -> Self {
+-        ExitGate { state: Mutex::new(GateState { phase: Phase::Idle, restart: false }), settle: SettleWait::default() }
++        ExitGate { state: Mutex::new(GateState { phase: Phase::Idle, restart: false, held: false, silent: false }), settle: SettleWait::default() }
+     }
+ }
+ 
+@@ -218,14 +247,46 @@ impl ExitGate {
+     fn step(&self, window_alive: bool, restart: bool) -> OnRequest {
+         let mut g = self.lock();
+         let (out, next) = on_request(g.phase, window_alive);
+-        *g = GateState { phase: next, restart: restart_after(g.phase, g.restart, restart) };
++        g.restart = restart_after(g.phase, g.restart, restart);
++        g.phase = next;
+         out
+     }
+ 
++    /// 맥이 물은 끝내기 하나를 받아 상태를 옮긴다(다시 켜지 않는다).
++    fn step_quit(&self, window_alive: bool, leaving: bool) -> (OnRequest, QuitAnswer) {
++        let mut g = self.lock();
++        let (out, next) = on_request(g.phase, window_alive);
++        let answer = quit_answer(out, leaving, g.held);
++        g.restart = restart_after(g.phase, g.restart, false);
++        g.phase = next;
++        g.held |= answer == QuitAnswer::Later;
++        (out, answer)
++    }
++
+     fn set(&self, p: Phase) {
+         self.lock().phase = p;
+     }
+ 
++    /// 끝낼지 멈출지 정해졌다. 맥에 미뤄 둔 답이 있었으면 true(부른 쪽이 답한다. 한 번만 true다).
++    fn decide(&self, p: Phase) -> bool {
++        let mut g = self.lock();
++        g.phase = p;
++        std::mem::take(&mut g.held)
++    }
++
++    /// 마무리가 끝난 뒤 화면에 물어도 되는가. 두 번 이어 답하지 않은 화면에는 묻지 않는다.
++    fn can_ask(&self, ask: bool, silent: bool) -> bool {
++        let was = std::mem::replace(&mut self.lock().silent, silent);
++        ask && !(silent && was)
++    }
++
++    /// 화면의 마무리 답. 기다리지 않는 답(늦은 답)이어도 화면이 살아 있다는 뜻이다.
++    fn settled(&self, token: u64) {
++        if !self.settle.answer(token) {
++            self.lock().silent = false;
++        }
++    }
++
+     pub fn phase(&self) -> Phase {
+         self.lock().phase
+     }
+@@ -247,39 +308,60 @@ impl ExitGate {
+         self.request_as(app, app.get_webview_window("main").is_some(), true);
+     }
+ 
++    /// 맥이 끝내도 되는지 묻는다(quit_mac.rs). `leaving`은 로그아웃·재시동·시스템 종료인가. [`QuitAnswer::Later`]면 정해진 뒤
++    /// `quit_mac::reply`로 답한다.
++    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
++    pub fn request_quit(self: &Arc<Self>, app: &AppHandle, window_alive: bool, leaving: bool) -> QuitAnswer {
++        let (out, answer) = self.step_quit(window_alive, leaving);
++        if self.start(app, out) {
++            answer
++        } else {
++            // 저장 스레드가 없으면 물을 수도 미룰 수도 없다. `RunEvent::Exit`에서 저장만 하고 끝낸다.
++            self.decide(Phase::Idle);
++            QuitAnswer::Now
++        }
++    }
++
+     fn request_as(self: &Arc<Self>, app: &AppHandle, window_alive: bool, restart: bool) -> bool {
+-        match self.step(window_alive, restart) {
+-            OnRequest::Allow => false,
+-            OnRequest::Prevent => true,
+-            OnRequest::PreventAndFlush { ask } => {
+-                let gate = self.clone();
+-                let app = app.clone();
+-                let spawned = std::thread::Builder::new()
+-                    .name("exit-flush".into())
+-                    .spawn(move || gate.flush_then_decide(&app, ask));
+-                if let Err(e) = spawned {
+-                    eprintln!("빛글: 종료 저장 스레드를 만들지 못함: {e}");
+-                    // 막아 둔 채 아무도 풀지 않으면 앱이 끝나지 않는다. 처음 상태로 돌려 다음 요청을 받는다.
+-                    self.set(Phase::Idle);
+-                }
+-                true
+-            }
++        let out = self.step(window_alive, restart);
++        if !self.start(app, out) {
++            // 막아 둔 채 아무도 풀지 않으면 앱이 끝나지 않는다. 처음 상태로 돌려 다음 요청을 받는다.
++            self.set(Phase::Idle);
++        }
++        out != OnRequest::Allow
++    }
++
++    /// 저장을 시작해야 하면 스레드를 띄운다. 띄우지 못했으면 false.
++    fn start(self: &Arc<Self>, app: &AppHandle, out: OnRequest) -> bool {
++        let OnRequest::PreventAndFlush { ask } = out else { return true };
++        let gate = self.clone();
++        let app = app.clone();
++        let spawned = std::thread::Builder::new()
++            .name("exit-flush".into())
++            .spawn(move || gate.flush_then_decide(&app, ask));
++        if let Err(e) = &spawned {
++            eprintln!("빛글: 종료 저장 스레드를 만들지 못함: {e}");
+         }
++        spawned.is_ok()
+     }
+ 
+     /// 저장 스레드: (창이 있으면) 화면에 마무리를 시키고, 남은 저장을 끝내고 위험한 문서를 본 뒤 끝내거나 화면에 묻는다.
+     fn flush_then_decide(&self, app: &AppHandle, ask: bool) {
++        let mut silent = false;
+         if needs_settle(ask) {
+             let token = self.settle.begin();
+-            match app.emit(EXIT_SETTLE, json!({ "token": token })) {
+-                Ok(()) => {
+-                    if self.settle.wait(token, EXIT_SETTLE_WAIT) == SettleEnd::TimedOut {
+-                        eprintln!("빛글: 화면이 {EXIT_SETTLE_WAIT:?} 안에 마무리를 답하지 않음(그대로 저장한다)");
+-                    }
++            silent = match app.emit(EXIT_SETTLE, json!({ "token": token })) {
++                Ok(()) => self.settle.wait(token, EXIT_SETTLE_WAIT) == SettleEnd::TimedOut,
++                Err(e) => {
++                    eprintln!("빛글: 끝내기 마무리를 화면에 알리지 못함: {e}");
++                    true
+                 }
+-                Err(e) => eprintln!("빛글: 끝내기 마무리를 화면에 알리지 못함: {e}"),
++            };
++            if silent {
++                eprintln!("빛글: 화면이 {EXIT_SETTLE_WAIT:?} 안에 마무리를 답하지 않음(그대로 저장한다)");
+             }
+         }
++        let ask = self.can_ask(ask, silent);
+         let risky: Vec<DocSummary> = match app.try_state::<Arc<Core>>() {
+             Some(core) => {
+                 if !core.docs.flush_all(EXIT_FLUSH) {
+@@ -298,10 +380,16 @@ impl ExitGate {
+                 let docs: Vec<_> = risky.iter().map(|s| json!({ "docId": s.doc_id, "name": s.name })).collect();
+                 // 이벤트를 보낸 뒤가 아니라 앞에서 상태를 돌린다(화면이 곧바로 다시 끝내기를 눌러도 받게).
+                 let restart = self.lock().restart;
+-                self.set(phase);
++                let held = self.decide(phase);
+                 if let Err(e) = app.emit(EXIT_BLOCKED, json!({ "docs": docs, "restart": restart })) {
+                     eprintln!("빛글: 끝내기 확인을 화면에 알리지 못함: {e}");
+                 }
++                if held {
++                    quit_mac::reply(false);
++                }
++                // 맥에서는 창을 내려 두거나 다른 앱을 쓰면서도 끝낸다(Dock의 종료). 묻는 카드가 보이게 한다.
++                #[cfg(target_os = "macos")]
++                crate::focus_main(app);
+             }
+         }
+     }
+@@ -313,8 +401,10 @@ impl ExitGate {
+ 
+     /// 이제 끝낸다. 다시 켤 문서를 남기고 맥에서 바꿔 넣는 일은 `RunEvent::Exit`에서 한다(lib.rs).
+     fn leave(&self, app: &AppHandle) {
+-        self.set(Phase::Confirmed);
+-        if self.restarting() {
++        if self.decide(Phase::Confirmed) {
++            // 맥이 답을 기다린다. "끝냄"을 답하면 맥이 `RunEvent::Exit`을 거쳐 앱을 끝낸다.
++            quit_mac::reply(true);
++        } else if self.restarting() {
+             app.request_restart();
+         } else {
+             app.exit(0);
+@@ -325,7 +415,7 @@ impl ExitGate {
+ /// 화면의 마무리 답(`exit_settled {token}`). 지금 기다리는 token이 아니면 무시한다.
+ #[tauri::command]
+ pub fn exit_settled(token: u64, gate: tauri::State<'_, Arc<ExitGate>>) {
+-    gate.inner().settle.answer(token);
++    gate.inner().settled(token);
+ }
+ 
+ /// 화면의 "저장하지 않고 끝내기"(`exit_confirmed`). 확인 표시를 세우고 앱을 끝낸다.
+@@ -378,7 +468,7 @@ mod tests {
+     #[test]
+     fn restart_is_forgotten_after_cancelling_the_card() {
+         let gate = asked_to_restart();
+-        // 문지기를 거치지 않는 끝내기(맥 Cmd+Q).
++        // 문지기를 거치지 못한 끝내기.
+         assert!(!gate.restarting());
+         // 창 닫기: 곧바로 끝나든, 또 묻고 저장하지 않고 끝내기를 고르든.
+         for asks_again in [false, true] {
+@@ -431,6 +521,86 @@ mod tests {
+         assert_eq!(after_flush(false, false), (AfterFlush::Exit, Phase::Confirmed));
+     }
+ 
++    #[test]
++    fn mac_is_answered_later_only_when_leaving_and_only_once() {
++        let flush = OnRequest::PreventAndFlush { ask: true };
++        for (on, leaving, held, want) in [
++            // 끝내기로 했으면 까닭을 묻지 않고 지금 끝낸다.
++            (OnRequest::Allow, false, false, QuitAnswer::Now),
++            (OnRequest::Allow, true, false, QuitAnswer::Now),
++            // Cmd+Q, Dock의 종료.
++            (flush, false, false, QuitAnswer::Cancel),
++            (OnRequest::Prevent, false, false, QuitAnswer::Cancel),
++            // 로그아웃. 창 닫기로 이미 저장하는 중이어도 미룬다.
++            (flush, true, false, QuitAnswer::Later),
++            (OnRequest::Prevent, true, false, QuitAnswer::Later),
++            // 미룬 답을 기다리는 동안 온 것.
++            (OnRequest::Prevent, false, true, QuitAnswer::Cancel),
++            (OnRequest::Prevent, true, true, QuitAnswer::Cancel),
++        ] {
++            assert_eq!(quit_answer(on, leaving, held), want, "{on:?} {leaving} {held}");
++        }
++    }
++
++    /// Cmd+Q는 창 닫기와 같은 길을 탄다: 저장을 시작하고, 끝내기로 한 뒤의 물음에는 지금 끝낸다고 답한다.
++    #[test]
++    fn mac_quit_takes_the_same_way_as_closing_the_window() {
++        let gate = ExitGate::default();
++        assert_eq!(gate.step_quit(true, false), (OnRequest::PreventAndFlush { ask: true }, QuitAnswer::Cancel));
++        assert_eq!(gate.step_quit(true, false), (OnRequest::Prevent, QuitAnswer::Cancel), "연달아 누름");
++        assert!(!gate.decide(Phase::Confirmed), "맥이 기다리는 답이 없다: 우리가 끝낸다");
++        assert_eq!(gate.step_quit(true, false), (OnRequest::Allow, QuitAnswer::Now));
++        // 창이 없으면 묻지 않는다.
++        let gate = ExitGate::default();
++        assert_eq!(gate.step_quit(false, false).0, OnRequest::PreventAndFlush { ask: false });
++    }
++
++    /// 로그아웃: 미뤄 둔 답은 끝내든 묻든 꼭 한 번 한다. 물은 뒤의 Cmd+Q나 다음 로그아웃은 새로 시작한다.
++    #[test]
++    fn mac_logout_gets_exactly_one_reply() {
++        for end in [Phase::Confirmed, Phase::Idle] {
++            let gate = ExitGate::default();
++            assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Later);
++            assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Cancel);
++            assert!(gate.decide(end));
++            assert!(!gate.decide(end));
++        }
++        let gate = ExitGate::default();
++        gate.step(true, false);
++        assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Later, "창 닫기로 저장하는 중에 온 로그아웃");
++        assert!(gate.decide(Phase::Idle));
++        assert_eq!(gate.step_quit(true, false).1, QuitAnswer::Cancel);
++        assert!(!gate.decide(Phase::Idle));
++        assert_eq!(gate.step_quit(true, true).1, QuitAnswer::Later);
++    }
++
++    /// 새 버전으로 다시 켜기를 묻는 카드가 떠 있을 때의 Cmd+Q·로그아웃은 다시 켜지 않는다.
++    #[test]
++    fn mac_quit_forgets_the_restart() {
++        for leaving in [false, true] {
++            let gate = asked_to_restart();
++            gate.step_quit(true, leaving);
++            gate.decide(Phase::Confirmed);
++            assert!(!gate.restarting());
++        }
++    }
++
++    /// 멈춘 화면에 되풀이해 묻느라 앱이 끝나지 않는 일은 없다. 느려도 답하는 화면에는 늘 묻는다.
++    #[test]
++    fn a_screen_silent_twice_in_a_row_is_not_asked() {
++        let gate = ExitGate::default();
++        assert!(gate.can_ask(true, true));
++        assert!(!gate.can_ask(true, true));
++        assert!(gate.can_ask(true, false), "답했다");
++        assert!(gate.can_ask(true, true));
++        let late = gate.settle.begin();
++        assert_eq!(gate.settle.wait(late, Duration::ZERO), SettleEnd::TimedOut);
++        gate.settled(late);
++        assert!(gate.can_ask(true, true), "늦은 답이 왔다");
++        // 창이 없으면 어느 때나 묻지 않는다.
++        assert!(!ExitGate::default().can_ask(false, false));
++    }
++
+     #[test]
+     fn settle_only_with_a_window() {
+         assert!(needs_settle(true));
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index c1e6e49..af6a169 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -6,6 +6,7 @@ mod mic;
+ mod open;
+ mod pdf_place;
+ mod pictures;
++mod quit_mac;
+ mod secret_os;
+ mod update;
+ 
+@@ -147,6 +148,9 @@ pub fn run() {
+         })
+         .build(tauri::generate_context!())
+         .expect("error while building tauri application");
++    // 맥의 Cmd+Q·Dock의 종료·로그아웃도 문지기를 거치게 한다. 델리게이트는 위에서 앱을 지을 때 앉는다.
++    #[cfg(target_os = "macos")]
++    quit_mac::install(app.handle());
+     // 앱 끝내기: 창 닫기와 같은 문지기(exit.rs). 창이 이미 없으면(마지막 창이 사라진 뒤) 묻지 않고 저장만 한 뒤 끝낸다.
+     app.run(move |app, event| {
+         if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+@@ -156,10 +160,10 @@ pub fn run() {
+                 _ => {}
+             }
+         }
+-        // 막지 못하는 끝내기(맥 Cmd+Q의 terminate: 등)는 여기로 바로 온다. 문지기를 거치지 않았으면 남은 저장만 한다.
++        // 문지기가 끝내기로 하지 않았는데 온 끝내기(맥이 물음 없이 끝낼 때, quit_mac.rs)는 막을 수 없다. 남은 저장만 한다.
+         if let tauri::RunEvent::Exit = &event {
+             let gate = app.try_state::<Arc<ExitGate>>();
+-            let skipped = gate.as_ref().is_none_or(|g| g.phase() == Phase::Idle);
++            let skipped = gate.as_ref().is_none_or(|g| g.phase() != Phase::Confirmed);
+             if let Some(core) = app.try_state::<Arc<Core>>() {
+                 if skipped && !core.docs.flush_all(EXIT_FLUSH) {
+                     eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
+diff --git a/src-tauri/src/quit_mac.rs b/src-tauri/src/quit_mac.rs
+new file mode 100644
+index 0000000..760cfc6
+--- /dev/null
++++ b/src-tauri/src/quit_mac.rs
+@@ -0,0 +1,123 @@
++//! 맥이 앱을 끝내려 할 때(Cmd+Q, Dock의 종료, 로그아웃) 끝내기 문지기(exit.rs)에 잇는다.
++//!
++//! AppKit은 `terminate:`에서 앱 델리게이트의 `applicationShouldTerminate:`에 끝내도 되는지 묻고, 그 메서드가 없으면 바로 끝낸다.
++//! tao의 델리게이트(0.38 `app_delegate.rs`)에는 없으므로 앱을 켤 때 그 클래스에 더한다. 라이브러리가 바뀌어 이미 있으면
++//! 건드리지 않는다(그때는 옛 동작대로 `RunEvent::Exit`에서 남은 저장만 한다).
++//!
++//! 답하기를 미루는 동안(로그아웃) AppKit은 제 고리를 따로 돌린다. 웹뷰와 tao의 이벤트도 그 안에서 돌지만, 그때 `terminate:`가
++//! 또 오면(Cmd+Q) 묻지 않고 끝낸다. `RunEvent::Exit`이 문지기가 끝나지 않은 것을 보고 저장을 기다린다(lib.rs).
++//! 이 사실들은 맥 15·26에서 쟀다(mac-ime 가지의 `scripts/quit-check/probe.m`).
++
++#[cfg(target_os = "macos")]
++pub use os::{install, reply};
++
++/// 맥이 아니면 미뤄 둔 답이 없다.
++#[cfg(not(target_os = "macos"))]
++pub fn reply(_quit: bool) {}
++
++#[cfg(target_os = "macos")]
++mod os {
++    use std::ffi::{c_void, CStr};
++    use std::sync::{Arc, OnceLock};
++
++    use block2::{Block, RcBlock};
++    use objc2::ffi::class_addMethod;
++    use objc2::rc::Retained;
++    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
++    use objc2::{msg_send, sel, MainThreadMarker};
++    use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
++    use objc2_foundation::NSAppleEventManager;
++    use tauri::{AppHandle, Manager};
++
++    use crate::exit::{ExitGate, QuitAnswer};
++
++    /// 끝내기 애플 이벤트가 온 까닭의 이름(AERegistry.h의 `kAEQuitReason`).
++    const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
++
++    /// `NSUInteger (id, SEL, NSApplication *)`.
++    const SHOULD_TERMINATE_TYPES: &CStr = c"Q@:@";
++
++    static APP: OnceLock<AppHandle> = OnceLock::new();
++
++    #[link(name = "CoreFoundation", kind = "framework")]
++    extern "C" {
++        static kCFRunLoopCommonModes: *const c_void;
++        fn CFRunLoopGetMain() -> *mut c_void;
++        fn CFRunLoopPerformBlock(rl: *mut c_void, mode: *const c_void, block: &Block<dyn Fn()>);
++        fn CFRunLoopWakeUp(rl: *mut c_void);
++    }
++
++    /// 앱 델리게이트에 `applicationShouldTerminate:`를 더한다. 앱을 지은 뒤(델리게이트가 앉은 뒤) 주 스레드에서 한 번 부른다.
++    pub fn install(app: &AppHandle) {
++        if !add_method(app) {
++            eprintln!("빛글: 맥의 끝내기 물음을 받지 못함(끝낼 때 남은 저장만 한다)");
++        }
++    }
++
++    fn add_method(app: &AppHandle) -> bool {
++        let Some(delegate) = MainThreadMarker::new().and_then(|m| NSApplication::sharedApplication(m).delegate()) else {
++            return false;
++        };
++        let name = sel!(applicationShouldTerminate:);
++        let delegate: &AnyObject = (*delegate).as_ref();
++        // SAFETY: `respondsToSelector:`는 모든 델리게이트(NSObjectProtocol)에 있고 인자와 돌아오는 값의 모양이 맞다.
++        let taken: bool = unsafe { msg_send![delegate, respondsToSelector: name] };
++        if taken || APP.set(app.clone()).is_err() {
++            return false;
++        }
++        let imp: extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply = should_terminate;
++        let class: *const AnyClass = delegate.class();
++        // SAFETY: `imp`의 모양은 AppKit이 정한 `applicationShouldTerminate:`와 같고 `SHOULD_TERMINATE_TYPES`와도 같다.
++        // 앱이 돌기 전 주 스레드라 이 클래스에 메시지를 보내는 다른 곳이 없다. 클래스는 앱이 끝날 때까지 산다.
++        unsafe {
++            let imp = std::mem::transmute::<
++                extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply,
++                Imp,
++            >(imp);
++            class_addMethod(class.cast_mut(), name, imp, SHOULD_TERMINATE_TYPES.as_ptr()).as_bool()
++        }
++    }
++
++    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) -> NSApplicationTerminateReply {
++        // 앱을 켜는 중이면(문지기가 아직 없다) 지킬 것이 없다.
++        let answer = APP.get().map_or(QuitAnswer::Now, |app| match app.try_state::<Arc<ExitGate>>() {
++            Some(gate) => {
++                let window_alive = app.get_webview_window("main").is_some();
++                gate.inner().request_quit(app, window_alive, leaving())
++            }
++            None => QuitAnswer::Now,
++        });
++        match answer {
++            QuitAnswer::Now => NSApplicationTerminateReply::TerminateNow,
++            QuitAnswer::Cancel => NSApplicationTerminateReply::TerminateCancel,
++            QuitAnswer::Later => NSApplicationTerminateReply::TerminateLater,
++        }
++    }
++
++    /// 로그아웃·재시동·시스템 종료 때문에 온 끝내기인가. 그때의 애플 이벤트에는 까닭이 붙는다. Cmd+Q는 애플 이벤트가 아니고,
++    /// Dock의 종료와 `osascript`의 `quit`에는 까닭이 없다. 어떤 까닭이든 답을 미루어 나쁠 것이 없어 값은 가리지 않는다.
++    fn leaving() -> bool {
++        let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else { return false };
++        // SAFETY: 이름은 네 글자 값(u32)이고, 없으면 nil이 온다.
++        let why: Option<Retained<AnyObject>> = unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
++        why.is_some()
++    }
++
++    /// 미뤄 둔 물음(`TerminateLater`)에 답한다. 아무 스레드에서나 부른다.
++    pub fn reply(quit: bool) {
++        let answer = RcBlock::new(move || {
++            if let Some(m) = MainThreadMarker::new() {
++                NSApplication::sharedApplication(m).replyToApplicationShouldTerminate(quit);
++            }
++        });
++        // tauri의 `run_on_main_thread`를 쓰지 않는다: 그 안(tao의 콜백, 자물쇠를 쥔 채)에서 AppKit이 끝내기를 이으면
++        // `RunEvent::Exit`이 같은 자물쇠를 기다려 멈춘다.
++        // SAFETY: CoreFoundation이 내놓는 함수와 상수다. 실행 고리는 아무 스레드에서나 부를 수 있고 블록을 복사해 간다.
++        // 블록이 쥔 것은 참·거짓 하나다.
++        unsafe {
++            let main = CFRunLoopGetMain();
++            CFRunLoopPerformBlock(main, kCFRunLoopCommonModes, &answer);
++            CFRunLoopWakeUp(main);
++        }
++    }
++}

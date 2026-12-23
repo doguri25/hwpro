@@ -14,16 +14,3 @@ done; done
 sdk="$(xcrun --show-sdk-path)"
 echo "#### 까닭의 뜻(AERegistry.h)"; grep -n -B3 -A28 "kAEQuitReason" "$sdk/System/Library/Frameworks/CoreServices.framework/Frameworks/AE.framework/Headers/AERegistry.h" | head -80
 echo "#### 나중에 답하기(NSApplication.h)"; grep -n -B3 -A6 "NSTerminateLater\|replyToApplicationShouldTerminate" "$sdk/System/Library/Frameworks/AppKit.framework/Headers/NSApplication.h" | head -60
-echo "#### AppKit 속"
-cat >"$out/l.txt" <<'L'
-breakpoint set -n shouldTerminate
-run
-bt 14
-disassemble -n "-[NSApplication _shouldTerminate]"
-disassemble -n "-[NSApplication setDelegate:]"
-process kill
-quit
-L
-lldb -b -s "$out/l.txt" -- "$out/probe" late cancel menu >"$out/l.log" 2>&1
-grep "frame #" "$out/l.log" | head -16
-for f in "_shouldTerminate]" "setDelegate:]"; do echo "## $f"; awk -v f="$f" '/^AppKit`/{on=index($0,f)>0} on' "$out/l.log" | grep -i "; \|AppKit\`" | sed 's/^.*; /; /' | head -70; done
