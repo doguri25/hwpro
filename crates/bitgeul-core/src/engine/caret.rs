@@ -37,7 +37,7 @@ use self::zone::Margin;
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
-    Caret, CaretAt, CaretRect, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
+    Caret, CaretAt, CaretRect, CaretZone, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
 };
 
 /// 물러선 선택 사각형 계산이 보는 최대 글자 수.
@@ -86,7 +86,7 @@ fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
 
 /// `pos`의 컨테이너 문단들(본문 구역, 칸, 또는 머리말·꼬리말·각주 하나). 없는 자리면 `BAD_POSITION`.
 fn container<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a [Paragraph], EngineError> {
-    // 미주, 머리말·각주 안의 표, 칸 안의 각주에는 커서가 없다.
+    // 미주, 각주 안의 표, 머리말 안 표의 칸보다 깊은 곳, 칸 안의 각주에는 커서가 없다.
     paragraphs(core, pos).map_err(|_| EngineError::bad_position())
 }
 
@@ -147,7 +147,8 @@ fn inner_host_para(anchor: &TextPos, focus: &TextPos) -> Option<u32> {
 /// focus가 anchor 컨테이너 안쪽(문단 P에 든 표의 칸 …)이면 문단 P로 내린다: anchor가 (P, 0)보다
 /// 앞이거나 같으면 (P, 0), 뒤면 (P, 길이). 본문 문단의 각주면 그 번호가 달린 글 자리로 내린다(화면이 각주에서 본문으로 나올 자리를
 /// 이것으로 안다). 그 밖(바깥·옆 컨테이너)은 문서 순서로 focus가 뒤면
-/// 컨테이너 끝, 앞이면 컨테이너 처음. `anchor`가 머리말·꼬리말·각주면 자르지 않는다: 다른 컨테이너면 `BAD_POSITION`.
+/// 컨테이너 끝, 앞이면 컨테이너 처음. `anchor`가 머리말·꼬리말이면 같은 머리말 안(글과 표 칸 사이)에서만 그렇게 자르고, 그 밖과
+/// 각주는 자르지 않는다: 다른 컨테이너면 `BAD_POSITION`.
 pub(crate) fn clamp_to_container(
     core: &DocumentCore,
     anchor: &TextPos,
@@ -158,8 +159,12 @@ pub(crate) fn clamp_to_container(
         para_text(core, focus)?;
         return Ok(focus.clone());
     }
-    if caret_zone(core, anchor).is_some() {
-        return Err(EngineError::bad_position());
+    if let Some(zone) = caret_zone(core, anchor) {
+        let list = |p: &TextPos| (p.section, p.para, p.cell.first().map(|s| s.control));
+        if zone == CaretZone::Footnote || list(anchor) != list(focus) {
+            return Err(EngineError::bad_position());
+        }
+        para_text(core, focus)?;
     }
     if let Some(mark) = note::mark(core, focus).filter(|m| same_container(m, anchor)) {
         return Ok(mark);

@@ -17,6 +17,12 @@
 //!    나무째 받는다. 그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다
 //!    (`page_def`. O ≠ R0'여도 된다). 본문 폭이 바뀐 구역에서 줄 배치만 다른 각주는 O를 둔다(줄 배치는 단위를 다 짠 뒤
 //!    `page_def`가 R1에 맞춘다).
+//! 7. 규칙 6이 받은 하위 나무 안에서도(머리말 안의 표, 문단이 여럿인 각주) R이 R0'와 같은 마디(규칙 1의 견줌)는 O 원문을 둔다.
+//!    자기 부분도 그렇다. 이미 O = R0'이므로 어느 쪽을 골라도 글은 같고, rhwp가 다시 매긴 문단 `id`와 줄 배치가 원본대로 남는다.
+//!    문단 수가 달라진 목록은 앞과 뒤에서 같은 문단끼리만 짝짓는다(`tree::pair_paras`). 편집 지도에는 이 안이 없다.
+//! 8. 그림 같은 개체 때문에만 O ≠ R0'인 머리말·꼬리말(rhwp는 `hp:pic`의 자식 차례를 바꿔 쓴다): 개체(`holed`가 도려내는 것)를 빈
+//!    표지로 바꾼 셋에 규칙 6·7을 쓰고, 표지마다 O의 개체 원문을 차례대로 도로 넣는다. 개체의 수가 셋 다 같고 R의 것이 저마다
+//!    R0'의 같은 차례 것과 같을 때(규칙 1의 견줌)만이다. 머리말 안의 개체를 고치거나 지우거나 차례를 바꾸는 명령이 없어 늘 그렇다.
 //!
 //! 높이 규칙: 표 안(모든 깊이)의 칸 목록 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(`lineseg` 요소 수)가
 //! 바뀌었을 때만 O + (R1 − R0'). 줄 배치 요소가 없는 문단(rhwp가 만든 문서 등)은 줄 수를 알 수 없으므로 자기 부분이
@@ -30,7 +36,7 @@ use std::ops::Range;
 use super::hwpx::{attr_spans, local, norm_tokens, scan_tags, tok_eq, TagKind, Tok};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::page_def;
-use super::tree::{hwpx_tree, same_shape, Item, Kind, Node};
+use super::tree::{hwpx_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{LayoutPolicy, PreserveError, PreserveOptions};
 use crate::engine::journal::ListKey;
 use crate::protocol::CellStep;
@@ -149,9 +155,66 @@ impl Merger<'_> {
             return Ok(os.to_string());
         }
         if self.plain_ctrl(o, b, r) {
-            return Ok(rs.to_string());
+            return self.keep(o, b, r);
         }
-        Err(self.no("목록 지도"))
+        self.keep_objects(o, b, r)
+    }
+
+    /// 규칙 8.
+    fn keep_objects(&self, o: &Node, b: &Node, r: &Node) -> Result<String, PreserveError> {
+        let no = || self.no("목록 지도");
+        if [(o, self.o), (b, self.b), (r, self.r)].iter().any(|(n, x)| head_kinds(n, x).is_empty()) {
+            return Err(no());
+        }
+        let (Some(ho), Some(hb), Some(hr)) = (Holed::of(o, self.o), Holed::of(b, self.b), Holed::of(r, self.r)) else {
+            return Err(no());
+        };
+        let kept = hb.objects.len() == hr.objects.len() && hb.objects.iter().zip(&hr.objects).all(|(x, y)| full_eq(x, self.b, y, self.r));
+        let (Some(to), Some(nb), Some(nr)) = (ho.node(), hb.node(), hr.node()) else { return Err(no()) };
+        if !kept || ho.objects.len() != hb.objects.len() {
+            return Err(no());
+        }
+        let m = Merger { o: &ho.text, b: &hb.text, r: &hr.text, at: self.at, opt: self.opt, wide: self.wide };
+        if !m.plain_ctrl(&to, &nb, &nr) {
+            return Err(no());
+        }
+        let merged = m.keep(&to, &nb, &nr)?;
+        let mut parts = merged.split(Holed::MARK);
+        let mut out = parts.next().unwrap_or_default().to_string();
+        let mut left = ho.objects.iter();
+        for p in parts {
+            out.push_str(self.span(left.next().ok_or_else(no)?, self.o)?);
+            out.push_str(p);
+        }
+        left.next().is_none().then_some(out).ok_or_else(no)
+    }
+
+    /// 규칙 7.
+    fn keep(&self, o: &Node, b: &Node, r: &Node) -> Result<String, PreserveError> {
+        if full_eq(b, self.b, r, self.r) {
+            return Ok(self.span(o, self.o)?.to_string());
+        }
+        let (oc, bc, rc): (Vec<&Node>, Vec<&Node>, Vec<&Node>) = (o.children().collect(), b.children().collect(), r.children().collect());
+        let list = r.kind == Kind::List && oc.len() == bc.len() && !oc.is_empty() && !rc.is_empty();
+        if !list && !check_children(o, b, r) {
+            return Ok(self.span(r, self.r)?.to_string());
+        }
+        let same = |i: usize, j: usize| full_eq(bc[i], self.b, rc[j], self.r);
+        let mut kids = Vec::with_capacity(rc.len());
+        for (j, i) in pair_paras(bc.len(), rc.len(), same).into_iter().enumerate() {
+            kids.push(match i {
+                Some(i) => self.keep(oc[i], bc[i], rc[j])?,
+                None => self.span(rc[j], self.r)?.to_string(),
+            });
+        }
+        let (_, bt, rt) = self.own_toks(o, b, r)?;
+        if toks_eq(&rt, &bt) && own_segs(b, self.b) == own_segs(r, self.r) {
+            // 목록의 문단 사이에 빈칸 아닌 것이 있으면 문단 수가 다른 O 틀에 끼울 수 없다. 그때는 R 틀이다.
+            if let Ok(s) = self.assemble(o, r, Side::O, kids.clone()) {
+                return Ok(s);
+            }
+        }
+        self.assemble(o, r, Side::R, kids)
     }
 
     /// 규칙 6: 정해 둔 종류이고 O = R0' 하위 나무째(줄 배치 가림)인가.
@@ -375,6 +438,53 @@ fn check_children(o: &Node, b: &Node, r: &Node) -> bool {
 /// 규칙 6이 받는 종류의 컨트롤 마디인가: `secPr`이거나, 바로 아래 요소가 하나 이상이고 모두 `PLAIN_CTRLS`인 `ctrl`.
 fn is_plain(n: &Node, x: &str) -> bool {
     n.label == "secPr" || kinds(n, x).is_some_and(|k| !k.is_empty() && k.iter().all(|k| PLAIN_CTRLS.contains(k)))
+}
+
+/// 머리말·꼬리말을 고칠 수 있는가: 하위 나무째 같거나(규칙 6), 개체를 빈 표지로 바꾸면 그렇다(규칙 8).
+pub(super) fn opens_head(o: &Node, os: &str, b: &Node, bs: &str) -> bool {
+    let holed = || -> Option<bool> {
+        let (x, y) = (Holed::of(o, os)?, Holed::of(b, bs)?);
+        let same = x.objects.len() == y.objects.len() && x.objects.iter().zip(&y.objects).all(|(p, q)| p.label == q.label);
+        Some(same && takes_whole(&x.node()?, &x.text, &y.node()?, &y.text))
+    };
+    takes_whole(o, os, b, bs) || holed() == Some(true)
+}
+
+/// 컨트롤 마디 하나에서 고치는 명령이 없는 개체(그림, 도형, 수식 따위: 표와 `ctrl`이 아닌 컨트롤 마디)를 도려낸 것. 나무를 세울 수
+/// 있게 `p`로 감싼다.
+struct Holed<'n> {
+    text: String,
+    objects: Vec<&'n Node>,
+}
+
+impl<'n> Holed<'n> {
+    const MARK: &'static str = "<_obj/>";
+
+    fn of(n: &'n Node, x: &str) -> Option<Holed<'n>> {
+        fn walk<'n>(n: &'n Node, x: &str, out: &mut Holed<'n>) -> Option<()> {
+            for it in &n.items {
+                match it {
+                    Item::Own(r) => out.text.push_str(x.get(r.clone())?),
+                    Item::Child(c) if c.kind == Kind::Ctrl && !c.is_table() && c.label != "ctrl" => {
+                        out.text.push_str(Holed::MARK);
+                        out.objects.push(c);
+                    }
+                    Item::Child(c) => walk(c, x, out)?,
+                }
+            }
+            Some(())
+        }
+        let mut out = Holed { text: "<p>".into(), objects: Vec::new() };
+        walk(n, x, &mut out)?;
+        out.text.push_str("</p>");
+        // 원문에 같은 글이 있으면 어느 것이 표지인지 모른다.
+        (out.text.matches(Holed::MARK).count() == out.objects.len()).then_some(out)
+    }
+
+    /// 도려낸 컨트롤 마디(`text` 안의 자리).
+    fn node(&self) -> Option<Node> {
+        hwpx_tree(&self.text)?.children().next().cloned()
+    }
 }
 
 /// 규칙 6: O와 B 마디가 정해 둔 종류이고 하위 나무째(줄 배치 가림) 같은가.

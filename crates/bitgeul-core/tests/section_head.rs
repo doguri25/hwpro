@@ -13,14 +13,16 @@ use std::io::{Cursor, Read, Write};
 
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
-use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_CTRL_HEADER};
+use bitgeul_core::preserve::records::{
+    cfb_streams, compressed, deflate, parse_recs, plain, units, TAG_CTRL_HEADER, TAG_PARA_LINE_SEG,
+};
 use bitgeul_core::preserve::tree::{hwp_tree, hwpx_tree, Node};
 use bitgeul_core::preserve::{
     merge, note_format_walk, note_walk, page_walk, verify, verify_units, PreserveError, PreserveOptions, UnitLock, VerifyFailure,
 };
 use bitgeul_core::protocol::{Align, CharProps, EditCmd, ErrorCode, ParaProps, TextPos, ZoneField};
 use bitgeul_core::testkit::{
-    edit_fixture, edit_fixture_hwpx, head_fixture, EditFixture, HeadDiff, ZoneSpot, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
+    edit_fixture, edit_fixture_hwpx, head_fixture, inner_first_para, margin_picture_fixture, margin_table_fixture, EditFixture, HeadDiff, ZoneSpot, HEAD_NOTE_PARA, HEAD_PARAS, HEAD_TABLE_PARA,
 };
 use rhwp::model::control::Control;
 use rhwp::DocumentCore;
@@ -389,6 +391,116 @@ fn the_unit_check_catches_a_wrong_control() {
         let bad = with_head_unit(&o, &[&u[..at.start], &parts(&r).0[header_kid(&r)], &u[at.end..]].concat());
         assert_eq!(check(&snap, &bad), outside, "{d:?} hwpx {x}: 원본과 다른 머리말");
     }
+}
+
+/// 고친 머리말 안에서도 고치지 않은 문단(여기서는 표를 품은 둘째 문단)은 원본 바이트 그대로다. rhwp가 다시 쓴 것을 넣으면
+/// 글이 같아도 독립 검사가 잡는다(줄 배치와 문단 `id`는 가린 견줌이 보지 않는다).
+#[test]
+fn untouched_paragraphs_of_an_edited_header_stay_the_original() {
+    // 첫 단위에서 머리말의 둘째 문단(표를 품은 것).
+    let table = |unit: &[u8]| {
+        let t = tree(unit);
+        let head = t.children().nth(header_kid(unit)).expect("머리말").clone();
+        let list = head.children().next().expect("목록").clone();
+        let para = list.children().nth(1).expect("둘째 문단").clone();
+        assert!(para.children().next().is_some_and(Node::is_table), "표");
+        para.span()
+    };
+    for x in [false, true] {
+        let mut o = inner_first_para(margin_table_fixture(x), x);
+        // 원본 칸의 줄 배치와 문단 `id`를 rhwp가 다시 쓰지 않을 값으로 바꿔 둔다.
+        let mut u = head_unit(&o);
+        let at = table(&u);
+        let mark = if x { spoil_id(&u[at.clone()]) } else { spoil_line(&u[at.clone()]) };
+        u.splice(at, mark);
+        o = with_head_unit(&o, &u);
+
+        let mut e = open(&o);
+        edit_header(&mut e);
+        let (snap, out) = save(&mut e);
+        let (was, now) = (head_unit(&o), head_unit(&out));
+        assert_ne!(was, now, "hwpx {x}: 머리말 글");
+        assert_eq!(was[table(&was)], now[table(&now)], "hwpx {x}: 표 문단");
+        let bad = if x { spoil_id(&now[table(&now)]) } else { spoil_line(&now[table(&now)]) };
+        let mut bad_unit = now.clone();
+        bad_unit.splice(table(&now), bad);
+        let bad = with_head_unit(&out, &bad_unit);
+        assert_eq!(check(&snap, &bad), Err(VerifyFailure::Outside { section: 0, unit: 0 }), "hwpx {x}");
+        // rhwp가 다시 쓴 머리말을 통째로 넣은 것(hwp에서는 고치지 않은 줄 배치를 그대로 적으므로 다르지 않다).
+        let r = head_unit(&snap.r1);
+        let mut whole = now.clone();
+        whole.splice(tree(&now).children().nth(header_kid(&now)).expect("머리말").span(), parts(&r).0[header_kid(&r)].clone());
+        if x {
+            assert_eq!(check(&snap, &with_head_unit(&out, &whole)), Err(VerifyFailure::Outside { section: 0, unit: 0 }), "통째로");
+        }
+    }
+}
+
+/// 그림 때문에 하위 나무째로는 같지 않은 머리말(14절): 그림은 원본 바이트여야 한다. 그림을 rhwp가 쓴 것으로 두거나, 값이나 줄 배치를
+/// 바꾸거나, 서로 바꾸거나, 빼거나, 더하면 독립 검사가 잡는다. 그림 밖의 규칙도 그대로다.
+#[test]
+fn pictures_of_an_edited_header_stay_the_original() {
+    let o = inner_first_para(margin_picture_fixture(), true);
+    let mut e = open(&o);
+    edit_header(&mut e);
+    let (snap, out) = save(&mut e);
+    let now = String::from_utf8(head_unit(&out)).expect("XML");
+    let pics = |s: &str| -> Vec<std::ops::Range<usize>> {
+        let head = s.find("</hp:header>").expect("머리말");
+        let starts = s[..head].match_indices("<hp:pic ").map(|(i, _)| i);
+        starts.map(|i| i..i + s[i..].find("</hp:pic>").expect("그림 끝") + 9).collect()
+    };
+    let r1 = String::from_utf8(head_unit(&snap.r1)).expect("XML");
+    let (at, rat) = (pics(&now), pics(&r1));
+    assert_eq!((at.len(), rat.len()), (2, 2));
+    let (p, q) = (now[at[0].clone()].to_string(), now[at[1].clone()].to_string());
+    let with = |a: &str, b: &str| [&now[..at[0].start], a, &now[at[0].end..at[1].start], b, &now[at[1].end..]].concat();
+    assert_eq!(with(&p, &q), now);
+    let wide = p.replacen("width=\"", "width=\"1", 1);
+    let spaced = p.replacen("<hp:pic ", "<hp:pic  ", 1);
+    let text = now.replacen("고침", "고친", 1);
+    let bad = [
+        ("rhwp가 쓴 그림", with(&r1[rat[0].clone()], &q)),
+        ("rhwp가 쓴 둘째 그림", with(&p, &r1[rat[1].clone()])),
+        ("값이 다른 그림", with(&wide, &q)),
+        ("띄어쓰기만 다른 그림", with(&spaced, &q)),
+        ("서로 바꾼 그림", with(&q, &p)),
+        ("뺀 그림", with(&p, "")),
+        ("더한 그림", with(&p, &format!("{q}{q}"))),
+        ("그림 밖의 글", text),
+    ];
+    for (what, unit) in bad {
+        assert_ne!(unit, now, "{what}");
+        let got = check(&snap, &with_head_unit(&out, unit.as_bytes()));
+        // 컨트롤 수가 다르면 그보다 앞의 모양 견줌에서 걸린다.
+        let (outside, shape) = (VerifyFailure::Outside { section: 0, unit: 0 }, VerifyFailure::Structure { section: 0, unit: 0 });
+        assert_eq!(got, Err(if ["뺀 그림", "더한 그림"].contains(&what) { shape } else { outside }), "{what}");
+    }
+    // 그림을 건드린 문서는 병합이 받지 않는다(그런 명령은 없다).
+    let mut e = open(&o);
+    edit_header(&mut e);
+    for c in head_controls(e.core_mut_for_test()) {
+        let Control::Header(h) = c else { continue };
+        let pic = h.paragraphs[0].controls.iter_mut().find_map(|c| if let Control::Picture(p) = c { Some(p) } else { None });
+        pic.expect("그림").common.width += 100;
+    }
+    let (_, out) = snap_merge(&mut e);
+    assert_eq!(out.err(), Some(PreserveError::InnerConflict { section: 0, why: "목록 지도" }));
+}
+
+/// 첫 줄 배치 레코드의 첫 줄에서 줄 간격(몸 20..24)을 바꾼 것.
+fn spoil_line(part: &[u8]) -> Vec<u8> {
+    let r = parse_recs(part).expect("레코드").into_iter().find(|r| r.tag == TAG_PARA_LINE_SEG).expect("줄 배치");
+    let mut v = part.to_vec();
+    v[r.body + 20] ^= 1;
+    v
+}
+
+/// 마지막 문단의 `id`를 바꾼 것.
+fn spoil_id(part: &[u8]) -> Vec<u8> {
+    let s = String::from_utf8(part.to_vec()).expect("XML");
+    let at = s.rfind(":p id=\"").expect("문단") + 7;
+    format!("{}77{}", &s[..at], &s[at..]).into_bytes()
 }
 
 // ---- 용지 값만 심기, 본문 폭이 바뀐 구역의 줄 배치 ----

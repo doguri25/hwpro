@@ -324,6 +324,21 @@ pub fn hwpx_tree(unit: &str) -> Option<Node> {
 
 // ---- 모양 견주기 ----
 
+/// 목록 둘의 문단 짝: R 문단마다 짝인 원본 문단의 순번. 앞에서 같은 것끼리, 뒤에서 같은 것끼리 짓고, 남은 가운데는 수가 같을 때만
+/// 차례로 짓는다(없으면 새 문단이거나 가릴 수 없는 것). `same(i, j)`는 원본 문단 i와 R 문단 j가 같은가.
+pub(super) fn pair_paras(n0: usize, n1: usize, same: impl Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
+    let short = n0.min(n1);
+    let head = (0..short).take_while(|&i| same(i, i)).count();
+    let tail = (1..=short - head).take_while(|&k| same(n0 - k, n1 - k)).count();
+    (0..n1)
+        .map(|j| match j {
+            _ if j < head || n0 == n1 => Some(j),
+            _ if j >= n1 - tail => Some(j + n0 - n1),
+            _ => None,
+        })
+        .collect()
+}
+
 /// 마디 종류·라벨·캡션 표시·자식 수가 재귀로 같은가.
 pub fn same_shape(a: &Node, b: &Node) -> bool {
     a.kind == b.kind

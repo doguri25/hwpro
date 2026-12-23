@@ -17,6 +17,9 @@
 //!    머리말·꼬리말은 O = B를 견줄 때 그 안 자동 번호(`atno`)의 번호 값 두 바이트도 가린다(두 번째 바퀴 N5-2. rhwp가 열 때
 //!    번호를 다시 매겨 고치지 않은 것도 다르다). 가린 만큼 지킨다: R의 번호 가운데 B에 있던 것에는 O의 값을 심고, 새로 넣은
 //!    것은 R의 값을 둔다. 어느 것이 B에 있던 번호인지 가릴 수 없으면 거절.
+//! 8. 규칙 7이 받은 하위 나무 안에서도(머리말 안의 표, 문단이 여럿인 각주) R이 B와 바이트까지 같은 마디는 O 것을 둔다. 자기 부분도
+//!    그렇다. 이미 O = B이므로 어느 쪽을 골라도 글은 같고, 줄 배치와 번호 값이 원본대로 남는다. 문단 수가 달라진 목록은 앞과
+//!    뒤에서 같은 문단끼리만 짝짓는다(`tree::pair_paras`). 편집 지도에는 이 안이 없다.
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
@@ -40,7 +43,7 @@ use super::records::{
     ext_payloads, graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
     TAG_PARA_TEXT,
 };
-use super::tree::{hwp_tree, same_shape, Item, Node};
+use super::tree::{hwp_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{EditedLineSeg, LayoutPolicy, PreserveError, PreserveOptions};
 use crate::engine::journal::ListKey;
 use crate::protocol::CellStep;
@@ -355,12 +358,39 @@ impl Merger<'_> {
         } else if self.wide && known && o.label == "fn  " && same_masked(bs, rs) {
             Ok((os.to_vec(), false))
         } else if known && NUMBERED_CTRLS.contains(&o.label.as_str()) {
-            Ok((plant_numbers(os, bs, rs).ok_or(W_MAP)?, false))
+            Ok((self.keep(o, b, r, &plant_numbers(os, bs, rs).ok_or(W_MAP)?, r.span().start)?, false))
         } else if known && same_masked(os, bs) {
-            Ok((rs.to_vec(), false))
+            Ok((self.keep(o, b, r, rs, r.span().start)?, false))
         } else {
             Err(W_MAP)
         }
+    }
+
+    /// 규칙 8. `new`는 R을 대신해 쓸 바이트(번호 값을 심은 것)이고 R의 `base`부터의 자리다.
+    fn keep(&self, o: &Node, b: &Node, r: &Node, new: &[u8], base: usize) -> Result<Vec<u8>, Why> {
+        let cut = |x: &Range<usize>| new.get(x.start.checked_sub(base)?..x.end.checked_sub(base)?).map(<[u8]>::to_vec);
+        if span(self.r, r)? == span(self.b, b)? {
+            return Ok(span(self.o, o)?.to_vec());
+        }
+        let list = r.kind == Kind::List;
+        if !same_children(o, b) || (!list && !same_children(b, r)) {
+            return cut(&r.span()).ok_or(W_TREE);
+        }
+        let (oc, bc, rc): (Vec<&Node>, Vec<&Node>, Vec<&Node>) = (o.children().collect(), b.children().collect(), r.children().collect());
+        let same = |i: usize, j: usize| matches!((span(self.b, bc[i]), span(self.r, rc[j])), (Ok(x), Ok(y)) if x == y);
+        let mut kids = Vec::with_capacity(rc.len());
+        for (j, i) in pair_paras(bc.len(), rc.len(), same).into_iter().enumerate() {
+            kids.push(match i {
+                Some(i) => self.keep(oc[i], bc[i], rc[j], new, base)?,
+                None => cut(&rc[j].span()).ok_or(W_TREE)?,
+            });
+        }
+        let side = if own_items(self.r, r)? == own_items(self.b, b)? {
+            Side::O
+        } else {
+            Side::RPatched(r.own().map(cut).collect::<Option<_>>().ok_or(W_TREE)?)
+        };
+        self.assemble(o, r, side, kids, list)
     }
 
     /// 컨트롤 마디. `table`은 짝지은 표(모형 컨트롤 순번, 지도). 짝이 없으면 규칙 1과 7만 받는다.

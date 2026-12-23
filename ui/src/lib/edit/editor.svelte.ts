@@ -15,7 +15,7 @@ import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type Forma
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, shiftControls, type Made } from './zoneDraft';
-import { inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
+import { inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -74,6 +74,9 @@ function sameList(a: TextPos, b: TextPos): boolean {
   const last = a.cell.length - 1;
   return (last < 0 || a.para === b.para) && a.cell.every((c, i) => c.control === b.cell[i].control && c.cell === b.cell[i].cell && (i === last || c.para === b.cell[i].para));
 }
+
+/** 같은 머리말(꼬리말) 안의 두 자리인가. 그 안의 표 칸도 같은 머리말이다. */
+const sameMargin = (a: TextPos, b: TextPos): boolean => a.section === b.section && a.para === b.para && a.cell[0]?.control === b.cell[0]?.control;
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
 
@@ -188,6 +191,11 @@ export class EditorSession {
   /** 커서가 표 칸 안인가. */
   get inCell(): boolean {
     return !this.draft && inTableCell(this.caret);
+  }
+
+  /** 커서가 머리말·꼬리말에 놓인 표의 칸 안인가(표 세션은 이 표를 모른다. 칸의 글과 모양만 고친다). */
+  get inMarginCell(): boolean {
+    return !this.draft && inMarginCell(this.caret);
   }
 
   /** 들어가 있는 머리말이 놓인 쪽: 커서가 보이는 쪽, 감췄거나 아직 없으면 들어온 쪽. */
@@ -609,6 +617,14 @@ export class EditorSession {
     });
   }
 
+  /** 머리말·꼬리말에 놓인 표의 칸 `here`의 다음(1)·앞(-1) 칸의 처음. 그런 칸이 없으면 null. 핵심부에 있는지만 묻는다. */
+  async marginCellBeside(here: TextPos, dir: 1 | -1): Promise<TextPos | null> {
+    const own = here.cell[1];
+    if (!own || own.cell + dir < 0) return null;
+    const to: TextPos = { ...here, offset: 0, cell: [here.cell[0], { ...own, cell: own.cell + dir, para: 0 }] };
+    return this.backend.docCaret(this.docId, to).then(() => to, () => null);
+  }
+
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
   idle(): Promise<void> {
     if (!this.running && this.queue.size === 0) return Promise.resolve();
@@ -818,7 +834,7 @@ export class EditorSession {
       this.backAfter = c.after;
       return;
     }
-    const mine = (z: ZoneInfo | null) => !!z?.caret && z.which === which && sameList(z.caret.pos, c.pos);
+    const mine = (z: ZoneInfo | null) => !!z?.caret && z.which === which && sameMargin(z.caret.pos, c.pos);
     if (!stale && mine(this.zoneInfo)) return;
     const z = await this.backend.docZone(this.docId, this.zonePage ?? c.rect?.page ?? 0, which).catch(() => null);
     if (this.disposed || this.caret !== c) return;
@@ -1022,9 +1038,11 @@ export class EditorSession {
         await this.edit([...(sel ? [{ kind: 'DeleteRange' as const, from: sel.from, to: sel.to }] : []), { kind: 'InsertZoneField', at, field: tool }]);
         return true;
       }
+      // 표 칸에 있어도 정리하는 것은 머리말이다.
+      const at: TextPos = c.pos.cell.length > 1 ? { ...c.pos, offset: 0, cell: [c.pos.cell[0]] } : c.pos;
       const cmd: EditCmd =
-        tool === 'drop' ? { kind: 'DropZone', at: c.pos }
-        : tool === 'oddEven' ? { kind: 'SplitOddEven', at: c.pos, on: !on.pressed }
+        tool === 'drop' ? { kind: 'DropZone', at }
+        : tool === 'oddEven' ? { kind: 'SplitOddEven', at, on: !on.pressed }
         : { kind: 'HideOnFirst', section: z.section, which: z.which, on: !on.pressed };
       const page = this.zonePage ?? z.page;
       const r = await this.arrange([cmd]);
@@ -1069,7 +1087,7 @@ export class EditorSession {
     let caret: Caret | null = null;
     let sel: Selection | null = null;
     if (control !== undefined) {
-      const move = (p: TextPos): TextPos => ({ ...p, para: fresh!.caret!.pos.para, cell: [{ ...p.cell[0], control }] });
+      const move = (p: TextPos): TextPos => ({ ...p, para: fresh!.caret!.pos.para, cell: [{ ...p.cell[0], control }, ...p.cell.slice(1)] });
       const pos = move(c.pos);
       caret = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at, z.which), () => null);
       sel = s && (await this.backend.docSelect(this.docId, move(s.anchor), move(s.focus)).catch(() => null));

@@ -81,8 +81,45 @@ enum Want<'a> {
     Body(&'a TextPos),
     /// 머리말·꼬리말 마디 안의 몇째 문단.
     Margin(usize),
+    /// 머리말·꼬리말 마디 안: 몇째 문단에 놓인 표의 어느 칸의 어느 문단.
+    MarginCell(u32, CellStep),
     /// 각주 영역 안에서 그 쪽의 몇째 각주의 몇째 문단.
     Note(usize, usize),
+}
+
+/// 머리말 마디 안에서 rhwp가 적은 문단 번호가 `i`째 문단인가(`usize::MAX - i`나 `i`로 적는다).
+fn is_margin_para(p: usize, i: usize) -> bool {
+    p == i || p == usize::MAX - i
+}
+
+/// 머리말·꼬리말 마디 안의 `(x, y)`를 덮는 칸: 표가 놓인 문단과 `CellStep`(문단은 0). 칸 안의 표는 보지 않는다(글 자리가 아니다).
+pub(super) fn margin_cell_at(node: &RenderNode, x: f64, y: f64) -> Option<(u32, CellStep)> {
+    if let RenderNodeType::Table(t) = &node.node_type {
+        if !contains(&node.bbox, x, y) {
+            return None;
+        }
+        let n = |v: usize| u32::try_from(v).ok();
+        let (host, control) = (t.para_index?, n(t.control_index?)?);
+        let host = n(host).or_else(|| n(usize::MAX - host))?;
+        let cell = node.children.iter().find_map(|c| match &c.node_type {
+            RenderNodeType::TableCell(cell) if contains(&c.bbox, x, y) => cell.model_cell_index,
+            _ => None,
+        })?;
+        return Some((host, CellStep { control, cell, para: 0 }));
+    }
+    node.children.iter().find_map(|c| margin_cell_at(c, x, y))
+}
+
+/// 머리말·꼬리말 마디에 그려진 그 칸의 네모.
+pub(super) fn margin_cell_box(node: &RenderNode, host: u32, at: &CellStep) -> Option<BoundingBox> {
+    if let RenderNodeType::Table(t) = &node.node_type {
+        let ours = t.para_index.is_some_and(|p| is_margin_para(p, host as usize)) && t.control_index == Some(at.control as usize);
+        return node.children.iter().filter(|_| ours).find_map(|c| match &c.node_type {
+            RenderNodeType::TableCell(cell) if cell.model_cell_index == Some(at.cell) => Some(c.bbox),
+            _ => None,
+        });
+    }
+    node.children.iter().find_map(|c| margin_cell_box(c, host, at))
 }
 
 /// rhwp가 각주 영역 런의 `para_index`에 적는 각주 문단 번호: 이 값에서 뺀다. `section_index`에는 그 쪽 각주 가운데 순번을 적는다.
@@ -99,8 +136,14 @@ impl Want<'_> {
             Want::Body(pos) => para_of(run).as_ref() == Some(*pos),
             // rhwp는 머리말 문단 번호를 `usize::MAX - i`로 적고, 글자처럼 놓인 개체가 든 문단만 `i`로 적는다.
             Want::Margin(i) => {
-                run.char_start.is_some() && run.cell_context.is_none() && run.para_index.is_some_and(|p| p == *i || p == usize::MAX - i)
+                run.char_start.is_some() && run.cell_context.is_none() && run.para_index.is_some_and(|p| is_margin_para(p, *i))
             }
+            Want::MarginCell(host, at) => run.cell_context.as_ref().is_some_and(|c| match &c.path[..] {
+                [e] if run.char_start.is_some() && !c.in_textbox && is_margin_para(c.parent_para_index, *host as usize) => {
+                    (e.control_index, e.cell_index, e.cell_para_index) == (at.control as usize, at.cell as usize, at.para as usize)
+                }
+                _ => false,
+            }),
             Want::Note(note, i) => {
                 run.char_start.is_some() && run.cell_context.is_none() && note_of(run) == Some(*note) && run.para_index == Some(NOTE_PARA - i)
             }
@@ -345,6 +388,11 @@ impl ParaGlyphs {
         Self::read_inside(node, page, &Want::Margin(index), para, false)
     }
 
+    /// `page`에 그려진 머리말·꼬리말(`node`)의 `host`째 문단에 놓인 표의 칸 문단 `at`. 없거나 글자 자리를 맞추지 못하면 None.
+    pub(super) fn read_margin_cell(node: &RenderNode, page: u32, host: u32, at: CellStep, para: &Paragraph) -> Option<Self> {
+        Self::read_inside(node, page, &Want::MarginCell(host, at), para, false)
+    }
+
     /// `page`의 각주 영역(`area`)에 그려진, 그 쪽 `note`째 각주의 `index`째 문단. 그려지지 않았거나 글자 자리를 맞추지 못하면 None.
     /// 번호 컨트롤이 없는 각주도 rhwp는 번호를 그린다: 첫 문단 맨 앞에 문단 글에 없는 런을 하나 붙인다.
     pub(super) fn read_note(area: &RenderNode, page: u32, note: usize, index: usize, para: &Paragraph) -> Option<Self> {
@@ -372,7 +420,7 @@ impl ParaGlyphs {
         node.children.iter().for_each(|c| collect(c, 0, &Want::Margin(index), &mut found));
         let first = found.objects.iter().find_map(|(n, _)| {
             let (p, i) = control_of(n)?;
-            let ours = p.is_none_or(|p| p == index || p == usize::MAX - index);
+            let ours = p.is_none_or(|p| is_margin_para(p, index));
             let c = para.controls.get(i).filter(|c| ours && c.is_logical_inline() && same_kind(n, c));
             c.is_some().then_some(n.bbox)
         });

@@ -73,6 +73,8 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 #[doc(hidden)]
 pub use format::set_font_addable_for_test;
 pub use journal::{EditJournal, JournalSnapshot};
+#[cfg(feature = "testkit")]
+pub(crate) use zone_make::into_field;
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 

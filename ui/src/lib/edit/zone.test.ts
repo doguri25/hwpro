@@ -308,3 +308,45 @@ test('띠의 글과 표 칸 가르기', async () => {
   expect(inTableCell({ pos: body(0, 0), rect: null })).toBe(false);
   expect(inTableCell(null)).toBe(false);
 });
+
+describe('머리말에 놓인 표의 칸', () => {
+  const inCell = (cell: number, offset: number): TextPos => ({ section: 0, para: 0, offset, cell: [{ control: 90, cell: 0, para: 0 }, { control: 0, cell, para: 0 }] });
+  async function entered() {
+    const s = await setup();
+    s.fake.setMarginCells(s.id, 'header', [['가나'], ['다라']]);
+    expect(await s.editor.enterZone(0, 'header', { x: 400 + 11, y: 30 })).toBe('in');
+    expect(s.editor.caret).toMatchObject({ zone: 'header', pos: inCell(1, 1) });
+    return s;
+  }
+
+  test('치고 되돌리고 다른 칸을 눌러도 머리말에 머물고, 나오면 본문 자리다', async () => {
+    const { fake, id, editor, text } = await entered();
+    await type(editor, '마');
+    expect(fake.marginTextOf(id, 'headerCell1')).toEqual(['다마라']);
+    expect([editor.zone?.which, editor.caret?.pos]).toEqual(['header', inCell(1, 2)]);
+    editor.dispatch({ kind: 'undo' });
+    await editor.idle();
+    expect(fake.marginTextOf(id, 'headerCell1')).toEqual(['다라']);
+    expect(editor.inMarginCell).toBe(true);
+    editor.dispatch({ kind: 'place', page: 0, x: 300 + 1, y: 30, extend: false, zone: 'header' });
+    await editor.idle();
+    expect([editor.zone?.which, editor.caret?.pos]).toEqual(['header', inCell(0, 0)]);
+    editor.dispatch({ kind: 'place', page: 0, x: 72 + 11, y: 30, extend: false, zone: 'header' });
+    await editor.idle();
+    expect([editor.inMarginCell, editor.caret?.pos.cell.length]).toEqual([false, 1]);
+    expect(text()).toEqual(['머리말 글']);
+    await editor.leaveZone();
+    expect([editor.zone, editor.caret?.pos]).toEqual([null, body(1, 2)]);
+  });
+
+  test('띠의 단추는 칸이 아니라 머리말에 보내고, 쪽 번호는 칸에 넣는다', async () => {
+    const { fake, id, editor } = await entered();
+    expect(await editor.zoneTool('page')).toBe(true);
+    expect(fake.marginTextOf(id, 'headerCell1')).toEqual(['다\uE000라']);
+    expect(await editor.zoneTool('firstHidden')).toBe(true);
+    expect(await editor.zoneTool('drop')).toBe(true);
+    const sent = fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds.at(-1));
+    expect(sent.at(-1)).toEqual({ kind: 'DropZone', at: { section: 0, para: 0, offset: 0, cell: [{ control: 90, cell: 0, para: 0 }] } });
+    expect([editor.zone, editor.caret?.pos]).toEqual([null, body(1, 2)]);
+  });
+});

@@ -3,7 +3,7 @@
 //!
 //! 모든 편집 명령을 새 자리마다 하나씩 보내 거절되는지, 문서가 그대로인지 본다(머리말·꼬리말에서 연 글 명령은
 //! `tests/zone_edit.rs`, 글자·문단 모양은 `tests/zone_format.rs`, 쪽 번호·지우기·홀짝은 `tests/zone_make.rs`, 각주의 글 명령은
-//! `tests/zone_note.rs`, 모양은 `tests/note_format.rs`). 본문과 표 칸 커서의 json은 전과 같다.
+//! `tests/zone_note.rs`, 모양은 `tests/note_format.rs`, 머리말 안 표의 칸은 `tests/zone_cell.rs`). 본문과 표 칸 커서의 json은 전과 같다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeSet;
@@ -33,7 +33,7 @@ const NEW: [ZoneSpot; 6] = [
 ];
 
 /// 글 명령과 조합, 글자·문단 모양을 연 자리. 머리말·꼬리말은 쪽 번호 필드·지우기·홀짝도 연다.
-const TEXT_OPEN: [ZoneSpot; 3] = [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote];
+const TEXT_OPEN: [ZoneSpot; 4] = [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::TableInHeader];
 
 /// `spot`에서 여는 명령의 `number`.
 fn opened(spot: ZoneSpot, n: usize) -> bool {
@@ -41,6 +41,8 @@ fn opened(spot: ZoneSpot, n: usize) -> bool {
         ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n),
         // 각주는 글과 모양(N6 ③), 통째로 지우기(N6 ②).
         ZoneSpot::Footnote => n <= 4 || (8..=9).contains(&n) || n == 28,
+        // 머리말 안 표의 칸은 글과 모양, 쪽 번호 필드(14절). 표 구조와 머리말을 통째로 가리키는 명령은 닫혀 있다.
+        ZoneSpot::TableInHeader => n <= 4 || (8..=9).contains(&n) || n == 23,
         _ => false,
     }
 }
@@ -211,8 +213,8 @@ fn composing_is_refused_too() {
     }
 }
 
-/// 머리말·꼬리말과 각주는 커서·선택·이동·글·모양 물음을 받는다(자세한 것은 `zone_caret.rs`·`zone_format.rs`, 각주는 `zone_note.rs`·
-/// `note_format.rs`). 나머지 자리는 아직 거절이다.
+/// 머리말·꼬리말(그 안 표의 칸까지)과 각주는 커서·선택·이동·글·모양 물음을 받는다(자세한 것은 `zone_caret.rs`·`zone_format.rs`·
+/// `zone_cell.rs`, 각주는 `zone_note.rs`·`note_format.rs`). 나머지 자리는 아직 거절이다.
 #[test]
 fn asking_about_a_new_place_is_a_bad_position() {
     let mut e = open(false);
@@ -230,7 +232,7 @@ fn asking_about_a_new_place_is_a_bad_position() {
         .map(|r| r.err().map(|e| e.code));
         let bad = Some(ErrorCode::BadPosition);
         let want = match spot {
-            ZoneSpot::Header | ZoneSpot::Footer | ZoneSpot::Footnote => [None; 5],
+            s if TEXT_OPEN.contains(&s) => [None; 5],
             _ => [bad; 5],
         };
         assert_eq!(codes, want, "{spot:?}");

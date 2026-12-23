@@ -567,7 +567,7 @@ fn the_shape_is_told_in_headers_and_footers() {
             assert!(s.style.is_some(), "hwpx={hwpx}");
         }
         let mut e = open(&zone_fixture(hwpx));
-        for spot in [ZoneSpot::Endnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell] {
+        for spot in [ZoneSpot::Endnote, ZoneSpot::NoteInCell] {
             let a = spot.find(e.core_for_test());
             assert_eq!(code(e.format_state(&a, &a)), ErrorCode::BadPosition, "{spot:?} hwpx={hwpx}");
         }

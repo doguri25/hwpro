@@ -4,6 +4,8 @@
 //! 쪽의 네모를 주고, 그 쪽에 더는 보이지 않으면 보이는 가장 가까운 쪽의 것을 준다. 기억한 쪽 번호는 그대로 두므로 되돌려서
 //! 다시 보이면 그 쪽으로 돌아온다. 본문이나 칸의 자리를 물으면 잊는다.
 //!
+//! 머리말에 바로 놓인 표의 칸(14절)은 그 칸의 문단들이 목록이다. 누르기는 점을 덮는 칸을 먼저 보고, 이동은 칸을 넘지 않는다.
+//!
 //! 네모는 그 쪽 그림 나무의 머리말 마디에서 잰다(`glyphs`). rhwp의 머리말 커서 함수는 쓰지 않는다: 컨트롤이 아니라 (구역,
 //! 적용 쪽)으로 가리켜 같은 것이 둘이면 다른 머리말을 주고, 필드 뒤의 x를 표지 글자의 너비로 잰다.
 
@@ -16,7 +18,7 @@ use rhwp::renderer::render_tree::{PageRenderTree, RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
-use super::glyphs::{ParaGlyphs, Spot};
+use super::glyphs::{self, ParaGlyphs, Spot};
 use super::{char_len, cmp_pos, container, container_end, leaf, next_boundary, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::pages;
@@ -34,7 +36,7 @@ use crate::protocol::{
 /// 한 구역에 여럿이거나 감춘 쪽이 이어질 때만 여러 번 짓는다.
 const TREES_MAX: u32 = 16;
 
-/// 머리말·꼬리말 컨트롤 하나.
+/// 머리말·꼬리말 컨트롤 하나의 글, 또는 거기 바로 놓인 표의 칸 하나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Margin {
     kind: MarginKind,
@@ -42,6 +44,8 @@ pub(super) struct Margin {
     para: u32,
     control: u32,
     apply: ApplyPages,
+    /// 칸이면 표가 놓인 안쪽 문단과 그 칸(문단은 0).
+    cell: Option<(u32, CellStep)>,
 }
 
 fn apply_of(a: HeaderFooterApply) -> ApplyPages {
@@ -61,24 +65,28 @@ fn head_foot(c: &Control) -> Option<(MarginKind, HeaderFooterApply)> {
 }
 
 impl Margin {
-    /// `pos`가 머리말·꼬리말 자리면 그 컨트롤.
+    /// `pos`가 머리말·꼬리말(그 안의 표 칸까지) 자리면 그 컨트롤과 칸.
     pub(super) fn of(core: &DocumentCore, pos: &TextPos) -> Option<Margin> {
-        if !matches!(zone::zone_of(core, pos), Ok(Zone::Header | Zone::Footer)) {
+        if !matches!(zone::zone_of(core, pos), Ok(Zone::Header | Zone::Footer | Zone::HeaderCell | Zone::FooterCell)) {
             return None;
         }
-        Self::at(core, pos.section, pos.para, pos.cell.first()?.control)
+        let first = pos.cell.first()?;
+        let cell = pos.cell.get(1).map(|s| (first.para, CellStep { para: 0, ..*s }));
+        Self::at(core, pos.section, pos.para, first.control).map(|m| Margin { cell, ..m })
     }
 
     /// 본문 문단에 바로 붙은 컨트롤이 머리말·꼬리말이면 그것.
     fn at(core: &DocumentCore, section: u32, para: u32, control: u32) -> Option<Margin> {
         let p = core.document().sections.get(section as usize)?.paragraphs.get(para as usize)?;
         let (kind, apply) = head_foot(p.controls.get(control as usize)?)?;
-        Some(Margin { kind, section, para, control, apply: apply_of(apply) })
+        Some(Margin { kind, section, para, control, apply: apply_of(apply), cell: None })
     }
 
-    /// 안쪽 문단 0의 처음.
+    /// 안쪽 문단 0(칸이면 그 칸의 문단 0)의 처음.
     fn start(&self) -> TextPos {
-        TextPos { section: self.section, para: self.para, offset: 0, cell: vec![CellStep { control: self.control, cell: 0, para: 0 }] }
+        let first = CellStep { control: self.control, cell: 0, para: self.cell.map_or(0, |c| c.0) };
+        let cell = std::iter::once(first).chain(self.cell.map(|c| c.1)).collect();
+        TextPos { section: self.section, para: self.para, offset: 0, cell }
     }
 }
 
@@ -105,15 +113,34 @@ pub(super) struct View {
 }
 
 impl View {
+    /// `m`(머리말·꼬리말이나 그 안의 칸)이 `node`에 그려진 것. `area`는 여백 상자.
+    fn of(core: &DocumentCore, node: &RenderNode, page: u32, m: &Margin, area: &BodyBox) -> Option<View> {
+        let paras = container(core, &m.start()).ok()?;
+        let Some((host, cell)) = m.cell else { return Some(View::read(core, node, page, paras, area)) };
+        let bounds = glyphs::margin_cell_box(node, host, &cell)?;
+        let mut below = bounds.y;
+        let mut out = Vec::with_capacity(paras.len());
+        for (i, p) in (0u32..).zip(paras) {
+            let at = CellStep { para: i, ..cell };
+            let read = ParaGlyphs::read_margin_cell(node, page, host, at, p).or_else(|| {
+                // 런이 없는 문단(그림만 있는 칸 따위): 칸의 왼쪽, 앞 문단 아래에 선다.
+                let size = letter_height(core, p).filter(|_| p.text.is_empty())?;
+                Some(ParaGlyphs::point(node, page, 0, (bounds.x, below), size))
+            });
+            below = read.iter().flat_map(|g| g.rows()).fold(below, |y, r| y.max(r.3));
+            out.push(read);
+        }
+        Some(View { paras: out })
+    }
+
     /// `area`는 여백 상자.
     fn read(core: &DocumentCore, node: &RenderNode, page: u32, paras: &[Paragraph], area: &BodyBox) -> View {
         let (x, mut below, limit) = (f64::from(area.x), f64::from(area.y), f64::from(area.y + area.height));
         let mut out = Vec::with_capacity(paras.len());
         for (i, p) in paras.iter().enumerate() {
             let read = ParaGlyphs::read_margin(node, page, i, p).or_else(|| {
-                let shape = core.document().doc_info.char_shapes.get(p.char_shape_id_at(0)? as usize)?;
-                let size = f64::from(shape.base_size) / f64::from(HU_PER_PX);
-                (p.text.is_empty() && size > 0.0).then(|| ParaGlyphs::bare(node, page, i, p, (x, below, limit), size))
+                let size = letter_height(core, p).filter(|_| p.text.is_empty())?;
+                Some(ParaGlyphs::bare(node, page, i, p, (x, below, limit), size))
             });
             below = read.iter().flat_map(|g| g.rows()).fold(below, |y, r| y.max(r.3));
             out.push(read);
@@ -144,6 +171,12 @@ impl View {
         let (offset, row) = self.para(para)?.hit_row(x, y, row)?;
         Some((para, offset, row))
     }
+}
+
+/// 문단 첫 글자 모양의 글자 높이(px).
+fn letter_height(core: &DocumentCore, p: &Paragraph) -> Option<f64> {
+    let shape = core.document().doc_info.char_shapes.get(p.char_shape_id_at(0)? as usize)?;
+    Some(f64::from(shape.base_size) / f64::from(HU_PER_PX)).filter(|size| *size > 0.0)
 }
 
 /// 점에서 줄(왼쪽, 위, 오른쪽, 아래)까지의 거리: 세로, 가로, 줄 가운데까지. 차례대로 견준다(`nearer`).
@@ -222,7 +255,7 @@ impl DocEngine {
             return None;
         }
         let area = pages::margin_of(&self.page_info(page).ok()?, m.kind).ok()?;
-        Some(View::read(&self.core, node, page, container(&self.core, &m.start()).ok()?, &area))
+        View::of(&self.core, node, page, m, &area)
     }
 
     /// `m`이 보이는 쪽의 그림: 들어온 쪽에서 가장 가까운 쪽(같은 거리면 앞쪽), 기억이 없으면 처음 보이는 쪽.
@@ -454,12 +487,17 @@ impl DocEngine {
         out.apply = Some(m.apply);
         self.zone_page = Some(page);
         let start = m.start();
-        let paras = container(&self.core, &start)?;
         let hit = node.filter(|_| shown.is_some()).zip(at).and_then(|(node, (x, y))| {
-            let view = View::read(&self.core, node, page, paras, &out.rect);
-            let (p, offset, row) = view.hit(f64::from(x), f64::from(y))?;
-            let offset = whole(&paras.get(p as usize)?.text, offset);
-            Some((with_leaf(&start, p, offset), view.para(p)?.caret_on(offset, row)?.rect))
+            let (x, y) = (f64::from(x), f64::from(y));
+            let on = |m: Margin| {
+                let start = m.start();
+                let view = View::of(&self.core, node, page, &m, &out.rect)?;
+                let (p, offset, row) = view.hit(x, y)?;
+                let offset = whole(&container(&self.core, &start).ok()?.get(p as usize)?.text, offset);
+                Some((with_leaf(&start, p, offset), view.para(p)?.caret_on(offset, row)?.rect))
+            };
+            // 표 위를 눌렀으면 그 칸이다. 그 칸의 글을 읽지 못하면 머리말의 가장 가까운 글로 간다.
+            glyphs::margin_cell_at(node, x, y).and_then(|c| on(Margin { cell: Some(c), ..m })).or_else(|| on(m))
         });
         let (pos, rect) = match hit {
             Some((pos, rect)) => (pos, Some(rect)),

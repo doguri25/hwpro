@@ -2,7 +2,7 @@
 // 한컴 글쇠 의도 처리, 금 끌기 결과 보내기. 부품을 모른다: 편집 세션·표 세션과 알림 고리(`TableHost`)만 받는다.
 import type { BackendError } from '../backend';
 import type { EditorSession } from '../edit/editor.svelte';
-import { refusedIn } from '../edit/zoneText';
+import { refusedIn, ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, type Grid } from './grid';
 import { parseTableCmdParts, toEdit, type TableCmd, type TableGroup } from './tableCmds';
@@ -107,11 +107,11 @@ export function cellReady(host: TableHost, here: TextPos | null): Promise<unknow
   return host.tables.whenKnown(here, host.editor.revision);
 }
 
-/** 커서가 머리말·꼬리말·각주면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 고칠 수 없다. */
+/** 커서가 머리말·꼬리말·각주면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 표의 줄과 칸을 고칠 수 없다. */
 function refusedInZone(host: TableHost): boolean {
   const zone = host.editor.zoneKind;
   if (!zone) return false;
-  host.say(refusedIn(zone, 'table'));
+  host.say(host.editor.inMarginCell ? ZONE_TEXT.tableShape : refusedIn(zone, 'table'));
   return true;
 }
 
@@ -204,6 +204,11 @@ function dropTextSelection(host: TableHost): Promise<void> {
 export function tableKey(host: TableHost, it: TableIntent): Promise<void> | false {
   const { tables, editor: ed } = host;
   const done = (p: Promise<unknown> = Promise.resolve()) => p.then(() => {});
+  // 머리말·꼬리말에 놓인 표: Tab만 듣고 나머지는 까닭을 말한다.
+  if (ed.inMarginCell && it.kind !== 'nextCell' && it.kind !== 'prevCell') {
+    host.say(ZONE_TEXT.tableShape);
+    return done();
+  }
   switch (it.kind) {
     case 'nextCell':
     case 'prevCell': {
@@ -214,15 +219,21 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
       const from = a && g ? cellAt(g, a.at.row, a.at.col) : null;
       if (from) void ed.caretAt(from.start);
       // 커서가 옮겨지는 중이면 칸 안에 놓일 수 있다: 제 차례에 본다.
-      if (!ed.inCell && ed.quiet) return false;
+      if (!ed.inCell && !ed.inMarginCell && ed.quiet) return false;
       // 옮길 칸은 줄 차례의 커서와 그때의 표 정보로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게
       // Tab을 여러 번), 줄을 막 넣었으면 새 칸의 표 정보가 올 때까지 기다린다. 뒤에 친 글은 옮긴 칸에 들어간다.
       let after: Promise<unknown> = Promise.resolve();
+      let beside: TextPos | null = null;
       return done(
         ed
           .inTurn(
-            (here) => cellReady(host, here),
+            async (here) => {
+              if (here && ed.inMarginCell) beside = await ed.marginCellBeside(here, dir);
+              else await cellReady(host, here);
+            },
             (here) => {
+              // 머리말·꼬리말의 표는 마지막 칸에서도 줄을 넣지 않는다.
+              if (ed.inMarginCell) return void (beside && (after = ed.caretAt(beside)));
               // 그사이 커서가 표 밖에 놓였으면 보통 Tab이다. Shift+Tab은 아무것도 하지 않는다.
               if (!ed.inCell) return void (dir === 1 && ed.dispatch({ kind: 'type', text: '\t' }));
               const c = caretCell(host, here);

@@ -46,6 +46,33 @@ async function setup(opts: { lock?: boolean; fake?: FakeBackend } = {}) {
 }
 
 describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
+  test('머리말에 놓인 표: Tab은 옆 칸으로 가고 끝에서는 그대로다. 줄과 칸은 고치지 않는다', async () => {
+    const { fake, docId, editor, host, said, edits } = await setup();
+    fake.setMargin(docId, 'header', { paras: ['머리말'] });
+    fake.setMarginCells(docId, 'header', [['가나'], ['다라'], ['']]);
+    expect(await editor.enterZone(0, 'header', { x: 300 + 11, y: 30 })).toBe('in');
+    const at = () => editor.caret && [editor.caret.zone, editor.caret.pos.cell.length, editor.caret.pos.cell[1]?.cell, editor.caret.pos.offset];
+    expect(at()).toEqual(['header', 2, 0, 1]);
+    expect([editor.inMarginCell, editor.inCell, editor.zone?.which]).toEqual([true, false, 'header']);
+    await tableKey(host, { kind: 'prevCell' });
+    expect(at()).toEqual(['header', 2, 0, 1]);
+    // 빠르게 이어 누른 Tab과 그 뒤에 친 글: 글은 옮긴 칸에 들어간다.
+    void tableKey(host, { kind: 'nextCell' });
+    void tableKey(host, { kind: 'nextCell' });
+    editor.dispatch({ kind: 'type', text: '마' });
+    await editor.idle();
+    expect(fake.marginTextOf(docId, 'headerCell2')).toEqual(['마']);
+    await tableKey(host, { kind: 'nextCell' });
+    expect(at()).toEqual(['header', 2, 2, 1]);
+    await tableKey(host, { kind: 'prevCell' });
+    expect(at()).toEqual(['header', 2, 1, 0]);
+    for (const kind of ['insertRowBelow', 'selectCell', 'openInsertList', 'openDeleteList'] as const) await tableKey(host, { kind });
+    expect(await runTable(host, { name: '줄아래' })).toBe(false);
+    expect(said).toEqual(Array(5).fill(ZONE_TEXT.tableShape));
+    expect(edits()).toHaveLength(1);
+    expect(editor.zone?.which).toBe('header');
+  });
+
   test('표 명령은 기다리지 않고 까닭을 말하고, 칸 글쇠는 받지 않는다', async () => {
     const { fake, docId, editor, host, said, edits } = await setup();
     fake.setMargin(docId, 'header', { paras: ['머리말'] });

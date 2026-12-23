@@ -10,6 +10,8 @@
 //!   한다(N5 ⑤).
 //! - `zone_typed`: `zone_edits`와 같되 넣은 글자를 같은 묶음에서 굵고 크게 한다(N5 ⑤).
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
+//! - `margin_cells`·`margin_cell_long`·`margin_cell_formats`: 머리말·꼬리말에 바로 놓인 표마다 글이 있는 첫 칸에 글자 하나를, 따로 줄이
+//!   느는 긴 글과 새 문단 둘을 넣고, 따로 글을 크고 굵고 오른쪽으로 한다. `zone_edits`와 같은 것을 본다(14절).
 //! - `note_edits`: 문서마다 첫 각주에 글자 하나를, 따로 긴 글을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 그 각주를 누르면 그
 //!   자리로 가는지, 글자 하나를 넣은 뒤 그 쪽 각주들의 번호와 글이 제 모양으로 남는지도 본다(N6 ①).
 //! - `note_formats`: 문서마다 첫 각주의 첫 문단을 굵게 하고, 따로 크고 붉고 가운데로 하고, 따로 글자 하나를 넣어 굵고 크게 한다(N6 ③).
@@ -29,7 +31,8 @@
 //!   지금 제품의 길과, 고치기 직전에 구역의 봉인을 떼는 길을 나란히 본다.
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
-//! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
+//! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. `BITGEUL_ZONE_LIST=1`이면 잰 문서의
+//! 번호를 찍는다(골라 다시 돌릴 때 쓴다). 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번과 숫자만 찍는다.
 #![cfg(feature = "testkit")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -987,6 +990,47 @@ struct Edited {
     objects: (usize, usize),
     /// 고친 문단 가운데 표·그림·글상자 따위를 품은 것(앞 40쪽 밖일 수도 있다).
     hosts: usize,
+    /// 고치기 전과 고친 뒤 앞 40쪽에 그려진 글자 수.
+    glyphs: (usize, usize),
+    /// 저장본에서 자기 바이트가 받은 것과 달라진 마디(문단, 칸 머리, 표 머리)의 종류와 수. 고친 문단도 센다.
+    nodes: BTreeMap<String, usize>,
+}
+
+/// 앞 40쪽에 그려진 글자 수.
+fn glyphs(e: &DocEngine) -> usize {
+    shown(e).1.iter().flatten().map(|g| g.0.chars().count()).sum()
+}
+
+/// 두 단위의 나무를 나란히 걸으며 자기 바이트가 다른 마디를 센다. 자식 수가 다르면 하나로 세고 더 내려가지 않는다.
+fn changed_nodes(o: &[u8], x: &[u8], hwpx: bool, out: &mut BTreeMap<String, usize>) {
+    fn walk(o: &[u8], a: &Node, x: &[u8], b: &Node, hwpx: bool, out: &mut BTreeMap<String, usize>) {
+        if o.get(a.span()) == x.get(b.span()) {
+            return;
+        }
+        let own = |u: &[u8], n: &Node| n.own().flat_map(|r| u[r.clone()].iter().copied()).collect::<Vec<u8>>();
+        let (p, q) = (own(o, a), own(x, b));
+        let kind = format!("{:?} {}", a.kind, a.label);
+        if p != q {
+            // XML은 조각이 짝을 이루지 않으므로 줄 배치만 다른지는 하위 나무째로 본다.
+            let layout = if hwpx { same_node(&o[a.span()], &x[b.span()], true) } else { same_node(&p, &q, false) };
+            let why = match (layout, hwpx) {
+                (true, _) => "줄 배치나 id만".to_string(),
+                (false, true) => why_node(&p, &q, true),
+                (false, false) => why_node(&p, &q, false),
+            };
+            *out.entry(format!("{kind}: {why}")).or_default() += 1;
+        }
+        if a.children().count() != b.children().count() {
+            *out.entry(format!("{kind}: 자식 수")).or_default() += 1;
+            return;
+        }
+        a.children().zip(b.children()).for_each(|(c, d)| walk(o, c, x, d, hwpx, out));
+    }
+    let tree = |u: &[u8]| if hwpx { hwpx_tree(std::str::from_utf8(u).ok()?) } else { hwp_tree(u) };
+    match (tree(o), tree(x)) {
+        (Some(a), Some(b)) => walk(o, &a, x, &b, hwpx, out),
+        _ => *out.entry("나무를 세우지 못함".into()).or_default() += 1,
+    }
 }
 
 /// 그 자리의 문단(머리말·꼬리말·각주 안)이 표·그림·글상자·수식·양식을 품었는가.
@@ -999,7 +1043,15 @@ fn hosts_object(e: &DocEngine, at: &TextPos) -> bool {
     let object = |c: &Control| {
         matches!(c, Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_) | Control::Form(_))
     };
-    inside.get(at.cell[0].para as usize).is_some_and(|p| p.controls.iter().any(object))
+    let mut host = inside.get(at.cell[0].para as usize);
+    for (up, step) in at.cell.iter().zip(at.cell.iter().skip(1)) {
+        let _ = up;
+        host = host.and_then(|p| match p.controls.get(step.control as usize)? {
+            Control::Table(t) => t.cells.get(step.cell as usize)?.paragraphs.get(step.para as usize),
+            _ => None,
+        });
+    }
+    host.is_some_and(|p| p.controls.iter().any(object))
 }
 
 /// 고칠 문단의 처음과 끝.
@@ -1037,8 +1089,8 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     if spots.is_empty() {
         return None;
     }
-    let before = objects(&e);
-    let mut out = Edited { spots: spots.len(), objects: (before, before), ..Edited::default() };
+    let (before, letters) = (objects(&e), glyphs(&e));
+    let mut out = Edited { spots: spots.len(), objects: (before, before), glyphs: (letters, letters), ..Edited::default() };
     for (start, end) in spots {
         let (empty, host) = (start == end, hosts_object(&e, &start));
         let (t, rev) = (Instant::now(), e.revision());
@@ -1060,7 +1112,7 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     if out.done == 0 {
         return Some(out);
     }
-    out.objects.1 = objects(&e);
+    (out.objects.1, out.glyphs.1) = (objects(&e), glyphs(&e));
     let saved = match save(&mut e) {
         Ok(x) => x,
         Err(_) => {
@@ -1079,6 +1131,7 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     let hwpx = o.starts_with(b"PK");
     let (a, b) = (unit_bytes(o, hwpx)?.concat(), unit_bytes(&saved, hwpx)?.concat());
     out.units = a.len().abs_diff(b.len()) + a.iter().zip(&b).filter(|(a, b)| a != b).count();
+    a.iter().zip(&b).for_each(|(a, b)| changed_nodes(a, b, hwpx, &mut out.nodes));
     let mut again = DocEngine::open(&saved).ok()?;
     let walks = |e: &DocEngine| (note_walk(e.core_for_test()), note_format_walk(e.core_for_test()));
     out.text_differs = walks(&again) != walks(&e);
@@ -1137,6 +1190,72 @@ fn zone_typed() {
     });
 }
 
+// ---- 머리말·꼬리말 안 표의 칸 ----
+
+/// 머리말·꼬리말에 바로 놓인 표마다 글이 있는 첫 칸 문단 하나(없으면 첫 칸의 첫 문단).
+fn margin_cell_spots(e: &mut DocEngine) -> Vec<Spot> {
+    let mut spots = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            for (c, ctrl) in para.controls.iter().enumerate() {
+                let Some((_, _, inside)) = head_foot(ctrl) else { continue };
+                for (q, host) in inside.iter().enumerate() {
+                    for (t, x) in host.controls.iter().enumerate() {
+                        let Control::Table(table) = x else { continue };
+                        let mut all = table.cells.iter().enumerate().flat_map(|(k, cell)| cell.paragraphs.iter().enumerate().map(move |(i, x)| (k, i, x)));
+                        let Some((k, i, x)) = all.clone().find(|(_, _, x)| !x.text.trim().is_empty()).or_else(|| all.next()) else { continue };
+                        let step = |control: usize, cell: usize, para: usize| CellStep { control: control as u32, cell: cell as u32, para: para as u32 };
+                        let start = TextPos { section: s as u32, para: p as u32, offset: 0, cell: vec![step(c, 0, q), step(t, k, i)] };
+                        let end = TextPos { offset: x.text.chars().count() as u32, ..start.clone() };
+                        spots.push((start, end));
+                    }
+                }
+            }
+        }
+    }
+    spots
+}
+
+#[test]
+#[ignore = "머리말 안 표 칸 표본: release로 --ignored"]
+fn margin_cells() {
+    print_edits("머리말 안 표 칸에 글자 넣기", |o, _| {
+        edit_spots(&o, margin_cell_spots, |start, end| {
+            let at = TextPos { offset: end.offset.min(1), ..start };
+            vec![EditCmd::InsertText { at, text: "가".into() }]
+        })
+    });
+}
+
+#[test]
+#[ignore = "머리말 안 표 칸 표본: release로 --ignored"]
+fn margin_cell_long() {
+    print_edits("머리말 안 표 칸에 긴 글과 새 문단", |o, _| {
+        edit_spots(&o, margin_cell_spots, |start, end| {
+            vec![
+                EditCmd::InsertText { at: end.clone(), text: "머리말 칸의 글이 길어지면 줄이 늘고 칸이 커진다 ".repeat(4) },
+                EditCmd::SplitParagraph { at: end },
+                EditCmd::SplitParagraph { at: start },
+            ]
+        })
+    });
+}
+
+#[test]
+#[ignore = "머리말 안 표 칸 표본: release로 --ignored"]
+fn margin_cell_formats() {
+    print_edits("머리말 안 표 칸의 글을 크고 굵고 오른쪽으로", |o, _| {
+        edit_spots(&o, margin_cell_spots, |start, end| {
+            let right = ParaProps { align: Some(Align::Right), ..ParaProps::default() };
+            let props = CharProps { bold: Some(true), size: Some(1730), ..CharProps::default() };
+            vec![
+                EditCmd::FormatParas { start: start.clone(), end: end.clone(), props: right },
+                EditCmd::FormatChars { start, end, props },
+            ]
+        })
+    });
+}
+
 fn print_edits(what: &str, doc: fn(Vec<u8>, bool) -> Option<Edited>) {
     for (ext, hwpx) in EXTS {
         eprintln!("== {what}");
@@ -1149,6 +1268,9 @@ fn print_docs(part: &str, docs: &[(usize, Edited)]) {
     let sum = |f: fn(&Edited) -> usize| docs.iter().map(|(_, d)| f(d)).sum::<usize>();
     let edited = n(|d| d.done > 0);
     eprintln!("  {part}: 있는 문서 {}, 고친 문서 {}", docs.len(), pct(edited, docs.len()));
+    if std::env::var_os("BITGEUL_ZONE_LIST").is_some() {
+        eprintln!("  있는 문서의 번호 {:?}", docs.iter().map(|(i, _)| i).collect::<Vec<_>>());
+    }
     eprintln!("  {part} 수 {}, 고친 것 {}", sum(|d| d.spots), pct(sum(|d| d.done), sum(|d| d.spots)));
     let mut why: BTreeMap<&str, usize> = BTreeMap::new();
     docs.iter().flat_map(|(_, d)| &d.refused).for_each(|w| *why.entry(w).or_default() += 1);
@@ -1165,6 +1287,12 @@ fn print_docs(part: &str, docs: &[(usize, Edited)]) {
     eprintln!("  고친 것보다 많은 본문 단위가 달라진 문서(번호, 고친 것, 달라진 단위) {spread:?}");
     let fewer: Vec<_> = docs.iter().filter(|(_, d)| d.objects.1 < d.objects.0).map(|(i, d)| (*i, d.objects.0, d.objects.1)).collect();
     eprintln!("  표·그림을 품은 문단을 고친 것 {}, 고친 뒤 화면의 개체가 준 문서(번호, 앞, 뒤) {fewer:?}", sum(|d| d.hosts));
+    let lost: Vec<_> = docs.iter().filter(|(_, d)| d.glyphs.1 < d.glyphs.0).map(|(i, d)| (*i, d.glyphs.0, d.glyphs.1)).collect();
+    eprintln!("  고친 뒤 화면의 글자가 준 문서(번호, 앞, 뒤) {lost:?}");
+    let mut nodes: BTreeMap<&str, usize> = BTreeMap::new();
+    docs.iter().flat_map(|(_, d)| &d.nodes).for_each(|(k, n)| *nodes.entry(k).or_default() += n);
+    eprintln!("  저장본에서 달라진 마디:");
+    nodes.iter().for_each(|(k, n)| eprintln!("    {n} {k}"));
     let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
     eprintln!("  고치기 {}, 되돌리기 {}", times(|t| t.0), times(|t| t.1));
     for (i, d) in docs {

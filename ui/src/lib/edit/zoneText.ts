@@ -4,6 +4,9 @@ import type { Caret, CaretZone, MarginKind, NoNote, ZoneInfo } from '../protocol
 /** 커서가 표 칸 안인가. 머리말·꼬리말·각주 자리도 `cell`이 한 걸음 있어 `cell`만으로는 표 칸과 가를 수 없다. */
 export const inTableCell = (c: Caret | null | undefined): boolean => !!c && !c.zone && c.pos.cell.length > 0;
 
+/** 커서가 머리말·꼬리말에 놓인 표의 칸 안인가: 머리말 걸음 뒤에 표 걸음이 하나 더 있다. */
+export const inMarginCell = (c: Caret | null | undefined): boolean => (c?.zone === 'header' || c?.zone === 'footer') && c.pos.cell.length > 1;
+
 export const MARGIN_NAMES: Readonly<Record<MarginKind, string>> = { header: '머리말', footer: '꼬리말' };
 
 /** 띠의 단추. */
@@ -47,6 +50,7 @@ export const ZONE_TEXT = {
   commandHints: { oddEven: '홀수 쪽과 짝수 쪽을 따로', firstHidden: '구역의 첫 쪽에서 감추기', page: '커서 자리에 지금 쪽 번호', pages: '커서 자리에 전체 쪽수', drop: '여기서 지우고 본문으로' },
   // ---- 그 안에서 아직 안 되는 일 ----
   table: '머리말·꼬리말에서는 아직 표를 넣거나 고칠 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
+  tableShape: '머리말·꼬리말에 든 표는 아직 칸의 글과 모양만 고칠 수 있습니다. 줄과 칸은 바꿀 수 없습니다.',
   picture: '머리말·꼬리말에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   style: '머리말·꼬리말에는 아직 스타일을 입힐 수 없습니다. 글자와 문단 모양은 바꿀 수 있습니다.',
   pageBreak: '머리말·꼬리말에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',

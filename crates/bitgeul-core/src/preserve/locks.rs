@@ -174,13 +174,14 @@ impl ParaLock {
 }
 
 impl UnitLock {
-    /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길). 머리말·꼬리말의 글은 컨트롤만 보고 안쪽 문단은 보지 않는다.
+    /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길). 머리말·꼬리말의 글(그 안의 표 칸도)은 컨트롤만 보고 안쪽 문단은
+    /// 보지 않는다: 병합이 그 컨트롤을 하위 나무째 받는다.
     pub(crate) fn locked_at(&self, cell: &[CellStep], need: Need) -> bool {
         match self {
             UnitLock::Open => false,
             UnitLock::Locked => true,
             UnitLock::Inner(u) => match cell {
-                [step] if need == Need::Text && u.heads.contains(&step.control) => false,
+                [step, ..] if need == Need::Text && u.heads.contains(&step.control) => false,
                 _ => !u.root.descend(cell).is_some_and(|p| p.opens(need)),
             },
         }

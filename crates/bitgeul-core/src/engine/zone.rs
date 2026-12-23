@@ -7,6 +7,9 @@
 //! 머리말·꼬리말은 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동·글·모양 물음(`caret/zone.rs`, `format_state.rs`)을 받는다.
 //! 각주는 글 명령(N6 ①)과 모양 명령(N6 ③), 커서·선택·이동·글·모양 물음(`caret/note.rs`, `format_state.rs`)을 받는다. 각주 첫 문단은
 //! 번호가 글 앞에 있어 그 뒤(`floor`)부터가 글 자리다.
+//!
+//! 머리말·꼬리말에 바로 놓인 표의 칸(14절)은 걸음이 둘이다: `[머리말 걸음, 표 걸음]`. 머리말 글과 같은 명령을 받되, 머리말을 통째로
+//! 가리키는 지우기·홀짝과 표 구조·칸 채우기 명령은 받지 않는다. 더 깊은 칸은 글 자리가 아니다.
 
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::paragraph::Paragraph;
@@ -25,39 +28,48 @@ pub(crate) enum Zone {
     Header,
     Footer,
     Footnote,
+    /// 머리말·꼬리말에 바로 놓인 표의 칸(한 겹). 길은 `[머리말 걸음, 표 걸음]`.
+    HeaderCell,
+    FooterCell,
 }
 
 /// 자리의 종류와 그 자리가 든 문단 목록. 마지막 걸음의 문단이 있는지와 `offset`은 보지 않는다(부르는 쪽이 본다).
-/// 없는 구역·문단·컨트롤·칸이거나 글 자리가 아닌 컨트롤(그림·글상자 따위)이면 `BAD_POSITION`, 받지 않는 자리(미주, 머리말·각주
-/// 안의 표, 칸 안의 각주)면 `ZONE_UNSUPPORTED`.
+/// 없는 구역·문단·컨트롤·칸이거나 글 자리가 아닌 컨트롤(그림·글상자 따위)이면 `BAD_POSITION`, 받지 않는 자리(미주, 각주
+/// 안의 표, 머리말 안 표의 칸보다 깊은 곳, 칸 안의 각주)면 `ZONE_UNSUPPORTED`.
 fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Paragraph]), EngineError> {
     let bad = EngineError::bad_position;
     let mut paras = core.document().sections.get(pos.section as usize).ok_or_else(bad)?.paragraphs.as_slice();
     let mut at = pos.para;
     let mut zone = Zone::Body;
-    for (i, step) in pos.cell.iter().enumerate() {
+    for step in &pos.cell {
         let control = paras.get(at as usize).and_then(|p| p.controls.get(step.control as usize)).ok_or_else(bad)?;
         let (kind, inner) = match control {
             Control::Table(t) => {
+                zone = match zone {
+                    Zone::Body | Zone::Cell => Zone::Cell,
+                    Zone::Header => Zone::HeaderCell,
+                    Zone::Footer => Zone::FooterCell,
+                    Zone::Footnote | Zone::HeaderCell | Zone::FooterCell => return Err(EngineError::zone_unsupported()),
+                };
                 paras = &t.cells.get(step.cell as usize).ok_or_else(bad)?.paragraphs;
                 at = step.para;
-                zone = Zone::Cell;
                 continue;
             }
             Control::Header(h) => (Zone::Header, &h.paragraphs),
             Control::Footer(f) => (Zone::Footer, &f.paragraphs),
             Control::Footnote(n) => (Zone::Footnote, &n.paragraphs),
             Control::Endnote(_) => return Err(EngineError::zone_unsupported()),
-            _ => return Err(bad()),
+            _ if matches!(zone, Zone::Body | Zone::Cell) => return Err(bad()),
+            _ => return Err(EngineError::zone_unsupported()),
         };
-        // 이 자리는 본문 문단에 바로 붙은 컨트롤의 글이고, 그 안으로 더 들어가지 않는다.
-        if i > 0 || pos.cell.len() > 1 {
+        // 이 자리는 본문 문단에 바로 붙은 컨트롤의 글이다.
+        if zone != Zone::Body {
             return Err(EngineError::zone_unsupported());
         }
         if step.cell != 0 {
             return Err(bad());
         }
-        return Ok((kind, inner));
+        (zone, paras, at) = (kind, inner, step.para);
     }
     Ok((zone, paras))
 }
@@ -76,8 +88,8 @@ pub(crate) fn paragraphs<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'
 pub(crate) fn caret_zone(core: &DocumentCore, pos: &TextPos) -> Option<CaretZone> {
     match zone_of(core, pos).ok()? {
         Zone::Body | Zone::Cell => None,
-        Zone::Header => Some(CaretZone::Header),
-        Zone::Footer => Some(CaretZone::Footer),
+        Zone::Header | Zone::HeaderCell => Some(CaretZone::Header),
+        Zone::Footer | Zone::FooterCell => Some(CaretZone::Footer),
         Zone::Footnote => Some(CaretZone::Footnote),
     }
 }
@@ -109,19 +121,21 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         return true;
     }
     match cmd {
-        // 글 고치기: 머리말·꼬리말(N5 ②)과 각주(N6 ①). 글자·문단 모양: 머리말·꼬리말(N5 ⑤)과 각주(N6 ③). 저장 검증이 안쪽 모양까지
-        // 견준다(`preserve::note_format_walk`).
+        // 글 고치기: 머리말·꼬리말(N5 ②)과 각주(N6 ①), 머리말 안 표의 칸(14절). 글자·문단 모양: 머리말·꼬리말(N5 ⑤)과 각주(N6 ③),
+        // 그 칸. 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`).
         EditCmd::InsertText { .. }
         | EditCmd::DeleteRange { .. }
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
         | EditCmd::JoinWithPrevious { .. }
         | EditCmd::FormatChars { .. }
-        | EditCmd::FormatParas { .. } => matches!(zone, Zone::Header | Zone::Footer | Zone::Footnote),
-        // 쪽 번호 필드, 지우기, 홀짝(N5 ④).
-        EditCmd::InsertZoneField { .. }
-        | EditCmd::DropZone { .. }
-        | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
+        | EditCmd::FormatParas { .. } => !matches!(zone, Zone::Body | Zone::Cell),
+        // 쪽 번호 필드(N5 ④). 머리말 안 표의 칸에도 넣는다.
+        EditCmd::InsertZoneField { .. } => {
+            matches!(zone, Zone::Header | Zone::Footer | Zone::HeaderCell | Zone::FooterCell)
+        }
+        // 지우기, 홀짝(N5 ④): 머리말을 통째로 가리킨다.
+        EditCmd::DropZone { .. } | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
         // 각주 안에서 그 각주를 통째로 지운다(N6 ②).
         EditCmd::DropNote { .. } => zone == Zone::Footnote,
         // 본문에만 넣는다.
@@ -162,7 +176,7 @@ pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineErro
     for pos in edit::positions(cmd).iter().chain(target.as_ref()) {
         let (zone, paras) = locate(core, pos)?;
         if !allows(zone, cmd)
-            || (!any && matches!(zone, Zone::Header | Zone::Footer) && !zone_edit::is_first(core, pos))
+            || (!any && zone_edit::is_margin(core, pos) && !zone_edit::is_first(core, pos))
             || (zone == Zone::Footnote && !matches!(cmd, EditCmd::DropNote { .. }) && touches_object(paras, cmd))
         {
             return Err(EngineError::zone_unsupported());
@@ -214,13 +228,14 @@ mod tests {
                 (ZoneSpot::Header, Zone::Header, Some(CaretZone::Header), "머리말 글"),
                 (ZoneSpot::Footer, Zone::Footer, Some(CaretZone::Footer), "꼬리말 글"),
                 (ZoneSpot::Footnote, Zone::Footnote, Some(CaretZone::Footnote), "  각주 글"),
+                (ZoneSpot::TableInHeader, Zone::HeaderCell, Some(CaretZone::Header), "칸1"),
             ] {
                 let pos = at(spot, &core);
                 assert_eq!(zone_of(&core, &pos), Ok(zone), "{spot:?} hwpx={hwpx}");
                 assert_eq!(caret_zone(&core, &pos), shown, "{spot:?} hwpx={hwpx}");
                 assert_eq!(paragraphs(&core, &pos).unwrap()[0].text, text, "{spot:?} hwpx={hwpx}");
             }
-            for spot in [ZoneSpot::Endnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell] {
+            for spot in [ZoneSpot::Endnote, ZoneSpot::NoteInCell] {
                 let pos = at(spot, &core);
                 assert_eq!(zone_of(&core, &pos).unwrap_err().code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
                 assert_eq!(caret_zone(&core, &pos), None, "{spot:?} hwpx={hwpx}");

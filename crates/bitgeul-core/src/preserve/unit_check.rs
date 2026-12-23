@@ -15,7 +15,12 @@
 //! 줄 배치 말고) O = R0'인 자기 부분에서 R1과 같아야 하며(고친 마디), 자식으로 내려간다. 칸 목록은 편집 지도로 짝짓고
 //! (새 문단은 병합본 = R1), 지도에 없는 원본 문단은 O = R0' 하위 나무째여야 한다. 짝 없는 컨트롤·캡션·짝 없는 목록은
 //! 병합본 = O여야 한다. 다만 정해 둔 종류의 컨트롤(`Trees::plain`: 구역 정의, 단 정의, 머리말, 꼬리말, 각주, 쪽 번호 위치,
-//! 감추기, 새 번호. 두 번째 바퀴 N3)은 O = R0' 하위 나무째일 때 병합본 = R1 하위 나무도 받는다.
+//! 감추기, 새 번호. 두 번째 바퀴 N3)은 O = R0' 하위 나무째일 때 병합본 = R1 하위 나무도 받는다. 이렇게 받은 것 안에서도 R1이 R0'와
+//! 줄 배치까지 같은 마디(고치지 않은 문단과 칸)는 병합본이 O와 바이트까지 같아야 한다(14절. 본문 폭이 바뀐 구역은 병합이 줄
+//! 배치를 다시 맞추므로 보지 않는다). 문단 수가 달라진 목록은 앞에서 이어 같은 것과 뒤에서 이어 같은 것만 본다.
+//!
+//! 머리말·꼬리말 안의 개체(14절, hwpx만): 그림 같은 개체 때문에 O ≠ R0'인 머리말·꼬리말은 개체를 도려낸 넷이 앞 문단의 규칙을 모두
+//! 지키고, 도려낸 개체의 수가 넷 다 같으며, 저마다 병합본 = O(바이트까지)이고 R1 = R0'(줄 배치까지)일 때 받는다.
 //!
 //! 머리말·꼬리말의 자동 번호(두 번째 바퀴 N5-2, hwp만): 그 안 `atno`의 번호 값 두 바이트를 비우면 O = R0'이고 병합본 = R1인
 //! 머리말·꼬리말도 받는다. 다만 원본에 있던 번호의 값 = 원본의 값, 그 밖(새로 넣은 번호)의 값 = R1의 값이어야 한다. 원본에
@@ -107,7 +112,8 @@ trait Units {
     /// 단위 둘이 줄 배치를 가려 같은가. `r1`이면 한쪽이 R1 단위다.
     fn eq(&self, a: &Self::Buf, b: &Self::Buf, r1: bool) -> bool;
     /// `Inner` 단위(병합본 ≠ O): 구조가 틀리면 `Err`, 밖이 O와 다르면 `Ok(false)`.
-    fn inner(&self, o: &Self::Buf, inner: &InnerUnit, r: &Self::Buf, x: &Self::Buf, at: UnitAt<'_>)
+    /// `wide`는 본문 폭이 바뀐 구역인가.
+    fn inner(&self, o: &Self::Buf, inner: &InnerUnit, r: &Self::Buf, x: &Self::Buf, at: UnitAt<'_>, wide: bool)
         -> Result<bool, ()>;
     /// 용지 값만 심은 단위인가. `h0`은 R0' 단위의 해시.
     fn planted(&self, o: &Self::Buf, r: &Self::Buf, x: &Self::Buf, h0: &UnitHash) -> bool;
@@ -189,7 +195,7 @@ fn check_section<U: Units>(
                         UnitLock::Locked => false,
                         UnitLock::Inner(inner) => {
                             let at = UnitAt { section, para: n32(oi), journal };
-                            u.inner(o, inner, r, x, at).map_err(|()| st(i))?
+                            u.inner(o, inner, r, x, at, wide).map_err(|()| st(i))?
                         }
                     }
                 }
@@ -298,6 +304,14 @@ trait Trees {
     fn numbers_ok(&self, _n: Four<'_>) -> bool {
         false
     }
+    /// R1의 하위 나무가 R0'와 줄 배치까지 같은가(고치지 않은 마디). `own`이면 자기 부분만 본다.
+    fn untouched(&self, b: &Node, r: &Node, own: bool) -> bool;
+    /// 병합본의 하위 나무가 O와 바이트까지 같은가. `own`이면 자기 부분만 본다.
+    fn exact(&self, x: &Node, o: &Node, own: bool) -> bool;
+    /// 개체를 도려낸 머리말·꼬리말 마디가 규칙을 지키고 개체는 원본 그대로인가. 개체를 다르게 쓰는 형식(hwpx)에만 있다.
+    fn objects_ok(&self, _n: Four<'_>, _at: UnitAt<'_>, _wide: bool) -> bool {
+        false
+    }
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -337,6 +351,8 @@ struct Walk<'a, T> {
     at: UnitAt<'a>,
     /// ③(기준의 `ext_payload`): 문단 자기 부분에 `Trees::ext_own_ok`도 받는다.
     ext: bool,
+    /// 본문 폭이 바뀐 구역(줄 배치를 다시 맞춘다).
+    wide: bool,
 }
 
 impl<T: Trees> Walk<'_, T> {
@@ -372,7 +388,12 @@ impl<T: Trees> Walk<'_, T> {
             });
             match table {
                 Some((k, tl)) => self.table(c, k, tl, path),
-                None => self.same_o(c) || self.t.page_ok(c) || self.plain(c) || self.t.numbers_ok(c),
+                None => {
+                    self.same_o(c)
+                        || self.t.page_ok(c)
+                        || ((self.plain(c) || self.t.numbers_ok(c)) && self.kept(c))
+                        || self.t.objects_ok(c, self.at, self.wide)
+                }
             }
         })
     }
@@ -382,6 +403,28 @@ impl<T: Trees> Walk<'_, T> {
         [(n.o, Who::O), (n.b, Who::B), (n.r, Who::R), (n.x, Who::X)].iter().all(|(c, w)| self.t.plain(c, *w))
             && self.t.span_eq(n.o, Who::O, n.b, Who::B)
             && self.t.span_eq(n.x, Who::X, n.r, Who::R)
+    }
+
+    /// 하위 나무째 받은 컨트롤 안: 고치지 않은 마디가 원본 바이트 그대로인가.
+    fn kept(&self, n: Four<'_>) -> bool {
+        if self.wide {
+            return true;
+        }
+        if self.t.untouched(n.b, n.r, false) {
+            return self.t.exact(n.x, n.o, false);
+        }
+        if n.same_kids() {
+            return n.kids().all(|c| self.kept(c)) && (!self.t.untouched(n.b, n.r, true) || self.t.exact(n.x, n.o, true));
+        }
+        let kids = |n: &'_ Node| n.children().cloned().collect::<Vec<Node>>();
+        let (o, b, r, x) = (kids(n.o), kids(n.b), kids(n.r), kids(n.x));
+        if n.r.kind != Kind::List || o.len() != b.len() || r.len() != x.len() {
+            return true;
+        }
+        let front = b.iter().zip(&r).take_while(|(b, r)| self.t.untouched(b, r, false)).count();
+        let back = b.iter().rev().zip(r.iter().rev()).take(b.len().min(r.len()) - front);
+        let back = back.take_while(|(b, r)| self.t.untouched(b, r, false)).count();
+        o.iter().zip(&x).take(front).chain(o.iter().rev().zip(x.iter().rev()).take(back)).all(|(o, x)| self.t.exact(x, o, false))
     }
 
     /// 짝지은 표 마디. `control`은 모형 컨트롤 순번.
@@ -679,7 +722,7 @@ impl Units for HwpUnits {
         hwp_eq(a, b)
     }
 
-    fn inner(&self, o: &[u8], inner: &InnerUnit, r: &[u8], x: &[u8], at: UnitAt<'_>) -> Result<bool, ()> {
+    fn inner(&self, o: &[u8], inner: &InnerUnit, r: &[u8], x: &[u8], at: UnitAt<'_>, wide: bool) -> Result<bool, ()> {
         // 구조: level 열이 0에서 시작해 한 번에 1보다 크게 오르지 않고(`hwp_tree`가 본다), 나무 모양 = R1, 목록 머리 문단 수.
         let first = parse_recs(x).map_err(drop)?.first().map(|r| r.level);
         let (Some(0), Some(xt), Some(rt)) = (first, hwp_tree(x), hwp_tree(r)) else { return Err(()) };
@@ -689,7 +732,7 @@ impl Units for HwpUnits {
         let b: &[u8] = &inner.r0;
         let (Some(ot), Some(bt)) = (hwp_tree(o), hwp_tree(b)) else { return Ok(false) };
         let t = HwpTrees { bufs: [o, b, r, x] };
-        Ok(Walk { t: &t, at, ext: self.ext }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
+        Ok(Walk { t: &t, at, ext: self.ext, wide }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
     }
 
     fn planted(&self, o: &[u8], r: &[u8], x: &[u8], h0: &UnitHash) -> bool {
@@ -755,9 +798,25 @@ impl HwpTrees<'_> {
     fn buf(&self, w: Who) -> &[u8] {
         self.bufs[w as usize]
     }
+
+    /// 하위 나무의 바이트. `own`이면 자기 레코드들만 이은 것.
+    fn bytes(&self, n: &Node, w: Who, own: bool) -> Option<Vec<u8>> {
+        if !own {
+            return self.buf(w).get(n.span()).map(<[u8]>::to_vec);
+        }
+        n.own().map(|r| self.buf(w).get(r.clone())).collect::<Option<Vec<_>>>().map(|v| v.concat())
+    }
 }
 
 impl Trees for HwpTrees<'_> {
+    fn untouched(&self, b: &Node, r: &Node, own: bool) -> bool {
+        matches!((self.bytes(b, Who::B, own), self.bytes(r, Who::R, own)), (Some(p), Some(q)) if p == q)
+    }
+
+    fn exact(&self, x: &Node, o: &Node, own: bool) -> bool {
+        matches!((self.bytes(x, Who::X, own), self.bytes(o, Who::O, own)), (Some(p), Some(q)) if p == q)
+    }
+
     fn own_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who, fields: bool) -> bool {
         matches!((hwp_own(self.buf(wa), a, fields), hwp_own(self.buf(wb), b, fields)), (Some(p), Some(q)) if p == q)
     }
@@ -1013,6 +1072,19 @@ fn hwpx_eq_but_page(a: &str, b: &str, r1: bool) -> bool {
 /// 줄 배치 요소 하나: 그 안 요소마다 (이름, 이름순 속성).
 type Seg = Vec<(String, Vec<(String, String)>)>;
 
+/// 글 안 줄 배치 요소들의 글(차례대로).
+fn hwpx_segs_in(x: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut open = None;
+    for t in scan_tags(x).ok()?.iter().filter(|t| local(t.name(x)) == "linesegarray") {
+        match t.kind {
+            TagKind::Open => open = Some(t.start),
+            _ => out.push(x.get(open.take().unwrap_or(t.start)..t.end)?),
+        }
+    }
+    Some(out)
+}
+
 /// 단위의 줄 배치 요소들: (본문 폭을 따라 다시 접히는 문단마다, 그 밖의 문단 것 차례대로). 다시 접히는 문단은 최상위 `p`와
 /// `p/run/ctrl/footNote/subList/p`다.
 fn hwpx_segs(u: &str) -> Option<(Vec<Vec<Seg>>, Vec<Seg>)> {
@@ -1138,7 +1210,7 @@ impl Units for HwpxUnits<'_> {
         hwpx_eq(a, b, r1)
     }
 
-    fn inner(&self, o: &str, inner: &InnerUnit, r: &str, x: &str, at: UnitAt<'_>) -> Result<bool, ()> {
+    fn inner(&self, o: &str, inner: &InnerUnit, r: &str, x: &str, at: UnitAt<'_>, wide: bool) -> Result<bool, ()> {
         let (Some(xt), Some(rt)) = (hwpx_tree(x), hwpx_tree(r)) else { return Err(()) };
         if !same_shape(&xt, &rt) {
             return Err(());
@@ -1146,7 +1218,7 @@ impl Units for HwpxUnits<'_> {
         let Ok(b) = std::str::from_utf8(&inner.r0) else { return Ok(false) };
         let (Some(ot), Some(bt)) = (hwpx_tree(o), hwpx_tree(b)) else { return Ok(false) };
         let t = HwpxTrees { bufs: [o, b, r, x] };
-        Ok(Walk { t: &t, at, ext: false }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
+        Ok(Walk { t: &t, at, ext: false, wide }.para(Four { o: &ot, b: &bt, r: &rt, x: &xt }, Some(&inner.root), &[]))
     }
 
     fn planted(&self, o: &str, r: &str, x: &str, h0: &UnitHash) -> bool {
@@ -1199,9 +1271,66 @@ impl HwpxTrees<'_> {
     fn buf(&self, w: Who) -> &str {
         self.bufs[w as usize]
     }
+
+    /// 하위 나무의 글. `own`이면 자기 조각들만 이은 것(자식 자리마다 빈 요소를 둔다).
+    fn text(&self, n: &Node, w: Who, own: bool) -> Option<String> {
+        if !own {
+            return self.buf(w).get(n.span()).map(str::to_string);
+        }
+        n.own().map(|r| self.buf(w).get(r.clone())).collect::<Option<Vec<_>>>().map(|v| v.join("<_kid/>"))
+    }
+}
+
+/// `ctrl` 요소 글 하나 → (그 안의 개체 요소를 모두 `<obj/>`로 바꾸고 `p`로 감싼 글, 개체 요소 글들). 표와 `ctrl` 말고 문단 안에
+/// 놓이는 요소가 개체다. 태그만 훑어 가장 바깥 것을 도려낸다.
+fn cut_objects(s: &str) -> Option<(String, Vec<&str>)> {
+    const OBJECTS: [&str; 15] = [
+        "pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "equation", "ole", "chart",
+        "textart", "video", "secPr",
+    ];
+    let (mut text, mut out) = (String::from("<p>"), Vec::new());
+    // 열려 있는 개체의 (시작, 그 안에 더 열린 태그 수)와 그 앞까지 옮긴 자리.
+    let (mut open, mut done): (Option<(usize, usize)>, usize) = (None, 0);
+    for t in scan_tags(s).ok()?.iter() {
+        let end = match (&mut open, t.kind) {
+            (None, TagKind::Close) => None,
+            (None, kind) if OBJECTS.contains(&local(t.name(s))) => {
+                text.push_str(s.get(done..t.start)?);
+                (open, done) = (Some((t.start, 0)), t.start);
+                (kind == TagKind::Empty).then_some(t.end)
+            }
+            (Some((_, 0)), TagKind::Close) => Some(t.end),
+            (Some((_, n)), TagKind::Close) => {
+                *n -= 1;
+                None
+            }
+            (Some((_, n)), TagKind::Open) => {
+                *n += 1;
+                None
+            }
+            _ => None,
+        };
+        if let Some(end) = end {
+            out.push(s.get(open.take()?.0..end)?);
+            text.push_str("<obj/>");
+            done = end;
+        }
+    }
+    text.push_str(s.get(done..)?);
+    text.push_str("</p>");
+    open.is_none().then_some((text, out))
 }
 
 impl Trees for HwpxTrees<'_> {
+    fn untouched(&self, b: &Node, r: &Node, own: bool) -> bool {
+        let (Some(b), Some(r)) = (self.text(b, Who::B, own), self.text(r, Who::R, own)) else { return false };
+        hwpx_eq(&b, &r, true) && matches!((hwpx_segs_in(&b), hwpx_segs_in(&r)), (Some(p), Some(q)) if p == q)
+    }
+
+    fn exact(&self, x: &Node, o: &Node, own: bool) -> bool {
+        matches!((self.text(x, Who::X, own), self.text(o, Who::O, own)), (Some(p), Some(q)) if p == q)
+    }
+
     fn own_eq(&self, a: &Node, wa: Who, b: &Node, wb: Who, fields: bool) -> bool {
         let r1 = wa == Who::R || wb == Who::R;
         let own = |n: &Node, w: Who| -> Option<Vec<Tok>> {
@@ -1249,6 +1378,28 @@ impl Trees for HwpxTrees<'_> {
             }
         }
         kids > 0
+    }
+
+    fn objects_ok(&self, n: Four<'_>, at: UnitAt<'_>, wide: bool) -> bool {
+        let four = [(n.o, Who::O), (n.b, Who::B), (n.r, Who::R), (n.x, Who::X)];
+        let head = |t: &Tok| matches!(t, Tok::Open(n, _) if n == "header" || n == "footer");
+        let heads = four.iter().all(|(c, w)| {
+            self.plain(c, *w) && self.text(c, *w, false).and_then(|s| norm_tokens(&s).ok()).is_some_and(|t| t.iter().any(head))
+        });
+        let Some([o, b, r, x]) = heads.then(|| four.map(|(c, w)| self.buf(w).get(c.span()).and_then(cut_objects))) else { return false };
+        let (Some((ot, oo)), Some((bt, bo)), Some((rt, ro)), Some((xt, xo))) = (o, b, r, x) else { return false };
+        // 개체: 병합본은 원본 바이트 그대로이고, 고치는 동안 바뀌지 않았다.
+        let still = |b: &str, r: &str| hwpx_eq(b, r, true) && matches!((hwpx_segs_in(b), hwpx_segs_in(r)), (Some(p), Some(q)) if p == q);
+        if xo != oo || bo.len() != oo.len() || ro.len() != bo.len() || !bo.iter().zip(&ro).all(|(b, r)| still(b, r)) {
+            return false;
+        }
+        // 나머지: 통째로 받는 컨트롤의 규칙 그대로.
+        let trees = [&ot, &bt, &rt, &xt].map(|s| hwpx_tree(s).and_then(|n| n.children().next().cloned()));
+        let [Some(o), Some(b), Some(r), Some(x)] = trees else { return false };
+        let t = HwpxTrees { bufs: [&ot, &bt, &rt, &xt] };
+        let w = Walk { t: &t, at, ext: false, wide };
+        let n = Four { o: &o, b: &b, r: &r, x: &x };
+        w.plain(n) && w.kept(n)
     }
 
     fn page_ok(&self, n: Four<'_>) -> bool {

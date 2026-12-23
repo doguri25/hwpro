@@ -194,7 +194,12 @@ type MarginSlot = MarginKind | 'headerEven' | 'footerEven';
 const MARGIN_SLOTS = ['header', 'headerEven', 'footer', 'footerEven'] as const;
 /** 각주는 번호가 달린 본문 문단의 컨트롤이다. */
 type NoteSlot = `note${number}`;
-type Slot = MarginSlot | NoteSlot;
+/** 머리말·꼬리말에 놓인 표의 칸(`setMarginCells`). 순번은 칸 번호다. */
+type CellSlot = `${MarginKind}Cell${number}`;
+type Slot = MarginSlot | NoteSlot | CellSlot;
+/** 그 표는 머리말 첫 문단의 이 컨트롤이고, 칸들은 글의 오른쪽에 나란히 놓인다(px). */
+const MARGIN_TABLE = { control: 0, x: 300, width: 100 } as const;
+const cellOf = (s: Slot): number | null => (/Cell\d+$/.test(s) ? Number(s.split('Cell')[1]) : null);
 const NOTE_CONTROL = 100;
 /** 각주 첫 문단에서 커서가 설 수 있는 가장 앞 글자(번호 자리표와 빈칸 뒤). */
 export const FAKE_NOTE_START = 2;
@@ -219,7 +224,7 @@ function movedMark(mark: { para: number; offset: number }, i: number, c: EditCmd
 }
 /** 번호 앞의 자리면 번호 뒤. `p`는 그 문단 목록의 자리다. */
 const afterNumber = (s: Slot | null, p: TextPos): TextPos => (isNote(s) && p.para === 0 ? at0(0, Math.max(p.offset, FAKE_NOTE_START)) : p);
-const slotKind = (s: MarginSlot): MarginKind => (s.startsWith('header') ? 'header' : 'footer');
+const slotKind = (s: MarginSlot | CellSlot): MarginKind => (s.startsWith('header') ? 'header' : 'footer');
 const slotsOf = (which: MarginKind) => [which, `${which}Even`] as const;
 /** 머리말·꼬리말은 문단 0의 컨트롤이다(표·그림의 순번과 겹치지 않는 수). 짝수 쪽용은 홀수 쪽용 바로 뒤다. */
 const MARGIN_CONTROL = { header: 90, headerEven: 91, footer: 92, footerEven: 93 } as const;
@@ -228,11 +233,13 @@ export const FAKE_FIELD = { page: '\uE000', pages: '\uE001' } as const;
 /** 여백 끝에서 첫 줄까지(px). */
 const MARGIN_PAD = 20;
 /** 머리말 안 자리 ↔ 그 문단 목록의 자리. */
-const innerPos = (p: TextPos): TextPos => at0(p.cell[0].para, p.offset);
-const outerPos = (which: Slot, p: TextPos, host = 0): TextPos => ({
-  section: 0, para: host, offset: p.offset,
-  cell: [{ control: isNote(which) ? NOTE_CONTROL + Number(which.slice(4)) : MARGIN_CONTROL[which], cell: 0, para: p.para }],
-});
+const innerPos = (p: TextPos): TextPos => at0(p.cell.at(-1)!.para, p.offset);
+const outerPos = (which: Slot, p: TextPos, host = 0): TextPos => {
+  const cell = cellOf(which);
+  const control = isNote(which) ? NOTE_CONTROL + Number(which.slice(4)) : MARGIN_CONTROL[cell === null ? (which as MarginSlot) : slotKind(which as CellSlot)];
+  const own = { control, cell: 0, para: cell === null ? p.para : 0 };
+  return { section: 0, para: host, offset: p.offset, cell: cell === null ? [own] : [own, { control: MARGIN_TABLE.control, cell, para: p.para }] };
+};
 
 /** 편집 가능한 가짜 문서의 모형. 본문 문단만 있고 표 칸은 없다. */
 interface EditModel {
@@ -845,6 +852,13 @@ export class FakeBackend implements AppBackend {
     m.margins = { ...m.margins, [which]: margin ?? undefined };
   }
 
+  /** 이미 둔 머리말(꼬리말)의 첫 문단에 표를 놓는다(칸마다 문단들). 표는 글의 오른쪽에 있고 문단은 늘지 않는다. */
+  setMarginCells(docId: DocId, which: MarginKind, cells: string[][]): void {
+    const m = this.model(docId);
+    const { apply, locked, hiddenOn } = m.margins![which]!;
+    m.margins = { ...m.margins, ...Object.fromEntries(cells.map((paras, i) => [`${which}Cell${i}`, { paras, apply, locked, hiddenOn }])) };
+  }
+
   /** 각주들을 차례로 둔다. 종이의 아래 여백 바로 위에 줄마다 놓인다. 번호 자리는 본문의 글 넣기·지우기·문단 나누기와 합치기만 따라간다. */
   setNotes(docId: DocId, notes: FakeNote[]): void {
     const m = this.model(docId);
@@ -1132,7 +1146,12 @@ export class FakeBackend implements AppBackend {
 
   /** 머리말·꼬리말·각주 자리면 그것. */
   private marginOf(m: EditModel, p: TextPos): Slot | null {
-    if (p.section !== 0 || p.cell.length !== 1 || p.cell[0].cell !== 0) return null;
+    if (p.section !== 0 || p.cell.length === 0 || p.cell[0].cell !== 0) return null;
+    if (p.cell.length > 1) {
+      const kind = (['header', 'footer'] as const).find((w) => MARGIN_CONTROL[w] === p.cell[0].control);
+      const slot: CellSlot = `${kind ?? 'header'}Cell${p.cell[1].cell}`;
+      return kind && p.para === 0 && p.cell.length === 2 && p.cell[0].para === 0 && p.cell[1].control === MARGIN_TABLE.control && m.margins?.[kind] && m.margins[slot] ? slot : null;
+    }
     const note: NoteSlot = `note${p.cell[0].control - NOTE_CONTROL}`;
     if (m.margins?.[note]?.mark?.para === p.para) return note;
     if (p.para !== 0) return null;
@@ -1193,7 +1212,8 @@ export class FakeBackend implements AppBackend {
     if (page === undefined) return null;
     const { para, offset } = innerPos(p);
     const top = slotKind(which) === 'header' ? 0 : FAKE_MODEL.pageHeight - FAKE_MODEL.originY;
-    return { page, x: FAKE_MODEL.originX + offset * FAKE_MODEL.charWidth, y: top + MARGIN_PAD + para * FAKE_MODEL.lineHeight, height: FAKE_MODEL.lineHeight };
+    const left = cellOf(which) === null ? FAKE_MODEL.originX : MARGIN_TABLE.x + cellOf(which)! * MARGIN_TABLE.width;
+    return { page, x: left + offset * FAKE_MODEL.charWidth, y: top + MARGIN_PAD + para * FAKE_MODEL.lineHeight, height: FAKE_MODEL.lineHeight };
   }
 
   /** 답에 붙는 `zone`(본문·표 칸이면 키가 없다). 그 자리가 본문이나 칸이면 들어온 쪽을 잊는다. */
@@ -1246,9 +1266,10 @@ export class FakeBackend implements AppBackend {
       }
       return record(after, start(seen), start(seen));
     }
-    const slot = this.marginOf(m, c.at);
-    if (isNote(slot)) throw fail('ZONE_UNSUPPORTED');
-    if (!slot) throw fail('BAD_POSITION');
+    const found = this.marginOf(m, c.at);
+    if (!found) throw fail('BAD_POSITION');
+    if (isNote(found) || cellOf(found) !== null) throw fail('ZONE_UNSUPPORTED');
+    const slot = found as MarginSlot;
     const z = margins[slot]!;
     if (z.locked || z.fixed) throw fail('PART_LOCKED');
     const which = slotKind(slot);
@@ -3395,13 +3416,16 @@ export class FakeBackend implements AppBackend {
     if (z.inTable) return { ...out, exists: true, hidden, locked: true };
     m.zonePage = page;
     let pos = at0(0, 0);
+    let own: Slot = slot;
     if (at && !hidden) {
-      const paras = this.marginParas(m, slot);
+      const n = Math.floor((at.x - MARGIN_TABLE.x) / MARGIN_TABLE.width);
+      if (n >= 0 && m.margins?.[`${which}Cell${n}`]) own = `${which}Cell${n}`;
+      const paras = this.marginParas(m, own);
       const para = Math.max(0, Math.min(Math.floor((at.y - y - MARGIN_PAD) / FAKE_MODEL.lineHeight), paras.length - 1));
-      const col = Math.floor((at.x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
+      const col = Math.floor((at.x - (own === slot ? FAKE_MODEL.originX : MARGIN_TABLE.x + n * MARGIN_TABLE.width)) / FAKE_MODEL.charWidth);
       pos = at0(para, Math.max(0, Math.min(col, cpLen(paras[para]))));
     }
-    const caret = outerPos(slot, pos);
+    const caret = outerPos(own, pos);
     const shut = out.locked || (z.locked ?? false) || (z.later ?? false);
     return {
       ...out, exists: true, canArrange: !shut && !z.fixed, caret: { pos: caret, rect: this.anyRect(m, caret), zone: which },

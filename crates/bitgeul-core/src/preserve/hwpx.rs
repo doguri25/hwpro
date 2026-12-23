@@ -909,7 +909,7 @@ fn inner_lock(o: &str, b: &str, model: &ParaShape, opt: CaptureOptions) -> Optio
         (text, whole)
     };
     let root = root_lock(&to, &tb, model, opt, &mut eq)?;
-    let heads = open_heads(&to, &tb, model, |n| inner_hwpx::head_kinds(n, b), |x, y| inner_hwpx::takes_whole(x, o, y, b));
+    let heads = open_heads(&to, &tb, model, |n| inner_hwpx::head_kinds(n, b), |x, y| inner_hwpx::opens_head(x, o, y, b));
     Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root, heads })))
 }
 

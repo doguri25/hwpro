@@ -1005,10 +1005,7 @@ pub fn head_fixture(hwpx: bool, diff: HeadDiff) -> Vec<u8> {
         let x = doc.export_hwpx_native().expect("hwpx 내보내기");
         match diff {
             HeadDiff::None => x,
-            HeadDiff::GridAttr => rewrite_hwpx_section0(&x, |x, pfx| {
-                let at = x.find(&format!("<{pfx}:grid ")).expect("grid") + pfx.len() + 6;
-                x.insert_str(at, " strikeContinue=\"0\"");
-            }),
+            HeadDiff::GridAttr => inner_first_para(x, true),
             HeadDiff::TabStop => rewrite_hwpx_section0(&x, |x, _| {
                 for name in [" tabStopVal=\"", " tabStopUnit=\""] {
                     let at = x.find(name).expect("탭 속성");
@@ -1029,7 +1026,7 @@ pub fn head_fixture(hwpx: bool, diff: HeadDiff) -> Vec<u8> {
         let o = doc.export_hwp_native().expect("hwp 내보내기");
         match diff {
             HeadDiff::None => o,
-            HeadDiff::SecdHead => rewrite_hwp_section0(o, |sec| shrink_secd(&sec)),
+            HeadDiff::SecdHead => inner_first_para(o, false),
             HeadDiff::TableHead => rewrite_hwp_section0(o, |mut sec| {
                 mark_hwp_cell_lists(&mut sec, 0);
                 sec
@@ -1039,6 +1036,17 @@ pub fn head_fixture(hwpx: bool, diff: HeadDiff) -> Vec<u8> {
             HeadDiff::GridAttr | HeadDiff::TabStop => panic!("hwpx 전용 차이"),
         }
     }
+}
+
+/// 구역 첫 문단의 구역 정의만 rhwp가 다르게 다시 쓰는 문서로 만든다(`HeadDiff::GridAttr`·`SecdHead`): 그 문단은 안쪽만 열린다.
+pub fn inner_first_para(o: Vec<u8>, hwpx: bool) -> Vec<u8> {
+    if !hwpx {
+        return rewrite_hwp_section0(o, |sec| shrink_secd(&sec));
+    }
+    rewrite_hwpx_section0(&o, |x, pfx| {
+        let at = x.find(&format!("<{pfx}:grid ")).expect("grid") + pfx.len() + 6;
+        x.insert_str(at, " strikeContinue=\"0\"");
+    })
 }
 
 fn build_head(table: bool) -> DocumentCore {
@@ -1182,6 +1190,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `odt-table.odt`: `odt_table_sample()` — ODT 표 칸 글 고치기 장면.
 /// - `letter.hwp`·`letter.hwpx`: `letter_fixture(false/true)` — 공문 표기 검사 장면(두 번째 바퀴 K1).
 /// - `letter-locked.hwpx`: `locked_letter_fixture()` — 찾은 곳 하나가 잠긴 공문.
+/// - `margin-table.hwp`·`.hwpx`: `margin_table_fixture(false/true)` — 머리말·꼬리말 안의 표 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1208,6 +1217,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("letter.hwp", letter_fixture(false)),
         ("letter.hwpx", letter_fixture(true)),
         ("letter-locked.hwpx", locked_letter_fixture()),
+        ("margin-table.hwp", margin_table_fixture(false)),
+        ("margin-table.hwpx", margin_table_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1549,6 +1560,133 @@ pub fn zone_fixture(hwpx: bool) -> Vec<u8> {
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+/// 머리말·꼬리말에 표가 든 한 쪽 문서(머리말 자리가 넉넉해 본문을 덮지 않는다).
+///
+/// - 본문 문단 0 "본문 첫 문단"(구역·단 정의 뒤에 머리말·꼬리말 컨트롤), 문단 1 = 2×3 표(칸 글 "본{줄}{칸}"), 문단 2 "본문 끝 문단".
+/// - 머리말: 문단 0 "머리말 글", 문단 1 = 글자처럼 놓인 2×3 표(칸 글 "머{줄}{칸}", 칸 3에는 문단 "둘째 줄"이 하나 더).
+/// - 꼬리말: 문단 0 = 글자처럼 놓이지 않은 2×3 표(칸 글 "꼬{줄}{칸}", 칸 5의 글 뒤에 쪽 번호 필드).
+pub fn margin_table_fixture(hwpx: bool) -> Vec<u8> {
+    use rhwp::model::control::{AutoNumber, AutoNumberType, Control};
+
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["본문 첫 문단", ""]);
+    doc.create_table_native(0, 1, 0, 2, 3).expect("표");
+    let mut tables = Vec::new();
+    for k in ["머", "꼬", "본"] {
+        for i in 0..6 {
+            let old = doc.document().sections[0].paragraphs[1].controls.first().map_or(0, |c| match c {
+                Control::Table(t) => t.cells[i].paragraphs[0].text.chars().count(),
+                _ => 0,
+            });
+            if old > 0 {
+                doc.delete_text_in_cell_by_path(0, 1, &[(0, i, 0)], 0, old).expect("칸 비우기");
+            }
+            doc.insert_text_in_cell_by_path(0, 1, &[(0, i, 0)], 0, &format!("{k}{}{}", i / 3, i % 3)).expect("칸 글");
+        }
+        tables.push(doc.document().sections[0].paragraphs[1].clone());
+    }
+    let last = doc.get_paragraph_count_native(0).expect("문단 수") - 1;
+    doc.insert_text_native(0, last, 0, "본문 끝 문단").expect("글");
+    doc.create_header_footer_native(0, true, 0).expect("머리말");
+    doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말 글").expect("머리말 글");
+    doc.create_header_footer_native(0, false, 0).expect("꼬리말");
+    let (mut head, foot) = (tables.remove(0), tables.remove(0));
+    for c in &mut head.controls {
+        if let Control::Table(t) = c {
+            t.common.treat_as_char = true;
+            t.common.attr |= 1;
+        }
+    }
+    let sec = &mut doc.document_mut().sections[0];
+    sec.raw_stream = None;
+    for d in std::iter::once(&mut sec.section_def.page_def).chain(sec.paragraphs[0].controls.iter_mut().filter_map(|c| match c {
+        Control::SectionDef(d) => Some(&mut d.page_def),
+        _ => None,
+    })) {
+        (d.margin_header, d.margin_footer) = (9000, 9000);
+    }
+    for c in &mut sec.paragraphs[0].controls {
+        match c {
+            Control::Header(h) => h.paragraphs.push(head.clone()),
+            Control::Footer(f) => f.paragraphs = vec![foot.clone()],
+            _ => {}
+        }
+    }
+    let at = |doc: &DocumentCore, header: bool| {
+        let is = |c: &Control| if header { matches!(c, Control::Header(_)) } else { matches!(c, Control::Footer(_)) };
+        doc.document().sections[0].paragraphs[0].controls.iter().position(is).expect("머리말·꼬리말")
+    };
+    let h = at(&doc, true);
+    doc.split_paragraph_in_cell_by_path(0, 0, &[(h, 0, 1), (0, 3, 0)], 3, None).expect("칸 문단 나누기");
+    doc.insert_text_in_cell_by_path(0, 0, &[(h, 0, 1), (0, 3, 1)], 0, "둘째 줄").expect("칸 글");
+    let f = at(&doc, false);
+    doc.insert_text_in_cell_by_path(0, 0, &[(f, 0, 0), (0, 5, 0)], 3, " ").expect("자리표");
+    if let Control::Footer(x) = &mut doc.document_mut().sections[0].paragraphs[0].controls[f] {
+        if let Control::Table(t) = &mut x.paragraphs[0].controls[0] {
+            let number = AutoNumber { number_type: AutoNumberType::Page, number: 1, assigned_number: 1, ..AutoNumber::default() };
+            crate::engine::into_field(&mut t.cells[5].paragraphs[0], 3, Control::AutoNumber(number)).expect("쪽 번호");
+        }
+    }
+    doc.refresh_section_native(0).expect("다시 조판");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// `margin_table_fixture`(hwpx)의 머리말 글 끝과 머리말 표의 칸 2 글 끝에 글자처럼 놓인 그림을 넣고, 그 `pic`의 자식 차례를 한/글처럼
+/// 바꾼 문서. rhwp는 차례를 자기 것으로 다시 쓰므로 머리말이 하위 나무째로는 같지 않다.
+pub fn margin_picture_fixture() -> Vec<u8> {
+    use rhwp::model::control::Control;
+
+    let mut doc = DocumentCore::from_bytes(&margin_table_fixture(true)).expect("열기");
+    put_picture(&mut doc, 2, 0, &[]);
+    let sec = &mut doc.document_mut().sections[0];
+    sec.raw_stream = None;
+    let found = sec.paragraphs[2..].iter().flat_map(|p| &p.controls).find(|c| matches!(c, Control::Picture(_))).cloned();
+    let Some(Control::Picture(mut pic)) = found else { panic!("그림") };
+    pic.common.treat_as_char = true;
+    pic.common.attr |= 1;
+    for c in &mut sec.paragraphs[0].controls {
+        let Control::Header(h) = c else { continue };
+        let mut put = |p: &mut rhwp::model::paragraph::Paragraph, width: u32| {
+            pic.common.width = width;
+            // 문단 끝에 여덟 칸을 차지한다.
+            p.controls.push(Control::Picture(pic.clone()));
+            p.ctrl_data_records.push(None);
+            p.char_count += 8;
+        };
+        put(&mut h.paragraphs[0], 1000);
+        for c in &mut h.paragraphs[1].controls {
+            if let Control::Table(t) = c {
+                put(&mut t.cells[2].paragraphs[0], 1200);
+            }
+        }
+    }
+    doc.refresh_section_native(0).expect("다시 조판");
+    let o = doc.export_hwpx_native().expect("hwpx 내보내기");
+    rewrite_hwpx_section0(&o, |x, pfx| {
+        let end = x.find(&format!("</{pfx}:header>")).expect("머리말 끝");
+        let (head, rest) = x.split_at(end);
+        // `imgRect`를 `img` 바로 앞이나 뒤로 옮긴다: 어느 쪽이든 rhwp가 쓴 차례와 다르다.
+        let close = format!("</{pfx}:imgRect>");
+        let mut out = String::new();
+        let open = format!("<{pfx}:pic ");
+        let mut parts = head.split(&open);
+        out.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let rect = part.find(&format!("<{pfx}:imgRect>")).expect("imgRect")..part.find(&close).expect("imgRect 끝") + close.len();
+            let img = part.find("<hc:img ").expect("img");
+            let img = img..img + part[img..].find("/>").expect("img 끝") + 2;
+            let (a, b) = if rect.start < img.start { (rect, img) } else { (img, rect) };
+            let moved = [&part[..a.start], &part[b.clone()], &part[a.end..b.start], &part[a.clone()], &part[b.end..]].concat();
+            out.push_str(&format!("{open}{moved}"));
+        }
+        *x = out + rest;
+    })
 }
 
 // ---- ODT(첫 바퀴 F1) ----

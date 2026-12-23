@@ -175,7 +175,7 @@
   function tableKey(e: KeyboardEvent): boolean {
     if (!tables || !ontablekey) return false;
     const cellSel = tables.selection !== null;
-    const inCell = editor.inCell;
+    const inCell = editor.inCell || editor.inMarginCell;
     const composing = e.isComposing || ime.composing;
     let it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing, moving: !editor.quiet });
     // 칸을 골랐을 때 표 글쇠가 아닌 낱말·줄 글쇠: 지우기는 Delete·Backspace와 같고, 이동은 칸 고르기를 풀고 커서에서 옮긴다.
