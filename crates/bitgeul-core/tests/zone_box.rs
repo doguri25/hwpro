@@ -834,6 +834,59 @@ fn a_box_without_lines_is_laid_out_like_one_with_lines() {
     }
 }
 
+/// 줄 간격이 100%보다 좁은 글상자에서 문단의 줄 폭이 달라지면 rhwp는 거기부터를 이어진 다른 글상자의 글로 보고 그리지 않는다.
+/// 그렇게 될 고침은 까닭을 말하고 거절한다. 문서는 그대로다.
+#[test]
+fn an_edit_that_hides_the_rest_of_a_tight_box_is_refused() {
+    let tight = |hwpx, percents: [u32; 3], lefts: [u32; 3]| {
+        reshaped(hwpx, |doc, control| {
+            for (i, (percent, left)) in percents.into_iter().zip(lefts).enumerate() {
+                let json = format!(r#"{{"lineSpacing":{percent},"lineSpacingType":"Percent","marginLeft":{left}}}"#);
+                doc.apply_para_format_in_cell_native(0, 0, control, 0, i, &json).expect("문단 모양");
+            }
+        })
+    };
+    let left = |p: TextPos, v| EditCmd::FormatParas { start: p.clone(), end: p, props: props(Some(v), None) };
+    for hwpx in [false, true] {
+        let (even, wide) = (tight(hwpx, [60; 3], [0; 3]), tight(hwpx, [160; 3], [0; 3]));
+        let p = |para, offset| at(&open(&even), BoxSpot::Plain, para, offset);
+        assert_eq!(lines(&open(&even), BoxSpot::Plain).iter().map(|l| l[0].1).collect::<Vec<_>>(), [0, 600, 1200], "hwpx={hwpx}");
+        // 폭이 서로 다른 문단. 줄 간격을 줄이거나, 폭이 다른 좁은 문단을 나누거나, 좁은 문단에 넉넉한 문단을 합쳐도 같은 일이 난다.
+        let (uneven, last) = (tight(hwpx, [160; 3], [0, 2000, 0]), tight(hwpx, [60, 160, 160], [0, 0, 2000]));
+        let mut e = open(&uneven);
+        let narrow = |a: TextPos, b: TextPos| EditCmd::FormatParas { start: a, end: b, props: props(None, Some(60)) };
+        e.apply(&[narrow(p(1, 0), p(1, 0))], 0).expect("가운데 문단만 좁게");
+        let mixed = save(&mut e);
+        let cases = [
+            ("둘째 문단의 여백", &even, left(p(1, 0), 2000)),
+            ("첫 문단의 여백", &even, left(p(0, 0), 2000)),
+            ("줄 간격 줄이기", &uneven, narrow(p(0, 0), p(2, 0))),
+            ("폭이 다른 좁은 문단 나누기", &mixed, EditCmd::SplitParagraph { at: p(1, 2) }),
+            ("좁은 문단에 합치기", &last, EditCmd::JoinWithPrevious { at: p(1, 0) }),
+            ("좁은 문단까지 지우기", &last, EditCmd::DeleteRange { from: p(0, 2), to: p(1, 2) }),
+        ];
+        for (what, o, cmd) in cases {
+            let what = format!("hwpx={hwpx} {what}");
+            let mut e = open(o);
+            assert!(tops(&mut e).iter().all(Option::is_some), "{what}: 받은 문서");
+            assert_eq!(code(e.apply(&[cmd], 0)), ErrorCode::BoxTooTight, "{what}");
+            assert!(tops(&mut e).iter().all(Option::is_some), "{what}: 거절한 뒤");
+            assert_eq!(save(&mut e), *o, "{what}: 거절한 뒤의 저장본");
+        }
+        // 모두 같은 폭으로 바꾸거나 줄 간격이 넉넉하면 받고, 모두 보인다.
+        for (what, o, cmd) in [
+            ("모두 같은 여백", &even, EditCmd::FormatParas { start: p(0, 0), end: p(2, 0), props: props(Some(2000), None) }),
+            ("넉넉한 줄 간격", &wide, left(p(1, 0), 2000)),
+            ("좁은 글상자에 글 넣기", &even, insert(p(1, 1), "가나")),
+            ("좁은 글상자 나누기", &even, EditCmd::SplitParagraph { at: p(1, 2) }),
+        ] {
+            let mut e = open(o);
+            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("hwpx={hwpx} {what}: {x:?}"));
+            assert!(tops(&mut e).iter().all(Option::is_some), "hwpx={hwpx} {what}");
+        }
+    }
+}
+
 // ---- 조합, 찾기와 모두 바꾸기 ----
 
 #[test]

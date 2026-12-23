@@ -998,6 +998,7 @@ fn error_codes_all_have_korean_message() {
             "MD_BLOCK_KIND",
             // 맥 앱 옮기기
             "UPDATE_MOVE_DENIED",
+            "BOX_TOO_TIGHT",
         ]
     );
     for (code, text) in [
@@ -1019,6 +1020,7 @@ fn error_codes_all_have_korean_message() {
             "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.",
         ),
         (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
+        (ErrorCode::BoxTooTight, "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다."),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -1039,9 +1041,9 @@ fn error_codes_json_lists_all() {
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맨 끝에 맥 앱 옮기기 코드 하나가 붙는다.
+    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맥 앱 옮기기 코드 하나, 맨 끝에 글상자 코드 하나가 붙는다.
     // 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
-    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1 - 1 - 1;
+    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1 - 1 - 1 - 1;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -1283,7 +1285,7 @@ fn edit_result_has_skipped_key() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 77);
+    assert_eq!(ErrorCode::ALL.len(), 78);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1364,7 +1366,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 77);
+    assert_eq!(ErrorCode::ALL.len(), 78);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1468,7 +1470,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 77);
+    assert_eq!(ErrorCode::ALL.len(), 78);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

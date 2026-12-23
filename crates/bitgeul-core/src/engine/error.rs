@@ -48,6 +48,11 @@ impl EngineError {
         Self::new(ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 자리에서 지원하지 않는 일")
     }
 
+    /// 고치면 글상자의 그 아래 글이 그려지지 않는다(`zone_edit::hidden`).
+    pub fn box_too_tight() -> Self {
+        Self::new(ErrorCode::BoxTooTight, "글상자의 문단이 다른 글상자의 이어진 글로 그려져 사라짐")
+    }
+
     /// 아직 지원하지 않는 위치·동작. 화면부에는 `BAD_POSITION`으로 간다.
     pub fn unsupported() -> Self {
         Self::new(ErrorCode::BadPosition, "지원하지 않는 위치·동작")

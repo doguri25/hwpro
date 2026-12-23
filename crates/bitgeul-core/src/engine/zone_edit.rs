@@ -416,6 +416,38 @@ pub(crate) fn as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), Engi
     Ok(())
 }
 
+/// 글상자에서 rhwp가 그리지 않는 끝 문단의 수. rhwp는 줄 폭이 첫 문단과 다르고 세로 자리가 앞 글의 아래 끝보다 위인 문단을 만나면
+/// 거기부터를 이어진 다른 글상자의 글로 보고 그리지 않는다(`shape_layout.rs`의 "오버플로우 감지"와 같은 셈). 줄 간격이 100%보다 좁으면
+/// 다음 줄은 늘 앞 줄의 아래 끝보다 위에 있으므로 문단의 폭만 달라져도 그렇게 된다.
+fn hidden(core: &DocumentCore, at: &TextPos) -> usize {
+    let own = matches!(zone::zone_of(core, at), Ok(Zone::Box));
+    let Some(paras) = own.then(|| zone::paragraphs(core, at).ok()).flatten() else { return 0 };
+    let width = paras.first().and_then(|p| p.line_segs.first()).map_or(0, |l| l.segment_width);
+    let mut end = 0;
+    for (i, p) in paras.iter().enumerate() {
+        let (Some(top), Some(bottom)) = (p.line_segs.first(), p.line_segs.last()) else { continue };
+        if i > 0 && top.segment_width != width && top.vertical_pos < end {
+            return paras.len() - i;
+        }
+        end = end.max(bottom.vertical_pos.saturating_add(bottom.line_height));
+    }
+    0
+}
+
+/// `f`를 하고, 그 탓에 글상자의 그리지 않는 문단이 늘었으면 `BOX_TOO_TIGHT`로 거절한다(되살리기는 부른 쪽).
+fn all_shown<T>(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let before = hidden(core, at);
+    let out = f(core)?;
+    if hidden(core, at) > before {
+        return Err(EngineError::box_too_tight());
+    }
+    Ok(out)
+}
+
 /// 명령 하나를 실행한다. `validate`를 통과한 명령만 온다. 실패하면 문단 목록을 되살린다.
 pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     if edit::is_noop(cmd) {
@@ -424,7 +456,7 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
     let at = edit::start_pos(cmd);
     let save = ParasSave::of(core, &at)?;
     touch(core, journal, &at)?;
-    match change(core, &at, cmd) {
+    match all_shown(core, &at, |core| change(core, &at, cmd)) {
         Ok(caret) => {
             if is_box(core, &at) {
                 follow(journal, cmd);
@@ -488,7 +520,7 @@ pub(crate) fn restyle(
         as_saved(core, at)?;
         Ok(Executed::Changed)
     };
-    match run(core) {
+    match all_shown(core, at, run) {
         Ok(executed) => Ok((Undo::Paras(save), executed)),
         Err(e) => {
             if let Err(back) = save.put(core) {

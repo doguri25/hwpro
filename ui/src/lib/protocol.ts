@@ -44,6 +44,8 @@ export const ERROR_CODES = [
   'MD_BLOCK_KIND',
   // 맥 앱 옮기기: 응용 프로그램 폴더에 쓸 권한이 없음(관리자가 아님).
   'UPDATE_MOVE_DENIED',
+  // 글상자의 글: 줄 간격이 좁은 글상자라, 고치면 그 아래 글이 보이지 않게 돼 그대로 두었음.
+  'BOX_TOO_TIGHT',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
