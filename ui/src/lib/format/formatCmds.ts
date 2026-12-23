@@ -83,12 +83,16 @@ export const FORMAT_COMMANDS: readonly FormatCmdDef[] = [
   { name: '스타일', guide: '이름', keys: 'F6' },
 ];
 
-const NAMES = new Set(FORMAT_COMMANDS.map((c) => c.name));
+/** 마크다운에서만 되는 글자 모양. 한글 문서의 명령 표에는 없다. */
+const STRIKE: FormatCmdDef = { name: '취소선', keys: 'Ctrl+Shift+X' };
+
+const NAMES = new Set([...FORMAT_COMMANDS, STRIKE].map((c) => c.name));
 export const isFormatCmdName = (name: string): boolean => NAMES.has(name);
 
-const TOGGLE_LABEL = { 굵게: 'bold', 기울임: 'italic', 밑줄: 'underline' } as const;
+const TOGGLE_LABEL = { 굵게: 'bold', 기울임: 'italic', 밑줄: 'underline', 취소선: 'strike' } as const;
 type ToggleKey = (typeof TOGGLE_LABEL)[keyof typeof TOGGLE_LABEL];
-const TOGGLE_NAME: Record<ToggleKey, string> = { bold: '굵게', italic: '기울임', underline: '밑줄' };
+const TOGGLE_NAME: Record<ToggleKey, string> = { bold: '굵게', italic: '기울임', underline: '밑줄', strike: '취소선' };
+const flagOf = (state: FormatState | null, key: ToggleKey) => (key === 'strike' ? state?.strike : state?.chars[key]);
 
 const ALIGN_BY_NAME: Record<string, Align> = {
   왼쪽: 'left', 가운데: 'center', 오른쪽: 'right', 양쪽: 'justify', 배분: 'distribute', 나눔: 'split',
@@ -150,7 +154,7 @@ export function buildCmd(
   const a = arg.trim();
   if (name in TOGGLE_LABEL) {
     const key = TOGGLE_LABEL[name as keyof typeof TOGGLE_LABEL];
-    const on = state?.chars[key] !== true; // 범위 전체가 켜져 있을 때만 끈다. 섞이면 켠다.
+    const on = flagOf(state, key) !== true; // 범위 전체가 켜져 있을 때만 끈다. 섞이면 켠다.
     return chars(sel, { [key]: on }, announceText.toggle(name, on));
   }
   if (name in ALIGN_BY_NAME) {
@@ -299,7 +303,7 @@ function valueText(name: string, state: FormatState | null, catalog: DocCatalog 
   const p = state.paras;
   const mixed = FORMAT_TEXT.mixed;
   const flag = (v: boolean | null) => (v === null ? mixed : v ? ON : OFF);
-  if (name in TOGGLE_LABEL) return flag(c[TOGGLE_LABEL[name as keyof typeof TOGGLE_LABEL]]);
+  if (name in TOGGLE_LABEL) return flag(flagOf(state, TOGGLE_LABEL[name as keyof typeof TOGGLE_LABEL]) ?? null);
   if (name in ALIGN_BY_NAME) return p.align === ALIGN_BY_NAME[name] ? ON : undefined;
   if (name in MARGINS) {
     const v = p[MARGINS[name].key];
@@ -335,13 +339,13 @@ const CAND = /^\s*\/?\s*(글꼴|색|스타일)\s/;
  * - 보통: 명령 줄(`name`에 `/` 없음). 한 줄은 이름 · 인자 안내(`hint`) · 단축키(`keys`) · 지금 값(`value`)이다.
  * - `/글꼴 `·`/색 `·`/스타일 ` 까지 치면 후보 줄(`name`은 `글꼴 맑은 고딕`처럼 명령 글 그대로라 같은 `query`로 걸러진다).
  *   카탈로그가 아직 없으면 후보가 없다.
- * 편집할 수 없는 범위(`state.locked`)면 모든 줄이 꺼진다.
+ * 편집할 수 없는 범위(`state.locked`)면 모든 줄이 꺼진다. `opts.strike`면 취소선 줄도 있다(마크다운).
  */
 export function commandItems(
   state: FormatState | null,
   catalog: DocCatalog | null,
   query: string,
-  opts: { mac?: boolean } = {},
+  opts: { mac?: boolean; strike?: boolean } = {},
 ): CommandItem[] {
   const mac = opts.mac ?? false;
   const locked = state?.locked === true;
@@ -364,7 +368,8 @@ export function commandItems(
     }
     return out;
   }
-  return FORMAT_COMMANDS.map((d) => {
+  const defs = opts.strike ? FORMAT_COMMANDS.flatMap((d) => (d.name === '밑줄' ? [STRIKE, d] : [d])) : FORMAT_COMMANDS;
+  return defs.map((d) => {
     let disabled = locked;
     // 글머리표·번호 모양이 문서에 없으면 켤 수 없다(이미 켜져 있어 끄는 길은 막지 않는다).
     if (d.name === '글머리표' && catalog?.bullet === null && state?.paras.head !== 'bullet') disabled = true;
@@ -392,7 +397,7 @@ export function pickItem(item: CommandItem): { run: { name: string; arg: string 
   }
   if (item.id.startsWith('cmd:')) {
     const name = item.id.slice(4);
-    const def = FORMAT_COMMANDS.find((d) => d.name === name);
+    const def = [...FORMAT_COMMANDS, STRIKE].find((d) => d.name === name);
     if (!def) return null;
     return def.guide === undefined ? { run: { name, arg: '' } } : { fill: `/${name} ` };
   }

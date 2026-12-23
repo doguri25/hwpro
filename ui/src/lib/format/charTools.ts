@@ -11,6 +11,7 @@ export const CHAR_TOOL_TEXT = {
   bold: '굵게',
   italic: '기울임',
   underline: '밑줄',
+  strike: '취소선',
   smaller: '작게',
   larger: '크게',
   color: '색',
@@ -74,10 +75,12 @@ function colorSwatches(catalog: DocCatalog | null): { base: typeof BASE_COLORS[n
   return { base: [...base], doc };
 }
 
-type Flag = 'bold' | 'italic' | 'underline';
+type Flag = 'bold' | 'italic' | 'underline' | 'strike';
+
+const flagOf = (id: Flag, state: FormatState): boolean | null => (id === 'strike' ? (state.strike ?? false) : state.chars[id]);
 
 function flagItem(id: Flag, state: FormatState): ToolItem {
-  const v = state.chars[id];
+  const v = flagOf(id, state);
   return v === null
     ? { id, label: CHAR_TOOL_TEXT[id], pressed: false, mixed: true }
     : { id, label: CHAR_TOOL_TEXT[id], pressed: v };
@@ -86,12 +89,15 @@ function flagItem(id: Flag, state: FormatState): ToolItem {
 /**
  * 글자 도구의 항목. `open`이 'color'면 둘째 줄(견본 + 돌아가기)이 `sub`에 담긴다.
  * 크기는 눌러지지 않는 꺼진 항목이다(지금 크기만 보여 준다. 섞이면 `여러 값`).
+ * `marks`(마크다운)면 적을 수 있는 셋, 굵게·기울임·취소선뿐이다.
  */
 export function charItems(
   state: FormatState,
   catalog: DocCatalog | null,
   open: 'main' | 'color',
+  marks = false,
 ): { items: ToolItem[]; sub: ToolItem[] } {
+  if (marks) return { items: (['bold', 'italic', 'strike'] as const).map((id) => flagItem(id, state)), sub: [] };
   const size = state.chars.size;
   const items: ToolItem[] = [
     flagItem('bold', state),
@@ -130,7 +136,8 @@ export function pickTool(id: string, state: FormatState): CharProps | 'openColor
     case 'bold':
     case 'italic':
     case 'underline':
-      return { [id]: state.chars[id] !== true };
+    case 'strike':
+      return { [id]: flagOf(id, state) !== true };
     case 'smaller':
       return { size: Math.max(SIZE_MIN_HU, state.charsFirst.size - SIZE_STEP_HU) };
     case 'larger':

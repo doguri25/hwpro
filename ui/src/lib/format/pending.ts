@@ -5,14 +5,16 @@ import type { CharProps, CharVals, EditCmd, FormatState, TextPos } from '../prot
 import { announceText } from './formatText';
 import { colorName } from './units';
 
-const KEYS = ['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio'] as const satisfies readonly (keyof CharProps & keyof CharVals)[];
+const KEYS = ['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio', 'strike', 'code'] as const satisfies readonly (keyof CharProps)[];
+
+type Vals = Partial<CharVals & { strike: boolean; code: boolean }>;
 
 /** 값이 있는 항목만 남긴 사본. 없으면 null. */
-function clean(p: CharProps | null | undefined): Partial<CharVals> | null {
+function clean(p: CharProps | null | undefined): Vals | null {
   if (!p) return null;
   const out: Record<string, unknown> = {};
   for (const k of KEYS) if (p[k] != null) out[k] = p[k];
-  return Object.keys(out).length > 0 ? (out as Partial<CharVals>) : null;
+  return Object.keys(out).length > 0 ? (out as Vals) : null;
 }
 
 /**
@@ -38,7 +40,9 @@ export function samePending(a: CharProps | null | undefined, b: CharProps | null
 export function withPending(state: FormatState | null, p: CharProps | null): FormatState | null {
   const q = clean(p);
   if (state === null || q === null) return state;
-  return { ...state, chars: { ...state.chars, ...q }, charsFirst: { ...state.charsFirst, ...q } };
+  const { strike, code, ...vals } = q;
+  const marks = { ...(strike === undefined ? {} : { strike }), ...(code === undefined ? {} : { code }) };
+  return { ...state, ...marks, chars: { ...state.chars, ...vals }, charsFirst: { ...state.charsFirst, ...vals } };
 }
 
 /**
@@ -50,6 +54,9 @@ export function withPending(state: FormatState | null, p: CharProps | null): For
 export function keepsPending(kind: string): boolean {
   return kind === 'type' || kind === 'compose' || kind === 'probe' || kind === 'format' || kind === 'tidy';
 }
+
+/** 쌓인 값이 모두 끔(`false`)인가. */
+export const onlyOff = (p: CharProps | null): boolean => p !== null && Object.values(p).every((v) => v == null || v === false);
 
 /** `at`에 넣은 글 `text`만 덮는 글자 모양 명령. 핵심부의 길이는 글자(스칼라) 수다(서로게이트 쌍은 한 글자). */
 export function pendingCmd(at: TextPos, text: string, props: CharProps): EditCmd {
@@ -63,6 +70,7 @@ export function charPropsSay(p: CharProps): string {
   if (p.bold != null) return announceText.toggle('굵게', p.bold);
   if (p.italic != null) return announceText.toggle('기울임', p.italic);
   if (p.underline != null) return announceText.toggle('밑줄', p.underline);
+  if (p.strike != null) return announceText.toggle('취소선', p.strike);
   if (p.size != null) return announceText.size(p.size);
   if (p.color != null) return announceText.value('색', colorName(p.color) ?? p.color);
   return '';

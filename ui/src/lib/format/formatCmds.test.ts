@@ -14,6 +14,7 @@ import {
   type FormatSel,
 } from './formatCmds';
 import { FORMAT_TEXT } from './formatText';
+import { withPending } from './pending';
 import { FORMAT_KEYS } from './shortcuts';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -282,6 +283,19 @@ describe('items', () => {
       '굵게', '기울임', '밑줄', '크기', '글꼴', '색', '자간', '장평', '왼쪽', '가운데', '오른쪽', '양쪽', '배분', '나눔',
       '줄간격', '들여쓰기', '왼여백', '오른여백', '문단위', '문단아래', '글머리표', '번호', '수준', '스타일',
     ]);
+  });
+  test('취소선은 마크다운 목록에만 있고, 지금 값과 켜고 끄기는 `strike`를 본다', () => {
+    const s: FormatState = { ...st(), strike: true, code: false };
+    const rows = commandItems(s, CAT, '/', { strike: true });
+    expect(rows.slice(0, 4).map((i) => i.name)).toEqual(['굵게', '기울임', '취소선', '밑줄']);
+    expect(rows[2]).toMatchObject({ value: '켬', keys: 'Ctrl+Shift+X' });
+    expect(pickItem(rows[2])).toEqual({ run: { name: '취소선', arg: '' } });
+    const sel = { start: { section: 0, para: 0, offset: 0, cell: [] }, end: { section: 0, para: 0, offset: 1, cell: [] } };
+    expect(buildCmd('취소선', '', sel, s, CAT)).toMatchObject({ cmd: { props: { strike: false } }, say: '취소선 끔' });
+    // 커서만 있으면 다음에 칠 글의 모양으로 쌓이고, 그 값 위에서 다시 누르면 꺼진다.
+    const caret = { start: sel.start, end: sel.start };
+    expect(buildCmd('취소선', '', caret, { ...s, strike: false }, CAT)).toMatchObject({ pending: { strike: true } });
+    expect(withPending({ ...s, strike: false }, { strike: true })).toMatchObject({ strike: true, chars: s.chars });
   });
   test('names never carry the slash', () => {
     for (const n of names('/')) expect(n.startsWith('/')).toBe(false);

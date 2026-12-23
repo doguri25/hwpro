@@ -30,6 +30,15 @@ describe('charItems main row', () => {
     expect(sub).toEqual([]);
   });
 
+  test('마크다운이면 굵게·기울임·취소선만', () => {
+    const { items, sub } = charItems({ ...state({ bold: null }), strike: true, code: false }, catalog(['#ff0000']), 'color', true);
+    expect(items.map((i) => [i.id, i.label, i.pressed])).toEqual([['bold', '굵게', false], ['italic', '기울임', false], ['strike', '취소선', true]]);
+    expect(items[0].mixed).toBe(true);
+    expect(sub).toEqual([]);
+    expect(pickTool('strike', { ...state(), strike: true })).toEqual({ strike: false });
+    expect(pickTool('strike', { ...state(), strike: false })).toEqual({ strike: true });
+  });
+
   test('mixed null is mixed, not pressed', () => {
     const { items } = charItems(state({ bold: null, italic: null }), catalog([]), 'main');
     expect(items[0]).toMatchObject({ mixed: true, pressed: false });

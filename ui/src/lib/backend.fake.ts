@@ -114,12 +114,15 @@ export interface FakeDoc {
   svg?: (page: number) => string;
 }
 
+/** 마크다운의 취소선·코드는 값 표(`CharVals`)에 없어 켜졌을 때만 곁에 둔다. */
+type FakeChar = CharVals & { strike?: true; code?: true };
+
 /** 문단 하나의 모양. 값 객체는 바꾸지 않고 새로 만들어 갈아 끼운다(되돌리기 기록이 배열만 얕게 복사해 쓴다). */
 interface FakeParaShape {
   /** 글자(스칼라)마다 하나. 길이는 문단 글자 수와 같다. */
-  chars: CharVals[];
+  chars: FakeChar[];
   /** 빈 문단·문단 끝에 새로 칠 글자가 물려받는 모양. */
-  tail: CharVals;
+  tail: FakeChar;
   para: ParaVals;
   style: number;
   /** 쪽 나누기로 새 쪽에서 시작하는 문단. */
@@ -439,6 +442,7 @@ const MESSAGES = {
   FORBIDDEN: '내부 오류입니다(코드: FORBIDDEN).',
   ENGINE_PANIC: '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.',
   NOT_EDITABLE: '이 문서는 아직 고칠 수 없습니다.',
+  MD_EDIT_UNSUPPORTED: '마크다운으로 적을 수 없는 서식입니다.',
   BAD_POSITION: '커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.',
   EDIT_FAILED: '이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.',
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
@@ -2103,7 +2107,9 @@ export class FakeBackend implements AppBackend {
         {
           // 친 글은 앞 글자의 모양을 물려받는다(맨 앞이면 뒤 글자, 빈 문단이면 문단 끝 모양).
           const sh = w.shapes[para];
-          const v = sh.chars[offset - 1] ?? sh.chars[offset] ?? sh.tail;
+          let v = sh.chars[offset - 1] ?? sh.chars[offset] ?? sh.tail;
+          // 코드 끝에서 친 글은 코드가 아니다.
+          if (v.code && !sh.chars[offset]?.code) v = { ...v, code: undefined };
           sh.chars.splice(offset, 0, ...Array.from({ length: n }, () => v));
         }
         this.movePics(w, (p) => (p.para === para && p.offset >= offset ? { para, offset: p.offset + n } : { para: p.para, offset: p.offset }));
@@ -2329,12 +2335,12 @@ export class FakeBackend implements AppBackend {
 
   /** 글자 모양 값 검사(문서를 보지 않는다): 모두 비면 BAD_ARGS, 범위 밖도 BAD_ARGS. 글꼴 이름은 `checkDoc`이 본다. */
   private checkCharProps(p: CharProps): void {
-    const keys = (['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio'] as const).filter((k) => p[k] != null);
+    const keys = (['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio', 'strike', 'code'] as const).filter((k) => p[k] != null);
     if (keys.length === 0) throw fail('BAD_ARGS');
     if (p.size != null && !inRange(p.size, SIZE_MIN_HU, SIZE_MAX_HU)) throw fail('BAD_ARGS');
     if (p.spacing != null && !inRange(p.spacing, SPACING_MIN, SPACING_MAX)) throw fail('BAD_ARGS');
     if (p.ratio != null && !inRange(p.ratio, RATIO_MIN, RATIO_MAX)) throw fail('BAD_ARGS');
-    for (const k of ['bold', 'italic', 'underline'] as const) if (p[k] != null && typeof p[k] !== 'boolean') throw fail('BAD_ARGS');
+    for (const k of ['bold', 'italic', 'underline', 'strike', 'code'] as const) if (p[k] != null && typeof p[k] !== 'boolean') throw fail('BAD_ARGS');
     if (p.color != null && !(typeof p.color === 'string' && /^#[0-9a-f]{6}$/.test(p.color))) throw fail('BAD_ARGS');
     if (p.font != null && (typeof p.font !== 'string' || p.font === '')) throw fail('BAD_ARGS');
   }
@@ -2422,7 +2428,9 @@ export class FakeBackend implements AppBackend {
       const sh = w.shapes[t.para];
       if (c.kind === 'FormatChars') {
         const pr = c.props;
-        const next = (v: CharVals): CharVals => ({
+        const flag = (v: true | undefined, p?: boolean | null) => (p == null ? v : p || undefined);
+        const next = (v: FakeChar): FakeChar => ({
+          strike: flag(v.strike, pr.strike), code: flag(v.code, pr.code),
           font: pr.font ?? v.font, size: pr.size ?? v.size, bold: pr.bold ?? v.bold, italic: pr.italic ?? v.italic,
           underline: pr.underline ?? v.underline, color: pr.color ?? v.color, spacing: pr.spacing ?? v.spacing, ratio: pr.ratio ?? v.ratio,
         });
@@ -2605,7 +2613,14 @@ export class FakeBackend implements AppBackend {
       const pageCfg = this.pageCfgs.get(docId)?.(m.page);
       if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
       const onlyPage = cmds.every((c) => c.kind === 'SetPage');
-      if (cmds.some((c) => c.kind === 'SetBlockKind') && this.summary(e, true).format !== 'md') throw fail('BAD_ARGS');
+      const md = this.summary(e, true).format === 'md';
+      for (const c of cmds) {
+        if (c.kind === 'SetBlockKind' && !md) throw fail('BAD_ARGS');
+        if (c.kind !== 'FormatChars') continue;
+        const { bold: _b, italic: _i, strike, code, ...others } = c.props;
+        if (!md && (strike != null || code != null)) throw fail('BAD_ARGS');
+        if (md && Object.values(others).some((v) => v != null)) throw fail('MD_EDIT_UNSUPPORTED');
+      }
       for (const c of cmds) {
         // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
         const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
@@ -3263,7 +3278,7 @@ export class FakeBackend implements AppBackend {
     this.checkPos(start, z ? z.paras : m.paragraphs);
     this.checkPos(end, z ? z.paras : m.paragraphs);
     if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
-    const vals: CharVals[] = [];
+    const vals: FakeChar[] = [];
     for (let p = start.para; p <= end.para; p++) {
       const sh = all[p];
       const s = p === start.para ? start.offset : 0;
@@ -3279,18 +3294,22 @@ export class FakeBackend implements AppBackend {
     const locks = this.locked.get(docId);
     const styles = new Set(shapes.map((x) => x.style));
     const kinds = new Set(shapes.map((x, i) => (locks?.has(start.para + i) ? '' : JSON.stringify(x.block ?? { kind: 'body' }))));
-    const block = this.summary(e, true).format === 'md' && kinds.size === 1 && !kinds.has('') ? { block: shapes[0].block ?? { kind: 'body' as const } } : {};
+    const md = this.summary(e, true).format === 'md';
+    const block = md && kinds.size === 1 && !kinds.has('') ? { block: shapes[0].block ?? { kind: 'body' as const } } : {};
+    const marks = md ? { strike: vals.every((v) => v.strike === true), code: vals.every((v) => v.code === true) } : {};
+    const plain = vals.map(({ strike: _s, code: _c, ...v }): CharVals => v);
     return {
       docId,
       revision: m.revision,
-      chars: mixOf(vals),
-      charsFirst: { ...vals[0] },
+      chars: mixOf(plain),
+      charsFirst: plain[0],
       paras: mixOf(shapes.map((x) => x.para)),
       parasFirst: { ...shapes[0].para },
       style: styles.size === 1 ? shapes[0].style : null,
       locked: m.viewOnly !== undefined || (z ? z.locked === true : shapes.every((_, i) => locks?.has(start.para + i))),
       pageBreak: shapes[0].pageBreak,
       ...block,
+      ...marks,
     };
   }
 

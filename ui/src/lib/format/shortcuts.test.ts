@@ -119,6 +119,15 @@ describe('formatKey', () => {
   });
 });
 
+describe('취소선', () => {
+  test('Ctrl(Cmd)+Shift+X. 한글 입력 상태에서도 듣고, Shift가 없으면(오려 두기) 아니다', () => {
+    const strike = { t: 'toggle', key: 'strike' };
+    expect(formatKey(ev('ㅌ', 'KeyX', { ctrlKey: true, shiftKey: true }), false)).toEqual(strike);
+    expect(formatKey(ev('X', 'KeyX', { metaKey: true, shiftKey: true }), true)).toEqual(strike);
+    expect(formatKey(ev('x', 'KeyX', { ctrlKey: true }), false)).toBeNull();
+  });
+});
+
 describe('keyAction은 모양 조합을 가로채지 않는다', () => {
   test('keyAction leaves format keys alone', () => {
     for (const k of FORMAT_KEYS) {

@@ -259,7 +259,9 @@ export const SIZE_MIN_HU = 100, SIZE_MAX_HU = 409_600, SPACING_MIN = -50, SPACIN
 export const USED_COLORS_MAX = 4;
 export const FIXED_FONTS = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '바탕', '돋움', '굴림', '궁서', '휴먼명조', 'HY헤드라인M', 'HY견고딕'] as const;
 export interface CharProps { font?: string | null; size?: number | null; bold?: boolean | null; italic?: boolean | null;
-  underline?: boolean | null; color?: string | null; spacing?: number | null; ratio?: number | null }
+  underline?: boolean | null; color?: string | null; spacing?: number | null; ratio?: number | null;
+  /** 취소선과 줄 안 코드(마크다운만. 다른 형식은 BAD_ARGS). */
+  strike?: boolean | null; code?: boolean | null }
 export type Align = 'left' | 'center' | 'right' | 'justify' | 'distribute' | 'split';
 export type LineSpacing = { kind: 'percent'; value: number } | { kind: 'fixed'; value: number };
 export type HeadSet = { kind: 'off' } | { kind: 'bullet'; value: number } | { kind: 'number'; value: number } | { kind: 'level'; value: number };
@@ -277,7 +279,9 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   /** 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작한다. */
   pageBreak: boolean;
   /** 마크다운: 범위 문단들의 종류. 바꿀 수 없는 문단이 끼거나 서로 다르면, 그리고 다른 형식에서는 없다. */
-  block?: BlockKind }
+  block?: BlockKind;
+  /** 마크다운: 범위(커서면 앞 글자)의 글이 모두 취소선(줄 안 코드)인가. 다른 형식에서는 없다. */
+  strike?: boolean; code?: boolean }
 /** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 /** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
@@ -618,6 +622,7 @@ function isHeadSet(v: unknown): v is HeadSet {
 function isCharProps(v: unknown): v is CharProps {
   return isPartial(v, {
     font: isStr, size: isUint, bold: isBool, italic: isBool, underline: isBool, color: isStr, spacing: isInt, ratio: isUint,
+    strike: isBool, code: isBool,
   });
 }
 function isParaProps(v: unknown): v is ParaProps {
@@ -654,8 +659,10 @@ function isBlockKind(v: unknown): v is BlockKind {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...('block' in v ? ['block'] : [])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code'].filter((k) => k in v)]) &&
     (!('block' in v) || isBlockKind(v.block)) &&
+    (!('strike' in v) || isBool(v.strike)) &&
+    (!('code' in v) || isBool(v.code)) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isMixOf(v.chars, CHAR_CHECKS, true) &&

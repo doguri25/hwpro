@@ -23,6 +23,7 @@
     typing,
     editable = true,
     suspended = false,
+    marks = false,
     onformat,
     onexit,
   }: {
@@ -37,6 +38,8 @@
     editable?: boolean;
     /** 입력 막대(명령 목록 포함)에 초점이 있다. */
     suspended?: boolean;
+    /** 굵게·기울임·취소선만 보인다(마크다운). */
+    marks?: boolean;
     onformat: (props: CharProps) => void;
     onexit: () => void;
   } = $props();
@@ -57,7 +60,7 @@
   const allowed = $derived(editable && !!fmt && !fmt.locked && !dragging && !typing && !suspended && inView);
   const anchorKey = $derived(anchor ? `${anchor.left},${anchor.top},${anchor.width},${anchor.height}` : '');
   const visible = $derived(allowed && idle && !!anchor);
-  const built = $derived(fmt ? charItems(fmt, catalog, open) : { items: [], sub: [] });
+  const built = $derived(fmt ? charItems(fmt, catalog, open, marks) : { items: [], sub: [] });
 
   // 닻이 움직이거나 막혔다 풀리면 다시 기다린다. 끌기를 마친 때는 바로 띄운다.
   $effect(() => {

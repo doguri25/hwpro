@@ -7,8 +7,9 @@
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, Selection, TextPos, ZoneInfo } from '../protocol';
-import { keepsPending, stackPending } from '../format/pending';
+import { keepsPending, onlyOff, stackPending } from '../format/pending';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
+import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { textToCmds } from './textCmds';
@@ -1104,7 +1105,8 @@ export class EditorSession {
     // 다음 글 모양(T15)은 의도가 제 차례에 실행될 때 정한다(누른 차례): 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만
     // 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가 옮겨 가는 의도면 푼다. 모양 명령(`format`)은 제 차례에 쌓는다. 그래서
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
-    if (!keepsPending(i.kind)) {
+    // 마크다운에서 `**글**`을 닫은 뒤의 "굵게 끔"은 Enter 뒤에도 남는다(새 문단은 앞 글의 모양을 잇는다).
+    if (!keepsPending(i.kind) && !(this.blocks && i.kind === 'enter' && onlyOff(this.pending))) {
       if (!this.disposed) this.pending = null;
     } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'format') return this.formatTurn(i);
@@ -1195,14 +1197,8 @@ export class EditorSession {
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
     const at = sel ? sel.from : this.here();
     switch (i.kind) {
-      case 'type': {
-        const before = this.headAt(at);
-        const mark = before === null ? null : blockMark(before, i.text);
-        if (mark) return this.typeMark(erase, at, i.text, mark);
-        // 다음 글 모양이 실려 있으면 넣은 글만 덮는 글자 모양을 같은 요청에 붙인다(되돌리기 한 번).
-        await this.edit(typeCmds(erase, at, i.text, i.pending), i.text, erase.length === 0);
-        return this.keepHead(at, before, i.text);
-      }
+      case 'type':
+        return this.typeText(erase, at, i.text, i.pending ?? null);
       case 'enter':
         return this.edit([...erase, { kind: 'SplitParagraph', at }]);
       case 'pageBreak': {
@@ -1339,6 +1335,65 @@ export class EditorSession {
     this.head = text === null || text.length > HEAD_MAX ? null : { section: at.section, para: at.para, text };
   }
 
+  /** 친 글을 넣는다. 마크다운에서 그 글이 줄머리 기호나 글자 표시를 완성하면 바꾼다. `shown`은 미리 보일 글이다. */
+  private async typeText(erase: EditCmd[], at: TextPos, text: string, pending: CharProps | null, shown = text): Promise<void> {
+    const before = this.headAt(at);
+    const block = before === null ? null : blockMark(before, text);
+    if (block) return this.typeMark(erase, at, text, block);
+    // 기호를 친 때만 문단의 앞 글을 묻는다. 다른 때에는 기다리지 않고 바로 보낸다.
+    const mark = this.blocks && at.cell.length === 0 && hasMarkSign(text) ? await this.markAt(before, at, text) : null;
+    if (mark) return this.typeInline(erase, at, text, mark, pending);
+    // 다음 글 모양이 실려 있으면 넣은 글만 덮는 글자 모양을 같은 요청에 붙인다(되돌리기 한 번).
+    await this.edit(typeCmds(erase, at, text, pending), shown, erase.length === 0);
+    this.keepHead(at, before, text);
+    // 마크다운에서는 뒤에 칠 글이 이 글의 모양을 그대로 이으므로 한 번이면 된다(이어 친 글이 되돌리기 하나로 묶인다).
+    if (this.blocks && pending && !this.disposed) this.pending = null;
+  }
+
+  /** `text`를 치면 완성되는 글자 표시. `before`(문단의 앞 글)를 모르면 묻는다. */
+  private async markAt(before: string | null, at: TextPos, text: string): Promise<InlineMark | null> {
+    const head = before ?? (await this.backend.docText(this.docId, { ...at, offset: 0 }, at).catch(() => null));
+    return head === null ? null : inlineMark(head, text);
+  }
+
+  /**
+   * 닫는 기호로 굵게·기울임·코드가 완성됐다: 줄머리 기호(`typeMark`)와 같이 친 글을 먼저 넣고, 모양을 입히며 기호를 지우는
+   * 것을 다음 요청으로 보낸다(되돌리기 한 번이면 친 글자가 돌아온다). 이어서 칠 글은 그 모양이 아니다. 코드 안에서 친 기호는
+   * 글자이므로 두고, 거절되면 친 글로 남는다. 조합 글에는 기호가 없으므로 조합 중에는 여기 오지 않는다.
+   */
+  private async typeInline(erase: EditCmd[], at: TextPos, text: string, mark: InlineMark, pending: CharProps | null): Promise<void> {
+    const typed = text.slice(0, mark.typed);
+    const rest = text.slice(mark.typed);
+    const { key, size, open, end } = mark;
+    const pos = (offset: number): TextPos => ({ ...at, offset });
+    await this.edit(typeCmds(erase, at, typed, pending), typed, false);
+    let next: CharProps | null = null;
+    let turned = false;
+    try {
+      const [head, tail] = await Promise.all([
+        this.backend.docFormat(this.docId, pos(open), pos(open + size)),
+        this.backend.docFormat(this.docId, pos(end - size), pos(end)),
+      ]);
+      if (!head.code && !tail.code) {
+        const props: CharProps = { [key]: true };
+        await this.edit([
+          // 아무 일도 하지 않는 첫 명령: 되돌린 뒤 커서는 첫 명령의 자리(친 글자 뒤)로 온다.
+          { kind: 'FormatChars', start: pos(end), end: pos(end), props },
+          { kind: 'FormatChars', start: pos(open + size), end: pos(end - size), props },
+          { kind: 'DeleteRange', from: pos(open), to: pos(open + size) },
+          { kind: 'DeleteRange', from: pos(end - 2 * size), to: pos(end - size) },
+        ]);
+        turned = true;
+        // 핵심부는 코드 끝에서 친 글은 코드로 잇지 않는다. 바깥이 이미 그 모양이면(제목 안의 굵게) 끌 것이 없다.
+        if (key !== 'code' && head.chars[key] === false) next = { [key]: false };
+      }
+    } catch (e) {
+      if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
+    }
+    if (!this.disposed) this.pending = next;
+    if (rest !== '') await this.typeText([], this.here(), rest, next, turned ? rest : text);
+  }
+
   /**
    * 빈칸으로 줄머리 기호가 완성됐다: 친 글을 빈칸까지 넣은 뒤, 본문(또는 제목에 친 `#`)이면 종류를 정하고 기호를 지운다. 두 요청이라
    * 되돌리기 한 번이면 친 글자가 그대로 돌아온다. 바꿀 수 없는 문단이거나 거절되면 친 글로 남는다. 한 번에 온 나머지 글은 그 뒤에 넣는다.
@@ -1364,7 +1419,7 @@ export class EditorSession {
     } catch (e) {
       if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
     }
-    if (rest !== '') await this.edit(typeCmds([], this.here(), rest, null), turned ? rest : text);
+    if (rest !== '') await this.typeText([], this.here(), rest, null, turned ? rest : text);
   }
 
   /** `piece`: 넣은 글을 종이가 그려질 때까지 미리 보인다(선택을 지우지 않은 넣기만. 붙은 모양 명령은 글을 옮기지 않는다). */

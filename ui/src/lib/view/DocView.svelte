@@ -1268,6 +1268,7 @@
           {typing}
           {editable}
           suspended={toolSuspended || menuOpen}
+          marks={docCaps(tab.format).marks}
           {onformat}
           onexit={() => surface?.focusInput()}
         />

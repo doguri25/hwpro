@@ -4,6 +4,8 @@
 export interface DocCaps {
   /** 글자·문단 모양(글자 도구·모양 글쇠·모양 `/` 명령)을 보낼 수 있나. */
   format: boolean;
+  /** `format`이 안 되는 형식에서 굵게·기울임·취소선만은 되나(글자 도구에 이 셋만 보인다). */
+  marks: boolean;
   /** 문단 종류(제목·목록)를 줄머리 기호와 `/제목`·`/글머리표`·`/번호`·`/본문`으로 정하나. */
   blocks: boolean;
   /** 지난 모습(`/기록`)과 받은 원본으로 되돌리기가 되나. */
@@ -18,15 +20,15 @@ export const MD_FORMAT_NOTE = '마크다운으로 적을 수 없는 서식입니
 export const ODT_FORMAT_NOTE = 'ODT에서는 아직 서식을 바꿀 수 없습니다.';
 export const NO_HISTORY_NOTE = '이 형식은 지난 모습을 남기지 않습니다.';
 
-const ALL: DocCaps = { format: true, blocks: false, history: true, note: '', historyNote: '' };
+const ALL: DocCaps = { format: true, marks: false, blocks: false, history: true, note: '', historyNote: '' };
 
 /** 형식(`DocSummary.format`)별로 되는 일. 모르는 형식·null은 한글 문서와 같다(모두 됨). */
 export function docCaps(format: string | null | undefined): DocCaps {
   switch (format) {
     case 'md':
-      return { format: false, blocks: true, history: false, note: MD_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
+      return { format: false, marks: true, blocks: true, history: false, note: MD_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
     case 'odt':
-      return { format: false, blocks: false, history: false, note: ODT_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
+      return { format: false, marks: false, blocks: false, history: false, note: ODT_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
     default:
       return ALL;
   }

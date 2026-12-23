@@ -636,7 +636,8 @@ describe('모양 계약', () => {
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: true } })).toBe(true);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: true, size: null } })).toBe(true);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: 1 } })).toBe(false);
-    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { strike: true } })).toBe(false);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { strike: true, code: false } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { blink: true } })).toBe(false);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P })).toBe(false);
     expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { head: { kind: 'off' } } })).toBe(true);
     expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { head: { kind: 'bullet' } } })).toBe(false);

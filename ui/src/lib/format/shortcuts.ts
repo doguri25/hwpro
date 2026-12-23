@@ -4,7 +4,8 @@ import type { Align } from '../protocol';
 import { shortcutLetter } from '../keys';
 
 export type FormatAction =
-  | { t: 'toggle'; key: 'bold' | 'italic' | 'underline' }
+  /** `strike`는 마크다운에서만 듣는다(부르는 쪽이 가린다). */
+  | { t: 'toggle'; key: 'bold' | 'italic' | 'underline' | 'strike' }
   | { t: 'step'; key: 'size' | 'spacing' | 'ratio' | 'line'; by: number }
   | { t: 'align'; value: Align }
   | { t: 'tool' }
@@ -58,6 +59,7 @@ function build(): FormatKey[] {
   for (const [value, L] of aligns) {
     add({ t: 'align', value }, `Ctrl+Shift+${L}`, `Cmd+Shift+${L}`, `Key${L}`);
   }
+  add({ t: 'toggle', key: 'strike' }, 'Ctrl+Shift+X', 'Cmd+Shift+X', 'KeyX');
   add({ t: 'tool' }, 'Alt+L', 'Option+L', 'KeyL');
   add({ t: 'bar', text: '/' }, 'Alt+T', 'Option+T', 'KeyT');
   add({ t: 'bar', text: '/스타일 ' }, 'F6', 'F6', 'F6');
