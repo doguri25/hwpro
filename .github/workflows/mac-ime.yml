@@ -3,6 +3,10 @@ name: 맥 한글 입력 기록
 # 맥의 진짜 두벌식 입력기가 웹뷰에 글을 넣는 순서를 적는다(scripts/mac-ime). 손으로만 돌린다. 저장소의 비밀은 쓰지 않는다.
 on:
   workflow_dispatch:
+    inputs:
+      app_ref:
+        description: 비우면 웹뷰의 사건을 적는다. 태그·가지·커밋을 주면 그 소스로 앱을 지어 진짜 앱을 몰고 화면을 찍는다.
+        default: ''
 
 permissions:
   contents: read
@@ -10,6 +14,7 @@ permissions:
 jobs:
   record:
     name: ${{ matrix.os }}
+    if: ${{ inputs.app_ref == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -53,3 +58,49 @@ jobs:
           name: mac-ime-${{ matrix.os }}
           path: ${{ runner.temp }}/ime/*.log
           retention-days: 14
+
+  app:
+    name: 진짜 앱 ${{ matrix.os }}
+    if: ${{ inputs.app_ref != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.app_ref }}
+          path: app
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/ui/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          key: drive
+
+      # 배포하는 앱은 애플 실리콘뿐이다. 이것은 기계를 바로 얻을 수 있는 인텔 맥에서 화면을 보려고 짓는 것이고 어디에도 올리지 않는다.
+      - name: 앱 짓기
+        working-directory: app
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          pnpm -C ui install --frozen-lockfile
+          pnpm tauri build --bundles app
+
+      - name: 진짜 앱 몰기
+        run: scripts/mac-ime/drive.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/drive"
