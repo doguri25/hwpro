@@ -9,6 +9,7 @@
 
 mod base;
 mod build;
+mod build_table;
 pub mod cache;
 pub mod caret;
 pub(crate) mod cell;
@@ -57,6 +58,7 @@ use rhwp::{DocumentCore, HwpError};
 #[doc(hidden)]
 pub use cache::CacheStats;
 pub use build::{BuildBlock, ParaKind, ParaLink};
+pub use build_table::{BuildCell, BuildTable};
 pub(crate) use build::ListPlace;
 pub(crate) use format::block_target;
 pub use cache::{RhwpCacheBudget, SvgCache};

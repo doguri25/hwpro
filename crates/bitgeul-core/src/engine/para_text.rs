@@ -53,15 +53,45 @@ impl DocEngine {
         self.core.document().sections.first().map_or(0, |s| s.paragraphs.len())
     }
 
-    /// 구역 0의 최상위 문단 하나의 견주는 글(`para_texts`와 같은 글). 글자를 칠 때 문서 전체를 읽지 않으려고 쓴다.
-    pub(crate) fn top_text(&self, para: usize) -> Option<String> {
-        self.core.document().sections.first()?.paragraphs.get(para).map(row_text)
+    /// 구역 0의 문단 줄기: 본문(`None`)이나 표 칸(최상위 문단, 컨트롤, 칸).
+    fn flow(&self, cell: Option<(u32, u32, u32)>) -> Option<&[Paragraph]> {
+        let top = &self.core.document().sections.first()?.paragraphs;
+        let Some((para, control, cell)) = cell else { return Some(top) };
+        match top.get(para as usize)?.controls.get(control as usize)? {
+            Control::Table(t) => Some(&t.cells.get(cell as usize)?.paragraphs),
+            _ => None,
+        }
+    }
+
+    /// `flow`의 문단 수. 그런 칸이 없으면 `None`.
+    pub(crate) fn flow_len(&self, cell: Option<(u32, u32, u32)>) -> Option<usize> {
+        self.flow(cell).map(<[_]>::len)
+    }
+
+    /// `flow`의 문단 하나의 제 글(품은 표 칸의 글은 빼고, 구분 글자는 `para_texts`처럼 바꾼다). 글자를 칠 때 문서 전체를 읽지 않으려고 쓴다.
+    pub(crate) fn flow_text(&self, cell: Option<(u32, u32, u32)>, at: usize) -> Option<String> {
+        self.flow(cell)?.get(at).map(own_text)
+    }
+
+    /// 구역 0의 최상위 문단마다 (제 글, 첫 표의 칸마다 그 문단 글들). 표가 없으면 빈 목록.
+    pub fn para_grids(&self) -> Vec<(String, Vec<Vec<String>>)> {
+        let cells = |p: &Paragraph| {
+            let table = p.controls.iter().find_map(|c| if let Control::Table(t) = c { Some(t) } else { None });
+            let cells = table.map(|t| t.cells.iter().map(|c| c.paragraphs.iter().map(own_text).collect()).collect());
+            cells.unwrap_or_default()
+        };
+        self.flow(None).unwrap_or_default().iter().map(|p| (own_text(p), cells(p))).collect()
     }
 }
 
-fn row_text(para: &Paragraph) -> String {
+fn own_text(para: &Paragraph) -> String {
     let mut text = String::with_capacity(para.text.len());
     push_clean(&mut text, &para.text);
+    text
+}
+
+fn row_text(para: &Paragraph) -> String {
+    let mut text = own_text(para);
     fold_cells(para, &mut text);
     text
 }

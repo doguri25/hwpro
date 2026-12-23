@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use bitgeul_core::engine::{BuildBlock, DocEngine, ParaLink};
+use bitgeul_core::engine::{BuildBlock, BuildCell, BuildTable, DocEngine, ParaLink};
 use bitgeul_core::protocol::{EditCmd, LineSpacingVal, TextPos};
 
 fn pos(para: u32, offset: u32) -> TextPos {
@@ -34,6 +34,7 @@ fn text_of(b: &BuildBlock) -> &str {
         | BuildBlock::ListPara { text, .. }
         | BuildBlock::Code { text }
         | BuildBlock::Locked { text } => text,
+        BuildBlock::Table(_) => "",
     }
 }
 
@@ -219,4 +220,29 @@ fn two_hundred_blocks_under_budget() {
         assert_eq!(links.len(), n);
         assert_eq!(e.para_texts().len(), n);
     }
+}
+
+/// 표 블록은 진짜 표가 된다: 합친 칸, 칸 문단, 이웃 문단, 표가 문서의 처음과 끝일 때.
+#[test]
+fn table_blocks_become_tables() {
+    let cell = |row, col, col_span, texts: &[&str]| BuildCell { row, col, row_span: 1, col_span, paras: texts.iter().map(|t| para(t)).collect() };
+    let table = |widths: Vec<u32>| {
+        BuildBlock::Table(BuildTable {
+            rows: 2,
+            cols: 2,
+            widths,
+            cells: vec![cell(0, 0, 2, &["제목"]), cell(1, 0, 1, &["첫 줄", "둘째 줄"]), cell(1, 1, 1, &[])],
+        })
+    };
+    let blocks = [table(vec![]), para("사이"), table(vec![7_200, 21_600]), table(vec![90_000, 90_000])];
+    let (e, links) = DocEngine::from_blocks(&blocks).unwrap();
+    assert_eq!(links.len(), 4);
+    let cells = vec![vec!["제목".to_owned()], vec!["첫 줄".to_owned(), "둘째 줄".to_owned()], vec![String::new()]];
+    let want: Vec<(String, Vec<Vec<String>>)> = vec![
+        (String::new(), cells.clone()),
+        ("사이".into(), vec![]),
+        (String::new(), cells.clone()),
+        (String::new(), cells),
+    ];
+    assert_eq!(e.para_grids(), want);
 }

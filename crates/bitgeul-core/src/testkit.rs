@@ -1179,6 +1179,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `tables-locked.hwp`·`tables-locked.hwpx`: `locked_table_fixture(false/true)` — 잠긴 표(문단 3)와 열린 표(문단 5) 장면.
 /// - `md-sample.md`: `md_sample()` — 마크다운 장면(제목, 문단 둘, 목록, 표, 코드 덩어리).
 /// - `odt-sample.odt`: `odt_sample()` — ODT 열기·고치기·저장 장면(첫 바퀴 F3).
+/// - `odt-table.odt`: `odt_table_sample()` — ODT 표 칸 글 고치기 장면.
 /// - `letter.hwp`·`letter.hwpx`: `letter_fixture(false/true)` — 공문 표기 검사 장면(두 번째 바퀴 K1).
 /// - `letter-locked.hwpx`: `locked_letter_fixture()` — 찾은 곳 하나가 잠긴 공문.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -1203,6 +1204,7 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("tables-locked.hwpx", locked_table_fixture(true)),
         ("md-sample.md", md_sample()),
         ("odt-sample.odt", odt_sample()),
+        ("odt-table.odt", odt_table_sample()),
         ("letter.hwp", letter_fixture(false)),
         ("letter.hwpx", letter_fixture(true)),
         ("letter-locked.hwpx", locked_letter_fixture()),
@@ -1629,11 +1631,11 @@ pub fn make_odt(paras: &[&str]) -> Vec<u8> {
     make_odt_with_content(&odt_content_xml(&body))
 }
 
-/// `odt_sample`의 블록(= 엔진 최상위 문단) 글, 차례대로. 넷째(표)는 잠긴 조각이다.
+/// `odt_sample`의 블록(= 엔진 최상위 문단) 글, 차례대로. 넷째는 표의 칸 글이다(표가 든 문단의 제 글은 비어 있다).
 pub const ODT_SAMPLE_TEXTS: [&str; 5] =
     ["빛글 ODT 예", "첫 문단입니다.", "앞 글 굵은 글 뒤 글", "칸 글", "마지막 문단입니다."];
 
-/// 시험·e2e용 ODT 예(첫 바퀴 F3): 제목 하나, 문단 셋(둘째는 `text:span`이 가운데에 섞임), 그 사이에 표 하나(잠김).
+/// 시험·e2e용 ODT 예(첫 바퀴 F3): 제목 하나, 문단 셋(둘째는 `text:span`이 가운데에 섞임), 그 사이에 한 칸짜리 표 하나.
 pub fn odt_sample() -> Vec<u8> {
     let body = concat!(
         "<text:sequence-decls><text:sequence-decl text:display-outline-level=\"0\" text:name=\"Table\"/></text:sequence-decls>",
@@ -1645,4 +1647,24 @@ pub fn odt_sample() -> Vec<u8> {
         "<text:p text:style-name=\"Standard\">마지막 문단입니다.</text:p>",
     );
     make_odt_with_content(&odt_content_xml(body))
+}
+
+/// e2e용 ODT 표(받은 신청서 꼴, 값은 지어낸 것): 합친 제목 칸, 이름·빈 칸, 금액(값을 지닌 잠긴 칸)·비고. 열은 4cm와 10cm다.
+pub fn odt_table_sample() -> Vec<u8> {
+    let col = |name: &str, cm: u32| {
+        format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{cm}cm\"/></style:style>")
+    };
+    let cell = |attrs: &str, text: &str| format!("<table:table-cell{attrs}><text:p text:style-name=\"Standard\">{text}</text:p></table:table-cell>");
+    let rows = [
+        cell(" table:number-columns-spanned=\"2\" office:value-type=\"string\"", "신청서") + "<table:covered-table-cell/>",
+        cell(" office:value-type=\"string\"", "이름") + "<table:table-cell/>",
+        cell("", "금액") + &cell(" office:value-type=\"float\" office:value=\"1000\"", "1,000"),
+        cell("", "비고") + &cell("", "없음"),
+    ];
+    let rows: String = rows.iter().map(|r| format!("<table:table-row>{r}</table:table-row>\n")).collect();
+    let body = format!(
+        "<text:p text:style-name=\"Standard\">아래를 적어 내세요.</text:p>\n<table:table table:name=\"신청\"><table:table-column table:style-name=\"A\"/><table:table-column table:style-name=\"B\"/>\n{rows}</table:table>\n<text:p text:style-name=\"Standard\">끝.</text:p>"
+    );
+    let styles = format!("<office:automatic-styles>{}{}</office:automatic-styles>", col("A", 4), col("B", 10));
+    make_odt_with_content(&odt_content_xml(&body).replace("<office:automatic-styles/>", &styles))
 }

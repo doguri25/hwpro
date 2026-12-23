@@ -6,6 +6,9 @@
 //! - `office:text` 여는 태그까지(문서 머리, 자동 스타일)와 닫는 태그부터(꼬리)는 통째로 빈틈.
 //! - 구간을 차례로 이으면 `content.xml` 바이트와 정확히 같다. 열 때마다 검사하고 어긋나면 `CORRUPT`.
 //!
+//! 표(`table:table`)는 잠긴 조각 하나이고, 칸마다 그 안쪽만 덮는 작은 지도를 따로 짓는다(`table.rs`). 칸 안의 문단은 본문과 같은
+//! 규칙(`Flow`)으로 조각이 된다.
+//!
 //! 조각 종류: `text:p` → `P`, `text:h` → `H{level}`(`text:outline-level`, 없거나 틀리면 1, 1~6으로 맞춤), 그 밖은 `Locked`.
 //! `editable`은 `P`·`H`의 안쪽이 글·`text:span`(겹쳐도 됨)·`text:s`·`text:tab`(둘은 빈 요소)뿐일 때만.
 //! 주석·처리 지시가 안쪽에 있어도 잠근다(바꿔 끼우면 사라지므로). `text:line-break`가 든 조각도 잠근다 — 공용 블록 짓기가
@@ -17,19 +20,22 @@
 //! 3. `text:s`는 `text:c`(없으면 1, `MAX_SPACE_RUN`까지) 수만큼 공백, `text:tab`은 탭, `text:line-break`는 줄바꿈이고
 //!    이것들은 줄이거나 버리지 않는다(앞뒤 공백 글자는 1·2대로 따로 다룬다).
 //! 4. 문단 밖의 글(요소 사이 들여쓰기)은 보이지 않는다. 각주(`text:note`)·메모(`office:annotation`)·그리기(`draw:*`)·
-//!    변경 추적 묶음 안의 글은 넣지 않는다. 잠긴 조각은 안쪽 문단마다 줄바꿈, 표는 칸 사이 ` | `·줄 사이 줄바꿈(간단히).
+//!    변경 추적 묶음 안의 글은 넣지 않는다. 잠긴 조각은 안쪽 문단마다 줄바꿈, 표는 칸 사이 ` | `·줄 사이 줄바꿈(간단히. 표로 옮길
+//!    수 없는 표만 이 글로 보인다).
 //!
 //! 묶음 한도: 입력 256MiB(`fsio::MAX_FILE_BYTES`), 항목 수 `MAX_ZIP_ENTRIES`, 풀린 `content.xml` `MAX_CONTENT_BYTES`
 //! (넘으면 `TOO_LARGE`, 실제로 풀면서 세므로 거짓 크기를 적은 압축 폭탄도 막는다), `manifest.xml` `MAX_MANIFEST_BYTES`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read};
 use std::ops::Range;
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::scan::{decode_text, local, Ev, EvKind, Walker};
+use super::table::{self, OdtTable, Widths};
 use crate::engine::BuildBlock;
 use crate::protocol::ErrorCode;
 
@@ -149,18 +155,25 @@ pub struct OdtMap {
     pub content: ContentEntry,
     /// `mimetype`이 첫 항목이고 압축하지 않았는가(표준이 정한 꼴. 읽기는 아니어도 받는다).
     pub mimetype_first_stored: bool,
-    xml: String,
-    blocks: Vec<(usize, BuildBlock)>,
-    /// 본문 조각에 걸린 이름공간(접두어, URI).
-    pub(super) ns: Vec<(String, String)>,
+    /// `content.xml` 글(칸 지도도 문서 전체를 함께 쓴다. 범위는 모두 여기 안의 자리다).
+    xml: Arc<str>,
+    blocks: Blocks,
+    /// 표로 옮긴 표들(`spans` 안의 자리 → 표). 칸 지도에는 없다.
+    tables: BTreeMap<usize, OdtTable>,
+    /// 조각에 걸린 이름공간(접두어, URI).
+    pub(super) ns: Namespaces,
     /// `office:text`가 빈 요소(`<office:text/>`)인가 — 본문을 넣을 자리가 없다.
     pub(super) no_body: bool,
     /// 쪽·단을 나누는 문단 자동 스타일 → 부모 스타일 이름.
-    breaking: HashMap<String, Option<String>>,
+    breaking: Breaking,
     /// `content.xml`만 바꾼 묶음을 다시 짓고 다른 항목이 그대로인지 열 때 해 보았는가. 거짓이면 고친 것을 저장할 수 없으므로
     /// `can_edit`·`can_write`가 늘 거절한다.
     pub(super) rewritable: bool,
 }
+
+/// 걸린 이름공간(접두어, URI).
+pub(super) type Namespaces = Arc<[(String, String)]>;
+type Breaking = Arc<HashMap<String, Option<String>>>;
 
 /// 본문 스타일을 모를 때 쓰는 스타일(ODF의 기본 문단 스타일).
 pub(super) const STANDARD: &str = "Standard";
@@ -172,9 +185,33 @@ impl OdtMap {
     /// - `mimetype`이 없거나 ODT 글 문서가 아님(다른 ODF 종류·서식 파일) → `UNSUPPORTED_FORMAT`.
     /// - `manifest.xml`에 `manifest:encryption-data`가 있음 → `ODT_ENCRYPTED`.
     pub fn parse(bytes: &[u8]) -> Result<OdtMap, ErrorCode> {
-        let mut map = OdtMap::read(bytes)?;
+        let mut map = OdtMap::read(bytes, table::MAX_CELL_PARAS)?;
         map.rewritable = super::write::probe(bytes, &map);
+        for t in map.tables.values_mut() {
+            t.set_rewritable(map.rewritable);
+        }
         Ok(map)
+    }
+
+    /// 칸 하나의 지도: `spans`가 칸 안쪽(`inner`)을 빈틈없이 덮는다. 나머지는 문서 지도의 것을 함께 쓴다.
+    pub(super) fn cell(doc: &Head, ns: Namespaces, flow: Flow, inner_end: usize) -> OdtMap {
+        let (spans, blocks, _) = flow.finish(inner_end);
+        OdtMap {
+            spans,
+            content: doc.content.clone(),
+            mimetype_first_stored: doc.mimetype_first_stored,
+            xml: doc.xml.clone(),
+            blocks,
+            tables: BTreeMap::new(),
+            ns,
+            no_body: false,
+            breaking: doc.breaking.clone(),
+            rewritable: false,
+        }
+    }
+
+    pub(super) fn set_rewritable(&mut self, yes: bool) {
+        self.rewritable = yes;
     }
 
     /// 새 문단이 스타일 `name`을 이어받을 때 쓸 이름. 쪽·단을 나누는 자동 스타일이면 부모 스타일로 내린다(그대로 이어받으면
@@ -192,8 +229,9 @@ impl OdtMap {
         STANDARD.to_owned()
     }
 
-    /// `parse`에서 다시 짓기 시험만 뺀 것(저장본을 다시 읽을 때 쓴다).
-    pub(super) fn read(bytes: &[u8]) -> Result<OdtMap, ErrorCode> {
+    /// `parse`에서 다시 짓기 시험만 뺀 것(저장본을 다시 읽을 때 쓴다). `room`은 진짜 표로 읽을 칸 문단 수의 한도다. 저장본은 고치며
+    /// 늘어난 문단 때문에 표를 놓치지 않게 한도 없이 읽는다.
+    pub(super) fn read(bytes: &[u8], mut room: usize) -> Result<OdtMap, ErrorCode> {
         if bytes.len() as u64 > crate::fsio::MAX_FILE_BYTES {
             return Err(ErrorCode::TooLarge);
         }
@@ -226,18 +264,21 @@ impl OdtMap {
             index: ci,
             compression,
         };
-        let Built { spans, blocks, ns, no_body, breaking } = build(&xml)?;
-        let map = OdtMap {
-            spans,
-            content,
-            mimetype_first_stored,
-            xml,
-            blocks,
-            ns,
-            no_body,
-            breaking,
-            rewritable: false,
-        };
+        let Built { spans, mut blocks, tables: at, ns, no_body, breaking, widths } = build(&xml)?;
+        let head = Head { xml: xml.into(), content, mimetype_first_stored, breaking: Arc::new(breaking) };
+        let ns: Namespaces = ns.into();
+        // 표로 옮길 수 있는 표는 글 블록 대신 표 블록으로 내보낸다.
+        let mut tables = BTreeMap::new();
+        for i in at {
+            let Some(Span::Frag(f)) = spans.get(i) else { continue };
+            let Some(t) = table::read(&head, &ns, f.range.clone(), &widths, &mut room)? else { continue };
+            if let Ok(k) = blocks.binary_search_by_key(&i, |b| b.0) {
+                blocks[k].1 = BuildBlock::Table(t.build());
+            }
+            tables.insert(i, t);
+        }
+        let Head { xml, content, mimetype_first_stored, breaking } = head;
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
@@ -247,6 +288,16 @@ impl OdtMap {
     /// `content.xml` 원래 바이트.
     pub fn content_xml(&self) -> &[u8] {
         self.xml.as_bytes()
+    }
+
+    /// `content.xml` 글.
+    pub(super) fn xml(&self) -> &str {
+        &self.xml
+    }
+
+    /// `spans[i]`가 표로 옮긴 표면 그 표. 표로 옮길 수 없는 표(칸이 어긋남, 너무 큼)는 `None`이고 글로만 보인다.
+    pub fn table(&self, i: usize) -> Option<&OdtTable> {
+        self.tables.get(&i)
     }
 
     /// 구간 하나의 원문 바이트.
@@ -356,14 +407,25 @@ struct Building {
 /// 블록과 그 조각 자리(`spans` 안).
 type Blocks = Vec<(usize, BuildBlock)>;
 
+/// 문서 지도와 칸 지도가 함께 쓰는 것(`OdtMap`의 같은 이름 칸).
+pub(super) struct Head {
+    pub xml: Arc<str>,
+    content: ContentEntry,
+    mimetype_first_stored: bool,
+    breaking: Breaking,
+}
+
 /// `build`가 읽은 것(`OdtMap`의 같은 이름 칸).
 #[derive(Default)]
 struct Built {
     spans: Vec<Span>,
     blocks: Blocks,
+    /// `table:table` 조각들의 자리.
+    tables: Vec<usize>,
     ns: Vec<(String, String)>,
     no_body: bool,
     breaking: HashMap<String, Option<String>>,
+    widths: Widths,
 }
 
 /// 자동 스타일 묶음에서 쪽·단을 나누는 문단 스타일을 모은다(문서 머리의 여는 태그마다 부른다).
@@ -397,127 +459,37 @@ fn build(xml: &str) -> Result<Built, ErrorCode> {
     let mut w = Walker::new(xml);
     let mut built = Built::default();
     let mut open_style = None;
-    let mut spans: Vec<Span> = Vec::new();
-    let mut blocks = Vec::new();
-    // 이름 스택(뿌리부터). `office:text`의 부모가 `office:body`인지 보려고 둔다.
+    // 이름 스택(뿌리부터, 본문 안은 빼고). `office:text`의 부모가 `office:body`인지 보려고 둔다.
     let mut names: Vec<String> = Vec::new();
-    // `office:text` 바로 안의 깊이(그 요소들의 `Ev::depth`).
-    let mut body_depth: Option<usize> = None;
-    let mut body_done = false;
-    let mut cursor = 0;
-    let mut cur: Option<Building> = None;
-    let mut plain_total = 0usize;
+    // 열린 `office:text`의 안쪽.
+    let mut flow: Option<Flow> = None;
+    let mut done: Option<Flow> = None;
 
     while let Some(ev) = w.next_ev()? {
-        // 1) 조각 안.
-        if let Some(b) = cur.as_mut() {
-            let Some(bd) = body_depth else {
-                return Err(ErrorCode::Corrupt);
-            };
-            let closes_frag = matches!(ev.kind, EvKind::Close { .. }) && ev.depth == bd;
-            if closes_frag {
-                let mut b = cur.take().ok_or(ErrorCode::Corrupt)?;
-                let end = ev.range.end;
-                names.pop();
-                let outer_span = match &b.first_span {
-                    Some((open, Some(close))) if b.direct == 1 && close.end == ev.range.start => {
-                        Some(OuterSpan { open: open.clone(), close: close.clone() })
-                    }
-                    _ => None,
-                };
-                let plain = b.text.finish();
-                plain_total = plain_total.saturating_add(plain.len());
-                if plain_total > MAX_PLAIN_BYTES {
-                    return Err(ErrorCode::TooLarge);
-                }
-                let inner = b.open_tag.end..ev.range.start;
-                b.editable &= b.kind != FragKind::Locked;
-                push_frag(
-                    xml,
-                    &mut spans,
-                    &mut blocks,
-                    &mut cursor,
-                    b.start..end,
-                    inner,
-                    false,
-                    b,
-                    plain,
-                    outer_span,
-                );
+        if let Some(f) = flow.as_mut() {
+            if ev.depth >= f.depth {
+                f.take(xml, &ev)?;
                 continue;
             }
-            feed(b, &ev, xml, bd)?;
-            match &ev.kind {
-                EvKind::Open { name, empty: false, .. } => names.push(name.clone()),
-                EvKind::Close { .. } => {
-                    names.pop();
-                }
-                _ => {}
-            }
-            continue;
+            // `office:text`가 닫혔다. 꼬리는 끝에서 한꺼번에 빈틈으로.
+            done = flow.take();
         }
-
-        // 2) 조각 밖.
         match &ev.kind {
-            EvKind::Open { qname, name, attrs, empty } => {
-                if body_depth == Some(ev.depth) {
-                    // `office:text` 바로 아래 요소 → 조각 시작.
-                    let kind = match name.as_str() {
-                        "text:p" => FragKind::P,
-                        "text:h" => FragKind::H { level: outline_level(attrs) },
-                        _ => FragKind::Locked,
-                    };
-                    let mut b = Building {
-                        start: ev.range.start,
-                        open_tag: ev.range.clone(),
-                        qname: qname.clone(),
-                        name: name.clone(),
-                        kind,
-                        style: attrs.iter().find(|(n, _)| n == "text:style-name").map(|(_, v)| v.clone()),
-                        editable: kind != FragKind::Locked,
-                        text: Collect::default(),
-                        direct: 0,
-                        first_span: None,
-                    };
-                    b.text.open(name, attrs, *empty);
-                    if *empty {
-                        let plain = b.text.finish();
-                        let r = ev.range.clone();
-                        push_frag(
-                            xml,
-                            &mut spans,
-                            &mut blocks,
-                            &mut cursor,
-                            r.clone(),
-                            r.end..r.end,
-                            true,
-                            b,
-                            plain,
-                            None,
-                        );
-                    } else {
-                        names.push(name.clone());
-                        cur = Some(b);
-                    }
-                    continue;
-                }
-                let is_body_text = !body_done
-                    && body_depth.is_none()
-                    && name == "office:text"
-                    && names.last().map(String::as_str) == Some("office:body");
-                if is_body_text {
-                    body_done = true;
+            EvKind::Open { name, attrs, empty, .. } => {
+                let before = done.is_none() && !built.no_body;
+                if before && name == "office:text" && names.last().is_some_and(|n| n == "office:body") {
                     built.no_body = *empty;
                     if !*empty {
                         built.ns = w.ns_in_scope().to_vec();
                         // 머리 빈틈: 문서 처음부터 `office:text` 여는 태그 끝까지.
-                        spans.push(Span::Gap(0..ev.range.end));
-                        cursor = ev.range.end;
-                        body_depth = Some(ev.depth + 1);
+                        let mut f = Flow::new(ev.range.end, ev.depth + 1);
+                        f.spans.push(Span::Gap(0..ev.range.end));
+                        flow = Some(f);
                     }
                 }
-                if !body_done && names.iter().any(|n| n == "office:automatic-styles") {
+                if before && names.iter().any(|n| n == "office:automatic-styles") {
                     note_break(name, attrs, &mut open_style, &mut built.breaking);
+                    built.widths.note(name, attrs);
                 }
                 if !*empty {
                     names.push(name.clone());
@@ -525,66 +497,139 @@ fn build(xml: &str) -> Result<Built, ErrorCode> {
             }
             EvKind::Close { .. } => {
                 names.pop();
-                if body_depth == Some(ev.depth + 1) {
-                    // `office:text`가 닫혔다. 꼬리는 끝에서 한꺼번에 빈틈으로.
-                    body_depth = None;
-                }
             }
             _ => {}
         }
     }
-    if !body_done {
-        return Err(ErrorCode::Corrupt);
-    }
-    if cursor < xml.len() {
-        spans.push(Span::Gap(cursor..xml.len()));
-    }
-    Ok(Built { spans, blocks, ..built })
+    let flow = match done {
+        Some(f) => f,
+        None if built.no_body => Flow::new(0, 0),
+        None => return Err(ErrorCode::Corrupt),
+    };
+    let (spans, blocks, tables) = flow.finish(xml.len());
+    Ok(Built { spans, blocks, tables, ..built })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_frag(
-    xml: &str,
-    spans: &mut Vec<Span>,
-    blocks: &mut Vec<(usize, BuildBlock)>,
-    cursor: &mut usize,
-    range: Range<usize>,
-    inner_range: Range<usize>,
-    empty_element: bool,
-    b: Building,
-    plain_text: String,
-    outer_span: Option<OuterSpan>,
-) {
-    if range.start > *cursor {
-        spans.push(Span::Gap(*cursor..range.start));
+/// 한 묶음(본문, 표 칸)의 안쪽을 조각과 빈틈으로 나눈다: 바로 아래 요소마다 조각 하나.
+pub(super) struct Flow {
+    spans: Vec<Span>,
+    blocks: Blocks,
+    /// `table:table` 조각들의 자리.
+    tables: Vec<usize>,
+    /// 바로 아래 요소들의 `Ev::depth`.
+    depth: usize,
+    /// 여기까지 구간으로 덮었다.
+    cursor: usize,
+    cur: Option<Building>,
+    plain_total: usize,
+}
+
+impl Flow {
+    pub fn new(start: usize, depth: usize) -> Flow {
+        Flow { spans: Vec::new(), blocks: Vec::new(), tables: Vec::new(), depth, cursor: start, cur: None, plain_total: 0 }
     }
-    let hash = sha256(xml.as_bytes().get(range.clone()).unwrap_or(&[]));
-    let shown = !DECLS.contains(&b.name.as_str());
-    let at = spans.len();
-    if shown {
-        let text = plain_text.clone();
-        let block = match b.kind {
-            FragKind::P => BuildBlock::Para { text },
-            FragKind::H { level } => BuildBlock::Heading { level, text },
-            FragKind::Locked => BuildBlock::Locked { text },
+
+    /// 묶음 안의 낱말 하나(묶음 자신의 여는·닫는 태그는 오지 않는다).
+    pub fn take(&mut self, xml: &str, ev: &Ev) -> Result<(), ErrorCode> {
+        if let Some(b) = self.cur.as_mut() {
+            if !(matches!(ev.kind, EvKind::Close { .. }) && ev.depth == self.depth) {
+                return feed(b, ev, xml, self.depth);
+            }
+            let Some(b) = self.cur.take() else { return Err(ErrorCode::Corrupt) };
+            let outer_span = match &b.first_span {
+                Some((open, Some(close))) if b.direct == 1 && close.end == ev.range.start => {
+                    Some(OuterSpan { open: open.clone(), close: close.clone() })
+                }
+                _ => None,
+            };
+            let inner = b.open_tag.end..ev.range.start;
+            return self.push(xml, b.start..ev.range.end, inner, false, b, outer_span);
+        }
+        let EvKind::Open { qname, name, attrs, empty } = &ev.kind else { return Ok(()) };
+        let kind = match name.as_str() {
+            "text:p" => FragKind::P,
+            "text:h" => FragKind::H { level: outline_level(attrs) },
+            _ => FragKind::Locked,
         };
-        blocks.push((at, block));
+        let mut b = Building {
+            start: ev.range.start,
+            open_tag: ev.range.clone(),
+            qname: qname.clone(),
+            name: name.clone(),
+            kind,
+            style: attrs.iter().find(|(n, _)| n == "text:style-name").map(|(_, v)| v.clone()),
+            editable: kind != FragKind::Locked,
+            text: Collect::default(),
+            direct: 0,
+            first_span: None,
+        };
+        b.text.open(name, attrs, *empty);
+        if *empty {
+            let r = ev.range.clone();
+            return self.push(xml, r.clone(), r.end..r.end, true, b, None);
+        }
+        self.cur = Some(b);
+        Ok(())
     }
-    *cursor = range.end;
-    spans.push(Span::Frag(Frag {
-        range,
-        open_tag: b.open_tag,
-        inner_range,
-        empty_element,
-        qname: b.qname,
-        kind: b.kind,
-        hash,
-        plain_text,
-        editable: b.editable,
-        outer_span,
-        shown,
-        style: b.style,
-    }));
+
+    /// 다 읽은 조각 하나를 앞 빈틈과 함께 놓는다.
+    fn push(
+        &mut self,
+        xml: &str,
+        range: Range<usize>,
+        inner_range: Range<usize>,
+        empty_element: bool,
+        mut b: Building,
+        outer_span: Option<OuterSpan>,
+    ) -> Result<(), ErrorCode> {
+        let plain_text = b.text.finish();
+        self.plain_total = self.plain_total.saturating_add(plain_text.len());
+        if self.plain_total > MAX_PLAIN_BYTES {
+            return Err(ErrorCode::TooLarge);
+        }
+        if range.start > self.cursor {
+            self.spans.push(Span::Gap(self.cursor..range.start));
+        }
+        let hash = sha256(xml.as_bytes().get(range.clone()).unwrap_or(&[]));
+        let shown = !DECLS.contains(&b.name.as_str());
+        let at = self.spans.len();
+        if shown {
+            let text = plain_text.clone();
+            let block = match b.kind {
+                FragKind::P => BuildBlock::Para { text },
+                FragKind::H { level } => BuildBlock::Heading { level, text },
+                FragKind::Locked => BuildBlock::Locked { text },
+            };
+            self.blocks.push((at, block));
+        }
+        if b.name == "table:table" {
+            self.tables.push(at);
+        }
+        self.cursor = range.end;
+        self.spans.push(Span::Frag(Frag {
+            range,
+            open_tag: b.open_tag,
+            inner_range,
+            empty_element,
+            qname: b.qname,
+            kind: b.kind,
+            hash,
+            plain_text,
+            editable: b.editable,
+            outer_span,
+            shown,
+            style: b.style,
+        }));
+        Ok(())
+    }
+
+    /// `end`까지 마지막 빈틈으로 덮는다. 조각이 없는 묶음에도 (빈) 구간 하나는 둔다: 새 문단이 놓일 자리다.
+    fn finish(mut self, end: usize) -> (Vec<Span>, Blocks, Vec<usize>) {
+        if self.cursor < end || self.spans.is_empty() {
+            self.spans.push(Span::Gap(self.cursor..end));
+        }
+        (self.spans, self.blocks, self.tables)
+    }
 }
 
 fn outline_level(attrs: &[(String, String)]) -> u8 {

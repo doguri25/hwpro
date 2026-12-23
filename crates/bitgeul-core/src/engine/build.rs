@@ -30,6 +30,7 @@ use rhwp::model::paragraph::{CharShapeRef, NumberingRestart, Paragraph};
 use rhwp::model::style::{CharShape, HeadType, LineSpacingType, ParaShape, NUMBERING_LEVELS};
 use rhwp::{DocumentCore, HwpError};
 
+use super::build_table::{self, BuildTable};
 use super::{marks, DocEngine};
 use crate::markdown::Mark;
 use crate::protocol::ErrorCode;
@@ -48,10 +49,12 @@ pub enum BuildBlock {
     Code { text: String },
     /// 잠긴 조각(표·HTML·머리말 등, 보이기만). 줄바꿈은 문단 안 줄바꿈.
     Locked { text: String },
+    /// 진짜 표(ODT, `build_table.rs`). 표만 든 문단 하나가 되고 그 문단의 글은 비어 있다.
+    Table(BuildTable),
 }
 
 impl BuildBlock {
-    fn text(&self) -> &str {
+    pub(super) fn text(&self) -> &str {
         match self {
             BuildBlock::Heading { text, .. }
             | BuildBlock::Para { text }
@@ -59,6 +62,7 @@ impl BuildBlock {
             | BuildBlock::ListPara { text, .. }
             | BuildBlock::Code { text }
             | BuildBlock::Locked { text } => text,
+            BuildBlock::Table(_) => "",
         }
     }
 
@@ -71,7 +75,7 @@ impl BuildBlock {
     pub fn kind(&self) -> ParaKind {
         match self {
             BuildBlock::Heading { level, .. } => ParaKind::Heading((*level).clamp(1, 6)),
-            BuildBlock::Para { .. } | BuildBlock::Locked { .. } => ParaKind::Body,
+            BuildBlock::Para { .. } | BuildBlock::Locked { .. } | BuildBlock::Table(_) => ParaKind::Body,
             BuildBlock::ListItem { depth, ordered, .. } => {
                 ParaKind::Item { depth: (*depth).min(MAX_LIST_DEPTH), ordered: *ordered }
             }
@@ -325,7 +329,7 @@ fn set_chars(core: &mut DocumentCore, section: usize, para: usize, cid: u32) {
     p.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: cid }];
 }
 
-fn fail(e: HwpError) -> ErrorCode {
+pub(super) fn fail(e: HwpError) -> ErrorCode {
     eprintln!("빛글: 블록 짓기 실패: {e}");
     ErrorCode::EditFailed
 }
@@ -420,6 +424,12 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[V
                     ErrorCode::EditFailed
                 })?;
             }
+        }
+    }
+    // 뒤에서부터: 앞 문단들의 번호가 그대로다.
+    for (i, b) in blocks.iter().enumerate().rev() {
+        if let BuildBlock::Table(t) = b {
+            build_table::place(core, i, t)?;
         }
     }
     core.refresh_section_native(0).map_err(fail)

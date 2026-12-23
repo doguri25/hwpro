@@ -362,6 +362,14 @@ name = "odt_session"
 required-features = ["testkit"]
 
 [[test]]
+name = "odt_table"
+required-features = ["testkit"]
+
+[[test]]
+name = "odt_table_session"
+required-features = ["testkit"]
+
+[[test]]
 name = "wipe"
 required-features = ["testkit"]
 

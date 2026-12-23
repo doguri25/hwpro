@@ -1,7 +1,7 @@
 //! ODT 문단 더하기·빼기·다시 묶기(O1). 무엇을 어디에 끼우고 뺄지(`plan`)와 저장본에서 무엇을 기대할지(`expected`)를 정한다.
 //! zip을 짓고 견주는 일은 `write.rs`가 한다.
 //!
-//! 고침(`OdtEdits`)은 넷이다:
+//! 고침(`OdtEdits`)은 넷이고, 표 칸 안의 고침은 칸마다 같은 넷을 `cells`에 담는다(칸 지도 위에서 같은 규칙으로 돈다. `table.rs`):
 //! - `edited`: 조각 하나의 글만 바꾼다(`write.rs`의 `plan_frag`, F2 그대로).
 //! - `added`: 조각 뒤(또는 맨 앞)에 새 문단. 모양은 이웃을 따른다(아래).
 //! - `removed`: 조각을 통째로 뺀다. 둘레의 빈틈은 그대로 둔다.
@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use super::read::{Frag, FragKind, OdtMap, Span, STANDARD};
+use super::table::OdtCell;
 use super::scan::{attr_spans, decode_attr, decode_text, local, EvKind, Walker, TEXT_NS};
 use super::write::{collapse, encode, plan_frag, space_run, text_prefix, writable, Item};
 use crate::protocol::ErrorCode;
@@ -48,11 +49,22 @@ pub struct OdtEdits {
     /// 무리가 시작하는 조각들: 이 조각부터의 고침에는 앞의 고침에서 옮겨 온 글이 없다고 부르는 쪽이 보장한다. 비었으면 이웃한
     /// 고침을 모두 한 무리로 본다.
     pub runs: BTreeSet<usize>,
+    /// 표 칸 안의 고침: (표 조각, `OdtTable::cells` 안의 칸) → 그 칸 지도(`OdtCell::map`)의 고침. 칸 안에 또 칸은 없다.
+    pub cells: BTreeMap<(usize, usize), OdtEdits>,
 }
 
 impl OdtEdits {
     pub fn is_empty(&self) -> bool {
-        self.edited.is_empty() && self.added.is_empty() && self.removed.is_empty() && self.regrouped.is_empty()
+        self.edited.is_empty()
+            && self.added.is_empty()
+            && self.removed.is_empty()
+            && self.regrouped.is_empty()
+            && self.cells.values().all(OdtEdits::is_empty)
+    }
+
+    /// 새 문단이 생길 수 있는가(칸 안까지).
+    pub(super) fn makes_paras(&self) -> bool {
+        !self.added.is_empty() || !self.regrouped.is_empty() || self.cells.values().any(OdtEdits::makes_paras)
     }
 }
 
@@ -81,6 +93,8 @@ pub(super) enum Want<'a> {
     Edited { frag: &'a Frag, text: String, marks: Marks },
     /// 새 문단.
     New { kind: FragKind, qname: String, style: Option<String>, text: String, marks: Marks },
+    /// 칸 안만 고친 표(`map.spans` 안의 자리).
+    Table(usize),
 }
 
 /// 글자마다 기대하는 서식(감싼 span 태그들). 새로 친 글자는 `None`. 빈 목록이면 견주지 않는다.
@@ -745,10 +759,10 @@ fn nearest_body(map: &OdtMap, i: usize) -> Option<&Frag> {
 
 /// 조각 `near`를 이웃으로 하는 새 문단의 모양. `heading`이면 제목을 나눈 뒷부분이라 제목 그대로다.
 fn shape(map: &OdtMap, near: Option<usize>, heading: bool) -> Result<Shape, ErrorCode> {
-    let xml = std::str::from_utf8(map.content_xml()).map_err(|_| ErrorCode::Corrupt)?;
+    let xml = map.xml();
     let own = near.and_then(|i| map.frag(i)).filter(|f| f.kind == FragKind::P || (heading && f.kind != FragKind::Locked));
     let donor = own.or_else(|| near.and_then(|i| nearest_body(map, i)));
-    let mut ns = map.ns.clone();
+    let mut ns = map.ns.to_vec();
     let (kind, qname, style, decls) = match donor {
         Some(f) => {
             let tag = &xml[f.open_tag.clone()];
@@ -962,13 +976,19 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
     Ok(l)
 }
 
+/// 빈 요소의 태그(`<a b="c"/>`)를 여는 태그로.
+pub(super) fn opened(tag: &[u8]) -> Vec<u8> {
+    let mut out = tag.strip_suffix(b"/>").unwrap_or(tag).trim_ascii_end().to_vec();
+    out.push(b'>');
+    out
+}
+
 /// 조각 `f`의 여는 태그를 그대로 두고 안쪽만 `inner`로 바꾼 바이트.
 fn with_inner(xml: &[u8], f: &Frag, inner: &str) -> Vec<u8> {
     let tag = &xml[f.open_tag.clone()];
     let mut out = Vec::with_capacity(tag.len() + inner.len() + f.qname.len() + 4);
     if f.empty_element {
-        out.extend_from_slice(tag.strip_suffix(b"/>").unwrap_or(tag).trim_ascii_end());
-        out.push(b'>');
+        out.extend_from_slice(&opened(tag));
     } else {
         out.extend_from_slice(tag);
     }
@@ -1033,8 +1053,44 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
     Ok((head, rest))
 }
 
+/// 고칠 칸.
+pub(super) fn open_cell(map: &OdtMap, (frag, cell): (usize, usize)) -> Result<&OdtCell, ErrorCode> {
+    let c = map.table(frag).and_then(|t| t.cells.get(cell)).ok_or(UNSUPPORTED)?;
+    if c.locked {
+        Err(ErrorCode::PartLocked)
+    } else {
+        Ok(c)
+    }
+}
+
 /// 고침을 `content.xml`에서 바꿀 곳들로 옮긴다(앞에서부터, 겹치지 않음). 적을 수 없으면 까닭. 문서를 짓지 않는다.
 pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
+    let mut ops = plan_flow(map, edits)?;
+    for (at, e) in &edits.cells {
+        let c = open_cell(map, *at)?;
+        if !e.cells.is_empty() {
+            return Err(UNSUPPORTED);
+        }
+        let inner = plan_flow(&c.map, e)?;
+        if !c.empty_element || inner.is_empty() {
+            ops.extend(inner);
+            continue;
+        }
+        // `<table:table-cell/>`: 여는·닫는 태그로 풀어 쓴다.
+        let mut bytes = opened(&map.content_xml()[c.open_tag.clone()]);
+        bytes.extend(inner.into_iter().flat_map(|o| o.bytes));
+        bytes.extend_from_slice(format!("</{}>", c.qname).as_bytes());
+        ops.push(Op { at: c.range.clone(), bytes });
+    }
+    if !edits.cells.is_empty() {
+        ops.sort_by_key(|o| (o.at.start, o.at.end));
+    }
+    debug_assert!(ops.windows(2).all(|w| w[0].at.end <= w[1].at.start), "바꿀 곳이 겹침");
+    Ok(ops)
+}
+
+/// 본문이나 칸 하나의 고침.
+fn plan_flow(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
     let l = layout(map, edits)?;
     let mut ops: Vec<Op> = Vec::new();
     let mut moved = Moved { tracked: !edits.runs.is_empty(), ..Moved::default() };
@@ -1084,7 +1140,6 @@ pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode>
         }
     }
     moved.settle()?;
-    debug_assert!(ops.windows(2).all(|w| w[0].at.end <= w[1].at.start), "바꿀 곳이 겹침");
     Ok(ops)
 }
 
@@ -1133,6 +1188,9 @@ pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected
             continue;
         };
         match l.touched.get(&i) {
+            None if edits.cells.range((i, 0)..=(i, usize::MAX)).next().is_some() => {
+                out.push((std::mem::take(&mut gap), Want::Table(i)));
+            }
             None => out.push((std::mem::take(&mut gap), Want::Same(f))),
             Some(Touch::Edited(t)) => {
                 out.push((std::mem::take(&mut gap), Want::Edited { frag: f, text: t.to_string(), marks: Marks::new() }));
@@ -1182,8 +1240,7 @@ pub(super) fn marks_match(map: &OdtMap, f: &Frag, marks: &Marks) -> bool {
 
 /// `content.xml` 전체에서 하나뿐이어야 하는 속성 값(`xml:id`·`text:id`)을 차례 없이 모은다.
 pub(super) fn ids(map: &OdtMap) -> Result<Vec<String>, ErrorCode> {
-    let xml = std::str::from_utf8(map.content_xml()).map_err(|_| ErrorCode::Corrupt)?;
-    let mut w = Walker::new(xml);
+    let mut w = Walker::new(map.xml());
     let mut out = Vec::new();
     while let Some(ev) = w.next_ev()? {
         if let EvKind::Open { attrs, .. } = ev.kind {

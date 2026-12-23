@@ -20,7 +20,7 @@
 //!
 //! 검증(`verify`)과 묶음(`save`): 다시 읽은 지도에서 안 고친 조각·빈틈 바이트가 같고(문서 머리의 자동 스타일 묶음도 빈틈이라
 //! 여기서 함께 본다), 고친 조각의 글이 화면 글과 같고, 더한 문단의 자리·종류·이름·스타일·글이 기대와 같고, 뺀 조각만 없고,
-//! 다시 묶은 문단에 남은 글자의 `text:span`이 원래와 같고, `xml:id`가 늘지 않았고, 다른 항목의 원래 바이트·차례가 같고,
+//! 다시 묶은 문단에 남은 글자의 `text:span`이 원래와 같고, 칸을 고친 표에서 고친 칸 밖의 바이트가 모두 같고(`verify_table`), `xml:id`가 늘지 않았고, 다른 항목의 원래 바이트·차례가 같고,
 //! `mimetype`이 첫 항목·무압축으로 남았는지 본다. `save`는 검증이 실패하면 바이트를 돌려주지 않는다 — 부르는 쪽(F3)은 파일을
 //! 쓰지 않는다.
 //!
@@ -34,7 +34,7 @@ use std::ops::Range;
 use zip::write::FullFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::blocks::{expected, ids, marks_match, plan, OdtEdits, Want};
+use super::blocks::{expected, ids, marks_match, opened, plan, OdtEdits, Want};
 use super::read::{Frag, FragKind, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
 use super::scan::{decode_text, local, EvKind, Walker};
 use crate::protocol::ErrorCode;
@@ -124,8 +124,7 @@ pub fn write(orig: &[u8], map: &OdtMap, edits: &OdtEdits) -> Result<Vec<u8>, Err
 /// 저장본 `out`을 다시 읽어 원본(`orig_map`·`orig`)과 기대(`edits`)에 맞는지 본다.
 pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
-    let out_map = OdtMap::read(out).map_err(|_| bad("다시 열 수 없음"))?;
-    let (want, want_tail) = expected(orig_map, edits).map_err(|_| bad("기대를 세울 수 없음"))?;
+    let out_map = OdtMap::read(out, usize::MAX).map_err(|_| bad("다시 열 수 없음"))?;
     if orig_map.mimetype_first_stored && !out_map.mimetype_first_stored {
         return Err(bad("mimetype 자리"));
     }
@@ -133,6 +132,25 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
     {
         return Err(bad("content.xml 항목"));
     }
+    verify_flow(orig_map, &out_map, edits)?;
+    if edits.makes_paras() {
+        // 하나뿐이어야 하는 값이 새 문단으로 베껴지지 않았는가(원본에 이미 겹친 것은 원본 탓이다).
+        let (before, after) = (ids(orig_map), ids(&out_map));
+        let mut before = before.map_err(|_| bad("id 읽기"))?.into_iter().peekable();
+        for id in after.map_err(|_| bad("id 읽기"))? {
+            while before.next_if(|b| *b < id).is_some() {}
+            if before.next_if_eq(&id).is_none() {
+                return Err(bad("id 겹침"));
+            }
+        }
+    }
+    same_other_entries(orig, out, orig_map.content.index).map_err(bad)
+}
+
+/// 본문(또는 칸 하나) 안쪽이 기대와 같은가.
+fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
+    let bad = VerifyMismatch;
+    let (want, want_tail) = expected(orig_map, edits).map_err(|_| bad("기대를 세울 수 없음"))?;
     if out_map.spans.iter().filter(|s| matches!(s, Span::Frag(_))).count() != want.len() {
         return Err(bad("조각 수"));
     }
@@ -140,7 +158,7 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
     let mut want = want.into_iter();
     // 문서 머리와 본문 첫 공백처럼 빈틈이 잇달아 오기도 한다.
     let mut gap: Vec<u8> = Vec::new();
-    for span in &out_map.spans {
+    for (at, span) in out_map.spans.iter().enumerate() {
         let Span::Frag(got) = span else {
             gap.extend_from_slice(out_map.slice(span));
             continue;
@@ -155,17 +173,18 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
                     return Err(bad("안 고친 조각 바이트"));
                 }
             }
+            Want::Table(i) => verify_table(orig_map, i, out_map, at, edits)?,
             Want::Edited { frag: f, text, marks } => {
                 if got.plain_text != text || got.kind != f.kind || got.qname != f.qname {
                     return Err(bad("고친 조각 글"));
                 }
-                if !f.empty_element && open_tag(orig_map, f) != open_tag(&out_map, got) {
+                if !f.empty_element && open_tag(orig_map, f) != open_tag(out_map, got) {
                     return Err(bad("고친 조각 여는 태그"));
                 }
                 if got.style != f.style {
                     return Err(bad("고친 조각 스타일"));
                 }
-                if !marks_match(&out_map, got, &marks) {
+                if !marks_match(out_map, got, &marks) {
                     return Err(bad("고친 조각 서식"));
                 }
             }
@@ -179,7 +198,7 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
                 if got.style != style {
                     return Err(bad("더한 조각 스타일"));
                 }
-                if !marks_match(&out_map, got, &marks) {
+                if !marks_match(out_map, got, &marks) {
                     return Err(bad("더한 조각 서식"));
                 }
             }
@@ -188,18 +207,34 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
     if gap != want_tail {
         return Err(bad("빈틈 바이트"));
     }
-    if !edits.added.is_empty() || !edits.regrouped.is_empty() {
-        // 하나뿐이어야 하는 값이 새 문단으로 베껴지지 않았는가(원본에 이미 겹친 것은 원본 탓이다).
-        let (before, after) = (ids(orig_map), ids(&out_map));
-        let mut before = before.map_err(|_| bad("id 읽기"))?.into_iter().peekable();
-        for id in after.map_err(|_| bad("id 읽기"))? {
-            while before.next_if(|b| *b < id).is_some() {}
-            if before.next_if_eq(&id).is_none() {
-                return Err(bad("id 겹침"));
-            }
-        }
+    Ok(())
+}
+
+/// 칸 안만 고친 표: 고친 칸의 안쪽은 본문과 같은 검사로 보고, 그 밖의 바이트(다른 칸, 칸 태그, 덮인 칸, 열 정의)는 모두 같아야 한다.
+fn verify_table(orig_map: &OdtMap, i: usize, out_map: &OdtMap, j: usize, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
+    let bad = VerifyMismatch;
+    let (Some(f), Some(g), Some(a), Some(b)) = (orig_map.frag(i), out_map.frag(j), orig_map.table(i), out_map.table(j)) else {
+        return Err(bad("표가 사라짐"));
+    };
+    if a.grid != b.grid || a.cells.len() != b.cells.len() {
+        return Err(bad("표 짜임"));
     }
-    same_other_entries(orig, out, orig_map.content.index).map_err(bad)
+    let (x, y) = (orig_map.content_xml(), out_map.content_xml());
+    let (mut from, mut to) = (f.range.start, g.range.start);
+    for ((_, k), e) in edits.cells.range((i, 0)..=(i, usize::MAX)) {
+        let (Some(c), Some(d)) = (a.cells.get(*k), b.cells.get(*k)) else { return Err(bad("표 짜임")) };
+        let opens = c.empty_element && !d.empty_element;
+        let (c_tag, d_tag) = (&x[c.open_tag.clone()], &y[d.open_tag.clone()]);
+        if x[from..c.range.start] != y[to..d.range.start] || (if opens { opened(c_tag) != d_tag } else { c_tag != d_tag }) {
+            return Err(bad("칸 밖 바이트"));
+        }
+        verify_flow(&c.map, &d.map, e)?;
+        (from, to) = if opens { (c.range.end, d.range.end) } else { (c.inner_range.end, d.inner_range.end) };
+    }
+    if x[from..f.range.end] != y[to..g.range.end] {
+        return Err(bad("칸 밖 바이트"));
+    }
+    Ok(())
 }
 
 // ---- 조각 고치기 ----

@@ -108,13 +108,13 @@ impl Env {
         self.m.save_now(id).unwrap()
     }
 
-    /// 지금 최상위 문단 글.
+    /// 지금 최상위 문단 글. 표가 든 문단의 제 글은 비어 있다(칸은 `odt_table_session`이 본다).
     fn texts(&self, id: &str) -> Vec<String> {
         let out = Arc::new(Mutex::new(Vec::new()));
         let o = out.clone();
         self.m
             .engine_for_test(id, move |e| {
-                *o.lock().unwrap() = e.para_texts().into_iter().map(|r| r.2).collect();
+                *o.lock().unwrap() = e.para_grids().into_iter().map(|r| r.0).collect();
             })
             .unwrap();
         let v = out.lock().unwrap().clone();
@@ -171,12 +171,13 @@ fn char_len(s: &str) -> u32 {
 }
 
 fn sample_texts() -> Vec<String> {
-    ODT_SAMPLE_TEXTS.iter().map(|s| s.to_string()).collect()
+    ODT_SAMPLE_TEXTS.iter().enumerate().map(|(i, s)| if i == TABLE as usize { "" } else { s }.to_string()).collect()
 }
 
-/// 지도의 블록 글(다시 연 파일의 화면 글).
+/// 지도의 블록 글(다시 연 파일의 화면 글). 표는 `Env::texts`처럼 비운다.
 fn block_texts(map: &OdtMap) -> Vec<String> {
-    map.blocks().into_iter().map(|(f, _)| map.frag(f).unwrap().plain_text.clone()).collect()
+    let text = |f: usize| if map.table(f).is_some() { String::new() } else { map.frag(f).unwrap().plain_text.clone() };
+    map.blocks().into_iter().map(|(f, _)| text(f)).collect()
 }
 
 /// 블록 번호 → `spans` 안 조각 자리.
@@ -318,7 +319,7 @@ fn locked_frag_refused() {
             EditCmd::InsertText { at: pos(TABLE, 0), text: "나".into() },
         ],
         // 잠긴 조각이 낀 여러 문단 지우기.
-        vec![EditCmd::DeleteRange { from: pos(MIXED, 0), to: pos(TABLE, 1) }],
+        vec![EditCmd::DeleteRange { from: pos(MIXED, 0), to: pos(LAST, 1) }],
     ] {
         assert_eq!(e.edit(&id, cmds.clone()), Err(ErrorCode::PartLocked), "{cmds:?}");
     }
@@ -501,6 +502,8 @@ const H1: &str = "<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"
 const P1: &str = "<text:p text:style-name=\"Standard\">첫 문단입니다.</text:p>";
 const P_MIXED: &str =
     "<text:p text:style-name=\"Standard\">앞 글 <text:span text:style-name=\"T1\">굵은 글</text:span> 뒤 글</text:p>";
+/// 글이 보이는 잠긴 조각.
+const LOCK: &str = "<text:list><text:list-item><text:p>칸</text:p></text:list-item></text:list>";
 const TBL: &str = "<table:table><table:table-row><table:table-cell><text:p>칸</text:p></table:table-cell></table:table-row></table:table>";
 
 fn std_p(inner: &str) -> String {
@@ -690,7 +693,7 @@ fn new_body_under_heading_joins_next_paragraph() {
 #[test]
 fn next_to_locked() {
     let e = env();
-    let body = format!("{P_MIXED}\n{TBL}\n{P1}");
+    let body = format!("{P_MIXED}\n{LOCK}\n{P1}");
     let (id, path) = e.open_body("예.odt", &body);
     let before = e.revision(&id);
     for cmd in [
@@ -705,37 +708,37 @@ fn next_to_locked() {
     }
     assert_eq!(e.revision(&id), before);
     assert_eq!(e.saved_body(&id, &path), body);
-    // 표 뒤의 새 문단: 표 끝에서 Enter를 치거나 표 다음 문단의 맨 앞에서 Enter를 친다.
+    // 목록 뒤의 새 문단: 목록 끝에서 Enter를 치거나 목록 다음 문단의 맨 앞에서 Enter를 친다.
     assert_eq!(e.caret(&id, vec![enter(1, 1)]), (2, 0));
-    e.edit(&id, vec![insert(2, 0, "표 뒤")]).unwrap();
-    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{TBL}{}\n{P1}", std_p("표 뒤")));
-    // 글이 있으면 표와 합칠 수 없고, 비우면 Backspace로 지워진다.
+    e.edit(&id, vec![insert(2, 0, "목록 뒤")]).unwrap();
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{LOCK}{}\n{P1}", std_p("목록 뒤")));
+    // 글이 있으면 목록과 합칠 수 없고, 비우면 Backspace로 지워진다.
     assert_eq!(e.edit(&id, vec![join(2)]), Err(ErrorCode::PartLocked));
-    e.edit(&id, vec![delete((2, 0), (2, 3))]).unwrap();
+    e.edit(&id, vec![delete((2, 0), (2, 4))]).unwrap();
     e.edit(&id, vec![join(2)]).unwrap();
     assert_eq!(e.saved_body(&id, &path), body);
     assert_eq!(e.caret(&id, vec![enter(2, 0)]), (3, 0));
-    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{TBL}{}\n{P1}", std_p("")));
-    // 표 앞: Enter로 빈 문단을 만들고 Delete로 지운다. 표는 바이트 그대로다.
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{LOCK}{}\n{P1}", std_p("")));
+    // 목록 앞: Enter로 빈 문단을 만들고 Delete로 지운다. 목록은 바이트 그대로다.
     e.edit(&id, vec![enter(1, 0)]).unwrap();
-    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}{}\n{TBL}{}\n{P1}", std_p(""), std_p("")));
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}{}\n{LOCK}{}\n{P1}", std_p(""), std_p("")));
     e.edit(&id, vec![delete((1, 0), (2, 0))]).unwrap();
-    // 표 뒤의 빈 문단과 원본 문단: 빈 줄을 지우면 원본 문단이 그대로 남는다.
+    // 목록 뒤의 빈 문단과 원본 문단: 빈 줄을 지우면 원본 문단이 그대로 남는다.
     e.edit(&id, vec![delete((2, 0), (3, 0))]).unwrap();
     assert_eq!(e.saved_body(&id, &path), body);
-    // 표 앞 원본 문단을 비워 지운다.
+    // 목록 앞 원본 문단을 비워 지운다.
     e.edit(&id, vec![enter(0, 12)]).unwrap();
     e.edit(&id, vec![join(2)]).unwrap();
     assert_eq!(e.saved_body(&id, &path), body);
-    // 표가 맨 앞이면 그 앞에는 넣지 못한다.
-    let (id, path) = e.open_body("표.odt", &format!("{TBL}\n{P1}"));
+    // 목록이 맨 앞이면 그 앞에는 넣지 못한다.
+    let (id, path) = e.open_body("목록.odt", &format!("{LOCK}\n{P1}"));
     assert_eq!(e.edit(&id, vec![enter(0, 0)]), Err(ErrorCode::PartLocked));
     // 본문 문단이 하나도 남지 않게는 지우지 못한다.
     e.edit(&id, vec![delete((1, 0), (1, 8))]).unwrap();
     assert_eq!(e.edit(&id, vec![join(1)]), Err(ErrorCode::OdtEditUnsupported));
     e.edit(&id, vec![enter(0, 1), insert(1, 0, "다시")]).unwrap();
     e.edit(&id, vec![join(2)]).unwrap();
-    assert_eq!(e.saved_body(&id, &path), format!("{TBL}{}\n", std_p("다시")));
+    assert_eq!(e.saved_body(&id, &path), format!("{LOCK}{}\n", std_p("다시")));
 }
 
 /// 굵은 글자가 섞인 문단을 나눈 뒤 양 끝을 고쳐도 가운데 남은 굵은 글은 굵다.
@@ -775,7 +778,7 @@ fn first_paragraph_with_page_break_stays_first() {
 #[test]
 fn compose_in_new_paragraph() {
     let e = env();
-    let (id, path) = e.open_body("예.odt", &format!("{P_MIXED}\n{TBL}"));
+    let (id, path) = e.open_body("예.odt", &format!("{P_MIXED}\n{LOCK}"));
     e.edit(&id, vec![enter(0, 12)]).unwrap();
     for t in ["ㄱ", "가", "각"] {
         e.m.compose(&id, pos(1, 0), t.into()).unwrap();
@@ -786,7 +789,7 @@ fn compose_in_new_paragraph() {
     e.edit(&id, vec![insert(1, 1, "하"), enter(1, 2)]).unwrap();
     e.m.compose(&id, pos(2, 0), "ㄴ".into()).unwrap();
     e.edit(&id, vec![insert(2, 0, "나")]).unwrap();
-    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}{}{}\n{TBL}", std_p("각하"), std_p("나")));
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}{}{}\n{LOCK}", std_p("각하"), std_p("나")));
     // 새 문단이 있어도 잠긴 조각은 잠겨 있다.
     assert_eq!(e.m.compose(&id, pos(3, 0), "ㄱ".into()).map(|_| ()), Err(ErrorCode::PartLocked));
 }
@@ -940,7 +943,7 @@ fn random_session_edits_always_save() {
                 _ => t1(&w()),
             };
             body.push_str(&match r.below(8) {
-                0 => TBL.to_owned(),
+                0 => (if n % 2 == 0 { LOCK } else { TBL }).to_owned(),
                 1 | 2 => format!("<text:h text:style-name=\"H{0}\" text:outline-level=\"{0}\">{inner}</text:h>\n", 1 + n % 2),
                 3 => "<text:p text:style-name=\"Standard\"/>".to_owned(),
                 _ => std_p(&inner),
