@@ -1,0 +1,221 @@
+// 빛 무대 재기: 주소의 ?mode= 로 고른 한 가지를 띄우고 `window.report()`가 잰 것을 낸다. 앱의 코드(ui/src)를 그대로 쓴다.
+//   stage        앱의 빛 무대 그대로(아무것도 끼우지 않음)      stage-css    WebGL2를 막아 CSS 그림으로 물러선 모습
+//   stage-probe  그대로이되 그린 직후의 화소를 읽어 적음        stage-fixed  한 장만 그리고 멈춤(?light=10)
+//   grid-*       칸마다 조건을 하나씩 바꾼 작은 캔버스들
+import { mount } from 'svelte';
+import Stage from '../../ui/src/lib/stage/Stage.svelte';
+import { createLightGL, lightSize } from '../../ui/src/lib/stage/lightGL';
+import { lightState, noSignals, sceneUniforms, type Uniforms } from '../../ui/src/lib/stage/lightState';
+import { applyEffects, applyTheme, isThemeKey } from '../../ui/src/lib/theme/theme';
+
+const q = new URLSearchParams(location.search);
+const mode = q.get('mode') ?? 'stage';
+const log: string[] = [];
+const say = (...a: unknown[]) => log.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
+let frames = 0;
+const count = () => (frames++, requestAnimationFrame(count));
+requestAnimationFrame(count);
+addEventListener('error', (e) => say('오류', e.message));
+for (const k of ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror'])
+  document.addEventListener(k, (e) => say(k, (e as WebGLContextEvent).statusMessage ?? '', Math.round(performance.now())), true);
+
+type GL = WebGL2RenderingContext;
+const hex = (p: ArrayLike<number>) => '#' + [0, 1, 2].map((i) => p[i].toString(16).padStart(2, '0')).join('') + (p[3] === 255 ? '' : '/' + p[3]);
+const SPOTS = [[0.1, 0.8], [0.9, 0.8], [0.5, 0.5], [0.1, 0.1], [0.75, 0.1]];
+function peek(gl: GL): string {
+  const px = new Uint8Array(4);
+  return SPOTS.map(([x, y]) => {
+    gl.readPixels(Math.floor(x * gl.drawingBufferWidth), Math.floor(y * gl.drawingBufferHeight), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return hex(px);
+  }).join(' ');
+}
+function about(gl: GL): string {
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const p = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+  return [gl.getParameter(gl.VERSION), gl.getParameter(gl.RENDERER), dbg && gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL), dbg && gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL),
+    `highp ${p?.precision}`, `uniform ${gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)}`, JSON.stringify(gl.getContextAttributes())].join(' | ');
+}
+
+const theme = q.get('theme');
+applyTheme(isThemeKey(theme) ? theme : 'aurora');
+applyEffects('full');
+const app = document.getElementById('app')!;
+const proto = HTMLCanvasElement.prototype as unknown as { getContext(...a: unknown[]): unknown };
+const real = proto.getContext;
+
+if (mode.startsWith('stage')) {
+  if (mode === 'stage-css') proto.getContext = () => null;
+  if (mode === 'stage-probe') {
+    proto.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+      const gl = real.apply(this, a) as GL | null;
+      if (!gl || (gl as unknown as { seen?: boolean }).seen) return gl;
+      (gl as unknown as { seen: boolean }).seen = true;
+      say(about(gl));
+      const [draw, link] = [gl.drawArrays.bind(gl), gl.linkProgram.bind(gl)];
+      gl.linkProgram = (p) => {
+        link(p);
+        say('링크', gl.getProgramParameter(p, gl.LINK_STATUS), gl.getProgramInfoLog(p) ?? '');
+        for (const s of gl.getAttachedShaders(p) ?? []) say('셰이더', gl.getShaderParameter(s, gl.COMPILE_STATUS), gl.getShaderInfoLog(s) ?? '');
+      };
+      let n = 0;
+      gl.drawArrays = (m, f, c) => {
+        draw(m, f, c);
+        if ([1, 2, 3, 30, 120].includes(++n)) say(`${n}번째 장`, `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`, peek(gl), 'getError', gl.getError(), '잃음', gl.isContextLost(), Math.round(performance.now()));
+      };
+      return gl;
+    };
+  }
+  mount(Stage, { target: app, props: { glyphs: [{ text: '빛', size: 460, left: -20, bottom: -40 }] } });
+}
+
+/** 앱의 셰이더 글을 앱의 코드에서 얻는다. */
+function sources(): [string, string] {
+  const out: string[] = [];
+  const src = WebGL2RenderingContext.prototype.shaderSource;
+  WebGL2RenderingContext.prototype.shaderSource = function (s, t) { out.push(t); src.call(this, s, t); };
+  const c = document.createElement('canvas');
+  createLightGL(c)?.dispose();
+  WebGL2RenderingContext.prototype.shaderSource = src;
+  (c.getContext('webgl2') as GL | null)?.getExtension('WEBGL_lose_context')?.loseContext();
+  return [out[0], out[1]];
+}
+const APP_ATTRS = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' } as WebGLContextAttributes;
+interface Cell { name: string; attrs?: WebGLContextAttributes; frag?: (f: string) => string; vert?: string; buffer?: boolean; late?: boolean; scale?: number; once?: boolean; clear?: boolean; copy?: boolean; css?: string }
+const cut = (mark: string) => (f: string) => {
+  if (!f.includes(mark)) throw new Error('셰이더에 없는 자리: ' + mark);
+  return f.replace(mark, `if (uView.x > 0.0) { o = vec4(col, 1.0); return; }\n${mark}`);
+};
+const only = (expr: string) => (f: string) => f.replace(/void main\(\) \{[\s\S]*$/, `void main() { o = vec4(${expr}, 1.0); }`);
+const VERT_BUF = '#version 300 es\nin vec2 a;\nvoid main() { gl_Position = vec4(a, 0.0, 1.0); }';
+const GRAD = `#version 300 es\nprecision highp float; uniform vec4 uView; out vec4 o; void main() { o = vec4(gl_FragCoord.xy / vec2(uView.y * 1.6, uView.y), 0.5, 1.0); }`;
+const GRIDS: Record<string, Cell[]> = {
+  'grid-attrs': [
+    { name: '앱 그대로' },
+    { name: 'power 기본', attrs: { powerPreference: 'default' } },
+    { name: 'power 높음', attrs: { powerPreference: 'high-performance' } },
+    { name: 'alpha 켬', attrs: { alpha: true } },
+    { name: 'antialias 켬', attrs: { antialias: true } },
+    { name: 'preserve 켬', attrs: { preserveDrawingBuffer: true } },
+    { name: '숨겼다 보임', late: true },
+    { name: '정점 버퍼', vert: VERT_BUF, buffer: true },
+    { name: '화면 크기 1배', scale: 2 },
+    { name: '한 장만', once: true },
+    { name: '지우기만', clear: true },
+    { name: '2D로 옮김', copy: true },
+  ],
+  'grid-shader': [
+    { name: '그러데이션', frag: () => GRAD },
+    { name: 'mediump', frag: (f) => f.replace('precision highp', 'precision mediump') },
+    { name: '빛 덩어리까지', frag: cut('  float fold = ') },
+    { name: '장막까지', frag: cut('  for (int i = 1; i >= 0; i--) {') },
+    { name: '웅덩이까지', frag: cut('  // 목소리 물결') },
+    { name: '띠까지', frag: cut('  // 색이 자리와') },
+    { name: '색 돌림까지', frag: cut('  // 빛줄기와 그') },
+    { name: '빛줄기까지', frag: cut('  if (uVoice.x > 0.0) {\n    // 막대') },
+    { name: '값 uLc[0]', frag: only('uLc[0].rgb') },
+    { name: '값 uL[0] 자리', frag: only('uL[0].xy / 1440.0, uLs[0]') },
+    { name: '값 uView 자리', frag: only('fract((uView.zw + vec2(gl_FragCoord.x, uView.y - gl_FragCoord.y) * uView.x) / 720.0), 0.0') },
+    { name: '값 uRc[2]', frag: only('uRc[2]') },
+  ],
+};
+const cells = GRIDS[mode];
+if (cells) {
+  const [vert, frag] = sources();
+  app.style.cssText = 'position:fixed;inset:0;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(3,1fr);gap:6px;background:#444;';
+  for (const cell of cells) {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:relative;overflow:hidden;background:#a00;';
+    const c = document.createElement('canvas');
+    c.style.cssText = `position:absolute;inset:0;width:100%;height:100%;${cell.late ? 'visibility:hidden;' : ''}`;
+    const tag = document.createElement('div');
+    tag.textContent = cell.name;
+    tag.style.cssText = 'position:absolute;left:0;top:0;background:#000;color:#fff;font:14px sans-serif;padding:1px 5px;';
+    box.append(c, tag);
+    app.append(box);
+    try {
+      run(cell, c, box, vert, cell.frag ? cell.frag(frag) : frag);
+    } catch (e) {
+      say(`[${cell.name}]`, '못 함', String(e));
+    }
+  }
+}
+function run(cell: Cell, c: HTMLCanvasElement, box: HTMLElement, vert: string, frag: string): void {
+  const say1 = (...a: unknown[]) => say(`[${cell.name}]`, ...a);
+  const gl = c.getContext('webgl2', { ...APP_ATTRS, ...cell.attrs }) as GL | null;
+  if (!gl) return say1('컨텍스트 없음');
+  if (cells![0] === cell) say1(about(gl));
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, cell.vert ?? vert], [gl.FRAGMENT_SHADER, frag]] as const) {
+    const s = gl.createShader(type)!;
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    gl.attachShader(prog, s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) say1('컴파일 실패', gl.getShaderInfoLog(s) ?? '');
+  }
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) say1('링크 실패', gl.getProgramInfoLog(prog) ?? '');
+  gl.useProgram(prog);
+  if (cell.buffer) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const at = gl.getAttribLocation(prog, 'a');
+    gl.enableVertexAttribArray(at);
+    gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+  }
+  const SIZE: Record<string, number> = { uBg: 3, uLs: 1, uCx: 1, uRs: 1, uRc: 3, uRn: 1, uLine: 1, uTint: 3, uWave: 3 };
+  const set = (u: Uniforms) => {
+    for (const [k, v] of Object.entries(u)) {
+      const at = gl.getUniformLocation(prog, k);
+      const n = SIZE[k] ?? 4;
+      if (n === 4) gl.uniform4fv(at, v);
+      else if (n === 3) gl.uniform3fv(at, v);
+      else gl.uniform1fv(at, v);
+    }
+  };
+  const [vw, vh] = [box.clientWidth, box.clientHeight];
+  const s = lightSize(vw * (cell.scale ?? 1), vh * (cell.scale ?? 1), 1);
+  c.width = s.w;
+  c.height = s.h;
+  gl.viewport(0, 0, s.w, s.h);
+  set({ ...sceneUniforms('aurora'), uView: s.view });
+  let flat: CanvasRenderingContext2D | null = null;
+  if (cell.copy) {
+    const two = document.createElement('canvas');
+    [two.width, two.height] = [s.w, s.h];
+    two.style.cssText = c.style.cssText;
+    c.replaceWith(two);
+    flat = two.getContext('2d');
+  }
+  const t0 = performance.now();
+  let n = 0;
+  const frame = () => {
+    const now = performance.now();
+    if (cell.clear) {
+      gl.clearColor(0.2, 0.7, 0.3, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    } else {
+      set(lightState({ theme: 'aurora', t: (now - t0) / 1000, now, signals: noSignals(), calm: 0 }));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    flat?.drawImage(c, 0, 0);
+    // 화소는 몇 번만 읽는다(읽기가 그림을 살려 내는지도 보려고 grid 밖의 stage는 읽지 않는다).
+    if (++n === 1 || n === 60) say1(`${n}번째 장`, `${s.w}x${s.h}`, peek(gl), 'getError', gl.getError(), '잃음', gl.isContextLost(), flat ? '2D ' + SPOTS.map(([x, y]) => hex(flat!.getImageData(Math.floor(x * s.w), Math.floor((1 - y) * s.h) - 1, 1, 1).data)).join(' ') : '');
+    if (cell.late && n === 1) c.style.visibility = 'visible';
+    if (!cell.once) requestAnimationFrame(frame);
+  };
+  frame();
+}
+
+Object.assign(window, {
+  report() {
+    const el = document.querySelector<HTMLElement>('.stage');
+    const c = document.querySelector('canvas');
+    const r = document.documentElement;
+    return [
+      `mode ${mode}, 창 ${innerWidth}x${innerHeight} 배율 ${devicePixelRatio}, 가려짐 ${document.hidden}, 갱신 ${frames}번/${Math.round(performance.now())}ms`,
+      `움직임 줄이기 ${matchMedia('(prefers-reduced-motion: reduce)').matches}, data-effects ${r.dataset.effects}, data-light ${el?.dataset.light}, 캔버스 ${c?.width}x${c?.height} ${c?.className} ${c ? getComputedStyle(c).visibility : ''}`,
+      ...log,
+    ].join('\n');
+  },
+});
+say(navigator.userAgent);

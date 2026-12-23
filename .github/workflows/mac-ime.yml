@@ -64,7 +64,7 @@ jobs:
 
   update:
     name: 업데이트 ${{ matrix.os }}
-    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' }}
+    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' && !startsWith(inputs.update_from, 'gl') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -97,6 +97,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/keychain-check/run.sh
+
+  # update_from: gl(셋 다), gl-intel(macos-26-intel), gl-26(macos-26), gl-15(macos-15). 빛 무대가 웹뷰에서 그려지고 합쳐지는지 잰다.
+  gl:
+    name: 빛 무대 ${{ matrix.os }}
+    if: ${{ startsWith(inputs.update_from, 'gl') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.update_from == 'gl-intel' && '["macos-26-intel"]' || inputs.update_from == 'gl-26' && '["macos-26"]' || inputs.update_from == 'gl-15' && '["macos-15"]' || '["macos-26-intel","macos-26","macos-15"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl"
 
   app:
     name: 진짜 앱 ${{ matrix.os }}
