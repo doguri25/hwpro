@@ -68,7 +68,7 @@ enum Head {
     None,
     Outline,
     Bullet(Bullet),
-    Number(Numbering),
+    Number(Box<Numbering>),
     /// 정의가 없는 번호를 가리킨다.
     Lost(HeadType, u16),
 }
@@ -88,7 +88,7 @@ fn head_of(info: &DocInfo, s: &ParaShape) -> Head {
         HeadType::None => Some(Head::None),
         HeadType::Outline => Some(Head::Outline),
         HeadType::Bullet => from_one(&info.bullets, id).cloned().map(Head::Bullet),
-        HeadType::Number => from_one(&info.numberings, id).cloned().map(Head::Number),
+        HeadType::Number => from_one(&info.numberings, id).cloned().map(Box::new).map(Head::Number),
     }
     .unwrap_or(Head::Lost(s.head_type, id))
 }
@@ -319,7 +319,7 @@ impl Brush {
                 pick(own, 1..=info.bullets.len() as u16, |i| same(from_one(&info.bullets, i).cloned().map(Head::Bullet)))
             }
             Head::Number(_) => {
-                pick(own, 1..=info.numberings.len() as u16, |i| same(from_one(&info.numberings, i).cloned().map(Head::Number)))
+                pick(own, 1..=info.numberings.len() as u16, |i| same(from_one(&info.numberings, i).cloned().map(Box::new).map(Head::Number)))
             }
         };
         id.map(|id| (look.paras.head_type, Some(id)))
