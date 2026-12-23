@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# 사용법: scripts/update-check/mac.sh <앞 판, 예: 0.1.0-demo.3> <나온 것을 둘 폴더>   (GitHub의 애플 실리콘 맥에서만: 응용 프로그램 폴더의 앱과 앱 자료를 지운다)
+# 공개된 앞 판을 사람이 까는 대로 깔고, 공개된 새 판으로 스스로 바뀌는지 두 길로 본다: 알약 누르기, 그냥 끄기.
+set -euo pipefail
+from="$1"; out="$2"; here="$(cd "$(dirname "$0")" && pwd)"
+id=kr.bitgeul.editor; app="/Applications/빛글.app"; data="$HOME/Library/Application Support/$id"
+web="https://github.com/$GITHUB_REPOSITORY/releases/download"
+mkdir -p "$out"; bad=0
+sw_vers; csrutil status || true
+clang -fobjc-arc -framework Cocoa -framework ApplicationServices "$here/press.m" -o "$out/press"
+to="$(curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/updates/latest.json" | python3 -c 'import json,sys; print(json.loads(json.load(sys.stdin)["manifest"])["version"])')"
+echo "앞 판 $from, 새 판 $to"
+curl -fsSL -o "$out/old.dmg" "$web/v$from/bitgeul_${from}_macos_arm64.dmg"
+curl -fsSL -o "$out/new.tar.gz" "$web/v$to/bitgeul_${to}_macos_arm64.app.tar.gz"
+mkdir -p "$out/new"; LC_ALL=en_US.UTF-8 tar -xzf "$out/new.tar.gz" -C "$out/new"
+sum() { shasum -a 256 "$1"/Contents/MacOS/* | cut -c1-64; }
+want="$(sum "$out"/new/*.app)"
+hdiutil attach -nobrowse -mountpoint "$out/dmg" "$out/old.dmg" >/dev/null
+was="$(sum "$out"/dmg/*.app)"
+running() { pgrep -f "$app/Contents/MacOS/" || true; }
+shot() { screencapture -x "$out/$1.png" || true; }
+setup() {
+  local pid; pid="$(running)"; [ -z "$pid" ] || kill $pid || true
+  sleep 2; rm -rf "$app" "$data"
+  ditto "$out"/dmg/*.app "$app"
+  # 사파리로 받아 "그래도 열기"를 누른 앱과 같은 표시.
+  xattr -w com.apple.quarantine "01e3;$(printf %x "$(date +%s)");Safari;" "$app"
+  open --stdout "$out/$1.log" --stderr "$out/$1.log" -a "$app"
+  local i; for i in $(seq 90); do
+    ls "$data"/cache/updates/*.app.tar.gz >/dev/null 2>&1 && { echo "[$1] $((i * 2))초에 새 판을 받아 둠"; sleep 4; return 0; }
+    sleep 2
+  done
+  echo "[$1] 새 판을 받지 않음"; ls -laR "$data" | head -40; return 1
+}
+judge() {
+  local now; now="$(sum "$app" || true)"
+  if [ "$now" = "$want" ]; then echo "[$1] 됨: 앱이 $to(으)로 바뀜"
+  elif [ "$now" = "$was" ]; then echo "[$1] 안 됨: 아직 $from"; bad=1
+  else echo "[$1] 안 됨: 모르는 앱 '$now'"; bad=1; fi
+  codesign --verify --deep --strict "$app" && echo "[$1] 서명 온전"
+  ls -la /Applications | grep -i "bitgeul\|빛글" || true
+}
+trap 'shot last; for f in "$out"/*.log; do echo "#### $f"; tail -20 "$f"; done; log show --last 6m --style compact --predicate "(subsystem == \"com.apple.TCC\" OR process == \"syspolicyd\") AND (eventMessage CONTAINS \"bitgeul\" OR eventMessage CONTAINS \"AppBundles\")" 2>/dev/null | tail -25 | cut -c1-400 || true' EXIT
+
+if setup press; then
+  shot press-1; old="$(running)"
+  "$out/press" $id "다시 켜기" || { echo "[press] 알약을 찾지 못함"; bad=1; }
+  for i in $(seq 40); do p="$(running)"; [ -n "$p" ] && [ "$p" != "$old" ] && break; sleep 1; done
+  sleep 6; shot press-2; echo "[press] 앞 번호 $old, 지금 번호 $(running)"; judge press
+else shot press-1; bad=1; fi
+
+if setup quit; then
+  osascript -e "quit app id \"$id\"" || true
+  for i in $(seq 40); do [ -z "$(running)" ] && break; sleep 1; done
+  echo "[quit] 꺼짐 $i초, 남은 번호 '$(running)'"; judge quit
+  open -a "$app"; sleep 8; shot quit-2; echo "[quit] 다시 연 번호 $(running)"
+else shot quit-1; bad=1; fi
+exit $bad

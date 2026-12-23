@@ -7,6 +7,9 @@ on:
       app_ref:
         description: 비우면 웹뷰의 사건을 적는다. 태그·가지·커밋을 주면 그 소스로 앱을 지어 진짜 앱을 몰고 화면을 찍는다.
         default: ''
+      update_from:
+        description: 앞 판(0.1.0-demo.3). 주면 공개된 앞 판이 공개된 새 판으로 스스로 바뀌는지만 본다.
+        default: ''
 
 permissions:
   contents: read
@@ -14,7 +17,7 @@ permissions:
 jobs:
   record:
     name: ${{ matrix.os }}
-    if: ${{ inputs.app_ref == '' }}
+    if: ${{ inputs.app_ref == '' && inputs.update_from == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -58,6 +61,28 @@ jobs:
           name: mac-ime-${{ matrix.os }}
           path: ${{ runner.temp }}/ime/*.log
           retention-days: 14
+
+  update:
+    name: 업데이트 ${{ matrix.os }}
+    if: ${{ inputs.update_from != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+      - name: 업데이트 보기
+        run: scripts/update-check/mac.sh "${{ inputs.update_from }}" "$RUNNER_TEMP/up"
+      - name: 그림 적기
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/up"
+          for f in *.png; do
+            sips -s format jpeg -s formatOptions 50 -Z 1100 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "#### 그림 ${f%.png}.jpg"; base64 -b 1000 -i "${f%.png}.jpg"; echo "#### 끝"
+          done
 
   app:
     name: 진짜 앱 ${{ matrix.os }}
