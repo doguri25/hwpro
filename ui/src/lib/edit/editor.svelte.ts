@@ -370,7 +370,9 @@ export class EditorSession {
     if (i.kind === 'compose') {
       // 선택 위에서 조합을 시작하면 먼저 선택을 지운다.
       if (this.composing === '' && this.composeAnchor === null && this.hasSelection) this.queue.push({ kind: 'eraseSelection' });
-      if (this.composing === '' && this.preview === '') this.base = this.caretRect;
+      // 칸에 이미 그려진 임시 글이 있으면 답이 올 때까지 새 글이 그 글을 덮는다(커서 자리는 그 글의 뒤다).
+      if (this.preview === '' && this.slotFilled) this.base = this.composeAnchorRect;
+      else if (this.preview === '' && this.composing === '') this.base = this.caretRect;
       this.composing = i.text;
     } else {
       // 확정·글쇠·누르기는 조합을 끝낸다. 칸에 이미 그려진 임시 글은 확정 글이 같은 자리에 덮어 보인다.

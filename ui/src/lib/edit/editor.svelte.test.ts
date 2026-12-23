@@ -419,6 +419,27 @@ describe('EditorSession', () => {
     expect(s.overlayCaret).toEqual(s.caret!.rect);
   });
 
+  test('종이에 그려진 조합 글을 고쳐 쓰는 동안에는 새 글을 그 글의 처음 자리에 덮어 보인다', async () => {
+    const { s } = setup(['ab'], 0);
+    place(s, 0, 1);
+    await s.idle();
+    const start = s.caret!.rect!;
+    s.dispatch({ kind: 'compose', text: '그' });
+    await s.idle();
+    s.setPaperRevision(0, s.revision);
+    expect(s.preview).toBe('');
+    // 답이 오기 전: 종이에는 아직 '그'가 있다. 그 뒤가 아니라 그 위에 보여야 '그글'로 겹치지 않는다.
+    s.dispatch({ kind: 'compose', text: '글' });
+    expect(s.preview).toBe('글');
+    expect(s.overlayCaret).toEqual(start);
+    await s.idle();
+    s.setPaperRevision(0, s.revision);
+    expect(s.preview).toBe('');
+    s.dispatch({ kind: 'type', text: '글' });
+    expect(s.overlayCaret).toEqual(start);
+    await s.idle();
+  });
+
   test('onRevision reports edits but not moves; compose is not an edit', async () => {
     const { s, revs } = setup(['ab'], 0);
     s.dispatch({ kind: 'move', motion: 'right', extend: false });
