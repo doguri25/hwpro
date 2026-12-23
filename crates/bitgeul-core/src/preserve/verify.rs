@@ -5,6 +5,8 @@
 //! 그림은 수와 참조 바이트의 SHA-256을 `picture_walk` 순서로 견준다(M3c T6).
 //! 모양은 모양 번호가 아니라 풀어 낸 값(`format_walk`)을 견주고, 모양 참조가 개수 범위 안인지 본다(M3d T7).
 //! 표는 보존본과 R1을 다시 연 `table_walk`(표 지도)를 견준다. 테두리·배경은 번호가 아니라 풀어 낸 값이다(M3e T1).
+//! 표의 모양 값(칸 글의 세로 맞춤, 실제 안 여백, 제목 칸, 쪽 나눔, 제목 줄 되풀이)은 거기에 더해 저장 직전 화면의 모형과도
+//! 견준다(`table_look_walk`): rhwp가 저장하며 값을 흘리면 보존본과 R1이 똑같이 틀려 앞의 견주기로는 보이지 않는다.
 //! 쪽의 생김새(쪽·단 나눔, 용지·여백, 머리말·꼬리말·쪽 번호·각주·미주)는 저장 직전 화면의 모형(`LayoutExpect`)과
 //! 보존본을 다시 연 모형을 견준다. 앞의 견주기가 모두 맞은 저장본만 여기까지 오므로 거절을 더할 뿐이다(두 번째 바퀴 N1).
 //! 본문을 새 폭으로 다시 접은 구역(`EditJournal::refolded`)이 있으면 그 구역의 쪽 수와 쪽마다 글자의 차례·자리도 화면과 견준다
@@ -25,6 +27,7 @@ use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::error::HwpError;
+use rhwp::model::table::{Cell, Table};
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
@@ -54,7 +57,8 @@ pub enum VerifyFailure {
     /// 문단·글자 구간·스타일·모양이 가리키는 모양 번호(글자·문단 모양, 스타일, 글꼴, 번호·글머리표)가 개수 범위 밖.
     Refs,
     /// `index`번째 표(`table_walk` 순서)의 지도가 R1과 다름. `what`은 `"수"`·`"줄칸"`·`"칸자리"`·`"크기"`·`"테두리"`·`"배경"`·`"글"`
-    /// 가운데 하나다. 표 수가 다르면 `index`는 짧은 쪽 길이다.
+    /// ·`"맞춤"`·`"여백"`·`"제목칸"`·`"쪽나눔"`·`"되풀이"` 가운데 하나다. 뒤의 다섯은 R1과 같아도 화면과 다르면 `"화면 맞춤"`처럼
+    /// 앞에 "화면"이 붙는다. 표 수가 다르면 `index`는 짧은 쪽 길이다.
     Tables { index: usize, what: &'static str },
     /// 병합한 단위의 나무 모양이 R1과 다름, hwp LIST_HEADER 문단 수 ≠ 실제 수, 레코드 level 열이 틀림.
     Structure { section: u32, unit: u32 },
@@ -418,6 +422,8 @@ pub struct LayoutExpect {
     pub breaks: Vec<u8>,
     pub pages: Vec<String>,
     pub notes: Vec<String>,
+    /// 표의 모양 값(`table_look_walk`).
+    pub tables: Vec<TableLook>,
     /// 머리말·꼬리말·각주·미주 안의 모양(`note_format_walk`)과 범위 밖 참조 수(`note_bad_refs`).
     pub note_shapes: Vec<String>,
     pub note_bad_refs: usize,
@@ -434,6 +440,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
         breaks: break_walk(core),
         pages: page_walk(core),
         notes: note_walk(core),
+        tables: table_look_walk(core),
         note_shapes: note_format_walk(core),
         note_bad_refs: note_bad_refs(core),
         boxes: box_walk(core),
@@ -729,6 +736,10 @@ fn first_layout_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyF
     if let Some(index) = first_mismatch(&note_walk(core), &want.notes) {
         return Some(VerifyFailure::Notes { index });
     }
+    let names = ["화면 맞춤", "화면 여백", "화면 제목칸", "화면 쪽나눔", "화면 되풀이"];
+    if let Some((index, what)) = first_look_diff_in_tables(&table_look_walk(core), &want.tables, names) {
+        return Some(VerifyFailure::Tables { index, what });
+    }
     first_look_diff(&look_walk(core, &want.refolded), &want.look).map(|page| VerifyFailure::Look { page })
 }
 
@@ -803,6 +814,23 @@ pub struct CellMap {
     pub fill: Option<u32>,
     /// 칸 문단 글을 줄바꿈으로 이은 것.
     pub text: String,
+    pub look: CellLook,
+}
+
+/// 칸 하나의 모양 값: 글의 세로 맞춤, 실제로 쓰는 안 여백(왼쪽, 오른쪽, 위, 아래. 칸 것이 없으면 표 것), 제목 칸.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellLook {
+    pub align: u8,
+    pub pad: [i16; 4],
+    pub header: bool,
+}
+
+/// 표 하나의 모양 값: 쪽 나눔, 제목 줄 되풀이, 칸마다의 값(모형 차례).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableLook {
+    pub split: u8,
+    pub repeat: bool,
+    pub cells: Vec<CellLook>,
 }
 
 /// 표 하나의 지도.
@@ -812,10 +840,22 @@ pub struct TableMap {
     pub path: String,
     pub rows: u16,
     pub cols: u16,
+    pub split: u8,
+    pub repeat: bool,
     pub cells: Vec<CellMap>,
 }
 
-fn cell_map(core: &DocumentCore, cell: &rhwp::model::table::Cell) -> CellMap {
+fn cell_look(table: &Table, cell: &Cell) -> CellLook {
+    let side = |own: i16, all: i16| if cell.use_cell_padding_axis(own, all) { own } else { all };
+    let (c, t) = (&cell.padding, &table.padding);
+    CellLook {
+        align: cell.vertical_align as u8,
+        pad: [side(c.left, t.left), side(c.right, t.right), side(c.top, t.top), side(c.bottom, t.bottom)],
+        header: cell.is_header,
+    }
+}
+
+fn cell_map(core: &DocumentCore, table: &Table, cell: &Cell) -> CellMap {
     let fills = &core.document().doc_info.border_fills;
     let bf = usize::from(cell.border_fill_id).checked_sub(1).and_then(|i| fills.get(i));
     let side = |i: usize| bf.and_then(|b| b.borders.get(i)).map_or((0, 0, 0), |l| (l.line_type as u8, l.width, l.color));
@@ -834,6 +874,7 @@ fn cell_map(core: &DocumentCore, cell: &rhwp::model::table::Cell) -> CellMap {
         border: [side(0), side(1), side(2), side(3)],
         fill,
         text,
+        look: cell_look(table, cell),
     }
 }
 
@@ -845,7 +886,9 @@ fn tables_in_para(core: &DocumentCore, para: &Paragraph, path: &str, out: &mut V
             path: here.clone(),
             rows: table.row_count,
             cols: table.col_count,
-            cells: table.cells.iter().map(|c| cell_map(core, c)).collect(),
+            split: table.page_break as u8,
+            repeat: table.repeat_header,
+            cells: table.cells.iter().map(|c| cell_map(core, table, c)).collect(),
         });
         for (k, cell) in table.cells.iter().enumerate() {
             for (pi, p) in cell.paragraphs.iter().enumerate() {
@@ -864,6 +907,36 @@ pub fn table_walk(core: &DocumentCore) -> Vec<TableMap> {
         }
     }
     out
+}
+
+/// 표마다의 모양 값. 차례와 범위는 `table_walk`와 같다.
+pub fn table_look_walk(core: &DocumentCore) -> Vec<TableLook> {
+    fn visit(para: &Paragraph, out: &mut Vec<TableLook>) {
+        for control in &para.controls {
+            let Control::Table(table) = control else { continue };
+            let cells = table.cells.iter().map(|c| cell_look(table, c)).collect();
+            out.push(TableLook { split: table.page_break as u8, repeat: table.repeat_header, cells });
+            table.cells.iter().flat_map(|c| &c.paragraphs).for_each(|p| visit(p, out));
+        }
+    }
+    let mut out = Vec::new();
+    core.document().sections.iter().flat_map(|s| &s.paragraphs).for_each(|p| visit(p, &mut out));
+    out
+}
+
+/// 표의 모양 값이 처음 다른 곳을 `(표 순번, 까닭)`으로. `names`는 맞춤·여백·제목칸·쪽나눔·되풀이의 차례다.
+fn first_look_diff_in_tables(got: &[TableLook], want: &[TableLook], names: [&'static str; 5]) -> Option<(usize, &'static str)> {
+    let [align, pad, header, split, repeat] = names;
+    let cell = |a: &CellLook, b: &CellLook| {
+        [(a.align != b.align, align), (a.pad != b.pad, pad), (a.header != b.header, header)].into_iter().find(|x| x.0)
+    };
+    for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        let table = [(a.split != b.split, split), (a.repeat != b.repeat, repeat)].into_iter().find(|x| x.0);
+        if let Some((_, what)) = a.cells.iter().zip(&b.cells).find_map(|(a, b)| cell(a, b)).or(table) {
+            return Some((i, what));
+        }
+    }
+    None
 }
 
 /// 표 지도의 줄 투영: 어느 칸도 시작하지 않는 줄(위 칸이 모두 덮어 가로 금이 없는 숨은 줄)을 빼고 줄 번호·줄 수·
@@ -887,7 +960,7 @@ pub fn project_rows(t: &TableMap) -> TableMap {
             CellMap { row: rank(c.row), row_span: rank(end) - rank(c.row), ..c.clone() }
         })
         .collect();
-    TableMap { path: t.path.clone(), rows: starts.len() as u16, cols: t.cols, cells }
+    TableMap { path: t.path.clone(), rows: starts.len() as u16, cells, ..*t }
 }
 
 /// 두 표 지도 열을 견줘 처음 다른 곳을 `(표 순번, 까닭)`으로. 같으면 `None`. 줄은 투영(`project_rows`)으로 견준다.
@@ -917,7 +990,9 @@ fn first_table_diff(got: &[TableMap], want: &[TableMap]) -> Option<(usize, &'sta
             return Some((i, what));
         }
     }
-    None
+    let look = |t: &TableMap| TableLook { split: t.split, repeat: t.repeat, cells: t.cells.iter().map(|c| c.look).collect() };
+    let (got, want): (Vec<_>, Vec<_>) = (got.iter().map(look).collect(), want.iter().map(look).collect());
+    first_look_diff_in_tables(&got, &want, ["맞춤", "여백", "제목칸", "쪽나눔", "되풀이"])
 }
 
 /// 빛글이 문서를 여는 길: `DocEngine::open`과 저장 검증이 함께 쓴다(견주는 두 화면은 같은 길로 열려야 한다).

@@ -60,6 +60,10 @@ name = "table_rows"
 required-features = ["testkit"]
 
 [[test]]
+name = "table_look"
+required-features = ["testkit"]
+
+[[test]]
 name = "table_create"
 required-features = ["testkit"]
 

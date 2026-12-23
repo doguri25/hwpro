@@ -183,3 +183,54 @@ fn table_map_ignores_cell_height_but_not_width() {
     })
     .expect("높이만 다르면 통과");
 }
+
+/// 칸의 모양 값 하나씩(세로 맞춤, 안 여백, 제목 칸)과 표의 쪽 나눔·제목 줄 되풀이를 바꾸는 고침과 그 까닭.
+type Change = (&'static str, fn(&mut DocumentCore));
+
+const CHANGES: [Change; 5] = [
+    ("맞춤", |c| drop(c.set_cell_properties_native(0, 1, 0, 1, r#"{"verticalAlign":2}"#).unwrap())),
+    ("여백", |c| {
+        let json = r#"{"paddingLeft":850,"paddingRight":850,"paddingTop":850,"paddingBottom":850,"applyInnerMargin":true}"#;
+        drop(c.set_cell_properties_native(0, 1, 0, 1, json).unwrap());
+    }),
+    ("제목칸", |c| drop(c.set_cell_properties_native(0, 1, 0, 1, r#"{"isHeader":true}"#).unwrap())),
+    ("쪽나눔", |c| drop(c.set_table_properties_native(0, 1, 0, r#"{"pageBreak":2}"#).unwrap())),
+    ("되풀이", |c| drop(c.set_table_properties_native(0, 1, 0, r#"{"repeatHeader":true}"#).unwrap())),
+];
+
+fn docs() -> [(bool, Vec<u8>); 2] {
+    [(false, edit_fixture(EditFixture::Table)), (true, edit_fixture_hwpx(EditFixture::Table))]
+}
+
+/// 저장본의 표 모양 값이 rhwp 출력과 다르면 거절한다.
+#[test]
+fn table_map_detects_looks() {
+    for (hwpx, o) in docs() {
+        // 바탕을 "나누지 않음, 되풀이 없음"으로 맞춰 둔다.
+        let mut c = open_core(&o);
+        c.set_table_properties_native(0, 1, 0, r#"{"pageBreak":0,"repeatHeader":false}"#).unwrap();
+        let o = if hwpx { c.export_hwpx_native() } else { c.export_hwp_native() }.unwrap();
+        for (what, change) in CHANGES {
+            assert_eq!(tables_failure(verify_with_r1(&o, hwpx, change)), (0, what), "hwpx={hwpx}");
+        }
+    }
+}
+
+/// rhwp가 저장하며 값을 흘리면 저장본과 rhwp 출력은 같다. 그때는 화면의 값이 잡는다.
+#[test]
+fn a_look_lost_on_the_way_out_is_refused() {
+    for (hwpx, o) in docs() {
+        let mut c = open_core(&o);
+        c.set_table_properties_native(0, 1, 0, r#"{"pageBreak":0,"repeatHeader":false}"#).unwrap();
+        let o = if hwpx { c.export_hwpx_native() } else { c.export_hwp_native() }.unwrap();
+        for (what, change) in CHANGES {
+            let mut screen = open_core(&o);
+            let (text, pics) = (text_walk(&screen), picture_walk(&screen));
+            assert!(verify(&o, &o, &text, &pics, &format_expect(&screen)).is_ok());
+            change(&mut screen);
+            let r = verify(&o, &o, &text, &pics, &format_expect(&screen)).map(|_| ());
+            let (index, why) = tables_failure(r);
+            assert_eq!((index, why.strip_prefix("화면 ")), (0, Some(what)), "hwpx={hwpx}");
+        }
+    }
+}
