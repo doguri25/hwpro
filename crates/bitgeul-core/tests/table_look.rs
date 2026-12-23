@@ -518,6 +518,78 @@ fn rows_on_the_next_page_become_equally_tall() {
     save(&mut e).expect("저장");
 }
 
+/// 두 단으로 짠 문서의 표. 한 쪽의 두 단에 나뉘어 실린다.
+fn two_columns(hwpx: bool, rows: u16, edit: impl Fn(&mut Table)) -> (Vec<u8>, TableRef) {
+    let (o, t) = long_table(hwpx, rows, edit);
+    let mut core = DocumentCore::from_bytes(&o).unwrap();
+    core.set_column_def_native(0, 2, 0, true, 1134).unwrap();
+    core.document_mut().sections[0].raw_stream = None;
+    (if hwpx { core.export_hwpx_native().unwrap() } else { core.export_hwp_native().unwrap() }, t)
+}
+
+/// 단마다의 조각: (쪽, 보이는 줄).
+fn parts_of(e: &mut DocEngine, t: &TableRef) -> Vec<(u32, Vec<u16>)> {
+    let n = e.core_for_test().page_count();
+    let items = (0..n).flat_map(|p| e.tables(&[p]).unwrap().pages).flat_map(|p| p.tables).filter(|i| i.at == *t);
+    items.map(|i| (i.page, i.cells.iter().filter(|c| c.col == 0).map(|c| c.row).collect())).collect()
+}
+
+#[test]
+fn rows_in_the_next_column_become_equally_tall() {
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let (o, t) = two_columns(hwpx, 60, |_| ());
+        let mut e = DocEngine::open(&o).unwrap();
+        apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 1 });
+        let o = save(&mut e).unwrap();
+        let parts = parts_of(&mut e, &t);
+        let split = parts.windows(2).position(|p| p[0].0 == p[1].0).unwrap_or_else(|| panic!("{what}: 한 쪽의 두 단 {parts:?}"));
+        let first = *parts[split + 1].1.iter().find(|r| **r > 0).expect("둘째 단의 줄");
+        assert!(parts[split + 1].1.contains(&0), "{what}: 제목 줄이 둘째 단에 되풀이된다 {parts:?}");
+        // 둘째 단의 줄만, 그리고 표 전체.
+        for (top, bottom) in [(first, 59), (0, 59)] {
+            let mut e = DocEngine::open(&o).unwrap();
+            let tall = first + 1;
+            apply(&mut e, &row_height_cmd(&t, tall, tall, 4000));
+            let before = rows_hu(&mut e, &t);
+            assert!((before[usize::from(tall)] - 4000).abs() <= 75, "{what}: {before:?}");
+            apply(&mut e, &equalize(&t, rg(top, 0, bottom, 1), EqualAxis::Height));
+            let now = rows_hu(&mut e, &t);
+            let chosen = &before[usize::from(top)..=usize::from(bottom)];
+            let mean = chosen.iter().sum::<i64>() / chosen.len() as i64;
+            for (r, h) in now.iter().enumerate() {
+                let want = if (usize::from(top)..=usize::from(bottom)).contains(&r) { mean } else { before[r] };
+                assert!((h - want).abs() <= 75, "{what} {top}..={bottom}: 줄 {r} {h}, 바란 {want}");
+            }
+            saves_and_undoes(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 줄 하나가 두 단에 걸쳐 나뉘었으면 두 조각의 합이 그 줄의 높이다.
+#[test]
+fn a_row_split_between_columns_is_measured_whole() {
+    const LINES: u32 = 60;
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let (o, t) = two_columns(hwpx, 3, |m| {
+            m.cells.iter_mut().filter(|c| c.row == 1 && c.col == 0).for_each(|c| write_lines(&mut c.paragraphs[0], LINES));
+        });
+        let mut e = DocEngine::open(&o).unwrap();
+        let parts = parts_of(&mut e, &t);
+        assert!(parts.windows(2).any(|p| p[0].0 == p[1].0 && p[0].1.contains(&1) && p[1].1.contains(&1)), "{what}: {parts:?}");
+        let before = rows_hu(&mut e, &t);
+        assert!(before[1] > 60_000, "{what}: {before:?}");
+        // 이미 그 높이면 할 일이 없다. 왼쪽 단의 조각만 쟀으면 다른 높이로 보고 고친다.
+        let rev = e.revision();
+        apply(&mut e, &row_height_cmd(&t, 1, 1, 3000));
+        let now = rows_hu(&mut e, &t);
+        assert!(now.iter().zip(&before).all(|(a, b)| (a - b).abs() <= 75), "{what}: 글보다 낮아지지 않는다 {before:?} -> {now:?}");
+        let total = i64::from(table(e.core_for_test(), &t).common.height);
+        assert!(e.revision() == rev || (total - now.iter().sum::<i64>()).abs() <= 150, "{what}: 표 높이 {total}, 줄 {now:?}");
+    }
+}
+
 /// 가장 굵은 선을 그어도 저장본의 칸이 화면과 같은 자리에 있다.
 #[test]
 fn a_thick_line_keeps_the_saved_cells_in_place() {
@@ -716,21 +788,24 @@ fn title_follows_merged_cells_and_the_repeat_switch() {
 #[test]
 fn a_table_that_does_not_split_says_so() {
     for hwpx in [false, true] {
-        for tac in [false, true] {
-            let (o, t) = long_table(hwpx, 100, |m| {
-                if tac {
+        for why in ["나누지 않음", "글자처럼", "세로쓰기 칸"] {
+            let (o, t) = long_table(hwpx, 100, |m| match why {
+                "나누지 않음" => m.page_break = TablePageBreak::None,
+                "글자처럼" => {
                     m.common.treat_as_char = true;
                     m.common.attr |= 1;
                     m.attr |= 1;
-                } else {
-                    m.page_break = TablePageBreak::None;
                 }
+                // 쪽 나눔은 '셀 단위로 나눔' 그대로인데, 세로쓰기 칸이 하나라도 있으면 나뉘지 않는다.
+                _ => m.cells[5].text_direction = 1,
             });
+            let what = format!("hwpx={hwpx} {why}");
             let mut e = DocEngine::open(&o).unwrap();
+            assert_eq!(table(e.core_for_test(), &t).page_break == TablePageBreak::None, why == "나누지 않음", "{what}");
             apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 1 });
-            assert_eq!(title(&mut e, &t), (1, false), "hwpx={hwpx} 글자처럼={tac}");
+            assert_eq!(title(&mut e, &t), (1, false), "{what}");
             let pages = rows_by_page(&mut e, &t);
-            assert_eq!(pages.len(), 1, "hwpx={hwpx} 글자처럼={tac}: {pages:?}");
+            assert_eq!(pages.len(), 1, "{what}: {pages:?}");
             saves_and_undoes(&mut e, &o, "안 나뉘는 표");
         }
     }

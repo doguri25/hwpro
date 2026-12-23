@@ -101,9 +101,9 @@ pub(crate) fn title_rows(table: &Table) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX)
 }
 
-/// 이 표가 쪽을 넘을 때 나뉘는가. 글자처럼 놓은 표와 '나누지 않음' 표는 통째로 다음 쪽에 간다.
+/// 이 표가 쪽을 넘을 때 나뉘는가. 글자처럼 놓은 표, '나누지 않음' 표, 세로쓰기 칸이 있는 표는 통째로 다음 쪽에 간다.
 pub(crate) fn splits(table: &Table) -> bool {
-    table.page_break != TablePageBreak::None && !table.common.treat_as_char
+    table.layout_page_break() != TablePageBreak::None && !table.common.treat_as_char
 }
 
 /// 줄 `rows`까지를 제목으로 할 때 바꿀 칸(칸 순번, 새 값). 합친 칸이 걸치면 그 끝 줄까지 제목이다. 너무 많거나 표 전체면 `BAD_ARGS`.
