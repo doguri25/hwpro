@@ -61,7 +61,7 @@ fn look(cfg: &CoreConfig, last: &mut Option<u64>) {
     }
 }
 
-/// 앱이 끝나기 바로 앞(`RunEvent::Exit`), 문서 저장이 끝난 뒤. 문지기를 거친 끝내기와 거치지 않은 끝내기(맥 Cmd+Q)가 모두
+/// 앱이 끝나기 바로 앞(`RunEvent::Exit`), 문서 저장이 끝난 뒤. 문지기를 거친 끝내기와 거치지 못한 끝내기가 모두
 /// 여기로 온다. `restarting`이면 지금 열린 문서를 다음 시작이 열게 남기고, 아니면 깔 때 남긴 목록을 지운다.
 /// 무엇이 실패해도 끝내기는 이어진다.
 pub fn on_exit(core: &Core, restarting: bool) {
