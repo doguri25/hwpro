@@ -28,6 +28,17 @@ export const TABLE_TEXT = {
   /** ODT 표의 줄·칸·모양을 바꾸려 할 때(마지막 칸의 Tab 따위). */
   odtCellsOnly: 'ODT의 표는 칸 안의 글만 고칠 수 있습니다.',
   toolLabel: '표 도구',
+  // 칸 붙여넣기
+  pasteOutside: (n: number): string => `표 밖의 ${n}칸`,
+  pasteLocked: (n: number): string => `잠긴 ${n}칸`,
+  pasteCovered: (n: number): string => `합친 칸에 가린 ${n}칸`,
+  pasteSkipped: (what: string): string => `${what}은 넣지 않았습니다.`,
+  pasteTooMany: (max: number): string => `한 번에 ${max.toLocaleString('ko-KR')}칸까지 넣을 수 있습니다. 나누어 붙여 주세요.`,
+  pasteTooLong: '붙일 글이 너무 깁니다. 나누어 붙여 주세요.',
+  pasteAllLocked: '잠긴 칸이 있어 넣지 않았습니다. 그 칸을 빼고 다시 붙여 주세요.',
+  pasteNoTable: '표를 읽지 못해 넣지 않았습니다. 다시 해 주세요.',
+  pasteAsText: '여기에는 표를 넣을 수 없어 글로 넣었습니다.',
+  pasteBigAsText: '표로 만들기에는 커서 글로 넣었습니다.',
 } as const;
 
 /** 배경 색 이름 다섯(명령 표 그대로). `#rgb`는 받지 않는다. */

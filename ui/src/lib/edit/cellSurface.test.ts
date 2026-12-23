@@ -1,0 +1,213 @@
+// 편집면과 오른쪽 단추 메뉴에서 칸을 복사하고 붙인다(사건 길). 나누는 규칙은 cellClip, 차례는 cellClipboard의 시험이 본다.
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { FakeBackend } from '../backend.fake';
+import type { CellRange } from '../protocol';
+import { CellClipboard, noteCopy } from '../table/cellClipboard';
+import { cellAt } from '../table/grid';
+import type { TableIntent } from '../table/tableKeys';
+import { tableKey, type TableHost } from '../table/tableRoutes';
+import { TableSession } from '../table/tableSession.svelte';
+import { EditorSession } from './editor.svelte';
+import EditSurface from './EditSurface.svelte';
+import type { PagePlace } from './geometry';
+import PaperMenu from './PaperMenu.svelte';
+import { PAPER_MENU_TEXT as T } from './paperMenuText';
+
+const places: PagePlace[] = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
+const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
+const at = (top: number, left: number, bottom = top, right = left): CellRange => ({ top, left, bottom, right });
+let cleanup: (() => void)[] = [];
+let board = '';
+beforeEach(() => {
+  board = '';
+  noteCopy('', false);
+  const value = { writeText: vi.fn(async (t: string) => void (board = t)), readText: vi.fn(async () => board) };
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+});
+afterEach(() => {
+  cleanup.forEach((f) => f());
+  cleanup = [];
+  document.body.innerHTML = '';
+});
+
+/** 3×3 표 문서(첫 줄 앞 두 칸은 합침: 합침 C / D E F / G H I)를 편집면과 메뉴에 띄운다. */
+async function setup(isMac = false) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const docId = fake.addTableSample('t.hwp').docId;
+  let tables: TableSession;
+  const editor: EditorSession = new EditorSession(fake, docId, () => tables.want([0], editor.revision));
+  tables = new TableSession(fake, docId);
+  tables.want([0], editor.revision);
+  await wait();
+  const ref = tables.items.get(0)![0].at;
+  const box = (r: number, c: number) => cellAt(tables.grid(ref)!, r, c)!;
+  await editor.caretAt(box(1, 1).start);
+  const said: string[] = [];
+  const host: TableHost = { editor, tables, say: (m) => said.push(m), rejected: () => {} };
+  const scroller = document.createElement('div');
+  document.body.append(scroller);
+  const props = { editor, backend: fake, docId, places, scroller, isMac, tables, cells: new CellClipboard(host, fake, docId), ontablekey: (it: TableIntent) => tableKey(host, it) };
+  const surface = mount(EditSurface, { target: scroller, props });
+  const view = { left: 0, top: 0, width: 800, height: 600 };
+  const menu = mount(PaperMenu, { target: scroller, props: { editor, docId, places, scroller, view, surface: () => surface as never, isMac, tables, say: (m: string) => said.push(m) } });
+  flushSync();
+  cleanup.push(() => void unmount(menu), () => void unmount(surface), () => editor.dispose());
+  const settle = async (ms = 0) => {
+    for (let i = 0; i < 4; i++) {
+      await editor.idle();
+      await wait(ms);
+      flushSync();
+    }
+  };
+  const texts = (n = 0) => {
+    const t = fake.tableState(docId, fake.tableRefs(docId)[n]);
+    return Array.from({ length: t.rows }, (_, r) => t.cells.filter((c) => c.row === r).map((c) => c.text));
+  };
+  /** 칸을 고른다. `ready`면 칸 글을 미리 읽을 때까지 기다린다. */
+  const select = async (r: CellRange, ready = true) => {
+    tables.adopt({ table: ref, range: r });
+    flushSync();
+    if (ready) await wait(130);
+  };
+  const ta = scroller.querySelector('textarea')!;
+  return { fake, docId, editor, tables, box, scroller, ta, said, settle, texts, select };
+}
+
+function clip(ta: HTMLElement, type: 'paste' | 'copy' | 'cut', data: Record<string, string> = {}) {
+  const e = new Event(type, { bubbles: true, cancelable: true });
+  const store = { ...data };
+  Object.defineProperty(e, 'clipboardData', { value: { getData: (t: string) => store[t] ?? '', setData: (t: string, v: string) => (store[t] = v) } });
+  ta.dispatchEvent(e);
+  return { e, store };
+}
+function key(ta: HTMLElement, k: string, init: KeyboardEventInit = {}) {
+  const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+  ta.dispatchEvent(e);
+  return e;
+}
+const typed = (ta: HTMLElement, data: string) => ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true }));
+const bar = () => document.querySelector('[role="toolbar"][aria-label="편집 메뉴"]');
+const item = (label: string) => [...(bar()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === label)!;
+
+describe('칸 복사·붙여넣기(편집면)', () => {
+  test('고른 칸을 복사하면 글과 표가 함께 실리고, 잘라내면 지워진다', async () => {
+    const { ta, select, settle, texts } = await setup();
+    await select(at(1, 0, 2, 1));
+    const c = clip(ta, 'copy');
+    expect(c.e.defaultPrevented).toBe(true);
+    expect(c.store['text/plain']).toBe('D\tE\nG\tH');
+    expect(c.store['text/html']).toContain('<table>');
+    expect(texts()[1]).toEqual(['D', 'E', 'F']);
+    expect(clip(ta, 'cut').store['text/plain']).toBe('D\tE\nG\tH');
+    await settle();
+    expect(texts()).toEqual([['합침', 'C'], ['', '', 'F'], ['', '', 'I']]);
+  });
+
+  test('미리 읽기 전에 누른 복사는 비동기 길로 쓰고, 곧바로 붙이면 그 칸들이 붙는다', async () => {
+    const { ta, select, settle, texts, box, editor } = await setup();
+    await select(at(1, 0, 1, 1), false);
+    expect(clip(ta, 'copy').e.defaultPrevented).toBe(true);
+    key(ta, 'ArrowDown');
+    clip(ta, 'paste', { 'text/plain': '옛 글' });
+    await settle();
+    expect(board).toBe('D\tE');
+    expect(texts()[2]).toEqual(['D', 'E', 'I']);
+    expect(editor.caret?.pos).toEqual({ ...box(2, 0).start, offset: 1 });
+  });
+
+  test('붙여넣기 사건의 표를 칸마다 나누고, 뒤에 친 글은 그 뒤에 들어간다', async () => {
+    const { ta, settle, texts, tables } = await setup();
+    const p = clip(ta, 'paste', { 'text/plain': '1\r\n2\r\n', 'text/html': '<table><tr><td>1</td></tr><tr><td>2</td></tr></table>' });
+    typed(ta, '뒤');
+    expect(p.e.defaultPrevented).toBe(true);
+    await settle();
+    expect(texts()).toEqual([['합침', 'C'], ['D', '1뒤', 'F'], ['G', '2', 'I']]);
+    // 글쇠 사건 없이 들어온 글(입력기·받아쓰기)이어도, 이어 치고 있으면 칸을 고르지 않는다.
+    expect(tables.selection).toBeNull();
+  });
+
+  test('Ctrl+Shift+V(맥은 Cmd+Shift+V)는 칸 묶음도 글로 넣는다', async () => {
+    for (const mac of [false, true]) {
+      const { ta, settle, texts, select, tables, said } = await setup(mac);
+      const mod = mac ? { metaKey: true } : { ctrlKey: true };
+      board = '1\t2';
+      await select(at(1, 0, 1, 1), false);
+      expect(key(ta, 'V', { ...mod, shiftKey: true, code: 'KeyV' }).defaultPrevented).toBe(true);
+      typed(ta, 'x');
+      await settle();
+      expect(texts()[1]).toEqual(['D', '1\t2xE', 'F']);
+      expect(tables.selection).toBeNull();
+      // 한글 입력 상태의 글쇠도 듣는다. 글이 없으면 까닭을 말한다.
+      board = '';
+      key(ta, 'Process', { ...mod, shiftKey: true, code: 'KeyV', keyCode: 229 });
+      await settle();
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain('붙일 글이 없습니다');
+    }
+  });
+
+  test('이 앱에서 글로 복사한 탭 든 글은 다시 붙여도 글이다', async () => {
+    const { ta, editor, settle, fake, docId } = await setup();
+    await editor.caretAt({ section: 0, para: 6, offset: 0, cell: [] });
+    typed(ta, '가\t나');
+    for (let i = 0; i < 3; i++) editor.dispatch({ kind: 'move', motion: 'left', extend: true });
+    await settle();
+    const { store } = clip(ta, 'copy');
+    expect(store['text/plain']).toBe('가\t나');
+    await editor.caretAt({ section: 0, para: 0, offset: 0, cell: [] });
+    clip(ta, 'paste', { 'text/plain': '가\t나' });
+    await settle();
+    expect(fake.tableRefs(docId)).toHaveLength(1);
+    expect(fake.textOf(docId)[0]).toBe('가\t나표 앞 문단입니다.');
+  });
+});
+
+describe('칸 복사·붙여넣기(오른쪽 단추 메뉴)', () => {
+  async function open(s: Awaited<ReturnType<typeof setup>>, r: number, c: number) {
+    const b = s.box(r, c);
+    const init = { clientX: b.x + b.w / 2, clientY: b.y + b.h / 2, button: 2, bubbles: true, cancelable: true };
+    s.scroller.dispatchEvent(new PointerEvent('pointerdown', init));
+    s.scroller.dispatchEvent(new MouseEvent('contextmenu', init));
+    await s.settle();
+  }
+
+  test('고른 칸 안을 누르면 고르기가 남고 복사·잘라내기가 켜진다. 밖을 누르면 풀린다', async () => {
+    const s = await setup();
+    await s.select(at(1, 0, 1, 1));
+    await open(s, 1, 0);
+    expect(s.tables.selection?.range).toEqual(at(1, 0, 1, 1));
+    expect(item(T.copy).getAttribute('aria-disabled')).not.toBe('true');
+    item(T.cut).click();
+    await s.settle();
+    expect(board).toBe('D\tE');
+    expect(s.texts()[1]).toEqual(['', '', 'F']);
+    await open(s, 2, 2);
+    expect(s.tables.selection).toBeNull();
+    expect(item(T.copy).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  test('메뉴로 복사한 칸은(글만 실린다) 메뉴로 붙여도 칸이다', async () => {
+    const s = await setup();
+    await s.select(at(1, 0, 2, 0));
+    await open(s, 1, 0);
+    item(T.copy).click();
+    await s.settle();
+    expect(board).toBe('D\nG');
+    await s.select(at(1, 2));
+    await open(s, 1, 2);
+    item(T.paste).click();
+    await s.settle();
+    expect(s.texts()).toEqual([['합침', 'C'], ['D', 'E', 'D'], ['G', 'H', 'G']]);
+  });
+
+  test('메뉴가 떠 있는 동안 칸 선택이 달라지면 거둔다', async () => {
+    const s = await setup();
+    await s.select(at(1, 0));
+    await open(s, 1, 0);
+    expect(bar()).not.toBeNull();
+    s.tables.clear();
+    flushSync();
+    expect(bar()).toBeNull();
+  });
+});

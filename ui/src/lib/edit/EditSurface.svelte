@@ -3,13 +3,15 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId, MarginKind } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardPictures, clipboardText, writeSelection } from './clipboard';
+  import { clipboardPictures, clipboardText, normalizeNewlines, writeSelection } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
   import { PointerTracker } from './pointer';
+  import { clipRead } from '../native';
+  import { noteCopy, type CellClipboard } from '../table/cellClipboard';
   import type { TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
   import { untrack } from 'svelte';
@@ -29,6 +31,7 @@
     typing = $bindable(false),
     selectionEnd = $bindable(null),
     tables = null,
+    cells = null,
     ontablekey,
     blocked = false,
     footer = null,
@@ -58,6 +61,8 @@
     selectionEnd?: { left: number; top: number; width: number; height: number } | null;
     /** 표 칸 고르기(편집 가능한 문서). 있으면 칸을 넘는 끌기가 칸 선택이 되고, 한컴 표 글쇠를 `ontablekey`로 넘긴다. */
     tables?: TableSession | null;
+    /** 칸의 복사·붙여넣기. 있으면 고른 칸의 복사와 칸 묶음 붙여넣기를 맡긴다. */
+    cells?: CellClipboard | null;
     /** 표 글쇠 의도. 받았으면 그 일이 끝나는 약속, 받지 않았으면 false(지금 길로 간다). */
     ontablekey?: (it: TableIntent) => Promise<void> | false;
     /**
@@ -197,6 +202,14 @@
     hadTextSel = now;
   });
 
+  // 고른 칸의 글을 미리 읽어 둔다(복사 사건 안에서 표까지 바로 쓰려고).
+  $effect(() => {
+    const c = cells;
+    void [tables?.selection, editor.revision];
+    untrack(() => c?.watch());
+    return () => c?.stop();
+  });
+
   /** 입력기 사건 하나를 상태 기계에 넣고 나온 일을 한다. */
   function feed(ev: InputEv, native?: Event): void {
     if (ev.t !== 'blur') lastInputAt = performance.now();
@@ -219,10 +232,10 @@
       typing = true;
     }
     switch (o.o) {
-      case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
+      case 'compose': cells?.touch(); editor.dispatch({ kind: 'compose', text: o.text }); break;
       case 'commit':
-      case 'type': commits++; editor.dispatch({ kind: 'type', text: o.text }); break;
-      case 'paste': editor.dispatch({ kind: 'paste', text: o.text }); break;
+      case 'type': commits++; cells?.touch(); editor.dispatch({ kind: 'type', text: o.text }); break;
+      case 'paste': if (!cells?.paste({ text: o.text, html: pastedHtml })) editor.dispatch({ kind: 'paste', text: o.text }); break;
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
         if (!key) break;
@@ -271,10 +284,17 @@
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
     if (blocked) return;
+    if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) cells?.touch();
     // 맥의 고쳐 쓰기: 입력기가 놓은 글쇠면 들고 있던 글자부터 끝맺는다. Backspace는 그 글자를 지우는 것으로 끝난다.
     if (ime.held !== '' && settles(e)) {
       feed({ t: 'settle', erase: e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey }, e);
       if (e.defaultPrevented) return void e.stopPropagation();
+    }
+    // 글자만 붙이기: Ctrl+Shift+V(맥은 Cmd+Shift+V). 브라우저의 붙여넣기 사건으로 이어지지 않게 여기서 막는다.
+    if (e.shiftKey && !e.altKey && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && (e.code === 'KeyV' || e.key.toLowerCase() === 'v')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return pastePlain();
     }
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
@@ -334,26 +354,36 @@
   function onclip(e: ClipboardEvent, cut: boolean): void {
     // 부채가 펼쳐진 동안 잘라내기는 문서를 고치므로 막는다(복사는 그대로).
     if (blocked && cut) return void e.preventDefault();
-    const now = editor.copyTextNow();
+    // 칸을 골랐으면 칸의 글이다(글 선택과 배타). 읽어 둔 것이 있으면 바로, 없으면 아래 비동기 길로 쓴다.
+    const inCells = !!cells && !!tables?.selection;
+    if (inCells && e.clipboardData && cells?.copyNow(e.clipboardData, cut)) return void e.preventDefault();
+    const now = inCells ? null : editor.copyTextNow();
     if (now !== null && e.clipboardData) {
       e.preventDefault();
       e.clipboardData.setData('text/plain', now);
+      noteCopy(now, false);
       if (cut) editor.dispatch({ kind: 'cut' });
       return;
     }
     // 줄이 비었는데 선택이 없으면 복사할 것이 없다.
-    if (editor.quiet && !editor.hasSelection) return;
+    if (editor.quiet && !editor.hasSelection && !inCells) return;
     e.preventDefault();
-    void copyLater(cut, (t) => navigator.clipboard.writeText(t)).catch(() => {});
+    void copyLater(cut, (t) => navigator.clipboard.writeText(t)).catch(() => cells?.failed());
   }
 
-  /** 줄이 빈 뒤의 선택 글을 `write`로 쓰는 비동기 길(사건 길과 오른쪽 단추 메뉴가 함께 쓴다). */
+  /** 줄이 빈 뒤의 선택 글이나 고른 칸의 글을 `write`로 쓰는 비동기 길(사건 길과 오른쪽 단추 메뉴가 함께 쓴다). */
   function copyLater(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
-    const text = editor.copyText();
+    const { text, done } = cells?.copies ? cells.copyLater(cut, write) : copySelection(cut, write);
     copying = text;
-    return writeSelection(editor, text, write, cut).finally(() => {
+    return done.finally(() => {
       if (copying === text) copying = null;
     });
+  }
+
+  function copySelection(cut: boolean, write: (t: string) => Promise<void>): { text: Promise<string | null>; done: Promise<boolean> } {
+    const text = editor.copyText();
+    void text.then((t) => t !== null && noteCopy(t, false));
+    return { text, done: writeSelection(editor, text, write, cut) };
   }
 
   // ---- 오른쪽 단추 메뉴(PaperMenu) ----
@@ -374,8 +404,25 @@
     lastInputAt = performance.now();
     dropPicture();
     typing = true;
-    editor.dispatch({ kind: 'paste', text: '', later });
+    if (!cells?.paste({ text: '', html: '' }, later)) editor.dispatch({ kind: 'paste', text: '', later });
   }
+
+  /** 글자만 붙이기: 칸 묶음이어도 글로 커서 자리에 넣는다(칸 고르기는 푼다). */
+  function pastePlain(): void {
+    commitComposition(true);
+    dropPicture();
+    tables?.clear();
+    typing = true;
+    const read = async (): Promise<string> => {
+      const t = await clipRead().catch(() => null);
+      if (!t) cells?.noText(isMac);
+      return normalizeNewlines(t ?? '');
+    };
+    editor.dispatch({ kind: 'paste', text: '', later: copying ?? read() });
+  }
+
+  /** 붙여넣기 사건의 HTML(표가 있는지만 본다. 문서나 화면에 넣지 않는다). */
+  let pastedHtml = '';
 
   /** 비동기 길로 클립보드에 쓰는 중인 복사의 글(쓰기가 끝나면 null). */
   let copying: Promise<string | null> | null = null;
@@ -396,12 +443,16 @@
       return;
     }
     const later = copying;
+    const html = cells ? (e.clipboardData?.getData('text/html') ?? '') : '';
     if (!later) {
+      pastedHtml = html;
       feed({ t: 'paste', text: clipboardText(e) }, e);
+      pastedHtml = '';
       return;
     }
     e.preventDefault();
-    editor.dispatch({ kind: 'paste', text: clipboardText(e), later });
+    const text = clipboardText(e);
+    if (!cells?.paste({ text, html }, later)) editor.dispatch({ kind: 'paste', text, later });
   }
 
   // ---- 종이 누르기·끌기 ----
@@ -441,6 +492,7 @@
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing || ime.held !== '') ta?.blur();
       ta?.focus({ preventScroll: true });
+      cells?.touch();
       const p = content(e, el);
       const on = pageAt(p);
       const at = e.shiftKey ? null : on;

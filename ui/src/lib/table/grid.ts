@@ -22,6 +22,21 @@ export interface Line {
 const covers = (c: TableCellBox, row: number, col: number) =>
   row >= c.row && row < c.row + c.rowSpan && col >= c.col && col < c.col + c.colSpan;
 
+/** 쪽 조각들의 칸을 모은 격자(두 쪽에 실린 칸은 한 번만). 조각이 없으면 null. */
+export function joinGrid(parts: Grid[]): Grid | null {
+  if (parts.length === 0) return null;
+  const seen = new Set<string>();
+  const cells: TableCellBox[] = [];
+  for (const t of parts)
+    for (const c of t.cells) {
+      const k = `${c.row}:${c.col}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      cells.push(c);
+    }
+  return { rows: parts[0].rows, cols: parts[0].cols, cells };
+}
+
 /** 두 점을 양끝으로 하는 범위. */
 export function rangeOf(a: CellAt, b: CellAt): CellRange {
   return { top: Math.min(a.row, b.row), left: Math.min(a.col, b.col), bottom: Math.max(a.row, b.row), right: Math.max(a.col, b.col) };

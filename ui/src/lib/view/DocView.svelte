@@ -69,6 +69,7 @@
   import ChangeMarks from '../history/ChangeMarks.svelte';
   import type { ChangesSession } from '../history/changes.svelte';
   import type { HistoryFan } from '../history/historyFan.svelte';
+  import { CellClipboard } from '../table/cellClipboard';
   import { lineDrop, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
@@ -398,6 +399,8 @@
         }
       : null,
   );
+  /** 칸의 복사·붙여넣기(편집면이 쓴다). */
+  const cellClipboard = $derived(tableHost ? new CellClipboard(tableHost, backend, tab.docId) : null);
   const TABLE_LABELS = { chosen: announceText.selected, cleared: announceText.selectionCleared };
 
   /** 입력 막대의 표 명령(`/표 3x4` 따위). 실행했으면 true. 편집할 수 없으면 false. */
@@ -1348,6 +1351,7 @@
         bind:focused={editFocused}
         {pictures}
         {tables}
+        cells={cellClipboard}
         ontablekey={(it) => (tableHost ? tableKey(tableHost, it) : false)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}

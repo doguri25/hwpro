@@ -5,7 +5,7 @@ import { BackendError } from '../backend';
 import { samePicRef } from '../picture/pictureSession.svelte';
 import { TABLES_PAGES_MAX } from '../protocol';
 import type { Backend, CellAt, CellRange, CellSel, DocId, DocTables, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
-import { expand, extend, move, rangeOf, type Dir, type Grid } from './grid';
+import { expand, extend, joinGrid, move, rangeOf, type Dir, type Grid } from './grid';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
 function quiet(e: unknown): void {
@@ -212,18 +212,7 @@ export class TableSession {
 
   /** 쪽 조각들의 칸을 모은 격자(두 쪽에 실린 칸은 한 번만). 물은 쪽에 그 표가 없으면 null. */
   grid(ref: TableRef): Grid | null {
-    const parts = this.byRef(ref);
-    if (parts.length === 0) return null;
-    const seen = new Set<string>();
-    const cells: TableCellBox[] = [];
-    for (const t of parts)
-      for (const c of t.cells) {
-        const k = `${c.row}:${c.col}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        cells.push(c);
-      }
-    return { rows: parts[0].rows, cols: parts[0].cols, cells };
+    return joinGrid(this.byRef(ref));
   }
 
   /** 점(쪽 px)이 든 표와 칸 모두(바깥 표부터, 깊이 차례). */

@@ -1,6 +1,7 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
+import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
 import { encodeWav } from './rec/wavPcm';
 import {
   type UpdateStatus,
@@ -1612,6 +1613,13 @@ export class FakeBackend implements AppBackend {
     }
   }
 
+  /** 잠근 문단의 표에서 글만은 고칠 수 있는 칸(칸 번호). 시험이 채운다. */
+  openCells = new Set<number>();
+
+  private badPos(): never {
+    throw fail('BAD_POSITION');
+  }
+
   private checkPos(p: TextPos, paras: string[]): void {
     if (
       p.section !== 0 ||
@@ -2194,6 +2202,15 @@ export class FakeBackend implements AppBackend {
       if (locks && ps.some((p) => locks.has(p))) throw fail('PART_LOCKED');
     };
     w.picture = null;
+    const inCell = cellCmdAt(c);
+    if (inCell) {
+      const cell = this.cellAt(w.tables, inCell.para, inCell.cell);
+      if (locks?.has(inCell.para) && !this.openCells.has(inCell.cell[inCell.cell.length - 1].cell)) throw fail('PART_LOCKED');
+      const r = cell && editCell(cell.text, c as Parameters<typeof editCell>[1]);
+      if (!cell || !r) throw fail('BAD_POSITION');
+      cell.text = r.text;
+      return r.caret;
+    }
     switch (c.kind) {
       case 'InsertText':
       case 'InsertTextAfter': {
@@ -2983,6 +3000,8 @@ export class FakeBackend implements AppBackend {
       const which = this.marginOf(m, from);
       if (which && which === this.marginOf(m, to)) [from, to] = [innerPos(from), innerPos(to)];
       const paras = which ? this.marginParas(m, which) : this.effective(m);
+      const cell = which ? null : this.cellAt(m.tables, from.para, from.cell);
+      if (cell) return cellSlice(cell.text, from, to) ?? this.badPos();
       this.checkPos(from, paras);
       // 핵심부처럼 뒤 구역의 자리는 이 구역의 끝으로 자른다.
       if (to.section > from.section) to = at0(paras.length - 1, cpLen(paras[paras.length - 1]));
@@ -3406,6 +3425,10 @@ export class FakeBackend implements AppBackend {
     }
     const which = this.marginOf(m, start);
     if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
+    if (!which && this.cellAt(m.tables, start.para, start.cell)) {
+      const locked = !!this.locked.get(docId)?.has(start.para) && !this.openCells.has(start.cell[start.cell.length - 1].cell);
+      return this.docFormat(docId, at0(start.para, 0), at0(start.para, 0)).then((f) => ({ ...f, locked }));
+    }
     const z = which && m.margins![which]!;
     // 각주를 넣거나 지울 수 있는지는 번호가 달린 본문 문단이 정한다. 머리말·꼬리말에는 넣을 수 없다.
     const host = isNote(which) ? at0(start.para, 0) : start;

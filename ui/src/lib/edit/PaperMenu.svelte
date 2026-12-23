@@ -60,11 +60,12 @@
   interface Shown {
     anchor: Rect;
     items: ToolItem[];
-    /** 뜬 때의 커서·선택·수정 번호·머리말·스크롤. 달라지면 거둔다. */
+    /** 뜬 때의 커서·선택·수정 번호·머리말·고른 칸·스크롤. 달라지면 거둔다. */
     caret: unknown;
     selection: unknown;
     revision: number;
     zone: unknown;
+    cells: unknown;
     top: number;
     left: number;
   }
@@ -100,11 +101,12 @@
     pending = false;
     menu = {
       anchor: anchor(),
-      items: paperMenuItems({ editable: editor !== null, hasSelection: !!editor?.hasSelection, draft: editor?.zone?.exists === false }),
+      items: paperMenuItems({ editable: editor !== null, hasSelection: !!editor?.hasSelection || !!tables?.selection, draft: editor?.zone?.exists === false }),
       caret: editor?.caret,
       selection: editor?.selection,
       revision: editor?.revision ?? 0,
       zone: editor?.zone,
+      cells: tables?.selection,
       top: scroller.scrollTop,
       left: scroller.scrollLeft,
     };
@@ -134,7 +136,7 @@
     }, true);
   }
 
-  /** 오른쪽으로 누른 점: 고른 글 안이면 그대로, 밖이면 커서를 옮긴다(여백·종이 밖은 그대로). */
+  /** 오른쪽으로 누른 점: 고른 글이나 고른 칸 안이면 그대로, 밖이면 커서를 옮긴다(여백·종이 밖은 그대로). */
   function openAt(e: MouseEvent, el: HTMLElement): void {
     const r = el.getBoundingClientRect();
     // 스크롤바 위는 종이가 아니다.
@@ -151,7 +153,8 @@
     const s = surface();
     s?.commitComposition(true);
     pictures?.select(null);
-    const kept = !!editor?.hasSelection && inSelection(places, editor.selection?.rects ?? [], x, y);
+    const cells = (tables?.boxes() ?? []).map((b) => ({ page: b.page, x: b.x, y: b.y, width: b.w, height: b.h }));
+    const kept = (!!editor?.hasSelection && inSelection(places, editor.selection?.rects ?? [], x, y)) || inSelection(places, cells, x, y);
     if (!kept && s && onPage && at && (margin === null || within)) {
       tables?.clear();
       s.moveFromMenu({ kind: 'place', ...at, extend: false, ...(margin ? { zone: margin } : {}) });
@@ -250,7 +253,7 @@
   // 커서·선택·문서가 달라지면 거둔다.
   $effect(() => {
     const m = menu;
-    if (m && (editor?.caret !== m.caret || editor?.selection !== m.selection || (editor?.revision ?? 0) !== m.revision || editor?.zone !== m.zone)) untrack(() => close());
+    if (m && (editor?.caret !== m.caret || editor?.selection !== m.selection || (editor?.revision ?? 0) !== m.revision || editor?.zone !== m.zone || tables?.selection !== m.cells)) untrack(() => close());
   });
   $effect(() => {
     open = menu !== null;
