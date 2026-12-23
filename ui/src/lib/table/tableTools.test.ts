@@ -40,7 +40,7 @@ describe('tableTools', () => {
   test('border sub row', () => {
     const t = tableTools({ table: item(), selection: sel(0, 0, 1, 1), caret: null, open: 'border' });
     expect(t.items.find((i) => i.id === 'border')?.pressed).toBe(true);
-    expect(labels(t.sub)).toEqual(['모든 선', '바깥 선', '선 없음', '돌아가기']);
+    expect(labels(t.sub)).toEqual(['모든 선', '바깥 선', '선 없음', '종류·굵기·색', '돌아가기']);
   });
   test('look sub row shows where the text of the chosen cells sits', () => {
     const t = item();
@@ -82,6 +82,7 @@ describe('tableTools', () => {
     expect(pickTableTool('border')).toEqual({ open: 'border' });
     expect(pickTableTool('back')).toEqual({ open: 'main' });
     expect(pickTableTool('pad')).toEqual({ bar: '/칸 여백 ' });
+    expect(pickTableTool('lineKind')).toEqual({ bar: '/테두리 ' });
     expect(pickTableTool('title:on')).toEqual({ name: '제목 줄', rows: null });
     expect(pickTableTool('title:off')).toEqual({ name: '제목 줄', rows: 0 });
     expect(pickTableTool('fill:#fff2cc')).toEqual({ name: '배경', color: '#fff2cc' });

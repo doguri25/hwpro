@@ -60,7 +60,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 43 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 44 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['pic_put_result', isPicPutResult],
@@ -788,6 +788,10 @@ describe('표 계약', () => {
     const pad = { left: 850, right: null, top: 0, bottom: null };
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad })).toBe(true);
     expect(isEditCmd({ kind: 'TableTitle', table: R, rows: 1 })).toBe(true);
+    const line = { style: 'dot', width: 15, color: null };
+    const border = { kind: 'TableBorder', table: R, range, border: 'all' };
+    expect(isEditCmd({ ...border, line })).toBe(true);
+    for (const l of [null, { style: 'dot' }, { ...line, width: 16 }, { ...line, style: 'wave' }]) expect(isEditCmd({ ...border, line: l })).toBe(false);
     expect(isEditCmd({ kind: 'TableTitle', table: R, rows: -1 })).toBe(false);
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad: { left: 850 } })).toBe(false);
     expect(isEditCmd({ kind: 'TablePad', table: R, range, pad: { ...pad, top: -1 } })).toBe(false);

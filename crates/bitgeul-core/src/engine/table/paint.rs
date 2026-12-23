@@ -2,11 +2,11 @@
 //! `set_cell_properties_by_path_native`)로 바꾼다.
 //!
 //! - 배경: `{"fillType":"solid","fillColor":"#rrggbb"}`, 없애기는 `{"fillType":"none"}`. 이미 같은 값인 칸은 건너뛴다.
-//! - 테두리 선 `L`(`common_line`): 그 표의 모든 칸 네 변에서 가장 많이 쓰인 (종류, 굵기, 색)(종류 0 제외, 같으면 먼저
+//! - 테두리 선 `L`: 명령이 정한 종류·굵기·색(`BorderLine`)이고, 정하지 않은 것은 `common_line`에서 온다: 그 표의 모든 칸 네 변에서 가장 많이 쓰인 (종류, 굵기, 색)(종류 0 제외, 같으면 먼저
 //!   만난 것). 없으면 실선 0.12mm 검정(굵기 번호 1, rhwp `css_border_width_to_hwp`의 표: 0 = 0.1mm, 1 = 0.12mm).
 //!   `All`은 네 변을 `L`로, `Outside`는 범위 가장자리에 놓인 변만 `L`로, `None`은 네 변을 선 없음으로 한다.
-//!   지금 값과 다른 변만 보낸다. rhwp는 보낸 변을 함께 쓰는 이웃 칸의 테두리 id도 바꾼다(table_ops.rs:1814-1842,
-//!   보이는 선은 같다. 계획 "지시와 다르게 정한 것" 9).
+//!   지금 값과 다른 변만 보낸다. rhwp는 보낸 변을 함께 쓰는 이웃 칸의 테두리 id도 바꾼다(table_ops.rs:1814-1842).
+//!   맞닿은 두 변은 굵은 쪽이 보이므로, 제 변은 이미 맞아도 이웃의 변이 다르면 그 변도 보낸다.
 //! - 바꿀 칸이 하나도 없으면 할 일이 없다(기록 없음, 수정 번호 그대로).
 //! - rhwp 자체 테두리 되돌리기 보관(`borderPaintUndoId`)은 쓰지 않는다. `capture_inverse = false` 길
 //!   (`set_cell_properties_at_path_native`)은 `pub(crate)`이라 부를 수 없어서, 응답에 id가 오면
@@ -18,11 +18,13 @@ use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
 use super::grid::GridCell;
-use super::{model, resolve, rhwp_refused, run, TableAt};
+use super::{bad_args, color_ok, model, resolve, rhwp_refused, run, TableAt};
 use crate::engine::edit::{Applied, Undo};
 use crate::engine::error::EngineError;
 use crate::engine::journal::EditJournal;
-use crate::protocol::{BorderKind, CellRange, CellSel, EditCmd, ErrorCode, TableRef};
+use crate::protocol::{
+    BorderKind, BorderLine, CellRange, CellSel, EditCmd, ErrorCode, LineStyle, TableRef, BORDER_WIDTHS,
+};
 
 /// 테두리 변 하나: 선 종류 번호(rhwp `BorderLineType` 차례, 0 = 없음), 굵기 번호, 색(0xBBGGRR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,13 +208,62 @@ fn wanted(kind: BorderKind, line: Side, g: &GridCell, r: &CellRange) -> [Option<
     }
 }
 
-/// 칸 하나의 테두리 JSON(지금 값과 다른 변만). 다를 것이 없으면 None.
-fn border_json(doc: &DocInfo, tbl: &Table, g: &GridCell, want: &[Option<Side>; 4]) -> Option<String> {
+pub(super) fn check_line(line: &BorderLine) -> Result<(), EngineError> {
+    if line.width.is_some_and(|w| w >= BORDER_WIDTHS) || line.color.as_deref().is_some_and(|c| !color_ok(c)) {
+        return Err(bad_args("테두리 굵기나 색"));
+    }
+    Ok(())
+}
+
+/// 그을 선: `line`이 정한 값, 정하지 않은 값은 `base`.
+fn line_of(line: Option<&BorderLine>, base: Side) -> Side {
+    let Some(l) = line else { return base };
+    let kind = l.style.map_or(base.kind, |s| match s {
+        LineStyle::Solid => 1,
+        LineStyle::Dash => 2,
+        LineStyle::Dot => 3,
+        LineStyle::DashDot => 4,
+        LineStyle::DashDotDot => 5,
+        LineStyle::LongDash => 6,
+        LineStyle::Double => 8,
+        LineStyle::Triple => 11,
+    });
+    Side {
+        kind,
+        width: l.width.unwrap_or(base.width),
+        color: l.color.as_deref().and_then(color_ref).unwrap_or(base.color),
+    }
+}
+
+/// 칸 `g`의 변 `i`와 맞닿은 이웃 칸과 그 칸에서의 변 번호(rhwp가 함께 바꾸는 칸과 같다).
+fn touching<'a>(cells: &'a [GridCell], g: &'a GridCell, i: usize) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let end = |at: u16, span: u16| at.saturating_add(span);
+    let meet = move |a: u16, an: u16, b: u16, bn: u16| a < end(b, bn) && b < end(a, an);
+    let hit = move |o: &GridCell| match i {
+        0 => end(o.col, o.col_span) == g.col && meet(o.row, o.row_span, g.row, g.row_span),
+        1 => o.col == end(g.col, g.col_span) && meet(o.row, o.row_span, g.row, g.row_span),
+        2 => end(o.row, o.row_span) == g.row && meet(o.col, o.col_span, g.col, g.col_span),
+        _ => o.row == end(g.row, g.row_span) && meet(o.col, o.col_span, g.col, g.col_span),
+    };
+    cells.iter().filter(move |o| o.idx != g.idx && hit(o)).map(move |o| (o.idx, [1, 0, 3, 2][i]))
+}
+
+/// 칸 하나의 테두리 JSON(지금 값이나 맞닿은 이웃의 변과 다른 변만). 다를 것이 없으면 None.
+fn border_json(doc: &DocInfo, tbl: &Table, cells: &[GridCell], g: &GridCell, want: &[Option<Side>; 4]) -> Option<String> {
     let now = sides_of(doc, tbl.cells.get(g.idx)?.border_fill_id);
-    let parts: Vec<String> = (0..4)
-        .filter_map(|i| want[i].filter(|w| *w != now[i]).map(|w| format!("\"{}\":{}", SIDE_KEYS[i], w.json())))
-        .collect();
-    (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(",")))
+    let send: [Option<&Side>; 4] = std::array::from_fn(|i| {
+        want[i].as_ref().filter(|w| {
+            // 테두리 번호가 없는 이웃은 rhwp가 건드리지 않는다.
+            let id = |n: usize| tbl.cells.get(n).map_or(0, |c| c.border_fill_id);
+            **w != now[i] || touching(cells, g, i).any(|(n, j)| id(n) != 0 && sides_of(doc, id(n))[j] != **w)
+        })
+    });
+    if send.iter().all(Option::is_none) {
+        return None;
+    }
+    let parts: String = send.iter().zip(SIDE_KEYS).filter_map(|(s, k)| s.map(|s| format!("\"{k}\":{},", s.json()))).collect();
+    // 네 변을 다 보내면 rhwp는 값이 바뀐 변만 이웃에 옮긴다. 보낸 변을 모두 옮기라고 따로 적는다.
+    Some(format!("{{{parts}\"borderPaintSides\":{:?}}}", send.map(|s| s.is_some())))
 }
 
 /// `TableBorder`: 범위 칸 테두리를 `kind`대로.
@@ -223,13 +274,15 @@ pub(crate) fn exec_border(
     table: &TableRef,
     range: &CellRange,
     kind: BorderKind,
+    line: Option<&BorderLine>,
 ) -> Result<(Applied, Option<CellSel>), EngineError> {
     let at = resolve(core, table)?;
     let tbl = model(core, table)?;
     let doc = &core.document().doc_info;
-    let line = common_line(doc, tbl);
+    let line = line_of(line, common_line(doc, tbl));
+    let all = &at.grid.cells;
     let cells: Vec<GridCell> = overlapping(&at.grid.cells, range).copied().collect();
-    if !cells.iter().any(|g| border_json(doc, tbl, g, &wanted(kind, line, g, range)).is_some()) {
+    if !cells.iter().any(|g| border_json(doc, tbl, all, g, &wanted(kind, line, g, range)).is_some()) {
         return Ok((unchanged(table, &at.grid, range), None));
     }
     // 앞 칸을 칠하면 rhwp가 이웃 칸의 공유 변도 바꾸므로, 칸마다 지금 값을 다시 읽어 다른 변만 보낸다.
@@ -237,7 +290,7 @@ pub(crate) fn exec_border(
         for g in &cells {
             let json = {
                 let tbl = model(core, table)?;
-                border_json(&core.document().doc_info, tbl, g, &wanted(kind, line, g, range))
+                border_json(&core.document().doc_info, tbl, &at.grid.cells, g, &wanted(kind, line, g, range))
             };
             if let Some(json) = json {
                 set_props(core, at, g.idx, &json)?;
@@ -258,7 +311,9 @@ pub(super) fn exec(
 ) -> Result<(Applied, Option<CellSel>), EngineError> {
     match cmd {
         EditCmd::TableFill { table, range, color } => exec_fill(core, journal, cmd, table, range, color.as_deref()),
-        EditCmd::TableBorder { table, range, kind } => exec_border(core, journal, cmd, table, range, *kind),
+        EditCmd::TableBorder { table, range, kind, line } => {
+            exec_border(core, journal, cmd, table, range, *kind, line.as_ref())
+        }
         _ => Err(EngineError::bad_position()),
     }
 }

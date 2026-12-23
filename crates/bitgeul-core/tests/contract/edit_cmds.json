@@ -593,5 +593,26 @@
       "control": 0
     },
     "rows": 1
+  },
+  {
+    "kind": "TableBorder",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "border": "all",
+    "line": {
+      "style": "dashDot",
+      "width": 7,
+      "color": null
+    }
   }
 ]

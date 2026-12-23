@@ -73,7 +73,7 @@ fn fill(t: TableRef, range: CellRange, color: Option<&str>) -> EditCmd {
     EditCmd::TableFill { table: t, range, color: color.map(str::to_owned) }
 }
 fn border(t: TableRef, range: CellRange, kind: BorderKind) -> EditCmd {
-    EditCmd::TableBorder { table: t, range, kind }
+    EditCmd::TableBorder { table: t, range, kind, line: None }
 }
 
 // ---- 항목 ----

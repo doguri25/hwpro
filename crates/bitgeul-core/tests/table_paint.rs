@@ -3,11 +3,13 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::{DocEngine, UndoView};
-use bitgeul_core::protocol::{BorderKind, CellRange, CellSel, CellStep, EditCmd, EditResult, PicRef, TableRef, TextPos};
+use bitgeul_core::protocol::{
+    BorderKind, BorderLine, CellRange, CellSel, CellStep, EditCmd, EditResult, ErrorCode, LineStyle, PicRef, TableRef, TextPos,
+};
 use bitgeul_core::testkit::{big_table_fixture, table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
-use rhwp::model::style::{BorderFill, FillType};
+use rhwp::model::style::{BorderFill, BorderLineType, FillType};
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
@@ -200,7 +202,7 @@ fn fill(t: TableRef, range: CellRange, color: Option<&str>) -> EditCmd {
 }
 
 fn border(t: TableRef, range: CellRange, kind: BorderKind) -> EditCmd {
-    EditCmd::TableBorder { table: t, range, kind }
+    EditCmd::TableBorder { table: t, range, kind, line: None }
 }
 
 fn in_range(p: &CellPaint, r: &CellRange) -> bool {
@@ -376,6 +378,101 @@ fn border_neighbors_share_edges() {
             }
             assert_eq!(*b, want, "hwpx={hwpx}: 칸 ({},{})", a.0, a.1);
         }
+    }
+}
+
+fn lined(t: TableRef, range: CellRange, kind: BorderKind, line: BorderLine) -> EditCmd {
+    EditCmd::TableBorder { table: t, range, kind, line: Some(line) }
+}
+
+/// 표 `tr`에서 범위와 맞닿은 이웃 칸의 변을 모두 모은다.
+fn outer_sides(core: &DocumentCore, tr: &TableRef, r: &CellRange) -> Vec<Side> {
+    let mut out = Vec::new();
+    for p in paint_of(core, table(core, tr)).iter().filter(|p| !in_range(p, r)) {
+        let (end_r, end_c) = (p.0 + p.2, p.1 + p.3);
+        let (rows, cols) = (p.0 <= r.bottom && r.top < end_r, p.1 <= r.right && r.left < end_c);
+        let on = [rows && p.1 == r.right + 1, rows && end_c == r.left, cols && p.0 == r.bottom + 1, cols && end_r == r.top];
+        out.extend(on.iter().zip(p.6).filter(|(on, _)| **on).map(|(_, s)| s));
+    }
+    out
+}
+
+/// 종류·굵기·색이 범위의 칸과 맞닿은 이웃 칸, 저장본까지 그대로 간다. 되돌리면 받은 바이트다.
+#[test]
+fn chosen_line_reaches_the_saved_file() {
+    use LineStyle::*;
+    let styles = [(Solid, 1), (Dash, 2), (Dot, 3), (DashDot, 4), (DashDotDot, 5), (LongDash, 6), (Double, 8), (Triple, 11)];
+    for hwpx in [false, true] {
+        let mut e = save_engine(hwpx);
+        let b0 = saved(&mut e).unwrap();
+        for (k, (t, range)) in [(main_t(), rg(1, 1, 2, 2)), (inner_t(), rg(0, 0, 0, 1))].into_iter().enumerate() {
+            for (i, (style, kind)) in styles.into_iter().enumerate() {
+                // 굵기 열여섯이 두 표에 걸쳐 한 번씩 나온다.
+                let width = (k * styles.len() + i) as u8;
+                let color = format!("#{:02x}00{:02x}", 20 * i + 1, 255 - i);
+                let line = BorderLine { style: Some(style), width: Some(width), color: Some(color.clone()) };
+                let what = format!("hwpx={hwpx} 깊이={} {style:?} {width}", t.cell.len());
+                apply_at(&mut e, lined(t.clone(), range, BorderKind::All, line), 1);
+                let want: Side = (kind, width, (20 * i + 1) as u32 | ((255 - i) as u32) << 16);
+                let core = e.core_for_test();
+                for p in paint_of(core, table(core, &t)).iter().filter(|p| in_range(p, &range)) {
+                    assert_eq!(p.6, [want; 4], "{what}");
+                }
+                let outer = outer_sides(core, &t, &range);
+                assert!(!outer.is_empty() && outer.iter().all(|s| *s == want), "{what}: 맞닿은 변도 같다 {outer:?}");
+                let out = saved(&mut e).unwrap_or_else(|why| panic!("{what}: 저장 거절 {why}"));
+                assert_eq!(walk(&DocumentCore::from_bytes(&out).unwrap()), walk(e.core_for_test()), "{what}: 저장본");
+            }
+        }
+        while e.undo(2).unwrap().is_some() {}
+        assert!(saved(&mut e).unwrap() == b0, "hwpx={hwpx}: 모두 되돌린 바이트");
+    }
+}
+
+/// 정하지 않은 값은 그 표에서 가장 많이 쓰인 선의 것이고, '바깥'은 가장자리만 긋는다.
+#[test]
+fn missing_line_values_come_from_the_table() {
+    let mut e = DocEngine::open(&table_fixture2(false)).unwrap();
+    let whole = rg(0, 0, 3, 3);
+    let line = |style, width, color: Option<&str>| BorderLine { style, width, color: color.map(str::to_owned) };
+    apply1(&mut e, lined(main_t(), whole, BorderKind::All, line(Some(LineStyle::Dot), Some(7), None)));
+    apply1(&mut e, lined(main_t(), rg(1, 1, 2, 2), BorderKind::Outside, line(None, None, Some("#ff0000"))));
+    let s = |r, c| cell_paint(e.core_for_test(), &main_t(), r, c).6;
+    let (base, red) = ((3, 7, 0), (3, 7, 0xff));
+    assert_eq!((s(1, 1), s(2, 2)), ([red, base, red, base], [base, red, base, red]));
+    assert_eq!(s(0, 0), [base; 4]);
+    let mut code = |l| e.apply(&[lined(main_t(), whole, BorderKind::All, l)], 0).expect_err("거절").code;
+    assert_eq!(code(line(None, Some(16), None)), ErrorCode::BadArgs);
+    assert_eq!(code(line(None, None, Some("red"))), ErrorCode::BadArgs);
+}
+
+/// 맞닿은 두 변의 값이 다른 문서(한컴이 만든 파일에 있다). 보이는 것은 굵은 쪽이라, 제 변이 이미 맞아도 이웃의 변까지 맞춘다.
+#[test]
+fn a_line_drawn_only_by_the_neighbor_is_replaced_too() {
+    for hwpx in [false, true] {
+        let mut core = DocumentCore::from_bytes(&table_fixture2(hwpx)).unwrap();
+        let mine = idx_at(table(&core, &last_t()), 0, 0);
+        let doc = core.document_mut();
+        let Control::Table(t) = &mut doc.sections[0].paragraphs[last_t().para as usize].controls[last_t().control as usize] else { panic!("표") };
+        let mut bf = doc.doc_info.border_fills[usize::from(t.cells[mine].border_fill_id) - 1].clone();
+        bf.raw_data = None;
+        bf.borders[1].line_type = BorderLineType::None;
+        doc.doc_info.border_fills.push(bf);
+        doc.doc_info.raw_stream_dirty = true;
+        t.cells[mine].border_fill_id = doc.doc_info.border_fills.len() as u16;
+        doc.sections[0].raw_stream = None;
+        let o = if hwpx { core.export_hwpx_native().unwrap() } else { core.export_hwp_native().unwrap() };
+        let mut e = DocEngine::open(&o).unwrap();
+        let s = |e: &DocEngine| (cell_paint(e.core_for_test(), &last_t(), 0, 0).6[1], cell_paint(e.core_for_test(), &last_t(), 0, 1).6[0]);
+        let first = s(&e);
+        assert!(first.0 == NO_SIDE && first.1 != NO_SIDE, "hwpx={hwpx}: {first:?}");
+        apply1(&mut e, border(last_t(), rg(0, 0, 0, 0), BorderKind::None));
+        assert_eq!(s(&e), (NO_SIDE, NO_SIDE), "hwpx={hwpx}: 선 없음이면 이웃이 긋던 선도 사라진다");
+        let rev = e.revision();
+        apply1(&mut e, border(last_t(), rg(0, 0, 0, 0), BorderKind::None));
+        assert_eq!(e.revision(), rev, "hwpx={hwpx}: 두 번째는 할 일이 없다");
+        e.undo(1).unwrap().expect("되돌림");
+        assert_eq!(s(&e), first, "hwpx={hwpx}: 이웃의 선도 되돌아온다");
     }
 }
 

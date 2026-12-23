@@ -9,7 +9,7 @@ describe('tableText', () => {
     expect(TABLE_TEXT.needSelection).toBe('합칠 칸을 먼저 고르세요.');
     expect(TABLE_TEXT.sizeArg).toBe('표 크기는 3x4처럼 적어 주세요.');
     expect(TABLE_TEXT.colorArg).toBe('색은 노랑·연두·하늘·분홍·회색이나 #rrggbb로 적어 주세요.');
-    expect(TABLE_TEXT.borderArg).toBe('테두리는 모두·바깥·없음 가운데 하나로 적어 주세요.');
+    expect(TABLE_TEXT.borderArg).toBe('테두리는 모두·바깥·없음이나 점선 0.5 빨강처럼 적어 주세요. 선은 실선·파선·긴파선·점선·일점쇄선·이점쇄선·이중선·삼중선입니다.');
     expect(TABLE_TEXT.splitArg).toBe('나누기는 2x1처럼 적어 주세요.');
     expect(TABLE_TEXT.locked).toBe('이 표는 원본 서식을 지키려고 잠겨 있습니다.');
   });

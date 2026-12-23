@@ -25,6 +25,7 @@ import {
   TABLE_MAX_ROWS,
   SPLIT_MAX,
   CELL_PAD_MAX_HU,
+  BORDER_WIDTHS_MM,
   TITLE_ROWS_MAX,
   RATIO_MAX,
   RATIO_MIN,
@@ -2749,8 +2750,10 @@ export class FakeBackend implements AppBackend {
       case 'TableDeleteCols':
         if (c.left > c.right) throw fail('BAD_ARGS');
         break;
-      case 'TableMerge':
       case 'TableBorder':
+        if (!ordered(c.range) || (c.line?.width ?? 0) >= BORDER_WIDTHS_MM.length || !/^#[0-9a-fA-F]{6}$/.test(c.line?.color ?? '#000000')) throw fail('BAD_ARGS');
+        break;
+      case 'TableMerge':
       case 'TableAlign':
         if (!ordered(c.range)) throw fail('BAD_ARGS');
         break;

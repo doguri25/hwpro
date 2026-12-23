@@ -12,7 +12,8 @@ use std::time::Duration;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::Need;
 use bitgeul_core::protocol::{
-    CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, ErrorCode, PicRef, TableRef, TextPos, CELL_PAD_MAX_HU,
+    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, ErrorCode, LineStyle, PicRef, TableRef, TextPos,
+    BORDER_WIDTHS, CELL_PAD_MAX_HU,
     TITLE_ROWS_MAX,
 };
 use bitgeul_core::session::WORKER_STACK_BYTES;
@@ -166,6 +167,20 @@ fn a_tall_cell_shows_the_alignment() {
     });
     assert!(ys[0] + 5.0 < ys[1] && ys[1] + 5.0 < ys[2], "{ys:?}");
     assert!((ys[1] - (ys[0] + ys[2]) / 2.0).abs() < 1.0, "{ys:?}");
+}
+
+/// 가장 굵은 선을 그어도 저장본의 칸이 화면과 같은 자리에 있다.
+#[test]
+fn a_thick_line_keeps_the_saved_cells_in_place() {
+    for hwpx in [false, true] {
+        let o = table_fixture2(hwpx);
+        for t in [main_t(), inner_t()] {
+            let mut e = DocEngine::open(&o).unwrap();
+            let line = BorderLine { style: Some(LineStyle::Triple), width: Some(BORDER_WIDTHS - 1), color: None };
+            apply(&mut e, &EditCmd::TableBorder { table: t, range: rg(0, 0, 1, 1), kind: BorderKind::All, line: Some(line) });
+            saves_and_undoes(&mut e, &o, "굵은 선");
+        }
+    }
 }
 
 /// 칸이 제 여백을 쓰지 않는데 엉뚱한 값이 남아 있는 문서(실제 문서에 흔하다).

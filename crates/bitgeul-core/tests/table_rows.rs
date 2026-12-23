@@ -34,7 +34,7 @@ fn all_table_cmds() -> Vec<EditCmd> {
         EditCmd::TableMoveLine { table: tref(), line: 2, delta: -750 },
         EditCmd::TableFill { table: tref(), range: range(), color: Some("#fff2cc".into()) },
         EditCmd::TableFill { table: tref(), range: range(), color: None },
-        EditCmd::TableBorder { table: tref(), range: range(), kind: BorderKind::All },
+        EditCmd::TableBorder { table: tref(), range: range(), kind: BorderKind::All, line: None },
         EditCmd::TableAlign { table: tref(), range: range(), align: CellAlign::Middle },
         EditCmd::TablePad { table: tref(), range: range(), pad: CellPad { left: Some(850), ..CellPad::default() } },
         EditCmd::TableTitle { table: tref(), rows: 1 },

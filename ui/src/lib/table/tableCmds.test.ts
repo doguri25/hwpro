@@ -52,6 +52,23 @@ describe('parseTableCmd', () => {
     expect(parseTableCmd('/테두리')).toEqual({ error: TABLE_TEXT.borderArg });
     expect(parseTableCmd('/테두리 굵게')).toEqual({ error: TABLE_TEXT.borderArg });
   });
+  test('/테두리: kind, width and colour in any order', () => {
+    const none = { style: null, width: null, color: null };
+    const line = (border: string, l: object) => ({ name: '테두리', border, line: { ...none, ...l } });
+    expect(parseTableCmd('/테두리 점선 0.5 빨강')).toEqual(line('all', { style: 'dot', width: 7, color: '#ff0000' }));
+    expect(parseTableCmd('/테두리 #00AAff 바깥 이중선 1 mm')).toEqual(line('outside', { style: 'double', width: 10, color: '#00aaff' }));
+    expect(parseTableCmd('/테두리 0.12mm')).toEqual(line('all', { width: 1 }));
+    expect(parseTableCmd('/테두리 긴 파선')).toEqual(line('all', { style: 'longDash' }));
+    expect(parseTableCmd('/테두리 회색')).toEqual(line('all', { color: '#808080' }));
+    for (const w of ['0.35', '6', '0']) expect(parseTableCmd(`/테두리 ${w}`), w).toEqual({ error: TABLE_TEXT.borderWidth });
+    for (const t of ['없음 점선', '점선 파선', '모두 바깥', '0.5 1', '빨강 파랑', '점선 두껍게', 'constructor']) {
+      expect(parseTableCmd(`/테두리 ${t}`), t).toEqual({ error: TABLE_TEXT.borderArg });
+    }
+    expect(TABLE_TEXT.borderWidth).toContain('0.1·0.12·0.15');
+    expect(run('/테두리 바깥 파랑', ctx({ selection: sel(1, 1, 2, 2) }))).toMatchObject({
+      cmd: { kind: 'TableBorder', border: 'outside', line: { ...none, color: '#0000ff' } }, say: '테두리 바꿈',
+    });
+  });
   test('/칸 위|가운데|아래', () => {
     expect(parseTableCmd('/칸 위')).toEqual({ name: '칸', align: 'top' });
     expect(parseTableCmd('칸  가운데 ')).toEqual({ name: '칸', align: 'middle' });

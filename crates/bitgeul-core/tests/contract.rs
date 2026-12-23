@@ -14,7 +14,7 @@ use bitgeul_core::protocol::{
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
-    BorderKind, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, TableCellBox, TableItem, TableRef, TablesArgs,
+    BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
     ApplyPages, CaretAt, FirstHidden, MarginKind, NoNote, ZoneField, ZoneInfo,
@@ -158,7 +158,7 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableMoveLine { table: tbl_ref(), line: 2, delta: -750 },
         EditCmd::TableFill { table: tbl_ref(), range: tbl_range(), color: Some("#fff2cc".into()) },
         EditCmd::TableFill { table: tbl_ref(), range: tbl_range(), color: None },
-        EditCmd::TableBorder { table: tbl_ref(), range: tbl_range(), kind: BorderKind::Outside },
+        EditCmd::TableBorder { table: tbl_ref(), range: tbl_range(), kind: BorderKind::Outside, line: None },
         EditCmd::TableCreate { at: body(5, 0), rows: 3, cols: 4 },
         EditCmd::TableDelete { table: tbl_ref() },
         EditCmd::PageBreak { at: body(2, 3), on: true },
@@ -180,6 +180,12 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableAlign { table: tbl_ref(), range: tbl_range(), align: CellAlign::Middle },
         EditCmd::TablePad { table: tbl_ref(), range: tbl_range(), pad: CellPad { left: Some(850), top: Some(0), ..CellPad::default() } },
         EditCmd::TableTitle { table: tbl_ref(), rows: 1 },
+        EditCmd::TableBorder {
+            table: tbl_ref(),
+            range: tbl_range(),
+            kind: BorderKind::All,
+            line: Some(BorderLine { style: Some(LineStyle::DashDot), width: Some(7), color: None }),
+        },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -824,7 +830,8 @@ fn edit_cmds_roundtrip() {
             "InsertTextAfter",
             "TableAlign",
             "TablePad",
-            "TableTitle"
+            "TableTitle",
+            "TableBorder"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

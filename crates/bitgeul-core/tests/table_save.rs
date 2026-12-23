@@ -48,7 +48,7 @@ fn fill(t: TableRef, range: CellRange, color: Option<&str>) -> EditCmd {
 }
 
 fn border(t: TableRef, range: CellRange, kind: BorderKind) -> EditCmd {
-    EditCmd::TableBorder { table: t, range, kind }
+    EditCmd::TableBorder { table: t, range, kind, line: None }
 }
 
 fn split(t: TableRef, row: u16, col: u16, into: Option<[u16; 2]>) -> EditCmd {

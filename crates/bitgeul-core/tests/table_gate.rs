@@ -431,7 +431,7 @@ fn command(e: &DocEngine, op: &str, table: Option<&TableRef>, spot: Option<&Text
         "제목 줄" => EditCmd::TableTitle { table, rows: u16::from(!t.repeat_header || t.leading_header_rows().is_empty()) },
         "금 옮기기" if cols < 2 => return Err("칸 하나"),
         "금 옮기기" => EditCmd::TableMoveLine { table, line: 1, delta: if alt { -MOVE_HU } else { MOVE_HU } },
-        "테두리 All" => EditCmd::TableBorder { table, range: whole, kind: BorderKind::All },
+        "테두리 All" => EditCmd::TableBorder { table, range: whole, kind: BorderKind::All, line: None },
         "세로 맞춤" => EditCmd::TableAlign { table, range: whole, align: if alt { CellAlign::Top } else { CellAlign::Bottom } },
         "나누기" => {
             let c = t.cells.iter().find(|c| c.row_span == 1 && c.col_span == 1).ok_or("안 합친 칸 없음")?;

@@ -79,7 +79,7 @@ fn range_ordered(r: &CellRange) -> bool {
 }
 
 /// `#rrggbb`(소문자·대문자 16진)인가.
-fn color_ok(c: &str) -> bool {
+pub(super) fn color_ok(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
 }
 
@@ -103,6 +103,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             Ok(())
         }
         EditCmd::TablePad { pad, .. } => look::check_pad(pad),
+        EditCmd::TableBorder { line: Some(line), .. } => paint::check_line(line),
         // 나누기 수는 1~10, 둘 다 1이면 나눌 것이 없다(합침 풀기는 `into: None`).
         EditCmd::TableSplit { into: Some([n, m]), .. } if *n < 1 || *m < 1 || *n > SPLIT_MAX || *m > SPLIT_MAX || (*n == 1 && *m == 1) => {
             Err(bad_args("나누기 수"))

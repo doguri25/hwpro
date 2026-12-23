@@ -720,6 +720,9 @@ pub enum EditCmd {
         range: CellRange,
         #[serde(rename = "border")]
         kind: BorderKind,
+        /// 그을 선. 없으면 그 표에서 가장 많이 쓰인 선.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<BorderLine>,
     },
     /// 칸 글을 칸 높이의 위·가운데·아래에 놓는다. 이미 그런 칸은 그대로다.
     #[serde(rename_all = "camelCase")]
@@ -1315,6 +1318,33 @@ pub enum BorderKind {
     Outside,
     None,
 }
+
+/// 테두리 선. 없는 값은 그 표에서 가장 많이 쓰인 선의 것이다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BorderLine {
+    pub style: Option<LineStyle>,
+    /// `BORDER_WIDTHS`의 순번.
+    pub width: Option<u8>,
+    /// `#rrggbb`.
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineStyle {
+    Solid,
+    Dash,
+    Dot,
+    DashDot,
+    DashDotDot,
+    LongDash,
+    Double,
+    Triple,
+}
+
+/// 한글이 쓰는 테두리 굵기의 수: 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5mm.
+pub const BORDER_WIDTHS: u8 = 16;
 
 /// 칸 글이 칸 높이의 어디에 놓이는가.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

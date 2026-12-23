@@ -81,7 +81,7 @@ fn commands(at: &TextPos, pic: &str) -> Vec<EditCmd> {
         EditCmd::TableSplit { table: t(), at: CellAt { row: 0, col: 0 }, into: Some([2, 1]) },
         EditCmd::TableMoveLine { table: t(), line: 1, delta: 100 },
         EditCmd::TableFill { table: t(), range, color: None },
-        EditCmd::TableBorder { table: t(), range, kind: BorderKind::All },
+        EditCmd::TableBorder { table: t(), range, kind: BorderKind::All, line: None },
         EditCmd::TableCreate { at: at.clone(), rows: 1, cols: 1 },
         EditCmd::TableDelete { table: t() },
         EditCmd::PageBreak { at: at.clone(), on: true },

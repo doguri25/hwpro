@@ -1,12 +1,13 @@
 // 표 명령·도구의 화면 글귀(계획서 "글귀" 표와 "입력 막대 명령" 표를 글자 그대로). 핵심부 문구는 `CmdError.message`가 같은 글을 준다.
-import type { ErrorCode } from '../protocol';
+import { BORDER_WIDTHS_MM, type ErrorCode } from '../protocol';
 
 export const TABLE_TEXT = {
   notInTable: '표 안에 커서를 두고 다시 해 주세요.',
   needSelection: '합칠 칸을 먼저 고르세요.',
   sizeArg: '표 크기는 3x4처럼 적어 주세요.',
   colorArg: '색은 노랑·연두·하늘·분홍·회색이나 #rrggbb로 적어 주세요.',
-  borderArg: '테두리는 모두·바깥·없음 가운데 하나로 적어 주세요.',
+  borderArg: '테두리는 모두·바깥·없음이나 점선 0.5 빨강처럼 적어 주세요. 선은 실선·파선·긴파선·점선·일점쇄선·이점쇄선·이중선·삼중선입니다.',
+  borderWidth: `테두리 굵기는 ${BORDER_WIDTHS_MM.join('·')}mm 중 하나로 적어 주세요.`,
   cellArg: '칸 가운데나 칸 여백 3처럼 적어 주세요. 글을 놓을 자리는 위·가운데·아래입니다.',
   padArg: '칸 여백은 칸 여백 3이나 칸 여백 왼쪽 3처럼 밀리미터로 적어 주세요.',
   padRange: '칸 여백은 0에서 20mm까지입니다.',

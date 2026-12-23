@@ -1,23 +1,27 @@
 // 표 명령의 내용: 명령 표(이름·인자 안내·무리)와 입력 막대 글·도구 항목을 `EditCmd`로 만드는 계산.
 // 틀(걸러 내기·목록)은 chrome/commandList가 맡고, 화면 글귀는 `tableText`.
 import {
+  BORDER_WIDTHS_MM,
   CELL_PAD_MAX_HU,
   SPLIT_MAX,
   TITLE_ROWS_MAX,
   TABLE_MAX_COLS,
   TABLE_MAX_ROWS,
   type BorderKind,
+  type BorderLine,
   type CellAlign,
   type CellPad,
   type CellRange,
   type CellSel,
   type EditCmd,
+  type LineStyle,
   type TableCellBox,
   type TableItem,
   type TextPos,
 } from '../protocol';
 import type { CommandItem } from '../chrome/commandList';
 import { parseMm, toHu } from '../edit/pageSetup';
+import { parseColor } from '../format/units';
 import { FILL_COLORS, TABLE_TEXT, announceText } from './tableText';
 
 export type TableGroup = 'insert' | 'delete';
@@ -43,7 +47,7 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '합치기' },
   { name: '나누기', guide: '2x1' },
   { name: '배경', guide: '노랑·#rrggbb·없음' },
-  { name: '테두리', guide: '모두·바깥·없음' },
+  { name: '테두리', guide: '모두·바깥·없음·점선 0.5 빨강' },
   { name: '칸 위' },
   { name: '칸 가운데' },
   { name: '칸 아래' },
@@ -65,7 +69,7 @@ export type TableCmd =
   | { name: '줄위' | '줄아래' | '칸왼쪽' | '칸오른쪽' | '줄지우기' | '칸지우기' | '합치기' | '표지우기' }
   | { name: '나누기'; into: [number, number] | null }
   | { name: '배경'; color: string | null }
-  | { name: '테두리'; border: BorderKind }
+  | { name: '테두리'; border: BorderKind; line?: BorderLine }
   | { name: '칸'; align: CellAlign }
   | { name: '칸 여백'; pad: CellPad }
   /** `rows`가 null이면 고른 줄까지, 고른 칸이 없으면 맨 위 줄 하나. */
@@ -78,6 +82,32 @@ function parseDims(arg: string): [number, number] | null {
 }
 
 const BORDER_BY_NAME: Record<string, BorderKind> = { 모두: 'all', 바깥: 'outside', 없음: 'none' };
+const STYLE_BY_NAME: Record<string, LineStyle> = {
+  실선: 'solid', 파선: 'dash', 점선: 'dot', 일점쇄선: 'dashDot', 이점쇄선: 'dashDotDot', 긴파선: 'longDash', 이중선: 'double', 삼중선: 'triple',
+};
+
+/** `바깥`, `점선 0.5 빨강`, `바깥 이중선`처럼 자리·종류·굵기(mm)·색을 차례 없이 읽는다. 자리가 없으면 모두다. */
+function parseBorder(arg: string): TableCmd | { error: string } {
+  const bad = { error: TABLE_TEXT.borderArg };
+  let border: BorderKind | null = null;
+  const line: BorderLine = { style: null, width: null, color: null };
+  const words = arg.replace(/\s+(?=mm)/gi, '').replace(/(긴|일점|이점)\s+(?=파선|쇄선)/g, '$1').split(/\s+/);
+  for (const word of words) {
+    const mm = parseMm(word);
+    const color = parseColor(word);
+    if (Object.hasOwn(BORDER_BY_NAME, word) && border === null) border = BORDER_BY_NAME[word];
+    else if (Object.hasOwn(STYLE_BY_NAME, word) && line.style === null) line.style = STYLE_BY_NAME[word];
+    else if (color !== null && line.color === null) line.color = color;
+    else if (mm !== null && line.width === null) {
+      line.width = BORDER_WIDTHS_MM.indexOf(mm);
+      if (line.width < 0) return { error: TABLE_TEXT.borderWidth };
+    } else return bad;
+  }
+  const chosen = line.style !== null || line.width !== null || line.color !== null;
+  if (!chosen) return { name: '테두리', border: border ?? 'all' };
+  return border === 'none' ? bad : { name: '테두리', border: border ?? 'all', line };
+}
+
 const ALIGN_BY_NAME: Record<string, CellAlign> = { 위: 'top', 가운데: 'middle', 아래: 'bottom' };
 type PadSide = keyof CellPad;
 const PAD_ALL: readonly PadSide[] = ['left', 'right', 'top', 'bottom'];
@@ -133,10 +163,8 @@ export function parseTableCmdParts(name: string, arg: string): TableCmd | { erro
       if (HEX.test(arg)) return { name, color: arg.toLowerCase() };
       return { error: TABLE_TEXT.colorArg };
     }
-    case '테두리': {
-      const b = BORDER_BY_NAME[arg];
-      return b ? { name, border: b } : { error: TABLE_TEXT.borderArg };
-    }
+    case '테두리':
+      return parseBorder(arg);
     case '칸': {
       const pad = /^여백\s*([\s\S]*)$/.exec(arg);
       if (pad) return parsePad(pad[1]);
@@ -269,7 +297,10 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
     case '배경':
       return { cmd: { kind: 'TableFill', table: ref, range: here, color: cmd.color }, say: announceText.fillChanged };
     case '테두리':
-      return { cmd: { kind: 'TableBorder', table: ref, range: here, border: cmd.border }, say: announceText.borderChanged };
+      return {
+        cmd: { kind: 'TableBorder', table: ref, range: here, border: cmd.border, ...(cmd.line && { line: cmd.line }) },
+        say: announceText.borderChanged,
+      };
     case '칸':
       return { cmd: { kind: 'TableAlign', table: ref, range: here, align: cmd.align }, say: announceText.aligned[cmd.align] };
     case '칸 여백':

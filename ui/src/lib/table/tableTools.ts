@@ -19,6 +19,7 @@ export const TABLE_TOOL_TEXT = {
   allLines: '모든 선',
   outsideLines: '바깥 선',
   noLines: '선 없음',
+  lineKind: '종류·굵기·색',
   top: '위',
   middle: '가운데',
   bottom: '아래',
@@ -81,6 +82,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
       { id: BORDER_PREFIX + 'all', label: TABLE_TOOL_TEXT.allLines },
       { id: BORDER_PREFIX + 'outside', label: TABLE_TOOL_TEXT.outsideLines },
       { id: BORDER_PREFIX + 'none', label: TABLE_TOOL_TEXT.noLines },
+      { id: 'lineKind', label: TABLE_TOOL_TEXT.lineKind },
       back,
     ];
     return { items, sub };
@@ -122,6 +124,7 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'title:on': return cmd('제목', '줄');
     case 'title:off': return cmd('제목', '줄 없음');
     case 'pad': return { bar: '/칸 여백 ' };
+    case 'lineKind': return { bar: '/테두리 ' };
   }
   if (id.startsWith(FILL_PREFIX)) {
     const v = id.slice(FILL_PREFIX.length);

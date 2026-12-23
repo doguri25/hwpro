@@ -116,7 +116,7 @@ export type EditCmd =
   /** color: "#rrggbb" 또는 null(배경 없애기). */
   | { kind: 'TableFill'; table: TableRef; range: CellRange; color: string | null }
   /** 태그가 `kind`라서 이 명령의 테두리 종류 열쇠는 `border`다(핵심부 `TableBorder.kind`의 직렬화 이름). */
-  | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind }
+  | { kind: 'TableBorder'; table: TableRef; range: CellRange; border: BorderKind; line?: BorderLine }
   /** 칸 글을 칸 높이의 위·가운데·아래에 놓는다. */
   | { kind: 'TableAlign'; table: TableRef; range: CellRange; align: CellAlign }
   /** 칸의 안 여백. null인 변은 지금 보이는 값 그대로다. */
@@ -214,6 +214,11 @@ export type TableRef = PicRef;
 export interface CellAt { row: number; col: number }
 export interface CellRange { top: number; left: number; bottom: number; right: number }
 export type BorderKind = 'all' | 'outside' | 'none';
+export type LineStyle = 'solid' | 'dash' | 'dot' | 'dashDot' | 'dashDotDot' | 'longDash' | 'double' | 'triple';
+/** 테두리 선. null인 값은 그 표에서 가장 많이 쓰인 선의 것이다. `width`는 `BORDER_WIDTHS_MM`의 순번, `color`는 `#rrggbb`. */
+export interface BorderLine { style: LineStyle | null; width: number | null; color: string | null }
+/** 한글이 쓰는 테두리 굵기(mm). */
+export const BORDER_WIDTHS_MM: readonly number[] = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5];
 export type CellAlign = 'top' | 'middle' | 'bottom';
 /** 칸의 안 여백(HU, 0~`CELL_PAD_MAX_HU`). 하나는 null이 아니어야 한다. */
 export interface CellPad { left: number | null; right: number | null; top: number | null; bottom: number | null }
@@ -615,6 +620,12 @@ const isCellAt = (v: unknown): v is CellAt => isRec(v) && hasExactKeys(v, ['row'
 const isCellRange = (v: unknown): v is CellRange =>
   isRec(v) && hasExactKeys(v, ['top', 'left', 'bottom', 'right']) && isUint(v.top) && isUint(v.left) && isUint(v.bottom) && isUint(v.right);
 const isCellAlign = (v: unknown): v is CellAlign => v === 'top' || v === 'middle' || v === 'bottom';
+const LINE_STYLES: readonly string[] = ['solid', 'dash', 'dot', 'dashDot', 'dashDotDot', 'longDash', 'double', 'triple'] satisfies LineStyle[];
+const isBorderLine = (v: unknown): v is BorderLine =>
+  isRec(v) && hasExactKeys(v, ['style', 'width', 'color']) &&
+  (v.style === null || (isStr(v.style) && LINE_STYLES.includes(v.style))) &&
+  (v.width === null || (isUint(v.width) && v.width < BORDER_WIDTHS_MM.length)) &&
+  (v.color === null || isStr(v.color));
 const isCellPad = (v: unknown): v is CellPad =>
   isRec(v) && hasExactKeys(v, ['left', 'right', 'top', 'bottom']) && [v.left, v.right, v.top, v.bottom].every((n) => n === null || isUint(n));
 const isBorderKind = (v: unknown): v is BorderKind => v === 'all' || v === 'outside' || v === 'none';
@@ -883,7 +894,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
     case 'TableFill':
       return hasExactKeys(v, ['kind', 'table', 'range', 'color']) && isPicRef(v.table) && isCellRange(v.range) && (v.color === null || isStr(v.color));
     case 'TableBorder':
-      return hasExactKeys(v, ['kind', 'table', 'range', 'border']) && isPicRef(v.table) && isCellRange(v.range) && isBorderKind(v.border);
+      return hasExactKeys(v, ['kind', 'table', 'range', 'border', ...given(v, ['line'])]) && isPicRef(v.table) && isCellRange(v.range) &&
+        isBorderKind(v.border) && (v.line === undefined || isBorderLine(v.line));
     case 'TableAlign':
       return hasExactKeys(v, ['kind', 'table', 'range', 'align']) && isPicRef(v.table) && isCellRange(v.range) && isCellAlign(v.align);
     case 'TablePad':
