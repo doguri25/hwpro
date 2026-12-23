@@ -56,7 +56,7 @@ export type Intent =
 export type ZoneEntry = 'in' | 'draft' | 'none' | 'inTable' | 'failed';
 
 /** 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. */
-export type FormatStep = { cmd: EditCmd } | { pending: CharProps } | { error: string };
+export type FormatStep = { cmd: EditCmd; more?: EditCmd[] } | { pending: CharProps } | { error: string };
 /** 줄 차례의 범위(선택은 한 그릇 안으로 자르고 문서 차례로 정렬한 것, 없으면 커서)와 그때의 다음 글 모양으로 만든다. */
 export type FormatBuild = (range: { start: TextPos; end: TextPos }, pending: CharProps | null) => Promise<FormatStep | null>;
 /** 모양 명령의 끝: `ok`는 보냈거나(그 결과 `result`) 다음 글 모양으로 받았다는 뜻. 오류 글·받지 않은 것은 false. */

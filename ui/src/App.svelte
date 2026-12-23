@@ -12,7 +12,7 @@
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, changesCommandItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, changesCommandItem, painterItems, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -43,6 +43,7 @@
   import ExitCard from './lib/chrome/ExitCard.svelte';
   import ActionNote from './lib/chrome/ActionNote.svelte';
   import HistoryFanView from './lib/history/HistoryFanView.svelte';
+  import { FormatPainter, type PainterAct } from './lib/format/painter';
   import FontNote from './lib/fonts/FontNote.svelte';
   import { FontSubs } from './lib/fonts/substitutes.svelte';
   import ChangesList from './lib/history/ChangesList.svelte';
@@ -80,6 +81,7 @@
   const pageWatch = new PageWatch((text) => say(text, 5000), undefined, (docId) => store.activeId === docId);
   const changesSession = new ChangesSession(backend);
   const fontSubs = new FontSubs();
+  const painter = new FormatPainter(isMac);
 
   let started = $state(false);
   let dragging = $state(false);
@@ -251,7 +253,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), changesCommandItem(), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), changesCommandItem(), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -685,6 +687,11 @@
       t.view.bar = '';
       return pillsView?.openCard(t.docId);
     }
+    const parsed = parseCommand(text);
+    if (parsed.kind === 'painter') {
+      if (t && (await runPainter(parsed.act))) leaveBar(t);
+      return;
+    }
     // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
     const fc = parseCommand(text);
     if (isFeatureCommand(fc)) {
@@ -726,6 +733,8 @@
     if (item.id === 'open') return void runCommand('열기');
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     if (item.id === 'changes') return void runCommand('바뀐 곳');
+    if (item.id === 'painterCopy') return void runCommand('서식 복사');
+    if (item.id === 'painterPaste') return void runCommand('서식 붙이기');
     if (item.id === 'symbol') {
       t.view.bar = '/기호 ';
       await tick();
@@ -862,6 +871,33 @@
     return true;
   }
 
+  /** 서식 복사(Alt+C, `/서식 복사`·`/서식 붙이기`). 했으면 true. */
+  async function runPainter(act: PainterAct): Promise<boolean> {
+    const st = tab?.status;
+    if (st?.state !== 'ready') return false;
+    if (!docCaps(tab?.format).format) {
+      say(docCaps(tab?.format).note, 5000);
+      return false;
+    }
+    if (!st.editable.editable) {
+      onbar();
+      return false;
+    }
+    const g = formatTarget(false);
+    if (!g) return false;
+    const { ed, f, docId } = g;
+    let copied = false;
+    const applied = await applyFormat(ed, f, async (sel, pending) => {
+      const [state, catalog] = await Promise.all([stateFor(docId, sel, f, pending), f.ensureCatalog(ed.revision)]);
+      const out = painter.step(act, sel, state, catalog ?? f.catalog);
+      if (!('copied' in out)) return out;
+      copied = true;
+      say(out.copied, 6000);
+      return null;
+    });
+    return applied || copied;
+  }
+
   /** 마크다운 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */
   async function runBlock(name: string, arg: string): Promise<boolean> {
     const st = tab?.status;
@@ -911,6 +947,15 @@
       await tick();
       barScope = a.text.trim() === '/' ? 'para' : 'all';
       bar?.focus();
+      return;
+    }
+    if (a.t === 'painter') {
+      if (composing) void docView?.settle(true);
+      try {
+        await runPainter('toggle');
+      } catch (e) {
+        onerr(e);
+      }
       return;
     }
     const g = formatTarget(a.t === 'toggle' && a.key !== 'underline');

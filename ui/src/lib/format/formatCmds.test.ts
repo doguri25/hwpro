@@ -269,7 +269,7 @@ describe('actionCmd maps every shortcut action', () => {
   test('every FORMAT_KEYS action except tool/bar yields something', () => {
     for (const k of FORMAT_KEYS) {
       const r = actionCmd(k.action, RANGE, st(), CAT);
-      if (k.action.t === 'tool' || k.action.t === 'bar') expect(r).toBeNull();
+      if (k.action.t === 'tool' || k.action.t === 'bar' || k.action.t === 'painter') expect(r).toBeNull();
       else expect(r, k.win).not.toBeNull();
     }
   });

@@ -9,6 +9,8 @@ export type FormatAction =
   | { t: 'step'; key: 'size' | 'spacing' | 'ratio' | 'line'; by: number }
   | { t: 'align'; value: Align }
   | { t: 'tool' }
+  /** 서식 복사·붙이기(고른 곳이 있으면 붙이기). */
+  | { t: 'painter' }
   | { t: 'bar'; text: string };
 
 export interface FormatKey {
@@ -60,6 +62,7 @@ function build(): FormatKey[] {
     add({ t: 'align', value }, `Ctrl+Shift+${L}`, `Cmd+Shift+${L}`, `Key${L}`);
   }
   add({ t: 'toggle', key: 'strike' }, 'Ctrl+Shift+X', 'Cmd+Shift+X', 'KeyX');
+  add({ t: 'painter' }, 'Alt+C', 'Option+C', 'KeyC');
   add({ t: 'tool' }, 'Alt+L', 'Option+L', 'KeyL');
   add({ t: 'bar', text: '/' }, 'Alt+T', 'Option+T', 'KeyT');
   add({ t: 'bar', text: '/스타일 ' }, 'F6', 'F6', 'F6');

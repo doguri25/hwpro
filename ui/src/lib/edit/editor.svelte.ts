@@ -518,7 +518,7 @@ export class EditorSession {
       this.onNote?.(refusedIn(this.zoneKind, 'style'));
       return i.done(null);
     }
-    const cmds: EditCmd[] = [{ ...cmd, start: range.from, end: range.to }];
+    const cmds: EditCmd[] = [cmd, ...(step.more ?? [])].map((c) => ({ ...c, start: range.from, end: range.to }) as EditCmd);
     const text = keep === held ? this.selectionText : null;
     this.hold = keep ? { cmds, sel: keep, text } : null;
     let r: EditResult;
