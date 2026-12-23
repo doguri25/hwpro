@@ -145,6 +145,9 @@ describe('붙일 글이 칸 묶음인가', () => {
     const widths = `<![if !supportMisalignedColumns]><tr height=0>${'<td width=80 style="border:none"></td>'.repeat(3)}</tr><![endif]>`;
     expect(block('제목\t비고\r\n', `<table><tr><td colspan=2><p>제목</p></td><td><p>비고</p></td></tr>${widths}</table>`)).toEqual([['제목', '', '비고']]);
     // 높이가 0이라고 적혔어도 글이 있으면 한 줄이다.
+    // 가운데에 있는 폭 줄도 합친 칸의 한 줄은 차지한다: 아래 값이 옆 열로 밀리지 않는다.
+    expect(block('가\t1\n\t\n나\t2', '<table><tr><td rowspan=2>가</td><td>1</td></tr><tr height=0><td></td></tr><tr><td>나</td><td>2</td></tr></table>')).toEqual([['가', '1'], ['나', '2']]);
+    expect(block('가\t1\n\t\n2\n나\t3', '<table><tr><td rowspan=3>가</td><td>1</td></tr><tr height=0><td></td></tr><tr><td>2</td></tr><tr><td>나</td><td>3</td></tr></table>')).toEqual([['가', '1'], ['', '2'], ['나', '3']]);
     expect(block('가\t나\n다\t라', '<table><tr height="0"><td>가</td><td>나</td></tr><tr><td>다</td><td>라</td></tr></table>')).toEqual([['가', '나'], ['다', '라']]);
   });
 
@@ -162,6 +165,18 @@ describe('붙일 글이 칸 묶음인가', () => {
     const span = (show: string) => ['홍길동', '팀장'].map((t) => `<span style="color:#111; display: ${show}">${t}</span>`).join('');
     for (const show of ['block', 'flex', 'grid', 'list-item', 'block !important']) expect(block('x\t1', table([span(show), '1']))).toEqual([['홍길동\n팀장', '1']]);
     for (const show of ['inline-block', 'inline-flex', 'inline']) expect(block('x\t1', table([span(show), '1']))).toEqual([['홍길동팀장', '1']]);
+    // 이름이 div여도 글 안에 서게 했으면 나누지 않는다.
+    for (const show of ['inline-block', 'inline-flex', 'inline-grid', 'inline-table', 'inline']) expect(block('x\t1', table([`홍길동 <div style="display: ${show}">신규</div>`, '1']))).toEqual([['홍길동 신규', '1']]);
+    expect(block('A\n둘\t1', table(['<div style="display:inline-block">A</div><br>둘', '1']))).toEqual([['A\n둘', '1']]);
+    // display를 모르는 값으로 적었으면 이름을 따른다.
+    expect(block('x\t1', table(['<div style="display: var(--x)">가</div><div style="color:red">나</div>', '1']))).toEqual([['가\n나', '1']]);
+  });
+
+  test('격자의 칸 글: flex·grid 상자의 자식은 무엇이든 한 덩이씩 나눈다(12와 34가 1234가 되지 않게)', () => {
+    for (const show of ['flex', 'inline-flex', 'grid', 'inline-grid']) expect(block('12\n34\t1', table([`<div style="display: ${show}; gap: 4px"><span>12</span><span style="display: inline">34</span></div>`, '1']))).toEqual([['12\n34', '1']]);
+    expect(block('12\n34\t1', '<table><tr><td style="display:flex"><a>12</a><a>34</a></td><td>1</td></tr></table>')).toEqual([['12\n34', '1']]);
+    // 손자는 제 부모를 따른다.
+    expect(block('가나\n다\t1', table(['<div style="display: flex"><span><b>가</b><i>나</i></span><span>다</span></div>', '1']))).toEqual([['가나\n다', '1']]);
   });
 
   test('HTML이 있는데 표뿐이 아니면 탭이 있어도 글이다(워드의 번호 목록, 들여쓴 문장)', () => {
@@ -175,6 +190,20 @@ describe('붙일 글이 칸 묶음인가', () => {
     const inner = '<table><tr><td>1</td><td>2</td></tr></table>';
     expect(block('머리\n1\t2\n꼬리\n', table([`머리${inner}`], ['꼬리']))).toBeNull();
     expect(block('1\t2', table([inner]))).toEqual([['1', '2']]);
+  });
+
+  test('글이 표와 같아 보여도 칸 안 줄바꿈을 잃었으면 표를 믿는다', () => {
+    expect(block('목표 과제\t비고', table(['목표<br>과제', '비고']))).toEqual([['목표\n과제', '비고']]);
+    // 글의 줄이 더 많으면 글이다: 이 앱이 쓴 표의 끝 br은 화면에 보이지 않는다.
+    expect(block('"a\n"\tb', table(['a<br>', 'b']))).toEqual([['a\n', 'b']]);
+  });
+
+  test('표가 아닌 HTML의 따옴표는 구글 시트의 칸 하나일 때만 벗긴다', () => {
+    const quoted = '"목표\n과제"';
+    expect(readClip({ text: quoted, html: '<span data-sheets-root="1">목표<br/>과제</span>' }, null)).toEqual({ text: '목표\n과제', block: null });
+    expect(readClip({ text: quoted, html: '<p>"목표<br>과제"</p>' }, null)).toEqual({ text: quoted, block: null });
+    // 칸 하나가 아니면 그대로다.
+    expect(readClip({ text: `${quoted}\n끝`, html: '<span data-sheets-root="1">x</span>' }, null).text).toBe(`${quoted}\n끝`);
   });
 
   test('한 열의 맨 아래가 빈칸이어도 줄 수를 지킨다', () => {

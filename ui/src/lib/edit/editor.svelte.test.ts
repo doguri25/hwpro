@@ -668,23 +668,23 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     expect(fake.calls.filter((c) => c.name === 'doc_move' || c.name === 'doc_hit').length).toBeLessThanOrEqual(1);
   });
 
-  test('멈춰 버려 내려가면(abandon) 남은 줄을 버리고, 멈춘 일이 늦게 이어져도 문서를 고치지 않는다', async () => {
-    const { fake, id, s } = setup(['ab'], 0);
-    let answer: (t: string) => void = () => {};
-    s.dispatch({ kind: 'paste', text: '', later: new Promise((r) => (answer = r)) });
+  test('owes: 고치기·복사가 줄에 섰거나 날고 있을 때만 참이다(커서 옮기기는 아니다)', async () => {
+    const { s } = setup(['ab'], 5);
+    await s.idle();
+    expect(s.owes).toBe(false);
     s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    s.dispatch({ kind: 'selectAll' });
+    void s.tidy();
+    expect([s.quiet, s.owes]).toEqual([false, false]);
+    const copied = s.copyText();
+    expect(s.owes).toBe(true);
+    await copied;
+    await s.idle();
     s.dispatch({ kind: 'type', text: 'x' });
-    const idle = s.idle();
-    s.abandon();
-    await idle;
-    // 새로 뜬 편집은 멈춘 일을 기다리지 않는다.
-    await drained(id);
-    const next = new EditorSession(fake, id, () => {});
-    next.dispatch({ kind: 'type', text: '새' });
-    await next.idle();
-    answer('늦은 글');
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fake.textOf(id)).toEqual(['새ab']);
+    // 이미 보낸 것도 친다.
+    expect(s.owes).toBe(true);
+    await s.idle();
+    expect(s.owes).toBe(false);
   });
 
   test('조합 중 dispose: 조합 글이 한 번 확정으로 들어간다(빠른 문서)', async () => {

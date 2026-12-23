@@ -189,7 +189,7 @@
         say(keysFor(PAPER_MENU_TEXT.noText, isMac));
         return '';
       };
-      s.pasteFromMenu(inTime(clipRead()).then((t) => (t ? normalizeNewlines(t) : none()), none));
+      s.pasteFromMenu(() => inTime(clipRead()).then((t) => (t ? normalizeNewlines(t) : none()), none));
     }
   }
 

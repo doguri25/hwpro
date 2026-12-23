@@ -336,6 +336,24 @@ test('웹 쪽에서 복사한 표(합친 칸, 빈 첫 칸, 칸 안의 두 줄)�
   expect((await texts(s, 4)).flat().slice(1)).toEqual(small.flat().slice(1));
 });
 
+test('웹 쪽의 flex 상자 안의 값은 붙지 않고, 이름 옆의 작은 이름표는 줄을 나누지 않는다', async ({ page, request, context, theme }) => {
+  const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-flex');
+  const web = await context.newPage();
+  // 모양을 class로 준 표: 크로미움이 복사할 때 style로 옮겨 싣는다.
+  await web.setContent(
+    '<style>.row{display:flex;gap:4px}.tag{display:inline-flex}</style><table><tr><td><div class="row"><span>12</span><span>34</span></div></td><td>홍길동 <div class="tag">신규</div></td></tr></table>',
+  );
+  await web.keyboard.press('Control+a');
+  await web.keyboard.press('Control+c');
+  await web.close();
+  await page.bringToFront();
+  const was = await texts(s, 4);
+  await click(s, 4, 0, 0);
+  await page.keyboard.press('Control+v');
+  await expect.poll(() => texts(s, 4)).toEqual([['12\n34', '홍길동 신규'], ...was.slice(1)]);
+  await shot(s, 'clip-flex');
+});
+
 test('엑셀의 한 열을 메뉴로 붙여도 고른 한 열에 나뉜다', async ({ page, request, context, theme }) => {
   const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-column');
   const before = await texts(s, 4);
@@ -419,6 +437,49 @@ test('글·Tab·붙이기를 하고 곧바로 다른 탭에 다녀와도 그대�
   // 다른 문서에는 거기서 친 글만 들어갔다.
   expect(await texts(other, 2)).toEqual(was);
   await expect.poll(async () => (await inspectFile(request, b)).paragraphs.some((p) => p.startsWith('나'))).toBe(true);
+});
+
+test('다른 탭에서 복사하고 곧바로 이 탭에 붙이면, 복사가 늦어도 방금 복사한 글이 들어간다', async ({ page, request, context, theme }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+  const [a, b] = [await workCopy(request, 'tables.hwpx', 'clip-carry-a'), await workCopy(request, 'tables.hwpx', 'clip-carry-b')];
+  await openDocs(page, theme, [b, a], { effects: 'plain' });
+  const tab = (path: string) => page.getByRole('tab', { name: path.slice(path.lastIndexOf('/') + 1) });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  const scene = async (path: string): Promise<Scene> => ({ page, request, path, docId: await docIdByName(request, path.slice(path.lastIndexOf('/') + 1)) });
+  const [s, other] = [await scene(a), await scene(b)];
+  await tab(a).click();
+  await expect(tab(a)).toHaveAttribute('aria-selected', 'true');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  const was = await texts(s, 4);
+  await tab(b).click();
+  await expect(tab(b)).toHaveAttribute('aria-selected', 'true');
+  await putClip(other, '옛글');
+  await click(other, 4, 1, 1);
+  await expect(editBox(page)).toBeFocused();
+  // 붙일 때까지 고침을 붙들어, 복사가 그 뒤에 끝나게 한다.
+  let go = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  await page.route(/\/cmd\/doc_(edit|compose)$/, async (route) => {
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await page.keyboard.type('새 글');
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.press('Control+c');
+  await tab(a).click();
+  await expect(tab(a)).toHaveAttribute('aria-selected', 'true');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await click(s, 4, 0, 0);
+  await pick(s);
+  await page.keyboard.press('Control+v');
+  await page.waitForTimeout(300);
+  expect(await clipText(s)).toBe('옛글');
+  expect(await texts(s, 4)).toEqual(was);
+  go();
+  await expect.poll(async () => (await texts(s, 4))[0][0]).toContain('새 글');
+  expect((await texts(s, 4)).flat().slice(1)).toEqual(was.flat().slice(1));
+  expect(await clipText(s)).toContain('새 글');
+  await shot(s, 'clip-carry');
 });
 
 // 새 표는 한컴 새 표처럼 쪽에서 줄 단위로 나뉜다.

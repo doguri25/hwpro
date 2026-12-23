@@ -3,6 +3,7 @@
 import type { BackendError } from '../backend';
 import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
+import type { Later } from './clipboard';
 import type { ZoneToolId } from './zoneText';
 
 export type Intent =
@@ -13,7 +14,7 @@ export type Intent =
   /** 커서 자리에서 새 쪽을 시작한다. `done`: 나눴으면(이미 나뉜 자리도) true, 거절·버림·칸 안이면 false. */
   | { kind: 'pageBreak'; done?: (ok: boolean) => void }
   /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
-  | { kind: 'paste'; text: string; later?: Promise<string | null> } | { kind: 'cut' } | { kind: 'eraseSelection' }
+  | { kind: 'paste'; text: string; later?: Later } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
   /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */
@@ -155,6 +156,11 @@ export class IntentQueue {
   /** 아직 돌지 않은 조합이 줄에 있는가. */
   get composes(): boolean {
     return this.items.some((i) => i.kind === 'compose' && i.text !== '');
+  }
+
+  /** 줄에 섰거나 날고 있는 의도 가운데 그런 것이 있는가. */
+  some(f: (i: Intent) => boolean): boolean {
+    return (this.flying !== null && f(this.flying)) || this.items.some(f);
   }
 
   /** 날던 요청이 끝났다. */

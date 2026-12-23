@@ -113,10 +113,21 @@ export const clean = (s: string): string => s.replace(/\u000b/g, '\n').replace(/
 /** 견주려고 빈칸과 제어 글자를 뺀 글(HTML은 빈칸을 접고 줄바꿈을 태그로 적는다). */
 const bare = (s: string): string => s.replace(/[\s\u0000-\u001f\u007f-\u009f]/g, '');
 
-/** 글로 읽은 칸들이 HTML 표의 격자와 같은가(줄 끝의 빈칸은 글에 없을 수 있다). */
-const fits = (rows: Block, grid: Block): boolean =>
+const lineCount = (s: string): number => clean(s).split('\n').length;
+
+/**
+ * 글로 읽은 칸들이 HTML 표의 격자와 같은가(줄 끝의 빈칸은 글에 없을 수 있다). 표가 br로 줄을 나눴는데 글의 줄이 모자라면 글이
+ * 줄바꿈을 잃은 것이다(리브레오피스는 빈칸으로 바꾼다). br이 없으면 글의 줄을 믿는다: 파이어폭스는 style을 싣지 않아, 글 안에 서는
+ * div를 격자가 줄로 잘못 나눌 수 있다.
+ */
+const fits = (rows: Block, grid: Block, broken: boolean): boolean =>
   rows.length === grid.length &&
-  rows.every((r, i) => Array.from({ length: Math.max(r.length, grid[i].length) }).every((_, k) => bare(r[k] ?? '') === bare(grid[i][k] ?? '')));
+  rows.every((r, i) =>
+    Array.from({ length: Math.max(r.length, grid[i].length) }).every((_, k) => {
+      const [a, b] = [r[k] ?? '', grid[i][k] ?? ''];
+      return bare(a) === bare(b) && (!broken || lineCount(a) >= lineCount(b));
+    }),
+  );
 
 /**
  * 클립보드에서 읽은 것. `block`은 칸 묶음(줄마다 칸 수를 맞춘 것), 묶음이 아니면 null이고 `text`를 글로 붙인다.
@@ -136,11 +147,12 @@ export function readClip(data: { text: string; html: string }, last: LastCopy | 
   };
   if (data.html !== '') {
     const table = htmlTable(data.html);
-    if (!table) return none;
     const rows = parseTsv(raw);
+    // 구글 시트는 칸이 하나면 표가 아니라 span을 주고, 글은 칸처럼 감싼다.
+    if (!table) return /\sdata-sheets-/.test(data.html) && rows.length === 1 && rows[0].length === 1 ? shape(rows) : none;
     // 칸 하나: 첫 값이 그 칸의 글이면 나머지는 합친 칸이 덮은 자리(탭과 줄바꿈)다. 아니면 감싸지 않은 여러 줄 글이다.
     if (table.single) return bare(rows[0][0]) === bare(table.grid?.[0]?.[0] ?? '') ? shape([[rows[0][0]]]) : { text: text.replace(/\n$/, ''), block: null };
-    if (!table.grid || fits(rows, table.grid)) return shape(rows);
+    if (!table.grid || fits(rows, table.grid, table.broken)) return shape(rows);
     return table.nested ? none : shape(table.grid);
   }
   const mine = last?.text === raw ? last : null;
@@ -179,10 +191,11 @@ function oneCell(grid: Grid, r: CellRange): boolean {
 /**
  * HTML 없이 글만 읽은 것(오른쪽 단추 메뉴)을 고른 칸에 넣을 묶음. 세로 한 열을 골랐고 그 줄 수가 글의 줄 수로 나누어떨어지면
  * 줄마다 한 칸이고(엑셀의 한 열), 아니면 칸마다 그 글이다. 엑셀이 붙이는 끝 줄바꿈 하나는 떼고, 감싼 칸 하나면 따옴표를 벗긴다.
+ * 끝 줄바꿈이 없으면 엑셀의 칸이 아니라 큰따옴표로 묶은 여느 글이다.
  */
 export function columnBlock(text: string, grid: Grid, at: CellRange): Block {
   const rows = parseTsv(text);
-  if (rows.length === 1 && rows[0].length === 1) return rows;
+  if (text.endsWith('\n') && rows.length === 1 && rows[0].length === 1) return rows;
   const column = at.left === at.right && !oneCell(grid, at) && rows.length > 1 && (at.bottom - at.top + 1) % rows.length === 0;
   return column && rows.every((r) => r.length === 1) ? rows : [[text.replace(/\n$/, '')]];
 }

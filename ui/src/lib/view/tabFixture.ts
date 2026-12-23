@@ -4,7 +4,7 @@ import { flushSync, mount, tick, unmount, type Component } from 'svelte';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocId, EditResult, TableCellBox, TextPos } from '../protocol';
-import { noteCopy } from '../table/cellClipboard';
+import { noteCopy } from '../edit/copies';
 
 /** 지금 시험이 쓰는 가짜. 앱은 `backend`를 모듈에서 바로 가져오므로 시험마다 갈아 끼운다. */
 let now: FakeBackend;
@@ -39,8 +39,11 @@ export function pretend(): { board: string; read: () => Promise<string>; write: 
   return os;
 }
 
-/** 핵심부처럼 문서마다 요청을 온 차례대로 하나씩 답한다. 칸 안의 조합과 누르기도 받아 준다(가짜는 본문의 것만 안다). */
-function likeCore(fake: FakeBackend, delay: { edit: number; ask: number }): void {
+/**
+ * 핵심부처럼 문서마다 요청을 온 차례대로 하나씩 답한다. 칸 안의 조합과 누르기도 받아 준다(가짜는 본문의 것만 안다). 돌려주는
+ * 함수는 그 문서를 `until`까지 붙들어, 뒤에 온 요청이 모두 그 뒤에 답하게 한다(PDF 만들기 같은 긴 일).
+ */
+function likeCore(fake: FakeBackend, delay: { edit: number; ask: number }): (id: DocId, until: Promise<unknown>) => void {
   const lines = new Map<unknown, Promise<unknown>>();
   const f = fake as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
   const whole = f.docCompose.bind(fake);
@@ -79,6 +82,7 @@ function likeCore(fake: FakeBackend, delay: { edit: number; ask: number }): void
       return p;
     };
   }
+  return (id, until) => void lines.set(id, (lines.get(id) ?? Promise.resolve()).then(() => until));
 }
 
 /** 표 문서(`가.hwp`: 문단 1에 3×3 표, 첫 줄 앞 두 칸은 합침)와 여느 문서(`나.hwp`)를 연 앱. 첫 탭이 앞에 있다. */
@@ -150,7 +154,7 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
     }
   };
   await calm();
-  likeCore(fake, delay);
+  const jam = likeCore(fake, delay);
   const notice = () => document.querySelector('p.note[role="status"]')?.textContent?.trim() ?? '';
   const paper = () => [...(view()?.querySelectorAll('.slot svg text') ?? [])].map((t) => t.textContent).join('|');
   let closed = false;
@@ -158,7 +162,7 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
     if (!closed) await unmount(app);
     closed = true;
   };
-  return { fake, a, b, go, ta, view, views, texts, box, press, pressTwice, pressCell, pressBody, calm, flush, notice, paper, close };
+  return { fake, a, b, jam, go, ta, view, views, texts, box, press, pressTwice, pressCell, pressBody, calm, flush, notice, paper, close };
 }
 export type TestApp = Awaited<ReturnType<typeof startApp>>;
 

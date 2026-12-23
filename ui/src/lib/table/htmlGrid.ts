@@ -9,6 +9,8 @@ export interface HtmlTable {
   single: boolean;
   /** 칸 안에 표가 또 들었다: 그 칸의 글은 믿을 것이 못 된다. */
   nested: boolean;
+  /** 칸 안에서 줄을 바꾸는 표시(br)로 나눈 줄이 있다. */
+  broken: boolean;
 }
 
 /** 펼친 칸 수의 한도(colspan·rowspan으로 부풀린 표를 막는다). */
@@ -21,9 +23,17 @@ const BLOCKS = new Set(
 
 const styleOf = (e: Element): string => e.getAttribute('style') ?? '';
 const hidden = (e: Element): boolean => e.hasAttribute('hidden') || /display\s*:\s*none/i.test(styleOf(e));
-/** 줄을 나누는 태그인가: 이름이 그렇거나, 줄로 보이게 했다(웹 표의 span). */
-const isBlock = (e: Element): boolean =>
-  BLOCKS.has(e.tagName) || /(?:^|;)\s*display\s*:\s*(?:block|flow-root|flex|grid|table|list-item)\s*(?:!|;|$)/i.test(styleOf(e));
+const displayOf = (e: Element | null): string => /(?:^|;)\s*display\s*:\s*([a-z-]+)\s*(?:!|;|$)/i.exec(e ? styleOf(e) : '')?.[1].toLowerCase() ?? '';
+/**
+ * 줄을 나누는 태그인가. flex·grid 상자의 자식은 무엇이든 한 덩이씩 놓이므로 나눈다. 그 밖에는 어떻게 보이게 했는지(`display`)를
+ * 먼저 보고, 적지 않았으면 태그 이름을 따른다.
+ */
+const isBlock = (e: Element): boolean => {
+  if (/^(?:inline-)?(?:flex|grid)$/.test(displayOf(e.parentElement))) return true;
+  const show = displayOf(e);
+  if (/^inline(?:-|$)/.test(show)) return false;
+  return BLOCKS.has(e.tagName) || /^(?:block|flow-root|flex|grid|table|list-item)$/.test(show);
+};
 /** 칸 폭만 정하는 빈 줄인가(워드와 엑셀이 합친 칸이 있는 표의 끝에 붙인다). */
 const widthsOnly = (tr: Element): boolean => tr.getAttribute('height') === '0' && !/\S/.test(tr.textContent ?? '');
 
@@ -46,12 +56,18 @@ function only(root: Node): HTMLTableElement | null {
   return !text(root) && tables.length === 1 ? (tables[0] as HTMLTableElement) : null;
 }
 
-/** 칸의 글: 화면에 보이는 대로 빈칸을 접고, 문단과 br마다 줄을 나눈다. */
-function cellText(td: Element): string {
+/** 칸의 글: 화면에 보이는 대로 빈칸을 접고, 문단과 br마다 줄을 나눈다. `broken`은 br 뒤에 줄이 더 있는가. */
+function cellText(td: Element): { text: string; broken: boolean } {
   const lines: string[] = [];
   let line = '';
-  const flush = (always: boolean) => {
-    if (always || line !== '') lines.push(line);
+  let [br, broken] = [false, false];
+  /** `end`: 줄을 바꾸는 표시라 빈 줄이라도 한 줄이다. */
+  const flush = (end: boolean) => {
+    if (end || line !== '') {
+      lines.push(line);
+      broken ||= br;
+    }
+    br ||= end;
     line = '';
   };
   const walk = (n: Node, pre: boolean): void => {
@@ -84,7 +100,7 @@ function cellText(td: Element): string {
   };
   walk(td, /white-space\s*:\s*(pre|break-spaces)/i.test(styleOf(td)));
   flush(false);
-  return lines.map((s) => (/\S/.test(s) ? s.replace(/ $/, '').replace(/\u00a0/g, ' ') : '')).join('\n');
+  return { text: lines.map((s) => (/\S/.test(s) ? s.replace(/ $/, '').replace(/\u00a0/g, ' ') : '')).join('\n'), broken };
 }
 
 function read(table: HTMLTableElement): HtmlTable {
@@ -94,11 +110,16 @@ function read(table: HTMLTableElement): HtmlTable {
   let section: Node | null = null;
   /** `used`는 칸이 시작한 열까지의 수: 그 오른쪽은 표 폭을 채우려고 크게 적은 colspan일 뿐 없는 열이다. */
   let [count, cells, widest, used] = [0, 0, 0, 0];
-  let nested = false;
+  let [nested, broken] = [false, false];
   for (const tr of Array.from(table.rows)) {
-    if (hidden(tr) || widthsOnly(tr)) continue;
+    if (hidden(tr)) continue;
     // 합친 칸은 머리·몸통·꼬리 묶음을 넘지 못한다.
     if (tr.parentNode !== section) [hold, section] = [[], tr.parentNode];
+    if (widthsOnly(tr)) {
+      // 세지 않는 줄도 합친 칸이 덮는 한 줄은 차지한다.
+      hold = hold.map((n) => Math.max(0, n - 1));
+      continue;
+    }
     const row: string[] = [];
     let c = 0;
     const under = () => {
@@ -113,7 +134,8 @@ function read(table: HTMLTableElement): HtmlTable {
       cells++;
       used = Math.max(used, c + 1);
       nested ||= td.querySelector('table') !== null;
-      const text = cellText(td);
+      const { text, broken: br } = cellText(td);
+      broken ||= br;
       const below = td.rowSpan === 0 ? Infinity : td.rowSpan - 1;
       for (let k = 0; k < td.colSpan; k++, c++) {
         row[c] = k === 0 ? text : '';
@@ -125,9 +147,9 @@ function read(table: HTMLTableElement): HtmlTable {
     grid.push(Array.from(row, (s) => s ?? ''));
     count += row.length;
     widest = Math.max(widest, row.length);
-    if (count > GRID_MAX || grid.length * widest > GRID_MAX) return { grid: null, single: false, nested };
+    if (count > GRID_MAX || grid.length * widest > GRID_MAX) return { grid: null, single: false, nested, broken };
   }
-  return { grid: grid.map((r) => r.slice(0, used)), single: cells === 1, nested };
+  return { grid: grid.map((r) => r.slice(0, used)), single: cells === 1, nested, broken };
 }
 
 /** HTML이 표 하나뿐이면 그 표. 표 하나만 감싼 한 칸짜리 틀은 안의 표로 본다. 아니면 null. */

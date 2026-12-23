@@ -1,5 +1,6 @@
 // 견주기: 같은 차례의 글쇠·누르기·복사·붙이기·조합을 "그대로 둠"과 "아무 때나 다른 탭에 다녀옴"으로 돌리면 문서와 화면이 같다.
-// 다녀오는 쪽을 먼저 돌려 실제로 한 차례를 적고, 그 차례를 탭을 바꾸지 않고 다시 돌린다. 차례는 씨앗을 정한 난수로 만든다.
+// 다녀오는 쪽(가끔 거기서 글을 복사해 와 붙인다)을 먼저 돌려 실제로 한 차례를 적고, 그 차례를 탭을 바꾸지 않고 다시 돌린다. 차례는
+// 씨앗을 정한 난수로 만든다.
 import { expect, test, vi } from 'vitest';
 import { clip, commit, compose, key, tabApps, type, type TestApp } from './tabFixture';
 
@@ -33,6 +34,8 @@ type Op =
   | { do: 'paste'; text: string; plain: boolean }
   /** 막 복사한 것을 곧바로 붙인다. */
   | { do: 'again' }
+  /** 다른 문서(나.hwp)에 가서 복사해 온 글을 붙인다. 다녀오는 쪽은 그 복사가 끝나기를 기다리지 않고 붙인다. */
+  | { do: 'bring'; text: string }
   | { do: 'copy'; cut: boolean; wide: boolean }
   | { do: 'compose'; text: string }
   | { do: 'commit'; text: string }
@@ -95,6 +98,13 @@ async function play(s: TestApp, op: Op): Promise<void> {
       copied = false;
       os().board = op.text;
       if (op.plain) return void key(s.ta(), 'v', { ctrlKey: true, shiftKey: true });
+      return void clip(s.ta(), 'paste', { 'text/plain': op.text });
+    }
+    case 'bring': {
+      // 이 앱에서 글로 복사한 것이다(다녀오는 쪽은 그 복사가 끝나기를 기다리지 않는다).
+      if (copied) await s.calm(8);
+      copied = true;
+      os().board = op.text;
       return void clip(s.ta(), 'paste', { 'text/plain': op.text });
     }
     case 'again': return void clip(s.ta(), 'paste', { 'text/plain': os().board });
@@ -178,8 +188,16 @@ for (const seed of SEEDS) {
       if (composing !== '') did.push({ do: 'commit', text: composing });
       composing = '';
       if (d.chance(0.5)) {
+        s.pressBody(0);
         type(s.ta(), 'x');
         mine += 'x';
+      }
+      const bring = d.chance(0.3);
+      if (bring) {
+        s.pressBody(0);
+        key(s.ta(), 'End', { shiftKey: true });
+        const { store } = clip(s.ta(), 'copy');
+        if (store['text/plain'] !== undefined) os().board = store['text/plain'];
       }
       const ms = d.pick([0, 0, 5, 25, 120]);
       if (ms > 0) await s.flush(ms);
@@ -191,6 +209,11 @@ for (const seed of SEEDS) {
         const [r, c] = d.pick(CELLS);
         s.pressCell(r, c);
         did.push({ do: 'cell', r, c });
+      }
+      if (bring) {
+        clip(s.ta(), 'paste', { 'text/plain': os().board });
+        did.push({ do: 'bring', text: `${mine}둘째 문서` });
+        copied = true;
       }
     }
     if (composing !== '') {

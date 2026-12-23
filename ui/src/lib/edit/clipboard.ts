@@ -20,6 +20,10 @@ export function inTime<T>(p: Promise<T>, ms = CLIP_WAIT_MS): Promise<T> {
   });
 }
 
+/** 제 차례에 얻을 붙일 글. 함수면 그 차례에 부른다. */
+export type Later = Promise<string | null> | (() => Promise<string | null>);
+export const due = (later: Later): Promise<string | null> => (typeof later === 'function' ? later() : later);
+
 /** paste 사건의 일반 글. clipboardData가 없으면 빈 글. */
 export function clipboardText(e: ClipboardEvent): string {
   return normalizeNewlines(e.clipboardData?.getData('text/plain') ?? '');

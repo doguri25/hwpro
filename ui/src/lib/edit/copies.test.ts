@@ -1,0 +1,127 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { CLIP_WAIT_MS } from './clipboard';
+import { copyInFlight, copyText, lastCopy, LateCopy, noteCopy } from './copies';
+
+let board = '';
+const put = async (t: string) => void (board = t);
+/** 밖에서 푸는 약속. */
+function gate<T>() {
+  let open: (v: T) => void = () => {};
+  const p = new Promise<T>((r) => (open = r));
+  return { p, open };
+}
+beforeEach(() => {
+  board = '';
+  noteCopy('', false);
+});
+afterEach(() => void vi.useRealTimers());
+
+/** 늦은 복사 하나를 시작한다. `open(글)`이 부르면 읽은 글을 쓴다(null이면 고른 것이 없었다). */
+function late(write = put) {
+  const c = new LateCopy(write);
+  const { p, open } = gate<string | null>();
+  const done = c.follow(p, p.then(async (t) => (t === null ? false : (await c.write(t), true))));
+  return { open, done };
+}
+const waiting = async () => (await copyInFlight(() => {})?.()) ?? null;
+
+describe('복사의 차례', () => {
+  test('늦게 시작한 것이 이미 썼으면 쓰지 않는다. 시작만 하고 쓸 글이 없었으면 앞 것이 남는다', async () => {
+    const [a, b, c] = [late(), late(), late()];
+    c.open(null);
+    b.open('둘');
+    await b.done;
+    a.open('하나');
+    expect(await a.done).toBe(true);
+    expect([board, lastCopy()?.text]).toEqual(['둘', '둘']);
+    const d = late();
+    noteCopy('사건', true);
+    d.open('늦은 글');
+    await d.done;
+    expect([board, lastCopy()]).toEqual(['둘', { text: '사건', cells: true }]);
+  });
+
+  test('편집 줄 밖의 복사(받아 적은 글, 요약)도 같은 차례를 따른다', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: put } });
+    const a = late();
+    await copyText('요약');
+    expect(copyInFlight(() => {})).toBeNull();
+    a.open('늦은 글');
+    await a.done;
+    expect([board, lastCopy()]).toEqual(['요약', { text: '요약', cells: false }]);
+    vi.unstubAllGlobals();
+  });
+
+  test('운영체제가 앞 복사를 늦게 써 뒤 복사를 덮으면 뒤 복사를 다시 쓴다', async () => {
+    vi.useFakeTimers();
+    const slow = late((t) => new Promise((r) => setTimeout(() => r(void (board = t)), CLIP_WAIT_MS + 5_000)));
+    slow.open('늦게 써지는 글');
+    const end = expect(slow.done).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(CLIP_WAIT_MS);
+    await end;
+    const b = late();
+    b.open('새 글');
+    await b.done;
+    expect(board).toBe('새 글');
+    // 이 복사의 쓰기도 늦게 써지는 쪽을 쓰지만(한도 20초), 끝에는 새 글이 남는다.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(board).toBe('늦게 써지는 글');
+    await vi.advanceTimersByTimeAsync(CLIP_WAIT_MS + 5_000);
+    expect(board).toBe('새 글');
+  });
+});
+
+describe('쓰는 중인 복사를 기다려 붙이기', () => {
+  test('쓰는 중인 것이 없거나 더 새 복사가 썼으면 기다리지 않는다', async () => {
+    expect(copyInFlight(() => {})).toBeNull();
+    const a = late();
+    expect(copyInFlight(() => {})).not.toBeNull();
+    noteCopy('사건', false);
+    expect(copyInFlight(() => {})).toBeNull();
+    a.open('늦은 글');
+    await a.done;
+    const b = late();
+    b.open('글');
+    await b.done;
+    expect(copyInFlight(() => {})).toBeNull();
+  });
+
+  test('가장 새 것의 글이고, 고른 것이 없던 복사는 앞의 것으로, 모두 그랬으면 주는 글로 넘어간다', async () => {
+    const [a, b] = [late(), late()];
+    const got = waiting();
+    b.open(null);
+    a.open('하나');
+    expect(await got).toBe('하나');
+    const c = late();
+    const other = copyInFlight(() => {}, async () => '클립보드');
+    c.open(null);
+    expect(await other!()).toBe('클립보드');
+  });
+
+  test('잘라낸 글을 이미 썼으면 지우기가 남았어도 클립보드에 있는 것을 붙인다(그 사이 다른 앱에서 복사했을 수 있다)', async () => {
+    const c = new LateCopy(put);
+    const erased = gate<boolean>();
+    void c.follow(Promise.resolve('글'), c.write('글').then(() => erased.p));
+    expect(copyInFlight(() => {})).not.toBeNull();
+    await new Promise((r) => setTimeout(r));
+    expect(board).toBe('글');
+    expect(copyInFlight(() => {})).toBeNull();
+    erased.open(true);
+  });
+
+  test('제 차례부터 한도까지 오지 않으면 알리고 빈 글을 준다', async () => {
+    vi.useFakeTimers();
+    late();
+    const said = vi.fn();
+    const take = copyInFlight(said)!;
+    await vi.advanceTimersByTimeAsync(CLIP_WAIT_MS * 2);
+    expect(said).not.toHaveBeenCalled();
+    let got: string | null = null;
+    void take().then((t) => (got = t));
+    await vi.advanceTimersByTimeAsync(CLIP_WAIT_MS - 1);
+    expect(got).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(got).toBe('');
+    expect(said).toHaveBeenCalledTimes(1);
+  });
+});

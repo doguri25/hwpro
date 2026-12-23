@@ -11,7 +11,8 @@
   import type { Intent } from './intentQueue';
   import { PointerTracker } from './pointer';
   import { clipRead } from '../native';
-  import { noteCopy, type CellClipboard } from '../table/cellClipboard';
+  import { copyInFlight, LateCopy, noteCopy } from './copies';
+  import type { CellClipboard } from '../table/cellClipboard';
   import type { TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
   import { untrack } from 'svelte';
@@ -386,19 +387,14 @@
 
   /** 줄이 빈 뒤의 선택 글이나 고른 칸의 글을 `write`로 쓰는 비동기 길(사건 길과 오른쪽 단추 메뉴가 함께 쓴다). */
   function copyLater(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
-    const soon = (t: string) => inTime(write(t));
-    const { text, done } = cells?.copies ? cells.copyLater(cut, soon) : copySelection(cut, soon);
-    copying = text;
-    const all = done.finally(() => {
-      if (copying === text) copying = null;
-    });
-    return jobs ? jobs.track(all) : all;
+    const done = cells?.copies ? cells.copyLater(cut, write).done : copySelection(cut, write);
+    return jobs ? jobs.track(done) : done;
   }
 
-  function copySelection(cut: boolean, write: (t: string) => Promise<void>): { text: Promise<string | null>; done: Promise<boolean> } {
+  function copySelection(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
+    const copy = new LateCopy(write);
     const text = editor.copyText();
-    void text.then((t) => t !== null && noteCopy(t, false));
-    return { text, done: writeSelection(editor, text, write, cut) };
+    return copy.follow(text, writeSelection(editor, text, copy.write, cut), editor.whenLeft());
   }
 
   // ---- 오른쪽 단추 메뉴(PaperMenu) ----
@@ -414,8 +410,9 @@
     return copyLater(cut, write);
   }
 
-  /** 메뉴의 붙여넣기. `later`는 클립보드를 읽는 약속(던지지 않아야 한다. 글이 없으면 빈 글). 뒤에 친 글은 그 뒤에 들어간다. */
-  export function pasteFromMenu(later: Promise<string>): void {
+  /** 메뉴의 붙여넣기. `read`는 클립보드를 읽는다(던지지 않아야 한다. 글이 없으면 빈 글). 뒤에 친 글은 그 뒤에 들어간다. */
+  export function pasteFromMenu(read: () => Promise<string>): void {
+    const later = copyInFlight(notReady, read) ?? read();
     lastInputAt = performance.now();
     dropPicture();
     typing = true;
@@ -433,14 +430,12 @@
       if (!t) cells?.noText(isMac);
       return normalizeNewlines(t ?? '');
     };
-    editor.dispatch({ kind: 'paste', text: '', later: copying ?? read() });
+    editor.dispatch({ kind: 'paste', text: '', later: copyInFlight(notReady, read) ?? read() });
   }
+  const notReady = (): void => cells?.notReady();
 
   /** 붙여넣기 사건의 HTML(표가 있는지만 본다. 문서나 화면에 넣지 않는다). */
   let pastedHtml = '';
-
-  /** 비동기 길로 클립보드에 쓰는 중인 복사의 글(쓰기가 끝나면 null). */
-  let copying: Promise<string | null> | null = null;
 
   /**
    * 붙여넣기. 앞선 복사가 아직 클립보드에 쓰는 중이면(Ctrl+C 곧바로 Ctrl+V) 체계 클립보드는 옛 글이므로, 그 복사의 글을
@@ -457,7 +452,7 @@
       onpictures?.(files);
       return;
     }
-    const later = copying;
+    const later = copyInFlight(notReady);
     const html = cells ? (e.clipboardData?.getData('text/html') ?? '') : '';
     if (!later) {
       pastedHtml = html;

@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import type { CellRange, EditResult } from '../protocol';
-import { CellClipboard, noteCopy } from '../table/cellClipboard';
+import { CellClipboard } from '../table/cellClipboard';
 import { cellAt } from '../table/grid';
 import type { TableIntent } from '../table/tableKeys';
 import { tableKey, type TableHost } from '../table/tableRoutes';
 import { TableSession } from '../table/tableSession.svelte';
+import { noteCopy } from './copies';
 import { drained, EditorSession } from './editor.svelte';
 import EditSurface from './EditSurface.svelte';
 import type { PagePlace } from './geometry';
@@ -307,6 +308,9 @@ describe('칸 복사·붙여넣기(오른쪽 단추 메뉴)', () => {
     // 엑셀이 감싼 칸 하나는 따옴표를 벗긴다. 글 가운데의 따옴표는 글자다.
     expect((await paste('"가\n나"\r\n', at(1, 0)))[1]).toEqual(['가\n나', 'E', 'F']);
     expect((await paste('그는 "가\n나"', at(1, 0)))[1]).toEqual(['그는 "가\n나"', 'E', 'F']);
+    // 끝에 줄바꿈이 없으면 엑셀 칸이 아니라 큰따옴표로 묶은 글이다.
+    expect((await paste('"가\n나"', at(1, 0)))[1]).toEqual(['"가\n나"', 'E', 'F']);
+    expect((await paste('"a\tb"', at(1, 0)))[1]).toEqual(['"a\tb"', 'E', 'F']);
   });
 
   test('이 앱에서 글로 복사한 여러 줄은 메뉴로 한 열에 붙여도 칸마다 그 글이다', async () => {

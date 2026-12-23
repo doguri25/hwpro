@@ -1,13 +1,14 @@
 // 표 칸의 복사·잘라내기·붙여넣기를 편집 세션의 줄에 잇는다(편집면이 부른다). 무엇을 어느 칸에 넣을지는 cellClip이 정한다.
 // 클립보드 글은 어디에도 남기지 않는다(마지막으로 복사한 글만 메모리에 두어, 다시 붙일 때 칸이었는지 가린다).
 import { BackendError } from '../backend';
-import { writeSelection } from '../edit/clipboard';
+import { due, writeSelection, type Later } from '../edit/clipboard';
+import { COPIES_TEXT, lastCopy, LateCopy, noteCopy } from '../edit/copies';
 import type { EditorSession } from '../edit/editor.svelte';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { keysFor } from '../keys';
 import { PICTURES_PAGES_MAX, TABLES_PAGES_MAX } from '../protocol';
 import type { Backend, CellRange, CellSel, DocId, EditCmd, EditResult, TableItem, TableRef, TextPos } from '../protocol';
-import { changedOnly, columnBlock, fillCmds, fillNotice, planFill, readClip, sameSpot, toBlock, toHtml, toTsv, type Block, type Fill, type LastCopy } from './cellClip';
+import { changedOnly, columnBlock, fillCmds, fillNotice, planFill, readClip, sameSpot, toBlock, toHtml, toTsv, type Block, type Fill } from './cellClip';
 import { cellAt, expand, joinGrid, rangeOf, type Grid } from './grid';
 import { clearCellsCmds, sameSel, type TableHost } from './tableRoutes';
 import { sameTableRef } from './tableSession.svelte';
@@ -31,14 +32,6 @@ async function inParts<T, R>(list: T[], n: number, ask: (some: T[]) => Promise<R
   const out: R[] = [];
   for (let i = 0; i < list.length; i += n) out.push(...(await ask(list.slice(i, i + n))));
   return out;
-}
-
-/** 이 앱이 마지막으로 클립보드에 쓴 것(탭·문서가 달라도 하나다). */
-let last: LastCopy | null = null;
-
-/** 글이나 칸을 클립보드에 쓸 때 알린다. */
-export function noteCopy(text: string, cells: boolean): void {
-  last = { text, cells };
 }
 
 /** 읽어 둔 칸들. `rev`는 읽을 때의 문서 수정 번호. */
@@ -277,11 +270,12 @@ export class CellClipboard {
   }
 
   /**
-   * 제 차례에 고른 칸(없으면 고른 글)을 읽어 `write`로 쓴다. `text`는 읽은 글(쓰기 전에 풀린다: 곧바로 붙여넣기가 쓴다),
+   * 제 차례에 고른 칸(없으면 고른 글)을 읽어 `put`으로 쓴다. `text`는 읽은 글(쓰기 전에 풀린다: 곧바로 붙여넣기가 쓴다),
    * `done`은 쓴 것이 있었는지. 읽거나 쓰지 못하면 던지고 지우지 않는다.
    */
-  copyLater(cut: boolean, write: (t: string) => Promise<void>): { text: Promise<string | null>; done: Promise<boolean> } {
+  copyLater(cut: boolean, put: (t: string) => Promise<void>): { text: Promise<string | null>; done: Promise<boolean> } {
     const { tables, editor: ed } = this.host;
+    const copy = new LateCopy(put);
     const held = this.holding();
     let ready: (t: string | null) => void = () => {};
     const text = new Promise<string | null>((r) => (ready = r));
@@ -299,11 +293,8 @@ export class CellClipboard {
         () => {
           if (sel) return;
           const t = ed.copyText();
-          void t.then((s) => {
-            if (s !== null) noteCopy(s, false);
-            ready(s);
-          });
-          words = writeSelection(ed, t, write, cut);
+          void t.then(ready);
+          words = writeSelection(ed, t, copy.write, cut);
         },
       );
       if (words) return words as Promise<boolean>;
@@ -312,20 +303,23 @@ export class CellClipboard {
         if (sel) throw new Error(PAPER_MENU_TEXT.copyFailed);
         return false;
       }
-      noteCopy(r.text, true);
       ready(r.text);
-      await write(r.text);
+      await copy.write(r.text, true);
       // 그동안 다른 칸을 골랐거나 문서가 달라졌으면 지우지 않는다. 그 칸에 곧바로 붙인 때도 그렇다(글이 같으면 문서는 그대로다).
       if (cut) await ed.inTurn(async () => {}, () => void (ed.revision === r.rev && this.filled === filled && sameSel(tables.selection, r.sel) && this.erase(r)));
       return true;
     };
-    const done = run().finally(() => ready(null));
-    return { text, done };
+    return { text, done: copy.follow(text, run().finally(() => ready(null)), ed.whenLeft()) };
   }
 
   /** 복사하지 못했음을 알린다(사건 길). */
   failed(): void {
     this.host.say(PAPER_MENU_TEXT.copyFailed);
+  }
+
+  /** 쓰는 중인 앞선 복사가 늦어 붙이지 못했음을 알린다. */
+  notReady(): void {
+    this.host.say(COPIES_TEXT.notReady);
   }
 
   /** 클립보드에 글이 없음을 알린다(글자만 붙이기). */
@@ -365,8 +359,9 @@ export class CellClipboard {
    * 붙여넣기. 칸과 상관없는 글이면 false(지금 길로). `later`는 클립보드를 읽는 중이거나 방금 복사한 글의 약속(null이면
    * `data`를 쓴다). 넣을 자리는 제 차례의 커서·칸 선택·표로 정하고, 뒤에 친 글은 붙인 다음에 들어간다.
    */
-  paste(data: { text: string; html: string }, later: Promise<string | null> | null = null): boolean {
+  paste(data: { text: string; html: string }, later: Later | null = null): boolean {
     const { tables, editor: ed } = this.host;
+    const last = lastCopy();
     const first = later ? null : readClip(data, last);
     if (first && !first.block && ed.quiet && !tables.selection) {
       if (first.text === data.text) return false;
@@ -382,7 +377,8 @@ export class CellClipboard {
       if (this.touched === touched && (!quiet || tables.selection === before)) tables.adopt({ table, range });
     };
     holdTurn(ed, async (send) => {
-      const late = later ? await later.catch(() => null) : null;
+      const late = later ? await due(later).catch(() => null) : null;
+      const last = lastCopy();
       const got = late === null ? (first ?? readClip(data, last)) : readClip({ text: late, html: '' }, last);
       if (got.text === '') return;
       const asText = () => ed.dispatch({ kind: 'paste', text: got.text });

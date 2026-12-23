@@ -353,6 +353,12 @@
     return t ? `${t.name}: ${msg}` : msg;
   }
 
+  /** 명령의 끝을 낸 문서의 일로 알린다. 그 문서를 보고 있지 않으면 한 일(`did`)은 말하지 않고, 못 한 일(`missed`)만 이름과 함께. */
+  function tell(docId: string, did: string | undefined, missed = '', ms = missed && !did ? 5000 : 4000) {
+    const msg = [docId === store.activeId ? did : '', missed].filter((x) => !!x).join('. ');
+    if (msg) say(ofDoc(docId, msg), ms);
+  }
+
   /** 잃지 않는 닫기: 알약 ×, Mod+W가 모두 여기로 온다. 물어야 하면 그 탭으로 옮기고 닫기 확인 카드를 연다. */
   async function requestClose(docId: string) {
     try {
@@ -644,15 +650,15 @@
     }
     await settleFor(t.docId, false)();
     if (ed.zoneKind) {
-      say(refusedIn(ed.zoneKind, 'summary'), 5000);
+      tell(t.docId, '', refusedIn(ed.zoneKind, 'summary'));
       return false;
     }
     // 마크다운만 제목·목록으로 넣는다. 다른 형식은 글자 그대로다.
     docView?.dropPicks();
     const r = await insertLines(ed, backend, t.docId, text, t.format === 'md' ? lines : undefined);
-    if (r === 'noCaret') say(SUMMARY_TEXT.noCaret, 5000);
+    if (r === 'noCaret') tell(t.docId, '', SUMMARY_TEXT.noCaret);
     if (r !== 'done') return false;
-    say(did, 4000);
+    tell(t.docId, did);
     focusViewSoon();
     return true;
   }
@@ -874,16 +880,16 @@
     if (!out) return false;
     const b = out.step;
     if ('error' in b) {
-      say(b.error, 5000);
+      tell(f.docId, '', b.error);
       return false;
     }
     if ('pending' in b) {
-      if (out.ok && b.say) say(b.say, 4000);
+      if (out.ok) tell(f.docId, b.say);
       return out.ok;
     }
     if (!out.result) return false;
-    const msg = f.say(out.result, b.say);
-    if (msg) say(msg, 4000);
+    const msg = f.say(out.result, f.docId === store.activeId ? b.say : undefined);
+    if (msg) say(ofDoc(f.docId, msg), 4000);
     return true;
   }
 
@@ -908,12 +914,12 @@
     if (cells && (act === 'paste' || (act === 'toggle' && painter.holds))) {
       const out = painter.cells(cells, await catalogNow());
       if ('error' in out) {
-        say(out.error, 5000);
+        tell(docId, '', out.error);
         return false;
       }
       const result = await ed.applyBatch(out.cmds);
       if (!result) return false;
-      say(result.skipped > 0 ? `${out.say}. ${PAINTER_TEXT.lockedSome}` : out.say, 4000);
+      tell(docId, out.say, result.skipped > 0 ? PAINTER_TEXT.lockedSome : '');
       return true;
     }
     let copied = false;
@@ -924,7 +930,7 @@
       const out = painter.step(act, sel, state, catalog);
       if ('copied' in out) {
         copied = true;
-        say(out.copied, 6000);
+        tell(docId, out.copied, '', 6000);
         return null;
       }
       if (!('cmd' in out)) return out;
@@ -932,17 +938,17 @@
       range = sel;
       return out;
     });
-    if (done && 'error' in done.step) say(done.step.error, 5000);
+    if (done && 'error' in done.step) tell(docId, '', done.step.error);
     if (!done?.result || !range) return copied;
     const { skipped } = done.result;
-    if (skipped === 0) say(message, 4000);
+    if (skipped === 0) tell(docId, message);
     else {
       // 핵심부는 명령마다 건너뛴 문단을 더해 준다. 빈 줄이 없으면 모든 명령이 같은 문단을 세므로 나누면 문단 수다.
       const { start, end } = range as FormatSel;
       const text = await backend.docText(docId, start, end).catch(() => '');
       const count = 1 + ('more' in done.step ? (done.step.more?.length ?? 0) : 0);
       const exact = text.split('\n').every((line) => line !== '') && skipped % count === 0;
-      say(`${message}. ${exact ? lockedSomeText(skipped / count) : PAINTER_TEXT.lockedSome}`, 4000);
+      tell(docId, message, exact ? lockedSomeText(skipped / count) : PAINTER_TEXT.lockedSome);
     }
     return true;
   }
@@ -950,14 +956,16 @@
   /** 마크다운 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */
   async function runBlock(name: string, arg: string): Promise<boolean> {
     const st = tab?.status;
-    if (st?.state !== 'ready') return false;
+    if (!tab || st?.state !== 'ready') return false;
+    const { docId } = tab;
     if (!st.editable.editable) {
       onbar();
       return false;
     }
     const out = await editorNow()?.formatWith(async (sel) => blockCmd(name, arg, sel));
     if (!out) return false;
-    say('error' in out.step ? out.step.error : out.step.say, 'error' in out.step ? 5000 : 4000);
+    if ('error' in out.step) tell(docId, '', out.step.error);
+    else tell(docId, out.step.say);
     return out.ok;
   }
 

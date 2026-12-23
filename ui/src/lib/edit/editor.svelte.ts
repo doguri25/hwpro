@@ -11,6 +11,7 @@ import { keepsPending, onlyOff, stackPending } from '../format/pending';
 import { followAll } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
+import { due } from './clipboard';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
@@ -33,6 +34,8 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
 const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone', 'tidy']);
+/** 그 가운데 사용자가 시킨 일일 수 있는 것: 복사할 글 묻기와 제 차례의 일(칸 붙이기, 표 글쇠). */
+const WORK: ReadonlySet<Intent['kind']> = new Set(['probe', 'turn']);
 
 /** 내려가서 남은 고침을 보내는 중인 세션들의 "다 보냄" 약속(문서별). */
 const draining = new Map<DocId, Set<Promise<void>>>();
@@ -248,8 +251,6 @@ export class EditorSession {
   private running = false;
   private idleWaiters: (() => void)[] = [];
   private disposed = false;
-  /** 일이 멈춰 버려 남은 것을 버리고 내려갔다(`abandon`). */
-  private abandoned = false;
   /** 내려가면 풀린다(제 차례의 일이 기다리던 것을 그만 기다린다). */
   private markGone: () => void = () => {};
   private readonly gone = new Promise<void>((r) => (this.markGone = r));
@@ -303,7 +304,7 @@ export class EditorSession {
     return this.disposed;
   }
 
-  /** 내려가면 풀린다. */
+  /** 내려가면(문서를 닫음) 풀린다. */
   whenLeft(): Promise<void> {
     return this.gone;
   }
@@ -325,6 +326,11 @@ export class EditorSession {
       this.queue.push({ kind: 'batch', cmds: [], build, stay, done: (r) => resolve(r) });
       this.pump();
     });
+  }
+
+  /** 커서 옮기기 말고 남은 일이 있다. */
+  get owes(): boolean {
+    return this.queue.some((i) => WORK.has(i.kind) || !NAVIGATION.has(i.kind));
   }
 
   /** 줄이 비었고 날고 있는 요청도 없다. */
@@ -650,7 +656,7 @@ export class EditorSession {
 
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
   idle(): Promise<void> {
-    if (this.abandoned || (!this.running && this.queue.size === 0)) return Promise.resolve();
+    if (!this.running && this.queue.size === 0) return Promise.resolve();
     return new Promise((r) => this.idleWaiters.push(r));
   }
 
@@ -673,17 +679,6 @@ export class EditorSession {
     this.markGone();
     track(this.docId, this.idle());
     this.pump();
-  }
-
-  /**
-   * 일이 멈춰 버려 문서 보기를 내릴 때: 줄에 남은 것을 버린다. 앞선 일이 끝나지 않았으니 뒤의 것이 들어갈 자리를 모르고, 멈춘
-   * 일이 늦게 이어져도 문서를 고치지 않는다. 멈춘 일이 끝나기를 기다리지 않는다(`drained`에도 넣지 않는다).
-   */
-  abandon(): void {
-    this.queue.clear();
-    this.abandoned = this.disposed = true;
-    this.markGone();
-    this.flushIdle();
   }
 
   /** 쪽 그림이 그려지면 불린다. 그 수정 번호까지 들어간 글은 미리 보이기에서 뺀다. */
@@ -1270,7 +1265,7 @@ export class EditorSession {
     if (i.kind === 'tidy') return this.tidyUp().finally(i.done);
     const draft = this.disposed ? this.ghostDraft : this.draft;
     if (draft && !late) {
-      if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? await i.later : null) ?? i.text };
+      if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? await due(i.later) : null) ?? i.text };
       const step = draftStep(i);
       if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
       if (step === 'skip' || step === 'say' || (step === 'make' && !(await this.make(draft)))) {
@@ -1387,8 +1382,8 @@ export class EditorSession {
         return i.done?.(true);
       }
       case 'paste': {
-        // later는 줄에서 이 붙여넣기보다 앞선 복사 물음이 푸는 약속이라 여기서는 이미 풀려 있다.
-        const text = i.later ? ((await i.later) ?? i.text) : i.text;
+        // later는 앞선 복사의 글이나 읽는 중인 클립보드의 글이다. 부르는 쪽이 한도를 둔다.
+        const text = i.later ? ((await due(i.later)) ?? i.text) : i.text;
         if (text === '') return;
         return this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
       }
@@ -1654,7 +1649,7 @@ export class EditorSession {
 
   /** `piece`: 넣은 글을 종이가 그려질 때까지 미리 보인다(선택을 지우지 않은 넣기만. 붙은 모양 명령은 글을 옮기지 않는다). */
   private async edit(cmds: EditCmd[], typed?: string, piece = cmds.length === 1): Promise<void> {
-    if (cmds.length === 0 || this.abandoned) return;
+    if (cmds.length === 0) return;
     const upto = this.markSeq;
     const r = await this.send(cmds);
     if (this.disposed) return;

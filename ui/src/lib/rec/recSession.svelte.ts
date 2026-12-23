@@ -5,6 +5,7 @@
 // 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 패널에만 보이고, 사용자가 "요약하기"(E3)를 눌렀을 때만
 // 핵심부가 가려서 AI로 보낸다.
 import { BackendError, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail } from '../backend';
+import { copyText } from '../edit/copies';
 import type { DocId, LineEdit, RecEdited } from '../protocol';
 import { MODEL_TEXT } from '../settings/modelText';
 import { ModelState, type ModelBackend } from '../settings/modelState.svelte';
@@ -70,7 +71,7 @@ export interface RecOptions {
   /** 상태를 묻는 간격(밀리초). 기본 1초. */
   pollMs?: number;
   consent?: ConsentStore;
-  /** 클립보드에 쓰기. 기본은 `navigator.clipboard`. */
+  /** 클립보드에 쓰기. 기본은 앱의 복사 차례를 지나 `navigator.clipboard`. */
   writeClipboard?: (text: string) => Promise<void>;
   /** 음성 모델 상태. 앱은 설정 구역과 함께 쓰는 하나를 넘긴다. */
   model?: ModelState;
@@ -135,7 +136,7 @@ export class RecSession {
   ) {
     this.pollMs = opts.pollMs ?? 1000;
     this.consent = opts.consent ?? localConsentStore();
-    this.writeClipboard = opts.writeClipboard ?? ((t) => navigator.clipboard.writeText(t));
+    this.writeClipboard = opts.writeClipboard ?? copyText;
     this.ownModel = !opts.model;
     this.model = opts.model ?? new ModelState(backend);
     this.model.onready = () => void this.modelReady();

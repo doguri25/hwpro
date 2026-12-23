@@ -6,9 +6,12 @@ import type { DocTab } from '../docs/docs.svelte';
 import { drained, drainedAll } from '../edit/editor.svelte';
 import type { DocId } from '../protocol';
 
-/** 숨은 보기의 문서가 이만큼 아무 답도 없으면 멈춘 것으로 본다. */
+/** 문서가 이만큼 아무 답도 없으면 늦는 것으로 본다. */
 const STALL_MS = 30_000;
-export const STUCK_TEXT = '하던 일이 끝나지 않아 남은 일을 그만두었습니다. 문서를 확인해 주세요.';
+/** 숨은 문서의 일이 늦을 때의 알림. */
+export const STUCK_TEXT = '하던 일이 아직 끝나지 않았습니다. 끝나는 대로 이어서 합니다.';
+/** 되돌리기를 그만둔 까닭(닫기는 확인 카드가 묻는다). */
+export const LATE_TEXT = '하던 일이 아직 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.';
 
 /** 문서 보기(DocView)가 내놓는 것. */
 export interface LiveView {
@@ -16,8 +19,8 @@ export interface LiveView {
   atRest(): boolean;
   /** 하던 일을 다 하면 풀린다. */
   rest(): Promise<void>;
-  /** 남은 일을 버린다(멈춰 버렸다). */
-  abandon(): void;
+  /** 사용자가 시킨 일(고치기, 복사)이 남았다. 커서 옮기기만이면 false. */
+  owes(): boolean;
   /** 바꾸는 중인 사진을 그만둔다. */
   quitPictures(): void;
   settle(force?: boolean): Promise<void>;
@@ -40,10 +43,10 @@ export class DocViews<V extends LiveView> {
   /** 그릴 탭(탭 차례 그대로): 지금 탭과, 숨어서 남은 일을 하는 탭. */
   readonly shown: DocTab[] = $derived.by(() => this.store.tabs.filter((t) => drawable(t) && (t.docId === this.store.activeId || this.up.includes(t.docId))));
 
-  /** `onstuck`: 멈춰 버려 남은 일을 버렸다. */
+  /** `onlate`: 숨은 문서의 일이 늦는다(떠날 때마다 한 번). */
   constructor(
     private readonly store: { readonly tabs: DocTab[]; readonly activeId: DocId | null },
-    private readonly onstuck: (docId: DocId) => void,
+    private readonly onlate: (docId: DocId) => void,
     private readonly stallMs = STALL_MS,
   ) {
     $effect(() => {
@@ -83,6 +86,20 @@ export class DocViews<V extends LiveView> {
     });
   }
 
+  /**
+   * `p`가 끝나면 true. 그 문서가 `stallMs` 동안 아무 답도 하지 않으면 false. 핵심부는 문서마다 한 번에 한 일만 하므로(PDF 만들기는
+   * 1분을 넘기도 한다) false라고 멈춘 것은 아니다: 줄에 남은 일은 버리지 않는다.
+   */
+  private async ends(id: DocId, p: Promise<unknown>): Promise<boolean> {
+    for (;;) {
+      const was = this.answers.get(id);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<false>((r) => (timer = setTimeout(() => r(false), this.stallMs)));
+      const ended = await Promise.race([p.then(() => true as const), late]).finally(() => clearTimeout(timer));
+      if (ended || this.answers.get(id) === was) return ended;
+    }
+  }
+
   private async leave(id: DocId): Promise<void> {
     const v = this.live[id];
     if (!v || v.atRest()) return this.drop(id);
@@ -91,24 +108,12 @@ export class DocViews<V extends LiveView> {
     const h = { done, end: () => (this.hidden.delete(id), end()) };
     this.hidden.set(id, h);
     const over = Promise.race([v.rest().catch(() => {}), done]);
-    for (let was = this.answers.get(id); ; ) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<true>((r) => (timer = setTimeout(() => r(true), this.stallMs)));
-      const stopped = await Promise.race([over, late]);
-      clearTimeout(timer);
-      if (this.hidden.get(id) !== h) return; // 돌아왔거나 닫혔다
-      const now = this.answers.get(id);
-      if (stopped && now !== was) {
-        was = now;
-        continue;
-      }
-      if (stopped) {
-        v.abandon();
-        this.onstuck(id);
-      }
-      this.drop(id);
-      return h.end();
-    }
+    // 늦으면 한 번 알리고 계속 기다린다. 사용자가 시킨 일이 없으면(들렀다 떠났다) 말하지 않는다.
+    if (!(await this.ends(id, over)) && this.hidden.get(id) === h && v.owes()) this.onlate(id);
+    await over;
+    if (this.hidden.get(id) !== h) return; // 돌아왔거나 닫혔다
+    this.drop(id);
+    h.end();
   }
 
   private drop(id: DocId): void {
@@ -117,9 +122,16 @@ export class DocViews<V extends LiveView> {
 
   /**
    * 저장·닫기·되돌리기 전에: 그 문서의 화면 쪽 고침을 모두 핵심부에 보낸다. 보이는 문서면 조합을 확정하고 줄을 비우고, 숨어서
-   * 남은 일을 하는 문서면 다 하고 내려갈 때까지, 내려간 편집 세션이 있으면 그것이 다 보낼 때까지 기다린다.
+   * 남은 일을 하는 문서면 다 하고 내려갈 때까지, 내려간 편집 세션이 있으면 그것이 다 보낼 때까지 기다린다. `force`(닫기·되돌리기)는
+   * 문서가 한도까지 답하지 않으면 던진다: 닫기는 확인 카드로 묻고 되돌리기는 하지 않는다. 남은 일은 그대로 이어진다.
    */
   async settle(docId: DocId, force: boolean): Promise<void> {
+    const all = this.settled(docId, force);
+    if (force && !(await this.ends(docId, all))) throw new Error(LATE_TEXT);
+    return all;
+  }
+
+  private async settled(docId: DocId, force: boolean): Promise<void> {
     const h = this.hidden.get(docId);
     if (h) await h.done;
     await this.live[docId]?.settle(force);

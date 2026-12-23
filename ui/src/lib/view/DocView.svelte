@@ -925,9 +925,9 @@
     }
   }
 
-  /** 멈춰 버린 일과 남은 일을 버린다. */
-  export function abandon(): void {
-    editor?.abandon();
+  /** 사용자가 시킨 일이 남았다(새로 뜨며 커서를 놓는 것은 치지 않는다). */
+  export function owes(): boolean {
+    return !jobs.quiet || !!setups?.busy || !!editor?.owes;
   }
 
   /** 바꾸는 중인 사진을 그만둔다(앱 끝내기는 기다리지 않는다). 못 넣은 것은 알린다. */
