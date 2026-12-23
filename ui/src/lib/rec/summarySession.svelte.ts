@@ -100,6 +100,11 @@ export class SummarySession {
     return summaryErrorText(e.code, e.message);
   }
 
+  /** 받아 적은 글을 고쳤다. 보이던 요약은 그대로 두고 바뀌었다고만 적는다(스스로 다시 보내지 않는다). */
+  textChanged(recId: string): void {
+    if (this.resp && this.recId === recId) this.resp = { ...this.resp, stale: true };
+  }
+
   /** 기다리던 요약을 그만둔다. 보이던 요약이 있으면(다시 요약하던 중) 그것으로 돌아간다. */
   cancel(): void {
     if (!this.busy) return;

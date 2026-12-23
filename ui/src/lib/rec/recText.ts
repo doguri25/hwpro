@@ -1,5 +1,6 @@
 // 녹음 화면(첫 바퀴 E3a)의 화면 글. 사용자 말로: 무엇이 잘못됐고 어떻게 하면 되는지.
 import type { ErrorCode } from '../protocol';
+import { eulReul } from '../chrome/openText';
 
 export const REC_TEXT = {
   panelLabel: '녹음',
@@ -83,8 +84,34 @@ export const REC_TEXT = {
   playFailed: '소리를 틀지 못했습니다.',
   playHint: '이 줄부터 듣기. 다시 누르거나 Esc를 누르면 멈춥니다.',
   playBlocked: '녹음 중에는 들을 수 없습니다. 멈춘 뒤에 눌러 주세요.',
+  /** 받아 적은 글 고치기(R3b). */
+  lineHint: '이 줄부터 듣기. 두 번 누르거나 F2를 누르면 고칩니다.',
+  editLabel: (clock: string) => `${clock} 줄 고치기`,
+  /** 고치는 칸 아래의 글쇠 안내. */
+  editKeys: 'Enter 마치기 · Esc 그만두기',
+  editBusy: '받아 적기가 끝난 뒤에 고칠 수 있습니다.',
+  editMoved: '그사이 글이 바뀌어 고치지 못했습니다. 다시 고쳐 주세요.',
+  editFailed: '고친 글을 저장하지 못했습니다. 남은 공간을 확인하고 다시 해 주세요.',
+  /** 글을 모두 지운 줄. 줄은 남겨 두어 다시 고칠 수 있다. */
+  emptied: '지운 줄',
+  undo: '되돌리기',
+  fixUndone: '함께 바꾼 곳을 되돌렸습니다. 방금 고친 곳은 그대로입니다.',
+  /** "다시 받아 적기"를 처음 눌렀을 때: 고친 글이 있으면 한 번 묻는다. */
+  againLoses: '다시 받아 적으면 고친 글이 사라집니다. 그래도 하려면 한 번 더 누르세요.',
   playSource: (clock: string) => `${clock}부터 듣기`,
 } as const;
+
+/** 낱말 끝 글자에 받침이 있고 ㄹ이 아니면 "으로", 아니면 "로". */
+function ro(word: string): string {
+  const c = (word.codePointAt(word.length - 1) ?? 0) - 0xac00;
+  return c >= 0 && c <= 11171 && c % 28 !== 0 && c % 28 !== 8 ? '으로' : '로';
+}
+
+/** 고친 낱말의 알림: 여러 곳이면 몇 곳인지도 적는다. */
+export function fixText(f: { from: string; to: string; count: number }): string {
+  const what = f.count > 1 ? `'${f.from}' ${f.count}곳을` : `'${f.from}'${eulReul(f.from)}`;
+  return `${what} '${f.to}'${ro(f.to)} 고쳤습니다`;
+}
 
 export const REC_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   NO_MIC: '마이크를 쓸 수 없습니다. 마이크가 연결돼 있는지, 빛글에 마이크 권한이 있는지 확인해 주세요.',

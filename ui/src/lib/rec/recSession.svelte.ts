@@ -5,7 +5,7 @@
 // 소리는 화면으로 오지 않는다(핵심부가 받아 쓴다). 받아 적은 글은 패널에만 보이고, 사용자가 "요약하기"(E3)를 눌렀을 때만
 // 핵심부가 가려서 AI로 보낸다.
 import { BackendError, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail } from '../backend';
-import type { DocId } from '../protocol';
+import type { DocId, LineEdit, RecEdited } from '../protocol';
 import { MODEL_TEXT } from '../settings/modelText';
 import { ModelState, type ModelBackend } from '../settings/modelState.svelte';
 import { REC_TEXT, fmtClock, recStartErrorText } from './recText';
@@ -16,6 +16,16 @@ export interface RecBackend extends ModelBackend {
   recStatus(since?: number): Promise<RecStatus>;
   recTranscribe(recId: string): Promise<RecInfo>;
   recOpen(recId: string): Promise<RecOpened>;
+  recEdit(recId: string, edits: LineEdit[], spread: boolean): Promise<RecEdited>;
+}
+
+/** 방금 고친 낱말(R3b). `count`는 손수 고친 곳까지, `undo`는 함께 바뀐 곳만 되돌리는 고침. */
+export interface WordFix {
+  line: number;
+  from: string;
+  to: string;
+  count: number;
+  undo: LineEdit[];
 }
 
 /** 답의 단계. 옛 핵심부는 주지 않으므로 전사가 도는지와 줄 수로 어림한다. */
@@ -97,6 +107,14 @@ export class RecSession {
   opened = $state.raw<RecItem | null>(null);
   /** 모델 받기를 시작하지 못했다는 한 줄. */
   modelNote = $state('');
+  /** 방금 고친 낱말의 알림. 다음에 고치거나 때가 지나면 사라진다. */
+  fix = $state.raw<WordFix | null>(null);
+  /** 받아 적은 글을 고쳤다: 다시 받아 적으면 고친 글이 사라진다. */
+  edited = $state(false);
+  /** 글을 고쳤을 때(앱이 요약 카드에 알린다). */
+  onedit: ((recId: string) => void) | null = null;
+  /** 날고 있는 고침. 글을 쓰기(넣기·복사·요약) 전에 기다린다. */
+  saving: Promise<unknown> | null = null;
   readonly model: ModelState;
   private readonly ownModel: boolean;
 
@@ -148,7 +166,68 @@ export class RecSession {
 
   /** 받아 적은 글 전체(줄마다 한 줄). */
   get transcript(): string {
-    return this.lines.map((l) => l.text).join('\n');
+    return this.lines.map((l) => l.text).filter((t) => t !== '').join('\n');
+  }
+
+  /** 받아 적은 글을 고칠 수 있다: 멈췄고, 받아 적기와 바로잡기가 끝났다(바로잡은 글이 줄을 통째로 바꾸므로). */
+  get canEdit(): boolean {
+    return this.state === 'done' && !this.finishing && this.info !== null && this.lines.length > 0;
+  }
+
+  /** 아직 고칠 수 없는 까닭을 알린다. */
+  sayWhyNot(): void {
+    if (this.finishing) this.say(REC_TEXT.editBusy, 4000);
+  }
+
+  /** 한 줄을 고친다. `was`는 고치기 시작할 때 보던 글이다. 고친 것이 낱말이면 핵심부가 다른 줄의 같은 낱말도 바꾼다. */
+  async edit(line: number, was: string, text: string): Promise<boolean> {
+    if (!this.canEdit || !this.lines[line]) return false;
+    // 답을 기다리는 사이 옛 글이 비치지 않게 먼저 바꿔 둔다.
+    if (this.lines[line].text === was) this.lines = this.lines.map((l, i) => (i === line ? { ...l, text } : l));
+    const r = await this.send([{ line, was, text }], true);
+    if (!r) return false;
+    if (r !== 'left') this.fix = r.word && { ...r.word, line, undo: r.undo };
+    return true;
+  }
+
+  /** 함께 바뀐 곳만 되돌린다. 방금 손수 고친 곳은 남는다. */
+  async undoFix(): Promise<boolean> {
+    const undo = this.fix?.undo ?? [];
+    if (!this.canEdit || undo.length === 0) return false;
+    if (!(await this.send(undo, false))) return false;
+    this.fix = null;
+    this.say(REC_TEXT.fixUndone, 4000);
+    return true;
+  }
+
+  /** 고침을 보내고 답의 줄로 바꾼다. 못 했으면 알리고 저장된 글을 다시 읽는다. 그사이 다른 녹음으로 갔으면 `left`. */
+  private async send(edits: LineEdit[], spread: boolean): Promise<RecEdited | 'left' | null> {
+    const recId = this.info!.recId;
+    const turn = this.turn;
+    const run = this.backend.recEdit(recId, edits, spread);
+    const settled = run.catch(() => {});
+    this.saving = settled;
+    try {
+      const r = await run;
+      this.onedit?.(recId);
+      if (turn !== this.turn) return 'left';
+      this.edited = true;
+      this.setLines(r.lines);
+      return r;
+    } catch (e) {
+      const code = e instanceof BackendError ? e.code : undefined;
+      this.say(code === 'REC_BUSY' ? REC_TEXT.editBusy : code === 'BAD_ARGS' ? REC_TEXT.editMoved : REC_TEXT.editFailed, 6000);
+      const now = await this.backend.recOpen(recId).catch(() => null);
+      if (turn === this.turn) this.setLines(now?.lines ?? this.lines.map((l, i) => ({ ...l, text: edits.find((x) => x.line === i)?.was ?? l.text })));
+      return null;
+    } finally {
+      if (this.saving === settled) this.saving = null;
+    }
+  }
+
+  private setLines(lines: RecLine[]): void {
+    this.lines = lines;
+    if (this.info) this.info = { ...this.info, hasTranscript: this.transcript !== '' };
   }
 
   /** 녹음을 시작한다. 시작했으면 true. 오류는 사용자 말 한 줄로 알리고 false. */
@@ -205,6 +284,8 @@ export class RecSession {
     this.nowId = null;
     this.opened = null;
     this.modelNote = '';
+    this.fix = null;
+    this.edited = false;
   }
 
   /** 지난 녹음을 멈춘 상태로 연다. 녹음 중이면 열지 않는다. 열었으면 true. */
@@ -334,6 +415,8 @@ export class RecSession {
       }
     }
     if (turn !== this.turn) return false;
+    this.fix = null;
+    this.edited = false;
     this.stage = 'refine';
     this.heardMs = 0;
     this.finishing = true;
@@ -391,6 +474,7 @@ export class RecSession {
 
   /** 받아 적은 글 전체를 클립보드로. 글이 없으면 아무것도 하지 않는다. */
   async copy(): Promise<boolean> {
+    if (this.saving) await this.saving;
     const text = this.transcript;
     if (text === '') return false;
     try {

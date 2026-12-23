@@ -18,6 +18,7 @@ export const SUMMARY_TEXT = {
   owner: '담당',
   due: '기한',
   ungrounded: '근거를 찾지 못함',
+  stale: '글이 바뀌었습니다. 다시 요약할 수 있습니다.',
   skipped: (n: number) => `근거를 찾지 못한 항목 ${n}개는 넣지 않습니다.`,
   jump: (clock: string) => `받아 적은 글의 ${clock}로 가기`,
   moreSources: (n: number) => `외 ${n}곳`,

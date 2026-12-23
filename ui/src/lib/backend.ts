@@ -39,6 +39,8 @@ import {
   type PicInfo,
   type PicPutResult,
   type RecAudio,
+  type LineEdit,
+  type RecEdited,
   type Selection,
   type TextPos,
   type UpdateStatus,
@@ -124,6 +126,13 @@ export interface AppBackend extends Backend {
   recDelete(recId: string): Promise<void>;
   /** 녹음의 `fromMs`부터 `ms`(1~30000)만큼의 소리(`rec_audio`, 두 번째 바퀴 H1). 쓰는 중이면 `REC_BUSY`, 없으면 `NOT_FOUND`. */
   recAudio(recId: string, fromMs: number, ms: number): Promise<RecAudio>;
+  // ---- R3b 받아 적은 글 고치기와 낱말 목록 ----
+  /** 받아 적은 줄을 고쳐 저장한다(`rec_edit`). `spread`면 고친 낱말을 다른 줄에서도 바꾼다. 받아 적는 중이면 `REC_BUSY`, 그사이 달라졌으면 `BAD_ARGS`. */
+  recEdit(recId: string, edits: LineEdit[], spread: boolean): Promise<RecEdited>;
+  /** 낱말 목록(`rec_words`). 다음 받아 적기부터 쓴다. */
+  recWords(): Promise<string[]>;
+  /** 낱말 목록을 통째로 바꾼다(`rec_words_set`). 다듬은 목록을 준다. 200개나 한 낱말 40자를 넘으면 `BAD_ARGS`. */
+  recWordsSet(words: string[]): Promise<string[]>;
   // ---- 자동 업데이트 (파일 주소·경로는 오지 않는다) ----
   updateStatus(): Promise<UpdateStatus>;
   /** 사람이 누른 확인. 뒤에서 돌고 곧바로 답한다(새것이 있으면 받기까지). */
@@ -161,6 +170,8 @@ export interface RecSummary {
   summary: string;
   decisions: SummaryItem[];
   todos: SummaryTodo[];
+  /** 이 요약을 만든 뒤 받아 적은 글을 고쳤다. */
+  stale?: boolean;
 }
 
 /** `model_status`의 답(첫 바퀴 E2). */
@@ -480,6 +491,9 @@ export function createBackend(): AppBackend {
     recOpen: (recId: string) => call<RecOpened>('rec_open', { recId }),
     recDelete: async (recId: string) => void (await call('rec_delete', { recId })),
     recAudio: (recId: string, fromMs: number, ms: number) => call<RecAudio>('rec_audio', { recId, fromMs, ms }),
+    recEdit: (recId: string, edits: LineEdit[], spread: boolean) => call<RecEdited>('rec_edit', { recId, edits, spread }),
+    recWords: async () => (await call<{ words: string[] }>('rec_words', {})).words,
+    recWordsSet: async (words: string[]) => (await call<{ words: string[] }>('rec_words_set', { words })).words,
     // ---- 자동 업데이트 ----
     updateStatus: () => call<UpdateStatus>('update_status', {}),
     updateCheck: () => call<UpdateStatus>('update_check', {}),

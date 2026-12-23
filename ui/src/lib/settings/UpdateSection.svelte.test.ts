@@ -89,7 +89,7 @@ describe('설정의 업데이트 구역', () => {
     const cmd = parseCommand('/업데이트');
     expect(cmd).toEqual({ kind: 'update', arg: '' });
     expect(updateCommandItem().name).toBe('업데이트');
-    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(['key', 'model', 'update', 'wipe', 'licenses']);
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(['key', 'model', 'words', 'update', 'wipe', 'licenses']);
     const section = document.createElement('div');
     section.tabIndex = -1;
     section.dataset.testid = 'update-section';

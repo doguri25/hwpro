@@ -158,6 +158,7 @@
         </ul>
       {/if}
     </div>
+    {#if resp.stale}<p class="skip stale" role="status" data-testid="summary-stale">{SUMMARY_TEXT.stale}</p>{/if}
     {#if skipped > 0}<p class="skip" data-testid="summary-skip">{SUMMARY_TEXT.skipped(skipped)}</p>{/if}
     <div class="btns">
       <button class="btn first" disabled={inserting} onclick={() => void insert()}>{SUMMARY_TEXT.insert}</button>
@@ -186,6 +187,8 @@
   }
   /* 녹음 패널(줄어든 높이 236px)과 틈 10px을 남긴다. */
   .sum.with-panel { max-height: calc(100% - 196px - 246px); }
+  /* 패널에 고친 낱말의 알림이 있으면 패널이 그만큼 커진다. */
+  :global(.rec.noted) ~ .sum.with-panel { max-height: calc(100% - 196px - 290px); }
   .sum:focus { outline: none; }
   .sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--sub); }
@@ -205,7 +208,8 @@
   button.src { all: unset; display: inline-block; box-sizing: border-box; margin-right: 3px; padding: 0 6px; height: 19px; line-height: 19px; border-radius: 7px; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; background: var(--inset); color: var(--accent); cursor: pointer; }
   .src.plain { background: none; padding: 0; color: var(--sub); }
   .none { font-size: 11.5px; padding: 0 6px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--keycap); white-space: nowrap; }
-  .skip { margin: 0; font-size: 12px; line-height: 1.4; color: var(--sub); }
+  .skip { margin: 0; word-break: keep-all; font-size: 12px; line-height: 1.4; color: var(--sub); }
+  .stale { color: var(--text); font-weight: 700; }
   .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: none; }
   .btn {
     all: unset;
@@ -226,5 +230,6 @@
   @media (max-width: 1239px) {
     .sum { top: auto; bottom: 110px; width: 240px; max-height: min(420px, calc(100% - 194px)); }
     .sum.with-panel { bottom: 290px; max-height: calc(100% - 374px); }
+    :global(.rec.noted) ~ .sum.with-panel { bottom: 356px; max-height: calc(100% - 440px); }
   }
 </style>

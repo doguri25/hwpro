@@ -416,3 +416,77 @@ test('record_model_download_stops_and_resumes', async ({ page, request, theme })
   await expect(section.getByRole('button', { name: /이어 받기 · 219MB 남음/ })).toBeVisible();
   await shot(page, `model-settings-${theme}`);
 });
+
+// R3b: 지난 녹음의 줄을 두 번 눌러 고치면 다른 줄의 같은 낱말도 바뀌고, 되돌리면 방금 고친 곳만 남는다. 낱말 목록은 누를 때만 는다.
+test('record_line_edit_spreads_undoes_and_keeps_word', async ({ page, request, theme }) => {
+  await cmd(request, 'rec_words_set', { words: ['늘봄학교'] });
+  const path = await workCopy(request, 'four-pages.hwpx', `recedit-${theme}`);
+  await openForEdit(page, theme, path);
+  await bar(page).fill('/녹음');
+  await bar(page).press('Enter');
+  const panel = recPanel(page);
+  await expect(panel.locator('.line').nth(1)).toBeVisible({ timeout: 20_000 });
+  // 받아 적는 중에는 고칠 수 없다(핵심부도 거절한다).
+  await expect(panel.locator('button.line').first()).toBeDisabled();
+  await panel.getByRole('button', { name: '멈추기' }).click();
+  await expect(panel.getByTestId('rec-saved')).toBeVisible();
+  await expect(panel.getByTestId('rec-finishing')).toHaveCount(0, { timeout: 30_000 });
+  await panel.getByRole('button', { name: /닫기/ }).click();
+
+  // 가짜 전사기는 늘 같은 글을 내므로 잘못 받아 적은 낱말을 심어 둔다.
+  const [{ docId }] = await cmd<{ docId: string }[]>(request, 'doc_list');
+  const [{ recId }] = await cmd<{ recId: string }[]>(request, 'rec_list', { docId });
+  type Lines = { lines: { text: string }[] };
+  const heard = (await cmd<Lines>(request, 'rec_open', { recId })).lines.map((l) => l.text);
+  const wrong = heard.map((t, i) => (i === 0 ? `행전실에서 ${t}` : i === 1 ? `${t.slice(0, 3)} 행전실과 정한 ${t.slice(4)}` : t));
+  await cmd(request, 'rec_edit', { recId, edits: wrong.map((text, line) => ({ line, was: heard[line], text })), spread: false });
+  const right = wrong.map((t) => t.replace('행전실', '행정실'));
+  const stored = async () => (await cmd<Lines>(request, 'rec_open', { recId })).lines.map((l) => l.text);
+
+  await bar(page).fill('/녹음목록');
+  await bar(page).press('Enter');
+  await expect(page.getByTestId('rec-list').locator('button.item').first()).toBeFocused();
+  await page.keyboard.press('Enter');
+  const texts = panel.locator('.line .x');
+  await expect(texts).toHaveText(wrong);
+
+  // 한 번 누르면 듣기, 두 번 누르면 소리 없이 고치기. 누른 글자 자리에 커서가 선다.
+  let played = 0;
+  page.on('request', (r) => void (r.url().endsWith('/cmd/rec_audio') && played++));
+  const x = (await texts.first().boundingBox())!;
+  await page.mouse.dblclick(x.x + 27, x.y + 10);
+  const field = panel.getByRole('textbox', { name: /줄 고치기/ });
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((t: HTMLTextAreaElement) => t.selectionStart)).toBe(2);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('정');
+  await shot(page, `r3b-edit-${theme}`);
+  await field.press('Enter');
+  await expect(texts).toHaveText(right);
+  const note = panel.getByTestId('rec-fix');
+  await expect(note.getByRole('status')).toHaveText("'행전실' 2곳을 '행정실'로 고쳤습니다");
+  await expect(panel.locator('button.line').first()).toBeFocused();
+  await expect(note.getByRole('button', { name: '낱말 목록에 넣기' })).toBeVisible();
+  await shot(page, `r3b-fix-${theme}`);
+  expect(played, '두 번 누르기는 소리를 켜지 않는다').toBe(0);
+  expect(await stored()).toEqual(right);
+
+  await note.getByRole('button', { name: '낱말 목록에 넣기' }).click();
+  await expect(note.getByRole('status')).toContainText('낱말 목록에 넣었습니다');
+  await note.getByRole('button', { name: '되돌리기' }).click();
+  await expect(texts).toHaveText([right[0], ...wrong.slice(1)]);
+  await expect(note).toHaveCount(0);
+  await expect.poll(stored).toEqual([right[0], ...wrong.slice(1)]);
+
+  // `/낱말`: 적으면 단추 없이 저장된다.
+  await bar(page).fill('/낱말');
+  await bar(page).press('Enter');
+  const words = page.getByRole('textbox', { name: '자주 나오는 낱말' });
+  await expect(words).toBeFocused();
+  await expect(words).toHaveValue('늘봄학교\n행정실');
+  await words.press('Control+End');
+  await page.keyboard.type('\n김가온');
+  await expect.poll(async () => (await cmd<{ words: string[] }>(request, 'rec_words')).words).toEqual(['늘봄학교', '행정실', '김가온']);
+  await shot(page, `r3b-words-${theme}`);
+  await cmd(request, 'rec_words_set', { words: [] });
+});

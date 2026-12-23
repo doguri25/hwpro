@@ -49,6 +49,7 @@ describe('기능 명령 읽기', () => {
       ['/녹음', 'record'],
       ['/요약', 'summary'],
       ['/음성모델', 'voiceModel'],
+      ['/낱말', 'words'],
       ['/녹음목록', 'recordings'],
       ['/쪽나누기', 'pageBreak'],
       ['/쪽번호', 'pageNumber'],
@@ -357,6 +358,18 @@ describe('runFeature', () => {
     expect(said).toEqual([]);
     expect(modelDownload).not.toHaveBeenCalled();
     expect(await runFeature({ kind: 'voiceModel', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
+  });
+
+  test('/낱말은 설정 섬의 "녹음 낱말" 칸에 초점을 둔다(R3b)', async () => {
+    const { c, layer } = ctx();
+    document.body.innerHTML = '<div data-testid="words-section"><textarea disabled></textarea></div>';
+    const field = document.querySelector('textarea')!;
+    setTimeout(() => (field.disabled = false), 30); // 목록을 읽은 뒤에 풀린다
+    expect(await runFeature({ kind: 'words', arg: '' }, c)).toBe(true);
+    expect(layer.opened).toBe(1);
+    expect(document.activeElement).toBe(field);
+    document.body.innerHTML = '';
+    expect(await runFeature({ kind: 'words', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
   });
 
   test('/모두제거는 설정 섬을 열기만 하고 지우지 않는다(A3)', async () => {

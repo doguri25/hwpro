@@ -571,6 +571,7 @@
   const recStarting = $derived(rec.state === 'starting' || docWait !== null);
   // 첫 바퀴 E3 녹음 요약: 사용자가 누를 때만 보낸다. 카드는 FeatureLayer가 그린다.
   const summary = new SummarySession(backend, (text, ms) => say(text, ms));
+  rec.onedit = (recId) => summary.textChanged(recId);
   // 두 번째 바퀴 H1: 받아 적은 줄·요약 근거를 눌러 듣기. 녹음 중에는 틀지 않는다.
   const player = new RecPlayer(backend, (text, ms) => say(text, ms), { blocked: () => rec.recording || rec.state === 'starting' });
 

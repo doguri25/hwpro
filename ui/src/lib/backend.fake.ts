@@ -32,7 +32,9 @@ import {
   type NewDocFormat,
 } from './protocol';
 import type {
+  LineEdit,
   RecAudio,
+  RecEdited,
   DiffKind,
   DiffMark,
   HistoryDiff,
@@ -3773,6 +3775,50 @@ export class FakeBackend implements AppBackend {
     this.recDone = this.recDone.filter((x) => x.recId !== recId);
     this.recTexts.delete(recId);
     this.recSummed.delete(recId);
+  }
+
+  // ---- R3b 받아 적은 글 고치기: 낱말을 찾는 규칙은 핵심부에만 있다. 시험은 `recWord`로 무슨 낱말인지 알려 준다. ----
+  /** 시험 손잡이: 고친 낱말. 있으면 다른 줄의 `from`도 바꾼다. */
+  recWord: { from: string; to: string } | null = null;
+  /** 시험 손잡이: 다음 `recEdit` 하나를 이 코드로 거절한다. */
+  recEditRejects: ErrorCode[] = [];
+  words: string[] = [];
+
+  async recEdit(recId: string, edits: LineEdit[], spread: boolean): Promise<RecEdited> {
+    this.record('rec_edit', { recId, edits, spread });
+    const reject = this.recEditRejects.shift();
+    if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+    if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
+    const lines = (this.recTexts.get(recId) ?? []).map((l) => ({ ...l }));
+    const hit = edits.filter((e) => lines[e.line]?.text === e.was);
+    if (hit.length === 0) throw fail('BAD_ARGS');
+    for (const e of hit) lines[e.line].text = e.text;
+    const word = spread ? this.recWord : null;
+    const undo: LineEdit[] = [];
+    let count = 1;
+    for (const [line, l] of lines.entries()) {
+      if (!word || !l.text.includes(word.from)) continue;
+      count += l.text.split(word.from).length - 1;
+      const text = l.text;
+      l.text = text.replaceAll(word.from, word.to);
+      undo.push({ line, was: l.text, text });
+    }
+    this.recTexts.set(recId, lines);
+    if (this.recShown === recId) this.replaceRecLines(lines);
+    return { recId, lines: lines.map((l) => ({ ...l })), word: word && { ...word, count }, undo };
+  }
+
+  async recWords(): Promise<string[]> {
+    this.record('rec_words', {});
+    return [...this.words];
+  }
+
+  async recWordsSet(words: string[]): Promise<string[]> {
+    this.record('rec_words_set', { words });
+    const next = [...new Set(words.map((w) => w.trim()).filter((w) => w !== ''))];
+    if (next.length > 200 || next.some((w) => Array.from(w).length > 40)) throw fail('BAD_ARGS');
+    this.words = next;
+    return [...next];
   }
 
   /** 시험 손잡이: 다음 `recAudio`를 이 코드로 거절한다. */

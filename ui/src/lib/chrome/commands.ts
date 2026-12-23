@@ -10,6 +10,7 @@ import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
+import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
 import { TABLE_COMMANDS, isTableCmdName, tableItemId, type TableGroup } from '../table/tableCmds';
@@ -27,7 +28,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'check' | 'update';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'check' | 'update' | 'words';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -42,6 +43,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   녹음목록: 'recordings',
   요약: 'summary',
   음성모델: 'voiceModel',
+  낱말: 'words',
   쪽나누기: 'pageBreak',
   쪽번호: 'pageNumber',
   용지: 'pageSetup',
@@ -166,11 +168,12 @@ export function historyCommandItems(): CommandItem[] {
   return [{ id: 'history', name: HISTORY_TEXT.commandName, hint: HISTORY_TEXT.commandHint }];
 }
 
-/** 명령 목록의 녹음 줄(`/녹음`·`/녹음목록`). 문서를 고치지 않으므로 늘 켜져 있다. */
+/** 명령 목록의 녹음 줄(`/녹음`·`/녹음목록`·`/낱말`). 문서를 고치지 않으므로 늘 켜져 있다. */
 export function recCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
   return [
     { id: 'record', name: '녹음', hint: REC_TEXT.commandHint, keys: keysFor(REC_TEXT.barKeys, opts.mac ?? false) },
     { id: 'recordings', name: '녹음목록', hint: REC_TEXT.listCommandHint },
+    { id: 'words', name: '낱말', hint: WORDS_TEXT.commandHint },
   ];
 }
 

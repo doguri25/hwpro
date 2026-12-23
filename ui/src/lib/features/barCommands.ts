@@ -1,4 +1,4 @@
-// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/검사`·`/업데이트`)과
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/업데이트`)과
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
@@ -194,6 +194,18 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       const section = document.querySelector<HTMLElement>('[data-testid="model-section"]');
       section?.scrollIntoView?.({ block: 'nearest' });
       section?.focus({ preventScroll: true });
+      return true;
+    }
+    case 'words': {
+      // R3b: 설정 섬을 열고 "녹음 낱말" 칸에 초점을 둔다. 칸은 목록을 읽은 뒤에 풀리므로 그때까지 잠깐 기다린다.
+      if (!ctx.layer) return false;
+      ctx.layer.openSettings();
+      await tick();
+      const section = document.querySelector<HTMLElement>('[data-testid="words-section"]');
+      section?.scrollIntoView?.({ block: 'nearest' });
+      const field = section?.querySelector('textarea');
+      for (let i = 0; field?.disabled && i < 40; i++) await new Promise((r) => setTimeout(r, 25));
+      field?.focus({ preventScroll: true });
       return true;
     }
     case 'update': {
