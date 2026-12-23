@@ -777,11 +777,12 @@ export class EditorSession {
 
   /**
    * 핵심부가 준 네모로 만든 커서. `zone`을 따로 주지 않으면 네모에 붙은 것(`docCaret`의 답)이고, 네모가 없어 모르면 같은 글
-   * 목록의 앞 커서를 따른다. `after`는 `Caret.after`다.
+   * 목록이나 같은 머리말의 앞 커서를 따른다. `after`는 `Caret.after`다.
    */
   private caretFrom(pos: TextPos, at: CaretAt | null, zone: CaretZone | undefined = at?.zone, after?: number): Caret {
     const had = this.caret;
-    if (!at && !zone && had && sameList(had.pos, pos)) zone = had.zone;
+    const near = !!had && (sameList(had.pos, pos) || (had.zone !== undefined && had.zone !== 'footnote' && sameMargin(had.pos, pos)));
+    if (!at && !zone && near) zone = had.zone;
     const rect = at?.zone ? { page: at.page, x: at.x, y: at.y, height: at.height } : at;
     return { pos, rect, ...(zone ? { zone } : {}), ...(after === undefined ? {} : { after }) };
   }

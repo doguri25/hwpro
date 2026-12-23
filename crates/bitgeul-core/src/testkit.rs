@@ -1754,9 +1754,30 @@ pub fn odd_cell_note_fixture(hwpx: bool, host: bool) -> Vec<u8> {
 /// `margin_table_fixture`(hwpx)의 머리말 글 끝과 머리말 표의 칸 2 글 끝에 글자처럼 놓인 그림을 넣고, 그 `pic`의 자식 차례를 한/글처럼
 /// 바꾼 문서. rhwp는 차례를 자기 것으로 다시 쓰므로 머리말이 하위 나무째로는 같지 않다.
 pub fn margin_picture_fixture() -> Vec<u8> {
+    margin_objects(false)
+}
+
+/// `margin_picture_fixture`의 머리말 글 끝에 글자처럼 놓인 글상자(글 "상자 글")를 하나 더 넣은 문서. 글상자와 머리말 표의 칸에는 줄 배치도
+/// 적힌다.
+pub fn margin_box_fixture() -> Vec<u8> {
+    margin_objects(true)
+}
+
+fn margin_objects(boxed: bool) -> Vec<u8> {
     use rhwp::model::control::Control;
 
     let mut doc = DocumentCore::from_bytes(&margin_table_fixture(true)).expect("열기");
+    let shape = boxed.then(|| {
+        let mut d = blank();
+        d.create_shape_control_native(0, 0, 0, 6000, 2000, 0, 0, true, "TopAndBottom", "textbox", false, false, &[]).expect("글상자");
+        let found = d.document().sections[0].paragraphs.iter().flat_map(|p| &p.controls).find(|c| matches!(c, Control::Shape(_))).cloned();
+        let Some(Control::Shape(mut s)) = found else { panic!("글상자") };
+        let text = s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자 글");
+        let first = &mut text.paragraphs[0];
+        first.insert_text_at(0, "상자 글");
+        first.line_segs.iter_mut().for_each(|l| l.tag &= !(1 << 31));
+        s
+    });
     put_picture(&mut doc, 2, 0, &[]);
     let sec = &mut doc.document_mut().sections[0];
     sec.raw_stream = None;
@@ -1774,6 +1795,12 @@ pub fn margin_picture_fixture() -> Vec<u8> {
             p.char_count += 8;
         };
         put(&mut h.paragraphs[0], 1000);
+        if let Some(s) = &shape {
+            let p = &mut h.paragraphs[0];
+            p.controls.push(Control::Shape(s.clone()));
+            p.ctrl_data_records.push(None);
+            p.char_count += 8;
+        }
         for c in &mut h.paragraphs[1].controls {
             if let Control::Table(t) = c {
                 put(&mut t.cells[2].paragraphs[0], 1200);
@@ -1781,6 +1808,21 @@ pub fn margin_picture_fixture() -> Vec<u8> {
         }
     }
     doc.refresh_section_native(0).expect("다시 조판");
+    if boxed {
+        let header = doc.document().sections[0].paragraphs[0].controls.iter().position(|c| matches!(c, Control::Header(_))).expect("머리말");
+        for cell in 0..6 {
+            // 빈 글을 넣어 칸의 줄을 잰다.
+            doc.insert_text_in_cell_by_path(0, 0, &[(header, 0, 1), (0, cell, 0)], 0, "").expect("칸 줄 재기");
+        }
+        let sec = &mut doc.document_mut().sections[0];
+        let heads = sec.paragraphs[0].controls.iter_mut().filter_map(|c| if let Control::Header(h) = c { Some(h) } else { None });
+        for c in heads.flat_map(|h| &mut h.paragraphs[1].controls) {
+            let Control::Table(t) = c else { continue };
+            for l in t.cells.iter_mut().flat_map(|c| &mut c.paragraphs).flat_map(|p| &mut p.line_segs) {
+                l.tag &= !(1 << 31);
+            }
+        }
+    }
     let o = doc.export_hwpx_native().expect("hwpx 내보내기");
     rewrite_hwpx_section0(&o, |x, pfx| {
         let end = x.find(&format!("</{pfx}:header>")).expect("머리말 끝");

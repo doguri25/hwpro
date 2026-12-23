@@ -309,8 +309,48 @@ fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
     })
 }
 
+/// 머리말·꼬리말 표의 칸이면 줄 배치 없이 받은 문단들의 줄을 재어 둔 채로 `f`를 한다. rhwp는 칸의 문단 하나를 고치면 그 아래 문단들의
+/// 자리를 다시 세는데, 줄이 없는 문단은 높이 0으로 센다. 그러면 아래 문단이 위로 올라와 겹치고 그 값이 저장된다. 다 하면 `touched`(고치는
+/// 문단들. 순서대로) 밖의 문단은 도로 비운다. 본문 표의 칸은 rhwp가 열 때 줄을 채운다.
+fn with_lines<T>(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    touched: &[usize],
+    f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let old: Vec<_> = match place_at(core, at) {
+        Some(Place::MarginCell) => zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(),
+        _ => Vec::new(),
+    };
+    let bare = |i: usize| old.get(i).is_some_and(Vec::is_empty);
+    if old.len() < 2 || !(0..old.len()).any(bare) {
+        return f(core);
+    }
+    for i in (0..old.len()).filter(|&i| bare(i)) {
+        core.insert_text_in_cell_by_path(at.section as usize, at.para as usize, &path_of(&spot(at, i, 0)), 0, "").map_err(failed("칸의 줄 재기"))?;
+    }
+    // 재는 동안에도 아래 문단이 밀리므로 받은 줄은 받은 값으로 되돌려 놓고 시작한다.
+    for (p, l) in paras_mut(core, at)?.iter_mut().zip(&old).filter(|(_, l)| !l.is_empty()) {
+        p.line_segs.clone_from(l);
+    }
+    let out = f(core)?;
+    let paras = paras_mut(core, at)?;
+    // 고친 문단 아래는 늘거나 준 문단만큼 밀렸다.
+    let (n, last) = (paras.len(), touched.last().copied().unwrap_or(0));
+    for i in (0..old.len()).filter(|&i| bare(i) && !touched.contains(&i)) {
+        if let Some(p) = paras.get_mut(if i < last { i } else { i + n - old.len() }) {
+            page_fit::clear_lines(p);
+        }
+    }
+    Ok(out)
+}
+
 /// 글을 넣는다(조합도 이것을 부른다). 빈 글이면 글은 그대로 두고 그 문단의 줄만 다시 잰다.
 pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+    with_lines(core, at, &[leaf(at)], |core| insert_lined(core, at, text))
+}
+
+fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
     match place_at(core, at).ok_or_else(EngineError::bad_position)? {
         Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
@@ -368,12 +408,10 @@ pub(crate) fn restyle(
     let at = &targets.first().ok_or_else(EngineError::bad_position)?.pos;
     let save = ParasSave::of(core, at)?;
     edit::touch(core, journal, at.section)?;
+    let work: Vec<_> = targets.iter().zip(jobs).filter_map(|(t, json)| Some((t, json.as_ref()?))).collect();
+    let touched: Vec<usize> = work.iter().map(|(t, _)| leaf(&t.pos)).collect();
     let mut run = || {
-        for (t, json) in targets.iter().zip(jobs) {
-            if let Some(json) = json {
-                format_one(core, cmd, t, json)?;
-            }
-        }
+        with_lines(core, at, &touched, |core| work.iter().try_for_each(|(t, json)| format_one(core, cmd, t, json)))?;
         if save.same_shapes(core, at)? {
             // 모양은 같아도 줄은 다시 쟀을 수 있다.
             save.put(core)?;
@@ -441,8 +479,19 @@ fn note_chars(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: 
     Ok(())
 }
 
-/// 문서를 고치고 결과 커서를 돌려준다. `insert`로 끝나지 않는 갈래는 `as_saved`를 스스로 부른다.
+/// 문서를 고치고 결과 커서를 돌려준다.
 fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
+    let p = leaf(at);
+    let touched: Vec<usize> = match cmd {
+        EditCmd::DeleteRange { to, .. } => (p..=leaf(to)).collect(),
+        EditCmd::JoinWithPrevious { .. } => (p.saturating_sub(1)..=p).collect(),
+        _ => vec![p],
+    };
+    with_lines(core, at, &touched, |core| change_lined(core, at, cmd))
+}
+
+/// `insert`로 끝나지 않는 갈래는 `as_saved`를 스스로 부른다.
+fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
     let place = place_at(core, at).ok_or_else(EngineError::bad_position)?;
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
     match cmd {

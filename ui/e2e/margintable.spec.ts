@@ -111,12 +111,14 @@ test('표의 줄과 칸은 고치지 않고 까닭을 말하고, 띠의 지우�
   const before = (await inspectFile(request, path)).sha256;
   await press(page, '머', 1, true);
   await expect(band(page)).toBeVisible();
-  const why = '머리말·꼬리말에 든 표는 아직 칸의 글과 모양만 고칠 수 있습니다';
+  const why = '머리말·꼬리말에 든 표는 아직 칸에 든 글과 그 글자·문단 모양만 고칠 수 있습니다';
   await page.keyboard.press('Control+Enter');
   await expect(notice(page)).toContainText(why);
-  await bar(page).fill('/줄아래');
-  await bar(page).press('Enter');
-  await expect(notice(page)).toContainText(why);
+  for (const line of ['/줄아래', '/배경 노랑']) {
+    await bar(page).fill(line);
+    await bar(page).press('Enter');
+    await expect(notice(page)).toContainText(why);
+  }
   expect((await inspectFile(request, path)).sha256).toBe(before);
   await page.getByRole('group', { name: '머리말 정리' }).getByRole('button', { name: '지우기' }).click();
   await expect(band(page)).toHaveCount(0);

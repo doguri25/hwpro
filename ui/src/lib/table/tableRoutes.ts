@@ -206,6 +206,8 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
   const done = (p: Promise<unknown> = Promise.resolve()) => p.then(() => {});
   // 머리말·꼬리말에 놓인 표: Tab만 듣고 나머지는 까닭을 말한다.
   if (ed.inMarginCell && it.kind !== 'nextCell' && it.kind !== 'prevCell') {
+    // 앞서 누른 Esc 따위로 나가는 중일 수 있다: 받지 않으면 쪽 나누기로 가서 제 차례의 커서로 정해진다.
+    if (it.kind === 'insertRowBelow' && !ed.quiet) return false;
     host.say(ZONE_TEXT.tableShape);
     return done();
   }

@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_LIST_HEADER};
-use bitgeul_core::preserve::{merge, note_format_walk, note_walk, text_walk, verify, verify_units, PreserveOptions};
+use bitgeul_core::preserve::{merge, note_format_walk, note_walk, text_walk, verify, verify_units, PreserveOptions, VerifyFailure};
 use bitgeul_core::protocol::{
     Align, CaretZone, CellStep, CharProps, EditCmd, EditResult, ErrorCode, MarginKind, Motion, ParaProps, PicRef, TextPos, ZoneField,
 };
-use bitgeul_core::testkit::{inner_first_para, lock_paras, margin_picture_fixture, margin_table_fixture};
+use bitgeul_core::testkit::{inner_first_para, lock_paras, margin_box_fixture, margin_picture_fixture, margin_table_fixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::table::Table;
@@ -330,6 +330,78 @@ fn pictures_in_a_header_stay_the_original() {
     assert_eq!(save(&mut e2), o);
 }
 
+/// 구역 XML과, 그것을 바꿔 다시 묶은 파일.
+fn section_xml(file: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).expect("zip");
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("Contents/section0.xml").expect("구역"), &mut xml).expect("읽기");
+    xml
+}
+
+fn with_section_xml(file: &[u8], xml: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).expect("zip");
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let f = zip.by_index_raw(i).expect("항목");
+        if f.name().expect("이름") == "Contents/section0.xml" {
+            w.start_file("Contents/section0.xml", zip::write::SimpleFileOptions::default()).expect("항목");
+            std::io::Write::write_all(&mut w, xml.as_bytes()).expect("쓰기");
+        } else {
+            w.raw_copy_file(f).expect("옮기기");
+        }
+    }
+    w.finish().expect("끝").into_inner()
+}
+
+/// 문단의 이름공간 접두어가 `hp`가 아닌 문서에서도 글상자와 그림이 든 머리말을 고쳐 저장한다. 개체의 줄 배치가 정말 다르면 독립 검사가
+/// 잡는 것은 접두어와 상관없다.
+#[test]
+fn objects_in_a_header_are_compared_without_the_prefix() {
+    let hp = inner_first_para(margin_box_fixture(), true);
+    let ns1 = with_section_xml(&hp, &section_xml(&hp).replace("xmlns:hp=", "xmlns:ns1=").replace("<hp:", "<ns1:").replace("</hp:", "</ns1:"));
+    for (o, pfx) in [(hp, "hp"), (ns1, "ns1")] {
+        let objects = |xml: &str| -> Vec<String> {
+            let head = &xml[..xml.find(&format!("</{pfx}:header>")).expect("머리말")];
+            let part = |tag: &str| -> Vec<String> {
+                let (from, to) = (format!("<{pfx}:{tag} "), format!("</{pfx}:{tag}>"));
+                head.split(&from).skip(1).map(|x| x[..x.find(&to).expect("끝")].to_string()).collect()
+            };
+            [part("pic"), part("rect")].concat()
+        };
+        let was = objects(&section_xml(&o));
+        assert_eq!(was.len(), 3, "{pfx}");
+        assert!(was[2].contains(":linesegarray>"), "{pfx}: 글상자에 줄 배치가 있다");
+        let e = open(&o);
+        let own = TextPos { offset: 1, cell: vec![at(&e, true, 0, 0, 0).cell[0]].into_iter().map(|s| CellStep { para: 0, ..s }).collect(), ..at(&e, true, 0, 0, 0) };
+        for (what, to) in [("칸 글", at(&e, true, 3, 0, 1)), ("머리말 글", own)] {
+            let mut e = open(&o);
+            e.apply(&[insert(to, "가나")], 0).expect(what);
+            let snap = e.export_for_save().expect("내보내기");
+            let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+            let xml = section_xml(&out);
+            assert_eq!(verify_units(&snap.base, &out, &snap.r1, &snap.journal), Ok(()), "{pfx} {what}: 단위 검사");
+            verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
+            assert_eq!(objects(&xml), was, "{pfx} {what}: 개체는 받은 바이트");
+            assert!(pfx == "hp" || !xml.contains("<hp:"), "{pfx} {what}: 받은 접두어");
+            assert_eq!(walks(&open(&out)), walks(&e), "{pfx} {what}: 저장본");
+            // 줄 배치의 값이 정말 다르면 여전히 거절한다: 고치는 동안 달라진 글상자(R1), 병합본에서 손대지 않은 칸.
+            let refused = Err(VerifyFailure::Outside { section: 0, unit: 0 });
+            let spoil = |file: &[u8], after: &str| {
+                let x = section_xml(file);
+                let from = x.find(after).expect(after);
+                let v = from + x[from..].find("vertsize=\"").expect("줄 높이") + 10;
+                with_section_xml(file, &format!("{}7{}", &x[..v], &x[v..]))
+            };
+            let r1 = spoil(&snap.r1, "<hp:rect ");
+            assert_eq!(verify_units(&snap.base, &out, &r1, &snap.journal), refused, "{pfx} {what}: 값이 다른 글상자 줄 배치");
+            let x = spoil(&out, "머12<");
+            assert_eq!(verify_units(&snap.base, &x, &snap.r1, &snap.journal), refused, "{pfx} {what}: 값이 다른 칸 줄 배치");
+            undo(&mut e);
+            assert_eq!(save(&mut e), o, "{pfx} {what}: 되돌리기");
+        }
+    }
+}
+
 // ---- 커서 ----
 
 /// 모든 칸의 모든 글자 자리에 커서가 서고, 그 네모를 누르면 그 자리로 돌아온다. 이동과 선택은 칸을 넘지 않는다.
@@ -396,6 +468,191 @@ fn carets_stand_in_every_cell() {
             }
             assert_eq!(e.select(&own, &top).expect(&what).focus.cell, own.cell, "{what}");
         }
+    }
+}
+
+/// 머리말 표의 칸 1에 글 "가나"·"다라"·"마바"인 문단 셋(한 줄씩, 위 맞춤)을 두고 `lined`인 문단에만 줄 배치를 남긴 문서.
+fn mixed_lines(hwpx: bool, lined: [bool; 3]) -> Vec<u8> {
+    let o = fixture(hwpx);
+    let to = at(&open(&o), true, 1, 0, 0);
+    let path = |para: usize| -> Vec<(usize, usize, usize)> {
+        to.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).take(1).chain([(to.cell[1].control as usize, 1, para)]).collect()
+    };
+    let mut core = DocumentCore::from_bytes(&o).expect("열기");
+    let cell = |core: &mut DocumentCore, f: &mut dyn FnMut(&mut rhwp::model::table::Cell)| {
+        let sec = &mut core.document_mut().sections[0];
+        sec.raw_stream = None;
+        let Control::Header(h) = &mut sec.paragraphs[0].controls[to.cell[0].control as usize] else { panic!("머리말") };
+        let Control::Table(t) = &mut h.paragraphs[to.cell[0].para as usize].controls[to.cell[1].control as usize] else { panic!("표") };
+        f(&mut t.cells[1]);
+    };
+    cell(&mut core, &mut |c| {
+        c.vertical_align = rhwp::model::table::VerticalAlign::Top;
+        c.paragraphs = vec![c.paragraphs[0].clone(); 3];
+        c.paragraphs.iter_mut().zip(["가나", "다라", "마바"]).for_each(|(p, t)| {
+            p.delete_text_at(0, p.text.chars().count());
+            p.insert_text_at(0, t);
+        });
+    });
+    for para in 0..3 {
+        core.insert_text_in_cell_by_path(0, 0, &path(para), 0, "").expect("줄 재기");
+    }
+    cell(&mut core, &mut |c| {
+        for (p, on) in c.paragraphs.iter_mut().zip(lined) {
+            p.line_segs.iter_mut().for_each(|l| l.tag &= !(1 << 31));
+            if !on {
+                p.line_segs.clear();
+            }
+        }
+    });
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// 줄 배치가 없는 문단이 섞인 칸(다른 프로그램이 만든 문서): 고쳐도 아래 문단이 위로 겹치지 않고, 손대지 않은 문단의 줄 배치는 받은 값이다.
+#[test]
+fn paragraphs_without_lines_keep_the_ones_below_in_place() {
+    let cell = |e: &DocEngine, para, offset| at(e, true, 1, para, offset);
+    let tops = |e: &mut DocEngine, what: &str| -> Vec<(f32, f32)> {
+        let n = cells(e, true)[1].len() as u32;
+        (0..n).map(|p| e.caret_rect(&cell(e, p, 0)).expect(what).expect(what)).map(|r| (r.y, r.height)).collect()
+    };
+    let stacked = |e: &mut DocEngine, what: &str| {
+        let t = tops(e, what);
+        assert!(t.windows(2).all(|w| w[1].0 >= w[0].0 + w[0].1 - 0.5), "{what}: 겹치지 않는다 {t:?}");
+    };
+    let lines = |e: &DocEngine| -> Vec<Vec<i32>> {
+        table(e.core_for_test(), true).cells[1].paragraphs.iter().map(|p| p.line_segs.iter().map(|l| l.vertical_pos).collect()).collect()
+    };
+    let e = open(&mixed_lines(true, [true; 3]));
+    let end = |para| cell(&e, para, 2);
+    let split = |para, offset| EditCmd::SplitParagraph { at: cell(&e, para, offset) };
+    let join = |para| EditCmd::JoinWithPrevious { at: cell(&e, para, 0) };
+    let cut = |para| EditCmd::DeleteRange { from: cell(&e, para, 0), to: cell(&e, para, 1) };
+    let center = |para| EditCmd::FormatParas { start: cell(&e, para, 0), end: end(para), props: ParaProps { align: Some(Align::Center), ..Default::default() } };
+    let big = |para| EditCmd::FormatChars { start: cell(&e, para, 0), end: end(para), props: CharProps { size: Some(2000), ..Default::default() } };
+    // (줄 배치가 있는 문단, 명령들, 손대지 않아 줄 배치가 그대로여야 하는(없었으면 없어야 하는) 문단)
+    let cases: Vec<([bool; 3], Vec<EditCmd>, Vec<usize>)> = vec![
+        ([true, false, true], vec![insert(end(0), "사")], vec![1, 2]),
+        ([true, false, true], vec![insert(end(1), "사")], vec![0, 2]),
+        ([false, false, true], vec![insert(end(1), "사")], vec![0, 2]),
+        ([false, false, true], vec![insert(end(0), "사")], vec![1, 2]),
+        ([false, true, true], vec![insert(end(1), "사")], vec![0, 2]),
+        ([true, false, true], vec![cut(1)], vec![0, 2]),
+        ([true, false, true], vec![center(1)], vec![0, 2]),
+        ([true, false, true], vec![big(0)], vec![1]),
+        ([false, false, true], vec![big(1)], vec![0]),
+        ([false, false, false], vec![split(2, 1), insert(end(1), "사")], vec![0]),
+        ([false, false, true], vec![split(1, 1), insert(end(0), "사")], vec![]),
+        ([true, false, true], vec![split(0, 1), insert(cell(&e, 2, 1), "사")], vec![]),
+        ([true, false, true], vec![join(1), insert(end(0), "사")], vec![]),
+        ([true, true, true], vec![insert(end(0), "사"), insert(end(1), "아")], vec![2]),
+    ];
+    let mut bad = Vec::new();
+    let docs = [false, true].into_iter().flat_map(|hwpx| cases.iter().enumerate().map(move |c| (hwpx, c)));
+    for (hwpx, (k, (lined, cmds, kept))) in docs {
+        let o = mixed_lines(hwpx, *lined);
+        let mut e = open(&o);
+        let what = format!("hwpx={hwpx} {k}: {lined:?}");
+        let was = lines(&e);
+        assert_eq!(was.iter().map(|l| !l.is_empty()).collect::<Vec<_>>(), *lined, "{what}: 시험 준비");
+        stacked(&mut e, &what);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for (i, cmd) in cmds.iter().enumerate() {
+                e.apply(std::slice::from_ref(cmd), i as u64 * 10_000).expect(&what);
+                stacked(&mut e, &format!("{what} 명령 {i}"));
+            }
+            let now = lines(&e);
+            for &p in kept {
+                assert_eq!(now[p], was[p], "{what}: 손대지 않은 문단 {p}의 줄 배치");
+            }
+            let out = save(&mut e);
+            let mut re = open(&out);
+            assert_eq!(lines(&re), now, "{what}: 저장본의 줄 배치");
+            assert_eq!(screen(&mut re), screen(&mut e), "{what}: 막 연 저장본의 화면");
+            while e.undo(0).expect("되돌리기").is_some() {}
+            assert_eq!(save(&mut e), o, "{what}: 되돌리기");
+        }));
+        if let Err(p) = ran {
+            bad.push(p.downcast_ref::<String>().cloned().unwrap_or_default());
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 머리말의 표와 같은 문단에 떠 있는 글상자를 놓고, 그 글상자 안에도 같은 순번의 2×3 표를 넣은 문서.
+fn table_in_a_box(hwpx: bool) -> Vec<u8> {
+    let o = fixture(hwpx);
+    let (header, host, _) = table_at(open(&o).core_for_test(), true);
+    let mut core = DocumentCore::from_bytes(&o).expect("열기");
+    let last = core.get_paragraph_count_native(0).expect("문단 수") - 1;
+    core.create_shape_control_native(0, last, 0, 45_000, 4000, 0, 3500, false, "InFrontOfText", "textbox", false, false, &[]).expect("글상자");
+    let sec = &mut core.document_mut().sections[0];
+    sec.raw_stream = None;
+    let p = &mut sec.paragraphs[last];
+    let k = p.controls.iter().position(|c| matches!(c, Control::Shape(_))).expect("글상자");
+    let mut shape = p.controls.remove(k);
+    p.ctrl_data_records.truncate(k);
+    p.char_count -= 8;
+    let Control::Header(h) = &mut sec.paragraphs[0].controls[header as usize] else { panic!("머리말") };
+    let host = &mut h.paragraphs[host as usize];
+    let Control::Shape(s) = &mut shape else { panic!("글상자") };
+    s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자 글").paragraphs = vec![host.clone()];
+    host.controls.push(shape);
+    host.ctrl_data_records.push(None);
+    host.char_count += 8;
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// 머리말 글상자 안의 표는 고칠 수 있는 자리가 아니다. 눌러도 옆에 바로 놓인 표의 칸이 아니라 머리말 글로 간다.
+#[test]
+fn a_table_in_a_box_is_not_the_table_beside_it() {
+    use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+    /// 글상자 안(`boxed`)이나 밖의 표의 칸 `cell`의 가운데.
+    fn middle(n: &RenderNode, boxed: bool, cell: u32) -> Option<(f32, f32)> {
+        if let RenderNodeType::Table(t) = &n.node_type {
+            return n.children.iter().filter(|_| t.cell_context.is_some() == boxed).find_map(|c| match &c.node_type {
+                RenderNodeType::TableCell(k) if k.model_cell_index == Some(cell) => {
+                    Some(((c.bbox.x + c.bbox.width / 2.0) as f32, (c.bbox.y + c.bbox.height / 2.0) as f32))
+                }
+                _ => None,
+            });
+        }
+        n.children.iter().find_map(|c| middle(c, boxed, cell))
+    }
+    for hwpx in [false, true] {
+        let mut e = open(&table_in_a_box(hwpx));
+        let what = format!("hwpx={hwpx}");
+        let tree = e.core_for_test().build_page_render_tree(0).expect("그림 나무");
+        let head = tree.root.children.iter().find(|n| matches!(n.node_type, RenderNodeType::Header)).expect("머리말");
+        let (inside, beside) = (middle(head, true, 1).expect("글상자 안의 표"), middle(head, false, 1).expect("바로 놓인 표"));
+        let mut hit = |at| e.zone_info(0, MarginKind::Header, Some(at)).expect(&what).caret.expect(&what).pos;
+        let pos = hit(beside);
+        assert_eq!((pos.cell.len(), pos.cell[1].cell), (2, 1), "{what}: 바로 놓인 표의 칸");
+        let pos = hit(inside);
+        assert_eq!(pos.cell.len(), 1, "{what}: 글상자 안의 표 {pos:?}");
+        // 바로 놓인 표의 커서 네모는 그 표에 있다.
+        let r = e.caret_rect(&at(&e, true, 1, 0, 0)).expect(&what).expect(&what);
+        assert!((r.y + r.height / 2.0 - beside.1).abs() < 12.0, "{what}: {r:?} {beside:?}");
+    }
+}
+
+/// 세로쓰기 칸은 글자 자리를 맞추지 못해 네모가 없다. 화면은 네모 없이도 머리말 안임을 안다(`tableRoutes.test.ts`).
+#[test]
+fn a_vertical_cell_has_no_caret_box() {
+    for hwpx in [false, true] {
+        let o = fixture(hwpx);
+        let mut core = DocumentCore::from_bytes(&o).expect("열기");
+        let (header, host, control) = table_at(&core, true);
+        let sec = &mut core.document_mut().sections[0];
+        sec.raw_stream = None;
+        let Control::Header(h) = &mut sec.paragraphs[0].controls[header as usize] else { panic!("머리말") };
+        let Control::Table(t) = &mut h.paragraphs[host as usize].controls[control as usize] else { panic!("표") };
+        t.cells[1].text_direction = 1;
+        let o = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+        let mut e = open(&o);
+        let (flat, vertical) = (at(&e, true, 0, 0, 0), at(&e, true, 1, 0, 0));
+        assert!(e.caret_rect(&flat).expect("칸 0").is_some(), "hwpx={hwpx}");
+        assert_eq!(e.caret_rect(&vertical).expect("칸 1"), None, "hwpx={hwpx}");
     }
 }
 

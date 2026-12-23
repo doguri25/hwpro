@@ -70,7 +70,7 @@ use zip::ZipArchive;
 
 use super::hwpx::{
     self, attr_spans, local, norm_tokens, para_prefix, read_text, root_namespaces, scan_tags, section_paths, tok_eq,
-    top_units, TagKind, Tok,
+    top_units, Tag, TagKind, Tok,
 };
 use super::inner_hwpx::{drop_run_seams, own_toks};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
@@ -1072,14 +1072,34 @@ fn hwpx_eq_but_page(a: &str, b: &str, r1: bool) -> bool {
 /// 줄 배치 요소 하나: 그 안 요소마다 (이름, 이름순 속성).
 type Seg = Vec<(String, Vec<(String, String)>)>;
 
-/// 글 안 줄 배치 요소들의 글(차례대로).
-fn hwpx_segs_in(x: &str) -> Option<Vec<&str>> {
+/// 줄 배치 안 요소 하나의 (이름, 이름순 속성). 기준(B)은 원본의 접두어로, R1은 rhwp의 접두어로 적히므로 이름은 접두어를 뗀 것이다.
+fn seg_elem(x: &str, t: &Tag) -> Option<(String, Vec<(String, String)>)> {
+    let attr = |(n, v): (Range<usize>, Range<usize>)| Some((x.get(n)?.to_string(), x.get(v)?.to_string()));
+    let mut a: Vec<_> = attr_spans(x, t).into_iter().map(attr).collect::<Option<_>>()?;
+    a.sort();
+    Some((local(t.name(x)).to_string(), a))
+}
+
+/// 글 안 줄 배치 요소들(차례대로). 요소 사이에 글이 있으면 그것도 이름 없는 요소로 적는다.
+fn hwpx_segs_in(x: &str) -> Option<Vec<Seg>> {
     let mut out = Vec::new();
-    let mut open = None;
-    for t in scan_tags(x).ok()?.iter().filter(|t| local(t.name(x)) == "linesegarray") {
-        match t.kind {
-            TagKind::Open => open = Some(t.start),
-            _ => out.push(x.get(open.take().unwrap_or(t.start)..t.end)?),
+    let mut seg: Option<(Seg, usize)> = None;
+    for t in scan_tags(x).ok()? {
+        let array = local(t.name(x)) == "linesegarray";
+        if array && t.kind != TagKind::Close {
+            seg = Some((Seg::new(), t.start));
+        }
+        let Some((s, done)) = seg.as_mut() else { continue };
+        let text = x.get(*done..t.start)?;
+        if !text.is_empty() {
+            s.push((String::new(), vec![(text.to_string(), String::new())]));
+        }
+        *done = t.end;
+        if t.kind != TagKind::Close {
+            s.push(seg_elem(x, &t)?);
+        }
+        if array && t.kind != TagKind::Open {
+            out.push(seg.take()?.0);
         }
     }
     Some(out)
@@ -1110,12 +1130,7 @@ fn hwpx_segs(u: &str) -> Option<(Vec<Vec<Seg>>, Vec<Seg>)> {
                 seg = Some(Vec::new());
             }
             if let Some(s) = seg.as_mut() {
-                let mut a: Vec<(String, String)> = attr_spans(u, &t)
-                    .into_iter()
-                    .map(|(n, v)| Some((u.get(n)?.to_string(), u.get(v)?.to_string())))
-                    .collect::<Option<_>>()?;
-                a.sort();
-                s.push((name.to_string(), a));
+                s.push(seg_elem(u, &t)?);
             }
         }
         if name == "linesegarray" && t.kind != TagKind::Open {

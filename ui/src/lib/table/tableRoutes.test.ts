@@ -66,11 +66,58 @@ describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
     expect(at()).toEqual(['header', 2, 2, 1]);
     await tableKey(host, { kind: 'prevCell' });
     expect(at()).toEqual(['header', 2, 1, 0]);
+    await editor.idle();
     for (const kind of ['insertRowBelow', 'selectCell', 'openInsertList', 'openDeleteList'] as const) await tableKey(host, { kind });
     expect(await runTable(host, { name: '줄아래' })).toBe(false);
     expect(said).toEqual(Array(5).fill(ZONE_TEXT.tableShape));
     expect(edits()).toHaveLength(1);
     expect(editor.zone?.which).toBe('header');
+  });
+
+  /** 머리말의 표(칸 '가나', '다라')의 첫 칸에 들어간 문서. */
+  async function inCell() {
+    const s = await setup();
+    s.fake.setMargin(s.docId, 'header', { paras: ['머리말'] });
+    s.fake.setMarginCells(s.docId, 'header', [['가나'], ['다라']]);
+    expect(await s.editor.enterZone(0, 'header', { x: 300 + 11, y: 30 })).toBe('in');
+    expect(s.editor.inMarginCell).toBe(true);
+    return s;
+  }
+
+  test('Tab으로 간 머리말 칸의 네모를 못 구해도 머리말 안이다', async () => {
+    const { fake, docId, editor, host } = await inCell();
+    // 핵심부는 그려지지 않은 자리의 네모로 null을 준다.
+    fake.setMargin(docId, 'header', { paras: ['머리말'], hiddenOn: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] });
+    fake.setMarginCells(docId, 'header', [['가나'], ['다라']]);
+    await tableKey(host, { kind: 'nextCell' });
+    expect([editor.caret?.rect, editor.caret?.pos.cell[1]?.cell]).toEqual([null, 1]);
+    expect([editor.caret?.zone, editor.inMarginCell, editor.inCell]).toEqual(['header', true, false]);
+    await editor.leaveZone();
+    expect([editor.zoneKind, editor.caret?.pos.cell.length, editor.inCell]).toEqual([null, 1, true]);
+  });
+
+  test('머리말 칸에서 나가는 중에 누른 Ctrl+Enter는 본문의 쪽 나누기다', async () => {
+    const { fake, docId, editor, host, said, edits } = await setup();
+    await editor.caretAt(outside);
+    fake.setMargin(docId, 'header', { paras: ['머리말'] });
+    fake.setMarginCells(docId, 'header', [['가나'], ['다라']]);
+    await editor.enterZone(0, 'header', { x: 300 + 11, y: 30 });
+    void editor.leaveZone();
+    // 받지 않으면 그 글쇠는 쪽 나누기로 간다(EditSurface).
+    expect(tableKey(host, { kind: 'insertRowBelow' })).toBe(false);
+    editor.dispatch({ kind: 'pageBreak' });
+    await editor.idle();
+    expect(said).toEqual([]);
+    expect(edits().map((c) => c.map((e) => [e.kind, (e as { at: TextPos }).at.cell.length]))).toEqual([[['PageBreak', 0]]]);
+  });
+
+  test('머리말에 놓인 표의 배경과 테두리는 바꾸지 않고 까닭을 말한다', async () => {
+    const { host, said, edits } = await inCell();
+    expect(await runBar(host, '배경', '노랑')).toBe(false);
+    expect(await runBar(host, '테두리', '모두')).toBe(false);
+    expect(said).toHaveLength(2);
+    for (const s of said) expect(s).toContain('배경과 테두리는 바꿀 수 없습니다');
+    expect(edits()).toEqual([]);
   });
 
   test('표 명령은 기다리지 않고 까닭을 말하고, 칸 글쇠는 받지 않는다', async () => {

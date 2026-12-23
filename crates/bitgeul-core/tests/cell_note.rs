@@ -21,6 +21,7 @@ use bitgeul_core::protocol::{
 use bitgeul_core::testkit::{cell_note_fixture, odd_cell_note_fixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
 /// 형식과, 표 문단이 안쪽만 열렸는가.
@@ -811,5 +812,130 @@ fn merging_a_wrong_note_is_refused() {
                 "hwpx={hwpx} {from}"
             );
         }
+    }
+}
+
+/// 칸 3의 각주(문단 셋) 가운데 `lined`인 문단에만 줄 배치를 남긴 문서.
+fn mixed_lines(hwpx: bool, lined: [bool; 3]) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&cell_note_fixture(hwpx, false)).expect("열기");
+    let sec = &mut core.document_mut().sections[0];
+    sec.raw_stream = None;
+    let Control::Table(t) = &mut sec.paragraphs[1].controls[0] else { panic!("표") };
+    let Control::Footnote(n) = &mut t.cells[3].paragraphs[0].controls[0] else { panic!("각주") };
+    assert_eq!(n.paragraphs.len(), 3);
+    for (p, on) in n.paragraphs.iter_mut().zip(lined) {
+        assert!(!p.line_segs.is_empty(), "시험 준비");
+        p.line_segs.iter_mut().for_each(|l| l.tag &= !(1 << 31));
+        if !on {
+            p.line_segs.clear();
+        }
+    }
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// 줄 배치가 없는 문단이 섞인 각주를 고쳐도 아래 문단이 위로 겹치지 않고, 손대지 않은 문단의 줄 배치는 받은 값이다(머리말 표의 칸은
+/// `zone_cell`이 본다).
+#[test]
+fn note_paragraphs_without_lines_stay_in_place() {
+    let lines = |e: &DocEngine| -> Vec<Vec<(i32, i32)>> {
+        let c = &cell_para(e.core_for_test(), 3).controls[0];
+        let Control::Footnote(n) = c else { panic!("각주") };
+        n.paragraphs.iter().map(|p| p.line_segs.iter().map(|l| (l.vertical_pos, l.line_height)).collect()).collect()
+    };
+    let stacked = |e: &mut DocEngine, what: &str| {
+        let ends: Vec<u32> = texts(e, 3).iter().map(|t| t.chars().count() as u32).collect();
+        let t: Vec<_> = (0..).zip(ends).map(|(p, end)| e.caret_rect(&note(3, p, end)).expect(what).expect(what)).map(|r| (r.y, r.height)).collect();
+        assert!(t.windows(2).all(|w| w[1].0 >= w[0].0 + w[0].1 - 0.5), "{what}: 겹치지 않는다 {t:?}");
+    };
+    let cases = [
+        ([true, false, true], vec![insert(note(3, 0, 4), "가")], vec![1, 2]),
+        ([false, false, true], vec![insert(note(3, 1, 2), "가")], vec![0, 2]),
+        ([false, false, false], vec![EditCmd::SplitParagraph { at: note(3, 2, 2) }, insert(note(3, 1, 2), "가")], vec![0]),
+    ];
+    for hwpx in [false, true] {
+        for (lined, cmds, kept) in &cases {
+            let what = format!("hwpx={hwpx} {lined:?}");
+            let o = mixed_lines(hwpx, *lined);
+            let mut e = open(&o);
+            let was = lines(&e);
+            stacked(&mut e, &what);
+            for cmd in cmds {
+                run(&mut e, cmd.clone());
+                stacked(&mut e, &what);
+            }
+            for &p in kept {
+                assert_eq!(lines(&e)[p], was[p], "{what}: 손대지 않은 문단 {p}");
+            }
+            saved_as_shown(&mut e, &what);
+            while e.undo(0).expect("되돌리기").is_some() {}
+            assert!(save(&mut e) == o, "{what}: 되돌리기");
+        }
+    }
+}
+
+/// 쪽 0에 그려진 글 `text`의 가운데.
+fn drawn(e: &DocEngine, text: &str) -> Option<(f32, f32)> {
+    fn walk(n: &RenderNode, text: &str) -> Option<(f32, f32)> {
+        let b = &n.bbox;
+        let own = matches!(&n.node_type, RenderNodeType::TextRun(r) if r.text.contains(text));
+        own.then(|| ((b.x + b.width / 2.0) as f32, (b.y + b.height / 2.0) as f32)).or_else(|| n.children.iter().find_map(|c| walk(c, text)))
+    }
+    walk(&e.core_for_test().build_page_render_tree(0).expect("그림 나무").root, text)
+}
+
+/// 각주 안의 표와 글상자에 달린 각주는 고칠 수 있는 자리가 아니다. 눌러도 순번이 같은 다른 표의 칸이나 다른 각주로 가지 않는다.
+#[test]
+fn tables_in_notes_and_notes_in_boxes_are_not_mistaken() {
+    for hwpx in [false, true] {
+        let mut core = DocumentCore::from_bytes(&cell_note_fixture(hwpx, false)).expect("열기");
+        core.create_shape_control_native(0, 2, 0, 12_000, 4000, 0, 6000, false, "InFrontOfText", "textbox", false, false, &[]).expect("글상자");
+        let sec = &mut core.document_mut().sections[0];
+        sec.raw_stream = None;
+        // 표 하나를 떼어 글을 바꾼다: 각주 4(칸 3)와 각주 5(본문)의 끝 문단으로 넣는다.
+        let host = sec.paragraphs[1].clone();
+        let with = |text: &str| {
+            let mut p = host.clone();
+            let Control::Table(t) = &mut p.controls[0] else { panic!("표") };
+            for (k, c) in t.cells.iter_mut().enumerate() {
+                c.paragraphs = vec![Paragraph::default()];
+                c.paragraphs[0].insert_text_at(0, &format!("{text}{k}"));
+            }
+            p
+        };
+        let note_in = |p: &mut Paragraph| -> usize { p.controls.iter().position(|c| matches!(c, Control::Footnote(_))).expect("각주") };
+        let Control::Table(t) = &mut sec.paragraphs[1].controls[0] else { panic!("표") };
+        let p = &mut t.cells[3].paragraphs[0];
+        let k = note_in(p);
+        let Control::Footnote(n) = &mut p.controls[k] else { panic!("각주") };
+        n.paragraphs.push(with("칸표"));
+        let p = &mut sec.paragraphs[2];
+        let k = note_in(p);
+        let mut boxed = p.controls[k].clone();
+        let Control::Footnote(n) = &mut p.controls[k] else { panic!("각주") };
+        n.paragraphs.push(with("본표"));
+        // 글상자의 글에도 각주를 단다.
+        let Control::Footnote(n) = &mut boxed else { panic!("각주") };
+        n.number = 6;
+        let end = n.paragraphs[0].text.chars().count();
+        n.paragraphs[0].insert_text_at(end, "상자각주");
+        let s = p.controls.iter_mut().find_map(|c| if let Control::Shape(s) = c { Some(s) } else { None }).expect("글상자");
+        let text = &mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자 글").paragraphs[0];
+        text.insert_text_at(0, "상자");
+        text.controls.insert(0, boxed);
+        text.ctrl_data_records.insert(0, None);
+        text.char_count += 8;
+        text.control_mask |= 1 << 0x11;
+        text.char_offsets = vec![0, 9];
+        let o = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+        let mut e = open(&o);
+        let mut press = |text: &str| {
+            let (x, y) = drawn(&e, text).expect(text);
+            e.hit(0, x, y).expect("누르기").map(|c| (c.zone, c.pos.para, c.pos.cell))
+        };
+        // 각주 안의 표를 누르면 그 각주의 글이다(표의 문단에는 글이 없어 그 앞 문단이다).
+        let what = format!("hwpx={hwpx}");
+        assert_eq!(press("칸표"), Some((Some(CaretZone::Footnote), 1, note(3, 2, 0).cell)), "{what}: 칸 각주 안의 표");
+        assert_eq!(press("본표"), Some((Some(CaretZone::Footnote), 2, vec![step(1, 0, 0)])), "{what}: 본문 각주 안의 표");
+        assert_eq!(press("상자각주"), None, "{what}: 글상자에 달린 각주");
     }
 }

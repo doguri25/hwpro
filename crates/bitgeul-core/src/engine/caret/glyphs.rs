@@ -92,10 +92,22 @@ fn is_margin_para(p: usize, i: usize) -> bool {
     p == i || p == usize::MAX - i
 }
 
-/// 머리말·꼬리말 마디 안의 `(x, y)`를 덮는 칸: 표가 놓인 문단과 `CellStep`(문단은 0). 칸 안의 표는 보지 않는다(글 자리가 아니다).
+/// 머리말·꼬리말 마디 안의 `(x, y)`를 덮는 칸: 표가 놓인 문단과 `CellStep`(문단은 0). 칸이나 글상자 안의 표는 보지 않는다(글 자리가
+/// 아니다). 글상자 안의 표에도 rhwp는 글상자가 놓인 머리말 문단의 번호를 적으므로 `cell_context`로 가른다.
 pub(super) fn margin_cell_at(node: &RenderNode, x: f64, y: f64) -> Option<(u32, CellStep)> {
+    /// 글상자 안의 표가 덮는가. 그 아래 깔린 표의 칸은 누른 칸이 아니다.
+    fn boxed(node: &RenderNode, x: f64, y: f64) -> bool {
+        match &node.node_type {
+            RenderNodeType::Table(t) => t.cell_context.is_some() && contains(&node.bbox, x, y),
+            _ => node.children.iter().any(|c| boxed(c, x, y)),
+        }
+    }
+    if boxed(node, x, y) { None } else { own_cell_at(node, x, y) }
+}
+
+fn own_cell_at(node: &RenderNode, x: f64, y: f64) -> Option<(u32, CellStep)> {
     if let RenderNodeType::Table(t) = &node.node_type {
-        if !contains(&node.bbox, x, y) {
+        if t.cell_context.is_some() || !contains(&node.bbox, x, y) {
             return None;
         }
         let n = |v: usize| u32::try_from(v).ok();
@@ -107,13 +119,15 @@ pub(super) fn margin_cell_at(node: &RenderNode, x: f64, y: f64) -> Option<(u32, 
         })?;
         return Some((host, CellStep { control, cell, para: 0 }));
     }
-    node.children.iter().find_map(|c| margin_cell_at(c, x, y))
+    node.children.iter().find_map(|c| own_cell_at(c, x, y))
 }
 
-/// 머리말·꼬리말 마디에 그려진 그 칸의 네모.
+/// 머리말·꼬리말 마디에 그려진 그 칸의 네모(글상자 안의 표는 `margin_cell_at`처럼 뺀다).
 pub(super) fn margin_cell_box(node: &RenderNode, host: u32, at: &CellStep) -> Option<BoundingBox> {
     if let RenderNodeType::Table(t) = &node.node_type {
-        let ours = t.para_index.is_some_and(|p| is_margin_para(p, host as usize)) && t.control_index == Some(at.control as usize);
+        let ours = t.cell_context.is_none()
+            && t.para_index.is_some_and(|p| is_margin_para(p, host as usize))
+            && t.control_index == Some(at.control as usize);
         return node.children.iter().filter(|_| ours).find_map(|c| match &c.node_type {
             RenderNodeType::TableCell(cell) if cell.model_cell_index == Some(at.cell) => Some(c.bbox),
             _ => None,
