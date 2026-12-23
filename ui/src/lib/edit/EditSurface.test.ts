@@ -958,6 +958,33 @@ describe('EditSurface tables', () => {
     expect(edits()).toEqual([[{ kind: 'InsertText', at: outside, text: '\t' }]]);
   });
 
+  test('shift+tab pressed while the caret is still on its way into a cell goes to the cell before it', async () => {
+    const { fake, editor, box, ta, edits } = await setupTable();
+    await editor.caretAt({ section: 0, para: 0, offset: 0, cell: [] });
+    fake.setLatency(20);
+    void editor.caretAt(box(1, 1).start);
+    expect(editor.inCell).toBe(false);
+    // 받지 않으면 브라우저가 초점을 편집기 밖으로 옮긴다.
+    expect(key(ta, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
+    typed(ta, '가');
+    await wait(120);
+    await editor.idle();
+    expect(edits()).toEqual([[{ kind: 'InsertText', at: box(1, 0).start, text: '가' }]]);
+  });
+
+  test('shift+tab pressed while the caret is still on its way out of a cell changes nothing', async () => {
+    const { fake, editor, ta, edits } = await setupTable();
+    const outside = { section: 0, para: 0, offset: 0, cell: [] };
+    fake.setLatency(20);
+    void editor.caretAt(outside);
+    expect(editor.inCell).toBe(true);
+    expect(key(ta, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
+    await wait(120);
+    await editor.idle();
+    expect(edits()).toEqual([]);
+    expect(editor.caret?.pos).toEqual(outside);
+  });
+
   test('tab moves to next cell instead of typing a tab', async () => {
     const { editor, box, ta, edits } = await setupTable();
     const e = key(ta, 'Tab');

@@ -39,8 +39,9 @@ export function tableIntent(e: KeyEv, state: TableKeyState): TableIntent | null 
   if (composing) return null;
   const { key, shiftKey } = e;
   const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
-  // 칸으로 가는 중에 누른 Tab을 여기서 글자로 정하면 칸 안에 탭 글자가 들어간다: 표 길이 제 차례의 커서로 정한다.
-  if (!inCell && !cellSel) return state.moving && key === 'Tab' && bare && !shiftKey ? { kind: 'nextCell' } : null;
+  // 칸으로 가는 중에 누른 Tab을 여기서 정하면 칸 안에 탭 글자가 들어가고(Tab) 초점이 편집기 밖으로 나간다(Shift+Tab):
+  // 표 길이 제 차례의 커서로 정한다.
+  if (!inCell && !cellSel) return state.moving && key === 'Tab' && bare ? { kind: shiftKey ? 'prevCell' : 'nextCell' } : null;
 
   // Alt+Insert·Alt+Delete: 칸 안에서 넣기·지우기 목록. 칸 선택 중에도 칸 안이다.
   if (e.altKey && !e.ctrlKey && !e.metaKey && !shiftKey && inCell) {

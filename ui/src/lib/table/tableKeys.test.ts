@@ -15,7 +15,8 @@ describe('tableIntent', () => {
     expect(tableIntent(k('Tab', { shiftKey: true }), OUT)).toBeNull();
     // 커서가 옮겨지는 중이면 어디에 놓일지 모른다: 제 차례에 정하게 넘긴다.
     expect(tableIntent(k('Tab'), { ...OUT, moving: true })).toEqual({ kind: 'nextCell' });
-    for (const m of [{ shiftKey: true }, { ctrlKey: true }]) expect(tableIntent(k('Tab', m), { ...OUT, moving: true })).toBeNull();
+    expect(tableIntent(k('Tab', { shiftKey: true }), { ...OUT, moving: true })).toEqual({ kind: 'prevCell' });
+    for (const m of [{ ctrlKey: true }, { ctrlKey: true, shiftKey: true }]) expect(tableIntent(k('Tab', m), { ...OUT, moving: true })).toBeNull();
     expect(tableIntent(k('F5'), { ...OUT, moving: true })).toBeNull();
   });
 
