@@ -6,6 +6,7 @@
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { PageWatch } from './lib/docs/pageWatch';
+  import { firstPage } from './lib/chrome/firstPage';
   import { rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
@@ -285,7 +286,8 @@
         id: t.docId,
         name: t.name,
         status,
-        detail: openPillStatus(t.status),
+        // 미리 보기의 쪽 수는 지금 값(고치면 달라진다).
+        detail: openPillStatus(t.status.state === 'ready' ? { ...t.status, pageCount: t.livePageCount ?? t.status.pageCount } : t.status),
         save:
           current && t.status.state === 'ready'
             ? { ...lines, canSaveAs: lines.canSaveAs && (isTauri() || !!t.newDoc?.untitled), attention: needsAttention(t.status) }
@@ -1302,6 +1304,7 @@
         onrevert={revertOriginal}
         onsaveas={saveAs}
         hint="Ctrl + Tab으로 다음 문서"
+        thumb={(id) => (store.tabs.some((t) => t.docId === id && t.status.state === 'ready') ? firstPage(backend, id) : Promise.resolve(null))}
         alwaysNew
         closeAsk={closeCard}
         onclosesaveas={closeSaveAs}

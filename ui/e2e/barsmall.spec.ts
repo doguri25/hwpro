@@ -1,6 +1,6 @@
 // 작은 기능들: 쪽 수 알림, 쪽으로 가기, 기호 넣기, 한컴 표시 문구, 탭의 첫 쪽 그림, 인쇄 카드의 기억.
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { editBox, expect, openForEdit, test, workCopy } from './fixtures';
+import { editBox, expect, openDocs, openForEdit, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 
 const shot = async (page: Page, name: string) => {
@@ -76,4 +76,24 @@ test('settings shows the Hancom document notice', async ({ page, request, theme 
   await expect(line).toHaveText('본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.');
   await line.scrollIntoViewIfNeeded();
   await shot(page, `hancom-${theme}`);
+});
+
+test('the tab preview shows the real first page and redraws after an edit', async ({ page, request, theme }) => {
+  const a = await workCopy(request, 'four-pages.hwpx', `thumb-a-${theme}`);
+  const b = await workCopy(request, 'four-pages.hwpx', `thumb-b-${theme}`);
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(editBox(page)).toBeAttached();
+  const tab = page.getByRole('tab', { selected: true });
+  const thumb = page.getByTestId('page-thumb').locator('svg text');
+  await tab.hover();
+  await expect(thumb.first()).toBeAttached();
+  await expect(thumb.filter({ hasText: /^Q$/ })).toHaveCount(0);
+  await shot(page, `thumb-${theme}`);
+  await page.mouse.move(700, 450);
+  await expect(page.getByTestId('page-thumb')).toHaveCount(0);
+  await editBox(page).focus();
+  await editBox(page).pressSequentially('Q');
+  await expect(page.locator('.slot[data-page="0"] svg text').filter({ hasText: /^Q$/ })).toBeAttached();
+  await tab.hover();
+  await expect(thumb.filter({ hasText: /^Q$/ })).toBeAttached();
 });

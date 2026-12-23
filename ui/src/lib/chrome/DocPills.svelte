@@ -17,6 +17,7 @@
   import { tick } from 'svelte';
   import SaveCard from './SaveCard.svelte';
   import CloseCard from './CloseCard.svelte';
+  import PageThumb from './PageThumb.svelte';
   import { NEW_DOC_TEXT } from './newDocText';
 
   // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새 문서 만들기('+')를 알린다.
@@ -31,6 +32,7 @@
     onsaveas,
     hint,
     previewId,
+    thumb,
     alwaysNew = false,
     closeAsk = null,
     onclosesaveas,
@@ -47,6 +49,8 @@
     hint?: string;
     /** 촬영·시험용: 이 문서의 미리 보기 카드를 늘 띄운다. */
     previewId?: string;
+    /** 미리 보기 카드에 그릴 그 문서의 첫 쪽. 없거나 못 그리면 이름과 쪽 수만 보인다. */
+    thumb?: (id: string) => Promise<SVGSVGElement | null>;
     /** 문서가 하나여도 "+"(새 문서)를 보인다. */
     alwaysNew?: boolean;
     /**
@@ -173,9 +177,7 @@
         />
       {:else if shownId === d.id && docs.length > 1}
         <div class="preview glass card" role="img" aria-label="{d.name} 첫 쪽 미리 보기">
-          <div class="thumb">
-            <i class="t"></i><i></i><i class="w"></i><i class="m"></i><i class="w2"></i><i class="s"></i><i class="w3"></i>
-          </div>
+          {#if thumb}<PageThumb load={() => thumb(d.id)} />{/if}
           <b>{d.name}</b>
           <span>{d.detail ?? ''}</span>
         </div>
@@ -298,31 +300,14 @@
     top: 46px;
     left: 0;
     width: 220px;
-    min-height: 188px;
     border-radius: 18px;
     padding: 11px 12px;
     z-index: 5;
     pointer-events: none;
-    background: var(--glass-pill);
+    /* 종이 위에 떠도 뒤의 글이 비치지 않게. */
+    background: var(--glass-bar);
   }
   /* 탭에서 줄인 이름은 여기서 두 줄까지 보인다. */
   .preview b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; margin-top: 8px; }
   .preview span { display: block; font-size: 12px; color: var(--sub); margin-top: 6px; }
-  .thumb {
-    height: 120px;
-    border-radius: 8px;
-    background: #fff;
-    box-shadow: 0 1px 7px rgba(40, 30, 90, 0.18);
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-  }
-  .thumb i { display: block; height: 4px; border-radius: 2px; background: #c3c6dc; width: 100%; }
-  .thumb i.t { width: 37%; height: 6px; background: #3a3d63; margin-bottom: 4px; }
-  .thumb i.w { width: 88%; }
-  .thumb i.m { width: 72%; }
-  .thumb i.w2 { width: 90%; }
-  .thumb i.s { width: 56%; }
-  .thumb i.w3 { width: 80%; }
 </style>
