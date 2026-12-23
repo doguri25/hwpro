@@ -66,7 +66,7 @@ fi
 if scene file "이름 있는 문서(마크다운)를 고치자마자 Cmd+Q"; then
   printf '처음 글\n' >"$docs/a.md"; launch "$docs/a.md"; keys "~C|gksrmfQ"; t="$(now)"; ended "$t" 20; want 한글; log
 fi
-if scene note "각주를 새로 넣고 그 안에서 조합하는 중에 Cmd+Q"; then
+if scene note "각주를 새로 넣고 그 안에서 조합하는 중에 osascript로 끝내기"; then
   launch; keys "N~qhsans ~B|/rkrwn"; shot note-1; keys "|^~"; shot note-2; keys "gksrmf"; shot note-3
   t="$(now)"; osascript -e "quit app id \"$id\"" 2>&1 | sed 's/^/    osascript: /'; ended "$t" 20; want 본문; want 한글; log
 fi
