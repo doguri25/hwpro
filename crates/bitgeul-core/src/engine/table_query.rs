@@ -95,39 +95,34 @@ fn splits(core: &DocumentCore, at: &TableRef) -> bool {
     outer.chain([at.clone()]).all(|r| resolve_table(core, &r).is_some_and(look::splits))
 }
 
-/// 표 `at`의 줄마다 지금 그려진 높이(px). 그 줄에만 있는 칸으로 재므로, 합친 칸뿐인 줄은 None이다.
-/// 쪽에서 나뉜 줄은 조각을 더하고, 다음 쪽에 되풀이된 제목 줄은 세지 않는다. 표가 그려진 쪽을 못 찾으면 모두 None.
-pub(crate) fn drawn_rows(core: &DocumentCore, at: &TableRef) -> Vec<Option<f32>> {
-    let Some(table) = resolve_table(core, at) else { return Vec::new() };
-    let titles = usize::from(look::title_rows(table));
-    let mut rows: Vec<Option<f32>> = vec![None; usize::from(table.row_count)];
+/// 표 `at`의 칸마다 지금 그려진 높이(px, 열쇠는 칸의 줄·칸 번호). 쪽이나 단에서 나뉜 표는 조각마다의 높이를 더하고,
+/// 다음 조각에 되풀이된 제목 줄은 세지 않는다. 표가 그려진 쪽을 못 찾으면 비어 있다.
+pub(crate) fn drawn_cells(core: &DocumentCore, at: &TableRef) -> HashMap<(u16, u16), f32> {
+    let mut cells = HashMap::new();
+    let Some(table) = resolve_table(core, at) else { return cells };
+    let titles = look::title_rows(table);
     let first = core.get_page_of_position_native(at.section as usize, at.para as usize).ok();
     let first = first.and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| num(&v, "page"));
     let mut seen = false;
     for page in first.unwrap_or(u32::MAX)..core.page_count() {
         let layout = core.get_page_control_layout_native(page).ok().and_then(|j| serde_json::from_str::<Value>(&j).ok());
         let controls = layout.as_ref().and_then(|v| v.get("controls")).and_then(Value::as_array);
-        let part = controls.into_iter().flatten().find(|c| table_ref_of(c).as_ref() == Some(at));
-        let Some(cells) = part.and_then(|c| c.get("cells")).and_then(Value::as_array) else {
-            if seen {
-                break;
+        let before = seen;
+        for part in controls.into_iter().flatten().filter(|c| table_ref_of(c).as_ref() == Some(at)) {
+            for c in part.get("cells").and_then(Value::as_array).into_iter().flatten() {
+                if let (Some(row), Some(col), Some(h)) = (num16(c, "row"), num16(c, "col"), float(c, "h")) {
+                    if !seen || row >= titles {
+                        *cells.entry((row, col)).or_insert(0.0) += h;
+                    }
+                }
             }
-            continue;
-        };
-        let mut here: HashMap<usize, f32> = HashMap::new();
-        for c in cells.iter().filter(|c| num(c, "rowSpan").unwrap_or(1) == 1) {
-            if let (Some(row), Some(h)) = (num16(c, "row").map(usize::from), float(c, "h")) {
-                here.entry(row).and_modify(|x| *x = x.max(h)).or_insert(h);
-            }
+            seen = true;
         }
-        for (row, h) in here.into_iter().filter(|(row, _)| !seen || *row >= titles) {
-            if let Some(sum) = rows.get_mut(row) {
-                *sum = Some(sum.unwrap_or(0.0) + h);
-            }
+        if before && controls.into_iter().flatten().all(|c| table_ref_of(c).as_ref() != Some(at)) {
+            break;
         }
-        seen = true;
     }
-    rows
+    cells
 }
 
 /// 칸 하나의 항목. 모형 칸을 못 찾으면 None.

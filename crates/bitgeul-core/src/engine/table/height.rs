@@ -1,77 +1,232 @@
 //! 줄 높이: 정한 값으로(`TableRowHeight`), 고른 줄을 같게(`TableEqualize`).
-//! 고른 줄의 칸에 같은 높이를 적고, 그 줄에 걸친 합친 칸은 달라진 만큼 늘리거나 줄인다.
+//! 고른 줄의 칸에 같은 높이를 적고, 그 줄에 걸친 합친 칸은 달라진 만큼 늘리거나 줄인다. 고르지 않은 줄은 그려지던 높이 그대로다.
 //!
-//! 적은 높이는 '적어도 이만큼'이다. 글이 더 높으면 rhwp는 글에 맞춰 그린다. 글의 높이는 그려 봐야 알 수 있으므로, 같게 할 때는
-//! 먼저 평균을 적고 그려서 더 높은 줄이 있으면 모두 그 높이로 다시 적는다.
+//! 칸에 적은 높이는 '적어도 이만큼'이다. 글이 더 높으면 줄은 글에 맞춰 자란다. 그래서 두 가지를 그려 보고 맞춘다.
+//! - 표에 적힌 높이(`common.height`)가 줄의 합보다 크면 rhwp가 줄을 늘여 채운다. 고친 뒤에는 그려진 줄의 합을 적는다.
+//! - 고치기 전에 그렇게 늘어나 있던 줄은 여분이 없어지면 줄어든다. 그런 줄은 칸에 그 높이를 적어 붙든다.
 
-use rhwp::model::table::Table;
+use std::collections::BTreeMap;
+
+use rhwp::model::table::{CellSizeAxis, Table};
 use rhwp::DocumentCore;
 
 use super::grid::Grid;
 use super::paint::unchanged;
-use super::{bad_args, model, resolve, rhwp_refused, run, TableAt};
+use super::{bad_args, model, model_mut, resolve, rhwp_refused, run, TableAt};
 use crate::engine::edit::Applied;
 use crate::engine::error::EngineError;
 use crate::engine::journal::EditJournal;
-use crate::engine::table_query::drawn_rows;
+use crate::engine::table_query::drawn_cells;
 use crate::protocol::{CellRange, CellSel, EditCmd, TableRef, HU_PER_PX, ROW_HEIGHT_HU};
 
-/// 이만큼(px)보다 가까운 두 높이는 같다.
-const SAME_PX: f32 = 0.5;
+/// 이만큼(HU, 0.5px 남짓)보다 가까운 두 높이는 같다. 그려진 높이는 0.1px로 반올림돼 온다.
+const SAME_HU: i64 = 40;
+/// 두 줄이 고르다고 볼 차이(1px).
+const EVEN_HU: i64 = 75;
 
-/// 칸마다 높이 변화량(모형 칸 순번, HU). 그대로 둘 칸은 없다.
-fn updates(table: &Table, grid: &Grid, top: u16, bottom: u16, height: u32) -> Vec<(usize, i64)> {
-    let now = table.get_row_heights();
-    let height = i64::from(height);
-    let row = |r: u16| height - now.get(usize::from(r)).map_or(height, |h| i64::from(*h));
-    let of = |g: &super::grid::GridCell| {
-        let last = g.row.saturating_add(g.row_span).saturating_sub(1);
-        if g.row_span > 1 {
-            return (g.row.max(top)..=last.min(bottom)).map(row).sum();
-        }
-        // rhwp는 적힌 값을 부호 있는 수로 읽어 더한다.
-        table.cells.get(g.idx).map_or(0, |c| height - i64::from(c.height as i32))
-    };
-    let hit = grid.cells.iter().filter(|g| g.row <= bottom && top < g.row.saturating_add(g.row_span));
-    hit.map(|g| (g.idx, of(g))).filter(|(_, d)| *d != 0).collect()
+/// 칸의 끝이 닿는 금으로 나눈 줄 덩이. 거의 모두 한 줄이고, 통째로 합쳐져 어느 칸도 시작하지 않는 줄만 앞줄과 한 덩이다.
+struct Bands {
+    /// 덩이마다 첫 줄, 그리고 맨 끝에 줄 수.
+    starts: Vec<u16>,
+    /// 덩이마다 그려진 높이(HU).
+    heights: Vec<i64>,
+    /// 칸 사이 간격(HU).
+    gap: i64,
 }
 
-fn set_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, bottom: u16, height: u32) -> Result<(), EngineError> {
-    let all = updates(model(core, table)?, &at.grid, top, bottom, height);
-    if all.is_empty() {
-        return Ok(());
+impl Bands {
+    fn rows(&self, band: usize) -> std::ops::Range<u16> {
+        self.starts[band]..self.starts[band + 1]
     }
-    let json: serde_json::Value = all.iter().map(|(i, d)| serde_json::json!({ "cellIdx": i, "heightDelta": d })).collect();
-    core.resize_table_cells_by_cell_path_native(at.section as usize, at.para as usize, &at.path, &json.to_string())
-        .map(drop)
-        .map_err(rhwp_refused("줄 높이"))
+
+    /// 덩이마다 `top..=bottom`에 든 줄 수.
+    fn chosen(&self, top: u16, bottom: u16) -> Vec<i64> {
+        (0..self.heights.len()).map(|b| self.rows(b).filter(|r| (top..=bottom).contains(r)).count() as i64).collect()
+    }
+
+    /// 줄 `top`부터 `end` 앞까지를 덮는 칸의 높이. 덩이 높이는 `heights`의 것이다.
+    fn span(&self, heights: &[i64], top: u16, end: u16) -> i64 {
+        let inside = (0..heights.len()).filter(|b| top <= self.starts[*b] && self.starts[*b] < end);
+        let (n, sum) = inside.fold((0, 0), |(n, sum), b| (n + 1, sum + heights[b]));
+        sum + self.gap * (n - 1).max(0)
+    }
 }
 
-/// 고른 줄마다 그려진 높이(px). 합친 칸뿐이라 잴 수 없는 줄이 있으면 `BAD_ARGS`.
-fn drawn(core: &DocumentCore, table: &TableRef, top: u16, bottom: u16) -> Result<Vec<f32>, EngineError> {
-    let all = drawn_rows(core, table);
-    (top..=bottom).map(|r| all.get(usize::from(r)).copied().flatten()).collect::<Option<_>>().ok_or_else(|| bad_args("높이를 잴 수 없는 줄"))
+/// 지금 그려진 줄 높이. 칸의 높이를 위에서부터 이어 금의 자리를 얻으므로 합친 칸만 지나가는 줄도 잰다.
+fn bands(core: &DocumentCore, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
+    let (tbl, drawn) = (model(core, table)?, drawn_cells(core, table));
+    let gap = i64::from(tbl.cell_spacing);
+    let mut cells: Vec<_> = at.grid.cells.iter().map(|g| (g.row.saturating_add(g.row_span), g)).collect();
+    // 같은 금에서 끝나는 칸은 짧은 것으로 잰다(반올림이 덜 쌓인다).
+    cells.sort_by_key(|(end, g)| (*end, std::cmp::Reverse(g.row)));
+    let mut lines = BTreeMap::from([(0, 0)]);
+    for (end, g) in cells {
+        let (Some(y), Some(px)) = (lines.get(&g.row), drawn.get(&(g.row, g.col))) else { continue };
+        let stored = tbl.cells.get(g.idx).map_or(0, |c| c.height);
+        let exact = (stored as f32 / HU_PER_PX as f32 - px).abs() <= 0.06;
+        let height = if exact { i64::from(stored) } else { (f64::from(*px) * f64::from(HU_PER_PX)).round() as i64 };
+        let y = y + height + gap;
+        lines.entry(end).or_insert(y);
+    }
+    if lines.len() < 2 || lines.last_key_value().is_none_or(|(end, _)| *end != at.grid.rows) {
+        return Err(bad_args("높이를 잴 수 없는 표"));
+    }
+    let ys: Vec<i64> = lines.values().copied().collect();
+    Ok(Bands { starts: lines.into_keys().collect(), heights: ys.windows(2).map(|y| y[1] - y[0] - gap).collect(), gap })
 }
 
-fn tallest(rows: &[f32]) -> f32 {
-    rows.iter().copied().fold(0.0, f32::max)
-}
-
-fn to_hu(px: f32) -> u32 {
-    ((px * HU_PER_PX as f32).ceil() as u32).clamp(*ROW_HEIGHT_HU.start(), *ROW_HEIGHT_HU.end())
-}
-
-/// 배치 안에서 부른다. 쪽 배정은 배치가 끝나야 새로 나므로 재는 동안만 배치를 닫는다.
-fn equal_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, bottom: u16, mean: f32) -> Result<(), EngineError> {
-    set_rows(core, at, table, top, bottom, to_hu(mean))?;
+/// 쪽 배정은 묶음이 끝나야 새로 난다. 묶음 안에서 재는 동안만 묶음을 닫는다.
+fn measured(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
     core.end_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
-    let now = drawn(core, table, top, bottom);
+    let now = bands(core, at, table);
     core.begin_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
-    let most = tallest(&now?);
-    if most > mean + SAME_PX {
-        set_rows(core, at, table, top, bottom, to_hu(most))?;
+    now
+}
+
+/// 고치기 전의 표: 그려진 줄 높이와 칸에 적힌 높이.
+struct Before<'a> {
+    grid: &'a Grid,
+    rows: Bands,
+    cells: Vec<i64>,
+}
+
+impl Before<'_> {
+    /// 칸에 적을 높이(모형 칸 순번, HU). `ask`는 높이를 정할 덩이와 그 값, `real`은 고친 뒤 그려질 줄 높이다. 다른 칸은 그대로 둔다.
+    fn cells(&self, ask: &[Option<i64>], real: &[i64]) -> Vec<(usize, i64)> {
+        let rows = &self.rows;
+        let own = |b: usize| rows.rows(b).len() == 1 && self.grid.cells.iter().any(|g| g.row_span == 1 && g.row == rows.starts[b]);
+        let mut out = Vec::new();
+        for g in &self.grid.cells {
+            let end = g.row.saturating_add(g.row_span);
+            let inside: Vec<usize> = (0..ask.len()).filter(|b| g.row <= rows.starts[*b] && rows.starts[*b] < end).collect();
+            let (Some(&last), Some(&old)) = (inside.last(), self.cells.get(g.idx)) else { continue };
+            // 합친 칸만 지나가는 덩이의 높이는 그 덩이에서 끝나는 합친 칸이 정한다.
+            let new = match ask[last].filter(|_| g.row_span == 1 || !own(last)) {
+                Some(h) => rows.span(real, g.row, end) - real[last] + h,
+                None if inside.iter().any(|b| ask[*b].is_some()) => {
+                    // 그 밖의 합친 칸은 줄을 밀지 않게 한다. 적힌 높이가 그려진 합보다 작았으면 그만큼은 계속 작게 둔다.
+                    rows.span(real, g.row, end) - (rows.span(&rows.heights, g.row, end) - old).max(0)
+                }
+                None => continue,
+            };
+            out.push((g.idx, new));
+        }
+        out
     }
+}
+
+fn cell_heights(table: &Table) -> Vec<i64> {
+    // rhwp는 적힌 값을 부호 있는 수로 읽어 더한다.
+    table.cells.iter().map(|c| i64::from(c.height as i32)).collect()
+}
+
+/// 표에 적힌 높이. hwp는 개체 머리의 바이트에도 같은 값이 있다.
+fn set_total(table: &mut Table, height: i64) {
+    /// 개체 머리(`raw_ctrl_data`)에서 높이의 자리.
+    const HEIGHT: std::ops::Range<usize> = 16..20;
+    table.common.height = u32::try_from(height).unwrap_or(1).max(1);
+    if let Some(raw) = table.raw_ctrl_data.get_mut(HEIGHT) {
+        raw.copy_from_slice(&table.common.height.to_le_bytes());
+    }
+}
+
+/// hwp를 고치는 동안 rhwp는 처음 잰 줄 높이를 하한으로 삼는다. 그대로 두면 줄인 줄이 다시 열 때까지 옛 높이로 보인다.
+/// rhwp의 '같게 나누기'는 그 하한을 버린다. 칸 하나만 골라 부르면 표는 그대로다(그 칸의 높이와 표 높이는 부른 쪽이 다시 적는다).
+fn forget_floor(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<(), EngineError> {
+    let tbl = model(core, table)?;
+    // 줄마다 시작하는 칸이 있고 칸이 줄·칸 차례여야 rhwp가 격자와 칸 순번을 바꾸지 않는다.
+    let sorted = tbl.cells.windows(2).all(|c| (c[0].row, c[0].col) < (c[1].row, c[1].col));
+    let every = (0..tbl.row_count).all(|r| tbl.cells.iter().any(|c| c.row == r));
+    let Some(c) = tbl.cells.first().filter(|_| sorted && every && at.in_body()) else { return Ok(()) };
+    let block = (c.row, c.col, c.row + c.row_span.max(1) - 1, c.col + c.col_span.max(1) - 1);
+    let (height, size) = (c.height, (tbl.row_count, tbl.col_count, tbl.cells.len()));
+    let (s, p) = (at.section as usize, at.para as usize);
+    // 되지 않는 표(그림으로 그린 테두리가 있는 표)에서는 하한이 남는다.
+    drop(core.equalize_table_cell_sizes_native(s, p, at.control(), block, CellSizeAxis::Height));
+    let tbl = model_mut(core, table)?;
+    if (tbl.row_count, tbl.col_count, tbl.cells.len()) != size {
+        return Err(bad_args("줄 높이: 격자가 바뀜"));
+    }
+    tbl.cells[0].height = height;
     Ok(())
+}
+
+/// 칸 높이와 표 높이를 적고 다시 짜게 한다.
+fn write(core: &mut DocumentCore, at: &TableAt, table: &TableRef, cells: &[(usize, i64)], total: i64) -> Result<(), EngineError> {
+    if core.document().layout_profile().hwp5_container() {
+        forget_floor(core, at, table)?;
+    }
+    let resize = |core: &mut DocumentCore, json: Vec<serde_json::Value>| {
+        core.resize_table_cells_by_cell_path_native(at.section as usize, at.para as usize, &at.path, &serde_json::Value::Array(json).to_string())
+            .map(drop)
+            .map_err(rhwp_refused("줄 높이"))
+    };
+    let tbl = model_mut(core, table)?;
+    // rhwp는 '표 높이 - 적힌 줄의 합'을 여분으로 보고 새 합에 더한다. 글 때문에 자란 몫까지 여분으로 세지 않게 비워 둔다.
+    set_total(tbl, 1);
+    let old = cell_heights(tbl);
+    let delta = |(i, h): &(usize, i64)| (*i, h - old[*i]);
+    let deltas: Vec<_> = cells.iter().map(delta).filter(|(_, d)| *d != 0).map(|(i, d)| serde_json::json!({ "cellIdx": i, "heightDelta": d })).collect();
+    if !deltas.is_empty() {
+        resize(core, deltas)?;
+    }
+    set_total(model_mut(core, table)?, total);
+    resize(core, vec![serde_json::json!({ "cellIdx": 0, "heightDelta": 0 })])
+}
+
+/// 묶음 안에서 부른다. 고른 줄을 `height`로 하고 나머지 줄은 그려지던 높이로 둔다. 답은 고른 덩이마다 그려진 높이(글이 더 높으면 글 높이).
+fn set_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, bottom: u16, height: i64) -> Result<Vec<i64>, EngineError> {
+    let rows = measured(core, at, table)?;
+    let tbl = model(core, table)?;
+    let before = Before { grid: &at.grid, rows, cells: cell_heights(tbl) };
+    let was = &before.rows.heights;
+    let hit: Vec<Option<i64>> = before.rows.chosen(top, bottom).iter().map(|n| (*n > 0).then_some(n * height)).collect();
+    let sum = |rows: &[i64]| rows.iter().sum::<i64>() + before.rows.gap * (rows.len() as i64 + 1);
+    let chosen = |now: &Bands| -> Vec<i64> { (0..hit.len()).filter(|b| hit[*b].is_some()).map(|b| now.heights[b]).collect() };
+    // 글 높이는 그려 봐야 안다. 글자처럼 놓인 표는 표 높이가 작으면 줄을 줄이고, 아니면 크면 늘이므로 그 반대쪽으로 어림한다.
+    let tac = tbl.common.treat_as_char;
+    let guess: Vec<i64> = hit.iter().zip(was).map(|(h, w)| h.map_or(*w, |h| if tac { h.max(*w) } else { h })).collect();
+    let aim: Vec<i64> = hit.iter().zip(was).map(|(h, w)| h.unwrap_or(*w)).collect();
+    let mut ask = hit.clone();
+    let (mut cells, mut total) = (before.cells(&ask, &aim), sum(&guess));
+    // 많아야 네 번: 처음 적기, 늘어나 있던 줄 붙들기, 글 높이에 맞춰 표와 합친 칸 고치기.
+    for _ in 0..4 {
+        write(core, at, table, &cells, total)?;
+        let now = measured(core, at, table)?;
+        let moved: Vec<usize> = (0..hit.len()).filter(|b| ask[*b].is_none() && (now.heights[*b] - was[*b]).abs() > SAME_HU).collect();
+        if !moved.is_empty() {
+            moved.into_iter().for_each(|b| ask[b] = Some(was[b]));
+            (cells, total) = (before.cells(&ask, &aim), sum(&guess));
+            continue;
+        }
+        let real: Vec<i64> = (0..hit.len()).map(|b| if hit[b].is_some() { now.heights[b] } else { was[b] }).collect();
+        let next = before.cells(&ask, &real);
+        let near = next.iter().zip(&cells).all(|(a, b)| (a.1 - b.1).abs() <= SAME_HU);
+        if near && (sum(&real) - total).abs() <= SAME_HU {
+            return Ok(chosen(&now));
+        }
+        (cells, total) = (next, sum(&real));
+    }
+    Ok(chosen(&measured(core, at, table)?))
+}
+
+fn in_range(height: i64) -> i64 {
+    height.clamp(i64::from(*ROW_HEIGHT_HU.start()), i64::from(*ROW_HEIGHT_HU.end()))
+}
+
+fn uneven(rows: &[i64]) -> bool {
+    let most = rows.iter().max().copied().unwrap_or(0);
+    rows.iter().any(|h| most - h > EVEN_HU)
+}
+
+/// 평균을 적고 그려서, 글이 더 높은 줄이 있으면 모두 그 높이로 다시 적는다. 그래도 고르지 않으면 거절한다.
+fn equal_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, bottom: u16, mean: i64) -> Result<(), EngineError> {
+    let mut now = set_rows(core, at, table, top, bottom, in_range(mean))?;
+    let most = now.iter().max().copied().unwrap_or(mean);
+    if most > mean + SAME_HU {
+        now = set_rows(core, at, table, top, bottom, in_range(most))?;
+    }
+    if uneven(&now) { Err(bad_args("줄 높이가 고르게 되지 않음")) } else { Ok(()) }
 }
 
 pub(super) fn exec(
@@ -86,17 +241,37 @@ pub(super) fn exec(
     match cmd {
         EditCmd::TableRowHeight { table, top, bottom, height } => {
             let at = resolve(core, table)?;
-            if updates(model(core, table)?, &at.grid, *top, *bottom, *height).is_empty() {
+            let now = measured(core, &at, table)?;
+            let ask: Vec<Option<i64>> = now.chosen(*top, *bottom).iter().map(|n| (*n > 0).then_some(n * i64::from(*height))).collect();
+            let (cells, total) = (cell_heights(model(core, table)?), i64::from(model(core, table)?.common.height));
+            let drawn_so = ask.iter().zip(&now.heights).all(|(a, h)| a.is_none_or(|a| (a - h).abs() <= SAME_HU));
+            let before = Before { grid: &at.grid, rows: now, cells };
+            if drawn_so && before.cells(&ask, &before.rows.heights).iter().all(|(i, h)| *h == before.cells[*i]) {
                 return nothing(table, &at.grid);
             }
-            let op = |core: &mut DocumentCore, at: &TableAt| set_rows(core, at, table, *top, *bottom, *height);
-            Ok((run(core, journal, cmd, table, op, |_| (0, 0))?, None))
+            // 글이 바란 높이보다 높고 칸에는 이미 그 높이가 적혔으면, 해 봐도 달라지는 것이 없다.
+            let mut idle = false;
+            let op = |core: &mut DocumentCore, at: &TableAt| {
+                set_rows(core, at, table, *top, *bottom, i64::from(*height))?;
+                let tbl = model(core, table)?;
+                idle = cell_heights(tbl) == before.cells && (i64::from(tbl.common.height) - total).abs() <= SAME_HU;
+                if idle { Err(bad_args("할 일 없음")) } else { Ok(()) }
+            };
+            match run(core, journal, cmd, table, op, |_| (0, 0)) {
+                Err(_) if idle => nothing(table, &at.grid),
+                done => Ok((done?, None)),
+            }
         }
         EditCmd::TableEqualize { table, range, .. } => {
             let at = resolve(core, table)?;
-            let now = drawn(core, table, range.top, range.bottom)?;
-            let mean = now.iter().sum::<f32>() / now.len() as f32;
-            if tallest(&now) <= mean + SAME_PX {
+            let now = measured(core, &at, table)?;
+            let count = now.chosen(range.top, range.bottom);
+            if count.iter().enumerate().any(|(b, n)| *n > 0 && now.rows(b).len() > 1) {
+                return Err(bad_args("높이를 잴 수 없는 줄"));
+            }
+            let rows: Vec<i64> = count.iter().zip(&now.heights).filter(|(n, _)| **n > 0).map(|(_, h)| *h).collect();
+            let mean = rows.iter().sum::<i64>() / rows.len().max(1) as i64;
+            if rows.iter().all(|h| *h <= mean + SAME_HU) {
                 return nothing(table, &at.grid);
             }
             let op = |core: &mut DocumentCore, at: &TableAt| equal_rows(core, at, table, range.top, range.bottom, mean);

@@ -206,6 +206,22 @@ pub(crate) fn model<'a>(core: &'a DocumentCore, r: &TableRef) -> Result<&'a Tabl
     }
 }
 
+/// 고칠 모형 표. rhwp에 없는 고침만 여기로 하고, 그 뒤 다시 짜게 하는 것은 부른 쪽이 한다.
+pub(super) fn model_mut<'a>(core: &'a mut DocumentCore, r: &TableRef) -> Result<&'a mut Table, EngineError> {
+    let bad = EngineError::bad_position;
+    let section = core.document_mut().sections.get_mut(r.section as usize).ok_or_else(bad)?;
+    let mut p = section.paragraphs.get_mut(r.para as usize).ok_or_else(bad)?;
+    for s in &r.cell {
+        let Some(Control::Table(t)) = p.controls.get_mut(s.control as usize) else { return Err(bad()) };
+        let cell = t.cells.get_mut(s.cell as usize).ok_or_else(bad)?;
+        p = cell.paragraphs.get_mut(s.para as usize).ok_or_else(bad)?;
+    }
+    match p.controls.get_mut(r.control as usize) {
+        Some(Control::Table(t)) => Ok(t),
+        _ => Err(bad()),
+    }
+}
+
 /// 표를 찾아 경로와 격자를 만든다.
 pub(crate) fn resolve(core: &DocumentCore, r: &TableRef) -> Result<TableAt, EngineError> {
     let table = model(core, r)?;

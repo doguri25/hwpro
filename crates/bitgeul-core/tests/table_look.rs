@@ -19,7 +19,7 @@ use bitgeul_core::protocol::{
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{table_fixture2, TABLE2_MAIN_PARA};
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::Padding;
 use rhwp::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 use rhwp::DocumentCore;
@@ -112,11 +112,16 @@ fn saves_and_undoes(e: &mut DocEngine, o: &[u8], what: &str) {
     let out = save(e).unwrap_or_else(|why| panic!("{what}: 저장 거절 {why}"));
     let back = DocumentCore::from_bytes(&out).expect("다시 열기");
     assert!(looks(&back) == looks(e.core_for_test()), "{what}: 저장본의 표가 화면과 같다");
-    let (now, then) = (boxes(e), boxes(&mut DocEngine::open(&out).unwrap()));
-    let far = now.iter().zip(&then).find(|(a, b)| a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 5));
-    assert!(now.len() == then.len() && far.is_none(), "{what}: 저장본의 칸이 화면과 같은 자리에 있다 {far:?}");
+    let same_place = |e: &mut DocEngine, file: &[u8], when: &str| {
+        let (now, then) = (boxes(e), boxes(&mut DocEngine::open(file).unwrap()));
+        let far = now.iter().zip(&then).find(|(a, b)| a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 5));
+        assert!(now.len() == then.len() && far.is_none(), "{what}: {when} {far:?}");
+    };
+    same_place(e, &out, "저장본의 칸이 화면과 같은 자리에 있다");
     e.undo(10).unwrap().expect("되돌림");
+    while e.undo(10).unwrap().is_some() {}
     assert!(save(e).expect("되돌린 뒤 저장") == o, "{what}: 되돌리면 받은 바이트");
+    same_place(e, o, "되돌리면 칸이 받은 문서의 자리로 돌아온다");
 }
 
 /// 본문 표(합친 칸을 품은 범위)와 칸 안 표에서, hwp와 hwpx로.
@@ -252,6 +257,210 @@ fn rows_become_equally_tall() {
         let now = row_heights(&mut e, &main_t(), 2..=3);
         assert!(before[0] * 2 < before[1] && now.iter().all(|h| (h - before[1]).abs() <= 1), "hwpx={hwpx}: {before:?} -> {now:?}");
         saves_and_undoes(&mut e, &o, "높은 글");
+    }
+}
+
+/// 한/글이 쓴 꼴의 본문 표: 칸에 적힌 높이는 작고(282) 글 줄이 줄을 키우며, 표의 높이는 그려진 줄의 합이다.
+/// `lines`는 줄마다의 글 줄 수(한 줄이면 1282, 두 줄이면 2882). `edit`로 칸을 더 고친다.
+fn hancom_table(hwpx: bool, lines: &[u32], edit: impl Fn(&mut Table)) -> (Vec<u8>, TableRef) {
+    long_table(hwpx, lines.len() as u16, |m| {
+        for c in &mut m.cells {
+            (c.height, c.padding, c.apply_inner_margin) = (282, Padding { left: 510, right: 510, top: 141, bottom: 141 }, false);
+            write_lines(&mut c.paragraphs[0], lines[usize::from(c.row)]);
+        }
+        m.padding = Padding { left: 510, right: 510, top: 141, bottom: 141 };
+        edit(m);
+        set_table_height(m, lines.iter().map(|n| 1282 + 1600 * (n - 1)).sum());
+    })
+}
+
+/// 글자마다 한 줄인 글과 한/글이 저장한 줄 배치(꼬리표에 rhwp 표시인 비트 31이 없다).
+fn write_lines(p: &mut Paragraph, lines: u32) {
+    p.text = "가".repeat(lines as usize);
+    p.char_count = lines + 1;
+    p.char_offsets = (0..lines).collect();
+    p.has_para_text = true;
+    let line = |i: u32| LineSeg {
+        text_start: i,
+        vertical_pos: 1600 * i as i32,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_distance: 850,
+        line_spacing: 600,
+        column_start: 0,
+        segment_width: 40_000,
+        tag: 0x0006_0000,
+    };
+    p.line_segs = (0..lines).map(line).collect();
+}
+
+fn set_table_height(m: &mut Table, height: u32) {
+    m.common.height = height;
+    if let Some(b) = m.raw_ctrl_data.get_mut(16..20) {
+        b.copy_from_slice(&height.to_le_bytes());
+    }
+}
+
+/// 줄마다 그려진 높이(HU).
+fn rows_hu(e: &mut DocEngine, t: &TableRef) -> Vec<i64> {
+    drawn(e, t).expect("그려진 표").0.iter().map(|h| (f64::from(*h) * 75.0).round() as i64).collect()
+}
+
+fn assert_rows(e: &mut DocEngine, t: &TableRef, want: &[i64], what: &str) {
+    let now = rows_hu(e, t);
+    assert!(now.len() == want.len() && now.iter().zip(want).all(|(a, b)| (a - b).abs() <= 75), "{what}: {now:?}, 바란 {want:?}");
+    let height = i64::from(table(e.core_for_test(), t).common.height);
+    assert!((height - want.iter().sum::<i64>()).abs() <= 75, "{what}: 표 높이 {height}, 바란 {want:?}의 합");
+}
+
+fn row_height_cmd(t: &TableRef, top: u16, bottom: u16, height: u32) -> EditCmd {
+    EditCmd::TableRowHeight { table: t.clone(), top, bottom, height }
+}
+
+/// 칸에 적힌 높이보다 글이 높은 표에서도 고른 줄만 바뀐다.
+#[test]
+fn only_the_chosen_row_changes_when_text_is_taller_than_the_stored_height() {
+    for hwpx in [false, true] {
+        let (o, t) = hancom_table(hwpx, &[1, 1, 1], |_| ());
+        for row in 0..3u16 {
+            let what = format!("hwpx={hwpx} 줄 {row}");
+            let mut e = DocEngine::open(&o).unwrap();
+            assert_rows(&mut e, &t, &[1282; 3], &what);
+            apply(&mut e, &row_height_cmd(&t, row, row, 2835));
+            let mut want = [1282; 3];
+            want[usize::from(row)] = 2835;
+            assert_rows(&mut e, &t, &want, &what);
+            saves_and_undoes(&mut e, &o, &what);
+            // 줄을 하나씩 다 바꾸고, 다시 글보다 낮은 값으로 낮춘다.
+            for r in 0..3 {
+                apply(&mut e, &row_height_cmd(&t, r, r, 2835));
+            }
+            assert_rows(&mut e, &t, &[2835; 3], &what);
+            apply(&mut e, &row_height_cmd(&t, row, row, 500));
+            let mut want = [2835; 3];
+            want[usize::from(row)] = 1282;
+            assert_rows(&mut e, &t, &want, &what);
+            saves_and_undoes(&mut e, &o, &what);
+        }
+    }
+}
+
+fn span_down(m: &mut Table, col: u16, top: u16, bottom: u16, height: u32) {
+    m.cells.retain(|c| c.col != col || c.row <= top || c.row > bottom);
+    let c = m.cells.iter_mut().find(|c| (c.row, c.col) == (top, col)).expect("합칠 칸");
+    (c.row_span, c.height) = (bottom - top + 1, height);
+    m.row_sizes = (0..m.row_count).map(|r| m.cells.iter().filter(|c| c.row == r).count() as i16).collect();
+    m.rebuild_grid();
+}
+
+/// 합친 칸의 적힌 높이가 그려진 줄의 합이어도, 걸친 다른 줄은 그대로다.
+#[test]
+fn a_merged_cell_does_not_push_the_rows_it_spans() {
+    for hwpx in [false, true] {
+        let (o, t) = hancom_table(hwpx, &[1, 1, 1], |m| span_down(m, 0, 0, 1, 2564));
+        for (row, want) in [(0, [2835, 1282, 1282]), (1, [1282, 2835, 1282]), (2, [1282, 1282, 2835])] {
+            let what = format!("hwpx={hwpx} 줄 {row}");
+            let mut e = DocEngine::open(&o).unwrap();
+            assert_rows(&mut e, &t, &[1282; 3], &what);
+            apply(&mut e, &row_height_cmd(&t, row, row, 2835));
+            assert_rows(&mut e, &t, &want, &what);
+            saves_and_undoes(&mut e, &o, &what);
+            // 글보다 낮은 값을 되풀이해도 합친 칸에 적힌 높이가 계속 줄지 않는다.
+            apply(&mut e, &row_height_cmd(&t, row, row, 500));
+            assert_rows(&mut e, &t, &[1282; 3], &what);
+            let (rev, tall) = (e.revision(), table(e.core_for_test(), &t).cells[0].height);
+            assert!((2514..=2614).contains(&tall), "{what}: 합친 칸 {tall}");
+            apply(&mut e, &row_height_cmd(&t, row, row, 500));
+            assert_eq!(e.revision(), rev, "{what}: 되풀이하면 할 일이 없다");
+        }
+    }
+}
+
+/// 표에 적힌 높이가 줄보다 커서 줄들이 늘려 그려진 표에서도, 고르지 않은 줄은 그려지던 높이 그대로다.
+#[test]
+fn rows_stretched_by_the_table_height_keep_their_drawn_height() {
+    for hwpx in [false, true] {
+        let (o, t) = long_table(hwpx, 3, |m| {
+            for c in &mut m.cells {
+                (c.height, c.apply_inner_margin) = (282, false);
+                write_lines(&mut c.paragraphs[0], 1);
+            }
+            m.padding = Padding { left: 510, right: 510, top: 141, bottom: 141 };
+            set_table_height(m, 1923 * 3);
+        });
+        for (height, now) in [(2835, 2835), (1500, 1500), (500, 1282)] {
+            let what = format!("hwpx={hwpx} 높이 {height}");
+            let mut e = DocEngine::open(&o).unwrap();
+            assert_rows(&mut e, &t, &[1923; 3], &what);
+            apply(&mut e, &row_height_cmd(&t, 1, 1, height));
+            assert_rows(&mut e, &t, &[1923, now, 1923], &what);
+            saves_and_undoes(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 글이 가장 많은 줄의 높이로 고르게 끝난다. 표에 적힌 높이도 그 합이다.
+#[test]
+fn equal_rows_stop_at_the_tallest_text() {
+    for hwpx in [false, true] {
+        for merged in [false, true] {
+            let what = format!("hwpx={hwpx} 합친 칸={merged}");
+            let (o, t) = hancom_table(hwpx, &[1, 1, 2], |m| if merged { span_down(m, 0, 0, 1, 2564) });
+            let mut e = DocEngine::open(&o).unwrap();
+            assert_rows(&mut e, &t, &[1282, 1282, 2882], &what);
+            let all = equalize(&t, rg(0, 0, 2, 1), EqualAxis::Height);
+            apply(&mut e, &all);
+            assert_rows(&mut e, &t, &[2882; 3], &what);
+            let rev = e.revision();
+            apply(&mut e, &all);
+            assert_eq!(e.revision(), rev, "{what}: 이미 같으면 할 일이 없다");
+            saves_and_undoes(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 합친 칸만 지나가는 줄도 바란 높이가 되고, 되풀이하면 할 일이 없다.
+#[test]
+fn a_row_with_only_merged_cells_gets_the_height() {
+    for hwpx in [false, true] {
+        let (o, t) = hancom_table(hwpx, &[1, 1, 1], |m| {
+            span_down(m, 0, 0, 1, 2564);
+            span_down(m, 1, 1, 2, 2564);
+        });
+        for (top, height, want) in [(0, 2835, [2835, 2835, 1282]), (1, 2835, [1282, 2835, 1282]), (1, 600, [1282, 600, 1282])] {
+            let what = format!("hwpx={hwpx} 줄 {top}~1 높이 {height}");
+            let mut e = DocEngine::open(&o).unwrap();
+            assert_rows(&mut e, &t, &[1282; 3], &what);
+            let cmd = row_height_cmd(&t, top, 1, height);
+            apply(&mut e, &cmd);
+            assert_rows(&mut e, &t, &want, &what);
+            let rev = e.revision();
+            apply(&mut e, &cmd);
+            assert_eq!(e.revision(), rev, "{what}: 되풀이하면 할 일이 없다");
+            saves_and_undoes(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 통째로 합쳐져 어느 칸도 시작하지 않는 줄은 그 위 줄과 한 덩어리다.
+#[test]
+fn a_hidden_row_moves_with_the_row_above() {
+    for hwpx in [false, true] {
+        let (o, t) = hancom_table(hwpx, &[1, 1, 1], |m| {
+            span_down(m, 0, 0, 1, 2564);
+            span_down(m, 1, 0, 1, 2564);
+        });
+        let what = format!("hwpx={hwpx}");
+        let mut e = DocEngine::open(&o).unwrap();
+        let block = |e: &mut DocEngine| rows_hu(e, &t)[..2].iter().sum::<i64>();
+        assert!((block(&mut e) - 2564).abs() <= 75, "{what}: {}", block(&mut e));
+        let cmd = row_height_cmd(&t, 0, 1, 2835);
+        apply(&mut e, &cmd);
+        assert!((block(&mut e) - 5670).abs() <= 75, "{what}: {}", block(&mut e));
+        let rev = e.revision();
+        apply(&mut e, &cmd);
+        assert_eq!(e.revision(), rev, "{what}: 되풀이하면 할 일이 없다");
+        saves_and_undoes(&mut e, &o, &what);
     }
 }
 
@@ -594,82 +803,149 @@ fn run(o: Vec<u8>) -> Vec<(&'static str, String)> {
     out
 }
 
-/// 줄이나 세로 칸마다의 크기(px). 합친 칸뿐이면 None.
-type Sizes = Vec<Option<f32>>;
-/// 그려진 (줄 높이, 칸 너비)가 바란 것과 다르면 그 갈래 이름.
-type Judge<'a> = &'a dyn Fn(&[Option<f32>], &[Option<f32>]) -> Option<String>;
+/// 줄마다 그려진 높이(px)와 표가 나뉜 조각 수. 조각마다의 높이를 더하고, 되풀이된 제목 줄은 세지 않는다.
+/// 홑줄 칸이 없는 줄은 합친 칸을 끝 줄 차례로 보며 남는 몫을 그 끝 줄에 준다.
+fn drawn(e: &mut DocEngine, t: &TableRef) -> Option<(Vec<f32>, usize)> {
+    let page = e.core_for_test().get_page_of_position_native(t.section as usize, t.para as usize).ok()?;
+    let page = serde_json::from_str::<serde_json::Value>(&page).ok()?["page"].as_u64()? as u32;
+    let mut cells: BTreeMap<(u16, u16), (u16, f32)> = BTreeMap::new();
+    let (mut rows, mut parts) = (0, 0);
+    for p in page..e.core_for_test().page_count() {
+        let here: Vec<_> = e.tables(&[p]).ok()?.pages.into_iter().flat_map(|p| p.tables).filter(|x| x.at == *t).collect();
+        if here.is_empty() && (parts > 0 || p > page + 2) {
+            break;
+        }
+        for part in here {
+            for c in part.cells.iter().filter(|c| parts == 0 || c.row >= part.title_rows) {
+                cells.entry((c.row, c.col)).or_insert((c.row_span, 0.0)).1 += c.h;
+            }
+            (rows, parts) = (usize::from(part.rows), parts + 1);
+        }
+    }
+    let mut out = vec![0.0f32; rows];
+    let mut spans = Vec::new();
+    for (&(row, _), &(span, h)) in &cells {
+        let row = usize::from(row);
+        if span == 1 {
+            out[row] = out[row].max(h);
+        } else {
+            spans.push((row + usize::from(span), row, h));
+        }
+    }
+    spans.sort_by(|a, b| (a.0, b.1).cmp(&(b.0, a.1)));
+    for (end, row, h) in spans {
+        let sum: f32 = out[row..end].iter().sum();
+        // 네모는 0.1px로 반올림돼 온다.
+        if h > sum + 0.3 {
+            out[end - 1] += h - sum;
+        }
+    }
+    (parts > 0).then_some((out, parts))
+}
 
-/// 첫 열린 최상위 표에서 줄 높이와 같게 나누기를 해 본다. 화면·저장본·바란 값을 견준다.
+/// 그 줄의 칸이 글(저장된 줄)만으로 차지하는 높이(px). 개체가 든 칸이 있으면 None.
+fn text_height(t: &Table, row: u16) -> Option<f32> {
+    let mut most = 0;
+    for c in t.cells.iter().filter(|c| c.row == row && c.row_span == 1) {
+        if c.paragraphs.iter().any(|p| !p.controls.is_empty()) {
+            return None;
+        }
+        let own = |c: i16, t: i16, own: bool| i32::from(if own && c >= 0 { c } else { t });
+        let pad = own(c.padding.top, t.padding.top, c.apply_inner_margin) + own(c.padding.bottom, t.padding.bottom, c.apply_inner_margin);
+        let lines = c.paragraphs.iter().flat_map(|p| &p.line_segs).map(|l| l.vertical_pos + l.line_height).max().unwrap_or(0);
+        most = most.max(lines + pad);
+    }
+    Some(most as f32 / 75.0)
+}
+
+/// 표본 한 문서에서 잴 표의 수와 줄 하나에 정할 높이(10mm).
+const TABLES_PER_DOC: usize = 3;
+const TEN_MM_HU: u32 = 2835;
+
+/// 열린 최상위 표에서 줄 높이와 높이 같게를 해 본다. 고른 줄은 바란 값(글이 더 높으면 글 높이)이고, 고르지 않은 줄은 그대로이며,
+/// 다시 연 저장본도 화면과 같은가. 어긋난 갈래마다 표를 하나씩 센다.
 fn run_sizes(o: Vec<u8>) -> Vec<(&'static str, String)> {
     let Ok(mut e) = DocEngine::open(&o) else { return vec![("열기", "안 됨".into())] };
     let Some(base) = e.editability().editable.then(|| e.ensure_base_for_test().ok()).flatten() else { return vec![("열기", "못 고침".into())] };
-    let core = e.core_for_test();
-    let open = core.document().sections.iter().enumerate().find_map(|(s, sec)| {
-        sec.paragraphs.iter().enumerate().find_map(|(p, para)| {
+    let mut open = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
             let free = base.unit_open(s as u32, p as u32) && !base.lock_at(s as u32, p as u32, &[], Need::Whole);
-            let control = para.controls.iter().position(|c| matches!(c, Control::Table(t) if t.row_count > 1 && t.col_count > 1))?;
-            free.then(|| PicRef { section: s as u32, para: p as u32, cell: vec![], control: control as u32 })
-        })
-    });
-    let Some(t) = open else { return vec![("열기", "열린 표 없음".into())] };
-    let page = core.get_page_of_position_native(t.section as usize, t.para as usize).unwrap();
-    let page = serde_json::from_str::<serde_json::Value>(&page).unwrap()["page"].as_u64().unwrap() as u32;
-    // 표가 한 쪽에 다 있을 때만 잰다. 줄마다의 높이와 맨 위 줄부터 만난 세로 칸 너비.
-    let measure = |e: &mut DocEngine| -> Option<(Sizes, Sizes)> {
-        let n = e.core_for_test().page_count();
-        let on = |e: &mut DocEngine, p: u32| e.tables(&[p]).ok()?.pages.into_iter().flat_map(|p| p.tables).find(|x| x.at == t);
-        let item = on(e, page).filter(|_| page + 1 >= n || on(e, page + 1).is_none())?;
-        let (mut rows, mut cols) = (vec![None; usize::from(item.rows)], vec![None; usize::from(item.cols)]);
-        for c in &item.cells {
-            if c.row_span == 1 {
-                rows[usize::from(c.row)] = Some(c.h);
-            }
-            if c.col_span == 1 {
-                cols[usize::from(c.col)] = Some(c.w);
-            }
-        }
-        Some((rows, cols))
-    };
-    let Some((rows, cols)) = measure(&mut e) else { return vec![("열기", "쪽을 넘는 표".into())] };
-    let Some((row, h)) = rows.iter().enumerate().skip(rows.len() / 2).find_map(|(i, h)| Some((i as u16, (*h)?))) else {
-        return vec![("열기", "합친 줄뿐".into())];
-    };
-    let mut out = Vec::new();
-    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
-    let mut act = |what: &'static str, cmd: EditCmd, good: Judge| {
-        let mut e = DocEngine::open(&o).unwrap();
-        if let Err(x) = e.apply(&[cmd], 0) {
-            return out.push((what, format!("거절 {:?}", x.code)));
-        }
-        let Some(now) = measure(&mut e) else { return out.push((what, "쪽을 넘게 됨".into())) };
-        let screen = good(&now.0, &now.1).unwrap_or("맞음".into());
-        let saved = match save(&mut e) {
-            Err(why) => format!("저장 거절 {why}"),
-            Ok(b) => match DocEngine::open(&b).ok().and_then(|mut e| measure(&mut e)) {
-                Some(then) => {
-                    let same = |a: &[Option<f32>], b: &[Option<f32>]| a.iter().zip(b).all(|(a, b)| near(a.unwrap_or(0.0), b.unwrap_or(0.0)));
-                    if same(&then.0, &now.0) && same(&then.1, &now.1) { "저장본 같음".into() } else { "저장본 다름".into() }
+            for (i, c) in para.controls.iter().enumerate() {
+                if matches!(c, Control::Table(t) if free && t.row_count > 1) && open.len() < TABLES_PER_DOC {
+                    open.push(PicRef { section: s as u32, para: p as u32, cell: vec![], control: i as u32 });
                 }
-                None => "저장본에서 쪽을 넘음".to_string(),
-            },
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (k, t) in open.into_iter().enumerate() {
+        let Some((before, parts)) = drawn(&mut e, &t) else { continue };
+        let n = before.len();
+        // 표마다 가운데 줄, 첫 줄, 끝 줄을 차례로 고른다.
+        let row = [n / 2, 0, n - 1][k];
+        if before[row] < 1.0 {
+            out.push(("줄", "가린 줄".into()));
+            continue;
+        }
+        // 고른 줄의 그려진 높이가 바란 값이거나, 바란 값보다 높은 글의 높이인가.
+        let right = |core: &DocumentCore, back: Option<&DocumentCore>, now: f32, want: f32| {
+            let text = |c: &DocumentCore| text_height(table(c, &t), row as u16);
+            let texts = [text(core), back.and_then(text)];
+            if (now - want).abs() <= 1.0 || now > want && texts.iter().flatten().any(|h| (now - h).abs() <= 2.0) {
+                None
+            } else if texts[0].is_none() && now > want {
+                Some("개체가 든 줄이라 더 높음")
+            } else {
+                Some("고른 줄 다름")
+            }
         };
-        out.push((what, format!("화면 {screen}, {saved}")));
-    };
-    let set = |height: f32| EditCmd::TableRowHeight { table: t.clone(), top: row, bottom: row, height: (height * 75.0) as u32 };
-    let i = usize::from(row);
-    let one = |want: f32| move |rows: &[Option<f32>], _: &[Option<f32>]| (!near(rows[i].unwrap(), want)).then(|| "바란 값과 다름".to_string());
-    act("10mm 높게", set(h + 37.8), &one(h + 37.8));
-    act("20% 낮게", set((h * 0.8).max(3.0)), &|rows, _| {
-        let now = rows[i].unwrap();
-        (!near(now, h * 0.8)).then(|| if near(now, h) { "글에 막혀 그대로" } else if now < h { "글까지 낮아짐" } else { "도리어 높아짐" }.to_string())
-    });
-    let even = |v: &[Option<f32>]| {
-        let v: Vec<f32> = v.iter().copied().flatten().collect();
-        (!v.iter().all(|x| near(*x, v[0]))).then(|| "안 고름".to_string())
-    };
-    let whole = rg(0, 0, rows.len() as u16 - 1, cols.len() as u16 - 1);
-    act("높이 같게", equalize(&t, whole, EqualAxis::Height), &|rows, _| even(rows));
-    act("너비 같게", equalize(&t, whole, EqualAxis::Width), &|_, cols| even(cols));
+        let one = |height: u32| EditCmd::TableRowHeight { table: t.clone(), top: row as u16, bottom: row as u16, height };
+        let low = ((before[row] * 0.8 * 75.0) as u32).max(*ROW_HEIGHT_HU.start());
+        let mut cmds = vec![("10mm", one(TEN_MM_HU), Some(TEN_MM_HU)), ("20% 낮게", one(low), Some(low))];
+        let whole = rg(0, 0, n as u16 - 1, table(e.core_for_test(), &t).col_count - 1);
+        if k == 0 {
+            cmds.push(("높이 같게", equalize(&t, whole, EqualAxis::Height), None));
+        }
+        for (what, cmd, want) in cmds {
+            let mut e = DocEngine::open(&o).unwrap();
+            if let Err(x) = e.apply(&[cmd], 0) {
+                out.push((what, format!("거절 {:?}", x.code)));
+                continue;
+            }
+            let Some((now, then_parts)) = drawn(&mut e, &t) else {
+                out.push((what, "표가 안 그려짐".into()));
+                continue;
+            };
+            let mut bad = Vec::new();
+            if want.is_some() && now.iter().zip(&before).enumerate().any(|(i, (a, b))| i != row && (a - b).abs() > 2.0) {
+                bad.push("고르지 않은 줄이 움직임".to_string());
+            }
+            if want.is_none() && now.iter().any(|h| (h - now[0]).abs() > 1.0) {
+                bad.push("안 고름".into());
+            }
+            let saved = save(&mut e).map(|b| DocEngine::open(&b).unwrap());
+            match saved {
+                Err(why) => bad.push(format!("저장 거절 {why}")),
+                Ok(mut back) => {
+                    let same = drawn(&mut back, &t).is_some_and(|(then, _)| then.len() == now.len() && then.iter().zip(&now).all(|(a, b)| (a - b).abs() <= 1.0));
+                    if !same {
+                        bad.push("저장본 다름".into());
+                    }
+                    let want = want.map(|w| w as f32 / 75.0);
+                    if let Some(why) = want.and_then(|w| right(e.core_for_test(), Some(back.core_for_test()), now[row], w)) {
+                        bad.push(why.into());
+                    }
+                }
+            }
+            let split = if parts.max(then_parts) > 1 { "나뉜 표: " } else { "" };
+            out.push((what, format!("{split}표")));
+            if bad.is_empty() {
+                bad.push("맞음".into());
+            }
+            out.extend(bad.into_iter().map(|b| (what, format!("{split}{b}"))));
+        }
+    }
     out
 }
 
@@ -710,7 +986,7 @@ fn over_corpus(run: fn(Vec<u8>) -> Vec<(&'static str, String)>) {
             }
         }
         for ((what, why), v) in &sum {
-            let which = if why.starts_with("통과, 값 같음") { String::new() } else { format!(" {:?}", &v[..v.len().min(40)]) };
+            let which = if why.starts_with("통과, 값 같음") || why.ends_with("표") || why.ends_with("맞음") { String::new() } else { format!(" {:?}", &v[..v.len().min(60)]) };
             println!("LOOK {ext} | {what} | {why} | {}{which}", v.len());
         }
     }
