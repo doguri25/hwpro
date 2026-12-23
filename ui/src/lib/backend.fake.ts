@@ -71,6 +71,7 @@ import type {
   ParaProps,
   ParaVals,
   DocSummary,
+  SavedCopy,
   EditCmd,
   EditResult,
   FileReport,
@@ -3883,6 +3884,28 @@ export class FakeBackend implements AppBackend {
     const reject = this.saveAsRejects.shift();
     if (reject) throw fail(reject);
     return null;
+  }
+
+  /** `saveCopyDialog`의 다음 답: 사본 이름, null이면 취소(시험 손잡이). */
+  copyDialogName: string | null = null;
+  /** 다음 `saveCopyDialog` 하나를 이 코드로 실패시킨다. */
+  saveCopyRejects: (keyof typeof MESSAGES)[] = [];
+  private copies: string[] = [];
+
+  async saveCopyDialog(docId: DocId): Promise<SavedCopy | null> {
+    this.record('save_copy_dialog', { docId });
+    const reject = this.saveCopyRejects.shift();
+    if (reject) throw fail(reject);
+    if (this.copyDialogName === null) return null;
+    this.copies.push(this.copyDialogName);
+    return { copy: this.copies.length, name: this.copyDialogName };
+  }
+
+  async docOpenCopy(copy: number): Promise<DocSummary> {
+    this.record('doc_open_copy', { copy });
+    const name = this.copies[copy - 1];
+    if (name === undefined) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다.' });
+    return this.addEditable(name, ['']);
   }
 
   // ---- 첫 바퀴 B4 PDF·인쇄: 정해 둔 답을 돌려주고, 시험이 답·오류를 바꾼다. 파일은 만들지 않는다. ----

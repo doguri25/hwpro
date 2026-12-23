@@ -597,6 +597,14 @@ pub struct PageSvg {
     pub svg: String,
 }
 
+/// 사본 저장의 답. `copy`는 `doc_open_copy`에 줄 번호(경로는 핵심부에만 있다).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCopy {
+    pub copy: u32,
+    pub name: String,
+}
+
 /// `doc_status`·`doc_pages`·`doc_close`의 인자.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

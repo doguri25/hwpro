@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
+    SavedCopy,
     CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
@@ -730,6 +731,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("cmd_error.json", j(&CmdError::new(ErrorCode::NotReady))),
         ("app_info.json", j(&AppInfo { name: "빛글".into(), version: "0.1.0".into() })),
         ("doc_list.json", j(&vec![ready(), opening(), failed()])),
+        ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
         ("edit_cmds.json", j(&edit_cmds())),
         ("find_result.json", j(&find_result())),
         ("find_rects.json", j(&find_rects())),

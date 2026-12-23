@@ -17,12 +17,14 @@ import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
 import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
 import type { CommandItem } from './commandList';
+import { COPY_TEXT } from './copyText';
 import { NEW_DOC_TEXT } from './newDocText';
 
 export type BarCommand =
   | { kind: 'picture' }
   | { kind: 'newDoc'; format: NewDocFormat }
   | { kind: 'open' }
+  | { kind: 'copy' }
   | { kind: 'history' }
   | { kind: 'changes' }
   | { kind: 'painter'; act: 'copy' | 'paste' }
@@ -93,6 +95,7 @@ export function parseCommand(text: string): BarCommand {
   if (name === '새마크다운') return rest === '' ? { kind: 'newDoc', format: 'md' } : { kind: 'unknown', name: t };
   if (name.toLowerCase() === '새odt') return rest === '' ? { kind: 'newDoc', format: 'odt' } : { kind: 'unknown', name: t };
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
+  if (name === COPY_TEXT.commandName) return rest === '' ? { kind: 'copy' } : { kind: 'unknown', name: t };
   // 기록 부채 펼치기. 인자를 받지 않는다.
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
   // 서식 복사(`/서식 복사`·`/서식 붙이기`).
@@ -124,6 +127,12 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
     { id: 'newDoc', name: '새문서', hint: NEW_DOC_TEXT.commandHint, keys: mac ? 'Cmd+N' : 'Ctrl+N' },
     { id: 'open', name: '열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
   ];
+}
+
+/** 명령 목록의 사본 줄. 사본은 원본을 고치지 않아 잠긴 문서에서도 되지만, 고칠 수 없는 문서는 못 만든다. */
+export function copyItem(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'copy', name: COPY_TEXT.commandName, hint: COPY_TEXT.commandHint, keys: opts.mac ? 'Cmd+Shift+S' : 'Ctrl+Shift+S' };
+  return opts.disabled ? { ...row, disabled: true } : row;
 }
 
 /** 명령 목록의 새 마크다운 줄(`/새문서 md`와 같다). `md`로 쳐도, `마크다운`으로 쳐도 걸린다. 문서 줄처럼 늘 켜져 있다. */

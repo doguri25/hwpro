@@ -119,6 +119,7 @@ pub fn run() {
             cmd,
             open::open_dialog,
             open::save_as_dialog,
+            open::save_copy_dialog,
             pdf_place::pdf_save_dialog,
             pictures::picture_dialog,
             pictures::pictures_from_drop,

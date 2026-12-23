@@ -1072,6 +1072,19 @@ fn keep_unguarded(
     HistoryKept { appended, count }
 }
 
+/// 검증한 바이트를 새 파일(또는 대화 상자가 덮어쓰기를 물은 파일)에 원자적으로 쓴다. 문서 상태·보관함은 모른다.
+pub(crate) fn write_copy(target: &Path, expect: Option<&DiskStamp>, bytes: &[u8]) -> Result<(), ErrorCode> {
+    let staged = fsio::stage(target, bytes).map_err(|_| ErrorCode::WriteFailed)?;
+    if staged.read_back().map_err(|_| ErrorCode::WriteFailed)? != bytes {
+        return Err(ErrorCode::WriteFailed);
+    }
+    let done = match expect {
+        Some(e) => staged.commit(Some(e)),
+        None => staged.commit_new(),
+    };
+    done.map(drop).map_err(|_| ErrorCode::WriteFailed)
+}
+
 /// 고른 이름에 형식의 확장자가 이미 있는가. 없으면 [`save_as_target`]이 붙인다.
 pub(crate) fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))

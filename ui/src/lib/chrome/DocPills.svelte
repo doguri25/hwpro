@@ -9,7 +9,7 @@
     /** 마우스를 올렸을 때 뜨는 카드의 둘째 줄. */
     detail?: string;
     /** 있으면 상태 글이 단추가 되어 눌렀을 때 저장 카드가 열린다(지금 문서만 쓴다). */
-    save?: { title: string; detail: string | null; canRevert: boolean; canSaveAs: boolean; attention: boolean; saveLabel?: string };
+    save?: { title: string; detail: string | null; canRevert: boolean; canSaveAs: boolean; canCopy?: boolean; attention: boolean; saveLabel?: string };
   }
 </script>
 
@@ -30,6 +30,7 @@
     onnew,
     onrevert,
     onsaveas,
+    oncopy,
     hint,
     previewId,
     thumb,
@@ -48,6 +49,7 @@
     onnew?: () => void;
     onrevert?: (id: string) => void | Promise<void>;
     onsaveas?: (id: string) => void | Promise<void>;
+    oncopy?: (id: string) => void | Promise<void>;
     hint?: string;
     /** 촬영·시험용: 이 문서의 미리 보기 카드를 늘 띄운다. */
     previewId?: string;
@@ -190,6 +192,8 @@
           canRevert={d.save.canRevert && !!onrevert}
           canSaveAs={d.save.canSaveAs && !!onsaveas}
           saveLabel={d.save.saveLabel}
+          canCopy={!!d.save.canCopy && !!oncopy}
+          oncopy={() => oncopy?.(d.id)}
           anchor={statusBtn}
           extra={changes ? cardExtra : undefined}
           onrevert={() => onrevert?.(d.id)}

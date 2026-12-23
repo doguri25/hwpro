@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { COPY_TEXT } from './copyText';
   // 알약 아래에 열리는 작은 카드: 저장 상태 글, 이유, 그리고 "받은 원본으로 되돌리기"(확인 한 번)와 "다른 곳에 저장".
   // Esc나 카드·상태 단추 밖을 누르면 닫는다. 초점을 상태 단추로 돌려 놓는 일은 연 쪽(DocPills)이 한다.
   import { tick, type Snippet } from 'svelte';
@@ -10,11 +11,13 @@
     attention = false,
     canRevert,
     canSaveAs,
+    canCopy = false,
     saveLabel = '다른 곳에 저장',
     anchor,
     extra,
     onrevert,
     onsaveas,
+    oncopy,
     onclose,
   }: {
     id: string;
@@ -23,6 +26,8 @@
     attention?: boolean;
     canRevert: boolean;
     canSaveAs: boolean;
+    /** "사본으로 저장" 단추. */
+    canCopy?: boolean;
     /** 저장 단추 글(없으면 지금 글). 이름 없는 새 문서는 `이름 정하기`. */
     saveLabel?: string;
     /** 이 카드를 연 상태 단추. 이것을 누르는 것은 "바깥"이 아니다(단추가 스스로 여닫는다). */
@@ -31,6 +36,7 @@
     extra?: Snippet;
     onrevert?: () => void | Promise<void>;
     onsaveas?: () => void | Promise<void>;
+    oncopy?: () => void | Promise<void>;
     onclose?: () => void;
   } = $props();
 
@@ -83,9 +89,10 @@
       <button class="ok" bind:this={confirmBtn} disabled={busy} onclick={() => void run(onrevert)}>되돌리기</button>
       <button class="no" disabled={busy} onclick={() => (confirming = false)}>취소</button>
     </div>
-  {:else if canRevert || canSaveAs}
+  {:else if canRevert || canSaveAs || canCopy}
     <div class="btns">
       {#if canSaveAs}<button class="ok" disabled={busy} onclick={() => void run(onsaveas)}>{saveLabel}</button>{/if}
+      {#if canCopy}<button class="no" disabled={busy} onclick={() => void run(oncopy)}>{COPY_TEXT.button}</button>{/if}
       {#if canRevert}<button class="no" disabled={busy} onclick={() => void ask()}>받은 원본으로 되돌리기</button>{/if}
     </div>
   {/if}

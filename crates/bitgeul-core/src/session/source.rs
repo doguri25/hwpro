@@ -342,6 +342,31 @@ pub(crate) enum SaveBody {
     Odt(OdtSnap),
 }
 
+impl SaveBody {
+    /// 저장 길과 같은 병합·검증을 거친 파일 바이트. 문서와 저장 상태는 건드리지 않는다(사본 저장).
+    pub(crate) fn bytes(&self) -> Result<Vec<u8>, SaveReason> {
+        match self {
+            SaveBody::Hancom(snap) => {
+                let bytes = snap.merged().map_err(|e| {
+                    eprintln!("빛글: {e}");
+                    e.reason()
+                })?;
+                snap.check(&bytes).map_err(|e| {
+                    eprintln!("빛글: {e}");
+                    e.reason()
+                })?;
+                Ok(bytes)
+            }
+            SaveBody::Markdown(snap) => write_paras(&snap.doc, &snap.paras).map(|(bytes, _)| bytes),
+            SaveBody::Odt(snap) => {
+                let odt = &snap.doc;
+                let edits = odt_blocks::edits_of(odt, &snap.page).map_err(|_| SaveReason::VerifyFailed)?;
+                odt::save(&odt.orig, &odt.body.map, &edits).map_err(|_| SaveReason::VerifyFailed)
+            }
+        }
+    }
+}
+
 /// 마크다운 문서의 지금 최상위 문단 하나: 원본 번호, 글과 표시, 종류.
 pub(crate) type MdPara = (Origin, Rich, ParaKind);
 

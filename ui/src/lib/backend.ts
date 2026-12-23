@@ -17,6 +17,7 @@ import {
   type PageNumberState,
   type DocId,
   type DocSummary,
+  type SavedCopy,
   type EditCmd,
   type EditResult,
   type ErrorCode,
@@ -473,6 +474,11 @@ export function createBackend(): AppBackend {
       if (!isTauri()) return null;
       return invokeTauri<DocSummary | null>('save_as_dialog', { docId });
     },
+    saveCopyDialog: async (docId: DocId) => {
+      if (!isTauri()) return null;
+      return invokeTauri<SavedCopy | null>('save_copy_dialog', { docId });
+    },
+    docOpenCopy: (copy: number) => call<DocSummary>('doc_open_copy', { copy }),
     // ---- 첫 바퀴 D1 키 보관 ----
     secretStatus: (provider: SecretProvider) => call<SecretStatus>('secret_status', { provider }),
     secretSet: async (provider: SecretProvider, key: string) => {

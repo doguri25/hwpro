@@ -9,6 +9,7 @@
 //! | `ai_*`, `secret_*` | `ai.rs` | D1·D2·D3·E3 |
 //! | `rec_*`, `model_*` | `rec.rs` | E1·E2 |
 //! | `wipe_*`, `settings_*` | `settings.rs` | A3 |
+//! | `doc_open_copy` | `copy.rs` | 사본 |
 //! | 이름 그대로 `doc_check` | `check.rs` | K1 |
 //! | `update_*` | `update.rs` | U2 |
 //!
@@ -34,6 +35,7 @@ enum Family {
     Settings,
     Check,
     Update,
+    Copy,
 }
 
 /// 머리 표. 위에서부터 본다.
@@ -51,7 +53,7 @@ const ROUTES: &[(&str, Family)] = &[
 ];
 
 /// 머리 밖에서 이름 그대로 받는 명령.
-const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check)];
+const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check), ("doc_open_copy", Family::Copy)];
 
 fn route(name: &str) -> Option<Family> {
     EXACT
@@ -71,6 +73,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         Family::Settings => super::settings::dispatch(core, name, args),
         Family::Check => super::check::dispatch(core, name, args),
         Family::Update => super::update::dispatch(core, name, args),
+        Family::Copy => super::copy::dispatch(core, name, args),
     }
 }
 

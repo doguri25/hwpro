@@ -861,3 +861,80 @@ fn hwpx_autosave_is_preserved_merge_and_locked_unit_is_refused() {
     assert_eq!(t.m.wait_saved(&id, SHORT).unwrap(), SaveState::Saved);
     assert_eq!(std::fs::read(&path).unwrap(), saved);
 }
+
+// ---------- 사본으로 저장 ----------
+
+/// 고친 것이 없는 사본은 받은 파일과 바이트까지 같고, 원본 문서의 자리·이름·상태·보관은 그대로다.
+#[test]
+fn save_copy_of_untouched_document_is_byte_identical_and_leaves_the_document_alone() {
+    for (ext, bytes) in
+        [("hwp", original().to_vec()), ("hwpx", hwpx_fixture(1)), ("md", md_sample()), ("odt", odt_sample())]
+    {
+        let t = env();
+        let path = t.dir.path().join(format!("문서.{ext}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let id = t.open(&path);
+        let before = t.m.status(&id).unwrap();
+        let target = t.dir.path().join(format!("문서 (사본).{ext}"));
+        let made = t.m.save_copy(&id, &target).unwrap();
+        assert_eq!(made.name, format!("문서 (사본).{ext}"), "{ext}");
+        assert_eq!(std::fs::read(&target).unwrap(), bytes, "{ext}: 바이트까지 같다");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{ext}");
+        assert!(tmp_files(t.dir.path()).is_empty(), "{ext}");
+        let after = t.m.status(&id).unwrap();
+        assert_eq!(after.name, before.name, "{ext}");
+        assert_eq!(format!("{:?}", after.status), format!("{:?}", before.status), "{ext}");
+        assert!(!t.data.path().join("history").exists(), "{ext}: 사본은 보관함을 만들지 않는다");
+
+        let opened = t.m.open_copy(made.copy).unwrap();
+        assert!(!opened.existing && opened.doc_id != id, "{ext}");
+        std::fs::remove_file(&target).unwrap();
+        assert_eq!(t.m.open_copy(made.copy).map(|_| ()), Err(ErrorCode::NotFound), "{ext}");
+        assert_eq!(t.m.open_copy(made.copy + 1).map(|_| ()), Err(ErrorCode::NotFound), "{ext}");
+    }
+}
+
+/// 저장하기 전의 고침도 사본에 담기고, 원본 파일은 그때 그대로이며 원본의 자동 저장은 하던 대로 간다.
+#[test]
+fn save_copy_takes_unsaved_edits_without_saving_the_original() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침 ");
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    let target = t.dir.path().join("사본.hwp");
+    t.m.save_copy(&id, &target).unwrap();
+    assert_eq!(file_text(&target)[0], format!("고침 {FIRST}"));
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "원본은 아직 그대로");
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("고침 {FIRST}"));
+    // 저장한 뒤의 사본은 저장한 파일과 같다.
+    let again = t.dir.path().join("사본2.hwp");
+    t.m.save_copy(&id, &again).unwrap();
+    assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&path).unwrap());
+    // 있던 파일(대화 상자가 덮어쓰기를 물었다)은 바꿔 쓴다.
+    std::fs::write(&again, "옛 사본").unwrap();
+    t.m.save_copy(&id, &again).unwrap();
+    assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&path).unwrap());
+}
+
+#[test]
+fn save_copy_never_writes_over_an_open_document_or_an_unasked_name() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let other = t.copy("다른.hwp");
+    let id = t.open(&path);
+    t.open(&other);
+    let link = t.dir.path().join("하드.hwp");
+    std::fs::hard_link(&path, &link).unwrap();
+    std::fs::write(t.dir.path().join("보고서.hwp"), "남의 파일").unwrap();
+    t.insert(&id, 0, 0, "고침 ");
+    for name in ["문서.hwp", "다른.hwp", "하드.hwp", "보고서"] {
+        assert_eq!(t.m.save_copy(&id, &t.dir.path().join(name)).map(|_| ()), Err(ErrorCode::NameTaken), "{name}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    assert_eq!(std::fs::read(&other).unwrap(), original());
+    assert_eq!(std::fs::read(t.dir.path().join("보고서.hwp")).unwrap(), "남의 파일".as_bytes());
+    assert!(tmp_files(t.dir.path()).is_empty());
+}

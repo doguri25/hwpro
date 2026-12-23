@@ -11,9 +11,10 @@
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
+  import { COPY_TEXT } from './lib/chrome/copyText';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, changesCommandItem, painterItems, memoItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, changesCommandItem, copyItem, painterItems, memoItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -107,7 +108,7 @@
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
   let featureLayer = $state<ReturnType<typeof FeatureLayer>>();
   /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
-  let actionNote = $state<{ id: number; docId: string; text: string } | null>(null);
+  let actionNote = $state<{ id: number; docId: string; text: string; action: string; run: () => void } | null>(null);
   let actionNoteView = $state<ReturnType<typeof ActionNote>>();
   let actionSeq = 0;
   /** 펼친 부채의 시각 글 기준 시각(펼칠 때 잰다). */
@@ -273,7 +274,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), ...(docCaps(t.format).history ? historyCommandItems() : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -320,7 +321,7 @@
         detail: openPillStatus(t.status.state === 'ready' ? { ...t.status, pageCount: t.livePageCount ?? t.status.pageCount } : t.status),
         save:
           current && t.status.state === 'ready'
-            ? { ...lines, canSaveAs: lines.canSaveAs && (isTauri() || !!t.newDoc?.untitled), attention: needsAttention(t.status) }
+            ? { ...lines, canSaveAs: lines.canSaveAs && (isTauri() || !!t.newDoc?.untitled), canCopy: isTauri() && t.status.editable.editable && !t.newDoc?.untitled, attention: needsAttention(t.status) }
             : undefined,
       };
     }),
@@ -550,6 +551,33 @@
       if (r === 'viewOnly') onbar();
     } catch (e) {
       onerr(e);
+    }
+  }
+
+  /** 사본으로 저장: 조합을 확정하고 핵심부가 고른 곳에 쓴다. 원본 탭·저장 상태는 그대로다. */
+  async function saveCopy(docId: string) {
+    const st = store.tabs.find((t) => t.docId === docId)?.status;
+    if (st?.state !== 'ready') return;
+    if (!st.editable.editable) return void say(st.editable.reason ? NOT_EDITABLE_TEXT[st.editable.reason] : '이 문서는 보기만 됩니다.', 5000);
+    if (!isTauri()) return void say(COPY_TEXT.browserNoDialog, 5000);
+    try {
+      const made = await store.saveCopy(docId, settleFor(docId, false));
+      if (!made) return;
+      clearTimeout(noticeTimer);
+      notice = '';
+      actionNote = { id: ++actionSeq, docId, text: COPY_TEXT.saved, action: COPY_TEXT.open, run: () => void openCopy(made.copy) };
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'NAME_TAKEN') say(COPY_TEXT.nameTaken, 6000);
+      else onerr(e);
+    }
+  }
+
+  async function openCopy(copy: number) {
+    try {
+      await store.openCopy(copy);
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'NOT_FOUND') say(COPY_TEXT.gone, 5000);
+      else onerr(e);
     }
   }
 
@@ -789,6 +817,11 @@
       return pillsView?.openCard(t.docId, focusViewSoon);
     }
     const parsed = parseCommand(text);
+    if (parsed.kind === 'copy') {
+      if (!t) return;
+      leaveBar(t);
+      return saveCopy(t.docId);
+    }
     // Esc로 닫은 기호 목록은 Enter로 다시 연다.
     if (parsed.kind === 'symbol' && t && editorNow() && findSymbols(parsed.arg).length > 0) return bar?.openList(t.view.bar);
     if (parsed.kind === 'painter') {
@@ -834,6 +867,7 @@
     if (item.id === 'newMarkdown') return void runCommand('새마크다운');
     if (item.id === 'newOdt') return void runCommand('새odt');
     if (item.id === 'open') return void runCommand('열기');
+    if (item.id === 'copy') return void runCommand(COPY_TEXT.commandName);
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     if (item.id === 'changes') return void runCommand('바뀐 곳');
     if (item.id === 'painterCopy') return void runCommand('서식 복사');
@@ -1233,7 +1267,7 @@
     if (n.kind === 'restored') {
       clearTimeout(noticeTimer);
       notice = '';
-      actionNote = { id: ++actionSeq, docId, text: n.text };
+      actionNote = { id: ++actionSeq, docId, text: n.text, action: HISTORY_TEXT.undo, run: () => void undoRestore(docId) };
     } else {
       say(n.text, 5000);
     }
@@ -1344,6 +1378,10 @@
       void requestClose(tab.docId);
       return true;
     }
+    if (a === 'copy') {
+      if (tab) void saveCopy(tab.docId);
+      return true;
+    }
     // 지금 저장: 브라우저 저장 창이 뜨지 않게 늘 기본 동작을 막는다.
     if (a === 'save') {
       void saveNow();
@@ -1407,9 +1445,10 @@
         e.preventDefault();
         return;
       }
-      if (a === 'save' || (a === 'close' && tab)) {
+      if (a === 'save' || a === 'copy' || (a === 'close' && tab)) {
         e.preventDefault();
         if (a === 'save') void saveNow();
+        else if (a === 'copy') { if (tab) void saveCopy(tab.docId); }
         else if (tab) void requestClose(tab.docId);
       }
       return;
@@ -1539,6 +1578,7 @@
         bind:this={pillsView}
         onrevert={revertOriginal}
         onsaveas={saveAs}
+        oncopy={saveCopy}
         hint="Ctrl + Tab으로 다음 문서"
         thumb={(id) => (store.tabs.some((t) => t.docId === id && t.status.state === 'ready') ? firstPage(backend, id) : Promise.resolve(null))}
         alwaysNew
@@ -1626,7 +1666,7 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote bind:this={actionNoteView} text={n.text} action={HISTORY_TEXT.undo} above={barShown} onaction={() => void undoRestore(n.docId)} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
+    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} above={barShown} onaction={n.run} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
   {/each}
   <p class="note glass card" class:on={notice !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>

@@ -3,7 +3,7 @@ import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
 import { HISTORY_TEXT } from '../history/historyText';
-import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox } from '../protocol';
+import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox, SavedCopy } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -487,6 +487,25 @@ export class DocsStore {
       this.dropIfUnknown(docId, e);
       throw e;
     }
+  };
+
+  /**
+   * 사본으로 저장. `settle`(조합 확정·편집 줄 비우기)을 먼저 기다린다. 원본 탭은 바뀌지 않는다.
+   * 취소했거나 브라우저면 null. 실패는 던진다.
+   */
+  saveCopy = async (docId: DocId, settle?: Settle): Promise<SavedCopy | null> => {
+    try {
+      await settle?.();
+      return await this.backend.saveCopyDialog(docId);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
+  /** 저장한 사본을 새 탭으로 연다. */
+  openCopy = async (copy: number): Promise<void> => {
+    this.add([await this.backend.docOpenCopy(copy)]);
   };
 
   next = (): void => this.step(1);

@@ -103,6 +103,8 @@ pub(crate) enum Job {
     /// PDF 만들기(첫 바퀴 B1). `range`는 쪽 범위 글(`None`·빈 글이면 모든 쪽, `pages_range::parse`).
     /// 지금 엔진의 문서(저장하지 않은 고침 포함)를 그린다. 문서·수정 번호·저장 상태를 바꾸지 않는다.
     ExportPdf { range: Option<String>, reply: Reply<crate::engine::pdf::PdfOut> },
+    /// 사본 저장: 지금 문서의 저장 한 벌만 뜬다. 저장 상태·저장 자리·보관은 건드리지 않는다.
+    ExportCopy(Reply<super::source::SaveBody>),
     /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글, 그때의 수정 번호. 문서를 바꾸지 않는다.
     AiContext { from: TextPos, to: TextPos, reply: Reply<super::AiContext> },
 }
@@ -209,6 +211,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportPdf { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::ExportCopy(reply) => {
                 let _ = reply.send(Err(err()));
             }
         }
@@ -708,6 +713,18 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 } else {
                     export_job(side.ctx, side.kind(), &mut engine, ticket, dest, reply);
                     false
+                }
+            }
+            Job::ExportCopy(reply) => {
+                if !clear_composition(id, &mut engine, shared, side) {
+                    true
+                } else {
+                    run_job(id, &mut engine, shared, reply, |e| {
+                        if !e.editability().editable {
+                            return Err(EngineError::new(ErrorCode::NotEditable, "사본: 고칠 수 없는 문서"));
+                        }
+                        super::source::export(side.kind(), e)
+                    })
                 }
             }
             Job::Finish { .. } => unreachable!("위에서 처리"),

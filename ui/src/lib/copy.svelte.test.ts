@@ -1,0 +1,105 @@
+// 사본으로 저장: 글쇠·`/사본`·저장 카드, 알림의 `사본 열기`. 원본 탭은 그대로다.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { keyAction } from './keys';
+import { parseCommand } from './chrome/commands';
+import { COPY_TEXT } from './chrome/copyText';
+
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: () => Promise.resolve(null) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }) }));
+
+const h = vi.hoisted(() => ({ fake: null as unknown as import('./backend.fake').FakeBackend }));
+vi.mock('./backend', async (original) => {
+  const real = await original<typeof import('./backend')>();
+  const { FakeBackend } = await import('./backend.fake');
+  h.fake = new FakeBackend();
+  return { ...real, backend: h.fake };
+});
+
+let comp: Record<string, unknown> | null = null;
+const host = () => document.body;
+
+async function settle() {
+  for (let i = 0; i < 20; i++) {
+    await tick();
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  flushSync();
+}
+
+async function start() {
+  const { default: App } = await import('../App.svelte');
+  h.fake.addEditable('보고.hwpx', ['첫 문단', '둘째 문단']);
+  comp = mount(App, { target: document.body });
+  await settle();
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+});
+afterEach(async () => {
+  if (comp) await unmount(comp);
+  comp = null;
+  vi.unstubAllGlobals();
+  for (const d of await (h.fake?.docList() ?? [])) await h.fake.docClose(d.docId);
+  if (h.fake) h.fake.calls.length = 0;
+  if (h.fake) h.fake.copyDialogName = null;
+  document.body.innerHTML = '';
+});
+
+const press = (init: KeyboardEventInit) => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+const named = (n: string) => h.fake.calls.filter((c) => c.name === n).length;
+const note = () => document.querySelector<HTMLElement>('[data-testid="action-note"]');
+
+test('글쇠와 명령 이름', () => {
+  const k = { key: 'S', code: 'KeyS', ctrlKey: true, metaKey: false, shiftKey: true, isComposing: false };
+  expect(keyAction(k, false)).toBe('copy');
+  expect(keyAction({ ...k, key: 'ㄴ' }, false)).toBe('copy');
+  expect(keyAction({ ...k, shiftKey: false, key: 's' }, false)).toBe('save');
+  expect(parseCommand('/사본')).toEqual({ kind: 'copy' });
+  expect(parseCommand('/사본 x').kind).toBe('unknown');
+});
+
+test('Ctrl+Shift+S: 사본을 저장하고 원본 탭에 남으며, 사본 열기를 누르면 새 탭이 열린다', async () => {
+  await start();
+  h.fake.copyDialogName = '보고 (사본).hwpx';
+  press({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+  await settle();
+  expect(named('save_copy_dialog')).toBe(1);
+  expect(named('save_as_dialog')).toBe(0);
+  expect(note()?.textContent).toContain(COPY_TEXT.saved);
+  expect(named('doc_open_copy')).toBe(0);
+  expect(host().textContent).not.toContain('보고 (사본).hwpx');
+  note()!.querySelector('button')!.click();
+  await settle();
+  expect(named('doc_open_copy')).toBe(1);
+  expect(host().textContent).toContain('보고 (사본).hwpx');
+});
+
+test('대화 상자를 취소하면 알림이 없고, 이름이 겹치면 까닭을 말한다', async () => {
+  await start();
+  press({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+  await settle();
+  expect(named('save_copy_dialog')).toBe(1);
+  expect(note()).toBeNull();
+  h.fake.saveCopyRejects = ['NAME_TAKEN'];
+  press({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+  await settle();
+  expect(host().textContent).toContain(COPY_TEXT.nameTaken);
+});
+
+test('저장 카드의 `사본으로 저장`', async () => {
+  await start();
+  h.fake.copyDialogName = '보고 (사본).hwpx';
+  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '저장됨')!.click();
+  await settle();
+  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === COPY_TEXT.button)!.click();
+  await settle();
+  expect(named('save_copy_dialog')).toBe(1);
+  expect(note()?.textContent).toContain(COPY_TEXT.saved);
+});

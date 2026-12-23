@@ -36,7 +36,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -46,6 +46,39 @@ use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).into()
+}
+
+/// 다른 곳에 쓸 대상: 형식에 맞춘 경로, 이미 있으면 그 지문, 고른 이름에 확장자가 이미 있었는지.
+struct NewFile {
+    target: PathBuf,
+    expect: Option<fsio::DiskStamp>,
+    asked: bool,
+}
+
+/// 고른 경로를 [`NewFile`]로. 붙인 확장자의 이름이 이미 있으면 `NameTaken`.
+fn new_file(format: DocFormat, path: &Path) -> Result<NewFile, ErrorCode> {
+    let ext = match format {
+        DocFormat::Hwp => "hwp",
+        DocFormat::Hwpx => "hwpx",
+        // 마크다운 확장자는 둘이다: 고른 이름이 `.markdown`이면 그대로 둔다.
+        DocFormat::Markdown if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("markdown")) => "markdown",
+        DocFormat::Markdown => "md",
+        DocFormat::Odt => "odt",
+        DocFormat::Hwp3 | DocFormat::Hml => return Err(ErrorCode::NotEditable),
+    };
+    let target = save::save_as_target(path, ext).ok_or(ErrorCode::WriteFailed)?;
+    // 붙인 이름은 물은 적이 없는 이름이다. 비어 있을 때만 새 파일로 쓴다(그사이 생긴 파일도 덮지 않게 `None`).
+    let asked = save::has_ext(path, ext);
+    if !asked && std::fs::symlink_metadata(&target).is_ok() {
+        return Err(ErrorCode::NameTaken);
+    }
+    let expect = match std::fs::metadata(&target) {
+        _ if !asked => None,
+        Ok(m) if m.is_file() => Some(fsio::stamp(&target).map_err(|_| ErrorCode::WriteFailed)?),
+        Ok(_) => return Err(ErrorCode::WriteFailed),
+        Err(_) => None,
+    };
+    Ok(NewFile { target, expect, asked })
 }
 
 pub struct DocManager {
@@ -60,6 +93,8 @@ pub struct DocManager {
     ai: AiLane,
     /// 마지막으로 뜬 서식과 뜬 문서(`doc_copy_format`). 그 문서를 닫아도 다른 문서에 입힐 수 있다.
     brush: Mutex<Option<(String, Brush)>>,
+    /// 이번 실행에서 만든 사본의 경로(번호 = 자리 + 1). 화면에는 번호만 간다.
+    copies: Mutex<Vec<PathBuf>>,
     /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
     pub(crate) summary: crate::ai::summary::SummaryLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
@@ -213,6 +248,7 @@ impl DocManager {
             ctx: SaveCtx::start(cfg),
             ai: AiLane::default(),
             brush: Mutex::new(None),
+            copies: Mutex::new(Vec::new()),
             summary: Default::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
@@ -611,27 +647,7 @@ impl DocManager {
     /// `WriteFailed`(고칠 수 없는 문서는 `NotEditable`).
     pub fn save_as(&self, id: &str, path: &Path) -> Result<DocSummary, ErrorCode> {
         let h = self.handle(id, None)?;
-        let ext = match h.format {
-            DocFormat::Hwp => "hwp",
-            DocFormat::Hwpx => "hwpx",
-            // 마크다운 확장자는 둘이다: 고른 이름이 `.markdown`이면 그대로 둔다.
-            DocFormat::Markdown if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("markdown")) => "markdown",
-            DocFormat::Markdown => "md",
-            DocFormat::Odt => "odt",
-            DocFormat::Hwp3 | DocFormat::Hml => return Err(ErrorCode::NotEditable),
-        };
-        let target = save::save_as_target(path, ext).ok_or(ErrorCode::WriteFailed)?;
-        // 붙인 이름은 물은 적이 없는 이름이다. 비어 있을 때만 새 파일로 쓴다(그사이 생긴 파일도 덮지 않게 `None`).
-        let asked = save::has_ext(path, ext);
-        if !asked && std::fs::symlink_metadata(&target).is_ok() {
-            return Err(ErrorCode::NameTaken);
-        }
-        let expect = match std::fs::metadata(&target) {
-            _ if !asked => None,
-            Ok(m) if m.is_file() => Some(fsio::stamp(&target).map_err(|_| ErrorCode::WriteFailed)?),
-            Ok(_) => return Err(ErrorCode::WriteFailed),
-            Err(_) => None,
-        };
+        let NewFile { target, expect, asked } = new_file(h.format, path)?;
         h.save.wait_until(CLOSE_WAIT, |g| g.in_flight == 0);
         let (tx, rx) = sync_channel(1);
         let ticket = h.save.ticket();
@@ -657,6 +673,46 @@ impl DocManager {
             }
         }
         Ok(entry.summary(false))
+    }
+
+    /// 사본 저장: 지금 문서(저장하지 않은 고침 포함)를 저장 길과 같은 병합·검증으로 `path`에 쓴다. 문서의 저장
+    /// 자리·이름·저장 상태·받은 원본 보관은 그대로다. 확장자·`NameTaken` 규칙은 [`Self::save_as`]와 같고, 이 문서나
+    /// 열어 둔 다른 문서의 파일로는 쓰지 않는다(`NameTaken`). 사본의 경로는 안에 두고 번호(`open_copy`)를 준다.
+    pub fn save_copy(&self, id: &str, path: &Path) -> Result<SavedCopy, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let NewFile { target, expect, .. } = new_file(h.format, path)?;
+        let identity = fsio::current_identity(&target);
+        let in_use = |d: &Arc<SaveDoc>| {
+            let g = d.lock();
+            g.untitled.as_ref().is_some_and(|u| u.path == target)
+                || g.location.as_ref().is_some_and(|l| l.canonical == target || Some(l.identity) == identity)
+        };
+        {
+            let inner = self.lock();
+            if inner.docs.iter().map(|e| &e.save).chain(inner.closing.iter()).any(in_use) {
+                return Err(ErrorCode::NameTaken);
+            }
+        }
+        let body = self.call(id, None, Job::ExportCopy)?;
+        let bytes = body.bytes().map_err(|r| {
+            eprintln!("빛글: 문서 {id}: 사본 만들기 실패: {r:?}");
+            ErrorCode::WriteFailed
+        })?;
+        save::write_copy(&target, expect.as_ref(), &bytes)?;
+        let name = fsio::display_name(&target, &target);
+        let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        copies.push(target);
+        Ok(SavedCopy { copy: copies.len() as u32, name })
+    }
+
+    /// 방금 만든 사본을 연다. 모르는 번호이거나 파일이 없어졌으면 `NotFound`.
+    pub fn open_copy(&self, copy: u32) -> Result<DocSummary, ErrorCode> {
+        let path = {
+            let copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+            (copy as usize).checked_sub(1).and_then(|i| copies.get(i).cloned())
+        };
+        let path = path.filter(|p| fsio::is_plain_file(p)).ok_or(ErrorCode::NotFound)?;
+        Ok(self.open_path(&path))
     }
 
     /// Tauri의 "다른 곳에 저장" 대화 상자에 줄 것: 지금 이름과(임시 폴더가 아니면) 지금 폴더.

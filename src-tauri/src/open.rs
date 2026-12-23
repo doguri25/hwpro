@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bitgeul_core::commands::Core;
-use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode};
+use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode, SavedCopy};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -106,6 +106,40 @@ pub async fn save_as_dialog(
     .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
 }
 
+/// 사본에 권할 이름: `보고.hwpx` → `보고 (사본).hwpx`.
+fn copy_name(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} (사본).{ext}"),
+        _ => format!("{name} (사본)"),
+    }
+}
+
+/// 사본 저장 대화 상자(`save_copy_dialog { docId }`). 원본 문서의 자리·이름·저장 상태는 그대로다.
+/// 답은 `{ copy, name }`(경로는 가지 않는다, 열기는 `doc_open_copy`). 취소하면 `null`.
+#[tauri::command]
+pub async fn save_copy_dialog(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    doc_id: String,
+) -> Result<Option<SavedCopy>, CmdError> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
+        let (label, exts) = save_filter(&name);
+        let mut dialog = app.dialog().file().add_filter(label, exts).set_file_name(copy_name(&name));
+        if let Some(dir) = dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(picked) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
+        core.docs.save_copy(&doc_id, &path).map(Some).map_err(CmdError::new)
+    })
+    .await
+    .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +168,13 @@ mod tests {
         assert_eq!(save_filter("새 문서 1").1, &["hwp", "hwpx"]);
         assert_eq!(save_filter("새 문서 1.md").1, &["md", "markdown"]);
         assert_eq!(save_filter("새 문서 1.odt").1, &["odt"]);
+    }
+
+    #[test]
+    fn copy_name_keeps_the_extension() {
+        assert_eq!(copy_name("보고.hwpx"), "보고 (사본).hwpx");
+        assert_eq!(copy_name("2.차 보고.hwp"), "2.차 보고 (사본).hwp");
+        assert_eq!(copy_name("새 문서 1"), "새 문서 1 (사본)");
     }
 
     #[test]

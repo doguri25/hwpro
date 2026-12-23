@@ -101,10 +101,10 @@ describe('shortcutLetter: 한글 입력 상태에서는 e.code로 물러선다',
 });
 
 describe('keyAction: 지금 저장과 한글 입력 상태', () => {
-  test('Mod+S는 save(Shift 없이)', () => {
+  test('Mod+S는 save(Shift면 사본)', () => {
     expect(keyAction(ev('s', { ctrlKey: true }), other)).toBe('save');
     expect(keyAction(ev('S', { metaKey: true }), mac)).toBe('save');
-    expect(keyAction(ev('s', { ctrlKey: true, shiftKey: true }), other)).toBeNull();
+    expect(keyAction(ev('s', { ctrlKey: true, shiftKey: true }), other)).toBe('copy');
     expect(keyAction(ev('s', { metaKey: true }), other)).toBeNull();
     expect(keyAction(ev('s'), other)).toBeNull();
   });

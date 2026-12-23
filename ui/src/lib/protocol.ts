@@ -64,6 +64,18 @@ export type DocStatus =
   | { state: 'failed'; error: CmdError };
 /** 이 앱에서 만든 새 문서의 표시(M3f). */
 export interface NewDocInfo { untitled: boolean; blank: boolean }
+/** 사본 저장의 답. `copy`는 `docOpenCopy`에 줄 번호(경로는 오지 않는다). */
+export interface SavedCopy {
+  copy: number;
+  name: string;
+}
+
+export function isSavedCopy(v: unknown): v is SavedCopy {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
+}
+
 export interface DocSummary {
   docId: DocId; name: string; format: DocFormat | null;
   status: DocStatus; existing: boolean; newDoc: NewDocInfo | null;
@@ -458,6 +470,10 @@ export interface Backend {
   /** `at`은 누른 곳(쪽 px). 없으면 처음 자리를 준다. */
   docZone(docId: DocId, page: number, which: MarginKind, at?: { x: number; y: number }): Promise<ZoneInfo>;
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
+  /** 사본으로 저장(원본 문서는 그대로). 취소했거나 브라우저면 null. */
+  saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
+  /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */
+  docOpenCopy(copy: number): Promise<DocSummary>;
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
   devAlterFile(path: string, op: AlterOp): Promise<void>;

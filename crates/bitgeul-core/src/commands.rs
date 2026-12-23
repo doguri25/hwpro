@@ -24,6 +24,7 @@ use crate::session::{default_config, DocManager};
 // 기능별 명령 모듈(첫 바퀴 P0). 이름 머리로 나누는 규칙은 `ext.rs`에 있다.
 mod ai;
 mod check;
+mod copy;
 mod export;
 mod ext;
 mod md;
@@ -406,6 +407,11 @@ mod dev {
                 }
                 std::fs::rename(&from, &to).map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
                 Ok(Value::Null)
+            }
+            "dev_save_copy" => {
+                let a: DevSaveAsArgs = parse(args)?;
+                let path = writable(root, &a.path, &["work"])?;
+                json(&core.docs.save_copy(&a.doc_id, &path).map_err(CmdError::new)?)
             }
             "dev_save_as" => {
                 let a: DevSaveAsArgs = parse(args)?;
