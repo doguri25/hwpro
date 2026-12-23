@@ -125,7 +125,7 @@ const PAD_SIDES: Record<string, readonly PadSide[]> = {
   왼쪽: ['left'], 오른쪽: ['right'], 위: ['top'], 아래: ['bottom'], 양옆: ['left', 'right'], 좌우: ['left', 'right'], 위아래: ['top', 'bottom'],
 };
 
-/** `3`(네 변), `왼쪽 3`, `위아래 2 양옆 4`처럼 변과 밀리미터를 읽는다. 변 이름이 없는 수는 네 변이다. */
+/** `3`(네 변), `왼쪽 3`, `위아래 2 양옆 4`처럼 변과 밀리미터를 읽는다. 변 이름이 없는 수는 네 변이고 맨 앞에 한 번만 온다(뒤에 오면 앞에 적은 값을 덮는다). */
 function parsePad(arg: string): TableCmd | { error: string } {
   const pad: CellPad = { left: null, right: null, top: null, bottom: null };
   let sides: readonly PadSide[] | null = null;
@@ -137,7 +137,7 @@ function parsePad(arg: string): TableCmd | { error: string } {
       continue;
     }
     const mm = parseMm(word);
-    if (mm === null) return { error: TABLE_TEXT.padArg };
+    if (mm === null || (some && sides === null)) return { error: TABLE_TEXT.padArg };
     const hu = toHu(mm);
     if (hu > CELL_PAD_MAX_HU) return { error: TABLE_TEXT.padRange };
     for (const s of sides ?? PAD_ALL) pad[s] = hu;
@@ -213,6 +213,8 @@ export interface TableCtx {
   selection: CellSel | null;
   /** 커서를 품은 가장 안쪽 표. 표 밖이면 null(`/표`만 된다). */
   table: TableItem | null;
+  /** 그 표의 쪽 조각들. 줄의 지금 높이를 여기서 잰다. */
+  parts?: readonly TableItem[];
 }
 
 /** 커서가 든 칸. 칸 걸음의 마지막 `para`만 빼고 같은 칸이다. 표 칸 안이 아니면 null. */
@@ -255,8 +257,8 @@ export const wholeRange = (t: Grid): CellRange => ({ top: 0, left: 0, bottom: t.
 export const severalIn = (r: CellRange, axis: EqualAxis): boolean => (axis === 'width' ? r.left < r.right : r.top < r.bottom);
 
 /** 줄 높이를 바꾼 뒤 읽을 글. 낮출 때는 글 높이에서 멈출 수 있다고 알린다. */
-export function rowSay(table: Grid | null, top: number, bottom: number, height: number): string {
-  const lower = [...(table ? rowHeights(table) : [])].some(([row, h]) => row >= top && row <= bottom && height < h * HU_PER_PX - 1);
+export function rowSay(parts: readonly TableItem[], top: number, bottom: number, height: number): string {
+  const lower = [...rowHeights(parts, parts[0]?.titleRows)].some(([row, h]) => row >= top && row <= bottom && height < h * HU_PER_PX - 1);
   return lower ? announceText.rowLowered : announceText.rowChanged;
 }
 
@@ -337,7 +339,7 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
     case '칸':
       return { cmd: { kind: 'TableAlign', table: ref, range: here, align: cmd.align }, say: announceText.aligned[cmd.align] };
     case '줄 높이':
-      return { cmd: { kind: 'TableRowHeight', table: ref, top: here.top, bottom: here.bottom, height: cmd.height }, say: rowSay(table, here.top, here.bottom, cmd.height) };
+      return { cmd: { kind: 'TableRowHeight', table: ref, top: here.top, bottom: here.bottom, height: cmd.height }, say: rowSay(ctx.parts ?? [table], here.top, here.bottom, cmd.height) };
     case '칸 여백':
       return { cmd: { kind: 'TablePad', table: ref, range: here, pad: cmd.pad }, say: announceText.padChanged };
   }

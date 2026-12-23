@@ -193,7 +193,7 @@ pub(crate) fn exec_fill(
         .map(|g| g.idx)
         .collect();
     if todo.is_empty() {
-        return Ok((unchanged(table, &at.grid, range), None));
+        return Ok((unchanged(table, &at.grid, range), Some(CellSel { table: table.clone(), range: *range })));
     }
     let json = match want {
         FillV::Color(c) => format!("{{\"fillType\":\"solid\",\"fillColor\":\"{}\"}}", css(c)),
@@ -345,7 +345,7 @@ pub(crate) fn exec_border(
         .collect();
     let plan = Edges::new(tbl, all).plan(&was, &want).ok_or_else(|| bad_args("고르지 않은 칸의 선이 바뀌는 테두리"))?;
     if plan == was {
-        return Ok((unchanged(table, &at.grid, range), None));
+        return Ok((unchanged(table, &at.grid, range), Some(CellSel { table: table.clone(), range: *range })));
     }
     let old = (tbl.cells.iter().map(|c| c.border_fill_id).collect(), tbl.zones.iter().map(|z| z.border_fill_id).collect());
     // 앞 칸을 칠하면 rhwp가 이웃 칸의 공유 변도 바꾸므로, 칸마다 지금 값을 다시 읽어 다른 변만 보낸다.

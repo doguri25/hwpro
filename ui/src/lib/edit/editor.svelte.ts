@@ -169,7 +169,10 @@ export class EditorSession {
   private note: TextPos | null = null;
   /** 들어가 있는 각주를 지울 수 없는 까닭(`askNoteShut`이 채운다). 지울 수 있거나 아직 모르면 null. */
   noteShut = $state<NoNote | null>(null);
-  /** 머리말·각주·글상자에서 본문으로 돌아오며 놓은 커서. 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다). */
+  /**
+   * 머리말·각주·글상자에서 본문으로 돌아오며 놓은 커서나, 보던 자리를 지키는 답 뒤에 네모만 다시 맞춘 커서. 이 커서로는 화면을 넘기지
+   * 않는다(보던 곳은 화면이 되돌린다).
+   */
   returned: Caret | null = null;
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
   placed: Caret | null = null;
@@ -292,7 +295,8 @@ export class EditorSession {
     private docId: DocId,
     /**
      * 수정 번호가 바뀔 때마다. edited는 문서를 실제로 고친 요청(편집·되돌리기·다시 하기)일 때 true, 조합 갱신이면 false.
-     * `stay`는 보던 자리를 지키라는 답(`EditResult.keepCaret`)일 때만 있고, 커서·선택의 네모를 다시 맞춘 뒤 풀린다.
+     * `stay`는 보던 자리를 지키라는 답(`EditResult.keepCaret`)일 때만 있고, 커서·선택의 네모를 다시 맞춘 뒤 풀린다. 표의 모양을 막
+     * 바꾼 답에는 없다: 화면을 그대로 두면 된다(커서가 밀렸어도 끌던 금이 그 자리에 남는다).
      */
     private onRevision: (rev: number, pageCount: number, edited: boolean, stay?: Promise<void>) => void,
     private now: () => number = () => performance.now(),
@@ -687,6 +691,13 @@ export class EditorSession {
     if (!own || own.cell + dir < 0) return null;
     const to: TextPos = { ...here, offset: 0, cell: [here.cell[0], { ...own, cell: own.cell + dir, para: 0 }] };
     return this.backend.docCaret(this.docId, to).then(() => to, () => null);
+  }
+
+  /** 그 점에 글상자가 놓였는가(표의 금을 누른 것인지 가른다). 제 차례에 묻는다. */
+  async boxAt(page: number, x: number, y: number): Promise<boolean> {
+    let hit: Caret | null = null;
+    await this.inTurn(async () => (hit = await this.peek(page, x, y)), () => {});
+    return (hit as Caret | null)?.zone === 'textBox';
   }
 
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
@@ -1715,7 +1726,7 @@ export class EditorSession {
     }
     const before = this.caret;
     if (this.late?.cmds === cmds && !this.disposed && before && (await this.keepCaret(r, this.late.stay))) return r;
-    this.applyResult(r, true);
+    this.applyResult(r, true, cmds[0].kind.startsWith('Table'));
     if (r.keepCaret) await this.staying;
     const h = this.hold;
     if (h && h.cmds === cmds && !this.disposed) {
@@ -1815,13 +1826,15 @@ export class EditorSession {
     this.slotShown = null;
   }
 
-  private applyResult(r: EditResult, edited: boolean): void {
+  /** `still`은 보던 자리를 지키는 답일 때 화면을 조금도 넘기지 않는다(표의 금을 막 끌어 놓았다). */
+  private applyResult(r: EditResult, edited: boolean, still = false): void {
     if (r.keepCaret) {
-      // 쪽 번호의 되돌리기·다시 하기와 용지: 커서·선택의 글 자리는 그대로다. 용지가 바뀌면 그 자리가 놓인 곳은 달라진다.
+      // 쪽 번호·표 모양의 되돌리기·다시 하기와 용지, 표 모양: 커서·선택의 글 자리는 그대로다. 그 자리가 놓인 곳은 달라질 수 있다.
       if (!this.disposed) {
         this.revision = r.revision;
         this.staying = this.refit();
-        this.onRevision(r.revision, r.pageCount, edited, this.staying);
+        if (still) this.onRevision(r.revision, r.pageCount, edited);
+        else this.onRevision(r.revision, r.pageCount, edited, this.staying);
       }
       return;
     }
@@ -1855,7 +1868,7 @@ export class EditorSession {
       const sel = s ? await this.backend.docSelect(this.docId, s.anchor, s.focus) : null;
       if (this.disposed || this.caret !== c) return;
       if (!sameRect(now.rect, c.rect) || now.zone !== c.zone) {
-        this.caret = now;
+        this.caret = this.returned = now;
         this.preferredX = null;
       }
       if (sel && this.selection === s) this.selection = sel;

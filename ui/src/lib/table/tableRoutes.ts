@@ -8,7 +8,7 @@ import { cellAt, type Grid } from './grid';
 import { parseTableCmdParts, rowSay, toEdit, type TableCmd, type TableGroup } from './tableCmds';
 import type { TableIntent } from './tableKeys';
 import { sameTableRef, type TableSession } from './tableSession.svelte';
-import { announceText, tableErrorText } from './tableText';
+import { TABLE_TEXT, announceText, tableErrorText } from './tableText';
 
 /** 표 갈래가 쓰는 것(탭마다 하나. 문서 보기가 만든다). */
 export interface TableHost {
@@ -75,13 +75,11 @@ export function toolAnchorPart(tables: TableSession, table: TableRef, at: CellAt
 
 /**
  * 표 명령 하나를 혼자 보낸다. 거절이면 표 글귀(줄 하나뿐 표·좁아짐·부작용 따위)로 알리고, 표 글귀가 없는 거절(잠김 등)은
- * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받고(없으면 옛 선택을 버린다), 금 옮기기·줄 높이·같게·제목 줄은
- * 커서와 칸 선택을 지킨다. 보냈으면 true.
+ * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받되(없으면 옛 선택을 버린다), 커서를 지키는 답(금 옮기기·줄 높이·
+ * 같게·제목 줄)이면 칸 선택도 그대로 둔다. 보냈으면 true.
  */
 export async function sendTable(host: TableHost, cmd: EditCmd, say: string | null, size: { rows?: number; cols?: number } = {}): Promise<boolean> {
-  const ed = host.editor;
-  const before = ed.caret;
-  const out = await ed.tryBatch([cmd]);
+  const out = await host.editor.tryBatch([cmd]);
   if (out.error) {
     const text = tableErrorText(out.error.code, { cmdKind: cmd.kind, ...size });
     if (text) host.say(text);
@@ -89,10 +87,7 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
     return false;
   }
   if (!out.result) return false;
-  if (cmd.kind === 'TableMoveLine' || cmd.kind === 'TableTitle' || cmd.kind === 'TableRowHeight' || cmd.kind === 'TableEqualize') {
-    // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 그대로다).
-    if (before) await ed.caretAt(before.pos, before.zone);
-  } else host.tables.adopt(out.result.cells);
+  if (!out.result.keepCaret) host.tables.adopt(out.result.cells);
   if (say) host.say(say, true);
   return true;
 }
@@ -121,7 +116,7 @@ function sendNow(host: TableHost, cmd: TableCmd): Promise<boolean> {
   const caret = host.editor.caret?.pos ?? null;
   const sel = host.tables.selection;
   const table = (sel ? wholeTable(host.tables, sel.table) : null) ?? caretTable(host.tables, caret);
-  const b = toEdit(cmd, { caret, selection: sel, table });
+  const b = toEdit(cmd, { caret, selection: sel, table, ...(table && { parts: host.tables.byRef(table.at) }) });
   if ('error' in b) {
     host.say(b.error);
     return Promise.resolve(false);
@@ -154,10 +149,25 @@ export async function runBar(host: TableHost, name: string, arg: string): Promis
   return runTable(host, c);
 }
 
-/** 금 끌기를 놓았다: `TableMoveLine`이나 `TableRowHeight` 하나를 보낸다(되돌리기 한 번). */
-export function lineDrop(host: TableHost, cmd: EditCmd): Promise<boolean> {
-  const say = cmd.kind === 'TableRowHeight' ? rowSay(host.tables.grid(cmd.table), cmd.top, cmd.bottom, cmd.height) : announceText.widthChanged;
-  return sendTable(host, cmd, say);
+/**
+ * 금 끌기를 놓았다: `TableMoveLine`이나 `TableRowHeight` 하나를 보낸다(되돌리기 한 번). 명령의 줄·칸 번호는 수정 번호 `from`의 표에서
+ * 읽은 것이라, 제 차례에 문서가 그것과 다르면(앞서 보낸 줄 넣기가 이제 끝났다) 보내지 않고 까닭을 말한다.
+ */
+export async function lineDrop(host: TableHost, cmd: EditCmd, from: number): Promise<boolean> {
+  let sent: Promise<boolean> = Promise.resolve(false);
+  await host.editor.inTurn(
+    () => Promise.resolve(),
+    () => {
+      if (host.editor.revision !== from) {
+        host.tables.reload();
+        host.say(TABLE_TEXT.lineStale);
+        return;
+      }
+      const say = cmd.kind === 'TableRowHeight' ? rowSay(host.tables.byRef(cmd.table), cmd.top, cmd.bottom, cmd.height) : announceText.widthChanged;
+      sent = sendTable(host, cmd, say);
+    },
+  );
+  return sent;
 }
 
 /** 칸 선택의 칸마다 글 지우기(묶음 하나, 되돌리기 한 번). 빈 칸은 건너뛴다. */

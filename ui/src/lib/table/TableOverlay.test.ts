@@ -113,7 +113,7 @@ describe('TableOverlay', () => {
     const pointer = (target: EventTarget, type: string, x: number, y: number) =>
       target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
 
-    async function setup(lock = false) {
+    async function setup(lock = false, extra: Record<string, unknown> = {}) {
       const fake = new FakeBackend({ clock: () => 0 });
       const docId = fake.addTableSample('t.hwp').docId;
       if (lock) fake.lockParagraph(docId, 1);
@@ -121,9 +121,9 @@ describe('TableOverlay', () => {
       s.want([0], 0);
       await wait();
       const sent: EditCmd[] = [];
-      let rev = 0;
-      const parent = mountOverlay(s, { places: flat, onLineDrop: (c: EditCmd) => sent.push(c), revision: () => rev });
-      return { fake, s, parent, sent, bump: () => rev++, t: s.items.get(0)![0] };
+      const revs: number[] = [];
+      const parent = mountOverlay(s, { places: flat, onLineDrop: (c: EditCmd, rev: number) => (sent.push(c), revs.push(rev)), ...extra });
+      return { fake, docId, s, parent, sent, revs, t: s.items.get(0)![0] };
     }
     const handles = (parent: HTMLElement) => [...parent.querySelectorAll<HTMLElement>('[data-testid="table-line-handle"]')];
 
@@ -188,19 +188,110 @@ describe('TableOverlay', () => {
       expect(sent).toEqual([]);
     });
 
-    test('drag commit is dropped when revision moved', async () => {
-      const { parent, sent, t, fake, bump } = await setup();
+    test('a drop names the revision the line was drawn from', async () => {
+      const { parent, revs, t, fake, docId, s } = await setup();
       const h = handles(parent)[0];
       const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
-      const before = fake.calls.filter((c) => c.name === 'doc_tables').length;
       pointer(h, 'pointerdown', x, t.y + 5);
       pointer(window, 'pointermove', x + 30, t.y + 5);
-      bump();
-      pointer(window, 'pointerup', x + 30, t.y + 5);
+      // 끄는 사이 문서가 바뀌고 목록이 다시 왔다.
+      const r = await fake.docEdit(docId, [{ kind: 'TableInsertRow', table: t.at, row: 0, below: false }]);
+      s.want([0], r.revision);
       await wait();
+      pointer(window, 'pointerup', x + 30, t.y + 5);
+      expect([revs, s.revision]).toEqual([[0], 1]);
+    });
+
+    test('Esc lets go without sending, and the key goes no further', async () => {
+      const { parent, sent, t } = await setup();
+      const h = handles(parent)[0];
+      const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
+      let seen = 0;
+      const outer = () => seen++;
+      window.addEventListener('keydown', outer);
+      cleanup.push(() => window.removeEventListener('keydown', outer));
+      const esc = () => {
+        const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.body.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      pointer(h, 'pointerdown', x, t.y + 5);
+      pointer(window, 'pointermove', x + 30, t.y + 5);
+      flushSync();
+      expect(parent.querySelector('[data-testid="table-line-preview"]')).not.toBeNull();
+      expect([esc(), seen]).toEqual([true, 0]);
+      flushSync();
+      expect(parent.querySelector('[data-testid="table-line-preview"]')).toBeNull();
+      pointer(window, 'pointerup', x + 30, t.y + 5);
       expect(sent).toEqual([]);
-      // 보내지 않고 목록을 다시 묻는다.
-      expect(fake.calls.filter((c) => c.name === 'doc_tables').length).toBeGreaterThan(before);
+      // 끌지 않을 때의 Esc는 건드리지 않는다.
+      expect([esc(), seen]).toEqual([false, 1]);
+    });
+
+    test('a press on a line covered by a picture or a text box goes to the paper', async () => {
+      let answer: boolean | Promise<boolean> = true;
+      const asked: unknown[] = [];
+      const { parent, sent, t } = await setup(false, { covered: (...at: unknown[]) => (asked.push(at), answer) });
+      const h = handles(parent)[0];
+      const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
+      const y = t.y + 5;
+      const paper: string[] = [];
+      parent.addEventListener('pointerdown', (e) => paper.push(`down ${(e as MouseEvent).clientX - x}`));
+      const up = () => paper.push('up');
+      window.addEventListener('pointerup', up);
+      cleanup.push(() => window.removeEventListener('pointerup', up));
+      const drag = () => {
+        pointer(h, 'pointerdown', x, y);
+        pointer(window, 'pointermove', x + 30, y);
+        flushSync();
+      };
+      const shown = () => parent.querySelector('[data-testid="table-line-preview"]') !== null;
+      drag();
+      expect([asked, paper, shown()]).toEqual([[[0, x, y]], ['down 0'], false]);
+      pointer(window, 'pointerup', x + 30, y);
+      // 답을 기다리는 동안은 끌리고, 글상자라는 답이 오면 끌기를 거두고 누름을 넘긴다.
+      paper.length = 0;
+      answer = Promise.resolve(true);
+      drag();
+      expect(shown()).toBe(true);
+      await wait();
+      flushSync();
+      expect([paper, shown()]).toEqual([['down 0'], false]);
+      pointer(window, 'pointerup', x + 30, y);
+      // 답보다 먼저 놓았으면 누름과 뗌을 함께 넘긴다.
+      paper.length = 0;
+      drag();
+      pointer(window, 'pointerup', x + 30, y);
+      await wait();
+      expect(paper).toEqual(['up', 'down 0', 'up']);
+      // 빈 금이면 그대로 끌린다.
+      paper.length = 0;
+      answer = Promise.resolve(false);
+      drag();
+      pointer(window, 'pointerup', x + 30, y);
+      expect(sent).toEqual([]);
+      await wait();
+      expect([paper, sent.map((c) => c.kind)]).toEqual([['up'], ['TableMoveLine']]);
+    });
+
+    test('a row cut by the page edge has no handle on either page', async () => {
+      const mounted = async (backend: Backend, pages: number[]) => {
+        const s = new TableSession(backend, 'd');
+        s.want(pages, 1);
+        await wait();
+        const parent = mountOverlay(s, { onLineDrop: () => {} });
+        return [...parent.querySelectorAll<HTMLElement>('[data-testid="table-row-handle"]')].map((h) => [h.dataset.page, h.dataset.row]);
+      };
+      expect(await mounted(splitBackend, [0, 1])).toEqual([['0', '0'], ['1', '2']]);
+      // 한 줄짜리 표가 두 쪽에 걸쳤다.
+      const one = {
+        async tables(d: string, pages: number[]) {
+          const got = await splitBackend.tables(d, pages);
+          for (const p of got.pages) for (const t of p.tables) t.cells = [box(0, 0, p.page ? 40 : 900)];
+          return got;
+        },
+      } as unknown as Backend;
+      expect(await mounted(one, [0, 1])).toEqual([]);
     });
 
     test('locked table shows no resize cursor', async () => {

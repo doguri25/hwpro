@@ -19,6 +19,8 @@ export const TABLE_TEXT = {
   titleTop: '제목 줄은 표의 맨 위 줄부터입니다. 맨 위 줄을 넣어 고르거나, 고른 칸 없이 다시 해 주세요.',
   titleRows: '제목 줄은 맨 위 10줄까지이고 표 전체일 수는 없습니다. 합친 칸이 걸친 줄도 함께 셉니다.',
   titleNone: '이 표에는 제목 줄이 없습니다.',
+  lineStale: '그사이 표가 바뀌어 금을 옮기지 않았습니다. 다시 끌어 주세요.',
+  borderCrossed: '합친 칸이 엇갈려 있어 고른 칸의 선만 바꿀 수 없습니다. 맞닿은 칸까지 골라 다시 해 주세요.',
   splitArg: '나누기는 2x1처럼 적어 주세요.',
   /** 계획에 글이 없는 곳(합치지 않은 칸을 `/나누기`만 쳤을 때). */
   notMerged: '합친 칸이 아닙니다. 나누려면 /나누기 2x1처럼 적어 주세요.',
@@ -105,6 +107,7 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
       return TABLE_TEXT.tableSize;
     case 'BAD_ARGS':
       if (ctx.cmdKind === 'TableEqualize') return TABLE_TEXT.equalUneven;
+      if (ctx.cmdKind === 'TableBorder') return TABLE_TEXT.borderCrossed;
       return ctx.cmdKind === 'TableTitle' ? TABLE_TEXT.titleRows : null;
     case 'TABLE_TOO_NARROW':
       return TABLE_TEXT.tooNarrow;

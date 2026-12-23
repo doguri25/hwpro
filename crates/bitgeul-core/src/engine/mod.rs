@@ -429,8 +429,7 @@ impl DocEngine {
             return self.change_note(first, &base, now_ms);
         }
 
-        // 용지만 바꾸면 글은 그대로다: 구역 처음으로 가지 않고 보던 자리에 머문다(`EditResult.keep_caret`).
-        let keep_caret = cmds.iter().all(|c| matches!(c, EditCmd::SetPage { .. }));
+        let keep_caret = cmds.iter().all(edit::keeps_caret);
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
@@ -548,6 +547,7 @@ impl DocEngine {
             let mut r = self.edit_result(caret);
             r.picture = picture::target_of(first).cloned();
             r.skipped = skipped;
+            r.cells = cells;
             r.keep_caret = keep_caret;
             r.left_out = left_out;
             return Ok(r);

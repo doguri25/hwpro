@@ -329,7 +329,7 @@ describe('table routes', () => {
     const { host, editor, box, edits, refresh, t, said } = await setup();
     const w0 = [box(1, 0).w, box(1, 1).w];
     const before = edits().length;
-    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 })).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, editor.revision)).toBe(true);
     expect(edits().slice(before)).toEqual([[{ kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }]]);
     expect(said.at(-1)).toBe(announceText.widthChanged);
     // 금 옮기기 뒤에도 커서는 그 칸에 남는다.
@@ -348,7 +348,7 @@ describe('table routes', () => {
     const { host, tables, editor, box, refresh, t, said } = await setup();
     const h0 = box(1, 0).h;
     const caret = editor.caret!.pos;
-    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 4500 })).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 4500 }, editor.revision)).toBe(true);
     expect(said.at(-1)).toBe(announceText.rowChanged);
     await refresh();
     expect(box(1, 0).h).toBeCloseTo(60);
@@ -360,8 +360,38 @@ describe('table routes', () => {
     expect(tables.selection?.range).toEqual(sel.range);
     await refresh();
     expect([box(1, 0).h, box(2, 0).h]).toEqual([(60 + h0) / 2, (60 + h0) / 2]);
-    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 300 })).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 300 }, editor.revision)).toBe(true);
     expect(said.at(-1)).toBe(announceText.rowLowered);
+  });
+
+  test('a line dropped while an earlier edit is on its way is not sent to the shifted table', async () => {
+    const { host, editor, tables, fake, refresh, t, box, said, edits } = await setup();
+    const h = box(2, 0).h;
+    const from = tables.revision;
+    // 줄 넣기가 줄에 서 있는 사이 예전 표의 줄 2를 끌어 놓는다. 보내면 새로 생긴 줄 2가 커진다.
+    fake.setLatency(20);
+    const insert = runTable(host, { name: '줄위' });
+    const drop = lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 2, bottom: 2, height: Math.round((h + 40) * 75) }, from);
+    expect([await insert, await drop]).toEqual([true, false]);
+    expect(edits().map((c) => c.map((x) => x.kind))).toEqual([['TableInsertRow']]);
+    expect(said.at(-1)).toBe(TABLE_TEXT.lineStale);
+    // 다시 온 목록에서 끌면 된다.
+    fake.setLatency(0);
+    await refresh();
+    await wait(40);
+    expect(tables.revision).toBe(editor.revision);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 3, bottom: 3, height: Math.round((h + 40) * 75) }, tables.revision)).toBe(true);
+    await refresh();
+    expect([editor.revision, box(3, 0).h]).toEqual([2, h + 40]);
+  });
+
+  test('a command with nothing to do keeps the chosen cells for the next one', async () => {
+    const { host, tables, t, edits } = await setup();
+    const range = { top: 1, left: 0, bottom: 1, right: 2 };
+    tables.adopt({ table: t.at, range });
+    for (const text of ['가운데', '가운데', '여백 3']) expect(await runBar(host, '칸', text)).toBe(true);
+    expect(tables.selection?.range).toEqual(range);
+    expect(edits().at(-1)).toMatchObject([{ kind: 'TablePad', range }]);
   });
 
   test('tab switch mid-op keeps sessions apart', async () => {

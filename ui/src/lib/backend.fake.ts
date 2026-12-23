@@ -762,6 +762,9 @@ interface PlacedTable {
   boxes: TableCellBox[];
 }
 
+/** 표의 모양만 바꾸는 명령: 커서와 보던 자리를 지킨다(핵심부 `edit::keeps_caret`). */
+const SHAPES_TABLE: ReadonlySet<string> = new Set<EditCmd['kind']>(['TableMoveLine', 'TableRowHeight', 'TableEqualize', 'TableTitle']);
+
 export class FakeBackend implements AppBackend {
   /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
   calls: { name: string; args: unknown }[] = [];
@@ -2903,7 +2906,7 @@ export class FakeBackend implements AppBackend {
       const store = this.pictureStore.get(docId);
       const pageCfg = this.pageCfgs.get(docId)?.(m.page);
       if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
-      const onlyPage = cmds.every((c) => c.kind === 'SetPage');
+      const stays = cmds.every((c) => c.kind === 'SetPage' || SHAPES_TABLE.has(c.kind));
       const md = this.summary(e, true).format === 'md';
       for (const c of cmds) {
         if (c.kind === 'SetBlockKind' && !md) throw fail('BAD_ARGS');
@@ -2931,12 +2934,12 @@ export class FakeBackend implements AppBackend {
       const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PasteFormat' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
       if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
         if (cleared) m.revision++;
-        return withLeft(this.result(e, m, caret, null, work.skipped, null, onlyPage), work);
+        return withLeft(this.result(e, m, caret, null, work.skipped, null, stays), work);
       }
       // 표 명령인데 아무것도 바뀌지 않았으면(같은 값 채우기, 0 옮기기 …) 기록·수정 번호·저장 표시 모두 그대로다.
       if (cmds[0].kind.startsWith('Table') && JSON.stringify(work.tables) === JSON.stringify(m.tables)) {
         if (cleared) m.revision++;
-        return this.result(e, m, caret, null, 0, work.cells);
+        return this.result(e, m, caret, null, 0, work.cells, stays);
       }
       m.undo.push({
         before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
@@ -2944,7 +2947,7 @@ export class FakeBackend implements AppBackend {
         shapesBefore: m.shapes, shapesAfter: work.shapes,
         pageBefore: m.page, pageAfter: work.page,
         caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
-        stay: cmds.every((c) => c.kind === 'SetPage' || c.kind === 'SetPageNumber'),
+        stay: stays || cmds.every((c) => c.kind === 'SetPage' || c.kind === 'SetPageNumber'),
         margins, sides: { before: cmds[0].kind === 'InsertTextAfter' ? cmds[0].control : undefined },
       });
       m.redo = [];
@@ -2956,7 +2959,7 @@ export class FakeBackend implements AppBackend {
       m.page = work.page;
       this.markPending(m);
       this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
-      return withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, onlyPage), side), work);
+      return withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, stays), side), work);
     });
   }
 

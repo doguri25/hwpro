@@ -433,3 +433,71 @@ test('넘친 줄에 커서를 두고 표의 금을 끌어도 글상자 안임을
   expect(await sendTable(host, { kind: 'TableMoveLine', table: h.fake.tableRefs(h.id)[0], line: 1, delta: 750 }, null)).toBe(true);
   expect([h.editor.zoneKind, h.editor.inCell]).toEqual(['textBox', false]);
 });
+
+/** 표의 금 손잡이를 누르고 `dx`·`dy`만큼 끌어 놓는다(쪽 px). 손잡이의 `up`만큼 아래를 누른다. */
+async function pull(h: Awaited<ReturnType<typeof setup>>, el: HTMLElement, dx: number, dy: number, up = 2): Promise<void> {
+  const slot = document.querySelector<HTMLElement>('.slot')!;
+  const x = parseFloat(slot.style.left);
+  const y = parseFloat(slot.style.top);
+  const from = { x: parseFloat(el.style.left) + parseFloat(el.style.width) / 2, y: parseFloat(el.style.top) + up };
+  const at = { clientX: from.x, clientY: from.y - h.scroller.scrollTop, button: 0, bubbles: true, cancelable: true };
+  el.dispatchEvent(new PointerEvent('pointerdown', at));
+  h.send('pointermove', from.x - x + dx, from.y - y + dy, { buttons: 1 });
+  h.send('pointerup', from.x - x + dx, from.y - y + dy);
+  await h.settle(60);
+}
+const lineHandle = (line: number) => document.querySelector<HTMLElement>(`[data-testid="table-line-handle"][data-line="${line}"]`)!;
+const rowHandle = (row: number) => document.querySelector<HTMLElement>(`[data-testid="table-row-handle"][data-row="${row}"]`)!;
+
+test('표의 금을 끌어 놓거나 되돌려도 화면과 커서가 그대로다', async () => {
+  const h = await setup(async (f) => f.addTableSample('t.hwp').docId);
+  await h.settle(150);
+  const cells = async () => (await h.fake.tables(h.id, [0])).pages[0].tables[0].cells;
+  const cell = async (row: number, col: number) => (await cells()).find((c) => c.row === row && c.col === col)!;
+  // 커서는 끄는 금보다 아래 줄에 있어, 줄이 자라면 함께 내려간다.
+  await h.editor.caretAt((await cell(2, 1)).start);
+  const caret = h.editor.caret!.pos;
+  expect(caret.cell).toHaveLength(1);
+  const top = h.editor.caretRect!.y;
+  h.scroller.scrollTop = 250;
+  h.scroller.dispatchEvent(new Event('scroll'));
+  await h.settle(150);
+  const tall = (await cell(1, 0)).h;
+  await pull(h, rowHandle(1), 0, 20);
+  expect((await cell(1, 0)).h).toBeCloseTo(tall + 20);
+  expect([h.scroller.scrollTop, h.editor.caret!.pos, h.editor.caretRect!.y]).toEqual([250, caret, top + 20]);
+  const wide = (await cell(1, 0)).w;
+  await pull(h, lineHandle(1), 10, 0);
+  expect((await cell(1, 0)).w).toBeCloseTo(wide + 10);
+  expect([h.scroller.scrollTop, h.editor.caret!.pos]).toEqual([250, caret]);
+  // 되돌리고 다시 해도 표의 첫 칸으로 끌려가지 않는다.
+  for (const k of ['z', 'z', 'y', 'y']) {
+    await h.key(k, { ctrlKey: true });
+    expect([k, h.editor.caret!.pos]).toEqual([k, caret]);
+  }
+  expect((await cell(1, 0)).h).toBeCloseTo(tall + 20);
+  expect(h.scroller.scrollTop).toBe(250);
+});
+
+test('표의 금 위에 놓인 글상자를 누르면 글상자에 들어간다. 그 밖의 같은 금은 끌린다', async () => {
+  const h = await setup(async (f) => {
+    const id = f.addTableSample('t.hwp').docId;
+    const c = (await f.tables(id, [0])).pages[0].tables[0].cells.find((x) => x.row === 1 && x.col === 0)!;
+    f.setBox(id, { mark: { para: 0, offset: 2 }, paras: ['상자의 글'], frame: { x: c.x + c.w - 40, y: c.y, lines: 1 } });
+    return id;
+  });
+  await h.settle(150);
+  const width = async () => (await h.fake.tables(h.id, [0])).pages[0].tables[0].cells.find((c) => c.row === 1 && c.col === 0)!;
+  const before = await width();
+  const el = lineHandle(1);
+  const slot = document.querySelector<HTMLElement>('.slot')!;
+  const inBox = parseFloat(slot.style.top) + before.y - parseFloat(el.style.top) + 5;
+  await pull(h, el, 0, 0, inBox);
+  expect(h.editor.zoneKind).toBe('textBox');
+  // 상자 안에서 끌면 금이 아니라 상자의 글을 고른다.
+  await pull(h, lineHandle(1), 30, 0, inBox);
+  expect([h.editor.zoneKind, h.editor.hasSelection, (await width()).w]).toEqual(['textBox', true, before.w]);
+  expect(h.fake.calls.some((c) => c.name === 'doc_edit')).toBe(false);
+  await pull(h, lineHandle(1), 10, 0, inBox + FAKE_MODEL.lineHeight);
+  expect((await width()).w).toBeCloseTo(before.w + 10);
+});

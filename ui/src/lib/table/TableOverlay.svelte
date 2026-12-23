@@ -10,11 +10,11 @@
   // 고른 칸을 종이 위에 덧칠한다. 쪽마다 그 쪽에 실린 칸 네모만 칠하고(쪽 넘는 표는 두 쪽에 나뉘어 칠해진다),
   // 고르기·풀기를 읽어 준다. 종이 SVG는 건드리지 않는다. 덧그림 층(스크롤 내용 좌표, inset 0) 안에 두고 눌림은 받지 않는다.
   // 금 끌기: 잠기지 않은 표의 세로 금과 가로 금마다 좁은 손잡이(col-resize·row-resize)를 두고, 그 손잡이만 눌림을 받는다. 끄는 동안 미리 보기 선과
-  // 두 이웃 칸의 새 너비나 그 줄의 새 높이 딱지(mm)를 보이고, 놓으면 `onLineDrop`에 명령 하나를 넘긴다. 끄는 사이 수정 번호가 바뀌었으면
-  // 보내지 않고 목록을 다시 묻는다.
+  // 두 이웃 칸의 새 너비나 그 줄의 새 높이 딱지(mm)를 보이고, 놓으면 `onLineDrop`에 명령 하나와 그 금을 그린 목록의 수정 번호를 넘긴다
+  // (그사이 문서가 바뀌었는지는 받는 쪽이 제 차례에 본다). Esc면 그만둔다. 금 위에 놓인 그림이나 글상자를 눌렀으면 그 누름은 편집면의 것이다.
   import { toScreen, type PagePlace } from '../edit/geometry';
-  import type { EditCmd, TableRef } from '../protocol';
-  import { lines, rowLines, type RowLine } from './grid';
+  import type { EditCmd, TableItem, TableRef } from '../protocol';
+  import { lines, rowLines, type Neighbors, type RowLine } from './grid';
   import { LINE_TOL, ROW_TOL, clamp, mmText, newWidths, rowHeight, toCmd, toRowCmd, type LineTable } from './lineDrag';
   import { sameTableRef, type TableSession } from './tableSession.svelte';
 
@@ -23,15 +23,15 @@
     session,
     labels = TABLE_OVERLAY_TEXT,
     onLineDrop,
-    revision = () => session.revision,
+    covered,
   }: {
     places: PagePlace[];
     session: TableSession;
     labels?: { chosen: (rows: number, cols: number) => string; cleared: string };
     /** 금을 놓았을 때 보낼 `TableMoveLine`이나 `TableRowHeight`. 없으면 금 손잡이를 두지 않는다. */
-    onLineDrop?: (cmd: EditCmd) => void;
-    /** 문서 수정 번호(편집 세션). 끌기 시작과 놓을 때를 견준다. */
-    revision?: () => number;
+    onLineDrop?: (cmd: EditCmd, revision: number) => void;
+    /** 그 점(쪽 px)의 금이 표 위에 놓인 것에 가렸는가. 그림은 바로 알고, 글상자는 핵심부에 물어야 안다. */
+    covered?: (page: number, x: number, y: number) => boolean | Promise<boolean>;
   } = $props();
 
   let layer = $state<HTMLElement | null>(null);
@@ -43,17 +43,24 @@
     for (const p of places) {
       (session.items.get(p.page) ?? []).forEach((t, k) => {
         if (t.locked) return;
-        for (const l of lines(t)) {
+        for (const [i, l] of lines(t).entries()) {
           const s = toScreen(p, l.x, l.top);
           const width = Math.max(6, 2 * LINE_TOL * p.scale);
-          out.push({ key: `${p.page}:${k}:${l.line}`, at: t.at, page: p.page, line: l.line, left: s.x - width / 2, top: s.y, width, height: (l.bottom - l.top) * p.scale });
+          out.push({ key: `${p.page}:${k}:${i}`, at: t.at, page: p.page, line: l.line, left: s.x - width / 2, top: s.y, width, height: (l.bottom - l.top) * p.scale });
         }
       });
     }
     return out;
   });
 
-  const nextPart = (at: TableRef, page: number) => (session.items.get(page + 1) ?? []).find((t) => sameTableRef(t.at, at)) ?? null;
+  /** 이 조각의 앞뒤 조각(다음 단이거나 다음 쪽이다). 그 쪽의 목록이 아직 없으면 모른다. */
+  function neighbors(t: TableItem): Neighbors {
+    const parts = session.byRef(t.at);
+    const i = parts.indexOf(t);
+    const known = (page: number) => page < 0 || session.items.has(page);
+    const at = (j: number, page: number) => (parts[j]?.page === t.page || known(page) ? (parts[j] ?? null) : undefined);
+    return { prev: at(i - 1, t.page - 1), next: at(i + 1, t.page + 1) };
+  }
 
   /** 가로 금 손잡이. */
   const rowHandles = $derived.by(() => {
@@ -62,25 +69,28 @@
     for (const p of places) {
       (session.items.get(p.page) ?? []).forEach((t, k) => {
         if (t.locked) return;
-        for (const l of rowLines(t, nextPart(t.at, p.page))) {
+        for (const [i, l] of rowLines(t, neighbors(t), t.titleRows).entries()) {
           const s = toScreen(p, l.left, l.y);
           const height = Math.max(4, 2 * ROW_TOL * p.scale);
-          out.push({ key: `${p.page}:${k}:${l.row}`, at: t.at, page: p.page, line: l, left: s.x, top: s.y - height / 2, width: (l.right - l.left) * p.scale, height });
+          out.push({ key: `${p.page}:${k}:${i}`, at: t.at, page: p.page, line: l, left: s.x, top: s.y - height / 2, width: (l.right - l.left) * p.scale, height });
         }
       });
     }
     return out;
   });
 
-  /** 끄는 중인 가로 금. */
-  let rowDrag = $state<{ page: number; line: RowLine; dy: number } | null>(null);
+  /** 끄는 중인 가로 금(그 줄의 토막 모두). */
+  let rowDrag = $state<{ page: number; lines: RowLine[]; dy: number } | null>(null);
   const rowPreview = $derived.by(() => {
     const d = rowDrag;
     const p = d && places.find((q) => q.page === d.page);
     if (!d || !p) return null;
-    const h = rowHeight(d.line.h, d.dy);
-    const s = toScreen(p, d.line.left, d.line.y - d.line.h + h);
-    return { left: s.x, top: s.y, width: (d.line.right - d.line.left) * p.scale, label: mmText(h) };
+    const h = rowHeight(d.lines[0].h, d.dy);
+    const segs = d.lines.map((l) => {
+      const s = toScreen(p, l.left, l.y - l.h + h);
+      return { left: s.x, top: s.y, width: (l.right - l.left) * p.scale };
+    });
+    return { segs, label: mmText(h) };
   });
 
   /** 끄는 중인 세로 금. */
@@ -94,10 +104,10 @@
     for (const p of places)
       for (const t of session.items.get(p.page) ?? []) {
         if (!sameTableRef(t.at, d.table.at)) continue;
-        const l = lines(t).find((q) => q.line === d.line);
-        if (!l) continue;
-        const s = toScreen(p, l.x + d.dx, l.top);
-        segs.push({ page: p.page, left: s.x, top: s.y, height: (l.bottom - l.top) * p.scale });
+        for (const l of lines(t).filter((q) => q.line === d.line)) {
+          const s = toScreen(p, l.x + d.dx, l.top);
+          segs.push({ page: p.page, left: s.x, top: s.y, height: (l.bottom - l.top) * p.scale });
+        }
       }
     const w = newWidths(d.table, d.line, d.dx);
     const label = [w.left, w.right].filter((v): v is number => v !== null).map(mmText).join(' · ');
@@ -122,32 +132,49 @@
   }
 
   function beginRow(e: PointerEvent, h: { at: TableRef; page: number; line: RowLine }) {
-    follow(e, h.page, (_, dy) => (rowDrag = { page: h.page, line: h.line, dy }), () => toRowCmd(h.at, h.line.row, h.line.h, rowDrag?.dy ?? 0));
+    const row = rowHandles.filter((r) => r.page === h.page && r.line.row === h.line.row && sameTableRef(r.at, h.at)).map((r) => r.line);
+    follow(e, h.page, (_, dy) => (rowDrag = { page: h.page, lines: row, dy }), () => toRowCmd(h.at, h.line.row, h.line.h, rowDrag?.dy ?? 0));
   }
 
   /** 누른 데서 움직인 만큼(쪽 px)을 `move`에 주고, 놓으면 `cmd`가 만든 명령을 넘긴다. */
   function follow(e: PointerEvent, page: number, move: (dx: number, dy: number) => void, cmd: () => EditCmd | null) {
     const start = toPagePx(e, page);
     if (e.button !== 0 || !onLineDrop || !start) return;
+    const over = covered?.(page, start.x, start.y) ?? false;
+    if (over === true) return void onPaper(e);
     e.preventDefault();
     stopDrag?.();
-    const rev = revision();
+    const rev = session.revision;
+    let moved: PointerEvent | null = null;
+    let released: PointerEvent | null = null;
     move(0, 0);
     const onmove = (ev: PointerEvent) => {
+      moved = ev;
       const q = toPagePx(ev, page);
       if (q) move(q.x - start.x, q.y - start.y);
     };
     const onup = (ev: PointerEvent) => {
+      const last = moved;
       onmove(ev);
+      moved = last;
+      released = ev;
       const c = cmd();
       finish();
-      if (revision() !== rev) session.reload();
-      else if (c) onLineDrop?.(c);
+      const drop = () => c && onLineDrop?.(c, rev);
+      if (over) void over.then((yes) => yes || drop());
+      else drop();
+    };
+    const onkey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish();
     };
     const finish = () => {
       window.removeEventListener('pointermove', onmove);
       window.removeEventListener('pointerup', onup);
       window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('keydown', onkey, true);
       drag = null;
       rowDrag = null;
       stopDrag = null;
@@ -155,7 +182,22 @@
     window.addEventListener('pointermove', onmove);
     window.addEventListener('pointerup', onup);
     window.addEventListener('pointercancel', finish);
+    window.addEventListener('keydown', onkey, true);
     stopDrag = finish;
+    // 글상자였으면 끌기를 거두고 그사이의 누름·움직임·뗌을 편집면에 넘긴다. Esc로 그만두었거나 내려갔으면 넘기지 않는다.
+    if (over)
+      void over.then((yes) => {
+        if (!yes || (stopDrag !== finish && !released)) return;
+        if (!released) finish();
+        onPaper(e);
+        if (moved) window.dispatchEvent(new PointerEvent('pointermove', moved));
+        if (released) window.dispatchEvent(new PointerEvent('pointerup', released));
+      });
+  }
+
+  /** 손잡이가 받은 누름을 그 아래 편집면이 받은 것으로 한다. */
+  function onPaper(e: PointerEvent): void {
+    layer?.dispatchEvent(new PointerEvent('pointerdown', e));
   }
 
   // 내려가면 끄는 중이던 것을 버린다.
@@ -251,8 +293,12 @@
     ></div>
   {/each}
   {#if rowPreview}
-    <div class="table-row-preview" data-testid="table-row-preview" style:left="{rowPreview.left}px" style:top="{rowPreview.top}px" style:width="{rowPreview.width}px"></div>
-    <div class="table-line-label" data-testid="table-line-label" style:left="{rowPreview.left}px" style:top="{rowPreview.top}px">{rowPreview.label}</div>
+    {#each rowPreview.segs as g, i (i)}
+      <div class="table-row-preview" data-testid="table-row-preview" style:left="{g.left}px" style:top="{g.top}px" style:width="{g.width}px"></div>
+    {/each}
+    <div class="table-line-label" data-testid="table-line-label" style:left="{rowPreview.segs[0].left}px" style:top="{rowPreview.segs[0].top}px">
+      {rowPreview.label}
+    </div>
   {/if}
   {#if preview}
     {#each preview.segs as g, i (i)}

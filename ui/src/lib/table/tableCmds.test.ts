@@ -170,7 +170,7 @@ describe('toEdit', () => {
     expect(pad('/칸  여백 왼쪽 1.5mm')).toEqual({ ...none, left: 425 });
     expect(pad('칸 여백 위아래 0 양옆 20')).toEqual({ left: 5669, right: 5669, top: 0, bottom: 0 });
     expect(pad('/칸 여백 2 아래 1')).toEqual({ left: 567, right: 567, top: 567, bottom: 283 });
-    for (const t of ['/칸 여백', '/칸 여백 넓게', '/칸 여백 왼쪽', '/칸 여백 왼쪽 위 3', '/칸 여백 -1', '/칸 여백 constructor 3']) expect(pad(t), t).toEqual({ error: TABLE_TEXT.padArg });
+    for (const t of ['/칸 여백', '/칸 여백 넓게', '/칸 여백 왼쪽', '/칸 여백 왼쪽 위 3', '/칸 여백 -1', '/칸 여백 constructor 3', '/칸 여백 왼쪽 3 5', '/칸 여백 3 4', '/칸 여백 위 1 2']) expect(pad(t), t).toEqual({ error: TABLE_TEXT.padArg });
     expect(pad('/칸 여백 20.1')).toEqual({ error: TABLE_TEXT.padRange });
     expect(pad('/칸 여백3')).toEqual({ left: 850, right: 850, top: 850, bottom: 850 });
     expect(run('/칸 여백 왼쪽 3', ctx({ selection: sel(1, 1, 2, 2) }))).toEqual({
@@ -189,6 +189,12 @@ describe('toEdit', () => {
     expect(set('/줄  높이 20 mm', { selection: sel(0, 0, 1, 1) })).toEqual({ cmd: rows(0, 1, 5669), say: '줄 높이 바꿈' });
     expect(h).toBeGreaterThan(283);
     expect(set('/줄 높이 1')).toEqual({ cmd: rows(1, 1, 283), say: '줄 높이 바꿈. 글보다 낮아지지는 않습니다.' });
+    // 쪽에서 나뉜 줄은 두 조각을 더한 높이와 견준다: 400px + 160px인 줄에 480px은 낮고 600px은 높다.
+    const cut = (page: number, high: number) => ({ ...t, page, cells: t.cells.filter((c) => c.row === 1).map((c) => ({ ...c, h: high })) });
+    const parts = [cut(0, 400), cut(1, 160)];
+    const mm = (px: number) => Math.round(((px * 25.4) / 96) * 10) / 10;
+    expect(set(`/줄 높이 ${mm(480)}`, { parts })).toMatchObject({ say: '줄 높이 바꿈. 글보다 낮아지지는 않습니다.' });
+    expect(set(`/줄 높이 ${mm(600)}`, { parts })).toMatchObject({ say: '줄 높이 바꿈' });
     for (const x of ['/줄', '/줄 높이', '/줄 높이 높게', '/줄 간격 2']) expect(parseTableCmd(x), x).toEqual({ error: TABLE_TEXT.rowArg });
     for (const x of ['/줄 높이 0', '/줄 높이 0.5', '/줄 높이 200.1']) expect(parseTableCmd(x), x).toEqual({ error: TABLE_TEXT.rowRange });
     const equal = (range: object, axis: string, say: string) => ({ cmd: { kind: 'TableEqualize', table: AT, range, axis }, say });

@@ -819,6 +819,55 @@ fn look_commands_check_their_cells() {
     assert_eq!(code(rg(0, 0, 4, 0)), ErrorCode::BadPosition);
 }
 
+/// 표의 모양을 바꾸는 명령은 글을 건드리지 않는다: 커서가 어디에 있든 화면이 보던 자리를 지키게 하고, 되돌리기와 다시 하기도 그렇다.
+#[test]
+fn shaping_a_table_keeps_the_place() {
+    everywhere(|e, _, t, range, what| {
+        let whole = rg(0, 0, 1, 1);
+        let shape = [
+            EditCmd::TableMoveLine { table: t.clone(), line: 1, delta: 400 },
+            row_height_cmd(&t, range.top, range.top, 3600),
+            equalize(&t, whole, EqualAxis::Width),
+            equalize(&t, whole, EqualAxis::Height),
+            EditCmd::TableTitle { table: t.clone(), rows: 1 },
+        ];
+        for cmd in &shape {
+            let rev = e.revision();
+            assert!(apply(e, cmd).keep_caret, "{what} {cmd:?}");
+            assert!(e.revision() > rev, "{what} {cmd:?}: 표가 바뀐다");
+            assert!(e.undo(0).unwrap().expect("되돌림").keep_caret, "{what} {cmd:?}: 되돌리기");
+            assert!(e.redo(0).unwrap().expect("다시 함").keep_caret, "{what} {cmd:?}: 다시 하기");
+            let rev = e.revision();
+            assert!(apply(e, cmd).keep_caret, "{what} {cmd:?}: 할 일이 없어도 옮기지 않는다");
+            // 금 옮기기는 옮길 만큼을 받으므로 되풀이하면 또 옮긴다.
+            assert_eq!(e.revision() == rev, !matches!(cmd, EditCmd::TableMoveLine { .. }), "{what} {cmd:?}");
+        }
+        let fill = EditCmd::TableFill { table: t.clone(), range, color: Some("#ffff00".to_owned()) };
+        assert!(!apply(e, &fill).keep_caret, "{what}: 칸을 고르는 명령은 커서를 그 칸에 둔다");
+        assert!(!e.undo(0).unwrap().expect("되돌림").keep_caret, "{what}");
+    });
+}
+
+/// 이미 그런 칸에 다시 보내도 화면이 고른 칸을 잃지 않게, 할 일이 없는 답도 그 범위를 준다.
+#[test]
+fn a_command_with_nothing_to_do_keeps_the_chosen_cells() {
+    everywhere(|e, _, t, range, what| {
+        let pad = CellPad { left: Some(500), right: None, top: None, bottom: None };
+        let line = BorderLine { style: Some(LineStyle::Dash), width: Some(5), color: Some("#ff0000".to_owned()) };
+        for cmd in [
+            EditCmd::TableAlign { table: t.clone(), range, align: CellAlign::Bottom },
+            EditCmd::TablePad { table: t.clone(), range, pad },
+            EditCmd::TableFill { table: t.clone(), range, color: Some("#ffff00".to_owned()) },
+            EditCmd::TableBorder { table: t.clone(), range, kind: BorderKind::All, line: Some(line) },
+        ] {
+            apply(e, &cmd);
+            let rev = e.revision();
+            let r = apply(e, &cmd);
+            assert_eq!((e.revision(), r.cells), (rev, Some(CellSel { table: t.clone(), range })), "{what} {cmd:?}");
+        }
+    });
+}
+
 // ---- 표본 ----
 
 fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {

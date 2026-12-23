@@ -228,6 +228,47 @@ for (const ext of ['hwp', 'hwpx']) {
     expect(shape(await main())).toEqual(shape(before));
   });
 
+  test(`${ext}: a dropped line stays under the pointer, and Esc lets it go`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-stay-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    const before = await main();
+    // 커서는 끄는 금보다 아래 칸에 있다.
+    await clickCell(page, before, 3, 1);
+    const paper = page.locator('.scroller');
+    const top = () => paper.evaluate((el) => el.scrollTop);
+    const start = await top();
+    await paper.evaluate((el) => (el.scrollTop += 60));
+    await expect.poll(top).toBe(start + 60);
+    const c = cellOf(before, 0, 1);
+    const at = await pagePoint(page, { x: c.x + c.w / 2, y: c.y + c.h }, before.page);
+    const pull = async () => {
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.x, at.y + 40, { steps: 4 });
+      await expect(page.getByTestId('table-row-preview').first()).toBeVisible();
+    };
+    const rev = await revision(request, s);
+    await pull();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('table-row-preview')).toHaveCount(0);
+    await page.mouse.up();
+    await pull();
+    await changes(request, s, () => page.mouse.up());
+    expect(await revision(request, s)).toBe(rev + 1);
+    // 새 금이 놓은 자리에 있고 화면은 넘어가지 않는다.
+    const lines = page.locator('[data-testid="table-row-handle"][data-row="0"]');
+    const off = () => lines.evaluateAll((els, y) => Math.min(...els.map((el) => el.getBoundingClientRect()).map((r) => Math.abs(r.top + r.height / 2 - y))), at.y + 40);
+    await expect.poll(off).toBeLessThan(2);
+    expect(await top()).toBe(start + 60);
+    // 되돌려도 커서는 그 칸에 있어, 이어 친 글이 거기에 들어간다.
+    await editBox(page).focus();
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => Math.round(cellOf(await main(), 0, 1).h)).toBe(Math.round(c.h));
+    const end = (t: TableEntry) => cellOf(t, 3, 1).end.offset;
+    await changes(request, s, () => page.keyboard.type('가'));
+    await expect.poll(async () => end(await main())).toBe(end(before) + 1);
+  });
+
   test(`${ext}: drag a row line, then make rows and columns equal`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, `tables.${ext}`, `tbl-row-${ext}`);
     const main = () => all(request, s).then((l) => bodyTable(l, 2));

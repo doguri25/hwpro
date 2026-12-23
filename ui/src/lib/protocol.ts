@@ -195,7 +195,7 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
 /** 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것. */
 export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' | 'border' };
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
-  /** 보던 자리를 지키는 답(용지, 쪽 번호·용지의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
+  /** 보던 자리를 지키는 답(용지, 표의 금·줄 높이·같게·제목 줄, 그리고 이것들과 쪽 번호의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true;
   /** `PasteFormat`이 빼고 입힌 것. */
   leftOut?: LeftOut[] }

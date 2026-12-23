@@ -1416,11 +1416,11 @@
           session={tables}
           labels={TABLE_LABELS}
           onLineDrop={docCaps(tab.format).tables
-            ? (c) => {
-                if (tableHost) void jobs.track(lineDrop(tableHost, c));
+            ? (c, from) => {
+                if (tableHost) void jobs.track(lineDrop(tableHost, c, from));
               }
             : undefined}
-          revision={() => editor?.revision ?? -1}
+          covered={(page, x, y) => !!pictures?.pick(page, x, y) || (!!editor && jobs.track(editor.boxAt(page, x, y)))}
         />
         {#if tableToolShown && tableAnchor}
           <ContextTool

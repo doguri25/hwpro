@@ -11,7 +11,7 @@ export interface Grid {
   cells: TableCellBox[];
 }
 
-/** 가로 금 하나(쪽 px). `row` 줄의 아래 끝이고 `h`는 그 줄의 높이다. */
+/** 가로 금의 한 토막(쪽 px). `row` 줄의 아래 끝이고 `h`는 그 줄의 높이다. */
 export interface RowLine {
   row: number;
   y: number;
@@ -20,7 +20,7 @@ export interface RowLine {
   h: number;
 }
 
-/** 세로 금 하나(쪽 px). line은 1..=cols(오른쪽 끝 금이 cols). */
+/** 세로 금의 한 토막(쪽 px). line은 1..=cols(오른쪽 끝 금이 cols). */
 export interface Line {
   line: number;
   x: number;
@@ -126,45 +126,69 @@ function median(xs: number[]): number {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
+/** 차례대로 놓인 칸을 격자에서 맞닿은 것끼리 묶는다. 사이에 합친 칸이 지나가면 끊긴다. */
+function runs(cells: TableCellBox[], start: (c: TableCellBox) => number, end: (c: TableCellBox) => number): TableCellBox[][] {
+  const out: TableCellBox[][] = [];
+  for (const c of [...cells].sort((a, b) => start(a) - start(b))) {
+    const last = out.at(-1);
+    if (last && end(last.at(-1)!) === start(c)) last.push(c);
+    else out.push([c]);
+  }
+  return out;
+}
+
 /**
  * 세로 금(쪽 px). `col + colSpan`이 같은 칸들의 오른쪽 x(같은 줄이 아니면 가운뎃값)와 그 칸들의 위·아래 끝이다.
- * 그 자리에서 끝나는 칸이 없으면(모두 합친 칸이 덮으면) 그 금은 없다. 왼쪽 끝 금은 넣지 않는다.
+ * 합친 칸이 덮은 자리에는 금이 없으므로, 한 금이 위아래로 끊기면 토막마다 하나씩 낸다. 왼쪽 끝 금은 넣지 않는다.
  */
 export function lines(table: Grid): Line[] {
   const out: Line[] = [];
   for (let line = 1; line <= table.cols; line++) {
     const cs = table.cells.filter((c) => c.col + c.colSpan === line);
-    if (cs.length === 0) continue;
-    out.push({
-      line,
-      x: median(cs.map((c) => c.x + c.w)),
-      top: Math.min(...cs.map((c) => c.y)),
-      bottom: Math.max(...cs.map((c) => c.y + c.h)),
-    });
+    const x = median(cs.map((c) => c.x + c.w));
+    for (const run of runs(cs, (c) => c.row, (c) => c.row + c.rowSpan))
+      out.push({ line, x, top: Math.min(...run.map((c) => c.y)), bottom: Math.max(...run.map((c) => c.y + c.h)) });
   }
-  return out;
-}
-
-/** 줄마다 그 줄에만 있는 칸의 높이(쪽 px). 합친 칸뿐인 줄은 없다. */
-export function rowHeights(table: Grid): Map<number, number> {
-  const out = new Map<number, number>();
-  for (const c of table.cells) if (c.rowSpan === 1) out.set(c.row, Math.max(out.get(c.row) ?? 0, c.h));
   return out;
 }
 
 /**
- * 한 쪽 조각의 가로 금. 앞뒤 줄이 같은 쪽에 있는 줄(또는 표의 첫 줄·끝 줄)만이다: 쪽에서 나뉜 줄은 이 쪽에 보이는 만큼만
- * 높이로 오므로 끌 수 없다. 끝 줄이 다음 쪽(`next`)에도 있으면 나뉜 것이다.
+ * 줄마다 그 줄에만 있는 칸의 높이(쪽 px). 쪽에서 나뉜 줄은 조각의 높이를 더하고, 되풀이된 제목 줄(`titleRows`까지)은 한 번만 센다.
+ * 합친 칸뿐인 줄은 없다.
  */
-export function rowLines(part: Grid, next: Grid | null = null): RowLine[] {
-  const here = new Set(part.cells.flatMap((c) => Array.from({ length: c.rowSpan }, (_, i) => c.row + i)));
+export function rowHeights(parts: readonly Grid[], titleRows = 0): Map<number, number> {
+  const out = new Map<number, number>();
+  parts.forEach((part, i) => {
+    const here = new Map<number, number>();
+    for (const c of part.cells) if (c.rowSpan === 1 && (i === 0 || c.row >= titleRows)) here.set(c.row, Math.max(here.get(c.row) ?? 0, c.h));
+    for (const [row, h] of here) out.set(row, (out.get(row) ?? 0) + h);
+  });
+  return out;
+}
+
+/** 한 조각의 앞뒤 조각. 없으면 null, 그 쪽의 목록을 아직 모르면 undefined. */
+export interface Neighbors {
+  prev?: Grid | null;
+  next?: Grid | null;
+}
+
+/**
+ * 한 쪽 조각의 가로 금. 합친 칸이 덮은 자리에서 끊기면 토막마다 하나씩이다. 쪽에서 나뉜 줄은 이 쪽에 보이는 만큼만 높이로 오므로
+ * 끌 수 없다: 앞뒤 조각에 같은 줄이 있으면(되풀이되는 제목 줄은 빼고) 나뉜 것이고, 앞뒤를 모르면 가장자리 줄도 뺀다.
+ */
+export function rowLines(part: Grid, near: Neighbors, titleRows = 0): RowLine[] {
+  const heights = rowHeights([part]);
+  const body = [...heights.keys()].filter((r) => r >= titleRows);
+  const [first, last] = [Math.min(...body), Math.max(...body)];
+  const cut = (row: number, other: Grid | null | undefined, edge: number) =>
+    other === undefined ? row === edge : !!other?.cells.some((c) => c.row === row && c.rowSpan === 1);
   const out: RowLine[] = [];
-  for (const [row, h] of rowHeights(part)) {
-    if ((row > 0 && !here.has(row - 1)) || (row < part.rows - 1 && !here.has(row + 1))) continue;
-    if (row === part.rows - 1 && next?.cells.some((c) => c.row === row)) continue;
-    const cs = part.cells.filter((c) => c.row + c.rowSpan - 1 === row);
-    const own = cs.find((c) => c.rowSpan === 1)!;
-    out.push({ row, y: own.y + h, left: Math.min(...cs.map((c) => c.x)), right: Math.max(...cs.map((c) => c.x + c.w)), h });
+  for (const [row, h] of heights) {
+    if (row >= titleRows && (cut(row, near.prev, first) || cut(row, near.next, last))) continue;
+    const ends = part.cells.filter((c) => c.row + c.rowSpan - 1 === row);
+    const y = ends.find((c) => c.rowSpan === 1)!.y + h;
+    for (const run of runs(ends, (c) => c.col, (c) => c.col + c.colSpan))
+      out.push({ row, y, left: Math.min(...run.map((c) => c.x)), right: Math.max(...run.map((c) => c.x + c.w)), h });
   }
-  return out.sort((a, b) => a.row - b.row);
+  return out.sort((a, b) => a.row - b.row || a.left - b.left);
 }

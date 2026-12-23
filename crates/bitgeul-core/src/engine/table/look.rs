@@ -49,8 +49,9 @@ fn exec_cells(
             todo.push((g.idx, json));
         }
     }
+    let chosen = Some(CellSel { table: table.clone(), range: *range });
     if todo.is_empty() {
-        return Ok((unchanged(table, &at.grid, range), None));
+        return Ok((unchanged(table, &at.grid, range), chosen));
     }
     let op = |core: &mut DocumentCore, at: &TableAt| {
         todo.iter().try_for_each(|(i, json)| set_props(core, at, *i, json))?;
@@ -58,7 +59,7 @@ fn exec_cells(
     };
     let (top, left) = (range.top, range.left);
     let a = run(core, journal, cmd, table, op, |_| (top, left))?;
-    Ok((a, Some(CellSel { table: table.clone(), range: *range })))
+    Ok((a, chosen))
 }
 
 fn align_json(cell: &Cell, align: CellAlign) -> Option<String> {

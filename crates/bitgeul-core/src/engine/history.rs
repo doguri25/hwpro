@@ -275,11 +275,11 @@ impl UndoStack {
         self.undo.last()?.made_page()
     }
 
-    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 쪽 번호나 용지만 고치는가(`EditResult.keep_caret`).
+    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 글을 건드리지 않는가(`EditResult.keep_caret`).
     pub fn next_keeps_caret(&self, redo: bool) -> bool {
         let next = if redo { self.redo.last() } else { self.undo.last() };
         next.is_some_and(|g| {
-            g.items.iter().all(|a| matches!(a.forward, EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. }))
+            g.items.iter().all(|a| matches!(a.forward, EditCmd::SetPageNumber { .. }) || edit::keeps_caret(&a.forward))
         })
     }
 

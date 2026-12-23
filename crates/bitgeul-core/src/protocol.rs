@@ -1741,8 +1741,9 @@ pub struct EditResult {
     pub skipped: u32,
     /// 표 명령이 정한 칸 선택(합치기 뒤 합친 칸 등), 그 밖에는 None. JSON에는 늘 키가 있고 null일 수 있다.
     pub cells: Option<CellSel>,
-    /// 보던 자리를 지키는 답(용지, 그리고 쪽 번호·용지의 되돌리기·다시 하기)이면 참: 화면은 커서·선택의 글 자리를 그대로 두고
-    /// `caret`을 쓰지 않는다. 용지가 바뀌면 같은 글 자리의 네모는 달라지므로 화면이 다시 묻는다. 거짓이면 JSON에 키가 없다.
+    /// 보던 자리를 지키는 답(용지, 표의 금·줄 높이·같게·제목 줄, 그리고 이것들과 쪽 번호의 되돌리기·다시 하기)이면 참: 화면은
+    /// 커서·선택의 글 자리를 그대로 두고 `caret`을 쓰지 않는다. 같은 글 자리의 네모는 달라지므로 화면이 다시 묻는다. 거짓이면
+    /// JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_caret: bool,
     /// `PasteFormat`이 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.

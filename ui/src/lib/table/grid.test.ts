@@ -70,6 +70,9 @@ describe('grid', () => {
     expect(ls[0]).toEqual({ line: 1, x: 100, top: 20, bottom: 60 }); // 첫 줄은 합친 칸이라 금이 없다
     expect(ls[1]).toEqual({ line: 2, x: 200, top: 0, bottom: 60 });
     expect(ls[2]).toEqual({ line: 3, x: 300, top: 0, bottom: 60 });
+    // 가로로 합친 칸이 가운데를 지나면 금은 그 위아래 둘이다.
+    const passed: Grid = { rows: 3, cols: 2, cells: [box(0, 0), box(0, 1), box(1, 0, 1, 2), box(2, 0), box(2, 1)] };
+    expect(lines(passed).filter((l) => l.line === 1)).toEqual([{ line: 1, x: 100, top: 0, bottom: 20 }, { line: 1, x: 100, top: 40, bottom: 60 }]);
     // 줄마다 x가 조금 다르면 가운뎃값
     const g: Grid = { rows: 3, cols: 1, cells: [box(0, 0, 1, 1, 0, 0, 101), box(1, 0, 1, 1, 0, 20, 99), box(2, 0, 1, 1, 0, 40, 100)] };
     expect(lines(g)[0].x).toBe(100);
@@ -81,22 +84,55 @@ describe('row lines', () => {
   const box = (row: number, col: number, y: number, h: number, more: Partial<TableCellBox> = {}): TableCellBox => ({
     row, col, rowSpan: 1, colSpan: 1, x: 100 + col * 50, y, w: 50, h, minW: 10, align: 'middle', start: pos, end: pos, ...more,
   });
-  test('a line runs under every cell that ends at the row; rows made only of merged cells have none', () => {
+  const none = { prev: null, next: null };
+  const rowsOf = (part: Grid, near: Parameters<typeof rowLines>[1] = none, titles = 0) => rowLines(part, near, titles).map((l) => l.row);
+  const col = (rows: [number, number][], n = 6): Grid => {
+    let y = 0;
+    return { rows: n, cols: 1, cells: rows.map(([r, h]) => box(r, 0, (y += h) - h, h)) };
+  };
+
+  test('a line runs under the cells that end at the row, broken where a merged cell passes', () => {
     const t: Grid = { rows: 3, cols: 2, cells: [box(0, 0, 10, 20), box(0, 1, 10, 50, { rowSpan: 2 }), box(1, 0, 30, 30), box(2, 0, 60, 20, { colSpan: 2, w: 100 })] };
-    expect(rowLines(t)).toEqual([
+    expect(rowLines(t, none)).toEqual([
       { row: 0, y: 30, left: 100, right: 150, h: 20 },
       { row: 1, y: 60, left: 100, right: 200, h: 30 },
       { row: 2, y: 80, left: 100, right: 200, h: 20 },
     ]);
+    // 가운데 칸만 두 줄을 합쳤다: 줄 0의 금은 그 칸을 지나가지 않는다.
+    const middle: Grid = { rows: 2, cols: 3, cells: [box(0, 0, 10, 20), box(0, 1, 10, 40, { rowSpan: 2 }), box(0, 2, 10, 20), box(1, 0, 30, 20), box(1, 2, 30, 20)] };
+    expect(rowLines(middle, none).map((l) => [l.row, l.left, l.right])).toEqual([[0, 100, 150], [0, 200, 250], [1, 100, 250]]);
     const merged: Grid = { rows: 2, cols: 1, cells: [box(0, 0, 10, 40, { rowSpan: 2 })] };
-    expect([rowLines(merged), [...rowHeights(merged)]]).toEqual([[], []]);
+    expect([rowLines(merged, none), [...rowHeights([merged])]]).toEqual([[], []]);
   });
-  test('rows cut by a page edge have no line', () => {
-    const part = (rows: number[]): Grid => ({ rows: 6, cols: 1, cells: rows.map((r, i) => box(r, 0, i * 20, 20)) });
-    expect(rowLines(part([0, 1, 2])).map((l) => l.row)).toEqual([0, 1]);
-    // 되풀이된 제목 줄 0 뒤에 줄 2가 이어진다.
-    expect(rowLines(part([0, 2, 3, 4])).map((l) => l.row)).toEqual([3]);
-    expect(rowLines(part([3, 4, 5])).map((l) => l.row)).toEqual([4, 5]);
-    expect(rowLines(part([3, 4, 5]), part([5])).map((l) => l.row)).toEqual([4]);
+
+  test('a row cut by a page edge has no line on either page', () => {
+    // 1줄 표, 줄 0이 나뉜 3줄 표, 제목 줄 다음 줄이 나뉜 표의 둘째 쪽.
+    expect(rowsOf(col([[0, 90]], 1), { prev: col([[0, 800]], 1), next: null })).toEqual([]);
+    expect(rowsOf(col([[0, 800]], 1), { prev: null, next: col([[0, 90]], 1) })).toEqual([]);
+    expect(rowsOf(col([[0, 90], [1, 20], [2, 20]], 3), { prev: col([[0, 800]], 3), next: null })).toEqual([1, 2]);
+    expect(rowsOf(col([[0, 20], [1, 90], [2, 20]], 3), { prev: col([[0, 20], [1, 700]], 3), next: null }, 1)).toEqual([0, 2]);
+    // 되풀이되는 제목 줄은 다음 쪽에도 있지만 나뉜 것이 아니다.
+    expect(rowsOf(col([[0, 20], [1, 700]], 3), { prev: null, next: col([[0, 20], [1, 90], [2, 20]], 3) }, 1)).toEqual([0]);
+    // 줄이 쪽 끝에서 끝나고 다음 쪽은 새 줄로 시작하면 두 쪽 모두 온전하다.
+    expect(rowsOf(col([[0, 20], [1, 20]], 4), { prev: null, next: col([[2, 20], [3, 20]], 4) })).toEqual([0, 1]);
+  });
+
+  test('a merged cell across the page edge does not hide the cut row', () => {
+    const [head, tail] = [
+      { rows: 2, cols: 2, cells: [box(0, 0, 0, 100, { rowSpan: 2 }), box(0, 1, 0, 40), box(1, 1, 40, 60)] },
+      { rows: 2, cols: 2, cells: [box(0, 0, 0, 40, { rowSpan: 2 }), box(1, 1, 0, 40)] },
+    ];
+    expect([rowsOf(head, { prev: null, next: tail }), rowsOf(tail, { prev: head, next: null })]).toEqual([[0], []]);
+  });
+
+  test('rows at the edge have no line until the neighbouring page is known', () => {
+    const part = col([[2, 20], [3, 20], [4, 20]]);
+    expect(rowsOf(part, {})).toEqual([3]);
+    expect(rowsOf(part, { prev: null })).toEqual([2, 3]);
+    expect(rowsOf(col([[0, 20], [2, 20], [3, 20], [4, 20]]), {}, 1)).toEqual([0, 3]);
+  });
+
+  test('heights add up over the pieces of a row, repeated title rows once', () => {
+    expect([...rowHeights([col([[0, 20], [1, 400]]), col([[0, 20], [1, 160], [2, 30]])], 1)]).toEqual([[0, 20], [1, 560], [2, 30]]);
   });
 });

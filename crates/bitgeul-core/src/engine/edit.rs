@@ -136,6 +136,18 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
     }
 }
 
+/// 글과 글 자리를 그대로 두는 명령인가: 그 뒤 화면은 커서를 옮기지 않고 보던 자리에 머문다(`EditResult.keep_caret`).
+pub(crate) fn keeps_caret(cmd: &EditCmd) -> bool {
+    matches!(
+        cmd,
+        EditCmd::SetPage { .. }
+            | EditCmd::TableMoveLine { .. }
+            | EditCmd::TableRowHeight { .. }
+            | EditCmd::TableEqualize { .. }
+            | EditCmd::TableTitle { .. }
+    )
+}
+
 /// 명령이 시작하는 위치(되돌린 뒤 커서·묶기 비교에 쓴다).
 pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
     match cmd {
