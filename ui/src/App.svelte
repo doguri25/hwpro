@@ -10,7 +10,7 @@
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
-  import { confirmExit, onDragHover, onExitBlocked, onExitSettle, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
+  import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { FEATURE_NAMES, docCommandItems, changesCommandItem, painterItems, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
@@ -117,8 +117,8 @@
   let closeAsk = $state<{ docId: string; timedOut: boolean; untitled?: { failed: boolean } } | null>(null);
   /** 새 문서를 만들고 아직 종이에 초점을 주지 않은 탭(준비되어 쪽 보기가 뜨면 한 번 초점을 준다). */
   let focusNewId = $state<string | null>(null);
-  /** 끝내기 확인 카드(Rust가 끝내기를 멈추고 알린 문서들). */
-  let exitAsk = $state<ExitBlocked['docs'] | null>(null);
+  /** 끝내기 확인 카드(Rust가 끝내기를 묻고 알린 문서들). */
+  let exitAsk = $state<ExitBlocked | null>(null);
   /** 문서마다 화면에 보이는 쪽 번호(무대 큰 글자용). */
   let pageNumbers = $state<Record<string, number>>({});
 
@@ -1354,12 +1354,13 @@
     });
     // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 조합 확정·줄 비우기, 숨은 보기와 내려간 세션이 하던 일을 다 하기.
     const offSettle = onExitSettle(() => [() => views.settleForExit()]);
+    const offWaiting = onExitWaiting(() => views.owing());
     const offUpdate = updateSession.start();
     const offExit = onExitBlocked((p) => {
-      const first = p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
+      const first = p.busy ? undefined : p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
       if (first) store.activate(first.docId);
       closeAsk = null;
-      exitAsk = p.docs;
+      exitAsk = p;
     });
     store
       .start()
@@ -1378,6 +1379,7 @@
       offPictures();
       offExit();
       offSettle();
+      offWaiting();
       offUpdate();
       store.dispose();
       finds.dispose();
@@ -1476,7 +1478,8 @@
 
   {#if exitAsk}
     <ExitCard
-      names={exitAsk.map((d) => d.name)}
+      names={exitAsk.docs.map((d) => d.name)}
+      waiting={!!exitAsk.busy}
       ondiscard={async () => {
         try {
           await confirmExit();
@@ -1484,7 +1487,10 @@
           onerr(e);
         }
       }}
-      oncancel={() => (exitAsk = null)}
+      oncancel={() => {
+        if (exitAsk?.busy) void cancelExit().catch(onerr);
+        exitAsk = null;
+      }}
     />
   {/if}
 

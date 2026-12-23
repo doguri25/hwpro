@@ -76,7 +76,7 @@
     /** 문서 보기가 숨어 하던 일만 마친다: 초점을 가져오지 않는다. */
     hidden?: boolean;
     /** 줄 밖에서 도는 일(클립보드에 쓰기)을 알린다. */
-    jobs?: { track<T>(p: Promise<T>): Promise<T> } | null;
+    jobs?: { track<T>(p: Promise<T>, aside?: boolean): Promise<T> } | null;
     /** 종이의 아래 여백(쪽 px). 여백을 눌렀다 그대로 떼면 커서를 옮기지 않고 `open`을 부른다. 끌면 지금처럼 글을 고른다. */
     footer?: { has: (page: number, y: number) => boolean; open: (page: number, x: number, y: number) => void } | null;
     /** 머리말·꼬리말이 놓이는 여백(쪽 px). 두 번 누르면 `enter`를 부르고, 들어가 있는 동안 그 여백의 누름은 그 안의 커서 놓기다. */

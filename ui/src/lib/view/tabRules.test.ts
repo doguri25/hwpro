@@ -1,5 +1,6 @@
 // 다른 탭을 보는 동안 숨어서 하던 일을 마치는 문서 보기의 규칙(DocViews·DocView의 `hidden`).
 import { describe, expect, test, vi } from 'vitest';
+import { EXIT_TEXT } from '../chrome/saveText';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { PAINTER_TEXT } from '../format/painter';
 import { TABLE_TEXT } from '../table/tableText';
@@ -12,9 +13,18 @@ vi.setConfig({ testTimeout: 20_000 });
 vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
 /** 앱 끝내기 마무리의 단계(Rust가 물으면 부르는 것). */
 let exitSteps: () => (() => Promise<void>)[] = () => [];
+/** 마무리하는 동안 Rust가 물으면 답하는 것: 아직 일이 남은 문서. */
+let exitOwing: () => string[] = () => [];
+/** Rust가 끝내기를 카드로 물었다. */
+let exitBlocked: (p: { docs: { docId: string; name: string }[]; busy?: boolean }) => void = () => {};
+const exitCalls: string[] = [];
 vi.mock('../native', async (original) => ({
   ...((await original()) as Record<string, unknown>),
   onExitSettle: (f: typeof exitSteps) => ((exitSteps = f), () => {}),
+  onExitWaiting: (f: typeof exitOwing) => ((exitOwing = f), () => {}),
+  onExitBlocked: (f: typeof exitBlocked) => ((exitBlocked = f), () => {}),
+  confirmExit: async () => void exitCalls.push('confirm'),
+  cancelExit: async () => void exitCalls.push('cancel'),
 }));
 
 const { os, setup } = tabApps();
@@ -276,6 +286,49 @@ describe('닫기·끝내기·저장·되돌리기', () => {
     const { s } = await leaveBusy();
     for (const step of exitSteps()) await step();
     expect(s.texts()[1]).toEqual(['D가', '1', '2']);
+  });
+
+  test('끝내기가 물으면 아직 일이 남은 문서를 답한다: 보이는 것, 숨은 것. 커서 놓기만 밀린 것은 아니다', async () => {
+    const { s } = await leaveBusy();
+    expect(exitOwing()).toEqual([s.a]);
+    const end = exitSteps()[0]();
+    await s.calm(15);
+    await end;
+    expect(exitOwing()).toEqual([]);
+    s.jam(s.b, sleep(150));
+    s.pressBody(0);
+    await sleep(20);
+    expect(exitOwing()).toEqual([]);
+    type(s.ta(), '나');
+    expect(exitOwing()).toEqual([s.b]);
+    await s.calm(15);
+    expect(exitOwing()).toEqual([]);
+  });
+
+  test('일이 남아 묻는 끝내기 카드: 문서를 옮기지 않고, 그만두면 거두고, 기다리지 않으면 끝낸다', async () => {
+    const s = await setup();
+    const card = () => document.querySelector('[role="alertdialog"]');
+    exitCalls.length = 0;
+    exitBlocked({ docs: [{ docId: s.b, name: '나.hwp' }], busy: true });
+    await s.flush();
+    expect(card()?.textContent).toContain('나.hwp');
+    expect(card()?.textContent).toContain(EXIT_TEXT.busyBody);
+    expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('가.hwp');
+    press(EXIT_TEXT.hurry);
+    await s.flush();
+    expect(exitCalls).toEqual(['confirm']);
+    [...card()!.querySelectorAll('button')].at(-1)!.click();
+    await s.flush();
+    expect(exitCalls).toEqual(['confirm', 'cancel']);
+    expect(card()).toBeNull();
+    // 저장할 곳이 없어 멈춘 카드의 취소는 거둘 것이 없다(Rust가 이미 멈췄다). 그 문서로 간다.
+    exitBlocked({ docs: [{ docId: s.b, name: '나.hwp' }] });
+    await s.flush();
+    expect(card()?.textContent).toContain(EXIT_TEXT.riskyBody);
+    expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('나.hwp');
+    [...card()!.querySelectorAll('button')].at(-1)!.click();
+    await s.flush();
+    expect(exitCalls).toEqual(['confirm', 'cancel']);
   });
 
   test('다녀와서 곧바로 저장해도 앞선 일이 다 들어간 뒤에 저장한다', async () => {

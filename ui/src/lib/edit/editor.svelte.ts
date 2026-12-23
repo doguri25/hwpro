@@ -56,6 +56,11 @@ export function drained(docId: DocId): Promise<void> {
   return set ? Promise.all([...set]).then(() => {}) : Promise.resolve();
 }
 
+/** 내려간 세션이 아직 보내는 중인 문서들. */
+export function drainingDocs(): DocId[] {
+  return [...draining.keys()];
+}
+
 /** 모든 문서의 내려간 세션이 다 보낼 때 풀린다. */
 export function drainedAll(): Promise<void> {
   return Promise.all([...draining.values()].flatMap((set) => [...set])).then(() => {});

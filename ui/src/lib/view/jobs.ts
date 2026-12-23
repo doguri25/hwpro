@@ -1,13 +1,26 @@
 // 편집 줄 밖에서 도는 일(클립보드에 쓰기, 그림 넣기, 줄의 답을 받은 뒤의 일)을 센다. 문서 보기를 내려도 되는지 볼 때 쓴다.
 export class Jobs {
   private readonly running = new Set<Promise<unknown>>();
+  private readonly asides = new Set<Promise<unknown>>();
 
-  /** 끝날 때까지 하는 중인 일로 친다. 받은 약속을 그대로 돌려준다. */
-  track<T>(p: Promise<T>): Promise<T> {
+  /**
+   * 끝날 때까지 하는 중인 일로 친다. 받은 약속을 그대로 돌려준다. `aside`는 화면을 맞추는 일(쪽 크기 묻기, 보던 자리 지키기):
+   * 못 해도 사용자가 잃는 것이 없다.
+   */
+  track<T>(p: Promise<T>, aside = false): Promise<T> {
     this.running.add(p);
-    const end = () => void this.running.delete(p);
+    if (aside) this.asides.add(p);
+    const end = () => {
+      this.running.delete(p);
+      this.asides.delete(p);
+    };
     p.then(end, end);
     return p;
+  }
+
+  /** 사용자가 시킨 일이 남았다. */
+  get owes(): boolean {
+    return this.running.size > this.asides.size;
   }
 
   get quiet(): boolean {

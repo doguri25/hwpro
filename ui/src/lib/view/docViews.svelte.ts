@@ -3,7 +3,7 @@
 // 않은 때와 똑같이 끝난다. 남은 일이 없으면 곧바로 내린다(보기는 지금 탭의 것 하나뿐이다).
 import { untrack } from 'svelte';
 import type { DocTab } from '../docs/docs.svelte';
-import { drained, drainedAll } from '../edit/editor.svelte';
+import { drained, drainedAll, drainingDocs } from '../edit/editor.svelte';
 import type { DocId } from '../protocol';
 
 /** 문서가 이만큼 아무 답도 없으면 늦는 것으로 본다. */
@@ -136,6 +136,12 @@ export class DocViews<V extends LiveView> {
     if (h) await h.done;
     await this.live[docId]?.settle(force);
     await drained(docId);
+  }
+
+  /** 사용자가 시킨 일이 아직 핵심부에 닿지 않은 문서들(앱 끝내기가 더 기다릴지 묻는다). */
+  owing(): DocId[] {
+    const ids = Object.keys(this.live).filter((id) => (this.live[id] as V | null | undefined)?.owes());
+    return [...new Set([...ids, ...drainingDocs()])];
   }
 
   /** 앱 끝내기 마무리: 보이는 보기의 조합 확정과 줄 비우기, 숨은 보기와 내려간 세션이 남은 일을 다 하기. 하나가 못 해도 나머지는 한다. */

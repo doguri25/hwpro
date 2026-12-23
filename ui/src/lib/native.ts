@@ -9,13 +9,15 @@ import type { DocSummary, UpdateStatus } from './protocol';
 export const DOCS_ADDED = 'bitgeul://docs-added';
 
 /**
- * 앱을 끝내려는데(창 닫기·끝내기) 저장할 곳 필요·문제인 문서가 있어 Rust가 끝내기를 멈췄을 때 오는 이벤트.
- * 페이로드: `{ docs: [{ docId, name }] }`(연 순서).
+ * 앱을 끝내려는데(창 닫기·끝내기) 물어야 할 때 Rust가 보내는 이벤트. 페이로드: `{ docs: [{ docId, name }], busy }`(연 순서).
+ * `busy`가 아니면 저장할 곳 필요·문제인 문서가 있어 끝내기를 멈췄다. `busy`면 하던 일이 남아 아직 기다리는 중이고, 다 되면
+ * 저절로 끝난다.
  */
 export const EXIT_BLOCKED = 'bitgeul://exit-blocked';
 
 export interface ExitBlocked {
   docs: { docId: string; name: string }[];
+  busy?: boolean;
 }
 
 /** 끝내기가 멈췄을 때 알린다. 브라우저에서는 아무 일도 없다. 해제 함수를 돌려준다. */
@@ -24,18 +26,27 @@ export function onExitBlocked(cb: (p: ExitBlocked) => void): () => void {
   return subscribe(() => listen<ExitBlocked>(EXIT_BLOCKED, (ev) => cb(ev.payload)));
 }
 
-/** "저장하지 않고 끝내기": Rust가 확인 표시를 세우고 앱을 끝낸다. 브라우저에서는 아무 일도 없다. */
+/** "저장하지 않고 끝내기"·"기다리지 않고 끝내기": Rust가 앱을 끝낸다. 브라우저에서는 아무 일도 없다. */
 export async function confirmExit(): Promise<void> {
   if (!isTauri()) return;
   await invoke('exit_confirmed');
 }
 
+/** 기다리는 카드(`busy`)의 "취소": 끝내기를 거둔다. */
+export async function cancelExit(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('exit_cancelled');
+}
+
 /**
  * 앱을 끝내기 전에(창이 살아 있을 때) Rust가 화면에 "마무리"를 시키는 이벤트. 페이로드: `{ token }`.
  * 화면은 조합 확정·편집 줄 비우기와 내려간 편집 세션이 다 보내기를 기다린 뒤 `exit_settled { token }`으로 답한다.
- * Rust는 답을 5초까지 기다리고 그 뒤 남은 저장으로 간다(답이 없어도 앱은 끝난다).
+ * Rust는 남은 일이 있다는 말(`EXIT_WAITING`의 답)이 5초 동안 없으면 저장으로 간다(답이 없어도 앱은 끝난다).
  */
 export const EXIT_SETTLE = 'bitgeul://exit-settle';
+
+/** 마무리하는 동안 Rust가 1초마다 남은 일을 묻는 이벤트. 페이로드: `{ token }`. 답은 `exit_busy { token, docs }`. */
+export const EXIT_WAITING = 'bitgeul://exit-waiting';
 
 /** 끝내기 마무리 하나: 단계를 차례로 기다리고(오류는 삼킨다) 반드시 한 번 답한다. 답 보내기 실패도 삼킨다. */
 export async function answerExitSettle(
@@ -62,6 +73,16 @@ export function onExitSettle(steps: () => (() => Promise<void>)[]): () => void {
   return subscribe(() =>
     listen<{ token: number }>(EXIT_SETTLE, (ev) => {
       void answerExitSettle(ev.payload.token, steps(), (token) => invoke('exit_settled', { token }));
+    }),
+  );
+}
+
+/** 마무리하는 동안의 물음에 답한다. `owing`은 아직 핵심부에 닿지 않은 일이 있는 문서. 브라우저에서는 아무 일도 없다. */
+export function onExitWaiting(owing: () => string[]): () => void {
+  if (!isTauri()) return () => {};
+  return subscribe(() =>
+    listen<{ token: number }>(EXIT_WAITING, (ev) => {
+      void invoke('exit_busy', { token: ev.payload.token, docs: owing() }).catch(() => {});
     }),
   );
 }

@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({}) }));
 
-import { answerExitSettle, EXIT_SETTLE, onExitSettle } from './native';
+import { answerExitSettle, cancelExit, EXIT_SETTLE, EXIT_WAITING, onExitSettle, onExitWaiting } from './native';
 
 beforeEach(() => {
   h.invoke.mockClear();
@@ -65,5 +65,23 @@ describe('끝내기 마무리', () => {
 
   test('답 보내기가 실패해도 던지지 않는다', async () => {
     await expect(answerExitSettle(1, [], async () => Promise.reject(new Error('창 없음')))).resolves.toBeUndefined();
+  });
+
+  test('기다리는 동안 남은 일을 물으면 그때 남은 문서를 바로 답한다', async () => {
+    let left = ['d1', 'd2'];
+    const off = onExitWaiting(() => left);
+    await vi.waitFor(() => expect(h.handlers.has(EXIT_WAITING)).toBe(true));
+    h.handlers.get(EXIT_WAITING)!({ payload: { token: 4 } });
+    expect(h.invoke).toHaveBeenLastCalledWith('exit_busy', { token: 4, docs: ['d1', 'd2'] });
+    left = [];
+    h.handlers.get(EXIT_WAITING)!({ payload: { token: 4 } });
+    expect(h.invoke).toHaveBeenLastCalledWith('exit_busy', { token: 4, docs: [] });
+    off();
+    expect(h.handlers.has(EXIT_WAITING)).toBe(false);
+  });
+
+  test('그만두기는 exit_cancelled를 부른다', async () => {
+    await cancelExit();
+    expect(h.invoke).toHaveBeenCalledWith('exit_cancelled');
   });
 });

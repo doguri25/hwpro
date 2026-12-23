@@ -107,6 +107,16 @@ export function closeLines(s: DocStatus, arg: boolean | UntitledCloseOpts): Clos
   return { title, detail: `${reason} 닫으면 고친 내용이 사라집니다.`, canSaveAs: cardLines(s).canSaveAs };
 }
 
+/** 끝내기 확인 카드의 글. `busy`는 하던 일이 남아 기다리는 중, `risky`는 저장할 곳 필요·문제인 문서가 있어 멈춤. */
+export const EXIT_TEXT = {
+  riskyTitle: '저장되지 않은 문서가 있습니다',
+  riskyBody: '끝내면 고친 내용이 사라집니다.',
+  discard: '저장하지 않고 끝내기',
+  busyTitle: '하던 일이 아직 끝나지 않았습니다',
+  busyBody: '다 되면 저장하고 저절로 끝납니다. 지금 끝내면 아직 들어가지 않은 글은 사라집니다.',
+  hurry: '기다리지 않고 끝내기',
+} as const;
+
 /** 끝내기 확인 카드의 문서 이름 줄: 셋까지, 넘으면 "외 N개". */
 export function exitNames(names: string[]): string {
   const shown = names.slice(0, 3).join(', ');

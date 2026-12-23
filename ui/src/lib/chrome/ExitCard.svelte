@@ -1,11 +1,12 @@
 <script lang="ts">
-  // 끝내기 확인 카드: 앱을 끝내려는데 저장할 곳 필요·문제인 문서가 있을 때 화면 가운데에 뜬다(OpenError 카드 모양).
+  // 끝내기 확인 카드: 앱을 끝내려는데 저장할 곳 필요·문제인 문서가 있거나(`waiting` 아님) 하던 일이 오래 걸릴 때(`waiting`:
+  // 다 되면 저절로 끝난다) 화면 가운데에 뜬다(OpenError 카드 모양).
   // 처음 초점은 "취소". Esc = 취소. Tab은 카드 안에서 돈다. 닫히면 초점을 카드를 열기 전 자리로 돌려 놓는다.
   import { onMount } from 'svelte';
   import { trapTab } from './focusTrap';
-  import { exitNames } from './saveText';
+  import { EXIT_TEXT, exitNames } from './saveText';
 
-  let { names, ondiscard, oncancel }: { names: string[]; ondiscard?: () => void | Promise<void>; oncancel?: () => void } = $props();
+  let { names, waiting = false, ondiscard, oncancel }: { names: string[]; waiting?: boolean; ondiscard?: () => void | Promise<void>; oncancel?: () => void } = $props();
 
   let root = $state<HTMLElement>();
   let cancelBtn = $state<HTMLButtonElement>();
@@ -43,13 +44,13 @@
 <svelte:window {onkeydown} />
 
 <div class="card" tabindex="-1" bind:this={root} role="alertdialog" aria-modal="true" aria-labelledby="exit-card-title" aria-describedby="exit-card-body">
-  <div class="head"><span class="dot" aria-hidden="true"></span><h2 id="exit-card-title">저장되지 않은 문서가 있습니다</h2></div>
+  <div class="head"><span class="dot" aria-hidden="true"></span><h2 id="exit-card-title">{waiting ? EXIT_TEXT.busyTitle : EXIT_TEXT.riskyTitle}</h2></div>
   <div id="exit-card-body">
     <p class="names">{exitNames(names)}</p>
-    <p class="msg">끝내면 고친 내용이 사라집니다.</p>
+    <p class="msg">{waiting ? EXIT_TEXT.busyBody : EXIT_TEXT.riskyBody}</p>
   </div>
   <div class="btns">
-    <button class="no danger" disabled={busy} onclick={() => void discard()}>저장하지 않고 끝내기</button>
+    <button class="no danger" disabled={busy} onclick={() => void discard()}>{waiting ? EXIT_TEXT.hurry : EXIT_TEXT.discard}</button>
     <button class="ok" bind:this={cancelBtn} disabled={busy} onclick={() => oncancel?.()}><span>취소</span><span class="keycap">Esc</span></button>
   </div>
 </div>
@@ -73,7 +74,7 @@
   .dot { flex: none; width: 10px; height: 10px; margin-top: 7px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 8px var(--warn); }
   h2 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 700; letter-spacing: -0.3px; overflow-wrap: anywhere; }
   .names { margin: 8px 0 0 20px; font-size: 14px; line-height: 22px; color: var(--text); font-weight: 700; overflow-wrap: anywhere; }
-  .msg { margin: 2px 0 0 20px; font-size: 14px; line-height: 22px; color: var(--sub); }
+  .msg { margin: 2px 0 0 20px; font-size: 14px; line-height: 22px; color: var(--sub); word-break: keep-all; }
   .btns { display: flex; gap: 10px; margin: 18px 0 0 20px; flex-wrap: wrap; }
   button {
     all: unset; box-sizing: border-box;

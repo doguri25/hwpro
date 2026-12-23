@@ -121,6 +121,8 @@ pub fn run() {
             pdf_place::pdf_save_dialog,
             pictures::picture_dialog,
             pictures::pictures_from_drop,
+            exit::exit_busy,
+            exit::exit_cancelled,
             exit::exit_confirmed,
             exit::exit_settled,
             exit::restart_app,

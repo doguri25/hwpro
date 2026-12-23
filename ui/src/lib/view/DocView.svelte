@@ -333,7 +333,7 @@
       queue?.invalidateAll(rev);
       onPageCount?.(pageCount);
       pg.revised(pageCount);
-      if (stay || staying) void jobs.track(keepPlace(stay ?? Promise.resolve(), !stay));
+      if (stay || staying) void jobs.track(keepPlace(stay ?? Promise.resolve(), !stay), true);
       else if (pageCount !== untrack(() => pages.length)) {
         const ask = ++pagesAsked;
         void jobs.track(
@@ -343,6 +343,7 @@
             },
             () => {},
           ),
+          true,
         );
       }
       if (edited) onEdited?.(rev);
@@ -936,7 +937,7 @@
 
   /** 사용자가 시킨 일이 남았다(새로 뜨며 커서를 놓는 것은 치지 않는다). */
   export function owes(): boolean {
-    return !jobs.quiet || !!setups?.busy || !!editor?.owes;
+    return jobs.owes || !!setups?.busy || !!editor?.owes;
   }
 
   /** 바꾸는 중인 사진을 그만둔다(앱 끝내기는 기다리지 않는다). 못 넣은 것은 알린다. */
