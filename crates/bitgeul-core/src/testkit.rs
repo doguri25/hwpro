@@ -1222,6 +1222,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("margin-table.hwpx", margin_table_fixture(true)),
         ("cell-note.hwp", cell_note_fixture(false, false)),
         ("cell-note.hwpx", cell_note_fixture(true, false)),
+        ("boxes.hwp", box_fixture(false, false)),
+        ("boxes.hwpx", box_fixture(true, true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1843,6 +1845,158 @@ fn margin_objects(boxed: bool) -> Vec<u8> {
         }
         *x = out + rest;
     })
+}
+
+// ---- 본문에 붙은 글상자의 글 ----
+
+/// `box_fixture`에서 글이 든 자리.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoxSpot {
+    /// 문단 0의 떠 있는 글상자("상자의 캡션"이 달렸다): 문단 셋("상자 첫째", "상자 둘째", "상자 셋째").
+    Plain,
+    /// 문단 1의 묶음 안 글상자 둘: "묶음 하나"와 "묶음 둘".
+    GroupFirst,
+    GroupSecond,
+    /// 문단 2의 글상자: "표 앞"과 1×2 표가 든 문단.
+    WithTable,
+    /// 그 표의 칸 0("왼칸")과 칸 1("오른칸").
+    TableCell(u32),
+    /// 문단 3의 글자처럼 놓인 글상자: "줄 안 상자".
+    Inline,
+    /// 문단 4의 세로쓰기 글상자: "세로 글".
+    Vertical,
+    /// 문단 5의 표 칸 안에 든 글상자: "칸 안 상자".
+    InCell,
+}
+
+impl BoxSpot {
+    /// 그 자리의 처음(글자 0).
+    pub fn find(self, core: &DocumentCore) -> crate::protocol::TextPos {
+        use crate::protocol::{CellStep, TextPos};
+        use rhwp::model::control::Control;
+
+        let step = |control, cell, para| CellStep { control, cell, para };
+        let (para, cells): (u32, Vec<(u32, u32)>) = match self {
+            BoxSpot::Plain => (0, vec![(0, 0)]),
+            BoxSpot::GroupFirst => (1, vec![(0, 0)]),
+            BoxSpot::GroupSecond => (1, vec![(1, 0)]),
+            BoxSpot::WithTable => (2, vec![(0, 0)]),
+            BoxSpot::TableCell(c) => (2, vec![(0, 1), (c, 0)]),
+            BoxSpot::Inline => (3, vec![(0, 0)]),
+            BoxSpot::Vertical => (4, vec![(0, 0)]),
+            BoxSpot::InCell => (5, vec![(0, 0), (0, 0)]),
+        };
+        // 문단마다 표나 도형은 하나뿐이다.
+        let mut p = &core.document().sections[0].paragraphs[para as usize];
+        let mut cell = Vec::new();
+        for (c, q) in cells {
+            let i = p.controls.iter().position(|c| matches!(c, Control::Table(_) | Control::Shape(_))).expect("시험 문서의 개체");
+            let paras = match &p.controls[i] {
+                Control::Table(t) => &t.cells[c as usize].paragraphs,
+                Control::Shape(s) => {
+                    let shape = s.textbox_shape_at(c as usize).and_then(|s| s.drawing()).expect("글상자");
+                    &shape.text_box.as_ref().expect("글상자").paragraphs
+                }
+                _ => unreachable!(),
+            };
+            p = &paras[q as usize];
+            cell.push(step(i as u32, c, q));
+        }
+        TextPos { section: 0, para, offset: 0, cell }
+    }
+}
+
+/// 글상자마다의 자리(1/7200인치, 종이 왼쪽 위에서)와 크기, 글.
+fn put_box(doc: &mut DocumentCore, para: usize, (x, y): (u32, u32), (w, h): (u32, u32), texts: &[&str]) {
+    let n = doc.document().sections[0].paragraphs[para].text.chars().count();
+    let inline = (x, y) == (0, 0);
+    let wrap = if inline { "Square" } else { "InFrontOfText" };
+    doc.create_shape_control_native(0, para, n, w, h, x, y, inline, wrap, "textbox", false, false, &[]).expect("글상자 넣기");
+    let control = doc.document().sections[0].paragraphs[para].controls.len() - 1;
+    for (i, t) in texts.iter().enumerate() {
+        if i > 0 {
+            let end = texts[i - 1].chars().count();
+            doc.split_paragraph_in_cell_by_path(0, para, &[(control, 0, i - 1)], end, None).expect("글상자 문단 나누기");
+        }
+        doc.insert_text_in_cell_by_path(0, para, &[(control, 0, i)], 0, t).expect("글상자 글");
+    }
+}
+
+/// 글상자가 여러 꼴로 든 한 쪽 문서(본문 문단 일곱). 자리는 `BoxSpot::find`로 찾는다. `differ`면 문단 0의 글상자 도형을 rhwp가 다르게
+/// 다시 쓰게 한다: hwp는 그 SHAPE_COMPONENT 끝에 rhwp가 버리는 네 바이트를, hwpx는 rhwp가 모르는 속성을 붙인다. 그 문단은
+/// 통째로 열리지 않고 글상자의 문단만 열린다.
+pub fn box_fixture(hwpx: bool, differ: bool) -> Vec<u8> {
+    let doc = build_boxes();
+    if hwpx {
+        let o = doc.export_hwpx_native().expect("hwpx 내보내기");
+        if !differ {
+            return o;
+        }
+        return rewrite_hwpx_section0(&o, |x, pfx| {
+            let open = format!("<{pfx}:rect ");
+            let at = x.find(&open).expect("사각형 요소") + open.len();
+            x.insert_str(at, "keepMe=\"7\" ");
+        });
+    }
+    let o = doc.export_hwp_native().expect("hwp 내보내기");
+    if !differ {
+        return o;
+    }
+    rewrite_hwp_section0(o, |sec| {
+        use crate::preserve::records::{parse_recs, TAG_SHAPE_COMPONENT};
+        let r = parse_recs(&sec).expect("레코드").into_iter().find(|r| r.tag == TAG_SHAPE_COMPONENT).expect("도형 레코드");
+        let size = (r.end - r.body + 4) as u32;
+        assert!(size < 0xfff && r.body == r.start + 4, "짧은 레코드 머리");
+        let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (size << 20);
+        let mut out = sec[..r.start].to_vec();
+        out.extend(head.to_le_bytes());
+        out.extend(&sec[r.body..r.end]);
+        out.extend([7, 0, 0, 7]);
+        out.extend(&sec[r.end..]);
+        out
+    })
+}
+
+fn build_boxes() -> DocumentCore {
+    use rhwp::model::control::Control;
+
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["첫째 문단", "둘째 문단", "셋째 문단", "넷째 문단", "다섯째 문단", "", "표 뒤 문단"]);
+    doc.create_table_ex_native(0, 5, 0, 1, 2, false, Some(&[9000, 9000]), None).expect("표 만들기");
+    put_box(&mut doc, 0, (22000, 12000), (20000, 9000), &["상자 첫째", "상자 둘째", "상자 셋째"]);
+    put_box(&mut doc, 1, (10000, 26000), (14000, 5000), &["묶음 하나"]);
+    put_box(&mut doc, 1, (28000, 26000), (14000, 5000), &["묶음 둘"]);
+    doc.group_shapes_native(0, &[(1, 0), (1, 1)]).expect("묶기");
+    put_box(&mut doc, 2, (10000, 36000), (30000, 9000), &["표 앞", ""]);
+    put_box(&mut doc, 3, (0, 0), (12000, 3000), &["줄 안 상자"]);
+    put_box(&mut doc, 4, (44000, 36000), (6000, 12000), &["세로 글"]);
+    // 본문의 표에 글을 넣고, 그 문단을 글상자의 빈 문단 자리에 옮겨 둔다.
+    for (c, text) in ["왼칸", "오른칸"].iter().enumerate() {
+        doc.insert_text_in_cell_native(0, 5, 0, c, 0, 0, text).expect("표 글");
+    }
+    let table = doc.document().sections[0].paragraphs[5].clone();
+    let Some(Control::Shape(s)) = doc.document_mut().sections[0].paragraphs[2].controls.first_mut() else { unreachable!() };
+    s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs[1] = table;
+    // 본문 문단에 만든 글상자를 문단째 표의 칸에 옮긴다.
+    put_box(&mut doc, 6, (30000, 60000), (12000, 4000), &["칸 안 상자"]);
+    let sec = &mut doc.document_mut().sections[0];
+    // 문단 0의 글상자에 캡션을 단다. 캡션의 글은 글상자의 글이 아니다.
+    let mut caption = rhwp::model::paragraph::Paragraph::new_empty_like(&sec.paragraphs[3]);
+    caption.insert_text_at(0, "상자의 캡션");
+    let s = sec.paragraphs[0].controls.iter_mut().find_map(|c| if let Control::Shape(s) = c { Some(s) } else { None }).expect("도형");
+    s.common_mut().attr |= 1 << 29;
+    s.drawing_mut().expect("도형").caption = Some(rhwp::model::shape::Caption { paragraphs: vec![caption], ..Default::default() });
+    let boxed = sec.paragraphs[6].clone();
+    let Some(Control::Table(t)) = sec.paragraphs[5].controls.first_mut() else { unreachable!() };
+    t.cells[0].paragraphs[0] = boxed;
+    sec.raw_stream = None;
+    doc.delete_shape_control_native(0, 6, 0).expect("본문 글상자 지우기");
+    doc.document_mut().sections[0].paragraphs[4].controls.iter_mut().for_each(|c| {
+        if let Control::Shape(s) = c {
+            s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").list_attr |= 1;
+        }
+    });
+    doc
 }
 
 // ---- ODT(첫 바퀴 F1) ----

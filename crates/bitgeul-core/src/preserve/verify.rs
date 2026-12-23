@@ -12,6 +12,7 @@
 //! 다르게 놓을 때가 있어서 모형만 견주면 놓친다.
 //! 머리말·꼬리말·각주·미주 안의 글자·문단 모양은 본문과 따로 맨 끝에 견준다(`note_format_walk`, 두 번째 바퀴 N5 ⑤). 본문의
 //! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
+//! 본문에 붙은 글상자의 글과 모양, 컨트롤 수는 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -74,6 +75,9 @@ pub enum VerifyFailure {
     /// 머리말·꼬리말·각주·미주 안의 `index`번째 문단(`note_format_walk` 순서)의 글자·문단 모양 값이나 스타일 이름이 화면과 다름.
     /// 문단 수가 다르면 짧은 쪽 길이.
     NoteFormat { index: usize },
+    /// 본문에 붙은 글상자 안의 `index`번째 문단(`box_walk` 순서)의 글, 모양 값, 컨트롤 수가 화면과 다름. 문단 수가 다르면 짧은 쪽
+    /// 길이.
+    Boxes { index: usize },
 }
 
 pub use super::unit_check::verify_units;
@@ -324,6 +328,35 @@ pub fn note_format_walk(core: &DocumentCore) -> Vec<String> {
     out
 }
 
+/// 본문 문단에 바로 붙은 글상자(묶음 안의 것도)의 문단마다, 그 안 표 칸까지(재귀) 한 줄: `구역:문단:컨트롤:글상자 `, 컨트롤 수,
+/// `format_walk`의 줄, 글. 범위 밖 모양 번호는 `?`로 적히므로 새로 깨진 참조도 여기서 드러난다.
+pub fn box_walk(core: &DocumentCore) -> Vec<String> {
+    fn rec(values: &mut ShapeValues<'_>, at: &str, paras: &[Paragraph], out: &mut Vec<String>) {
+        for p in paras {
+            out.push(format!("{at} {} {} {}", p.controls.len(), values.line(p), p.text));
+            for c in &p.controls {
+                if let Control::Table(t) = c {
+                    t.cells.iter().for_each(|c| rec(values, at, &c.paragraphs, out));
+                }
+            }
+        }
+    }
+    let mut values = ShapeValues { core, chars: HashMap::new(), paras: HashMap::new() };
+    let mut out = Vec::new();
+    for (si, section) in core.document().sections.iter().enumerate() {
+        for (pi, p) in section.paragraphs.iter().enumerate() {
+            for (ci, c) in p.controls.iter().enumerate() {
+                let Control::Shape(shape) = c else { continue };
+                for b in 0..shape.textbox_shape_count() {
+                    let text_box = shape.textbox_shape_at(b).and_then(|s| s.drawing()?.text_box.as_ref());
+                    rec(&mut values, &format!("{si}:{pi}:{ci}:{b}"), text_box.map_or(&[], |t| &t.paragraphs), &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 문단 하나의 범위 밖 참조 수: 문단 모양, 스타일, 구간의 글자 모양.
 fn para_bad_refs(core: &DocumentCore, p: &Paragraph) -> usize {
     let info = &core.document().doc_info;
@@ -388,6 +421,8 @@ pub struct LayoutExpect {
     /// 머리말·꼬리말·각주·미주 안의 모양(`note_format_walk`)과 범위 밖 참조 수(`note_bad_refs`).
     pub note_shapes: Vec<String>,
     pub note_bad_refs: usize,
+    /// 본문에 붙은 글상자의 글과 모양(`box_walk`).
+    pub boxes: Vec<String>,
     /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
     pub refolded: Vec<u32>,
     /// 그 구역들의 `look_walk`.
@@ -401,6 +436,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
         notes: note_walk(core),
         note_shapes: note_format_walk(core),
         note_bad_refs: note_bad_refs(core),
+        boxes: box_walk(core),
         ..LayoutExpect::default()
     }
 }
@@ -704,6 +740,11 @@ fn first_note_shape_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<Ver
     first_mismatch(&note_format_walk(core), &want.note_shapes).map(|index| VerifyFailure::NoteFormat { index })
 }
 
+/// 보존본의 글상자 글이 화면과 처음 다른 곳.
+fn first_box_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    first_mismatch(&box_walk(core), &want.boxes).map(|index| VerifyFailure::Boxes { index })
+}
+
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
 pub type PictureHash = Option<[u8; 32]>;
 
@@ -947,7 +988,9 @@ pub(crate) fn verify_with(
         }
         look(&core);
         let layout = &expected_shapes.layout;
-        let diff = first_layout_diff(&core, layout).or_else(|| first_note_shape_diff(&core, layout));
+        let diff = first_layout_diff(&core, layout)
+            .or_else(|| first_note_shape_diff(&core, layout))
+            .or_else(|| first_box_diff(&core, layout));
         (core.page_count(), table_walk(&core), diff)
     };
     let (page_count, preserved_tables, layout_diff) = page_count;

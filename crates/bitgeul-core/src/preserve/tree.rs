@@ -12,16 +12,17 @@
 //!
 //! 캡션: rhwp가 읽는 규칙을 그대로 쓴다. hwp는 표 컨트롤의 직계 자식 레코드 가운데 직계 HWPTAG_TABLE보다 앞에
 //! 시작한 목록(rhwp parser/control.rs), hwpx는 부모 요소가 `tc`가 아닌 표의 `subList`와 `caption` 안의 `subList`
-//! (rhwp parser/hwpx/section.rs).
+//! (rhwp parser/hwpx/section.rs). hwp 그리기 개체는 자기 SHAPE_COMPONENT(컨트롤 바로 아래)보다 앞에 시작한 직계 목록이 캡션이고,
+//! 그 뒤의 목록이 글상자다(rhwp parser/control/shape.rs).
 //!
 //! 순번 짝(`pair`)은 나무 컨트롤 가운데 표와 모형 `Control::Table`을 나온 차례대로 짝짓는다. 계획 "잠금 지도와 병합
-//! 모형"의 규칙 ①~④. 바깥 바이트를 읽으므로 패닉하지 않는다(못 풀면 `None`).
+//! 모형"의 규칙 ①~④. 최상위 문단의 그리기 개체도 표와 따로 같은 규칙으로 짝짓는다(⑤, 글상자). 바깥 바이트를 읽으므로 패닉하지 않는다(못 풀면 `None`).
 
 use std::ops::Range;
 
 use super::hwpx::{local, scan_tags, Tag, TagKind};
 use super::locks::{CtrlShape, ParaShape};
-use super::records::{parse_recs, Rec, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_TABLE};
+use super::records::{parse_recs, Rec, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_SHAPE_COMPONENT, TAG_TABLE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -67,6 +68,11 @@ impl Node {
     /// 표 컨트롤 마디인가(hwp `"tbl "`, hwpx `tbl`).
     pub fn is_table(&self) -> bool {
         self.kind == Kind::Ctrl && (self.label == "tbl " || self.label == "tbl")
+    }
+
+    /// 그리기 개체 마디인가(hwp `"gso "`, hwpx는 `DRAWINGS`). 그림, 묶음, 글상자가 든 도형이 모두 여기 든다.
+    pub fn is_drawing(&self) -> bool {
+        self.kind == Kind::Ctrl && (self.label == "gso " || DRAWINGS.contains(&self.label.as_str()))
     }
 }
 
@@ -116,7 +122,7 @@ impl HwpParser<'_> {
         Some((Node { kind: Kind::Para, label: String::new(), items, caption: false }, j))
     }
 
-    /// CTRL_HEADER(level C). 표면 직계 HWPTAG_TABLE보다 앞에 시작한 직계 목록이 캡션.
+    /// CTRL_HEADER(level C). 표면 직계 HWPTAG_TABLE보다, 그리기 개체면 직계 SHAPE_COMPONENT보다 앞에 시작한 직계 목록이 캡션.
     fn ctrl(&self, i: usize) -> Option<(Node, usize)> {
         let rec = self.r[i];
         let c = rec.level;
@@ -126,20 +132,25 @@ impl HwpParser<'_> {
             .and_then(|body| body.get(..4))
             .map(|id| id.iter().rev().map(|x| char::from(*x)).collect())
             .unwrap_or_default();
-        let table = label == "tbl ";
-        let mut seen_table = false;
+        // 이 레코드 뒤의 목록부터 칸(글상자)이다.
+        let body_tag = match label.as_str() {
+            "tbl " => Some(TAG_TABLE),
+            "gso " => Some(TAG_SHAPE_COMPONENT),
+            _ => None,
+        };
+        let mut seen_body = false;
         let mut items = vec![Item::Own(self.range(i))];
         let mut j = i + 1;
         while let Some(rec) = self.r.get(j).filter(|r| r.level > c) {
             if rec.tag == TAG_LIST_HEADER || rec.tag == TAG_PARA_HEADER {
-                let caption = table && !seen_table && rec.level == c + 1;
+                let caption = body_tag.is_some() && !seen_body && rec.level == c + 1;
                 let (mut n, nj) = self.list(j)?;
                 n.caption = caption;
                 items.push(Item::Child(n));
                 j = nj;
             } else {
-                if rec.tag == TAG_TABLE && rec.level == c + 1 {
-                    seen_table = true;
+                if Some(rec.tag) == body_tag && rec.level == c + 1 {
+                    seen_body = true;
                 }
                 items.push(Item::Own(self.range(j)));
                 j += 1;
@@ -188,6 +199,11 @@ pub fn hwp_tree(unit: &[u8]) -> Option<Node> {
 const HOLES: &[&str] = &[
     "tbl", "pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "equation", "ole",
     "chart", "textart", "video", "ctrl", "secPr",
+];
+
+/// `HOLES` 가운데 그리기 개체.
+const DRAWINGS: &[&str] = &[
+    "pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "ole", "chart", "textart", "video",
 ];
 
 struct XmlParser<'a> {
@@ -356,7 +372,7 @@ pub struct PairPara {
     pub controls: Vec<Option<PairTable>>,
 }
 
-/// 짝지은 표. `cells`는 모형 칸 순번마다.
+/// 짝지은 표나 그리기 개체. `cells`는 모형 칸(글상자) 순번마다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairTable {
     /// 문단 마디의 몇째 컨트롤 마디인가.
@@ -376,23 +392,26 @@ pub struct PairCell {
 /// ① 나무의 표 컨트롤과 모형 표를 나온 차례대로 짝짓는다(표 수가 다르면 그 문단의 모든 컨트롤이 짝 없음).
 /// ② 짝지은 표의 캡션 아닌 목록을 칸 차례대로 모형 칸과 짝짓는다(수가 다르면 그 표 짝 없음).
 /// ③ 칸 목록의 문단 수가 모형 칸 문단 수와 같아야 한다(다르면 그 표 짝 없음). ④ 칸 문단마다 재귀.
+/// ⑤ 그리기 개체(모형은 최상위 문단의 것만 안다)도 표와 따로 ①~④대로 짝짓는다. 칸 자리에 글상자가 온다. 글상자가 없는 것은 수만
+/// 센다(짝 없음).
 pub fn pair(para: &Node, model: &ParaShape) -> PairPara {
     let mut controls: Vec<Option<PairTable>> = vec![None; model.controls.len()];
-    let tree_tables: Vec<(usize, &Node)> = para.children().enumerate().filter(|(_, c)| c.is_table()).collect();
-    let model_tables: Vec<(usize, &Vec<Vec<ParaShape>>)> = model
-        .controls
-        .iter()
-        .enumerate()
-        .filter_map(|(k, c)| match c {
-            CtrlShape::Table { cells } => Some((k, cells)),
-            CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Other => None,
-        })
-        .collect();
-    if tree_tables.len() != model_tables.len() {
-        return PairPara { controls };
+    let (mut tables, mut drawings) = (Vec::new(), Vec::new());
+    for (k, c) in model.controls.iter().enumerate() {
+        match c {
+            CtrlShape::Table { cells } => tables.push((k, cells)),
+            CtrlShape::Drawing { boxes } => drawings.push((k, boxes)),
+            CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Other => {}
+        }
     }
-    for ((ti, tnode), (mk, cells)) in tree_tables.into_iter().zip(model_tables) {
-        controls[mk] = pair_table(ti, tnode, cells);
+    for (is, shapes) in [(Node::is_table as fn(&Node) -> bool, tables), (Node::is_drawing, drawings)] {
+        let nodes: Vec<(usize, &Node)> = para.children().enumerate().filter(|(_, c)| is(c)).collect();
+        if nodes.len() != shapes.len() {
+            continue;
+        }
+        for ((ti, node), (mk, cells)) in nodes.into_iter().zip(shapes) {
+            controls[mk] = if node.is_drawing() && cells.is_empty() { None } else { pair_table(ti, node, cells) };
+        }
     }
     PairPara { controls }
 }

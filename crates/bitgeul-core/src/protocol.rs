@@ -1506,12 +1506,14 @@ pub struct Caret {
 }
 
 /// 본문도 표 칸도 아닌 글 자리의 종류(N5). 글 자리는 `TextPos.cell`의 첫 걸음 `{control: 그 컨트롤, cell: 0, para: 안쪽 문단}`이다.
+/// 글상자는 걸음의 `cell`이 그 도형 안 글상자의 순번이고(묶음이 아니면 0), 그 안 표의 칸(걸음이 둘 이상)도 `TextBox`다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CaretZone {
     Header,
     Footer,
     Footnote,
+    TextBox,
 }
 
 /// `doc_caret`의 결과: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `CaretRect`와 json이 같다.

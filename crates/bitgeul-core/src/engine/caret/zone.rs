@@ -106,7 +106,7 @@ fn source_of(node: &RenderNode) -> Option<(u32, u32, u32)> {
     Some((n(*section)?, n(r.outer_para_index)?, n(r.outer_control_index)?))
 }
 
-/// 한 쪽에 그려진 머리말·꼬리말 하나, 또는 각주의 한 조각(`note.rs`).
+/// 한 쪽에 그려진 머리말·꼬리말 하나, 또는 각주의 한 조각(`note.rs`), 글상자 하나(`boxed.rs`).
 pub(super) struct View {
     /// 안쪽 문단마다. 이 쪽에 없거나 글자 자리를 못 맞춘 문단(세로쓰기 등)은 None.
     pub(super) paras: Vec<Option<ParaGlyphs>>,
@@ -150,6 +150,31 @@ impl View {
 
     pub(super) fn para(&self, para: u32) -> Option<&ParaGlyphs> {
         self.paras.get(para as usize)?.as_ref()
+    }
+
+    /// 차례로 이어지는 조각들에서 `at`의 커서가 선 조각과 자리. 조각이 바뀌는 자리는 앞 조각의 끝이다.
+    pub(super) fn spot<'v>(views: impl Iterator<Item = &'v View>, at: &TextPos) -> Option<(usize, Spot)> {
+        let mut spare = None;
+        for (i, v) in views.enumerate() {
+            match v.para(leaf(at)).and_then(|g| g.caret(at.offset)) {
+                Some((spot, true)) => return Some((i, spot)),
+                Some((spot, false)) => spare = spare.or(Some((i, spot))),
+                None => {}
+            }
+        }
+        spare
+    }
+
+    /// 조각들에서 `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 같은 문단 목록의 자리다.
+    pub(super) fn boxes<'v>(views: impl Iterator<Item = &'v View> + Clone, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
+        let (start, end) = if cmp_pos(a, b).is_le() { (a, b) } else { (b, a) };
+        let mut out = Vec::new();
+        for p in leaf(start)..=leaf(end) {
+            let from = if p == leaf(start) { start.offset } else { 0 };
+            let to = if p == leaf(end) { end.offset } else { u32::MAX };
+            out.extend(views.clone().filter_map(|v| v.para(p)).flat_map(|g| g.boxes(from, to)));
+        }
+        out
     }
 
     fn caret(&self, at: &TextPos) -> Option<Spot> {
@@ -330,6 +355,34 @@ impl DocEngine {
         let x = preferred_x.unwrap_or(spot.rect.x);
         let to = self.next_row(std::slice::from_ref(view), pos, (0, spot.row), end, f64::from(x));
         Ok((to.unwrap_or_else(|| pos.clone()), Some(x)))
+    }
+
+    /// 각주나 글상자 하나의 문단 목록 안에서 옮긴다. 모든 이동이 그 목록 안에서 멈춘다. `views`는 그 목록이 그려진 조각들이다.
+    /// `preferred_x`는 위아래만 쓰고 돌려준다.
+    pub(super) fn move_within(&self, views: &[View], pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<(TextPos, Option<f32>), EngineError> {
+        let len = char_len(super::para_text(&self.core, pos)?);
+        let spot = View::spot(views.iter(), pos);
+        let mut keep_x = None;
+        let to = match motion {
+            Motion::Left => self.step_left(pos)?,
+            Motion::Right => self.step_right(pos)?,
+            Motion::WordLeft => self.word_left(pos)?,
+            Motion::WordRight => self.word_right(pos)?,
+            Motion::DocStart => with_leaf(pos, 0, 0),
+            Motion::DocEnd => container_end(&self.core, pos)?,
+            Motion::LineStart | Motion::LineEnd => {
+                let edge = spot.and_then(|(v, s)| views[v].para(leaf(pos))?.row_ends(s.row));
+                let (a, b) = edge.unwrap_or((0, len));
+                with_leaf(pos, leaf(pos), if matches!(motion, Motion::LineEnd) { b } else { a })
+            }
+            Motion::Up | Motion::Down => {
+                keep_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0)).or(spot.as_ref().map(|(_, s)| s.rect.x));
+                let down = matches!(motion, Motion::Down);
+                let next = spot.zip(keep_x).and_then(|((v, s), x)| self.next_row(views, pos, (v, s.row), down, f64::from(x)));
+                next.unwrap_or_else(|| pos.clone())
+            }
+        };
+        Ok((to, keep_x))
     }
 
     /// 아래(위) 줄에서 `x`에 가장 가까운 자리. 끝 줄이면 None. `views`는 차례로 이어지는 조각들(머리말은 하나, 쪽을 넘는 각주는

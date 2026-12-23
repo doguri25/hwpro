@@ -1,4 +1,4 @@
-//! 찾기(M3b T3, 계획서 "찾기·바꾸기 모형"). 본문·표 칸 문단을 `preserve::text_walk`와 같은 순서로 걷고
+//! 찾기(M3b T3, 계획서 "찾기·바꾸기 모형"). 본문·표 칸·글상자 문단을 문서 순서로 걷고
 //! 문단 하나 안에서 대소문자를 가리지 않는 부분 문자열을 찾는다. 찾은 자리(`start`·`end`)는 그대로
 //! `ReplaceRange`에 넣을 수 있는 `TextPos`다(칸은 바깥부터의 `cell` 경로, 깊이 제한 없음).
 //!
@@ -14,7 +14,7 @@ use rhwp::DocumentCore;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::edit::{control_inside, range_text};
-use super::{DocEngine, EngineError};
+use super::{zone, DocEngine, EngineError};
 use crate::preserve::Need;
 use crate::protocol::{CellStep, ErrorCode, FindMatch, FindRange, FindRects, FindResult, TextPos, FIND_MAX_MATCHES};
 
@@ -95,7 +95,8 @@ struct Walk<'q> {
 }
 
 impl Walk<'_> {
-    /// 문단 글 → 그 문단의 표 칸 문단(재귀). `text_walk`(preserve/verify.rs)와 같은 순서.
+    /// 문단 글 → 그 문단의 표 칸 문단(재귀)과, 본문 문단이면 거기 붙은 글상자의 문단. 커서가 설 수 있는 글상자만 본다
+    /// (`zone::box_of`). 표 칸만 보면 `text_walk`(preserve/verify.rs)와 같은 순서다.
     fn para(&mut self, section: u32, top: u32, path: &mut Vec<CellStep>, p: &Paragraph) {
         for (a, b) in matches_in(&p.text, self.query) {
             self.total += 1;
@@ -110,14 +111,29 @@ impl Walk<'_> {
             }
         }
         for (ci, control) in p.controls.iter().enumerate() {
-            let Control::Table(table) = control else { continue };
-            for (cell_i, cell) in table.cells.iter().enumerate() {
-                for (pi, cp) in cell.paragraphs.iter().enumerate() {
-                    path.push(CellStep { control: ci as u32, cell: cell_i as u32, para: pi as u32 });
-                    self.para(section, top, path, cp);
-                    path.pop();
+            match control {
+                Control::Table(table) => {
+                    for (cell_i, cell) in table.cells.iter().enumerate() {
+                        self.list(section, top, path, (ci, cell_i), &cell.paragraphs);
+                    }
                 }
+                Control::Shape(shape) if path.is_empty() => {
+                    for i in 0..shape.textbox_shape_count() {
+                        let Some(b) = zone::box_of(shape, i as u32) else { continue };
+                        self.list(section, top, path, (ci, i), &b.paragraphs);
+                    }
+                }
+                _ => {}
             }
+        }
+    }
+
+    /// 칸이나 글상자 하나의 문단들.
+    fn list(&mut self, section: u32, top: u32, path: &mut Vec<CellStep>, (control, cell): (usize, usize), paras: &[Paragraph]) {
+        for (pi, p) in paras.iter().enumerate() {
+            path.push(CellStep { control: control as u32, cell: cell as u32, para: pi as u32 });
+            self.para(section, top, path, p);
+            path.pop();
         }
     }
 }

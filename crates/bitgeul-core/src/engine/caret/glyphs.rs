@@ -85,6 +85,8 @@ enum Want<'a> {
     MarginCell(u32, CellStep),
     /// 각주 영역 안에서 그 쪽의 몇째 각주의 몇째 문단.
     Note(usize, usize),
+    /// 글상자(그 안 표의 칸도)의 문단(offset 0).
+    Box(&'a TextPos),
 }
 
 /// 머리말 마디 안에서 rhwp가 적은 문단 번호가 `i`째 문단인가(`usize::MAX - i`나 `i`로 적는다).
@@ -148,6 +150,7 @@ impl Want<'_> {
     fn takes(&self, run: &TextRunNode) -> bool {
         match self {
             Want::Body(pos) => para_of(run).as_ref() == Some(*pos),
+            Want::Box(pos) => place_of(run).as_ref() == Some(*pos),
             // rhwp는 머리말 문단 번호를 `usize::MAX - i`로 적고, 글자처럼 놓인 개체가 든 문단만 `i`로 적는다.
             Want::Margin(i) => {
                 run.char_start.is_some() && run.cell_context.is_none() && run.para_index.is_some_and(|p| is_margin_para(p, *i))
@@ -191,11 +194,18 @@ fn is_apart(node: &RenderNode) -> bool {
 
 /// 런이 놓인 문단(offset 0). 번호·글머리표와 글상자 글이면 None.
 fn para_of(run: &TextRunNode) -> Option<TextPos> {
+    if run.cell_context.as_ref().is_some_and(|c| c.in_textbox) {
+        return None;
+    }
+    place_of(run)
+}
+
+/// `para_of`와 같고 글상자 글이면 글상자의 길을 준다. 묶음 안 글상자면 걸음의 `cell`이 글상자의 순번이다.
+pub(super) fn place_of(run: &TextRunNode) -> Option<TextPos> {
     run.char_start?;
     let n = |v: usize| u32::try_from(v).ok();
     let (para, cell) = match &run.cell_context {
         None => (run.para_index?, Vec::new()),
-        Some(c) if c.in_textbox => return None,
         Some(c) => (
             c.parent_para_index,
             c.path
@@ -412,6 +422,12 @@ impl ParaGlyphs {
     pub(super) fn read_note(area: &RenderNode, page: u32, note: usize, index: usize, para: &Paragraph) -> Option<Self> {
         let extra = index == 0 && !para.controls.iter().any(|c| matches!(c, Control::AutoNumber(_)));
         Self::read_inside(area, page, &Want::Note(note, index), para, extra)
+    }
+
+    /// 글상자 마디 `node`에 그려진 `pos` 문단(offset은 보지 않는다). 그려지지 않았거나 글자 자리를 맞추지 못하면 None.
+    pub(super) fn read_box(node: &RenderNode, page: u32, pos: &TextPos, para: &Paragraph) -> Option<Self> {
+        let want = TextPos { offset: 0, ..pos.clone() };
+        Self::read_inside(node, page, &Want::Box(&want), para, false)
     }
 
     fn read_inside(node: &RenderNode, page: u32, want: &Want, para: &Paragraph, extra: bool) -> Option<Self> {

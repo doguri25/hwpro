@@ -13,9 +13,9 @@
 //!    캡션 목록은 1을 따라야 한다.
 //! 5. 그 밖 마디: O·R0'·R 자식 수·종류·라벨이 같아야 하고 차례로 재귀. 짝 없는 컨트롤(표 아닌 개체, 짝 없는 표)은
 //!    1과 6만 받는다.
-//! 6. 짝지은 표가 아닌 컨트롤(두 번째 바퀴 N3): 정해 둔 종류(`secPr`, 안에 `PLAIN_CTRLS`만 든 `ctrl`: 단 정의, 머리말,
+//! 6. 짝지은 표나 그리기 개체가 아닌 컨트롤(두 번째 바퀴 N3): 정해 둔 종류(`secPr`, 안에 `PLAIN_CTRLS`만 든 `ctrl`: 단 정의, 머리말,
 //!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = R0' 하위 나무째(정규화 토큰열, 줄 배치 가림)일 때만 R 하위
-//!    나무째 받는다. 그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다
+//!    나무째 받는다. 그 밖(그림, 짝 없는 표와 도형, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다
 //!    (`page_def`. O ≠ R0'여도 된다). 본문 폭이 바뀐 구역에서 줄 배치만 다른 각주는 O를 둔다(줄 배치는 단위를 다 짠 뒤
 //!    `page_def`가 R1에 맞춘다).
 //! 7. 규칙 6이 받은 하위 나무 안에서도(머리말 안의 표, 문단이 여럿인 각주) R이 R0'와 같은 마디(규칙 1의 견줌)는 O 원문을 둔다.
@@ -24,6 +24,8 @@
 //! 8. 그림 같은 개체 때문에만 O ≠ R0'인 머리말·꼬리말(rhwp는 `hp:pic`의 자식 차례를 바꿔 쓴다): 개체(`holed`가 도려내는 것)를 빈
 //!    표지로 바꾼 셋에 규칙 6·7을 쓰고, 표지마다 O의 개체 원문을 차례대로 도로 넣는다. 개체의 수가 셋 다 같고 R의 것이 저마다
 //!    R0'의 같은 차례 것과 같을 때(규칙 1의 견줌)만이다. 머리말 안의 개체를 고치거나 지우거나 차례를 바꾸는 명령이 없어 늘 그렇다.
+//! 9. 짝지은 그리기 개체(글상자): 목록과 문단은 4를 따르되, 개체와 글상자 목록 머리의 자기 부분은 R = R0'(정규화 토큰열)여야 하고
+//!    O 원문을 둔다. O = R0'라도 R 것을 받지 않으므로 글을 고쳐도 도형은 원본 글 그대로다. 높이 규칙은 도형 밖으로 넘기지 않는다.
 //!
 //! 높이 규칙: 표 안(모든 깊이)의 칸 목록 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(`lineseg` 요소 수)가
 //! 바뀌었을 때만 O + (R1 − R0'). 줄 배치 요소가 없는 문단(rhwp가 만든 문서 등)은 줄 수를 알 수 없으므로 자기 부분이
@@ -226,7 +228,7 @@ impl Merger<'_> {
         is_plain(r, self.r) && takes_whole(o, self.o, b, self.b)
     }
 
-    /// 짝지은 표 마디. `c`는 모형 컨트롤 순번.
+    /// 짝지은 표나 그리기 개체 마디. `c`는 모형 컨트롤 순번.
     fn ctrl(
         &self,
         o: &Node,
@@ -257,7 +259,7 @@ impl Merger<'_> {
                     control: c,
                     cell: k as u32,
                 };
-                self.list(ol, bl, rl, &key, cl)?
+                self.list(ol, bl, rl, &key, cl, o.is_drawing())?
             } else if full_eq(bl, self.b, rl, self.r) {
                 Out { text: self.span(ol, self.o)?.to_string(), grew: false }
             } else {
@@ -267,6 +269,10 @@ impl Merger<'_> {
             kids.push(out.text);
         }
         let (ot, bt, rt) = self.own_toks(o, b, r)?;
+        if o.is_drawing() {
+            toks_eq(&rt, &bt).then_some(()).ok_or_else(|| self.no("자기 부분"))?;
+            return Ok(Out { text: self.assemble(o, r, Side::O, kids)?, grew: false });
+        }
         let side = if toks_eq(&rt, &bt) {
             Side::O
         } else if let Some(d) = (o.label == "tbl").then(|| field_deltas(&ot, &bt, &rt)).flatten() {
@@ -284,15 +290,15 @@ impl Merger<'_> {
         Ok(Out { text: self.assemble(o, r, side, kids)?, grew })
     }
 
-    /// 짝지은 칸 목록 마디.
-    fn list(&self, o: &Node, b: &Node, r: &Node, key: &ListKey, cell: &CellLock) -> Result<Out, PreserveError> {
+    /// 짝지은 칸 목록 마디. `kept`(글상자)면 목록 머리의 자기 부분은 O만 쓴다(규칙 9).
+    fn list(&self, o: &Node, b: &Node, r: &Node, key: &ListKey, cell: &CellLock, kept: bool) -> Result<Out, PreserveError> {
         if full_eq(b, self.b, r, self.r) {
             return Ok(Out { text: self.span(o, self.o)?.to_string(), grew: false });
         }
         let (ot, bt, rt) = self.own_toks(o, b, r)?;
         let side = if toks_eq(&rt, &bt) {
             Side::O
-        } else if toks_eq(&ot, &bt) {
+        } else if !kept && toks_eq(&ot, &bt) {
             Side::R
         } else {
             return Err(self.no("자기 부분"));

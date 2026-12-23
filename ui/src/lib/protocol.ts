@@ -140,9 +140,9 @@ export type ZoneCmd =
   | { kind: 'InsertZoneField'; at: TextPos; field: 'page' | 'pages' };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 /** 본문도 표 칸도 아닌 글 자리의 종류(N5). */
-export type CaretZone = 'header' | 'footer' | 'footnote';
+export type CaretZone = 'header' | 'footer' | 'footnote' | 'textBox';
 export interface Caret { pos: TextPos; rect: CaretRect | null;
-  /** 커서가 머리말·꼬리말·각주 안이면 그 종류. 본문과 표 칸이면 없다. */
+  /** 커서가 머리말·꼬리말·각주·글상자(그 안의 표 칸도) 안이면 그 종류. 본문과 표 칸이면 없다. */
   zone?: CaretZone;
   /** 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
   after?: number }
@@ -416,7 +416,7 @@ const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
-const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote'] satisfies CaretZone[];
+const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'textBox'] satisfies CaretZone[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
 const APPLY_PAGES: readonly unknown[] = ['both', 'odd', 'even', null] satisfies ZoneInfo['apply'][];
 const FIRST_HIDDEN: readonly unknown[] = [undefined, 'on', 'off', 'fixed'] satisfies ZoneInfo['firstHidden'][];

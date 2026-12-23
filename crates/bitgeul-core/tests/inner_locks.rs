@@ -205,7 +205,7 @@ fn pair_skips_caption() {
 fn outer_cells(m: &ParaShape) -> Vec<Vec<ParaShape>> {
     match &m.controls[0] {
         CtrlShape::Table { cells } => cells.clone(),
-        CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Other => panic!("표가 아님"),
+        CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Drawing { .. } | CtrlShape::Other => panic!("표가 아님"),
     }
 }
 

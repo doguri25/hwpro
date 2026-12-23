@@ -1,0 +1,200 @@
+//! 본문에 붙은 글상자의 커서·누르기·선택·이동(docs/dev/M5-글자리-넓히기.md).
+//!
+//! 글상자는 그림 나무에 `TextBox` 마디 하나로 그려지고, 그 안의 런마다 (도형을 품은 본문 문단, 컨트롤, 글상자 순번, 안쪽 문단)이
+//! 적혀 있다. 그 마디에서 글자 네모를 읽는다(`ParaGlyphs::read_box`). 글상자 안 표의 칸도 같은 마디 안에 있고 길만 한 걸음 길다.
+//!
+//! 넘친 글은 rhwp가 그리는 대로 둔다. 글상자 아래로 넘어가 그려지지 않는 줄에는 커서 네모가 없다(`seen`). 화면은 고친 뒤 네모가 없는
+//! 것으로 글이 잘린 것을 안다.
+
+use rhwp::model::control::Control;
+use rhwp::renderer::render_tree::{BoundingBox, PageRenderTree, RenderNode, RenderNodeType};
+use rhwp::DocumentCore;
+
+use super::glyphs::{self, ParaGlyphs};
+use super::zone::{gaps, nearer, whole, View};
+use super::{container, with_leaf};
+use crate::engine::error::EngineError;
+use crate::engine::place::page_range;
+use crate::engine::zone::{self, caret_zone, Zone};
+use crate::engine::DocEngine;
+use crate::protocol::{Caret, CaretRect, Motion, Moved, SelRect, TextPos};
+
+/// 도형이 달린 문단의 쪽에서 이만큼 뒤까지 찾는다(자리가 모자라면 도형이 다음 쪽에 놓인다).
+const LATER_PAGES: u32 = 2;
+
+/// 본문에 붙은 글상자의 글 자리인가(그 안 표의 칸도).
+pub(super) fn is_in(core: &DocumentCore, pos: &TextPos) -> bool {
+    matches!(zone::zone_of(core, pos), Ok(Zone::Box | Zone::BoxCell))
+}
+
+/// 두 자리가 같은 글상자의 것인가.
+fn same_box(a: &TextPos, b: &TextPos) -> bool {
+    let shape = |p: &TextPos| p.cell.first().map(|s| (p.section, p.para, s.control, s.cell));
+    shape(a) == shape(b)
+}
+
+/// 글상자 마디에 바로 그려진 첫 런의 자리(안에 든 다른 글상자의 것은 보지 않는다).
+fn first_place(node: &RenderNode) -> Option<TextPos> {
+    node.children.iter().find_map(|c| match &c.node_type {
+        RenderNodeType::TextBox => None,
+        RenderNodeType::TextRun(run) => glyphs::place_of(run),
+        _ => first_place(c),
+    })
+}
+
+/// 쪽의 글상자 마디마다 (그 도형의 마디, 글상자 마디). 그린 차례.
+fn boxes(tree: &PageRenderTree) -> Vec<(&RenderNode, &RenderNode)> {
+    fn walk<'t>(node: &'t RenderNode, out: &mut Vec<(&'t RenderNode, &'t RenderNode)>) {
+        for c in &node.children {
+            if matches!(c.node_type, RenderNodeType::TextBox) {
+                out.push((node, c));
+            }
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&tree.root, &mut out);
+    out
+}
+
+fn holds(b: &BoundingBox, x: f64, y: f64) -> bool {
+    (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y)
+}
+
+/// `(x, y)`에 맨 위에 그려진 것이 글상자면 그 마디. 그 위에 본문 글자가 그려졌으면(글 뒤로 놓인 글상자) None.
+fn box_under(tree: &PageRenderTree, x: f64, y: f64) -> Option<&RenderNode> {
+    // 글상자 안의 글자는 그 글상자의 것이다(`inside`). 그 안 표의 런에는 `in_textbox`가 서지 않는다.
+    fn walk<'t>(node: &'t RenderNode, inside: bool, (x, y): (f64, f64), out: &mut Option<&'t RenderNode>) {
+        for c in &node.children {
+            let boxed = matches!(c.node_type, RenderNodeType::TextBox);
+            match &c.node_type {
+                RenderNodeType::TextBox if holds(&node.bbox, x, y) || holds(&c.bbox, x, y) => *out = Some(c),
+                RenderNodeType::TextRun(run) if !inside && !run.text.is_empty() && holds(&c.bbox, x, y) => *out = None,
+                _ => {}
+            }
+            walk(c, inside || boxed, (x, y), out);
+        }
+    }
+    let mut out = None;
+    walk(&tree.root, false, (x, y), &mut out);
+    out
+}
+
+/// `(x, y)`를 덮는 가장 안쪽 표 칸.
+fn cell_under(node: &RenderNode, x: f64, y: f64) -> Option<&RenderNode> {
+    node.children.iter().rev().filter(|c| !matches!(c.node_type, RenderNodeType::TextBox)).find_map(|c| {
+        let own = matches!(c.node_type, RenderNodeType::TableCell(_)) && holds(&c.bbox, x, y);
+        cell_under(c, x, y).or(own.then_some(c))
+    })
+}
+
+/// `node` 안의 런 가운데 `(x, y)`에 가장 가까운 것의 자리(offset 0).
+fn nearest(node: &RenderNode, x: f64, y: f64) -> Option<TextPos> {
+    fn walk(node: &RenderNode, at: (f64, f64), out: &mut Option<([f64; 3], TextPos)>) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            let b = &node.bbox;
+            let far = gaps(at, (b.x, b.y, b.x + b.width, b.y + b.height));
+            if out.as_ref().is_none_or(|o| nearer(&far, &o.0).is_lt()) {
+                if let Some(p) = glyphs::place_of(run) {
+                    *out = Some((far, p));
+                }
+            }
+        }
+        node.children.iter().filter(|c| !matches!(c.node_type, RenderNodeType::TextBox)).for_each(|c| walk(c, at, out));
+    }
+    let mut out = None;
+    walk(node, (x, y), &mut out);
+    out.map(|(_, p)| p)
+}
+
+/// 글상자 하나의 그림에서 `pos`가 든 문단 목록을 읽은 것과, 글이 보이는 위아래.
+struct Shown {
+    view: View,
+    clip: (f64, f64),
+}
+
+impl Shown {
+    fn read(core: &DocumentCore, node: &RenderNode, page: u32, pos: &TextPos) -> Option<Shown> {
+        let paras = container(core, pos).ok()?;
+        let read = |(i, p)| ParaGlyphs::read_box(node, page, &with_leaf(pos, i, 0), p);
+        let view = View { paras: (0u32..).zip(paras).map(read).collect() };
+        Some(Shown { view, clip: (node.bbox.y, node.bbox.y + node.bbox.height) })
+    }
+
+    /// 글상자 밖으로 넘쳐 그려지지 않는 줄이 아닌가.
+    fn seen(&self, y: f32, height: f32) -> bool {
+        f64::from(y) < self.clip.1 && f64::from(y + height) > self.clip.0
+    }
+}
+
+/// 본문에서 글상자가 붙은 글 자리. `pos`가 글상자 자리가 아니면 None.
+pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
+    is_in(core, pos).then(|| super::attached_at(core, pos, 0))?
+}
+
+impl DocEngine {
+    /// `pos`의 글상자가 그려진 쪽에서 읽은 것들. 글이 이어진 다른 글상자로 넘친 것이면 여럿이다.
+    fn box_shown(&self, pos: &TextPos) -> Vec<Shown> {
+        let (first, last) = page_range(&self.core, pos.section, pos.para);
+        let end = self.page_count().min(last.saturating_add(LATER_PAGES + 1));
+        for page in first..end {
+            let Ok(tree) = self.core.build_page_render_tree(page) else { continue };
+            let ours = |n: &&RenderNode| first_place(n).is_some_and(|p| same_box(&p, pos));
+            let nodes = boxes(&tree).into_iter().map(|(_, n)| n).filter(ours);
+            let out: Vec<Shown> = nodes.filter_map(|n| Shown::read(&self.core, n, page, pos)).collect();
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        Vec::new()
+    }
+
+    /// 글상자 자리의 커서 네모. 글상자 밖으로 넘쳐 그려지지 않는 줄이면 None.
+    pub(super) fn box_rect(&self, pos: &TextPos) -> Option<CaretRect> {
+        let shown = self.box_shown(pos);
+        let (i, spot) = View::spot(shown.iter().map(|s| &s.view), pos)?;
+        shown[i].seen(spot.rect.y, spot.rect.height).then_some(spot.rect)
+    }
+
+    /// `[a, b)`(순서는 상관없다) 글자의 네모 가운데 보이는 것. 둘 다 같은 문단 목록의 자리다.
+    pub(super) fn box_boxes(&self, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
+        if a == b {
+            return Vec::new();
+        }
+        let boxes = |s: Shown| View::boxes(std::iter::once(&s.view), a, b).into_iter().filter(|r| s.seen(r.y, r.height)).collect::<Vec<_>>();
+        self.box_shown(a).into_iter().flat_map(boxes).collect()
+    }
+
+    /// 글상자 안의 이동. 모든 이동이 그 문단 목록(글상자, 또는 그 안 표의 칸 하나) 안에서 멈춘다.
+    pub(super) fn box_move(&self, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+        let (views, clips): (Vec<View>, Vec<(f64, f64)>) = self.box_shown(pos).into_iter().map(|s| (s.view, s.clip)).unzip();
+        let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
+        let seen = |(i, r): &(usize, CaretRect)| f64::from(r.y) < clips[*i].1 && f64::from(r.y + r.height) > clips[*i].0;
+        let rect = View::spot(views.iter(), &to).map(|(i, s)| (i, s.rect)).filter(seen).map(|(_, r)| r);
+        Ok(Moved { zone: caret_zone(&self.core, &to), pos: to, rect, preferred_x, after: None })
+    }
+
+    /// 쪽 좌표가 고칠 수 있는 글상자 안이면 그 글 자리(못 정하면 `Some(None)`). 아니면 None.
+    pub(super) fn box_hit(&self, page: u32, x: f64, y: f64) -> Option<Option<Caret>> {
+        // 그림 나무를 짓기 전에 본문에 붙은 도형이 없는 문서를 거른다.
+        let shapes = |p: &rhwp::model::paragraph::Paragraph| p.controls.iter().any(|c| matches!(c, Control::Shape(_)));
+        if !(x.is_finite() && y.is_finite()) || !self.core.document().sections.iter().any(|s| s.paragraphs.iter().any(shapes)) {
+            return None;
+        }
+        let tree = self.core.build_page_render_tree(page).ok()?;
+        let node = box_under(&tree, x, y)?;
+        let home = first_place(node).filter(|p| is_in(&self.core, p))?;
+        Some(self.box_in(node, &home, page, x, y))
+    }
+
+    fn box_in(&self, node: &RenderNode, home: &TextPos, page: u32, x: f64, y: f64) -> Option<Caret> {
+        let near = nearest(cell_under(node, x, y).unwrap_or(node), x, y).or_else(|| nearest(node, x, y));
+        let at = near.filter(|p| same_box(p, home) && is_in(&self.core, p))?;
+        let shown = Shown::read(&self.core, node, page, &at)?;
+        let (p, offset, row) = shown.view.hit(x, y)?;
+        let text = &container(&self.core, &at).ok()?.get(p as usize)?.text;
+        let pos = with_leaf(&at, p, whole(text, offset));
+        let rect = shown.view.para(p)?.caret_on(pos.offset, row)?.rect;
+        Some(Caret { zone: caret_zone(&self.core, &pos), pos, rect: Some(rect), after: None })
+    }
+}

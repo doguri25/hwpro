@@ -437,10 +437,10 @@ fn edit_result() -> EditResult {
         keep_caret: false,
     }
 }
-/// 머리말·꼬리말·각주 안의 커서(N5). 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
+/// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
 /// 본문과 표 칸의 커서(`edit_result.json`)에는 `zone`이 아예 없다.
 fn caret_zones() -> Vec<Caret> {
-    [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote]
+    [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote, CaretZone::TextBox]
         .into_iter()
         .zip(2..)
         .map(|(zone, control)| Caret {

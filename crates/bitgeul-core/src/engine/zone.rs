@@ -13,10 +13,14 @@
 //!
 //! 본문 최상위 표의 칸(한 겹)에 달린 각주(15절)도 걸음이 둘이다: `[표 걸음, 각주 걸음]`. 본문 각주와 같은 명령을 받는다. 다단이 있는
 //! 구역의 것은 받지 않는다: rhwp가 그 각주의 줄을 단이 아니라 쪽의 폭으로 잰다.
+//!
+//! 본문 문단에 바로 붙은 도형의 글상자는 `cell`이 그 도형 안 글상자의 순번(rhwp `textbox_shape_at`: 묶음이면 자식을 깊이 우선으로
+//! 센다)이다. 글상자 안 표의 칸은 걸음이 하나 더 붙는다. 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동(`caret/boxed.rs`)을 받는다.
 
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::document::Section;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::model::shape::{ShapeObject, TextBox};
 use rhwp::DocumentCore;
 
 use super::error::EngineError;
@@ -37,6 +41,10 @@ pub(crate) enum Zone {
     FooterCell,
     /// 본문 최상위 표의 칸(한 겹)에 달린 각주. 길은 `[표 걸음, 각주 걸음]`.
     CellFootnote,
+    /// 본문에 붙은 도형의 글상자.
+    Box,
+    /// 그 글상자 안 표의 칸.
+    BoxCell,
 }
 
 impl Zone {
@@ -45,9 +53,16 @@ impl Zone {
     }
 }
 
+/// 도형 안 `index`번째 글상자. 없거나 세로쓰기(글 방향이 가로가 아님)면 `None`: rhwp가 세로 글의 줄을 저장본과 다르게 잰다.
+pub(crate) fn box_of(shape: &ShapeObject, index: u32) -> Option<&TextBox> {
+    let text = shape.textbox_shape_at(index as usize)?.drawing()?.text_box.as_ref()?;
+    (text.list_attr & 7 == 0).then_some(text)
+}
+
 /// 자리의 종류와 그 자리가 든 문단 목록. 마지막 걸음의 문단이 있는지와 `offset`은 보지 않는다(부르는 쪽이 본다).
-/// 없는 구역·문단·컨트롤·칸이거나 글 자리가 아닌 컨트롤(그림·글상자 따위)이면 `BAD_POSITION`, 받지 않는 자리(미주, 각주
-/// 안의 표, 머리말 안 표의 칸보다 깊은 곳, 두 겹보다 깊은 칸이나 다단 구역의 칸에 달린 각주)면 `ZONE_UNSUPPORTED`.
+/// 없는 구역·문단·컨트롤·칸이거나 글 자리가 아닌 컨트롤(그림 따위)이면 `BAD_POSITION`, 받지 않는 자리(미주, 각주 안의 표,
+/// 머리말 안 표의 칸보다 깊은 곳, 머리말·각주·칸 안의 글상자, 세로쓰기 글상자, 두 겹보다 깊은 칸이나 다단 구역의 칸에 달린 각주)면
+/// `ZONE_UNSUPPORTED`.
 fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Paragraph]), EngineError> {
     let bad = EngineError::bad_position;
     let section = core.document().sections.get(pos.section as usize).ok_or_else(bad)?;
@@ -62,6 +77,7 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
                     Zone::Body | Zone::Cell => Zone::Cell,
                     Zone::Header => Zone::HeaderCell,
                     Zone::Footer => Zone::FooterCell,
+                    Zone::Box | Zone::BoxCell => Zone::BoxCell,
                     Zone::Footnote | Zone::HeaderCell | Zone::FooterCell | Zone::CellFootnote => {
                         return Err(EngineError::zone_unsupported());
                     }
@@ -70,6 +86,16 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
                 at = step.para;
                 continue;
             }
+            Control::Shape(s) if depth == 0 => {
+                if s.textbox_shape_at(step.cell as usize).is_none() {
+                    return Err(bad());
+                }
+                paras = &box_of(s, step.cell).ok_or_else(EngineError::zone_unsupported)?.paragraphs;
+                at = step.para;
+                zone = Zone::Box;
+                continue;
+            }
+            Control::Shape(_) => return Err(EngineError::zone_unsupported()),
             Control::Header(h) => (Zone::Header, &h.paragraphs),
             Control::Footer(f) => (Zone::Footer, &f.paragraphs),
             Control::Footnote(n) if zone == Zone::Cell && depth == 1 && !has_columns(section) => (Zone::CellFootnote, &n.paragraphs),
@@ -122,6 +148,7 @@ pub(crate) fn caret_zone(core: &DocumentCore, pos: &TextPos) -> Option<CaretZone
         Zone::Header | Zone::HeaderCell => Some(CaretZone::Header),
         Zone::Footer | Zone::FooterCell => Some(CaretZone::Footer),
         Zone::Footnote | Zone::CellFootnote => Some(CaretZone::Footnote),
+        Zone::Box | Zone::BoxCell => Some(CaretZone::TextBox),
     }
 }
 
@@ -152,15 +179,15 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         return true;
     }
     match cmd {
-        // 글 고치기: 머리말·꼬리말(N5 ②)과 각주(N6 ①), 머리말 안 표의 칸(14절). 글자·문단 모양: 머리말·꼬리말(N5 ⑤)과 각주(N6 ③),
-        // 그 칸. 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`).
+        // 글 고치기: 머리말·꼬리말(N5 ②), 각주(N6 ①), 머리말 안 표의 칸(14절), 글상자(16절). 글자·문단 모양: 머리말·꼬리말(N5 ⑤),
+        // 각주(N6 ③), 그 칸과 글상자. 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`, `box_walk`).
         EditCmd::InsertText { .. }
         | EditCmd::DeleteRange { .. }
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
         | EditCmd::JoinWithPrevious { .. }
         | EditCmd::FormatChars { .. }
-        | EditCmd::FormatParas { .. } => !matches!(zone, Zone::Body | Zone::Cell),
+        | EditCmd::FormatParas { .. } => true,
         // 쪽 번호 필드(N5 ④). 머리말 안 표의 칸에도 넣는다.
         EditCmd::InsertZoneField { .. } => {
             matches!(zone, Zone::Header | Zone::Footer | Zone::HeaderCell | Zone::FooterCell)

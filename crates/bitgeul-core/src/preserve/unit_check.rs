@@ -22,6 +22,10 @@
 //! 머리말·꼬리말 안의 개체(14절, hwpx만): 그림 같은 개체 때문에 O ≠ R0'인 머리말·꼬리말은 개체를 도려낸 넷이 앞 문단의 규칙을 모두
 //! 지키고, 도려낸 개체의 수가 넷 다 같으며, 저마다 병합본 = O(바이트까지)이고 R1 = R0'(줄 배치까지)일 때 받는다.
 //!
+//! 글상자(글자리 넓히기): 짝지은 그리기 개체 마디는 표와 다르게 본다. 도형의 자기 부분은 가림 없이 병합본 = O(바이트)이고 R1 =
+//! R0'여야 하며, 글상자 목록 머리도 문단 수만 빼고 그렇다(`Trees::frame_kept`). O = R0'라도 R1의 것을 받지 않는다. 문단들은 칸 문단과
+//! 똑같이 편집 지도로 짝지어 걷는다.
+//!
 //! 머리말·꼬리말의 자동 번호(두 번째 바퀴 N5-2, hwp만): 그 안 `atno`의 번호 값 두 바이트를 비우면 O = R0'이고 병합본 = R1인
 //! 머리말·꼬리말도 받는다. 다만 원본에 있던 번호의 값 = 원본의 값, 그 밖(새로 넣은 번호)의 값 = R1의 값이어야 한다. 원본에
 //! 있던 번호란 R1의 번호 레코드가 R0'의 것과 바이트까지 같은 것이고, 똑같이 생긴 것끼리 원본의 값이 다르거나 R1에 더 많으면
@@ -312,6 +316,9 @@ trait Trees {
     fn objects_ok(&self, _n: Four<'_>, _at: UnitAt<'_>, _wide: bool) -> bool {
         false
     }
+    /// 그리기 개체나 그 글상자 목록 머리의 자기 부분: 병합본 = O가 바이트까지 같고(줄 배치도 가리지 않는다) R1 = R0'인가. 목록이면
+    /// 문단 수를 적은 곳과 문단 사이 조각의 수는 보지 않는다.
+    fn frame_kept(&self, n: Four<'_>) -> bool;
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -427,12 +434,14 @@ impl<T: Trees> Walk<'_, T> {
         o.iter().zip(&x).take(front).chain(o.iter().rev().zip(x.iter().rev()).take(back)).all(|(o, x)| self.t.exact(x, o, false))
     }
 
-    /// 짝지은 표 마디. `control`은 모형 컨트롤 순번.
+    /// 짝지은 표나 그리기 개체 마디. `control`은 모형 컨트롤 순번.
     fn table(&self, n: Four<'_>, control: usize, tl: &TableLock, path: &[CellStep]) -> bool {
         if self.same_o(n) {
             return true;
         }
-        if !n.same_kids() || !self.own_ok(n, true) {
+        // 네 마디 가운데 하나라도 표가 아니면 표의 느슨한 규칙(허용 필드, R1 것 받기)을 쓰지 않는다.
+        let drawing = ![n.o, n.b, n.r, n.x].iter().all(|m| m.is_table());
+        if !n.same_kids() || !(if drawing { self.t.frame_kept(n) } else { self.own_ok(n, true) }) {
             return false;
         }
         let Ok(control) = u32::try_from(control) else { return false };
@@ -442,19 +451,19 @@ impl<T: Trees> Walk<'_, T> {
                 Some((k, cl)) => {
                     let Ok(cell) = u32::try_from(k) else { return false };
                     let key = ListKey { section: self.at.section, para: self.at.para, outer: path.to_vec(), control, cell };
-                    self.list(l, &key, cl)
+                    self.list(l, &key, cl, drawing)
                 }
                 None => self.same_o(l),
             }
         })
     }
 
-    /// 짝지은 칸 목록 마디.
-    fn list(&self, n: Four<'_>, key: &ListKey, cell: &CellLock) -> bool {
+    /// 짝지은 칸 목록 마디. `drawing`이면 글상자의 목록이다.
+    fn list(&self, n: Four<'_>, key: &ListKey, cell: &CellLock, drawing: bool) -> bool {
         if self.same_o(n) {
             return true;
         }
-        if !self.own_ok(n, true) {
+        if !(if drawing { self.t.frame_kept(n) } else { self.own_ok(n, true) }) {
             return false;
         }
         let (oc, bc): (Vec<&Node>, Vec<&Node>) = (n.o.children().collect(), n.b.children().collect());
@@ -834,6 +843,20 @@ impl Trees for HwpTrees<'_> {
         let Some(h) = parse_recs(rec).ok().and_then(|v| v.first().copied()) else { return false };
         let id = rec.get(h.body..h.end).and_then(|b| b.get(..4));
         h.tag == TAG_CTRL_HEADER && id.is_some_and(|id| PLAIN_IDS.iter().any(|p| p.as_slice() == id))
+    }
+
+    fn frame_kept(&self, n: Four<'_>) -> bool {
+        // 자기 조각의 바이트들. 목록이면 머리 레코드의 문단 수(몸 앞 두 바이트)를 비운다(그 값은 `list_counts_ok`가 본다).
+        let own = |a: &Node, w: Who| -> Option<Vec<Vec<u8>>> {
+            let mut v: Vec<Vec<u8>> = a.own().map(|r| self.buf(w).get(r.clone()).map(<[u8]>::to_vec)).collect::<Option<_>>()?;
+            if let Some(head) = v.first_mut().filter(|_| a.kind == Kind::List) {
+                let rec = parse_recs(head).ok()?.first().copied().filter(|r| r.tag == TAG_LIST_HEADER)?;
+                head.get_mut(rec.body..rec.body + 2)?.fill(0);
+            }
+            Some(v)
+        };
+        let same = |a: &Node, wa: Who, b: &Node, wb: Who| matches!((own(a, wa), own(b, wb)), (Some(p), Some(q)) if p == q);
+        same(n.x, Who::X, n.o, Who::O) && same(n.r, Who::R, n.b, Who::B)
     }
 
     fn page_ok(&self, n: Four<'_>) -> bool {
@@ -1415,6 +1438,17 @@ impl Trees for HwpxTrees<'_> {
         let w = Walk { t: &t, at, ext: false, wide };
         let n = Four { o: &o, b: &b, r: &r, x: &x };
         w.plain(n) && w.kept(n)
+    }
+
+    fn frame_kept(&self, n: Four<'_>) -> bool {
+        // 자기 조각의 글 그대로. 목록이면 여는 태그와 닫는 태그(문단 사이 조각의 수는 문단 수를 따른다).
+        let own = |a: &Node, w: Who| -> Option<Vec<&str>> {
+            let v: Vec<&str> = a.own().map(|r| self.buf(w).get(r.clone())).collect::<Option<_>>()?;
+            Some(if a.kind == Kind::List { v.first().into_iter().chain(v.last()).copied().collect() } else { v })
+        };
+        matches!((own(n.x, Who::X), own(n.o, Who::O)), (Some(p), Some(q)) if p == q)
+            && self.own_eq(n.x, Who::X, n.o, Who::O, false)
+            && self.own_eq(n.r, Who::R, n.b, Who::B, false)
     }
 
     fn page_ok(&self, n: Four<'_>) -> bool {

@@ -11,10 +11,9 @@ use rhwp::renderer::render_tree::{PageRenderTree, RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
-use super::glyphs::{self, ParaGlyphs, Spot};
+use super::glyphs::{self, ParaGlyphs};
 use super::zone::{gaps, nearer, whole, View};
-use super::{char_len, cmp_pos, container, container_end, leaf, with_leaf};
-use crate::engine::edit;
+use super::{char_len, container, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::place::page_range;
 use crate::engine::zone::{self, Zone};
@@ -147,11 +146,8 @@ pub(super) fn after_number(core: &DocumentCore, pos: &TextPos) -> TextPos {
 
 /// 본문이나 표 칸에서 각주 번호가 달린 글 자리. `pos`가 각주 자리가 아니면 None.
 pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
-    let n = Note::of(core, pos)?;
-    let start = n.host();
-    let host = container(core, &start).ok()?.get(leaf(&start) as usize)?;
-    let at = *edit::positions_of(host).get(n.control as usize)? as u32;
-    Some(TextPos { offset: at.min(char_len(&host.text)), ..start })
+    Note::of(core, pos)?;
+    super::attached_at(core, pos, pos.cell.len() - 1)
 }
 
 /// `area`에 그려진, 그 쪽 `index`째 각주의 조각. `floor`는 첫 문단에서 번호가 끝나는 글자.
@@ -184,70 +180,28 @@ impl DocEngine {
         out
     }
 
-    /// `at`의 커서가 선 조각과 자리. 조각이 바뀌는 자리는 앞 조각의 끝이다.
-    fn note_spot(views: &[View], at: &TextPos) -> Option<(usize, Spot)> {
-        let mut spare = None;
-        for (i, v) in views.iter().enumerate() {
-            match v.para(leaf(at)).and_then(|g| g.caret(at.offset)) {
-                Some((spot, true)) => return Some((i, spot)),
-                Some((spot, false)) => spare = spare.or(Some((i, spot))),
-                None => {}
-            }
-        }
-        spare
-    }
-
     /// 각주 자리의 커서 네모.
     pub(super) fn note_rect(&self, n: &Note, pos: &TextPos) -> Option<CaretRect> {
-        Self::note_spot(&self.note_views(n), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
+        View::spot(self.note_views(n).iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `n` 안의 번호 뒤 자리다.
     pub(super) fn note_boxes(&self, n: &Note, a: &TextPos, b: &TextPos) -> Vec<SelRect> {
-        let (start, end) = if cmp_pos(a, b).is_le() { (a, b) } else { (b, a) };
-        if start == end {
+        if a == b {
             return Vec::new();
         }
-        let views = self.note_views(n);
-        let mut out = Vec::new();
-        for p in leaf(start)..=leaf(end) {
-            let from = if p == leaf(start) { start.offset } else { 0 };
-            let to = if p == leaf(end) { end.offset } else { u32::MAX };
-            out.extend(views.iter().filter_map(|v| v.para(p)).flat_map(|g| g.boxes(from, to)));
-        }
-        out
+        View::boxes(self.note_views(n).iter(), a, b)
     }
 
     /// 각주 안의 이동. 모든 이동이 그 각주 안에서 멈추고, 위로는 번호 바로 뒤까지만 간다. `preferred_x`는 위아래만 쓰고 돌려준다.
     pub(super) fn note_move(&self, n: &Note, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let pos = &after_number(&self.core, pos);
-        let len = char_len(super::para_text(&self.core, pos)?);
         // 쪽마다 그림 나무를 지으므로 한 번만 읽는다.
         let views = self.note_views(n);
-        let spot = Self::note_spot(&views, pos);
-        let mut keep_x = None;
-        let to = match motion {
-            Motion::Left => self.step_left(pos)?,
-            Motion::Right => self.step_right(pos)?,
-            Motion::WordLeft => self.word_left(pos)?,
-            Motion::WordRight => self.word_right(pos)?,
-            Motion::DocStart => n.start(&self.core),
-            Motion::DocEnd => container_end(&self.core, pos)?,
-            Motion::LineStart | Motion::LineEnd => {
-                let edge = spot.and_then(|(v, s)| views[v].para(leaf(pos))?.row_ends(s.row));
-                let (a, b) = edge.unwrap_or((0, len));
-                with_leaf(pos, leaf(pos), if matches!(motion, Motion::LineEnd) { b } else { a })
-            }
-            Motion::Up | Motion::Down => {
-                keep_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0)).or(spot.as_ref().map(|(_, s)| s.rect.x));
-                let down = matches!(motion, Motion::Down);
-                let next = spot.zip(keep_x).and_then(|((v, s), x)| self.next_row(&views, pos, (v, s.row), down, f64::from(x)));
-                next.unwrap_or_else(|| pos.clone())
-            }
-        };
+        let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
         let to = after_number(&self.core, &to);
-        let rect = Self::note_spot(&views, &to).map(|(_, s)| s.rect);
-        Ok(Moved { pos: to, rect, preferred_x: keep_x, zone: Some(CaretZone::Footnote), after: None })
+        let rect = View::spot(views.iter(), &to).map(|(_, s)| s.rect);
+        Ok(Moved { pos: to, rect, preferred_x, zone: Some(CaretZone::Footnote), after: None })
     }
 
     /// 쪽 좌표가 각주 영역 밖이면 None, 안이면 그 각주의 글 자리(없으면 `Some(None)`).

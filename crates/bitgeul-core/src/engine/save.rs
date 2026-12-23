@@ -148,7 +148,7 @@ impl DocEngine {
 }
 
 /// rhwp 줄 배치 표지 스트림 이름(rhwp `model/line_seg_tags.rs`의 `HWP_STREAM`).
-const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
+pub(super) const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
 
 /// 내보내는 동안 모형의 추가 스트림에서 rhwp 줄 배치 표지를 떼어 두는 보호자. 놓을 때 제자리에 되붙인다(실패·패닉에도).
 /// 표지가 없으면(한/글이 쓴 문서) 아무것도 하지 않는다.

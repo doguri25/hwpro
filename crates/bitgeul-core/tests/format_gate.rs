@@ -213,6 +213,7 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::Look { .. } => "Look",
         VerifyFailure::NoteRefs => "NoteRefs",
         VerifyFailure::NoteFormat { .. } => "NoteFormat",
+        VerifyFailure::Boxes { .. } => "Boxes",
     }
     .into()
 }

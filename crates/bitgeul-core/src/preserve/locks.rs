@@ -50,17 +50,18 @@ pub struct ParaLock {
     pub text: bool,
     /// 통째로 바꿀 수 있다(하위 나무 전체 O = R0', 줄 배치 가림). 뿌리는 늘 false.
     pub whole: bool,
-    /// 모형 `Paragraph::controls` 순번마다: 짝지은 표면 `Some`, 아니면 `None`(그 안은 잠김).
+    /// 모형 `Paragraph::controls` 순번마다: 짝지은 표나 글상자가 든 그리기 개체면 `Some`, 아니면 `None`(그 안은 잠김).
     pub controls: Vec<Option<TableLock>>,
     /// 글을 고칠 수 있는 각주의 모형 컨트롤 순번(표 칸 문단에서만 짓는다). 병합이 하위 나무째 받는 것들이다.
     pub notes: Vec<u32>,
 }
 
+/// 짝지은 표, 또는 글상자가 든 그리기 개체(글상자 하나가 칸 하나다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableLock {
     /// 나무에서 이 문단 마디의 몇째 컨트롤 마디인가.
     pub tree: u32,
-    /// 모형 `Table::cells` 순번마다.
+    /// 모형 `Table::cells` 순번(글상자는 rhwp의 글상자 순번)마다.
     pub cells: Vec<CellLock>,
 }
 
@@ -97,32 +98,40 @@ pub enum CtrlShape {
     /// 머리말(참)이나 꼬리말(거짓).
     HeadFoot { header: bool },
     Footnote,
+    /// 최상위 문단에 바로 붙은 그리기 개체(그림도). `boxes[글상자][글상자 문단]`이고 글상자는 rhwp의 순번 차례다(묶음이면 자식의
+    /// 깊이 우선). 글상자가 없으면 비어 있다(나무의 그리기 마디와 수를 맞추는 데 쓴다).
+    Drawing { boxes: Vec<Vec<ParaShape>> },
     Other,
 }
 
 impl ModelShape {
-    /// 구역 → 최상위 문단 → 컨트롤(표면 칸마다 칸 문단의 `ParaShape`, 재귀).
+    /// 구역 → 최상위 문단 → 컨트롤(표면 칸마다, 그리기 개체면 글상자마다 그 문단들의 `ParaShape`, 재귀).
     pub fn of(core: &DocumentCore) -> ModelShape {
         ModelShape {
             sections: core
                 .document()
                 .sections
                 .iter()
-                .map(|s| s.paragraphs.iter().map(para_shape).collect())
+                .map(|s| s.paragraphs.iter().map(|p| para_shape(p, true)).collect())
                 .collect(),
         }
     }
 }
 
-fn para_shape(p: &Paragraph) -> ParaShape {
+/// 문단 하나의 모양. `top`(최상위 문단)이 아니면 그리기 개체는 `Other`다: 표 칸과 글상자 안의 글상자는 열지 않는다.
+fn para_shape(p: &Paragraph, top: bool) -> ParaShape {
+    let list = |paras: &[Paragraph]| paras.iter().map(|q| para_shape(q, false)).collect();
     ParaShape {
         controls: p
             .controls
             .iter()
             .map(|c| match c {
-                Control::Table(t) => CtrlShape::Table {
-                    cells: t.cells.iter().map(|cell| cell.paragraphs.iter().map(para_shape).collect()).collect(),
-                },
+                Control::Table(t) => CtrlShape::Table { cells: t.cells.iter().map(|cell| list(&cell.paragraphs)).collect() },
+                Control::Shape(s) if top => {
+                    let boxes = (0..s.textbox_shape_count()).filter_map(|i| s.textbox_shape_at(i)?.drawing()?.text_box.as_ref());
+                    CtrlShape::Drawing { boxes: boxes.map(|b| list(&b.paragraphs)).collect() }
+                }
+                Control::Picture(_) if top => CtrlShape::Drawing { boxes: Vec::new() },
                 Control::Header(_) => CtrlShape::HeadFoot { header: true },
                 Control::Footer(_) => CtrlShape::HeadFoot { header: false },
                 Control::Footnote(_) => CtrlShape::Footnote,

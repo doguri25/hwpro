@@ -10,9 +10,9 @@
 //!    지도에 없는 원본 문단은 O = B 하위 나무째여야 한다. 캡션 목록은 1을 따라야 한다.
 //! 5. 그 밖 마디: O·B·R 자식 수·종류·라벨·캡션 표시가 같아야 하고 차례로 재귀.
 //! 6. 짜 맞추기: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
-//! 7. 짝지은 표가 아닌 컨트롤(두 번째 바퀴 N3): 1을 따르고, 아니면 정해 둔 종류(`PLAIN_CTRLS`: 구역 정의, 단 정의, 머리말,
+//! 7. 짝지은 표나 그리기 개체가 아닌 컨트롤(두 번째 바퀴 N3): 1을 따르고, 아니면 정해 둔 종류(`PLAIN_CTRLS`: 구역 정의, 단 정의, 머리말,
 //!    꼬리말, 각주, 쪽 번호 위치, 감추기, 새 번호)이고 O = B 하위 나무째(줄 배치 가림)일 때만 R 하위 나무째 받는다.
-//!    그 밖(그림, 짝 없는 표, 글상자, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다(`page_def`. O ≠ B여도
+//!    그 밖(그림, 짝 없는 표와 도형, 필드, 미주 등)은 거절. 구역 정의는 그보다 먼저 용지 값만 심기를 본다(`page_def`. O ≠ B여도
 //!    된다). 본문 폭이 바뀐 구역에서 줄 배치만 다른 각주는 O를 둔다(줄 배치는 단위를 다 짠 뒤 `page_def`가 R1에 맞춘다).
 //!    머리말·꼬리말은 O = B를 견줄 때 그 안 자동 번호(`atno`)의 번호 값 두 바이트도 가린다(두 번째 바퀴 N5-2. rhwp가 열 때
 //!    번호를 다시 매겨 고치지 않은 것도 다르다). 가린 만큼 지킨다: R의 번호 가운데 B에 있던 것에는 O의 값을 심고, 새로 넣은
@@ -20,6 +20,9 @@
 //! 8. 규칙 7이 받은 하위 나무 안에서도(머리말 안의 표, 문단이 여럿인 각주) R이 B와 바이트까지 같은 마디는 O 것을 둔다. 자기 부분도
 //!    그렇다. 이미 O = B이므로 어느 쪽을 골라도 글은 같고, 줄 배치와 번호 값이 원본대로 남는다. 문단 수가 달라진 목록은 앞과
 //!    뒤에서 같은 문단끼리만 짝짓는다(`tree::pair_paras`). 편집 지도에는 이 안이 없다.
+//! 9. 짝지은 그리기 개체(글상자): 목록과 문단은 4를 따르되, 개체의 자기 부분은 R = B(바이트)여야 하고 O를 둔다. 글상자 목록 머리도
+//!    문단 수(몸 0..2) 말고는 그렇다. O = B라도 R 것을 받지 않으므로, 글을 고쳐도 도형의 크기, 테두리, 채우기, 모르는 확장은 원본
+//!    바이트 그대로다. 높이 규칙은 없다(그 안의 표는 자기 규칙을 따른다).
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
@@ -393,7 +396,7 @@ impl Merger<'_> {
         self.assemble(o, r, side, kids, list)
     }
 
-    /// 컨트롤 마디. `table`은 짝지은 표(모형 컨트롤 순번, 지도). 짝이 없으면 규칙 1과 7만 받는다.
+    /// 컨트롤 마디. `table`은 짝지은 표나 그리기 개체(모형 컨트롤 순번, 지도). 짝이 없으면 규칙 1과 7만 받는다.
     fn ctrl(
         &self,
         o: &Node,
@@ -438,19 +441,28 @@ impl Merger<'_> {
             grew |= g;
             lists.push(ListOut::Cell { node: (ol, bl, rl), kids });
         }
+        let drawing = o.is_drawing();
         let mut kids = Vec::with_capacity(lists.len());
         for l in lists {
             match l {
                 ListOut::Whole(v) => kids.push(v),
                 ListOut::Cell { node: (ol, bl, rl), kids: paras } => {
-                    let fields = [
-                        Field { tag: TAG_LIST_HEADER, at: LIST_COUNT, apply: true },
-                        Field { tag: TAG_LIST_HEADER, at: HEIGHT, apply: grew },
-                    ];
-                    let side = self.own_side(ol, bl, rl, &fields)?;
+                    let side = if drawing {
+                        self.frame_side(ol, bl, rl, &[Field { tag: TAG_LIST_HEADER, at: LIST_COUNT, apply: true }])?
+                    } else {
+                        let fields = [
+                            Field { tag: TAG_LIST_HEADER, at: LIST_COUNT, apply: true },
+                            Field { tag: TAG_LIST_HEADER, at: HEIGHT, apply: grew },
+                        ];
+                        self.own_side(ol, bl, rl, &fields)?
+                    };
                     kids.push(self.assemble(ol, rl, side, paras, true)?);
                 }
             }
+        }
+        if drawing {
+            let side = self.frame_side(o, b, r, &[])?;
+            return Ok((self.assemble(o, r, side, kids, false)?, false));
         }
         let fields = [Field { tag: TAG_CTRL_HEADER, at: HEIGHT, apply: grew }];
         let side = self.own_side(o, b, r, &fields)?;
@@ -503,6 +515,15 @@ impl Merger<'_> {
             }
         }
         Ok((out, grew))
+    }
+
+    /// 그리기 개체나 그 글상자 목록 머리의 자기 부분(규칙 9): O에 허용 필드의 변화량만 더한 것. 다른 바이트가 R ≠ B면 거절.
+    fn frame_side(&self, o: &Node, b: &Node, r: &Node, fields: &[Field]) -> Result<Side, Why> {
+        let (oi, bi, ri) = (own_items(self.o, o)?, own_items(self.b, b)?, own_items(self.r, r)?);
+        if ri == bi {
+            return Ok(Side::O);
+        }
+        patch(&oi, &bi, &ri, fields).map(Side::Patched).ok_or(W_OWN)
     }
 
     /// 문단 아닌 마디의 자기 부분(규칙 3 가·다·나·라).

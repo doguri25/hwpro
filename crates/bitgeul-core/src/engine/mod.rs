@@ -1249,10 +1249,12 @@ struct Step {
 /// 칸 명령의 문단은 같은 목록(칸 길 마지막 단계)의 칸 문단이다. 위치 검사를 마친 명령만 온다.
 ///
 /// 머리말·꼬리말·각주의 글 명령은 문단이 아니라 그 컨트롤 하나를 묻는다: 저장이 컨트롤을 하위 나무째 받아 나누기·합치기도 `Text`로 된다.
+/// 글상자의 글 명령은 칸과 같이 문단마다 묻는다: 저장이 도형의 나머지를 원본으로 두고 문단마다 견준다.
 fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need)>, EngineError> {
     let one = |p: &TextPos, need: Need| Ok(vec![(p.clone(), need)]);
     let start = edit::start_pos(cmd);
-    if zone_edit::is_in(core, &start) && !zone_make::is_arrange(cmd) && !note_make::is_note_cmd(cmd) {
+    let whole = zone_edit::is_in(core, &start) && !zone_edit::is_box(core, &start);
+    if whole && !zone_make::is_arrange(cmd) && !note_make::is_note_cmd(cmd) {
         return one(&start, Need::Text);
     }
     match cmd {
@@ -1340,26 +1342,9 @@ fn with_leaf(p: &TextPos, para: u32) -> TextPos {
     q
 }
 
-/// `pos`가 가리키는 문단(본문이면 최상위 문단, 칸이면 칸 길 끝의 칸 문단). 없으면 `BAD_POSITION`.
+/// `pos`가 가리키는 문단(본문이면 최상위 문단, 칸·글상자면 길 끝의 문단). 없으면 `BAD_POSITION`.
 fn para_at<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a rhwp::model::paragraph::Paragraph, EngineError> {
-    use rhwp::model::control::Control;
-    let mut p = core
-        .document()
-        .sections
-        .get(pos.section as usize)
-        .and_then(|s| s.paragraphs.get(pos.para as usize))
-        .ok_or_else(EngineError::bad_position)?;
-    for step in &pos.cell {
-        let Some(Control::Table(t)) = p.controls.get(step.control as usize) else {
-            return Err(EngineError::bad_position());
-        };
-        p = t
-            .cells
-            .get(step.cell as usize)
-            .and_then(|c| c.paragraphs.get(step.para as usize))
-            .ok_or_else(EngineError::bad_position)?;
-    }
-    Ok(p)
+    zone::paragraphs(core, pos)?.get(leaf(pos) as usize).ok_or_else(EngineError::bad_position)
 }
 
 /// 한 문단 `[a, b)`를 지우면 컨트롤이 지워질 수 있는가. rhwp 지우기 규칙(`a <= at < b`, 범위가 문단 끝까지면
