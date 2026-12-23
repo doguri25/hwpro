@@ -268,9 +268,9 @@ test('a refused edit shows the notice and the next typing goes in', async ({ pag
   const path = await workCopy(request, 'edit-refuse.hwp', 'refuse');
   await openForEdit(page, theme, path);
   const before = await inspectFile(request, path);
-  // 문단 1 "가나다라"의 끝(표 앞)에서 문단 3 "자차카타"의 글자 1까지(사이 문단에 각주): EDIT_FAILED.
+  // 문단 1 "가나다라"의 끝(표 앞)에서 문단 3 "자차카타"의 글자 1까지(사이 문단에 각주): EDIT_FAILED. 각주 번호는 앞과 뒤에 한 번씩 멈춘다.
   await clickGlyph(page, '라');
-  for (let i = 0; i < 7; i++) await page.keyboard.press('Shift+ArrowRight');
+  for (let i = 0; i < 8; i++) await page.keyboard.press('Shift+ArrowRight');
   await expect(page.locator('.overlay .sel').first()).toBeAttached();
   await page.keyboard.press('Delete');
   await expect(notice(page)).toHaveText('이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.');
