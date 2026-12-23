@@ -1,6 +1,6 @@
 // 떠 있는 앱에 두벌식 입력기로 글쇠를 넣는다(사람이 치는 길). 마지막 글쇠와 Cmd+Q 사이를 띄우지 않는 것이 이 도구의 일이다.
 // 사용법: keys <앱 묶음 이름> <글쇠 줄>...   (quit.sh가 부른다)
-// 영문 소문자 = 그 자리의 글쇠, 빈칸, '^' = Enter, '/' = 빗금, 'E' = Esc, 'N' = Cmd+N, 'O' = Cmd+O, 'Q' = Cmd+Q, 'K' = Cmd 글쇠까지 진짜로 누르는 Cmd+Q, 'C' = 종이 누르기, 'B' = 아래 입력 막대 누르기,
+// 영문 소문자 = 그 자리의 글쇠, 빈칸, '^' = Enter, '/' = 빗금, 'E' = Esc, 'N' = Cmd+N, 'O' = Cmd+O, 'Q' = Cmd+Q, 'K' = Cmd 글쇠까지 진짜로 누르는 Cmd+Q, 'J' = Cmd+J(앱에 없는 글쇠: 메뉴까지 가서 AppKit이 서비스 메뉴를 채우게 한다), 'C' = 종이 누르기, 'B' = 아래 입력 막대 누르기,
 // '|' = 0.8초 쉬기, '~' = 3초 쉬기, '+' = 이 뒤로 빠르게 치기(글쇠 사이 10ms).
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
@@ -79,8 +79,9 @@ int main(int argc, char **argv) {
             else if (*c == 'O') press(31, kCGEventFlagMaskCommand);
             else if (*c == 'Q') press(12, kCGEventFlagMaskCommand);
             else if (*c == 'K') hold(55, true), press(12, kCGEventFlagMaskCommand), hold(55, false);
+            else if (*c == 'J') hold(55, true), press(38, kCGEventFlagMaskCommand), hold(55, false);
             else if (*c == 'C') click(CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box)));
-            else if (*c == 'B') click(CGPointMake(CGRectGetMidX(box), CGRectGetMaxY(box) - 50));
+            else if (*c == 'B') click(CGPointMake(CGRectGetMidX(box), CGRectGetMaxY(box) - 66));
             else if (*c == '|') rest(0.8);
             else if (*c == '~') rest(3);
             else if (*c == '+') gap = 0.01;

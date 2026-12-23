@@ -81,12 +81,16 @@ fi
 if scene idle "아무것도 치지 않고 Cmd+Q"; then
   launch; keys "~K"; t="$(now)"; ended "$t" 20; log
 fi
-if scene sample "Cmd+Q 뒤에 앱과 웹뷰가 무엇을 하나"; then
-  launch; keys "N~gksrmf |"; w="$(web)"; p="$(running)"; ps -o pid,comm $p $w
-  keys "K" & sleep 2.2; for n in 1 2 3; do echo "$(now) 앱 $(running)"; done
-  sample $p 2 1 -file "$out/$name-app.txt" >/dev/null 2>&1 & sample $w 2 1 -file "$out/$name-web.txt" >/dev/null 2>&1; wait
-  for f in app web; do echo "---- $f"; sed -n '/^Call graph/,/^Total number/p' "$out/$name-$f.txt" | head -70 | cut -c1-200; done
-  ended "$(now)" 20; log
+# 켠 뒤 처음 메뉴까지 간 Cmd 글쇠에서 AppKit이 서비스 메뉴를 채우느라 3초쯤 멈춘다(러너에서 sample로 봄). 그 사이 자동 저장이 돌아
+# 고치기 전에도 글이 남는다. 먼저 한 번 채워 두면 Cmd+Q가 바로 닿는다.
+if scene warm "서비스 메뉴를 채워 둔 뒤, 조합하는 중에 Cmd+Q"; then
+  launch; keys "N~J~~gksrmfK"; t="$(now)"; ended "$t" 20; want 한글; log
+fi
+if scene warm-fast "서비스 메뉴를 채워 둔 뒤, 빠르게 치자마자 Cmd+Q"; then
+  launch; keys "N~J~~+dkssudgktpdyK"; t="$(now)"; ended "$t" 20; want 안녕하세요; log
+fi
+if scene warm-file "서비스 메뉴를 채워 둔 뒤, 이름 있는 문서를 고치자마자 Cmd+Q"; then
+  printf '처음 글\n' >"$docs/a.md"; launch "$docs/a.md"; keys "~J~~C|gksrmfK"; t="$(now)"; ended "$t" 20; want 한글; log
 fi
 if scene dock "조합하는 중에 osascript로 끝내기(Dock의 종료와 같은 길)"; then
   launch; keys "N~gksrmf"; t="$(now)"; osascript -e "quit app id \"$id\"" 2>&1 | sed 's/^/    osascript: /'; ended "$t" 20; want 한글; log
