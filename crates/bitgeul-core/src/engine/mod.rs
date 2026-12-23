@@ -46,6 +46,7 @@ pub(crate) mod table;
 pub(crate) mod table_query;
 pub mod save;
 pub mod style;
+mod swap;
 pub(crate) mod format_state;
 /// 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5·N6).
 pub(crate) mod zone;

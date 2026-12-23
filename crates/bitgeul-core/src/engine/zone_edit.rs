@@ -30,7 +30,7 @@ use super::error::EngineError;
 use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::zone::Zone;
-use super::{format, page_fit, picture, save, zone, zone_make};
+use super::{format, page_fit, picture, save, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -634,7 +634,7 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<
             Ok(at.clone())
         }
         EditCmd::ReplaceRange { end, text, .. } => {
-            paras_mut(core, at)?[p].replace_text_inheriting_char_shapes(a, end.offset as usize - a, text);
+            swap::put(&mut paras_mut(core, at)?[p], a, end.offset as usize, text);
             insert(core, at, "")?;
             Ok(spot(at, p, a + text.chars().count()))
         }

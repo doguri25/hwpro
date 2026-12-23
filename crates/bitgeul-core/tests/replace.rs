@@ -7,7 +7,7 @@
 use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::{
-    cell_object_fixture, edit_fixture, locked_hwp_fixture, object_fixture, EditFixture, ObjectKind,
+    cell_note_fixture, cell_object_fixture, edit_fixture, locked_hwp_fixture, object_fixture, EditFixture, ObjectKind,
 };
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -315,4 +315,121 @@ fn pos_locked_follows_journal() {
     assert_eq!(err.code, ErrorCode::PartLocked);
     // 지도 밖 번호는 잠김.
     assert!(e.pos_locked_for_test(&body(9999, 0)).unwrap());
+}
+
+/// `at`이 가리키는 본문이나 칸의 문단.
+fn para_of<'a>(e: &'a DocEngine, at: &TextPos) -> &'a Paragraph {
+    match at.cell.first() {
+        Some(s) => cell_para(e, s.cell as usize, s.para as usize),
+        None => &e.core_for_test().document().sections[0].paragraphs[at.para as usize],
+    }
+}
+
+/// 글과 그 문단의 컨트롤·필드가 놓인 글자.
+fn laid(e: &DocEngine, at: &TextPos) -> (String, Vec<usize>, Vec<(usize, usize)>) {
+    let p = para_of(e, at);
+    (p.text.clone(), p.control_text_positions(), p.field_ranges.iter().map(|f| (f.start_char_idx, f.end_char_idx)).collect())
+}
+
+fn save(e: &mut DocEngine) -> Vec<u8> {
+    let snap = e.export_for_save().expect("내보내기");
+    let bytes = snap.merged().expect("병합");
+    snap.check(&bytes).expect("검증");
+    bytes
+}
+
+/// `at` 문단의 `[a, b)`를 `new`로 바꾸면 a에 붙은 것은 새 글 앞에, b에 붙은 것은 새 글 뒤에 남는다. 되돌리면 받은 파일이다.
+fn stays_in_place(o: &[u8], at: &TextPos, (a, b): (u32, u32), new: &str) {
+    let what = format!("{at:?} {a}..{b} {new:?}");
+    let mut e = DocEngine::open(o).expect("열기");
+    let before = laid(&e, at);
+    let pick = |from: u32, to: u32| before.0.chars().skip(from as usize).take((to - from) as usize).collect::<String>();
+    let len = before.0.chars().count() as u32;
+    let shift = |i: usize| if i >= b as usize { i + new.chars().count() - (b - a) as usize } else { i };
+    let want = (
+        format!("{}{new}{}", pick(0, a), pick(b, len)),
+        before.1.iter().map(|i| shift(*i)).collect::<Vec<_>>(),
+        before.2.iter().map(|f| (shift(f.0), shift(f.1))).collect::<Vec<_>>(),
+    );
+    let pos = |offset| TextPos { offset, ..at.clone() };
+    e.apply(&[replace(pos(a), pos(b), new, &pick(a, b))], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+    assert_eq!(laid(&e, at), want, "{what}");
+    let saved = save(&mut e);
+    assert_eq!(laid(&DocEngine::open(&saved).expect("다시 열기"), at), want, "{what}: 저장본");
+    e.undo(10).unwrap().unwrap();
+    assert_eq!(laid(&e, at), before, "{what}: 되돌리기");
+    assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+    e.redo(20).unwrap().unwrap();
+    assert_eq!(laid(&e, at), want, "{what}: 다시 하기");
+    assert!(save(&mut e) == saved, "{what}: 다시 한 저장본");
+}
+
+#[test]
+fn a_note_number_stays_on_its_side_of_the_new_text() {
+    for hwpx in [false, true] {
+        let o = cell_note_fixture(hwpx, true);
+        for at in [body(0, 0), body(2, 0), cp(1, 0, 0), cp(3, 0, 0)] {
+            let (text, spots, _) = laid(&DocEngine::open(&o).unwrap(), &at);
+            let len = text.chars().count() as u32;
+            assert!(spots.contains(&1), "hwpx={hwpx} {at:?}: {spots:?}");
+            for new in ["새로운 말", ""] {
+                stays_in_place(&o, &at, (0, 1), new);
+                stays_in_place(&o, &at, (1, 2), new);
+                stays_in_place(&o, &at, (1, len), new);
+            }
+        }
+    }
+}
+
+#[test]
+fn things_on_both_sides_keep_their_sides() {
+    for hwpx in [false, true] {
+        let mut core = rhwp::DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).expect("열기");
+        // 문단 2: 각주가 글자 1과 2에, 문단 3: 각주(1) 뒤에 누름틀이 글자 2에서 시작, 문단 4: 누름틀만 글자 2에서 시작.
+        for (para, at) in [(2, 2), (2, 1), (3, 1)] {
+            core.insert_footnote_native(0, para, at).expect("각주");
+        }
+        for para in [3, 4] {
+            core.insert_click_here_field_at(0, para, 2, "안내", "", "이름", true).expect("누름틀");
+        }
+        core.document_mut().sections[0].raw_stream = None;
+        let o = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+        for para in [2, 3, 4] {
+            for new in ["새", "새로운 말", ""] {
+                stays_in_place(&o, &body(para, 0), (1, 2), new);
+            }
+        }
+    }
+}
+
+/// 글자를 차지한 자동 번호는 바꿀 글이 아니다. 번호가 든 범위는 찾기에서도 잠긴 곳이다.
+#[test]
+fn a_number_that_owns_its_letter_is_not_replaced() {
+    use rhwp::model::control::{AutoNumber, AutoNumberType};
+
+    for hwpx in [false, true] {
+        let mut core = rhwp::DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).expect("열기");
+        core.insert_footnote_native(0, 2, 2).expect("각주");
+        let p = &mut core.document_mut().sections[0].paragraphs[2];
+        // 글자 2의 빈칸을 번호의 자리표로 만든다: 각주가 차지하던 8칸이 번호의 것이 되고 빈칸은 그 안의 한 칸이다.
+        assert_eq!(p.text.chars().nth(2), Some(' '));
+        p.controls = vec![Control::AutoNumber(AutoNumber { number_type: AutoNumberType::Table, number: 1, assigned_number: 1, ..Default::default() })];
+        for o in &mut p.char_offsets[2..3] {
+            *o -= 8;
+        }
+        for o in &mut p.char_offsets[3..] {
+            *o -= 1;
+        }
+        p.char_count -= 1;
+        core.document_mut().sections[0].raw_stream = None;
+        let o = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+        let mut e = DocEngine::open(&o).expect("열기");
+        assert_eq!((text(&e, 2).chars().nth(2), laid(&e, &body(2, 0)).1), (Some(' '), vec![2]), "hwpx={hwpx}");
+        let found = e.find(" 시험").expect("찾기").matches;
+        let hit = found.iter().find(|m| m.start == body(2, 2)).expect("찾은 곳");
+        assert!(hit.locked, "hwpx={hwpx}");
+        let err = e.apply(&[replace(body(2, 2), body(2, 5), "가", " 시험")], 0).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadPosition, "hwpx={hwpx}");
+        assert!(save(&mut e) == o);
+    }
 }

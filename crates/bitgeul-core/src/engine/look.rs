@@ -83,7 +83,7 @@ pub(crate) fn put_joined(core: &mut DocumentCore, at: &TextPos, look: &Look) -> 
 }
 
 /// `at` 문단(본문·칸·머리말·꼬리말·각주).
-fn paragraph_mut<'a>(core: &'a mut DocumentCore, at: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
+pub(crate) fn paragraph_mut<'a>(core: &'a mut DocumentCore, at: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
     let para = at.cell.last().map_or(at.para, |step| step.para);
     container_mut(core, at)?.get_mut(para as usize).ok_or_else(EngineError::bad_position)
 }

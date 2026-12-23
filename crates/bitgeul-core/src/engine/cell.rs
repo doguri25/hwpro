@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{look, note_make};
+use super::{look, note_make, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -296,6 +296,9 @@ pub(crate) fn exec_replace(
     end: &TextPos,
     text: &str,
 ) -> Result<Applied, EngineError> {
+    if let Some(done) = swap::exec(core, journal, start, end, text)? {
+        return Ok(done);
+    }
     let (sec, parent, path) = (start.section as usize, start.para as usize, path_of(start));
     let (a, b) = (start.offset, end.offset);
     // 옛 글·구간은 rhwp를 부르기 전에 잡는다(조각은 쓰지 않는다).
@@ -610,8 +613,8 @@ pub(crate) fn exec_undo(
             look::put_looks(core, start, looks)?;
             Ok(at(start, cell_para_of(start), start.offset + n))
         }
-        // 조각·그림·표 사본 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
-        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) | Undo::Held => {
+        // 조각·그림·표·문단 사본 역연산은 본문 길(`edit::exec_undo`)이 되돌린다.
+        Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paragraph { .. } | Undo::Paras(_) | Undo::Held => {
             Err(EngineError::unsupported())
         }
         // 모양 역연산은 칸 길도 `format.rs`가 되돌린다.

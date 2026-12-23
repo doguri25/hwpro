@@ -24,6 +24,7 @@ use super::look::{keeping_space_marks, look_to_split, looks_of, needs_fragment, 
 use super::marks;
 use super::note_make;
 use super::picture;
+use super::swap;
 use super::table;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
@@ -50,6 +51,8 @@ pub(crate) enum Undo {
     /// 배치 표지(`marks`)로 되살린다(줄 배치·화면까지 명령 전으로 돌아온다). `inserted`는 넣기면 넣은 그림 자리
     /// (결과·커서). 조각 수명은 `Fragment`와 같다.
     PicRestore { section: u32, frag: u32, marks: picture::LayoutMarks, inserted: Option<PicRef> },
+    /// 개체 곁의 글을 바꾼 명령 되돌리기(`swap.rs`): 바꾸기 전 문단의 사본. `at`은 옛 글의 끝(커서).
+    Paragraph { at: TextPos, before: swap::Before },
     /// 모양 명령 되돌리기(M3d, `format.rs`): 명령 **전에** 잡은 문단마다의 글자 모양 구간·문단 모양 id·스타일 id.
     /// 거꾸로 차례로 지금 값과 다른 것만 되살린다. 문단들은 한 그릇 안의 이어진 무리다.
     Restyle { saves: Saves },
@@ -372,9 +375,12 @@ pub(crate) fn range_text(p: &Paragraph, a: u32, b: u32) -> String {
     p.text.chars().skip(a as usize).take(b.saturating_sub(a) as usize).collect()
 }
 
-/// `[start, end)` 안쪽(양 끝 제외)에 컨트롤이 붙어 있는가. 바꾸면 그 개체가 지워질 수 있다.
+/// `[start, end)` 안쪽(양 끝 제외)에 컨트롤이 붙어 있거나 첫 글자가 자동 번호의 자리표인가. 바꾸면 그 개체가 지워지거나 번호가
+/// 제 글자를 잃는다.
 pub(crate) fn control_inside(p: &Paragraph, start: u32, end: u32) -> bool {
-    positions_of(p).iter().any(|&at| (start as usize) < at && at < end as usize)
+    let (start, end) = (start as usize, end as usize);
+    let owned = |c: &Control| matches!(c, Control::AutoNumber(_)) && p.text.chars().nth(start).is_some_and(|c| matches!(c, ' ' | '\u{FFFC}'));
+    positions_of(p).into_iter().zip(&p.controls).any(|(at, c)| (start < at && at < end) || (at == start && owned(c)))
 }
 
 /// 바꾸기 범위의 지금 문서 검사: 글이 `expect`와 글자 그대로 같고 안쪽에 컨트롤이 없다. 틀리면 `BAD_POSITION`.
@@ -535,6 +541,9 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
             Ok(Applied { forward: cmd.clone(), undo, caret: from.clone() })
         }
         EditCmd::ReplaceRange { start, end, text, .. } => {
+            if let Some(done) = swap::exec(core, journal, start, end, text)? {
+                return Ok(done);
+            }
             let (sec, para) = (s(start), start.para as usize);
             let (a, b) = (start.offset, end.offset);
             // 옛 글·구간은 rhwp를 부르기 전에 잡는다(조각은 쓰지 않는다).
@@ -929,6 +938,8 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Reinsert { at, .. } | Undo::Join { at, .. } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
         Undo::Restyle { saves } => saves.first().map(|s| &s.at),
+        // 본문과 칸을 `swap.rs`가 함께 되돌린다.
+        Undo::Paragraph { .. } => None,
         Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) | Undo::Held => None,
     }
 }
@@ -1069,6 +1080,7 @@ pub(crate) fn exec_undo(
         // 앞의 조각이 되살린다. 돌려주는 자리는 쓰이지 않는다.
         Undo::Held => Ok(TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }),
         Undo::PicRestore { .. } => picture::exec_undo(core, journal, u),
+        Undo::Paragraph { .. } => swap::restore(core, journal, u),
         Undo::Restyle { saves } => format::undo_restyle(core, journal, saves),
         Undo::Paras(save) => {
             touch(core, journal, save.at().section)?;
@@ -1121,6 +1133,8 @@ pub enum UndoView {
     Restyle { paras: Vec<TextPos> },
     /// 표 명령 되돌리기 중 문서 사본(M3e).
     Snapshot,
+    /// 개체 곁의 글을 바꾸기 전 문단의 사본.
+    Paragraph { at: TextPos },
     /// 머리말·꼬리말·각주의 문단 목록 사본(N5·N6).
     Paras { at: TextPos },
     /// 같은 요청의 앞 조각이 되돌린다.
@@ -1164,6 +1178,7 @@ impl Applied {
             Undo::PicRestore { section, inserted: None, .. } => UndoView::Fragment { section: *section },
             Undo::Restyle { saves } => UndoView::Restyle { paras: saves.iter().map(|s| s.at.clone()).collect() },
             Undo::Snapshot { .. } => UndoView::Snapshot,
+            Undo::Paragraph { at, .. } => UndoView::Paragraph { at: at.clone() },
             Undo::Paras(save) => UndoView::Paras { at: save.at().clone() },
             Undo::Held => UndoView::Held,
         };
