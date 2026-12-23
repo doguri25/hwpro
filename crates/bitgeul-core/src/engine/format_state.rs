@@ -6,7 +6,7 @@
 //!   빈 범위(커서)는 커서 앞 글자(오프셋 0이면 첫 글자)의 모양이다.
 //! - 읽는 값은 rhwp 모형 그대로다(`doc_info.char_shapes`·`para_shapes`). 쓰는 쪽(`format.rs`)이 raw 값을 그대로
 //!   주므로 읽어도 같은 수가 나온다(여백·들여쓰기·문단 간격은 raw HWPUNIT).
-//! - 자리는 본문·표 칸·머리말·꼬리말·각주다. 미주와 표 칸 안의 각주는 `BAD_POSITION`이다.
+//! - 자리는 본문·표 칸·머리말·꼬리말·각주다. 미주는 `BAD_POSITION`이다.
 //! - 카탈로그는 수정 번호마다 한 번 계산해 엔진에 둔다(`CatalogCache`).
 
 use std::collections::HashMap;

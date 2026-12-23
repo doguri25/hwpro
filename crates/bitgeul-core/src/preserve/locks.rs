@@ -52,6 +52,8 @@ pub struct ParaLock {
     pub whole: bool,
     /// 모형 `Paragraph::controls` 순번마다: 짝지은 표면 `Some`, 아니면 `None`(그 안은 잠김).
     pub controls: Vec<Option<TableLock>>,
+    /// 글을 고칠 수 있는 각주의 모형 컨트롤 순번(표 칸 문단에서만 짓는다). 병합이 하위 나무째 받는 것들이다.
+    pub notes: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +96,7 @@ pub enum CtrlShape {
     Table { cells: Vec<Vec<ParaShape>> },
     /// 머리말(참)이나 꼬리말(거짓).
     HeadFoot { header: bool },
+    Footnote,
     Other,
 }
 
@@ -122,6 +125,7 @@ fn para_shape(p: &Paragraph) -> ParaShape {
                 },
                 Control::Header(_) => CtrlShape::HeadFoot { header: true },
                 Control::Footer(_) => CtrlShape::HeadFoot { header: false },
+                Control::Footnote(_) => CtrlShape::Footnote,
                 _ => CtrlShape::Other,
             })
             .collect(),
@@ -175,13 +179,20 @@ impl ParaLock {
 
 impl UnitLock {
     /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길). 머리말·꼬리말의 글(그 안의 표 칸도)은 컨트롤만 보고 안쪽 문단은
-    /// 보지 않는다: 병합이 그 컨트롤을 하위 나무째 받는다.
+    /// 보지 않는다: 병합이 그 컨트롤을 하위 나무째 받는다. 표 칸의 각주 글도 그렇다. 본문 각주는 단위가 통째로 열려야 한다.
     pub(crate) fn locked_at(&self, cell: &[CellStep], need: Need) -> bool {
         match self {
             UnitLock::Open => false,
             UnitLock::Locked => true,
             UnitLock::Inner(u) => match cell {
                 [step, ..] if need == Need::Text && u.heads.contains(&step.control) => false,
+                [host @ .., note]
+                    if need == Need::Text
+                        && !host.is_empty()
+                        && u.root.descend(host).is_some_and(|p| p.notes.contains(&note.control)) =>
+                {
+                    false
+                }
                 _ => !u.root.descend(cell).is_some_and(|p| p.opens(need)),
             },
         }
@@ -209,7 +220,7 @@ pub(crate) fn para_lock(
 ) -> ParaLock {
     let (text, whole) = eq(o, b);
     let controls = pair.controls.iter().map(|t| t.as_ref().and_then(|t| table_lock(o, b, t, eq))).collect();
-    ParaLock { text, whole: whole && text, controls }
+    ParaLock { text, whole: whole && text, controls, notes: Vec::new() }
 }
 
 fn table_lock(
@@ -258,7 +269,7 @@ pub(crate) fn root_lock(
 
 /// 뿌리 문단의 머리말·꼬리말 가운데 글을 고칠 수 있는 것(모형 컨트롤 순번). `root_lock`을 지난(모양이 같은) 두 뿌리만 온다.
 /// `kinds`는 컨트롤 마디에 든 머리말(참)·꼬리말(거짓)을 차례대로, `same`은 O와 R0' 마디가 병합이 하위 나무째 받을 만큼 같은가를
-/// 답한다. 나무와 모형은 나온 차례로 짝짓고, 차례나 수가 맞지 않으면 하나도 열지 않는다.
+/// 답한다.
 pub(crate) fn open_heads(
     o: &Node,
     b: &Node,
@@ -266,19 +277,54 @@ pub(crate) fn open_heads(
     kinds: impl Fn(&Node) -> Vec<bool>,
     same: impl Fn(&Node, &Node) -> bool,
 ) -> Vec<u32> {
-    let tree: Vec<(bool, bool)> = o
+    let shape = |c: &CtrlShape| if let CtrlShape::HeadFoot { header } = c { Some(*header) } else { None };
+    open_ctrls(o, b, model, &kinds, shape, &same)
+}
+
+/// 뿌리에 바로 놓인 표의 칸 문단마다, 글을 고칠 수 있는 각주를 지도에 적는다. `count`는 컨트롤 마디에 든 각주의 수, `same`은
+/// `open_heads`의 것과 같다. 칸 문단의 글이 잠겼어도 각주는 열린다(병합이 자기 부분은 원본대로 둔다).
+pub(crate) fn open_notes(
+    root: &mut ParaLock,
+    o: &Node,
+    b: &Node,
+    model: &ParaShape,
+    count: impl Fn(&Node) -> usize,
+    same: impl Fn(&Node, &Node) -> bool,
+) {
+    let kinds = |n: &Node| vec![(); count(n)];
+    let shape = |c: &CtrlShape| matches!(c, CtrlShape::Footnote).then_some(());
+    for (lock, ctrl) in root.controls.iter_mut().zip(&model.controls) {
+        let (Some(t), CtrlShape::Table { cells }) = (lock, ctrl) else { continue };
+        let (Some(oc), Some(bc)) = (o.children().nth(t.tree as usize), b.children().nth(t.tree as usize)) else { continue };
+        for (cell, shapes) in t.cells.iter_mut().zip(cells) {
+            let (Some(ol), Some(bl)) = (oc.children().nth(cell.tree as usize), bc.children().nth(cell.tree as usize)) else { continue };
+            for (p, (m, (x, y))) in cell.paras.iter_mut().zip(shapes.iter().zip(ol.children().zip(bl.children()))) {
+                p.notes = open_ctrls(x, y, m, &kinds, shape, &same);
+            }
+        }
+    }
+}
+
+/// 문단 하나의 컨트롤 가운데 한 갈래(`shape`가 `Some`인 것)에서 열린 것의 모형 순번. 나무와 모형은 나온 차례로 짝짓고, 차례나 수가
+/// 맞지 않으면 하나도 열지 않는다.
+fn open_ctrls<K: Copy + PartialEq>(
+    o: &Node,
+    b: &Node,
+    model: &ParaShape,
+    kinds: &impl Fn(&Node) -> Vec<K>,
+    shape: impl Fn(&CtrlShape) -> Option<K>,
+    same: &impl Fn(&Node, &Node) -> bool,
+) -> Vec<u32> {
+    let tree: Vec<(K, bool)> = o
         .children()
         .zip(b.children())
         .flat_map(|(x, y)| {
             let found = kinds(y);
             let open = !found.is_empty() && same(x, y);
-            found.into_iter().map(move |header| (header, open))
+            found.into_iter().map(move |kind| (kind, open))
         })
         .collect();
-    let shapes: Vec<(u32, bool)> = (0u32..)
-        .zip(&model.controls)
-        .filter_map(|(k, c)| if let CtrlShape::HeadFoot { header } = c { Some((k, *header)) } else { None })
-        .collect();
+    let shapes: Vec<(u32, K)> = (0u32..).zip(&model.controls).filter_map(|(k, c)| shape(c).map(|kind| (k, kind))).collect();
     if !tree.iter().map(|t| t.0).eq(shapes.iter().map(|s| s.1)) {
         return Vec::new();
     }

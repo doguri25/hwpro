@@ -694,7 +694,7 @@
     return b ? enterZone(b.index, which) : false;
   }
 
-  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주면 본문의 그 번호로(안 보이면 보이게). */
+  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주면 그 번호로(안 보이면 보이게). */
   async function leaveZone(): Promise<void> {
     const ed = editor;
     const was = zoneSpot;

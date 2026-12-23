@@ -1191,6 +1191,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `letter.hwp`·`letter.hwpx`: `letter_fixture(false/true)` — 공문 표기 검사 장면(두 번째 바퀴 K1).
 /// - `letter-locked.hwpx`: `locked_letter_fixture()` — 찾은 곳 하나가 잠긴 공문.
 /// - `margin-table.hwp`·`.hwpx`: `margin_table_fixture(false/true)` — 머리말·꼬리말 안의 표 장면.
+/// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1219,6 +1220,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("letter-locked.hwpx", locked_letter_fixture()),
         ("margin-table.hwp", margin_table_fixture(false)),
         ("margin-table.hwpx", margin_table_fixture(true)),
+        ("cell-note.hwp", cell_note_fixture(false, false)),
+        ("cell-note.hwpx", cell_note_fixture(true, false)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -1480,7 +1483,7 @@ pub enum ZoneSpot {
     Endnote,
     /// 머리말 문단 1에 든 표의 칸 0.
     TableInHeader,
-    /// 표 칸 3에 든 각주.
+    /// 표 칸 3에 든 각주(표는 본문 문단 1).
     NoteInCell,
 }
 
@@ -1635,6 +1638,117 @@ pub fn margin_table_fixture(hwpx: bool) -> Vec<u8> {
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+/// `EditFixture::Table`에 각주 다섯을 더한 문서. 번호는 문서 차례다.
+///
+/// | 번호 | 달린 곳(글자 1 자리) | 글 |
+/// |---|---|---|
+/// | 1 | 본문 문단 0 | "앞 각주" |
+/// | 2 | 칸 0 안쪽 표의 칸 "안칸" | "안 각주" |
+/// | 3 | 칸 1 "칸2" | "둘째 칸 각주" |
+/// | 4 | 칸 3 "칸4" | "주 첫째", "주 둘째", "주 셋째"(세 문단) |
+/// | 5 | 본문 문단 2 | "뒤 각주" |
+///
+/// 각주의 줄 높이가 rhwp의 계산과 다르고 rhwp의 줄 배치 표지가 없다(한/글이 쓴 문서처럼). `inner`면 표의 칸 머리를 rhwp가 다르게
+/// 쓰게 해(`inner_hwp_fixture`의 손잡이) 표 문단이 안쪽만 열린다.
+pub fn cell_note_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
+    use rhwp::model::control::Control;
+    use rhwp::model::paragraph::Paragraph;
+
+    let mut doc = build_edit(EditFixture::Table);
+    let mut notes = Vec::new();
+    for texts in [&["앞 각주"][..], &["안 각주"], &["둘째 칸 각주"], &["주 첫째", "주 둘째", "주 셋째"], &["뒤 각주"]] {
+        doc.insert_footnote_native(0, 2, 1).expect("각주 넣기");
+        for (i, t) in texts.iter().enumerate() {
+            let end = i.checked_sub(1).map_or(2, |k| texts[k].chars().count() + if k == 0 { 2 } else { 0 });
+            if i > 0 {
+                doc.split_paragraph_in_footnote_native(0, 2, 0, i - 1, end, None).expect("나누기");
+            }
+            doc.insert_text_in_footnote_native(0, 2, 0, i, if i > 0 { 0 } else { end }, t).expect("각주 글");
+        }
+        notes.push(doc.document().sections[0].paragraphs[2].controls[0].clone());
+        doc.delete_footnote_native(0, 2, 0).expect("각주 빼기");
+    }
+    for (c, n) in notes.iter_mut().zip(1..) {
+        let Control::Footnote(f) = c else { unreachable!() };
+        f.number = n;
+        for p in &mut f.paragraphs {
+            for l in &mut p.line_segs {
+                l.line_height += 100;
+                l.text_height += 100;
+                l.tag &= !(1u32 << 31);
+            }
+            for c in &mut p.controls {
+                if let Control::AutoNumber(a) = c {
+                    (a.number, a.assigned_number) = (n, n);
+                }
+            }
+        }
+    }
+    fn cell(p: &mut Paragraph, cell: usize, para: usize) -> &mut Paragraph {
+        let Control::Table(t) = &mut p.controls[0] else { unreachable!() };
+        &mut t.cells[cell].paragraphs[para]
+    }
+    let sec = &mut doc.document_mut().sections[0];
+    sec.raw_stream = None;
+    for (k, note) in notes.into_iter().enumerate() {
+        let p = match k {
+            0 => &mut sec.paragraphs[0],
+            1 => cell(cell(&mut sec.paragraphs[1], 0, 1), 0, 0),
+            2 => cell(&mut sec.paragraphs[1], 1, 0),
+            3 => cell(&mut sec.paragraphs[1], 3, 0),
+            _ => &mut sec.paragraphs[2],
+        };
+        let (i, raw) = (p.controls.len(), p.char_offsets[1]);
+        crate::engine::open_slot(p, i, raw, note);
+        p.control_mask |= 1 << 0x11;
+    }
+    doc.document_mut().extra_streams.retain(|(n, _)| n != "/RhwpLineSegTags");
+    if hwpx {
+        let o = doc.export_hwpx_native().expect("hwpx 내보내기");
+        return if inner { mark_hwpx_table_unit(&o, 1, |u, _| u) } else { o };
+    }
+    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(doc.export_hwp_native().expect("hwp 내보내기"))).expect("CFB");
+    if c.is_stream("/RhwpLineSegTags") {
+        c.remove_stream("/RhwpLineSegTags").expect("표지 빼기");
+    }
+    c.flush().expect("CFB 쓰기");
+    let o = c.into_inner().into_inner();
+    if !inner {
+        return o;
+    }
+    rewrite_hwp_section0(o, |mut sec| {
+        mark_hwp_cell_lists(&mut sec, 1);
+        sec
+    })
+}
+
+/// `cell_note_fixture`에서 문단 하나만 rhwp가 다르게 쓰게 한 문서(손질은 `locked_*`와 같다): 칸 1의 각주 문단, `host`면 각주 4가 달린
+/// 칸 3의 문단.
+pub fn odd_cell_note_fixture(hwpx: bool, host: bool) -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, TAG_PARA_HEADER};
+
+    let text = if host { "주 첫째" } else { "둘째 칸 각주" };
+    let o = cell_note_fixture(hwpx, true);
+    if hwpx {
+        return rewrite_hwpx_section0(&o, |x, pfx| {
+            let open = format!("<{pfx}:t>");
+            let note = x.find(text).expect("각주 글");
+            let end = if host { x[..note].rfind(&format!("<{pfx}:footNote")).expect("각주") } else { note };
+            let at = x[..end].rfind(&open).expect("글 조각");
+            x.replace_range(at..at + open.len(), &format!("<{pfx}:t charStyleIDRef=\"0\">"));
+        });
+    }
+    rewrite_hwp_section0(o, |sec| {
+        let raw: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let at = sec.windows(raw.len()).position(|w| w == raw).expect("각주 글");
+        let recs = parse_recs(&sec).expect("레코드");
+        let mut heads = recs.iter().rev().filter(|r| r.tag == TAG_PARA_HEADER && r.start < at);
+        let note = heads.next().expect("각주 문단 머리");
+        let odd = if host { heads.find(|r| r.level < note.level).expect("칸 문단 머리") } else { note };
+        shrink_para_header(&sec, odd.start)
+    })
 }
 
 /// `margin_table_fixture`(hwpx)의 머리말 글 끝과 머리말 표의 칸 2 글 끝에 글자처럼 놓인 그림을 넣고, 그 `pic`의 자식 차례를 한/글처럼

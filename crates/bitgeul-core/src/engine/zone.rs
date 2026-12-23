@@ -10,8 +10,12 @@
 //!
 //! 머리말·꼬리말에 바로 놓인 표의 칸(14절)은 걸음이 둘이다: `[머리말 걸음, 표 걸음]`. 머리말 글과 같은 명령을 받되, 머리말을 통째로
 //! 가리키는 지우기·홀짝과 표 구조·칸 채우기 명령은 받지 않는다. 더 깊은 칸은 글 자리가 아니다.
+//!
+//! 본문 최상위 표의 칸(한 겹)에 달린 각주(15절)도 걸음이 둘이다: `[표 걸음, 각주 걸음]`. 본문 각주와 같은 명령을 받는다. 다단이 있는
+//! 구역의 것은 받지 않는다: rhwp가 그 각주의 줄을 단이 아니라 쪽의 폭으로 잰다.
 
 use rhwp::model::control::{AutoNumberType, Control};
+use rhwp::model::document::Section;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
@@ -31,17 +35,26 @@ pub(crate) enum Zone {
     /// 머리말·꼬리말에 바로 놓인 표의 칸(한 겹). 길은 `[머리말 걸음, 표 걸음]`.
     HeaderCell,
     FooterCell,
+    /// 본문 최상위 표의 칸(한 겹)에 달린 각주. 길은 `[표 걸음, 각주 걸음]`.
+    CellFootnote,
+}
+
+impl Zone {
+    pub(crate) fn is_footnote(self) -> bool {
+        matches!(self, Zone::Footnote | Zone::CellFootnote)
+    }
 }
 
 /// 자리의 종류와 그 자리가 든 문단 목록. 마지막 걸음의 문단이 있는지와 `offset`은 보지 않는다(부르는 쪽이 본다).
 /// 없는 구역·문단·컨트롤·칸이거나 글 자리가 아닌 컨트롤(그림·글상자 따위)이면 `BAD_POSITION`, 받지 않는 자리(미주, 각주
-/// 안의 표, 머리말 안 표의 칸보다 깊은 곳, 칸 안의 각주)면 `ZONE_UNSUPPORTED`.
+/// 안의 표, 머리말 안 표의 칸보다 깊은 곳, 두 겹보다 깊은 칸이나 다단 구역의 칸에 달린 각주)면 `ZONE_UNSUPPORTED`.
 fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Paragraph]), EngineError> {
     let bad = EngineError::bad_position;
-    let mut paras = core.document().sections.get(pos.section as usize).ok_or_else(bad)?.paragraphs.as_slice();
+    let section = core.document().sections.get(pos.section as usize).ok_or_else(bad)?;
+    let mut paras = section.paragraphs.as_slice();
     let mut at = pos.para;
     let mut zone = Zone::Body;
-    for step in &pos.cell {
+    for (depth, step) in pos.cell.iter().enumerate() {
         let control = paras.get(at as usize).and_then(|p| p.controls.get(step.control as usize)).ok_or_else(bad)?;
         let (kind, inner) = match control {
             Control::Table(t) => {
@@ -49,7 +62,9 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
                     Zone::Body | Zone::Cell => Zone::Cell,
                     Zone::Header => Zone::HeaderCell,
                     Zone::Footer => Zone::FooterCell,
-                    Zone::Footnote | Zone::HeaderCell | Zone::FooterCell => return Err(EngineError::zone_unsupported()),
+                    Zone::Footnote | Zone::HeaderCell | Zone::FooterCell | Zone::CellFootnote => {
+                        return Err(EngineError::zone_unsupported());
+                    }
                 };
                 paras = &t.cells.get(step.cell as usize).ok_or_else(bad)?.paragraphs;
                 at = step.para;
@@ -57,13 +72,14 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
             }
             Control::Header(h) => (Zone::Header, &h.paragraphs),
             Control::Footer(f) => (Zone::Footer, &f.paragraphs),
+            Control::Footnote(n) if zone == Zone::Cell && depth == 1 && !has_columns(section) => (Zone::CellFootnote, &n.paragraphs),
             Control::Footnote(n) => (Zone::Footnote, &n.paragraphs),
             Control::Endnote(_) => return Err(EngineError::zone_unsupported()),
             _ if matches!(zone, Zone::Body | Zone::Cell) => return Err(bad()),
             _ => return Err(EngineError::zone_unsupported()),
         };
-        // 이 자리는 본문 문단에 바로 붙은 컨트롤의 글이다.
-        if zone != Zone::Body {
+        // 이 자리는 본문 문단에 바로 붙은 컨트롤의 글이다(칸의 각주만 빼고).
+        if zone != Zone::Body && kind != Zone::CellFootnote {
             return Err(EngineError::zone_unsupported());
         }
         if step.cell != 0 {
@@ -72,6 +88,21 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
         (zone, paras, at) = (kind, inner, step.para);
     }
     Ok((zone, paras))
+}
+
+/// 다단이 있는 구역인가.
+fn has_columns(section: &Section) -> bool {
+    section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| matches!(c, Control::ColumnDef(d) if d.column_count > 1))
+}
+
+/// 각주를 달 수 있는 글 자리인가: 본문이나 본문 최상위 표의 칸(`Zone::CellFootnote`가 되는 곳).
+pub(crate) fn holds_notes(core: &DocumentCore, pos: &TextPos) -> bool {
+    let columns = || core.document().sections.get(pos.section as usize).is_none_or(has_columns);
+    match zone_of(core, pos) {
+        Ok(Zone::Body) => true,
+        Ok(Zone::Cell) => pos.cell.len() == 1 && !columns(),
+        _ => false,
+    }
 }
 
 /// 글 자리의 종류. 오류는 `locate`와 같다.
@@ -90,14 +121,14 @@ pub(crate) fn caret_zone(core: &DocumentCore, pos: &TextPos) -> Option<CaretZone
         Zone::Body | Zone::Cell => None,
         Zone::Header | Zone::HeaderCell => Some(CaretZone::Header),
         Zone::Footer | Zone::FooterCell => Some(CaretZone::Footer),
-        Zone::Footnote => Some(CaretZone::Footnote),
+        Zone::Footnote | Zone::CellFootnote => Some(CaretZone::Footnote),
     }
 }
 
 /// 그 문단에서 글을 고치고 커서가 설 수 있는 가장 앞 글자. 각주 첫 문단이면 번호 바로 뒤이고, 그 밖의 자리면 0이다.
 pub(crate) fn floor(core: &DocumentCore, pos: &TextPos) -> u32 {
     match locate(core, pos) {
-        Ok((Zone::Footnote, [first, ..])) if pos.cell.last().is_some_and(|s| s.para == 0) => after_number(first),
+        Ok((Zone::Footnote | Zone::CellFootnote, [first, ..])) if pos.cell.last().is_some_and(|s| s.para == 0) => after_number(first),
         _ => 0,
     }
 }
@@ -137,8 +168,8 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         // 지우기, 홀짝(N5 ④): 머리말을 통째로 가리킨다.
         EditCmd::DropZone { .. } | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
         // 각주 안에서 그 각주를 통째로 지운다(N6 ②).
-        EditCmd::DropNote { .. } => zone == Zone::Footnote,
-        // 본문에만 넣는다.
+        EditCmd::DropNote { .. } => zone.is_footnote(),
+        // 본문과 표 칸에만 넣는다(칸은 `holds_notes`가 가른다).
         EditCmd::MakeNote { .. } | EditCmd::InsertTextAfter { .. } => false,
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
@@ -177,7 +208,7 @@ pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineErro
         let (zone, paras) = locate(core, pos)?;
         if !allows(zone, cmd)
             || (!any && zone_edit::is_margin(core, pos) && !zone_edit::is_first(core, pos))
-            || (zone == Zone::Footnote && !matches!(cmd, EditCmd::DropNote { .. }) && touches_object(paras, cmd))
+            || (zone.is_footnote() && !matches!(cmd, EditCmd::DropNote { .. }) && touches_object(paras, cmd))
         {
             return Err(EngineError::zone_unsupported());
         }
@@ -204,7 +235,7 @@ fn holds_object(p: &Paragraph) -> bool {
 
 /// 각주 문단이고 개체를 품어 손대지 않는 자리인가(`touches_object`). 모양 물음이 잠겼다고 답하게 한다.
 pub(crate) fn is_shut_note(core: &DocumentCore, pos: &TextPos) -> bool {
-    let Ok((Zone::Footnote, paras)) = locate(core, pos) else { return false };
+    let Ok((Zone::Footnote | Zone::CellFootnote, paras)) = locate(core, pos) else { return false };
     pos.cell.last().and_then(|s| paras.get(s.para as usize)).is_some_and(holds_object)
 }
 
@@ -229,17 +260,16 @@ mod tests {
                 (ZoneSpot::Footer, Zone::Footer, Some(CaretZone::Footer), "꼬리말 글"),
                 (ZoneSpot::Footnote, Zone::Footnote, Some(CaretZone::Footnote), "  각주 글"),
                 (ZoneSpot::TableInHeader, Zone::HeaderCell, Some(CaretZone::Header), "칸1"),
+                (ZoneSpot::NoteInCell, Zone::CellFootnote, Some(CaretZone::Footnote), "  각주 글"),
             ] {
                 let pos = at(spot, &core);
                 assert_eq!(zone_of(&core, &pos), Ok(zone), "{spot:?} hwpx={hwpx}");
                 assert_eq!(caret_zone(&core, &pos), shown, "{spot:?} hwpx={hwpx}");
                 assert_eq!(paragraphs(&core, &pos).unwrap()[0].text, text, "{spot:?} hwpx={hwpx}");
             }
-            for spot in [ZoneSpot::Endnote, ZoneSpot::NoteInCell] {
-                let pos = at(spot, &core);
-                assert_eq!(zone_of(&core, &pos).unwrap_err().code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
-                assert_eq!(caret_zone(&core, &pos), None, "{spot:?} hwpx={hwpx}");
-            }
+            let pos = at(ZoneSpot::Endnote, &core);
+            assert_eq!(zone_of(&core, &pos).unwrap_err().code, ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
+            assert_eq!(caret_zone(&core, &pos), None, "hwpx={hwpx}");
         }
     }
 
@@ -247,7 +277,7 @@ mod tests {
     fn the_floor_is_after_the_note_number() {
         for hwpx in [false, true] {
             let mut core = DocumentCore::from_bytes(&zone_fixture(hwpx)).unwrap();
-            for (spot, want) in [(ZoneSpot::Body, 0), (ZoneSpot::Cell, 0), (ZoneSpot::Header, 0), (ZoneSpot::NoteInCell, 0), (ZoneSpot::Footnote, 2)] {
+            for (spot, want) in [(ZoneSpot::Body, 0), (ZoneSpot::Cell, 0), (ZoneSpot::Header, 0), (ZoneSpot::NoteInCell, 2), (ZoneSpot::Footnote, 2)] {
                 assert_eq!(floor(&core, &at(spot, &core)), want, "{spot:?} hwpx={hwpx}");
             }
             let note = at(ZoneSpot::Footnote, &core);

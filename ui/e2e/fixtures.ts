@@ -485,6 +485,21 @@ export async function clickGlyph(
   if (shift) await page.keyboard.up('Shift');
 }
 
+/** `needle` 글자(`nth`번째)가 놓인 줄의 글(각주 번호까지)을 왼쪽부터 읽는다. 느린 기계에서 덧그림으로 보이는 조합 글도 그 자리에 넣는다. */
+export async function lineOf(page: Page, needle: string, nth = 0): Promise<string> {
+  return paperSvg(page).evaluate(
+    (el, a) => {
+      const svg = el.isConnected ? el : document.querySelector(a.sel);
+      if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
+      const all = [...svg.querySelectorAll('text'), ...document.querySelectorAll('.overlay .preview')].map((t) => ({ t: t.textContent ?? '', r: t.getBoundingClientRect() }));
+      const at = all.filter((o) => o.t === a.needle)[a.nth]?.r;
+      if (!at) return '';
+      return all.filter((o) => o.r.top < at.bottom && o.r.bottom > at.top).sort((x, y) => x.r.left - y.r.left).map((o) => o.t).join('').replace(/\s/g, '');
+    },
+    { needle, nth, sel: paperSel(0) },
+  );
+}
+
 /** 편집 요청이 모두 끝나고 쪽 그림이 따라올 때까지(미리 보이는 글이 비고 문서 상태가 바뀌지 않는 때). */
 export async function settled(page: Page): Promise<void> {
   await expect(page.locator('.overlay .preview')).toHaveCount(0);

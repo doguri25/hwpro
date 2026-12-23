@@ -782,8 +782,8 @@ pub enum EditCmd {
         #[serde(rename = "field")]
         kind: ZoneField,
     },
-    // ---- 각주(N6 ②, 본문 문단만) ----
-    /// `at`(본문)의 커서 자리에 각주를 하나 넣는다. 혼자 온다. 답의 커서는 그 각주의 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`와
+    // ---- 각주(N6 ②, 본문과 본문 표의 칸) ----
+    /// `at`(본문이나 칸)의 커서 자리에 각주를 하나 넣는다. 혼자 온다. 답의 커서는 그 각주의 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`와
     /// 같다. 같은 구역의 뒤 번호와, 이어 세는 뒤 구역의 번호가 함께 바뀐다. 넣을 수 없는 까닭은 `FormatState.no_note`가 먼저 말한다.
     #[serde(rename_all = "camelCase")]
     MakeNote {
@@ -791,7 +791,7 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<u32>,
     },
-    /// 각주 하나를 통째로 지운다. 혼자 온다. `at`이 각주 안이면 그 각주이고, 본문이면 `at`에 달린 각주 `control`(그 문단의 컨트롤
+    /// 각주 하나를 통째로 지운다. 혼자 온다. `at`이 각주 안이면 그 각주이고, 본문이나 칸이면 `at`에 달린 각주 `control`(그 문단의 컨트롤
     /// 순번)이다. 답의 커서는 번호가 있던 자리다.
     #[serde(rename_all = "camelCase")]
     DropNote {
@@ -799,16 +799,16 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<u32>,
     },
-    /// `at`(본문)에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다. 번호는 `offset`에 들지 않아 `InsertText`는 늘 번호 앞에 넣는다.
+    /// `at`(본문이나 칸)에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다. 번호는 `offset`에 들지 않아 `InsertText`는 늘 번호 앞에 넣는다.
     #[serde(rename_all = "camelCase")]
     InsertTextAfter { at: TextPos, control: u32, text: String },
 }
 
-/// 각주를 넣거나(본문) 지울(각주 안) 수 없는 까닭(`FormatState.no_note`).
+/// 각주를 넣거나(본문이나 칸) 지울(각주 안) 수 없는 까닭(`FormatState.no_note`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoNote {
-    /// 표 칸이나 머리말·꼬리말 안이다.
+    /// 칸 안의 표, 다단이 있는 구역의 칸, 머리말·꼬리말 안이다.
     Place,
     /// 그 문단이 통째로 열려 있지 않다(보기만 하는 문서도).
     Locked,

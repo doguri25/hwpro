@@ -2,7 +2,7 @@
 //! `cargo test -p bitgeul-core --all-features --test note_make`
 //!
 //! 저장은 제품과 같은 길이다(내보내기 → 병합 → 단위 검사 → 검증). 화면은 저장본을 막 연 화면과 그림째 견준다.
-//! 각주 안의 글 고치기는 `tests/zone_note.rs`에 있다. 표본은 `zone_measure`의 `note_makes`가 잰다.
+//! 각주 안의 글 고치기는 `tests/zone_note.rs`에, 표 칸의 각주는 `tests/cell_note.rs`에 있다. 표본은 `zone_measure`의 `note_makes`가 잰다.
 #![cfg(feature = "testkit")]
 
 use std::io::Cursor;
@@ -430,7 +430,7 @@ fn places_without_notes_are_told_before_and_refused() {
     let state = |e: &mut DocEngine, at: &TextPos| e.format_state(at, at).expect("모양").no_note;
     for hwpx in FORMATS {
         let o = zone_fixture(hwpx);
-        for spot in [ZoneSpot::Cell, ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::Endnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell] {
+        for spot in [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::Endnote, ZoneSpot::TableInHeader] {
             let what = format!("hwpx={hwpx} {spot:?}");
             let mut e = open(&o);
             let at = spot.find(e.core_for_test());

@@ -2,7 +2,7 @@
 // 각주의 글자와 문단 모양(N6 ③): 글쇠·글자 도구·입력 막대로 바꾸고 저장된 파일을 새로 열어 값을 읽는다.
 // 각주 넣기와 지우기(N6 ②): `/각주`로 넣어 쓰고 번호 뒤에 이어 쓰고, 번호 뒤 Backspace와 띠의 단추로 지운다.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperSvg, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, lineOf, notice, openForEdit, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
 import type { FormatState } from '../src/lib/protocol';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
@@ -207,21 +207,6 @@ test('hwpx: 새로 넣은 각주에서 굵게를 켜고 치면 그 글만 굵고
   await openForEdit(page, theme, path);
   await expect.poll(() => flat(page)).toBe(seen);
 });
-
-/** `needle` 글자가 놓인 줄의 글(각주 번호까지)을 왼쪽부터 읽는다. 느린 기계에서 덧그림으로 보이는 조합 글도 그 자리에 넣는다. */
-async function lineOf(page: Page, needle: string): Promise<string> {
-  return paperSvg(page).evaluate(
-    (el, a) => {
-      const svg = el.isConnected ? el : document.querySelector(a.sel);
-      if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
-      const all = [...svg.querySelectorAll('text'), ...document.querySelectorAll('.overlay .preview')].map((t) => ({ t: t.textContent ?? '', r: t.getBoundingClientRect() }));
-      const at = all.find((o) => o.t === a.needle)?.r;
-      if (!at) return '';
-      return all.filter((o) => o.r.top < at.bottom && o.r.bottom > at.top).sort((x, y) => x.r.left - y.r.left).map((o) => o.t).join('').replace(/\s/g, '');
-    },
-    { needle, sel: paperSel(0) },
-  );
-}
 
 test('/각주로 넣고 쓴 뒤 Esc로 나와 이어 치면 번호 뒤에 들어가고, 저장본을 다시 열어도 그 차례다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'edit-footnote.hwp', 'note-make');

@@ -429,17 +429,15 @@ fn the_other_section_stays() {
     }
 }
 
-/// 표 칸 안 각주와 미주는 거절되고, 잠긴 문단의 각주는 잠겼다고 답한다. 문서는 그대로다.
+/// 미주는 거절되고, 잠긴 문단의 각주는 잠겼다고 답한다. 문서는 그대로다.
 #[test]
 fn places_that_stay_closed() {
     for hwpx in FORMATS {
         let o = zone_fixture(hwpx);
         let mut e = open(&o);
-        for spot in [ZoneSpot::NoteInCell, ZoneSpot::Endnote] {
-            let at = TextPos { offset: 2, ..spot.find(e.core_for_test()) };
-            assert_eq!(code(e.apply(&[insert(at.clone(), "가")], 0)), ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
-            assert_eq!(code(e.compose(&at, "ㄱ")), ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
-        }
+        let at = TextPos { offset: 2, ..ZoneSpot::Endnote.find(e.core_for_test()) };
+        assert_eq!(code(e.apply(&[insert(at.clone(), "가")], 0)), ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
+        assert_eq!(code(e.compose(&at, "ㄱ")), ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
         assert!(save(&mut e) == o, "hwpx={hwpx}");
 
         let o = lock_paras(three(hwpx), hwpx, |k| k == HOSTS[1] as usize);

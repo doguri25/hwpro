@@ -385,7 +385,7 @@ pub fn pair(para: &Node, model: &ParaShape) -> PairPara {
         .enumerate()
         .filter_map(|(k, c)| match c {
             CtrlShape::Table { cells } => Some((k, cells)),
-            CtrlShape::HeadFoot { .. } | CtrlShape::Other => None,
+            CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Other => None,
         })
         .collect();
     if tree_tables.len() != model_tables.len() {

@@ -12,6 +12,8 @@
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `margin_cells`·`margin_cell_long`·`margin_cell_formats`: 머리말·꼬리말에 바로 놓인 표마다 글이 있는 첫 칸에 글자 하나를, 따로 줄이
 //!   느는 긴 글과 새 문단 둘을 넣고, 따로 글을 크고 굵고 오른쪽으로 한다. `zone_edits`와 같은 것을 본다(14절).
+//! - `cell_notes`·`cell_note_long`·`cell_note_formats`: 표 칸에 달린 각주마다(문서마다 앞 여덟) 글자 하나를, 따로 긴 글과 새 문단을 넣고,
+//!   따로 크고 붉고 가운데로 한다. 누르면 그 각주로 가는지도 본다. `cell_note_makes`는 그 칸에 각주를 넣고 지운다(15절).
 //! - `note_edits`: 문서마다 첫 각주에 글자 하나를, 따로 긴 글을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 그 각주를 누르면 그
 //!   자리로 가는지, 글자 하나를 넣은 뒤 그 쪽 각주들의 번호와 글이 제 모양으로 남는지도 본다(N6 ①).
 //! - `note_formats`: 문서마다 첫 각주의 첫 문단을 굵게 하고, 따로 크고 붉고 가운데로 하고, 따로 글자 하나를 넣어 굵고 크게 한다(N6 ③).
@@ -992,6 +994,8 @@ struct Edited {
     hosts: usize,
     /// 고치기 전과 고친 뒤 앞 40쪽에 그려진 글자 수.
     glyphs: (usize, usize),
+    /// 앞 40쪽의 개체나 글자가 줄었을 때 모든 쪽에서 다시 센 고치기 전과 고친 뒤의 (개체, 글자). 뒤로 밀린 것과 사라진 것을 가른다.
+    whole: Option<[(usize, usize); 2]>,
     /// 저장본에서 자기 바이트가 받은 것과 달라진 마디(문단, 칸 머리, 표 머리)의 종류와 수. 고친 문단도 센다.
     nodes: BTreeMap<String, usize>,
 }
@@ -999,6 +1003,13 @@ struct Edited {
 /// 앞 40쪽에 그려진 글자 수.
 fn glyphs(e: &DocEngine) -> usize {
     shown(e).1.iter().flatten().map(|g| g.0.chars().count()).sum()
+}
+
+/// 모든 쪽에 그려진 글자 수.
+fn whole_glyphs(e: &DocEngine) -> usize {
+    let core = e.core_for_test();
+    let page = |p| core.render_page_svg_native(p).unwrap_or_default().split("<text ").skip(1).filter_map(glyph).map(|g| g.0.chars().count()).sum::<usize>();
+    (0..core.page_count()).map(page).sum()
 }
 
 /// 두 단위의 나무를 나란히 걸으며 자기 바이트가 다른 마디를 센다. 자식 수가 다르면 하나로 세고 더 내려가지 않는다.
@@ -1113,6 +1124,10 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
         return Some(out);
     }
     (out.objects.1, out.glyphs.1) = (objects(&e), glyphs(&e));
+    if out.objects.1 < out.objects.0 || out.glyphs.1 < out.glyphs.0 {
+        let all = |e: &DocEngine| (whole_objects(e), whole_glyphs(e));
+        out.whole = Some([all(&open(o)?), all(&e)]);
+    }
     let saved = match save(&mut e) {
         Ok(x) => x,
         Err(_) => {
@@ -1289,6 +1304,8 @@ fn print_docs(part: &str, docs: &[(usize, Edited)]) {
     eprintln!("  표·그림을 품은 문단을 고친 것 {}, 고친 뒤 화면의 개체가 준 문서(번호, 앞, 뒤) {fewer:?}", sum(|d| d.hosts));
     let lost: Vec<_> = docs.iter().filter(|(_, d)| d.glyphs.1 < d.glyphs.0).map(|(i, d)| (*i, d.glyphs.0, d.glyphs.1)).collect();
     eprintln!("  고친 뒤 화면의 글자가 준 문서(번호, 앞, 뒤) {lost:?}");
+    let whole: Vec<_> = docs.iter().filter_map(|(i, d)| d.whole.map(|w| (*i, w))).collect();
+    eprintln!("  그 문서들을 모든 쪽에서 다시 센 것(번호, [앞, 뒤]의 (개체, 글자)) {whole:?}");
     let mut nodes: BTreeMap<&str, usize> = BTreeMap::new();
     docs.iter().flat_map(|(_, d)| &d.nodes).for_each(|(k, n)| *nodes.entry(k).or_default() += n);
     eprintln!("  저장본에서 달라진 마디:");
@@ -1381,6 +1398,106 @@ fn first_note(e: &mut DocEngine) -> Vec<Spot> {
     let Some(end) = at else { return Vec::new() };
     let start = e.move_caret(&end, Motion::DocStart, None).map(|m| m.pos).unwrap_or(end.clone());
     vec![(start, end)]
+}
+
+// ---- 표 칸의 각주 ----
+
+/// 표 칸(안쪽 표의 칸까지)에 달린 각주마다 글이 있는 첫 문단(없으면 첫 문단), 문서마다 앞 여덟. 처음은 번호 바로 뒤다.
+fn cell_note_spots(e: &mut DocEngine) -> Vec<Spot> {
+    fn walk(paras: &[Paragraph], at: &TextPos, out: &mut Vec<TextPos>) {
+        for (p, para) in paras.iter().enumerate() {
+            let mut here = at.clone();
+            match here.cell.last_mut() {
+                Some(last) => last.para = p as u32,
+                None => here.para = p as u32,
+            }
+            for (c, x) in para.controls.iter().enumerate() {
+                let with = |cell: usize, para: usize, offset: usize| {
+                    let mut to = TextPos { offset: offset as u32, ..here.clone() };
+                    to.cell.push(CellStep { control: c as u32, cell: cell as u32, para: para as u32 });
+                    to
+                };
+                match x {
+                    Control::Table(t) => t.cells.iter().enumerate().for_each(|(k, cell)| walk(&cell.paragraphs, &with(k, 0, 0), out)),
+                    Control::Footnote(n) if !here.cell.is_empty() => {
+                        let i = n.paragraphs.iter().position(|q| !q.text.trim().is_empty()).unwrap_or(0);
+                        out.extend(n.paragraphs.get(i).map(|q| with(0, i, q.text.chars().count())));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut ends = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        walk(&sec.paragraphs, &TextPos { section: s as u32, para: 0, offset: 0, cell: vec![] }, &mut ends);
+    }
+    let first = |e: &mut DocEngine, end: &TextPos| {
+        let top = e.move_caret(end, Motion::DocStart, None).map(|m| m.pos).ok()?;
+        Some(if top.cell == end.cell { top } else { TextPos { offset: 0, ..end.clone() } })
+    };
+    ends.into_iter().take(8).map(|end| (first(e, &end).unwrap_or(end.clone()), end)).collect()
+}
+
+/// 칸에 달린 각주를 눌러 본 결과와 고친 결과.
+struct CellNoted {
+    edited: Edited,
+    /// 커서 네모가 있는 각주, 그 가운데를 눌러 그 각주로 간 것, 본문 번호 뒤에 커서가 서는 것.
+    pressed: (usize, usize, usize),
+}
+
+fn cell_note_doc(o: Vec<u8>, act: fn(TextPos, TextPos) -> Vec<EditCmd>) -> Option<CellNoted> {
+    let mut e = open(&o)?;
+    let mut pressed = (0, 0, 0);
+    for (start, _) in cell_note_spots(&mut e) {
+        let Ok(Some(r)) = e.caret_rect(&start) else { continue };
+        pressed.0 += 1;
+        let hit = e.hit(r.page, r.x + 1.0, r.y + r.height / 2.0);
+        pressed.1 += usize::from(hit.is_ok_and(|h| h.is_some_and(|h| h.pos.para == start.para && h.pos.cell == start.cell)));
+        let (control, host) = (start.cell.last().map(|s| s.control), TextPos { cell: start.cell[..1].to_vec(), ..start });
+        let sec = &e.core_for_test().document().sections[host.section as usize];
+        let Control::Table(t) = &sec.paragraphs[host.para as usize].controls[host.cell[0].control as usize] else { continue };
+        let p = &t.cells[host.cell[0].cell as usize].paragraphs[host.cell[0].para as usize];
+        let offset = p.control_text_positions().get(control? as usize).copied().unwrap_or(0).min(p.text.chars().count()) as u32;
+        let host = TextPos { offset, ..host };
+        let (front, back) = (e.caret_rect(&host).ok().flatten(), e.caret_beside(&host, control).ok().flatten());
+        pressed.2 += usize::from(matches!((front, back), (Some(a), Some(b)) if b.page != a.page || b.x > a.x || b.y > a.y));
+    }
+    Some(CellNoted { edited: edit_spots(&o, cell_note_spots, act)?, pressed })
+}
+
+fn print_cell_notes(what: &str, doc: fn(Vec<u8>, bool) -> Option<CellNoted>) {
+    for (ext, hwpx) in EXTS {
+        eprintln!("== {what}");
+        let docs: Vec<_> = each(ext, hwpx, doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+        let off: Vec<_> = docs.iter().filter(|(_, d)| d.pressed.0 != d.pressed.1 || d.pressed.0 != d.pressed.2).map(|(i, d)| (*i, d.pressed)).collect();
+        eprintln!("  눌러서 못 가거나 번호 뒤에 커서가 없는 문서(번호, 네모, 눌러 감, 번호 뒤) {off:?}");
+        print_docs(ext, &docs.into_iter().map(|(i, d)| (i, d.edited)).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+#[ignore = "칸 각주 표본: release로 --ignored"]
+fn cell_notes() {
+    print_cell_notes("칸 각주에 글자 하나", |o, _| cell_note_doc(o, note_letter));
+}
+
+#[test]
+#[ignore = "칸 각주 표본: release로 --ignored"]
+fn cell_note_long() {
+    print_cell_notes("칸 각주에 긴 글과 새 문단", |o, _| {
+        cell_note_doc(o, |start, end| {
+            let mut cmds = note_long(start, end.clone());
+            cmds.insert(0, EditCmd::SplitParagraph { at: end });
+            cmds
+        })
+    });
+}
+
+#[test]
+#[ignore = "칸 각주 표본: release로 --ignored"]
+fn cell_note_formats() {
+    print_cell_notes("칸 각주를 크고 붉고 가운데로", |o, _| cell_note_doc(o, note_big));
 }
 
 /// 그 쪽에서 `top`부터 아래의 글자들: (글자, 왼쪽, 위쪽, 크기).
@@ -1598,7 +1715,7 @@ fn note_op(o: &[u8], op: &'static str, at: &TextPos, cmd: EditCmd, letter: bool)
     let mut e = open(o)?;
     let _ = e.ensure_base_for_test();
     let mut out = NoteOp { op, objects: (whole_objects(&e), 0), notes: (note_numbers(e.core_for_test()).len(), 0), ..NoteOp::default() };
-    let host = TextPos { cell: vec![], offset: 0, ..at.clone() };
+    let host = TextPos { offset: 0, ..at.clone() };
     let told = e.format_state(&host, &host).ok().and_then(|f| f.no_note);
     let t = Instant::now();
     let done = one(&mut e, cmd);
@@ -1642,6 +1759,46 @@ fn note_op(o: &[u8], op: &'static str, at: &TextPos, cmd: EditCmd, letter: bool)
     Some(out)
 }
 
+/// 첫 칸 각주(본문 최상위 표)의 바로 앞에 넣기와 그 각주 지우기. 없으면 스무 문서에 하나꼴로 넣을 수 있는 첫 칸(앞 200개)에 넣기.
+fn cell_note_ops(o: Vec<u8>, _hwpx: bool) -> Option<Vec<NoteOp>> {
+    let mut e = open(&o)?;
+    let spot = cell_note_spots(&mut e).into_iter().find(|(a, _)| a.cell.len() == 2);
+    if let Some((inside, _)) = spot {
+        let sec = &e.core_for_test().document().sections[inside.section as usize];
+        let host = inside.cell[0];
+        let Control::Table(t) = &sec.paragraphs[inside.para as usize].controls[host.control as usize] else { return None };
+        let p = &t.cells[host.cell as usize].paragraphs[host.para as usize];
+        let offset = p.control_text_positions()[inside.cell[1].control as usize].min(p.text.chars().count()) as u32;
+        let at = TextPos { offset, cell: vec![host], ..inside.clone() };
+        let make = note_op(&o, "앞에 넣기", &at, EditCmd::MakeNote { at: at.clone(), after: None }, true);
+        let drop = note_op(&o, "지우기", &at, EditCmd::DropNote { at: inside, control: None }, false);
+        return Some(make.into_iter().chain(drop).collect());
+    }
+    if !o.len().is_multiple_of(20) {
+        return None;
+    }
+    let _ = e.ensure_base_for_test();
+    let mut cells = Vec::new();
+    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            for (c, x) in para.controls.iter().enumerate() {
+                let Control::Table(t) = x else { continue };
+                let step = |cell: usize| vec![CellStep { control: c as u32, cell: cell as u32, para: 0 }];
+                cells.extend((0..t.cells.len()).map(|k| TextPos { section: s as u32, para: p as u32, offset: 0, cell: step(k) }));
+            }
+        }
+    }
+    let first = cells.first()?.clone();
+    let at = cells.into_iter().take(200).find(|at| e.format_state(at, at).is_ok_and(|f| f.no_note.is_none())).unwrap_or(first);
+    Some(note_op(&o, "없던 문서에 넣기", &at, EditCmd::MakeNote { at: at.clone(), after: None }, true).into_iter().collect())
+}
+
+#[test]
+#[ignore = "칸 각주 넣기·지우기 표본: release로 --ignored"]
+fn cell_note_makes() {
+    print_ops(cell_note_ops);
+}
+
 /// 각주가 있으면 첫 각주 바로 앞에 넣기와 그 각주 지우기, 없으면 다섯 문서에 하나꼴로 넣을 수 있는 첫 본문 문단(앞 50개)에 넣기.
 fn note_ops(o: Vec<u8>, _hwpx: bool) -> Option<Vec<NoteOp>> {
     let mut e = open(&o)?;
@@ -1668,8 +1825,12 @@ fn note_ops(o: Vec<u8>, _hwpx: bool) -> Option<Vec<NoteOp>> {
 #[test]
 #[ignore = "각주 넣기·지우기 표본: release로 --ignored"]
 fn note_makes() {
+    print_ops(note_ops);
+}
+
+fn print_ops(ops: fn(Vec<u8>, bool) -> Option<Vec<NoteOp>>) {
     for (ext, hwpx) in EXTS {
-        let docs: Vec<(usize, NoteOp)> = each(ext, hwpx, note_ops).into_iter().flat_map(|(i, v)| v.into_iter().flatten().map(move |t| (i, t))).collect();
+        let docs: Vec<(usize, NoteOp)> = each(ext, hwpx, ops).into_iter().flat_map(|(i, v)| v.into_iter().flatten().map(move |t| (i, t))).collect();
         for op in ["앞에 넣기", "지우기", "없던 문서에 넣기"] {
             let v: Vec<&(usize, NoteOp)> = docs.iter().filter(|(_, t)| t.op == op).collect();
             let n = |f: &dyn Fn(&NoteOp) -> bool| v.iter().filter(|(_, t)| f(t)).count();

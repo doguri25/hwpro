@@ -78,6 +78,9 @@ function sameList(a: TextPos, b: TextPos): boolean {
 /** 같은 머리말(꼬리말) 안의 두 자리인가. 그 안의 표 칸도 같은 머리말이다. */
 const sameMargin = (a: TextPos, b: TextPos): boolean => a.section === b.section && a.para === b.para && a.cell[0]?.control === b.cell[0]?.control;
 
+/** 각주 안의 자리에서 그 번호가 달린 문단(본문이나 칸)의 처음. 각주 걸음은 맨 끝에 있다. */
+const noteHost = (p: TextPos): TextPos => ({ ...p, offset: 0, cell: p.cell.slice(0, -1) });
+
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
 
 const sameRect = (a: CaretRect | null, b: CaretRect | null): boolean =>
@@ -348,7 +351,7 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'enterZone', page, which, at, after, done }));
   }
 
-  /** 머리말·꼬리말에서는 들어오기 전 본문 자리로, 각주에서는 그 번호가 달린 본문 자리로 나온다. 본문이면 아무 일도 없다. */
+  /** 머리말·꼬리말에서는 들어오기 전 본문 자리로, 각주에서는 그 번호가 달린 자리(본문이나 표 칸)로 나온다. 본문이면 아무 일도 없다. */
   leaveZone(): Promise<void> {
     if (this.disposed) return Promise.resolve();
     return new Promise((done) => this.dispatch({ kind: 'leaveZone', done }));
@@ -381,7 +384,7 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'note', act: 'make', done }));
   }
 
-  /** 들어가 있는 각주를 지우고 본문의 번호가 있던 자리에 선다(띠의 단추, 막대 `/각주지우기`). 각주 밖이면 까닭을 알리고 false. */
+  /** 들어가 있는 각주를 지우고 번호가 있던 자리에 선다(띠의 단추, 막대 `/각주지우기`). 각주 밖이면 까닭을 알리고 false. */
   dropNote(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
     return new Promise((done) => this.dispatch({ kind: 'note', act: 'drop', done }));
@@ -843,16 +846,16 @@ export class EditorSession {
     if (this.made?.both) this.made.split = !!z.oddEven;
   }
 
-  /** 각주에 막 들어섰으면 나올 자리를 묻는다: 본문에서 각주까지 고르면 핵심부가 그 번호가 달린 자리에서 자른다. */
+  /** 각주에 막 들어섰으면 나올 자리를 묻는다: 번호가 달린 문단(본문이나 칸)에서 각주까지 고르면 핵심부가 그 번호 자리에서 자른다. */
   private async syncNote(c: Caret, stale: boolean): Promise<void> {
     this.zoneInfo = null;
     if (!stale && this.note && sameList(this.note, c.pos)) return;
-    const host = { section: c.pos.section, para: c.pos.para, offset: 0, cell: [] };
+    const host = noteHost(c.pos);
     const s = await this.backend.docSelect(this.docId, host, c.pos).catch(() => null);
     if (this.disposed || this.caret !== c) return;
     this.note = c.pos;
     this.back = s?.focus ?? host;
-    this.backAfter = c.pos.cell[0].control;
+    this.backAfter = c.pos.cell[c.pos.cell.length - 1].control;
     this.noteShut = null;
   }
 
@@ -864,7 +867,7 @@ export class EditorSession {
     if (this.note === note) this.noteShut = why;
   }
 
-  /** 본문 `at`의 문단에 각주를 넣거나 지울 수 없는 까닭. 할 수 있거나 못 물으면 null(명령이 답한다). */
+  /** `at`의 문단(본문이나 칸)에 각주를 넣거나 지울 수 없는 까닭. 할 수 있거나 못 물으면 null(명령이 답한다). */
   private whyNot(at: TextPos): Promise<NoNote | null> {
     return this.backend.docFormat(this.docId, at, at).then((f) => f.noNote ?? null, () => null);
   }
@@ -874,7 +877,8 @@ export class EditorSession {
     if (!this.back) return;
     const { back, backAfter } = this;
     this.back = shiftControls(back, host, from, n);
-    if (backAfter !== undefined) this.backAfter = shiftControls({ ...back, cell: [{ control: backAfter, cell: 0, para: 0 }] }, host, from, n).cell[0].control;
+    // 칸에 달린 각주의 순번은 그 칸 문단의 것이라 본문 문단의 컨트롤이 늘고 줄어도 그대로다.
+    if (backAfter !== undefined && back.cell.length === 0) this.backAfter = shiftControls({ ...back, cell: [{ control: backAfter, cell: 0, para: 0 }] }, host, from, n).cell[0].control;
   }
 
   /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
@@ -1445,7 +1449,7 @@ export class EditorSession {
     const sel = this.selRange();
     const at = sel?.to ?? this.here();
     const after = sel ? this.sideOf(at) : this.hereAfter();
-    const why = z ? null : at.cell.length > 0 ? 'place' : await this.whyNot(at);
+    const why = z ? null : await this.whyNot(at);
     if (this.disposed) return false;
     if (z || why) {
       this.onNote?.(z === 'footnote' ? NOTE_TEXT.inNote : z ? NOTE_TEXT.inMargin : NOTE_TEXT.cannotMake[why!]);
@@ -1464,15 +1468,15 @@ export class EditorSession {
       this.onNote?.(NOTE_TEXT.outside);
       return false;
     }
-    return this.dropAt({ kind: 'DropNote', at: c.pos }, { ...c.pos, offset: 0, cell: [] });
+    return this.dropAt({ kind: 'DropNote', at: c.pos }, noteHost(c.pos));
   }
 
-  /** 본문에서 번호를 지웠다: 각주가 함께 사라진다. */
+  /** 번호 뒤에서 번호를 지웠다: 각주가 함께 사라진다. */
   private async cutNote(at: TextPos, control: number): Promise<void> {
     await this.dropAt({ kind: 'DropNote', at, control }, at);
   }
 
-  /** 각주 하나를 지우고 알린다. 지울 수 없으면 지우기 전에 까닭을 알리고 false. `host`는 번호가 달린 본문 문단의 자리. */
+  /** 각주 하나를 지우고 알린다. 지울 수 없으면 지우기 전에 까닭을 알리고 false. `host`는 번호가 달린 문단의 자리. */
   private async dropAt(cmd: EditCmd, host: TextPos): Promise<boolean> {
     const why = await this.whyNot(host);
     if (why) {

@@ -1,7 +1,7 @@
 // 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)과 각주(N6 ①)의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
 import type { Caret, CaretZone, MarginKind, NoNote, ZoneInfo } from '../protocol';
 
-/** 커서가 표 칸 안인가. 머리말·꼬리말·각주 자리도 `cell`이 한 걸음 있어 `cell`만으로는 표 칸과 가를 수 없다. */
+/** 커서가 표 칸 안인가. 머리말·꼬리말·각주 자리에도 `cell`에 걸음이 있어 `cell`만으로는 표 칸과 가를 수 없다. */
 export const inTableCell = (c: Caret | null | undefined): boolean => !!c && !c.zone && c.pos.cell.length > 0;
 
 /** 커서가 머리말·꼬리말에 놓인 표의 칸 안인가: 머리말 걸음 뒤에 표 걸음이 하나 더 있다. */
@@ -73,11 +73,11 @@ export const NOTE_TEXT = {
   drop: '지우기',
   dropLabel: '이 각주 지우기',
   dropped: '각주를 지웠습니다. Ctrl+Z로 되돌립니다.',
-  outside: '각주에 들어간 뒤에 지울 수 있습니다. 본문에서는 번호 바로 뒤에서 지웁니다.',
+  outside: '각주에 들어간 뒤에 지울 수 있습니다. 밖에서는 번호 바로 뒤에서 지웁니다.',
   inNote: '각주 안에는 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   inMargin: '머리말·꼬리말에는 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   cannotMake: {
-    place: '표 칸이나 글상자에는 아직 각주를 넣을 수 없습니다. 본문에 커서를 두고 넣으세요.',
+    place: '여기에는 아직 각주를 넣을 수 없습니다. 본문에 커서를 두고 넣으세요.',
     locked: '원본 서식을 지키려고 이 문단에는 각주를 넣을 수 없습니다.',
     numbers: '각주 번호를 다르게 매긴 문서라 각주를 넣을 수 없습니다.',
   } satisfies Record<NoNote, string>,

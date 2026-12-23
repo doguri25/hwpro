@@ -6,6 +6,7 @@
 //! - 번호는 여기서 센다(`counted`): 이어 세기, 구역마다·쪽마다 새로 세기, 시작 번호, 새 번호 컨트롤. 받은 파일의 번호가 우리가
 //!   세는 것과 다른 문서(`counts`)에서는 넣지도 지우지도 않는다. 그런 문서에서 다시 세면 손대지 않은 번호까지 달라진다.
 //! - 번호는 글자로 세지 않아 번호 앞뒤의 `offset`이 같다. 앞에 넣는 것은 `InsertText`, 뒤에 넣는 것은 `InsertTextAfter`다.
+//! - 표 칸(본문 최상위 표, 한 겹)에서도 같다(15절). 칸이 든 최상위 문단이 통째로 열려 있어야 넣고 지운다.
 //! - 되돌리기는 명령 전 문서 사본이다. 번호가 바뀔 수 있는 뒤 구역(`reach`)의 지도까지 함께 잡는다.
 
 use rhwp::model::control::{AutoNumber, AutoNumberType, Bookmark, Control};
@@ -22,7 +23,7 @@ use super::page_break::with_snapshot_of;
 use super::picture::{visit_held, Held};
 use super::place::page_range;
 use super::zone::{self, Zone};
-use super::zone_make::{close_slot, open_slot, para_mut, slot_of, text_end, SLOT};
+use super::zone_make::{close_slot, open_slot, slot_of, text_end, SLOT};
 use super::{zone_edit, DocEngine};
 use crate::preserve::PreserveBase;
 use crate::protocol::{CellStep, EditCmd, EditResult, NoNote, TextPos};
@@ -127,10 +128,22 @@ impl NoteAt {
     }
 }
 
-/// 본문 `pos`에 달린 각주들(그 문단의 컨트롤 순번, 차례대로). 본문이 아니거나 없는 자리면 비었다.
+/// 각주를 달 수 있는 자리(`zone::holds_notes`)의 문단.
+fn host<'a>(core: &'a DocumentCore, pos: &TextPos) -> Option<&'a Paragraph> {
+    let at = pos.cell.last().map_or(pos.para, |s| s.para);
+    zone::paragraphs(core, pos).ok().filter(|_| zone::holds_notes(core, pos))?.get(at as usize)
+}
+
+fn host_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
+    let bad = EngineError::bad_position;
+    let section = core.document_mut().sections.get_mut(pos.section as usize).ok_or_else(bad)?;
+    let (paras, at) = zone_edit::walk_mut(&mut section.paragraphs, pos.para, &pos.cell).ok_or_else(bad)?;
+    paras.get_mut(at as usize).ok_or_else(bad)
+}
+
+/// 본문이나 표 칸의 `pos`에 달린 각주들(그 문단의 컨트롤 순번, 차례대로). 그 밖이거나 없는 자리면 비었다.
 pub(crate) fn notes_at(core: &DocumentCore, pos: &TextPos) -> Vec<u32> {
-    let para = core.document().sections.get(pos.section as usize).and_then(|s| s.paragraphs.get(pos.para as usize));
-    let Some(p) = para.filter(|_| pos.cell.is_empty()) else { return Vec::new() };
+    let Some(p) = host(core, pos) else { return Vec::new() };
     let len = p.text.chars().count();
     let here = |(i, (c, at)): (usize, (&Control, usize))| {
         (matches!(c, Control::Footnote(_)) && at.min(len) == pos.offset as usize).then_some(i as u32)
@@ -456,47 +469,52 @@ fn slot_for(p: &Paragraph, offset: usize, after: Option<usize>) -> Result<(usize
 }
 
 /// 품은 문단의 줄을 다시 잰다(글은 그대로).
-fn reflow(core: &mut DocumentCore, s: u32, p: u32) -> Result<(), EngineError> {
-    core.delete_text_native(s as usize, p as usize, 0, 0).map(drop).map_err(failed("각주: 줄 다시 재기"))
+fn reflow(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+    let (s, p) = (at.section as usize, at.para as usize);
+    if at.cell.is_empty() { core.delete_text_native(s, p, 0, 0) } else { core.delete_text_in_cell_by_path(s, p, &zone_edit::path_of(at), 0, 0) }
+        .map(drop)
+        .map_err(failed("각주: 줄 다시 재기"))
 }
 
 /// 각주의 첫 문단에서 글이 시작하는 자리.
 fn head(core: &DocumentCore, at: &TextPos, control: u32) -> TextPos {
-    let pos = TextPos { offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }], ..*at };
+    let mut pos = TextPos { offset: 0, ..at.clone() };
+    pos.cell.push(CellStep { control, cell: 0, para: 0 });
     TextPos { offset: zone::floor(core, &pos), ..pos }
 }
 
-/// 명령이 가리키는 각주: (품은 문단의 글 자리, 컨트롤 순번). 본문에 달린 각주가 아니면 `BAD_POSITION`.
+/// 명령이 가리키는 각주: (품은 문단의 글 자리, 컨트롤 순번). 본문이나 표 칸에 달린 각주가 아니면 `BAD_POSITION`.
 fn pointed(core: &DocumentCore, at: &TextPos, control: Option<u32>) -> Result<(TextPos, u32), EngineError> {
     let bad = EngineError::bad_position;
-    let (body, i) = match at.cell.as_slice() {
-        [] => (at.clone(), control.ok_or_else(bad)?),
-        [step] => {
-            let p = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize)).ok_or_else(bad)?;
-            let offset = positions_of(p).get(step.control as usize).copied().ok_or_else(bad)?;
-            (TextPos { offset: offset.min(p.text.chars().count()) as u32, cell: vec![], ..*at }, step.control)
-        }
-        _ => return Err(bad()),
+    let mut on = at.clone();
+    let i = if zone::zone_of(core, at).is_ok_and(Zone::is_footnote) {
+        let i = on.cell.pop().ok_or_else(bad)?.control;
+        let p = host(core, &on).ok_or_else(bad)?;
+        on.offset = positions_of(p).get(i as usize).copied().ok_or_else(bad)?.min(p.text.chars().count()) as u32;
+        i
+    } else {
+        control.ok_or_else(bad)?
     };
-    if notes_at(core, &body).contains(&i) { Ok((body, i)) } else { Err(bad()) }
+    if notes_at(core, &on).contains(&i) { Ok((on, i)) } else { Err(bad()) }
 }
 
 // ---- 명령 ----
 
-/// 되돌린 뒤 커서가 번호 뒤에 서야 하는가: 명령을 부를 때 커서가 섰던 자리의 `Caret.after`.
-pub(crate) fn after_before(cmd: &EditCmd) -> Option<u32> {
-    match cmd {
+/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 명령을 부를 때 커서가 섰던 자리의 `Caret.after`.
+pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, caret: &TextPos) -> Option<u32> {
+    let after = match cmd {
         EditCmd::MakeNote { after, .. } => *after,
-        EditCmd::DropNote { at, control } if at.cell.is_empty() => *control,
+        EditCmd::DropNote { control, .. } => *control,
         EditCmd::InsertTextAfter { control, .. } => Some(*control),
         _ => None,
-    }
+    };
+    after.filter(|k| notes_at(core, caret).contains(k))
 }
 
-/// 명령을 한 뒤 본문 커서(`caret`)의 `Caret.after`: 지운 각주 앞에 다른 각주가 같은 자리에 남았으면 그 뒤다.
+/// 명령을 한 뒤 본문이나 칸의 커서(`caret`)의 `Caret.after`: 지운 각주 앞에 다른 각주가 같은 자리에 남았으면 그 뒤다.
 pub(crate) fn after_done(core: &DocumentCore, cmd: &EditCmd, caret: &TextPos) -> Option<u32> {
     let EditCmd::DropNote { at, control } = cmd else { return None };
-    let gone = at.cell.first().map(|s| s.control).or(*control)?;
+    let gone = at.cell.get(caret.cell.len()).map(|s| s.control).or(*control)?;
     notes_at(core, caret).into_iter().rfind(|i| *i < gone)
 }
 
@@ -509,44 +527,52 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         edit::touch(core, journal, s)?;
         // 컨트롤 순번이 밀리므로 그 문단이 품은 칸 목록 지도를 버린다. 통째로 열린 문단이라 저장은 이 지도를 읽지 않는다.
         journal.forget_cell_lists(s, p);
-        let caret = match cmd {
+        // (커서, 각주가 달린 자리, 그 문단의 줄 수)
+        let (caret, at, lines) = match cmd {
             EditCmd::MakeNote { at, after } => {
-                let host = para_mut(core, s, p)?.clone();
+                let host = host_mut(core, at)?.clone();
                 let (i, raw) = slot_for(&host, at.offset as usize, after.map(|k| k as usize))?;
                 let note = blank(core, s as usize, &host, at.offset as usize);
-                let live = para_mut(core, s, p)?;
+                let live = host_mut(core, at)?;
                 open_slot(live, i, raw, Control::Footnote(Box::new(note)));
                 live.control_mask |= HAS_NOTE;
                 let caret = head(core, at, i as u32);
                 zone_edit::insert(core, &caret, "")?;
-                caret
+                (caret, at.clone(), host.line_segs.len())
             }
             EditCmd::DropNote { at, control } => {
                 let (body, i) = pointed(core, at, *control)?;
-                let live = para_mut(core, s, p)?;
+                let live = host_mut(core, &body)?;
+                let lines = live.line_segs.len();
                 close_slot(live, i as usize);
                 if !live.controls.iter().any(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_))) {
                     live.control_mask &= !HAS_NOTE;
                 }
-                body
+                (body.clone(), body, lines)
             }
             _ => return Err(EngineError::bad_position()),
         };
-        reflow(core, s, p)?;
+        reflow(core, &at)?;
+        if !at.cell.is_empty() && host(core, &at).is_some_and(|p| p.line_segs.len() != lines) {
+            // 칸의 줄이 늘거나 줄면 rhwp가 글자처럼 취급하는 표와 그 줄의 높이를 배치를 끝낼 때 맞춘다. 고친 문단만 바뀌었을 때만
+            // 하므로, 구역을 통째로 다시 조판하는 번호 매기기보다 먼저 끝낸다.
+            core.end_batch_native().map_err(failed("각주: 표 높이"))?;
+            core.begin_batch_native().map_err(failed("각주: 표 높이"))?;
+        }
         renumber(core, journal, &reach)?;
         Ok(caret)
     })?;
     Ok(Applied { forward: cmd.clone(), undo, caret })
 }
 
-/// 본문 `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(조합도 이것을 부른다). rhwp의 넣기는 그 자리의 첫 개체 앞에 넣으므로,
+/// 본문이나 표 칸의 `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(조합도 이것을 부른다). rhwp의 넣기는 그 자리의 첫 개체 앞에 넣으므로,
 /// 넣는 동안만 그 각주까지의 개체를 자리만 차지하는 컨트롤로 바꿔 둔다. 뜻대로 되지 않으면 문단을 되살리고 오류로 답한다.
 pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, text: &str) -> Result<(), EngineError> {
     if text.is_empty() {
         return Ok(());
     }
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
-    let para = para_mut(core, at.section, at.para)?;
+    let para = host_mut(core, at)?;
     let saved = para.clone();
     let len = para.text.chars().count();
     let here: Vec<usize> = positions_of(para).into_iter().take(control as usize + 1).enumerate().filter(|x| x.1.min(len) == o).map(|x| x.0).collect();
@@ -556,8 +582,13 @@ pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, tex
     }
     // 글 끝에서는 뒤에 늘어선 컨트롤 수만큼 더한 자리가 그것들의 뒤다. 글이 없으면 rhwp가 스스로 그 뒤에 넣는다.
     let to = if o == len && len > 0 { len + here.len() } else { o };
-    let put = core.insert_text_native(s, p, to, text).map(drop).map_err(failed("각주 번호 뒤 넣기"));
-    let para = para_mut(core, at.section, at.para)?;
+    let put = if at.cell.is_empty() {
+        core.insert_text_native(s, p, to, text)
+    } else {
+        core.insert_text_in_cell_by_path(s, p, &zone_edit::path_of(at), to, text)
+    };
+    let put = put.map(drop).map_err(failed("각주 번호 뒤 넣기"));
+    let para = host_mut(core, at)?;
     hidden.into_iter().for_each(|(i, c)| para.controls[i] = c);
     let n = text.chars().count();
     let right = put.is_ok()
@@ -566,24 +597,28 @@ pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, tex
         && para.text.chars().skip(o).take(n).eq(text.chars())
         && para.text.chars().count() == len + n;
     if right {
-        return reflow(core, at.section, at.para);
+        return reflow(core, at);
     }
     *para = saved;
     core.refresh_section_native(s).map_err(failed("각주 번호 뒤 넣기: 되살리기"))?;
     put.and_then(|()| Err(EngineError::edit_failed("각주 번호 뒤 넣기: 자리가 맞지 않음")))
 }
 
-/// `InsertTextAfter`의 자리가 맞는가: 본문이고 그 자리에 달린 각주여야 한다.
+/// `InsertTextAfter`의 자리가 맞는가: 본문이나 표 칸이고 그 자리에 달린 각주여야 한다.
 pub(crate) fn check_after(core: &DocumentCore, at: &TextPos, control: u32) -> Result<(), EngineError> {
-    pointed(core, at, Some(control)).and_then(|_| if at.cell.is_empty() { Ok(()) } else { Err(EngineError::bad_position()) })
+    if notes_at(core, at).contains(&control) { Ok(()) } else { Err(EngineError::bad_position()) }
 }
 
 /// 문서에 맞는 명령인가(`edit::validate`가 자리의 종류를 본 뒤).
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     match cmd {
         EditCmd::MakeNote { at, after } => {
-            let p = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize));
-            let p = p.filter(|p| at.offset as usize <= p.text.chars().count()).ok_or_else(EngineError::bad_position)?;
+            // 없는 자리가 아니라 각주를 달지 않는 자리면(안쪽 표의 칸 따위) 그렇게 답한다.
+            zone::zone_of(core, at)?;
+            let p = host(core, at).ok_or_else(EngineError::zone_unsupported)?;
+            if at.offset as usize > p.text.chars().count() {
+                return Err(EngineError::bad_position());
+            }
             slot_for(p, at.offset as usize, after.map(|k| k as usize)).map(drop)
         }
         EditCmd::DropNote { at, control } => pointed(core, at, *control).map(drop),
@@ -594,7 +629,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
 impl DocEngine {
     /// 이 자리에 각주를 넣을(각주 안이면 그 각주를 지울) 수 없는 까닭. 할 수 있으면 `None`.
     pub(crate) fn no_note(&self, base: Option<&PreserveBase>, pos: &TextPos) -> Option<NoNote> {
-        if !matches!(zone::zone_of(&self.core, pos), Ok(Zone::Body | Zone::Footnote)) {
+        if !zone::holds_notes(&self.core, pos) && !zone::zone_of(&self.core, pos).is_ok_and(Zone::is_footnote) {
             return Some(NoNote::Place);
         }
         let Some(base) = base.filter(|b| self.whole_open(b, pos.section, pos.para)) else { return Some(NoNote::Locked) };
@@ -614,8 +649,9 @@ impl DocEngine {
             Some(NoNote::Numbers) => return Err(EngineError::not_editable()),
         }
         if let EditCmd::DropNote { at, control } = cmd {
-            let (_, i) = pointed(&self.core, at, *control)?;
-            self.check_gone(base, &self.core.document().sections[s as usize].paragraphs[p as usize].controls[i as usize])?;
+            let (on, i) = pointed(&self.core, at, *control)?;
+            let note = host(&self.core, &on).and_then(|p| p.controls.get(i as usize)).ok_or_else(EngineError::bad_position)?;
+            self.check_gone(base, note)?;
         }
         self.injected_failure(0)?;
         let reach = reach(&self.core, s);

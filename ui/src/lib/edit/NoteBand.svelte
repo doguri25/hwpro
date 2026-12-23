@@ -36,7 +36,10 @@
   /** 커서가 든 각주(처음 자리)를 글로 적은 것. 각주 밖이면 빈 글. */
   const note = $derived.by(() => {
     const c = editor.caret;
-    return c?.zone === 'footnote' ? JSON.stringify({ ...c.pos, offset: 0, cell: [{ ...c.pos.cell[0], para: 0 }] }) : '';
+    if (c?.zone !== 'footnote') return '';
+    // 각주 걸음은 맨 끝이다: 표 칸에 달린 각주면 그 앞에 칸의 걸음이 있다.
+    const { cell } = c.pos;
+    return JSON.stringify({ ...c.pos, offset: 0, cell: [...cell.slice(0, -1), { ...cell[cell.length - 1], para: 0 }] });
   });
   let shown = $state.raw<{ note: string; marks: NoteMark[] } | null>(null);
 

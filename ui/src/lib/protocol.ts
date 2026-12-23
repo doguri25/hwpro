@@ -119,9 +119,9 @@ export type EditCmd =
   | { kind: 'TableDelete'; table: TableRef }
   | ZoneCmd
   // ---- N6 각주 (`MakeNote`·`DropNote`는 `docEdit`의 cmds에 혼자 온다) ----
-  /** 본문의 커서 자리에 각주를 하나 넣는다. 답의 커서가 그 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`. */
+  /** 본문이나 표 칸의 커서 자리에 각주를 하나 넣는다. 답의 커서가 그 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`. */
   | { kind: 'MakeNote'; at: TextPos; after?: number }
-  /** 각주 하나를 통째로 지운다. `at`이 각주 안이면 그 각주, 본문이면 거기 달린 각주 `control`. */
+  /** 각주 하나를 통째로 지운다. `at`이 각주 안이면 그 각주, 본문이나 표 칸이면 거기 달린 각주 `control`. */
   | { kind: 'DropNote'; at: TextPos; control?: number }
   /** `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(`InsertText`는 늘 번호 앞에 넣는다). */
   | { kind: 'InsertTextAfter'; at: TextPos; control: number; text: string };
@@ -233,7 +233,7 @@ export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' 
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
   /** `Caret.zone`·`Caret.after`와 같다. */
   zone?: CaretZone; after?: number }
-/** 각주를 넣거나 지울 수 없는 까닭: 자리(표 칸·머리말 따위, 각주를 적지 않는 형식), 잠긴 문단, 번호를 다르게 매긴 문서. */
+/** 각주를 넣거나 지울 수 없는 까닭: 자리(칸 안의 표·글상자·머리말 따위, 각주를 적지 않는 형식), 잠긴 문단, 번호를 다르게 매긴 문서. */
 export type NoNote = 'place' | 'locked' | 'numbers';
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }

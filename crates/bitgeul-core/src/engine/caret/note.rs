@@ -24,11 +24,13 @@ use crate::protocol::{Caret, CaretRect, CaretZone, CellStep, Motion, Moved, SelR
 /// 각주가 달린 문단의 쪽에서 이만큼 뒤까지 찾는다(자리가 모자라면 rhwp가 각주를 다음 쪽으로 넘긴다).
 const LATER_PAGES: u32 = 3;
 
-/// 본문 문단에 달린 각주 하나.
+/// 본문 문단이나 본문 최상위 표의 칸 문단에 달린 각주 하나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Note {
     section: u32,
     para: u32,
+    /// 표 칸에 달렸으면 그 칸 문단.
+    cell: Option<CellStep>,
     control: u32,
 }
 
@@ -76,30 +78,47 @@ fn number_end(n: &RenderNode, index: usize) -> Option<(f64, f64, f64)> {
 }
 
 impl Note {
-    /// `pos`가 본문 문단의 각주 자리면 그 각주.
+    /// `pos`가 글을 고칠 수 있는 각주의 자리면 그 각주.
     pub(super) fn of(core: &DocumentCore, pos: &TextPos) -> Option<Note> {
-        matches!(zone::zone_of(core, pos), Ok(Zone::Footnote))
-            .then(|| Note { section: pos.section, para: pos.para, control: pos.cell[0].control })
+        let is = zone::zone_of(core, pos).is_ok_and(Zone::is_footnote);
+        let (note, host) = pos.cell.split_last().filter(|_| is)?;
+        Some(Note { section: pos.section, para: pos.para, cell: host.first().copied(), control: note.control })
+    }
+
+    /// 번호가 달린 문단의 처음.
+    fn host(&self) -> TextPos {
+        TextPos { section: self.section, para: self.para, offset: 0, cell: self.cell.into_iter().collect() }
     }
 
     /// 안쪽 문단 0의 처음(번호 바로 뒤).
     fn start(&self, core: &DocumentCore) -> TextPos {
-        let cell = vec![CellStep { control: self.control, cell: 0, para: 0 }];
-        after_number(core, &TextPos { section: self.section, para: self.para, offset: 0, cell })
+        let mut pos = self.host();
+        pos.cell.push(CellStep { control: self.control, cell: 0, para: 0 });
+        after_number(core, &pos)
     }
 
-    /// 그 쪽 `index`째 각주. 없거나 표 칸·글상자 안의 각주면 None.
+    /// 그 쪽 `index`째 각주. 없거나 글을 고칠 수 없는 각주(글상자, 표 안 표의 칸, 다단 구역의 칸)면 None.
     fn on_page(core: &DocumentCore, page: u32, index: usize) -> Option<Note> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Info {
             section_idx: u32,
             para_idx: u32,
-            control_idx: u32,
-            source_type: String,
+            note_path: Vec<Step>,
+            note_control_idx: u32,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Step {
+            control_index: u32,
+            cell_index: u32,
+            cell_para_index: u32,
         }
         let i: Info = serde_json::from_str(&core.get_page_footnote_info_native(page, index).ok()?).ok()?;
-        (i.source_type == "body").then_some(Note { section: i.section_idx, para: i.para_idx, control: i.control_idx })
+        let mut path: Vec<_> =
+            i.note_path.iter().map(|s| CellStep { control: s.control_index, cell: s.cell_index, para: s.cell_para_index }).collect();
+        path.push(CellStep { control: i.note_control_idx, cell: 0, para: 0 });
+        Note::of(core, &TextPos { section: i.section_idx, para: i.para_idx, offset: 0, cell: path })
     }
 
     /// 이 각주가 `page`에서 몇째인가(단을 넘어 이어지면 여럿).
@@ -126,12 +145,13 @@ pub(super) fn after_number(core: &DocumentCore, pos: &TextPos) -> TextPos {
     TextPos { offset: pos.offset.max(zone::floor(core, pos)), ..pos.clone() }
 }
 
-/// 본문에서 각주 번호가 달린 글 자리. `pos`가 각주 자리가 아니면 None.
+/// 본문이나 표 칸에서 각주 번호가 달린 글 자리. `pos`가 각주 자리가 아니면 None.
 pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
     let n = Note::of(core, pos)?;
-    let host = core.document().sections.get(n.section as usize)?.paragraphs.get(n.para as usize)?;
+    let start = n.host();
+    let host = container(core, &start).ok()?.get(leaf(&start) as usize)?;
     let at = *edit::positions_of(host).get(n.control as usize)? as u32;
-    Some(TextPos { section: n.section, para: n.para, offset: at.min(char_len(&host.text)), cell: Vec::new() })
+    Some(TextPos { offset: at.min(char_len(&host.text)), ..start })
 }
 
 /// `area`에 그려진, 그 쪽 `index`째 각주의 조각. `floor`는 첫 문단에서 번호가 끝나는 글자.
@@ -243,7 +263,7 @@ impl DocEngine {
         Some(self.note_in(area, page, x, y))
     }
 
-    /// 각주 영역 안의 `(x, y)`에 가장 가까운 글 자리. 그것이 표 칸이나 글상자에 달린 각주이거나 rhwp의 누르기가 다른 각주를 말하면
+    /// 각주 영역 안의 `(x, y)`에 가장 가까운 글 자리. 그것이 고칠 수 없는 각주(`on_page`)이거나 rhwp의 누르기가 다른 각주를 말하면
     /// None이다(다른 각주를 고치느니 누름을 못 알아듣는다).
     fn note_in(&self, area: &RenderNode, page: u32, x: f64, y: f64) -> Option<Caret> {
         #[derive(Deserialize)]

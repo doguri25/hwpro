@@ -34,7 +34,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
-use super::locks::{open_heads, root_lock};
+use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, NoteGate, Numbers};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
@@ -908,8 +908,9 @@ fn inner_lock(o: &str, b: &str, model: &ParaShape, opt: CaptureOptions) -> Optio
             && matches!((o.get(x.span()), b.get(y.span())), (Some(p), Some(q)) if same_norm(p, q).unwrap_or(false));
         (text, whole)
     };
-    let root = root_lock(&to, &tb, model, opt, &mut eq)?;
+    let mut root = root_lock(&to, &tb, model, opt, &mut eq)?;
     let heads = open_heads(&to, &tb, model, |n| inner_hwpx::head_kinds(n, b), |x, y| inner_hwpx::opens_head(x, o, y, b));
+    open_notes(&mut root, &to, &tb, model, |n| inner_hwpx::note_count(n, b), |x, y| inner_hwpx::takes_whole(x, o, y, b));
     Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root, heads })))
 }
 

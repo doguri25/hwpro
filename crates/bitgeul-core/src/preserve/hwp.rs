@@ -17,7 +17,7 @@ use super::records::{
     header_attr, parse_recs, plain, section_names, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
     TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
-use super::locks::{open_heads, root_lock};
+use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, NoteGate, Numbers};
 use super::page_def::{self, PageVals};
 use super::tree::{hwp_tree, Node};
@@ -165,7 +165,7 @@ fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Opt
             && matches!((o.get(x.span()).and_then(masked), r.get(y.span()).and_then(masked)), (Some(a), Some(b)) if a == b);
         (text, whole)
     };
-    let root = root_lock(&to, &tb, model, opt, &mut eq)?;
+    let mut root = root_lock(&to, &tb, model, opt, &mut eq)?;
     let kinds = |n: &Node| match n.label.as_str() {
         "head" => vec![true],
         "foot" => vec![false],
@@ -175,6 +175,10 @@ fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Opt
         matches!((o.get(x.span()), r.get(y.span())), (Some(a), Some(b)) if inner_hwp::same_but_numbers(a, b))
     };
     let heads = open_heads(&to, &tb, model, kinds, same);
+    let same = |x: &Node, y: &Node| {
+        matches!((o.get(x.span()).and_then(masked), r.get(y.span()).and_then(masked)), (Some(a), Some(b)) if a == b)
+    };
+    open_notes(&mut root, &to, &tb, model, |n| usize::from(n.label == "fn  "), same);
     Some(UnitLock::Inner(Box::new(InnerUnit { r0: r.into(), root, heads })))
 }
 

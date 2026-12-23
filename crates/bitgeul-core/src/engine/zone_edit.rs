@@ -5,6 +5,8 @@
 //!   없어 모형의 문단을 같은 rhwp 문단 연산으로 고친 뒤 빈 글을 넣어(글은 그대로) 줄만 다시 재게 한다.
 //! - 각주는 rhwp 각주 함수가 고친다. 그 함수는 컨트롤을 바로 가리켜 다른 각주를 고칠 수 없다. 첫 문단의 번호와 그 자리표(`zone::floor`
 //!   앞)를 건드리는 고침은 `BAD_POSITION`이다: 자리표를 지우면 rhwp가 번호 컨트롤도 지운다.
+//! - 표 칸의 각주(15절)는 rhwp 각주 함수가 가리키지 못한다. 부르는 동안만 그 각주를 표를 품은 본문 문단의 마지막 컨트롤로 옮겨 놓고,
+//!   돌아오면 제자리에 놓는다(`on_note`). 고침은 늘 묶음 안이라 그 사이에 쪽을 나누지 않는다.
 //! - 뜻은 본문과 같다. 다른 것은 둘이다. 범위 안(두 끝에 붙은 것은 빼고)에 표·그림 같은 개체가 있으면 지우지 않고
 //!   `ZONE_UNSUPPORTED`로 거절한다(머리말의 표·그림 명령을 아직 열지 않았다). 쪽 번호 필드는 글자 하나처럼 넣고 지우되 바꾸지는 않는다.
 //! - 모양은 `format.rs`가 값과 문단마다의 할 일을 정하고 여기서 입힌다(`restyle`). rhwp에는 각주의 글자 모양을 바꾸는 함수가 없어
@@ -14,7 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use rhwp::model::control::{AutoNumber, AutoNumberType, Control};
+use rhwp::model::control::{AutoNumber, AutoNumberType, Bookmark, Control};
 use rhwp::model::header_footer::HeaderFooterApply;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::{DocumentCore, HwpError};
@@ -67,8 +69,8 @@ enum Place {
     /// 머리말·꼬리말 안 표의 칸. rhwp의 칸 길 함수가 첫 걸음으로 머리말을 받는다. 컨트롤을 바로 가리키지만, 같은 이름의 뒤엣것은
     /// 머리말 글과 같이 받지 않는다(한 띠 안에서 되는 곳과 안 되는 곳이 갈리지 않게).
     MarginCell,
-    /// 각주: (본문 문단, 컨트롤).
-    Note(usize, usize),
+    /// 각주(본문이나 표 칸). 부를 이름은 `on_note`가 준다.
+    Note,
 }
 
 fn place_at(core: &DocumentCore, pos: &TextPos) -> Option<Place> {
@@ -76,8 +78,40 @@ fn place_at(core: &DocumentCore, pos: &TextPos) -> Option<Place> {
         Zone::Body | Zone::Cell => None,
         Zone::Header | Zone::Footer => name_at(core, pos).map(|(header, apply)| Place::Margin(header, apply)),
         Zone::HeaderCell | Zone::FooterCell => Some(Place::MarginCell),
-        Zone::Footnote => Some(Place::Note(pos.para as usize, pos.cell[0].control as usize)),
+        Zone::Footnote | Zone::CellFootnote => Some(Place::Note),
     }
+}
+
+/// rhwp 각주 함수 `f(core, 본문 문단, 컨트롤 순번)`를 각주 자리 `pos`의 각주에 부른다. 표 칸의 각주면 부르는 동안만 표를 품은 본문
+/// 문단의 마지막 컨트롤이 된다(제자리에는 자리만 차지하는 컨트롤). 실패해도 제자리로 돌려놓는다.
+fn on_note<T>(
+    core: &mut DocumentCore,
+    pos: &TextPos,
+    f: impl FnOnce(&mut DocumentCore, usize, usize) -> Result<T, HwpError>,
+) -> Result<T, EngineError> {
+    let bad = EngineError::bad_position;
+    let what = failed("각주");
+    let (s, para) = (pos.section as usize, pos.para as usize);
+    let (note, host) = pos.cell.split_last().ok_or_else(bad)?;
+    if host.is_empty() {
+        return f(core, para, note.control as usize).map_err(what);
+    }
+    fn seat<'a>(core: &'a mut DocumentCore, pos: &TextPos, host: &[CellStep], control: u32) -> Option<&'a mut Control> {
+        let paras = &mut core.document_mut().sections.get_mut(pos.section as usize)?.paragraphs;
+        let (list, at) = walk_mut(paras, pos.para, host)?;
+        list.get_mut(at as usize)?.controls.get_mut(control as usize)
+    }
+    let live = seat(core, pos, host, note.control).filter(|c| matches!(c, Control::Footnote(_))).ok_or_else(bad)?;
+    let lent = std::mem::replace(live, Control::Bookmark(Bookmark::default()));
+    let top = &mut core.document_mut().sections[s].paragraphs[para].controls;
+    top.push(lent);
+    let at = top.len() - 1;
+    let done = f(core, para, at);
+    let back = core.document_mut().sections[s].paragraphs[para].controls.pop();
+    if let (Some(live), Some(back)) = (seat(core, pos, host, note.control), back) {
+        *live = back;
+    }
+    done.map_err(what)
 }
 
 /// 구역에서 이 이름의 첫 머리말·꼬리말인가. rhwp `find_header_footer_control`과 같은 차례(문단, 그 안의 컨트롤)로 본다.
@@ -105,12 +139,32 @@ fn spot(p: &TextPos, para: usize, offset: usize) -> TextPos {
 }
 
 /// 자리가 든 머리말·꼬리말·각주 컨트롤의 처음 자리.
-fn root(p: &TextPos) -> TextPos {
-    let cell = p.cell.first().map(|s| CellStep { para: 0, ..*s }).into_iter().collect();
-    TextPos { offset: 0, cell, ..*p }
+fn root(core: &DocumentCore, p: &TextPos) -> TextPos {
+    // 표 칸의 각주는 끝 걸음이, 머리말 안 표의 칸은 첫 걸음이 그 컨트롤이다.
+    let steps = if zone::zone_of(core, p) == Ok(Zone::CellFootnote) { p.cell.len() } else { 1 };
+    let mut at = TextPos { offset: 0, cell: p.cell.iter().take(steps).copied().collect(), ..*p };
+    if let Some(s) = at.cell.last_mut() {
+        s.para = 0;
+    }
+    at
 }
 
-/// 머리말 문단 목록 `paras`에서 칸 길의 나머지 `rest`(첫 걸음 뒤)를 따라간 칸의 문단들.
+/// 문단 목록에서 칸 길을 따라간 (문단 목록, 그 안의 문단 번호).
+pub(crate) fn walk_mut<'a>(mut paras: &'a mut Vec<Paragraph>, mut at: u32, cell: &[CellStep]) -> Option<(&'a mut Vec<Paragraph>, u32)> {
+    for step in cell {
+        paras = match paras.get_mut(at as usize)?.controls.get_mut(step.control as usize)? {
+            Control::Table(t) => &mut t.cells.get_mut(step.cell as usize)?.paragraphs,
+            Control::Header(h) => &mut h.paragraphs,
+            Control::Footer(f) => &mut f.paragraphs,
+            Control::Footnote(n) => &mut n.paragraphs,
+            _ => return None,
+        };
+        at = step.para;
+    }
+    Some((paras, at))
+}
+
+/// 컨트롤의 문단 목록 `paras`에서, 그 컨트롤의 걸음부터 적은 칸 길 `cell`을 따라간 칸의 문단들.
 fn inside<'a>(mut paras: &'a [Paragraph], cell: &[CellStep]) -> Option<&'a [Paragraph]> {
     for (up, step) in cell.iter().zip(cell.iter().skip(1)) {
         let Control::Table(t) = paras.get(up.para as usize)?.controls.get(step.control as usize)? else { return None };
@@ -120,7 +174,7 @@ fn inside<'a>(mut paras: &'a [Paragraph], cell: &[CellStep]) -> Option<&'a [Para
 }
 
 /// rhwp 칸 길 `(control, cell, para)`.
-fn path_of(p: &TextPos) -> Vec<(usize, usize, usize)> {
+pub(crate) fn path_of(p: &TextPos) -> Vec<(usize, usize, usize)> {
     p.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).collect()
 }
 
@@ -130,21 +184,11 @@ fn chars(p: &Paragraph) -> usize {
 
 pub(crate) fn paras_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Vec<Paragraph>, EngineError> {
     let bad = EngineError::bad_position;
-    let step = pos.cell.first().ok_or_else(bad)?;
-    let section = core.document_mut().sections.get_mut(pos.section as usize).ok_or_else(bad)?;
-    let para = section.paragraphs.get_mut(pos.para as usize).ok_or_else(bad)?;
-    let mut paras = match para.controls.get_mut(step.control as usize) {
-        Some(Control::Header(h)) => &mut h.paragraphs,
-        Some(Control::Footer(f)) => &mut f.paragraphs,
-        Some(Control::Footnote(n)) => &mut n.paragraphs,
-        _ => return Err(bad()),
-    };
-    for (up, step) in pos.cell.iter().zip(pos.cell.iter().skip(1)) {
-        let host = paras.get_mut(up.para as usize).ok_or_else(bad)?;
-        let Some(Control::Table(t)) = host.controls.get_mut(step.control as usize) else { return Err(bad()) };
-        paras = &mut t.cells.get_mut(step.cell as usize).ok_or_else(bad)?.paragraphs;
+    if pos.cell.is_empty() {
+        return Err(bad());
     }
-    Ok(paras)
+    let section = core.document_mut().sections.get_mut(pos.section as usize).ok_or_else(bad)?;
+    walk_mut(&mut section.paragraphs, pos.para, &pos.cell).map(|x| x.0).ok_or_else(bad)
 }
 
 /// 고치기 전 머리말·꼬리말·각주 하나의 문단 목록(글, 글자 모양 구간, 줄 배치, 안의 개체까지). 안의 표 칸을 고칠 때도 컨트롤 하나를
@@ -173,7 +217,7 @@ impl Eq for ParasSave {}
 
 impl ParasSave {
     pub(crate) fn of(core: &DocumentCore, pos: &TextPos) -> Result<ParasSave, EngineError> {
-        let at = root(pos);
+        let at = root(core, pos);
         let paras = zone::paragraphs(core, &at)?.to_vec();
         Ok(ParasSave { at, paras })
     }
@@ -190,7 +234,8 @@ impl ParasSave {
             runs.dedup_by_key(|r| r.1);
             (p.para_shape_id, runs)
         };
-        let old = inside(&self.paras, &pos.cell).ok_or_else(EngineError::bad_position)?;
+        let rest = pos.cell.get(self.at.cell.len() - 1..).ok_or_else(EngineError::bad_position)?;
+        let old = inside(&self.paras, rest).ok_or_else(EngineError::bad_position)?;
         Ok(zone::paragraphs(core, pos)?.iter().map(shapes).eq(old.iter().map(shapes)))
     }
 
@@ -270,9 +315,12 @@ pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Resul
     match place_at(core, at).ok_or_else(EngineError::bad_position)? {
         Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
         Place::MarginCell => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
-        Place::Note(para, control) => core.insert_text_in_footnote_native(s, para, control, p, a, text),
+        Place::Note => {
+            on_note(core, at, |core, para, control| core.insert_text_in_footnote_native(s, para, control, p, a, text))?;
+            return as_saved(core, at);
+        }
     }
-    .map_err(failed("머리말·꼬리말·각주 넣기"))?;
+    .map_err(failed("머리말·꼬리말 넣기"))?;
     as_saved(core, at)
 }
 
@@ -357,13 +405,16 @@ fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: 
             core.apply_char_format_in_header_footer_native(s, header, apply, p, a as usize, p, b as usize, json)
         }
         (EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. }, Place::MarginCell) => return format::apply_one(core, cmd, t, json),
-        (EditCmd::FormatChars { .. }, Place::Note(..)) => return note_chars(core, cmd, t, json),
+        (EditCmd::FormatChars { .. }, Place::Note) => return note_chars(core, cmd, t, json),
         (EditCmd::FormatParas { .. }, Place::Margin(header, apply)) => core.apply_para_format_in_hf_native(s, header, apply, p, json),
-        (EditCmd::FormatParas { .. }, Place::Note(para, control)) => core.apply_para_format_in_footnote_native(s, para, control, p, json),
+        (EditCmd::FormatParas { .. }, Place::Note) => {
+            let format = |core: &mut DocumentCore, para, control| core.apply_para_format_in_footnote_native(s, para, control, p, json);
+            return on_note(core, &t.pos, format).map(drop);
+        }
         _ => return Err(EngineError::zone_unsupported()),
     }
     .map(drop)
-    .map_err(failed("머리말·꼬리말·각주 모양"))
+    .map_err(failed("머리말·꼬리말 모양"))
 }
 
 /// 각주 문단 하나의 글자 모양. rhwp에는 그 함수가 없고, 글꼴을 문서에 더하는 일은 rhwp 안에서만 된다. 그래서 그 문단의 사본만 구역에
@@ -404,9 +455,12 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
             match place {
                 Place::Margin(header, apply) => core.delete_text_in_header_footer_native(s, header, apply, p, a, n),
                 Place::MarginCell => core.delete_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, n),
-                Place::Note(para, control) => core.delete_text_in_footnote_native(s, para, control, p, a, n),
+                Place::Note => {
+                    on_note(core, at, |core, para, control| core.delete_text_in_footnote_native(s, para, control, p, a, n))?;
+                    return as_saved(core, at).map(|()| at.clone());
+                }
             }
-            .map_err(failed("머리말·꼬리말·각주 지우기"))?;
+            .map_err(failed("머리말·꼬리말 지우기"))?;
             as_saved(core, at)?;
             Ok(at.clone())
         }
@@ -430,9 +484,12 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
             match place {
                 Place::Margin(header, apply) => core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None),
                 Place::MarginCell => core.split_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at), slot, None),
-                Place::Note(para, control) => core.split_paragraph_in_footnote_native(s, para, control, p, slot, None),
+                Place::Note => {
+                    on_note(core, at, |core, para, control| core.split_paragraph_in_footnote_native(s, para, control, p, slot, None))?;
+                    return as_saved(core, at).map(|()| spot(at, p + 1, 0));
+                }
             }
-            .map_err(failed("머리말·꼬리말·각주 나누기"))?;
+            .map_err(failed("머리말·꼬리말 나누기"))?;
             as_saved(core, at)?;
             Ok(spot(at, p + 1, 0))
         }
@@ -441,9 +498,12 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
             match place {
                 Place::Margin(header, apply) => core.merge_paragraph_in_header_footer_native(s, header, apply, p),
                 Place::MarginCell => core.merge_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at)),
-                Place::Note(para, control) => core.merge_paragraph_in_footnote_native(s, para, control, p),
+                Place::Note => {
+                    on_note(core, at, |core, para, control| core.merge_paragraph_in_footnote_native(s, para, control, p))?;
+                    return as_saved(core, at).map(|()| spot(at, p - 1, end));
+                }
             }
-            .map_err(failed("머리말·꼬리말·각주 합치기"))?;
+            .map_err(failed("머리말·꼬리말 합치기"))?;
             as_saved(core, at)?;
             Ok(spot(at, p - 1, end))
         }
@@ -454,7 +514,7 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
             };
             // 저장이 번호마다 원본의 것과 짝을 짓는다. 이 머리말에 있는 번호와 겹치지 않는 값을 준다. 화면과 한/글은 이 값을 쓰지
             // 않고 쪽마다 센다.
-            let number = free_number(paras_mut(core, &root(at))?);
+            let number = free_number(zone::paragraphs(core, &root(core, at))?);
             insert(core, at, " ")?;
             let field = AutoNumber { number_type, number, assigned_number: number, ..AutoNumber::default() };
             zone_make::into_field(&mut paras_mut(core, at)?[p], a, Control::AutoNumber(field))?;

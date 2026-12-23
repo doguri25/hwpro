@@ -33,14 +33,15 @@ const NEW: [ZoneSpot; 6] = [
 ];
 
 /// 글 명령과 조합, 글자·문단 모양을 연 자리. 머리말·꼬리말은 쪽 번호 필드·지우기·홀짝도 연다.
-const TEXT_OPEN: [ZoneSpot; 4] = [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::TableInHeader];
+const TEXT_OPEN: [ZoneSpot; 5] =
+    [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell];
 
 /// `spot`에서 여는 명령의 `number`.
 fn opened(spot: ZoneSpot, n: usize) -> bool {
     match spot {
         ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n),
-        // 각주는 글과 모양(N6 ③), 통째로 지우기(N6 ②).
-        ZoneSpot::Footnote => n <= 4 || (8..=9).contains(&n) || n == 28,
+        // 각주는 글과 모양(N6 ③), 통째로 지우기(N6 ②). 표 칸의 각주(15절)도 같다.
+        ZoneSpot::Footnote | ZoneSpot::NoteInCell => n <= 4 || (8..=9).contains(&n) || n == 28,
         // 머리말 안 표의 칸은 글과 모양, 쪽 번호 필드(14절). 표 구조와 머리말을 통째로 가리키는 명령은 닫혀 있다.
         ZoneSpot::TableInHeader => n <= 4 || (8..=9).contains(&n) || n == 23,
         _ => false,
@@ -214,7 +215,7 @@ fn composing_is_refused_too() {
 }
 
 /// 머리말·꼬리말(그 안 표의 칸까지)과 각주는 커서·선택·이동·글·모양 물음을 받는다(자세한 것은 `zone_caret.rs`·`zone_format.rs`·
-/// `zone_cell.rs`, 각주는 `zone_note.rs`·`note_format.rs`). 나머지 자리는 아직 거절이다.
+/// `zone_cell.rs`, 각주는 `zone_note.rs`·`note_format.rs`, 표 칸의 각주는 `cell_note.rs`). 나머지 자리는 아직 거절이다.
 #[test]
 fn asking_about_a_new_place_is_a_bad_position() {
     let mut e = open(false);

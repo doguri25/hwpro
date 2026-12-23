@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::look;
+use super::{look, note_make};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -146,6 +146,12 @@ pub(crate) fn exec(
                 caret,
             })
         }
+        EditCmd::InsertTextAfter { at: p, control, text } => {
+            let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
+            touch(core, journal, p)?;
+            note_make::put_after(core, p, *control, text)?;
+            Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
+        }
         EditCmd::DeleteRange { from, to } => {
             let (fp, tp) = (cell_para_of(from), cell_para_of(to));
             if from == to {
@@ -246,10 +252,9 @@ pub(crate) fn exec(
         | EditCmd::SplitOddEven { .. }
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. }
-        // 각주는 본문 문단에만 넣고 지운다.
+        // 각주 넣기·지우기는 `edit::exec`가 `note_make.rs`로 보낸다.
         | EditCmd::MakeNote { .. }
-        | EditCmd::DropNote { .. }
-        | EditCmd::InsertTextAfter { .. } => Err(EngineError::bad_position()),
+        | EditCmd::DropNote { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }

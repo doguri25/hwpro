@@ -832,15 +832,14 @@ fn lock_at_on_open_and_locked_units() {
 fn lock_at_walks_inner_map() {
     let o = hwp_fixture(1);
     let mut b = base_of(&o, BaseFormat::Hwp);
-    let open_p = ParaLock { text: true, whole: false, controls: Vec::new() };
+    let open_p = ParaLock { text: true, ..ParaLock::default() };
     let locked_p = ParaLock::default();
     let root = ParaLock {
-        text: false,
-        whole: false,
         controls: vec![
             None,
             Some(TableLock { tree: 0, cells: vec![CellLock { tree: 0, paras: vec![open_p, locked_p] }] }),
         ],
+        ..ParaLock::default()
     };
     b.locks[0][0] = UnitLock::Inner(Box::new(InnerUnit { r0: Box::from(&b"x"[..]), root, heads: Vec::new() }));
     for u in 1..b.locks[0].len() {

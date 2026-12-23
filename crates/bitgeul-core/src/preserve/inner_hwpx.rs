@@ -3,7 +3,8 @@
 //! O 단위·R0' 단위(기준 `InnerUnit.r0`, O 꼴로 고친 것)·R1 단위(O 꼴로 고친 것)의 세 나무(`tree::hwpx_tree`)를
 //! 마디마다 맞대어 고친 칸 문단만 R1 것으로 하고, 나머지는 O 원문 그대로 둔다(계획 "병합 마디 규칙"):
 //! 1. R 하위 나무 = R0' 하위 나무(정규화 토큰열과 줄 배치 요소 글자가 모두 같음) → O 그대로.
-//! 2. 문단 마디이고 O = R0'(하위 나무째, 줄 배치 가림)인데 R의 자식 모양이 R0'와 다르면 → R 통째.
+//! 2. 문단 마디이고 O = R0'(하위 나무째, 줄 배치 가림)인데 R의 자식 모양이 R0'와 다르면 → R 통째. 다만 다른 것이 규칙 6의 컨트롤
+//!    안(칸에 달린 각주의 문단 수)뿐이면 아래 규칙으로 내려가 그 문단의 자기 부분은 원본대로 둔다.
 //! 3. 자기 부분(자식 자리는 표지로 바꾼 글): (가) R = R0'면 O 것(줄 배치만 다르면 O = R0'이고 요소 수가 같을 때
 //!    R 줄 배치 이식), (다) 표 마디에서 다른 것이 허용 필드(`sz@height`, `cellSz@height`)뿐이면 O에 높이 규칙대로
 //!    변화량을 더함, (나) O = R0'면 R 것, (라) 그 밖은 거절. 문단 아닌 마디는 (다)를 (나)보다 먼저 본다
@@ -116,7 +117,10 @@ impl Merger<'_> {
             return Ok(Out { text: self.span(o, self.o)?.to_string(), grew: false });
         }
         // 규칙 2: 나눈·합친(자식 모양이 바뀐) 문단은 O = R0'일 때만 R 통째.
-        if !same_shape(b, r) && full_eq(o, self.o, b, self.b) {
+        let inside = || {
+            check_children(o, b, r) && b.children().zip(r.children()).all(|(x, y)| same_shape(x, y) || is_plain(y, self.r))
+        };
+        if !same_shape(b, r) && !inside() && full_eq(o, self.o, b, self.b) {
             return Ok(Out { text: self.span(r, self.r)?.to_string(), grew: true });
         }
         let side = self.own_side(o, b, r)?;
@@ -498,6 +502,11 @@ pub(super) fn takes_whole(o: &Node, os: &str, b: &Node, bs: &str) -> bool {
 pub(super) fn head_kinds(n: &Node, x: &str) -> Vec<bool> {
     let kinds = kinds(n, x).unwrap_or_default();
     kinds.into_iter().filter(|k| matches!(*k, "header" | "footer")).map(|k| k == "header").collect()
+}
+
+/// `ctrl` 마디에 든 각주의 수.
+pub(super) fn note_count(n: &Node, x: &str) -> usize {
+    kinds(n, x).unwrap_or_default().into_iter().filter(|k| *k == "footNote").count()
 }
 
 /// `ctrl` 마디 바로 아래 요소들의 지역 이름. `ctrl`이 아니거나 못 읽으면 `None`.

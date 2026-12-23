@@ -74,7 +74,7 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 pub use format::set_font_addable_for_test;
 pub use journal::{EditJournal, JournalSnapshot};
 #[cfg(feature = "testkit")]
-pub(crate) use zone_make::into_field;
+pub(crate) use zone_make::{into_field, open_slot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
@@ -855,7 +855,7 @@ impl DocEngine {
                 }
                 // 번호 앞뒤는 `offset`이 같아 되돌린 명령에서 커서가 선 쪽을 안다.
                 let after = edge.and_then(|cmd| {
-                    if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&cmd) }
+                    if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&self.core, &cmd, &pos) }
                 });
                 Ok(Some(EditResult { keep_caret, ..self.edit_result_at(pos, after) }))
             }

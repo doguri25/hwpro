@@ -248,7 +248,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
-        // 각주는 본문 문단에만 넣는다. 지우기가 가리키는 각주는 `note_make::validate`가 본다.
+        // 각주는 본문과 본문 표의 칸에만 넣는다. 지우기가 가리키는 각주는 `note_make::validate`가 본다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } | EditCmd::MakeNote { .. } | EditCmd::DropNote { .. } => {}
         // 머리말·꼬리말을 가리켜야 한다. 정말 그것인지는 `zone::check`와 실행 직전 검사가 본다.
         EditCmd::DropZone { at } | EditCmd::SplitOddEven { at, .. } | EditCmd::InsertZoneField { at, .. } => {

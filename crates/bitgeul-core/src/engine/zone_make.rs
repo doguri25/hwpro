@@ -72,7 +72,7 @@ fn seat(p: &mut Paragraph, i: usize, c: Control) {
 }
 
 /// 글 흐름의 `raw`칸에 자리를 열고 컨트롤을 `i`째로 놓는다.
-pub(super) fn open_slot(p: &mut Paragraph, i: usize, raw: u32, c: Control) {
+pub(crate) fn open_slot(p: &mut Paragraph, i: usize, raw: u32, c: Control) {
     push(p, raw, SLOT);
     seat(p, i, c);
 }
