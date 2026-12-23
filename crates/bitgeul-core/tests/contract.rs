@@ -255,6 +255,7 @@ fn doc_tables() -> DocTables {
                         start: cell_pos(),
                         end: cell_pos(),
                     }],
+                    over: vec![[120.0, 210.0, 90.0, 40.5]],
                 }],
             },
             PageTables { page: 1, tables: vec![] },

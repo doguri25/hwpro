@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use rhwp::DocumentCore;
 use serde_json::Value;
 
-use super::caret::covered;
+use super::caret::{covered, picture_of};
 use super::picture::{anchor_of, natural_px, placement_of, resolve};
 use super::{DocEngine, EngineError};
 use crate::preserve::PreserveBase;
@@ -88,13 +88,8 @@ impl DocEngine {
             }
             seen.push(page);
             let mut pictures = page_items(&self.core, page, &mut natural);
-            for under in if pictures.is_empty() { Vec::new() } else { covered(&self.core, page) } {
-                // 목록의 자리는 0.1px까지만 적혀 있다.
-                let same = |i: &PicItem| {
-                    let far = (f64::from(i.x) - under.corner.0).abs().max((f64::from(i.y) - under.corner.1).abs());
-                    i.at == under.at && far < 0.2
-                };
-                if let Some(item) = pictures.iter_mut().find(|i| same(i)) {
+            for under in if pictures.is_empty() { Vec::new() } else { covered(&self.core, page, picture_of) } {
+                if let Some(item) = pictures.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {
                     item.over = under.over;
                 }
             }

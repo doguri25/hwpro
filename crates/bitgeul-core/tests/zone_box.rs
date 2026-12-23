@@ -771,6 +771,53 @@ fn a_picture_tells_the_boxes_drawn_over_it() {
     }
 }
 
+/// 표마다 그 위에 그려진 글상자의 네모가 실린다: 그 안을 누르면 글상자고, 밖이면 표다. 표 뒤에 그려진 상자와 표에서 떨어진 상자는 실리지
+/// 않는다.
+#[test]
+fn a_table_tells_the_boxes_drawn_over_it() {
+    use rhwp::model::shape::{HorzRelTo, TextWrap, VertRelTo};
+    for (hwpx, wrap, meets) in [
+        (false, TextWrap::InFrontOfText, true),
+        (true, TextWrap::InFrontOfText, true),
+        (false, TextWrap::BehindText, true),
+        (true, TextWrap::BehindText, true),
+        (false, TextWrap::InFrontOfText, false),
+    ] {
+        let what = format!("hwpx={hwpx} {wrap:?} 닿음={meets}");
+        let table = |e: &mut DocEngine| {
+            let mut pages = e.tables(&[0]).expect("쪽 표").pages;
+            let i = pages[0].tables.iter().position(|t| t.at.para == 5).expect("본문 표");
+            pages.remove(0).tables.remove(i)
+        };
+        let plain = table(&mut open(&box_fixture(hwpx, false)));
+        let (left, top) = (plain.x + 60.0, plain.y - 10.0 + if meets { 0.0 } else { plain.h + 100.0 });
+        let o = reshaped(hwpx, |doc, control| {
+            let Control::Shape(s) = &mut doc.document_mut().sections[0].paragraphs[0].controls[control] else { unreachable!() };
+            let c = s.common_mut();
+            (c.vert_rel_to, c.horz_rel_to, c.text_wrap) = (VertRelTo::Paper, HorzRelTo::Paper, wrap);
+            (c.horizontal_offset, c.vertical_offset) = ((left * 75.0) as i32 as u32, (top * 75.0) as i32 as u32);
+        });
+        let mut e = open(&o);
+        let t = table(&mut e);
+        let moved = t.over.iter().filter(|b| (b[0] - left).abs() < 5.0 && (b[1] - top).abs() < 5.0).count();
+        assert_eq!(moved, usize::from(meets && wrap == TextWrap::InFrontOfText), "{what}: {:?}", t.over);
+        let mut boxed = 0;
+        for i in 1..12 {
+            for j in 1..6 {
+                let (x, y) = (t.x + t.w * i as f32 / 12.0, t.y + t.h * j as f32 / 6.0);
+                let zone = e.hit(0, x, y).expect("누르기").expect("자리").zone;
+                if t.over.iter().any(|[l, top, w, h]| *l <= x && x <= l + w && *top <= y && y <= top + h) {
+                    boxed += 1;
+                    assert_eq!(zone, Some(CaretZone::TextBox), "{what} ({x}, {y})");
+                } else if wrap == TextWrap::InFrontOfText {
+                    assert_eq!(zone, None, "{what} ({x}, {y})");
+                }
+            }
+        }
+        assert!(moved == 0 || (boxed > 0 && boxed < 55), "{what}: {boxed}");
+    }
+}
+
 /// 문단에 붙은 글상자가 아래 문단의 글을 덮으면 눈에 보이는 것이 받는다: 글 앞이면 글상자, 글 뒤면 본문.
 #[test]
 fn a_press_goes_to_what_is_drawn_on_top() {

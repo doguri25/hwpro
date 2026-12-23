@@ -17,6 +17,7 @@ mod word;
 mod zone;
 
 pub(super) use boxed::covered;
+pub(super) use glyphs::{picture_of, table_of};
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

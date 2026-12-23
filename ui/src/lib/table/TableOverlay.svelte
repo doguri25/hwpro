@@ -13,9 +13,9 @@
   // 두 이웃 칸의 새 너비나 그 줄의 새 높이 딱지(mm)를 보이고, 놓으면 `onLineDrop`에 명령 하나와 그 금을 그린 목록의 수정 번호를 넘긴다
   // (그사이 문서가 바뀌었는지는 받는 쪽이 제 차례에 본다). Esc면 그만둔다. 금 위에 놓인 그림이나 글상자를 눌렀으면 그 누름은 편집면의 것이다.
   import { toScreen, type PagePlace } from '../edit/geometry';
-  import type { EditCmd, TableItem, TableRef } from '../protocol';
+  import type { TableItem, TableRef } from '../protocol';
   import { lines, rowLines, type Neighbors, type RowLine } from './grid';
-  import { LINE_TOL, ROW_TOL, clamp, mmText, newWidths, rowHeight, toCmd, toRowCmd, type LineTable } from './lineDrag';
+  import { LINE_TOL, ROW_TOL, clamp, mmText, newWidths, rowHeight, toCmd, toRowCmd, type LineCmd, type LineTable } from './lineDrag';
   import { sameTableRef, type TableSession } from './tableSession.svelte';
 
   let {
@@ -29,7 +29,7 @@
     session: TableSession;
     labels?: { chosen: (rows: number, cols: number) => string; cleared: string };
     /** 금을 놓았을 때 보낼 `TableMoveLine`이나 `TableRowHeight`. 없으면 금 손잡이를 두지 않는다. */
-    onLineDrop?: (cmd: EditCmd, revision: number) => void;
+    onLineDrop?: (cmd: LineCmd, revision: number) => void;
     /** 그 점(쪽 px)의 금이 표 위에 놓인 것에 가렸는가. 그림은 바로 알고, 글상자는 핵심부에 물어야 안다. */
     covered?: (page: number, x: number, y: number) => boolean | Promise<boolean>;
   } = $props();
@@ -137,7 +137,7 @@
   }
 
   /** 누른 데서 움직인 만큼(쪽 px)을 `move`에 주고, 놓으면 `cmd`가 만든 명령을 넘긴다. */
-  function follow(e: PointerEvent, page: number, move: (dx: number, dy: number) => void, cmd: () => EditCmd | null) {
+  function follow(e: PointerEvent, page: number, move: (dx: number, dy: number) => void, cmd: () => LineCmd | null) {
     const start = toPagePx(e, page);
     if (e.button !== 0 || !onLineDrop || !start) return;
     const over = covered?.(page, start.x, start.y) ?? false;

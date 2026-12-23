@@ -164,6 +164,11 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
     const s = spots.get(`${r},${c}`)!;
     press(s.x + s.w * 0.75, s.y + s.h / 2);
   };
+  /** 그 칸 가운데의 창 좌표(처음 놓인 자리). */
+  const pointOf = (r: number, c: number) => {
+    const s = spots.get(`${r},${c}`)!;
+    return point(s.x + s.w / 2, s.y + s.h / 2);
+  };
   /** 본문 문단 `para`의 맨 앞을 누른다(종이의 둘째 쪽은 쓰지 않는다). */
   const pressBody = (para: number) => press(FAKE_MODEL.originX + 1, FAKE_MODEL.originY + (para + 0.5) * FAKE_MODEL.lineHeight);
   /** 요청이 한동안 없을 때까지 기다린다. */
@@ -184,7 +189,7 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
     if (!closed) await unmount(app);
     closed = true;
   };
-  return { fake, a, b, jam, go, ta, view, views, texts, box, press, pressTwice, pressCell, pressBody, calm, flush, notice, paper, close };
+  return { fake, a, b, jam, go, ta, view, views, texts, box, point, pointOf, press, pressTwice, pressCell, pressBody, calm, flush, notice, paper, close };
 }
 export type TestApp = Awaited<ReturnType<typeof startApp>>;
 

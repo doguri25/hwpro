@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
-import type { Backend, DocTables, TableCellBox, TableItem, TableRef } from '../protocol';
+import type { Backend, DocTables, EditCmd, EditResult, TableCellBox, TableItem, TableRef } from '../protocol';
 import { TableSession } from './tableSession.svelte';
 
 const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
@@ -27,7 +27,7 @@ function box(row: number, col: number, y: number, rowSpan = 1, colSpan = 1): Tab
 
 function piece(page: number, cells: TableCellBox[], over: Partial<TableItem> = {}): TableItem {
   return {
-    at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false, titleRows: 0, splits: true, cells, ...over,
+    at: ref0, anchor: pos, page, x: 100, y: 0, w: 200, h: 100, rows: 3, cols: 2, depth: 0, placeW: 600, locked: false, titleRows: 0, splits: true, over: [], cells, ...over,
   };
 }
 
@@ -318,5 +318,109 @@ describe('TableSession', () => {
     };
     u.want([0], 0);
     expect(await gone).toBe(false);
+  });
+});
+
+describe('줄의 제 차례에 볼 칸 고르기', () => {
+  const at = (row: number, col: number) => ({ row, col });
+  const one = (row: number, col: number) => ({ table: ref0, range: { top: row, left: col, bottom: row, right: col } });
+
+  async function doc() {
+    const cells = [0, 1, 2].flatMap((r) => [0, 1].map((c) => box(r, c, r * 20)));
+    const stub = new StubBackend((pages) => ({ docId: 'd', revision: 1, pages: pages.map((page) => ({ page, tables: page === 0 ? [piece(0, cells)] : [] })) }));
+    const s = new TableSession(stub as unknown as Backend, 'd');
+    s.want([0], 1);
+    await wait();
+    return s;
+  }
+
+  test('앞선 일이 뒤늦게 고른 칸은 보이고, 뒤에 누른 칸은 그 일이 덮지 못한다', async () => {
+    const s = await doc();
+    s.selectCell(ref0, at(0, 0));
+    const paste = s.moment();
+    const erase = s.moment();
+    expect([s.seen(paste), s.seen(erase)]).toEqual([one(0, 0), one(0, 0)]);
+    s.choose(paste, one(1, 0));
+    expect([s.selection, s.seen(paste), s.seen(erase)]).toEqual([one(1, 0), one(1, 0), one(1, 0)]);
+    // 그 뒤에 사용자가 다른 칸을 눌렀다: 늦게 끝난 일의 고르기는 그 일의 자리에만 남는다.
+    s.selectCell(ref0, at(2, 1));
+    s.choose(erase, one(1, 1));
+    expect([s.selection, s.anchor, s.seen(paste), s.seen(erase)]).toEqual([one(2, 1), at(2, 1), one(1, 0), one(1, 1)]);
+    // 푼 것도 고르기다.
+    s.clear();
+    s.choose(paste, one(0, 1));
+    expect([s.selection, s.seen(s.moment())]).toEqual([null, null]);
+  });
+
+  test('제 차례에 듣는 글쇠는 그 일의 고르기를 옮기고, 화면의 것은 건드리지 않는다', async () => {
+    const s = await doc();
+    s.selectCell(ref0, at(0, 0));
+    const n = s.moment();
+    s.selectCell(ref0, at(2, 0));
+    s.asOf(n, () => {
+      expect(s.selection).toEqual(one(0, 0));
+      s.key('right', true);
+      expect(s.moment()).toBe(n);
+    });
+    expect([s.seen(n)?.range, s.selection]).toEqual([{ top: 0, left: 0, bottom: 0, right: 1 }, one(2, 0)]);
+  });
+
+  test('고르기를 바꿀 수 있는 일은 그 일이 끝날 때까지(실패해도) 오는 중이다', async () => {
+    const s = await doc();
+    let fail: (e: Error) => void = () => {};
+    const work = s.comes(new Promise<void>((_, no) => (fail = no)));
+    expect([s.coming, s.asOf(s.moment(), () => s.coming)]).toEqual([true, false]);
+    fail(new Error('그만'));
+    await expect(work).rejects.toThrow('그만');
+    expect(s.coming).toBe(false);
+  });
+
+  test('같은 문단에 그림이 들고 나면 고른 표와 칸의 자리가 함께 옮겨지고, 지워진 표의 고르기는 풀린다', async () => {
+    const { fake, docId } = await sample();
+    const s = new TableSession(fake, docId);
+    s.want([0], 0);
+    await wait();
+    const t = s.items.get(0)![0];
+    s.selectCell(t.at, at(1, 0));
+    const n = s.moment();
+    s.clear();
+    const pic = { section: 0, para: t.at.para, cell: [], control: 0 };
+    const caret = { pos: { section: 0, para: t.at.para, offset: 0, cell: [] }, rect: null };
+    const result = { picture: pic, caret, cells: null, skipped: 0 } as unknown as EditResult;
+    s.follow([{ kind: 'InsertPicture', at: caret.pos, pic: 'p' } as unknown as EditCmd], result);
+    const control = t.at.control + 1;
+    const moved = s.items.get(0)![0];
+    expect([s.seen(n)?.table.control, moved.at.control, ...moved.cells.map((c) => c.end.cell[0].control)]).toEqual([control, control, ...t.cells.map(() => control)]);
+    s.follow([{ kind: 'TableDelete', table: moved.at }], { ...result, picture: null } as EditResult);
+    expect(s.seen(n)).toBeNull();
+  });
+
+  test('되돌린 뒤에는 고르기가 없고, 목록이 다시 올 때까지 가진 목록을 믿지 않는다', async () => {
+    const { fake, s } = await sample();
+    const t = s.items.get(0)![0];
+    const cell = t.cells[0].start;
+    s.selectCell(t.at, at(0, 0));
+    const n = s.moment();
+    s.forget();
+    expect([s.selection, s.seen(n)]).toEqual([null, null]);
+    expect(await s.whenKnown(cell, 0, 20)).toBe(false);
+    const before = tableCalls(fake).length;
+    expect(await s.know(t.at, () => ({ top: 0, left: 0, bottom: 0, right: 0 }), 0, 0)).not.toBeNull();
+    expect(tableCalls(fake).length).toBeGreaterThan(before);
+    const known = s.whenKnown(cell, 0);
+    s.reload();
+    expect(await known).toBe(true);
+  });
+
+  test('표 위에 놓인 글상자를 누르면 칸을 끌어 고르지 않는다', async () => {
+    const cells = [0, 1, 2].flatMap((r) => [0, 1].map((c) => box(r, c, r * 20)));
+    const item = piece(0, cells, { over: [[150, 5, 80, 10]] });
+    const s = new TableSession(new StubBackend((pages) => ({ docId: 'd', revision: 1, pages: pages.map((page) => ({ page, tables: page === 0 ? [item] : [] })) })) as unknown as Backend, 'd');
+    s.want([0], 1);
+    await wait();
+    s.press(0, 160, 10);
+    expect([s.dragTo(0, 250, 50), s.selection]).toEqual(['text', null]);
+    s.press(0, 110, 10);
+    expect([s.dragTo(0, 250, 50), s.selection?.range]).toEqual(['cells', { top: 0, left: 0, bottom: 2, right: 1 }]);
   });
 });

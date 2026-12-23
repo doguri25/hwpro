@@ -1473,6 +1473,8 @@ pub struct TableItem {
     /// 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다.
     pub splits: bool,
     pub cells: Vec<TableCellBox>,
+    /// 이 표 위에 그려진 글상자의 네모 `[x, y, width, height]`(쪽 px). 이 안을 누르면 글상자다.
+    pub over: Vec<[f32; 4]>,
 }
 
 /// 한 쪽의 표 목록. 바깥 표가 먼저.

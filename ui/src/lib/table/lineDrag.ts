@@ -6,6 +6,9 @@ import { HU_PER_PX, ROW_HEIGHT_MAX_HU, ROW_HEIGHT_MIN_HU } from '../protocol';
 import type { EditCmd, TableRef } from '../protocol';
 import { lines, type Grid, type Line } from './grid';
 
+/** 금 끌기가 내는 명령. */
+export type LineCmd = Extract<EditCmd, { kind: 'TableMoveLine' | 'TableRowHeight' }>;
+
 /** 금 끌기에 드는 것만. 쪽 조각들의 칸을 모은 격자(`TableSession.grid`)에 표 왼쪽·놓일 자리 너비를 더한 것. */
 export interface LineTable extends Grid {
   at: TableRef;
@@ -53,7 +56,7 @@ export function clamp(table: LineTable, line: number, dx: number): number {
 }
 
 /** 놓을 때 보낼 명령. 3px 안 움직임이면 null. */
-export function toCmd(table: { at: TableRef }, line: number, dxPx: number): EditCmd | null {
+export function toCmd(table: { at: TableRef }, line: number, dxPx: number): LineCmd | null {
   if (Math.abs(dxPx) < LINE_MIN_MOVE) return null;
   const delta = Math.round(dxPx * HU_PER_PX);
   if (delta === 0) return null;
@@ -64,7 +67,7 @@ export function toCmd(table: { at: TableRef }, line: number, dxPx: number): Edit
 export const rowHeight = (h: number, dy: number): number => Math.min(ROW_HEIGHT_MAX_HU / HU_PER_PX, Math.max(ROW_HEIGHT_MIN_HU / HU_PER_PX, h + dy));
 
 /** 가로 금을 놓을 때 보낼 명령. 3px 안 움직임이면 null. */
-export function toRowCmd(table: TableRef, row: number, h: number, dy: number): EditCmd | null {
+export function toRowCmd(table: TableRef, row: number, h: number, dy: number): LineCmd | null {
   if (Math.abs(dy) < LINE_MIN_MOVE) return null;
   return { kind: 'TableRowHeight', table, top: row, bottom: row, height: Math.round(rowHeight(h, dy) * HU_PER_PX) };
 }

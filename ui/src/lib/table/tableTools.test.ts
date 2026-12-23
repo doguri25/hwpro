@@ -9,7 +9,7 @@ const box = (row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 2 +
   row, col, rowSpan, colSpan, x: 0, y: 0, w: 1, h: 1, minW: 1, align: 'middle', start: pos(idx), end: pos(idx),
 });
 const item = (locked = false): TableItem => ({
-  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked, titleRows: 0, splits: true,
+  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked, titleRows: 0, splits: true, over: [],
   cells: [box(0, 0, 1, 2, 0), box(1, 0, 1, 1, 2), box(1, 1, 1, 1, 3)],
 });
 const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });

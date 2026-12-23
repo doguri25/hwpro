@@ -90,18 +90,26 @@ fn painted(node: &RenderNode) -> Vec<&RenderNode> {
     out
 }
 
-/// 본문에 놓인 그림 하나와 그 위에 그려진 글상자들.
+/// 본문에 놓인 그림이나 표 하나와 그 위에 그려진 글상자들.
 pub(in crate::engine) struct Covered {
     pub at: PicRef,
-    /// 그림의 왼쪽 위(한 그림이 쪽에 두 번 그려질 수 있다).
+    /// 왼쪽 위(한 그림이 쪽에 두 번 그려질 수 있고, 표는 단마다 나뉠 수 있다).
     pub corner: (f64, f64),
     /// 고칠 수 있는 글상자의 네모 `[x, y, width, height]`.
     pub over: Vec<[f32; 4]>,
 }
 
-/// 쪽의 그림마다 그 위에 그려진 글상자(`box_under`가 받는 네모). 머리말·바탕쪽·각주 안의 것은 보지 않는다.
-pub(in crate::engine) fn covered(core: &DocumentCore, page: u32) -> Vec<Covered> {
-    fn walk(core: &DocumentCore, node: &RenderNode, out: &mut Vec<(BoundingBox, Covered)>) {
+impl Covered {
+    /// 목록에 `at`·`(x, y)`로 적힌 것인가. 목록의 자리는 0.1px까지만 적혀 있다.
+    pub fn is(&self, at: &PicRef, x: f32, y: f32) -> bool {
+        self.at == *at && (f64::from(x) - self.corner.0).abs().max((f64::from(y) - self.corner.1).abs()) < 0.2
+    }
+}
+
+/// `which`가 고르는 것(`picture_of`·`table_of`)마다 그 위에 그려진 글상자(`box_under`가 받는 네모). 머리말·바탕쪽·각주 안의 것은 보지 않는다.
+pub(in crate::engine) fn covered(core: &DocumentCore, page: u32, which: fn(&RenderNode) -> Option<PicRef>) -> Vec<Covered> {
+    type Which = fn(&RenderNode) -> Option<PicRef>;
+    fn walk(core: &DocumentCore, node: &RenderNode, which: Which, out: &mut Vec<(BoundingBox, Covered)>) {
         for c in painted(node) {
             if matches!(c.node_type, RenderNodeType::TextBox) {
                 if first_place(c).is_some_and(|p| is_in(core, &p)) {
@@ -115,10 +123,10 @@ pub(in crate::engine) fn covered(core: &DocumentCore, page: u32) -> Vec<Covered>
                 }
             } else if glyphs::is_apart(c) {
                 continue;
-            } else if let Some(at) = glyphs::picture_of(c) {
+            } else if let Some(at) = which(c) {
                 out.push((c.bbox, Covered { at, corner: (c.bbox.x, c.bbox.y), over: Vec::new() }));
             }
-            walk(core, c, out);
+            walk(core, c, which, out);
         }
     }
     if !has_shapes(core) {
@@ -126,7 +134,7 @@ pub(in crate::engine) fn covered(core: &DocumentCore, page: u32) -> Vec<Covered>
     }
     let mut out = Vec::new();
     if let Ok(tree) = core.build_page_render_tree(page) {
-        walk(core, &tree.root, &mut out);
+        walk(core, &tree.root, which, &mut out);
     }
     out.into_iter().map(|(_, c)| c).collect()
 }

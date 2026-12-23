@@ -11,6 +11,8 @@ import { sendTable, type TableHost } from '../table/tableRoutes';
 import { TableSession } from '../table/tableSession.svelte';
 import DocView from './DocView.svelte';
 
+vi.setConfig({ testTimeout: 20_000 });
+
 /** 창 크기. jsdom은 배치를 하지 않아 0이라 쪽이 놓이지 않는다. */
 const VIEW = { width: 1000, height: 900 };
 let cleanup: (() => void)[] = [];
@@ -308,6 +310,10 @@ describe('표 위의 상자를 끌다가 답보다 먼저 뗀다', () => {
       ['글자', (h) => void (fast(h, '새'), h.typed('새')), '새'],
       ['글', () => paste({ 'text/plain': '새글' }), '새글'],
       ['표', () => paste({ 'text/plain': '1\t2', 'text/html': '<table><tr><td>1</td><td>2</td></tr></table>' }), '1\t2'],
+      // 칸을 고른 때의 글쇠(나누기·합치기)도 여기서는 글자다. 입력기의 것(229)도 그렇다.
+      ['s', (h) => void (fast(h, 's', { code: 'KeyS' }) && h.typed('s')), 's'],
+      ['m', (h) => void (fast(h, 'm', { code: 'KeyM' }) && h.typed('m')), 'm'],
+      ['ㄴ', (h) => void (fast(h, 'Process', { code: 'KeyS', keyCode: 229 }) && h.typed('ㄴ')), 'ㄴ'],
     ];
     for (const [what, act, into] of cases) {
       const h = await overTable();
@@ -318,6 +324,30 @@ describe('표 위의 상자를 끌다가 답보다 먼저 뗀다', () => {
       act(h);
       await h.settle(300);
       expect([what, h.texts(), h.text(), h.view.pickedCells()]).toEqual([what, cells, [into + h.rest], null]);
+      clean();
+    }
+  });
+
+  test('앞 누름의 답이 늦게 와도, 누른 곳이 상자면 상자의 글을 고르고 칸이면 칸을 고른다', async () => {
+    for (const first of ['칸', '상자'] as const) {
+      const h = await overTable();
+      h.slow('docHit');
+      const cells = h.texts();
+      const click = (x: number) => (h.send('pointerdown', x, h.y), h.send('pointerup', x, h.y));
+      click(first === '칸' ? h.left : h.x + 1);
+      await h.settle(60);
+      const from = first === '칸' ? h.x + 1 : h.left;
+      h.send('pointerdown', from, h.y);
+      await h.settle(90);
+      h.send('pointermove', from + 19, h.y, { buttons: 1 });
+      h.send('pointermove', h.x + 61, h.y, { buttons: 1 });
+      h.send('pointerup', h.x + 61, h.y);
+      await h.settle(500);
+      expect([first, h.view.pickedCells()?.length ?? 0, h.editor.selectionText]).toEqual([first, first === '칸' ? 0 : 2, first === '칸' ? h.picked : null]);
+      await h.key('Delete');
+      await h.settle(200);
+      const [, , a, b] = cells;
+      expect([first, h.texts(), h.text()]).toEqual(first === '칸' ? [first, cells, [h.rest]] : [first, cells.map((t) => (t === a || t === b ? '' : t)), [h.picked + h.rest]]);
       clean();
     }
   });

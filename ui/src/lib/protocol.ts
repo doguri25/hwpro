@@ -240,7 +240,9 @@ export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: num
   /** 쪽을 넘으면 되풀이할 맨 위 줄 수. */
   titleRows: number;
   /** 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다. */
-  splits: boolean; cells: TableCellBox[] }
+  splits: boolean; cells: TableCellBox[];
+  /** 이 표 위에 그려진 글상자의 네모(쪽 px). 이 안을 누르면 글상자다. */
+  over: [number, number, number, number][] }
 export interface DocTables { docId: string; revision: number; pages: { page: number; tables: TableItem[] }[] }
 export const TABLE_MAX_ROWS = 200, TABLE_MAX_COLS = 20, SPLIT_MAX = 10;
 /** 칸 안 여백 한 변의 상한(20mm). */
@@ -1165,6 +1167,8 @@ export function isPicInfo(v: unknown): v is PicInfo {
   );
 }
 
+const isBoxes = (v: unknown): v is [number, number, number, number][] => Array.isArray(v) && v.every((b) => Array.isArray(b) && b.length === 4 && b.every(isNum));
+
 function isPicItem(v: unknown): v is PicItem {
   return (
     isRec(v) &&
@@ -1180,8 +1184,7 @@ function isPicItem(v: unknown): v is PicItem {
     isInt(v.z) &&
     (v.natural === null || (Array.isArray(v.natural) && v.natural.length === 2 && v.natural.every(isUint))) &&
     typeof v.locked === 'boolean' &&
-    Array.isArray(v.over) &&
-    v.over.every((b) => Array.isArray(b) && b.length === 4 && b.every(isNum))
+    isBoxes(v.over)
   );
 }
 
@@ -1211,11 +1214,11 @@ function isTableCellBox(v: unknown): v is TableCellBox {
 function isTableItem(v: unknown): v is TableItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'cells']) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'cells', 'over']) &&
     isPicRef(v.at) && isTextPos(v.anchor) && isUint(v.page) &&
     isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) &&
     isUint(v.rows) && isUint(v.cols) && isUint(v.depth) && isNum(v.placeW) && isBool(v.locked) && isUint(v.titleRows) && isBool(v.splits) &&
-    Array.isArray(v.cells) && v.cells.every(isTableCellBox)
+    Array.isArray(v.cells) && v.cells.every(isTableCellBox) && isBoxes(v.over)
   );
 }
 

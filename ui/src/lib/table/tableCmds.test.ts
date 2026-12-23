@@ -12,7 +12,7 @@ function box(row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 3 +
 function table(rows = 3, locked = false): TableItem {
   const cells: TableCellBox[] = [box(0, 0, 1, 2, 0), box(0, 2, 1, 1, 1)];
   for (let r = 1; r < rows; r++) for (let c = 0; c < 3; c++) cells.push(box(r, c, 1, 1, r * 3 + c));
-  return { at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 30, h: 30, rows, cols: 3, depth: 0, placeW: 30, locked, titleRows: 0, splits: true, cells };
+  return { at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 30, h: 30, rows, cols: 3, depth: 0, placeW: 30, locked, titleRows: 0, splits: true, over: [], cells };
 }
 const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });
 const ctx = (over: Partial<TableCtx> = {}): TableCtx => ({ caret: pos(4), selection: null, table: table(), ...over });

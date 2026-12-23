@@ -75,7 +75,7 @@
   import type { ChangesSession } from '../history/changes.svelte';
   import type { HistoryFan } from '../history/historyFan.svelte';
   import { CellClipboard } from '../table/cellClipboard';
-  import { lineDrop, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
+  import { cellsIn, lineDrop, readCells, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
     backend,
@@ -368,10 +368,8 @@
     pictures = ps;
     const ts = new TableSession(be, docId);
     tables = ts;
-    s.onShift = (shift) => {
-      ps.shift(shift);
-      ts.shift(shift);
-    };
+    s.onShift = (shift) => ps.shift(shift);
+    s.onSent = (cmds, r) => ts.follow(cmds, r);
     s.onTurned = () => {
       ps.forget();
       ts.forget();
@@ -787,12 +785,28 @@
   export function pickedCells(): { from: TextPos; to: TextPos }[] | null {
     const sel = tables?.selection;
     const grid = sel && tables?.grid(sel.table);
-    if (!sel || !grid) return null;
-    const r = sel.range;
-    return grid.cells
-      .filter((c) => c.row <= r.bottom && c.row + c.rowSpan - 1 >= r.top && c.col <= r.right && c.col + c.colSpan - 1 >= r.left)
-      .sort((a, b) => a.row - b.row || a.col - b.col)
-      .map((c) => ({ from: c.start, to: c.end }));
+    return sel && grid ? cellsIn(grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : null;
+  }
+  /**
+   * 고른 칸들(앞선 일이 곧 고를 수 있으면 그것까지)에 할 일을 줄에 세운다. 제 차례에 그 칸들의 글 범위를 지금 문서대로 읽어 `act`에
+   * 준다. 그 차례에 칸이 골라져 있지 않으면 `null`, 고른 칸을 다시 읽지 못했거나 고르기가 사라졌으면 'lost'. 칸을 고르지 않았으면
+   * 줄에 세우지 않고 false.
+   */
+  export async function withPicked(act: (cells: { from: TextPos; to: TextPos }[] | 'lost' | null) => void): Promise<boolean> {
+    const h = tableHost;
+    if (!h || (!h.tables.selection && !h.tables.coming)) return false;
+    const had = h.tables.selection !== null;
+    const n = h.tables.moment();
+    let cells: { from: TextPos; to: TextPos }[] | 'lost' | null = null;
+    await h.editor.inTurn(
+      async () => {
+        const sel = h.tables.seen(n);
+        const known = sel && (await readCells(h, sel));
+        cells = known ? cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : sel || had ? 'lost' : null;
+      },
+      () => act(cells),
+    );
+    return true;
   }
 
   let surface = $state<ReturnType<typeof EditSurface>>();

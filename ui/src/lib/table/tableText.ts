@@ -42,6 +42,8 @@ export const TABLE_TEXT = {
   /** ODT 표의 줄·칸·모양을 바꾸려 할 때(마지막 칸의 Tab 따위). */
   odtCellsOnly: 'ODT의 표는 칸 안의 글만 고칠 수 있습니다.',
   toolLabel: '표 도구',
+  /** 제 차례에 보니 고른 칸이 없어졌거나 표를 다시 읽지 못했다. */
+  lost: '표가 바뀌어 하지 않았습니다. 칸을 다시 골라 주세요.',
   // 칸 붙여넣기
   pasteOutside: (n: number): string => `표 밖의 ${n}칸`,
   pasteLocked: (n: number): string => `잠긴 ${n}칸`,

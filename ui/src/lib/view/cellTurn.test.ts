@@ -1,0 +1,389 @@
+// 무엇을 지우고 갈음할지는 누른 때가 아니라 편집 줄의 제 차례에 정한다: 앞선 일이 남긴 고르기를 보고, 뒤에 누른 것은 보지 않는다.
+// 하나씩 끝나기를 기다린 것과 쉬지 않고 이어 한 것을 견준다.
+import { describe, expect, test, vi } from 'vitest';
+import { flushSync } from 'svelte';
+import { FAKE_MODEL } from '../backend.fake';
+import type { DocTables, EditCmd } from '../protocol';
+import { TABLE_TEXT } from '../table/tableText';
+import { clip, key, sleep, tabApps, type, type TestApp } from './tabFixture';
+import { dice, draw, finish, look, play, SEEDS, START, STEPS, waits, type Op } from './tabPlay';
+
+vi.setConfig({ testTimeout: 60_000 });
+vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
+const photo = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
+vi.mock('../picture/convert', async (original) => ({
+  ...(await original<typeof import('../picture/convert')>()),
+  preparePicture: async (file: File) => (await photo.gate, { blob: file }),
+}));
+
+const { os, setup } = tabApps();
+
+const GRID = 'ㄷ\tㄹ\nㅁ\tㅂ';
+const paste = (text: string) => (s: TestApp) => void clip(s.ta(), 'paste', { 'text/plain': text });
+const press = (k: string, init: KeyboardEventInit = {}) => (s: TestApp) => void key(s.ta(), k, init);
+const chars = (t: string) => (s: TestApp) => {
+  key(s.ta(), t[0]);
+  type(s.ta(), t);
+};
+/** 브라우저처럼: 막지 않은 글쇠만 글자를 넣는다. */
+const letter = (k: string, code: string) => (s: TestApp) => {
+  if (!key(s.ta(), k, { code }).defaultPrevented) type(s.ta(), k);
+};
+const cell = (r: number, c: number) => (s: TestApp) => s.pressCell(r, c);
+const copy = (how: 'copy' | 'cut') => (s: TestApp) => {
+  const { store } = clip(s.ta(), how);
+  if (store['text/plain'] !== undefined) os().board = store['text/plain'];
+};
+/** 칸 `from`에서 `to`까지 끌어 고른다. */
+const drag = (from: [number, number], to: [number, number]) => (s: TestApp) => {
+  const init = (r: number, c: number) => ({ ...s.pointOf(r, c), button: 0, buttons: 1, bubbles: true, cancelable: true });
+  s.view().dispatchEvent(new PointerEvent('pointerdown', init(...from)));
+  window.dispatchEvent(new PointerEvent('pointermove', init(...from)));
+  window.dispatchEvent(new PointerEvent('pointermove', init(...to)));
+  window.dispatchEvent(new PointerEvent('pointerup', { ...init(...to), buttons: 0 }));
+  flushSync();
+};
+
+const DELAYS = [[0, 0], [12, 2], [40, 5], [3, 30]] as const;
+const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!.value;
+
+const CASES: [string, ((s: TestApp) => unknown)[]][] = [
+  ['칸 묶음을 붙이고 글을 붙이면 붙인 칸마다 들어간다', [paste(GRID), paste('두 줄\n글')]],
+  ['칸 묶음을 거듭 붙인다', [paste(GRID), paste('1\t2'), paste('ㄱ')]],
+  ['붙인 칸을 지운다', [paste(GRID), press('Delete')]],
+  ['붙인 칸을 백스페이스로 지운다', [paste(GRID), press('Backspace')]],
+  ['붙인 칸을 낱말 지우기로 지운다', [paste(GRID), press('Backspace', { ctrlKey: true })]],
+  ['붙인 뒤 치면 고르기가 풀리고 커서 칸에 들어간다', [paste(GRID), chars('가'), chars('나')]],
+  ['붙인 뒤 화살표는 고른 칸을 옮긴다', [paste(GRID), press('ArrowRight'), press('Delete')]],
+  ['붙인 뒤 고르기를 넓혀 지운다', [paste('ㄷ'), press('F5'), press('ArrowRight', { shiftKey: true }), press('Delete')]],
+  ['붙인 뒤 Esc를 누르고 친다', [paste(GRID), press('Escape'), chars('가')]],
+  ['붙인 뒤 Tab을 누르고 친다', [paste(GRID), press('Tab'), chars('가')]],
+  ['붙인 뒤 F5를 누르고 지운다', [paste(GRID), press('F5'), press('Delete')]],
+  ['붙인 칸을 복사한다', [paste(GRID), copy('copy')]],
+  ['붙인 칸을 잘라낸다', [paste(GRID), copy('cut')]],
+  ['붙인 칸을 합친다', [paste(GRID), letter('m', 'KeyM')]],
+  ['붙인 칸을 나눈다', [paste(GRID), letter('s', 'KeyS')]],
+  ['칸을 고르지 않았으면 s와 m은 글자다', [chars('가'), letter('s', 'KeyS'), press('F5'), press('Escape'), letter('m', 'KeyM')]],
+  ['붙이고 다른 칸을 누르면 누른 칸이 이긴다', [paste(GRID), cell(2, 2), paste('글')]],
+  ['붙이고 다른 칸을 누르고 친다', [paste(GRID), cell(2, 2), chars('가')]],
+  ['붙이고 다른 칸들을 끌어 고르고 붙인다', [paste(GRID), drag([1, 2], [2, 2]), paste('글')]],
+  ['붙이고 다른 칸들을 끌어 고르고 지운다', [paste(GRID), drag([1, 2], [2, 2]), press('Delete')]],
+  ['지우자마자 다른 칸을 눌러도 고른 칸이 지워진다', [drag([1, 0], [1, 1]), press('Delete'), cell(2, 2), chars('가')]],
+  ['지우자마자 고르기를 옮겨도 고른 칸이 지워진다', [drag([1, 0], [1, 1]), press('Delete'), press('ArrowDown'), chars('가')]],
+  ['치자마자 고른 칸을 지우면 친 글까지 지운다', [chars('가나다'), press('F5'), press('Delete')]],
+  ['치자마자 끌어 고른 칸을 지우면 친 글까지 지운다', [chars('가나다'), drag([1, 0], [1, 1]), press('Delete')]],
+  ['줄을 넣자마자 칸을 골라 지운다', [press('Enter', { ctrlKey: true }), press('F5'), press('ArrowUp'), press('Delete')]],
+  ['합치자마자 지운다', [drag([1, 0], [2, 1]), letter('m', 'KeyM'), press('Delete')]],
+  ['칸을 끌어 고르자마자 친 글은 누른 칸에 들어간다', [drag([1, 0], [1, 1]), chars('가')]],
+  ['F5를 누르자마자 넓혀 붙인다', [press('F5'), press('ArrowRight', { shiftKey: true }), paste('글')]],
+];
+
+describe('쉬지 않고 이어 해도 하나씩 기다린 것과 같다', () => {
+  for (const [what, steps] of CASES)
+    test(what, async () => {
+      const run = async (edit: number, ask: number, wait: boolean) => {
+        os().board = '';
+        const s = await setup({ edit, ask });
+        s.pressCell(1, 0);
+        await s.calm();
+        for (const f of steps) {
+          f(s);
+          if (wait) await s.calm(8);
+        }
+        await s.calm(12);
+        const seen = { ...look(s, os), bar: bar() };
+        await s.close();
+        document.body.innerHTML = '';
+        return seen;
+      };
+      const want = await run(0, 0, true);
+      for (const [edit, ask] of DELAYS) expect(await run(edit, ask, false), `고침 ${edit}ms, 물음 ${ask}ms`).toEqual(want);
+    });
+});
+
+test('서식 붙이기도 제 차례에 고른 칸들에 하고, 되돌려 고르기가 사라졌으면 하지 않고 알린다', async () => {
+  const painter = press('c', { code: 'KeyC', altKey: true });
+  for (const [edit, ask] of DELAYS) {
+    const s = await setup({ edit, ask });
+    const sent = () =>
+      s.fake.calls
+        .filter((c) => c.name === 'doc_edit')
+        .flatMap((c) => (c.args as { cmds: EditCmd[] }).cmds)
+        .flatMap((c) => (c.kind === 'PasteFormat' ? [c.start.cell[0]?.cell] : []));
+    s.pressCell(1, 0);
+    await s.calm(8);
+    painter(s);
+    await s.calm(8);
+    paste(GRID)(s);
+    painter(s);
+    cell(0, 2)(s);
+    await s.calm(12);
+    // 합친 칸 하나와 옆 칸 하나가 있는 표의 둘째·셋째 줄: 붙인 칸 넷이다.
+    expect([edit, sent()]).toEqual([edit, [2, 3, 5, 6]]);
+    drag([1, 0], [1, 1])(s);
+    await s.calm(8);
+    key(s.ta(), 'z', { ctrlKey: true });
+    painter(s);
+    await s.calm(12);
+    expect([edit, sent().length, s.notice()]).toEqual([edit, 4, TABLE_TEXT.lost]);
+    await s.close();
+    document.body.innerHTML = '';
+  }
+});
+
+for (const seed of SEEDS) {
+  test(`씨앗 ${seed}: 답이 아무 때나 와도 하나씩 기다린 것과 같다`, async () => {
+    const d = dice(1000 + seed);
+    const ops: Op[] = [];
+    let composing = '';
+    for (let i = 0; i < STEPS; i++) {
+      const op = draw(d, composing);
+      ops.push(op);
+      composing = op.do === 'compose' ? op.text : op.do === 'commit' ? '' : composing;
+    }
+    if (composing !== '') ops.push({ do: 'commit', text: composing });
+    const run = async (random: boolean) => {
+      os().board = '';
+      waits.copied = waits.cut = false;
+      const late = dice(5000 + seed);
+      let on = random;
+      const s = await setup({
+        get edit() { return on ? late.pick([0, 0, 4, 15, 45]) : 0; },
+        get ask() { return on ? late.pick([0, 0, 1, 6, 25]) : 0; },
+      });
+      s.pressCell(1, 0);
+      for (const op of ops) {
+        await play(s, op, os);
+        if (!random) await s.calm(5, 4);
+      }
+      const out = await finish(s, os, () => (on = false));
+      await s.close();
+      document.body.innerHTML = '';
+      return out;
+    };
+    const want = await run(false);
+    expect(await run(true), ops.map((o) => JSON.stringify(o)).join('\n')).toEqual(want);
+    expect(want.first).toEqual(START);
+  });
+}
+
+/** 칸을 고르고 고르기로 고치는 글쇠를 고루 섞은 것. 끌기는 누른 때 보이는 표에서 칸을 정하므로 앞선 일이 끝난 뒤에 한다. */
+const POOL: [string, (s: TestApp) => unknown][] = [
+  ['붙이기 2×2', paste(GRID)],
+  ['붙이기 1×2', paste('1\t2')],
+  ['붙이기 한 칸', paste('글')],
+  ['붙이기 두 줄', paste('두 줄\n글')],
+  ['Delete', press('Delete')],
+  ['Backspace', press('Backspace')],
+  ['Ctrl+Backspace', press('Backspace', { ctrlKey: true })],
+  ['F5', press('F5')],
+  ['F5', press('F5')],
+  ['Esc', press('Escape')],
+  ['Tab', press('Tab')],
+  ['Shift+Tab', press('Tab', { shiftKey: true })],
+  ['→', press('ArrowRight')],
+  ['↓', press('ArrowDown')],
+  ['Shift+→', press('ArrowRight', { shiftKey: true })],
+  ['Shift+↓', press('ArrowDown', { shiftKey: true })],
+  ['Shift+↑', press('ArrowUp', { shiftKey: true })],
+  ['가', chars('가')],
+  ['나다', chars('나다')],
+  ['m', letter('m', 'KeyM')],
+  ['Enter', press('Enter')],
+  ['Ctrl+Enter', press('Enter', { ctrlKey: true })],
+  ['칸 (1,1)', cell(1, 1)],
+  ['칸 (0,2)', cell(0, 2)],
+  ['끌기', async (s) => (await s.calm(8), drag([1, 0], [1, 1])(s))],
+  ['끌기', async (s) => (await s.calm(8), drag([1, 1], [2, 2])(s))],
+];
+
+for (const seed of SEEDS) {
+  test(`씨앗 ${seed}: 칸 글쇠를 아무렇게나 이어 눌러도 하나씩 기다린 것과 같다`, async () => {
+    const d = dice(3000 + seed);
+    const steps = Array.from({ length: STEPS }, () => d.pick(POOL));
+    const run = async (random: boolean) => {
+      os().board = '';
+      const late = dice(7000 + seed);
+      const s = await setup({
+        get edit() { return random ? late.pick([0, 0, 4, 15, 45]) : 0; },
+        get ask() { return random ? late.pick([0, 0, 1, 6, 25]) : 0; },
+      });
+      s.pressCell(1, 0);
+      await s.calm();
+      const seen: unknown[] = [];
+      for (const [what, f] of steps) {
+        await f(s);
+        if (random) continue;
+        await s.calm(6);
+        seen.push([what, s.texts(), look(s, os).cells.length]);
+      }
+      await s.calm(12);
+      const end = look(s, os);
+      await s.close();
+      document.body.innerHTML = '';
+      return { end, seen };
+    };
+    const want = await run(false);
+    expect((await run(true)).end, want.seen.map((x) => JSON.stringify(x)).join('\n')).toEqual(want.end);
+  });
+}
+
+// ---- 한 문단에 표가 둘이고 그 앞에 사진이 끼는 문서 ----
+
+/** 둘째 표가 놓이는 곳까지의 거리(쪽 px). */
+const BELOW = 200;
+
+/**
+ * `가.hwp`의 문단 1에 표를 하나 더 두고(글은 `ㄱ`부터), 핵심부처럼 그 문단의 그림도 컨트롤 순번을 차지하게 한다: 앞에 그림이 들어오면
+ * 표의 순번이 하나씩 밀린다.
+ */
+async function twoTables(delay: { edit: number; ask: number }) {
+  const s = await setup(delay);
+  s.go('나.hwp');
+  await s.calm();
+  type Table = { para: number; cells: { text: string }[] };
+  type Inner = { model(id: string): { tables: Table[]; pics: { para: number }[] }; placeTables(t: Table[]): { ref: { control: number }; y: number; boxes: { y: number }[] }[] };
+  const inner = s.fake as unknown as Inner;
+  const m = inner.model(s.a);
+  const twin = structuredClone(m.tables[0]);
+  twin.cells.forEach((c, i) => (c.text = '가나다라마바사아'[i].repeat(2)));
+  m.tables.push(twin);
+  const place = inner.placeTables.bind(s.fake);
+  inner.placeTables = (t) =>
+    place(t).map((p) => (p.ref.control === 0 ? p : { ...p, y: p.y + BELOW, boxes: p.boxes.map((b) => ({ ...b, y: b.y + BELOW })) }));
+  const moved = (v: unknown, by: number): unknown => {
+    if (Array.isArray(v)) return v.map((x) => moved(x, by));
+    if (!v || typeof v !== 'object') return v;
+    const o = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === 'picture' ? x : moved(x, by)])) as Record<string, unknown>;
+    if (o.para !== 1 || !Array.isArray(o.cell)) return o;
+    if (o.cell.length > 0) o.cell = (o.cell as { control: number }[]).map((c, i) => (i === 0 ? { ...c, control: c.control + by } : c));
+    else if (typeof o.control === 'number') o.control += by;
+    return o;
+  };
+  const f = s.fake as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  for (const name of ['docEdit', 'docUndo', 'docRedo', 'docCompose', 'docHit', 'docCaret', 'docSelect', 'docMove', 'docText', 'tables', 'docFormat']) {
+    const real = f[name].bind(s.fake);
+    const pics = () => inner.model(s.a).pics.filter((p) => p.para === 1).length;
+    f[name] = async (...a) => {
+      if (a[0] !== s.a) return real(...a);
+      const before = pics();
+      const r = await real(...a.map((x) => moved(x, -before)));
+      return moved(r, pics());
+    };
+  }
+  s.go('가.hwp');
+  await s.calm();
+  /** 아래 표의 칸을 끌어 고른다. */
+  const pick = async (from: [number, number], to: [number, number]) => {
+    const init = async ([r, c]: [number, number]) => {
+      const b = await s.box(r, c, 1);
+      return { ...s.point(b.x + b.w / 2, b.y + b.h / 2), button: 0, buttons: 1, bubbles: true, cancelable: true };
+    };
+    const [a, b] = [await init(from), await init(to)];
+    s.view().dispatchEvent(new PointerEvent('pointerdown', a));
+    window.dispatchEvent(new PointerEvent('pointermove', a));
+    window.dispatchEvent(new PointerEvent('pointermove', b));
+    window.dispatchEvent(new PointerEvent('pointerup', { ...b, buttons: 0 }));
+    flushSync();
+  };
+  /** 그 문단 맨 앞에 사진을 붙인다. 돌려준 함수를 부를 때까지 바꾸는 중이다. */
+  const picture = async () => {
+    s.press(FAKE_MODEL.originX + 1, FAKE_MODEL.originY + 1.5 * FAKE_MODEL.lineHeight);
+    await s.calm();
+    let open = () => {};
+    photo.gate = new Promise<void>((r) => (open = r));
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 50, 0, 0, 0, 50, 8, 6, 0, 0, 0]);
+    const file = new File([bytes as BlobPart], 'a.png', { type: 'image/png' });
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', { value: { getData: () => '', items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file] } });
+    s.ta().dispatchEvent(e);
+    await s.calm();
+    return open;
+  };
+  return { ...s, pick, picture, pics: () => inner.model(s.a).pics.length };
+}
+
+const UPPER = [['합침', 'C'], ['D', 'E', 'F'], ['G', 'H', 'I']];
+const LOWER = [['가가', '나나'], ['다다', '라라', '마마'], ['바바', '사사', '아아']];
+const cleared = (t: string[][]) => t.map((r, i) => (i === 1 ? ['', '', r[2]] : r));
+
+describe('표의 순번이 밀리는 동안', () => {
+  const inserted = async (s: Awaited<ReturnType<typeof twoTables>>) => {
+    for (let i = 0; i < 400 && s.pics() === 0; i++) await sleep(5);
+  };
+  /** 아래 표의 칸 둘을 고른 뒤, 사진이 들어가는 사이의 어느 때 할 일. */
+  const during = async (when: '넣는 중' | '목록 전', act: (s: TestApp) => void) => {
+    const delay = { edit: 0, ask: 0 };
+    const s = await twoTables(delay);
+    const go = await s.picture();
+    await s.pick([1, 0], [1, 1]);
+    await s.calm();
+    if (when === '넣는 중') delay.edit = 80;
+    else delay.ask = 60;
+    go();
+    if (when === '넣는 중') await sleep(30);
+    else await inserted(s);
+    expect(s.pics()).toBe(when === '넣는 중' ? 0 : 1);
+    act(s);
+    await s.calm(12);
+    expect(s.pics()).toBe(1);
+    return s;
+  };
+
+  for (const when of ['넣는 중', '목록 전'] as const) {
+    test(`Delete는 고른 표의 칸을 지운다(${when})`, async () => {
+      const s = await during(when, press('Delete'));
+      expect([s.texts(0), s.texts(1)]).toEqual([UPPER, cleared(LOWER)]);
+    });
+
+    test(`붙이기와 잘라내기, 칸 명령도 고른 표에 한다(${when})`, async () => {
+      const p = await during(when, paste('글'));
+      expect([p.texts(0), p.texts(1)]).toEqual([UPPER, LOWER.map((r, i) => (i === 1 ? ['글', '글', r[2]] : r))]);
+      await p.close();
+      document.body.innerHTML = '';
+      const c = await during(when, copy('cut'));
+      expect([c.texts(0), c.texts(1), os().board]).toEqual([UPPER, cleared(LOWER), '다다\t라라']);
+      await c.close();
+      document.body.innerHTML = '';
+      const m = await during(when, letter('m', 'KeyM'));
+      expect([m.texts(0), m.texts(1).map((r) => r.length)]).toEqual([UPPER, [2, 2, 3]]);
+    });
+  }
+
+  test('되돌리기의 답이 오기 전에 누른 Delete는 아무것도 지우지 않고 알린다', async () => {
+    const delay = { edit: 0, ask: 0 };
+    const s = await twoTables(delay);
+    (await s.picture())();
+    await inserted(s);
+    await s.calm();
+    await s.pick([1, 0], [1, 1]);
+    await s.calm();
+    delay.edit = 60;
+    key(s.ta(), 'z', { ctrlKey: true });
+    key(s.ta(), 'Delete');
+    await s.calm(12);
+    expect([s.pics(), s.texts(0), s.texts(1), s.fake.textOf(s.a)]).toEqual([0, UPPER, LOWER, START.body]);
+    expect(s.notice()).toBe(TABLE_TEXT.lost);
+  });
+
+  test('표를 끝내 다시 읽지 못하면 지우지 않고 알린다', async () => {
+    const delay = { edit: 0, ask: 0 };
+    const s = await twoTables(delay);
+    const go = await s.picture();
+    await s.pick([1, 0], [1, 1]);
+    await s.calm();
+    const real = s.fake.tables.bind(s.fake);
+    // 핵심부가 다른 표만 말한다(그 표가 없어졌다).
+    s.fake.tables = async (...a): Promise<DocTables> => {
+      const r = await real(...a);
+      return s.pics() === 0 ? r : { ...r, pages: r.pages.map((p) => ({ ...p, tables: p.tables.slice(0, 1) })) };
+    };
+    delay.edit = 60;
+    go();
+    await sleep(20);
+    key(s.ta(), 'Delete');
+    await s.calm(12);
+    expect([s.pics(), s.texts(0), s.texts(1)]).toEqual([1, UPPER, LOWER]);
+    expect(s.notice()).toBe(TABLE_TEXT.lost);
+  });
+});

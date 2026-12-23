@@ -140,7 +140,6 @@ describe('칸 붙여넣기', () => {
     s.select(at(1, 1, 2, 2));
     s.clip.paste({ text: '1\t2', html: '' });
     // 글을 치면 칸 고르기가 풀린다(편집면).
-    s.clip.touch();
     s.tables.clear();
     s.editor.dispatch({ kind: 'type', text: '뒤' });
     await wait(100);
@@ -498,7 +497,6 @@ describe('칸 복사·잘라내기', () => {
     let wrote: () => void = () => {};
     const { text, done } = s.clip.copyLater(false, () => new Promise((r) => (wrote = r)));
     // 화살표로 다른 칸을 고른 뒤 붙인다: 복사는 그 전에 고른 칸의 것이다.
-    s.clip.touch();
     s.select(at(2, 1));
     s.clip.paste({ text: '옛 글', html: '' }, text);
     await wait(100);

@@ -773,6 +773,7 @@ describe('표 계약', () => {
     expect(item.cells[0].minW).toBe(13.5);
     expect(isDocTables({ ...tablesJson, extra: 1 })).toBe(false);
     expect(isDocTables({ ...tablesJson, pages: [{ page: 0, tables: [{ ...item, placeW: undefined }] }] })).toBe(false);
+    for (const over of [undefined, [[1, 2, 3]]]) expect(isDocTables({ ...tablesJson, pages: [{ page: 0, tables: [{ ...item, over }] }] })).toBe(false);
     expect(isDocTables({ ...tablesJson, pages: [{ page: 0, tables: [{ ...item, cells: [{ ...item.cells[0], minW: 'x' }] }] }] })).toBe(false);
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range } })).toBe(true);
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);

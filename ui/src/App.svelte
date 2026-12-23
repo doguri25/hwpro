@@ -28,6 +28,7 @@
   import { SUMMARY_TEXT } from './lib/rec/summaryText';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
+  import { TABLE_TEXT } from './lib/table/tableText';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
   import { shownPage } from './lib/stage/pageTotal';
@@ -936,16 +937,20 @@
       if (msg) say(ofDoc(docId, msg), 4000);
     };
     // 칸 고르기는 글 선택이 아니다: 빈 선택으로 보지 않고 고른 칸마다 입힌다. 기억한 것이 없으면 커서 칸을 기억한다.
-    const cells = docView?.pickedCells() ?? null;
-    if (cells && (act === 'paste' || (act === 'toggle' && painter.holds))) {
-      const out = painter.cells(cells);
-      if ('error' in out) {
-        tell(docId, '', out.error);
-        return false;
+    // 어느 칸인지는 줄의 제 차례에 본다.
+    if (act === 'paste' || (act === 'toggle' && painter.holds)) {
+      let sent: Promise<EditResult | null> | null = null;
+      await docView?.withPicked((cells) => {
+        if (!cells) return;
+        const out = cells === 'lost' ? { error: TABLE_TEXT.lost } : painter.cells(cells);
+        sent = 'error' in out ? Promise.resolve(null) : ed.applyBatch(out.cmds);
+        if ('error' in out) tell(docId, '', out.error);
+      });
+      if (sent) {
+        const result = await (sent as Promise<EditResult | null>);
+        if (result) pasted(result);
+        return result !== null;
       }
-      const result = await ed.applyBatch(out.cmds);
-      if (result) pasted(result);
-      return result !== null;
     }
     let copied = false;
     const done = await ed.formatWith(async (sel, pending) => {

@@ -311,6 +311,36 @@ describe('table routes', () => {
     expect(tables.selection!.range).toEqual({ top: 1, left: 0, bottom: 2, right: 1 });
   });
 
+  test('칸 지우기는 제 차례의 표로 한다: 앞서 친 글까지 지우고, 고르기가 사라졌으면 아무것도 지우지 않고 알린다', async () => {
+    const { host, tables, editor, t, box, edits, said, rejected } = await setup();
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    editor.dispatch({ kind: 'type', text: '늦은 글' });
+    const before = edits().length;
+    await (tableKey(host, { kind: 'clearCells' }) as Promise<void>);
+    const [, cleared] = edits().slice(before);
+    // 가진 목록은 글을 치기 전 것이다.
+    expect(cleared.map((c) => c.kind === 'DeleteRange' && c.to.offset)).toEqual([box(1, 0).end.offset, box(1, 1).end.offset + 4]);
+    editor.dispatch({ kind: 'undo' });
+    const sent = edits().length;
+    tables.forget();
+    await (tableKey(host, { kind: 'clearCells' }) as Promise<void>);
+    expect([edits().length, said, rejected]).toEqual([sent, [TABLE_TEXT.lost], []]);
+  });
+
+  test('줄에 서 있는 동안 표가 지워졌으면 금 끌기도 표 명령도 보내지 않고 알린다', async () => {
+    const { host, tables, t, edits, said, rejected } = await setup();
+    tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
+    const before = edits().length;
+    const all = [
+      runTable(host, { name: '표지우기' }),
+      lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, tables.revision),
+      runTable(host, { name: '합치기' }),
+    ];
+    expect(await Promise.all(all)).toEqual([true, false, false]);
+    expect(edits().slice(before).map((c) => c[0].kind)).toEqual(['TableDelete']);
+    expect([said.slice(1), rejected]).toEqual([[TABLE_TEXT.lineStale, TABLE_TEXT.lost], []]);
+  });
+
   test('insert / delete lists open on alt keys', async () => {
     const { host, lists } = await setup();
     await (tableKey(host, { kind: 'openInsertList' }) as Promise<void>);

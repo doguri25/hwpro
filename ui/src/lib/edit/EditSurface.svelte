@@ -1,7 +1,7 @@
 <script lang="ts">
   // 숨은 입력칸: 글쇠·입력기·복사·붙여넣기를 받아 편집 의도로 바꾸고, 종이 누르기·끌기를 의도로 보낸다.
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
-  import type { Backend, DocId, MarginKind } from '../protocol';
+  import type { Backend, DocId, MarginKind, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
   import { clipboardPictures, clipboardText, inTime, normalizeNewlines, writeSelection } from './clipboard';
   import { editIntent } from './editKeys';
@@ -138,6 +138,11 @@
     return it !== null && typeof it === 'object' && (it.kind === 'move' || it.kind === 'backspace' || it.kind === 'delete') ? it : null;
   }
 
+  /** 제 차례에 다시 듣는 글쇠(`listenLater`)를 듣는 중이다. */
+  let turning = false;
+  /** 조합 중인가. 다시 듣는 글쇠는 조합이 없을 때 누른 것이다(지금의 조합은 그 뒤에 시작했다). */
+  const inIme = (e: KeyboardEvent): boolean => !turning && (e.isComposing || ime.composing);
+
   /** 글을 치거나 커서를 옮기면 그림 고르기를 푼다(그 글쇠는 지금처럼 커서 자리로 간다). */
   function dropPicture(): void {
     if (pictures?.selected) pictures.select(null);
@@ -150,7 +155,7 @@
    */
   function pictureKey(e: KeyboardEvent): boolean {
     const it = pictures?.selected;
-    if (!pictures || !it || e.isComposing || ime.composing) return false;
+    if (!pictures || !it || inIme(e)) return false;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     const far = farKey(e);
     if ((plain && (e.key === 'Delete' || e.key === 'Backspace')) || (far && far.kind !== 'move')) {
@@ -177,8 +182,50 @@
 
   /** 칸을 넘는 끌기로 칸 선택을 만드는 중. */
   let cellDragging = false;
+  /**
+   * 앞선 일(칸 붙이기, 표 명령, 종이 누르기)이 끝나야 무엇을 할지 아는 글쇠다: 칸이 골라져 있으면 칸을 지우고, 아니면 글자를 지운다
+   * 따위. 그런 글쇠면 막아 두고 제 차례에 처음부터 다시 듣는다(true). 입력기가 쓰는 글쇠는 미루지 않는다(조합이 끊긴다).
+   */
+  function listenLater(e: KeyboardEvent): boolean {
+    const ts = tables;
+    if (!ts || turning || inIme(e) || e.keyCode === 229) return false;
+    const [plain, picked] = [false, true].map((cellSel) => tableIntent(e, { inCell: true, cellSel, composing: false })?.kind);
+    const list = plain === 'openInsertList' || plain === 'openDeleteList';
+    const unsure = ts.coming
+      ? !list && (plain !== undefined || (picked !== undefined && picked !== 'releaseAndType') || farKey(e) !== null)
+      : (!editor.quiet && (plain === 'selectCell' || plain === 'insertRowBelow')) || (picked === 'clearSel' && editor.landing);
+    if (!unsure) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const had = ts.selection !== null;
+    const n = ts.moment();
+    const table = () => {
+      const sel = ts.seen(n);
+      return sel ? ts.whenTable(sel.table, editor.revision) : Promise.resolve();
+    };
+    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, had))));
+    return true;
+  }
+
+  /** 미뤄 둔 글쇠를 제 차례에 듣는다. `had`는 누른 때 칸이 골라져 있었는지. */
+  function listen(e: KeyboardEvent, had: boolean): void {
+    turning = true;
+    try {
+      const far = farKey(e);
+      const erases = e.key === 'Delete' || e.key === 'Backspace' || (far !== null && far.kind !== 'move');
+      // 지우려던 칸이 사라졌다: 커서 자리의 글을 대신 지우지 않는다.
+      if (had && erases && !tables?.selection) void ontablekey?.({ kind: 'clearCells' });
+      else if (!tableKey(e) && !leaveKey(e)) {
+        const letter = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+        run(letter ? { o: 'type', text: e.key } : { o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
+      }
+    } finally {
+      turning = false;
+    }
+  }
+
   /** 칸 선택으로 바뀐 끌기의 글 선택을 거두는 중(줄에 남은 끌기 의도가 늦게 글 선택을 만들어도 칸 선택을 풀지 않는다). */
-  let collapsing = false;
+  let collapsing = 0;
 
   /**
    * 한컴 표 글쇠(`tableIntent`). 받았으면 true. 칸 선택 중에는 칸 안으로 친다(Alt+Insert·Alt+Delete).
@@ -188,23 +235,16 @@
    */
   function tableKey(e: KeyboardEvent): boolean {
     if (!tables || !ontablekey) return false;
+    if (listenLater(e)) return true;
     const cellSel = tables.selection !== null;
     const inCell = editor.inCell || editor.inMarginCell;
-    const composing = e.isComposing || ime.composing;
+    const composing = inIme(e);
     let it = tableIntent(e, { inCell: cellSel || inCell, cellSel, composing, moving: !editor.quiet });
     // 칸을 골랐을 때 표 글쇠가 아닌 낱말·줄 글쇠: 지우기는 Delete·Backspace와 같고, 이동은 칸 고르기를 풀고 커서에서 옮긴다.
     const far = !it && cellSel && !composing ? farKey(e) : null;
     if (far?.kind === 'move') tables.clear();
     else if (far) it = { kind: 'clearCells' };
     if (!it) return false;
-    // 끌어 고른 것이 칸인지 글상자의 글인지 아직 모르면, 답이 온 뒤의 제 차례에 이 글쇠를 처음부터 다시 듣는다. 글자와 칸 나누기·합치기는
-    // 어느 쪽이든 제 차례에 정해진다.
-    if (cellSel && tables.doubt && !['releaseAndType', 'merge', 'split'].includes(it.kind)) {
-      e.preventDefault();
-      e.stopPropagation();
-      void editor.inTurn(async () => {}, () => onkeydown(e));
-      return true;
-    }
     const r = ontablekey(it);
     if (r === false) return false;
     e.preventDefault();
@@ -219,7 +259,7 @@
   $effect(() => {
     const now = editor.hasSelection;
     untrack(() => {
-      if (now && !hadTextSel && !cellDragging && !collapsing && tables?.selection) tables.clear();
+      if (now && !hadTextSel && !cellDragging && collapsing === 0 && tables?.selection) tables.clear();
     });
     hadTextSel = now;
   });
@@ -250,13 +290,15 @@
 
   function run(o: ImeOut, key?: KeyboardEvent): void {
     if (o.o === 'compose' || o.o === 'commit' || o.o === 'type' || o.o === 'paste') {
-      dropPicture();
+      if (!turning) dropPicture();
       typing = true;
+      // 앞선 붙이기가 칸을 고르더라도 뒤에 친 글이 그것을 푼다.
+      if (o.o !== 'paste' && tables?.coming) tables.clear();
     }
     switch (o.o) {
-      case 'compose': cells?.touch(); editor.dispatch({ kind: 'compose', text: o.text }); break;
+      case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
       case 'commit':
-      case 'type': commits++; cells?.touch(); editor.dispatch({ kind: 'type', text: o.text }); break;
+      case 'type': commits++; editor.dispatch({ kind: 'type', text: o.text }); break;
       case 'paste': if (!cells?.paste({ text: o.text, html: pastedHtml })) editor.dispatch({ kind: 'paste', text: o.text }); break;
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
@@ -273,6 +315,7 @@
         key.preventDefault();
         key.stopPropagation();
         typing = !['move', 'selectAll', 'undo', 'redo'].includes(it.kind);
+        if (it.kind === 'selectAll') tables?.clear();
         editor.dispatch(it);
         break;
       }
@@ -299,6 +342,18 @@
     editor.dispatch({ kind: 'type', text: pending });
   }
 
+  /** 머리말·꼬리말 안의 Esc는 본문으로 나온다. 조합 중이면 입력기의 몫이다(조합만 풀린다). */
+  function leaveKey(e: KeyboardEvent): boolean {
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    if (e.key !== 'Escape' || !plain || !editor.zoneKind || inIme(e) || e.keyCode === 229) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    typing = false;
+    if (onleave) onleave();
+    else void editor.leaveZone();
+    return true;
+  }
+
   /**
    * 글쇠. 한글 입력 상태에서는 Ctrl/Cmd를 누른 글쇠도 `keyCode` 229('Process')로 올 수 있다. 상태 기계는 229를
    * 입력기 몫으로 버리므로, 조합 중이 아니고 Ctrl/Cmd가 눌린 229는 곧바로 글쇠 의도로 읽는다(글자는 e.code로).
@@ -306,7 +361,6 @@
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
     if (blocked) return;
-    if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) cells?.touch();
     // 맥의 고쳐 쓰기: 입력기가 놓은 글쇠면 들고 있던 글자부터 끝맺는다. Backspace는 그 글자를 지우는 것으로 끝난다.
     if (ime.held !== '' && settles(e)) {
       feed({ t: 'settle', erase: e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey }, e);
@@ -320,16 +374,7 @@
     }
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
-    // 머리말·꼬리말 안의 Esc는 본문으로 나온다. 조합 중이면 입력기의 몫이다(조합만 풀린다).
-    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-    if (e.key === 'Escape' && plain && editor.zoneKind && !e.isComposing && !ime.composing && e.keyCode !== 229) {
-      e.preventDefault();
-      e.stopPropagation();
-      typing = false;
-      if (onleave) onleave();
-      else void editor.leaveZone();
-      return;
-    }
+    if (leaveKey(e)) return;
     // 조합 중 쪽 나누기: 입력기가 먼저 확정하지 않고 글쇠를 넘긴 때다. 조합을 확정해 줄에 넣은 뒤 나눈다(모양 단축키와 같은 길).
     // 확정 뒤 같은 글쇠가 한 번 더 와도 이미 나뉜 문단 맨 앞이라 아무 일도 없다.
     if (e.isComposing || ime.composing) {
@@ -516,29 +561,6 @@
     /** 마지막으로 종이를 누른 자리(창 좌표). 도구가 가져간 누름과 끌기는 두 번 누르기로 치지 않는다. */
     let pressed: { x: number; y: number } | null = null;
     const forget = () => (pressed = null);
-    /** 누르기 전에 눌러서 놓았던 커서. 이것이 바뀌면 이번 누름의 답이 온 것이다. */
-    let before: typeof editor.placed = null;
-    /** 칸 고르기가 된 끌기의 마지막 자리. */
-    let dragged: Parameters<typeof editor.dispatch>[0] | null = null;
-    /**
-     * 누른 곳의 답이 오기 전에 칸 고르기가 되었다: 줄에서 답이 온 뒤의 차례에 가린다. 표 위에 놓인 글상자 안이면 칸을 풀고 상자의 글을
-     * 끌던 데까지 고른다.
-     */
-    const settleDrag = (t: NonNullable<typeof tables>) => {
-      const ed = editor;
-      const mine: NonNullable<typeof t.doubt> = { box: false };
-      t.doubt = mine;
-      void ed.inTurn(async () => {}, () => {
-        mine.box = ed.zoneKind === 'textBox';
-        if (t.doubt !== mine) return;
-        t.doubt = null;
-        if (!mine.box) return;
-        t.release();
-        t.clear();
-        cellDragging = collapsing = false;
-        if (dragged) ed.dispatch(dragged);
-      });
-    };
     const down = (e: PointerEvent) => {
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
@@ -548,7 +570,6 @@
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing || ime.held !== '') ta?.blur();
       focusInput();
-      cells?.touch(true);
       const p = content(e, el);
       const on = pageAt(p);
       const at = e.shiftKey ? null : on;
@@ -576,8 +597,27 @@
       }
       // 아래 여백은 뗄 때 정한다(끌기의 시작일 수 있다).
       footerPress = i?.kind === 'place' && at && !within && footer?.has(at.page, at.y) ? i : null;
-      before = editor.placed;
       if (i && !footerPress) editor.dispatch(i.kind === 'place' && margin ? { ...i, zone: margin } : i);
+    };
+    /**
+     * 줄에 남은 누르기·끌기가 끝난 뒤 글 선택을 그 닻(누른 자리)으로 거둔다. 뒤에 친 글은 거둔 자리에 들어간다. 표 뒤에 깔린 글상자의
+     * 글이 눌렸으면 누른 칸의 처음(`cell`)으로 간다.
+     */
+    const gather = (cell: TextPos | null) => {
+      const ed = editor;
+      const at = cell && ed.follow(cell);
+      let after: Promise<unknown> = Promise.resolve();
+      collapsing++;
+      void ed
+        .inTurn(async () => {}, () => {
+          const to = ed.zoneKind === 'textBox' ? at?.at() : (ed.selection?.anchor ?? ed.caret?.pos);
+          if (to) after = ed.caretAt(to);
+        })
+        .then(() => after)
+        .finally(() => {
+          at?.release();
+          collapsing--;
+        });
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
@@ -594,24 +634,11 @@
         footerPress = null;
       }
       dragging = true;
-      // 표 위의 글상자를 눌렀으면 표의 칸이 아니라 상자의 글을 고른다.
-      if (editor.placed !== before && editor.zoneKind === 'textBox') tables?.release();
       if (tables?.dragTo(i.page, i.x, i.y) === 'cells') {
-        dragged = i;
         // 칸 선택으로 바뀌었다: 끌던 글 선택은 거둔다(누른 자리에 커서). 글 선택 끌기는 더 보내지 않는다.
         if (!cellDragging) {
           cellDragging = true;
-          collapsing = true;
-          if (editor.placed === before) settleDrag(tables);
-          // 줄에 남은 누르기·끌기가 끝난 뒤의 선택 닻(누른 자리)으로 거둔다.
-          const ed = editor;
-          void ed
-            .idle()
-            .then(() => {
-              const at = collapsing ? (ed.selection?.anchor ?? ed.caret?.pos) : null;
-              return at ? ed.caretAt(at) : undefined;
-            })
-            .finally(() => (collapsing = false));
+          gather(tables.pressedAt);
         }
         return;
       }

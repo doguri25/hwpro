@@ -84,7 +84,7 @@ function answer(i: Intent): void {
 }
 
 /** 커서가 놓일 곳을 새로 정하는 의도. 이 뒤의 입력은 그곳에 하는 것이다. */
-const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
+export const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
 /** 지금 자리에 하는 입력이 아닌 의도. */
 const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'batch', 'tidy', 'turn']);
 

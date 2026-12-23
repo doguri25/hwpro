@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { EditorSession } from './editor.svelte';
-import { follow, followAll, shiftRef } from './follow';
+import { follow, followAll, followTable, shiftRef } from './follow';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const inCell = (host: number, cell: number, para: number, offset: number): TextPos => ({ section: 0, para: host, offset, cell: [{ control: 0, cell, para }] });
@@ -24,6 +24,14 @@ describe('자리 지킴이의 셈', () => {
     expect(run(at(3, 2), { kind: 'ReplaceRange', start: at(3, 0), end: at(3, 1), text: '셋', expect: '' })).toEqual(at(3, 2));
     expect(run(at(3, 0), { kind: 'PageBreak', at: at(3, 0), on: true }, { skipped: 0 })).toEqual(at(3, 0));
     expect(run(at(3, 0), { kind: 'PageBreak', at: at(3, 0), on: true }, { skipped: 1, caret: { pos: at(3, 0), rect: null } })).toEqual(at(4, 0));
+  });
+
+  it('표의 자리도 앞 문단이 늘면 밀리고, 그 표가 지워지면 잃는다', () => {
+    const table = { section: 0, para: 4, cell: [], control: 0 };
+    const none = {} as EditResult;
+    expect(followTable(table, [{ kind: 'SplitParagraph', at: at(1, 0) }, { kind: 'SplitParagraph', at: at(1, 0) }], none)).toEqual({ ...table, para: 6 });
+    expect(followTable(table, [{ kind: 'InsertText', at: inCell(4, 1, 0, 0), text: '가' }], none)).toEqual(table);
+    expect(followTable(table, [{ kind: 'DeleteRange', from: at(3, 0), to: at(5, 0) }], none)).toBeNull();
   });
 
   it('칸 안의 자리와 본문의 자리를 가려 센다', () => {

@@ -8,6 +8,7 @@
 //! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 표가 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
 //!   바뀌고 모두 참) 표를 품은 최상위 문단이 통째로 열려 있는지(`Need::Whole`) 묻는다. 표 없는 쪽만 묻는 동안에는
 //!   기준을 만들지 않는다.
+//! - `over`: 그 표 위에 그려진 글상자의 네모(`caret::covered`). 그림 목록의 것과 같다.
 //! - 단위: 자리·크기는 쪽 px, 안 여백·칸 너비는 HU를 `HU_PER_PX`(75)로 나눈다.
 
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 use serde_json::Value;
 
+use super::caret::{covered, table_of};
 use super::error::EngineError;
 use super::picture::anchor_of;
 use super::place;
@@ -197,6 +199,7 @@ fn page_items(core: &DocumentCore, page: u32) -> Vec<TableItem> {
             title_rows: look::title_rows(table),
             splits,
             cells,
+            over: Vec::new(),
         });
     }
     out
@@ -212,7 +215,13 @@ impl DocEngine {
                 continue;
             }
             seen.push(page);
-            result.push(PageTables { page, tables: page_items(&self.core, page) });
+            let mut tables = page_items(&self.core, page);
+            for under in if tables.is_empty() { Vec::new() } else { covered(&self.core, page, table_of) } {
+                if let Some(item) = tables.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {
+                    item.over = under.over;
+                }
+            }
+            result.push(PageTables { page, tables });
         }
         // 잠금: 보기 전용이면 모두 참 그대로. 고칠 수 있고 표가 하나라도 있을 때만 기준을 만든다(표 없는 쪽만 보는
         // 동안에는 기준을 만들지 않는다). 기준을 못 만들면 이 문서는 보기 전용으로 바뀌고 모두 잠김이다.

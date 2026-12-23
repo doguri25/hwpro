@@ -17,7 +17,7 @@ use rhwp::renderer::render_tree::{
 };
 
 use crate::engine::edit::{positions_of, split_slot, EndKeep};
-use crate::protocol::{CaretRect, CellStep, PicRef, SelRect, TextPos};
+use crate::protocol::{CaretRect, CellStep, PicRef, SelRect, TableRef, TextPos};
 
 /// 글자 하나, 또는 글이 없는 줄의 빈 자리(`x0 == x1`).
 #[derive(Debug, Clone, Copy)]
@@ -207,10 +207,17 @@ pub(super) fn place_of(run: &TextRunNode) -> Option<TextPos> {
 }
 
 /// 그림 마디면 그 그림의 자리.
-pub(super) fn picture_of(node: &RenderNode) -> Option<PicRef> {
+pub(in crate::engine) fn picture_of(node: &RenderNode) -> Option<PicRef> {
     let RenderNodeType::Image(image) = &node.node_type else { return None };
     let TextPos { section, para, cell, .. } = place(image.section_index, image.para_index, image.cell_context.as_ref())?;
     Some(PicRef { section, para, cell, control: u32::try_from(image.control_index?).ok()? })
+}
+
+/// 표 마디의 자리. 표가 아니거나 자리 번호가 없으면 None.
+pub(in crate::engine) fn table_of(node: &RenderNode) -> Option<TableRef> {
+    let RenderNodeType::Table(table) = &node.node_type else { return None };
+    let TextPos { section, para, cell, .. } = place(table.section_index, table.para_index, table.cell_context.as_ref())?;
+    Some(TableRef { section, para, cell, control: u32::try_from(table.control_index?).ok()? })
 }
 
 fn place(section: Option<usize>, para: Option<usize>, within: Option<&CellContext>) -> Option<TextPos> {

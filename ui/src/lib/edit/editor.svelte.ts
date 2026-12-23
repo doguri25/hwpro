@@ -12,7 +12,7 @@ import { followAll, shiftAfter, shiftOf, shiftPos, type Shift } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due } from './clipboard';
-import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
+import { IntentQueue, PLACES, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, shiftControls, type Made } from './zoneDraft';
@@ -321,7 +321,10 @@ export class EditorSession {
     return this.gone;
   }
 
-  /** 그림 명령이 컨트롤 순번을 밀었다(고른 그림·표를 쥔 쪽이 맞춘다). 목록을 다시 묻기 전에 부른다. */
+  /** 고침을 보내고 답을 받았다(고른 칸을 쥔 쪽이 표의 자리를 맞춘다). 목록을 다시 묻기 전에 부른다. */
+  onSent?: (cmds: readonly EditCmd[], r: EditResult) => void;
+
+  /** 그림 명령이 컨트롤 순번을 밀었다(고른 그림을 쥔 쪽이 맞춘다). 목록을 다시 묻기 전에 부른다. */
   onShift?: (shift: Shift) => void;
 
   /**
@@ -359,6 +362,11 @@ export class EditorSession {
   /** 커서 옮기기 말고 남은 일이 있다. */
   get owes(): boolean {
     return this.queue.some((i) => WORK.has(i.kind) || !NAVIGATION.has(i.kind));
+  }
+
+  /** 커서가 새로 놓이는 중이다(누른 곳의 답이 아직 오지 않았다 따위): 본문인지 글상자인지 아직 모른다. */
+  get landing(): boolean {
+    return this.queue.some((i) => PLACES.has(i.kind));
   }
 
   /** 줄이 비었고 날고 있는 요청도 없다. */
@@ -1715,6 +1723,7 @@ export class EditorSession {
     for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
     const shift = cmds.length === 1 ? shiftOf(cmds[0], r) : null;
     if (shift) this.renumber(shift);
+    if (!this.disposed) this.onSent?.(cmds, r);
     if (this.made) this.made.edits++;
     // 새 고침은 다시 하기를 비운다.
     if (this.vanished?.back === 'redo') this.vanished = null;

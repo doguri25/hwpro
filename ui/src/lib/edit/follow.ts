@@ -1,6 +1,6 @@
 // 자리 지킴이의 셈: 고침 명령 하나가 글 자리 `pos`(글자 사이의 넣을 곳)를 어디로 옮기는가. 모르면 null(잃었다).
 // 지킨 자리에 딱 넣은 글은 뒤에 선다(자리는 그대로). 문단 번호는 그릇마다(본문, 칸 안) 따로 센다.
-import type { EditCmd, EditResult, PicRef, TextPos } from '../protocol';
+import type { EditCmd, EditResult, PicRef, TableRef, TextPos } from '../protocol';
 
 // ---- 그림 넣기·지우기가 미는 컨트롤 순번 ----
 // 그림은 글 자리를 차지하지 않지만 문단의 컨트롤 목록에 끼거나 빠져, 같은 문단에 달린 것(그림·표·각주)의 순번이 밀린다.
@@ -183,6 +183,13 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
       // 각주 넣기·지우기 등: 같은 본문 문단에 달린 것의 번호가 밀린다.
       return 'at' in cmd && typeof cmd.at === 'object' && pos.cell.length > 0 && pos.para === cmd.at.para ? null : pos;
   }
+}
+
+/** 묶음 하나를 지난 표의 자리. 없어졌거나, 줄과 칸이 달라졌거나, 어디로 갔는지 모르면 null. 칸 안의 글만 바뀌면 그대로다. */
+export function followTable(table: TableRef, cmds: readonly EditCmd[], result: EditResult): TableRef | null {
+  let at: TextPos | null = { section: table.section, para: table.para, offset: 0, cell: [...table.cell, { control: table.control, cell: 0, para: 0 }] };
+  for (const c of cmds) at = at && follow(at, c, cmds.length === 1 ? result : null);
+  return at && { section: at.section, para: at.para, cell: at.cell.slice(0, -1), control: at.cell[at.cell.length - 1].control };
 }
 
 /** 묶음 하나(요청 하나)를 지난 자리. 여러 곳 바꾸기(모두 바꾸기)는 따라가지 않는다. */

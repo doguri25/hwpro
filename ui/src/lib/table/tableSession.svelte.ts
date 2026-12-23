@@ -1,12 +1,12 @@
 // 탭마다 하나씩 두는 표 상태: 보이는 쪽의 표 목록과 칸 선택(닻·범위), 누르고 끌어 칸 고르기.
 // 화면 부품·앱에 기대지 않는다(백엔드·문서만 받는다). 묻기·버리기 규칙은 그림 세션(PictureSession)과 같다.
 // 쪽을 넘는 표는 같은 표(`at`이 같다)가 쪽마다 따로 오고, 글줄 단위로 나뉜 표는 같은 칸이 두 쪽에 모두 실릴 수 있다.
-import { shiftRef, type Shift } from '../edit/follow';
+import { followTable } from '../edit/follow';
 import { BackendError } from '../backend';
 import { samePicRef } from '../picture/pictureSession.svelte';
 import { TABLES_PAGES_MAX } from '../protocol';
-import type { Backend, CellAt, CellRange, CellSel, DocId, DocTables, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
-import { expand, extend, joinGrid, move, rangeOf, type Dir, type Grid } from './grid';
+import type { Backend, CellAt, CellRange, CellSel, DocId, DocTables, EditCmd, EditResult, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
+import { cellAt, expand, extend, joinGrid, move, rangeOf, type Dir, type Grid } from './grid';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
 function quiet(e: unknown): void {
@@ -41,20 +41,71 @@ export const KNOWN_WAIT_MS = 2000;
 const touches = (c: TableCellBox, r: CellRange) =>
   c.row <= r.bottom && c.row + c.rowSpan - 1 >= r.top && c.col <= r.right && c.col + c.colSpan - 1 >= r.left;
 
+/** 어느 일이 남긴 고르기. `n`은 그 일의 차례(누른 차례)다. */
+interface Mark {
+  n: number;
+  sel: CellSel | null;
+  anchor: CellAt | null;
+  /** Shift+화살표로 움직이는 끝 칸. */
+  end: CellAt | null;
+}
+const NONE: Omit<Mark, 'n'> = { sel: null, anchor: null, end: null };
+/** 남겨 두는 자취의 수. 줄이 멈춘 동안 이보다 많이 눌렀으면 가장 앞선 일은 고르기를 잃는다(하지 않고 알린다). */
+const MARKS_MAX = 100;
+
+/** 표의 자리를 옮긴다(칸의 처음과 끝도). */
+const moveBox = (c: TableCellBox, at: TableRef): TableCellBox => {
+  const to = (p: TextPos): TextPos => ({ section: at.section, para: at.para, offset: p.offset, cell: [...at.cell, { ...p.cell[p.cell.length - 1], control: at.control }] });
+  return { ...c, start: to(c.start), end: to(c.end) };
+};
+const moveTable = (t: TableItem, at: TableRef): TableItem => (samePicRef(at, t.at) ? t : { ...t, at, cells: t.cells.map((c) => moveBox(c, at)) });
+const moveHit = (h: Hit, at: TableRef): Hit => (samePicRef(at, h.table.at) ? h : { table: moveTable(h.table, at), cell: moveBox(h.cell, at) });
+
+/** `r`의 자리마다 칸을 아는가. */
+export const covered = (g: Grid, r: CellRange): boolean => {
+  for (let row = r.top; row <= r.bottom; row++) for (let col = r.left; col <= r.right; col++) if (!cellAt(g, row, col)) return false;
+  return true;
+};
+
+/** `list`를 `n`개씩 차례로 묻고 답을 이어 준다. */
+export async function inParts<T, R>(list: T[], n: number, ask: (some: T[]) => Promise<R[]>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < list.length; i += n) out.push(...(await ask(list.slice(i, i + n))));
+  return out;
+}
+
+export const pagesFrom = (lo: number, hi: number): number[] => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+
+/** 표 하나에서 아는 것. `items`는 읽은 쪽들의 표 모두, `pages`는 그 쪽들. */
+export interface Known {
+  grid: Grid;
+  locked: boolean;
+  items: TableItem[];
+  pages: Set<number>;
+}
+
 export class TableSession {
   /** 쪽 번호 → 그 쪽의 표(바깥 표가 먼저). 물은 쪽만 있다. */
   items = $state.raw<Map<number, TableItem[]>>(new Map());
-  /** 칸 선택. 글 선택과 배타다(하나가 생기면 부르는 쪽이 다른 것을 푼다). */
-  selection = $state.raw<CellSel | null>(null);
-  /** 칸 선택의 닻(Shift+화살표·끌기에서 움직이지 않는 칸). selection이 없으면 null. */
-  anchor = $state.raw<CellAt | null>(null);
+  private shown = $state.raw<CellSel | null>(null);
+  private shownAnchor = $state.raw<CellAt | null>(null);
   /** 목록이 온 문서 수정 번호(핵심부가 준 값). 아직 없으면 -1. */
   revision = $state(-1);
 
   private readonly backend: Backend;
   private readonly docId: DocId;
-  /** Shift+화살표로 움직이는 끝 칸. */
-  private end: CellAt | null = null;
+  /** 칸 고르기의 자취(누른 차례). 맨 뒤의 것이 화면에 보인다. */
+  private marks: Mark[] = [];
+  /** 마지막으로 준 번호. */
+  private count = 0;
+  /** 줄에 선 일에 마지막으로 준 번호. */
+  private taken = 0;
+  /** 지금 그 일의 눈으로 보고 있다(`asOf`). */
+  private now: number | null = null;
+  /** 고르기를 바꿀 수 있는 줄의 일 수(`comes`). */
+  private pending = 0;
+  /** 가진 목록이 옛것이다: 표의 줄과 칸이 달라졌거나 어떻게 달라졌는지 모른다. */
+  private outdated = false;
   /** 마지막으로 원한 쪽(보이는 쪽 ±1). */
   private wanted: number[] = [];
   /** 마지막으로 물은 편집 세션 수정 번호. */
@@ -66,11 +117,6 @@ export class TableSession {
   private pressed: Hit[] | null = null;
   /** 이번 끌기에서 칸 선택이 시작됐는가. */
   private cellDrag = false;
-  /**
-   * 끌어 고른 칸이 아직 확실하지 않다: 누른 곳이 표 위에 놓인 글상자인지 답이 오지 않았다. 답이 오면 `box`가 정해지고 이 값은
-   * 비워진다(편집면이 한다). 그 전에 시킨 일이 이것을 붙들어 두었다가 제 차례에 본다.
-   */
-  doubt: { box: boolean } | null = null;
 
   constructor(backend: Backend, docId: DocId) {
     this.backend = backend;
@@ -146,30 +192,44 @@ export class TableSession {
     for (const p of pages) this.asking.delete(p);
     // 지금 가진 것보다 낮은 수정 번호의 답은 옛 답이다.
     if (got.some((r) => r.revision < this.revision)) return;
+    // 그사이 문서가 바뀌었다: 다른 쪽의 표는 옛것이므로 섞지 않고 모두 다시 묻는다.
+    if (!replace && this.items.size > 0 && got.some((r) => r.revision > this.revision)) return this.reload();
     const next = replace ? new Map<number, TableItem[]>() : new Map(this.items);
     for (const r of got) {
       for (const pg of r.pages) next.set(pg.page, pg.tables);
       this.revision = Math.max(this.revision, r.revision);
     }
     this.items = next;
-    if (replace) this.resolve();
+    if (replace) {
+      this.outdated = false;
+      this.resolve();
+    }
     this.settle(false);
   }
 
   // ---- 표 정보 기다리기 ----
 
-  private waiters: { pos: TextPos; rev: number; done: (ok: boolean) => void }[] = [];
+  private waiters: { known: () => boolean; rev: number; done: (ok: boolean) => void }[] = [];
 
   /**
    * 칸 안 글 자리 `pos`의 표를 알 때까지 기다린다(줄을 막 넣어 목록을 다시 묻는 중 따위). 알면 true. 편집 세션 수정 번호
    * `rev`까지의 목록이 왔는데도(오가는 요청 없이) 모르거나, 묻기가 실패하거나, `maxMs`가 지나면 false.
    */
   whenKnown(pos: TextPos, rev: number, maxMs = KNOWN_WAIT_MS): Promise<boolean> {
-    if (this.cellOf(pos)) return Promise.resolve(true);
-    if (pos.cell.length === 0) return Promise.resolve(false);
+    return pos.cell.length === 0 ? Promise.resolve(false) : this.when(() => this.cellOf(pos) !== null, rev, maxMs);
+  }
+
+  /** 표 `ref`의 칸들을 알 때까지 기다린다(`whenKnown`과 같다). */
+  whenTable(ref: TableRef, rev: number): Promise<boolean> {
+    return this.when(() => this.byRef(ref).length > 0, rev);
+  }
+
+  private when(test: () => boolean, rev: number, maxMs = KNOWN_WAIT_MS): Promise<boolean> {
+    const known = () => !this.outdated && test();
+    if (known()) return Promise.resolve(true);
     return new Promise((resolve) => {
       const w = {
-        pos,
+        known,
         rev,
         done: (ok: boolean) => {
           clearTimeout(timer);
@@ -187,48 +247,116 @@ export class TableSession {
   private settle(failed: boolean): void {
     const busy = this.reloading || this.asking.size > 0;
     for (const w of [...this.waiters]) {
-      if (this.cellOf(w.pos)) w.done(true);
-      else if (failed || (!busy && this.revision >= w.rev)) w.done(false);
+      if (w.known()) w.done(true);
+      else if (failed || (!busy && !this.outdated && this.revision >= w.rev)) w.done(false);
     }
   }
 
-  /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 칸 고르기와 끌기를 풀고 오가던 목록 요청을 버린다. */
+  // ---- 문서가 바뀌었다 ----
+
+  /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 칸 고르기와 끌기를 풀고, 새 목록이 올 때까지 가진 목록을 믿지 않는다. */
   forget(): void {
     this.pressed = null;
-    this.gen++;
-    this.asking.clear();
-    this.setSel(null);
+    this.marks = [];
+    this.show();
+    this.doubtItems();
   }
 
-  /** 그림이 들어오거나 지워져 표의 순번이 밀렸다: 목록이 다시 오기 전에 고른 자리(끄는 중이면 누른 표도)를 맞춘다. */
-  shift(shift: Shift): void {
+  /** 오가던 목록 요청을 버리고, 새 목록이 올 때까지 가진 것은 그리는 데만 쓴다. */
+  private doubtItems(): void {
     this.gen++;
     this.asking.clear();
-    const move = (t: TableItem): TableItem[] => {
-      const at = shiftRef(t.at, shift);
-      return at ? [{ ...t, at }] : [];
+    this.outdated = true;
+  }
+
+  /** 고침 하나가 나갔다: 목록이 다시 오기 전에 고른 자리와 아는 표를 맞춘다. 어디로 갔는지 모르는 표의 고르기는 푼다. */
+  follow(cmds: readonly EditCmd[], result: EditResult): void {
+    let moved = false;
+    const seen = new Map<string, TableRef | null>();
+    const to = (ref: TableRef): TableRef | null => {
+      const k = JSON.stringify(ref);
+      let at = seen.get(k);
+      if (at === undefined) seen.set(k, (at = followTable(ref, cmds, result)));
+      if (!at || !samePicRef(at, ref)) moved = true;
+      return at;
     };
-    this.items = new Map([...this.items].map(([page, list]) => [page, list.flatMap(move)]));
-    this.pressed = this.pressed?.flatMap((h) => move(h.table).map((table) => ({ ...h, table }))) ?? null;
-    const sel = this.selection;
-    if (!sel) return;
-    const table = shiftRef(sel.table, shift);
-    if (table) this.selection = { table, range: sel.range };
-    else this.setSel(null);
+    const marks = this.marks.map((m): Mark => {
+      const table = m.sel && to(m.sel.table);
+      return !m.sel || (table && samePicRef(table, m.sel.table)) ? m : table ? { ...m, sel: { ...m.sel, table } } : { ...NONE, n: m.n };
+    });
+    const items = new Map([...this.items].map(([page, list]) => [page, list.map((t) => ({ t, at: to(t.at) }))]));
+    const pressed = this.pressed?.flatMap((h) => {
+      const at = to(h.table.at);
+      return at ? [moveHit(h, at)] : [];
+    });
+    if (!moved) return;
+    const was = this.outdated;
+    this.doubtItems();
+    // 모두 어디로 갔는지 알면 옮긴 목록을 그대로 믿는다.
+    this.outdated = was || [...items.values()].some((l) => l.some((x) => !x.at));
+    this.items = new Map([...items].map(([page, l]) => [page, l.map(({ t, at }) => (at ? moveTable(t, at) : t))]));
+    this.pressed = pressed ?? null;
+    this.marks = marks;
+    this.show();
   }
 
   /** 목록을 통째로 받은 뒤 칸 선택을 다시 잡는다. 표가 없거나 범위가 표 밖이면 버린다. */
   private resolve(): void {
-    const sel = this.selection;
-    if (!sel) return;
-    const g = this.grid(sel.table);
-    const r = sel.range;
-    if (!g || r.bottom >= g.rows || r.right >= g.cols) {
-      this.setSel(null);
-      return;
+    const m = this.marks[this.marks.length - 1];
+    if (!m?.sel) return;
+    const g = this.grid(m.sel.table);
+    const r = m.sel.range;
+    const range = g && r.bottom < g.rows && r.right < g.cols ? expand(g, r) : null;
+    if (range && sameRange(range, r)) return;
+    this.marks[this.marks.length - 1] = range ? { ...m, sel: { table: m.sel.table, range } } : { ...NONE, n: m.n };
+    this.show();
+  }
+
+  // ---- 표 하나를 새로 읽기 ----
+
+  /** 그 쪽들의 표를 핵심부에 바로 묻는다(가진 목록은 바꾸지 않는다). */
+  itemsOn(pages: number[]): Promise<TableItem[]> {
+    return inParts(pages, TABLES_PAGES_MAX, async (some) => (await this.backend.tables(this.docId, some)).pages.flatMap((p) => p.tables));
+  }
+
+  /**
+   * 표 하나를 `want`가 정한 칸까지 읽는다(줄의 제 차례에 부른다). 가진 목록이 수정 번호 `rev`의 것이고 그 칸을 다 알면 그것을
+   * 쓰고, 아니면 아는 쪽(모르면 `page`)부터 앞뒤로 넓혀 묻는다(긴 표는 화면 밖 쪽의 칸을 모른다). 못 찾으면 null.
+   */
+  async know(ref: TableRef, want: (g: Grid) => CellRange, rev: number, page: number): Promise<Known | null> {
+    const near = this.byRef(ref);
+    const fresh = this.revision === rev && !this.outdated;
+    let items = fresh ? [...this.items.values()].flat() : [];
+    let pages = fresh ? [...this.items.keys()] : [];
+    const parts = () => items.filter((t) => samePicRef(t.at, ref));
+    const enough = () => {
+      const g = joinGrid(parts());
+      return !!g && covered(g, want(g));
+    };
+    if (!enough()) {
+      const seen = near.length > 0 ? near.map((t) => t.page) : [page];
+      let lo = Math.max(0, Math.min(...seen) - 1);
+      let hi = Math.max(...seen) + 1;
+      items = await this.itemsOn((pages = pagesFrom(lo, hi)));
+      // 표는 잇닿은 쪽에 놓이므로 그 표가 없는 쪽에 닿으면 그 방향은 끝이다.
+      let [up, down] = [lo > 0, true];
+      while (parts().length > 0 && !enough() && (up || down)) {
+        const next = [
+          ...(up ? pagesFrom(Math.max(0, lo - TABLES_PAGES_MAX), lo - 1) : []),
+          ...(down ? pagesFrom(hi + 1, hi + TABLES_PAGES_MAX) : []),
+        ];
+        const more = await this.itemsOn(next);
+        const has = (from: number, to: number) => more.some((t) => t.page >= from && t.page <= to && samePicRef(t.at, ref));
+        items = [...items, ...more];
+        pages = [...pages, ...next];
+        if (up) up = has(lo - TABLES_PAGES_MAX, lo - 1) && lo > TABLES_PAGES_MAX;
+        if (down) down = has(hi + 1, hi + TABLES_PAGES_MAX);
+        lo = Math.max(0, lo - TABLES_PAGES_MAX);
+        hi += TABLES_PAGES_MAX;
+      }
     }
-    const range = expand(g, r);
-    if (!sameRange(range, r)) this.selection = { table: sel.table, range };
+    const grid = joinGrid(parts());
+    return grid && { grid, locked: parts()[0].locked, items, pages: new Set(pages) };
   }
 
   // ---- 찾기 ----
@@ -277,10 +405,92 @@ export class TableSession {
 
   // ---- 칸 선택 ----
 
+  /** 바꾸는 일의 번호로 적는다. 사용자가 바로 바꾼 것은 새 번호고, 그사이 줄에 선 일이 없으면 앞의 것을 갈음한다(끌기). */
   private setSel(sel: CellSel | null, anchor: CellAt | null = null, end: CellAt | null = anchor): void {
-    this.selection = sel;
-    this.anchor = sel ? anchor : null;
-    this.end = sel ? end : null;
+    const mark = sel ? { sel, anchor, end } : NONE;
+    if (this.now !== null) return this.put({ ...mark, n: this.now });
+    const last = this.marks[this.marks.length - 1];
+    if (last && last.n > this.taken) this.marks.pop();
+    this.put({ ...mark, n: ++this.count });
+  }
+
+  /** 제 번호 자리에 끼운다: 뒤에 누른 것보다 앞이다. */
+  private put(m: Mark): void {
+    let i = this.marks.length;
+    while (i > 0 && this.marks[i - 1].n > m.n) i--;
+    this.marks.splice(i, 0, m);
+    if (this.marks.length > MARKS_MAX) this.marks.shift();
+    this.show();
+  }
+
+  /** 맨 뒤의 고르기를 화면에 보인다. */
+  private show(): void {
+    const m = this.marks[this.marks.length - 1] ?? NONE;
+    this.shown = m.sel;
+    this.shownAnchor = m.anchor;
+  }
+
+  /** 번호 `n`까지의 일이 남긴 고르기. */
+  private markAt(n: number): Omit<Mark, 'n'> {
+    for (let i = this.marks.length - 1; i >= 0; i--) if (this.marks[i].n <= n) return this.marks[i];
+    return NONE;
+  }
+
+  /** 지금 듣는 일의 고르기(`asOf` 안이면 그 일의 것, 아니면 화면의 것). */
+  private mark(): Omit<Mark, 'n'> {
+    return this.markAt(this.now ?? Infinity);
+  }
+
+  /** 칸 선택. 글 선택과 배타다(하나가 생기면 부르는 쪽이 다른 것을 푼다). */
+  get selection(): CellSel | null {
+    return this.now === null ? this.shown : this.mark().sel;
+  }
+
+  /** 칸 선택의 닻(Shift+화살표·끌기에서 움직이지 않는 칸). 선택이 없으면 null. */
+  get anchor(): CellAt | null {
+    return this.now === null ? this.shownAnchor : this.mark().anchor;
+  }
+
+  /**
+   * 줄에 서서 제 차례에 할 일의 번호를 받는다. 누른 때 받아 두면 제 차례에 `seen`으로 그때 볼 고르기를 안다: 앞선 일이 뒤늦게
+   * 고른 칸은 보이고, 뒤에 누른 것은 보이지 않는다.
+   */
+  moment(): number {
+    return this.now ?? (this.taken = ++this.count);
+  }
+
+  /** 그 일이 갈음할 칸들. 앞선 일이 모두 끝난 제 차례에 묻는다. */
+  seen(n: number): CellSel | null {
+    return this.markAt(n).sel;
+  }
+
+  /** `f` 안에서 읽고 바꾸는 고르기를 그 일의 것으로 한다(기다리지 않는 일만). */
+  asOf<T>(n: number, f: () => T): T {
+    const was = this.now;
+    this.now = n;
+    try {
+      return f();
+    } finally {
+      this.now = was;
+    }
+  }
+
+  /** 그 일이 끝나며 고른 칸(닻은 왼쪽 위 칸). null이면 푼다. 뒤에 다른 칸을 눌렀으면 누른 것이 그대로 보인다. */
+  choose(n: number, sel: CellSel | null): void {
+    this.asOf(n, () => this.adopt(sel));
+  }
+
+  /** 줄에 선 일이 고르기를 바꿀 수 있다(칸 붙이기, 표 명령, F5): 지금 보이는 고르기로 글쇠의 뜻을 정하지 못한다. */
+  get coming(): boolean {
+    return this.now === null && this.pending > 0;
+  }
+
+  /** 고르기를 바꿀 수 있는 일이 끝날 때까지 `coming`이다. */
+  comes<T>(p: Promise<T>): Promise<T> {
+    this.pending++;
+    const end = () => void this.pending--;
+    p.then(end, end);
+    return p;
   }
 
   /** 칸 하나를 고른다(합친 칸이면 그 칸 전부). 표를 모르면 아무것도 하지 않는다. */
@@ -302,8 +512,7 @@ export class TableSession {
 
   /** 칸 선택을 푼다. 커서를 둘 닻 칸을 돌려준다(선택이 없었으면 null). */
   clear(): { table: TableRef; at: CellAt } | null {
-    const sel = this.selection;
-    const at = this.anchor;
+    const { sel, anchor: at } = this.mark();
     this.setSel(null);
     return sel && at ? { table: sel.table, at } : null;
   }
@@ -313,15 +522,13 @@ export class TableSession {
    * 칸 선택이 없거나 그 표를 모르면 false(가져가지 않는다).
    */
   key(dir: Dir, shift: boolean): boolean {
-    const sel = this.selection;
-    const anchor = this.anchor;
+    const { sel, anchor, end } = this.mark();
     if (!sel || !anchor) return false;
     const g = this.grid(sel.table);
     if (!g) return false;
     if (shift) {
-      const r = extend(g, anchor, this.end ?? anchor, dir);
-      this.selection = { table: sel.table, range: r.range };
-      this.end = r.end;
+      const r = extend(g, anchor, end ?? anchor, dir);
+      this.setSel({ table: sel.table, range: r.range }, anchor, r.end);
       return true;
     }
     const range = move(g, expand(g, rangeOf(anchor, anchor)), dir);
@@ -332,11 +539,13 @@ export class TableSession {
 
   // ---- 누르고 끌기 ----
 
-  /** 누른 점(쪽 px)을 기억한다. 칸 선택은 아직 바꾸지 않는다(부르는 쪽이 글 커서를 놓으며 푼다). */
+  /**
+   * 누른 점(쪽 px)을 기억한다. 칸 선택은 아직 바꾸지 않는다(부르는 쪽이 글 커서를 놓으며 푼다). 표 위에 놓인 글상자를 눌렀으면 그
+   * 표는 누르지 않은 것이다: 끌면 상자의 글을 고른다.
+   */
   press(page: number, x: number, y: number): void {
-    this.pressed = this.hits(page, x, y);
+    this.pressed = this.hits(page, x, y).filter((hit) => !hit.table.over.some(([left, top, w, h]) => inBox({ x: left, y: top, w, h }, x, y)));
     this.cellDrag = false;
-    this.doubt = null;
   }
 
   /**
@@ -363,6 +572,12 @@ export class TableSession {
       return 'cells';
     }
     return this.cellDrag ? 'cells' : 'text';
+  }
+
+  /** 끌어 고른 표에서 누른 칸의 처음. */
+  get pressedAt(): TextPos | null {
+    const sel = this.shown;
+    return this.pressed?.find((h) => sel && samePicRef(h.table.at, sel.table))?.cell.start ?? null;
   }
 
   /** 끌기를 마친다. */

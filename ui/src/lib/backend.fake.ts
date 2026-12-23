@@ -480,6 +480,16 @@ const pageStarts = (shapes: FakeParaShape[]): number[] => {
   });
   return out;
 };
+/** 글상자가 놓인 쪽. 없으면 -1. */
+const boxPage = (m: EditModel): number => {
+  const at = m.margins?.box?.mark?.para;
+  return at === undefined ? -1 : pageStarts(m.shapes).findLastIndex((s) => s <= at);
+};
+/** 그 쪽의 그림·표 위에 그려진 글상자의 네모. 글상자는 늘 위에 그려진 것으로 친다. */
+const boxesOver = (m: EditModel, page: number): [number, number, number, number][] => {
+  const f = m.margins?.box?.frame;
+  return f && boxPage(m) === page ? [[f.x, f.y, BOX_COLS * FAKE_MODEL.charWidth, f.lines * FAKE_MODEL.lineHeight]] : [];
+};
 const cloneShapes = (s: FakeParaShape[]): FakeParaShape[] => s.map((x) => ({ ...x, chars: [...x.chars] }));
 const inRange = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
 /** 값마다 모두 같으면 그 값, 다르면 null. */
@@ -2859,6 +2869,7 @@ export class FakeBackend implements AppBackend {
               locked: m.viewOnly !== undefined || (locks?.has(p.ref.para) ?? false),
               titleRows: p.t.titleRows ?? 0, splits: true,
               cells: p.boxes,
+              over: boxesOver(m, p.page),
             })),
         })),
       };
@@ -3038,7 +3049,7 @@ export class FakeBackend implements AppBackend {
       }
       const box = m.margins?.box;
       const f = box?.frame;
-      if (f && pageStarts(m.shapes).findLastIndex((s) => s <= box.mark!.para) === page) {
+      if (f && boxPage(m) === page) {
         const [col, para] = [Math.floor((x - f.x) / FAKE_MODEL.charWidth), Math.floor((y - f.y) / FAKE_MODEL.lineHeight)];
         if (col >= 0 && col < BOX_COLS && para >= 0 && para < f.lines) {
           const texts = this.marginParas(m, 'box');
@@ -3510,9 +3521,6 @@ export class FakeBackend implements AppBackend {
     return this.request('doc_pictures', { docId, pages }, docId, (_e, m) => {
       if (pages.length > PICTURES_PAGES_MAX) throw fail('BAD_ARGS');
       const locks = this.locked.get(docId);
-      // 글상자는 늘 그림 위에 그려진 것으로 친다.
-      const box = m.margins?.box?.frame;
-      const over: PicItem['over'] = box ? [[box.x, box.y, BOX_COLS * FAKE_MODEL.charWidth, box.lines * FAKE_MODEL.lineHeight]] : [];
       const items = m.pics.map((p, i): PicItem => {
         const r = this.picRect(m.pics, i);
         return {
@@ -3523,7 +3531,7 @@ export class FakeBackend implements AppBackend {
           z: p.placement === 'inline' ? 0 : p.placement === 'wrap' ? 1 : 2,
           natural: [p.info.widthPx, p.info.heightPx],
           locked: m.viewOnly !== undefined || (locks?.has(p.para) ?? false),
-          over,
+          over: boxesOver(m, r.page),
         };
       });
       return {
