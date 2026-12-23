@@ -49,6 +49,7 @@
 <!-- 펼친 상태에서 Esc를 받아 글만 접는다. 단추와 글 상자는 각자 초점을 받는다. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="licenses" data-testid="licenses-section" {onkeydown}>
+  <p class="line" data-testid="hancom-notice">{LICENSES_TEXT.hancom}</p>
   <div class="row">
     <p class="line sub">{LICENSES_TEXT.intro}</p>
     <button class="ghost" bind:this={button} data-testid="licenses-toggle" aria-expanded={open} onclick={() => void toggle()}>

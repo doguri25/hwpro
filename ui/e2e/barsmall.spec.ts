@@ -68,3 +68,12 @@ test('/기호 inserts a symbol at the caret, newest first, and one undo takes it
   await command(page, '/기호 없는말');
   await expect(note(page)).toHaveText("'없는말'에 맞는 기호가 없습니다.");
 });
+
+test('settings shows the Hancom document notice', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `hancom-${theme}`));
+  await command(page, '/설정');
+  const line = page.getByTestId('hancom-notice');
+  await expect(line).toHaveText('본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.');
+  await line.scrollIntoViewIfNeeded();
+  await shot(page, `hancom-${theme}`);
+});

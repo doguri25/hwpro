@@ -104,3 +104,15 @@ describe('쓴 꾸러미와 허가서 구역', () => {
     }
   });
 });
+
+test('한글 파일 공개 문서 표시 문구가 구역 맨 위에 있다', () => {
+  const target = document.createElement('div');
+  document.body.append(target);
+  const comp = mount(LicensesSection, { target });
+  flushSync();
+  expect(target.querySelector('[data-testid="licenses-section"] p')?.textContent).toBe(
+    '본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.',
+  );
+  void unmount(comp);
+  target.remove();
+});
