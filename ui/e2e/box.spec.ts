@@ -1,8 +1,9 @@
 // 본문에 붙은 글상자의 글 고치기: 상자의 글을 한 번 눌러 치고, Esc로 도형이 달린 본문 자리에 돌아와 이어 치고, 저장본을 다시 열어
-// 본다. 묶음 안의 상자, 찾기와 모두 바꾸기, 넘친 줄의 알림, 되돌리면 받은 파일과 같은지도 본다.
+// 본다. 묶음 안의 상자, 상자 안 표의 칸, 찾기와 모두 바꾸기, 넘친 줄의 알림, 되돌리면 받은 파일과 같은지도 본다.
 // 시험 문서는 testkit::box_fixture다(boxes.hwp는 단위가 통째로, boxes.hwpx는 상자의 문단만 열린다).
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperText, pillState, savedFormat, settled, test, workCopy } from './fixtures';
+import { WEB_URL } from './env';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperCells, paperSel, paperText, pillState, savedFormat, settled, test, workCopy } from './fixtures';
 import type { FmtPos } from './fixtures';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
@@ -81,6 +82,61 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(pillState(page)).toHaveText('저장됨');
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toContain('네모셋째');
+  });
+}
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 상자 안 표의 칸: 표를 붙이면 글로 들어가고, 쪽으로 가도 커서가 남고, 서식을 복사해 입히고, Esc는 본문으로 나온다`, async ({ page, request, context, theme }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+    const path = await workCopy(request, `boxes.${ext}`, `box-cell-${ext}`);
+    await openForEdit(page, theme, path);
+    const [first, cells] = [await flat(page), await paperCells(page)];
+    await clickGlyph(page, '왼');
+    await expect(editBox(page)).toBeFocused();
+    // 표 도구도 칸 고르기(F5)도 없다: 표의 칸이 아니라 글상자의 글이다.
+    await expect(page.getByRole('toolbar', { name: '표 도구' })).toHaveCount(0);
+    await page.keyboard.press('F5');
+    await expect(page.getByTestId('table-cell-sel')).toHaveCount(0);
+    await page.evaluate(() => {
+      const of = (type: string, v: string) => [type, new Blob([v], { type })] as const;
+      const html = '<table><tr><td>ㄱ</td><td>ㄴ</td></tr></table>';
+      return navigator.clipboard.write([new ClipboardItem(Object.fromEntries([of('text/plain', 'ㄱ\tㄴ\r\n'), of('text/html', html)]))]);
+    });
+    await page.keyboard.press('Control+v');
+    await expect.poll(() => flat(page)).toContain('ㄱㄴ');
+    expect(await paperCells(page)).toBe(cells);
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => flat(page)).toBe(first);
+
+    // 쪽으로 가도 글상자 안의 커서는 그대로다.
+    await clickGlyph(page, '왼');
+    // 명령을 치면 입력 막대가 고르기 상자(combobox)가 된다.
+    await page.getByLabel('입력 막대').fill('/쪽 1');
+    await page.getByLabel('입력 막대').press('Enter');
+    await expect(editBox(page)).toBeFocused();
+    await page.keyboard.type('곁');
+    await expect.poll(() => flat(page)).toContain('왼곁칸');
+
+    // 이 칸의 굵은 글자 모양을 기억해 다른 글상자에 입힌다.
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+b');
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Alt+c');
+    await expect(notice(page)).toContainText('서식을 기억했습니다');
+    await clickGlyph(page, '줄');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Alt+c');
+    await expect(notice(page)).toContainText('서식을 입혔습니다');
+    await expect(pillState(page)).toHaveText('저장됨');
+    const inline: FmtPos = { section: 0, para: 3, offset: 0, cell: [{ control: 0, cell: 0, para: 0 }] };
+    await expect.poll(async () => (await savedFormat(request, path, inline, { ...inline, offset: 6 })).chars.bold).toBe(true);
+
+    // 칸에서 Esc를 누르면 글상자가 달린 본문 문단이다.
+    await clickGlyph(page, '왼');
+    await page.keyboard.press('Escape');
+    await page.keyboard.type('Q');
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs[2]).toMatch(/Q/);
   });
 }
 
