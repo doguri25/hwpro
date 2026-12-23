@@ -3,7 +3,7 @@
 # 빛 무대(WebGL2)가 이 맥의 웹뷰에서 그려지고 화면에 합쳐지는지 갈래마다 잰다. page.html은 build.mjs가 묶어 둔 것이다.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"; out="$1"; shift; mkdir -p "$out"
-[ $# -gt 0 ] || set -- mode=stage mode=grid-attrs mode=grid-present mode=stage-moving mode=stage-copy mode=stage-again native
+[ $# -gt 0 ] || set -- mode=stage mode=stage-bare mode=stage-moving mode=stage-probe mode=grid-present mode=blank-time mode=sweep native 'mode=stage&theme=holo'
 sw_vers; sysctl -n machdep.cpu.brand_string kern.hv_vmm_present || true
 system_profiler SPDisplaysDataType | sed '/^$/d' || true
 clang -fobjc-arc -framework Cocoa -framework WebKit -framework Metal -framework IOSurface -framework QuartzCore "$here/shoot.m" -o "$out/shoot"

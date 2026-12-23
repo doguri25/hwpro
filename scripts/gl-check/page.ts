@@ -2,8 +2,10 @@
 //   stage        앱의 빛 무대 그대로(아무것도 끼우지 않음)      stage-css    WebGL2를 막아 CSS 그림으로 물러선 모습
 //   stage-probe  그대로이되 그린 직후의 화소를 읽어 적음        stage-fixed  한 장만 그리고 멈춤(?light=10)
 //   stage-moving 움직임 줄이기를 꺼 둔 것처럼 보이게 한 것(GitHub의 맥은 켜져 있다)      stage-still  켜 둔 것처럼 보이게 한 것
+//   stage-bare   맥이 아닌 척해 밑그림을 빼고, moving처럼 움직임(밑그림이 있고 없고의 빠르기와 모습을 견준다)
 //   stage-again  멈춘 뒤 2초에 창 크기 사건을 보내 한 장을 다시 그림
 //   stage-copy   안 보이는 WebGL 캔버스에 그리고 보이는 2D 캔버스로 옮김(moving처럼 움직인다)
+//   sweep        크기·테마·시각·신호를 훑어, 빈 그림인지 살피는 한 줄에 색이 얼마나 벌어지는지와 읽는 시간을 적음
 //   grid-*       칸마다 조건을 하나씩 바꾼 작은 캔버스들
 import { mount } from 'svelte';
 import Stage from '../../ui/src/lib/stage/Stage.svelte';
@@ -48,7 +50,7 @@ const proto = HTMLCanvasElement.prototype as unknown as { getContext(...a: unkno
 const real = proto.getContext;
 
 if (mode.startsWith('stage')) {
-  if (mode === 'stage-moving' || mode === 'stage-copy' || mode === 'stage-still') {
+  if (mode === 'stage-moving' || mode === 'stage-copy' || mode === 'stage-bare' || mode === 'stage-still') {
     const ask = window.matchMedia.bind(window);
     window.matchMedia = (m: string) => (m.includes('reduced-motion') ? ({ matches: mode === 'stage-still', addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList) : ask(m));
   }
@@ -64,7 +66,8 @@ if (mode.startsWith('stage')) {
       return gl;
     };
   }
-  if (mode === 'stage-moving') {
+  if (mode === 'stage-bare') Object.defineProperty(navigator, 'platform', { get: () => 'Linux' });
+  if (mode === 'stage-moving' || mode === 'stage-bare') {
     const draw = WebGL2RenderingContext.prototype.drawArrays;
     WebGL2RenderingContext.prototype.drawArrays = function (m, f, c) { drawn++; draw.call(this, m, f, c); };
   }
@@ -165,6 +168,54 @@ const GRIDS: Record<string, Cell[]> = {
     { name: '값 uRc[2]', frag: only('uRc[2]') },
   ],
 };
+if (mode === 'sweep') {
+  const c = document.createElement('canvas');
+  const g = createLightGL(c);
+  const gl = c.getContext('webgl2') as GL | null;
+  if (!g || !gl) say('컨텍스트 없음');
+  else {
+    const worst: Record<string, [number, string]> = {};
+    let blanks = 0, n = 0;
+    for (const th of ['aurora', 'holo'] as const) {
+      g.scene(sceneUniforms(th));
+      for (const [w, h] of [[960, 640], [1000, 600], [1440, 900], [1920, 1080], [2560, 1080], [3440, 1440], [3840, 1080], [1080, 1920], [960, 1600], [1512, 945]])
+        for (let t = 0; t < 200; t += 33.7)
+          for (const busy of [0, 1]) {
+            const f = noSignals();
+            if (busy) f.busy = { on: true, at: 0, from: 1 };
+            g.resize(w, h, 1);
+            g.draw(lightState({ theme: th, t, now: t * 1000, signals: f, calm: 0 }));
+            const px = new Uint8Array(c.width * 4);
+            gl.readPixels(0, c.height >> 1, c.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            let far = 0;
+            for (let i = 4; i < px.length; i++) far = Math.max(far, Math.abs(px[i] - px[i % 4]));
+            if (far <= 8) blanks++;
+            n++;
+            if (!worst[th] || far < worst[th][0]) worst[th] = [far, `${w}x${h} t=${t.toFixed(1)} busy=${busy}`];
+          }
+    }
+    say(`${n}장, 비었다고 본 것 ${blanks}, 가장 덜 벌어진 줄`, worst);
+  }
+}
+if (mode === 'blank-time') {
+  // 첫 장을 살피는 데 드는 시간: 화면을 붙잡는 몫과, 답이 올 때까지.
+  void (async () => {
+    for (let k = 0; k < 6; k++) {
+      const c = document.createElement('canvas');
+      const t0 = performance.now();
+      const g = createLightGL(c)!;
+      g.scene(sceneUniforms('aurora'));
+      g.resize(1440, 900, 2);
+      g.draw(lightState({ theme: 'aurora', t: 0, now: 0, signals: noSignals(), calm: 0 }));
+      const t1 = performance.now();
+      const asked = g.blank();
+      const t2 = performance.now();
+      const blank = await asked;
+      say(`만들고 그리기 ${(t1 - t0).toFixed(1)}ms, 살피기 걸기 ${(t2 - t1).toFixed(1)}ms, 답 ${(performance.now() - t2).toFixed(1)}ms 뒤, 비었음 ${blank}`, (c.getContext('webgl2') as GL).getError());
+      (c.getContext('webgl2') as GL).getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  })();
+}
 const cells = GRIDS[mode];
 if (cells) {
   const [vert, frag] = sources();
