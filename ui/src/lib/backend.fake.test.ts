@@ -168,8 +168,11 @@ describe('FakeBackend 편집 모형', () => {
     expect(c?.pos).toEqual(pos(0, 3));
     expect(c?.rect).toEqual({ page: 0, x: 102, y: 72, height: 20 });
     expect((await fake.docHit(id, 0, 500, 72 + 25))?.pos).toEqual(pos(1, 2));
-    expect(await fake.docHit(id, 0, 100, 10)).toBeNull();
-    expect(await fake.docHit(id, 0, 100, 72 + 20 * 5)).toBeNull();
+    // 머리말·꼬리말 상자 안은 답이 없고, 글이 없는 다른 곳은 가장 가까운 본문이다(진짜 핵심부와 같다).
+    expect(await fake.docHit(id, 0, 100, 30)).toBeNull();
+    expect(await fake.docHit(id, 0, 100, 1123 - 30)).toBeNull();
+    expect((await fake.docHit(id, 0, 100, 10))?.pos).toEqual(pos(0, 2));
+    expect((await fake.docHit(id, 0, 10, 30))?.pos).toEqual(pos(0, 0));
     await expect(fake.docHit(id, 3, 100, 100)).rejects.toMatchObject({ code: 'PAGE_OUT_OF_RANGE' });
   });
 

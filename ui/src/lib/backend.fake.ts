@@ -3045,11 +3045,15 @@ export class FakeBackend implements AppBackend {
           return { pos, rect: this.anyRect(m, pos), zone: 'textBox' };
         }
       }
-      const line = Math.floor((y - FAKE_MODEL.originY) / FAKE_MODEL.lineHeight);
-      if (y < FAKE_MODEL.originY || line >= FAKE_MODEL.parasPerPage) return null;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      // 머리말·꼬리말 상자 안이면 답이 없다. 글이 없는 다른 곳(그 밖의 여백, 글 아래)은 가장 가까운 본문이다.
+      const b = pages[page];
+      const [head, foot] = [b.headerBottom ?? FAKE_MODEL.originY, b.footerTop ?? b.height - FAKE_MODEL.originY];
+      const inside = x >= FAKE_MODEL.originX && x <= b.width - FAKE_MODEL.originX;
+      if (inside && ((y >= MARGIN_PAD && y < head) || (y > foot && y <= b.height - MARGIN_PAD))) return null;
       const starts = pageStarts(m.shapes);
-      const para = starts[page] + line;
-      if (para >= (starts[page + 1] ?? paras.length)) return null;
+      const line = Math.max(0, Math.min(Math.floor((y - FAKE_MODEL.originY) / FAKE_MODEL.lineHeight), FAKE_MODEL.parasPerPage - 1));
+      const para = Math.min(starts[page] + line, (starts[page + 1] ?? paras.length) - 1);
       const col = Math.floor((x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
       const pos = at0(para, Math.max(0, Math.min(col, cpLen(paras[para]))));
       m.zonePage = null;

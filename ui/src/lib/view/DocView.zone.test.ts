@@ -468,11 +468,6 @@ describe('없는 머리말을 치는 대로 만들기', () => {
 });
 
 describe('머리말 안에서 다른 여백을 오른쪽 단추로 누른다', () => {
-  /** 진짜 핵심부는 글이 없는 여백을 눌러도 가까운 본문의 자리를 답하고, 그때 들어온 쪽을 잊는다. */
-  const nearest = (fake: FakeBackend) => {
-    const real = fake.docHit.bind(fake);
-    fake.docHit = async (id, page, x, y) => (await real(id, page, x, y)) ?? real(id, page, x, FAKE_MODEL.originY + 2);
-  };
   const right = async (h: Awaited<ReturnType<typeof setup>>, x: number, y: number, page: number) => {
     h.send('pointerdown', x, y, page, { button: 2 });
     const p = document.querySelectorAll<HTMLElement>('.slot')[page];
@@ -484,7 +479,6 @@ describe('머리말 안에서 다른 여백을 오른쪽 단추로 누른다', (
 
   test('메뉴를 닫고 이어 치면 들어온 쪽의 머리말에 그대로 있다', async () => {
     const h = await setup({ header: { paras: ['머리말'], apply: 'both' } }, LONG);
-    nearest(h.fake);
     h.twice(72, HEAD, 1);
     await h.settle();
     const top = h.scroller.scrollTop;
@@ -506,7 +500,6 @@ describe('머리말 안에서 다른 여백을 오른쪽 단추로 누른다', (
 
   test('메뉴가 뜨기 전에 친 글도 들어온 쪽의 머리말에 들어가고, 화면은 그대로다', async () => {
     const h = await setup({ header: { paras: ['머리말'], apply: 'both' } }, LONG);
-    nearest(h.fake);
     h.twice(72, HEAD, 1);
     await h.settle();
     const top = h.scroller.scrollTop;
@@ -548,10 +541,57 @@ describe('머리말 안에서 다른 여백을 오른쪽 단추로 누른다', (
 
   test('그림을 글상자 위에 끌어 놓아 거절해도 들어온 쪽을 잊지 않는다', async () => {
     const h = await withBox();
-    const p = document.querySelectorAll<HTMLElement>('.slot')[1];
-    await h.view.dropAt(parseFloat(p.style.left) + 312, parseFloat(p.style.top) - h.scroller.scrollTop + h.y, []);
-    await h.settle();
+    await drop(h, 312, h.y, 1);
     expect([h.notes.length, h.editor.zone?.which, h.fake.zonePageOf(h.id)]).toEqual([1, 'header', 1]);
+  });
+});
+
+/** 10×10 PNG의 머리(가짜 핵심부는 크기만 읽는다). */
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 10, 0, 0, 0, 10]);
+/** 그림을 그 쪽의 점에 끌어 놓는다. */
+async function drop(h: Awaited<ReturnType<typeof setup>>, x: number, y: number, page: number): Promise<void> {
+  const p = document.querySelectorAll<HTMLElement>('.slot')[page];
+  const src = { put: [await h.fake.picPut(h.id, PNG)], failed: [] };
+  await h.view.dropAt(parseFloat(p.style.left) + x, parseFloat(p.style.top) - h.scroller.scrollTop + y, src);
+  await h.settle();
+}
+/** 본문 그림이 달린 문단들. */
+const pictures = async (h: Awaited<ReturnType<typeof setup>>) =>
+  (await h.fake.docPictures(h.id, [0, 1])).pages.flatMap((p) => p.pictures.map((x) => x.anchor.para));
+
+describe('머리말을 고치다 그림을 끌어 놓는다', () => {
+  const entered = async () => {
+    const h = await setup({ header: { paras: ['머리말'], apply: 'both' } }, LONG);
+    h.twice(72, HEAD, 1);
+    await h.settle();
+    return h;
+  };
+
+  // 핵심부는 상자 밖의 여백에도 가장 가까운 본문을 답한다. 그대로 믿으면 보고 있지 않은 본문에 들어간다.
+  test.each([
+    ['위 여백의 끝', 300, 6, ZONE_TEXT.picture], ['위 여백의 왼쪽', 10, HEAD, ZONE_TEXT.picture], ['머리말 상자', 300, HEAD, ZONE_TEXT.picture],
+    ['아래 여백의 끝', 300, 1123 - 6, ZONE_TEXT.picture],
+  ])('%s에 놓으면 넣지 않고 까닭을 말하며 머리말에 그대로 있다', async (_, x, y, why) => {
+    const h = await entered();
+    await drop(h, x, y, 1);
+    expect([await pictures(h), h.notes]).toEqual([[], [why]]);
+    expect([h.editor.zone?.which, h.fake.zonePageOf(h.id), h.editor.caretRect?.page]).toEqual(['header', 1, 1]);
+  });
+
+  test('본문의 글이나 그 옆 여백에 놓으면 나와서 거기에 넣는다', async () => {
+    for (const [x, y, para] of [[92, 72 + 5, 20], [10, 72 + 25, 21]] as const) {
+      const h = await entered();
+      await drop(h, x, y, 1);
+      expect([await pictures(h), h.notes, h.editor.zone]).toEqual([[para], [], null]);
+      cleanup.splice(0).forEach((f) => f());
+      document.body.innerHTML = '';
+    }
+  });
+
+  test('본문을 고칠 때는 여백에 놓아도 가장 가까운 본문에 넣는다', async () => {
+    const h = await setup({}, LONG);
+    await drop(h, 300, 6, 1);
+    expect([await pictures(h), h.notes]).toEqual([[20], []]);
   });
 });
 

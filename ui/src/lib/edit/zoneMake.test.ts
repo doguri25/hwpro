@@ -91,7 +91,7 @@ describe('만들기 전', () => {
     await run(editor, { kind: 'place', page: 0, x: 72 + 10, y: 75, extend: false });
     expect([editor.zone, editor.caret?.pos]).toEqual([null, body(0, 1)]);
     await editor.enterZone(0, 'header');
-    await run(editor, { kind: 'place', page: 0, x: 300, y: 900, extend: false });
+    await run(editor, { kind: 'place', page: 0, x: 300, y: 1123 - 30, extend: false });
     expect([editor.zone, editor.caret?.pos]).toEqual([null, body(0, 1)]);
     expect(sent()).toEqual([]);
   });

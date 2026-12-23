@@ -66,16 +66,20 @@ describe('들어가고 나오기', () => {
     expect(editor.zone).toBeNull();
   });
 
-  test('본문을 누르면 그 자리로, 글이 없는 곳을 누르면 들어오기 전 자리로 나온다', async () => {
+  test('본문을 누르면 그 자리로, 글 아래를 누르면 가장 가까운 글로, 답이 없는 곳을 누르면 들어오기 전 자리로 나온다', async () => {
     const { editor } = await setup();
     await editor.enterZone(0, 'header');
     editor.dispatch({ kind: 'place', page: 0, x: 72 + 10, y: 75, extend: false });
     await editor.idle();
     expect([editor.zone, editor.caret?.pos]).toEqual([null, body(0, 1)]);
     await editor.enterZone(0, 'header');
-    editor.dispatch({ kind: 'place', page: 0, x: 300, y: 900, extend: false });
+    editor.dispatch({ kind: 'place', page: 0, x: 300, y: 1123 - 30, extend: false });
     await editor.idle();
     expect([editor.zone, editor.caret?.pos]).toEqual([null, body(0, 1)]);
+    await editor.enterZone(0, 'header');
+    editor.dispatch({ kind: 'place', page: 0, x: 72, y: 900, extend: false });
+    await editor.idle();
+    expect([editor.zone, editor.caret?.pos]).toEqual([null, body(1, 0)]);
   });
 
   test('들어가 있는 동안은 본문 자리를 묻지 않아 핵심부가 들어온 쪽을 기억한다', async () => {

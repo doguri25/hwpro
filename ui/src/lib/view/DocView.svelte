@@ -526,8 +526,9 @@
       const hit = p ? await ed.peek(p.page, p.x, p.y) : null;
       if (hit?.zone) return refused(hit.zone);
       if (ed.zoneKind) {
-        // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
-        if (!hit) return refused(ed.zoneKind);
+        // 위아래 여백에 놓았으면 머리말에 넣으려는 것이다(핵심부는 거기서도 가까운 본문을 답한다). 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
+        const margin = p && isMargin(ed.zoneKind) ? zones?.at(p.page, p.y) : null;
+        if (!hit || (margin && !onLine(hit, p!.page, p!.y))) return refused(ed.zoneKind);
         void ed.leaveZone();
       }
       return hit?.pos ?? here ?? DOC_START;
@@ -604,6 +605,9 @@
   /** 아직 끝나지 않은 한 번 누르기의 물음(`docHit`)들. 답은 마지막 것이다. */
   let numberAsks: Promise<Caret | null> = Promise.resolve(null);
 
+  /** 그 높이에 `at`의 글줄이 있는가(본문이 여백까지 넘친 쪽). 핵심부는 글이 없는 여백을 물어도 가까운 본문을 답한다. */
+  const onLine = ({ rect }: Caret, page: number, y: number): boolean => !!rect && rect.page === page && y >= rect.y && y <= rect.y + rect.height;
+
   /** 아래 여백을 눌렀다: 판을 연다. 본문이 여백까지 넘친 쪽의 글이나 여백에 놓인 글상자를 눌렀으면 커서를 놓는다. */
   async function openNumberTool(page: number, x: number, y: number): Promise<void> {
     const ed = editor;
@@ -612,11 +616,9 @@
     const ask = backend.docHit(tab.docId, page, x, y).catch(() => null);
     numberAsks = Promise.all([numberAsks, ask]).then(([, last]) => last);
     const hit = await ask;
-    const rect = hit?.rect;
     // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름의 판은 띄우지 않는다. 다른 탭으로 갔으면 커서만 놓는다.
     if (ed !== editor || (turn !== numberTurn && !hidden)) return;
-    const text = rect && rect.page === page && y >= rect.y && y <= rect.y + rect.height;
-    if (text || hit?.zone === 'textBox') return ed.dispatch({ kind: 'place', page, x, y, extend: false });
+    if ((hit && onLine(hit, page, y)) || hit?.zone === 'textBox') return ed.dispatch({ kind: 'place', page, x, y, extend: false });
     if (!hidden) numberTool = { editor: ed, page, x, y };
   }
 
