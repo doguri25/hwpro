@@ -30,7 +30,6 @@ import {
   type PicFile,
 } from './fixtures';
 
-const FORMAT_TEXT = '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.';
 const LOCKED_TEXT = '잠긴 그림입니다. 고칠 수 없습니다.';
 const LOCKED_EDIT = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
 const UNKNOWN_TEXT = '아직 없는 명령입니다: /없는명령';
@@ -325,12 +324,12 @@ for (const ext of ['hwp', 'hwpx']) {
     expect(bodyPic(await list(request, s), 2).locked).toBe(true);
   });
 
-  test(`${ext}: webp is refused with notice and document unchanged`, async ({ page, request, theme }) => {
+  test(`${ext}: unopenable webp is refused with notice and document unchanged`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, ext, 'pic-webp');
     const before = await inspectFile(request, s.path);
     const g = await glyphBox(page, '첫');
     await dropFiles(page, [{ name: 'a.webp', mimeType: 'image/webp', buffer: webpBytes() }], { x: g.x + g.w / 2, y: g.y + g.h / 2 });
-    await expect(notice(page)).toHaveText(FORMAT_TEXT);
+    await expect(notice(page)).toHaveText('이 컴퓨터에서 열 수 없는 형식입니다. PNG나 JPG로 바꿔 주세요.');
     await expect(notice(page)).toHaveClass(/\bon\b/);
     expect(await list(request, s)).toHaveLength(3);
     await expect(frame(page)).toHaveCount(0);
