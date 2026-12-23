@@ -6,6 +6,7 @@ import type { CellStep, EditCmd, TextPos } from './protocol';
 
 const h = vi.hoisted(() => ({ fake: null as unknown as FakeBackend }));
 const photo = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
+const tauri = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>(), invoked: [] as string[] }));
 vi.mock('./picture/convert', async (original) => {
   const real = await original<typeof import('./picture/convert')>();
   return {
@@ -19,8 +20,13 @@ vi.mock('./picture/convert', async (original) => {
     },
   };
 });
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: async () => undefined }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: async (name: string) => void tauri.invoked.push(name) }));
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string, f: (e: { payload: unknown }) => void) => {
+    tauri.handlers.set(name, f);
+    return () => {};
+  },
+}));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock('./backend', async (original) => {
   const real = await original<typeof import('./backend')>();
@@ -258,27 +264,194 @@ function hold(): () => Promise<void> {
   };
 }
 
-test('사진을 바꾸는 동안 친 글은 사진 뒤에 들어가고, 바꾸는 중이라고 알린다', async () => {
-  h.fake.emitDocsAdded([h.fake.addEditable('글.hwp', LONG)]);
+type Cmd<K extends EditCmd['kind']> = Extract<EditCmd, { kind: K }>;
+const pictures = () => edits().filter((c): c is Cmd<'InsertPicture'> => c.kind === 'InsertPicture');
+async function openLong(): Promise<string> {
+  const { docId } = h.fake.addEditable('글.hwp', LONG);
+  h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
   await settle();
+  return docId;
+}
+/** 문단 `para`의 `chars`자 뒤를 누른다. */
+const pressAt = (para: number, chars: number) => press(72 + chars * 10 + 1, 72 + para * 20 + 4);
+/** 종이 위에 그림 파일을 끌어다 놓는다. */
+async function drop(x: number, y: number): Promise<void> {
+  const box = document.querySelector<HTMLElement>('.canvas .slot')!.style;
+  const zoom = parseFloat(box.width) / 794;
+  const scroller = document.querySelector<HTMLElement>('.scroller')!;
+  const e = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperties(e, {
+    dataTransfer: { value: { files: [new File([PNG as BlobPart], 'b.png', { type: 'image/png' })], types: ['Files'] } },
+    clientX: { value: parseFloat(box.left) + x * zoom },
+    clientY: { value: parseFloat(box.top) - scroller.scrollTop + y * zoom },
+  });
+  scroller.dispatchEvent(e);
+  await settle();
+}
+
+test('사진을 바꾸는 동안 친 글은 바로 나가고, 사진은 붙인 자리(그 글 앞)에 들어간다', async () => {
+  await openLong();
   const done = hold();
   await paste();
   expect(note()).toContain('사진을 바꾸는 중');
   await typeText('하나');
-  expect(edits()).toEqual([]);
+  expect(edits().map((c) => c.kind)).toEqual(['InsertText']);
   await done();
   await typeText('둘');
-  expect(edits().map((c) => c.kind)).toEqual(['InsertPicture', 'InsertText', 'InsertText']);
-  const [picture, one, two] = edits() as [Extract<EditCmd, { kind: 'InsertPicture' }>, Extract<EditCmd, { kind: 'InsertText' }>, Extract<EditCmd, { kind: 'InsertText' }>];
-  expect([picture.at.offset, one.at.para, two.at.para, one.text, two.text]).toEqual([0, 0, 0, '하나', '둘']);
-  expect(one.at.offset).toBeGreaterThanOrEqual(picture.at.offset);
-  expect(two.at.offset).toBe(one.at.offset + 2);
-  expect(note()).not.toContain('사진을 바꾸는 중');
+  expect(edits().map((c) => c.kind)).toEqual(['InsertText', 'InsertPicture', 'InsertText']);
+  expect(pictures()[0].at).toMatchObject({ para: 0, offset: 0 });
+  // 커서는 튀지 않는다: 이어 친 글은 친 자리 뒤에.
+  expect(edits()[2]).toMatchObject({ text: '둘', at: { para: 0, offset: 2 } });
+  expect(note()).toContain('사진을 넣었습니다');
 });
 
-// 건너뜀: 탭을 바꾸면 지금은 DocView가 내려가며 줄의 차례도 버려진다. "줄에 일이 남은 문서의 화면은 살려 둔다"(App·DocView,
-// 다른 일감)가 합쳐지면 켠다. 사진 쪽은 변환부터 넣기까지 줄이 비지 않는다.
-test.skip('사진을 바꾸는 동안 탭을 바꿔도 끝까지 넣는다', async () => {
+test('바꾸는 동안 다른 문단에서 계속 치면 사진이 들어와도 그 자리에 이어 쳐진다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await pressAt(12, 2);
+  await typeText('여기');
+  await done();
+  await typeText('계속');
+  const texts = edits().filter((c): c is Cmd<'InsertText'> => c.kind === 'InsertText');
+  expect(texts.map((c) => [c.text, c.at.para, c.at.offset])).toEqual([['여기', 12, 2], ['계속', 12, 4]]);
+  expect(pictures()[0].at).toMatchObject({ para: 0, offset: 0 });
+});
+
+test('조합 중에 사진이 들어와도 조합이 끊기지 않는다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await pressAt(12, 2);
+  const ta = paper();
+  ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+  const compose = async (data: string) => {
+    ta.value = data;
+    ta.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data, isComposing: true, bubbles: true }));
+    await settle();
+  };
+  await compose('ㅎ');
+  await done();
+  expect(pictures()).toHaveLength(1);
+  await compose('한');
+  ta.dispatchEvent(new CompositionEvent('compositionend', { data: '한' }));
+  await settle();
+  expect(edits().filter((c) => c.kind === 'InsertText')).toMatchObject([{ text: '한', at: { para: 12, offset: 2 } }]);
+  expect(h.fake.textOf((await h.fake.docList())[0].docId)[12]).toBe('문단한 12');
+});
+
+test('사진을 바꾸는 동안 끝내면 친 글은 곧 핵심부로 가고 끝내기 마무리가 답한다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await typeText('하나');
+  tauri.invoked.length = 0;
+  tauri.handlers.get('bitgeul://exit-settle')!({ payload: { token: 1 } });
+  await vi.waitFor(() => expect(tauri.invoked).toContain('exit_settled'), { timeout: 4500 });
+  expect(edits()).toMatchObject([{ kind: 'InsertText', text: '하나' }]);
+  expect(note()).toContain('사진은 넣지 않았습니다');
+  await done();
+  expect(pictures()).toHaveLength(0);
+}, 10_000);
+
+test('잠긴 문단에 바꾸는 사진을 붙이면 넣었다고 하지 않고 까닭을 남긴다', async () => {
+  const { docId } = h.fake.addEditable('글.hwp', LONG);
+  h.fake.lockParagraph(docId, 0);
+  h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
+  await settle();
+  const done = hold();
+  await paste();
+  await done();
+  expect((await h.fake.docPictures(docId, [0])).pages[0].pictures).toHaveLength(0);
+  expect(note()).toContain('잠겨 있습니다');
+});
+
+test('바꾸는 동안 다른 곳을 눌렀으면 Backspace는 그 자리의 글자를 지운다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await pressAt(12, 2);
+  await done();
+  await key(paper(), 'Backspace');
+  expect(edits().map((c) => c.kind)).toEqual(['InsertPicture', 'DeleteRange']);
+});
+
+test('손대지 않았으면 넣은 사진을 고른다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await done();
+  await key(paper(), 'Backspace');
+  expect(edits().map((c) => c.kind)).toEqual(['InsertPicture', 'DeletePicture']);
+});
+
+test('바꾸는 동안 Enter를 치고 놓은 그림도 놓은 문단에, 붙인 차례대로 들어간다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await key(paper(), 'Enter');
+  // 나눈 뒤의 화면에서 '문단 15'(열일곱째 줄) 위에 놓고, 놓은 뒤에 또 나눈다.
+  await drop(103, 72 + 16 * 20 + 4);
+  await key(paper(), 'Enter');
+  // 뒤의 것(PNG)은 바로 준비되지만 앞의 것을 기다린다.
+  expect(pictures()).toHaveLength(0);
+  await done();
+  expect(pictures().map((c) => [c.at.para, c.at.offset])).toEqual([[0, 0], [17, 3]]);
+});
+
+test('놓은 뒤 앞에 친 글만큼 자리가 밀린다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await pressAt(12, 0);
+  await drop(103, 72 + 12 * 20 + 4);
+  await typeText('하나');
+  await done();
+  expect(pictures()[1].at).toMatchObject({ para: 12, offset: 5 });
+});
+
+test('되돌리기가 끼면 지금 커서에 넣고 그렇게 말한다', async () => {
+  await openLong();
+  await typeText('글');
+  const done = hold();
+  await paste();
+  await key(paper(), 'z', { code: 'KeyZ', ctrlKey: true });
+  await pressAt(7, 1);
+  await done();
+  expect(pictures()[0].at).toMatchObject({ para: 7, offset: 1 });
+  expect(note()).toContain('지금 커서 자리에 넣었습니다');
+});
+
+test('30초 안에 바뀌지 않으면 그만두고 말한다', async () => {
+  await openLong();
+  const done = hold();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const file = new File([PNG as BlobPart], 'a.jpg', { type: 'image/jpeg' });
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', { value: { getData: () => '', items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file] } });
+    paper().dispatchEvent(e);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(note()).toContain('30초 안에');
+    expect(pictures()).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+    await done();
+  }
+});
+
+test('바꾸는 중에 탭을 닫으면 넣지 못했다고 말한다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await key(paper(), 'w', { code: 'KeyW', ctrlKey: true });
+  await settle();
+  expect(note()).toContain('사진을 넣지 못했습니다');
+  await done();
+  expect(pictures()).toHaveLength(0);
+});
+
+test('사진을 바꾸는 동안 탭을 바꿔도 끝까지 넣는다', async () => {
   const first = h.fake.addEditable('하나.hwp', LONG);
   h.fake.emitDocsAdded([first]);
   await settle();
@@ -290,3 +463,29 @@ test.skip('사진을 바꾸는 동안 탭을 바꿔도 끝까지 넣는다', asy
   const sent = h.fake.calls.filter((c) => c.name === 'doc_edit').map((c) => c.args as { docId: string; cmds: EditCmd[] });
   expect(sent).toMatchObject([{ docId: first.docId, cmds: [{ kind: 'InsertPicture' }] }]);
 });
+
+test('바꾸는 중에도 저장은 바로 나가고, 친 글은 이미 핵심부에 있다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  await typeText('하나');
+  const before = h.fake.calls.length;
+  await key(paper(), 's', { code: 'KeyS', ctrlKey: true });
+  await vi.waitFor(() => expect(h.fake.calls.slice(before).map((c) => c.name)).toContain('doc_flush'));
+  expect(edits()).toMatchObject([{ kind: 'InsertText', text: '하나' }]);
+  await done();
+});
+
+test('다른 탭에서 바꾸던 사진도 끝내기는 기다리지 않고 그만둔다', async () => {
+  await openLong();
+  const done = hold();
+  await paste();
+  h.fake.emitDocsAdded([h.fake.addEditable('둘.hwp', LONG)]);
+  await settle();
+  tauri.invoked.length = 0;
+  tauri.handlers.get('bitgeul://exit-settle')!({ payload: { token: 2 } });
+  await vi.waitFor(() => expect(tauri.invoked).toContain('exit_settled'), { timeout: 4500 });
+  expect(note()).toContain('사진은 넣지 않았습니다');
+  await done();
+  expect(pictures()).toHaveLength(0);
+}, 10_000);

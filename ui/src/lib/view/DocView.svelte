@@ -56,10 +56,8 @@
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
-  import { insertAndSelect, pictureGate, type PictureSource } from '../picture/pictureRoutes';
-  import type { PictureEditor } from '../picture/insert';
-  import { PICTURE_CONVERTED_TEXT, PICTURE_CONVERTING_TEXT } from '../picture/pictureText';
-  import { pictureTurn } from '../picture/pictureTurn';
+  import { pictureGate, type PictureSource } from '../picture/pictureRoutes';
+  import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
   import { LOCKED_ANNOUNCE } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
@@ -494,44 +492,18 @@
   const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 
   /**
-   * 그림을 편집 줄의 제 차례에 넣는다: 바꾸기·올리기가 끝날 때까지 뒤에 친 글은 기다려 그림 뒤에 들어간다.
-   * `at`이 없으면 그 차례의 커서 자리에.
+   * 그림을 넣는다(`picture/lateInsert.ts`: 줄은 붙들지 않는다). `spot`은 붙인 때의 제 차례에 넣을 자리를 정한다.
    */
-  function insertSrc(ed: EditorSession, at: TextPos | null, src: PictureSource): Promise<void> {
-    const { docId } = tab;
+  function insertSrc(ed: EditorSession, src: PictureSource, spot: (here: TextPos | null) => Promise<TextPos | null>): Promise<void> {
     const session = pictures;
-    // 넣는 동안 글쇠를 눌렀으면 넣은 그림을 고르지 않는다(뒤에 친 글을 지우려는 Backspace가 그림을 지운다).
-    let typed = false;
-    const onkey = () => (typed = true);
-    window.addEventListener('keydown', onkey, true);
-    window.addEventListener('beforeinput', onkey, true);
-    let busy: ReturnType<typeof setInterval> | undefined;
-    const converting = () => {
-      if (busy !== undefined) return;
-      say(PICTURE_CONVERTING_TEXT);
-      busy = setInterval(() => say(PICTURE_CONVERTING_TEXT), 4000);
+    const host = {
+      say,
+      shown: () => editor === ed,
+      select: (p: Parameters<PictureSession['select']>[0]) => void session?.select(p),
     };
     surface?.commitComposition(true);
-    return pictureTurn(ed, async (queued, here) => {
-      let msg: string | null = null;
-      try {
-        if (ed.zoneKind) msg = refusedIn(ed.zoneKind, 'picture');
-        else {
-          dropPicks();
-          const pick = { select: (p: Parameters<PictureSession['select']>[0]) => void (!typed && editor === ed && session?.select(p)) };
-          msg = await insertAndSelect(backend, queued, pick, docId, at ?? here ?? DOC_START, src, converting);
-        }
-      } catch (e) {
-        msg = e instanceof Error ? e.message : '그림을 넣지 못했습니다.';
-      }
-      if (busy !== undefined) {
-        clearInterval(busy);
-        msg ??= PICTURE_CONVERTED_TEXT;
-      }
-      window.removeEventListener('keydown', onkey, true);
-      window.removeEventListener('beforeinput', onkey, true);
-      if (msg) say(msg);
-    });
+    dropPicks();
+    return insertLate(host, ed, backend, tab.docId, src, spot, quitting.signal);
   }
 
   /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
@@ -543,17 +515,22 @@
     if (!ed || !scroller || mode === 'grid') return;
     const r = scroller.getBoundingClientRect();
     const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
-    const hit = p ? await backend.docHit(tab.docId, p.page, p.x, p.y).catch(() => null) : null;
-    const at = hit?.pos ?? null;
-    if (editor !== ed) return;
-    if (hit?.zone) return void say(refusedIn(hit.zone, 'picture'));
-    await ed.idle();
-    if (ed.zoneKind) {
-      // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
-      if (!at) return void say(refusedIn(ed.zoneKind, 'picture'));
-      await ed.leaveZone();
-    }
-    await insertSrc(ed, at, src);
+    const { docId } = tab;
+    await insertSrc(ed, src, async (here) => {
+      const hit = p ? await backend.docHit(docId, p.page, p.x, p.y).catch(() => null) : null;
+      if (hit?.zone) return refused(hit.zone);
+      if (ed.zoneKind) {
+        // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
+        if (!hit) return refused(ed.zoneKind);
+        void ed.leaveZone();
+      }
+      return hit?.pos ?? here ?? DOC_START;
+    });
+  }
+
+  function refused(zone: CaretZone): null {
+    say(refusedIn(zone, 'picture'));
+    return null;
   }
 
   /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
@@ -563,7 +540,7 @@
   async function insertHere(src: PictureSource): Promise<void> {
     const ed = editor;
     if (!ed || mode === 'grid') return;
-    await insertSrc(ed, null, src);
+    await insertSrc(ed, src, async (here) => (ed.zoneKind ? refused(ed.zoneKind) : (here ?? DOC_START)));
   }
 
   /** 웹 끌어 놓기(개발 길): 종이 위에 놓은 파일 가운데 그림 후보가 있으면 받는다. 앱에서는 Rust가 받아 이 사건이 오지 않는다. */
@@ -950,6 +927,13 @@
   /** 멈춰 버린 일과 남은 일을 버린다. */
   export function abandon(): void {
     editor?.abandon();
+  }
+
+  /** 바꾸는 중인 사진을 그만둔다(앱 끝내기는 기다리지 않는다). 못 넣은 것은 알린다. */
+  let quitting = new AbortController();
+  export function quitPictures(): void {
+    quitting.abort();
+    quitting = new AbortController();
   }
 
   /** 앱을 끝내기 전 마무리: 입력기가 늦게 넘기는 글쇠가 그칠 때까지(길어도 3초) 기다린 뒤 힘준 settle. */

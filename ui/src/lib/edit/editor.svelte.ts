@@ -8,6 +8,7 @@
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, onlyOff, stackPending } from '../format/pending';
+import { followAll } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { IntentQueue, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
@@ -109,6 +110,13 @@ interface Piece {
   rev: number;
   text: string;
   after: CaretRect | null;
+}
+
+/** 글 자리 하나를 고침에 맞춰 옮겨 둔 것(`EditorSession.follow`). */
+export interface Follower {
+  /** 지금 자리. 셈할 수 없는 고침(되돌리기, 모두 바꾸기 따위)이 끼었으면 null. */
+  at(): TextPos | null;
+  release(): void;
 }
 
 export class EditorSession {
@@ -220,6 +228,9 @@ export class EditorSession {
   private head: { section: number; para: number; text: string } | null = null;
 
   private queue = new IntentQueue();
+  private followers = new Set<{ pos: TextPos | null }>();
+  /** 지금 보내는 뒤늦은 넣기의 `stay`(`insertLate`). */
+  private late: { cmds: EditCmd[]; stay: () => boolean } | null = null;
   private lastRtt = 0;
   /** 조합을 시작할 때의 커서(임시 글이 없는 문서 기준). 조합이 없으면 null. */
   private composeAnchor: TextPos | null = null;
@@ -285,6 +296,35 @@ export class EditorSession {
         this.pump();
       });
     }
+  }
+
+  /** 내려갔다. */
+  get left(): boolean {
+    return this.disposed;
+  }
+
+  /** 내려가면 풀린다. */
+  whenLeft(): Promise<void> {
+    return this.gone;
+  }
+
+  /** `pos`를 뒤에 나가는 고침에 맞춰 옮겨 둔다. 다 쓰면 `release`. */
+  follow(pos: TextPos): Follower {
+    const f: { pos: TextPos | null } = { pos };
+    this.followers.add(f);
+    return { at: () => f.pos, release: () => void this.followers.delete(f) };
+  }
+
+  /**
+   * 뒤늦게 끼어드는 넣기(바꾸기를 마친 사진). 명령은 제 차례에 `build`가 만든다. 조합을 끊지 않으며, `stay()`가 참이거나
+   * 조합 중이면 커서·선택을 그대로 둔다. 거절이면 `onRejected`로 알리고 null, 내려간 세션도 null.
+   */
+  insertLate(build: () => EditCmd[], stay: () => boolean): Promise<EditResult | null> {
+    if (this.disposed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this.queue.push({ kind: 'batch', cmds: [], build, stay, done: (r) => resolve(r) });
+      this.pump();
+    });
   }
 
   /** 줄이 비었고 날고 있는 요청도 없다. */
@@ -719,6 +759,8 @@ export class EditorSession {
       this.error = err;
       return;
     }
+    // 뒤늦은 넣기의 거절: 커서·선택·조합은 건드리지 않았으므로 맞출 것이 없다.
+    if (i.kind === 'batch' && i.stay) return void this.onRejected(err);
     // 용지는 글을 건드리지 않는다: 거절돼도 커서·선택은 맞는 자리에 그대로 있다.
     if (!onlyPage(i) || this.slotFilled) await this.recover();
     if (!this.disposed && !this.silent.has(i)) this.onRejected(err);
@@ -1107,6 +1149,7 @@ export class EditorSession {
     let r = await step();
     this.stale = true;
     if (!r) return null;
+    for (const f of this.followers) f.pos = null;
     const m = this.made;
     if (m) {
       const pair = kind === 'undo' && m.edits === 1 && !r.keepCaret && r.caret.zone === m.which;
@@ -1207,13 +1250,14 @@ export class EditorSession {
     // 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가 옮겨 가는 의도면 푼다. 모양 명령(`format`)은 제 차례에 쌓는다. 그래서
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
     // 마크다운에서 `**글**`을 닫은 뒤의 "굵게 끔"은 Enter 뒤에도 남는다(새 문단은 앞 글의 모양을 잇는다).
-    if (!keepsPending(i.kind) && !(this.blocks && i.kind === 'enter' && onlyOff(this.pending))) {
+    const late = i.kind === 'batch' && i.stay ? i : null;
+    if (!keepsPending(i.kind) && !late && !(this.blocks && i.kind === 'enter' && onlyOff(this.pending))) {
       if (!this.disposed) this.pending = null;
     } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'format') return this.formatTurn(i);
     if (i.kind === 'tidy') return this.tidyUp().finally(i.done);
     const draft = this.disposed ? this.ghostDraft : this.draft;
-    if (draft) {
+    if (draft && !late) {
       if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? await i.later : null) ?? i.text };
       const step = draftStep(i);
       if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
@@ -1234,7 +1278,17 @@ export class EditorSession {
     if (i.kind === 'batch') {
       // 실패는 pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null, 오류)로 답한다.
       this.stale = true;
-      i.done(await this.send(i.cmds), null);
+      if (!i.stay) return void i.done(await this.send(i.cmds), null);
+      // 내려간 뒤에는 넣지 않는다(화면에서 고른 자리다).
+      if (this.disposed) return void i.done(null, null);
+      await this.leaveSlot();
+      const cmds = i.build?.() ?? i.cmds;
+      this.late = { cmds, stay: i.stay };
+      try {
+        i.done(await this.send(cmds), null);
+      } finally {
+        this.late = null;
+      }
       return;
     }
     if (i.kind === 'probe') {
@@ -1602,6 +1656,7 @@ export class EditorSession {
     const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds));
     this.lastRtt = this.now() - t0;
     this.clearSlot();
+    for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
     if (this.made) this.made.edits++;
     // 새 고침은 다시 하기를 비운다.
     if (this.vanished?.back === 'redo') this.vanished = null;
@@ -1612,6 +1667,7 @@ export class EditorSession {
       return r;
     }
     const before = this.caret;
+    if (this.late?.cmds === cmds && !this.disposed && before && (await this.keepCaret(r, this.late.stay))) return r;
     this.applyResult(r, true);
     if (r.keepCaret) await this.staying;
     const h = this.hold;
@@ -1624,6 +1680,27 @@ export class EditorSession {
       this.selectionText = h.text;
     }
     return r;
+  }
+
+  /** 뒤늦은 넣기의 답: 커서·선택(과 아직 없는 머리말)을 그대로 두고 네모만 다시 맞춘다. 그대로 두지 않으면 false. */
+  private async keepCaret(r: EditResult, stay: () => boolean): Promise<boolean> {
+    const c = this.caret!;
+    const held = this.hasSelection ? this.selection : null;
+    const text = this.selectionText;
+    const draft = this.draft;
+    const [rect, sel] = await Promise.all([
+      this.backend.docCaret(this.docId, c.pos, c.after).catch(() => null),
+      held ? this.backend.docSelect(this.docId, held.anchor, held.focus).catch(() => held) : null,
+    ]);
+    if (this.disposed || !(stay() || this.composing !== '')) return false;
+    const kept = this.caretFrom(c.pos, rect, c.zone, c.after);
+    this.applyResult({ ...r, caret: kept }, true);
+    // 누른 적 없는 커서 옮김이다: 화면이 커서를 따라 넘기지 않는다.
+    this.returned = kept;
+    this.draft = draft;
+    this.selection = sel;
+    this.selectionText = sel ? text : null;
+    return true;
   }
 
   private async compose(text: string): Promise<void> {

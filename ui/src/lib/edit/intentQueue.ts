@@ -44,7 +44,11 @@ export type Intent =
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
   /** 명령 묶음(모두 바꾸기): 줄 순서대로 한 요청으로 보낸다. 선택은 지우지 않는다. 거절이면 `done(null, 오류)`, 줄이 버려지면 `done(null, null)`. */
-  | { kind: 'batch'; cmds: EditCmd[]; done: (r: EditResult | null, e: BackendError | null) => void }
+  /**
+   * `build`가 있으면 명령은 제 차례에 만든다. `stay`가 있으면 뒤늦게 끼어드는 넣기(사진)다: 조합을 끊지 않고, 제 차례에
+   * `stay()`가 참이면 커서·선택을 그대로 둔다.
+   */
+  | { kind: 'batch'; cmds: EditCmd[]; build?: () => EditCmd[]; stay?: () => boolean; done: (r: EditResult | null, e: BackendError | null) => void }
   /**
    * 모양 명령(단축키·막대·글자 도구): 줄에서 제 차례가 오면 그때의 범위와 다음 글 모양으로 `build`가 명령을 만들고
    * (지금 값 묻기도 그 안에서), 세션이 보내거나 다음 글 모양으로 쌓는다. 그동안 뒤에 온 글쇠·누르기는 줄에서 기다린다.

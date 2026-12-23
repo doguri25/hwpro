@@ -3,7 +3,7 @@ import { BackendError } from '../backend';
 import type { Backend, DocId, EditCmd, EditResult, PicInfo, PicRef, TextPos } from '../protocol';
 import { blobBytes, isPictureCandidate, tooLarge } from './bytes';
 import { preparePicture } from './convert';
-import { PICTURE_FORMAT_TEXT, PICTURE_TOO_LARGE_TEXT, partialText } from './pictureText';
+import { PICTURE_FORMAT_TEXT, PICTURE_SLOW_TEXT, PICTURE_TOO_LARGE_TEXT, partialText } from './pictureText';
 
 export interface InsertOutcome {
   inserted: PicRef[];
@@ -38,10 +38,24 @@ function failText(e: unknown): string {
   return e instanceof BackendError ? e.message : '내부 오류입니다.';
 }
 
-/** 파일들을 올리고 넣는다(웹 끌어 놓기·붙여 넣기·웹 /그림). 올리기가 실패하면 거기서 멈춘다. */
-export async function insertFiles(backend: Backend, ed: PictureEditor, docId: DocId, at: TextPos, files: File[], onConvert?: () => void): Promise<InsertOutcome> {
+/** 사진 하나를 바꾸는 데 기다리는 한도. */
+const CONVERT_MAX_MS = 30_000;
+
+/** 올린 그림들과 실패. */
+export interface Prepared {
+  infos: PicInfo[];
+  failed: InsertOutcome['failed'];
+}
+
+function inTime<T>(p: Promise<T>, late: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([p, new Promise<T>((r) => (timer = setTimeout(() => r(late), CONVERT_MAX_MS)))]).finally(() => clearTimeout(timer));
+}
+
+/** 파일들을 바꾸고 올린다. 실패하면 거기서 멈추고 남은 것을 실패로 센다. */
+export async function prepareFiles(backend: Backend, docId: DocId, files: File[], onConvert?: () => void): Promise<Prepared> {
   const infos: PicInfo[] = [];
-  const uploadFailed: InsertOutcome['failed'] = [];
+  const failed: InsertOutcome['failed'] = [];
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     let message: string | null = null;
@@ -51,7 +65,7 @@ export async function insertFiles(backend: Backend, ed: PictureEditor, docId: Do
     else if (!isPictureCandidate(f.name, f.type)) message = PICTURE_FORMAT_TEXT;
     else {
       try {
-        const ready = await preparePicture(f, undefined, onConvert);
+        const ready = await inTime(preparePicture(f, undefined, onConvert), { error: PICTURE_SLOW_TEXT });
         if ('error' in ready) message = ready.error;
         else if (tooLarge(ready.blob)) message = PICTURE_TOO_LARGE_TEXT;
         else infos.push(await backend.picPut(docId, await blobBytes(ready.blob)));
@@ -60,13 +74,19 @@ export async function insertFiles(backend: Backend, ed: PictureEditor, docId: Do
       }
     }
     if (message !== null) {
-      uploadFailed.push({ name: f.name, message });
-      for (const rest of files.slice(i + 1)) uploadFailed.push({ name: rest.name, message: '' });
+      failed.push({ name: f.name, message });
+      for (const rest of files.slice(i + 1)) failed.push({ name: rest.name, message: '' });
       break;
     }
   }
+  return { infos, failed };
+}
+
+/** 파일들을 올리고 넣는다. */
+export async function insertFiles(backend: Backend, ed: PictureEditor, docId: DocId, at: TextPos, files: File[]): Promise<InsertOutcome> {
+  const { infos, failed } = await prepareFiles(backend, docId, files);
   const out = await insertPictures(ed, at, infos);
-  out.failed.push(...uploadFailed);
+  out.failed.push(...failed);
   return out;
 }
 

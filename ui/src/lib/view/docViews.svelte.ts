@@ -18,6 +18,8 @@ export interface LiveView {
   rest(): Promise<void>;
   /** 남은 일을 버린다(멈춰 버렸다). */
   abandon(): void;
+  /** 바꾸는 중인 사진을 그만둔다. */
+  quitPictures(): void;
   settle(force?: boolean): Promise<void>;
   settleForExit(): Promise<void>;
 }
@@ -126,6 +128,8 @@ export class DocViews<V extends LiveView> {
 
   /** 앱 끝내기 마무리: 보이는 보기의 조합 확정과 줄 비우기, 숨은 보기와 내려간 세션이 남은 일을 다 하기. 하나가 못 해도 나머지는 한다. */
   async settleForExit(): Promise<void> {
+    // 바꾸는 중인 사진은 기다리지 않는다: 친 글은 이미 핵심부에 있다.
+    for (const v of Object.values(this.live)) (v as V | null | undefined)?.quitPictures();
     await Promise.allSettled([this.active?.settleForExit(), ...[...this.hidden.values()].map((h) => h.done)]);
     // 그 사이 다시 보인 것이 있으면 그것까지.
     await this.active?.settle(true).catch(() => {});
