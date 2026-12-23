@@ -24,7 +24,7 @@ codesign --force --sign - "$out/Probe.app"
 sw_vers
 export PROBE_TAP="$here/tap.js"
 # 지우고 다시 치기, Enter, 오른쪽 누르기, 지우기를 길게 누르기를 섞는다. 결과만 먼저 보이고 사건은 뒤에 모두 적는다.
-keys=("rksk|<<<<<<|ekfk" "gksrmf gk" "r<<|rk<<<<|sk" "rk^sk^<<<<<<|ek"
+keys=("gksrmf dlqfur gk" "rksk|<<<<<<|ekfk" "gksrmf gk" "r<<|rk<<<<|sk" "rk^sk^<<<<<<|ek"
   "rkskek|M|<<<<<<<<<|rksk" "rkskek|M|H|rksk" "rksk^ekfk|H|||rksk|<<<<|ek" "rkMsk|H|ek" "gksrmf|M|H||||||gksrmf")
 for how in bundle bare; do
   bin="$out/probe"; [ $how = bundle ] && bin="$out/Probe.app/Contents/MacOS/probe"
