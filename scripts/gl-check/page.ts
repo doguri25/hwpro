@@ -1,6 +1,9 @@
 // 빛 무대 재기: 주소의 ?mode= 로 고른 한 가지를 띄우고 `window.report()`가 잰 것을 낸다. 앱의 코드(ui/src)를 그대로 쓴다.
 //   stage        앱의 빛 무대 그대로(아무것도 끼우지 않음)      stage-css    WebGL2를 막아 CSS 그림으로 물러선 모습
 //   stage-probe  그대로이되 그린 직후의 화소를 읽어 적음        stage-fixed  한 장만 그리고 멈춤(?light=10)
+//   stage-moving 움직임 줄이기를 꺼 둔 것처럼 보이게 한 것(GitHub의 맥은 켜져 있다)      stage-still  켜 둔 것처럼 보이게 한 것
+//   stage-again  멈춘 뒤 2초에 창 크기 사건을 보내 한 장을 다시 그림
+//   stage-copy   안 보이는 WebGL 캔버스에 그리고 보이는 2D 캔버스로 옮김(moving처럼 움직인다)
 //   grid-*       칸마다 조건을 하나씩 바꾼 작은 캔버스들
 import { mount } from 'svelte';
 import Stage from '../../ui/src/lib/stage/Stage.svelte';
@@ -13,6 +16,7 @@ const mode = q.get('mode') ?? 'stage';
 const log: string[] = [];
 const say = (...a: unknown[]) => log.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
 let frames = 0;
+let drawn = 0;
 const count = () => (frames++, requestAnimationFrame(count));
 requestAnimationFrame(count);
 addEventListener('error', (e) => say('오류', e.message));
@@ -44,6 +48,34 @@ const proto = HTMLCanvasElement.prototype as unknown as { getContext(...a: unkno
 const real = proto.getContext;
 
 if (mode.startsWith('stage')) {
+  if (mode === 'stage-moving' || mode === 'stage-copy' || mode === 'stage-still') {
+    const ask = window.matchMedia.bind(window);
+    window.matchMedia = (m: string) => (m.includes('reduced-motion') ? ({ matches: mode === 'stage-still', addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList) : ask(m));
+  }
+  if (mode === 'stage-copy') {
+    proto.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+      const back = document.createElement('canvas');
+      const gl = real.apply(back, a) as GL | null;
+      const flat = real.call(this, '2d', { alpha: false }) as CanvasRenderingContext2D | null;
+      if (!gl || !flat) return null;
+      const [draw, view] = [gl.drawArrays.bind(gl), gl.viewport.bind(gl)];
+      gl.viewport = (x, y, w, h) => { back.width = w; back.height = h; view(x, y, w, h); };
+      gl.drawArrays = (m, f, c) => { draw(m, f, c); flat.drawImage(back, 0, 0); drawn++; };
+      return gl;
+    };
+  }
+  if (mode === 'stage-moving') {
+    const draw = WebGL2RenderingContext.prototype.drawArrays;
+    WebGL2RenderingContext.prototype.drawArrays = function (m, f, c) { drawn++; draw.call(this, m, f, c); };
+  }
+  if (mode === 'stage-again') {
+    const w = innerWidth;
+    setTimeout(() => {
+      say('다시 그리기', Math.round(performance.now()));
+      Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => w - 2 });
+      dispatchEvent(new Event('resize'));
+    }, 2000);
+  }
   if (mode === 'stage-css') proto.getContext = () => null;
   if (mode === 'stage-probe') {
     proto.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
@@ -80,7 +112,7 @@ function sources(): [string, string] {
   return [out[0], out[1]];
 }
 const APP_ATTRS = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' } as WebGLContextAttributes;
-interface Cell { name: string; attrs?: WebGLContextAttributes; frag?: (f: string) => string; vert?: string; buffer?: boolean; late?: boolean; scale?: number; once?: boolean; clear?: boolean; copy?: boolean; css?: string }
+interface Cell { name: string; attrs?: WebGLContextAttributes; frag?: (f: string) => string; vert?: string; buffer?: boolean; late?: boolean; scale?: number; once?: boolean; clear?: boolean; copy?: boolean; css?: string; p3?: boolean; bitmap?: boolean; offscreen?: boolean; paint?: boolean; gpu?: boolean; gl1?: boolean }
 const cut = (mark: string) => (f: string) => {
   if (!f.includes(mark)) throw new Error('셰이더에 없는 자리: ' + mark);
   return f.replace(mark, `if (uView.x > 0.0) { o = vec4(col, 1.0); return; }\n${mark}`);
@@ -102,6 +134,21 @@ const GRIDS: Record<string, Cell[]> = {
     { name: '한 장만', once: true },
     { name: '지우기만', clear: true },
     { name: '2D로 옮김', copy: true },
+  ],
+  // 화면에 내는 길을 바꾼 것들. 셰이더는 앱의 것 그대로다.
+  'grid-present': [
+    { name: 'will-change', css: 'will-change:transform;' },
+    { name: '불투명도 0.99', css: 'opacity:0.99;' },
+    { name: '거르개', css: 'filter:brightness(1.01);' },
+    { name: '섞기', css: 'mix-blend-mode:screen;' },
+    { name: '둥근 모서리', css: 'border-radius:30px;' },
+    { name: 'display-p3', p3: true },
+    { name: 'bitmaprenderer', bitmap: true },
+    { name: '2D로 옮김', copy: true },
+    { name: '2D만', paint: true },
+    { name: 'transferControl', offscreen: true },
+    { name: 'WebGPU', gpu: true },
+    { name: 'WebGL1 지우기', gl1: true },
   ],
   'grid-shader': [
     { name: '그러데이션', frag: () => GRAD },
@@ -126,7 +173,7 @@ if (cells) {
     const box = document.createElement('div');
     box.style.cssText = 'position:relative;overflow:hidden;background:#a00;';
     const c = document.createElement('canvas');
-    c.style.cssText = `position:absolute;inset:0;width:100%;height:100%;${cell.late ? 'visibility:hidden;' : ''}`;
+    c.style.cssText = `position:absolute;inset:0;width:100%;height:100%;${cell.late ? 'visibility:hidden;' : ''}${cell.css ?? ''}`;
     const tag = document.createElement('div');
     tag.textContent = cell.name;
     tag.style.cssText = 'position:absolute;left:0;top:0;background:#000;color:#fff;font:14px sans-serif;padding:1px 5px;';
@@ -141,8 +188,11 @@ if (cells) {
 }
 function run(cell: Cell, c: HTMLCanvasElement, box: HTMLElement, vert: string, frag: string): void {
   const say1 = (...a: unknown[]) => say(`[${cell.name}]`, ...a);
-  const gl = c.getContext('webgl2', { ...APP_ATTRS, ...cell.attrs }) as GL | null;
+  if (cell.paint || cell.gl1 || cell.gpu) return void other(cell, c, say1);
+  const back = cell.bitmap ? new OffscreenCanvas(300, 150) : cell.offscreen ? c.transferControlToOffscreen() : c;
+  const gl = back.getContext('webgl2', { ...APP_ATTRS, ...cell.attrs }) as GL | null;
   if (!gl) return say1('컨텍스트 없음');
+  if (cell.p3) (gl as unknown as { drawingBufferColorSpace: string }).drawingBufferColorSpace = 'display-p3';
   if (cells![0] === cell) say1(about(gl));
   const prog = gl.createProgram();
   for (const [type, src] of [[gl.VERTEX_SHADER, cell.vert ?? vert], [gl.FRAGMENT_SHADER, frag]] as const) {
@@ -174,8 +224,9 @@ function run(cell: Cell, c: HTMLCanvasElement, box: HTMLElement, vert: string, f
   };
   const [vw, vh] = [box.clientWidth, box.clientHeight];
   const s = lightSize(vw * (cell.scale ?? 1), vh * (cell.scale ?? 1), 1);
-  c.width = s.w;
-  c.height = s.h;
+  if (!cell.offscreen) [c.width, c.height] = [s.w, s.h];
+  [back.width, back.height] = [s.w, s.h];
+  const show = cell.bitmap ? c.getContext('bitmaprenderer') : null;
   gl.viewport(0, 0, s.w, s.h);
   set({ ...sceneUniforms('aurora'), uView: s.view });
   let flat: CanvasRenderingContext2D | null = null;
@@ -200,10 +251,41 @@ function run(cell: Cell, c: HTMLCanvasElement, box: HTMLElement, vert: string, f
     flat?.drawImage(c, 0, 0);
     // 화소는 몇 번만 읽는다(읽기가 그림을 살려 내는지도 보려고 grid 밖의 stage는 읽지 않는다).
     if (++n === 1 || n === 60) say1(`${n}번째 장`, `${s.w}x${s.h}`, peek(gl), 'getError', gl.getError(), '잃음', gl.isContextLost(), flat ? '2D ' + SPOTS.map(([x, y]) => hex(flat!.getImageData(Math.floor(x * s.w), Math.floor((1 - y) * s.h) - 1, 1, 1).data)).join(' ') : '');
+    if (show) show.transferFromImageBitmap((back as OffscreenCanvas).transferToImageBitmap());
     if (cell.late && n === 1) c.style.visibility = 'visible';
     if (!cell.once) requestAnimationFrame(frame);
   };
   frame();
+}
+
+/** WebGL2가 아닌 캔버스들. */
+async function other(cell: Cell, c: HTMLCanvasElement, say1: (...a: unknown[]) => void): Promise<void> {
+  [c.width, c.height] = [120, 100];
+  let frame: () => void;
+  if (cell.paint) {
+    const f = c.getContext('2d', { alpha: false })!;
+    frame = () => { f.fillStyle = '#33b34d'; f.fillRect(0, 0, 120, 100); };
+  } else if (cell.gl1) {
+    const g = c.getContext('webgl');
+    if (!g) return say1('컨텍스트 없음');
+    frame = () => { g.clearColor(0.2, 0.7, 0.3, 1); g.clear(g.COLOR_BUFFER_BIT); };
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gpu = (navigator as any).gpu;
+    const dev = await (await gpu?.requestAdapter())?.requestDevice();
+    if (!dev) return say1('WebGPU 없음');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const g = c.getContext('webgpu' as any) as any;
+    g.configure({ device: dev, format: gpu.getPreferredCanvasFormat() });
+    say1('WebGPU 됨');
+    frame = () => {
+      const e = dev.createCommandEncoder();
+      e.beginRenderPass({ colorAttachments: [{ view: g.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0.2, 0.7, 0.3, 1] }] }).end();
+      dev.queue.submit([e.finish()]);
+    };
+  }
+  const go = () => (frame(), requestAnimationFrame(go));
+  go();
 }
 
 Object.assign(window, {
@@ -212,7 +294,7 @@ Object.assign(window, {
     const c = document.querySelector('canvas');
     const r = document.documentElement;
     return [
-      `mode ${mode}, 창 ${innerWidth}x${innerHeight} 배율 ${devicePixelRatio}, 가려짐 ${document.hidden}, 갱신 ${frames}번/${Math.round(performance.now())}ms`,
+      `mode ${mode}, 창 ${innerWidth}x${innerHeight} 배율 ${devicePixelRatio}, 가려짐 ${document.hidden}, 갱신 ${frames}번(그린 장 ${drawn})/${Math.round(performance.now())}ms`,
       `움직임 줄이기 ${matchMedia('(prefers-reduced-motion: reduce)').matches}, data-effects ${r.dataset.effects}, data-light ${el?.dataset.light}, 캔버스 ${c?.width}x${c?.height} ${c?.className} ${c ? getComputedStyle(c).visibility : ''}`,
       ...log,
     ].join('\n');

@@ -64,7 +64,7 @@ jobs:
 
   update:
     name: 업데이트 ${{ matrix.os }}
-    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' && !startsWith(inputs.update_from, 'gl') && !startsWith(inputs.update_from, 'quit') }}
+    if: ${{ inputs.update_from != '' && inputs.update_from != 'keychain' && !startsWith(inputs.update_from, 'gl') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -111,22 +111,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl"
-
-  # update_from: quit-probe(AppKit의 끝내기 물음을 잰다), quit(Cmd+Q에 글이 남는지 고치기 앞뒤의 앱으로 본다. 지을 것은 scripts/quit-check/base와 app.patch).
-  quit:
-    name: 끝내기 ${{ matrix.os }}
-    if: ${{ startsWith(inputs.update_from, 'quit') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.update_from == 'quit-probe' && '["macos-15-intel","macos-26-intel","macos-14"]' || '["macos-15-intel"]') }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: AppKit 재기
-        if: ${{ inputs.update_from == 'quit-probe' }}
-        run: scripts/quit-check/probe.sh "$RUNNER_TEMP/probe"
 
   app:
     name: 진짜 앱 ${{ matrix.os }}
