@@ -283,6 +283,32 @@ fn check_downloads_and_becomes_ready() {
     assert!(new.files().is_empty());
 }
 
+/// 게시한 릴리스를 앞의 판이 받아들이는가: 진짜 열쇠(`keys.txt`)로 진짜 목록과 파일을 받는다. 릴리스를 낸 뒤 손으로 돌린다.
+/// `BITGEUL_RELEASE_DIR=<latest.json과 릴리스 파일을 받아 둔 폴더> BITGEUL_RELEASE_FROM=0.1.0-demo.3 cargo test … --test update published -- --ignored`
+#[test]
+#[ignore = "게시한 릴리스 파일이 있어야 한다"]
+fn published_release_is_taken_by_the_version_before() {
+    let dir = PathBuf::from(std::env::var("BITGEUL_RELEASE_DIR").unwrap());
+    let from = std::env::var("BITGEUL_RELEASE_FROM").unwrap();
+    let latest = std::fs::read(dir.join("latest.json")).unwrap();
+    let list: Value = serde_json::from_slice(&latest).unwrap();
+    let list: Value = serde_json::from_str(list["manifest"].as_str().unwrap()).unwrap();
+    let version = list["version"].as_str().unwrap();
+    for target in [Target::MacosArm64, Target::Ubuntu2204Amd64, DEB] {
+        let server = Server::start();
+        server.set("/latest.json", Reply::Body(latest.clone()));
+        let name = list["files"][target.name()]["name"].as_str().unwrap();
+        server.set(&format!("/download/v{version}/{name}"), Reply::Body(std::fs::read(dir.join(name)).unwrap()));
+        let keys = update::manifest::parse_keys(include_str!("../src/update/keys.txt"));
+        let source = Source::test_server(&server.base).unwrap();
+        let cfg = UpdateConfig::new(target, "/usr/bin/bitgeul".into(), from.parse().unwrap(), keys, source);
+        let t = env_with(tempfile::tempdir().unwrap(), Some(cfg.expect("열쇠가 없음")), no_runner());
+        let st = t.check();
+        assert_eq!((&st["phase"], &st["latest"]), (&json!("ready"), &json!(version)), "{target:?}: {st}");
+        assert_eq!(t.files(), [name]);
+    }
+}
+
 /// 받아들이지 않는 것들: 오류를 남기고, 받은 파일이 하나도 없고, 지금 판은 그대로다.
 #[test]
 fn bad_updates_are_refused_and_leave_no_file() {
