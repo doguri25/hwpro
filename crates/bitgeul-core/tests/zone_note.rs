@@ -614,8 +614,8 @@ fn moving_and_selecting_stay_in_the_note() {
         assert_eq!(e.hit(0, empty.x + 40.0, empty.y + 2.0).unwrap().expect("빈 각주").pos, start, "hwpx={hwpx}");
         let r = e.apply(&[insert(start.clone(), "새 글")], 10_000).expect("이어 치기");
         assert!(r.caret.rect.expect("네모").x > empty.x + 5.0, "hwpx={hwpx}");
-        // 각주의 모양은 아직 묻지 않고, 각주 글은 AI에 보내지 않는다.
-        assert_eq!(code(e.format_state(&start, &start)), ErrorCode::BadPosition, "hwpx={hwpx}");
+        // 모양은 묻지만(`note_format.rs`) 각주 글은 AI에 보내지 않는다.
+        assert!(!e.format_state(&start, &start).expect("모양 묻기").locked, "hwpx={hwpx}");
         assert_eq!(code(e.ai_paras(&start, &start)), ErrorCode::BadPosition, "hwpx={hwpx}");
     }
 }

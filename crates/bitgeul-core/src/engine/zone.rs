@@ -5,8 +5,8 @@
 //! 되는지를 `allows` 한 곳에서 정한다. 모든 고침이 `edit::validate`의 첫 줄에서 `check`를 지난다.
 //!
 //! 머리말·꼬리말은 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동·글·모양 물음(`caret/zone.rs`, `format_state.rs`)을 받는다.
-//! 각주는 글 명령과 커서·선택·이동·글 물음(`caret/note.rs`)만 받는다(N6 ①). 각주 첫 문단은 번호가 글 앞에 있어 그 뒤(`floor`)부터가
-//! 글 자리다.
+//! 각주는 글 명령(N6 ①)과 모양 명령(N6 ③), 커서·선택·이동·글·모양 물음(`caret/note.rs`, `format_state.rs`)을 받는다. 각주 첫 문단은
+//! 번호가 글 앞에 있어 그 뒤(`floor`)부터가 글 자리다.
 
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::paragraph::Paragraph;
@@ -109,17 +109,17 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         return true;
     }
     match cmd {
-        // 글 고치기: 머리말·꼬리말(N5 ②)과 각주(N6 ①).
+        // 글 고치기: 머리말·꼬리말(N5 ②)과 각주(N6 ①). 글자·문단 모양: 머리말·꼬리말(N5 ⑤)과 각주(N6 ③). 저장 검증이 안쪽 모양까지
+        // 견준다(`preserve::note_format_walk`).
         EditCmd::InsertText { .. }
         | EditCmd::DeleteRange { .. }
         | EditCmd::ReplaceRange { .. }
         | EditCmd::SplitParagraph { .. }
-        | EditCmd::JoinWithPrevious { .. } => matches!(zone, Zone::Header | Zone::Footer | Zone::Footnote),
-        // 글자·문단 모양(N5 ⑤). 저장 검증이 안쪽 모양까지 견준다(`preserve::note_format_walk`). 각주의 모양은 아직 열지 않았다.
-        EditCmd::FormatChars { .. }
-        | EditCmd::FormatParas { .. }
+        | EditCmd::JoinWithPrevious { .. }
+        | EditCmd::FormatChars { .. }
+        | EditCmd::FormatParas { .. } => matches!(zone, Zone::Header | Zone::Footer | Zone::Footnote),
         // 쪽 번호 필드, 지우기, 홀짝(N5 ④).
-        | EditCmd::InsertZoneField { .. }
+        EditCmd::InsertZoneField { .. }
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
         // 각주 안에서 그 각주를 통째로 지운다(N6 ②).
@@ -174,14 +174,24 @@ pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineErro
 /// 명령이 손대는 문단(합치기는 앞 문단도) 가운데 표·그림·글상자·수식·양식 개체를 품은 것이 있는가. rhwp가 그런 각주 문단의 줄을
 /// 다시 재면 표가 화면에서 사라지고, 저장본도 똑같이 그려져 화면 견줌으로는 잡히지 않는다. 같은 각주의 다른 문단은 괜찮다.
 fn touches_object(paras: &[Paragraph], cmd: &EditCmd) -> bool {
-    let object = |c: &Control| {
-        matches!(c, Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_) | Control::Form(_))
-    };
     let at = edit::positions(cmd);
     let leaves = || at.iter().filter_map(|p| p.cell.last()).map(|s| s.para as usize);
     let (Some(first), Some(last)) = (leaves().min(), leaves().max()) else { return false };
     let first = first.saturating_sub(usize::from(matches!(cmd, EditCmd::JoinWithPrevious { .. })));
-    paras.iter().take(last + 1).skip(first).any(|p| p.controls.iter().any(object))
+    paras.iter().take(last + 1).skip(first).any(holds_object)
+}
+
+fn holds_object(p: &Paragraph) -> bool {
+    let object = |c: &Control| {
+        matches!(c, Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_) | Control::Form(_))
+    };
+    p.controls.iter().any(object)
+}
+
+/// 각주 문단이고 개체를 품어 손대지 않는 자리인가(`touches_object`). 모양 물음이 잠겼다고 답하게 한다.
+pub(crate) fn is_shut_note(core: &DocumentCore, pos: &TextPos) -> bool {
+    let Ok((Zone::Footnote, paras)) = locate(core, pos) else { return false };
+    pos.cell.last().and_then(|s| paras.get(s.para as usize)).is_some_and(holds_object)
 }
 
 #[cfg(test)]

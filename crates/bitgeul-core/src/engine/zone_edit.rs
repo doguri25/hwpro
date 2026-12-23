@@ -1,4 +1,4 @@
-//! 머리말·꼬리말의 글과 모양 고치기(두 번째 바퀴 N5 ②·⑤)와 각주의 글 고치기(N6 ①). docs/dev/M5-글자리-넓히기.md.
+//! 머리말·꼬리말의 글과 모양 고치기(두 번째 바퀴 N5 ②·⑤)와 각주의 글과 모양 고치기(N6 ①·③). docs/dev/M5-글자리-넓히기.md.
 //!
 //! - 고침과 줄 배치는 rhwp의 머리말 함수가 한다. 그 함수는 컨트롤을 (머리말인가, 적용 쪽)으로만 부르고 구역에서 맞는 **첫** 것을
 //!   고친다. 그래서 같은 이름의 뒤엣것은 `is_first`로 걸러 `zone::check`가 거절한다. 여러 문단 지우기와 바꾸기는 맞는 함수가
@@ -7,7 +7,8 @@
 //!   앞)를 건드리는 고침은 `BAD_POSITION`이다: 자리표를 지우면 rhwp가 번호 컨트롤도 지운다.
 //! - 뜻은 본문과 같다. 다른 것은 둘이다. 범위 안(두 끝에 붙은 것은 빼고)에 표·그림 같은 개체가 있으면 지우지 않고
 //!   `ZONE_UNSUPPORTED`로 거절한다(머리말의 표·그림 명령을 아직 열지 않았다). 쪽 번호 필드는 글자 하나처럼 넣고 지우되 바꾸지는 않는다.
-//! - 모양은 `format.rs`가 값과 문단마다의 할 일을 정하고 여기서 입힌다(`restyle`).
+//! - 모양은 `format.rs`가 값과 문단마다의 할 일을 정하고 여기서 입힌다(`restyle`). rhwp에는 각주의 글자 모양을 바꾸는 함수가 없어
+//!   본문의 것을 빌린다(`note_chars`).
 //! - 되돌리기는 고치기 전 문단 목록의 사본이다(`ParasSave`). 옛 값을 다시 계산하지 않으므로 줄 배치까지 그대로 돌아온다.
 //! - 편집 지도에는 구역을 손댄 것만 적는다. 저장은 컨트롤을 하위 나무째 받으므로 안쪽 문단의 지도가 필요 없다.
 
@@ -47,12 +48,12 @@ fn name_at(core: &DocumentCore, pos: &TextPos) -> Option<(bool, u8)> {
     name_of(para.controls.get(step.control as usize)?)
 }
 
-/// 머리말·꼬리말의 글 자리인가(그 글과 모양 명령은 이 파일이 맡는다).
+/// 머리말·꼬리말의 글 자리인가.
 pub(crate) fn is_margin(core: &DocumentCore, pos: &TextPos) -> bool {
     name_at(core, pos).is_some()
 }
 
-/// 머리말·꼬리말이나 각주의 글 자리인가(그 글 명령은 이 파일이 맡는다).
+/// 머리말·꼬리말이나 각주의 글 자리인가(그 글과 모양 명령은 이 파일이 맡는다).
 pub(crate) fn is_in(core: &DocumentCore, pos: &TextPos) -> bool {
     place_at(core, pos).is_some()
 }
@@ -183,14 +184,15 @@ fn failed(what: &'static str) -> impl Fn(HwpError) -> EngineError {
     move |e| EngineError::edit_failed(format!("{what}: {e}"))
 }
 
-/// 지금 문서에 맞는지 본다. `zone::check`와 `edit::precheck`를 지난 글 명령만 온다.
+/// 지금 문서에 맞는지 본다. `zone::check`와 `edit::precheck`를 지난 글과 모양 명령만 온다.
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     let at = edit::positions(cmd);
     let paras = zone::paragraphs(core, &at[0])?;
     for p in &at {
         let para = paras.get(leaf(p)).ok_or_else(EngineError::bad_position)?;
-        // 합치기는 그 문단의 처음(0)만 받고 앞 문단 끝에 붙이므로 각주 번호를 건드리지 않는다.
-        let floor = if matches!(cmd, EditCmd::JoinWithPrevious { .. }) { 0 } else { zone::floor(core, p) };
+        // 합치기는 그 문단의 처음(0)만 받고 앞 문단 끝에 붙이고, 문단 모양은 글자를 가리지 않으므로 각주 번호를 건드리지 않는다.
+        let any = matches!(cmd, EditCmd::JoinWithPrevious { .. } | EditCmd::FormatParas { .. });
+        let floor = if any { 0 } else { zone::floor(core, p) };
         if p.offset < floor || p.offset as usize > chars(para) {
             return Err(EngineError::bad_position());
         }
@@ -267,8 +269,8 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
     }
 }
 
-/// 모양 명령을 입힌다(`format::exec_targets`의 머리말·꼬리말 갈래). `targets`는 한 머리말의 문단들(비지 않음), `jobs`는 문단마다
-/// rhwp에 줄 JSON이고 할 일이 없는 문단은 `None`이다. 실패하거나 같은 값이면 문단 목록을 되살린다.
+/// 모양 명령을 입힌다(`format::exec_targets`의 머리말·꼬리말·각주 갈래). `targets`는 한 머리말(각주)의 문단들(비지 않음), `jobs`는
+/// 문단마다 rhwp에 줄 JSON이고 할 일이 없는 문단은 `None`이다. 실패하거나 같은 값이면 문단 목록을 되살린다.
 pub(crate) fn restyle(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
@@ -290,6 +292,10 @@ pub(crate) fn restyle(
             save.put(core)?;
             return Ok(Executed::Unchanged);
         }
+        if !is_margin(core, at) {
+            // `note_chars`가 구역을 잠깐 바꿔 끼웠고, 새 모양은 아직 풀지 않았다.
+            core.refresh_section_native(at.section as usize).map_err(failed("각주 모양: 구역 다시 맞추기"))?;
+        }
         as_saved(core, at)?;
         Ok(Executed::Changed)
     };
@@ -297,7 +303,7 @@ pub(crate) fn restyle(
         Ok(executed) => Ok((Undo::Paras(save), executed)),
         Err(e) => {
             if let Err(back) = save.put(core) {
-                eprintln!("빛글: 실패한 머리말 모양 되살리기 실패: {}", back.detail);
+                eprintln!("빛글: 실패한 머리말·각주 모양 되살리기 실패: {}", back.detail);
             }
             Err(e)
         }
@@ -305,17 +311,43 @@ pub(crate) fn restyle(
 }
 
 fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: &str) -> Result<(), EngineError> {
-    let (header, apply) = name_at(core, &t.pos).ok_or_else(EngineError::bad_position)?;
+    let place = place_at(core, &t.pos).ok_or_else(EngineError::bad_position)?;
     let (s, p, (a, b)) = (t.pos.section as usize, leaf(&t.pos), t.span);
-    match cmd {
-        EditCmd::FormatChars { .. } => {
+    match (cmd, place) {
+        (EditCmd::FormatChars { .. }, Place::Margin(header, apply)) => {
             core.apply_char_format_in_header_footer_native(s, header, apply, p, a as usize, p, b as usize, json)
         }
-        EditCmd::FormatParas { .. } => core.apply_para_format_in_hf_native(s, header, apply, p, json),
+        (EditCmd::FormatChars { .. }, Place::Note(..)) => return note_chars(core, cmd, t, json),
+        (EditCmd::FormatParas { .. }, Place::Margin(header, apply)) => core.apply_para_format_in_hf_native(s, header, apply, p, json),
+        (EditCmd::FormatParas { .. }, Place::Note(para, control)) => core.apply_para_format_in_footnote_native(s, para, control, p, json),
         _ => return Err(EngineError::zone_unsupported()),
     }
     .map(drop)
-    .map_err(failed("머리말·꼬리말 모양"))
+    .map_err(failed("머리말·꼬리말·각주 모양"))
+}
+
+/// 각주 문단 하나의 글자 모양. rhwp에는 그 함수가 없고, 글꼴을 문서에 더하는 일은 rhwp 안에서만 된다. 그래서 그 문단의 사본만 구역에
+/// 잠깐 세워 본문의 길(`format::apply_one`)로 입히고(값·글꼴·범위의 뜻이 본문과 같다) 글자 모양 구간만 옮긴다. 구역은 `restyle`이
+/// 끝에 한 번 다시 맞춘다.
+///
+/// 사본은 줄을 비워 둔다. 본문 함수는 글의 폭이나 높이가 바뀔 때만 줄을 다시 재므로, 줄이 생겼으면 각주도 다시 재야 한다. 사본의 줄은
+/// 본문 폭으로 잰 것이라 쓰지 않고 rhwp 각주 함수가 각주 폭으로 재게 한다.
+fn note_chars(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: &str) -> Result<(), EngineError> {
+    let (s, p) = (t.pos.section as usize, leaf(&t.pos));
+    let mut copy = paras_mut(core, &t.pos)?.get(p).ok_or_else(EngineError::bad_position)?.clone();
+    page_fit::clear_lines(&mut copy);
+    let alone = format::Target { pos: TextPos { section: t.pos.section, para: 0, offset: 0, cell: Vec::new() }, span: t.span };
+    let all = std::mem::replace(&mut core.document_mut().sections[s].paragraphs, vec![copy]);
+    let done = format::apply_one(core, cmd, &alone, json);
+    // 실패했어도 되돌려 끼운다.
+    let shaped = std::mem::replace(&mut core.document_mut().sections[s].paragraphs, all).pop();
+    done?;
+    let shaped = shaped.ok_or_else(|| EngineError::edit_failed("각주 모양: 사본이 사라짐"))?;
+    paras_mut(core, &t.pos)?[p].char_shapes = shaped.char_shapes;
+    if !shaped.line_segs.is_empty() {
+        insert(core, &t.pos, "")?;
+    }
+    Ok(())
 }
 
 /// 문서를 고치고 결과 커서를 돌려준다. `insert`로 끝나지 않는 갈래는 `as_saved`를 스스로 부른다.

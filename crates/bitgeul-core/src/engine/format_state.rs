@@ -6,7 +6,7 @@
 //!   빈 범위(커서)는 커서 앞 글자(오프셋 0이면 첫 글자)의 모양이다.
 //! - 읽는 값은 rhwp 모형 그대로다(`doc_info.char_shapes`·`para_shapes`). 쓰는 쪽(`format.rs`)이 raw 값을 그대로
 //!   주므로 읽어도 같은 수가 나온다(여백·들여쓰기·문단 간격은 raw HWPUNIT).
-//! - 자리는 본문·표 칸·머리말·꼬리말이다. 각주는 아직 `BAD_POSITION`이다.
+//! - 자리는 본문·표 칸·머리말·꼬리말·각주다. 미주와 표 칸 안의 각주는 `BAD_POSITION`이다.
 //! - 카탈로그는 수정 번호마다 한 번 계산해 엔진에 둔다(`CatalogCache`).
 
 use std::collections::HashMap;
@@ -22,7 +22,7 @@ use super::format::{self, paragraph};
 use super::marks;
 use super::page_break;
 use super::style;
-use super::zone_edit;
+use super::{zone, zone_edit};
 use super::DocEngine;
 use crate::markdown::Mark;
 use crate::preserve::Need;
@@ -282,9 +282,10 @@ impl DocEngine {
         let paras = para_mix(&prefs);
         let paras_first = pvals[0].clone();
         let style = (styles.len() == 1).then(|| u32::from(styles[0]));
-        // 같은 종류의 뒤엣것은 고칠 수 없다(`zone::check`).
-        let later = zone_edit::is_margin(&self.core, start) && !zone_edit::is_first(&self.core, start);
-        let locked = later || self.range_locked(&positions);
+        // 같은 종류의 뒤엣것과 개체를 품은 각주 문단은 고칠 수 없다(`zone::check`).
+        let shut = zone_edit::is_margin(&self.core, start) && !zone_edit::is_first(&self.core, start)
+            || positions.iter().any(|p| zone::is_shut_note(&self.core, p));
+        let locked = shut || self.range_locked(&positions);
         let marked = |on: fn(&Mark) -> bool| self.has_blocks().then(|| ids.iter().all(|id| on(&marks::mark_by_id(&self.core, *id))));
         let (strike, code) = (marked(|m| m.strike > 0), marked(|m| m.code > 0));
         let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);

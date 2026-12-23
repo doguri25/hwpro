@@ -12,6 +12,8 @@
 //! - `zone_edits`: 제품의 명령으로 머리말·꼬리말마다 글자 하나를 넣고 저장한 것과 화면, 되돌린 저장본과 받은 파일(N5 ②).
 //! - `note_edits`: 문서마다 첫 각주에 글자 하나를, 따로 긴 글을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 그 각주를 누르면 그
 //!   자리로 가는지, 글자 하나를 넣은 뒤 그 쪽 각주들의 번호와 글이 제 모양으로 남는지도 본다(N6 ①).
+//! - `note_formats`: 문서마다 첫 각주의 첫 문단을 굵게 하고, 따로 크고 붉고 가운데로 하고, 따로 글자 하나를 넣어 굵고 크게 한다(N6 ③).
+//!   `zone_edits`와 같은 것을 보고, 번호가 제 모양으로 남는지도 본다.
 //! - `note_makes`: 제품의 명령으로 첫 각주 바로 앞에 각주를 넣어 글자 하나를 치고, 따로 첫 각주를 지운다. 각주가 없는 문서는 다섯에
 //!   하나꼴로(바이트 수로 고른다) 넣을 수 있는 첫 본문 문단에 넣는다. 저장본과 화면, 되돌린 저장본과 받은 파일, 고치기 앞뒤의 개체 수,
 //!   번호의 차례를 본다(N6 ②).
@@ -977,6 +979,8 @@ struct Edited {
     as_opened: Option<&'static str>,
     /// 저장본의 머리말·꼬리말·각주의 글이나 모양이 고친 문서와 다름.
     text_differs: bool,
+    /// 저장본에서 받은 파일과 다른 최상위 문단 단위의 수.
+    units: usize,
     /// 모두 되돌린 저장본이 받은 파일과 같음.
     restored: Option<bool>,
     /// 고치기 전과 고친 뒤 화면의 개체 수(`objects`). 쪽 수가 달라지면 40쪽 밖으로 밀린 것도 줄어든 것으로 보인다.
@@ -1072,6 +1076,9 @@ fn edit_spots(o: &[u8], spots: impl Fn(&mut DocEngine) -> Vec<Spot>, act: fn(Tex
     for _ in 0..out.done {
         e.redo(0).ok()??;
     }
+    let hwpx = o.starts_with(b"PK");
+    let (a, b) = (unit_bytes(o, hwpx)?.concat(), unit_bytes(&saved, hwpx)?.concat());
+    out.units = a.len().abs_diff(b.len()) + a.iter().zip(&b).filter(|(a, b)| a != b).count();
     let mut again = DocEngine::open(&saved).ok()?;
     let walks = |e: &DocEngine| (note_walk(e.core_for_test()), note_format_walk(e.core_for_test()));
     out.text_differs = walks(&again) != walks(&e);
@@ -1154,6 +1161,8 @@ fn print_docs(part: &str, docs: &[(usize, Edited)]) {
         n(|d| d.differs.is_some()),
         pct(n(|d| d.restored == Some(true)), passed)
     );
+    let spread: Vec<_> = docs.iter().filter(|(_, d)| d.units > d.done).map(|(i, d)| (*i, d.done, d.units)).collect();
+    eprintln!("  고친 것보다 많은 본문 단위가 달라진 문서(번호, 고친 것, 달라진 단위) {spread:?}");
     let fewer: Vec<_> = docs.iter().filter(|(_, d)| d.objects.1 < d.objects.0).map(|(i, d)| (*i, d.objects.0, d.objects.1)).collect();
     eprintln!("  표·그림을 품은 문단을 고친 것 {}, 고친 뒤 화면의 개체가 준 문서(번호, 앞, 뒤) {fewer:?}", sum(|d| d.hosts));
     let times = |f: fn(&(f64, f64)) -> f64| mid_max(docs.iter().flat_map(|(_, d)| &d.times).map(f).collect());
@@ -1323,6 +1332,74 @@ fn note_edits() {
             eprintln!("  번호가 달라진 문서 {:?}, 각주 줄이 늘어난 문서 {}", of(|d| d.renumbered), of(|d| d.longer).len());
             eprintln!("  옆으로 움직인 글자(문서, 고친 각주 안, 그 아래, 줄이 늘었나): {lost:?}");
             print_docs("각주", &docs.into_iter().filter_map(|(i, d)| Some((i, d.edited?))).collect::<Vec<_>>());
+        }
+    }
+}
+
+// ---- 각주의 모양(N6 ③) ----
+
+fn note_bold(start: TextPos, end: TextPos) -> Vec<EditCmd> {
+    vec![EditCmd::FormatChars { start, end, props: CharProps { bold: Some(true), ..CharProps::default() } }]
+}
+
+fn note_big(start: TextPos, end: TextPos) -> Vec<EditCmd> {
+    let center = ParaProps { align: Some(Align::Center), ..ParaProps::default() };
+    let big = CharProps { size: Some(1730), color: Some("#c00000".into()), ..CharProps::default() };
+    vec![
+        EditCmd::FormatParas { start: start.clone(), end: end.clone(), props: center },
+        EditCmd::FormatChars { start, end, props: big },
+    ]
+}
+
+fn note_typed(start: TextPos, _: TextPos) -> Vec<EditCmd> {
+    let end = TextPos { offset: start.offset + 1, ..start.clone() };
+    let props = CharProps { bold: Some(true), size: Some(1730), ..CharProps::default() };
+    vec![EditCmd::InsertText { at: start.clone(), text: "가".into() }, EditCmd::FormatChars { start, end, props }]
+}
+
+struct Shaped {
+    edited: Edited,
+    /// 그 각주의 번호나 문단 스타일이 달라졌다.
+    front: bool,
+    /// 고치기 앞뒤에 그려진 개체 수(`whole_objects`). 글자를 키우면 쪽이 밀려 앞 40쪽만 세는 `objects`로는 모자란다.
+    whole: (usize, usize),
+}
+
+fn note_format_doc(o: Vec<u8>, act: fn(TextPos, TextPos) -> Vec<EditCmd>) -> Option<Shaped> {
+    let mut e = open(&o)?;
+    let (start, end) = first_note(&mut e).pop()?;
+    // 번호 자리의 글자 모양 구간, 번호 컨트롤, 스타일.
+    let front = |e: &DocEngine| {
+        let c = &e.core_for_test().document().sections[start.section as usize].paragraphs[start.para as usize].controls;
+        let Control::Footnote(n) = &c[start.cell[0].control as usize] else { return None };
+        let p = &n.paragraphs[0];
+        let text = p.char_offsets.get(start.offset as usize).copied().unwrap_or(u32::MAX);
+        let shapes: Vec<_> = p.char_shapes.iter().filter(|r| r.start_pos < text).map(|r| (r.start_pos, r.char_shape_id)).collect();
+        Some((shapes, format!("{:?}", p.controls), p.style_id))
+    };
+    let (before, objects) = (front(&e), whole_objects(&e));
+    let done = e.apply(&act(start.clone(), end), 0).is_ok();
+    let whole = (objects, if done { whole_objects(&e) } else { objects });
+    Some(Shaped { edited: edit_spots(&o, first_note, act)?, front: done && front(&e) != before, whole })
+}
+
+#[test]
+#[ignore = "각주 모양 표본: release로 --ignored"]
+fn note_formats() {
+    type Doc = fn(Vec<u8>, bool) -> Option<Shaped>;
+    let runs: [(&str, Doc); 3] = [
+        ("각주를 굵게", |o, _| note_format_doc(o, note_bold)),
+        ("각주를 크고 붉고 가운데로", |o, _| note_format_doc(o, note_big)),
+        ("각주에 굵고 크게 친 글자", |o, _| note_format_doc(o, note_typed)),
+    ];
+    for (what, doc) in runs {
+        for (ext, hwpx) in EXTS {
+            eprintln!("== {what}");
+            let docs: Vec<_> = each(ext, hwpx, doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+            let front: Vec<_> = docs.iter().filter(|(_, d)| d.front).map(|(i, _)| *i).collect();
+            let whole: Vec<_> = docs.iter().filter(|(_, d)| d.whole.1 < d.whole.0).map(|(i, d)| (*i, d.whole)).collect();
+            eprintln!("  번호나 스타일이 달라진 문서 {front:?}, 모든 쪽의 개체가 준 문서(번호, 앞뒤) {whole:?}");
+            print_docs("각주", &docs.into_iter().map(|(i, d)| (i, d.edited)).collect::<Vec<_>>());
         }
     }
 }

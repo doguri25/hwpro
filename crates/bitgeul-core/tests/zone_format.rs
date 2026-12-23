@@ -540,7 +540,7 @@ fn the_second_of_the_same_kind_is_refused() {
 
 // ---- 물음 ----
 
-/// 머리말·꼬리말의 자리와 선택에서 모양을 답한다. 각주·미주·머리말 안의 표는 아직 없는 자리다.
+/// 머리말·꼬리말의 자리와 선택에서 모양을 답한다. 미주·머리말 안의 표·표 칸 안의 각주는 아직 없는 자리다(각주는 `note_format.rs`).
 #[test]
 fn the_shape_is_told_in_headers_and_footers() {
     for hwpx in [false, true] {
@@ -567,7 +567,7 @@ fn the_shape_is_told_in_headers_and_footers() {
             assert!(s.style.is_some(), "hwpx={hwpx}");
         }
         let mut e = open(&zone_fixture(hwpx));
-        for spot in [ZoneSpot::Footnote, ZoneSpot::Endnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell] {
+        for spot in [ZoneSpot::Endnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell] {
             let a = spot.find(e.core_for_test());
             assert_eq!(code(e.format_state(&a, &a)), ErrorCode::BadPosition, "{spot:?} hwpx={hwpx}");
         }
