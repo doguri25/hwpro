@@ -146,10 +146,26 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     case 'theme':
     case 'effects':
       return runLook(cmd.kind, cmd.arg, ctx.say);
-    case 'pages': // B4: 모두 보기
+    case 'pages': {
+      // B4: 인자 없으면 모두 보기, `/쪽 12`면 그 쪽으로(문서 차례로 센다).
       if (!ctx.view) return false;
-      await ctx.view.showAll();
+      if (cmd.arg === '') {
+        await ctx.view.showAll();
+        return true;
+      }
+      const n = /^([0-9]+)\s*쪽?$/.exec(cmd.arg)?.[1];
+      if (n === undefined) {
+        ctx.say('`/쪽 12`처럼 쪽 번호를 적어 주세요.');
+        return false;
+      }
+      const total = await ctx.view.goToPage(Number(n));
+      if (total !== null) {
+        ctx.say(`${total}쪽까지 있습니다.`);
+        return false;
+      }
+      ctx.focusDoc();
       return true;
+    }
     case 'pageSetup': // N4: 용지 판을 연다. 쪽 번호와 같이 초점은 판이 가져가고, 아래와 같은 문서에서만 된다.
     case 'pageNumber': // N2: 지금 쪽 아래에 쪽 번호 판을 연다(초점은 판이 가져간다). 아래와 같은 문서에서만 된다.
     case 'header': // N5: 지금 보는 쪽의 머리말·꼬리말에 들어간다(못 들어간 까닭은 보기가 알린다). 아래와 같은 문서에서만 된다.

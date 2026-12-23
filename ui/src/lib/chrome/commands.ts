@@ -194,6 +194,11 @@ export function recCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
   ];
 }
 
+/** 명령 목록의 쪽 줄(`/쪽`: 모두 보기, `/쪽 12`: 그 쪽으로). `/쪽`만 치고 Enter를 누르면 이 줄이 먼저 걸린다. */
+export function pagesItem(): CommandItem {
+  return { id: 'pages', name: '쪽', hint: '모두 보기 · /쪽 12로 바로 가기', keys: 'Alt+G' };
+}
+
 /** 명령 목록의 겉모습 줄(`/테마`·`/효과`). 문서를 고치지 않으므로 늘 켜져 있다. */
 export function lookCommandItems(): CommandItem[] {
   return [

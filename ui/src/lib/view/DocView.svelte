@@ -19,7 +19,7 @@
   import type { DocTab } from '../docs/docs.svelte';
   import type { Backend, CaretZone, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
-  import { BOTTOM_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
+  import { BOTTOM_PAD, TOP_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
@@ -1067,6 +1067,26 @@
     mode = 'single';
     userZoom = keep ? to : null;
     await centerPage(layoutPages(pages, to, vw, 'single'), index);
+  }
+
+  /**
+   * 문서 차례로 `n`번째 쪽(1부터)의 머리를 보이고 커서를 거기에 둔다(`/쪽 12`). 갔으면 null, 없는 쪽이면 전체 쪽 수.
+   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주 안이면 커서는 두고 보기만 옮긴다.
+   */
+  export async function goToPage(n: number): Promise<number | null> {
+    const page = pages[n - 1];
+    if (!page) return pages.length;
+    await settle(true);
+    if (mode === 'grid') await leaveGrid(page.index);
+    const slot = layout.slots.find((s) => s.index === page.index);
+    if (!scroller || !slot) return null;
+    // 보던 곳에서 눌러 놓은 것으로 기억해, 늦게 온 커서 자리를 따라 화면이 다시 움직이지 않게 한다(holdsView).
+    pressTop = scroller.scrollTop;
+    scroller.scrollTop = Math.max(0, slot.top - TOP_PAD);
+    scrollTop = scroller.scrollTop;
+    if (editor && !inZone()) editor.dispatch({ kind: 'place', page: page.index, x: 0, y: (page.headerBottom ?? page.height * 0.1) + 4, extend: false });
+    emit();
+    return null;
   }
 
   /** 모두 보기에서 누른 곳의 쪽. 쪽 밖(틈·여백)이면 null. */

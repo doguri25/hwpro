@@ -20,3 +20,28 @@ test('a changed page count is announced once', async ({ page, request, theme }) 
   await expect(note(page)).toHaveText('4쪽이던 문서가 5쪽이 됐습니다.');
   await shot(page, `pagecount-${theme}`);
 });
+
+test('/쪽 3 and Alt+G jump to a page and typing goes there', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', `goto-${theme}`);
+  await openForEdit(page, theme, path);
+  const current = page.locator('.stage .glyph:not(.vertical)');
+  await command(page, '/쪽 3');
+  await expect(current).toHaveText(/^3\/4$/);
+  await expect(bar(page)).toHaveValue('');
+  await editBox(page).pressSequentially('Z');
+  await expect(page.locator('.slot[data-page="2"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
+  await shot(page, `goto-${theme}`);
+
+  await page.keyboard.press('Alt+g');
+  await expect(bar(page)).toHaveValue('/쪽 ');
+  await expect(bar(page)).toBeFocused();
+  await bar(page).pressSequentially('9');
+  await bar(page).press('Enter');
+  await expect(note(page)).toHaveText('4쪽까지 있습니다.');
+  await bar(page).fill('/쪽 1');
+  await bar(page).press('Enter');
+  await expect(current).toHaveText(/^1\/4$/);
+  // `/쪽`만 치면 모두 보기.
+  await command(page, '/쪽');
+  await expect(page.getByRole('document', { name: '문서 쪽 보기' })).toHaveAttribute('data-view-mode', 'grid');
+});

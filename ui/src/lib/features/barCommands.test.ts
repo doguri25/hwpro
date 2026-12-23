@@ -572,3 +572,34 @@ describe('/요약 (E3)', () => {
     expect(p.summary.request).toHaveBeenCalledWith('패널');
   });
 });
+
+describe('/쪽 12', () => {
+  const run = async (arg: string, total: number | null = null) => {
+    const goToPage = vi.fn(async () => total);
+    const showAll = vi.fn(async () => {});
+    const { c, said } = ctx({ view: { goToPage, showAll } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature({ kind: 'pages', arg }, c), goToPage, showAll, said, focusDoc: c.focusDoc };
+  };
+
+  test('번호를 주면 그 쪽으로 가고 종이로 돌아간다', async () => {
+    for (const arg of ['12', '12쪽']) {
+      const r = await run(arg);
+      expect([r.done, r.goToPage.mock.calls, r.said]).toEqual([true, [[12]], []]);
+      expect(r.focusDoc).toHaveBeenCalledTimes(1);
+      expect(r.showAll).not.toHaveBeenCalled();
+    }
+  });
+
+  test('없는 쪽이면 몇 쪽까지인지, 숫자가 아니면 쓰는 법을 알리고 막대를 둔다', async () => {
+    const r = await run('9', 4);
+    expect([r.done, r.said]).toEqual([false, ['4쪽까지 있습니다.']]);
+    const bad = await run('끝');
+    expect([bad.done, bad.goToPage.mock.calls.length]).toEqual([false, 0]);
+    expect(bad.said[0]).toContain('/쪽 12');
+  });
+
+  test('인자가 없으면 모두 보기', async () => {
+    const r = await run('');
+    expect([r.done, r.showAll.mock.calls.length]).toEqual([true, 1]);
+  });
+});

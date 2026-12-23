@@ -14,7 +14,8 @@ export type KeyAction =
   // 첫 바퀴 기능 글쇠(P0). App이 `features/barCommands.ts`의 `runFeature`로 넘긴다.
   | 'pdf'
   | 'print'
-  | 'record';
+  | 'record'
+  | 'goPage';
 
 /**
  * 단축키 글자. `key`가 ASCII 글자·숫자 하나면 그것(소문자). 아니면 `code`가 `KeyA`~`KeyZ`·`Digit0`~`Digit9`일 때
@@ -36,7 +37,7 @@ export function keysFor(text: string, isMac: boolean): string {
 /**
  * Ctrl+Tab 다음, Ctrl+Shift+Tab 앞(맥도 Ctrl: Cmd+Tab은 운영체제 몫),
  * Cmd/Ctrl+1~9 그 번째 탭(index는 0부터), W 닫기, O 열기, N 새 문서(Shift 없이; Alt+N도 새 문서), S 지금 저장, F 찾기(Shift 없이), = + - _ 0 확대·축소·기본.
- * 첫 바퀴 기능: Cmd/Ctrl+Shift+E PDF 내보내기, Cmd/Ctrl+P 인쇄, Cmd/Ctrl+Alt(맥 Option)+R 녹음.
+ * Alt(맥 Option)+G 쪽으로 가기. 첫 바퀴 기능: Cmd/Ctrl+Shift+E PDF 내보내기, Cmd/Ctrl+P 인쇄, Cmd/Ctrl+Alt(맥 Option)+R 녹음.
  * 모양 글쇠(Ctrl+Shift+L·C·R·M, Alt+Shift+…, Ctrl+B·I·U)·표 글쇠·편집 글쇠(Z·Y·C·X)와 겹치지 않는다.
  * 한글 조합 중이면 null. Cmd/Ctrl은 맥이면 Cmd, 아니면 Ctrl만 뜻한다.
  * 글자 단축키는 `shortcutLetter`로 읽는다(한글 입력 상태에서도 먹는다). 확대 글쇠는 `key`만 본다.
@@ -53,7 +54,8 @@ export function keyAction(
   }
 
   // Alt+N(맥은 Option+N)도 새 문서. mac Option은 key를 바꾸므로 code로만 본다. Alt+Shift+N(자간 좁게)은 모양 글쇠 몫이다.
-  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) return e.code === 'KeyN' ? { kind: 'newDoc' } : null;
+  // Alt+G는 쪽으로 가기(막대에 `/쪽 `). 맥 Option+G는 글자(©)를 만들므로 이것도 code로 본다.
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) return e.code === 'KeyN' ? { kind: 'newDoc' } : e.code === 'KeyG' ? 'goPage' : null;
 
   const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (!mod) return null;

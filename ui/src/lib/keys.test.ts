@@ -151,6 +151,11 @@ describe('keyAction: 새 문서', () => {
     expect(keyAction(ev('ㅜ', { code: 'KeyN', altKey: true }), other)).toEqual({ kind: 'newDoc' });
     expect(keyAction(ev('˜', { code: 'KeyN', altKey: true }), mac)).toEqual({ kind: 'newDoc' });
   });
+  test('Alt+G는 쪽으로 가기(한글 입력 상태·맥 Option도 code로)', () => {
+    expect(keyAction(ev('ㅎ', { code: 'KeyG', altKey: true }), other)).toBe('goPage');
+    expect(keyAction(ev('©', { code: 'KeyG', altKey: true }), mac)).toBe('goPage');
+    expect(keyAction(ev('G', { code: 'KeyG', altKey: true, shiftKey: true }), other)).toBeNull();
+  });
   test('Alt+Shift+N(자간 좁게)·Ctrl+Shift+N·Ctrl+Alt+N은 새 문서가 아니다', () => {
     expect(keyAction(ev('N', { code: 'KeyN', altKey: true, shiftKey: true }), other)).toBeNull();
     expect(keyAction(ev('N', { code: 'KeyN', ctrlKey: true, shiftKey: true }), other)).toBeNull();
