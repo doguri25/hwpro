@@ -10,12 +10,12 @@
   // 고른 칸을 종이 위에 덧칠한다. 쪽마다 그 쪽에 실린 칸 네모만 칠하고(쪽 넘는 표는 두 쪽에 나뉘어 칠해진다),
   // 고르기·풀기를 읽어 준다. 종이 SVG는 건드리지 않는다. 덧그림 층(스크롤 내용 좌표, inset 0) 안에 두고 눌림은 받지 않는다.
   // 금 끌기: 잠기지 않은 표의 세로 금과 가로 금마다 좁은 손잡이(col-resize·row-resize)를 두고, 그 손잡이만 눌림을 받는다. 끄는 동안 미리 보기 선과
-  // 두 이웃 칸의 새 너비나 그 줄의 새 높이 딱지(mm)를 보이고, 놓으면 `onLineDrop`에 명령 하나와 그 금을 그린 목록의 수정 번호를 넘긴다
-  // (그사이 문서가 바뀌었는지는 받는 쪽이 제 차례에 본다). Esc면 그만둔다. 금 위에 놓인 그림이나 글상자를 눌렀으면 그 누름은 편집면의 것이다.
+  // 두 이웃 칸의 새 너비나 그 줄의 새 높이 딱지(mm)를 보이고, 놓으면 `onLineDrop`에 명령 하나와 누를 때의 표 목록을 넘긴다
+  // (그사이 표가 바뀌었는지는 받는 쪽이 제 차례에 본다). Esc면 그만둔다. 금 위에 놓인 그림이나 글상자를 눌렀으면 그 누름은 편집면의 것이다.
   import { toScreen, type PagePlace } from '../edit/geometry';
   import type { TableItem, TableRef } from '../protocol';
   import { lines, rowLines, type Neighbors, type RowLine } from './grid';
-  import { LINE_TOL, ROW_TOL, clamp, mmText, newWidths, rowHeight, toCmd, toRowCmd, type LineCmd, type LineTable } from './lineDrag';
+  import { LINE_TOL, ROW_TOL, clamp, mmText, newWidths, rowHeight, toCmd, toRowCmd, type LineCmd, type LineTable, type Listed } from './lineDrag';
   import { sameTableRef, type TableSession } from './tableSession.svelte';
 
   let {
@@ -29,7 +29,7 @@
     session: TableSession;
     labels?: { chosen: (rows: number, cols: number) => string; cleared: string };
     /** 금을 놓았을 때 보낼 `TableMoveLine`이나 `TableRowHeight`. 없으면 금 손잡이를 두지 않는다. */
-    onLineDrop?: (cmd: LineCmd, revision: number) => void;
+    onLineDrop?: (cmd: LineCmd, was: Listed) => void;
     /** 그 점(쪽 px)의 금이 표 위에 놓인 그림에 가렸는가(글상자는 표 목록이 안다). */
     covered?: (page: number, x: number, y: number) => boolean;
   } = $props();
@@ -144,7 +144,7 @@
     if (session.boxed(page, start.x, start.y) || covered?.(page, start.x, start.y)) return void layer?.dispatchEvent(new PointerEvent('pointerdown', e));
     e.preventDefault();
     stopDrag?.();
-    const rev = session.revision;
+    const was: Listed = { revision: session.revision, items: session.items };
     move(0, 0);
     const onmove = (ev: PointerEvent) => {
       const q = toPagePx(ev, page);
@@ -154,7 +154,7 @@
       onmove(ev);
       const c = cmd();
       finish();
-      if (c) onLineDrop?.(c, rev);
+      if (c) onLineDrop?.(c, was);
     };
     const onkey = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') return;

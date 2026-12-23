@@ -1,6 +1,7 @@
 // 탭을 바꿔도 하던 일이 그대로 끝난다: 남은 일이 있는 문서 보기는 숨긴 채 살려 두고, 다 하면 내린다.
 import { describe, expect, test, vi } from 'vitest';
-import { clip, key, tabApps, type } from './tabFixture';
+import { TABLE_TEXT } from '../table/tableText';
+import { clip, commit, compose, key, tabApps, type, type TestApp } from './tabFixture';
 
 // 앱을 통째로 띄운다: 붐비는 기계에서는 첫 시험이 5초를 넘긴다.
 vi.setConfig({ testTimeout: 20_000 });
@@ -116,4 +117,64 @@ describe('탭을 바꿔도 앞서 한 차례대로 끝난다', () => {
     expect(s.texts(1)).toEqual([['새칸', '2']]);
     expect(s.paper()).toContain('새칸|2');
   });
+});
+
+describe('글을 조합하다가 끈 표의 금', () => {
+  /** 손잡이를 눌러 오른쪽 아래로 20px 끌어 놓는다. `held`는 누른 채 하는 일이다. */
+  const pull = async (s: TestApp, handle: string, held = () => {}) => {
+    const el = s.view().querySelector(`[data-testid="${handle}"]`)!;
+    const at = { clientX: 200, clientY: 200, button: 0, bubbles: true, cancelable: true };
+    el.dispatchEvent(new PointerEvent('pointerdown', at));
+    held();
+    window.dispatchEvent(new PointerEvent('pointermove', { ...at, clientX: 220, clientY: 220 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { ...at, clientX: 220, clientY: 220 }));
+    await s.calm();
+  };
+  const grips = [['가로 금', 'table-row-handle"][data-row="1', 'h'], ['세로 금', 'table-line-handle"][data-line="2', 'w']] as const;
+  const start = async () => {
+    const s = await setup({ edit: 3, ask: 1 });
+    s.pressBody(0);
+    await s.calm();
+    return s;
+  };
+
+  for (const [name, handle, side] of grips) {
+    test(`조합을 지우고 탭을 다녀와도 ${name}이 끌린다`, async () => {
+      const s = await start();
+      const was = (await s.box(1, 1))[side];
+      compose(s.ta(), '가');
+      compose(s.ta(), '', false);
+      commit(s.ta(), '');
+      await s.calm();
+      s.go('나.hwp');
+      await s.calm();
+      s.go('가.hwp');
+      await s.calm();
+      await pull(s, handle);
+      expect((await s.box(1, 1))[side]).toBeGreaterThan(was + 5);
+      expect(s.notice()).not.toBe(TABLE_TEXT.lineStale);
+    });
+
+    const done = (s: TestApp) => commit(s.ta(), '가');
+    const none = () => {};
+    for (const [when, before, held, after] of [
+      ['조합하는 중에', none, none, done],
+      ['확정하자마자', done, none, none],
+      ['누를 때 확정되어도', none, done, none],
+    ] as const) {
+      test(`${when} 끈 ${name}은 첫 번에 옮겨지고 글도 남는다`, async () => {
+        const s = await start();
+        const was = (await s.box(1, 1))[side];
+        compose(s.ta(), '가');
+        await s.calm();
+        before(s);
+        await pull(s, handle, () => held(s));
+        expect((await s.box(1, 1))[side]).toBeGreaterThan(was + 5);
+        expect(s.notice()).not.toBe(TABLE_TEXT.lineStale);
+        after(s);
+        await s.calm();
+        expect(s.fake.textOf(s.a)[0]).toBe('가표 앞 문단입니다.');
+      });
+    }
+  }
 });

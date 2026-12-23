@@ -5,6 +5,7 @@ import { EditorSession } from '../edit/editor.svelte';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import type { EditCmd, TextPos } from '../protocol';
 import { cellAt } from './grid';
+import type { LineCmd, Listed } from './lineDrag';
 import { TableSession } from './tableSession.svelte';
 import { TABLE_TEXT, announceText } from './tableText';
 import { tableTools } from './tableTools';
@@ -41,8 +42,10 @@ async function setup(opts: { lock?: boolean; fake?: FakeBackend } = {}) {
     await wait();
   };
   await editor.caretAt(box(1, 1).start);
+  /** 금을 누를 때 덮개가 잡아 두는 것. */
+  const listed = (): Listed => ({ revision: tables.revision, items: tables.items });
   const edits = () => fake.calls.filter((c) => c.name === 'doc_edit' && (c.args as { docId: string }).docId === docId).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
-  return { fake, docId, editor, tables, host, said, bars, lists, rejected, t, box, refresh, edits };
+  return { fake, docId, editor, tables, host, said, bars, lists, rejected, t, box, refresh, edits, listed };
 }
 
 describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
@@ -328,12 +331,12 @@ describe('table routes', () => {
   });
 
   test('줄에 서 있는 동안 표가 지워졌으면 금 끌기도 표 명령도 보내지 않고 알린다', async () => {
-    const { host, tables, t, edits, said, rejected } = await setup();
+    const { host, tables, t, edits, said, rejected, listed } = await setup();
     tables.adopt({ table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } });
     const before = edits().length;
     const all = [
       runTable(host, { name: '표지우기' }),
-      lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, tables.revision),
+      lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, listed()),
       runTable(host, { name: '합치기' }),
     ];
     expect(await Promise.all(all)).toEqual([true, false, false]);
@@ -356,10 +359,10 @@ describe('table routes', () => {
   });
 
   test('line drop sends TableMoveLine once, undo once', async () => {
-    const { host, editor, box, edits, refresh, t, said } = await setup();
+    const { host, editor, box, edits, refresh, t, said, listed } = await setup();
     const w0 = [box(1, 0).w, box(1, 1).w];
     const before = edits().length;
-    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, editor.revision)).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, listed())).toBe(true);
     expect(edits().slice(before)).toEqual([[{ kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }]]);
     expect(said.at(-1)).toBe(announceText.widthChanged);
     // 금 옮기기 뒤에도 커서는 그 칸에 남는다.
@@ -375,10 +378,10 @@ describe('table routes', () => {
   });
 
   test('row drop and equalize keep the caret and the selection', async () => {
-    const { host, tables, editor, box, refresh, t, said } = await setup();
+    const { host, tables, editor, box, refresh, t, said, listed } = await setup();
     const h0 = box(1, 0).h;
     const caret = editor.caret!.pos;
-    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 4500 }, editor.revision)).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 4500 }, listed())).toBe(true);
     expect(said.at(-1)).toBe(announceText.rowChanged);
     await refresh();
     expect(box(1, 0).h).toBeCloseTo(60);
@@ -390,7 +393,7 @@ describe('table routes', () => {
     expect(tables.selection?.range).toEqual(sel.range);
     await refresh();
     expect([box(1, 0).h, box(2, 0).h]).toEqual([(60 + h0) / 2, (60 + h0) / 2]);
-    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 300 }, editor.revision)).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: 300 }, listed())).toBe(true);
     expect(said.at(-1)).toBe(announceText.rowLowered);
   });
 
@@ -405,9 +408,9 @@ describe('table routes', () => {
   });
 
   test('a line dropped while an earlier edit is on its way is not sent to the shifted table', async () => {
-    const { host, editor, tables, fake, refresh, t, box, said, edits } = await setup();
+    const { host, editor, tables, fake, refresh, t, box, said, edits, listed } = await setup();
     const h = box(2, 0).h;
-    const from = tables.revision;
+    const from = listed();
     // 줄 넣기가 줄에 서 있는 사이 예전 표의 줄 2를 끌어 놓는다. 보내면 새로 생긴 줄 2가 커진다.
     fake.setLatency(20);
     const insert = runTable(host, { name: '줄위' });
@@ -420,9 +423,65 @@ describe('table routes', () => {
     await refresh();
     await wait(40);
     expect(tables.revision).toBe(editor.revision);
-    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 3, bottom: 3, height: Math.round((h + 40) * 75) }, tables.revision)).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableRowHeight', table: t.at, top: 3, bottom: 3, height: Math.round((h + 40) * 75) }, listed())).toBe(true);
     await refresh();
     expect([editor.revision, box(3, 0).h]).toEqual([2, h + 40]);
+  });
+
+  test('an edit that leaves the dragged line as it was does not drop the drag', async () => {
+    const { host, editor, t, box, said, edits, listed } = await setup();
+    const row = (r: number, h: number): LineCmd => ({ kind: 'TableRowHeight', table: t.at, top: r, bottom: r, height: Math.round(h * 75) });
+    const h = box(1, 0).h;
+    const from = listed();
+    // 칸에 친 글과 다른 줄의 높이는 이 줄의 금을 바꾸지 않는다. 문서 번호만 다르다.
+    editor.dispatch({ kind: 'type', text: '가' });
+    expect(await lineDrop(host, row(2, h + 10), from)).toBe(true);
+    expect(await lineDrop(host, row(1, h + 40), from)).toBe(true);
+    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 1, delta: 750 }, from)).toBe(true);
+    expect(edits().map((c) => c[0].kind)).toEqual(['InsertText', 'TableRowHeight', 'TableRowHeight', 'TableMoveLine']);
+    // 그 줄이나 칸 너비가 그사이 바뀌었으면 옛 자리에서 끈 것이다.
+    expect(await lineDrop(host, row(1, h + 20), from)).toBe(false);
+    expect(said.at(-1)).toBe(TABLE_TEXT.lineStale);
+    expect(await lineDrop(host, { kind: 'TableMoveLine', table: t.at, line: 2, delta: 750 }, from)).toBe(false);
+    expect(edits()).toHaveLength(4);
+  });
+
+  test('a drag is not sent to another table that took the number, nor when the list does not come', async () => {
+    const { host, editor, fake, box, t, said, edits, listed } = await setup();
+    const cmd: LineCmd = { kind: 'TableRowHeight', table: t.at, top: 1, bottom: 1, height: Math.round((box(1, 0).h + 40) * 75) };
+    const from = listed();
+    editor.dispatch({ kind: 'type', text: '가' });
+    await editor.idle();
+    const real = fake.tables.bind(fake);
+    // 앞에 똑같은 표가 하나 늘었다: 같은 번호가 이제 다른 표다.
+    fake.tables = async (id, pages) => {
+      const r = await real(id, pages);
+      for (const p of r.pages) if (p.tables.length) p.tables = [...p.tables, { ...p.tables[0], at: { ...t.at, para: t.at.para + 1 } }];
+      return r;
+    };
+    expect(await lineDrop(host, cmd, from)).toBe(false);
+    fake.tables = () => Promise.reject(new BackendError({ code: 'NOT_FOUND', message: '닫힌 문서' }));
+    expect(await lineDrop(host, cmd, from)).toBe(false);
+    expect(said).toEqual([TABLE_TEXT.lineStale, TABLE_TEXT.lineStale]);
+    fake.tables = real;
+    // 목록을 다시 묻는 동안 친 글은 금을 옮긴 뒤에 들어간다.
+    fake.setLatency(5);
+    const drop = lineDrop(host, cmd, from);
+    editor.dispatch({ kind: 'type', text: '나' });
+    expect(await drop).toBe(true);
+    await editor.idle();
+    expect(edits().map((c) => c[0].kind)).toEqual(['InsertText', 'TableRowHeight', 'InsertText']);
+  });
+
+  test('nothing changed is said even when the session numbers lag behind the core', async () => {
+    const { host, editor, tables, said } = await setup();
+    // 조합을 지우고 탭을 다녀온 편집 세션은 옛 번호에서 시작한다. 표 목록의 번호는 핵심부의 것이다.
+    await runBar(host, '배경', '노랑');
+    tables.want([0], editor.revision);
+    await wait();
+    editor.revision = 0;
+    await runBar(host, '배경', '노랑');
+    expect(said).toEqual([announceText.fillChanged, announceText.unchanged]);
   });
 
   test('a command with nothing to do keeps the chosen cells for the next one', async () => {

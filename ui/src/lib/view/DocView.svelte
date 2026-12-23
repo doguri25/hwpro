@@ -1445,8 +1445,8 @@
           session={tables}
           labels={TABLE_LABELS}
           onLineDrop={docCaps(tab.format).tables
-            ? (c, from) => {
-                if (tableHost) void jobs.track(lineDrop(tableHost, c, from));
+            ? (c, was) => {
+                if (tableHost) void jobs.track(lineDrop(tableHost, c, was));
               }
             : undefined}
           covered={(page, x, y) => !!pictures?.pick(page, x, y)}

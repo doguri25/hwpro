@@ -5,8 +5,8 @@ import type { EditorSession } from '../edit/editor.svelte';
 import { holdTurn } from '../edit/holdTurn';
 import { refusedIn, ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
-import { cellAt, type Grid } from './grid';
-import type { LineCmd } from './lineDrag';
+import { cellAt, joinGrid, rowHeights, type Grid } from './grid';
+import type { LineCmd, Listed } from './lineDrag';
 import { parseTableCmdParts, rowSay, toEdit, type TableCmd, type TableGroup } from './tableCmds';
 import type { TableIntent } from './tableKeys';
 import { covered, sameTableRef, type Known, type TableSession } from './tableSession.svelte';
@@ -95,7 +95,8 @@ async function send(host: TableHost, n: number, make: () => Promise<Made | null>
     holdTurn(ed, async (put) => {
       const m = await make();
       if (!m) return;
-      const from = ed.revision;
+      // 글을 조합하다 지우고 탭을 다녀오면 편집 세션의 번호가 핵심부보다 낮다. 표 목록의 번호는 핵심부의 것이다.
+      const from = Math.max(ed.revision, tables.revision);
       const out = await put([m.cmd]);
       if (out.error) {
         const text = tableErrorText(out.error.code, { cmdKind: m.cmd.kind, ...m.size });
@@ -129,13 +130,16 @@ export function cellReady(host: TableHost, here: TextPos | null): Promise<unknow
   return host.tables.whenKnown(here, host.editor.revision);
 }
 
+/** 핵심부가 읽기를 거절했으면(문서가 닫히는 중 따위) null. 코드 잘못은 다시 던진다. */
+function refused(e: unknown): null {
+  if (!(e instanceof BackendError)) throw e;
+  return null;
+}
+
 /** 줄의 제 차례에 `sel`의 칸들을 지금 문서대로 읽는다. 그 표나 칸이 없거나 읽지 못하면 null. */
 export async function readCells(host: TableHost, sel: CellSel): Promise<Known | null> {
   const { tables, editor: ed } = host;
-  const known = await tables.know(sel.table, () => sel.range, ed.revision, ed.caret?.rect?.page ?? 0).catch((e) => {
-    if (!(e instanceof BackendError)) throw e;
-    return null;
-  });
+  const known = await tables.know(sel.table, () => sel.range, ed.revision, ed.caret?.rect?.page ?? 0).catch(refused);
   return known && covered(known.grid, sel.range) ? known : null;
 }
 
@@ -188,16 +192,41 @@ export async function runBar(host: TableHost, name: string, arg: string): Promis
 }
 
 /**
- * 금 끌기를 놓았다: `TableMoveLine`이나 `TableRowHeight` 하나를 보낸다(되돌리기 한 번). 명령의 줄·칸 번호는 수정 번호 `from`의 표에서
- * 읽은 것이라, 제 차례에 문서가 그것과 다르면(앞서 보낸 줄 넣기가 이제 끝났다) 보내지 않고 까닭을 말한다.
+ * 목록 `old`에서 끈 금이 같은 쪽들의 목록 `now`에도 그대로인가. 표의 칸 짜임과 끈 줄의 높이(세로 금이면 칸 너비)를 견준다. 앞에서 문단이나
+ * 표가 늘거나 줄면 같은 번호가 다른 표를 가리킬 수 있으므로, 그 쪽들에 놓인 표의 자리도 모두 같아야 한다.
  */
-export function lineDrop(host: TableHost, cmd: LineCmd, from: number): Promise<boolean> {
+function sameLine(old: TableItem[], now: TableItem[], cmd: LineCmd): boolean {
+  if (old.length !== now.length || !old.every((t, i) => t.page === now[i].page && sameTableRef(t.at, now[i].at))) return false;
+  const [a, b] = [old, now].map((list) => {
+    const parts = list.filter((t) => sameTableRef(t.at, cmd.table));
+    const g = joinGrid(parts);
+    if (!g) return null;
+    return {
+      shape: JSON.stringify([g.rows, g.cols, g.cells.map((c) => [c.row, c.col, c.rowSpan, c.colSpan])]),
+      sizes: cmd.kind === 'TableRowHeight' ? [rowHeights(parts, parts[0].titleRows).get(cmd.top) ?? 0] : g.cells.map((c) => c.w),
+    };
+  });
+  return !!a && !!b && a.shape === b.shape && a.sizes.every((v, i) => Math.abs(v - b.sizes[i]) < 0.5);
+}
+
+/**
+ * 금 끌기를 놓았다: `TableMoveLine`이나 `TableRowHeight` 하나를 보낸다(되돌리기 한 번). 명령의 줄·칸 번호는 누를 때의 목록 `was`에서
+ * 읽은 것이다. 제 차례에 문서의 수정 번호가 그것과 다르면 그 쪽들의 표를 다시 물어 견준다: 글을 조합하거나 넣어도 번호는 오르지만 금은
+ * 그대로다. 표가 정말 달라졌거나(앞서 보낸 줄 넣기가 이제 끝났다) 다시 읽지 못하면 보내지 않고 까닭을 말한다.
+ */
+export function lineDrop(host: TableHost, cmd: LineCmd, was: Listed): Promise<boolean> {
   const { tables, editor: ed } = host;
   return send(host, tables.moment(), async () => {
-    if (ed.revision === from) return { cmd, say: cmd.kind === 'TableRowHeight' ? rowSay(tables.byRef(cmd.table), cmd.top, cmd.bottom, cmd.height) : announceText.widthChanged };
-    tables.reload();
-    host.say(TABLE_TEXT.lineStale);
-    return null;
+    const pages = [...was.items.keys()].sort((a, b) => a - b);
+    const old = pages.flatMap((p) => was.items.get(p) ?? []);
+    const now = ed.revision === was.revision ? old : await tables.itemsOn(pages).catch(refused);
+    if (!now || !sameLine(old, now, cmd)) {
+      tables.reload();
+      host.say(TABLE_TEXT.lineStale);
+      return null;
+    }
+    const parts = now.filter((t) => sameTableRef(t.at, cmd.table));
+    return { cmd, say: cmd.kind === 'TableRowHeight' ? rowSay(parts, cmd.top, cmd.bottom, cmd.height) : announceText.widthChanged };
   });
 }
 

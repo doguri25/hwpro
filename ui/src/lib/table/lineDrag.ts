@@ -3,11 +3,17 @@
 // 그만큼 좁아진다(핵심부 `TableMoveLine`과 같다). 오른쪽 끝 금은 표 너비를 바꾼다.
 // 가로 금은 그 줄의 높이만 바꾸고 아래 줄은 밀린다(`TableRowHeight`).
 import { HU_PER_PX, ROW_HEIGHT_MAX_HU, ROW_HEIGHT_MIN_HU } from '../protocol';
-import type { EditCmd, TableRef } from '../protocol';
+import type { EditCmd, TableItem, TableRef } from '../protocol';
 import { lines, type Grid, type Line } from './grid';
 
 /** 금 끌기가 내는 명령. */
 export type LineCmd = Extract<EditCmd, { kind: 'TableMoveLine' | 'TableRowHeight' }>;
+
+/** 금을 누를 때의 표 목록(수정 번호와 쪽마다의 표). 놓은 명령의 줄·칸 번호는 여기서 읽은 것이다. */
+export interface Listed {
+  revision: number;
+  items: ReadonlyMap<number, TableItem[]>;
+}
 
 /** 금 끌기에 드는 것만. 쪽 조각들의 칸을 모은 격자(`TableSession.grid`)에 표 왼쪽·놓일 자리 너비를 더한 것. */
 export interface LineTable extends Grid {

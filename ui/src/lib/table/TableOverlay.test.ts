@@ -4,6 +4,7 @@ import { FakeBackend } from '../backend.fake';
 import type { PagePlace } from '../edit/geometry';
 import type { Backend, DocTables, EditCmd, TableCellBox, TableRef } from '../protocol';
 import TableOverlay from './TableOverlay.svelte';
+import type { Listed } from './lineDrag';
 import { TableSession } from './tableSession.svelte';
 
 const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
@@ -121,9 +122,9 @@ describe('TableOverlay', () => {
       s.want([0], 0);
       await wait();
       const sent: EditCmd[] = [];
-      const revs: number[] = [];
-      const parent = mountOverlay(s, { places: flat, onLineDrop: (c: EditCmd, rev: number) => (sent.push(c), revs.push(rev)), ...extra });
-      return { fake, docId, s, parent, sent, revs, t: s.items.get(0)![0] };
+      const seen: Listed[] = [];
+      const parent = mountOverlay(s, { places: flat, onLineDrop: (c: EditCmd, was: Listed) => (sent.push(c), seen.push(was)), ...extra });
+      return { fake, docId, s, parent, sent, seen, t: s.items.get(0)![0] };
     }
     const handles = (parent: HTMLElement) => [...parent.querySelectorAll<HTMLElement>('[data-testid="table-line-handle"]')];
 
@@ -188,8 +189,9 @@ describe('TableOverlay', () => {
       expect(sent).toEqual([]);
     });
 
-    test('a drop names the revision the line was drawn from', async () => {
-      const { parent, revs, t, fake, docId, s } = await setup();
+    test('a drop carries the tables as they were when pressed', async () => {
+      const { parent, seen, t, fake, docId, s } = await setup();
+      const was = s.items;
       const h = handles(parent)[0];
       const x = parseFloat(h.style.left) + parseFloat(h.style.width) / 2;
       pointer(h, 'pointerdown', x, t.y + 5);
@@ -199,7 +201,7 @@ describe('TableOverlay', () => {
       s.want([0], r.revision);
       await wait();
       pointer(window, 'pointerup', x + 30, t.y + 5);
-      expect([revs, s.revision]).toEqual([[0], 1]);
+      expect([seen, s.revision, s.byRef(t.at)[0].rows]).toEqual([[{ revision: 0, items: was }], 1, t.rows + 1]);
     });
 
     test('Esc lets go without sending, and the key goes no further', async () => {
