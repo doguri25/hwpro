@@ -111,6 +111,7 @@ impl PictureStore {
         });
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn names(&self) -> Vec<PicName> {
         self.entries.iter().map(|e| e.info.name.clone()).collect()
     }

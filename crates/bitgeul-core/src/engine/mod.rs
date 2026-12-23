@@ -56,9 +56,9 @@ use std::sync::Arc;
 use rhwp::model::raw_provenance::SectionSeal;
 use rhwp::{DocumentCore, HwpError};
 
+pub use brush::Brush;
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
-pub use brush::Brush;
 pub use cache::CacheStats;
 pub use build::{BuildBlock, ParaKind, ParaLink};
 pub use build_table::{BuildCell, BuildTable};
@@ -84,7 +84,7 @@ pub use save::SaveSnapshot;
 use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions};
 use crate::protocol::{
     Caret, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
-    PageNumberState, ParaProps, PicInfo, PicName, TextPos,
+    PageNumberState, ParaProps, PicInfo, TextPos,
 };
 use edit::Applied;
 use journal::Origin;
@@ -366,7 +366,7 @@ impl DocEngine {
     /// 시험용: 그림 표의 이름들(오래된 것부터).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
-    pub fn picture_store_names_for_test(&self) -> Vec<PicName> {
+    pub fn picture_store_names_for_test(&self) -> Vec<crate::protocol::PicName> {
         self.pictures.names()
     }
 

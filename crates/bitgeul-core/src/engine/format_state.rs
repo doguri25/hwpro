@@ -46,6 +46,7 @@ pub(crate) struct CatalogCache {
 }
 
 impl CatalogCache {
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn builds(&self) -> u32 {
         self.builds
     }
