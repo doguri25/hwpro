@@ -29,7 +29,7 @@ export interface LiveView {
   holds(): boolean;
   /** 바꾸는 중인 사진을 그만둔다. */
   quitPictures(): void;
-  settle(force?: boolean): Promise<void>;
+  settle(force?: boolean, commit?: boolean): Promise<void>;
   settleForExit(): Promise<void>;
 }
 
@@ -131,10 +131,11 @@ export class DocViews<V extends LiveView> {
   /**
    * 저장·닫기·되돌리기 전에: 그 문서의 화면 쪽 고침을 모두 핵심부에 보낸다. 보이는 문서면 조합을 확정하고 줄을 비우고, 숨어서
    * 남은 일을 하는 문서면 다 하고 내려갈 때까지, 내려간 편집 세션이 있으면 그것이 다 보낼 때까지 기다린다. `force`(닫기·되돌리기)는
-   * 문서가 한도까지 답하지 않으면 던진다: 닫기는 확인 카드로 묻고 되돌리기는 하지 않는다. 남은 일은 그대로 이어진다.
+   * 문서가 한도까지 답하지 않으면 던진다: 닫기는 확인 카드로 묻고 되돌리기는 하지 않는다. 남은 일은 그대로 이어진다. `commit`이
+   * false면 조합하고 있는 글자를 두고 줄만 비운다(닫기를 누른 뒤에도 이어 치고 있다).
    */
-  async settle(docId: DocId, force: boolean): Promise<void> {
-    const all = this.settled(docId, force);
+  async settle(docId: DocId, force: boolean, commit = true): Promise<void> {
+    const all = this.settled(docId, force, commit);
     if (!force) return all;
     this.awaited.push(docId);
     const ended = await this.ends(docId, all).finally(() => void this.awaited.splice(this.awaited.indexOf(docId), 1));
@@ -144,10 +145,10 @@ export class DocViews<V extends LiveView> {
     throw new Error(LATE_TEXT);
   }
 
-  private async settled(docId: DocId, force: boolean): Promise<void> {
+  private async settled(docId: DocId, force: boolean, commit: boolean): Promise<void> {
     const h = this.hidden.get(docId);
     if (h) await h.done;
-    await this.live[docId]?.settle(force);
+    await this.live[docId]?.settle(force, commit);
     await drained(docId);
   }
 

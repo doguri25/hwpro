@@ -914,9 +914,10 @@
   /**
    * 저장·닫기 전에: 입력기 조합을 확정하게 하고 편집 대기 줄이 빌 때까지 기다린다. 만들고 비워 둔 머리말은 치운다.
    * `force`(닫기·되돌리기·앱 끝내기): 입력기가 확정을 보내지 않아도 조합 글을 확정으로 넣는다(EditSurface.commitComposition).
+   * `commit`이 false면 조합은 그대로 둔다.
    */
-  export async function settle(force = false): Promise<void> {
-    surface?.commitComposition(force);
+  export async function settle(force = false, commit = true): Promise<void> {
+    if (commit) surface?.commitComposition(force);
     for (;;) {
       await editor?.tidy();
       await editor?.idle();

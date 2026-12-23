@@ -5,7 +5,7 @@ import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { CLOSE_TEXT } from '../chrome/saveText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { updateSession } from '../update/updateSession.svelte';
-import { clip, key, sleep, tabApps, type, type TestApp } from './tabFixture';
+import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
 
 // 앱을 통째로 띄운다: 붐비는 기계에서는 첫 시험이 5초를 넘긴다.
 vi.setConfig({ testTimeout: 30_000 });
@@ -73,6 +73,26 @@ beforeEach(() => {
 afterEach(calm);
 
 describe('닫기', () => {
+  /** 가.hwp(와 `both`면 나.hwp도)가 `ms` 동안 바쁘고, 고침이 줄에 있다. 지금 탭은 나.hwp. */
+  const busy = async (ms: number, both = false) => {
+    const s = await setup({ edit: 5, ask: 1 });
+    s.go('나.hwp');
+    s.pressBody(0);
+    await s.calm();
+    s.go('가.hwp');
+    s.pressBody(0);
+    await s.calm();
+    clock();
+    s.jam(s.a, sleep(ms));
+    type(s.ta(), '글');
+    if (both) {
+      s.jam(s.b, sleep(ms));
+      s.go('나.hwp');
+      type(s.ta(), '글');
+    }
+    return s;
+  };
+
   test("늦어서 뜬 카드에서 '이름 정하기'를 골라도 줄에 남은 글을 다 저장하고 닫는다", async () => {
     const s = await setup({ edit: 60, ask: 1 });
     key(document.body, 'n', { code: 'KeyN', ctrlKey: true });
@@ -108,7 +128,7 @@ describe('닫기', () => {
     expect(seen.late).toBe(0);
   });
 
-  test('저장을 기다리는 동안 그 문서에 친 글도 다 저장하고 닫는다', async () => {
+  test('닫기를 누른 뒤 그 문서에 이어 치면 다 저장하되 닫지 않고 묻는다. 카드에서 닫으면 마저 저장하고 닫는다', async () => {
     for (const leave of [true, false]) {
       const s = await setup({ edit: 2_100, ask: 5 });
       s.pressBody(0);
@@ -126,14 +146,144 @@ describe('닫기', () => {
       key(s.ta(), 'Enter');
       type(s.ta(), '나');
       await pass(40_000);
-      expect(tabs()).toEqual(['나.hwp']);
+      expect(tabs()).toEqual(['가.hwp', '나.hwp']);
+      expect(card()).toContain(CLOSE_TEXT.stayBody);
       // 떠났다 돌아오면 커서는 문서 맨 앞이다.
-      expect(seen.text.get(s.a)!.slice(0, 2)).toEqual(leave ? ['가', '나처음표 앞 문단입니다.'] : ['처음가', '나표 앞 문단입니다.']);
+      const text = leave ? ['가', '나처음표 앞 문단입니다.'] : ['처음가', '나표 앞 문단입니다.'];
+      expect(s.fake.textOf(s.a).slice(0, 2)).toEqual(text);
+      type(s.ta(), '끝');
+      press(CLOSE_TEXT.stayClose);
+      await pass(20_000);
+      expect(tabs()).toEqual(['나.hwp']);
+      expect(seen.text.get(s.a)!.slice(0, 2)).toEqual([text[0], text[1].replace('나', '나끝')]);
       expect(seen.late).toBe(0);
       await calm();
       await s.close();
       document.body.innerHTML = '';
     }
+  });
+
+  /** 보지 않고 치는 손: 그때 초점이 있는 곳에 숫자 `n`개를 0.4초마다 하나씩, 열 개마다 2.5초 쉬며 친다. */
+  const hammer = async (n: number) => {
+    let typed = '';
+    for (let i = 0; i < n; i++) {
+      const d = String((i + 1) % 10);
+      key(document.activeElement as HTMLElement, d);
+      type(document.activeElement as HTMLElement, d);
+      typed += d;
+      await pass(i % 10 === 9 ? 2_900 : 400, 100);
+    }
+    return typed;
+  };
+
+  test.each(['카드가 뜬 뒤 종이를 누르고', '카드를 그대로 두고', '다른 탭에 다녀와서'])('늦은 닫기를 기다리다 %s 이어 치면 닫지 않는다. 글은 다 그 문서에 들어간다', async (how) => {
+    const s = await busy(45_000);
+    press('가.hwp 닫기');
+    await pass(32_000);
+    expect(card()).toContain(CLOSE_TEXT.lateBody);
+    if (how.startsWith('다른')) {
+      s.go('나.hwp');
+      await pass(1_000);
+      s.go('가.hwp');
+      await pass(500);
+    }
+    if (how.startsWith('카드가')) s.pressBody(0);
+    const typed = await hammer(60);
+    expect(s.fake.textOf(s.b)).toEqual(['둘째 문서']);
+    expect(s.fake.textOf(s.a)[0].replace('글', '')).toBe(`${typed}표 앞 문단입니다.`);
+    expect(tabs()).toEqual(['가.hwp', '나.hwp']);
+    expect(card()).toContain(CLOSE_TEXT.stayBody);
+    // 카드는 치고 있는 손을 붙들지 않는다.
+    expect(document.activeElement).toBe(s.ta());
+    press(CLOSE_TEXT.stayClose);
+    await pass(5_000);
+    expect(tabs()).toEqual(['나.hwp']);
+  });
+
+  test.each([200, 2_000])('카드 없는 닫기도 같다: 저장하는 %i ms 동안 이어 친 글이 다른 문서로 가지 않는다', async (ms) => {
+    const s = await busy(1);
+    const flush = s.fake.docFlush.bind(s.fake);
+    s.fake.docFlush = async (id) => (await sleep(ms), flush(id));
+    press('가.hwp 닫기');
+    const typed = await hammer(30);
+    expect(s.fake.textOf(s.b)).toEqual(['둘째 문서']);
+    expect(s.fake.textOf(s.a)[0]).toBe(`글${typed}표 앞 문단입니다.`);
+    expect(tabs()).toEqual(['가.hwp', '나.hwp']);
+    expect(card()).toContain(CLOSE_TEXT.stayBody);
+  });
+
+  test('닫기를 누르고 더 친 뒤 다른 문서로 가면 저장만 해 두고 이름과 함께 알린다', async () => {
+    const s = await busy(1);
+    const flush = s.fake.docFlush.bind(s.fake);
+    s.fake.docFlush = async (id) => (await sleep(2_000), flush(id));
+    press('가.hwp 닫기');
+    const typed = await hammer(2);
+    s.go('나.hwp');
+    s.pressBody(0);
+    const other = await hammer(5);
+    expect(s.notice()).toBe(`가.hwp: ${CLOSE_TEXT.stay}`);
+    expect(document.querySelector('[role="tab"]')?.textContent).toContain(CLOSE_TEXT.pill);
+    expect([s.fake.textOf(s.a)[0], s.fake.textOf(s.b)[0]]).toEqual([`글${typed}표 앞 문단입니다.`, `${other}둘째 문서`]);
+    s.go('가.hwp');
+    await pass(500);
+    expect(card()).toContain(CLOSE_TEXT.stayBody);
+  });
+
+  test('늦은 닫기를 기다리다 그 문서에 치면 저절로 닫는다는 말을 거둔다', async () => {
+    const s = await busy(60_000);
+    press('가.hwp 닫기');
+    await pass(32_000);
+    expect(card()).toContain(CLOSE_TEXT.lateBody);
+    s.pressBody(0);
+    keyed(s, '가');
+    expect(card()).toContain(CLOSE_TEXT.lateStayBody);
+    expect(card()).not.toContain('다 되면');
+    press('취소');
+    await pass(60_000);
+    expect([tabs(), card()]).toEqual([['가.hwp', '나.hwp'], null]);
+  });
+
+  test('저장을 기다린 뒤 닫힌 자리에서는 다음 문서가 글쇠를 받지 않는다. 종이를 누르면 받는다', async () => {
+    const s = await busy(1);
+    const flush = s.fake.docFlush.bind(s.fake);
+    s.fake.docFlush = async (id) => (await sleep(2_000), flush(id));
+    press('가.hwp 닫기');
+    await pass(2_500);
+    expect(tabs()).toEqual(['나.hwp']);
+    await hammer(3);
+    expect(s.fake.textOf(s.b)).toEqual(['둘째 문서']);
+    expect(s.notice()).toBe(CLOSE_TEXT.parked);
+    s.pressBody(0);
+    const typed = await hammer(3);
+    expect(s.fake.textOf(s.b)).toEqual([`${typed}둘째 문서`]);
+  });
+
+  test('곧바로 닫히면 다음 문서에 바로 칠 수 있다', async () => {
+    const s = await setup({ edit: 5, ask: 1 });
+    s.pressBody(0);
+    await s.calm();
+    clock();
+    press('가.hwp 닫기');
+    await pass(400, 50);
+    expect(tabs()).toEqual(['나.hwp']);
+    const typed = await hammer(3);
+    expect(s.fake.textOf(s.b)).toEqual([`${typed}둘째 문서`]);
+  });
+
+  test('닫기를 누른 뒤 조합하고 있는 글자를 끊지 않는다', async () => {
+    const s = await busy(1);
+    const flush = s.fake.docFlush.bind(s.fake);
+    s.fake.docFlush = async (id) => (await sleep(1_000), flush(id));
+    press('가.hwp 닫기');
+    await pass(500);
+    key(s.ta(), 'Process', { keyCode: 229 });
+    compose(s.ta(), '하');
+    await pass(3_000);
+    compose(s.ta(), '한', false);
+    commit(s.ta(), '한');
+    await pass(3_000);
+    expect(s.fake.textOf(s.a)[0]).toBe('글한표 앞 문단입니다.');
+    expect(tabs()).toEqual(['가.hwp', '나.hwp']);
   });
 
   test('클립보드에 쓰는 중인 잘라내기도 다 지우고 닫는다', async () => {
@@ -152,26 +302,6 @@ describe('닫기', () => {
     expect(seen.text.get(s.a)![0]).toBe('글');
     expect(seen.late).toBe(0);
   });
-
-  /** 가.hwp(와 `both`면 나.hwp도)가 `ms` 동안 바쁘고, 고침이 줄에 있다. 지금 탭은 나.hwp. */
-  const busy = async (ms: number, both = false) => {
-    const s = await setup({ edit: 5, ask: 1 });
-    s.go('나.hwp');
-    s.pressBody(0);
-    await s.calm();
-    s.go('가.hwp');
-    s.pressBody(0);
-    await s.calm();
-    clock();
-    s.jam(s.a, sleep(ms));
-    type(s.ta(), '글');
-    if (both) {
-      s.jam(s.b, sleep(ms));
-      s.go('나.hwp');
-      type(s.ta(), '글');
-    }
-    return s;
-  };
 
   test('다른 문서에서 치고 있으면 탭을 빼앗지 않는다. 이름과 함께 알리고, 그 문서로 가면 묻는다', async () => {
     const s = await busy(90_000);

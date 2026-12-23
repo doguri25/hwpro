@@ -23,19 +23,24 @@ export interface DocTab {
 /**
  * 닫기 요청의 결과. `ask`면 닫지 않았다(위쪽이 닫기 확인 카드를 연다). `busy`는 이미 닫는 중이거나 그 사이 그만뒀다.
  * `late`면 하던 일이나 저장이 늦을 뿐이다: 끝난 뒤 다시 청하면 닫힐 수 있다.
+ * `used`면 저장은 했지만 닫으라고 한 뒤에도 그 문서를 쓰고 있어 닫지 않았다.
  * 이름 없는 문서(M3f)의 `ask`는 `untitled: true`를 단다: `failed`면 되살리다 열지 못한 문서(버리기·취소만),
  * 아니면 고친 이름 없는 문서(이름 정하기·버리기·취소). 받은 문서의 `ask`에는 이 키가 없다.
  */
 export type CloseOutcome =
   | { kind: 'closed' }
   | { kind: 'busy' }
-  | { kind: 'ask'; timedOut: boolean; late?: true }
+  | { kind: 'ask'; timedOut: boolean; late?: true; used?: true }
   | { kind: 'ask'; timedOut: boolean; late?: true; untitled: true; failed: boolean };
 
-/** 닫기가 물어보는 것. `owes`: 화면에 아직 보내지 못한 일이 있는가. `wanted`: 아직 닫으려 하는가. */
+/**
+ * 닫기가 물어보는 것. `owes`: 화면에 아직 보내지 못한 일이 있는가. `wanted`: 아직 닫으려 하는가. `used`: 닫으라고 한 뒤에도 그
+ * 문서를 쓰고 있는가(닫으면 이어 치는 글이 다른 문서로 간다).
+ */
 export interface CloseChecks {
   owes?: () => boolean;
   wanted?: () => boolean;
+  used?: () => boolean;
 }
 
 /** 지금 저장의 결과. `viewOnly`면 위쪽이 "보기만" 이유를 보인다. */
@@ -93,6 +98,8 @@ export class DocsStore {
   private onNotice: (text: string) => void;
   /** 기록 부채의 알림(돌아간 뒤의 `되돌리기` 단추 등). 없으면 글만 `onNotice`로 보낸다. */
   private onFanNotice: (docId: DocId, n: FanNotice) => void;
+  /** 보고 있는 탭을 막 빼려 한다(그 보기가 초점을 잃기 앞이다). */
+  private onLeaving: (docId: DocId) => void;
 
   constructor(
     backend: AppBackend,
@@ -100,12 +107,14 @@ export class DocsStore {
       pollMs?: number;
       onNotice?: (text: string) => void;
       onFanNotice?: (docId: DocId, n: FanNotice) => void;
+      onLeaving?: (docId: DocId) => void;
     } = {},
   ) {
     this.backend = backend;
     this.pollMs = opts.pollMs ?? 100;
     this.onNotice = opts.onNotice ?? (() => {});
     this.onFanNotice = opts.onFanNotice ?? ((_docId, n) => this.onNotice(n.text));
+    this.onLeaving = opts.onLeaving ?? (() => {});
   }
 
   /**
@@ -221,9 +230,10 @@ export class DocsStore {
    * 기다려도 아직 고치는 중·저장 중이거나 오류면 `ask{timedOut:true}`. 이미 기다리는 중인 탭이면 `busy`.
    * 이름 없는 문서(M3f): 되살리다 열지 못했으면 `ask{untitled, failed:true}`. 준비된 것은 확정·지금 저장 뒤 손대지
    * 않았으면(`blank`) 묻지 않고 닫고, 손댔으면(저장됐어도) `ask{untitled, failed:false}`.
-   * 저장하는 사이에 더 친 것이 있으면(`owes`) 그것까지 보내고 저장한 뒤에 닫는다.
+   * 저장하는 사이에 더 친 것이 있으면(`owes`) 그것까지 보내고 저장한 뒤에 닫는다. 그 문서를 아직 쓰고 있으면(`used`) 저장만
+   * 하고 `ask{used:true}`(물을 까닭이 따로 있으면 그 까닭으로 묻는다).
    */
-  requestClose = async (docId: DocId, settle?: Settle, { owes, wanted }: CloseChecks = {}): Promise<CloseOutcome> => {
+  requestClose = async (docId: DocId, settle?: Settle, { owes, wanted, used }: CloseChecks = {}): Promise<CloseOutcome> => {
     const t = this.tab(docId);
     if (!t) return { kind: 'closed' };
     if (this.isClosing(docId)) return { kind: 'busy' };
@@ -239,6 +249,7 @@ export class DocsStore {
     this.closingIds.push(docId);
     let failed = false;
     let settling = true;
+    let stays = false;
     try {
       const until = Date.now() + CLOSE_AGAIN_MS;
       for (;;) {
@@ -257,8 +268,9 @@ export class DocsStore {
         // 고친 것이 없으면 `doc_flush`는 바로 답한다.
         const s = await this.backend.docFlush(docId);
         if (wanted && !wanted()) return { kind: 'busy' };
-        if (!owes?.() && !this.stale(s)) {
-          this.applySummary(s, false);
+        stays = !!used?.();
+        if (stays || (!owes?.() && !this.stale(s))) {
+          if (!this.stale(s)) this.applySummary(s, false);
           break;
         }
         // 늘 남은 일이 있으면 늦은 것으로 치고 묻는다. 되풀이하는 사이에도 화면은 움직여야 한다.
@@ -279,18 +291,19 @@ export class DocsStore {
     if (!after) return { kind: 'closed' };
     const late = settling ? { late: true as const } : {};
     if (after.newDoc?.untitled) {
-      if (!failed && after.newDoc.blank) {
+      if (!failed && !stays && after.newDoc.blank) {
         await this.close(docId);
         return { kind: 'closed' };
       }
       return { kind: 'ask', timedOut: failed, ...late, untitled: true, failed: false };
     }
     const now = after.status;
-    if (!failed && now.state === 'ready' && now.save.state === 'saved') {
+    if (!failed && !stays && now.state === 'ready' && now.save.state === 'saved') {
       await this.close(docId);
       return { kind: 'closed' };
     }
     const attention = now.state === 'ready' && (now.save.state === 'needsLocation' || now.save.state === 'problem');
+    if (stays && !attention) return { kind: 'ask', timedOut: false, used: true };
     // 저장이 한도까지 끝나지 않은 것도 늦을 뿐이다. 저장이 거절됐으면(`failed`) 기다려도 같다.
     return { kind: 'ask', timedOut: failed || !attention, ...(!failed && !attention ? { late: true as const } : late) };
   };
@@ -487,6 +500,7 @@ export class DocsStore {
     this.fans.delete(docId);
     void fan?.close();
     const wasActive = this.activeId === docId;
+    if (wasActive) this.onLeaving(docId);
     this.tabs.splice(i, 1);
     if (wasActive) {
       // 오른쪽 이웃(제거 뒤 같은 자리), 없으면 왼쪽.

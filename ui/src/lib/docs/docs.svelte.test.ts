@@ -581,6 +581,34 @@ describe('requestClose (잃지 않는 닫기)', () => {
     expect(store.isClosing(a.docId)).toBe(false);
   });
 
+  test('닫으라고 한 뒤에도 쓰고 있으면 저장만 하고 묻는다. 물을 까닭이 따로 있으면 그 까닭으로 묻는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    // 남은 일이 이어져도 되풀이하며 기다리지 않는다.
+    expect(await store.requestClose(a.docId, undefined, { owes: () => true, used: () => true })).toEqual({ kind: 'ask', timedOut: false, used: true });
+    expect(flushCalls().length).toBe(1);
+    expect(store.tabs[0].status).toMatchObject({ save: { state: 'saved' } });
+    expect(store.isClosing(a.docId)).toBe(false);
+    fake.setSaveState(a.docId, { state: 'needsLocation', reason: 'READ_ONLY' });
+    fake.docFlush = async (id) => fake.docStatus(id);
+    expect(await store.requestClose(a.docId, undefined, { used: () => true })).toEqual({ kind: 'ask', timedOut: false });
+    expect(store.tabs.length).toBe(1);
+  });
+
+  test('보고 있는 탭을 빼기 앞에 알린다', async () => {
+    const left: [string, number][] = [];
+    const s2 = new DocsStore(fake, { onLeaving: (id) => left.push([id, s2.tabs.length]) });
+    const [a, b] = [fake.addEditable('a.hwp', ['가']), fake.addEditable('b.hwp', ['나'])];
+    await s2.start();
+    s2.activate(b.docId);
+    await s2.close(a.docId);
+    expect(left).toEqual([]);
+    await s2.close(b.docId);
+    expect(left).toEqual([[b.docId, 1]]);
+    s2.dispose();
+  });
+
   test('저장 중 문서가 사라졌으면(UNKNOWN_DOC) 탭만 치운다', async () => {
     const a = fake.addEditable('a.hwp', ['가']);
     fake.setSaveState(a.docId, { state: 'pending' });
@@ -738,6 +766,14 @@ describe('새 문서 (M3f)', () => {
     expect(await store.requestClose(id)).toEqual({ kind: 'closed' });
     expect(store.tabs.length).toBe(0);
     expect(closeCalls().map((c) => c.args)).toEqual([{ docId: id }]);
+  });
+
+  test('닫으라고 한 뒤에도 쓰고 있는 이름 없는 문서는 비었어도 묻는다', async () => {
+    await store.start();
+    await store.newDoc();
+    const id = store.tabs[0].docId;
+    expect(await store.requestClose(id, undefined, { used: () => true })).toEqual({ kind: 'ask', timedOut: false, untitled: true, failed: false });
+    expect(store.tabs.length).toBe(1);
   });
 
   test('고쳤다가 모두 되돌린 이름 없는 문서도 묻지 않고 닫는다', async () => {

@@ -5,6 +5,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { appInfo, backend, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
+  import { CloseGuard } from './lib/docs/closeGuard.svelte';
   import { PageWatch } from './lib/docs/pageWatch';
   import { firstPage } from './lib/chrome/firstPage';
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
@@ -78,8 +79,11 @@
 
   // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수, 지난 모습 남기기 실패)은 화면 알림 줄로 보인다.
   // 기록 부채의 돌아간 알림은 `되돌리기` 단추가 달린 알림으로(onFanNotice).
-  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n) });
+  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n), onLeaving: (docId) => guard.leaving(docId, store.tabs.length > 1 ? restSpot : undefined) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const guard = new CloseGuard(isMac);
+  /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */
+  let restSpot = $state<HTMLElement>();
   const pageWatch = new PageWatch((text) => say(text, 5000), undefined, (docId) => store.activeId === docId);
   const changesSession = new ChangesSession(backend);
   const fontSubs = new FontSubs();
@@ -114,9 +118,10 @@
   const barShown = $derived(!!store.active && store.active.status.state === 'ready' && !!store.active.pages);
   /**
    * 닫으려다 물을 것이 생긴 문서들(닫기 확인 카드는 그 문서를 볼 때 보인다)과 "시간이 넘었는가". `late`면 하던 일이 끝나는 대로
-   * 닫기를 마친다. 이름 없는 새 문서(M3f)면 `untitled`(`failed`: 되살리다 열지 못함. 이름 정하기 없이 버리기·취소만).
+   * 닫기를 마친다(그 문서를 아직 쓰고 있으면 `used`로 다시 묻는다). `moved`면 물으려고 그 문서로 옮겨 왔다.
+   * 이름 없는 새 문서(M3f)면 `untitled`(`failed`: 되살리다 열지 못함. 이름 정하기 없이 버리기·취소만).
    */
-  type CloseAsk = { timedOut: boolean; late: boolean; untitled?: { failed: boolean } };
+  type CloseAsk = { timedOut: boolean; late: boolean; used: boolean; moved: boolean; untitled?: { failed: boolean } };
   let closeAsks = $state.raw<Readonly<Record<string, CloseAsk>>>({});
   /** 새 문서를 만들고 아직 종이에 초점을 주지 않은 탭(준비되어 쪽 보기가 뜨면 한 번 초점을 준다). */
   let focusNewId = $state<string | null>(null);
@@ -324,6 +329,10 @@
     const t = tab;
     const ask = t && closeAsks[t.docId];
     if (!ask) return null;
+    const quiet = guard.used(t.docId);
+    if (ask.used) {
+      return { id: t.docId, title: CLOSE_TEXT.stayTitle, detail: CLOSE_TEXT.stayBody, canSaveAs: true, saveLabel: CLOSE_TEXT.stayClose, discardLabel: null, quiet };
+    }
     if (ask.untitled) {
       // 이름 없는 문서: 이름 정하기(브라우저에서도 보이고, 누르면 앱에서만 된다고 알린다)·버리기·취소.
       const u = closeLines(t.status, { untitled: true, failed: ask.untitled.failed, late: ask.late });
@@ -334,10 +343,11 @@
         canSaveAs: u.saveLabel !== null,
         saveLabel: u.saveLabel ?? undefined,
         discardLabel: u.discardLabel,
+        quiet,
       };
     }
-    const l = closeLines(t.status, ask.timedOut, ask.late);
-    return { id: t.docId, title: l.title, detail: l.detail, canSaveAs: l.canSaveAs && isTauri() };
+    const l = closeLines(t.status, ask.timedOut, ask.late && quiet ? 'stay' : ask.late);
+    return { id: t.docId, title: l.title, detail: l.detail, canSaveAs: l.canSaveAs && isTauri(), quiet };
   });
   $effect(() => {
     for (const id of Object.keys(closeAsks)) if (!store.tabs.some((t) => t.docId === id)) setCloseAsk(id, null);
@@ -365,49 +375,79 @@
   function setCloseAsk(docId: string, ask: CloseAsk | null) {
     const { [docId]: _, ...rest } = closeAsks;
     closeAsks = ask ? { ...rest, [docId]: ask } : rest;
+    if (!ask) guard.forget(docId);
   }
 
   /** 글쇠를 누르거나 화면을 누른 횟수: 닫기를 누른 뒤 다른 일을 하고 있는지 본다. */
   let inputs = 0;
+  /** 입력 하나. 닫으려는 문서를 보고 있으면 그 문서를 아직 쓰는 것인지 본다. */
+  function oninputseen(e: Event) {
+    inputs++;
+    const id = store.activeId;
+    if (id === null || !(store.isClosing(id) || closeAsks[id])) return;
+    guard.note(e, id, closeAsks[id]?.moved ? null : () => docView?.focus());
+  }
+
+  /** 물을 것이 생겨 닫지 않은 까닭(그 문서를 보고 있지 않을 때의 알림, 소리로 읽는 글). */
+  function closeSay(docId: string, ask: CloseAsk): string {
+    if (ask.untitled) return CLOSE_TEXT.untitled;
+    if (ask.used) return CLOSE_TEXT.stay;
+    return ask.late ? (guard.used(docId) ? CLOSE_TEXT.lateStay : CLOSE_TEXT.late) : CLOSE_TEXT.unsaved;
+  }
 
   /**
    * 잃지 않는 닫기: 알약 ×, Mod+W가 모두 여기로 온다. 물어야 하면 그 탭으로 옮기고 닫기 확인 카드를 연다. 그 사이 다른 문서에서
    * 일하고 있으면 탭을 빼앗지 않고 알리기만 하고, 그 문서로 갈 때 묻는다. `wanted`는 늦어서 미룬 닫기를 마칠 때(closeWhenDone)만
-   * 주고, 아직 닫으려 하는지 답한다.
+   * 주고, 아직 닫으려 하는지 답한다. 누른 뒤에도 그 문서를 쓰고 있으면 저장만 하고 닫지 않은 채 묻는다(CloseGuard).
    */
   async function requestClose(docId: string, wanted?: () => boolean) {
     const at = { inputs, tab: store.activeId };
+    if (!wanted) guard.pressed(docId);
     try {
-      const r = await store.requestClose(docId, settleFor(docId), { owes: () => views.holds(docId), wanted });
+      const used = () => guard.used(docId);
+      // 이어 치고 있으면 조합하는 글자를 끊지 않는다.
+      const r = await store.requestClose(docId, () => views.settle(docId, true, !used()), { owes: () => views.holds(docId), wanted, used });
       if (r.kind === 'closed') setCloseAsk(docId, null);
       if (r.kind !== 'ask') return;
-      const ask: CloseAsk = { timedOut: r.timedOut, late: !!r.late, untitled: 'untitled' in r ? { failed: r.failed } : undefined };
+      const moved = store.activeId !== docId && !wanted && !exitAsk && inputs === at.inputs && store.activeId === at.tab;
+      const ask: CloseAsk = { timedOut: r.timedOut, late: !!r.late, used: 'used' in r, moved, untitled: 'untitled' in r ? { failed: r.failed } : undefined };
       setCloseAsk(docId, ask);
       if (ask.late) void closeWhenDone(docId, ask);
-      if (store.activeId === docId) return;
-      if (!wanted && !exitAsk && inputs === at.inputs && store.activeId === at.tab) store.activate(docId);
-      else if (!wanted || !ask.late) say(ofDoc(docId, ask.untitled ? CLOSE_TEXT.untitled : ask.late ? CLOSE_TEXT.late : CLOSE_TEXT.unsaved), 6000);
+      if (moved) store.activate(docId);
+      // 초점을 가져오지 않는 카드는 소리로 읽히지 않는다.
+      else if (store.activeId === docId) used() && announce(closeSay(docId, ask));
+      else if (!wanted || !ask.late) say(ofDoc(docId, closeSay(docId, ask)), 6000);
     } catch (e) {
       onerr(e, docId);
     }
   }
 
-  /** 늦어서 닫지 못한 문서: 하던 일이 끝나면, 그만두지 않았을 때 닫기를 마친다. */
+  /** 여는 중인 탭을 그만둔다. */
+  function closeOpening(docId: string) {
+    guard.pressed(docId);
+    void store.close(docId);
+  }
+
+  /** 늦어서 닫지 못한 문서: 하던 일이 끝나면, 그만두지 않았을 때 닫기를 마친다(아직 쓰고 있으면 저장하고 다시 묻는다). */
   async function closeWhenDone(docId: string, ask: CloseAsk) {
     const wanted = () => closeAsks[docId] === ask;
     try {
       // 저장만 늦은 때 쉬지 않고 되묻지 않게 한 박자 쉰다.
-      await Promise.all([views.settle(docId, false), new Promise((r) => setTimeout(r, 1000))]);
+      await Promise.all([views.settle(docId, false, false), new Promise((r) => setTimeout(r, 1000))]);
     } catch {
       return;
     }
     if (wanted()) await requestClose(docId, wanted);
   }
 
-  /** 카드의 '이름 정하기'·'다른 곳에 저장': 정했으면 하던 닫기를 마친다. 그만뒀으면 카드를 그대로 둔다. */
+  /** 카드의 '이름 정하기'·'다른 곳에 저장': 정했으면 하던 닫기를 마친다. 그만뒀으면 카드를 그대로 둔다. '저장하고 닫기'면 다시 닫는다. */
   async function closeSaveAs(docId: string) {
     const asked = closeAsks[docId];
     if (!asked) return;
+    if (asked.used) {
+      setCloseAsk(docId, null);
+      return void requestClose(docId);
+    }
     // 자리를 고르는 동안에는 뒤에서 닫지 않는다.
     const ask = { ...asked };
     setCloseAsk(docId, ask);
@@ -427,6 +467,7 @@
   }
 
   async function closeDiscard(docId: string) {
+    guard.pressed(docId);
     if (closeAsks[docId]?.untitled) {
       // 버리기: 이름 없는 파일을 지우고 탭을 뺀다. 실패하면 카드를 두고 알린다.
       try {
@@ -532,13 +573,14 @@
       const now = $state.snapshot(t.status) as DocStatus;
       const msg = attentionNotice(lastSeen.get(t.docId), now, t.name);
       lastSeen.set(t.docId, now);
-      if (msg) {
-        live = '';
-        void tick().then(() => (live = msg));
-      }
+      if (msg) announce(msg);
     }
     for (const id of gone) lastSeen.delete(id);
   });
+  function announce(msg: string) {
+    live = '';
+    void tick().then(() => (live = msg));
+  }
 
   async function revertOriginal(docId: string) {
     try {
@@ -1265,7 +1307,12 @@
     }
     if (a === 'next') { store.next(); focusViewSoon(); return store.tabs.length > 1; }
     if (a === 'prev') { store.prev(); focusViewSoon(); return store.tabs.length > 1; }
-    if (a === 'open') { void openDialog(); return true; }
+    if (a === 'open') {
+      // 닫힌 자리에 둔 초점은 새로 여는 문서가 받게 비운다.
+      restSpot?.blur();
+      void openDialog();
+      return true;
+    }
     if (a === 'close') {
       if (!tab) return false;
       void requestClose(tab.docId);
@@ -1353,11 +1400,12 @@
       return;
     }
     if (formatShortcut(e, false)) return;
+    if (guard.stray(e, restSpot) && tab?.status.state === 'ready' && tab.status.editable.editable) say(CLOSE_TEXT.parked, 5000);
     if (!tab || e.ctrlKey || e.metaKey || e.altKey) return;
     const st = tab.status.state;
     if (e.key === 'Escape' && st === 'opening') {
       e.preventDefault();
-      void store.close(tab.docId);
+      closeOpening(tab.docId);
     } else if (e.key === 'Escape' && st === 'failed') {
       // 열지 못한 탭 닫기도 잃지 않는 닫기 길로: 되살리다 열지 못한 이름 없는 문서면 버리기·취소를 묻는다.
       e.preventDefault();
@@ -1424,8 +1472,12 @@
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
 <svelte:window
   bind:innerWidth
-  onkeydowncapture={() => inputs++}
-  onpointerdowncapture={() => inputs++}
+  onkeydowncapture={oninputseen}
+  onpointerdowncapture={oninputseen}
+  onbeforeinputcapture={oninputseen}
+  oncompositionstartcapture={oninputseen}
+  onpastecapture={oninputseen}
+  ondropcapture={oninputseen}
   oncopy={noteFieldCopy}
   oncut={noteFieldCopy}
   {onkeydown}
@@ -1445,6 +1497,7 @@
 />
 
 <div class="screen" data-state={!tab ? 'empty' : tab.status.state}>
+  <span class="sr-only" tabindex="-1" bind:this={restSpot}></span>
   <header class="top">
     {#if tab}
       <div class="lead">
@@ -1499,7 +1552,7 @@
   {:else}
     {@const st = tab.status}
     {#if st.state === 'opening'}
-      <OpeningCard name={tab.name} elapsedMs={st.elapsedMs} stage={st.stage} oncancel={() => void store.close(tab.docId)} />
+      <OpeningCard name={tab.name} elapsedMs={st.elapsedMs} stage={st.stage} oncancel={() => closeOpening(tab.docId)} />
     {:else if st.state === 'failed'}
       <OpenError name={tab.name} message={openErrorText(st.error.code, st.error.message)} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}

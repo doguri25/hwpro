@@ -59,7 +59,7 @@
      * 닫기 확인 카드를 그 알약 아래에 연다(저장되지 않은 고침이 있는 탭을 닫으려 할 때).
      * 단추 글이 없으면 지금 글(`다른 곳에 저장`·`저장하지 않고 닫기`). 이름 없는 새 문서는 `이름 정하기`·`버리기`.
      */
-    closeAsk?: { id: string; title: string; detail: string; canSaveAs: boolean; saveLabel?: string; discardLabel?: string } | null;
+    closeAsk?: { id: string; title: string; detail: string; canSaveAs: boolean; saveLabel?: string; discardLabel?: string | null; quiet?: boolean } | null;
     onclosesaveas?: (id: string) => void | Promise<void>;
     onclosediscard?: (id: string) => void;
     onclosecancel?: (id: string) => void;
@@ -176,6 +176,7 @@
           canSaveAs={closeAsk.canSaveAs && !!onclosesaveas}
           saveLabel={closeAsk.saveLabel}
           discardLabel={closeAsk.discardLabel}
+          quiet={closeAsk.quiet}
           onsaveas={() => onclosesaveas?.(d.id)}
           ondiscard={() => onclosediscard?.(d.id)}
           oncancel={() => cancelClose(d.id)}

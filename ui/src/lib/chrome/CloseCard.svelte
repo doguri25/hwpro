@@ -1,7 +1,8 @@
 <script lang="ts">
   // 닫기 확인 카드: 저장되지 않은 고침이 있는 탭을 닫으려 할 때 그 알약 아래에 열린다(SaveCard와 같은 모양).
   // 처음 초점은 "다른 곳에 저장"(있으면) 아니면 "취소" — 위험한 단추에 처음 초점을 두지 않는다.
-  // Esc = 취소. Tab은 카드 안에서 돈다. 초점을 알약으로 돌려 놓는 일은 연 쪽(DocPills)이 한다.
+  // Esc = 취소. Tab은 카드 안에서 돈다. 초점을 알약으로 돌려 놓는 일은 연 쪽(DocPills)이 한다. `quiet`(그 문서에 치고 있다)면
+  // 초점을 가져오지 않는다: 치던 글이 단추로 간다.
   import { onMount } from 'svelte';
   import { trapTab } from './focusTrap';
 
@@ -12,6 +13,7 @@
     canSaveAs,
     saveLabel = '다른 곳에 저장',
     discardLabel = '저장하지 않고 닫기',
+    quiet = false,
     onsaveas,
     ondiscard,
     oncancel,
@@ -22,8 +24,9 @@
     canSaveAs: boolean;
     /** 저장 단추 글(없으면 지금 글). 숨기려면 `canSaveAs = false`. */
     saveLabel?: string;
-    /** 버리고 닫는 단추 글(없으면 지금 글). */
-    discardLabel?: string;
+    /** 버리고 닫는 단추 글(없으면 지금 글, null이면 그 단추를 보이지 않는다). */
+    discardLabel?: string | null;
+    quiet?: boolean;
     onsaveas?: () => void | Promise<void>;
     ondiscard?: () => void;
     oncancel?: () => void;
@@ -34,7 +37,9 @@
   let saveBtn = $state<HTMLButtonElement>();
   let cancelBtn = $state<HTMLButtonElement>();
 
-  onMount(() => (canSaveAs ? saveBtn : cancelBtn)?.focus());
+  onMount(() => {
+    if (!quiet) (canSaveAs ? saveBtn : cancelBtn)?.focus();
+  });
 
   async function saveAs() {
     if (busy) return;
@@ -72,7 +77,7 @@
   <p class="detail" id="{id}-detail">{detail}</p>
   <div class="btns">
     {#if canSaveAs}<button class="ok" bind:this={saveBtn} disabled={busy} onclick={() => void saveAs()}>{saveLabel}</button>{/if}
-    <button class="no danger" disabled={busy} onclick={() => ondiscard?.()}>{discardLabel}</button>
+    {#if discardLabel !== null}<button class="no danger" disabled={busy} onclick={() => ondiscard?.()}>{discardLabel}</button>{/if}
     <button class="no" bind:this={cancelBtn} disabled={busy} onclick={() => oncancel?.()}>취소</button>
   </div>
 </div>
