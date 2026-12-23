@@ -1,0 +1,26 @@
+diff --git a/ui/src/main.ts b/ui/src/main.ts
+index 951e7fc..020ec79 100644
+--- a/ui/src/main.ts
++++ b/ui/src/main.ts
+@@ -5,6 +5,21 @@ import App from './App.svelte';
+ import DemoApp from './demo/DemoApp.svelte';
+ import { applyEffects, applyTheme, isEffects, isThemeKey } from './lib/theme/theme';
+ 
++// 재기용(배포본에는 없다): 움직임 줄이기를 끈 척하고, 7초 뒤 갱신이 얼마나 잦았는지 화면에 적는다.
++const ask = window.matchMedia.bind(window);
++window.matchMedia = (m: string) => (m.includes('reduced-motion') ? ({ matches: false, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList) : ask(m));
++const ticks: number[] = [];
++const go = () => (ticks.push(performance.now()), requestAnimationFrame(go));
++requestAnimationFrame(go);
++setTimeout(() => {
++  const late = ticks.filter((x) => x >= 2000);
++  const gaps = ticks.slice(1).map((x, i) => [Math.round(ticks[i]), Math.round(x - ticks[i])]).filter((g) => g[1] > 30);
++  const el = document.createElement('div');
++  el.style.cssText = 'position:fixed;inset:0 0 auto 0;height:84px;z-index:2147483647;background:#fff;color:#000;font:700 20px/28px Menlo,monospace;white-space:pre-wrap';
++  el.textContent = `first ${Math.round(ticks[0])} before2s ${ticks.length - late.length} rate ${(((late.length - 1) * 1000) / (late[late.length - 1] - late[0])).toFixed(1)} light ${document.querySelector<HTMLElement>('.stage')?.dataset.light}\ngaps ${gaps.slice(0, 9).map((g) => g.join('+')).join(' ')}`;
++  document.body.append(el);
++}, 7000);
++
+ // 테마와 효과 단계는 주소(?theme= ?effects=) > 빌드 때 환경(VITE_BITGEUL_THEME, 촬영용) > 기본값(오로라, full) 순.
+ const params = new URLSearchParams(location.search);
+ const envTheme = import.meta.env.VITE_BITGEUL_THEME;

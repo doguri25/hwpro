@@ -50,6 +50,13 @@ const app = document.getElementById('app')!;
 const proto = HTMLCanvasElement.prototype as unknown as { getContext(...a: unknown[]): unknown };
 const real = proto.getContext;
 
+if (q.has('ui')) {
+  // 앱의 첫 화면처럼 무대 말고도 칠할 것이 있는 화면.
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;z-index:1;left:30%;top:20%;width:40%;height:60%;border-radius:20px;box-shadow:0 10px 40px #0008;background:linear-gradient(135deg,#19b88c80,#712dce80);-webkit-mask-image:linear-gradient(#000,#0008)';
+  box.textContent = '문서를 여기에 놓으세요';
+  document.body.append(box);
+}
 if (mode.startsWith('stage')) {
   if (mode === 'stage-moving' || mode === 'stage-copy' || mode === 'stage-bare' || mode === 'stage-still') {
     const ask = window.matchMedia.bind(window);
@@ -354,7 +361,7 @@ Object.assign(window, {
     const c = document.querySelector('canvas');
     const r = document.documentElement;
     return [
-      `mode ${mode}, 창 ${innerWidth}x${innerHeight} 배율 ${devicePixelRatio}, 가려짐 ${document.hidden}, 갱신 ${frames}번(그린 장 ${drawn})/${Math.round(performance.now())}ms`,
+      `mode ${mode}${q.has('ui') ? '-ui' : ''}, 창 ${innerWidth}x${innerHeight} 배율 ${devicePixelRatio}, 가려짐 ${document.hidden}, 갱신 ${frames}번(그린 장 ${drawn})/${Math.round(performance.now())}ms`,
       `움직임 줄이기 ${matchMedia('(prefers-reduced-motion: reduce)').matches}, data-effects ${r.dataset.effects}, data-light ${el?.dataset.light}, 캔버스 ${c?.width}x${c?.height} ${c?.className} ${c ? getComputedStyle(c).visibility : ''}`,
       pace(),
       ...log,

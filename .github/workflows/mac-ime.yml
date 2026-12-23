@@ -101,7 +101,7 @@ jobs:
   # update_from: gl(셋 다), gl-intel(macos-26-intel), gl-26(macos-26), gl-15(macos-15), gl-app(아래 작업), gl-speed(macos-15에서 밑그림 있고 없고의 장수를 번갈아 잰다). 빛 무대가 웹뷰에서 그려지고 합쳐지는지 잰다.
   gl:
     name: 빛 무대 ${{ matrix.os }}
-    if: ${{ startsWith(inputs.update_from, 'gl') && inputs.update_from != 'gl-app' }}
+    if: ${{ startsWith(inputs.update_from, 'gl') && !startsWith(inputs.update_from, 'gl-app') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -110,7 +110,7 @@ jobs:
         os: ${{ fromJSON(inputs.update_from == 'gl-intel' && '["macos-26-intel"]' || inputs.update_from == 'gl-26' && '["macos-26"]' || (inputs.update_from == 'gl-15' || inputs.update_from == 'gl-speed') && '["macos-15"]' || '["macos-26-intel","macos-26","macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl" ${{ inputs.update_from == 'gl-speed' && 'mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare' || '' }}
+      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl" ${{ inputs.update_from == 'gl-speed' && 'mode=stage-bare "mode=stage-bare&ui=1" mode=stage-moving "mode=stage-moving&ui=1" "mode=stage-moving&ui=1" mode=stage-moving "mode=stage-bare&ui=1" mode=stage-bare mode=stage-bare "mode=stage-bare&ui=1" mode=stage-moving "mode=stage-moving&ui=1" "mode=stage-moving&ui=1" mode=stage-moving "mode=stage-bare&ui=1" mode=stage-bare mode=stage-bare "mode=stage-bare&ui=1" mode=stage-moving "mode=stage-moving&ui=1" "mode=stage-moving&ui=1" mode=stage-moving "mode=stage-bare&ui=1" mode=stage-bare mode=stage-bare "mode=stage-bare&ui=1" mode=stage-moving "mode=stage-moving&ui=1" "mode=stage-moving&ui=1" mode=stage-moving "mode=stage-bare&ui=1" mode=stage-bare' || '' }}
         env:
           GL_WAIT: ${{ inputs.update_from == 'gl-speed' && '9' || '5' }}
 
@@ -149,6 +149,46 @@ jobs:
           pnpm -C ui install --frozen-lockfile
           pnpm tauri build --bundles app
       - run: scripts/gl-check/app.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/gl"
+
+  # 진짜 앱의 고치기 앞뒤를 macos-15에서 번갈아 띄워 빠르기를 견준다.
+  gl-app-speed:
+    name: 빛 무대 앱 빠르기
+    if: ${{ inputs.update_from == 'gl-app-speed' }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: f955b2057ee0f771a8cb4adf848b6388dcd92c1d
+          path: app
+      - run: git -C app apply --verbose ../scripts/gl-check/probe.patch
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/ui/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          key: gl-app-15
+      - name: 앱 짓기
+        working-directory: app
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          pnpm -C ui install --frozen-lockfile
+          mkdir -p ../built
+          pnpm tauri build --bundles app
+          ditto target/release/bundle/macos/*.app ../built/before.app
+          git apply ../scripts/gl-check/fix.patch
+          pnpm tauri build --bundles app
+          ditto target/release/bundle/macos/*.app ../built/after.app
+      - run: scripts/gl-check/app-speed.sh built/before.app built/after.app "$RUNNER_TEMP/gl"
 
   # update_from: move. 다음 판이 될 소스(base + app.patch)로 두 판을 지어 키 받기와 응용 프로그램 폴더로 옮기기를 본다.
   move:
