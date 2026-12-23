@@ -1,8 +1,8 @@
 // 맥 AppKit이 끝내기 물음(applicationShouldTerminate:)을 어떻게 다루는지 잰다. 앱(src-tauri/src/quit_mac.rs)이 기대는 사실만 본다.
-// 사용법: probe <늦게 더하기: late|reset> <답: later-no|later-yes|cancel>
+// 사용법: probe <늦게 더하기: late|reset> <답: later-no|later-yes|later-twice|cancel> [menu]
 // - 델리게이트를 앉힌 뒤에 메서드를 더해도(class_addMethod) 불리는가. reset이면 델리게이트를 뗐다 다시 앉힌다.
 // - 나중에 답하기(NSTerminateLater) 동안 웹뷰의 글월·평가, 실행 고리의 신호·막음, 주 스레드로 넘긴 일이 도는가.
-// - 그동안 또 끝내기를 부르면 어떻게 되는가. 다른 앱이 보낸 끝내기 요청의 까닭(kAEQuitReason)이 보이는가.
+// - 그동안 또 끝내기를 부르면 어떻게 되는가(later-twice). 다른 앱이 보낸 끝내기 요청의 까닭(kAEQuitReason)이 보이는가.
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -49,7 +49,7 @@ static NSUInteger shouldTerminate(D *self, SEL _cmd, NSApplication *app) {
             });
             CFRunLoopWakeUp(CFRunLoopGetMain());
         }
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ say(@"기다리는 동안 terminate: 또 부름"); [NSApp terminate:nil]; say(@"또 부른 terminate:가 돌아옴"); });
+        if ([mode isEqual:@"later-twice"]) CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ counts(@"나중에 답하는 동안"); say(@"기다리는 동안 terminate: 또 부름"); [NSApp terminate:nil]; say(@"또 부른 terminate:가 돌아옴"); });
         CFRunLoopWakeUp(CFRunLoopGetMain());
         usleep(300000);
         [self performSelectorOnMainThread:@selector(reply) withObject:nil waitUntilDone:NO modes:@[ NSRunLoopCommonModes ]];
