@@ -10,6 +10,8 @@
 //!   **밖**(네 나무를 편집 지도로 함께 걷는다, 어기면 `Outside`).
 //! - 출력에 들지 않은(구역 지도에 없는) Locked·Inner 원본 단위 → `Outside`. hwpx는 구역 머리·꼬리 원문도 O여야 한다.
 //!
+//! 머리(`Contents/header.xml`, hwpx만)는 O의 것에 바꾼 모양만 표 끝에 덧붙인 것이어야 한다(`unit_header`, 어기면 `Header`).
+//!
 //! 밖 규칙(마디 하나): 병합본 하위 나무 = O 하위 나무면 받는다. 문단 마디는 O = R0' 하위 나무째일 때 병합본 = R1 하위
 //! 나무도 받는다(나눈·합친 문단, 통째). 그 밖은 네 마디의 자식 모양이 같아야 하고, 자기 부분이 O와 같거나(허용 필드·
 //! 줄 배치 말고) O = R0'인 자기 부분에서 R1과 같아야 하며(고친 마디), 자식으로 내려간다. 칸 목록은 편집 지도로 짝짓고
@@ -84,6 +86,7 @@ use super::records::{
 };
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
+use super::unit_header::header_ok;
 use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey};
 use crate::protocol::CellStep;
@@ -1475,6 +1478,15 @@ fn hwpx_sections(
     let o_paths = section_paths(&base.orig).map_err(|_| BROKEN)?;
     let r_paths = section_paths(r1).map_err(|_| BROKEN)?;
     let (mut oz, mut xz, mut rz) = (open_zip(&base.orig)?, open_zip(merged)?, open_zip(r1)?);
+    let o_head = read_text(&mut oz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
+    let x_head = read_text(&mut xz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
+    if o_head != x_head {
+        let r0 = std::str::from_utf8(&base.docinfo_r0).map_err(|_| BROKEN)?;
+        let r_head = read_text(&mut rz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
+        if !header_ok(&o_head, r0, &r_head, &x_head) {
+            return Err(VerifyFailure::Header);
+        }
+    }
     if any_renoted(base, journal) {
         let mut all = Vec::with_capacity(base.sections.len());
         for p in o_paths.iter().take(base.sections.len()) {
@@ -1482,11 +1494,10 @@ fn hwpx_sections(
             all.push(hwpx_numbers(&x).ok_or(BROKEN)?.0);
         }
         // 문서의 시작 번호: 머리의 `beginNum@footnote`(없으면 1).
-        let head = read_text(&mut xz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
-        let tags = scan_tags(&head).map_err(|_| BROKEN)?;
-        let begin = tags.iter().find(|t| t.kind != TagKind::Close && local(t.name(&head)) == "beginNum");
-        let value = begin.and_then(|t| attr_spans(&head, t).into_iter().find(|(n, _)| head.get(n.clone()) == Some("footnote")));
-        let first = value.map_or(Some(1), |(_, v)| head.get(v)?.parse().ok());
+        let tags = scan_tags(&x_head).map_err(|_| BROKEN)?;
+        let begin = tags.iter().find(|t| t.kind != TagKind::Close && local(t.name(&x_head)) == "beginNum");
+        let value = begin.and_then(|t| attr_spans(&x_head, t).into_iter().find(|(n, _)| x_head.get(n.clone()) == Some("footnote")));
+        let first = value.map_or(Some(1), |(_, v)| x_head.get(v)?.parse().ok());
         check_numbers(&all, first.ok_or(BROKEN)?, journal)?;
     }
     for k in 0..base.sections.len() {

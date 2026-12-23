@@ -8,10 +8,11 @@ use std::io::{Cursor, Read, Write};
 
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::{
-    merge, verify, verify_units, CaptureOptions, MergeReport, PreserveError, PreserveOptions, HEADER_APPEND_M3D,
+    merge, verify, verify_units, CaptureOptions, MergeReport, PreserveError, PreserveOptions, VerifyFailure, HEADER_APPEND_M3D,
 };
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, LineSpacing, NotEditableReason, ParaProps, TextPos};
 use bitgeul_core::testkit::{format_fixture, hwpx_fixture, inner_hwpx_fixture};
+use rhwp::model::style::{CharShape, UnderlineType};
 use rhwp::DocumentCore;
 
 const HEADER: &str = "Contents/header.xml";
@@ -467,4 +468,145 @@ fn inner_unit_with_augmented_header() {
     let mut e2 = DocEngine::open(&out).unwrap();
     let v = json(&e2.core_mut_for_test().get_cell_char_properties_at_by_path(0, 1, &[(0, 0, 0)], 0).unwrap());
     assert_eq!(v["bold"], true, "{v}");
+}
+
+// ---- 받은 파일의 글자 모양에 없는 자식(밑줄·취소선·외곽선·그림자) ----
+
+const DRAWN: [&str; 4] = ["underline", "strikeout", "outline", "shadow"];
+
+/// 머리의 글자 모양에서 `names` 자식을 모두 뺀 문서. 한/글은 그리지 않는 것을 적지 않기도 한다.
+fn without(b: &[u8], names: &[&str]) -> Vec<u8> {
+    with_entry(b, HEADER, |h| {
+        let mut h = h.to_string();
+        for n in names {
+            let open = format!("<hh:{n} ");
+            assert!(h.contains(&open), "{n}");
+            while let Some(at) = h.find(&open) {
+                let end = at + h[at..].find("/>").expect("빈 요소") + 2;
+                h.replace_range(at..end, "");
+            }
+        }
+        h
+    })
+}
+
+/// 꾸민 글자 모양 하나를 덧붙여 문단 0의 앞 두 글자에 입힌다.
+fn put_shape(c: &mut DocumentCore, f: impl FnOnce(&mut CharShape)) {
+    let info = &mut c.document_mut().doc_info;
+    let mut s = info.char_shapes[0].clone();
+    s.raw_data = None;
+    f(&mut s);
+    info.char_shapes.push(s);
+    info.raw_stream_dirty = true;
+    let id = info.char_shapes.len() as u32 - 1;
+    c.set_char_shape_id_native(0, 0, 0, 2, id).expect("모양");
+}
+
+/// 새로 덧붙은 글자 모양의 자식 이름(그리기 자식만, 차례대로).
+fn drawn_in(piece: &str) -> Vec<&'static str> {
+    let mut at: Vec<(usize, &str)> = DRAWN.iter().filter_map(|n| Some((piece.find(&format!("<hh:{n} "))?, *n))).collect();
+    at.sort();
+    at.into_iter().map(|(_, n)| n).collect()
+}
+
+/// 넷 가운데 무엇이 없든, 켠 것만 새로 생기고 있던 요소는 그대로이며, 되돌리면 받은 바이트다.
+#[test]
+fn turning_on_what_the_file_never_had_saves() {
+    let full = hwpx_fixture(1);
+    for missing in [&DRAWN[..1], &DRAWN[1..2], &DRAWN[2..3], &DRAWN[3..], &DRAWN[..]] {
+        let o = without(&full, missing);
+        let n = count_el(&entry(&o, HEADER), "charPr");
+        for (on, set) in [
+            ("underline", (|s| s.underline_type = UnderlineType::Bottom) as fn(&mut CharShape)),
+            ("strikeout", |s| s.strikethrough = true),
+            ("outline", |s| s.outline_type = 1),
+            ("shadow", |s| (s.shadow_type, s.shadow_offset_x) = (1, 10)),
+        ] {
+            let mut e = edited(&o, |c| put_shape(c, set));
+            let (_, out, report) = save(&mut e);
+            assert_eq!(report.header_appended, vec![("charPr".to_string(), 1)]);
+            let x = entry(&out, HEADER);
+            let added = element(&x, "charPr", &n.to_string());
+            let want: Vec<&str> = DRAWN.into_iter().filter(|d| *d == on || !missing.contains(d)).collect();
+            assert_eq!(drawn_in(&added), want, "{missing:?} {on}: {added}");
+            assert_eq!(remove_all(&x, &[added]).replacen(&format!("itemCnt=\"{}\"", n + 1), &format!("itemCnt=\"{n}\""), 1), entry(&o, HEADER));
+        }
+        // 실제 명령: 밑줄 켜기 → 저장 → 되돌리기 → 받은 바이트.
+        let mut e = open(&o);
+        let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+        let on = CharProps { underline: Some(true), ..CharProps::default() };
+        e.apply(&[EditCmd::FormatChars { start: at(0), end: at(2), props: on }], 0).expect("밑줄");
+        let (_, out, _) = save(&mut e);
+        assert_eq!((char_props(&out, 0, 0)["underline"].clone(), char_props(&out, 0, 3)["underline"].clone()), (true.into(), false.into()));
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        assert!(save(&mut e).1 == o, "{missing:?}");
+    }
+}
+
+/// 다른 문서에서 뜬 서식의 꺼진 그림자·밑줄·취소선의 색과 자리는 옮기지 않는다: 그 요소가 없는 문서에 뜻 없는 요소가 생기지 않는다.
+#[test]
+fn a_look_from_another_document_brings_no_hidden_parts() {
+    let mut core = DocumentCore::from_bytes(&format_fixture(false)).expect("열기");
+    put_shape(&mut core, |s| {
+        (s.bold, s.attr) = (true, s.attr | 2);
+        (s.shadow_color, s.shadow_offset_x, s.shadow_offset_y) = (0x00B2_B2B2, 10, 10);
+        (s.underline_color, s.underline_shape, s.strike_color) = (0x0000_00FF, 1, 0x00FF_0000);
+    });
+    core.document_mut().sections[0].raw_stream = None;
+    let source = DocEngine::open(&core.export_hwp_native().expect("내보내기")).expect("열기");
+    let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+    let brush = source.copy_format(&at(0), &at(0)).expect("뜨기").away();
+    for missing in [&DRAWN[..], &[]] {
+        let full = hwpx_fixture(1);
+        let o = if missing.is_empty() { full } else { without(&full, missing) };
+        let mut e = open(&o);
+        e.apply(&[EditCmd::PasteFormat { start: at(0), end: at(LEN as u32), brush: Some(brush.clone()) }], 0).expect("붙이기");
+        let info = &e.core_for_test().document().doc_info;
+        let (new, old) = (info.char_shapes.last().unwrap(), &info.char_shapes[0]);
+        let hidden = |s: &CharShape| (s.shadow_color, s.shadow_offset_x, s.shadow_offset_y, s.underline_color, s.underline_shape, s.strike_color);
+        assert!(new.bold && hidden(new) == hidden(old), "{new:?}");
+        let (_, out, _) = save(&mut e);
+        let x = entry(&out, HEADER);
+        let added = element(&x, "charPr", &count_el(&entry(&o, HEADER), "charPr").to_string());
+        assert_eq!(drawn_in(&added).is_empty(), !missing.is_empty(), "{added}");
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        assert!(save(&mut e).1 == o);
+    }
+}
+
+/// 단위 검사는 병합을 믿지 않는다: 머리를 어긋나게 한 저장본을 막는다.
+#[test]
+fn a_broken_header_does_not_pass_the_unit_check() {
+    let o = without(&hwpx_fixture(1), &DRAWN);
+    let mut e = edited(&o, |c| put_shape(c, |s| s.underline_type = UnderlineType::Bottom));
+    let (snap, out, _) = save(&mut e);
+    let n = count_el(&entry(&o, HEADER), "charPr");
+    let added = element(&entry(&out, HEADER), "charPr", &n.to_string());
+    let line = {
+        let at = added.find("<hh:underline ").expect("밑줄");
+        added[at..at + added[at..].find("/>").unwrap() + 2].to_string()
+    };
+    let first = element(&entry(&out, HEADER), "charPr", "0");
+    let cases: [(&str, String, String); 8] = [
+        ("밑줄이 빠짐", line.clone(), String::new()),
+        ("밑줄의 값", line.clone(), line.replace("BOTTOM", "TOP")),
+        ("켜지 않은 그림자", line.clone(), format!(r##"{line}<hh:shadow type="NONE" color="#000000" offsetX="0" offsetY="0"/>"##)),
+        ("두 번", line.clone(), format!("{line}{line}")),
+        ("자리", added.clone(), added.replace(&line, "").replacen("<hh:fontRef ", &format!("{line}<hh:fontRef "), 1)),
+        ("번호", format!("<hh:charPr id=\"{n}\""), format!("<hh:charPr id=\"{}\"", n + 1)),
+        ("있던 요소", first.clone(), first.replacen("height=\"", "height=\"1", 1)),
+        ("표 밖", "<hh:beginNum page=\"1\"".into(), "<hh:beginNum page=\"2\"".into()),
+    ];
+    for (what, from, to) in cases {
+        let bad = with_entry(&out, HEADER, |h| {
+            assert!(h.contains(&from), "{what}: {from}");
+            h.replacen(&from, &to, 1)
+        });
+        assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Header), "{what}");
+    }
+    // 고친 것이 없는데 머리가 다르다.
+    let mut e = open(&o);
+    e.ensure_base_for_test().expect("기준");
+    let snap = e.export_for_save().expect("내보내기");
+    assert_eq!(verify_units(&snap.base, &out, &snap.r1, &snap.journal), Err(VerifyFailure::Header));
 }

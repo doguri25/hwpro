@@ -262,6 +262,7 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::Tables { what, .. } => return format!("Tables:{what}"),
         VerifyFailure::Structure { .. } => "Structure",
         VerifyFailure::Outside { .. } => "Outside",
+        VerifyFailure::Header => "Header",
         VerifyFailure::Breaks { .. } => "Breaks",
         VerifyFailure::Page { .. } => "Page",
         VerifyFailure::Notes { .. } => "Notes",

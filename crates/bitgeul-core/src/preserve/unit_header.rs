@@ -1,0 +1,310 @@
+//! hwpx 머리(`Contents/header.xml`)의 단위 검사. 병합(`hwpx_header`)을 부르지 않고 O·R0'·R1·병합본의 머리 글만 보고 다시 판단한다.
+//!
+//! - 병합본의 머리에서 글꼴·테두리 배경·글자 모양·문단 모양 표 끝에 늘어난 요소를 빼고 그 표의 수를 되돌리면 O의 머리와 바이트까지
+//!   같다. 수는 늘어난 만큼 늘었다.
+//! - 늘어난 요소마다 R1의 같은 자리에 늘어난 요소가 있고 번호가 같다. 그리고 O의 어느 요소 하나를 두고 보아, 속성과 자식마다 R0'에서
+//!   R1로 바뀌지 않은 것은 O의 것(O에 없으면 없다), 바뀐 것은 R1의 것이다.
+//! - R0'에서 바뀐 자식이 O에 없으면 받지 않는다: rhwp가 채운 기본값과 받은 파일의 뜻이 같은지 모른다. 글자 모양의 밑줄·취소선·
+//!   외곽선·그림자만 받는다(없으면 그리지 않는다는 뜻뿐이다). 그때는 R1의 자식이 통째로 있어야 한다.
+//! - 글자 모양의 자식은 O에서 차례가 맞았으면 병합본에서도 정해진 차례다.
+//! - 늘어난 요소의 이름은 O나 R1에 나오는 이름공간의 것이다.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use super::hwpx::{attr_spans, local, norm_tokens, prefix, root_namespaces, scan_tags, TagKind, Tok};
+
+/// 끝에 늘어날 수 있는 표: (담는 요소, 요소, 수 속성).
+const LISTS: [(&str, &str, &str); 4] = [
+    ("fontface", "font", "fontCnt"),
+    ("borderFills", "borderFill", "itemCnt"),
+    ("charProperties", "charPr", "itemCnt"),
+    ("paraProperties", "paraPr", "itemCnt"),
+];
+
+/// 글자 모양 자식의 차례.
+const CHAR_ORDER: [&str; 15] = [
+    "fontRef", "ratio", "spacing", "relSz", "offset", "italic", "bold", "underline", "strikeout", "outline", "shadow", "emboss",
+    "engrave", "supscript", "subscript",
+];
+
+/// 받은 파일에 없으면 '그리지 않음'인 글자 모양 자식.
+const DRAWN: [&str; 4] = ["underline", "strikeout", "outline", "shadow"];
+
+/// 표 하나: 담는 요소의 이름(글꼴은 언어까지), 수 속성 값의 자리, 요소마다의 자리.
+struct List {
+    key: String,
+    item: &'static str,
+    count: Option<Range<usize>>,
+    items: Vec<Range<usize>>,
+}
+
+/// 문서 차례의 표들.
+fn lists(x: &str) -> Option<Vec<List>> {
+    let mut out: Vec<List> = Vec::new();
+    // 열린 요소마다: 표를 담는 요소면 그 순번, 표의 요소면 시작 자리.
+    let mut open: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+    for t in scan_tags(x).ok()? {
+        let name = local(t.name(x));
+        if t.kind == TagKind::Close {
+            let (_, start) = open.pop()?;
+            if let (Some(start), Some((Some(list), _))) = (start, open.last()) {
+                out.get_mut(*list)?.items.push(start..t.end);
+            }
+            continue;
+        }
+        let parent = open.last().and_then(|(list, _)| *list);
+        let is_item = parent.is_some_and(|l| out.get(l).is_some_and(|l| l.item == name));
+        let list = LISTS.iter().find(|(c, ..)| *c == name).map(|&(c, item, count)| {
+            let spans = attr_spans(x, &t);
+            let value = |k: &str| spans.iter().find(|(n, _)| x.get(n.clone()) == Some(k)).map(|(_, v)| v.clone());
+            let lang = value("lang").and_then(|v| x.get(v)).unwrap_or("");
+            out.push(List { key: format!("{c} {lang}"), item, count: value(count), items: Vec::new() });
+            out.len() - 1
+        });
+        if t.kind == TagKind::Open {
+            open.push((list, is_item.then_some(t.start)));
+        } else if let (true, Some(l)) = (is_item, parent) {
+            out.get_mut(l)?.items.push(t.start..t.end);
+        }
+    }
+    Some(out)
+}
+
+/// 요소 하나(접두어를 뗀 이름, 이름순 속성, 자식, 자기 글).
+#[derive(Debug, Default, PartialEq)]
+struct El {
+    name: String,
+    attrs: BTreeMap<String, String>,
+    kids: Vec<El>,
+    text: String,
+}
+
+fn element(x: &str) -> Option<El> {
+    let mut stack = vec![El::default()];
+    for t in norm_tokens(x).ok()? {
+        match t {
+            Tok::Open(name, attrs) => stack.push(El { name, attrs: attrs.into_iter().collect(), ..El::default() }),
+            Tok::Close(_) => {
+                let done = stack.pop()?;
+                stack.last_mut()?.kids.push(done);
+            }
+            Tok::Text(s) => stack.last_mut()?.text.push_str(&s),
+        }
+    }
+    let mut root = stack.pop().filter(|_| stack.is_empty())?;
+    root.kids.pop().filter(|_| root.kids.is_empty())
+}
+
+impl El {
+    /// 자식마다 (이름, 같은 이름 가운데 순번).
+    fn keyed(&self) -> BTreeMap<(&str, usize), &El> {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        self.kids
+            .iter()
+            .map(|k| {
+                let n = seen.entry(&k.name).or_default();
+                *n += 1;
+                ((k.name.as_str(), *n - 1), k)
+            })
+            .collect()
+    }
+
+    /// 글자 모양이면 아는 자식의 차례가 맞는가.
+    fn in_order(&self) -> bool {
+        let at: Vec<usize> = self.kids.iter().filter_map(|k| CHAR_ORDER.iter().position(|n| *n == k.name)).collect();
+        self.name != "charPr" || at.is_sorted()
+    }
+}
+
+/// 있어야 할 자식.
+enum Want<'a> {
+    Same(&'a El),
+    Grown(&'a El, &'a El, &'a El),
+}
+
+/// `x`는 O 요소 `o`에 R0' `b` → R1 `n`의 차이만 입힌 것인가. `root`는 표의 요소인가(번호는 따로 본다).
+fn grown(o: &El, b: &El, n: &El, x: &El, root: bool) -> bool {
+    if o.name != b.name || b.name != n.name || n.name != x.name || b.text != n.text || x.text != o.text {
+        return false;
+    }
+    let names: BTreeSet<&String> = [o, b, n, x].iter().flat_map(|e| e.attrs.keys()).filter(|k| !(root && *k == "id")).collect();
+    let attr_ok = |k: &String| {
+        let from = if b.attrs.get(k) == n.attrs.get(k) { o } else { n };
+        x.attrs.get(k) == from.attrs.get(k)
+    };
+    if !names.into_iter().all(attr_ok) {
+        return false;
+    }
+    let (ok, bk, nk) = (o.keyed(), b.keyed(), n.keyed());
+    let keys: BTreeSet<_> = ok.keys().chain(bk.keys()).chain(nk.keys()).copied().collect();
+    let mut want: BTreeMap<&str, Vec<Want<'_>>> = BTreeMap::new();
+    for key in keys {
+        let one = match (ok.get(&key), bk.get(&key), nk.get(&key)) {
+            (Some(o), Some(b), Some(n)) => Want::Grown(o, b, n),
+            (Some(o), None, None) => Want::Same(o),
+            (None, None, Some(n)) => Want::Same(n),
+            (None, Some(b), Some(n)) if b == n => continue,
+            (None, Some(_), Some(n)) if root && o.name == "charPr" && DRAWN.contains(&key.0) => Want::Same(n),
+            (_, Some(_), None) => continue,
+            _ => return false,
+        };
+        want.entry(key.0).or_default().push(one);
+    }
+    let have = x.keyed();
+    have.len() == want.values().map(Vec::len).sum::<usize>()
+        && want.iter().all(|(name, all)| {
+            all.iter().enumerate().all(|(i, w)| {
+                have.get(&(*name, i)).is_some_and(|x| match w {
+                    Want::Same(e) => e == x,
+                    Want::Grown(o, b, n) => grown(o, b, n, x, false),
+                })
+            })
+        })
+        && (x.in_order() || !o.in_order())
+}
+
+/// 글 안 요소들의 (이름공간, 이름). 뿌리의 선언 `ns`로 푼다. 요소가 이름공간을 새로 선언하면 `None`.
+fn names<'a>(x: &'a str, ns: &'a BTreeMap<String, String>, inside: bool) -> Option<BTreeSet<(&'a str, &'a str)>> {
+    let mut out = BTreeSet::new();
+    for t in scan_tags(x).ok()? {
+        let name = t.name(x);
+        let uri = match prefix(name) {
+            Some(p) => ns.get(p)?.as_str(),
+            None => "",
+        };
+        if inside && attr_spans(x, &t).iter().any(|(n, _)| x.get(n.clone()).is_none_or(|n| n.starts_with("xmlns"))) {
+            return None;
+        }
+        out.insert((uri, local(name)));
+    }
+    Some(out)
+}
+
+/// 병합본의 머리 `x`가 규칙을 지키는가(모듈 주석). `r0`·`r1`은 rhwp가 쓴 고치기 전과 뒤의 머리.
+pub(super) fn header_ok(o: &str, r0: &str, r1: &str, x: &str) -> bool {
+    x == o || check(o, r0, r1, x).unwrap_or(false)
+}
+
+fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
+    let (lo, lb, ln, lx) = (lists(o)?, lists(r0)?, lists(r1)?, lists(x)?);
+    let keys = |l: &[List]| l.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
+    if keys(&lo) != keys(&lx) || keys(&lb) != keys(&lo) || keys(&ln) != keys(&lo) {
+        return Some(false);
+    }
+    let (o_ns, r_ns, x_ns) = (root_namespaces(o).ok()?, root_namespaces(r1).ok()?, root_namespaces(x).ok()?);
+    let mut known = names(o, &o_ns, false)?;
+    known.extend(names(r1, &r_ns, false)?);
+    // O로 되돌릴 고침(뒤에서부터 입힌다).
+    let mut back: Vec<(Range<usize>, &str)> = Vec::new();
+    for (((o_list, b_list), n_list), x_list) in lo.iter().zip(&lb).zip(&ln).zip(&lx) {
+        let had = o_list.items.len();
+        let extra = x_list.items.get(had..)?;
+        if extra.is_empty() {
+            continue;
+        }
+        if b_list.items.len() != had {
+            return Some(false);
+        }
+        if let (Some(c), Some(d)) = (&o_list.count, &x_list.count) {
+            let value = |x: &str, r: &Range<usize>| x.get(r.clone())?.parse::<usize>().ok();
+            if value(x, d)? != value(o, c)? + extra.len() {
+                return Some(false);
+            }
+            back.push((d.clone(), o.get(c.clone())?));
+        }
+        let part = |x: &str, all: &[Range<usize>]| all.iter().map(|r| element(x.get(r.clone())?)).collect::<Option<Vec<El>>>();
+        let bases: Vec<(El, El)> = part(o, &o_list.items)?.into_iter().zip(part(r0, &b_list.items)?).collect();
+        for (i, r) in extra.iter().enumerate() {
+            let text = x.get(r.clone())?;
+            let (new, asked) = (element(text)?, element(r1.get(n_list.items.get(had + i)?.clone())?)?);
+            if new.attrs.get("id") != asked.attrs.get("id")
+                || !names(text, &x_ns, true)?.is_subset(&known)
+                || !bases.iter().any(|(o, b)| grown(o, b, &asked, &new, true))
+            {
+                return Some(false);
+            }
+            back.push((r.clone(), ""));
+        }
+    }
+    back.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut bare = x.to_string();
+    for (r, s) in back {
+        bare.replace_range(r, s);
+    }
+    Some(bare == o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NS: &str = r#"xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head""#;
+    /// 받은 파일: 밑줄·그림자가 없다. `x`는 rhwp가 모르는 속성, `ext`는 모르는 자식.
+    const O0: &str = r#"<hh:charPr id="0" height="1000" shadeColor="none" x="1"><hh:fontRef hangul="0"/><hh:ext/></hh:charPr>"#;
+    const B0: &str = r##"<hh:charPr id="0" height="1000" shadeColor="#FFFFFFFF"><hh:fontRef hangul="0"/><hh:underline type="NONE" color="#000000"/><hh:shadow type="NONE" color="#000000"/></hh:charPr>"##;
+    const N1: &str = r##"<hh:charPr id="1" height="1000" shadeColor="#FFFFFFFF"><hh:fontRef hangul="0"/><hh:bold/><hh:underline type="BOTTOM" color="#000000"/><hh:shadow type="NONE" color="#000000"/></hh:charPr>"##;
+    const X1: &str = r##"<hh:charPr id="1" height="1000" shadeColor="none" x="1"><hh:fontRef hangul="0"/><hh:bold/><hh:underline type="BOTTOM" color="#000000"/><hh:ext/></hh:charPr>"##;
+
+    fn head(items: &[&str]) -> String {
+        format!(
+            r#"<?xml version="1.0"?><hh:head {NS}><hh:refList><hh:charProperties itemCnt="{}">{}</hh:charProperties></hh:refList><hh:tail/></hh:head>"#,
+            items.len(),
+            items.concat()
+        )
+    }
+
+    fn ok(x: &str) -> bool {
+        header_ok(&head(&[O0]), &head(&[B0]), &head(&[B0, N1]), x)
+    }
+
+    #[test]
+    fn what_was_not_changed_stays_and_what_was_changed_is_new() {
+        assert!(ok(&head(&[O0])), "덧붙이지 않은 것");
+        assert!(ok(&head(&[O0, X1])));
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        let swap = |a: &str, b: &str| {
+            assert!(X1.contains(a), "{a}");
+            head(&[O0, &X1.replace(a, b)])
+        };
+        let good = head(&[O0, X1]);
+        for (what, x) in [
+            ("바뀌지 않은 속성", swap("shadeColor=\"none\"", "shadeColor=\"#FFFFFFFF\"")),
+            ("모르는 속성이 빠짐", swap(" x=\"1\"", "")),
+            ("모르는 자식이 빠짐", swap("<hh:ext/>", "")),
+            ("바뀐 자식이 빠짐", swap(r##"<hh:underline type="BOTTOM" color="#000000"/>"##, "")),
+            ("바뀐 자식의 값", swap("BOTTOM", "TOP")),
+            ("바뀌지 않은 자식이 생김", swap("<hh:ext/>", r##"<hh:shadow type="NONE" color="#000000"/><hh:ext/>"##)),
+            ("없던 자식", swap("<hh:bold/>", "<hh:bold/><hh:italic/>")),
+            ("차례", head(&[O0, r##"<hh:charPr id="1" height="1000" shadeColor="none" x="1"><hh:fontRef hangul="0"/><hh:underline type="BOTTOM" color="#000000"/><hh:bold/><hh:ext/></hh:charPr>"##])),
+            ("번호", swap("id=\"1\"", "id=\"2\"")),
+            ("글", swap("<hh:bold/>", "<hh:bold/>글")),
+            ("이름공간", swap("<hh:bold/>", "<hq:bold/>")),
+            ("이름공간 선언", swap("<hh:bold/>", "<hh:bold xmlns:q=\"u\"/>")),
+            ("있던 요소", good.replacen("height=\"1000\"", "height=\"1100\"", 1)),
+            ("표 밖", good.replace("<hh:tail/>", "<hh:tail a=\"1\"/>")),
+            ("표 사이 빈칸", good.replace("</hh:charPr><hh:charPr", "</hh:charPr> <hh:charPr")),
+            ("수", good.replace("itemCnt=\"2\"", "itemCnt=\"3\"")),
+            ("R1에 없는 요소", head(&[O0, X1, &X1.replace("id=\"1\"", "id=\"2\"")])),
+        ] {
+            assert!(!ok(&x), "{what}");
+        }
+        // 고치지 않았는데 늘었다.
+        assert!(!header_ok(&head(&[O0]), &head(&[B0]), &head(&[B0]), &good));
+    }
+
+    /// 받은 파일에 없는 자식이라도 그리기 자식이 아니면(장평, 글꼴) 새로 만들지 않는다.
+    #[test]
+    fn a_missing_child_with_a_real_default_is_not_invented() {
+        let b = B0.replace("<hh:underline", r#"<hh:ratio hangul="100"/><hh:underline"#);
+        let n = N1.replace("<hh:bold/>", r#"<hh:ratio hangul="90"/><hh:bold/>"#);
+        let x = X1.replace("<hh:bold/>", r#"<hh:ratio hangul="90"/><hh:bold/>"#);
+        assert!(!header_ok(&head(&[O0]), &head(&[&b]), &head(&[&b, &n]), &head(&[O0, &x])));
+        // 바뀌지 않았으면 O처럼 없는 채로 둔다.
+        let n = N1.replace("<hh:bold/>", r#"<hh:ratio hangul="100"/><hh:bold/>"#);
+        assert!(header_ok(&head(&[O0]), &head(&[&b]), &head(&[&b, &n]), &head(&[O0, X1])));
+    }
+}

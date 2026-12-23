@@ -8,7 +8,9 @@
 //! 2. 덧붙은 요소마다 R0' 같은 표에서 가장 가까운 요소(속성·자식 차이가 가장 적은 것, 같으면 앞의 것)를 기준으로 고른다.
 //!    O의 같은 자리 요소 글을 복사하고, 기준→R1 사이 바뀐 것(속성, 같은 길의 자식 속성, 더하거나 빠진 자식)만 고치고
 //!    `id`를 새 것으로 둔다. rhwp가 O와 다르게 쓰는 표현(`shadeColor="none"` → `#FFFFFFFF` 등)은 그래서 O 것이 남는다.
-//!    자식의 길은 (이름, 같은 이름 가운데 순번)이다. 바뀐 자식이 O 요소에 없으면 거절한다.
+//!    자식의 길은 (이름, 같은 이름 가운데 순번)이다. 바뀐 자식이 O 요소에 없으면 거절한다. 글자 모양의 밑줄·취소선·외곽선·
+//!    그림자(`DRAWN`)만은 R1의 자식을 통째로 제 차례에 끼운다: 한/글은 그리지 않는 것을 아예 적지 않기도 하고, 없다는 것은
+//!    그리지 않는다는 뜻뿐이다. 다른 자식(장평, 여백 따위)은 rhwp가 채운 기본값이 받은 파일의 뜻과 같은지 모르므로 만들지 않는다.
 //! 3. O 머리 글에서 그 표 마지막 요소 바로 뒤에 끼우고 수 속성을 올린다. R1 조각의 접두어는 O의 같은 URI 접두어로 바꾼다.
 //!    나머지 바이트는 O 그대로다.
 //! 4. 덧붙은 요소 가운데 R1이 쓰는 마지막 것까지만 넣는다(뒤에서 이어져 쓰이지 않는 것은 뺀다). 가운데 쓰이지 않는
@@ -45,6 +47,9 @@ const FONT_LANGS: &[(&str, &str)] = &[
     ("symbol", "SYMBOL"),
     ("user", "USER"),
 ];
+
+/// 글자 모양(`charPr`)의 자식 가운데 O에 없어도 새로 끼울 수 있는 것.
+const DRAWN: &[&str] = &["underline", "strikeout", "outline", "shadow"];
 
 /// 까닭 글이 붙은 거절.
 pub type Why = String;
@@ -400,6 +405,34 @@ impl Differ<'_, '_> {
         self.edits.is_some()
     }
 
+    /// R1의 자식 `nk[pos]`를 O 요소 `oi`에 제 차례(R1에서 앞선 자식의 바로 뒤, 없으면 뒤따르는 자식의 앞)로 끼운다. `ok`는 O에
+    /// 있는 자식, `after`는 앞선 자식의 끝. O의 자식이 R1과 차례가 다르면 끼울 자리를 모르므로 거절한다.
+    fn plant(
+        &mut self,
+        oi: usize,
+        nk: &[((&str, usize), usize)],
+        pos: usize,
+        ok: &BTreeMap<(&str, usize), usize>,
+        after: Option<usize>,
+    ) -> Result<(), Why> {
+        let o = self.o;
+        let ((name, _), nc) = nk.get(pos).ok_or("자식 자리")?;
+        if DRAWN.contains(name) && !nk.iter().filter_map(|(k, _)| ok.get(k)).is_sorted() {
+            return Err(format!("자식 차례({name})"));
+        }
+        let at = match after {
+            Some(e) => e,
+            None => match nk.iter().skip(pos + 1).find_map(|(k, _)| ok.get(k)) {
+                Some(&c) => o.el(c).tag.start,
+                None if !o.empty_form(oi) => o.el(oi).tag.end,
+                None => return Err(format!("{} 빈 꼴 요소에 자식", o.name(oi))),
+            },
+        };
+        let frag = fix_fragment(self.n.text(*nc), self.pmap)?;
+        self.push(at..at, frag);
+        Ok(())
+    }
+
     /// 차이 수. 고치는 중이면 O 요소 `oi`에 입힌다(`oi`가 없는데 차이가 있으면 거절).
     fn diff(&mut self, bi: usize, ni: usize, oi: Option<usize>, root: bool) -> Result<usize, Why> {
         let (b, n, o) = (self.b, self.n, self.o);
@@ -456,11 +489,16 @@ impl Differ<'_, '_> {
                 Some(&bc) => {
                     let oc = ok.get(key).copied();
                     let c = if oc.is_none() && self.applying() {
-                        // O에 없는 자식: 차이가 없어야 한다.
+                        // O에 없는 자식: 차이가 없거나, 글자 모양의 그리기 자식이어야 한다.
                         let mut probe = Differ { b, n, o, pmap: self.pmap, edits: None };
                         let c = probe.diff(bc, *nc, None, false)?;
                         if c > 0 {
-                            return Err(format!("자식 모양({})", key.0));
+                            match oi {
+                                Some(oi) if root && n.name(ni) == "charPr" && DRAWN.contains(&key.0) => {
+                                    self.plant(oi, &nk, pos, &ok, last_o_end)?;
+                                }
+                                _ => return Err(format!("자식 모양({})", key.0)),
+                            }
                         }
                         c
                     } else {
@@ -476,20 +514,7 @@ impl Differ<'_, '_> {
                     if !self.applying() {
                         continue;
                     }
-                    let oi = oi.ok_or("자식 모양")?;
-                    let at = match last_o_end {
-                        Some(e) => e,
-                        None => {
-                            let next = nk.iter().skip(pos + 1).find_map(|(k, _)| bk.get(k).and(ok.get(k)).copied());
-                            match next {
-                                Some(c) => o.el(c).tag.start,
-                                None if !o.empty_form(oi) => o.el(oi).tag.end,
-                                None => return Err(format!("{} 빈 꼴 요소에 자식", o.name(oi))),
-                            }
-                        }
-                    };
-                    let frag = fix_fragment(n.text(*nc), self.pmap)?;
-                    self.push(at..at, frag);
+                    self.plant(oi.ok_or("자식 모양")?, &nk, pos, &ok, last_o_end)?;
                 }
             }
         }
@@ -779,6 +804,50 @@ mod tests {
         let o = head(NS, &chars(&[r#"<hh:charPr id="0" height="1000" shadeColor="none"></hh:charPr>"#]));
         let r1 = head(NS, &chars(&[R0, &R1.replace(r#"<hh:fontRef hangul="0"/>"#, r#"<hh:fontRef hangul="1"/>"#)]));
         assert!(augment_header(&o, &r0, &r1, &used("charPr", &["1"]), ALLOW).unwrap_err().contains("자식 모양"));
+    }
+
+    /// 받은 파일의 글자 모양에 그리기 자식이 없으면, 켠 것만 정해진 차례로 끼운다.
+    #[test]
+    fn a_missing_drawn_child_is_planted_in_order() {
+        const KIDS: [(&str, &str, &str); 4] = [
+            ("underline", r#"<hh:underline type="NONE"/>"#, r#"<hh:underline type="BOTTOM"/>"#),
+            ("strikeout", r#"<hh:strikeout shape="NONE"/>"#, r#"<hh:strikeout shape="SOLID"/>"#),
+            ("outline", r#"<hh:outline type="NONE"/>"#, r#"<hh:outline type="SOLID"/>"#),
+            ("shadow", r#"<hh:shadow type="NONE"/>"#, r#"<hh:shadow type="DROP"/>"#),
+        ];
+        let shape = |id: u32, bold: &str, on: &[usize], all: bool, tail: &str| {
+            let kids: String = KIDS.iter().enumerate().filter(|(i, _)| all || on.contains(i)).map(|(i, k)| if on.contains(&i) { k.2 } else { k.1 }).collect();
+            format!(r#"<hh:charPr id="{id}"><hh:fontRef hangul="0"/>{bold}{kids}{tail}</hh:charPr>"#)
+        };
+        let one = |o0: &str, r0: &str, r1: &str| {
+            augment_header(&head(NS, &chars(&[o0])), &head(NS, &chars(&[r0])), &head(NS, &chars(&[r0, r1])), &used("charPr", &["1"]), ALLOW)
+        };
+        let cases: Vec<Vec<usize>> = (0..4).map(|i| vec![i]).chain([vec![0, 3], vec![0, 1, 2, 3]]).collect();
+        for on in &cases {
+            for bold in ["", "<hh:bold/>"] {
+                for tail in ["", "<hh:supscript/>"] {
+                    let a = one(&shape(0, "", &[], false, tail), &shape(0, "", &[], true, tail), &shape(1, bold, on, true, tail)).unwrap();
+                    assert_eq!(a.header, head(NS, &chars(&[&shape(0, "", &[], false, tail), &shape(1, bold, on, false, tail)])), "{on:?}");
+                }
+            }
+        }
+        // 일부만 있는 문서: 있는 것은 고치고 없는 것은 그 사이에 끼운다.
+        let o0 = r#"<hh:charPr id="0"><hh:fontRef hangul="0"/><hh:underline type="NONE" o="1"/><hh:shadow type="NONE" o="1"/></hh:charPr>"#;
+        let a = one(o0, &shape(0, "", &[], true, ""), &shape(1, "", &[0, 1], true, "")).unwrap();
+        let want = r#"<hh:charPr id="1"><hh:fontRef hangul="0"/><hh:underline type="BOTTOM" o="1"/><hh:strikeout shape="SOLID"/><hh:shadow type="NONE" o="1"/></hh:charPr>"#;
+        assert_eq!(a.header, head(NS, &chars(&[o0, want])));
+        // 자식 차례가 다른 문서에는 끼울 자리를 모른다.
+        let o0 = r#"<hh:charPr id="0"><hh:shadow type="NONE"/><hh:fontRef hangul="0"/></hh:charPr>"#;
+        assert!(one(o0, &shape(0, "", &[], true, ""), &shape(1, "", &[0], true, "")).unwrap_err().contains("자식 차례"));
+        // 글자 모양이 아닌 요소와 다른 자식은 그대로 거절한다.
+        let paras = |items: &[&str]| head(NS, &format!(r#"<hh:paraProperties itemCnt="{}">{}</hh:paraProperties>"#, items.len(), items.concat()));
+        for (name, off, on) in [("margin", "0", "5"), ("underline", "NONE", "BOTTOM")] {
+            let p = |id: u32, kid: &str| format!(r#"<hh:paraPr id="{id}"><hh:align a="1"/>{kid}</hh:paraPr>"#);
+            let kid = |v: &str| format!(r#"<hh:{name} type="{v}"/>"#);
+            let (r0, r1) = (paras(&[&p(0, &kid(off))]), paras(&[&p(0, &kid(off)), &p(1, &kid(on))]));
+            let got = augment_header(&paras(&[&p(0, "")]), &r0, &r1, &used("paraPr", &["1"]), ALLOW);
+            assert!(got.unwrap_err().contains("자식 모양"), "{name}");
+        }
     }
 
     fn faces(langs: &[(&str, &[&str])]) -> String {

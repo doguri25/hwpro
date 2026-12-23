@@ -1,5 +1,6 @@
 //! 서식 옮기기 관문: hwp·hwpx 표본에서 본문·칸·빈 문단에 다른 자리의 서식을 입혀 제품 저장 길로 저장해 보고, 되돌려 받은 바이트와
-//! 견준다. 앞 문서에서 뜬 서식도 입혀 본다.
+//! 견준다. 앞 문서에서 뜬 서식과, 밑줄·취소선·외곽선·그림자를 모두 켠 서식도 입혀 보고, 밑줄도 켜 본다(hwpx 머리에 없는 요소가
+//! 새로 생기는 경우).
 //!
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test brush_gate -- --ignored --nocapture`
 //!
@@ -7,14 +8,14 @@
 //! `BITGEUL_CORPUS_DOC_SECS`(기본 120), `BITGEUL_FORMAT_MAX_PAGES`(기본 0 = 없음), `BITGEUL_GATE_FORMATS`(기본 `hwp,hwpx`).
 //! 남의 문서이므로 형식과 순번, 숫자만 찍는다. 저장본은 메모리에서만 다룬다.
 //!
-//! 기준(어기면 실패): ① 같은 문서에서는 대상의 글자·문단 모양 번호가 본보기와 같고 모양 표가 늘지 않는다. ② 다른 문서에서는 언어마다
+//! 기준(어기면 실패, 거절은 값 명령도 저장되지 않는 문서만 받는다): ① 같은 문서에서는 대상의 글자·문단 모양 번호가 본보기와 같고 모양 표가 늘지 않는다. ② 다른 문서에서는 언어마다
 //! 그 문서에 있는 글꼴이면 본보기의 이름, 없으면 대상의 이름이다. ③ 저장이 거절되면 같은 자리의 `FormatChars`·`FormatParas`도 거절된다
 //! (본디 저장하지 못하는 문서). ④ 되돌린 저장본은 받은 바이트와 같다. ⑤ 패닉이 없다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
 use bitgeul_core::engine::{Brush, DocEngine};
@@ -23,6 +24,7 @@ use bitgeul_core::protocol::{Align, CellStep, CharProps, DocFormat, EditCmd, Par
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::UnderlineType;
 use rhwp::DocumentCore;
 
 fn env_usize(name: &str) -> Option<usize> {
@@ -139,6 +141,20 @@ impl Out {
 
 /// 저장하고, 안 되면 같은 자리에 값 명령을 준 것도 안 되는지 본다. 되돌린 저장본도 견준다. `steps`는 되돌릴 수.
 fn check_save(e: &mut DocEngine, o: &[u8], what: &str, at: &[TextPos], steps: usize, out: &mut Out) {
+    try_save(e, o, what, at, out);
+    for _ in 0..steps {
+        if !matches!(e.undo(0), Ok(Some(_))) {
+            return out.bad.push(format!("{what} 되돌리기 안 됨"));
+        }
+    }
+    match save(e) {
+        Ok(b) if b == o => out.add(format!("{what} 되돌림 같음")),
+        Ok(_) => out.bad.push(format!("{what} 되돌린 저장본이 다름")),
+        Err(w) => out.add(format!("{what} 되돌린 저장 거절 {w}")),
+    }
+}
+
+fn try_save(e: &mut DocEngine, o: &[u8], what: &str, at: &[TextPos], out: &mut Out) {
     match save(e) {
         Ok(_) => out.add(format!("{what} 저장")),
         Err(why) => {
@@ -159,16 +175,28 @@ fn check_save(e: &mut DocEngine, o: &[u8], what: &str, at: &[TextPos], steps: us
             }
         }
     }
-    for _ in 0..steps {
-        if !matches!(e.undo(0), Ok(Some(_))) {
-            return out.bad.push(format!("{what} 되돌리기 안 됨"));
-        }
-    }
-    match save(e) {
-        Ok(b) if b == o => out.add(format!("{what} 되돌림 같음")),
-        Ok(_) => out.bad.push(format!("{what} 되돌린 저장본이 다름")),
-        Err(w) => out.add(format!("{what} 되돌린 저장 거절 {w}")),
-    }
+}
+
+/// 밑줄·취소선·외곽선·그림자를 모두 켠 본보기(시험 문서에서 뜬다).
+fn decorated() -> &'static Brush {
+    static ONE: OnceLock<Brush> = OnceLock::new();
+    ONE.get_or_init(|| {
+        let mut core = DocumentCore::from_bytes(&bitgeul_core::testkit::format_fixture_with(true, true)).expect("열기");
+        let doc = core.document_mut();
+        let mut c = doc.doc_info.char_shapes[0].clone();
+        c.raw_data = None;
+        (c.underline_type, c.underline_shape, c.underline_color) = (UnderlineType::Bottom, 1, 0x0000_00FF);
+        (c.strikethrough, c.strike_shape, c.strike_color) = (true, 0, 0x00FF_0000);
+        (c.outline_type, c.shadow_type, c.shadow_color) = (1, 1, 0x00C0_C0C0);
+        (c.shadow_offset_x, c.shadow_offset_y) = (10, 10);
+        doc.doc_info.char_shapes.push(c);
+        let id = doc.doc_info.char_shapes.len() as u32 - 1;
+        let p = &mut doc.sections[0].paragraphs[1];
+        p.apply_char_shape_range(0, p.text.chars().count(), id);
+        let e = DocEngine::open(&core.export_hwpx_native().expect("내보내기")).expect("열기");
+        let at = TextPos { section: 0, para: 1, offset: 0, cell: vec![] };
+        e.copy_format(&at, &at).expect("뜨기").away()
+    })
 }
 
 type Kept = (Brush, [Option<String>; 7]);
@@ -255,6 +283,27 @@ fn run_doc(o: &[u8], before: Option<&Kept>, max_pages: usize) -> (Out, Option<Ke
                 check_save(&mut e, o, "다른 문서", std::slice::from_ref(at), steps, &mut out);
             }
             Err(x) => out.bad.push(format!("다른 문서: 거절 {:?}", x.code)),
+        }
+    }
+    // hwpx 머리의 글자 모양에 없는 요소(밑줄, 취소선, 외곽선, 그림자)가 생기는 것.
+    if let Some(at) = text.first() {
+        let end = to_end(e.core_for_test(), at);
+        let on = CharProps { underline: Some(true), ..Default::default() };
+        let under = EditCmd::FormatChars { start: at.clone(), end: end.clone(), props: on };
+        let whole = EditCmd::PasteFormat { start: at.clone(), end, brush: Some(decorated().clone()) };
+        for (what, cmd) in [("밑줄 켜기", under), ("꾸민 서식", whole)] {
+            let rev = e.revision();
+            match e.apply(&[cmd], 0) {
+                Ok(r) if r.revision == rev => out.add(format!("{what} 이미 그렇다")),
+                Ok(_) if what == "꾸민 서식" => check_save(&mut e, o, what, std::slice::from_ref(at), 1, &mut out),
+                Ok(_) => {
+                    try_save(&mut e, o, what, std::slice::from_ref(at), &mut out);
+                    if !matches!(e.undo(0), Ok(Some(_))) {
+                        out.bad.push(format!("{what} 되돌리기 안 됨"));
+                    }
+                }
+                Err(x) => out.bad.push(format!("{what}: 거절 {:?}", x.code)),
+            }
         }
     }
     (out, Some(kept))
