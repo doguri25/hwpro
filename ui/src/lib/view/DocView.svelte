@@ -363,6 +363,10 @@
     pictures = ps;
     const ts = new TableSession(be, docId);
     tables = ts;
+    s.onShift = (shift) => {
+      ps.shift(shift);
+      ts.shift(shift);
+    };
     // 처음 커서는 문서 처음. 세션 상태를 읽으므로 이 효과가 그것에 매이지 않게 한다.
     untrack(() => s.dispatch({ kind: 'move', motion: 'docStart', extend: false }));
     return () => {

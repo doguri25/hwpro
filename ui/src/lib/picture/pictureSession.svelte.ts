@@ -1,5 +1,6 @@
 // 탭마다 하나씩 두는 그림 고르기 상태: 보이는 쪽의 그림 목록, 골라진 그림, 끌기.
 // 화면 부품·앱에 기대지 않는다(백엔드·문서만 받고, 고침은 부르는 쪽이 넘겨 주는 편집 세션으로 보낸다).
+import { shiftRef, type Shift } from '../edit/follow';
 import { BackendError } from '../backend';
 import type { Rect } from '../chrome/contextTool';
 import type { EditorSession } from '../edit/editor.svelte';
@@ -138,6 +139,22 @@ export class PictureSession {
     this.cancelDrag();
     this.ref = at;
     this.selected = at ? this.findItem(at) : null;
+  }
+
+  /** 그림이 들어오거나 지워져 순번이 밀렸다. 목록이 다시 오기 전에 고른 자리와 아는 항목을 맞춘다. 끄는 중이면 버린다. */
+  shift(shift: Shift): void {
+    this.cancelDrag();
+    // 밀리기 전에 물은 답은 버린다(바뀐 수정 번호로 다시 묻는다).
+    this.gen++;
+    this.asking.clear();
+    const move = (it: PicItem): PicItem[] => {
+      const at = shiftRef(it.at, shift);
+      return at ? [{ ...it, at }] : [];
+    };
+    this.items = new Map([...this.items].map(([page, list]) => [page, list.flatMap(move)]));
+    if (!this.ref) return;
+    this.ref = shiftRef(this.ref, shift);
+    this.selected = this.ref && this.selected ? (move(this.selected)[0] ?? null) : null;
   }
 
   /**

@@ -16,17 +16,37 @@ export interface PictureEditor {
   applyBatch(cmds: EditCmd[]): Promise<EditResult | null>;
 }
 
+/** 넣을 것 하나: 앱이 이미 올린 그림, 또는 바꾸기를 마쳐 올리기만 남은 것. */
+export type Ready = PicInfo | { name: string; blob: Blob };
+
+/** 올리기. 그만뒀으면 null. */
+export type Upload = (blob: Blob) => Promise<PicInfo | null>;
+
+export const uploader =
+  (backend: Backend, docId: DocId): Upload =>
+  async (blob) =>
+    backend.picPut(docId, await blobBytes(blob));
+
 /**
- * 올린 그림들을 at에 차례로 넣는다. 같은 `at`에 넣으면 rhwp가 앞 그림 뒤에 끼워 놓은 차례가 유지된다.
+ * 그림들을 at에 차례로 넣는다. 같은 `at`에 넣으면 rhwp가 앞 그림 뒤에 끼워 놓은 차례가 유지된다.
+ * 올리기는 넣기 바로 앞에서 한 장씩 한다: 그림 표는 아직 넣지 않은 것을 몇 개만 남기므로 미리 올려 두면 밀려난다.
  * 하나가 실패하면 거기서 멈추고, 그 그림과 남은 것을 실패로 센다(앞의 것은 남는다).
  * 고침 거절의 글은 EditorSession이 `onRejected`로 이미 알렸으므로 여기서는 빈 글이다.
  */
-export async function insertPictures(ed: PictureEditor, at: TextPos, infos: PicInfo[]): Promise<InsertOutcome> {
+export async function insertPictures(ed: PictureEditor, at: TextPos, items: Ready[], upload?: Upload): Promise<InsertOutcome> {
   const out: InsertOutcome = { inserted: [], failed: [] };
-  for (let i = 0; i < infos.length; i++) {
-    const r = await ed.applyBatch([{ kind: 'InsertPicture', at, name: infos[i].name, width: null, height: null, placement: 'inline' }]);
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    let info: PicInfo | null = null;
+    let message = '';
+    try {
+      info = 'blob' in item ? ((await upload?.(item.blob)) ?? null) : item;
+    } catch (e) {
+      message = failText(e);
+    }
+    const r = info && (await ed.applyBatch([{ kind: 'InsertPicture', at, name: info.name, width: null, height: null, placement: 'inline' }]));
     if (!r) {
-      for (const rest of infos.slice(i)) out.failed.push({ name: rest.name, message: '' });
+      items.slice(i).forEach((rest, n) => out.failed.push({ name: rest.name, message: n === 0 ? message : '' }));
       return out;
     }
     if (r.picture) out.inserted.push(r.picture);
@@ -41,9 +61,9 @@ function failText(e: unknown): string {
 /** 사진 하나를 바꾸는 데 기다리는 한도. */
 const CONVERT_MAX_MS = 30_000;
 
-/** 올린 그림들과 실패. */
+/** 넣을 것과 실패. */
 export interface Prepared {
-  infos: PicInfo[];
+  items: Ready[];
   failed: InsertOutcome['failed'];
 }
 
@@ -52,11 +72,11 @@ function inTime<T>(p: Promise<T>, late: T): Promise<T> {
   return Promise.race([p, new Promise<T>((r) => (timer = setTimeout(() => r(late), CONVERT_MAX_MS)))]).finally(() => clearTimeout(timer));
 }
 
-/** 파일들을 바꾸고 올린다. 실패하면 거기서 멈추고 남은 것을 실패로 센다. */
-export async function prepareFiles(backend: Backend, docId: DocId, files: File[], onConvert?: () => void): Promise<Prepared> {
-  const infos: PicInfo[] = [];
+/** 파일들을 바꾼다(올리지 않는다). 실패하면 거기서 멈추고 남은 것을 실패로 센다. `stop()`이 참이면 더 바꾸지 않는다. */
+export async function prepareFiles(files: File[], onConvert?: () => void, stop?: () => boolean): Promise<Prepared> {
+  const items: Ready[] = [];
   const failed: InsertOutcome['failed'] = [];
-  for (let i = 0; i < files.length; i++) {
+  for (let i = 0; i < files.length && !stop?.(); i++) {
     const f = files[i];
     let message: string | null = null;
     // 바꿔 넣는 형식은 원본이 커도 바꾼 뒤에 작아질 수 있다. 나머지는 읽기 전에 거른다.
@@ -68,7 +88,7 @@ export async function prepareFiles(backend: Backend, docId: DocId, files: File[]
         const ready = await inTime(preparePicture(f, undefined, onConvert), { error: PICTURE_SLOW_TEXT });
         if ('error' in ready) message = ready.error;
         else if (tooLarge(ready.blob)) message = PICTURE_TOO_LARGE_TEXT;
-        else infos.push(await backend.picPut(docId, await blobBytes(ready.blob)));
+        else items.push({ name: f.name, blob: ready.blob });
       } catch (e) {
         message = failText(e);
       }
@@ -79,13 +99,13 @@ export async function prepareFiles(backend: Backend, docId: DocId, files: File[]
       break;
     }
   }
-  return { infos, failed };
+  return { items, failed };
 }
 
 /** 파일들을 올리고 넣는다. */
 export async function insertFiles(backend: Backend, ed: PictureEditor, docId: DocId, at: TextPos, files: File[]): Promise<InsertOutcome> {
-  const { infos, failed } = await prepareFiles(backend, docId, files);
-  const out = await insertPictures(ed, at, infos);
+  const { items, failed } = await prepareFiles(files);
+  const out = await insertPictures(ed, at, items, uploader(backend, docId));
   out.failed.push(...failed);
   return out;
 }

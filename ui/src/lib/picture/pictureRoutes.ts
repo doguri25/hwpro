@@ -5,7 +5,7 @@ import { parseCommand } from '../chrome/commands';
 import { refusedIn } from '../edit/zoneText';
 import type { PicturesDropped } from '../native';
 import { NOT_EDITABLE_TEXT, type Backend, type CaretZone, type DocId, type DocStatus, type ErrorCode, type NewDocFormat, type PicPutResult, type TextPos } from '../protocol';
-import { insertFiles, insertPictures, outcomeNotice, type InsertOutcome, type PictureEditor, type Prepared } from './insert';
+import { insertFiles, insertPictures, outcomeNotice, type InsertOutcome, type PictureEditor, type Prepared, type Upload, uploader } from './insert';
 import type { PictureSession } from './pictureSession.svelte';
 import { NO_DOC_TEXT, pictureErrorText, unknownCommandText } from './pictureText';
 
@@ -35,7 +35,7 @@ export function pictureGate(tab: { docId: DocId; status: DocStatus } | null | un
 /** 핵심부가 준 실패 코드의 글(그림 글귀가 없으면 일반 글). */
 /** 앱이 이미 올려 준 것(끌어 놓기·고르기 창)을 넣을 거리로. */
 export function fromPut(src: Exclude<PictureSource, File[]>): Prepared {
-  return { infos: src.put, failed: src.failed.map((f) => ({ name: f.name, message: codeText(f.code) })) };
+  return { items: src.put, failed: src.failed.map((f) => ({ name: f.name, message: codeText(f.code) })) };
 }
 
 function codeText(code: ErrorCode): string {
@@ -53,12 +53,13 @@ export async function insertAndSelect(
   docId: DocId,
   at: TextPos,
   src: PictureSource | Prepared,
+  upload: Upload = uploader(backend, docId),
 ): Promise<string | null> {
   let o: InsertOutcome;
   if (Array.isArray(src)) o = await insertFiles(backend, ed, docId, at, src);
   else {
-    const ready = 'infos' in src ? src : fromPut(src);
-    o = await insertPictures(ed, at, ready.infos);
+    const ready = 'items' in src ? src : fromPut(src);
+    o = await insertPictures(ed, at, ready.items, upload);
     o.failed.push(...ready.failed);
   }
   const last = o.inserted.at(-1);

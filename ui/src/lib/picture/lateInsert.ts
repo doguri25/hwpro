@@ -2,7 +2,7 @@
 // 바꾸기·올리기는 줄 밖에서 하며, 다 되면 다시 제 차례를 얻어 넣는다. 그동안 친 글·누르기·저장·끝내기는 바로 나간다.
 import type { EditorSession, Follower } from '../edit/editor.svelte';
 import type { Backend, DocId, PicRef, TextPos } from '../protocol';
-import { prepareFiles, type PictureEditor, type Prepared } from './insert';
+import { prepareFiles, uploader, type PictureEditor, type Prepared, type Upload } from './insert';
 import {
   PICTURE_CLOSED_TEXT, PICTURE_CONVERTED_TEXT, PICTURE_CONVERTING_TEXT, PICTURE_MOVED_TEXT, PICTURE_QUIT_TEXT,
 } from './pictureText';
@@ -29,10 +29,12 @@ export function insertLate(
   ed: EditorSession,
   backend: Backend,
   docId: DocId,
-  src: PictureSource,
+  from: PictureSource,
   spot: (here: TextPos | null) => Promise<TextPos | null>,
   quit: AbortSignal,
 ): Promise<void> {
+  // 바꾸기에 넘긴 뒤에는 놓는다: 걸어 둔 것이 늦게 풀려도 파일이 남지 않게.
+  let src: PictureSource | null = from;
   // 넣는 동안 손을 댔으면 그림을 고르지 않고 커서도 옮기지 않는다.
   let touched = false;
   const touch = () => (touched = true);
@@ -50,7 +52,10 @@ export function insertLate(
 
   let busy: ReturnType<typeof setInterval> | undefined;
   let converted = false;
+  // 그만뒀거나 화면이 닫혔다: 더 바꾸지도 올리지도 않고, "바꾸는 중"이라고 다시 말하지도 않는다.
+  const stopped = () => quit.aborted || ed.left;
   const converting = () => {
+    if (stopped()) return;
     converted = true;
     if (busy !== undefined) return;
     host.say(PICTURE_CONVERTING_TEXT, true);
@@ -62,15 +67,24 @@ export function insertLate(
   };
   // 넣을 자리가 없으면(여백 등) 바꾸지 않는다: 거절의 까닭이 "바꾸는 중"에 덮이지 않게.
   const prepared = placed.then((): Promise<Prepared> | null => {
+    const taken = src!;
+    src = null;
     if (!kept) return null;
-    return Array.isArray(src) ? prepareFiles(backend, docId, src, converting) : Promise.resolve(fromPut(src));
+    return Array.isArray(taken) ? prepareFiles(taken, converting, stopped) : Promise.resolve(fromPut(taken));
   }).finally(quiet);
 
-  const quitted = new Promise<null>((r) => quit.addEventListener('abort', () => r(null), { once: true }));
+  // 끝내거나 닫으면 풀린다. 마치면 걸어 둔 것을 떼어야 파일이 기억에 남지 않는다.
+  const over = new AbortController();
+  let leave = () => {};
+  const halted = new Promise<null>((r) => {
+    quit.addEventListener('abort', () => r(null), { once: true, signal: over.signal });
+    leave = ed.onLeft(() => r(null));
+  });
+  const upload: Upload = async (blob) => (stopped() ? null : Promise.race([uploader(backend, docId)(blob), halted]));
   const run = async (): Promise<void> => {
     await placed;
     if (!kept) return void (ed.left && host.say(PICTURE_CLOSED_TEXT));
-    const ready = await Promise.race([prepared, ed.whenLeft().then(() => null), quitted]);
+    const ready = await Promise.race([prepared, halted]);
     quiet();
     if (quit.aborted) return host.say(PICTURE_QUIT_TEXT);
     if (ed.left) return host.say(PICTURE_CLOSED_TEXT);
@@ -96,7 +110,8 @@ export function insertLate(
         if (!touched && host.shown()) host.select(p);
       },
     };
-    const failure = await insertAndSelect(backend, editor, pick, docId, START, ready);
+    const failure = await insertAndSelect(backend, editor, pick, docId, START, ready, upload);
+    if (quit.aborted) return host.say(PICTURE_QUIT_TEXT);
     if (ed.left && !landed) return host.say(PICTURE_CLOSED_TEXT);
     // 거절의 까닭은 이미 알렸다: 정말 들어갔을 때만 넣었다고 한다.
     const msg = failure ?? (landed && converted ? PICTURE_CONVERTED_TEXT : null);
@@ -109,6 +124,8 @@ export function insertLate(
     .catch((e: unknown) => host.say(e instanceof Error ? e.message : '그림을 넣지 못했습니다.'))
     .finally(() => {
       quiet();
+      over.abort();
+      leave();
       kept?.release();
       for (const e of events) window.removeEventListener(e, touch, true);
     });

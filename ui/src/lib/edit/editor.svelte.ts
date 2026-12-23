@@ -8,7 +8,7 @@
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, onlyOff, stackPending } from '../format/pending';
-import { followAll } from './follow';
+import { followAll, shiftAfter, shiftOf, shiftPos, type Shift } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due } from './clipboard';
@@ -253,7 +253,15 @@ export class EditorSession {
   private disposed = false;
   /** 내려가면 풀린다(제 차례의 일이 기다리던 것을 그만 기다린다). */
   private markGone: () => void = () => {};
-  private readonly gone = new Promise<void>((r) => (this.markGone = r));
+  private readonly leftWaiters = new Set<() => void>();
+  private readonly gone = new Promise<void>(
+    (r) =>
+      (this.markGone = () => {
+        r();
+        for (const f of this.leftWaiters) f();
+        this.leftWaiters.clear();
+      }),
+  );
   /** 내려간 뒤의 커서·선택(화면 상태는 건드리지 않고 다음 명령의 위치만 이어 간다). */
   private ghostCaret: Caret | null = null;
   private ghostSel: Selection | null = null;
@@ -307,6 +315,16 @@ export class EditorSession {
   /** 내려가면(문서를 닫음) 풀린다. */
   whenLeft(): Promise<void> {
     return this.gone;
+  }
+
+  /** 그림 명령이 컨트롤 순번을 밀었다(고른 그림·표를 쥔 쪽이 맞춘다). 목록을 다시 묻기 전에 부른다. */
+  onShift?: (shift: Shift) => void;
+
+  /** `whenLeft`와 같되 뗄 수 있다: 내려가면 `f`를 부른다(이미 내려갔으면 바로). 돌려주는 것으로 뗀다. */
+  onLeft(f: () => void): () => void {
+    if (this.disposed) f();
+    else this.leftWaiters.add(f);
+    return () => void this.leftWaiters.delete(f);
   }
 
   /** `pos`를 뒤에 나가는 고침에 맞춰 옮겨 둔다. 다 쓰면 `release`. */
@@ -1677,6 +1695,8 @@ export class EditorSession {
     this.lastRtt = this.now() - t0;
     this.clearSlot();
     for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
+    const shift = cmds.length === 1 ? shiftOf(cmds[0], r) : null;
+    if (shift) this.renumber(shift);
     if (this.made) this.made.edits++;
     // 새 고침은 다시 하기를 비운다.
     if (this.vanished?.back === 'redo') this.vanished = null;
@@ -1700,6 +1720,29 @@ export class EditorSession {
       this.selectionText = h.text;
     }
     return r;
+  }
+
+  /** 쥐고 있는 자리의 컨트롤 순번을 그림 명령에 맞춘다(`follow.ts`). 늦게 들어온 그림은 커서를 옮기지 않기도 한다. */
+  private renumber(shift: Shift): void {
+    const move = (p: TextPos): TextPos => shiftPos(p, shift) ?? p;
+    const c = this.disposed ? null : this.caret;
+    if (c) {
+      const moved = { ...c, pos: move(c.pos), after: shiftAfter(c.pos, c.after, shift) };
+      if (moved.after === undefined) delete moved.after;
+      this.caret = this.returned = moved;
+    }
+    const s = this.selection;
+    if (s) this.selection = { ...s, anchor: move(s.anchor), focus: move(s.focus) };
+    const a = this.anchorSide;
+    const after = a ? shiftAfter(a.pos, a.after, shift) : undefined;
+    this.anchorSide = a && after !== undefined ? { pos: move(a.pos), after } : null;
+    if (this.back) {
+      this.backAfter = shiftAfter(this.back, this.backAfter, shift);
+      this.back = move(this.back);
+    }
+    if (this.made) this.made = { ...this.made, at: move(this.made.at) };
+    if (this.vanished) this.vanished = { ...this.vanished, made: { ...this.vanished.made, at: move(this.vanished.made.at) } };
+    this.onShift?.(shift);
   }
 
   /** 뒤늦은 넣기의 답: 커서·선택(과 아직 없는 머리말)을 그대로 두고 네모만 다시 맞춘다. 그대로 두지 않으면 false. */

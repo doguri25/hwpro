@@ -5,13 +5,14 @@ import type { FakeBackend } from './backend.fake';
 import type { CellStep, EditCmd, TextPos } from './protocol';
 
 const h = vi.hoisted(() => ({ fake: null as unknown as FakeBackend }));
-const photo = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
+const photo = vi.hoisted(() => ({ gate: null as Promise<void> | null, converted: 0 }));
 const tauri = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>(), invoked: [] as string[] }));
 vi.mock('./picture/convert', async (original) => {
   const real = await original<typeof import('./picture/convert')>();
   return {
     ...real,
     preparePicture: async (file: File, _convert?: unknown, onConvert?: () => void) => {
+      photo.converted++;
       if (photo.gate) {
         onConvert?.();
         await photo.gate;
@@ -488,4 +489,72 @@ test('다른 탭에서 바꾸던 사진도 끝내기는 기다리지 않고 그�
   expect(note()).toContain('사진은 넣지 않았습니다');
   await done();
   expect(pictures()).toHaveLength(0);
+}, 10_000);
+
+/** 크기(px)만 다른 PNG. `salt`가 다르면 다른 그림이다. */
+const png = (px: number, salt = 0) => {
+  const b = new Uint8Array([...PNG, salt]);
+  b[19] = b[23] = px;
+  return b;
+};
+/** 사진 여러 장을 한 번에 붙여 넣는다. */
+async function pasteFiles(files: File[]): Promise<void> {
+  const e = new Event('paste', { bubbles: true, cancelable: true });
+  const items = files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f }));
+  Object.defineProperty(e, 'clipboardData', { value: { getData: () => '', items, files } });
+  paper().dispatchEvent(e);
+  await settle();
+}
+const photos = (n: number) => Array.from({ length: n }, (_, i) => new File([png(50, i + 1) as BlobPart], `${i}.jpg`, { type: 'image/jpeg' }));
+const inDoc = async (docId: string) => (await h.fake.docPictures(docId, [0, 1])).pages.flatMap((p) => p.pictures);
+
+test('바꾸는 동안 고른 다른 그림은 사진이 앞에 끼어도 그대로 골라져 있다', async () => {
+  const { docId } = h.fake.addEditable('글.hwp', LONG);
+  const { name } = await h.fake.picPut(docId, png(40));
+  await h.fake.docEdit(docId, [{ kind: 'InsertPicture', at: { section: 0, para: 3, offset: 4, cell: [] }, name, width: null, height: null, placement: 'inline' }]);
+  h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
+  await settle();
+  await pressAt(3, 0);
+  const done = hold();
+  await paste();
+  const [x] = await inDoc(docId);
+  await press(x.x + x.width - 3, x.y + x.height - 3);
+  await done();
+  h.fake.calls.length = 0;
+  await key(paper(), 'Delete');
+  expect(edits()).toMatchObject([{ kind: 'DeletePicture', target: { para: 3, control: 1 } }]);
+  expect((await inDoc(docId)).map((p) => p.natural)).toEqual([[50, 50]]);
+});
+
+test('사진 아홉 장을 한 번에 붙이면 모두 차례대로 들어간다', async () => {
+  const docId = await openLong();
+  await pasteFiles(photos(9));
+  await vi.waitFor(async () => expect(await inDoc(docId)).toHaveLength(9));
+  expect(note()).not.toContain('BAD_ARGS');
+});
+
+test('바꾸는 사진 뒤에 아홉 장을 잇달아 붙여도 열 장이 모두 들어간다', async () => {
+  const docId = await openLong();
+  const done = hold();
+  await paste();
+  photo.gate = null;
+  for (const f of photos(9)) await pasteFiles([f]);
+  await done();
+  await vi.waitFor(async () => expect(await inDoc(docId)).toHaveLength(10));
+});
+
+test('끝내기로 그만둔 뒤에는 남은 사진을 바꾸지 않고 "바꾸는 중"이라고 다시 말하지 않는다', async () => {
+  await openLong();
+  const first = hold();
+  photo.converted = 0;
+  await pasteFiles(photos(2));
+  tauri.invoked.length = 0;
+  tauri.handlers.get('bitgeul://exit-settle')!({ payload: { token: 3 } });
+  await vi.waitFor(() => expect(tauri.invoked).toContain('exit_settled'), { timeout: 4500 });
+  const second = hold();
+  await first();
+  expect(note()).toContain('사진은 넣지 않았습니다');
+  expect(photo.converted).toBe(1);
+  expect(h.fake.calls.filter((c) => c.name === 'pic_put')).toHaveLength(0);
+  await second();
 }, 10_000);

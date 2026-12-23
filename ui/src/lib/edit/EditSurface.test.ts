@@ -929,7 +929,7 @@ describe('EditSurface tables', () => {
     expect(key(ta, 'Tab').defaultPrevented).toBe(true);
     await wait();
     await editor.idle();
-    expect(edits()).toEqual([[{ kind: 'PageBreak', at: outside, on: true }], [{ kind: 'InsertText', at: outside, text: '\t' }]]);
+    expect(edits()).toEqual([[{ kind: 'PageBreak', at: outside, on: true }], [{ kind: 'InsertText', at: { ...outside, para: 1 }, text: '\t' }]]);
   });
 
   test('tab pressed while the caret is still on its way into a cell moves on instead of typing a tab there', async () => {

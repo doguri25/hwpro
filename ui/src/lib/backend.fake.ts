@@ -552,6 +552,8 @@ const unknownCommand = () =>
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
 
 const PICTURE_MAX_SIDE_PX = 30000;
+/** 넣지 않은 그림을 그림 표에 남기는 수(핵심부 `PICTURE_STORE_SPARE`). */
+const PICTURE_STORE_SPARE = 8;
 const PICTURE_MIN_HU = PICTURE_MIN_PX * HU_PER_PX;
 /** 종이 글 너비(px): 쪽 너비에서 양쪽 여백을 뺀 것. */
 const TEXT_WIDTH_PX = FAKE_MODEL.pageWidth - 2 * FAKE_MODEL.originX;
@@ -2419,7 +2421,8 @@ export class FakeBackend implements AppBackend {
         // 핵심부와 같다: 문단 맨 앞이면 표시만, 가운데면 나눈다. 이미 그런 것은 할 일이 없다.
         this.checkPos(c.at, paras);
         const { para, offset } = c.at;
-        if (!c.on || offset === 0) {
+        // 구역 첫 문단은 맨 앞에서도 나눈다.
+        if (!c.on || (offset === 0 && para > 0)) {
           if (w.shapes[para].pageBreak === c.on) return at0(para, offset);
           if (c.on && locks?.has(para) && para > 0 && !locks.has(para - 1)) {
             // 통째로 지켜지는 문단 앞: 앞 문단 끝에서 나누고(새 쪽 맨 위에 빈 문단) 알린다.
@@ -3456,18 +3459,19 @@ export class FakeBackend implements AppBackend {
 
   // ---- M3c 그림 넣기 ----
   async picPut(docId: DocId, bytes: Uint8Array): Promise<PicInfo> {
-    return this.request('pic_put', { docId, bytes: bytes.length }, docId, () => {
+    return this.request('pic_put', { docId, bytes: bytes.length }, docId, (_e, m) => {
       if (bytes.length > PICTURE_MAX_BYTES) throw fail('PICTURE_TOO_LARGE');
       const sn = sniffPicture(bytes);
       if (!sn || sn.w === 0 || sn.h === 0 || sn.w > PICTURE_MAX_SIDE_PX || sn.h > PICTURE_MAX_SIDE_PX) throw fail('PICTURE_FORMAT');
       const name = sha256Hex(bytes);
       const store = this.pictureStore.get(docId) ?? new Map<string, PicInfo>();
       this.pictureStore.set(docId, store);
-      let info = store.get(name);
-      if (!info) {
-        info = { name, format: sn.format, widthPx: sn.w, heightPx: sn.h, bytes: bytes.length };
-        store.set(name, info);
-      }
+      const info = store.get(name) ?? { name, format: sn.format, widthPx: sn.w, heightPx: sn.h, bytes: bytes.length };
+      // 핵심부와 같다: 같은 바이트는 가장 최근으로 옮기고, 되돌리기 기록이 가리키는 이름 밖에는 최근 8개만 둔다.
+      store.delete(name);
+      store.set(name, info);
+      const used = new Set([m.pics, ...[...m.undo, ...m.redo].flatMap((x) => [x.picsBefore, x.picsAfter])].flatMap((l) => l.map((p) => p.name)));
+      for (const old of [...store.keys()].filter((n) => !used.has(n)).slice(0, -PICTURE_STORE_SPARE)) store.delete(old);
       return { ...info };
     });
   }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { EditorSession } from './editor.svelte';
-import { follow, followAll } from './follow';
+import { follow, followAll, shiftRef } from './follow';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const inCell = (host: number, cell: number, para: number, offset: number): TextPos => ({ section: 0, para: host, offset, cell: [{ control: 0, cell, para }] });
@@ -23,7 +23,7 @@ describe('자리 지킴이의 셈', () => {
     expect(run(at(3, 2), { kind: 'JoinWithPrevious', at: at(3, 0) })).toBeNull();
     expect(run(at(3, 2), { kind: 'ReplaceRange', start: at(3, 0), end: at(3, 1), text: '셋', expect: '' })).toEqual(at(3, 2));
     expect(run(at(3, 0), { kind: 'PageBreak', at: at(3, 0), on: true }, { skipped: 0 })).toEqual(at(3, 0));
-    expect(run(at(3, 0), { kind: 'PageBreak', at: at(3, 0), on: true }, { skipped: 1 })).toEqual(at(4, 0));
+    expect(run(at(3, 0), { kind: 'PageBreak', at: at(3, 0), on: true }, { skipped: 1, caret: { pos: at(3, 0), rect: null } })).toEqual(at(4, 0));
   });
 
   it('칸 안의 자리와 본문의 자리를 가려 센다', () => {
@@ -96,6 +96,82 @@ describe('자리 지킴이의 셈', () => {
     }
     expect(checked).toBeGreaterThan(500);
     expect(seen.size).toBe(7);
+  });
+});
+
+describe('그림이 미는 컨트롤 순번', () => {
+  const host = (control: number): TextPos => ({ section: 0, para: 4, offset: 1, cell: [{ control, cell: 0, para: 0 }] });
+  const insert: EditCmd = { kind: 'InsertPicture', at: at(4, 0), name: 'n', width: null, height: null, placement: 'inline' };
+  const added = (control: number) => ({ picture: { section: 0, para: 4, cell: [], control } }) as unknown as EditResult;
+
+  it('같은 문단에 그림이 끼거나 빠지면 그 뒤 표·각주 안의 자리가 따라간다', () => {
+    expect(follow(host(0), insert, added(0))).toEqual(host(1));
+    expect(follow(host(0), insert, added(1))).toEqual(host(0));
+    const drop: EditCmd = { kind: 'DeletePicture', target: { section: 0, para: 4, cell: [], control: 0 } };
+    expect(follow(host(1), drop, null)).toEqual(host(0));
+    expect(follow(at(4, 1), insert, added(0))).toEqual(at(4, 1));
+    expect(follow({ ...host(0), para: 5 }, insert, added(0))).toEqual({ ...host(0), para: 5 });
+    // 답이 없으면(묶음) 모른다.
+    expect(follow(host(0), insert, null)).toBeNull();
+  });
+
+  it('고른 그림·표의 순번도 같은 셈이고, 지운 것은 없어진다', () => {
+    const ref = { section: 0, para: 4, cell: [], control: 1 };
+    const pic = { section: 0, para: 4, cell: [], control: 1 };
+    expect(shiftRef(ref, { pic, delta: 1 })).toEqual({ ...ref, control: 2 });
+    expect(shiftRef(ref, { pic, delta: -1 })).toBeNull();
+    // 표 칸 안의 그림은 그 칸 문단의 것만 민다.
+    const inner = { section: 0, para: 4, cell: [{ control: 0, cell: 0, para: 0 }], control: 0 };
+    expect(shiftRef(ref, { pic: inner, delta: 1 })).toEqual(ref);
+    expect(shiftRef(inner, { pic: { ...pic, control: 0 }, delta: 1 })).toEqual({ ...inner, cell: [{ control: 1, cell: 0, para: 0 }] });
+  });
+
+  it('커서가 든 각주의 순번이 밀려 이어 친 글이 같은 각주로 간다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const { docId } = fake.addEditable('a.hwp', ['가', '나다라']);
+    const note: TextPos = { section: 0, para: 1, offset: 0, cell: [{ control: 1, cell: 0, para: 0 }] };
+    const answer = { docId, revision: 9, pageCount: 1, skipped: 0, cells: null };
+    const sent: EditCmd[] = [];
+    fake.docCaret = async () => null;
+    fake.docCompose = async () => ({ ...answer, caret: { pos: note, rect: null }, picture: null });
+    fake.docEdit = async (_id, cmds) => {
+      sent.push(...cmds);
+      const picture = cmds[0].kind === 'InsertPicture' ? { section: 0, para: 1, cell: [], control: 0 } : null;
+      return { ...answer, caret: { pos: picture ? cmds[0].kind === 'InsertPicture' ? cmds[0].at : note : note, rect: null }, picture };
+    };
+    const ed = new EditorSession(fake, docId, () => {});
+    ed.caretAt(note);
+    await ed.idle();
+    await ed.insertLate(() => [{ kind: 'InsertPicture', at: at(1, 0), name: 'n', width: null, height: null, placement: 'inline' }], () => true);
+    ed.dispatch({ kind: 'type', text: '글' });
+    await ed.idle();
+    expect(sent.at(-1)).toMatchObject({ kind: 'InsertText', at: { cell: [{ control: 2 }] } });
+  });
+});
+
+describe('쪽 나누기의 셈', () => {
+  const br = (para: number, offset = 0): EditCmd => ({ kind: 'PageBreak', at: at(para, offset), on: true });
+
+  it('구역 첫 문단은 맨 앞에서도 나눈다', async () => {
+    expect(run(at(5, 3), br(0), { skipped: 0 })).toEqual(at(6, 3));
+    const fake = new FakeBackend({ clock: () => 0 });
+    const { docId } = fake.addEditable('a.hwp', ['가', '나']);
+    await fake.docEdit(docId, [br(0)]);
+    expect(fake.textOf(docId)).toEqual(['', '가', '나']);
+  });
+
+  it.each([
+    [['처음', '', '잠금', '뒤'], 3],
+    [['처음', '앞', '잠금', '뒤'], 4],
+  ])('잠긴 문단 앞에서는 정말 나눴을 때만 민다(%j)', async (paras, expected) => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const { docId } = fake.addEditable('a.hwp', paras);
+    fake.lockParagraph(docId, 2);
+    const cmd = br(2);
+    const result = await fake.docEdit(docId, [cmd]);
+    expect(result.skipped).toBe(1);
+    expect(followAll(at(3, 1), [cmd], result)).toEqual(at(expected, 1));
+    expect(fake.textOf(docId)[expected]).toBe('뒤');
   });
 });
 

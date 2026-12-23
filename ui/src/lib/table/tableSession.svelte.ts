@@ -1,6 +1,7 @@
 // 탭마다 하나씩 두는 표 상태: 보이는 쪽의 표 목록과 칸 선택(닻·범위), 누르고 끌어 칸 고르기.
 // 화면 부품·앱에 기대지 않는다(백엔드·문서만 받는다). 묻기·버리기 규칙은 그림 세션(PictureSession)과 같다.
 // 쪽을 넘는 표는 같은 표(`at`이 같다)가 쪽마다 따로 오고, 글줄 단위로 나뉜 표는 같은 칸이 두 쪽에 모두 실릴 수 있다.
+import { shiftRef, type Shift } from '../edit/follow';
 import { BackendError } from '../backend';
 import { samePicRef } from '../picture/pictureSession.svelte';
 import { TABLES_PAGES_MAX } from '../protocol';
@@ -189,6 +190,23 @@ export class TableSession {
       if (this.cellOf(w.pos)) w.done(true);
       else if (failed || (!busy && this.revision >= w.rev)) w.done(false);
     }
+  }
+
+  /** 그림이 들어오거나 지워져 표의 순번이 밀렸다: 목록이 다시 오기 전에 고른 자리를 맞춘다. */
+  shift(shift: Shift): void {
+    this.pressed = null;
+    this.gen++;
+    this.asking.clear();
+    const move = (t: TableItem): TableItem[] => {
+      const at = shiftRef(t.at, shift);
+      return at ? [{ ...t, at }] : [];
+    };
+    this.items = new Map([...this.items].map(([page, list]) => [page, list.flatMap(move)]));
+    const sel = this.selection;
+    if (!sel) return;
+    const table = shiftRef(sel.table, shift);
+    if (table) this.selection = { table, range: sel.range };
+    else this.setSel(null);
   }
 
   /** 목록을 통째로 받은 뒤 칸 선택을 다시 잡는다. 표가 없거나 범위가 표 밖이면 버린다. */
