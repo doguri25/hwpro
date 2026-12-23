@@ -212,7 +212,7 @@
       case 'clear': if (ta) ta.value = ''; break;
       case 'key': {
         if (!key) break;
-        const it = editIntent(key, isMac, { inCell: editor.inCell, inZone: editor.zoneKind !== null });
+        const it = editIntent(key, isMac, { inCell: editor.inCell });
         // 복사·잘라내기는 copy·cut 사건이 클립보드에 넣는다(여기서 막으면 사건이 오지 않는다).
         if (it === null || it === 'copy') break;
         if (it === 'swallow') {
@@ -272,7 +272,7 @@
     // 조합 중 쪽 나누기: 입력기가 먼저 확정하지 않고 글쇠를 넘긴 때다. 조합을 확정해 줄에 넣은 뒤 나눈다(모양 단축키와 같은 길).
     // 확정 뒤 같은 글쇠가 한 번 더 와도 이미 나뉜 문단 맨 앞이라 아무 일도 없다.
     if (e.isComposing || ime.composing) {
-      const it = editIntent(e, isMac, { inCell: editor.inCell, inZone: editor.zoneKind !== null });
+      const it = editIntent(e, isMac, { inCell: editor.inCell });
       if (it !== null && typeof it === 'object' && it.kind === 'pageBreak') {
         e.preventDefault();
         e.stopPropagation();

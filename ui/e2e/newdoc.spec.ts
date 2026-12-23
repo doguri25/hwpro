@@ -3,7 +3,7 @@
 // 이름 없는 파일은 경로 없이 `untitledFiles()`(파일 이름과 다시 연 글)로만 본다. 브라우저에는 저장할 곳을 고르는 창이 없으므로
 // 이름 정하기는 `이름 정하기`를 눌러 알림을 본 뒤 개발 명령 `dev_save_as`(work/ 아래)로 한다.
 // 장면마다 `clean`이 이름 없는 문서를 버리고 폴더를 비우므로 번호는 늘 1부터다.
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, CDPSession, Page } from '@playwright/test';
 import {
   cmd,
   docIdByName,
@@ -14,6 +14,7 @@ import {
   newDocCmd,
   notice,
   pagePoint,
+  paperText,
   paperSvg,
   pillState,
   reopenTables,
@@ -416,3 +417,45 @@ test.describe('new document', () => {
     await expect(tabs(page)).toHaveCount(3);
   });
 });
+
+// 새 문서를 끝까지 지운 뒤에도 이어서 칠 수 있다(사용자가 알린 문제). 글이 다 없어진 뒤 남은 지우기, 오른쪽 누르기, 모두 고르기를 섞는다.
+for (const fmt of FORMATS) {
+  test(`${fmt}: 끝까지 지운 뒤 다시 친다`, async ({ page, request, theme }) => {
+    await newDocCmd(request, fmt);
+    await home(page, theme);
+    await focusPaper(page);
+    const s = await page.context().newCDPSession(page);
+    const syllable = async (c: CDPSession, steps: string[]) => {
+      for (const text of steps) await c.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    };
+    const erase = async (n: number) => {
+      for (let i = 0; i < n; i++) await page.keyboard.press('Backspace');
+    };
+    const saved = (want: string[]) => expect.poll(async () => (await untitledFiles(request)).map((f) => f.file.paragraphs)).toEqual([want]);
+
+    await page.keyboard.type('가나다');
+    const p = await pagePoint(page, { x: 300, y: 300 });
+    await page.mouse.click(p.x, p.y, { button: 'right' });
+    await erase(8);
+    await expect.poll(() => paperText(page)).toBe('');
+    await syllable(s, ['ㄹ', '라']);
+    await s.send('Input.insertText', { text: '라' });
+    await expect.poll(() => paperText(page)).toBe('라');
+    await saved(['라']);
+
+    // 조합하던 글자를 지워 없앤 뒤 더 지운다.
+    await syllable(s, ['ㅁ', '마', 'ㅁ', '']);
+    await erase(3);
+    await expect.poll(() => paperText(page)).toBe('');
+    await page.keyboard.type('바사');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('아');
+    await saved(['바사', '아']);
+
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await expect.poll(() => paperText(page)).toBe('');
+    await page.keyboard.type('자차');
+    await saved(['자차']);
+  });
+}

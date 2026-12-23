@@ -74,6 +74,12 @@ describe.each([
     expect(editIntent(k('v', mod(mac)), mac)).toBeNull();
   });
 
+  test('Mod+A는 모두 고른다(한글 입력 상태에서도)', () => {
+    expect(editIntent(k('a', mod(mac)), mac)).toEqual({ kind: 'selectAll' });
+    expect(editIntent(k('ㅁ', { ...mod(mac), code: 'KeyA' }), mac, { inCell: true })).toEqual({ kind: 'selectAll' });
+    expect(editIntent(k('A', { ...mod(mac), shiftKey: true }), mac)).toBeNull();
+  });
+
   test('the other platform modifier is ignored', () => {
     const other: Partial<K> = mac ? { ctrlKey: true } : { metaKey: true };
     for (const key of ['z', 'c', 'x', 'Home', 'ArrowLeft', 'Enter']) expect(editIntent(k(key, other), mac)).toBeNull();
