@@ -13,7 +13,7 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::markdown::{self, Eol, FragKind, MdEdits, SourceMap, Span};
 use bitgeul_core::protocol::{
-    CharProps, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, ParaProps, SaveReason, SaveState, TextPos,
+    CharProps, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, FindMatch, ParaProps, SaveReason, SaveState, TextPos,
 };
 use bitgeul_core::session::DocManager;
 use sha2::{Digest, Sha256};
@@ -320,6 +320,21 @@ fn locked_table_row_refused() {
     assert_eq!(e.m.compose(&id, pos(row, 0), "ㄱ".into()).map(|_| ()), Err(ErrorCode::PartLocked));
     assert_eq!(e.save(&id), SaveState::Saved);
     assert_eq!(std::fs::read(&path).unwrap(), orig);
+}
+
+/// 잠긴 조각의 글도 찾되 잠긴 곳이라고 답한다. 그것을 뺀 나머지는 한 번에 바뀐다.
+#[test]
+fn text_in_locked_rows_is_found_locked() {
+    let e = env();
+    let table = "| 시험 | 둘 |\n|---|---|\n| 하나 | 시험 |\n";
+    let path = e.put("표.md", format!("# 시험 제목\n\n시험 글이다.\n\n{table}").as_bytes());
+    let id = e.open(&path);
+    let found = e.m.find(&id, "시험".into()).unwrap().matches;
+    assert_eq!(found.iter().map(|m| m.locked).collect::<Vec<_>>(), [false, false, true, true]);
+    let one = |m: &FindMatch| EditCmd::ReplaceRange { start: m.start.clone(), end: m.end.clone(), text: "실습".into(), expect: m.text.clone() };
+    assert_eq!(e.edit(&id, found.iter().rev().filter(|m| !m.locked).map(one).collect()), Ok(()));
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("# 실습 제목\n\n실습 글이다.\n\n{table}"));
 }
 
 #[test]

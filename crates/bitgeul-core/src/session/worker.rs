@@ -651,6 +651,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Find { query, options, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.find_with(&query, &options).map(|mut r| {
                     r.doc_id = id.to_string();
+                    super::source::lock_found(side.kind(), e, &mut r.matches);
                     r
                 });
                 publish(shared, e, revision, side);

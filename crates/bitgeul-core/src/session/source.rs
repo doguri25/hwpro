@@ -36,7 +36,7 @@ use crate::engine::{BuildBlock, DocEngine, EngineError, ListPlace, ParaKind, Sav
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
 use crate::markdown::{self, Block, FragKind, MdEdits, NewFrag, Rich, SourceMap, Span, VerifyFail};
 use crate::odt::{self, OdtMap, SaveError as OdtSaveError};
-use crate::protocol::{BlockKind, DocFormat, EditCmd, ErrorCode, SaveReason, TextPos};
+use crate::protocol::{BlockKind, DocFormat, EditCmd, ErrorCode, FindMatch, SaveReason, TextPos};
 
 use super::odt_blocks::Part;
 use super::{md_blocks, odt_blocks};
@@ -299,6 +299,22 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
     }
     trial.check()?;
     Ok(cmds)
+}
+
+/// 찾은 곳 가운데 원문의 잠긴 조각에 든 것을 잠긴 곳으로 한다(마크다운·ODT). 엔진은 원문의 조각을 모르므로, 그대로 두면 모두 바꾸기가
+/// 그 한 곳 때문에 통째로 거절된다. 같은 문단의 것은 한 번만 본다(찾은 곳은 문서 차례다).
+pub(crate) fn lock_found(kind: &SourceKind, engine: &DocEngine, found: &mut [FindMatch]) {
+    if matches!(kind, SourceKind::Hancom) {
+        return;
+    }
+    for run in found.chunk_by_mut(|a, b| a.start.para == b.start.para && a.start.cell == b.start.cell) {
+        let Some(m) = run.iter().find(|m| !m.locked) else { continue };
+        // 같은 글로 바꾸어 본다. 잠긴 조각인지만 갈린다.
+        let same = EditCmd::ReplaceRange { start: m.start.clone(), end: m.end.clone(), text: m.text.clone(), expect: m.text.clone() };
+        if check_edit(kind, engine, vec![same]).is_err() {
+            run.iter_mut().for_each(|m| m.locked = true);
+        }
+    }
 }
 
 /// 범위의 문단 종류(`FormatState.block`). 마크다운이 아니거나 바꿀 수 없으면 None.

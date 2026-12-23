@@ -8,7 +8,7 @@ use std::time::Duration;
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::odt::{OdtMap, Span};
-use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, SaveState, TableRef, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, FindMatch, SaveState, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{make_odt_with_content, odt_content_xml};
 use tempfile::TempDir;
@@ -285,6 +285,20 @@ fn merged_and_repeated_cells() {
     d.ok(vec![insert(at(1, 4, 0, 1), "다")]);
     assert_eq!(d.saved(), body.replace("제목 칸", "큰 제목 칸").replace(">나<", ">나다<"));
     d.undone(2);
+}
+
+/// 잠긴 칸의 글도 찾되 잠긴 곳이라고 답한다. 그것을 뺀 나머지는 한 번에 바뀐다.
+#[test]
+fn text_in_locked_cells_is_found_locked() {
+    let e = env();
+    let body = p("앞 값") + &table(&[&cell(" table:number-columns-repeated=\"2\"", &p("같은 값")), &(cell("", &p("가 값")) + &cell("", &p("나")))]);
+    let d = e.open("찾기.odt", &body);
+    let found = e.m.find(&d.id, "값".into()).unwrap().matches;
+    assert_eq!(found.iter().map(|m| m.locked).collect::<Vec<_>>(), [false, true, true, false]);
+    let one = |m: &FindMatch| EditCmd::ReplaceRange { start: m.start.clone(), end: m.end.clone(), text: "수".into(), expect: m.text.clone() };
+    d.ok(found.iter().rev().filter(|m| !m.locked).map(one).collect());
+    assert_eq!(d.saved(), body.replace("앞 값", "앞 수").replace("가 값", "가 수"));
+    d.undone(1);
 }
 
 #[test]
