@@ -2,6 +2,7 @@
   // 표기 검사 카드: AI 제안 카드와 같은 `chrome/Suggestion.svelte`에 지금 곳 하나를 보인다.
   // Enter 고치고 다음으로, → 다음(← 앞), Esc 닫기, Ctrl/Cmd+Z 되돌리기. 초점은 늘 Enter가 할 일의 단추에 둔다.
   import { tick, untrack } from 'svelte';
+  import Announce from '../a11y/Announce.svelte';
   import Suggestion from '../chrome/Suggestion.svelte';
   import type { CheckSession } from './checkSession.svelte';
   import { CHECK_TEXT, RULE_NAME, findingNote } from './checkText';
@@ -74,9 +75,7 @@
       onaccept={() => void session.fix()}
       oncancel={onclose}
     />
-    <p class="sr-only" aria-live="polite">
-      {CHECK_TEXT.label(session.at, total)}. {RULE_NAME[f.rule]}. {rows.map((r) => `${r.name} ${r.text}`).join(', ')}. {note}
-    </p>
+    <Announce text={`${CHECK_TEXT.label(session.at, total)}. ${RULE_NAME[f.rule]}. ${rows.map((r) => `${r.name} ${r.text}`).join(', ')}. ${note ?? ''}`} />
   {/if}
 </div>
 

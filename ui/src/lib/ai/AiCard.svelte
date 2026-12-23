@@ -1,6 +1,7 @@
 <script lang="ts">
   // 제안 카드(첫 바퀴 D3): 기존 `chrome/Suggestion.svelte`의 자리·모양을 그대로 쓰고, 열리면 "반영" 단추에 초점을 둔다.
   // Enter는 초점 받은 단추가 누르고(반영), Esc는 카드만 닫는다(문서·기록 그대로).
+  import Announce from '../a11y/Announce.svelte';
   import Suggestion from '../chrome/Suggestion.svelte';
   import type { AiSuggestion } from '../backend';
   import { AI_TEXT } from './aiText';
@@ -41,6 +42,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="ai-card" bind:this={box} {onkeydown} data-testid="ai-card">
   <Suggestion label={AI_TEXT.cardLabel} title={AI_TEXT.cardTitle(resp.changes.length)} {rows} {note} {onaccept} oncancel={ondismiss} />
+  <Announce text={[AI_TEXT.cardLabel, AI_TEXT.cardTitle(resp.changes.length), ...rows.map((r) => `${r.name} ${r.text}`), note].filter(Boolean).join('. ')} />
 </div>
 
 <style>

@@ -51,6 +51,7 @@
   import type { TextPos } from '../protocol';
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
+  import CaretReader from '../a11y/CaretReader.svelte';
   import { insertAndSelect, pictureGate, type PictureSource } from '../picture/pictureRoutes';
   import { isPictureCandidate } from '../picture/bytes';
   import { LOCKED_ANNOUNCE } from '../picture/pictureText';
@@ -1332,6 +1333,7 @@
           onexit={() => surface?.focusInput()}
         />
       {/if}
+      <CaretReader ed={editor} {backend} docId={tab.docId} />
       <EditSurface
         bind:this={surface}
         bind:dragging

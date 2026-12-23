@@ -91,3 +91,17 @@ test('사진 형식: WebP와 돌려 찍은 사진이 바로 선 채 들어간다
   await page.locator('input[type="file"][accept*="image/webp"]').setInputFiles({ name: 'c.heic', mimeType: 'image/heic', buffer: Buffer.from('\0\0\0\x18ftypheic-broken') });
   await expect(page.locator('p.note')).toContainText('이 컴퓨터에서 열 수 없는 형식입니다.');
 });
+
+test('화면 낭독기: 커서를 옮기면 문단과 글자를 싣고 치는 동안에는 말이 없다', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `reader-${theme}`));
+  const live = page.getByTestId('caret-live');
+  await page.keyboard.press('ArrowDown');
+  await expect(live).toHaveText('빛글 시험 1-2');
+  await page.keyboard.press('ArrowRight');
+  await expect(live).toHaveText('글');
+  await page.keyboard.press('End');
+  await expect(live).toHaveText('문단 끝');
+  await page.keyboard.type('abc');
+  await expect(page.locator('.slot[data-page="0"] svg')).toContainText('c');
+  await expect(live).toHaveText('문단 끝');
+});
