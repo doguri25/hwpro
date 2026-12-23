@@ -53,6 +53,35 @@ describe('탭을 바꿔도 앞서 한 차례대로 끝난다', () => {
     });
   }
 
+  // 상자는 본문 문단 0에 달려 본문에, 또는 아래 여백에 놓였다. 누른 답은 아래 여백에서는 편집 줄 밖으로 온다.
+  for (const [where, y] of [['본문', 400], ['아래 여백', 1073]] as const) {
+    test(`${where}의 글상자를 누르고 치고 붙이다 다녀오면 이어서 상자에 친다`, async () => {
+      const s = await setup();
+      s.fake.setBox(s.a, { mark: { para: 0, offset: 1 }, paras: ['상자', '둘째'], frame: { x: 300, y, lines: 5 } });
+      s.pressBody(6);
+      await s.calm();
+      s.press(301, y + 5);
+      if (where === '본문') {
+        type(s.ta(), '가');
+        key(s.ta(), 'Enter');
+        clip(s.ta(), 'paste', { 'text/plain': '1\t2' });
+      }
+      const was = s.view();
+      s.go('나.hwp');
+      type(s.ta(), '나');
+      await s.flush(10);
+      s.go('가.hwp');
+      expect(s.view()).toBe(was);
+      await s.calm(12);
+      type(s.ta(), '끝');
+      await s.calm(12);
+      expect(s.fake.marginTextOf(s.a, 'box')).toEqual(where === '본문' ? ['가', '1\t2끝상자', '둘째'] : ['끝상자', '둘째']);
+      expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단입니다.']);
+      expect(s.fake.textOf(s.b)).toEqual(['나둘째 문서']);
+      expect(s.views()).toHaveLength(1);
+    });
+  }
+
   test('붙인 뒤 곧바로 다녀오면 종이도 그 뒤의 일도 그대로다', async () => {
     const s = await setup();
     s.pressCell(1, 0);

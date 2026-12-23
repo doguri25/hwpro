@@ -80,7 +80,7 @@ export function toolAnchorPart(tables: TableSession, table: TableRef, at: CellAt
  */
 export async function sendTable(host: TableHost, cmd: EditCmd, say: string | null, size: { rows?: number; cols?: number } = {}): Promise<boolean> {
   const ed = host.editor;
-  const before = ed.caret?.pos ?? null;
+  const before = ed.caret;
   const out = await ed.tryBatch([cmd]);
   if (out.error) {
     const text = tableErrorText(out.error.code, { cmdKind: cmd.kind, ...size });
@@ -91,7 +91,7 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
   if (!out.result) return false;
   if (cmd.kind === 'TableMoveLine') {
     // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 너비만 바뀌어 그대로다).
-    if (before) await ed.caretAt(before);
+    if (before) await ed.caretAt(before.pos, before.zone);
   } else host.tables.adopt(out.result.cells);
   if (say) host.say(say, true);
   return true;

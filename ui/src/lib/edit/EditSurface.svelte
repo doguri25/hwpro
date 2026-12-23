@@ -507,6 +507,17 @@
     /** 마지막으로 종이를 누른 자리(창 좌표). 도구가 가져간 누름과 끌기는 두 번 누르기로 치지 않는다. */
     let pressed: { x: number; y: number } | null = null;
     const forget = () => (pressed = null);
+    /** 종이를 누른 차례. */
+    let presses = 0;
+    /** 표 위에 놓인 글상자를 눌렀으면 그 끌기는 표의 칸이 아니라 상자의 글을 고른다. 어디를 눌렀는지는 답이 와야 안다. */
+    const freeBox = async (t: NonNullable<typeof tables>) => {
+      const [my, ed, was] = [++presses, editor, editor.placed];
+      await ed.idle();
+      if (my !== presses || ed !== editor || ed.placed === was || ed.placed?.zone !== 'textBox') return;
+      t.release();
+      if (cellDragging) t.clear();
+      cellDragging = false;
+    };
     const down = (e: PointerEvent) => {
       // 부채가 펼쳐진 동안은 종이를 눌러도 커서·고르기를 바꾸지 않는다. 겹친 종이 손잡이(data-fan-handle)는 종이가 아니다. 다른 단추(맥락 도구 등)는 스스로 pointerdown을 멈춘다.
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
@@ -545,6 +556,7 @@
       // 아래 여백은 뗄 때 정한다(끌기의 시작일 수 있다).
       footerPress = i?.kind === 'place' && at && !within && footer?.has(at.page, at.y) ? i : null;
       if (i && !footerPress) editor.dispatch(i.kind === 'place' && margin ? { ...i, zone: margin } : i);
+      if (tables && i?.kind === 'place') void (jobs ? jobs.track(freeBox(tables)) : freeBox(tables));
     };
     const move = (e: PointerEvent) => {
       const p = content(e, el);

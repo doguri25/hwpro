@@ -42,6 +42,7 @@ async function setup(paras: string[], opts: { viewOnly?: boolean; isMac?: boolea
     props: {
       editor: opts.viewOnly ? null : editor,
       docId: id,
+      backend: fake,
       places,
       scroller,
       view: { left: 0, top: 0, width: 800, height: 600 },

@@ -1,7 +1,7 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
 import type { BackendError } from '../backend';
-import type { CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
+import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
 import type { ZoneToolId } from './zoneText';
 
@@ -21,7 +21,7 @@ export type Intent =
   /** `zone`: 누른 곳이 그 여백이다. 같은 여백에 들어가 있을 때만 그 안에 커서를 놓고, 아니면 전과 같이 본문의 누르기다. */
   | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind }
   /** 그 쪽의 머리말(꼬리말)에 들어간다. `at`(쪽 px)이 없으면 처음 자리. `after`가 끝나기를 기다렸다 묻는다. 끝나면(버려져도) `done`. */
-  | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<unknown>; done: (r: ZoneEntry) => void }
+  | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<Caret | null>; done: (r: ZoneEntry) => void }
   /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. */
   | { kind: 'leaveZone'; done: () => void }
   /** 이번에 만든 머리말·꼬리말이 비었으면 치운다(저장하기 전, 내려가기 전). 끝나면(버려져도) `done`. */
@@ -32,9 +32,10 @@ export type Intent =
   | { kind: 'note'; act: 'make' | 'drop'; done: (ok: boolean) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
-   * 커서로 자리를 정한다(null이면 옮기지 않는다). 끝나면(버려져도) `done`.
+   * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
+   * 않는다. 끝나면(버려져도) `done`.
    */
-  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); done: () => void }
+  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; done: () => void }
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
    * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. 끝나면(버려져도) `done`.
@@ -56,8 +57,8 @@ export type Intent =
    */
   | { kind: 'format'; build: FormatBuild; done: (r: FormatOutcome | null, e?: unknown) => void };
 
-/** 들어가기의 끝: 들어갔다, 아직 없어 치면 만든다, 만들 수 없다, 표 칸 안에 놓여 들어갈 수 없다, 묻지 못했다. */
-export type ZoneEntry = 'in' | 'draft' | 'none' | 'inTable' | 'failed';
+/** 들어가기의 끝: 들어갔다, 아직 없어 치면 만든다, 만들 수 없다, 표 칸 안에 놓여 들어갈 수 없다, 묻지 못했다, 여백에 놓인 글상자였다. */
+export type ZoneEntry = 'in' | 'draft' | 'none' | 'inTable' | 'failed' | 'box';
 
 /** 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. */
 export type FormatStep = { cmd: EditCmd; more?: EditCmd[] } | { pending: CharProps } | { error: string };

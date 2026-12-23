@@ -369,9 +369,10 @@ export class EditorSession {
 
   /**
    * `page`쪽의 머리말(꼬리말)에 들어간다(`at`은 누른 곳, 쪽 px). 들어가지 못했으면 커서는 그대로다. 까닭은 부르는 쪽이 알린다.
-   * `after`는 먼저 끝나야 하는 물음이다: 본문 자리를 묻는 요청이 뒤에 닿으면 핵심부가 들어온 쪽을 잊는다. 그동안 친 글은 줄에서 기다린다.
+   * `after`는 먼저 끝나야 하는 물음이다(앞선 누르기의 `docHit`): 본문 자리를 묻는 요청이 뒤에 닿으면 핵심부가 들어온 쪽을 잊는다. 그동안
+   * 친 글은 줄에서 기다린다. 누른 곳이 여백에 놓인 글상자면 머리말이 아니라 그 안에 커서를 놓는다('box').
    */
-  enterZone(page: number, which: MarginKind, at?: { x: number; y: number }, after?: Promise<unknown>): Promise<ZoneEntry> {
+  enterZone(page: number, which: MarginKind, at?: { x: number; y: number }, after?: Promise<Caret | null>): Promise<ZoneEntry> {
     if (this.disposed) return Promise.resolve('failed');
     return new Promise((done) => this.dispatch({ kind: 'enterZone', page, which, at, after, done }));
   }
@@ -615,12 +616,12 @@ export class EditorSession {
    * 돈다: 먼저 온 의도가 끝난 뒤에 옮기고, 뒤에 온 의도는 옮긴 자리에서 돈다. `pos`가 함수면 그 차례의 커서로 자리를
    * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다.
    */
-  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null)): Promise<void> {
+  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone): Promise<void> {
     if (this.disposed) return Promise.resolve();
     // 줄 차례에 옮긴다: 앞서 온 의도(친 글)가 끝난 뒤에 옮기고, 옮기는 동안 뒤에 친 글은 옮긴 자리에 들어간다
     // (표 칸 Tab 바로 뒤에 친 글이 앞 칸에 들어가던 것을 막는다).
     return new Promise((done) => {
-      this.queue.push({ kind: 'goto', pos, done });
+      this.queue.push({ kind: 'goto', pos, zone, done });
       this.pump();
     });
   }
@@ -934,6 +935,17 @@ export class EditorSession {
     if (body) this.caret = this.returned = body;
     this.draft = z;
     return 'draft';
+  }
+
+  /** 여백의 그 점이 글상자면 그 안에 커서를 놓는다. */
+  private async intoBox(page: number, at: { x: number; y: number }): Promise<boolean> {
+    const hit = await this.backend.docHit(this.docId, page, at.x, at.y).catch(() => null);
+    if (this.disposed || hit?.zone !== 'textBox') return false;
+    this.draft = null;
+    this.preferredX = null;
+    this.caret = this.placed = hit;
+    this.setSelection(null);
+    return true;
   }
 
   /** 만들기 전 모습에서 본문으로 나온다. 커서는 들어오기 전 그대로다. */
@@ -1320,7 +1332,7 @@ export class EditorSession {
         if (this.disposed) return;
         this.preferredX = null;
         this.draft = null;
-        this.caret = this.caretFrom(to, at);
+        this.caret = this.caretFrom(to, at, at ? at.zone : i.zone);
         this.setSelection(null);
       } finally {
         i.done();
@@ -1341,10 +1353,12 @@ export class EditorSession {
     if (i.kind === 'enterZone') {
       let out: ZoneEntry = 'failed';
       try {
-        await i.after;
+        const asked = await i.after;
         await this.leaveSlot();
         if (this.disposed) return;
-        out = await this.enter(i.page, i.which, i.at);
+        const boxed = i.at && (this.caret?.zone === 'textBox' || asked?.zone === 'textBox') && (await this.intoBox(i.page, i.at));
+        if (this.disposed) return;
+        out = boxed ? 'box' : await this.enter(i.page, i.which, i.at);
       } finally {
         i.done(out);
       }

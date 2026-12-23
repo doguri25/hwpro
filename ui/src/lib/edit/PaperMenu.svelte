@@ -8,7 +8,7 @@
   import { keysFor } from '../keys';
   import { clipRead, clipWrite } from '../native';
   import type { PictureSession } from '../picture/pictureSession.svelte';
-  import type { DocId, MarginKind } from '../protocol';
+  import type { Backend, DocId, MarginKind } from '../protocol';
   import type { TableSession } from '../table/tableSession.svelte';
   import { inTime, normalizeNewlines } from './clipboard';
   import type { EditorSession } from './editor.svelte';
@@ -20,6 +20,7 @@
   let {
     editor,
     docId,
+    backend,
     places,
     scroller,
     view,
@@ -37,6 +38,7 @@
     /** 편집할 수 없는 문서면 null(항목이 모두 꺼진다). */
     editor: EditorSession | null;
     docId: DocId;
+    backend: Pick<Backend, 'docHit'>;
     places: PagePlace[];
     scroller: HTMLElement | undefined;
     /** 보이는 영역(스크롤 내용 px). */
@@ -89,12 +91,13 @@
     menu = null;
   }
 
-  /** 커서 일(`editor.idle`)이 끝난 뒤에 띄운다. 그 사이 다른 일이 있었으면 띄우지 않는다. */
-  async function show(anchor: () => Rect, keyboard: boolean): Promise<void> {
+  /** `before`와 커서 일(`editor.idle`)이 끝난 뒤에 띄운다. 그 사이 다른 일이 있었으면 띄우지 않는다. */
+  async function show(anchor: () => Rect, keyboard: boolean, before?: Promise<void>): Promise<void> {
     const my = ++seq;
     pending = true;
     menu = null;
     onopen?.();
+    await before;
     await editor?.idle();
     await tick();
     if (my !== seq || !scroller || blocked || !enabled) return;
@@ -136,7 +139,7 @@
     }, true);
   }
 
-  /** 오른쪽으로 누른 점: 고른 글이나 고른 칸 안이면 그대로, 밖이면 커서를 옮긴다(여백·종이 밖은 그대로). */
+  /** 오른쪽으로 누른 점: 고른 글이나 고른 칸 안이면 그대로, 밖이면 커서를 옮긴다(글상자가 없는 여백과 종이 밖은 그대로). */
   function openAt(e: MouseEvent, el: HTMLElement): void {
     const r = el.getBoundingClientRect();
     // 스크롤바 위는 종이가 아니다.
@@ -155,11 +158,22 @@
     pictures?.select(null);
     const cells = (tables?.boxes() ?? []).map((b) => ({ page: b.page, x: b.x, y: b.y, width: b.w, height: b.h }));
     const kept = (!!editor?.hasSelection && inSelection(places, editor.selection?.rects ?? [], x, y)) || inSelection(places, cells, x, y);
-    if (!kept && s && onPage && at && (margin === null || within)) {
-      tables?.clear();
-      s.moveFromMenu({ kind: 'place', ...at, extend: false, ...(margin ? { zone: margin } : {}) });
+    let asked: Promise<void> | undefined;
+    if (!kept && s && editor && onPage && at) {
+      if (margin === null || within) {
+        tables?.clear();
+        s.moveFromMenu({ kind: 'place', ...at, extend: false, ...(margin ? { zone: margin } : {}) });
+      } else asked = intoBox(s, at);
     }
-    void show(() => ({ left: x, top: y, width: 0, height: 0 }), false);
+    void show(() => ({ left: x, top: y, width: 0, height: 0 }), false, asked);
+  }
+
+  /** 여백에 놓인 글상자를 눌렀으면 그 안에 커서를 놓는다. 그사이 메뉴를 거두었으면 두지 않는다. */
+  async function intoBox(s: NonNullable<ReturnType<typeof surface>>, at: { page: number; x: number; y: number }): Promise<void> {
+    const hit = await backend.docHit(docId, at.page, at.x, at.y).catch(() => null);
+    if (hit?.zone !== 'textBox' || !pending) return;
+    tables?.clear();
+    s.moveFromMenu({ kind: 'place', ...at, extend: false });
   }
 
   function pick(id: string): void {

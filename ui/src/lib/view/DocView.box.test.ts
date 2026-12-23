@@ -3,9 +3,12 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
+import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { BOX_TEXT } from '../edit/zoneText';
 import { FormatSession } from '../format/formatSession.svelte';
 import type { CharProps } from '../protocol';
+import { sendTable, type TableHost } from '../table/tableRoutes';
+import { TableSession } from '../table/tableSession.svelte';
 import DocView from './DocView.svelte';
 
 /** 창 크기. jsdom은 배치를 하지 않아 0이라 쪽이 놓이지 않는다. */
@@ -34,10 +37,21 @@ const FRAME = { x: 300, y: 400, lines: 2 };
 const body = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] });
 
 /** 본문 두 문단. 문단 1의 글자 2에 두 문단짜리 글상자(보이는 줄은 둘). */
-async function setup() {
-  const fake = new FakeBackend({ clock: () => 0 });
+const plain = async (fake: FakeBackend): Promise<string> => {
   const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
   fake.setBox(id, { mark: { para: 1, offset: 2 }, paras: ['둘째', '이어서'], frame: FRAME });
+  return id;
+};
+/** 본문 두 문단과, 문단 0에 달려 `y`에 놓인 한 문단짜리 글상자. */
+const at = (y: number, lines = 1) => async (fake: FakeBackend): Promise<string> => {
+  const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
+  fake.setBox(id, { mark: { para: 0, offset: 1 }, paras: ['공고제일호'], frame: { x: 300, y, lines } });
+  return id;
+};
+
+async function setup(make = plain) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const id = await make(fake);
   const sum = await fake.docStatus(id);
   const tab: DocTab = {
     docId: id, name: 'a.hwp', format: 'hwp', status: sum.status, newDoc: null, pages: (await fake.docPages(id)).pages,
@@ -63,11 +77,16 @@ async function setup() {
     }
   };
   await settle();
-  const press = async (x: number, y: number) => {
+  const send = (type: string, x: number, y: number, init: PointerEventInit = {}) => {
     const el = document.querySelector<HTMLElement>('.slot')!;
-    const at = { clientX: parseFloat(el.style.left) + x, clientY: parseFloat(el.style.top) - scroller.scrollTop + y, button: 0, bubbles: true, cancelable: true };
-    scroller.dispatchEvent(new PointerEvent('pointerdown', at));
-    window.dispatchEvent(new PointerEvent('pointerup', at));
+    const at = { clientX: parseFloat(el.style.left) + x, clientY: parseFloat(el.style.top) - scroller.scrollTop + y, button: 0, bubbles: true, cancelable: true, ...init };
+    const to = type === 'pointermove' || type === 'pointerup' ? window : scroller;
+    to.dispatchEvent(type === 'dblclick' || type === 'contextmenu' ? new MouseEvent(type, at) : new PointerEvent(type, at));
+    flushSync();
+  };
+  const press = async (x: number, y: number) => {
+    send('pointerdown', x, y);
+    send('pointerup', x, y);
     await settle();
   };
   const key = async (k: string, init: KeyboardEventInit = {}) => {
@@ -79,7 +98,7 @@ async function setup() {
     await settle();
   };
   const said = () => document.querySelector('.note-say')?.textContent;
-  return { fake, id, view, editor, scroller, settle, press, key, typed, said, notes, fmt, shaped, text: () => fake.marginTextOf(id, 'box') };
+  return { fake, id, view, editor, scroller, settle, send, press, key, typed, said, notes, fmt, shaped, text: () => fake.marginTextOf(id, 'box') };
 }
 /** 상자 첫 줄의 둘째 글자 앞. */
 const BOX = [FRAME.x + FAKE_MODEL.charWidth + 1, FRAME.y + 5] as const;
@@ -143,4 +162,132 @@ test('글을 고르면 글자 도구가 뜨고, 안 되는 명령은 글상자�
   expect(await h.view.footnote('make')).toBe(false);
   expect(h.notes).toEqual([BOX_TEXT.table, BOX_TEXT.pageSetup, BOX_TEXT.pageBreak, BOX_TEXT.pageNumber, BOX_TEXT.picture, BOX_TEXT.note]);
   expect(h.fake.calls.some((c) => c.name === 'doc_edit')).toBe(false);
+});
+
+/** 머리만 있는 PNG(크기만 읽힌다). */
+function png(w: number, h: number): Uint8Array {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const v = new DataView(b.buffer);
+  v.setUint32(16, w);
+  v.setUint32(20, h);
+  return b;
+}
+const NUMBER_TOOL = '[aria-label="쪽 번호"]';
+
+test('표 위의 상자에서 칸 경계를 넘겨 끌어도 상자의 글을 고른다', async () => {
+  let d = { x: 0, y: 0, w: 0 };
+  const h = await setup(async (f) => {
+    const id = f.addTableSample('t.hwp').docId;
+    d = (await f.tables(id, [0])).pages[0].tables[0].cells.find((c) => c.row === 1 && c.col === 0)!;
+    f.setBox(id, { mark: { para: 0, offset: 2 }, paras: ['상자의글자입니다'], frame: { x: d.x + d.w - 40, y: d.y + 2, lines: 1 } });
+    return id;
+  });
+  await h.settle(150);
+  const texts = () => h.fake.tableState(h.id, h.fake.tableRefs(h.id)[0]).cells.map((c) => c.text);
+  const cells = texts();
+  const [x, y] = [d.x + d.w - 40, d.y + 8];
+  const picked = '상자의글자입니다'.slice(0, Math.floor(61 / FAKE_MODEL.charWidth));
+  // 커서가 선 뒤에 끌 때와, 누르고 곧바로 끌 때.
+  for (const slow of [true, false]) {
+    h.send('pointerdown', x + 1, y);
+    if (slow) await h.settle();
+    h.send('pointermove', x + 20, y, { buttons: 1 });
+    h.send('pointermove', x + 61, y, { buttons: 1 });
+    h.send('pointermove', x + 62, y, { buttons: 1 });
+    await h.settle();
+    h.send('pointermove', x + 61, y, { buttons: 1 });
+    h.send('pointerup', x + 61, y);
+    await h.settle();
+    expect([slow, h.view.pickedCells(), h.editor.selectionText]).toEqual([slow, null, picked]);
+  }
+  await h.key('Delete');
+  expect([texts(), h.text()]).toEqual([cells, ['상자의글자입니다'.slice(picked.length)]]);
+});
+
+test('그림 위의 상자를 누르면 그림이 아니라 상자에 커서가 선다. 그 밖은 그림을 고른다', async () => {
+  let p = { x: 0, y: 0 };
+  const h = await setup(async (f) => {
+    const id = f.addEditable('a.hwp', ['첫째', '둘째 문단']).docId;
+    const info = await f.picPut(id, png(300, 120));
+    await f.docEdit(id, [{ kind: 'InsertPicture', at: body(1, 1), name: info.name, width: null, height: null, placement: 'front' }]);
+    p = (await f.docPictures(id, [0])).pages[0].pictures[0];
+    f.setBox(id, { mark: { para: 0, offset: 1 }, paras: ['사진 설명'], frame: { x: p.x + 20, y: p.y + 40, lines: 1 } });
+    return id;
+  });
+  await h.settle(150);
+  const frame = () => document.querySelector('[data-testid="pic-frame"]');
+  await h.press(p.x + 32, p.y + 45);
+  await h.settle(50);
+  expect([h.editor.zoneKind, frame() !== null]).toEqual(['textBox', false]);
+  await h.press(p.x + 32, p.y + 10);
+  await h.settle(50);
+  expect([h.editor.zoneKind, frame() !== null]).toEqual([null, true]);
+});
+
+test('여백의 상자를 두 번 눌러도 상자에 남고, 빈 여백을 두 번 누르면 머리말·꼬리말에 들어간다', async () => {
+  for (const [y, which] of [[10, 'header'], [1123 - 40, 'footer']] as const) {
+    for (const quick of [false, true]) {
+      const what = `${which} 빠르게=${quick}`;
+      const h = await setup(at(y));
+      const twice = async (x: number) => {
+        for (let i = 0; i < 2; i++) {
+          h.send('pointerdown', x, y + 5);
+          h.send('pointerup', x, y + 5);
+          if (!quick) await h.settle();
+        }
+        h.send('dblclick', x, y + 5);
+      };
+      await twice(312);
+      await h.typed('새');
+      expect([what, h.editor.zoneKind, h.text(), h.fake.marginTextOf(h.id, which), h.notes]).toEqual([what, 'textBox', ['공새고제일호'], [], []]);
+      await twice(100);
+      await h.settle();
+      expect([what, h.editor.zoneKind]).toEqual([what, which]);
+      cleanup.forEach((f) => f());
+      cleanup = [];
+      document.body.innerHTML = '';
+    }
+  }
+});
+
+test('여백의 상자를 오른쪽으로 눌러도 상자에 커서가 선다. 빈 여백은 커서를 그대로 둔다', async () => {
+  const h = await setup(at(10));
+  const menu = async (x: number) => {
+    h.send('pointerdown', x, 15, { button: 2 });
+    h.send('contextmenu', x, 15, { button: 2 });
+    await h.settle(20);
+    return document.querySelector(`[role="toolbar"][aria-label="${PAPER_MENU_TEXT.label}"]`) !== null;
+  };
+  await h.editor.caretAt(body(0, 0));
+  expect([await menu(100), h.editor.zoneKind, h.editor.caret?.pos]).toEqual([true, null, body(0, 0)]);
+  expect([await menu(312), h.editor.zoneKind, h.editor.caret?.pos.offset]).toEqual([true, 'textBox', 1]);
+});
+
+test('아래 여백의 상자는 글이 없는 곳을 눌러도 커서가 서고, 빈 여백은 쪽 번호 판을 연다', async () => {
+  const y = 1123 - 50;
+  const h = await setup(at(y, 2));
+  await h.press(312, y + FAKE_MODEL.lineHeight + 5);
+  await h.settle(20);
+  expect([h.editor.zoneKind, document.querySelector(NUMBER_TOOL) !== null]).toEqual(['textBox', false]);
+  await h.press(100, y + 5);
+  await h.settle(20);
+  expect([h.editor.zoneKind, document.querySelector(NUMBER_TOOL) !== null]).toEqual([null, true]);
+});
+
+test('넘친 줄에 커서를 두고 표의 금을 끌어도 글상자 안임을 잊지 않는다', async () => {
+  const h = await setup(async (f) => {
+    const id = f.addTableSample('t.hwp').docId;
+    f.setBox(id, { mark: { para: 0, offset: 2 }, paras: ['하나', '둘', '셋'], frame: { x: 300, y: 600, lines: 2 } });
+    return id;
+  });
+  const tables = new TableSession(h.fake, h.id);
+  tables.want([0], h.editor.revision);
+  await h.press(301, 605 + FAKE_MODEL.lineHeight);
+  await h.key('ArrowDown');
+  await h.settle(20);
+  expect([h.editor.zoneKind, h.editor.caretRect]).toEqual(['textBox', null]);
+  const host: TableHost = { editor: h.editor, tables, say: () => {}, rejected: () => {} };
+  expect(await sendTable(host, { kind: 'TableMoveLine', table: h.fake.tableRefs(h.id)[0], line: 1, delta: 750 }, null)).toBe(true);
+  expect([h.editor.zoneKind, h.editor.inCell]).toEqual(['textBox', false]);
 });

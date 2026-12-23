@@ -20,7 +20,7 @@
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, CaretZone, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
+  import type { Backend, Caret, CaretZone, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { BOTTOM_PAD, TOP_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -579,7 +579,7 @@
     docCaps(tab.format).format
       ? {
           has: (page: number, y: number) => y > (boxOf(page)?.footerTop ?? Infinity),
-          open: (page: number, x: number, y: number) => void openNumberTool(page, x, y),
+          open: (page: number, x: number, y: number) => void jobs.track(openNumberTool(page, x, y)),
         }
       : null,
   );
@@ -595,21 +595,23 @@
 
   /** 두 번 누르기가 앞선 한 번 누르기를 덮을 때마다 오른다. */
   let numberTurn = 0;
-  /** 아직 끝나지 않은 한 번 누르기의 물음(`docHit`)들. */
-  let numberAsks: Promise<unknown> = Promise.resolve();
+  /** 아직 끝나지 않은 한 번 누르기의 물음(`docHit`)들. 답은 마지막 것이다. */
+  let numberAsks: Promise<Caret | null> = Promise.resolve(null);
 
-  /** 아래 여백을 눌렀다: 판을 연다. 본문이 여백까지 넘친 쪽에서 글을 눌렀으면 지금처럼 커서를 놓는다. */
+  /** 아래 여백을 눌렀다: 판을 연다. 본문이 여백까지 넘친 쪽의 글이나 여백에 놓인 글상자를 눌렀으면 커서를 놓는다. */
   async function openNumberTool(page: number, x: number, y: number): Promise<void> {
     const ed = editor;
     if (!ed) return;
     const turn = numberTurn;
     const ask = backend.docHit(tab.docId, page, x, y).catch(() => null);
-    numberAsks = Promise.all([numberAsks, ask]);
-    const rect = (await ask)?.rect;
-    // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름의 판은 띄우지 않는다.
-    if (ed !== editor || turn !== numberTurn) return;
-    if (rect && rect.page === page && y >= rect.y && y <= rect.y + rect.height) return ed.dispatch({ kind: 'place', page, x, y, extend: false });
-    numberTool = { editor: ed, page, x, y };
+    numberAsks = Promise.all([numberAsks, ask]).then(([, last]) => last);
+    const hit = await ask;
+    const rect = hit?.rect;
+    // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름의 판은 띄우지 않는다. 다른 탭으로 갔으면 커서만 놓는다.
+    if (ed !== editor || (turn !== numberTurn && !hidden)) return;
+    const text = rect && rect.page === page && y >= rect.y && y <= rect.y + rect.height;
+    if (text || hit?.zone === 'textBox') return ed.dispatch({ kind: 'place', page, x, y, extend: false });
+    if (!hidden) numberTool = { editor: ed, page, x, y };
   }
 
   /**
@@ -681,7 +683,7 @@
     surface?.focusInput();
     const spot = isMargin(inZone()) ? zoneSpot : spotOf(layout.slots, caretNow(), scroller?.scrollTop ?? 0, vh);
     const r = await ed.enterZone(page, which, at, numberAsks);
-    if (ed !== editor) return false;
+    if (ed !== editor || r === 'box') return false;
     const ok = r === 'in' || r === 'draft';
     if (ok) zoneSpot = spot;
     else say(ZONE_TEXT[r](which));
@@ -1369,6 +1371,7 @@
     {/if}
     <PaperMenu
       {editor}
+      {backend}
       docId={tab.docId}
       {places}
       {scroller}
