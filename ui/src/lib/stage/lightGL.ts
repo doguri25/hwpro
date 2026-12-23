@@ -183,7 +183,15 @@ export interface LightGL {
   /** 바뀌지 않는 값(테마 색). */
   scene(u: Uniforms): void;
   draw(u: Uniforms): void;
+  /** 방금 그린 장이 비었는가. `draw`와 같은 차례(task)에 부른다. 답은 그리기가 끝난 뒤에 온다. */
+  blank(): Promise<boolean>;
   dispose(): void;
+}
+
+/** 한 줄이 거의 한 색인가(RGBA). 어느 테마·크기·시각의 빛이든 한 줄 안에 뚜렷이 다른 색이 있다. */
+export function evenColor(px: Uint8Array): boolean {
+  for (let i = 4; i < px.length; i++) if (i % 4 !== 3 && Math.abs(px[i] - px[i % 4]) > 8) return false;
+  return true;
 }
 
 /** WebGL2가 없거나 셰이더를 만들지 못하면 null(부른 쪽이 CSS 그림으로 물러선다). */
@@ -227,6 +235,30 @@ export function createLightGL(canvas: HTMLCanvasElement): LightGL | null {
     draw(u) {
       set(u);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+    blank() {
+      // 바로 읽으면 첫 장이 끝날 때까지 화면이 멎는다(소프트웨어 그리기에서 0.3초). 버퍼로 옮겨 두고 끝난 뒤에 읽는다.
+      const px = new Uint8Array(canvas.width * 4);
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, px.length, gl.STREAM_READ);
+      gl.readPixels(0, canvas.height >> 1, canvas.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      return new Promise((answer) => {
+        const look = () => {
+          if (gl.isContextLost()) return answer(false); // 물러서기는 잃음 사건이 한다
+          if (done && gl.clientWaitSync(done, 0, 0) === gl.TIMEOUT_EXPIRED) return void setTimeout(look, 50);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          gl.deleteBuffer(buf);
+          gl.deleteSync(done);
+          answer(evenColor(px));
+        };
+        setTimeout(look, 50);
+      });
     },
     dispose() {
       gl.deleteProgram(prog);

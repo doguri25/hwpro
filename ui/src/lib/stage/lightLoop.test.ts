@@ -8,7 +8,7 @@ function setup(over: Partial<LoopDeps> = {}) {
   let now = 0;
   let cb: ((t: number) => void) | null = null;
   const frames: Uniforms[] = [];
-  const gl: LightGL = { resize: vi.fn(), scene: vi.fn(), draw: (u) => frames.push(u), dispose: vi.fn() };
+  const gl: LightGL = { resize: vi.fn(), scene: vi.fn(), draw: (u) => frames.push(u), blank: vi.fn(async () => false), dispose: vi.fn() };
   const onlower = vi.fn();
   const loop = new LightLoop({
     gl, theme: 'aurora', level: 'full', now: () => now, onlower,
@@ -40,6 +40,26 @@ describe('고리', () => {
     await s.run(1000);
     expect(s.frames.length).toBeGreaterThan(55);
     expect(s.frames.at(-1)!.uL[0]).not.toBe(s.frames[0].uL[0]);
+  });
+
+  test('첫 장만 살핀다. 비어 있으면 알리고, 그 사이에 버린 고리면 알리지 않는다', async () => {
+    const onblank = vi.fn();
+    const s = setup({ onblank });
+    s.loop.resize(1440, 900, 1);
+    await s.run(1000);
+    s.loop.resize(1200, 800, 1);
+    s.loop.setTheme('holo');
+    expect(s.gl.blank).toHaveBeenCalledTimes(1);
+    expect(onblank).not.toHaveBeenCalled();
+
+    for (const gone of [false, true]) {
+      const bad = setup({ onblank });
+      vi.mocked(bad.gl.blank).mockResolvedValue(true);
+      bad.loop.resize(1440, 900, 1);
+      if (gone) bad.loop.dispose();
+      await bad.run(100);
+      expect(onblank, gone ? '버린 고리' : '빈 그림').toHaveBeenCalledTimes(1);
+    }
   });
 
   test('가려지면 멈추고, 돌아오면 건너뛰지 않고 그 자리에서 잇는다', async () => {

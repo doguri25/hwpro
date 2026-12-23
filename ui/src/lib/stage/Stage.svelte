@@ -14,7 +14,8 @@
 
 <script lang="ts">
   // 빛 무대: 종이 뒤에 깔리는 빛 덩어리, 빛줄기, 빛 띠, 큰 글자. 좌표는 1440x900 판 한 장에 그려 화면을 덮게 키운다.
-  // 빛은 WebGL2 캔버스 한 장(lightGL.ts)이 그리고, 만들지 못하거나 컨텍스트를 잃으면 같은 토큰의 멈춘 CSS 그림으로 물러선다.
+  // 빛은 WebGL2 캔버스 한 장(lightGL.ts)이 그리고, 만들지 못하거나 컨텍스트를 잃거나 첫 장이 비어 있으면 같은 토큰의 멈춘
+  // CSS 그림으로 물러선다. 그림은 늘 캔버스 아래에 놓인다: 불투명한 캔버스가 덮으므로 보통은 캔버스가 켜지면 뺀다.
   // 신호(저장·AI 처리·녹음)는 부르는 쪽이 지금 상태만 넘기고, 언제 빛을 낼지는 여기서 정한다. 상태를 말하는 한 줄 글은 화면 쪽에 따로 있다.
   import { onMount, untrack } from 'svelte';
   import type { Power } from '../protocol';
@@ -57,7 +58,11 @@
   let vw = $state(1440);
   let vh = $state(900);
   const cover = $derived(Math.max(vw / 1440, vh / 900));
+  const board = $derived(`translate(-50%, -50%) scale(${cover})`);
   const RAY_ANGLE = -26.565; // 기울기 -0.5 (시안의 빛줄기)
+  // 애플 실리콘 가상 기계의 맥 26은 WebGL을 바르게 그리고도(읽으면 빛이 있다) 화면에 합치지 않아 배경이 비었다.
+  // 화면 안에서는 이를 알 길이 없으므로, 맥에서는 캔버스가 켜져도 CSS 그림을 밑에 깔아 둔다(움직이지 않아 한 번만 칠한다).
+  const keepUnder = /Mac/.test(navigator.platform);
 
   const root = document.documentElement;
   const effectsNow = (): EffectsLevel => (isEffects(root.dataset.effects) ? root.dataset.effects : 'full');
@@ -92,6 +97,7 @@
         // 느린 컴퓨터다: 빛만이 아니라 화면의 다른 움직임도 함께 쉬게 한다.
         if (to === 'calm') root.dataset.effects = 'calm';
       },
+      onblank: stop,
     });
     l.setHidden(document.hidden);
     loop = l;
@@ -182,11 +188,8 @@
 <svelte:document onvisibilitychange={() => { loop?.setHidden(document.hidden); askNow(); }} />
 
 <div class="stage" aria-hidden="true" data-light={effects === 'plain' ? 'off' : loop ? level : 'css'}>
-  {#if effects !== 'plain'}
-    <canvas class="gl" class:on={loop} bind:this={canvas}></canvas>
-  {/if}
-  <div class="canvas" style:transform="translate(-50%, -50%) scale({cover})">
-    {#if !loop}
+  {#if !loop || keepUnder}
+    <div class="canvas" style:transform={board}>
       <div class="lights"></div>
       <div class="curtains"></div>
       <div class="gather"></div>
@@ -200,7 +203,12 @@
       <div class="ray" style="left: 1200px; top: 655px; --h: 54px; --o: var(--ray-op-1);"></div>
       <div class="line" style="left: 240px; top: 625px;"></div>
       <div class="line" style="left: 1200px; top: 655px;"></div>
-    {/if}
+    </div>
+  {/if}
+  {#if effects !== 'plain'}
+    <canvas class="gl" class:on={loop} bind:this={canvas}></canvas>
+  {/if}
+  <div class="canvas" style:transform={board}>
     {#each glyphs as g, gi (gi)}
       <div
         class="glyph"

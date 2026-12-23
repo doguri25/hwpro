@@ -49,6 +49,8 @@ export interface LoopDeps {
   askVoice?: () => Promise<number>;
   /** 느려서 스스로 낮췄다. */
   onlower?: (level: LightLevel) => void;
+  /** 첫 장을 그렸는데 비어 있다. 부른 쪽이 고리를 버리고 물러선다. */
+  onblank?: () => void;
 }
 
 export class LightLoop {
@@ -65,6 +67,8 @@ export class LightLoop {
   private voiceAt = -Infinity;
   private asking = false;
   private theme: ThemeKey;
+  private checked = false;
+  private gone = false;
 
   constructor(private d: LoopDeps) {
     this.pace = new Pace(d.level);
@@ -91,6 +95,9 @@ export class LightLoop {
   refresh(): void {
     this.draw(this.d.now());
     this.wake();
+    if (this.checked) return;
+    this.checked = true;
+    void this.d.gl.blank().then((blank) => blank && !this.gone && this.d.onblank?.());
   }
 
   resize(vw: number, vh: number, dpr: number): void {
@@ -145,6 +152,7 @@ export class LightLoop {
   }
 
   dispose(): void {
+    this.gone = true;
     if (this.raf !== null) this.d.caf(this.raf);
     this.raf = null;
     this.d.gl.dispose();

@@ -7,7 +7,7 @@ const made = vi.hoisted(() => ({ gl: null as LightGL | null }));
 vi.mock('./lightGL', async (orig) => ({ ...(await orig<typeof import('./lightGL')>()), createLightGL: () => made.gl }));
 const { default: Stage } = await import('./Stage.svelte');
 
-const fakeGL = () => ({ resize: vi.fn(), scene: vi.fn(), draw: vi.fn(), dispose: vi.fn() }) satisfies LightGL;
+const fakeGL = () => ({ resize: vi.fn(), scene: vi.fn(), draw: vi.fn(), blank: vi.fn(async () => false), dispose: vi.fn() }) satisfies LightGL;
 const root = document.documentElement;
 let app: Record<string, unknown> | null = null;
 const show = (props: Record<string, unknown> = {}) => {
@@ -54,6 +54,32 @@ describe('물러서기', () => {
     flushSync();
     expect(el.dataset.light).toBe('full');
     expect(el.querySelector('.lights')).toBeNull();
+  });
+
+  test('캔버스가 켜졌는데 그린 것이 비어 있으면 CSS 그림으로 물러선다', async () => {
+    const gl = (made.gl = fakeGL());
+    gl.blank.mockResolvedValue(true);
+    const el = show();
+    expect(gl.draw).toHaveBeenCalled();
+    await vi.waitFor(() => expect(el.dataset.light).toBe('css'));
+    expect(gl.dispose).toHaveBeenCalled();
+    expect(el.querySelectorAll('.lights, .ray, .ribbon')).toHaveLength(5);
+    expect(el.querySelector('.gl')!.classList.contains('on')).toBe(false);
+  });
+
+  // 맥 26의 가상 기계는 WebGL을 바르게 그리고도 화면에 합치지 않는다. 화면 안에서는 알 길이 없어 밑그림을 깔아 둔다.
+  test('맥에서는 캔버스가 켜져도 그 밑에 CSS 그림을 남긴다', () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    made.gl = fakeGL();
+    const el = show();
+    platform.mockRestore();
+    expect(el.dataset.light).toBe('full');
+    expect(el.querySelectorAll('.lights, .ray, .ribbon')).toHaveLength(5);
+    const canvas = el.querySelector('canvas')!;
+    const after = (sel: string) => canvas.compareDocumentPosition(el.querySelector(sel)!) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(after('.lights'), '밑그림은 캔버스 앞(아래)').toBe(0);
+    expect(after('.ray'), '빛줄기도').toBe(0);
+    expect(after('.glyph'), '큰 글자는 캔버스 뒤(위)').not.toBe(0);
   });
 
   test('정지(plain)면 캔버스를 만들지 않고, 단계를 바꾸면 따라간다', async () => {
