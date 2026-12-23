@@ -77,6 +77,7 @@
     onpageerror,
     onEdited,
     onPageCount,
+    onpagesvg,
     onEditRejected,
     find = null,
     onnotice,
@@ -102,6 +103,8 @@
     onEdited?: (revision: number) => void;
     /** 편집 응답이 알려 준 지금 쪽 수(쪽 수 표시용). */
     onPageCount?: (count: number) => void;
+    /** 쪽 그림이 올 때마다(대체 글꼴 알림이 읽는다). */
+    onpagesvg?: (node: SVGSVGElement) => void;
     /** 고침이 거절됐을 때(문서는 그대로, 핵심부 문구가 든 오류). 위쪽이 알림을 띄운다. */
     onEditRejected?: (e: BackendError) => void;
     /** 이 탭의 찾기 세션. 있으면 찾은 곳을 종이 위에 덧그린다(보기만 문서도). */
@@ -239,8 +242,9 @@
     let introTimer: ReturnType<typeof setTimeout> | undefined;
     const q = new RenderQueue(
       (page) => be.pageSvg(docId, page),
-      (page, _node, rev) => {
+      (page, node, rev) => {
         version++;
+        onpagesvg?.(node);
         editor?.setPaperRevision(page, rev);
         if (!introShown) {
           introShown = true;

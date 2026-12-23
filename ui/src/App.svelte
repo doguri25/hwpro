@@ -43,6 +43,8 @@
   import ExitCard from './lib/chrome/ExitCard.svelte';
   import ActionNote from './lib/chrome/ActionNote.svelte';
   import HistoryFanView from './lib/history/HistoryFanView.svelte';
+  import FontNote from './lib/fonts/FontNote.svelte';
+  import { FontSubs } from './lib/fonts/substitutes.svelte';
   import ChangesList from './lib/history/ChangesList.svelte';
   import { ChangesSession, type ChangesDoc } from './lib/history/changes.svelte';
   import { HISTORY_TEXT } from './lib/history/historyText';
@@ -77,6 +79,7 @@
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const pageWatch = new PageWatch((text) => say(text, 5000), undefined, (docId) => store.activeId === docId);
   const changesSession = new ChangesSession(backend);
+  const fontSubs = new FontSubs();
 
   let started = $state(false);
   let dragging = $state(false);
@@ -1317,6 +1320,7 @@
 <div class="screen" data-state={!tab ? 'empty' : tab.status.state}>
   <header class="top">
     {#if tab}
+      <div class="lead">
       <DocPills
         docs={pills}
         currentId={store.activeId}
@@ -1340,6 +1344,9 @@
           {#if doc && changesSession.docId === docId}<ChangesList session={changesSession} {doc} />{/if}
         {/snippet}
       </DocPills>
+      <!-- 마크다운은 글꼴이 파일에 없어 알리지 않는다. -->
+      {#key tab.docId}<FontNote fonts={tab.format === 'md' ? [] : fontSubs.list(tab.docId)} />{/key}
+      </div>
     {:else}
       <div class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
     {/if}
@@ -1368,7 +1375,7 @@
       <OpenError name={tab.name} message={openErrorText(st.error.code, st.error.message)} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
       {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => { store.setPageCount(tab.docId, n); pageWatch.note(tab, n); }} historyCount={st.historyCount} {fan} changes={changesSession} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); check.docChanged(tab.docId, rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} check={check.docId === tab.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => { store.setPageCount(tab.docId, n); pageWatch.note(tab, n); }} onpagesvg={(node) => fontSubs.seen(tab.docId, node)} historyCount={st.historyCount} {fan} changes={changesSession} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); check.docChanged(tab.docId, rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} check={check.docId === tab.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
       {/key}
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
@@ -1423,6 +1430,8 @@
      그때 늘어난 빈 곳은 종이를 누르는 데 걸리지 않는다. */
   .top { position: absolute; left: 29px; right: 29px; top: 29px; display: flex; flex-wrap: wrap; row-gap: 9px; justify-content: space-between; align-items: flex-start; z-index: 6; pointer-events: none; }
   .top > :global(*) { pointer-events: auto; }
+  /* 알약 줄과 그 곁의 글(대체 글꼴). */
+  .lead { display: flex; align-items: center; gap: 9px; min-width: 0; max-width: 100%; }
   .pill { height: 34px; padding: 0 17px 0 15px; border-radius: 17px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
   .pill b { color: var(--text); font-size: 14px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--grad-diag); margin-right: 2px; }

@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest';
+import { familiesOf, ro, shownFont, FontSubs } from './substitutes.svelte';
+
+const has = (...names: string[]) => (n: string) => names.includes(n);
+
+describe('대체 글꼴', () => {
+  it('font-family 목록을 읽는다(따옴표와 역슬래시 포함)', () => {
+    expect(familiesOf("'함초롬바탕','Haansoft Batang','Tom\\'s, Hand',serif")).toEqual(['함초롬바탕', 'Haansoft Batang', "Tom's, Hand", 'serif']);
+  });
+
+  it('조사를 받침에 맞춘다', () => {
+    expect([ro('본명조'), ro('본고딕'), ro('바탕(앱에 든 무료 글꼴)'), ro('Pretendard(앱에 든 글꼴)')]).toEqual(['로', '으로', '으로', '로']);
+  });
+
+  it('적힌 글꼴이 없으면 목록에서 처음 있는 글꼴을 말한다', () => {
+    expect(shownFont(['함초롬바탕', 'Haansoft Batang', 'Batang', 'serif'], has('Batang'))).toBe('바탕(앱에 든 무료 글꼴)');
+    expect(shownFont(['휴먼명조', 'Noto Serif CJK KR', 'serif'], has('Noto Serif CJK KR'))).toBe('본명조');
+    expect(shownFont(['없는글꼴', 'serif'], has())).toBe('시스템 기본 글꼴');
+  });
+
+  it('적힌 글꼴이 있거나 같은 이름의 앱 글꼴이면 세지 않는다', () => {
+    expect(shownFont(['함초롬바탕', 'serif'], has('함초롬바탕'))).toBeNull();
+    expect(shownFont(['바탕', 'Batang', 'serif'], has('Batang'))).toBeNull();
+    expect(shownFont(['Gulim', 'serif'], has('Gulim'))).toBeNull();
+  });
+
+  it('그린 쪽에서 쓰인 글꼴만 문서마다 모은다', () => {
+    const subs = new FontSubs(has('Batang'));
+    const page = (...families: string[]) => {
+      const root = document.createElement('div');
+      for (const f of families) {
+        const t = document.createElement('text');
+        t.setAttribute('font-family', f);
+        root.append(t);
+      }
+      return root;
+    };
+    subs.seen('a', page("'함초롬바탕','Batang',serif", "'함초롬바탕','Batang',serif", "'Batang',serif"));
+    subs.seen('a', page("'휴먼명조',serif"));
+    expect(subs.list('a')).toEqual([
+      { name: '함초롬바탕', shown: '바탕(앱에 든 무료 글꼴)' },
+      { name: '휴먼명조', shown: '시스템 기본 글꼴' },
+    ]);
+    expect(subs.list('b')).toEqual([]);
+  });
+});
