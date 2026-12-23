@@ -1,6 +1,6 @@
 // 떠 있는 앱에 두벌식 입력기로 글쇠를 넣는다(사람이 치는 길). 마지막 글쇠와 Cmd+Q 사이를 띄우지 않는 것이 이 도구의 일이다.
 // 사용법: keys <앱 묶음 이름> <글쇠 줄>...   (quit.sh가 부른다)
-// 영문 소문자 = 그 자리의 글쇠, 빈칸, '^' = Enter, '/' = 빗금, 'E' = Esc, 'N' = Cmd+N, 'O' = Cmd+O, 'Q' = Cmd+Q, 'C' = 종이 누르기, 'B' = 아래 입력 막대 누르기,
+// 영문 소문자 = 그 자리의 글쇠, 빈칸, '^' = Enter, '/' = 빗금, 'E' = Esc, 'N' = Cmd+N, 'O' = Cmd+O, 'Q' = Cmd+Q, 'K' = Cmd 글쇠까지 진짜로 누르는 Cmd+Q, 'C' = 종이 누르기, 'B' = 아래 입력 막대 누르기,
 // '|' = 0.8초 쉬기, '~' = 3초 쉬기, '+' = 이 뒤로 빠르게 치기(글쇠 사이 10ms).
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
@@ -38,6 +38,12 @@ static void press(CGKeyCode code, CGEventFlags flags) {
         rest(down ? 0.01 : gap);
     }
 }
+static void hold(CGKeyCode code, bool down) {
+    CGEventRef e = CGEventCreateKeyboardEvent(NULL, code, down);
+    CGEventSetFlags(e, down ? kCGEventFlagMaskCommand : 0);
+    post(e);
+    rest(0.03);
+}
 static void click(CGPoint p) {
     CGEventType kinds[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp};
     for (int i = 0; i < 3; i++) post(CGEventCreateMouseEvent(NULL, kinds[i], p, kCGMouseButtonLeft)), rest(0.15);
@@ -63,7 +69,7 @@ int main(int argc, char **argv) {
         for (int k = 2; k < argc; k++) for (const char *c = argv[k]; *c; c++) {
             const char *at = strchr(letters, *c);
             // Cmd+Q는 앞 글쇠를 떼자마자 누른다.
-            if (c[1] == 'Q') gap = 0.01;
+            if (c[1] == 'Q' || c[1] == 'K') gap = 0.01;
             if (at) press(codes[at - letters], 0);
             else if (*c == ' ') press(49, 0);
             else if (*c == '^') press(36, 0);
@@ -72,6 +78,7 @@ int main(int argc, char **argv) {
             else if (*c == 'N') press(45, kCGEventFlagMaskCommand);
             else if (*c == 'O') press(31, kCGEventFlagMaskCommand);
             else if (*c == 'Q') press(12, kCGEventFlagMaskCommand);
+            else if (*c == 'K') hold(55, true), press(12, kCGEventFlagMaskCommand), hold(55, false);
             else if (*c == 'C') click(CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box)));
             else if (*c == 'B') click(CGPointMake(CGRectGetMidX(box), CGRectGetMaxY(box) - 50));
             else if (*c == '|') rest(0.8);

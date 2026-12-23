@@ -67,7 +67,26 @@ if scene file "이름 있는 문서(마크다운)를 고치자마자 Cmd+Q"; the
   printf '처음 글\n' >"$docs/a.md"; launch "$docs/a.md"; keys "~C|gksrmfQ"; t="$(now)"; ended "$t" 20; want 한글; log
 fi
 if scene note "각주를 새로 넣고 그 안에서 조합하는 중에 Cmd+Q"; then
-  launch; keys "N~qhsans ~B|/rkrwn|^~"; shot note; keys "gksrmfQ"; t="$(now)"; ended "$t" 20; want 본문; want 한글; log
+  launch; keys "N~qhsans ~B|/rkrwn"; shot note-1; keys "|^~"; shot note-2; keys "gksrmf"; shot note-3
+  t="$(now)"; osascript -e "quit app id \"$id\"" 2>&1 | sed 's/^/    osascript: /'; ended "$t" 20; want 본문; want 한글; log
+fi
+if scene menu "조합하는 중에 메뉴에서 끝내기를 누름"; then
+  launch; keys "N~gksrmf"; t="$(now)"
+  osascript -e 'tell application "System Events" to tell process "bitgeul" to click last menu item of menu 1 of menu bar item 2 of menu bar 1' 2>&1 | sed 's/^/    osascript: /'
+  ended "$t" 20; want 한글; log
+fi
+if scene realcmd "조합하는 중에 Cmd 글쇠까지 진짜로 눌러 Cmd+Q"; then
+  launch; keys "N~gksrmfK"; t="$(now)"; ended "$t" 20; want 한글; log
+fi
+if scene idle "아무것도 치지 않고 Cmd+Q"; then
+  launch; keys "~K"; t="$(now)"; ended "$t" 20; log
+fi
+if scene sample "Cmd+Q 뒤에 앱과 웹뷰가 무엇을 하나"; then
+  launch; keys "N~gksrmf |"; w="$(web)"; p="$(running)"; ps -o pid,comm $p $w
+  keys "K" & sleep 2.2; for n in 1 2 3; do echo "$(now) 앱 $(running)"; done
+  sample $p 2 1 -file "$out/$name-app.txt" >/dev/null 2>&1 & sample $w 2 1 -file "$out/$name-web.txt" >/dev/null 2>&1; wait
+  for f in app web; do echo "---- $f"; sed -n '/^Call graph/,/^Total number/p' "$out/$name-$f.txt" | head -70 | cut -c1-200; done
+  ended "$(now)" 20; log
 fi
 if scene dock "조합하는 중에 osascript로 끝내기(Dock의 종료와 같은 길)"; then
   launch; keys "N~gksrmf"; t="$(now)"; osascript -e "quit app id \"$id\"" 2>&1 | sed 's/^/    osascript: /'; ended "$t" 20; want 한글; log

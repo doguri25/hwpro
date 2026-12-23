@@ -148,7 +148,7 @@ jobs:
           pnpm tauri build --bundles app
       - run: scripts/gl-check/app.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/gl"
 
-  # update_from: quit-probe(AppKit의 끝내기 물음을 잰다), quit(Cmd+Q에 글이 남는지 고치기 앞뒤의 앱으로 본다), quit-after(뒤만), quit-logout(진짜 로그아웃). 'quit:risky'처럼 볼 장면을 고를 수 있다.
+  # update_from: quit-probe(AppKit의 끝내기 물음을 잰다), quit(Cmd+Q에 글이 남는지 고치기 앞뒤의 앱으로 본다), quit-after(뒤만), quit-logout(진짜 로그아웃), quit-update(끌 때 새 판으로 바꿔 넣기). 'quit:risky'처럼 볼 장면을 고를 수 있다.
   quit:
     name: 끝내기 ${{ matrix.os }}
     if: ${{ startsWith(inputs.update_from, 'quit') }}
@@ -169,7 +169,7 @@ jobs:
         if: ${{ inputs.update_from != 'quit-probe' }}
         with:
           path: built
-          key: quit-${{ matrix.os }}-${{ hashFiles('scripts/quit-check/base', 'scripts/quit-check/app.patch') }}
+          key: ${{ inputs.update_from == 'quit-update' && 'quit-update' || 'quit' }}-${{ matrix.os }}-${{ hashFiles('scripts/quit-check/base', 'scripts/quit-check/app.patch') }}
       - id: base
         run: echo "ref=$(cat scripts/quit-check/base)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
@@ -194,9 +194,16 @@ jobs:
         working-directory: app
         env:
           APPLE_SIGNING_IDENTITY: '-'
+          WHAT: ${{ inputs.update_from }}
         run: |
           pnpm -C ui install --frozen-lockfile
           mkdir -p ../built
+          if [ "$WHAT" = quit-update ]; then
+            git apply ../scripts/quit-check/app.patch
+            BITGEUL_VERSION=0.1.0-demo.3 BITGEUL_UPDATE_TARGET=macos-arm64 pnpm tauri build --bundles app
+            ditto target/release/bundle/macos/*.app ../built/after.app
+            exit 0
+          fi
           pnpm tauri build --bundles app
           ditto target/release/bundle/macos/*.app ../built/before.app
           git apply ../scripts/quit-check/app.patch
@@ -215,9 +222,12 @@ jobs:
         run: scripts/quit-check/quit.sh before "$PWD/built/before.app" "$RUNNER_TEMP/quit" "$(sed 's/^[^:]*:*//' <<<"$WHAT")"
       - name: 진짜 로그아웃
         if: ${{ inputs.update_from == 'quit-logout' }}
-        run: scripts/quit-check/logout.sh "$PWD/built/after.app" "$RUNNER_TEMP/quit"
+        run: scripts/quit-check/logout.sh "$PWD/built/before.app" "$PWD/built/after.app" "$RUNNER_TEMP/quit"
+      - name: 끌 때 새 판으로 바꿔 넣기
+        if: ${{ inputs.update_from == 'quit-update' }}
+        run: UPDATE_OLD_APP="$PWD/built/after.app" scripts/update-check/mac.sh 0.1.0-demo.3 "$RUNNER_TEMP/up" || true
       - name: 고친 뒤
-        if: ${{ inputs.update_from != 'quit-probe' && inputs.update_from != 'quit-logout' }}
+        if: ${{ startsWith(inputs.update_from, 'quit:') || startsWith(inputs.update_from, 'quit-after') || inputs.update_from == 'quit' }}
         env:
           WHAT: ${{ inputs.update_from }}
         run: scripts/quit-check/quit.sh after "$PWD/built/after.app" "$RUNNER_TEMP/quit" "$(sed 's/^[^:]*:*//' <<<"$WHAT")"
