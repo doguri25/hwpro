@@ -81,8 +81,8 @@ fi
 if scene idle "아무것도 치지 않고 Cmd+Q"; then
   launch; keys "~K"; t="$(now)"; ended "$t" 20; log
 fi
-# 켠 뒤 처음 메뉴까지 간 Cmd 글쇠에서 AppKit이 서비스 메뉴를 채우느라 3초쯤 멈춘다(러너에서 sample로 봄). 그 사이 자동 저장이 돌아
-# 고치기 전에도 글이 남는다. 먼저 한 번 채워 두면 Cmd+Q가 바로 닿는다.
+# 켠 뒤 처음 메뉴까지 간 Cmd 글쇠에서 AppKit이 서비스 메뉴를 채우느라 3초쯤 멈춘다(러너에서 sample로 봄). 먼저 한 번 채워 두면
+# Cmd+Q가 바로 닿는다. 자판의 Cmd+Q는 글쇠가 입력기와 웹뷰를 먼저 거쳐 조합이 확정되므로, 고치기 전에도 이 장면들에서는 글이 남는다.
 if scene warm "서비스 메뉴를 채워 둔 뒤, 조합하는 중에 Cmd+Q"; then
   launch; keys "N~J~~gksrmfK"; t="$(now)"; ended "$t" 20; want 한글; log
 fi
@@ -91,6 +91,10 @@ if scene warm-fast "서비스 메뉴를 채워 둔 뒤, 빠르게 치자마자 C
 fi
 if scene warm-file "서비스 메뉴를 채워 둔 뒤, 이름 있는 문서를 고치자마자 Cmd+Q"; then
   printf '처음 글\n' >"$docs/a.md"; launch "$docs/a.md"; keys "~J~~C|gksrmfK"; t="$(now)"; ended "$t" 20; want 한글; log
+fi
+if scene burst "서비스 메뉴를 채워 둔 뒤, 글쇠가 밀리도록 길게 몰아 치자마자 Cmd+Q"; then
+  launch; line="$(printf 'dkssudgktpdy %.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"; keys "N~J~~+${line}K"; t="$(now)"; ended "$t" 20
+  say "친 낱말 12, 남은 낱말 $(text | grep -o 안녕하세요 | wc -l | tr -d ' ')"; log
 fi
 if scene dock "조합하는 중에 osascript로 끝내기(Dock의 종료와 같은 길)"; then
   launch; keys "N~gksrmf"; t="$(now)"; osascript -e "quit app id \"$id\"" 2>&1 | sed 's/^/    osascript: /'; ended "$t" 20; want 한글; log
