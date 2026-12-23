@@ -109,9 +109,10 @@ fn error_codes_are_38() {
     // M3g가 뒤에 둘을 더해 40개, 첫 바퀴 P0이 스물하나를 더해 61개, 첫 바퀴 D3이 둘(AI_STALE, AI_CANCELLED)을 더해
     // 63개, 첫 바퀴 E2가 하나(MODEL_UNAVAILABLE)를 더해 64개, 첫 바퀴 E3이 둘(NO_TRANSCRIPT, AI_BUSY)을 더해 66개,
     // 첫 바퀴 S2가 하나(NAME_TAKEN)를 더해 67개, 두 번째 바퀴 N5가 하나(ZONE_UNSUPPORTED)를 더해 68개, 자동 업데이트(U2)가
-    // 여섯을 더해 74개, 녹음(Q1)이 하나(MIC_DENIED)를 더해 75개가 됐다.
+    // 여섯을 더해 74개, 녹음(Q1)이 하나(MIC_DENIED)를 더해 75개, 마크다운(W2)이
+    // 하나(MD_BLOCK_KIND)를 더해 76개가 됐다.
     // 표 코드 여섯은 그대로 32..38 자리다.
-    assert_eq!(ErrorCode::ALL.len(), 75);
+    assert_eq!(ErrorCode::ALL.len(), 76);
     assert_eq!(
         &ErrorCode::ALL[32..38],
         [
