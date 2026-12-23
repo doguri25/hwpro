@@ -13,6 +13,7 @@ afterEach(() => {
   cleanup.forEach((f) => f());
   cleanup = [];
   document.body.innerHTML = '';
+  localStorage.clear();
 });
 
 async function settle(): Promise<void> {
@@ -211,6 +212,28 @@ describe('인쇄 카드', () => {
     ]);
     expect(s.said).toEqual(['Office_Laser로 보냈습니다']);
     expect(s.closed).toHaveBeenCalledTimes(1);
+  });
+
+  test('보낸 뒤에는 프린터와 양면을 기억하고 부수는 1로 시작한다. 없어진 프린터면 기본 프린터', async () => {
+    const s = setup();
+    const p = mountPrint(s);
+    p.printer().value = 'Office_Laser';
+    p.printer().dispatchEvent(new Event('change', { bubbles: true }));
+    type(p.copies(), '3');
+    p.duplex().click();
+    flushSync();
+    key(p.card(), 'Enter');
+    await settle();
+
+    const again = mountPrint(setup());
+    expect([again.printer().value, again.duplex().checked, again.copies().value]).toEqual(['Office_Laser', true, '1']);
+
+    const gone = mountPrint(setup(), [{ name: 'A', isDefault: false }, { name: 'B', isDefault: true }]);
+    expect([gone.printer().value, gone.duplex().checked]).toEqual(['B', true]);
+
+    localStorage.setItem('bitgeul.print.last', '{깨짐');
+    const broken = mountPrint(setup());
+    expect([broken.printer().value, broken.duplex().checked]).toEqual(['Color_Inkjet', false]);
   });
 
   test('기본 프린터가 정해지지 않았으면 첫 프린터, 범위는 비우면 생략', async () => {

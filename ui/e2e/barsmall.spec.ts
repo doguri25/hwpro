@@ -2,6 +2,7 @@
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
 import { editBox, expect, openDocs, openForEdit, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
+import { DEV_URL } from './env';
 
 const shot = async (page: Page, name: string) => {
   const dir = process.env.BITGEUL_SHOT_DIR;
@@ -96,4 +97,26 @@ test('the tab preview shows the real first page and redraws after an edit', asyn
   await expect(page.locator('.slot[data-page="0"] svg text').filter({ hasText: /^Q$/ })).toBeAttached();
   await tab.hover();
   await expect(thumb.filter({ hasText: /^Q$/ })).toBeAttached();
+});
+
+test('the print card remembers printer and duplex, not copies', async ({ page, request, theme }) => {
+  // 시험 기계에는 프린터가 없다: 목록과 찍기 명령만 화면 앞에서 대신 답한다.
+  const printers = [{ name: 'Office_Laser', isDefault: false }, { name: 'Color_Inkjet', isDefault: true }];
+  const answer = (body: unknown) => ({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+  await page.route(`${DEV_URL}/cmd/print_list`, (r) => r.fulfill(answer({ printers })));
+  await page.route(`${DEV_URL}/cmd/doc_print`, (r) => r.fulfill(answer({ job: '1' })));
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `print-${theme}`));
+  await command(page, '/인쇄');
+  const card = page.getByTestId('print-card');
+  await expect(card.getByRole('combobox')).toHaveValue('Color_Inkjet');
+  await card.getByRole('combobox').selectOption('Office_Laser');
+  await card.getByRole('checkbox').check();
+  await card.locator('#print-copies').fill('3');
+  await card.locator('#print-copies').press('Enter');
+  await expect(note(page)).toHaveText('Office_Laser로 보냈습니다');
+  await command(page, '/인쇄');
+  await expect(card.getByRole('combobox')).toHaveValue('Office_Laser');
+  await expect(card.getByRole('checkbox')).toBeChecked();
+  await expect(card.locator('#print-copies')).toHaveValue('1');
+  await shot(page, `print-${theme}`);
 });

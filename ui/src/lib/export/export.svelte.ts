@@ -2,6 +2,7 @@
 // 흐름은 "Enter 한 번": 카드가 열리면 모든 칸이 미리 차 있고, Enter → 핵심부 명령 → 닫고 알림.
 // 쪽 범위가 틀리면 카드를 닫지 않고 칸 아래에 한 줄. 경로는 어디에도 없다(이름과 쪽 번호만).
 import { BackendError } from '../backend';
+import { readStored, writeStored } from '../storage';
 import { COPIES_MAX, COPIES_MIN, EXPORT_TEXT, clampCopies, exportedText, pathsWarning, pdfNameOf, printedText } from './exportText';
 import type { ExportDeps, PdfExported, Printer } from './types';
 
@@ -91,6 +92,18 @@ export class PdfCard {
   }
 }
 
+/** 지난번에 찍을 때 고른 것(프린터·양면). 부수와 쪽 범위는 기억하지 않는다. */
+const PRINT_KEY = 'bitgeul.print.last';
+
+function lastPrint(): { printer?: string; duplex?: boolean } {
+  try {
+    const v: unknown = JSON.parse(readStored(PRINT_KEY) ?? '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+
 export class PrintCard {
   printer = $state('');
   range = $state('');
@@ -106,8 +119,10 @@ export class PrintCard {
     readonly printers: readonly Printer[],
     private readonly onclose: () => void,
   ) {
-    // 기본 프린터를 미리 고른다. 기본이 없으면 첫 프린터.
-    this.printer = (printers.find((p) => p.isDefault) ?? printers[0])?.name ?? '';
+    // 지난번 프린터를 미리 고른다. 없어졌으면 기본 프린터, 기본이 없으면 첫 프린터.
+    const last = lastPrint();
+    this.printer = (printers.find((p) => p.name === last.printer) ?? printers.find((p) => p.isDefault) ?? printers[0])?.name ?? '';
+    this.duplex = last.duplex === true;
   }
 
   get copies(): number {
@@ -140,6 +155,7 @@ export class PrintCard {
       this.copiesText = String(copies);
       await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex: this.duplex });
       const printer = this.printer;
+      writeStored(PRINT_KEY, JSON.stringify({ printer, duplex: this.duplex }));
       this.onclose();
       this.d.say(printedText(printer));
     } catch (e) {
