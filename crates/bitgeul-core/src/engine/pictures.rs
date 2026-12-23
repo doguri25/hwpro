@@ -5,6 +5,7 @@
 //!   아니거나, 글 뒤(`BehindText`)면 뺀다.
 //! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 그림이 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
 //!   바뀌고 모두 참) 잠금 질문(`picture_locked`)을 한다. 그림 없는 쪽만 묻는 동안에는 기준을 만들지 않는다.
+//! - `over`: 그 그림 위에 그려진 글상자의 네모(`caret::covered`). 그린 차례는 핵심부만 알므로, 화면은 그 안을 누르면 그림을 고르지 않는다.
 //! - 쪽 하나에 `PICTURES_PER_PAGE_MAX`개까지만 싣는다(넘으면 앞에서부터).
 //! - 비용: 쪽 개체 목록은 rhwp가 쪽 트리를 캐시하므로 쪽 그림 SVG와 같은 트리를 다시 쓴다. 그림마다 하는 일은
 //!   문단 찾기·잠금 질문·원래 크기 읽기(묶음 번호별로 한 번)다.
@@ -14,6 +15,7 @@ use std::collections::HashMap;
 use rhwp::DocumentCore;
 use serde_json::Value;
 
+use super::caret::covered;
 use super::picture::{anchor_of, natural_px, placement_of, resolve};
 use super::{DocEngine, EngineError};
 use crate::preserve::PreserveBase;
@@ -69,7 +71,7 @@ fn page_items(core: &DocumentCore, page: u32, natural: &mut HashMap<u16, Option<
             .entry(pic.image_attr.bin_data_id)
             .or_insert_with(|| natural_px(core, pic).map(|(w, h)| [w, h]));
         let anchor = anchor_of(core, &at);
-        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true });
+        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, over: Vec::new() });
     }
     out
 }
@@ -85,7 +87,17 @@ impl DocEngine {
                 continue;
             }
             seen.push(page);
-            let pictures = page_items(&self.core, page, &mut natural);
+            let mut pictures = page_items(&self.core, page, &mut natural);
+            for under in if pictures.is_empty() { Vec::new() } else { covered(&self.core, page) } {
+                // 목록의 자리는 0.1px까지만 적혀 있다.
+                let same = |i: &PicItem| {
+                    let far = (f64::from(i.x) - under.corner.0).abs().max((f64::from(i.y) - under.corner.1).abs());
+                    i.at == under.at && far < 0.2
+                };
+                if let Some(item) = pictures.iter_mut().find(|i| same(i)) {
+                    item.over = under.over;
+                }
+            }
             result.push(PagePics { page, pictures });
         }
         // 잠금: 보기 전용이면 모두 참 그대로. 고칠 수 있고 그림이 하나라도 있을 때만 기준을 만든다(그림 없는 쪽만 보는

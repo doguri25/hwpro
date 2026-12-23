@@ -1246,6 +1246,8 @@ pub struct PicItem {
     pub natural: Option<[u32; 2]>,
     /// 고칠 수 없음(보기 전용 문서, 또는 그림이 사는 단위가 잠김).
     pub locked: bool,
+    /// 이 그림 위에 그려진 글상자들의 네모 `[x, y, width, height]`. 그 안을 누르면 그림이 아니라 글상자의 글을 누른 것이다.
+    pub over: Vec<[f32; 4]>,
 }
 
 /// 한 쪽의 그림 목록.

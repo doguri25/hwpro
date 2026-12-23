@@ -456,6 +456,9 @@ describe('그림 계약', () => {
     expect(isPagePictures(withItem({ ...item, placement: 'behind' }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, locked: 0 }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, z: 1.5 }))).toBe(false);
+    expect(isPagePictures(withItem({ ...item, over: [] }))).toBe(true);
+    expect(isPagePictures(withItem({ ...item, over: [[1, 2, 3]] }))).toBe(false);
+    expect(isPagePictures(withItem({ ...item, over: undefined }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, extra: 1 }))).toBe(false);
     expect(isPicPutResult({ put: [], failed: [{ name: 'a.webp', code: 'NOPE' }] })).toBe(false);
     expect(isPicPutResult({ put: [], failed: [{ name: 'a.webp', code: 'PICTURE_FORMAT' }] })).toBe(true);

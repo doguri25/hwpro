@@ -41,7 +41,7 @@ const pictureCalls = (fake: FakeBackend) => fake.calls.filter((c) => c.name === 
 function item(over: Partial<PicItem>): PicItem {
   return {
     at: { section: 0, para: 0, cell: [], control: 0 }, anchor: pos(0, 0), page: 0,
-    x: 0, y: 0, width: 100, height: 100, placement: 'wrap', z: 1, natural: null, locked: false, ...over,
+    x: 0, y: 0, width: 100, height: 100, placement: 'wrap', z: 1, natural: null, locked: false, over: [], ...over,
   };
 }
 
@@ -69,6 +69,12 @@ describe('PictureSession', () => {
     expect(s.pick(0, 120, 10)).toBe(c); // z가 같으면 뒤 것
     expect(s.pick(0, 300, 300)).toBeNull();
     expect(s.pick(1, 60, 10)).toBeNull();
+    // 위에 놓인 글상자 안은 그 그림이 아니다. 그 점에서 글상자보다 위에 있는 그림은 그대로 고른다.
+    const under = item({ x: 0, width: 200, z: 1, over: [[50, 0, 60, 50]] });
+    const above = item({ at: { section: 0, para: 1, cell: [], control: 0 }, x: 90, width: 100, z: 5 });
+    s.items = new Map([[0, [under, above]]]);
+    expect([40, 60, 100].map((x) => s.pick(0, x, 10))).toEqual([under, null, above]);
+    expect(s.pick(0, 60, 80)).toBe(under);
   });
 
   test('reselects same PicRef after refresh, clears when gone', async () => {

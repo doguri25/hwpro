@@ -346,6 +346,7 @@ fn page_pictures() -> PagePictures {
                 z: 1,
                 natural: Some([640, 480]),
                 locked: false,
+                over: vec![[120.0, 210.0, 90.0, 40.5]],
             }],
         }],
     }

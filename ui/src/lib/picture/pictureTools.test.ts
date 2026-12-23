@@ -6,7 +6,7 @@ const item = (o: Partial<PicItem> = {}): PicItem => ({
   at: { section: 0, para: 0, cell: [], control: 0 },
   anchor: { section: 0, para: 0, offset: 0, cell: [] },
   page: 0, x: 0, y: 0, width: 100, height: 80,
-  placement: 'wrap', z: 0, natural: [640, 480], locked: false, ...o,
+  placement: 'wrap', z: 0, natural: [640, 480], locked: false, over: [], ...o,
 });
 
 describe('pictureTools', () => {

@@ -199,6 +199,8 @@ export interface PicRef { section: number; para: number; cell: CellStep[]; contr
 export interface PicItem {
   at: PicRef; anchor: TextPos; page: number; x: number; y: number; width: number; height: number;
   placement: Placement; z: number; natural: [number, number] | null; locked: boolean;
+  /** 이 그림 위에 그려진 글상자들의 네모 [x, y, width, height]. */
+  over: [number, number, number, number][];
 }
 export interface PagePictures { docId: DocId; revision: number; pages: { page: number; pictures: PicItem[] }[] }
 // ---- M3e 표 고치기 ----
@@ -1098,7 +1100,7 @@ export function isPicInfo(v: unknown): v is PicInfo {
 function isPicItem(v: unknown): v is PicItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked']) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over']) &&
     isPicRef(v.at) &&
     isTextPos(v.anchor) &&
     isUint(v.page) &&
@@ -1109,7 +1111,9 @@ function isPicItem(v: unknown): v is PicItem {
     isPlacement(v.placement) &&
     isInt(v.z) &&
     (v.natural === null || (Array.isArray(v.natural) && v.natural.length === 2 && v.natural.every(isUint))) &&
-    typeof v.locked === 'boolean'
+    typeof v.locked === 'boolean' &&
+    Array.isArray(v.over) &&
+    v.over.every((b) => Array.isArray(b) && b.length === 4 && b.every(isNum))
   );
 }
 

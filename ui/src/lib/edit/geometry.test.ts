@@ -131,7 +131,7 @@ describe('matchBoxes', () => {
 describe('picBox', () => {
   const item = {
     at: { section: 0, para: 0, cell: [], control: 0 }, anchor: { section: 0, para: 0, offset: 0, cell: [] },
-    page: 1, x: 100, y: 200, width: 160, height: 120, placement: 'wrap' as const, z: 1, natural: null, locked: false,
+    page: 1, x: 100, y: 200, width: 160, height: 120, placement: 'wrap' as const, z: 1, natural: null, locked: false, over: [],
   };
   it('maps a picture to the scroll content box of its page', () => {
     const places = twoPages(0.5);

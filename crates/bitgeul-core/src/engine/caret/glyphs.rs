@@ -11,13 +11,13 @@
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
-use rhwp::renderer::layout::{EmbeddedTextMeasurer, TextMeasurer};
+use rhwp::renderer::layout::{CellContext, EmbeddedTextMeasurer, TextMeasurer};
 use rhwp::renderer::render_tree::{
     BoundingBox, FieldMarkerType, PageRenderTree, RenderNode, RenderNodeType, TextRunNode,
 };
 
 use crate::engine::edit::{positions_of, split_slot, EndKeep};
-use crate::protocol::{CaretRect, CellStep, SelRect, TextPos};
+use crate::protocol::{CaretRect, CellStep, PicRef, SelRect, TextPos};
 
 /// 글자 하나, 또는 글이 없는 줄의 빈 자리(`x0 == x1`).
 #[derive(Debug, Clone, Copy)]
@@ -203,9 +203,20 @@ fn para_of(run: &TextRunNode) -> Option<TextPos> {
 /// `para_of`와 같고 글상자 글이면 글상자의 길을 준다. 묶음 안 글상자면 걸음의 `cell`이 글상자의 순번이다.
 pub(super) fn place_of(run: &TextRunNode) -> Option<TextPos> {
     run.char_start?;
+    place(run.section_index, run.para_index, run.cell_context.as_ref())
+}
+
+/// 그림 마디면 그 그림의 자리.
+pub(super) fn picture_of(node: &RenderNode) -> Option<PicRef> {
+    let RenderNodeType::Image(image) = &node.node_type else { return None };
+    let TextPos { section, para, cell, .. } = place(image.section_index, image.para_index, image.cell_context.as_ref())?;
+    Some(PicRef { section, para, cell, control: u32::try_from(image.control_index?).ok()? })
+}
+
+fn place(section: Option<usize>, para: Option<usize>, within: Option<&CellContext>) -> Option<TextPos> {
     let n = |v: usize| u32::try_from(v).ok();
-    let (para, cell) = match &run.cell_context {
-        None => (run.para_index?, Vec::new()),
+    let (para, cell) = match within {
+        None => (para?, Vec::new()),
         Some(c) => (
             c.parent_para_index,
             c.path
@@ -217,7 +228,7 @@ pub(super) fn place_of(run: &TextRunNode) -> Option<TextPos> {
                 .collect::<Option<Vec<_>>>()?,
         ),
     };
-    Some(TextPos { section: n(run.section_index?)?, para: n(para)?, offset: 0, cell })
+    Some(TextPos { section: n(section?)?, para: n(para)?, offset: 0, cell })
 }
 
 fn contains(b: &BoundingBox, x: f64, y: f64) -> bool {

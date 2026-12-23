@@ -716,6 +716,86 @@ fn a_box_numbered_alike_in_the_master_page_or_header_is_not_the_one_in_the_body(
     }
 }
 
+/// 그림마다 그 위에 그려진 글상자의 네모가 실린다. 차례는 그린 SVG의 것과 같다. 상자 위에 그려진 그림에는 실리지 않는다.
+#[test]
+fn a_picture_tells_the_boxes_drawn_over_it() {
+    use rhwp::model::shape::TextWrap::{InFrontOfText as Front, Square};
+    use Placement::{Front as F, Wrap as W};
+    for hwpx in [false, true] {
+        // (그림의 배치, 그림의 어울림, 글상자의 어울림, 그림이 글상자보다 앞 차례인가, 글상자가 위에 보이는가)
+        for (placement, pic_wrap, box_wrap, later, above) in [
+            (F, Front, Front, false, true),
+            (F, Front, Front, true, false),
+            (W, Square, Front, true, true),
+            (F, Front, Square, false, false),
+            (W, Square, Square, false, true),
+            (W, Square, Square, true, false),
+        ] {
+            let what = format!("hwpx={hwpx} 그림 {pic_wrap:?} 상자 {box_wrap:?} 그림이 뒤 차례={later}");
+            let mut e = open(&box_fixture(hwpx, false));
+            let name = e.put_picture(png_bytes(300, 120)).expect("그림").name;
+            let word = insert(at(&e, BoxSpot::Plain, 0, 0), "꽃");
+            e.apply(&[word], 0).expect("글 넣기");
+            e.apply(&[EditCmd::InsertPicture { at: body(6, 0), name, width: None, height: None, placement }], 1).expect("그림 넣기");
+            let control = BoxSpot::Plain.find(e.core_for_test()).cell[0].control as usize;
+            let sec = &mut e.core_mut_for_test().document_mut().sections[0];
+            let Control::Shape(s) = &mut sec.paragraphs[0].controls[control] else { panic!("글상자") };
+            let c = s.common_mut();
+            (c.text_wrap, c.z_order) = (box_wrap, 10);
+            let mut there = c.clone();
+            let pic = sec.paragraphs[6].controls.iter_mut().find_map(|c| if let Control::Picture(p) = c { Some(p) } else { None });
+            let c = &mut pic.expect("그림").common;
+            (there.width, there.height, there.attr) = (c.width, c.height, c.attr);
+            (there.text_wrap, there.z_order) = (pic_wrap, if later { 11 } else { 9 });
+            (there.horizontal_offset, there.vertical_offset) = (there.horizontal_offset - 1500, there.vertical_offset - 1500);
+            (there.instance_id, there.description) = (c.instance_id, c.description.clone());
+            *c = there;
+            sec.raw_stream = None;
+            let core = e.core_for_test();
+            let o = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+
+            let mut e = open(&o);
+            let svg = e.render_svg(0).expect("그리기");
+            assert_eq!(svg.find("<image") < svg.find('꽃'), above, "{what}: 그린 차례");
+            let list = e.pictures(&[0]).expect("쪽 그림").pages.remove(0).pictures;
+            let [pic] = &list[..] else { panic!("{what}: 그림 {}개", list.len()) };
+            let caret = e.caret_rect(&at(&e, BoxSpot::Plain, 0, 0)).expect("커서").expect("네모");
+            if above {
+                let [[x, y, w, h]] = pic.over[..] else { panic!("{what}: {:?}", pic.over) };
+                assert!(x <= caret.x && caret.x <= x + w && y <= caret.y && caret.y + caret.height <= y + h, "{what}: {pic:?} {caret:?}");
+                assert!(w < 300.0 && h < 150.0, "{what}: 글상자의 크기 {:?}", pic.over);
+            } else {
+                assert!(pic.over.is_empty(), "{what}: {:?}", pic.over);
+            }
+        }
+    }
+}
+
+/// 문단에 붙은 글상자가 아래 문단의 글을 덮으면 눈에 보이는 것이 받는다: 글 앞이면 글상자, 글 뒤면 본문.
+#[test]
+fn a_press_goes_to_what_is_drawn_on_top() {
+    use rhwp::model::shape::{HorzRelTo, TextWrap, VertRelTo};
+    for (hwpx, wrap, zone) in [
+        (false, TextWrap::InFrontOfText, Some(CaretZone::TextBox)),
+        (true, TextWrap::InFrontOfText, Some(CaretZone::TextBox)),
+        (false, TextWrap::BehindText, None),
+        (true, TextWrap::BehindText, None),
+    ] {
+        let o = reshaped(hwpx, |doc, control| {
+            let Control::Shape(s) = &mut doc.document_mut().sections[0].paragraphs[0].controls[control] else { unreachable!() };
+            let c = s.common_mut();
+            (c.vert_rel_to, c.horz_rel_to, c.text_wrap) = (VertRelTo::Para, HorzRelTo::Column, wrap);
+            (c.horizontal_offset, c.vertical_offset) = (0, 1000);
+        });
+        let mut e = open(&o);
+        let (under, boxed) = (e.caret_rect(&body(1, 1)).expect("커서"), e.caret_rect(&at(&e, BoxSpot::Plain, 0, 0)).expect("커서"));
+        let (under, boxed) = (under.expect("본문 네모"), boxed.expect("글상자 네모"));
+        assert!((boxed.y - 6.0..boxed.y + 110.0).contains(&under.y), "hwpx={hwpx} {wrap:?}: 글상자 {boxed:?}가 본문 {under:?}를 덮음");
+        let hit = e.hit(0, under.x + 1.0, under.y + under.height / 2.0).expect("누르기").expect("자리");
+        assert_eq!(hit.zone, zone, "hwpx={hwpx} {wrap:?}: {hit:?}");
+    }
+}
+
 #[test]
 fn moves_and_selections_stay_in_the_box() {
     for hwpx in [false, true] {

@@ -3400,6 +3400,9 @@ export class FakeBackend implements AppBackend {
     return this.request('doc_pictures', { docId, pages }, docId, (_e, m) => {
       if (pages.length > PICTURES_PAGES_MAX) throw fail('BAD_ARGS');
       const locks = this.locked.get(docId);
+      // 글상자는 늘 그림 위에 그려진 것으로 친다.
+      const box = m.margins?.box?.frame;
+      const over: PicItem['over'] = box ? [[box.x, box.y, BOX_COLS * FAKE_MODEL.charWidth, box.lines * FAKE_MODEL.lineHeight]] : [];
       const items = m.pics.map((p, i): PicItem => {
         const r = this.picRect(m.pics, i);
         return {
@@ -3410,6 +3413,7 @@ export class FakeBackend implements AppBackend {
           z: p.placement === 'inline' ? 0 : p.placement === 'wrap' ? 1 : 2,
           natural: [p.info.widthPx, p.info.heightPx],
           locked: m.viewOnly !== undefined || (locks?.has(p.para) ?? false),
+          over,
         };
       });
       return {

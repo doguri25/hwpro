@@ -7,6 +7,8 @@
 //! 것으로 글이 잘린 것을 안다.
 
 use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::shape::TextWrap;
 use rhwp::renderer::render_tree::{BoundingBox, PageRenderTree, RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
@@ -17,7 +19,7 @@ use crate::engine::error::EngineError;
 use crate::engine::place::page_range;
 use crate::engine::zone::{self, caret_zone, Zone};
 use crate::engine::DocEngine;
-use crate::protocol::{Caret, CaretRect, Motion, Moved, SelRect, TextPos};
+use crate::protocol::{Caret, CaretRect, Motion, Moved, PicRef, SelRect, TextPos};
 
 /// 도형이 달린 문단의 쪽에서 이만큼 뒤까지 찾는다(자리가 모자라면 도형이 다음 쪽에 놓인다).
 const LATER_PAGES: u32 = 2;
@@ -59,22 +61,107 @@ fn boxes(tree: &PageRenderTree) -> Vec<(&RenderNode, &RenderNode)> {
     out
 }
 
+/// `node`의 자식을 rhwp가 그리는 차례로(뒤엣것이 위에 보인다). 나무의 차례와 다를 수 있다: 글 뒤로, 본문, 글 앞으로의 차례로 그리고 같은
+/// 층에서는 도형의 앞뒤 차례(`z_order`)를 따른다. 단 안에서는 본문 글을 먼저 그리고 그 문단에 붙은 도형을 그린다. rhwp `svg.rs`의
+/// `node_z_sort_key`, `paint_order.rs`와 같은 셈이다.
+fn painted(node: &RenderNode) -> Vec<&RenderNode> {
+    let column = matches!(node.node_type, RenderNodeType::Column(_));
+    let key = |c: &RenderNode| {
+        let own = match &c.node_type {
+            RenderNodeType::Image(i) => i.text_wrap.filter(|w| matches!(w, TextWrap::BehindText | TextWrap::InFrontOfText)),
+            _ => None,
+        };
+        let plane = match (&c.node_type, c.layer.and_then(|l| l.text_wrap).or(own)) {
+            (RenderNodeType::PageBackground(_), _) => 0,
+            (RenderNodeType::MasterPage, _) if c.layer.is_some_and(|l| l.master_front) => 6,
+            (RenderNodeType::MasterPage, _) => 1,
+            (_, Some(TextWrap::BehindText)) => 2,
+            (_, Some(TextWrap::InFrontOfText)) => 5,
+            (_, Some(_)) if column => 4,
+            _ if column => return (3, 0, 0),
+            _ => 3,
+        };
+        c.layer.map_or((plane, 0, 0), |l| (plane, l.z_order, l.stable_index))
+    };
+    let mut out: Vec<_> = node.children.iter().collect();
+    if out.iter().any(|c| key(c).0 != 3) {
+        out.sort_by_key(|c| key(c));
+    }
+    out
+}
+
+/// 본문에 놓인 그림 하나와 그 위에 그려진 글상자들.
+pub(in crate::engine) struct Covered {
+    pub at: PicRef,
+    /// 그림의 왼쪽 위(한 그림이 쪽에 두 번 그려질 수 있다).
+    pub corner: (f64, f64),
+    /// 고칠 수 있는 글상자의 네모 `[x, y, width, height]`.
+    pub over: Vec<[f32; 4]>,
+}
+
+/// 쪽의 그림마다 그 위에 그려진 글상자(`box_under`가 받는 네모). 머리말·바탕쪽·각주 안의 것은 보지 않는다.
+pub(in crate::engine) fn covered(core: &DocumentCore, page: u32) -> Vec<Covered> {
+    fn walk(core: &DocumentCore, node: &RenderNode, out: &mut Vec<(BoundingBox, Covered)>) {
+        for c in painted(node) {
+            if matches!(c.node_type, RenderNodeType::TextBox) {
+                if first_place(c).is_some_and(|p| is_in(core, &p)) {
+                    let (a, b) = (&node.bbox, &c.bbox);
+                    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                    let (right, bottom) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
+                    let meets = |p: &BoundingBox| p.x < right && x < p.x + p.width && p.y < bottom && y < p.y + p.height;
+                    for (_, under) in out.iter_mut().filter(|(p, _)| meets(p)) {
+                        under.over.push([x as f32, y as f32, (right - x) as f32, (bottom - y) as f32]);
+                    }
+                }
+            } else if glyphs::is_apart(c) {
+                continue;
+            } else if let Some(at) = glyphs::picture_of(c) {
+                out.push((c.bbox, Covered { at, corner: (c.bbox.x, c.bbox.y), over: Vec::new() }));
+            }
+            walk(core, c, out);
+        }
+    }
+    if !has_shapes(core) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Ok(tree) = core.build_page_render_tree(page) {
+        walk(core, &tree.root, &mut out);
+    }
+    out.into_iter().map(|(_, c)| c).collect()
+}
+
+/// 본문에 붙은 도형이 있는 문서인가(없으면 그림 나무를 짓지 않는다).
+fn has_shapes(core: &DocumentCore) -> bool {
+    let shapes = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Shape(_)));
+    core.document().sections.iter().any(|s| s.paragraphs.iter().any(shapes))
+}
+
 fn holds(b: &BoundingBox, x: f64, y: f64) -> bool {
     (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y)
 }
 
-/// `(x, y)`에 맨 위에 그려진 것이 글상자면 그 마디. 그 위에 본문 글자가 그려졌으면(글 뒤로 놓인 글상자) None.
-fn box_under(tree: &PageRenderTree, x: f64, y: f64) -> Option<&RenderNode> {
+/// 글상자가 놓인 점에서 눈에 보이는 것.
+enum Top<'t> {
+    Box(&'t RenderNode),
+    /// 글상자 위에 그려진 본문 글자(글 뒤로 놓인 글상자).
+    Text,
+}
+
+/// `(x, y)`에 글상자가 있으면 맨 위에 그려진 것.
+fn box_under(tree: &PageRenderTree, x: f64, y: f64) -> Option<Top<'_>> {
     // 글상자 안의 글자는 그 글상자의 것이다(`inside`). 그 안 표의 런에는 `in_textbox`가 서지 않는다.
-    fn walk<'t>(node: &'t RenderNode, inside: bool, (x, y): (f64, f64), out: &mut Option<&'t RenderNode>) {
-        for c in &node.children {
+    fn walk<'t>(node: &'t RenderNode, inside: bool, (x, y): (f64, f64), out: &mut Option<Top<'t>>) {
+        for c in painted(node) {
             let boxed = matches!(c.node_type, RenderNodeType::TextBox);
             if !boxed && glyphs::is_apart(c) {
                 continue;
             }
             match &c.node_type {
-                RenderNodeType::TextBox if holds(&node.bbox, x, y) || holds(&c.bbox, x, y) => *out = Some(c),
-                RenderNodeType::TextRun(run) if !inside && !run.text.is_empty() && holds(&c.bbox, x, y) => *out = None,
+                RenderNodeType::TextBox if holds(&node.bbox, x, y) || holds(&c.bbox, x, y) => *out = Some(Top::Box(c)),
+                RenderNodeType::TextRun(run) if out.is_some() && !inside && !run.text.is_empty() && holds(&c.bbox, x, y) => {
+                    *out = Some(Top::Text);
+                }
                 _ => {}
             }
             walk(c, inside || boxed, (x, y), out);
@@ -181,13 +268,18 @@ impl DocEngine {
 
     /// 쪽 좌표가 고칠 수 있는 글상자 안이면 그 글 자리(못 정하면 `Some(None)`). 아니면 None.
     pub(super) fn box_hit(&self, page: u32, x: f64, y: f64) -> Option<Option<Caret>> {
-        // 그림 나무를 짓기 전에 본문에 붙은 도형이 없는 문서를 거른다.
-        let shapes = |p: &rhwp::model::paragraph::Paragraph| p.controls.iter().any(|c| matches!(c, Control::Shape(_)));
-        if !(x.is_finite() && y.is_finite()) || !self.core.document().sections.iter().any(|s| s.paragraphs.iter().any(shapes)) {
+        if !(x.is_finite() && y.is_finite()) || !has_shapes(&self.core) {
             return None;
         }
         let tree = self.core.build_page_render_tree(page).ok()?;
-        let node = box_under(&tree, x, y)?;
+        let node = match box_under(&tree, x, y)? {
+            Top::Box(node) => node,
+            // rhwp의 누르기는 그 뒤의 글상자를 고른다.
+            Top::Text => {
+                let at = glyphs::para_at(&tree, x, y).0?;
+                return self.para_hit(&tree, page, (x, y), &at).map(|c| Some(self.side_of_hit(c, x)));
+            }
+        };
         let home = first_place(node).filter(|p| is_in(&self.core, p))?;
         Some(self.box_in(node, &home, page, x, y))
     }

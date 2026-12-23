@@ -16,6 +16,8 @@ mod note;
 mod word;
 mod zone;
 
+pub(super) use boxed::covered;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -25,6 +27,7 @@ use rhwp::document_core::native_interaction::{
 };
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::render_tree::PageRenderTree;
 use rhwp::DocumentCore;
 use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
@@ -491,13 +494,19 @@ impl DocEngine {
             return None;
         }
         let at = under.unwrap_or_else(|| raw.clone());
-        let para = container(&self.core, &at).ok()?.get(leaf(&at) as usize).filter(|p| has_inline(p))?;
-        let g = ParaGlyphs::read(&tree, page, &at, para)?;
+        container(&self.core, &at).ok()?.get(leaf(&at) as usize).filter(|p| has_inline(p))?;
+        self.para_hit(&tree, page, (x, y), &at)
+    }
+
+    /// 글자 네모로 정한 `at`의 문단 안의 자리.
+    fn para_hit(&self, tree: &PageRenderTree, page: u32, (x, y): (f64, f64), at: &TextPos) -> Option<Caret> {
+        let para = container(&self.core, at).ok()?.get(leaf(at) as usize)?;
+        let g = ParaGlyphs::read(tree, page, at, para)?;
         let (offset, line) = g.hit(x, y)?;
         // 글자 묶음 가운데면 묶음 뒤.
         let offset = offset.checked_sub(1).and_then(|o| next_boundary(&para.text, o)).unwrap_or(offset);
         let rect = g.caret_on(offset, line)?.rect;
-        Some(Caret { pos: with_leaf(&at, leaf(&at), offset), rect: Some(rect), zone: None, after: None })
+        Some(Caret { pos: with_leaf(at, leaf(at), offset), rect: Some(rect), zone: None, after: None })
     }
 
     /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`. 머리말·꼬리말은 들어온 쪽의 것이고,

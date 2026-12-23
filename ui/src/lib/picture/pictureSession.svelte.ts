@@ -122,11 +122,12 @@ export class PictureSession {
     }
   }
 
-  /** 점(쪽 px)을 덮는 그림. z 큰 것, 같으면 목록 뒤 것. 없으면 null. */
+  /** 점(쪽 px)을 덮는 그림. z 큰 것, 같으면 목록 뒤 것. 그 위에 놓인 글상자가 점을 덮으면 그 그림은 아니다. 없으면 null. */
   pick(page: number, x: number, y: number): PicItem | null {
     let best: PicItem | null = null;
     for (const it of this.items.get(page) ?? []) {
       if (x < it.x || x > it.x + it.width || y < it.y || y > it.y + it.height) continue;
+      if (it.over.some(([left, top, w, h]) => x >= left && x <= left + w && y >= top && y <= top + h)) continue;
       if (!best || it.z >= best.z) best = it;
     }
     return best;

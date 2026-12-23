@@ -80,7 +80,7 @@ describe('PictureOverlay', () => {
     const s = new PictureSession(fake, 'd1');
     s.items = new Map([[0, [{
       at: { section: 0, para: 0, cell: [], control: 0 }, anchor: { section: 0, para: 0, offset: 0, cell: [] },
-      page: 0, x: 10, y: 10, width: 50, height: 50, placement: 'wrap', z: 1, natural: null, locked: false,
+      page: 0, x: 10, y: 10, width: 50, height: 50, placement: 'wrap', z: 1, natural: null, locked: false, over: [],
     }]]]);
     s.select({ section: 0, para: 0, cell: [], control: 0 });
     const labels = { handles: { ...OVERLAY_TEXT.handles, se: 'X' }, locked: 'L' };
