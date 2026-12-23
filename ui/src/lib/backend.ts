@@ -10,6 +10,7 @@ import {
   type Backend,
   type Caret,
   type CaretAt,
+  type CaretSpot,
   type CheckResult,
   type CmdError,
   type DocCatalog,
@@ -26,6 +27,7 @@ import {
   type EditResult,
   type ErrorCode,
   type FileReport,
+  type FindOptions,
   type FindRange,
   type FindRects,
   type FindResult,
@@ -421,9 +423,9 @@ export function createBackend(): AppBackend {
     devOpenPath: (path: string) => devCall<DocSummary>('doc_open_path', { path }),
     onDocsAdded,
     // ---- M2 편집·저장 ----
-    docEdit: (docId: DocId, cmds: EditCmd[]) => call<EditResult>('doc_edit', { docId, cmds }),
-    docUndo: (docId: DocId) => call<EditResult | null>('doc_undo', { docId }),
-    docRedo: (docId: DocId) => call<EditResult | null>('doc_redo', { docId }),
+    docEdit: (docId: DocId, cmds: EditCmd[], caret?: CaretSpot) => call<EditResult>('doc_edit', { docId, cmds, caret }),
+    docUndo: (docId: DocId, caret?: CaretSpot) => call<EditResult | null>('doc_undo', { docId, caret }),
+    docRedo: (docId: DocId, caret?: CaretSpot) => call<EditResult | null>('doc_redo', { docId, caret }),
     docCompose: (docId: DocId, at: TextPos, text: string, after?: number) =>
       call<EditResult>('doc_compose', { docId, at, text, after }),
     docHit: (docId: DocId, page: number, x: number, y: number) =>
@@ -444,9 +446,9 @@ export function createBackend(): AppBackend {
       await call<null>('history_close', { docId });
     },
     historyRestore: (docId: DocId, version: number) => call<HistoryRestored>('history_restore', { docId, version }),
-    docFind: (docId: DocId, query: string) => call<FindResult>('doc_find', { docId, query }),
-    docFindRects: (docId: DocId, ranges: FindRange[]) =>
-      call<FindRects>('doc_find_rects', { docId, ranges }),
+    docFind: (docId: DocId, query: string, options?: FindOptions) => call<FindResult>('doc_find', { docId, query, options }),
+    docFindRects: (docId: DocId, ranges: FindRange[], pages?: [number, number]) =>
+      call<FindRects>('doc_find_rects', { docId, ranges, pages }),
     docCheck: (docId: DocId) => call<CheckResult>('doc_check', { docId }),
     docMemos: (docId: DocId) => call<DocMemos>('doc_memos', { docId }),
     docLinkAt: (docId: DocId, page: number, x: number, y: number) => call<LinkAt | null>('doc_link_at', { docId, page, x, y }),

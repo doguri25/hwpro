@@ -5,12 +5,12 @@ import type { Backend, DocId, EditCmd, EditResult, TextPos } from '../protocol';
 import { detectMode } from '../chrome/inputMode';
 import { findBarValue } from './findQuery';
 import { FindSession, type Timers } from './findSession.svelte';
-import { lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE } from './findText';
+import { lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE, type FindTally } from './findText';
 
 /** 탭마다 찾기 세션 하나. 탭이 닫히면(sync) 또는 문서를 다시 열면(쪽 정보가 새 배열) 옛 세션을 내린다. */
 export class FindSessions {
   private map = new Map<DocId, { session: FindSession; pages: unknown }>();
-  /** 세션마다 지금 곳을 이미 보여 준 찾을 말. */
+  /** 세션마다 지금 곳을 이미 보여 준 찾을 말과 찾는 법. */
   private revealed = new WeakMap<FindSession, string>();
 
   constructor(
@@ -47,8 +47,9 @@ export class FindSessions {
       this.revealed.delete(session);
       return false;
     }
-    if (session.result === null || session.current < 0 || this.revealed.get(session) === q.find) return false;
-    this.revealed.set(session, q.find);
+    const key = JSON.stringify([q.find, q.options]);
+    if (session.result === null || session.current < 0 || this.revealed.get(session) === key) return false;
+    this.revealed.set(session, key);
     return true;
   }
 
@@ -78,12 +79,13 @@ export type ReplaceOutcome =
   | { kind: 'stale' }
   | { kind: 'nothing'; locked: number }
   | { kind: 'rejected' }
-  | { kind: 'done'; replaced: number; locked: number; more: boolean };
+  | { kind: 'done'; replaced: number; locked: number; more: boolean; tally: FindTally };
 
 /** 모두 바꾸기에 쓰는 편집 세션의 몫. */
 export interface BatchEditor {
   readonly revision: number;
-  applyBatch(cmds: EditCmd[]): Promise<EditResult | null>;
+  /** `hold`: 커서를 고친 곳으로 옮기지 않고 있던 글 자리에 둔다(되돌릴 때도). */
+  applyBatch(cmds: EditCmd[], hold?: boolean): Promise<EditResult | null>;
 }
 
 /**
@@ -98,10 +100,11 @@ export async function replaceAll(session: FindSession, editor: BatchEditor, sett
     await settle();
     const p = session.plan(editor.revision);
     if (p.kind !== 'replace') return p;
-    const r = await editor.applyBatch(p.cmds);
+    // 마지막에 고친 곳이 머리말이면 커서가 거기로 들어가 다음 글자가 모든 쪽에 찍힌다.
+    const r = await editor.applyBatch(p.cmds, true);
     if (r === null) return { kind: 'rejected' };
     session.docChanged(r.revision);
-    return { kind: 'done', replaced: p.replaced, locked: p.locked, more: p.more };
+    return { kind: 'done', replaced: p.replaced, locked: p.locked, more: p.more, tally: p.tally };
   } finally {
     busy.delete(session);
   }
@@ -119,6 +122,6 @@ export function replaceNotice(o: ReplaceOutcome): { did: string; missed: string 
     case 'rejected':
       return null;
     case 'done':
-      return { did: replacedNotice(o.replaced, o.more), missed: lockedKept(o.locked) };
+      return { did: replacedNotice(o.replaced, o.more, o.tally), missed: lockedKept(o.locked) };
   }
 }

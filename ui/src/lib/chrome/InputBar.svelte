@@ -26,6 +26,7 @@
     actions = [],
     placeholder,
     count = '',
+    note = '',
     live = '',
     onstep,
     onescape,
@@ -50,6 +51,8 @@
     placeholder?: string;
     /** 찾기 방식에서 이름표 대신(바꾸기면 이름표 옆에) 보이는 차례 글('3 / 12', '없음', '…'). */
     count?: string;
+    /** 찾기 방식에서 막대 위에 작게 보이는 글줄(어디서 몇 곳을 찾았는지). */
+    note?: string;
     /** 화면 읽기용 찾기 알림(aria-live). */
     live?: string;
     /** 찾기 방식(바꾸기 아님)의 Enter(1) / Shift+Enter(-1). */
@@ -215,6 +218,7 @@
       <button class="enter" aria-label={mode === 'find' && !replacing ? '다음 찾기' : '보내기'} onclick={() => enter(1)}>Enter</button>
     {/if}
   </div>
+  {#if variant === 'input' && mode === 'find' && note}<p class="where" data-testid="find-where">{note}</p>{/if}
 </div>
 
 <style>
@@ -263,6 +267,29 @@
   }
   :global([data-theme='holo']) .inner { background: rgba(255, 255, 255, 0.97); }
   :global([data-effects='plain']) .ring { box-shadow: none; }
+
+  /* 막대 아래 틈의 작은 글줄. 종이가 밑으로 지나가므로 바탕을 둔다. */
+  .where {
+    position: absolute;
+    left: 50%;
+    top: calc(100% + 8px);
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100vw - 48px);
+    margin: 0;
+    padding: 0 12px;
+    border-radius: 11px;
+    background: var(--glass-bar);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 22px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
 
   .orb {
     flex: none;

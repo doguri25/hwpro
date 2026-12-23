@@ -1071,7 +1071,11 @@
     void f.result;
     const first = layout.slots[range.first]?.index ?? 0;
     const last = layout.slots[range.last]?.index ?? first;
-    untrack(() => f.want(first, last));
+    const seen = visibleRange(layout.slots, scrollTop, vh, 0);
+    untrack(() => {
+      if (seen) f.see(layout.slots[seen.first]?.index ?? 0, layout.slots[seen.last]?.index ?? 0);
+      f.want(first, last);
+    });
   });
 
   // 표기 검사(K1)도 보이는 쪽 둘레의 네모만 묻는다.
@@ -1083,11 +1087,19 @@
     untrack(() => c.want(first, last));
   });
 
-  /** i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. */
+  /**
+   * i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. 네모가 없는 곳(미주·캡션 따위)은
+   * 그것이 달린 쪽을 보인다.
+   */
   export async function revealMatch(i: number): Promise<void> {
     const f = find;
-    if (!f) return;
-    revealRects(await f.rectsFor(i));
+    const m = f?.result?.matches[i];
+    if (!f || !m) return;
+    const rects = await f.rectsFor(i);
+    if (f !== find || f.result?.matches[i] !== m) return;
+    if (rects.length > 0) return revealRects(rects);
+    const [first, last] = f.view ?? [0, -1];
+    if (m.page !== null && (m.page < first || m.page > last)) await centerPage(layout, m.page);
   }
 
   /** 그 네모(찾은 곳 하나)가 보이게 스크롤한다. */
@@ -1097,7 +1109,8 @@
     if (!box) return;
     // 다른 곳으로 옮겨 갔다: 앞서 고른 것이 보이지 않는 채 글쇠를 받지 않게 푼다.
     dropPicks();
-    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height);
+    // 쪽 아래의 각주가 입력 막대에 가리지 않게 한다.
+    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, BOTTOM_PAD);
     if (next !== null) {
       scroller.scrollTop = next;
       scrollTop = scroller.scrollTop;

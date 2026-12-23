@@ -1827,7 +1827,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 

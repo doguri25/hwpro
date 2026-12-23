@@ -61,6 +61,7 @@ import type {
   CaretAt,
   CaretZone,
   CaretRect,
+  CaretSpot,
   CharProps,
   CharVals,
   CmdError,
@@ -81,6 +82,8 @@ import type {
   EditCmd,
   EditResult,
   FileReport,
+  FindMatch,
+  FindOptions,
   FindRange,
   FindRects,
   FindResult,
@@ -241,6 +244,7 @@ const BOX_COLS = 20;
 export const FAKE_NOTE_START = 2;
 const isNote = (s: Slot | null): s is NoteSlot => !!s?.startsWith('note');
 const zoneOf = (s: Slot): CaretZone => (isNote(s) ? 'footnote' : s === 'box' ? 'textBox' : slotKind(s));
+const isMarginZone = (z: CaretZone): z is MarginKind => z === 'header' || z === 'footer';
 const notesIn = (margins: EditModel['margins']): FakeNote[] => (Object.keys(margins ?? {}) as Slot[]).filter(isNote).sort((a, b) => Number(a.slice(4)) - Number(b.slice(4))).map((k) => margins![k] as FakeNote);
 /** 각주들을 바꿔 끼운다. 순번은 놓인 차례다(핵심부가 다시 매기는 번호와 같다). */
 const withNotes = (margins: EditModel['margins'], notes: FakeNote[]): NonNullable<EditModel['margins']> => ({
@@ -453,6 +457,8 @@ interface Snapshot {
   front?: { before: string[]; after: string[] };
   /** 만들기 묶음: 끝 자리에서 바로 이어 친 글은 여기에 합친다(핵심부와 같다). */
   making?: boolean;
+  /** 커서를 지키는 묶음(`docEdit`의 `caret`)의 명령. */
+  held?: EditCmd[];
 }
 
 interface Entry {
@@ -2956,111 +2962,149 @@ export class FakeBackend implements AppBackend {
     });
   }
 
-  async docEdit(docId: DocId, cmds: EditCmd[]): Promise<EditResult> {
-    return this.request('doc_edit', { docId, cmds }, docId, (e, m) => {
-      if (m.viewOnlyNext) {
-        m.viewOnlyNext = false;
-        m.viewOnly = 'NOT_PRESERVABLE';
-      }
-      if (m.viewOnly) throw fail('NOT_EDITABLE');
-      const reject = this.editRejects.shift();
-      if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
-      if (cmds.length === 0) throw fail('EDIT_FAILED');
-      // 표 명령과 그림 명령이 섞이면 그림 검사가 먼저라 BAD_POSITION이다(핵심부 `apply`와 같은 차례).
-      // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
-      const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture';
-      if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
-      const arrange = cmds.find((c) => c.kind === 'MakeZone' || c.kind === 'DropZone' || c.kind === 'SplitOddEven' || c.kind === 'HideOnFirst');
-      if (arrange) {
-        if (cmds.length > 1) throw fail('BAD_ARGS');
-        return this.arrangeMargin(e, m, arrange);
-      }
-      const note = cmds.find((c) => c.kind === 'MakeNote' || c.kind === 'DropNote');
-      if (note) {
-        if (cmds.length > 1) throw fail('BAD_ARGS');
-        return this.changeNote(e, m, note);
-      }
-      const spots = cmds.flatMap((c) => ('at' in c && 'cell' in c.at ? [c.at] : 'from' in c ? [c.from, c.to] : 'start' in c ? [c.start, c.end] : []));
-      const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
-      if (margin) return this.editMargin(e, m, margin, cmds);
-      this.checkTableCmds(cmds);
-      if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
-        const code = this.pictureRejects.shift();
-        if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
-      }
-      const work: Work = {
-        paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
-        shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, shut: 0, leftOut: [],
-      };
-      let caret = at0(0, 0);
-      const locks = this.locked.get(docId);
-      const store = this.pictureStore.get(docId);
-      const pageCfg = this.pageCfgs.get(docId)?.(m.page);
-      if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
-      const stays = cmds.every((c) => c.kind === 'SetPage' || SHAPES_TABLE.has(c.kind));
-      const md = this.summary(e, true).format === 'md';
+  async docEdit(docId: DocId, cmds: EditCmd[], caret?: CaretSpot): Promise<EditResult> {
+    return this.request('doc_edit', { docId, cmds, ...(caret ? { caret } : {}) }, docId, (e, m) => {
+      if (!caret) return this.editNow(e, m, cmds);
+      // 가짜의 명령은 그릇 하나씩만 고친다: 그릇마다 나누어 고치고 되돌리기를 하나로 모은다. 하나라도 거절이면 모두 되돌린다.
+      const was = { ...m, undo: [...m.undo], redo: [...m.redo] };
+      const groups = new Map<Slot | null, EditCmd[]>();
       for (const c of cmds) {
-        if (c.kind === 'SetBlockKind' && !md) throw fail('BAD_ARGS');
-        if (c.kind !== 'FormatChars') continue;
-        const { bold: _b, italic: _i, strike, code, ...others } = c.props;
-        if (!md && (strike != null || code != null)) throw fail('BAD_ARGS');
-        if (md && Object.values(others).some((v) => v != null)) throw fail('MD_EDIT_UNSUPPORTED');
+        const slot = 'start' in c ? this.marginOf(m, c.start) : null;
+        groups.set(slot, [...(groups.get(slot) ?? []), c]);
       }
-      let notes = notesIn(m.margins);
-      let side: number | undefined;
-      for (const c of cmds) {
-        if (c.kind === 'InsertTextAfter' && !notes.some((n, i) => NOTE_CONTROL + i === c.control && n.mark.para === c.at.para && n.mark.offset === c.at.offset)) throw fail('BAD_POSITION');
-        const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
-        side = cut < 0 ? undefined : NOTE_CONTROL + cut;
-        // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
-        const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
-        caret = this.applyCmd(work, own, locks, (name) => store?.get(name));
-        notes = notes.map((n, i) => ({ ...n, mark: movedMark(n.mark, i, c) }));
+      try {
+        for (const own of groups.values()) this.editNow(e, m, own);
+      } catch (x) {
+        Object.assign(m, was);
+        throw x;
       }
-      if (work.shut === cmds.length) throw fail('PART_LOCKED');
-      const margins = notes.length > 0 ? { before: m.margins, after: withNotes(m.margins, notes) } : undefined;
-      // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
-      const cleared = this.clearCompose(m);
-      m.fonts = work.fonts;
-      // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
-      const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PasteFormat' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
-      if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
-        if (cleared) m.revision++;
-        return withLeft(this.result(e, m, caret, null, work.skipped, null, stays), work);
-      }
-      // 표 명령인데 아무것도 바뀌지 않았으면(같은 값 채우기, 0 옮기기 …) 기록·수정 번호·저장 표시 모두 그대로다.
-      if (cmds[0].kind.startsWith('Table') && JSON.stringify(work.tables) === JSON.stringify(m.tables)) {
-        if (cleared) m.revision++;
-        return this.result(e, m, caret, null, 0, work.cells, stays);
-      }
-      const [was, front] = [pageControls(m), m.front];
+      const made = m.undo.splice(was.undo.length);
+      const first = made[0];
       m.undo.push({
-        before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
-        tablesBefore: m.tables, tablesAfter: work.tables,
-        shapesBefore: m.shapes, shapesAfter: work.shapes,
-        pageBefore: m.page, pageAfter: work.page,
-        caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
-        stay: stays || cmds.every((c) => c.kind === 'SetPage' || c.kind === 'SetPageNumber'),
-        margins, sides: { before: cmds[0].kind === 'InsertTextAfter' ? cmds[0].control : undefined },
+        ...made[made.length - 1], before: first.before, picsBefore: first.picsBefore, tablesBefore: first.tablesBefore, shapesBefore: first.shapesBefore, pageBefore: first.pageBefore,
+        margins: { before: was.margins, after: m.margins ?? {} }, held: cmds,
       });
-      m.redo = [];
-      if (margins) m.margins = margins.after;
-      m.paragraphs = work.paras;
-      m.pics = work.pics;
-      m.tables = work.tables;
-      m.shapes = work.shapes;
-      m.page = work.page;
-      const numbered = cmds[0].kind === 'SetPageNumber';
-      const slid = numbered ? this.restack(m, this.frontAfter(m, was)) : {};
-      if (numbered) m.undo[m.undo.length - 1].front = { before: front, after: m.front };
-      this.markPending(m);
-      this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
-      return { ...withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, stays), side), work), ...slid };
+      m.revision = was.revision + 1;
+      return this.heldResult(e, m, caret, cmds);
     });
   }
 
-  async docUndo(docId: DocId): Promise<EditResult | null> {
-    return this.request('doc_undo', { docId }, docId, (e, m) => {
+  /** 커서를 지키는 묶음의 답: `caret`이 `cmds`를 지난(`back`이면 되돌린) 뒤 있을 자리. */
+  private heldResult(e: Entry, m: EditModel, caret: CaretSpot, cmds: EditCmd[], back = false): EditResult {
+    const pos = (back ? [...cmds].reverse() : cmds).reduce((p, c) => {
+      if (c.kind !== 'ReplaceRange' || p.para !== c.start.para || !samePath(p.cell, c.start.cell) || p.offset <= c.start.offset) return p;
+      const [old, now] = [c.end.offset - c.start.offset, cpLen(c.text)];
+      const [from, to] = back ? [now, old] : [old, now];
+      const inside = p.offset - c.start.offset;
+      return { ...p, offset: c.start.offset + (inside >= from ? inside - from + to : Math.min(inside, to)) };
+    }, caret.pos);
+    return { ...beside(this.result(e, m, pos, null, 0), caret.after), heldCaret: true };
+  }
+
+  private editNow(e: Entry, m: EditModel, cmds: EditCmd[]): EditResult {
+    const docId = e.docId;
+    if (m.viewOnlyNext) {
+      m.viewOnlyNext = false;
+      m.viewOnly = 'NOT_PRESERVABLE';
+    }
+    if (m.viewOnly) throw fail('NOT_EDITABLE');
+    const reject = this.editRejects.shift();
+    if (reject) throw new BackendError({ code: reject, message: MESSAGES[reject as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${reject}).` });
+    if (cmds.length === 0) throw fail('EDIT_FAILED');
+    // 표 명령과 그림 명령이 섞이면 그림 검사가 먼저라 BAD_POSITION이다(핵심부 `apply`와 같은 차례).
+    // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
+    const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture';
+    if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
+    const arrange = cmds.find((c) => c.kind === 'MakeZone' || c.kind === 'DropZone' || c.kind === 'SplitOddEven' || c.kind === 'HideOnFirst');
+    if (arrange) {
+      if (cmds.length > 1) throw fail('BAD_ARGS');
+      return this.arrangeMargin(e, m, arrange);
+    }
+    const note = cmds.find((c) => c.kind === 'MakeNote' || c.kind === 'DropNote');
+    if (note) {
+      if (cmds.length > 1) throw fail('BAD_ARGS');
+      return this.changeNote(e, m, note);
+    }
+    const spots = cmds.flatMap((c) => ('at' in c && 'cell' in c.at ? [c.at] : 'from' in c ? [c.from, c.to] : 'start' in c ? [c.start, c.end] : []));
+    const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
+    if (margin) return this.editMargin(e, m, margin, cmds);
+    this.checkTableCmds(cmds);
+    if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
+      const code = this.pictureRejects.shift();
+      if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
+    }
+    const work: Work = {
+      paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
+      shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, shut: 0, leftOut: [],
+    };
+    let caret = at0(0, 0);
+    const locks = this.locked.get(docId);
+    const store = this.pictureStore.get(docId);
+    const pageCfg = this.pageCfgs.get(docId)?.(m.page);
+    if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
+    const stays = cmds.every((c) => c.kind === 'SetPage' || SHAPES_TABLE.has(c.kind));
+    const md = this.summary(e, true).format === 'md';
+    for (const c of cmds) {
+      if (c.kind === 'SetBlockKind' && !md) throw fail('BAD_ARGS');
+      if (c.kind !== 'FormatChars') continue;
+      const { bold: _b, italic: _i, strike, code, ...others } = c.props;
+      if (!md && (strike != null || code != null)) throw fail('BAD_ARGS');
+      if (md && Object.values(others).some((v) => v != null)) throw fail('MD_EDIT_UNSUPPORTED');
+    }
+    let notes = notesIn(m.margins);
+    let side: number | undefined;
+    for (const c of cmds) {
+      if (c.kind === 'InsertTextAfter' && !notes.some((n, i) => NOTE_CONTROL + i === c.control && n.mark.para === c.at.para && n.mark.offset === c.at.offset)) throw fail('BAD_POSITION');
+      const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
+      side = cut < 0 ? undefined : NOTE_CONTROL + cut;
+      // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
+      const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
+      caret = this.applyCmd(work, own, locks, (name) => store?.get(name));
+      notes = notes.map((n, i) => ({ ...n, mark: movedMark(n.mark, i, c) }));
+    }
+    if (work.shut === cmds.length) throw fail('PART_LOCKED');
+    const margins = notes.length > 0 ? { before: m.margins, after: withNotes(m.margins, notes) } : undefined;
+    // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
+    const cleared = this.clearCompose(m);
+    m.fonts = work.fonts;
+    // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
+    const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PasteFormat' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
+    if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
+      if (cleared) m.revision++;
+      return withLeft(this.result(e, m, caret, null, work.skipped, null, stays), work);
+    }
+    // 표 명령인데 아무것도 바뀌지 않았으면(같은 값 채우기, 0 옮기기 …) 기록·수정 번호·저장 표시 모두 그대로다.
+    if (cmds[0].kind.startsWith('Table') && JSON.stringify(work.tables) === JSON.stringify(m.tables)) {
+      if (cleared) m.revision++;
+      return this.result(e, m, caret, null, 0, work.cells, stays);
+    }
+    const [was, front] = [pageControls(m), m.front];
+    m.undo.push({
+      before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
+      tablesBefore: m.tables, tablesAfter: work.tables,
+      shapesBefore: m.shapes, shapesAfter: work.shapes,
+      pageBefore: m.page, pageAfter: work.page,
+      caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
+      stay: stays || cmds.every((c) => c.kind === 'SetPage' || c.kind === 'SetPageNumber'),
+      margins, sides: { before: cmds[0].kind === 'InsertTextAfter' ? cmds[0].control : undefined },
+    });
+    m.redo = [];
+    if (margins) m.margins = margins.after;
+    m.paragraphs = work.paras;
+    m.pics = work.pics;
+    m.tables = work.tables;
+    m.shapes = work.shapes;
+    m.page = work.page;
+    const numbered = cmds[0].kind === 'SetPageNumber';
+    const slid = numbered ? this.restack(m, this.frontAfter(m, was)) : {};
+    if (numbered) m.undo[m.undo.length - 1].front = { before: front, after: m.front };
+    this.markPending(m);
+    this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
+    return { ...withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, stays), side), work), ...slid };
+  }
+
+  async docUndo(docId: DocId, caret?: CaretSpot): Promise<EditResult | null> {
+    return this.request('doc_undo', { docId, ...(caret ? { caret } : {}) }, docId, (e, m) => {
       const cleared = this.clearCompose(m);
       const snap = m.undo.pop();
       if (!snap) {
@@ -3077,12 +3121,16 @@ export class FakeBackend implements AppBackend {
       const slid = snap.front ? this.restack(m, snap.front.before) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
+      if (snap.held && caret) {
+        m.revision++;
+        return this.heldResult(e, m, caret, snap.held, true);
+      }
       return { ...beside(this.bump(e, m, snap.caretBefore, null, 0, null, snap.stay), snap.sides?.before), ...slid };
     });
   }
 
-  async docRedo(docId: DocId): Promise<EditResult | null> {
-    return this.request('doc_redo', { docId }, docId, (e, m) => {
+  async docRedo(docId: DocId, caret?: CaretSpot): Promise<EditResult | null> {
+    return this.request('doc_redo', { docId, ...(caret ? { caret } : {}) }, docId, (e, m) => {
       const cleared = this.clearCompose(m);
       const snap = m.redo.pop();
       if (!snap) {
@@ -3099,6 +3147,10 @@ export class FakeBackend implements AppBackend {
       const slid = snap.front ? this.restack(m, snap.front.after) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
+      if (snap.held && caret) {
+        m.revision++;
+        return this.heldResult(e, m, caret, snap.held);
+      }
       return { ...beside(this.bump(e, m, snap.caretAfter, null, 0, null, snap.stay), snap.sides?.after), ...slid };
     });
   }
@@ -3327,62 +3379,71 @@ export class FakeBackend implements AppBackend {
     );
   }
 
-  async docFind(docId: DocId, query: string): Promise<FindResult> {
-    this.record('doc_find', { docId, query });
+  async docFind(docId: DocId, query: string, options?: FindOptions): Promise<FindResult> {
+    this.record('doc_find', { docId, query, ...(options ? { options } : {}) });
     this.findCounts.set(docId, (this.findCounts.get(docId) ?? 0) + 1);
     if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
-    const q = cp(query);
-    if (q.length > FIND_QUERY_MAX_CHARS) throw fail('BAD_ARGS');
+    if (cpLen(query) > FIND_QUERY_MAX_CHARS) throw fail('BAD_ARGS');
     const m = e.model;
     if (!m) return { docId, revision: 0, total: 0, truncated: false, matches: [] };
     // apply처럼 조합 칸을 먼저 비운다(위치를 임시 글 없는 문서 기준으로 맞춘다).
     if (this.clearCompose(m)) m.revision++;
     const result: FindResult = { docId, revision: m.revision, total: 0, truncated: false, matches: [] };
+    const { ignoreSpace = false, matchCase = false, wholeWord = false } = options ?? {};
+    const key = (c: string) => (/[\u00a0\u2007]/.test(c) ? ' ' : matchCase ? c : this.fold(c));
+    const counts = (c: string) => !(ignoreSpace && c === ' ');
+    const q = cp(query).map(key).filter(counts);
     if (q.length === 0 || /[\r\n]/.test(query)) return result;
-    const fq = q.map((c) => this.fold(c));
-    const locks = this.locked.get(docId);
-    const per = FAKE_MODEL.parasPerPage;
-    m.paragraphs.forEach((text, para) => {
+    const latin = (c: string | undefined) => c !== undefined && /[0-9A-Za-z\u00c0-\u024f]/.test(c);
+    const search = (text: string, from: number, make: (a: number, b: number) => Omit<FindMatch, 'text'>) => {
       const chars = cp(text);
-      const folded = chars.map((c) => this.fold(c));
+      const hay = chars.map((c, at) => ({ c: key(c), at })).filter((h) => h.at >= from && counts(h.c));
       const bounds = this.boundaries(chars);
-      for (let i = 0; i + fq.length <= folded.length; ) {
-        let ok = true;
-        for (let k = 0; k < fq.length; k++) {
-          if (folded[i + k] !== fq[k]) {
-            ok = false;
-            break;
-          }
-        }
-        if (!ok) {
-          i++;
-          continue;
-        }
-        const end = i + fq.length;
-        if (bounds.has(i) && bounds.has(end)) {
-          result.total++;
-          if (result.matches.length < FIND_MAX_MATCHES) {
-            result.matches.push({
-              start: at0(para, i),
-              end: at0(para, end),
-              text: chars.slice(i, end).join(''),
-              page: Math.floor(para / per),
-              lastPage: Math.floor(para / per),
-              locked: m.viewOnly !== undefined || (locks?.has(para) ?? false),
-            });
-          }
-        }
-        i = end;
+      for (let i = 0; i + q.length <= hay.length; i++) {
+        if (!q.every((c, k) => hay[i + k].c === c)) continue;
+        const [a, b] = [hay[i].at, hay[i + q.length - 1].at + 1];
+        if (!bounds.has(a) || !bounds.has(b)) continue;
+        if (wholeWord && ((latin(chars[a]) && latin(chars[a - 1])) || (latin(chars[b - 1]) && latin(chars[b])))) continue;
+        result.total++;
+        if (result.matches.length < FIND_MAX_MATCHES) result.matches.push({ ...make(a, b), text: chars.slice(a, b).join('') });
+        i += q.length - 1;
+      }
+    };
+    const locks = this.locked.get(docId);
+    const pageOf = (para: number) => Math.floor(para / FAKE_MODEL.parasPerPage);
+    const slots = Object.keys(m.margins ?? {}) as Slot[];
+    m.paragraphs.forEach((text, para) => {
+      const shut = m.viewOnly !== undefined || (locks?.has(para) ?? false);
+      search(text, 0, (a, b) => ({ start: at0(para, a), end: at0(para, b), page: pageOf(para), lastPage: pageOf(para), locked: shut }));
+      // 그 문단에 달린 머리말·꼬리말, 글상자, 각주.
+      const here = slots.map((slot) => ({ slot, first: this.outer(m, slot, at0(0, 0)) })).filter((x) => x.first.para === para);
+      here.sort((x, y) => x.first.cell[0].control - y.first.cell[0].control || x.first.cell.length - y.first.cell.length);
+      for (const { slot } of here) {
+        const z = m.margins![slot]!;
+        const zone = zoneOf(slot);
+        const shown = isMarginZone(zone) ? this.shownOn(m, z) : [pageOf(para)];
+        const [page, lastPage] = shown.length > 0 ? [shown[0], shown[shown.length - 1]] : [null, null];
+        z.paras.forEach((own, i) =>
+          search(own, afterNumber(slot, at0(i, 0)).offset, (a, b) => ({
+            start: this.outer(m, slot, at0(i, a)), end: this.outer(m, slot, at0(i, b)), page, lastPage, zone,
+            locked: shut || !!z.locked || !!z.later || !!z.inTable, ...(shown.length > 0 ? {} : { hidden: true as const }),
+          })),
+        );
       }
     });
     result.truncated = result.total > result.matches.length;
     return result;
   }
 
-  async docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects> {
-    this.record('doc_find_rects', { docId, ranges });
+  /** 머리말·꼬리말이 그려지는 쪽들. */
+  private shownOn(m: EditModel, z: FakeMargin): number[] {
+    return pageStarts(m.shapes).map((_, i) => i).filter((i) => this.marginOn(z, i) && !z.hiddenOn?.includes(i));
+  }
+
+  async docFindRects(docId: DocId, ranges: FindRange[], pages?: [number, number]): Promise<FindRects> {
+    this.record('doc_find_rects', { docId, ranges, ...(pages ? { pages } : {}) });
     if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
@@ -3390,9 +3451,13 @@ export class FakeBackend implements AppBackend {
     const m = e.model;
     if (!m) return { docId, revision: 0, rects: ranges.map(() => []) };
     const rects = ranges.map((r): SelRect[] => {
-      if (!this.checkRange(r, m.paragraphs)) return [];
-      const a = this.rectOf(r.start);
-      return [{ page: a.page, x: a.x, y: a.y, width: (r.end.offset - r.start.offset) * FAKE_MODEL.charWidth, height: a.height }];
+      const which = this.marginOf(m, r.start);
+      if (which ? this.marginOf(m, r.end) !== which : !this.checkRange(r, m.paragraphs)) return [];
+      const a = which ? this.anyRect(m, r.start) : this.rectOf(r.start);
+      if (!a) return [];
+      const box = { page: a.page, x: a.x, y: a.y, width: (r.end.offset - r.start.offset) * FAKE_MODEL.charWidth, height: a.height };
+      const on = which && pages && isMarginZone(zoneOf(which)) ? this.shownOn(m, m.margins![which]!).filter((p) => p >= pages[0] && p <= pages[1]) : [];
+      return on.length > 0 ? on.map((page) => ({ ...box, page })) : [box];
     });
     return { docId, revision: m.revision, rects };
   }

@@ -77,6 +77,18 @@ describe('shouldReveal: 새 찾을 말의 첫 결과에서 한 번', () => {
   });
 });
 
+test('찾는 법만 바꿔도 새 찾기라 지금 곳을 다시 보인다', async () => {
+  const { fake, set } = make();
+  const id = fake.addEditable('a.hwp', ['AI ai']).docId;
+  const s = set.session(id, [{}]);
+  for (const raw of ['"ai"', '"ai" 대소문자']) {
+    s.setInput(raw);
+    await wait(160);
+    expect(set.shouldReveal(s), raw).toBe(true);
+    expect(set.shouldReveal(s), raw).toBe(false);
+  }
+});
+
 describe('startFindValue: Mod+F', () => {
   test('not in find mode: quote plus selection, caret at end', () => {
     expect(startFindValue('', '시험')).toEqual({ value: '"시험', selectAll: false });
@@ -103,18 +115,19 @@ describe('replaceAll', () => {
     const order: string[] = [];
     const editor = {
       revision: s.result!.revision,
-      applyBatch: async (cmds: EditCmd[]): Promise<EditResult | null> => {
-        order.push('batch');
+      applyBatch: async (cmds: EditCmd[], hold?: boolean): Promise<EditResult | null> => {
+        order.push(hold ? 'hold' : 'batch');
         return fake.docEdit(id, cmds);
       },
     };
     const o = await replaceAll(s, editor, async () => {
       order.push('settle');
     });
-    expect(order).toEqual(['settle', 'batch']);
-    expect(o).toEqual({ kind: 'done', replaced: 2, locked: 0, more: false });
+    // 커서는 있던 자리에 두라고 한다.
+    expect(order).toEqual(['settle', 'hold']);
+    expect(o).toMatchObject({ kind: 'done', replaced: 2, locked: 0, more: false });
     expect(replaceNotice(o)).toEqual({ did: '2곳을 바꿨습니다.', missed: '' });
-    expect(replaceNotice({ kind: 'done', replaced: 2000, locked: 2, more: true })).toEqual({ did: '2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.', missed: '잠긴 2곳은 그대로입니다.' });
+    expect(replaceNotice({ kind: 'done', replaced: 2000, locked: 2, more: true, tally: { places: [], away: 0, hidden: 0, locked: 0 } })).toEqual({ did: '2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.', missed: '잠긴 2곳은 그대로입니다.' });
   });
 
   test('stale revision sends nothing and says STALE_NOTICE', async () => {

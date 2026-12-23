@@ -6,7 +6,7 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
@@ -171,8 +171,8 @@ export class EditorSession {
   /** 들어가 있는 각주를 지울 수 없는 까닭(`askNoteShut`이 채운다). 지울 수 있거나 아직 모르면 null. */
   noteShut = $state<NoNote | null>(null);
   /**
-   * 머리말·각주·글상자에서 본문으로 돌아오며 놓은 커서나, 보던 자리를 지키는 답 뒤에 네모만 다시 맞춘 커서. 이 커서로는 화면을 넘기지
-   * 않는다(보던 곳은 화면이 되돌린다).
+   * 머리말·각주·글상자에서 본문으로 돌아오며 놓은 커서, 보던 자리를 지키는 답 뒤에 네모만 다시 맞춘 커서, 모두 바꾸기가 그 자리에 둔 커서.
+   * 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다).
    */
   returned: Caret | null = null;
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
@@ -497,14 +497,14 @@ export class EditorSession {
   /**
    * 명령 묶음을 줄 순서대로 한 요청(`docEdit` 한 번)으로 보낸다. 줄에 먼저 들어온 입력 뒤에서 차례를 기다리고,
    * 선택은 지우지 않는다(위치는 부르는 쪽이 정한다). 성공하면 결과를 돌려주고, 거절이면 다른 고침 거절과 같이
-   * `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null.
+   * `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null. `hold`면 커서를 고친 곳으로 옮기지 않는다(되돌릴 때도).
    */
-  applyBatch(cmds: EditCmd[]): Promise<EditResult | null> {
+  applyBatch(cmds: EditCmd[], hold = false): Promise<EditResult | null> {
     // 바깥 묶음(모두 바꾸기·그림 넣기 따위)은 커서를 다른 까닭으로 옮기므로 제 차례에 다음 글 모양을 푼다(keepsPending).
     if (this.disposed || cmds.length === 0) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.endComposing();
-      this.queue.push({ kind: 'batch', cmds, done: (r) => resolve(r) });
+      this.queue.push({ kind: 'batch', cmds, hold, done: (r) => resolve(r) });
       this.refreshPreview();
       this.pump();
     });
@@ -1185,8 +1185,9 @@ export class EditorSession {
     this.head = null;
     // 돌아올 머리말의 자리는 돌아온 뒤의 자리다: 밀리기 전 것을 쓴다.
     const v = this.vanished;
+    const at = this.spot();
     const step = async () => {
-      const r = await (kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
+      const r = await (kind === 'undo' ? this.backend.docUndo(this.docId, at) : this.backend.docRedo(this.docId, at));
       if (r) this.slide(r);
       return r;
     };
@@ -1323,7 +1324,7 @@ export class EditorSession {
     if (i.kind === 'batch') {
       // 실패는 pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null, 오류)로 답한다.
       this.stale = true;
-      if (!i.stay) return void i.done(await this.send(i.cmds), null);
+      if (!i.stay) return void i.done(await this.send(i.cmds, i.hold), null);
       // 내려간 뒤에는 넣지 않는다(화면에서 고른 자리다).
       if (this.disposed) return void i.done(null, null);
       await this.leaveSlot();
@@ -1702,11 +1703,17 @@ export class EditorSession {
     if (typed !== undefined && piece) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
   }
 
-  /** 편집 요청 하나를 보내고 결과(수정 번호·커서)를 반영한다. */
-  private async send(cmds: EditCmd[]): Promise<EditResult> {
+  /** 지금 커서의 글 자리. 아직 없으면 문서 처음. */
+  private spot(): CaretSpot {
+    const c = this.disposed ? this.ghostCaret : this.caret;
+    return { pos: c?.pos ?? DOC_START, ...(c?.after === undefined ? {} : { after: c.after }) };
+  }
+
+  /** 편집 요청 하나를 보내고 결과(수정 번호·커서)를 반영한다. `hold`면 커서를 있던 글 자리에 둔다. */
+  private async send(cmds: EditCmd[], hold = false): Promise<EditResult> {
     this.head = null;
     const t0 = this.now();
-    const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds));
+    const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds, hold ? this.spot() : undefined));
     this.lastRtt = this.now() - t0;
     this.clearSlot();
     for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
@@ -1858,6 +1865,8 @@ export class EditorSession {
     }
     this.revision = r.revision;
     this.caret = r.caret;
+    // 화면 밖에 있던 커서를 따라 보던 곳을 옮기지 않는다.
+    if (r.heldCaret) this.returned = this.caret;
     // 넘친 줄은 그려지지 않아 커서 네모가 없다.
     if (r.caret.zone !== 'textBox' || r.caret.rect) this.cutSaid = false;
     else if (edited && !this.cutSaid) {

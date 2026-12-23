@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
-import type { Backend, EditCmd, FindResult, TextPos } from '../protocol';
-import { docOrder, FIND_DEBOUNCE_MS, FindSession, type Timers } from './findSession.svelte';
+import type { Backend, EditCmd, FindMatch, FindResult, TextPos } from '../protocol';
+import { docOrder, FIND_DEBOUNCE_MS, FindSession, replaceCmds, type Timers } from './findSession.svelte';
+import { NONE_HINT } from './findText';
 
 const P = (para: number, offset: number, cell: TextPos['cell'] = []): TextPos => ({ section: 0, para, offset, cell });
 
@@ -241,7 +242,7 @@ describe('FindSession', () => {
     await settle();
     expect(t.fake.findCalls(t.id)).toBe(1);
     expect(t.s.replacing).toBe(true);
-    expect(t.s.query).toEqual({ find: '시험', replace: '검사' });
+    expect(t.s.query).toEqual({ find: '시험', replace: '검사', options: {} });
     expect(t.s.state).toBe('ready');
   });
 
@@ -439,5 +440,104 @@ describe('FindSession', () => {
     expect(t.s.excluded.size).toBe(0);
     expect(t.s.live).toBe('');
     expect(t.s.countText).toBe('');
+  });
+});
+
+describe('본문 밖까지 찾기', () => {
+  /** 두 쪽짜리 글에 모든 쪽의 머리말, 그려지지 않는 짝수 꼬리말, 둘째 쪽의 각주를 둔 것. */
+  function wide() {
+    const t = setup(Array.from({ length: 40 }, (_, i) => (i === 0 || i === 30 ? '시험 글' : '글')));
+    t.fake.setMargin(t.id, 'header', { paras: ['시험 머리말'] });
+    t.fake.setMargin(t.id, 'footer', { paras: ['시험 꼬리말'], hiddenOn: [0, 1] });
+    t.fake.setNotes(t.id, [{ paras: ['# 시험 각주'], mark: { para: 30, offset: 2 } }]);
+    return t;
+  }
+
+  test('차례 글과 글줄이 자리 이름과 수를 말한다', async () => {
+    const t = wide();
+    t.s.see(0, 0);
+    await search(t, '"시험');
+    expect(t.s.result?.matches.map((m) => m.zone)).toEqual([undefined, 'header', 'footer', undefined, 'footnote']);
+    expect(t.s.countText).toBe('1 / 5');
+    expect(t.s.whereText).toBe('본문 2곳 · 머리말 1곳 · 꼬리말 1곳 · 각주 1곳 · 다른 쪽 2곳 · 안 보이는 1곳');
+    t.s.step(1);
+    expect([t.s.countText, t.s.live]).toEqual(['2 / 5 · 머리말', '2번째, 머리말, 모두 5곳']);
+    t.s.step(1);
+    expect(t.s.countText).toBe('3 / 5 · 안 보이는 꼬리말');
+    // 보는 쪽이 바뀌면 다른 쪽의 수도 바뀐다.
+    t.s.see(0, 1);
+    expect(t.s.whereText).not.toContain('다른 쪽');
+  });
+
+  test('머리말의 네모는 보이는 쪽의 것을 묻고, 쪽이 바뀌면 다시 묻는다. 안 보이는 것은 묻지 않는다', async () => {
+    const t = wide();
+    await search(t, '"시험');
+    t.s.want(0, 0);
+    await settle();
+    const asked = () => rectCalls(t.fake).map((c) => c.args as { ranges: unknown[]; pages?: [number, number] }).map((a) => [a.ranges.length, a.pages]);
+    // 이웃 쪽까지: 본문 둘과 각주 하나, 머리말 하나.
+    expect(asked()).toEqual([[3, undefined], [1, [0, 1]]]);
+    expect(t.s.rects.get(1)?.map((r) => r.page)).toEqual([0, 1]);
+    t.s.want(0, 0);
+    await settle();
+    expect(asked()).toHaveLength(2);
+    t.s.want(5, 6);
+    await settle();
+    expect(asked().slice(2)).toEqual([]); // 머리말이 보이는 쪽(0~1)이 아니면 묻지 않는다
+    t.s.want(1, 1);
+    await settle();
+    expect(asked().slice(2)).toEqual([[1, [0, 2]]]);
+    expect(await t.s.rectsFor(2)).toEqual([]);
+  });
+
+  test('찾는 법을 핵심부에 보내고, 바뀌면 다시 찾는다', async () => {
+    const t = setup(['띄 어 쓰기 띄어쓰기', 'AI ai']);
+    await search(t, '"띄어쓰기"');
+    expect(t.s.result?.total).toBe(1);
+    await search(t, '"띄어쓰기" 띄어쓰기 무시');
+    expect(t.fake.calls.filter((c) => c.name === 'doc_find').at(-1)?.args).toMatchObject({ query: '띄어쓰기', options: { ignoreSpace: true } });
+    expect(t.s.result?.matches.map((m) => m.text)).toEqual(['띄 어 쓰기', '띄어쓰기']);
+    expect(t.s.whereText).toBe('띄어쓰기 무시');
+    await search(t, '"AI" 대소문자');
+    expect(t.s.result?.total).toBe(1);
+  });
+
+  test('못 찾으면 띄어쓰기 무시를 알려 준다', async () => {
+    const t = setup(['띄 어 쓰기']);
+    await search(t, '"띄어쓰기"');
+    expect([t.s.countText, t.s.whereText]).toEqual(['없음', NONE_HINT]);
+    await search(t, '"없는 말" 띄어쓰기 무시');
+    expect(t.s.whereText).toBe('띄어쓰기 무시');
+    await search(t, '"없"');
+    expect(t.s.whereText).toBe('');
+  });
+
+  test('바꾸기 계획은 바꾸는 것만 센다', async () => {
+    const t = wide();
+    t.s.see(0, 0);
+    await search(t, '"시험" "실습"');
+    t.s.toggle(0);
+    const p = t.s.plan(t.s.result!.revision);
+    if (p.kind !== 'replace') throw new Error('replace');
+    expect(p.tally.places.map((x) => [x.place, x.count])).toEqual([['body', 1], ['header', 1], ['footer', 1], ['footnote', 1]]);
+    expect([p.tally.away, p.tally.hidden]).toEqual([2, 1]);
+    // 문서 차례의 뒤에서부터.
+    const starts = p.cmds.map((c) => (c as Extract<EditCmd, { kind: 'ReplaceRange' }>).start);
+    for (let i = 1; i < starts.length; i++) expect(docOrder(starts[i - 1], starts[i])).toBeGreaterThan(0);
+  });
+});
+
+describe('replaceCmds: 묶음 빈칸을 지킨다', () => {
+  const found = (text: string): FindMatch => ({ start: P(0, 3), end: P(0, 3 + [...text].length), text, page: 0, lastPage: 0, locked: false });
+  const short = (cmds: EditCmd[]) => cmds.map((c) => (c.kind === 'ReplaceRange' ? [c.start.offset, c.end.offset, c.expect, c.text] : c));
+
+  test('달라진 낱말만 뒤에서부터 바꾼다', () => {
+    expect(short(replaceCmds(found('제\u00a01\u00a0조'), '제 2 조'))).toEqual([[5, 6, '1', '2']]);
+    expect(short(replaceCmds(found('가\u2007나 다'), '라 나 마'))).toEqual([[7, 8, '다', '마'], [3, 4, '가', '라']]);
+  });
+  test('보통 빈칸뿐이거나 낱말 수가 다르거나 같은 말이면 통째로 바꾼다', () => {
+    for (const [text, to] of [['가 나', '다 나'], ['가\u00a0나', '가나다'], ['가\u00a0나', '가 나'], ['가\u00a0나', '가 나 다']]) {
+      expect(short(replaceCmds(found(text), to)), text).toEqual([[3, 3 + [...text].length, text, to]]);
+    }
   });
 });

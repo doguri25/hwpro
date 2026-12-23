@@ -14,6 +14,7 @@ import {
   openDocs,
   openForEdit,
   paperSvg,
+  paperText,
   pillState,
   settled,
   test,
@@ -29,6 +30,12 @@ const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' })
 const count = (page: Page) => page.getByTestId('find-count');
 const live = (page: Page) => page.getByTestId('find-live');
 const marks = (page: Page) => page.getByTestId('find-mark');
+
+/** 사진 폴더(`BITGEUL_SHOT_DIR`)가 있으면 화면을 남긴다. */
+async function shot(page: Page, name: string): Promise<void> {
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
+}
 
 async function fileParas(request: APIRequestContext, path: string): Promise<string[]> {
   return (await inspectFile(request, path)).paragraphs;
@@ -133,6 +140,73 @@ for (const ext of ['hwp', 'hwpx']) {
     await settled(page);
   });
 }
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 머리말·꼬리말·각주까지 한 번에 바꾸고, 이어 친 글은 있던 자리에 들어간다`, async ({ page, request, theme }) => {
+    // wide.*: 세 쪽, 문단마다 "빛글 시험 …", 모든 쪽에 "시험 머리말"·"시험 꼬리말", 첫 쪽에 각주 둘("시험 각주"·"둘째 시험 각주").
+    const path = await workCopy(request, `wide.${ext}`, `find-wide-${ext}`);
+    await openForEdit(page, theme, path);
+    const before = (await inspectFile(request, path)).sha256;
+    const flat = (index: number) => paperText(page, index).then((t) => t.replace(/\s/g, ''));
+    await clickGlyph(page, '빛');
+
+    await typeBar(page, '"시험" "실습"');
+    await expect(count(page)).toHaveText(/ 34$/);
+    await expect(page.getByTestId('find-where')).toHaveText('본문 30곳 · 머리말 1곳 · 꼬리말 1곳 · 각주 2곳 · 다른 쪽 20곳');
+    // 머리말은 보이는 쪽마다 표시된다. 차례는 첫 본문 다음이다.
+    const heads = page.locator('[data-testid="find-mark"][data-index="1"]');
+    const onHead = async (index: number) => {
+      const b = await glyphBox(page, '시', { index });
+      const boxes = await heads.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [r.left, r.top, r.bottom]));
+      return boxes.some(([left, top, bottom]) => Math.abs(left - b.x) < 4 && top < b.y + b.h / 2 && b.y + b.h / 2 < bottom);
+    };
+    await expect.poll(() => onHead(0), { message: '첫 쪽 머리말의 표시' }).toBe(true);
+    for (const i of [0, 3, 5, 13]) await expect(page.locator(`[data-testid="find-mark"][data-index="${i}"]`), `${i}번째 표시`).toHaveCount(1);
+    await shot(page, `find-wide-${ext}-${theme}`);
+    const slot = page.locator('.scroller .slot[data-page="1"]');
+    await slot.evaluate((el) => el.scrollIntoView());
+    await expect.poll(() => onHead(1), { message: '둘째 쪽 머리말의 표시' }).toBe(true);
+    await page.locator('.scroller').evaluate((el) => (el.scrollTop = 0));
+
+    await bar(page).press('Enter');
+    await expect(notice(page)).toHaveText('34곳을 바꿨습니다(머리말 1곳, 꼬리말 1곳, 각주 2곳). 이 가운데 다른 쪽의 것이 20곳입니다.');
+    await shot(page, `find-wide-done-${ext}-${theme}`);
+    await expect.poll(() => flat(0)).toContain('둘째실습각주');
+    await expect.poll(() => flat(0)).toContain('실습머리말');
+
+    // 커서는 있던 본문 글 자리에 있다. 머리말에 들어가면 모든 쪽에 찍힌다.
+    await expect(editBox(page)).toBeFocused();
+    await page.keyboard.type('Q');
+    await expect.poll(async () => (await fileParas(request, path))[0]).toBe('빛Q글 실습 1-1');
+    expect(await flat(0)).toContain('실습머리말');
+
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await inspectFile(request, path)).sha256, { message: '되돌린 파일' }).toBe(before);
+    await expect.poll(() => flat(0)).toContain('시험머리말');
+    await settled(page);
+  });
+}
+
+test('차례를 옮기면 자리 이름이 보이고, 띄어쓰기 무시로 찾는다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'wide.hwp', 'find-names');
+  await openForEdit(page, theme, path);
+  await typeBar(page, '"시험머리말');
+  await expect(count(page)).toHaveText('없음');
+  await expect(page.getByTestId('find-where')).toContainText('띄어쓰기 무시');
+  await typeBar(page, '"시험머리말" 띄어쓰기 무시');
+  await expect(count(page)).toHaveText('1 / 1 · 머리말');
+  await expect(page.locator('.find-mark.current').first()).toBeVisible();
+  await typeBar(page, '"각주"');
+  await expect(count(page)).toHaveText('1 / 2 · 각주');
+  await bar(page).press('Enter');
+  await expect(live(page)).toHaveText('2번째, 각주, 모두 2곳');
+  // 쪽 아래의 각주가 입력 막대에 가리지 않는다.
+  await expect
+    .poll(async () => (await page.locator('.find-mark.current').boundingBox())!.y + 14 < (await bar(page).boundingBox())!.y - 20, { message: '막대 위에 보인다' })
+    .toBe(true);
+  await shot(page, `find-note-${theme}`);
+});
 
 test('Ctrl/Cmd+F puts the selection in the bar', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', 'find-modf');
@@ -332,7 +406,7 @@ test('enter while composing hangul in the bar does not step', async ({ page, req
   await s.send('Input.insertText', { text: '시' });
   await expect(bar(page)).toHaveValue('"빛글 시');
   await expect(count(page)).toHaveText('1 / 10');
-  await expect(live(page)).toHaveText('10곳을 찾았습니다.');
+  await expect(live(page)).toHaveText('10곳을 찾았습니다. 잠긴 1곳.');
   // 조합이 끝난 뒤의 Enter는 옮긴다.
   await bar(page).press('Enter');
   await expect(count(page)).toHaveText('2 / 10');

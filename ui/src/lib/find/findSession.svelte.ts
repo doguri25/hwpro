@@ -2,9 +2,9 @@
 
 import { BackendError } from '../backend';
 import { FIND_RECTS_MAX } from '../protocol';
-import type { Backend, DocId, EditCmd, FindRange, FindResult, SelRect, TextPos } from '../protocol';
+import type { Backend, DocId, EditCmd, FindMatch, FindRange, FindResult, SelRect, TextPos } from '../protocol';
 import { parseFindQuery, type FindQuery } from './findQuery';
-import { countText as countTextOf, liveText } from './findText';
+import { countText as countTextOf, liveText, NONE_HINT, placeText, tallyOf, whereText, type FindTally } from './findText';
 
 export const FIND_DEBOUNCE_MS = 120;
 
@@ -36,14 +36,45 @@ const realTimers: Timers = {
 };
 
 export type ReplacePlan =
-  | { kind: 'replace'; cmds: EditCmd[]; replaced: number; locked: number; more: boolean; revision: number }
+  | { kind: 'replace'; cmds: EditCmd[]; replaced: number; locked: number; more: boolean; revision: number; tally: FindTally }
   | { kind: 'nothing'; locked: number }
   | { kind: 'stale' };
+
+/** 묶음 빈칸과 고정폭 빈칸. 찾기는 보통 빈칸과 같게 본다. */
+const HARD_SPACE = /[\u00a0\u2007]/;
+const size = (s: string): number => [...s].length;
+
+/**
+ * 찾은 곳 하나를 바꾸는 명령들(뒤엣것부터). 찾은 글에 묶음 빈칸이 있고 낱말 수가 그대로면 달라진 낱말만 바꾼다: 사용자가 적은 것은
+ * 보통 빈칸이라 통째로 바꾸면 묶음 빈칸이 풀린다.
+ */
+export function replaceCmds({ start, end, text }: FindMatch, to: string): EditCmd[] {
+  const whole: EditCmd[] = [{ kind: 'ReplaceRange', start, end, text: to, expect: text }];
+  if (!HARD_SPACE.test(text)) return whole;
+  const old = text.split(/[ \u00a0\u2007]/);
+  const now = to.split(' ');
+  if (old.length !== now.length || old.some((w, i) => w === '' && now[i] !== '')) return whole;
+  const cmds: EditCmd[] = [];
+  let at = start.offset;
+  old.forEach((w, i) => {
+    const next = at + size(w);
+    if (w !== now[i]) cmds.unshift({ kind: 'ReplaceRange', start: { ...start, offset: at }, end: { ...end, offset: next }, text: now[i], expect: w });
+    at = next + 1;
+  });
+  return cmds.length > 0 ? cmds : whole;
+}
+
+/** 쪽마다 그려지는 것: 네모를 보고 있는 쪽의 것으로 묻는다. */
+const onEveryPage = (m: FindMatch): boolean => m.zone === 'header' || m.zone === 'footer';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
 function quiet(e: unknown): void {
   if (!(e instanceof BackendError)) throw e;
 }
+
+/** 다시 찾지 않아도 되는가(바꿀 말만 다르다). */
+const sameFind = (a: FindQuery, b: FindQuery): boolean =>
+  a.find === b.find && (['ignoreSpace', 'matchCase', 'wholeWord'] as const).every((k) => a.options[k] === b.options[k]);
 
 export class FindSession {
   query = $state.raw<FindQuery | null>(null);
@@ -57,6 +88,8 @@ export class FindSession {
   rects = $state.raw<ReadonlyMap<number, SelRect[]>>(new Map());
   /** aria-live 글. */
   live = $state('');
+  /** 지금 보이는 쪽(처음과 끝, 0부터). 아직 모르면 null. */
+  view = $state.raw<[number, number] | null>(null);
 
   private readonly backend: Backend;
   private readonly docId: DocId;
@@ -67,8 +100,8 @@ export class FindSession {
   private gen = 0;
   /** 세션이 아는 가장 새 수정 번호. */
   private known = 0;
-  /** 지금 결과에 대해 네모를 묻고 있는 곳. */
-  private asking = new Set<number>();
+  /** 지금 결과에 대해 네모를 물었거나 묻고 있는 곳과 그때의 쪽(쪽마다 그려지는 것만, 아니면 빈 글). */
+  private asked = new Map<number, string>();
   private disposed = false;
 
   constructor(backend: Backend, docId: DocId, caret: () => TextPos | null, timers: Timers = realTimers) {
@@ -79,7 +112,17 @@ export class FindSession {
   }
 
   get countText(): string {
-    return countTextOf(this.current, this.result?.total ?? 0, this.state);
+    const place = this.state === 'ready' ? placeText(this.result?.matches[this.current]) : '';
+    return countTextOf(this.current, this.result?.total ?? 0, this.state) + (place && ` · ${place}`);
+  }
+
+  /** 막대 아래의 작은 글줄. */
+  get whereText(): string {
+    const r = this.result;
+    const q = this.query;
+    if (!r || !q) return '';
+    if (r.total === 0 && this.state === 'ready' && !q.options.ignoreSpace && size(q.find) > 1) return NONE_HINT;
+    return whereText(tallyOf(r.matches, this.view), q.options, r.matches.length, r.total);
   }
 
   get replacing(): boolean {
@@ -96,7 +139,7 @@ export class FindSession {
     }
     const prev = this.query;
     this.query = q;
-    if (prev !== null && prev.find === q.find) return;
+    if (prev !== null && sameFind(prev, q)) return;
     this.cancelTimer();
     this.gen++;
     this.forget();
@@ -127,32 +170,43 @@ export class FindSession {
     if (!r || r.matches.length === 0) return null;
     const n = r.matches.length;
     this.current = this.current < 0 ? (dir === 1 ? 0 : n - 1) : (this.current + dir + n) % n;
-    this.live = liveText(this.current, r.total, true);
+    this.live = liveText(this.current, r.total, true, undefined, r.matches[this.current]);
     return this.current;
   }
 
-  /** 보이는 쪽 [firstPage, lastPage] ±1쪽에 길잡이가 닿고 네모를 모르는 곳을 64개씩 묻는다. 길잡이가 없는 곳은 늘 묻는다. */
+  /** 지금 보이는 쪽. */
+  see(first: number, last: number): void {
+    if (this.view?.[0] !== first || this.view[1] !== last) this.view = [first, last];
+  }
+
+  /**
+   * 보이는 쪽 [firstPage, lastPage] ±1쪽에 길잡이가 닿고 네모를 모르는 곳을 64개씩 묻는다. 길잡이가 없는 곳은 늘 묻는다. 머리말·꼬리말은
+   * 쪽마다 그려지므로 보이는 쪽이 바뀌면 그 쪽들의 것으로 다시 묻는다.
+   */
   want(firstPage: number, lastPage: number): void {
     const r = this.result;
     if (this.disposed || !r) return;
     const lo = firstPage - 1;
     const hi = lastPage + 1;
-    const need: number[] = [];
+    const pages: [number, number] = [Math.max(0, lo), hi];
+    const need: { once: number[]; every: number[] } = { once: [], every: [] };
     r.matches.forEach((m, i) => {
-      if (this.rects.has(i) || this.asking.has(i)) return;
-      if (m.page === null || m.lastPage === null || (m.page <= hi && m.lastPage >= lo)) need.push(i);
+      const every = onEveryPage(m);
+      if (m.hidden || this.asked.get(i) === (every ? String(pages) : '')) return;
+      if (m.page === null || m.lastPage === null || (m.page <= hi && m.lastPage >= lo)) need[every ? 'every' : 'once'].push(i);
     });
-    for (let k = 0; k < need.length; k += FIND_RECTS_MAX) void this.askRects(r, need.slice(k, k + FIND_RECTS_MAX));
+    for (let k = 0; k < need.once.length; k += FIND_RECTS_MAX) void this.askRects(r, need.once.slice(k, k + FIND_RECTS_MAX));
+    for (let k = 0; k < need.every.length; k += FIND_RECTS_MAX) void this.askRects(r, need.every.slice(k, k + FIND_RECTS_MAX), pages);
   }
 
-  /** 찾은 곳 하나의 네모. 모르면 그 하나만 묻는다. 못 얻으면 빈 열. */
+  /** 찾은 곳 하나의 네모(머리말·꼬리말이면 보고 있는 쪽의 것, 거기 없으면 가장 가까운 쪽의 것). 모르면 그 하나만 묻는다. 못 얻으면 빈 열. */
   async rectsFor(i: number): Promise<SelRect[]> {
-    const known = this.rects.get(i);
-    if (known) return known;
     const r = this.result;
-    if (this.disposed || !r || i < 0 || i >= r.matches.length) return [];
-    await this.askRects(r, [i]);
-    return this.rects.get(i) ?? [];
+    if (this.disposed || !r || i < 0 || i >= r.matches.length || r.matches[i].hidden) return [];
+    const pages = onEveryPage(r.matches[i]) ? (this.view ?? undefined) : undefined;
+    const known = this.rects.get(i);
+    if (known && (!pages || known.some((b) => b.page >= pages[0] && b.page <= pages[1]))) return known;
+    return (await this.askRects(r, [i], pages))?.[0] ?? [];
   }
 
   /** 바꾸기 중 찾은 곳을 빼거나 다시 넣는다. 잠긴 곳은 그대로. */
@@ -182,8 +236,8 @@ export class FindSession {
       .sort((a, b) => docOrder(b.m.start, a.m.start));
     if (take.length === 0) return { kind: 'nothing', locked };
     const text = q.replace;
-    const cmds: EditCmd[] = take.map(({ m }) => ({ kind: 'ReplaceRange', start: m.start, end: m.end, text, expect: m.text }));
-    return { kind: 'replace', cmds, replaced: cmds.length, locked, more: r.total > r.matches.length, revision: r.revision };
+    const tally = tallyOf(take.map(({ m }) => m), this.view);
+    return { kind: 'replace', cmds: take.flatMap(({ m }) => replaceCmds(m, text)), replaced: take.length, locked, more: r.total > r.matches.length, revision: r.revision, tally };
   }
 
   /** 찾기를 멈추고 모두 잊는다. */
@@ -208,7 +262,7 @@ export class FindSession {
     this.current = -1;
     this.excluded = new Set();
     this.rects = new Map();
-    this.asking = new Set();
+    this.asked = new Map();
     this.live = '';
   }
 
@@ -233,7 +287,7 @@ export class FindSession {
     const g = ++this.gen;
     let r: FindResult;
     try {
-      r = await this.backend.docFind(this.docId, q.find);
+      r = await this.backend.docFind(this.docId, q.find, Object.keys(q.options).length > 0 ? q.options : undefined);
     } catch (e) {
       quiet(e);
       if (g !== this.gen) return;
@@ -249,12 +303,12 @@ export class FindSession {
     this.result = r;
     if (!sameRevision) {
       this.rects = new Map();
-      this.asking = new Set();
+      this.asked = new Map();
       this.excluded = new Set();
     }
     this.current = keepCurrent && prev >= 0 && prev < r.matches.length ? prev : this.firstCurrent(r);
     this.state = 'ready';
-    this.live = liveText(this.current, r.total, false);
+    this.live = liveText(this.current, r.total, false, tallyOf(r.matches, null));
   }
 
   /** 커서 자리 이후 첫 곳(없으면 처음). 찾은 곳이 없으면 -1. */
@@ -266,23 +320,27 @@ export class FindSession {
     return i < 0 ? 0 : i;
   }
 
-  /** 결과 `r`의 찾은 곳 `idx`들(64개 이하)의 네모를 묻는다. 결과가 바뀌었거나 수정 번호가 다르면 버린다. */
-  private async askRects(r: FindResult, idx: number[]): Promise<void> {
-    if (idx.length === 0) return;
-    for (const i of idx) this.asking.add(i);
-    const asking = this.asking;
+  /**
+   * 결과 `r`의 찾은 곳 `idx`들(64개 이하)의 네모를 묻는다. 결과가 바뀌었거나 수정 번호가 다르면 버린다. `pages`는 그 쪽들의 네모만 묻는
+   * 것이고, 그사이 다른 쪽을 물었으면 늦은 답은 적어 두지 않는다. 버렸거나 묻지 못했으면 null.
+   */
+  private async askRects(r: FindResult, idx: number[], pages?: [number, number]): Promise<SelRect[][] | null> {
+    const [asked, key] = [this.asked, pages ? String(pages) : ''];
+    for (const i of idx) asked.set(i, key);
     const ranges: FindRange[] = idx.map((i) => ({ start: r.matches[i].start, end: r.matches[i].end }));
     let got: SelRect[][] | null = null;
     try {
-      const res = await this.backend.docFindRects(this.docId, ranges);
+      const res = await this.backend.docFindRects(this.docId, ranges, pages);
       if (res.docId === this.docId && res.revision === r.revision && res.rects.length === idx.length) got = res.rects;
     } catch (e) {
       quiet(e);
     }
-    for (const i of idx) asking.delete(i);
-    if (got === null || this.disposed || this.result !== r) return;
+    const mine = (i: number) => asked.get(i) === key;
+    if (got === null) idx.filter(mine).forEach((i) => asked.delete(i));
+    if (got === null || this.disposed || this.result !== r) return null;
     const next = new Map(this.rects);
-    idx.forEach((i, k) => next.set(i, got[k]));
+    idx.forEach((i, k) => mine(i) && next.set(i, got[k]));
     this.rects = next;
+    return got;
   }
 }

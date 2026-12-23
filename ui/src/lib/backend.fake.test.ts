@@ -390,6 +390,53 @@ describe('FakeBackend 찾기·바꾸기 모형', () => {
   });
 });
 
+describe('FakeBackend: 본문 밖까지 찾기·바꾸기', () => {
+  test('머리말·꼬리말·표 칸·각주·글상자를 찾고, 잠긴 것과 안 보이는 것을 가른다', async () => {
+    const { fake, id } = setup(Array.from({ length: 25 }, () => '글'));
+    fake.setMargin(id, 'header', { paras: ['글 머리말'] });
+    fake.setMarginCells(id, 'header', [['칸 글']]);
+    fake.setMargin(id, 'footer', { paras: ['글 꼬리말'], later: true });
+    fake.setNotes(id, [{ paras: ['# 글 각주'], mark: { para: 21, offset: 1 } }]);
+    fake.setBox(id, { paras: ['글 상자'], mark: { para: 2, offset: 0 }, frame: { x: 100, y: 200, lines: 3 } });
+    const out = (await fake.docFind(id, '글')).matches.filter((m) => m.zone);
+    expect(out.map((m) => [m.zone, m.page, m.lastPage, m.locked])).toEqual([
+      ['header', 0, 1, false], ['header', 0, 1, false], ['footer', 0, 1, true], ['textBox', 0, 0, false], ['footnote', 1, 1, false],
+    ]);
+    fake.setMargin(id, 'footer', { paras: ['글 꼬리말'], hiddenOn: [0, 1] });
+    expect((await fake.docFind(id, '꼬리말')).matches[0]).toMatchObject({ page: null, lastPage: null, hidden: true });
+    // 번호 자리표와 빈칸은 글이 아니다.
+    expect((await fake.docFind(id, '# 글')).total).toBe(0);
+    // 네모는 달라는 쪽마다 하나.
+    const [head] = out;
+    const rects = await fake.docFindRects(id, [{ start: head.start, end: head.end }], [0, 1]);
+    expect(rects.rects[0].map((r) => r.page)).toEqual([0, 1]);
+  });
+
+  test('묶음 빈칸은 빈칸이고, 찾는 법 셋을 따른다', async () => {
+    const { fake, id } = setup(['제\u00a01\u2007조 제 1 조', 'AI ai FAIR', '가나 가 나', '3 13 3명']);
+    const texts = async (q: string, o = {}) => (await fake.docFind(id, q, o)).matches.map((m) => m.text);
+    expect(await texts('제 1 조')).toEqual(['제\u00a01\u2007조', '제 1 조']);
+    expect(await texts('AI', { matchCase: true })).toEqual(['AI', 'AI']);
+    expect(await texts('AI', { wholeWord: true })).toEqual(['AI', 'ai']);
+    expect(await texts('가나', { ignoreSpace: true })).toEqual(['가나', '가 나']);
+    expect(await texts('3', { wholeWord: true })).toEqual(['3', '3']);
+    expect(await texts(' ', { ignoreSpace: true })).toEqual([]);
+  });
+
+  test('여러 그릇을 고친 묶음도 되돌리기 하나다', async () => {
+    const { fake, id } = setup(['글']);
+    fake.setMargin(id, 'header', { paras: ['글'] });
+    const cmds = (await fake.docFind(id, '글')).matches.map((m): EditCmd => ({ kind: 'ReplaceRange', start: m.start, end: m.end, text: '말', expect: m.text }));
+    const spot = { pos: pos(0, 1) };
+    expect(await fake.docEdit(id, cmds.reverse(), spot)).toMatchObject({ heldCaret: true, caret: { pos: pos(0, 1) } });
+    expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['말'], ['말']]);
+    expect(await fake.docUndo(id, spot)).toMatchObject({ heldCaret: true, caret: { pos: pos(0, 1) } });
+    expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['글'], ['글']]);
+    expect(await fake.docRedo(id, spot)).toMatchObject({ heldCaret: true });
+    expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['말'], ['말']]);
+  });
+});
+
 // ---- M3c 그림 모형 ----
 function png(w: number, h: number, extra = 0): Uint8Array {
   const b = new Uint8Array(33 + extra);

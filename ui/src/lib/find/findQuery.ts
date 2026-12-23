@@ -1,9 +1,19 @@
 // 입력 막대 글을 찾기·바꾸기로 해석한다. 순수 함수(화면과 무관).
+import type { FindOptions } from '../protocol';
 
 export interface FindQuery {
   find: string;
   replace: string | null;
+  /** 따옴표 밖에 적은 찾는 법. 켠 것만 있다. */
+  options: FindOptions;
 }
+
+/** 따옴표 밖에 적는 낱말. */
+const WORDS: [RegExp, keyof FindOptions][] = [
+  [/^띄어쓰기\s*무시/, 'ignoreSpace'],
+  [/^대소문자(\s*(가리기|가려서|구분))?/, 'matchCase'],
+  [/^온\s*낱말/, 'wholeWord'],
+];
 
 // inputMode.ts의 QUOTES와 같은 여섯 글자를 두 갈래로 나눈다.
 const DOUBLE = ['"', '“', '”'];
@@ -24,17 +34,31 @@ function readQuoted(s: string, from: number, kind: string[]): { text: string; ne
   return { text, next: i < s.length ? i + 1 : i };
 }
 
-/** 찾기 방식이 아니면 null. 찾을 말이 비면 { find: '', replace: null }. */
+/**
+ * 찾기 방식이 아니면 null. `"찾을 말" "바꿀 말" 띄어쓰기 무시`처럼 찾는 법은 닫은 따옴표 뒤 어디에나 적는다. 찾을 말이 비었거나 모르는
+ * 글이 나오면 거기서 그친다.
+ */
 export function parseFindQuery(raw: string): FindQuery | null {
   const s = raw.trimStart();
   const kind = kindOf(s[0]);
   if (!kind) return null;
   const first = readQuoted(s, 0, kind);
-  let i = first.next;
-  while (i < s.length && /\s/.test(s[i])) i++;
-  const kind2 = kindOf(s[i]);
-  if (!kind2 || first.text === '') return { find: first.text, replace: null };
-  return { find: first.text, replace: readQuoted(s, i, kind2).text };
+  const q: FindQuery = { find: first.text, replace: null, options: {} };
+  if (first.text === '') return q;
+  for (let i = first.next; ; ) {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    const kind2 = q.replace === null ? kindOf(s[i]) : null;
+    if (kind2) {
+      const second = readQuoted(s, i, kind2);
+      q.replace = second.text;
+      i = second.next;
+      continue;
+    }
+    const word = WORDS.map(([re, key]) => ({ key, size: re.exec(s.slice(i))?.[0].length ?? 0 })).find((w) => w.size > 0);
+    if (!word) return q;
+    q.options[word.key] = true;
+    i += word.size;
+  }
 }
 
 /** Ctrl/Cmd+F가 막대에 넣을 값: '"' + (한 문단 안 선택 글이면 그 글). 줄바꿈이 든 글·null은 버린다. */

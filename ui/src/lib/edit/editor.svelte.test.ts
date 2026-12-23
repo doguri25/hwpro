@@ -946,6 +946,37 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(s.hasSelection).toBe(true);
   });
 
+  test('모두 바꾸기와 그 되돌리기는 커서를 있던 글 자리에 둔다: 다음 글자가 머리말에 들어가지 않는다', async () => {
+    const { fake, id, s } = setupB(['시험 하나', '시험 둘']);
+    fake.setMargin(id, 'header', { paras: ['시험 머리말'] });
+    await s.caretAt(pos(1, 4));
+    const found = (await fake.docFind(id, '시험')).matches;
+    expect(found.map((m) => m.zone)).toEqual([undefined, 'header', undefined]);
+    // 마지막으로 고치는 곳이 머리말이다.
+    const cmds = [found[2], found[0], found[1]].map((m): EditCmd => ({ kind: 'ReplaceRange', start: m.start, end: m.end, text: '연습용', expect: m.text }));
+    const r = await s.applyBatch(cmds, true);
+    expect((editCalls(fake).at(-1)!.args as { caret?: unknown }).caret).toEqual({ pos: pos(1, 4) });
+    // 앞의 글이 한 글자 길어진 만큼만 옮겨 간다.
+    expect([r?.heldCaret, s.caret?.pos, s.zone]).toEqual([true, pos(1, 5), null]);
+    expect(s.returned).toBe(s.caret);
+    expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['연습용 하나', '연습용 둘'], ['연습용 머리말']]);
+    // 되돌리기, 다시 하기, 또 되돌리기도 같다.
+    for (const [kind, at] of [['undo', 4], ['redo', 5], ['undo', 4]] as const) {
+      s.dispatch({ kind });
+      await s.idle();
+      expect([s.caret?.pos, s.zone], kind).toEqual([pos(1, at), null]);
+    }
+    s.dispatch({ kind: 'type', text: '!' });
+    await s.idle();
+    expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['시험 하나', '시험 둘!'], ['시험 머리말']]);
+  });
+
+  test('보통 묶음은 커서를 보내지 않는다', async () => {
+    const { fake, s } = setupB(['abc']);
+    const r = await s.applyBatch(swap(0, 0, 1, 'X'));
+    expect([(editCalls(fake)[0].args as { caret?: unknown }).caret, r?.heldCaret]).toEqual([undefined, undefined]);
+  });
+
   test('batch waits behind queued typing', async () => {
     const { fake, id, s } = setupB(['abc']);
     s.dispatch({ kind: 'type', text: '가' });

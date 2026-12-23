@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest';
-import { countText, liveText, lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE } from './findText';
+import type { FindMatch, FindZone } from '../protocol';
+import { countText, liveText, lockedKept, nothingToReplaceNotice, placeText, replacedNotice, STALE_NOTICE, tallyOf, whereText } from './findText';
+
+const m = (zone: FindZone | undefined, page: number | null, more: Partial<FindMatch> = {}): FindMatch => {
+  const at = { section: 0, para: 0, offset: 0, cell: [] };
+  return { start: at, end: at, text: '글', page, lastPage: page, locked: false, ...(zone ? { zone } : {}), ...more };
+};
 
 test('count text', () => {
   expect(countText(2, 12, 'ready')).toBe('3 / 12');
@@ -23,4 +29,36 @@ test('notices', () => {
   expect(nothingToReplaceNotice(3)).toBe('바꿀 수 있는 곳이 없습니다. 잠긴 3곳은 그대로입니다.');
   expect(nothingToReplaceNotice(0)).toBe('바꿀 수 있는 곳이 없습니다.');
   expect(STALE_NOTICE).toBe('문서가 바뀌어 다시 찾았습니다. 확인하고 Enter를 다시 눌러 주세요.');
+});
+
+test('그릇마다의 수와 다른 쪽·안 보이는 것·잠긴 것을 센다', () => {
+  const all = [m(undefined, 0), m('header', 0, { lastPage: 9 }), m('footnote', 4), m(undefined, 7), m('header', null, { hidden: true }), m('caption', 4, { locked: true })];
+  const t = tallyOf(all, [3, 4]);
+  expect(t.places.map((p) => [p.place, p.count])).toEqual([['body', 2], ['header', 2], ['footnote', 1], ['caption', 1]]);
+  // 머리말은 보이는 쪽에도 그려지므로 다른 쪽이 아니다.
+  expect([t.away, t.hidden, t.locked]).toEqual([2, 1, 1]);
+  expect(tallyOf(all, null).away).toBe(0);
+  expect(whereText(t, {}, 6, 6)).toBe('본문 2곳 · 머리말 2곳 · 각주 1곳 · 캡션 1곳 · 다른 쪽 2곳 · 안 보이는 1곳 · 잠긴 1곳');
+  expect(liveText(0, 6, false, t)).toBe('6곳을 찾았습니다. 본문 2곳, 머리말 2곳, 각주 1곳, 캡션 1곳, 안 보이는 1곳, 잠긴 1곳.');
+});
+
+test('본문뿐이고 다 보이면 글줄이 없다', () => {
+  const t = tallyOf([m(undefined, 0), m(undefined, 0)], [0, 0]);
+  expect(whereText(t, {}, 2, 2)).toBe('');
+  expect(liveText(0, 2, false, t)).toBe('2곳을 찾았습니다.');
+  // 켠 찾는 법과 자른 것은 늘 말한다.
+  expect(whereText(t, { ignoreSpace: true, matchCase: true, wholeWord: true }, 2, 2500)).toBe('띄어쓰기 무시 · 대소문자 가림 · 온 낱말 · 앞 2곳만 표시');
+});
+
+test('지금 차례의 자리 이름', () => {
+  expect([undefined, m(undefined, 0), m('footnote', 0), m('footer', null, { hidden: true })].map(placeText)).toEqual(['', '', '각주', '안 보이는 꼬리말']);
+  expect(liveText(2, 12, true, undefined, m('header', 0))).toBe('3번째, 머리말, 모두 12곳');
+});
+
+test('바꾼 뒤의 알림은 본문 밖과 못 본 것을 말한다', () => {
+  const done = tallyOf([m(undefined, 0), m('header', 0), m('footnote', 5), m('footnote', 6), m('header', null, { hidden: true })], [0, 0]);
+  expect(replacedNotice(5, false, done)).toBe(
+    '5곳을 바꿨습니다(머리말 2곳, 각주 2곳). 이 가운데 다른 쪽의 것이 2곳, 어느 쪽에도 안 보이는 것이 1곳입니다.',
+  );
+  expect(replacedNotice(1, false, tallyOf([m(undefined, 0)], [0, 0]))).toBe('1곳을 바꿨습니다.');
 });

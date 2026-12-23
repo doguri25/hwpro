@@ -61,6 +61,13 @@ describe('InputBar 찾기·바꾸기', () => {
     expect(guideOf(target, input)).toBe(FIND_GUIDE);
   });
 
+  test('찾기 방식에서만 막대 아래 글줄이 보인다', () => {
+    const note = '본문 9곳 · 머리말 1곳 · 다른 쪽 8곳';
+    expect(byId(setup({ value: '"시험', count: '3 / 12', note }).target, 'find-where')?.textContent).toBe(note);
+    expect(byId(setup({ value: '"시험" "검사"', count: '3 / 12', note }).target, 'find-where')?.textContent).toBe(note);
+    for (const props of [{ value: '"시험', note: '' }, { value: '굵게', note }]) expect(byId(setup(props).target, 'find-where')).toBeNull();
+  });
+
   test('find mode with empty count keeps the label', () => {
     const { target } = setup({ value: '"', count: '' });
     expect(byId(target, 'find-count')).toBeNull();
