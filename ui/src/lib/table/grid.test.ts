@@ -117,6 +117,25 @@ describe('row lines', () => {
     expect(rowsOf(col([[0, 20], [1, 20]], 4), { prev: null, next: col([[2, 20], [3, 20]], 4) })).toEqual([0, 1]);
   });
 
+  test('a title row that is itself cut by the page has no line, and its pieces add up', () => {
+    const [a, b] = [col([[0, 800]], 1), col([[0, 90]], 1)];
+    expect([rowsOf(a, { prev: null, next: b }, 1), rowsOf(b, { prev: a, next: null }, 1)]).toEqual([[], []]);
+    expect([...rowHeights([a, b], 1)]).toEqual([[0, 890]]);
+    // 제목 줄 0은 되풀이되고 제목 줄 1이 나뉘었다. 앞뒤 쪽을 아직 모르면 나뉘었을 수 있는 제목 줄도 끌 수 없다.
+    const [c, d] = [col([[0, 20], [1, 700]], 4), col([[0, 20], [1, 90], [2, 30], [3, 30]], 4)];
+    expect([rowsOf(c, { prev: null, next: d }, 2), rowsOf(d, { prev: c, next: null }, 2)]).toEqual([[0], [0, 2, 3]]);
+    expect([rowsOf(c, { prev: null }, 2), rowsOf(d, { next: null }, 2)]).toEqual([[0], [3]]);
+    expect([...rowHeights([c, d], 2)]).toEqual([[0, 20], [1, 790], [2, 30], [3, 30]]);
+    // 제목 줄만 앞 쪽에 온전히 실렸으면 다음 쪽의 것이 되풀이인지 줄 번호로는 모른다: 금은 두지 않고, 높이가 같으면 되풀이로 센다.
+    const [e, f] = [col([[0, 20]], 3), col([[0, 20], [1, 30], [2, 30]], 3)];
+    expect([rowsOf(e, { prev: null, next: f }, 1), rowsOf(f, { prev: e, next: null }, 1)]).toEqual([[], [1, 2]]);
+    expect([...rowHeights([e, f], 1)]).toEqual([[0, 20], [1, 30], [2, 30]]);
+    // 정말 되풀이된 제목 줄은 두 쪽에서 모두 끌리고 한 번만 센다.
+    const [g, h] = [col([[0, 20], [1, 30], [2, 30]], 5), col([[0, 20], [3, 30], [4, 30]], 5)];
+    expect([rowsOf(g, { prev: null, next: h }, 1), rowsOf(h, { prev: g, next: null }, 1)]).toEqual([[0, 1, 2], [0, 3, 4]]);
+    expect(rowHeights([g, h], 1).get(0)).toBe(20);
+  });
+
   test('a merged cell across the page edge does not hide the cut row', () => {
     const [head, tail] = [
       { rows: 2, cols: 2, cells: [box(0, 0, 0, 100, { rowSpan: 2 }), box(0, 1, 0, 40), box(1, 1, 40, 60)] },

@@ -13,7 +13,7 @@ use std::time::Duration;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::Need;
 use bitgeul_core::protocol::{
-    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, LineStyle, PicRef, TableRef,
+    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, LineStyle, PicRef, TableCellBox, TableRef,
     TextPos, BORDER_WIDTHS, CELL_PAD_MAX_HU, ROW_HEIGHT_HU, TITLE_ROWS_MAX,
 };
 use bitgeul_core::session::WORKER_STACK_BYTES;
@@ -673,6 +673,37 @@ fn a_row_split_between_columns_is_measured_whole() {
     }
 }
 
+/// 제목 줄이 스스로 단에서 나뉘면 둘째 조각은 되풀이가 아니라 이어진 몫이다. 되풀이로 세면 첫 조각만 재어 그 줄을 그만큼 낮춘다.
+#[test]
+fn a_title_row_split_between_columns_is_measured_whole() {
+    const LINES: u32 = 60;
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let (o, t) = two_columns(hwpx, 3, |m| {
+            m.cells.iter_mut().filter(|c| c.row == 0 && c.col == 0).for_each(|c| write_lines(&mut c.paragraphs[0], LINES));
+        });
+        let mut e = DocEngine::open(&o).unwrap();
+        apply(&mut e, &EditCmd::TableTitle { table: t.clone(), rows: 1 });
+        let parts = parts_of(&mut e, &t);
+        assert!(parts.windows(2).any(|p| p[0].1.contains(&0) && p[1].1.contains(&0)), "{what}: {parts:?}");
+        assert!(e.tables(&[parts[0].0]).unwrap().pages[0].tables.iter().any(|x| x.at == t && x.title_rows == 1), "{what}");
+        let before = rows_hu(&mut e, &t);
+        assert!(before[0] > 60_000, "{what}: {before:?}");
+        // 다른 줄을 고쳐도 제목 줄은 그대로다.
+        apply(&mut e, &row_height_cmd(&t, 2, 2, 5000));
+        let now = rows_hu(&mut e, &t);
+        assert!((now[0] - before[0]).abs() <= 75 && (now[1] - before[1]).abs() <= 75 && (now[2] - 5000).abs() <= 75, "{what}: {before:?} -> {now:?}");
+        let total = i64::from(table(e.core_for_test(), &t).common.height);
+        assert!((total - now.iter().sum::<i64>()).abs() <= 150, "{what}: 표 높이 {total}, 줄 {now:?}");
+        // 칸에 적힌 높이도 두 조각을 더한 것이다.
+        apply(&mut e, &row_height_cmd(&t, 0, 0, 3000));
+        let kept = rows_hu(&mut e, &t);
+        assert!((kept[0] - before[0]).abs() <= 75, "{what}: 글보다 낮아지지 않는다 {before:?} -> {kept:?}");
+        let total = i64::from(table(e.core_for_test(), &t).common.height);
+        assert!((total - kept.iter().sum::<i64>()).abs() <= 150, "{what}: 표 높이 {total}, 줄 {kept:?}");
+    }
+}
+
 /// 가장 굵은 선을 그어도 저장본의 칸이 화면과 같은 자리에 있다.
 #[test]
 fn a_thick_line_keeps_the_saved_cells_in_place() {
@@ -1017,15 +1048,21 @@ fn drawn(e: &mut DocEngine, t: &TableRef) -> Option<(Vec<f32>, usize)> {
     let page = serde_json::from_str::<serde_json::Value>(&page).ok()?["page"].as_u64()? as u32;
     let mut cells: BTreeMap<(u16, u16), (u16, f32)> = BTreeMap::new();
     let (mut rows, mut parts) = (0, 0);
+    let mut prev: Vec<TableCellBox> = Vec::new();
     for p in page..e.core_for_test().page_count() {
         let here: Vec<_> = e.tables(&[p]).ok()?.pages.into_iter().flat_map(|p| p.tables).filter(|x| x.at == *t).collect();
         if here.is_empty() && (parts > 0 || p > page + 2) {
             break;
         }
         for part in here {
-            for c in part.cells.iter().filter(|c| parts == 0 || c.row >= part.title_rows) {
+            // 앞 조각이 지난 제목 줄은 되풀이된 것이다. 앞 조각이 그 줄에서 끝났으면 높이까지 같고 다음 줄이 함께 있을 때만 그렇다.
+            let end = |cs: &[TableCellBox]| cs.iter().map(|c| c.row).max();
+            let again = |c: &TableCellBox| prev.iter().any(|p| (p.row, p.col) == (c.row, c.col) && (p.h - c.h).abs() < 0.5);
+            let title = |c: &TableCellBox| c.row < part.title_rows && (end(&prev) > Some(c.row) || (end(&prev) == Some(c.row) && end(&part.cells) > end(&prev) && again(c)));
+            for c in part.cells.iter().filter(|c| !title(c)) {
                 cells.entry((c.row, c.col)).or_insert((c.row_span, 0.0)).1 += c.h;
             }
+            prev = part.cells;
             (rows, parts) = (usize::from(part.rows), parts + 1);
         }
     }

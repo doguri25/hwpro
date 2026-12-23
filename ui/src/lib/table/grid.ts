@@ -152,17 +152,29 @@ export function lines(table: Grid): Line[] {
   return out;
 }
 
+/** 조각에 실린 맨 끝 줄. */
+const lastRow = (part: Grid) => Math.max(-1, ...part.cells.map((c) => c.row));
+
 /**
  * 줄마다 그 줄에만 있는 칸의 높이(쪽 px). 쪽에서 나뉜 줄은 조각의 높이를 더하고, 되풀이된 제목 줄(`titleRows`까지)은 한 번만 센다.
- * 합친 칸뿐인 줄은 없다.
+ * 앞 조각이 그 제목 줄을 지났으면 되풀이다. 앞 조각이 그 줄에서 끝났으면 이어진 몫일 수도 있으므로, 다음 줄이 함께 있고 높이까지 같을 때만
+ * 되풀이로 본다(핵심부 `drawn_cells`와 같은 규칙). 합친 칸뿐인 줄은 없다.
  */
 export function rowHeights(parts: readonly Grid[], titleRows = 0): Map<number, number> {
   const out = new Map<number, number>();
-  parts.forEach((part, i) => {
+  let last = -1;
+  let before = new Map<number, number>();
+  for (const part of parts) {
     const here = new Map<number, number>();
-    for (const c of part.cells) if (c.rowSpan === 1 && (i === 0 || c.row >= titleRows)) here.set(c.row, Math.max(here.get(c.row) ?? 0, c.h));
-    for (const [row, h] of here) out.set(row, (out.get(row) ?? 0) + h);
-  });
+    for (const c of part.cells) if (c.rowSpan === 1) here.set(c.row, Math.max(here.get(c.row) ?? 0, c.h));
+    const end = lastRow(part);
+    for (const [row, h] of here) {
+      const repeated = row < titleRows && (last > row || (last === row && end > row && Math.abs(h - (before.get(row) ?? 0)) < 0.5));
+      if (!repeated) out.set(row, (out.get(row) ?? 0) + h);
+    }
+    last = Math.max(last, end);
+    before = here;
+  }
   return out;
 }
 
@@ -174,7 +186,8 @@ export interface Neighbors {
 
 /**
  * 한 쪽 조각의 가로 금. 합친 칸이 덮은 자리에서 끊기면 토막마다 하나씩이다. 쪽에서 나뉜 줄은 이 쪽에 보이는 만큼만 높이로 오므로
- * 끌 수 없다: 앞뒤 조각에 같은 줄이 있으면(되풀이되는 제목 줄은 빼고) 나뉜 것이고, 앞뒤를 모르면 가장자리 줄도 뺀다.
+ * 끌 수 없다: 앞뒤 조각에 같은 줄이 있으면 나뉜 것이고, 앞뒤를 모르면 가장자리 줄도 뺀다. 되풀이되는 제목 줄은 앞 조각이 그 줄을 지났을 때만
+ * 끈다: 앞 조각이 그 줄에서 끝났으면 되풀이인지 이어진 몫인지 줄 번호로는 모른다.
  */
 export function rowLines(part: Grid, near: Neighbors, titleRows = 0): RowLine[] {
   const heights = rowHeights([part]);
@@ -182,9 +195,13 @@ export function rowLines(part: Grid, near: Neighbors, titleRows = 0): RowLine[] 
   const [first, last] = [Math.min(...body), Math.max(...body)];
   const cut = (row: number, other: Grid | null | undefined, edge: number) =>
     other === undefined ? row === edge : !!other?.cells.some((c) => c.row === row && c.rowSpan === 1);
+  // 제목 줄 다음 줄이 빠졌으면 제목 줄은 되풀이된 것이다(앞 조각을 몰라도 안다).
+  const skipped = lastRow(part) >= titleRows && !part.cells.some((c) => c.row === titleRows);
+  const titleCut = (row: number) =>
+    (near.prev === undefined ? !skipped : !!near.prev && lastRow(near.prev) === row) || (row === lastRow(part) && cut(row, near.next, row));
   const out: RowLine[] = [];
   for (const [row, h] of heights) {
-    if (row >= titleRows && (cut(row, near.prev, first) || cut(row, near.next, last))) continue;
+    if (row < titleRows ? titleCut(row) : cut(row, near.prev, first) || cut(row, near.next, last)) continue;
     const ends = part.cells.filter((c) => c.row + c.rowSpan - 1 === row);
     const y = ends.find((c) => c.rowSpan === 1)!.y + h;
     for (const run of runs(ends, (c) => c.col, (c) => c.col + c.colSpan))
