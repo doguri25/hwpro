@@ -28,11 +28,11 @@
   import { SUMMARY_TEXT } from './lib/rec/summaryText';
   import { keyFeature, runFeature, type FeatureCtx } from './lib/features/barCommands';
   import { pickTableItem, type TableGroup } from './lib/table/tableCmds';
-  import { drained, drainedAll } from './lib/edit/editor.svelte';
   import Stage from './lib/stage/Stage.svelte';
   import { stageGlyphs } from './lib/stage/glyphs';
   import { shownPage } from './lib/stage/pageTotal';
   import DocView, { type ViewState } from './lib/view/DocView.svelte';
+  import { DocViews, STUCK_TEXT } from './lib/view/docViews.svelte';
   import DocPills from './lib/chrome/DocPills.svelte';
   import UpdatePill from './lib/chrome/UpdatePill.svelte';
   import { updateSession } from './lib/update/updateSession.svelte';
@@ -91,7 +91,10 @@
   let info = $state<AppInfo | null>(null);
   let connError = $state(false);
   let innerWidth = $state(1440);
-  let docView = $state<ReturnType<typeof DocView>>();
+  /** 문서 보기들: 지금 탭의 것과, 탭을 떠난 뒤 하던 일을 숨은 채 마치는 것. */
+  const views = new DocViews<ReturnType<typeof DocView>>(store, (docId) => say(ofDoc(docId, STUCK_TEXT), 8000));
+  const docView = $derived(views.active);
+  const viewBackend = views.watched(backend);
   let bar = $state<ReturnType<typeof InputBar>>();
   let pillsView = $state<ReturnType<typeof DocPills>>();
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
@@ -338,15 +341,16 @@
   });
 
   /**
-   * 저장·닫기·되돌리기 전에 그 문서의 화면 쪽 고침을 모두 핵심부에 보내는 함수: 지금 보이는 탭이면 편집기의 조합 확정·
-   * 대기 줄 비우기를, 어느 탭이든 내려간 편집 세션(탭을 바꿀 때 남은 고침을 보내는 중)이 다 보내기를 기다린다.
+   * 저장·닫기·되돌리기 전에 그 문서의 화면 쪽 고침을 모두 핵심부에 보내는 함수(보이는 문서든 숨어서 하던 일을 마치는 문서든).
    */
   function settleFor(docId: string, force = true): () => Promise<void> {
-    const v = docId === store.activeId ? docView : undefined;
-    return async () => {
-      await v?.settle(force);
-      await drained(docId);
-    };
+    return () => views.settle(docId, force);
+  }
+
+  /** 알리는 글. 지금 보는 문서의 일이 아니면 어느 문서의 일인지 앞에 적는다. */
+  function ofDoc(docId: string, msg: string): string {
+    const t = docId === store.activeId ? undefined : store.tabs.find((x) => x.docId === docId);
+    return t ? `${t.name}: ${msg}` : msg;
   }
 
   /** 잃지 않는 닫기: 알약 ×, Mod+W가 모두 여기로 온다. 물어야 하면 그 탭으로 옮기고 닫기 확인 카드를 연다. */
@@ -479,13 +483,13 @@
   async function onEditRejected(docId: string, e: BackendError) {
     // 마크다운 문서의 거절은 그 형식의 말로(표·코드는 보기만, 모양은 적을 수 없음). 그 밖에는 ODT 문구나 핵심부가 준 말.
     const fmtOf = store.tabs.find((t) => t.docId === docId)?.format;
-    say((fmtOf === 'md' ? mdRejectText(e.code) : null) ?? editRejectText(e.code, e.message), 5000);
+    say(ofDoc(docId, (fmtOf === 'md' ? mdRejectText(e.code) : null) ?? editRejectText(e.code, e.message)), 5000);
     // 첫 고침에서 보기만으로 바뀌었을 수 있다(NOT_EDITABLE): 탭 상태를 다시 물어 알약·편집 세션이 따르게 한다.
     await store.editRejected(docId, e.code);
     // 보기만으로 바뀌었으면 그 이유를 알린다("아직 고칠 수 없습니다"보다 까닭이 드러나게).
     const st = store.tabs.find((t) => t.docId === docId)?.status;
     if (e.code === 'NOT_EDITABLE' && st?.state === 'ready' && !st.editable.editable && st.editable.reason) {
-      say(NOT_EDITABLE_TEXT[st.editable.reason], 5000);
+      say(ofDoc(docId, NOT_EDITABLE_TEXT[st.editable.reason]), 5000);
     }
   }
 
@@ -1351,8 +1355,8 @@
     const offPictures = onPicturesDropped((p) => {
       void picturesDropped(p, store.active, backend, docView, (m) => say(m, 5000)).catch(onerr);
     });
-    // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 보이는 보기의 조합 확정·줄 비우기, 내려간 세션들이 다 보내기.
-    const offSettle = onExitSettle(() => [async () => void (await docView?.settleForExit()), drainedAll]);
+    // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 조합 확정·줄 비우기, 숨은 보기와 내려간 세션이 하던 일을 다 하기.
+    const offSettle = onExitSettle(() => [() => views.settleForExit()]);
     const offUpdate = updateSession.start();
     const offExit = onExitBlocked((p) => {
       const first = p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
@@ -1443,10 +1447,7 @@
     <!-- 새 버전 알약: 준비됐을 때만 오른쪽 위에. 누르면 앱 끝내기와 같은 마무리(조합 확정·편집 줄 비우기) 뒤에 깔고 다시 켠다. -->
     <UpdatePill
       session={updateSession}
-      settle={async () => {
-        await docView?.settleForExit();
-        await drainedAll();
-      }}
+      settle={() => views.settleForExit()}
       restart={restartApp}
       recording={rec.recording || rec.state === 'starting'}
       say={(m) => say(m, 6000)}
@@ -1455,6 +1456,11 @@
     />
   </header>
 
+  <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
+  {#each views.shown as t (t.docId)}
+    {@const on = t.docId === store.activeId}
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); }} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={on && ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+  {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {dragging} />{/if}
   {:else}
@@ -1464,9 +1470,6 @@
     {:else if st.state === 'failed'}
       <OpenError name={tab.name} message={openErrorText(st.error.code, st.error.message)} onopen={() => void openDialog()} onclose={() => void requestClose(tab.docId)} />
     {:else if tab.pages}
-      {#key tab.docId}
-        <DocView bind:this={docView} {backend} {tab} onview={(v) => onview(tab.docId, v)} onpageerror={(code) => void store.pageError(tab.docId, code)} {find} onPageCount={(n) => { store.setPageCount(tab.docId, n); pageWatch.note(tab, n); }} onpagesvg={(node) => fontSubs.seen(tab.docId, node)} historyCount={st.historyCount} {fan} changes={changesSession} onfanopen={() => void openFan(tab.docId)} onEdited={(rev) => { store.markEdited(tab.docId, rev); finds.get(tab.docId)?.docChanged(rev); check.docChanged(tab.docId, rev); }} onEditRejected={(e) => void onEditRejected(tab.docId, e)} onnotice={(m) => say(m, 5000)} {fmt} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={ai.shown && ai.shown.docId === tab.docId ? ai.shown.rects : []} check={check.docId === tab.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
-      {/key}
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}

@@ -14,8 +14,8 @@ import { announceText, tableErrorText } from './tableText';
 export interface TableHost {
   editor: EditorSession;
   tables: TableSession;
-  /** 글귀 알림(읽어 주기·오류 글). */
-  say: (msg: string) => void;
+  /** 글귀 알림(읽어 주기·오류 글). `done`은 한 일을 알리는 글. */
+  say: (msg: string, done?: boolean) => void;
   /** 표 글귀가 없는 거절(잠김 따위): 다른 고침 거절과 같은 길로 알린다. */
   rejected: (e: BackendError) => void;
   /** 입력 막대를 명령 방식으로 열고 글을 채운다(`/나누기 `). */
@@ -93,7 +93,7 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
     // 핵심부는 표 (0,0) 칸을 커서로 주지만 화면은 자기 커서를 지킨다(칸 자리는 너비만 바뀌어 그대로다).
     if (before) await ed.caretAt(before);
   } else host.tables.adopt(out.result.cells);
-  if (say) host.say(say);
+  if (say) host.say(say, true);
   return true;
 }
 

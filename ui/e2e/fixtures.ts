@@ -384,8 +384,8 @@ export const pillState = (page: Page) => page.locator('.pill.current .state');
 export const editBox = (page: Page) => page.getByRole('textbox', { name: '문서 편집' });
 /** 알림 줄(고침 거절·보기만 이유 등). */
 export const notice = (page: Page) => page.locator('p.note');
-/** 쪽 그림(svg)을 찾는 CSS 고르개. */
-export const paperSel = (index = 0) => `.scroller .slot[data-page="${index}"] svg`;
+/** 쪽 그림(svg)을 찾는 CSS 고르개. 다른 탭으로 옮긴 뒤 하던 일을 마치는 숨은 보기의 것은 뺀다. */
+export const paperSel = (index = 0) => `.scroller:not(.hidden) .slot[data-page="${index}"] svg`;
 /** 쪽 그림(svg). */
 export const paperSvg = (page: Page, index = 0) => page.locator(paperSel(index)).first();
 

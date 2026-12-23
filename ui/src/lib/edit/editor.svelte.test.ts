@@ -668,27 +668,23 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     expect(fake.calls.filter((c) => c.name === 'doc_move' || c.name === 'doc_hit').length).toBeLessThanOrEqual(1);
   });
 
-  test('제 차례의 일은 keep일 때만 끝까지 하고, 그 일이 넣는 고침은 뒤에 친 글보다 앞선다', async () => {
-    const { fake, id, s } = setup(['ab'], 20, () => 0);
-    const seen: string[] = [];
+  test('멈춰 버려 내려가면(abandon) 남은 줄을 버리고, 멈춘 일이 늦게 이어져도 문서를 고치지 않는다', async () => {
+    const { fake, id, s } = setup(['ab'], 0);
+    let answer: (t: string) => void = () => {};
+    s.dispatch({ kind: 'paste', text: '', later: new Promise((r) => (answer = r)) });
+    s.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
     s.dispatch({ kind: 'type', text: 'x' });
-    void s.inTurn(async () => {}, () => seen.push('버림'));
-    void s.inTurn(
-      () => new Promise((r) => setTimeout(r, 30)),
-      (here) => {
-        seen.push(`${here?.offset} ${s.spot.caret?.pos.offset}`);
-        s.dispatch({ kind: 'type', text: 'y' });
-      },
-      true,
-    );
-    s.dispatch({ kind: 'type', text: 'z' });
-    s.dispose();
-    expect(s.left).toBe(true);
-    // 그 일이 넣는 것이 아니면 내려간 뒤에는 받지 않는다.
-    s.dispatch({ kind: 'type', text: '늦음' });
+    const idle = s.idle();
+    s.abandon();
+    await idle;
+    // 새로 뜬 편집은 멈춘 일을 기다리지 않는다.
     await drained(id);
-    expect(seen).toEqual(['1 1']);
-    expect(fake.textOf(id)).toEqual(['xyzab']);
+    const next = new EditorSession(fake, id, () => {});
+    next.dispatch({ kind: 'type', text: '새' });
+    await next.idle();
+    answer('늦은 글');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fake.textOf(id)).toEqual(['새ab']);
   });
 
   test('조합 중 dispose: 조합 글이 한 번 확정으로 들어간다(빠른 문서)', async () => {

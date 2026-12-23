@@ -3,7 +3,7 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId, MarginKind } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardPictures, clipboardText, normalizeNewlines, writeSelection } from './clipboard';
+  import { clipboardPictures, clipboardText, inTime, normalizeNewlines, writeSelection } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
@@ -34,6 +34,8 @@
     cells = null,
     ontablekey,
     blocked = false,
+    hidden = false,
+    jobs = null,
     footer = null,
     zones = null,
     onleave,
@@ -70,6 +72,10 @@
      * 글쇠는 막지 않고 그대로 올려 보낸다(창 글쇠 처리 앞에서 부채가 받는다).
      */
     blocked?: boolean;
+    /** 문서 보기가 숨어 하던 일만 마친다: 초점을 가져오지 않는다. */
+    hidden?: boolean;
+    /** 줄 밖에서 도는 일(클립보드에 쓰기)을 알린다. */
+    jobs?: { track<T>(p: Promise<T>): Promise<T> } | null;
     /** 종이의 아래 여백(쪽 px). 여백을 눌렀다 그대로 떼면 커서를 옮기지 않고 `open`을 부른다. 끌면 지금처럼 글을 고른다. */
     footer?: { has: (page: number, y: number) => boolean; open: (page: number, x: number, y: number) => void } | null;
     /** 머리말·꼬리말이 놓이는 여백(쪽 px). 두 번 누르면 `enter`를 부르고, 들어가 있는 동안 그 여백의 누름은 그 안의 커서 놓기다. */
@@ -114,7 +120,14 @@
 
   /** 숨은 입력칸에 초점을 준다(맥락 도구에서 나올 때). */
   export function focusInput(): void {
-    ta?.focus({ preventScroll: true });
+    if (!hidden) ta?.focus({ preventScroll: true });
+  }
+
+  /** 문서 보기가 숨는다: 조합 글을 확정해 줄에 넣고, 끌기를 놓고, 초점을 내놓는다. */
+  export function stepAside(): void {
+    commitComposition(true);
+    ta?.blur();
+    letGo();
   }
 
   /** 꾸밈 글쇠를 붙인 이동·지우기(낱말, 줄, 문서)면 그 의도. */
@@ -268,7 +281,7 @@
     const pending = editor.composing;
     const before = commits;
     ta.blur();
-    ta.focus({ preventScroll: true });
+    focusInput();
     if (!force || commits !== before || pending === '') return;
     forced = pending;
     ime = initialIme();
@@ -373,11 +386,13 @@
 
   /** 줄이 빈 뒤의 선택 글이나 고른 칸의 글을 `write`로 쓰는 비동기 길(사건 길과 오른쪽 단추 메뉴가 함께 쓴다). */
   function copyLater(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
-    const { text, done } = cells?.copies ? cells.copyLater(cut, write) : copySelection(cut, write);
+    const soon = (t: string) => inTime(write(t));
+    const { text, done } = cells?.copies ? cells.copyLater(cut, soon) : copySelection(cut, soon);
     copying = text;
-    return done.finally(() => {
+    const all = done.finally(() => {
       if (copying === text) copying = null;
     });
+    return jobs ? jobs.track(all) : all;
   }
 
   function copySelection(cut: boolean, write: (t: string) => Promise<void>): { text: Promise<string | null>; done: Promise<boolean> } {
@@ -414,7 +429,7 @@
     tables?.clear();
     typing = true;
     const read = async (): Promise<string> => {
-      const t = await clipRead().catch(() => null);
+      const t = await inTime(clipRead()).catch(() => null);
       if (!t) cells?.noText(isMac);
       return normalizeNewlines(t ?? '');
     };
@@ -469,6 +484,15 @@
     return { x: e.clientX - r.left + el.scrollLeft, y: e.clientY - r.top + el.scrollTop };
   }
 
+  /** 누르기·끌기를 끝낸다. */
+  function letGo(): void {
+    footerPress = null;
+    tracker.up();
+    tables?.release();
+    cellDragging = false;
+    dragging = false;
+  }
+
   $effect(() => {
     const el = scroller;
     if (!el) return;
@@ -488,10 +512,10 @@
       if (blocked || (e.target instanceof Element && e.target.closest('[data-fan-handle]'))) return;
       if (!onPaper(e, el)) return;
       // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다). 맥의 Ctrl+누르기도 오른쪽 단추다.
-      if (e.button !== 0 || (isMac && e.ctrlKey)) return void ta?.focus({ preventScroll: true });
+      if (e.button !== 0 || (isMac && e.ctrlKey)) return void focusInput();
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing || ime.held !== '') ta?.blur();
-      ta?.focus({ preventScroll: true });
+      focusInput();
       cells?.touch(true);
       const p = content(e, el);
       const on = pageAt(p);
@@ -557,15 +581,11 @@
     };
     const up = (e: PointerEvent) => {
       const f = footerPress;
-      footerPress = null;
       if (f && e.type === 'pointerup') {
         if (editor.zoneKind) void editor.leaveZone();
         footer?.open(f.page, f.x, f.y);
       }
-      tracker.up();
-      tables?.release();
-      cellDragging = false;
-      dragging = false;
+      letGo();
     };
     // 여백 두 번 누르기: 앞선 두 누름은 이미 제 길(커서 놓기·쪽 번호 판)로 갔다. 한 번 누르기를 늦추지 않으려고 뒤늦게 덮는다.
     const twice = (e: MouseEvent) => {
@@ -593,7 +613,7 @@
     // 그 고르기로 초점까지 빠졌을 때만 되돌려 놓는다(메뉴는 App이 막는다).
     const menu = () => {
       const now = document.activeElement;
-      if (!blocked && (now === null || now === document.body || now === el)) ta?.focus({ preventScroll: true });
+      if (!blocked && (now === null || now === document.body || now === el)) focusInput();
     };
     // 부채가 펼쳐진 동안의 끌어 놓기(그림 넣기)는 아래(쪽 보기)로 내려보내지 않는다.
     const nodrop = (e: DragEvent) => {
@@ -603,7 +623,7 @@
     };
     // 스크롤 상자가 직접 초점을 받으면(탭을 연 직후 등) 입력칸으로 넘긴다. PageUp/PageDown은 입력칸에서 올라와 그대로 듣는다.
     const refocus = (e: FocusEvent) => {
-      if (e.target === el) ta?.focus({ preventScroll: true });
+      if (e.target === el) focusInput();
     };
     el.addEventListener('pointerdown', forget, true);
     el.addEventListener('pointerdown', down);
@@ -618,7 +638,7 @@
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
     if (document.activeElement === document.body || document.activeElement === null || document.activeElement === el) {
-      ta?.focus({ preventScroll: true });
+      untrack(focusInput);
     }
     return () => {
       el.removeEventListener('pointerdown', forget, true);

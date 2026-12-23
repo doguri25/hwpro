@@ -10,6 +10,9 @@
     pageNumber: number;
     scrollTop: number;
   }
+
+  /** 탭의 쪽 정보(문서를 연 때의 것) → 고친 뒤 다시 받은 쪽 정보. 보기가 내려갔다 다시 떠도 지금 쪽으로 보인다. */
+  const EDITED_PAGES = new WeakMap<PageBox[], PageBox[]>();
 </script>
 
 <script lang="ts">
@@ -23,6 +26,7 @@
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
   import PageSlot from './PageSlot.svelte';
   import { RenderQueue, wantOrder } from './renderQueue';
+  import { Jobs } from './jobs';
   import { preloadDocFonts } from '../theme/preloadDocFonts';
   import { EditorSession } from '../edit/editor.svelte';
   import Overlay from '../edit/Overlay.svelte';
@@ -98,6 +102,7 @@
     aiMarks = [],
     check = null,
     menuBlocked = false,
+    hidden = false,
   }: {
     backend: Backend;
     tab: DocTab;
@@ -140,7 +145,16 @@
     check?: CheckSession | null;
     /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
     menuBlocked?: boolean;
+    /** 다른 탭을 보고 있다: 그리지 않고 초점과 글쇠를 받지 않으며, 하던 일만 마친다(DocViews가 띄우고 내린다). */
+    hidden?: boolean;
   } = $props();
+
+  /** 알린다. 숨어 있는 동안에는 못 한 일만 알린다(`done`: 한 일을 알리는 글). */
+  function say(msg: string, done = false): void {
+    if (!hidden || !done) onnotice?.(msg);
+  }
+  /** 편집 줄 밖에서 도는 일. */
+  const jobs = new Jobs();
 
   let scroller = $state<HTMLDivElement>();
   let vw = $state(0);
@@ -149,12 +163,16 @@
   let scrollLeft = $state(0);
 
   // 편집으로 쪽 수가 바뀌면 여기서 다시 받은 쪽 정보를 쓴다(탭의 쪽 정보는 위쪽 소유라 고치지 않는다).
-  let livePages = $state.raw<PageBox[] | null>(null);
+  const knownPages = (): PageBox[] | null => (tab.pages && EDITED_PAGES.get(tab.pages)) ?? null;
+  let livePages = $state.raw<PageBox[] | null>(untrack(knownPages));
   const pages = $derived<PageBox[]>(livePages ?? tab.pages ?? []);
+  function gotPages(now: PageBox[]): void {
+    livePages = now;
+    if (tab.pages) EDITED_PAGES.set(tab.pages, now);
+  }
   // 탭의 쪽 정보가 새로 오거나 비면(받은 원본으로 되돌려 다시 열 때) 편집으로 받아 둔 쪽 정보는 버린다.
   $effect(() => {
-    void tab.pages;
-    livePages = null;
+    livePages = knownPages();
   });
   // 사용자가 정한 확대(null이면 창 너비에 맞춘 기본 확대를 따라간다). 탭에는 쓰지 않고 onview로 알린다(탭은 위쪽 소유).
   let userZoom = $state<number | null>(untrack(() => tab.view.zoom));
@@ -300,7 +318,7 @@
       if (staying && typed) staying.typed = true;
       const [info] = await Promise.all([be.docPages(docId).catch(() => null), ready]);
       if (ask !== pagesAsked) return;
-      if (editor === s && info) livePages = info.pages;
+      if (editor === s && info) gotPages(info.pages);
       await tick();
       if (ask !== pagesAsked) return;
       const was = staying;
@@ -317,14 +335,16 @@
       queue?.invalidateAll(rev);
       onPageCount?.(pageCount);
       pg.revised(pageCount);
-      if (stay || staying) void keepPlace(stay ?? Promise.resolve(), !stay);
+      if (stay || staying) void jobs.track(keepPlace(stay ?? Promise.resolve(), !stay));
       else if (pageCount !== untrack(() => pages.length)) {
         const ask = ++pagesAsked;
-        be.docPages(docId).then(
-          (info) => {
-            if (ask === pagesAsked && editor === s) livePages = info.pages;
-          },
-          () => {},
+        void jobs.track(
+          be.docPages(docId).then(
+            (info) => {
+              if (ask === pagesAsked && editor === s) gotPages(info.pages);
+            },
+            () => {},
+          ),
         );
       }
       if (edited) onEdited?.(rev);
@@ -333,10 +353,10 @@
     s.onNote = (m) => {
       // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
       if (zoneSpot && !s.zone) void backTo(zoneSpot, s);
-      onnotice?.(keysFor(m, isMac));
+      say(keysFor(m, isMac), m === PAGE_BREAK_TEXT.movedUp || m === NOTE_TEXT.dropped);
     };
     editor = s;
-    const pg = new PageSetupSession(be, docId, s, (m) => onnotice?.(m), (e) => {
+    const pg = new PageSetupSession(be, docId, s, say, (e) => {
       // 보기만으로 바뀌었을 수 있다: 위쪽이 탭 상태를 다시 묻는다.
       if (e.code === 'NOT_EDITABLE') onEditRejected?.(e);
     });
@@ -396,7 +416,7 @@
       ? {
           editor,
           tables,
-          say: (m) => onnotice?.(m),
+          say,
           rejected: (e) => onEditRejected?.(e),
           openBar: (t) => onopenbar?.(t),
           openList: (g) => ontablelist?.(g),
@@ -410,7 +430,7 @@
   /** 입력 막대의 표 명령(`/표 3x4` 따위). 실행했으면 true. 편집할 수 없으면 false. */
   export async function runTableCommand(name: string, arg: string): Promise<boolean> {
     const h = tableHost;
-    return h ? runBar(h, name, arg) : false;
+    return h ? jobs.track(runBar(h, name, arg)) : false;
   }
 
   let tableTool = $state<ReturnType<typeof ContextTool>>();
@@ -464,7 +484,7 @@
     else if (a === 'back') tableOpen = 'main';
     else {
       tableOpen = 'main';
-      void runTable(h, a);
+      void jobs.track(runTable(h, a));
     }
   }
 
@@ -488,8 +508,8 @@
     let busy: ReturnType<typeof setInterval> | undefined;
     const converting = () => {
       if (busy !== undefined) return;
-      onnotice?.(PICTURE_CONVERTING_TEXT);
-      busy = setInterval(() => onnotice?.(PICTURE_CONVERTING_TEXT), 4000);
+      say(PICTURE_CONVERTING_TEXT);
+      busy = setInterval(() => say(PICTURE_CONVERTING_TEXT), 4000);
     };
     surface?.commitComposition(true);
     return pictureTurn(ed, async (queued, here) => {
@@ -510,12 +530,15 @@
       }
       window.removeEventListener('keydown', onkey, true);
       window.removeEventListener('beforeinput', onkey, true);
-      if (msg) onnotice?.(msg);
+      if (msg) say(msg);
     });
   }
 
   /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
-  export async function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
+  export function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
+    return jobs.track(dropHere(clientX, clientY, src));
+  }
+  async function dropHere(clientX: number, clientY: number, src: PictureSource): Promise<void> {
     const ed = editor;
     if (!ed || !scroller || mode === 'grid') return;
     const r = scroller.getBoundingClientRect();
@@ -523,18 +546,21 @@
     const hit = p ? await backend.docHit(tab.docId, p.page, p.x, p.y).catch(() => null) : null;
     const at = hit?.pos ?? null;
     if (editor !== ed) return;
-    if (hit?.zone) return void onnotice?.(refusedIn(hit.zone, 'picture'));
+    if (hit?.zone) return void say(refusedIn(hit.zone, 'picture'));
     await ed.idle();
     if (ed.zoneKind) {
       // 여백에 놓았으면 머리말에 넣으려는 것이다. 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
-      if (!at) return void onnotice?.(refusedIn(ed.zoneKind, 'picture'));
+      if (!at) return void say(refusedIn(ed.zoneKind, 'picture'));
       await ed.leaveZone();
     }
     await insertSrc(ed, at, src);
   }
 
   /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
-  export async function insertAtCaret(src: PictureSource): Promise<void> {
+  export function insertAtCaret(src: PictureSource): Promise<void> {
+    return jobs.track(insertHere(src));
+  }
+  async function insertHere(src: PictureSource): Promise<void> {
     const ed = editor;
     if (!ed || mode === 'grid') return;
     await insertSrc(ed, null, src);
@@ -553,14 +579,14 @@
     e.preventDefault();
     if (mode === 'grid') return;
     const g = pictureGate(tab);
-    if ('notice' in g) return void onnotice?.(g.notice);
+    if ('notice' in g) return void say(g.notice);
     void dropAt(e.clientX, e.clientY, files);
   }
 
   /** 커서 자리에서 쪽을 나눈다(막대 `/쪽나누기`. 글쇠와 같은 길). 나눴으면 true. 모두 보기·편집할 수 없는 문서면 false. */
   export async function pageBreak(): Promise<boolean> {
     if (mode === 'grid') {
-      onnotice?.(PAGE_BREAK_TEXT.grid);
+      say(PAGE_BREAK_TEXT.grid);
       return false;
     }
     surface?.commitComposition(true);
@@ -615,13 +641,13 @@
    */
   export function pageNumber(): boolean | Promise<boolean> {
     if (mode === 'grid') {
-      onnotice?.(PAGE_NUMBER_TEXT.grid);
+      say(PAGE_NUMBER_TEXT.grid);
       return false;
     }
     const inside = inZone();
     if (isMargin(inside)) return zoneTool('page');
     if (inside) {
-      onnotice?.((inside === 'footnote' ? NOTE_TEXT : BOX_TEXT).pageNumber);
+      say((inside === 'footnote' ? NOTE_TEXT : BOX_TEXT).pageNumber);
       return false;
     }
     const b = boxOf(curIndex);
@@ -681,14 +707,14 @@
     if (ed !== editor) return false;
     const ok = r === 'in' || r === 'draft';
     if (ok) zoneSpot = spot;
-    else onnotice?.(ZONE_TEXT[r](which));
+    else say(ZONE_TEXT[r](which));
     return ok;
   }
 
   /** 지금 보는 쪽의 머리말·꼬리말에 들어간다(막대 `/머리말`·`/꼬리말`). 모두 보기·편집할 수 없는 문서면 false. */
   export async function enterMargin(which: MarginKind): Promise<boolean> {
     if (mode === 'grid') {
-      onnotice?.(ZONE_TEXT.grid);
+      say(ZONE_TEXT.grid);
       return false;
     }
     const b = boxOf(curIndex);
@@ -724,12 +750,12 @@
     const ed = editor;
     const z = ed?.zone;
     if (!ed || !z || (which && which !== z.which)) {
-      onnotice?.(ZONE_TEXT.outside(which));
+      say(ZONE_TEXT.outside(which));
       return false;
     }
     const why = zoneTools(z).find((t) => t.id === id)?.why;
     if (why) {
-      onnotice?.(why);
+      say(why);
       return false;
     }
     const was = zoneSpot;
@@ -738,8 +764,8 @@
     if (!(await ed.zoneTool(id))) return false;
     if (id === 'drop') {
       await backTo(was, ed);
-      onnotice?.(keysFor(ZONE_TEXT.dropped(z.which, z.inherited), isMac));
-    } else if (id === 'oddEven' && z.oddEven) onnotice?.(keysFor(ZONE_TEXT.joined(z.which), isMac));
+      say(keysFor(ZONE_TEXT.dropped(z.which, z.inherited), isMac), true);
+    } else if (id === 'oddEven' && z.oddEven) say(keysFor(ZONE_TEXT.joined(z.which), isMac), true);
     return true;
   }
 
@@ -749,7 +775,7 @@
    */
   export async function footnote(act: 'make' | 'drop'): Promise<boolean> {
     if (mode === 'grid') {
-      onnotice?.(NOTE_TEXT.grid);
+      say(NOTE_TEXT.grid);
       return false;
     }
     surface?.commitComposition(true);
@@ -819,12 +845,12 @@
   /** 지금 쪽이 든 구역의 용지 판을 연다(막대 `/용지`·`/여백`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false. */
   export async function pageSetup(): Promise<boolean> {
     if (mode === 'grid') {
-      onnotice?.(PAGE_SETUP_TEXT.grid);
+      say(PAGE_SETUP_TEXT.grid);
       return false;
     }
     const inside = inZone();
     if (inside) {
-      onnotice?.(refusedIn(inside, 'pageSetup'));
+      say(refusedIn(inside, 'pageSetup'));
       return false;
     }
     const ps = setups;
@@ -832,7 +858,7 @@
     if (!ps || !b) return false;
     surface?.commitComposition(true);
     await editor?.idle();
-    if (!(await ps.open(b.index)) || ps !== setups) return false;
+    if (hidden || !(await ps.open(b.index)) || ps !== setups || hidden) return false;
     numberTool = null;
     setupOpen = true;
     return true;
@@ -887,6 +913,43 @@
     surface?.commitComposition(force);
     await editor?.tidy();
     await editor?.idle();
+  }
+
+  // ---- 숨기(다른 탭을 볼 때) ----
+  // 새로 뜨는 보기가 초점을 살피기 전에 조합을 확정하고 초점을 내놓는다. 떠 있던 판은 닫는다.
+  $effect.pre(() => {
+    if (hidden) untrack(stepAside);
+  });
+  function stepAside(): void {
+    surface?.stepAside();
+    numberTurn++;
+    numberTool = null;
+    hoverPage = null;
+    if (setupOpen) closeSetupTool(false);
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && scroller?.contains(at)) at.blur();
+  }
+
+  /** 하는 일이 없다: 지금 내려도 잃는 것이 없다. 머리말 안이면 비워 둔 것을 치우는 일이 남았다. */
+  export function atRest(): boolean {
+    return jobs.quiet && !setups?.busy && (!editor || (editor.quiet && !editor.zone));
+  }
+
+  /** 하던 일을 다 하면 풀린다. 만들고 비워 둔 머리말은 치운다. */
+  export async function rest(): Promise<void> {
+    for (;;) {
+      await jobs.idle();
+      await editor?.tidy();
+      await editor?.idle();
+      // 줄의 답을 받은 쪽이 이어서 일을 넣는다: 한 박자 뒤에도 조용해야 끝이다.
+      await new Promise((r) => setTimeout(r, 10));
+      if (jobs.quiet && !setups?.busy && (editor?.quiet ?? true)) return;
+    }
+  }
+
+  /** 멈춰 버린 일과 남은 일을 버린다. */
+  export function abandon(): void {
+    editor?.abandon();
   }
 
   /** 앱을 끝내기 전 마무리: 입력기가 늦게 넘기는 글쇠가 그칠 때까지(길어도 3초) 기다린 뒤 힘준 settle. */
@@ -945,7 +1008,19 @@
 
   $effect(() => {
     const k = wantKey;
-    queue?.want(k === '' ? [] : k.split(',').map(Number));
+    queue?.want(k === '' || hidden ? [] : k.split(',').map(Number));
+  });
+  // 숨은 동안 온 그림은 붙들어 두기만 했다(RenderQueue): 다시 보일 때 화면에 올린다.
+  $effect(() => {
+    if (hidden) return;
+    untrack(() => {
+      version++;
+      for (const pos of positions) {
+        const page = layout.slots[pos].index;
+        const rev = queue?.get(page) && queue.drawnRev(page);
+        if (rev !== undefined) editor?.setPaperRevision(page, rev);
+      }
+    });
   });
 
   function nodeFor(index: number): SVGSVGElement | undefined {
@@ -1105,7 +1180,7 @@
     mode = 'single';
     emit();
   }
-  export function focus(): void { scroller?.focus({ preventScroll: true }); }
+  export function focus(): void { if (!hidden) scroller?.focus({ preventScroll: true }); }
 
   // ---- 모두 보기 ----
   /** `index`쪽이 화면 가운데에 오게 스크롤한다(쪽이 화면보다 크면 위쪽을 맞춘다). 배치는 `lay`(새 확대·방식의 것)를 쓴다. */
@@ -1241,9 +1316,9 @@
     else if (e.key === 'PageUp') { e.preventDefault(); scrollByPage(-1); }
   }
 
-  // 처음 뜰 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
+  // 처음 뜨거나 다시 보일 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
   $effect(() => {
-    if (scroller && (document.activeElement === document.body || document.activeElement === null)) scroller.focus({ preventScroll: true });
+    if (!hidden && scroller && (document.activeElement === document.body || document.activeElement === null)) scroller.focus({ preventScroll: true });
   });
 </script>
 
@@ -1251,6 +1326,8 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="scroller"
+  class:hidden
+  inert={hidden}
   bind:this={scroller}
   bind:clientWidth={vw}
   bind:clientHeight={vh}
@@ -1314,16 +1391,16 @@
       view={viewRect}
       surface={() => surface}
       {isMac}
-      enabled={mode !== 'grid'}
+      enabled={mode !== 'grid' && !hidden}
       blocked={!!fan?.open || menuBlocked}
       {pictures}
       {tables}
       {zones}
-      say={(m) => onnotice?.(m)}
+      {say}
       onopen={() => closeNumberTool(false)}
       bind:open={menuOpen}
     />
-    {#if editor && mode !== 'grid'}
+    {#if editor && mode !== 'grid' && !hidden}
       <Overlay
         {places}
         caret={editor.overlayCaret}
@@ -1346,7 +1423,7 @@
           labels={TABLE_LABELS}
           onLineDrop={docCaps(tab.format).tables
             ? (c) => {
-                if (tableHost) void lineDrop(tableHost, c);
+                if (tableHost) void jobs.track(lineDrop(tableHost, c));
               }
             : undefined}
           revision={() => editor?.revision ?? -1}
@@ -1373,7 +1450,7 @@
           {editor}
           view={viewRect}
           onexit={() => surface?.focusInput()}
-          onlocked={() => onnotice?.(LOCKED_ANNOUNCE)}
+          onlocked={() => say(LOCKED_ANNOUNCE)}
         />
       {/if}
       {#if fmt && onformat && !pictures?.selected}
@@ -1393,6 +1470,8 @@
         />
       {/if}
       <CaretReader ed={editor} {backend} docId={tab.docId} />
+    {/if}
+    {#if editor && mode !== 'grid'}
       <EditSurface
         bind:this={surface}
         bind:dragging
@@ -1408,10 +1487,15 @@
         {pictures}
         {tables}
         cells={cellClipboard}
-        ontablekey={(it) => (tableHost ? tableKey(tableHost, it) : false)}
+        ontablekey={(it) => {
+          const p = tableHost ? tableKey(tableHost, it) : false;
+          return p && jobs.track(p);
+        }}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
         blocked={!!fan?.open}
+        {hidden}
+        {jobs}
         {footer}
         {zones}
         onleave={() => void leaveZone()}
@@ -1448,6 +1532,7 @@
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
   }
+  .hidden { visibility: hidden; }
   .canvas { position: relative; }
   .fan-clip { position: absolute; overflow: clip; pointer-events: none; }
   .fan-page { position: absolute; left: 0; }

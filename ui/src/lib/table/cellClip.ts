@@ -138,7 +138,8 @@ export function readClip(data: { text: string; html: string }, last: LastCopy | 
     const table = htmlTable(data.html);
     if (!table) return none;
     const rows = parseTsv(raw);
-    if (table.single) return rows.length === 1 && rows[0].every((t, i) => i === 0 || t === '') ? shape([[rows[0][0]]]) : { text: text.replace(/\n$/, ''), block: null };
+    // 칸 하나: 첫 값이 그 칸의 글이면 나머지는 합친 칸이 덮은 자리(탭과 줄바꿈)다. 아니면 감싸지 않은 여러 줄 글이다.
+    if (table.single) return bare(rows[0][0]) === bare(table.grid?.[0]?.[0] ?? '') ? shape([[rows[0][0]]]) : { text: text.replace(/\n$/, ''), block: null };
     if (!table.grid || fits(rows, table.grid)) return shape(rows);
     return table.nested ? none : shape(table.grid);
   }
@@ -177,10 +178,11 @@ function oneCell(grid: Grid, r: CellRange): boolean {
 
 /**
  * HTML 없이 글만 읽은 것(오른쪽 단추 메뉴)을 고른 칸에 넣을 묶음. 세로 한 열을 골랐고 그 줄 수가 글의 줄 수로 나누어떨어지면
- * 줄마다 한 칸이고(엑셀의 한 열), 아니면 칸마다 그 글이다. 엑셀이 붙이는 끝 줄바꿈 하나는 뗀다.
+ * 줄마다 한 칸이고(엑셀의 한 열), 아니면 칸마다 그 글이다. 엑셀이 붙이는 끝 줄바꿈 하나는 떼고, 감싼 칸 하나면 따옴표를 벗긴다.
  */
 export function columnBlock(text: string, grid: Grid, at: CellRange): Block {
   const rows = parseTsv(text);
+  if (rows.length === 1 && rows[0].length === 1) return rows;
   const column = at.left === at.right && !oneCell(grid, at) && rows.length > 1 && (at.bottom - at.top + 1) % rows.length === 0;
   return column && rows.every((r) => r.length === 1) ? rows : [[text.replace(/\n$/, '')]];
 }

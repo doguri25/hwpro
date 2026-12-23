@@ -141,11 +141,27 @@ describe('붙일 글이 칸 묶음인가', () => {
     const tail = `<![if supportMisalignedColumns]><tr height=0 style='display:none'><td width=72 style='width:54pt'></td><td width=72></td></tr><![endif]>`;
     const html = `<table><tr height=22><td>가  나</td><td>"a\tb"</td></tr><tr><td>&nbsp;&nbsp;1</td><td></td></tr>${tail}</table>`;
     expect(block('가  나\t"""a\tb"""\r\n  1\t\r\n', html)).toEqual([['가  나', '"a\tb"'], ['  1', '']]);
+    // 워드의 칸 폭 줄은 숨기지 않고 높이만 0이다.
+    const widths = `<![if !supportMisalignedColumns]><tr height=0>${'<td width=80 style="border:none"></td>'.repeat(3)}</tr><![endif]>`;
+    expect(block('제목\t비고\r\n', `<table><tr><td colspan=2><p>제목</p></td><td><p>비고</p></td></tr>${widths}</table>`)).toEqual([['제목', '', '비고']]);
+    // 높이가 0이라고 적혔어도 글이 있으면 한 줄이다.
+    expect(block('가\t나\n다\t라', '<table><tr height="0"><td>가</td><td>나</td></tr><tr><td>다</td><td>라</td></tr></table>')).toEqual([['가', '나'], ['다', '라']]);
+  });
+
+  test('칸이 시작하지 않는 오른쪽 열은 없는 열이다(표 폭을 채우려고 크게 적은 colspan)', () => {
+    const foot = (span: string) => `<table><tr><td>이름<br>별칭</td><td>값</td></tr><tr><td colspan="${span}">합계</td></tr></table>`;
+    for (const span of ['100%', '99']) expect(block('이름\n별칭\t값\n합계', foot(span))).toEqual([['이름\n별칭', '값'], ['합계', '']]);
   });
 
   test('격자의 칸 글: 소스의 줄바꿈과 이어진 빈칸은 접고, &nbsp;는 빈칸이고, 숨은 글과 스타일은 뺀다', () => {
     const cell = '\n  <style>p{x:1}</style><p>가\n   나<span style="display: none">숨김</span></p><div><br></div><div>&nbsp;&nbsp;- 다<br></div>\n';
     expect(block('x\n\n- 다\t1', table([cell, '<p class="MsoNormal"><o:p>&nbsp;</o:p></p>'], ['<span style="white-space:pre-wrap">a  b\nc</span>', '2']))).toEqual([['가 나\n\n  - 다', ''], ['a  b\nc', '2']]);
+  });
+
+  test('격자의 칸 글: 줄로 보이게 한 태그(display:block 따위)도 줄을 나누고, 글 안에 서는 것은 나누지 않는다', () => {
+    const span = (show: string) => ['홍길동', '팀장'].map((t) => `<span style="color:#111; display: ${show}">${t}</span>`).join('');
+    for (const show of ['block', 'flex', 'grid', 'list-item', 'block !important']) expect(block('x\t1', table([span(show), '1']))).toEqual([['홍길동\n팀장', '1']]);
+    for (const show of ['inline-block', 'inline-flex', 'inline']) expect(block('x\t1', table([span(show), '1']))).toEqual([['홍길동팀장', '1']]);
   });
 
   test('HTML이 있는데 표뿐이 아니면 탭이 있어도 글이다(워드의 번호 목록, 들여쓴 문장)', () => {
@@ -170,6 +186,11 @@ describe('붙일 글이 칸 묶음인가', () => {
   test('엑셀에서 합친 칸 하나만 복사했으면 한 칸이다', () => {
     expect(readClip({ text: '합침\t\r\n', html: '<table><tr><td colspan="2">합침</td></tr></table>' }, null)).toEqual({ text: '합침', block: null });
     expect(readClip({ text: '가\r\n나\r\n', html: table(['<p>가</p><p>나</p>']) }, null)).toEqual({ text: '가\n나', block: null });
+    // 여러 줄을 덮은 칸은 덮은 줄마다 줄바꿈이 붙는다.
+    const cell = (span: string, html: string) => `<table><tr><td ${span}>${html}</td></tr><tr></tr></table>`;
+    expect(readClip({ text: '합침\t\r\n\t\r\n', html: cell('colspan=2 rowspan=2', '합침') }, null)).toEqual({ text: '합침', block: null });
+    expect(readClip({ text: '합침\r\n\r\n\r\n', html: cell('rowspan=3', '합침') }, null)).toEqual({ text: '합침', block: null });
+    expect(readClip({ text: '"가\n나"\t\r\n\t\r\n', html: cell('colspan=2 rowspan=2', '가<br>나') }, null)).toEqual({ text: '가\n나', block: null });
   });
 
   test('터무니없이 넓힌 표는 펼치지 않고 글로 읽는다', () => {

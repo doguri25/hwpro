@@ -6,6 +6,20 @@ export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n?/g, '\n');
 }
 
+/** 운영체제 클립보드의 답을 기다리는 한도. */
+export const CLIP_WAIT_MS = 15_000;
+
+/**
+ * 클립보드의 답(`p`)을 한도까지만 기다린다. 넘으면 던진다. 붙여넣기는 줄을 붙든 채 글을 기다리므로, 답이 영영 오지 않으면 뒤에
+ * 친 글도 저장도 닫기도 멈춘다.
+ */
+export function inTime<T>(p: Promise<T>, ms = CLIP_WAIT_MS): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('클립보드가 답하지 않습니다.')), ms);
+    p.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** paste 사건의 일반 글. clipboardData가 없으면 빈 글. */
 export function clipboardText(e: ClipboardEvent): string {
   return normalizeNewlines(e.clipboardData?.getData('text/plain') ?? '');

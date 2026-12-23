@@ -205,6 +205,19 @@ describe('붙인 값이 닿는 곳만 바뀐다', () => {
     expect(s.texts()).toEqual([['합침', 'C'], ['가\n나', '다', 'F'], ['G', 'H', 'I']]);
   });
 
+  test('워드의 칸 폭 줄이나 넘치게 적은 colspan이 붙어 와도 옆과 아래 칸은 그대로다', async () => {
+    const s = await setup();
+    s.select(at(1, 0));
+    await s.paste('제목\t비고\r\n', '<table><tr><td colspan=2><p>제목</p></td><td><p>비고</p></td></tr><tr height=0><td width=80></td><td width=80></td><td width=80></td></tr></table>');
+    expect(s.texts()).toEqual([['합침', 'C'], ['제목', '', '비고'], ['G', 'H', 'I']]);
+    const t = await setup();
+    t.select(at(1, 0));
+    await t.paste('이름\n별칭\t값\n합계', '<table><tr><td>이름<br>별칭</td><td>값</td></tr><tr><td colspan="100%">합계</td></tr></table>');
+    expect(t.texts()).toEqual([['합침', 'C'], ['이름\n별칭', '값', 'F'], ['합계', '', 'I']]);
+    expect(t.tables.selection?.range).toEqual(at(1, 0, 2, 1));
+    expect(t.said).toEqual([]);
+  });
+
   test('들여쓴 문장은 커서 자리에 글로 들어가고 옆 칸은 그대로다', async () => {
     const s = await setup();
     await s.editor.caretAt(s.box(1, 0).start);
@@ -308,90 +321,21 @@ describe('붙인 값이 닿는 곳만 바뀐다', () => {
   });
 });
 
-describe('붙이는 동안 탭을 바꾼다(세션이 내려간다)', () => {
-  test('새 표를 만드는 중이면 채우기까지 마친다', async () => {
-    const s = await setup();
-    await s.editor.caretAt(body(6));
-    s.fake.setLatency(20);
-    s.clip.paste({ text: '1\t2\n3\t4', html: '' });
-    await wait(5);
-    s.tables.clear();
-    s.editor.dispose();
-    await drained(s.docId);
-    expect(s.texts(1)).toEqual([['1', '2'], ['3', '4']]);
-    expect(s.tables.selection).toBeNull();
-  });
-
-  test('고른 칸에 넣는 일도, 막 붙이기 시작했어도 마친다. 그 뒤에는 알리지 않는다', async () => {
-    const s = await setup();
-    s.select(at(1, 1));
-    s.fake.setLatency(20);
-    s.clip.paste({ text: '1\t2\t3', html: '' });
-    s.tables.clear();
-    s.editor.dispose();
-    await drained(s.docId);
-    expect(s.texts()[1]).toEqual(['D', '1', '2']);
-    expect(s.said).toEqual([]);
-  });
-
-  test('치는 중에 붙인 여느 글과 그 뒤에 친 글도 차례대로 남는다(본문, 칸)', async () => {
-    const s = await setup();
-    s.fake.setLatency(10);
-    const go = async (text: string) => {
-      s.editor.dispatch({ kind: 'type', text: '가' });
-      if (!s.clip.paste({ text, html: '' })) s.editor.dispatch({ kind: 'paste', text });
-      s.editor.dispatch({ kind: 'type', text: '나' });
-    };
-    await go('보통 글');
-    s.editor.dispose();
-    await drained(s.docId);
-    expect(s.texts()[1]).toEqual(['D', '가보통 글나E', 'F']);
-
-    const b = await setup();
-    await b.editor.caretAt(body(6));
-    b.fake.setLatency(20);
-    b.editor.dispatch({ kind: 'type', text: '가' });
-    b.clip.paste({ text: '붙인 글', html: '' });
-    b.editor.dispose();
-    await drained(b.docId);
-    expect(b.fake.textOf(b.docId)[6]).toBe('가붙인 글표 뒤 문단입니다.');
-  });
-
-  test('앞서 친 글이 있어도 묶음은 제자리에 들어간다', async () => {
-    const s = await setup();
-    s.fake.setLatency(20);
-    s.editor.dispatch({ kind: 'type', text: '가' });
-    s.clip.paste({ text: '1\t2', html: '' });
-    await wait(5);
-    s.editor.dispose();
-    await drained(s.docId);
-    expect(s.texts()[1]).toEqual(['D', '1', '2']);
-  });
-
-  test('클립보드를 읽는 중이어도 다 읽은 뒤에 넣는다(메뉴 붙여넣기)', async () => {
-    const s = await setup();
-    let read: (t: string) => void = () => {};
-    s.clip.paste({ text: '', html: '' }, new Promise((r) => (read = r)));
-    s.editor.dispose();
-    let ended = false;
-    void drained(s.docId).then(() => (ended = true));
-    await wait(20);
-    expect(ended).toBe(false);
-    read('보통 글');
-    await drained(s.docId);
-    expect(s.texts()[1]).toEqual(['D', '보통 글E', 'F']);
-  });
-
-  test('문서가 닫혔으면 멈추지 않고 끝난다', async () => {
+// 탭을 바꾸면 하던 일을 다 한 뒤에 내려간다(view/tabSwitch.test.ts). 그 밖에 내려가는 때는 문서가 닫히거나 멈춘 때뿐이다.
+test('붙이는 동안 세션이 내려가도 멈춰 있지 않고, 말하지 않는다', async () => {
+  for (const when of [0, 5, 30]) {
     const s = await setup();
     await s.editor.caretAt(body(6));
     s.fake.setLatency(10);
     s.clip.paste({ text: '1\t2', html: '' });
+    await wait(when);
     s.editor.dispose();
     s.fake.docEdit = () => Promise.reject(new BackendError({ code: 'UNKNOWN_DOC', message: '' }));
     await drained(s.docId);
+    await wait(30);
     expect(s.said).toEqual([]);
-  });
+    expect(s.rejected).toEqual([]);
+  }
 });
 
 describe('본문에 붙이기', () => {

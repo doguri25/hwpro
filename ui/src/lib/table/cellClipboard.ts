@@ -63,25 +63,20 @@ interface Known {
 type Box = Fill['box'];
 type Sent = { result: EditResult | null; error: BackendError | null };
 type Send = (cmds: EditCmd[]) => Promise<Sent>;
-const NOT_SENT: Sent = { result: null, error: null };
 
 /**
  * 줄의 제 차례를 붙든 채 도는 일. `send`는 묶음을 보내고 그 답을 준다: 묻고 고치기를 거듭해도 뒤에 온 글쇠는 모두 끝난
- * 뒤에 돈다. 일이 돌려준 함수는 맨 끝에 불리고, 거기서 넣은 의도도 뒤에 온 것보다 앞선다. 세션이 내려가도(탭 바꾸기) 끝까지 한다.
+ * 뒤에 돈다. 일이 돌려준 함수는 맨 끝에 불리고, 거기서 넣은 의도도 뒤에 온 것보다 앞선다.
  */
 function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() => void) | void>): void {
   let wake = () => {};
   let ask: { cmds: EditCmd[]; done: (s: Sent) => void } | null = null;
   let end: (() => void) | void;
-  let working = false;
-  /** 줄이 버려졌다(문서가 닫혔다): 더 보낼 수 없다. */
-  let lost = false;
   const turn = (start: () => void): void => {
-    let [begun, acted] = [false, false];
+    let acted = false;
     void ed
       .inTurn(
         () => {
-          begun = true;
           const woken = new Promise<void>((r) => (wake = r));
           start();
           return woken;
@@ -94,28 +89,21 @@ function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() => void) 
           const sent = ed.tryBatch(a.cmds);
           turn(() => void sent.then(a.done));
         },
-        true,
       )
-      .then(() => {
-        if (acted) return;
-        lost = true;
-        if (!begun && working) start();
-        ask?.done(NOT_SENT);
-      });
+      // 세션이 내려가 묶음을 보내지 못했다.
+      .then(() => acted || ask?.done({ result: null, error: null }));
   };
   const send: Send = (cmds) =>
-    lost
-      ? Promise.resolve(NOT_SENT)
-      : new Promise((done) => {
-          ask = { cmds, done };
-          wake();
-        });
-  turn(() => {
-    working = true;
-    void work(send)
-      .then((f) => void (end = f))
-      .finally(() => wake());
-  });
+    new Promise((done) => {
+      ask = { cmds, done };
+      wake();
+    });
+  turn(
+    () =>
+      void work(send)
+        .then((f) => void (end = f))
+        .finally(() => wake()),
+  );
 }
 
 const pagesFrom = (lo: number, hi: number): number[] => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
@@ -148,15 +136,6 @@ export class CellClipboard {
     private readonly docId: DocId,
   ) {}
 
-  /** 알린다. 내려간 뒤에는(탭을 바꿨다) 말하지 않는다. */
-  private say(msg: string): void {
-    if (!this.host.editor.left) this.host.say(msg);
-  }
-
-  private rejected(e: BackendError): void {
-    if (!this.host.editor.left) this.host.rejected(e);
-  }
-
   // ---- 표 읽기 ----
 
   private itemsOn(pages: number[]): Promise<TableItem[]> {
@@ -170,8 +149,7 @@ export class CellClipboard {
   private async know(ref: TableRef, want: (g: Grid) => CellRange): Promise<Known | null> {
     const { tables, editor: ed } = this.host;
     const near = tables.byRef(ref);
-    // 내려간 세션의 수정 번호는 멈춰 있다: 표 세션이 최신인지 알 수 없다.
-    const fresh = !ed.left && tables.revision === ed.revision;
+    const fresh = tables.revision === ed.revision;
     let items = fresh ? [...tables.items.values()].flat() : [];
     let pages = fresh ? [...tables.items.keys()] : [];
     const parts = () => items.filter((t) => sameTableRef(t.at, ref));
@@ -180,7 +158,7 @@ export class CellClipboard {
       return !!g && covered(g, want(g));
     };
     if (!enough()) {
-      const seen = near.length > 0 ? near.map((t) => t.page) : [ed.spot.caret?.rect?.page ?? 0];
+      const seen = near.length > 0 ? near.map((t) => t.page) : [ed.caret?.rect?.page ?? 0];
       let lo = Math.max(0, Math.min(...seen) - 1);
       let hi = Math.max(...seen) + 1;
       items = await this.itemsOn((pages = pagesFrom(lo, hi)));
@@ -359,7 +337,7 @@ export class CellClipboard {
   private erase(r: Read): void {
     const cmds = clearCellsCmds(r.grid, r.sel.range).filter((c) => c.kind !== 'DeleteRange' || !r.kept.has(lastStep(c.from).cell));
     void this.host.editor.applyBatch(cmds);
-    if (r.kept.size > 0) this.say(TABLE_TEXT.cutKept(r.kept.size));
+    if (r.kept.size > 0) this.host.say(TABLE_TEXT.cutKept(r.kept.size));
   }
 
   // ---- 붙여넣기 ----
@@ -401,23 +379,22 @@ export class CellClipboard {
     const touched = this.touched;
     /** 붙인 칸들을 고른다. 그동안 다른 글쇠나 종이를 눌렀으면 그대로 둔다. */
     const choose = (table: TableRef, range: CellRange) => {
-      if (!ed.left && this.touched === touched && (!quiet || tables.selection === before)) tables.adopt({ table, range });
+      if (this.touched === touched && (!quiet || tables.selection === before)) tables.adopt({ table, range });
     };
     holdTurn(ed, async (send) => {
       const late = later ? await later.catch(() => null) : null;
       const got = late === null ? (first ?? readClip(data, last)) : readClip({ text: late, html: '' }, last);
       if (got.text === '') return;
       const asText = () => ed.dispatch({ kind: 'paste', text: got.text });
-      const spot = ed.spot;
-      if (spot.zone) return asText;
+      if (ed.zoneKind) return asText;
       try {
         const sel = held();
         // 메뉴는 글만 읽는다: 엑셀의 한 열인지 여러 줄 글인지는 고른 칸으로 가린다(이 앱의 글이면 이미 안다).
         const bare = late !== null && late !== last?.text;
         const block = got.block ?? (bare ? (g: Grid, r: CellRange) => columnBlock(got.text, g, r) : [[got.text]]);
         if (sel) return await this.fill(sel.table, () => sel.range, block, choose, send);
-        const here = spot.caret?.pos;
-        if (!got.block || spot.selected || !here) return asText;
+        const here = ed.caret?.pos;
+        if (!got.block || ed.hasSelection || !here) return asText;
         if (here.cell.length === 0) return await this.create(here, got.block, choose, send, asText);
         const step = lastStep(here);
         const table: TableRef = { section: here.section, para: here.para, cell: here.cell.slice(0, -1), control: step.control };
@@ -427,7 +404,7 @@ export class CellClipboard {
         return await this.fill(table, (g) => { const c = mine(g); return c ? rangeOf(c, c) : null; }, got.block, choose, send);
       } catch (e) {
         if (!(e instanceof BackendError)) throw e;
-        this.rejected(e);
+        this.host.rejected(e);
       }
     });
     return true;
@@ -456,9 +433,9 @@ export class CellClipboard {
     });
     const at = known && from(known.grid);
     const plan = known && at ? planFill(known.grid, at, blockAt(known.grid, at)) : null;
-    if (!known || !plan || plan.missing > 0) return this.say(TABLE_TEXT.pasteNoTable);
-    if (plan.fills.length > FILL_MAX) return this.say(TABLE_TEXT.pasteTooMany(FILL_MAX));
-    if (plan.fills.reduce((n, f) => n + f.text.length, 0) > FILL_TEXT_MAX) return this.say(TABLE_TEXT.pasteTooLong);
+    if (!known || !plan || plan.missing > 0) return this.host.say(TABLE_TEXT.pasteNoTable);
+    if (plan.fills.length > FILL_MAX) return this.host.say(TABLE_TEXT.pasteTooMany(FILL_MAX));
+    if (plan.fills.reduce((n, f) => n + f.text.length, 0) > FILL_TEXT_MAX) return this.host.say(TABLE_TEXT.pasteTooLong);
 
     const changed = await changedOnly(plan.fills, (boxes) => this.textsOf(boxes));
     const holders = await this.holders(table, known, changed.map((f) => f.box));
@@ -477,12 +454,12 @@ export class CellClipboard {
     }
     if (error) {
       const text = error.code === 'PART_LOCKED' ? TABLE_TEXT.pasteAllLocked : tableErrorText(error.code);
-      return text ? this.say(text) : this.rejected(error);
+      return text ? this.host.say(text) : this.host.rejected(error);
     }
     const note = fillNotice({ outside: plan.outside, covered: plan.covered, locked: free.length - fills.length, kept: changed.length - free.length });
     return () => {
       choose(table, plan.range);
-      if (note) this.say(note);
+      if (note) this.host.say(note);
     };
   }
 
@@ -517,12 +494,12 @@ export class CellClipboard {
     const [rows, cols] = [block.length, block[0].length];
     const texts = block.flat().filter((t) => t !== '');
     if (rows > TABLE_ROWS_MAX || cols > TABLE_COLS_MAX || texts.length > FILL_MAX || texts.reduce((n, t) => n + t.length, 0) > FILL_TEXT_MAX)
-      return () => (this.say(TABLE_TEXT.pasteBigAsText), asText());
+      return () => (this.host.say(TABLE_TEXT.pasteBigAsText), asText());
     const made = await send([{ kind: 'TableCreate', at: here, rows, cols }]);
     if (made.error) {
       // 잠긴 곳이면 글도 들어가지 않는다: 그 거절이 까닭을 알린다.
       const locked = made.error.code === 'PART_LOCKED';
-      return () => (locked || this.say(TABLE_TEXT.pasteAsText), asText());
+      return () => (locked || this.host.say(TABLE_TEXT.pasteAsText), asText());
     }
     if (!made.result) return;
     // 새 표의 칸 번호는 줄 우선 차례이고, 결과의 커서가 첫 칸이다.
@@ -538,8 +515,8 @@ export class CellClipboard {
     const cmds = fillCmds(fills);
     const error = cmds.length > 0 ? (await send(cmds)).error : null;
     // 문서를 더 쓸 수 없는 오류면 되돌릴 수도 없다.
-    if (error && ed.error === error) return this.rejected(error);
-    if (error) return () => (ed.dispatch({ kind: 'undo' }), this.say(TABLE_TEXT.pasteAsText), asText());
+    if (error && ed.error === error) return this.host.rejected(error);
+    if (error) return () => (ed.dispatch({ kind: 'undo' }), this.host.say(TABLE_TEXT.pasteAsText), asText());
     return () => choose(table, { top: 0, left: 0, bottom: rows - 1, right: cols - 1 });
   }
 }

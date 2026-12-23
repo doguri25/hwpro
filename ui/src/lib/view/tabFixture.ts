@@ -1,0 +1,220 @@
+// 시험 전용: 가짜 백엔드로 앱 전체를 띄워 탭을 오간다(`App.svelte`의 탭 바꾸기는 부품 하나로는 볼 수 없다).
+// 부르는 시험 파일이 `../backend`를 `fakeModule`로 바꿔치기한다.
+import { flushSync, mount, tick, unmount, type Component } from 'svelte';
+import { afterEach, beforeEach, vi } from 'vitest';
+import { FakeBackend, FAKE_MODEL } from '../backend.fake';
+import type { DocId, EditResult, TableCellBox, TextPos } from '../protocol';
+import { noteCopy } from '../table/cellClipboard';
+
+/** 지금 시험이 쓰는 가짜. 앱은 `backend`를 모듈에서 바로 가져오므로 시험마다 갈아 끼운다. */
+let now: FakeBackend;
+
+/** `vi.mock('…/backend', fakeModule)`의 공장. */
+export async function fakeModule(original: () => Promise<unknown>): Promise<Record<string, unknown>> {
+  const backend = new Proxy({}, {
+    get: (_t, k) => {
+      const v = (now as unknown as Record<PropertyKey, unknown>)[k];
+      return typeof v === 'function' ? v.bind(now) : v;
+    },
+  });
+  return { ...((await original()) as Record<string, unknown>), backend, appInfo: () => now.appInfo() };
+}
+
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const SIZE = { width: 1000, height: 900 };
+
+/** 화면 크기와 클립보드가 있는 척한다. `board`는 운영체제 클립보드. */
+export function pretend(): { board: string; read: () => Promise<string>; write: (t: string) => Promise<void> } {
+  const os = { board: '', read: async () => os.board, write: async (t: string) => void (os.board = t) };
+  noteCopy('', false);
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private cb: ResizeObserverCallback) {}
+    observe(el: Element) { this.cb([{ target: el } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(SIZE.width);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(SIZE.height);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: () => os.read(), writeText: (t: string) => os.write(t) } });
+  return os;
+}
+
+/** 핵심부처럼 문서마다 요청을 온 차례대로 하나씩 답한다. 칸 안의 조합과 누르기도 받아 준다(가짜는 본문의 것만 안다). */
+function likeCore(fake: FakeBackend, delay: { edit: number; ask: number }): void {
+  const lines = new Map<unknown, Promise<unknown>>();
+  const f = fake as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  const whole = f.docCompose.bind(fake);
+  const { tables, docCaret } = fake;
+  const model = (id: DocId) => (fake as unknown as { model(id: DocId): { revision: number } }).model(id);
+  f.docCompose = async (...a) => {
+    const [id, pos, text] = a as [DocId, TextPos, string];
+    if (pos.cell.length === 0) return whole(...a);
+    const rect = await docCaret.call(fake, id, pos);
+    return { docId: id, revision: model(id).revision, pageCount: 1, caret: { pos: { ...pos, offset: pos.offset + [...text].length }, rect } } as unknown as EditResult;
+  };
+  const hit = f.docHit.bind(fake);
+  f.docHit = async (...a) => {
+    const [id, page, x, y] = a as [DocId, number, number, number];
+    const cells = (await tables.call(fake, id, [page])).pages.flatMap((p) => p.tables).flatMap((t) => t.cells);
+    const c = cells.filter((b) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h).pop();
+    if (!c) return hit(...a);
+    const pos = x < c.x + c.w / 2 ? c.start : c.end;
+    return { pos, rect: await docCaret.call(fake, id, pos) };
+  };
+  /** 가짜가 답하면서 제 요청을 또 부르는 중(`docFormat`): 줄을 다시 서지 않는다. */
+  let inside = false;
+  for (const name of ['docEdit', 'docUndo', 'docRedo', 'docCompose', 'docHit', 'docCaret', 'docSelect', 'docMove', 'docText', 'tables', 'docPictures', 'docFormat', 'docPages', 'pageSvg']) {
+    const orig = f[name].bind(fake);
+    f[name] = (...a: unknown[]) => {
+      if (inside) return orig(...a);
+      const p = (lines.get(a[0]) ?? Promise.resolve()).then(() => sleep(/Edit|Undo|Redo/.test(name) ? delay.edit : delay.ask)).then(() => {
+        inside = true;
+        try {
+          return orig(...a);
+        } finally {
+          inside = false;
+        }
+      });
+      lines.set(a[0], p.catch(() => {}));
+      return p;
+    };
+  }
+}
+
+/** 표 문서(`가.hwp`: 문단 1에 3×3 표, 첫 줄 앞 두 칸은 합침)와 여느 문서(`나.hwp`)를 연 앱. 첫 탭이 앞에 있다. */
+export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
+  const fake = (now = new FakeBackend({ clock: () => 0 }));
+  const a = fake.addTableSample('가.hwp').docId;
+  const b = fake.addEditable('나.hwp', ['둘째 문서']).docId;
+  const app = mount(App, { target: document.body });
+  const flush = async (ms = 0) => {
+    await sleep(ms);
+    await tick();
+    flushSync();
+  };
+  await flush(30);
+  const view = () => document.querySelector<HTMLElement>('.scroller:not(.hidden)')!;
+  const views = () => [...document.querySelectorAll<HTMLElement>('.scroller')];
+  const ta = () => view().querySelector<HTMLTextAreaElement>('textarea.surface')!;
+  /** 탭을 누른다. 화면은 누른 그 자리에서 바뀐다. */
+  const go = (name: '가.hwp' | '나.hwp') => {
+    [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.querySelector('.name')?.textContent === name)!.click();
+    flushSync();
+  };
+  const texts = (n = 0) => {
+    const t = fake.tableState(a, fake.tableRefs(a)[n]);
+    return Array.from({ length: t.rows }, (_, r) => t.cells.filter((c) => c.row === r).map((c) => c.text));
+  };
+  const box = async (row: number, col: number, n = 0): Promise<TableCellBox> => {
+    const all = (await fake.tables(a, [0])).pages.flatMap((p) => p.tables);
+    return all[n].cells.find((c) => c.row === row && c.col === col)!;
+  };
+  /** 쪽 px의 점 → 창 좌표. */
+  const point = (x: number, y: number, page = 0) => {
+    const s = view().querySelector<HTMLElement>(`.slot[data-page="${page}"]`)!.style;
+    const scale = parseFloat(s.width) / 794;
+    return { clientX: parseFloat(s.left) + x * scale, clientY: parseFloat(s.top) + y * scale };
+  };
+  const press = (x: number, y: number) => {
+    const init = { ...point(x, y), button: 0, buttons: 1, bubbles: true, cancelable: true };
+    view().dispatchEvent(new PointerEvent('pointerdown', init));
+    window.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
+    flushSync();
+  };
+  /** 두 번 누른다(머리말 자리면 그 안으로 들어간다). */
+  const pressTwice = (x: number, y: number) => {
+    press(x, y);
+    press(x, y);
+    view().dispatchEvent(new MouseEvent('dblclick', { ...point(x, y), button: 0, bubbles: true, cancelable: true }));
+    flushSync();
+  };
+  go('가.hwp');
+  await flush(30);
+  /** 처음 표의 칸 자리. 미리 재 둔다(기다리지 않고 누르게). */
+  const spots = new Map<string, TableCellBox>();
+  for (const [r, c] of [[0, 0], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]]) spots.set(`${r},${c}`, await box(r, c));
+  /** 그 칸을 누른다: 커서는 글 뒤에 선다. */
+  const pressCell = (r: number, c: number) => {
+    const s = spots.get(`${r},${c}`)!;
+    press(s.x + s.w * 0.75, s.y + s.h / 2);
+  };
+  /** 본문 문단 `para`의 맨 앞을 누른다(종이의 둘째 쪽은 쓰지 않는다). */
+  const pressBody = (para: number) => press(FAKE_MODEL.originX + 1, FAKE_MODEL.originY + (para + 0.5) * FAKE_MODEL.lineHeight);
+  /** 요청이 한동안 없을 때까지 기다린다. */
+  const calm = async (rounds = 6, ms = 10) => {
+    let same = 0;
+    for (let i = 0, last = -1; i < 400 && same < rounds; i++) {
+      await flush(ms);
+      same = fake.calls.length === last ? same + 1 : 0;
+      last = fake.calls.length;
+    }
+  };
+  await calm();
+  likeCore(fake, delay);
+  const notice = () => document.querySelector('p.note[role="status"]')?.textContent?.trim() ?? '';
+  const paper = () => [...(view()?.querySelectorAll('.slot svg text') ?? [])].map((t) => t.textContent).join('|');
+  let closed = false;
+  const close = async () => {
+    if (!closed) await unmount(app);
+    closed = true;
+  };
+  return { fake, a, b, go, ta, view, views, texts, box, press, pressTwice, pressCell, pressBody, calm, flush, notice, paper, close };
+}
+export type TestApp = Awaited<ReturnType<typeof startApp>>;
+
+// ---- 입력 사건 ----
+
+export function clip(ta: HTMLElement, type: 'paste' | 'copy' | 'cut', data: Record<string, string> = {}) {
+  const e = new Event(type, { bubbles: true, cancelable: true });
+  const store = { ...data };
+  Object.defineProperty(e, 'clipboardData', { value: { getData: (t: string) => store[t] ?? '', setData: (t: string, v: string) => (store[t] = v), files: [], items: [] } });
+  ta.dispatchEvent(e);
+  flushSync();
+  return { e, store };
+}
+export function key(ta: HTMLElement, k: string, init: KeyboardEventInit = {}) {
+  const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+  ta.dispatchEvent(e);
+  flushSync();
+  return e;
+}
+export function type(ta: HTMLElement, data: string) {
+  ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true }));
+  flushSync();
+}
+/** 조합을 시작하거나(`start`) 잇는다. */
+export function compose(ta: HTMLElement, text: string, start = true) {
+  if (start) ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+  ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: text, bubbles: true }));
+  flushSync();
+}
+export function commit(ta: HTMLElement, text: string) {
+  ta.dispatchEvent(new CompositionEvent('compositionend', { data: text, bubbles: true }));
+  flushSync();
+}
+
+/** 시험마다 화면을 새로 꾸미고 치운다. `os`는 운영체제 클립보드, `setup`은 앱을 띄운다. */
+export function tabApps() {
+  let os: ReturnType<typeof pretend>;
+  let open: TestApp[] = [];
+  beforeEach(() => {
+    os = pretend();
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const s of open) await s.close();
+    open = [];
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  return {
+    os: () => os,
+    setup: async (delay = { edit: 40, ask: 2 }) => {
+      const { default: App } = await import('../../App.svelte');
+      const s = await startApp(App, delay);
+      open.push(s);
+      return s;
+    },
+  };
+}

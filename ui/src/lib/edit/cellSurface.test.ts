@@ -170,7 +170,7 @@ describe('붙이는 동안과 붙인 뒤', () => {
     ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: text, bubbles: true }));
   };
 
-  test('뒤에 시작한 한글 조합은 붙이는 묶음이 나가도 남고, 탭을 바꾸면 문서에 들어간다', async () => {
+  test('뒤에 시작한 한글 조합은 붙이는 묶음이 나가도 남고, 편집 세션이 내려가면 문서에 들어간다', async () => {
     for (const text of ['보통', '1\t2']) {
       const { fake, docId, editor, ta, texts } = await setup();
       // 가짜는 칸 안 조합을 모른다: 핵심부처럼 받아 준다.
@@ -304,6 +304,9 @@ describe('칸 복사·붙여넣기(오른쪽 단추 메뉴)', () => {
     expect(await paste('1\n2\n3', at(1, 2, 2, 2))).toEqual([['합침', 'C'], ['D', 'E', '1\n2\n3'], ['G', 'H', '1\n2\n3']]);
     expect(await paste('1\n2', at(1, 0))).toEqual([['합침', 'C'], ['1\n2', 'E', 'F'], ['G', 'H', 'I']]);
     expect((await paste('1\n2', at(1, 0, 2, 1)))[2]).toEqual(['1\n2', '1\n2', 'I']);
+    // 엑셀이 감싼 칸 하나는 따옴표를 벗긴다. 글 가운데의 따옴표는 글자다.
+    expect((await paste('"가\n나"\r\n', at(1, 0)))[1]).toEqual(['가\n나', 'E', 'F']);
+    expect((await paste('그는 "가\n나"', at(1, 0)))[1]).toEqual(['그는 "가\n나"', 'E', 'F']);
   });
 
   test('이 앱에서 글로 복사한 여러 줄은 메뉴로 한 열에 붙여도 칸마다 그 글이다', async () => {

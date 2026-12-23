@@ -21,6 +21,11 @@ const BLOCKS = new Set(
 
 const styleOf = (e: Element): string => e.getAttribute('style') ?? '';
 const hidden = (e: Element): boolean => e.hasAttribute('hidden') || /display\s*:\s*none/i.test(styleOf(e));
+/** 줄을 나누는 태그인가: 이름이 그렇거나, 줄로 보이게 했다(웹 표의 span). */
+const isBlock = (e: Element): boolean =>
+  BLOCKS.has(e.tagName) || /(?:^|;)\s*display\s*:\s*(?:block|flow-root|flex|grid|table|list-item)\s*(?:!|;|$)/i.test(styleOf(e));
+/** 칸 폭만 정하는 빈 줄인가(워드와 엑셀이 합친 칸이 있는 표의 끝에 붙인다). */
+const widthsOnly = (tr: Element): boolean => tr.getAttribute('height') === '0' && !/\S/.test(tr.textContent ?? '');
 
 /** 노드가 표 하나뿐이면(표 밖에 글이 없고 표가 둘이 아니다) 그 표. */
 function only(root: Node): HTMLTableElement | null {
@@ -69,7 +74,7 @@ function cellText(td: Element): string {
           flush(true);
           continue;
         }
-        const block = BLOCKS.has(e.tagName);
+        const block = isBlock(e);
         if (block) flush(false);
         const space = /white-space\s*:\s*([a-z-]+)/i.exec(styleOf(e))?.[1];
         walk(e, space ? /^(pre|break-spaces)/i.test(space) : pre || e.tagName === 'PRE');
@@ -87,10 +92,11 @@ function read(table: HTMLTableElement): HtmlTable {
   /** 열마다, 위에서 내려온 합친 칸이 덮을 남은 줄 수. */
   let hold: number[] = [];
   let section: Node | null = null;
-  let [count, cells, widest] = [0, 0, 0];
+  /** `used`는 칸이 시작한 열까지의 수: 그 오른쪽은 표 폭을 채우려고 크게 적은 colspan일 뿐 없는 열이다. */
+  let [count, cells, widest, used] = [0, 0, 0, 0];
   let nested = false;
   for (const tr of Array.from(table.rows)) {
-    if (hidden(tr)) continue;
+    if (hidden(tr) || widthsOnly(tr)) continue;
     // 합친 칸은 머리·몸통·꼬리 묶음을 넘지 못한다.
     if (tr.parentNode !== section) [hold, section] = [[], tr.parentNode];
     const row: string[] = [];
@@ -105,6 +111,7 @@ function read(table: HTMLTableElement): HtmlTable {
       if (hidden(td)) continue;
       under();
       cells++;
+      used = Math.max(used, c + 1);
       nested ||= td.querySelector('table') !== null;
       const text = cellText(td);
       const below = td.rowSpan === 0 ? Infinity : td.rowSpan - 1;
@@ -120,7 +127,7 @@ function read(table: HTMLTableElement): HtmlTable {
     widest = Math.max(widest, row.length);
     if (count > GRID_MAX || grid.length * widest > GRID_MAX) return { grid: null, single: false, nested };
   }
-  return { grid, single: cells === 1, nested };
+  return { grid: grid.map((r) => r.slice(0, used)), single: cells === 1, nested };
 }
 
 /** HTML이 표 하나뿐이면 그 표. 표 하나만 감싼 한 칸짜리 틀은 안의 표로 본다. 아니면 null. */

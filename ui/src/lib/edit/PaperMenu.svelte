@@ -10,7 +10,7 @@
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import type { DocId, MarginKind } from '../protocol';
   import type { TableSession } from '../table/tableSession.svelte';
-  import { normalizeNewlines } from './clipboard';
+  import { inTime, normalizeNewlines } from './clipboard';
   import type { EditorSession } from './editor.svelte';
   import type EditSurface from './EditSurface.svelte';
   import { caretBox, toPage, type PagePlace } from './geometry';
@@ -175,7 +175,7 @@
         say(keysFor(PAPER_MENU_TEXT.noText, isMac));
         return '';
       };
-      s.pasteFromMenu(clipRead().then((t) => (t ? normalizeNewlines(t) : none()), none));
+      s.pasteFromMenu(inTime(clipRead()).then((t) => (t ? normalizeNewlines(t) : none()), none));
     }
   }
 

@@ -4,7 +4,6 @@
 // 내려가기(dispose: 탭 바꾸기·보기 다시 만들기·닫기): 줄에 남은 고침(글 넣기·지우기·나누기·합치기·붙여넣기·되돌리기)과
 // 조합 중이던 글(확정으로)은 버리지 않고 끝까지 핵심부에 보낸다. 화면 상태(커서·선택·미리 보이기)와 알림 콜백은 더
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
-// 고치는 중인 제 차례의 일(`inTurn`의 `keep`: 칸 붙여넣기)도 끝까지 하고, 그 일이 넣는 고침은 내려간 뒤에도 받는다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`·`drainedAll()`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
@@ -238,8 +237,8 @@ export class EditorSession {
   private running = false;
   private idleWaiters: (() => void)[] = [];
   private disposed = false;
-  /** 내려간 뒤에도 하는 일(`keep`)이 의도를 넣는 중이다. */
-  private keeping = false;
+  /** 일이 멈춰 버려 남은 것을 버리고 내려갔다(`abandon`). */
+  private abandoned = false;
   /** 내려가면 풀린다(제 차례의 일이 기다리던 것을 그만 기다린다). */
   private markGone: () => void = () => {};
   private readonly gone = new Promise<void>((r) => (this.markGone = r));
@@ -286,22 +285,6 @@ export class EditorSession {
         this.pump();
       });
     }
-  }
-
-  /** 내려갔다: 화면 상태(`caret`·`revision` 따위)는 그때에 멈춰 있다. 이어지는 자리는 `spot`이다. */
-  get left(): boolean {
-    return this.disposed;
-  }
-
-  /** 다음 고침이 들어갈 곳(내려간 뒤에도 이어 간다). `selected`면 고른 글을 갈아 넣는다. */
-  get spot(): { caret: Caret | null; selected: boolean; zone: CaretZone | null } {
-    const caret = this.disposed ? this.ghostCaret : this.caret;
-    return { caret, selected: this.selRange() !== null, zone: (this.disposed ? this.ghostDraft : this.draft)?.which ?? caret?.zone ?? null };
-  }
-
-  /** 새 의도를 받지 않는가: 내려갔고, 끝까지 하는 일이 넣는 것도 아니다. */
-  private get closed(): boolean {
-    return this.disposed && !this.keeping;
   }
 
   /** 줄이 비었고 날고 있는 요청도 없다. */
@@ -394,8 +377,7 @@ export class EditorSession {
 
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
-    if (this.closed) return;
-    if (this.disposed) return this.queue.push(i);
+    if (this.disposed) return;
     if (this.deaf) {
       this.deaf = i.kind === 'compose' && i.text !== '';
       if (i.kind === 'compose' || i.kind === 'type') return;
@@ -450,13 +432,13 @@ export class EditorSession {
    * 같다. 성공이면 `result`, 거절이면 `error`, 내려간 세션·빈 묶음은 둘 다 null.
    */
   tryBatch(cmds: EditCmd[]): Promise<{ result: EditResult | null; error: BackendError | null }> {
-    if (this.closed || cmds.length === 0) return Promise.resolve({ result: null, error: null });
+    if (this.disposed || cmds.length === 0) return Promise.resolve({ result: null, error: null });
     return new Promise((resolve) => {
       this.endComposing();
       const i: Intent = { kind: 'batch', cmds, done: (result, error) => resolve({ result, error }) };
       this.silent.add(i);
       this.queue.push(i);
-      if (!this.disposed) this.refreshPreview();
+      this.refreshPreview();
       this.pump();
     });
   }
@@ -608,16 +590,11 @@ export class EditorSession {
    * `act`를 부른다. `act`가 넣은 의도(`caretAt`·`tryBatch` 따위)는 뒤에 온 의도보다 먼저, 넣은 차례대로 돈다(`act` 안에서
    * 그것들을 기다리면 안 된다: 이 일이 끝나야 돈다). `ready`가 실패하거나 세션이 내려가면 `act`는 부르지 않는다.
    * 이 일이 끝나면(버려져도) 풀린다.
-   *
-   * `keep`이면 문서를 고치는 일이다(붙여넣기): 앞선 조합을 끝맺고, 세션이 내려가도 버리지 않는다. 내려간 뒤에도 `ready`와
-   * `act`를 부르고(커서는 `spot`), `act`가 넣는 고침과 `keep`인 일을 받는다.
    */
-  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void, keep = false): Promise<void> {
-    if (this.closed) return Promise.resolve();
+  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     return new Promise((done) => {
-      if (keep) this.endComposing();
-      this.queue.push({ kind: 'turn', ready, act, keep, done });
-      if (keep && !this.disposed) this.refreshPreview();
+      this.queue.push({ kind: 'turn', ready, act, done });
       this.pump();
     });
   }
@@ -632,7 +609,7 @@ export class EditorSession {
 
   /** 줄이 비고 날고 있는 요청이 없을 때 풀린다. */
   idle(): Promise<void> {
-    if (!this.running && this.queue.size === 0) return Promise.resolve();
+    if (this.abandoned || (!this.running && this.queue.size === 0)) return Promise.resolve();
     return new Promise((r) => this.idleWaiters.push(r));
   }
 
@@ -655,6 +632,17 @@ export class EditorSession {
     this.markGone();
     track(this.docId, this.idle());
     this.pump();
+  }
+
+  /**
+   * 일이 멈춰 버려 문서 보기를 내릴 때: 줄에 남은 것을 버린다. 앞선 일이 끝나지 않았으니 뒤의 것이 들어갈 자리를 모르고, 멈춘
+   * 일이 늦게 이어져도 문서를 고치지 않는다. 멈춘 일이 끝나기를 기다리지 않는다(`drained`에도 넣지 않는다).
+   */
+  abandon(): void {
+    this.queue.clear();
+    this.abandoned = this.disposed = true;
+    this.markGone();
+    this.flushIdle();
   }
 
   /** 쪽 그림이 그려지면 불린다. 그 수정 번호까지 들어간 글은 미리 보이기에서 뺀다. */
@@ -1258,15 +1246,12 @@ export class EditorSession {
     if (i.kind === 'turn') {
       try {
         await this.leaveSlot();
-        if (this.disposed && !i.keep) return;
+        if (this.disposed) return;
         let ok = true;
-        const ready = i.ready(this.spot.caret?.pos ?? null);
-        await (i.keep ? ready : Promise.race([ready, this.gone])).catch(() => (ok = false));
-        if (!ok || (this.disposed && !i.keep)) return;
-        this.keeping = i.keep ?? false;
-        this.queue.front(() => i.act(this.spot.caret?.pos ?? null));
+        await Promise.race([i.ready(this.caret?.pos ?? null), this.gone]).catch(() => (ok = false));
+        if (!ok || this.disposed) return;
+        this.queue.front(() => i.act(this.caret?.pos ?? null));
       } finally {
-        this.keeping = false;
         i.done();
       }
       return;
@@ -1601,7 +1586,7 @@ export class EditorSession {
 
   /** `piece`: 넣은 글을 종이가 그려질 때까지 미리 보인다(선택을 지우지 않은 넣기만. 붙은 모양 명령은 글을 옮기지 않는다). */
   private async edit(cmds: EditCmd[], typed?: string, piece = cmds.length === 1): Promise<void> {
-    if (cmds.length === 0) return;
+    if (cmds.length === 0 || this.abandoned) return;
     const upto = this.markSeq;
     const r = await this.send(cmds);
     if (this.disposed) return;

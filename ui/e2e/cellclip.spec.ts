@@ -5,7 +5,7 @@
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test';
 import { join } from 'node:path';
 import { WEB_URL } from './env';
-import { cmd, docIdByName, docPictures, docTablesAll, editBox, expect, inspectFile, newDocCmd, notice, openDocs, openForEdit, pagePoint, paperSvg, pasteFiles, pillState, pngBytes, slowEdits, test, workCopy, type TableCellEntry, type TableEntry, type Theme } from './fixtures';
+import { cmd, docIdByName, docPictures, docTablesAll, editBox, expect, inspectFile, newDocCmd, notice, openDocs, openForEdit, pagePoint, paperSvg, paperText, pasteFiles, pillState, pngBytes, slowEdits, test, workCopy, type TableCellEntry, type TableEntry, type Theme } from './fixtures';
 
 type Cell = TableCellEntry & { start: unknown; end: unknown };
 interface Scene {
@@ -375,6 +375,50 @@ test('붙이고 곧바로 탭을 바꿔도 새 표와 칸이 끝까지 채워져
   const made = (await bodyTables(s)).find((x) => x.rows === 2 && x.cols === 2 && x.at.para > 0 && x.at.para < t.at.para + 2)!;
   await expect.poll(() => texts(s, made.at.para)).toEqual([['1뒤', '2'], ['3', '4']]);
   await expect.poll(async () => (await inspectFile(request, a)).paragraphs).toContain('1뒤');
+});
+
+test('글·Tab·붙이기를 하고 곧바로 다른 탭에 다녀와도 그대로 둔 것과 같다', async ({ page, request, context, theme }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+  const [a, b] = [await workCopy(request, 'tables.hwpx', 'clip-trip-a'), await workCopy(request, 'tables.hwpx', 'clip-trip-b')];
+  await openDocs(page, theme, [b, a], { effects: 'plain' });
+  const tab = (path: string) => page.getByRole('tab', { name: path.slice(path.lastIndexOf('/') + 1) });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  const scene = async (path: string): Promise<Scene> => ({ page, request, path, docId: await docIdByName(request, path.slice(path.lastIndexOf('/') + 1)) });
+  const [s, other] = [await scene(a), await scene(b)];
+  await tab(a).click();
+  await expect(tab(a)).toHaveAttribute('aria-selected', 'true');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  const was = await texts(s, 2);
+  await putClip(s, '1\t2', EXCEL([['1', '2']]));
+  await click(s, 2, 1, 0);
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.press('End');
+  await slowEdits(page, 300);
+  await page.keyboard.type('가');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Control+v');
+  await tab(b).click();
+  await expect(tab(b)).toHaveAttribute('aria-selected', 'true');
+  // 앞 문서의 보기는 숨어서 하던 일을 마친다: 보이지 않고, 초점은 보는 문서에 있다.
+  const hidden = page.locator('.scroller.hidden');
+  await expect(hidden).toHaveCount(1);
+  await expect(hidden).toBeHidden();
+  await expect(hidden).toHaveJSProperty('inert', true);
+  await expect(editBox(page)).toHaveCount(1);
+  await expect(editBox(page)).toBeFocused();
+  await shot(s, `clip-trip-away-${theme}`);
+  await page.keyboard.type('나');
+  await tab(a).click();
+  await expect(hidden).toHaveCount(1);
+  const want = was.map((r, i) => (i === 1 ? [`${r[0]}가`, '1', '2', ...r.slice(3)] : r));
+  await expect.poll(() => texts(s, 2)).toEqual(want);
+  await expect(hidden).toHaveCount(0);
+  // 돌아온 화면에도 새 글이 보이고, 이어서 치면 그 칸에 들어간다.
+  await expect.poll(() => paperText(page)).toContain(want[1].slice(0, 3).join(''));
+  await shot(s, `clip-trip-back-${theme}`);
+  // 다른 문서에는 거기서 친 글만 들어갔다.
+  expect(await texts(other, 2)).toEqual(was);
+  await expect.poll(async () => (await inspectFile(request, b)).paragraphs.some((p) => p.startsWith('나'))).toBe(true);
 });
 
 // 새 표는 한컴 새 표처럼 쪽에서 줄 단위로 나뉜다.

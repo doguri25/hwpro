@@ -33,7 +33,7 @@ export class PageSetupSession {
   private wanted: readonly number[] = [];
   private refreshed: Promise<unknown> = Promise.resolve();
   private next: Want | null = null;
-  private busy = false;
+  busy = false;
   /** 답이 늦어지고 있다(판의 알림 줄이 말한다). */
   slow = $state(false);
 
@@ -41,7 +41,8 @@ export class PageSetupSession {
     private backend: Pick<Backend, 'docPageSetup'>,
     private docId: DocId,
     private editor: Pick<EditorSession, 'revision' | 'tryBatch'>,
-    private say: (msg: string) => void,
+    /** 알린다. `done`은 못 한 일이 아닌 것(한 일, 기다리라는 말). */
+    private say: (msg: string, done?: boolean) => void,
     /** 거절의 오류(보기만으로 바뀌었을 수 있다: 위쪽이 탭 상태를 다시 묻는다). */
     private refused: (e: BackendError) => void = () => {},
   ) {}
@@ -135,7 +136,7 @@ export class PageSetupSession {
     // 판이 닫혀 있으면(여백 금을 끈 것) 알림으로 말한다.
     const timer = setTimeout(() => {
       this.slow = true;
-      if (!this.panel) this.say(PAGE_SETUP_TEXT.slow);
+      if (!this.panel) this.say(PAGE_SETUP_TEXT.slow, true);
     }, SLOW_MS);
     try {
       for (let w = this.next; w; w = this.next) {
@@ -163,6 +164,6 @@ export class PageSetupSession {
 
   private warnWide(section: number, was: number): void {
     const now = [...this.known.values()].find((s) => s.section === section && s.revision === this.editor.revision)?.wide ?? 0;
-    if (now > was) this.say(PAGE_SETUP_TEXT.wide(now));
+    if (now > was) this.say(PAGE_SETUP_TEXT.wide(now), true);
   }
 }
