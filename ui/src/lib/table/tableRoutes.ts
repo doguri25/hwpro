@@ -76,9 +76,10 @@ export function toolAnchorPart(tables: TableSession, table: TableRef, at: CellAt
 /**
  * 표 명령 하나를 혼자 보낸다. 거절이면 표 글귀(줄 하나뿐 표·좁아짐·부작용 따위)로 알리고, 표 글귀가 없는 거절(잠김 등)은
  * 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택을 받되(없으면 옛 선택을 버린다), 커서를 지키는 답(금 옮기기·줄 높이·
- * 같게·제목 줄)이면 칸 선택도 그대로 둔다. 보냈으면 true.
+ * 같게·제목 줄)이면 칸 선택도 그대로 둔다. 수정 번호가 그대로면 `say` 대신 바뀐 것이 없다고 알린다. 보냈으면 true.
  */
 export async function sendTable(host: TableHost, cmd: EditCmd, say: string | null, size: { rows?: number; cols?: number } = {}): Promise<boolean> {
+  const from = host.editor.revision;
   const out = await host.editor.tryBatch([cmd]);
   if (out.error) {
     const text = tableErrorText(out.error.code, { cmdKind: cmd.kind, ...size });
@@ -88,7 +89,8 @@ export async function sendTable(host: TableHost, cmd: EditCmd, say: string | nul
   }
   if (!out.result) return false;
   if (!out.result.keepCaret) host.tables.adopt(out.result.cells);
-  if (say) host.say(say, true);
+  const same = say === announceText.rowLowered ? announceText.rowKept : announceText.unchanged;
+  if (say) host.say(out.result.revision === from ? same : say, true);
   return true;
 }
 

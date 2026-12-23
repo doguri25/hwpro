@@ -85,6 +85,9 @@ export const announceText = {
   rowChanged: '줄 높이 바꿈',
   rowLowered: '줄 높이 바꿈. 글보다 낮아지지는 않습니다.',
   equal: { width: '칸 너비를 같게 함', height: '줄 높이를 같게 함' },
+  /** 이미 그런 모양이라 핵심부가 아무것도 고치지 않았다(수정 번호가 그대로다). */
+  unchanged: '바뀐 것이 없습니다.',
+  rowKept: '바뀐 것이 없습니다. 줄은 글보다 낮아지지 않습니다.',
   created: '표 넣음',
   deleted: '표 지움',
   selected: (rows: number, cols: number): string => `칸 ${rows}줄 ${cols}칸 고름`,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { BackendError } from '../backend';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
@@ -364,6 +364,16 @@ describe('table routes', () => {
     expect(said.at(-1)).toBe(announceText.rowLowered);
   });
 
+  test('a border that would move other lines says why, not an internal error', async () => {
+    const { host, fake, editor, said, rejected } = await setup();
+    const rev = editor.revision;
+    const edit = fake.docEdit.bind(fake);
+    fake.docEdit = (id, cmds) =>
+      cmds[0].kind === 'TableBorder' ? Promise.reject(new BackendError({ code: 'BAD_ARGS', message: '내부 오류입니다(코드: BAD_ARGS).' })) : edit(id, cmds);
+    expect(await runBar(host, '테두리', '없음')).toBe(false);
+    expect([said, rejected, editor.revision]).toEqual([[TABLE_TEXT.borderCrossed], [], rev]);
+  });
+
   test('a line dropped while an earlier edit is on its way is not sent to the shifted table', async () => {
     const { host, editor, tables, fake, refresh, t, box, said, edits } = await setup();
     const h = box(2, 0).h;
@@ -386,10 +396,12 @@ describe('table routes', () => {
   });
 
   test('a command with nothing to do keeps the chosen cells for the next one', async () => {
-    const { host, tables, t, edits } = await setup();
+    const { host, tables, t, edits, said } = await setup();
     const range = { top: 1, left: 0, bottom: 1, right: 2 };
     tables.adopt({ table: t.at, range });
-    for (const text of ['가운데', '가운데', '여백 3']) expect(await runBar(host, '칸', text)).toBe(true);
+    for (const text of ['위', '위', '여백 3']) expect(await runBar(host, '칸', text)).toBe(true);
+    // 두 번째는 바뀐 것이 없다고 말한다.
+    expect(said).toEqual([announceText.aligned.top, announceText.unchanged, announceText.padChanged]);
     expect(tables.selection?.range).toEqual(range);
     expect(edits().at(-1)).toMatchObject([{ kind: 'TablePad', range }]);
   });
