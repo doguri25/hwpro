@@ -1,5 +1,5 @@
 // 표 고치기(M3e): 표 도구로 줄·칸 넣기·지우기, 칸 끌어 고르기와 합치기(M)·나누기(S, /나누기 2x1), 세로 금 끌기와 되돌리기,
-// 배경·테두리, /표 3x4(본문·칸 안), /표지우기와 되돌리기, 한컴 글쇠, 칸 안 표, 잠긴 표, 되돌리기·다시 하기 뒤 저장. hwp·hwpx 둘 다.
+// 배경·테두리, 칸 맞춤·여백·제목 줄·선 종류, /표 3x4(본문·칸 안), /표지우기와 되돌리기, 한컴 글쇠, 칸 안 표, 잠긴 표, 되돌리기·다시 하기 뒤 저장. hwp·hwpx 둘 다.
 // 시험 문서 tables.*(testkit `table_fixture2`): 문단 0 = 구역 첫 문단 2×2 표("첫rc"), 문단 1 "표 앞 문단",
 // 문단 2 = 4×4 큰 표("칸rc", 세로 합친 칸 (1,0)–(2,0), 가로 합친 칸 (0,2)–(0,3), 칸 (3,3) 안에 2×2 표 "안rc"), 문단 3 "표 뒤 문단",
 // 문단 4 = 2×2 끝 표("끝rc"). tables-locked.*(`locked_table_fixture`): 문단 3 = 잠긴 2×2 표("잠rc"), 문단 5 = 열린 2×2 표("열rc").
@@ -258,6 +258,65 @@ for (const ext of ['hwp', 'hwpx']) {
     expect([now.rows, now.cols]).toEqual([4, 4]);
     await expect(pillState(page)).toHaveText('저장됨');
     expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
+  });
+
+  test(`${ext}: cell alignment, padding, title row and line style from the tool and the bar`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-look-${ext}`);
+    const main = () => all(request, s).then((l) => bodyTable(l, 2));
+    const before = await main();
+    // 칸 모양 줄: 지금 자리가 눌려 있고, 누르면 그 칸만 바뀐다.
+    await clickCell(page, before, 1, 0);
+    await toolBtn(page, '칸 모양').click();
+    await expect(toolBtn(page, '아래')).toHaveAttribute('aria-pressed', 'false');
+    await changes(request, s, () => toolBtn(page, '아래').click());
+    await expect(notice(page)).toHaveText('칸 아래로 맞춤');
+    // 배경·테두리처럼 명령 뒤에는 첫 줄로 돌아온다. 다시 열면 새 자리가 눌려 있다.
+    await toolBtn(page, '칸 모양').click();
+    await expect(toolBtn(page, '아래')).toHaveAttribute('aria-pressed', 'true');
+    // 여백은 막대로 이어진다. 값을 이어 적으면 칸이 커진다.
+    await toolBtn(page, '여백').click();
+    await expect(bar(page)).toBeFocused();
+    await expect(bar(page)).toHaveValue('/칸 여백 ');
+    await page.keyboard.type('5');
+    await changes(request, s, () => page.keyboard.press('Enter'));
+    await expect(notice(page)).toHaveText('칸 여백 바꿈');
+    await expect.poll(async () => cellOf(await main(), 1, 0).h).toBeGreaterThan(cellOf(before, 1, 0).h);
+    // 제목 줄을 정해도 커서는 있던 칸에 남아 이어 쓸 수 있다.
+    await clickCell(page, await main(), 1, 1);
+    await page.keyboard.press('End');
+    await changes(request, s, () => barCmd(page, '/제목 줄'));
+    await expect(notice(page)).toHaveText(/^제목 줄 정함/);
+    await editBox(page).focus();
+    await changes(request, s, () => page.keyboard.type('끝'));
+    await expect.poll(() => paperText(page)).toContain('칸11끝');
+    // 선 종류·굵기·색: 도구의 테두리 줄에서 막대로.
+    expect(await paintsColor(page, '#ff0000')).toBe(false);
+    await dragCells(page, await main(), [1, 1], [2, 2]);
+    await toolBtn(page, '테두리').click();
+    await toolBtn(page, '종류·굵기·색').click();
+    await expect(bar(page)).toHaveValue('/테두리 ');
+    await page.keyboard.type('점선 0.5 빨강');
+    await changes(request, s, () => page.keyboard.press('Enter'));
+    await expect(notice(page)).toHaveText('테두리 바꿈');
+    await expect.poll(() => paintsColor(page, '#ff0000')).toBe(true);
+    if (process.env.TABLE_SHOT) await page.screenshot({ path: `${process.env.TABLE_SHOT}-${ext}.png` });
+    // 모르는 굵기는 까닭을 말하고 문서는 그대로다.
+    const rev = await revision(request, s);
+    await barCmd(page, '/테두리 0.35');
+    await expect(notice(page)).toHaveText(/^테두리 굵기는 0\.1·/);
+    expect(await revision(request, s)).toBe(rev);
+    // 모두 되돌리면 처음 표고, 다시 하면 고친 표다. 저장해 다시 열어도 같다.
+    const looks = (t: TableEntry) => ({ ...shape(t), heights: t.cells.map((c) => Math.round(c.h)) });
+    const now = looks(await main());
+    await editBox(page).focus();
+    for (let i = 0; i < 5; i++) await changes(request, s, () => page.keyboard.press('Control+z'));
+    await expect.poll(() => paintsColor(page, '#ff0000')).toBe(false);
+    expect(looks(await main())).toEqual(looks(before));
+    for (let i = 0; i < 5; i++) await changes(request, s, () => page.keyboard.press('Control+y'));
+    await expect.poll(() => paintsColor(page, '#ff0000')).toBe(true);
+    expect(looks(await main())).toEqual(now);
+    await expect(pillState(page)).toHaveText('저장됨');
+    expect(looks(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
   });
 
   test(`${ext}: /표 3x4 in body and in cell`, async ({ page, request, theme }) => {
