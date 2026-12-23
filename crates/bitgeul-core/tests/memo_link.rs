@@ -66,6 +66,41 @@ fn memos_come_in_order_with_their_place() {
     }
 }
 
+fn para<'a>(e: &'a DocEngine, at: &TextPos) -> &'a rhwp::model::paragraph::Paragraph {
+    let host = &e.core_for_test().document().sections[0].paragraphs[at.para as usize];
+    let Some(step) = at.cell.first() else { return host };
+    let rhwp::model::control::Control::Table(t) = &host.controls[step.control as usize] else { panic!("표") };
+    &t.cells[step.cell as usize].paragraphs[step.para as usize]
+}
+
+/// 링크와 메모 안에서 문단을 나누고 줄을 나눠도 되돌리면 받은 파일이다.
+#[test]
+fn splitting_inside_a_link_or_memo_is_undone() {
+    let mut bad = Vec::new();
+    for hwpx in [false, true] {
+        let o = memo_link_fixture(hwpx);
+        for head in [body(3, 0), body(0, 0), cell(1, 0), cell(3, 0)] {
+            let n = para(&open(&o), &head).text.chars().count() as u32;
+            for k in 0..=n {
+                for brk in [false, true] {
+                    let mut e = open(&o);
+                    let at = TextPos { offset: k, ..head.clone() };
+                    let cmd = if brk { EditCmd::InsertText { at: at.clone(), text: "\n".into() } } else { EditCmd::SplitParagraph { at: at.clone() } };
+                    if e.apply(&[cmd], 0).is_err() {
+                        bad.push(format!("거절 hwpx={hwpx} {head:?} {k} {brk}"));
+                        continue;
+                    }
+                    e.undo(0).unwrap();
+                    if save(&mut e) != o {
+                        bad.push(format!("다름 hwpx={hwpx} {head:?} {k} {brk}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 #[test]
 fn a_document_without_memos_says_none() {
     let mut e = open(&edit_fixture(EditFixture::Table));

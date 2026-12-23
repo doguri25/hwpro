@@ -213,6 +213,20 @@ pub(crate) struct ParasSave {
     paras: Vec<Paragraph>,
 }
 
+/// 되살릴 문단들(`fresh`)의 표를 지금 문단들(`live`)의 것으로 바꾼다. 표는 rhwp가 상자 주소로 기억하는 것이 있어 지금 상자에 값만 넣는다.
+/// 글 명령은 표를 지우거나 차례를 바꾸지 않는다.
+pub(crate) fn keep_tables(live: Vec<Paragraph>, fresh: &mut [Paragraph]) {
+    let mut old = live.into_iter().flat_map(|p| p.controls).filter_map(|c| if let Control::Table(t) = c { Some(t) } else { None });
+    for c in fresh.iter_mut().flat_map(|p| &mut p.controls) {
+        if let Control::Table(saved) = c {
+            if let Some(mut kept) = old.next() {
+                format::put_table(&mut kept, saved);
+                *saved = kept;
+            }
+        }
+    }
+}
+
 impl std::fmt::Debug for ParasSave {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ParasSave").field("at", &self.at).field("paras", &self.paras.len()).finish()
@@ -256,19 +270,7 @@ impl ParasSave {
     pub(crate) fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
         let live = paras_mut(core, &self.at)?;
         let mut fresh = self.paras.clone();
-        // 표는 rhwp가 상자 주소로 기억하는 것이 있어 지금 상자에 값만 넣는다. 글 명령은 표를 지우거나 차례를 바꾸지 않는다.
-        let tables = |ps: Vec<Paragraph>| {
-            ps.into_iter().flat_map(|p| p.controls).filter_map(|c| if let Control::Table(t) = c { Some(t) } else { None })
-        };
-        let mut old = tables(std::mem::take(live));
-        for c in fresh.iter_mut().flat_map(|p| &mut p.controls) {
-            if let Control::Table(saved) = c {
-                if let Some(mut kept) = old.next() {
-                    format::put_table(&mut kept, saved);
-                    *saved = kept;
-                }
-            }
-        }
+        keep_tables(std::mem::take(live), &mut fresh);
         *live = fresh;
         let s = self.at.section as usize;
         core.document_mut().sections[s].raw_stream = None;

@@ -31,6 +31,25 @@ pub(crate) struct Look {
     tabs: Vec<[u16; 7]>,
     /// 빈칸 표기: 표시 비트, 보통 글자인 고정폭 빈칸의 자리, 제어 문자인 묶음 빈칸의 자리.
     blanks: (u32, Vec<usize>, Option<Vec<usize>>),
+    /// 필드(링크·메모·누름틀) 안에서 나눈 문단이면 그 문단째([`look_to_split`]).
+    whole: Option<Whole>,
+}
+
+/// 나누기 전 문단의 사본.
+#[derive(Clone)]
+struct Whole(Box<Paragraph>);
+
+impl std::fmt::Debug for Whole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Whole")
+    }
+}
+
+impl PartialEq for Whole {
+    fn eq(&self, o: &Self) -> bool {
+        // rhwp `Paragraph`는 `PartialEq`가 없다. 시험 보기에만 쓰이므로 `Debug` 글로 견준다(`zone_edit::ParasSave`와 같다).
+        format!("{:?}", self.0) == format!("{:?}", o.0)
+    }
 }
 
 /// 문단 표시 비트 가운데 글자를 어떤 꼴로 저장할지 정하는 것: 24는 숨은 하이픈(U+00AD), 30은 묶음 빈칸(U+00A0), 31은 고정폭
@@ -52,6 +71,13 @@ fn refs(runs: &[(u32, u32)]) -> Vec<CharShapeRef> {
 
 /// 나눈 것을 다시 합친 문단 `at`을 나누기 전으로 되돌려 놓는다. 글자 모양 구간은 글자 자리와 상관없이 되살린다.
 pub(crate) fn put_joined(core: &mut DocumentCore, at: &TextPos, look: &Look) -> Result<(), EngineError> {
+    if let Some(Whole(p)) = &look.whole {
+        let live = paragraph_mut(core, at)?;
+        let mut fresh = [Paragraph::clone(p)];
+        zone_edit::keep_tables(vec![std::mem::take(live)], &mut fresh);
+        [*live] = fresh;
+        return core.refresh_section_native(at.section as usize).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"));
+    }
     paragraph_mut(core, at)?.char_shapes = refs(&look.runs);
     put_looks(core, at, std::slice::from_ref(look))
 }
@@ -85,7 +111,7 @@ pub(crate) fn looks_of(paras: &[Paragraph], first: u32) -> Vec<Look> {
 }
 
 /// `para`번 문단 하나의 [`Look`].
-pub(crate) fn look_of(p: &Paragraph, para: u32) -> Look {
+fn look_of(p: &Paragraph, para: u32) -> Look {
     Look {
         para,
         offsets: p.char_offsets.clone(),
@@ -94,7 +120,15 @@ pub(crate) fn look_of(p: &Paragraph, para: u32) -> Look {
         pens: p.markpen_marks.clone(),
         tabs: p.tab_extended.clone(),
         blanks: (p.control_mask & SPACE_MARKS, p.literal_figure_spaces.clone(), p.nb_space_control_indices.clone()),
+        whole: None,
     }
+}
+
+/// `offset`에서 나누기 전 문단의 [`Look`]. 필드 안에서 나누면 rhwp는 필드의 끝을 나눈 자리에 두고, 다시 합쳐도 원래 자리로 돌려놓지
+/// 않는다(되돌린 링크가 짧아지고 저장본이 받은 바이트와 달라진다). 그런 문단은 통째로 잡아 둔다.
+pub(crate) fn look_to_split(p: &Paragraph, para: u32, offset: u32) -> Look {
+    let inside = p.field_ranges.iter().any(|f| f.start_char_idx < offset as usize && (offset as usize) < f.end_char_idx);
+    Look { whole: inside.then(|| Whole(Box::new(p.clone()))), ..look_of(p, para) }
 }
 
 fn tags_of(p: &Paragraph) -> Vec<(u32, u32, u32)> {

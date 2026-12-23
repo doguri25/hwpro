@@ -20,7 +20,7 @@ use super::cell;
 use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
-use super::look::{keeping_space_marks, look_of, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
+use super::look::{keeping_space_marks, look_to_split, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
 use super::marks;
 use super::note_make;
 use super::picture;
@@ -556,7 +556,7 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
             })
         }
         EditCmd::SplitParagraph { at: p } => {
-            let look = look_of(&core.document().sections[s(p)].paragraphs[p.para as usize], p.para);
+            let look = look_to_split(&core.document().sections[s(p)].paragraphs[p.para as usize], p.para, p.offset);
             touch(core, journal, p.section)?;
             split_body(core, p, EndKeep::Inline, None).map_err(rhwp_err("나누기"))?;
             journal.split(p.section, p.para);

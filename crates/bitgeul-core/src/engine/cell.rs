@@ -205,7 +205,7 @@ pub(crate) fn exec(
         }
         EditCmd::ReplaceRange { start, end, text, .. } => exec_replace(core, journal, start, end, text),
         EditCmd::SplitParagraph { at: p } => {
-            let look = look::look_of(cell_paragraph(core, p)?, cell_para_of(p));
+            let look = look::look_to_split(cell_paragraph(core, p)?, cell_para_of(p), p.offset);
             touch(core, journal, p)?;
             split_cell(core, p, EndKeep::Inline, None, "칸 나누기")?;
             journal.cell_split(p);
