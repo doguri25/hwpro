@@ -668,6 +668,29 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     expect(fake.calls.filter((c) => c.name === 'doc_move' || c.name === 'doc_hit').length).toBeLessThanOrEqual(1);
   });
 
+  test('제 차례의 일은 keep일 때만 끝까지 하고, 그 일이 넣는 고침은 뒤에 친 글보다 앞선다', async () => {
+    const { fake, id, s } = setup(['ab'], 20, () => 0);
+    const seen: string[] = [];
+    s.dispatch({ kind: 'type', text: 'x' });
+    void s.inTurn(async () => {}, () => seen.push('버림'));
+    void s.inTurn(
+      () => new Promise((r) => setTimeout(r, 30)),
+      (here) => {
+        seen.push(`${here?.offset} ${s.spot.caret?.pos.offset}`);
+        s.dispatch({ kind: 'type', text: 'y' });
+      },
+      true,
+    );
+    s.dispatch({ kind: 'type', text: 'z' });
+    s.dispose();
+    expect(s.left).toBe(true);
+    // 그 일이 넣는 것이 아니면 내려간 뒤에는 받지 않는다.
+    s.dispatch({ kind: 'type', text: '늦음' });
+    await drained(id);
+    expect(seen).toEqual(['1 1']);
+    expect(fake.textOf(id)).toEqual(['xyzab']);
+  });
+
   test('조합 중 dispose: 조합 글이 한 번 확정으로 들어간다(빠른 문서)', async () => {
     const { fake, id, s } = setup(['ab'], 0);
     s.dispatch({ kind: 'compose', text: '하' });

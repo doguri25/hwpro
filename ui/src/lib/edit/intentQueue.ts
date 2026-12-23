@@ -37,9 +37,10 @@ export type Intent =
   | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); done: () => void }
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
-   * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. 끝나면(버려져도) `done`.
+   * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. 끝나면(버려져도) `done`. `keep`이면 세션이
+   * 내려가도 버리지 않는다.
    */
-  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; done: () => void }
+  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; keep?: boolean; done: () => void }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
@@ -140,6 +141,16 @@ export class IntentQueue {
     } finally {
       this.frontAt = -1;
     }
+  }
+
+  /** 지금 넣는 의도가 줄 맨 앞에 서는가(제 차례의 일 안이다). */
+  get fronting(): boolean {
+    return this.frontAt >= 0;
+  }
+
+  /** 아직 돌지 않은 조합이 줄에 있는가. */
+  get composes(): boolean {
+    return this.items.some((i) => i.kind === 'compose' && i.text !== '');
   }
 
   /** 날던 요청이 끝났다. */

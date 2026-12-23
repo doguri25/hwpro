@@ -5,7 +5,7 @@
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test';
 import { join } from 'node:path';
 import { WEB_URL } from './env';
-import { cmd, docIdByName, docTablesAll, expect, inspectFile, notice, openForEdit, pagePoint, pillState, test, workCopy, type TableCellEntry, type TableEntry, type Theme } from './fixtures';
+import { cmd, docIdByName, docPictures, docTablesAll, editBox, expect, inspectFile, newDocCmd, notice, openDocs, openForEdit, pagePoint, paperSvg, pasteFiles, pillState, pngBytes, slowEdits, test, workCopy, type TableCellEntry, type TableEntry, type Theme } from './fixtures';
 
 type Cell = TableCellEntry & { start: unknown; end: unknown };
 interface Scene {
@@ -53,6 +53,11 @@ async function point(s: Scene, para: number, row: number, col: number): Promise<
   return pagePoint(s.page, { x: c.x + c.w / 2, y: c.y + c.h / 2 }, t.page);
 }
 const tool = (s: Scene) => s.page.getByRole('toolbar', { name: '표 도구' });
+/** F5로 커서 칸을 고른다. 골라지기 전에 누른 화살표는 커서를 옮기므로 기다린다. */
+async function pick(s: Scene): Promise<void> {
+  await s.page.keyboard.press('F5');
+  await expect(s.page.getByTestId('table-cell-sel')).toHaveCount(1);
+}
 async function click(s: Scene, para: number, row: number, col: number): Promise<void> {
   await expect(async () => {
     const p = await point(s, para, row, col);
@@ -114,7 +119,7 @@ for (const ext of ['hwp', 'hwpx']) {
 
   test(`${ext}: 엑셀에서 온 글을 칸마다 나누고, 표 밖은 알린다. 본문에서는 새 표가 된다`, async ({ page, request, context, theme }) => {
     const s = await setup(page, request, context, theme, `tables.${ext}`, `clip-excel-${ext}`);
-    const rows = [['품목', '수량', '값'], ['사과', '3', '1,000']];
+    const rows = [['품목', '수량', '값'], ['사과', '3<br>상자', '1,000']];
     await putClip(s, '품목\t수량\t값\r\n사과\t"3\n상자"\t1,000\r\n', EXCEL(rows));
     await click(s, 4, 0, 0);
     await page.keyboard.press('Control+v');
@@ -237,4 +242,155 @@ test('odt: 칸에는 나눠 넣고, 본문에서는 표 대신 글로 넣는다'
   await page.keyboard.press('Control+v');
   await expect(notice(page)).toHaveText('여기에는 표를 넣을 수 없어 글로 넣었습니다.');
   expect(await bodyTables(s)).toHaveLength(1);
+});
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 안에 표나 그림이 든 칸은 잘라내거나 덮어써도 남고 알린다. 글이 같은 칸은 그대로다`, async ({ page, request, context, theme }) => {
+    const s = await setup(page, request, context, theme, `tables.${ext}`, `clip-inner-${ext}`);
+    const count = async () => (await docTablesAll(request, s.docId)).tables.length;
+    const [tables, before] = [await count(), await texts(s, 2)];
+    // 칸 (3,3)에는 글과 2×2 표가 들었다. 가운데를 누르면 안쪽 표라 옆 칸에서 옮겨 간다.
+    await click(s, 2, 3, 2);
+    await pick(s);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(400);
+    await page.keyboard.press('Control+x');
+    await expect(notice(page)).toHaveText('안에 표나 그림이 든 1칸은 지우지 않았습니다.');
+    await shot(s, `clip-inner-${ext}`);
+    expect(await texts(s, 2)).toEqual(before);
+    expect(await count()).toBe(tables);
+    // 두 칸을 복사해 제자리에 붙이면 문서가 그대로다.
+    const { revision } = await docTablesAll(request, s.docId);
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.waitForTimeout(400);
+    await page.keyboard.press('Control+c');
+    await page.keyboard.press('Control+v');
+    await page.waitForTimeout(400);
+    expect((await docTablesAll(request, s.docId)).revision).toBe(revision);
+    // 다른 값이면 안에 표가 든 칸만 두고 넣는다.
+    await putClip(s, '1\t2', EXCEL([['1', '2']]));
+    await page.keyboard.press('Control+v');
+    await expect(notice(page)).toHaveText('안에 표나 그림이 든 1칸은 넣지 않았습니다.');
+    await expect.poll(async () => (await texts(s, 2))[3]).toEqual([...before[3].slice(0, -2), '1', before[3][before[3].length - 1]]);
+    expect(await count()).toBe(tables);
+  });
+}
+
+test('글 가운데의 그림은 칸째 두고, 칸 맨 앞의 그림은 남기고 글만 바꾼다', async ({ page, request, context, theme }) => {
+  const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-picture');
+  const png = { name: 'p.png', mimeType: 'image/png', buffer: pngBytes(12, 12) };
+  const pictures = async () => (await docPictures(request, s.docId)).length;
+  const n = await pictures();
+  // (0,0)은 글 가운데, (0,1)은 글 맨 앞에 그림을 넣는다.
+  for (const [col, keys] of [[0, ['Home', 'ArrowRight']], [1, ['Home']]] as const) {
+    await click(s, 4, 0, col);
+    for (const k of keys) await page.keyboard.press(k);
+    await pasteFiles(page, [png]);
+    await expect.poll(pictures).toBe(n + col + 1);
+    await page.keyboard.press('Escape');
+  }
+  const before = await texts(s, 4);
+  await click(s, 4, 1, 0);
+  await pick(s);
+  await page.keyboard.press('ArrowUp');
+  await putClip(s, '1\t2', EXCEL([['1', '2']]));
+  await page.keyboard.press('Control+v');
+  await expect(notice(page)).toHaveText('안에 표나 그림이 든 1칸은 넣지 않았습니다.');
+  await expect.poll(async () => (await texts(s, 4))[0]).toEqual([before[0][0], '2']);
+  expect(await pictures()).toBe(n + 2);
+  await shot(s, 'clip-picture');
+});
+
+test('웹 쪽에서 복사한 표(합친 칸, 빈 첫 칸, 칸 안의 두 줄)도 값이 제 칸에 간다. 합친 칸 하나는 한 칸이다', async ({ page, request, context, theme }) => {
+  const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-web');
+  const web = await context.newPage();
+  await web.setContent('<table><tr><th></th><th>1월</th></tr><tr><td rowspan="2">매출</td><td>10<br>20</td></tr><tr><td>30</td></tr></table>');
+  await web.keyboard.press('Control+a');
+  await web.keyboard.press('Control+c');
+  await web.close();
+  await page.bringToFront();
+  const before = await texts(s, 2);
+  await click(s, 2, 0, 1);
+  await page.keyboard.press('Control+v');
+  // 큰 표의 (1,1)~(2,2)에 합친 칸이 없다: 줄마다 두 칸씩만 바뀐다.
+  await expect.poll(async () => (await texts(s, 2))[1].slice(1, 3)).toEqual(['매출', '10\n20']);
+  const after = await texts(s, 2);
+  expect(after[0].slice(0, 3)).toEqual([before[0][0], '', '1월']);
+  expect(after[2].slice(-3, -1)).toEqual(['', '30']);
+  expect(after[3]).toEqual(before[3]);
+  await shot(s, 'clip-web');
+  // 붙인 뒤 Tab은 다음 칸이고, 초점은 편집면에 남는다.
+  await page.keyboard.press('Tab');
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('탭');
+  await expect.poll(async () => (await texts(s, 2))[0][2]).toBe('탭1월');
+  // 세로로 합친 (1,0)-(2,0) 하나를 복사해 작은 표에 붙이면 그 칸만 바뀐다.
+  await click(s, 2, 1, 0);
+  await pick(s);
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Control+c');
+  const small = await texts(s, 4);
+  await click(s, 4, 0, 0);
+  await page.keyboard.press('Control+v');
+  await expect.poll(async () => (await texts(s, 4))[0][0]).toContain(after[1][0]);
+  expect((await texts(s, 4)).flat().slice(1)).toEqual(small.flat().slice(1));
+});
+
+test('엑셀의 한 열을 메뉴로 붙여도 고른 한 열에 나뉜다', async ({ page, request, context, theme }) => {
+  const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-column');
+  const before = await texts(s, 4);
+  await putClip(s, '10\r\n20\r\n', EXCEL([['10'], ['20']]));
+  await drag(s, 4, [0, 1], [1, 1]);
+  const p = await point(s, 4, 1, 1);
+  await page.mouse.click(p.x, p.y, { button: 'right' });
+  await page.getByRole('toolbar', { name: '편집 메뉴' }).getByRole('button', { name: '붙여넣기', exact: true }).click();
+  await expect.poll(() => texts(s, 4)).toEqual([[before[0][0], '10'], [before[1][0], '20']]);
+});
+
+test('붙이고 곧바로 탭을 바꿔도 새 표와 칸이 끝까지 채워져 저장된다', async ({ page, request, context, theme }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+  const [a, b] = [await workCopy(request, 'tables.hwpx', 'clip-tab-a'), await workCopy(request, 'four-pages.hwp', 'clip-tab-b')];
+  await openDocs(page, theme, [b, a], { effects: 'plain' });
+  const tab = (path: string) => page.getByRole('tab', { name: path.slice(path.lastIndexOf('/') + 1) });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await tab(a).click();
+  await expect(tab(a)).toHaveAttribute('aria-selected', 'true');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  await expect(editBox(page)).toBeAttached();
+  const s: Scene = { page, request, path: a, docId: await docIdByName(request, a.slice(a.lastIndexOf('/') + 1)) };
+  const n = (await bodyTables(s)).length;
+  await putClip(s, '1\t2\n3\t4', EXCEL([['1', '2'], ['3', '4']]));
+  const t = await tableAt(s, 2);
+  const p = await pagePoint(page, { x: t.x + 300, y: t.y - 12 }, t.page);
+  await page.mouse.click(p.x, p.y);
+  await expect(editBox(page)).toBeFocused();
+  // 고침을 늦춰, 만들기와 채우기가 모두 도는 동안 탭을 바꾸게 한다.
+  await slowEdits(page, 300);
+  await page.keyboard.type('앞');
+  await page.keyboard.press('Control+v');
+  await page.keyboard.type('뒤');
+  await tab(b).click();
+  await expect(tab(b)).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => (await bodyTables(s)).length).toBe(n + 1);
+  const made = (await bodyTables(s)).find((x) => x.rows === 2 && x.cols === 2 && x.at.para > 0 && x.at.para < t.at.para + 2)!;
+  await expect.poll(() => texts(s, made.at.para)).toEqual([['1뒤', '2'], ['3', '4']]);
+  await expect.poll(async () => (await inspectFile(request, a)).paragraphs).toContain('1뒤');
+});
+
+// 핵심부의 새 표가 쪽에서 나뉘게 된 뒤에 켠다: 지금은 긴 새 표가 한 쪽에만 놓여 아랫줄이 종이 밖으로 나간다.
+test.skip('한 쪽보다 긴 묶음을 본문에 붙이면 새 표의 모든 칸이 종이 안에 놓인다', async ({ page, request, context, theme }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+  await newDocCmd(request, 'hwpx');
+  await page.goto(`/?theme=${theme}&effects=plain`);
+  await expect(editBox(page)).toBeAttached();
+  const s: Scene = { page, request, path: '', docId: await docIdByName(request, '새 문서 1') };
+  const rows = Array.from({ length: 100 }, (_, i) => [`${i + 1}`, '가', '나']);
+  await putClip(s, rows.map((r) => r.join('\t')).join('\r\n'), EXCEL(rows));
+  await editBox(page).focus();
+  await page.keyboard.press('Control+v');
+  await expect.poll(async () => (await docTablesAll(request, s.docId)).tables.flatMap((t) => t.cells).length).toBe(300);
+  const { pages } = await cmd<{ pages: { height: number }[] }>(request, 'doc_pages', { docId: s.docId });
+  const parts = (await docTablesAll(request, s.docId)).tables;
+  for (const t of parts) for (const c of t.cells) expect(c.y + c.h).toBeLessThanOrEqual(pages[t.page].height);
+  expect(new Set(parts.map((t) => t.page)).size).toBeGreaterThan(1);
 });

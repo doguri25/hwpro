@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import type { BackendError } from '../backend';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
-import { EditorSession } from '../edit/editor.svelte';
-import type { CellRange, DocTables, EditCmd, TextPos } from '../protocol';
+import { drained, EditorSession } from '../edit/editor.svelte';
+import type { CellRange, DocTables, EditCmd, PicItem, TextPos } from '../protocol';
 import { CellClipboard, FILL_MAX, noteCopy } from './cellClipboard';
 import { cellAt } from './grid';
 import { tableKey, type TableHost } from './tableRoutes';
@@ -197,7 +197,227 @@ describe('칸 붙여넣기', () => {
   });
 });
 
+describe('붙인 값이 닿는 곳만 바뀐다', () => {
+  test('칸 안에 줄이 둘인 웹 표를 붙여도 아랫줄 칸은 그대로다', async () => {
+    const s = await setup();
+    s.select(at(1, 0));
+    await s.paste('가\n나\t다', '<table><tr><td>가<br>나</td><td>다</td></tr></table>');
+    expect(s.texts()).toEqual([['합침', 'C'], ['가\n나', '다', 'F'], ['G', 'H', 'I']]);
+  });
+
+  test('들여쓴 문장은 커서 자리에 글로 들어가고 옆 칸은 그대로다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(s.box(1, 0).start);
+    await s.paste('\t들여쓴 문장', '<p>들여쓴 문장</p>');
+    expect(s.texts()[1]).toEqual(['\t들여쓴 문장D', 'E', 'F']);
+  });
+
+  test('글이 같은 칸은 건드리지 않는다(모양과 안의 것이 남는다). 모두 같으면 보내지 않는다', async () => {
+    const s = await setup();
+    s.select(at(1, 0, 1, 2));
+    await s.paste('D\tE\tF');
+    expect(s.edits()).toEqual([]);
+    expect(s.tables.selection?.range).toEqual(at(1, 0, 1, 2));
+    await s.paste('D\t새\tF');
+    expect(s.texts()[1]).toEqual(['D', '새', 'F']);
+    expect(s.edits()).toHaveLength(1);
+    expect(new Set(s.edits()[0].map((c) => JSON.stringify('from' in c ? c.from.cell : 'at' in c ? (c.at as TextPos).cell : null)))).toEqual(new Set([JSON.stringify(s.box(1, 1).start.cell)]));
+  });
+
+  test('글이 같은 칸은 잠겨 있어도 잠긴 칸으로 세지 않는다', async () => {
+    const s = await setup({ lock: [2, 4] });
+    s.select(at(1, 0));
+    await s.paste('1\tE\t3');
+    expect(s.texts()[1]).toEqual(['1', 'E', '3']);
+    expect(s.said).toEqual([]);
+  });
+
+  /** 둘째 문단(번호 1)의 2×2 표 가운데 (1,1) 칸에 2×2 표가 든 문서. `words`면 그 칸에 글도 넣는다. */
+  async function nested(words: boolean) {
+    const s = await setup();
+    const docId = s.fake.addNestedTableSample('n.hwp').docId;
+    let tables: TableSession;
+    const editor: EditorSession = new EditorSession(s.fake, docId, () => tables.want([0], editor.revision));
+    tables = new TableSession(s.fake, docId);
+    tables.want([0], editor.revision);
+    await wait();
+    const ref = tables.items.get(0)!.find((t) => t.at.cell.length === 0)!.at;
+    const clip = new CellClipboard({ ...s.host, editor, tables }, s.fake, docId);
+    const box = (r: number, c: number) => cellAt(tables.grid(ref)!, r, c)!;
+    if (words) {
+      const start = box(1, 1).start;
+      const para = (n: number): TextPos => ({ ...start, cell: [{ ...start.cell[0], para: n }] });
+      await editor.applyBatch([
+        { kind: 'InsertText', at: start, text: '예산 내역' },
+        { kind: 'SplitParagraph', at: { ...start, offset: 5 } },
+        { kind: 'SplitParagraph', at: para(1) },
+        { kind: 'InsertText', at: para(2), text: '비고' },
+      ]);
+      await wait(20);
+    }
+    const before = s.edits().length;
+    return { ...s, docId, editor, tables, clip, ref, box, sent: () => s.edits().slice(before).flat() };
+  }
+
+  test('안에 표가 든 칸은 잘라내도 지우지 않고 알린다', async () => {
+    const n = await nested(false);
+    n.tables.adopt({ table: n.ref, range: at(1, 0, 1, 1) });
+    n.clip.watch();
+    await wait(120);
+    const store: Record<string, string> = {};
+    expect(n.clip.copyNow({ setData: (t: string, v: string) => (store[t] = v) } as unknown as DataTransfer, true)).toBe(true);
+    await n.editor.idle();
+    expect(n.sent()).toEqual([{ kind: 'DeleteRange', from: n.box(1, 0).start, to: { ...n.box(1, 0).start, offset: 1 } }]);
+    expect(n.said).toEqual(['안에 표나 그림이 든 1칸은 지우지 않았습니다.']);
+  });
+
+  test('안에 표가 든 칸은 메뉴로 잘라내거나 덮어써도 그대로 두고 알린다', async () => {
+    const n = await nested(true);
+    n.tables.adopt({ table: n.ref, range: at(1, 1) });
+    let wrote = '';
+    await n.clip.copyLater(true, async (t) => void (wrote = t)).done;
+    await wait(20);
+    expect(wrote).toBe('"예산 내역\n\n비고"');
+    expect(n.sent()).toEqual([]);
+    expect(n.said).toEqual(['안에 표나 그림이 든 1칸은 지우지 않았습니다.']);
+    n.tables.adopt({ table: n.ref, range: at(1, 0, 1, 1) });
+    n.clip.paste({ text: '100\t200', html: '' });
+    await n.editor.idle();
+    expect(n.fake.tableState(n.docId, n.ref).cells.map((c) => c.text)).toEqual(['가', '나', '100', '예산 내역\n\n비고']);
+    expect(n.said[1]).toBe('안에 표나 그림이 든 1칸은 넣지 않았습니다.');
+  });
+
+  test('글 가운데에 그림이 든 칸도 그대로 둔다. 칸 맨 앞의 그림은 핵심부가 지키므로 글만 바꾼다', async () => {
+    const s = await setup();
+    await s.editor.applyBatch([{ kind: 'InsertText', at: { ...s.box(1, 1).start, offset: 1 }, text: '현장' }]);
+    await s.settle();
+    const pic = (anchor: TextPos) => ({ at: { section: 0, para: 1, cell: anchor.cell, control: 0 }, anchor, page: 0 }) as unknown as PicItem;
+    s.fake.docPictures = async (docId, pages) => ({
+      docId, revision: s.editor.revision,
+      pages: pages.map((page) => ({ page, pictures: page === 0 ? [pic(s.box(1, 0).start), pic({ ...s.box(1, 1).start, offset: 1 })] : [] })),
+    });
+    s.select(at(1, 0));
+    await s.paste('1\t2\t3');
+    expect(s.texts()[1]).toEqual(['1', 'E현장', '3']);
+    expect(s.said).toEqual(['안에 표나 그림이 든 1칸은 넣지 않았습니다.']);
+    s.select(at(1, 0, 1, 2));
+    await s.clip.copyLater(true, async () => {}).done;
+    await s.settle();
+    expect(s.texts()[1]).toEqual(['', 'E현장', '']);
+    expect(s.said[1]).toBe('안에 표나 그림이 든 1칸은 지우지 않았습니다.');
+  });
+});
+
+describe('붙이는 동안 탭을 바꾼다(세션이 내려간다)', () => {
+  test('새 표를 만드는 중이면 채우기까지 마친다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    s.fake.setLatency(20);
+    s.clip.paste({ text: '1\t2\n3\t4', html: '' });
+    await wait(5);
+    s.tables.clear();
+    s.editor.dispose();
+    await drained(s.docId);
+    expect(s.texts(1)).toEqual([['1', '2'], ['3', '4']]);
+    expect(s.tables.selection).toBeNull();
+  });
+
+  test('고른 칸에 넣는 일도, 막 붙이기 시작했어도 마친다. 그 뒤에는 알리지 않는다', async () => {
+    const s = await setup();
+    s.select(at(1, 1));
+    s.fake.setLatency(20);
+    s.clip.paste({ text: '1\t2\t3', html: '' });
+    s.tables.clear();
+    s.editor.dispose();
+    await drained(s.docId);
+    expect(s.texts()[1]).toEqual(['D', '1', '2']);
+    expect(s.said).toEqual([]);
+  });
+
+  test('치는 중에 붙인 여느 글과 그 뒤에 친 글도 차례대로 남는다(본문, 칸)', async () => {
+    const s = await setup();
+    s.fake.setLatency(10);
+    const go = async (text: string) => {
+      s.editor.dispatch({ kind: 'type', text: '가' });
+      if (!s.clip.paste({ text, html: '' })) s.editor.dispatch({ kind: 'paste', text });
+      s.editor.dispatch({ kind: 'type', text: '나' });
+    };
+    await go('보통 글');
+    s.editor.dispose();
+    await drained(s.docId);
+    expect(s.texts()[1]).toEqual(['D', '가보통 글나E', 'F']);
+
+    const b = await setup();
+    await b.editor.caretAt(body(6));
+    b.fake.setLatency(20);
+    b.editor.dispatch({ kind: 'type', text: '가' });
+    b.clip.paste({ text: '붙인 글', html: '' });
+    b.editor.dispose();
+    await drained(b.docId);
+    expect(b.fake.textOf(b.docId)[6]).toBe('가붙인 글표 뒤 문단입니다.');
+  });
+
+  test('앞서 친 글이 있어도 묶음은 제자리에 들어간다', async () => {
+    const s = await setup();
+    s.fake.setLatency(20);
+    s.editor.dispatch({ kind: 'type', text: '가' });
+    s.clip.paste({ text: '1\t2', html: '' });
+    await wait(5);
+    s.editor.dispose();
+    await drained(s.docId);
+    expect(s.texts()[1]).toEqual(['D', '1', '2']);
+  });
+
+  test('클립보드를 읽는 중이어도 다 읽은 뒤에 넣는다(메뉴 붙여넣기)', async () => {
+    const s = await setup();
+    let read: (t: string) => void = () => {};
+    s.clip.paste({ text: '', html: '' }, new Promise((r) => (read = r)));
+    s.editor.dispose();
+    let ended = false;
+    void drained(s.docId).then(() => (ended = true));
+    await wait(20);
+    expect(ended).toBe(false);
+    read('보통 글');
+    await drained(s.docId);
+    expect(s.texts()[1]).toEqual(['D', '보통 글E', 'F']);
+  });
+
+  test('문서가 닫혔으면 멈추지 않고 끝난다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    s.fake.setLatency(10);
+    s.clip.paste({ text: '1\t2', html: '' });
+    s.editor.dispose();
+    s.fake.docEdit = () => Promise.reject(new BackendError({ code: 'UNKNOWN_DOC', message: '' }));
+    await drained(s.docId);
+    expect(s.said).toEqual([]);
+  });
+});
+
 describe('본문에 붙이기', () => {
+  test('문서에 넣을 수 없는 제어 글자가 섞여도 빈 표만 남지 않는다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    await s.paste('1\t2\n3\tit\u0092s');
+    expect(s.texts(1)).toEqual([['1', '2'], ['3', 'its']]);
+    expect(s.rejected).toEqual([]);
+  });
+
+  test('채우기가 거절되면 만든 표를 거두고 글로 넣고 알린다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    const edit = s.fake.docEdit.bind(s.fake);
+    let n = 0;
+    s.fake.docEdit = (docId, cmds) => (++n === 2 ? Promise.reject(new BackendError({ code: 'EDIT_FAILED', message: '' })) : edit(docId, cmds));
+    s.clip.paste({ text: '1\t2', html: '' });
+    s.editor.dispatch({ kind: 'type', text: '뒤' });
+    await s.settle();
+    expect(s.fake.tableRefs(s.docId)).toHaveLength(1);
+    expect(s.fake.textOf(s.docId)[6]).toBe('1\t2뒤표 뒤 문단입니다.');
+    expect(s.said).toEqual([TABLE_TEXT.pasteAsText]);
+    expect(s.rejected).toEqual([]);
+  });
+
   test('묶음은 새 표가 되고(되돌리기 두 번), 뒤에 친 글은 그 뒤에 들어간다', async () => {
     const s = await setup();
     await s.editor.caretAt(body(6));
@@ -265,6 +485,65 @@ describe('칸 복사·잘라내기', () => {
     // 문서가 달라지면 옛 글을 쓰지 않는다.
     await s.editor.applyBatch([{ kind: 'InsertText', at: s.box(1, 0).start, text: '새' }]);
     expect(s.clip.copyNow(data, false)).toBe(false);
+  });
+
+  test('합친 칸 하나를 복사하면 한 칸짜리 글이라 붙인 칸의 옆과 아래는 그대로다', async () => {
+    const s = await setup();
+    s.select(at(0, 0, 0, 1));
+    s.clip.watch();
+    await wait(120);
+    const { store, data } = board();
+    expect(s.clip.copyNow(data, false)).toBe(true);
+    expect(store['text/plain']).toBe('합침');
+    expect(store['text/html']).toContain('<tr><td>합침</td></tr>');
+    s.select(at(1, 0));
+    await s.paste(store['text/plain'], store['text/html']);
+    expect(s.texts()).toEqual([['합침', 'C'], ['합침', 'E', 'F'], ['G', 'H', 'I']]);
+    // 두 칸을 고르면 칸마다 들어간다.
+    s.select(at(2, 1, 2, 2));
+    await s.paste(store['text/plain'], store['text/html']);
+    expect(s.texts()[2]).toEqual(['G', '합침', '합침']);
+    // 세로로 합친 칸을 글만 싣는 길(메뉴)로 복사해도 아래 칸이 남는다.
+    await s.editor.applyBatch([{ kind: 'TableMerge', table: s.ref, range: at(0, 2, 2, 2) }]);
+    await s.settle();
+    s.select(at(0, 2, 2, 2));
+    let wrote = '';
+    await s.clip.copyLater(false, async (t) => void (wrote = t)).done;
+    s.select(at(1, 0));
+    await s.paste(wrote);
+    expect(s.texts()[2][0]).toBe('G');
+    expect(s.texts()[1][0]).toBe(s.texts()[0][1]);
+  });
+
+  test('맨 아래가 빈칸인 한 열도 칸 수대로 붙는다(사건, 글만 싣는 길)', async () => {
+    for (const later of [false, true]) {
+      const s = await setup();
+      await s.editor.applyBatch([{ kind: 'DeleteRange', from: s.box(2, 0).start, to: s.box(2, 0).end }]);
+      await s.settle();
+      s.select(at(1, 0, 2, 0));
+      const { store, data } = board();
+      if (later) await s.clip.copyLater(false, async (t) => void (store['text/plain'] = t)).done;
+      else {
+        s.clip.watch();
+        await wait(120);
+        s.clip.copyNow(data, false);
+      }
+      s.select(at(1, 1, 2, 1));
+      await s.paste(store['text/plain'], store['text/html']);
+      expect(s.texts().slice(1)).toEqual([['D', 'D', 'F'], ['', '', 'I']]);
+    }
+  });
+
+  test('잘라낸 글이 그대로인 칸에 붙여 고친 것이 없어도, 뒤늦게 지우지 않는다', async () => {
+    const s = await setup();
+    s.fake.setLatency(3);
+    s.select(at(1, 0, 1, 1));
+    const { text, done } = s.clip.copyLater(true, () => wait(60));
+    s.clip.paste({ text: '', html: '' }, text);
+    await done;
+    await wait(40);
+    await s.settle();
+    expect(s.texts()[1]).toEqual(['D', 'E', 'F']);
   });
 
   test('곧바로 붙이면 방금 복사한 칸이 붙는다(클립보드에 쓰기 전)', async () => {

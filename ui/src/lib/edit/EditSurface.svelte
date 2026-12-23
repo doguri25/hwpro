@@ -492,7 +492,7 @@
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
       if (ime.composing || ime.held !== '') ta?.blur();
       ta?.focus({ preventScroll: true });
-      cells?.touch();
+      cells?.touch(true);
       const p = content(e, el);
       const on = pageAt(p);
       const at = e.shiftKey ? null : on;

@@ -1,9 +1,10 @@
 // 표 칸의 복사·붙여넣기(순수 함수): 칸 글 ↔ 엑셀이 쓰는 글(탭·줄바꿈), 다른 프로그램에 줄 표(HTML), 붙일 글이 칸 묶음인지,
-// 어느 칸에 무엇을 넣을지와 그 명령. 클립보드의 HTML은 표가 있는지 보는 데만 쓰고 문서나 화면에 넣지 않는다.
+// 어느 칸에 무엇을 넣을지와 그 명령. 클립보드의 HTML은 표의 칸 글을 읽는 데만 쓰고(htmlGrid) 문서나 화면에 넣지 않는다.
 import { normalizeNewlines } from '../edit/clipboard';
 import { nextPara, textToCmds } from '../edit/textCmds';
 import type { CellRange, EditCmd, TableCellBox, TextPos } from '../protocol';
 import { cellAt, expand, type Grid } from './grid';
+import { htmlTable } from './htmlGrid';
 import { TABLE_TEXT } from './tableText';
 
 /** 칸 글의 줄(바깥)과 칸(안). */
@@ -22,8 +23,10 @@ export interface CopiedCell {
 
 const quoted = (s: string): string => (/[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
+/** 마지막 줄이 빈칸 하나뿐이면 줄바꿈을 하나 더 적는다: 읽는 쪽은 끝의 줄바꿈 하나를 뺀다. */
 export function toTsv(rows: Block): string {
-  return rows.map((r) => r.map(quoted).join('\t')).join('\n');
+  const s = rows.map((r) => r.map(quoted).join('\t')).join('\n');
+  return s.endsWith('\n') ? `${s}\n` : s;
 }
 
 /** 고른 범위의 칸 글을 네모난 격자로. 합친 칸은 왼쪽 위 자리에만 글이 있고 나머지는 빈칸이다. */
@@ -75,8 +78,10 @@ export function parseTsv(text: string): Block {
 
 // ---- 표(HTML) ----
 
-const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => ESCAPES[c]);
+const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '\u00a0': '&nbsp;' };
+/** 이스케이프한 한 줄. HTML이 접는 빈칸(앞뒤, 이어진 것)과 탭은 접히지 않는 빈칸으로 적는다. */
+const escapeHtml = (s: string): string =>
+  s.replace(/\t/g, '    ').replace(/^ | (?= )| $/g, '\u00a0').replace(/[&<>"'\u00a0]/g, (c) => ESCAPES[c]);
 
 /** 고른 칸들을 표로. 칸 안 줄바꿈은 엑셀이 칸을 나누지 않는 꼴로 적는다. */
 export function toHtml(range: CellRange, cells: CopiedCell[]): string {
@@ -94,26 +99,6 @@ export function toHtml(range: CellRange, cells: CopiedCell[]): string {
   return `<table><tbody>${trs.join('')}</tbody></table>`;
 }
 
-/** HTML이 표 하나뿐인가(표 밖에 글이 없다). 표의 줄 수와 한 줄의 가장 많은 칸 수. 아니면 null. */
-function onlyTable(html: string): { rows: number; cols: number } | null {
-  if (!/<table/i.test(html)) return null;
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const table = doc.querySelector('table');
-  if (!table) return null;
-  const outside = (n: Node): boolean => {
-    for (let c = n.firstChild; c; c = c.nextSibling) {
-      if (c instanceof Element || c.nodeType === Node.ELEMENT_NODE) {
-        if (['TABLE', 'STYLE', 'SCRIPT', 'TITLE', 'TEMPLATE'].includes((c as Element).tagName)) continue;
-        if (outside(c)) return true;
-      } else if (c.nodeType === Node.TEXT_NODE && /\S/.test(c.nodeValue ?? '')) return true;
-    }
-    return false;
-  };
-  if (outside(doc.body)) return null;
-  const rows = Array.from(table.rows);
-  return { rows: rows.length, cols: rows.reduce((n, r) => Math.max(n, r.cells.length), 0) };
-}
-
 // ---- 붙일 글 ----
 
 /** 이 앱이 마지막으로 클립보드에 쓴 글과, 그것이 칸이었는지. */
@@ -122,27 +107,46 @@ export interface LastCopy {
   cells: boolean;
 }
 
+/** 문서에 넣을 수 없는 글자(탭·줄바꿈이 아닌 제어 글자)를 뺀다. 워드의 줄 바꿈(U+000B)은 줄바꿈이다. */
+export const clean = (s: string): string => s.replace(/\u000b/g, '\n').replace(/[\u0000-\u0008\u000c-\u001f\u007f-\u009f]/g, '');
+
+/** 견주려고 빈칸과 제어 글자를 뺀 글(HTML은 빈칸을 접고 줄바꿈을 태그로 적는다). */
+const bare = (s: string): string => s.replace(/[\s\u0000-\u001f\u007f-\u009f]/g, '');
+
+/** 글로 읽은 칸들이 HTML 표의 격자와 같은가(줄 끝의 빈칸은 글에 없을 수 있다). */
+const fits = (rows: Block, grid: Block): boolean =>
+  rows.length === grid.length &&
+  rows.every((r, i) => Array.from({ length: Math.max(r.length, grid[i].length) }).every((_, k) => bare(r[k] ?? '') === bare(grid[i][k] ?? '')));
+
 /**
  * 클립보드에서 읽은 것. `block`은 칸 묶음(줄마다 칸 수를 맞춘 것), 묶음이 아니면 null이고 `text`를 글로 붙인다.
  *
- * 묶음: HTML이 표뿐이고 글에 탭이 있거나 줄이 여럿이다(탭이 없으면 표의 줄 수와 맞아야 한다: 한 칸에 글을 앉힌 웹 쪽은 글이다),
- * 또는 모든 줄의 칸 수가 같고 둘 이상이다. HTML이 없고 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
+ * HTML이 있으면 그것이 표 하나뿐일 때만 묶음이다. 글이 그 표의 격자와 같으면 글을 쓰고(빈칸과 탭이 그대로다), 어긋나면 격자를
+ * 믿는다. HTML이 없으면 모든 줄의 칸 수가 같고 둘 이상일 때 묶음이고, 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
  */
 export function readClip(data: { text: string; html: string }, last: LastCopy | null): { text: string; block: Block | null } {
-  const text = normalizeNewlines(data.text);
+  const raw = normalizeNewlines(data.text);
+  const text = clean(raw);
   const none = { text, block: null };
   if (text === '') return none;
-  const mine = data.html === '' && last?.text === text ? last : null;
-  if (mine && !mine.cells) return none;
-  const table = mine ? null : onlyTable(data.html);
+  const shape = (rows: Block) => {
+    const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
+    if (rows.length === 1 && cols === 1) return { text: clean(rows[0][0]), block: null };
+    return { text, block: rows.map((r) => [...r.map(clean), ...new Array<string>(cols - r.length).fill('')]) };
+  };
+  if (data.html !== '') {
+    const table = htmlTable(data.html);
+    if (!table) return none;
+    const rows = parseTsv(raw);
+    if (table.single) return rows.length === 1 && rows[0].every((t, i) => i === 0 || t === '') ? shape([[rows[0][0]]]) : { text: text.replace(/\n$/, ''), block: null };
+    if (!table.grid || fits(rows, table.grid)) return shape(rows);
+    return table.nested ? none : shape(table.grid);
+  }
+  const mine = last?.text === raw ? last : null;
   // 여느 글(대부분)은 나눠 보지 않는다.
-  if (!mine && !table && !text.includes('\t')) return none;
-  const rows = parseTsv(text);
-  const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
-  const cells = !!mine || (!!table && (cols > 1 || (table.cols <= 1 && table.rows === rows.length)));
-  if (cells && rows.length === 1 && cols === 1) return { text: rows[0][0], block: null };
-  if (!cells && (cols < 2 || rows.some((r) => r.length !== cols))) return none;
-  return { text, block: rows.map((r) => [...r, ...new Array<string>(cols - r.length).fill('')]) };
+  if (mine ? !mine.cells : !raw.includes('\t')) return none;
+  const rows = parseTsv(raw);
+  return mine || (rows[0].length > 1 && rows.every((r) => r.length === rows[0].length)) ? shape(rows) : none;
 }
 
 // ---- 칸에 나눠 넣기 ----
@@ -165,11 +169,26 @@ export interface FillPlan {
   missing: number;
 }
 
+/** 범위가 칸 하나인가(합친 칸이라도). */
+function oneCell(grid: Grid, r: CellRange): boolean {
+  const c = cellAt(grid, r.top, r.left);
+  return !!c && r.bottom < c.row + c.rowSpan && r.right < c.col + c.colSpan;
+}
+
+/**
+ * HTML 없이 글만 읽은 것(오른쪽 단추 메뉴)을 고른 칸에 넣을 묶음. 세로 한 열을 골랐고 그 줄 수가 글의 줄 수로 나누어떨어지면
+ * 줄마다 한 칸이고(엑셀의 한 열), 아니면 칸마다 그 글이다. 엑셀이 붙이는 끝 줄바꿈 하나는 뗀다.
+ */
+export function columnBlock(text: string, grid: Grid, at: CellRange): Block {
+  const rows = parseTsv(text);
+  const column = at.left === at.right && !oneCell(grid, at) && rows.length > 1 && (at.bottom - at.top + 1) % rows.length === 0;
+  return column && rows.every((r) => r.length === 1) ? rows : [[text.replace(/\n$/, '')]];
+}
+
 /** 묶음이 덮을 범위(표 밖까지 갈 수 있다). 고른 범위가 묶음의 정수배면 그 범위 전부, 아니면 왼쪽 위부터 묶음 크기다. */
 export function fillRange(grid: Grid, target: CellRange, block: Block): CellRange {
   const [h, w] = [block.length, block[0].length];
-  const first = cellAt(grid, target.top, target.left);
-  const single = !!first && target.bottom < first.row + first.rowSpan && target.right < first.col + first.colSpan;
+  const single = oneCell(grid, target);
   const [th, tw] = [target.bottom - target.top + 1, target.right - target.left + 1];
   if (!single && th % h === 0 && tw % w === 0) return target;
   return { top: target.top, left: target.left, bottom: target.top + h - 1, right: target.left + w - 1 };
@@ -196,10 +215,19 @@ export function planFill(grid: Grid, target: CellRange, block: Block): FillPlan 
   return plan;
 }
 
-const sameSpot = (a: TextPos, b: TextPos) => a.para === b.para && a.offset === b.offset && JSON.stringify(a.cell) === JSON.stringify(b.cell);
+export const sameSpot = (a: TextPos, b: TextPos) => a.para === b.para && a.offset === b.offset && JSON.stringify(a.cell) === JSON.stringify(b.cell);
 
-/** 문서에 넣을 수 없는 글자(탭·줄바꿈이 아닌 제어 글자)를 뺀다. */
-const clean = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+/** 글이 달라지는 칸만. 끝자리가 새 글과 맞는 칸만 지금 글을 묻는다(`texts`). 같은 칸을 지우고 다시 넣으면 모양이 사라진다. */
+export async function changedOnly(fills: Fill[], texts: (boxes: Fill['box'][]) => Promise<string[]>): Promise<Fill[]> {
+  const last = (p: TextPos) => p.cell[p.cell.length - 1]?.para ?? 0;
+  const near = fills.filter(({ box, text }) => {
+    const lines = clean(text).split('\n');
+    return last(box.end) - last(box.start) === lines.length - 1 && box.end.offset === Array.from(lines[lines.length - 1]).length;
+  });
+  const now = await texts(near.map((f) => f.box));
+  const same = new Set(near.filter((f, i) => clean(f.text) === now[i]));
+  return fills.filter((f) => !same.has(f));
+}
 
 /**
  * 칸마다 있던 글을 지우고 새 글을 넣는 명령(한 묶음, 되돌리기 한 번). 지운 자리에 넣는 글은 그 칸 첫 글자의 모양을 잇는다.
@@ -220,10 +248,11 @@ export function fillCmds(fills: Fill[]): EditCmd[] {
 }
 
 /** 넣지 못한 칸을 한 줄로. 없으면 null. */
-export function fillNotice(n: { outside: number; covered: number; locked: number }): string | null {
+export function fillNotice(n: { outside: number; covered: number; locked: number; kept: number }): string | null {
   const parts = [
     n.outside > 0 ? TABLE_TEXT.pasteOutside(n.outside) : '',
     n.locked > 0 ? TABLE_TEXT.pasteLocked(n.locked) : '',
+    n.kept > 0 ? TABLE_TEXT.pasteKept(n.kept) : '',
     n.covered > 0 ? TABLE_TEXT.pasteCovered(n.covered) : '',
   ].filter((s) => s !== '');
   return parts.length > 0 ? TABLE_TEXT.pasteSkipped(parts.join(', ')) : null;

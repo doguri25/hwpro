@@ -2,13 +2,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
-import type { CellRange } from '../protocol';
+import type { CellRange, EditResult } from '../protocol';
 import { CellClipboard, noteCopy } from '../table/cellClipboard';
 import { cellAt } from '../table/grid';
 import type { TableIntent } from '../table/tableKeys';
 import { tableKey, type TableHost } from '../table/tableRoutes';
 import { TableSession } from '../table/tableSession.svelte';
-import { EditorSession } from './editor.svelte';
+import { drained, EditorSession } from './editor.svelte';
 import EditSurface from './EditSurface.svelte';
 import type { PagePlace } from './geometry';
 import PaperMenu from './PaperMenu.svelte';
@@ -163,6 +163,92 @@ describe('칸 복사·붙여넣기(편집면)', () => {
   });
 });
 
+describe('붙이는 동안과 붙인 뒤', () => {
+  const body = { section: 0, para: 6, offset: 0, cell: [] };
+  const compose = (ta: HTMLElement, text: string) => {
+    ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: text, bubbles: true }));
+  };
+
+  test('뒤에 시작한 한글 조합은 붙이는 묶음이 나가도 남고, 탭을 바꾸면 문서에 들어간다', async () => {
+    for (const text of ['보통', '1\t2']) {
+      const { fake, docId, editor, ta, texts } = await setup();
+      // 가짜는 칸 안 조합을 모른다: 핵심부처럼 받아 준다.
+      const whole = fake.docCompose.bind(fake);
+      fake.docCompose = (id, pos, t, after) =>
+        pos.cell.length === 0 ? whole(id, pos, t, after) : Promise.resolve({ docId: id, revision: editor.revision, pageCount: 1, caret: { pos: { ...pos, offset: pos.offset + t.length }, rect: null } } as unknown as EditResult);
+      await editor.caretAt(body);
+      fake.setLatency(10);
+      typed(ta, '앞');
+      clip(ta, 'paste', { 'text/plain': text });
+      compose(ta, '가');
+      await wait(150);
+      expect(editor.composing).toBe('가');
+      editor.dispose();
+      await drained(docId);
+      if (text === '보통') expect(fake.textOf(docId)[6]).toBe('앞보통가표 뒤 문단입니다.');
+      else expect(texts(1)).toEqual([['1가', '2']]);
+    }
+  });
+
+  test('새 표를 만들 수 없어 거절돼도 뒤에 시작한 조합은 남는다', async () => {
+    const { fake, editor, ta } = await setup();
+    await editor.caretAt(body);
+    fake.setLatency(10);
+    fake.rejectNextEdit('ODT_EDIT_UNSUPPORTED');
+    clip(ta, 'paste', { 'text/plain': '1\t2' });
+    compose(ta, '가');
+    await wait(25);
+    expect(editor.composing).toBe('가');
+    await wait(100);
+    expect(editor.composing).toBe('가');
+  });
+
+  test('치는 중에 붙이고 곧바로 다른 칸들을 끌어 골라도 커서 자리에 들어간다', async () => {
+    const { fake, docId, editor, ta, box, scroller, settle, texts } = await setup();
+    await editor.caretAt(body);
+    fake.setLatency(20);
+    typed(ta, '가');
+    clip(ta, 'paste', { 'text/plain': '보통 글' });
+    const mid = (r: number, c: number) => ({ clientX: box(r, c).x + box(r, c).w / 2, clientY: box(r, c).y + box(r, c).h / 2, button: 0, buttons: 1, bubbles: true });
+    scroller.dispatchEvent(new PointerEvent('pointerdown', mid(1, 0)));
+    scroller.dispatchEvent(new PointerEvent('pointermove', mid(2, 1)));
+    window.dispatchEvent(new PointerEvent('pointerup', mid(2, 1)));
+    await settle(60);
+    expect(fake.textOf(docId)[6]).toBe('가보통 글표 뒤 문단입니다.');
+    expect(texts()).toEqual([['합침', 'C'], ['D', 'E', 'F'], ['G', 'H', 'I']]);
+  });
+
+  test('붙인 뒤 Tab은 다음 칸으로, Shift+Tab은 앞 칸으로 간다', async () => {
+    for (const [shiftKey, col] of [[false, 2], [true, 0]] as const) {
+      const { editor, ta, box, settle, tables, texts } = await setup();
+      clip(ta, 'paste', { 'text/plain': '1\t2' });
+      await settle();
+      expect(tables.selection?.range).toEqual(at(1, 1, 1, 2));
+      expect(key(ta, 'Tab', { shiftKey }).defaultPrevented).toBe(true);
+      typed(ta, '3');
+      await settle();
+      expect(tables.selection).toBeNull();
+      expect(texts()[1]).toEqual(shiftKey ? ['3D', '1', '2'] : ['D', '1', '32']);
+      expect(editor.caret?.pos).toEqual({ ...box(1, col).start, offset: 1 });
+    }
+  });
+
+  test('칸 고르기를 옮긴 뒤의 Tab은 고른 칸에서 옮겨 간다. 마지막 칸이면 줄을 넣는다', async () => {
+    const { ta, box, settle, tables, select, editor, texts } = await setup();
+    await select(at(1, 0), false);
+    key(ta, 'ArrowDown');
+    key(ta, 'Tab');
+    await settle();
+    expect(editor.caret?.pos).toEqual(box(2, 1).start);
+    await select(at(2, 2), false);
+    key(ta, 'Tab');
+    await settle();
+    expect(tables.selection).toBeNull();
+    expect(texts()).toHaveLength(4);
+  });
+});
+
 describe('칸 복사·붙여넣기(오른쪽 단추 메뉴)', () => {
   async function open(s: Awaited<ReturnType<typeof setup>>, r: number, c: number) {
     const b = s.box(r, c);
@@ -199,6 +285,36 @@ describe('칸 복사·붙여넣기(오른쪽 단추 메뉴)', () => {
     item(T.paste).click();
     await s.settle();
     expect(s.texts()).toEqual([['합침', 'C'], ['D', 'E', 'D'], ['G', 'H', 'G']]);
+  });
+
+  test('엑셀의 한 열은 메뉴로 붙여도(글만 읽는다) 고른 한 열에 나뉜다', async () => {
+    const paste = async (text: string, r: CellRange) => {
+      const s = await setup();
+      board = text;
+      await s.select(r);
+      await open(s, r.top, r.left);
+      item(T.paste).click();
+      await s.settle();
+      return s.texts();
+    };
+    expect(await paste('10\r\n20\r\n', at(1, 2, 2, 2))).toEqual([['합침', 'C'], ['D', 'E', '10'], ['G', 'H', '20']]);
+    // 한 칸이면 고른 칸마다. 엑셀이 붙인 끝 줄바꿈은 뗀다.
+    expect(await paste('10\r\n', at(1, 2, 2, 2))).toEqual([['합침', 'C'], ['D', 'E', '10'], ['G', 'H', '10']]);
+    // 줄 수가 맞지 않거나 한 칸·여러 열을 골랐으면 여러 줄 글이다.
+    expect(await paste('1\n2\n3', at(1, 2, 2, 2))).toEqual([['합침', 'C'], ['D', 'E', '1\n2\n3'], ['G', 'H', '1\n2\n3']]);
+    expect(await paste('1\n2', at(1, 0))).toEqual([['합침', 'C'], ['1\n2', 'E', 'F'], ['G', 'H', 'I']]);
+    expect((await paste('1\n2', at(1, 0, 2, 1)))[2]).toEqual(['1\n2', '1\n2', 'I']);
+  });
+
+  test('이 앱에서 글로 복사한 여러 줄은 메뉴로 한 열에 붙여도 칸마다 그 글이다', async () => {
+    const s = await setup();
+    board = '10\n20';
+    noteCopy(board, false);
+    await s.select(at(1, 2, 2, 2));
+    await open(s, 1, 2);
+    item(T.paste).click();
+    await s.settle();
+    expect(s.texts().slice(1)).toEqual([['D', 'E', '10\n20'], ['G', 'H', '10\n20']]);
   });
 
   test('메뉴가 떠 있는 동안 칸 선택이 달라지면 거둔다', async () => {

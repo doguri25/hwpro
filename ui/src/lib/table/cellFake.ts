@@ -28,7 +28,7 @@ export function editCell(text: string, c: CellCmd): { text: string; caret: TextP
   const at = c.kind === 'DeleteRange' ? c.from : c.at;
   const a = indexOf(text, at);
   const b = c.kind === 'DeleteRange' ? indexOf(text, c.to) : a;
-  if (a < 0 || b < a || (c.kind === 'InsertText' && /[\u0000-\u0008\u000a-\u001f\u007f]/.test(c.text))) return null;
+  if (a < 0 || b < a || (c.kind === 'InsertText' && /[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/.test(c.text))) return null;
   const put = c.kind === 'InsertText' ? c.text : c.kind === 'SplitParagraph' ? '\n' : '';
   const ch = Array.from(text);
   const last = at.cell[at.cell.length - 1];

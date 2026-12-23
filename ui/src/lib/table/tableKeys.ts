@@ -56,6 +56,8 @@ export function tableIntent(e: KeyEv, state: TableKeyState): TableIntent | null 
     if (dir) return shiftKey ? { kind: 'extendSel', dir } : { kind: 'moveSel', dir };
     switch (key) {
       case 'Escape': return shiftKey ? null : { kind: 'clearSel' };
+      // 받지 않으면 초점이 편집면 밖으로 나간다(칸을 붙인 바로 뒤에도 칸이 골라져 있다).
+      case 'Tab': return { kind: shiftKey ? 'prevCell' : 'nextCell' };
       case 'Delete':
       case 'Backspace': return shiftKey ? null : { kind: 'clearCells' };
     }

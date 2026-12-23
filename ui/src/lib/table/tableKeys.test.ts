@@ -11,6 +11,9 @@ describe('tableIntent', () => {
   test('tab / shift+tab only in cell', () => {
     expect(tableIntent(k('Tab'), IN)).toEqual({ kind: 'nextCell' });
     expect(tableIntent(k('Tab', { shiftKey: true }), IN)).toEqual({ kind: 'prevCell' });
+    // 칸을 고른 채로도(붙인 바로 뒤, F5) 초점이 편집면 밖으로 나가지 않는다.
+    expect(tableIntent(k('Tab'), SEL)).toEqual({ kind: 'nextCell' });
+    expect(tableIntent(k('Tab', { shiftKey: true }), SEL)).toEqual({ kind: 'prevCell' });
     expect(tableIntent(k('Tab'), OUT)).toBeNull();
     expect(tableIntent(k('Tab', { shiftKey: true }), OUT)).toBeNull();
     // 커서가 옮겨지는 중이면 어디에 놓일지 모른다: 제 차례에 정하게 넘긴다.

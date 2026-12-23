@@ -36,6 +36,11 @@ describe('엑셀과 주고받는 글(TSV)', () => {
       [['"가"', '줄\n\n끝\n'], [' 앞뒤 ', '"가" 나']],
       [['']],
       [['', '', '']],
+      // 한 열의 맨 아래가 빈칸이다: 읽을 때 빼는 끝 줄바꿈을 하나 더 적는다.
+      [['1'], ['']],
+      [['100'], ['200'], ['']],
+      [['D'], [''], ['']],
+      [[''], ['']],
     ])
       expect(parseTsv(toTsv(rows))).toEqual(rows);
   });
@@ -67,6 +72,18 @@ describe('다른 프로그램에 줄 표(HTML)', () => {
       ['<img src=x onerror=1>&"둘', 1, 1], ['01', 1, 2], ['10', 1, 1], ['11', 1, 1], ['12', 1, 1],
     ]);
     expect(tds[0].querySelectorAll('br')).toHaveLength(1);
+  });
+
+  test('앞뒤 빈칸과 이어진 빈칸, 탭은 접히지 않는 빈칸으로 지키고 홑 빈칸은 그대로다', () => {
+    const shown = (text: string) => {
+      const doc = new DOMParser().parseFromString(toHtml(one(0, 0), [{ row: 0, col: 0, rowSpan: 1, colSpan: 1, text }]), 'text/html');
+      return doc.querySelector('td')!.textContent;
+    };
+    expect(shown('  가   나')).toBe('\u00a0 가\u00a0\u00a0 나');
+    expect(shown('가 나')).toBe('가 나');
+    expect(shown('가 ')).toBe('가\u00a0');
+    expect(shown(' ')).toBe('\u00a0');
+    expect(shown('가\t나')).toBe('가\u00a0\u00a0\u00a0 나');
   });
 });
 
@@ -100,6 +117,70 @@ describe('붙일 글이 칸 묶음인가', () => {
     expect(readClip({ text: '"가\n나"\r\n', html: table(['가<br>나']) }, null)).toEqual({ text: '가\n나', block: null });
     // 표가 아닌 글은 끝 줄바꿈도 그대로다.
     expect(readClip({ text: '값\r\n', html: '' }, null)).toEqual({ text: '값\n', block: null });
+  });
+
+  test('칸 안 줄바꿈을 따옴표로 감싸지 않는 웹·워드 표는 표의 격자대로 읽는다', () => {
+    expect(block('가\n나\t다', table(['가<br>나', '다']))).toEqual([['가\n나', '다']]);
+    expect(block('구분\t내용\n가\n나\t2\n다\t3', table(['구분', '내용'], ['<p>가</p>\n<p>나</p>', '2'], ['다', '3']))).toEqual([['구분', '내용'], ['가\n나', '2'], ['다', '3']]);
+    // 한 열이고 줄 수가 우연히 맞아도 글이 다르면 격자를 믿는다.
+    expect(block('가\n나\n', table(['가<br>나'], ['']))).toEqual([['가\n나'], ['']]);
+    // 표 제목은 칸이 아니다.
+    expect(block('제목\n1\t2', '<table><caption>제목</caption><tr><td>1</td><td>2</td></tr></table>')).toEqual([['1', '2']]);
+  });
+
+  test('합친 칸과 빈 첫 칸이 있는 표는 값이 제 열에 간다', () => {
+    expect(block('구분\t가\n나', '<table><tr><td rowspan="2">구분</td><td>가</td></tr><tr><td>나</td></tr></table>')).toEqual([['구분', '가'], ['', '나']]);
+    expect(block('1월\t2월\n매출\t10\t20', '<table><tr><th></th><th>1월</th><th>2월</th></tr><tr><td>매출</td><td>10</td><td>20</td></tr></table>')).toEqual([['', '1월', '2월'], ['매출', '10', '20']]);
+    expect(block('합\t끝\n1\t2\t3', '<table><tr><td colspan="2">합</td><td>끝</td></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>')).toEqual([['합', '', '끝'], ['1', '2', '3']]);
+    // rowspan이 다 덮어 비어 있는 tr도 한 줄이다. rowspan=0은 끝까지다.
+    expect(block('가\t나\n\n다\t라', '<table><tr><td rowspan="2">가</td><td rowspan="2">나</td></tr><tr></tr><tr><td>다</td><td>라</td></tr></table>')).toEqual([['가', '나'], ['', ''], ['다', '라']]);
+    expect(block('가\t1\n2\n3', '<table><tr><td rowspan="0">가</td><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td></tr></table>')).toEqual([['가', '1'], ['', '2'], ['', '3']]);
+  });
+
+  test('엑셀 표의 끝에 붙는 숨은 줄은 세지 않고, 글과 표가 맞으면 글을 쓴다(빈칸·탭이 그대로다)', () => {
+    const tail = `<![if supportMisalignedColumns]><tr height=0 style='display:none'><td width=72 style='width:54pt'></td><td width=72></td></tr><![endif]>`;
+    const html = `<table><tr height=22><td>가  나</td><td>"a\tb"</td></tr><tr><td>&nbsp;&nbsp;1</td><td></td></tr>${tail}</table>`;
+    expect(block('가  나\t"""a\tb"""\r\n  1\t\r\n', html)).toEqual([['가  나', '"a\tb"'], ['  1', '']]);
+  });
+
+  test('격자의 칸 글: 소스의 줄바꿈과 이어진 빈칸은 접고, &nbsp;는 빈칸이고, 숨은 글과 스타일은 뺀다', () => {
+    const cell = '\n  <style>p{x:1}</style><p>가\n   나<span style="display: none">숨김</span></p><div><br></div><div>&nbsp;&nbsp;- 다<br></div>\n';
+    expect(block('x\n\n- 다\t1', table([cell, '<p class="MsoNormal"><o:p>&nbsp;</o:p></p>'], ['<span style="white-space:pre-wrap">a  b\nc</span>', '2']))).toEqual([['가 나\n\n  - 다', ''], ['a  b\nc', '2']]);
+  });
+
+  test('HTML이 있는데 표뿐이 아니면 탭이 있어도 글이다(워드의 번호 목록, 들여쓴 문장)', () => {
+    expect(block('\t들여쓴 문장', '<p>들여쓴 문장</p>')).toBeNull();
+    expect(block('1.\t목적\r\n2.\t범위\r\n', '<p>1. 목적</p><p>2. 범위</p>')).toBeNull();
+    // 표가 둘이면 한쪽만 넣지 않게 글로 둔다.
+    expect(block('1\t2\n3\t4', `${table(['1', '2'])}${table(['3', '4'])}`)).toBeNull();
+  });
+
+  test('글을 앉힌 틀 표(칸 안의 표)는 글과 맞을 때만 묶음이고, 표 하나를 감싼 한 칸 틀은 안의 표를 본다', () => {
+    const inner = '<table><tr><td>1</td><td>2</td></tr></table>';
+    expect(block('머리\n1\t2\n꼬리\n', table([`머리${inner}`], ['꼬리']))).toBeNull();
+    expect(block('1\t2', table([inner]))).toEqual([['1', '2']]);
+  });
+
+  test('한 열의 맨 아래가 빈칸이어도 줄 수를 지킨다', () => {
+    expect(block('D\n', table(['D'], ['']))).toEqual([['D'], ['']]);
+    expect(block('D\n\n', '', { text: 'D\n\n', cells: true })).toEqual([['D'], ['']]);
+    expect(readClip({ text: 'D\r\n', html: table(['D']) }, null)).toEqual({ text: 'D', block: null });
+  });
+
+  test('엑셀에서 합친 칸 하나만 복사했으면 한 칸이다', () => {
+    expect(readClip({ text: '합침\t\r\n', html: '<table><tr><td colspan="2">합침</td></tr></table>' }, null)).toEqual({ text: '합침', block: null });
+    expect(readClip({ text: '가\r\n나\r\n', html: table(['<p>가</p><p>나</p>']) }, null)).toEqual({ text: '가\n나', block: null });
+  });
+
+  test('터무니없이 넓힌 표는 펼치지 않고 글로 읽는다', () => {
+    const wide = `<table>${'<tr><td colspan="1000">가</td></tr>'.repeat(300)}</table>`;
+    expect(block(Array.from({ length: 300 }, () => '가').join('\n'), wide)).toHaveLength(300);
+  });
+
+  test('문서에 넣을 수 없는 제어 글자는 뺀다. 워드의 줄 바꿈(U+000B)은 줄바꿈이다', () => {
+    expect(readClip({ text: 'it\u0092s\u0085', html: '' }, null)).toEqual({ text: 'its', block: null });
+    expect(readClip({ text: '가\u000b나', html: '' }, null)).toEqual({ text: '가\n나', block: null });
+    expect(block('가\u000b나\t\u00011')).toEqual([['가\n나', '1']]);
   });
 
   test('이 앱에서 복사한 글은 무엇을 복사했는지로 정한다(앱의 메뉴는 글만 싣는다)', () => {
@@ -173,11 +254,12 @@ describe('칸에 나눠 넣기', () => {
       { kind: 'InsertText', at: { ...a.start, offset: 1, cell: para(1) }, text: '' },
     ]);
     expect(fillCmds([{ box: b, text: '' }])).toEqual([]);
+    expect(fillCmds([{ box: b, text: 'it\u0092s\u0085' }])[0]).toEqual({ kind: 'InsertText', at: b.start, text: 'its' });
   });
 
   test('넣지 못한 칸 알림', () => {
-    expect(fillNotice({ outside: 0, covered: 0, locked: 0 })).toBeNull();
-    expect(fillNotice({ outside: 6, covered: 0, locked: 0 })).toBe('표 밖의 6칸은 넣지 않았습니다.');
-    expect(fillNotice({ outside: 6, covered: 1, locked: 2 })).toBe('표 밖의 6칸, 잠긴 2칸, 합친 칸에 가린 1칸은 넣지 않았습니다.');
+    expect(fillNotice({ outside: 0, covered: 0, locked: 0, kept: 0 })).toBeNull();
+    expect(fillNotice({ outside: 6, covered: 0, locked: 0, kept: 0 })).toBe('표 밖의 6칸은 넣지 않았습니다.');
+    expect(fillNotice({ outside: 6, covered: 1, locked: 2, kept: 3 })).toBe('표 밖의 6칸, 잠긴 2칸, 안에 표나 그림이 든 3칸, 합친 칸에 가린 1칸은 넣지 않았습니다.');
   });
 });

@@ -31,8 +31,10 @@ export const TABLE_TEXT = {
   // 칸 붙여넣기
   pasteOutside: (n: number): string => `표 밖의 ${n}칸`,
   pasteLocked: (n: number): string => `잠긴 ${n}칸`,
+  pasteKept: (n: number): string => `안에 표나 그림이 든 ${n}칸`,
   pasteCovered: (n: number): string => `합친 칸에 가린 ${n}칸`,
   pasteSkipped: (what: string): string => `${what}은 넣지 않았습니다.`,
+  cutKept: (n: number): string => `안에 표나 그림이 든 ${n}칸은 지우지 않았습니다.`,
   pasteTooMany: (max: number): string => `한 번에 ${max.toLocaleString('ko-KR')}칸까지 넣을 수 있습니다. 나누어 붙여 주세요.`,
   pasteTooLong: '붙일 글이 너무 깁니다. 나누어 붙여 주세요.',
   pasteAllLocked: '잠긴 칸이 있어 넣지 않았습니다. 그 칸을 빼고 다시 붙여 주세요.',
