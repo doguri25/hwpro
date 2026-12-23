@@ -402,6 +402,20 @@ mod tests {
         assert!(rows.windows(2).all(|w| w[0] <= w[1]));
     }
 
+    /// 글상자의 글만 고친 문서도 다르다고 센다.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn a_changed_box_is_counted() {
+        use crate::protocol::EditCmd;
+        use crate::testkit::{box_fixture, BoxSpot};
+        let mut e = DocEngine::open(&box_fixture(false, false)).unwrap();
+        let past = past_rows(&e);
+        let at = BoxSpot::Plain.find(e.core_for_test());
+        e.apply(&[EditCmd::InsertText { at, text: "새 ".into() }], 0).unwrap();
+        let d = diff_engine(&mut e, &past);
+        assert_eq!((d.added, d.changed, d.removed), (0, 1, 0));
+    }
+
     #[test]
     fn section_break_rows_never_match_text() {
         let b = SECTION_BREAK;

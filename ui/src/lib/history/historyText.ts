@@ -5,7 +5,8 @@ export const HISTORY_TEXT = {
   originalSheet: '받은 그대로',
   empty: '아직 지난 모습이 없습니다.',
   diffCount: (n: number) => `다른 곳 ${n}`,
-  same: '지금과 같습니다.',
+  /** 견주는 것은 글뿐이라 같다고만 말하지 않는다. */
+  same: '본문 글은 지금과 같습니다. 모양·그림·머리말·각주는 견주지 않습니다.',
   tooMany: '다른 곳이 많습니다.',
   restore: '이 모습으로 돌아가기',
   close: '닫기',

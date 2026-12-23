@@ -169,7 +169,7 @@ describe('HistoryFan(화면)', () => {
     expect(document.activeElement?.textContent?.trim()).toBe('닫기');
   });
 
-  it('다른 곳 수 글: 다른 곳 N / 지금과 같습니다. / 다른 곳이 많습니다.', async () => {
+  it('다른 곳 수 글: 다른 곳 N / 본문 글은 같음과 견주지 않은 것 / 다른 곳이 많습니다.', async () => {
     const { fan, nowMs } = await makeFan(3);
     await fan.openFan();
     const v = view(fan, nowMs);
@@ -182,7 +182,7 @@ describe('HistoryFan(화면)', () => {
     expect(status()).toBe(`다른 곳 ${n}`);
     await fan.select(3);
     await settle();
-    expect(status()).toBe('지금과 같습니다.');
+    expect(status()).toBe('본문 글은 지금과 같습니다. 모양·그림·머리말·각주는 견주지 않습니다.');
     fan.diff = { ...fan.diff!, tooMany: true, added: 0, changed: 0, removed: 0, marks: [] };
     flushSync();
     expect(status()).toBe('다른 곳이 많습니다.');

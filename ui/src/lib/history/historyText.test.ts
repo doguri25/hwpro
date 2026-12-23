@@ -36,7 +36,7 @@ describe('historyText', () => {
     expect(HISTORY_TEXT.originalSheet).toBe('받은 그대로');
     expect(HISTORY_TEXT.empty).toBe('아직 지난 모습이 없습니다.');
     expect(HISTORY_TEXT.diffCount(3)).toBe('다른 곳 3');
-    expect(HISTORY_TEXT.same).toBe('지금과 같습니다.');
+    expect(HISTORY_TEXT.same).toBe('본문 글은 지금과 같습니다. 모양·그림·머리말·각주는 견주지 않습니다.');
     expect(HISTORY_TEXT.tooMany).toBe('다른 곳이 많습니다.');
     expect(HISTORY_TEXT.restore).toBe('이 모습으로 돌아가기');
     expect(HISTORY_TEXT.close).toBe('닫기');
