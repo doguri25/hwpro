@@ -53,6 +53,7 @@ describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
     expect(await runBar(host, '표', '3x4')).toBe(false);
     expect(await runTable(host, { name: '줄아래' })).toBe(false);
     expect(said).toEqual([ZONE_TEXT.table, ZONE_TEXT.table]);
+    await editor.idle();
     for (const kind of ['nextCell', 'prevCell', 'selectCell'] as const) expect(tableKey(host, { kind })).toBe(false);
     expect(edits()).toEqual([]);
     expect(editor.zone?.which).toBe('header');
@@ -66,6 +67,7 @@ describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
     expect(await runBar(host, '표', '3x4')).toBe(false);
     expect(await runTable(host, { name: '줄아래' })).toBe(false);
     expect(said).toEqual([NOTE_TEXT.table, NOTE_TEXT.table]);
+    await editor.idle();
     for (const kind of ['nextCell', 'prevCell', 'selectCell'] as const) expect(tableKey(host, { kind })).toBe(false);
     expect(edits()).toEqual([]);
   });

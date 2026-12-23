@@ -207,8 +207,9 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
   switch (it.kind) {
     case 'nextCell':
     case 'prevCell': {
-      if (!ed.inCell) return false;
       const dir = it.kind === 'nextCell' ? 1 : -1;
+      // 커서가 옮겨지는 중이면 칸 안에 놓일 수 있다: 제 차례에 본다.
+      if (!ed.inCell && (dir === -1 || ed.quiet)) return false;
       // 옮길 칸은 줄 차례의 커서와 그때의 표 정보로 정한다: 앞서 누른 Tab·Esc가 아직 커서를 옮기는 중일 수 있고(빠르게
       // Tab을 여러 번), 줄을 막 넣었으면 새 칸의 표 정보가 올 때까지 기다린다. 뒤에 친 글은 옮긴 칸에 들어간다.
       let after: Promise<unknown> = Promise.resolve();
@@ -217,8 +218,10 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
           .inTurn(
             (here) => cellReady(host, here),
             (here) => {
+              // 그사이 커서가 표 밖에 놓였으면 보통 Tab이다.
+              if (!ed.inCell) return void (dir === 1 && ed.dispatch({ kind: 'type', text: '\t' }));
               const c = caretCell(host, here);
-              // 표 정보가 끝내 오지 않았거나 커서가 표 밖이면 버린다.
+              // 표 정보가 끝내 오지 않았으면 버린다.
               if (!c) return;
               const next = stepCell(c.grid, c.box, dir);
               if (next) after = ed.caretAt(next.start);
