@@ -245,6 +245,43 @@ fn unmarked(file: &[u8], lines: bool) -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
+/// `which`째 글상자 문단들의 줄 배치만 뺀 문서(문서 차례. 문단 0의 글상자는 0·1·2). 줄이 있는 문단과 없는 문단이 섞인다.
+fn part_lineless(file: &[u8], hwpx: bool, which: &[usize]) -> Vec<u8> {
+    let mut e = open(file);
+    let texts: Vec<String> = texts(&e, BoxSpot::Plain);
+    drop(save(&mut e));
+    with_section(file, hwpx, |sec| {
+        if hwpx {
+            let mut x = String::from_utf8(sec).expect("UTF-8");
+            for &i in which {
+                let at = x.find(&texts[i]).expect("글상자 글");
+                let a = at + x[at..].find("<hp:linesegarray>").expect("줄 배치");
+                let end = "</hp:linesegarray>";
+                let b = a + x[a..].find(end).expect("줄 배치 끝") + end.len();
+                assert!(!x[at..a].contains("</hp:p>"), "그 문단의 줄");
+                x.replace_range(a..b, "");
+            }
+            return x.into_bytes();
+        }
+        let recs = parse_recs(&sec).expect("레코드");
+        let wide = |t: &str| t.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let (mut out, mut head, mut ours) = (Vec::new(), 0, false);
+        for r in &recs {
+            let raw = &sec[r.start..r.end];
+            if r.tag == TAG_PARA_HEADER {
+                (head, ours) = (out.len() + r.body - r.start, false);
+            }
+            ours |= which.iter().any(|&i| raw.windows(wide(&texts[i]).len()).any(|w| w == wide(&texts[i])));
+            if r.tag == TAG_PARA_LINE_SEG && ours {
+                out[head + 16..head + 18].fill(0);
+                continue;
+            }
+            out.extend(raw);
+        }
+        out
+    })
+}
+
 // ---- 시험 문서와 잠금 ----
 
 #[test]
@@ -550,6 +587,44 @@ fn a_press_on_the_box_puts_the_caret_in_it() {
     }
 }
 
+/// 머리말의 글상자는 본문의 것이 아니다. rhwp는 머리말에 글자처럼 놓인 글상자의 런에 본문과 같은 꼴의 (문단, 컨트롤)을 적으므로,
+/// 머리말의 문단 3에 본문 문단 3의 것과 똑같은 글상자를 두고 본다.
+#[test]
+fn a_box_in_the_header_is_not_the_one_in_the_body() {
+    for hwpx in [false, true] {
+        let o = box_fixture(hwpx, false);
+        let mut doc = rhwp::DocumentCore::from_bytes(&o).expect("열기");
+        doc.create_header_footer_native(0, true, 0).expect("머리말");
+        let sec = &mut doc.document_mut().sections[0];
+        let (boxed, plain) = (sec.paragraphs[3].clone(), sec.paragraphs[6].clone());
+        let head = sec.paragraphs[0].controls.iter_mut().find_map(|c| if let Control::Header(h) = c { Some(h) } else { None });
+        head.expect("머리말").paragraphs = vec![plain.clone(), plain.clone(), plain, boxed];
+        sec.raw_stream = None;
+        let o = if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기");
+
+        let mut e = open(&o);
+        let pos = at(&e, BoxSpot::Inline, 0, 2);
+        let r = e.caret_rect(&pos).expect("커서").expect("네모");
+        let tree = e.core_for_test().build_page_render_tree(0).expect("그림 나무");
+        let mut drawn = Vec::new();
+        fn boxes(n: &rhwp::renderer::render_tree::RenderNode, out: &mut Vec<(f64, f64, f64, f64)>) {
+            use rhwp::renderer::render_tree::RenderNodeType;
+            let text = |n: &rhwp::renderer::render_tree::RenderNode| matches!(&n.node_type, RenderNodeType::TextRun(r) if r.text.contains("줄 안 상자"));
+            if text(n) {
+                out.push((n.bbox.x, n.bbox.y, n.bbox.width, n.bbox.height));
+            }
+            n.children.iter().for_each(|c| boxes(c, out));
+        }
+        boxes(&tree.root, &mut drawn);
+        drawn.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let [head, body] = drawn[..] else { panic!("hwpx={hwpx}: 글상자 둘 {drawn:?}") };
+        assert!((f64::from(r.y) - body.1).abs() < body.3, "hwpx={hwpx}: 본문 글상자의 커서 {r:?}, 본문 {body:?}, 머리말 {head:?}");
+        let mut press = |b: (f64, f64, f64, f64)| e.hit(0, (b.0 + b.2 / 2.0) as f32, (b.1 + b.3 / 2.0) as f32).expect("누르기");
+        assert_eq!(press(body).expect("본문 글상자").zone, Some(CaretZone::TextBox), "hwpx={hwpx}");
+        assert!(press(head).is_none_or(|c| c.zone != Some(CaretZone::TextBox)), "hwpx={hwpx}: 머리말의 글상자");
+    }
+}
+
 #[test]
 fn moves_and_selections_stay_in_the_box() {
     for hwpx in [false, true] {
@@ -613,6 +688,64 @@ fn a_caret_below_the_box_has_no_rect() {
         assert_eq!(laid(&mut re), shown, "hwpx={hwpx}");
         undo(&mut e);
         assert_eq!(save(&mut e), o);
+    }
+}
+
+/// 줄 배치가 없는 문단이 섞인 글상자를 고쳐도 문단이 겹치지 않고, 저장본에 남는 줄의 자리도 그대로다. rhwp는 아래 문단의 자리를 다시 셀
+/// 때 줄이 없는 문단을 높이 0으로 센다(`zone_edit::with_lines`). 화면만 보면 rhwp가 겹치지 않게 그려 주므로 줄의 자리를 함께 본다.
+#[test]
+fn paragraphs_do_not_pile_up_when_some_have_no_lines() {
+    // 문단 0의 글상자에 그려진 글 줄의 위아래(위에서부터).
+    let rows = |e: &mut DocEngine, what: &str| {
+        let n = paras(e, BoxSpot::Plain).len() as u32;
+        let rows: Vec<(f32, f32)> =
+            (0..n).map(|i| e.caret_rect(&at(e, BoxSpot::Plain, i, 0)).expect(what).unwrap_or_else(|| panic!("{what}: 네모 {i}"))).map(|r| (r.y, r.height)).collect();
+        assert!(rows.windows(2).all(|w| w[1].0 >= w[0].0 + w[0].1 * 0.9), "{what}: 겹침 {rows:?}");
+    };
+    for hwpx in [false, true] {
+        for which in [vec![0], vec![1], vec![2], vec![0, 1], vec![1, 2]] {
+            let whole = box_fixture(hwpx, false);
+            let o = part_lineless(&if hwpx { unmarked(&whole, true) } else { untagged(&whole) }, hwpx, &which);
+            rows(&mut open(&o), &format!("hwpx={hwpx} {which:?} 받은 문서"));
+            let p = |para, offset| at(&open(&o), BoxSpot::Plain, para, offset);
+            let acts = [
+                ("첫 문단 글자", insert(p(0, 0), "가")),
+                ("가운데 글자", insert(p(1, 1), "가")),
+                ("끝 글자", insert(p(2, 5), "가")),
+                ("나누기", EditCmd::SplitParagraph { at: p(0, 2) }),
+                ("합치기", EditCmd::JoinWithPrevious { at: p(1, 0) }),
+                ("지우기", EditCmd::DeleteRange { from: p(0, 2), to: p(1, 2) }),
+                ("바꾸기", EditCmd::ReplaceRange { start: p(1, 0), end: p(1, 2), text: "바꾼".into(), expect: "상자".into() }),
+                ("크게", EditCmd::FormatChars { start: p(0, 0), end: p(0, 5), props: CharProps { size: Some(1600), ..Default::default() } }),
+            ];
+            for (act, cmd) in acts {
+                let what = format!("hwpx={hwpx} {which:?} {act}");
+                let mut e = open(&o);
+                let tops = |e: &DocEngine| lines(e, BoxSpot::Plain).iter().map(|l| l.first().map(|l| l.1)).collect::<Vec<_>>();
+                let before = tops(&e);
+                e.apply(&[cmd.clone()], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                rows(&mut e, &what);
+                let after = tops(&e);
+                if matches!(cmd, EditCmd::InsertText { .. } | EditCmd::ReplaceRange { .. }) {
+                    // 줄 수가 그대로인 고침: 남은 줄은 모두 제자리다.
+                    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+                        assert!(b.is_none_or(|b| b == [0, 1600, 3200][i]), "{what}: 문단 {i} 줄 {a:?} → {b:?}");
+                    }
+                }
+                let mut re = open(&save(&mut e));
+                rows(&mut re, &format!("{what} 저장본"));
+                assert!(screen(&mut e) == screen(&mut re), "{what}: 화면");
+                undo(&mut e);
+                assert_eq!(save(&mut e), o, "{what}: 되돌린 저장본");
+            }
+        }
+        // 고친 문단은 hwpx에서 줄이 비므로(`as_saved`), 잇달아 고치면 처음에는 줄이 다 있던 문서에서도 섞인다.
+        let mut e = open(&box_fixture(hwpx, false));
+        for para in [0, 1] {
+            let cmd = insert(at(&e, BoxSpot::Plain, para, 0), "가");
+            e.apply(&[cmd], u64::from(para)).expect("잇달아 고치기");
+        }
+        assert_eq!(lines(&e, BoxSpot::Plain)[2][0].1, 3200, "hwpx={hwpx}: 잇달아 고친 뒤 끝 문단의 줄");
     }
 }
 

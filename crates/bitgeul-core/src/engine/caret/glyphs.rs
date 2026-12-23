@@ -181,7 +181,7 @@ struct Found<'t> {
 }
 
 /// 본문이 아닌 글(머리말·꼬리말·바탕쪽·각주 글·글상자).
-fn is_apart(node: &RenderNode) -> bool {
+pub(super) fn is_apart(node: &RenderNode) -> bool {
     matches!(
         node.node_type,
         RenderNodeType::Header

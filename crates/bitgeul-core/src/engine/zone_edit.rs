@@ -322,9 +322,10 @@ fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
     })
 }
 
-/// 머리말·꼬리말 표의 칸이면 줄 배치 없이 받은 문단들의 줄을 재어 둔 채로 `f`를 한다. rhwp는 칸의 문단 하나를 고치면 그 아래 문단들의
-/// 자리를 다시 세는데, 줄이 없는 문단은 높이 0으로 센다. 그러면 아래 문단이 위로 올라와 겹치고 그 값이 저장된다. 다 하면 `touched`(고치는
-/// 문단들. 순서대로) 밖의 문단은 도로 비운다. 본문 표의 칸은 rhwp가 열 때 줄을 채운다.
+/// 머리말·꼬리말 표의 칸이나 글상자면 줄 배치가 없는 문단들의 줄을 재어 둔 채로 `f`를 한다. rhwp는 칸의 문단 하나를 고치면 그 아래
+/// 문단들의 자리를 다시 세는데, 줄이 없는 문단은 높이 0으로 센다. 그러면 아래 문단이 위로 올라와 겹치고 그 값이 저장된다(글상자는 rhwp의
+/// 화면에서는 겹치지 않아도 저장된 줄의 자리가 틀린다. hwpx는 고친 문단의 줄을 비우므로(`as_saved`) 잇달아 고치기만 해도 섞인다). 다 하면
+/// `touched`(고치는 문단들. 순서대로) 밖의 문단은 도로 비운다. 본문 표의 칸은 rhwp가 열 때 줄을 채운다.
 fn with_lines<T>(
     core: &mut DocumentCore,
     at: &TextPos,
@@ -332,7 +333,7 @@ fn with_lines<T>(
     f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
     let old: Vec<_> = match place_at(core, at) {
-        Some(Place::MarginCell) => zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(),
+        Some(Place::MarginCell | Place::Box) => zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(),
         _ => Vec::new(),
     };
     let bare = |i: usize| old.get(i).is_some_and(Vec::is_empty);

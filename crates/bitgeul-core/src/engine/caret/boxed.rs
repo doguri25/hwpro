@@ -42,12 +42,14 @@ fn first_place(node: &RenderNode) -> Option<TextPos> {
     })
 }
 
-/// 쪽의 글상자 마디마다 (그 도형의 마디, 글상자 마디). 그린 차례.
+/// 쪽의 글상자 마디마다 (그 도형의 마디, 글상자 마디). 그린 차례. 머리말·바탕쪽·각주 안의 것은 보지 않는다.
 fn boxes(tree: &PageRenderTree) -> Vec<(&RenderNode, &RenderNode)> {
     fn walk<'t>(node: &'t RenderNode, out: &mut Vec<(&'t RenderNode, &'t RenderNode)>) {
         for c in &node.children {
             if matches!(c.node_type, RenderNodeType::TextBox) {
                 out.push((node, c));
+            } else if glyphs::is_apart(c) {
+                continue;
             }
             walk(c, out);
         }
@@ -67,6 +69,9 @@ fn box_under(tree: &PageRenderTree, x: f64, y: f64) -> Option<&RenderNode> {
     fn walk<'t>(node: &'t RenderNode, inside: bool, (x, y): (f64, f64), out: &mut Option<&'t RenderNode>) {
         for c in &node.children {
             let boxed = matches!(c.node_type, RenderNodeType::TextBox);
+            if !boxed && glyphs::is_apart(c) {
+                continue;
+            }
             match &c.node_type {
                 RenderNodeType::TextBox if holds(&node.bbox, x, y) || holds(&c.bbox, x, y) => *out = Some(c),
                 RenderNodeType::TextRun(run) if !inside && !run.text.is_empty() && holds(&c.bbox, x, y) => *out = None,
