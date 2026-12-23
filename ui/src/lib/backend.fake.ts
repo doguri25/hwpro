@@ -3472,7 +3472,8 @@ export class FakeBackend implements AppBackend {
     if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
     if (!which && this.cellAt(m.tables, start.para, start.cell)) {
       const locked = !!this.locked.get(docId)?.has(start.para) && !this.openCells.has(start.cell[start.cell.length - 1].cell);
-      return this.docFormat(docId, at0(start.para, 0), at0(start.para, 0)).then((f) => ({ ...f, locked }));
+      const at = start;
+      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, ...f }) => ({ ...f, locked, ...this.noNote(e, m, at) }));
     }
     const z = which && m.margins![which]!;
     // 각주를 넣거나 지울 수 있는지는 번호가 달린 문단이 정한다. 머리말·꼬리말에는 넣을 수 없다.
