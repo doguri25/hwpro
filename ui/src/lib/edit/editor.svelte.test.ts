@@ -5,6 +5,7 @@ import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, drained, EditorSession } from './editor.svelte';
 import type { BackendError } from '../backend';
+import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -80,6 +81,62 @@ describe('EditorSession', () => {
     expect(s.caret?.pos).toEqual(pos(0, 2));
     const last = editCalls(fake).at(-1)!.args as { cmds: EditCmd[] };
     expect(last.cmds).toEqual([{ kind: 'JoinWithPrevious', at: pos(1, 0) }]);
+  });
+
+  describe('문단 안 줄 나눔(Shift+Enter)', () => {
+    const last = (fake: FakeBackend) => (editCalls(fake).at(-1)?.args as { cmds: EditCmd[] } | undefined)?.cmds;
+
+    test('줄 나눔 글자 하나를 넣고, 이어 친 글과 섞이지 않으며, Backspace로 지운다', async () => {
+      const { fake, id, s } = setup(['abcd'], 5);
+      place(s, 0, 2);
+      for (const i of [{ kind: 'type', text: 'x' }, { kind: 'enter', soft: true }, { kind: 'type', text: 'y' }] as const) s.dispatch(i);
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['abx\nycd']);
+      expect(editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds[0])).toContainEqual({ kind: 'InsertText', at: pos(0, 3), text: '\n' });
+      expect(s.caret?.pos).toEqual(pos(0, 5));
+      s.dispatch({ kind: 'backspace' });
+      s.dispatch({ kind: 'backspace' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['abxcd']);
+    });
+
+    test('고른 글이 있으면 그 자리에 넣는다', async () => {
+      const { fake, id, s } = setup(['abcd'], 0);
+      place(s, 0, 1);
+      place(s, 0, 3, true);
+      s.dispatch({ kind: 'enter', soft: true });
+      await s.idle();
+      expect(last(fake)).toEqual([{ kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 3) }, { kind: 'InsertText', at: pos(0, 1), text: '\n' }]);
+      expect(fake.textOf(id)).toEqual(['a\nd']);
+      expect(s.hasSelection).toBe(false);
+    });
+
+    test('커서에서 켠 다음 글 모양은 줄을 나눠도 남고, 문단을 나누면 풀린다', async () => {
+      const { s } = setup(['ab'], 0);
+      place(s, 0, 2);
+      s.pending = { bold: true };
+      s.dispatch({ kind: 'enter', soft: true });
+      await s.idle();
+      expect(s.pending).toEqual({ bold: true });
+      s.dispatch({ kind: 'enter' });
+      await s.idle();
+      expect(s.pending).toBeNull();
+    });
+
+    test('적을 수 없는 형식이면 까닭을 알리고, 문서에는 아무것도 보내지 않는다(고른 글도 그대로)', async () => {
+      const { fake, id, s } = setup(['abcd'], 0);
+      const said: string[] = [];
+      s.onNote = (m) => said.push(m);
+      s.breaks = false;
+      place(s, 0, 1);
+      place(s, 0, 3, true);
+      s.dispatch({ kind: 'enter', soft: true });
+      await s.idle();
+      expect(said).toEqual([LINE_BREAK_TEXT.none]);
+      expect(editCalls(fake)).toEqual([]);
+      expect(s.hasSelection).toBe(true);
+      expect(fake.textOf(id)).toEqual(['abcd']);
+    });
   });
 
   describe('쪽 나누기(N1)', () => {

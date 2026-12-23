@@ -168,6 +168,28 @@ fn space_marks(paras: &[Paragraph]) -> u32 {
     figure | if hyphen { HYPHEN_MARK } else { 0 }
 }
 
+/// 표 칸에서 `from`부터의 글을 지운다. 지울 글에 줄 나눔이 있으면 그 뒤 줄들의 경계를 먼저 잊는다. rhwp는 칸에서 고친 글자가 든 줄부터만
+/// 줄을 다시 재는데, 줄 나눔을 지운 자리는 다음 줄의 머리여서 앞줄이 그대로 남고 이어져야 할 글이 두 줄로 선다. 지우지 못하면 줄을 되돌린다.
+pub(crate) fn past_line_breaks<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos, run: impl FnOnce(&mut DocumentCore) -> Result<T, E>) -> Result<T, E> {
+    let leaf = |p: &TextPos| p.cell.last().map_or(p.para, |s| s.para) as usize;
+    let end = if leaf(from) == leaf(to) { to.offset as usize } else { usize::MAX };
+    fn para<'a>(core: &'a mut DocumentCore, at: &TextPos, leaf: usize) -> Option<&'a mut Paragraph> {
+        container_mut(core, at).ok()?.get_mut(leaf)
+    }
+    let old = para(core, from, leaf(from)).and_then(|p| {
+        let at = p.text.chars().take(end).enumerate().skip(from.offset as usize).find(|(_, c)| *c == '\n')?.0;
+        let at = *p.char_offsets.get(at)?;
+        let old = p.line_segs.clone();
+        p.line_segs.retain(|l| l.text_start <= at);
+        (p.line_segs.len() < old.len()).then_some(old)
+    });
+    let done = run(core);
+    if let (Err(_), Some(old), Some(p)) = (&done, old, para(core, from, leaf(from))) {
+        p.line_segs = old;
+    }
+    done
+}
+
 /// 문단을 나누거나 합치는 명령 앞뒤로 빈칸 표기를 지킨다. `span`은 명령 앞 `near`의 그릇에서 명령이 닿는 문단들이다.
 pub(crate) fn keeping_space_marks<T>(
     core: &mut DocumentCore,

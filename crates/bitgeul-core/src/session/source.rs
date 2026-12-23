@@ -241,6 +241,10 @@ fn need(states: &[bool], a: &TextPos, b: &TextPos) -> Option<Result<(), EngineEr
     }
 }
 
+fn is_line_break(cmd: &EditCmd) -> bool {
+    matches!(cmd, EditCmd::InsertText { text, .. } | EditCmd::InsertTextAfter { text, .. } if text == crate::engine::edit::LINE_BREAK)
+}
+
 /// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 마크다운에 적을 수 없는 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
 /// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
 /// 끼워진다, 마크다운은 `md_blocks::expand`, ODT는 `odt_blocks::expand`).
@@ -250,6 +254,11 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
             return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
         }
         SourceKind::Hancom => return Ok(cmds),
+        // 원문에 줄 나눔을 적는 길이 아직 없다(마크다운은 문단 끝의 줄 나눔을 적을 수 없다). 문단을 나누지 않고 거절한다.
+        _ if cmds.iter().any(is_line_break) => {
+            let odt = matches!(kind, SourceKind::Odt(_));
+            return Err(if odt { odt_blocks::unsupported() } else { unsupported() });
+        }
         SourceKind::Odt(odt) => return odt_blocks::expand(odt, engine, cmds),
         SourceKind::Markdown(md) => md,
     };

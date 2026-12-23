@@ -646,7 +646,7 @@ pub struct TextPos {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum EditCmd {
-    /// `text`에 `\n`·`\r`는 넣을 수 없다(`\t`는 된다).
+    /// `text`가 `"\n"` 하나면 문단 안 줄 나눔(Shift+Enter, 한글 문서만). 다른 글에 섞인 `\n`과 `\r`는 넣을 수 없다(`\t`는 된다).
     #[serde(rename_all = "camelCase")]
     InsertText { at: TextPos, text: String },
     /// 같은 컨테이너 안, `from` ≤ `to`.

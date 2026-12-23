@@ -39,7 +39,8 @@ export function editIntent(e: KeyEv, isMac: boolean, ctx: { inCell?: boolean } =
 
   if (!mod) {
     switch (key) {
-      case 'Enter': return { kind: 'enter' };
+      // Shift+Enter는 문단을 나누지 않고 그 안에서 줄만 나눈다.
+      case 'Enter': return shiftKey ? { kind: 'enter', soft: true } : { kind: 'enter' };
       case 'Backspace': return { kind: 'backspace' };
       case 'Delete': return { kind: 'delete' };
       case 'Tab': return shiftKey || ctx.inCell ? null : { kind: 'type', text: '\t' };

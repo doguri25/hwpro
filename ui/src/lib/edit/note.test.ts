@@ -105,6 +105,9 @@ describe('그 안에서 고치기', () => {
     expect(text(0)).toEqual(['  A가', '나첫 각주']);
     for (let i = 0; i < 8; i++) await send({ kind: 'undo' });
     expect(text(0)).toEqual(['  첫 각주']);
+    await send({ kind: 'enter', soft: true });
+    expect(text(0)).toEqual(['  \n첫 각주']);
+    await send({ kind: 'undo' });
     expect([text(1), rejected]).toEqual([['  둘째', '이어서'], []]);
     expect(s.zoneKind).toBe('footnote');
   });

@@ -250,14 +250,18 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     }
 }
 
+/// 문단 안 줄 나눔(hwp 0x000A, hwpx `<hp:lineBreak/>`)을 넣는 글. 앞뒤 글과 한 묶음으로 되돌리지 않는다.
+pub(crate) const LINE_BREAK: &str = "\n";
+
 /// 문서를 보지 않는 검사. 틀리면 `BAD_POSITION`.
 pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     picture::precheck(cmd)?;
     is_cell_cmd(cmd)?;
     match cmd {
         EditCmd::InsertText { text, .. } | EditCmd::InsertTextAfter { text, .. } => {
-            // 줄바꿈은 나누기 명령으로 온다. 탭 말고 다른 제어 글자도 받지 않는다.
-            if text.chars().any(|c| c.is_control() && c != '\t') {
+            // 문단 안 줄 나눔(Shift+Enter)은 홀로 온다. 문단을 나누는 줄바꿈은 나누기 명령으로 오므로 다른 글과 섞인 것은 받지
+            // 않는다(붙여 넣은 글의 문단이 말없이 합쳐지지 않게). 탭 말고 다른 제어 글자도 받지 않는다.
+            if text != LINE_BREAK && text.chars().any(|c| c.is_control() && c != '\t') {
                 return Err(EngineError::bad_position());
             }
         }

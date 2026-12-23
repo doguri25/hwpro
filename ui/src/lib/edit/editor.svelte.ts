@@ -13,6 +13,7 @@ import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, textOf } from './clipboard';
 import { IntentQueue, PLACES, picks, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
+import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
@@ -230,6 +231,8 @@ export class EditorSession {
 
   /** 줄머리 기호(`# `·`- `·`1. `)를 치면 그 문단의 종류를 정한다(마크다운). 위쪽(DocView)이 켠다. */
   blocks = false;
+  /** 문단 안에서 줄을 나눌 수 있는 형식인가(`docCaps`). 아니면 Shift+Enter는 까닭만 알린다. */
+  breaks = true;
   /** 본문 문단 `para`의 맨 앞부터 이어서 친 글. 고침마다 잊고, 글 넣기와 지우기만 이어 적는다(핵심부에 묻지 않으려고). */
   private head: { section: number; para: number; text: string } | null = null;
 
@@ -1292,8 +1295,9 @@ export class EditorSession {
     // 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가 옮겨 가는 의도면 푼다. 모양 명령(`format`)은 제 차례에 쌓는다. 그래서
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
     // 마크다운에서 `**글**`을 닫은 뒤의 "굵게 끔"은 Enter 뒤에도 남는다(새 문단은 앞 글의 모양을 잇는다).
+    // 줄만 나눈 뒤에도 남는다: 커서가 같은 문단에서 이어 간다.
     const late = i.kind === 'batch' && i.stay ? i : null;
-    if (!keepsPending(i.kind) && !late && !(this.blocks && i.kind === 'enter' && onlyOff(this.pending))) {
+    if (!keepsPending(i.kind) && !late && !(i.kind === 'enter' && (i.soft || (this.blocks && onlyOff(this.pending))))) {
       if (!this.disposed) this.pending = null;
     } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'format') return this.formatTurn(i);
@@ -1404,6 +1408,12 @@ export class EditorSession {
       case 'type':
         return this.typeText(erase, at, i.text, i.pending ?? null, i.text, after);
       case 'enter':
+        if (i.soft) {
+          if (this.breaks) return this.edit(behindNote([...erase, { kind: 'InsertText', at, text: '\n' }], after));
+          await this.leaveSlot();
+          if (!this.disposed) this.onNote?.(LINE_BREAK_TEXT.none);
+          return;
+        }
         return this.edit(behindNote([...erase, { kind: 'SplitParagraph', at }], after));
       case 'pageBreak': {
         if (at.cell.length > 0) {

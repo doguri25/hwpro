@@ -2424,7 +2424,8 @@ export class FakeBackend implements AppBackend {
       case 'InsertText':
       case 'InsertTextAfter': {
         this.checkPos(c.at, paras);
-        if (/[\r\n]/.test(c.text)) throw fail('EDIT_FAILED');
+        // 줄 나눔(Shift+Enter)은 그 글자 하나로만 온다.
+        if (c.text !== '\n' && /[\r\n]/.test(c.text)) throw fail('BAD_POSITION');
         guard(c.at.para);
         const ch = cp(paras[c.at.para]);
         ch.splice(c.at.offset, 0, c.text);

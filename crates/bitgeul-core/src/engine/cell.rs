@@ -175,8 +175,8 @@ pub(crate) fn exec(
             let undo = if journal.holds(from) { Undo::Held } else { capture_delete(core, from, to)? };
             touch(core, journal, from)?;
             let deleted = match &plan {
-                None => core
-                    .delete_range_in_cell_by_path(
+                None => look::past_line_breaks(core, from, to, |core| {
+                    core.delete_range_in_cell_by_path(
                         from.section as usize,
                         from.para as usize,
                         &path_of(from),
@@ -185,8 +185,9 @@ pub(crate) fn exec(
                         tp as usize,
                         to.offset as usize,
                     )
-                    .map(drop)
-                    .map_err(|e| (rhwp_err("칸 지우기")(e), false)),
+                })
+                .map(drop)
+                .map_err(|e| (rhwp_err("칸 지우기")(e), false)),
                 Some(plan) => delete_protected(core, from, tp, plan),
             };
             if let Err((e, changed)) = deleted {
@@ -308,7 +309,7 @@ pub(crate) fn exec_replace(
     let n = text.chars().count() as u32;
     let new_runs = if shaped { inherit_runs(&old_runs, a, n)? } else { None };
     touch(core, journal, start)?;
-    core.delete_text_in_cell_by_path(sec, parent, &path, a as usize, (b - a) as usize)
+    look::past_line_breaks(core, start, end, |core| core.delete_text_in_cell_by_path(sec, parent, &path, a as usize, (b - a) as usize))
         .map_err(rhwp_err("칸 바꾸기: 지우기"))?;
     let filled = fill_replacement(core, start, text, new_runs.as_deref());
     let caret = at(start, cell_para_of(start), a + n);
@@ -509,13 +510,15 @@ pub(crate) fn exec_undo(
                 return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 칸 문단이 아님"));
             }
             touch(core, journal, from)?;
-            core.delete_text_in_cell_by_path(
-                from.section as usize,
-                from.para as usize,
-                &path_of(from),
-                from.offset as usize,
-                (to.offset - from.offset) as usize,
-            )
+            look::past_line_breaks(core, from, to, |core| {
+                core.delete_text_in_cell_by_path(
+                    from.section as usize,
+                    from.para as usize,
+                    &path_of(from),
+                    from.offset as usize,
+                    (to.offset - from.offset) as usize,
+                )
+            })
             .map_err(rhwp_err("되돌리기: 칸 지우기"))?;
             Ok(from.clone())
         }

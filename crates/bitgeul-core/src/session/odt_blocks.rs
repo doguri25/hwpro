@@ -101,7 +101,7 @@ pub(crate) struct Row {
     level: Option<u8>,
 }
 
-fn unsupported() -> EngineError {
+pub(super) fn unsupported() -> EngineError {
     refuse(ErrorCode::OdtEditUnsupported)
 }
 

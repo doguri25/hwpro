@@ -13,6 +13,7 @@ describe.each([
 ])('editIntent (%s)', (_n, mac) => {
   test('enter backspace delete', () => {
     expect(editIntent(k('Enter'), mac)).toEqual({ kind: 'enter' });
+    for (const inCell of [false, true]) expect(editIntent(k('Enter', { shiftKey: true }), mac, { inCell })).toEqual({ kind: 'enter', soft: true });
     expect(editIntent(k('Backspace'), mac)).toEqual({ kind: 'backspace' });
     expect(editIntent(k('Delete'), mac)).toEqual({ kind: 'delete' });
   });

@@ -6,7 +6,7 @@ import { docCaps } from './docCaps';
 describe('docCaps', () => {
   test('hwp·hwpx(와 모르는 형식·null)는 모두 된다', () => {
     for (const f of ['hwp', 'hwpx', 'hwp3', 'hml', null, undefined, 'zzz']) {
-      expect(docCaps(f)).toMatchObject({ format: true, marks: false, tables: true, history: true, note: '' });
+      expect(docCaps(f)).toMatchObject({ format: true, marks: false, breaks: true, tables: true, history: true, note: '' });
     }
   });
   test('md는 모양 가운데 굵게·기울임·취소선만 되고 지난 모습이 안 되며 알림 글이 있다', () => {
@@ -14,6 +14,7 @@ describe('docCaps', () => {
       format: false,
       marks: true,
       blocks: true,
+      breaks: false,
       tables: false,
       history: false,
       note: '마크다운으로 적을 수 없는 서식입니다.',
@@ -24,6 +25,7 @@ describe('docCaps', () => {
     const c = docCaps('odt');
     expect(c.format).toBe(false);
     expect(c.marks).toBe(false);
+    expect(c.breaks).toBe(false);
     expect(c.tables).toBe(false);
     expect(c.history).toBe(false);
     expect(c.note).toBe('ODT에서는 아직 서식을 바꿀 수 없습니다.');

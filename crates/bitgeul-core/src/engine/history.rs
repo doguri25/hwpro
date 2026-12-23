@@ -122,7 +122,8 @@ fn all_inserts(items: &[Applied]) -> bool {
     items.iter().all(|a| match &a.forward {
         EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } => {
             last = Some((at, text.chars().count() as u32));
-            true
+            // 줄 나눔은 이어 친 글에서 따로 되돌아간다(문단 나누기처럼).
+            text != super::edit::LINE_BREAK
         }
         EditCmd::FormatChars { start, end, .. } => last.take().is_some_and(|(at, n)| {
             start == at && *end == TextPos { offset: at.offset.saturating_add(n), ..at.clone() }

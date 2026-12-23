@@ -538,7 +538,10 @@ impl ParaGlyphs {
                     None => return None,
                 }
             };
+            let above = out.lines.len();
             let line = out.line_for(b, area);
+            // 줄 나눔 글자는 그려지지 않으므로, 그 뒤의 빈 줄은 줄 나눔 다음 자리다.
+            let index = index + usize::from(chars.is_empty() && above > 0 && line >= above && text.get(index) == Some(&'\n'));
             if chars.is_empty() {
                 out.blanks.push(Glyph { index, x0: b.x, x1: b.x, y, height, line });
             }
