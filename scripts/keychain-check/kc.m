@@ -7,6 +7,20 @@ int main(int c, char **v) {
     OSStatus r;
     if (!strcmp(v[1], "put")) {
         r = SecKeychainAddGenericPassword(NULL, strlen(s), s, 1, a, 5, "hello", NULL);
+    } else if (!strcmp(v[1], "give")) {
+        // 옛 판: 읽고 → 지우고 → 새 판(v[3])의 표준 입력으로 넘긴다.
+        SecKeychainSetUserInteractionAllowed(false);
+        UInt32 n = 0; void *p = NULL; SecKeychainItemRef it = NULL;
+        r = SecKeychainFindGenericPassword(NULL, strlen(s), s, 1, a, &n, &p, &it);
+        printf("옛 판 읽기 %d", (int)r);
+        if (!r) printf(", 지우기 %d\n", (int)SecKeychainItemDelete(it));
+        fflush(stdout);
+        char cmd[2048]; snprintf(cmd, sizeof cmd, "%s take %s", v[3], s);
+        FILE *f = popen(cmd, "w"); fwrite(p, 1, n, f); r = pclose(f);
+    } else if (!strcmp(v[1], "take")) {
+        char b[64]; size_t n = fread(b, 1, sizeof b, stdin);
+        SecKeychainSetUserInteractionAllowed(false);
+        r = SecKeychainAddGenericPassword(NULL, strlen(s), s, 1, a, (UInt32)n, b, NULL);
     } else {
         SecKeychainSetUserInteractionAllowed(false);
         UInt32 n = 0; void *p = NULL;

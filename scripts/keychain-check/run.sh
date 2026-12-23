@@ -21,3 +21,4 @@ for how in adhoc self; do
   ./${how}1 put s-$how; ./${how}1 get s-$how; ./${how}2 get s-$how
   security dump-keychain -a k.keychain 2>/dev/null | grep -A60 "s-$how" | grep -E "partition|description|cdhash|requirement|authorizations" | head -12
 done
+echo "--- 넘겨주기"; ./adhoc1 put s-hand; ./adhoc1 give s-hand ./adhoc2; ./adhoc2 get s-hand; ./adhoc1 get s-hand
