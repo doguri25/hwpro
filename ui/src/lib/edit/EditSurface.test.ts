@@ -58,6 +58,41 @@ function clip(type: 'paste' | 'copy' | 'cut', data: Record<string, string> | nul
   return { e, store };
 }
 
+/** 맥의 두벌식 흉내: 글자를 칸에 바로 넣고 그 자리를 고쳐 쓴다. 사건 차례는 scripts/mac-ime의 기록 그대로다. */
+function kim(ta: HTMLTextAreaElement) {
+  let at = 0;
+  let now = '';
+  const put = (inputType: string, data: string, from: number, to: number) => {
+    const init = { inputType, data, bubbles: true };
+    if (!ta.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true }))) return;
+    ta.value = ta.value.slice(0, from) + data + ta.value.slice(to);
+    ta.dispatchEvent(new InputEvent('input', init));
+  };
+  const fix = (data: string) => {
+    put('insertReplacementText', data, at, at + now.length);
+    now = data;
+  };
+  return {
+    /** 음절 하나: 첫 자모를 넣고 나머지로 고쳐 쓴다. 글자마다 229 글쇠가 뒤따른다. */
+    syllable(steps: string[]) {
+      steps.forEach((data, i) => {
+        if (i === 0) {
+          at = ta.value.length;
+          now = data;
+          put('insertText', data, at, at);
+        } else fix(data);
+        key(ta, 'ㄱ', { keyCode: 229 });
+      });
+    },
+    /** 음절을 끝맺는 글쇠: 같은 글자를 한 번 더 바꿔 넣은 뒤 진짜 글쇠가 온다. */
+    end(k: string, keyCode: number, init: KeyboardEventInit = {}) {
+      if (now !== '') fix(now);
+      now = '';
+      return key(ta, k, { keyCode, ...init });
+    },
+  };
+}
+
 describe('EditSurface', () => {
   test('hidden textarea is labelled, not aria-hidden', async () => {
     const { ta } = await setup(['']);
@@ -122,6 +157,53 @@ describe('EditSurface', () => {
     await editor.idle();
     expect(fake.committedTextOf(id)).toEqual(['한']);
     expect(editor.composing).toBe('');
+    expect(ta.value).toBe('');
+  });
+
+  test('맥의 고쳐 쓰기: 치고, 끝까지 지우고, 다시 친다', async () => {
+    const { ta, fake, id, editor } = await setup([''], true);
+    const ime = kim(ta);
+    ime.syllable(['ㄱ', '가', '간', '가']);
+    ime.syllable(['나']);
+    expect(editor.composing).toBe('나');
+    expect(ta.value).toBe('가나');
+    // 끝 글자는 버려지고(문서에 넣은 적이 없다) 나머지는 한 글자씩 지운다. 글이 없어진 뒤에도 더 누른다.
+    ime.end('Backspace', 8);
+    expect(editor.composing).toBe('');
+    for (let i = 0; i < 5; i++) ime.end('Backspace', 8);
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['']);
+    ime.syllable(['ㄷ', '다', '달', '다']);
+    ime.syllable(['라']);
+    ime.end(' ', 32);
+    typed(ta, ' ');
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['다라 ']);
+    expect(ta.value).toBe('');
+  });
+
+  test('맥의 고쳐 쓰기: Enter·단축키·누르기·초점 빠짐이 글자를 먼저 확정한다', async () => {
+    const { ta, fake, id, editor, scroller } = await setup([''], true);
+    const ime = kim(ta);
+    ime.syllable(['ㄱ', '가']);
+    ime.end('Enter', 13);
+    ime.syllable(['ㄴ', '나']);
+    ime.end('ㅋ', 229, { code: 'KeyZ', metaKey: true });
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['가', '']);
+    ime.syllable(['ㄷ', '다']);
+    ta.blur();
+    ta.focus();
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['가', '다']);
+    const kim2 = kim(ta);
+    kim2.syllable(['ㄹ', '라']);
+    const at = { clientX: FAKE_MODEL.originX + 1, clientY: FAKE_MODEL.originY + 2, button: 0, bubbles: true, cancelable: true };
+    scroller.dispatchEvent(new PointerEvent('pointerdown', at));
+    window.dispatchEvent(new PointerEvent('pointerup', at));
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['가', '다라']);
+    expect(editor.caret?.pos.para).toBe(0);
     expect(ta.value).toBe('');
   });
 

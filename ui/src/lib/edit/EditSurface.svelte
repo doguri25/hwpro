@@ -7,7 +7,7 @@
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
-  import { initialIme, stepIme, type ImeOut, type InputEv } from './imeMachine';
+  import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
   import { PointerTracker } from './pointer';
   import type { TableSession } from '../table/tableSession.svelte';
@@ -193,7 +193,7 @@
       if (ta) ta.value = '';
       return;
     }
-    const r = stepIme(ime, ev);
+    const r = stepIme(ime, ev, isMac);
     ime = r.s;
     if (r.preventDefault) native?.preventDefault();
     for (const o of r.out) run(o, native instanceof KeyboardEvent ? native : undefined);
@@ -237,7 +237,7 @@
    * (그 글쇠에서 입력기가 먼저 확정하고, 조합이 이어지는 입력기에서 글이 두 번 들어갈 수 있어서).
    */
   export function commitComposition(force = false): void {
-    if (!ime.composing || !ta) return;
+    if ((!ime.composing && ime.held === '') || !ta) return;
     const pending = editor.composing;
     const before = commits;
     ta.blur();
@@ -257,6 +257,11 @@
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
     if (blocked) return;
+    // 맥의 고쳐 쓰기: 입력기가 놓은 글쇠면 들고 있던 글자부터 끝맺는다. Backspace는 그 글자를 지우는 것으로 끝난다.
+    if (ime.held !== '' && settles(e)) {
+      feed({ t: 'settle', erase: e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey }, e);
+      if (e.defaultPrevented) return void e.stopPropagation();
+    }
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
     // 머리말·꼬리말 안의 Esc는 본문으로 나온다. 조합 중이면 입력기의 몫이다(조합만 풀린다).
@@ -410,7 +415,7 @@
       // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다). 맥의 Ctrl+누르기도 오른쪽 단추다.
       if (e.button !== 0 || (isMac && e.ctrlKey)) return void ta?.focus({ preventScroll: true });
       // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
-      if (ime.composing) ta?.blur();
+      if (ime.composing || ime.held !== '') ta?.blur();
       ta?.focus({ preventScroll: true });
       const p = content(e, el);
       const on = pageAt(p);
