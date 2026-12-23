@@ -1,4 +1,4 @@
-// 이미 있는 각주의 글 고치기(N6 ①): 편집 세션의 규칙. 화면 쪽은 view/DocView.note.test.ts.
+// 이미 있는 각주의 글(N6 ①)과 모양(N6 ③) 고치기: 편집 세션의 규칙. 화면 쪽은 view/DocView.note.test.ts.
 import { afterEach, describe, expect, test } from 'vitest';
 import type { BackendError } from '../backend';
 import { FakeBackend, FAKE_MODEL, type FakeNote } from '../backend.fake';
@@ -52,7 +52,7 @@ describe('들어가고 나오기', () => {
     const { fake, s, press } = await setup();
     await press(3, 1);
     expect(s.caret).toMatchObject({ zone: 'footnote', pos: inNote(1, 1, 0, 3) });
-    expect([s.zoneKind, s.zone, s.zonePage, s.inCell, inTableCell(s.caret), s.formatRange()]).toEqual(['footnote', null, null, false, false, null]);
+    expect([s.zoneKind, s.zone, s.zonePage, s.inCell, inTableCell(s.caret)]).toEqual(['footnote', null, null, false, false]);
     expect(fake.calls.some((c) => c.name === 'doc_zone')).toBe(false);
   });
 
@@ -168,20 +168,64 @@ describe('끌기', () => {
   });
 });
 
+describe('글자와 문단 모양', () => {
+  const chars = (props: object) => ({ kind: 'FormatChars', start: body(0, 0), end: body(0, 0), props }) as unknown as EditCmd;
+  const bold = async (fake: FakeBackend, id: string, start: TextPos, end: TextPos) => (await fake.docFormat(id, start, end)).chars.bold;
+
+  test('고른 글에 입히고 고른 것은 남는다. 본문과 다른 각주는 그대로고 되돌리기 한 번이다', async () => {
+    const { fake, id, s, press, send, text, said, rejected } = await setup();
+    await press(3, 1);
+    await send({ kind: 'selectAll' });
+    expect(s.formatRange()).toEqual({ start: inNote(1, 1, 0, 2), end: inNote(1, 1, 1, 3) });
+    expect(await s.format(chars({ bold: true }))).not.toBeNull();
+    expect([s.selectionText, s.zoneKind, text(1)]).toEqual(['둘째\n이어서', 'footnote', ['  둘째', '이어서']]);
+    expect(await bold(fake, id, inNote(1, 1, 0, 2), inNote(1, 1, 1, 3))).toBe(true);
+    // 번호의 모양은 그대로다.
+    expect(await bold(fake, id, inNote(1, 1, 0, 0), inNote(1, 1, 0, 2))).toBe(false);
+    expect([await bold(fake, id, inNote(0, 0, 0, 2), inNote(0, 0, 0, 6)), await bold(fake, id, body(1, 0), body(1, 3))]).toEqual([false, false]);
+    await send({ kind: 'undo' });
+    expect(await bold(fake, id, inNote(1, 1, 0, 2), inNote(1, 1, 1, 3))).toBe(false);
+    await send({ kind: 'redo' });
+    expect(await bold(fake, id, inNote(1, 1, 0, 2), inNote(1, 1, 1, 3))).toBe(true);
+    expect([said, rejected]).toEqual([[], []]);
+  });
+
+  test('선택 없이 켠 모양은 다음에 친 글에 입고, 각주를 나가면 풀린다', async () => {
+    const { fake, id, s, press, send, text, rejected } = await setup();
+    await press(6, 0);
+    expect(await s.addPending({ bold: true })).toBe(true);
+    await send({ kind: 'type', text: '굵게' });
+    expect(text(0)).toEqual(['  첫 각주굵게']);
+    expect([await bold(fake, id, inNote(0, 0, 0, 6), inNote(0, 0, 0, 8)), await bold(fake, id, inNote(0, 0, 0, 2), inNote(0, 0, 0, 6))]).toEqual([true, false]);
+    await send({ kind: 'undo' });
+    expect(text(0)).toEqual(['  첫 각주']);
+    expect(await s.addPending({ bold: true })).toBe(true);
+    await s.leaveZone();
+    await send({ kind: 'type', text: '끝' });
+    expect(await bold(fake, id, body(0, 1), body(0, 2))).toBe(false);
+    expect(rejected).toEqual([]);
+  });
+
+  test('문단 모양은 커서가 든 각주 문단에 입는다', async () => {
+    const { fake, id, s, press } = await setup();
+    await press(1, 2);
+    const cmd = { kind: 'FormatParas', start: body(0, 0), end: body(0, 0), props: { align: 'center' } } as unknown as EditCmd;
+    expect(await s.format(cmd)).not.toBeNull();
+    const align = async (at: TextPos) => (await fake.docFormat(id, at, at)).paras.align;
+    expect([await align(inNote(1, 1, 1, 0)), await align(inNote(1, 1, 0, 2)), await align(body(1, 0))]).toEqual(['center', 'justify', 'justify']);
+  });
+});
+
 describe('아직 안 되는 일', () => {
-  test('모양 명령과 쪽 나누기는 핵심부에 묻지 않고 까닭을 말한다', async () => {
+  test('스타일과 쪽 나누기는 핵심부에 보내지 않고 까닭을 말한다', async () => {
     const { fake, s, press, send, said, rejected } = await setup();
     await press(3, 1);
     await send({ kind: 'selectAll' });
-    const before = fake.calls.length;
-    let built = 0;
-    const cmd = (kind: 'FormatChars' | 'ApplyStyle') => ({ kind, start: body(0, 0), end: body(0, 0), props: { bold: true }, style: 1 }) as unknown as EditCmd;
-    expect(await s.formatWith(async () => (built++, { cmd: cmd('FormatChars') }))).toBeNull();
-    expect(await s.format(cmd('ApplyStyle'))).toBeNull();
-    expect(await s.addPending({ bold: true })).toBe(false);
+    const edits = () => fake.calls.filter((c) => c.name === 'doc_edit').length;
+    expect(await s.format({ kind: 'ApplyStyle', start: body(0, 0), end: body(0, 0), style: 1 })).toBeNull();
     expect(await s.pageBreak()).toBe(false);
-    expect([built, fake.calls.length, s.pending, rejected]).toEqual([0, before, null, []]);
-    expect(said).toEqual([NOTE_TEXT.style, NOTE_TEXT.style, NOTE_TEXT.style, NOTE_TEXT.pageBreak]);
+    expect([edits(), rejected]).toEqual([0, []]);
+    expect(said).toEqual([NOTE_TEXT.style, NOTE_TEXT.pageBreak]);
     expect(s.selectionText).toBe('둘째\n이어서');
   });
 

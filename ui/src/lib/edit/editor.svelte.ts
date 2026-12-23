@@ -427,11 +427,9 @@ export class EditorSession {
   }
 
   /**
-   * 모양의 지금 값을 물을 범위: 선택이 있으면 문서 차례로 정렬한 선택, 없으면 커서(둘이 같다). 커서도 없거나 각주면(모양을 아직
-   * 묻지도 바꾸지도 못한다) null.
+   * 모양의 지금 값을 물을 범위: 선택이 있으면 문서 차례로 정렬한 선택, 없으면 커서(둘이 같다). 커서도 없으면 null.
    */
   formatRange(): { start: TextPos; end: TextPos } | null {
-    if (this.zoneKind === 'footnote') return null;
     const r = this.disposed ? null : this.selRange();
     if (r) return { start: r.from, end: r.to };
     const c = this.disposed ? null : this.caret;
@@ -481,10 +479,6 @@ export class EditorSession {
       this.onNote?.(ZONE_TEXT.notYet(this.draft.which));
       return i.done(null);
     }
-    if (this.zoneKind === 'footnote') {
-      this.onNote?.(refusedIn('footnote', 'style'));
-      return i.done(null);
-    }
     const held = this.selection;
     let range: { from: TextPos; to: TextPos };
     let keep: Selection | null = null;
@@ -521,7 +515,7 @@ export class EditorSession {
     const cmd = step.cmd;
     if (cmd.kind !== 'FormatChars' && cmd.kind !== 'FormatParas' && cmd.kind !== 'ApplyStyle' && cmd.kind !== 'SetBlockKind') return i.done({ step, ok: false, result: null });
     if (cmd.kind === 'ApplyStyle' && this.zoneKind) {
-      this.onNote?.(ZONE_TEXT.style);
+      this.onNote?.(refusedIn(this.zoneKind, 'style'));
       return i.done(null);
     }
     const cmds: EditCmd[] = [{ ...cmd, start: range.from, end: range.to }];

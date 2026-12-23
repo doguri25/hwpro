@@ -1341,7 +1341,7 @@ export class FakeBackend implements AppBackend {
     let first: TextPos | null = null;
     for (const c of cmds) {
       let own: EditCmd;
-      if (isNote(which) && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
+      if (isNote(which) && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
       else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas') own = { ...c, start: inside(c.start), end: inside(c.end) };
@@ -1349,7 +1349,8 @@ export class FakeBackend implements AppBackend {
       else throw fail('ZONE_UNSUPPORTED');
       if (z.locked) throw fail('PART_LOCKED');
       const from = 'at' in own ? (own.at as TextPos) : 'from' in own ? own.from : (own as { start: TextPos }).start;
-      if (own.kind !== 'JoinWithPrevious' && afterNumber(which, from).offset !== from.offset) throw fail('BAD_POSITION');
+      // 문단 모양은 번호를 건드리지 않아 문단의 처음부터도 된다.
+      if (own.kind !== 'JoinWithPrevious' && own.kind !== 'FormatParas' && afterNumber(which, from).offset !== from.offset) throw fail('BAD_POSITION');
       first ??= 'at' in own ? own.at : 'to' in own ? own.to : own.start;
       caret = this.applyCmd(work, own, undefined, () => undefined);
     }
@@ -3404,9 +3405,10 @@ export class FakeBackend implements AppBackend {
       };
     }
     const which = this.marginOf(m, start);
-    // 각주의 모양은 핵심부도 답하지 않는다.
-    if (which !== this.marginOf(m, end) || isNote(which)) throw fail('BAD_POSITION');
+    if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
     const z = which && m.margins![which]!;
+    // 각주를 넣거나 지울 수 있는지는 번호가 달린 본문 문단이 정한다. 머리말·꼬리말에는 넣을 수 없다.
+    const host = isNote(which) ? at0(start.para, 0) : start;
     if (z) [start, end] = [innerPos(start), innerPos(end)];
     const all = z ? (z.shapes ?? z.paras.map((t) => newShape(cpLen(t)))) : m.shapes;
     this.checkPos(start, z ? z.paras : m.paragraphs);
@@ -3444,7 +3446,7 @@ export class FakeBackend implements AppBackend {
       pageBreak: shapes[0].pageBreak,
       ...block,
       ...marks,
-      ...this.noNote(e, m, z ? { ...start, cell: [{ control: 0, cell: 0, para: 0 }] } : start),
+      ...this.noNote(e, m, host),
     };
   }
 

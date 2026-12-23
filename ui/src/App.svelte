@@ -183,7 +183,7 @@
     const ed = editorNow();
     void ed?.selection;
     void ed?.caret;
-    // 아직 만들지 않은 머리말·꼬리말에는 물을 글이 없다(커서는 본문의 것이다). 각주면 `formatRange`가 null이라 묻지 않는다.
+    // 아직 만들지 않은 머리말·꼬리말에는 물을 글이 없다(커서는 본문의 것이다).
     const sel = ed?.zone?.exists === false ? null : (ed?.formatRange() ?? null);
     const rev = ed?.revision ?? 0;
     untrack(() => f.refresh(sel, rev));
@@ -225,7 +225,7 @@
     const ed = editorNow();
     const state = ed && !ed.hasSelection ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
     const about = (id: string, name: string) => id === `cmd:${name}` || id.startsWith(`arg:${name}:`);
-    const noShape = !canEdit || ed?.zone?.exists === false || ed?.zoneKind === 'footnote';
+    const noShape = !canEdit || ed?.zone?.exists === false;
     // 마크다운에는 굵게·기울임·취소선만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
     const { marks } = docCaps(t.format);
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac, strike: marks }).map((it) =>

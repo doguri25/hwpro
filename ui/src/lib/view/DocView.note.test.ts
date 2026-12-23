@@ -1,9 +1,11 @@
-// 이미 있는 각주의 글 고치기(N6 ①)의 화면: 쪽 보기를 통째로 띄워 누르기·띠·Esc·글쇠·안 되는 명령을 본다.
+// 이미 있는 각주의 글 고치기(N6 ①)의 화면: 쪽 보기를 통째로 띄워 누르기·띠·Esc·글쇠·글자 도구·안 되는 명령을 본다.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
 import { NOTE_TEXT } from '../edit/zoneText';
+import { FormatSession } from '../format/formatSession.svelte';
+import type { CharProps } from '../protocol';
 import DocView from './DocView.svelte';
 import { BOTTOM_PAD } from './layout';
 
@@ -43,9 +45,11 @@ async function setup() {
     livePageCount: null, view: { zoom: 1, scrollTop: 0, page: 0, bar: '' },
   };
   const notes: string[] = [];
+  const shaped: CharProps[] = [];
+  const fmt = new FormatSession(fake, id, { delayMs: 0 });
   const view = mount(DocView, {
     target: document.body,
-    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), fmt: { state: null, catalog: null } as never, onformat: () => {} },
+    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), fmt, onformat: (p: CharProps) => shaped.push(p) },
   });
   flushSync();
   cleanup.push(() => void unmount(view));
@@ -77,7 +81,7 @@ async function setup() {
   };
   const band = () => [...document.querySelectorAll<HTMLElement>('[data-testid="note-band"]')];
   const said = () => document.querySelector('.note-say')?.textContent;
-  return { fake, id, view, editor, scroller, settle, press, key, typed, band, said, notes, text: () => fake.marginTextOf(id, 'note0') };
+  return { fake, id, view, editor, scroller, settle, press, key, typed, band, said, notes, fmt, shaped, text: () => fake.marginTextOf(id, 'note0') };
 }
 /** 각주 첫 줄의 셋째 글자("둘") 앞. */
 const NOTE = [FAKE_MODEL.originX + 21, FOOT - 2 * FAKE_MODEL.lineHeight + 5] as const;
@@ -116,20 +120,25 @@ describe('각주를 누르고 바로 고치기', () => {
     expect(h.fake.textOf(h.id)).toEqual(['가나다', '라마끝바']);
   });
 
-  test('글을 골라도 글자 도구가 뜨지 않고, 안 되는 명령은 각주의 말로 까닭을 말한다', async () => {
+  test('글을 고르면 글자 도구가 뜨고, 안 되는 명령은 각주의 말로 까닭을 말한다', async () => {
     const h = await setup();
     await h.press(...NOTE);
     await h.key('a', { ctrlKey: true });
+    h.fmt.refresh(h.editor.formatRange(), h.editor.revision);
     await h.settle(400);
     expect(h.editor.selectionText).toBe('둘째\n이어서');
-    expect(document.querySelector('[role="toolbar"]')).toBeNull();
+    const bold = document.querySelector<HTMLButtonElement>('[role="toolbar"][aria-label="글자 도구"] button[data-id="bold"]');
+    expect(bold).not.toBeNull();
+    bold!.click();
+    expect(h.shaped).toEqual([{ bold: true }]);
+    h.fake.calls.length = 0;
     expect(await h.view.runTableCommand('표', '3x4')).toBe(false);
     expect(await h.view.pageSetup()).toBe(false);
     expect(await h.view.pageBreak()).toBe(false);
     expect(await h.view.pageNumber()).toBe(false);
     await h.view.insertAtCaret([new File(['x'], 'a.png', { type: 'image/png' })]);
     expect(h.notes).toEqual([NOTE_TEXT.table, NOTE_TEXT.pageSetup, NOTE_TEXT.pageBreak, NOTE_TEXT.pageNumber, NOTE_TEXT.picture]);
-    expect(h.fake.calls.some((c) => c.name === 'doc_edit' || c.name === 'doc_format')).toBe(false);
+    expect(h.fake.calls.some((c) => c.name === 'doc_edit')).toBe(false);
   });
 });
 

@@ -1,7 +1,9 @@
 // 이미 있는 각주의 글 고치기(N6 ①): 쪽 아래 각주를 한 번 눌러 치고, Esc로 본문의 그 번호에 돌아와 이어 치고, 저장본을 다시 열어 본다.
+// 각주의 글자와 문단 모양(N6 ③): 글쇠·글자 도구·입력 막대로 바꾸고 저장된 파일을 새로 열어 값을 읽는다.
 // 각주 넣기와 지우기(N6 ②): `/각주`로 넣어 쓰고 번호 뒤에 이어 쓰고, 번호 뒤 Backspace와 띠의 단추로 지운다.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperSvg, paperText, pillState, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperSvg, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
+import type { FormatState } from '../src/lib/protocol';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('note-band');
@@ -91,25 +93,119 @@ test('각주에서 조합하고 나누고 모두 골라 지워도 번호는 남�
   await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);
 });
 
-test('각주에서 글을 골라도 글자 도구가 뜨지 않고, 모양과 표 명령은 까닭을 말한다. 본문의 번호를 누르면 본문이다', async ({ page, request, theme }) => {
+test('각주에서 스타일과 표 명령은 까닭을 말하고, 본문의 번호를 누르면 본문이다', async ({ page, request, theme }) => {
   const path = await open(page, request, theme, 'note-refused');
   const before = (await inspectFile(request, path)).sha256;
   await clickGlyph(page, '글');
   await expect(band(page)).toHaveCount(1);
-  await page.keyboard.press('Control+a');
-  await expect(page.locator('.overlay .sel').first()).toBeAttached();
-  await page.waitForTimeout(500); // 도구가 뜬다면 그사이에 뜬다
-  await expect(page.getByRole('toolbar', { name: '글자 도구' })).toHaveCount(0);
-  await page.keyboard.press('Control+b');
-  await expect(notice(page)).toHaveText('각주의 글자와 문단 모양은 아직 바꿀 수 없습니다.');
   await bar(page).fill('/표 3x4');
   await bar(page).press('Enter');
   await expect(notice(page)).toContainText('각주에는 아직 표를 넣을 수 없습니다');
+  await bar(page).fill('/스타일 바탕글');
+  await bar(page).press('Enter');
+  await expect(notice(page)).toContainText('각주에는 아직 스타일을 입힐 수 없습니다');
   expect((await inspectFile(request, path)).sha256).toBe(before);
 
   await page.locator('.scroller').evaluate((el) => (el.scrollTop = 0));
   await clickGlyph(page, '가');
   await expect(band(page)).toHaveCount(0);
+});
+
+// ---- 글자와 문단 모양(N6 ③) ----
+
+const toolbar = (page: Page) => page.getByRole('toolbar', { name: '글자 도구' });
+const toolBtn = (page: Page, name: string) => toolbar(page).getByRole('button', { name, exact: true });
+
+/** 본문 문단 `para`에 달린 각주 첫 문단의 글자 `[from, to)`. */
+const inNote = (para: number, from: number, to: number) => {
+  const cell = [{ control: 0, cell: 0, para: 0 }];
+  return { start: { para, offset: from, cell }, end: { para, offset: to, cell } };
+};
+
+/** 저장된 파일의 그 범위의 모양이 `want`가 될 때까지. */
+async function expectSaved<T>(request: Parameters<typeof workCopy>[0], path: string, r: ReturnType<typeof inNote>, pick: (s: FormatState) => T, want: T): Promise<void> {
+  const read = async () => {
+    try {
+      return pick(await savedFormat(request, path, r.start, r.end));
+    } catch (e) {
+      // 쓸 글이 아직 저장되기 전이면 그 범위가 파일에 없다. 그것만 기다린다.
+      if (String(e).includes('BAD_POSITION')) return undefined;
+      throw e;
+    }
+  };
+  await expect.poll(read).toEqual(want);
+}
+
+test('각주의 글을 골라 글쇠·글자 도구·막대로 모양을 바꾸고, 저장본에도 있고, 모두 되돌리면 받은 파일과 같다', async ({ page, request, theme }) => {
+  const path = await open(page, request, theme, 'note-format');
+  const [before, first] = [(await inspectFile(request, path)).sha256, await flat(page)];
+  const [text, number] = [inNote(1, 2, 6), inNote(1, 0, 2)];
+  const plain = await savedFormat(request, path, number.start, number.end);
+  await clickGlyph(page, '글');
+  await expect(band(page)).toHaveCount(1);
+  await page.keyboard.press('Control+a');
+  await expect(toolbar(page)).toBeVisible();
+  await expect(toolBtn(page, '굵게')).toHaveAttribute('aria-pressed', 'false');
+
+  await page.keyboard.press('Control+b');
+  await expect(notice(page)).toContainText('굵게 켬');
+  await expect(toolBtn(page, '굵게')).toHaveAttribute('aria-pressed', 'true');
+  await toolBtn(page, '기울임').click();
+  await toolBtn(page, '색').click();
+  await toolBtn(page, '빨강').click();
+  await expectSaved(request, path, text, (s) => [s.chars.bold, s.chars.italic, s.chars.color?.toLowerCase()], [true, true, '#ff0000']);
+  await shot(page, `note-format-tool-${theme}`);
+  await bar(page).fill('/크기 14');
+  await bar(page).press('Enter');
+  await expect(notice(page)).toContainText('14pt');
+  await page.keyboard.press('Control+Shift+C');
+  await expect(notice(page)).toContainText('가운데 정렬');
+  await expectSaved(request, path, text, (s) => [s.chars.size, s.paras.align], [1400, 'center']);
+  // 번호의 모양과 글은 그대로다.
+  const now = await savedFormat(request, path, number.start, number.end);
+  expect([now.chars, now.style]).toEqual([plain.chars, plain.style]);
+  expect(await flat(page)).toBe(first);
+  await expect(band(page)).toHaveCount(1);
+  await shot(page, `note-format-${theme}`);
+
+  await page.keyboard.press('Escape');
+  await expect(pillState(page)).toHaveText('저장됨');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Control+Shift+z');
+  await expectSaved(request, path, text, (s) => [s.chars.bold, s.chars.italic, s.chars.size, s.paras.align], [true, true, 1400, 'center']);
+  await expect(pillState(page)).toHaveText('저장됨');
+
+  await openForEdit(page, theme, path);
+  await expect.poll(() => flat(page)).toBe(first);
+  await toFoot(page);
+  await shot(page, `note-format-again-${theme}`);
+});
+
+test('hwpx: 새로 넣은 각주에서 굵게를 켜고 치면 그 글만 굵고, 다시 열어도 같다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'format.hwpx', 'note-format-hwpx');
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '셋');
+  await page.keyboard.press('End');
+  await bar(page).fill('/각주');
+  await bar(page).press('Enter');
+  await expect(band(page)).toHaveCount(1);
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('AB');
+  await expect.poll(() => flat(page)).toContain('AB');
+  await page.keyboard.press('Control+b');
+  await expect(notice(page)).toContainText('굵게 켬');
+  await page.keyboard.type('CD');
+  await expect.poll(() => flat(page)).toContain('ABCD');
+  await expectSaved(request, path, inNote(1, 4, 6), (s) => s.chars.bold, true);
+  await expectSaved(request, path, inNote(1, 0, 4), (s) => s.chars.bold, false);
+  // 굵게를 켠 채 각주를 나오면 본문에는 이어지지 않는다.
+  await page.keyboard.press('Escape');
+  await expect(band(page)).toHaveCount(0);
+  await expect(pillState(page)).toHaveText('저장됨');
+  const seen = await flat(page);
+  await openForEdit(page, theme, path);
+  await expect.poll(() => flat(page)).toBe(seen);
 });
 
 /** `needle` 글자가 놓인 줄의 글(각주 번호까지)을 왼쪽부터 읽는다. 느린 기계에서 덧그림으로 보이는 조합 글도 그 자리에 넣는다. */
