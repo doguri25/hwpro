@@ -10,9 +10,10 @@
 //! - **다른 문서**(또는 모양이 사라진 문서)에서는 값으로 짓는다. 글꼴은 언어마다 그 문서에 같은 이름이 있으면 맞추고, 글머리표·번호,
 //!   탭, 테두리는 같은 정의가 있으면 가리킨다. 없는 것은 대상의 것을 그대로 두고 무엇을 뺐는지 알린다([`Brush::missing`]). 정의를
 //!   새로 만들지 않는다: 저장이 문서 머리에 끼울 수 있는 것은 모양뿐이다. 개요 번호와 그림(글머리표, 배경)은 뜻이 문서마다 달라
-//!   옮기지 않는다.
+//!   옮기지 않는다. 보이지 않는 값(꺼진 밑줄·취소선·그림자의 색과 자리)도 옮기지 않는다.
 //! - **줄은 달라져야 할 때만 다시 잰다.** 받은 파일의 줄은 한컴이 잰 값이다. 글의 폭이나 높이를 바꾸지 않는 모양이면 번호만 바꾸고
-//!   줄은 그대로 둔다. 판단은 rhwp와 같다(`char_shape_mods_affect_text_flow`, `cell_para_shape_affects_vpos`).
+//!   줄은 그대로 둔다. 판단은 rhwp와 같고(`char_shape_mods_affect_text_flow`, `cell_para_shape_affects_vpos`), rhwp가 줄을 잴 때 쓰는
+//!   '한 줄로 입력'과 공백 최소값을 더한다.
 //! - 글이 없는 문단에는 이어 칠 글의 모양(문단 끝 모양)을 입힌다.
 //! - 스타일은 바꾸지 않는다: 스타일은 글의 구실(제목, 본문)이고 옮기려는 것은 보이는 모양이다.
 
@@ -22,7 +23,8 @@ use std::sync::Arc;
 use rhwp::model::document::DocInfo;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::style::{
-    BorderFill, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, FillType, HeadType, Numbering, ParaShape, ParaShapeMods, TabDef,
+    BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, Fill, FillType, HeadType, Numbering, ParaShape,
+    ParaShapeMods, TabDef, UnderlineType, PARA_ATTR2_LINE_WRAP_MASK,
 };
 use rhwp::DocumentCore;
 
@@ -93,14 +95,31 @@ fn head_of(info: &DocInfo, s: &ParaShape) -> Head {
     .unwrap_or(Head::Lost(s.head_type, id))
 }
 
+/// 공백 최소값과 편집 용지의 줄 격자 맞춤(문단 모양 속성의 9~15, 8). rhwp `ParaShapeMods`에는 자리가 없다.
+const CONDENSE: u32 = 0x7f << 9;
+const GRID: u32 = 1 << 8;
+
 /// 대각선을 켜는 비트(HWP 테두리·배경 속성의 2~4, 5~7).
 const DIAGONAL: u16 = 0b1111_1100;
+
+/// 아무것도 칠하지 않는 채우기인가. rhwp는 한 가지 배경 없음(면색 없음, 무늬 없음)을 hwp에서는 `Solid`로, hwpx에서는 `None`으로 읽는다.
+fn unfilled(f: &Fill) -> bool {
+    let hollow = |s: &rhwp::model::style::SolidFill| s.background_color == u32::MAX && !(0..=5).contains(&s.pattern_type);
+    f.fill_type == FillType::None || (f.fill_type == FillType::Solid && f.solid.as_ref().is_none_or(hollow))
+}
+
+/// 보이는 것만 남긴 정의: 긋지 않은 선의 굵기·색과 칠하지 않은 채우기의 무늬색은 파일마다 다르다.
+fn seen(b: &BorderFill) -> BorderFill {
+    let line = |l: BorderLine| if l.line_type == BorderLineType::None { BorderLine { line_type: l.line_type, ..BorderLine::default() } } else { l };
+    let fill = if unfilled(&b.fill) { Fill::default() } else { b.fill.clone() };
+    BorderFill { raw_data: None, borders: b.borders.map(line), fill, ..b.clone() }
+}
 
 /// 아무것도 그리지 않는 정의인가.
 fn blank(b: Option<&BorderFill>) -> bool {
     b.is_none_or(|b| {
         b.borders.iter().all(|l| l.line_type == BorderLineType::None)
-            && b.fill.fill_type == FillType::None
+            && unfilled(&b.fill)
             && b.center_line == CenterLine::None
             && b.attr & DIAGONAL == 0
     })
@@ -110,10 +129,9 @@ fn same_border(a: Option<&BorderFill>, b: Option<&BorderFill>, here: bool) -> bo
     if blank(a) && blank(b) {
         return true;
     }
-    let bare = |b: &BorderFill| BorderFill { raw_data: None, ..b.clone() };
     // 배경 그림은 문서 안의 그림 번호다.
     let ours = |b: &BorderFill| here || b.fill.image.is_none();
-    matches!((a, b), (Some(a), Some(b)) if ours(a) && ours(b) && bare(a) == bare(b))
+    matches!((a, b), (Some(a), Some(b)) if ours(a) && ours(b) && seen(a) == seen(b))
 }
 
 fn same_tabs(a: Option<&TabDef>, b: Option<&TabDef>) -> bool {
@@ -151,13 +169,23 @@ fn pick<T: Copy>(own: T, ids: impl Iterator<Item = T>, same: impl Fn(T) -> bool)
     std::iter::once(own).chain(ids).find(|&i| same(i))
 }
 
+/// `list`에서 `new`와 같은 것의 번호. 없으면 끝에 덧붙이고 표가 바뀌었다고 적는다(rhwp `find_or_create_char_shape`와 같다).
+fn place<T: PartialEq>(list: &mut Vec<T>, dirty: &mut bool, new: T) -> usize {
+    list.iter().position(|x| *x == new).unwrap_or_else(|| {
+        *dirty = true;
+        list.push(new);
+        list.len() - 1
+    })
+}
+
 /// 문단 하나에 입힐 것. `flow`면 줄을 다시 잰다.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Stroke {
     /// 글자 `[s, e)`마다의 글자 모양 번호(비지 않음, 앞에서부터). 글이 없는 문단은 `(0, 0)` 하나다.
     Chars { pieces: Vec<(u32, u32, u32)>, flow: bool },
-    /// `indent`: 들여쓰기가 바뀌면 새 값. `marker`: 문단 머리가 바뀐다.
-    Para { id: u16, flow: bool, indent: Option<i32>, marker: bool },
+    /// `wrap`: 줄을 나누는 방식만 달라 줄을 다시 잰다(rhwp가 겹친 표의 칸에서는 재지 않는다). `indent`: 들여쓰기가 바뀌면 새 값.
+    /// `marker`: 문단 머리가 바뀐다.
+    Para { id: u16, flow: bool, wrap: bool, indent: Option<i32>, marker: bool },
 }
 
 impl Stroke {
@@ -210,6 +238,12 @@ fn break_units(s: &ParaShape) -> (u8, u8) {
         None => ((s.attr1 >> 5) & 3) as u8,
     };
     (latin, ((s.attr1 >> 7) & 1) as u8)
+}
+
+/// 줄을 나누는 방식(한 줄로 입력, 공백 최소값)이 달라지는가.
+fn wraps(a: &ParaShape, b: &ParaShape) -> bool {
+    let single = |s: &ParaShape| s.attr2 & PARA_ATTR2_LINE_WRAP_MASK == 1;
+    single(a) != single(b) || (a.attr1 ^ b.attr1) & CONDENSE != 0
 }
 
 /// 문단 모양을 바꾸면 줄이나 그 자리가 달라지는가(rhwp `cell_para_shape_affects_vpos`와 같은 값들).
@@ -336,7 +370,9 @@ impl Brush {
     fn build_chars(&self, core: &mut DocumentCore, base: u32) -> u32 {
         let c = &self.look.chars;
         let info = &core.document().doc_info;
-        let old = info.char_shapes.get(base as usize).map_or([0; 7], |s| s.font_ids);
+        let base = info.char_shapes.get(base as usize).cloned().unwrap_or_default();
+        // 꺼진 것의 색·모양·자리는 대상의 것을 둔다. 받은 hwpx에 그 요소가 없으면 뜻 없는 요소가 생긴다.
+        let (line, strike, shadow) = (c.underline_type != UnderlineType::None, c.strikethrough, c.shadow_type != 0);
         let mods = CharShapeMods {
             bold: Some(c.bold),
             italic: Some(c.italic),
@@ -345,13 +381,13 @@ impl Brush {
             text_color: Some(c.text_color),
             shade_color: Some(c.shade_color),
             underline_type: Some(c.underline_type),
-            underline_color: Some(c.underline_color),
+            underline_color: line.then_some(c.underline_color),
             outline_type: Some(c.outline_type),
             shadow_type: Some(c.shadow_type),
-            shadow_color: Some(c.shadow_color),
-            shadow_offset_x: Some(c.shadow_offset_x),
-            shadow_offset_y: Some(c.shadow_offset_y),
-            strike_color: Some(c.strike_color),
+            shadow_color: shadow.then_some(c.shadow_color),
+            shadow_offset_x: shadow.then_some(c.shadow_offset_x),
+            shadow_offset_y: shadow.then_some(c.shadow_offset_y),
+            strike_color: strike.then_some(c.strike_color),
             subscript: Some(c.subscript),
             superscript: Some(c.superscript),
             ratios: Some(c.ratios),
@@ -360,15 +396,17 @@ impl Brush {
             char_offsets: Some(c.char_offsets),
             emboss: Some(c.emboss),
             engrave: Some(c.engrave),
-            font_ids: Some(std::array::from_fn(|l| self.font_id(info, l).unwrap_or(old[l]))),
+            font_ids: Some(std::array::from_fn(|l| self.font_id(info, l).unwrap_or(base.font_ids[l]))),
             border_fill_id: self.char_border_id(info),
             emphasis_dot: Some(c.emphasis_dot),
-            underline_shape: Some(c.underline_shape),
-            strike_shape: Some(c.strike_shape),
+            underline_shape: line.then_some(c.underline_shape),
+            strike_shape: strike.then_some(c.strike_shape),
             kerning: Some(c.kerning),
             ..CharShapeMods::default()
         };
-        core.document_mut().find_or_create_char_shape(base, &mods)
+        let new = CharShape { use_font_space: c.use_font_space, ..mods.apply_to(&base) };
+        let info = &mut core.document_mut().doc_info;
+        place(&mut info.char_shapes, &mut info.raw_stream_dirty, new) as u32
     }
 
     /// 같은 모양이 없는 문서에서 `base` 위에 값을 얹은 문단 모양의 번호.
@@ -407,7 +445,10 @@ impl Brush {
             border_connect: bit(p.attr1, 28),
             border_ignore_margin: bit(p.attr1, 29),
         };
-        core.document_mut().find_or_create_para_shape(base, &mods)
+        let mut new = mods.apply_to(&info.para_shapes.get(usize::from(base)).cloned().unwrap_or_default());
+        new.attr1 = (new.attr1 & !(CONDENSE | GRID)) | (p.attr1 & (CONDENSE | GRID));
+        let info = &mut core.document_mut().doc_info;
+        place(&mut info.para_shapes, &mut info.raw_stream_dirty, new) as u16
     }
 
     /// 이 문서에 없어 옮기지 못하는 것들(글꼴, 머리, 탭, 테두리 차례).
@@ -489,9 +530,11 @@ pub(super) fn plan(core: &mut DocumentCore, cmd: &EditCmd, targets: &[Target]) -
                 let shapes = &core.document().doc_info.para_shapes;
                 let pair = shapes.get(usize::from(old)).zip(shapes.get(usize::from(id)));
                 jobs.push((id != old).then(|| {
+                    let (flow, wrap) = pair.map_or((true, false), |(a, b)| (para_flows(a, b), wraps(a, b)));
                     Job::Look(Stroke::Para {
                         id,
-                        flow: pair.is_none_or(|(a, b)| para_flows(a, b)),
+                        flow: flow || wrap,
+                        wrap: wrap && !flow,
                         indent: pair.filter(|(a, b)| a.indent != b.indent).map(|(_, b)| b.indent),
                         marker: pair.is_none_or(|(a, b)| marker_changed(a, b)),
                     })
@@ -530,7 +573,17 @@ pub(super) fn apply(core: &mut DocumentCore, t: &Target, stroke: &Stroke) -> Res
             }
         }
         Stroke::Para { id, .. } if path.is_empty() => core.set_para_shape_id_native(s, para, *id),
-        Stroke::Para { id, .. } => core.set_cell_para_shape_id_by_path(s, para, &path, *id),
+        Stroke::Para { id, wrap, .. } => {
+            let done = core.set_cell_para_shape_id_by_path(s, para, &path, *id);
+            let own = para_mut(core, &t.pos)?;
+            match own.char_shapes.first().map(|r| r.char_shape_id) {
+                // 겹친 표의 칸은 줄을 재지 않았다. 빈 범위에 글자 모양을 주면 모양은 그대로 두고 줄만 잰다.
+                Some(shape) if *wrap && path.len() > 1 && !own.text.is_empty() => {
+                    done.and_then(|_| core.set_char_shape_id_in_cell_by_path(s, para, &path, 0, 0, shape))
+                }
+                _ => done,
+            }
+        }
     }
     .map(drop)
     .map_err(|e| EngineError::edit_failed(format!("서식 옮기기: {e}")))

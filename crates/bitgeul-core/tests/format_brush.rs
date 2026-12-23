@@ -721,3 +721,168 @@ fn the_screen_copies_and_pastes_across_documents() {
     assert!(paste(&b).unwrap().get("leftOut").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- 보이지 않는 차이, rhwp 값 명령에 자리가 없는 값 ----
+
+/// `o`의 모형을 바로 고쳐 다시 내보낸 문서.
+fn reworked(o: &[u8], hwpx: bool, f: impl FnOnce(&mut rhwp::model::document::Document)) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(o).expect("열기");
+    let doc = core.document_mut();
+    f(doc);
+    doc.doc_info.raw_stream = None;
+    doc.doc_info.raw_stream_dirty = true;
+    doc.sections[0].raw_stream = None;
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// 문단 모양 0을 `f`로 고친 것을 덧붙이고 그 번호를 돌려준다.
+fn para_shape(info: &mut DocInfo, f: impl FnOnce(&mut rhwp::model::style::ParaShape)) -> u16 {
+    let mut p = info.para_shapes[0].clone();
+    p.raw_data = None;
+    f(&mut p);
+    info.para_shapes.push(p);
+    info.para_shapes.len() as u16 - 1
+}
+
+/// 칠하지 않은 배경은 파일마다 다르게 적힌다(hwp는 색 없는 면, hwpx는 채우기 없음, 무늬색은 아무 값). 그 차이로 "뺐다"고 하지 않는다.
+#[test]
+fn a_background_that_paints_nothing_is_not_reported() {
+    let hollow = |line: BorderLineType, width: u8, pattern_color| BorderFill {
+        borders: [BorderLine { line_type: line, width, ..BorderLine::default() }; 4],
+        fill: Fill {
+            fill_type: FillType::Solid,
+            solid: Some(SolidFill { background_color: u32::MAX, pattern_color, pattern_type: -1 }),
+            ..Fill::default()
+        },
+        ..BorderFill::default()
+    };
+    // 문단 1에 테두리 정의 하나를 입힌 문서. `other`는 쓰지 않는 정의.
+    let with = |hwpx, own: BorderFill, other: Option<BorderFill>| {
+        reworked(&format_fixture_with(hwpx, false), hwpx, |doc| {
+            doc.doc_info.border_fills.extend(other);
+            doc.doc_info.border_fills.push(own);
+            let id = doc.doc_info.border_fills.len() as u16;
+            let shape = para_shape(&mut doc.doc_info, |p| (p.border_fill_id, p.alignment) = (id, Alignment::Right));
+            doc.sections[0].paragraphs[1].para_shape_id = shape;
+        })
+    };
+    let paint = |o: &[u8], to: &[u8]| {
+        let b = copy(&open(o), &body(1, 0), &body(1, 0)).away();
+        let mut e = open(to);
+        let r = apply(&mut e, &[paste(&body(2, 0), &body(2, 0), &b)], "붙이기");
+        let s = para(e.core_for_test(), &body(2, 0)).para_shape_id;
+        let shape = e.core_for_test().document().doc_info.para_shapes[usize::from(s)].clone();
+        assert_eq!(shape.alignment, Alignment::Right);
+        saved_and_undone(&mut e, to, "배경 없음");
+        (r.left_out, shape.border_fill_id)
+    };
+    let none = BorderLineType::None;
+    let bare = |hwpx| format_fixture_with(hwpx, false);
+    let source = with(false, hollow(none, 3, 0x00C0_C0C0), None);
+    let kept = open(&source).core_for_test().document().doc_info.border_fills.last().cloned().expect("정의");
+    assert_eq!(kept.fill.fill_type, FillType::Solid, "hwp는 색 없는 면으로 읽는다");
+    for hwpx in [false, true] {
+        assert_eq!(paint(&source, &bare(hwpx)).0, vec![], "hwpx={hwpx}");
+    }
+    // 선이 있으면 선이 같은 정의를 찾는다. 무늬색은 보지 않는다.
+    let source = with(false, hollow(BorderLineType::Solid, 3, 0x00C0_C0C0), None);
+    for hwpx in [false, true] {
+        let to = with(hwpx, hollow(none, 0, 0), Some(hollow(BorderLineType::Solid, 3, 0)));
+        let (left, id) = paint(&source, &to);
+        let found = open(&to).core_for_test().document().doc_info.border_fills.len() as u16 - 1;
+        assert_eq!((left, id), (vec![], found), "hwpx={hwpx}");
+        // 굵기가 다르면 다른 정의다.
+        let to = with(hwpx, hollow(none, 0, 0), Some(hollow(BorderLineType::Solid, 5, 0)));
+        assert_eq!(paint(&source, &to).0, vec![LeftOut::Border], "hwpx={hwpx}");
+    }
+}
+
+/// '한 줄로 입력'과 공백 최소값도 줄을 바꾼다: 본문, 칸, 겹친 표의 칸 모두 그 자리에서 다시 잰다.
+#[test]
+fn the_way_lines_break_is_applied_at_once() {
+    const LONG: &str = "가나다 라마바 사아자 차카타 파하가 나다라 마바사 아자차 카타파 하가나 ";
+    let nested = |offset| TextPos {
+        offset,
+        cell: vec![CellStep { control: 0, cell: 1, para: 1 }, CellStep { control: 0, cell: 0, para: 0 }],
+        ..body(6, 0)
+    };
+    let starts = |e: &DocEngine, at: &TextPos| para(e.core_for_test(), at).line_segs.iter().map(|l| l.text_start).collect::<Vec<_>>();
+    for hwpx in [false, true] {
+        for (what, attr1, attr2) in [("한 줄로 입력", 0, 1), ("공백 최소값", 60 << 9, 0)] {
+            // 문단 1의 모양과 대상들의 모양은 이것만 다르다.
+            let o = reworked(&format_fixture_with(hwpx, false), hwpx, |doc| {
+                let id = para_shape(&mut doc.doc_info, |p| (p.attr1, p.attr2) = (p.attr1 & !(0x7f << 9) | attr1, p.attr2 & !3 | attr2));
+                doc.sections[0].paragraphs[1].para_shape_id = id;
+            });
+            let mut e = open(&o);
+            let b = copy(&e, &body(1, 0), &body(1, 0));
+            for at in [body(2, 0), cell(2, 0, 0), nested(0)] {
+                apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: LONG.repeat(3) }], "긴 글");
+                let before = starts(&e, &at);
+                assert!(before.len() > 1, "{what} {at:?}: {before:?}");
+                apply(&mut e, &[paste(&at, &at, &b)], what);
+                let after = starts(&e, &at);
+                assert_ne!(after, before, "hwpx={hwpx} {what} {at:?}");
+                if attr2 == 1 {
+                    assert_eq!(after, [0], "hwpx={hwpx} {at:?}");
+                }
+                assert_eq!(state(&open(&save(&mut e))), state(&e));
+                // 글을 쳐서 다시 잰 줄과 같다.
+                apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: "가".into() }], what);
+                apply(&mut e, &[EditCmd::DeleteRange { from: at.clone(), to: TextPos { offset: 1, ..at.clone() } }], what);
+                assert_eq!(starts(&e, &at), after, "hwpx={hwpx} {what} {at:?}: 다시 잰 줄");
+                for _ in 0..3 {
+                    undo(&mut e);
+                }
+                assert_eq!(starts(&e, &at), before, "되돌린 줄");
+                undo(&mut e);
+                assert!(save(&mut e) == o, "hwpx={hwpx} {what} {at:?}");
+            }
+        }
+    }
+}
+
+/// 공백 최소값, 줄 격자 맞춤, 글꼴에 어울리는 빈칸은 rhwp의 값 명령에 자리가 없다. 이것도 다른 문서로 간다.
+#[test]
+fn values_without_a_command_reach_the_other_document() {
+    const BITS: u32 = 0xff << 8;
+    for (from, to) in [(false, false), (true, true), (false, true), (true, false)] {
+        for (condense, grid, space) in [(20, false, true), (0, true, false)] {
+            let make = |hwpx, condense: u32, grid: bool, space: bool, size: i32| {
+                reworked(&format_fixture_with(hwpx, false), hwpx, |doc| {
+                    let bits = condense << 9 | u32::from(grid) << 8;
+                    for p in &mut doc.doc_info.para_shapes {
+                        (p.raw_data, p.attr1) = (None, p.attr1 & !BITS | bits);
+                    }
+                    for c in &mut doc.doc_info.char_shapes {
+                        (c.raw_data, c.use_font_space) = (None, space);
+                    }
+                    let id = para_shape(&mut doc.doc_info, |p| p.alignment = Alignment::Right);
+                    let mut c = doc.doc_info.char_shapes[0].clone();
+                    c.base_size = size;
+                    doc.doc_info.char_shapes.push(c);
+                    let p = &mut doc.sections[0].paragraphs[1];
+                    p.para_shape_id = id;
+                    p.apply_char_shape_range(0, p.text.chars().count(), doc.doc_info.char_shapes.len() as u32 - 1);
+                })
+            };
+            let source = open(&make(from, condense, grid, space, 1700));
+            let b = copy(&source, &body(1, 0), &body(1, 0)).away();
+            // 대상의 모든 모양은 반대 값이다.
+            let o = make(to, 20 - condense, !grid, !space, 900);
+            let mut e = open(&o);
+            let r = apply(&mut e, &[paste(&body(2, 0), &body(2, 7), &b)], "붙이기");
+            assert_eq!(r.left_out, vec![]);
+            let seen = |e: &DocEngine| {
+                let core = e.core_for_test();
+                let (info, p) = (&core.document().doc_info, para(core, &body(2, 0)));
+                let (s, c) = (&info.para_shapes[usize::from(p.para_shape_id)], &info.char_shapes[p.char_shapes[0].char_shape_id as usize]);
+                (s.attr1 & BITS, s.alignment, c.use_font_space, c.base_size)
+            };
+            let want = (condense << 9 | u32::from(grid) << 8, Alignment::Right, space, 1700);
+            assert_eq!(seen(&e), want, "{from} → {to}");
+            assert_eq!(seen(&open(&save(&mut e))), want, "{from} → {to}: 저장본");
+            saved_and_undone(&mut e, &o, "붙이기");
+        }
+    }
+}
