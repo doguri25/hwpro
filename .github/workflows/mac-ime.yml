@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: scripts/keychain-check/run.sh
 
-  # update_from: gl(셋 다), gl-intel(macos-26-intel), gl-26(macos-26), gl-15(macos-15), gl-app(아래 작업). 빛 무대가 웹뷰에서 그려지고 합쳐지는지 잰다.
+  # update_from: gl(셋 다), gl-intel(macos-26-intel), gl-26(macos-26), gl-15(macos-15), gl-app(아래 작업), gl-speed(macos-15에서 밑그림 있고 없고의 장수를 번갈아 잰다). 빛 무대가 웹뷰에서 그려지고 합쳐지는지 잰다.
   gl:
     name: 빛 무대 ${{ matrix.os }}
     if: ${{ startsWith(inputs.update_from, 'gl') && inputs.update_from != 'gl-app' }}
@@ -107,10 +107,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.update_from == 'gl-intel' && '["macos-26-intel"]' || inputs.update_from == 'gl-26' && '["macos-26"]' || inputs.update_from == 'gl-15' && '["macos-15"]' || '["macos-26-intel","macos-26","macos-15"]') }}
+        os: ${{ fromJSON(inputs.update_from == 'gl-intel' && '["macos-26-intel"]' || inputs.update_from == 'gl-26' && '["macos-26"]' || (inputs.update_from == 'gl-15' || inputs.update_from == 'gl-speed') && '["macos-15"]' || '["macos-26-intel","macos-26","macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl"
+      - run: scripts/gl-check/run.sh "$RUNNER_TEMP/gl" ${{ inputs.update_from == 'gl-speed' && 'mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare mode=stage-bare mode=stage-moving mode=stage-moving mode=stage-bare' || '' }}
 
   # 아래 커밋에 scripts/gl-check/fix.patch를 대고 지은 진짜 앱을 애플 실리콘 맥 26에서 띄워 찍는다.
   gl-app:
