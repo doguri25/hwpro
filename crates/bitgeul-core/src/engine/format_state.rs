@@ -9,7 +9,7 @@
 //! - 자리는 본문·표 칸·머리말·꼬리말·각주다. 미주는 `BAD_POSITION`이다.
 //! - 카탈로그는 수정 번호마다 한 번 계산해 엔진에 둔다(`CatalogCache`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rhwp::model::control::Control;
 use rhwp::model::document::DocInfo;
@@ -27,6 +27,7 @@ use super::style;
 use super::{zone, zone_edit};
 use super::DocEngine;
 use crate::markdown::Mark;
+use crate::preserve::shape_use::shape_use;
 use crate::preserve::Need;
 use crate::protocol::{
     Align, CharMix, CharVals, DocCatalog, DocFont, FormatState, HeadKind, LineSpacingVal, ParaMix, ParaVals, TextPos,
@@ -250,6 +251,15 @@ impl<'a> CharTable<'a> {
     }
 }
 
+/// 글자에 입힌 모양이 가리키는 한글 글꼴의 이름(본문, 칸, 머리말, 각주, 글상자 모두).
+fn used_fonts(core: &DocumentCore) -> HashSet<&str> {
+    let info = &core.document().doc_info;
+    let faces = info.font_faces.first().map_or(&[][..], Vec::as_slice);
+    let lettered = shape_use(core.document()).lettered;
+    let shapes = info.char_shapes.iter().zip(lettered).filter(|(_, on)| *on);
+    shapes.filter_map(|(s, _)| faces.get(usize::from(s.font_ids[0]))).map(|f| f.name.as_str()).collect()
+}
+
 /// 문서 한글 글꼴 표의 이름(`names`, 겹침 없음)마다 쪽 그림에 적히는 첫 이름. 바꿔 적는 규칙은 rhwp의 것을 그대로 부른다: 글꼴마다
 /// 글자 모양 하나뿐인 모양 표를 만들어 풀게 한다.
 fn drawn_fonts(info: &DocInfo, names: &[String]) -> Vec<DocFont> {
@@ -383,7 +393,9 @@ impl DocEngine {
                 }
             }
         }
-        let doc_fonts = drawn_fonts(&core.document().doc_info, &fonts);
+        let used = used_fonts(core);
+        let named: Vec<String> = fonts.iter().filter(|n| used.contains(n.as_str())).cloned().collect();
+        let doc_fonts = drawn_fonts(&core.document().doc_info, &named);
         for f in FIXED_FONTS {
             if !fonts.iter().any(|n| n == f) {
                 fonts.push(f.to_string());

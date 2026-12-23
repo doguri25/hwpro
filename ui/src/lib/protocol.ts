@@ -361,7 +361,7 @@ export const PAGE_MAX_HU = 1417323;
 export const BODY_MIN_HU = 8504;
 export interface DocFont { name: string; drawn: string }
 export interface DocCatalog { docId: DocId; revision: number; styles: { id: number; name: string }[]; fonts: string[];
-  /** 문서의 한글 글꼴 표만(고정 후보 없이). `drawn`은 그 글꼴로 그린 쪽 SVG에 적히는 첫 이름. */
+  /** 글에 쓰인 한글 글꼴만(고정 후보와, 글꼴 표에만 있는 것은 없다). `drawn`은 그 글꼴로 그린 쪽 SVG에 적히는 첫 이름. */
   docFonts: DocFont[]; colors: string[]; bullet: number | null; numbering: number | null; fontAddable: boolean }
 /** 알약의 저장 상태 글. */
 export const SAVE_STATE_LABEL: Record<SaveState['state'], string> = {

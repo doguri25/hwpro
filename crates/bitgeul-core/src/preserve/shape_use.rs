@@ -78,6 +78,8 @@ impl OCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShapeUse {
     pub char_shapes: Vec<bool>,
+    /// 글자에 입힌 글자 모양(스타일이나 글이 없는 문단만 가리키는 것은 거짓).
+    pub lettered: Vec<bool>,
     pub para_shapes: Vec<bool>,
     /// 언어마다: 쓰인 글자 모양이 가리키는 글꼴.
     pub fonts: [Vec<bool>; LANGS],
@@ -88,6 +90,12 @@ pub struct ShapeUse {
 impl ShapeUse {
     fn char(&mut self, id: u32) {
         if let Some(u) = self.char_shapes.get_mut(id as usize) {
+            *u = true;
+        }
+    }
+
+    fn letters(&mut self, id: u32) {
+        if let Some(u) = self.lettered.get_mut(id as usize) {
             *u = true;
         }
     }
@@ -108,8 +116,17 @@ impl ShapeUse {
 
     fn paras(&mut self, ps: &[Paragraph]) {
         for p in ps {
-            for r in &p.char_shapes {
+            for (i, r) in p.char_shapes.iter().enumerate() {
                 self.char(r.char_shape_id);
+                // 첫 구간 앞의 글자는 첫 구간의 모양이다.
+                let first = if i == 0 { 0 } else { p.char_offsets.partition_point(|&o| o < r.start_pos) };
+                let end = p.char_shapes.get(i + 1).map_or(u32::MAX, |n| n.start_pos);
+                if p.char_offsets.get(first).is_some_and(|&o| o < end) {
+                    self.letters(r.char_shape_id);
+                }
+            }
+            if p.char_shapes.is_empty() && !p.char_offsets.is_empty() {
+                self.letters(0);
             }
             self.para(p.para_shape_id);
             for c in &p.controls {
@@ -174,6 +191,7 @@ impl ShapeUse {
             Control::CharOverlap(o) => {
                 for id in &o.char_shape_ids {
                     self.char(*id);
+                    self.letters(*id);
                 }
             }
             Control::Field(f) => {
@@ -204,6 +222,7 @@ pub fn shape_use(doc: &Document) -> ShapeUse {
     let info = &doc.doc_info;
     let mut u = ShapeUse {
         char_shapes: vec![false; info.char_shapes.len()],
+        lettered: vec![false; info.char_shapes.len()],
         para_shapes: vec![false; info.para_shapes.len()],
         fonts: std::array::from_fn(|l| vec![false; info.font_faces.get(l).map_or(0, Vec::len)]),
         complete: true,

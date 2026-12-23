@@ -71,7 +71,7 @@ describe('대체 글꼴', () => {
       root.append(t);
     }
     subs.seen('a', root);
-    // 두 이름이 한 글꼴로 그려질 수 있다. HY견고딕은 문서에 없는 고정 후보라 말하지 않는다.
+    // 두 이름이 한 글꼴로 그려질 수 있다(둘 다 글에 쓰인 때. 쓰지 않는 이름은 핵심부가 보내지 않는다). HY견고딕은 문서에 없다.
     subs.docFonts('a', [{ name: '신명 중명조', drawn: 'HY신명조' }, { name: '신명 태명조', drawn: 'HY신명조' }]);
     expect(subs.list('a')).toEqual(['신명 중명조', '신명 태명조'].map((name) => ({ name, shown: '바탕(앱에 든 무료 글꼴)' })));
   });

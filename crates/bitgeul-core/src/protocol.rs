@@ -1172,7 +1172,7 @@ pub struct DocCatalog {
     pub styles: Vec<StyleItem>,
     /// 고를 수 있는 글꼴: 문서의 한글 글꼴 표와 고정 후보(`FIXED_FONTS`).
     pub fonts: Vec<String>,
-    /// 문서의 한글 글꼴 표만. 글에 쓰지 않는 것도 든다.
+    /// 문서의 한글 글꼴 표 가운데 글에 쓰인 것만.
     pub doc_fonts: Vec<DocFont>,
     pub colors: Vec<String>,
     pub bullet: Option<u16>,
