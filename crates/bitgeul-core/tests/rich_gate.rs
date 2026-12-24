@@ -7,7 +7,8 @@
 //!
 //! 기준(어기면 실패): ① 같은 문서에서는 붙인 글자마다 모양 번호가 복사한 것과 같고 모양 표가 늘지 않는다. 빈 문단에 붙인 것은 문단
 //! 모양 번호도 같고, 글이 있던 문단은 제 모양 그대로다. ② 저장본을 다시 열면 붙인 글의 값이 화면과 같다. ③ 붙이기나 저장이 거절되면
-//! 같은 자리에 글만 붙이고 값을 준 것도 거절된다. ④ 되돌리기 한 번씩이면 저장본이 받은 바이트와 같다. ⑤ 패닉이 없다.
+//! 같은 자리에 글만 붙이고 서식을 옮긴 것도 거절된다. ④ 되돌리기 한 번씩이면 저장본이 받은 바이트와 같다(글만 붙였다 되돌려도 다른
+//! 문서는 따로 센다). ⑤ 패닉이 없다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
@@ -15,9 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bitgeul_core::engine::{DocEngine, Rich};
+use bitgeul_core::engine::{Brush, DocEngine, Rich};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{Align, CellStep, CharProps, DocFormat, EditCmd, ParaProps, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, DocFormat, EditCmd, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -132,6 +133,8 @@ impl Out {
 struct Kept {
     rich: Rich,
     text: String,
+    /// 첫 글자의 서식.
+    brush: Brush,
     /// 첫 문단의 글자 모양 번호들과 문단 모양 번호. 넣지 못하는 글자가 끼어 자리가 다르면 없다.
     first: Option<(Vec<u32>, u16)>,
 }
@@ -154,7 +157,7 @@ fn copy(e: &mut DocEngine, from: &TextPos, to: &TextPos, out: &mut Out) -> Optio
     let p = leaf(e.core_for_test(), from);
     let clean = p.text.chars().all(|c| (!c.is_control() || c == '\t' || c == '\n') && c != '\u{FFFC}');
     let ids = char_ids(p).split_off(from.offset as usize);
-    Some(Kept { rich, text, first: clean.then_some((ids, p.para_shape_id)) })
+    Some(Kept { rich, text, brush: e.copy_format(from, to).expect("서식"), first: clean.then_some((ids, p.para_shape_id)) })
 }
 
 /// 붙일 곳 하나.
@@ -165,9 +168,8 @@ struct Goal {
     to: Option<TextPos>,
 }
 
-/// 같은 자리에 글만 붙이고 값을 주어 저장해 본다. 됐으면 `None`, 아니면 까닭.
-fn plain(o: &[u8], g: &Goal, text: &str) -> Option<String> {
-    let mut e = DocEngine::open(o).expect("다시 열기");
+/// 같은 자리에 글만 붙이는 명령들과 붙인 끝.
+fn typed(g: &Goal, text: &str) -> (Vec<EditCmd>, TextPos) {
     let mut cmds = Vec::new();
     cmds.extend(g.to.clone().map(|to| EditCmd::DeleteRange { from: g.at.clone(), to }));
     let mut at = g.at.clone();
@@ -183,14 +185,41 @@ fn plain(o: &[u8], g: &Goal, text: &str) -> Option<String> {
             at.offset += line.chars().count() as u32;
         }
     }
-    if let Err(x) = e.apply(&cmds, 0) {
-        return Some(format!("{:?}", x.code));
+    (cmds, at)
+}
+
+/// 같은 자리에 글만 붙이고 서식 옮기기(Alt+C)를 하여 저장해 본다. 됐으면 `None`, 아니면 까닭.
+fn plain(o: &[u8], g: &Goal, kept: &Kept, here: bool) -> Option<String> {
+    let mut e = DocEngine::open(o).expect("다시 열기");
+    let (cmds, end) = typed(g, &kept.text);
+    let brush = if here { kept.brush.clone() } else { kept.brush.away() };
+    for cmds in [cmds, vec![EditCmd::PasteFormat { start: g.at.clone(), end, brush: Some(brush) }]] {
+        if let Err(x) = e.apply(&cmds, 0) {
+            return Some(format!("{:?}", x.code));
+        }
     }
-    let bold = CharProps { bold: Some(true), size: Some(1700), ..Default::default() };
-    let align = ParaProps { align: Some(Align::Distribute), space_after: Some(333), ..Default::default() };
-    let _ = e.apply(&[EditCmd::FormatChars { start: g.at.clone(), end: at.clone(), props: bold }], 0);
-    let _ = e.apply(&[EditCmd::FormatParas { start: g.at.clone(), end: at, props: align }], 0);
     save(&mut e).err()
+}
+
+/// 방금 한 것을 되돌린 저장본이 받은 바이트와 같은가. 아니면 까닭.
+fn undone(e: &mut DocEngine, o: &[u8]) -> Result<(), String> {
+    match e.undo(0) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err("되돌릴 것이 없음".into()),
+        Err(x) => return Err(format!("되돌리기 실패 {:?}", x.code)),
+    }
+    match save(e) {
+        Ok(b) if b == o => Ok(()),
+        Ok(_) => Err("되돌린 저장본이 다름".into()),
+        Err(w) => Err(format!("되돌린 저장 거절 {w}")),
+    }
+}
+
+/// 같은 자리에 글만 붙였다 되돌려도 받은 바이트가 되지 않는 까닭.
+fn plain_undone(o: &[u8], g: &Goal, kept: &Kept) -> Option<String> {
+    let mut e = DocEngine::open(o).expect("다시 열기");
+    e.apply(&typed(g, &kept.text).0, 0).ok()?;
+    undone(&mut e, o).err()
 }
 
 /// 범위의 글자·문단 값과 스타일.
@@ -199,16 +228,17 @@ fn values(e: &mut DocEngine, from: &TextPos, to: &TextPos) -> impl PartialEq {
     (v.chars, v.chars_first, v.paras, v.paras_first, v.style)
 }
 
-/// 붙여서 견주고, 저장본을 다시 열어 견주고, 되돌린다.
-fn paste(e: &mut DocEngine, o: &[u8], g: &Goal, kept: &Kept, here: bool, out: &mut Out) {
+/// 새로 연 문서에 붙여서 견주고, 저장본을 다시 열어 견주고, 되돌려 견준다.
+fn paste(o: &[u8], g: &Goal, kept: &Kept, here: bool, out: &mut Out) {
     let what = format!("{} {}", if here { "같은 문서" } else { "다른 문서" }, g.kind);
-    let refuse = |why: String, out: &mut Out| match plain(o, g, &kept.text) {
-        Some(w) => out.add(format!("{what} 거절 {why}(글만도 {w})")),
+    let refuse = |why: String, out: &mut Out| match plain(o, g, kept, here) {
+        Some(w) => out.add(format!("{what} 거절 {why}(글과 서식을 따로 붙여도 {w})")),
         None => {
             out.add(format!("{what} 새 거절 {why}"));
-            out.bad.push(format!("{what} 거절 {why}: 글만은 저장된다"));
+            out.bad.push(format!("{what} 거절 {why}: 글과 서식을 따로 붙이면 저장된다"));
         }
     };
+    let mut e = DocEngine::open(o).expect("다시 열기");
     let core = e.core_for_test();
     let (size, own, floor) = (sizes(core), leaf(core, &g.at).para_shape_id, g.at.offset as usize);
     let rich = if here { kept.rich.clone() } else { kept.rich.away() };
@@ -231,8 +261,10 @@ fn paste(e: &mut DocEngine, o: &[u8], g: &Goal, kept: &Kept, here: bool, out: &m
             if char_ids(p).get(floor..floor + ids.len()) != Some(ids) {
                 out.bad.push(format!("{what}: 글자 모양이 복사한 것과 다름"));
             }
-            // 빈 문단에만 문단 모양이 온다(고른 글을 모두 지운 문단은 따로 센다).
-            let want = if g.kind.starts_with('빈') { *para } else { own };
+            // 앞에 옛 글이 없고 뒤의 옛 글이 다른 문단으로 갈 때만 첫 문단의 모양이 온다(고른 글을 모두 지운 문단은 따로 센다).
+            // 한 글자 문단의 "글 가운데"는 맨 앞이다.
+            let alone = g.kind.starts_with('빈') || floor == 0 && kept.text.contains('\n');
+            let want = if alone { *para } else { own };
             if g.to.is_none() && p.para_shape_id != want {
                 out.bad.push(format!("{what}: 첫 문단의 문단 모양"));
             }
@@ -240,20 +272,25 @@ fn paste(e: &mut DocEngine, o: &[u8], g: &Goal, kept: &Kept, here: bool, out: &m
     } else {
         out.add(if r.left_out.is_empty() { "다른 문서 모두 옮김" } else { "다른 문서 일부 뺌" });
     }
-    match save(e) {
+    match save(&mut e) {
         Ok(b) => {
             out.add(format!("{what} 저장"));
             let mut again = DocEngine::open(&b).expect("저장본 열기");
             if again.ensure_base_for_test().is_err() || again.text(&g.at, &end).ok() != e.text(&g.at, &end).ok() {
                 out.bad.push(format!("{what}: 저장본의 글"));
-            } else if values(&mut again, &g.at, &end) != values(e, &g.at, &end) {
+            } else if values(&mut again, &g.at, &end) != values(&mut e, &g.at, &end) {
                 out.bad.push(format!("{what}: 저장본의 값"));
             }
         }
         Err(why) => refuse(why, out),
     }
-    if !matches!(e.undo(0), Ok(Some(_))) {
-        out.bad.push(format!("{what}: 되돌리기 안 됨"));
+    if let Err(why) = undone(&mut e, o) {
+        match plain_undone(o, g, kept) {
+            Some(w) => out.add(format!("{what} {why}(글만도 {w})")),
+            None => out.bad.push(format!("{what}: {why}")),
+        }
+    } else {
+        out.add("되돌림 같음");
     }
 }
 
@@ -295,22 +332,17 @@ fn run_doc(o: &[u8], before: Option<&Kept>, max_pages: usize) -> (Out, Option<Ke
     add("빈 문단", blank.first(), &|_| 0, false);
     add("빈 칸", blank_cells.first(), &|_| 0, false);
     for g in &goals {
-        paste(&mut e, o, g, &whole, true, &mut out);
+        paste(o, g, &whole, true, &mut out);
     }
     // 이어진 두 문단을 글 가운데와 빈 문단에. 뒤에 붙이므로 복사한 곳은 밀리지 않는다.
     let pair = body.windows(2).find(|w| w[0].section == w[1].section && w[0].para + 1 == w[1].para).map(|w| (w[0].clone(), end_of(&e, &w[1])));
     if let Some(two) = pair.and_then(|(a, b)| copy(&mut e, &a, &b, &mut out)) {
         for (g, kind) in goals.iter().filter_map(|g| Some((g, match g.kind { "글 가운데" => "두 문단을 글 가운데", "빈 문단" => "빈 문단에 두 문단", _ => return None }))) {
-            paste(&mut e, o, &Goal { kind, at: g.at.clone(), to: None }, &two, true, &mut out);
+            paste(o, &Goal { kind, at: g.at.clone(), to: None }, &two, true, &mut out);
         }
     }
     if let (Some(old), Some(g)) = (before, goals.first()) {
-        paste(&mut e, o, g, old, false, &mut out);
-    }
-    match save(&mut e) {
-        Ok(b) if b == o => out.add("되돌림 같음"),
-        Ok(_) => out.bad.push("되돌린 저장본이 다름".into()),
-        Err(w) => out.add(format!("되돌린 저장 거절 {w}")),
+        paste(o, g, old, false, &mut out);
     }
     (out, Some(whole))
 }
@@ -356,7 +388,10 @@ fn run(dir: &Path, ext: &str, total: &mut Out) {
                 eprintln!("BAD {ext}#{i} 패닉");
                 total.bad.push(format!("{ext}#{i} 패닉"));
             }
-            Err(_) => total.add(format!("{ext} 시간 넘김")),
+            Err(_) => {
+                eprintln!("시간 넘김 {ext}#{i}");
+                total.add(format!("{ext} 시간 넘김"));
+            }
         }
     }
 }
@@ -428,5 +463,21 @@ fn a_long_paste_is_timed() {
         assert_eq!(e.text(&at(0, 0), &at(3, 0)).expect("글"), was);
         e.redo(0).expect("다시 하기").expect("다시 할 것");
         lap("다시 하기");
+        // 견줄 것: 화면이 Ctrl+V에 보내는 명령(글만).
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        lap("둘째 되돌리기");
+        let mut cmds = Vec::new();
+        for (i, line) in text.split('\n').enumerate() {
+            let from = if i == 0 { at(1, 2) } else { at(1 + i, 0) };
+            let end = TextPos { offset: from.offset + line.chars().count() as u32, ..from.clone() };
+            cmds.push(EditCmd::InsertText { at: from, text: line.into() });
+            if i + 1 < n {
+                cmds.push(EditCmd::SplitParagraph { at: end });
+            }
+        }
+        e.apply(&cmds, 0).expect("글만 붙이기");
+        lap("글만 붙이기");
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        lap("글만 붙인 것 되돌리기");
     }
 }
