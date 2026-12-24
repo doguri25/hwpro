@@ -384,14 +384,23 @@ impl UndoStack {
         self.after_history = true;
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
-        for (k, a) in group.items.iter().enumerate() {
-            let step = match self.injected_failure(k) {
-                Some(e) => Err(e),
-                None => exec_cmd(core, journal, pics, &a.forward),
+        let looks_at = |core: &DocumentCore, k: usize| format::run_of_looks(core, group.items[k..].iter().map(|a| &a.forward));
+        // 넣은 글에 입힌 모양들은 처음처럼 한 번에 입힌다. 모양으로 시작하는 묶음은 있던 글에 입힌 것이다(`PasteFormat`).
+        let typed = looks_at(core, 0) == 0;
+        let mut k = 0;
+        while let Some(a) = group.items.get(k) {
+            let looks = if typed { looks_at(core, k) } else { 0 };
+            let run = &group.items[k..k + looks.max(1)];
+            let stop = (0..run.len()).find_map(|i| Some((i, self.injected_failure(k + i)?)));
+            let step = match stop {
+                stop if looks > 0 => redo_looks(core, journal, run, stop.map(|(i, _)| i)),
+                Some((_, e)) => Err(e),
+                None => exec_cmd(core, journal, pics, &a.forward).map(|a| vec![a]),
             };
+            k += run.len();
             match step {
-                Ok(applied) if group.next.is_some() => format::gather(&mut fresh, applied),
-                Ok(applied) => fresh.push(applied),
+                Ok(applied) if group.next.is_some() => applied.into_iter().for_each(|a| format::gather(&mut fresh, a)),
+                Ok(applied) => fresh.extend(applied),
                 Err(e) => {
                     // 다시 한 명령을 거꾸로 되돌려 다시 하기 전 상태로 맞춘다.
                     let mut ok = true;
@@ -447,6 +456,19 @@ impl UndoStack {
     pub fn snapshots(&self) -> usize {
         self.undo.iter().map(Group::snapshots).sum()
     }
+}
+
+/// 넣은 글에 잇달아 입힌 모양들을 다시 한 번에 입힌다(잠긴 문단은 처음 할 때 이미 걸렀다).
+fn redo_looks(core: &mut DocumentCore, journal: &mut EditJournal, run: &[Applied], stop: Option<usize>) -> Result<Vec<Applied>, EngineError> {
+    let cmds = run.iter().map(|a| Ok((&a.forward, format::targets(core, &a.forward)?)));
+    let runs = cmds.collect::<Result<Vec<_>, EngineError>>()?;
+    let ready = hold::before_run(core, journal, run.iter().map(|a| &a.forward))?;
+    let mut done = format::exec_looks(core, journal, &runs, stop);
+    match &mut done {
+        Ok(applied) => ready.done(core, journal, applied),
+        Err(_) => ready.failed(core, journal),
+    }
+    done
 }
 
 /// 공개 API로 닿지 않는 것(묶음·조각 수, 되돌리기·다시 하기 도중 실패)을 엔진 안에서 본다.

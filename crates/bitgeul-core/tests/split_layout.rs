@@ -268,6 +268,40 @@ fn other_cell_edits_keep_the_height_too() {
     }
 }
 
+/// 서식까지 붙인 글이 줄을 늘리거나 높여도 표가 자라고(색만 다르면 글만 넣은 것과 똑같이), 되돌리면 돌아온다. 색은 줄을 바꾸지 않으므로 모양을
+/// 입히는 일이 표의 높이를 맞추지 않는다. 붙인 바로 뒤에 치는 글과 Enter(붙이는 자리의 모양을 따로 입힌다)도 같다.
+#[test]
+fn a_paste_with_looks_grows_the_table_as_plain_text_does() {
+    for x in [false, true] {
+        let long = "줄을 넘기는 긴 글 ".repeat(12);
+        let n = long.chars().count() as u32;
+        let red = |start, end| EditCmd::FormatChars { start, end, props: CharProps { color: Some("#ff0000".into()), ..CharProps::default() } };
+        let mut e = open(&table_doc(x, |_| ()));
+        e.apply(&[insert(body(0, 0), &long), split(body(0, n)), insert(body(1, 0), &long), split(body(1, n))], 0).expect("글");
+        e.apply(&[red(body(0, 0), body(0, n)), red(body(1, 3), body(1, 9))], 0).expect("빨갛게");
+        let big = CharProps { size: Some(3000), ..CharProps::default() };
+        e.apply(&[EditCmd::FormatChars { start: body(2, 0), end: body(2, 1), props: big }], 0).expect("크게");
+        let mut look = |from, to| e.copy_rich(&from, &to).expect("뜨기").expect("뜬 것").0;
+        let (one, two, big) = (look(body(0, 0), body(0, n)), look(body(0, 0), body(1, n)), look(body(2, 0), body(2, 2)));
+        let o = table_doc(x, |_| ());
+        let paste = |rich| EditCmd::PasteRich { at: cell(0, 4), after: None, clip: 0, rich: Some(rich) };
+        let end = |para| cell(para, if para == 0 { 4 + n } else { n });
+        for (what, after) in [("붙이기만", None), ("이어 치기", Some(insert(end(0), &long))), ("Enter", Some(split(end(0))))] {
+            let steps = |first| std::iter::once(first).chain(after.clone()).collect::<Vec<_>>();
+            let plain = there_and_back(&o, &steps(insert(cell(0, 4), &long)), &format!("글만 {what} hwpx {x}"));
+            assert!(frame(&open(&o)).0 < plain.0, "hwpx {x} {what}: 줄이 늘면 표가 자란다");
+            assert_eq!(there_and_back(&o, &steps(paste(one.clone())), &format!("서식까지 {what} hwpx {x}")), plain, "hwpx {x} {what}");
+        }
+        let grown = there_and_back(&o, &[paste(big)], &format!("큰 글자 hwpx {x}")).0;
+        assert!(frame(&open(&o)).0 < grown, "hwpx {x}: 글자가 커지면 표가 자란다");
+        let many = there_and_back(&o, &[paste(two)], &format!("두 문단 hwpx {x}"));
+        let plain = [insert(cell(0, 4), &long), split(end(0)), insert(cell(1, 0), &long)];
+        let plain = there_and_back(&o, &plain, &format!("글만 두 문단 hwpx {x}"));
+        // 세 번에 나눠 넣은 표의 기준선은 반올림만큼 다르다.
+        assert_eq!((many.0, many.2), (plain.0, plain.2), "두 문단 hwpx {x}");
+    }
+}
+
 /// 여러 줄인 글의 앞쪽에 표시(빈칸이면 없음)가, 뒤쪽 줄에 글자처럼 놓인 높은 그림이 있는 문서. 칸이면 칸 2, 본문이면 문단 0이다.
 fn tall_doc(hwpx: bool, in_cell: bool, kind: char) -> (Vec<u8>, TextPos) {
     let at = |offset| if in_cell { cell(0, offset) } else { body(0, offset) };

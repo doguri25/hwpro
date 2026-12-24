@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use bitgeul_core::engine::{Brush, DocEngine, Rich};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{CellStep, CharProps, DocFormat, EditCmd, TextPos};
+use bitgeul_core::protocol::{Align, CellStep, CharProps, DocFormat, EditCmd, ParaProps, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -424,13 +424,15 @@ fn rich_gate_body_on_testkit() {
     }
 }
 
-/// 문단마다 두 모양이 섞인 긴 글을 복사하고 붙이고 되돌리는 시간. `BITGEUL_RICH_PARAS`(기본 1000).
+/// 모양이 섞인 긴 글을 복사하고 붙이고 되돌리는 시간. 한 문단 걸러 크기까지 바꾼 것, 문단마다 앞 낱말만 굵은 것, 문단 모양이 번갈아 나오는 것.
+/// `BITGEUL_RICH_PARAS`(기본 1000).
 #[test]
 #[ignore = "시간 재기: --ignored --nocapture로 돌린다"]
 fn a_long_paste_is_timed() {
     let n = env_usize("BITGEUL_RICH_PARAS").unwrap_or(1000);
     let at = |para: usize, offset| TextPos { section: 0, para: para as u32, offset, cell: vec![] };
-    for hwpx in [false, true] {
+    let bold = |size| CharProps { bold: Some(true), size, ..Default::default() };
+    for (hwpx, kind) in [false, true].into_iter().flat_map(|x| ["굵고 크게", "앞 낱말만 굵게", "문단 모양 번갈아"].map(|k| (x, k))) {
         let o = bitgeul_core::testkit::format_fixture_with(hwpx, true);
         let mut e = DocEngine::open(&o).expect("열기");
         let line = "본문 글자가 서른 자쯤 이어지는 여느 문단 하나입니다.";
@@ -441,16 +443,29 @@ fn a_long_paste_is_timed() {
             cmds.push(EditCmd::SplitParagraph { at: at(2 + i, k) });
         }
         e.apply(&cmds, 0).expect("글 넣기");
-        for i in (0..n).step_by(2) {
-            let props = CharProps { bold: Some(true), size: Some(1500), ..Default::default() };
-            e.apply(&[EditCmd::FormatChars { start: at(2 + i, 3), end: at(2 + i, 9), props }], 0).expect("꾸미기");
-        }
+        let dress = (0..n).filter(|i| i % 2 == 0 || kind == "앞 낱말만 굵게").map(|i| match kind {
+            "굵고 크게" => EditCmd::FormatChars { start: at(2 + i, 3), end: at(2 + i, 9), props: bold(Some(1500)) },
+            "앞 낱말만 굵게" => EditCmd::FormatChars { start: at(2 + i, 0), end: at(2 + i, 2), props: bold(None) },
+            _ => {
+                let props = ParaProps { align: Some(Align::Center), margin_left: Some(1000), ..Default::default() };
+                EditCmd::FormatParas { start: at(2 + i, 0), end: at(2 + i, 0), props }
+            }
+        });
+        e.apply(&dress.collect::<Vec<_>>(), 0).expect("꾸미기");
         let mut last = Instant::now();
         // 살아 있는 기억(리눅스). 얻지 못하면 0.
         let rss = || std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 4;
+        // 이 프로세스가 쓴 CPU 시간(ms, 리눅스): 다른 일이 도는 기계에서도 견줄 수 있다.
+        let cpu = || -> u64 {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+            let ticks = stat.rsplit(')').next().unwrap_or("").split_whitespace().skip(11).take(2);
+            ticks.filter_map(|t| t.parse::<u64>().ok()).sum::<u64>() * 10
+        };
+        let mut used = cpu();
         let mut lap = |what: &str| {
-            eprintln!("TIME\thwpx={hwpx}\t{what}\t{:.0} ms\t{} KB", last.elapsed().as_secs_f64() * 1000.0, rss());
-            last = Instant::now();
+            let (ms, now) = (last.elapsed().as_secs_f64() * 1000.0, cpu());
+            eprintln!("TIME\thwpx={hwpx}\t{kind}\t{what}\t{ms:.0} ms\tCPU {} ms\t{} KB", now - used, rss());
+            (last, used) = (Instant::now(), now);
         };
         lap("준비");
         let (rich, text, _) = e.copy_rich(&at(2, 0), &at(1 + n, k)).expect("복사").expect("기억");

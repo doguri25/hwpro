@@ -8,7 +8,8 @@
 //!   견주어 `Executed`. rhwp 호출이 중간에 실패하면 이미 바꾼 문단을 되살리고 오류로 답한다.
 //! - 본문 문단 모양·스타일을 여러 문단에 줄 때는 문단마다 구역을 작은 창으로 줄여 rhwp를 부르고 무리 끝에 구역을
 //!   한 번만 다시 짠다(`Window`). rhwp 본문 문단 모양·스타일 호출은 배치 안에서도 문단마다 구역 전체를 다시 짠다.
-//! - 잠긴 문단은 `DocEngine`(engine/mod.rs `exec_format`)이 걸러 낸다. 걸러 낸 자리에서 무리가 끊기므로
+//! - 서식까지 붙인 글의 잇단 모양들은 한 번에 입힌다(`exec_looks`): 결과는 하나씩 한 것과 같고 구역은 한 번만 다시 맞춘다.
+//! - 잠긴 문단은 `DocEngine`(engine/mod.rs `open_targets`)이 걸러 낸다. 걸러 낸 자리에서 무리가 끊기므로
 //!   열린 무리마다 `Applied` 하나다. 무리의 `forward`는 그 무리만 덮는 명령이어서 다시 하기(앞 명령을
 //!   다시 실행)도 잠긴 문단을 건드리지 않는다.
 //! - 되돌리기(`Undo::Restyle`)는 입히기 **전에** 갈무리한 모형 값(`LayoutSave`)을 그대로 되살린다: 모양을 입힐
@@ -24,6 +25,7 @@
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CellGrid, LineSeg, Paragraph, SpaceMetric};
+use rhwp::model::style::HeadType;
 use rhwp::model::table::Table;
 use rhwp::{DocumentCore, HwpError};
 use serde_json::{json, Map, Value};
@@ -743,7 +745,8 @@ pub(super) fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json
 /// - 원고지 구역(`cell_grid`): `fit_body_paragraph`가 구역 모든 문단의 줄 간격을 맞춘다.
 /// - 스타일·머리 명령(종류 명령은 빼고)에서 대상 문단에 이미 머리(글머리표·번호·개요)가 있을 때: 스타일은 문서 전체에서 같은
 ///   스타일 문단을 찾고(`find_reference_para_shape_for_style`, formatting.rs:2220), 번호 문자열은 앞 문단들의 머리
-///   바뀜을 따라 달라진다. 이때는 그때까지 창으로 바꾼 것을 먼저 구역 전체로 맞춘다.
+///   바뀜을 따라 달라진다. 이때는 그때까지 창으로 바꾼 것을 먼저 구역 전체로 맞춘다. 본보기는 모양 번호를 바로 주므로 번호가 번호로
+///   바뀔 때만 그렇다: 줄을 잴 때 번호 문자열을 보는 것은 새 모양이 번호일 때뿐이다(`list_marker_geometry`).
 struct Window {
     section: u32,
     /// 창에 늘 넣는 앞 문단 수(`0..keep`).
@@ -852,21 +855,20 @@ impl Window {
     }
 
     /// 이 문단은 구역 그대로 불러야 하는가(머리 있는 문단에 스타일·머리 명령).
-    fn needs_full(core: &DocumentCore, cmd: &EditCmd, p: &Paragraph) -> bool {
+    fn needs_full(core: &DocumentCore, cmd: &EditCmd, p: &Paragraph, job: &Job) -> bool {
+        let head = |id: u16| core.document().doc_info.para_shapes.get(usize::from(id)).map(|s| s.head_type);
+        if let Job::Look(brush::Stroke::Para { id, .. }) = job {
+            let numbered = |id| matches!(head(id), None | Some(HeadType::Number | HeadType::Outline));
+            return numbered(p.para_shape_id) && numbered(*id);
+        }
         let head_cmd = match cmd {
             EditCmd::ApplyStyle { .. } => true,
-            EditCmd::FormatParas { props, .. } => props.head.is_some() || props.brush.is_some(),
+            EditCmd::FormatParas { props, .. } => props.head.is_some(),
             // 모양 id를 바로 준다: 다른 문단을 찾지 않고, 번호는 배치 끝에 엔진이 다시 매긴다(`DocEngine::renumber`).
             EditCmd::SetBlockKind { .. } => false,
             _ => true,
         };
-        head_cmd
-            && core
-                .document()
-                .doc_info
-                .para_shapes
-                .get(usize::from(p.para_shape_id))
-                .is_none_or(|s| s.head_type != rhwp::model::style::HeadType::None)
+        head_cmd && head(p.para_shape_id) != Some(HeadType::None)
     }
 
     /// 지금까지 창으로 바꾼 것을 구역 전체로 다시 맞춘다(스타일 풀기·번호 문자열·문단 조합, 쪽 나누기는 배치 끝).
@@ -892,7 +894,7 @@ impl Window {
         let (s, i) = (self.section as usize, t.pos.para as usize);
         let sec = core.document().sections.get(s).ok_or_else(EngineError::bad_position)?;
         let p = sec.paragraphs.get(i).ok_or_else(EngineError::bad_position)?;
-        if Self::needs_full(core, cmd, p) {
+        if Self::needs_full(core, cmd, p, job) {
             self.settle(core)?;
             return apply_job(core, cmd, t, job);
         }
@@ -1083,6 +1085,113 @@ fn settle_quiet(core: &mut DocumentCore, first: &Target, flowed: Option<&Target>
         }
         None => core.refresh_section_native(s).map_err(failed),
     }
+}
+
+/// 여러 모양을 이어 입히는 동안 구역을 다시 맞추는 일을 끝으로 미룬다.
+struct Coat {
+    /// 본문 문단 모양을 입힐 창(원고지 구역이면 없다).
+    window: Option<Window>,
+    /// 모형의 번호만 바꾸어 풀어 둔 모양이 낡았다.
+    stale: bool,
+}
+
+impl Coat {
+    fn lay(&mut self, core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job: &Job) -> Result<(), EngineError> {
+        if matches!(job, Job::Look(stroke) if !stroke.flows()) {
+            self.stale = true;
+            return apply_job(core, cmd, t, job);
+        }
+        match (cmd, &mut self.window) {
+            (EditCmd::FormatParas { .. }, Some(w)) => return w.apply(core, cmd, t, job),
+            // 본문의 글자 모양은 구역의 문단 조합에서 그 문단만 고친다: 창으로 줄어 있으면 먼저 맞춘다.
+            (_, Some(w)) => w.settle(core)?,
+            _ => {}
+        }
+        apply_job(core, cmd, t, job)?;
+        // 칸의 문단은 조합이 따로 없어 모양을 새로 풀기만 하면 되고, 줄을 다시 재는 길이 그것을 한다.
+        self.stale &= t.pos.cell.is_empty();
+        Ok(())
+    }
+
+    /// `last`는 마지막으로 모양을 입힌 문단이다. 방금 넣은 글이라 줄을 다시 재도 된다.
+    fn finish(self, core: &mut DocumentCore, last: &Target) -> Result<(), EngineError> {
+        if self.stale || self.window.is_some_and(|w| w.dirty) {
+            return settle_quiet(core, last, Some(last));
+        }
+        Ok(())
+    }
+}
+
+/// `cmds`의 맨 앞에서 이어지는 본보기 모양 명령 가운데 [`exec_looks`]로 한 번에 입힐 수(한 그릇의 것만). 머리말·꼬리말·각주는 글
+/// 고치기와 같은 길로 하나씩 입힌다. 창을 끈 시험에서는 0이다.
+pub(crate) fn run_of_looks<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> usize {
+    let start = |cmd: &'a EditCmd| match cmd {
+        EditCmd::FormatChars { start, props: CharProps { brush: Some(_), .. }, .. } => Some(start),
+        EditCmd::FormatParas { start, props: ParaProps { brush: Some(_), .. }, .. } => Some(start),
+        _ => None,
+    };
+    let mut cmds = cmds.into_iter().map_while(start).peekable();
+    let Some(first) = cmds.peek().copied().filter(|at| style::format_window_enabled() && !zone_edit::is_in(core, at)) else { return 0 };
+    cmds.take_while(|at| same_container(first, at)).count()
+}
+
+/// 방금 넣은 글에 잇단 본보기 모양 명령들을 한 번에 입힌다. 문서와 되돌릴 값은 하나씩 [`exec_targets`]로 입혀 [`gather`]로 모은 것과 같다. 모양이
+/// 번갈아 나오는 긴 글은 명령이 수천 개라, 구역을 명령마다 다시 맞추지 않고 끝에 한 번만 맞춘다. 글자처럼 놓인 표의 칸이면 그 글로 바뀐 줄에 표의
+/// 높이를 맞출 표시가 남아 있어야 하므로 명령이 하나여도 이 길로 한다([`settle_quiet`]). `runs`는 (명령, 그 명령이 입힐 이어진 문단 무리)이고
+/// 모두 한 그릇의 것이다([`run_of_looks`]). 바꾼 것이 없는 명령은 답에 없다. 실패하면 모두 되살린다. `stop`은 시험 고리: 그 순번에서
+/// 실패를 흉내 낸다.
+pub(crate) fn exec_looks(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    runs: &[(&EditCmd, Vec<Target>)],
+    stop: Option<usize>,
+) -> Result<Vec<Applied>, EngineError> {
+    let all = || runs.iter().flat_map(|(_, targets)| targets);
+    let (Some(low), Some(last)) = (all().min_by_key(|t| t.pos.para), all().max_by_key(|t| t.pos.para)) else { return Ok(Vec::new()) };
+    let (first, last) = (&low.pos, &last.pos);
+    let window = runs.iter().find(|(cmd, _)| matches!(cmd, EditCmd::FormatParas { .. })).and_then(|(cmd, _)| Window::new(core, cmd, first));
+    let mut coat = Coat { window, stale: false };
+    let (mut pending, mut paras, mut out) = (None, Vec::new(), Vec::<Applied>::new());
+    let lay = |core: &mut DocumentCore| {
+        let mut end = low;
+        for (k, (cmd, targets)) in runs.iter().enumerate() {
+            if stop == Some(k) {
+                return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
+            }
+            let jobs = brush::plan(core, cmd, targets)?.ok_or_else(EngineError::bad_position)?;
+            if jobs.iter().all(Option::is_none) {
+                continue;
+            }
+            for t in targets {
+                paras.push(capture(core, &t.pos)?);
+            }
+            touch(core, journal, first)?;
+            if pending.is_none() {
+                pending = Some(Pending::begin(core, first, last)?);
+            }
+            for (t, job) in targets.iter().zip(&jobs) {
+                if let Some(job) = job {
+                    coat.lay(core, cmd, t, job)?;
+                    end = t;
+                }
+            }
+            let forward = forward_of(cmd, targets);
+            out.push(Applied { caret: caret_of(&forward), forward, undo: Undo::Held });
+        }
+        coat.finish(core, end)
+    };
+    let done = lay(core);
+    let layout = pending.map(|p| p.finish(core));
+    if let Err(e) = done {
+        if let Some(Err(re)) = layout.map(|l| l.put(core)) {
+            eprintln!("빛글: 실패한 모양 입히기 되살리기 실패: {}", re.detail);
+        }
+        return Err(e);
+    }
+    if let Some(head) = out.first_mut() {
+        head.undo = Undo::Restyle { saves: Saves { paras, layout: layout.map(Box::new) } };
+    }
+    Ok(out)
 }
 
 /// 화면에서 온 종류를 지은 문서의 문단 종류로. 제목 수준이 1~6 밖이면 `BAD_ARGS`.

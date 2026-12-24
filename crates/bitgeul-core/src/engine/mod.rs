@@ -570,9 +570,15 @@ impl DocEngine {
                     Err(e) => Err(e),
                 }
             } else {
+                let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
                 beside = note_make::before_cut(&self.core, &cmd);
-                ran += 1;
-                self.exec_one(ran - 1, &cmd, &base)
+                ran += looks.max(1);
+                if looks > 0 {
+                    let run: Vec<_> = std::iter::once(cmd).chain(todo.drain(..looks - 1)).collect();
+                    self.exec_looks(ran - looks, &run, &base)
+                } else {
+                    self.exec_one(ran - 1, &cmd, &base)
+                }
             };
             match step {
                 Ok(step) => {
@@ -898,17 +904,9 @@ impl DocEngine {
         Ok(())
     }
 
-    /// 모양 명령 하나(계획 "모양 모형 — 잠금"): 입힐 문단마다 `lock_queries`와 같은 질문(`Need::Text`)으로 잠김을
-    /// 묻고, 잠긴 문단을 뺀 이어진 무리마다 `format::exec_targets`를 부른다. 잠긴 문단 수는 `skipped`다.
-    /// 입힐 문단이 있는데 모두 잠겼으면 `PART_LOCKED`(아무것도 바꾸지 않는다). 같은 값이라 바뀌지 않은 무리는
-    /// 기록하지 않는다(`Executed::Unchanged`). 중간 무리가 실패하면 이 명령이 바꾼 무리를 되돌리고 그 오류로 답한다.
-    fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
-        if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
-            return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
-        }
-        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.strike.is_some() || props.code.is_some()) && !self.has_blocks() {
-            return Err(EngineError::new(ErrorCode::BadArgs, "취소선과 코드는 마크다운에서만 바꾼다"));
-        }
+    /// 모양 명령이 입힐 문단들(계획 "모양 모형 — 잠금"): 문단마다 `lock_queries`와 같은 질문(`Need::Text`)으로 잠김을 묻는다. 돌려주는
+    /// 것은 잠긴 문단을 뺀 이어진 무리들과 잠긴 문단 수다. 입힐 문단이 있는데 모두 잠겼으면 `PART_LOCKED`.
+    fn open_targets(&self, cmd: &EditCmd, base: &PreserveBase) -> Result<(Vec<Vec<format::Target>>, u32), EngineError> {
         let mut groups: Vec<Vec<format::Target>> = Vec::new();
         let mut open_run = false;
         let mut skipped = 0u32;
@@ -938,6 +936,44 @@ impl DocEngine {
                 return Err(EngineError::part_locked(p.section, o));
             }
         }
+        Ok((groups, skipped))
+    }
+
+    /// 방금 넣은 글에 잇달아 입히는 모양들(서식까지 붙이기와 그 바로 뒤의 글): 하나씩 `exec_one`으로 한 것과 같고, 구역은 한 번만 다시
+    /// 맞춘다(`format::exec_looks`).
+    fn exec_looks(&mut self, index: usize, cmds: &[Cow<'_, EditCmd>], base: &PreserveBase) -> Result<Step, EngineError> {
+        let last = cmds.last().ok_or_else(EngineError::bad_position)?;
+        let (mut runs, mut skipped) = (Vec::with_capacity(cmds.len()), 0);
+        for cmd in cmds {
+            edit::validate(&self.core, cmd)?;
+            let (groups, shut) = self.open_targets(cmd, base)?;
+            runs.extend(groups.into_iter().map(|g| (cmd.as_ref(), g)));
+            skipped += shut;
+        }
+        let stop = (0..cmds.len()).find(|k| self.injected_failure(index + k).is_err());
+        let ready = hold::before_run(&mut self.core, &mut self.journal, cmds.iter().map(Cow::as_ref))?;
+        match format::exec_looks(&mut self.core, &mut self.journal, &runs, stop) {
+            Ok(mut applied) => {
+                ready.done(&mut self.core, &mut self.journal, &mut applied);
+                Ok(Step { applied, caret: edit::positions(last).pop().unwrap_or_else(|| edit::start_pos(last)), skipped, shut: None, cells: None })
+            }
+            Err(e) => {
+                ready.failed(&mut self.core, &mut self.journal);
+                Err(e)
+            }
+        }
+    }
+
+    /// 모양 명령 하나: 열린 무리마다(`open_targets`) `format::exec_targets`를 부른다. 같은 값이라 바뀌지 않은 무리는
+    /// 기록하지 않는다(`Executed::Unchanged`). 중간 무리가 실패하면 이 명령이 바꾼 무리를 되돌리고 그 오류로 답한다.
+    fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
+        }
+        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.strike.is_some() || props.code.is_some()) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "취소선과 코드는 마크다운에서만 바꾼다"));
+        }
+        let (groups, skipped) = self.open_targets(cmd, base)?;
         self.injected_failure(index)?;
         let mut applied: Vec<Applied> = Vec::with_capacity(groups.len());
         for g in &groups {
