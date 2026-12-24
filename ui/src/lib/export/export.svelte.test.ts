@@ -363,6 +363,78 @@ describe('열기(runFeature)', () => {
     expect(l.log).toEqual(['return']);
   });
 
+  describe('일하는 중에 카드가 사라지면 실패를 알림으로 알린다', () => {
+    /** 카드를 열고 Enter까지 친다. 답은 `answer`를 부를 때 온다. */
+    async function working(kind: 'pdf' | 'print', arrange: (b: FakeBackend) => void = () => {}) {
+      const s = setup();
+      arrange(s.backend);
+      let answer = () => {};
+      const gate = new Promise<void>((r) => (answer = r));
+      const { pdfExport, docPrint } = s.backend;
+      s.backend.pdfExport = async (...a) => (await gate, pdfExport.apply(s.backend, a));
+      s.backend.docPrint = async (...a) => (await gate, docPrint.apply(s.backend, a));
+      const l = mountLayer(s);
+      await runFeature({ kind, arg: '' }, l.ctx);
+      await settle();
+      const card = () => l.target.querySelector<HTMLElement>(`[data-testid="${kind}-card"]`);
+      key(card()!, 'Enter');
+      await settle();
+      const makeRoom = async () => {
+        l.ctx.layer!.makeRoom('memo');
+        await settle();
+        expect(card()).toBeNull();
+      };
+      return { ...l, card, makeRoom, answer: async () => (answer(), await settle()) };
+    }
+    const NEEDS_PLACE = { name: null, pages: 0, textAsPaths: [], needsPlace: true };
+
+    test.each([
+      ['print', '인쇄 실패', (b: FakeBackend) => b.failNextPrint('PRINT_FAILED'), EXPORT_TEXT.printFailed],
+      ['print', '쪽 범위', (b: FakeBackend) => b.failNextPrint('PAGE_RANGE'), `인쇄: ${EXPORT_TEXT.rangeError}`],
+      ['pdf', '쪽 범위', (b: FakeBackend) => b.failNextPdf('PAGE_RANGE'), `PDF로 내보내기: ${EXPORT_TEXT.rangeError}`],
+      ['pdf', '둘 곳 없음', (b: FakeBackend) => b.setPdfAnswer(NEEDS_PLACE), EXPORT_TEXT.saveFirst],
+      ['pdf', '성공', () => {}, '보고서.pdf로 내보냈습니다'],
+    ] as const)('%s(%s): 다른 카드가 자리를 쓴 뒤에 온 답은 한 번 알린다', async (kind, _, arrange, want) => {
+      const c = await working(kind, arrange);
+      await c.makeRoom();
+      expect(c.said).toEqual([]);
+      await c.answer();
+      expect(c.said).toEqual([want]);
+    });
+
+    test('Esc로 닫은 뒤에 온 실패도 알린다', async () => {
+      const c = await working('print', (b) => b.failNextPrint('PRINT_FAILED'));
+      key(c.card()!, 'Escape');
+      await settle();
+      await c.answer();
+      expect(c.said).toEqual([EXPORT_TEXT.printFailed]);
+    });
+
+    test('실패가 막 적힌 카드를 다른 카드가 치우면 그 글을 알림으로 넘긴다. 읽고 닫았거나 오래 떠 있었으면 넘기지 않는다', async () => {
+      const failed = async () => {
+        const c = await working('print', (b) => b.failNextPrint('PRINT_FAILED'));
+        await c.answer();
+        expect([c.said, c.card()!.textContent!.includes(EXPORT_TEXT.printFailed)]).toEqual([[], true]);
+        return c;
+      };
+      const soon = await failed();
+      await soon.makeRoom();
+      expect(soon.said).toEqual([EXPORT_TEXT.printFailed]);
+
+      const read = await failed();
+      key(read.card()!, 'Escape');
+      await settle();
+      expect(read.said).toEqual([]);
+
+      const old = await failed();
+      const later = performance.now() + 60_000;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => later);
+      await old.makeRoom();
+      clock.mockRestore();
+      expect(old.said).toEqual([]);
+    });
+  });
+
   test('문서가 없거나 아직 열리는 중이면 카드를 열지 않고 알림만', async () => {
     const s = setup();
     const l = mountLayer(s);

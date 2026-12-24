@@ -1,15 +1,14 @@
 // PDF 카드·인쇄 카드의 상태와 일(첫 바퀴 B4). 카드 컴포넌트는 이 둘을 그리기만 한다.
 // 흐름은 "Enter 한 번": 카드가 열리면 모든 칸이 미리 차 있고, Enter → 핵심부 명령 → 닫고 알림.
-// 쪽 범위가 틀리면 카드를 닫지 않고 칸 아래에 한 줄. 경로는 어디에도 없다(이름과 쪽 번호만).
+// 쪽 범위가 틀리면 카드를 닫지 않고 칸 아래에 한 줄. 일하는 동안 카드가 사라졌으면 실패도 알림으로 알린다.
+// 경로는 어디에도 없다(이름과 쪽 번호만).
 import { BackendError } from '../backend';
 import { readStored, writeStored } from '../storage';
 import { COPIES_MAX, COPIES_MIN, EXPORT_TEXT, clampCopies, exportedText, pathsWarning, pdfNameOf, printedText } from './exportText';
 import type { ExportDeps, PdfExported, Printer } from './types';
 
-/** 핵심부 오류 → 카드에 보일 한 줄. 알 수 없는 오류는 `fallback`. */
-function lineOf(e: unknown, fallback: string): string {
-  return e instanceof BackendError && e.message ? e.message : fallback;
-}
+/** 실패를 알림으로 알릴 때 두는 시간(ms). 카드에 이만큼 떠 있었으면 읽은 글이다. */
+const FAILED_MS = 6000;
 
 /** 쪽 범위 칸의 값: 앞뒤 공백을 지우고 비면 undefined(모든 쪽). */
 function rangeOf(text: string): string | undefined {
@@ -17,20 +16,57 @@ function rangeOf(text: string): string | undefined {
   return t === '' ? undefined : t;
 }
 
-export class PdfCard {
+/** 두 카드가 함께 쓰는 것: 쪽 범위 칸과, 실패를 적는 줄. */
+class ExportCard {
   range = $state('');
   /** 칸 아래 한 줄(쪽 범위 오류). */
   rangeNote = $state('');
   /** 카드 아래 한 줄(그 밖의 오류·"먼저 저장해야…"). */
   note = $state('');
   busy = $state(false);
-
-  readonly fileName: string;
+  /** 카드가 사라졌다: 적을 곳이 없으니 알림으로 알린다. */
+  private gone = false;
+  private wroteAt = 0;
 
   constructor(
-    private readonly d: ExportDeps,
+    protected readonly d: ExportDeps,
+    private readonly title: string,
     private readonly onclose: () => void,
-  ) {
+  ) {}
+
+  /** 카드가 사라진다. 다른 카드가 이 자리를 쓰느라 치운 것이면(`closed`가 아니면) 막 적힌 실패를 알림으로 넘긴다. */
+  leave(closed: boolean): void {
+    this.gone = true;
+    if (!closed && performance.now() - this.wroteAt < FAILED_MS) this.write(this.note, this.rangeNote);
+  }
+
+  /** 다 했다. 카드가 이미 사라졌으면 그 자리에 새로 열린 것을 닫지 않는다. */
+  protected close(): void {
+    if (!this.gone) this.onclose();
+  }
+
+  protected write(note: string, rangeNote = ''): void {
+    if (this.gone) {
+      if (note || rangeNote) this.d.say(note || `${this.title}: ${rangeNote}`, FAILED_MS);
+      return;
+    }
+    this.note = note;
+    this.rangeNote = rangeNote;
+    this.wroteAt = performance.now();
+  }
+
+  /** 핵심부 오류를 적는다. 알 수 없는 오류는 `fallback`. */
+  protected fail(e: unknown, fallback: string): void {
+    if (e instanceof BackendError && e.code === 'PAGE_RANGE') this.write('', EXPORT_TEXT.rangeError);
+    else this.write(e instanceof BackendError && e.message ? e.message : fallback);
+  }
+}
+
+export class PdfCard extends ExportCard {
+  readonly fileName: string;
+
+  constructor(d: ExportDeps, onclose: () => void) {
+    super(d, EXPORT_TEXT.pdfTitle, onclose);
     this.fileName = pdfNameOf(d.name);
   }
 
@@ -48,12 +84,12 @@ export class PdfCard {
       const r = await this.d.backend.pdfExport(this.d.docId, rangeOf(this.range));
       if (r.needsPlace) {
         if (this.d.inApp) await this.pick();
-        else this.note = EXPORT_TEXT.saveFirst;
+        else this.write(EXPORT_TEXT.saveFirst);
         return;
       }
       this.done(r);
     } catch (e) {
-      this.fail(e);
+      this.fail(e, EXPORT_TEXT.exportFailed);
     } finally {
       this.busy = false;
     }
@@ -68,7 +104,7 @@ export class PdfCard {
     try {
       await this.pick();
     } catch (e) {
-      this.fail(e);
+      this.fail(e, EXPORT_TEXT.exportFailed);
     } finally {
       this.busy = false;
     }
@@ -82,13 +118,8 @@ export class PdfCard {
   private done(r: PdfExported): void {
     const warn = pathsWarning(r.textAsPaths);
     const head = exportedText(r.name ?? this.fileName);
-    this.onclose();
+    this.close();
     this.d.say(warn ? `${head}. ${warn}` : head, warn ? 7000 : 3000);
-  }
-
-  private fail(e: unknown): void {
-    if (e instanceof BackendError && e.code === 'PAGE_RANGE') this.rangeNote = EXPORT_TEXT.rangeError;
-    else this.note = lineOf(e, EXPORT_TEXT.exportFailed);
   }
 }
 
@@ -104,21 +135,18 @@ function lastPrint(): { printer?: string; duplex?: boolean } {
   }
 }
 
-export class PrintCard {
+export class PrintCard extends ExportCard {
   printer = $state('');
-  range = $state('');
   /** 부수 칸의 글(숫자만). 보낼 때는 1~99로 맞춘다. */
   copiesText = $state('1');
   duplex = $state(false);
-  rangeNote = $state('');
-  note = $state('');
-  busy = $state(false);
 
   constructor(
-    private readonly d: ExportDeps,
+    d: ExportDeps,
     readonly printers: readonly Printer[],
-    private readonly onclose: () => void,
+    onclose: () => void,
   ) {
+    super(d, EXPORT_TEXT.printTitle, onclose);
     // 지난번 프린터를 미리 고른다. 없어졌으면 기본 프린터, 기본이 없으면 첫 프린터.
     const last = lastPrint();
     this.printer = (printers.find((p) => p.name === last.printer) ?? printers.find((p) => p.isDefault) ?? printers[0])?.name ?? '';
@@ -156,11 +184,10 @@ export class PrintCard {
       await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex: this.duplex });
       const printer = this.printer;
       writeStored(PRINT_KEY, JSON.stringify({ printer, duplex: this.duplex }));
-      this.onclose();
+      this.close();
       this.d.say(printedText(printer));
     } catch (e) {
-      if (e instanceof BackendError && e.code === 'PAGE_RANGE') this.rangeNote = EXPORT_TEXT.rangeError;
-      else this.note = lineOf(e, EXPORT_TEXT.printFailed);
+      this.fail(e, EXPORT_TEXT.printFailed);
     } finally {
       this.busy = false;
     }

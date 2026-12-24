@@ -2,7 +2,7 @@
   // `/pdf`·Mod+Shift+E로 뜨는 작은 카드(첫 바퀴 B4). 이름·"원본과 같은 폴더"·쪽 범위가 미리 차 있고 Enter 한 번으로 내보낸다.
   // 열리면 초점이 카드 자신에게 와서 Enter만 누르면 된다. Esc는 어디서나 닫고 초점은 종이로(닫힌 뒤는 부른 쪽이 돌려 놓는다).
   // 조합 중(한글 입력기)의 Enter·Esc는 가로채지 않는다. 화면에는 경로가 없다.
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { PdfCard } from './export.svelte';
   import { EXPORT_TEXT } from './exportText';
   import type { ExportDeps } from './types';
@@ -18,6 +18,14 @@
     root?.focus({ preventScroll: true });
   });
 
+  /** 사용자가 이 카드를 닫았다. 아니면 다른 카드가 자리를 쓰느라 치운 것이다. */
+  let closed = false;
+  function close() {
+    closed = true;
+    onclose?.();
+  }
+  onDestroy(() => card.leave(closed));
+
   /** 다시 열기(이미 열려 있을 때): 초점만 카드로 가져온다. */
   export function focus(): void {
     root?.focus({ preventScroll: true });
@@ -28,7 +36,7 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape' && !e.shiftKey) {
       e.preventDefault();
-      onclose?.();
+      close();
     } else if (e.key === 'Enter' && !e.shiftKey && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault();
       void card.submit();
@@ -48,7 +56,7 @@
 >
   <div class="head">
     <h2 id="pdf-card-title">{EXPORT_TEXT.pdfTitle}</h2>
-    <button class="close" aria-label={EXPORT_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
+    <button class="close" aria-label={EXPORT_TEXT.close} onclick={close}><span class="keycap">Esc</span></button>
   </div>
 
   <dl class="facts">
