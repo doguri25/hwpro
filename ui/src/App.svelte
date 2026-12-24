@@ -706,9 +706,13 @@
       await store.openRecent(id);
       focusViewSoon();
     } catch (e) {
-      if (!(e instanceof BackendError && e.code === 'NOT_FOUND')) return onerr(e);
-      say(RECENT_TEXT.gone, 5000);
-      await recent.load();
+      if (e instanceof BackendError && e.code === 'NOT_FOUND') {
+        say(RECENT_TEXT.gone, 5000);
+        await recent.load();
+      } else onerr(e);
+      // 고른 줄이 카드나 목록과 함께 사라졌으면 초점이 갈 곳을 잃는다. 그사이 다른 곳을 눌렀으면 그대로 둔다.
+      await tick();
+      if (!document.activeElement || document.activeElement === document.body) focusBack();
     }
   }
 

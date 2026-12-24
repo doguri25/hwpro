@@ -183,3 +183,43 @@ test('/최근 카드가 떠 있을 때 다시 부르면 목록을 새로 읽는�
   expect(names()).toEqual(['새로 연.hwpx', '보고.hwpx', '공문.hwp']);
   expect(document.activeElement?.textContent).toContain('새로 연.hwpx');
 });
+
+test('/최근 카드: 읽는 사이에 옮겨 선 줄을 지킨다', async () => {
+  await start(true);
+  await command('/최근');
+  (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  let answer!: () => void;
+  const wait = new Promise<void>((r) => (answer = r));
+  const real = h.fake.recentList.bind(h.fake);
+  vi.spyOn(h.fake, 'recentList').mockImplementationOnce(() => wait.then(real));
+  await command('/최근');
+  for (let i = 0; i < 2; i++) document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  expect(document.activeElement?.textContent).toContain('공문.hwp');
+  answer();
+  await settle();
+  expect(document.activeElement?.textContent).toContain('공문.hwp');
+});
+
+test('/최근 카드에서 고른 파일을 열지 못하면 초점이 종이로 돌아온다. 그사이 막대를 눌렀으면 그대로 둔다', async () => {
+  await start(true);
+  const paper = () => document.querySelector<HTMLElement>('textarea.surface')!;
+  await command('/최근');
+  h.fake.recents.items = [];
+  document.querySelector<HTMLElement>('[data-testid="recent-card"] button.item')!.click();
+  await settle();
+  expect(document.querySelector('[data-testid="recent-card"]')).toBeNull();
+  expect(document.body.textContent).toContain(RECENT_TEXT.gone);
+  expect(document.activeElement).toBe(paper());
+
+  h.fake.recents.items = [{ id: 9, name: '끊긴.hwp', openedAt: Date.now() }];
+  await command('/최근');
+  let answer!: () => void;
+  vi.spyOn(h.fake, 'recentOpen').mockImplementationOnce(() => new Promise((_, no) => (answer = () => no(new Error('끊김')))));
+  document.querySelector<HTMLElement>('[data-testid="recent-card"] button.item')!.click();
+  await settle();
+  bar().focus();
+  answer();
+  await settle();
+  expect(document.activeElement).toBe(bar());
+});

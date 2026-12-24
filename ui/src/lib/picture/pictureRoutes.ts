@@ -8,7 +8,7 @@ import { NOT_EDITABLE_TEXT, type Backend, type CaretZone, type DocId, type DocSt
 import { ofPicked, type AppPictures } from './files';
 import { insertFiles, insertPictures, outcomeNotice, type InsertOutcome, type PictureEditor, type Prepared, type Upload, uploader } from './insert';
 import type { PictureSession } from './pictureSession.svelte';
-import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, unknownCommandText } from './pictureText';
+import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, PICTURE_SKIPPED_TEXT, unknownCommandText } from './pictureText';
 
 /** 넣을 그림: 화면이 가진 파일(웹 끌어 놓기·붙여 넣기·웹 /그림) 또는 앱이 들고 있는 묶음(앱 끌어 놓기·앱 /그림). */
 export type PictureSource = File[] | AppPictures;
@@ -30,6 +30,8 @@ export interface PictureView {
   holdCaret?(): HeldCaret | null;
   /** 커서가 든 머리말·꼬리말·각주(아직 그림을 넣을 수 없다). 본문이면 null. */
   inZone?(): CaretZone | null;
+  /** 지금 이 화면이 사진을 받지 못하는 까닭(모두 보기). 받을 수 있으면 null. */
+  refuses?(): string | null;
   /** 내려갔다(다른 탭으로 갔거나 문서를 닫았다): 더 넣을 수 없다. */
   gone?(): boolean;
 }
@@ -71,18 +73,19 @@ export async function insertAndSelect(
 /**
  * 앱 끌어 놓기(`bitgeul://pictures-dropped`). 문서가 없거나 보기만이면 알리기만 하고 묶음을 꺼내지 않는다
  * (묶음은 Rust가 60초 뒤 버린다). 아니면 놓은 점을 바로 적어 두고 묶음을 한 번 꺼내 넣는다: 사진과 함께 놓은 문서가 새 탭으로
- * 앞에 와도 사진은 놓은 문서에 들어간다.
+ * 앞에 와도 사진은 놓은 문서에 들어간다. 그때 못 넣는 까닭에는 놓은 문서의 이름을 붙인다(새 문서의 말로 읽히지 않게).
  */
 export async function picturesDropped(
   p: PicturesDropped,
-  tab: { docId: DocId; status: DocStatus } | null | undefined,
+  tab: { docId: DocId; name?: string; status: DocStatus } | null | undefined,
   backend: Pick<AppBackend, 'picturesFromDrop' | 'pictureRead' | 'picturesDone'>,
-  view: Pick<PictureView, 'dropAt'> | null | undefined,
+  view: Pick<PictureView, 'dropAt' | 'refuses'> | null | undefined,
   say: (msg: string) => void,
 ): Promise<void> {
   const g = pictureGate(tab);
-  if ('notice' in g) return say(g.notice);
-  if (!view) return say(NO_DOC_TEXT);
+  const why = 'notice' in g ? g.notice : view ? view.refuses?.() : NO_DOC_TEXT;
+  if (why) return say(p.docs && tab?.name && why !== NO_DOC_TEXT ? `${tab.name}: ${why} ${PICTURE_SKIPPED_TEXT}` : why);
+  if (!view) return;
   const taken = backend.picturesFromDrop(p.dropId).then((r) => ofPicked(backend, r));
   const files = taken.then((t) => t.files);
   // 넣지 못할 자리면 목록을 기다리는 이가 없다.

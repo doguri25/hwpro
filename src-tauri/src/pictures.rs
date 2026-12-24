@@ -122,14 +122,14 @@ fn described(p: &Path) -> PickedFile {
 }
 
 /// 끌어 놓기에서 그림을 갈라 보관하고 화면에 알린다. 그림이 없으면 아무것도 하지 않는다.
-pub fn announce_pictures(app: &AppHandle, store: &PickStore, pictures: Vec<PathBuf>, x: f64, y: f64) {
+pub fn announce_pictures(app: &AppHandle, store: &PickStore, pictures: Vec<PathBuf>, docs: usize, x: f64, y: f64) {
     if pictures.is_empty() {
         return;
     }
     let count = pictures.len();
     let drop_id = store.put(pictures, Instant::now());
-    // 페이로드: { dropId, x, y, count }. 경로는 싣지 않는다.
-    let _ = app.emit(PICTURES_DROPPED, serde_json::json!({ "dropId": drop_id, "x": x, "y": y, "count": count }));
+    // 페이로드: { dropId, x, y, count, docs }. docs는 함께 놓은 문서 수. 경로는 싣지 않는다.
+    let _ = app.emit(PICTURES_DROPPED, serde_json::json!({ "dropId": drop_id, "x": x, "y": y, "count": count, "docs": docs }));
 }
 
 /// 그림 고르기 창(`picture_dialog { docId }`). 취소하면 빈 묶음. 고른 경로는 웹에 넘기지 않는다.

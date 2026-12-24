@@ -174,7 +174,7 @@ pub fn run() {
                 let (pics, docs) = pictures::split_dropped(paths.clone());
                 if let Some(store) = window.try_state::<Arc<pictures::PickStore>>() {
                     let at = position.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
-                    pictures::announce_pictures(window.app_handle(), &store, pics, at.x, at.y);
+                    pictures::announce_pictures(window.app_handle(), &store, pics, docs.len(), at.x, at.y);
                 }
                 if let Some(core) = window.try_state::<Arc<Core>>() {
                     open::open_paths(window.app_handle(), &core, docs);

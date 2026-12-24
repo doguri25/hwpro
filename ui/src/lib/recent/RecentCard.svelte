@@ -15,12 +15,12 @@
     if (!rows?.focus()) box?.focus({ preventScroll: true });
   }
 
-  /** 목록을 새로 읽는다. 초점은 바로 카드에 두고(기다리는 사이에도 Esc가 듣게), 그사이 다른 곳을 누르지 않았으면 첫 줄로 옮긴다. */
+  /** 목록을 새로 읽는다. 초점은 바로 카드에 두고(기다리는 사이에도 Esc가 듣게), 다 읽었을 때 아직 카드에 있으면 첫 줄로 옮긴다. */
   export async function show(): Promise<void> {
     box?.focus({ preventScroll: true });
     await recent.load();
     await tick();
-    if (box?.contains(document.activeElement)) focus();
+    if (box && document.activeElement === box) focus();
   }
 
   onMount(() => void show());
@@ -37,7 +37,13 @@
   });
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.isComposing) return;
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'ArrowDown' && e.target === box) {
+      // 아직 줄에 서지 않았다(목록을 읽는 사이).
+      e.preventDefault();
+      focus();
+    }
+    if (e.key !== 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
     onclose();

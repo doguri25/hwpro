@@ -3,7 +3,7 @@ import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
 import { NOT_EDITABLE_TEXT, type DocStatus, type NotEditableReason, type TextPos } from '../protocol';
 import { PictureSession } from './pictureSession.svelte';
-import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, PICTURE_FORMAT_TEXT, unknownCommandText } from './pictureText';
+import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, PICTURE_FORMAT_TEXT, PICTURE_GRID_TEXT, unknownCommandText } from './pictureText';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import type { AppPictures } from './files';
 import { barCommand, insertAndSelect, pictureGate, picturesDropped } from './pictureRoutes';
@@ -56,6 +56,23 @@ describe('picturesDropped', () => {
     expect(said).toEqual([NOT_EDITABLE_TEXT.DISTRIBUTION]);
     expect(fake.calls.some((c) => c.name === 'pictures_from_drop' || c.name === 'pic_put')).toBe(false);
     expect(v.dropAt).not.toHaveBeenCalled();
+  });
+
+  test('문서와 함께 놓았으면 못 넣는 까닭에 놓은 문서의 이름을 붙인다(새 문서가 앞에 온다)', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const said: string[] = [];
+    const drop = { dropId: 3, x: 10, y: 20, count: 1, docs: 1 };
+    await picturesDropped(drop, { docId: 'd', name: '공문.hwp', status: ready(false, 'DISTRIBUTION') }, fake, view(), (m) => said.push(m));
+    const v = { ...view(), refuses: () => PICTURE_GRID_TEXT };
+    await picturesDropped(drop, { docId: 'd', name: '공문.hwp', status: ready(true) }, fake, v, (m) => said.push(m));
+    await picturesDropped({ ...drop, docs: 0 }, { docId: 'd', name: '공문.hwp', status: ready(true) }, fake, v, (m) => said.push(m));
+    expect(said).toEqual([
+      `공문.hwp: ${NOT_EDITABLE_TEXT.DISTRIBUTION} 사진은 넣지 않았습니다.`,
+      `공문.hwp: ${PICTURE_GRID_TEXT} 사진은 넣지 않았습니다.`,
+      PICTURE_GRID_TEXT,
+    ]);
+    expect(v.dropAt).not.toHaveBeenCalled();
+    expect(fake.calls.some((c) => c.name === 'pictures_from_drop')).toBe(false);
   });
 
   test('editable doc: takes the drop once and hands it to the view at the drop point', async () => {

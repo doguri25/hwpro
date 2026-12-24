@@ -39,7 +39,7 @@
   }
 
   // 처음과, 녹음이 시작·끝나거나 받아 적기가 끝나거나 탭이 바뀔 때 읽는다. 처음이면 초점을 바로 카드에
-  // 두고(읽는 사이에도 Esc가 듣게), 그사이 다른 곳을 누르지 않았으면 첫 줄로 옮긴다.
+  // 두고(읽는 사이에도 Esc가 듣게), 다 읽었을 때 아직 카드에 있으면 첫 줄로 옮긴다(그사이 옮겨 선 줄이나 다른 곳은 그대로).
   let first = true;
   $effect(() => {
     const [doc, now] = [docId, session.nowId && busy ? session.nowId : null];
@@ -50,9 +50,25 @@
       if (start) box?.focus({ preventScroll: true });
       void list.load(doc, now).then(async () => {
         await tick();
-        if (start && box?.contains(document.activeElement)) focus();
+        if (start && box && document.activeElement === box) focus();
       });
     });
+  });
+
+  // 새로 읽은 목록에서 초점이 있던 줄이 다른 묶음으로 가거나 빠지면(줄을 새로 그린다) 같은 녹음에, 없으면 첫 줄에 다시 둔다.
+  let stood: string | null | undefined;
+  $effect.pre(() => {
+    void [list.mine, list.others, list.phase];
+    const li = box?.contains(document.activeElement) ? document.activeElement?.closest('li') : null;
+    stood = li ? (li.querySelector<HTMLElement>('[data-rec]')?.dataset.rec ?? untrack(() => list.asking)) : undefined;
+  });
+  $effect(() => {
+    void [list.mine, list.others, list.phase];
+    if (stood === undefined || box?.contains(document.activeElement)) return;
+    const asked = stood === untrack(() => list.asking) ? box?.querySelector<HTMLButtonElement>('.sure') : null;
+    const same = asked ?? rows().find((b) => b.dataset.rec === stood);
+    if (same) same.focus();
+    else focus();
   });
 
   async function open(r: RecItem) {

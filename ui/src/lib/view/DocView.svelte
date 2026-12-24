@@ -542,6 +542,9 @@
     say(editor ? PICTURE_GRID_TEXT : PICTURE_CLOSED_TEXT);
   }
 
+  /** 지금 사진을 받지 못하는 까닭(모두 보기). */
+  export function refuses(): string | null { return mode === 'grid' ? PICTURE_GRID_TEXT : null; }
+
   /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. */
   export function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
     return jobs.trackPicture(dropHere(clientX, clientY, src));

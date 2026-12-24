@@ -140,6 +140,8 @@ export interface PicturesDropped {
   x: number;
   y: number;
   count: number;
+  /** 함께 놓아 새 탭으로 여는 문서 수. */
+  docs?: number;
 }
 
 /** 그림을 놓았을 때 알린다. 브라우저에서는 아무 일도 없다. 해제 함수를 돌려준다. */

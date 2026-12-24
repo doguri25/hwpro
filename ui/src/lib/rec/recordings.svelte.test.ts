@@ -112,6 +112,43 @@ describe('지난 녹음 목록', () => {
     expect(document.activeElement).toBe(paper);
   });
 
+  test('다시 읽는 사이에 옮겨 선 줄과 지우기 물음을 지키고, 줄이 다른 묶음으로 가도 따라간다', async () => {
+    const s = await setup([{ text: '하나' }, { text: '둘' }, { text: '셋' }]);
+    let answer!: () => void;
+    const late = () => {
+      const wait = new Promise<void>((r) => (answer = r));
+      const real = s.backend.recList.bind(s.backend);
+      vi.spyOn(s.backend, 'recList').mockImplementationOnce((id) => wait.then(() => real(id)));
+    };
+    const at = () => (document.activeElement as HTMLElement).dataset.rec;
+    // 첫 화면이 읽은 뒤라 모두 "다른 녹음"에 있고, 다시 열면 옛 줄이 바로 보인다.
+    await s.recordings.load(null);
+    late();
+    await s.open();
+    s.key('ArrowDown');
+    s.key('ArrowDown');
+    expect(at()).toBe(s.ids[1]);
+    answer();
+    await settle();
+    expect(s.target.querySelector('h3')?.textContent).toBe('이 문서의 녹음');
+    expect(at()).toBe(s.ids[1]);
+
+    s.key('Escape');
+    await settle();
+    await s.recordings.load(null);
+    late();
+    await s.open();
+    s.key('ArrowDown');
+    s.key('ArrowDown');
+    s.key('Delete');
+    await settle();
+    expect(document.activeElement).toBe(s.button('정말 지우기'));
+    answer();
+    await settle();
+    expect(document.activeElement).toBe(s.button('정말 지우기'));
+    expect(s.recordings.asking).toBe(s.ids[1]);
+  });
+
   test('언제: 그제부터는 날짜에 시각을 붙인다', () => {
     const at = (ms: number) => ({ recId: 'r', ms: 0, hasTranscript: false, startedAtMs: ms });
     expect(recWhen(at(NOON - 10 * DAY), NOON)).toBe('12월 10일 12:00');
