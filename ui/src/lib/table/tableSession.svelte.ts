@@ -126,7 +126,9 @@ export class TableSession {
   /** 목록 요청 세대. 수정 번호가 바뀌어 다시 물으면 오른다(늦은 응답을 버린다). */
   private gen = 0;
   private asking = new Set<number>();
-  /** 누른 점이 든 표들(바깥부터). 누르지 않았으면 null. */
+  /** 누른 점. 누르지 않았으면 null. */
+  private start: Point | null = null;
+  /** 누른 점이 든 표들(바깥부터). 아직 모르면(누르지 않았거나 가진 목록이 옛것이다) null. */
   private pressed: Hit[] | null = null;
   /** 이번 끌기에서 칸 선택이 시작됐는가. */
   private cellDrag = false;
@@ -241,6 +243,11 @@ export class TableSession {
     return this.when(() => this.byRef(ref).length > 0, rev);
   }
 
+  /** 가진 목록을 믿을 수 있을 때까지 기다린다(되돌린 뒤 새 목록이 오는 중 따위. `whenKnown`과 같다). */
+  whenFresh(rev: number): Promise<boolean> {
+    return this.when(() => true, rev);
+  }
+
   /**
    * 기다려도 알지 못한(`whenKnown`·`whenTable`이 false) 까닭이 목록이 늦어서인가: 가진 목록이 수정 번호 `rev`의 문서보다 옛것이라 같은
    * 순번이 딴 칸일 수 있다.
@@ -281,7 +288,7 @@ export class TableSession {
 
   // ---- 문서가 바뀌었다 ----
 
-  /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 칸 고르기와 끌기를 풀고, 새 목록이 올 때까지 가진 목록을 믿지 않는다. */
+  /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 칸 고르기를 풀고, 새 목록이 올 때까지 가진 목록을 믿지 않는다. */
   forget(): void {
     this.pressed = null;
     this.cellDrag = false;
@@ -586,39 +593,57 @@ export class TableSession {
 
   // ---- 누르고 끌기 ----
 
-  /**
-   * 누른 점(쪽 px)을 기억한다. 칸 선택은 아직 바꾸지 않는다(부르는 쪽이 글 커서를 놓으며 푼다). 표 위에 놓인 글상자를 눌렀으면 그
-   * 표는 누르지 않은 것이다: 끌면 상자의 글을 고른다.
-   */
+  /** 점이 든 표들. 표 위에 놓인 글상자를 눌렀으면 그 표는 누르지 않은 것이다: 끌면 상자의 글을 고른다. */
+  private under({ page, x, y }: Point): Hit[] {
+    return this.hits(page, x, y).filter((hit) => !isOver(hit.table, x, y));
+  }
+
+  /** 누른 점(쪽 px)을 기억한다. 칸 선택은 아직 바꾸지 않는다(부르는 쪽이 글 커서를 놓으며 푼다). */
   press(page: number, x: number, y: number): void {
-    this.pressed = this.hits(page, x, y).filter((hit) => !isOver(hit.table, x, y));
+    this.start = { page, x, y };
+    this.pressed = this.outdated ? null : this.under(this.start);
     this.cellDrag = false;
+  }
+
+  /** 누른 표들(`from`) 가운데 이 점도 품는 가장 깊은 것에서, 두 점의 칸과 그 사이의 범위. */
+  private span(from: Hit[], { page, x, y }: Point): { from: Hit; one: boolean; sel: CellSel; start: CellAt; end: CellAt } | null {
+    const now = this.hits(page, x, y);
+    for (let i = from.length - 1; i >= 0; i--) {
+      const a = from[i];
+      const b = now.find((h) => samePicRef(h.table.at, a.table.at));
+      const g = b && this.grid(a.table.at);
+      if (!g) continue;
+      const start = { row: a.cell.row, col: a.cell.col };
+      const end = { row: b.cell.row, col: b.cell.col };
+      return { from: a, one: start.row === end.row && start.col === end.col, sel: { table: a.table.at, range: expand(g, rangeOf(start, end)) }, start, end };
+    }
+    return null;
   }
 
   /**
    * 끄는 점(쪽 px, PointerTracker 문턱 뒤). 누른 점과 지금 점을 함께 품는 가장 깊은 표에서 두 칸이 다르면
    * (또는 이번 끌기에서 이미 칸 선택이 됐으면) 칸 선택으로 바꾸고 'cells'를, 아니면 'text'(글 선택 그대로)를 낸다.
+   * 가진 목록이 옛것이면 같은 번호가 다른 표일 수 있으므로 고르지 않고 누른 점을 준다: 새 목록이 온 뒤 `chooseDrag`로 정한다.
    * 누르지 않았으면 null.
    */
-  dragTo(page: number, x: number, y: number): 'cells' | 'text' | null {
-    const from = this.pressed;
-    if (!from) return null;
-    const now = this.hits(page, x, y);
-    for (let i = from.length - 1; i >= 0; i--) {
-      const a = from[i];
-      const b = now.find((h) => samePicRef(h.table.at, a.table.at));
-      if (!b) continue;
-      const same = a.cell.row === b.cell.row && a.cell.col === b.cell.col;
-      if (same && !this.cellDrag) return 'text';
-      const g = this.grid(a.table.at);
-      if (!g) return this.cellDrag ? 'cells' : 'text';
-      const start = { row: a.cell.row, col: a.cell.col };
-      const end = { row: b.cell.row, col: b.cell.col };
-      this.setSel({ table: a.table.at, range: expand(g, rangeOf(start, end)) }, start, end);
-      this.cellDrag = true;
-      return 'cells';
-    }
-    return this.cellDrag ? 'cells' : 'text';
+  dragTo(page: number, x: number, y: number): 'cells' | 'text' | Point | null {
+    if (!this.start) return null;
+    if (this.outdated) return this.start;
+    this.pressed ??= this.under(this.start);
+    const s = this.span(this.pressed, { page, x, y });
+    if (!s) return this.cellDrag ? 'cells' : 'text';
+    if (s.one && !this.cellDrag) return 'text';
+    this.setSel(s.sel, s.start, s.end);
+    this.cellDrag = true;
+    return 'cells';
+  }
+
+  /** 미뤄 둔 끌기(`dragTo`)를 정한다: 칸을 넘었으면 `n`의 일로 칸들을 고르고 누른 칸의 처음을, 글 끌기거나 아직 모르면 null을 준다. */
+  chooseDrag(n: number, from: Point, to: Point): TextPos | null {
+    const s = this.outdated ? null : this.span(this.under(from), to);
+    if (!s || s.one) return null;
+    this.asOf(n, () => this.setSel(s.sel, s.start, s.end));
+    return s.from.cell.start;
   }
 
   /** 끌어 고른 표에서 누른 칸의 처음. */
@@ -629,6 +654,7 @@ export class TableSession {
 
   /** 끌기를 마친다. */
   release(): void {
+    this.start = null;
     this.pressed = null;
     this.cellDrag = false;
   }

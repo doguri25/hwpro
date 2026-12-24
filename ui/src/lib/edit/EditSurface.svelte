@@ -9,10 +9,10 @@
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
-  import { PointerTracker } from './pointer';
+  import { PointerTracker, type PointerIntent } from './pointer';
   import { copyInFlight, fromBoard, LateCopy, noteCopy, sawClipboard } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
-  import type { TableSession } from '../table/tableSession.svelte';
+  import type { Point, TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
   import { untrack } from 'svelte';
 
@@ -181,6 +181,8 @@
 
   /** 칸을 넘는 끌기로 칸 선택을 만드는 중. */
   let cellDragging = false;
+  /** 표 목록을 기다리는 이번 끌기의 마지막 점(`dragLater`). */
+  let awaited: { to: PointerIntent } | null = null;
   /**
    * 앞선 일(칸 붙이기, 표 명령, 종이 누르기)이 끝나야 무엇을 할지 아는 글쇠다: 칸이 골라져 있으면 칸을 지우고, 아니면 글자를 지운다
    * 따위. 그런 글쇠면 막아 두고 제 차례에 처음부터 다시 듣는다(true). 입력기가 쓰는 글쇠는 미루지 않는다(조합이 끊긴다).
@@ -532,6 +534,7 @@
     footerPress = null;
     tracker.up();
     tables?.release();
+    awaited = null;
     cellDragging = false;
     dragging = false;
   }
@@ -608,6 +611,25 @@
           collapsing--;
         });
     };
+    /**
+     * 되돌린 직후라 표 목록이 아직 옛것이면, 끌기가 칸을 넘었는지 새 목록이 온 뒤 줄의 제 차례에 정한다. 그동안의 끌기는 마지막 점만
+     * 보고, 뒤에 누른 글쇠는 그 뒤에 듣는다.
+     */
+    const dragLater = (from: Point, to: PointerIntent) => {
+      if (awaited) return void (awaited.to = to);
+      const [ts, ed, mine] = [tables!, editor, (awaited = { to })];
+      const n = ts.moment();
+      void ts.comes(
+        ed.inTurn(() => ts.whenFresh(ed.revision), () => {
+          const cell = ts.chooseDrag(n, from, mine.to);
+          if (cell) gather(cell);
+          else ed.dispatch(mine.to);
+          if (awaited !== mine) return;
+          awaited = null;
+          cellDragging = cell !== null;
+        }),
+      );
+    };
     const move = (e: PointerEvent) => {
       const p = content(e, el);
       const i = tracker.move(p.x, p.y, places);
@@ -623,11 +645,13 @@
         footerPress = null;
       }
       dragging = true;
-      if (tables?.dragTo(i.page, i.x, i.y) === 'cells') {
+      const how = tables?.dragTo(i.page, i.x, i.y);
+      if (how && typeof how !== 'string') return dragLater(how, i);
+      if (how === 'cells') {
         // 칸 선택으로 바뀌었다: 끌던 글 선택은 거둔다(누른 자리에 커서). 글 선택 끌기는 더 보내지 않는다.
         if (!cellDragging) {
           cellDragging = true;
-          gather(tables.pressedAt);
+          gather(tables?.pressedAt ?? null);
         }
         return;
       }

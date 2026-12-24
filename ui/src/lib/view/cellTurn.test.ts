@@ -407,6 +407,43 @@ describe('표의 순번이 밀리는 동안', () => {
     expect(s.notice()).toBe(TABLE_TEXT.lost);
   });
 
+  describe('되돌린 답은 왔고 표 목록은 아직일 때 끌어 고르면', () => {
+    const then: [string, ((s: TestApp) => void)[], string[][], string[][]][] = [
+      ['지우기는 보이는 표의 칸을 지운다', [press('Delete')], cleared(UPPER), LOWER],
+      ['붙이기는 보이는 표의 칸에 한다', [paste('글')], UPPER.map((r, i) => (i === 1 ? ['글', '글', r[2]] : r)), LOWER],
+      ['친 글은 누른 칸에 들어간다', [chars('가')], UPPER.map((r, i) => (i === 1 ? [r[0] === 'D' ? 'D가' : r[0], r[1], r[2]] : r)), LOWER],
+      ['그대로 두면 보이는 표에 칸 고르기가 뜬다', [], UPPER, LOWER],
+    ];
+    for (const [what, acts, upper, lower] of then)
+      test(what, async () => {
+        const s = await twoTables({ edit: 0, ask: 0 });
+        (await s.picture())();
+        await inserted(s);
+        await s.calm();
+        const drag = await s.aim([1, 0], [1, 1], 0);
+        const real = s.fake.tables.bind(s.fake);
+        let open = () => {};
+        const gate = new Promise<void>((r) => (open = r));
+        s.fake.tables = async (...a) => (await gate, real(...a));
+        undo(s);
+        for (let i = 0; i < 400 && s.pics() === 1; i++) await sleep(5);
+        await s.flush(30);
+        drag();
+        for (const f of acts) f(s);
+        await s.flush(30);
+        open();
+        await s.calm(12);
+        expect([s.pics(), s.texts(0), s.texts(1), s.notice()]).toEqual([0, upper, lower, '']);
+        if (acts.length > 0) return;
+        const tops = [...s.view().querySelectorAll<HTMLElement>('.table-cell-sel')].map((e) => parseFloat(e.style.top));
+        const { clientY } = s.point(0, (await s.box(2, 0, 0)).y);
+        expect([tops.length, tops.every((y) => y < clientY)]).toEqual([2, true]);
+        press('Delete')(s);
+        await s.calm(12);
+        expect([s.texts(0), s.texts(1)]).toEqual([cleared(UPPER), LOWER]);
+      });
+  });
+
   test('표를 끝내 다시 읽지 못하면 지우지 않고 알린다', async () => {
     const delay = { edit: 0, ask: 0 };
     const s = await twoTables(delay);
