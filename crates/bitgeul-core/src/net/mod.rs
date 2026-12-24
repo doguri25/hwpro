@@ -41,7 +41,7 @@ pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub enum NetError {
     /// 허용 목록 밖 주소. 연결하지 않았다.
     Forbidden,
-    /// 연결하지 못했다(이름 풀이·연결 거절·TLS·프록시 실패 등).
+    /// 연결하지 못했다(이름 풀이·연결 거절·TLS·프록시 실패, 연결 한도를 넘김 등).
     Offline,
     /// 시간 제한을 넘겼다.
     Timeout,
@@ -214,6 +214,9 @@ impl NetPolicy {
     }
 }
 
+/// `send`가 이름을 푸는 데와, 연결(프록시·TLS 악수까지)하는 데 각각 기다리는 한도. 막힌 망에서 답을 기다리는 긴 한도까지 붙들리지 않게 한다.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// 요청 하나의 한도.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -241,6 +244,8 @@ pub fn send(
         .https_only(!loopback)
         // 시험 서버(127.0.0.1)는 프록시를 거치지 않는다. 공개 호스트는 사용자의 프록시 설정을 따른다(맨 위 주석).
         .proxy(if loopback { None } else { ureq::Proxy::try_from_env() })
+        .timeout_resolve(Some(CONNECT_TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(limits.timeout))
         .build()
         .into();
@@ -426,7 +431,10 @@ fn resolve_location(base: &str, loc: &str) -> Option<String> {
 
 fn map_err(e: ureq::Error) -> NetError {
     use std::io::ErrorKind;
+    use ureq::Timeout::{Connect, Resolve};
     match e {
+        // 닿지도 못했다: 답이 늦은 것이 아니라 연결이 없는 것이다.
+        ureq::Error::Timeout(Resolve | Connect) => NetError::Offline,
         ureq::Error::Timeout(_) => NetError::Timeout,
         ureq::Error::BodyExceedsLimit(_) => NetError::TooLarge,
         ureq::Error::HostNotFound
@@ -573,6 +581,22 @@ mod tests {
             "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\nefghijk",
         ] {
             assert_eq!(get(reply, 4, 10, &mut Vec::new()).0, Err(NetError::TooLarge), "{reply}");
+        }
+    }
+
+    #[test]
+    fn timing_out_before_the_connection_means_offline() {
+        use ureq::Timeout::*;
+        for (at, want) in [
+            (Resolve, NetError::Offline),
+            (Connect, NetError::Offline),
+            (Global, NetError::Timeout),
+            (PerRead, NetError::Timeout),
+            (SendBody, NetError::Timeout),
+            (RecvResponse, NetError::Timeout),
+            (RecvBody, NetError::Timeout),
+        ] {
+            assert_eq!(map_err(ureq::Error::Timeout(at)), want, "{at:?}");
         }
     }
 
