@@ -27,7 +27,10 @@ async function recordOpens(page: Page): Promise<() => Promise<string[]>> {
 }
 
 test('메모: 열 때 알리고 /메모로 보며 그 자리로 간다', async ({ page, request, theme }) => {
-  await openForEdit(page, theme, await workCopy(request, 'memo-link.hwpx', `memo-${theme}`));
+  const path = await workCopy(request, 'memo-link.hwpx', `memo-${theme}`);
+  const before = (await inspectFile(request, path)).paragraphs;
+  expect(before.filter((t) => t === '칸2')).toHaveLength(1);
+  await openForEdit(page, theme, path);
   await expect(notice(page)).toContainText('메모 2개가 있습니다');
   await bar(page).fill('/메모');
   await page.keyboard.press('Enter');
@@ -41,8 +44,13 @@ test('메모: 열 때 알리고 /메모로 보며 그 자리로 간다', async (
   await expect(card.getByRole('option', { selected: true })).toContainText('칸 메모');
   await page.keyboard.press('Enter');
   await expect(card).toHaveCount(0);
-  // 커서가 그 칸에 있다: 표 도구가 뜨고, 친 글이 칸에 들어간다.
+  // 커서가 그 칸에 있다: 표 도구가 뜬다(치는 동안에는 숨으므로 치기 전에 본다).
   await expect(page.getByRole('toolbar', { name: '표 도구' })).toBeVisible();
+  // 친 글은 그 칸에만 들어간다: 저장된 파일에서 달라진 문단은 '칸2' 하나다.
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('새');
+  const after = before.map((t) => (t === '칸2' ? '새칸2' : t));
+  await expect.poll(async () => (await inspectFile(request, path)).paragraphs, { timeout: 15_000 }).toEqual(after);
 });
 
 test('링크: Ctrl을 누른 채 누르면 주소를 보이고 묻는다. 파일 주소는 열지 않는다', async ({ page, request, theme }) => {
