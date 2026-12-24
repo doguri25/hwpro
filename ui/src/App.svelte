@@ -979,24 +979,8 @@
       const msg = f.say(r, docId === store.activeId || r.leftOut ? painter.pasted(r) : undefined);
       if (msg) say(ofDoc(docId, msg), 4000);
     };
-    // 칸 고르기는 글 선택이 아니다: 빈 선택으로 보지 않고 고른 칸마다 입힌다. 기억한 것이 없으면 커서 칸을 기억한다.
-    // 어느 칸인지는 줄의 제 차례에 본다.
-    if (act === 'paste' || (act === 'toggle' && painter.holds)) {
-      let sent: Promise<EditResult | null> | null = null;
-      await docView?.withPicked((cells) => {
-        if (!cells) return;
-        const out = cells === 'lost' ? { error: TABLE_TEXT.lost } : painter.cells(cells);
-        sent = 'error' in out ? Promise.resolve(null) : ed.applyBatch(out.cmds);
-        if ('error' in out) tell(docId, '', out.error);
-      });
-      if (sent) {
-        const result = await (sent as Promise<EditResult | null>);
-        if (result) pasted(result);
-        return result !== null;
-      }
-    }
     let copied = false;
-    const done = await ed.formatWith(async (sel, pending) => {
+    const onWords = () => ed.formatWith(async (sel, pending) => {
       const out = painter.step(act, sel);
       if (!('copy' in out)) return out;
       try {
@@ -1008,6 +992,27 @@
       tell(docId, painter.copied(pending !== null && isEmptySel(sel)), '', 6000);
       return null;
     });
+    // 칸 고르기는 글 선택이 아니다: 빈 선택으로 보지 않고 고른 칸마다 입힌다. 기억한 것이 없으면 커서 칸을 기억한다.
+    // 어느 칸인지, 기억한 것이 있는지는 줄의 제 차례에 본다(앞선 Alt+C가 아직 기억하는 중일 수 있다).
+    let sent: Promise<EditResult | null> | null = null;
+    let queued: ReturnType<typeof onWords> | null = null;
+    const turn = act !== 'copy' && docView?.withPicked((cells) => {
+      // 글에 할 일도 이 차례에 세운다: 뒤에 누른 자리로 가면 그곳의 서식을 기억하고 만다.
+      if (!cells || (act === 'toggle' && !painter.holds)) return void (queued = onWords());
+      const out = cells === 'lost' ? { error: TABLE_TEXT.lost } : painter.cells(cells);
+      sent = 'error' in out ? Promise.resolve(null) : ed.applyBatch(out.cmds);
+      if ('error' in out) tell(docId, '', out.error);
+    });
+    if (turn) {
+      await turn;
+      if (sent) {
+        const result = await (sent as Promise<EditResult | null>);
+        if (result) pasted(result);
+        return result !== null;
+      }
+      if (!queued) return false;
+    }
+    const done = await (queued ?? onWords());
     if (done && 'error' in done.step) tell(docId, '', done.step.error);
     if (done?.result) pasted(done.result);
     return copied || done?.result != null;

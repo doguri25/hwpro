@@ -145,6 +145,60 @@ test('서식 붙이기도 제 차례에 고른 칸들에 하고, 되돌려 고�
   }
 });
 
+test('서식 붙이기는 글에 할 때도 누른 차례를 지킨다: 뒤에 누른 자리의 서식을 대신 기억하지 않는다', async () => {
+  const painter = press('c', { code: 'KeyC', altKey: true });
+  const steps = [chars('X'), paste('ABC'), press('Home', { shiftKey: true }), painter];
+  for (const last of [(s: TestApp) => s.pressBody(6), chars('가')]) {
+    const run = async (edit: number, ask: number, wait: boolean) => {
+      const s = await setup({ edit, ask });
+      s.pressBody(0);
+      await s.calm(8);
+      painter(s);
+      await s.calm(8);
+      for (const f of [...steps, last]) {
+        f(s);
+        if (wait) await s.calm(8);
+      }
+      await s.calm(12);
+      const cmds = s.fake.calls.filter((c) => c.name === 'doc_edit').flatMap((c) => (c.args as { cmds: EditCmd[] }).cmds);
+      const seen = {
+        put: cmds.flatMap((c) => (c.kind === 'PasteFormat' ? [[c.start.para, c.start.offset, c.end.offset]] : [])),
+        kept: s.fake.calls.filter((c) => c.name === 'doc_copy_format').length,
+        body: s.fake.textOf(s.a),
+      };
+      await s.close();
+      document.body.innerHTML = '';
+      return seen;
+    };
+    const want = await run(0, 0, true);
+    expect([want.put, want.kept]).toEqual([[[0, 0, 4]], 1]);
+    for (const [edit, ask] of DELAYS) expect(await run(edit, ask, false), `고침 ${edit}ms, 물음 ${ask}ms`).toEqual(want);
+  }
+});
+
+test('서식을 기억하자마자 칸을 골라 붙이면 고른 칸마다 입힌다', async () => {
+  const painter = press('c', { code: 'KeyC', altKey: true });
+  const run = async (edit: number, ask: number, wait: boolean) => {
+    const s = await setup({ edit, ask });
+    s.pressBody(0);
+    await s.calm(8);
+    for (const f of [painter, drag([1, 0], [1, 1]), painter]) {
+      f(s);
+      if (wait) await s.calm(8);
+    }
+    await s.calm(12);
+    const cmds = s.fake.calls.filter((c) => c.name === 'doc_edit').flatMap((c) => (c.args as { cmds: EditCmd[] }).cmds);
+    const put = cmds.flatMap((c) => (c.kind === 'PasteFormat' ? [c.start.cell[0]?.cell] : []));
+    const kept = s.fake.calls.filter((c) => c.name === 'doc_copy_format').length;
+    await s.close();
+    document.body.innerHTML = '';
+    return { put, kept };
+  };
+  const want = await run(0, 0, true);
+  expect([want.put.length, want.kept]).toEqual([2, 1]);
+  for (const [edit, ask] of DELAYS) expect(await run(edit, ask, false), `고침 ${edit}ms, 물음 ${ask}ms`).toEqual(want);
+});
+
 test('칸을 고른 채 되돌리고 곧바로 붙이면 다른 곳에 넣지 않고 알린다', async () => {
   for (const text of ['글', GRID])
     for (const [edit, ask] of DELAYS) {

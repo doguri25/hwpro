@@ -793,15 +793,15 @@
   /**
    * 고른 칸들(앞선 일이 곧 고를 수 있으면 그것까지)에 할 일을 줄에 세운다. 제 차례에 그 칸들의 글 범위를 지금 문서대로 읽어 `act`에
    * 준다. 그 차례에 칸이 골라져 있지 않으면 `null`, 고른 칸을 다시 읽지 못했거나 고르기가 사라졌으면 'lost'. 칸을 고르지 않았으면
-   * 줄에 세우지 않고 false.
+   * 줄에 세우지 않고 그 자리에서 false(부르는 쪽이 이어서 줄에 세운다).
    */
-  export async function withPicked(act: (cells: { from: TextPos; to: TextPos }[] | 'lost' | null) => void): Promise<boolean> {
+  export function withPicked(act: (cells: { from: TextPos; to: TextPos }[] | 'lost' | null) => void): Promise<void> | false {
     const h = tableHost;
     if (!h || (!h.tables.selection && !h.tables.coming)) return false;
     const had = h.tables.selection !== null;
     const n = h.tables.moment();
     let cells: { from: TextPos; to: TextPos }[] | 'lost' | null = null;
-    await h.editor.inTurn(
+    return h.editor.inTurn(
       async () => {
         const sel = h.tables.seen(n);
         const known = sel && (await readCells(h, sel));
@@ -809,7 +809,6 @@
       },
       () => act(cells),
     );
-    return true;
   }
 
   let surface = $state<ReturnType<typeof EditSurface>>();
