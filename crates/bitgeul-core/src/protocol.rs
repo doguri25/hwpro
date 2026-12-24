@@ -205,7 +205,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 78] = [
+    pub const ALL: [ErrorCode; 79] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,

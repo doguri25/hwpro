@@ -528,7 +528,8 @@ fn install_saves_documents_then_runs_apt_and_remembers_them() {
     assert_eq!(watch.calls.load(Ordering::SeqCst), 1);
     // 이름 없는 문서는 빼고 연 차례대로 남는다.
     let paths: Vec<PathBuf> = [path, second].iter().map(|p| std::fs::canonicalize(p).unwrap()).collect();
-    assert_eq!(reopen::take(&data), paths);
+    let kept: Vec<PathBuf> = reopen::take(&data).tabs.into_iter().map(|t| t.0).collect();
+    assert_eq!(kept, paths);
 }
 
 #[test]

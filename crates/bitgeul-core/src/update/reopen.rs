@@ -175,7 +175,7 @@ mod tests {
         std::fs::write(&a, b"1").unwrap();
         save(&data, std::slice::from_ref(&a)).unwrap();
         for _ in 0..MAX_TRIES {
-            assert_eq!(paths(take(&data)), [a.clone()]);
+            assert_eq!(paths(take(&data)), std::slice::from_ref(&a));
         }
         assert!(take(&data).tabs.is_empty());
         assert!(!data.join(FILE_NAME).exists());

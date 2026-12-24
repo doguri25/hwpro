@@ -920,6 +920,30 @@ fn save_copy_takes_unsaved_edits_without_saving_the_original() {
 }
 
 #[test]
+fn save_copy_says_refusal_and_reports_the_name_it_made() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "고침 ");
+    let target = t.dir.path().join("사본.hwp");
+    t.m.force_verify_failure_for_test(&id).unwrap();
+    assert_eq!(t.m.save_copy(&id, &target).map(|_| ()), Err(ErrorCode::SaveRefused), "쓰기 실패로 말하지 않는다");
+    assert!(!target.exists());
+    assert!(tmp_files(t.dir.path()).is_empty());
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    t.m.clear_verify_failure_for_test(&id).unwrap();
+
+    let doc = t.dir.path().join("새.hwpx");
+    std::fs::write(&doc, hwpx_fixture(1)).unwrap();
+    let other = t.open(&doc);
+    let old = t.dir.path().join("옛.hwp");
+    std::fs::write(&old, "옛 파일").unwrap();
+    let made = t.m.save_copy(&other, &old).unwrap();
+    assert_eq!(made.name, "옛.hwp.hwpx");
+    assert_eq!(std::fs::read(&old).unwrap(), "옛 파일".as_bytes(), "고른 파일은 그대로");
+}
+
+#[test]
 fn save_copy_never_writes_over_an_open_document_or_an_unasked_name() {
     let t = env();
     let path = t.copy("문서.hwp");

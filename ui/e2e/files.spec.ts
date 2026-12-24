@@ -122,3 +122,22 @@ test('다시 켜면 열어 둔 탭과 보던 쪽이 돌아온다', async ({ page
   await expect(tabs(page)).toHaveCount(1);
   await expect(page.getByRole('tab', { name: nameOf(b) })).toBeVisible();
 });
+
+test('바깥에서 바뀐 파일: 창이 앞으로 오면 알리고 다시 불러온다', async ({ page, request, theme }) => {
+  test.slow();
+  const file = await workCopy(request, 'four-pages.hwp', `outside-${theme}`);
+  await openForEdit(page, theme, file);
+  const note = page.getByTestId('action-note');
+  await expect(note).toHaveCount(0);
+  await cmd(request, 'dev_alter_file', { path: file, op: 'appendByte' });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.');
+  await shot(page, `outside-${theme}`);
+  await note.getByRole('button', { name: '바뀐 것 불러오기' }).click();
+  await expect(note).toHaveCount(0);
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  await expect(tabs(page)).toHaveCount(1);
+  const id = await docIdByName(request, file.slice(file.lastIndexOf('/') + 1));
+  // 다시 여는 동안에는 NOT_READY다.
+  await expect.poll(() => cmd(request, 'doc_outside', { docId: id }).catch(() => 'opening')).toBe('same');
+});

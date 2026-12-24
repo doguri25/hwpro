@@ -11,7 +11,7 @@ use std::time::Duration;
 use bitgeul_core::commands::Core;
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::ErrorCode;
-use bitgeul_core::update::{self, reopen};
+use bitgeul_core::update;
 use tauri::{AppHandle, Emitter};
 
 /// 업데이트 상태가 바뀔 때 화면에 보내는 이벤트(페이로드: `UpdateStatus`).
@@ -72,16 +72,15 @@ pub fn on_exit(core: &Core, restarting: bool) {
         update::install_on_exit(cfg, INSTALL_WAIT);
     }
     // 기다린 깔기가 목록을 남겼을 수 있으므로 그 뒤에 정한다.
-    if restarting {
-        if update::remember_open_docs(cfg, &core.docs).is_err() {
-            eprintln!("빛글: 다시 켠 뒤 열 문서 목록을 남기지 못함");
-        }
+    if restarting && update::remember_open_docs(cfg, &core.docs).is_err() {
+        eprintln!("빛글: 다시 켠 뒤 열 문서 목록을 남기지 못함");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bitgeul_core::update::reopen;
     use bitgeul_core::testkit::write_fixture_dir;
     use bitgeul_core::update::UpdateConfig;
 
