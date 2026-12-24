@@ -1027,11 +1027,12 @@
   /**
    * 종이에서 친 글쇠도 제안 카드가 먼저 듣는다. 듣지 않던 카드도 거기 적힌 글쇠면 부른다(막대의 Enter와 같다). 앞서 친 글이 아직
    * 가는 중이면 이어 친 것이니 묻지 않고 문서로 보낸다. 가는 중인 것이 그 제안의 반영이면 카드가 아직 듣는다.
+   * 모두 보기의 Enter는 문서를 고치지 않고 쪽을 여는 글쇠라, 듣지 않는 카드를 부르지 않는다.
    */
   function paperAside(e: KeyboardEvent): boolean {
     if (ai.applying && barAside(e)) return true;
     if (docView?.editSession()?.owes) return false;
-    return barAside(e) || (callsCard(e) && toAiCard());
+    return barAside(e) || (callsCard(e) && (e.key !== 'Enter' || !!docView?.canFormat()) && toAiCard());
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */

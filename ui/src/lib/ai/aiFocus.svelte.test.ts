@@ -243,6 +243,34 @@ describe('모두 보기의 제안 카드', () => {
     expect([card(), !!grid(), s.text()]).toEqual([null, true, s.was]);
   });
 
+  // 모두 보기의 Enter는 문서를 고치지 않는다: 카드가 듣지 않으면 여느 때처럼 그 쪽을 연다.
+  test.each([
+    ['막대에 /쪽을 치고 종이로 온', async () => {
+      const s = await asked(['가 하나']);
+      await s.came();
+      await s.say('/쪽');
+      s.view().focus();
+      return s;
+    }],
+    ['카드가 듣는 채로 가서 ↓로 넘긴', async () => {
+      const s = await all(['가 하나']);
+      hit('ArrowDown');
+      return s;
+    }],
+  ] as const)('%s 뒤의 Enter는 카드를 부르지 않고 쪽을 연다. Esc는 카드를 부른다', async (_, start) => {
+    const s = await start();
+    await read(s);
+    expect([document.activeElement === grid(), !!card(), on()]).toEqual([true, true, false]);
+    hit('Enter');
+    await s.calm();
+    expect([!!grid(), !!card(), on(), s.notice() === AI_TEXT.pending, s.text()]).toEqual([false, true, false, false, s.was]);
+    await shrink(s);
+    expect(on()).toBe(false);
+    hit('Escape');
+    await s.calm();
+    expect([!!grid(), on(), s.notice(), s.text()]).toEqual([true, true, AI_TEXT.pending, s.was]);
+  });
+
   test('제안을 받은 Enter를 누른 채로 있어도 모두 보기에서 나가지 않는다', async () => {
     const s = await all(['가 하나']);
     await read(s);
