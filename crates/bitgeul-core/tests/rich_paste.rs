@@ -8,10 +8,10 @@ mod looks;
 
 use bitgeul_core::engine::{DocEngine, Rich, UndoView};
 use bitgeul_core::preserve::CaptureOptions;
-use bitgeul_core::protocol::{Align, CellStep, CharProps, Dropped, EditCmd, ErrorCode, LeftOut, ParaProps, TextPos};
+use bitgeul_core::protocol::{Align, CellStep, CharMix, CharProps, Dropped, EditCmd, ErrorCode, LeftOut, ParaProps, TextPos};
 use bitgeul_core::testkit::{
     box_fixture, cell_note_fixture, format_fixture_with, inner_hwp_fixture, locked_format_fixture, margin_table_fixture,
-    memo_link_fixture, odt_sample, picture_fixture, zone_fixture,
+    memo_link_fixture, odt_sample, picture_fixture, wide_fixture, zone_fixture,
 };
 use rhwp::model::control::Control;
 
@@ -540,6 +540,104 @@ fn typing_behind_a_new_note_follows_the_place() {
         }
         while e.undo(0).expect("되돌리기").is_some() {}
         assert!(save(&mut e) == o, "hwpx={hwpx}");
+    }
+}
+
+/// `at`(각주 번호 `after`가 있으면 그 뒤)에 이어 칠 글의 단추 값, 조합하는 글의 모양, 넣은 글의 모양. 문서는 그대로 둔다.
+fn next_typed(e: &mut DocEngine, at: &TextPos, after: Option<u32>, what: &str) -> (CharMix, [String; 2]) {
+    let button = e.format_state(at, at).expect("값").chars;
+    e.compose_at(at, after, "ㅎ").expect("조합");
+    let composed = chars_of(e, at);
+    let cmd = match after {
+        Some(control) => EditCmd::InsertTextAfter { at: at.clone(), control, text: "글".into() },
+        None => insert(at, "글"),
+    };
+    apply(e, &[cmd], what);
+    let typed = chars_of(e, at);
+    undo(e);
+    (button, [composed, typed])
+}
+
+/// 제목을 붙이고 본문을 쓴 뒤, 제목 문단에 달린 것(머리말, 먼저 있던 각주, 표 칸, 글상자)을 고치고 제목 끝으로 돌아와 치는 글도 제목의 모양이다.
+#[test]
+fn coming_back_from_what_hangs_on_the_paragraph_continues_it() {
+    type Pick = fn(&Control) -> bool;
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        let mut src = open(&doc(hwpx));
+        let rich = copy(&mut src, &body(1, 0), &body(1, 7)).0.away();
+        let cases: [(&str, Vec<u8>, Pick, bool); 4] = [
+            ("머리말", wide_fixture(hwpx, 1, |_| {}), |c| matches!(c, Control::Header(_)), true),
+            ("각주", wide_fixture(hwpx, 1, |_| {}), |c| matches!(c, Control::Footnote(_)), true),
+            ("표 칸", doc(hwpx), |c| matches!(c, Control::Table(_)), false),
+            ("글상자", box_fixture(hwpx, false), |c| matches!(c, Control::Shape(_)), false),
+        ];
+        for (name, o, pick, enter) in cases {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&o);
+            let paras = &e.core_for_test().document().sections[0].paragraphs;
+            let (para, control) = paras.iter().enumerate().find_map(|(p, x)| Some((p as u32, x.controls.iter().position(pick)? as u32))).expect(name);
+            let inner = TextPos { cell: vec![CellStep { control, cell: 0, para: 0 }], ..body(para, 0) };
+            let inner = moved(&inner, len(&e, &inner));
+            let at = body(para, len(&e, &body(para, 0)));
+            let end = apply(&mut e, &[paste(&at, &rich)], &what).caret.pos;
+            let last = moved(&end, end.offset - 1);
+            let title = (e.format_state(&last, &end).expect("값").chars, chars_of(&e, &last));
+            let own = next_typed(&mut e, &end, None, &what);
+            assert_ne!((&own.0, &own.1[1]), (&title.0, &title.1), "{what}: 붙인 바로 뒤");
+            let below = body(para + 1, 0);
+            if enter {
+                apply(&mut e, &[EditCmd::SplitParagraph { at: end.clone() }], &what);
+            }
+            apply(&mut e, &[insert(&below, "본문")], &what);
+            apply(&mut e, &[insert(&inner, "고침")], &what);
+            let same = (title.0.clone(), [title.1.clone(), title.1.clone()]);
+            let got = next_typed(&mut e, &end, None, &what);
+            if got != same {
+                wrong.push((what.clone(), got.0 == same.0, got.1[0] == same.1[0], got.1[1] == same.1[1]));
+            }
+            while e.undo(0).expect("되돌리기").is_some() {}
+            assert!(save(&mut e) == o, "{what}");
+        }
+    }
+    assert!(wrong.is_empty(), "(자리, 단추, 조합, 넣은 글) {wrong:?}");
+}
+
+/// 붙인 글 끝에 단 각주는 이어 쓰는 동안만 붙이는 자리의 모양을 지킨다. 본문을 쓴 뒤 그 각주를 다시 고치고 돌아오면 제목의 모양이다.
+#[test]
+fn coming_back_to_a_note_behind_a_paste_continues_it() {
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let mut e = open(&doc(hwpx));
+        let at = body(2, 7);
+        let own = (e.format_state(&at, &at).expect("값").chars, [chars_of(&e, &at), chars_of(&e, &at)]);
+        let (rich, ..) = copy(&mut e, &body(1, 0), &body(1, 7));
+        let end = apply(&mut e, &[paste(&at, &rich)], &what).caret.pos;
+        let last = moved(&end, end.offset - 1);
+        let title = (e.format_state(&last, &end).expect("값").chars, [chars_of(&e, &last), chars_of(&e, &last)]);
+        assert_ne!(own, title, "{what}");
+        let note = apply(&mut e, &[EditCmd::MakeNote { at: end.clone(), after: None }], &what).caret.pos;
+        let behind = Some(note.cell[0].control);
+        assert_eq!(next_typed(&mut e, &end, behind, &what), own, "{what}: 빈 각주에서 바로");
+        e.apply(&[insert(&note, "각주")], 0).expect("각주 글");
+        apply(&mut e, &[insert(&moved(&note, note.offset + 2), " 글")], &what);
+        apply(&mut e, &[cut(&moved(&note, note.offset + 3), &moved(&note, note.offset + 4))], &what);
+        assert_eq!(next_typed(&mut e, &end, behind, &what), own, "{what}: 각주를 쓰고 바로");
+        // 번호 뒤에서 Enter(화면의 `behindNote`)를 치고 본문을 쓴다.
+        let split = moved(&end, end.offset + 1);
+        let enter = [
+            EditCmd::InsertTextAfter { at: end.clone(), control: note.cell[0].control, text: " ".into() },
+            EditCmd::SplitParagraph { at: split.clone() },
+            cut(&end, &split),
+            insert(&body(end.para + 1, 0), ""),
+        ];
+        apply(&mut e, &enter, &what);
+        assert_eq!(next_typed(&mut e, &end, behind, &what), title, "{what}: Enter 뒤에 돌아와");
+        apply(&mut e, &[insert(&body(end.para + 1, 0), "본문")], &what);
+        assert_eq!(chars_of(&e, &body(end.para + 1, 0)), own.1[0], "{what}: 본문");
+        assert_eq!(next_typed(&mut e, &end, behind, &what), title, "{what}: 본문을 쓰고 돌아와");
+        apply(&mut e, &[insert(&note, "고친 ")], &what);
+        assert_eq!(next_typed(&mut e, &end, behind, &what), title, "{what}: 각주를 다시 고치고");
     }
 }
 

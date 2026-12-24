@@ -41,7 +41,7 @@ use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
-use super::rich::NextLook;
+use super::rich::{Carry, NextLook};
 use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
@@ -87,7 +87,7 @@ pub(crate) struct Group {
     /// 서식까지 붙인 묶음이면 이어 칠 글의 자리와 모양. 이런 묶음은 앞뒤 어느 것과도 합치지 않는다.
     pub next: Option<NextLook>,
     /// 앞 묶음에서 물려받은 `next`: 붙인 뒤 친 글을 지우고 그 자리로 돌아와도 이어 칠 모양을 안다. `record`가 정한다.
-    pub carry: Option<NextLook>,
+    pub carry: Option<Carry>,
 }
 
 impl Default for UndoStack {
@@ -110,7 +110,12 @@ impl Group {
     }
 
     fn look(&self) -> Option<&NextLook> {
-        self.next.as_ref().or(self.carry.as_ref())
+        self.next.as_ref().or(self.carry.as_ref().map(|c| &c.look))
+    }
+
+    /// 서식까지 붙인 바로 뒤의 자리를 떠나지 않았는가(`Carry::stays`).
+    fn stays(&self) -> bool {
+        self.next.is_some() || self.carry.as_ref().is_some_and(|c| c.stays)
     }
 
     /// 머리말·꼬리말을 만들고(`MakeZone`) 거기에 이어 친 글뿐인가.
@@ -253,12 +258,10 @@ impl UndoStack {
         std::mem::take(&mut self.forgot)
     }
 
-    /// 서식까지 붙인 바로 뒤가 `at`이고 마지막 묶음이 그 붙이기거나 그 뒤에 친 글을 지우고 거기로 돌아온 것이면, 거기에 칠 글의 모양. 다른 데서
-    /// 쓰다가 돌아온 것이면 여느 자리처럼 앞 글자의 모양을 잇는다.
+    /// 서식까지 붙인 바로 뒤가 `at`이고 그 자리를 떠나지 않았으면(`Carry::stays`), 거기에 칠 글의 모양.
     pub(super) fn next_look(&self, at: &TextPos) -> Option<&NextLook> {
-        let top = self.undo.last()?;
-        let back = |n: &&NextLook| top.next.is_some() || top.items.last().is_some_and(|a| n.is_next_to(&a.caret));
-        top.look().filter(|n| n.at == *at).filter(back)
+        let top = self.undo.last().filter(|g| g.stays())?;
+        top.look().filter(|n| n.at == *at)
     }
 
     /// `next_look`과 같되, 붙인 바로 뒤의 글을 골라 지우고 그 자리에 넣는 요청의 것.
@@ -267,13 +270,24 @@ impl UndoStack {
     }
 
     /// 새 묶음 `new`가 맨 위 묶음에서 물려받을 이어 칠 모양.
-    fn carried(&self, new: &Group) -> Option<NextLook> {
-        let look = self.undo.last()?.look().filter(|_| new.next.is_none())?;
-        let start = edit::start_pos(&new.items.first()?.forward);
+    fn carried(&self, new: &Group) -> Option<Carry> {
+        let top = self.undo.last()?;
+        let look = top.look().filter(|_| new.next.is_none())?;
+        let (was, first, last) = (&top.items.last()?.caret, &new.items.first()?.forward, &new.items.last()?.caret);
+        let start = edit::start_pos(first);
         // 다른 데서 쓰다가 돌아와 앞 글자의 모양으로 이은 것이면 그 뒤도 그 모양을 잇는다.
-        let erases = matches!(new.items[0].forward, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. });
-        let kept = start != look.at || erases || self.next_look(&start).is_some();
-        (kept && new.items.iter().enumerate().all(|(k, a)| look.survives(k, &a.forward))).then(|| look.clone())
+        let erases = matches!(first, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. });
+        let kept = start != look.at || erases || top.stays();
+        if !kept || !new.items.iter().enumerate().all(|(k, a)| look.survives(k, &a.forward)) {
+            return None;
+        }
+        // 번호 뒤에서 나누는 것(화면의 `behindNote`)은 빈칸을 지우며 끝나지만 커서는 새 문단에 있다.
+        let splits = new.items.iter().any(|a| matches!(a.forward, EditCmd::SplitParagraph { .. }));
+        // 그 자리에 단 각주를 이어 쓰는 것은 떠난 것이 아니다. 머리말이나 표 칸, 다른 각주로 간 것은 떠난 것이다.
+        let makes = matches!(first, EditCmd::MakeNote { .. }) && start == look.at;
+        let writes = look.hung(was).is_some_and(|c| [&start, last].iter().all(|p| look.hung(p) == Some(c)));
+        let stays = (*last == look.at && !splits) || (top.stays() && (makes || writes));
+        Some(Carry { look: look.clone(), stays })
     }
 
     /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한

@@ -70,6 +70,15 @@ pub(crate) struct NextLook {
     pub brush: Brush,
 }
 
+/// 붙인 뒤의 글 고치기 묶음이 물려받은 [`NextLook`].
+#[derive(Debug, Clone)]
+pub(crate) struct Carry {
+    pub look: NextLook,
+    /// 그 자리를 떠나지 않았는가: 커서가 그 자리에 있거나, 거기에 방금 단 각주를 이어 쓰고 있다. 다른 데서 쓰다가 돌아온 것이면 그 자리에
+    /// 치는 글은 여느 자리처럼 앞 글자의 모양을 잇는다.
+    pub stays: bool,
+}
+
 /// 나누어도 글과 함께 가지 않는 것(구역 정의, 머리말, 책갈피 따위)이 아닌 개체인가. 그런 개체가 있는 문단은 원래 것이 남은 문단이다.
 fn is_content(c: &Control) -> bool {
     edit::is_split_movable(c)
@@ -114,9 +123,9 @@ impl NextLook {
         }
     }
 
-    /// 앞의 일을 마친 커서가 `caret`이면 이 자리에 이어 치는 것인가. 이 문단에 달린 각주를 쓰다가 나온 것도 그렇다.
-    pub fn is_next_to(&self, caret: &TextPos) -> bool {
-        *caret == self.at || self.depth(caret).is_some_and(|(p, inside)| inside && p == leaf(&self.at))
+    /// `p`가 이 자리의 문단에 달린 것(각주 따위) 안이면 그 컨트롤 순번.
+    pub fn hung(&self, p: &TextPos) -> Option<u32> {
+        self.depth(p).filter(|(para, _)| *para == leaf(&self.at)).and_then(|_| Some(p.cell.get(self.at.cell.len())?.control))
     }
 
     fn is_behind(&self, p: &TextPos) -> bool {
