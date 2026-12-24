@@ -88,6 +88,7 @@
     onview,
     onpageerror,
     onEdited,
+    onrevision,
     onPageCount,
     onpagesvg,
     onEditRejected,
@@ -117,6 +118,8 @@
     onpageerror?: (code: ErrorCode) => void;
     /** 편집으로 문서가 바뀔 때마다(커서 이동·선택·조합 갱신은 아님). 위쪽이 저장 상태를 "고치는 중"으로 둔다. */
     onEdited?: (revision: number) => void;
+    /** 문서의 수정 번호가 바뀌었다(고침이 아닌 조합도). 다시 띄운 보기가 `revision`으로 이어 센다. */
+    onrevision?: (revision: number) => void;
     /** 편집 응답이 알려 준 지금 쪽 수(쪽 수 표시용). */
     onPageCount?: (count: number) => void;
     /** 쪽 그림이 올 때마다(대체 글꼴 알림이 읽는다). */
@@ -358,6 +361,7 @@
           true,
         );
       }
+      onrevision?.(rev);
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
     s.revision = untrack(() => revision?.() ?? 0);

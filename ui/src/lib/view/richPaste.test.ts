@@ -175,6 +175,35 @@ describe('앞선 복사가 아직 쓰는 중이면 온 것이 칸인지 글인�
   });
 });
 
+test('조합하던 글을 지우고 탭을 다녀온 문서에서 복사해도 모양까지 붙는다', async () => {
+  const s = await app();
+  // 저장까지 끝난 문서여야 한다: 저장을 기다리는 동안에는 상태를 다시 물어 번호를 따라잡는다.
+  await s.fake.docFlush(s.b);
+  await s.flush(600);
+  s.pressBody(3);
+  await s.calm();
+  key(s.ta(), 'Process', { keyCode: 229 });
+  compose(s.ta(), 'ㅎ');
+  await s.calm();
+  compose(s.ta(), '', false);
+  commit(s.ta(), '');
+  await s.calm();
+  expect(s.fake.textOf(s.b)).toEqual(LINES);
+  s.go('가.hwp');
+  await s.calm();
+  s.go('나.hwp');
+  await s.calm();
+  s.pick(0);
+  await s.calm();
+  copy(s);
+  s.pressBody(2);
+  rich(s);
+  await s.rest();
+  expect(s.fake.textOf(s.b)[2]).toBe(LINES[0]);
+  expect((await look(s, s.b, 2, 0, 7)).chars.bold).toBe(true);
+  expect(s.notice()).toBe('');
+});
+
 describe('모양까지 붙인다', () => {
   test('기다리지 않고 이어 눌러도 복사한 두 문단이 글자·문단 모양까지 온다. 알리지 않는다', async () => {
     for (const [edit, ask] of DELAYS) {
