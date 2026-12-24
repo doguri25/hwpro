@@ -89,6 +89,11 @@ pub(crate) enum Job {
     /// 아니면 봉하고 `true`: 그 뒤 이 스레드는 `Finish` 말고 모든 일(편집 포함)을 `NotReady`로 거절한다.
     /// 그 사이 편집이 있었으면 봉하지 않고 `false`(문서는 그대로 쓴다).
     Seal { saved: u64, reply: SyncSender<bool> },
+    /// 불러오기가 새 파일을 확인하는 동안의 잠깐 멈춤. 지금 수정 번호가 `saved`이고 조합 중이 아니면 `true`: 그때부터
+    /// `Resume`까지 편집·조합·되돌리기만 `NotReady`로 거절한다(그리기와 읽기는 그대로). 아니면 `false`(멈추지 않는다).
+    Pause { saved: u64, reply: SyncSender<bool> },
+    /// `Pause`가 `true`를 낸(또는 낼) 것 하나를 푼다.
+    Resume,
     #[cfg(any(test, feature = "testkit"))]
     PanicForTest(Reply<()>),
     /// 시험용: 쪽 캐시 상태를 읽는다.
@@ -190,9 +195,10 @@ impl Job {
                 }
             }
             Job::Finish { .. } => {}
-            Job::Seal { reply, .. } => {
+            Job::Seal { reply, .. } | Job::Pause { reply, .. } => {
                 let _ = reply.send(false);
             }
+            Job::Resume => {}
             #[cfg(any(test, feature = "testkit"))]
             Job::PanicForTest(reply) => {
                 let _ = reply.send(Err(err()));
@@ -561,6 +567,8 @@ fn open(
 fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared, side: &SaveSide) {
     // 돌아가기·되돌리기가 봉했다(`Job::Seal`): 물리는 `Finish`만 기다린다.
     let mut sealed = false;
+    // 걸려 있는 잠깐 멈춤(`Job::Pause`)의 수.
+    let mut paused = 0u32;
     for job in jobs.iter() {
         shared.queued.fetch_sub(1, Ordering::SeqCst);
         let job = match job {
@@ -572,6 +580,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }
             // 봉한 뒤의 일은 편집도 하지 않는다(곧 다시 열 문서라 하면 말없이 사라진다). 거절은 부른 쪽이 안다.
             job if sealed => {
+                job.refuse(ErrorCode::NotReady);
+                continue;
+            }
+            job @ (Job::Edit { .. } | Job::Compose { .. } | Job::Undo(_) | Job::Redo(_)) if paused > 0 => {
                 job.refuse(ErrorCode::NotReady);
                 continue;
             }
@@ -770,6 +782,17 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Seal { saved, reply } => {
                 sealed = engine.revision() == saved && !engine.is_composing();
                 let _ = reply.send(sealed);
+                false
+            }
+            Job::Pause { saved, reply } => {
+                let still = engine.revision() == saved && !engine.is_composing();
+                paused += u32::from(still);
+                let _ = reply.send(still);
+                false
+            }
+            // 거절된 `Pause`의 짝은 오지 않는다(보낸 쪽은 `true`를 받았을 때만 푼다).
+            Job::Resume => {
+                paused = paused.saturating_sub(1);
                 false
             }
             #[cfg(any(test, feature = "testkit"))]

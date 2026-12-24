@@ -1068,3 +1068,63 @@ fn a_touched_file_with_the_same_content_is_saved_over() {
     assert_eq!(t.quiet_save(&id), SaveState::Saved);
     assert_eq!(file_text(&path)[0], format!("고침 {FIRST}"));
 }
+
+/// 새 파일을 확인하는 동안에는 편집만 거절한다(그리기는 된다): 그래서 그 사이 고쳐져 불러오기가 영영 막히는 일이 없다.
+#[test]
+fn reload_refuses_edits_but_still_draws_while_it_checks_the_new_file() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "내 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    std::fs::write(&path, original()).unwrap();
+
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let (out, doc) = (seen.clone(), id.clone());
+    t.m.on_reload_gap_for_test(move |m| {
+        let edit = m.edit(&doc, vec![EditCmd::InsertText { at: pos(0, 0), text: "늦은".into() }]);
+        let undo = m.undo(&doc);
+        *out.lock().unwrap() = Some((edit.map(|_| ()), undo.map(|_| ()), m.render_svg(&doc, 0).is_ok()));
+    });
+    t.m.reload(&id).unwrap();
+    ready(&t.m, &id);
+    let (edit, undo, drawn) = seen.lock().unwrap().take().unwrap();
+    assert_eq!(edit, Err(ErrorCode::NotReady));
+    assert_eq!(undo, Err(ErrorCode::NotReady));
+    assert!(drawn, "그리기는 된다");
+    t.insert(&id, 0, 0, "또 ");
+}
+
+#[test]
+fn a_reload_pause_is_lifted_on_every_way_out() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let editable = |t: &Env, what: &str| {
+        t.m.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "가".into() }]).expect(what);
+        t.m.undo(&id).expect(what);
+        assert_eq!(t.quiet_save(&id), SaveState::Saved, "{what}");
+    };
+    // 열리지 않는 새 파일.
+    std::fs::write(&path, b"broken").unwrap();
+    assert!(t.m.reload(&id).is_err());
+    std::fs::write(&path, original()).unwrap();
+    // 저장이 바깥 내용을 덮지 않게, 열 때의 내용으로 둔 채 본다.
+    editable(&t, "열리지 않음");
+
+    // 확인 중의 패닉.
+    t.m.on_reload_gap_for_test(|_| panic!("시험"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.m.reload(&id))).is_err());
+    editable(&t, "패닉");
+
+    // 시간 초과.
+    t.m.slow_reload_for_test(Duration::from_millis(500), Duration::from_millis(20));
+    assert_eq!(t.m.reload(&id).map(|_| ()), Err(ErrorCode::ReadFailed));
+    editable(&t, "시간 초과");
+
+    // 확인 중에 닫기.
+    let doc = id.clone();
+    t.m.on_reload_gap_for_test(move |m| m.close(&doc).unwrap());
+    t.m.slow_reload_for_test(Duration::ZERO, LONG);
+    assert_eq!(t.m.reload(&id).map(|_| ()), Err(ErrorCode::UnknownDoc));
+}

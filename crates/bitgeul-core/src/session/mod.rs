@@ -22,7 +22,7 @@ pub mod worker;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, sync_channel, Sender};
+use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -109,6 +109,14 @@ pub struct DocManager {
     /// 시험용: 다음 돌아가기·되돌리기의 "저장 뒤·옛 스레드 물리기 전" 자리에서 한 번 불린다.
     #[cfg(any(test, feature = "testkit"))]
     restore_gap_hook: Mutex<Option<RestoreGapHook>>,
+    /// 시험용: 다음 불러오기의 "새 파일 확인 뒤·바꿔 끼우기 전" 자리에서 한 번 불린다.
+    #[cfg(any(test, feature = "testkit"))]
+    reload_gap_hook: Mutex<Option<RestoreGapHook>>,
+    /// 시험용: 다음 불러오기의 새 파일 확인을 이만큼 늦춘다.
+    #[cfg(any(test, feature = "testkit"))]
+    reload_delay: Mutex<Option<Duration>>,
+    /// 새 파일 확인을 기다리는 한도(`RELOAD_WAIT`, 시험은 줄인다).
+    reload_wait: Mutex<Duration>,
 }
 
 /// 시험용 돌아가기 틈 고리.
@@ -263,6 +271,11 @@ impl DocManager {
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testkit"))]
             restore_gap_hook: Mutex::new(None),
+            #[cfg(any(test, feature = "testkit"))]
+            reload_gap_hook: Mutex::new(None),
+            #[cfg(any(test, feature = "testkit"))]
+            reload_delay: Mutex::new(None),
+            reload_wait: Mutex::new(RELOAD_WAIT),
         }
     }
 
@@ -788,7 +801,9 @@ impl DocManager {
     }
 
     /// 바깥에서 바뀐 파일을 다시 읽어 같은 `docId`로 연다(돌려주는 요약은 보통 여는 중). 파일은 쓰지 않는다. 저장하지
-    /// 않은 고침이 있으면 `RestoreBlocked`(아무것도 바꾸지 않는다), 파일이 없어졌으면 그 열기 오류.
+    /// 않은 고침이 있으면 `RestoreBlocked`(아무것도 바꾸지 않는다), 파일이 없어졌으면 그 열기 오류. 새 파일을 확인하는
+    /// 동안 이 문서의 편집·되돌리기는 `NotReady`다(그리기는 된다). 확인이 [`RELOAD_WAIT`] 안에 끝나지 않으면
+    /// `ReadFailed`. 어느 길로 돌아가든 멈춤은 풀린다.
     pub fn reload(&self, id: &str) -> Result<DocSummary, ErrorCode> {
         let h = self.handle(id, None)?;
         if !matches!(h.shared.phase(), Phase::Ready { .. }) {
@@ -802,26 +817,56 @@ impl DocManager {
         if dirty {
             return Err(ErrorCode::RestoreBlocked);
         }
+        // 견줌과 멈춤은 작업 스레드의 한 일이다: 그 사이 편집이 끼지 않고, 확인하는 동안 수정 번호가 오를 수 없다.
+        let paused = Paused::begin(&h, saved)?;
         // 새 파일이 열리는지 먼저 본다. 열리지 않으면 지금 문서를 그대로 두고 그 까닭을 돌려준다.
         // 확인한 바이트를 그대로 연다(다시 읽으면 그 틈에 또 바뀔 수 있다).
-        let read = fsio::read_document(&location.canonical)?;
-        worker::try_open(&self.gate, &read.canonical, &read.bytes)?;
-        // 견줌 뒤에 편집이 들어왔으면 다시 읽지 않는다(돌아가기와 같은 봉함).
-        let (tx, rx) = sync_channel(1);
-        h.send(Job::Seal { saved, reply: tx })?;
-        match rx.recv() {
-            Ok(true) => {}
-            Ok(false) => return Err(ErrorCode::RestoreBlocked),
-            Err(_) => return Err(gone_code(&h.shared)),
+        let read = self.check_new_file(&location.canonical)?;
+        #[cfg(any(test, feature = "testkit"))]
+        if let Some(hook) = self.reload_gap_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            hook(self);
         }
         let (old, new_shared, new_save) = self.swap_for_reopen(id, &h.save, &Location {
             canonical: read.canonical.clone(),
             identity: read.identity,
         })?;
+        drop(paused);
         old.wait_until(CLOSE_WAIT, |g| g.finished);
         let summary = self.start_reopened(id, &new_shared, &new_save, Source::Read(read))?;
         self.preview.drop_doc(id);
         Ok(summary)
+    }
+
+    /// 새 파일을 읽고 열어 본다. 다른 스레드에서 하고 한도만큼만 기다린다(답이 없는 드라이브가 문서를 붙들지 않게).
+    fn check_new_file(&self, path: &Path) -> Result<fsio::FileRead, ErrorCode> {
+        let (tx, rx) = sync_channel(1);
+        let (gate, path) = (self.gate.clone(), path.to_path_buf());
+        #[cfg(any(test, feature = "testkit"))]
+        let delay = self.reload_delay.lock().unwrap_or_else(|e| e.into_inner()).take();
+        std::thread::Builder::new()
+            .name("reload-read".into())
+            .spawn(move || {
+                #[cfg(any(test, feature = "testkit"))]
+                if let Some(delay) = delay {
+                    std::thread::sleep(delay);
+                }
+                let read = fsio::read_document(&path)
+                    .and_then(|read| worker::try_open(&gate, &read.canonical, &read.bytes).map(|()| read));
+                let _ = tx.send(read);
+            })
+            .map_err(|_| ErrorCode::EngineGone)?;
+        let wait = *self.reload_wait.lock().unwrap_or_else(|e| e.into_inner());
+        rx.recv_timeout(wait).map_err(|e| match e {
+            RecvTimeoutError::Timeout => ErrorCode::ReadFailed,
+            RecvTimeoutError::Disconnected => ErrorCode::EnginePanic,
+        })?
+    }
+
+    /// 시험용: 다음 불러오기의 새 파일 확인을 `delay`만큼 늦추고 기다리는 한도를 `wait`로 바꾼다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn slow_reload_for_test(&self, delay: Duration, wait: Duration) {
+        *self.reload_delay.lock().unwrap_or_else(|e| e.into_inner()) = Some(delay);
+        *self.reload_wait.lock().unwrap_or_else(|e| e.into_inner()) = wait;
     }
 
     /// 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
@@ -1098,6 +1143,12 @@ impl DocManager {
     #[cfg(any(test, feature = "testkit"))]
     pub fn fail_next_version_write_for_test(&self) {
         self.fail_next_write.store(true, Ordering::SeqCst);
+    }
+
+    /// 시험용: 다음 불러오기에서 새 파일을 확인한 뒤 바꿔 끼우기 전에 `hook`을 한 번 부른다(잠금 없이).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn on_reload_gap_for_test(&self, hook: impl FnOnce(&DocManager) + Send + 'static) {
+        *self.reload_gap_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
     }
 
     /// 시험용: 다음 돌아가기·되돌리기에서 저장이 끝나고 옛 작업 스레드를 물리기 전에 `hook`을 한 번 부른다
@@ -1810,6 +1861,32 @@ impl Inner {
                 i += 1;
             }
         }
+    }
+}
+
+/// 불러오기가 새 파일 확인(읽기·조판)을 기다리는 한도. 넘으면 그만두고 지금 문서를 그대로 둔다.
+const RELOAD_WAIT: Duration = Duration::from_secs(60);
+
+/// 걸린 잠깐 멈춤(`Job::Pause`). 버려지면 푼다: 확인 실패·시간 초과·패닉을 비롯한 모든 길에서.
+struct Paused<'a>(&'a Handle);
+
+impl<'a> Paused<'a> {
+    fn begin(h: &'a Handle, saved: u64) -> Result<Self, ErrorCode> {
+        let (tx, rx) = sync_channel(1);
+        h.send(Job::Pause { saved, reply: tx })?;
+        match rx.recv() {
+            Ok(true) => Ok(Paused(h)),
+            Ok(false) if h.shared.is_closed() => Err(ErrorCode::UnknownDoc),
+            Ok(false) => Err(ErrorCode::RestoreBlocked),
+            Err(_) => Err(gone_code(&h.shared)),
+        }
+    }
+}
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        // 물러난 작업 스레드면 보낼 곳이 없다.
+        let _ = self.0.send(Job::Resume);
     }
 }
 
