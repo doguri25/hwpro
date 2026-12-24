@@ -741,6 +741,24 @@ fn next_to_locked() {
     assert_eq!(e.saved_body(&id, &path), format!("{LOCK}{}\n", std_p("다시")));
 }
 
+/// 화면은 고른 글만 지울 때 그 자리에 빈 넣기를 붙인다(`editor.svelte.ts`의 `clear`). 커서가 잠긴 문단에 닿아도 지우기만 할 때와 같다.
+#[test]
+fn an_empty_insert_after_a_delete_changes_nothing() {
+    let e = env();
+    let body = format!("{P_MIXED}\n{LOCK}\n{P1}");
+    let (id, path) = e.open_body("예.odt", &body);
+    // 목록 앞의 빈 줄을 골라 지운다(커서는 목록의 처음). 목록 뒤의 문단을 줄째로 골라 지운다(커서는 목록의 끝).
+    e.edit(&id, vec![enter(1, 0)]).unwrap();
+    assert_eq!(e.caret(&id, vec![delete((1, 0), (2, 0)), insert(1, 0, "")]), (1, 0));
+    assert_eq!(e.saved_body(&id, &path), body);
+    let end = char_len(&e.texts(&id)[2]);
+    assert_eq!(e.edit(&id, vec![delete((1, 1), (2, end)), insert(1, 1, "가")]), Err(ErrorCode::PartLocked), "글은 넣지 못한다");
+    assert_eq!(e.caret(&id, vec![delete((1, 1), (2, end)), insert(1, 1, "")]), (1, 1));
+    assert_eq!(e.saved_body(&id, &path), format!("{P_MIXED}\n{LOCK}\n"));
+    e.m.undo(&id).unwrap();
+    assert_eq!(e.saved_body(&id, &path), body);
+}
+
 /// 굵은 글자가 섞인 문단을 나눈 뒤 양 끝을 고쳐도 가운데 남은 굵은 글은 굵다.
 #[test]
 fn both_ends_of_split_paragraph_can_change() {
@@ -969,10 +987,11 @@ fn random_session_edits_always_save() {
                     let end = r.below(len(q) + 1) as u32;
                     let (a, b) = if p == q { (at.min(end), at.max(end)) } else { (at, end) };
                     let mut v = vec![delete((p, a), (q, b))];
-                    // 골라 놓고 Enter·글자.
+                    // 골라 놓고 Enter·글자. 지우기만 하면 화면은 빈 넣기를 붙인다.
                     match r.below(3) {
                         0 => v.push(enter(p, a)),
                         1 => v.push(insert(p, a, token)),
+                        _ if step % 4 != 0 => v.push(insert(p, a, "")),
                         _ => {}
                     }
                     v
