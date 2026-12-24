@@ -143,7 +143,7 @@ describe('API 키 구역', () => {
 
   test('키를 저장한 뒤 맞는 키인지 말하고, 확인하지 못해도 키는 그대로 둔다', async () => {
     const { target, backend, input } = await mountKey();
-    for (const state of ['valid', 'invalid', 'noModel', 'unknown'] as const) {
+    for (const state of ['valid', 'invalid', 'unusable', 'unknown'] as const) {
       backend.keyCheck = state;
       typeKey(input(), FAKE);
       pressEnter(input());

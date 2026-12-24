@@ -323,9 +323,9 @@ export interface SecretStatus {
   available: boolean;
 }
 
-/** `secret_test`의 답: 맞음, 틀림, 맞지만 빛글의 모델을 못 씀, 확인 못 함. 잔액과 한도는 모른다. */
+/** `secret_test`의 답: 맞음, 틀림, 지금 이 키로는 쓸 수 없음(까닭은 가르지 않는다), 확인 못 함. 잔액과 한도는 모른다. */
 export interface SecretTest {
-  state: 'valid' | 'invalid' | 'noModel' | 'unknown';
+  state: 'valid' | 'invalid' | 'unusable' | 'unknown';
 }
 
 /** 모두 제거가 지우는 것의 종류(`wipe_plan`). */

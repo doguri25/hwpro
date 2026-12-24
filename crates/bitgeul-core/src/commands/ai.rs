@@ -9,7 +9,7 @@
 //! - `secret_set { provider, key }` → `{ saved: true }`. 키는 앞뒤 공백을 지운 뒤 1~512자, 제어 문자(줄바꿈 포함)가 없어야 한다.
 //!   거절은 `BAD_ARGS`이고 넣은 글을 되비추지 않는다. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
 //! - `secret_delete { provider }` → `{ saved: false }`. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
-//! - `secret_test { provider }` → `{ state: "valid" | "invalid" | "noModel" | "unknown" }`. 저장된 키로 모델 정보 하나를 묻는다(글을 보내지 않고
+//! - `secret_test { provider }` → `{ state: "valid" | "invalid" | "unusable" | "unknown" }`. 저장된 키로 모델 정보 하나를 묻는다(글을 보내지 않고
 //!   토큰을 쓰지 않는다). 연결하지 못했거나 서비스 쪽 사정이면 `unknown`이다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 키를 지우거나 바꾸지 않는다.
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 //!

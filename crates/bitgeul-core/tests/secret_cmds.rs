@@ -225,9 +225,9 @@ fn secret_test_tells_by_status_and_sends_no_text() {
     for (status, state) in [
         (200, "valid"),
         (401, "invalid"),
-        (403, "invalid"),
-        (404, "noModel"),
-        (400, "unknown"),
+        (400, "unusable"),
+        (403, "unusable"),
+        (404, "unusable"),
         (429, "unknown"),
         (529, "unknown"),
     ] {

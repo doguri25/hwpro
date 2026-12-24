@@ -15,7 +15,8 @@
 //!   (SDK의 `Debug`는 키를 가리지만, 우리는 클라이언트를 아예 밖으로 내보내지 않는다).
 //! - 실패 대응: 연결 실패 `AI_OFFLINE`, 시간 초과 `AI_TIMEOUT`, 401·403 `AI_KEY_INVALID`, 402(결제)·429(한도) `AI_LIMIT`,
 //!   `stop_reason`이 `refusal`·`max_tokens`면 `AI_REFUSED`, 응답이 크기 한도를 넘거나 400·3xx·형식이 틀리면 `AI_REFUSED`,
-//!   5xx(서비스 쪽 사정)는 `AI_OFFLINE`, 허용 목록 밖 주소는 `FORBIDDEN`.
+//!   5xx(서비스 쪽 사정)는 `AI_OFFLINE`, 허용 목록 밖 주소는 `FORBIDDEN`. 콘솔에서 스스로 정한 한도에 닿은 것과 여러 작업
+//!   공간에 걸친 키도 400으로 온다(공식 문서). 오류 글을 읽지 않으므로 가르지 못하고, 화면 글이 함께 말한다.
 
 use std::future::{Future, IntoFuture};
 use std::pin::pin;
@@ -218,8 +219,9 @@ impl AiProvider for ClaudeProvider {
         Ok(match outcome {
             Some(Ok(200..=299)) => KeyCheck::Valid,
             // 보내기 전에 막힌 것은 머리말에 실을 수 없는 글자가 든 키다(`ask`와 같다).
-            Some(Ok(401 | 403)) | None => KeyCheck::Invalid,
-            Some(Ok(404)) => KeyCheck::NoModel,
+            Some(Ok(401)) | None => KeyCheck::Invalid,
+            // 요청 모양은 늘 같으므로 400도 키나 조직 설정 쪽이다.
+            Some(Ok(400 | 403 | 404)) => KeyCheck::Unusable,
             Some(_) => KeyCheck::Unknown,
         })
     }
