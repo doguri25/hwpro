@@ -704,6 +704,21 @@ fn lines(p: &TextPos, offset: usize, text: &str) -> Vec<EditCmd> {
     cmds
 }
 
+/// `p`를 품은 본문 문단의 처음.
+fn at_host(p: &TextPos) -> TextPos {
+    TextPos { offset: 0, cell: vec![], ..p.clone() }
+}
+
+/// `p`가 든 목록(본문, 칸)의 문단 수.
+fn siblings(core: &DocumentCore, p: &TextPos) -> u32 {
+    let Some((step, up)) = p.cell.split_last() else { return core.document().sections[0].paragraphs.len() as u32 };
+    let host = TextPos { cell: up.to_vec(), ..p.clone() };
+    match &para(core, &host).controls[step.control as usize] {
+        Control::Table(t) => t.cells[step.cell as usize].paragraphs.len() as u32,
+        _ => 1,
+    }
+}
+
 /// `p`에서 `n`번째 다음 문단의 처음.
 fn after(p: &TextPos, n: u32) -> TextPos {
     let mut p = p.clone();
@@ -741,6 +756,42 @@ fn a_value_is_not_split() {
             assert!(save(&mut e) == o, "{offset}: 되돌린 저장본 = 받은 파일");
         }
     });
+}
+
+/// 값의 가운데에 표를 만드는 것도 그 문단을 나누는 일이다: 막고 문서는 그대로다. 양 끝에서는 만들 수 있으면 만들고 값은 틀에 통째로 남는다.
+#[test]
+fn a_table_is_not_made_inside_a_value() {
+    let table = |p: &TextPos, offset: usize| EditCmd::TableCreate { at: at(p, offset), rows: 2, cols: 2 };
+    let made = std::cell::Cell::new(0);
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let o = filled(o, p, form);
+        // 글상자 안에는 아직 표를 만들지 않는다.
+        let boxed = !p.cell.is_empty() && matches!(para(open(&o).core_for_test(), &at_host(p)).controls[p.cell[0].control as usize], Control::Shape(_));
+        let shut = if boxed { ErrorCode::ZoneUnsupported } else { ErrorCode::PartLocked };
+        for offset in 1..6 {
+            let mut e = open(&o);
+            assert_eq!(e.apply(&[table(p, s + offset)], 0).expect_err("막힘").code, shut, "{offset}");
+            assert_eq!(seen(e.core_for_test(), p), want(VALUE));
+            assert!(save(&mut e) == o, "막힌 뒤의 저장본 = 받은 파일");
+        }
+        for offset in [s, s + 6] {
+            let mut e = open(&o);
+            if e.apply(&[table(p, offset)], 0).is_err() {
+                assert!(save(&mut e) == o, "{offset}: 막힌 뒤의 저장본 = 받은 파일");
+                continue;
+            }
+            made.set(made.get() + 1);
+            // 표 앞뒤로 문단이 셋까지 생긴다. 이 문서들의 뒤 문단에는 틀이 없다.
+            let last = siblings(e.core_for_test(), p) - siblings(open(&o).core_for_test(), p);
+            let values: Vec<String> = (0..=last).flat_map(|n| seen(e.core_for_test(), &after(p, n)).1).filter(|t| !t.is_empty()).collect();
+            assert_eq!(values, [VALUE], "{offset}에 표를 만든 뒤");
+            save(&mut e);
+            undo_all(&mut e);
+            assert!(save(&mut e) == o, "{offset}: 되돌린 저장본 = 받은 파일");
+        }
+    });
+    assert!(made.get() > 0, "양 끝에서 만들 수 있는 곳이 있다");
 }
 
 /// 틀에 붙인 여러 줄은 빈칸으로 이어 틀 안에 든다. 글은 하나도 잃지 않고, 잠긴 문단에서도 된다(문단을 나누지 않는다).

@@ -1253,8 +1253,8 @@ impl DocEngine {
                     return Err(shut(at));
                 }
             }
-            // 누름틀의 값은 한 문단이다. 가운데에서 나누면 뒤의 글이 틀 밖으로 나간다.
-            EditCmd::SplitParagraph { at } | EditCmd::PageBreak { at, on: true }
+            // 누름틀의 값은 한 문단이다. 가운데에서 나누면(표를 만들 때도 나눈다) 뒤의 글이 틀 밖으로 나간다.
+            EditCmd::SplitParagraph { at } | EditCmd::PageBreak { at, on: true } | EditCmd::TableCreate { at, .. }
                 if slot::reaches(&self.core, at) && slot::splits(para_at(&self.core, at)?, at.offset) =>
             {
                 return Err(shut(at));

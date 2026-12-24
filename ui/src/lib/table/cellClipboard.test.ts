@@ -525,6 +525,22 @@ describe('본문에 붙이기', () => {
     expect(s.rejected).toEqual([]);
   });
 
+  test('표를 막은 자리에도 글은 들어가면(누름틀의 값 가운데) 글로 넣었다고 알리고, 잠긴 곳이면 말없이 그 거절에 맡긴다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    s.fake.rejectNextEdit('PART_LOCKED');
+    await s.paste('1\t2');
+    // 탭이 들면 저장하지 못하는 문서가 있다.
+    expect(s.fake.textOf(s.docId)[6]).toBe('1 2표 뒤 문단입니다.');
+    expect(s.said).toEqual([TABLE_TEXT.pasteAsText]);
+    expect(s.rejected).toEqual([]);
+    s.fake.lockParagraph(s.docId, 6);
+    await s.paste('3\t4');
+    expect(s.fake.textOf(s.docId)[6]).toBe('1 2표 뒤 문단입니다.');
+    expect(s.said).toHaveLength(1);
+    expect(s.rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
+  });
+
   test('머리말 안에서는 글로 넣는다', async () => {
     const s = await setup();
     s.fake.setMargin(s.docId, 'header', { paras: ['머리말'] });
