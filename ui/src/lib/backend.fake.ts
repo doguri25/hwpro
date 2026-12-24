@@ -3917,6 +3917,18 @@ export class FakeBackend implements AppBackend {
     return structuredClone(this.recents);
   }
 
+  /** 파일이 없어진 번호(시험이 채운다). `recentCheck`가 빼고 답한다. */
+  recentMissing: number[] = [];
+  /** 확인이 늦는 것을 흉내낸다(시험이 채운다). */
+  recentCheckWait: Promise<void> | null = null;
+
+  async recentCheck(): Promise<RecentList> {
+    this.record('recent_check', {});
+    await this.recentCheckWait;
+    this.recents.items = this.recents.items.filter((x) => !this.recentMissing.includes(x.id));
+    return structuredClone(this.recents);
+  }
+
   async recentOpen(id: number): Promise<DocSummary> {
     this.record('recent_open', { id });
     const r = this.recents.items.find((x) => x.id === id);

@@ -26,8 +26,10 @@ async function settle() {
   flushSync();
 }
 
-async function start(open = false) {
+async function start(open = false, before: () => void = () => {}) {
   const { default: App } = await import('../../App.svelte');
+  h.fake.recentMissing = [];
+  h.fake.recentCheckWait = null;
   h.fake.recents = {
     enabled: true,
     items: [
@@ -35,6 +37,7 @@ async function start(open = false) {
       { id: 1, name: '공문.hwp', openedAt: Date.now() - 86_400_000 },
     ],
   };
+  before();
   if (open) h.fake.addEditable('열린.hwpx', ['글']);
   app = mount(App, { target: document.body });
   await settle();
@@ -114,4 +117,18 @@ test('/최근 카드: 끄면 비고 다시 켤 수 있으며 Esc로 닫는다', 
   card()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await settle();
   expect(card()).toBeNull();
+});
+
+test('확인이 늦어도 목록은 바로 보이고, 끝나면 없는 것만 뺀다', async () => {
+  let done!: () => void;
+  await import('../../App.svelte');
+  const wait = new Promise<void>((r) => (done = r));
+  await start(false, () => {
+    h.fake.recentCheckWait = wait;
+    h.fake.recentMissing = [1];
+  });
+  expect(names()).toEqual(['보고.hwpx', '공문.hwp']);
+  done();
+  await settle();
+  expect(names()).toEqual(['보고.hwpx']);
 });

@@ -5,6 +5,7 @@ import { RECENT_TEXT } from './recentText';
 
 export interface RecentBackend {
   recentList(): Promise<RecentList>;
+  recentCheck(): Promise<RecentList>;
   recentRemove(id: number): Promise<RecentList>;
   recentClear(): Promise<RecentList>;
   recentSetEnabled(enabled: boolean): Promise<RecentList>;
@@ -28,7 +29,11 @@ export class Recent {
     return timeLabel(openedAt, this.nowMs);
   }
 
-  load = (): Promise<void> => this.take(this.backend.recentList(), false);
+  /** 목록을 바로 보이고, 파일이 있는지는 뒤에서 확인해 없는 것만 뺀다. 확인을 기다리지 않고 돌아온다. */
+  load = async (): Promise<void> => {
+    await this.take(this.backend.recentList(), false);
+    void this.take(this.backend.recentCheck(), false);
+  };
   remove = (id: number): Promise<void> => this.take(this.backend.recentRemove(id), true);
   clear = (): Promise<void> => this.take(this.backend.recentClear(), true);
   setEnabled = (on: boolean): Promise<void> => this.take(this.backend.recentSetEnabled(on), true);

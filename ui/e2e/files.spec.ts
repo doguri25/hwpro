@@ -49,6 +49,14 @@ test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, 
   const rows = page.getByTestId('recent-list').locator('.name');
   await expect(rows).toHaveText([nameOf(b), nameOf(a)]);
   await shot(page, `recent-welcome-${theme}`);
+  // '최근 문서'의 왼쪽은 위 글머리와 같고, ×는 놓는 자리 테두리에서 떨어져 있다.
+  const left = async (css: string) => (await page.locator(css).first().boundingBox())!;
+  const bullets = await left('.hero > ul');
+  const heading = await left('.hero .recent h2');
+  expect(Math.abs(heading.x - bullets.x)).toBeLessThanOrEqual(1);
+  const del = await left('.hero .recent button.del');
+  const drop = await left('.drop');
+  expect(drop.x - (del.x + del.width)).toBeGreaterThanOrEqual(20);
   // 좁은 창에서는 왼쪽 줄 대신 단추로 카드를 연다.
   await page.setViewportSize({ width: 1000, height: 800 });
   await expect(rows.first()).toBeHidden();
@@ -68,6 +76,12 @@ test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, 
   await shot(page, `recent-card-${theme}`);
   await card.getByRole('button', { name: `${nameOf(b)} 목록에서 빼기` }).click();
   await expect(card.locator('.name')).toHaveText([nameOf(a)]);
+  // 지운 파일은 뒤에서 확인해 뺀다.
+  await cmd(request, 'dev_alter_file', { path: a, op: 'remove' });
+  await page.keyboard.press('Escape');
+  await bar(page).fill('/최근');
+  await bar(page).press('Enter');
+  await expect(card.getByText('아직 연 문서가 없습니다.')).toBeVisible();
   await card.getByRole('button', { name: '끄기' }).click();
   await expect(card.getByText('최근 문서를 적지 않습니다.')).toBeVisible();
   await card.getByRole('button', { name: '켜기' }).click();

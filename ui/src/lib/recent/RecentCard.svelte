@@ -17,6 +17,17 @@
 
   onMount(() => void recent.load().then(tick).then(focus));
 
+  // 뒤에서 확인한 결과로 초점이 있던 줄이 빠지면 카드 안에 다시 둔다(Esc가 듣게).
+  let had = false;
+  $effect.pre(() => {
+    void recent.list;
+    had = !!box?.contains(document.activeElement);
+  });
+  $effect(() => {
+    void recent.list;
+    if (had && !box?.contains(document.activeElement)) focus();
+  });
+
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.isComposing) return;
     e.preventDefault();

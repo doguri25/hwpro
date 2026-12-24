@@ -497,8 +497,10 @@ export interface Backend {
   saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
   /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */
   docOpenCopy(copy: number): Promise<DocSummary>;
-  /** 최근 문서 목록(새 것 먼저, 지금 없는 파일은 빠짐). */
+  /** 최근 문서 목록(새 것 먼저). 파일을 보지 않고 바로 온다. */
   recentList(): Promise<RecentList>;
+  /** 파일이 있는지 확인한 목록(없는 것이 빠짐). 늦을 수 있다. */
+  recentCheck(): Promise<RecentList>;
   /** 목록의 문서를 연다. 파일이 없어졌으면 NOT_FOUND. */
   recentOpen(id: number): Promise<DocSummary>;
   /** 목록에서만 뺀다(파일은 그대로). 아래 셋은 바뀐 목록을 준다. */

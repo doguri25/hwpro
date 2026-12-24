@@ -481,6 +481,7 @@ export function createBackend(): AppBackend {
     },
     docOpenCopy: (copy: number) => call<DocSummary>('doc_open_copy', { copy }),
     recentList: () => call<RecentList>('recent_list'),
+    recentCheck: () => call<RecentList>('recent_check'),
     recentOpen: (id: number) => call<DocSummary>('recent_open', { id }),
     recentRemove: (id: number) => call<RecentList>('recent_remove', { id }),
     recentClear: () => call<RecentList>('recent_clear'),
