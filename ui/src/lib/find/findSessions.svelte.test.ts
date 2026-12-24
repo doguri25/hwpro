@@ -39,6 +39,24 @@ describe('FindSessions: 탭마다 세션', () => {
     expect(a.query).toBeNull();
   });
 
+  test('받은 원본으로 되돌려 다시 열면 빼 둔 곳이 풀렸다고 말한다', async () => {
+    const { fake, set } = make();
+    const id = fake.addEditable('a.hwp', ['시험', '시험', '시험']).docId;
+    const old = set.session(id, [{}]);
+    old.setInput('"시험" "검사"');
+    await wait(160);
+    old.toggle(0);
+    old.toggle(2);
+    const s = set.session(id, [{}]);
+    s.setInput('"시험" "검사"');
+    await wait(160);
+    expect([s.excluded.size, s.whereText]).toEqual([0, '빼 둔 2곳이 풀렸습니다']);
+    // 다른 말을 찾으면 잊는다.
+    s.setInput('"시" "검"');
+    await wait(160);
+    expect(s.whereText).toBe('');
+  });
+
   test('sync disposes sessions of closed tabs', () => {
     const { set } = make();
     const a = set.session('d1', [{}]);
@@ -174,6 +192,19 @@ describe('replaceAll', () => {
     const o = await replaceAll(s, { revision: s.result!.revision, left: false, applyBatch: async () => (sent++, null) }, async () => {});
     expect([o, sent]).toEqual([{ kind: 'nothing', same: 2, locked: 0 }, 0]);
     expect(replaceNotice(o)).toEqual({ did: '', missed: '바꿀 곳이 없습니다. 이미 같은 2곳은 그대로입니다.' });
+  });
+
+  test('빼 둔 곳이 풀렸으면 아무것도 보내지 않고 그 수를 알린다', async () => {
+    const { fake, s, id } = await ready(['시험', '시험'], '"시험" "검사"');
+    s.toggle(0);
+    // 이 세션은 자리를 지켜 줄 편집 세션이 없다.
+    const r = await fake.docEdit(id, [{ kind: 'InsertText', at: { section: 0, para: 1, offset: 0, cell: [] }, text: 'x' }]);
+    s.docChanged(r.revision);
+    await wait(0);
+    let sent = 0;
+    const o = await replaceAll(s, { revision: r.revision, left: false, applyBatch: async () => (sent++, null) }, async () => {});
+    expect([o, sent]).toEqual([{ kind: 'freed', count: 1 }, 0]);
+    expect(replaceNotice(o)).toEqual({ did: '', missed: '바꾸지 않았습니다. 빼 둔 1곳이 풀렸습니다. 확인하고 Enter를 다시 눌러 주세요.' });
   });
 
   test('나머지를 이어 받는 사이 글을 쳤거나 탭을 떠났으면 보내지 않고 말한다', async () => {

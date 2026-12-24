@@ -3,11 +3,12 @@ import type { FindMatch, FindOptions, SelRect } from '../protocol';
 
 const num = (n: number) => n.toLocaleString('en-US');
 
-/** 막대 오른쪽 차례 글: '3 / 12', '없음', '…', ''. `current`는 0부터(없으면 -1). */
+/** 막대 오른쪽 차례 글: '3 / 12', '없음', '…', ''. `current`는 0부터이고, 찾은 곳 사이에 서 있으면 -1이다('12곳'). */
 export function countText(current: number, total: number, state: 'idle' | 'searching' | 'ready'): string {
   if (state === 'idle') return '';
   if (state === 'searching') return '…';
-  if (total <= 0 || current < 0) return '없음';
+  if (total <= 0) return '없음';
+  if (current < 0) return `${num(total)}곳`;
   return `${num(current + 1)} / ${num(total)}`;
 }
 
@@ -105,6 +106,10 @@ export const lockedKept = (k: number) => (k > 0 ? `잠긴 ${num(k)}곳은 그대
 
 /** 이미 바꿀 말과 같아 두는 곳(없으면 빈 글). */
 export const sameKept = (k: number) => (k > 0 ? `이미 같은 ${num(k)}곳은 그대로입니다.` : '');
+
+/** 문서가 고쳐지며 자리를 잃은 뺀 곳(없으면 빈 글). */
+export const freedText = (k: number) => (k > 0 ? `빼 둔 ${num(k)}곳이 풀렸습니다` : '');
+export const freedNotice = (k: number) => `바꾸지 않았습니다. ${freedText(k)}. 확인하고 Enter를 다시 눌러 주세요.`;
 
 /** `done`은 바꾼 곳들을 센 것이다. */
 export function replacedNotice(replaced: number, done?: FindTally): string {

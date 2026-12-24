@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
+import { followAll } from '../edit/follow';
 import type { Backend, EditCmd, FindMatch, FindResult, TextPos } from '../protocol';
-import { docOrder, FIND_DEBOUNCE_MS, FindSession, replaceCmds, type Timers } from './findSession.svelte';
+import { FIND_DEBOUNCE_MS, FindSession, replaceCmds, type Timers } from './findSession.svelte';
+import { docOrder } from './findMarks';
 import { NONE_HINT } from './findText';
 
 const P = (para: number, offset: number, cell: TextPos['cell'] = []): TextPos => ({ section: 0, para, offset, cell });
@@ -39,14 +41,31 @@ const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 /** 문단마다 '시험'이 하나씩 든 10문단. */
 const TEN = Array.from({ length: 10 }, (_, i) => `시험 문단 ${i}`);
 
+/** 편집 세션이 지키는 글 자리들. */
+function followers() {
+  const all = new Set<{ pos: TextPos | null }>();
+  return {
+    follow: (pos: TextPos) => {
+      const f: { pos: TextPos | null } = { pos };
+      all.add(f);
+      return { at: () => f.pos, release: () => void all.delete(f) };
+    },
+    move: (to: (pos: TextPos) => TextPos | null) => all.forEach((f) => (f.pos = f.pos && to(f.pos))),
+    get size() {
+      return all.size;
+    },
+  };
+}
+
 function setup(paras: string[] = TEN, opts: { caret?: TextPos | null; backend?: (fake: FakeBackend) => Backend } = {}) {
   const fake = new FakeBackend({ clock: () => 0 });
   const id = fake.addEditable('a.hwp', paras).docId;
   const timers = new FakeTimers();
   const box = { caret: opts.caret ?? null };
   const backend = opts.backend ? opts.backend(fake) : fake;
-  const s = new FindSession(backend, id, () => box.caret, timers);
-  return { fake, id, timers, s, box };
+  const live = followers();
+  const s = new FindSession(backend, id, () => box.caret, timers, live.follow);
+  return { fake, id, timers, s, box, live };
 }
 
 /** 입력하고 늦춤 시간을 넘겨 결과까지 받는다. */
@@ -202,34 +221,17 @@ describe('FindSession', () => {
     expect(t.timers.pending).toBe(0);
   });
 
-  test('docChanged re-finds immediately and keeps the current index', async () => {
+  test('문서가 바뀌면 곧바로 다시 찾고, 아는 수정 번호는 다시 찾지 않는다', async () => {
     const t = setup();
     await search(t, '"시험');
-    t.s.step(1);
-    t.s.step(1);
-    expect(t.s.current).toBe(2);
     const r = await t.fake.docEdit(t.id, [{ kind: 'InsertText', at: P(9, 0), text: 'x' }]);
     t.s.docChanged(r.revision);
     await settle();
     expect(t.fake.findCalls(t.id)).toBe(2);
     expect(t.s.result?.revision).toBe(r.revision);
-    expect(t.s.current).toBe(2);
-    // 이미 아는 수정 번호는 다시 찾지 않는다.
     t.s.docChanged(r.revision);
     await settle();
     expect(t.fake.findCalls(t.id)).toBe(2);
-  });
-
-  test('docChanged keeps current only while in range', async () => {
-    const t = setup();
-    await search(t, '"시험');
-    t.s.step(-1);
-    expect(t.s.current).toBe(9);
-    const r = await t.fake.docEdit(t.id, [{ kind: 'DeleteRange', from: P(9, 0), to: P(9, 2) }]);
-    t.s.docChanged(r.revision);
-    await settle();
-    expect(t.s.result?.total).toBe(9);
-    expect(t.s.current).toBe(0);
   });
 
   test('changing only the replacement does not re-find', async () => {
@@ -476,8 +478,146 @@ describe('FindSession', () => {
     expect(t.s.current).toBe(-1);
     expect(t.s.rects.size).toBe(0);
     expect(t.s.excluded.size).toBe(0);
+    expect(t.live.size).toBe(0);
     expect(t.s.live).toBe('');
     expect(t.s.countText).toBe('');
+  });
+});
+
+describe('문서를 고쳐도 지금 차례와 뺀 곳은 제자리다', () => {
+  /** 다섯 문단에 하나씩. 셋째에서 시작한다. */
+  async function open(input = '"시험" "검사') {
+    const t = setup(TEN.slice(0, 5), { caret: P(2, 0) });
+    await search(t, input);
+    const { fake, id, s, live } = t;
+    /** 편집 세션처럼: 지킴이를 옮기고 나서 바뀌었다고 알린다. */
+    const edit = async (...cmds: EditCmd[]) => {
+      const r = await fake.docEdit(id, cmds);
+      live.move((pos) => followAll(pos, cmds, r));
+      s.docChanged(r.revision);
+      await settle();
+    };
+    const undo = async () => {
+      const r = (await fake.docUndo(id))!;
+      live.move(() => null);
+      s.docChanged(r.revision);
+      await settle();
+    };
+    /** 뺀 곳들의 문단과 글자 자리. */
+    const out = () => [...s.excluded].map((i) => s.result!.matches[i].start).map((p) => [p.para, p.offset]);
+    const at = () => s.result!.matches[s.current]?.start.para ?? null;
+    return { ...t, edit, undo, out, at };
+  }
+  const type = (para: number, offset: number, text: string): EditCmd => ({ kind: 'InsertText', at: P(para, offset), text });
+  const cut = (para: number, from: number, to: number): EditCmd => ({ kind: 'DeleteRange', from: P(para, from), to: P(para, to) });
+
+  test('앞의 하나를 손으로 고쳐도 지금 차례는 같은 곳이다', async () => {
+    const { s, edit, at } = await open();
+    expect([s.countText, at()]).toEqual(['3 / 5', 2]);
+    await edit(cut(0, 0, 2));
+    expect([s.countText, at()]).toEqual(['2 / 4', 2]);
+    // 낱말 바로 앞에 친 글은 낱말을 민다.
+    await edit(type(2, 0, '첫 '));
+    expect([s.countText, s.result!.matches[s.current].start]).toEqual(['2 / 4', P(2, 2)]);
+  });
+
+  test('지금 곳을 손으로 고치면 다음 Enter는 바로 다음 곳, 거꾸로는 바로 앞 곳이다', async () => {
+    const { s, edit, at } = await open('"시험');
+    await edit(cut(2, 0, 2));
+    await edit(type(2, 0, '검'));
+    await edit(type(2, 1, '사'));
+    expect([s.countText, s.current]).toEqual(['4곳', -1]);
+    expect(s.live).toBe('4곳을 찾았습니다.');
+    s.step(1);
+    expect(at()).toBe(3);
+    // 마지막 것을 고치면 처음으로 돌아간다.
+    s.step(1);
+    await edit(cut(4, 0, 2));
+    s.step(1);
+    expect(at()).toBe(0);
+    await edit(cut(0, 0, 2));
+    s.step(-1);
+    expect(at()).toBe(3);
+  });
+
+  test('되돌려 자리를 셈할 수 없으면 옛 자리에 있는 것, 없으면 커서 뒤의 것이다', async () => {
+    const { s, edit, undo, at, box } = await open('"시험');
+    await edit(type(4, 0, '끝 '));
+    await undo();
+    expect(at()).toBe(2);
+    // 옛 자리는 마지막으로 있던 자리다.
+    await edit(type(2, 0, '첫 '));
+    box.caret = P(3, 0);
+    await undo();
+    expect(at()).toBe(3);
+  });
+
+  test('다른 곳을 고쳐도 빼 둔 곳은 빠진 채다', async () => {
+    const { s, edit, out } = await open();
+    s.toggle(1);
+    s.toggle(3);
+    await edit(type(4, 0, '끝 '));
+    await edit(cut(0, 0, 2));
+    await edit(type(3, 0, '첫 '));
+    expect(out()).toEqual([[1, 0], [3, 2]]);
+    expect(await s.plan(s.result!.revision)).toMatchObject({ kind: 'replace', replaced: 2 });
+    // 뺀 낱말을 고치면 찾은 곳이 아니게 되고, 도로 맞추면 도로 빠진다.
+    await edit(type(1, 1, 'X'));
+    expect(out()).toEqual([[3, 2]]);
+    await edit(cut(1, 1, 2));
+    expect(out()).toEqual([[1, 0], [3, 2]]);
+    // 도로 넣으면 고친 뒤에도 들어가 있다.
+    s.toggle(s.result!.matches.findIndex((m) => m.start.para === 3));
+    await edit(type(4, 0, '더 '));
+    expect(out()).toEqual([[1, 0]]);
+    expect(s.freed).toBe(0);
+  });
+
+  test('자리를 셈할 수 없으면 몇 곳이 풀렸는지 말하고 첫 Enter를 멈춘다', async () => {
+    const { s, edit, undo, out } = await open();
+    s.toggle(1);
+    s.toggle(3);
+    await edit(type(4, 0, '끝 '));
+    await undo();
+    expect([out(), s.whereText]).toEqual([[], '빼 둔 2곳이 풀렸습니다']);
+    const rev = s.result!.revision;
+    expect(await s.plan(rev)).toEqual({ kind: 'freed', count: 2 });
+    expect(s.whereText).toBe('');
+    expect(await s.plan(rev)).toMatchObject({ kind: 'replace', replaced: 5 });
+  });
+
+  test('풀린 것을 보고 다시 빼면 Enter가 멈추지 않는다', async () => {
+    const { s, edit, undo } = await open();
+    s.toggle(1);
+    await edit(type(4, 0, '끝 '));
+    await undo();
+    s.toggle(1);
+    expect(await s.plan(s.result!.revision)).toMatchObject({ kind: 'replace', replaced: 4 });
+  });
+
+  test('찾는 법만 바꾸면 빼 둔 곳은 그대로고, 찾을 말을 바꾸면 잊는다', async () => {
+    const t = await open();
+    t.s.toggle(1);
+    await search(t, '"시험" "검사" 온 낱말');
+    expect(t.out()).toEqual([[1, 0]]);
+    await search(t, '"문단" "글"');
+    expect([t.out(), t.s.freed]).toEqual([[], 0]);
+  });
+
+  test('찾은 답이 고침의 답을 앞질러 와도 알림이 오면 자리를 맞춘다', async () => {
+    const { s, fake, id, live, out, at } = await open();
+    s.toggle(1);
+    const cmds = [cut(0, 0, 2)];
+    const r = await fake.docEdit(id, cmds);
+    s.docChanged(r.revision);
+    await settle();
+    live.move((pos) => followAll(pos, cmds, r));
+    s.docChanged(r.revision);
+    expect([out(), at(), s.freed]).toEqual([[[1, 0]], 2, 0]);
+    // 새 결과를 기다리는 동안 누른 것은 옛 자리라 받지 않는다.
+    s.docChanged(r.revision + 1);
+    s.toggle(2);
+    expect(out()).toEqual([[1, 0]]);
   });
 });
 

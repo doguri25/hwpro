@@ -3,27 +3,11 @@
 import { BackendError } from '../backend';
 import { FIND_RECTS_MAX } from '../protocol';
 import type { Backend, DocId, EditCmd, FindMatch, FindRange, FindResult, SelRect, TextPos } from '../protocol';
+import { docOrder, FindMark, placeKey, type Follow } from './findMarks';
 import { parseFindQuery, type FindQuery } from './findQuery';
-import { countText as countTextOf, liveText, NONE_HINT, onEveryPage, placeText, tallyOf, unreadText, whereText, type FindTally } from './findText';
+import { countText as countTextOf, freedText, liveText, NONE_HINT, onEveryPage, placeText, tallyOf, unreadText, whereText, type FindTally } from './findText';
 
 export const FIND_DEBOUNCE_MS = 120;
-
-/** 핵심부 doc_key(caret.rs:117)와 같은 문서 순서: [구역, 문단, (1, 컨트롤, 칸, 문단)*, 0, 글자]. */
-function docKey(p: TextPos): number[] {
-  const key = [p.section, p.para];
-  for (const s of p.cell) key.push(1, s.control, s.cell, s.para);
-  key.push(0, p.offset);
-  return key;
-}
-
-/** 핵심부 doc_key(caret.rs:117)와 같은 문서 순서. */
-export function docOrder(a: TextPos, b: TextPos): number {
-  const x = docKey(a);
-  const y = docKey(b);
-  const n = Math.min(x.length, y.length);
-  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return x[i] - y[i];
-  return x.length - y.length;
-}
 
 export interface Timers {
   set(fn: () => void, ms: number): unknown;
@@ -40,6 +24,8 @@ export type ReplacePlan =
   | { kind: 'replace'; cmds: EditCmd[]; replaced: number; same: number; locked: number; revision: number; tally: FindTally }
   | { kind: 'nothing'; same: number; locked: number }
   | { kind: 'unread'; rest: string }
+  /** 문서가 고쳐지며 빼 둔 `count`곳의 자리를 잃었다. */
+  | { kind: 'freed'; count: number }
   /** 계획하는 사이 막대 글이 바뀌었다. */
   | { kind: 'busy' }
   | { kind: 'stale' };
@@ -81,10 +67,12 @@ export class FindSession {
   query = $state.raw<FindQuery | null>(null);
   result = $state.raw<FindResult | null>(null);
   state = $state<'idle' | 'searching' | 'ready'>('idle');
-  /** 지금 차례(result.matches 번호). 없으면 -1. */
+  /** 지금 차례(result.matches 번호). 없거나, 있던 곳이 고쳐져 다음 곳과의 사이(`gap`)에 서 있으면 -1. */
   current = $state(-1);
   /** 바꾸기에서 뺀 곳(result.matches 번호). */
   excluded = $state.raw<ReadonlySet<number>>(new Set());
+  /** 문서가 고쳐지며 자리를 잃어 도로 들어간 뺀 곳의 수. 말하고 나면 0이다. */
+  freed = $state(0);
   /** 아는 네모(result.matches 번호 → 네모들). result의 수정 번호 것만. */
   rects = $state.raw<ReadonlyMap<number, SelRect[]>>(new Map());
   /** aria-live 글. */
@@ -103,9 +91,14 @@ export class FindSession {
   private known = 0;
   /** 지금 결과에 대해 네모를 물었거나 묻고 있는 곳과 그때의 쪽(쪽마다 그려지는 것만, 아니면 빈 글). */
   private asked = new Map<number, string>();
+  /** 지금 차례가 있는(있던) 곳과, `current`가 -1일 때 그 뒤 첫 곳의 번호. */
+  private here: FindMark | null = null;
+  private gap = 0;
+  /** 뺀 곳들. 지금 찾은 곳이 아닌 것도 들고 있는다(고치던 낱말이 도로 같아지면 도로 뺀다). */
+  private marks: FindMark[] = [];
   private disposed = false;
 
-  constructor(backend: Backend, docId: DocId, caret: () => TextPos | null, timers: Timers = realTimers) {
+  constructor(backend: Backend, docId: DocId, caret: () => TextPos | null, timers: Timers = realTimers, private readonly follow: Follow = () => null) {
     this.backend = backend;
     this.docId = docId;
     this.caret = caret;
@@ -119,6 +112,10 @@ export class FindSession {
 
   /** 막대 아래의 작은 글줄. */
   get whereText(): string {
+    return [freedText(this.freed), this.foundText].filter(Boolean).join(' · ');
+  }
+
+  private get foundText(): string {
     const r = this.result;
     const q = this.query;
     if (!r || !q) return unreadText(q?.rest ?? '');
@@ -144,6 +141,8 @@ export class FindSession {
     this.cancelTimer();
     this.gen++;
     this.forget();
+    // 찾는 법만 바꾼 것이면 뺀 곳은 그대로다.
+    if (prev !== null && prev.find !== q.find) this.dropMarks();
     if (q.find === '') {
       this.state = 'idle';
       return;
@@ -160,6 +159,8 @@ export class FindSession {
     if (this.disposed) return;
     const seen = Math.max(this.known, this.result?.revision ?? 0);
     this.known = Math.max(this.known, revision);
+    // 찾은 답이 이 고침의 답을 앞질러 왔으면 지킴이들이 이제야 옮겨졌다.
+    if (this.result?.revision === revision) this.place(this.result);
     if (revision <= seen) return;
     if (this.query === null || this.query.find === '') return;
     this.refind();
@@ -170,7 +171,7 @@ export class FindSession {
     const r = this.result;
     if (!r || r.matches.length === 0) return null;
     const n = r.matches.length;
-    this.current = this.current < 0 ? (dir === 1 ? 0 : n - 1) : (this.current + dir + n) % n;
+    this.turn(r, ((this.current < 0 ? this.gap - (dir === 1 ? 0 : 1) : this.current + dir) + n) % n);
     this.live = liveText(this.current, r.total, true, undefined, r.matches[this.current]);
     return this.current;
   }
@@ -213,10 +214,22 @@ export class FindSession {
   /** 바꾸기 중 찾은 곳을 빼거나 다시 넣는다. 잠긴 곳은 그대로. */
   toggle(i: number): void {
     const r = this.result;
-    if (!this.replacing || !r || i < 0 || i >= r.matches.length || r.matches[i].locked) return;
+    // 문서가 앞서 나갔으면 이 번호의 자리는 옛 자리다(새 결과가 곧 온다).
+    if (!this.replacing || !r || r.revision < this.known || i < 0 || i >= r.matches.length || r.matches[i].locked) return;
+    // 풀린 것을 보고 다시 고르는 중이다.
+    this.freed = 0;
     const next = new Set(this.excluded);
-    if (next.has(i)) next.delete(i);
-    else next.add(i);
+    const { start } = r.matches[i];
+    if (next.delete(i)) {
+      this.marks = this.marks.filter((m) => {
+        const off = placeKey(m.at() ?? m.start) === placeKey(start);
+        if (off) m.release();
+        return !off;
+      });
+    } else {
+      next.add(i);
+      this.marks.push(new FindMark(start, this.follow));
+    }
     this.excluded = next;
   }
 
@@ -231,6 +244,11 @@ export class FindSession {
     if (this.disposed || q === null || q.replace === null || q.find === '') return { kind: 'nothing', same: 0, locked: 0 };
     if (q.rest !== '') return { kind: 'unread', rest: q.rest };
     if (!r || r.revision !== editorRevision) return this.outdated(editorRevision);
+    if (this.freed > 0) {
+      const count = this.freed;
+      this.freed = 0;
+      return { kind: 'freed', count };
+    }
     return r.matches.length < r.total ? this.gather(q, r) : this.planOf(q, r, r.matches, this.excluded);
   }
 
@@ -265,6 +283,7 @@ export class FindSession {
     this.gen++;
     this.query = null;
     this.forget();
+    this.dropMarks();
     this.state = 'idle';
   }
 
@@ -275,14 +294,22 @@ export class FindSession {
 
   // ---- 안쪽 ----
 
-  /** 결과·차례·네모·뺀 곳을 잊는다. */
+  /** 결과와 거기 붙은 번호들(차례, 네모, 뺀 곳의 번호)을 잊는다. 뺀 곳의 자리는 `marks`에 남는다. */
   private forget(): void {
     this.result = null;
+    this.here?.release();
+    this.here = null;
     this.current = -1;
     this.excluded = new Set();
     this.rects = new Map();
     this.asked = new Map();
     this.live = '';
+  }
+
+  private dropMarks(): void {
+    for (const m of this.marks) m.release();
+    this.marks = [];
+    this.freed = 0;
   }
 
   /** `revision`까지 바뀐 문서에서 다시 찾는다. */
@@ -328,17 +355,45 @@ export class FindSession {
     if (g !== this.gen || this.disposed) return;
     if (r.docId !== this.docId || r.revision < this.known) return;
     this.known = r.revision;
-    const prev = this.current;
     const sameRevision = this.result !== null && this.result.revision === r.revision;
     this.result = r;
     if (!sameRevision) {
       this.rects = new Map();
       this.asked = new Map();
-      this.excluded = new Set();
     }
-    this.current = keepCurrent && prev >= 0 && prev < r.matches.length ? prev : this.firstCurrent(r);
+    if (!keepCurrent) this.turn(r, this.firstCurrent(r));
+    this.place(r);
     this.state = 'ready';
     this.live = liveText(this.current, r.total, false, tallyOf(r.matches, null));
+  }
+
+  /** 차례를 `i`에 둔다. */
+  private turn(r: FindResult, i: number): void {
+    this.here?.release();
+    this.here = i < 0 ? null : new FindMark(r.matches[i].start, this.follow);
+    this.current = i;
+  }
+
+  /** 지금 차례와 뺀 곳을 `r`의 번호로 옮긴다. 번호가 아니라 자리를 지킨다: 앞에서 하나가 생기거나 없어지면 번호는 밀린다. */
+  private place(r: FindResult): void {
+    const ids = new Map(r.matches.map((m, i) => [placeKey(m.start), i]));
+    const idAt = (p: TextPos) => ids.get(placeKey(p)) ?? -1;
+    const kept = this.marks.filter((m) => m.at() !== null);
+    this.freed += this.marks.length - kept.length;
+    for (const m of this.marks) if (!kept.includes(m)) m.release();
+    this.marks = kept;
+    this.excluded = new Set(kept.map((m) => idAt(m.at()!)).filter((i) => i >= 0 && !r.matches[i].locked));
+    const at = this.here?.at() ?? null;
+    if (!this.here || !at) {
+      // 셈할 수 없는 고침(되돌리기 따위)이 끼었다: 옛 자리에 있는 것, 없으면 커서 뒤의 것.
+      const old = this.here ? idAt(this.here.start) : -1;
+      this.turn(r, old >= 0 ? old : this.firstCurrent(r));
+      return;
+    }
+    this.here.start = at;
+    this.current = idAt(at);
+    const next = r.matches.findIndex((m) => docOrder(m.start, at) > 0);
+    this.gap = next < 0 ? r.matches.length : next;
   }
 
   /** 커서 자리 이후 첫 곳(없으면 처음). 찾은 곳이 없으면 -1. */

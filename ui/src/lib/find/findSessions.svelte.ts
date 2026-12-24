@@ -1,11 +1,12 @@
 // 앱이 입력 막대와 찾기 세션을 잇는 데 쓰는 조각: 탭마다 세션 묶음, Mod+F 막대 값, 모두 바꾸기 흐름.
 // 화면 부품에 기대지 않는다(App.svelte가 부른다).
 
+import type { Follower } from '../edit/editor.svelte';
 import type { Backend, DocId, EditCmd, EditResult, TextPos } from '../protocol';
 import { detectMode } from '../chrome/inputMode';
 import { findBarValue } from './findQuery';
 import { FindSession, type Timers } from './findSession.svelte';
-import { LEFT_NOTICE, lockedKept, nothingToReplaceNotice, replacedNotice, sameKept, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
+import { freedNotice, LEFT_NOTICE, lockedKept, nothingToReplaceNotice, replacedNotice, sameKept, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
 
 /** 탭마다 찾기 세션 하나. 탭이 닫히면(sync) 또는 문서를 다시 열면(쪽 정보가 새 배열) 옛 세션을 내린다. */
 export class FindSessions {
@@ -18,6 +19,8 @@ export class FindSessions {
     /** 그 문서의 지금 커서 자리(첫 차례를 정한다). 모르면 null. */
     private caret: (docId: DocId) => TextPos | null,
     private timers?: Timers,
+    /** 그 문서의 글 자리 하나를 뒤의 고침에 맞춰 지킨다(찾기의 지금 차례와 바꾸기에서 뺀 곳). 편집 세션이 없으면 null. */
+    private follow: (docId: DocId, pos: TextPos) => Follower | null = () => null,
   ) {}
 
   /**
@@ -27,8 +30,11 @@ export class FindSessions {
   session(docId: DocId, pages: unknown): FindSession {
     const had = this.map.get(docId);
     if (had && had.pages === pages) return had.session;
+    const lost = had ? had.session.excluded.size + had.session.freed : 0;
     had?.session.dispose();
-    const session = new FindSession(this.backend, docId, () => this.caret(docId), this.timers);
+    const session = new FindSession(this.backend, docId, () => this.caret(docId), this.timers, (pos) => this.follow(docId, pos));
+    // 다른 문서가 된 것이나 같아 뺀 곳을 옮길 수 없다. 막대 글은 남아 있으니 풀렸다고 말한다.
+    session.freed = lost;
     this.map.set(docId, { session, pages });
     return session;
   }
@@ -78,6 +84,7 @@ export type ReplaceOutcome =
   | { kind: 'busy' }
   | { kind: 'stale' }
   | { kind: 'unread'; rest: string }
+  | { kind: 'freed'; count: number }
   | { kind: 'nothing'; same: number; locked: number }
   | { kind: 'rejected' }
   /** 보내기 전에 탭을 떠났다. */
@@ -131,6 +138,8 @@ export function replaceNotice(o: ReplaceOutcome): { did: string; missed: string 
       return { did: '', missed: STALE_NOTICE };
     case 'unread':
       return { did: '', missed: unreadNotice(o.rest) };
+    case 'freed':
+      return { did: '', missed: freedNotice(o.count) };
     case 'nothing':
       return { did: '', missed: nothingToReplaceNotice(o.same, o.locked) };
     case 'left':

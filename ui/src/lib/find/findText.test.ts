@@ -11,6 +11,7 @@ test('count text', () => {
   expect(countText(2, 12, 'ready')).toBe('3 / 12');
   expect(countText(0, 12345, 'ready')).toBe('1 / 12,345');
   expect(countText(-1, 0, 'ready')).toBe('없음');
+  expect(countText(-1, 12, 'ready')).toBe('12곳');
   expect(countText(-1, 0, 'searching')).toBe('…');
   expect(countText(-1, 0, 'idle')).toBe('');
 });

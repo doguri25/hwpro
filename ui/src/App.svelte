@@ -160,7 +160,13 @@
   const fan = $derived(tab ? store.fan(tab.docId) : null);
 
   // ---- 찾기·바꾸기: 탭마다 세션 하나(막대 글은 tab.view.bar). 탭이 닫히면 내리고, 다시 열면 새로 만든다. ----
-  const finds = new FindSessions(backend, (id) => (id === store.activeId ? (docView?.editSession()?.caret?.pos ?? null) : null));
+  const finds = new FindSessions(backend, (id) => (id === store.activeId ? (docView?.editSession()?.caret?.pos ?? null) : null), undefined, (id, pos) => {
+    const editor = () => views.live[id]?.editSession() ?? null;
+    const ed = editor();
+    const f = ed?.follow(pos);
+    // 탭을 떠나면 그 편집 세션은 내려가고, 돌아온 뒤의 고침은 새 세션만 안다.
+    return f ? { at: () => (editor() === ed ? f.at() : null), release: f.release } : null;
+  });
   let activeFind = $state.raw<{ docId: string; session: FindSession } | null>(null);
   const find = $derived(activeFind && activeFind.docId === tab?.docId ? activeFind.session : null);
   $effect(() => finds.sync(store.tabs.map((t) => t.docId)));
