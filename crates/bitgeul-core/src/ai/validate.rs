@@ -2,17 +2,20 @@
 //!
 //! - 답이 제안 형식(JSON 스키마)에 안 맞으면 `AI_REFUSED`.
 //! - 변경마다: 자리표를 되돌리고(보낸 적 없는 자리표면 버림) → 번호표가 보낸 **고칠 문단(target)**을 가리키고 →
-//!   `find`가 그 문단 원래 글에 **정확히 한 번**(겹쳐 세기) 나오고 → 그 범위가 고른 범위 안이고 → `replace`에
-//!   줄바꿈이 없고 → `find`가 글자 묶음을 가르지 않고 → 앞서 받은 변경과 겹치지 않으면 받는다. 하나라도 어긋나면 **그 변경만** 버린다.
+//!   `find`가 그 문단 원래 글에 **정확히 한 번**(겹쳐 세기) 나오고 → 그 범위가 고른 범위 안이고 → `find`가 글자 묶음을
+//!   가르지 않고 → 바뀌는 글자가 줄바꿈을 넣거나 지우지 않고, 원래 없던 숨은 글자를 넣지 않고([`safe`]) → 앞서 받은 변경과
+//!   겹치지 않으면 받는다. 하나라도 어긋나면 **그 변경만** 버린다.
 //! - 버린 수를 센다. 모두 버렸으면 `AI_NOT_FOUND`, 처음부터 비었으면(고칠 것이 없다는 답) `note`만 준다.
 //! - 한도: 변경은 앞에서부터 [`MAX_CHANGES`]개까지만 보고, `find`·`replace`가 [`MAX_TEXT`]자를 넘으면 버린다.
-//!   `reason`·`note`는 [`MAX_NOTE`]자에서 자른다.
+//!   `reason`·`note`는 숨은 글자를 빼고 [`MAX_NOTE`]자에서 자른다.
 
 use serde::Deserialize;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::context::Context;
 use super::mask::{self, Mapping};
-use super::SuggestChange;
+use super::{SuggestChange, SuggestEdit};
+use crate::link::is_hidden;
 use crate::protocol::ErrorCode;
 
 pub const MAX_CHANGES: usize = 50;
@@ -92,7 +95,7 @@ pub fn check(answer: &str, ctx: &Context, mapping: &Mapping) -> Result<Checked, 
     Ok(Checked {
         dropped: u32::try_from(total - kept.len()).unwrap_or(u32::MAX),
         changes: kept.into_iter().map(|(_, _, _, c)| c).collect(),
-        note: cut(&note, MAX_NOTE),
+        note: shown(&note),
     })
 }
 
@@ -103,7 +106,7 @@ fn one(raw: RawChange, ctx: &Context, mapping: &Mapping) -> Option<(usize, u32, 
     let find = mask::unmask(mapping, &raw.find).ok()?;
     let replace = mask::unmask(mapping, &raw.replace).ok()?;
     let reason = mask::unmask(mapping, &raw.reason).unwrap_or_default();
-    if find.is_empty() || find == replace || replace.contains(['\n', '\r']) {
+    if find.is_empty() || find == replace {
         return None;
     }
     let k = ctx.sent.iter().position(|s| s.label == raw.paragraph)?;
@@ -119,12 +122,15 @@ fn one(raw: RawChange, ctx: &Context, mapping: &Mapping) -> Option<(usize, u32, 
         return None;
     }
     let edits = super::edits::edits(&sent.at, &sent.text, start, end, &replace)?;
+    if !edits.iter().all(safe) {
+        return None;
+    }
     let change = SuggestChange {
         start: sent.at.pos(start),
         end: sent.at.pos(end),
         find,
         replace,
-        reason: cut(&reason, MAX_NOTE),
+        reason: shown(&reason),
         edits,
     };
     Some((k, start, end, change))
@@ -146,8 +152,33 @@ fn exactly_once(hay: &str, needle: &str) -> Option<usize> {
     found
 }
 
-fn cut(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
+/// 문단의 줄 나눔을 건드리지 않고, 카드에서 보이지 않는 글자를 새로 넣지 않는다.
+fn safe(e: &SuggestEdit) -> bool {
+    let line = ['\n', '\r'];
+    let mut had = hidden(&e.expect);
+    !e.text.contains(line)
+        && !e.expect.contains(line)
+        && hidden(&e.text).into_iter().all(|c| had.iter().position(|h| *h == c).map(|i| had.swap_remove(i)).is_some())
+}
+
+/// 숨은 글자들. 두 그림을 하나로 잇는 U+200D(이모지)는 보이는 글이라 세지 않는다.
+fn hidden(s: &str) -> Vec<char> {
+    marked(s).filter(|(_, h)| *h).map(|(c, _)| c).collect()
+}
+
+/// 글자마다 숨은 글자인지.
+fn marked(s: &str) -> impl Iterator<Item = (char, bool)> + '_ {
+    // U+200D 뒤 글자가 홀로 서는 글자인데 한 묶음이면 이은 것이다(결합 글자는 앞에 무엇이 와도 한 묶음이 된다).
+    let stands = |c: char| ['a', c].iter().collect::<String>().graphemes(true).count() == 2;
+    s.graphemes(true).flat_map(move |g| {
+        let next = g.chars().skip(1).map(Some).chain([None]);
+        g.chars().zip(next).map(move |(c, n)| (c, is_hidden(c) && !(c == '\u{200D}' && n.is_some_and(stands))))
+    })
+}
+
+/// 카드에 보일 까닭 글.
+fn shown(s: &str) -> String {
+    marked(s).filter(|(_, h)| !h).map(|(c, _)| c).take(MAX_NOTE).collect()
 }
 
 #[cfg(test)]
@@ -159,5 +190,22 @@ mod tests {
         assert_eq!(exactly_once("가가가", "가가"), None);
         assert_eq!(exactly_once("가나다", "나"), Some(3));
         assert_eq!(exactly_once("가나다", "라"), None);
+    }
+
+    #[test]
+    fn hidden_letters_are_told_from_emoji() {
+        for (text, n) in [
+            ("가\u{202E}나", 1),
+            ("가\u{200B}\u{3164}나", 2),
+            ("가\u{200D}나", 1),
+            ("가\u{200D}\u{301}나", 1),
+            ("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} 가족", 0),
+            ("\u{2764}\u{FE0F}\u{200D}\u{1F525}", 0),
+            ("\u{1F468}\u{200D}", 1),
+            ("평범한 글 abc 1/2", 0),
+        ] {
+            assert_eq!(hidden(text).len(), n, "{text:?}");
+        }
+        assert_eq!(shown("까\u{202E}닭\u{E0041}"), "까닭");
     }
 }

@@ -6,8 +6,8 @@
 //!
 //! - 낱말 조각(글자 이어짐, 숫자 이어짐, 빈칸 이어짐, 그 밖은 하나씩)으로 견주고(`history::diff`), 다른 덩이마다 앞뒤의 같은
 //!   글자를 한 번 더 뗀다. 자르는 자리는 늘 **글자 묶음(grapheme) 경계**다.
-//! - 넣기만 남은 덩이는 빈 범위라 문서가 받지 않는다. 왼쪽 묶음 하나(없거나 앞 덩이가 썼으면 오른쪽)를 닻으로 함께 바꾼다.
-//!   새 글자는 닻의 모양을 잇는다. 닻은 늘 제안의 범위 안이라 다른 제안과 겹치지 않는다.
+//! - 넣기만 남은 덩이는 빈 범위라 문서가 받지 않는다. 왼쪽 묶음 하나(없거나 줄바꿈이거나 앞 덩이가 썼으면 오른쪽)를 닻으로
+//!   함께 바꾼다. 새 글자는 닻의 모양을 잇는다. 닻은 늘 제안의 범위 안이라 다른 제안과 겹치지 않는다.
 //! - 조각이 [`MAX_DIFF`]개 넘게 다르면 견주지 않고 앞뒤만 뗀다(거의 새로 쓴 글이라 남길 것이 없다).
 
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ pub fn edits(at: &ParaRef, para: &str, start: u32, end: u32, new: &str) -> Optio
         let text = fresh.text(b);
         if !a.is_empty() {
             out.push((a, text));
-        } else if a.start > used {
+        } else if a.start > used && !(old.breaks(a.start - 1) && a.start < old.list.len()) {
             out.push((a.start - 1..a.start, old.text(a.start - 1..a.start) + &text));
         } else if a.start < old.list.len() {
             out.push((a.start..a.start + 1, text + &old.text(a.start..a.start + 1)));
@@ -80,6 +80,10 @@ impl<'a> Units<'a> {
 
     fn text(&self, r: Range<usize>) -> String {
         self.list[r].concat()
+    }
+
+    fn breaks(&self, i: usize) -> bool {
+        self.list[i].contains(['\n', '\r'])
     }
 
     /// 낱말 조각들(묶음 범위).

@@ -559,3 +559,52 @@ fn find_that_splits_a_grapheme_is_dropped() {
     assert_eq!(resp.changes.len(), 1);
     assert_eq!(resp.changes[0].find, "y");
 }
+
+/// 문단 `text`를 통째로 `replace`로 바꾸자는 답 하나를 받는지.
+fn takes(text: &str, replace: &str) -> bool {
+    let len = text.chars().count() as u32;
+    let r = SuggestReq { paras: vec![para(0, text)], from: pos(0, 0), to: pos(0, len), prompt: "고쳐".into() };
+    let fake = FakeProvider::new(FakeAnswer::Json(reply(json!([
+        { "paragraph": "p0.0", "find": text, "replace": replace, "reason": "" }
+    ]))));
+    match fake.suggest(&r) {
+        Ok(resp) => resp.changes.len() == 1,
+        Err(code) => {
+            assert_eq!(code, ErrorCode::AiNotFound);
+            false
+        }
+    }
+}
+
+/// 문단 안의 줄 나눔(Shift+Enter)은 그대로 둔 답만 받는다.
+#[test]
+fn line_breaks_stay_where_they_are() {
+    let text = "서울시 중구\n전화 문이";
+    assert_eq!(edits_of(text, text, "서울시 중구\n전화 문의"), [e(11, 12, "이", "의")]);
+    // 줄 나눔 바로 뒤에 넣는 글은 줄 나눔을 닻으로 쓰지 않는다.
+    assert_eq!(edits_of(text, text, "서울시 중구\n새 전화 문이"), [e(7, 8, "전", "새 전")]);
+    assert!(!takes(text, "서울시\n중구\n전화 문이"), "더한 답");
+    assert!(!takes(text, "서울시 중구 전화 문이"), "지운 답");
+    assert!(!takes("서울시 중구", "서울시\r\n중구"));
+}
+
+/// 카드에 보이지 않거나 글의 차례를 뒤집는 글자를 새로 넣는 제안은 버린다. 원래 있던 것과 이모지는 괜찮다.
+#[test]
+fn hidden_letters_the_text_did_not_have_are_dropped() {
+    for bad in ["금액 \u{202E}001원", "금\u{200B}액 100원", "금액 100원\u{3164}", "금액 100원\u{E0041}", "금\u{200D}액 200원"] {
+        assert!(!takes("금액 100원", bad), "{bad:?}");
+    }
+    assert!(takes("금\u{200B}액 100원", "금\u{200B}액 200원"), "원래 있던 것");
+    assert!(!takes("금\u{200B}액 100원", "금\u{200B}액 2\u{200B}00원"), "하나 더");
+    assert!(takes("금\u{200B}액 100원", "금액 100원"), "지우기");
+    assert!(takes("가족", "가족 \u{1F468}\u{200D}\u{1F469}"));
+    // 버린 것은 세고, 까닭과 알림 글에서는 숨은 글자를 뺀다.
+    let r = SuggestReq { paras: vec![para(0, "가나 다라")], from: pos(0, 0), to: pos(0, 5), prompt: "고쳐".into() };
+    let answer = json!({ "note": "고\u{202E}침", "changes": [
+        { "paragraph": "p0.0", "find": "가나", "replace": "가\u{2066}나", "reason": "" },
+        { "paragraph": "p0.0", "find": "다라", "replace": "마바", "reason": "까\u{200B}닭" }
+    ] });
+    let resp = FakeProvider::new(FakeAnswer::Json(answer.to_string())).suggest(&r).unwrap();
+    assert_eq!((resp.changes.len(), resp.dropped), (1, 1));
+    assert_eq!((resp.changes[0].reason.as_str(), resp.note.as_str()), ("까닭", "고침"));
+}
