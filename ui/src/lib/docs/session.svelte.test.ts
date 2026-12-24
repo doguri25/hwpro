@@ -70,10 +70,34 @@ test('여는 중인 탭이 있어도 적되 자리 잡지 않았다고 알리고
   const store = new DocsStore(fake, { pollMs: 1, onNotice: (t) => said.push(t) });
   await store.start();
   expect(said).toContain(SESSION_TEXT.waiting(2));
+  store.dispose();
+});
+
+test('이번에 새로 열어 아직 준비된 적 없는 문서는 적지 않는다(여는 중 앱이 꺼지게 해도 다시 열지 않게)', async () => {
+  const fake = new FakeBackend();
+  fake.lastSession = { tabs: [{ name: '가.hwpx', page: 0 }], active: 0 };
+  const store = await started(fake);
   const slow = fake.add({ name: '느림.hwp', openMs: 10_000, pages: [] });
   store.add([await fake.docStatus(slow.docId)]);
   store.remember(store.sessionKey());
-  expect(fake.remembered!.tabs).toHaveLength(2);
+  expect(fake.remembered!.tabs.map((t) => t.docId)).toEqual([store.tabs[0].docId]);
+  expect(fake.remembered!.settled).toBe(true);
+  store.dispose();
+});
+
+test('되살리는 중인 탭은 여는 중이어도 적되 자리 잡지 않았다고 알린다', async () => {
+  const fake = new FakeBackend();
+  const restore = fake.sessionRestore.bind(fake);
+  fake.sessionRestore = async () => {
+    const r = await restore();
+    for (const t of r.tabs) t.doc = { ...t.doc, status: { state: 'opening', elapsedMs: 0, stage: 'queued' } };
+    return r;
+  };
+  fake.lastSession = { tabs: [{ name: '가.hwpx', page: 0 }], active: 0 };
+  const store = new DocsStore(fake, { pollMs: 10_000 });
+  await store.start();
+  store.remember(store.sessionKey());
+  expect(fake.remembered!.tabs).toHaveLength(1);
   expect(fake.remembered!.settled).toBe(false);
   store.dispose();
 });

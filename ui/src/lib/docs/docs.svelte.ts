@@ -15,6 +15,8 @@ export interface DocTab {
   /** 이 앱에서 만든 문서면 있다(요약에서 옮김, 요약을 받을 때마다 갱신). 받은 문서는 null. */
   newDoc: NewDocInfo | null;
   pages: PageBox[] | null;
+  /** 한 번이라도 준비됐거나 지난 탭에서 되살린 문서. 아닌 것은 여는 중에 탭 목록에 적지 않는다(앱을 죽이는 문서를 다시 열지 않게). */
+  proven?: boolean;
   /** 편집으로 바뀐 지금 쪽 수(편집 응답에서 온다). null이면 `pages`(문서를 연 때의 값)를 따른다. */
   livePageCount: number | null;
   /** bar: 이 탭의 입력 막대 글(탭을 바꾸면 그 탭의 글이 돌아온다). */
@@ -172,6 +174,7 @@ export class DocsStore {
     const rank = new Map(last.tabs.map((t, i) => [t.doc.docId, i]));
     for (const t of last.tabs) {
       const tab = this.tab(t.doc.docId);
+      if (tab) tab.proven = true;
       if (tab && t.page > 0 && tab.view.page === 0) tab.view.restorePage = t.page;
     }
     this.tabs.sort((a, b) => (rank.get(a.docId) ?? rank.size) - (rank.get(b.docId) ?? rank.size));
@@ -182,13 +185,14 @@ export class DocsStore {
   }
 
   /**
-   * 지금 적어 둘 탭 목록의 글(바뀌었는지 견주는 데도 쓴다). 아직 되살리기 전이면 빈 글. 여는 중인 탭이 있으면 자리 잡지
-   * 않았다고 함께 적는다. 이름을 넣어 다른 곳에 저장하면 다시 적힌다.
+   * 지금 적어 둘 탭 목록의 글(바뀌었는지 견주는 데도 쓴다). 아직 되살리기 전이면 빈 글. 여는 중인 탭(되살리는 중이거나 다시
+   * 여는 중)이 있으면 자리 잡지 않았다고 함께 적는다. 이번에 새로 열어 아직 준비된 적 없는 문서는 넣지도 세지도 않는다. 이름을 넣어 다른 곳에 저장하면 다시 적힌다.
    */
   sessionKey(): string {
     if (!this.sessionReady) return '';
-    const tabs = this.tabs.filter((t) => t.status.state !== 'failed').map((t) => [t.docId, t.view.restorePage ?? t.view.page, t.name]);
-    return JSON.stringify([tabs, this.activeId, !this.tabs.some((t) => t.status.state === 'opening')]);
+    const listed = this.tabs.filter((t) => t.status.state === 'ready' || (t.status.state === 'opening' && t.proven));
+    const tabs = listed.map((t) => [t.docId, t.view.restorePage ?? t.view.page, t.name]);
+    return JSON.stringify([tabs, this.activeId, !listed.some((t) => t.status.state === 'opening')]);
   }
 
   /** `sessionKey`의 글대로 핵심부에 적는다. 적지 못해도 알리지 않는다(다음 바뀜에 다시 적는다). */
@@ -210,6 +214,7 @@ export class DocsStore {
           name: s.name,
           format: s.format,
           status: s.status,
+          proven: s.status.state === 'ready',
           newDoc: s.newDoc,
           pages: null,
           livePageCount: null,
@@ -710,6 +715,7 @@ export class DocsStore {
     t.newDoc = s.newDoc;
     if (s.format !== null) t.format = s.format;
     if (s.status.state !== 'ready') return;
+    t.proven = true;
     const was = this.histFailed.get(t.docId) ?? false;
     const now = s.status.historyFailed;
     this.histFailed.set(t.docId, now);
