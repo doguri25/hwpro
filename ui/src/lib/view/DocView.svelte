@@ -361,7 +361,7 @@
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
     s.revision = untrack(() => revision?.() ?? 0);
-    ({ blocks: s.blocks, breaks: s.breaks } = untrack(() => docCaps(tab.format)));
+    ({ blocks: s.blocks, breaks: s.breaks, format: s.formats } = untrack(() => docCaps(tab.format)));
     s.onNote = (m) => {
       // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
       if (zoneSpot && !s.zone) void backTo(zoneSpot, s);

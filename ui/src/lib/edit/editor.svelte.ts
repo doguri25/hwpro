@@ -241,6 +241,8 @@ export class EditorSession {
   blocks = false;
   /** 문단 안에서 줄을 나눌 수 있는 형식인가(`docCaps`). 아니면 Shift+Enter는 까닭만 알린다. */
   breaks = true;
+  /** 글자·문단 모양을 바꿀 수 있는 형식인가(`docCaps`). 아니면 서식까지 붙이기는 글만 붙인다. */
+  formats = true;
   /** 본문 문단 `para`의 맨 앞부터 이어서 친 글. 고침마다 잊고, 글 넣기와 지우기만 이어 적는다(핵심부에 묻지 않으려고). */
   private head: { section: number; para: number; text: string } | null = null;
 
@@ -1746,7 +1748,7 @@ export class EditorSession {
       say(why);
     };
     if (!copied) return plain(RICH_TEXT.foreign);
-    if (this.blocks) return plain(RICH_TEXT.cannot);
+    if (!this.formats) return plain(RICH_TEXT.cannot);
     // 기억하는 일은 복사한 문서의 줄에서 돈다: 그 문서가 바빠도 여기서 끝없이 기다리지 않는다.
     const kept = await inTime(copied.rich ?? Promise.resolve(null)).catch(() => null);
     if (kept?.text !== text) return plain(RICH_TEXT.plain);
@@ -1757,7 +1759,7 @@ export class EditorSession {
       const code = e instanceof BackendError ? e.code : '';
       // 그 뒤에 다른 글을 복사했다(핵심부는 하나만 기억한다).
       if (code === 'BAD_ARGS') return plain(RICH_TEXT.plain);
-      if (code === 'ZONE_UNSUPPORTED') return plain(RICH_TEXT.cannot);
+      if (code === 'ZONE_UNSUPPORTED' || code === 'MD_EDIT_UNSUPPORTED' || code === 'ODT_EDIT_UNSUPPORTED') return plain(RICH_TEXT.cannot);
       throw e;
     }
     say(richNotice(kept.dropped, r.leftOut));

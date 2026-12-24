@@ -30,12 +30,12 @@ const cmds = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'doc_edit').m
 const look = (s: TestApp, id: string, p: number, a: number, b: number): Promise<FormatState> => s.fake.docFormat(id, at(p, a), at(p, b));
 
 const LINES = ['굵은 제목 줄', '가운데 본문 줄', '', '끝 문단입니다'];
-/** 여느 문서 `나.hwp`(꾸민 두 줄, 빈 줄, 끝 줄)를 앞에 둔다. */
-async function app(delay = { edit: 0, ask: 0 }) {
+/** 여느 문서 `나.hwp`(꾸민 두 줄, 빈 줄, 끝 줄)를 앞에 둔다. `other`는 함께 열 다른 문서의 이름. */
+async function app(delay = { edit: 0, ask: 0 }, other?: string) {
   const put = (p: number, a: number, b: number, props: CharProps): EditCmd => ({ kind: 'FormatChars', start: at(p, a), end: at(p, b), props });
   const lines: EditCmd[] = LINES.flatMap((t, i): EditCmd[] => [{ kind: 'InsertText', at: at(i, 0), text: t }, ...(i < LINES.length - 1 ? [{ kind: 'SplitParagraph' as const, at: at(i, [...t].length) }] : [])]);
   const s = await setup(delay, async (fake, b) => {
-    fake.addEditable('다.md', ['첫 줄', '']);
+    if (other) fake.addEditable(other, ['첫 줄', '']);
     await fake.docEdit(b, [
       { kind: 'DeleteRange', from: at(0, 0), to: at(0, 5) },
       ...lines,
@@ -248,20 +248,32 @@ describe('모양까지 붙인다', () => {
 });
 
 describe('모양을 옮기지 못하면 글만 붙인다', () => {
-  test('마크다운', async () => {
-    const s = await app();
-    s.pick(0);
-    await s.calm();
-    copy(s);
-    await s.flush(20);
-    s.go('다.md');
-    await s.calm();
-    s.pressBody(1);
-    rich(s);
-    await s.rest();
-    const md = (await s.fake.docList()).find((d) => d.name === '다.md')!.docId;
-    expect(s.fake.textOf(md)[1]).toBe(LINES[0]);
-    expect(s.notice()).toContain(RICH_TEXT.cannot);
+  // 두 형식 다 핵심부가 서식까지 붙이기를 거절한다: 글조차 들어가지 않으면 안 된다.
+  test('마크다운과 ODT에서는 고른 글이 있든 없든 글만 붙이고 알린다', async () => {
+    for (const name of ['다.md', '라.odt']) {
+      for (const chosen of [false, true]) {
+        const s = await app({ edit: 0, ask: 0 }, name);
+        s.pick(0);
+        await s.calm();
+        copy(s);
+        await s.flush(20);
+        s.go(name);
+        await s.calm();
+        if (chosen) s.pick(0);
+        else s.pressBody(1);
+        rich(s);
+        await s.rest();
+        const id = (await s.fake.docList()).find((d) => d.name === name)!.docId;
+        const what = `${name} ${chosen}`;
+        expect(s.fake.textOf(id), what).toEqual(chosen ? [LINES[0], ''] : ['첫 줄', LINES[0]]);
+        expect(s.notice(), what).toContain(RICH_TEXT.cannot);
+        undo(s);
+        await s.rest();
+        expect(s.fake.textOf(id), what).toEqual(['첫 줄', '']);
+        await s.close();
+        document.body.innerHTML = '';
+      }
+    }
   });
 
   test('핵심부가 기억하지 못했거나 그사이 다른 것을 기억했다', async () => {

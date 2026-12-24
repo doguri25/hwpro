@@ -571,6 +571,7 @@ const MESSAGES = {
   ENGINE_PANIC: '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.',
   NOT_EDITABLE: '이 문서는 아직 고칠 수 없습니다.',
   MD_EDIT_UNSUPPORTED: '마크다운으로 적을 수 없는 서식입니다.',
+  ODT_EDIT_UNSUPPORTED: 'ODT 원본 서식대로 적을 수 없는 고침입니다. 문서는 고치기 전 그대로입니다.',
   BAD_POSITION: '커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.',
   EDIT_FAILED: '이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.',
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
@@ -3037,7 +3038,11 @@ export class FakeBackend implements AppBackend {
       return this.changeNote(e, m, note);
     }
     const rich = this.unfoldRich(cmds);
-    if (rich && this.summary(e, true).format === 'md') throw fail('MD_EDIT_UNSUPPORTED');
+    if (rich) {
+      const format: string | null = this.summary(e, true).format;
+      if (format === 'md') throw fail('MD_EDIT_UNSUPPORTED');
+      if (format === 'odt') throw fail('ODT_EDIT_UNSUPPORTED');
+    }
     if (rich) cmds = rich.cmds;
     const spots = cmds.flatMap((c) => ('at' in c && 'cell' in c.at ? [c.at] : 'from' in c ? [c.from, c.to] : 'start' in c ? [c.start, c.end] : []));
     const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
