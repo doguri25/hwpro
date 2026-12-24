@@ -496,14 +496,6 @@ impl DocManager {
         self.call(id, None, |reply| Job::Tables { pages, reply })
     }
 
-    /// 경로의 그림을 올린다(Tauri 끌어 놓기·파일 고르기 길만 부른다). 파일은 부른 스레드에서 읽고
-    /// 바이트만 작업 스레드로 보낸다. 문서가 없거나 아직 열리는 중이면 파일을 읽기 전에 거절한다.
-    pub fn put_picture_path(&self, id: &str, path: &Path) -> Result<PicInfo, ErrorCode> {
-        self.ready_sender(id, None)?;
-        let bytes = crate::fsio::read_picture(path)?;
-        self.put_picture_bytes(id, bytes)
-    }
-
     // ---- M2 저장(T9) ----
 
     /// 대기분을 지금 저장하고(조합 칸은 비운다) 끝날 때까지 기다린다. 저장할 곳이 맞지 않거나 실패했으면

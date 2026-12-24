@@ -257,7 +257,8 @@ export type EqualAxis = 'width' | 'height';
 export const ROW_HEIGHT_MIN_HU = 200;
 export const ROW_HEIGHT_MAX_HU = 56693;
 export const TABLES_PAGES_MAX = 8;
-export interface PicPutResult { put: PicInfo[]; failed: { name: string; code: ErrorCode }[] }
+/** 앱이 들고 있는 그림 파일 묶음(끌어 놓기·고르기 창). 경로는 오지 않는다. `bytes`는 파일 크기(바이트). */
+export interface PickedPictures { pick: number; files: { name: string; bytes: number }[] }
 // ---- M3b 찾기·바꾸기 ----
 export const FIND_MAX_MATCHES = 2000;
 export const FIND_RECTS_MAX = 64;
@@ -1277,21 +1278,13 @@ export function isDocTables(v: unknown): v is DocTables {
   );
 }
 
-export function isPicPutResult(v: unknown): v is PicPutResult {
+export function isPickedPictures(v: unknown): v is PickedPictures {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['put', 'failed']) &&
-    Array.isArray(v.put) &&
-    v.put.every(isPicInfo) &&
-    Array.isArray(v.failed) &&
-    v.failed.every(
-      (f) =>
-        isRec(f) &&
-        hasExactKeys(f, ['name', 'code']) &&
-        isStr(f.name) &&
-        isStr(f.code) &&
-        (ERROR_CODES as readonly string[]).includes(f.code),
-    )
+    hasExactKeys(v, ['pick', 'files']) &&
+    isUint(v.pick) &&
+    Array.isArray(v.files) &&
+    v.files.every((f) => isRec(f) && hasExactKeys(f, ['name', 'bytes']) && isStr(f.name) && isUint(f.bytes))
   );
 }
 

@@ -59,10 +59,15 @@ describe('picturesDropped', () => {
 
   test('editable doc: takes the drop once and hands it to the view at the drop point', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
+    fake.pickedFiles = [{ name: 'a.png', bytes: png(1, 1) }];
     const v = view();
     await picturesDropped({ dropId: 7, x: 10, y: 20, count: 1 }, { docId: 'd', status: ready(true) }, fake, v, () => {});
-    expect(fake.calls.filter((c) => c.name === 'pictures_from_drop')).toEqual([{ name: 'pictures_from_drop', args: { docId: 'd', dropId: 7 } }]);
-    expect(v.dropAt).toHaveBeenCalledWith(10, 20, { put: [], failed: [] });
+    expect(fake.calls.filter((c) => c.name === 'pictures_from_drop')).toEqual([{ name: 'pictures_from_drop', args: { dropId: 7 } }]);
+    expect(v.dropAt).toHaveBeenCalledWith(10, 20, { files: [expect.objectContaining({ name: 'a.png', size: 33 })], done: expect.any(Function) });
+    // 지난 묶음이면 할 일이 없다.
+    fake.pickedFiles = [];
+    await picturesDropped({ dropId: 7, x: 10, y: 20, count: 1 }, { docId: 'd', status: ready(true) }, fake, v, () => {});
+    expect(v.dropAt).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -120,9 +125,13 @@ describe('barCommand', () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const v = view();
     const pickFiles = vi.fn();
-    await barCommand('그림', { docId: 'd', status: ready(true) }, { inApp: true, backend: fake, view: v, pickFiles, say: () => {} });
+    const run = () => barCommand('그림', { docId: 'd', status: ready(true) }, { inApp: true, backend: fake, view: v, pickFiles, say: () => {} });
+    await run();
     expect(fake.calls.filter((c) => c.name === 'picture_dialog')).toHaveLength(1);
-    expect(v.insertAtCaret).toHaveBeenCalledWith({ put: [], failed: [] });
+    expect(v.insertAtCaret).not.toHaveBeenCalled(); // 취소
+    fake.pickedFiles = [{ name: 'a.png', bytes: png(1, 1) }];
+    await run();
+    expect(v.insertAtCaret).toHaveBeenCalledWith({ files: [expect.objectContaining({ name: 'a.png' })], done: expect.any(Function) });
     expect(pickFiles).not.toHaveBeenCalled();
   });
 
@@ -183,8 +192,8 @@ describe('insertAndSelect', () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const id = fake.addEditable('a.hwp', ['가나다']).docId;
     const ed = new EditorSession(fake, id, () => {});
-    const info = await fake.picPut(id, png(10, 10));
-    const msg = await insertAndSelect(fake, ed, null, id, at, { put: [info], failed: [{ name: 'x.webp', code: 'PICTURE_FORMAT' }] });
+    const items = [{ name: 'a.png', read: async () => new Blob([png(10, 10) as BlobPart]) }];
+    const msg = await insertAndSelect(fake, ed, null, id, at, { items, failed: [{ name: 'x.svg', message: PICTURE_FORMAT_TEXT }] });
     expect(msg).toBe(`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. ${PICTURE_FORMAT_TEXT}`);
   });
 });

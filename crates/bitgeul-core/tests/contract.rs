@@ -12,7 +12,7 @@ use bitgeul_core::protocol::{
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
-    PicInfo, PicItem, PicPutArgs, PicPutFailure, PicPutResult, PicRef, PicturesArgs, Placement,
+    PicInfo, PicItem, PicPutArgs, PicRef, PickedFile, PickedPictures, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
     BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
@@ -370,11 +370,8 @@ fn page_pictures() -> PagePictures {
         }],
     }
 }
-fn pic_put_result() -> PicPutResult {
-    PicPutResult {
-        put: vec![pic_info()],
-        failed: vec![PicPutFailure { name: "그림.webp".into(), code: ErrorCode::PictureFormat }],
-    }
+fn picked_pictures() -> PickedPictures {
+    PickedPictures { pick: 7, files: vec![PickedFile { name: "그림.webp".into(), bytes: 1_234_567 }] }
 }
 fn find_result() -> FindResult {
     FindResult {
@@ -742,7 +739,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("doc_catalog.json", j(&doc_catalog())),
         ("pic_info.json", j(&pic_info())),
         ("page_pictures.json", j(&page_pictures())),
-        ("pic_put_result.json", j(&pic_put_result())),
+        ("picked_pictures.json", j(&picked_pictures())),
         ("doc_tables.json", j(&doc_tables())),
         ("selection.json", j(&selection())),
         ("selection_zone.json", j(&selection_zone())),
@@ -1224,8 +1221,8 @@ fn page_pictures_matches_json() {
     assert_eq!(v, page_pictures());
     let i: PicInfo = serde_json::from_value(stored("pic_info.json")).unwrap();
     assert_eq!(i, pic_info());
-    let r: PicPutResult = serde_json::from_value(stored("pic_put_result.json")).unwrap();
-    assert_eq!(r, pic_put_result());
+    let r: PickedPictures = serde_json::from_value(stored("picked_pictures.json")).unwrap();
+    assert_eq!(r, picked_pictures());
 }
 
 #[test]

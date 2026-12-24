@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
 import type { TextPos } from '../protocol';
-import { insertFiles, insertPictures, outcomeNotice } from './insert';
+import { insertFiles, insertPictures, outcomeNotice, uploader } from './insert';
 
 const at: TextPos = { section: 0, para: 0, offset: 1, cell: [] };
 
@@ -24,35 +24,23 @@ function setup() {
   return { fake, id, ed, rejected };
 }
 
+const ready = (name: string, w: number) => ({ name, read: async () => new Blob([png(w, 10) as BlobPart]) });
+
 describe('insertPictures', () => {
-  test('keeps order and stops at first failure', async () => {
+  test('한 장씩 올려 바로 넣고, 거절되면 거기서 멈춘다', async () => {
     const { fake, id, ed, rejected } = setup();
-    const a = await fake.picPut(id, png(10, 10));
-    const b = await fake.picPut(id, png(20, 10));
-    const c = await fake.picPut(id, png(30, 10));
-    const ok = await insertPictures(ed, at, [a, b]);
+    const [a, b, c] = [ready('a', 10), ready('b', 20), ready('c', 30)];
+    const up = uploader(fake, id);
+    const ok = await insertPictures(ed, at, [a, b], up);
     expect(ok.inserted).toHaveLength(2);
     expect(ok.failed).toEqual([]);
+    expect(fake.calls.map((x) => x.name)).toEqual(['pic_put', 'doc_edit', 'pic_put', 'doc_edit']);
     fake.failNextPicture('PICTURE_UNRENDERABLE');
-    const o = await insertPictures(ed, at, [a, b, c]);
+    const o = await insertPictures(ed, at, [a, b, c], up);
     expect(o.inserted).toEqual([]);
-    expect(o.failed.map((f) => f.name)).toEqual([a.name, b.name, c.name]);
+    expect(o.failed.map((f) => f.name)).toEqual(['a', 'b', 'c']);
     expect(rejected).toEqual(['PICTURE_UNRENDERABLE']);
-    const docEdits = fake.calls.filter((x) => x.name === 'doc_edit');
-    expect(docEdits).toHaveLength(3); // 그림마다 doc_edit 한 번(셋째 시도는 거절)
-  });
-
-  test('one failure in the middle keeps the earlier ones', async () => {
-    const { fake, id, ed } = setup();
-    const a = await fake.picPut(id, png(10, 10));
-    const b = await fake.picPut(id, png(20, 10));
-    // 첫 그림이 들어간 뒤 둘째가 거절되도록, 첫 편집 뒤에 시험 고리를 건다.
-    const first = await insertPictures(ed, at, [a]);
-    expect(first.inserted).toHaveLength(1);
-    fake.failNextPicture('PICTURE_UNRENDERABLE');
-    const o = await insertPictures(ed, at, [b]);
-    expect(o.inserted).toHaveLength(0);
-    expect(o.failed).toHaveLength(1);
+    expect(fake.calls.filter((x) => x.name === 'pic_put')).toHaveLength(3);
   });
 });
 

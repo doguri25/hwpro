@@ -39,7 +39,7 @@ import {
   type PageSvg,
   type PagesInfo,
   type PicInfo,
-  type PicPutResult,
+  type PickedPictures,
   type RecAudio,
   type LineEdit,
   type RecEdited,
@@ -65,10 +65,14 @@ export interface AppBackend extends Backend {
   /** 이름 없는 문서를 저장하지 않고 닫고 그 파일을 지운다(`doc_discard`). 되살리다 열지 못한 것도 받는다. */
   docDiscard(docId: DocId): Promise<void>;
   // ---- M3c 그림 넣기 (경로를 다루는 Tauri 전용 명령) ----
-  /** 그림 고르기 창을 열어 고른 파일을 올린다. 브라우저는 `{ put: [], failed: [] }`(화면이 input 길을 쓴다). */
-  pictureDialog(docId: DocId): Promise<PicPutResult>;
-  /** Rust가 들고 있는 끌어 놓은 그림 묶음(`dropId`)을 올린다. 브라우저는 빈 결과. */
-  picturesFromDrop(docId: DocId, dropId: number): Promise<PicPutResult>;
+  /** 그림 고르기 창을 열어 고른 파일의 묶음을 받는다. 취소하거나 브라우저면 빈 묶음(브라우저는 화면이 input 길을 쓴다). */
+  pictureDialog(docId: DocId): Promise<PickedPictures>;
+  /** Rust가 들고 있는 끌어 놓은 그림 묶음(`dropId`)을 꺼낸다(한 번만). 없거나 지났거나 브라우저면 빈 묶음. */
+  picturesFromDrop(dropId: number): Promise<PickedPictures>;
+  /** 묶음의 `index`번째 파일의 바이트. `head`가 있으면 앞의 그만큼만. 놓았거나 지난 묶음이면 `NOT_FOUND`. */
+  pictureRead(pick: number, index: number, head: number | null): Promise<Uint8Array>;
+  /** 다 쓴 묶음을 놓는다. */
+  picturesDone(pick: number): Promise<void>;
   // ---- 첫 바퀴 D1 키 보관 (키는 넘기기만 하고 돌려받지 않는다) ----
   // ---- 첫 바퀴 B4 PDF·인쇄 (경로는 어디에도 없다) ----
   /** PDF를 원본 옆에 만든다(`pdf_export`). 둘 곳이 없으면(이름 없는 문서 등) 만들지 않고 `needsPlace: true`. 쪽 범위가 틀리면 `PAGE_RANGE`. */
@@ -383,7 +387,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-const EMPTY_PUT: PicPutResult = { put: [], failed: [] };
+const NO_PICTURES: PickedPictures = { pick: 0, files: [] };
 
 export function createBackend(): AppBackend {
   return {
@@ -454,13 +458,17 @@ export function createBackend(): AppBackend {
     docZone: (docId: DocId, page: number, which: MarginKind, at?: { x: number; y: number }) =>
       call<ZoneInfo>('doc_zone', { docId, page, which, ...(at && { x: at.x, y: at.y }) }),
     pictureDialog: async (docId: DocId) => {
-      if (!isTauri()) return { ...EMPTY_PUT };
-      return invokeTauri<PicPutResult>('picture_dialog', { docId });
+      if (!isTauri()) return { ...NO_PICTURES };
+      return invokeTauri<PickedPictures>('picture_dialog', { docId });
     },
-    picturesFromDrop: async (docId: DocId, dropId: number) => {
-      if (!isTauri()) return { ...EMPTY_PUT };
-      return invokeTauri<PicPutResult>('pictures_from_drop', { docId, dropId });
+    picturesFromDrop: async (dropId: number) => {
+      if (!isTauri()) return { ...NO_PICTURES };
+      return invokeTauri<PickedPictures>('pictures_from_drop', { dropId });
     },
+    // 날바이트는 ArrayBuffer로 온다. 웹뷰가 그 길을 막으면 Tauri가 숫자 배열로 준다.
+    pictureRead: async (pick: number, index: number, head: number | null) =>
+      new Uint8Array(await invokeTauri<ArrayBuffer | number[]>('picture_read', { pick, index, head })),
+    picturesDone: (pick: number) => invokeTauri<void>('pictures_done', { pick }),
     saveAsDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
       return invokeTauri<DocSummary | null>('save_as_dialog', { docId });

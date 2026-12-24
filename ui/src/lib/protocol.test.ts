@@ -38,7 +38,7 @@ import {
   isPagesInfo,
   isPagePictures,
   isPicInfo,
-  isPicPutResult,
+  isPickedPictures,
   isSaveState,
   isSelection,
   isTextPos,
@@ -65,7 +65,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['edit_cmds', (v) => Array.isArray(v) && v.length === 47 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
-  ['pic_put_result', isPicPutResult],
+  ['picked_pictures', isPickedPictures],
   ['doc_tables', isDocTables],
   ['find_result', isFindResult],
   ['find_rects', isFindRects],
@@ -444,13 +444,11 @@ describe('메모와 링크 계약', () => {
 describe('그림 계약', () => {
   const find = (n: string) => files[Object.keys(files).find((p) => p.endsWith(`/${n}`)) as string] as any;
   const pagePicturesJson = find('page_pictures.json');
-  const picPutResultJson = find('pic_put_result.json');
   const editResultJson = find('edit_result.json');
   const R = { section: 0, para: 3, cell: [], control: 0 };
 
   test('picture contract files pass guards', () => {
     expect(isPagePictures(pagePicturesJson)).toBe(true);
-    expect(isPicPutResult(picPutResultJson)).toBe(true);
     expect(isPicInfo(find('pic_info.json'))).toBe(true);
     expect(isEditCmd({ kind: 'SetPicture', target: R, width: null, height: null, natural: false, dx: 0, dy: 0 })).toBe(false); // placement 없음
     expect(isEditCmd({ kind: 'SetPicture', target: R, width: null, height: null, natural: false, dx: 0, dy: -1500, placement: null })).toBe(true);
@@ -477,9 +475,9 @@ describe('그림 계약', () => {
     expect(isPagePictures(withItem({ ...item, over: [[1, 2, 3]] }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, over: undefined }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, extra: 1 }))).toBe(false);
-    expect(isPicPutResult({ put: [], failed: [{ name: 'a.webp', code: 'NOPE' }] })).toBe(false);
-    expect(isPicPutResult({ put: [], failed: [{ name: 'a.webp', code: 'PICTURE_FORMAT' }] })).toBe(true);
-    expect(isPicPutResult({ put: [] })).toBe(false);
+    expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: -1 }] })).toBe(false);
+    expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: 1, path: '/x/a.webp' }] })).toBe(false);
+    expect(isPickedPictures({ pick: 0, files: [] })).toBe(true);
     expect(isPicInfo({ name: 'a', format: 'webp', widthPx: 1, heightPx: 1, bytes: 1 })).toBe(false);
   });
 
@@ -491,8 +489,8 @@ describe('그림 계약', () => {
     const b = new FakeBackend();
     await expect(b.picPut('d1', new Uint8Array([1]))).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
     await expect(b.docPictures('d1', [0])).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
-    await expect(b.pictureDialog('d1')).resolves.toEqual({ put: [], failed: [] });
-    await expect(b.picturesFromDrop('d1', 1)).resolves.toEqual({ put: [], failed: [] });
+    await expect(b.pictureDialog('d1')).resolves.toEqual({ pick: 0, files: [] });
+    await expect(b.picturesFromDrop(1)).resolves.toEqual({ pick: 0, files: [] });
   });
 });
 
@@ -530,8 +528,8 @@ describe('그림 백엔드 호출', () => {
   test('브라우저의 pictureDialog·picturesFromDrop은 빈 결과', async () => {
     const sent = stub();
     const b = createBackend();
-    await expect(b.pictureDialog('d1')).resolves.toEqual({ put: [], failed: [] });
-    await expect(b.picturesFromDrop('d1', 1)).resolves.toEqual({ put: [], failed: [] });
+    await expect(b.pictureDialog('d1')).resolves.toEqual({ pick: 0, files: [] });
+    await expect(b.picturesFromDrop(1)).resolves.toEqual({ pick: 0, files: [] });
     expect(sent).toHaveLength(0);
   });
 });

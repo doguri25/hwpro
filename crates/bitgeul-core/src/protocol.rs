@@ -1209,6 +1209,9 @@ pub struct CatalogArgs {
 
 /// 그림 하나의 최대 바이트(20MB).
 pub const PICTURE_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// 앱이 화면에 읽어 줄 그림 파일의 최대 바이트(100MB). 화면이 PNG·JPEG로 바꾸면 작아질 수 있는 형식(TIFF, HEIC 등) 때문에 넣는
+/// 한도(`PICTURE_MAX_BYTES`)보다 크다.
+pub const PICTURE_SOURCE_MAX_BYTES: u64 = 100 * 1024 * 1024;
 /// 그림 한 변의 최대 픽셀.
 pub const PICTURE_MAX_SIDE_PX: u32 = 30_000;
 /// 그림 표가 되돌리기 기록 밖에서 남겨 두는 가장 최근 올린 그림 수.
@@ -1494,20 +1497,21 @@ pub struct DocTables {
     pub pages: Vec<PageTables>,
 }
 
-/// 올리지 못한 그림 하나. `name`은 파일 이름(경로 아님).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 앱의 파일 고르기·끌어 놓기로 받은 그림 묶음(`picture_dialog`, `pictures_from_drop`). 경로는 앱이 들고 있고 화면은 묶음 번호와
+/// 순번으로 바이트를 하나씩 받는다(`picture_read`). 비었으면 `pick`은 0이다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PicPutFailure {
-    pub name: String,
-    pub code: ErrorCode,
+pub struct PickedPictures {
+    pub pick: u64,
+    pub files: Vec<PickedFile>,
 }
 
-/// 파일 고르기·끌어 놓기로 올린 결과.
+/// 묶음의 파일 하나. `name`은 파일 이름(경로 아님), `bytes`는 받을 때의 크기.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PicPutResult {
-    pub put: Vec<PicInfo>,
-    pub failed: Vec<PicPutFailure>,
+pub struct PickedFile {
+    pub name: String,
+    pub bytes: u64,
 }
 
 /// 찾은 곳 목록의 상한. 넘으면 `truncated`이고 `total`은 실제 수.

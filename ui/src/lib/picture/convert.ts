@@ -2,6 +2,7 @@
 // 지금 길로 넣는다. 회전 정보(EXIF)가 있는 JPEG도 바로 세워 다시 만든다.
 import { PICTURE_MAX_BYTES } from '../protocol';
 import { blobBytes } from './bytes';
+import type { PictureFile } from './files';
 
 export const PICTURE_UNOPENABLE_TEXT = '이 컴퓨터에서 열 수 없는 형식입니다. PNG나 JPG로 바꿔 주세요.';
 
@@ -41,13 +42,14 @@ export function needsConvert(b: Uint8Array): boolean {
 /** 바꾸기. 풀지 못하면 null. */
 export type Convert = (file: Blob) => Promise<Blob | null>;
 
-export async function preparePicture(file: File, convert: Convert = browserConvert, onConvert?: () => void): Promise<{ blob: Blob } | { error: string }> {
+/** 넣을 수 있게 바꾼다. 그대로 넣을 수 있는 것이면 `blob`이 null이다(올릴 차례에 읽는다). */
+export async function preparePicture(file: PictureFile, convert: Convert = browserConvert, onConvert?: () => void): Promise<{ blob: Blob | null } | { error: string }> {
   // 머리(EXIF 포함)만 읽고 가린다.
-  const head = await blobBytes(file.slice(0, 256 * 1024));
-  if (!needsConvert(head)) return { blob: file };
+  if (!needsConvert(await file.head())) return { blob: null };
   onConvert?.();
+  const source = await file.read();
   try {
-    const blob = await convert(file);
+    const blob = await convert(source);
     return blob ? { blob } : { error: PICTURE_UNOPENABLE_TEXT };
   } catch {
     return { error: PICTURE_UNOPENABLE_TEXT };

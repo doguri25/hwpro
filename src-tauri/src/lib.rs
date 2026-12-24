@@ -122,6 +122,8 @@ pub fn run() {
             pdf_place::pdf_save_dialog,
             pictures::picture_dialog,
             pictures::pictures_from_drop,
+            pictures::picture_read,
+            pictures::pictures_done,
             exit::exit_busy,
             exit::exit_cancelled,
             exit::exit_confirmed,
@@ -136,7 +138,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(Arc::new(make_core(app)?));
             app.manage(Arc::new(ExitGate::default()));
-            app.manage(Arc::new(pictures::DropStore::default()));
+            app.manage(Arc::new(pictures::PickStore::default()));
             // 시작 인자로 온 문서. 화면이 아직 없어도 `DocManager`에 들어가고, 화면이 `doc_list`로 가져간다.
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -158,7 +160,7 @@ pub fn run() {
                 if let Some(core) = window.try_state::<Arc<Core>>() {
                     open::open_paths(window.app_handle(), &core, docs);
                 }
-                if let Some(store) = window.try_state::<Arc<pictures::DropStore>>() {
+                if let Some(store) = window.try_state::<Arc<pictures::PickStore>>() {
                     let at = position.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
                     pictures::announce_pictures(window.app_handle(), &store, pics, at.x, at.y);
                 }

@@ -1,11 +1,9 @@
 // 그림 넣기·고르기에 쓰는 화면 글귀 표(계획서 "글귀" 표 그대로). 핵심부 문구는 CmdError.message가 같은 글을 준다.
 // 맥락 도구의 항목 글귀(`글자처럼` 따위)도 여기 한 곳에 두고 picture/pictureTools.ts가 가져다 쓴다.
-import type { ErrorCode } from '../protocol';
 import { FORMAT_TEXT } from '../format/formatText';
 
 export const PICTURE_FORMAT_TEXT = '이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.';
 export const PICTURE_TOO_LARGE_TEXT = '그림이 너무 큽니다. 20MB까지 넣을 수 있습니다.';
-export const PICTURE_UNRENDERABLE_TEXT = '이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.';
 export const PICTURE_CONVERTING_TEXT = '사진을 바꾸는 중입니다…';
 export const PICTURE_CONVERTED_TEXT = '사진을 넣었습니다.';
 export const PICTURE_SLOW_TEXT = '사진을 30초 안에 바꾸지 못해 넣지 않았습니다.';
@@ -54,18 +52,4 @@ export function unknownCommandText(name: string): string {
 /** 여러 개 가운데 일부만 들어갔을 때의 앞 문장. */
 export function partialText(inserted: number, failed: number): string {
   return `그림 ${inserted}개를 넣었습니다. ${failed}개는 넣지 못했습니다.`;
-}
-
-/** 화면이 미리 거를 때 쓰는 오류 코드별 글(핵심부가 준 문구가 있으면 그것이 먼저다). */
-export function pictureErrorText(code: ErrorCode): string | null {
-  switch (code) {
-    case 'PICTURE_FORMAT':
-      return PICTURE_FORMAT_TEXT;
-    case 'PICTURE_TOO_LARGE':
-      return PICTURE_TOO_LARGE_TEXT;
-    case 'PICTURE_UNRENDERABLE':
-      return PICTURE_UNRENDERABLE_TEXT;
-    default:
-      return null;
-  }
 }

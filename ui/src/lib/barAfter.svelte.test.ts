@@ -11,13 +11,13 @@ vi.mock('./picture/convert', async (original) => {
   const real = await original<typeof import('./picture/convert')>();
   return {
     ...real,
-    preparePicture: async (file: File, _convert?: unknown, onConvert?: () => void) => {
+    preparePicture: async (_file: unknown, _convert?: unknown, onConvert?: () => void) => {
       photo.converted++;
       if (photo.gate) {
         onConvert?.();
         await photo.gate;
       }
-      return { blob: file };
+      return { blob: null };
     },
   };
 });

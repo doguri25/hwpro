@@ -11,8 +11,8 @@ export function isPictureCandidate(name: string, type: string): boolean {
 }
 
 /** 올리기에 너무 큰가(읽기 전에 거른다). */
-export function tooLarge(blob: Blob): boolean {
-  return blob.size > PICTURE_MAX_BYTES;
+export function tooLarge(bytes: number): boolean {
+  return bytes > PICTURE_MAX_BYTES;
 }
 
 export async function blobBytes(blob: Blob): Promise<Uint8Array> {

@@ -17,7 +17,7 @@ describe('bytes', () => {
   });
 
   test('tooLarge by size', () => {
-    expect(tooLarge({ size: PICTURE_MAX_BYTES } as Blob)).toBe(false);
-    expect(tooLarge({ size: PICTURE_MAX_BYTES + 1 } as Blob)).toBe(true);
+    expect(tooLarge(PICTURE_MAX_BYTES)).toBe(false);
+    expect(tooLarge(PICTURE_MAX_BYTES + 1)).toBe(true);
   });
 });

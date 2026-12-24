@@ -6,7 +6,8 @@ import { prepareFiles, uploader, type PictureEditor, type Prepared, type Upload 
 import {
   PICTURE_CLOSED_TEXT, PICTURE_CONVERTED_TEXT, PICTURE_CONVERTING_TEXT, PICTURE_MOVED_TEXT, PICTURE_QUIT_TEXT, quitPartialText,
 } from './pictureText';
-import { fromPut, insertAndSelect, type PictureSource } from './pictureRoutes';
+import { ofFile } from './files';
+import { insertAndSelect, type PictureSource } from './pictureRoutes';
 
 export interface InsertHost {
   /** `done`: 잘된 말(숨은 화면은 하지 않는다). */
@@ -35,6 +36,8 @@ export function insertLate(
 ): Promise<void> {
   // 바꾸기에 넘긴 뒤에는 놓는다: 걸어 둔 것이 늦게 풀려도 파일이 남지 않게.
   let src: PictureSource | null = from;
+  // 앱이 들고 있는 묶음은 다 쓰면 놓는다.
+  const release = Array.isArray(from) ? undefined : from.done;
   // 넣는 동안 손을 댔으면 그림을 고르지 않고 커서도 옮기지 않는다.
   let touched = false;
   const touch = () => (touched = true);
@@ -70,7 +73,7 @@ export function insertLate(
     const taken = src!;
     src = null;
     if (!kept) return null;
-    return Array.isArray(taken) ? prepareFiles(taken, converting, stopped) : Promise.resolve(fromPut(taken));
+    return prepareFiles(Array.isArray(taken) ? taken.map(ofFile) : taken.files, converting, stopped);
   }).finally(quiet);
 
   // 끝내거나 닫으면 풀린다. 마치면 걸어 둔 것을 떼어야 파일이 기억에 남지 않는다.
@@ -82,8 +85,8 @@ export function insertLate(
   });
   // 그만두기 때문에 남은 사진을 올리지 않았다.
   let cut = false;
-  const upload: Upload = async (blob) => {
-    const info = stopped() ? null : await Promise.race([uploader(backend, docId)(blob), halted]);
+  const upload: Upload = async (item) => {
+    const info = stopped() ? null : await Promise.race([uploader(backend, docId)(item), halted]);
     cut ||= !info && quit.aborted;
     return info;
   };
@@ -137,6 +140,7 @@ export function insertLate(
       over.abort();
       leave();
       kept?.release();
+      release?.();
       for (const e of events) window.removeEventListener(e, touch, true);
     });
   lines.set(ed, done);

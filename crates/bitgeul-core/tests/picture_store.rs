@@ -8,8 +8,9 @@ use base64::Engine as _;
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::picture_store::sniff;
 use bitgeul_core::engine::DocEngine;
+use bitgeul_core::fsio::read_picture;
 use bitgeul_core::protocol::{
-    EditCmd, ErrorCode, PicFormat, PicInfo, Placement, TextPos, PICTURE_MAX_BYTES, PICTURE_STORE_SPARE,
+    EditCmd, ErrorCode, PicFormat, PicInfo, Placement, TextPos, PICTURE_MAX_BYTES, PICTURE_SOURCE_MAX_BYTES, PICTURE_STORE_SPARE,
 };
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
@@ -134,25 +135,30 @@ fn view_only_put_is_not_editable() {
 }
 
 #[test]
-fn put_by_bytes_and_path() {
+fn put_by_bytes_and_read_by_path() {
     let m = DocManager::new();
     let id = open(&m);
     let info = m.put_picture_bytes(&id, png_bytes(640, 480)).unwrap();
     assert_eq!((info.width_px, info.height_px), (640, 480));
     let dir = tempfile::tempdir().unwrap();
-    // 확장자가 jpg인 PNG 내용 → PNG로 받는다.
+    // 확장자가 jpg인 PNG 내용 → PNG로 받는다. WebP는 핵심부가 받지 않는다(화면이 바꿔 올린다).
     let p = dir.path().join("x.jpg");
     std::fs::write(&p, png_bytes(5, 6)).unwrap();
-    assert_eq!(m.put_picture_path(&id, &p).unwrap().format, PicFormat::Png);
-    // 확장자가 jpg인 WebP → 거절
-    let w = dir.path().join("w.jpg");
-    std::fs::write(&w, webp_header_bytes()).unwrap();
-    assert_eq!(m.put_picture_path(&id, &w).unwrap_err(), ErrorCode::PictureFormat);
-    assert_eq!(m.put_picture_path(&id, dir.path()).unwrap_err(), ErrorCode::UnsupportedFormat);
-    assert_eq!(m.put_picture_path(&id, &dir.path().join("none.png")).unwrap_err(), ErrorCode::NotFound);
-    let big = dir.path().join("big.png");
-    std::fs::write(&big, vec![0u8; PICTURE_MAX_BYTES + 1]).unwrap();
-    assert_eq!(m.put_picture_path(&id, &big).unwrap_err(), ErrorCode::PictureTooLarge);
+    assert_eq!(m.put_picture_bytes(&id, read_picture(&p, None).unwrap()).unwrap().format, PicFormat::Png);
+    assert_eq!(m.put_picture_bytes(&id, webp_header_bytes()).unwrap_err(), ErrorCode::PictureFormat);
+    // 머리만 읽기: 파일보다 길게 물으면 파일만큼.
+    assert_eq!(read_picture(&p, Some(8)).unwrap(), png_bytes(5, 6)[..8]);
+    assert_eq!(read_picture(&p, Some(u64::MAX)).unwrap(), png_bytes(5, 6));
+    assert_eq!(read_picture(dir.path(), None).unwrap_err(), ErrorCode::UnsupportedFormat);
+    assert_eq!(read_picture(&dir.path().join("none.png"), None).unwrap_err(), ErrorCode::NotFound);
+    // 넣는 한도는 넘어도 바꾸면 작아질 수 있어 읽어 준다. 읽는 한도를 넘으면 머리도 읽지 않는다.
+    let big = std::fs::File::create(dir.path().join("big.tif")).unwrap();
+    big.set_len(PICTURE_MAX_BYTES as u64 + 1).unwrap();
+    assert_eq!(read_picture(&dir.path().join("big.tif"), None).unwrap().len(), PICTURE_MAX_BYTES + 1);
+    big.set_len(PICTURE_SOURCE_MAX_BYTES + 1).unwrap();
+    for head in [None, Some(16)] {
+        assert_eq!(read_picture(&dir.path().join("big.tif"), head).unwrap_err(), ErrorCode::PictureTooLarge);
+    }
 }
 
 #[test]

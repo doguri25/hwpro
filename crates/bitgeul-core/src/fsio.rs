@@ -4,7 +4,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::protocol::{ErrorCode, PICTURE_MAX_BYTES};
+use crate::protocol::{ErrorCode, PICTURE_SOURCE_MAX_BYTES};
 
 /// 여는 파일 크기 한도.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -93,10 +93,10 @@ pub fn read_document(path: &Path) -> Result<FileRead, ErrorCode> {
     Ok(FileRead { bytes, canonical, identity, name })
 }
 
-/// 그림 파일을 읽는다(M3c, Tauri 끌어 놓기·파일 고르기 전용). `read_document`와 같은 길(정규화, 보통 파일,
-/// 연 손잡이에서 다시 크기 확인)에 한도만 `PICTURE_MAX_BYTES`. 20MB를 넘으면 `PictureTooLarge`.
-pub fn read_picture(path: &Path) -> Result<Vec<u8>, ErrorCode> {
-    let max = PICTURE_MAX_BYTES as u64;
+/// 그림 파일을 읽는다(M3c, Tauri 끌어 놓기·파일 고르기 전용). `head`가 있으면 앞의 그만큼만 읽는다. `read_document`와 같은 길
+/// (정규화, 보통 파일, 연 손잡이에서 다시 크기 확인)에 한도만 `PICTURE_SOURCE_MAX_BYTES`. 넘으면 `PictureTooLarge`.
+pub fn read_picture(path: &Path, head: Option<u64>) -> Result<Vec<u8>, ErrorCode> {
+    let max = PICTURE_SOURCE_MAX_BYTES;
     let canonical = std::fs::canonicalize(path).map_err(|e| io_code(&e))?;
     let too_big = |meta: &Metadata| -> Result<(), ErrorCode> {
         if !meta.is_file() {
@@ -111,8 +111,9 @@ pub fn read_picture(path: &Path) -> Result<Vec<u8>, ErrorCode> {
     let file = File::open(&canonical).map_err(|e| io_code(&e))?;
     let meta = file.metadata().map_err(|e| io_code(&e))?;
     too_big(&meta)?;
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(max + 1).read_to_end(&mut bytes).map_err(|e| io_code(&e))?;
+    let want = head.unwrap_or(max + 1).min(max + 1);
+    let mut bytes = Vec::with_capacity(meta.len().min(want) as usize);
+    file.take(want).read_to_end(&mut bytes).map_err(|e| io_code(&e))?;
     if bytes.len() as u64 > max {
         return Err(ErrorCode::PictureTooLarge);
     }

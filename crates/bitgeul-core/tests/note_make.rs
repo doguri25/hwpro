@@ -9,8 +9,8 @@ use std::io::Cursor;
 
 use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::{DocEngine, EngineError};
-use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, EditResult, ErrorCode, Motion, NoNote, TextPos};
-use bitgeul_core::testkit::{edit_fixture, lock_paras, zone_fixture, EditFixture, ZoneSpot};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, EditResult, ErrorCode, Motion, NoNote, Placement, TextPos};
+use bitgeul_core::testkit::{edit_fixture, lock_paras, png_bytes, zone_fixture, EditFixture, ZoneSpot};
 use rhwp::model::control::Control;
 use rhwp::model::footnote::{FootnoteNumbering, FootnoteShape};
 use rhwp::model::paragraph::Paragraph;
@@ -654,5 +654,40 @@ fn other_edits_right_behind_a_number() {
             }
             assert_eq!(save(&mut e), o, "{what}");
         }
+    }
+}
+
+/// 각주 둘인 문단의 앞에 그림을 넣으면 두 각주의 순번이 함께 밀린다. 둘째 각주에 이어 친 글은 둘째 각주에만 들어간다.
+#[test]
+fn typing_goes_on_in_the_second_note_behind_a_new_picture() {
+    for hwpx in FORMATS {
+        let what = format!("hwpx={hwpx}");
+        let o = three(hwpx);
+        let mut e = open(&o);
+        // 문단 4의 각주(글자 2) 뒤에 각주를 하나 더 만든다. 커서는 그 각주 안에 있다.
+        let r = run(&mut e, make(body(4, 4)));
+        let second = r.caret.pos.cell[0].control;
+        let r = run(&mut e, insert(r.caret.pos, "둘째"));
+        let end = r.caret.pos.offset;
+
+        let name = e.put_picture(png_bytes(64, 48)).expect("올리기").name;
+        let picture = EditCmd::InsertPicture { at: body(4, 0), name, width: None, height: None, placement: Placement::Inline };
+        let put = run(&mut e, picture).picture.expect("그림");
+        assert!(put.control < second, "{what}: 그림이 각주 앞에 선다");
+        let r = run(&mut e, insert(in_note(&body(4, 0), second + 1, end), " 이어"));
+        assert_eq!((r.caret.pos.cell[0].control, r.caret.pos.offset), (second + 1, end + 3), "{what}");
+        let want = [(1, "앞 각주"), (2, "가운데 각주"), (3, "둘째 이어"), (4, "뒤 각주")];
+        assert_eq!(list(&e), named(&want), "{what}");
+        round_trip(&mut e, &what);
+
+        for _ in 0..4 {
+            undo(&mut e);
+        }
+        assert_eq!(save(&mut e), o, "{what}: 되돌리면 처음 바이트");
+        for _ in 0..4 {
+            redo(&mut e);
+        }
+        assert_eq!(list(&e), named(&want), "{what}: 다시 하기");
+        round_trip(&mut e, &format!("{what}: 다시 하기"));
     }
 }

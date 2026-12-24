@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
-import { ERROR_CODES } from '../protocol';
-import { HANDLE_IDS, handleLabel, partialText, pictureErrorText, TOOL_ITEM_TEXT, unknownCommandText } from './pictureText';
+import { HANDLE_IDS, handleLabel, partialText, PICTURE_FORMAT_TEXT, PICTURE_TOO_LARGE_TEXT, TOOL_ITEM_TEXT, unknownCommandText } from './pictureText';
 import { pictureTools } from './pictureTools';
 
 describe('pictureText', () => {
@@ -17,12 +16,11 @@ describe('pictureText', () => {
   test('picture error texts equal the fake core messages', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const id = fake.addEditable('a.hwp', ['가']).docId;
-    for (const code of ['PICTURE_FORMAT', 'PICTURE_TOO_LARGE', 'PICTURE_UNRENDERABLE'] as const) {
+    for (const [code, text] of [['PICTURE_FORMAT', PICTURE_FORMAT_TEXT], ['PICTURE_TOO_LARGE', PICTURE_TOO_LARGE_TEXT]] as const) {
       fake.failNextPicture(code);
       const r = await fake.docEdit(id, [{ kind: 'InsertPicture', at: { section: 0, para: 0, offset: 0, cell: [] }, name: 'x', width: null, height: null, placement: 'inline' }]).catch((e: Error) => e);
-      expect((r as Error).message).toBe(pictureErrorText(code));
+      expect((r as Error).message).toBe(text);
     }
-    expect(pictureErrorText(ERROR_CODES[0])).toBeNull();
   });
 
   test('tool item texts equal pictureTools labels', () => {

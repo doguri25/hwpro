@@ -97,7 +97,7 @@ import type {
   PicFormat,
   PicInfo,
   PicItem,
-  PicPutResult,
+  PickedPictures,
   PicRef,
   Placement,
   SaveState,
@@ -541,6 +541,7 @@ function wordEdge(text: string, offset: number, right: boolean, stops: number[])
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const MESSAGES = {
+  NOT_FOUND: '파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.',
   UNKNOWN_DOC: '이미 닫힌 문서입니다.',
   NOT_READY: '문서를 아직 여는 중입니다.',
   PAGE_OUT_OF_RANGE: '없는 쪽입니다.',
@@ -3844,14 +3845,34 @@ export class FakeBackend implements AppBackend {
     };
   }
 
-  async pictureDialog(docId: DocId): Promise<PicPutResult> {
-    this.record('picture_dialog', { docId });
-    return { put: [], failed: [] };
+  /** 앱의 고르기 창이나 끌어 놓기로 받은 셈 치는 파일들(시험 손잡이). 비었으면 취소한 것이다. */
+  pickedFiles: { name: string; bytes: Uint8Array }[] = [];
+  private picks = 0;
+
+  private picked(): PickedPictures {
+    if (this.pickedFiles.length === 0) return { pick: 0, files: [] };
+    return { pick: ++this.picks, files: this.pickedFiles.map((f) => ({ name: f.name, bytes: f.bytes.length })) };
   }
 
-  async picturesFromDrop(docId: DocId, dropId: number): Promise<PicPutResult> {
-    this.record('pictures_from_drop', { docId, dropId });
-    return { put: [], failed: [] };
+  async pictureDialog(docId: DocId): Promise<PickedPictures> {
+    this.record('picture_dialog', { docId });
+    return this.picked();
+  }
+
+  async picturesFromDrop(dropId: number): Promise<PickedPictures> {
+    this.record('pictures_from_drop', { dropId });
+    return this.picked();
+  }
+
+  async pictureRead(pick: number, index: number, head: number | null): Promise<Uint8Array> {
+    this.record('picture_read', { pick, index, head });
+    const f = this.pickedFiles[index];
+    if (!f) throw fail('NOT_FOUND');
+    return f.bytes.slice(0, head ?? undefined);
+  }
+
+  async picturesDone(pick: number): Promise<void> {
+    this.record('pictures_done', { pick });
   }
 
   /** 다음 `saveAsDialog` 하나를 이 코드로 실패시킨다(시험 손잡이). */

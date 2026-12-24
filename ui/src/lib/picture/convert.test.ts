@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ofFile } from './files';
 import { jpegOrientation, needsConvert, preparePicture, PICTURE_UNOPENABLE_TEXT } from './convert';
 
 const bytes = (...parts: (number[] | string)[]) =>
   new Uint8Array(parts.flatMap((p) => (typeof p === 'string' ? [...p].map((c) => c.charCodeAt(0)) : p)));
 const jpeg = (orientation: number) =>
   bytes([0xff, 0xd8, 0xff, 0xe1, 0, 34], 'Exif', [0, 0], 'MM', [0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0], [0xff, 0xd9]);
-const file = (b: Uint8Array, name = 'a') => new File([b as BlobPart], name);
+const file = (b: Uint8Array, name = 'a') => ofFile(new File([b as BlobPart], name));
 
 describe('사진 형식 넓히기', () => {
   it('EXIF 회전을 읽는다', () => {
@@ -29,7 +30,7 @@ describe('사진 형식 넓히기', () => {
     const out = new Blob(['x'], { type: 'image/png' });
     const convert = vi.fn(async () => out);
     const png = file(bytes([0x89], 'PNG'));
-    expect(await preparePicture(png, convert)).toEqual({ blob: png });
+    expect(await preparePicture(png, convert)).toEqual({ blob: null });
     expect(convert).not.toHaveBeenCalled();
     const webp = file(bytes('RIFF', [0, 0, 0, 0], 'WEBP'));
     expect(await preparePicture(webp, convert)).toEqual({ blob: out });

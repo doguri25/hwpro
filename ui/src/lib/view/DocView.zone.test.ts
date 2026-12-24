@@ -551,8 +551,8 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0
 /** 그림을 그 쪽의 점에 끌어 놓는다. */
 async function drop(h: Awaited<ReturnType<typeof setup>>, x: number, y: number, page: number): Promise<void> {
   const p = document.querySelectorAll<HTMLElement>('.slot')[page];
-  const src = { put: [await h.fake.picPut(h.id, PNG)], failed: [] };
-  await h.view.dropAt(parseFloat(p.style.left) + x, parseFloat(p.style.top) - h.scroller.scrollTop + y, src);
+  const file = new File([PNG], '그림.png', { type: 'image/png' });
+  await h.view.dropAt(parseFloat(p.style.left) + x, parseFloat(p.style.top) - h.scroller.scrollTop + y, [file]);
   await h.settle();
 }
 /** 본문 그림이 달린 문단들. */
