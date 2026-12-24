@@ -149,8 +149,9 @@ impl DocEngine {
             let len = p.text.chars().count() as u32;
             let s = if k == first { start.offset } else { 0 };
             let e = if k == last { end.offset.min(len) } else { len };
+            // 문단의 글 끝까지 골랐으면 그 끝에 달린 것(각주 번호 따위)도 고른 것이다. 다음 문단의 맨 앞까지만 고른 것은 그 문단의 것이 아니다.
             for (c, i) in p.controls.iter().zip(edit::positions_of(p)) {
-                if i as u32 >= s && (k < last || (i as u32) < e) {
+                if i as u32 >= s && (e == len || (i as u32) < e) {
                     drop_one(&mut dropped, c);
                 }
             }

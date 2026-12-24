@@ -612,6 +612,36 @@ fn objects_are_left_and_counted() {
     }
 }
 
+/// 문단 끝까지 고르면 그 끝에 달린 각주도 센다. 그 앞에서 멈추거나 다음 문단의 맨 앞까지만 고르면 세지 않는다.
+#[test]
+fn a_note_at_the_very_end_is_counted() {
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let mut e = open(&doc(hwpx));
+        let note = |at| EditCmd::MakeNote { at, after: None };
+        for at in [body(1, 7), body(3, 7), body(2, 0)] {
+            apply(&mut e, &[note(at)], &what);
+        }
+        let o = save(&mut e);
+        let mut e = open(&o);
+        let one = Dropped { notes: 1, ..Dropped::default() };
+        for (from, to, want) in [
+            (body(1, 0), body(1, 7), one),
+            (body(1, 2), body(1, 7), one),
+            (body(1, 0), body(1, 6), Dropped::default()),
+            (body(1, 0), body(2, 0), one),
+            (body(2, 0), body(3, 7), Dropped { notes: 2, ..one }),
+            (body(2, 0), body(3, 6), one),
+        ] {
+            let (rich, t, dropped) = copy(&mut e, &from, &to);
+            assert_eq!(dropped, want, "{what} {from:?} {to:?}");
+            assert!(!t.contains(|c: char| c.is_control() && c != '\n'), "{what}: {t:?}");
+            apply(&mut e, &[paste(&body(4, 5), &rich)], &what);
+            saved_and_undone(&mut e, &o, &what);
+        }
+    }
+}
+
 // ---- 다른 문서로 ----
 
 /// 다른 문서에 붙이면 모양의 값이 같고, 그 문서에 없는 것만 빼고 이름을 댄다. 옮기지 않은 문단 모양은 뺐다고 하지 않는다.
