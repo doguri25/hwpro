@@ -4,6 +4,7 @@
 //   E2: { id: 'model', title: '음성 모델', component: ModelSection } (넣음)
 //   R3b: { id: 'words', title: '녹음 낱말', component: WordsSection } (넣음)
 //   U3: { id: 'update', title: '업데이트', component: UpdateSection } (넣음)
+//   { id: 'storage', title: '이 컴퓨터에 두는 것', component: StorageSection } (넣음)
 //   L1: { id: 'licenses', title: '쓴 꾸러미와 허가서', component: LicensesSection } (넣음)
 // 구역 컴포넌트는 props 없이 그려진다(필요한 것은 스스로 `backend`에서 읽는다). 경로는 보이지 않는다(이름·크기만).
 import type { Component } from 'svelte';
@@ -17,6 +18,8 @@ import { MODEL_TEXT } from './modelText';
 import { KEY_TEXT } from './keyText';
 import UpdateSection from './UpdateSection.svelte';
 import { UPDATE_TEXT } from '../update/updateText';
+import StorageSection from './StorageSection.svelte';
+import { STORAGE_TEXT } from './storageText';
 import WipeSection from './WipeSection.svelte';
 import LicensesSection from './LicensesSection.svelte';
 import { LICENSES_TEXT } from './licensesText';
@@ -36,6 +39,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'model', title: MODEL_TEXT.title, component: ModelSection },
   { id: 'words', title: WORDS_TEXT.title, component: WordsSection },
   { id: 'update', title: UPDATE_TEXT.title, component: UpdateSection },
+  { id: 'storage', title: STORAGE_TEXT.title, component: StorageSection },
   { id: 'wipe', title: WIPE_TEXT.title, component: WipeSection },
   { id: 'licenses', title: LICENSES_TEXT.title, component: LicensesSection },
 ];

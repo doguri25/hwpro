@@ -78,6 +78,17 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
   return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
 }
 
+/** `data_open`의 답. 거짓이면 아직 데이터 폴더가 없다. */
+export interface DataOpened {
+  opened: boolean;
+}
+
+export function isDataOpened(v: unknown): v is DataOpened {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  return Object.keys(o).join() === 'opened' && typeof o.opened === 'boolean';
+}
+
 /** 최근 문서 한 줄. 경로는 오지 않는다. `openedAt`은 유닉스 밀리초. */
 export interface RecentDoc {
   id: number;

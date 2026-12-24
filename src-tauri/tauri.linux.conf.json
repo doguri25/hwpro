@@ -8,7 +8,8 @@
           "fonts-noto-cjk"
         ],
         "depends": [
-          "libasound2"
+          "libasound2",
+          "xdg-utils"
         ],
         "files": {
           "/usr/share/mime/packages/bitgeul.xml": "linux/bitgeul-mime.xml"

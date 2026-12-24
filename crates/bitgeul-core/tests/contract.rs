@@ -733,6 +733,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("recent_list.json", j(&RecentList { enabled: true, items: vec![RecentDoc { id: 3, name: "보고.hwpx".into(), opened_at: 1_700_000_000_000 }], hidden: 1 })),
         ("session_restore.json", j(&SessionRestore { tabs: vec![RestoredTab { doc: ready(), page: 2 }], active: Some("d1".into()), waiting: 1 })),
         ("outside.json", j(&[OutsideReport::Same, OutsideReport::Changed { mark: 7 }, OutsideReport::Edited { mark: 7 }, OutsideReport::Busy, OutsideReport::Unread { error: CmdError::new(ErrorCode::NotFound) }])),
+        ("data_opened.json", j(&bitgeul_core::desktop::DataOpened { opened: true })),
         ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
         ("edit_cmds.json", j(&edit_cmds())),
         ("find_result.json", j(&find_result())),

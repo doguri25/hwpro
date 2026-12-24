@@ -53,6 +53,7 @@ import {
   type UpdateStatus,
   type ZoneInfo,
   type NewDocFormat,
+  type DataOpened,
 } from './protocol';
 
 export type { AppInfo } from './protocol';
@@ -107,6 +108,8 @@ export interface AppBackend extends Backend {
   wipePlan(): Promise<WipePlan>;
   /** 빛글 데이터를 지운다(`wipe_run`). 지금 지울 수 없으면 `WIPE_BLOCKED`. 문서 파일은 지우지 않는다. */
   wipeRun(): Promise<WipeDone>;
+  /** 앱 데이터 폴더를 파일 관리자로 연다(`data_open`). 폴더가 없으면 `opened: false`. 경로는 주고받지 않는다. */
+  dataOpen(): Promise<DataOpened>;
   // ---- 첫 바퀴 E2 음성 모델 (경로는 오지 않는다: 있음·크기·받은 바이트만) ----
   /** 음성 모델 상태(`model_status`). */
   modelStatus(): Promise<ModelStatus>;
@@ -512,6 +515,7 @@ export function createBackend(): AppBackend {
     // ---- 첫 바퀴 A3 모두 제거 ----
     wipePlan: () => call<WipePlan>('wipe_plan', {}),
     wipeRun: () => call<WipeDone>('wipe_run', {}),
+    dataOpen: () => call<DataOpened>('data_open', {}),
     // ---- 첫 바퀴 E2 음성 모델 ----
     modelStatus: () => call<ModelStatus>('model_status', {}),
     modelDownload: () => call<ModelStatus>('model_download', {}),

@@ -34,6 +34,13 @@ pub trait CmdRunner: Send + Sync {
     /// 0이 아닌 종료 코드는 오류가 아니라 `RunOut.code`로 돌려준다.
     fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode>;
 
+    /// 창을 띄우는 프로그램(파일 관리자 따위)을 부른다. 환경은 `run`과 같은 규칙. 출력은 받지 않는다(띄운 창이 쥐고 있어도 막히지
+    /// 않게). `limit` 안에 끝났으면 0인지가 답이고, 아직 돌고 있으면 띄운 것으로 보고 참(끄지 않는다).
+    fn launch(&self, prog: &str, args: &[&str], env_keep: &[&str], limit: Duration) -> Result<bool, ErrorCode> {
+        let _ = limit;
+        self.run(prog, args, env_keep).map(|o| o.ok())
+    }
+
     /// 비밀 하나를 `prog`의 **표준 입력으로만** 넘긴다(인자·환경 변수에 두지 않는다. 환경은 `run`과 같은 규칙).
     ///
     /// `prog`가 표준 출력의 첫 줄에 `ready`를 쓰면 `give`를 한 번 부르고 입력을 닫은 뒤 끝나기를 기다린다. 다른 말을 하거나
@@ -67,7 +74,8 @@ impl SystemRunner {
         }
         cmd.env("LANG", "C");
         for name in env_keep {
-            if *name == "PATH" || *name == "LANG" {
+            // `LANG`은 달라고 하면 부모 값을 넘긴다(창을 띄우는 프로그램이 한국어로 뜨게).
+            if *name == "PATH" {
                 continue;
             }
             if let Some(v) = std::env::var_os(name) {
@@ -119,6 +127,20 @@ impl CmdRunner for SystemRunner {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    fn launch(&self, prog: &str, args: &[&str], env_keep: &[&str], limit: Duration) -> Result<bool, ErrorCode> {
+        let mut cmd = Self::command(prog, args, env_keep);
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = cmd.spawn().map_err(not_started)?;
+        match wait_within(&mut child, limit) {
+            Some(status) => Ok(status.success()),
+            None => {
+                // 끝나면 거둔다(좀비를 남기지 않게).
+                std::thread::spawn(move || child.wait());
+                Ok(true)
+            }
+        }
     }
 
     fn hand(
@@ -247,6 +269,26 @@ mod tests {
         let echo = r.run("echo", &["$HOME;", "a|b"], &[]).unwrap();
         assert_eq!(echo.stdout, "$HOME; a|b\n");
         assert_eq!(r.run("bitgeul-no-such-program-xyz", &[], &[]), Err(ErrorCode::NotFound));
+    }
+
+    /// 띄우기: 끝난 것은 종료 코드를, 아직 도는 것은 띄운 것으로. 띄운 것은 끄지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn launch_does_not_wait_for_a_window_to_close() {
+        let limit = Duration::from_millis(300);
+        let launch = |script: &str| SystemRunner.launch("/bin/sh", &["-c", script], &["LANG"], limit);
+        assert_eq!(launch("exit 0"), Ok(true));
+        assert_eq!(launch("exit 3"), Ok(false));
+        assert_eq!(SystemRunner.launch("/no/such", &[], &[], limit), Err(ErrorCode::NotFound));
+        let tmp = tempfile::tempdir().unwrap();
+        let late = tmp.path().join("late");
+        let started = Instant::now();
+        assert_eq!(launch(&format!("sleep 1; echo x > {}", late.display())), Ok(true));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        while !late.exists() {
+            assert!(started.elapsed() < Duration::from_secs(20), "띄운 것을 껐다");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     // ---- 비밀 넘기기 ----

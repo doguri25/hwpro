@@ -87,6 +87,9 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// | `reopen.json` | 새 버전으로 다시 켠 뒤 열 문서 경로 `update/reopen.rs`(U2). 시작할 때 한 번 읽고 지운다 |
 /// | `recent.json` | 최근 문서 경로 `recent.rs` |
 /// | `settings.json` | 설정 파일 `update/settings.rs`(U2, 자동 업데이트 켬·끔) |
+/// | `WebKitCache` … `hsts-storage.sqlite` | 우분투의 웹뷰(Tauri가 웹뷰의 데이터·캐시 자리를 앱 데이터 폴더로 준다: tauri `manager/webview.rs`, wry `webkitgtk/web_context.rs`) |
+///
+/// 이 밖에 이름 뒤의 [`interrupted_write`](`fsio`가 쓰다 끊긴 임시 파일)도 같은 종류로 지운다.
 const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("history", WipeKind::History),
     ("untitled", WipeKind::Untitled),
@@ -94,6 +97,18 @@ const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("models", WipeKind::Models),
     ("cache", WipeKind::Cache),
     ("logs", WipeKind::Logs),
+    // 아래는 우분투의 웹뷰(WebKitGTK)가 같은 폴더에 두는 것. 화면이 쓰는 `localStorage`는 설정, 나머지 임시 저장은 임시 파일로 센다.
+    ("WebKitCache", WipeKind::Cache),
+    ("CacheStorage", WipeKind::Cache),
+    ("localstorage", WipeKind::Settings),
+    ("databases", WipeKind::Settings),
+    ("storage", WipeKind::Settings),
+    ("cookies", WipeKind::Settings),
+    ("mediakeys", WipeKind::Settings),
+    ("serviceworkers", WipeKind::Settings),
+    ("deviceidhashsalts", WipeKind::Settings),
+    ("itp", WipeKind::Settings),
+    ("hsts-storage.sqlite", WipeKind::Settings),
     ("words.json", WipeKind::Settings),
     ("reopen.json", WipeKind::Settings),
     ("recent.json", WipeKind::Settings),
@@ -320,6 +335,33 @@ pub(crate) fn dev_at(path: &Path) -> Option<u64> {
     dev_of(&fs::symlink_metadata(path).ok()?)
 }
 
+/// `name`이 `entry`를 쓰다 끊긴 임시 파일(`.<이름>.bitgeul-<pid>-<순번>.tmp`, `fsio`)인가.
+fn interrupted_write(name: &str, entry: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix('.')
+        .and_then(|n| n.strip_prefix(entry))
+        .and_then(|n| n.strip_prefix(".bitgeul-"))
+        .and_then(|n| n.strip_suffix(".tmp"))
+        .and_then(|n| n.split_once('-'))
+        .is_some_and(|(pid, seq)| digits(pid) && digits(seq))
+}
+
+/// 이 뿌리에서 지울 이름들: 쓰다 끊긴 임시 파일 먼저, 그다음 허용 목록(차례 그대로).
+fn names(root: &Root) -> Vec<(String, WipeKind)> {
+    let mut out: Vec<(String, WipeKind)> = fs::read_dir(&root.canon)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let kind = root.entries.iter().find(|(entry, _)| interrupted_write(&name, entry))?.1;
+            Some((name, kind))
+        })
+        .collect();
+    out.extend(root.entries.iter().map(|&(n, k)| (n.to_owned(), k)));
+    out
+}
+
 /// 뿌리 바로 아래 허용 이름 하나의 자리. 링크가 아니면 정규화해서 뿌리 바로 아래인지 본다. 아니면 `None`(건드리지 않는다).
 fn entry_path(root: &Root, name: &str) -> Option<PathBuf> {
     let p = root.canon.join(name);
@@ -444,8 +486,8 @@ pub fn plan(docs: &DocManager) -> WipePlan {
     let reason = block_reason(docs, untitled, roots.is_ok());
     let mut items: Vec<WipeItem> = KIND_ORDER.iter().map(|&kind| WipeItem { kind, count: 0, bytes: 0 }).collect();
     for root in roots.iter().flatten() {
-        for &(name, kind) in root.entries {
-            let Some(p) = entry_path(root, name) else { continue };
+        for (name, kind) in names(root) {
+            let Some(p) = entry_path(root, &name) else { continue };
             let (c, b) = measure(&p, root.dev);
             if let Some(it) = items.iter_mut().find(|it| it.kind == kind) {
                 it.count += c;
@@ -499,12 +541,12 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
     let mut leftover = 0u32;
     for root in &roots {
         let mut left_here = 0u32;
-        for &(name, _) in root.entries {
-            let raw = root.canon.join(name);
+        for (name, _) in names(root) {
+            let raw = root.canon.join(&name);
             if fs::symlink_metadata(&raw).is_err() {
                 continue; // 없다.
             }
-            let ok = match entry_path(root, name) {
+            let ok = match entry_path(root, &name) {
                 Some(p) if !forced_failure(&p) => remove_tree(&p, root.dev, &mut removed),
                 _ => false,
             };

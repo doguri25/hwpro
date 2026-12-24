@@ -36,6 +36,7 @@ import {
   SPACING_MAX,
   SPACING_MIN,
   type NewDocFormat,
+  type DataOpened,
 } from './protocol';
 import type {
   LeftOut,
@@ -4195,6 +4196,12 @@ export class FakeBackend implements AppBackend {
     const keysRemoved = this.secretAvailable;
     if (keysRemoved) this.secretSaved = false;
     return { removedBytes: 0, keysRemoved, leftover: 0 };
+  }
+
+  // ---- 앱이 쓰는 폴더 보기: 가짜는 아무것도 띄우지 않는다. ----
+  async dataOpen(): Promise<DataOpened> {
+    this.record('data_open', null);
+    return { opened: true };
   }
 
   // ---- 자동 업데이트: 시험이 `update`(지금 상태)·`updateFound`(다음 확인의 결과)를 바꿔 상태를 만든다. ----
