@@ -669,6 +669,8 @@
 
   /** 두 번 누르기가 앞선 한 번 누르기를 덮을 때마다 오른다. */
   let numberTurn = 0;
+  /** 다른 탭으로 갈 때마다 오른다: 그 앞에 누른 판은 돌아와도 띄우지 않는다. */
+  let asides = 0;
   /** 아직 끝나지 않은 한 번 누르기의 물음(`docHit`)들. 답은 마지막 것이다. */
   let numberAsks: Promise<Caret | null> = Promise.resolve(null);
 
@@ -680,13 +682,14 @@
     const ed = editor;
     if (!ed) return;
     const turn = numberTurn;
+    const stay = asides;
     const ask = backend.docHit(tab.docId, page, x, y).catch(() => null);
     numberAsks = Promise.all([numberAsks, ask]).then(([, last]) => last);
     const hit = await ask;
-    // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름의 판은 띄우지 않는다. 다른 탭으로 갔으면 커서만 놓는다.
-    if (ed !== editor || (turn !== numberTurn && !hidden)) return;
+    // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름은 덮였다. 다른 탭에 갔으면(그새 돌아왔어도) 커서만 놓는다.
+    if (ed !== editor || turn !== numberTurn) return;
     if ((hit && onLine(hit, page, y)) || hit?.zone === 'textBox') return ed.dispatch({ kind: 'place', page, x, y, extend: false });
-    if (!hidden) numberTool = { editor: ed, page, x, y };
+    if (stay === asides) numberTool = { editor: ed, page, x, y };
   }
 
   /**
@@ -996,7 +999,7 @@
   });
   function stepAside(): void {
     surface?.stepAside();
-    numberTurn++;
+    asides++;
     numberTool = null;
     hoverPage = null;
     if (setupOpen) closeSetupTool(false);
