@@ -41,15 +41,16 @@ pub const MODEL: &str = "claude-opus-5-5";
 pub const MAX_TOKENS: i64 = 16000;
 /// 거절 대비 베타 머리.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-/// 고치기 시간 제한의 바탕(한두 문장). 고른 글이 길면 답도 길어 [`suggest_timeout`]만큼 늘린다. 키 확인도 이 값을 쓴다.
-pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// 고른 글이 이만큼(글자)마다 바탕만큼 늘어난다: 스무 글자에 1초. 답은 고친 문단마다 앞뒤 글과 까닭을 모두 적으므로 고른 글의 두 배를
-/// 넘는다. 빠르기는 요약이 답 길이 한도([`MAX_TOKENS`])를 [`SUMMARY_TIMEOUT`]에 받는다고 친 것(초당 53토큰)과 같게 어림했다.
-const TIMEOUT_STEP_CHARS: usize = 600;
-/// 늘려도 바탕의 이만큼까지다(요약과 같은 5분).
-const TIMEOUT_MAX_STEPS: usize = 10;
-/// 녹음 요약 시간 제한(긴 글을 한 번에 받는다).
+/// 고치기 시간 제한의 바탕. 짧게 고르고 길게 써 달라는 부탁(한 문장을 1,500자로)도 이 안에 온다고 어림했다. 고른 글이 길면 답도 길어
+/// [`suggest_timeout`]만큼 늘린다.
+pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(90);
+/// 고른 글이 이만큼(글자)마다 1초씩 늘어난다. 답은 고친 문단마다 앞뒤 글과 까닭을 모두 적으므로 고른 글의 두 배를 넘는다. 빠르기는
+/// 요약이 답 길이 한도([`MAX_TOKENS`])를 [`SUMMARY_TIMEOUT`]에 받는다고 친 것(초당 53토큰)과 같게 어림했다. 재지 않았다.
+const CHARS_PER_SECOND: usize = 20;
+/// 녹음 요약 시간 제한(긴 글을 한 번에 받는다). 고치기도 이보다 길게 기다리지 않는다.
 pub const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
+/// 키 확인의 시간 제한. 답이 짧고 사용자가 설정에서 기다린다.
+pub const KEY_TIMEOUT: Duration = Duration::from_secs(30);
 const BASE_URL: &str = "https://api.anthropic.com";
 
 /// Claude 제공자. 키는 들고 있지 않고 요청마다 저장소에서 읽는다.
@@ -59,6 +60,7 @@ pub struct ClaudeProvider {
     base_url: String,
     timeout: Duration,
     summary_timeout: Duration,
+    key_timeout: Duration,
     max_bytes: u64,
     /// 키를 읽었으면 "있는가"의 답을 고친다(설정 화면이 같은 것을 본다).
     presence: Option<Arc<KeyPresence>>,
@@ -77,6 +79,7 @@ impl std::fmt::Debug for ClaudeProvider {
             .field("base_url", &self.base_url)
             .field("timeout", &self.timeout)
             .field("summary_timeout", &self.summary_timeout)
+            .field("key_timeout", &self.key_timeout)
             .field("max_bytes", &self.max_bytes)
             .field("secret_available", &self.secret.available())
             .finish()
@@ -93,6 +96,7 @@ impl ClaudeProvider {
             base_url: BASE_URL.to_owned(),
             timeout: SUGGEST_TIMEOUT,
             summary_timeout: SUMMARY_TIMEOUT,
+            key_timeout: KEY_TIMEOUT,
             max_bytes: net::DEFAULT_MAX_BYTES,
         }
     }
@@ -111,11 +115,12 @@ impl ClaudeProvider {
         Some(ClaudeProvider { net, ..self.with_base_url(base_url) })
     }
 
-    /// 시험용: 시간 제한을 바꾼다(고치기·요약 모두).
+    /// 시험용: 시간 제한을 바꾼다(고치기의 바탕, 요약, 키 확인 모두).
     #[cfg(feature = "testkit")]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.summary_timeout = timeout;
+        self.key_timeout = timeout;
         self
     }
 
@@ -217,7 +222,7 @@ impl AiProvider for ClaudeProvider {
 
     /// 이 모델의 정보를 묻는다(`GET /v1/models/{id}`). 답의 상태만 본다.
     fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
-        let (client, last) = match self.client(self.timeout) {
+        let (client, last) = match self.client(self.key_timeout) {
             Err(ErrorCode::AiKeyInvalid) => return Ok(KeyCheck::Invalid),
             r => r?,
         };
@@ -237,8 +242,7 @@ impl AiProvider for ClaudeProvider {
 
 /// 고른 글이 `picked`자일 때의 고치기 시간 제한.
 fn suggest_timeout(base: Duration, picked: usize) -> Duration {
-    let n = (TIMEOUT_STEP_CHARS + picked).min(TIMEOUT_STEP_CHARS * TIMEOUT_MAX_STEPS);
-    base * n as u32 / TIMEOUT_STEP_CHARS as u32
+    (base + Duration::from_secs((picked / CHARS_PER_SECOND) as u64)).min(SUMMARY_TIMEOUT)
 }
 
 /// 요청 몸.
@@ -339,7 +343,7 @@ mod tests {
     #[test]
     fn suggest_time_limit_follows_the_selection() {
         let secs = |picked| suggest_timeout(SUGGEST_TIMEOUT, picked).as_secs();
-        assert_eq!([0, 100, 600, 3000].map(secs), [30, 35, 60, 180]);
-        assert_eq!([5400, 60_000].map(secs), [SUMMARY_TIMEOUT.as_secs(); 2]);
+        assert_eq!([0, 40, 600, 4000].map(secs), [90, 92, 120, 290]);
+        assert_eq!([4200, 60_000].map(secs), [SUMMARY_TIMEOUT.as_secs(); 2]);
     }
 }

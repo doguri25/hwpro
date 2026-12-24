@@ -412,7 +412,8 @@ fn timeout_gives_ai_timeout() {
     let server = serve(200, message(&reply(json!([])), "end_turn"), Duration::from_secs(3));
     let p = provider(&server).with_timeout(Duration::from_millis(300));
     let t = std::time::Instant::now();
-    assert_eq!(p.suggest(&req()), Err(ErrorCode::AiTimeout));
+    // 짧게 고르면 바탕만큼만 기다린다.
+    assert_eq!(p.suggest(&SuggestReq { to: pos(1, 10), ..req() }), Err(ErrorCode::AiTimeout));
     assert!(t.elapsed() < Duration::from_secs(2), "시간 제한에서 그만둔다: {:?}", t.elapsed());
 }
 
