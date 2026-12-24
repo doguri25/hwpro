@@ -294,6 +294,16 @@ export interface AiChange {
   find: string;
   replace: string;
   reason: string;
+  /** 문서에 넣을 것: 정말 바뀌는 글자만(문서 차례, 서로 겹치지 않음). 하나도 빼지 않고 함께 넣는다. */
+  edits: AiEdit[];
+}
+
+/** `ReplaceRange` 하나와 같은 값: `start`~`end`의 지금 글 `expect`를 `text`로. */
+export interface AiEdit {
+  start: TextPos;
+  end: TextPos;
+  text: string;
+  expect: string;
 }
 
 /** `ai_suggest`의 답. */

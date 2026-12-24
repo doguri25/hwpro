@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'vitest';
-import { BackendError, type AiSuggestion } from '../backend';
+import { BackendError, type AiChange, type AiEdit, type AiSuggestion } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { AiSession, type AiBackend, type AiEditor } from './aiSession.svelte';
 import { AI_TEXT, AI_ERROR_TEXT } from './aiText';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+
+const edit = (start: TextPos, expect: string, text: string): AiEdit => ({ start, end: { ...start, offset: start.offset + [...expect].length }, text, expect });
+const change = (start: TextPos, find: string, replace: string, edits: AiEdit[]): AiChange => ({ start, end: { ...start, offset: start.offset + [...find].length }, find, replace, reason: '', edits });
 
 /** 편집 세션 대신: 묶음을 `docEdit` 한 번으로 보내고 수정 번호를 따라간다. */
 class Editor implements AiEditor {
@@ -46,7 +49,8 @@ describe('AiSession', () => {
     const before = s.names().filter((n) => n === 'doc_edit').length;
     expect(await s.ai.accept()).toBe('applied');
     expect(s.names().filter((n) => n === 'doc_edit').length - before).toBe(1);
-    expect(s.editor.sent).toEqual([[{ kind: 'ReplaceRange', start: at(0, 1), end: at(0, 3), text: '나다 (고침)', expect: '나다' }]]);
+    // 바뀐 글자만: 뒤에 붙인 글은 끝 글자를 닻으로 넣는다.
+    expect(s.editor.sent).toEqual([[{ kind: 'ReplaceRange', start: at(0, 2), end: at(0, 3), text: '다 (고침)', expect: '다' }]]);
     expect(await s.backend.docText(s.docId, at(0, 0), at(0, 10))).toBe('가나다 (고침)라마');
     expect(s.ai.shown).toBeNull();
     // 되돌리기 한 번에 모두 돌아온다.
@@ -60,9 +64,9 @@ describe('AiSession', () => {
       id: 'ai-1',
       note: '',
       changes: [
-        { start: at(0, 0), end: at(0, 1), find: '가', replace: '가가', reason: '' },
-        { start: at(0, 3), end: at(0, 4), find: '라', replace: '라라', reason: '' },
-        { start: at(1, 0), end: at(1, 1), find: '바', replace: '바바', reason: '' },
+        // 한 제안이 두 곳을 고칠 수 있다. 가운데 "나"는 보내지 않는다.
+        change(at(0, 0), '가나다', '가가나다다', [edit(at(0, 0), '가', '가가'), edit(at(0, 2), '다', '다다')]),
+        change(at(1, 0), '바', '바바', [edit(at(1, 0), '바', '바바')]),
       ],
     };
     const backend: AiBackend = {
@@ -70,12 +74,15 @@ describe('AiSession', () => {
       aiCancel: async () => {},
       docFindRects: (d, r) => s.backend.docFindRects(d, r),
     };
-    const ai = new AiSession(backend, () => {});
+    const said: string[] = [];
+    const ai = new AiSession(backend, (t) => void said.push(t));
     expect(await ai.send('고쳐', { docId: s.docId, range: { from: at(0, 0), to: at(1, 3) }, editor: s.editor })).toBe('shown');
     expect(await ai.accept()).toBe('applied');
     expect(s.editor.sent).toHaveLength(1);
-    expect(s.editor.sent[0].map((c) => (c.kind === 'ReplaceRange' ? c.expect : ''))).toEqual(['바', '라', '가']);
-    expect(await s.backend.docText(s.docId, at(0, 0), at(1, 4))).toBe('가가나다라라마\n바바사아');
+    expect(s.editor.sent[0].map((c) => (c.kind === 'ReplaceRange' ? c.expect : ''))).toEqual(['바', '다', '가']);
+    // 말하는 수는 명령 수가 아니라 제안 수다.
+    expect(said.at(-1)).toBe(AI_TEXT.applied(2));
+    expect(await s.backend.docText(s.docId, at(0, 0), at(1, 4))).toBe('가가나다다라마\n바바사아');
   });
 
   test('esc_leaves_doc_unchanged', async () => {

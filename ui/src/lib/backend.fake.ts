@@ -4293,9 +4293,11 @@ export class FakeBackend implements AppBackend {
       const end = b.para === a.para ? b.offset : ch.length;
       const find = ch.slice(a.offset, end).join('');
       if (find === '') throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
+      // 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
+      const last = { start: { ...a, offset: end - 1, cell: [] }, end: { ...a, offset: end, cell: [] }, text: `${ch[end - 1]} (고침)`, expect: ch[end - 1] };
       return {
         id: `ai-${++this.aiSeq}`,
-        changes: [{ start: { ...a, cell: [] }, end: { ...a, offset: end, cell: [] }, find, replace: `${find} (고침)`, reason: '가짜 제안' }],
+        changes: [{ start: { ...a, cell: [] }, end: { ...a, offset: end, cell: [] }, find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] }],
         note: '가짜 제공자의 제안입니다.',
       };
     });

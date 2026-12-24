@@ -2,7 +2,7 @@
 //!
 //! 흐름(기술문서 "AI 계층"): 고른 문단과 앞뒤 한 문단에 번호표를 붙인다([`context`]) → 개인정보를 자리표로
 //! 가린다([`mask`]) → Claude Messages API로 보낸다([`request`], 네트워크는 `crate::net`만) → 답의 자리표를
-//! 되돌리고 번호표·`find`를 검증한다([`validate`]) → [`SuggestResp`].
+//! 되돌리고 번호표·`find`를 검증한다([`validate`]) → 바뀐 글자만 뽑는다([`edits`]) → [`SuggestResp`].
 //! 이 모듈은 **문서를 고치지 않는다.** 제안을 받아 `ReplaceRange` 묶음으로 바꿔 반영하는 일은 다음 과제(D3)다.
 //!
 //! 제공자는 [`AiProvider`] 트레잇 하나로 다룬다: 실제 [`ClaudeProvider`], 시험·개발 서버용 `fake::FakeProvider`(testkit).
@@ -11,6 +11,7 @@
 //! 녹음 요약(첫 바퀴 E3)은 [`summary`]에 있다. 같은 차례(가림 → 묻기 → 검증 → 가림 풀기)를 [`summary::pipeline`]이 돈다.
 
 pub mod context;
+pub mod edits;
 #[cfg(any(test, feature = "testkit"))]
 pub mod fake;
 pub mod mask;
@@ -70,8 +71,8 @@ impl std::fmt::Debug for SuggestReq {
     }
 }
 
-/// 검증을 통과한 변경 하나. `start`·`end`는 한 문단 안 `[start, end)`이고 그 범위의 지금 글이 `find`다
-/// (`EditCmd::ReplaceRange { start, end, text: replace, expect: find }`로 바로 바꿀 수 있다).
+/// 검증을 통과한 변경 하나. `start`·`end`는 한 문단 안 `[start, end)`이고 그 범위의 지금 글이 `find`다.
+/// `find`·`replace`는 사람에게 보일 글이고, 문서에는 `edits`를 넣는다.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestChange {
@@ -80,6 +81,30 @@ pub struct SuggestChange {
     pub find: String,
     pub replace: String,
     pub reason: String,
+    /// 정말 바뀌는 글자만([`edits`]). 문서 차례이고 겹치지 않는다. 하나도 빼지 않고 함께 넣는다.
+    pub edits: Vec<SuggestEdit>,
+}
+
+/// `EditCmd::ReplaceRange` 하나와 같은 값: 한 문단 안 비지 않은 범위 `[start, end)`의 지금 글 `expect`를 `text`로 바꾼다.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestEdit {
+    pub start: TextPos,
+    pub end: TextPos,
+    pub text: String,
+    pub expect: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for SuggestEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuggestEdit")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("text_chars", &self.text.chars().count())
+            .field("expect_chars", &self.expect.chars().count())
+            .finish()
+    }
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -91,6 +116,7 @@ impl std::fmt::Debug for SuggestChange {
             .field("find_chars", &self.find.chars().count())
             .field("replace_chars", &self.replace.chars().count())
             .field("reason_chars", &self.reason.chars().count())
+            .field("edits", &self.edits.len())
             .finish()
     }
 }

@@ -116,7 +116,7 @@ export class AiSession {
     return true;
   }
 
-  /** 카드의 Enter: 바뀔 곳을 `ReplaceRange`(expect = 찾은 글) 묶음 하나로 보낸다. 문서 뒤쪽 변경부터 넣어 앞 자리가 밀리지 않게 한다. */
+  /** 카드의 Enter: 바뀔 글자만(`edits`) `ReplaceRange` 묶음 하나로 보낸다. 문서 뒤쪽부터 넣어 앞 자리가 밀리지 않게 한다. */
   async accept(): Promise<AcceptOutcome> {
     const s = this.shown;
     if (!s) return 'none';
@@ -125,12 +125,13 @@ export class AiSession {
       this.say(AI_TEXT.stale, 5000);
       return 'stale';
     }
-    const cmds: EditCmd[] = [...s.resp.changes]
+    const cmds: EditCmd[] = s.resp.changes
+      .flatMap((c) => c.edits)
       .sort((a, b) => comparePos(b.start, a.start))
-      .map((c) => ({ kind: 'ReplaceRange', start: c.start, end: c.end, text: c.replace, expect: c.find }));
+      .map((e) => ({ kind: 'ReplaceRange', start: e.start, end: e.end, text: e.text, expect: e.expect }));
     const r = await s.editor.applyBatch(cmds);
     if (r === null) return 'rejected';
-    this.say(AI_TEXT.applied(cmds.length), 5000);
+    this.say(AI_TEXT.applied(s.resp.changes.length), 5000);
     return 'applied';
   }
 

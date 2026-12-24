@@ -12,7 +12,7 @@
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 //!
 //! 말로 고치기(D3):
-//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason }], note }`.
+//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note }`.
 //!   화면은 문서 글을 보내지 않는다 — 핵심부가 그 문서의 작업 스레드에서 고른 문단과 앞뒤 문단을 읽고(`DocManager::ai_context`),
 //!   요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
 //!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 요청 중 문서가 바뀌면 `AI_STALE`,

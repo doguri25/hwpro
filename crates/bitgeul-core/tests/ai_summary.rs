@@ -756,7 +756,7 @@ fn summary_no_key_makes_no_socket() {
 fn debug_of_text_carrying_types_shows_no_content() {
     use bitgeul_core::ai::context::{Context, ParaRef, Sent};
     use bitgeul_core::ai::summary::{Item, Todo};
-    use bitgeul_core::ai::{ParaText, Prompt, SuggestChange};
+    use bitgeul_core::ai::{ParaText, Prompt, SuggestChange, SuggestEdit};
 
     const S: &str = "비밀말";
     let text = || S.to_string();
@@ -768,7 +768,8 @@ fn debug_of_text_carrying_types_shows_no_content() {
     let resp = SummaryResp { rec_id: "1-0".into(), summary: text(), decisions: vec![item.clone()], todos: vec![todo.clone()], stale: false };
     let para = ParaText { at: at.clone(), text: text() };
     let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
-    let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text() };
+    let edit = SuggestEdit { start: pos.clone(), end: pos.clone(), text: text(), expect: text() };
+    let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text(), edits: vec![edit.clone()] };
     let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
     fake.summarize(&SummaryReq { rec_id: "1-0".into(), lines: vec![line.clone()] }).unwrap();
     assert!(fake.last_user().unwrap().contains(S));
@@ -784,6 +785,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{sent:?}"),
         format!("{:?}", Context { sent: vec![sent.clone()] }),
         format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
+        format!("{edit:?}"),
         format!("{change:?}"),
         format!("{:?}", SuggestResp { id: "ai-1".into(), changes: vec![change], note: text() }),
         format!("{:?}", Prompt { system: "지시", user: text() }),
