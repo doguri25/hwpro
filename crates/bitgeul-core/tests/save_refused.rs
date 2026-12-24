@@ -262,3 +262,20 @@ fn a_header_with_another_prefix_saves() {
     let bad = with_entry(&x, HEADER, |h| format!("{}<hh:italic/>{}", &h[..at], &h[at..]));
     assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Header));
 }
+
+// ---- 문서 정보 끝의 채움 ----
+
+/// 문서 정보의 마지막 레코드 뒤에 레코드가 아닌 채움(예약 태그의 머리가 스트림 끝을 넘는다)이 붙어 온 hwp도 글을 고쳐 저장한다. 문서
+/// 정보는 채움까지 받은 그대로다. 모양을 고치면 표를 맞출 수 없으므로 거절한다.
+#[test]
+fn padding_after_the_document_info_stays() {
+    let whole = hwp_fixture(1);
+    let mut info = stream(&whole, "/DocInfo");
+    info.extend_from_slice(&(480u32 << 20).to_le_bytes());
+    info.extend_from_slice(&[0; 31]);
+    let o = with_stream(&whole, "/DocInfo", &info);
+    let (_, x) = save(&mut edited(&o, &insert(at(3, 1), "가"))).expect("저장");
+    assert!(x != o && stream(&x, "/DocInfo") == info);
+    let got = save(&mut edited(&o, &bold(3)));
+    assert!(matches!(got, Err(Refusal::Merge(PreserveError::Parse(_)))), "{:?}", got.map(|_| ()));
+}

@@ -651,7 +651,8 @@ fn appended_name(k: GroupKey) -> Option<String> {
     }
 }
 
-/// DocInfo: R1이 O나 R0'와 문서 속성(태그 16)만 다르면 O 그대로. 아니면 R1이 R0'에 **덧붙기만** 했어야 한다(M3d):
+/// DocInfo: R1이 O나 R0'와 문서 속성(태그 16)만 다르면 O 그대로(R0'와 먼저 견준다. 끝에 레코드가 아닌 채움이 붙은 O는 한/글도 rhwp도
+/// 열지만 여기서는 풀지 못하므로, 모양이 바뀌지 않았으면 풀지 않고 둔다). 아니면 R1이 R0'에 **덧붙기만** 했어야 한다(M3d):
 /// R0' 레코드를 차례로 걸으며 R1 레코드를 견준다.
 /// - 같은 무리·같은 바이트면 그 자리 O 레코드. ID_MAPPINGS는 바뀌어도 R1 것, 태그 16은 늘 O 것.
 /// - 아니면 R1에만 있는 레코드다. 허용 태그(`DOCINFO_APPEND`)이고, R0'의 같은 무리(FACE_NAME은 언어마다)를 다 지난
@@ -663,12 +664,15 @@ fn appended_name(k: GroupKey) -> Option<String> {
 /// 어기면 `HeaderChanged`. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
 /// 돌려주는 둘째 값은 덧붙인 모양 표와 수(`MergeReport::header_appended`, 표 이름 차례).
 fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), PreserveError> {
-    let ro = parse_recs(o)?;
     let rr = parse_recs(r1)?;
     let r0r = parse_recs(r0)?;
     // R1이 O나 R0'(기준)와 태그 16만 다르면 DocInfo는 바뀌지 않은 것이다 → O 그대로.
     // (O와 R0'의 레코드 순서·level이 달라도 이 경우는 맞출 필요가 없다.)
-    if same_but_props(o, &ro, r1, &rr) || same_but_props(r0, &r0r, r1, &rr) {
+    if same_but_props(r0, &r0r, r1, &rr) {
+        return Ok((o.to_vec(), Vec::new()));
+    }
+    let ro = parse_recs(o)?;
+    if same_but_props(o, &ro, r1, &rr) {
         return Ok((o.to_vec(), Vec::new()));
     }
     if ro.len() != r0r.len() || ro.iter().zip(&r0r).any(|(a, b)| a.tag != b.tag || a.level != b.level) {
