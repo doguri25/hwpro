@@ -50,7 +50,8 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
-      - uses: dtolnay/rust-toolchain@stable
+      # 판을 고정한다: 새 판이 나오면 규칙이 늘어, 고치지 않은 코드도 린트에서 떨어진다. 올릴 때는 먼저 그 판으로 린트를 돌려 본다
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy
 

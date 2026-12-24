@@ -362,9 +362,9 @@ fn build(item: &Item, hwpx: bool) -> Result<Made, String> {
     let ext = if hwpx { "hwpx" } else { "hwp" };
     let file = format!("{ext}_{}.{ext}", item.id);
     let fail = |m: String| format!("{file}: {m}");
-    let eo = open(&item.orig).map_err(&fail)?;
+    let eo = open(&item.orig).map_err(fail)?;
     let orig_pages = eo.page_count();
-    let orig_found = pictures_of(&eo).map_err(&fail)?;
+    let orig_found = pictures_of(&eo).map_err(fail)?;
     let mut made = Made {
         id: item.id,
         file: file.clone(),
@@ -377,8 +377,8 @@ fn build(item: &Item, hwpx: bool) -> Result<Made, String> {
         bins: (bin_count(&item.orig), bin_count(&item.orig)),
         same_as_orig: None,
     };
-    let mut ctx = Ctx { e: open(&item.orig).map_err(&fail)?, now: 0, orig: orig_found };
-    (item.run)(&mut ctx).map_err(&fail)?;
+    let mut ctx = Ctx { e: open(&item.orig).map_err(fail)?, now: 0, orig: orig_found };
+    (item.run)(&mut ctx).map_err(fail)?;
     made.pages.1 = ctx.e.page_count();
     // 저장 길: 보존 병합 → 단위 검사 → 검증(앱과 같다).
     let snap = ctx.e.export_for_save().map_err(|err| fail(format!("내보내기 {:?} {}", err.code, err.detail)))?;
@@ -404,7 +404,7 @@ fn build(item: &Item, hwpx: bool) -> Result<Made, String> {
             return Ok(made);
         }
     }
-    self_check(&item.orig, &out, &item.want).map_err(&fail)?;
+    self_check(&item.orig, &out, &item.want).map_err(fail)?;
     made.bins.1 = bin_count(&out);
     made.same_as_orig = Some(out == item.orig);
     made.bytes = Some(out);

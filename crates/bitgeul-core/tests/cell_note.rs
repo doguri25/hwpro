@@ -855,7 +855,7 @@ fn drawn(e: &DocEngine, text: &str) -> Option<(f32, f32)> {
     fn walk(n: &RenderNode, text: &str) -> Option<(f32, f32)> {
         let b = &n.bbox;
         let own = matches!(&n.node_type, RenderNodeType::TextRun(r) if r.text.contains(text));
-        own.then(|| ((b.x + b.width / 2.0) as f32, (b.y + b.height / 2.0) as f32)).or_else(|| n.children.iter().find_map(|c| walk(c, text)))
+        own.then_some(((b.x + b.width / 2.0) as f32, (b.y + b.height / 2.0) as f32)).or_else(|| n.children.iter().find_map(|c| walk(c, text)))
     }
     walk(&e.core_for_test().build_page_render_tree(0).expect("그림 나무").root, text)
 }
