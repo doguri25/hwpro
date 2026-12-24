@@ -32,7 +32,12 @@
     return [row(AI_TEXT.before, before), { ...row(AI_TEXT.after, after), after: true }];
   });
   const note = $derived(
-    [skipped ? AI_TEXT.skipped : change?.reason, resp?.note, resp && resp.dropped > 0 ? AI_TEXT.dropped(resp.dropped) : ''].filter(Boolean).join(' '),
+    [
+      skipped ? AI_TEXT.skipped : change?.reason,
+      resp?.note,
+      resp?.dropped ? AI_TEXT.dropped(resp.dropped) : '',
+      resp?.more ? AI_TEXT.more(resp.more) : '',
+    ].filter(Boolean).join(' '),
   );
   const label = $derived(AI_TEXT.cardLabel(session.at, session.total));
   const title = $derived(AI_TEXT.cardTitle(session.left, session.total));

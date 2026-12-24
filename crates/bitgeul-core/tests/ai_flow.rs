@@ -407,6 +407,24 @@ fn document_text_with_closing_tag_cannot_break_frame() {
     assert_eq!(resp.changes[0].start.para, 1);
 }
 
+/// 한 번에 50곳까지만 살핀다. 살피지 않은 것은 문서에 넣을 수 없는 것과 따로 센다.
+#[test]
+fn changes_past_the_limit_are_counted_apart() {
+    let paras: Vec<ParaText> = (0..60).map(|n| para(n, "문장 하나")).collect();
+    let last = 59;
+    let ask = |n: u32, bad: &[u32]| {
+        let changes: Vec<Value> = (0..n)
+            .map(|k| json!({ "paragraph": format!("p0.{k}"), "find": if bad.contains(&k) { "없는 글" } else { "하나" }, "replace": "둘", "reason": "" }))
+            .collect();
+        let server = ok_server(&reply(json!(changes)));
+        let r = SuggestReq { paras: paras.clone(), from: pos(0, 0), to: pos(last, 5), prompt: "고쳐 줘".into() };
+        provider(&server).suggest(&r).map(|r| (r.changes.len(), r.dropped, r.more))
+    };
+    assert_eq!(ask(50, &[]), Ok((50, 0, 0)));
+    assert_eq!(ask(51, &[]), Ok((50, 0, 1)));
+    assert_eq!(ask(60, &[3, 7, 55]), Ok((48, 2, 10)));
+}
+
 #[test]
 fn timeout_gives_ai_timeout() {
     let server = serve(200, message(&reply(json!([])), "end_turn"), Duration::from_secs(3));

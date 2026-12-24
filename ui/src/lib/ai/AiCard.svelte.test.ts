@@ -31,7 +31,7 @@ async function settle(read = READ_MS): Promise<void> {
 }
 
 /** 문단마다 한 곳씩인 제안을 띄운 카드와 종이 위 표시. `before`는 카드가 뜨기 전에 할 일(막대에 치는 중 따위). */
-async function card(paras = ['가 하나', '나 하나', '다 하나'], before?: (bar: HTMLInputElement, editor: { composing: string }) => void, dropped = 0) {
+async function card(paras = ['가 하나', '나 하나', '다 하나'], before?: (bar: HTMLInputElement, editor: { composing: string }) => void, { dropped = 0, more = 0, whole = false } = {}) {
   const backend = new FakeBackend();
   const docId = backend.addEditable('a.hwp', paras).docId;
   const said: string[] = [];
@@ -45,7 +45,12 @@ async function card(paras = ['가 하나', '나 하나', '다 하나'], before?:
     },
   } satisfies AiEditor;
   const suggest = backend.aiSuggest.bind(backend);
-  backend.aiSuggest = async (...a) => ({ ...(await suggest(...a)), dropped });
+  backend.aiSuggest = async (...a) => {
+    const r = await suggest(...a);
+    // `whole`: 글을 통째로 갈음하는 제안.
+    const changes = whole ? r.changes.map((c) => ({ ...c, edits: [{ start: c.start, end: c.end, text: `새 ${c.replace}`, expect: c.find }] })) : r.changes;
+    return { ...r, changes, dropped, more };
+  };
   const ai = new AiSession(backend, (t) => void said.push(t), { now: () => clock });
   const bar = document.createElement('input');
   bar.dataset.rest = '';
@@ -90,11 +95,11 @@ describe('AiCard', () => {
   });
 
   test('여러 곳이면 한 곳씩 보이고, 다 보기 전의 Enter는 다음 곳으로 간다', async () => {
-    const c = await card(undefined, undefined, 2);
+    const c = await card(undefined, undefined, { dropped: 2, more: 30 });
     expect(c.title()).toBe('AI 제안 1 / 3: 3곳을 이렇게 고칠까요?');
     expect(c.buttons()).toEqual(['다음 Enter', '취소 Esc']);
     expect(c.target.textContent).toContain(AI_TEXT.keys(false));
-    expect(c.target.textContent).toContain('문서에 넣을 수 없는 제안 2곳은 버렸습니다.');
+    expect(c.target.textContent).toContain('문서에 넣을 수 없는 제안 2곳은 버렸습니다. 한 번에 50곳까지만 보입니다. 아직 30곳이 더 있으니, 반영한 뒤');
     expect(c.target.querySelectorAll('dd')).toHaveLength(2);
     expect(c.target.querySelector('dd')?.textContent).toBe('가 하나');
     await c.key('Enter');

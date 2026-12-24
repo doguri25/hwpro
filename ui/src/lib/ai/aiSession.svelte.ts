@@ -266,7 +266,8 @@ export class AiSession {
       // 편집 세션도 사라진 기록을 알리지만 이 알림에 덮인다.
       const forgot = result.forgot && !this.forgotSaid.has(s.docId) ? forgotText(result.forgot) : '';
       if (forgot) this.forgotSaid.add(s.docId);
-      this.say([AI_TEXT.applied(left, total), forgot].filter(Boolean).join(' '), forgot ? 8000 : 5000, s.docId);
+      const more = s.resp.more ? AI_TEXT.moreLeft(s.resp.more) : '';
+      this.say([AI_TEXT.applied(left, total), more, forgot].filter(Boolean).join(' '), more || forgot ? 8000 : 5000, s.docId);
       return 'applied';
     } finally {
       this.busy = false;

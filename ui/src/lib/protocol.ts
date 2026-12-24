@@ -401,6 +401,8 @@ export const FIND_RECTS_MAX = 64;
 export const FIND_QUERY_MAX_CHARS = 256;
 /** AI에 부탁하는 글의 길이 한도(글자 수, 핵심부 `PROMPT_MAX_CHARS`). */
 export const AI_PROMPT_MAX_CHARS = 2000;
+/** AI 제안을 한 번에 살피고 보이는 수(핵심부 `validate::MAX_CHANGES`). */
+export const AI_CHANGES_MAX = 50;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
 export interface FindOptions {
   /** 빈칸을 빼고 견준다. */

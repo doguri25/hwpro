@@ -133,6 +133,8 @@ pub struct SuggestResp {
     pub note: String,
     /// 문서와 맞지 않아 버린 제안의 수(검증에서 버린 것과 문서가 받지 못하는 것).
     pub dropped: u32,
+    /// 한 번에 보일 수 있는 수([`validate::MAX_CHANGES`])를 넘어 살펴보지 않은 제안의 수. 다시 부탁하면 받을 수 있다.
+    pub more: u32,
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -143,6 +145,7 @@ impl std::fmt::Debug for SuggestResp {
             .field("changes", &self.changes.len())
             .field("note_chars", &self.note.chars().count())
             .field("dropped", &self.dropped)
+            .field("more", &self.more)
             .finish()
     }
 }
@@ -210,8 +213,8 @@ pub fn pipeline(
         user: context::render(&ctx, &masked, &masked_sel, &masked_prompt),
     };
     let answer = ask(&prompt, selected.chars().count())?;
-    let validate::Checked { changes, note, dropped } = validate::check(&answer, &ctx, &mapping)?;
-    Ok(SuggestResp { id: next_id(), changes, note, dropped })
+    let validate::Checked { changes, note, dropped, more } = validate::check(&answer, &ctx, &mapping)?;
+    Ok(SuggestResp { id: next_id(), changes, note, dropped, more })
 }
 
 fn next_id() -> String {

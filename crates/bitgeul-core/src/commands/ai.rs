@@ -14,13 +14,13 @@
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 //!
 //! 말로 고치기(D3):
-//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped }`.
+//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
 //!   화면은 문서 글을 보내지 않는다 — 핵심부가 그 문서의 작업 스레드에서 고른 문단과 앞뒤 문단을 읽고(`DocManager::ai_context`),
 //!   요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
 //!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 요청 중 문서가 바뀌면 `AI_STALE`,
 //!   `ai_cancel`로 그만두면 `AI_CANCELLED`, 고칠 수 없는 문서면 보내지 않고 `NOT_EDITABLE`,
 //!   고른 글이 모두 잠겼으면 보내지 않고 `PART_LOCKED`. 잠긴 문단이 섞였으면 앞뒤 흐름으로만 보낸다.
-//!   받은 제안은 모두 문서에 넣을 수 있는 것이다. 문서와 맞지 않거나 잠긴 곳을 건드리는 제안은 빼고 `dropped`에 센다. 모두 빠졌으면
+//!   받은 제안은 모두 문서에 넣을 수 있는 것이다. 문서와 맞지 않거나 잠긴 곳을 건드리는 제안은 빼고 `dropped`에 센다. 한 번에 50곳까지 살피고, 넘어서 살피지 않은 수는 `more`다. 모두 빠졌으면
 //!   `AI_NOT_FOUND`, AI가 고칠 것이 없다고 답했으면 `changes`가 비고 `note`에 까닭이 있다.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
 //!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.

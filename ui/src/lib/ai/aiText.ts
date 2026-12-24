@@ -1,5 +1,5 @@
 // 말로 고치기(첫 바퀴 D3)의 화면 글. 사용자 말로: 무엇이 잘못됐고 어떻게 하면 되는지.
-import { AI_PROMPT_MAX_CHARS, type ErrorCode } from '../protocol';
+import { AI_CHANGES_MAX, AI_PROMPT_MAX_CHARS, type ErrorCode } from '../protocol';
 
 export const AI_TEXT = {
   /** 처리 중 한 줄 알림. */
@@ -46,6 +46,9 @@ export const AI_TEXT = {
   keys: (skipped: boolean) => `← → 다른 곳 · Delete ${skipped ? '다시 넣기' : '빼기'}`,
   skipped: '이 곳은 뺐습니다.',
   dropped: (n: number) => `문서에 넣을 수 없는 제안 ${n}곳은 버렸습니다.`,
+  /** 한 번에 보일 수를 넘어 살펴보지 않은 제안이 있다. 카드와, 카드가 사라진 뒤의 알림에 적는다. */
+  more: (n: number) => `한 번에 ${AI_CHANGES_MAX}곳까지만 보입니다. 아직 ${n}곳이 더 있으니, 반영한 뒤 남은 곳을 골라 다시 부탁해 주세요.`,
+  moreLeft: (n: number) => `아직 보지 않은 제안이 ${n}곳 있습니다. 남은 곳을 골라 다시 부탁해 주세요.`,
   /** 빈칸만 넣는 곳의 딱지. */
   space: '빈칸',
 } as const;

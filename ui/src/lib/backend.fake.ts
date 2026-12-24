@@ -4313,6 +4313,7 @@ export class FakeBackend implements AppBackend {
         changes,
         note: '가짜 제공자의 제안입니다.',
         dropped: 0,
+        more: 0,
       };
     });
   }

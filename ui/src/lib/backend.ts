@@ -315,6 +315,8 @@ export interface AiSuggestion {
   note: string;
   /** 문서와 맞지 않거나 잠긴 곳을 건드려 뺀 제안의 수. `changes`에 있는 것은 모두 넣을 수 있다. */
   dropped: number;
+  /** 한 번에 보일 수 있는 수(`AI_CHANGES_MAX`)를 넘어 살펴보지 않은 제안의 수. 다시 부탁하면 받을 수 있다. */
+  more: number;
 }
 
 /** `secret_status`의 답. */

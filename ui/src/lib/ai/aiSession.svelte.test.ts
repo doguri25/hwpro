@@ -81,6 +81,7 @@ describe('AiSession', () => {
       id: 'ai-1',
       note: '',
       dropped: 0,
+      more: 0,
       changes: [
         // 한 제안이 두 곳을 고칠 수 있다. 가운데 "나"는 보내지 않는다.
         change(at(0, 0), '가나다', '가가나다다', [edit(at(0, 0), '가', '가가'), edit(at(0, 2), '다', '다다')]),
@@ -510,7 +511,7 @@ describe('AiSession', () => {
     );
     const asked: number[] = [];
     const backend: AiBackend = {
-      aiSuggest: async () => ({ id: 'a', note: '', dropped: 0, changes }),
+      aiSuggest: async () => ({ id: 'a', note: '', dropped: 0, more: 0, changes }),
       aiCancel: async () => {},
       docFindRects: (d, r) => (asked.push(r.length), asked.length === 1 ? s.backend.docFindRects(d, r) : Promise.reject(new Error('못 받음'))),
     };

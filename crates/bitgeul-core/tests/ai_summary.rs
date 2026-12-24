@@ -794,7 +794,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
         format!("{edit:?}"),
         format!("{change:?}"),
-        format!("{:?}", SuggestResp { id: "ai-1".into(), changes: vec![change], note: text(), dropped: 0 }),
+        format!("{:?}", SuggestResp { id: "ai-1".into(), changes: vec![change], note: text(), dropped: 0, more: 0 }),
         format!("{:?}", Prompt { system: "지시", user: text() }),
         format!("{fake:?}"),
     ];
