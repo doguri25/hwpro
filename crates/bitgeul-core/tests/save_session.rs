@@ -968,3 +968,43 @@ fn recent_documents_follow_what_was_opened() {
     t.m.save_as(&id, &t.dir.path().join("다.hwp")).unwrap();
     assert_eq!(names()[0], "다.hwp");
 }
+
+// ---------- 바깥에서 바뀐 파일 ----------
+
+/// 우리가 저장한 것은 바깥 변경이 아니고, 남이 바꾸면 알린다. 고친 것이 없으면 다시 읽고, 있으면 읽지도 덮지도 않는다.
+#[test]
+fn outside_changes_are_seen_and_reloaded_only_without_unsaved_edits() {
+    use bitgeul_core::protocol::OutsideChange;
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let outside = |t: &Env| t.m.outside_change(&id).unwrap();
+    assert_eq!(outside(&t), OutsideChange::Same);
+    t.insert(&id, 0, 0, "내 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(outside(&t), OutsideChange::Same, "자기가 저장한 것");
+    // 내용이 같은 다시 쓰기(시각만 바뀜)도 아니다.
+    let same = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &same).unwrap();
+    assert_eq!(outside(&t), OutsideChange::Same);
+
+    std::fs::write(&path, original()).unwrap();
+    assert_eq!(outside(&t), OutsideChange::Changed);
+    t.m.reload(&id).unwrap();
+    ready(&t.m, &id);
+    assert_eq!(outside(&t), OutsideChange::Same);
+    let again = t.dir.path().join("사본.hwp");
+    t.m.save_copy(&id, &again).unwrap();
+    assert_eq!(std::fs::read(&again).unwrap(), original(), "바뀐 파일을 읽었다");
+    // 다시 읽은 뒤의 고침은 저장된다.
+    t.insert(&id, 0, 0, "또 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+
+    t.insert(&id, 0, 0, "안 저장 ");
+    std::fs::write(&path, original()).unwrap();
+    assert_eq!(outside(&t), OutsideChange::Edited);
+    assert_eq!(t.m.reload(&id).map(|_| ()), Err(ErrorCode::RestoreBlocked));
+    assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk });
+    assert_eq!(std::fs::read(&path).unwrap(), original(), "덮어쓰지 않는다");
+    assert_eq!(outside(&t), OutsideChange::Edited);
+}

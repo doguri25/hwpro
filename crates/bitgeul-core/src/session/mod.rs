@@ -36,7 +36,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, SavedCopy, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, OutsideChange, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -746,6 +746,113 @@ impl DocManager {
         Ok((name, dir))
     }
 
+    /// 다른 프로그램이 이 문서의 파일 내용을 바꿨는가. 우리가 저장한 것은 지문을 갱신하므로 걸리지 않는다. 여는 중·저장
+    /// 중·자리 없음·지금 읽지 못함은 `Same`(다음에 다시 본다. 없어진 파일은 저장이 따로 알린다). 시각만 바뀐 것도 `Same`.
+    pub fn outside_change(&self, id: &str) -> Result<OutsideChange, ErrorCode> {
+        let h = self.handle(id, None)?;
+        if !matches!(h.shared.phase(), Phase::Ready { .. }) {
+            return Ok(OutsideChange::Same);
+        }
+        let (location, expect) = {
+            let g = h.save.lock();
+            if g.untitled.is_some() || g.in_flight > 0 {
+                return Ok(OutsideChange::Same);
+            }
+            (g.location.clone(), g.expect.clone())
+        };
+        let (Some(location), Some(expect)) = (location, expect) else { return Ok(OutsideChange::Same) };
+        // 파일은 잠금 밖에서 읽는다. 읽는 사이 우리가 저장했으면 다음에 다시 본다.
+        let Ok(now) = fsio::stamp(&location.canonical) else { return Ok(OutsideChange::Same) };
+        let g = h.save.lock();
+        if g.in_flight > 0 || g.expect.as_ref() != Some(&expect) || now.sha256 == expect.sha256 {
+            return Ok(OutsideChange::Same);
+        }
+        Ok(if g.dirty() || g.composing { OutsideChange::Edited } else { OutsideChange::Changed })
+    }
+
+    /// 바깥에서 바뀐 파일을 다시 읽어 같은 `docId`로 연다(돌려주는 요약은 보통 여는 중). 파일은 쓰지 않는다. 저장하지
+    /// 않은 고침이 있으면 `RestoreBlocked`(아무것도 바꾸지 않는다), 파일이 없어졌으면 그 열기 오류.
+    pub fn reload(&self, id: &str) -> Result<DocSummary, ErrorCode> {
+        let h = self.handle(id, None)?;
+        if !matches!(h.shared.phase(), Phase::Ready { .. }) {
+            return Err(ErrorCode::NotReady);
+        }
+        let (location, untitled, dirty, saved) = {
+            let g = h.save.lock();
+            (g.location.clone(), g.untitled.is_some(), g.dirty() || g.composing, g.saved_revision)
+        };
+        let Some(location) = location.filter(|_| !untitled) else { return Err(ErrorCode::BadArgs) };
+        if dirty {
+            return Err(ErrorCode::RestoreBlocked);
+        }
+        let (canonical, identity, _) = fsio::identify(&location.canonical)?;
+        // 견줌 뒤에 편집이 들어왔으면 다시 읽지 않는다(돌아가기와 같은 봉함).
+        let (tx, rx) = sync_channel(1);
+        h.send(Job::Seal { saved, reply: tx })?;
+        match rx.recv() {
+            Ok(true) => {}
+            Ok(false) => return Err(ErrorCode::RestoreBlocked),
+            Err(_) => return Err(gone_code(&h.shared)),
+        }
+        let (old, new_shared, new_save) = self.swap_for_reopen(id, &h.save, &Location { canonical: canonical.clone(), identity })?;
+        old.wait_until(CLOSE_WAIT, |g| g.finished);
+        let summary = self.start_reopened(id, &new_shared, &new_save, canonical)?;
+        self.preview.drop_doc(id);
+        Ok(summary)
+    }
+
+    /// 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
+    /// 옛 저장 상태(끝나기를 기다릴 것)와 새 자리를 준다.
+    #[allow(clippy::type_complexity)]
+    fn swap_for_reopen(
+        &self,
+        id: &str,
+        was: &Arc<SaveDoc>,
+        location: &Location,
+    ) -> Result<(Arc<SaveDoc>, Arc<DocShared>, Arc<SaveDoc>), ErrorCode> {
+        let mut inner = self.lock();
+        let pos = inner.docs.iter().position(|e| e.id == id).ok_or(ErrorCode::UnknownDoc)?;
+        if !Arc::ptr_eq(&inner.docs[pos].save, was) {
+            return Err(ErrorCode::NotReady);
+        }
+        let new_shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
+        let new_save = SaveDoc::new(Some(location.clone()));
+        let entry = &mut inner.docs[pos];
+        let old = Entry {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            started: entry.started,
+            shared: std::mem::replace(&mut entry.shared, new_shared.clone()),
+            save: std::mem::replace(&mut entry.save, new_save.clone()),
+            jobs: entry.jobs.take(),
+            thread: entry.thread.take(),
+        };
+        entry.started = Instant::now();
+        let old_save = old.save.clone();
+        self.retire(&mut inner, old, false);
+        Ok((old_save, new_shared, new_save))
+    }
+
+    /// `swap_for_reopen`으로 비운 자리에 파일을 읽는 새 작업 스레드를 띄운다. 그사이 닫혔으면 `UnknownDoc`.
+    fn start_reopened(
+        &self,
+        id: &str,
+        new_shared: &Arc<DocShared>,
+        new_save: &Arc<SaveDoc>,
+        path: PathBuf,
+    ) -> Result<DocSummary, ErrorCode> {
+        let mut inner = self.lock();
+        let Some(pos) = inner.docs.iter().position(|e| Arc::ptr_eq(&e.save, new_save)) else {
+            return Err(ErrorCode::UnknownDoc);
+        };
+        let name = inner.docs[pos].name.clone();
+        let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, new_shared, new_save, Source::Path(path));
+        let entry = &mut inner.docs[pos];
+        entry.jobs = jobs;
+        entry.thread = thread;
+        Ok(entry.summary(false))
+    }
+
     /// 받은 원본으로 되돌린다: 지난 모습 0번으로 돌아가기(`history_restore`)와 같은 길이고, 지금 파일을
     /// 보관함에 `before-revert-<ms>`로도 남기며 기록 줄의 출처는 `Revert`다. 돌려주는 요약은 보통 여는 중.
     /// 새 문서이거나 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 그 밖의 거절(`NotEditable`·
@@ -885,30 +992,7 @@ impl DocManager {
             Err(_) => return Err(gone_code(&h.shared)),
         }
 
-        // 옛 작업 스레드를 저장 없이 끝내고, 같은 번호의 자리를 여는 중으로 둔다(그동안 명령은 NotReady).
-        let (old, new_shared, new_save) = {
-            let mut inner = self.lock();
-            let pos = inner.docs.iter().position(|e| e.id == id).ok_or(ErrorCode::UnknownDoc)?;
-            if !Arc::ptr_eq(&inner.docs[pos].save, &h.save) {
-                return Err(ErrorCode::NotReady);
-            }
-            let new_shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
-            let new_save = SaveDoc::new(Some(location.clone()));
-            let entry = &mut inner.docs[pos];
-            let old = Entry {
-                id: entry.id.clone(),
-                name: entry.name.clone(),
-                started: entry.started,
-                shared: std::mem::replace(&mut entry.shared, new_shared.clone()),
-                save: std::mem::replace(&mut entry.save, new_save.clone()),
-                jobs: entry.jobs.take(),
-                thread: entry.thread.take(),
-            };
-            entry.started = Instant::now();
-            let old_save = old.save.clone();
-            self.retire(&mut inner, old, false);
-            (old_save, new_shared, new_save)
-        };
+        let (old, new_shared, new_save) = self.swap_for_reopen(id, &h.save, &location)?;
         // 잠금 없이 기다린다: 옛 스레드의 남은 저장(저장 스레드의 `keep_version`이 `doc_guard`를 잡는다)이 끝나야 한다.
         old.wait_until(CLOSE_WAIT, |g| g.finished);
         let written = self.write_version(&target, &bytes, &expect);
@@ -927,20 +1011,7 @@ impl DocManager {
             }
         }
 
-        let summary = {
-            let mut inner = self.lock();
-            let Some(pos) = inner.docs.iter().position(|e| Arc::ptr_eq(&e.save, &new_save)) else {
-                // 그사이 닫혔다.
-                return Err(ErrorCode::UnknownDoc);
-            };
-            let name = inner.docs[pos].name.clone();
-            let source = Source::Path(location.canonical.clone());
-            let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, &new_shared, &new_save, source);
-            let entry = &mut inner.docs[pos];
-            entry.jobs = jobs;
-            entry.thread = thread;
-            entry.summary(false)
-        };
+        let summary = self.start_reopened(id, &new_shared, &new_save, location.canonical.clone())?;
         self.preview.drop_doc(id);
         written?;
         Ok(HistoryRestored { summary, before, target_at_ms })

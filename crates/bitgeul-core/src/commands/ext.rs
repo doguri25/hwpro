@@ -12,6 +12,7 @@
 //! | `doc_open_copy` | `copy.rs` | 사본 |
 //! | `recent_*` | `recent.rs` | 최근 문서 |
 //! | `session_*` | `session.rs` | 열어 둔 탭 |
+//! | `doc_outside`·`doc_reload` | `outside.rs` | 바깥에서 바뀐 파일 |
 //! | 이름 그대로 `doc_check` | `check.rs` | K1 |
 //! | `update_*` | `update.rs` | U2 |
 //!
@@ -40,6 +41,7 @@ enum Family {
     Copy,
     Recent,
     Session,
+    Outside,
 }
 
 /// 머리 표. 위에서부터 본다.
@@ -59,7 +61,8 @@ const ROUTES: &[(&str, Family)] = &[
 ];
 
 /// 머리 밖에서 이름 그대로 받는 명령.
-const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check), ("doc_open_copy", Family::Copy)];
+const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check), ("doc_open_copy", Family::Copy),
+    ("doc_outside", Family::Outside), ("doc_reload", Family::Outside)];
 
 fn route(name: &str) -> Option<Family> {
     EXACT
@@ -82,6 +85,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         Family::Copy => super::copy::dispatch(core, name, args),
         Family::Recent => super::recent::dispatch(core, name, args),
         Family::Session => super::session::dispatch(core, name, args),
+        Family::Outside => super::outside::dispatch(core, name, args),
     }
 }
 

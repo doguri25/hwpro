@@ -31,6 +31,7 @@ mod md;
 mod rec;
 mod recent;
 mod session;
+mod outside;
 mod settings;
 mod update;
 

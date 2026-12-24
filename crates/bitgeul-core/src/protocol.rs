@@ -605,6 +605,15 @@ pub struct SavedCopy {
     pub name: String,
 }
 
+/// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. `edited`는 바뀌었고 저장하지 않은 고침도 있다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutsideChange {
+    Same,
+    Changed,
+    Edited,
+}
+
 /// `session_remember`의 탭 하나. `page`는 보던 쪽(0부터).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
