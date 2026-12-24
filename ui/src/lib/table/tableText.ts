@@ -44,6 +44,8 @@ export const TABLE_TEXT = {
   toolLabel: '표 도구',
   /** 제 차례에 보니 고른 칸이 없어졌거나 표를 다시 읽지 못했다. */
   lost: '표가 바뀌어 하지 않았습니다. 칸을 다시 골라 주세요.',
+  /** 표를 고친 뒤 바뀐 표를 제때 읽지 못했다. */
+  late: '바뀐 표를 아직 읽지 못해 하지 않았습니다. 잠시 뒤에 다시 해 주세요.',
   // 칸 붙여넣기
   pasteOutside: (n: number): string => `표 밖의 ${n}칸`,
   pasteLocked: (n: number): string => `잠긴 ${n}칸`,

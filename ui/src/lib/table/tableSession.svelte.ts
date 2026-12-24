@@ -144,6 +144,8 @@ export class TableSession {
 
   /** 통째로 다시 묻는 요청이 오가는 중인가. */
   private reloading = false;
+  /** 마지막으로 통째로 물은 것이 실패했다. */
+  private failed = false;
   /** 오가는 중에 다시 묻기를 또 원했다(끝나면 마지막 것만 한 번 더 묻는다). */
   private reloadAgain = false;
 
@@ -163,6 +165,7 @@ export class TableSession {
 
   private async runReload(): Promise<void> {
     this.reloading = true;
+    this.failed = false;
     try {
       await this.fetch(this.wanted, this.gen, true);
     } finally {
@@ -186,6 +189,7 @@ export class TableSession {
       quiet(e);
       if (gen === this.gen) {
         for (const p of pages) this.asking.delete(p);
+        this.failed = replace;
         // 문서가 닫히는 중 따위: 기다리던 글쇠는 버린다.
         this.settle(true);
       }
@@ -227,6 +231,14 @@ export class TableSession {
     return this.when(() => this.byRef(ref).length > 0, rev);
   }
 
+  /**
+   * 기다려도 알지 못한(`whenKnown`·`whenTable`이 false) 까닭이 목록이 늦어서인가: 가진 목록이 수정 번호 `rev`의 문서보다 옛것이라 같은
+   * 순번이 딴 칸일 수 있다.
+   */
+  behind(rev: number): boolean {
+    return this.outdated || this.revision < rev;
+  }
+
   private when(test: () => boolean, rev: number, maxMs = KNOWN_WAIT_MS): Promise<boolean> {
     const known = () => !this.outdated && test();
     if (known()) return Promise.resolve(true);
@@ -242,6 +254,8 @@ export class TableSession {
       };
       const timer = setTimeout(() => w.done(false), maxMs);
       this.waiters.push(w);
+      // 앞서 묻기가 실패했으면 올 답이 없다: 다시 묻는다.
+      if (this.failed) this.reload();
       this.settle(false);
     });
   }

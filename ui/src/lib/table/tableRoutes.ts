@@ -122,12 +122,14 @@ export function sendTable(host: TableHost, cmd: EditCmd, say: string | null): Pr
 
 /**
  * 커서(`here`)가 칸 안인데 표 세션이 그 표를 아직 모르면(줄을 막 넣어 목록을 다시 묻는 중 따위) 알 때까지 기다린다.
- * 표 밖이거나 이미 알면 곧바로 풀린다. 끝내 모르면(문서 닫힘·오류·늦음) 그냥 풀리고, 부르는 쪽이 그때 표를 찾지 못해 버린다.
+ * 표 밖이거나(기다릴 것이 없다) 이미 알면 곧바로 true. 바뀐 표를 끝내 읽지 못했으면(오류·늦음) false이고, 부르는 쪽은 가진 목록으로
+ * 아무것도 하지 않는다: 같은 순번이 딴 칸일 수 있다.
  */
-export function cellReady(host: TableHost, here: TextPos | null): Promise<unknown> {
+export async function cellReady(host: TableHost, here: TextPos | null): Promise<boolean> {
   // 머리말·꼬리말·각주·글상자 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다.
-  if (!here || here.cell.length === 0 || host.editor.zoneKind) return Promise.resolve();
-  return host.tables.whenKnown(here, host.editor.revision);
+  if (!here || here.cell.length === 0 || host.editor.zoneKind) return true;
+  const rev = host.editor.revision;
+  return (await host.tables.whenKnown(here, rev)) || !host.tables.behind(rev);
 }
 
 /** 핵심부가 읽기를 거절했으면(문서가 닫히는 중 따위) null. 코드 잘못은 다시 던진다. */
@@ -154,7 +156,7 @@ function refusedInZone(host: TableHost): boolean {
 /**
  * 막대·도구·글쇠의 표 명령: 줄에서 제 차례가 오면(앞서 온 입력이 끝난 뒤) 그때의 커서·칸 선택·표 정보로 명령을 만들어
  * 보낸다. 그 차례에 표를 아직 모르면 표 정보가 올 때까지 기다린다(그동안 뒤에 온 입력은 줄에서 기다린다). 누른 때 있던 칸 선택이
- * 사라졌거나 그 표를 끝내 모르면 하지 않고 알린다. 보냈으면 true.
+ * 사라졌거나 바뀐 표를 끝내 읽지 못했으면 하지 않고 알린다. 보냈으면 true.
  */
 export function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
   const { tables, editor: ed } = host;
@@ -164,16 +166,15 @@ export function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
     if (refusedInZone(host)) return null;
     const caret = ed.caret?.pos ?? null;
     const sel = tables.seen(n);
-    if (sel) await tables.whenTable(sel.table, ed.revision);
-    else await cellReady(host, caret);
-    const table = sel ? wholeTable(tables, sel.table) : caretTable(tables, caret);
+    const ready = sel ? (await tables.whenTable(sel.table, ed.revision)) || !tables.behind(ed.revision) : await cellReady(host, caret);
+    const table = !ready ? null : sel ? wholeTable(tables, sel.table) : caretTable(tables, caret);
     if (sel ? !table : had) {
-      host.say(TABLE_TEXT.lost);
+      host.say(ready ? TABLE_TEXT.lost : TABLE_TEXT.late);
       return null;
     }
     const b = toEdit(cmd, { caret, selection: sel, table, ...(table && { parts: tables.byRef(table.at) }) });
     if ('error' in b) {
-      host.say(b.error);
+      host.say(ready ? b.error : TABLE_TEXT.late);
       return null;
     }
     return { cmd: b.cmd, say: b.say, size: { rows: table?.rows, cols: table?.cols } };
@@ -334,20 +335,21 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
       // Tab을 여러 번), 줄을 막 넣었으면 새 칸의 표 정보가 올 때까지 기다린다. 뒤에 친 글은 옮긴 칸에 들어간다.
       let after: Promise<unknown> = Promise.resolve();
       let beside: TextPos | null = null;
+      let ready = true;
       return done(
         ed
           .inTurn(
             async (here) => {
               if (here && ed.inMarginCell) beside = await ed.marginCellBeside(here, dir);
-              else await cellReady(host, here);
+              else ready = await cellReady(host, here);
             },
             (here) => {
               // 머리말·꼬리말의 표는 마지막 칸에서도 줄을 넣지 않는다.
               if (ed.inMarginCell) return void (beside && (after = ed.caretAt(beside)));
               // 그사이 커서가 표 밖에 놓였으면 보통 Tab이다. Shift+Tab은 아무것도 하지 않는다.
               if (!ed.inCell) return void (dir === 1 && ed.dispatch({ kind: 'type', text: '\t' }));
+              if (!ready) return host.say(TABLE_TEXT.late);
               const c = caretCell(host, here);
-              // 표 정보가 끝내 오지 않았으면 버린다.
               if (!c) return;
               const next = stepCell(c.grid, c.box, dir);
               if (next) after = ed.caretAt(next.start);
@@ -364,11 +366,13 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
       if (!ed.inCell) return false;
       const n = tables.moment();
       let after: Promise<unknown> = Promise.resolve();
+      let ready = true;
       return done(
         tables.comes(
           ed.inTurn(
-            (here) => cellReady(host, here),
+            async (here) => void (ready = await cellReady(host, here)),
             (here) => {
+              if (!ready) return host.say(TABLE_TEXT.late);
               const c = here ? tables.cellOf(here) : null;
               if (!c) return;
               tables.asOf(n, () => tables.selectCell(c.table, c.at));

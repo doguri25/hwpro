@@ -269,6 +269,75 @@ describe('table routes', () => {
     ]);
   });
 
+  describe('표를 고친 뒤 목록이 끝내 제때 오지 않았다', () => {
+    /** (1,2)에서 칸을 넣고, 바뀐 표의 목록을 기다리는 문서. `no`면 묻기가 오류로 끝난다. */
+    async function grown(no: boolean) {
+      const s = await setup();
+      s.editor.onSent = (cmds, r) => s.tables.follow(cmds, r);
+      await s.editor.caretAt(s.box(1, 2).start);
+      const real = s.fake.tables.bind(s.fake);
+      let open = () => {};
+      const gate = new Promise<void>((r) => (open = r));
+      s.fake.tables = no
+        ? () => Promise.reject(new BackendError({ code: 'NOT_FOUND', message: '묻기 실패' }))
+        : async (id, pages) => {
+            await gate;
+            return real(id, pages);
+          };
+      expect(await runBar(s.host, '칸오른쪽', '')).toBe(true);
+      s.tables.want([0], s.editor.revision);
+      s.said.length = 0;
+      /** 목록이 이제 온다. */
+      const come = async () => {
+        s.fake.tables = real;
+        open();
+        await wait();
+      };
+      return { ...s, come };
+    }
+
+    for (const no of [false, true]) {
+      const how = no ? '묻기 실패' : '2초 넘게 늦음';
+      test(`옛 목록으로 명령을 만들지 않고 알린다. 목록이 오면 다시 된다(${how})`, async () => {
+        const { host, edits, said, come, tables, editor } = await grown(no);
+        expect(await runBar(host, '칸오른쪽', '')).toBe(false);
+        expect([edits().length, said]).toEqual([1, [TABLE_TEXT.late]]);
+        await come();
+        // 실패했으면 명령이 스스로 다시 묻는다.
+        expect(await runBar(host, '칸오른쪽', '')).toBe(true);
+        expect(edits().map((c) => (c[0] as { col: number }).col)).toEqual([2, 3]);
+        expect(tables.selection).toBeNull();
+        expect(editor.inCell).toBe(true);
+      });
+
+      test(`Tab은 딴 칸으로 가지 않고, F5는 딴 칸을 고르지 않는다(${how})`, async () => {
+        const { host, editor, said, tables, edits } = await grown(no);
+        const at = editor.caret!.pos;
+        await tableKey(host, { kind: 'nextCell' });
+        expect([editor.caret!.pos, said]).toEqual([at, [TABLE_TEXT.late]]);
+        await tableKey(host, { kind: 'selectCell' });
+        expect([tables.selection, said, edits().length]).toEqual([null, [TABLE_TEXT.late, TABLE_TEXT.late], 1]);
+      });
+
+      test(`고른 칸에도 하지 않고 고르기는 남는다(${how})`, async () => {
+        const { host, said, tables, edits } = await grown(no);
+        tables.selectCell(tables.items.get(0)![0].at, { row: 0, col: 2 });
+        expect(await runBar(host, '배경', '노랑')).toBe(false);
+        expect([edits().length, said]).toEqual([1, [TABLE_TEXT.late]]);
+        expect(tables.selection?.range).toEqual({ top: 0, left: 2, bottom: 0, right: 2 });
+      });
+    }
+
+    test('표를 넣거나 표 밖에서 하는 명령은 목록을 기다리지 않은 것과 같다', async () => {
+      const { host, editor, edits, said } = await grown(true);
+      expect(await runBar(host, '표', '2x2')).toBe(true);
+      await editor.caretAt(outside);
+      expect(await runBar(host, '줄아래', '')).toBe(false);
+      expect(said.at(-1)).toBe(TABLE_TEXT.notInTable);
+      expect(edits().map((c) => c[0].kind)).toEqual(['TableInsertCol', 'TableCreate']);
+    });
+  });
+
   test('f5 selects the caret cell, esc puts caret at anchor', async () => {
     const { host, tables, editor, t, box } = await setup();
     await (tableKey(host, { kind: 'selectCell' }) as Promise<void>);
