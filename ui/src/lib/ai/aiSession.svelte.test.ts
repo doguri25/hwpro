@@ -2,6 +2,7 @@ import { tick } from 'svelte';
 import { describe, expect, test } from 'vitest';
 import { BackendError, type AiChange, type AiEdit, type AiSuggestion } from '../backend';
 import { FakeBackend } from '../backend.fake';
+import { forgotText } from '../find/findText';
 import { AI_PROMPT_MAX_CHARS, type EditCmd, type EditResult, type SelRect, type TextPos } from '../protocol';
 import { AiSession, READ_MS, type AiBackend, type AiEditor } from './aiSession.svelte';
 import { AI_TEXT, AI_ERROR_TEXT } from './aiText';
@@ -225,6 +226,25 @@ describe('AiSession', () => {
     expect(s.said).toEqual([AI_TEXT.promptLong]);
     expect([s.names().includes('ai_suggest'), emptied, s.ai.asking]).toEqual([false, 0, false]);
     expect(await ask(AI_PROMPT_MAX_CHARS)).toBe('shown');
+  });
+
+  test('반영하며 되돌리기 기록이 사라졌으면 함께 알린다: 문서마다 한 번', async () => {
+    const s = setup();
+    const tryBatch = s.editor.tryBatch.bind(s.editor);
+    s.editor.tryBatch = async (cmds) => {
+      const r = await tryBatch(cmds);
+      return r.result ? { ...r, result: { ...r.result, forgot: 1 } } : r;
+    };
+    const apply = async () => {
+      await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor });
+      look(s.ai);
+      expect(await s.ai.accept()).toBe('applied');
+      return s.said.at(-1);
+    };
+    expect(await apply()).toBe(`${AI_TEXT.applied(1, 1)} ${forgotText(1)}`);
+    expect(await apply()).toBe(AI_TEXT.applied(1, 1));
+    s.ai.forget(s.docId);
+    expect(await apply()).toContain(forgotText(1));
   });
 
   // ---- 한 곳씩 보고 빼기 ----

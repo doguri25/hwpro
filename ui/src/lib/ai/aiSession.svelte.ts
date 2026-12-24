@@ -5,6 +5,7 @@
 // 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
 import { BackendError, type AiSuggestion } from '../backend';
+import { forgotText } from '../find/findText';
 import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
 import { marksOf, type Mark } from './aiParts';
 import { AI_TEXT, aiErrorText } from './aiText';
@@ -87,6 +88,8 @@ export class AiSession {
   private busy = false;
   private seq = 0;
   private cancelledSeq = 0;
+  /** 되돌릴 수 없게 된 고침이 있다고 알린 문서. 한도에 닿은 뒤에는 고칠 때마다 생기므로 한 번만 알린다. */
+  private forgotSaid = new Set<DocId>();
 
   readonly total = $derived(this.shown?.resp.changes.length ?? 0);
   /** 넣을 제안의 수(뺀 것 말고). */
@@ -186,6 +189,7 @@ export class AiSession {
   /** 그 문서를 닫았거나 다시 열었다: 부탁은 그만두고 제안은 거둔다. */
   forget(docId: DocId): void {
     this.cancel(docId);
+    this.forgotSaid.delete(docId);
     if (this.shown?.docId === docId) this.shown = null;
   }
 
@@ -255,8 +259,15 @@ export class AiSession {
         return 'rejected';
       }
       if (this.shown === s) this.shown = null;
-      this.say(result ? AI_TEXT.applied(left, total) : AI_TEXT.stale, 5000, s.docId);
-      return result ? 'applied' : 'stale';
+      if (!result) {
+        this.say(AI_TEXT.stale, 5000, s.docId);
+        return 'stale';
+      }
+      // 편집 세션도 사라진 기록을 알리지만 이 알림에 덮인다.
+      const forgot = result.forgot && !this.forgotSaid.has(s.docId) ? forgotText(result.forgot) : '';
+      if (forgot) this.forgotSaid.add(s.docId);
+      this.say([AI_TEXT.applied(left, total), forgot].filter(Boolean).join(' '), forgot ? 8000 : 5000, s.docId);
+      return 'applied';
     } finally {
       this.busy = false;
     }

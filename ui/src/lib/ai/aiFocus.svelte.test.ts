@@ -245,4 +245,10 @@ test('한 문서가 답을 기다려도 다른 문서에서는 오른쪽 누르�
   await s.calm();
   await right();
   expect(menu()).not.toBeNull();
+  // 답이 온 뒤 탭을 눌러 돌아오면 카드가 초점을 갖는다.
+  await s.came();
+  expect(card()).toBeNull();
+  s.go('다.hwp');
+  await s.calm();
+  expect(onCard()).toBe(true);
 });
