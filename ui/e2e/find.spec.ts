@@ -423,6 +423,49 @@ test('editing the document while finding updates the count', async ({ page, requ
   await expect(bar(page)).toHaveValue('"시험');
 });
 
+test('문서를 고쳐도 빼 둔 곳과 지금 차례는 제자리다. 되돌려 자리를 잃으면 말하고 첫 Enter를 멈춘다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'edit-locked.hwp', 'find-keep');
+  await openForEdit(page, theme, path);
+  const excluded = page.locator('.find-mark.excluded');
+  await typeBar(page, '"시험" "검사"');
+  await expect(marks(page)).toHaveCount(10);
+  await page.locator('[data-testid="find-mark"][data-index="4"]').click();
+  await expect(excluded).toHaveAttribute('data-index', '4');
+  // 첫째 곳을 손으로 고치면 번호가 하나씩 밀린다.
+  await clickGlyph(page, '험');
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('연습');
+  await expect(marks(page)).toHaveCount(9);
+  await expect(excluded).toHaveCount(1);
+  await expect(excluded).toHaveAttribute('data-index', '3');
+  await expect(count(page)).toHaveText('9곳');
+  await bar(page).click();
+  await bar(page).press('Enter');
+  await expect(notice(page)).toHaveText('7곳을 바꿨습니다. 잠긴 1곳은 그대로입니다.');
+  const want = LOCKED_DOC.map((t, i) => (i === 0 ? P('연습', 1, 1) : i === 1 || i === 4 ? t : P('검사', 1, i + 1)));
+  await expect.poll(() => fileParas(request, path), { message: '바꾼 파일' }).toEqual(want);
+
+  await typeBar(page, '"검사" "시험"');
+  await expect(marks(page)).toHaveCount(7);
+  await marks(page).nth(2).click();
+  await expect(excluded).toHaveCount(1);
+  await clickGlyph(page, '습');
+  await page.keyboard.type('X');
+  await expect.poll(async () => (await fileParas(request, path))[0], { message: '문단 0' }).toBe('빛글 연습X 1-1');
+  await expect(excluded).toHaveCount(1);
+  await page.keyboard.press('Control+z');
+  await expect(excluded).toHaveCount(0);
+  await expect(page.getByTestId('find-where')).toHaveText('빼 둔 1곳이 풀렸습니다');
+  await bar(page).click();
+  await bar(page).press('Enter');
+  await expect(notice(page)).toHaveText('바꾸지 않았습니다. 빼 둔 1곳이 풀렸습니다. 확인하고 Enter를 다시 눌러 주세요.');
+  await expect(bar(page)).toHaveValue('"검사" "시험"');
+  await bar(page).press('Enter');
+  await expect(notice(page)).toHaveText('7곳을 바꿨습니다.');
+});
+
 test('enter while composing hangul in the bar does not step', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'edit-locked.hwp', 'find-ime');
   await openForEdit(page, theme, path);
