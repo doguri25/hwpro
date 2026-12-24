@@ -541,6 +541,11 @@ export class TableSession {
     return { ...NONE, n, lost: this.count };
   }
 
+  /** 지금 듣는 일(`asOf` 안)을 누른 뒤에 글을 치거나 다른 것을 눌렀는가. */
+  get passed(): boolean {
+    return this.now !== null && this.count > this.now;
+  }
+
   /** `f` 안에서 읽고 바꾸는 고르기를 그 일의 것으로 한다(기다리지 않는 일만). */
   asOf<T>(n: number, f: () => T): T {
     const was = this.now;

@@ -224,6 +224,35 @@ test('칸을 고른 채 되돌리고 곧바로 붙이면 다른 곳에 넣지 �
     }
 });
 
+describe('미뤄 둔 S가 돌기 전에 이어 한 것', () => {
+  const S = letter('s', 'KeyS');
+  const run = async (steps: ((s: TestApp) => void)[]) => {
+    const delay = { edit: 0, ask: 0 };
+    const s = await setup(delay);
+    s.pressCell(1, 0);
+    await s.calm();
+    [delay.edit, delay.ask] = [40, 5];
+    for (const f of [press('Enter', { ctrlKey: true }), press('F5'), S, ...steps]) f(s);
+    await s.calm(12);
+    return { s, bar: bar(), here: document.activeElement === s.ta() };
+  };
+
+  test('아무것도 하지 않았으면 막대가 열린다', async () => {
+    expect(await run([])).toMatchObject({ bar: '/나누기 ', here: false });
+  });
+
+  for (const [what, steps] of [
+    ['글을 쳤으면', [chars('2'), chars('x'), chars('1')]],
+    ['한글을 쳤으면', [(s: TestApp) => void hangul('한')(s)]],
+    ['다른 칸을 누르고 쳤으면', [cell(2, 2), chars('가')]],
+    ['다른 칸을 눌렀으면', [cell(2, 2)]],
+  ] as [string, ((s: TestApp) => void)[]][])
+    test(`${what} 막대를 열지 않고 알린다: 초점은 종이에 있다`, async () => {
+      const seen = await run(steps);
+      expect([seen.bar, seen.here, seen.s.notice()]).toEqual(['', true, TABLE_TEXT.splitPassed]);
+    });
+});
+
 describe('표를 고친 답은 왔고 새 목록은 아직일 때', () => {
   /** (1,0)~(1,1)을 합치고 목록만 붙든 뒤 `keys`를 누른다. `ms` 뒤에 목록을 놓아준다. */
   const merged = async (ms: number, keys: ((s: TestApp) => void)[]) => {

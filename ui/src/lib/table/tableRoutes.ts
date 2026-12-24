@@ -408,7 +408,9 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
       const box = cellAt(g, r.top, r.left);
       const single = !!box && box.row === r.top && box.col === r.left && box.row + box.rowSpan - 1 === r.bottom && box.col + box.colSpan - 1 === r.right;
       if (single && box && (box.rowSpan > 1 || box.colSpan > 1)) return done(runTable(host, { name: '나누기', into: null }));
-      host.openBar?.('/나누기 ');
+      // 제 차례를 기다리는 사이 글을 치거나 다른 곳을 눌렀으면 초점을 빼앗지 않는다.
+      if (tables.passed) host.say(TABLE_TEXT.splitPassed);
+      else host.openBar?.('/나누기 ');
       return done();
     }
     case 'clearCells':

@@ -46,6 +46,8 @@ export const TABLE_TEXT = {
   lost: '표가 바뀌어 하지 않았습니다. 칸을 다시 골라 주세요.',
   /** 표를 고친 뒤 바뀐 표를 제때 읽지 못했다. */
   late: '바뀐 표를 아직 읽지 못해 하지 않았습니다. 잠시 뒤에 다시 해 주세요.',
+  /** S를 미룬 사이 글을 치거나 다른 곳을 눌렀다. */
+  splitPassed: '그사이 글을 치거나 다른 곳을 눌러 칸 나누기를 열지 않았습니다.',
   // 칸 붙여넣기
   pasteOutside: (n: number): string => `표 밖의 ${n}칸`,
   pasteLocked: (n: number): string => `잠긴 ${n}칸`,
