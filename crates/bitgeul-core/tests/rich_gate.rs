@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use bitgeul_core::engine::{Brush, DocEngine, Rich};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{Align, CellStep, CharProps, DocFormat, EditCmd, ParaProps, TextPos};
+use bitgeul_core::protocol::{Align, CellStep, CharProps, DocFormat, EditCmd, HeadSet, ParaProps, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -424,7 +424,8 @@ fn rich_gate_body_on_testkit() {
     }
 }
 
-/// 모양이 섞인 긴 글을 복사하고 붙이고 되돌리는 시간. 한 문단 걸러 크기까지 바꾼 것, 문단마다 앞 낱말만 굵은 것, 문단 모양이 번갈아 나오는 것.
+/// 모양이 섞인 긴 글을 복사하고 붙이고 되돌리는 시간. 한 문단 걸러 크기까지 바꾼 것, 문단마다 앞 낱말만 굵은 것, 문단 모양이 번갈아 나오는 것,
+/// 수준 셋이 번갈아 나오는 번호 문단(붙이는 자리도 번호 문단이다. 문단마다 구역을 다시 짜는 길이라 수를 열로 나눈다).
 /// `BITGEUL_RICH_PARAS`(기본 1000).
 #[test]
 #[ignore = "시간 재기: --ignored --nocapture로 돌린다"]
@@ -432,7 +433,9 @@ fn a_long_paste_is_timed() {
     let n = env_usize("BITGEUL_RICH_PARAS").unwrap_or(1000);
     let at = |para: usize, offset| TextPos { section: 0, para: para as u32, offset, cell: vec![] };
     let bold = |size| CharProps { bold: Some(true), size, ..Default::default() };
-    for (hwpx, kind) in [false, true].into_iter().flat_map(|x| ["굵고 크게", "앞 낱말만 굵게", "문단 모양 번갈아"].map(|k| (x, k))) {
+    for (hwpx, kind) in [false, true].into_iter().flat_map(|x| ["굵고 크게", "앞 낱말만 굵게", "문단 모양 번갈아", "번호 셋 번갈아"].map(|k| (x, k))) {
+        let numbered = kind == "번호 셋 번갈아";
+        let n = if numbered { n.div_ceil(10).max(3) } else { n };
         let o = bitgeul_core::testkit::format_fixture_with(hwpx, true);
         let mut e = DocEngine::open(&o).expect("열기");
         let line = "본문 글자가 서른 자쯤 이어지는 여느 문단 하나입니다.";
@@ -443,7 +446,20 @@ fn a_long_paste_is_timed() {
             cmds.push(EditCmd::SplitParagraph { at: at(2 + i, k) });
         }
         e.apply(&cmds, 0).expect("글 넣기");
-        let dress = (0..n).filter(|i| i % 2 == 0 || kind == "앞 낱말만 굵게").map(|i| match kind {
+        // 번호 문단 셋(수준 1, 2, 3)을 만들어 본보기로 뜬다. 앞 문단 1도 번호 문단으로 둔다.
+        let levels: Vec<Brush> = if numbered {
+            let head = |i: usize, h| EditCmd::FormatParas { start: at(i, 0), end: at(i, 0), props: ParaProps { head: Some(h), ..Default::default() } };
+            e.apply(&[1, 2, 3, 4].map(|i| head(i, HeadSet::Number(1))), 0).expect("번호");
+            e.apply(&[head(3, HeadSet::Level(1)), head(4, HeadSet::Level(2))], 0).expect("수준");
+            (2..5).map(|i| e.copy_format(&at(i, 0), &at(i, 0)).expect("뜨기")).collect()
+        } else {
+            Vec::new()
+        };
+        let dress = (0..n).filter(|i| i % 2 == 0 || numbered || kind == "앞 낱말만 굵게").map(|i| match kind {
+            "번호 셋 번갈아" => {
+                let props = ParaProps { brush: Some(levels[i % 3].clone()), ..Default::default() };
+                EditCmd::FormatParas { start: at(2 + i, 0), end: at(2 + i, 0), props }
+            }
             "굵고 크게" => EditCmd::FormatChars { start: at(2 + i, 3), end: at(2 + i, 9), props: bold(Some(1500)) },
             "앞 낱말만 굵게" => EditCmd::FormatChars { start: at(2 + i, 0), end: at(2 + i, 2), props: bold(None) },
             _ => {
@@ -473,6 +489,10 @@ fn a_long_paste_is_timed() {
         let was = e.text(&at(0, 0), &at(3, 0)).expect("글");
         e.apply(&[EditCmd::PasteRich { at: at(1, 2), after: None, clip: 0, rich: Some(rich) }], 0).expect("붙이기");
         lap("붙이기");
+        let shapes = |e: &DocEngine| -> Vec<u16> { e.core_for_test().document().sections[0].paragraphs[2..=n].iter().map(|p| p.para_shape_id).collect() };
+        if numbered {
+            assert!(shapes(&e).windows(3).all(|w| w[0] != w[1] && w[1] != w[2] && w[0] != w[2]), "수준 셋이 번갈아 나온다");
+        }
         e.undo(0).expect("되돌리기").expect("되돌릴 것");
         lap("되돌리기");
         assert_eq!(e.text(&at(0, 0), &at(3, 0)).expect("글"), was);
