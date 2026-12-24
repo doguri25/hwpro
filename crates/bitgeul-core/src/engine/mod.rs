@@ -49,6 +49,7 @@ pub(crate) mod pictures;
 pub(crate) mod table;
 pub(crate) mod table_query;
 pub mod save;
+pub(crate) mod slot;
 pub mod style;
 mod swap;
 mod weigh;
@@ -156,6 +157,8 @@ pub struct DocEngine {
     save_slot: save::SaveSlot,
     /// 고치기 전의 줄과 표(`page_fit`). 기준을 만들 때 적는다.
     before: page_fit::Before,
+    /// 받은 누름틀 문단의 글자 모양 구간(저장할 때 안내문의 모양을 되살린다).
+    guides: slot::ReceivedLooks,
     /// 화면에 옮겨 둔 표 높이(`page_fit` 머리 3)와, 그것을 도로 놓고 아직 다시 짜지 않았는가.
     adopted: Vec<page_fit::Adopted>,
     heights_released: bool,
@@ -226,6 +229,7 @@ impl DocEngine {
         let snapshot_cap = history::snapshot_cap(weigh::copy_of(core.document()));
 
         Ok(DocEngine {
+            guides: slot::ReceivedLooks::of(&core),
             core,
             format,
             pages,
@@ -1214,11 +1218,19 @@ impl DocEngine {
         if self.skip_locks {
             return Ok(());
         }
+        // 오류에는 원본 최상위 번호를 싣는다(지도 밖 번호면 지금 번호).
+        let shut = |pos: &TextPos| {
+            let o = self.orig_para(pos.section, pos.para).ok().flatten().unwrap_or(pos.para);
+            EngineError::part_locked(pos.section, o)
+        };
         for (pos, need) in lock_queries(&self.core, cmd)? {
             if self.pos_locked(base, &pos, need) {
-                // 오류에는 원본 최상위 번호를 싣는다(지도 밖 번호면 지금 번호).
-                let o = self.orig_para(pos.section, pos.para).ok().flatten().unwrap_or(pos.para);
-                return Err(EngineError::part_locked(pos.section, o));
+                return Err(shut(&pos));
+            }
+        }
+        if let EditCmd::InsertText { at, .. } = cmd {
+            if slot::shuts_out(para_at(&self.core, at)?, at.offset, self.format == DocFormat::Hwpx) {
+                return Err(shut(at));
             }
         }
         if let EditCmd::DeletePicture { target } = cmd {
@@ -1429,6 +1441,13 @@ impl DocEngine {
         Ok(self.pos_locked(&base, pos, need))
     }
 
+    /// 시험용: 안내문 자리가 빈 누름틀의 수, 그 가운데 자리를 세지 못한 수, 저장할 때 안내문의 모양을 고칠 문단의 수.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn guides_for_test(&self) -> [usize; 3] {
+        slot::guides_for_test(&self.core, &self.guides)
+    }
+
     /// 시험용: 기준을 만들 때 쓸 선택지를 정한다(기준을 만들기 전에만 뜻이 있다).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
@@ -1562,7 +1581,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         EditCmd::DeleteRange { from, to } => {
             let (a, b) = (leaf(from), leaf(to));
             if a == b {
-                let need = if deletes_control(para_at(core, from)?, from.offset, to.offset) {
+                let need = if deletes_other_than_slots(para_at(core, from)?, from.offset, to.offset) {
                     Need::Whole
                 } else {
                     Need::Text
@@ -1643,6 +1662,14 @@ fn deletes_control(p: &rhwp::model::paragraph::Paragraph, a: u32, b: u32) -> boo
     let (a, b) = (a as usize, b as usize);
     let len = p.text.chars().count();
     a < b && edit::positions_of(p).into_iter().any(|at| a <= at && (at < b || (at == b && b >= len)))
+}
+
+/// `deletes_control`과 같되 누름틀은 세지 않는다. 글을 지워도 틀은 남는다(지운 뒤에 `slot::keeping`이 한 번 더 본다).
+fn deletes_other_than_slots(p: &rhwp::model::paragraph::Paragraph, a: u32, b: u32) -> bool {
+    let (a, b) = (a as usize, b as usize);
+    let len = p.text.chars().count();
+    let cut = |at: usize| a <= at && (at < b || (at == b && b >= len));
+    a < b && edit::positions_of(p).into_iter().enumerate().any(|(i, at)| cut(at) && !slot::stays(p, i))
 }
 
 /// 쪽 정보 전부. 하나라도 못 읽으면 그 쪽 번호를 담은 오류.

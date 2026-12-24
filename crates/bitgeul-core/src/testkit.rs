@@ -527,6 +527,25 @@ fn rewrite_hwp_section0(o: Vec<u8>, f: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u
     c.into_inner().into_inner()
 }
 
+/// 구역 0의 필드 끝 표지(코드 4)마다 예비 값을 0이 아니게 바꾼 hwp. 한/글이 쓴 누름틀이 그렇고 rhwp는 0으로 다시 쓰므로, 그 문단은
+/// 글만 열리고 통째로는 열리지 않는다.
+pub fn mark_field_ends(o: Vec<u8>) -> Vec<u8> {
+    use crate::preserve::records::{ext_payloads, parse_recs, TAG_PARA_TEXT};
+
+    rewrite_hwp_section0(o, |mut sec| {
+        let texts: Vec<_> = parse_recs(&sec).expect("레코드").into_iter().filter(|r| r.tag == TAG_PARA_TEXT).collect();
+        for r in texts {
+            for (code, p) in ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값") {
+                if code == 4 {
+                    let reserved = r.body + p.start + 4;
+                    sec[reserved..reserved + 2].copy_from_slice(&0x1234u16.to_le_bytes());
+                }
+            }
+        }
+        sec
+    })
+}
+
 /// 스트림 `sec`의 `at`에서 시작하는 PARA_HEADER(몸 24바이트)를 옛 판 길이 22바이트로 줄인다.
 /// rhwp는 읽은 뒤 24바이트로 다시 쓰므로 그 문단 자기 부분이 R0'에서 달라진다.
 fn shrink_para_header(sec: &[u8], at: usize) -> Vec<u8> {

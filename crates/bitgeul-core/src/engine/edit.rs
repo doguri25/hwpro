@@ -27,6 +27,7 @@ use super::note_make;
 use super::picture;
 use super::swap;
 use super::table;
+use super::slot;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::zone_make;
@@ -461,10 +462,10 @@ pub(crate) fn exec(
         // 이것도 다시 하기만 온다(처음은 `DocEngine::change_note`).
         return note_make::exec(core, journal, cmd);
     }
-    match joined_or_split(cmd) {
+    slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
         Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
         None => exec_text(core, journal, cmd),
-    }
+    })
 }
 
 /// 문단을 나누거나 합칠 수 있는 글 명령이면 그 자리와, 그 그릇에서 닿는 문단들(첫 번호, 끝 번호). 쪽 나누기는 `page_break`가 스스로 지킨다.
@@ -496,8 +497,9 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
             let mark = journal.marked().then(|| marks::typed_at(core, p));
-            core.insert_text_native(s(p), p.para as usize, p.offset as usize, text)
-                .map_err(rhwp_err("넣기"))?;
+            slot::typed(core, p, text, |core| {
+                core.insert_text_native(s(p), p.para as usize, p.offset as usize, text).map_err(rhwp_err("넣기"))
+            })?;
             if let Some(m) = mark {
                 marks::settle(core, p, caret.offset - p.offset, m)?;
             }

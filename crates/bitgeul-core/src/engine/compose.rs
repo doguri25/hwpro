@@ -14,6 +14,7 @@ use super::error::EngineError;
 use super::host_row::HostRow;
 use super::marks;
 use super::note_make;
+use super::slot;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::{brush, format, DocEngine};
@@ -59,12 +60,12 @@ fn put(core: &mut DocumentCore, at: &TextPos, after: Option<u32>, text: &str, ma
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
         let mark = marked.then(|| marks::typed_at(core, at));
-        core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기"))?;
+        slot::typed(core, at, text, |core| core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기")))?;
         mark.map_or(Ok(()), |m| marks::settle(core, at, text.chars().count() as u32, m))
     } else {
-        core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text)
-            .map(drop)
-            .map_err(rhwp_err("조합 칸 넣기"))
+        slot::typed(core, at, text, |core| {
+            core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text).map(drop).map_err(rhwp_err("조합 칸 넣기"))
+        })
     }
 }
 

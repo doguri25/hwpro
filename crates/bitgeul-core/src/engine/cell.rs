@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{left_marks, look, note_make, swap};
+use super::{left_marks, look, note_make, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -134,14 +134,10 @@ pub(crate) fn exec(
         EditCmd::InsertText { at: p, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            core.insert_text_in_cell_by_path(
-                p.section as usize,
-                p.para as usize,
-                &path_of(p),
-                p.offset as usize,
-                text,
-            )
-            .map_err(rhwp_err("칸 넣기"))?;
+            slot::typed(core, p, text, |core| {
+                core.insert_text_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p), p.offset as usize, text)
+                    .map_err(rhwp_err("칸 넣기"))
+            })?;
             Ok(Applied {
                 forward: cmd.clone(),
                 undo: Undo::Delete { from: p.clone(), to: caret.clone() },

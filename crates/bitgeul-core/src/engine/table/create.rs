@@ -26,6 +26,7 @@ use crate::engine::error::EngineError;
 use crate::engine::format;
 use crate::engine::journal::EditJournal;
 use crate::engine::place::place_width;
+use crate::engine::slot::GuideLooks;
 use crate::engine::DocEngine;
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{self, PreserveBase, PreserveError, PreserveOptions, UnitLock};
@@ -219,7 +220,9 @@ impl DocEngine {
         #[cfg(feature = "testkit")]
         self.side_effect_hook(base);
         let r1 = {
-            let doc = TrimGuard::new(&mut self.core, base.o_counts.as_ref());
+            // 저장과 같은 모형을 내보낸다(`save::export_for_save`).
+            let mut core = GuideLooks::new(&mut self.core, &self.guides);
+            let doc = TrimGuard::new(&mut core, base.o_counts.as_ref());
             match self.format {
                 DocFormat::Hwpx => doc.export_hwpx_native(),
                 _ => doc.export_hwp_native(),

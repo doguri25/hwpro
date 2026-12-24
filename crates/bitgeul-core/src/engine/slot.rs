@@ -1,0 +1,549 @@
+//! 누름틀(받은 양식의 채울 곳): 친 글이 드는 자리, 글을 지워도 틀이 남는 것, 저장할 때 안내문의 모양.
+//!
+//! 누름틀은 `Control::Field`(ClickHere)와 문단의 `field_ranges` 한 쌍이다. 여기서는 한 문단 안에서 끝나는 틀만 다룬다(여러 문단에 걸친
+//! 틀에는 범위가 없다). rhwp는 글이 든 틀의 양 끝에 친 글을 틀 밖에 두므로, 넣는 동안 그 틀을 "활성"으로 둔다([`typed`]).
+
+use std::ops::{Deref, DerefMut};
+
+use rhwp::document_core::queries::BookmarkPlace;
+use rhwp::model::control::{Control, Field, FieldType, GuideResidue};
+use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
+use rhwp::DocumentCore;
+
+use super::cell::path_of;
+use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
+use super::error::EngineError;
+use super::journal::EditJournal;
+use super::{look, para_at, zone_edit};
+use crate::protocol::{CellStep, EditCmd, TextPos};
+
+/// 한 문단 안에서 끝나는 누름틀들.
+fn slots(p: &Paragraph) -> impl Iterator<Item = (&FieldRange, &Field)> {
+    p.field_ranges.iter().filter_map(|r| match p.controls.get(r.control_idx)? {
+        Control::Field(f) if f.field_type == FieldType::ClickHere => Some((r, f)),
+        _ => None,
+    })
+}
+
+/// 열 때 글에서 빠진 안내문.
+fn guide(f: &Field) -> Option<&GuideResidue> {
+    f.guide_residue.as_ref().filter(|g| !g.text.is_empty())
+}
+
+fn is_empty(r: &FieldRange) -> bool {
+    r.start_char_idx == r.end_char_idx
+}
+
+/// 글 없이 표나 그림만 품은 틀인가.
+fn holds_object(r: &FieldRange) -> bool {
+    is_empty(r) && r.inner_slot_count > 0
+}
+
+// ---- 친 글이 드는 자리 ----
+
+/// 글 자리 `offset`에 친 글이 들 틀(컨트롤 순번). 틀의 양 끝도 안으로 본다. 표만 든 틀에는 들지 않는다.
+///
+/// 틀 둘이 맞붙으면 그 사이의 자리는 둘 다의 것이다. 받을 때 비어 있어 이번에 치던 틀이 먼저이고(이름을 치는데 둘째 글자가 옆 틀로
+/// 넘어가지 않는다), 그다음은 빈 틀, 그다음은 앞의 틀이다. 겹친 틀은 안쪽이다. 받을 때 비어 있던 틀에는 안내문이 남아 있거나, 안내문이
+/// 없었으면 [`typed`]가 글 없는 안내문을 둔다.
+pub(crate) fn slot_at(p: &Paragraph, offset: u32) -> Option<usize> {
+    let at = offset as usize;
+    let mut near: Vec<_> =
+        slots(p).filter(|(r, _)| r.start_char_idx <= at && at <= r.end_char_idx && !holds_object(r)).collect();
+    near.sort_by_key(|(r, _)| r.control_idx);
+    let being_filled = near.iter().filter(|(r, f)| !is_empty(r) && r.end_char_idx == at && f.guide_residue.is_some());
+    innermost(being_filled.map(|x| x.0))
+        .or_else(|| near.iter().map(|x| x.0).find(|r| is_empty(r)))
+        .or_else(|| innermost(near.iter().map(|x| x.0)))
+        .map(|r| r.control_idx)
+}
+
+/// 시작한 차례로 늘어선 틀 가운데 가장 안쪽 것. 겹치지 않으면 앞의 것.
+fn innermost<'a>(ranges: impl Iterator<Item = &'a FieldRange>) -> Option<&'a FieldRange> {
+    ranges.reduce(|out, r| if out.start_char_idx <= r.start_char_idx && r.end_char_idx <= out.end_char_idx { r } else { out })
+}
+
+/// `at`에 글을 넣는 `put`을 하되 그 자리의 누름틀 안에 들게 한다. 틀이 친 만큼 늘지 않았으면 문단을 되살리고 거절한다.
+/// 본문·칸·글상자만 본다(머리말·꼬리말·각주는 `put` 그대로).
+pub(crate) fn typed<T>(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    text: &str,
+    put: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    if text.is_empty() || (zone_edit::is_in(core, at) && !zone_edit::is_box(core, at)) {
+        return put(core);
+    }
+    let p = para_at(core, at)?;
+    let Some(slot) = slot_at(p, at.offset) else { return put(core) };
+    let was = p.clone();
+    let place = BookmarkPlace { section: at.section as usize, para: at.para as usize, cell_path: path_of(at), header_footer: None };
+    core.set_active_field_at(&place, slot).map_err(rhwp_err("누름틀 고르기"))?;
+    let done = put(core);
+    core.clear_active_field();
+    let done = done?;
+    let span = |p: &Paragraph| slots(p).find(|(r, _)| r.control_idx == slot).map(|(r, _)| (r.start_char_idx, r.end_char_idx));
+    let p = para_at(core, at)?;
+    let want = span(&was).map(|(a, b)| (a, b + text.chars().count()));
+    if p.controls.len() == was.controls.len() && span(p) == want {
+        // 안내문 없이 비어 있던 틀은 글 없는 안내문으로 적어 둔다(`slot_at`). 글 없는 안내문은 저장본에 나가지 않는다.
+        let bare = |c: &Control| matches!(c, Control::Field(f) if f.guide_residue.is_none());
+        if span(&was).is_some_and(|(a, b)| a == b) && p.controls.get(slot).is_some_and(bare) {
+            let char_shape_id = p.char_shape_id_at(at.offset as usize).unwrap_or_default();
+            if let Some(Control::Field(f)) = look::paragraph_mut(core, at)?.controls.get_mut(slot) {
+                f.guide_residue = Some(GuideResidue { text: String::new(), char_shape_id });
+            }
+        }
+        return Ok(done);
+    }
+    *look::paragraph_mut(core, at)? = was;
+    core.refresh_section_native(at.section as usize).map_err(rhwp_err("누름틀에 넣기: 되살리기"))?;
+    Err(EngineError::edit_failed("누름틀에 넣기: 글이 틀 밖에 놓임"))
+}
+
+/// `at`이 표나 그림만 든 틀의 자리이고, 거기에 친 글을 저장할 수 없는가. rhwp는 친 글을 틀 안의 개체 앞에 넣고 끝 표지를 글 바로
+/// 뒤에 쓴다. 그러면 개체가 틀 밖으로 나가 병합이 거절한다. hwp는 틀이 문단 끝에 있으면 끝 표지가 제자리에 남는다.
+pub(crate) fn shuts_out(p: &Paragraph, offset: u32, hwpx: bool) -> bool {
+    let at = offset as usize;
+    let held = slots(p).any(|(r, _)| r.start_char_idx == at && holds_object(r));
+    held && (hwpx || at < p.text.chars().count()) && slot_at(p, offset).is_none()
+}
+
+// ---- 글 지우기 ----
+
+/// `control`이 글을 지워도 남는 누름틀인가. rhwp의 글 지우기는 필드를 지우지 않는다. 다만 메모는 함께 지우므로 누름틀만 그렇게 본다.
+pub(crate) fn stays(p: &Paragraph, control: usize) -> bool {
+    slots(p).any(|(r, _)| r.control_idx == control)
+}
+
+/// 한 문단의 글을 지우는 명령이 누름틀의 시작을 건드리면, 지운 뒤에 틀이 모두 남았는지 본다. 남지 않았으면 되살리고 거절한다.
+pub(crate) fn keeping(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+    run: impl FnOnce(&mut DocumentCore, &mut EditJournal) -> Result<Applied, EngineError>,
+) -> Result<Applied, EngineError> {
+    let EditCmd::DeleteRange { from, to } = cmd else { return run(core, journal) };
+    if (from.para, &from.cell) != (to.para, &to.cell) {
+        return run(core, journal);
+    }
+    let count = |core: &DocumentCore| para_at(core, from).map(|p| slots(p).count());
+    let was = count(core)?;
+    let done = run(core, journal)?;
+    if was == 0 || count(core)? == was {
+        return Ok(done);
+    }
+    // `Held`는 요청을 되돌릴 때 앞의 조각이 되살린다.
+    if done.undo != Undo::Held {
+        edit::exec_undo(core, journal, &done.undo)?;
+        edit::discard_undo(core, &done.undo);
+    }
+    Err(EngineError::edit_failed("지우기: 누름틀이 함께 지워짐"))
+}
+
+// ---- 저장할 때 안내문의 모양 ----
+
+/// 받은 누름틀 문단들의 글자 모양 구간. 열 때 한 번 적는다.
+///
+/// rhwp는 열 때 안내문을 글에서 빼고 "안내문의 모양"과 "그 뒤의 모양" 두 구간을 한 자리에 겹쳐 두었다가, 저장할 때 앞 구간으로 안내문을
+/// 되살린다. 그런데 그 문단 어디든 글을 넣거나 지우면 표지 사이의 구간들이 밀리고 겹친 것은 뒤의 것만 남는다. 되돌려도 돌아오지 않는다.
+#[derive(Default)]
+pub(crate) struct ReceivedLooks(Vec<(TextPos, Content, Vec<CharShapeRef>)>);
+
+impl ReceivedLooks {
+    pub(crate) fn of(core: &DocumentCore) -> ReceivedLooks {
+        let mut all = Vec::new();
+        for (s, section) in core.document().sections.iter().enumerate() {
+            each_para(&section.paragraphs, s, &mut |at, p| {
+                if guided(p) {
+                    all.push((at.clone(), Content::of(p), p.char_shapes.clone()));
+                }
+            });
+        }
+        ReceivedLooks(all)
+    }
+
+    /// 받은 문단과 내용이 같은 문단의 구간들. 같은 내용의 문단이 여럿이면 제자리의 것을 먼저 본다(앞에 문단이 늘면 자리는 밀린다).
+    fn runs(&self, at: &TextPos, p: &Paragraph) -> Option<&Vec<CharShapeRef>> {
+        let now = Content::of(p);
+        let same = |x: &&(TextPos, Content, Vec<CharShapeRef>)| x.1 == now && only_shifted(&x.2, &p.char_shapes);
+        self.0.iter().filter(same).min_by_key(|x| x.0 != *at).map(|x| &x.2)
+    }
+}
+
+/// `now`가 `was`에서 밀리거나 빠지기만 한 구간들일 수 있는가. 글자가 없는 문단에 모양을 입히면 글자마다의 모양에는 드러나지 않는다.
+fn only_shifted(was: &[CharShapeRef], now: &[CharShapeRef]) -> bool {
+    let id = |c: Option<&CharShapeRef>| c.map(|c| c.char_shape_id);
+    let known = |c: &CharShapeRef| was.iter().any(|w| w.char_shape_id == c.char_shape_id);
+    id(was.first()) == id(now.first()) && id(was.last()) == id(now.last()) && now.iter().all(known)
+}
+
+/// 글자 모양 구간의 자리를 뺀, 문단의 내용. 글자마다의 모양은 든다.
+#[derive(PartialEq)]
+struct Content {
+    text: String,
+    offsets: Vec<u32>,
+    count: u32,
+    controls: usize,
+    /// 필드의 (처음, 끝, 컨트롤, 품은 개체 수).
+    fields: Vec<(usize, usize, usize, usize)>,
+    guides: Vec<Option<GuideResidue>>,
+    shapes: Vec<Option<u32>>,
+}
+
+impl Content {
+    fn of(p: &Paragraph) -> Content {
+        let shape = |&o: &u32| p.char_shapes.iter().take_while(|c| c.start_pos <= o).last().map(|c| c.char_shape_id);
+        Content {
+            text: p.text.clone(),
+            offsets: p.char_offsets.clone(),
+            count: p.char_count,
+            controls: p.controls.len(),
+            fields: p.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx, r.control_idx, r.inner_slot_count)).collect(),
+            guides: slots(p).map(|(_, f)| guide(f).cloned()).collect(),
+            shapes: p.char_offsets.iter().map(shape).collect(),
+        }
+    }
+}
+
+/// 열 때 안내문이 글에서 빠진 누름틀이 있는가(지금 채웠는지는 보지 않는다).
+fn guided(p: &Paragraph) -> bool {
+    slots(p).any(|(_, f)| guide(f).is_some())
+}
+
+/// 내보내는 동안 누름틀 문단에 받은 글자 모양 구간을 되돌려 두는 보호자. 놓을 때 모형을 되돌린다(실패·패닉에도).
+///
+/// 되돌리거나 비워서 받은 내용이 된 문단은 받은 구간 그대로, 아직 고친 채인 문단은 채우지 않은 안내문의 모양만 되살린다. 편집마다
+/// 고치지 않고 모든 저장이 지나는 여기서 한 번 고친다. 고칠 것이 없으면 `document_mut`을 부르지 않는다(`save::TagsHidden`과 같은 까닭).
+/// 받은 바이트로 나가는 구역은 두고 본다.
+pub(crate) struct GuideLooks<'a> {
+    core: &'a mut DocumentCore,
+    /// 고친 문단과 그 전의 구간들.
+    saved: Vec<(TextPos, Vec<CharShapeRef>)>,
+}
+
+impl<'a> GuideLooks<'a> {
+    pub(crate) fn new(core: &'a mut DocumentCore, received: &ReceivedLooks) -> GuideLooks<'a> {
+        let fixes = fixes(core, received);
+        let mut guard = GuideLooks { core, saved: Vec::new() };
+        for (at, runs) in fixes {
+            if let Ok(p) = look::paragraph_mut(guard.core, &at) {
+                let old = std::mem::replace(&mut p.char_shapes, runs);
+                guard.saved.push((at, old));
+            }
+        }
+        guard
+    }
+}
+
+/// 구간을 고칠 문단들과 고친 구간들.
+fn fixes(core: &DocumentCore, received: &ReceivedLooks) -> Vec<(TextPos, Vec<CharShapeRef>)> {
+    let key = |runs: &[CharShapeRef]| runs.iter().map(|c| (c.start_pos, c.char_shape_id)).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for (s, section) in core.document().sections.iter().enumerate().filter(|(_, s)| s.raw_stream.is_none()) {
+        each_para(&section.paragraphs, s, &mut |at, p| {
+            if !guided(p) {
+                return;
+            }
+            let runs = received.runs(at, p).cloned().unwrap_or_else(|| mended(p));
+            if key(&runs) != key(&p.char_shapes) {
+                out.push((at.clone(), runs));
+            }
+        });
+    }
+    out
+}
+
+impl Deref for GuideLooks<'_> {
+    type Target = DocumentCore;
+
+    fn deref(&self) -> &DocumentCore {
+        self.core
+    }
+}
+
+impl DerefMut for GuideLooks<'_> {
+    fn deref_mut(&mut self) -> &mut DocumentCore {
+        self.core
+    }
+}
+
+impl Drop for GuideLooks<'_> {
+    fn drop(&mut self) {
+        for (at, old) in self.saved.drain(..) {
+            if let Ok(p) = look::paragraph_mut(self.core, &at) {
+                p.char_shapes = old;
+            }
+        }
+    }
+}
+
+/// 구역 `section`에서 글을 고칠 수 있는 그릇의 문단마다: 본문, 칸, 글상자, 머리말·꼬리말·각주·미주(안쪽까지).
+fn each_para(paras: &[Paragraph], section: usize, f: &mut impl FnMut(&TextPos, &Paragraph)) {
+    fn rec(paras: &[Paragraph], at: &TextPos, f: &mut impl FnMut(&TextPos, &Paragraph)) {
+        for (i, p) in paras.iter().enumerate() {
+            let mut at = at.clone();
+            match at.cell.last_mut() {
+                Some(step) => step.para = i as u32,
+                None => at.para = i as u32,
+            }
+            f(&at, p);
+            for (k, c) in p.controls.iter().enumerate() {
+                let mut inside = |cell: usize, inner: &[Paragraph]| {
+                    let mut at = at.clone();
+                    at.cell.push(CellStep { control: k as u32, cell: cell as u32, para: 0 });
+                    rec(inner, &at, f);
+                };
+                match c {
+                    Control::Table(t) => t.cells.iter().enumerate().for_each(|(i, c)| inside(i, &c.paragraphs)),
+                    Control::Shape(s) => {
+                        for b in 0..s.textbox_shape_count() {
+                            if let Some(t) = s.textbox_shape_at(b).and_then(|s| s.drawing()?.text_box.as_ref()) {
+                                inside(b, &t.paragraphs);
+                            }
+                        }
+                    }
+                    Control::Header(h) => inside(0, &h.paragraphs),
+                    Control::Footer(h) => inside(0, &h.paragraphs),
+                    Control::Footnote(n) => inside(0, &n.paragraphs),
+                    Control::Endnote(n) => inside(0, &n.paragraphs),
+                    _ => {}
+                }
+            }
+        }
+    }
+    rec(paras, &TextPos { section: section as u32, para: 0, offset: 0, cell: Vec::new() }, f);
+}
+
+/// 관문이 센다: 안내문 자리가 빈 틀, 그 자리를 세지 못한 틀, 저장할 때 고칠 문단.
+#[cfg(feature = "testkit")]
+pub(crate) fn guides_for_test(core: &DocumentCore, received: &ReceivedLooks) -> [usize; 3] {
+    let mut n = [0, 0, fixes(core, received).len()];
+    for (s, section) in core.document().sections.iter().enumerate() {
+        each_para(&section.paragraphs, s, &mut |_, p| {
+            let empty = || slots(p).filter(|(r, f)| is_empty(r) && r.inner_slot_count == 0 && guide(f).is_some());
+            n[0] += empty().count();
+            n[1] += empty().filter(|(r, _)| guide_start(p, r).is_none()).count();
+        });
+    }
+    n
+}
+
+/// 고친 문단의 구간들: 채우지 않은 틀마다 안내문의 모양과 그 뒤의 모양을 표지 뒤에 겹쳐 둔다.
+fn mended(p: &Paragraph) -> Vec<CharShapeRef> {
+    let mut runs = tidied(p);
+    for (r, f) in slots(p).filter(|(r, f)| is_empty(r) && r.inner_slot_count == 0 && !f.is_dirty()) {
+        let Some(guide) = guide(f) else { continue };
+        let Some(u) = guide_start(p, r) else { continue };
+        let (first, end) = (runs.partition_point(|c| c.start_pos < u), runs.partition_point(|c| c.start_pos <= u));
+        // 저장이 안내문에 쓰는 것: 그 자리의 구간 가운데 안내문의 것, 없으면 앞 구간.
+        let before = first.checked_sub(1).map(|i| runs[i].char_shape_id);
+        if runs[first..end].iter().any(|c| c.char_shape_id == guide.char_shape_id) || before == Some(guide.char_shape_id) {
+            continue;
+        }
+        let run = |char_shape_id| CharShapeRef { start_pos: u, char_shape_id };
+        // 뒤엣것이 없으면 뒤의 글까지 안내문의 모양이 된다.
+        let after = before.filter(|_| first == end).map(run);
+        runs.splice(first..first, std::iter::once(run(guide.char_shape_id)).chain(after));
+    }
+    runs
+}
+
+/// 글자를 하나도 덮지 않으면서 앞 구간과 모양이 같은 구간을 뺀 것, 문단 끝을 넘은 구간은 끝으로 당긴 것. 글자의 모양은 바뀌지 않는다.
+/// rhwp는 글 끝에 글자가 드나들 때마다 끝 표지 뒤의 구간을 뒤로 밀어, 되돌리고 다시 하면 문단 끝을 넘는다.
+fn tidied(p: &Paragraph) -> Vec<CharShapeRef> {
+    let last = p.char_count.saturating_sub(1);
+    let mut out: Vec<CharShapeRef> = Vec::with_capacity(p.char_shapes.len());
+    for (i, run) in p.char_shapes.iter().enumerate() {
+        let end = p.char_shapes.get(i + 1).map_or(u32::MAX, |next| next.start_pos);
+        let covers = p.char_offsets.iter().any(|&o| run.start_pos <= o && o < end);
+        if covers || out.last().is_none_or(|before| before.char_shape_id != run.char_shape_id) {
+            out.push(CharShapeRef { start_pos: run.start_pos.min(last), char_shape_id: run.char_shape_id });
+        }
+    }
+    out
+}
+
+/// 빈 틀의 시작 표지 바로 뒤(글자 모양 구간의 자리와 같은 utf16 자리). 표지는 저마다 여덟 칸을 차지하고 글자 사이에 rhwp가 저장하는
+/// 차례로 놓인다. 셈이 글자 자리와 맞지 않으면 `None`이다.
+fn guide_start(p: &Paragraph, r: &FieldRange) -> Option<u32> {
+    const MARK: u32 = 8;
+    let at = r.start_char_idx;
+    let positions = positions_of(p);
+    let chars: Vec<char> = p.text.chars().collect();
+    // 개체 글자나 번호 자리의 빈칸은 컨트롤 자신이라 표지를 따로 두지 않고 여덟 칸을 차지한다.
+    let is_char = |c: usize| {
+        let i = positions[c];
+        let own = match chars.get(i) {
+            Some('\u{FFFC}') => true,
+            Some(' ') => matches!(p.controls[c], Control::AutoNumber(_) | Control::NewNumber(_)),
+            _ => false,
+        };
+        let room = |&o: &u32| p.char_offsets.get(i + 1).is_none_or(|&next| next >= o + MARK);
+        own && p.char_offsets.get(i).is_some_and(room)
+    };
+    let stands_here = |c: usize| match p.field_ranges.iter().find(|x| x.control_idx == c) {
+        Some(x) => x.start_char_idx == at,
+        None => positions[c] == at && !is_char(c),
+    };
+    // 컨트롤보다 앞서는 것: 짝 없는 끝 표지, 제목 표시, 앞에서 시작해 여기서 끝나는 필드의 끝 표지.
+    let ahead = p.orphan_field_ends.iter().filter(|x| x.char_idx == at).count()
+        + p.title_marks.iter().filter(|x| x.char_idx == at).count()
+        + p.field_ranges.iter().filter(|x| x.start_char_idx < at && x.end_char_idx == at).count();
+    // 컨트롤 `c`보다 앞선 표지의 수. 빈 필드의 끝 표지는 품은 개체 바로 뒤에 온다.
+    let until = |c: usize| {
+        let closed = |x: &&FieldRange| x.start_char_idx == at && is_empty(x) && x.control_idx + x.inner_slot_count < c;
+        let marks = ahead + (0..c).filter(|&k| stands_here(k)).count() + p.field_ranges.iter().filter(closed).count();
+        MARK * marks as u32
+    };
+    let start = match at.checked_sub(1) {
+        None => 0,
+        Some(prev) => {
+            let c = *chars.get(prev)?;
+            let wide = c == '\t' || (0..p.controls.len()).any(|i| positions[i] == prev && is_char(i));
+            p.char_offsets.get(prev)? + if wide { MARK } else { c.len_utf16() as u32 }
+        }
+    };
+    let next = p.char_offsets.get(at).copied().or_else(|| p.char_count.checked_sub(1))?;
+    (start + until(p.controls.len()) == next).then(|| start + until(r.control_idx) + MARK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 문단 0이 "가나다라"이고 그 뒤에 틀을 둔 문서. 틀마다 (글 자리, 안내문).
+    fn doc(guides: &[(usize, &str)]) -> DocumentCore {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().expect("빈 문서");
+        core.insert_text_native(0, 0, 0, "가나다라").expect("글");
+        for (i, (at, guide)) in guides.iter().enumerate() {
+            core.insert_click_here_field_at(0, 0, *at, guide, "", &format!("틀{i}"), true).expect("누름틀");
+        }
+        core
+    }
+
+    fn para(core: &mut DocumentCore) -> &mut Paragraph {
+        &mut core.document_mut().sections[0].paragraphs[0]
+    }
+
+    fn fields(p: &Paragraph) -> Vec<usize> {
+        (0..p.controls.len()).filter(|&i| matches!(p.controls[i], Control::Field(_))).collect()
+    }
+
+    fn range(p: &mut Paragraph, control: usize) -> &mut FieldRange {
+        p.field_ranges.iter_mut().find(|r| r.control_idx == control).expect("틀")
+    }
+
+    #[test]
+    fn a_slot_takes_what_is_typed_at_either_end() {
+        let mut core = doc(&[(1, "안내")]);
+        let p = para(&mut core);
+        let slot = fields(p)[0];
+        range(p, slot).end_char_idx = 3;
+        assert_eq!((0..=4).map(|o| slot_at(p, o)).collect::<Vec<_>>(), [None, Some(slot), Some(slot), Some(slot), None]);
+        // 표나 그림만 든 틀에는 들지 않는다.
+        let r = range(p, slot);
+        (r.end_char_idx, r.inner_slot_count) = (1, 1);
+        assert_eq!(slot_at(p, 1), None);
+    }
+
+    #[test]
+    fn between_two_slots_the_one_being_filled_comes_first_then_the_empty_one() {
+        let mut core = doc(&[(1, "안내"), (3, "안내")]);
+        let p = para(&mut core);
+        let (a, b) = (fields(p)[0], fields(p)[1]);
+        range(p, a).end_char_idx = 3;
+        assert_eq!(slot_at(p, 3), Some(b), "받을 때부터 글이 있던 틀보다 빈 틀이 먼저다");
+        if let Control::Field(f) = &mut p.controls[a] {
+            f.guide_residue = Some(GuideResidue { text: "안내".into(), char_shape_id: 0 });
+        }
+        assert_eq!(slot_at(p, 3), Some(a), "이번에 치던 틀이 먼저다");
+        range(p, b).end_char_idx = 4;
+        assert_eq!(slot_at(p, 4), Some(b));
+        // 겹친 틀은 안쪽이다.
+        (range(p, a).start_char_idx, range(p, a).end_char_idx) = (0, 4);
+        if let Control::Field(f) = &mut p.controls[a] {
+            f.guide_residue = None;
+        }
+        assert_eq!((slot_at(p, 2), slot_at(p, 3), slot_at(p, 4)), (Some(a), Some(b), Some(b)));
+    }
+
+    /// 안내문의 모양을 잃은 문서와, 그 문단의 구간들.
+    fn lost() -> (DocumentCore, Vec<(u32, u32)>) {
+        let mut core = doc(&[(4, "안내")]);
+        let p = para(&mut core);
+        let slot = fields(p)[0];
+        if let Control::Field(f) = &mut p.controls[slot] {
+            f.guide_residue = Some(GuideResidue { text: "안내".into(), char_shape_id: 3 });
+        }
+        core.document_mut().sections[0].raw_stream = None;
+        let was = runs(&core);
+        (core, was)
+    }
+
+    fn runs(core: &DocumentCore) -> Vec<(u32, u32)> {
+        core.document().sections[0].paragraphs[0].char_shapes.iter().map(|c| (c.start_pos, c.char_shape_id)).collect()
+    }
+
+    /// 보호자가 있는 동안만 안내문의 모양이 있고, 내보내다 실패하거나 패닉해도 모형은 그대로다.
+    #[test]
+    fn the_guard_puts_the_model_back_even_after_a_panic() {
+        let (mut core, was) = lost();
+        {
+            let held = GuideLooks::new(&mut core, &ReceivedLooks::default());
+            let now = runs(&held);
+            let at = now.iter().position(|r| r.1 == 3).expect("안내문의 구간");
+            assert_eq!(now[at + 1], (now[at].0, was.last().expect("구간").1), "같은 자리에 그 뒤의 모양이 온다");
+        }
+        assert_eq!(runs(&core), was, "놓은 뒤");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let held = GuideLooks::new(&mut core, &ReceivedLooks::default());
+            assert_ne!(runs(&held), was);
+            panic!("내보내기 실패");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(runs(&core), was, "패닉한 뒤");
+    }
+
+    /// 받은 내용으로 돌아온 문단은 구간이 어떻게 밀려 있어도 받은 구간으로 나간다. 고친 채면 그러지 않는다.
+    #[test]
+    fn a_paragraph_that_came_back_gets_its_received_runs() {
+        let (mut core, _) = lost();
+        let plain = para(&mut core).char_shapes[0].char_shape_id;
+        let end = para(&mut core).char_count - 1;
+        let run = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
+        para(&mut core).char_shapes = vec![run(0, plain), run(end - 16, plain + 1), run(end - 8, 3), run(end - 8, plain + 1)];
+        let (received, was) = (ReceivedLooks::of(&core), runs(&core));
+        para(&mut core).char_shapes = vec![run(0, plain), run(end - 8, plain + 1), run(end, plain + 1)];
+        assert_eq!(runs(&GuideLooks::new(&mut core, &received)), was);
+        // 앞에 문단이 늘어 자리가 밀려도.
+        core.document_mut().sections[0].paragraphs.insert(0, Paragraph::default());
+        let held = GuideLooks::new(&mut core, &received);
+        let now: Vec<_> = held.document().sections[0].paragraphs[1].char_shapes.iter().map(|c| (c.start_pos, c.char_shape_id)).collect();
+        assert_eq!(now, was);
+    }
+
+    /// 받은 바이트로 나가는 구역은 두고 본다.
+    #[test]
+    fn the_guard_leaves_received_sections_alone() {
+        let (mut core, was) = lost();
+        core.document_mut().sections[0].raw_stream = Some(Vec::new());
+        assert_eq!(runs(&GuideLooks::new(&mut core, &ReceivedLooks::default())), was);
+    }
+
+    /// 문단 끝을 넘은 구간과 아무 글자도 덮지 않는 같은 모양의 구간은 저장본에 나가지 않는다.
+    #[test]
+    fn runs_pushed_past_the_end_are_not_saved() {
+        let (mut core, _) = lost();
+        let p = para(&mut core);
+        let slot = fields(p)[0];
+        (range(p, slot).start_char_idx, range(p, slot).end_char_idx) = (3, 4);
+        let (plain, last) = (p.char_shapes[0].char_shape_id, p.char_count - 1);
+        p.char_shapes.push(CharShapeRef { start_pos: last + 8, char_shape_id: plain });
+        p.char_shapes.push(CharShapeRef { start_pos: last + 9, char_shape_id: plain + 1 });
+        let held = GuideLooks::new(&mut core, &ReceivedLooks::default());
+        assert_eq!(runs(&held).last(), Some(&(last, plain + 1)));
+        assert_eq!(runs(&held).iter().filter(|r| r.0 > last || r.1 == plain).count(), 1);
+    }
+}

@@ -30,7 +30,7 @@ use super::error::EngineError;
 use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::zone::Zone;
-use super::{format, left_marks, page_fit, picture, save, swap, zone, zone_make};
+use super::{format, left_marks, page_fit, picture, save, slot, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -386,13 +386,19 @@ pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) ->
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
     match place_at(core, at).ok_or_else(EngineError::bad_position)? {
         Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
-        Place::MarginCell | Place::Box => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
+        Place::MarginCell => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
+        Place::Box => {
+            slot::typed(core, at, text, |core| {
+                core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text).map_err(failed("글상자 넣기"))
+            })?;
+            return as_saved(core, at);
+        }
         Place::Note => {
             on_note(core, at, |core, para, control| core.insert_text_in_footnote_native(s, para, control, p, a, text))?;
             return as_saved(core, at);
         }
     }
-    .map_err(failed("머리말·꼬리말·글상자 넣기"))?;
+    .map_err(failed("머리말·꼬리말 넣기"))?;
     as_saved(core, at)
 }
 
