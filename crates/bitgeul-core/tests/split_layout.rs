@@ -7,7 +7,7 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, PicRef, Placement, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, ErrorCode, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, inline_table, paragraph_of, png_bytes, put_mark, EditFixture};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::{Bookmark, Control, IndexMark, PageNumberPos};
@@ -181,14 +181,19 @@ fn a_table_height_off_by_rounding_returns_exactly() {
     }
 }
 
-/// 누름틀이나 링크 안에서 나눈 것은 문단을 통째로 되살려 되돌린다. 그때도 표가 줄어든다.
+/// 링크 안에서 나눈 것은 문단을 통째로 되살려 되돌린다. 그때도 표가 줄어든다. 누름틀의 값 가운데는
+/// 나누지 않는다.
 #[test]
 fn an_inline_table_shrinks_back_after_a_split_inside_a_field() {
     for x in [false, true] {
-        let click = table_doc(x, |core| {
+        let value = table_doc(x, |core| {
             core.insert_click_here_field_at_by_path(0, 1, &[(0, 2, 0)], 2, "안내", "", "틀", true).expect("누름틀");
             core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 2, "마바사").expect("누름틀 글");
         });
+        let mut e = open(&value);
+        let was = frame(&e);
+        assert_eq!(e.apply(&[split(cell(0, 3))], 0).expect_err("값 가운데").code, ErrorCode::PartLocked);
+        assert_eq!(frame(&e), was, "hwpx {x}: 거절하면 그대로다");
         let link = table_doc(x, |core| {
             let at = HyperlinkTarget { section: 0, para: 1, cell_path: vec![(0, 2, 0)] };
             core.insert_hyperlink_native(&at, 1, 4, "https://example.com/").expect("링크");
@@ -198,7 +203,7 @@ fn an_inline_table_shrinks_back_after_a_split_inside_a_field() {
             core.insert_footnote_by_path_native(0, 1, &[(0, 2, 0)], 2).expect("각주");
             put_mark(core, &cell(0, 2), mark('책'));
         });
-        for (what, o, at) in [("누름틀", click, 3), ("링크", link, 2), ("각주와 책갈피", note, 2)] {
+        for (what, o, at) in [("링크", link, 2), ("각주와 책갈피", note, 2)] {
             let p = open(&o);
             let field = paragraph_of(p.core_for_test(), &cell(0, 0));
             assert!(!field.controls.is_empty(), "{what} hwpx {x}: 시험 문서");
@@ -428,13 +433,8 @@ fn paragraphs_behind_a_taller_stored_line_return_too() {
                 e.apply(&[insert(at(i + 1, 0), "뒤")], 0).expect("글");
             }
             let core = e.core_mut_for_test();
-            if in_cell {
-                core.insert_click_here_field_at_by_path(0, 1, &[(0, 2, 0)], 2, "안내", "", "틀", true).expect("누름틀");
-                core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 2, "마바사").expect("누름틀 글");
-            } else {
-                core.insert_click_here_field_at(0, 0, 2, "안내", "", "틀", true).expect("누름틀");
-                core.insert_text_native(0, 0, 2, "마바사").expect("누름틀 글");
-            }
+            let (para, cell_path) = if in_cell { (1, vec![(0, 2, 0)]) } else { (0, vec![]) };
+            core.insert_hyperlink_native(&HyperlinkTarget { section: 0, para, cell_path }, 1, 4, "https://example.com/").expect("링크");
             clear_synth_lines(core);
             // 첫 줄은 200 더 높고 그 칸(구역)의 뒤 문단들은 그만큼 아래에 있다.
             let paras = &mut core.document_mut().sections[0].paragraphs;

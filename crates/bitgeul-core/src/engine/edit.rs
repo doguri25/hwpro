@@ -25,6 +25,7 @@ use super::look::{keeping_space_marks, look_to_split, looks_of, needs_fragment, 
 use super::marks;
 use super::note_make;
 use super::picture;
+use super::seam;
 use super::swap;
 use super::table;
 use super::slot;
@@ -462,9 +463,11 @@ pub(crate) fn exec(
         // 이것도 다시 하기만 온다(처음은 `DocEngine::change_note`).
         return note_make::exec(core, journal, cmd);
     }
-    slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
-        Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
-        None => exec_text(core, journal, cmd),
+    seam::following(core, journal, cmd, |core, journal| {
+        slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
+            Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
+            None => exec_text(core, journal, cmd),
+        })
     })
 }
 
@@ -497,8 +500,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
             let mark = journal.marked().then(|| marks::typed_at(core, p));
-            slot::typed(core, p, text, |core| {
-                core.insert_text_native(s(p), p.para as usize, p.offset as usize, text).map_err(rhwp_err("넣기"))
+            slot::typed(core, p, text, journal.seam_at(p), |core| {
+                core.insert_text_native(s(p), p.para as usize, p.offset as usize, text).map(drop).map_err(rhwp_err("넣기"))
             })?;
             if let Some(m) = mark {
                 marks::settle(core, p, caret.offset - p.offset, m)?;

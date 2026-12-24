@@ -12,6 +12,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit;
 use super::error::EngineError;
 use super::host_row::HostRow;
+use super::journal::EditJournal;
 use super::marks;
 use super::note_make;
 use super::slot;
@@ -49,21 +50,22 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
 }
 
 /// `at`(`after`가 있으면 그 각주 번호 뒤)에 글을 넣는다(본문·칸·머리말·각주). 편집 지도·되돌리기에는 손대지 않는다.
-/// `marked`는 마크다운 문서인가(친 글의 표시를 정한다, `marks.rs`).
-fn put(core: &mut DocumentCore, at: &TextPos, after: Option<u32>, text: &str, marked: bool) -> Result<(), EngineError> {
+/// 마크다운 문서면 친 글의 표시를 정하고(`marks.rs`), 덮어쓰는 자리면 지운 글이 있던 쪽에 둔다(`seam.rs`).
+fn put(core: &mut DocumentCore, journal: &EditJournal, at: &TextPos, after: Option<u32>, text: &str) -> Result<(), EngineError> {
+    let seam = journal.seam_at(at);
     if let Some(control) = after {
         return note_make::put_after(core, at, control, text);
     }
     if zone_edit::is_in(core, at) {
-        return zone_edit::insert(core, at, text);
+        return zone_edit::insert_along(core, at, text, seam);
     }
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
-        let mark = marked.then(|| marks::typed_at(core, at));
-        slot::typed(core, at, text, |core| core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기")))?;
+        let mark = journal.marked().then(|| marks::typed_at(core, at));
+        slot::typed(core, at, text, seam, |core| core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기")))?;
         mark.map_or(Ok(()), |m| marks::settle(core, at, text.chars().count() as u32, m))
     } else {
-        slot::typed(core, at, text, |core| {
+        slot::typed(core, at, text, seam, |core| {
             core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text).map(drop).map_err(rhwp_err("조합 칸 넣기"))
         })
     }
@@ -178,7 +180,7 @@ impl DocEngine {
             Err(e) => {
                 let Some(old) = old else { return Err((e, false)) };
                 // 옛 임시 글을 되돌려 놓는다. 되돌리면 문서·칸이 처음과 같다.
-                match put(&mut self.core, &old.at, old.after, &old.text, self.journal.marked()) {
+                match put(&mut self.core, &self.journal, &old.at, old.after, &old.text) {
                     Ok(()) => {
                         self.composition = Some(old);
                         Err((e, false))
@@ -205,7 +207,7 @@ impl DocEngine {
         let saved = zone_edit::is_in(&self.core, at).then(|| ParasSave::of(&self.core, at)).transpose()?;
         let look = self.history.next_look(at).and_then(|n| n.follow(&self.core, cmd));
         let runs = look.as_ref().map(|_| format::paragraph(&self.core, at).map(|p| p.char_shapes.clone())).transpose()?;
-        put(&mut self.core, at, after, text, self.journal.marked())?;
+        put(&mut self.core, &self.journal, at, after, text)?;
         if let Some(Err(e)) = look.map(|look| brush::dress(&mut self.core, &look)) {
             // 임시 글은 들어갔다: 모양만 앞 글자의 것으로 보인다.
             eprintln!("빛글: 조합 글 모양 입히기 실패: {}", e.detail);

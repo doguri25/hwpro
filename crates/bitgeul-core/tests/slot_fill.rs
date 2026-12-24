@@ -277,8 +277,14 @@ fn docs() -> &'static [Doc] {
 
 /// 자리 × 꼴 × 형식마다 새 엔진으로 `f`를 한다. 떨어진 것을 모두 모아 말한다.
 fn each(f: impl Fn(&[u8], &TextPos, Form)) {
+    share(0, 1, f);
+}
+
+/// 경우가 여럿인 시험은 문서를 `of`몫으로 나누어 `i`번째 경우가 제 몫만 본다. `BITGEUL_SLOT_ALL`이 있으면 모두 본다.
+fn share(i: usize, of: usize, f: impl Fn(&[u8], &TextPos, Form)) {
+    let all = std::env::var_os("BITGEUL_SLOT_ALL").is_some();
     let mut bad = Vec::new();
-    for (what, o, start, form) in docs() {
+    for (_, (what, o, start, form)) in docs().iter().enumerate().filter(|(k, _)| all || k % of == i) {
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(o, start, *form))) {
             let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
             bad.push(format!("{what}\n    {}", why.unwrap_or_default().replace('\n', "\n    ")));
@@ -467,6 +473,335 @@ fn erasing_across_the_front_keeps_the_slot() {
         let mut e = open(o);
         e.apply(&[delete(at, 0, s)], 0).expect("앞글 모두");
         there_and_back(&mut e, o, at, &(form.2.to_string(), vec![String::new()]));
+    });
+}
+
+// ---- 틀 곁의 글 ----
+
+fn at(p: &TextPos, offset: usize) -> TextPos {
+    TextPos { offset: offset as u32, ..p.clone() }
+}
+
+fn replace(p: &TextPos, a: usize, b: usize, text: &str, expect: &str) -> EditCmd {
+    EditCmd::ReplaceRange { start: at(p, a), end: at(p, b), text: text.into(), expect: expect.into() }
+}
+
+fn split(p: &TextPos, offset: usize) -> EditCmd {
+    EditCmd::SplitParagraph { at: at(p, offset) }
+}
+
+/// 첫 틀에 "교장 홍길동"이 들어 저장된 문서. 이것을 받은 파일로 삼는다.
+fn filled(o: &[u8], p: &TextPos, form: Form) -> Vec<u8> {
+    let mut e = open(o);
+    e.apply(&[insert(p, first(form).0, VALUE)], 0).expect("채우기");
+    save(&mut e)
+}
+
+const VALUE: &str = "교장 홍길동";
+
+/// 찾아 바꾸기·표기 고치기·AI 고침: 값의 끝, 처음, 가운데, 통째. 채운 틀이든 받을 때부터 값이 든 틀이든 새 글은 틀 안에 있다.
+#[test]
+fn replacing_in_a_value_stays_inside() {
+    let cases = [(3, 6, "김철수", "교장 김철수"), (0, 2, "교감", "교감 홍길동"), (1, 4, "육부 ", "교육부 길동"), (0, 6, "이몽룡", "이몽룡"), (0, 6, "", "")];
+    for (i, (a, b, t, value)) in cases.into_iter().enumerate() {
+        let old: String = VALUE.chars().skip(a).take(b - a).collect();
+        share(i, 5, |o, p, form| {
+            let (s, want) = first(form);
+            let cmd = replace(p, s + a, s + b, t, &old);
+            let mut e = open(o);
+            e.apply(&[insert(p, s, VALUE)], 0).expect("치기");
+            e.apply(std::slice::from_ref(&cmd), 5_000).expect("바꾸기");
+            there_and_back(&mut e, o, p, &want(value));
+            let o = filled(o, p, form);
+            let mut e = open(&o);
+            e.apply(&[cmd], 0).expect("받은 값 바꾸기");
+            there_and_back(&mut e, &o, p, &want(value));
+        });
+    }
+}
+
+/// 틀에 맞붙은 이름표와 뒷글을 바꾸면 새 글은 틀 밖에 있다. 틀이 비었든 찼든.
+#[test]
+fn replacing_beside_a_slot_stays_outside() {
+    each(|o, p, form| {
+        let (s, _) = first(form);
+        for (o, value) in [(o.to_vec(), ""), (filled(o, p, form), VALUE)] {
+            let end = s + value.chars().count();
+            if s > 0 {
+                let mut e = open(&o);
+                e.apply(&[replace(p, 0, s, "이름은 ", form.0)], 0).expect("이름표 바꾸기");
+                there_and_back(&mut e, &o, p, &(format!("이름은 {value}{}", form.2), vec![value.into()]));
+            }
+            if !form.2.is_empty() {
+                let mut e = open(&o);
+                e.apply(&[replace(p, end, end + 3, "님", form.2)], 0).expect("뒷글 바꾸기");
+                there_and_back(&mut e, &o, p, &(format!("{}{value}님", form.0), vec![value.into()]));
+            }
+        }
+    });
+}
+
+/// 고른 글 위에 새 글을 넣는 세 길: 한 번에, 한 글자씩, 조합으로(고른 글이 먼저 지워진다).
+fn overwrite(e: &mut DocEngine, p: &TextPos, a: usize, b: usize, text: &str, how: usize) {
+    let letters: Vec<String> = text.chars().map(String::from).collect();
+    if how == 0 {
+        e.apply(&[delete(p, a, b), insert(p, a, text)], 0).expect("덮어쓰기");
+        return;
+    }
+    for (i, t) in letters.iter().enumerate() {
+        let now = 1_500 * i as u64;
+        match (how, i) {
+            (1, 0) => drop(e.apply(&[delete(p, a, b), insert(p, a, t)], now).expect("덮어쓰기")),
+            (1, _) => drop(e.apply(&[insert(p, a + i, t)], now).expect("이어 치기")),
+            _ => {
+                if i == 0 {
+                    // 화면은 고른 글을 지우며 그 자리에 이어 넣겠다고 알린다.
+                    e.apply(&[delete(p, a, b), insert(p, a, "")], now).expect("고른 글 지우기");
+                }
+                for t in ["ㅇ", t] {
+                    e.compose(&at(p, a + i), t).expect("조합");
+                }
+                e.apply(&[insert(p, a + i, t)], now + 10).expect("확정");
+            }
+        }
+    }
+}
+
+/// 틀에 맞붙은 바깥 글을 골라 덮어쓰면 새 글은 틀 밖에 있다. 뒤이어 틀에 치면 틀에 든다.
+#[test]
+fn overwriting_beside_a_slot_stays_outside() {
+    for how in 0..3 {
+        each(|o, p, form| {
+            let (s, _) = first(form);
+            for (o, value) in [(o.to_vec(), ""), (filled(o, p, form), VALUE)] {
+                let end = s + value.chars().count();
+                if s > 0 {
+                    let mut e = open(&o);
+                    overwrite(&mut e, p, 0, s, "이름은", how);
+                    there_and_back(&mut e, &o, p, &(format!("이름은{value}{}", form.2), vec![value.into()]));
+                    // 다시 한 뒤에 이어 쳐도, 한 글자 물리고 쳐도 이름표에 붙는다.
+                    let mut e = open(&o);
+                    overwrite(&mut e, p, 0, s, "이름은", how);
+                    e.apply(&[delete(p, 2, 3)], 9_000).expect("물리기");
+                    e.apply(&[insert(p, 2, "표")], 12_000).expect("다시 치기");
+                    there_and_back(&mut e, &o, p, &(format!("이름표{value}{}", form.2), vec![value.into()]));
+                }
+                if !form.2.is_empty() {
+                    let mut e = open(&o);
+                    overwrite(&mut e, p, end, end + 3, "께서", how);
+                    there_and_back(&mut e, &o, p, &(format!("{}{value}께서", form.0), vec![value.into()]));
+                    // 뒷글의 앞부분만.
+                    let mut e = open(&o);
+                    overwrite(&mut e, p, end, end + 1, "님", how);
+                    there_and_back(&mut e, &o, p, &(format!("{}{value}님귀하", form.0), vec![value.into()]));
+                }
+                // 틀의 값을 통째로, 그리고 값의 처음과 끝을.
+                if !value.is_empty() {
+                    for (a, b, t, now) in [(0, 6, "이몽룡", "이몽룡"), (0, 2, "교감", "교감 홍길동"), (3, 6, "성춘향", "교장 성춘향")] {
+                        let mut e = open(&o);
+                        overwrite(&mut e, p, s + a, s + b, t, how);
+                        there_and_back(&mut e, &o, p, &first(form).1(now));
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// 이름표의 끝을 Backspace로 지우고 치면, 덮어쓰던 자리가 아니므로 커서가 있는 틀에 든다. 틀을 누르고 쳐도 그렇다.
+#[test]
+fn a_plain_backspace_does_not_shut_the_slot() {
+    each(|o, p, form| {
+        let (s, _) = first(form);
+        if s == 0 {
+            return;
+        }
+        let want = (format!("성명:홍{}", form.2), vec!["홍".to_string()]);
+        let mut e = open(o);
+        e.apply(&[delete(p, s - 1, s)], 0).expect("Backspace");
+        e.apply(&[insert(p, s - 1, "홍")], 2_000).expect("치기");
+        there_and_back(&mut e, o, p, &want);
+        let mut e = open(o);
+        e.apply(&[delete(p, s - 1, s), insert(p, s - 1, "")], 0).expect("골라 지우기");
+        let _ = e.hit(0, 1.0, 1.0).expect("누르기");
+        e.apply(&[insert(p, s - 1, "홍")], 2_000).expect("치기");
+        there_and_back(&mut e, o, p, &want);
+    });
+}
+
+// ---- 여러 줄 ----
+
+/// 붙인 여러 줄은 줄마다 넣기와 나누기로 온다(`ui/src/lib/edit/textCmds.ts`).
+fn lines(p: &TextPos, offset: usize, text: &str) -> Vec<EditCmd> {
+    let mut at = at(p, offset);
+    let mut cmds = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            cmds.push(EditCmd::SplitParagraph { at: at.clone() });
+            at.offset = 0;
+            match at.cell.last_mut() {
+                Some(step) => step.para += 1,
+                None => at.para += 1,
+            }
+        }
+        if !line.is_empty() {
+            cmds.push(EditCmd::InsertText { at: at.clone(), text: line.into() });
+            at.offset += line.chars().count() as u32;
+        }
+    }
+    cmds
+}
+
+/// `p`에서 `n`번째 다음 문단의 처음.
+fn after(p: &TextPos, n: u32) -> TextPos {
+    let mut p = p.clone();
+    match p.cell.last_mut() {
+        Some(step) => step.para += n,
+        None => p.para += n,
+    }
+    p
+}
+
+/// 틀의 값은 한 문단이다: 가운데의 Enter와 쪽 나누기는 막고 문서는 그대로다. 양 끝에서는 나눌 수 있으면 나누고 값은 틀에 남는다.
+#[test]
+fn a_value_is_not_split() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let o = filled(o, p, form);
+        let breaks = [split(p, s + 3), EditCmd::PageBreak { at: at(p, s + 3), on: true }];
+        for cmd in breaks.iter().filter(|c| p.cell.is_empty() || matches!(c, EditCmd::SplitParagraph { .. })) {
+            let mut e = open(&o);
+            assert_eq!(e.apply(std::slice::from_ref(cmd), 0).expect_err("막힘").code, ErrorCode::PartLocked);
+            // 고른 글을 지우고 누른 Enter도 통째로 되돌아간다.
+            assert!(e.apply(&[delete(p, s + 1, s + 3), split(p, s + 1)], 0).is_err());
+            assert_eq!(seen(e.core_for_test(), p), want(VALUE));
+            assert!(save(&mut e) == o, "막힌 뒤의 저장본 = 받은 파일");
+        }
+        for offset in [s, s + 6] {
+            let mut e = open(&o);
+            if e.apply(&[split(p, offset)], 0).is_err() {
+                continue;
+            }
+            let both: Vec<String> = [p.clone(), after(p, 1)].iter().flat_map(|p| seen(e.core_for_test(), p).1).filter(|t| !t.is_empty()).collect();
+            assert_eq!(both, [VALUE], "{offset}에서 나눈 뒤");
+            save(&mut e);
+            undo_all(&mut e);
+            assert!(save(&mut e) == o, "{offset}: 되돌린 저장본 = 받은 파일");
+        }
+    });
+}
+
+/// 틀에 붙인 여러 줄은 빈칸으로 이어 틀 안에 든다. 글은 하나도 잃지 않고, 잠긴 문단에서도 된다(문단을 나누지 않는다).
+#[test]
+fn many_lines_pasted_into_a_slot_are_joined() {
+    let pasted = [("홍길동\n이몽룡", "홍길동 이몽룡", 1), ("홍길동\n", "홍길동", 0), ("홍\n\n길 \n동", "홍 길 동", 3)];
+    for (i, (text, joined, told)) in pasted.into_iter().enumerate() {
+        share(i, 3, |o, p, form| {
+            let (s, want) = first(form);
+            let mut e = open(o);
+            let r = e.apply(&lines(p, s, text), 0).expect("빈 틀에 붙이기");
+            assert_eq!(r.caret.pos, at(p, s + joined.chars().count()), "커서는 붙인 글의 끝");
+            assert_eq!(r.joined, told, "이은 줄 수");
+            there_and_back(&mut e, o, p, &want(joined));
+            let o = filled(o, p, form);
+            for (offset, value) in [(3, format!("교장 {joined}홍길동")), (6, format!("교장 홍길동{joined}"))] {
+                // 찬 틀의 끝에 빈 틀이 맞붙어 있으면 빈 틀에 든다.
+                if offset == 6 && form.1.len() > 1 {
+                    continue;
+                }
+                let mut e = open(&o);
+                e.apply(&lines(p, s + offset, text), 0).expect("값에 붙이기");
+                there_and_back(&mut e, &o, p, &want(&value));
+            }
+            // 값을 골라 덮어 붙인다.
+            let mut e = open(&o);
+            let cmds: Vec<EditCmd> = std::iter::once(delete(p, s, s + 6)).chain(lines(p, s, text)).collect();
+            e.apply(&cmds, 0).expect("값을 덮어 붙이기");
+            there_and_back(&mut e, &o, p, &want(joined));
+        });
+    }
+    // 줄바꿈으로 시작하는 글을 값 가운데에.
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let o = filled(o, p, form);
+        let mut e = open(&o);
+        e.apply(&lines(p, s + 2, "\n선생님"), 0).expect("값에 붙이기");
+        there_and_back(&mut e, &o, p, &want("교장 선생님 홍길동"));
+    });
+}
+
+/// 값이 든 틀로 시작하는 문단의 맨 앞에 넣은 줄은 틀보다 앞의 문단이 된다. 값은 틀에 그대로 있다.
+#[test]
+fn lines_put_before_a_filled_slot_stay_before_it() {
+    let opened = std::cell::Cell::new(0);
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        if s > 0 {
+            return;
+        }
+        let o = filled(o, p, form);
+        for text in ["회의 줄\n", "하나\n둘\n"] {
+            let mut e = open(&o);
+            match e.apply(&lines(p, 0, text), 0) {
+                // 글만 열린 문단은 나눌 수 없다.
+                Err(why) => {
+                    assert_eq!(why.code, ErrorCode::PartLocked);
+                    assert!(save(&mut e) == o, "막힌 뒤의 저장본 = 받은 파일");
+                    continue;
+                }
+                Ok(_) => opened.set(opened.get() + 1),
+            }
+            let n = text.matches('\n').count();
+            let check = |e: &DocEngine, why: &str| {
+                for (i, line) in text.lines().enumerate() {
+                    let (got, slots) = seen(e.core_for_test(), &after(p, i as u32));
+                    assert_eq!((got.as_str(), slots.concat()), (line, String::new()), "{why}: {i}번째 줄");
+                }
+                assert_eq!(seen(e.core_for_test(), &after(p, n as u32)), want(VALUE), "{why}: 있던 문단");
+            };
+            check(&e, "화면");
+            let saved = save(&mut e);
+            check(&open(&saved), "저장본");
+            assert_eq!(undo_all(&mut e), 1);
+            assert!(save(&mut e) == o, "되돌린 저장본 = 받은 파일");
+            e.redo(1_000_000).expect("다시 하기").expect("다시 할 것");
+            check(&e, "다시 한 화면");
+            undo_all(&mut e);
+            assert!(save(&mut e) == o, "다시 되돌린 저장본 = 받은 파일");
+        }
+    });
+    assert!(opened.get() > 0, "나눌 수 있는 문서가 하나는 있다");
+}
+
+// ---- 값의 모양과 되돌리기 기록 ----
+
+/// 빈 틀에 친 글은 앞글이 아니라 틀의 모양이다.
+#[test]
+fn a_value_takes_the_look_of_its_slot() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let red = |core: &DocumentCore, i: usize| {
+            let id = para(core, p).char_shape_id_at(i).expect("모양");
+            core.document().doc_info.char_shapes[id as usize].text_color == 0xff
+        };
+        let head: Vec<bool> = (0..s).map(|i| red(open(o).core_for_test(), i)).collect();
+        for how in 0..2 {
+            let mut e = open(o);
+            for (i, t) in ["홍", "길"].into_iter().enumerate() {
+                if how == 1 {
+                    e.compose(&at(p, s + i), t).expect("조합");
+                    assert!(!red(e.core_for_test(), s + i), "조합 중");
+                }
+                e.apply(&[insert(p, s + i, t)], i as u64 * 10).expect("치기");
+            }
+            let check = |core: &DocumentCore, why: &str| {
+                assert_eq!((s..s + 2).map(|i| red(core, i)).collect::<Vec<_>>(), [false; 2], "{why}: 값의 모양");
+                assert_eq!((0..s).map(|i| red(core, i)).collect::<Vec<_>>(), head, "{why}: 앞글의 모양");
+            };
+            check(e.core_for_test(), "화면");
+            check(open(&save(&mut e)).core_for_test(), "저장본");
+            there_and_back(&mut e, o, p, &want("홍길"));
+        }
     });
 }
 

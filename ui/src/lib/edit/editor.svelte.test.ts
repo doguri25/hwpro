@@ -8,6 +8,7 @@ import { BackendError } from '../backend';
 import { holdAnswer } from './holdAnswer';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
+import { SLOT_TEXT } from './slotText';
 import { UNDO_TEXT } from './undoText';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -361,6 +362,23 @@ describe('EditorSession', () => {
     expect(s.selectionText).toBeNull();
     const last = editCalls(fake).at(-1)!.args as { cmds: EditCmd[] };
     expect(last.cmds.map((c) => c.kind)).toEqual(['DeleteRange', 'InsertText']);
+  });
+
+  // 핵심부는 지운 글이 누름틀의 안이었는지 밖이었는지를 이어지는 글까지만 기억한다(`engine/seam.rs`).
+  test.each(['eraseSelection', 'backspace', 'delete', 'cut'] as const)('고른 글만 지우면(%s) 그 자리에 이어 칠 것이라고 알린다', async (kind) => {
+    const { fake, id, s } = setup(['abcd'], 0);
+    place(s, 0, 1);
+    place(s, 0, 3, true);
+    s.dispatch({ kind });
+    await s.idle();
+    expect((editCalls(fake).at(-1)!.args as { cmds: EditCmd[] }).cmds).toEqual([
+      { kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 3) }, { kind: 'InsertText', at: pos(0, 1), text: '' },
+    ]);
+    expect([fake.textOf(id), s.caret?.pos]).toEqual([['ad'], pos(0, 1)]);
+    // 고른 것이 없으면 글자 하나를 지울 뿐이다.
+    s.dispatch({ kind: 'backspace' });
+    await s.idle();
+    expect((editCalls(fake).at(-1)!.args as { cmds: EditCmd[] }).cmds).toHaveLength(1);
   });
 
   test('paste with newlines is one request', async () => {
@@ -992,6 +1010,24 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     s.dispatch({ kind: 'type', text: '!' });
     await s.idle();
     expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['시험 하나', '시험 둘!'], ['시험 머리말']]);
+  });
+
+  test('여러 줄을 누름틀에 이어 넣었으면 그때마다 말한다', async () => {
+    const { fake, s } = setupB(['abc']);
+    const said: string[] = [];
+    s.onNote = (m) => said.push(m);
+    const real = fake.docEdit.bind(fake);
+    const edit = vi.spyOn(fake, 'docEdit');
+    await s.caretAt(pos(0, 0));
+    for (const joined of [1, 3]) {
+      edit.mockImplementationOnce(async (...a) => ({ ...(await real(...a)), joined }));
+      s.dispatch({ kind: 'paste', text: '홍길동\n이몽룡' });
+      await s.idle();
+    }
+    expect(said).toEqual([SLOT_TEXT.joined, SLOT_TEXT.joined]);
+    s.dispatch({ kind: 'paste', text: '가\n나' });
+    await s.idle();
+    expect(said).toHaveLength(2);
   });
 
   test('되돌리기 기록이 사라지면 한 번 말한다. 모두 바꾸기는 답으로 알려 부른 쪽이 말한다', async () => {

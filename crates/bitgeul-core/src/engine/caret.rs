@@ -406,6 +406,8 @@ impl DocEngine {
         if notes {
             self.settle();
         }
+        // 누른 자리에서 새로 친다. 앞서 덮어쓰던 글의 자리는 잊는다(`seam.rs`).
+        self.journal.forget_seam();
         let caret = match self.note_hit(page, px, py).or_else(|| self.box_hit(page, px, py)) {
             Some(caret) => caret,
             None => {

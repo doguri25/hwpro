@@ -134,8 +134,9 @@ pub(crate) fn exec(
         EditCmd::InsertText { at: p, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            slot::typed(core, p, text, |core| {
+            slot::typed(core, p, text, journal.seam_at(p), |core| {
                 core.insert_text_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p), p.offset as usize, text)
+                    .map(drop)
                     .map_err(rhwp_err("칸 넣기"))
             })?;
             Ok(Applied {

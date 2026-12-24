@@ -1976,6 +1976,9 @@ pub struct EditResult {
     /// JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub forgot: u32,
+    /// 여러 줄을 넣다가 누름틀 안이라 나누지 않고 빈칸으로 이은 줄 수(틀의 값은 한 문단이다). 0이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub joined: u32,
 }
 
 fn is_zero(n: &u32) -> bool {

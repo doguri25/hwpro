@@ -514,6 +514,7 @@ fn edit_result() -> EditResult {
         ],
         held_caret: false,
         forgot: 0,
+        joined: 0,
     }
 }
 /// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
@@ -1272,6 +1273,14 @@ fn held_caret_shapes() {
     let held = serde_json::to_value(EditResult { held_caret: true, ..edit_result() }).unwrap();
     assert_eq!(held["heldCaret"], true);
     assert!(stored("edit_result.json").get("heldCaret").is_none());
+}
+
+/// 누름틀 안에 이어 넣은 줄이 있을 때만 `joined`가 있다.
+#[test]
+fn joined_lines_are_told() {
+    let r = serde_json::to_value(EditResult { joined: 2, ..edit_result() }).unwrap();
+    assert_eq!(r["joined"], 2);
+    assert!(stored("edit_result.json").get("joined").is_none());
 }
 
 /// 되돌리기 기록에서 사라진 것이 있을 때만 `forgot`이 있다.

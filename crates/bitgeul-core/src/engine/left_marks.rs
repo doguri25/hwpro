@@ -90,7 +90,7 @@ pub(super) fn carrying<T>(
     // rhwp는 표시가 빠진 채 새 문단의 줄을 쟀다: 뒤에 있는 그림이나 수식이 표시의 자리에 있는 것으로 세었다.
     let next = sibling(at, para as u32 + 1);
     if zone_edit::is_in(core, at) {
-        zone_edit::insert_lined(core, &next, "")?;
+        zone_edit::insert_lined(core, &next, "", None)?;
     } else {
         note_make::reflow(core, &next)?;
         if !at.cell.is_empty() {
