@@ -25,6 +25,7 @@ pub(crate) mod format;
 pub mod history;
 mod held;
 mod hold;
+mod host_row;
 pub mod journal;
 mod left_marks;
 mod link;
@@ -82,6 +83,7 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use format::set_font_addable_for_test;
+use host_row::Before;
 pub use journal::{EditJournal, JournalSnapshot};
 #[cfg(feature = "testkit")]
 pub(crate) use zone_make::{into_field, open_slot};
@@ -464,7 +466,7 @@ impl DocEngine {
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
-        let before = self.journal.snapshot(&sections);
+        let before = Before::of(&self.core, self.journal.snapshot(&sections), cmds.iter().map(edit::start_pos));
         let caret_before = edit::start_pos(first);
         // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
         // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).
@@ -533,7 +535,7 @@ impl DocEngine {
                 let restored = self.core.restore_snapshot_native(id);
                 self.core.discard_snapshot_native(id);
                 self.adopted = adopted;
-                self.journal.restore(&before);
+                before.restore(&mut self.core, &mut self.journal);
                 if let Err(r) = restored {
                     eprintln!("빛글: 부작용 막기 되살리기 실패: {r}");
                     self.after_change();
@@ -558,7 +560,7 @@ impl DocEngine {
         }
         if shut.len() == cmds.len() {
             // 모두 잠겨 아무것도 하지 않았다.
-            self.journal.restore(&before);
+            before.restore(&mut self.core, &mut self.journal);
             return Err(shut.swap_remove(0));
         }
         // 다른 문서에서 떠 온 서식 가운데 이 문서에 없는 것.
@@ -575,7 +577,7 @@ impl DocEngine {
             // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`, 같은 값을 다시 입힌 모양
             // 명령). 문서·지도가 그대로이므로 기록하지 않고 수정 번호도 올리지 않는다(빈 묶음이 되돌리기 한 번을
             // 헛되게 쓰지 않게).
-            self.journal.restore(&before);
+            before.restore(&mut self.core, &mut self.journal);
             let mut r = self.edit_result(caret);
             r.picture = picture::target_of(first).cloned();
             r.skipped = skipped;
@@ -693,7 +695,7 @@ impl DocEngine {
                 let risky = self.format != DocFormat::Hwpx
                     && plan.paras.iter().chain(para.as_ref()).any(|p| page_number::has_made_lines(&self.core, section, *p));
                 self.injected_failure(index)?;
-                let before = self.journal.snapshot(&[section]);
+                let before = Before::from(self.journal.snapshot(&[section]));
                 let applied = page_number::exec(&mut self.core, &mut self.journal, &run)?;
                 // 다르거나 견줄 수 없으면(내보내기 실패) 넣은 것을 되돌리고 답한다.
                 let same = if risky { self.saves_the_same_pages() } else { Ok(true) };
@@ -903,7 +905,7 @@ impl DocEngine {
 
     /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
     /// 남은 rhwp 조각은 버린다.
-    fn roll_back(&mut self, done: &[Applied], before: &JournalSnapshot) -> bool {
+    fn roll_back(&mut self, done: &[Applied], before: &Before) -> bool {
         let mut ok = true;
         for a in done.iter().rev() {
             if let Err(e) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
@@ -915,7 +917,7 @@ impl DocEngine {
         for a in done {
             edit::discard_undo(&mut self.core, &a.undo);
         }
-        self.journal.restore(before);
+        before.restore(&mut self.core, &mut self.journal);
         ok
     }
 

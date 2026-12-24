@@ -10,6 +10,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::edit;
 use super::error::EngineError;
+use super::host_row::HostRow;
 use super::marks;
 use super::note_make;
 use super::zone;
@@ -19,13 +20,15 @@ use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
 /// `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣은 것이다. `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이다.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Composition {
     pub at: TextPos,
     pub len: u32,
     pub text: String,
     pub after: Option<u32>,
     pub saved: Option<ParasSave>,
+    pub row: Option<HostRow>,
 }
 
 type CellPath = Vec<(usize, usize, usize)>;
@@ -143,12 +146,21 @@ impl DocEngine {
             take(&mut self.core, old).map_err(|e| (e, true))?;
             self.composition = None;
         }
+        // 조합을 이어 가는 동안에는 처음 넣기 전의 표 높이를 들고만 있는다. 놓으면 구역을 다시 조판하게 되어 rhwp가 새 글에 맞춰 높이를
+        // 고치지 못한다(`left_marks::carrying`).
+        let row = match old.as_ref().and_then(|o| o.row.clone()) {
+            Some(row) if !text.is_empty() && row.holds(at) => Some(row),
+            held => {
+                held.map_or(Ok(()), |row| row.put(&mut self.core)).map_err(|e| (e, true))?;
+                HostRow::of(&self.core, at)
+            }
+        };
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok(saved) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, row });
                 }
                 Ok(true)
             }
@@ -188,7 +200,7 @@ impl DocEngine {
     pub fn clear_composition(&mut self) -> Result<bool, EngineError> {
         let Some(old) = self.composition.clone() else { return Ok(false) };
         self.begin_batch()?;
-        let result = take(&mut self.core, &old);
+        let result = take(&mut self.core, &old).and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)));
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);
         }

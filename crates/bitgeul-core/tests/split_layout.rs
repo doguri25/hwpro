@@ -126,6 +126,61 @@ fn an_inline_table_grows_and_shrinks_with_a_marked_cell() {
     }
 }
 
+/// 글자처럼 놓인 표에 적힌 높이와 그 줄이 rhwp가 재는 값보다 `by`만큼 큰 문서. 한/글이 적은 높이는 반올림만큼 다를 수 있다.
+fn taller(o: &[u8], hwpx: bool, by: u32) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(o).expect("열기");
+    let sec = &mut core.document_mut().sections[0];
+    sec.raw_stream = None;
+    let p = &mut sec.paragraphs[1];
+    let Control::Table(t) = &mut p.controls[0] else { panic!("표") };
+    t.common.height += by;
+    if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+        raw.copy_from_slice(&t.common.height.to_le_bytes());
+    }
+    let l = &mut p.line_segs[0];
+    (l.line_height, l.text_height) = (l.line_height + by as i32, l.text_height + by as i32);
+    sec.paragraphs[2..].iter_mut().flat_map(|q| &mut q.line_segs).for_each(|l| l.vertical_pos += by as i32);
+    export(&core, hwpx)
+}
+
+/// 받은 표 높이가 rhwp가 잰 값과 조금 달라도, 칸을 고쳐 표가 자란 것을 되돌리면 잰 값이 아니라 받은 값으로 돌아온다. 받은 높이가 잰
+/// 값보다 작은 문서는 되돌리기와 상관없이 rhwp가 내보낼 때 높이를 키우므로(`grown_table_heights`) 여기서 보지 않는다.
+#[test]
+fn a_table_height_off_by_rounding_returns_exactly() {
+    for x in [false, true] {
+        let plain = table_doc(x, |_| ());
+        let o = taller(&plain, x, 3);
+        let was = frame(&open(&o));
+        assert_eq!(was.0, frame(&open(&plain)).0 + 3, "hwpx {x}: 시험 문서");
+        let long = "가나다라마바사아자차".repeat(12);
+        let note = EditCmd::MakeNote { at: cell(0, 1), after: None };
+        for (name, steps) in [
+            ("Enter", vec![split(cell(0, 1)), split(cell(1, 1))]),
+            ("긴 글", vec![insert(cell(0, 0), &long)]),
+            ("긴 글과 각주", vec![insert(cell(0, 0), &long), note]),
+        ] {
+            let now = there_and_back(&o, &steps, &format!("{name} hwpx {x}"));
+            assert!(now.0 > was.0 + 100, "{name} hwpx {x}: 표가 자란다");
+        }
+
+        // 조합하던 긴 글을 지운 때와, 요청이 중간에 실패해 앞 명령을 되돌린 때도 같다.
+        let mut e = open(&o);
+        e.compose(&cell(0, 0), &long).expect("조합");
+        let grown = frame(&e).0;
+        assert!(grown > was.0 + 100, "hwpx {x}: 조합하는 동안 표가 자란다");
+        e.compose(&cell(0, 0), &long.repeat(2)).expect("이어 조합");
+        assert!(frame(&e).0 > grown, "hwpx {x}: 이어 조합하면 더 자란다");
+        e.compose(&cell(0, 0), "").expect("조합 취소");
+        assert_eq!(frame(&e), was, "hwpx {x}: 조합을 지운 배치");
+        e.compose(&cell(0, 0), &long).expect("조합");
+        assert!(e.clear_composition().expect("비우기"));
+        assert_eq!(frame(&e), was, "hwpx {x}: 조합 칸을 비운 배치");
+        e.apply(&[split(cell(0, 1)), insert(cell(9, 0), "없는 자리")], 0).expect_err("둘째 명령의 자리가 없다");
+        assert_eq!(frame(&e), was, "hwpx {x}: 실패한 요청 뒤의 배치");
+        assert!(save(&mut e) == o, "hwpx {x}: 받은 바이트");
+    }
+}
+
 /// 누름틀이나 링크 안에서 나눈 것은 문단을 통째로 되살려 되돌린다. 그때도 표가 줄어든다.
 #[test]
 fn an_inline_table_shrinks_back_after_a_split_inside_a_field() {

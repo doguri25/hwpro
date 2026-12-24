@@ -18,6 +18,7 @@ use serde::Deserialize;
 use super::control_shift::Controls;
 use super::edit::{self, Applied};
 use super::error::EngineError;
+use super::host_row::Before;
 use super::journal::EditJournal;
 use super::page_break::with_snapshot;
 use super::page_setup::section_start;
@@ -693,7 +694,7 @@ impl DocEngine {
         self.check_bins(base, &act, &start)?;
         self.injected_failure(0)?;
 
-        let before = self.journal.snapshot(&[section]);
+        let before = Before::from(self.journal.snapshot(&[section]));
         let was = Controls::of(&self.core, section);
         self.begin_batch()?;
         let done = exec(&mut self.core, &mut self.journal, &cmd);

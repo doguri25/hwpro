@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 use super::edit::{self, positions_of, Applied};
 use super::error::EngineError;
+use super::host_row::Before;
 use super::journal::EditJournal;
 use super::page_break::with_snapshot_of;
 use super::picture::{visit_held, Held};
@@ -655,7 +656,7 @@ impl DocEngine {
         }
         self.injected_failure(0)?;
         let reach = reach(&self.core, s);
-        let before = self.journal.snapshot(&reach);
+        let before = Before::of(&self.core, self.journal.snapshot(&reach), [start.clone()]);
         self.begin_batch()?;
         let done = exec(&mut self.core, &mut self.journal, cmd);
         if let Err(e) = self.end_batch() {

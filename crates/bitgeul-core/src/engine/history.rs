@@ -8,7 +8,7 @@
 //!   돌아오면 `end_batch_native` → (Some이거나 Err이면) `after_change()`를 한다. 그래서 여기서는
 //!   배치를 열거나 닫지 않고 `after_change`도 부르지 않는다. 기록이 비었으면(`len()`이 0) 배치를 열지 않고
 //!   바로 `None`으로 답한다.
-//! - 지도: 역연산 실행(`edit::exec_undo`) 뒤 `journal.restore(&group.before)`(undo) /
+//! - 지도와 글자처럼 놓인 표의 높이(`host_row.rs`): 역연산 실행(`edit::exec_undo`) 뒤 `group.before.restore`(undo) /
 //!   `journal.restore(&group.after)`(redo)로 맞춘다(`exec_undo`는 지도를 정확히 되살리지 못한다).
 //! - 기록에서 빠지는 `Undo::Fragment`·`Undo::PicRestore`(그림 명령 전 조각)·`Undo::Snapshot`(표 명령 전 문서 사본, M3e)은
 //!   `edit::discard_undo`로 rhwp 저장소에서 버린다.
@@ -36,6 +36,7 @@ use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::held;
 use super::hold;
+use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
@@ -75,7 +76,7 @@ pub(crate) struct UndoStack {
 #[derive(Debug)]
 pub(crate) struct Group {
     pub items: Vec<Applied>,
-    pub before: JournalSnapshot,
+    pub before: Before,
     pub after: JournalSnapshot,
     pub caret_before: TextPos,
     pub last_ms: u64,
@@ -205,7 +206,7 @@ impl UndoStack {
         &mut self,
         core: &mut DocumentCore,
         items: Vec<Applied>,
-        before: JournalSnapshot,
+        before: Before,
         after: JournalSnapshot,
         caret_before: TextPos,
         now_ms: u64,
@@ -366,7 +367,7 @@ impl UndoStack {
             }
             undone = i;
         }
-        journal.restore(&group.before);
+        group.before.restore(core, journal);
         let caret = group.caret_before.clone();
         self.redo.push(group);
         Ok(Some(caret))
@@ -406,7 +407,7 @@ impl UndoStack {
                     discard_items(core, &fresh);
                     discard_items(core, &group.items);
                     if ok {
-                        journal.restore(&group.before);
+                        group.before.restore(core, journal);
                         let rest = std::mem::take(&mut self.redo);
                         discard_groups(core, rest);
                     } else {
