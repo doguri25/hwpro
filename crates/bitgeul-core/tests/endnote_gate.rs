@@ -505,6 +505,8 @@ impl Look<'_> {
                 held = held.or_else(|| self.owner(t.section_index, p));
                 self.put(held, col, &n.bbox, n.bbox.x + n.bbox.width, "표".into(), true);
             }
+            // 묶음 안의 그림은 제 문단을 모른다.
+            RenderNodeType::Group(g) => held = held.or_else(|| self.owner(g.section_index, g.para_index)),
             RenderNodeType::Image(i) => {
                 let p = i.cell_context.as_ref().map(|c| c.parent_para_index).or(i.para_index);
                 let owner = held.or_else(|| self.owner(i.section_index, p));
