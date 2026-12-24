@@ -1235,6 +1235,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("boxes.hwpx", box_fixture(true, true)),
         ("memo-link.hwp", memo_link_fixture(false)),
         ("memo-link.hwpx", memo_link_fixture(true)),
+        ("zone-link.hwp", zone_link_fixture(false).0),
+        ("zone-link.hwpx", zone_link_fixture(true).0),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {

@@ -7,6 +7,14 @@ export type PointerIntent =
 
 const DRAG_THRESHOLD = 4; // px
 
+/** 누른 자리에서 이만큼 움직였으면 누르기가 아니라 끌기다. */
+export const isDrag = (from: { x: number; y: number }, x: number, y: number) => Math.hypot(x - from.x, y - from.y) > DRAG_THRESHOLD;
+
+/** 링크를 여는 누르기인가: 맥은 ⌘, 그 밖은 Ctrl만 누른 채. */
+export function opensLink(e: Pick<MouseEvent, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>, isMac: boolean): boolean {
+  return (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey;
+}
+
 export class PointerTracker {
   #start: { x: number; y: number } | null = null;
   #dragging = false;
@@ -26,7 +34,7 @@ export class PointerTracker {
   move(sx: number, sy: number, places: PagePlace[]): PointerIntent | null {
     if (!this.#start) return null;
     if (!this.#dragging) {
-      if (Math.hypot(sx - this.#start.x, sy - this.#start.y) <= DRAG_THRESHOLD) return null;
+      if (!isDrag(this.#start, sx, sy)) return null;
       this.#dragging = true;
     }
     const at = toPage(places, sx, sy);

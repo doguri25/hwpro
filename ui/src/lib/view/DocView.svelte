@@ -66,6 +66,7 @@
   import type { CharProps } from '../protocol';
   import ContextTool from '../chrome/ContextTool.svelte';
   import { picBox } from '../edit/geometry';
+  import { isDrag, opensLink } from '../edit/pointer';
   import { TableSession } from '../table/tableSession.svelte';
   import TableOverlay from '../table/TableOverlay.svelte';
   import { tableTools, pickTableTool, type ToolRow } from '../table/tableTools';
@@ -1334,9 +1335,22 @@
     return !!g && e.clientX >= g.left && e.clientX <= g.right && e.clientY >= g.top && e.clientY <= g.bottom;
   }
 
-  /** 링크를 누른 것일 수 있다: 누른 쪽 자리를 위쪽에 알린다. 끌어서 고르다 뗀 것이면(고른 글이 있으면) 아니다. */
+  /** 종이를 누른 자리(창 좌표). 끌기 시작했으면 null. */
+  let press: { x: number; y: number } | null = null;
+  $effect(() => {
+    if (dragging) press = null;
+  });
+  function onpointerdowncapture(e: PointerEvent) {
+    pressTop = scroller?.scrollTop ?? 0;
+    press = { x: e.clientX, y: e.clientY };
+  }
+
+  /**
+   * 링크를 누른 것일 수 있다: 누른 쪽 자리를 위쪽에 알린다. 끌어서 고르다 뗀 것이면 아니다. 고른 글이 있는지는 보지 않는다:
+   * 이번 누름이 앞서 고른 글을 거두는 것은 답이 온 뒤이고, 머리말·꼬리말을 누르면 거두지도 않는다.
+   */
   function pressLink(e: MouseEvent) {
-    if (!onlink || !scroller || editor?.hasSelection) return;
+    if (!onlink || !scroller || !press || isDrag(press, e.clientX, e.clientY)) return;
     const r = scroller.getBoundingClientRect();
     const p = toPage(places, e.clientX - r.left + scroller.scrollLeft, e.clientY - r.top + scroller.scrollTop);
     if (p) onlink(p.page, p.x, p.y);
@@ -1347,7 +1361,7 @@
     // 화면 아래 큰 쪽 번호를 누르면 `/쪽`과 같이 모두 보기로 간다.
     if (mode !== 'grid') {
       if (onBigPageNumber(e)) void showAll();
-      else if ((isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && !fan?.open) pressLink(e);
+      else if (opensLink(e, isMac) && !fan?.open) pressLink(e);
       return;
     }
     const hit = pageAt(e);
@@ -1411,7 +1425,7 @@
   bind:clientHeight={vh}
   {onscroll}
   {onkeydown}
-  onpointerdowncapture={() => (pressTop = scroller?.scrollTop ?? 0)}
+  {onpointerdowncapture}
   {onclick}
   {onpointermove}
   onpointerleave={(e) => { if (e.buttons === 0) hoverPage = null; }}

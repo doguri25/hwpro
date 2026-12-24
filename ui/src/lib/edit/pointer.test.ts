@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { PagePlace } from './geometry';
-import { PointerTracker } from './pointer';
+import { opensLink, PointerTracker } from './pointer';
 
 const places: PagePlace[] = [{ page: 0, left: 50, top: 100, scale: 1, width: 800, height: 1000 }];
+
+it('링크는 맥에서 ⌘, 그 밖에서 Ctrl 하나만 누른 채 누를 때 연다', () => {
+  const key = (k: string) => ({ ctrlKey: k.includes('c'), metaKey: k.includes('m'), shiftKey: k.includes('s'), altKey: k.includes('a') });
+  const opens = (mac: boolean) => ['', 'c', 'm', 'cm', 'cs', 'ms', 'ca', 'ma', 's'].filter((k) => opensLink(key(k), mac));
+  expect([opens(false), opens(true)]).toEqual([['c'], ['m']]);
+});
 
 describe('PointerTracker', () => {
   it('down places the caret', () => {

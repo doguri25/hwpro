@@ -77,6 +77,7 @@
   dd.long:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .note { margin: 13px 0 12px; font-size: 13px; }
   .btns { display: flex; flex-wrap: wrap; gap: 10px; }
+  .diff + .btns { margin-top: 13px; }
   button {
     all: unset;
     box-sizing: border-box;

@@ -1,7 +1,7 @@
 // 받은 문서의 메모(`/메모`)와 링크 열기(Ctrl을 누른 채 누르기).
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { expect, glyphBox, notice, openForEdit, test, workCopy } from './fixtures';
-import type { Page } from '@playwright/test';
+import { clickGlyph, editBox, expect, glyphBox, glyphCount, inspectFile, notice, openForEdit, settled, test, workCopy } from './fixtures';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURE_DIR } from './env';
@@ -12,6 +12,19 @@ const shot = async (page: Page, name: string) => {
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
 };
+
+const linkCard = (page: Page) => page.getByTestId('link-card').getByRole('region');
+const sha = async (request: APIRequestContext, path: string) => (await inspectFile(request, path)).sha256;
+
+/** 여는 일은 브라우저 대신 기록만 한다. 돌려주는 함수가 지금까지 연 주소를 읽는다. */
+async function recordOpens(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { opened: string[]; open: (url: string) => null };
+    w.opened = [];
+    w.open = (url) => (w.opened.push(url), null);
+  });
+  return () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+}
 
 test('메모: 열 때 알리고 /메모로 보며 그 자리로 간다', async ({ page, request, theme }) => {
   await openForEdit(page, theme, await workCopy(request, 'memo-link.hwpx', `memo-${theme}`));
@@ -28,21 +41,14 @@ test('메모: 열 때 알리고 /메모로 보며 그 자리로 간다', async (
   await expect(card.getByRole('option', { selected: true })).toContainText('칸 메모');
   await page.keyboard.press('Enter');
   await expect(card).toHaveCount(0);
-  // 커서가 그 칸에 있다: 친 글이 칸에 들어간다.
-  await page.keyboard.type('새');
+  // 커서가 그 칸에 있다: 표 도구가 뜨고, 친 글이 칸에 들어간다.
   await expect(page.getByRole('toolbar', { name: '표 도구' })).toBeVisible();
 });
 
 test('링크: Ctrl을 누른 채 누르면 주소를 보이고 묻는다. 파일 주소는 열지 않는다', async ({ page, request, theme }) => {
   await openForEdit(page, theme, await workCopy(request, 'memo-link.hwpx', `link-${theme}`));
-  // 여는 일은 브라우저 대신 기록만 한다.
-  await page.evaluate(() => {
-    const w = window as unknown as { opened: string[]; open: (url: string) => null };
-    w.opened = [];
-    w.open = (url) => (w.opened.push(url), null);
-  });
-  const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
-  const card = page.getByTestId('link-card').getByRole('region');
+  const opened = await recordOpens(page);
+  const card = linkCard(page);
   const press = async (ch: string, key?: 'Control') => {
     const b = await glyphBox(page, ch);
     if (key) await page.keyboard.down(key);
@@ -67,8 +73,73 @@ test('링크: Ctrl을 누른 채 누르면 주소를 보이고 묻는다. 파일
   await expect(card).toHaveCount(0);
   await press('마', 'Control');
   await expect(card).toHaveCount(0);
+  // Ctrl을 누른 채 링크 위에서 끌면 글을 고르는 것이다.
+  const [a, z] = [await glyphBox(page, '웹'), await glyphBox(page, '소')];
+  await page.keyboard.down('Control');
+  await page.mouse.move(z.x + z.w - 1, z.y + z.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 1, a.y + a.h / 2, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up('Control');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+  await page.waitForTimeout(500);
+  await expect(card).toHaveCount(0);
+  // 골라 둔 글을 다시 눌러도 첫 누름에 묻는다.
+  await press('주', 'Control');
+  await expect(card).toContainText('https://example.com/');
   expect(await opened()).toHaveLength(1);
 });
+
+// 머리말·꼬리말을 누르는 다른 일(쪽 번호 판, 두 번 눌러 들어가기)이 링크 카드의 초점을 빼앗으면 Enter가 문서를 고친다.
+for (const ext of ['hwp', 'hwpx']) {
+  test(`링크(${ext}): 머리말·꼬리말의 링크도 Enter로 열고 문서는 그대로다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `zone-link.${ext}`, `zone-link-${ext}-${theme}`);
+    await openForEdit(page, theme, path);
+    const original = await sha(request, path);
+    const opened = await recordOpens(page);
+    const card = linkCard(page);
+    /** 머리말·꼬리말 줄은 `first`로 시작하고, 그 줄 끝의 "글"에 링크가 걸려 있다(각주 줄이 바로 곁에 있다). */
+    const letter = async (first: string) => {
+      const row = (await glyphBox(page, first)).y;
+      for (let nth = 0; nth < (await glyphCount(page, '글')); nth++) {
+        const b = await glyphBox(page, '글', { nth });
+        if (Math.abs(b.y - row) < 1) return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+      }
+      throw new Error(`'${first}' 줄에 '글'이 없다`);
+    };
+    const press = async (first: string, clicks = 1) => {
+      // 그 줄이 화면 가운데에 오게 굴린다(꼬리말은 창 아래에 있다).
+      const { y } = await letter(first);
+      await page.locator('.scroller').evaluate((el, top) => el.scrollBy(0, top - innerHeight / 2), y);
+      await settled(page);
+      const at = await letter(first);
+      await page.keyboard.down('Control');
+      await page.mouse.click(at.x, at.y, { clickCount: clicks, delay: 20 });
+      await page.keyboard.up('Control');
+    };
+    const footerTool = page.getByRole('toolbar', { name: '쪽 번호' });
+    // 본문의 글을 골라 두어도 카드는 뜬다(머리말·꼬리말을 누르면 고른 글이 그대로 남는다).
+    await clickGlyph(page, '앞');
+    await page.keyboard.press('Shift+End');
+    await expect(page.locator('.overlay .sel').first()).toBeAttached();
+    for (const [i, first] of [[0, '머'], [1, '꼬']] as const) {
+      for (const clicks of [1, 2]) {
+        await press(first, clicks);
+        await expect(card).toContainText(`https://example.com/${i}`);
+        // 늦게 뜨는 판이 초점을 가져갈 시간을 준다.
+        await page.waitForTimeout(600);
+        await expect(footerTool).toHaveCount(0);
+        await expect(card.getByRole('button', { name: /열기/ })).toBeFocused();
+        if (clicks === 2) await shot(page, `zone-link-${i}-${ext}-${theme}`);
+        await page.keyboard.press('Enter');
+        await expect(card).toHaveCount(0);
+      }
+    }
+    expect(await opened()).toEqual([0, 0, 1, 1].map((i) => `https://example.com/${i}`));
+    await expect(editBox(page)).toBeFocused();
+    expect(await sha(request, path)).toBe(original);
+  });
+}
 
 // 받은 문서가 긴 주소로 진짜 가는 곳을 창 밖으로 밀어내지 못한다.
 test('링크: 주소가 아주 길어도 가는 곳과 단추가 늘 창 안에 보인다', async ({ page, request, theme }) => {
@@ -76,7 +147,7 @@ test('링크: 주소가 아주 길어도 가는 곳과 단추가 늘 창 안에 
   const host = `${'www.example.go.kr.'.repeat(4)}evil.example.com`;
   writeFileSync(join(FIXTURE_DIR, path), `[웹](https://${host}/${'a'.repeat(3000)}https://www.example.go.kr/) 글\n`);
   await openForEdit(page, theme, path);
-  const card = page.getByTestId('link-card').getByRole('region');
+  const card = linkCard(page);
   for (const size of [{ width: 960, height: 640 }, { width: 1100, height: 700 }, { width: 1440, height: 900 }, { width: 1240, height: 640 }]) {
     await page.setViewportSize(size);
     const b = await glyphBox(page, '웹');

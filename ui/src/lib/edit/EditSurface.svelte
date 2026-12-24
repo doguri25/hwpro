@@ -9,7 +9,7 @@
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
-  import { PointerTracker, type PointerIntent } from './pointer';
+  import { opensLink, PointerTracker, type PointerIntent } from './pointer';
   import { copyInFlight, fromBoard, LateCopy, noteCopy, sawClipboard } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
   import { sameCell, type Point, type TableSession } from '../table/tableSession.svelte';
@@ -578,7 +578,9 @@
       const margin = (on && zones?.at(on.page, on.y)) ?? null;
       /** 들어가 있는 머리말·꼬리말의 여백을 눌렀다: 그림·표·쪽 번호 판을 거치지 않고 그 안에 커서를 놓는다. */
       const within = margin !== null && editor.zoneKind === margin;
-      pressed = at && { x: e.clientX, y: e.clientY };
+      // 링크를 여는 누름이면 여백의 다른 일(쪽 번호 판, 두 번 눌러 들어가기)은 하지 않는다: 초점이 링크 카드에 있어야 한다.
+      const opening = opensLink(e, isMac);
+      pressed = opening ? null : at && { x: e.clientX, y: e.clientY };
       // 누른 점을 덮는 그림이 있으면 고르고 글 자리로 가지 않는다. 아니면 고르기를 풀고 지금처럼.
       if (pictures) {
         const hit = at && !within ? pictures.pick(at.page, at.x, at.y) : null;
@@ -598,7 +600,7 @@
         cellDragging = false;
       }
       // 아래 여백은 뗄 때 정한다(끌기의 시작일 수 있다).
-      footerPress = i?.kind === 'place' && at && !within && footer?.has(at.page, at.y) ? i : null;
+      footerPress = i?.kind === 'place' && at && !within && !opening && footer?.has(at.page, at.y) ? i : null;
       if (i && !footerPress) editor.dispatch(i.kind === 'place' && margin ? { ...i, zone: margin } : i);
     };
     /**
