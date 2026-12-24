@@ -9,8 +9,10 @@
 //!   때문이다. 그 뒤 같은 문단을 다시 고치면 새로 잡는다.
 //! - 명령이 많으면([`plan`]) 컨트롤이 없어도 처음에 하나 잡는다: 칸마다 되돌리면 rhwp가 그때마다 표 전체의 칸 너비를 다시 세어
 //!   칸 수의 제곱으로 느려진다.
-//! - 모두 바꾸기가 칸을 고치면 적어도 처음에 잡는다: 칸의 글을 도로 바꾸면 rhwp가 다시 잰 표의 크기가 남아, 되돌린 저장본이 받은
-//!   파일과 달라진다. 표 하나면 조각이고, 여럿이거나 바꿀 곳이 많으면 문서 사본(`Undo::Snapshot`)이다.
+//! - 모두 바꾸기(두 곳부터)는 처음에 잡는다: 글을 도로 바꿔도 rhwp가 다시 잰 것은 남는다. 칸이면 표의 크기가 남아 되돌린 저장본이
+//!   받은 파일과 달라지고, 본문이면 뒤 문단의 줄 자리에서 자리차지 표의 높이가 빠져 그 뒤의 고침이 틀린 자리를 저장한다. 표
+//!   하나면 조각이고, 나머지는 문서 사본(`Undo::Snapshot`)이다. 한 곳만 바꾸는 것은 칸일 때만 잡는다(하나씩 고칠 때마다 사본을
+//!   쌓으면 되돌리기 기록이 짧아진다).
 //!
 //! 잡고 있는 문단은 편집 지도가 배치가 끝날 때까지 들고 있다(`DocEngine::begin_batch`·`end_batch`가 비운다). 요청이 중간에
 //! 실패하면 앞 명령까지 모두 되돌리므로(`roll_back`), `Held` 명령이 하다 만 것도 조각이 되살린다.
@@ -47,7 +49,8 @@ fn stays(core: &DocumentCore, cmd: &EditCmd) -> Option<(u32, u32)> {
 /// 명령들을 처음부터 무엇으로 함께 되돌릴 것인가.
 pub(crate) fn plan<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd, IntoIter: ExactSizeIterator>) -> Hold {
     let mut cmds = cmds.into_iter();
-    let many = cmds.len() >= WORTH;
+    let n = cmds.len();
+    let many = n >= WORTH;
     let Some(first) = cmds.next() else { return Hold::None };
     let top = stays(core, first);
     let (mut same, mut swaps, mut cells) = (true, true, false);
@@ -58,7 +61,7 @@ pub(crate) fn plan<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a E
     }
     match top {
         Some(top) if same && cells && (swaps || many) => Hold::Top(top),
-        _ if swaps && (cells || many) => Hold::All,
+        _ if swaps && (cells || n > 1) => Hold::All,
         _ => Hold::None,
     }
 }

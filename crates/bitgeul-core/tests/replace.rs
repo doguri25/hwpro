@@ -163,14 +163,14 @@ fn undo_restores_text_and_char_shapes() {
     assert_eq!(text(&e, 1), "가나XYZW마바");
 }
 
-/// 많이 바꾼 묶음은 문서 사본 하나로, 적게 바꾼 묶음은 바꾼 곳마다 도로 바꾸어 되돌린다.
+/// 두 곳부터는 문서 사본 하나로 되돌리고, 본문의 한 곳은 도로 바꾸어 되돌린다.
 #[test]
 fn replace_all_is_one_undo_step() {
     let mut e = plain(30);
     let n = all_texts(&e).len() as u32;
     assert_eq!(n, 300);
     assert!(all_texts(&e).iter().all(|t| t.chars().skip(3).take(2).collect::<String>() == "시험"));
-    for (count, whole) in [(n, true), (100, false)] {
+    for (count, whole) in [(n, true), (2, true), (1, false)] {
         let cmds: Vec<EditCmd> = (0..count).rev().map(|p| replace(body(p, 3), body(p, 5), "검사", "시험")).collect();
         e.apply(&cmds, 0).unwrap();
         let changed = |e: &DocEngine| all_texts(e).iter().filter(|t| !t.contains("시험") && t.contains("검사")).count();
@@ -685,6 +685,41 @@ fn undoing_a_word_beside_a_table_keeps_the_table_box() {
     e.undo(10).unwrap().unwrap();
     assert_eq!((table(&e), text(&e, 1)), (before, "가나다라".to_string()), "되돌리기");
     assert!(save(&mut e) == o);
+}
+
+/// 자리차지 표처럼 저장된 줄 자리만 아는 틈이 문단 사이에 있어도, 모두 바꾸고 되돌린 뒤에 친 글은 처음부터 친 것과 같게 저장된다.
+/// (rhwp는 고친 문단 뒤를 다시 이으며 그 틈을 버리고, 거꾸로 고쳐도 돌려놓지 않는다.)
+#[test]
+fn undoing_a_replace_all_keeps_the_room_between_paragraphs() {
+    const ROOM: i32 = 7200;
+    let mut core = rhwp::DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).expect("열기");
+    let sec = &mut core.document_mut().sections[0];
+    sec.paragraphs[3..].iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.vertical_pos += ROOM);
+    sec.raw_stream = None;
+    let hwp = core.export_hwp_native().expect("내보내기");
+    let hwpx = rhwp::DocumentCore::from_bytes(&hwp).expect("열기").export_hwpx_native().expect("내보내기");
+    for o in [hwp, hwpx] {
+        let rows = |e: &DocEngine| {
+            let paras = &e.core_for_test().document().sections[0].paragraphs;
+            paras.iter().map(|p| p.line_segs.iter().map(|l| l.vertical_pos).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let mut e = DocEngine::open(&o).unwrap();
+        let before = rows(&e);
+        assert!(before[3][0] - before[2][0] > ROOM, "{:?}", &before[..4]);
+        let word = |e: &DocEngine, p: u32| {
+            let expect: String = text(e, p as usize).chars().take(1).collect();
+            replace(body(p, 0), body(p, 1), "새로운 말", &expect)
+        };
+        let cmds = [word(&e, 4), word(&e, 2)];
+        e.apply(&cmds, 0).unwrap();
+        e.undo(10).unwrap().unwrap();
+        assert_eq!(rows(&e), before, "되돌린 줄 자리");
+        let typed = |e: &mut DocEngine| {
+            e.apply(&[EditCmd::InsertText { at: body(0, 0), text: "더".into() }], 9000).unwrap();
+            save(e)
+        };
+        assert!(typed(&mut e) == typed(&mut DocEngine::open(&o).unwrap()), "되돌린 뒤 한 글자 더 친 저장본");
+    }
 }
 
 /// 형광펜을 칠한 낱말을 바꾸면 새 낱말에 칠이 남고, 곁의 글을 바꾸면 칠이 번지지 않는다.
