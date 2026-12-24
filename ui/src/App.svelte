@@ -392,6 +392,7 @@
   /** 입력 하나. 닫으려는 문서를 보고 있으면 그 문서를 아직 쓰는 것인지 본다. */
   function oninputseen(e: Event) {
     inputs++;
+    notes.front(true); // 입력이 들어왔으면 창은 앞에 있다(focus가 빠져도 알림이 멈춰 있지 않게).
     const id = store.activeId;
     if (id === null || !(store.isClosing(id) || closeAsks[id])) return;
     guard.note(e, id, closeAsks[id]?.moved ? null : () => docView?.focus());
@@ -684,7 +685,8 @@
 
   $effect(() => {
     const id = store.activeId;
-    if (id) untrack(() => void checkOutside(id));
+    // 앞 탭의 답이나 안내가 떠 있어도 바깥 변경이 먼저다(그 뒤에 새로 한 일의 답은 밀어내지 않는다).
+    if (id) untrack(() => void checkOutside(id, notes.last));
   });
 
   async function openRecent(id: number) {
@@ -1406,9 +1408,9 @@
   /** 부채가 알린 것: 돌아간 뒤는 `되돌리기` 단추가 달린 알림(8초), 그 밖은 글만. */
   function fanNotice(docId: string, n: FanNotice) {
     if (n.kind === 'restored') {
-      notes.answer({ docId, kind: 'undo', stays: true, text: n.text, button: { text: HISTORY_TEXT.undo, run: () => void undoRestore(docId) } });
+      notes.answer({ docId, kind: 'undo', stays: true, text: n.text, button: { text: HISTORY_TEXT.undo, run: () => undoRestore(docId) || say(ofDoc(docId, HISTORY_TEXT.editedSince), 6000) } });
     } else {
-      say(n.text, 5000);
+      say(ofDoc(docId, n.text), 5000);
     }
   }
 
@@ -1688,7 +1690,8 @@
 
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
 <svelte:window
-  onfocus={() => { if (store.activeId) void checkOutside(store.activeId, notes.last); }}
+  onfocus={() => { notes.front(true); if (store.activeId) void checkOutside(store.activeId, notes.last); }}
+  onblur={() => notes.front(false)}
   bind:innerWidth
   onkeydowncapture={oninputseen}
   onpointerdowncapture={oninputseen}
@@ -1816,7 +1819,7 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
+    <ActionNote bind:this={actionNoteView} text={n.docId === undefined ? n.text : ofDoc(n.docId, n.text)} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
   {/each}
   <p class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>

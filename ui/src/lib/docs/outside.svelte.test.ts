@@ -43,6 +43,10 @@ const front = async () => {
   window.dispatchEvent(new Event('focus'));
   await settle();
 };
+const back = () => {
+  window.dispatchEvent(new Event('blur'));
+  flushSync();
+};
 
 // 앱을 처음 불러오는 시간은 첫 시험의 시간에 넣지 않는다.
 beforeAll(() => import('../../App.svelte'), 300_000);
@@ -413,6 +417,7 @@ test('잠깐 읽을 수 없을 때 창이나 탭을 오가도 불러오기 실�
     expect(note()!.textContent).toContain(OUTSIDE_TEXT.again);
   };
   failed();
+  back();
   await front();
   failed();
   await go('다른.hwpx');
@@ -736,4 +741,110 @@ test('메모가 있는 문서에서 지난 모습으로 돌아가도 되돌리�
   expect(note()!.textContent).toContain(HISTORY_TEXT.undo);
   await esc();
   expect(line()).toBe(MEMO_TEXT.opened(3));
+}, 30_000);
+
+test('탭을 옮긴 때도 바깥 변경이 먼저다: ODT 안내도 앞 탭의 답도 기다리지 않는다', async () => {
+  await start();
+  const doc = h.fake.addEditable('글.odt', ['글']);
+  h.fake.setMemos(doc.docId, [{ author: '', text: '메모', quote: '', start: null, end: null, page: null }]);
+  h.fake.emitDocsAdded([doc]);
+  await settle();
+  await go('보고.hwpx');
+  // 뒤쪽 탭의 파일이 바뀌었고, 지금 탭에는 방금 한 일의 답이 떠 있다.
+  h.fake.outside.set(doc.docId, 'changed');
+  await command('/없는명령');
+  expect(line()).toContain('없는명령');
+  await go('글.odt');
+  expect(note()!.textContent).toContain(OUTSIDE_TEXT.changed);
+  expect(line()).toBe('');
+  await esc();
+  expect([ODT_TEXT.openNotice, MEMO_TEXT.opened(1)]).toContain(line());
+}, 30_000);
+
+test('창이 뒤에 있는 동안 지난 시간은 세지 않는다: 돌아오면 바깥 변경 알림이 그대로 있고, 앞에서 다한 것은 다시 뜨지 않는다', async () => {
+  await start();
+  h.fake.outside.set(id, 'changed');
+  await front();
+  expect(note()).not.toBeNull();
+  vi.useFakeTimers();
+  try {
+    // 가짜 시계로 바꾼 뒤의 시간부터 센다.
+    back();
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(10);
+    back();
+    await vi.advanceTimersByTimeAsync(60_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(note()!.textContent).toContain(OUTSIDE_TEXT.changed);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(note()).toBeNull();
+    back();
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(note()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+}, 30_000);
+
+test('창이 앞으로 왔다는 소식이 빠져도 글쇠나 누름이 들어오면 다시 센다', async () => {
+  await start();
+  await command('/없는명령');
+  expect(line()).toContain('없는명령');
+  vi.useFakeTimers();
+  try {
+    back();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(line()).toContain('없는명령');
+    paper().dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true, cancelable: true }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(line()).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+}, 30_000);
+
+/** 고쳐 저장한 뒤 받은 그대로로 돌아간다. */
+async function restored(docId: string) {
+  await h.fake.docEdit(docId, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: '하' }]);
+  await h.fake.docFlush(docId);
+  h.fake.calls.length = 0;
+  const press = (key: string) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  await command('/기록');
+  press('End');
+  await settle();
+  press('Enter');
+  await settle();
+  [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === HISTORY_TEXT.restore)!.click();
+  await settle();
+  expect(note()!.textContent).toContain(HISTORY_TEXT.undo);
+}
+
+test('돌아간 뒤 고쳤으면 되돌리기 단추는 까닭을 말한다', async () => {
+  await start();
+  await restored(id);
+  await type('가');
+  expect(named('doc_edit')).toBe(1);
+  note()!.querySelector('button')!.click();
+  await settle();
+  expect(line()).toBe(HISTORY_TEXT.editedSince);
+  expect(named('history_restore')).toBe(1);
+}, 30_000);
+
+test('다른 탭에서 보이는 돌아가기 알림에는 문서 이름이 붙고, 그 문서로 돌아오면 떨어진다', async () => {
+  await start();
+  await open('다른.hwpx');
+  await go('보고.hwpx');
+  await restored(id);
+  expect(note()!.textContent).not.toContain('보고.hwpx: ');
+  await go('다른.hwpx');
+  expect(note()!.textContent).toMatch(/^\s*보고\.hwpx: /);
+  await go('보고.hwpx');
+  expect(note()!.textContent).not.toContain('보고.hwpx: ');
+  await go('다른.hwpx');
+  note()!.querySelector('button')!.click();
+  await settle();
+  expect(named('history_restore')).toBe(2);
+  expect(line()).toMatch(/^보고\.hwpx: /);
 }, 30_000);

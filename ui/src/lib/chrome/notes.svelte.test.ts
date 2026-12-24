@@ -145,6 +145,75 @@ test('차례가 와서 물었는데 보지 못했으면 하려던 말을 그대�
   expect(seen()).toBe('바뀜 [불러오기]');
 });
 
+test('바깥 변경은 글 안내를 밀어내고, 기다리던 것 가운데서도 먼저다', async () => {
+  notes.hint(memo());
+  notes.hint(outside('changed:1'));
+  expect(seen()).toBe('바뀜 [불러오기]');
+  close();
+  expect(seen()).toBe('메모 2개');
+  // 답이 떠 있는 동안에는 답이 먼저다.
+  notes.say('답', 1000);
+  notes.hint(pages('3쪽'));
+  notes.hint(outside('changed:2'));
+  expect(seen()).toBe('답');
+  now = 'changed:2';
+  pass(1000);
+  await answered();
+  expect(seen()).toBe('바뀜 [불러오기]');
+  close();
+  expect(['3쪽', '메모 2개']).toContain(seen());
+});
+
+test('창이 뒤에 있는 동안은 시간을 세지 않는다: 단추 달린 것도 글도 돌아온 뒤에 처음부터 센다', () => {
+  notes.hint(outside('changed:1'));
+  const first = notes.action!;
+  notes.front(false);
+  expect(notes.action!.since).toBeNull();
+  pass(60_000);
+  notes.front(true);
+  expect(notes.action!.id).toBe(first.id);
+  expect(notes.action!.since).toBe(Date.now());
+  close();
+  notes.say('답', 3000);
+  pass(2000);
+  notes.front(false);
+  pass(60_000);
+  expect(seen()).toBe('답');
+  notes.front(true);
+  pass(2999);
+  expect(seen()).toBe('답');
+  pass(1);
+  expect(seen()).toBe('');
+});
+
+test('창이 뒤에 있을 때 뜬 것도 돌아온 뒤에 센다. 뒤에 있던 시간은 읽은 시간이 아니다', () => {
+  notes.front(false);
+  notes.hint(memo());
+  pass(60_000);
+  expect(seen()).toBe('메모 2개');
+  notes.front(true);
+  pass(SEEN_MS - 1);
+  notes.say('답', 1000);
+  pass(1000);
+  expect(seen()).toBe('메모 2개');
+  // 앞에서 보인 시간은 창을 오가도 더한다.
+  pass(SEEN_MS - 500);
+  notes.front(false);
+  pass(60_000);
+  notes.front(true);
+  pass(500);
+  notes.say('답', 1000);
+  pass(1000);
+  expect(seen()).toBe('');
+});
+
+test('단추 달린 알림은 어느 문서의 것인지 함께 준다', () => {
+  notes.answer(undo());
+  expect(notes.action!.docId).toBe('a');
+  notes.answer({ kind: 'copy', stays: true, text: '사본', button: { text: '열기', run: () => {} } });
+  expect(notes.action!.docId).toBeUndefined();
+});
+
 test('단추·Esc·제 시간으로 끝난 것만 말한 것이다: 같은 열쇠는 다시 뜨지 않고 다른 열쇠는 뜬다', () => {
   notes.hint(outside('changed:1'));
   notes.press(notes.action!.id);
@@ -169,7 +238,7 @@ test('떠 있는 것과 열쇠가 같으면 그대로 두고, 글이 같으면 �
   expect(notes.action).toBe(first);
   notes.hint(outside('changed:2'));
   expect(notes.action!.id).toBe(first.id);
-  expect(notes.action!.since).toBeGreaterThan(first.since);
+  expect(notes.action!.since).toBeGreaterThan(first.since!);
   notes.hint(outside('edited:2'));
   expect(notes.action!.id).not.toBe(first.id);
   notes.press(notes.action!.id);

@@ -205,7 +205,7 @@ test('바깥 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보�
     await bar(page).fill('/바뀐 것 불러오기');
     await bar(page).press('Enter');
   };
-  const win = (type: 'focus') => page.evaluate((t) => window.dispatchEvent(new Event(t)), type);
+  const win = (type: 'focus' | 'blur') => page.evaluate((t) => window.dispatchEvent(new Event(t)), type);
   const remove = () => cmd(request, 'dev_alter_file', { path: a, op: 'remove' });
   const put = () => cmd(request, 'dev_copy_fixture', { src: 'four-pages.hwp', dst: a });
   const note = page.getByTestId('action-note');
@@ -220,6 +220,7 @@ test('바깥 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보�
   await ask();
   await expect(note).toContainText('불러오지 않았습니다. 파일을 찾을 수 없습니다.');
   await shot(page, `outside-gone-${theme}`);
+  await win('blur');
   await win('focus');
   await go(b);
   await expect(note).toHaveCount(0);
@@ -228,6 +229,12 @@ test('바깥 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보�
   await put();
   await again.click();
   await expect(notice(page)).toHaveText('밖에서 바뀐 것이 없습니다.');
+  // 창이 뒤에 있는 동안은 시간을 세지 않는다(이 글은 4초짜리다).
+  await win('blur');
+  await page.waitForTimeout(5_000);
+  await expect(notice(page)).toHaveText('밖에서 바뀐 것이 없습니다.');
+  await win('focus');
+  await expect(notice(page)).not.toHaveText('밖에서 바뀐 것이 없습니다.');
 
   // 바뀐 뒤 지워졌다가 바뀐 채 돌아온 파일.
   await cmd(request, 'dev_alter_file', { path: a, op: 'appendByte' });
@@ -264,4 +271,12 @@ test('바깥 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보�
   await page.keyboard.type('a');
   await cmd(request, 'dev_alter_file', { path: a, op: 'remove' });
   await expect.poll(change).toBe('unread');
+
+  // 뒤쪽 탭의 바깥 변경은 앞 탭의 답이 떠 있어도 곧바로 보인다.
+  await cmd(request, 'dev_alter_file', { path: b, op: 'appendByte' });
+  await bar(page).fill('/없는명령');
+  await bar(page).press('Enter');
+  await expect(notice(page)).toContainText('없는명령');
+  await go(b);
+  await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.', { timeout: 2_000 });
 });

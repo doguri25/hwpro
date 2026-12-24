@@ -23,8 +23,8 @@
     onfocusreturn?: () => void;
     /** 스스로 사라지기까지(ms). */
     ms?: number;
-    /** 바뀌면 그 시간을 처음부터 다시 센다. */
-    since?: number;
+    /** 바뀌면 그 시간을 처음부터 다시 센다. null이면 세지 않는다(창이 뒤에 있다). */
+    since?: number | null;
     /** 입력 막대가 보이는 화면: 막대를 가리지 않게 위로 올린다(글 알림과 같다). */
     above?: boolean;
   } = $props();
@@ -62,7 +62,7 @@
   }
 
   $effect(() => {
-    void since;
+    if (since === null) return;
     const t = setTimeout(finish, ms);
     return () => clearTimeout(t);
   });

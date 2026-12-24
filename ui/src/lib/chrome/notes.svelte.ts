@@ -1,9 +1,11 @@
 // 알림 자리 하나. 가운데 아래에 한 번에 하나만 뜨고(글뿐이거나 단추가 하나 달렸다), 누가 그 자리를 쓰는지는 여기서만 정한다.
-// 화면(App.svelte)은 `text`와 `action`을 그리고, 탭이 바뀌면 `look()`을 부른다.
+// 화면(App.svelte)은 `text`와 `action`을 그리고, 탭이 바뀌면 `look()`을, 창이 앞뒤로 오가면 `front()`를 부른다.
 //
 // - 답(`say`·`answer`): 사용자가 방금 한 일의 답. 늘 곧바로 뜨고 앞의 것을 밀어낸다.
 // - 안내(`hint`): 묻지 않은 것(바깥 변경·메모 수·쪽 수·ODT). 그 문서를 보고 있고 자리가 비었을 때만 뜬다. 아니면 문서마다
-//   종류마다 하나만 기다린다. 다 읽을 새 없이 밀려난 것은 다시 기다린다.
+//   종류마다 하나만 기다린다. 다 읽을 새 없이 밀려난 것은 다시 기다린다. 바깥 변경은 다른 글 안내보다 먼저다: 늦게 알면 그
+//   사이 고쳐 불러올 수 없게 된다.
+// - 시간은 창이 앞에 있을 때만 센다. 뒤로 가면 멈추고, 앞으로 오면 처음부터 다시 센다.
 // - 말한 것(`told`)은 제 끝까지 보인 것만 적는다: 단추·Esc·제 시간, 또는 글을 `SEEN_MS` 넘게 보였다. 마지막으로 말한 것과
 //   열쇠가 같은 안내는 다시 띄우지 않는다.
 // - 문서의 것은 그 문서를 볼 때만 보이고, 닫거나 다시 열면 거둔다. `stays`(끝난 일: 되돌리기·사본 열기)는 탭을 옮겨도 남는다.
@@ -29,7 +31,8 @@ export interface Note {
 }
 
 export type Hint = Note & { docId: string; kind: NoteKind };
-type Shown = Note & { id: number; at: number };
+/** `at`: 시간을 세기 시작한 때(창이 뒤에 있으면 null). `seen`: 그 앞에 창 앞에서 보인 시간. */
+type Shown = Note & { id: number; at: number | null; seen: number };
 
 export interface NotesHost {
   /** 지금 보는 문서. */
@@ -53,13 +56,15 @@ export class Notes {
   private now = $state.raw<Shown | null>(null);
   /** 글뿐인 알림의 글. 없으면 빈 글. */
   readonly text = $derived(this.now && !this.now.button ? this.now.text : '');
-  /** 단추 달린 알림. `id`가 바뀌면 새로 그리고, `since`가 바뀌면 시간만 다시 센다. */
-  readonly action = $derived(this.now?.button ? { id: this.now.id, text: this.now.text, action: this.now.button.text, ms: this.now.ms, since: this.now.at } : null);
+  /** 단추 달린 알림. `id`가 바뀌면 새로 그리고, `since`가 바뀌면 시간만 다시 센다(null이면 세지 않는다). */
+  readonly action = $derived(this.now?.button ? { id: this.now.id, docId: this.now.docId, text: this.now.text, action: this.now.button.text, ms: this.now.ms, since: this.now.at } : null);
 
   private waits: Hint[] = [];
   private told = new Map<string, Map<NoteKind, string>>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private seq = 0;
+  /** 창이 뒤에 있다. */
+  private away = false;
   /** 차례가 와 다시 묻고 있는 안내(아직 `waits`에 있다). */
   private asking: Hint | null = null;
 
@@ -93,12 +98,12 @@ export class Notes {
     if (cur?.docId === n.docId && cur.kind === n.kind) {
       if (keyOf(cur) === keyOf(n)) return;
       // 보이는 글과 단추가 같으면 그 자리에서 새것으로 바꾼다(단추에 둔 초점이 남는다).
-      if (!told && cur.button && cur.text === n.text && cur.button.text === n.button?.text) return void (this.now = { ...n, id: cur.id, at: Date.now() });
+      if (!told && cur.button && cur.text === n.text && cur.button.text === n.button?.text) return void (this.now = { ...n, id: cur.id, at: this.clock(), seen: 0 });
     }
     this.take(n.docId, n.kind); // 앞에 한 말은 이제 사실이 아니다.
     if (told) return this.next();
     const mine = this.host.active() === n.docId && !this.host.busy();
-    if (mine && this.now && !this.now.button && this.now.id <= over) this.pushed();
+    if (mine && this.now && !this.now.button && (this.now.id <= over || (n.kind === 'outside' && isHint(this.now)))) this.pushed();
     if (mine && !this.now) this.show(n);
     else this.wait(n);
   }
@@ -132,6 +137,16 @@ export class Notes {
   forget(docId: string, kind: NoteKind): void {
     this.untell(docId, kind);
     this.drop(docId, kind);
+  }
+
+  /** 창이 앞으로 왔거나 뒤로 갔다. */
+  front(on: boolean): void {
+    if (on !== this.away) return;
+    this.away = !on;
+    const n = this.now;
+    if (!n) return;
+    this.now = { ...n, at: this.clock(), seen: this.seenFor(n) };
+    this.count();
   }
 
   /** 그 문서의 '확인하는 중…'에 자리를 내준다: 떠 있던 것은 밀려난다. */
@@ -170,9 +185,19 @@ export class Notes {
 
   private show(n: Note): void {
     this.pushed();
-    const id = ++this.seq;
-    this.now = { ...n, id, at: Date.now() };
-    if (!n.button) this.timer = setTimeout(() => this.done(id), n.ms ?? 3000);
+    this.now = { ...n, id: ++this.seq, at: this.clock(), seen: 0 };
+    this.count();
+  }
+
+  private clock(): number | null {
+    return this.away ? null : Date.now();
+  }
+
+  /** 글 알림의 시간을 처음부터 센다. 단추 달린 것은 `since`를 보고 그리는 쪽이 센다. */
+  private count(): void {
+    clearTimeout(this.timer);
+    const n = this.now;
+    if (n && !n.button && n.at !== null) this.timer = setTimeout(() => this.done(n.id), n.ms ?? 3000);
   }
 
   private clear(): void {
@@ -180,19 +205,25 @@ export class Notes {
     this.now = null;
   }
 
+  /** 창이 앞에 있는 채로 보인 시간. */
+  private seenFor(n: Shown): number {
+    return n.seen + (n.at === null ? 0 : Date.now() - n.at);
+  }
+
   /** 떠 있던 것이 밀려났다. */
   private pushed(): void {
     const n = this.now;
     this.clear();
     if (!isHint(n)) return;
-    if (!n.button && Date.now() - (n as Shown).at >= SEEN_MS) this.tell(n);
+    if (!n.button && this.seenFor(n as Shown) >= SEEN_MS) this.tell(n);
     else this.wait(n);
   }
 
-  /** 자리가 비었으면 지금 문서의 기다리던 안내를 띄운다. 다시 물을 것이면 그 답이 올 때까지 줄에 둔다. */
+  /** 자리가 비었으면 지금 문서의 기다리던 안내를 띄운다(바깥 변경 먼저). 다시 물을 것이면 그 답이 올 때까지 줄에 둔다. */
   private next(): void {
     if (this.now || this.host.busy()) return;
-    const n = this.waits.find((w) => w.docId === this.host.active());
+    const mine = this.waits.filter((w) => w.docId === this.host.active());
+    const n = mine.find((w) => w.kind === 'outside') ?? mine[0];
     if (!n) return;
     if (!n.again) return this.turn(n);
     if (this.asking === n) return;

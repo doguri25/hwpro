@@ -80,6 +80,29 @@ describe('ActionNote', () => {
     expect(target.querySelector('[role="status"]')).toBeNull();
   });
 
+  test('`since`가 null인 동안은 세지 않고, 다시 주면 처음부터 센다', () => {
+    vi.useFakeTimers();
+    const props = $state<{ text: string; action: string; onaction: () => void; since: number | null }>({ text: '글', action: '단추', onaction: () => {}, since: 1 });
+    const target = document.createElement('div');
+    const comp = mount(ActionNote, { target, props });
+    cleanup.push(() => void unmount(comp));
+    flushSync();
+    vi.advanceTimersByTime(7_000);
+    props.since = null;
+    flushSync();
+    vi.advanceTimersByTime(60_000);
+    flushSync();
+    expect(target.querySelector('[role="status"]')).not.toBeNull();
+    props.since = 2;
+    flushSync();
+    vi.advanceTimersByTime(7_999);
+    flushSync();
+    expect(target.querySelector('[role="status"]')).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    flushSync();
+    expect(target.querySelector('[role="status"]')).toBeNull();
+  });
+
   test('단추는 누를 수 있고(pointer-events) 움직임은 reduced-motion에서 없다(소스)', () => {
     expect(source).toMatch(/pointer-events:\s*auto/);
     expect(source).toMatch(/prefers-reduced-motion:\s*reduce/);
