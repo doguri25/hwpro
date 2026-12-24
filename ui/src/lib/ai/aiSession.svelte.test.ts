@@ -286,6 +286,13 @@ describe('AiSession', () => {
     expect(await s.text()).toBe('가 하나\n나 하나\n다 하나');
     s.editor.tryBatch = ok;
     expect(await s.ai.accept()).toBe('applied');
+    // 다른 문서에 갔다 온 직후라 편집 세션이 아직 뜨지 않았다: 보낸 것이 없으니 제안을 남긴다.
+    const u = await three();
+    u.ai.next();
+    u.ai.next();
+    u.editor.tryBatch = async () => ({ result: null, error: null });
+    expect(await u.ai.accept()).toBe('rejected');
+    expect(u.ai.shown).not.toBeNull();
     // 거절된 데다 문서가 달라졌으면 자리를 믿을 수 없다.
     const t = await three();
     t.ai.next();

@@ -188,8 +188,9 @@ export class AiSession {
       // 방금 친 글이 아직 가는 중이면 닿은 뒤에 견준다.
       await s.settle?.();
       if (this.shown !== s) return 'none';
-      const { result, error } = s.editor.revision === s.revision ? await s.editor.tryBatch(cmds) : { result: null, error: null };
-      if (error && s.editor.revision === s.revision) {
+      const result = s.editor.revision === s.revision ? (await s.editor.tryBatch(cmds)).result : null;
+      // 거절됐거나 편집 세션이 아직 없다. 문서가 그대로면 제안도 맞으니 남겨 둔다.
+      if (!result && s.editor.revision === s.revision) {
         this.say(AI_TEXT.rejected, 6000);
         return 'rejected';
       }

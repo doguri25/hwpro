@@ -3,7 +3,7 @@
 // 기다리는 동안 막대와 종이에 친 글은 남는다. 두 테마로 본다.
 // 확인은 저장된 파일의 문단 글(dev_inspect_file)로 한다. `BITGEUL_SHOT_DIR`가 있으면 카드가 뜬 화면을 남긴다.
 import type { APIRequestContext, Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, inspectFile, openForEdit, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, inspectFile, openDocs, openForEdit, paperSvg, screenState, test, workCopy } from './fixtures';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
 const card = (page: Page) => page.getByRole('region', { name: 'AI 제안' });
@@ -141,4 +141,38 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   await page.keyboard.type('Q');
   await expectPara(request, path, 0, '빛글 시험한Q 1-1');
   await expect(bar(page)).toHaveValue('더 공손하게');
+});
+
+test('기다리는 동안 다른 문서를 보고 와도 제안을 받을 수 있다', async ({ page, request, theme }) => {
+  const a = await workCopy(request, 'four-pages.hwp', `ai-away-a-${theme}`);
+  const b = await workCopy(request, 'edit-table.hwp', `ai-away-b-${theme}`);
+  await openDocs(page, theme, [b, a], { effects: 'plain' });
+  const tab = (path: string) => page.getByRole('tab', { name: path.slice(path.lastIndexOf('/') + 1) });
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await tab(a).click();
+  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+  await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  const slow = await slowAnswer(page, 1500);
+  await clickGlyph(page, '빛', { side: 'before' });
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+  await bar(page).fill('더 공손하게');
+  const answered = page.waitForResponse(/\/cmd\/ai_suggest$/);
+  await bar(page).press('Enter');
+  await slow.sent;
+  await tab(b).click();
+  await answered;
+  // 다른 문서 위에는 카드도 표시도 없다. 그 문서의 막대에서 Esc를 눌러도 저쪽 제안은 남는다.
+  await page.waitForTimeout(300);
+  await expect(card(page)).toBeHidden();
+  await expect(page.getByTestId('ai-mark')).toHaveCount(0);
+  await bar(page).fill('적다 만 말');
+  await bar(page).press('Escape');
+  await expect(bar(page)).toHaveValue('');
+  await tab(a).click();
+  await expect(card(page)).toContainText('빛글 (고침)');
+  await expect(card(page).locator('button.ok')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(card(page)).toBeHidden();
+  await expectPara(request, a, 0, '빛글 (고침) 시험 1-1');
 });

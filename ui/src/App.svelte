@@ -17,7 +17,7 @@
   import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, memoItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
-  import { AiSession } from './lib/ai/aiSession.svelte';
+  import { AiSession, type AiEditor } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
   import { dataChanged, wipedVersion } from './lib/settings/dataChanged.svelte';
   import { defaultsSession } from './lib/defaults/defaultsSession.svelte';
@@ -821,7 +821,7 @@
     // AI가 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
     if (ai.cancel()) return;
     // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
-    if (ai.shown) return ai.dismiss();
+    if (ai.shown && ai.shown.docId === store.activeId) return ai.dismiss();
     if (tab) tab.view.bar = '';
     find?.clear();
     focusViewSoon();
@@ -954,6 +954,20 @@
     if (untrack(() => ai.shown) && untrack(() => ai.shown?.docId) !== id) ai.dismiss();
   });
 
+  /** AI 제안을 넣을 편집 세션. 답을 기다리는 동안 다른 문서를 보고 오면 세션이 새로 뜨므로 쓸 때마다 찾는다. */
+  function aiEditor(docId: string): AiEditor {
+    const live = () => views.live[docId]?.editSession() ?? null;
+    return {
+      get revision() {
+        return live()?.revision ?? store.revisionOf(docId);
+      },
+      get composing() {
+        return live()?.composing ?? '';
+      },
+      tryBatch: async (cmds) => (await live()?.tryBatch(cmds)) ?? { result: null, error: null },
+    };
+  }
+
   /** 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다(기다리는 동안 새로 적은 글은 둔다). */
   async function aiEnter(text: string) {
     const t = tab;
@@ -969,7 +983,7 @@
     const arrived = () => {
       if (t.view.bar === sent) t.view.bar = '';
     };
-    await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false), arrived });
+    await ai.send(text, { docId: t.docId, range, editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived });
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
@@ -1843,7 +1857,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => store.noteRevision(t.docId, rev)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); ai.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && ai.shown?.docId === t.docId ? ai : null} aiMarks={on && ai.shown?.docId !== t.docId && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => store.noteRevision(t.docId, rev)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); ai.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && ai.shown?.docId === t.docId ? ai : null} aiMarks={on && ai.shown?.docId !== t.docId && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || ai.shown?.docId === t.docId} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}
