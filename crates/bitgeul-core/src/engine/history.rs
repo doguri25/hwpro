@@ -153,6 +153,20 @@ fn all_inserts(items: &[Applied]) -> bool {
     })
 }
 
+/// 앞에서 지운 자리에 이어서 지우는가: 모두 글자 하나를 지운 것이고, 새것이 앞의 자리에서 끝나거나(Backspace) 시작한다(Delete).
+/// 낱말이나 고른 글을 지운 것은 저마다 되돌린다.
+fn erases_on(top: &[Applied], items: &[Applied]) -> bool {
+    fn range(a: &Applied) -> Option<(&TextPos, &TextPos)> {
+        match &a.forward {
+            EditCmd::DeleteRange { from, to } if (from.para, &from.cell, from.offset + 1) == (to.para, &to.cell, to.offset) => Some((from, to)),
+            _ => None,
+        }
+    }
+    let [new] = items else { return false };
+    let Some((from, to)) = range(new) else { return false };
+    top.iter().all(|a| range(a).is_some()) && top.last().and_then(range).is_some_and(|(last, _)| last == to || last == from)
+}
+
 /// 묶음의 `i`번 명령을 다시 한다.
 fn again(core: &mut DocumentCore, journal: &mut EditJournal, pics: &PictureStore, group: &Group, i: usize) -> Result<Applied, EngineError> {
     if let Some((_, seam)) = group.starts.iter().find(|(k, _)| *k == i) {
@@ -229,6 +243,8 @@ impl UndoStack {
     /// 요청 하나(실행한 명령들, `last_ms`는 지금)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
+    /// 연달아 하나씩 지운 글자(한 문단, 이어진 자리, `COALESCE_MS` 안)도 한 묶음이다. 컨트롤이 든 문단은 지울 때마다 문단 조각을 잡는데, 묶음의
+    /// 첫 조각이 문단을 통째로 되살리므로 나머지는 버린다. 누르고 있는 Backspace가 조각 한도를 채워 앞의 기록을 밀어내지 않는다.
     /// 서식까지 붙인 것(`next`)은 합치지 않는다: 치자마자 붙여도 되돌리면 붙인 것만 사라진다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
     pub fn record(&mut self, core: &mut DocumentCore, mut new: Group) {
@@ -241,18 +257,25 @@ impl UndoStack {
 
         let coalesce = !self.after_history
             && new.next.is_none()
-            && new.all_inserts()
             && self.undo.last().is_some_and(|top| {
-                top.next.is_none()
-                    && (top.made_zone() || (top.all_inserts() && new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
-                    && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&new.items[0].forward))
+                let soon = new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS;
+                let typed_on = || {
+                    new.all_inserts()
+                        && (top.made_zone() || (top.all_inserts() && soon))
+                        && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&new.items[0].forward))
+                };
+                top.next.is_none() && ((soon && !top.held && erases_on(&top.items, &new.items)) || typed_on())
             });
         self.after_history = false;
         match self.undo.last_mut() {
             Some(top) if coalesce => {
+                if matches!(top.items[0], Applied { forward: EditCmd::DeleteRange { .. }, undo: Undo::Fragment { .. }, .. }) {
+                    discard_items(core, &new.items);
+                    new.items.iter_mut().for_each(|a| a.undo = Undo::Held);
+                }
                 top.starts.push((top.items.len(), new.before.seam().cloned()));
                 top.items.extend(new.items);
-                top.after = new.after;
+                (top.after, top.carry) = (new.after, new.carry);
                 top.last_ms = new.last_ms;
             }
             _ => {

@@ -805,6 +805,54 @@ fn a_value_takes_the_look_of_its_slot() {
     });
 }
 
+/// 낱말째 지운 것(Ctrl+Backspace, Ctrl+Delete)은 곧바로 이어도 저마다 되돌아간다.
+#[test]
+fn erased_words_come_back_one_by_one() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let mut e = open(o);
+        e.apply(&[insert(p, s, "가 나다 라마 바")], 0).expect("치기");
+        // 가운데에서 앞 낱말, 뒤 낱말.
+        for (i, cmd) in [delete(p, s + 2, s + 5), delete(p, s + 2, s + 5)].into_iter().enumerate() {
+            e.apply(&[cmd], 10_000 + 100 * i as u64).expect("낱말 지우기");
+        }
+        for left in ["가 바", "가 라마 바", "가 나다 라마 바"] {
+            assert_eq!(seen(e.core_for_test(), p), want(left));
+            e.undo(20_000).expect("되돌리기").expect("되돌릴 것");
+        }
+        assert!(save(&mut e) == o, "되돌린 저장본 = 받은 파일");
+    });
+}
+
+/// 누르고 있는 Backspace는 한 번에 되돌아가고, 그 앞의 기록을 밀어내지 않는다.
+#[test]
+fn holding_backspace_keeps_the_history() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let long = "가나다라".repeat(10);
+        let mut e = open(o);
+        // 앞에 한 다른 고침.
+        let other = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+        e.apply(&[insert(&other, 0, "가")], 0).expect("다른 고침");
+        e.apply(&[insert(p, s, &long)], 10_000).expect("치기");
+        for i in (0..40).rev() {
+            e.apply(&[delete(p, s + i, s + i + 1)], 20_000 + 30 * (40 - i as u64)).expect("Backspace");
+        }
+        assert_eq!(seen(e.core_for_test(), p), want(""));
+        let saved = save(&mut e);
+        for _ in 0..2 {
+            e.undo(30_000).expect("되돌리기").expect("지우기 전체");
+            assert_eq!(seen(e.core_for_test(), p), want(&long));
+            assert_eq!(undo_all(&mut e), 2);
+            assert!(save(&mut e) == o, "되돌린 저장본 = 받은 파일");
+            for _ in 0..3 {
+                e.redo(40_000).expect("다시 하기").expect("다시 할 것");
+            }
+            assert_eq!(look(&save(&mut e), p), look(&saved, p), "다시 한 저장본");
+        }
+    });
+}
+
 // ---- 안내문의 모양 ----
 
 /// 틀 밖의 글만 고쳐도 안내문은 받은 글자 모양으로 저장된다.
