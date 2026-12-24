@@ -35,6 +35,9 @@
 //! - `box_edits`: 제품의 명령으로 글상자(묶음 안의 것, 그 안 표의 칸은 따로. 문서마다 열두 자리까지) 첫 문단에 글자 하나를, 따로 긴 글과 Enter를, 따로 크고 굵은
 //!   글자와 가운데 정렬을 넣고 `zone_edits`와 같은 것을 본다. 고치기 전에 커서 네모가 있는지, 그 네모를 누르면 그 자리로 가는지도 본다.
 //!   `BITGEUL_BOX_ONLY=0/1`이면 종류(홑, 묶음, 칸)와 고침(글자, 긴 글, 모양) 가운데 그 하나만 한다.
+//! - `replace_all`: 문서마다 흔한 글자 하나를 골라 찾아 고칠 수 있는 곳을 한 묶음으로 바꾼다. 묶음이 통째로 거절되는지, 바뀐 자리 말고
+//!   글과 컨트롤·필드·형광펜 자리가 그대로인지, 저장본과 화면, 되돌린 저장본과 받은 파일, 되돌린 뒤 글자 하나를 더 친 저장본과 처음부터 친
+//!   것, 고치기 앞뒤의 개체 수를 본다. 그릇마다 찾은 곳과 잠긴 곳, 잠긴 까닭도 센다.
 //! - `zone_times`: 머리말 글자 하나 넣기, 각주가 든 문단의 `caret_rect`·`hit`. 표본은 `BITGEUL_LATENCY_PICK=hwp:3,hwpx:5`로 고른다.
 //!
 //! 표본을 나눠 돌릴 때는 `BITGEUL_CORPUS_SHARD=i/n`, 골라 돌릴 때는 `BITGEUL_CORPUS_PICK=hwp:3,hwpx:*`. `BITGEUL_ZONE_LIST=1`이면 잰 문서의
@@ -55,7 +58,7 @@ use bitgeul_core::preserve::{
     box_walk, merge, note_bad_refs, note_format_walk, note_walk, verify, verify_units, PreserveOptions, UnitLock,
 };
 use bitgeul_core::protocol::{
-    Align, ApplyPages, CellStep, CharProps, EditCmd, FirstHidden, MarginKind, Motion, ParaProps, TextPos, ZoneField,
+    Align, ApplyPages, CellStep, CharProps, EditCmd, FindMatch, FirstHidden, MarginKind, Motion, ParaProps, TextPos, ZoneField, FIND_MAX_MATCHES,
 };
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::model::control::{Control, PageHide};
@@ -2772,5 +2775,226 @@ fn box_edits() {
                 print_docs(BOX_KINDS[k], &docs.into_iter().map(|(i, (d, _))| (i, d)).collect::<Vec<_>>());
             }
         }
+    }
+}
+
+// ---- 모두 바꾸기 ----
+
+/// 문단 자리(글자 0), 글, [컨트롤마다의 글자 자리, `edges`].
+type LaidPara = (TextPos, String, [Vec<usize>; 2]);
+type Laid = Vec<LaidPara>;
+
+/// 캡션을 뺀 모든 문단(표 칸, 머리말·꼬리말, 각주·미주, 글상자 안까지).
+fn laid(core: &DocumentCore) -> Laid {
+    fn walk(at: TextPos, p: &Paragraph, out: &mut Laid) {
+        for (c, ctrl) in p.controls.iter().enumerate() {
+            let lists: Vec<(&[Paragraph], u32)> = match ctrl {
+                Control::Table(t) => t.cells.iter().zip(0..).map(|(c, i)| (&c.paragraphs[..], i)).collect(),
+                Control::Footnote(n) => vec![(&n.paragraphs, 0)],
+                Control::Endnote(n) => vec![(&n.paragraphs, 0)],
+                Control::Shape(_) => boxes_of(ctrl).into_iter().zip(0..).map(|((p, _), i)| (p, i)).collect(),
+                _ => head_foot(ctrl).map(|h| (h.2, 0)).into_iter().collect(),
+            };
+            for (paras, cell) in lists {
+                for (q, para) in paras.iter().zip(0..) {
+                    let mut inner = at.clone();
+                    inner.cell.push(CellStep { control: c as u32, cell, para });
+                    walk(inner, q, out);
+                }
+            }
+        }
+        out.push((at, p.text.clone(), [p.control_text_positions(), edges(p)]));
+    }
+    let mut out = Vec::new();
+    for (sec, section) in core.document().sections.iter().zip(0..) {
+        sec.paragraphs.iter().zip(0..).for_each(|(p, para)| walk(TextPos { section, para, offset: 0, cell: Vec::new() }, p, &mut out));
+    }
+    out
+}
+
+/// 필드 범위의 처음과 끝, 형광펜 표시의 자리.
+fn edges(p: &Paragraph) -> Vec<usize> {
+    let fields = p.field_ranges.iter().flat_map(|f| [f.start_char_idx, f.end_char_idx]);
+    fields.chain(p.markpen_marks.iter().map(|m| m.char_idx)).collect()
+}
+
+/// 찾은 곳을 모두 `new`로 바꾸면 되어야 할 글과 자리들.
+fn wanted(before: &Laid, found: &[FindMatch], new: &str) -> Laid {
+    let mut spots: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    let key = |p: &TextPos| format!("{:?}", TextPos { offset: 0, ..p.clone() });
+    found.iter().for_each(|m| spots.entry(key(&m.start)).or_default().push((m.start.offset as usize, m.end.offset as usize)));
+    let n = new.chars().count();
+    before
+        .iter()
+        .map(|(at, text, places)| {
+            let (mut text, mut places) = (text.chars().collect::<Vec<_>>(), places.clone());
+            for &(a, b) in spots.get(&key(at)).into_iter().flatten().rev() {
+                text.splice(a..b, new.chars());
+                places.iter_mut().flatten().filter(|x| **x > a).for_each(|x| *x = a + n + x.saturating_sub(b));
+            }
+            (at.clone(), text.into_iter().collect(), places)
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Replaced {
+    /// 그릇마다 (찾은 곳, 잠긴 곳). 보기만 문서의 것은 넣지 않는다.
+    zones: BTreeMap<String, (usize, usize)>,
+    /// 잠긴 곳(그릇마다 앞 스물)을 하나씩 바꿔 본 답.
+    whys: BTreeMap<String, usize>,
+    /// 어느 쪽에도 안 보이는 머리말·꼬리말의 찾은 곳.
+    hidden: usize,
+    view_only: bool,
+    done: usize,
+    /// 묶음이 통째로 거절된 까닭.
+    refused: Option<String>,
+    /// 글이 뜻과 다른 문단, 컨트롤 자리가 뜻과 다른 문단, 필드와 형광펜의 자리가 뜻과 다른 문단.
+    off: [usize; 3],
+    /// 필드나 형광펜의 처음이나 끝에 닿은 바꾼 곳.
+    beside: usize,
+    objects: (usize, usize),
+    blocked: Option<String>,
+    as_opened: Option<&'static str>,
+    differs: Option<&'static str>,
+    restored: Option<bool>,
+    /// 되돌린 뒤 바꿨던 문단에 한 글자를 더 친 저장본이, 새로 연 문서에 같은 글자를 친 것과 같은가.
+    typed: Option<bool>,
+    /// 되돌린 뒤 다시 찾은 것이 처음과 같은가.
+    found_again: bool,
+    /// 묶음 빈칸이나 고정폭 빈칸이 있는가.
+    spaces: bool,
+    /// 첫 찾기, 다시 찾기, 바꾸기, 되돌리기(ms).
+    times: [f64; 4],
+}
+
+fn replace_doc(o: Vec<u8>, _hwpx: bool) -> Option<Replaced> {
+    const NEW: &str = "빛글";
+    let mut e = open(&o)?;
+    let mut out = Replaced::default();
+    let t = Instant::now();
+    e.find("이").ok()?;
+    out.times[0] = ms(t);
+    if !e.editability().editable {
+        return Some(Replaced { view_only: true, ..out });
+    }
+    let best = ["이", "의", "가", "1", "a", " "]
+        .into_iter()
+        .filter_map(|q| Some((q, e.find(q).ok()?)))
+        .max_by_key(|(_, r)| (r.matches.iter().filter(|m| m.zone.is_some() && !m.locked).count(), r.total))?;
+    let t = Instant::now();
+    let r = e.find(best.0).ok()?;
+    out.times[1] = ms(t);
+    let before = laid(e.core_for_test());
+    out.spaces = before.iter().any(|(_, t, _)| t.contains(['\u{a0}', '\u{2007}']));
+    let cmd = |m: &FindMatch| EditCmd::ReplaceRange { start: m.start.clone(), end: m.end.clone(), text: NEW.into(), expect: m.text.clone() };
+    for m in &r.matches {
+        let name = m.zone.map_or("본문".to_string(), |z| format!("{z:?}"));
+        let z = out.zones.entry(name.clone()).or_default();
+        z.0 += 1;
+        out.hidden += usize::from(m.hidden);
+        if m.locked {
+            z.1 += 1;
+            if z.1 <= 20 {
+                let why = match e.apply(&[cmd(m)], 0) {
+                    Ok(_) => {
+                        e.undo(0).ok()??;
+                        "바뀜(잘못 잠갔음)".into()
+                    }
+                    Err(x) => format!("{:?}", x.code),
+                };
+                *out.whys.entry(format!("{name} {why}")).or_default() += 1;
+            }
+        }
+    }
+    let picked: Vec<FindMatch> = r.matches.iter().filter(|m| !m.locked).cloned().collect();
+    if picked.is_empty() {
+        return Some(out);
+    }
+    out.objects.0 = whole_objects(&e);
+    let cmds: Vec<EditCmd> = picked.iter().rev().map(cmd).collect();
+    let t = Instant::now();
+    if let Err(x) = e.apply(&cmds, 100_000) {
+        out.refused = Some(format!("{:?}", x.code));
+        return Some(out);
+    }
+    out.times[2] = ms(t);
+    out.done = picked.len();
+    let after = laid(e.core_for_test());
+    let want = wanted(&before, &picked, NEW);
+    let differ = |f: fn(&LaidPara, &LaidPara) -> bool| after.iter().zip(&want).filter(|(a, b)| f(a, b)).count();
+    out.off = [
+        after.len().abs_diff(want.len()) + differ(|a, b| (&a.0, &a.1) != (&b.0, &b.1)),
+        differ(|a, b| a.2[0] != b.2[0]),
+        differ(|a, b| a.2[1] != b.2[1]),
+    ];
+    let edges: BTreeMap<String, &Vec<usize>> = before.iter().filter(|p| !p.2[1].is_empty()).map(|p| (format!("{:?}", p.0), &p.2[1])).collect();
+    let para = |m: &FindMatch| TextPos { offset: 0, ..m.start.clone() };
+    let touching = |m: &&FindMatch| edges.get(&format!("{:?}", para(m))).is_some_and(|e| e.iter().any(|&x| m.start.offset as usize <= x && x <= m.end.offset as usize));
+    out.beside = picked.iter().filter(touching).count();
+    out.objects.1 = whole_objects(&e);
+    let saved = save_or_why(&mut e);
+    let screen = shown(&e);
+    let t = Instant::now();
+    e.undo(0).ok()??;
+    out.times[3] = ms(t);
+    out.restored = Some(save(&mut e).is_ok_and(|x| x == o) && laid(e.core_for_test()) == before);
+    let again = e.find(best.0).ok()?;
+    out.found_again = (again.total, &again.matches) == (r.total, &r.matches);
+    match saved {
+        Err(why) => out.blocked = Some(format!("{why}({})", untouched(&o)?)),
+        Ok(x) => {
+            let mut saved = DocEngine::open(&x).ok()?;
+            out.as_opened = unlike(&screen, &shown(&saved));
+            if out.as_opened.is_some() {
+                e.redo(0).ok()??;
+                out.differs = unlike(&drawn(&mut e), &drawn(&mut saved));
+                e.undo(0).ok()??;
+            }
+        }
+    }
+    let spot = picked.iter().find(touching).unwrap_or(&picked[0]).start.clone();
+    let typed = |e: &mut DocEngine| {
+        e.apply(&[EditCmd::InsertText { at: spot.clone(), text: "더".into() }], 200_000).map_err(|x| format!("{:?}", x.code))?;
+        save_or_why(e)
+    };
+    out.typed = Some(typed(&mut e) == typed(&mut open(&o)?));
+    Some(out)
+}
+
+#[test]
+#[ignore = "모두 바꾸기 표본: release로 --ignored"]
+fn replace_all() {
+    for (ext, hwpx) in EXTS {
+        let docs: Vec<(usize, Replaced)> = each(ext, hwpx, replace_doc).into_iter().filter_map(|(i, d)| Some((i, d?))).collect();
+        let n = |f: fn(&Replaced) -> bool| docs.iter().filter(|(_, d)| f(d)).count();
+        let list = |f: fn(&Replaced) -> bool| docs.iter().filter(|(_, d)| f(d)).map(|(i, _)| *i).collect::<Vec<_>>();
+        let done = n(|d| d.done > 0);
+        eprintln!("  열린 문서 {}, 보기만 {}, 바꾼 문서 {done}, 바꾼 곳 {}", docs.len(), n(|d| d.view_only), docs.iter().map(|(_, d)| d.done).sum::<usize>());
+        let (mut zones, mut whys) = (BTreeMap::<&str, (usize, usize)>::new(), BTreeMap::<&str, usize>::new());
+        for (_, d) in &docs {
+            for (k, v) in &d.zones {
+                let z = zones.entry(k).or_default();
+                *z = (z.0 + v.0, z.1 + v.1);
+            }
+            d.whys.iter().for_each(|(k, v)| *whys.entry(k).or_default() += v);
+        }
+        eprintln!("  그릇마다 (찾은 곳, 잠긴 곳) {zones:?}\n  잠긴 까닭 {whys:?}");
+        eprintln!("  안 보이는 머리말의 찾은 곳 {}, 있는 문서 {}", docs.iter().map(|(_, d)| d.hidden).sum::<usize>(), n(|d| d.hidden > 0));
+        eprintln!("  묶음·고정폭 빈칸이 있는 문서 {}, 2,000곳을 넘긴 문서 {}", n(|d| d.spaces), n(|d| d.done >= FIND_MAX_MATCHES));
+        let refused: Vec<_> = docs.iter().filter_map(|(i, d)| Some((*i, d.refused.as_ref()?))).collect();
+        eprintln!("  묶음이 통째로 거절된 문서 {refused:?}");
+        eprintln!("  뜻과 다른 글 {:?}, 뜻과 다른 컨트롤 자리 {:?}, 필드·형광펜 자리 {:?}", list(|d| d.off[0] > 0), list(|d| d.off[1] > 0), list(|d| d.off[2] > 0));
+        eprintln!("  필드·형광펜 끝에 닿은 바꾼 곳 {}, 있는 문서 {}", docs.iter().map(|(_, d)| d.beside).sum::<usize>(), n(|d| d.beside > 0));
+        let fewer: Vec<_> = docs.iter().filter(|(_, d)| d.objects.1 < d.objects.0 && d.done > 0).map(|(i, d)| (*i, d.objects)).collect();
+        eprintln!("  그려진 개체가 준 문서 {fewer:?}");
+        let blocked: Vec<_> = docs.iter().filter_map(|(i, d)| Some((*i, d.blocked.as_ref()?))).collect();
+        eprintln!("  저장이 막힌 문서 {} {blocked:?}", blocked.len());
+        eprintln!("  연 그대로 다름 {}, 다시 조판끼리도 다름 {:?}", n(|d| d.as_opened.is_some()), list(|d| d.differs.is_some()));
+        eprintln!("  되돌린 저장본이 받은 파일과 같음 {}, 아닌 것 {:?}", pct(n(|d| d.restored == Some(true)), done), list(|d| d.restored == Some(false)));
+        eprintln!("  되돌린 뒤 한 글자 더 친 저장본이 처음부터 친 것과 다름 {:?}", list(|d| d.typed == Some(false)));
+        eprintln!("  되돌린 뒤 찾은 것이 처음과 다름 {:?}", list(|d| d.restored.is_some() && !d.found_again));
+        let time = |k: usize| mid_max(docs.iter().filter(|(_, d)| d.done > 0).map(|(_, d)| d.times[k]).collect());
+        eprintln!("  첫 찾기 {}, 찾기 {}, 바꾸기 {}, 되돌리기 {}", time(0), time(1), time(2), time(3));
     }
 }
