@@ -131,20 +131,22 @@ describe('barCommand', () => {
     expect(v.insertAtCaret).not.toHaveBeenCalled(); // 취소
     fake.pickedFiles = [{ name: 'a.png', bytes: png(1, 1) }];
     await run();
-    expect(v.insertAtCaret).toHaveBeenCalledWith({ files: [expect.objectContaining({ name: 'a.png' })], done: expect.any(Function) });
+    expect(v.insertAtCaret).toHaveBeenCalledWith({ files: [expect.objectContaining({ name: 'a.png' })], done: expect.any(Function) }, null);
     expect(pickFiles).not.toHaveBeenCalled();
   });
 
-  test('고르는 동안 다른 문서로 갔으면 돌아온 보기에 넣고, 돌아오지 않았으면 까닭을 알린다', async () => {
+  test('고르는 동안 다른 문서로 갔으면 돌아온 보기의 고르기 전 자리에 넣고, 돌아오지 않았으면 까닭을 알린다', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     fake.pickedFiles = [{ name: 'a.png', bytes: png(1, 1) }];
     const said: string[] = [];
-    const was = { ...view(), gone: () => true };
+    const held = { pos: { section: 0, para: 1, offset: 2, cell: [] }, revision: 3 };
+    const was = { ...view(), gone: () => true, holdCaret: () => held };
     const back = { ...view(), gone: () => false };
     const run = (viewOf: (id: string) => typeof back | null) =>
       barCommand('그림', { docId: 'd', status: ready(true) }, { inApp: true, backend: fake, view: was, viewOf, pickFiles: () => {}, say: (m) => said.push(m) });
     await run((id) => (id === 'd' ? back : null));
     expect(back.insertAtCaret).toHaveBeenCalledTimes(1);
+    expect(back.insertAtCaret).toHaveBeenCalledWith(expect.anything(), held);
     expect([said, fake.calls.filter((c) => c.name === 'pictures_done').length]).toEqual([[], 0]);
     await run(() => null);
     expect(was.insertAtCaret).not.toHaveBeenCalled();

@@ -13,12 +13,20 @@ import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, unknownCommandText } from './pictureTex
 /** 넣을 그림: 화면이 가진 파일(웹 끌어 놓기·붙여 넣기·웹 /그림) 또는 앱이 들고 있는 묶음(앱 끌어 놓기·앱 /그림). */
 export type PictureSource = File[] | AppPictures;
 
+/** 적어 둔 커서 자리와 그때의 수정 번호. */
+export interface HeldCaret {
+  pos: TextPos;
+  revision: number;
+}
+
 /** 그림을 받을 문서 보기(DocView가 내놓는 것). */
 export interface PictureView {
   /** 창 좌표(논리 px)의 점에 넣는다. */
   dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void>;
-  /** 커서 자리에 넣는다. */
-  insertAtCaret(src: PictureSource): Promise<void>;
+  /** 커서 자리에 넣는다. `held`가 있으면 그 자리에 넣되, 적어 둔 뒤 문서가 바뀌었으면 넣지 않고 까닭을 알린다. */
+  insertAtCaret(src: PictureSource, held?: HeldCaret | null): Promise<void>;
+  /** 지금 커서 자리를 적어 둔다. 커서가 없으면 null. */
+  holdCaret?(): HeldCaret | null;
   /** 커서가 든 머리말·꼬리말·각주(아직 그림을 넣을 수 없다). 본문이면 null. */
   inZone?(): CaretZone | null;
   /** 내려갔다(다른 탭으로 갔거나 문서를 닫았다): 더 넣을 수 없다. */
@@ -88,7 +96,7 @@ export async function barCommand(
   deps: {
     inApp: boolean;
     backend: Pick<AppBackend, 'pictureDialog' | 'pictureRead' | 'picturesDone'>;
-    view: Pick<PictureView, 'insertAtCaret' | 'inZone' | 'gone'> | null | undefined;
+    view: Pick<PictureView, 'insertAtCaret' | 'inZone' | 'gone' | 'holdCaret'> | null | undefined;
     /** 그 문서가 지금 보이면 그 보기. 고르기 창을 띄워 둔 채 다른 탭에 다녀오면 `view`와 다른 것이다. */
     viewOf?: (docId: DocId) => Pick<PictureView, 'insertAtCaret'> | null | undefined;
     pickFiles: () => void;
@@ -135,11 +143,13 @@ export async function barCommand(
     deps.pickFiles();
     return true;
   }
+  const held = deps.view.holdCaret?.();
   const r = await deps.backend.pictureDialog(g.docId);
   if (r.files.length === 0) return true;
   const src = ofPicked(deps.backend, r);
-  const view = deps.view.gone?.() ? deps.viewOf?.(g.docId) : deps.view;
-  if (view) await view.insertAtCaret(src);
+  // 고르는 동안 다른 탭에 다녀왔으면 그 문서의 보기는 새것이고 커서는 문서 처음이다: 고르기 전의 자리에 넣는다.
+  const now = deps.view.gone?.() ? deps.viewOf?.(g.docId) : deps.view;
+  if (now) await now.insertAtCaret(src, now === deps.view ? null : held);
   else {
     src.done();
     deps.say(PICTURE_AWAY_TEXT);

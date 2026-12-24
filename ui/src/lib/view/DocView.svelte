@@ -57,10 +57,10 @@
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
-  import { pictureGate, type PictureSource } from '../picture/pictureRoutes';
+  import { pictureGate, type HeldCaret, type PictureSource } from '../picture/pictureRoutes';
   import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
-  import { LOCKED_ANNOUNCE, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT } from '../picture/pictureText';
+  import { LOCKED_ANNOUNCE, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
@@ -569,14 +569,25 @@
     return null;
   }
 
-  /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). */
-  export function insertAtCaret(src: PictureSource): Promise<void> {
-    return jobs.trackPicture(insertHere(src));
+  /** 그림을 고르는 동안 다른 탭에 다녀와도 넣을 수 있게 커서 자리를 적어 둔다. */
+  export function holdCaret(): HeldCaret | null {
+    return editor?.caret ? { pos: editor.caret.pos, revision: editor.revision } : null;
   }
-  async function insertHere(src: PictureSource): Promise<void> {
+
+  /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). `held`가 있으면 그 자리에 넣고, 그 뒤로 문서가 바뀌었으면 넣지 않는다. */
+  export function insertAtCaret(src: PictureSource, held?: HeldCaret | null): Promise<void> {
+    return jobs.trackPicture(insertHere(src, held));
+  }
+  async function insertHere(src: PictureSource, held?: HeldCaret | null): Promise<void> {
     const ed = editor;
     if (!ed || mode === 'grid') return turnAway(src);
-    await insertSrc(ed, src, async (here) => (ed.zoneKind ? refused(ed.zoneKind) : (here ?? DOC_START)));
+    await insertSrc(ed, src, async (here) => {
+      if (held && held.revision !== ed.revision) {
+        say(PICTURE_LOST_TEXT);
+        return null;
+      }
+      return ed.zoneKind ? refused(ed.zoneKind) : (held?.pos ?? here ?? DOC_START);
+    });
   }
 
   /** 웹 끌어 놓기(개발 길): 종이 위에 놓은 파일 가운데 그림 후보가 있으면 받는다. 앱에서는 Rust가 받아 이 사건이 오지 않는다. */
