@@ -67,7 +67,8 @@
 //!
 //! ③ 확장 컨트롤 덧붙은 값(기준이 `CaptureOptions::ext_payload`로 만들어졌을 때, hwp만): 문단 마디의 자기 부분이 O ≠ R0'이지만
 //! PARA_TEXT 덧붙은 값을 가리면 O = R0'인 마디(③이 실제로 쓰인 마디)에서만, 병합본 자기 부분 = R1(덧붙은 값 가림)이고
-//! 병합본 덧붙은 값(코드와 바이트) = O 것이면 받는다. 탭만은 늘거나 줄 수 있고 값을 따로 본다(`payloads_ok`, `inner_hwp`의 "새 탭").
+//! 병합본 덧붙은 값(코드와 바이트) = O 것이면 받는다. 탭만은 늘거나 줄 수 있고 값을 따로 본다(`payloads_ok`, `inner_hwp`의 "새 탭"과
+//! "비운 너비").
 //! 덧붙은 값을 가린 비교는 그 밖 어디에도 쓰지 않는다.
 //!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`. 그래도 안에서 난 패닉은 `Structure{0, 0}`).
@@ -87,8 +88,8 @@ use super::hwpx::{
 use super::inner_hwpx::{drop_run_seams, own_toks};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::records::{
-    cfb_streams, compressed, glyphs, header_attr, parse_recs, plain, section_names, settled, unit_hash, units, Glyph, TAB,
-    TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PAGE_DEF, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    cfb_streams, compressed, glyphs, header_attr, parse_recs, plain, section_names, settled, unit_hash, units, Glyph, RIGHT_TAB,
+    TAB, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PAGE_DEF, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
@@ -1027,20 +1028,29 @@ fn own_glyphs(v: &[MaskedRec]) -> Option<Vec<Glyph<'_>>> {
 }
 
 /// ③ 병합본의 덧붙은 값: 탭이 아닌 것은 코드와 값의 열이 O 것 그대로다. 탭("새 탭")은 R1의 값이 받은 탭의 값이면 그것이고, 아니면 앞뒤
-/// 글로 짝이 정해지는 받은 탭의 값, 짝이 없으면 빈 값이다. 글이 R1과 같은지는 부르는 쪽이 본다.
+/// 글로 짝이 정해지는 받은 탭의 값, 짝이 없으면 빈 값이다. 글이 R1과 같은지는 부르는 쪽이 본다. R1에서 너비만 빈 받은 오른쪽 탭("비운
+/// 너비")은 R1의 값 그대로다. 글이 O와 같은 문단에서는 같은 자리의 받은 탭의 값이다(그 탭이 너비 말고 다르면 역시 R1의 값).
 fn payloads_ok<'a>(o: &[Glyph<'a>], r: &[Glyph<'a>], x: &[Glyph<'a>]) -> bool {
     let wide = |v: &[Glyph<'a>], tab: bool| v.iter().copied().filter(|g| g.1.is_some() && (g.0 == TAB) == tab).collect::<Vec<_>>();
     let codes = |v: &[Glyph]| v.iter().map(|g| g.0).collect::<Vec<_>>();
     let blank = |g: &Glyph| g.1.is_none_or(|v| v.iter().all(|b| *b == 0));
     let had = wide(o, true);
-    let tab_ok = |x: &Glyph, r: &Glyph, pair: Option<usize>| match pair.and_then(|j| o.get(j)) {
+    let undone = codes(o) == codes(x);
+    // "비운 너비": 너비(앞 네 바이트)를 빼고 같은 오른쪽 탭인가.
+    let narrow = |r: &Glyph| matches!(r.1, Some([0, 0, 0, 0, _, RIGHT_TAB, ..]));
+    let alike = |o: &Glyph, r: &Glyph| o.0 == TAB && matches!((o.1, r.1), (Some([_, _, _, _, p @ ..]), Some([_, _, _, _, q @ ..])) if p == q);
+    let tab_ok = |i: usize, x: &Glyph, r: &Glyph, pair: Option<usize>| match pair.and_then(|j| o.get(j)) {
+        _ if narrow(r) && had.iter().any(|h| alike(h, r)) => match o.get(i) {
+            Some(o) if undone && alike(o, r) => x == o,
+            _ => x == r,
+        },
         _ if !blank(r) && had.contains(r) => x == r,
         Some(o) => x == o,
         None => blank(x),
     };
     wide(x, false) == wide(o, false)
         && codes(x) == codes(r)
-        && x.iter().zip(r).zip(settled(&codes(o), &codes(x))).all(|((x, r), pair)| x.0 != TAB || tab_ok(x, r, pair))
+        && x.iter().zip(r).zip(settled(&codes(o), &codes(x))).enumerate().all(|(i, ((x, r), pair))| x.0 != TAB || tab_ok(i, x, r, pair))
 }
 
 /// 기준에 적힌 R0' 단위마다의 각주 번호.

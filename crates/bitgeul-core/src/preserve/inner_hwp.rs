@@ -39,6 +39,9 @@
 //! 각주 따위)는 앞의 규칙 그대로다. 탭의 값은 R이 적은 것이 받은 탭의 값이면 그것을 둔다(rhwp가 탭마다 값을 들고 다닌다). 빈 값이면
 //! 앞뒤 글로 짝이 정해지는(`records::settled`) 받은 탭의 값, 짝이 없거나 정할 수 없으면 새 탭으로 보고 빈 값이다(탭 자리는 문단 모양이
 //! 정한다). 받은 파일에 없던 값인데 짝도 없으면 거절("덧붙은 값").
+//! "비운 너비" 규칙(`emptied`): rhwp는 글을 넣은 문단에서 오른쪽 탭의 너비만 0으로 지운다(다음에 문단의 탭 자리로 다시 잰다). 너비를 뺀
+//! 나머지가 받은 어느 오른쪽 탭의 것과 같으면 받은 탭으로 보고, 저장본에도 너비를 비워 둔다(글이 바뀐 줄에 옛 너비를 심으면 탭 뒤 글이
+//! 밀린다). 글이 받은 것과 완전히 같을 때만(되돌린 문단) 같은 자리의 받은 탭의 값을 되심는다.
 //! 덧붙은 값을 가린 비교는 이 갈래에만 쓴다(규칙 1·2·(가)·(나)·목록의 "O = B 하위 나무째"는 가리지 않는다).
 //!
 //! 잠금 지도의 `text`·`whole`은 보지 않는다(나무만 보고 판단한다. 지도는 컨트롤·목록의 모형 순번을 찾는 데만 쓴다).
@@ -51,8 +54,8 @@ use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::hwp::mask_ext_payloads;
 use super::page_def;
 use super::records::{
-    ext_payloads, glyphs, graft_layout, parse_recs, settled, Glyph, TAB, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER,
-    TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    ext_payloads, glyphs, graft_layout, parse_recs, settled, Glyph, RIGHT_TAB, TAB, TAB_KIND_AT, TAB_WIDTH, TAG_CTRL_HEADER,
+    TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::tree::{hwp_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{EditedLineSeg, LayoutPolicy, PreserveError, PreserveOptions};
@@ -175,17 +178,31 @@ fn text_glyphs<'b>(items: &[&'b [u8]]) -> Result<Vec<Glyph<'b>>, Why> {
     Ok(out)
 }
 
-/// ③에서 R의 8단위 컨트롤 글자마다 저장본에 적을 덧붙은 값(모듈 주석 "새 탭"). 받을 수 없으면 `None`.
+/// 탭의 덧붙은 값에서 너비 뒤의 것(채움, 종류, 나머지).
+fn past_width(v: &[u8]) -> Option<&[u8]> {
+    v.get(TAB_WIDTH..)
+}
+
+/// 너비가 빈 오른쪽 탭인가(모듈 주석 "비운 너비").
+fn emptied(v: &[u8]) -> bool {
+    v.get(..TAB_WIDTH).is_some_and(|w| w.iter().all(|b| *b == 0)) && v.get(TAB_KIND_AT) == Some(&RIGHT_TAB)
+}
+
+/// ③에서 R의 8단위 컨트롤 글자마다 저장본에 적을 덧붙은 값(모듈 주석 "새 탭", "비운 너비"). 받을 수 없으면 `None`.
 fn refill<'b>(o: &[Glyph<'b>], r: &[Glyph<'b>]) -> Option<Vec<&'b [u8]>> {
     let codes = |v: &[Glyph]| v.iter().map(|g| g.0).collect::<Vec<_>>();
+    let (oc, rc) = (codes(o), codes(r));
     let tabs: Vec<_> = o.iter().filter(|g| g.0 == TAB).filter_map(|g| g.1).collect();
     let mut fixed = o.iter().filter(|g| g.0 != TAB && g.1.is_some());
     let mut out = Vec::new();
-    for ((code, v), pair) in r.iter().zip(settled(&codes(o), &codes(r))) {
+    for (i, ((code, v), pair)) in r.iter().zip(settled(&oc, &rc)).enumerate() {
         let Some(v) = *v else { continue };
         let blank = v.iter().all(|b| *b == 0);
+        let same = |t: &&[u8]| past_width(t) == past_width(v);
         out.push(if *code != TAB {
             fixed.next().filter(|g| g.0 == *code)?.1?
+        } else if emptied(v) && tabs.iter().any(same) {
+            o.get(i).filter(|_| oc == rc).and_then(|g| g.1).filter(same).unwrap_or(v)
         } else if !blank && tabs.contains(&v) {
             v
         } else {
@@ -339,8 +356,11 @@ impl Merger<'_> {
             }
         } else if om == bm {
             Side::R
-        } else if self.ext && ext_eq(om, bm) {
-            Side::RPatched(self.reinject(o, r)?)
+        } else if self.ext && ext_eq(om.clone(), bm) {
+            // 되심은 것이 O와 줄 배치만 다르면 되돌린 문단이다: (가)처럼 O를 쓴다("비운 너비"의 탭만 R ≠ B인 때).
+            let v = self.reinject(o, r)?;
+            let back = v.iter().map(|it| masked(it)).collect::<Option<Vec<_>>>().ok_or(W_TREE)?.concat() == om;
+            if back { Side::O } else { Side::RPatched(v) }
         } else {
             return Err(W_OWN);
         };
@@ -694,7 +714,8 @@ mod tests {
     use super::*;
 
     /// 글: `[`와 `]`는 필드의 시작(코드 3)과 끝(4), `*`는 표(11), 숫자는 그 값이 든 탭, 나머지는 보통 글자. `kept`면 받은 파일의 것처럼
-    /// 컨트롤의 예비 값이 7이고, 아니면 rhwp가 적은 것처럼 0이다.
+    /// 컨트롤의 예비 값이 7이고, 아니면 rhwp가 적은 것처럼 0이다. `R`, `Q`, `S`는 받은 오른쪽 탭(R과 Q는 너비만, S는 채움도 다르다),
+    /// `r`와 `s`는 그 너비가 빈 것이다.
     fn of(text: &str, kept: bool) -> Vec<Glyph<'static>> {
         const V: [&[u8]; 10] = [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8], &[9]];
         let ctrl = V[if kept { 7 } else { 0 }];
@@ -704,14 +725,18 @@ mod tests {
                 ']' => (4, Some(ctrl)),
                 '*' => (11, Some(ctrl)),
                 '0'..='9' => (TAB, Some(V[c as usize - '0' as usize])),
-                c => (c as u16, None),
+                c => RIGHTS.iter().find(|t| t.0 == c).map_or((c as u16, None), |t| (TAB, Some(t.1))),
             })
             .collect()
     }
 
-    /// 저장본의 덧붙은 값들. 숫자 하나가 값 하나다.
+    const RIGHTS: [(char, &[u8]); 5] =
+        [('R', &[1, 0, 0, 0, 3, 2]), ('Q', &[2, 0, 0, 0, 3, 2]), ('S', &[1, 0, 0, 0, 4, 2]), ('r', &[0, 0, 0, 0, 3, 2]), ('s', &[0, 0, 0, 0, 4, 2])];
+
+    /// 저장본의 덧붙은 값들. 글자 하나가 값 하나다.
     fn run(o: &str, r: &str) -> Option<String> {
-        refill(&of(o, true), &of(r, false)).map(|v| v.iter().map(|b| char::from(b'0' + b[0])).collect())
+        let name = |b: &&[u8]| RIGHTS.iter().find(|t| t.1 == *b).map_or(char::from(b'0' + b[0]), |t| t.0);
+        refill(&of(o, true), &of(r, false)).map(|v| v.iter().map(name).collect())
     }
 
     #[test]
@@ -735,6 +760,27 @@ mod tests {
         // rhwp가 값을 잃었으면 앞뒤 글로 짝이 정해질 때 받은 값을 되심는다.
         assert_eq!(run("a5b[c]", "a0bx[c]").as_deref(), Some("577"));
         assert_eq!(run("a5b[c]", "a9bx[c]").as_deref(), Some("577"));
+    }
+
+    #[test]
+    fn an_emptied_right_tab_is_the_received_one() {
+        for (o, r, want, why) in [
+            ("aRb[c]", "aRbx[c]", "R77", "너비가 남아 있으면 그대로"),
+            ("aRb[c]", "arbx[c]", "r77", "글이 바뀌었으면 비워 둔다"),
+            ("aRb[c]", "xarb[c]y", "r77", "앞뒤를 하나씩"),
+            ("aR[c]", "a0r[c]", "0r77", "바로 앞에 새 탭"),
+            ("aR[c]", "ar0[c]", "r077", "바로 뒤에 새 탭"),
+            ("aRQ[c]", "ar[cx]", "r77", "나란한 둘 가운데 하나를 지움"),
+            ("aRQb[c]", "arrb[c]", "RQ77", "되돌린 문단은 제자리의 값"),
+            ("aRSb[c]", "arsb[c]", "RS77", "되돌린 문단은 제자리의 값(채움이 다른 둘)"),
+            ("aRSb[c]", "as0b[c]", "sS77", "앞 탭을 지우고 뒤에 새 탭: 글은 같아도 앞의 것은 제자리의 탭이 아니다"),
+        ] {
+            assert_eq!(run(o, r).as_deref(), Some(want), "{why}");
+        }
+        // 채움이 받은 것과 다르면 받은 탭이 아니다.
+        for (o, r) in [("aRb[c]", "xasb[c]y"), ("a[c]", "ar[c]"), ("a5b[c]", "xarb[c]y")] {
+            assert_eq!(run(o, r), None, "{o} → {r}");
+        }
     }
 
     #[test]

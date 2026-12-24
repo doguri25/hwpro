@@ -323,6 +323,10 @@ pub fn ext_payloads(body: &[u8]) -> Option<Vec<(u16, std::ops::Range<usize>)>> {
 
 /// 탭 글자의 코드.
 pub(super) const TAB: u16 = 9;
+/// 탭의 덧붙은 값: 앞 네 바이트가 너비, 그다음이 채움, 종류(1 왼쪽, 2 오른쪽, ...)다.
+pub(super) const TAB_WIDTH: usize = 4;
+pub(super) const TAB_KIND_AT: usize = 5;
+pub(super) const RIGHT_TAB: u8 = 2;
 
 /// PARA_TEXT의 글자 하나: (코드, 8단위 컨트롤이면 덧붙은 값).
 pub(super) type Glyph<'a> = (u16, Option<&'a [u8]>);
