@@ -638,6 +638,23 @@ pub(super) fn apply(core: &mut DocumentCore, t: &Target, stroke: &Stroke) -> Res
     .map_err(|e| EngineError::edit_failed(format!("서식 옮기기: {e}")))
 }
 
+/// 조합 중인 임시 글에 글자 모양을 입힌다(기록과 편집 지도에는 남기지 않는다). 넣느라 줄을 다시 잰 문단이라 늘 줄을 재는 길로 한다:
+/// 구역을 통째로 다시 맞추지 않아도 화면에 보인다.
+pub(super) fn dress(core: &mut DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    let targets = format::targets(core, cmd)?;
+    let jobs = plan(core, cmd, &targets)?.unwrap_or_default();
+    for (t, job) in targets.iter().zip(jobs) {
+        let Some(Job::Look(Stroke::Chars { pieces, .. })) = job else { continue };
+        let stroke = Stroke::Chars { pieces, flow: true };
+        if zone_edit::is_in(core, &t.pos) {
+            zone_edit::format_one(core, cmd, t, &Job::Look(stroke))?;
+        } else {
+            apply(core, t, &stroke)?;
+        }
+    }
+    Ok(())
+}
+
 /// 본문이나 칸 길 끝의 문단.
 pub(super) fn para_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
     let bad = EngineError::bad_position;

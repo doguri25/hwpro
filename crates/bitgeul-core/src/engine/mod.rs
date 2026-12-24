@@ -544,7 +544,7 @@ impl DocEngine {
             return Err(e);
         }
         let mut todo: VecDeque<Cow<'_, EditCmd>> = cmds.iter().map(Cow::Borrowed).collect();
-        if let Some(cmd) = self.history.next_look(&caret_before).and_then(|n| n.follow(first)) {
+        if let Some(cmd) = self.history.next_look(&caret_before).and_then(|n| n.follow(&self.core, first)) {
             todo.insert(1, Cow::Owned(cmd));
         }
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));

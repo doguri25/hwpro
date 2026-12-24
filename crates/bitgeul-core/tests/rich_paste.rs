@@ -368,6 +368,104 @@ fn typing_after_a_paste_follows_the_place() {
     }
 }
 
+/// 붙인 바로 뒤에 Enter를 치거나 쪽을 나누어도, 새 문단에 치는 글은 붙이는 자리의 모양이다. 되돌리기 한 번에 함께 돌아가고, 원래 글이
+/// 따라간 문단에는 아무것도 하지 않는다.
+#[test]
+fn a_new_paragraph_after_a_paste_follows_the_place() {
+    for hwpx in [false, true] {
+        let o = doc_with_blank(hwpx);
+        for (at, page) in [(body(2, 7), false), (body(5, 0), false), (cell(3, 0, 2), false), (body(2, 7), true), (body(2, 3), false)] {
+            let what = format!("hwpx={hwpx} {at:?} 쪽={page}");
+            let mut e = open(&o);
+            let own = look(&e, &at);
+            let was = e.format_state(&at, &at).expect("값").chars;
+            let (rich, ..) = copy(&mut e, &body(1, 0), &body(1, 7));
+            let end = apply(&mut e, &[paste(&at, &rich)], &what).caret.pos;
+            let pasted = state(&e);
+            let enter = if page { EditCmd::PageBreak { at: end.clone(), on: true } } else { EditCmd::SplitParagraph { at: end.clone() } };
+            let next = apply(&mut e, &[enter], &what).caret.pos;
+            let mut below = moved(&end, 0);
+            match below.cell.last_mut() {
+                Some(step) => step.para += 1,
+                None => below.para += 1,
+            }
+            assert_eq!(next, below, "{what}: 커서");
+            assert_eq!(e.last_applied_for_test().len(), if len(&e, &next) == 0 { 2 } else { 1 }, "{what}: 한 일");
+            assert_eq!(e.format_state(&next, &next).expect("값").chars, was, "{what}: 단추");
+            let entered = state(&e);
+            apply(&mut e, &[insert(&next, "새")], &what);
+            assert_eq!(chars_of(&e, &next), own.0, "{what}: 친 글");
+            undo(&mut e);
+            // 단추로 정한 다음 글 모양은 그 위에 얹힌다.
+            let props = CharProps { italic: Some(true), ..CharProps::default() };
+            apply(&mut e, &[insert(&next, "가"), EditCmd::FormatChars { start: next.clone(), end: moved(&next, 1), props }], &what);
+            assert_eq!(chars_of(&e, &next), own.0.replacen("false false", "false true", 1), "{what}: 다음 글 모양");
+            undo(&mut e);
+            assert_eq!(state(&open(&save(&mut e))), entered, "{what}: 저장본");
+            undo(&mut e);
+            assert_eq!(state(&e), pasted, "{what}: 되돌리기");
+            redo(&mut e);
+            assert_eq!(state(&e), entered, "{what}: 다시 하기");
+            undo(&mut e);
+            undo(&mut e);
+            assert!(save(&mut e) == o, "{what}");
+        }
+    }
+}
+
+/// 붙인 바로 뒤에 조합하는 글도 붙이는 자리의 모양으로 보인다. 조합을 지우면 문서는 조합하기 전과 같다.
+#[test]
+fn composing_after_a_paste_shows_the_look_of_the_place() {
+    for hwpx in [false, true] {
+        let o = doc_with_blank(hwpx);
+        let zone = dressed(&zone_fixture(hwpx), hwpx, "시험 글꼴", &[(0, true, 0)]);
+        let e = open(&zone);
+        let places = e.core_for_test().document().sections[0].paragraphs.iter().enumerate().flat_map(|(p, x)| {
+            let inside = |c: &Control| matches!(c, Control::Header(_) | Control::Footnote(_));
+            x.controls.iter().enumerate().filter(move |(_, c)| inside(c)).map(move |(c, _)| (p as u32, c as u32))
+        });
+        let places: Vec<TextPos> = places
+            .map(|(para, control)| {
+                let at = TextPos { section: 0, para, offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }] };
+                moved(&at, len(&e, &at))
+            })
+            .collect();
+        assert!(places.len() >= 2);
+        let mut all: Vec<(&[u8], TextPos)> = [body(2, 3), body(2, 7), body(5, 0), cell(3, 0, 2), cell(3, 0, 1)].map(|at| (&o[..], at)).to_vec();
+        all.extend(places.into_iter().map(|at| (&zone[..], at)));
+        for (o, at) in all {
+            let what = format!("hwpx={hwpx} {at:?}");
+            let mut e = open(o);
+            let (own, from) = (chars_of(&e, &at), if o == zone { body(0, 0) } else { body(1, 0) });
+            let (rich, ..) = copy(&mut e, &from, &moved(&from, 2));
+            let end = apply(&mut e, &[paste(&at, &rich)], &what).caret.pos;
+            assert_ne!(chars_of(&e, &moved(&end, end.offset - 1)), own, "{what}");
+            let runs = |e: &DocEngine| para(e.core_for_test(), &end).char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect::<Vec<_>>();
+            let table = |e: &DocEngine| e.core_for_test().document().doc_info.char_shapes.len();
+            let (pasted, was) = (state(&e), (runs(&e), table(&e)));
+            let saved = save(&mut e);
+            for text in ["ㅎ", "하", "한"] {
+                e.compose(&end, text).expect("조합");
+                assert_eq!((chars_of(&e, &end), table(&e)), (own.clone(), was.1), "{what}: {text}");
+            }
+            // 확정하지 않고 지운다.
+            e.compose(&end, "").expect("지우기");
+            assert_eq!((state(&e), (runs(&e), table(&e))), (pasted.clone(), was.clone()), "{what}: 지운 뒤");
+            assert!(save(&mut e) == saved, "{what}: 지운 뒤 저장본");
+            // 조합하다가 되돌리면 붙인 것이 되돌아간다.
+            e.compose(&end, "가").expect("조합");
+            undo(&mut e);
+            assert!(save(&mut e) == o, "{what}: 되돌리기");
+            redo(&mut e);
+            e.compose(&end, "나").expect("조합");
+            apply(&mut e, &[insert(&end, "나")], &what);
+            assert_eq!(chars_of(&e, &end), own, "{what}: 확정한 글");
+            undo(&mut e);
+            assert_eq!(state(&e), pasted, "{what}");
+        }
+    }
+}
+
 // ---- 그릇마다 ----
 
 /// 칸, 안쪽 표의 칸, 머리말(표 칸도), 각주(칸 안의 것도), 글상자에 붙이고 거기서 복사한다.

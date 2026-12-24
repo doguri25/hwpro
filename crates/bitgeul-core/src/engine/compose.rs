@@ -6,6 +6,7 @@
 //! 약속: `apply`·`undo`·`redo`는 시작할 때 `clear_composition()`을 부른다(이미 연결됨).
 //! 임시 글은 되돌리기 기록·편집 지도에 넣지 않는다(`journal.touch`도 하지 않는다).
 
+use rhwp::model::paragraph::CharShapeRef;
 use rhwp::{DocumentCore, HwpError};
 
 use super::edit;
@@ -15,13 +16,14 @@ use super::marks;
 use super::note_make;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
-use super::DocEngine;
+use super::{brush, format, DocEngine};
 use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
 /// `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣은 것이다. `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
 /// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이다.
-#[derive(Debug, Clone, PartialEq)]
+/// `runs`는 서식까지 붙인 바로 뒤라 붙이는 자리의 모양을 입혔을 때, 넣기 전 문단의 글자 모양 구간이다.
+#[derive(Debug, Clone)]
 pub(crate) struct Composition {
     pub at: TextPos,
     pub len: u32,
@@ -29,7 +31,11 @@ pub(crate) struct Composition {
     pub after: Option<u32>,
     pub saved: Option<ParasSave>,
     pub row: Option<HostRow>,
+    pub runs: Option<Vec<CharShapeRef>>,
 }
+
+/// 임시 글을 넣기 전의 것(`Composition`의 `saved`와 `runs`).
+type Kept = (Option<ParasSave>, Option<Vec<CharShapeRef>>);
 
 type CellPath = Vec<(usize, usize, usize)>;
 
@@ -70,12 +76,16 @@ fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
     let (at, len) = (&old.at, old.len);
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
-        core.delete_text_native(s, p, o, len as usize).map(drop).map_err(rhwp_err("조합 지우기"))
+        core.delete_text_native(s, p, o, len as usize).map(drop).map_err(rhwp_err("조합 지우기"))?;
     } else {
         core.delete_text_in_cell_by_path(s, p, &cell_path(at), o, len as usize)
             .map(drop)
-            .map_err(rhwp_err("조합 칸 지우기"))
+            .map_err(rhwp_err("조합 칸 지우기"))?;
     }
+    if let Some(runs) = &old.runs {
+        brush::para_mut(core, at)?.char_shapes.clone_from(runs);
+    }
+    Ok(())
 }
 
 fn pos_after(at: &TextPos, len: u32) -> TextPos {
@@ -157,10 +167,10 @@ impl DocEngine {
         };
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
-            Ok(saved) => {
+            Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, row });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, row, runs });
                 }
                 Ok(true)
             }
@@ -181,10 +191,10 @@ impl DocEngine {
         }
     }
 
-    /// 새 임시 글을 넣는다. 머리말·꼬리말·각주면 넣기 전의 문단 목록을 돌려준다.
-    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, after: Option<u32>, text: &str) -> Result<Option<ParasSave>, EngineError> {
+    /// 새 임시 글을 넣는다. 돌려주는 것은 `Composition`의 `saved`와 `runs`.
+    fn insert_new(&mut self, cmd: &EditCmd, at: &TextPos, after: Option<u32>, text: &str) -> Result<Kept, EngineError> {
         if text.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
         edit::validate(&self.core, cmd)?;
         #[cfg(feature = "testkit")]
@@ -192,8 +202,14 @@ impl DocEngine {
             return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
         }
         let saved = zone_edit::is_in(&self.core, at).then(|| ParasSave::of(&self.core, at)).transpose()?;
+        let look = self.history.next_look(at).filter(|_| after.is_none()).and_then(|n| n.follow(&self.core, cmd));
+        let runs = look.as_ref().map(|_| format::paragraph(&self.core, at).map(|p| p.char_shapes.clone())).transpose()?;
         put(&mut self.core, at, after, text, self.journal.marked())?;
-        Ok(saved)
+        if let Some(Err(e)) = look.map(|look| brush::dress(&mut self.core, &look)) {
+            // 임시 글은 들어갔다: 모양만 앞 글자의 것으로 보인다.
+            eprintln!("빛글: 조합 글 모양 입히기 실패: {}", e.detail);
+        }
+        Ok((saved, runs))
     }
 
     /// 임시 글이 있으면 지운다(배치 하나, `after_change`). 지웠으면 true.

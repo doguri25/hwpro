@@ -95,11 +95,22 @@ fn plain(c: char) -> bool {
 }
 
 impl NextLook {
-    /// 붙인 바로 뒤에 글을 넣는 명령이면, 넣은 글에 입힐 모양 명령.
-    pub fn follow(&self, cmd: &EditCmd) -> Option<EditCmd> {
-        let EditCmd::InsertText { at, text } = cmd else { return None };
-        let end = TextPos { offset: at.offset + text.chars().count() as u32, ..at.clone() };
-        (*at == self.at && end != *at).then(|| format_chars(at.clone(), end, self.brush.clone()))
+    /// 붙인 바로 뒤에 글을 넣는 명령이면 넣은 글에, 문단을 나누는 명령이면 새로 생긴 빈 문단에 입힐 모양 명령. 원래 글이나 개체가 새 문단으로
+    /// 따라가면 그것의 모양을 지킨다.
+    pub fn follow(&self, core: &DocumentCore, cmd: &EditCmd) -> Option<EditCmd> {
+        let (start, end) = match cmd {
+            EditCmd::InsertText { at, text } if *at == self.at && !text.is_empty() => {
+                (at.clone(), TextPos { offset: at.offset + text.chars().count() as u32, ..at.clone() })
+            }
+            // 문단 맨 앞에서 쪽을 나누면 새 문단이 생기지 않는다.
+            EditCmd::SplitParagraph { at } | EditCmd::PageBreak { at, on: true } if *at == self.at && at.offset > 0 => {
+                let (_, tail) = around(core, at, None).ok()?;
+                let next = with_leaf(at, leaf(at) + 1, 0);
+                (!tail).then(|| (next.clone(), next))?
+            }
+            _ => return None,
+        };
+        Some(format_chars(start, end, self.brush.clone()))
     }
 }
 

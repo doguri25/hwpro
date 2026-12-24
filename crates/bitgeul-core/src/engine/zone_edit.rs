@@ -534,7 +534,7 @@ pub(crate) fn restyle(
     }
 }
 
-fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, job: &Job) -> Result<(), EngineError> {
+pub(super) fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, job: &Job) -> Result<(), EngineError> {
     let place = place_at(core, &t.pos).ok_or_else(EngineError::bad_position)?;
     let json = match job {
         Job::Json(json) => json,
