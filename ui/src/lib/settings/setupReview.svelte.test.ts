@@ -306,3 +306,46 @@ describe('두 번째 검토', () => {
     expect(onclose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('마지막 검토', () => {
+  test('보안 저장소를 읽지 못했으면 "다시 확인"으로 풀고 두 목록도 맞춘다', async () => {
+    const c = computer();
+    let refused = true;
+    c.api.secretStatus.mockImplementation(async (...args: unknown[]) => {
+      if (args[1] === true) refused = false;
+      return refused ? { saved: false, available: false } : { saved: true, available: true };
+    });
+    c.api.wipePlan.mockImplementation(async () => plan(refused ? 0 : 1, 1));
+    const key = put(KeySection, { backend: c.backend });
+    const storage = put(StorageSection, { backend: c.backend });
+    await settle();
+    expect(kinds(storage, 'storage-items')).not.toContain('keys');
+    expect(key.querySelector('input')!.disabled).toBe(true);
+    await click(q(key, 'key-retry'));
+    expect(c.api.secretStatus.mock.calls.at(-1)).toEqual(['anthropic', true]);
+    expect(key.querySelector('input')!.disabled).toBe(false);
+    expect(q(key, 'key-retry')).toBeNull();
+    expect(document.activeElement).toBe(key.querySelector('input'));
+    expect(kinds(storage, 'storage-items')).toContain('keys');
+  });
+
+  test('겹쳐 센 답이 뒤바뀌어도 "세지 못했습니다"가 뜨지 않고 확인 줄이 남는다', async () => {
+    for (const confirming of [false, true]) {
+      const c = computer();
+      let release!: (p: WipePlan) => void;
+      c.api.wipePlan.mockImplementationOnce(() => new Promise<WipePlan>((r) => (release = r)));
+      const wipe = put(WipeSection, { backend: c.backend });
+      await settle();
+      dataChanged();
+      await settle();
+      if (confirming) {
+        q(wipe, 'wipe-start')!.click();
+        await settle();
+      }
+      release(plan(1, 1));
+      await settle();
+      expect(q(wipe, 'wipe-note'), String(confirming)).toBeNull();
+      expect(q(wipe, confirming ? 'wipe-confirm' : 'wipe-start'), String(confirming)).not.toBeNull();
+    }
+  });
+});

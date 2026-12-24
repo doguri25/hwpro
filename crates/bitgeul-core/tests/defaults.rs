@@ -601,6 +601,64 @@ fn taking_it_out_in_settings_answers_the_question() {
     assert_eq!(call(&t, "defaults_status").unwrap()["ask"], false);
 }
 
+/// 파일 관리자의 답(`gio`가 있으면 모형과 같은지 본다).
+#[cfg(target_os = "linux")]
+fn gio_opens(mime: &str) -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/gio").args(["mime", mime]).env("LC_ALL", "C.UTF-8").output().ok()?;
+    let first = String::from_utf8_lossy(&out.stdout).lines().next()?.to_owned();
+    Some(first.rsplit(' ').next()?.to_owned())
+}
+
+/// 마지막 검토 2번: 사용자 목록 밖에 정해 둔 앱은 켰다가 빼면 그대로 돌아온다. 켠 적 없으면 우리로 열린다고 하지 않는다.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_default_set_outside_the_persons_list_is_left_alone() {
+    in_temp_home("a_default_set_outside_the_persons_list_is_left_alone", |home| {
+        std::env::set_var("XDG_CURRENT_DESKTOP", "GNOME");
+        std::fs::write(home.join("data/applications/mimeinfo.cache"), "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;office.desktop;roller.desktop;\n").unwrap();
+        let mine = home.join("config/mimeapps.list");
+        for place in ["etc/mimeapps.list", "data/applications/mimeapps.list", "share/applications/defaults.list", "config/gnome-mimeapps.list"] {
+            let theirs = home.join(place);
+            std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+            let text = "[Default Applications]\napplication/x-hwp=roller.desktop\n";
+            std::fs::write(&theirs, text).unwrap();
+            let t = real(home);
+            assert_eq!(call(&t, "defaults_status").unwrap()["opens"], json!([]), "{place}");
+            assert_eq!(gio_opens("application/x-hwp").unwrap_or("roller.desktop".into()), "roller.desktop", "{place}");
+            // 사용자 목록이 앞서지 않는 자리(데스크톱 목록)는 켤 수 없어 건너뛴다.
+            if place != "config/gnome-mimeapps.list" {
+                call(&t, "defaults_set").unwrap();
+                assert_eq!(call(&t, "defaults_unset").unwrap()["manual"], json!([]), "{place}");
+                // `xdg-mime`은 옛 `defaults.list`를 읽지 않는다: 파일 관리자의 답으로 본다.
+                if place.ends_with("defaults.list") {
+                    assert_eq!(gio_opens("application/x-hwp").unwrap_or("roller.desktop".into()), "roller.desktop", "{place}");
+                } else {
+                    assert_eq!(opens("application/x-hwp"), "roller.desktop", "{place}");
+                }
+                assert_eq!(list_text(home), None, "{place}");
+            } else {
+                call(&t, "defaults_unset").unwrap();
+                assert!(!mine.exists(), "{place}");
+            }
+            std::fs::remove_file(&theirs).unwrap();
+        }
+    });
+}
+
+/// 마지막 검토 3번: "지금 빛글로 열린다"는 말은 파일 관리자의 답만 따른다. 빼기 단추는 남는다.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_opens_is_what_the_file_manager_opens() {
+    in_temp_home("what_opens_is_what_the_file_manager_opens", |home| {
+        std::fs::write(home.join("data/applications/mimeinfo.cache"), "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;office.desktop;\n").unwrap();
+        std::fs::write(home.join("config/mimeapps.list"), "[Added Associations]\napplication/x-hwp=office.desktop;\n").unwrap();
+        let t = real(home);
+        assert_eq!(call(&t, "defaults_status").unwrap(), told(true, false, true, true, NONE, NONE));
+        call(&t, "defaults_unset").unwrap();
+        assert_eq!(opens("application/x-hwp"), "office.desktop");
+    });
+}
+
 /// 진짜 `xdg-mime`으로 넣고 묻고 뺀다.
 #[cfg(target_os = "linux")]
 #[test]

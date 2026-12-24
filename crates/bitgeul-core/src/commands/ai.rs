@@ -4,7 +4,7 @@
 //! 자기 이름이 아니면 `None`을 돌려준다 — 그러면 `UNKNOWN_COMMAND`가 된다.
 //!
 //! 키 보관(D1):
-//! - `secret_status { provider }` → `{ saved, available }`. 값·길이·앞뒤 글자는 주지 않는다.
+//! - `secret_status { provider, retry? }` → `{ saved, available }`. 값·길이·앞뒤 글자는 주지 않는다.
 //!   저장소에 닿지 못하면 오류가 아니라 `{ saved: false, available: false }`.
 //! - `secret_set { provider, key }` → `{ saved: true }`. 키는 앞뒤 공백을 지운 뒤 1~512자, 제어 문자(줄바꿈 포함)가 없어야 한다.
 //!   거절은 `BAD_ARGS`이고 넣은 글을 되비추지 않는다. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
@@ -59,7 +59,15 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
     })
 }
 
-/// `secret_status`·`secret_delete`의 인자. 값이 없으니 `Debug`를 붙여도 된다.
+/// `secret_status`의 인자. `retry`: 읽지 못한 답을 버리고 다시 읽는다("다시 확인" 단추).
+#[derive(Debug, Deserialize)]
+struct StatusArgs {
+    provider: String,
+    #[serde(default)]
+    retry: bool,
+}
+
+/// `secret_delete`의 인자. 값이 없으니 `Debug`를 붙여도 된다.
 #[derive(Debug, Deserialize)]
 struct ProviderArgs {
     provider: String,
@@ -103,13 +111,16 @@ fn provider_key(provider: &str) -> Result<SecretKey, CmdError> {
 }
 
 fn secret_status(core: &Core, args: Value) -> Result<Value, CmdError> {
-    let a: ProviderArgs = super::parse(args)?;
+    let a: StatusArgs = super::parse(args)?;
     let k = provider_key(&a.provider)?;
     let store = &core.config().secret;
     // "있는가"만 본다(읽은 값은 곧바로 버려진다: `Secret`이 버릴 때 덮는다). 한 번 읽은 답을 다시 쓴다.
     let status = if !store.available() {
         Status { saved: false, available: false }
     } else {
+        if a.retry {
+            core.config().key_presence.retry();
+        }
         match core.config().key_presence.saved(store.as_ref(), k) {
             Ok(saved) => Status { saved, available: true },
             Err(_) => Status { saved: false, available: false },
@@ -165,7 +176,7 @@ struct SuggestArgs {
 /// 쓸 제공자: 설정에 꽂힌 것(시험·개발 서버의 가짜), 없으면 실제 Claude 제공자(키는 요청 때 저장소에서 읽는다).
 fn provider(core: &Core) -> Arc<dyn AiProvider> {
     let cfg = core.config();
-    cfg.ai.clone().unwrap_or_else(|| Arc::new(ClaudeProvider::new(cfg.secret.clone())))
+    cfg.ai.clone().unwrap_or_else(|| Arc::new(ClaudeProvider::new(cfg.secret.clone()).remembering(cfg.key_presence.clone())))
 }
 
 fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {

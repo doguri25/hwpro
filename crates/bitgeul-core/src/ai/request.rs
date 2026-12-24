@@ -31,7 +31,7 @@ use anthropic::types::beta::messages::{
 use super::{pipeline, summary, validate, AiProvider, Prompt, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
-use crate::secret::{SecretKey, SecretStore};
+use crate::secret::{KeyPresence, SecretKey, SecretStore};
 
 /// 기본 모델(기술문서 "요청 설정").
 pub const MODEL: &str = "claude-opus-5-5";
@@ -53,6 +53,8 @@ pub struct ClaudeProvider {
     timeout: Duration,
     summary_timeout: Duration,
     max_bytes: u64,
+    /// 키를 읽었으면 "있는가"의 답을 고친다(설정 화면이 같은 것을 본다).
+    presence: Option<Arc<KeyPresence>>,
 }
 
 /// 요청마다 다른 것: 답의 틀, 생각 깊이, 시간 제한. 나머지(모델·대체 규칙·답 길이·네트워크 길)는 모든 요청이 같다.
@@ -79,6 +81,7 @@ impl ClaudeProvider {
     pub fn new(secret: Arc<dyn SecretStore>) -> Self {
         ClaudeProvider {
             secret,
+            presence: None,
             net: NetPolicy::app(),
             base_url: BASE_URL.to_owned(),
             timeout: SUGGEST_TIMEOUT,
@@ -116,12 +119,22 @@ impl ClaudeProvider {
         self
     }
 
+    pub fn remembering(mut self, presence: Arc<KeyPresence>) -> Self {
+        self.presence = Some(presence);
+        self
+    }
+
     fn ask(&self, prompt: &Prompt, shape: Shape) -> Result<String, ErrorCode> {
         let url = format!("{}/v1/messages", self.base_url);
         // 1. 주소 검사(연결 전).
         self.net.check(&url).map_err(|_| ErrorCode::Forbidden)?;
         // 2. 키(연결 전). 없거나 비었으면 보내지 않는다.
-        let key = self.secret.get(SecretKey::Anthropic)?.ok_or(ErrorCode::AiNoKey)?;
+        let read = self.secret.get(SecretKey::Anthropic);
+        // 읽은 것만 적는다(이 읽기가 실패해도 앞서 읽은 답은 덮지 않는다).
+        if let (Some(presence), Ok(key)) = (&self.presence, &read) {
+            presence.learn(SecretKey::Anthropic, key.is_some());
+        }
+        let key = read?.ok_or(ErrorCode::AiNoKey)?;
         if key.expose().trim().is_empty() {
             return Err(ErrorCode::AiNoKey);
         }

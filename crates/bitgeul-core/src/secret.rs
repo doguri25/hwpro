@@ -82,7 +82,8 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// "키가 있는가"를 한 번 읽은 답(실패 포함). 읽을 때마다 운영체제가 암호를 물을 수 있어, 화면이 보이는 데에는 이 답을 쓴다.
-/// 값은 담지 않는다. 키를 저장하거나 지운 쪽이 [`KeyPresence::forget`]을 부른다.
+/// 값은 담지 않는다. 키를 저장하거나 지운 쪽이 [`KeyPresence::forget`]을, 사람이 "다시 확인"을 누르면 [`KeyPresence::retry`]를,
+/// 다른 일로 키를 읽은 쪽이 [`KeyPresence::learn`]을 부른다.
 #[derive(Default)]
 pub struct KeyPresence(Mutex<HashMap<SecretKey, Result<bool, ErrorCode>>>);
 
@@ -91,6 +92,16 @@ impl KeyPresence {
     pub fn saved(&self, store: &dyn SecretStore, k: SecretKey) -> Result<bool, ErrorCode> {
         let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
         *seen.entry(k).or_insert_with(|| store.get(k).map(|v| v.is_some()))
+    }
+
+    /// 읽지 못한 답만 버린다(읽은 답은 그대로라 암호를 다시 묻지 않는다).
+    pub fn retry(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, seen| seen.is_ok());
+    }
+
+    /// 방금 읽어 안 것.
+    pub fn learn(&self, k: SecretKey, saved: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(k, Ok(saved));
     }
 
     /// 다음 물음에서 다시 읽는다.

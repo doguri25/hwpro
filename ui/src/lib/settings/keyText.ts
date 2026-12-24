@@ -22,6 +22,7 @@ export const KEY_TEXT = {
   saveFailed: '키를 저장하지 못했습니다.',
   deleteFailed: '키를 지우지 못했습니다.',
   statusFailed: '키 상태를 확인하지 못했습니다.',
+  retry: '다시 확인',
 } as const;
 
 /** 첫 출시가 받는 제공자 하나. */

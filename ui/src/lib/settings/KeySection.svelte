@@ -3,7 +3,7 @@
   // 키 글은 이 컴포넌트의 칸 값에만 잠깐 있다: 저장을 누르면(Enter) 곧바로 칸을 비우고 핵심부로 넘긴다.
   // 전역 상태·localStorage·콘솔·알림·오류 글에 넣지 않는다. 저장된 뒤에는 "저장됨"과 가린 점(늘 같은 수)만 보인다.
   // 보안 저장소를 쓸 수 없으면 칸을 막고 한 줄로 알린다.
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { backend as appBackend, BackendError, type AppBackend, type SecretStatus } from '../backend';
   import { KEY_MASK, KEY_PROVIDER, KEY_TEXT } from './keyText';
   import { dataChanged, wipedVersion } from './dataChanged.svelte';
@@ -15,6 +15,7 @@
   let value = $state('');
   let busy = $state(false);
   let note = $state('');
+  let input = $state<HTMLInputElement>();
 
   const disabled = $derived(busy || status === null || !status.available);
 
@@ -34,6 +35,24 @@
       status = { saved: false, available: false };
       note = KEY_TEXT.statusFailed;
     }
+  }
+
+  /** 암호 물음을 취소한 뒤처럼 읽지 못한 것을 다시 읽는다. 누를 때만 읽어, 설정을 여는 것으로는 다시 묻지 않는다. */
+  async function retry(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    note = '';
+    try {
+      status = await backend.secretStatus(KEY_PROVIDER, true);
+    } catch {
+      note = KEY_TEXT.statusFailed;
+    } finally {
+      busy = false;
+    }
+    if (!status?.available) return;
+    dataChanged();
+    await tick();
+    input?.focus();
   }
 
   async function save(): Promise<void> {
@@ -99,7 +118,10 @@
   {#if status === null}
     <p class="line sub">{KEY_TEXT.loading}</p>
   {:else if !status.available}
-    <p class="line warn" data-testid="key-unavailable">{KEY_TEXT.unavailable}</p>
+    <div class="line saved">
+      <span class="warn" data-testid="key-unavailable">{KEY_TEXT.unavailable}</span>
+      <button class="ghost" data-testid="key-retry" onclick={() => void retry()} disabled={busy}>{KEY_TEXT.retry}</button>
+    </div>
   {:else if status.saved}
     <div class="line saved">
       <span data-testid="key-saved">{KEY_TEXT.saved} <span class="mask" aria-hidden="true">{KEY_MASK}</span></span>
@@ -111,6 +133,7 @@
 
   <div class="row">
     <input
+      bind:this={input}
       type="password"
       autocomplete="off"
       autocapitalize="off"

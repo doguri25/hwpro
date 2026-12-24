@@ -62,8 +62,11 @@
     if (dataVersion() !== first) untrack(() => void recount());
   });
 
-  async function load(): Promise<void> {
-    if (await counts.load()) {
+  /** 세고 단계를 맞춘다. `from` 단계에서 벗어났으면(그 사이 다른 셈이 풀었으면) 아무것도 바꾸지 않는다. */
+  async function load(from: Phase = phase): Promise<void> {
+    const ok = await counts.load();
+    if (phase !== from) return;
+    if (ok) {
       phase = 'ready';
     } else {
       phase = 'error';
@@ -185,6 +188,7 @@
   {:else if phase === 'confirm'}
     <div class="confirm" role="alertdialog" aria-label={WIPE_TEXT.confirm} data-testid="wipe-confirm">
       <p class="line strong warn">{WIPE_TEXT.confirm}</p>
+      <p class="line">{WIPE_TEXT.confirmDocs}</p>
       <div class="row">
         <button class="danger" onclick={() => void wipe()}>{WIPE_TEXT.doWipe} <span class="keycap">Enter</span></button>
         <button class="ghost" onclick={cancel}>{WIPE_TEXT.cancel} <span class="keycap">Esc</span></button>

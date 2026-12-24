@@ -80,6 +80,13 @@ export class Notes {
     this.show({ text, ms });
   }
 
+  /** 앱의 답(`say`)이 더는 사실이 아니게 됐다: 아직 그 글이 떠 있으면 거둔다. */
+  unsay(text: string): void {
+    if (!this.now || this.now.docId !== undefined || this.now.text !== text) return;
+    this.clear();
+    this.next();
+  }
+
   /** 방금 한 일의 답(단추 달림). 그 문서만의 답인데 다른 탭으로 옮겨 갔으면 돌아올 때까지 기다린다. */
   answer(n: Note): void {
     if (n.docId !== undefined && !this.host.open(n.docId)) return;

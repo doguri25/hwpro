@@ -573,11 +573,16 @@ fn nothing_with_a_path_is_written_after_wipe() {
 struct Counting {
     inner: MemoryStore,
     reads: std::sync::atomic::AtomicU32,
+    /// 다음 읽기 한 번은 실패한다(암호 창을 취소한 것처럼).
+    refuse_once: std::sync::atomic::AtomicBool,
 }
 
 impl SecretStore for Counting {
     fn get(&self, k: SecretKey) -> Result<Option<Secret>, ErrorCode> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.refuse_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(ErrorCode::KeyStoreUnavailable);
+        }
         self.inner.get(k)
     }
     fn set(&self, k: SecretKey, v: &str) -> Result<(), ErrorCode> {
@@ -623,4 +628,50 @@ fn the_secure_store_is_read_once_until_the_key_changes() {
     call("wipe_run", json!({}));
     assert!(!look());
     assert_eq!(reads(), 5);
+}
+
+fn refusing_core(tmp: &TempDir) -> (Arc<Counting>, Core) {
+    let store = Arc::new(Counting::default());
+    store.refuse_once.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut cfg = CoreConfig::new(tmp.path().join("app").join("data"));
+    cfg.temp_roots = Vec::new();
+    cfg.secret = store.clone();
+    (store, Core::with_config(cfg))
+}
+
+/// 마지막 검토 1번: 취소한 것은 저절로 다시 묻지 않고, "다시 확인"(`retry`)만 다시 읽는다.
+#[test]
+fn a_refused_read_is_tried_again_only_when_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, core) = refusing_core(&tmp);
+    store.inner.set(SecretKey::Anthropic, FAKE).unwrap();
+    let reads = || store.reads.load(std::sync::atomic::Ordering::SeqCst);
+    let status = |retry: bool| dispatch(&core, "secret_status", json!({ "provider": "anthropic", "retry": retry })).unwrap();
+    let keys = || item(&dispatch(&core, "wipe_plan", json!({})).unwrap(), "keys").0;
+
+    assert_eq!(status(false), json!({ "saved": false, "available": false }));
+    assert_eq!(keys(), 0);
+    assert_eq!(status(false), json!({ "saved": false, "available": false }));
+    assert_eq!(reads(), 1);
+    assert_eq!(status(true), json!({ "saved": true, "available": true }));
+    assert_eq!(keys(), 1);
+    assert_eq!(status(true), json!({ "saved": true, "available": true }));
+    assert_eq!(reads(), 2, "읽은 답은 다시 확인해도 그대로 쓴다");
+}
+
+/// AI 요청이 키를 읽었으면 그 답으로 기억을 고친다.
+#[test]
+fn an_ai_request_that_reads_the_key_corrects_the_memory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, core) = refusing_core(&tmp);
+    let status = || dispatch(&core, "secret_status", json!({ "provider": "anthropic" })).unwrap();
+    assert_eq!(status()["available"], false);
+    let path = tmp.path().join("docs").join("a.hwpx");
+    write(&path, &hwpx_fixture(2));
+    let id = core.docs.open_path(&path).doc_id;
+    core.docs.wait_settled(&id, LONG).unwrap();
+    let asked = dispatch(&core, "ai_suggest", json!({ "docId": id, "from": pos(0, 0), "to": pos(0, 1), "prompt": "고쳐" }));
+    assert_eq!(asked.map_err(|e| e.code), Err(ErrorCode::AiNoKey));
+    assert_eq!(status(), json!({ "saved": false, "available": true }));
+    assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

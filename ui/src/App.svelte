@@ -19,7 +19,9 @@
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
-  import { dataChanged } from './lib/settings/dataChanged.svelte';
+  import { dataChanged, wipedVersion } from './lib/settings/dataChanged.svelte';
+  import { defaultsSession } from './lib/defaults/defaultsSession.svelte';
+  import { DEFAULTS_TEXT } from './lib/defaults/defaultsText';
   import { fmtClock, REC_TEXT } from './lib/rec/recText';
   import { insertLines, type ParaLine } from './lib/rec/insertLines';
   import { CheckSession } from './lib/check/checkSession.svelte';
@@ -859,6 +861,25 @@
   // 첫 화면이 보일 때마다 최근 문서를 읽는다(문서를 열고 닫으면 달라진다).
   $effect(() => {
     if (started && !tab) untrack(() => void recent.load());
+  });
+  // 모두 제거가 답한 뒤(앱이 남아 있을 수 있다): 핵심부가 닫은 문서의 탭을 치우고, 지웠을 수 있는 목록을 다시 읽는다.
+  async function afterWipe(): Promise<void> {
+    await store.dropClosed();
+    void recent.load();
+    void recordings.load(null);
+    const left = await backend.recList().catch(() => null);
+    if (!left) return;
+    const gone = (recId: string | null | undefined) => !!recId && !left.some((r) => r.recId === recId);
+    if (rec.state === 'done' && gone(rec.info?.recId)) rec.close();
+    if (gone(summary.recId)) summary.close();
+  }
+  const wipesBefore = untrack(wipedVersion);
+  $effect(() => {
+    if (wipedVersion() !== wipesBefore) untrack(() => void afterWipe());
+  });
+  // 기본 앱에서 뺐으면 "이제 …로 엽니다"는 옛말이다.
+  $effect(() => {
+    if (defaultsSession.status?.isDefault === false) untrack(() => notes.unsay(DEFAULTS_TEXT.done));
   });
   // 첫 바퀴 E3a 녹음: 세션 하나(녹음은 한 번에 하나). 패널은 FeatureLayer가 그린다.
   const rec = new RecSession(backend, (text, ms) => say(text, ms), { model: voiceModel });

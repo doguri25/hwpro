@@ -660,6 +660,18 @@ export class DocsStore {
     this.activeId = this.tabs[(((i < 0 ? 0 : i + d) % n) + n) % n].docId;
   }
 
+  /** 핵심부가 화면 모르게 닫은 문서(모두 제거)의 탭을 치운다. 묻지 못하면 그대로 둔다. */
+  dropClosed = async (): Promise<void> => {
+    const had = this.tabs.map((t) => t.docId);
+    let open: Set<DocId>;
+    try {
+      open = new Set((await this.backend.docList()).map((d) => d.docId));
+    } catch {
+      return;
+    }
+    for (const id of had) if (!open.has(id)) this.removeTab(id);
+  };
+
   private removeTab(docId: DocId) {
     const i = this.tabs.findIndex((t) => t.docId === docId);
     if (i < 0) return;

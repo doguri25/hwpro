@@ -55,6 +55,10 @@ pub trait DefaultApps: Send + Sync {
     fn usable(&self) -> bool;
     /// 지금 우리로 열리는가.
     fn is_ours(&self, kind: DocKind) -> Result<bool, ErrorCode>;
+    /// 지금 두 번 누르면 우리가 열리는가(화면의 말). [`DefaultApps::is_ours`]는 빼기가 넘겨야 하는 것까지 보아 더 넓을 수 있다.
+    fn opens_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
+        self.is_ours(kind)
+    }
     /// 사람이 정해(우리가 적었거나 골라서) 우리 것인가. 등록 순서 때문에 우리로 떨어지는 것은 아니다.
     fn is_chosen(&self, kind: DocKind) -> Result<bool, ErrorCode> {
         self.is_ours(kind)
@@ -118,18 +122,21 @@ fn keep_records(dir: &Path, records: Map<String, Value>) -> Result<(), ErrorCode
 /// 지금 상태. 아무것도 바꾸지 않는다.
 pub fn status(cfg: &CoreConfig) -> DefaultsStatus {
     let Some(apps) = usable(cfg) else { return DefaultsStatus::default() };
-    let (mut chosen, mut opens) = (true, Vec::new());
+    let (mut chosen, mut ours_any, mut opens) = (true, false, Vec::new());
     for kind in DocKind::ALL {
-        let (Ok(ours), Ok(picked)) = (apps.is_ours(kind), apps.is_chosen(kind)) else { return DefaultsStatus::default() };
+        let (Ok(ours), Ok(picked), Ok(shown)) = (apps.is_ours(kind), apps.is_chosen(kind), apps.opens_ours(kind)) else {
+            return DefaultsStatus::default();
+        };
         chosen &= picked;
-        if ours {
+        ours_any |= ours;
+        if shown {
             opens.push(kind.ext());
         }
     }
     DefaultsStatus {
         supported: true,
         is_default: chosen,
-        can_undo: !opens.is_empty() || !records(&cfg.data_dir).is_empty(),
+        can_undo: ours_any || !records(&cfg.data_dir).is_empty(),
         ask: !chosen && !asked_already(&cfg.data_dir),
         opens,
         manual: Vec::new(),
@@ -237,17 +244,24 @@ pub struct XdgDefaults {
     config_home: PathBuf,
     data_home: PathBuf,
     data_dirs: Vec<PathBuf>,
+    config_dirs: Vec<PathBuf>,
+    /// `XDG_CURRENT_DESKTOP`의 이름들(소문자): 그 이름이 붙은 목록이 앞선다.
+    desktops: Vec<String>,
     usable: bool,
 }
 
 impl XdgDefaults {
     /// `config_home`·`data_home`은 `XDG_CONFIG_HOME`·`XDG_DATA_HOME`(없으면 `~/.config`·`~/.local/share`).
     pub fn new(runner: Arc<dyn CmdRunner>, config_home: PathBuf, data_home: PathBuf, usable: bool) -> Self {
-        let data_dirs = std::env::var_os("XDG_DATA_DIRS")
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-        let data_dirs = std::env::split_paths(&data_dirs).filter(|p| p.is_absolute()).collect();
-        XdgDefaults { runner, config_home, data_home, data_dirs, usable }
+        let dirs = |var: &str, unset: &str| {
+            let list = std::env::var_os(var).filter(|v| !v.is_empty()).unwrap_or_else(|| unset.into());
+            std::env::split_paths(&list).filter(|p| p.is_absolute()).collect::<Vec<_>>()
+        };
+        let data_dirs = dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+        let config_dirs = dirs("XDG_CONFIG_DIRS", "/etc/xdg");
+        let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let desktops = desktops.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(str::to_ascii_lowercase).collect();
+        XdgDefaults { runner, config_home, data_home, data_dirs, config_dirs, desktops, usable }
     }
 
     /// 지금 환경의 자리로. deb로 깐 앱(`/usr/bin`의 실행 파일과 프로그램 항목)만 기본 앱으로 삼는다. 홈 폴더를 모르면 `None`.
@@ -327,14 +341,32 @@ impl XdgDefaults {
         self.associated(mime, list).find(|app| app != DESKTOP_ID)
     }
 
-    /// 파일 관리자(GIO)가 우리를 여는가: 사용자 목록의 정한 앱 가운데 깔린 첫 것, 없으면 [`Self::associated`]의 첫 것.
+    /// 정한 앱이 적힐 수 있는 목록들, 파일 관리자가 보는 차례: 설정 폴더들, 그다음 자료 폴더들(옛 `defaults.list`까지).
+    fn default_lists(&self) -> Vec<PathBuf> {
+        let mut lists = Vec::new();
+        let settings = std::iter::once(&self.config_home).chain(&self.config_dirs).map(|d| (d.clone(), false));
+        for (dir, old) in settings.chain(self.app_dirs().map(|d| (d, true))) {
+            lists.extend(self.desktops.iter().map(|d| dir.join(format!("{d}-{LIST}"))));
+            lists.push(dir.join(LIST));
+            if old {
+                lists.push(dir.join("defaults.list"));
+            }
+        }
+        lists
+    }
+
+    /// 정한 앱([`Self::default_lists`]) 가운데 파일 관리자가 보는 것: 깔린 첫 앱. 정한 것이 없으면 `None`.
+    fn listed_default(&self, mime: &str) -> Option<String> {
+        self.default_lists()
+            .iter()
+            .find_map(|path| section_entries(&fsio::read_plain(path).ok()?, DEFAULTS, mime).into_iter().find(|app| self.installed(app)))
+    }
+
+    /// 파일 관리자(GIO)가 우리를 여는가: 정한 앱([`Self::default_lists`]) 가운데 깔린 첫 것, 없으면 [`Self::associated`]의 첫 것.
     /// `xdg-mime`은 더한 연결을 보지 않고 정한 줄의 첫 앱만 보아 답이 다를 수 있다.
     fn file_manager_opens_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
         let list = Self::read(&self.config_home.join(LIST))?.unwrap_or_default();
-        let first = section_entries(&list, DEFAULTS, kind.mime())
-            .into_iter()
-            .find(|app| self.installed(app))
-            .or_else(|| self.associated(kind.mime(), &list).next());
+        let first = self.listed_default(kind.mime()).or_else(|| self.associated(kind.mime(), &list).next());
         Ok(first.as_deref() == Some(DESKTOP_ID))
     }
 
@@ -484,6 +516,10 @@ impl DefaultApps for XdgDefaults {
         self.usable
     }
 
+    fn opens_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
+        self.file_manager_opens_ours(kind)
+    }
+
     /// `xdg-mime`이나 파일 관리자 가운데 하나라도 우리를 열면 우리로 열리는 것이다(빼기는 둘 다 넘긴다).
     fn is_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
         Ok(self.xdg_mime_says_ours(kind)? || self.file_manager_opens_ours(kind)?)
@@ -571,6 +607,10 @@ impl DefaultApps for XdgDefaults {
             .map(<[u8]>::trim_ascii)
             .filter(|e| !e.is_empty())
             .collect();
+        // 사용자 목록에 줄이 없는데 파일 관리자가 다른 목록이 정한 남의 앱을 연다(`xdg-mime`만 우리를 답한다): 적지 않는다.
+        if former.is_empty() && self.listed_default(kind.mime()).is_some_and(|app| app != DESKTOP_ID) {
+            return Ok(true);
+        }
         let usable = |e: &&[u8]| !is_ours_entry(e) && std::str::from_utf8(e).is_ok_and(|a| self.installed(a));
         // 줄의 첫 앱이 깔려 있으면 사람이 정한 것이 듣고 있다(우리를 여는 것은 더 앞서는 다른 목록이다). 손대지 않는다.
         if former.first().is_some_and(usable) {

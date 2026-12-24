@@ -7,6 +7,8 @@ class PlanState {
   plan = $state.raw<WipePlan | null>(null);
   private turn = 0;
   private running: { version: number; answer: Promise<boolean> } | null = null;
+  /** 마지막으로 끝난 가장 새 셈이 읽혔는가. */
+  private last = false;
 
   constructor(private backend: AppBackend) {}
 
@@ -16,10 +18,11 @@ class PlanState {
     if (this.running?.version === version) return this.running.answer;
     const mine = ++this.turn;
     const done = (plan: WipePlan | null): boolean | Promise<boolean> => {
-      if (mine !== this.turn) return this.running?.answer ?? false;
+      // 옛 답은 버리고 새 물음의 것을 따른다(이미 끝났으면 그 결과).
+      if (mine !== this.turn) return this.running?.answer ?? this.last;
       this.running = null;
       if (plan) this.plan = plan;
-      return plan !== null;
+      return (this.last = plan !== null);
     };
     const answer = this.backend.wipePlan().then(done, () => done(null));
     this.running = { version, answer };

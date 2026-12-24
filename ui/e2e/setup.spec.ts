@@ -71,6 +71,7 @@ test('asks once, quietly, whether to open hwp with this app; settings turns it o
   await expect(section.getByRole('button', { name: '기본 앱으로 쓰기' })).toBeVisible();
   await expect(section.getByTestId('defaults-state')).toHaveText('hwp와 hwpx를 늘 빛글로 열도록 정해 두지 않았습니다. 지금은 hwpx가 빛글로 열립니다.');
   await expect(section.getByTestId('defaults-note')).toContainText('hwpx는 빛글 대신 열 앱을 정하지 못해');
+  await expect(page.getByText('이제 hwp와 hwpx를 빛글로 엽니다.')).toHaveCount(0);
   await shot(page, `default-settings-left-${theme}`);
   expect(asked.filter((n) => n === 'defaults_asked')).toHaveLength(1);
   expect(foreignRequests(guard.requests())).toEqual([]);

@@ -85,3 +85,53 @@ test('설정을 연 채 막던 문서를 닫으면 "모두 제거"가 풀린다'
   expect(q('[data-testid="wipe-blocked"]')).toBeNull();
   expect(q<HTMLButtonElement>('[data-testid="wipe-start"]')!.disabled).toBe(false);
 });
+
+async function command(text: string) {
+  const bar = q<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+  bar.focus();
+  bar.value = text;
+  bar.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await settle();
+}
+
+test('설정에서 빼면 앞서 켤 때의 알림을 거둔다', { timeout: 30_000 }, async () => {
+  const { defaultsSession } = await import('./defaults/defaultsSession.svelte');
+  const { DEFAULTS_TEXT: T } = await import('./defaults/defaultsText');
+  h.fake.defaults = { supported: true, isDefault: false, canUndo: false, ask: true, opens: [], manual: [] };
+  defaultsSession.status = null;
+  defaultsSession.answered = false;
+  h.fake.addEditable('보고.hwpx', ['글']);
+  await start();
+  await vi.waitFor(() => expect(q('[data-testid="default-pill"]')).not.toBeNull(), { timeout: 10_000, interval: 100 });
+  q('[data-testid="default-yes"]')!.click();
+  await settle();
+  await command('/설정');
+  expect(document.body.textContent).toContain(T.done);
+  q('[data-testid="default-unset"]')!.click();
+  await settle();
+  expect(document.body.textContent).not.toContain(T.done);
+});
+
+test('모두 제거 뒤 앱이 남으면 닫힌 문서의 탭을 치우고 목록을 다시 읽는다', { timeout: 30_000 }, async () => {
+  const { WIPE_TEXT } = await import('./settings/wipeText');
+  h.fake.addEditable('보고.hwpx', ['글']);
+  h.fake.wipeRun = async () => {
+    for (const d of await h.fake.docList()) await h.fake.docClose(d.docId);
+    return { removedBytes: 1, keysRemoved: false, leftover: 0 };
+  };
+  await start();
+  await command('/모두제거');
+  q<HTMLButtonElement>('[data-testid="wipe-start"]')!.click();
+  await settle();
+  expect(q('[data-testid="wipe-confirm"]')!.textContent).toContain(WIPE_TEXT.confirmDocs);
+  const before = h.fake.calls.length;
+  [...document.querySelectorAll<HTMLButtonElement>('[data-testid="wipe-confirm"] button')].find((b) => b.textContent!.includes('Enter'))!.click();
+  await settle();
+  expect(document.querySelectorAll('[role="tab"]')).toHaveLength(0);
+  expect(q('button.open')).not.toBeNull();
+  const after = h.fake.calls.slice(before).map((c) => c.name);
+  expect(after).toEqual(expect.arrayContaining(['recent_list', 'rec_list']));
+  expect(q('[data-testid="settings-island"]')!.contains(document.activeElement)).toBe(true);
+});

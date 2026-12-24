@@ -90,8 +90,8 @@ export interface AppBackend extends Backend {
   printList(): Promise<Printers>;
   /** 고른 프린터로 보낸다(`doc_print`). */
   docPrint(docId: DocId, printer: string, opts: PrintOptions): Promise<PrintSent>;
-  /** 키가 저장돼 있는지와 보안 저장소를 쓸 수 있는지(`secret_status`). 값·길이는 오지 않는다. */
-  secretStatus(provider: SecretProvider): Promise<SecretStatus>;
+  /** 키가 저장돼 있는지와 보안 저장소를 쓸 수 있는지(`secret_status`). 값·길이는 오지 않는다. `retry`면 읽지 못한 답을 다시 읽는다. */
+  secretStatus(provider: SecretProvider, retry?: boolean): Promise<SecretStatus>;
   /** 키를 보안 저장소에 넣는다(`secret_set`). 실패해도 오류에 키가 실리지 않는다. */
   secretSet(provider: SecretProvider, key: string): Promise<void>;
   /** 저장된 키를 지운다(`secret_delete`). */
@@ -503,7 +503,7 @@ export function createBackend(): AppBackend {
     recentClear: () => call<RecentList>('recent_clear'),
     recentSetEnabled: (enabled: boolean) => call<RecentList>('recent_set_enabled', { enabled }),
     // ---- 첫 바퀴 D1 키 보관 ----
-    secretStatus: (provider: SecretProvider) => call<SecretStatus>('secret_status', { provider }),
+    secretStatus: (provider: SecretProvider, retry?: boolean) => call<SecretStatus>('secret_status', retry ? { provider, retry } : { provider }),
     secretSet: async (provider: SecretProvider, key: string) => {
       await call<unknown>('secret_set', { provider, key });
     },

@@ -10,6 +10,7 @@ export const WIPE_TEXT = {
   nothing: '지울 데이터가 없습니다.',
   start: '모두 제거',
   confirm: '정말 지울까요? 되돌릴 수 없습니다.',
+  confirmDocs: '열린 문서는 저장하고 닫습니다.',
   confirmHint: 'Enter 지우기 · Esc 취소',
   doWipe: '지우기',
   cancel: '취소',
