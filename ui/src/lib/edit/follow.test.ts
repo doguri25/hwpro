@@ -222,6 +222,29 @@ describe('쪽 번호·머리말·감추기가 미는 컨트롤 순번', () => {
     }
   });
 
+  it('메모가 걸린 글을 빈 글로 바꾼 답도 뒤에 달린 것의 순번을 당긴다', () => {
+    const erase = (start: TextPos): EditCmd => ({ kind: 'ReplaceRange', start, end: { ...start, offset: 2 }, text: '', expect: '낱말' });
+    expect(follow(inside(2), erase(at(0, 0)), answer(put(0, -1)))).toEqual(inside(1));
+    expect(follow(inside(2, 1), erase(at(0, 0)), answer(put(0, -1)))).toEqual(inside(2, 1));
+    expect(follow(at(0, 4), erase(at(0, 0)), answer(put(0, -1)))).toEqual(at(0, 2));
+    // 메모가 없었으면 답에 키가 없고, 칸 안의 글은 그대로다.
+    expect(follow(inside(2), erase(at(0, 0)), answer())).toEqual(inside(2));
+  });
+
+  it('지킨 커서의 답은 이미 맞춘 자리라 두 번 옮기지 않는다', async () => {
+    const { fake, ed } = await below();
+    const shifts = [put(0, -1)];
+    const caret = { ...ed.caret!, pos: { ...ed.caret!.pos, cell: [{ control: 1, cell: 3, para: 0 }] } };
+    const told: number[] = [];
+    ed.onShift = (s) => told.push(s.delta);
+    const { docEdit } = fake;
+    fake.docEdit = async (...a) => ({ ...(await docEdit.apply(fake, a)), caret, heldCaret: true, shifts });
+    const cmd: EditCmd = { kind: 'ReplaceRange', start: at(10, 0), end: at(10, 1), text: '', expect: '표' };
+    await ed.applyBatch([cmd], true);
+    expect([ed.caret?.pos, told]).toEqual([caret.pos, [-1]]);
+    ed.dispose();
+  });
+
   /** 첫 문단에 달린 두 표 가운데 아래 표의 첫 칸에 커서를 둔 세션. */
   async function below() {
     const fake = new FakeBackend({ clock: () => 0 });

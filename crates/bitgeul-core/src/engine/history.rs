@@ -42,7 +42,7 @@ use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
 use super::rich::{Carry, NextLook};
-use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
+use crate::protocol::{CaretSpot, ControlShift, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
@@ -246,11 +246,12 @@ impl UndoStack {
         self.enforce_limits(core);
     }
 
-    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 커서를 지키는 것이면, 지금 `spot`에 있는 커서가 그 뒤에 있을 자리.
-    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot) -> Option<CaretSpot> {
-        let g = if redo { self.redo.last() } else { self.undo.last() }.filter(|g| g.held)?;
+    /// 방금 되돌린(`redo`면 다시 한) 묶음이 커서를 지키는 것이면, 그 전에 `spot`에 있던 커서가 이제 있을 자리. `shifts`는 그 일이 민
+    /// 컨트롤 순번이다.
+    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot, shifts: &[ControlShift]) -> Option<CaretSpot> {
+        let g = if redo { self.undo.last() } else { self.redo.last() }.filter(|g| g.held)?;
         let cmds = g.items.iter().map(|a| &a.forward);
-        Some(if redo { held::follow(spot, cmds, false) } else { held::follow(spot, cmds.rev(), true) })
+        Some(if redo { held::follow(spot, cmds, shifts, false) } else { held::follow(spot, cmds.rev(), shifts, true) })
     }
 
     /// 앞의 답 뒤로 메모리 때문에 버린 되돌릴 묶음 수. 묶음이 많아(`UNDO_MAX_GROUPS`) 밀려난 것은 세지 않는다.

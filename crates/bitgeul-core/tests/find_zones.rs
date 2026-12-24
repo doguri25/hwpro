@@ -10,8 +10,8 @@ use bitgeul_core::protocol::{
     CaretSpot, CellStep, EditCmd, EditResult, ErrorCode, FindMatch, FindOptions, FindRange, FindResult, FindZone, MarginKind, TextPos, CAPTION_STEP,
 };
 use bitgeul_core::testkit::{
-    box_fixture, caption_table_fixture, cell_note_fixture, edit_fixture, inner_first_para, lock_paras, put_margin, wide_fixture, zone_fixture,
-    BoxSpot, EditFixture, ZoneSpot,
+    box_fixture, caption_table_fixture, cell_note_fixture, edit_fixture, inner_first_para, lock_paras, paragraph_of, put_margin, slot_fixture,
+    wide_fixture, zone_fixture, BoxSpot, EditFixture, SlotKind, ZoneSpot,
 };
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -422,6 +422,59 @@ fn whole_words_of_digits_and_letters() {
 }
 
 // ---- 모두 바꾸기 ----
+
+/// 메모가 걸린 글을 빈 글로 바꾸면 메모가 빠져 뒤에 달린 각주의 순번이 당겨진다. 그 각주 글이나 번호 뒤에 있던 커서는 같은 각주에 남는다.
+#[test]
+fn a_caret_in_a_note_stays_when_a_memo_before_it_goes() {
+    let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 1, para: 0 }] };
+    for hwpx in FORMATS {
+        for host in [body(2, 0), cell(0)] {
+            // "앞말뒷말끝말"의 "뒷말"에 메모, "끝"과 "말" 뒤에 각주.
+            let mut e = open(&slot_fixture(hwpx, SlotKind::Memo));
+            for (offset, text) in [(5, "첫째"), (6, "둘째")] {
+                let r = e.apply(&[EditCmd::MakeNote { at: at(&host, offset), after: None }], 0).expect("각주");
+                e.apply(&[EditCmd::InsertText { at: r.caret.pos, text: text.into() }], 0).expect("각주 글");
+            }
+            let o = save(&mut e);
+            let mut e = open(&o);
+            let notes = |e: &DocEngine| -> Vec<u32> {
+                let p = paragraph_of(e.core_for_test(), &host);
+                p.controls.iter().enumerate().filter(|(_, c)| matches!(c, Control::Footnote(_))).map(|(i, _)| i as u32).collect()
+            };
+            let was = notes(&e);
+            assert_eq!(was.len(), 2, "hwpx={hwpx} {host:?}: 시험 문서");
+            let inside = |control: u32| {
+                let mut p = at(&host, 3);
+                p.cell.push(CellStep { control, cell: 0, para: 0 });
+                p
+            };
+            for (k, &control) in was.iter().enumerate() {
+                for (from, to) in [
+                    (spot(&inside(control)), spot(&inside(control - 1))),
+                    (
+                        CaretSpot { pos: at(&host, 5 + k as u32), after: Some(control) },
+                        CaretSpot { pos: at(&host, 3 + k as u32), after: Some(control - 1) },
+                    ),
+                ] {
+                    let what = format!("hwpx={hwpx} {from:?}");
+                    let cmds = all(&find(&mut e, "뒷말"), "");
+                    assert_eq!(cmds.len(), 2, "{what}: 본문과 칸에 하나씩");
+                    let r = e.apply_held(&cmds, Some(&from), 0).expect("모두 바꾸기");
+                    assert_eq!(notes(&e), was.iter().map(|c| c - 1).collect::<Vec<_>>(), "{what}: 메모가 빠졌다");
+                    assert_eq!((&r.caret.pos, r.caret.after, r.held_caret), (&to.pos, to.after, true), "{what}: 바꾼 뒤");
+                    assert_eq!(r.shifts.iter().map(|s| s.delta).collect::<Vec<_>>(), [-1, -1], "{what}: 민 순번도 알린다");
+                    let r = e.undo_held(Some(&to), 0).expect("되돌리기").expect("기록");
+                    assert_eq!((&r.caret.pos, r.caret.after, r.held_caret), (&from.pos, from.after, true), "{what}: 되돌린 뒤");
+                    assert_eq!(r.shifts.iter().map(|s| s.delta).collect::<Vec<_>>(), [1, 1], "{what}: 되돌리기도 알린다");
+                    let r = e.redo_held(Some(&from), 0).expect("다시 하기").expect("기록");
+                    assert_eq!((&r.caret.pos, r.caret.after), (&to.pos, to.after), "{what}: 다시 한 뒤");
+                    e.undo_held(Some(&to), 0).expect("되돌리기").expect("기록");
+                    assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+                }
+            }
+        }
+    }
+}
 
 /// 모든 그릇을 한 번에 바꾸고, 저장본이 화면과 같고, 되돌리기 한 번이면 받은 파일이다.
 #[test]

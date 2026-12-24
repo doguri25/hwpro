@@ -101,7 +101,6 @@ use crate::protocol::{
     PageNumberState, ParaProps, PicInfo, TextPos,
 };
 use crate::redraw;
-use control_shift::Controls;
 use edit::Applied;
 use journal::{Hold, Origin};
 
@@ -555,7 +554,7 @@ impl DocEngine {
         }
         self.journal.watch = before.watch(&self.core, cmds);
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
-        let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
+        let was = control_shift::before(&self.core, cmds.iter());
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
         let mut skipped = 0u32;
@@ -699,13 +698,14 @@ impl DocEngine {
             (EditCmd::SetPicture { target, .. }, _) => Some(target.clone()),
             _ => None,
         });
-        let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), false));
+        let shifts = was.shifts(&self.core);
+        let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), &shifts, false));
         let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: next_look, carry: None };
         self.history.record(&mut self.core, group);
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         if let Some(spot) = held {
-            return Ok(EditResult { skipped, ..self.held_result(spot) });
+            return Ok(EditResult { skipped, shifts, ..self.held_result(spot) });
         }
         if let (EditCmd::InsertPicture { .. }, Some(r)) = (first, &picture) {
             if !self.picture_renders(r) {
@@ -725,7 +725,7 @@ impl DocEngine {
         r.cells = cells;
         r.keep_caret = keep_caret;
         r.left_out = left_out;
-        r.shifts = was.map_or_else(Vec::new, |w| w.shifts(&self.core));
+        r.shifts = shifts;
         Ok(r)
     }
 
@@ -1092,8 +1092,7 @@ impl DocEngine {
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
-        let was = control_shift::section_of(self.history.next_cmds(redo)).map(|s| Controls::of(&self.core, s));
-        let held = caret.and_then(|c| self.history.held_caret(redo, c));
+        let was = control_shift::before(&self.core, self.history.next_cmds(redo));
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -1111,8 +1110,9 @@ impl DocEngine {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
                 self.after_change();
-                if let Some(spot) = held {
-                    return Ok(Some(self.held_result(spot)));
+                let shifts = was.shifts(&self.core);
+                if let Some(spot) = caret.and_then(|c| self.history.held_caret(redo, c, &shifts)) {
+                    return Ok(Some(EditResult { shifts, ..self.held_result(spot) }));
                 }
                 if let Some(page) = self.history.made_page().filter(|_| redo) {
                     self.zone_page = Some(page);
@@ -1121,7 +1121,6 @@ impl DocEngine {
                 let after = edge.and_then(|cmd| {
                     if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&self.core, &cmd, &pos) }
                 });
-                let shifts = was.map_or_else(Vec::new, |w| w.shifts(&self.core));
                 Ok(Some(EditResult { keep_caret, shifts, ..self.edit_result_at(pos, after) }))
             }
             Err(e) => {
