@@ -4,15 +4,18 @@
 //! 거절해야 할 것을 여전히 거절하는지를 함께 본다.
 #![cfg(feature = "testkit")]
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 
 use bitgeul_core::engine::save::Refusal;
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, TAG_CTRL_HEADER, TAG_TABLE};
-use bitgeul_core::preserve::VerifyFailure;
-use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
-use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, hwp_fixture, hwpx_fixture, EditFixture};
+use bitgeul_core::preserve::{merge, verify_units, PreserveError, PreserveOptions, VerifyFailure};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
+use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, format_fixture_with, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::DocumentCore;
+
+const HEADER: &str = "Contents/header.xml";
+const SECTION: &str = "Contents/section0.xml";
 
 // ---- 도우미 ----
 
@@ -26,6 +29,10 @@ fn cell(para: u32, cell: u32, offset: u32) -> TextPos {
 
 fn insert(at: TextPos, text: &str) -> EditCmd {
     EditCmd::InsertText { at, text: text.into() }
+}
+
+fn bold(para: u32) -> EditCmd {
+    EditCmd::FormatChars { start: at(para, 0), end: at(para, 2), props: CharProps { bold: Some(true), ..CharProps::default() } }
 }
 
 fn edited(o: &[u8], cmd: &EditCmd) -> DocEngine {
@@ -44,6 +51,30 @@ fn save(e: &mut DocEngine) -> Result<(SaveSnapshot, Vec<u8>), Refusal> {
 
 fn export(core: &DocumentCore, hwpx: bool) -> Vec<u8> {
     if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// zip 항목 하나를 `f`로 바꾼 문서.
+fn with_entry(b: &[u8], name: &str, f: impl Fn(String) -> String) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(Cursor::new(b)).expect("zip");
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).expect("항목");
+        let n = e.name().expect("이름").into_owned();
+        let mut d = Vec::new();
+        e.read_to_end(&mut d).expect("읽기");
+        let method = if n == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        w.start_file(n.as_str(), zip::write::SimpleFileOptions::default().compression_method(method)).expect("쓰기");
+        let d = if n == name { f(String::from_utf8(d).expect("UTF-8")).into_bytes() } else { d };
+        w.write_all(&d).expect("쓰기");
+    }
+    w.finish().expect("끝").into_inner()
+}
+
+fn entry(b: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(Cursor::new(b)).expect("zip");
+    let mut s = String::new();
+    z.by_name(name).expect("항목").read_to_string(&mut s).expect("읽기");
+    s
 }
 
 /// 풀린 구역 0 스트림.
@@ -172,4 +203,62 @@ fn a_table_without_a_note_grows() {
     let (_, x) = save(&mut e).expect("저장");
     let now = table_heads(&x);
     assert!(now[0].0 == 44 && now[0].1 > was[0].1 && now[1..] == was[1..], "{was:?} -> {now:?}");
+}
+
+// ---- 처음부터 빈 참조 ----
+
+/// `x` 안 속성 `attr`의 값을 모두 `to`로.
+fn with_attr(x: &str, attr: &str, to: &str) -> String {
+    let key = format!("{attr}=\"");
+    let mut parts = x.split(&key);
+    let mut out = parts.next().unwrap_or("").to_string();
+    for p in parts {
+        out.push_str(&key);
+        out.push_str(to);
+        out.push_str(&p[p.find('"').expect("값의 끝")..]);
+    }
+    out
+}
+
+/// 구역 정의가 처음부터 없는 테두리("0"번. 표는 1부터 센다)를 가리키는 hwpx도 글자 모양을 고쳐 저장한다. 새로 생긴 빈 참조는 막는다.
+#[test]
+fn a_reference_that_was_always_empty_stays() {
+    let o = with_entry(&hwpx_fixture(1), SECTION, |x| {
+        let (from, to) = (x.find("<hp:secPr").expect("구역 정의"), x.find("</hp:secPr>").expect("끝"));
+        format!("{}{}{}", &x[..from], with_attr(&x[from..to], "borderFillIDRef", "0"), &x[to..])
+    });
+    let zero = "borderFillIDRef=\"0\"";
+    assert!(entry(&o, SECTION).contains(zero) && !entry(&o, HEADER).contains("<hh:borderFill id=\"0\""), "시험 준비");
+    let mut e = edited(&o, &bold(0));
+    let (snap, x) = save(&mut e).expect("저장");
+    assert!(entry(&x, SECTION).contains(zero));
+    assert_ne!(entry(&x, HEADER), entry(&o, HEADER), "글자 모양이 머리에 늘어난다");
+    // rhwp가 쓴 구역에 받은 파일이 쓰지 않던 빈 번호가 생기면 병합이 막는다.
+    let r1 = entry(&snap.r1, SECTION);
+    let at = r1.find("borderFillIDRef=\"").expect("테두리 참조");
+    let bad = with_entry(&snap.r1, SECTION, |x| format!("{}{}", &x[..at], x[at..].replacen(zero, "borderFillIDRef=\"77\"", 1)));
+    let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
+    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    // 단위 검사도 따로 막는다.
+    let bad = with_entry(&x, SECTION, |x| x.replacen(zero, "borderFillIDRef=\"77\"", 1));
+    assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Header));
+}
+
+// ---- 머리의 접두어 ----
+
+/// 머리에 다른 접두어(`ns0`)를 쓴 hwpx도 글자 모양을 고쳐 저장한다. rhwp는 번호 모양의 조각을 그 접두어째 베껴 적는다.
+#[test]
+fn a_header_with_another_prefix_saves() {
+    let o = with_entry(&format_fixture_with(true, true), HEADER, |x| {
+        x.replace("<hh:", "<ns0:").replace("</hh:", "</ns0:").replace("xmlns:hh=", "xmlns:ns0=")
+    });
+    let (snap, x) = save(&mut edited(&o, &bold(0))).expect("저장");
+    let r1 = entry(&snap.r1, HEADER);
+    assert!(r1.contains("<ns0:") && !r1.contains("xmlns:ns0="), "시험 준비: rhwp가 베껴 적은 조각");
+    let (was, now) = (entry(&o, HEADER), entry(&x, HEADER));
+    assert!(now.len() > was.len() && !now.contains("<hh:"), "늘어난 요소도 받은 접두어를 쓴다");
+    // 선언하지 않은 접두어의 요소가 저장본에 들어오면 막는다.
+    let at = now.rfind("</ns0:charPr>").expect("늘어난 글자 모양");
+    let bad = with_entry(&x, HEADER, |h| format!("{}<hh:italic/>{}", &h[..at], &h[at..]));
+    assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Header));
 }

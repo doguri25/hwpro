@@ -7,7 +7,10 @@
 //! - R0'에서 바뀐 자식이 O에 없으면 받지 않는다: rhwp가 채운 기본값과 받은 파일의 뜻이 같은지 모른다. 글자 모양의 밑줄·취소선·
 //!   외곽선·그림자만 받는다(없으면 그리지 않는다는 뜻뿐이다). 그때는 R1의 자식이 통째로 있어야 한다.
 //! - 글자 모양의 자식은 O에서 차례가 맞았으면 병합본에서도 정해진 차례다.
-//! - 늘어난 요소의 이름은 O나 R1에 나오는 이름공간의 것이다.
+//! - 늘어난 요소의 이름은 O나 R1에 나오는 이름공간의 것이다. R1에서 선언하지 않은 접두어의 이름은 아는 이름에 들지 않는다: rhwp는
+//!   머리에 다른 접두어(`ns0` 따위)를 쓴 파일의 조각을 접두어째 베껴 적으므로 R1에 그런 이름이 있을 수 있다. O와 병합본에 있으면 거절한다.
+//! - 머리가 늘어난 병합본의 본문이 가리키는 번호 가운데 머리의 표에 없는 것은, 받은 파일에서도 본문이 쓰고 머리에 없던 번호다
+//!   (`refs_ok`, "처음부터 빈 참조").
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -170,16 +173,29 @@ fn grown(o: &El, b: &El, n: &El, x: &El, root: bool) -> bool {
         && (x.in_order() || !o.in_order())
 }
 
-/// 글 안 요소들의 (이름공간, 이름). 뿌리의 선언 `ns`로 푼다. 요소가 이름공간을 새로 선언하면 `None`.
-fn names<'a>(x: &'a str, ns: &'a BTreeMap<String, String>, inside: bool) -> Option<BTreeSet<(&'a str, &'a str)>> {
+/// 이름을 어디서 모으는가.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum From {
+    /// 받은 머리.
+    Received,
+    /// rhwp가 쓴 머리: 선언하지 않은 접두어의 이름은 건너뛴다.
+    Rhwp,
+    /// 병합본에 늘어난 요소 하나: 이름공간을 새로 선언할 수 없다.
+    Piece,
+}
+
+/// 글 안 요소들의 (이름공간, 이름). 뿌리의 선언 `ns`로 푼다. 선언하지 않은 접두어가 있으면(`From::Rhwp` 말고) `None`.
+fn names<'a>(x: &'a str, ns: &'a BTreeMap<String, String>, from: From) -> Option<BTreeSet<(&'a str, &'a str)>> {
     let mut out = BTreeSet::new();
     for t in scan_tags(x).ok()? {
         let name = t.name(x);
-        let uri = match prefix(name) {
-            Some(p) => ns.get(p)?.as_str(),
+        let uri = match prefix(name).map(|p| ns.get(p)) {
+            Some(Some(uri)) => uri.as_str(),
+            Some(None) if from == From::Rhwp => continue,
+            Some(None) => return None,
             None => "",
         };
-        if inside && attr_spans(x, &t).iter().any(|(n, _)| x.get(n.clone()).is_none_or(|n| n.starts_with("xmlns"))) {
+        if from == From::Piece && attr_spans(x, &t).iter().any(|(n, _)| x.get(n.clone()).is_none_or(|n| n.starts_with("xmlns"))) {
             return None;
         }
         out.insert((uri, local(name)));
@@ -192,6 +208,48 @@ pub(super) fn header_ok(o: &str, r0: &str, r1: &str, x: &str) -> bool {
     x == o || check(o, r0, r1, x).unwrap_or(false)
 }
 
+/// 머리의 표를 번호로 가리키는 속성과 그 표의 요소.
+const REFS: [(&str, &str); 9] = [
+    ("charPrIDRef", "charPr"),
+    ("paraPrIDRef", "paraPr"),
+    ("styleIDRef", "style"),
+    ("borderFillIDRef", "borderFill"),
+    ("tabPrIDRef", "tabPr"),
+    ("numberingIDRef", "numbering"),
+    ("outlineShapeIDRef", "numbering"),
+    ("bulletIDRef", "bullet"),
+    ("memoShapeIDRef", "memoPr"),
+];
+
+/// 본문 `sections`가 가리키지만 머리 `head`의 표에 없는 (요소, 번호)들. 요소가 하나도 없는 표는 세지 않는다. 읽지 못하면 `None`.
+fn empty_refs<S: AsRef<str>>(head: &str, sections: &[S]) -> Option<BTreeSet<(&'static str, String)>> {
+    let mut ids: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for t in scan_tags(head).ok()?.iter().filter(|t| t.kind != TagKind::Close) {
+        if let Some((_, el)) = REFS.iter().find(|(_, el)| *el == local(t.name(head))) {
+            let id = attr_spans(head, t).into_iter().find(|(n, _)| head.get(n.clone()) == Some("id")).and_then(|(_, v)| head.get(v));
+            ids.entry(el).or_default().extend(id);
+        }
+    }
+    let mut out = BTreeSet::new();
+    for x in sections.iter().map(AsRef::as_ref) {
+        for t in scan_tags(x).ok()?.iter().filter(|t| t.kind != TagKind::Close) {
+            for (n, v) in attr_spans(x, t) {
+                let Some((_, el)) = REFS.iter().find(|(a, _)| Some(*a) == x.get(n.clone()).map(local)) else { continue };
+                let v = x.get(v)?;
+                if ids.get(el).is_some_and(|ids| !ids.is_empty() && !ids.contains(v)) {
+                    out.insert((*el, v.to_string()));
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// 머리가 늘어난 병합본(머리와 구역들)의 빈 참조가 모두 받은 파일에도 있던 것인가(모듈 주석).
+pub(super) fn refs_ok<S: AsRef<str>>(o: (&str, &[S]), x: (&str, &[S])) -> bool {
+    empty_refs(o.0, o.1).zip(empty_refs(x.0, x.1)).is_some_and(|(o, x)| x.is_subset(&o))
+}
+
 fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
     let (lo, lb, ln, lx) = (lists(o)?, lists(r0)?, lists(r1)?, lists(x)?);
     // 병합본의 표는 O와 같은 차례다. rhwp가 쓴 두 벌은 늘 rhwp의 차례이므로 이름으로 짝짓는다.
@@ -200,8 +258,8 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
         return Some(false);
     }
     let (o_ns, r_ns, x_ns) = (root_namespaces(o).ok()?, root_namespaces(r1).ok()?, root_namespaces(x).ok()?);
-    let mut known = names(o, &o_ns, false)?;
-    known.extend(names(r1, &r_ns, false)?);
+    let mut known = names(o, &o_ns, From::Received)?;
+    known.extend(names(r1, &r_ns, From::Rhwp)?);
     // O로 되돌릴 고침(뒤에서부터 입힌다).
     let mut back: Vec<(Range<usize>, &str)> = Vec::new();
     for (o_list, x_list) in lo.iter().zip(&lx) {
@@ -227,7 +285,7 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
             let text = x.get(r.clone())?;
             let (new, asked) = (element(text)?, element(r1.get(n_list.items.get(had + i)?.clone())?)?);
             if new.attrs.get("id") != asked.attrs.get("id")
-                || !names(text, &x_ns, true)?.is_subset(&known)
+                || !names(text, &x_ns, From::Piece)?.is_subset(&known)
                 || !bases.iter().any(|(o, b)| grown(o, b, &asked, &new, true))
             {
                 return Some(false);
@@ -323,6 +381,32 @@ mod tests {
         assert!(!header_ok(&o, &head(true, "", &[B0]), &n, &head(false, FONTS, &[O0, X1])), "R0'에 표가 없음");
         let twice = head(true, &FONTS.repeat(2), &[B0, N1]);
         assert!(!header_ok(&o, &b, &twice, &head(false, FONTS, &[O0, X1])), "R1에 같은 표가 둘");
+    }
+
+    /// R1에만 있는, 선언하지 않은 접두어의 조각은 아는 이름이 되지 않을 뿐이다. 병합본과 O에서는 막는다.
+    #[test]
+    fn an_undeclared_prefix_counts_only_in_what_rhwp_wrote() {
+        let lost = |h: String| h.replace("<hh:tail/>", "<ns0:tail/>");
+        let (o, b, n) = (head(&[O0]), lost(head(&[B0])), lost(head(&[B0, N1])));
+        assert!(header_ok(&o, &b, &n, &head(&[O0, X1])));
+        assert!(!header_ok(&o, &b, &n, &head(&[O0, &X1.replace("<hh:bold/>", "<ns0:bold/>")])), "늘어난 요소의 접두어");
+        assert!(!header_ok(&lost(o), &b, &n, &lost(head(&[O0, X1]))), "받은 머리의 접두어");
+        // 그 이름을 병합본이 새로 쓰면 막는다.
+        let named = X1.replace("<hh:bold/>", "<hh:tail/>");
+        let (n, x) = (head(&[B0, &N1.replace("<hh:bold/>", "<ns0:mark/>")]), named.replace("hh:tail", "ns0:mark"));
+        assert!(!header_ok(&head(&[O0]), &head(&[B0]), &n, &head(&[O0, &x])));
+    }
+
+    /// 머리가 늘어난 저장본에 새로 생긴 빈 참조는 막고, 받은 파일에도 있던 것은 둔다.
+    #[test]
+    fn only_the_received_empty_references_stay() {
+        let head = |n: usize| (0..n).map(|i| format!("<hh:charPr id=\"{i}\"/>")).collect::<String>() + "<hh:borderFill id=\"1\"/>";
+        let body = |char: u32, border: u32| vec![format!("<hp:run charPrIDRef=\"{char}\"/><hp:tc borderFillIDRef=\"{border}\" memoShapeIDRef=\"9\"/>")];
+        let ok = |o: &[String], x: &[String]| refs_ok((&head(2), o), (&head(3), x));
+        assert!(ok(&body(0, 0), &body(2, 0)), "처음부터 빈 테두리 0번, 늘어난 글자 모양 2번");
+        assert!(!ok(&body(0, 1), &body(2, 0)), "새로 빈 테두리");
+        assert!(!ok(&body(0, 0), &body(3, 0)), "없는 글자 모양");
+        assert!(!refs_ok((&head(2), &body(0, 0)), ("<hh:broken", &body(0, 0))), "읽지 못하는 머리");
     }
 
     /// 받은 파일에 없는 자식이라도 그리기 자식이 아니면(장평, 글꼴) 새로 만들지 않는다.

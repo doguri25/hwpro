@@ -87,7 +87,7 @@ use super::records::{
 };
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
-use super::unit_header::header_ok;
+use super::unit_header::{header_ok, refs_ok};
 use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey};
 use crate::protocol::CellStep;
@@ -1529,7 +1529,10 @@ fn hwpx_sections(
     if o_head != x_head {
         let r0 = std::str::from_utf8(&base.docinfo_r0).map_err(|_| BROKEN)?;
         let r_head = read_text(&mut rz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
-        if !header_ok(&o_head, r0, &r_head, &x_head) {
+        let all = |z: &mut ZipArchive<Cursor<&[u8]>>| {
+            o_paths.iter().take(base.sections.len()).map(|p| read_text(z, p).map_err(|_| BROKEN)).collect::<Result<Vec<_>, _>>()
+        };
+        if !header_ok(&o_head, r0, &r_head, &x_head) || !refs_ok((&o_head, &all(&mut oz)?), (&x_head, &all(&mut xz)?)) {
             return Err(VerifyFailure::Header);
         }
     }
