@@ -7,6 +7,7 @@ pub mod check;
 pub mod clock;
 pub mod commands;
 pub mod config;
+pub mod defaults;
 pub mod desktop;
 pub mod engine;
 pub mod env;

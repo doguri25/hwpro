@@ -54,6 +54,7 @@ import {
   type ZoneInfo,
   type NewDocFormat,
   type DataOpened,
+  type DefaultsStatus,
 } from './protocol';
 
 export type { AppInfo } from './protocol';
@@ -110,6 +111,11 @@ export interface AppBackend extends Backend {
   wipeRun(): Promise<WipeDone>;
   /** 앱 데이터 폴더를 파일 관리자로 연다(`data_open`). 폴더가 없으면 `opened: false`. 경로는 주고받지 않는다. */
   dataOpen(): Promise<DataOpened>;
+  /** hwp·hwpx의 기본 앱: 상태, 물음을 보였다, 빛글로, 되돌리기. */
+  defaultsStatus(): Promise<DefaultsStatus>;
+  defaultsAsked(): Promise<DefaultsStatus>;
+  defaultsSet(): Promise<DefaultsStatus>;
+  defaultsUnset(): Promise<DefaultsStatus>;
   // ---- 첫 바퀴 E2 음성 모델 (경로는 오지 않는다: 있음·크기·받은 바이트만) ----
   /** 음성 모델 상태(`model_status`). */
   modelStatus(): Promise<ModelStatus>;
@@ -516,6 +522,10 @@ export function createBackend(): AppBackend {
     wipePlan: () => call<WipePlan>('wipe_plan', {}),
     wipeRun: () => call<WipeDone>('wipe_run', {}),
     dataOpen: () => call<DataOpened>('data_open', {}),
+    defaultsStatus: () => call<DefaultsStatus>('defaults_status', {}),
+    defaultsAsked: () => call<DefaultsStatus>('defaults_asked', {}),
+    defaultsSet: () => call<DefaultsStatus>('defaults_set', {}),
+    defaultsUnset: () => call<DefaultsStatus>('defaults_unset', {}),
     // ---- 첫 바퀴 E2 음성 모델 ----
     modelStatus: () => call<ModelStatus>('model_status', {}),
     modelDownload: () => call<ModelStatus>('model_download', {}),

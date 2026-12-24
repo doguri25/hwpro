@@ -1,5 +1,7 @@
 mod audio;
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod defaults_mac;
 mod exit;
 mod ime;
 mod link;
@@ -41,6 +43,20 @@ fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(audio::CpalSource::opener()));
     // 자동 업데이트. 새 버전을 깐 뒤에는 실행 파일 경로가 달라 보일 수 있으므로 켤 때 붙잡는다.
     cfg.update = std::env::current_exe().ok().and_then(bitgeul_core::update::UpdateConfig::from_build);
+    // 기본 앱으로 쓸지 묻고 바꾸는 일. 설치한 앱에서만 된다(각 구현의 `usable`).
+    #[cfg(target_os = "linux")]
+    {
+        cfg.default_apps = std::env::current_exe().ok().and_then(|exe| {
+            let apps = bitgeul_core::defaults::XdgDefaults::from_env(cfg.runner.clone(), &exe)?;
+            Some(Arc::new(apps) as Arc<dyn bitgeul_core::defaults::DefaultApps>)
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        cfg.default_apps = std::env::current_exe().ok().map(|exe| {
+            Arc::new(defaults_mac::MacDefaults::new(&exe)) as Arc<dyn bitgeul_core::defaults::DefaultApps>
+        });
+    }
     Ok(Core::with_config(cfg))
 }
 

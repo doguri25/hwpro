@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::ai::AiProvider;
 use crate::clock::{Clock, SystemClock};
+use crate::defaults::DefaultApps;
 use crate::rec::Recorder;
 use crate::runner::{CmdRunner, SystemRunner};
 use crate::secret::{MemoryStore, SecretStore};
@@ -66,6 +67,8 @@ pub struct CoreConfig {
     pub own_dir_name: Option<String>,
     /// 자동 업데이트(U2). 앱만 넣는다(`UpdateConfig::from_build`). 기본 `None`이면 업데이트 기능이 꺼져 있다(`off`).
     pub update: Option<UpdateConfig>,
+    /// 운영체제의 기본 앱 설정(`crate::defaults`). 앱만 넣는다. 기본 `None`이면 묻지도 바꾸지도 않는다.
+    pub default_apps: Option<Arc<dyn DefaultApps>>,
     /// 업데이트 확인·받기 상태. 설정을 복제하면 같은 상태를 나눠 쓴다(모두 제거가 받는 중인 것을 멈춘다).
     pub updater: Arc<Updater>,
 }
@@ -91,6 +94,7 @@ impl CoreConfig {
             own_dir_name: None,
             update: None,
             updater: Arc::new(Updater::default()),
+            default_apps: None,
         }
     }
 }

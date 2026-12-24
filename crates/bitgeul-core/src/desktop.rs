@@ -1,5 +1,6 @@
 //! 운영체제의 바깥 프로그램으로 하는 일. 셸을 거치지 않고, 프로그램은 정해진 절대 경로, 인자는 핵심부가 정한다.
 //!
+//! - 기본 앱(`crate::defaults`)의 `xdg-mime`도 같은 환경으로 부른다.
 //! - [`open_data`]: 앱 데이터 폴더를 파일 관리자로 연다(맥 `/usr/bin/open`, 우분투 `/usr/bin/xdg-open`).
 
 use std::time::Duration;
@@ -14,7 +15,7 @@ const OPENER: &str = "/usr/bin/xdg-open";
 
 /// 창을 띄우는 프로그램에 넘기는 환경 변수. 지금 사람의 화면·세션을 알아보는 데 쓰는 것만이고, 웹뷰·번들이 넣는 `LD_*` 따위는
 /// 넘기지 않는다(`runner`가 환경을 비운다).
-const DESKTOP_ENV: &[&str] = &[
+pub(crate) const DESKTOP_ENV: &[&str] = &[
     "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
     "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION", "KDE_SESSION_VERSION",
     "GNOME_DESKTOP_SESSION_ID", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS",

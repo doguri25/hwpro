@@ -393,6 +393,11 @@ pub fn status(cfg: &CoreConfig) -> UpdateStatus {
 }
 
 /// 업데이트할 수 없는 자리의 맥 앱인가.
+/// 업데이트할 수 없는 자리의 앱인가([`UpdateStatus::misplaced`]). 업데이트를 받지 않는 판은 거짓.
+pub(crate) fn is_misplaced(cfg: &CoreConfig) -> bool {
+    cfg.update.as_ref().is_some_and(|u| misplaced(u, &cfg.updater.lock()))
+}
+
 fn misplaced(u: &UpdateConfig, st: &State) -> bool {
     #[cfg(any(test, feature = "testkit"))]
     if u.is_fake() {

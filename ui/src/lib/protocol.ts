@@ -78,6 +78,22 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
   return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
 }
 
+/** `defaults_*`의 답. 경로도 앱 이름도 없다. `manual`은 방금 뺀 것 가운데 사람이 시스템에서 바꿔야 하는 것이 있다는 뜻. */
+export interface DefaultsStatus {
+  supported: boolean;
+  isDefault: boolean;
+  canUndo: boolean;
+  ask: boolean;
+  manual: boolean;
+}
+
+export function isDefaultsStatus(v: unknown): v is DefaultsStatus {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const keys = ['supported', 'isDefault', 'canUndo', 'ask', 'manual'];
+  return Object.keys(o).length === keys.length && keys.every((k) => typeof o[k] === 'boolean');
+}
+
 /** `data_open`의 답. 거짓이면 아직 데이터 폴더가 없다. */
 export interface DataOpened {
   opened: boolean;

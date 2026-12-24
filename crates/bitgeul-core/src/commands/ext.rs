@@ -8,7 +8,7 @@
 //! | `md_*` | `md.rs` | C3 |
 //! | `ai_*`, `secret_*` | `ai.rs` | D1·D2·D3·E3 |
 //! | `rec_*`, `model_*` | `rec.rs` | E1·E2 |
-//! | `wipe_*`, `settings_*`, 이름 그대로 `data_open` | `settings.rs` | A3 |
+//! | `wipe_*`, `settings_*`, `defaults_*`, 이름 그대로 `data_open` | `settings.rs` | A3 |
 //! | `doc_open_copy` | `copy.rs` | 사본 |
 //! | `recent_*` | `recent.rs` | 최근 문서 |
 //! | `session_*` | `session.rs` | 열어 둔 탭 |
@@ -55,6 +55,7 @@ const ROUTES: &[(&str, Family)] = &[
     ("model_", Family::Rec),
     ("wipe_", Family::Settings),
     ("settings_", Family::Settings),
+    ("defaults_", Family::Settings),
     ("update_", Family::Update),
     ("recent_", Family::Recent),
     ("session_", Family::Session),
@@ -101,7 +102,7 @@ mod tests {
         // 기능 과제가 명령을 더해도 이 목록은 고치지 않는다(실제 명령 이름을 넣지 않는다).
         for name in [
             "pdf_nope", "print_nope", "md_nope", "ai_nope", "secret_nope", "rec_nope",
-            "model_nope", "wipe_nope", "settings_nope", "update_nope", "recent_nope", "session_nope", "zzz", "", "doc_nope",
+            "model_nope", "wipe_nope", "settings_nope", "defaults_nope", "update_nope", "recent_nope", "session_nope", "zzz", "", "doc_nope",
         ] {
             let e = super::super::dispatch(&core, name, Value::Null).unwrap_err();
             assert_eq!(e.code, ErrorCode::UnknownCommand, "{name}");

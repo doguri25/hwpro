@@ -37,6 +37,7 @@ import {
   SPACING_MIN,
   type NewDocFormat,
   type DataOpened,
+  type DefaultsStatus,
 } from './protocol';
 import type {
   LeftOut,
@@ -4202,6 +4203,28 @@ export class FakeBackend implements AppBackend {
   async dataOpen(): Promise<DataOpened> {
     this.record('data_open', null);
     return { opened: true };
+  }
+
+  // ---- 기본 앱: 처음 상태는 "바꿀 수 없음"이라 알약이 뜨지 않는다. 시험이 `defaults`를 바꾼다. ----
+  defaults: DefaultsStatus = { supported: false, isDefault: false, canUndo: false, ask: false, manual: false };
+  async defaultsStatus(): Promise<DefaultsStatus> {
+    this.record('defaults_status', null);
+    return { ...this.defaults };
+  }
+  async defaultsAsked(): Promise<DefaultsStatus> {
+    this.record('defaults_asked', null);
+    this.defaults = { ...this.defaults, ask: false };
+    return { ...this.defaults };
+  }
+  async defaultsSet(): Promise<DefaultsStatus> {
+    this.record('defaults_set', null);
+    this.defaults = { ...this.defaults, isDefault: true, canUndo: true, ask: false };
+    return { ...this.defaults };
+  }
+  async defaultsUnset(): Promise<DefaultsStatus> {
+    this.record('defaults_unset', null);
+    this.defaults = { ...this.defaults, isDefault: false, canUndo: false };
+    return { ...this.defaults };
   }
 
   // ---- 자동 업데이트: 시험이 `update`(지금 상태)·`updateFound`(다음 확인의 결과)를 바꿔 상태를 만든다. ----

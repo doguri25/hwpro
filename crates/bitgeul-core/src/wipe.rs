@@ -12,7 +12,7 @@
 //! 4. **뿌리 모양.** 비었거나, 루트(`/`)거나, 홈 폴더 자체(또는 그 위)거나, 경로 마디가 둘 이하면 무조건 막는다.
 //!
 //! 차례(`run`): 막힘 확인(이름 없는 문서·녹음 중·뿌리) → 열린 문서 저장(`flush_all`, 저장 못 한 문서가 있으면 막음)
-//! → 모든 세션 닫기 → 보안 저장소의 키(닿지 못해도 멈추지 않고 `keysRemoved: false`) → 데이터 하위 항목 → 설정 → 표식.
+//! → 모든 세션 닫기 → 기본 앱 되돌리기(`crate::defaults`) → 보안 저장소의 키(닿지 못해도 멈추지 않고 `keysRemoved: false`) → 데이터 하위 항목 → 설정 → 표식.
 //! 중간에 하나가 실패해도 나머지를 계속 지우고(`leftover`로 센다), 표식이 남아 있으니 다시 부르면 남은 것을 이어 지운다.
 //!
 //! 응답(`WipePlan`·`WipeDone`)에는 경로가 없다(종류·개수·바이트만).
@@ -537,6 +537,10 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
     // 보안 저장소의 키. 닿지 못해도 멈추지 않는다.
     let keys_removed = cfg.secret.delete(SecretKey::Anthropic).is_ok();
 
+    // 기본 앱을 우리가 바꿨으면 되돌리고 연결 목록에서 우리를 뺀다(설정 파일을 지우기 전에). 못 했으면 적어 둔 것이 든
+    // 설정 파일을 남겨 다시 부를 때 이어 한다.
+    let unhooked = crate::defaults::wipe(cfg);
+
     let mut removed = 0u64;
     let mut leftover = 0u32;
     for root in &roots {
@@ -545,6 +549,10 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
             let raw = root.canon.join(&name);
             if fs::symlink_metadata(&raw).is_err() {
                 continue; // 없다.
+            }
+            if !unhooked && name == crate::update::settings::FILE_NAME {
+                left_here += 1;
+                continue;
             }
             let ok = match entry_path(root, &name) {
                 Some(p) if !forced_failure(&p) => remove_tree(&p, root.dev, &mut removed),

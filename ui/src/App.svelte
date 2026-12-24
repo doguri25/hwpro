@@ -44,6 +44,7 @@
   import { DocViews, STUCK_TEXT } from './lib/view/docViews.svelte';
   import DocPills from './lib/chrome/DocPills.svelte';
   import UpdatePill from './lib/chrome/UpdatePill.svelte';
+  import DefaultAskPill from './lib/defaults/DefaultAskPill.svelte';
   import { updateSession } from './lib/update/updateSession.svelte';
   import InputBar from './lib/chrome/InputBar.svelte';
   import Welcome from './lib/chrome/Welcome.svelte';
@@ -389,10 +390,12 @@
 
   /** 글쇠를 누르거나 화면을 누른 횟수: 닫기를 누른 뒤 다른 일을 하고 있는지 본다. */
   let inputs = 0;
+  let lastInputAt = performance.now();
   /** 입력 하나. 닫으려는 문서를 보고 있으면 그 문서를 아직 쓰는 것인지 본다. */
   function oninputseen(e: Event) {
     inputs++;
     notes.front(true); // 입력이 들어왔으면 창은 앞에 있다(focus가 빠져도 알림이 멈춰 있지 않게).
+    lastInputAt = performance.now();
     const id = store.activeId;
     if (id === null || !(store.isClosing(id) || closeAsks[id])) return;
     guard.note(e, id, closeAsks[id]?.moved ? null : () => docView?.focus());
@@ -1441,6 +1444,13 @@
     notes.say(keysFor(msg, isMac), ms);
   }
 
+  /** 기본 앱을 지금은 묻지 않는다: 녹음, 다른 알림·카드, 여는 중인 문서. */
+  function askBlocked(): boolean {
+    if (notice !== '' || actionNote !== null || exitAsk !== null || ai.shown || ai.asking || rec.recording || recStarting) return true;
+    if (Object.keys(closeAsks).length > 0 || store.tabs.some((t) => t.status.state === 'opening')) return true;
+    return document.querySelector('[data-testid="update-pill"], [role="dialog"]') !== null;
+  }
+
   /** `docId`를 주면 그 문서의 일로 알린다(보고 있지 않으면 이름과 함께). */
   function onerr(e: unknown, docId?: string) {
     const msg = e instanceof Error ? e.message : '문서를 열지 못했습니다.';
@@ -1762,6 +1772,8 @@
       onfocusreturn={focusViewSoon}
       onnotes={() => void feature({ kind: 'update', arg: '' })}
     />
+    <!-- 기본 앱으로 쓸지 한 번 묻는 알약: 조용할 때만. -->
+    <DefaultAskPill blocked={askBlocked} quiet={() => performance.now() - lastInputAt} say={(m) => say(m, 6000)} onfocusreturn={focusViewSoon} />
   </header>
 
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->

@@ -1,4 +1,5 @@
-//! 설정 파일(`<data_dir>/settings.json`). 칸은 `autoUpdate`(처음 값 켬)와 `lastVersion`(마지막으로 켠 판)이다.
+//! 설정 파일(`<data_dir>/settings.json`). 칸은 `autoUpdate`(처음 값 켬), `lastVersion`(마지막으로 켠 판), 그리고
+//! `crate::defaults`의 `defaultAsked`·`defaultBefore`다.
 //!
 //! - 모르는 칸은 읽을 때 무시하고 쓸 때 그대로 남긴다(뒤에 다른 설정이 같은 파일을 나눠 쓴다).
 //! - 없거나 깨졌으면 기본값. 깨진 파일은 다음에 쓸 때 새 파일로 바뀐다. 읽을 수 없는 파일(권한 따위)은 덮어쓰지 않는다.
@@ -45,6 +46,25 @@ pub fn set_auto_update(data_dir: &Path, on: bool) -> Result<(), ErrorCode> {
         return Ok(());
     }
     map.insert(AUTO_UPDATE.to_owned(), Value::Bool(on));
+    save(data_dir, &map)
+}
+
+/// 다른 기능의 칸 하나(`defaults`). 없거나 읽지 못하면 `None`.
+pub(crate) fn field(data_dir: &Path, key: &str) -> Option<Value> {
+    load(data_dir).ok().and_then(|mut m| m.remove(key))
+}
+
+/// 칸 하나를 적거나(`Some`) 지운다. 다른 칸은 그대로 둔다. 쓰지 못하면 `WRITE_FAILED`.
+pub(crate) fn set_field(data_dir: &Path, key: &str, value: Option<Value>) -> Result<(), ErrorCode> {
+    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load(data_dir).map_err(|_| ErrorCode::WriteFailed)?;
+    if map.get(key) == value.as_ref() {
+        return Ok(());
+    }
+    match value {
+        Some(v) => map.insert(key.to_owned(), v),
+        None => map.remove(key),
+    };
     save(data_dir, &map)
 }
 

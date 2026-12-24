@@ -4,5 +4,47 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>회의를 녹음해 글로 바꾸려면 마이크가 필요합니다.</string>
+  <!-- hwp·hwpx의 형식 이름. 한컴 오피스가 있으면 그쪽이 내보낸(exported) 이름이 앞선다. 기본 앱 설정(src/defaults_mac.rs)이 쓴다. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>kr.bitgeul.editor.hwp</string>
+      <key>UTTypeDescription</key>
+      <string>한글 문서(hwp)</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>hwp</string>
+        </array>
+        <key>public.mime-type</key>
+        <string>application/x-hwp</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>kr.bitgeul.editor.hwpx</string>
+      <key>UTTypeDescription</key>
+      <string>한글 문서(hwpx)</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>hwpx</string>
+        </array>
+        <key>public.mime-type</key>
+        <string>application/hwp+zip</string>
+      </dict>
+    </dict>
+  </array>
 </dict>
 </plist>
