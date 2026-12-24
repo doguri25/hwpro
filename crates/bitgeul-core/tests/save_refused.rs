@@ -4,19 +4,24 @@
 //! 거절해야 할 것을 여전히 거절하는지를 함께 본다.
 #![cfg(feature = "testkit")]
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use bitgeul_core::engine::save::Refusal;
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
+use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, TAG_CTRL_HEADER, TAG_TABLE};
 use bitgeul_core::preserve::VerifyFailure;
-use bitgeul_core::protocol::{EditCmd, TextPos};
-use bitgeul_core::testkit::{clear_synth_lines, hwp_fixture, hwpx_fixture};
+use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, hwp_fixture, hwpx_fixture, EditFixture};
 use rhwp::DocumentCore;
 
 // ---- 도우미 ----
 
 fn at(para: u32, offset: u32) -> TextPos {
     TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn cell(para: u32, cell: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![CellStep { control: 0, cell, para: 0 }] }
 }
 
 fn insert(at: TextPos, text: &str) -> EditCmd {
@@ -39,6 +44,30 @@ fn save(e: &mut DocEngine) -> Result<(SaveSnapshot, Vec<u8>), Refusal> {
 
 fn export(core: &DocumentCore, hwpx: bool) -> Vec<u8> {
     if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// 풀린 구역 0 스트림.
+fn section(file: &[u8]) -> Vec<u8> {
+    stream(file, "/BodyText/Section0")
+}
+
+fn stream(file: &[u8], name: &str) -> Vec<u8> {
+    let s = cfb_streams(file).expect("CFB");
+    plain(&s, name, compressed(&s).expect("압축 플래그")).expect("스트림")
+}
+
+fn with_section(file: &[u8], sec: &[u8]) -> Vec<u8> {
+    with_stream(file, "/BodyText/Section0", sec)
+}
+
+/// 풀린 스트림 `name`을 `data`로 바꾼 파일.
+fn with_stream(file: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    let comp = compressed(&cfb_streams(file).expect("CFB")).expect("압축 플래그");
+    let mut c = cfb::CompoundFile::open(Cursor::new(file.to_vec())).expect("CFB 열기");
+    let data = if comp { deflate(data) } else { data.to_vec() };
+    c.create_stream(name).expect("스트림").write_all(&data).expect("쓰기");
+    c.flush().expect("flush");
+    c.into_inner().into_inner()
 }
 
 /// rhwp의 줄 배치 표지가 없는 문서(한/글이나 다른 프로그램이 쓴 것처럼).
@@ -97,4 +126,50 @@ fn the_received_file_does_not_stand_for_an_edit() {
         assert!(matches!(got, Err(Refusal::Saved(VerifyFailure::PageCount { preserved: 1, r1: 2 }))), "hwpx={hwpx}: {got:?}");
         assert!(save(&mut e).is_ok(), "hwpx={hwpx}");
     }
+}
+
+// ---- 설명문이 없는 표 머리 ----
+
+/// 옛 판의 표: 표 머리에 설명문이 없고(몸 44바이트) 표 레코드에 영역 수가 없다. rhwp는 둘 다 적으므로 표의 자기 부분이 O ≠ R0'다.
+fn old_table() -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).expect("열기");
+    clear_synth_lines(&mut core);
+    let o = untagged(export(&core, false));
+    let sec = section(&o);
+    let mut out = Vec::new();
+    for r in parse_recs(&sec).expect("레코드") {
+        let body = &sec[r.body..r.end];
+        let mut body = body.to_vec();
+        if r.tag == TAG_TABLE {
+            assert!(body.ends_with(&[0, 0]), "영역 수 0");
+            body.truncate(body.len() - 2);
+        } else if r.tag == TAG_CTRL_HEADER && body.starts_with(b" lbt") {
+            body.resize(44, 0);
+        }
+        out.extend_from_slice(&(u32::from(r.tag) | (u32::from(r.level) << 10) | ((body.len() as u32) << 20)).to_le_bytes());
+        out.extend_from_slice(&body);
+    }
+    with_section(&o, &out)
+}
+
+/// 표 머리마다 (몸 길이, 높이).
+fn table_heads(file: &[u8]) -> Vec<(usize, u32)> {
+    let sec = section(file);
+    let heads = parse_recs(&sec).expect("레코드").into_iter().filter(|r| r.tag == TAG_CTRL_HEADER);
+    let bodies = heads.map(|r| &sec[r.body..r.end]).filter(|b| b.starts_with(b" lbt"));
+    bodies.map(|b| (b.len(), u32::from_le_bytes([b[20], b[21], b[22], b[23]]))).collect()
+}
+
+/// 설명문이 없는 표의 칸을 길게 고쳐 표가 높아져도 저장한다. 표 머리의 길이는 받은 그대로고 높이만 늘어난다.
+#[test]
+fn a_table_without_a_note_grows() {
+    let o = old_table();
+    let was = table_heads(&o);
+    assert!(was.iter().all(|h| h.0 == 44), "시험 준비: {was:?}");
+    let mut e = edited(&o, &insert(cell(1, 3, 1), &"가나다라마바사 ".repeat(20)));
+    let snap = e.export_for_save().expect("내보내기");
+    assert_eq!(table_heads(&snap.r1)[0].0, 46, "시험 준비: rhwp는 빈 설명문을 적는다");
+    let (_, x) = save(&mut e).expect("저장");
+    let now = table_heads(&x);
+    assert!(now[0].0 == 44 && now[0].1 > was[0].1 && now[1..] == was[1..], "{was:?} -> {now:?}");
 }

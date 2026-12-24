@@ -28,6 +28,10 @@
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
 //! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B).
 //!
+//! "빈 설명" 규칙(`without_empty_note`): 표 머리에 개체 설명문이 없는 문서(CTRL_HEADER 몸 44바이트)가 있다. rhwp는 표의 높이가 바뀌면
+//! 그 머리를 새로 쓰면서 설명문의 길이 0(두 바이트)을 덧붙인다. 그 두 바이트만 늘었으면 없는 것으로 보고 (다)를 쓴다. 저장본의 머리는
+//! O의 것 그대로 44바이트다. 다른 값이나 다른 길이가 늘었으면 지금처럼 거절한다.
+//!
 //! ③ 확장 컨트롤 덧붙은 값(`merge_unit_with`의 `ext`, 기준이 `CaptureOptions::ext_payload`로 만들어졌을 때만): 문단 자기
 //! 부분이 O ≠ B이지만 PARA_TEXT의 8단위 컨트롤 글자 덧붙은 값(`records::ext_payloads`)을 가리면 같을 때, (나) 대신 R 자기
 //! 부분에 O의 덧붙은 값을 같은 차례·같은 코드 자리에 되심어 쓴다(R 틀). O와 R의 코드 열이 다르면 거절("덧붙은 값").
@@ -557,7 +561,9 @@ impl Merger<'_> {
         if own_masked(self.o, o)? == own_masked(self.b, b)? {
             return Ok(Side::R);
         }
-        Err(W_OWN)
+        let bare = without_empty_note(&bi, &ri).ok_or(W_OWN)?;
+        let ri: Vec<&[u8]> = bare.iter().map(Vec::as_slice).collect();
+        patch(&oi, &bi, &ri, fields).map(Side::Patched).ok_or(W_OWN)
     }
 
     /// 규칙 6: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
@@ -596,6 +602,29 @@ impl Merger<'_> {
         }
         Ok(out)
     }
+}
+
+/// 설명문이 없는 표 머리 레코드의 몸 길이(개체 공통 속성에서 설명문 앞까지).
+const TABLE_HEAD: usize = 44;
+
+/// "빈 설명" 규칙(모듈 주석): `r`의 표 머리에서 `b`보다 늘어난 끝 두 바이트(길이 0)를 뗀 조각들. 그런 머리가 없으면 `None`.
+fn without_empty_note(b: &[&[u8]], r: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+    let at = b.iter().zip(r).position(|(b, r)| {
+        let one = |x: &[u8]| parse_recs(x).ok().filter(|v| v.len() == 1).and_then(|v| v.first().copied());
+        let (Some(rb), Some(rr)) = (one(b), one(r)) else { return false };
+        rb.tag == TAG_CTRL_HEADER
+            && rr.tag == TAG_CTRL_HEADER
+            && rb.end - rb.body == TABLE_HEAD
+            && b.get(rb.body..rb.body + 4) == Some(b" lbt")
+            && r.get(rr.body + TABLE_HEAD..rr.end) == Some(&[0, 0])
+    })?;
+    // 머리(태그, 층, 크기)는 B의 것과 같아진다.
+    let mut out: Vec<Vec<u8>> = r.iter().map(|x| x.to_vec()).collect();
+    let one = out.get_mut(at)?;
+    let size = u32::from_le_bytes(one.get(..4)?.try_into().ok()?);
+    one.get_mut(..4)?.copy_from_slice(&((size & 0x000f_ffff) | ((TABLE_HEAD as u32) << 20)).to_le_bytes());
+    one.truncate(4 + TABLE_HEAD);
+    Some(out)
 }
 
 /// 문단 아닌 마디의 자기 조각들에 허용 필드 변화량을 더한 것(규칙 3다). 조각·레코드 배치가 다르거나, R − B의 다른
@@ -723,5 +752,43 @@ mod tests {
         ] {
             assert_eq!(run(o, r), None, "{why}");
         }
+    }
+
+    fn rec(tag: u16, body: &[u8]) -> Vec<u8> {
+        let head = u32::from(tag) | (1 << 10) | ((body.len() as u32) << 20);
+        [&head.to_le_bytes()[..], body].concat()
+    }
+
+    /// 표 머리: 설명문 앞 44바이트(높이 `high`) 뒤에 `tail`.
+    fn head(id: &[u8; 4], high: u32, tail: &[u8]) -> Vec<u8> {
+        let mut b = [&id[..], &[7; 40][..], tail].concat();
+        b[HEIGHT].copy_from_slice(&high.to_le_bytes());
+        rec(TAG_CTRL_HEADER, &b)
+    }
+
+    /// 길이 0인 설명문만 뗀다. 뗀 것은 B와 같은 꼴이라 높이 규칙이 그대로 듣는다.
+    #[test]
+    fn only_an_empty_note_is_dropped() {
+        let table = rec(77, &[1, 2, 3]);
+        let cut = |b: &[u8], r: &[u8]| without_empty_note(&[b, &table], &[r, &table]);
+        let b = head(b" lbt", 100, &[]);
+        assert_eq!(cut(&b, &head(b" lbt", 250, &[0, 0])), Some(vec![head(b" lbt", 250, &[]), table.clone()]));
+        for (what, b, r) in [
+            ("설명문이 있음", &b, head(b" lbt", 250, &[1, 0, 65, 0])),
+            ("길이가 0이 아님", &b, head(b" lbt", 250, &[1, 0])),
+            ("더 늘어남", &b, head(b" lbt", 250, &[0, 0, 0, 0])),
+            ("늘지 않음", &b, head(b" lbt", 250, &[])),
+            ("표가 아님", &head(b" osg", 100, &[]), head(b" osg", 250, &[0, 0])),
+            ("받은 머리가 짧음", &rec(TAG_CTRL_HEADER, b" lbt"), rec(TAG_CTRL_HEADER, b" lbt\0\0")),
+            ("받은 머리에 이미 있음", &head(b" lbt", 100, &[0, 0]), head(b" lbt", 250, &[0, 0])),
+        ] {
+            assert_eq!(cut(b, &r), None, "{what}");
+        }
+        // 높이 말고 다른 바이트가 바뀌었으면 떼어도 허용 필드 밖이라 거절이다.
+        let mut r = head(b" lbt", 250, &[0, 0]);
+        r[4 + 30] = 9;
+        let r = without_empty_note(&[&b], &[&r]).expect("빈 설명문");
+        let fields = [Field { tag: TAG_CTRL_HEADER, at: HEIGHT, apply: true }];
+        assert_eq!(patch(&[&b], &[&b], &[&r[0]], &fields), None);
     }
 }
