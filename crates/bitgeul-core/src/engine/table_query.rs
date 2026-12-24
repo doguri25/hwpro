@@ -223,7 +223,7 @@ impl DocEngine {
                 continue;
             }
             seen.push(page);
-            redraw::settle(&mut self.core);
+            self.settle();
             let mut tables = page_items(&self.core, page);
             for under in if tables.is_empty() { Vec::new() } else { covered(&self.core, page, table_of) } {
                 if let Some(item) = tables.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {

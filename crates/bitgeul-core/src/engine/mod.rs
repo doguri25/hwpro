@@ -168,6 +168,8 @@ pub struct DocEngine {
     catalog: format_state::CatalogCache,
     /// 머리말·꼬리말에 들어온 쪽(`caret/zone.rs`). 본문·칸의 자리를 물으면 비운다.
     zone_page: Option<u32>,
+    /// 쪽을 그릴 때 베끼는 표가 있는가(`copies_tables`)와 그 답을 찾은 수정 번호.
+    copies: Option<(u64, bool)>,
     /// 마크다운 문서의 원문 블록마다의 목록 자리(W2, `build.rs`). 다른 형식은 None이다.
     lists: Option<Vec<ListPlace>>,
 }
@@ -247,6 +249,7 @@ impl DocEngine {
             pictures: picture_store::PictureStore::default(),
             catalog: format_state::CatalogCache::default(),
             zone_page: None,
+            copies: None,
             lists: None,
         })
     }
@@ -276,7 +279,7 @@ impl DocEngine {
             return Ok(svg);
         }
 
-        redraw::settle(&mut self.core);
+        self.settle();
         let rendered = self.core.render_page_svg_native(page).map_err(|e| {
             let code = match e {
                 HwpError::PageOutOfRange(_) => ErrorCode::PageOutOfRange,
@@ -302,6 +305,21 @@ impl DocEngine {
         }
         self.svg.put(page, svg.clone());
         Ok(svg)
+    }
+
+    /// 쪽을 새로 그리기 직전에 부른다(`redraw::settle`). 베끼는 표가 있는지는 고친 뒤 한 번만 훑어 찾는다.
+    fn settle(&mut self) {
+        if self.copies_tables() {
+            redraw::forget(&mut self.core);
+        }
+    }
+
+    /// `redraw::copies_tables`의 답. 수정 번호와 함께 기억하고, 묶음을 시작하면 잊는다(수정 번호는 묶음이 끝난 뒤에 오른다).
+    pub(crate) fn copies_tables(&mut self) -> bool {
+        let known = self.copies.filter(|(at, _)| *at == self.revision).map(|(_, copies)| copies);
+        let copies = known.unwrap_or_else(|| redraw::copies_tables(self.core.document()));
+        self.copies = Some((self.revision, copies));
+        copies
     }
 
     /// rhwp 쪽 캐시 비우기 + (리눅스 glibc) `malloc_trim(0)` + SvgCache 비우기.
@@ -1096,6 +1114,7 @@ impl DocEngine {
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
         self.raw_sections = sections.iter().filter(|s| s.raw_stream.is_some()).count();
+        self.copies = None;
         self.core
             .begin_batch_native()
             .map(drop)
@@ -1197,6 +1216,7 @@ impl DocEngine {
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub fn core_mut_for_test(&mut self) -> &mut DocumentCore {
+        self.copies = None;
         &mut self.core
     }
 

@@ -12,7 +12,6 @@ use crate::engine::error::EngineError;
 use crate::engine::note_make::notes_at;
 use crate::engine::DocEngine;
 use crate::protocol::{Caret, CaretRect, Motion, Moved, TextPos};
-use crate::redraw;
 
 /// 그려진 번호 하나.
 struct Mark {
@@ -67,7 +66,7 @@ impl DocEngine {
     pub fn caret_beside(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretRect>, EngineError> {
         let plain = self.caret_rect(pos)?;
         let Some(after) = after else { return Ok(plain) };
-        redraw::settle(&mut self.core);
+        self.settle();
         Ok(self.marks(pos).into_iter().find(|m| m.control == after).map(|m| m.rect).or(plain))
     }
 

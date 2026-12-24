@@ -45,7 +45,6 @@ use super::DocEngine;
 use crate::protocol::{
     Caret, CaretAt, CaretRect, CaretZone, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
 };
-use crate::redraw;
 
 /// 물러선 선택 사각형 계산이 보는 최대 글자 수.
 pub const SELECTION_FALLBACK_MAX: u32 = 4096;
@@ -401,11 +400,11 @@ impl DocEngine {
     /// 머리말·꼬리말에 들어온 쪽을 잊는다.
     pub fn hit(&mut self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
         let (px, py) = (f64::from(x), f64::from(y));
-        redraw::settle(&mut self.core);
+        self.settle();
         let caret = match self.note_hit(page, px, py).or_else(|| self.box_hit(page, px, py)) {
             Some(caret) => caret,
             None => {
-                redraw::settle(&mut self.core);
+                self.settle();
                 self.body_hit(page, x, y)?.map(|c| self.side_of_hit(c, f64::from(x)))
             }
         };
@@ -525,7 +524,7 @@ impl DocEngine {
     /// 본문·칸의 자리를 물으면 들어온 쪽을 잊는다.
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         self.note_place(pos);
-        redraw::settle(&mut self.core);
+        self.settle();
         self.rect_of(pos)
     }
 
@@ -617,7 +616,7 @@ impl DocEngine {
     /// `BAD_POSITION`이다. 각주 번호 앞의 끝은 번호 바로 뒤로 옮긴다.
     pub fn select(&mut self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
         self.note_place(anchor);
-        redraw::settle(&mut self.core);
+        self.settle();
         self.selection_of(anchor, focus)
     }
 
@@ -754,7 +753,7 @@ impl DocEngine {
         preferred_x: Option<f32>,
     ) -> Result<Moved, EngineError> {
         para_text(&self.core, pos)?;
-        redraw::settle(&mut self.core);
+        self.settle();
         if let Some(m) = Margin::of(&self.core, pos) {
             let (to, preferred_x) = self.margin_move(&m, pos, motion, preferred_x)?;
             let (rect, zone) = (self.margin_rect(&m, &to), caret_zone(&self.core, &to));
@@ -786,7 +785,12 @@ impl DocEngine {
                 (container_end(&self.core, &at)?, None)
             }
         };
-        let rect = self.caret_rect(&to).unwrap_or(None);
+        self.note_place(&to);
+        // 위아래와 줄 끝은 자리를 찾느라 쪽을 그렸다. 나머지는 처음에 버린 그대로라 다시 버리지 않는다.
+        if matches!(motion, Motion::Up | Motion::Down | Motion::LineStart | Motion::LineEnd) {
+            self.settle();
+        }
+        let rect = self.rect_of(&to).unwrap_or(None);
         Ok(Moved { pos: to, rect, preferred_x, zone: None, after: None })
     }
 

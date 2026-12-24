@@ -17,7 +17,6 @@ use super::edit::{control_inside, range_text};
 use super::{zone, DocEngine, EngineError};
 use crate::preserve::Need;
 use crate::protocol::{CellStep, ErrorCode, FindMatch, FindRange, FindRects, FindResult, TextPos, FIND_MAX_MATCHES};
-use crate::redraw;
 
 /// 대소문자 접기. 소문자가 글자 하나면 그것, 아니면 `c` 그대로(접은 열의 번호가 원래 스칼라 번호와 같다).
 pub(crate) fn fold(c: char) -> char {
@@ -228,7 +227,7 @@ impl DocEngine {
     /// 범위 수(`FIND_RECTS_MAX`)는 명령 층이 본다. 결과의 `doc_id`는 비워 둔다.
     pub fn find_rects(&mut self, ranges: &[FindRange]) -> Result<FindRects, EngineError> {
         let mut rects = Vec::with_capacity(ranges.len());
-        redraw::settle(&mut self.core);
+        self.settle();
         for r in ranges {
             match self.selection_of(&r.start, &r.end) {
                 Ok(sel) => rects.push(sel.rects),

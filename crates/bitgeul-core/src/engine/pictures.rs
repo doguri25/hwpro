@@ -20,7 +20,6 @@ use super::picture::{anchor_of, natural_px, placement_of, resolve};
 use super::{DocEngine, EngineError};
 use crate::preserve::PreserveBase;
 use crate::protocol::{CellStep, PagePics, PagePictures, PicItem, PicRef};
-use crate::redraw;
 
 /// 쪽 하나에 싣는 그림 수의 상한(계획 Task 4 Step 3).
 pub const PICTURES_PER_PAGE_MAX: usize = 200;
@@ -88,7 +87,7 @@ impl DocEngine {
                 continue;
             }
             seen.push(page);
-            redraw::settle(&mut self.core);
+            self.settle();
             let mut pictures = page_items(&self.core, page, &mut natural);
             for under in if pictures.is_empty() { Vec::new() } else { covered(&self.core, page, picture_of) } {
                 if let Some(item) = pictures.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {

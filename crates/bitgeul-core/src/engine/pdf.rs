@@ -18,7 +18,6 @@ use rhwp::renderer::pdf::{PdfExportOptions, SvgPdfPageStatus};
 use super::DocEngine;
 use crate::fsio;
 use crate::protocol::ErrorCode;
-use crate::redraw;
 
 /// 만든 PDF.
 #[derive(Debug, Clone)]
@@ -48,7 +47,7 @@ impl DocEngine {
             return Err(ErrorCode::PageRange);
         }
         // 한 번에 여러 쪽을 이어 그리므로 쪽 사이에는 버리지 못한다.
-        redraw::settle(&mut self.core);
+        self.settle();
         let export = self
             .core
             .render_pages_pdf_native_with_report(pages, RenderProfile::Print, &PdfExportOptions::default())

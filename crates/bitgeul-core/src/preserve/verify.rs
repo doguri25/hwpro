@@ -476,6 +476,8 @@ pub fn look_walk(core: &mut DocumentCore, sections: &[u32]) -> Vec<PageLook> {
         return Vec::new();
     }
     let json = |s: String| serde_json::from_str::<serde_json::Value>(&s).ok();
+    // 읽는 동안 문서가 바뀌지 않으므로 한 번만 훑는다.
+    let copies = crate::redraw::copies_tables(core.document());
     (0..core.page_count())
         .filter(|&p| {
             let info = core.get_page_info_native(p).ok().and_then(json);
@@ -485,7 +487,9 @@ pub fn look_walk(core: &mut DocumentCore, sections: &[u32]) -> Vec<PageLook> {
         .collect::<Vec<u32>>()
         .into_iter()
         .map(|page| {
-            crate::redraw::settle(core);
+            if copies {
+                crate::redraw::forget(core);
+            }
             let v = core.get_page_text_layout_native(page).ok().and_then(json);
             let runs = v.as_ref().and_then(|v| v.get("runs")?.as_array()).map(Vec::as_slice).unwrap_or(&[]);
             PageLook { page, glyphs: runs.iter().flat_map(run_glyphs).collect() }

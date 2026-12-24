@@ -26,6 +26,7 @@ use super::picture_store::PictureStore;
 use super::place::{self, page_range};
 use super::DocEngine;
 use crate::protocol::{CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
+use crate::redraw;
 
 /// 그려 보기·자리 찾기에서 앵커 쪽부터 더 볼 쪽 수.
 const SEARCH_PAGES: u32 = 3;
@@ -169,10 +170,13 @@ pub(crate) fn natural_px(core: &DocumentCore, pic: &Picture) -> Option<(u32, u32
 }
 
 /// 쪽 개체 목록에서 `r` 그림의 네모(쪽, x, y, w; px). 앵커 쪽 근처(`page_range`의 첫 쪽 − 0 .. 끝 쪽 + 3)를 본다.
-pub(crate) fn find_rect(core: &DocumentCore, r: &PicRef) -> Option<(u32, [f64; 4])> {
+pub(crate) fn find_rect(core: &mut DocumentCore, r: &PicRef) -> Option<(u32, [f64; 4])> {
     let (first, last) = page_range(core, r.section, r.para);
     let end = (last + SEARCH_PAGES).min(core.page_count().saturating_sub(1));
-    (first..=end).find_map(|page| rect_on_page(core, page, r).map(|rect| (page, rect)))
+    (first..=end).find_map(|page| {
+        redraw::settle(core);
+        rect_on_page(core, page, r).map(|rect| (page, rect))
+    })
 }
 
 /// 쪽 `page`의 개체 목록에서 `r` 그림의 네모.
@@ -359,7 +363,7 @@ fn shift_after_delete(core: &mut DocumentCore, r: &PicRef, end_before: Option<i3
 /// 배치 바꾸기 속성(계획 "배치 표"). `from`이 글자처럼이고 `to`가 떠 있는 배치면 지금 쪽 위 자리를 오프셋으로 준다
 /// (본문: 쪽 기준, 쪽 개체 목록 네모 x·y px × 75. 칸: 기준은 그대로, 오프셋 0). 오프셋을 준 값을 돌려준다.
 fn placement_props(
-    core: &DocumentCore,
+    core: &mut DocumentCore,
     r: &PicRef,
     from: Option<Placement>,
     to: Placement,
@@ -826,7 +830,7 @@ impl DocEngine {
     /// 넣은 그림이 놓인 쪽을 그릴 수 있는가(계획 "그려 보기"). 놓인 쪽을 못 찾으면 앵커 쪽과 다음 쪽을 그려 본다.
     /// 그리기가 `RENDER_FAILED`일 때만 거짓(쪽 범위 밖 같은 다른 실패는 막지 않는다).
     pub(crate) fn picture_renders(&mut self, r: &PicRef) -> bool {
-        let pages: Vec<u32> = match find_rect(&self.core, r) {
+        let pages: Vec<u32> = match find_rect(&mut self.core, r) {
             Some((page, _)) => vec![page],
             None => {
                 let (first, _) = page_range(&self.core, r.section, r.para);
