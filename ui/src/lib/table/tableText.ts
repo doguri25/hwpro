@@ -48,6 +48,7 @@ export const TABLE_TEXT = {
   late: '바뀐 표를 아직 읽지 못해 하지 않았습니다. 잠시 뒤에 다시 해 주세요.',
   /** S를 미룬 사이 글을 치거나 다른 곳을 눌렀다. */
   splitPassed: '그사이 글을 치거나 다른 곳을 눌러 칸 나누기를 열지 않았습니다.',
+  grid: '모두 보기에서는 표를 고칠 수 없습니다. 쪽을 눌러 돌아간 뒤 고치세요.',
   // 칸 붙여넣기
   pasteOutside: (n: number): string => `표 밖의 ${n}칸`,
   pasteLocked: (n: number): string => `잠긴 ${n}칸`,

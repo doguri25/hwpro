@@ -345,6 +345,19 @@ describe('나오기', () => {
     expect(h.notes.at(-1)).toBe(ZONE_TEXT.grid);
   });
 
+  test('모두 보기에서는 표 명령도 까닭을 말하고 아무것도 보내지 않는다. 표 명령이 아니면 다른 길로 넘긴다', async () => {
+    const h = await setup({}, [], (f) => f.addTableSample('t.hwp'));
+    await h.view.showAll();
+    await h.settle();
+    for (const [name, arg] of [['줄아래', ''], ['표', '3x4']]) {
+      expect(await h.view.runTableCommand(name, arg)).toBe(false);
+      expect(h.notes.pop()).toBe(TABLE_TEXT.grid);
+    }
+    expect(await h.view.runTableCommand('없는명령', '')).toBe(false);
+    expect(h.notes).toEqual([]);
+    expect(h.fake.calls.filter((c) => c.name === 'doc_edit')).toEqual([]);
+  });
+
   test('감춘 쪽에 들어가면 그 쪽에 머물고 띠가 감춰져 있다고 말한다', async () => {
     const h = await setup({ header: { paras: ['글'], hiddenOn: [0] } }, LONG);
     h.twice(72, HEAD);

@@ -70,6 +70,7 @@
   import { tableTools, pickTableTool, type ToolRow } from '../table/tableTools';
   import type { TableGroup } from '../table/tableCmds';
   import { TABLE_TEXT, announceText } from '../table/tableText';
+  import { parseTableCmdParts } from '../table/tableCmds';
   import FanStack from '../history/FanStack.svelte';
   import ChangeMarks from '../history/ChangeMarks.svelte';
   import type { ChangesSession } from '../history/changes.svelte';
@@ -445,6 +446,10 @@
   /** 입력 막대의 표 명령(`/표 3x4` 따위). 실행했으면 true. 편집할 수 없으면 false. */
   export async function runTableCommand(name: string, arg: string): Promise<boolean> {
     const h = tableHost;
+    if (h && mode === 'grid' && parseTableCmdParts(name, arg) !== null) {
+      say(TABLE_TEXT.grid);
+      return false;
+    }
     return h ? jobs.track(runBar(h, name, arg)) : false;
   }
 
