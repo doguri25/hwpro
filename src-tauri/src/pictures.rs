@@ -15,6 +15,8 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::open::filtered;
+
 /// 그림이 놓였을 때 화면에 알리는 이벤트(페이로드: `{ dropId, x, y, count }`, 좌표는 창 논리 px).
 pub const PICTURES_DROPPED: &str = "bitgeul://pictures-dropped";
 
@@ -142,7 +144,7 @@ pub async fn picture_dialog(
     tauri::async_runtime::spawn_blocking(move || {
         // 닫힌 문서에서 창을 띄우지 않는다.
         core.docs.status(&doc_id).map_err(CmdError::new)?;
-        let picked = app.dialog().file().add_filter("그림", &PICKABLE).blocking_pick_files();
+        let picked = filtered(app.dialog().file(), "그림", &PICKABLE).blocking_pick_files();
         let paths: Vec<PathBuf> =
             picked.unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).collect();
         if paths.is_empty() {

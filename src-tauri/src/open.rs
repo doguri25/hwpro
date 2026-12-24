@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use bitgeul_core::commands::Core;
 use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode, SavedCopy};
-use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 
 /// 문서가 화면 밖에서 생겼을 때 화면에 알리는 이벤트(페이로드: `DocSummary[]`).
 pub const DOCS_ADDED: &str = "bitgeul://docs-added";
@@ -44,6 +44,24 @@ pub fn open_paths(app: &AppHandle, core: &Core, paths: Vec<PathBuf>) -> Vec<DocS
     opened
 }
 
+/// 여는 창의 거르개 묶음(이름, 확장자). 우분투의 창(GTK)은 확장자의 대소문자를 가려 `IMG_0001.JPG`를 감추므로 대문자 꼴을
+/// 함께 넣고, 섞어 쓴 이름(`.Jpg`)도 고를 수 있게 "모든 파일"을 둔다. 맥의 창은 가리지 않으므로 그대로다.
+fn open_filters(label: &str, exts: &[&str], gtk: bool) -> Vec<(String, Vec<String>)> {
+    let mut all: Vec<String> = exts.iter().map(|e| e.to_string()).collect();
+    if !gtk {
+        return vec![(label.into(), all)];
+    }
+    all.extend(exts.iter().map(|e| e.to_ascii_uppercase()));
+    vec![(label.into(), all), ("모든 파일".into(), vec!["*".into()])]
+}
+
+/// 여는 창에 거르개를 건다. 형식은 고른 뒤에 내용으로 다시 본다.
+pub fn filtered<R: Runtime>(dialog: FileDialogBuilder<R>, label: &str, exts: &[&str]) -> FileDialogBuilder<R> {
+    open_filters(label, exts, cfg!(target_os = "linux")).into_iter().fold(dialog, |d, (name, exts)| {
+        d.add_filter(name, &exts.iter().map(String::as_str).collect::<Vec<_>>())
+    })
+}
+
 /// 열기 대화 상자. 취소하면 `[]`. 결과는 호출한 화면이 직접 받는다(이벤트는 보내지 않는다).
 #[tauri::command]
 pub async fn open_dialog(
@@ -52,11 +70,7 @@ pub async fn open_dialog(
 ) -> Result<Vec<DocSummary>, CmdError> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let picked = app
-            .dialog()
-            .file()
-            .add_filter("문서", &["hwp", "hwpx", "md", "markdown", "odt"])
-            .blocking_pick_files();
+        let picked = filtered(app.dialog().file(), "문서", &["hwp", "hwpx", "md", "markdown", "odt"]).blocking_pick_files();
         let paths: Vec<PathBuf> = picked
             .unwrap_or_default()
             .into_iter()
@@ -157,6 +171,13 @@ mod tests {
             Path::new("/home/u"),
         );
         assert_eq!(got, vec![PathBuf::from("/home/u/a.hwp"), PathBuf::from("/abs/b.hwpx")]);
+    }
+
+    #[test]
+    fn gtk_dialogs_show_upper_case_names_too() {
+        let gtk = open_filters("그림", &["jpg", "heic"], true);
+        assert_eq!(gtk, vec![("그림".into(), s(&["jpg", "heic", "JPG", "HEIC"])), ("모든 파일".into(), s(&["*"]))]);
+        assert_eq!(open_filters("그림", &["jpg", "heic"], false), vec![("그림".into(), s(&["jpg", "heic"]))]);
     }
 
     #[test]
