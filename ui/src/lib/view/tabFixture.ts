@@ -31,6 +31,10 @@ export interface FakeClipboard {
   board: string;
   changes: number | null;
   marks: boolean;
+  /** 우분투의 웹뷰(WebKitGTK)처럼 쓴다: 묶음 빈칸(U+00A0)이 보통 빈칸으로 적힌다. */
+  gtk: boolean;
+  /** 웹뷰가 복사 사건에서 쓴 글이 클립보드에 닿는다. */
+  put: (t: string) => void;
   /** `clipMark`처럼 답한다: 물은 때의 것을 조금 뒤에 준다. */
   mark: () => Promise<number | string | null>;
   read: () => Promise<string>;
@@ -47,9 +51,11 @@ export function pretend(): FakeClipboard {
     board: '',
     changes: 0,
     marks: false,
+    gtk: false,
+    put: (t) => void (os.board = os.gtk ? t.replace(/\u00a0/g, ' ') : t),
     mark: () => soon(os.changes ?? (!os.marks ? null : os.board === '' ? '' : `지문 ${os.board}`)),
     read: async () => os.board,
-    write: async (t) => void (os.board = t),
+    write: async (t) => os.put(t),
     outside: (t) => {
       window.dispatchEvent(new Event('blur'));
       os.board = t;

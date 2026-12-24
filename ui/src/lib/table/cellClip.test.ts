@@ -249,6 +249,14 @@ describe('붙일 글이 칸 묶음인가', () => {
     expect(block('다\t라', '', { text: '가\t나', cells: false })).toEqual([['다', '라']]);
     expect(readClip({ text: '"가 ""나"""', html: '' }, { text: '"가 ""나"""', cells: true })).toEqual({ text: '가 "나"', block: null });
   });
+
+  test('클립보드에 묶음 빈칸이 보통 빈칸으로 적혀도(우분투) 이 앱의 칸이다. 묶음 빈칸은 복사한 대로 넣는다', () => {
+    const cells = { text: '1.\t2026.\u00a012.\n2.\t나', cells: true };
+    expect(block('1.\t2026. 12.\n2.\t나', '', cells)).toEqual([['1.', '2026.\u00a012.'], ['2.', '나']]);
+    expect(block('가 다\t나', '', { text: '가\u00a0다\t나', cells: false })).toBeNull();
+    // 이 앱이 쓴 것에 없는 묶음 빈칸이 있으면 다른 글이다.
+    expect(block('1.\t가\u00a0나\n2.\t다', '', { text: '1.\t가 나\n2.\t다', cells: true })).toBeNull();
+  });
 });
 
 describe('칸에 나눠 넣기', () => {

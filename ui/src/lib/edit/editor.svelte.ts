@@ -1481,9 +1481,10 @@ export class EditorSession {
         const late = i.later ? await due(i.later) : null;
         const text = textOf(late) ?? i.text;
         if (text === '') return;
-        const cmds = behindNote([...erase, ...textToCmds(at, text, i.pending)], after);
-        if (i.rich) return this.pasteRich(erase, at, after, text, ownCopy(late, text, i.rich.known), cmds);
-        return this.edit(cmds);
+        const copied = i.rich ? ownCopy(late, text, i.rich.known) : null;
+        // 이 앱에서 복사한 글이면 클립보드를 거치며 바뀐 글자(묶음 빈칸)도 복사한 대로 넣는다.
+        const cmds = behindNote([...erase, ...textToCmds(at, copied?.text ?? text, i.pending)], after);
+        return i.rich ? this.pasteRich(erase, at, after, copied, cmds) : this.edit(cmds);
       }
       case 'cut':
       case 'eraseSelection':
@@ -1746,7 +1747,7 @@ export class EditorSession {
   }
 
   /** 서식까지 붙인다. `copied`(이 앱이 복사한 그 글)를 핵심부가 기억하고 있을 때만이고, 아니면 글만 붙이고(`bare`) 까닭을 말한다. */
-  private async pasteRich(erase: EditCmd[], at: TextPos, after: number | undefined, text: string, copied: Copied | null, bare: EditCmd[]): Promise<void> {
+  private async pasteRich(erase: EditCmd[], at: TextPos, after: number | undefined, copied: Copied | null, bare: EditCmd[]): Promise<void> {
     const say = (msg: string) => void (msg !== '' && !this.disposed && this.onNote?.(msg));
     const plain = async (why: string) => {
       await this.edit(bare);
@@ -1756,7 +1757,8 @@ export class EditorSession {
     if (!this.formats) return plain(RICH_TEXT.cannot);
     // 기억하는 일은 복사한 문서의 줄에서 돈다: 그 문서가 바빠도 여기서 끝없이 기다리지 않는다.
     const kept = await inTime(copied.rich ?? Promise.resolve(null)).catch(() => null);
-    if (kept?.text !== text) return plain(RICH_TEXT.plain);
+    // 복사한 뒤 핵심부가 기억하기 전에 고른 것이 바뀌었으면 다른 글이다.
+    if (kept?.text !== copied.text) return plain(RICH_TEXT.plain);
     let r: EditResult;
     try {
       r = await this.send([...erase, { kind: 'PasteRich', at, ...(after !== undefined && { after }), clip: kept.clip }]);

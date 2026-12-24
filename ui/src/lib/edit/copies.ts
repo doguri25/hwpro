@@ -2,7 +2,7 @@
 // 않게 하고, 어느 문서에서 붙이든 쓰는 중인 복사를 기다리게 한다. 그 사이 다른 프로그램에서 복사했으면 그것이 가장 새 것이다.
 // 클립보드 글은 기록에 남기지 않는다(마지막 것만 메모리에 둔다).
 import { clipMark, clipRead } from '../native';
-import { inTime, normalizeNewlines, type Copied, type Late, type Later } from './clipboard';
+import { copyOf, folded, inTime, normalizeNewlines, type Copied, type Late, type Later } from './clipboard';
 
 export const COPIES_TEXT = { notReady: '앞서 복사한 글이 아직 준비되지 않아 붙이지 않았습니다. 잠시 뒤 다시 붙여 주세요.' } as const;
 
@@ -39,11 +39,11 @@ let landing: Promise<void> | null = null;
 
 export const lastCopy = (): Copied | null => last;
 
-/** 붙일 글이 이 앱이 복사한 것이면 그것. `known`은 붙이기를 누른 때의 `lastCopy()`다: 그 뒤의 복사보다 먼저 본다. */
+/** 붙일 글이 이 앱이 복사한 것이면 그것(`copyOf`). `known`은 붙이기를 누른 때의 `lastCopy()`다: 그 뒤의 복사보다 먼저 본다. */
 export function ownCopy(late: Late, text: string, known: Copied | null): Copied | null {
   // 늦은 복사의 글이면 함께 온 것이 맞다: 그것은 아직 `lastCopy`에 적히지 않았을 수 있다.
   if (late !== null && typeof late !== 'string') return late;
-  return [known, last].find((l) => l?.text === text) ?? null;
+  return copyOf(text, [known, last]);
 }
 
 /** 복사 사건 안에서 곧바로 썼다. */
@@ -205,7 +205,7 @@ const found = (t: string, none: () => void): string => {
 export function copyInFlight(late: () => void, board: string | (() => void)): (() => Promise<Late>) | null {
   const ahead = waiting.filter((p) => p.copy.turn >= written && p.copy.turn > outdated).reverse();
   if (ahead.length === 0) return null;
-  const known = { last: last?.text, seen };
+  const known = [last?.text, last && folded(last.text), seen];
   const now = mark();
   let reading: Promise<string> | null = null;
   const read = () => (typeof board === 'string' ? Promise.resolve(board) : (reading ??= look()));
@@ -218,7 +218,7 @@ export function copyInFlight(late: () => void, board: string | (() => void)): ((
     if (changed !== null) return changed;
     if (!p.away) return false;
     const t = await read();
-    return t !== '' && t !== known.last && t !== known.seen && 'guess';
+    return t !== '' && !known.includes(t) && 'guess';
   };
   // 밖에서 복사했는지는 붙이기를 누른 지금의 일로 정한다. 새 것부터 본다.
   const checks = ahead.map((p) => ({ p, newer: newer(p).catch(() => false) }));

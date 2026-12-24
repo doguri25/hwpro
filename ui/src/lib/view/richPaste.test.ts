@@ -18,7 +18,7 @@ const rich = (s: TestApp, init: KeyboardEventInit = {}) => expect(ctrl(s, 'v', {
 /** 사건 안에서 곧바로 썼으면 운영체제 클립보드에 옮긴다. */
 const copy = (s: TestApp, how: 'copy' | 'cut' = 'copy') => {
   const { store } = clip(s.ta(), how);
-  if (store['text/plain'] !== undefined) os().board = store['text/plain'];
+  if (store['text/plain'] !== undefined) os().put(store['text/plain']);
   return store['text/plain'] !== undefined;
 };
 const paste = (s: TestApp) => {
@@ -30,10 +30,10 @@ const cmds = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'doc_edit').m
 const look = (s: TestApp, id: string, p: number, a: number, b: number): Promise<FormatState> => s.fake.docFormat(id, at(p, a), at(p, b));
 
 const LINES = ['굵은 제목 줄', '가운데 본문 줄', '', '끝 문단입니다'];
-/** 여느 문서 `나.hwp`(꾸민 두 줄, 빈 줄, 끝 줄)를 앞에 둔다. `other`는 함께 열 다른 문서의 이름. */
-async function app(delay = { edit: 0, ask: 0 }, other?: string) {
+/** 여느 문서 `나.hwp`(꾸민 두 줄, 빈 줄, 끝 줄)를 앞에 둔다. `other`는 함께 열 다른 문서의 이름, `texts`는 `LINES`와 길이가 같은 글. */
+async function app(delay = { edit: 0, ask: 0 }, other?: string, texts = LINES) {
   const put = (p: number, a: number, b: number, props: CharProps): EditCmd => ({ kind: 'FormatChars', start: at(p, a), end: at(p, b), props });
-  const lines: EditCmd[] = LINES.flatMap((t, i): EditCmd[] => [{ kind: 'InsertText', at: at(i, 0), text: t }, ...(i < LINES.length - 1 ? [{ kind: 'SplitParagraph' as const, at: at(i, [...t].length) }] : [])]);
+  const lines: EditCmd[] = texts.flatMap((t, i): EditCmd[] => [{ kind: 'InsertText', at: at(i, 0), text: t }, ...(i < texts.length - 1 ? [{ kind: 'SplitParagraph' as const, at: at(i, [...t].length) }] : [])]);
   const s = await setup(delay, async (fake, b) => {
     if (other) fake.addEditable(other, ['첫 줄', '']);
     await fake.docEdit(b, [
@@ -47,7 +47,7 @@ async function app(delay = { edit: 0, ask: 0 }, other?: string) {
   s.go('나.hwp');
   await s.calm();
   const start = s.fake.textOf(s.b);
-  expect(start).toEqual(LINES);
+  expect(start).toEqual(texts);
   /** 문단 `p`의 맨 앞에서 `q`의 끝까지 고른다. */
   const pick = (p: number, q = p) => {
     s.pressBody(p);
@@ -342,6 +342,62 @@ describe('모양까지 붙인다', () => {
     const want = await run(paste);
     expect((want[0] as string[][])[2]).toEqual(['G', 'D', 'E']);
     expect(await run((s) => void rich(s))).toEqual(want);
+  });
+});
+
+describe('우분투의 웹뷰는 묶음 빈칸을 보통 빈칸으로 바꿔 쓴다', () => {
+  const HARD = LINES.map((t) => t.replace(/ /g, '\u00a0'));
+
+  test('그래도 이 앱에서 복사한 글로 알아보고 모양까지 붙인다. 묶음 빈칸도 남는다', async () => {
+    for (const [edit, ask] of DELAYS)
+      for (const last of [0, 1]) {
+        os().gtk = true;
+        const s = await app({ edit, ask }, undefined, HARD);
+        s.pick(0, last);
+        await s.calm();
+        expect(copy(s)).toBe(true);
+        expect(os().board).toBe(LINES.slice(0, last + 1).join('\n'));
+        s.pressBody(2);
+        rich(s);
+        await s.rest();
+        expect(s.fake.textOf(s.b), `${edit}/${ask}`).toEqual([HARD[0], HARD[1], ...HARD.slice(0, last + 1), HARD[3]]);
+        expect((await look(s, s.b, 2, 0, 7)).chars.bold).toBe(true);
+        expect(cmds(s).at(-1)!.map((c) => c.kind)).toEqual(['PasteRich']);
+        expect(s.notice()).toBe('');
+        await s.close();
+        document.body.innerHTML = '';
+      }
+  });
+
+  test('모양을 옮기지 못해 글만 붙일 때도 묶음 빈칸이 남는다', async () => {
+    os().gtk = true;
+    const s = await app(undefined, '라.odt', HARD);
+    s.pick(0);
+    await s.calm();
+    copy(s);
+    await s.flush(20);
+    s.go('라.odt');
+    await s.calm();
+    s.pressBody(1);
+    rich(s);
+    await s.rest();
+    const id = (await s.fake.docList()).find((d) => d.name === '라.odt')!.docId;
+    expect(s.fake.textOf(id)).toEqual(['첫 줄', HARD[0]]);
+    expect(s.notice()).toContain(RICH_TEXT.cannot);
+  });
+
+  test('다른 앱에서 새로 복사한 글은 여전히 가린다', async () => {
+    os().gtk = true;
+    const s = await app(undefined, undefined, HARD);
+    s.pick(0);
+    await s.calm();
+    copy(s);
+    os().outside('굵은 제목 글');
+    s.pressBody(2);
+    rich(s);
+    await s.rest();
+    expect(s.fake.textOf(s.b)[2]).toBe('굵은 제목 글');
+    expect(s.notice()).toContain(RICH_TEXT.foreign);
   });
 });
 
