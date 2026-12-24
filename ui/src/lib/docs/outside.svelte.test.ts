@@ -4,6 +4,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import type { FakeBackend } from '../backend.fake';
 import { OUTSIDE_TEXT } from './outsideText';
 import { COPY_TEXT } from '../chrome/copyText';
+import { EXPORT_TEXT } from '../export/exportText';
 import { MEMO_TEXT } from '../memo/memoText';
 import { ODT_TEXT } from '../odt/odtText';
 import { HISTORY_TEXT } from '../history/historyText';
@@ -24,10 +25,11 @@ vi.mock('../backend', async (original) => {
 
 let app: Record<string, unknown> | null = null;
 let id = '';
+/** 화면이 가라앉을 때까지. 시계는 가짜라 붐비는 기계에서도 늘 40ms만 지난다(알림이 뜨고 지는 때가 기계의 빠르기에 달리지 않게). */
 async function settle() {
   for (let i = 0; i < 20; i++) {
     await tick();
-    await new Promise((r) => setTimeout(r, 2));
+    await vi.advanceTimersByTimeAsync(2);
   }
   flushSync();
 }
@@ -51,6 +53,7 @@ const back = () => {
 // 앱을 처음 불러오는 시간은 첫 시험의 시간에 넣지 않는다.
 beforeAll(() => import('../../App.svelte'), 300_000);
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     unobserve() {}
@@ -60,6 +63,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = null;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   for (const d of await (h.fake?.docList() ?? [])) await h.fake.docClose(d.docId);
   h.fake.calls.length = 0;
@@ -441,7 +445,7 @@ async function writable() {
   await type('나');
   expect(named('doc_edit')).toBeGreaterThan(before);
 }
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 test('명령이 파일을 확인하는 동안에는 글을 받지 않고, 길어지면 확인하는 중이라고 한다. 바뀌었으면 그대로 불러오기로 잇는다', async () => {
   await start();
@@ -476,10 +480,7 @@ test('확인이 곧 끝나면 확인하는 중이라는 글은 뜨지 않는다.
   h.fake.outside.set(id, 'changed');
   await front();
   const answer = holdOutside();
-  await command(`/${OUTSIDE_TEXT.reload}`, false);
-  // 붐비는 기계에서도 0.2초를 넘기지 않게 몇 틱만 기다린다.
-  bar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  for (let i = 0; i < 5; i++) await tick();
+  await command(`/${OUTSIDE_TEXT.reload}`);
   expect(paper().readOnly).toBe(true);
   expect(line()).toBe('');
   expect(note()).not.toBeNull();
@@ -523,6 +524,29 @@ test('확인이 어떻게 끝나든 막힘이 풀린다: 그대로임, 오류, �
   expect(h.fake.calls.filter((c) => c.name === 'doc_edit' && (c.args as { docId: string }).docId === other)).toHaveLength(0);
   await writable();
 }, 30_000);
+
+test.each([['확인을 시작한 바로 뒤에', 80], ['확인하는 중이라는 글이 뜬 뒤에', 400]])('%s 온 못 한 일의 알림은 치워지지 않고, 확인의 답 뒤에도 이어 보인다', async (_, late) => {
+  await start();
+  let fail = () => {};
+  vi.spyOn(h.fake, 'pdfExport').mockImplementation(() => new Promise((_r, no) => (fail = () => no(new Error('실패')))));
+  paper().focus();
+  paper().dispatchEvent(new KeyboardEvent('keydown', { key: 'E', code: 'KeyE', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  await settle();
+  for (const key of ['Enter', 'Escape']) {
+    document.querySelector('[data-testid="pdf-card"]')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    await settle();
+  }
+  const answer = holdOutside();
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  await wait(late - 40);
+  fail();
+  await settle();
+  expect(line()).toBe(EXPORT_TEXT.exportFailed);
+  await wait(600);
+  expect(line()).toBe(EXPORT_TEXT.exportFailed);
+  await answer();
+  expect(line()).toBe(`${OUTSIDE_TEXT.none} ${EXPORT_TEXT.exportFailed}`);
+});
 
 test('확인하는 동안 온 안내는 끝난 뒤에 나온다', async () => {
   await start();
@@ -689,7 +713,7 @@ test('단추 달린 알림이 떠 있는 동안 달라진 쪽 수도 자리가 �
   paper().focus();
   paper().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
   await settle();
-  await new Promise((r) => setTimeout(r, PAGE_WATCH_MS + 100));
+  await wait(PAGE_WATCH_MS + 100);
   await settle();
   expect(note()!.textContent).toContain(COPY_TEXT.open);
   await esc();
@@ -712,9 +736,7 @@ test('메모가 있는 문서에서 지난 모습으로 돌아가도 되돌리�
   await start();
   const other = await open('메모.hwpx', ['가나다'], 1);
   expect(line()).toBe(MEMO_TEXT.opened(1));
-  // 안내를 다 읽을 만큼 지났다(진짜로 기다리지 않는다).
-  const real = Date.now.bind(Date);
-  vi.spyOn(Date, 'now').mockImplementation(() => real() + SEEN_MS);
+  await wait(SEEN_MS); // 안내를 다 읽었다.
   await h.fake.docEdit(other, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: '하' }]);
   await h.fake.docFlush(other);
   const press = (key: string) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
@@ -766,43 +788,29 @@ test('창이 뒤에 있는 동안 지난 시간은 세지 않는다: 돌아오�
   h.fake.outside.set(id, 'changed');
   await front();
   expect(note()).not.toBeNull();
-  vi.useFakeTimers();
-  try {
-    // 가짜 시계로 바꾼 뒤의 시간부터 센다.
-    back();
-    window.dispatchEvent(new Event('focus'));
-    await vi.advanceTimersByTimeAsync(10);
-    back();
-    await vi.advanceTimersByTimeAsync(60_000);
-    window.dispatchEvent(new Event('focus'));
-    await vi.advanceTimersByTimeAsync(29_000);
-    expect(note()!.textContent).toContain(OUTSIDE_TEXT.changed);
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect(note()).toBeNull();
-    back();
-    window.dispatchEvent(new Event('focus'));
-    await vi.advanceTimersByTimeAsync(100);
-    expect(note()).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
+  back();
+  await wait(60_000);
+  window.dispatchEvent(new Event('focus'));
+  await wait(29_000);
+  expect(note()!.textContent).toContain(OUTSIDE_TEXT.changed);
+  await wait(1_500);
+  expect(note()).toBeNull();
+  back();
+  window.dispatchEvent(new Event('focus'));
+  await wait(100);
+  expect(note()).toBeNull();
 }, 30_000);
 
 test('창이 앞으로 왔다는 소식이 빠져도 글쇠나 누름이 들어오면 다시 센다', async () => {
   await start();
   await command('/없는명령');
   expect(line()).toContain('없는명령');
-  vi.useFakeTimers();
-  try {
-    back();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(line()).toContain('없는명령');
-    paper().dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true, cancelable: true }));
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(line()).toBe('');
-  } finally {
-    vi.useRealTimers();
-  }
+  back();
+  await wait(60_000);
+  expect(line()).toContain('없는명령');
+  paper().dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true, cancelable: true }));
+  await wait(10_000);
+  expect(line()).toBe('');
 }, 30_000);
 
 /** 고쳐 저장한 뒤 받은 그대로로 돌아간다. */

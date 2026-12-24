@@ -163,15 +163,18 @@ export class Notes {
     this.count();
   }
 
-  /** 그 문서의 '확인하는 중…'에 자리를 내준다: 떠 있던 것은 밀려난다. */
-  makeRoom(docId: string): void {
-    if (this.host.active() === docId) this.pushed();
+  /**
+   * 그 문서의 '확인하는 중…'에 자리를 내준다: 묻기 전에 뜬 것(`over` 번호까지)은 밀려난다. 그 뒤에 온 것과, 이어 보일 글을 아직 다
+   * 읽지 못한 것은 남는다(사라지면 '확인하는 중…'이 보인다).
+   */
+  makeRoom(docId: string, over: number): void {
+    if (this.now && this.now.id <= over && !this.unread() && this.host.active() === docId) this.pushed();
   }
 
-  /** 그 문서를 다시 읽기 시작한다: 바깥 변경 알림은 거두고, 글 알림은 '불러오는 중…'에 자리를 내준다. */
+  /** 그 문서를 다시 읽기 시작한다: 바깥 변경 알림은 거두고, 글 알림은 '불러오는 중…'에 자리를 내준다(이어 보일 글을 다 읽었으면). */
   loading(docId: string): void {
     this.take(docId, 'outside');
-    if (this.now && !this.now.button && this.host.active() === docId) this.pushed();
+    if (this.now && !this.now.button && !this.unread() && this.host.active() === docId) this.pushed();
   }
 
   /** 같은 번호의 문서를 다시 열었다: 그 문서를 두고 한 말은 모두 옛말이다(끝난 일의 알림은 남긴다). */

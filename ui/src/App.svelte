@@ -647,8 +647,9 @@
       else if (r.change === 'edited') notes.answer(outsideNote(docId, r));
       else notLoaded(docId, `unread:${r.error.code}`, r.error.message, () => void reloadAsked(docId));
     };
+    const before = notes.last;
     try {
-      await store.whileAsking(docId, settleFor(docId), ask, () => notes.makeRoom(docId));
+      await store.whileAsking(docId, settleFor(docId), ask, () => notes.makeRoom(docId, before));
     } catch (e) {
       if (canAsk(docId)) onerr(e, docId);
     }

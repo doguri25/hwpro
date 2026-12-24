@@ -340,17 +340,34 @@ test('불러오는 동안 안내는 기다리고 답은 보인다', () => {
 test('확인이 길어지면 떠 있던 것이 자리를 내주고, 끝나면 안내는 다시 나온다', async () => {
   notes.hint(outside('changed:1'));
   busy = true;
-  notes.makeRoom('b');
+  notes.makeRoom('b', notes.last);
   expect(seen()).toBe('바뀜 [불러오기]');
-  notes.makeRoom('a');
+  notes.makeRoom('a', notes.last);
   expect(seen()).toBe('');
   notes.answer(undo());
-  notes.makeRoom('a');
+  notes.makeRoom('a', notes.last);
   expect(seen()).toBe('');
   busy = false;
   notes.look();
   await answered();
   expect(seen()).toBe('바뀜 [불러오기]');
+});
+
+test('길어진 확인은 묻기 전에 뜬 것만 치운다. 읽기 전인 못 한 일의 알림은 확인도 불러오기도 치우지 않는다', () => {
+  notes.say('앞의 답', 5000);
+  const before = notes.last;
+  notes.say('방금 온 답', 5000);
+  notes.makeRoom('a', before);
+  expect(seen()).toBe('방금 온 답');
+  notes.makeRoom('a', notes.last);
+  expect(seen()).toBe('');
+  notes.say('못 했습니다', 6000, true);
+  notes.makeRoom('a', notes.last);
+  notes.loading('a');
+  expect(seen()).toBe('못 했습니다');
+  pass(SEEN_MS);
+  notes.makeRoom('a', notes.last);
+  expect(seen()).toBe('');
 });
 
 test('불러오기를 시작하면 그 문서의 바깥 변경 알림을 거두고, 다른 알림은 남긴다', () => {
