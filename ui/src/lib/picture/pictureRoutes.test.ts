@@ -5,6 +5,7 @@ import { NOT_EDITABLE_TEXT, type DocStatus, type NotEditableReason, type TextPos
 import { PictureSession } from './pictureSession.svelte';
 import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, PICTURE_FORMAT_TEXT, unknownCommandText } from './pictureText';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
+import type { AppPictures } from './files';
 import { barCommand, insertAndSelect, pictureGate, picturesDropped } from './pictureRoutes';
 
 const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
@@ -63,11 +64,13 @@ describe('picturesDropped', () => {
     const v = view();
     await picturesDropped({ dropId: 7, x: 10, y: 20, count: 1 }, { docId: 'd', status: ready(true) }, fake, v, () => {});
     expect(fake.calls.filter((c) => c.name === 'pictures_from_drop')).toEqual([{ name: 'pictures_from_drop', args: { dropId: 7 } }]);
-    expect(v.dropAt).toHaveBeenCalledWith(10, 20, { files: [expect.objectContaining({ name: 'a.png', size: 33 })], done: expect.any(Function) });
-    // 지난 묶음이면 할 일이 없다.
-    fake.pickedFiles = [];
-    await picturesDropped({ dropId: 7, x: 10, y: 20, count: 1 }, { docId: 'd', status: ready(true) }, fake, v, () => {});
-    expect(v.dropAt).toHaveBeenCalledTimes(1);
+    expect(v.dropAt).toHaveBeenCalledWith(10, 20, { files: expect.any(Promise), done: expect.any(Function) });
+    const src = (v.dropAt.mock.calls as unknown as [number, number, AppPictures][])[0][2];
+    expect(await src.files).toEqual([expect.objectContaining({ name: 'a.png', size: 33 })]);
+    expect(fake.calls.some((c) => c.name === 'pictures_done')).toBe(false);
+    src.done();
+    await wait();
+    expect(fake.calls.filter((c) => c.name === 'pictures_done')).toHaveLength(1);
   });
 });
 

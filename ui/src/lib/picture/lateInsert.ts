@@ -69,11 +69,11 @@ export function insertLate(
     busy = undefined;
   };
   // 넣을 자리가 없으면(여백 등) 바꾸지 않는다: 거절의 까닭이 "바꾸는 중"에 덮이지 않게.
-  const prepared = placed.then((): Promise<Prepared> | null => {
+  const prepared = placed.then(async (): Promise<Prepared | null> => {
     const taken = src!;
     src = null;
     if (!kept) return null;
-    return prepareFiles(Array.isArray(taken) ? taken.map(ofFile) : taken.files, converting, stopped);
+    return prepareFiles(Array.isArray(taken) ? taken.map(ofFile) : await taken.files, converting, stopped);
   }).finally(quiet);
 
   // 끝내거나 닫으면 풀린다. 마치면 걸어 둔 것을 떼어야 파일이 기억에 남지 않는다.

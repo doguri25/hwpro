@@ -7,6 +7,12 @@ import { clip, commit, compose, key, tabApps, type, type TestApp } from './tabFi
 vi.setConfig({ testTimeout: 20_000 });
 
 vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
+// 앱이 끌어 놓은 사진을 알리는 길만 시험이 쥔다.
+const drops = vi.hoisted(() => ({ tell: (_: { dropId: number; x: number; y: number; count: number }) => {} }));
+vi.mock('../native', async (original) => ({
+  ...(await original<typeof import('../native')>()),
+  onPicturesDropped: (cb: typeof drops.tell) => ((drops.tell = cb), () => {}),
+}));
 
 const { os, setup } = tabApps();
 
@@ -177,4 +183,29 @@ describe('글을 조합하다가 끈 표의 금', () => {
       });
     }
   }
+});
+
+/** 크기만 있는 PNG. */
+function png(w: number, h: number): Uint8Array {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const v = new DataView(b.buffer);
+  v.setUint32(16, w);
+  v.setUint32(20, h);
+  return b;
+}
+
+// 사진과 문서를 함께 놓으면 앱은 사진을 먼저 알리고 문서를 연다: 사진을 받아 오기 전에 새 탭이 앞에 온다.
+test('사진과 문서를 함께 놓으면 사진은 놓은 문서에 들어가고 문서는 새 탭으로 열린다', async () => {
+  const s = await setup();
+  s.pressBody(6);
+  await s.calm();
+  s.fake.pickedFiles = [{ name: '사진.png', bytes: png(8, 6) }];
+  drops.tell({ dropId: 1, x: 200, y: 300, count: 1 });
+  s.go('나.hwp');
+  await s.calm(12);
+  const put = s.fake.calls.filter((c) => c.name === 'doc_edit' && JSON.stringify(c.args).includes('InsertPicture'));
+  expect(put.map((c) => (c.args as { docId: string }).docId)).toEqual([s.a]);
+  expect(s.fake.calls.some((c) => c.name === 'pictures_done')).toBe(true);
+  expect(document.body.textContent).not.toContain('먼저 열어');
 });

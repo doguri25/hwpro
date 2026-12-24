@@ -15,9 +15,9 @@ export interface PictureFile {
   read(): Promise<Blob>;
 }
 
-/** 앱이 들고 있는 묶음. 다 쓰면 `done`으로 놓는다. */
+/** 앱이 들고 있는 묶음. 다 쓰면 `done`으로 놓는다. 놓은 자리를 먼저 적으려고 목록은 나중에 와도 된다. */
 export interface AppPictures {
-  files: PictureFile[];
+  files: PictureFile[] | Promise<PictureFile[]>;
   done(): void;
 }
 

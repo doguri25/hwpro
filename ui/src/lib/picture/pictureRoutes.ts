@@ -70,7 +70,8 @@ export async function insertAndSelect(
 
 /**
  * 앱 끌어 놓기(`bitgeul://pictures-dropped`). 문서가 없거나 보기만이면 알리기만 하고 묶음을 꺼내지 않는다
- * (묶음은 Rust가 60초 뒤 버린다). 아니면 묶음을 한 번 꺼내 놓은 점에 넣는다.
+ * (묶음은 Rust가 60초 뒤 버린다). 아니면 놓은 점을 바로 적어 두고 묶음을 한 번 꺼내 넣는다: 사진과 함께 놓은 문서가 새 탭으로
+ * 앞에 와도 사진은 놓은 문서에 들어간다.
  */
 export async function picturesDropped(
   p: PicturesDropped,
@@ -82,8 +83,11 @@ export async function picturesDropped(
   const g = pictureGate(tab);
   if ('notice' in g) return say(g.notice);
   if (!view) return say(NO_DOC_TEXT);
-  const r = await backend.picturesFromDrop(p.dropId);
-  if (r.files.length > 0) await view.dropAt(p.x, p.y, ofPicked(backend, r));
+  const taken = backend.picturesFromDrop(p.dropId).then((r) => ofPicked(backend, r));
+  const files = taken.then((t) => t.files);
+  // 넣지 못할 자리면 목록을 기다리는 이가 없다.
+  files.catch(() => {});
+  await view.dropAt(p.x, p.y, { files, done: () => void taken.then((t) => t.done(), () => {}) });
 }
 
 /**

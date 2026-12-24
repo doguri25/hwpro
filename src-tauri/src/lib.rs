@@ -169,14 +169,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
-                // 그림 확장자는 문서로 열지 않고 묶음으로 들고 있다가 화면이 놓은 자리에 넣게 한다(pictures.rs).
+                // 그림 확장자는 문서로 열지 않고 묶음으로 들고 있다가 화면이 놓은 자리에 넣게 한다(pictures.rs). 사진을 먼저 알린다:
+                // 문서를 먼저 열면 새 탭이 앞에 와, 사진이 놓은 문서가 아니라 그 탭으로 간다.
                 let (pics, docs) = pictures::split_dropped(paths.clone());
-                if let Some(core) = window.try_state::<Arc<Core>>() {
-                    open::open_paths(window.app_handle(), &core, docs);
-                }
                 if let Some(store) = window.try_state::<Arc<pictures::PickStore>>() {
                     let at = position.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
                     pictures::announce_pictures(window.app_handle(), &store, pics, at.x, at.y);
+                }
+                if let Some(core) = window.try_state::<Arc<Core>>() {
+                    open::open_paths(window.app_handle(), &core, docs);
                 }
             }
             // 창 닫기: 남은 저장을 끝내고, 저장할 곳 필요·문제인 문서가 있으면 화면에 묻는다(exit.rs).
