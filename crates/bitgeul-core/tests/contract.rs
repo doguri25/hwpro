@@ -511,6 +511,7 @@ fn edit_result() -> EditResult {
             ControlShift { at: PicRef { section: 0, para: 0, cell: vec![], control: 2 }, delta: 1 },
         ],
         held_caret: false,
+        forgot: 0,
     }
 }
 /// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
@@ -1266,6 +1267,14 @@ fn held_caret_shapes() {
     let held = serde_json::to_value(EditResult { held_caret: true, ..edit_result() }).unwrap();
     assert_eq!(held["heldCaret"], true);
     assert!(stored("edit_result.json").get("heldCaret").is_none());
+}
+
+/// 되돌리기 기록에서 사라진 것이 있을 때만 `forgot`이 있다.
+#[test]
+fn forgotten_undos_are_told() {
+    let r = serde_json::to_value(EditResult { forgot: 3, ..edit_result() }).unwrap();
+    assert_eq!(r["forgot"], 3);
+    assert!(stored("edit_result.json").get("forgot").is_none());
 }
 
 #[test]

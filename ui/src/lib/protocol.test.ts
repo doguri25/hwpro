@@ -436,6 +436,8 @@ describe('찾기 계약', () => {
     const r = find('edit_result.json');
     expect(isEditResult({ ...r, heldCaret: true })).toBe(true);
     expect(isEditResult({ ...r, heldCaret: false })).toBe(false);
+    // 사라진 되돌리기가 있을 때만 그 수가 있다.
+    expect([1, 0, true].map((forgot) => isEditResult({ ...r, forgot }))).toEqual([true, false, false]);
   });
   test('가짜 백엔드의 찾기는 없는 문서를 UNKNOWN_DOC으로 거절한다', async () => {
     const b = new FakeBackend();

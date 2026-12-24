@@ -48,6 +48,7 @@ pub(crate) mod table_query;
 pub mod save;
 pub mod style;
 mod swap;
+mod weigh;
 pub(crate) mod format_state;
 /// 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5·N6).
 pub(crate) mod zone;
@@ -212,7 +213,7 @@ impl DocEngine {
         let pages = collect_pages(&core)
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
         let section_count = core.document().sections.len();
-        let orig_len = bytes.len();
+        let snapshot_cap = history::snapshot_cap(weigh::copy_of(core.document()));
 
         Ok(DocEngine {
             core,
@@ -233,7 +234,7 @@ impl DocEngine {
             keep_r0: false,
             #[cfg(feature = "testkit")]
             skip_locks: false,
-            history: history::UndoStack::with_snapshot_cap(history::snapshot_cap(orig_len)),
+            history: history::UndoStack::with_snapshot_cap(snapshot_cap),
             composition: None,
             save_slot: save::SaveSlot::default(),
             before: page_fit::Before::default(),
@@ -1188,6 +1189,7 @@ impl DocEngine {
             left_out: Vec::new(),
             shifts: Vec::new(),
             held_caret: false,
+            forgot: self.history.take_forgot(),
         }
     }
 
@@ -1211,6 +1213,13 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn set_snapshot_cap_for_test(&mut self, cap: usize) {
         self.history.set_snapshot_cap(&mut self.core, cap);
+    }
+
+    /// 시험용: 문서 사본 하나의 메모리 어림.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn copy_weight_for_test(&self) -> usize {
+        weigh::copy_of(self.core.document())
     }
 
     /// 시험용: 이 스레드의 다음 표 명령 `n`개가 실행 중 DocInfo 테두리·배경을 하나 덧붙이게 한다(사본 되돌리기 길).

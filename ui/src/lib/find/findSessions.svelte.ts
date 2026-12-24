@@ -6,7 +6,7 @@ import type { Backend, DocId, EditCmd, EditResult, TextPos } from '../protocol';
 import { detectMode } from '../chrome/inputMode';
 import { findBarValue } from './findQuery';
 import { FindSession, type Timers } from './findSession.svelte';
-import { freedNotice, LEFT_NOTICE, lockedKept, nothingToReplaceNotice, replacedNotice, sameKept, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
+import { forgotText, freedNotice, LEFT_NOTICE, lockedKept, nothingToReplaceNotice, replacedNotice, sameKept, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
 
 /** 탭마다 찾기 세션 하나. 탭이 닫히면(sync) 또는 문서를 다시 열면(쪽 정보가 새 배열) 옛 세션을 내린다. */
 export class FindSessions {
@@ -89,7 +89,7 @@ export type ReplaceOutcome =
   | { kind: 'rejected' }
   /** 보내기 전에 탭을 떠났다. */
   | { kind: 'left' }
-  | { kind: 'done'; replaced: number; same: number; locked: number; tally: FindTally };
+  | { kind: 'done'; replaced: number; same: number; locked: number; tally: FindTally; forgot: number };
 
 /** 모두 바꾸기에 쓰는 편집 세션의 몫. */
 export interface BatchEditor {
@@ -124,7 +124,7 @@ export async function replaceAll(session: FindSession, editor: BatchEditor, sett
     const r = await editor.applyBatch(p.cmds, true);
     if (r === null) return { kind: 'rejected' };
     session.docChanged(r.revision);
-    return { kind: 'done', replaced: p.replaced, same: p.same, locked: p.locked, tally: p.tally };
+    return { kind: 'done', replaced: p.replaced, same: p.same, locked: p.locked, tally: p.tally, forgot: r.forgot ?? 0 };
   } finally {
     busy.delete(session);
   }
@@ -148,6 +148,6 @@ export function replaceNotice(o: ReplaceOutcome): { did: string; missed: string 
     case 'rejected':
       return null;
     case 'done':
-      return { did: replacedNotice(o.replaced, o.tally), missed: [sameKept(o.same), lockedKept(o.locked)].filter(Boolean).join(' ') };
+      return { did: replacedNotice(o.replaced, o.tally), missed: [sameKept(o.same), lockedKept(o.locked), forgotText(o.forgot)].filter(Boolean).join(' ') };
   }
 }

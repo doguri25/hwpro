@@ -17,6 +17,7 @@ import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
+import { UNDO_TEXT } from './undoText';
 import { BOX_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
@@ -195,6 +196,8 @@ export class EditorSession {
   private deaf = false;
   /** 글상자에서 넘친 줄에 커서가 있다고 이미 알렸다. 커서가 다시 보이면 잊는다. */
   private cutSaid = false;
+  /** 오래된 되돌리기 기록을 비운다고 이미 알렸다. */
+  private forgotSaid = false;
 
   /** 들어가 있는 머리말·꼬리말. 아직 없으면 `exists`가 거짓이다. 본문이나 표 칸이면 null. */
   get zone(): ZoneInfo | null {
@@ -1726,6 +1729,7 @@ export class EditorSession {
     if (this.vanished?.back === 'redo') this.vanished = null;
     // 쪽 번호는 본문 글을 옮기지 않는다: 보던 곳(커서·선택·스크롤)을 그대로 두고 수정 번호만 반영한다.
     if (cmds.every((c) => c.kind === 'SetPageNumber')) {
+      this.tellForgot(r);
       if (this.disposed) return r;
       this.revision = r.revision;
       this.onRevision(r.revision, r.pageCount, true);
@@ -1733,7 +1737,8 @@ export class EditorSession {
     }
     const before = this.caret;
     if (this.late?.cmds === cmds && !this.disposed && before && (await this.keepCaret(r, this.late.stay))) return r;
-    this.applyResult(r, true, cmds[0].kind.startsWith('Table'));
+    // 모두 바꾸기가 비운 되돌리기 기록은 제 알림에 함께 적는다.
+    this.applyResult(hold ? { ...r, forgot: undefined } : r, true, cmds[0].kind.startsWith('Table'));
     if (r.keepCaret) await this.staying;
     const h = this.hold;
     if (h && h.cmds === cmds && !this.disposed) {
@@ -1845,8 +1850,15 @@ export class EditorSession {
     this.slotShown = null;
   }
 
+  private tellForgot(r: EditResult): void {
+    if (!r.forgot || this.forgotSaid) return;
+    this.forgotSaid = true;
+    this.onNote?.(UNDO_TEXT.forgot(r.forgot));
+  }
+
   /** `still`은 보던 자리를 지키는 답일 때 화면을 조금도 넘기지 않는다(표의 금을 막 끌어 놓았다). */
   private applyResult(r: EditResult, edited: boolean, still = false): void {
+    this.tellForgot(r);
     if (r.keepCaret) {
       // 쪽 번호·표 모양의 되돌리기·다시 하기와 용지, 표 모양: 커서·선택의 글 자리는 그대로다. 그 자리가 놓인 곳은 달라질 수 있다.
       if (!this.disposed) {

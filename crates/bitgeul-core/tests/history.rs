@@ -43,6 +43,26 @@ fn texts(e: &DocEngine) -> Vec<String> {
     (0..para_count(e)).map(|p| text(e, p)).collect()
 }
 
+/// 표가 든 모두 바꾸기는 문서 사본으로 되돌린다. 사본이 한도를 넘어 앞의 기록을 버리면 그 답이 몇 번치를 버렸는지 말한다.
+#[test]
+fn dropping_old_copies_is_told() {
+    let mut e = DocEngine::open(&edit_fixture(EditFixture::Table)).expect("열기");
+    e.set_snapshot_cap_for_test(2);
+    let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 1, para: 0 }] };
+    let swap = |e: &mut DocEngine, from: &str, to: &str, now| {
+        let cmd = |start, end| EditCmd::ReplaceRange { start, end, text: to.into(), expect: from.into() };
+        e.apply(&[cmd(pos(2, 2), pos(2, 3)), cmd(cell(0), cell(1))], now).expect("바꾸기").forgot
+    };
+    e.apply(&[EditCmd::InsertText { at: pos(2, 0), text: "칸 ".into() }], 0).expect("치기");
+    // 문단 2 "칸 표 뒤 문단"의 글자 2와 칸 1 "칸2"의 글자 0을 같은 글로 맞춘다.
+    e.apply(&[EditCmd::ReplaceRange { start: cell(0), end: cell(1), text: "표".into(), expect: "칸".into() }], 5000).expect("맞추기");
+    // 사본이 셋이 되면 첫 바꾸기와 그 앞의 고침 둘까지 버린다.
+    let told: Vec<u32> = [("표", "가"), ("가", "나"), ("나", "다"), ("다", "라")].iter().zip(1..).map(|((a, b), k)| swap(&mut e, a, b, k * 10_000)).collect();
+    assert_eq!(told, [0, 0, 3, 1]);
+    let undone: Vec<u32> = std::iter::from_fn(|| e.undo(0).expect("되돌리기").map(|r| r.forgot)).collect();
+    assert_eq!((undone, text(&e, 2)), (vec![0, 0], "칸 나 뒤 문단".to_string()));
+}
+
 fn len(s: &str) -> u32 {
     s.chars().count() as u32
 }

@@ -1922,6 +1922,14 @@ pub struct EditResult {
     /// 자리다. 화면은 선택을 풀고 거기 두되 보던 곳을 옮기지 않는다. 거짓이면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_caret: bool,
+    /// 이번에 되돌리기 기록에서 사라진 앞의 고침 수(되돌리기 몇 번인가). 문서 사본이 메모리 한도를 넘으면 오래된 것부터 버린다. 0이면
+    /// JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub forgot: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// `at`에 컨트롤이 끼었거나(`delta` 1. 그 순번부터 뒤가 하나씩 밀린다) `at`의 것이 빠졌다(-1. 그 뒤가 하나씩 당겨진다).

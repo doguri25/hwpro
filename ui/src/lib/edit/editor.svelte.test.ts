@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import EditSurface from './EditSurface.svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
@@ -7,6 +7,7 @@ import { COMPOSE_LIVE_MAX_MS, drained, EditorSession } from './editor.svelte';
 import type { BackendError } from '../backend';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
+import { UNDO_TEXT } from './undoText';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 
@@ -969,6 +970,30 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     s.dispatch({ kind: 'type', text: '!' });
     await s.idle();
     expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['시험 하나', '시험 둘!'], ['시험 머리말']]);
+  });
+
+  test('되돌리기 기록이 사라지면 한 번 말한다. 모두 바꾸기는 답으로 알려 부른 쪽이 말한다', async () => {
+    const { fake, s } = setupB(['abc']);
+    const said: string[] = [];
+    s.onNote = (m) => said.push(m);
+    const tell = (name: 'docEdit' | 'docRedo', forgot: number) => {
+      const real = fake[name].bind(fake) as (...a: unknown[]) => Promise<EditResult | null>;
+      vi.spyOn(fake, name).mockImplementationOnce(async (...a: unknown[]) => ({ ...(await real(...a))!, forgot }));
+    };
+    await s.caretAt(pos(0, 0));
+    const swap: EditCmd[] = [{ kind: 'ReplaceRange', start: pos(0, 0), end: pos(0, 1), text: 'x', expect: 'a' }];
+    tell('docEdit', 4);
+    expect((await s.applyBatch(swap, true))?.forgot).toBe(4);
+    expect(said).toEqual([]);
+    s.dispatch({ kind: 'undo' });
+    tell('docRedo', 2);
+    s.dispatch({ kind: 'redo' });
+    await s.idle();
+    expect(said).toEqual([UNDO_TEXT.forgot(2)]);
+    tell('docEdit', 1);
+    s.dispatch({ kind: 'type', text: '!' });
+    await s.idle();
+    expect(said).toHaveLength(1);
   });
 
   test('보통 묶음은 커서를 보내지 않는다', async () => {

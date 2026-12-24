@@ -107,6 +107,9 @@ export const lockedKept = (k: number) => (k > 0 ? `잠긴 ${num(k)}곳은 그대
 /** 이미 바꿀 말과 같아 두는 곳(없으면 빈 글). */
 export const sameKept = (k: number) => (k > 0 ? `이미 같은 ${num(k)}곳은 그대로입니다.` : '');
 
+/** 되돌리기 기록에서 사라진 앞의 고침(없으면 빈 글). */
+export const forgotText = (k: number) => (k > 0 ? `앞의 고침 ${num(k)}번은 이제 되돌릴 수 없습니다.` : '');
+
 /** 문서가 고쳐지며 자리를 잃은 뺀 곳(없으면 빈 글). */
 export const freedText = (k: number) => (k > 0 ? `빼 둔 ${num(k)}곳이 풀렸습니다` : '');
 export const freedNotice = (k: number) => `바꾸지 않았습니다. ${freedText(k)}. 확인하고 Enter를 다시 눌러 주세요.`;

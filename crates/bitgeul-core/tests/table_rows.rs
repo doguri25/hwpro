@@ -596,12 +596,9 @@ fn snapshot_limit_discards_oldest() {
 
 #[test]
 fn snapshot_cap_follows_doc_size() {
-    assert_eq!(snapshot_cap(1 << 20), 32);
-    assert_eq!(snapshot_cap(4 << 20), 8);
-    assert_eq!(snapshot_cap(10 << 20), 3);
-    assert_eq!(snapshot_cap(16 << 20), 2);
-    assert_eq!(snapshot_cap(50 << 20), 2);
-    assert_eq!(snapshot_cap(0), 32);
+    for (copy, cap) in [(0, 32), (8 << 20, 32), (32 << 20, 8), (80 << 20, 3), (128 << 20, 2), (400 << 20, 2)] {
+        assert_eq!(snapshot_cap(copy), cap, "{copy}");
+    }
 }
 
 #[test]

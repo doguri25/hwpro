@@ -119,7 +119,7 @@ describe('startFindValue: Mod+F', () => {
 });
 
 describe('replaceAll', () => {
-  const done: ReplaceOutcome = { kind: 'done', replaced: 1, same: 0, locked: 0, tally: { places: [], away: 0, unsure: 0, hidden: 0, locked: 0 } };
+  const done: ReplaceOutcome = { kind: 'done', replaced: 1, same: 0, locked: 0, forgot: 0, tally: { places: [], away: 0, unsure: 0, hidden: 0, locked: 0 } };
   async function ready(paras: string[], input: string) {
     const { fake, set } = make();
     const id = fake.addEditable('a.hwp', paras).docId;
@@ -145,11 +145,11 @@ describe('replaceAll', () => {
     });
     // 커서는 있던 자리에 두라고 한다.
     expect(order).toEqual(['settle', 'hold']);
-    expect(o).toMatchObject({ kind: 'done', replaced: 2, same: 0, locked: 0 });
+    expect(o).toMatchObject({ kind: 'done', replaced: 2, same: 0, locked: 0, forgot: 0 });
     expect(replaceNotice(o)).toEqual({ did: '2곳을 바꿨습니다.', missed: '' });
-    expect(replaceNotice({ ...done, replaced: 2, same: 30, locked: 2 })).toEqual({
+    expect(replaceNotice({ ...done, replaced: 2, same: 30, locked: 2, forgot: 3 })).toEqual({
       did: '2곳을 바꿨습니다.',
-      missed: '이미 같은 30곳은 그대로입니다. 잠긴 2곳은 그대로입니다.',
+      missed: '이미 같은 30곳은 그대로입니다. 잠긴 2곳은 그대로입니다. 앞의 고침 3번은 이제 되돌릴 수 없습니다.',
     });
   });
 
@@ -220,6 +220,12 @@ describe('replaceAll', () => {
     expect(o).toEqual([{ kind: 'left' }, 0]);
     expect(replaceNotice({ kind: 'left' })?.missed).toBe('바꾸지 않았습니다. 바꾸기 전에 탭을 떠났습니다.');
     expect(await run((e) => e.revision++)).toEqual([{ kind: 'stale' }, 0]);
+  });
+
+  test('바꾸느라 되돌리기 기록이 사라졌으면 그 수를 돌려준다', async () => {
+    const { fake, s, id } = await ready(['시험'], '"시험" "검사"');
+    const editor = { revision: s.result!.revision, left: false, applyBatch: async (cmds: EditCmd[]) => ({ ...(await fake.docEdit(id, cmds)), forgot: 4 }) };
+    expect(await replaceAll(s, editor, async () => {})).toMatchObject({ kind: 'done', forgot: 4 });
   });
 
   test('second Enter while replacing is dropped', async () => {

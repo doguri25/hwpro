@@ -1094,7 +1094,7 @@ fn raw_parts(hwpx: bool, o: &[u8]) {
 }
 
 /// 문서 사본 크기: 사본으로 되돌리는 명령(새 색 배경, 테두리 정의가 는다)을 사본 상한(`snapshot_cap`)만큼 쌓고 RSS가
-/// 는 양을 잰다. 사본 하나 ≈ 는 양 ÷ 든 사본 수, 그것 ÷ 받은 파일 길이가 `UNDO_SNAPSHOT_EST_FACTOR`와 견줄 값이다.
+/// 는 양을 잰다. 사본 하나 ≈ 는 양 ÷ 든 사본 수, 어림(`weigh::copy_of`)과 견주는 정확한 값은 `tests/copy_weight.rs`가 잰다.
 /// 열린 최상위 표가 없는 문서는 새 표를 넣어 그 표에 한다.
 fn snapshot_cost(label: &str, o: &[u8]) -> Result<(), String> {
     let mut e = open_for_timing(o)?;

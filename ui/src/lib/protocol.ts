@@ -316,6 +316,8 @@ export interface EditResult { docId: DocId; revision: number; caret: Caret; page
   keepCaret?: true;
   /** 커서를 지키는 묶음(`docEdit`의 `caret`)이나 그 되돌리기·다시 하기의 답: `caret`은 보낸 커서가 있던 글 자리다. 선택은 풀고 보던 곳은 그대로 둔다. */
   heldCaret?: true;
+  /** 이번에 되돌리기 기록에서 사라진 앞의 고침 수(되돌리기 몇 번인가). 문서 사본이 메모리 한도를 넘으면 오래된 것부터 버린다. */
+  forgot?: number;
   /** `PasteFormat`이 빼고 입힌 것. */
   leftOut?: LeftOut[];
   /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
@@ -1176,9 +1178,10 @@ const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKe
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'leftOut', 'shifts'])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'forgot', 'leftOut', 'shifts'])]) &&
     (v.keepCaret === undefined || v.keepCaret === true) &&
     (v.heldCaret === undefined || v.heldCaret === true) &&
+    (v.forgot === undefined || (isUint(v.forgot) && v.forgot > 0)) &&
     (v.leftOut === undefined || (Array.isArray(v.leftOut) && v.leftOut.length > 0 && v.leftOut.every(isLeftOut))) &&
     (v.shifts === undefined || (Array.isArray(v.shifts) && v.shifts.length > 0 && v.shifts.every(isControlShift))) &&
     isStr(v.docId) &&

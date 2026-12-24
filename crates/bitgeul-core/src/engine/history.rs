@@ -47,18 +47,14 @@ pub const COALESCE_MS: u64 = 1000;
 
 /// 되돌리기 기록의 문서 사본에 쓸 메모리 어림 상한(M3e).
 pub const UNDO_SNAPSHOT_BUDGET: usize = 256 << 20;
-/// 사본 하나 ≈ 받은 파일 길이 × 이 값이라는 어림. 표본에서 잰 값(docs/dev/M3-측정.md "표 고치기 (M3e)"):
-/// 1MB 넘는 문서의 비율은 0.24~6.26이라 8이면 모두 덮는다.
-pub const UNDO_SNAPSHOT_EST_FACTOR: usize = 8;
 pub const UNDO_SNAPSHOTS_MIN: usize = 2;
 /// rhwp 사본 저장소 상한(`MAX_SNAPSHOTS = 100`)보다 작다.
 pub const UNDO_SNAPSHOTS_MAX: usize = 32;
 
-/// 받은 원본 길이 `orig_len`(바이트)인 문서에서 되돌리기 기록이 들 수 있는 문서 사본 수.
-/// 1MB 문서는 32개, 4MB는 8개, 10MB는 3개, 16MB부터는 2개다.
-pub fn snapshot_cap(orig_len: usize) -> usize {
-    (UNDO_SNAPSHOT_BUDGET / orig_len.max(1).saturating_mul(UNDO_SNAPSHOT_EST_FACTOR))
-        .clamp(UNDO_SNAPSHOTS_MIN, UNDO_SNAPSHOTS_MAX)
+/// 사본 하나가 `copy` 바이트(`weigh::copy_of`)인 문서에서 되돌리기 기록이 들 수 있는 문서 사본 수.
+/// 8MB까지는 32개, 32MB는 8개, 128MB부터는 2개다.
+pub fn snapshot_cap(copy: usize) -> usize {
+    (UNDO_SNAPSHOT_BUDGET / copy.max(1)).clamp(UNDO_SNAPSHOTS_MIN, UNDO_SNAPSHOTS_MAX)
 }
 
 #[derive(Debug)]
@@ -69,6 +65,8 @@ pub(crate) struct UndoStack {
     after_history: bool,
     /// 되돌릴 묶음이 들 수 있는 문서 사본 수(`snapshot_cap`).
     snapshot_cap: usize,
+    /// 조각이나 사본이 한도를 넘어 버린 되돌릴 묶음 수. 화면에 말할 때까지 모은다(`take_forgot`).
+    forgot: u32,
     /// 시험용: 다음 undo/redo에서 명령 n개를 처리한 뒤 실패를 흉내 낸다(한 번만).
     #[cfg(test)]
     fail_after: Option<usize>,
@@ -164,6 +162,7 @@ impl UndoStack {
             redo: Vec::new(),
             after_history: false,
             snapshot_cap: cap,
+            forgot: 0,
             #[cfg(test)]
             fail_after: None,
         }
@@ -249,14 +248,20 @@ impl UndoStack {
         Some(if redo { held::follow(spot, cmds, false) } else { held::follow(spot, cmds.rev(), true) })
     }
 
+    /// 앞의 답 뒤로 메모리 때문에 버린 되돌릴 묶음 수. 묶음이 많아(`UNDO_MAX_GROUPS`) 밀려난 것은 세지 않는다.
+    pub(crate) fn take_forgot(&mut self) -> u32 {
+        std::mem::take(&mut self.forgot)
+    }
+
     /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한
     /// 일을 되돌릴 수 없으면 안 된다.
     fn enforce_limits(&mut self, core: &mut DocumentCore) {
-        while self.undo.len() > 1
-            && (self.undo.len() > UNDO_MAX_GROUPS
-                || self.fragments() > UNDO_MAX_FRAGMENTS
-                || self.snapshots() > self.snapshot_cap)
-        {
+        while self.undo.len() > 1 {
+            let heavy = self.fragments() > UNDO_MAX_FRAGMENTS || self.snapshots() > self.snapshot_cap;
+            if !heavy && self.undo.len() <= UNDO_MAX_GROUPS {
+                break;
+            }
+            self.forgot += u32::from(heavy);
             let oldest = self.undo.remove(0);
             discard_items(core, &oldest.items);
         }
