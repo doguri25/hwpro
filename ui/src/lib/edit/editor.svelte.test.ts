@@ -362,6 +362,32 @@ describe('EditorSession', () => {
     expect(s.caret?.pos).toEqual(pos(0, 3));
   });
 
+  test('넓히기의 답이 오기 전에 시작한 조합도 고른 글을 갈음한다', async () => {
+    const { fake, id, s } = setup(['가나다'], 5);
+    place(s, 0, 0);
+    await s.idle();
+    place(s, 0, 2, true);
+    s.dispatch({ kind: 'compose', text: '하' });
+    await s.idle();
+    s.dispatch({ kind: 'type', text: '한' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['한다']);
+  });
+
+  test('앞선 일이 고르지 않았으면 조합은 아무것도 지우지 않고, 켜 둔 글자 모양도 그대로다', async () => {
+    const { fake, id, s } = setup(['가나다'], 5);
+    place(s, 0, 1);
+    await s.idle();
+    void s.inTurn(() => Promise.resolve(), () => {});
+    void s.formatWith(async () => ({ pending: { bold: true } }));
+    s.dispatch({ kind: 'compose', text: '하' });
+    s.dispatch({ kind: 'type', text: '한' });
+    await s.idle();
+    expect(fake.textOf(id)).toEqual(['가한나다']);
+    const cmds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+    expect(cmds.map((l) => l.map((c) => c.kind))).toEqual([['InsertText', 'FormatChars']]);
+  });
+
   test('cancelled live compose clears the slot', async () => {
     const { fake, id, s } = setup(['ab'], 0);
     s.dispatch({ kind: 'compose', text: '하' });

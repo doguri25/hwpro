@@ -5,7 +5,7 @@ import { flushSync } from 'svelte';
 import { FAKE_MODEL } from '../backend.fake';
 import type { DocTables, EditCmd } from '../protocol';
 import { TABLE_TEXT } from '../table/tableText';
-import { clip, key, sleep, tabApps, type, type TestApp } from './tabFixture';
+import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
 import { dice, draw, finish, look, play, SEEDS, START, STEPS, waits, type Op } from './tabPlay';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -28,6 +28,14 @@ const chars = (t: string) => (s: TestApp) => {
 /** 브라우저처럼: 막지 않은 글쇠만 글자를 넣는다. */
 const letter = (k: string, code: string) => (s: TestApp) => {
   if (!key(s.ta(), k, { code }).defaultPrevented) type(s.ta(), k);
+};
+/** 한글 한 글자를 조합하다가(`ms` 동안) 확정한다. */
+const hangul = (t: string, ms = 0) => async (s: TestApp) => {
+  key(s.ta(), 'Process', { keyCode: 229 });
+  compose(s.ta(), '하');
+  if (ms > 0) await s.flush(ms);
+  compose(s.ta(), t, false);
+  commit(s.ta(), t);
 };
 const cell = (r: number, c: number) => (s: TestApp) => s.pressCell(r, c);
 const copy = (how: 'copy' | 'cut') => (s: TestApp) => {
@@ -76,6 +84,8 @@ const CASES: [string, ((s: TestApp) => unknown)[]][] = [
   ['합치자마자 지운다', [drag([1, 0], [2, 1]), letter('m', 'KeyM'), press('Delete')]],
   ['칸을 끌어 고르자마자 친 글은 누른 칸에 들어간다', [drag([1, 0], [1, 1]), chars('가')]],
   ['F5를 누르자마자 넓혀 붙인다', [press('F5'), press('ArrowRight', { shiftKey: true }), paste('글')]],
+  ['글을 고르자마자 조합하면 고른 글을 갈음한다', [(s) => s.pressBody(0), press('ArrowRight', { shiftKey: true }), hangul('한', 90)]],
+  ['글을 고르고 지우자마자 조합하면 그 자리에 들어간다', [(s) => s.pressBody(0), press('ArrowRight', { shiftKey: true }), press('Delete'), hangul('한', 90), hangul('글')]],
 ];
 
 describe('쉬지 않고 이어 해도 하나씩 기다린 것과 같다', () => {
@@ -87,7 +97,8 @@ describe('쉬지 않고 이어 해도 하나씩 기다린 것과 같다', () => 
         s.pressCell(1, 0);
         await s.calm();
         for (const f of steps) {
-          f(s);
+          const typing = f(s);
+          if (typing) await typing;
           if (wait) await s.calm(8);
         }
         await s.calm(12);
@@ -273,19 +284,23 @@ async function twoTables(delay: { edit: number; ask: number }) {
   }
   s.go('가.hwp');
   await s.calm();
-  /** 아래 표의 칸을 끌어 고른다. */
-  const pick = async (from: [number, number], to: [number, number]) => {
+  /** 표 `n`(위부터)의 칸들을 끌 준비를 한다. 돌려준 함수가 끈다. */
+  const aim = async (from: [number, number], to: [number, number], n = 1) => {
     const init = async ([r, c]: [number, number]) => {
-      const b = await s.box(r, c, 1);
+      const b = await s.box(r, c, n);
       return { ...s.point(b.x + b.w / 2, b.y + b.h / 2), button: 0, buttons: 1, bubbles: true, cancelable: true };
     };
     const [a, b] = [await init(from), await init(to)];
-    s.view().dispatchEvent(new PointerEvent('pointerdown', a));
-    window.dispatchEvent(new PointerEvent('pointermove', a));
-    window.dispatchEvent(new PointerEvent('pointermove', b));
-    window.dispatchEvent(new PointerEvent('pointerup', { ...b, buttons: 0 }));
-    flushSync();
+    return () => {
+      s.view().dispatchEvent(new PointerEvent('pointerdown', a));
+      window.dispatchEvent(new PointerEvent('pointermove', a));
+      window.dispatchEvent(new PointerEvent('pointermove', b));
+      window.dispatchEvent(new PointerEvent('pointerup', { ...b, buttons: 0 }));
+      flushSync();
+    };
   };
+  /** 아래 표의 칸을 끌어 고른다. */
+  const pick = async (from: [number, number], to: [number, number]) => (await aim(from, to))();
   /** 그 문단 맨 앞에 사진을 붙인다. 돌려준 함수를 부를 때까지 바꾸는 중이다. */
   const picture = async () => {
     s.press(FAKE_MODEL.originX + 1, FAKE_MODEL.originY + 1.5 * FAKE_MODEL.lineHeight);
@@ -300,7 +315,7 @@ async function twoTables(delay: { edit: number; ask: number }) {
     await s.calm();
     return open;
   };
-  return { ...s, pick, picture, pics: () => inner.model(s.a).pics.length };
+  return { ...s, aim, pick, picture, pics: () => inner.model(s.a).pics.length };
 }
 
 const UPPER = [['합침', 'C'], ['D', 'E', 'F'], ['G', 'H', 'I']];

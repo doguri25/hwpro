@@ -85,6 +85,8 @@ function answer(i: Intent): void {
 
 /** 커서가 놓일 곳을 새로 정하는 의도. 이 뒤의 입력은 그곳에 하는 것이다. */
 export const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
+/** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */
+export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
 /** 지금 자리에 하는 입력이 아닌 의도. */
 const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'batch', 'tidy', 'turn']);
 

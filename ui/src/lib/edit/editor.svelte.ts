@@ -12,7 +12,7 @@ import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, textOf } from './clipboard';
-import { IntentQueue, PLACES, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
+import { IntentQueue, PLACES, picks, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
@@ -466,8 +466,8 @@ export class EditorSession {
       if (i.kind === 'compose' || i.kind === 'type') return;
     }
     if (i.kind === 'compose') {
-      // 선택 위에서 조합을 시작하면 먼저 선택을 지운다.
-      if (this.composing === '' && this.composeAnchor === null && this.hasSelection) this.queue.push({ kind: 'eraseSelection' });
+      // 선택 위에서 조합을 시작하면 먼저 선택을 지운다. 앞선 일이 아직 고르는 중이면 제 차례의 선택을 본다.
+      if (this.composing === '' && this.composeAnchor === null && (this.hasSelection || this.queue.some(picks))) this.queue.push({ kind: 'eraseSelection' });
       // 칸에 이미 그려진 임시 글이 있으면 답이 올 때까지 새 글이 그 글을 덮는다(커서 자리는 그 글의 뒤다).
       if (this.preview === '' && this.slotFilled) this.base = this.composeAnchorRect;
       else if (this.preview === '' && this.composing === '') this.base = this.caretRect;
@@ -1286,6 +1286,8 @@ export class EditorSession {
 
   /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
   async resolve(i: Intent): Promise<void> {
+    // 지울 선택이 없으면 아무 일도 아니다(다음 글 모양도 그대로 둔다).
+    if (i.kind === 'eraseSelection' && !this.selRange()) return;
     // 다음 글 모양(T15)은 의도가 제 차례에 실행될 때 정한다(누른 차례): 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만
     // 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가 옮겨 가는 의도면 푼다. 모양 명령(`format`)은 제 차례에 쌓는다. 그래서
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
