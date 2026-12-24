@@ -44,5 +44,25 @@
     {
       "kind": "border"
     }
+  ],
+  "shifts": [
+    {
+      "at": {
+        "section": 0,
+        "para": 0,
+        "cell": [],
+        "control": 3
+      },
+      "delta": -1
+    },
+    {
+      "at": {
+        "section": 0,
+        "para": 0,
+        "cell": [],
+        "control": 2
+      },
+      "delta": 1
+    }
   ]
 }

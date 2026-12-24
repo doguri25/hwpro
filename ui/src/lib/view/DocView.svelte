@@ -368,7 +368,10 @@
     pictures = ps;
     const ts = new TableSession(be, docId);
     tables = ts;
-    s.onShift = (shift) => ps.shift(shift);
+    s.onShift = (shift) => {
+      ps.shift(shift);
+      ts.shift(shift);
+    };
     s.onSent = (cmds, r) => ts.follow(cmds, r);
     s.onTurned = () => {
       ps.forget();

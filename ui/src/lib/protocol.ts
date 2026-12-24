@@ -198,7 +198,11 @@ export interface EditResult { docId: DocId; revision: number; caret: Caret; page
   /** 보던 자리를 지키는 답(용지, 표의 금·줄 높이·같게·제목 줄, 그리고 이것들과 쪽 번호의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true;
   /** `PasteFormat`이 빼고 입힌 것. */
-  leftOut?: LeftOut[] }
+  leftOut?: LeftOut[];
+  /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
+  shifts?: ControlShift[] }
+/** `at`에 컨트롤이 끼었거나(1. 그 순번부터 뒤가 밀린다) `at`의 것이 빠졌다(-1. 그 뒤가 당겨진다). */
+export interface ControlShift { at: PicRef; delta: 1 | -1 }
 export interface SelRect { page: number; x: number; y: number; width: number; height: number }
 export interface Selection { anchor: TextPos; focus: TextPos; rects: SelRect[];
   /** `Caret.zone`과 같다. */
@@ -991,12 +995,15 @@ const isLeftOut = (v: unknown): v is LeftOut =>
   isRec(v) &&
   (v.kind === 'font' ? hasExactKeys(v, ['kind', 'name']) && isStr(v.name) : hasExactKeys(v, ['kind']) && (v.kind === 'head' || v.kind === 'tabs' || v.kind === 'border'));
 
+const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKeys(v, ['at', 'delta']) && isPicRef(v.at) && (v.delta === 1 || v.delta === -1);
+
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...(v.keepCaret === undefined ? [] : ['keepCaret']), ...(v.leftOut === undefined ? [] : ['leftOut'])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...(v.keepCaret === undefined ? [] : ['keepCaret']), ...(v.leftOut === undefined ? [] : ['leftOut']), ...(v.shifts === undefined ? [] : ['shifts'])]) &&
     (v.keepCaret === undefined || v.keepCaret === true) &&
     (v.leftOut === undefined || (Array.isArray(v.leftOut) && v.leftOut.length > 0 && v.leftOut.every(isLeftOut))) &&
+    (v.shifts === undefined || (Array.isArray(v.shifts) && v.shifts.length > 0 && v.shifts.every(isControlShift))) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isCaret(v.caret) &&

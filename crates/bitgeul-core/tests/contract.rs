@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CheckFinding, CheckResult, DocFont, LeftOut, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep,
+    CheckFinding, CheckResult, DocFont, LeftOut, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -456,6 +456,10 @@ fn edit_result() -> EditResult {
         cells: None,
         keep_caret: false,
         left_out: vec![LeftOut::Font("신명조".into()), LeftOut::Head, LeftOut::Tabs, LeftOut::Border],
+        shifts: vec![
+            ControlShift { at: PicRef { section: 0, para: 0, cell: vec![], control: 3 }, delta: -1 },
+            ControlShift { at: PicRef { section: 0, para: 0, cell: vec![], control: 2 }, delta: 1 },
+        ],
     }
 }
 /// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
@@ -1312,10 +1316,11 @@ fn edit_result_has_skipped_key() {
 }
 
 #[test]
-fn edit_result_without_left_out_has_no_key() {
-    let none = EditResult { left_out: vec![], ..edit_result() };
+fn edit_result_leaves_out_the_keys_of_empty_lists() {
+    let none = EditResult { left_out: vec![], shifts: vec![], ..edit_result() };
     let json = serde_json::to_value(&none).unwrap();
     assert!(!json.as_object().unwrap().contains_key("leftOut"));
+    assert!(!json.as_object().unwrap().contains_key("shifts"));
     assert_eq!(serde_json::from_value::<EditResult>(json).unwrap(), none);
 }
 

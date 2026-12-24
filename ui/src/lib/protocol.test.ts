@@ -715,6 +715,14 @@ describe('모양 계약', () => {
     for (const leftOut of [[], [{ kind: 'font' }], [{ kind: 'head', name: 'a' }], [{ kind: 'style' }]]) expect(isEditResult({ ...editResultJson, leftOut }), JSON.stringify(leftOut)).toBe(false);
   });
 
+  test('민 컨트롤 순번', () => {
+    expect(editResultJson.shifts).toEqual([3, 2].map((control, i) => ({ at: { section: 0, para: 0, cell: [], control }, delta: i === 0 ? -1 : 1 })));
+    const { shifts: _, ...none } = editResultJson;
+    expect(isEditResult(none)).toBe(true);
+    const [one] = editResultJson.shifts;
+    for (const shifts of [[], [{ ...one, delta: 2 }], [{ at: one.at }], [{ delta: 1 }]]) expect(isEditResult({ ...editResultJson, shifts }), JSON.stringify(shifts)).toBe(false);
+  });
+
   test('마크다운 문단의 종류(W2)', () => {
     const [heading, bullet] = (find('edit_cmds.json') as { kind: string }[]).slice(33) as any[];
     expect([heading.block, bullet.block]).toEqual([{ kind: 'heading', value: 2 }, { kind: 'bullet' }]);

@@ -1,11 +1,11 @@
 // 탭마다 하나씩 두는 표 상태: 보이는 쪽의 표 목록과 칸 선택(닻·범위), 누르고 끌어 칸 고르기.
 // 화면 부품·앱에 기대지 않는다(백엔드·문서만 받는다). 묻기·버리기 규칙은 그림 세션(PictureSession)과 같다.
 // 쪽을 넘는 표는 같은 표(`at`이 같다)가 쪽마다 따로 오고, 글줄 단위로 나뉜 표는 같은 칸이 두 쪽에 모두 실릴 수 있다.
-import { followTable } from '../edit/follow';
+import { followTable, shiftRef } from '../edit/follow';
 import { BackendError } from '../backend';
 import { samePicRef } from '../picture/pictureSession.svelte';
 import { TABLES_PAGES_MAX } from '../protocol';
-import type { Backend, CellAt, CellRange, CellSel, DocId, DocTables, EditCmd, EditResult, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
+import type { Backend, CellAt, CellRange, CellSel, ControlShift, DocId, DocTables, EditCmd, EditResult, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, expand, extend, joinGrid, move, rangeOf, type Dir, type Grid } from './grid';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
@@ -274,12 +274,21 @@ export class TableSession {
 
   /** 고침 하나가 나갔다: 목록이 다시 오기 전에 고른 자리와 아는 표를 맞춘다. 어디로 갔는지 모르는 표의 고르기는 푼다. */
   follow(cmds: readonly EditCmd[], result: EditResult): void {
+    this.relocate((ref) => followTable(ref, cmds, result));
+  }
+
+  /** 그림이나 쪽 컨트롤이 들어오거나 빠져 순번이 밀렸다(`follow`와 같다). */
+  shift(shift: ControlShift): void {
+    this.relocate((ref) => shiftRef(ref, shift));
+  }
+
+  private relocate(where: (ref: TableRef) => TableRef | null): void {
     let moved = false;
     const seen = new Map<string, TableRef | null>();
     const to = (ref: TableRef): TableRef | null => {
       const k = JSON.stringify(ref);
       let at = seen.get(k);
-      if (at === undefined) seen.set(k, (at = followTable(ref, cmds, result)));
+      if (at === undefined) seen.set(k, (at = where(ref)));
       if (!at || !samePicRef(at, ref)) moved = true;
       return at;
     };

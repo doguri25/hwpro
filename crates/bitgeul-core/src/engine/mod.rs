@@ -17,6 +17,7 @@ pub(crate) mod cell;
 /// 공문 표기 검사(두 번째 바퀴 K1).
 mod check;
 mod compose;
+mod control_shift;
 pub(crate) mod edit;
 pub mod error;
 pub mod find;
@@ -86,6 +87,7 @@ use crate::protocol::{
     Caret, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     PageNumberState, ParaProps, PicInfo, TextPos,
 };
+use control_shift::Controls;
 use edit::Applied;
 use journal::Origin;
 
@@ -451,6 +453,7 @@ impl DocEngine {
             return Err(e);
         }
         self.journal.set_many(hold::worth(&self.core, cmds.iter()));
+        let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
         let mut skipped = 0u32;
@@ -579,6 +582,7 @@ impl DocEngine {
         r.cells = cells;
         r.keep_caret = keep_caret;
         r.left_out = left_out;
+        r.shifts = was.map_or_else(Vec::new, |w| w.shifts(&self.core));
         Ok(r)
     }
 
@@ -904,6 +908,7 @@ impl DocEngine {
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
+        let was = control_shift::section_of(self.history.next_cmds(redo)).map(|s| Controls::of(&self.core, s));
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -928,7 +933,8 @@ impl DocEngine {
                 let after = edge.and_then(|cmd| {
                     if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&self.core, &cmd, &pos) }
                 });
-                Ok(Some(EditResult { keep_caret, ..self.edit_result_at(pos, after) }))
+                let shifts = was.map_or_else(Vec::new, |w| w.shifts(&self.core));
+                Ok(Some(EditResult { keep_caret, shifts, ..self.edit_result_at(pos, after) }))
             }
             Err(e) => {
                 self.after_change();
@@ -1133,6 +1139,7 @@ impl DocEngine {
             cells: None,
             keep_caret: false,
             left_out: Vec::new(),
+            shifts: Vec::new(),
         }
     }
 

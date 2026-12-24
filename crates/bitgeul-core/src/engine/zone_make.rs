@@ -15,6 +15,7 @@ use rhwp::model::style::Style;
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
+use super::control_shift::Controls;
 use super::edit::{self, Applied};
 use super::error::EngineError;
 use super::journal::EditJournal;
@@ -693,6 +694,7 @@ impl DocEngine {
         self.injected_failure(0)?;
 
         let before = self.journal.snapshot(&[section]);
+        let was = Controls::of(&self.core, section);
         self.begin_batch()?;
         let done = exec(&mut self.core, &mut self.journal, &cmd);
         // 만든 것에는 견주는 동안만 글을 넣어 둔다(`zone_trial`).
@@ -748,7 +750,8 @@ impl DocEngine {
         if let EditCmd::MakeZone { page, .. } = cmd {
             self.zone_page = Some(page);
         }
-        Ok(EditResult { keep_caret, ..self.edit_result(caret) })
+        let shifts = was.shifts(&self.core);
+        Ok(EditResult { keep_caret, shifts, ..self.edit_result(caret) })
     }
 
     /// 시험이 바꿔치기한 견줌의 답(한 번만).

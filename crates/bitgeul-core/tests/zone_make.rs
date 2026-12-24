@@ -11,13 +11,14 @@ use bitgeul_core::engine::{DocEngine, EngineError};
 use bitgeul_core::preserve::{merge, note_walk, text_walk, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::MarginKind::{Footer, Header};
 use bitgeul_core::protocol::{
-    ApplyPages, CaretZone, CellStep, EditCmd, EditResult, ErrorCode, FirstHidden, MarginKind, TextPos, ZoneField, ZoneInfo,
+    ApplyPages, CaretZone, CellStep, ControlShift, EditCmd, EditResult, ErrorCode, FirstHidden, MarginKind, PicRef, TextPos,
+    ZoneField, ZoneInfo,
 };
 use bitgeul_core::testkit::{
-    edit_fixture, edit_fixture_hwpx, head_fixture, lock_paras, object_fixture, picture_fixture, zone_fixture, EditFixture, HeadDiff,
-    ObjectKind,
+    edit_fixture, edit_fixture_hwpx, head_fixture, lock_paras, object_fixture, picture_fixture, table_fixture2, zone_fixture,
+    EditFixture, HeadDiff, ObjectKind, TABLE2_FIRST_CONTROL, TABLE2_INNER_HOST, TABLE2_MAIN_PARA,
 };
-use rhwp::model::control::{AutoNumberType, Control, PageHide};
+use rhwp::model::control::{AutoNumberType, Control, PageHide, PageNumberPos};
 use rhwp::model::header_footer::HeaderFooterApply;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
@@ -227,6 +228,184 @@ fn assert_untouched(e: &mut DocEngine, o: &[u8], what: &str) {
     assert!(e.snapshot_ids_for_test().is_empty(), "{what}: 남은 사본 없음");
     assert_eq!(walks(e), walks(&open(o)), "{what}: 글");
     assert!(save(e) == o, "{what}: 저장본");
+}
+
+// ---- 밀린 순번 ----
+
+fn number(pos: u8) -> EditCmd {
+    EditCmd::SetPageNumber { section: 0, pos, style: 0, dash: false, para: None }
+}
+
+/// 구역 0에서 화면이 순번으로 가리키는 것마다 (글, 자리). 표는 첫 칸의 글로, 머리말·꼬리말은 종류와 적용 쪽으로 부른다. 칸 안의
+/// 표까지 센다.
+fn pointed(core: &DocumentCore) -> Vec<(String, PicRef)> {
+    fn walk(paras: &[Paragraph], top: Option<u32>, cell: &[CellStep], out: &mut Vec<(String, PicRef)>) {
+        for (i, p) in (0u32..).zip(paras) {
+            // 칸 문단이면 길의 끝 걸음에 몇째 문단인지 적는다.
+            let mut at = cell.to_vec();
+            if let Some(last) = at.last_mut() {
+                last.para = i;
+            }
+            let para = top.unwrap_or(i);
+            for (control, c) in (0u32..).zip(&p.controls) {
+                let name = match c {
+                    Control::Table(t) => format!("표 {}", t.cells[0].paragraphs[0].text),
+                    Control::Header(h) => format!("머리말 {:?} {}", h.apply_to, h.paragraphs[0].text),
+                    Control::Footer(f) => format!("꼬리말 {:?} {}", f.apply_to, f.paragraphs[0].text),
+                    _ => continue,
+                };
+                out.push((name, PicRef { section: 0, para, cell: at.clone(), control }));
+                if let Control::Table(t) = c {
+                    for (k, inner) in (0u32..).zip(&t.cells) {
+                        let mut path = at.clone();
+                        path.push(CellStep { control, cell: k, para: 0 });
+                        walk(&inner.paragraphs, Some(para), &path, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&core.document().sections[0].paragraphs, None, &[], &mut out);
+    out
+}
+
+/// 화면이 하는 셈(`follow.ts`의 `shiftRef`)과 같다: 자리 하나를 `shift`에 맞춰 옮긴다. 빠진 것이면 `None`.
+fn shifted(at: &PicRef, shift: &ControlShift) -> Option<PicRef> {
+    let d = shift.at.cell.len();
+    let under = (at.section, at.para) == (shift.at.section, shift.at.para) && at.cell.starts_with(&shift.at.cell);
+    if !under {
+        return Some(at.clone());
+    }
+    let mut at = at.clone();
+    let n = at.cell.get_mut(d).map_or(&mut at.control, |s| &mut s.control);
+    match shift.delta {
+        1 if *n >= shift.at.control => *n += 1,
+        -1 if *n == shift.at.control => return None,
+        -1 if *n > shift.at.control => *n -= 1,
+        _ => {}
+    }
+    Some(at)
+}
+
+/// 한 단계의 앞(`was`)에 있던 것마다, 답이 알린 대로 옮기면 지금 문서의 제자리다. 없어진 것은 옮길 곳이 없다.
+fn assert_told(was: &[(String, PicRef)], e: &DocEngine, r: &EditResult, what: &str) {
+    let now = pointed(e.core_for_test());
+    for (name, at) in was {
+        let to = r.shifts.iter().try_fold(at.clone(), |at, s| shifted(&at, s));
+        let want = now.iter().find(|x| x.0 == *name).map(|x| x.1.clone());
+        // 홀짝을 나누거나 합치면 이름(적용 쪽)이 바뀐다: 표만 견준다.
+        if want.is_some() || name.starts_with('표') {
+            assert_eq!(to, want, "{what}: {name}, 알린 것 {:?}", r.shifts);
+        }
+    }
+}
+
+/// 구역 첫 문단에 표가 둘("첫00", "둘")인 문서.
+fn two_tables(hwpx: bool) -> Vec<u8> {
+    made(&table_fixture2(hwpx), hwpx, |d| {
+        let p = &mut d.document_mut().sections[0].paragraphs[0];
+        let at = TABLE2_FIRST_CONTROL as usize;
+        let mut second = p.controls[at].clone();
+        let Control::Table(t) = &mut second else { panic!("첫 문단의 표") };
+        let words = &mut t.cells[0].paragraphs[0];
+        words.text = "둘".into();
+        words.char_count = 2;
+        words.char_offsets = vec![0];
+        p.align_ctrl_data_records();
+        p.controls.insert(at + 1, second);
+        p.ctrl_data_records.insert(at + 1, None);
+        p.char_count += 8;
+    })
+}
+
+/// 쪽 번호·머리말·감추기는 구역 첫 문단의 표 앞에 끼고 빠진다. 그때마다(되돌리기와 다시 하기도) 답이 민 것을 알린다.
+#[test]
+fn page_controls_tell_what_they_moved() {
+    for x in FORMATS {
+        let mut e = open(&two_tables(x));
+        let first = |e: &DocEngine| -> Vec<u32> {
+            pointed(e.core_for_test()).iter().filter(|(n, a)| a.para == 0 && n.starts_with('표')).map(|x| x.1.control).collect()
+        };
+        assert_eq!(first(&e), [2, 3], "{x}: 첫 문단의 표 둘");
+        // 명령마다 첫 표의 순번이 얼마나 달라지는가.
+        let steps: [(&str, i64); 8] = [
+            ("쪽 번호", 1),
+            ("머리말", 1),
+            ("홀짝 나누기", 1),
+            ("홀짝 합치기", -1),
+            ("감추기", 1),
+            ("감추지 않기", -1),
+            ("머리말 지우기", -1),
+            ("쪽 번호 없애기", -1),
+        ];
+        let mut seen = vec![first(&e)];
+        for (what, by) in steps {
+            let was = pointed(e.core_for_test());
+            let head = |e: &mut DocEngine| enter(e, 0, Header);
+            let cmd = match what {
+                "쪽 번호" => number(5),
+                "머리말" => make(0, Header),
+                "홀짝 나누기" => EditCmd::SplitOddEven { at: head(&mut e), on: true },
+                "홀짝 합치기" => EditCmd::SplitOddEven { at: head(&mut e), on: false },
+                "감추기" => hide(Header, true),
+                "감추지 않기" => hide(Header, false),
+                "머리말 지우기" => EditCmd::DropZone { at: head(&mut e) },
+                _ => number(0),
+            };
+            let r = e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let now = first(&e);
+            assert_eq!(i64::from(now[0]) - i64::from(seen.last().expect("앞")[0]), by, "{x} {what}: 첫 표의 순번");
+            assert_told(&was, &e, &r, &format!("{x} {what}"));
+            seen.push(now);
+        }
+        for (i, (what, _)) in steps.iter().enumerate().rev() {
+            let was = pointed(e.core_for_test());
+            let r = undo(&mut e);
+            assert_eq!(first(&e), seen[i], "{x} {what} 되돌리기");
+            assert_told(&was, &e, &r, &format!("{x} {what} 되돌리기"));
+        }
+        for (i, (what, _)) in steps.iter().enumerate() {
+            let was = pointed(e.core_for_test());
+            let r = redo(&mut e);
+            assert_eq!(first(&e), seen[i + 1], "{x} {what} 다시 하기");
+            assert_told(&was, &e, &r, &format!("{x} {what} 다시 하기"));
+        }
+    }
+}
+
+/// 표 칸에 놓인 쪽 번호를 지우고 구역 첫 문단에 새로 넣으면 두 문단이 다 밀린다. 순번이 그대로인 고침은 아무것도 알리지 않는다.
+#[test]
+fn a_number_leaving_a_cell_moves_that_cell_too() {
+    for x in FORMATS {
+        let bytes = made(&table_fixture2(x), x, |d| {
+            let Control::Table(t) = &mut d.document_mut().sections[0].paragraphs[TABLE2_MAIN_PARA as usize].controls[0] else {
+                panic!("큰 표")
+            };
+            let host = t.cells.iter_mut().find(|c| (c.row, c.col) == TABLE2_INNER_HOST).expect("칸");
+            let p = &mut host.paragraphs[1];
+            p.align_ctrl_data_records();
+            p.controls.insert(0, Control::PageNumberPos(PageNumberPos { position: 0, ..Default::default() }));
+            p.ctrl_data_records.insert(0, None);
+            p.char_count += 8;
+        });
+        let mut e = open(&bytes);
+        for what in ["넣기", "되돌리기", "다시 하기"] {
+            let was = pointed(e.core_for_test());
+            let r = match what {
+                "넣기" => e.apply(&[number(5)], 0).expect("넣기"),
+                "되돌리기" => undo(&mut e),
+                _ => redo(&mut e),
+            };
+            assert_eq!(r.shifts.len(), 2, "{x} {what}: {:?}", r.shifts);
+            assert_told(&was, &e, &r, &format!("{x} {what}"));
+        }
+        let r = e.apply(&[number(2)], 0).expect("자리만 바꾸기");
+        assert_eq!(r.shifts, [], "{x}: 그 자리에서 바꾼다");
+        assert_eq!(undo(&mut e).shifts, [], "{x}");
+        assert_eq!(e.apply(&[insert(body(1, 0), "가")], 0).expect("글").shifts, [], "{x}: 글");
+        assert_eq!(undo(&mut e).shifts, [], "{x}: 글 되돌리기");
+    }
 }
 
 // ---- 만들기 ----

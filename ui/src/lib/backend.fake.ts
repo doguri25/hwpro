@@ -105,6 +105,7 @@ import type {
   CellRange,
   CellSel,
   CellStep,
+  ControlShift,
   TableCellBox,
   TableItem,
   TableRef,
@@ -298,6 +299,8 @@ interface EditModel {
   viewOnly?: NotEditableReason;
   /** 다음 doc_edit에서 보기만으로 바뀐다(`switchViewOnlyOnNextEdit`). */
   viewOnlyNext?: boolean;
+  /** 첫 문단의 표·그림 앞에 끼워 넣은 쪽 컨트롤(`pageControls`). 처음부터 있던 것은 다른 문단의 것으로 친다. */
+  front: string[];
   /** 지난 모습 기록(M3g). 처음 쓸 때 만든다. */
   hist?: Hist;
 }
@@ -408,6 +411,13 @@ interface Work {
   cells: CellSel | null;
 }
 
+/** 문서에 있는 쪽 컨트롤: 쪽 번호, 머리말·꼬리말, 첫 쪽 감추기. */
+const pageControls = (m: Pick<EditModel, 'shapes' | 'margins'>): string[] => [
+  ...(m.shapes[0].number ? ['number'] : []),
+  ...MARGIN_SLOTS.filter((s) => m.margins?.[s]),
+  ...(MARGIN_SLOTS.some((s) => m.margins?.[s]?.hiddenOn?.includes(0)) ? ['hide'] : []),
+];
+
 const withLeft = (r: EditResult, w: Work): EditResult => (w.leftOut.length > 0 ? { ...r, leftOut: w.leftOut } : r);
 
 interface Snapshot {
@@ -429,6 +439,8 @@ interface Snapshot {
   margins?: { before: EditModel['margins']; after: EditModel['margins'] };
   /** 앞뒤 커서의 `Caret.after`(각주). */
   sides?: { before?: number; after?: number };
+  /** 쪽 컨트롤을 넣거나 뺀 묶음이면 그 앞뒤(`EditModel.front`). */
+  front?: { before: string[]; after: string[] };
   /** 만들기 묶음: 끝 자리에서 바로 이어 친 글은 여기에 합친다(핵심부와 같다). */
   making?: boolean;
 }
@@ -862,6 +874,7 @@ export class FakeBackend implements AppBackend {
         compose: null,
         undo: [],
         redo: [],
+        front: [],
         save: { state: 'saved' },
         originalKept: false,
       },
@@ -1306,15 +1319,18 @@ export class FakeBackend implements AppBackend {
     const record = (after: NonNullable<EditModel['margins']>, before: TextPos, caret: TextPos, making = false) => {
       this.clearCompose(m);
       const same = { before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables };
+      const [was, front] = [pageControls(m), m.front];
+      const wasMargins = m.margins;
+      m.margins = after;
+      const slid = this.restack(m, this.frontAfter(m, was));
       m.undo.push({
         ...same, shapesBefore: m.shapes, shapesAfter: m.shapes, pageBefore: m.page, pageAfter: m.page,
-        caretBefore: before, caretAfter: caret, stay: false, margins: { before: m.margins, after }, making,
+        caretBefore: before, caretAfter: caret, stay: false, margins: { before: wasMargins, after }, front: { before: front, after: m.front }, making,
       });
       m.redo = [];
-      m.margins = after;
       this.markPending(m);
       this.noteSource(m, 'typed');
-      return this.bump(e, m, caret);
+      return { ...this.bump(e, m, caret), ...slid };
     };
     const start = (s: MarginSlot) => outerPos(s, at0(0, 0));
     if (c.kind === 'MakeZone') {
@@ -1525,6 +1541,7 @@ export class FakeBackend implements AppBackend {
   private find(docId: DocId): Entry {
     const e = this.entries.find((x) => x.docId === docId);
     if (!e) throw fail('UNKNOWN_DOC');
+    this.ahead = e.model?.front.length ?? 0;
     return e;
   }
 
@@ -1750,6 +1767,27 @@ export class FakeBackend implements AppBackend {
     };
   }
 
+  /** 지금 다루는 문서(`find`)의 첫 문단에서 표·그림 앞에 낀 쪽 컨트롤의 수. */
+  private ahead = 0;
+
+  /**
+   * 쪽 컨트롤을 넣거나 뺀 뒤 첫 문단의 표·그림의 순번을 밀고, 민 것을 답의 꼴로 준다(핵심부 `control_shift`). 머리말·각주·글상자의
+   * 순번은 정해 둔 수라 그대로다: 그 앞의 빈 순번이 하나 줄거나 는 것으로 알린다.
+   */
+  private restack(m: EditModel, front: string[]): { shifts?: ControlShift[] } {
+    const by = front.length - m.front.length;
+    m.front = front;
+    this.ahead = front.length;
+    const put = (control: number, delta: 1 | -1): ControlShift => ({ at: { section: 0, para: 0, cell: [], control }, delta });
+    const one = by > 0 ? [put(0, 1), put(BOX_CONTROL, -1)] : [put(0, -1), put(BOX_CONTROL - 1, 1)];
+    return by === 0 ? {} : { shifts: Array.from({ length: Math.abs(by) }, () => one).flat() };
+  }
+
+  /** `was`이던 쪽 컨트롤이 지금 것이 됐다: 사라진 것은 빼고 새 것은 끼운다. */
+  private frontAfter(m: EditModel, was: string[]): string[] {
+    return pageControls(m).filter((k) => m.front.includes(k) || !was.includes(k));
+  }
+
   private bump(e: Entry, m: EditModel, caret: TextPos, picture: PicRef | null = null, skipped = 0, cells: CellSel | null = null, stay = false): EditResult {
     m.revision++;
     return this.result(e, m, caret, picture, skipped, cells, stay);
@@ -1796,7 +1834,7 @@ export class FakeBackend implements AppBackend {
 
   /** 그림의 같은 문단 안 컨트롤 순번(배열 순서). */
   private refOf(pics: FakePic[], i: number): PicRef {
-    let control = 0;
+    let control = pics[i].para === 0 ? this.ahead : 0;
     for (let k = 0; k < i; k++) if (pics[k].para === pics[i].para) control++;
     return { section: 0, para: pics[i].para, cell: [], control };
   }
@@ -1812,7 +1850,7 @@ export class FakeBackend implements AppBackend {
     if (t.section !== 0 || t.cell.length !== 0 || !Number.isInteger(t.para) || !Number.isInteger(t.control) || t.control < 0) {
       throw fail('BAD_POSITION');
     }
-    let n = 0;
+    let n = t.para === 0 ? this.ahead : 0;
     for (let i = 0; i < w.pics.length; i++) {
       if (w.pics[i].para !== t.para) continue;
       if (n === t.control) return i;
@@ -1840,11 +1878,17 @@ export class FakeBackend implements AppBackend {
 
   // ---- M3e 표 모형 ----
 
+  /** 문단에 달린 표들을 순번 자리에. 첫 문단의 앞자리는 쪽 컨트롤이라 비었다. */
+  private tablesOn(tables: FakeTable[], para: number): FakeTable[] {
+    const own = tables.filter((t) => t.para === para);
+    return para === 0 ? Object.assign([], Object.fromEntries(own.map((t, i) => [i + this.ahead, t]))) : own;
+  }
+
   /** 표 하나의 자리를 찾는다. 본문 표의 `control`은 같은 문단 안 표 순번이고, 칸 안 표는 칸 길을 따라간다. 못 찾으면 BAD_POSITION. */
   private tableAt(tables: FakeTable[], ref: TableRef): { t: FakeTable; list: FakeTable[]; owner: FakeCell | null } {
     const ints = [ref.section, ref.para, ref.control, ...ref.cell.flatMap((s) => [s.control, s.cell, s.para])];
     if (ref.section !== 0 || ints.some((n) => !Number.isInteger(n) || n < 0)) throw fail('BAD_POSITION');
-    let list = tables.filter((t) => t.para === ref.para);
+    let list = this.tablesOn(tables, ref.para);
     let owner: FakeCell | null = null;
     for (const step of ref.cell) {
       const cell = list[step.control]?.cells[step.cell];
@@ -1859,7 +1903,7 @@ export class FakeBackend implements AppBackend {
 
   /** 글 자리의 칸 길이 가리키는 칸(칸 안 표를 만들 자리). 길이 비었으면 null, 못 찾으면 BAD_POSITION. */
   private cellAt(tables: FakeTable[], para: number, steps: CellStep[]): FakeCell | null {
-    let list = tables.filter((t) => t.para === para);
+    let list = this.tablesOn(tables, para);
     let owner: FakeCell | null = null;
     for (const step of steps) {
       if (![step.control, step.cell, step.para].every((n) => Number.isInteger(n) && n >= 0)) throw fail('BAD_POSITION');
@@ -1873,7 +1917,7 @@ export class FakeBackend implements AppBackend {
 
   /** 본문 표의 표 참조(같은 문단 안 순번을 센다). */
   private bodyRef(tables: FakeTable[], t: FakeTable): TableRef {
-    return { section: 0, para: t.para, cell: [], control: tables.filter((x) => x.para === t.para).indexOf(t) };
+    return { section: 0, para: t.para, cell: [], control: this.tablesOn(tables, t.para).indexOf(t) };
   }
 
   /** 칸 하나의 글 자리 길. */
@@ -1888,9 +1932,13 @@ export class FakeBackend implements AppBackend {
   /** 모든 표를 쪽 px로 놓는다. 본문 표는 앵커 문단 줄 바로 아래에서 시작한다. */
   private placeTables(tables: FakeTable[]): PlacedTable[] {
     const out: PlacedTable[] = [];
+    /** 문단에 놓인 표들의 높이: 같은 문단의 다음 표는 그 아래에 놓인다. */
+    const used = new Map<number, number>();
     for (const t of tables) {
       const base = this.rectOf(at0(t.para, t.offset));
-      this.placeOne(out, t, this.bodyRef(tables, t), base.page, FAKE_MODEL.originX, base.y + FAKE_MODEL.lineHeight, TEXT_WIDTH_PX, 0);
+      const above = used.get(t.para) ?? 0;
+      this.placeOne(out, t, this.bodyRef(tables, t), base.page, FAKE_MODEL.originX, base.y + FAKE_MODEL.lineHeight + above, TEXT_WIDTH_PX, 0);
+      used.set(t.para, above + rowHeights(t).reduce((a, b) => a + b, 0));
     }
     return out;
   }
@@ -1987,6 +2035,17 @@ export class FakeBackend implements AppBackend {
     const names = ['합침', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
     t.cells.forEach((c, i) => (c.text = names[i] ?? ''));
     m.tables.push(t);
+    return doc;
+  }
+
+  /** 첫 문단에 2×2 표가 둘 달린 시험 문서: 쪽 번호나 머리말을 넣으면 두 표의 순번이 밀린다. */
+  addFrontTablesSample(name: string): DocSummary {
+    const doc = this.addEditable(name, ['', '', '', '', '', '', '', '', '', '', '표 뒤 문단입니다.']);
+    for (const names of [['가', '나', '다', '라'], ['1', '2', '3', '4']]) {
+      const t = makeTable(0, 0, 2, 2, TEXT_WIDTH_PX * HU_PER_PX - NEW_TABLE_SIDE_GAP_HU);
+      t.cells.forEach((c, i) => (c.text = names[i]));
+      this.model(doc.docId).tables.push(t);
+    }
     return doc;
   }
 
@@ -2961,6 +3020,7 @@ export class FakeBackend implements AppBackend {
         if (cleared) m.revision++;
         return this.result(e, m, caret, null, 0, work.cells, stays);
       }
+      const [was, front] = [pageControls(m), m.front];
       m.undo.push({
         before: m.paragraphs, after: work.paras, picsBefore: m.pics, picsAfter: work.pics,
         tablesBefore: m.tables, tablesAfter: work.tables,
@@ -2977,9 +3037,12 @@ export class FakeBackend implements AppBackend {
       m.tables = work.tables;
       m.shapes = work.shapes;
       m.page = work.page;
+      const numbered = cmds[0].kind === 'SetPageNumber';
+      const slid = numbered ? this.restack(m, this.frontAfter(m, was)) : {};
+      if (numbered) m.undo[m.undo.length - 1].front = { before: front, after: m.front };
       this.markPending(m);
       this.noteSource(m, cmds.some((c) => c.kind === 'ReplaceRange') ? 'replace' : 'typed');
-      return withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, stays), side), work);
+      return { ...withLeft(beside(this.bump(e, m, caret, work.picture, work.skipped, work.cells, stays), side), work), ...slid };
     });
   }
 
@@ -2998,9 +3061,10 @@ export class FakeBackend implements AppBackend {
       m.shapes = snap.shapesBefore;
       m.page = snap.pageBefore;
       if (snap.margins) m.margins = snap.margins.before;
+      const slid = snap.front ? this.restack(m, snap.front.before) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
-      return beside(this.bump(e, m, snap.caretBefore, null, 0, null, snap.stay), snap.sides?.before);
+      return { ...beside(this.bump(e, m, snap.caretBefore, null, 0, null, snap.stay), snap.sides?.before), ...slid };
     });
   }
 
@@ -3019,9 +3083,10 @@ export class FakeBackend implements AppBackend {
       m.shapes = snap.shapesAfter;
       m.page = snap.pageAfter;
       if (snap.margins) m.margins = snap.margins.after;
+      const slid = snap.front ? this.restack(m, snap.front.after) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
-      return beside(this.bump(e, m, snap.caretAfter, null, 0, null, snap.stay), snap.sides?.after);
+      return { ...beside(this.bump(e, m, snap.caretAfter, null, 0, null, snap.stay), snap.sides?.after), ...slid };
     });
   }
 
@@ -3474,6 +3539,7 @@ export class FakeBackend implements AppBackend {
     m.page = A4;
     m.fonts = new Set([BASE_FONT]);
     m.pics = [];
+    m.front = [];
     m.compose = null;
     m.undo = [];
     m.redo = [];

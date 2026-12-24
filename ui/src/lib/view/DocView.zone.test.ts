@@ -681,3 +681,138 @@ describe('띠의 단추', () => {
     expect(h.fake.marginTextOf(h.id, 'header')).toEqual([]);
   });
 });
+
+describe('첫 문단에 표가 둘인 문서: 쪽 번호와 머리말이 표의 순번을 밀어도 고른 칸과 커서는 그 표에 있다', () => {
+  /** 아래 표의 첫 칸에 커서를 둔 문서. */
+  async function below(margins: Parameters<typeof setup>[0] = {}) {
+    const h = await setup(margins, [], (f) => f.addFrontTablesSample('a.hwp'));
+    const texts = () => h.fake.tableRefs(h.id).map((t) => h.fake.tableState(h.id, t).cells.map((c) => c.text));
+    const cell = async (row: number, col: number) => {
+      const t = (await h.fake.tables(h.id, [0])).pages[0].tables[1];
+      // 가짜는 칸을 누른 자리를 모른다.
+      await h.editor.caretAt(t.cells.find((x) => x.row === row && x.col === col)!.end);
+      await h.settle();
+    };
+    await cell(0, 0);
+    /** 쪽 번호 판을 열어 하나를 고르고 닫는다. */
+    const pick = async (label: string) => {
+      expect(await h.view.pageNumber()).toBe(true);
+      await h.settle();
+      const b = [...h.panel()!.querySelectorAll('button')].find((x) => (x.getAttribute('aria-label') ?? x.textContent?.trim()) === label)!;
+      b.click();
+      await h.settle();
+      h.key('Escape');
+      await h.settle();
+    };
+    const press = async (k: string, init: KeyboardEventInit = {}) => {
+      h.key(k, init);
+      await h.settle();
+    };
+    const type = async (text: string) => {
+      h.typed(text);
+      await h.settle();
+    };
+    /** 표마다의 순번. */
+    const at = () => h.fake.tableRefs(h.id).map((t) => t.control);
+    return { ...h, texts, cell, pick, press, type, at };
+  }
+  const [TOP, LOW] = [['가', '나', '다', '라'], ['1', '2', '3', '4']];
+  const SPOT = '가운데 아래';
+
+  test('고른 칸을 지우면 고른 표의 칸이 빈다. 되돌리고 다시 해도 고른 표 그대로다', async () => {
+    const h = await below();
+    await h.cell(1, 0);
+    await h.press('F5');
+    await h.press('ArrowRight', { shiftKey: true });
+    expect(h.view.pickedCells()).toHaveLength(2);
+    expect(h.at()).toEqual([0, 1]);
+    await h.pick(SPOT);
+    expect(h.at()).toEqual([1, 2]);
+    expect(h.view.pickedCells()?.map((c) => c.from.cell[0].control)).toEqual([2, 2]);
+    await h.press('Delete');
+    expect(h.texts()).toEqual([TOP, ['1', '2', '', '']]);
+    await h.press('z', { ctrlKey: true });
+    expect(h.texts()).toEqual([TOP, LOW]);
+    await h.press('z', { ctrlKey: true });
+    expect(h.at()).toEqual([0, 1]);
+  });
+
+  test('쪽 번호를 되돌리거나 다시 해도 고른 칸은 그 표의 것이다', async () => {
+    const h = await below();
+    await h.cell(1, 0);
+    await h.press('F5');
+    await h.pick(SPOT);
+    await h.press('z', { ctrlKey: true });
+    expect(h.at()).toEqual([0, 1]);
+    expect(h.view.pickedCells()?.map((c) => c.from.cell[0].control)).toEqual([1]);
+    await h.press('z', { ctrlKey: true, shiftKey: true });
+    expect(h.at()).toEqual([1, 2]);
+    await h.press('Delete');
+    expect(h.texts()).toEqual([TOP, ['1', '2', '', '4']]);
+  });
+
+  test('쪽 번호를 넣고 되돌리고 없앤 뒤에 친 글도 커서가 있던 칸에 들어간다', async () => {
+    const h = await below();
+    await h.pick(SPOT);
+    await h.press('z', { ctrlKey: true });
+    expect(h.at()).toEqual([0, 1]);
+    await h.type('a');
+    expect(h.texts()).toEqual([TOP, ['1a', '2', '3', '4']]);
+    await h.pick(SPOT);
+    expect(h.at()).toEqual([1, 2]);
+    await h.type('b');
+    expect(h.texts()).toEqual([TOP, ['1ab', '2', '3', '4']]);
+    await h.pick(PAGE_NUMBER_TEXT.remove);
+    expect(h.at()).toEqual([0, 1]);
+    await h.type('c');
+    expect(h.texts()).toEqual([TOP, ['1abc', '2', '3', '4']]);
+    expect(h.rejected).toEqual([]);
+  });
+
+  test('머리말을 만들고, 첫 쪽에서 감추고, 지우고, 되돌려도 돌아온 커서는 그 칸이다', async () => {
+    const h = await below();
+    h.twice(300, HEAD);
+    await h.settle();
+    await h.type('머');
+    expect(h.at()).toEqual([1, 2]);
+    await h.press('Escape');
+    await h.type('a');
+    expect(h.texts()).toEqual([TOP, ['1a', '2', '3', '4']]);
+    h.twice(300, HEAD);
+    await h.settle();
+    await h.click('첫 쪽 감추기');
+    expect(h.at()).toEqual([2, 3]);
+    await h.press('Escape');
+    await h.type('b');
+    expect(h.texts()).toEqual([TOP, ['1ab', '2', '3', '4']]);
+    expect(await h.view.enterMargin('header')).toBe(true);
+    await h.settle();
+    await h.click('지우기');
+    expect(h.at()).toEqual([0, 1]);
+    // 되돌리면 그 머리말로 들어간다.
+    await h.press('z', { ctrlKey: true });
+    expect([h.at(), h.editor.zone?.which]).toEqual([[2, 3], 'header']);
+    await h.press('Escape');
+    await h.type('c');
+    expect(h.texts()).toEqual([TOP, ['1abc', '2', '3', '4']]);
+    expect(await h.view.enterMargin('header')).toBe(true);
+    await h.settle();
+    await h.click('지우기');
+    await h.type('d');
+    expect(h.texts()).toEqual([TOP, ['1abcd', '2', '3', '4']]);
+    expect(h.rejected).toEqual([]);
+  });
+
+  test('만들었다가 비운 채 나와도 고른 칸이 그 표의 것이다', async () => {
+    const h = await below();
+    h.twice(300, HEAD);
+    await h.settle();
+    await h.type('머');
+    await h.press('Backspace');
+    await h.cell(1, 0);
+    expect(h.at()).toEqual([0, 1]);
+    await h.press('F5');
+    await h.press('Delete');
+    expect(h.texts()).toEqual([TOP, ['1', '2', '', '4']]);
+  });
+});

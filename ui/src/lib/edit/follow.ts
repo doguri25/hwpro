@@ -1,55 +1,53 @@
 // 자리 지킴이의 셈: 고침 명령 하나가 글 자리 `pos`(글자 사이의 넣을 곳)를 어디로 옮기는가. 모르면 null(잃었다).
 // 지킨 자리에 딱 넣은 글은 뒤에 선다(자리는 그대로). 문단 번호는 그릇마다(본문, 칸 안) 따로 센다.
-import type { EditCmd, EditResult, PicRef, TableRef, TextPos } from '../protocol';
+import type { ControlShift, EditCmd, EditResult, PicRef, TableRef, TextPos } from '../protocol';
 
-// ---- 그림 넣기·지우기가 미는 컨트롤 순번 ----
-// 그림은 글 자리를 차지하지 않지만 문단의 컨트롤 목록에 끼거나 빠져, 같은 문단에 달린 것(그림·표·각주)의 순번이 밀린다.
-// 커서·선택, 고른 그림·표, 지킴이가 모두 이 셈을 쓴다.
+// ---- 밀리는 컨트롤 순번 ----
+// 그림, 쪽 번호, 머리말·꼬리말, 감추기는 글 자리를 차지하지 않지만 문단의 컨트롤 목록에 끼거나 빠져, 같은 문단에 달린 것(그림·표·
+// 각주)의 순번이 밀린다. 커서·선택, 고른 그림·표, 지킴이가 모두 이 셈을 쓴다.
 
-/** `pic`이 들어왔거나(+1. 그 순번부터 뒤가 밀린다) 지워졌다(-1. 그 뒤가 당겨진다). */
-export interface Shift {
-  pic: PicRef;
-  delta: 1 | -1;
-}
-
-/** 명령 하나와 그 답이 민 것. 그림 명령이 아니거나 답에 그림이 없으면 null. */
-export function shiftOf(cmd: EditCmd, result: EditResult): Shift | null {
-  if (cmd.kind === 'InsertPicture') return result.picture ? { pic: result.picture, delta: 1 } : null;
-  return cmd.kind === 'DeletePicture' ? { pic: cmd.target, delta: -1 } : null;
+/** 묶음과 그 답이 민 것(차례대로 맞춘다). 그림은 명령과 답의 그림으로, 쪽 컨트롤은 답에 실린 것으로 안다. */
+export function shiftsOf(cmds: readonly EditCmd[], result: EditResult): ControlShift[] {
+  const [cmd] = cmds;
+  if (cmds.length === 1 && cmd.kind === 'InsertPicture') return result.picture ? [{ at: result.picture, delta: 1 }] : [];
+  if (cmds.length === 1 && cmd.kind === 'DeletePicture') return [{ at: cmd.target, delta: -1 }];
+  return result.shifts ?? [];
 }
 
 type Path = Pick<TextPos, 'section' | 'para' | 'cell'>;
 
-/** `x`의 길이 `pic`의 그릇·문단을 지나는가. */
-function under(x: Path, pic: PicRef): boolean {
-  if (x.section !== pic.section || x.para !== pic.para || x.cell.length < pic.cell.length) return false;
-  return pic.cell.every((s, i) => x.cell[i].control === s.control && x.cell[i].cell === s.cell && x.cell[i].para === s.para);
+/** `x`의 길이 `at`의 그릇·문단을 지나는가. */
+function under(x: Path, at: PicRef): boolean {
+  if (x.section !== at.section || x.para !== at.para || x.cell.length < at.cell.length) return false;
+  return at.cell.every((s, i) => x.cell[i].control === s.control && x.cell[i].cell === s.cell && x.cell[i].para === s.para);
 }
 
 /** 그 문단의 순번 `n`이 무엇이 되는가. 지워진 것이면 null. */
-function renumber(n: number, { pic, delta }: Shift): number | null {
-  if (delta > 0) return n >= pic.control ? n + 1 : n;
-  return n === pic.control ? null : n > pic.control ? n - 1 : n;
+function renumber(n: number, { at, delta }: ControlShift): number | null {
+  if (delta > 0) return n >= at.control ? n + 1 : n;
+  return n === at.control ? null : n > at.control ? n - 1 : n;
 }
 
 /** 글 자리(또는 칸 길)의 순번을 옮긴다. 지워진 것 안이었으면 null. */
-export function shiftPos<T extends Path>(x: T, shift: Shift): T | null {
-  const d = shift.pic.cell.length;
-  if (!under(x, shift.pic) || x.cell.length === d) return x;
+export function shiftPos<T extends Path>(x: T, shift: ControlShift): T | null {
+  const d = shift.at.cell.length;
+  if (!under(x, shift.at) || x.cell.length === d) return x;
   const control = renumber(x.cell[d].control, shift);
   return control === null ? null : { ...x, cell: x.cell.map((s, i) => (i === d ? { ...s, control } : s)) };
 }
 
+const shiftAll = (pos: TextPos, shifts: readonly ControlShift[]) => shifts.reduce<TextPos | null>((at, s) => at && shiftPos(at, s), pos);
+
 /** 컨트롤 하나(그림·표, `Caret.after`의 각주)를 가리키는 자리를 옮긴다. 지워진 것이면 null. */
-export function shiftRef(ref: PicRef, shift: Shift): PicRef | null {
-  if (!under(ref, shift.pic)) return ref;
-  if (ref.cell.length > shift.pic.cell.length) return shiftPos(ref, shift);
+export function shiftRef(ref: PicRef, shift: ControlShift): PicRef | null {
+  if (!under(ref, shift.at)) return ref;
+  if (ref.cell.length > shift.at.cell.length) return shiftPos(ref, shift);
   const control = renumber(ref.control, shift);
   return control === null ? null : { ...ref, control };
 }
 
 /** 커서 `pos`의 `Caret.after`(그 문단의 각주 순번)를 옮긴다. */
-export function shiftAfter(pos: TextPos, after: number | undefined, shift: Shift): number | undefined {
+export function shiftAfter(pos: TextPos, after: number | undefined, shift: ControlShift): number | undefined {
   if (after === undefined) return undefined;
   return shiftRef({ section: pos.section, para: pos.para, cell: pos.cell, control: after }, shift)?.control;
 }
@@ -87,24 +85,28 @@ function split(pos: TextPos, at: TextPos): TextPos | null {
   return pos.offset > at.offset ? { ...withPara(pos, d, para + 1), offset: pos.offset - at.offset } : pos;
 }
 
-/** 쪽 번호·용지·모양은 글 자리를 옮기지 않는다. */
+/** 용지·모양은 글 자리를 옮기지 않는다. */
 const STAYS = new Set<EditCmd['kind']>([
-  'SetPageNumber', 'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'SetBlockKind',
-  'TableMoveLine', 'TableFill', 'TableBorder', 'MakeZone', 'DropZone', 'SplitOddEven', 'HideOnFirst',
+  'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'SetBlockKind', 'TableMoveLine', 'TableFill', 'TableBorder',
 ]);
 
 /** `result`는 그 명령 하나만 보낸 답이다(묶음이면 null): 합친 자리처럼 명령만으로는 모르는 것을 읽는다. */
 export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): TextPos | null {
   if (STAYS.has(cmd.kind)) return pos;
   switch (cmd.kind) {
-    case 'InsertPicture': {
+    case 'InsertPicture':
       // 어디에 끼었는지는 답이 알려 준다. 모르면 그 문단에 달린 것 안의 자리는 모른다.
-      const shift = result && shiftOf(cmd, result);
-      if (shift) return shiftPos(pos, shift);
+      if (result?.picture) return shiftAll(pos, shiftsOf([cmd], result));
       return pos.cell.length > 0 && pos.para === cmd.at.para ? null : pos;
-    }
     case 'DeletePicture':
-      return shiftPos(pos, { pic: cmd.target, delta: -1 });
+      return shiftPos(pos, { at: cmd.target, delta: -1 });
+    case 'SetPageNumber':
+    case 'MakeZone':
+    case 'DropZone':
+    case 'SplitOddEven':
+    case 'HideOnFirst':
+      // 어느 문단에 끼거나 빠졌는지는 답만 안다.
+      return result ? shiftAll(pos, shiftsOf([cmd], result)) : pos.cell.length > 0 ? null : pos;
     case 'InsertText':
     case 'InsertTextAfter': {
       const d = cmd.at.cell.length;

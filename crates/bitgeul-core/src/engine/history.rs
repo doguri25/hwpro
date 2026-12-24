@@ -283,6 +283,12 @@ impl UndoStack {
         })
     }
 
+    /// 다음에 되돌릴(`redo`면 다시 할) 묶음의 명령들.
+    pub fn next_cmds(&self, redo: bool) -> impl Iterator<Item = &EditCmd> {
+        let next = if redo { self.redo.last() } else { self.undo.last() };
+        next.into_iter().flat_map(|g| &g.items).map(|a| &a.forward)
+    }
+
     /// 다음에 되돌린(`redo`면 다시 한) 뒤 커서를 정하는 명령: 그 묶음의 첫(마지막) 명령.
     pub fn next_edge(&self, redo: bool) -> Option<&EditCmd> {
         let edge = if redo { self.redo.last()?.items.last() } else { self.undo.last()?.items.first() };

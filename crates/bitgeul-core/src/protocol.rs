@@ -1751,6 +1751,18 @@ pub struct EditResult {
     /// `PasteFormat`이 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
+    /// 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다(뒤엣것의
+    /// 자리는 앞엣것까지 맞춘 뒤의 자리다). 그림 넣기·지우기는 `picture`와 명령으로 안다. 없으면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifts: Vec<ControlShift>,
+}
+
+/// `at`에 컨트롤이 끼었거나(`delta` 1. 그 순번부터 뒤가 하나씩 밀린다) `at`의 것이 빠졌다(-1. 그 뒤가 하나씩 당겨진다).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlShift {
+    pub at: PicRef,
+    pub delta: i8,
 }
 
 /// 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것.

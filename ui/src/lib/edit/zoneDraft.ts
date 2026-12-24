@@ -1,4 +1,4 @@
-// 머리말·꼬리말 만들기(N5 ⑥)의 규칙 가운데 상태가 없는 것: 아직 없는 자리의 커서, 그 자리에서 입력마다 할 일, 컨트롤 순번 밀림.
+// 머리말·꼬리말 만들기(N5 ⑥)의 규칙 가운데 상태가 없는 것: 아직 없는 자리의 커서, 그 자리에서 입력마다 할 일.
 // 상태와 차례는 `EditorSession`이 지킨다.
 import type { CaretRect, MarginKind, TextPos, ZoneInfo } from '../protocol';
 import type { Intent } from './intentQueue';
@@ -61,14 +61,4 @@ export interface Made {
 export function madeSpots(m: Made): TextPos[] {
   const [step] = m.at.cell;
   return m.split ? [m.at, { ...m.at, cell: [{ ...step, control: step.control + 1 }] }] : [m.at];
-}
-
-/**
- * `host` 문단의 컨트롤 순번 `from`부터 `n`개를 넣은(음수면 뺀) 뒤의 `pos`. 같은 문단에 붙은 표의 칸 자리만 달라진다: 새 컨트롤은
- * 표보다 앞에 놓인다.
- */
-export function shiftControls(pos: TextPos, host: TextPos, from: number, n: number): TextPos {
-  const [top, ...rest] = pos.cell;
-  if (!top || pos.section !== host.section || pos.para !== host.para || top.control < from + Math.max(0, -n)) return pos;
-  return { ...pos, cell: [{ ...top, control: top.control + n }, ...rest] };
 }

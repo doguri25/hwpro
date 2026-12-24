@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
-import { EditorSession } from './editor.svelte';
+import { drained, EditorSession } from './editor.svelte';
 import { follow, followAll, followTable, shiftRef } from './follow';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -126,12 +126,12 @@ describe('그림이 미는 컨트롤 순번', () => {
   it('고른 그림·표의 순번도 같은 셈이고, 지운 것은 없어진다', () => {
     const ref = { section: 0, para: 4, cell: [], control: 1 };
     const pic = { section: 0, para: 4, cell: [], control: 1 };
-    expect(shiftRef(ref, { pic, delta: 1 })).toEqual({ ...ref, control: 2 });
-    expect(shiftRef(ref, { pic, delta: -1 })).toBeNull();
+    expect(shiftRef(ref, { at: pic, delta: 1 })).toEqual({ ...ref, control: 2 });
+    expect(shiftRef(ref, { at: pic, delta: -1 })).toBeNull();
     // 표 칸 안의 그림은 그 칸 문단의 것만 민다.
     const inner = { section: 0, para: 4, cell: [{ control: 0, cell: 0, para: 0 }], control: 0 };
-    expect(shiftRef(ref, { pic: inner, delta: 1 })).toEqual(ref);
-    expect(shiftRef(inner, { pic: { ...pic, control: 0 }, delta: 1 })).toEqual({ ...inner, cell: [{ control: 1, cell: 0, para: 0 }] });
+    expect(shiftRef(ref, { at: inner, delta: 1 })).toEqual(ref);
+    expect(shiftRef(inner, { at: { ...pic, control: 0 }, delta: 1 })).toEqual({ ...inner, cell: [{ control: 1, cell: 0, para: 0 }] });
   });
 
   it('커서가 든 각주의 순번이 밀려 이어 친 글이 같은 각주로 간다', async () => {
@@ -154,6 +154,79 @@ describe('그림이 미는 컨트롤 순번', () => {
     ed.dispatch({ kind: 'type', text: '글' });
     await ed.idle();
     expect(sent.at(-1)).toMatchObject({ kind: 'InsertText', at: { cell: [{ control: 2 }] } });
+  });
+});
+
+describe('쪽 번호·머리말·감추기가 미는 컨트롤 순번', () => {
+  const inside = (control: number, para = 0): TextPos => ({ section: 0, para, offset: 1, cell: [{ control, cell: 2, para: 0 }] });
+  const put = (control: number, delta: 1 | -1) => ({ at: { section: 0, para: 0, cell: [], control }, delta });
+  const answer = (...shifts: ReturnType<typeof put>[]) => ({ picture: null, ...(shifts.length > 0 ? { shifts } : {}) }) as unknown as EditResult;
+  const cmds: EditCmd[] = [
+    { kind: 'SetPageNumber', section: 0, pos: 5, style: 0, dash: false },
+    { kind: 'MakeZone', page: 0, which: 'header' },
+    { kind: 'DropZone', at: inside(1) },
+    { kind: 'SplitOddEven', at: inside(1), on: true },
+    { kind: 'HideOnFirst', section: 0, which: 'header', on: true },
+  ];
+
+  it('답에 실린 차례대로 밀고, 다른 문단과 본문 글은 그대로다', () => {
+    for (const c of cmds) {
+      expect(follow(inside(2), c, answer(put(1, 1)))).toEqual(inside(3));
+      expect(follow(inside(2), c, answer(put(0, -1), put(0, 1), put(0, 1)))).toEqual(inside(3));
+      expect(follow(inside(2), c, answer(put(2, -1)))).toBeNull();
+      expect(follow(inside(2, 1), c, answer(put(1, 1)))).toEqual(inside(2, 1));
+      expect(follow(at(0, 1), c, answer(put(1, 1)))).toEqual(at(0, 1));
+      // 민 것이 없으면 답에 키가 없다.
+      expect(follow(inside(2), c, answer())).toEqual(inside(2));
+    }
+  });
+
+  it('답을 모르면(묶음) 표 안의 자리는 모른다', () => {
+    for (const c of cmds) {
+      expect(follow(inside(2), c, null)).toBeNull();
+      expect(follow(at(0, 1), c, null)).toEqual(at(0, 1));
+    }
+  });
+
+  /** 첫 문단에 달린 두 표 가운데 아래 표의 첫 칸에 커서를 둔 세션. */
+  async function below() {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const { docId } = fake.addFrontTablesSample('a.hwp');
+    const ed = new EditorSession(fake, docId, () => {});
+    await ed.caretAt({ section: 0, para: 0, offset: 1, cell: [{ control: 1, cell: 0, para: 0 }] });
+    const texts = () => fake.tableRefs(docId).map((t) => fake.tableState(docId, t).cells.map((c) => c.text).join(''));
+    return { fake, docId, ed, texts };
+  }
+
+  it('넣기·되돌리기·다시 하기가 민 것을 고른 그림과 칸을 쥔 쪽에 알리고, 지킨 자리도 옮긴다', async () => {
+    const { ed } = await below();
+    const told: number[] = [];
+    const sent: string[] = [];
+    ed.onShift = (s) => told.push(s.delta);
+    ed.onSent = (c) => sent.push(c[0].kind);
+    const kept = ed.follow(ed.caret!.pos);
+    await ed.applyBatch([cmds[0]]);
+    expect([ed.caret?.pos.cell[0].control, kept.at()?.cell[0].control]).toEqual([2, 2]);
+    const once = told.length;
+    expect(once).toBeGreaterThan(0);
+    // 표에 한 일은 순번을 민 것뿐이다: 두 번 밀지 않게 하나로만 알린다.
+    expect(sent).toEqual([]);
+    ed.dispatch({ kind: 'undo' });
+    await ed.idle();
+    expect([ed.caret?.pos.cell[0].control, told.length]).toEqual([1, once * 2]);
+    ed.dispatch({ kind: 'redo' });
+    await ed.idle();
+    expect([ed.caret?.pos.cell[0].control, told.length]).toEqual([2, once * 3]);
+    ed.dispose();
+  });
+
+  it('쪽 번호를 넣고 탭을 떠나도 뒤에 친 글은 커서가 있던 칸에 들어간다', async () => {
+    const { docId, ed, texts } = await below();
+    void ed.applyBatch([cmds[0]]);
+    ed.dispatch({ kind: 'type', text: 'a' });
+    ed.dispose();
+    await drained(docId);
+    expect(texts()).toEqual(['가나다라', '1a234']);
   });
 });
 

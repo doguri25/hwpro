@@ -1,11 +1,11 @@
 // 탭마다 하나씩 두는 그림 고르기 상태: 보이는 쪽의 그림 목록, 골라진 그림, 끌기.
 // 화면 부품·앱에 기대지 않는다(백엔드·문서만 받고, 고침은 부르는 쪽이 넘겨 주는 편집 세션으로 보낸다).
-import { shiftRef, type Shift } from '../edit/follow';
+import { shiftRef } from '../edit/follow';
 import { BackendError } from '../backend';
 import type { Rect } from '../chrome/contextTool';
 import type { EditorSession } from '../edit/editor.svelte';
 import { PICTURES_PAGES_MAX } from '../protocol';
-import type { Backend, DocId, EditCmd, PagePictures, PicItem, PicRef, Placement } from '../protocol';
+import type { Backend, ControlShift, DocId, EditCmd, PagePictures, PicItem, PicRef, Placement } from '../protocol';
 import { move, resize, toCommand, type Handle } from './handles';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
@@ -148,8 +148,8 @@ export class PictureSession {
     this.select(null);
   }
 
-  /** 그림이 들어오거나 지워져 순번이 밀렸다. 목록이 다시 오기 전에 고른 자리와 아는 항목을 맞춘다. 끄는 중이면 버린다. */
-  shift(shift: Shift): void {
+  /** 그림이나 쪽 컨트롤이 들어오거나 빠져 순번이 밀렸다. 목록이 다시 오기 전에 고른 자리와 아는 항목을 맞춘다. 끄는 중이면 버린다. */
+  shift(shift: ControlShift): void {
     this.cancelDrag();
     // 밀리기 전에 물은 답은 버린다(바뀐 수정 번호로 다시 묻는다).
     this.gen++;

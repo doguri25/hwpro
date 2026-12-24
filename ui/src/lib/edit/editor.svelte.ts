@@ -6,16 +6,16 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, onlyOff, stackPending } from '../format/pending';
-import { followAll, shiftAfter, shiftOf, shiftPos, type Shift } from './follow';
+import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, textOf } from './clipboard';
 import { IntentQueue, PLACES, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
-import { draftCaret, draftStep, madeSpots, shiftControls, type Made } from './zoneDraft';
+import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
 import { BOX_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
@@ -321,15 +321,15 @@ export class EditorSession {
     return this.gone;
   }
 
-  /** 고침을 보내고 답을 받았다(고른 칸을 쥔 쪽이 표의 자리를 맞춘다). 목록을 다시 묻기 전에 부른다. */
+  /** 고침을 보내고 답을 받았다(고른 칸을 쥔 쪽이 표의 자리를 맞춘다). 목록을 다시 묻기 전에 부른다. 순번을 민 고침은 `onShift`로 알린다. */
   onSent?: (cmds: readonly EditCmd[], r: EditResult) => void;
 
-  /** 그림 명령이 컨트롤 순번을 밀었다(고른 그림을 쥔 쪽이 맞춘다). 목록을 다시 묻기 전에 부른다. */
-  onShift?: (shift: Shift) => void;
+  /** 그림이나 쪽 컨트롤(쪽 번호, 머리말 따위)이 컨트롤 순번을 밀었다(고른 그림·칸을 쥔 쪽이 맞춘다). 목록을 다시 묻기 전에 부른다. */
+  onShift?: (shift: ControlShift) => void;
 
   /**
-   * 되돌리기·다시 하기가 문서를 바꿨다: 컨트롤 순번이 어떻게 달라졌는지는 답에 없으므로, 고른 그림·칸을 쥔 쪽은 푼다.
-   * 목록을 다시 묻기 전에 부른다.
+   * 되돌리기·다시 하기가 글을 바꿨다: 표와 그림이 어디로 갔는지 답에 없으므로, 고른 그림·칸을 쥔 쪽은 푼다. 목록을 다시 묻기 전에
+   * 부른다. 글을 바꾸지 않았으면(`keepCaret`) 부르지 않고, 순번을 민 것만 `onShift`로 알린다.
    */
   onTurned?: () => void;
 
@@ -863,14 +863,12 @@ export class EditorSession {
   }
 
   /**
-   * 본문 자리 `pos`의 커서. 그 자리가 없거나 주지 않으면 문서 처음. 감추기를 넣거나 빼면 표의 순번이 하나 밀리므로 그 옆도 본다
-   * (만들기·지우기·나누기의 밀림은 `shiftBack`이 이미 맞췄다). `after`는 `Caret.after`다.
+   * 본문 자리 `pos`의 커서. 그 자리가 없거나 주지 않으면 문서 처음. `after`는 `Caret.after`다.
    */
   private async bodyCaret(pos: TextPos | null, after = pos === this.back ? this.backAfter : undefined): Promise<Caret> {
-    for (const n of pos ? (pos.cell.length > 0 ? [0, 1, -1] : [0]) : []) {
-      const p = shiftControls(pos!, pos!, 0, n);
-      const at = await this.backend.docCaret(this.docId, p, after).catch(() => undefined);
-      if (at !== undefined && !at?.zone) return this.caretFrom(p, at, undefined, after);
+    if (pos) {
+      const at = await this.backend.docCaret(this.docId, pos, after).catch(() => undefined);
+      if (at !== undefined && !at?.zone) return this.caretFrom(pos, at, undefined, after);
     }
     const m = await this.backend.docMove(this.docId, DOC_START, 'docStart', null);
     return { pos: m.pos, rect: m.rect };
@@ -949,15 +947,6 @@ export class EditorSession {
     return this.backend.docFormat(this.docId, at, at).then((f) => f.noNote ?? null, () => null);
   }
 
-  /** `host` 문단의 컨트롤이 늘거나 준 만큼 돌아올 자리를 맞춘다(`shiftControls`). */
-  private shiftBack(host: TextPos, from: number, n: number): void {
-    if (!this.back) return;
-    const { back, backAfter } = this;
-    this.back = shiftControls(back, host, from, n);
-    // 칸에 달린 각주의 순번은 그 칸 문단의 것이라 본문 문단의 컨트롤이 늘고 줄어도 그대로다.
-    if (backAfter !== undefined && back.cell.length === 0) this.backAfter = shiftControls({ ...back, cell: [{ control: backAfter, cell: 0, para: 0 }] }, host, from, n).cell[0].control;
-  }
-
   /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
   private async enter(page: number, which: MarginKind, at?: { x: number; y: number }): Promise<ZoneEntry> {
     const z = await this.backend.docZone(this.docId, page, which, at);
@@ -1029,10 +1018,9 @@ export class EditorSession {
       else this.onRejected(e);
       return false;
     }
-    const at = r.caret.pos;
-    const m: Made = (this.made = { which: d.which, at, edits: 0, both: false, split: false });
+    this.slide(r);
+    const m: Made = (this.made = { which: d.which, at: r.caret.pos, edits: 0, both: false, split: false });
     this.vanished = null;
-    this.shiftBack(at, at.cell[0]?.control ?? 0, 1);
     this.ghostDraft = null;
     // 띠가 깜빡이지 않게 상태를 먼저 받아 두고 한 번에 놓는다.
     const z = this.disposed ? null : await this.backend.docZone(this.docId, d.page, d.which).catch(() => null);
@@ -1060,8 +1048,8 @@ export class EditorSession {
       const spots = madeSpots(m);
       for (const at of spots) if (!(await this.hollow(at))) return null;
       let r: EditResult | null = null;
-      if (m.edits === 0) r = await this.backend.docUndo(this.docId);
-      else for (const at of spots.reverse()) r = await this.backend.docEdit(this.docId, [{ kind: 'DropZone', at }]);
+      if (m.edits === 0) this.slide((r = await this.backend.docUndo(this.docId)));
+      else for (const at of spots.reverse()) this.slide((r = await this.backend.docEdit(this.docId, [{ kind: 'DropZone', at }])));
       if (r) this.lose(m, m.edits === 0 ? 'redo' : 'undo');
       return r;
     } catch {
@@ -1073,22 +1061,22 @@ export class EditorSession {
   private lose(m: Made, back: 'undo' | 'redo', pair = false): void {
     this.made = null;
     this.vanished = { made: m, back, pair };
-    this.shiftBack(m.at, m.at.cell[0].control, -madeSpots(m).length);
   }
 
   /** 커서가 만든 것 밖으로 나갔으면, 비었을 때 치운다. 커서는 옮겨 간 자리에 그대로 둔다. */
   private async sweepLeft(): Promise<void> {
     const m = this.made;
-    const c = this.caret;
-    if (!m || (c && c.zone === m.which && madeSpots({ ...m, split: m.both }).some((at) => sameList({ ...at, cell: [{ ...at.cell[0], para: 0 }] }, c.pos)))) return;
+    const left = this.caret;
+    if (!m || (left && left.zone === m.which && madeSpots({ ...m, split: m.both }).some((at) => sameList({ ...at, cell: [{ ...at.cell[0], para: 0 }] }, left.pos)))) return;
     this.made = null;
     const r = await this.sweep(m);
     if (!r || this.disposed) return;
     this.stale = true;
+    // 치우며 순번이 당겨졌을 수 있다(`slide`).
+    const c = this.caret;
     let now = c;
     if (c) {
-      const pos = shiftControls(c.pos, m.at, m.at.cell[0].control, -madeSpots(m).length);
-      now = await this.backend.docCaret(this.docId, pos).then((at) => this.caretFrom(pos, at, c.zone, c.after), () => c);
+      now = await this.backend.docCaret(this.docId, c.pos).then((at) => this.caretFrom(c.pos, at, c.zone, c.after), () => c);
       if (this.disposed) return;
     }
     if (this.caret === c) {
@@ -1138,6 +1126,7 @@ export class EditorSession {
         : { kind: 'HideOnFirst', section: z.section, which: z.which, on: !on.pressed };
       const page = this.zonePage ?? z.page;
       const r = await this.arrange([cmd]);
+      this.slide(r);
       await this.arranged(cmd, r, z, page, c);
       return true;
     } catch (e) {
@@ -1155,23 +1144,15 @@ export class EditorSession {
     const m = this.made;
     // 둘을 더한다: 첫 입력이 아니므로 되돌릴 때 만들기까지 이어 되돌리지 않는다(`turnBack`).
     if (m) m.edits += 2;
-    const old = c.pos.cell[0].control;
     if (cmd.kind === 'DropZone') {
       if (m && !m.split) this.lose(m, 'undo');
-      else {
-        if (m) m.split = false;
-        this.shiftBack(c.pos, old, -1);
-      }
+      else if (m) m.split = false;
       const caret = await this.bodyCaret(this.back);
       this.applyResult({ ...r, keepCaret: undefined, caret }, true);
       this.returned = this.caret;
       return;
     }
-    if (cmd.kind === 'SplitOddEven') {
-      if (m) m.split = cmd.on;
-      if (cmd.on) this.shiftBack(c.pos, old + 1, 1);
-      else this.shiftBack(c.pos, old, -1);
-    }
+    if (cmd.kind === 'SplitOddEven' && m) m.split = cmd.on;
     const s = this.hasSelection ? this.selection : null;
     const text = this.selectionText;
     const fresh = await this.backend.docZone(this.docId, page, z.which).catch(() => null);
@@ -1199,7 +1180,13 @@ export class EditorSession {
    */
   private async turnBack(kind: 'undo' | 'redo'): Promise<EditResult | null> {
     this.head = null;
-    const step = () => (kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
+    // 돌아올 머리말의 자리는 돌아온 뒤의 자리다: 밀리기 전 것을 쓴다.
+    const v = this.vanished;
+    const step = async () => {
+      const r = await (kind === 'undo' ? this.backend.docUndo(this.docId) : this.backend.docRedo(this.docId));
+      if (r) this.slide(r);
+      return r;
+    };
     let r = await step();
     this.stale = true;
     if (!r) return null;
@@ -1216,12 +1203,10 @@ export class EditorSession {
       }
       return r;
     }
-    const v = this.vanished;
     if (v?.back === kind && !r.keepCaret && r.caret.zone === v.made.which) {
       if (v.pair) r = (await step()) ?? r;
       this.vanished = null;
       this.made = kind === 'undo' ? { ...v.made, edits: v.made.edits + 1 } : v.made;
-      this.shiftBack(v.made.at, v.made.at.cell[0].control, madeSpots(v.made).length);
     }
     return r;
   }
@@ -1714,14 +1699,16 @@ export class EditorSession {
     this.lastRtt = this.now() - t0;
     this.clearSlot();
     for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
-    const shift = cmds.length === 1 ? shiftOf(cmds[0], r) : null;
-    if (shift) this.renumber(shift);
-    if (!this.disposed) this.onSent?.(cmds, r);
+    const shifts = shiftsOf(cmds, r);
+    for (const s of shifts) this.renumber(s);
+    // 순번을 민 고침이 표에 한 일은 그것뿐이다.
+    if (!this.disposed && shifts.length === 0) this.onSent?.(cmds, r);
     if (this.made) this.made.edits++;
     // 새 고침은 다시 하기를 비운다.
     if (this.vanished?.back === 'redo') this.vanished = null;
     // 쪽 번호는 본문 글을 옮기지 않는다: 보던 곳(커서·선택·스크롤)을 그대로 두고 수정 번호만 반영한다.
-    if (!this.disposed && cmds.every((c) => c.kind === 'SetPageNumber')) {
+    if (cmds.every((c) => c.kind === 'SetPageNumber')) {
+      if (this.disposed) return r;
       this.revision = r.revision;
       this.onRevision(r.revision, r.pageCount, true);
       return r;
@@ -1742,17 +1729,29 @@ export class EditorSession {
     return r;
   }
 
-  /** 쥐고 있는 자리의 컨트롤 순번을 그림 명령에 맞춘다(`follow.ts`). 늦게 들어온 그림은 커서를 옮기지 않기도 한다. */
-  private renumber(shift: Shift): void {
-    const move = (p: TextPos): TextPos => shiftPos(p, shift) ?? p;
-    const c = this.disposed ? null : this.caret;
-    if (c) {
-      const moved = { ...c, pos: move(c.pos), after: shiftAfter(c.pos, c.after, shift) };
-      if (moved.after === undefined) delete moved.after;
-      this.caret = this.returned = moved;
+  /** 머리말 만들기·정리와 되돌리기의 답이 민 순번을 쥐고 있는 모든 자리에 맞춘다. */
+  private slide(r: EditResult | null): void {
+    for (const s of r?.shifts ?? []) {
+      for (const f of this.followers) f.pos = f.pos && shiftPos(f.pos, s);
+      this.renumber(s);
     }
-    const s = this.selection;
-    if (s) this.selection = { ...s, anchor: move(s.anchor), focus: move(s.focus) };
+  }
+
+  /** 쥐고 있는 자리의 컨트롤 순번을 그림이나 쪽 컨트롤에 맞춘다(`follow.ts`). 늦게 들어온 그림은 커서를 옮기지 않기도 한다. */
+  private renumber(shift: ControlShift): void {
+    const move = (p: TextPos): TextPos => shiftPos(p, shift) ?? p;
+    const turn = (c: Caret): Caret => {
+      const [pos, after] = [move(c.pos), shiftAfter(c.pos, c.after, shift)];
+      if (pos === c.pos && after === c.after) return c;
+      const { after: _, ...rest } = c;
+      return { ...rest, pos, ...(after === undefined ? {} : { after }) };
+    };
+    const both = (s: Selection): Selection => ({ ...s, anchor: move(s.anchor), focus: move(s.focus) });
+    this.ghostCaret &&= turn(this.ghostCaret);
+    this.ghostSel &&= both(this.ghostSel);
+    const c = this.disposed ? null : this.caret;
+    if (c && turn(c) !== c) this.caret = this.returned = turn(c);
+    if (this.selection) this.selection = both(this.selection);
     const a = this.anchorSide;
     const after = a ? shiftAfter(a.pos, a.after, shift) : undefined;
     this.anchorSide = a && after !== undefined ? { pos: move(a.pos), after } : null;
