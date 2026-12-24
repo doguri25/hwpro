@@ -222,6 +222,7 @@ impl DocEngine {
         let look = self.history.next_look(at).and_then(|n| n.follow(&self.core, cmd));
         let runs = look.as_ref().map(|_| format::paragraph(&self.core, at).map(|p| p.char_shapes.clone())).transpose()?;
         put(&mut self.core, at, after, text, self.journal.marked())?;
+        look.iter().for_each(|look| self.journal.watch.see(&self.core, look));
         if let Some(Err(e)) = look.map(|look| brush::dress(&mut self.core, &look)) {
             // 임시 글은 들어갔다: 모양만 앞 글자의 것으로 보인다.
             eprintln!("빛글: 조합 글 모양 입히기 실패: {}", e.detail);

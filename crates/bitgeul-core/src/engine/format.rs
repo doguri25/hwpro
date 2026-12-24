@@ -1250,6 +1250,9 @@ pub(crate) fn exec_looks(
         coat.finish(core, end)
     };
     let done = lay(core);
+    if let (Ok(()), Some(p)) = (&done, &pending) {
+        p.settle_lines(core);
+    }
     let layout = pending.map(|p| p.finish(core));
     if let Err(e) = done {
         if let Some(Err(re)) = layout.map(|l| l.put(core)) {

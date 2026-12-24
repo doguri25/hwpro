@@ -5,7 +5,7 @@
 //! 때를 본다. rhwp는 그때 고친 문단의 표시를 지워, 두면 표만 자라고 표가 놓인 줄과 뒤 문단은 옛 자리에 남는다(`engine/host_row.rs`).
 #![cfg(feature = "testkit")]
 
-use bitgeul_core::engine::DocEngine;
+use bitgeul_core::engine::{DocEngine, Rich};
 use bitgeul_core::protocol::{
     Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, LineSpacing, ParaProps, PicRef, Placement, TableRef, TextPos,
 };
@@ -723,5 +723,70 @@ fn a_pressed_table_grows_by_what_was_added() {
         let grown = filled(&e, 2) - text;
         assert!(grown > 1000 && near(highs[1] as i32, 12_412 + grown) && highs[2] == highs[1], "{what}: {highs:?} 자란 글 {grown}");
         assert!(near(drawn_rows(&e)[0], was[0]), "{what}: 고치지 않은 줄 {was:?} -> {:?}", drawn_rows(&e));
+    }
+}
+
+/// 큰 글자와 작은 글자, 가운데 문단이 번갈아 나오는 세 문단을 서식까지 뜬다.
+fn clip() -> Rich {
+    let mut e = open(&edit_fixture(EditFixture::Plain { pages: 1 }));
+    let mut cmds = Vec::new();
+    for p in 0..3 {
+        cmds.push(insert(body(p, 0), "큰 글 작은 글"));
+        cmds.push(chars(body(p, 0), 3, size(2400 + 400 * p)));
+    }
+    cmds.push(paras(body(1, 0), ParaProps { align: Some(Align::Center), line_spacing: Some(LineSpacing::Percent(200)), ..ParaProps::default() }));
+    e.apply(&cmds, 0).expect("뜰 글");
+    e.copy_rich(&body(0, 0), &body(2, 7)).expect("뜨기").expect("뜬 것").0.away()
+}
+
+fn paste(at: TextPos, rich: &Rich) -> EditCmd {
+    EditCmd::PasteRich { at, after: None, clip: 0, rich: Some(rich.clone()) }
+}
+
+/// 서식까지 붙이면 잇단 모양을 한 번에 입힌다. 그때도 표와 표가 놓인 줄과 뒤 문단이 함께 움직이고, 되돌리면 표의 높이와 바이트가, 다시
+/// 하면 붙인 뒤의 배치가 돌아온다. 그림 옆 본문까지 한 요청에 고쳐 구역을 다시 조판해도 같다.
+#[test]
+fn a_paste_with_looks_moves_the_row() {
+    let rich = clip();
+    for x in [false, true] {
+        let o = table_doc(x, |_| {});
+        let steps = [
+            vec![paste(at(2, 0, 2), &rich)],
+            // 붙인 바로 뒤에 치는 글에는 붙이는 자리의 모양을 입힌다.
+            vec![insert(at(2, 2, 7), &"이어 친 글 ".repeat(8))],
+            vec![paste(at(3, 0, 1), &rich), insert(body(2, 0), "본문")],
+            vec![chars(at(2, 0, 0), 3, size(4000)), paste(at(3, 0, 0), &rich)],
+        ];
+        let high = there_and_back(&o, &[], &steps, &format!("hwpx={x} 서식까지 붙이기"));
+        assert!(high[0] < high[1] && high[1] < high[2] && high[3] < high[4], "hwpx={x}: 표가 자란다 {high:?}");
+    }
+}
+
+/// 넉넉한 표에 서식까지 붙여도 표는 글이 자란 만큼 자라고, 붙인 바로 뒤에 조합하는 글에도 따라간다.
+#[test]
+fn a_roomy_table_grows_with_a_paste() {
+    let rich = clip();
+    for x in [false, true] {
+        let o = roomy_doc(x, "");
+        let mut e = open(&o);
+        let was = layout(&e);
+        let want = |e: &DocEngine| 6206 + filled(e, 2).max(6206);
+        e.apply(&[paste(at(2, 0, 2), &rich)], 0).expect("붙이기");
+        let pasted = layout(&e);
+        assert!(near(pasted.0 as i32, want(&e)), "hwpx={x}: 표 {}, 바른 값 {}", pasted.0, want(&e));
+        sits(&pasted, &was, &e, &format!("hwpx={x} 붙이기"));
+        for text in ["긴", &"긴 글 ".repeat(40)] {
+            e.compose(&at(2, 2, 7), text).expect("조합");
+            assert!(near(layout(&e).0 as i32, want(&e)), "hwpx={x} 조합 {}자: 표 {}, 바른 값 {}", text.len(), layout(&e).0, want(&e));
+            sits(&layout(&e), &was, &e, &format!("hwpx={x} 조합"));
+        }
+        e.compose(&at(2, 2, 7), "").expect("조합 버리기");
+        assert_eq!(layout(&e), pasted, "hwpx={x}: 조합을 버린 배치");
+        assert_eq!(layout(&open(&save(&mut e))).0, pasted.0, "hwpx={x}: 저장본의 표");
+        e.undo(0).expect("되돌리기").expect("기록");
+        assert_eq!(layout(&e), was, "hwpx={x}: 되돌린 배치");
+        assert!(save(&mut e) == o, "hwpx={x}: 되돌린 저장본");
+        e.redo(0).expect("다시 하기").expect("기록");
+        assert_eq!(layout(&e), pasted, "hwpx={x}: 다시 한 배치");
     }
 }

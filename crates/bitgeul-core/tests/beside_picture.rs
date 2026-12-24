@@ -3,7 +3,7 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CharProps, EditCmd, ParaProps, PicRef, Placement, TextPos};
+use bitgeul_core::protocol::{Align, CharProps, EditCmd, ParaProps, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, png_bytes, slot_fixture, EditFixture, SlotKind};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
@@ -385,4 +385,42 @@ fn a_paragraph_without_lines_stays_so() {
             assert_eq!(segs(&e), now, "{what}: 다시 한 줄");
         }
     }
+}
+
+/// 그림 옆에 서식까지 붙여도 줄은 그림을 비켜 간다. 붙인 바로 뒤에 치거나 조합하는 글도 같고, 되돌리면 받은 줄과 받은 바이트다.
+#[test]
+fn a_paste_with_looks_goes_around_the_picture() {
+    let mut from = open(&edit_fixture(EditFixture::Plain { pages: 1 }));
+    let big = CharProps { size: Some(1600), ..CharProps::default() };
+    let centered = ParaProps { align: Some(Align::Center), ..ParaProps::default() };
+    let look = |p| EditCmd::FormatChars { start: at(p, 0), end: at(p, 5), props: big.clone() };
+    let cmds = [typed(0, 0, LONG), typed(1, 0, &LONG.repeat(4)), typed(2, 0, LONG), look(0), look(1), look(2)];
+    from.apply(&cmds, 0).expect("뜰 글");
+    from.apply(&[EditCmd::FormatParas { start: at(1, 0), end: at(1, 0), props: centered }], 0).expect("뜰 글");
+    let rich = from.copy_rich(&at(0, 1), &at(2, 9)).expect("뜨기").expect("뜬 것").0.away();
+    let mut wrong = Vec::new();
+    for (hwpx, host) in DOCS {
+        for (para, offset) in [(host + 1, 20), (host + 1, 6), (host + 2, 0)] {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} 문단 {para} 자리 {offset}");
+            let o = beside(hwpx, host);
+            let mut e = open(&o);
+            e.apply(&[EditCmd::PasteRich { at: at(para, offset), after: None, clip: 0, rich: Some(rich.clone()) }], 0).expect("붙이기");
+            let now = lines(&e);
+            let kept = segs(&e);
+            if !goes_around(&e) {
+                wrong.push(format!("{what} 붙이기: {now:?}"));
+                continue;
+            }
+            for text in ["ㅎ", "한", ""] {
+                e.compose(&at(para + 2, 9), text).expect("조합");
+                assert!(goes_around(&e), "{what} 조합 {text}: {:?}", lines(&e));
+            }
+            assert_eq!(segs(&e), kept, "{what}: 조합을 버린 줄");
+            there_and_back(&mut e, &o, &what);
+            e.apply(&[typed(para + 2, 9, &LONG.repeat(3))], 10_000).expect("이어 치기");
+            assert!(goes_around(&e), "{what} 이어 치기: {:?}", lines(&e));
+            assert_eq!(segs(&again(&mut e, &what)), segs(&e), "{what}: 이어 친 저장본의 줄");
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }

@@ -42,6 +42,7 @@ fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::SplitParagraph { at }
         | EditCmd::PageBreak { at, .. }
         | EditCmd::InsertPicture { at, .. }
+        | EditCmd::PasteRich { at, .. }
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. } => body(at, at),
         EditCmd::JoinWithPrevious { at } => body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para)),
@@ -375,7 +376,11 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
             Side::Beside => Some(fresh(after.para(k))),
             Side::Clear => {
                 let wide = after.wide(k)?;
-                (p.layout_float_band || carved(p, &wide)).then(|| fresh(&wide))
+                if p.layout_float_band || carved(p, &wide) {
+                    return Some(fresh(&wide));
+                }
+                // 넣을 때는 옆이었다가 아래로 밀려난 문단에는 rhwp가 잰 줄이라는 표지만 남아 있다.
+                (!made && p.line_segs.iter().any(|l| l.tag & MADE != 0)).then(|| fresh(p))
             }
             Side::Unknown => None,
         };
