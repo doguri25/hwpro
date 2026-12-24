@@ -16,6 +16,7 @@ pub mod note_num;
 pub mod page_def;
 pub mod records;
 pub mod shape_use;
+pub(crate) mod slot_bit;
 #[doc(hidden)]
 pub mod tree;
 mod unit_check;

@@ -882,6 +882,92 @@ fn editing_beside_a_slot_keeps_the_look_of_the_guide() {
     });
 }
 
+/// 받은 파일 `o`에서 첫 틀의 필드를 `f`로 바꾼 파일들. hwp는 끝 표지의 예비 값이 0이 아닌 것도.
+fn refielded(o: &[u8], p: &TextPos, f: impl Fn(&mut Field)) -> Vec<Vec<u8>> {
+    let kinds: &[Kind] = if o.starts_with(b"PK") { &[Kind::Hwpx] } else { &[Kind::Hwp, Kind::Marked] };
+    let with = |kind: &Kind| {
+        let mut e = open(o);
+        let first = para_mut(e.core_mut_for_test(), p).controls.iter_mut().find_map(|c| match c {
+            Control::Field(f) if f.field_type == FieldType::ClickHere => Some(f),
+            _ => None,
+        });
+        f(first.expect("누름틀"));
+        export(e.core_mut_for_test(), *kind)
+    };
+    kinds.iter().map(with).collect()
+}
+
+/// 첫 틀의 (안내문, "고쳤음" 비트).
+fn first_slot(o: &[u8], p: &TextPos) -> (String, bool) {
+    let e = open(o);
+    let p = para(e.core_for_test(), p);
+    let control = p.controls.iter().position(|c| matches!(c, Control::Field(f) if f.field_type == FieldType::ClickHere)).expect("누름틀");
+    let f = field(p, control);
+    (f.guide_residue.as_ref().map(|g| g.text.clone()).unwrap_or_default(), f.is_dirty())
+}
+
+/// 받을 때 값이 들어 있던 틀을 비우면 저장본은 한/글의 미기입 꼴이다: 안내문이 글로 있고 "고쳤음" 비트가 0이다. 받은 비트가 0이든 1이든.
+#[test]
+fn an_emptied_value_leaves_the_guide_in_the_file() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let given = filled(o, p, form);
+        let edited = refielded(&given, p, |f| f.properties |= 1 << 15);
+        for (o, bit) in std::iter::once((given, false)).chain(edited.into_iter().map(|o| (o, true))) {
+            assert_eq!(first_slot(&o, p), (String::new(), bit), "받은 파일");
+            let mut e = open(&o);
+            e.apply(&[delete(p, s, s + 6)], 0).expect("비우기");
+            let model = format!("{:?}", para(e.core_for_test(), p).controls);
+            let saved = save(&mut e);
+            assert_eq!(first_slot(&saved, p), (form.1[0].to_string(), false), "저장본");
+            assert_eq!(format!("{:?}", para(e.core_for_test(), p).controls), model, "저장은 모형을 바꾸지 않는다");
+            there_and_back(&mut e, &o, p, &want(""));
+            if bit {
+                // 비웠다가 다시 치고 또 비워도 같다.
+                let mut e = open(&o);
+                for (i, cmd) in [delete(p, s, s + 6), insert(p, s, "김"), delete(p, s, s + 1)].into_iter().enumerate() {
+                    e.apply(&[cmd], i as u64 * 5_000).expect("비우고 치기");
+                }
+                assert_eq!(first_slot(&save(&mut e), p), (form.1[0].to_string(), false), "두 번 비운 저장본");
+                there_and_back(&mut e, &o, p, &want(""));
+            } else {
+                // 비운 저장본을 새로 받은 양식으로 삼아 채운다.
+                let mut e = open(&saved);
+                e.apply(&[insert(p, s, "홍")], 0).expect("다시 채우기");
+                there_and_back(&mut e, &saved, p, &want("홍"));
+                // 일부만 지우면 비트도 안내문도 그대로다.
+                let mut e = open(&o);
+                e.apply(&[delete(p, s, s + 3)], 0).expect("조금 지우기");
+                assert_eq!(first_slot(&save(&mut e), p), (String::new(), false), "값이 남은 저장본");
+            }
+        }
+    });
+}
+
+/// 받을 때부터 안내문 글 없이 비어 있던 틀은 둘레를 고쳐도, 채웠다 비워도 받은 꼴 그대로다.
+#[test]
+fn a_slot_received_bare_stays_bare() {
+    for (i, bit) in [0, 1 << 15].into_iter().enumerate() {
+        share(i, 2, |o, p, form| {
+            let (s, want) = first(form);
+            for o in refielded(o, p, |f| (f.guide_residue, f.properties) = (None, f.properties | bit)) {
+                let bare = (String::new(), bit != 0);
+                assert_eq!(first_slot(&o, p), bare, "받은 파일");
+                let mut e = open(&o);
+                e.apply(&[insert(p, s, "홍")], 0).expect("채우기");
+                e.apply(&[delete(p, s, s + 1)], 5_000).expect("비우기");
+                assert_eq!(first_slot(&save(&mut e), p), bare, "비운 저장본");
+                there_and_back(&mut e, &o, p, &want(""));
+                if s > 0 {
+                    let mut e = open(&o);
+                    e.apply(&[insert(p, 0, "가")], 0).expect("앞글 고치기");
+                    assert_eq!(first_slot(&save(&mut e), p), bare, "앞글만 고친 저장본");
+                }
+            }
+        });
+    }
+}
+
 /// 누름틀만 있는 문단(글자가 없다)의 글자 모양을 바꾸면 바꾼 모양으로 저장된다. 안내문은 받은 모양 그대로다.
 #[test]
 fn formatting_a_paragraph_of_empty_slots_is_kept() {

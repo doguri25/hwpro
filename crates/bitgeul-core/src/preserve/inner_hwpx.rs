@@ -39,6 +39,7 @@ use std::ops::Range;
 use super::hwpx::{attr_spans, local, norm_tokens, scan_tags, tok_eq, TagKind, Tok};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::page_def;
+use super::slot_bit;
 use super::tree::{hwpx_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{LayoutPolicy, PreserveError, PreserveOptions};
 use crate::engine::journal::ListKey;
@@ -141,7 +142,11 @@ impl Merger<'_> {
                 None if full_eq(bc, self.b, rc, self.r) => {
                     Out { text: self.span(oc, self.o)?.to_string(), grew: false }
                 }
-                None => Out { text: self.other_ctrl(oc, bc, rc)?, grew: false },
+                None => {
+                    // 비운 누름틀(`slot_bit`)이거나 규칙 6·8.
+                    let slot = slot_bit::hwpx(self.span(oc, self.o)?, self.span(bc, self.b)?, self.span(rc, self.r)?, self.r, r, t);
+                    Out { text: slot.map_or_else(|| self.other_ctrl(oc, bc, rc), Ok)?, grew: false }
+                }
             };
             grew |= out.grew;
             kids.push(out.text);

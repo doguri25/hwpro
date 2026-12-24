@@ -16,6 +16,7 @@ use super::error::EngineError;
 use super::journal::EditJournal;
 use super::seam::Seam;
 use super::{look, para_at, swap, zone_edit};
+use crate::preserve::slot_bit;
 use crate::protocol::{CellStep, EditCmd, TextPos};
 
 /// 표지 하나가 문단 글줄에서 차지하는 칸.
@@ -239,26 +240,32 @@ pub(crate) fn keeping(
 /// rhwp는 열 때 안내문을 글에서 빼고 "안내문의 모양"과 "그 뒤의 모양" 두 구간을 한 자리에 겹쳐 두었다가, 저장할 때 앞 구간으로 안내문을
 /// 되살린다. 그런데 그 문단 어디든 글을 넣거나 지우면 표지 사이의 구간들이 밀리고 겹친 것은 뒤의 것만 남는다. 되돌려도 돌아오지 않는다.
 #[derive(Default)]
-pub(crate) struct ReceivedLooks(Vec<(TextPos, Content, Vec<CharShapeRef>)>);
+pub(crate) struct ReceivedLooks {
+    runs: Vec<(TextPos, Content, Vec<CharShapeRef>)>,
+    /// 받을 때부터 안내문 글 없이 비어 있던 틀들의 (번호, 명령). 이런 틀은 저장할 때도 받은 꼴 그대로 둔다.
+    bare: Vec<(u32, String)>,
+}
 
 impl ReceivedLooks {
     pub(crate) fn of(core: &DocumentCore) -> ReceivedLooks {
-        let mut all = Vec::new();
+        let mut all = ReceivedLooks::default();
         for (s, section) in core.document().sections.iter().enumerate() {
             each_para(&section.paragraphs, s, &mut |at, p| {
-                if guided(p) {
-                    all.push((at.clone(), Content::of(p), p.char_shapes.clone()));
+                if slots(p).next().is_some() {
+                    all.runs.push((at.clone(), Content::of(p), p.char_shapes.clone()));
                 }
+                let bare = slots(p).filter(|(r, f)| is_empty(r) && guide(f).is_none());
+                all.bare.extend(bare.map(|(_, f)| (f.field_id, f.command.clone())));
             });
         }
-        ReceivedLooks(all)
+        all
     }
 
     /// 받은 문단과 내용이 같은 문단의 구간들. 같은 내용의 문단이 여럿이면 제자리의 것을 먼저 본다(앞에 문단이 늘면 자리는 밀린다).
     fn runs(&self, at: &TextPos, p: &Paragraph) -> Option<&Vec<CharShapeRef>> {
         let now = Content::of(p);
         let same = |x: &&(TextPos, Content, Vec<CharShapeRef>)| x.1 == now && only_shifted(&x.2, &p.char_shapes);
-        self.0.iter().filter(same).min_by_key(|x| x.0 != *at).map(|x| &x.2)
+        self.runs.iter().filter(same).min_by_key(|x| x.0 != *at).map(|x| &x.2)
     }
 }
 
@@ -304,6 +311,9 @@ fn guided(p: &Paragraph) -> bool {
 
 /// 내보내는 동안 누름틀 문단에 받은 글자 모양 구간을 되돌려 두는 보호자. 놓을 때 모형을 되돌린다(실패·패닉에도).
 ///
+/// 받을 때 값이 들어 있었는데 지금은 빈 틀은 한/글의 미기입 꼴로 내보낸다: 안내문을 글로 담고 "고쳤음" 비트(15)를 내린다. 화면은 그런
+/// 틀에도 안내문을 그리므로 그러지 않으면 저장본이 화면과 다르다. 비트를 내린 필드는 병합이 따로 살핀다(`preserve/slot_bit.rs`).
+///
 /// 되돌리거나 비워서 받은 내용이 된 문단은 받은 구간 그대로, 아직 고친 채인 문단은 채우지 않은 안내문의 모양만 되살린다. 편집마다
 /// 고치지 않고 모든 저장이 지나는 여기서 한 번 고친다. 고칠 것이 없으면 `document_mut`을 부르지 않는다(`save::TagsHidden`과 같은 까닭).
 /// 받은 바이트로 나가는 구역은 두고 본다.
@@ -311,13 +321,21 @@ pub(crate) struct GuideLooks<'a> {
     core: &'a mut DocumentCore,
     /// 고친 문단과 그 전의 구간들.
     saved: Vec<(TextPos, Vec<CharShapeRef>)>,
+    /// 안내문을 담은 빈 틀(컨트롤 순번)과 그 전의 속성과 안내문.
+    emptied: Vec<(TextPos, usize, u32, Option<GuideResidue>)>,
 }
 
 impl<'a> GuideLooks<'a> {
     pub(crate) fn new(core: &'a mut DocumentCore, received: &ReceivedLooks) -> GuideLooks<'a> {
-        let fixes = fixes(core, received);
-        let mut guard = GuideLooks { core, saved: Vec::new() };
-        for (at, runs) in fixes {
+        let mut guard = GuideLooks { core, saved: Vec::new(), emptied: Vec::new() };
+        for (at, slot, guide) in emptied(guard.core, received) {
+            if let Ok(Some(Control::Field(f))) = look::paragraph_mut(guard.core, &at).map(|p| p.controls.get_mut(slot)) {
+                let was = (f.properties, f.guide_residue.replace(guide));
+                f.properties &= !DIRTY;
+                guard.emptied.push((at, slot, was.0, was.1));
+            }
+        }
+        for (at, runs) in fixes(guard.core, received) {
             if let Ok(p) = look::paragraph_mut(guard.core, &at) {
                 let old = std::mem::replace(&mut p.char_shapes, runs);
                 guard.saved.push((at, old));
@@ -327,17 +345,51 @@ impl<'a> GuideLooks<'a> {
     }
 }
 
+/// 필드 속성에서 "고쳤음" 비트.
+const DIRTY: u32 = 1 << 15;
+
+/// 받을 때 값이 들어 있었는데 지금은 빈 틀마다 저장본에 담을 안내문. 안내문의 모양은 그 틀에 지금 치면 갖게 될 모양이다.
+///
+/// 비운 틀에 다시 쳤다가 또 비웠으면 글 없는 안내문이 남아 있다([`filling`]). 그것도 본다. 명령에서 안내문을 틀림없이 읽지 못하거나 자리를
+/// 세지 못하면 두고 본다: 병합이 받지 않을 꼴을 만들지 않는다.
+fn emptied(core: &DocumentCore, received: &ReceivedLooks) -> Vec<(TextPos, usize, GuideResidue)> {
+    let mut out = Vec::new();
+    for (s, section) in core.document().sections.iter().enumerate().filter(|(_, s)| s.raw_stream.is_none()) {
+        each_para(&section.paragraphs, s, &mut |at, p| {
+            for (r, f) in slots(p).filter(|(r, f)| is_empty(r) && r.inner_slot_count == 0 && guide(f).is_none()) {
+                let known = || {
+                    let text = slot_bit::guide_of(&f.command)?;
+                    let same = f.raw_parameters_xml.as_deref().is_none_or(|x| {
+                        slot_bit::hwpx_command(x).and_then(|c| slot_bit::guide_of(&c)).as_ref() == Some(&text)
+                    });
+                    let u = guide_start(p, r).filter(|_| same)?;
+                    let run = p.char_shapes.iter().rev().find(|c| c.start_pos <= u)?;
+                    Some(GuideResidue { text, char_shape_id: run.char_shape_id })
+                };
+                if received.bare.iter().any(|(id, command)| *id == f.field_id && *command == f.command) {
+                    continue;
+                }
+                if let Some(guide) = known() {
+                    out.push((at.clone(), r.control_idx, guide));
+                }
+            }
+        });
+    }
+    out
+}
+
 /// 구간을 고칠 문단들과 고친 구간들.
 fn fixes(core: &DocumentCore, received: &ReceivedLooks) -> Vec<(TextPos, Vec<CharShapeRef>)> {
     let key = |runs: &[CharShapeRef]| runs.iter().map(|c| (c.start_pos, c.char_shape_id)).collect::<Vec<_>>();
     let mut out = Vec::new();
     for (s, section) in core.document().sections.iter().enumerate().filter(|(_, s)| s.raw_stream.is_none()) {
         each_para(&section.paragraphs, s, &mut |at, p| {
-            if !guided(p) {
+            if slots(p).next().is_none() {
                 return;
             }
-            let runs = received.runs(at, p).cloned().unwrap_or_else(|| mended(p));
-            if key(&runs) != key(&p.char_shapes) {
+            // 안내문이 없는 틀은 받은 구간만 되살린다.
+            let runs = received.runs(at, p).cloned().or_else(|| guided(p).then(|| mended(p)));
+            if let Some(runs) = runs.filter(|runs| key(runs) != key(&p.char_shapes)) {
                 out.push((at.clone(), runs));
             }
         });
@@ -364,6 +416,11 @@ impl Drop for GuideLooks<'_> {
         for (at, old) in self.saved.drain(..) {
             if let Ok(p) = look::paragraph_mut(self.core, &at) {
                 p.char_shapes = old;
+            }
+        }
+        for (at, slot, properties, guide) in self.emptied.drain(..) {
+            if let Ok(Some(Control::Field(f))) = look::paragraph_mut(self.core, &at).map(|p| p.controls.get_mut(slot)) {
+                (f.properties, f.guide_residue) = (properties, guide);
             }
         }
     }
