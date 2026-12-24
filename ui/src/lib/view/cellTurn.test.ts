@@ -222,6 +222,59 @@ test('칸을 고른 채 되돌리고 곧바로 붙이면 다른 곳에 넣지 �
     }
 });
 
+describe('표를 고친 답은 왔고 새 목록은 아직일 때', () => {
+  /** (1,0)~(1,1)을 합치고 목록만 붙든 뒤 `keys`를 누른다. `ms` 뒤에 목록을 놓아준다. */
+  const merged = async (ms: number, keys: ((s: TestApp) => void)[]) => {
+    const s = await setup({ edit: 0, ask: 0 });
+    drag([1, 0], [1, 1])(s);
+    await s.calm(8);
+    const real = s.fake.tables.bind(s.fake);
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    s.fake.tables = async (...a) => (await gate, real(...a));
+    letter('m', 'KeyM')(s);
+    for (let i = 0; i < 400 && s.texts()[1].length === 3; i++) await sleep(5);
+    await s.flush(30);
+    for (const f of keys) f(s);
+    await s.flush(ms);
+    const said = s.notice();
+    open();
+    await s.calm(12);
+    return { s, said };
+  };
+  const right = press('ArrowRight');
+
+  test('화살표와 Tab, Esc는 새 목록이 온 뒤 새 짜임으로 듣는다', async () => {
+    const cases: [string, ((s: TestApp) => void)[]][] = [
+      ['오른쪽 칸을 지운다', [right, press('Delete')]],
+      ['오른쪽 칸에 친다', [press('Tab'), chars('가')]],
+      ['푼 칸에 친다', [press('Escape'), chars('가')]],
+    ];
+    for (const [what, keys] of cases) {
+      const want = await merged(0, []);
+      for (const f of keys) {
+        f(want.s);
+        await want.s.calm(8);
+      }
+      const seen = look(want.s, os);
+      await want.s.close();
+      document.body.innerHTML = '';
+      const now = await merged(60, keys);
+      expect(look(now.s, os), what).toEqual(seen);
+      await now.s.close();
+      document.body.innerHTML = '';
+    }
+  });
+
+  test('끝내 오지 않으면 옛 짜임으로 옮기지 않고 알린다', async () => {
+    const { s, said } = await merged(2_300, [right]);
+    expect(said).toBe(TABLE_TEXT.late);
+    press('Delete')(s);
+    await s.calm(12);
+    expect(s.texts()[1]).toEqual(['', 'F']);
+  });
+});
+
 test('미뤄 둔 S는 부른 문서의 입력 막대를 연다: 그사이 간 문서의 막대와 초점은 그대로다', async () => {
   const input = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
   const run = async (edit: number, ask: number, wait: boolean) => {

@@ -21,6 +21,9 @@ export type TableIntent =
   | { kind: 'openDeleteList' }
   | { kind: 'releaseAndType' };
 
+/** 칸을 고른 채 누르면 가진 목록의 칸 짜임으로 무엇을 할지 정하는 글쇠. */
+export const BY_LIST: ReadonlySet<TableIntent['kind'] | undefined> = new Set(['moveSel', 'extendSel', 'nextCell', 'prevCell', 'clearSel', 'split'] as const);
+
 export type TableKeyState = {
   /** 커서가 표 칸 안. */
   inCell: boolean;

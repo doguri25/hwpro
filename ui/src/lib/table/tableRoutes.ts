@@ -8,7 +8,7 @@ import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, Tabl
 import { cellAt, joinGrid, rowHeights, type Grid } from './grid';
 import type { LineCmd, Listed } from './lineDrag';
 import { parseTableCmdParts, rowSay, toEdit, type TableCmd, type TableGroup } from './tableCmds';
-import type { TableIntent } from './tableKeys';
+import { BY_LIST, type TableIntent } from './tableKeys';
 import { covered, sameTableRef, type Known, type TableSession } from './tableSession.svelte';
 import { announceText, TABLE_TEXT, tableErrorText } from './tableText';
 
@@ -317,6 +317,12 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
     // 앞서 누른 Esc 따위로 나가는 중일 수 있다: 받지 않으면 쪽 나누기로 가서 제 차례의 커서로 정해진다.
     if (it.kind === 'insertRowBelow' && !ed.quiet) return false;
     host.say(ZONE_TEXT.tableShape);
+    return done();
+  }
+  // 편집면이 새 목록을 기다렸는데도 오지 않았다(`listenLater`): 옛 짜임으로 칸을 옮기지 않는다. Esc는 고르기만 푼다.
+  if (tables.selection && tables.stale && BY_LIST.has(it.kind)) {
+    if (it.kind === 'clearSel') tables.clear();
+    else host.say(TABLE_TEXT.late);
     return done();
   }
   switch (it.kind) {

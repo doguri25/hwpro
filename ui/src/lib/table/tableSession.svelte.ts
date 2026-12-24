@@ -256,6 +256,11 @@ export class TableSession {
     return this.outdated || this.revision < rev;
   }
 
+  /** 가진 목록이 옛것이라 새 목록을 기다리는 중이다(표의 줄과 칸이 바뀌었거나 순번이 어떻게 됐는지 모른다). */
+  get stale(): boolean {
+    return this.outdated;
+  }
+
   private when(test: () => boolean, rev: number, maxMs = KNOWN_WAIT_MS): Promise<boolean> {
     const known = () => !this.outdated && test();
     if (known()) return Promise.resolve(true);

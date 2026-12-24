@@ -13,7 +13,7 @@
   import { copyInFlight, fromBoard, LateCopy, noteCopy, sawClipboard } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
   import type { Point, TableSession } from '../table/tableSession.svelte';
-  import { tableIntent, type TableIntent } from '../table/tableKeys';
+  import { BY_LIST, tableIntent, type TableIntent } from '../table/tableKeys';
   import { untrack } from 'svelte';
 
   let {
@@ -185,7 +185,8 @@
   let awaited: { to: PointerIntent } | null = null;
   /**
    * 앞선 일(칸 붙이기, 표 명령, 종이 누르기)이 끝나야 무엇을 할지 아는 글쇠다: 칸이 골라져 있으면 칸을 지우고, 아니면 글자를 지운다
-   * 따위. 그런 글쇠면 막아 두고 제 차례에 처음부터 다시 듣는다(true). 입력기가 쓰는 글쇠는 미루지 않는다(조합이 끊긴다).
+   * 따위. 고른 표의 새 목록이 아직이면 가진 목록으로 칸을 옮기는 글쇠도 그렇다. 그런 글쇠면 막아 두고 제 차례에 처음부터 다시
+   * 듣는다(true). 입력기가 쓰는 글쇠는 미루지 않는다(조합이 끊긴다).
    */
   function listenLater(e: KeyboardEvent): boolean {
     const ts = tables;
@@ -194,12 +195,15 @@
     const list = plain === 'openInsertList' || plain === 'openDeleteList';
     const unsure = ts.coming
       ? !list && (plain !== undefined || (picked !== undefined && picked !== 'releaseAndType') || farKey(e) !== null)
-      : (!editor.quiet && (plain === 'selectCell' || plain === 'insertRowBelow')) || (picked === 'clearSel' && editor.landing);
+      : (!editor.quiet && (plain === 'selectCell' || plain === 'insertRowBelow')) ||
+        (picked === 'clearSel' && editor.landing) ||
+        (ts.selection !== null && ts.stale && BY_LIST.has(picked));
     if (!unsure) return false;
     e.preventDefault();
     e.stopPropagation();
     const had = ts.selection !== null;
     const n = ts.moment();
+    // 끝내 오지 않으면 무엇을 할지는 글쇠마다 정한다: 옛 목록이 필요한 것은 하지 않고 알린다(`tableKey`, `runTable`).
     const table = () => {
       const sel = ts.seen(n);
       return sel ? ts.whenTable(sel.table, editor.revision) : Promise.resolve();
