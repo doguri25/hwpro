@@ -21,7 +21,7 @@ import { RICH_TEXT, richNotice } from './richText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
 import { UNDO_TEXT } from './undoText';
-import { BOX_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
+import { BOX_TEXT, ENDNOTE_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -88,7 +88,10 @@ function sameList(a: TextPos, b: TextPos): boolean {
 /** 같은 머리말(꼬리말) 안의 두 자리인가. 그 안의 표 칸도 같은 머리말이다. */
 const sameMargin = (a: TextPos, b: TextPos): boolean => a.section === b.section && a.para === b.para && a.cell[0]?.control === b.cell[0]?.control;
 
-/** 각주 안의 자리에서 그 번호가 달린 문단(본문이나 칸)의 처음. 각주 걸음은 맨 끝에 있다. */
+/** 어디에 달린 글(각주·미주·글상자) 안의 커서인가. */
+const attached = (c: Caret | null): c is Caret => c?.zone === 'footnote' || c?.zone === 'endnote' || c?.zone === 'textBox';
+
+/** 각주·미주 안의 자리에서 그 번호가 달린 문단(본문이나 칸)의 처음. 각주 걸음은 맨 끝에 있다. */
 const noteHost = (p: TextPos): TextPos => ({ ...p, offset: 0, cell: p.cell.slice(0, -1) });
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
@@ -616,6 +619,10 @@ export class EditorSession {
       this.onNote?.(ZONE_TEXT.notYet(this.draft.which));
       return i.done(null);
     }
+    if (this.zoneKind === 'endnote') {
+      this.onNote?.(ENDNOTE_TEXT.shape);
+      return i.done(null);
+    }
     const held = this.selection;
     let range: { from: TextPos; to: TextPos };
     let keep: Selection | null = null;
@@ -908,7 +915,7 @@ export class EditorSession {
    */
   private caretFrom(pos: TextPos, at: CaretAt | null, zone: CaretZone | undefined = at?.zone, after?: number): Caret {
     const had = this.caret;
-    const near = !!had && (sameList(had.pos, pos) || (had.zone !== undefined && had.zone !== 'footnote' && sameMargin(had.pos, pos)));
+    const near = !!had && (sameList(had.pos, pos) || (had.zone !== undefined && had.zone !== 'footnote' && had.zone !== 'endnote' && sameMargin(had.pos, pos)));
     if (!at && !zone && near) zone = had.zone;
     const rect = at?.zone ? { page: at.page, x: at.x, y: at.y, height: at.height } : at;
     return { pos, rect, ...(zone ? { zone } : {}), ...(after === undefined ? {} : { after }) };
@@ -926,7 +933,7 @@ export class EditorSession {
     return { pos: m.pos, rect: m.rect };
   }
 
-  /** 본문 자리 `pos`에 커서를 놓는다(머리말·각주·글상자에서 나오기). */
+  /** 본문 자리 `pos`에 커서를 놓는다(머리말·각주·미주·글상자에서 나오기). */
   private async toBody(pos: TextPos | null = this.back): Promise<void> {
     const c = await this.bodyCaret(pos);
     if (this.disposed) return;
@@ -954,7 +961,7 @@ export class EditorSession {
     const c = this.caret;
     if (this.disposed || !c) return;
     const which = c.zone;
-    if (which === 'footnote' || which === 'textBox') return this.syncAttached(c, stale);
+    if (which === 'footnote' || which === 'endnote' || which === 'textBox') return this.syncAttached(c, stale);
     this.note = null;
     this.noteShut = null;
     if (which === undefined) {
@@ -972,12 +979,12 @@ export class EditorSession {
     if (this.made?.both) this.made.split = !!z.oddEven;
   }
 
-  /** 각주나 글상자에 막 들어섰으면 나올 자리를 묻는다: 그것이 달린 문단(본문이나 칸)에서 거기까지 고르면 핵심부가 달린 자리에서 자른다. */
+  /** 각주나 미주, 글상자에 막 들어섰으면 나올 자리를 묻는다: 그것이 달린 문단(본문이나 칸)에서 거기까지 고르면 핵심부가 달린 자리에서 자른다. */
   private async syncAttached(c: Caret, stale: boolean): Promise<void> {
     this.zoneInfo = null;
     if (!stale && this.note && sameList(this.note, c.pos)) return;
     // 글상자는 늘 본문에 달렸다. 그 안 표의 칸에서도 본문으로 나온다.
-    const host = c.zone === 'footnote' ? noteHost(c.pos) : { ...c.pos, offset: 0, cell: [] };
+    const host = c.zone === 'textBox' ? { ...c.pos, offset: 0, cell: [] } : noteHost(c.pos);
     const s = await this.backend.docSelect(this.docId, host, c.pos).catch(() => null);
     if (this.disposed || this.caret !== c) return;
     this.note = c.pos;
@@ -1286,12 +1293,12 @@ export class EditorSession {
   }
 
   /**
-   * 각주나 글상자에서 끌기: 그 안에 머문다. 밖으로 끌면 그쪽 끝까지 고른다. 본문에서 시작해 그 위로 끌었으면 고른 것을 그대로 둔다
+   * 각주나 미주, 글상자에서 끌기: 그 안에 머문다. 밖으로 끌면 그쪽 끝까지 고른다. 본문에서 시작해 그 위로 끌었으면 고른 것을 그대로 둔다
    * (`hit`은 끈 자리의 글).
    */
   private async extendAttached(i: Extract<Intent, { kind: 'place' | 'extendTo' }>, hit: Caret | null): Promise<void> {
     const c = this.caret;
-    if (c?.zone !== 'footnote' && c?.zone !== 'textBox') return;
+    if (!attached(c)) return;
     let to = hit && sameList(hit.pos, c.pos) ? hit : null;
     if (!to) {
       const r = c.rect;
@@ -1591,9 +1598,15 @@ export class EditorSession {
         if (z && (extend || same)) return this.placeInZone(z, i, extend);
         const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
         if (this.disposed) return;
-        if (extend && (hit?.zone || this.caret?.zone === 'footnote' || this.caret?.zone === 'textBox')) return this.extendAttached(i, hit);
-        // 머리말에 있다가 글이 없는 곳을 눌렀다: 들어오기 전 본문 자리로 나온다.
-        if (!hit) return this.draft ? this.leaveDraft() : z ? this.toBody() : undefined;
+        if (extend && (hit?.zone || hit?.shut || attached(this.caret))) return this.extendAttached(i, hit);
+        if (hit?.shut) {
+          // 고칠 수 없는 미주다. 서 있던 문단을 다시 누른 것이면 되풀이하지 않는다.
+          const had = this.caret?.pos;
+          const again = !!hit.zone && !!had && sameList(had, hit.pos) && had.cell.at(-1)?.para === hit.pos.cell.at(-1)?.para;
+          if (!again) this.onNote?.(ENDNOTE_TEXT.shut[hit.shut]);
+        }
+        // 머리말에 있다가 글이 없는 곳이나 들어갈 수 없는 미주를 눌렀다: 들어오기 전 본문 자리로 나온다.
+        if (!hit || (hit.shut && !hit.zone)) return this.draft ? this.leaveDraft() : z ? this.toBody() : undefined;
         this.draft = null;
         this.preferredX = null;
         if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit);
@@ -1616,7 +1629,7 @@ export class EditorSession {
     const why = z ? null : await this.whyNot(at);
     if (this.disposed) return false;
     if (z || why) {
-      this.onNote?.(z === 'footnote' ? NOTE_TEXT.inNote : z === 'textBox' ? BOX_TEXT.note : z ? NOTE_TEXT.inMargin : NOTE_TEXT.cannotMake[why!]);
+      this.onNote?.(z === 'footnote' ? NOTE_TEXT.inNote : z === 'endnote' ? ENDNOTE_TEXT.note : z === 'textBox' ? BOX_TEXT.note : z ? NOTE_TEXT.inMargin : NOTE_TEXT.cannotMake[why!]);
       return false;
     }
     await this.edit([{ kind: 'MakeNote', at, ...(after === undefined ? {} : { after }) }]);

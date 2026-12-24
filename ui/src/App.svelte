@@ -271,7 +271,7 @@
     // `/기호`·`/특수문자`는 목록이 통째로 기호표다.
     const asked = parseCommand(raw);
     if (asked.kind === 'symbol') return symbolItems(asked.arg, { disabled: !canEdit });
-    // 머리말·꼬리말·각주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
+    // 머리말·꼬리말·각주·미주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
     // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).

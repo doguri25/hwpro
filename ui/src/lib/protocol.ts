@@ -34,7 +34,7 @@ export const ERROR_CODES = [
   'NO_TRANSCRIPT', 'AI_BUSY',
   // 첫 바퀴 S2: 확장자를 붙인 이름이 이미 있어 쓰지 않음.
   'NAME_TAKEN',
-  // 두 번째 바퀴 N5: 머리말·꼬리말·각주 안에서는 아직 되지 않는 일.
+  // 두 번째 바퀴 N5: 머리말·꼬리말·각주·미주 안에서는 아직 되지 않는 일.
   'ZONE_UNSUPPORTED',
   // 자동 업데이트: 닿지 못함, 서명·크기·SHA 다름, 암호 창을 닫음, 앱 자리 때문에 못 바꿈, 그 밖의 실패, 녹음 중.
   'UPDATE_OFFLINE', 'UPDATE_REJECTED', 'UPDATE_CANCELLED', 'UPDATE_MOVE_APP', 'UPDATE_FAILED', 'UPDATE_BUSY',
@@ -280,12 +280,16 @@ export type ZoneCmd =
   | { kind: 'InsertZoneField'; at: TextPos; field: 'page' | 'pages' };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 /** 본문도 표 칸도 아닌 글 자리의 종류(N5). */
-export type CaretZone = 'header' | 'footer' | 'footnote' | 'textBox';
+export type CaretZone = 'header' | 'footer' | 'footnote' | 'endnote' | 'textBox';
+/** 누른 미주의 글을 고칠 수 없는 까닭: 칸·글상자에 달림, 구역이 여럿이거나 단 너비가 다른 문서, 개체가 든 문단, 원본 서식을 지키려고 잠김. */
+export type EndnoteShut = 'place' | 'layout' | 'object' | 'locked';
 export interface Caret { pos: TextPos; rect: CaretRect | null;
-  /** 커서가 머리말·꼬리말·각주·글상자(그 안의 표 칸도) 안이면 그 종류. 본문과 표 칸이면 없다. */
+  /** 커서가 머리말·꼬리말·각주·미주·글상자(그 안의 표 칸도) 안이면 그 종류. 본문과 표 칸이면 없다. */
   zone?: CaretZone;
   /** 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
-  after?: number }
+  after?: number;
+  /** `docHit`의 답에만: 누른 미주의 글을 고칠 수 없는 까닭. `zone`이 없으면 들어가지 못해 `pos`는 본문의 그 번호 자리다. */
+  shut?: EndnoteShut }
 /** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
 export interface CaretAt extends CaretRect { zone?: CaretZone }
 export type MarginKind = 'header' | 'footer';
@@ -411,7 +415,7 @@ export interface FindOptions {
   matchCase?: boolean;
   /** 끝이 숫자나 로마자면 거기 이어진 숫자·로마자가 없어야 한다. 한글에는 뜻이 없다. */
   wholeWord?: boolean }
-/** 찾은 곳이 든 그릇. 미주와 캡션은 늘 잠긴 곳이다. */
+/** 찾은 곳이 든 그릇. 캡션은 늘 잠긴 곳이다. */
 export type FindZone = 'header' | 'footer' | 'footnote' | 'endnote' | 'textBox' | 'caption';
 export interface FindMatch { start: TextPos; end: TextPos; text: string;
   /** 길잡이(찾은 것이 든 최상위 문단의 처음과 끝). 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이고, 모르면 null. */
@@ -665,7 +669,8 @@ const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
-const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'textBox'] satisfies CaretZone[];
+const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'endnote', 'textBox'] satisfies CaretZone[];
+const ENDNOTE_SHUTS: readonly string[] = ['place', 'layout', 'object', 'locked'] satisfies EndnoteShut[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
 const APPLY_PAGES: readonly unknown[] = ['both', 'odd', 'even', null] satisfies ZoneInfo['apply'][];
 const FIRST_HIDDEN: readonly unknown[] = [undefined, 'on', 'off', 'fixed'] satisfies ZoneInfo['firstHidden'][];
@@ -1163,9 +1168,10 @@ export function isCaretAt(v: unknown): v is CaretAt {
 export function isCaret(v: unknown): v is Caret {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone', 'after'])]) &&
+    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone', 'after', 'shut'])]) &&
     isTextPos(v.pos) &&
     (v.rect === null || isCaretRect(v.rect)) &&
+    (v.shut === undefined || ENDNOTE_SHUTS.includes(v.shut as string)) &&
     isAfterKey(v) &&
     isZoneKey(v)
   );

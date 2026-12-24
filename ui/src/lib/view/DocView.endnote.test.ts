@@ -1,0 +1,129 @@
+// 이미 있는 미주의 글 고치기(M5 18절)의 화면: 쪽 보기를 통째로 띄워 누르기·띠·Esc·안 되는 명령을 본다.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { FakeBackend, FAKE_MODEL, type FakeNote } from '../backend.fake';
+import type { DocTab } from '../docs/docs.svelte';
+import { ENDNOTE_TEXT } from '../edit/zoneText';
+import { FormatSession } from '../format/formatSession.svelte';
+import DocView from './DocView.svelte';
+
+/** 창 크기. jsdom은 배치를 하지 않아 0이라 쪽이 놓이지 않는다. */
+const VIEW = { width: 1000, height: 900 };
+let cleanup: (() => void)[] = [];
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private cb: ResizeObserverCallback) {}
+    observe(el: Element) { this.cb([{ target: el } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(VIEW.width);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(VIEW.height);
+});
+afterEach(() => {
+  cleanup.forEach((f) => f());
+  cleanup = [];
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const body = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] });
+const FOOT = FAKE_MODEL.pageHeight - FAKE_MODEL.originY;
+
+/** 본문 두 문단. 문단 1의 글자 2에 두 문단짜리 미주. */
+async function setup(more: Partial<FakeNote> = {}) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
+  fake.setNotes(id, [{ mark: { para: 1, offset: 2 }, paras: ['  둘째', '이어서'], end: true, ...more }]);
+  const sum = await fake.docStatus(id);
+  const tab: DocTab = {
+    docId: id, name: 'a.hwp', format: 'hwp', status: sum.status, newDoc: null, pages: (await fake.docPages(id)).pages,
+    livePageCount: null, view: { zoom: 1, scrollTop: 0, page: 0, bar: '' },
+  };
+  const notes: string[] = [];
+  const fmt = new FormatSession(fake, id, { delayMs: 0 });
+  const view = mount(DocView, {
+    target: document.body,
+    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), fmt },
+  });
+  flushSync();
+  cleanup.push(() => void unmount(view));
+  const editor = view.editSession()!;
+  const scroller = document.querySelector<HTMLElement>('.scroller')!;
+  const ta = document.querySelector('textarea')!;
+  const settle = async (ms = 0) => {
+    for (let i = 0; i < 4; i++) {
+      await editor.idle();
+      await new Promise((r) => setTimeout(r, i === 0 ? ms : 0));
+      flushSync();
+    }
+  };
+  await settle();
+  const press = async (x: number, y: number) => {
+    const el = document.querySelector<HTMLElement>('.slot')!;
+    const at = { clientX: parseFloat(el.style.left) + x, clientY: parseFloat(el.style.top) - scroller.scrollTop + y, button: 0, bubbles: true, cancelable: true };
+    scroller.dispatchEvent(new PointerEvent('pointerdown', at));
+    window.dispatchEvent(new PointerEvent('pointerup', at));
+    await settle();
+  };
+  const key = async (k: string, init: KeyboardEventInit = {}) => {
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }));
+    await settle();
+  };
+  const typed = async (data: string) => {
+    ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true }));
+    await settle();
+  };
+  const band = () => [...document.querySelectorAll<HTMLElement>('[data-testid="note-band"]')];
+  const said = () => document.querySelector('.note-say')?.textContent;
+  return { fake, id, view, editor, scroller, press, key, typed, band, said, notes, text: () => fake.marginTextOf(id, 'note0') };
+}
+/** 미주 첫 줄의 셋째 글자("둘") 앞. */
+const NOTE = [FAKE_MODEL.originX + 21, FOOT - 2 * FAKE_MODEL.lineHeight + 5] as const;
+
+test('누르면 미주의 띠를 밝히고 바로 친다. 지우기 단추는 없다', async () => {
+  const h = await setup();
+  await h.press(...NOTE);
+  expect(h.editor.zoneKind).toBe('endnote');
+  expect([h.band().map((b) => b.textContent?.trim()), h.said()]).toEqual([['미주'], ENDNOTE_TEXT.entered]);
+  expect(document.querySelector('button[aria-label="이 각주 지우기"]')).toBeNull();
+  await h.typed('새 ');
+  await h.key('Enter');
+  expect(h.text()).toEqual(['  새 ', '둘째', '이어서']);
+  await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
+  expect([h.editor.caret?.pos, h.band(), h.said()]).toEqual([body(0, 1), [], '']);
+});
+
+test('Esc로 본문의 그 번호 자리에 돌아가고 화면도 따라간다', async () => {
+  const h = await setup();
+  await h.press(...NOTE);
+  h.scroller.scrollTop = 900;
+  await h.key('Escape');
+  expect([h.editor.caret?.pos, h.editor.zoneKind, h.band()]).toEqual([body(1, 2), null, []]);
+  expect(h.scroller.scrollTop).toBeLessThan(200);
+  await h.typed('끝');
+  expect(h.fake.textOf(h.id)).toEqual(['가나다', '라마끝바']);
+});
+
+test('안 되는 명령은 미주의 말로 까닭을 말한다', async () => {
+  const h = await setup();
+  await h.press(...NOTE);
+  h.fake.calls.length = 0;
+  expect(await h.view.runTableCommand('표', '3x4')).toBe(false);
+  expect(await h.view.pageSetup()).toBe(false);
+  expect(await h.view.pageBreak()).toBe(false);
+  expect(await h.view.pageNumber()).toBe(false);
+  expect(await h.view.footnote('make')).toBe(false);
+  await h.view.insertAtCaret([new File(['x'], 'a.png', { type: 'image/png' })]);
+  expect(h.notes).toEqual([ENDNOTE_TEXT.table, ENDNOTE_TEXT.pageSetup, ENDNOTE_TEXT.pageBreak, ENDNOTE_TEXT.pageNumber, ENDNOTE_TEXT.note, ENDNOTE_TEXT.picture]);
+  expect(h.fake.calls.some((c) => c.name === 'doc_edit')).toBe(false);
+});
+
+test('고칠 수 없는 미주를 누르면 커서는 그대로고 까닭을 한 번 말한다', async () => {
+  const h = await setup({ shut: 'place' });
+  await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
+  await h.press(...NOTE);
+  expect([h.editor.caret?.pos, h.band(), h.notes]).toEqual([body(0, 1), [], [ENDNOTE_TEXT.shut.place]]);
+});

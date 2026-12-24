@@ -88,7 +88,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['rich_copy', isRichCopy],
-  ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
+  ['caret_zones', (v) => Array.isArray(v) && v.length === 9 && v.every(isCaret)],
   ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
   ['note_sides', (v) => {
     const s = v as { caret: unknown; moved: unknown; states: unknown[] };

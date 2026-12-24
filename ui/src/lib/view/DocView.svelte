@@ -44,7 +44,7 @@
   import NoteBand from '../edit/NoteBand.svelte';
   import ZoneBand from '../edit/ZoneBand.svelte';
   import { keysFor } from '../keys';
-  import { BOX_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
+  import { BOX_TEXT, ENDNOTE_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
@@ -569,7 +569,8 @@
     const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
     await insertSrc(ed, src, async (here) => {
       const hit = p ? await ed.peek(p.page, p.x, p.y) : null;
-      if (hit?.zone) return refused(hit.zone);
+      const inside = hit?.zone ?? (hit?.shut && 'endnote');
+      if (inside) return refused(inside);
       if (ed.zoneKind) {
         // 위아래 여백에 놓았으면 머리말에 넣으려는 것이다(핵심부는 거기서도 가까운 본문을 답한다). 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
         const margin = p && isMargin(ed.zoneKind) ? zones?.at(p.page, p.y) : null;
@@ -697,7 +698,7 @@
 
   /**
    * 지금 쪽의 아래 여백에 쪽 번호 판을 연다(막대 `/쪽번호`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false.
-   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣고, 각주나 글상자 안이면 까닭을 말한다.
+   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣고, 각주나 미주, 글상자 안이면 까닭을 말한다.
    */
   export function pageNumber(): boolean | Promise<boolean> {
     if (mode === 'grid') {
@@ -707,7 +708,7 @@
     const inside = inZone();
     if (isMargin(inside)) return zoneTool('page');
     if (inside) {
-      say((inside === 'footnote' ? NOTE_TEXT : BOX_TEXT).pageNumber);
+      say((inside === 'footnote' ? NOTE_TEXT : inside === 'endnote' ? ENDNOTE_TEXT : BOX_TEXT).pageNumber);
       return false;
     }
     const b = boxOf(curIndex);
@@ -732,7 +733,7 @@
 
   // ---- 머리말·꼬리말에 들어가 고치기(N5) ----
   const zone = $derived(editor?.zone ?? null);
-  /** 커서가 든 머리말·꼬리말·각주·글상자. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
+  /** 커서가 든 머리말·꼬리말·각주·미주·글상자. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
   export function inZone(): CaretZone | null { return editor?.zoneKind ?? null; }
   /** 들어오기 전에 보던 곳(Esc가 되돌린다). */
   let zoneSpot: Spot | null = null;
@@ -781,7 +782,7 @@
     return b ? enterZone(b.index, which) : false;
   }
 
-  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주와 글상자면 그것이 달린 자리로(안 보이면 보이게). */
+  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주와 미주, 글상자면 그것이 달린 자리로(안 보이면 보이게). */
   async function leaveZone(): Promise<void> {
     const ed = editor;
     const was = zoneSpot;
@@ -1083,8 +1084,9 @@
   function revealCaret(): void {
     const box = caretNow();
     if (!scroller || !box) return;
-    // 각주는 쪽 맨 아래라 그냥 두면 치는 글이 입력 막대에 가린다.
-    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, inZone() === 'footnote' ? BOTTOM_PAD : undefined);
+    // 각주는 쪽 맨 아래, 미주는 문서의 끝이라 그냥 두면 치는 글이 입력 막대에 가린다.
+    const low = inZone() === 'footnote' || inZone() === 'endnote';
+    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, low ? BOTTOM_PAD : undefined);
     if (next !== null) {
       scroller.scrollTop = next;
       scrollTop = scroller.scrollTop;
@@ -1149,7 +1151,7 @@
 
   /**
    * i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. 머리말·꼬리말은 가장 가까운 쪽의
-   * 것을 보인다. 네모가 없는 곳(미주·캡션 따위)은 그것이 달린 쪽을 보인다.
+   * 것을 보인다. 네모가 없는 곳(캡션 따위)은 그것이 달린 쪽을 보인다.
    */
   export async function revealMatch(i: number): Promise<void> {
     const f = find;
@@ -1351,7 +1353,7 @@
 
   /**
    * 문서 차례로 `n`번째 쪽(1부터)의 머리를 보이고 커서를 거기에 둔다(`/쪽 12`). 갔으면 null, 없는 쪽이면 전체 쪽 수.
-   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주·글상자 안이면 커서는 두고 보기만 옮긴다.
+   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주·미주·글상자 안이면 커서는 두고 보기만 옮긴다.
    */
   export async function goToPage(n: number): Promise<number | null> {
     const page = pages[n - 1];
