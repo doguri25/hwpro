@@ -4,6 +4,8 @@
 //! "빛¹글"의 "글"을 바꿀 때 번호가 새 글 뒤로 가고, 링크 글의 끝을 바꾸면 새 글이 링크 밖으로 나가며, 누름틀 바로 뒤의 글을 바꾸면
 //! 새 글이 누름틀의 값이 된다. 되돌려도 돌아오지 않는다. 그래서 그런 자리에서는 글자만 갈아 끼우고 나머지는 그대로 둔다.
 //!
+//! 새 글이 비었고 메모에 걸린 글이 모두 사라지면 지우기로 한다([`erasing_memo`]).
+//!
 //! 되돌리기는 바꾸기 전 문단의 사본이다. 붙어 있는 자리에서만 잡으므로 모두 바꾸기에서도 사본이 쌓이지 않는다.
 
 use rhwp::model::control::{Control, FieldType};
@@ -191,6 +193,18 @@ fn is_laid(before: &Paragraph, p: &Paragraph, a: usize, b: usize, text: &str) ->
         && p.field_ranges.len() == before.field_ranges.len()
         && p.text == part(before, 0, a) + text + &part(before, b, usize::MAX)
         && positions_of(p).into_iter().eq(positions_of(before).into_iter().map(spot))
+}
+
+/// 메모가 걸린 글을 빈 글로 모두 바꾸는 명령이면 그 범위를 지우는 명령. 사용자가 그 글을 지운 것과 같아야 한다: 걸린 글이 없는 메모를
+/// 남기지 않고, 되돌리면 메모가 내용째 돌아온다.
+pub(crate) fn erasing_memo(core: &DocumentCore, cmd: &EditCmd) -> Result<Option<EditCmd>, EngineError> {
+    let EditCmd::ReplaceRange { start, end, text, .. } = cmd else { return Ok(None) };
+    let para = start.cell.last().map_or(start.para, |s| s.para) as usize;
+    let p = zone::paragraphs(core, start)?.get(para).ok_or_else(EngineError::bad_position)?;
+    let is_memo = |i: usize| matches!(p.controls.get(i), Some(Control::Field(f)) if f.field_type == FieldType::Memo);
+    let gone = |from: usize, to: usize| start.offset as usize <= from && from < to && to <= end.offset as usize;
+    let erases = text.is_empty() && p.field_ranges.iter().any(|f| is_memo(f.control_idx) && gone(f.start_char_idx, f.end_char_idx));
+    Ok(erases.then(|| EditCmd::DeleteRange { from: start.clone(), to: end.clone() }))
 }
 
 /// 본문이나 표 칸의 `ReplaceRange`. 붙어 있는 것이 없으면 `None`(부르는 쪽의 길로 한다).

@@ -473,6 +473,9 @@ fn joined_or_split(cmd: &EditCmd) -> Option<(&TextPos, (u32, u32))> {
 
 /// 글 명령을 그 자리(본문·칸·머리말·꼬리말·각주)의 길로 실행한다.
 fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
+    if let Some(erase) = swap::erasing_memo(core, cmd)? {
+        return Ok(Applied { forward: cmd.clone(), ..exec_text(core, journal, &erase)? });
+    }
     if is_cell_cmd(cmd)? {
         return if zone_edit::is_in(core, &start_pos(cmd)) { zone_edit::exec(core, journal, cmd) } else { cell::exec(core, journal, cmd) };
     }

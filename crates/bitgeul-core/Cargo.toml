@@ -300,6 +300,10 @@ name = "request_undo"
 required-features = ["testkit"]
 
 [[test]]
+name = "replace_slots"
+required-features = ["testkit"]
+
+[[test]]
 name = "history_store"
 required-features = ["testkit"]
 

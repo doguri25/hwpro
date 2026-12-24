@@ -1826,6 +1826,121 @@ pub fn put_mark(core: &mut DocumentCore, at: &crate::protocol::TextPos, c: rhwp:
     crate::engine::open_slot(p, i, raw, c);
 }
 
+/// `slot_fixture`가 글 사이에 놓는 것. 앞의 넷은 글자 자리 하나에 놓인 개체이고, 뒤의 셋은 글의 범위에 걸린 필드다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotKind {
+    Footnote,
+    Equation,
+    /// 글자처럼 놓인 그림.
+    Picture,
+    /// 떠 있는 그림.
+    Float,
+    Memo,
+    Link,
+    /// 누름틀.
+    ClickHere,
+}
+
+impl SlotKind {
+    pub const ALL: [SlotKind; 7] =
+        [SlotKind::Footnote, SlotKind::Equation, SlotKind::Picture, SlotKind::Float, SlotKind::Memo, SlotKind::Link, SlotKind::ClickHere];
+
+    pub fn is_field(self) -> bool {
+        matches!(self, SlotKind::Memo | SlotKind::Link | SlotKind::ClickHere)
+    }
+}
+
+/// 글이 "앞말뒷말끝말"인 본문 문단 2와 표(문단 1)의 칸 1에 `kind`를 하나씩 놓은 문서(`EditFixture::Table`의 문단들). 개체는 글자 2 앞에
+/// 놓이고 필드는 글자 2..4("뒷말")에 걸린다. 메모의 내용은 본문 "본문 메모", 칸 "칸 메모"다.
+pub fn slot_fixture(hwpx: bool, kind: SlotKind) -> Vec<u8> {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    use rhwp::model::control::{Control, Field, FieldType};
+    use rhwp::model::paragraph::Paragraph;
+
+    fn cell(doc: &mut DocumentCore) -> &mut Paragraph {
+        let Control::Table(t) = &mut doc.document_mut().sections[0].paragraphs[1].controls[0] else { unreachable!() };
+        &mut t.cells[1].paragraphs[0]
+    }
+    const TEXT: &str = "앞말뒷말끝말";
+    let mut doc = build_edit(EditFixture::Table);
+    let old = doc.document().sections[0].paragraphs[2].text.chars().count();
+    doc.delete_text_native(0, 2, 0, old).expect("비우기");
+    doc.insert_text_native(0, 2, 0, TEXT).expect("글");
+    doc.delete_text_in_cell_by_path(0, 1, &[(0, 1, 0)], 0, 2).expect("칸 비우기");
+    doc.insert_text_in_cell_by_path(0, 1, &[(0, 1, 0)], 0, TEXT).expect("칸 글");
+    match kind {
+        SlotKind::Footnote | SlotKind::Equation => {
+            if kind == SlotKind::Footnote {
+                doc.insert_footnote_native(0, 2, 2).expect("각주");
+                doc.insert_text_in_footnote_native(0, 2, 0, 0, 2, "주").expect("각주 글");
+            } else {
+                doc.insert_equation_native(0, 2, 2, "a over b", 1000, 0).expect("수식");
+            }
+            // 칸에는 같은 것을 손으로 옮겨 놓는다. 표가 앞에 있으므로 각주 번호는 칸의 것이 1이다.
+            let mut twin = doc.document().sections[0].paragraphs[2].controls[0].clone();
+            for (c, n) in [(&mut twin, 1), (&mut doc.document_mut().sections[0].paragraphs[2].controls[0], 2)] {
+                let Control::Footnote(f) = c else { continue };
+                f.number = n;
+                for c in f.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                    if let Control::AutoNumber(a) = c {
+                        (a.number, a.assigned_number) = (n, n);
+                    }
+                }
+            }
+            let mask = doc.document().sections[0].paragraphs[2].control_mask;
+            let p = cell(&mut doc);
+            crate::engine::open_slot(p, 0, p.char_offsets[2], twin);
+            p.control_mask |= mask;
+        }
+        SlotKind::Picture | SlotKind::Float => {
+            put_picture(&mut doc, 2, 2, &[]);
+            put_picture(&mut doc, 1, 2, &[(0, 1, 0)]);
+            if kind == SlotKind::Picture {
+                let inline = |p: &mut Paragraph| {
+                    let Some(Control::Picture(x)) = p.controls.iter_mut().find(|c| matches!(c, Control::Picture(_))) else { unreachable!() };
+                    x.common.treat_as_char = true;
+                    x.common.attr |= 1;
+                };
+                inline(&mut doc.document_mut().sections[0].paragraphs[2]);
+                inline(cell(&mut doc));
+            }
+        }
+        SlotKind::Memo | SlotKind::Link | SlotKind::ClickHere => {
+            let at = [HyperlinkTarget::body(0, 2), HyperlinkTarget { section: 0, para: 1, cell_path: vec![(0, 1, 0)] }];
+            for t in &at {
+                doc.insert_hyperlink_native(t, 2, 4, "https://example.com").expect("링크");
+            }
+            let change = |p: &mut Paragraph, text: &str, n: u32| {
+                let Some(Control::Field(f)) = p.controls.iter_mut().find(|c| matches!(c, Control::Field(_))) else { unreachable!() };
+                if kind == SlotKind::Link {
+                    return;
+                }
+                f.hyperlink_format = None;
+                if kind == SlotKind::ClickHere {
+                    (f.field_type, f.ctrl_id) = (FieldType::ClickHere, rhwp::parser::tags::FIELD_CLICKHERE);
+                    f.command = Field::build_clickhere_command("여기에 쓰세요", "");
+                    return;
+                }
+                (f.field_type, f.ctrl_id, f.memo_index) = (FieldType::Memo, rhwp::parser::tags::FIELD_MEMO, n);
+                f.command = format!("MEMO/65535/{n}/1650281184/31247371/홍길동/\\;;");
+                let mut memo = Paragraph { text: text.into(), ..Paragraph::new_empty() };
+                memo.char_offsets = (0..text.chars().count() as u32).collect();
+                memo.char_count = memo.char_offsets.len() as u32 + 1;
+                f.memo_paragraphs = vec![memo];
+            };
+            change(cell(&mut doc), "칸 메모", 1);
+            change(&mut doc.document_mut().sections[0].paragraphs[2], "본문 메모", 2);
+        }
+    }
+    doc.document_mut().sections[0].raw_stream = None;
+    doc.refresh_section_native(0).expect("다시 조판");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
 /// `zone_fixture`의 머리말·꼬리말·각주·머리말 안 표의 칸·표 칸의 각주에서, 글의 마지막 한 글자에 링크를 건 문서. 주소는
 /// `https://example.com/<순번>`이고 순번은 돌려주는 차례다.
 pub fn zone_link_fixture(hwpx: bool) -> (Vec<u8>, Vec<ZoneSpot>) {
