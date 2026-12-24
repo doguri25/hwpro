@@ -75,11 +75,11 @@ describe('치는 대로 바꾸기', () => {
     await t.type('나', '다');
     expect(t.fake.textOf(t.id)).toEqual(['가', '나다']);
     expect([await t.looks(0), await t.looks(1)]).toEqual(['b', '--']);
-    // 켠 모양은 지금까지처럼 Enter에서 풀린다.
+    // 켜 둔 모양도 Enter 뒤에 치는 글에 입는다.
     await t.s.addPending({ bold: true });
     t.s.dispatch({ kind: 'enter' });
-    await t.s.idle();
-    expect(t.s.pending).toBeNull();
+    await t.type('라');
+    expect(await t.looks(2)).toBe('b');
   });
 
   test('코드가 되고, 코드 안에서 친 별표는 글자다', async () => {

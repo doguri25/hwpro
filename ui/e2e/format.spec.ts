@@ -285,7 +285,7 @@ test('caret bold then type right away: every letter is bold', async ({ page, req
   await expectSaved(request, path, { start: { para: 0, offset: 6 }, end: { para: 0, offset: 9 } }, (s) => s.chars.bold, true, '바로 친 글 굵게');
 });
 
-test('caret bold then type: the next text is bold, enter releases it', async ({ page, request, theme }) => {
+test('caret bold then type: the next text is bold, and turning it off lasts past enter', async ({ page, request, theme }) => {
   const path = await openFormat(page, request, theme, 'format.hwp', 'fmt-pending');
   await clickGlyph(page, '글'); // 문단 0 "첫 문단 글"의 끝
   await expect(editBox(page)).toBeFocused();
@@ -294,12 +294,16 @@ test('caret bold then type: the next text is bold, enter releases it', async ({ 
   const abc = { start: { para: 0, offset: 6 }, end: { para: 0, offset: 9 } };
   await expectSaved(request, path, abc, (s) => s.chars.bold, true, '친 글 굵게');
   expect((await fmt(request, path, P0)).chars.bold, '앞의 글').toBe(false);
-  // Enter로 풀린다: 새 문단에 친 글은 굵지 않다.
+  // Enter 뒤에도 굵다. 끄고 Enter를 치면 그다음 문단에 친 글은 굵지 않다.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('y');
+  await press(page, 'Control+b', '굵게 끔');
   await page.keyboard.press('Enter');
   await page.keyboard.type('z');
-  const z = { start: { para: 1, offset: 0 }, end: { para: 1, offset: 1 } };
-  await expect.poll(async () => (await fmt(request, path, z)).chars.size, { message: '새 문단의 글이 저장됨' }).toBeGreaterThan(0);
-  expect((await fmt(request, path, z)).chars.bold).toBe(false);
+  await expect.poll(async () => (await savedText(request, path)).slice(0, 3)).toEqual(['첫 문단 글abc', 'y', 'z']);
+  const at = (para: number) => ({ start: { para, offset: 0 }, end: { para, offset: 1 } });
+  expect((await fmt(request, path, at(1))).chars.bold, '이어 친 문단').toBe(true);
+  expect((await fmt(request, path, at(2))).chars.bold, '끄고 친 문단').toBe(false);
 });
 
 test('ime then bold: ctrl+b during a composition commits it once, the next text is bold', async ({ page, request, theme }) => {

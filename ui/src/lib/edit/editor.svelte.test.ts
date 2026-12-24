@@ -111,7 +111,7 @@ describe('EditorSession', () => {
       expect(s.hasSelection).toBe(false);
     });
 
-    test('커서에서 켠 다음 글 모양은 줄을 나눠도 남고, 문단을 나누면 풀린다', async () => {
+    test('커서에서 켠 다음 글 모양은 줄을 나눠도, 문단을 나눠도 남는다', async () => {
       const { s } = setup(['ab'], 0);
       place(s, 0, 2);
       s.pending = { bold: true };
@@ -120,7 +120,7 @@ describe('EditorSession', () => {
       expect(s.pending).toEqual({ bold: true });
       s.dispatch({ kind: 'enter' });
       await s.idle();
-      expect(s.pending).toBeNull();
+      expect(s.pending).toEqual({ bold: true });
     });
 
     test('적을 수 없는 형식이면 까닭을 알리고, 문서에는 아무것도 보내지 않는다(고른 글도 그대로)', async () => {
@@ -1344,7 +1344,6 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     for (const i of [
       { kind: 'move', motion: 'left', extend: false },
       { kind: 'move', motion: 'left', extend: true },
-      { kind: 'enter' },
       { kind: 'backspace' },
     ] as const) {
       // 선택이 남아 있으면(앞의 넓히기 뒤) 받지 않는다. 받았으면 이 의도가 제 차례에 푼다.
@@ -1402,6 +1401,26 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     await s.caretAt(pos(0, 0));
     expect(s.pending).toBeNull();
     expect(editCalls(fake).length).toBe(2);
+  });
+
+  test('굵은 제목 뒤에 굵게를 끄고 Enter를 치면 본문은 굵지 않다', async () => {
+    for (const doc of [['제목'], ['제목뒤']]) {
+      const { fake, id, s } = setup(doc, 0);
+      place(s, 0, 0);
+      place(s, 0, 2, true);
+      await s.format({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 0), props: { bold: true } });
+      place(s, 0, 2);
+      await s.idle();
+      await s.addPending({ bold: false });
+      s.dispatch({ kind: 'enter' });
+      s.dispatch({ kind: 'type', text: '본문' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['제목', `본문${doc[0].slice(2)}`]);
+      expect(sentCmds(fake).at(-1)).toEqual([
+        { kind: 'InsertText', at: pos(1, 0), text: '본문' },
+        { kind: 'FormatChars', start: pos(1, 0), end: pos(1, 2), props: { bold: false } },
+      ]);
+    }
   });
 
   test('pending off after inherited bold still sends bold:false', async () => {

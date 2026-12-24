@@ -7,7 +7,7 @@
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
-import { keepsPending, onlyOff, stackPending } from '../format/pending';
+import { keepsPending, stackPending } from '../format/pending';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
@@ -1294,10 +1294,9 @@ export class EditorSession {
     // 다음 글 모양(T15)은 의도가 제 차례에 실행될 때 정한다(누른 차례): 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만
     // 덮는 모양을 붙인다), 그 밖의 까닭으로 커서가 옮겨 가는 의도면 푼다. 모양 명령(`format`)은 제 차례에 쌓는다. 그래서
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
-    // 마크다운에서 `**글**`을 닫은 뒤의 "굵게 끔"은 Enter 뒤에도 남는다(새 문단은 앞 글의 모양을 잇는다).
-    // 줄만 나눈 뒤에도 남는다: 커서가 같은 문단에서 이어 간다.
+    // Enter 뒤에도 남는다: 새 문단은 앞 글의 모양을 이으므로, 굵은 제목 뒤의 "굵게 끔"이 풀리면 본문이 다시 굵어진다.
     const late = i.kind === 'batch' && i.stay ? i : null;
-    if (!keepsPending(i.kind) && !late && !(i.kind === 'enter' && (i.soft || (this.blocks && onlyOff(this.pending))))) {
+    if (!keepsPending(i.kind) && !late) {
       if (!this.disposed) this.pending = null;
     } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'format') return this.formatTurn(i);
