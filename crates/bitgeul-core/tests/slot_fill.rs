@@ -8,6 +8,7 @@
 use std::sync::OnceLock;
 
 use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT};
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::{box_fixture, edit_fixture, mark_field_ends, BoxSpot, EditFixture};
 use rhwp::document_core::queries::BookmarkPlace;
@@ -1067,6 +1068,61 @@ fn an_emptied_value_leaves_the_guide_in_the_file() {
             }
         }
     });
+}
+
+/// hwp의 문단마다(문서 차례) (글, 문단 머리에 적힌 줄 수, 줄 배치 레코드).
+fn lines_in(o: &[u8]) -> Vec<(String, u16, Vec<u8>)> {
+    let streams = cfb_streams(o).expect("CFB");
+    let sec = plain(&streams, "/BodyText/Section0", compressed(&streams).expect("압축")).expect("구역");
+    let mut out: Vec<(String, u16, Vec<u8>)> = Vec::new();
+    for r in parse_recs(&sec).expect("레코드") {
+        let body = &sec[r.body..r.end];
+        match (r.tag, out.last_mut()) {
+            (TAG_PARA_HEADER, _) => out.push((String::new(), u16::from_le_bytes([body[16], body[17]]), Vec::new())),
+            (TAG_PARA_TEXT, Some(p)) => p.0 = String::from_utf16_lossy(&body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()),
+            (TAG_PARA_LINE_SEG, Some(p)) => p.2.extend(body),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 비운 틀에 안내문을 담은 hwp 문단은 줄 배치 없이 저장한다. 화면의 줄은 안내문이 없는 글로 잰 것이라 저장본의 글과 맞지 않는다. 다른
+/// 문단의 줄은 그대로다.
+#[test]
+fn a_paragraph_with_the_guide_put_back_is_saved_without_lines() {
+    let long = "이 칸에는 신청하는 까닭과 바라는 점을 자세히 적습니다. ";
+    let guide: &'static str = Box::leak(long.repeat(8).into_boxed_str());
+    let form: Form = ("까닭: ", Box::leak(Box::new([guide])), " 끝");
+    for place in PLACES {
+        for kind in [Kind::Hwp, Kind::Marked] {
+            let what = format!("{place:?} {kind:?}");
+            let (o, p) = doc(place, kind, form);
+            let given = filled(&o, &p, form);
+            let (s, want) = first(form);
+            let mut e = open(&given);
+            e.apply(&[delete(&p, s, s + VALUE.chars().count())], 0).expect("비우기");
+            let model = format!("{:?}", para(e.core_for_test(), &p));
+            let saved = save(&mut e);
+            assert_eq!(first_slot(&saved, &p), (guide.to_string(), false), "{what}: 안내문이 글로 있다");
+            assert_eq!(format!("{:?}", para(e.core_for_test(), &p)), model, "{what}: 저장은 모형을 바꾸지 않는다");
+            let (was, now) = (lines_in(&given), lines_in(&saved));
+            assert_eq!(was.len(), now.len(), "{what}: 문단 수");
+            let mut ours = 0;
+            for (a, b) in was.iter().zip(&now) {
+                assert_eq!(usize::from(b.1) * 36, b.2.len(), "{what}: 줄 수와 줄 배치");
+                if b.0.contains(long) {
+                    ours += 1;
+                    assert!(a.1 > 0, "{what}: 받은 문단에는 줄이 있다");
+                    assert_eq!(b.1, 0, "{what}: 안내문을 담은 문단의 줄");
+                } else {
+                    assert_eq!(a, b, "{what}: 다른 문단");
+                }
+            }
+            assert_eq!(ours, 1, "{what}: 안내문을 담은 문단");
+            there_and_back(&mut e, &given, &p, &want(""));
+        }
+    }
 }
 
 /// 받을 때부터 안내문 글 없이 비어 있던 틀은 둘레를 고쳐도, 채웠다 비워도 받은 꼴 그대로다.

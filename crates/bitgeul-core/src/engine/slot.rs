@@ -360,6 +360,69 @@ impl<'a> GuideLooks<'a> {
     }
 }
 
+/// 안내문을 담은 문단([`GuideLooks`]의 `emptied`)의 줄 배치를 hwp로 내보내는 동안만 빼 두는 보호자. 놓을 때 되돌린다(실패·패닉에도).
+///
+/// 그 문단의 줄은 안내문이 없는 글로 잰 것인데 저장본의 글에는 안내문이 있다. 줄이 없으면 한/글이 스스로 잰다. rhwp의 "줄이 글보다
+/// 낡았다"는 깃발을 켜면 rhwp가 줄 배치 레코드를 빼고 문단 머리의 줄 수를 0으로 적는다. 저장이 견줄 걷기(`format_expect` 따위)는 줄이 있는
+/// 모형에서 떠야 하므로 내보내기만 감싼다. hwpx는 rhwp가 다시 잰 줄을 적지 않아 필요 없다. 받을 때부터 빈 틀이 있던 문단은 건드리지 않는다.
+pub(crate) struct LinesOut<'a, 'b> {
+    looks: &'a mut GuideLooks<'b>,
+    /// 깃발을 켠 문단들.
+    marked: Vec<TextPos>,
+}
+
+impl<'a, 'b> LinesOut<'a, 'b> {
+    pub(crate) fn new(looks: &'a mut GuideLooks<'b>, hwp: bool) -> LinesOut<'a, 'b> {
+        #[cfg(feature = "testkit")]
+        let hwp = hwp && !KEEP_LINES.with(std::cell::Cell::get);
+        let filled: Vec<TextPos> = looks.emptied.iter().filter(|_| hwp).map(|e| e.0.clone()).collect();
+        let mut guard = LinesOut { looks, marked: Vec::new() };
+        for at in filled {
+            if let Some(p) = look::paragraph_mut(guard.looks, &at).ok().filter(|p| !p.stored_text_partition_dirty) {
+                p.stored_text_partition_dirty = true;
+                guard.marked.push(at);
+            }
+        }
+        guard
+    }
+}
+
+impl Deref for LinesOut<'_, '_> {
+    type Target = DocumentCore;
+
+    fn deref(&self) -> &DocumentCore {
+        self.looks
+    }
+}
+
+impl DerefMut for LinesOut<'_, '_> {
+    fn deref_mut(&mut self) -> &mut DocumentCore {
+        self.looks
+    }
+}
+
+impl Drop for LinesOut<'_, '_> {
+    fn drop(&mut self) {
+        for at in self.marked.drain(..) {
+            if let Ok(p) = look::paragraph_mut(self.looks, &at) {
+                p.stored_text_partition_dirty = false;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// 시험 고리: 안내문을 담은 문단에도 줄 배치를 남긴다(한컴 확인 꾸러미의 견줄 파일).
+    static KEEP_LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 이 스레드의 저장이 안내문을 담은 문단에 줄 배치를 남길지 정한다.
+#[cfg(feature = "testkit")]
+pub(crate) fn keep_lines_for_test(on: bool) {
+    KEEP_LINES.with(|c| c.set(on));
+}
+
 /// 필드 속성에서 "고쳤음" 비트.
 const DIRTY: u32 = 1 << 15;
 

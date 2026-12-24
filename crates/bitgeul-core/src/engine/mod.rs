@@ -1423,6 +1423,13 @@ impl DocEngine {
         table::create::force_check_for_test();
     }
 
+    /// 시험용: 이 스레드의 저장이 비운 틀에 안내문을 담은 hwp 문단에도 줄 배치를 남긴다(한컴 확인 꾸러미).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn keep_guide_lines_for_test(&mut self, on: bool) {
+        slot::keep_lines_for_test(on);
+    }
+
     /// 시험용: 이 스레드의 (부작용 검사 수, 마지막 검사 시간 µs).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]

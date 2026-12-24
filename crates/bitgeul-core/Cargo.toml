@@ -172,6 +172,10 @@ name = "m3c_hancom"
 required-features = ["testkit"]
 
 [[example]]
+name = "slot_hancom"
+required-features = ["testkit"]
+
+[[example]]
 name = "edit_perf"
 required-features = ["testkit"]
 
