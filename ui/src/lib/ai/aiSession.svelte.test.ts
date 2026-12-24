@@ -190,7 +190,7 @@ describe('AiSession', () => {
   });
 
   test('오류 코드마다 사용자 말 한 줄', () => {
-    for (const c of ['AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_TIMEOUT', 'AI_REFUSED', 'AI_NOT_FOUND'] as const) {
+    for (const c of ['AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_TIMEOUT', 'AI_REFUSED', 'AI_NOT_FOUND', 'PART_LOCKED'] as const) {
       expect(AI_ERROR_TEXT[c], c).toMatch(/[가-힣]/);
     }
     expect(new BackendError({ code: 'AI_OFFLINE', message: 'x' }).code).toBe('AI_OFFLINE');

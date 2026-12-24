@@ -36,6 +36,8 @@ pub use summary::{SummaryReq, SummaryResp};
 pub struct ParaText {
     pub at: ParaRef,
     pub text: String,
+    /// 원본 서식을 지키려고 잠겨 고칠 수 없는 문단. 골랐어도 고칠 문단이 아니라 앞뒤 흐름으로만 보낸다.
+    pub locked: bool,
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -44,6 +46,7 @@ impl std::fmt::Debug for ParaText {
         f.debug_struct("ParaText")
             .field("at", &self.at)
             .field("chars", &self.text.chars().count())
+            .field("locked", &self.locked)
             .finish()
     }
 }

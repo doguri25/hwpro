@@ -29,6 +29,8 @@ export const AI_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_TIMEOUT: 'AI 답이 너무 늦어 그만두었습니다. 잠시 뒤 다시 적어 주세요. 문서는 그대로입니다.',
   AI_REFUSED: 'AI가 이 요청을 처리하지 못했습니다. 요청을 바꿔 다시 적어 주세요. 문서는 그대로입니다.',
   AI_NOT_FOUND: 'AI 제안을 문서에서 찾지 못했습니다. 고칠 곳을 다시 선택하고 적어 주세요.',
+  // 보내기 전에 핵심부가 거른 것: 고른 글이 모두 잠겼다.
+  PART_LOCKED: '고른 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다. 다른 곳을 선택해 주세요.',
   AI_STALE: AI_TEXT.stale,
   AI_CANCELLED: AI_TEXT.cancelled,
 };

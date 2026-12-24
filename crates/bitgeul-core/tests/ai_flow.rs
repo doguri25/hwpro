@@ -118,7 +118,7 @@ fn reply(changes: Value) -> String {
 // ---- 문서 조각 ----
 
 fn para(n: u32, text: &str) -> ParaText {
-    ParaText { at: ParaRef { section: 0, para: n, cell: vec![] }, text: text.into() }
+    ParaText { at: ParaRef { section: 0, para: n, cell: vec![] }, text: text.into(), locked: false }
 }
 
 fn pos(n: u32, offset: u32) -> TextPos {

@@ -16,7 +16,7 @@ use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
-    edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, EditFixture,
+    all_locked_hwpx_fixture, edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, EditFixture,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -335,4 +335,78 @@ impl AiProvider for Typing {
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
         self.inner.summarize(req)
     }
+}
+
+/// 잠긴 문단은 고칠 문단으로 보내지 않고 앞뒤 흐름으로만 보낸다(보내는 문단은 그대로다).
+#[test]
+fn locked_paragraph_is_sent_as_context_only() {
+    let env = env();
+    for (name, bytes) in [("잠김.hwp", locked_hwp_fixture()), ("잠김.hwpx", locked_hwpx_fixture())] {
+        let id = env.open(&env.put(name, &bytes));
+        let ai = answer(&[(&body(0), "시험", "검사")]);
+        env.suggest(&id, &body(0), &body(2), &ai).unwrap();
+        let sent = ai.last_user().unwrap();
+        for line in [
+            "<p id=\"p0.0\" role=\"target\">빛글 시험 1-1</p>",
+            "<p id=\"p0.1\" role=\"context\">빛글 시험 1-2</p>",
+            "<p id=\"p0.2\" role=\"target\">빛글 시험 1-3</p>",
+            "<p id=\"p0.3\" role=\"context\">빛글 시험 1-4</p>",
+            "<selection>빛글 시험 1-1\n빛글 시험 1-3</selection>",
+        ] {
+            assert!(sent.contains(line), "{name}: {line}\n{sent}");
+        }
+    }
+}
+
+/// 고른 곳이 모두 잠겼으면 보내지 않는다: 한컴 문서의 잠긴 문단, 마크다운의 표와 코드, ODT의 목록.
+#[test]
+fn nothing_is_sent_when_the_whole_selection_is_locked() {
+    let env = env();
+    let md = "첫 문단입니다.\n\n| 가 | 나 |\n| --- | --- |\n| 다 | 라 |\n\n```\nlet x = 1;\n```\n";
+    let odt = "<text:p text:style-name=\"Standard\">첫 문단입니다.</text:p><text:list><text:list-item><text:p>목록 글</text:p></text:list-item></text:list>";
+    for (name, bytes, from, to) in [
+        ("잠김.hwp", locked_hwp_fixture(), 1, 1),
+        ("잠김.hwpx", locked_hwpx_fixture(), 1, 1),
+        ("글.md", md.as_bytes().to_vec(), 1, 3),
+        ("글.odt", make_odt_with_content(&odt_content_xml(odt)), 1, 1),
+    ] {
+        let id = env.open(&env.put(name, &bytes));
+        let ai = answer(&[]);
+        assert_eq!(env.suggest(&id, &body(from), &body(to), &ai).unwrap_err(), ErrorCode::PartLocked, "{name}");
+        assert_eq!(ai.calls(), 0, "{name}");
+        // 앞 문단에서 넘어온 빈 선택(문단 끝에서 시작)은 고칠 글이 아니다.
+        let end = off(&body(0), env.text(&id, &body(0)).chars().count() as u32);
+        let r = env.m.ai_suggest(&id, end, off(&body(to), 1), "고쳐 줘".into(), ai.clone());
+        assert_eq!((r.unwrap_err(), ai.calls()), (ErrorCode::PartLocked, 0), "{name}");
+    }
+}
+
+/// 원본을 지킬 기준을 만들 수 없는 문서는 보내기 전에 보기만으로 바꾸고, 화면이 그것을 안다.
+#[test]
+fn nothing_is_sent_from_a_document_that_cannot_be_kept() {
+    let env = env();
+    let id = env.open(&env.put("모두 잠김.hwpx", &all_locked_hwpx_fixture()));
+    let editable = || match env.m.status(&id).unwrap().status {
+        DocStatus::Ready { editable, .. } => editable.editable,
+        other => panic!("{other:?}"),
+    };
+    assert!(editable(), "아직 모른다");
+    let ai = answer(&[]);
+    assert_eq!(env.suggest(&id, &body(0), &body(0), &ai).unwrap_err(), ErrorCode::NotEditable);
+    assert_eq!(ai.calls(), 0);
+    assert!(!editable());
+}
+
+/// 치다 만 한글이 문서에 임시로 들어 있으면 치우고 읽는다. 그 수정 번호로 견주므로 제안은 버려지지 않는다.
+#[test]
+fn half_typed_letter_is_not_sent() {
+    let env = env();
+    let (id, _) = env.table_doc(false);
+    env.m.compose(&id, off(&body(2), 1), "하".into()).unwrap();
+    let ai = answer(&[(&body(2), "뒤 문단", "뒤 단락")]);
+    let r = env.m.ai_suggest(&id, body(2), off(&body(2), 6), "고쳐 줘".into(), ai.clone()).unwrap();
+    let sent = ai.last_user().unwrap();
+    assert!(sent.contains(">표 뒤 문단</p>"), "{sent}");
+    env.accept(&id, &r).unwrap();
+    assert_eq!(env.text(&id, &body(2)), "표 뒤 단락");
 }

@@ -2183,14 +2183,15 @@ impl AiLane {
 
 impl DocManager {
     /// AI 문맥: 고른 범위(`from`·`to`, 차례는 상관없다)의 문단과 앞뒤 한 문단의 글, 그때의 수정 번호.
-    /// 그 문서의 작업 스레드에서 읽는다(문서를 바꾸지 않는다). 칸 안 선택은 그 칸의 문단만 준다.
-    /// 없는 자리면 `BadPosition`.
+    /// 그 문서의 작업 스레드에서 읽는다. 문서의 글은 바꾸지 않지만 찾기처럼 치다 만 글자를 치우고 원본을 지킬 기준을 만든다.
+    /// 칸 안 선택은 그 칸의 문단만 준다. 없는 자리면 `BadPosition`, 기준을 만들 수 없으면 보기만으로 바꾸고 `NotEditable`.
     pub fn ai_context(&self, id: &str, from: TextPos, to: TextPos) -> Result<AiContext, ErrorCode> {
         self.call(id, None, |reply| Job::AiContext { from, to, reply })
     }
 
     /// 고치기 제안(`ai_suggest`). 문맥을 읽고 → AI 스레드에 요청을 넘기고 → 답을 기다린다. 기다리는 동안 다른 명령
-    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 보내지 않고 `NotEditable`. 그만뒀으면(`ai_cancel`)
+    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 `NotEditable`, 고른 글이 모두 잠겼으면 `PartLocked`이고 둘 다
+    /// 보내지 않는다. 그만뒀으면(`ai_cancel`)
     /// 답을 버리고 `AiCancelled`, 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
     /// 문서가 받지 못할 제안은 여기서 빼고 `dropped`에 센다(`ai_fit`). 남은 것이 없으면 `AiNotFound`.
     pub fn ai_suggest(

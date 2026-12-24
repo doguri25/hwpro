@@ -115,7 +115,8 @@ fn slice_chars(s: &str, a: u32, b: u32) -> String {
 }
 
 /// 고른 문단과 앞뒤 한 문단을 고른다. `from`·`to`가 가리키는 문단이 `paras`에 없거나, 차례가 거꾸로거나,
-/// 글자 순번이 문단 길이를 넘거나, 한도를 넘으면 `BAD_ARGS`.
+/// 글자 순번이 문단 길이를 넘거나, 한도를 넘으면 `BAD_ARGS`. 잠긴 문단은 골랐어도 앞뒤 흐름(context)으로만 넣고,
+/// 고른 글이 모두 잠겼으면 `PART_LOCKED`.
 pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context, ErrorCode> {
     let fr = ParaRef::of(from);
     let tr = ParaRef::of(to);
@@ -135,18 +136,28 @@ pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context
     }
     let mut sent = Vec::with_capacity(hi - lo + 1);
     let mut total = 0usize;
+    // 고른 글이 있는 문단 가운데 열린 것과 잠긴 것이 있는가.
+    let (mut open, mut shut) = (false, false);
     for (k, p) in paras.iter().enumerate().take(hi + 1).skip(lo) {
         total += p.text.chars().count();
-        let target = (i..=j).contains(&k);
-        let sel = target.then(|| {
+        let picked = (i..=j).contains(&k).then(|| {
             let a = if k == i { from.offset } else { 0 };
             let b = if k == j { to.offset } else { len(k) };
             (a, b)
         });
+        if picked.is_some_and(|(a, b)| a < b) {
+            open |= !p.locked;
+            shut |= p.locked;
+        }
+        let sel = picked.filter(|_| !p.locked);
+        let target = sel.is_some();
         sent.push(Sent { label: p.at.label(), at: p.at.clone(), text: p.text.clone(), target, sel });
     }
     if total > MAX_CHARS {
         return Err(ErrorCode::BadArgs);
+    }
+    if shut && !open {
+        return Err(ErrorCode::PartLocked);
     }
     // 번호표가 겹치면(같은 문단이 두 번) 검증이 모호해진다.
     let mut labels: Vec<&str> = sent.iter().map(|s| s.label.as_str()).collect();
@@ -192,7 +203,20 @@ mod tests {
     use super::*;
 
     fn p(para: u32, text: &str) -> ParaText {
-        ParaText { at: ParaRef { section: 0, para, cell: vec![] }, text: text.into() }
+        ParaText { at: ParaRef { section: 0, para, cell: vec![] }, text: text.into(), locked: false }
+    }
+
+    #[test]
+    fn locked_paragraph_is_never_a_target() {
+        let mut paras: Vec<_> = (0..4).map(|k| p(k, &format!("문단{k}"))).collect();
+        paras[1].locked = true;
+        let ctx = build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(3)).unwrap();
+        let roles: Vec<_> = ctx.sent.iter().map(|s| (s.target, s.sel)).collect();
+        assert_eq!(roles, vec![(false, None), (false, None), (true, Some((0, 3))), (false, None)]);
+        assert_eq!(ctx.selected_text(), "문단2");
+        // 열린 문단에는 고른 글이 없다: 고칠 것은 모두 잠겼다.
+        assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(0)), Err(ErrorCode::PartLocked));
+        assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[1].at.pos(1)), Err(ErrorCode::PartLocked));
     }
 
     #[test]

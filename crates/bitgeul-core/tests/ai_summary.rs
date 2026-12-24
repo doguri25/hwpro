@@ -766,7 +766,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
     let item = Item { text: text(), sources: vec![], grounded: false };
     let todo = Todo { text: text(), owner: Some(text()), due: Some(text()), sources: vec![], grounded: false };
     let resp = SummaryResp { rec_id: "1-0".into(), summary: text(), decisions: vec![item.clone()], todos: vec![todo.clone()], stale: false };
-    let para = ParaText { at: at.clone(), text: text() };
+    let para = ParaText { at: at.clone(), text: text(), locked: false };
     let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
     let edit = SuggestEdit { start: pos.clone(), end: pos.clone(), text: text(), expect: text() };
     let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text(), edits: vec![edit.clone()] };

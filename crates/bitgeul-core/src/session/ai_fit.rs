@@ -1,14 +1,37 @@
-//! AI 제안 가운데 이 문서가 받을 수 있는 것만 남긴다(`Job::AiFit`). 문서를 바꾸지 않는다.
+//! AI에 보낼 글을 읽고(`read`, `Job::AiContext`), 받은 제안 가운데 이 문서가 받을 수 있는 것만 남긴다(`fit`, `Job::AiFit`).
+//! 문서를 바꾸지 않는다.
 //!
 //! 고침 묶음은 하나라도 거절되면 통째로 되돌아가므로, 넣기 전에 제안마다 넣을 때와 같은 물음을 한다: 지금 글과 컨트롤과 제어
 //! 글자와 잠긴 자리(`DocEngine::check_one`), 마크다운·ODT 원문에 적을 수 있는지(`source::check_edit`).
 //! 마크다운과 ODT는 한 문단의 고침을 모두 합친 글로 판정하므로, 하나씩은 되어도 함께는 안 되는 것이 있다. 그래서 남은 묶음을
 //! 한 번 더 묻고, 안 되면 문서 차례로 하나씩 더해 보며 걸리는 것만 뺀다.
 
-use super::source::{check_edit, SourceKind};
+use super::source::{check_compose, check_edit, SourceKind};
+use super::AiContext;
+use crate::ai::context::MAX_PARAS;
 use crate::ai::SuggestChange;
 use crate::engine::{DocEngine, EngineError};
-use crate::protocol::{EditCmd, ErrorCode};
+use crate::preserve::Need;
+use crate::protocol::{EditCmd, ErrorCode, TextPos};
+
+/// 고른 범위와 앞뒤 문단의 글. 차례는 찾기와 같다: 치다 만 글자를 치우고 → 원본을 지킬 기준을 만들고 → 읽는다. 기준을 만들 수
+/// 없는 문서는 이때 보기만으로 바뀌므로 부르는 쪽이 문서 상태를 다시 알려야 한다(`NOT_EDITABLE`).
+pub(crate) fn read(kind: &SourceKind, engine: &mut DocEngine, from: &TextPos, to: &TextPos) -> Result<AiContext, EngineError> {
+    engine.ensure_editable()?;
+    engine.clear_composition()?;
+    let base = engine.ensure_base()?;
+    let (mut paras, from, to) = engine.ai_paras(from, to)?;
+    // 한도를 넘으면 어차피 보내지 않는다(`context::build`).
+    if paras.len() <= MAX_PARAS {
+        for p in &mut paras {
+            let at = p.at.pos(0);
+            // 마크다운과 ODT의 잠긴 조각은 기준이 모른다.
+            p.locked = engine.pos_locked(&base, &at, Need::Text)
+                || check_compose(kind, engine, &at, "가").is_err_and(|e| e.code == ErrorCode::PartLocked);
+        }
+    }
+    Ok(AiContext { paras, from, to, revision: engine.revision() })
+}
 
 /// 받을 수 있는 제안(차례 그대로)과 뺀 수. 읽은 뒤 문서가 바뀌었거나 한글을 조합하는 중이면(치던 글자가 든 글이라 제안의 자리와
 /// 어긋난다) 엔진을 건드리지 않고 `AI_STALE`.
