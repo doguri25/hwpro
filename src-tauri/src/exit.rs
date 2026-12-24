@@ -9,8 +9,12 @@
 //!     카드의 "그만두기"는 `exit_cancelled`(끝내기를 거둔다), "기다리지 않고 끝내기"는 `exit_confirmed`(핵심부에 닿은 것만
 //!     `EXIT_HURRY`까지 저장하고 끝낸다)다.
 //!   - 옛 token의 답은 무시한다.
+//! - 저장하는 동안에도 창은 입력을 받는다. 그래서 저장한 뒤 화면을 한 번 더 마무리시키고(새 token), 저장할 고침이 남았으면
+//!   저장과 마무리를 되풀이한다. 첫 저장을 시작하고 `EXIT_AGAIN`(10초)이 지나도 남았으면 같은 카드로 묻고 이어 간다. 물었고
+//!   화면이 살아 있으면 고를 때까지 기다린다. 물을 수 없을 때만 `EXIT_FLUSH`(60초)에서 그만둔다.
 //! - 그 뒤 저장할 곳 필요·문제인 준비된 문서가 없으면 끝낸다. 있으면 끝내지 않고 화면에 `EXIT_BLOCKED`를 보내고, 다음
 //!   요청을 다시 받을 수 있게 처음 상태로 돌린다.
+//! - 끝내기로 한 뒤 앱이 꺼지기까지 들어온 고침은 `RunEvent::Exit`에서 `EXIT_HURRY`까지 저장한다([`ExitGate::last_flush`]).
 //! - 저장하는 동안 온 요청은 막기만 한다(겹쳐 돌지 않는다).
 //! - 화면이 "저장하지 않고 끝내기"를 고르면 `exit_confirmed` → 확인 표시를 세우고 끝낸다. 확인된 뒤의 요청은 막지 않는다.
 //! - 창이 이미 없어진 뒤 온 끝내기 요청(화면에 물을 수 없다)은 저장만 하고 끝낸다.
@@ -35,12 +39,13 @@
 //!   심부름꾼을 띄운 뒤 끝낸다. 띄우지 못하면 돌아가 위의 차례를 그대로 탄다(`cleanup_before_exit`는 두 번 불러도 된다: 비운
 //!   자원표를 다시 비운다).
 
+use std::cell::Cell;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bitgeul_core::commands::Core;
-use bitgeul_core::protocol::DocSummary;
+use bitgeul_core::protocol::{DocStatus, DocSummary, SaveState};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -53,7 +58,7 @@ pub const EXIT_BLOCKED: &str = "bitgeul://exit-blocked";
 /// 앱을 끝내기 전 화면에 마무리를 시키는 이벤트(페이로드: `{token}`). 화면은 `exit_settled {token}`으로 답한다.
 pub const EXIT_SETTLE: &str = "bitgeul://exit-settle";
 
-/// 앱을 끝낼 때 남은 저장을 기다리는 한도.
+/// 앱을 끝낼 때 남은 저장을 기다리는 한도. 카드로 물었고 화면이 살아 있으면 더 기다린다.
 pub const EXIT_FLUSH: Duration = Duration::from_secs(60);
 
 /// 마무리하는 동안 화면에 남은 일을 묻는 이벤트(페이로드: `{token}`). 화면은 `exit_busy {token, docs}`로 답한다.
@@ -65,8 +70,28 @@ pub const EXIT_SETTLE_WAIT: Duration = Duration::from_secs(5);
 /// 남은 일을 묻는 간격.
 const EXIT_PING: Duration = Duration::from_secs(1);
 
+/// 첫 저장을 시작하고 이만큼 지나도 저장할 것이 남았으면 카드로 묻는다(저장이 느리거나, 저장하는 동안 이어 친다).
+const EXIT_AGAIN: Duration = Duration::from_secs(10);
+
+/// 저장해도 남은 것이 있어 되풀이할 때 쉬는 틈.
+const EXIT_PAUSE: Duration = Duration::from_millis(100);
+
 /// "기다리지 않고 끝내기"를 고른 뒤 남은 저장을 기다리는 한도.
 const EXIT_HURRY: Duration = Duration::from_secs(5);
+
+/// 끝내기가 기다리는 한도들(시험은 짧게 준다).
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    settle: Duration,
+    ping: Duration,
+    again: Duration,
+    pause: Duration,
+    flush: Duration,
+    hurry: Duration,
+}
+
+const LIMITS: Limits =
+    Limits { settle: EXIT_SETTLE_WAIT, ping: EXIT_PING, again: EXIT_AGAIN, pause: EXIT_PAUSE, flush: EXIT_FLUSH, hurry: EXIT_HURRY };
 
 /// 끝내기 상태.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,8 +184,10 @@ struct SettleState {
     /// 마지막 답에서 남은 일이 있다던 문서와 그 답이 온 때.
     owing: Vec<String>,
     owed_at: Option<Instant>,
-    /// 카드로 물었다.
-    asked: bool,
+    /// 카드에 알린 문서(비었으면 아직 묻지 않았다).
+    told: Vec<String>,
+    /// 저장을 시작한 뒤 카드로 물을 때.
+    ask_at: Option<Instant>,
     order: Option<Order>,
 }
 
@@ -207,6 +234,26 @@ impl SettleState {
         token
     }
 
+    /// 저장한 뒤 같은 끝내기에서 마무리를 한 번 더 시킨다. 고른 것과 물은 것은 그대로다.
+    fn again(&mut self) -> u64 {
+        self.token = self.token.wrapping_add(1);
+        self.waiting = true;
+        self.answered = false;
+        self.owing.clear();
+        self.owed_at = None;
+        self.token
+    }
+
+    /// 화면이 `within` 안에 답했다(카드로 물으면 보고 고를 수 있다).
+    fn alive(&self, now: Instant, within: Duration) -> bool {
+        self.heard_at.is_some_and(|t| now.saturating_duration_since(t) < within)
+    }
+
+    /// 남은 문서가 `docs`일 때 카드에 새로 알릴 것.
+    fn news(&self, docs: &[String]) -> Option<Vec<String>> {
+        (!docs.is_empty() && self.told.is_empty()).then(|| docs.to_vec())
+    }
+
     /// 화면의 답 하나. 지금 기다리는 token이면 받는다(옛 token·기다리지 않을 때의 답은 무시).
     fn answer(&mut self, token: u64) -> bool {
         let ok = self.waiting && self.token == token;
@@ -227,6 +274,11 @@ impl SettleState {
         ok
     }
 
+    /// 저장을 시작하고 오래 지났다.
+    fn late(&self, now: Instant) -> bool {
+        self.ask_at.is_some_and(|t| now >= t)
+    }
+
     /// `start`에 시작한 기다림이 `now`에 할 일.
     fn step(&self, start: Instant, now: Instant, limit: Duration) -> SettleStep {
         let since = |t: Instant| now.saturating_duration_since(t);
@@ -238,8 +290,8 @@ impl SettleState {
         } else if self.order == Some(Order::Hurry) {
             SettleStep::End(SettleEnd::Hurried)
         } else if since(self.owed_at.unwrap_or(start)) >= limit {
-            SettleStep::End(SettleEnd::TimedOut { alive: self.heard_at.is_some_and(|t| since(t) < limit) })
-        } else if !self.asked && !self.owing.is_empty() && since(start) >= limit {
+            SettleStep::End(SettleEnd::TimedOut { alive: self.alive(now, limit) })
+        } else if (since(start) >= limit || self.late(now)) && self.news(&self.owing).is_some() {
             SettleStep::Ask
         } else {
             SettleStep::Wait
@@ -264,11 +316,34 @@ impl SettleWait {
         self.lock().begin()
     }
 
+    fn again(&self) -> u64 {
+        self.lock().again()
+    }
+
     /// 화면의 답. 받았으면 true.
     fn answer(&self, token: u64) -> bool {
-        let ok = self.lock().answer(token);
+        let mut g = self.lock();
+        let ok = g.answer(token);
+        if ok {
+            g.heard_at = Some(Instant::now());
+        }
+        drop(g);
         self.cv.notify_all();
         ok
+    }
+
+    fn alive(&self, within: Duration) -> bool {
+        self.lock().alive(Instant::now(), within)
+    }
+
+    /// 카드로 물었고 화면이 살아 있다: 사용자가 고를 때까지 기다린다.
+    fn asked(&self, within: Duration) -> bool {
+        let g = self.lock();
+        !g.told.is_empty() && g.alive(Instant::now(), within)
+    }
+
+    fn saving(&self, ask_at: Instant) {
+        self.lock().ask_at.get_or_insert(ask_at);
     }
 
     fn busy(&self, token: u64, docs: Vec<String>) -> bool {
@@ -291,8 +366,9 @@ impl SettleWait {
             let what = match g.step(start, now, limit) {
                 SettleStep::End(end) => break end,
                 SettleStep::Ask => {
-                    g.asked = true;
-                    SettleTell::Ask(g.owing.clone())
+                    let docs = g.news(&g.owing).unwrap_or_default();
+                    g.told.clone_from(&docs);
+                    SettleTell::Ask(docs)
                 }
                 SettleStep::Wait if now >= next => {
                     next = now + ping;
@@ -309,31 +385,67 @@ impl SettleWait {
             g = self.lock();
         };
         g.waiting = false;
+        g.owing.clear();
+        g.owed_at = None;
         end
     }
 
-    /// `done`이 끝났다고 알릴 때까지 `limit`까지 기다린다. 끝났으면 true, 사용자가 그만두면 바로, 기다리지 않겠다고 하면
-    /// `hurry`까지만 기다린다.
-    fn wait_flush(&self, done: &Receiver<bool>, limit: Duration, hurry: Duration) -> bool {
-        let mut until = Instant::now() + limit;
-        let mut hurried = false;
-        loop {
-            match self.lock().order {
-                Some(Order::Cancel) => return false,
-                Some(Order::Hurry) if !hurried => {
-                    hurried = true;
-                    until = until.min(Instant::now() + hurry);
-                }
-                _ => {}
+    /// `done`이 끝났다고 알릴 때까지 `until`까지 기다린다. 끝났으면 true, 사용자가 그만두면 바로, 기다리지 않겠다고 하면
+    /// `hurry`까지만 기다린다. 기다리는 동안에도 화면에 남은 일을 묻고, 오래 걸리면 저장할 것이 남은 문서(`left`)를 카드로
+    /// 묻는다. 물은 뒤에는 화면이 살아 있는 한 `until`이 지나도 고를 때까지 기다린다.
+    fn wait_flush(
+        &self,
+        done: &Receiver<bool>,
+        until: Instant,
+        l: &Limits,
+        left: impl Fn() -> Vec<String>,
+        mut tell: impl FnMut(SettleTell),
+    ) -> bool {
+        let mut next = Instant::now() + l.ping;
+        let mut hurry = None;
+        self.lock().waiting = true;
+        let ok = loop {
+            let mut docs = left();
+            let now = Instant::now();
+            let mut g = self.lock();
+            match g.order {
+                Some(Order::Cancel) => break false,
+                Some(Order::Hurry) => _ = hurry.get_or_insert(now + l.hurry),
+                None => {}
             }
-            let left = until.saturating_duration_since(Instant::now());
-            match done.recv_timeout(left.min(Duration::from_millis(100))) {
-                Ok(ok) => return ok,
-                Err(RecvTimeoutError::Disconnected) => return false,
-                Err(RecvTimeoutError::Timeout) if left.is_zero() => return false,
+            let alive = g.alive(now, l.settle);
+            if alive && g.late(now) && hurry.is_none() {
+                let more: Vec<String> = g.owing.iter().filter(|d| !docs.contains(d)).cloned().collect();
+                docs.extend(more);
+                if let Some(docs) = g.news(&docs) {
+                    g.told.clone_from(&docs);
+                    drop(g);
+                    tell(SettleTell::Ask(docs));
+                    continue;
+                }
+            }
+            let over = match hurry {
+                Some(t) => now >= t,
+                None => now >= until && (g.told.is_empty() || !alive),
+            };
+            drop(g);
+            if now >= next {
+                next = now + l.ping;
+                tell(SettleTell::Ping);
+            }
+            match done.recv_timeout(if over { Duration::ZERO } else { l.ping.min(Duration::from_millis(100)) }) {
+                Ok(ok) => break ok,
+                Err(RecvTimeoutError::Disconnected) => break false,
+                Err(RecvTimeoutError::Timeout) if over => break false,
                 Err(RecvTimeoutError::Timeout) => {}
             }
-        }
+        };
+        self.lock().waiting = false;
+        ok
+    }
+
+    fn hurried(&self) -> bool {
+        self.lock().order == Some(Order::Hurry)
     }
 
     fn cancelled(&self) -> bool {
@@ -439,6 +551,16 @@ impl ExitGate {
         self.lock().phase
     }
 
+    /// 앱이 꺼지는 마지막 자리(`RunEvent::Exit`)에서 남은 저장을 기다릴 한도. 문지기를 거치지 않은 끝내기는 여기서 저장하고,
+    /// 거쳤으면 끝내기로 한 뒤에 들어온 고침(`left`)이 있을 때만 짧게 한다.
+    pub fn last_flush(&self, left: impl FnOnce() -> Vec<String>) -> Option<Duration> {
+        if self.phase() != Phase::Confirmed {
+            Some(EXIT_FLUSH)
+        } else {
+            (!self.settle.hurried() && !left().is_empty()).then_some(EXIT_HURRY)
+        }
+    }
+
     /// 끝내기로 했고, 끝낸 뒤 다시 켜는가.
     pub fn restarting(&self) -> bool {
         let g = self.lock();
@@ -495,25 +617,19 @@ impl ExitGate {
 
     /// 저장 스레드: (창이 있으면) 화면에 마무리를 시키고, 남은 저장을 끝내고 위험한 문서를 본 뒤 끝내거나 화면에 묻는다.
     fn flush_then_decide(&self, app: &AppHandle, ask: bool) {
-        // 물을 창이 없어도 앞선 끝내기에서 고른 것은 잊는다.
-        let token = self.settle.begin();
-        let silent = needs_settle(ask) && self.settle_screen(app, token) == SettleEnd::TimedOut { alive: false };
+        let core = app.try_state::<Arc<Core>>().map(|c| c.inner().clone());
+        let host = AppHost { gate: self, app, core: core.as_ref(), asked: Cell::new(false) };
+        let silent = self.finish(&host, ask, &LIMITS);
         let ask = self.can_ask(ask, silent);
-        let risky: Vec<DocSummary> = match app.try_state::<Arc<Core>>() {
-            Some(core) if !self.settle.cancelled() => {
-                self.flush(core.inner());
-                // 이름 없는 문서(M3f)는 따로 다루지 않는다: 고쳐서 저장된 것은 `at_risk`에 없고(다음 시작에 되살아난다),
-                // 손대지 않은 것은 `flush_all`/닫기가 파일을 지운다(핵심부 시험 `at_risk_skips_saved_untitled`).
-                core.docs.at_risk()
-            }
-            _ => Vec::new(),
-        };
         if self.settle.cancelled() {
             if self.decide(Phase::Idle) {
                 quit_mac::reply(false);
             }
             return;
         }
+        // 이름 없는 문서(M3f)는 따로 다루지 않는다: 고쳐서 저장된 것은 `at_risk`에 없고(다음 시작에 되살아난다), 손대지 않은
+        // 것은 `flush_all`/닫기가 파일을 지운다(핵심부 시험 `at_risk_skips_saved_untitled`).
+        let risky = core.map_or_else(Vec::new, |c| c.docs.at_risk());
         let (next, phase) = after_flush(ask, !risky.is_empty());
         match next {
             AfterFlush::Exit => self.leave(app),
@@ -522,50 +638,57 @@ impl ExitGate {
         }
     }
 
-    /// 화면에 마무리를 시키고 끝나기를 기다린다. 오래 걸리면 카드로 묻고 더 기다린다.
-    fn settle_screen(&self, app: &AppHandle, token: u64) -> SettleEnd {
-        if let Err(e) = app.emit(EXIT_SETTLE, json!({ "token": token })) {
-            eprintln!("빛글: 끝내기 마무리를 화면에 알리지 못함: {e}");
-            return SettleEnd::TimedOut { alive: false };
-        }
-        let mut asked = false;
-        let end = self.settle.wait(EXIT_SETTLE_WAIT, EXIT_PING, |what| match what {
-            SettleTell::Ping => {
-                let _ = app.emit(EXIT_WAITING, json!({ "token": token }));
-                // 카드로 묻는 동안 온 로그아웃은 붙들지 않는다.
-                if asked && self.take_held() {
-                    quit_mac::reply(false);
+    /// 마무리와 저장. 저장하는 동안에도 창은 입력을 받으므로, 저장한 뒤 화면을 한 번 더 마무리시키고 저장할 것이 남았으면
+    /// 되풀이한다. 오래 걸리면 카드로 묻고 고를 때까지 이어 가며, 물을 수 없으면 `flush`까지만 한다. "기다리지 않고 끝내기"를
+    /// 고르면 한 번만 저장한다. 화면이 끝내 답하지 않았으면 true.
+    fn finish(&self, host: &impl Host, ask: bool, l: &Limits) -> bool {
+        // 물을 창이 없어도 앞선 끝내기에서 고른 것은 잊는다.
+        let mut token = self.settle.begin();
+        let mut silent = false;
+        let mut until = None;
+        loop {
+            // 답하지 않던 화면은 다시 답하기 시작했을 때만 또 시킨다.
+            if needs_settle(ask) && (!silent || self.settle.alive(l.settle)) {
+                silent = self.settle_screen(host, token, l) == SettleEnd::TimedOut { alive: false };
+            }
+            if self.settle.cancelled() {
+                break;
+            }
+            let now = Instant::now();
+            if let Some(until) = until {
+                if host.left().is_empty() || self.settle.hurried() || (now >= until && !self.settle.asked(l.settle)) {
+                    break;
                 }
+                std::thread::sleep(l.pause);
             }
-            SettleTell::Ask(ids) => {
-                asked = true;
-                let docs = app.try_state::<Arc<Core>>().map_or_else(Vec::new, |core| core.docs.list());
-                let docs: Vec<DocSummary> = docs.into_iter().filter(|d| ids.contains(&d.doc_id)).collect();
-                self.ask(app, &docs, true, None);
+            let until = *until.get_or_insert(now + l.flush);
+            self.settle.saving(now + l.again);
+            let done = self.settle.wait_flush(&host.save(l.flush), until, l, || host.left(), |what| {
+                if ask {
+                    host.tell(token, what);
+                }
+            });
+            if self.settle.cancelled() || self.settle.hurried() {
+                break;
             }
-        });
-        if let SettleEnd::TimedOut { .. } = end {
-            eprintln!("빛글: 화면이 {EXIT_SETTLE_WAIT:?} 동안 마무리도 남은 일도 답하지 않음(그대로 저장한다)");
+            if !done {
+                eprintln!("빛글: 종료 전 저장을 끝내지 못함");
+            }
+            token = self.settle.again();
         }
-        end
+        silent && !self.settle.alive(l.settle)
     }
 
-    /// 남은 저장을 끝낸다. 기다리는 동안 카드에서 고른 것을 따른다.
-    fn flush(&self, core: &Arc<Core>) {
-        let (tx, rx) = sync_channel(1);
-        let saver = core.clone();
-        let spawned = std::thread::Builder::new()
-            .name("exit-save".into())
-            .spawn(move || {
-                let _ = tx.send(saver.docs.flush_all(EXIT_FLUSH));
-            });
-        let done = match spawned {
-            Ok(_) => self.settle.wait_flush(&rx, EXIT_FLUSH, EXIT_HURRY),
-            Err(_) => core.docs.flush_all(EXIT_FLUSH),
-        };
-        if !done && !self.settle.cancelled() {
-            eprintln!("빛글: 종료 전 저장을 끝내지 못함");
+    /// 화면에 마무리를 시키고 끝나기를 기다린다. 오래 걸리면 카드로 묻고 더 기다린다.
+    fn settle_screen(&self, host: &impl Host, token: u64, l: &Limits) -> SettleEnd {
+        if !host.settle(token) {
+            return SettleEnd::TimedOut { alive: false };
         }
+        let end = self.settle.wait(l.settle, l.ping, |what| host.tell(token, what));
+        if let SettleEnd::TimedOut { .. } = end {
+            eprintln!("빛글: 화면이 {:?} 동안 마무리도 남은 일도 답하지 않음(그대로 저장한다)", l.settle);
+        }
+        end
     }
 
     /// 화면에 카드로 묻는다. `phase`가 있으면 먼저 그 상태로 돌린다. 맥이 답을 기다리면 "멈춤"으로 답한다.
@@ -605,6 +728,82 @@ impl ExitGate {
     }
 }
 
+/// 끝내기가 화면과 핵심부에 시키는 일(시험은 앱 없이 이것만 바꿔 끼운다).
+trait Host {
+    /// 화면에 마무리를 시킨다. 알리지 못했으면 false.
+    fn settle(&self, token: u64) -> bool;
+    fn tell(&self, token: u64, what: SettleTell);
+    /// 저장할 것이 남은 문서.
+    fn left(&self) -> Vec<String>;
+    /// 남은 저장을 시작한다. 끝나면 알린다.
+    fn save(&self, limit: Duration) -> Receiver<bool>;
+}
+
+struct AppHost<'a> {
+    gate: &'a ExitGate,
+    app: &'a AppHandle,
+    core: Option<&'a Arc<Core>>,
+    asked: Cell<bool>,
+}
+
+impl Host for AppHost<'_> {
+    fn settle(&self, token: u64) -> bool {
+        let sent = self.app.emit(EXIT_SETTLE, json!({ "token": token }));
+        if let Err(e) = &sent {
+            eprintln!("빛글: 끝내기 마무리를 화면에 알리지 못함: {e}");
+        }
+        sent.is_ok()
+    }
+
+    fn tell(&self, token: u64, what: SettleTell) {
+        match what {
+            SettleTell::Ping => {
+                let _ = self.app.emit(EXIT_WAITING, json!({ "token": token }));
+                // 카드로 묻는 동안 온 로그아웃은 붙들지 않는다.
+                if self.asked.get() && self.gate.take_held() {
+                    quit_mac::reply(false);
+                }
+            }
+            SettleTell::Ask(ids) => {
+                self.asked.set(true);
+                let docs = self.core.map_or_else(Vec::new, |core| core.docs.list());
+                let docs: Vec<DocSummary> = docs.into_iter().filter(|d| ids.contains(&d.doc_id)).collect();
+                self.gate.ask(self.app, &docs, true, None);
+            }
+        }
+    }
+
+    fn left(&self) -> Vec<String> {
+        self.core.map_or_else(Vec::new, |core| unsaved(core))
+    }
+
+    fn save(&self, limit: Duration) -> Receiver<bool> {
+        self.core.map_or_else(|| sync_channel(1).1, |core| save_all(core, limit))
+    }
+}
+
+/// 저장할 고침이 남은 문서(저장할 곳 필요·문제로 막힌 것은 `at_risk`가 센다).
+pub fn unsaved(core: &Core) -> Vec<String> {
+    let left = |s: &DocStatus| match s {
+        DocStatus::Ready { editable, save, .. } => editable.editable && matches!(save, SaveState::Pending | SaveState::Saving),
+        _ => false,
+    };
+    core.docs.list().into_iter().filter(|d| left(&d.status)).map(|d| d.doc_id).collect()
+}
+
+/// 남은 저장을 다른 스레드에서 끝낸다(기다리는 동안 카드에서 고른 것을 따르게).
+fn save_all(core: &Arc<Core>, limit: Duration) -> Receiver<bool> {
+    let (tx, rx) = sync_channel(1);
+    let (saver, done) = (core.clone(), tx.clone());
+    let spawned = std::thread::Builder::new().name("exit-save".into()).spawn(move || {
+        let _ = done.send(saver.docs.flush_all(limit));
+    });
+    if spawned.is_err() {
+        let _ = tx.send(core.docs.flush_all(limit));
+    }
+    rx
+}
+
 /// 화면의 마무리 답(`exit_settled {token}`). 지금 기다리는 token이 아니면 무시한다.
 #[tauri::command]
 pub fn exit_settled(token: u64, gate: tauri::State<'_, Arc<ExitGate>>) {
@@ -638,6 +837,7 @@ pub fn restart_app(app: AppHandle, gate: tauri::State<'_, Arc<ExitGate>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     /// `restart_app` 뒤 저장할 곳을 묻는 카드가 뜬 문지기.
     fn asked_to_restart() -> ExitGate {
@@ -871,7 +1071,7 @@ mod tests {
             assert_eq!(step_at(&s, start, ms), SettleStep::Wait);
         }
         assert_eq!(step_at(&s, start, 5000), SettleStep::Ask);
-        s.asked = true;
+        s.told = doc();
         s.busy(t, doc(), start + Duration::from_secs(70));
         assert_eq!(step_at(&s, start, 74_999), SettleStep::Wait, "묻고 나서도 기다린다");
         assert_eq!(step_at(&s, start, 75_000), SettleStep::End(SettleEnd::TimedOut { alive: false }), "화면이 죽었다");
@@ -974,18 +1174,19 @@ mod tests {
         let w = SettleWait::default();
         let (tx, rx) = sync_channel(1);
         let short = Duration::from_millis(50);
+        let wait = |limit: Duration, hurry: Duration| w.wait_flush(&rx, Instant::now() + limit, &Limits { hurry, ..LIMITS }, Vec::new, |_| {});
         w.begin();
-        assert!(!w.wait_flush(&rx, short, LONG), "한도");
+        assert!(!wait(short, LONG), "한도");
         w.order(Order::Hurry);
         let start = Instant::now();
-        assert!(!w.wait_flush(&rx, LONG, short));
+        assert!(!wait(LONG, short));
         assert!(start.elapsed() < Duration::from_secs(4));
         w.order(Order::Cancel);
-        assert!(!w.wait_flush(&rx, LONG, LONG));
+        assert!(!wait(LONG, LONG));
         assert!(start.elapsed() < Duration::from_secs(4));
         w.begin();
         tx.send(true).unwrap();
-        assert!(w.wait_flush(&rx, LONG, LONG));
+        assert!(wait(LONG, LONG));
     }
 
     /// 카드에서 고른 것은 끝내는 중에만 듣는다. 끝내는 중이 아니면 "저장하지 않고 끝내기"는 바로 끝낸다.
@@ -1010,6 +1211,250 @@ mod tests {
         assert!(gate.take_held());
         assert_eq!(gate.phase(), Phase::Flushing);
         assert!(!gate.decide(Phase::Confirmed), "두 번 답하지 않는다");
+    }
+
+    /// 앱 없이 도는 끝내기. `on_*`은 그 일을 시킬 때마다 부른다.
+    struct Fake<'a> {
+        gate: &'a ExitGate,
+        left: RefCell<Vec<String>>,
+        /// 시킨 일의 차례: 마무리 s, 저장 f.
+        log: RefCell<String>,
+        cards: RefCell<Vec<Vec<String>>>,
+        /// 화면이 답하는가.
+        alive: Cell<bool>,
+        on_settle: Box<dyn Fn(&Fake) + 'a>,
+        on_save: Box<dyn Fn(&Fake) -> Option<bool> + 'a>,
+        on_ping: Box<dyn Fn(&Fake) + 'a>,
+        never: RefCell<Vec<std::sync::mpsc::SyncSender<bool>>>,
+    }
+
+    impl Host for Fake<'_> {
+        fn settle(&self, token: u64) -> bool {
+            self.log.borrow_mut().push('s');
+            (self.on_settle)(self);
+            if self.alive.get() {
+                self.gate.settled(token);
+            }
+            self.alive.get()
+        }
+
+        fn tell(&self, token: u64, what: SettleTell) {
+            match what {
+                SettleTell::Ping => {
+                    if self.alive.get() {
+                        self.gate.busy(token, vec![]);
+                    }
+                    (self.on_ping)(self);
+                }
+                SettleTell::Ask(docs) => self.cards.borrow_mut().push(docs),
+            }
+        }
+
+        fn left(&self) -> Vec<String> {
+            self.left.borrow().clone()
+        }
+
+        fn save(&self, _: Duration) -> Receiver<bool> {
+            self.log.borrow_mut().push('f');
+            let (tx, rx) = sync_channel(1);
+            match (self.on_save)(self) {
+                Some(ok) => tx.send(ok).unwrap(),
+                None => self.never.borrow_mut().push(tx),
+            }
+            rx
+        }
+    }
+
+    const SHORT: Limits = Limits {
+        settle: Duration::from_secs(3),
+        ping: Duration::from_millis(10),
+        again: Duration::from_millis(80),
+        pause: Duration::from_millis(1),
+        flush: Duration::from_millis(250),
+        hurry: Duration::from_millis(30),
+    };
+
+    fn quitting(gate: &ExitGate) -> Fake<'_> {
+        gate.set(Phase::Flushing);
+        Fake {
+            gate,
+            left: RefCell::default(),
+            log: RefCell::default(),
+            cards: RefCell::default(),
+            alive: Cell::new(true),
+            on_settle: Box::new(|_| {}),
+            on_save: Box::new(|_| Some(true)),
+            on_ping: Box::new(|_| {}),
+            never: RefCell::default(),
+        }
+    }
+
+    /// 저장하는 동안 핵심부에 들어온 고침도, 화면에만 있던 글도 저장한 뒤에 끝낸다.
+    #[test]
+    fn text_typed_while_saving_is_saved_before_leaving() {
+        let gate = ExitGate::default();
+        let mut h = quitting(&gate);
+        // 첫 저장이 끝났을 때 새 고침이 핵심부에 있고, 두 번째 마무리가 화면의 글을 하나 더 넣는다.
+        h.on_save = Box::new(|h| {
+            *h.left.borrow_mut() = if h.log.borrow().as_str() == "sf" { doc() } else { vec![] };
+            Some(true)
+        });
+        assert!(!gate.finish(&h, true, &SHORT));
+        assert_eq!(*h.log.borrow(), "sfsfs");
+        let mut h = quitting(&gate);
+        h.on_settle = Box::new(|h| {
+            if h.log.borrow().len() == 3 {
+                *h.left.borrow_mut() = doc();
+            }
+        });
+        h.on_save = Box::new(|h| {
+            h.left.borrow_mut().clear();
+            Some(true)
+        });
+        gate.finish(&h, true, &SHORT);
+        assert_eq!(*h.log.borrow(), "sfsfs");
+        assert!(h.cards.borrow().is_empty());
+    }
+
+    /// 저장이 오래 걸리거나 이어 쳐서 끝나지 않으면 카드로 묻고, 고를 때까지 기다린다. 저장 한도가 지나도 묻지 않고 끝내지 않는다.
+    #[test]
+    fn unsaved_edits_are_asked_about_instead_of_leaving() {
+        // 저장이 돌아오지 않는다 / 한도까지 못 했다고 돌아온다 / 저장해도 새 고침이 이어진다.
+        for saved in [None, Some(false), Some(true)] {
+            for order in [Order::Cancel, Order::Hurry] {
+                let gate = ExitGate::default();
+                let mut h = quitting(&gate);
+                *h.left.borrow_mut() = doc();
+                h.on_save = Box::new(move |_| saved);
+                let start = Instant::now();
+                let choose = move |h: &Fake| {
+                    if start.elapsed() > 3 * SHORT.flush {
+                        assert!(h.gate.order(order));
+                    }
+                };
+                h.on_ping = Box::new(choose);
+                h.on_settle = Box::new(choose);
+                assert!(!gate.finish(&h, true, &SHORT));
+                assert!(start.elapsed() > 3 * SHORT.flush, "{saved:?}");
+                assert_eq!(*h.cards.borrow(), [doc()], "{saved:?}");
+                assert_eq!(gate.settle.cancelled(), order == Order::Cancel);
+            }
+        }
+    }
+
+    /// 물을 수 없으면(창이 없거나 화면이 멈췄거나 도중에 멈춤) 저장 한도까지만 하고 끝난다.
+    #[test]
+    fn unsaved_edits_do_not_hold_the_app_when_nobody_can_answer() {
+        for saved in [None, Some(false), Some(true)] {
+            for how in ["창 없음", "멈춘 화면", "묻고 나서 멈춤"] {
+                let gate = ExitGate::default();
+                let mut h = quitting(&gate);
+                *h.left.borrow_mut() = doc();
+                h.on_save = Box::new(move |_| saved);
+                h.alive.set(how == "묻고 나서 멈춤");
+                let dies = |h: &Fake| {
+                    if !h.cards.borrow().is_empty() {
+                        h.alive.set(false);
+                    }
+                };
+                h.on_ping = Box::new(dies);
+                h.on_settle = Box::new(dies);
+                // 붐비는 기계에서도 멈추기 앞에 물을 틈을 둔다.
+                let l = if h.alive.get() {
+                    Limits { settle: Duration::from_millis(1000), flush: Duration::from_millis(1500), ..SHORT }
+                } else {
+                    SHORT
+                };
+                let start = Instant::now();
+                let silent = gate.finish(&h, how != "창 없음", &l);
+                assert!(start.elapsed() >= l.flush, "{how} {saved:?}");
+                assert!(start.elapsed() < Duration::from_secs(20), "{how} {saved:?}");
+                assert_eq!(silent, how != "창 없음", "{how} {saved:?}");
+                assert_eq!(h.cards.borrow().len(), usize::from(how == "묻고 나서 멈춤"), "{how} {saved:?}");
+            }
+        }
+    }
+
+    /// "기다리지 않고 끝내기"는 한 번만 저장한다.
+    #[test]
+    fn hurrying_saves_only_once() {
+        let gate = ExitGate::default();
+        let mut h = quitting(&gate);
+        *h.left.borrow_mut() = doc();
+        h.on_settle = Box::new(|h| assert!(h.gate.order(Order::Hurry)));
+        gate.finish(&h, true, &SHORT);
+        assert_eq!(*h.log.borrow(), "sf");
+    }
+
+    /// 핵심부까지 이어서: 저장하는 동안 친 글이 다시 연 파일에 있다.
+    #[test]
+    fn text_typed_while_saving_is_in_the_file() {
+        use bitgeul_core::config::CoreConfig;
+        use bitgeul_core::protocol::{EditCmd, TextPos};
+        let base = std::env::temp_dir().join(format!("bitgeul-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let files = bitgeul_core::testkit::write_fixture_dir(&base.join("fix")).unwrap();
+        let file = files.iter().find(|p| p.ends_with("four-pages.hwpx")).unwrap();
+        let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+        let open = |dir: &str| {
+            let core = Arc::new(Core::with_config(CoreConfig::new(base.join(dir))));
+            let id = core.docs.open_path(file).doc_id;
+            core.docs.wait_settled(&id, Duration::from_secs(30)).unwrap();
+            (core, id)
+        };
+        let (core, id) = open("data");
+        let put = |text: &str| core.docs.edit(&id, vec![EditCmd::InsertText { at: at(0), text: text.into() }]).map(|_| ()).unwrap();
+        put("다");
+        let gate = ExitGate::default();
+        let mut h = quitting(&gate);
+        h.on_settle = Box::new(|h| if h.log.borrow().len() == 3 { put("가") });
+        h.on_save = Box::new(|h| {
+            let ok = core.docs.flush_all(Duration::from_secs(30));
+            if h.log.borrow().len() == 2 {
+                put("나");
+            }
+            Some(ok)
+        });
+        let h = CoreHost(h, &core);
+        gate.finish(&h, true, &LIMITS);
+        assert_eq!(unsaved(&core), Vec::<String>::new());
+        drop(h);
+        let (again, id) = open("again");
+        assert_eq!(again.docs.text(&id, at(0), at(3)).unwrap(), "가나다");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 남은 문서를 진짜 핵심부에 묻는다.
+    struct CoreHost<'a>(Fake<'a>, &'a Core);
+
+    impl Host for CoreHost<'_> {
+        fn settle(&self, token: u64) -> bool {
+            self.0.settle(token)
+        }
+        fn tell(&self, token: u64, what: SettleTell) {
+            self.0.tell(token, what)
+        }
+        fn left(&self) -> Vec<String> {
+            unsaved(self.1)
+        }
+        fn save(&self, limit: Duration) -> Receiver<bool> {
+            self.0.save(limit)
+        }
+    }
+
+    /// 끝내기로 한 뒤 앱이 꺼지기 직전까지 핵심부에 들어온 고침도 저장한다. 기다리지 않겠다고 했으면 두지 않는다.
+    #[test]
+    fn edits_that_arrive_after_the_decision_are_saved_at_exit() {
+        let gate = ExitGate::default();
+        assert_eq!(gate.last_flush(Vec::new), Some(EXIT_FLUSH), "문지기를 거치지 않은 끝내기");
+        gate.step(true, false);
+        gate.settle.begin();
+        assert_eq!(gate.last_flush(Vec::new), Some(EXIT_FLUSH));
+        gate.decide(Phase::Confirmed);
+        assert_eq!(gate.last_flush(Vec::new), None);
+        assert_eq!(gate.last_flush(doc), Some(EXIT_HURRY));
+        gate.settle.order(Order::Hurry);
+        assert_eq!(gate.last_flush(doc), None);
     }
 
     /// 묻고 난 뒤(처음 상태)의 다음 요청은 다시 저장부터 한다. 확인된 뒤 우리 `exit(0)`이 부른 요청은 막지 않는다.

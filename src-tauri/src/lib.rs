@@ -24,7 +24,7 @@ use bitgeul_core::update::handover;
 use serde_json::Value;
 use tauri::{Emitter, Manager};
 
-use exit::{ExitGate, Phase, EXIT_FLUSH};
+use exit::{ExitGate, EXIT_FLUSH};
 
 /// 앱을 끝낼 때 돌던 전사가 그만두기를 기다리는 한도.
 const EXIT_REC: Duration = Duration::from_secs(1);
@@ -185,13 +185,14 @@ pub fn run() {
                 _ => {}
             }
         }
-        // 문지기가 끝내기로 하지 않았는데 온 끝내기(맥이 물음 없이 끝낼 때, quit_mac.rs)는 막을 수 없다. 남은 저장만 한다.
+        // 문지기가 끝내기로 하지 않았는데 온 끝내기(맥이 물음 없이 끝낼 때, quit_mac.rs)는 막을 수 없다. 남은 저장만 한다. 끝내기로
+        // 한 뒤 여기까지 오는 사이에 들어온 고침도 저장한다.
         if let tauri::RunEvent::Exit = &event {
             let gate = app.try_state::<Arc<ExitGate>>();
-            let skipped = gate.as_ref().is_none_or(|g| g.phase() != Phase::Confirmed);
             if let Some(core) = app.try_state::<Arc<Core>>() {
-                if skipped && !core.docs.flush_all(EXIT_FLUSH) {
-                    eprintln!("빛글: 종료 전 저장을 {EXIT_FLUSH:?} 안에 끝내지 못함");
+                let limit = gate.as_ref().map_or(Some(EXIT_FLUSH), |g| g.last_flush(|| exit::unsaved(&core)));
+                if let Some(limit) = limit.filter(|l| !core.docs.flush_all(*l)) {
+                    eprintln!("빛글: 종료 전 저장을 {limit:?} 안에 끝내지 못함");
                 }
                 // 녹음 중이면 멈춰 소리 파일을 닫는다. 멈춘 뒤의 정밀 전사는 마저 하지 않는다(받아 적은 줄은 남는다).
                 core.config().recorder.shut_down(EXIT_REC);
