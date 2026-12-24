@@ -91,7 +91,11 @@ const STAYS = new Set<EditCmd['kind']>([
   'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize',
 ]);
 
-/** `result`는 그 명령 하나만 보낸 답이다(묶음이면 null): 합친 자리처럼 명령만으로는 모르는 것을 읽는다. */
+/** 답의 커서가 `cmds[i]`의 것이면 그 답: 하나만 보냈거나, 고른 글을 지우고 붙인 묶음의 붙이기. */
+const answerOf = (cmds: readonly EditCmd[], i: number, result: EditResult): EditResult | null =>
+  cmds.length === 1 || (i === cmds.length - 1 && cmds[i].kind === 'PasteRich') ? result : null;
+
+/** `result`는 그 명령의 답이다(묶음이면 null): 합친 자리처럼 명령만으로는 모르는 것을 읽는다. */
 export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): TextPos | null {
   if (STAYS.has(cmd.kind)) return pos;
   switch (cmd.kind) {
@@ -113,6 +117,19 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
       const d = cmd.at.cell.length;
       if (!onPath(pos, cmd.at) || pos.cell.length !== d || paraAt(pos, d) !== paraAt(cmd.at, d) || pos.offset <= cmd.at.offset) return pos;
       return { ...pos, offset: pos.offset + [...cmd.text].length };
+    }
+    case 'PasteRich': {
+      // 몇 문단을 넣었는지는 명령에 없다: 답의 커서(붙인 글의 끝)로 안다.
+      const d = cmd.at.cell.length;
+      if (!onPath(pos, cmd.at) || paraAt(pos, d) < paraAt(cmd.at, d)) return pos;
+      if (!result) return null;
+      const end = result.caret.pos;
+      const more = paraAt(end, d) - paraAt(cmd.at, d);
+      if (paraAt(pos, d) > paraAt(cmd.at, d)) return withPara(pos, d, paraAt(pos, d) + more);
+      // 그 문단에 달린 것이 어느 쪽으로 가는지는 모른다.
+      if (pos.cell.length > d) return more > 0 ? null : pos;
+      if (pos.offset <= cmd.at.offset) return pos;
+      return { ...withPara(pos, d, paraAt(end, d)), offset: end.offset + pos.offset - cmd.at.offset };
     }
     case 'InsertZoneField': {
       const d = cmd.at.cell.length;
@@ -191,7 +208,7 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
 /** 묶음 하나를 지난 표의 자리. 없어졌거나, 줄과 칸이 달라졌거나, 어디로 갔는지 모르면 null. 칸 안의 글만 바뀌면 그대로다. */
 export function followTable(table: TableRef, cmds: readonly EditCmd[], result: EditResult): TableRef | null {
   let at: TextPos | null = { section: table.section, para: table.para, offset: 0, cell: [...table.cell, { control: table.control, cell: 0, para: 0 }] };
-  for (const c of cmds) at = at && follow(at, c, cmds.length === 1 ? result : null);
+  cmds.forEach((c, i) => (at = at && follow(at, c, answerOf(cmds, i, result))));
   return at && { section: at.section, para: at.para, cell: at.cell.slice(0, -1), control: at.cell[at.cell.length - 1].control };
 }
 
@@ -199,6 +216,6 @@ export function followTable(table: TableRef, cmds: readonly EditCmd[], result: E
 export function followAll(pos: TextPos, cmds: readonly EditCmd[], result: EditResult): TextPos | null {
   if (cmds.filter((c) => c.kind === 'ReplaceRange').length > 1) return null;
   let at: TextPos | null = pos;
-  for (const c of cmds) at = at && follow(at, c, cmds.length === 1 ? result : null);
+  cmds.forEach((c, i) => (at = at && follow(at, c, answerOf(cmds, i, result))));
   return at;
 }

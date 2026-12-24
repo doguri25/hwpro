@@ -3,14 +3,15 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId, MarginKind, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardPictures, clipboardText, writeSelection } from './clipboard';
+  import { clipboardPictures, clipboardText, writeSelection, type Copied } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
+  import { shortcutLetter } from '../keys';
   import { opensLink, PointerTracker, type PointerIntent } from './pointer';
-  import { copyInFlight, fromBoard, LateCopy, noteCopy, sawClipboard } from './copies';
+  import { copyInFlight, fromBoard, lastCopy, LateCopy, noteCopy, sawClipboard } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
   import { sameCell, type Point, type TableSession } from '../table/tableSession.svelte';
   import { BY_LIST, tableIntent, type TableIntent } from '../table/tableKeys';
@@ -383,6 +384,12 @@
       e.stopPropagation();
       return pastePlain();
     }
+    // 서식까지 붙이기: Ctrl+Alt+V(맥은 Cmd+Option+V). 맥의 Option은 `key`를 바꾸므로 글자는 `code`로도 읽는다.
+    if (e.altKey && !e.shiftKey && (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && shortcutLetter(e) === 'v') {
+      e.preventDefault();
+      e.stopPropagation();
+      return pasteRich();
+    }
     if (pictureKey(e)) return;
     if (tableKey(e)) return;
     if (leaveKey(e)) return;
@@ -439,7 +446,7 @@
     if (now !== null && e.clipboardData) {
       e.preventDefault();
       e.clipboardData.setData('text/plain', now);
-      noteCopy(now, false);
+      noteCopy(now, false, editor.copyRich());
       if (cut) editor.dispatch({ kind: 'cut' });
       return;
     }
@@ -458,6 +465,7 @@
   function copySelection(cut: boolean, write: (t: string) => Promise<void>): Promise<boolean> {
     const copy = new LateCopy(write);
     const text = editor.copyText();
+    copy.rich = editor.copyRich();
     return copy.follow(text, writeSelection(editor, text, copy.write, cut), editor.whenLeft());
   }
 
@@ -484,13 +492,22 @@
   }
 
   /** 글자만 붙이기: 칸 묶음이어도 글로 커서 자리에 넣는다(칸 고르기는 푼다). */
-  function pastePlain(): void {
+  function pastePlain(rich?: { known: Copied | null }): void {
     commitComposition(true);
     dropPicture();
     tables?.clear();
     typing = true;
-    editor.dispatch({ kind: 'paste', text: '', later: fromBoard(notReady, () => cells?.noText(isMac)) });
+    editor.dispatch({ kind: 'paste', text: '', later: fromBoard(notReady, noText), rich });
   }
+
+  /** 서식까지 붙이기: 이 앱이 마지막으로 복사한 글이면 글자·문단 모양까지 넣는다(`pasteRich`). 표의 칸을 복사했으면 여느 붙여넣기다. */
+  export function pasteRich(): void {
+    const known = lastCopy();
+    if (!known?.cells) return pastePlain({ known });
+    commitComposition(true);
+    pasteFromMenu(noText);
+  }
+  const noText = (): void => cells?.noText(isMac);
   const notReady = (): void => cells?.notReady();
 
   /** 붙여넣기 사건의 HTML(표가 있는지만 본다. 문서나 화면에 넣지 않는다). */

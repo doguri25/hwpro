@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { docCommandItems, historyCommandItems, newMarkdownItem, newOdtItem, parseCommand, tableCommandItems } from './commands';
+import { docCommandItems, historyCommandItems, newMarkdownItem, newOdtItem, painterItems, parseCommand, tableCommandItems } from './commands';
 import { filterItems } from './commandList';
 
 test('parseCommand', () => {
@@ -100,4 +100,16 @@ test('명령 목록에 기록 줄이 있다', () => {
   expect(items.every((i) => !i.disabled)).toBe(true);
   // `/기`까지 치면 기록 줄이 맨 위(이름 앞부분 맞춤), `열기`는 가운데 포함이라 그 뒤.
   expect(filterItems([...docCommandItems(), ...items], '/기').map((i) => i.id)).toEqual(['history', 'open']);
+});
+
+test('서식까지 붙이기는 서식 붙이기와 다른 명령이다', () => {
+  for (const t of ['/서식까지 붙이기', '서식까지  붙이기', '/서식까지붙이기']) expect(parseCommand(t), t).toEqual({ kind: 'pasteRich' });
+  expect(parseCommand('/서식 붙이기')).toEqual({ kind: 'painter', act: 'paste' });
+  for (const t of ['/서식까지', '/서식까지 복사', '/서식까지붙이기 1']) expect(parseCommand(t).kind, t).toBe('unknown');
+  // 목록에서 `/서식 붙이기`를 치면 그것이 먼저다. 줄을 고르면 이름이 그대로 명령이 된다.
+  expect(filterItems(painterItems(), '/서식 붙이기').map((i) => i.id)[0]).toBe('painterPaste');
+  expect(filterItems(painterItems(), '/서식까지').map((i) => i.id)).toEqual(['pasteRich']);
+  expect(parseCommand(painterItems().find((i) => i.id === 'pasteRich')!.name)).toEqual({ kind: 'pasteRich' });
+  expect(painterItems({ mac: true }).find((i) => i.id === 'pasteRich')!.keys).toBe('Cmd+Option+V');
+  expect(painterItems({ disabled: true }).every((i) => i.disabled)).toBe(true);
 });

@@ -23,6 +23,7 @@ import {
   type OutsideReport,
   type TabRef,
   type RecentList,
+  type RichCopy,
   type EditCmd,
   type EditResult,
   type ErrorCode,
@@ -468,6 +469,7 @@ export function createBackend(): AppBackend {
     docCopyFormat: async (docId: DocId, start: TextPos, end: TextPos) => {
       await call<null>('doc_copy_format', { docId, start, end });
     },
+    docCopyRich: (docId: DocId, revision: number, from: TextPos, to: TextPos) => call<RichCopy | null>('doc_copy_rich', { docId, revision, from, to }),
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     docPageNumber: (docId: DocId, page: number) => call<PageNumberState>('doc_page_number', { docId, page }),
     docPageSetup: (docId: DocId, page: number) => call<PageSetup>('doc_page_setup', { docId, page }),

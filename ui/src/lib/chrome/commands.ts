@@ -31,6 +31,7 @@ export type BarCommand =
   | { kind: 'changes' }
   | { kind: 'reload' }
   | { kind: 'painter'; act: 'copy' | 'paste' }
+  | { kind: 'pasteRich' }
   | { kind: 'format'; name: string; arg: string }
   | { kind: 'table'; name: string; arg: string }
   | FeatureCommand
@@ -106,6 +107,8 @@ export function parseCommand(text: string): BarCommand {
   if (name === '서식' && (rest === '복사' || rest === '붙이기')) return { kind: 'painter', act: rest === '복사' ? 'copy' : 'paste' };
   // 바깥에서 바뀐 파일 다시 읽기(`/바뀐 것 불러오기`).
   if ((name === '바뀐' && rest === '것 불러오기') || (name === '바뀐것' && (rest === '' || rest === '불러오기'))) return { kind: 'reload' };
+  // 복사한 글을 서식까지 붙이기(`/서식까지 붙이기`). 고른 곳에 모양만 입히는 `/서식 붙이기`와 다르다.
+  if ((name === '서식까지' && rest === '붙이기') || (name === '서식까지붙이기' && rest === '')) return { kind: 'pasteRich' };
   // 바뀐 곳 보기(`/바뀐 곳`).
   if ((name === '바뀐' && rest === '곳') || (name === '바뀐곳' && rest === '')) return { kind: 'changes' };
   // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
@@ -225,12 +228,13 @@ export function memoItem(): CommandItem {
   return { id: 'memo', name: MEMO_TEXT.commandName, hint: MEMO_TEXT.commandHint };
 }
 
-/** 서식 복사·붙이기 줄. 고칠 수 없는 문서에서는 꺼진다. */
+/** 서식 복사·붙이기 줄과 복사한 글을 서식까지 붙이는 줄. 고칠 수 없는 문서에서는 꺼진다. */
 export function painterItems(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem[] {
   const keys = opts.mac ? 'Option+C' : 'Alt+C';
   const rows: CommandItem[] = [
     { id: 'painterCopy', name: '서식 복사', hint: '커서 자리의 글자·문단 모양 기억', keys },
     { id: 'painterPaste', name: '서식 붙이기', hint: '기억한 모양을 고른 곳에', keys },
+    { id: 'pasteRich', name: '서식까지 붙이기', alias: '서식까지붙이기', hint: '복사한 글을 모양까지', keys: opts.mac ? 'Cmd+Option+V' : 'Ctrl+Alt+V' },
   ];
   return opts.disabled ? rows.map((r) => ({ ...r, disabled: true })) : rows;
 }

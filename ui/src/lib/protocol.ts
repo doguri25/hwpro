@@ -220,6 +220,11 @@ export type EditCmd =
   | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number }
   /** `docCopyFormat`이 기억한 글자·문단 모양을 그대로. 글 없는 문단에는 이어 칠 글의 모양을. 칸 여럿은 칸마다 하나씩 한 묶음으로. */
   | { kind: 'PasteFormat'; start: TextPos; end: TextPos }
+  /**
+   * `docCopyRich`가 기억한 글을 `at`(`after`가 있으면 그 각주 번호의 뒤)에 글자·문단 모양까지 넣는다. 문단 모양은 붙인 글뿐인 문단에만
+   * 입힌다. 마지막에 기억한 `clip`이 아니면 BAD_ARGS.
+   */
+  | { kind: 'PasteRich'; at: TextPos; after?: number; clip: number }
   /** 마크다운에서만: 범위에 걸친 문단을 모두 그 종류로. 바꿀 수 없는 문단이 끼면 MD_BLOCK_KIND(묶음 전체가 거절된다). */
   | { kind: 'SetBlockKind'; start: TextPos; end: TextPos; block: BlockKind }
   // ---- M3e 표 고치기 (표 명령은 `docEdit`의 cmds에 혼자 온다) ----
@@ -311,6 +316,10 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
   canArrange?: boolean }
 /** 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것. */
 export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' | 'border' };
+/** 서식까지 기억한 글. `text`는 `docText`와 같다. */
+export interface RichCopy { clip: number; text: string; dropped: RichDropped }
+/** 고른 범위에 있지만 옮기지 않는 것의 수. `fields`(링크·누름틀 따위)는 보이는 글만 옮긴다. */
+export interface RichDropped { tables: number; pictures: number; notes: number; fields: number; others: number }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 표의 금·줄 높이·같게·제목 줄, 그리고 이것들과 쪽 번호의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true;
@@ -318,7 +327,7 @@ export interface EditResult { docId: DocId; revision: number; caret: Caret; page
   heldCaret?: true;
   /** 이번에 되돌리기 기록에서 사라진 앞의 고침 수(되돌리기 몇 번인가). 문서 사본이 메모리 한도를 넘으면 오래된 것부터 버린다. */
   forgot?: number;
-  /** `PasteFormat`이 빼고 입힌 것. */
+  /** `PasteFormat`·`PasteRich`가 빼고 입힌 것. */
   leftOut?: LeftOut[];
   /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
   shifts?: ControlShift[] }
@@ -595,6 +604,11 @@ export interface Backend {
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
   /** 이 자리의 글자·문단 모양을 핵심부에 기억시킨다(`PasteFormat`이 쓴다). 앱에 하나만 기억한다. */
   docCopyFormat(docId: DocId, start: TextPos, end: TextPos): Promise<void>;
+  /**
+   * 고른 글을 글자·문단 모양까지 핵심부에 기억시킨다(`PasteRich`가 쓴다). 앱에 하나만 기억한다. `revision`이 지금 문서의 것이 아니거나,
+   * 너무 길거나, 모양을 옮길 수 없는 형식이면 null.
+   */
+  docCopyRich(docId: DocId, revision: number, from: TextPos, to: TextPos): Promise<RichCopy | null>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
   docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
@@ -1076,6 +1090,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'start', 'end', 'style']) && isTextPos(v.start) && isTextPos(v.end) && isUint(v.style);
     case 'PasteFormat':
       return hasExactKeys(v, ['kind', 'start', 'end']) && isTextPos(v.start) && isTextPos(v.end);
+    case 'PasteRich':
+      return hasExactKeys(v, ['kind', 'at', 'clip', ...given(v, ['after'])]) && isTextPos(v.at) && isUint(v.clip) && isAfterKey(v);
     case 'SetBlockKind':
       return hasExactKeys(v, ['kind', 'start', 'end', 'block']) && isTextPos(v.start) && isTextPos(v.end) && isBlockKind(v.block);
     case 'TableInsertRow':
@@ -1172,6 +1188,11 @@ export function isZoneInfo(v: unknown): v is ZoneInfo {
 const isLeftOut = (v: unknown): v is LeftOut =>
   isRec(v) &&
   (v.kind === 'font' ? hasExactKeys(v, ['kind', 'name']) && isStr(v.name) : hasExactKeys(v, ['kind']) && (v.kind === 'head' || v.kind === 'tabs' || v.kind === 'border'));
+
+const DROPPED = ['tables', 'pictures', 'notes', 'fields', 'others'] as const;
+export const isRichCopy = (v: unknown): v is RichCopy =>
+  isRec(v) && hasExactKeys(v, ['clip', 'text', 'dropped']) && isUint(v.clip) && isStr(v.text) &&
+  isRec(v.dropped) && hasExactKeys(v.dropped, [...DROPPED]) && Object.values(v.dropped).every(isUint);
 
 const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKeys(v, ['at', 'delta']) && isPicRef(v.at) && (v.delta === 1 || v.delta === -1);
 

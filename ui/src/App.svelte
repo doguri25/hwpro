@@ -1005,6 +1005,12 @@
       if (t && (await runPainter(parsed.act))) leaveBar(t);
       return;
     }
+    if (parsed.kind === 'pasteRich') {
+      if (t?.status.state !== 'ready') return;
+      if (!t.status.editable.editable) return onbar();
+      if (docView?.pasteRich()) leaveBar(t);
+      return;
+    }
     // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
     const fc = parseCommand(text);
     if (isFeatureCommand(fc)) {
@@ -1053,6 +1059,7 @@
     if (item.id === 'reload') return void runCommand(OUTSIDE_TEXT.reload);
     if (item.id === 'painterCopy') return void runCommand('서식 복사');
     if (item.id === 'painterPaste') return void runCommand('서식 붙이기');
+    if (item.id === 'pasteRich') return void runCommand(item.name);
     if (item.id === 'symbol') {
       t.view.bar = '/기호 ';
       await tick();

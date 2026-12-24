@@ -1,5 +1,5 @@
 // 클립보드 글 다루기. 붙인 줄바꿈은 모두 \n으로 맞춘다(문단 나누기는 textCmds가 한다).
-import type { Selection, TextPos } from '../protocol';
+import type { RichCopy, Selection, TextPos } from '../protocol';
 import type { Intent } from './intentQueue';
 
 export function normalizeNewlines(text: string): string {
@@ -24,6 +24,8 @@ export function inTime<T>(p: Promise<T>, ms = CLIP_WAIT_MS): Promise<T> {
 export interface Copied {
   text: string;
   cells: boolean;
+  /** 핵심부가 이 글의 모양까지 기억한 것(기억하지 못했으면 null). 편집 화면의 글을 복사한 때만 있다. */
+  rich?: Promise<RichCopy | null>;
 }
 /** 늦게 온 붙일 글: 클립보드에서 읽은 글이거나 이 앱의 앞선 복사(무엇을 복사했는지도 안다). */
 export type Late = string | Copied | null;

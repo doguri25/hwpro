@@ -1,9 +1,9 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
 import type { BackendError } from '../backend';
-import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
+import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, RichCopy, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
-import type { Later } from './clipboard';
+import type { Copied, Later } from './clipboard';
 import type { ZoneToolId } from './zoneText';
 
 export type Intent =
@@ -15,7 +15,8 @@ export type Intent =
   /** 커서 자리에서 새 쪽을 시작한다. `done`: 나눴으면(이미 나뉜 자리도) true, 거절·버림·칸 안이면 false. */
   | { kind: 'pageBreak'; done?: (ok: boolean) => void }
   /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
-  | { kind: 'paste'; text: string; later?: Later } | { kind: 'cut' } | { kind: 'eraseSelection' }
+  /** `rich`가 있으면 서식까지 붙인다(이 앱이 복사한 글일 때). `known`은 누른 때의 마지막 복사(`lastCopy`)다. */
+  | { kind: 'paste'; text: string; later?: Later; rich?: { known: Copied | null } } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
   /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */
@@ -46,6 +47,8 @@ export type Intent =
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
+  /** 그때의 선택을 글자·문단 모양까지 핵심부에 기억시킨다(`docCopyRich`). 기억하지 못했으면 null. 문서도 화면도 바꾸지 않는다. */
+  | { kind: 'remember'; done: (r: RichCopy | null) => void }
   /** 명령 묶음(모두 바꾸기): 줄 순서대로 한 요청으로 보낸다. 선택은 지우지 않는다. 거절이면 `done(null, 오류)`, 줄이 버려지면 `done(null, null)`. */
   /**
    * `build`가 있으면 명령은 제 차례에 만든다. `stay`가 있으면 뒤늦게 끼어드는 넣기(사진)다: 조합을 끊지 않고, 제 차례에
@@ -75,7 +78,7 @@ export interface FormatOutcome<S extends FormatStep = FormatStep> {
 
 /** 줄에서 버리는 의도에 답한다. 기다리던 물음·묶음·모양 명령은 null이다. */
 function answer(i: Intent): void {
-  if (i.kind === 'probe') i.done(null);
+  if (i.kind === 'probe' || i.kind === 'remember') i.done(null);
   else if (i.kind === 'batch') i.done(null, null);
   else if (i.kind === 'format') i.done(null);
   else if (i.kind === 'pageBreak') i.done?.(false);
@@ -89,7 +92,7 @@ export const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'en
 /** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */
 export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
 /** 지금 자리에 하는 입력이 아닌 의도. */
-const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'batch', 'tidy', 'turn']);
+const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'remember', 'batch', 'tidy', 'turn']);
 
 export class IntentQueue {
   private items: Intent[] = [];

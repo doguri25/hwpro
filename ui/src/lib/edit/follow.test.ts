@@ -69,6 +69,25 @@ describe('자리 지킴이의 셈', () => {
     expect(followAll(at(1, 0), [replace, replace], {} as EditResult)).toBeNull();
   });
 
+  it('서식까지 붙인 글은 답의 커서로 센다(고른 글을 지우고 붙인 묶음도)', () => {
+    const paste: EditCmd = { kind: 'PasteRich', at: at(2, 1), clip: 1 };
+    const to = (para: number, offset: number) => ({ caret: { pos: at(para, offset), rect: null } }) as unknown as EditResult;
+    // 한 문단 안에 넣었다.
+    expect(run(at(2, 3), paste, to(2, 5))).toEqual(at(2, 7));
+    expect(run(at(2, 1), paste, to(2, 5))).toEqual(at(2, 1));
+    // 두 문단을 더 넣었다: 넣은 자리의 뒤는 마지막 문단으로 간다.
+    expect(run(at(2, 3), paste, to(4, 2))).toEqual(at(4, 4));
+    expect(run(at(3, 3), paste, to(4, 2))).toEqual(at(5, 3));
+    expect(run(at(1, 3), paste, to(4, 2))).toEqual(at(1, 3));
+    expect(run(inCell(3, 1, 2, 3), paste, to(4, 2))).toEqual(inCell(5, 1, 2, 3));
+    // 넣은 문단에 달린 것이 앞뒤 어느 쪽으로 갔는지, 답 없이 얼마나 넣었는지는 모른다.
+    expect(run(inCell(2, 1, 2, 3), paste, to(4, 2))).toBeNull();
+    expect(run(at(2, 3), paste)).toBeNull();
+    const erase: EditCmd = { kind: 'DeleteRange', from: at(2, 1), to: at(3, 2) };
+    expect(followAll(at(3, 4), [erase, paste], to(3, 6))).toEqual(at(3, 8));
+    expect(followTable({ section: 0, para: 5, cell: [], control: 0 }, [erase, paste], to(3, 6))).toEqual({ section: 0, para: 5, cell: [], control: 0 });
+  });
+
   /** 씨앗을 정한 난수(mulberry32). */
   function random(seed: number): (n: number) => number {
     let a = seed;

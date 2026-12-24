@@ -6,15 +6,17 @@
 // 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
-import { due, textOf } from './clipboard';
+import { due, inTime, textOf, type Copied } from './clipboard';
+import { ownCopy } from './copies';
 import { IntentQueue, PLACES, picks, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
+import { RICH_TEXT, richNotice } from './richText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
 import { UNDO_TEXT } from './undoText';
@@ -37,7 +39,7 @@ const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKN
 /** 그 그림 하나 때문인 거절(쪽을 그릴 수 없다). 다른 그림은 그 자리에 넣을 수 있다. */
 const PICTURE_ONLY = 'PICTURE_UNRENDERABLE';
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
-const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone', 'tidy']);
+const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'remember', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone', 'tidy']);
 /** 그 가운데 사용자가 시킨 일일 수 있는 것: 복사할 글 묻기와 제 차례의 일(칸 붙이기, 표 글쇠). */
 const WORK: ReadonlySet<Intent['kind']> = new Set(['probe', 'turn']);
 
@@ -378,9 +380,9 @@ export class EditorSession {
     return this.queue.some((i) => PLACES.has(i.kind));
   }
 
-  /** 줄이 비었고 날고 있는 요청도 없다. */
+  /** 줄이 비었고 날고 있는 요청도 없다. 복사한 글의 모양을 기억시키는 일은 문서도 화면도 바꾸지 않아 세지 않는다. */
   get quiet(): boolean {
-    return !this.running && this.queue.size === 0 && this.gate === null;
+    return this.gate === null && !this.queue.some((i) => i.kind !== 'remember');
   }
 
   /**
@@ -399,6 +401,18 @@ export class EditorSession {
     if (this.disposed) return Promise.resolve(null);
     return new Promise((done) => {
       this.queue.push({ kind: 'probe', done });
+      this.pump();
+    });
+  }
+
+  /**
+   * 지금 줄에 있는 의도가 모두 끝난 때의 선택을 글자·문단 모양까지 핵심부에 기억시킨다(`docCopyRich`). 복사할 글을 얻는 때에 함께
+   * 부른다: 뒤에 낸 잘라내기보다 먼저 돈다. 기억하지 못했으면 null.
+   */
+  copyRich(): Promise<RichCopy | null> {
+    if (this.disposed) return Promise.resolve(null);
+    return new Promise((done) => {
+      this.queue.push({ kind: 'remember', done });
       this.pump();
     });
   }
@@ -1310,7 +1324,11 @@ export class EditorSession {
     if (i.kind === 'tidy') return this.tidyUp().finally(i.done);
     const draft = this.disposed ? this.ghostDraft : this.draft;
     if (draft && !late) {
-      if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? textOf(await due(i.later)) : null) ?? i.text };
+      if (i.kind === 'paste') {
+        const late = i.later ? await due(i.later) : null;
+        const text = textOf(late) ?? i.text;
+        i = { kind: 'paste', text, ...(i.rich && { rich: { known: ownCopy(late, text, i.rich.known) } }) };
+      }
       const step = draftStep(i);
       if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
       if (step === 'skip' || step === 'say' || (step === 'make' && !(await this.make(draft)))) {
@@ -1348,6 +1366,11 @@ export class EditorSession {
       if (!r) return i.done(null);
       if (this.selectionText !== null) return i.done(this.selectionText);
       return this.backend.docText(this.docId, r.from, r.to).then(i.done, () => i.done(null));
+    }
+    if (i.kind === 'remember') {
+      const r = this.disposed ? null : this.selRange();
+      if (!r) return i.done(null);
+      return this.backend.docCopyRich(this.docId, this.revision, r.from, r.to).then(i.done, () => i.done(null));
     }
     if (i.kind === 'turn') {
       try {
@@ -1434,8 +1457,10 @@ export class EditorSession {
       }
       case 'paste': {
         // later는 앞선 복사의 글이나 읽는 중인 클립보드의 글이다. 부르는 쪽이 한도를 둔다.
-        const text = (i.later ? textOf(await due(i.later)) : null) ?? i.text;
+        const late = i.later ? await due(i.later) : null;
+        const text = textOf(late) ?? i.text;
         if (text === '') return;
+        if (i.rich) return this.pasteRich(erase, at, after, text, ownCopy(late, text, i.rich.known));
         return this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
       }
       case 'cut':
@@ -1696,6 +1721,31 @@ export class EditorSession {
       if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
     }
     if (rest !== '') await this.typeText([], this.here(), rest, null, turned ? rest : text);
+  }
+
+  /** 서식까지 붙인다. `copied`(이 앱이 복사한 그 글)를 핵심부가 기억하고 있을 때만이고, 아니면 글만 붙이고 까닭을 말한다. */
+  private async pasteRich(erase: EditCmd[], at: TextPos, after: number | undefined, text: string, copied: Copied | null): Promise<void> {
+    const say = (msg: string) => void (msg !== '' && !this.disposed && this.onNote?.(msg));
+    const plain = async (why: string) => {
+      await this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
+      say(why);
+    };
+    if (!copied) return plain(RICH_TEXT.foreign);
+    if (this.blocks) return plain(RICH_TEXT.cannot);
+    // 기억하는 일은 복사한 문서의 줄에서 돈다: 그 문서가 바빠도 여기서 끝없이 기다리지 않는다.
+    const kept = await inTime(copied.rich ?? Promise.resolve(null)).catch(() => null);
+    if (kept?.text !== text) return plain(RICH_TEXT.plain);
+    let r: EditResult;
+    try {
+      r = await this.send([...erase, { kind: 'PasteRich', at, ...(after !== undefined && { after }), clip: kept.clip }]);
+    } catch (e) {
+      const code = e instanceof BackendError ? e.code : '';
+      // 그 뒤에 다른 글을 복사했다(핵심부는 하나만 기억한다).
+      if (code === 'BAD_ARGS') return plain(RICH_TEXT.plain);
+      if (code === 'ZONE_UNSUPPORTED') return plain(RICH_TEXT.cannot);
+      throw e;
+    }
+    say(richNotice(kept.dropped, r.leftOut));
   }
 
   /** `piece`: 넣은 글을 종이가 그려질 때까지 미리 보인다(선택을 지우지 않은 넣기만. 붙은 모양 명령은 글을 옮기지 않는다). */

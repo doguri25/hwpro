@@ -43,6 +43,7 @@ import {
   isSavedCopy,
   isDataOpened, isDefaultsStatus,
   isRecentList,
+  isRichCopy,
   isSessionRestore,
   isOutsideReport,
   isSelection,
@@ -73,7 +74,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 47 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 49 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -86,6 +87,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['links', (v) => Array.isArray(v) && v.length === 4 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
+  ['rich_copy', isRichCopy],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
   ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
   ['note_sides', (v) => {
@@ -793,7 +795,7 @@ describe('모양 계약', () => {
     await expect(b.docCatalog('d1')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
   });
 
-  test('docFormat·docCatalog·docCopyFormat은 doc_format·doc_catalog·doc_copy_format으로 보낸다', async () => {
+  test('docFormat·docCatalog·docCopyFormat·docCopyRich는 doc_format·doc_catalog·doc_copy_format·doc_copy_rich로 보낸다', async () => {
     const sent: { url: string; body: unknown }[] = [];
     vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
       sent.push({ url, body: JSON.parse(init.body) });
@@ -803,6 +805,7 @@ describe('모양 계약', () => {
       await createBackend().docFormat('d1', P, P);
       await createBackend().docCatalog('d1');
       await createBackend().docCopyFormat('d1', P, P);
+      await createBackend().docCopyRich('d1', 3, P, P);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -812,6 +815,8 @@ describe('모양 계약', () => {
     expect(sent[1].body).toEqual({ docId: 'd1' });
     expect(sent[2].url.endsWith('/cmd/doc_copy_format')).toBe(true);
     expect(sent[2].body).toEqual({ docId: 'd1', start: P, end: P });
+    expect(sent[3].url.endsWith('/cmd/doc_copy_rich')).toBe(true);
+    expect(sent[3].body).toEqual({ docId: 'd1', revision: 3, from: P, to: P });
   });
 });
 

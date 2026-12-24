@@ -2,7 +2,7 @@
 // 클립보드 글은 어디에도 남기지 않는다(마지막으로 복사한 글만 메모리에 두어, 다시 붙일 때 칸이었는지 가린다).
 import { BackendError } from '../backend';
 import { due, textOf, writeSelection, type Copied, type Later } from '../edit/clipboard';
-import { COPIES_TEXT, lastCopy, LateCopy, noteCopy } from '../edit/copies';
+import { COPIES_TEXT, lastCopy, LateCopy, noteCopy, ownCopy } from '../edit/copies';
 import { holdTurn, type Send } from '../edit/holdTurn';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { keysFor } from '../keys';
@@ -185,7 +185,8 @@ export class CellClipboard {
         () => {
           if (sel || lost) return;
           const t = ed.copyText();
-          void t.then((text) => ready(text === null ? null : { text, cells: false }));
+          copy.rich = ed.copyRich();
+          void t.then((text) => ready(text === null ? null : { text, cells: false, rich: copy.rich }));
           words = writeSelection(ed, t, copy.write, cut);
         },
       );
@@ -248,8 +249,7 @@ export class CellClipboard {
     const work = holdTurn(ed, async (send) => {
       const late = later ? await due(later).catch(() => null) : null;
       const clip = late === null ? data : { text: textOf(late)!, html: '' };
-      // 이 앱이 복사한 것인가. 늦은 복사의 글이면 함께 온 것이 맞다: 그것은 아직 `lastCopy`에 적히지 않았을 수 있다.
-      const mine = late !== null && typeof late !== 'string' ? late : ([last, lastCopy()].find((l) => l?.text === clip.text) ?? null);
+      const mine = ownCopy(late, clip.text, last);
       const got = (late === null && first) || readClip(clip, mine);
       if (got.text === '') return;
       if (tables.lostAt(n)) return this.host.say(TABLE_TEXT.lost);

@@ -33,6 +33,7 @@
   import EditSurface from '../edit/EditSurface.svelte';
   import PaperMenu from '../edit/PaperMenu.svelte';
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+  import { RICH_TEXT } from '../edit/richText';
   import PageNumberTool from '../edit/PageNumberTool.svelte';
   import { nearSpot } from '../edit/pageNumber';
   import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
@@ -619,6 +620,17 @@
     surface?.commitComposition(true);
     dropPicks();
     return (await editor?.pageBreak()) ?? false;
+  }
+
+  /** 복사한 글을 서식까지 붙인다(막대 `/서식까지 붙이기`. 글쇠와 같은 길). 맡았으면 true. 모두 보기·편집할 수 없는 문서면 false. */
+  export function pasteRich(): boolean {
+    if (mode === 'grid') {
+      say(RICH_TEXT.grid);
+      return false;
+    }
+    if (!surface) return false;
+    surface.pasteRich();
+    return true;
   }
 
   // ---- 쪽 번호(N2) ----
