@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideChange, OutsideReport,
+    SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindRange, FindRects,
     FindRectsArgs, FindResult, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -732,7 +732,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("doc_list.json", j(&vec![ready(), opening(), failed()])),
         ("recent_list.json", j(&RecentList { enabled: true, items: vec![RecentDoc { id: 3, name: "보고.hwpx".into(), opened_at: 1_700_000_000_000 }], hidden: 1 })),
         ("session_restore.json", j(&SessionRestore { tabs: vec![RestoredTab { doc: ready(), page: 2 }], active: Some("d1".into()), waiting: 1 })),
-        ("outside.json", j(&[(OutsideChange::Same, 0), (OutsideChange::Changed, 7), (OutsideChange::Edited, 7)].map(|(change, mark)| OutsideReport { change, mark }))),
+        ("outside.json", j(&[OutsideReport::Same, OutsideReport::Changed { mark: 7 }, OutsideReport::Edited { mark: 7 }, OutsideReport::Busy, OutsideReport::Unread { error: CmdError::new(ErrorCode::NotFound) }])),
         ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
         ("edit_cmds.json", j(&edit_cmds())),
         ("find_result.json", j(&find_result())),

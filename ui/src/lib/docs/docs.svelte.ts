@@ -19,6 +19,8 @@ export interface DocTab {
   proven?: boolean;
   /** 바깥에서 바뀐 파일을 다시 읽는 중: 그동안 이 탭의 글을 받지 않는다. */
   reloading?: boolean;
+  /** 시킨 대로 파일이 바뀌었는지 확인하는 중: 이때도 글을 받지 않는다. `slow`면 길어져 화면에 알린다. */
+  asking?: 'quick' | 'slow';
   /** 편집으로 바뀐 지금 쪽 수(편집 응답에서 온다). null이면 `pages`(문서를 연 때의 값)를 따른다. */
   livePageCount: number | null;
   /** bar: 이 탭의 입력 막대 글(탭을 바꾸면 그 탭의 글이 돌아온다). */
@@ -69,6 +71,8 @@ export type Settle = () => Promise<void>;
 export const SAVE_POLL_MS = 250;
 /** 닫으려는 문서를 계속 고치면 여기까지만 되풀이해 저장하고, 그래도 남은 일이 있으면 묻는다(ms). */
 export const CLOSE_AGAIN_MS = 10_000;
+/** 파일을 확인하는 것이 이만큼(ms) 길어지면 화면에 알린다. */
+const ASK_SHOW_MS = 200;
 
 export class DocsStore {
   tabs = $state<DocTab[]>([]);
@@ -579,6 +583,29 @@ export class DocsStore {
   /** 최근 문서를 연다(이미 열려 있으면 그 탭으로). 실패는 던진다. */
   openRecent = async (id: number): Promise<void> => {
     this.add([await this.backend.recentOpen(id)]);
+  };
+
+  /**
+   * 파일이 바뀌었는지 확인하는 동안(`ask`) 그 탭은 글을 받지 않는다: 그 사이 고치면 바뀐 것을 불러올 수 없게 된다. `ask`가 `reload`로
+   * 이어져도 사이가 벌어지지 않고, 어느 길로 끝나든 풀린다. `ASK_SHOW_MS`를 넘기면 `onslow`를 부른다. 이미 확인하거나 읽는 중이면 아무 일도 없다.
+   */
+  whileAsking = async (docId: DocId, settle: Settle, ask: () => Promise<void>, onslow: () => void): Promise<void> => {
+    const t = this.tab(docId);
+    if (!t || t.asking || t.reloading) return;
+    // `reload`와 같다: 조합 글을 확정한 바로 뒤에 막는다.
+    const settled = settle();
+    t.asking = 'quick';
+    const slow = setTimeout(() => {
+      t.asking = 'slow';
+      onslow();
+    }, ASK_SHOW_MS);
+    try {
+      await settled;
+      await ask();
+    } finally {
+      clearTimeout(slow);
+      t.asking = undefined;
+    }
   };
 
   /**

@@ -189,3 +189,79 @@ test('/바뀐 것 불러오기는 그 자리에서 확인해 답하고, 바깥 �
   await expect(note.getByRole('button', { name: '사본으로 저장' })).toBeVisible();
   await shot(page, `outside-edited-${theme}`);
 });
+
+test('바깥 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보이고, 확인하는 동안에는 글을 받지 않는다', async ({ page, request, theme }) => {
+  test.slow();
+  const a = await workCopy(request, 'four-pages.hwp', `gone-a-${theme}`);
+  const b = await workCopy(request, 'four-pages.hwpx', `gone-b-${theme}`);
+  const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(tabs(page)).toHaveCount(2);
+  const go = async (p: string) => {
+    await page.getByRole('tab', { name: nameOf(p) }).click();
+    await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  };
+  const ask = async () => {
+    await bar(page).fill('/바뀐 것 불러오기');
+    await bar(page).press('Enter');
+  };
+  const win = (type: 'focus') => page.evaluate((t) => window.dispatchEvent(new Event(t)), type);
+  const remove = () => cmd(request, 'dev_alter_file', { path: a, op: 'remove' });
+  const put = () => cmd(request, 'dev_copy_fixture', { src: 'four-pages.hwp', dst: a });
+  const note = page.getByTestId('action-note');
+  const again = note.getByRole('button', { name: '다시 불러오기' });
+  const id = await docIdByName(request, nameOf(a));
+  const change = () => cmd<{ change: string }>(request, 'doc_outside', { docId: id }).then((r) => r.change, () => 'opening');
+  await go(a);
+
+  // 지운 파일: 없다고 하지 않고, 창과 탭을 오가도 남는다. 그대로 돌아왔으면 그때 없다고 한다.
+  await remove();
+  expect(await change()).toBe('unread');
+  await ask();
+  await expect(note).toContainText('불러오지 않았습니다. 파일을 찾을 수 없습니다.');
+  await shot(page, `outside-gone-${theme}`);
+  await win('focus');
+  await go(b);
+  await expect(note).toHaveCount(0);
+  await go(a);
+  await expect(again).toBeVisible();
+  await put();
+  await again.click();
+  await expect(notice(page)).toHaveText('밖에서 바뀐 것이 없습니다.');
+
+  // 바뀐 뒤 지워졌다가 바뀐 채 돌아온 파일.
+  await cmd(request, 'dev_alter_file', { path: a, op: 'appendByte' });
+  await win('focus');
+  await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.');
+  await remove();
+  await note.getByRole('button', { name: '바뀐 것 불러오기' }).click();
+  await expect(again).toBeVisible();
+  await win('focus');
+  await expect(again).toBeVisible();
+  await put();
+  await cmd(request, 'dev_alter_file', { path: a, op: 'appendByte' });
+  await again.click();
+  await expect(note).toHaveCount(0);
+  await expect.poll(change).toBe('same');
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+
+  // 느린 드라이브: 확인하는 동안 친 글은 들어가지 않고, 바뀐 것을 그대로 불러온다.
+  await cmd(request, 'dev_alter_file', { path: a, op: 'appendByte' });
+  await page.route('**/doc_outside', async (route) => {
+    await new Promise((r) => setTimeout(r, 1_500));
+    await route.continue();
+  });
+  await ask();
+  await expect(notice(page)).toHaveText('확인하는 중…');
+  await shot(page, `outside-asking-${theme}`);
+  await page.keyboard.type('abc');
+  await expect.poll(change).toBe('same');
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  await page.unroute('**/doc_outside');
+  await expect(note).toHaveCount(0);
+  // 풀린 뒤에는 고칠 수 있다.
+  await editBox(page).focus();
+  await page.keyboard.type('a');
+  await cmd(request, 'dev_alter_file', { path: a, op: 'remove' });
+  await expect.poll(change).toBe('unread');
+});

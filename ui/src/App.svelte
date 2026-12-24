@@ -92,7 +92,7 @@
   /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */
   let restSpot = $state<HTMLElement>();
   /** 알림 자리 하나(누가 언제 뜨는지는 Notes가 정한다). */
-  const notes = new Notes({ active: () => store.activeId, open: (docId) => store.tabs.some((t) => t.docId === docId), busy: () => !!store.active?.reloading });
+  const notes = new Notes({ active: () => store.activeId, open: (docId) => store.tabs.some((t) => t.docId === docId), busy: () => !!store.active?.reloading || !!store.active?.asking });
   const pageWatch = new PageWatch((text, docId) => hint(docId, 'pages', text, 5000), undefined, undefined, (docId) => notes.forget(docId, 'pages'));
   const changesSession = new ChangesSession(backend);
   const fontSubs = new FontSubs();
@@ -102,6 +102,8 @@
   let dragging = $state(false);
   const notice = $derived(notes.text);
   const actionNote = $derived(notes.action);
+  /** 자리가 비었을 때 지금 탭이 하고 있는 일. */
+  const working = $derived(actionNote ? '' : store.active?.reloading ? OUTSIDE_TEXT.loading : store.active?.asking === 'slow' ? OUTSIDE_TEXT.asking : '');
   let info = $state<AppInfo | null>(null);
   let connError = $state(false);
   let innerWidth = $state(1440);
@@ -583,17 +585,17 @@
   let outsideAsk = 0;
 
   const canAsk = (docId: string) => store.tabs.some((t) => t.docId === docId && t.status.state === 'ready' && !t.reloading);
-  /** 저장이 남았거나 도는 중인가. */
-  const saving = (docId: string) => store.tabs.some((t) => t.docId === docId && t.status.state === 'ready' && (t.status.save.state === 'pending' || t.status.save.state === 'saving'));
 
-  /** 파일이 바깥에서 바뀌었는지 묻는다. 물을 수 없거나 버릴 답이면 null, 묻지 못하면 던진다. */
+  /**
+   * 파일이 바깥에서 바뀌었는지 묻는다. 물을 수 없거나 버릴 답이면 null, 묻지 못하면 던진다. 핵심부가 파일을 보지 못한 답
+   * (`busy`·`unread`)은 사실이 아니다: 떠 있는 알림과 명령 줄을 그대로 둔다.
+   */
   async function askOutside(docId: string): Promise<OutsideReport | null> {
     if (!canAsk(docId)) return null;
     const my = ++outsideAsk;
     const report = await backend.docOutside(docId);
     if (!canAsk(docId) || (outsideSeen.get(docId) ?? 0) > my) return null;
-    // 저장하는 동안 핵심부는 파일을 견주지 않고 'same'이라 한다: 모르는 것이다.
-    if (report.change === 'same' && saving(docId)) return null;
+    if (report.change === 'busy' || report.change === 'unread') return report;
     outsideSeen.set(docId, my);
     reloadable = { ...reloadable, [docId]: report.change === 'changed' };
     if (report.change === 'same') notes.forget(docId, 'outside');
@@ -602,34 +604,45 @@
 
   /** `over`: 이 번호까지의 글 알림은 밀어내도 된다(Notes.hint). */
   async function checkOutside(docId: string, over = 0) {
-    const report = await askOutside(docId).catch(() => null); // 다음에 다시 본다.
-    if (report && report.change !== 'same') notes.hint(outsideNote(docId, report), over);
+    const r = await askOutside(docId).catch(() => null); // 다음에 다시 본다.
+    if (r?.change === 'changed' || r?.change === 'edited') notes.hint(outsideNote(docId, r), over);
   }
 
-  function outsideNote(docId: string, r: OutsideReport): Hint {
+  function outsideNote(docId: string, r: OutsideReport & { mark: number }): Hint {
     const key = `${r.change}:${r.mark}`;
     const [text, button] = r.change === 'edited'
       ? [OUTSIDE_TEXT.edited, { text: OUTSIDE_TEXT.copy, run: () => void saveCopy(docId) }]
       : [OUTSIDE_TEXT.changed, { text: OUTSIDE_TEXT.reload, run: () => void reloadOutside(docId, key) }];
-    return { docId, kind: 'outside', key, text, button, ms: 30_000, again: () => void checkOutside(docId) };
+    return { docId, kind: 'outside', key, text, button, ms: 30_000, again: () => checkOutside(docId) };
   }
 
-  /** `/바뀐 것 불러오기`: 그 자리에서 파일을 묻고 사실대로 답한다. */
+  /** `/바뀐 것 불러오기`: 그 자리에서 파일을 묻고 사실대로 답한다. 묻는 동안 그 탭은 글을 받지 않는다. */
   async function reloadAsked(docId: string) {
-    try {
+    const ask = async () => {
       let r = await askOutside(docId);
-      // 버린 답이면 다시 묻는다(남은 저장부터 마친다). 닫았거나 이미 불러오는 중이면 할 말이 없다.
-      for (let i = 0; !r && canAsk(docId) && i < 3; i++) {
-        if (saving(docId)) await store.saveNow(docId, settleFor(docId, false));
+      // 저장이 도는 중이면 마치기를 기다려 다시 묻는다. 더 늦게 물은 답이 먼저 왔을 때도 다시 묻는다.
+      for (let i = 0; i < 2 && canAsk(docId) && (!r || r.change === 'busy'); i++) {
+        if (r) await store.saveNow(docId);
         r = await askOutside(docId);
       }
-      if (!r) return void (canAsk(docId) && say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000));
-      if (r.change === 'same') say(ofDoc(docId, OUTSIDE_TEXT.none), 4000);
+      if (!canAsk(docId)) return; // 닫았거나 이미 불러오는 중이면 할 말이 없다.
+      if (!r || r.change === 'busy') say(ofDoc(docId, OUTSIDE_TEXT.unseen), 6000);
+      else if (r.change === 'same') say(ofDoc(docId, OUTSIDE_TEXT.none), 4000);
       else if (r.change === 'changed') await reloadOutside(docId, `${r.change}:${r.mark}`);
-      else notes.answer(outsideNote(docId, r));
+      else if (r.change === 'edited') notes.answer(outsideNote(docId, r));
+      else notLoaded(docId, `unread:${r.error.code}`, r.error.message, () => void reloadAsked(docId));
+    };
+    try {
+      await store.whileAsking(docId, settleFor(docId), ask, () => notes.makeRoom(docId));
     } catch (e) {
       if (canAsk(docId)) onerr(e, docId);
     }
+  }
+
+  /** 불러오지 못했다. 문서는 그대로다: 그 문서를 보고 있으면 파일이 온전해진 뒤 다시 해 볼 단추를 둔다. */
+  function notLoaded(docId: string, key: string, why: string, run: () => void) {
+    if (store.activeId !== docId) return say(ofDoc(docId, why), 6000);
+    notes.answer({ docId, kind: 'outside', key, text: OUTSIDE_TEXT.failed(why), button: { text: OUTSIDE_TEXT.again, run }, ms: 30_000, again: () => checkOutside(docId) });
   }
 
   async function reloadOutside(docId: string, key: string) {
@@ -646,11 +659,7 @@
       if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED') {
         say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000);
         void checkOutside(docId);
-      } else if (store.activeId === docId) {
-        // 문서는 그대로다. 파일이 온전해지면 다시 해 볼 수 있게 한다.
-        const button = { text: OUTSIDE_TEXT.again, run: () => void reloadOutside(docId, key) };
-        notes.answer({ docId, kind: 'outside', key, text: OUTSIDE_TEXT.failed(e instanceof Error ? e.message : ''), button, ms: 30_000, again: () => void checkOutside(docId) });
-      } else onerr(e, docId);
+      } else notLoaded(docId, key, e instanceof Error ? e.message : '', () => void reloadOutside(docId, key));
     }
   }
 
@@ -669,7 +678,7 @@
 
   // 탭을 옮기거나 닫거나 다 불러왔으면 알림 자리를 다시 본다.
   $effect(() => {
-    void [store.activeId, store.active?.reloading, ...store.tabs.map((t) => t.docId)];
+    void [store.activeId, store.active?.reloading, store.active?.asking, ...store.tabs.map((t) => t.docId)];
     untrack(() => notes.look());
   });
 
@@ -1809,7 +1818,7 @@
   {#each actionNote ? [actionNote] : [] as n (n.id)}
     <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
   {/each}
-  <p class="note glass card" class:on={notice !== '' || !!tab?.reloading} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || (tab?.reloading ? OUTSIDE_TEXT.loading : '')}</p>
+  <p class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">

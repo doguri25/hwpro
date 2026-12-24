@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideChange, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -115,8 +115,10 @@ pub struct DocManager {
     /// 시험용: 다음 불러오기의 새 파일 확인을 이만큼 늦춘다.
     #[cfg(any(test, feature = "testkit"))]
     reload_delay: Mutex<Option<Duration>>,
-    /// 새 파일 확인을 기다리는 한도(`RELOAD_WAIT`, 시험은 줄인다).
+    /// 파일 확인(불러오기·바깥 변경)을 기다리는 한도(`RELOAD_WAIT`, 시험은 줄인다).
     reload_wait: Mutex<Duration>,
+    /// 도는 바깥 변경 읽기: 경로와 시작한 때. 스레드가 끝나면 사라진다.
+    outside_reads: Mutex<Vec<Weak<(PathBuf, Instant)>>>,
 }
 
 /// 시험용 돌아가기 틈 고리.
@@ -276,6 +278,7 @@ impl DocManager {
             #[cfg(any(test, feature = "testkit"))]
             reload_delay: Mutex::new(None),
             reload_wait: Mutex::new(RELOAD_WAIT),
+            outside_reads: Default::default(),
         }
     }
 
@@ -773,31 +776,68 @@ impl DocManager {
         Ok((name, dir))
     }
 
-    /// 다른 프로그램이 이 문서의 파일 내용을 바꿨는가. 우리가 저장한 것은 지문을 갱신하므로 걸리지 않는다. 여는 중·저장
-    /// 중·자리 없음·지금 읽지 못함은 `Same`(다음에 다시 본다. 없어진 파일은 저장이 따로 알린다). 시각만 바뀐 것도 `Same`.
+    /// 다른 프로그램이 이 문서의 파일 내용을 바꿨는가. 우리가 저장한 것은 지문을 갱신하므로 걸리지 않는다. 시각만 바뀐 것은
+    /// `Same`이다. 저장이 돌아 견줄 수 없으면 `Busy`, 파일을 읽지 못했으면 `Unread`다(보지 못한 것을 같다고 하지 않는다).
+    /// 여는 중이면 `NotReady`.
     pub fn outside_change(&self, id: &str) -> Result<OutsideReport, ErrorCode> {
-        let same = OutsideReport { change: OutsideChange::Same, mark: 0 };
         let h = self.handle(id, None)?;
-        if !matches!(h.shared.phase(), Phase::Ready { .. }) {
-            return Ok(same);
-        }
         let (location, expect) = {
             let g = h.save.lock();
-            if g.untitled.is_some() || g.in_flight > 0 {
-                return Ok(same);
+            if g.untitled.is_some() {
+                return Ok(OutsideReport::Same);
+            }
+            if g.in_flight > 0 {
+                return Ok(OutsideReport::Busy);
             }
             (g.location.clone(), g.expect.clone())
         };
-        let (Some(location), Some(expect)) = (location, expect) else { return Ok(same) };
-        // 파일은 잠금 밖에서 읽는다. 읽는 사이 우리가 저장했으면 다음에 다시 본다.
-        let Ok(now) = fsio::stamp(&location.canonical) else { return Ok(same) };
+        let Some(location) = location else { return Ok(OutsideReport::Same) };
+        // 파일은 잠금 밖에서 읽는다. 읽는 사이 우리가 저장했으면 견줄 지문이 달라져 본 것이 아니다.
+        let now = self.stamp_outside(&location.canonical);
         let g = h.save.lock();
-        if g.in_flight > 0 || g.expect.as_ref() != Some(&expect) || now.sha256 == expect.sha256 {
-            return Ok(same);
+        if g.in_flight > 0 || g.expect != expect {
+            return Ok(OutsideReport::Busy);
         }
-        let change = if g.dirty() || g.composing { OutsideChange::Edited } else { OutsideChange::Changed };
+        let now = match now {
+            Ok(now) => now,
+            Err(code) => return Ok(OutsideReport::Unread { error: CmdError::new(code) }),
+        };
+        // 지문이 없으면(여는 순간 파일이 사라졌다) 지금 있는 것은 우리가 읽은 파일이 아니다.
+        if expect.is_some_and(|e| e.sha256 == now.sha256) {
+            return Ok(OutsideReport::Same);
+        }
         let mark = u32::from_le_bytes([now.sha256[0], now.sha256[1], now.sha256[2], now.sha256[3]]);
-        Ok(OutsideReport { change, mark })
+        Ok(if g.dirty() || g.composing { OutsideReport::Edited { mark } } else { OutsideReport::Changed { mark } })
+    }
+
+    /// 파일의 지문을 다른 스레드에서 읽고 한도(`reload_wait`)만큼만 기다린다. 넘으면 `ReadFailed`다. 한도를 넘긴 읽기가 아직
+    /// 붙들려 있으면(답이 없는 드라이브) 스레드를 더 띄우지 않고 곧바로 그렇게 답한다.
+    fn stamp_outside(&self, path: &Path) -> Result<fsio::DiskStamp, ErrorCode> {
+        let wait = *self.reload_wait.lock().unwrap_or_else(|e| e.into_inner());
+        let reading = {
+            let mut all = self.outside_reads.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|r| r.strong_count() > 0);
+            if all.iter().filter_map(Weak::upgrade).any(|r| r.0 == path && r.1.elapsed() >= wait) {
+                return Err(ErrorCode::ReadFailed);
+            }
+            let reading = Arc::new((path.to_path_buf(), Instant::now()));
+            all.push(Arc::downgrade(&reading));
+            reading
+        };
+        let (tx, rx) = sync_channel(1);
+        #[cfg(any(test, feature = "testkit"))]
+        let delay = self.reload_delay.lock().unwrap_or_else(|e| e.into_inner()).take();
+        std::thread::Builder::new()
+            .name("outside-read".into())
+            .spawn(move || {
+                #[cfg(any(test, feature = "testkit"))]
+                if let Some(delay) = delay {
+                    std::thread::sleep(delay);
+                }
+                let _ = tx.send(fsio::stamp(&reading.0));
+            })
+            .map_err(|_| ErrorCode::ReadFailed)?;
+        rx.recv_timeout(wait).unwrap_or(Err(ErrorCode::ReadFailed))
     }
 
     /// 바깥에서 바뀐 파일을 다시 읽어 같은 `docId`로 연다(돌려주는 요약은 보통 여는 중). 파일은 쓰지 않는다. 저장하지
@@ -862,7 +902,7 @@ impl DocManager {
         })?
     }
 
-    /// 시험용: 다음 불러오기의 새 파일 확인을 `delay`만큼 늦추고 기다리는 한도를 `wait`로 바꾼다.
+    /// 시험용: 다음 불러오기(나 바깥 변경 확인)의 파일 읽기를 `delay`만큼 늦추고 기다리는 한도를 `wait`로 바꾼다.
     #[cfg(any(test, feature = "testkit"))]
     pub fn slow_reload_for_test(&self, delay: Duration, wait: Duration) {
         *self.reload_delay.lock().unwrap_or_else(|e| e.into_inner()) = Some(delay);
@@ -1864,7 +1904,7 @@ impl Inner {
     }
 }
 
-/// 불러오기가 새 파일 확인(읽기·조판)을 기다리는 한도. 넘으면 그만두고 지금 문서를 그대로 둔다.
+/// 불러오기의 새 파일 확인(읽기·조판)과 바깥 변경 읽기를 기다리는 한도. 넘으면 그만두고 지금 문서를 그대로 둔다.
 const RELOAD_WAIT: Duration = Duration::from_secs(60);
 
 /// 걸린 잠깐 멈춤(`Job::Pause`). 버려지면 푼다: 확인 실패·시간 초과·패닉을 비롯한 모든 길에서.

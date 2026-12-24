@@ -298,6 +298,8 @@
   // ---- 편집 ----
   // 편집할 수 있는 준비된 문서에서만 세션을 만든다. 글쇠·숨은 입력칸은 T16이 붙인다.
   const editable = $derived(tab.status.state === 'ready' && tab.status.editable.editable);
+  /** 파일을 확인하거나 다시 읽는 동안에는 글을 받지 않는다. */
+  const held = $derived(!!tab.reloading || !!tab.asking);
   let editor = $state.raw<EditorSession | null>(null);
   /** 이 탭의 그림 고르기(편집 세션과 함께 생기고 내려간다). */
   let pictures = $state.raw<PictureSession | null>(null);
@@ -1449,7 +1451,7 @@
       surface={() => surface}
       {isMac}
       enabled={mode !== 'grid' && !hidden}
-      blocked={!!fan?.open || menuBlocked || !!tab.reloading}
+      blocked={!!fan?.open || menuBlocked || held}
       {pictures}
       {tables}
       {zones}
@@ -1551,8 +1553,8 @@
         ontablelate={() => say(TABLE_TEXT.late)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
-        blocked={!!fan?.open || !!tab.reloading}
-        frozen={!!tab.reloading}
+        blocked={!!fan?.open || held}
+        frozen={held}
         {hidden}
         {jobs}
         {footer}

@@ -73,7 +73,6 @@ import type {
   DocSummary,
   SavedCopy,
   SessionRestore,
-  OutsideChange,
   OutsideReport,
   TabRef,
   RecentList,
@@ -548,6 +547,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 const MESSAGES = {
   NOT_FOUND: '파일을 찾을 수 없습니다. 옮겨졌거나 지워졌을 수 있습니다.',
+  READ_FAILED: '파일을 읽을 수 없습니다. 읽기 권한을 확인해 주세요.',
   UNKNOWN_DOC: '이미 닫힌 문서입니다.',
   NOT_READY: '문서를 아직 여는 중입니다.',
   PAGE_OUT_OF_RANGE: '없는 쪽입니다.',
@@ -3913,8 +3913,9 @@ export class FakeBackend implements AppBackend {
     return this.addEditable(name, ['']);
   }
 
-  /** 바깥에서 바뀐 파일(시험이 채운다). */
-  outside = new Map<DocId, OutsideChange>();
+  /** 바깥 파일의 모습(시험이 채운다). 없으면 그대로다. `unread`면 지금 읽을 수 없고 까닭은 `outsideWhy`다. */
+  outside = new Map<DocId, OutsideReport['change']>();
+  outsideWhy: keyof typeof MESSAGES = 'NOT_FOUND';
 
   /** 바깥 내용의 번호(바꾸면 새 내용이다). */
   outsideMark = 1;
@@ -3923,8 +3924,11 @@ export class FakeBackend implements AppBackend {
 
   async docOutside(docId: DocId): Promise<OutsideReport> {
     this.record('doc_outside', { docId });
-    const change = this.outside.get(docId) ?? 'same';
-    return { change, mark: change === 'same' ? 0 : this.outsideMark };
+    const st = this.status(this.find(docId));
+    const change = st.state === 'ready' && st.save.state === 'saving' ? 'busy' : (this.outside.get(docId) ?? 'same');
+    if (change === 'changed' || change === 'edited') return { change, mark: this.outsideMark };
+    if (change === 'unread') return { change, error: { code: this.outsideWhy, message: MESSAGES[this.outsideWhy] } };
+    return { change };
   }
 
   async docReload(docId: DocId): Promise<DocSummary> {
@@ -3936,6 +3940,7 @@ export class FakeBackend implements AppBackend {
       throw new BackendError({ code, message: '손상되었거나 읽을 수 없는 문서입니다.' });
     }
     if (this.outside.get(docId) === 'edited') throw new BackendError({ code: 'RESTORE_BLOCKED', message: '저장하지 않은 고침이 있습니다.' });
+    if (this.outside.get(docId) === 'unread') throw fail(this.outsideWhy);
     this.outside.delete(docId);
     return (await this.docList()).find((d) => d.docId === docId)!;
   }

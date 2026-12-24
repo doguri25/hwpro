@@ -61,6 +61,7 @@ afterEach(async () => {
   h.fake.calls.length = 0;
   h.fake.outside.clear();
   h.fake.outsideMark = 1;
+  h.fake.outsideWhy = 'NOT_FOUND';
   h.fake.copyDialogName = null;
   h.fake.reloadRejects = null;
   vi.restoreAllMocks();
@@ -329,22 +330,11 @@ test('명령: 고침이 함께 있으면 없다고 하지 않고 까닭과 사�
   expect(named('save_copy_dialog')).toBe(1);
 });
 
-/** 저장이 도는 동안 핵심부는 바깥을 보지 않고 바뀐 것이 없다고 답한다. */
-function blindWhileSaving() {
-  const real = h.fake.docOutside.bind(h.fake);
-  vi.spyOn(h.fake, 'docOutside').mockImplementation(async (d) => {
-    const r = await real(d);
-    const st = (await h.fake.docStatus(d)).status;
-    return st.state === 'ready' && st.save.state === 'saving' ? { change: 'same', mark: 0 } : r;
-  });
-}
-
-test('저장이 도는 동안의 답은 믿지 않는다: 떠 있는 알림을 거두지 않고, 명령은 저장을 마친 뒤 다시 묻는다', async () => {
+test('저장이 도는 동안은 보지 못한 것이다: 떠 있는 알림을 거두지 않고, 명령은 저장을 마친 뒤 다시 묻는다', async () => {
   await start();
   h.fake.outside.set(id, 'changed');
   await front();
   h.fake.outside.set(id, 'edited');
-  blindWhileSaving();
   h.fake.setFlushOutcome(id, { state: 'needsLocation', reason: 'CHANGED_ON_DISK' });
   await type('가');
   h.fake.setSaveState(id, { state: 'saving' });
@@ -355,14 +345,23 @@ test('저장이 도는 동안의 답은 믿지 않는다: 떠 있는 알림을 �
   expect(note()!.textContent).toContain(OUTSIDE_TEXT.edited);
 });
 
-test('명령: 저장이 끝나지 않으면 바뀐 것이 없다고 하지 않고 고침이 남았다고 한다', async () => {
+test('명령: 저장이 끝나지 않으면 바뀐 것이 없다고 하지 않고 보지 못했다고 한다', async () => {
   await start();
-  blindWhileSaving();
   h.fake.setFlushOutcome(id, { state: 'saving' });
   await type('가');
   h.fake.setSaveState(id, { state: 'saving' });
   await command(`/${OUTSIDE_TEXT.reload}`);
-  expect(line()).toBe(OUTSIDE_TEXT.blocked);
+  expect(line()).toBe(OUTSIDE_TEXT.unseen);
+  await writable();
+});
+
+test('명령: 고침이 남았어도 견주어 같으면 바뀐 것이 없다고 한다(저장을 시키지 않는다)', async () => {
+  await start();
+  await type('가');
+  h.fake.setSaveState(id, { state: 'pending' });
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  expect(line()).toBe(OUTSIDE_TEXT.none);
+  expect(named('doc_flush')).toBe(0);
 });
 
 test('명령: 묻지 못했으면 바뀐 것이 없다고 하지 않는다', async () => {
@@ -370,6 +369,167 @@ test('명령: 묻지 못했으면 바뀐 것이 없다고 하지 않는다', asy
   vi.spyOn(h.fake, 'docOutside').mockRejectedValueOnce(new Error('파일을 읽지 못했습니다.'));
   await command(`/${OUTSIDE_TEXT.reload}`);
   expect(line()).toBe('파일을 읽지 못했습니다.');
+  await writable();
+});
+
+test('명령: 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보이고, 돌아온 뒤 누르면 지금 사실대로 한다', async () => {
+  await start();
+  h.fake.outside.set(id, 'unread');
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  expect(line()).not.toBe(OUTSIDE_TEXT.none);
+  expect(note()!.textContent).toContain('파일을 찾을 수 없습니다.');
+  expect(note()!.textContent).toContain(OUTSIDE_TEXT.again);
+  await writable();
+  // 아직 없으면 같은 까닭이 남는다.
+  note()!.querySelector('button')!.click();
+  await settle();
+  expect(note()!.textContent).toContain('파일을 찾을 수 없습니다.');
+  h.fake.outside.set(id, 'changed');
+  note()!.querySelector('button')!.click();
+  await settle();
+  expect(named('doc_reload')).toBe(1);
+  expect(note()).toBeNull();
+  h.fake.outside.set(id, 'unread');
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  h.fake.outside.delete(id);
+  note()!.querySelector('button')!.click();
+  await settle();
+  // 그대로 돌아왔으면 다시 읽지 않는다(되돌리기를 비우지 않게).
+  expect(named('doc_reload')).toBe(1);
+  expect(line()).toBe(OUTSIDE_TEXT.none);
+}, 30_000);
+
+test('잠깐 읽을 수 없을 때 창이나 탭을 오가도 불러오기 실패 알림과 명령 줄이 남고, 돌아온 뒤 누르면 불러온다', async () => {
+  await start();
+  await open('다른.hwpx');
+  await go('보고.hwpx');
+  h.fake.outside.set(id, 'changed');
+  await front();
+  h.fake.outside.set(id, 'unread');
+  note()!.querySelector('button')!.click();
+  await settle();
+  const failed = () => {
+    expect(note()!.textContent).toContain('파일을 찾을 수 없습니다.');
+    expect(note()!.textContent).toContain(OUTSIDE_TEXT.again);
+  };
+  failed();
+  await front();
+  failed();
+  await go('다른.hwpx');
+  expect(note()).toBeNull();
+  await go('보고.hwpx');
+  failed();
+  await command('/바뀐', false);
+  expect(listed()).toContain(OUTSIDE_TEXT.reload);
+  await command('', false);
+  h.fake.outside.set(id, 'changed');
+  note()!.querySelector('button')!.click();
+  await settle();
+  expect(named('doc_reload')).toBe(2);
+  expect(note()).toBeNull();
+}, 30_000);
+
+/** 막힘이 풀렸다: 글을 받는다. */
+async function writable() {
+  expect(paper().readOnly).toBe(false);
+  const before = named('doc_edit');
+  await type('나');
+  expect(named('doc_edit')).toBeGreaterThan(before);
+}
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test('명령이 파일을 확인하는 동안에는 글을 받지 않고, 길어지면 확인하는 중이라고 한다. 바뀌었으면 그대로 불러오기로 잇는다', async () => {
+  await start();
+  h.fake.outside.set(id, 'changed');
+  const answer = holdOutside();
+  const loaded = holdReload();
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  expect(paper().readOnly).toBe(true);
+  await type('가');
+  expect(named('doc_edit')).toBe(0);
+  await wait(250);
+  await settle();
+  expect(line()).toBe(OUTSIDE_TEXT.asking);
+  // 막힌 채로 불러오기로 넘어간다.
+  let gap = false;
+  const watch = new MutationObserver(() => (gap ||= !paper()?.readOnly));
+  watch.observe(document.body, { attributes: true, childList: true, subtree: true });
+  await answer();
+  watch.disconnect();
+  expect(gap).toBe(false);
+  expect(line()).toBe(OUTSIDE_TEXT.loading);
+  await type('가');
+  expect(named('doc_edit')).toBe(0);
+  await loaded();
+  expect(named('doc_reload')).toBe(1);
+  expect(line()).toBe('');
+  await writable();
+}, 30_000);
+
+test('확인이 곧 끝나면 확인하는 중이라는 글은 뜨지 않는다. 떠 있던 바깥 변경 알림도 그대로다', async () => {
+  await start();
+  h.fake.outside.set(id, 'changed');
+  await front();
+  const answer = holdOutside();
+  await command(`/${OUTSIDE_TEXT.reload}`, false);
+  // 붐비는 기계에서도 0.2초를 넘기지 않게 몇 틱만 기다린다.
+  bar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  for (let i = 0; i < 5; i++) await tick();
+  expect(paper().readOnly).toBe(true);
+  expect(line()).toBe('');
+  expect(note()).not.toBeNull();
+  await answer();
+  expect(named('doc_reload')).toBe(1);
+  await writable();
+});
+
+test('확인이 어떻게 끝나든 막힘이 풀린다: 그대로임, 오류, 읽지 못함, 고침이 있음, 그 사이 탭을 옮기거나 닫음', async () => {
+  await start();
+  const other = await open('다른.hwpx');
+  await go('보고.hwpx');
+  const ends: (() => void)[] = [
+    () => h.fake.outside.delete(id),
+    () => { h.fake.outside.set(id, 'unread'); h.fake.outsideWhy = 'READ_FAILED'; },
+    () => h.fake.outside.set(id, 'edited'),
+  ];
+  for (const end of ends) {
+    end();
+    const answer = holdOutside();
+    await command(`/${OUTSIDE_TEXT.reload}`);
+    await wait(250);
+    await settle();
+    expect(line()).toBe(OUTSIDE_TEXT.asking);
+    // 다른 탭은 막히지 않고, 그 글도 보이지 않는다.
+    await go('다른.hwpx');
+    expect(line()).toBe('');
+    expect(paper().readOnly).toBe(false);
+    await go('보고.hwpx');
+    expect(paper().readOnly).toBe(true);
+    await answer();
+    expect(line()).not.toBe(OUTSIDE_TEXT.asking);
+    expect(paper().readOnly).toBe(false);
+  }
+  h.fake.outside.delete(id);
+  const answer = holdOutside();
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  await closeTab();
+  expect(paper().readOnly).toBe(false);
+  await answer();
+  expect(h.fake.calls.filter((c) => c.name === 'doc_edit' && (c.args as { docId: string }).docId === other)).toHaveLength(0);
+  await writable();
+}, 30_000);
+
+test('확인하는 동안 온 안내는 끝난 뒤에 나온다', async () => {
+  await start();
+  const answer = holdOutside();
+  await command(`/${OUTSIDE_TEXT.reload}`);
+  h.fake.outside.set(id, 'edited');
+  await front();
+  expect(note()).toBeNull();
+  await answer();
+  // 먼저 물은 답('그대로')은 버리고 다시 물어 답한다.
+  expect(line()).not.toBe(OUTSIDE_TEXT.none);
+  expect(note()!.textContent).toContain(OUTSIDE_TEXT.edited);
 });
 
 test('명령: 답을 기다리는 사이 탭을 옮겼으면 이름을 붙이고, 닫았으면 말하지 않는다', async () => {

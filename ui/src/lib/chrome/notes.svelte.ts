@@ -21,8 +21,11 @@ export interface Note {
   stays?: boolean;
   /** 같은 말인지 가르는 열쇠. 없으면 글. */
   key?: string;
-  /** 기다리는 사이 사실이 달라질 수 있는 안내: 차례가 오면 띄우지 않고 이것을 부른다(다시 묻고 `hint`한다). */
-  again?: () => void;
+  /**
+   * 기다리는 사이 사실이 달라질 수 있는 안내: 차례가 오면 먼저 이것으로 다시 묻는다. 알아냈으면 묻는 쪽이 `hint`나 `forget`을
+   * 부른다. 부르지 않고 끝났으면 보지 못한 것이라, 하려던 말을 그대로 한다.
+   */
+  again?: () => Promise<unknown>;
 }
 
 export type Hint = Note & { docId: string; kind: NoteKind };
@@ -33,7 +36,7 @@ export interface NotesHost {
   active(): string | null;
   /** 그 문서가 아직 열려 있는가. */
   open(docId: string): boolean;
-  /** 같은 자리에 다른 글('불러오는 중…')이 떠 있는가. 그동안 안내는 기다린다. */
+  /** 같은 자리에 다른 글('확인하는 중…', '불러오는 중…')이 뜨는가. 그동안 안내는 기다린다. */
   busy(): boolean;
 }
 
@@ -57,6 +60,8 @@ export class Notes {
   private told = new Map<string, Map<NoteKind, string>>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private seq = 0;
+  /** 차례가 와 다시 묻고 있는 안내(아직 `waits`에 있다). */
+  private asking: Hint | null = null;
 
   constructor(private host: NotesHost) {}
 
@@ -129,6 +134,11 @@ export class Notes {
     this.drop(docId, kind);
   }
 
+  /** 그 문서의 '확인하는 중…'에 자리를 내준다: 떠 있던 것은 밀려난다. */
+  makeRoom(docId: string): void {
+    if (this.host.active() === docId) this.pushed();
+  }
+
   /** 그 문서를 다시 읽기 시작한다: 바깥 변경 알림은 거두고, 글 알림은 '불러오는 중…'에 자리를 내준다. */
   loading(docId: string): void {
     this.take(docId, 'outside');
@@ -179,15 +189,27 @@ export class Notes {
     else this.wait(n);
   }
 
-  /** 자리가 비었으면 지금 문서의 기다리던 안내를 띄운다. 도는 만큼 줄이 줄어 끝이 있다. */
+  /** 자리가 비었으면 지금 문서의 기다리던 안내를 띄운다. 다시 물을 것이면 그 답이 올 때까지 줄에 둔다. */
   private next(): void {
-    while (!this.now && !this.host.busy()) {
-      const i = this.waits.findIndex((w) => w.docId === this.host.active());
-      if (i < 0) return;
-      const [n] = this.waits.splice(i, 1);
-      if (n.again) n.again();
-      else this.show(n);
-    }
+    if (this.now || this.host.busy()) return;
+    const n = this.waits.find((w) => w.docId === this.host.active());
+    if (!n) return;
+    if (!n.again) return this.turn(n);
+    if (this.asking === n) return;
+    this.asking = n;
+    const answered = () => {
+      if (this.asking !== n) return;
+      this.asking = null;
+      // 아직 줄에 있으면 보지 못한 것이다.
+      if (this.waits.includes(n) && !this.now && !this.host.busy() && this.host.active() === n.docId) this.turn(n);
+      else this.next();
+    };
+    n.again().then(answered, answered);
+  }
+
+  private turn(n: Hint): void {
+    this.take(n.docId, n.kind);
+    this.show(n);
   }
 
   private wait(n: Hint): void {

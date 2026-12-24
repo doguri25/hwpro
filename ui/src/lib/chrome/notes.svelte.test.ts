@@ -10,7 +10,7 @@ let asked: string[];
 
 beforeEach(() => {
   vi.useFakeTimers();
-  [at, docs, busy, asked] = ['a', ['a', 'b'], false, []];
+  [at, docs, busy, asked, now] = ['a', ['a', 'b'], false, [], null];
   notes = new Notes({ active: () => at, open: (d) => docs.includes(d), busy: () => busy });
 });
 afterEach(() => {
@@ -23,13 +23,16 @@ const pass = (ms: number) => vi.advanceTimersByTime(ms);
 const seen = () => (notes.action ? `${notes.action.text} [${notes.action.action}]` : notes.text);
 const memo = (text = '메모 2개', docId = 'a'): Hint => ({ docId, kind: 'memo', text, ms: 6000 });
 const pages = (text: string, docId = 'a'): Hint => ({ docId, kind: 'pages', text, ms: 5000 });
-/** 바깥 변경 알림. 차례가 오면 다시 묻는다(그때의 답은 `now`). */
+/** 바깥 변경 알림. 차례가 오면 다시 묻는다(그때의 답은 `now`. 'same'은 그대로임을 보았다, null은 보지 못했다). */
 let now: string | null = null;
 const outside = (key: string, docId = 'a'): Hint => ({
   docId, kind: 'outside', key, text: key.startsWith('edited') ? '고침이 있음' : '바뀜', button: { text: key.startsWith('edited') ? '사본' : '불러오기', run: () => asked.push(`run ${key}`) }, ms: 30_000,
-  again: () => {
+  again: async () => {
     asked.push(`again ${docId}`);
-    if (now) notes.hint(outside(now, docId));
+    const answer = now;
+    await Promise.resolve();
+    if (answer === 'same') notes.forget(docId, 'outside');
+    else if (answer) notes.hint(outside(answer, docId));
   },
 });
 const undo = (docId = 'a') => ({ docId, kind: 'undo' as const, stays: true, text: '돌아갔습니다', button: { text: '되돌리기', run: () => asked.push('undo') } });
@@ -38,6 +41,8 @@ const go = (d: string | null) => {
   notes.look();
 };
 const close = () => notes.done(notes.action!.id);
+/** 다시 물은 답이 오게 한다. */
+const answered = () => vi.advanceTimersByTimeAsync(0);
 
 test('답은 늘 곧바로 뜨고, 새 답이 앞의 답을 밀어낸다', () => {
   notes.say('하나', 5000);
@@ -97,21 +102,47 @@ test('다 읽을 새 없이 밀려난 글 안내는 다시 뜨고, 충분히 보
   expect(seen()).toBe('메모 3개');
 });
 
-test('밀려난 바깥 변경 알림은 자리가 비면 다시 묻고 그때의 사실로 뜬다', () => {
+test('밀려난 바깥 변경 알림은 자리가 비면 다시 묻고 그때의 사실로 뜬다', async () => {
   notes.hint(outside('changed:1'));
   now = 'edited:1';
   notes.say('답', 1000);
   expect(asked).toEqual([]);
   pass(1000);
+  await answered();
   expect(asked).toEqual(['again a']);
   expect(seen()).toBe('고침이 있음 [사본]');
-  now = null;
+  now = 'same';
   notes.say('답', 1000);
   pass(1000);
+  await answered();
   expect(asked).toEqual(['again a', 'again a']);
   expect(seen()).toBe('');
   pass(60_000);
+  await answered();
   expect(asked).toHaveLength(2);
+});
+
+test('차례가 와서 물었는데 보지 못했으면 하려던 말을 그대로 한다', async () => {
+  notes.hint(outside('changed:1'));
+  notes.say('답', 1000);
+  pass(1000);
+  await answered();
+  expect(seen()).toBe('바뀜 [불러오기]');
+  go('b');
+  expect(seen()).toBe('');
+  go('a');
+  await answered();
+  expect(seen()).toBe('바뀜 [불러오기]');
+  expect(asked).toEqual(['again a', 'again a']);
+  // 묻는 사이 다른 탭으로 갔으면 거기서 뜨지 않고, 돌아오면 다시 묻는다.
+  go('b');
+  go('a');
+  go('b');
+  await answered();
+  expect(seen()).toBe('');
+  go('a');
+  await answered();
+  expect(seen()).toBe('바뀜 [불러오기]');
 });
 
 test('단추·Esc·제 시간으로 끝난 것만 말한 것이다: 같은 열쇠는 다시 뜨지 않고 다른 열쇠는 뜬다', () => {
@@ -145,12 +176,13 @@ test('떠 있는 것과 열쇠가 같으면 그대로 두고, 글이 같으면 �
   expect(asked).toEqual(['run edited:2']);
 });
 
-test('문서의 안내는 그 문서를 볼 때만, 끝난 일의 알림은 탭을 옮겨도 보인다', () => {
+test('문서의 안내는 그 문서를 볼 때만, 끝난 일의 알림은 탭을 옮겨도 보인다', async () => {
   now = 'changed:1';
   notes.hint(outside('changed:1'));
   go('b');
   expect(seen()).toBe('');
   go('a');
+  await answered();
   expect(seen()).toBe('바뀜 [불러오기]');
   notes.answer(undo());
   go('b');
@@ -208,6 +240,22 @@ test('불러오는 동안 안내는 기다리고 답은 보인다', () => {
   expect(seen()).toBe('메모 2개');
 });
 
+test('확인이 길어지면 떠 있던 것이 자리를 내주고, 끝나면 안내는 다시 나온다', async () => {
+  notes.hint(outside('changed:1'));
+  busy = true;
+  notes.makeRoom('b');
+  expect(seen()).toBe('바뀜 [불러오기]');
+  notes.makeRoom('a');
+  expect(seen()).toBe('');
+  notes.answer(undo());
+  notes.makeRoom('a');
+  expect(seen()).toBe('');
+  busy = false;
+  notes.look();
+  await answered();
+  expect(seen()).toBe('바뀜 [불러오기]');
+});
+
 test('불러오기를 시작하면 그 문서의 바깥 변경 알림을 거두고, 다른 알림은 남긴다', () => {
   notes.hint(outside('changed:1'));
   notes.loading('a');
@@ -221,7 +269,7 @@ test('불러오기를 시작하면 그 문서의 바깥 변경 알림을 거두�
   expect(seen()).toBe('b의 답');
 });
 
-test('다른 탭으로 옮긴 뒤에 온 그 문서만의 답은 돌아올 때까지 기다린다', () => {
+test('다른 탭으로 옮긴 뒤에 온 그 문서만의 답은 돌아올 때까지 기다린다', async () => {
   notes.hint(outside('edited:1'));
   close();
   go('b');
@@ -229,6 +277,7 @@ test('다른 탭으로 옮긴 뒤에 온 그 문서만의 답은 돌아올 때�
   expect(seen()).toBe('');
   now = 'edited:1';
   go('a');
+  await answered();
   expect(seen()).toBe('고침이 있음 [사본]');
 });
 

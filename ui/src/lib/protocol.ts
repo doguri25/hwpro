@@ -103,22 +103,25 @@ export function isRecentList(v: unknown): v is RecentList {
   return Object.keys(o).sort().join() === 'enabled,hidden,items' && typeof o.enabled === 'boolean' && Number.isInteger(o.hidden) && Array.isArray(o.items) && o.items.every(row);
 }
 
-/** 다른 프로그램이 열어 둔 파일을 바꿨는가. `edited`는 바뀌었고 저장하지 않은 고침도 있다. */
-export type OutsideChange = 'same' | 'changed' | 'edited';
-
-export function isOutsideChange(v: unknown): v is OutsideChange {
-  return v === 'same' || v === 'changed' || v === 'edited';
-}
-
-/** `docOutside`의 답. `mark`는 바깥 내용에서 만든 번호(같은 것을 두 번 알리지 않게). */
-export interface OutsideReport {
-  change: OutsideChange;
-  mark: number;
-}
+/**
+ * `docOutside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. `same`은 파일을 읽어 견주어 같을 때만이다. `edited`는 바뀌었고 저장하지
+ * 않은 고침도 있다. `mark`는 바깥 내용에서 만든 번호(같은 것을 두 번 알리지 않게). `busy`는 저장이 도는 중이라 보지 못했고,
+ * `unread`는 파일을 읽지 못했다(까닭).
+ */
+export type OutsideReport =
+  | { change: 'same' }
+  | { change: 'changed'; mark: number }
+  | { change: 'edited'; mark: number }
+  | { change: 'busy' }
+  | { change: 'unread'; error: CmdError };
 
 export function isOutsideReport(v: unknown): v is OutsideReport {
-  const o = v as OutsideReport | null;
-  return typeof o === 'object' && o !== null && Object.keys(o).sort().join() === 'change,mark' && isOutsideChange(o.change) && Number.isInteger(o.mark);
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const keys = Object.keys(o).sort().join();
+  if (o.change === 'same' || o.change === 'busy') return keys === 'change';
+  if (o.change === 'changed' || o.change === 'edited') return keys === 'change,mark' && Number.isInteger(o.mark);
+  return o.change === 'unread' && keys === 'change,error' && isCmdErrorStrict(o.error);
 }
 
 /** `sessionRemember`의 탭 하나. `page`는 보던 쪽(0부터). */

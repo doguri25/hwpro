@@ -1,6 +1,7 @@
 //! 바깥에서 바뀐 파일.
 //!
-//! - `doc_outside { docId }` → `{ change: "same" | "changed" | "edited", mark }`. 창이 앞으로 올 때 부른다.
+//! - `doc_outside { docId }` → `OutsideReport`: `{ change: "same" }`(읽어 견주어 같음) · `{ change: "changed" | "edited", mark }` ·
+//!   `{ change: "busy" }`(저장이 돌아 못 봄) · `{ change: "unread", error }`(못 읽음). 창이 앞으로 오거나 탭을 바꿀 때 부른다.
 //! - `doc_reload { docId }` → `DocSummary`(다시 여는 중). 저장하지 않은 고침이 있으면 `RESTORE_BLOCKED`.
 
 use serde::Deserialize;

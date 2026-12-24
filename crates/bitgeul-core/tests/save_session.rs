@@ -15,7 +15,7 @@ use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{compressed, cfb_streams, plain, unit_hash, unit_slices};
 use bitgeul_core::preserve::{text_walk, CaptureOptions, PreserveBase, UnitLock, VERIFY_SLOT};
-use bitgeul_core::protocol::{DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
+use bitgeul_core::protocol::{CmdError, DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, hwp_fixture, hwpx_fixture, inner_hwp_fixture, locked_hwpx_fixture, md_sample, odt_sample,
@@ -995,28 +995,32 @@ fn recent_documents_follow_what_was_opened() {
 
 // ---------- 바깥에서 바뀐 파일 ----------
 
+/// `doc_outside`가 화면에 주는 답.
+fn seen_outside(m: &DocManager, id: &str) -> serde_json::Value {
+    serde_json::to_value(m.outside_change(id).unwrap()).unwrap()
+}
+
 /// 우리가 저장한 것은 바깥 변경이 아니고, 남이 바꾸면 알린다. 고친 것이 없으면 다시 읽고, 있으면 읽지도 덮지도 않는다.
 #[test]
 fn outside_changes_are_seen_and_reloaded_only_without_unsaved_edits() {
-    use bitgeul_core::protocol::OutsideChange;
     let t = env();
     let path = t.copy("문서.hwp");
     let id = t.open(&path);
-    let outside = |t: &Env| t.m.outside_change(&id).unwrap().change;
-    assert_eq!(outside(&t), OutsideChange::Same);
+    let outside = |t: &Env| seen_outside(&t.m, &id)["change"].as_str().unwrap().to_string();
+    assert_eq!(outside(&t), "same");
     t.insert(&id, 0, 0, "내 ");
     assert_eq!(t.quiet_save(&id), SaveState::Saved);
-    assert_eq!(outside(&t), OutsideChange::Same, "자기가 저장한 것");
+    assert_eq!(outside(&t), "same", "자기가 저장한 것");
     // 내용이 같은 다시 쓰기(시각만 바뀜)도 아니다.
     let same = std::fs::read(&path).unwrap();
     std::fs::write(&path, &same).unwrap();
-    assert_eq!(outside(&t), OutsideChange::Same);
+    assert_eq!(outside(&t), "same");
 
     std::fs::write(&path, original()).unwrap();
-    assert_eq!(outside(&t), OutsideChange::Changed);
+    assert_eq!(outside(&t), "changed");
     t.m.reload(&id).unwrap();
     ready(&t.m, &id);
-    assert_eq!(outside(&t), OutsideChange::Same);
+    assert_eq!(outside(&t), "same");
     let again = t.dir.path().join("사본.hwp");
     t.m.save_copy(&id, &again).unwrap();
     assert_eq!(std::fs::read(&again).unwrap(), original(), "바뀐 파일을 읽었다");
@@ -1026,11 +1030,125 @@ fn outside_changes_are_seen_and_reloaded_only_without_unsaved_edits() {
 
     t.insert(&id, 0, 0, "안 저장 ");
     std::fs::write(&path, original()).unwrap();
-    assert_eq!(outside(&t), OutsideChange::Edited);
+    assert_eq!(outside(&t), "edited");
     assert_eq!(t.m.reload(&id).map(|_| ()), Err(ErrorCode::RestoreBlocked));
     assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk });
     assert_eq!(std::fs::read(&path).unwrap(), original(), "덮어쓰지 않는다");
-    assert_eq!(outside(&t), OutsideChange::Edited);
+    assert_eq!(outside(&t), "edited");
+}
+
+/// 읽어서 견준 것만 `same`이다. 지웠거나 바꾼 뒤 지운 파일은 까닭과 함께 `unread`이고, 갈아 끼운 파일은 바뀐 것이다.
+#[test]
+fn an_outside_file_that_cannot_be_read_is_never_called_the_same() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let seen = || seen_outside(&t.m, &id);
+    let gone = || serde_json::json!({ "change": "unread", "error": CmdError::new(ErrorCode::NotFound) });
+    let changed = hwp_fixture(3);
+
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(seen(), gone(), "지움");
+    std::fs::write(&path, original()).unwrap();
+    assert_eq!(seen(), serde_json::json!({ "change": "same" }), "같은 것을 도로 둠");
+
+    std::fs::write(&path, &changed).unwrap();
+    assert_eq!(seen()["change"], "changed");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(seen(), gone(), "바꾼 뒤 지움");
+    assert_eq!(t.m.reload(&id).map(|_| ()), Err(ErrorCode::NotFound));
+
+    // 다른 프로그램의 저장처럼 새 파일을 만들어 이름을 바꿔 끼운다.
+    let next = t.dir.path().join("다음");
+    std::fs::write(&next, &changed).unwrap();
+    std::fs::rename(&next, &path).unwrap();
+    let swapped = seen();
+    assert_eq!(swapped["change"], "changed", "갈아 끼움");
+    assert_eq!(seen(), swapped, "같은 내용이면 번호도 같다");
+
+    // 그 자리에 폴더가 생겼다.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(seen()["change"], "unread");
+    std::fs::remove_dir(&path).unwrap();
+
+    std::fs::write(&path, &changed).unwrap();
+    t.insert(&id, 0, 0, "안 저장 ");
+    assert_eq!(seen()["change"], "edited");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(seen(), gone(), "고침이 있어도 읽지 못한 것이 먼저다");
+}
+
+/// 읽기 권한을 뺀 파일도 `same`이 아니다. root로 돌면 읽는 스레드의 파일 권한만 다른 사용자로 낮춰서 본다.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_outside_file_without_read_permission_is_not_called_the_same() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(t.dir.path(), 0o755);
+    mode(&path, 0o644);
+    let seen = || {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // SAFETY: 이 스레드(와 여기서 띄우는 스레드)의 파일 권한만 바뀐다. root가 아니면 아무 일도 없다.
+                unsafe { libc::setfsuid(65_534) };
+                seen_outside(&t.m, &id)
+            })
+            .join()
+            .unwrap()
+        })
+    };
+    assert_eq!(seen()["change"], "same", "읽을 수 있을 때");
+    mode(&path, 0o000);
+    assert_eq!(seen(), serde_json::json!({ "change": "unread", "error": CmdError::new(ErrorCode::ReadFailed) }));
+    mode(&path, 0o644);
+    assert_eq!(seen()["change"], "same");
+}
+
+/// 저장이 도는 동안에는 견주지 못한다: 바뀌었든 아니든 `busy`이고, 끝나면 사실을 답한다.
+#[test]
+fn outside_is_busy_while_a_save_is_in_flight() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    t.insert(&id, 0, 0, "내 ");
+    let latch = t.m.block_worker_for_test(&id).unwrap();
+    t.clock.advance(QUIET + 10);
+    // 저장을 청했고(작업 스레드가 아직 내보내지 못했다) 화면의 상태는 고치는 중이다.
+    t.m.save_tick_for_test();
+    assert_eq!(t.m.exports_requested_for_test(), 1);
+    assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+    assert_eq!(seen_outside(&t.m, &id), serde_json::json!({ "change": "busy" }));
+    std::fs::write(&path, hwp_fixture(3)).unwrap();
+    assert_eq!(seen_outside(&t.m, &id), serde_json::json!({ "change": "busy" }));
+    latch.release();
+    assert_eq!(t.m.wait_saved(&id, LONG).unwrap(), SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk });
+    assert_eq!(seen_outside(&t.m, &id)["change"], "edited");
+}
+
+/// 답이 없는 드라이브: 한도까지만 기다리고 읽지 못했다고 한다. 그 읽기가 붙들려 있는 동안은 곧바로 그렇게 답하고, 풀리면 다시 본다.
+#[test]
+fn an_outside_read_gives_up_at_its_limit_and_recovers() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let unread = serde_json::json!({ "change": "unread", "error": CmdError::new(ErrorCode::ReadFailed) });
+    t.m.slow_reload_for_test(Duration::from_millis(1_500), Duration::from_millis(50));
+    assert_eq!(seen_outside(&t.m, &id), unread);
+    let asked = std::time::Instant::now();
+    assert_eq!(seen_outside(&t.m, &id), unread, "붙들린 읽기가 남아 있으면 곧바로");
+    assert!(asked.elapsed() < Duration::from_millis(1_000), "또 기다리지 않는다");
+    // 드라이브가 돌아와 그 읽기가 끝나면 다시 읽는다(한도가 짧아 붐비는 기계에서는 몇 번 놓칠 수 있다).
+    while seen_outside(&t.m, &id)["change"] != "same" {
+        assert!(asked.elapsed() < LONG, "풀린 뒤에는 다시 본다");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    t.m.slow_reload_for_test(Duration::ZERO, LONG);
+    t.insert(&id, 0, 0, "고침 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
 }
 
 /// 새 파일이 열리지 않으면 지금 문서를 그대로 둔다. 파일이 온전해지면 다시 불러온다.

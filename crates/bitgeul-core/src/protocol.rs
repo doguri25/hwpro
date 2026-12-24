@@ -611,20 +611,21 @@ pub struct SavedCopy {
     pub name: String,
 }
 
-/// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. `edited`는 바뀌었고 저장하지 않은 고침도 있다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OutsideChange {
+/// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. 보지 못한 것을 `Same`이라 하지 않는다.
+/// `mark`는 바깥 내용에서 만든 번호(같은 것을 두 번 알리지 않게).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase")]
+pub enum OutsideReport {
+    /// 파일을 읽어 견주어 같다. 파일이 없는 이름 없는 새 문서도 바뀔 것이 없어 이것이다.
     Same,
-    Changed,
-    Edited,
-}
-
-/// `doc_outside`의 답. `mark`는 바깥 내용에서 만든 번호(같은 것을 두 번 알리지 않게). 바뀌지 않았으면 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutsideReport {
-    pub change: OutsideChange,
-    pub mark: u32,
+    /// 바뀌었고, 저장하지 않은 고침은 없다.
+    Changed { mark: u32 },
+    /// 바뀌었고, 저장하지 않은 고침도 있다.
+    Edited { mark: u32 },
+    /// 저장이 도는 중이라 보지 못했다.
+    Busy,
+    /// 파일을 읽지 못했다(없음·권한·답이 없는 드라이브).
+    Unread { error: CmdError },
 }
 
 /// `session_remember`의 탭 하나. `page`는 보던 쪽(0부터).
