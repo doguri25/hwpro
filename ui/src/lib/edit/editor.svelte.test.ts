@@ -1459,7 +1459,7 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     expect(editCalls(fake).length).toBe(2);
   });
 
-  test('굵은 제목 뒤에 굵게를 끄고 Enter를 치면 본문은 굵지 않다', async () => {
+  test.each(['enter', 'pageBreak'] as const)('굵은 제목 뒤에 굵게를 끄고 문단이나 쪽을 나누면(%s) 본문은 굵지 않다', async (kind) => {
     for (const doc of [['제목'], ['제목뒤']]) {
       const { fake, id, s } = setup(doc, 0);
       place(s, 0, 0);
@@ -1468,7 +1468,7 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
       place(s, 0, 2);
       await s.idle();
       await s.addPending({ bold: false });
-      s.dispatch({ kind: 'enter' });
+      s.dispatch({ kind });
       s.dispatch({ kind: 'type', text: '본문' });
       await s.idle();
       expect(fake.textOf(id)).toEqual(['제목', `본문${doc[0].slice(2)}`]);

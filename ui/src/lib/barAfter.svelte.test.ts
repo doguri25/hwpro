@@ -683,3 +683,52 @@ test.each([
   if (partial) expect(note()).toContain(partial);
   else expect(note() ?? '').not.toContain('넣지 않았습니다');
 }, 10_000);
+
+/** 글 문서를 열고 사진 한 장을 고르게 해 둔다. 사진을 바꾸는 일은 `go`를 부를 때까지 끝나지 않는다. */
+async function openSlowPhoto(): Promise<() => Promise<void>> {
+  const { docId } = h.fake.addEditable('사진.hwp', ['가나다']);
+  h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
+  await settle();
+  h.fake.pickedFiles = [{ name: 'a.png', bytes: PNG }];
+  let open = () => {};
+  photo.gate = new Promise<void>((r) => (open = r));
+  return async () => {
+    open();
+    photo.gate = null;
+    await settle();
+  };
+}
+async function write(text: string): Promise<void> {
+  bar().value = text;
+  bar().dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+}
+
+test('/그림: 사진을 바꾸는 동안에도 막대는 바로 비고 종이로 돌아가며, 그 뒤 막대에 친 글과 초점은 그대로다', async () => {
+  const go = await openSlowPhoto();
+  await command('/그림');
+  expect(photo.converted).toBeGreaterThan(0);
+  expect(bar().value).toBe('');
+  expect(document.activeElement).toBe(paper());
+  bar().focus();
+  await write('찾을 말');
+  await go();
+  expect(edits().filter((c) => c.kind === 'InsertPicture')).toHaveLength(1);
+  expect(bar().value).toBe('찾을 말');
+  expect(document.activeElement).toBe(bar());
+});
+
+test('/그림: 고르는 창이 떠 있는 동안 막대에 친 글은 지우지 않는다', async () => {
+  const go = await openSlowPhoto();
+  await go();
+  const dialog = h.fake.pictureDialog.bind(h.fake);
+  vi.spyOn(h.fake, 'pictureDialog').mockImplementation(async (id) => {
+    await write('다른 말');
+    return dialog(id);
+  });
+  await command('/그림');
+  await settle();
+  expect(edits().filter((c) => c.kind === 'InsertPicture')).toHaveLength(1);
+  expect(bar().value).toBe('다른 말');
+  expect(document.activeElement).toBe(bar());
+});

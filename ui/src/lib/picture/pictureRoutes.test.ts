@@ -139,7 +139,7 @@ describe('barCommand', () => {
     const fake = new FakeBackend({ clock: () => 0 });
     fake.pickedFiles = [{ name: 'a.png', bytes: png(1, 1) }];
     const said: string[] = [];
-    const held = { pos: { section: 0, para: 1, offset: 2, cell: [] }, revision: 3 };
+    const held = { pos: { section: 0, para: 1, offset: 2, cell: [] }, revision: 3, load: 0 };
     const was = { ...view(), gone: () => true, holdCaret: () => held };
     const back = { ...view(), gone: () => false };
     const run = (viewOf: (id: string) => typeof back | null) =>

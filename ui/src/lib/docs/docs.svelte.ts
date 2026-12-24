@@ -15,6 +15,8 @@ export interface DocTab {
   /** 이 앱에서 만든 문서면 있다(요약에서 옮김, 요약을 받을 때마다 갱신). 받은 문서는 null. */
   newDoc: NewDocInfo | null;
   pages: PageBox[] | null;
+  /** 문서를 다시 읽은 횟수(다시 불러오기, 원본·지난 모습으로 되돌리기). 다시 읽으면 수정 번호가 처음부터 센다. */
+  load?: number;
   /** 한 번이라도 준비됐거나 지난 탭에서 되살린 문서. 아닌 것은 여는 중에 탭 목록에 적지 않는다(앱을 죽이는 문서를 다시 열지 않게). */
   proven?: boolean;
   /** 바깥에서 바뀐 파일을 다시 읽는 중: 그동안 이 탭의 글을 받지 않는다. */
@@ -698,6 +700,7 @@ export class DocsStore {
     t.name = s.name;
     this.take(t, s);
     if (reload) {
+      t.load = (t.load ?? 0) + 1;
       t.pages = null;
       t.livePageCount = null;
       this.askedFatal.delete(s.docId);

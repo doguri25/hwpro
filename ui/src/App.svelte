@@ -1007,6 +1007,7 @@
       if (await feature(fc) && t) t.view.bar = '';
       return;
     }
+    const was = t?.view.bar;
     try {
       const done = await barCommand(text, t, {
         inApp: isTauri(),
@@ -1020,14 +1021,15 @@
         newDoc,
         open: openDialog,
       });
-      if (done && t) leaveBar(t);
+      if (done && t) leaveBar(t, was);
     } catch (e) {
       onerr(e);
     }
   }
 
-  /** 명령을 마쳤다: 막대를 비우고(그 탭이 지금 탭이면) 편집면으로 돌아간다. */
-  function leaveBar(t: NonNullable<typeof tab>) {
+  /** 명령을 마쳤다: 막대를 비우고(그 탭이 지금 탭이면) 편집면으로 돌아간다. 명령을 낸 뒤 막대에 새로 친 글(`was`와 다르면)은 둔다. */
+  function leaveBar(t: NonNullable<typeof tab>, was = t.view.bar) {
+    if (t.view.bar !== was) return;
     t.view.bar = '';
     if (store.activeId === t.docId) focusViewSoon();
   }

@@ -13,10 +13,11 @@ import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, unknownCommandText } from './pictureTex
 /** 넣을 그림: 화면이 가진 파일(웹 끌어 놓기·붙여 넣기·웹 /그림) 또는 앱이 들고 있는 묶음(앱 끌어 놓기·앱 /그림). */
 export type PictureSource = File[] | AppPictures;
 
-/** 적어 둔 커서 자리와 그때의 수정 번호. */
+/** 적어 둔 커서 자리와 그때의 수정 번호, 몇 번째로 읽은 문서인지(다시 읽으면 수정 번호가 처음부터 센다). */
 export interface HeldCaret {
   pos: TextPos;
   revision: number;
+  load: number;
 }
 
 /** 그림을 받을 문서 보기(DocView가 내놓는 것). */
@@ -149,7 +150,8 @@ export async function barCommand(
   const src = ofPicked(deps.backend, r);
   // 고르는 동안 다른 탭에 다녀왔으면 그 문서의 보기는 새것이고 커서는 문서 처음이다: 고르기 전의 자리에 넣는다.
   const now = deps.view.gone?.() ? deps.viewOf?.(g.docId) : deps.view;
-  if (now) await now.insertAtCaret(src, now === deps.view ? null : held);
+  // 사진을 바꾸는 데 오래 걸릴 수 있다: 기다리지 않고 막대를 돌려준다. 잘못은 넣는 쪽이 알린다.
+  if (now) void now.insertAtCaret(src, now === deps.view ? null : held);
   else {
     src.done();
     deps.say(PICTURE_AWAY_TEXT);

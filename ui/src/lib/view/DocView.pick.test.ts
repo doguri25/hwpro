@@ -27,7 +27,7 @@ function png(): Uint8Array {
 }
 
 /** 두 문단 문서의 문단 1, 글자 2에 커서를 두고 `/그림`을 친다. 창이 떠 있는 동안 `meanwhile`을 한다. */
-async function pick(meanwhile: (go: { away(): Promise<void>; back(): Promise<void>; type(text: string): Promise<void> }) => Promise<void>) {
+async function pick(meanwhile: (go: { away(): Promise<void>; back(): Promise<void>; reopen(): Promise<void>; type(text: string): Promise<void> }) => Promise<void>) {
   const fake = new FakeBackend({ clock: () => 0 });
   const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
   const pages = (await fake.docPages(id)).pages;
@@ -47,9 +47,9 @@ async function pick(meanwhile: (go: { away(): Promise<void>; back(): Promise<voi
       flushSync();
     }
   };
-  const open = async () => {
+  const open = async (load = 0) => {
     const { status } = await fake.docStatus(id);
-    view = show({ docId: id, name: 'a.hwp', format: 'hwp', status, newDoc: null, pages, livePageCount: null, view: { zoom: 1, scrollTop: 0, page: 0, bar: '' } });
+    view = show({ docId: id, name: 'a.hwp', format: 'hwp', status, newDoc: null, pages, livePageCount: null, load, view: { zoom: 1, scrollTop: 0, page: 0, bar: '' } });
     await settle();
     return view;
   };
@@ -67,6 +67,8 @@ async function pick(meanwhile: (go: { away(): Promise<void>; back(): Promise<voi
         view = null;
       },
       back: async () => void (await open()),
+      // 바깥에서 바뀐 것을 다시 불러왔다: 수정 번호는 도로 0이다.
+      reopen: async () => void (await open(1)),
       type: async (text) => {
         view!.editSession()!.dispatch({ kind: 'type', text });
         await settle();
@@ -106,4 +108,12 @@ test('다녀온 뒤 문서를 고쳤으면 넣지 않고 까닭을 말한다', a
 test('자리를 뜨지 않았으면 고친 뒤에도 지금 커서 자리에 넣는다', async () => {
   const r = await pick(({ type }) => type('새'));
   expect(r).toEqual({ put: [{ ...SPOT, offset: 3 }], notes: [], done: 1 });
+});
+
+test('고르는 동안 고치지 않은 문서를 다시 불러왔으면 넣지 않고 까닭을 말한다', async () => {
+  const r = await pick(async ({ away, reopen }) => {
+    await away();
+    await reopen();
+  });
+  expect(r).toEqual({ put: [], notes: [PICTURE_LOST_TEXT], done: 1 });
 });

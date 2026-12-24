@@ -1154,7 +1154,9 @@ test('바깥에서 바뀐 것을 다시 읽으면 되돌리기 거리를 지우�
   await store.start();
   store.fan(d.docId)!.lastRestore = { before: 1, atMs: 0 };
   fake.outside.set(d.docId, 'changed');
+  expect(store.tabs[0].load ?? 0).toBe(0);
   await store.reload(d.docId);
+  expect(store.tabs[0].load).toBe(1);
   expect(store.fan(d.docId)!.lastRestore).toBeNull();
   expect(reopened).toEqual([d.docId]);
   store.dispose();

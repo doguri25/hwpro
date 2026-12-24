@@ -571,7 +571,7 @@
 
   /** 그림을 고르는 동안 다른 탭에 다녀와도 넣을 수 있게 커서 자리를 적어 둔다. */
   export function holdCaret(): HeldCaret | null {
-    return editor?.caret ? { pos: editor.caret.pos, revision: editor.revision } : null;
+    return editor?.caret ? { pos: editor.caret.pos, revision: editor.revision, load: tab.load ?? 0 } : null;
   }
 
   /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). `held`가 있으면 그 자리에 넣고, 그 뒤로 문서가 바뀌었으면 넣지 않는다. */
@@ -582,7 +582,7 @@
     const ed = editor;
     if (!ed || mode === 'grid') return turnAway(src);
     await insertSrc(ed, src, async (here) => {
-      if (held && held.revision !== ed.revision) {
+      if (held && (held.revision !== ed.revision || held.load !== (tab.load ?? 0))) {
         say(PICTURE_LOST_TEXT);
         return null;
       }
