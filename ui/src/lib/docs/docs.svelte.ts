@@ -17,6 +17,8 @@ export interface DocTab {
   pages: PageBox[] | null;
   /** 한 번이라도 준비됐거나 지난 탭에서 되살린 문서. 아닌 것은 여는 중에 탭 목록에 적지 않는다(앱을 죽이는 문서를 다시 열지 않게). */
   proven?: boolean;
+  /** 바깥에서 바뀐 파일을 다시 읽는 중: 그동안 이 탭의 글을 받지 않는다. */
+  reloading?: boolean;
   /** 편집으로 바뀐 지금 쪽 수(편집 응답에서 온다). null이면 `pages`(문서를 연 때의 값)를 따른다. */
   livePageCount: number | null;
   /** bar: 이 탭의 입력 막대 글(탭을 바꾸면 그 탭의 글이 돌아온다). */
@@ -582,15 +584,23 @@ export class DocsStore {
   /**
    * 바깥에서 바뀐 파일을 다시 읽는다. `settle`(화면에 남은 고침 보내기)을 먼저 기다린다: 남은 고침이 있으면 핵심부가
    * 거절하고(RESTORE_BLOCKED), 다시 읽은 문서에 옛 고침이 들어가지 않는다. 실패는 던진다.
+   * 답이 올 때까지 그 탭은 `reloading`이라 글을 받지 않는다. 이미 읽는 중이면 아무 일도 없다.
    */
   reload = async (docId: DocId, settle?: Settle): Promise<void> => {
-    await settle?.();
+    const t = this.tab(docId);
+    if (!t || t.reloading) return;
     try {
+      // `settle`은 부르는 그 자리에서 조합 글을 확정한다. 막는 것은 그 바로 뒤다(먼저 막으면 확정 글이 버려진다).
+      const settled = settle?.();
+      t.reloading = true;
+      await settled;
       this.applySummary(await this.backend.docReload(docId), true);
       this.fans.get(docId)?.reloaded();
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;
+    } finally {
+      t.reloading = false;
     }
   };
 

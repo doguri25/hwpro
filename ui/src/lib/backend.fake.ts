@@ -3929,6 +3929,7 @@ export class FakeBackend implements AppBackend {
 
   async docReload(docId: DocId): Promise<DocSummary> {
     this.record('doc_reload', { docId });
+    this.find(docId); // 닫은 문서면 UNKNOWN_DOC.
     if (this.reloadRejects) {
       const code = this.reloadRejects;
       this.reloadRejects = null;

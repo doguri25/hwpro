@@ -1449,7 +1449,7 @@
       surface={() => surface}
       {isMac}
       enabled={mode !== 'grid' && !hidden}
-      blocked={!!fan?.open || menuBlocked}
+      blocked={!!fan?.open || menuBlocked || !!tab.reloading}
       {pictures}
       {tables}
       {zones}
@@ -1551,7 +1551,8 @@
         ontablelate={() => say(TABLE_TEXT.late)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
-        blocked={!!fan?.open}
+        blocked={!!fan?.open || !!tab.reloading}
+        frozen={!!tab.reloading}
         {hidden}
         {jobs}
         {footer}

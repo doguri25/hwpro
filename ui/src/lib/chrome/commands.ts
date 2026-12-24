@@ -17,6 +17,7 @@ import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
 import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
 import type { CommandItem } from './commandList';
+import { OUTSIDE_TEXT } from '../docs/outsideText';
 import { RECENT_TEXT } from '../recent/recentText';
 import { COPY_TEXT } from './copyText';
 import { NEW_DOC_TEXT } from './newDocText';
@@ -28,6 +29,7 @@ export type BarCommand =
   | { kind: 'copy' }
   | { kind: 'history' }
   | { kind: 'changes' }
+  | { kind: 'reload' }
   | { kind: 'painter'; act: 'copy' | 'paste' }
   | { kind: 'format'; name: string; arg: string }
   | { kind: 'table'; name: string; arg: string }
@@ -102,6 +104,8 @@ export function parseCommand(text: string): BarCommand {
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
   // 서식 복사(`/서식 복사`·`/서식 붙이기`).
   if (name === '서식' && (rest === '복사' || rest === '붙이기')) return { kind: 'painter', act: rest === '복사' ? 'copy' : 'paste' };
+  // 바깥에서 바뀐 파일 다시 읽기(`/바뀐 것 불러오기`).
+  if ((name === '바뀐' && rest === '것 불러오기') || (name === '바뀐것' && (rest === '' || rest === '불러오기'))) return { kind: 'reload' };
   // 바뀐 곳 보기(`/바뀐 곳`).
   if ((name === '바뀐' && rest === '곳') || (name === '바뀐곳' && rest === '')) return { kind: 'changes' };
   // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
@@ -201,6 +205,11 @@ export function zoneToolItems(z: ZoneInfo): CommandItem[] {
     ...(t.pressed === undefined ? {} : { value: t.pressed ? '켬' : '끔' }),
     ...(t.why === null ? {} : { disabled: true }),
   }));
+}
+
+/** 명령 목록의 바뀐 것 불러오기 줄. 바깥에서 바뀐 것을 본 문서에서만 넣는다. */
+export function reloadCommandItem(): CommandItem {
+  return { id: 'reload', name: OUTSIDE_TEXT.reload, alias: '바뀐것', hint: OUTSIDE_TEXT.reloadHint };
 }
 
 /**

@@ -28,6 +28,7 @@ function setup(memos: Memo[] = MEMOS) {
   const carets: TextPos[] = [];
   const session = new MemoSession(backend, {
     say: (m) => said.push(m),
+    hint: (m) => said.push(m),
     settle: async () => {},
     reveal: (r) => revealed.push(r),
     caretAt: (p) => carets.push(p),

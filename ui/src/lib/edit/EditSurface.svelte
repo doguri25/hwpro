@@ -35,6 +35,7 @@
     ontablekey,
     ontablelate,
     blocked = false,
+    frozen = false,
     hidden = false,
     jobs = null,
     footer = null,
@@ -75,6 +76,8 @@
      * 글쇠는 막지 않고 그대로 올려 보낸다(창 글쇠 처리 앞에서 부채가 받는다).
      */
     blocked?: boolean;
+    /** 파일을 다시 읽는 중: 입력칸을 읽기 전용으로 둬 입력기가 조합을 시작하지 않게 한다. */
+    frozen?: boolean;
     /** 문서 보기가 숨어 하던 일만 마친다: 초점을 가져오지 않는다. */
     hidden?: boolean;
     /** 줄 밖에서 도는 일(클립보드에 쓰기)을 알린다. */
@@ -781,6 +784,7 @@
   oncompositionend={(e) => (blocked ? ta && (ta.value = '') : feed({ t: 'compositionend', data: e.data }, e))}
   onbeforeinput={(e) => (blocked ? e.preventDefault() : feed({ t: 'beforeinput', inputType: e.inputType, data: e.data, isComposing: e.isComposing }, e))}
   oninput={oninput}
+  readonly={frozen}
   {onkeydown}
   {onpaste}
   oncopy={(e) => onclip(e, false)}

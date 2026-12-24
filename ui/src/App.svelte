@@ -14,7 +14,7 @@
   import { COPY_TEXT } from './lib/chrome/copyText';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, changesCommandItem, copyItem, recentItem, painterItems, memoItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, memoItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
@@ -90,7 +90,7 @@
   const guard = new CloseGuard(isMac);
   /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */
   let restSpot = $state<HTMLElement>();
-  const pageWatch = new PageWatch((text) => say(text, 5000), undefined, (docId) => store.activeId === docId);
+  const pageWatch = new PageWatch((text) => hint(text, 5000), undefined, (docId) => store.activeId === docId);
   const changesSession = new ChangesSession(backend);
   const fontSubs = new FontSubs();
   const painter = new FormatPainter(isMac);
@@ -111,7 +111,8 @@
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
   let featureLayer = $state<ReturnType<typeof FeatureLayer>>();
   /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
-  let actionNote = $state<{ id: number; docId: string; text: string; action: string; ms?: number; run: () => void } | null>(null);
+  /** `ended`: 사용자가 단추를 누르거나 Esc로 닫았거나 제 시간이 다 됐다(다른 알림이 밀어낸 것은 아니다). */
+  let actionNote = $state<{ id: number; docId: string; text: string; action: string; ms?: number; run: () => void; ended?: () => void } | null>(null);
   let actionNoteView = $state<ReturnType<typeof ActionNote>>();
   let actionSeq = 0;
   /** 펼친 부채의 시각 글 기준 시각(펼칠 때 잰다). */
@@ -277,7 +278,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -579,37 +580,43 @@
 
   // 창이 앞으로 오거나 탭을 바꾸면 그 문서의 파일이 바깥에서 바뀌었는지 본다. 같은 바깥 내용은 한 번만 알린다.
   const outsideTold = new Map<string, string>();
-  /** 단추 달린 다른 알림이 떠 있어 미뤘다: 그것이 사라지면 다시 본다. */
+  /** 알리지 못했거나 다른 알림에 밀렸을 수 있다: 알림 자리가 비면 다시 본다. */
   let outsideWaits = false;
+  /** 바깥에서 바뀌어 다시 읽을 수 있는 문서(`/바뀐 것 불러오기`가 보인다). */
+  let reloadable = $state.raw<Readonly<Record<string, boolean>>>({});
 
   async function checkOutside(docId: string) {
-    if (store.tabs.find((t) => t.docId === docId)?.status.state !== 'ready') return;
+    const at = store.tabs.find((t) => t.docId === docId);
+    if (at?.status.state !== 'ready' || at.reloading) return;
     let report;
     try {
       report = await backend.docOutside(docId);
     } catch {
       return; // 다음에 다시 본다.
     }
+    reloadable = { ...reloadable, [docId]: report.change === 'changed' };
     if (report.change === 'same') return void outsideTold.delete(docId);
     const key = `${report.change}:${report.mark}`;
     if (store.activeId !== docId || outsideTold.get(docId) === key) return;
     if (actionNote) return void (outsideWaits = true);
-    outsideTold.set(docId, key);
     const edited = report.change === 'edited';
-    outsideNote(docId, edited ? OUTSIDE_TEXT.edited : OUTSIDE_TEXT.changed, edited ? OUTSIDE_TEXT.copy : OUTSIDE_TEXT.reload, () => void (edited ? saveCopy(docId) : reloadOutside(docId)));
+    outsideNote(docId, edited ? OUTSIDE_TEXT.edited : OUTSIDE_TEXT.changed, edited ? OUTSIDE_TEXT.copy : OUTSIDE_TEXT.reload, () => void (edited ? saveCopy(docId) : reloadOutside(docId)), () => outsideTold.set(docId, key));
   }
 
-  function outsideNote(docId: string, text: string, action: string, run: () => void) {
+  function outsideNote(docId: string, text: string, action: string, run: () => void, ended?: () => void) {
+    outsideWaits = true;
     clearTimeout(noticeTimer);
     notice = '';
-    actionNote = { id: ++actionSeq, docId, text, action, ms: 30_000, run };
+    actionNote = { id: ++actionSeq, docId, text, action, ms: 30_000, run, ended };
   }
 
   async function reloadOutside(docId: string) {
     try {
-      await store.reload(docId, settleFor(docId, false));
+      await store.reload(docId, settleFor(docId));
       outsideTold.delete(docId);
     } catch (e) {
+      // 읽는 사이 탭을 닫았다.
+      if (e instanceof BackendError && e.code === 'UNKNOWN_DOC') return;
       if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED') say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000);
       else if (store.activeId === docId) {
         // 문서는 그대로다. 파일이 온전해지면 다시 해 볼 수 있게 한다.
@@ -622,13 +629,14 @@
   function onReopened(docId: string) {
     if (check.docId === docId) check.close();
     memo.forget(docId);
+    reloadable = { ...reloadable, [docId]: false };
     if (link.shown?.docId === docId) link.close();
     if (ai.shown?.docId === docId) ai.dismiss();
     if (store.activeId === docId) tableList = null;
   }
 
   $effect(() => {
-    if (actionNote || !outsideWaits) return;
+    if (actionNote || notice || !outsideWaits) return;
     outsideWaits = false;
     untrack(() => void (store.activeId && checkOutside(store.activeId)));
   });
@@ -786,6 +794,7 @@
   // 받은 문서의 메모(`/메모`, 읽기만)와 링크 열기(Ctrl/⌘를 누른 채 누르기). 카드는 FeatureLayer가 그린다.
   const memo = new MemoSession(backend, {
     say: (text, ms) => say(text, ms),
+    hint: (text, ms) => hint(text, ms ?? 3000),
     settle: (docId) => settleFor(docId, false)(),
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
@@ -899,6 +908,12 @@
       return pillsView?.openCard(t.docId, focusViewSoon);
     }
     const parsed = parseCommand(text);
+    if (parsed.kind === 'reload') {
+      if (!t || t.status.state !== 'ready') return;
+      t.view.bar = '';
+      focusViewSoon();
+      return reloadable[t.docId] ? void reloadOutside(t.docId) : say(OUTSIDE_TEXT.none, 4000);
+    }
     if (parsed.kind === 'copy') {
       if (!t) return;
       leaveBar(t);
@@ -952,6 +967,7 @@
     if (item.id === 'copy') return void runCommand(COPY_TEXT.commandName);
     if (item.id === 'history') return void runCommand(HISTORY_TEXT.commandName);
     if (item.id === 'changes') return void runCommand('바뀐 곳');
+    if (item.id === 'reload') return void runCommand(OUTSIDE_TEXT.reload);
     if (item.id === 'painterCopy') return void runCommand('서식 복사');
     if (item.id === 'painterPaste') return void runCommand('서식 붙이기');
     if (item.id === 'symbol') {
@@ -1367,11 +1383,17 @@
   const odtNoticed = new Set<string>();
   $effect(() => {
     for (const t of store.tabs) {
-      if (t.status.state !== 'ready' || t.newDoc || !isOdtName(t.name) || odtNoticed.has(t.docId)) continue;
+      // 단추 달린 알림이 떠 있으면 그것이 사라진 뒤에 알린다.
+      if (t.status.state !== 'ready' || t.newDoc || !isOdtName(t.name) || odtNoticed.has(t.docId) || actionNote) continue;
       odtNoticed.add(t.docId);
       untrack(() => say(ODT_TEXT.openNotice, 6000));
     }
   });
+
+  /** 묻지 않은 안내 글: 단추 달린 알림은 지우지 않는다(띄우지 않는다). */
+  function hint(msg: string, ms: number) {
+    if (!actionNote) say(msg, ms);
+  }
 
   function say(msg: string, ms = 3000) {
     // 한 자리에 알림 하나: 새 글 알림이 오면 단추 알림은 거둔다(Ctrl/Cmd+Z는 그대로 된다).
@@ -1758,9 +1780,9 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} above={barShown} onaction={n.run} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
+    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} above={barShown} onaction={n.run} ondone={() => { n.ended?.(); if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
   {/each}
-  <p class="note glass card" class:on={notice !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice}</p>
+  <p class="note glass card" class:on={notice !== '' || !!tab?.reloading} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{tab?.reloading ? OUTSIDE_TEXT.loading : notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">
