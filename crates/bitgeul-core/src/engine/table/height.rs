@@ -15,6 +15,7 @@ use super::paint::unchanged;
 use super::{bad_args, model, model_mut, resolve, rhwp_refused, run, TableAt};
 use crate::engine::edit::Applied;
 use crate::engine::error::EngineError;
+use crate::engine::host_row::Watch;
 use crate::engine::journal::EditJournal;
 use crate::engine::table_query::drawn_cells;
 use crate::protocol::{CellRange, CellSel, EditCmd, TableRef, HU_PER_PX, ROW_HEIGHT_HU};
@@ -76,9 +77,15 @@ fn bands(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<Band
     Ok(Bands { starts: lines.into_keys().collect(), heights: ys.windows(2).map(|y| y[1] - y[0] - gap).collect(), gap })
 }
 
-/// 쪽 배정은 묶음이 끝나야 새로 난다. 묶음 안에서 재는 동안만 묶음을 닫는다.
-fn measured(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
-    core.end_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
+/// 쪽 배정은 묶음이 끝나야 새로 난다. 묶음 안에서 재는 동안만 묶음을 닫는다. 칸 안의 표는 닫을 때마다 바깥 표가 놓인 줄도 맞춘다.
+/// 본문의 표는 높이를 다 정한 뒤 묶음 끝에서 한 번 맞춘다(그 사이에 rhwp가 표 높이를 고쳐 적으면 어림한 값이 흐트러진다).
+fn measured(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
+    if at.in_body() {
+        core.end_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
+    } else {
+        watch.lose();
+        watch.end(core)?;
+    }
     let now = bands(core, at, table);
     core.begin_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
     now
@@ -152,8 +159,8 @@ fn write(core: &mut DocumentCore, at: &TableAt, table: &TableRef, cells: &[(usiz
 }
 
 /// 묶음 안에서 부른다. 고른 줄을 `height`로 하고 나머지 줄은 그려지던 높이로 둔다. 답은 고른 덩이마다 그려진 높이(글이 더 높으면 글 높이).
-fn set_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, bottom: u16, height: i64) -> Result<Vec<i64>, EngineError> {
-    let rows = measured(core, at, table)?;
+fn set_rows(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef, top: u16, bottom: u16, height: i64) -> Result<Vec<i64>, EngineError> {
+    let rows = measured(core, watch, at, table)?;
     let tbl = model(core, table)?;
     let before = Before { grid: &at.grid, rows, cells: cell_heights(tbl) };
     let was = &before.rows.heights;
@@ -170,7 +177,7 @@ fn set_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, b
     // 많아야 네 번: 처음 적기, 늘어나 있던 줄 붙들기, 글 높이에 맞춰 표와 합친 칸 고치기.
     for _ in 0..4 {
         write(core, at, table, &cells, total)?;
-        let now = measured(core, at, table)?;
+        let now = measured(core, watch, at, table)?;
         let moved: Vec<usize> = (0..hit.len()).filter(|b| ask[*b].is_none() && (now.heights[*b] - was[*b]).abs() > SAME_HU).collect();
         if !moved.is_empty() {
             moved.into_iter().for_each(|b| ask[b] = Some(was[b]));
@@ -185,7 +192,7 @@ fn set_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, b
         }
         (cells, total) = (next, sum(&real));
     }
-    Ok(chosen(&measured(core, at, table)?))
+    Ok(chosen(&measured(core, watch, at, table)?))
 }
 
 fn in_range(height: i64) -> i64 {
@@ -198,11 +205,11 @@ fn uneven(rows: &[i64]) -> bool {
 }
 
 /// 평균을 적고 그려서, 글이 더 높은 줄이 있으면 모두 그 높이로 다시 적는다. 그래도 고르지 않으면 거절한다.
-fn equal_rows(core: &mut DocumentCore, at: &TableAt, table: &TableRef, top: u16, bottom: u16, mean: i64) -> Result<(), EngineError> {
-    let mut now = set_rows(core, at, table, top, bottom, in_range(mean))?;
+fn equal_rows(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef, top: u16, bottom: u16, mean: i64) -> Result<(), EngineError> {
+    let mut now = set_rows(core, watch, at, table, top, bottom, in_range(mean))?;
     let most = now.iter().max().copied().unwrap_or(mean);
     if most > mean + SAME_HU {
-        now = set_rows(core, at, table, top, bottom, in_range(most))?;
+        now = set_rows(core, watch, at, table, top, bottom, in_range(most))?;
     }
     if uneven(&now) { Err(bad_args("줄 높이가 고르게 되지 않음")) } else { Ok(()) }
 }
@@ -212,6 +219,18 @@ pub(super) fn exec(
     journal: &mut EditJournal,
     cmd: &EditCmd,
 ) -> Result<(Applied, Option<CellSel>), EngineError> {
+    let mut watch = std::mem::take(&mut journal.watch);
+    let done = exec_watched(core, journal, &mut watch, cmd);
+    journal.watch = watch;
+    done
+}
+
+fn exec_watched(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    watch: &mut Watch,
+    cmd: &EditCmd,
+) -> Result<(Applied, Option<CellSel>), EngineError> {
     let nothing = |table: &TableRef, grid: &Grid| {
         let first = CellRange { top: 0, left: 0, bottom: 0, right: 0 };
         Ok((unchanged(table, grid, &first), None))
@@ -219,7 +238,7 @@ pub(super) fn exec(
     match cmd {
         EditCmd::TableRowHeight { table, top, bottom, height } => {
             let at = resolve(core, table)?;
-            let now = measured(core, &at, table)?;
+            let now = measured(core, watch, &at, table)?;
             let ask: Vec<Option<i64>> = now.chosen(*top, *bottom).iter().map(|n| (*n > 0).then_some(n * i64::from(*height))).collect();
             let (cells, total) = (cell_heights(model(core, table)?), i64::from(model(core, table)?.common.height));
             let drawn_so = ask.iter().zip(&now.heights).all(|(a, h)| a.is_none_or(|a| (a - h).abs() <= SAME_HU));
@@ -230,7 +249,7 @@ pub(super) fn exec(
             // 글이 바란 높이보다 높고 칸에는 이미 그 높이가 적혔으면, 해 봐도 달라지는 것이 없다.
             let mut idle = false;
             let op = |core: &mut DocumentCore, at: &TableAt| {
-                set_rows(core, at, table, *top, *bottom, i64::from(*height))?;
+                set_rows(core, watch, at, table, *top, *bottom, i64::from(*height))?;
                 let tbl = model(core, table)?;
                 idle = cell_heights(tbl) == before.cells && (i64::from(tbl.common.height) - total).abs() <= SAME_HU;
                 if idle { Err(bad_args("할 일 없음")) } else { Ok(()) }
@@ -242,7 +261,7 @@ pub(super) fn exec(
         }
         EditCmd::TableEqualize { table, range, .. } => {
             let at = resolve(core, table)?;
-            let now = measured(core, &at, table)?;
+            let now = measured(core, watch, &at, table)?;
             let count = now.chosen(range.top, range.bottom);
             if count.iter().enumerate().any(|(b, n)| *n > 0 && now.rows(b).len() > 1) {
                 return Err(bad_args("높이를 잴 수 없는 줄"));
@@ -252,7 +271,7 @@ pub(super) fn exec(
             if rows.iter().all(|h| *h <= mean + SAME_HU) {
                 return nothing(table, &at.grid);
             }
-            let op = |core: &mut DocumentCore, at: &TableAt| equal_rows(core, at, table, range.top, range.bottom, mean);
+            let op = |core: &mut DocumentCore, at: &TableAt| equal_rows(core, watch, at, table, range.top, range.bottom, mean);
             Ok((run(core, journal, cmd, table, op, |_| (0, 0))?, None))
         }
         _ => Err(EngineError::bad_position()),

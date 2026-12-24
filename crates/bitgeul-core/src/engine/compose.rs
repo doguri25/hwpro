@@ -11,7 +11,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::edit;
 use super::error::EngineError;
-use super::host_row::HostRow;
+use super::host_row::{self, HostRow, Watch};
 use super::marks;
 use super::note_make;
 use super::zone;
@@ -161,10 +161,17 @@ impl DocEngine {
         let row = match old.as_ref().and_then(|o| o.row.clone()) {
             Some(row) if !text.is_empty() && row.holds(at) => Some(row),
             held => {
-                held.map_or(Ok(()), |row| row.put(&mut self.core)).map_err(|e| (e, true))?;
+                if let Some(row) = held {
+                    row.put(&mut self.core).map_err(|e| (e, true))?;
+                    // 새 글이 다른 칸에 들어간다. rhwp가 견줄 높이를 옛 글이 없는 것으로 새로 잰다.
+                    let again = host_row::finish(&mut self.core, &mut self.journal);
+                    again.and_then(|()| self.core.begin_batch_native().map(drop).map_err(rhwp_err("조합 배치"))).map_err(|e| (e, true))?;
+                }
                 HostRow::of(&self.core, at)
             }
         };
+        self.journal.watch = Watch::at(&self.core, at);
+        self.journal.watch.see(&self.core, cmd);
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok((saved, runs)) => {

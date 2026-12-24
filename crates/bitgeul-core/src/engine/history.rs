@@ -421,6 +421,7 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
+        journal.watch = group.before.watch(core, group.items.iter().map(|a| &a.forward));
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
         let looks_at = |core: &DocumentCore, k: usize| format::run_of_looks(core, group.items[k..].iter().map(|a| &a.forward));
@@ -431,6 +432,7 @@ impl UndoStack {
             let looks = if typed { looks_at(core, k) } else { 0 };
             let run = &group.items[k..k + looks.max(1)];
             let stop = (0..run.len()).find_map(|i| Some((i, self.injected_failure(k + i)?)));
+            run.iter().for_each(|a| journal.watch.see(core, &a.forward));
             let step = match stop {
                 stop if looks > 0 => redo_looks(core, journal, run, stop.map(|(i, _)| i)),
                 Some((_, e)) => Err(e),

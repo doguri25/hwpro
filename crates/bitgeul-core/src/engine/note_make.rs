@@ -19,7 +19,7 @@ use serde::Deserialize;
 use super::edit::{self, positions_of, Applied};
 use super::error::EngineError;
 use super::history::Group;
-use super::host_row::Before;
+use super::host_row::{self, Before};
 use super::journal::EditJournal;
 use super::page_break::with_snapshot_of;
 use super::picture::{visit_held, Held};
@@ -291,7 +291,7 @@ fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, reach: &[u32]) -
         if by_page {
             // 쪽 배정은 배치가 끝나야 새로 난다.
             core.refresh_section_native(i).map_err(failed("각주 번호: 다시 조판"))?;
-            core.end_batch_native().map_err(failed("각주 번호: 쪽 배정"))?;
+            host_row::finish(core, journal)?;
         }
         let done = settle(core, i, last, s == first, if by_page { PAGE_ROUNDS } else { 1 });
         if by_page {
@@ -529,8 +529,8 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         edit::touch(core, journal, s)?;
         // 컨트롤 순번이 밀리므로 그 문단이 품은 칸 목록 지도를 버린다. 통째로 열린 문단이라 저장은 이 지도를 읽지 않는다.
         journal.forget_cell_lists(s, p);
-        // (커서, 각주가 달린 자리, 그 문단의 줄 수)
-        let (caret, at, lines) = match cmd {
+        // (커서, 각주가 달린 자리)
+        let (caret, at) = match cmd {
             EditCmd::MakeNote { at, after } => {
                 let host = host_mut(core, at)?.clone();
                 let (i, raw) = slot_for(&host, at.offset as usize, after.map(|k| k as usize))?;
@@ -540,27 +540,20 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
                 live.control_mask |= HAS_NOTE;
                 let caret = head(core, at, i as u32);
                 zone_edit::insert(core, &caret, "")?;
-                (caret, at.clone(), host.line_segs.len())
+                (caret, at.clone())
             }
             EditCmd::DropNote { at, control } => {
                 let (body, i) = pointed(core, at, *control)?;
                 let live = host_mut(core, &body)?;
-                let lines = live.line_segs.len();
                 close_slot(live, i as usize);
                 if !live.controls.iter().any(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_))) {
                     live.control_mask &= !HAS_NOTE;
                 }
-                (body.clone(), body, lines)
+                (body.clone(), body)
             }
             _ => return Err(EngineError::bad_position()),
         };
         reflow(core, &at)?;
-        if !at.cell.is_empty() && host(core, &at).is_some_and(|p| p.line_segs.len() != lines) {
-            // 칸의 줄이 늘거나 줄면 rhwp가 글자처럼 취급하는 표와 그 줄의 높이를 배치를 끝낼 때 맞춘다. 고친 문단만 바뀌었을 때만
-            // 하므로, 구역을 통째로 다시 조판하는 번호 매기기보다 먼저 끝낸다.
-            core.end_batch_native().map_err(failed("각주: 표 높이"))?;
-            core.begin_batch_native().map_err(failed("각주: 표 높이"))?;
-        }
         renumber(core, journal, &reach)?;
         Ok(caret)
     })?;
@@ -657,8 +650,10 @@ impl DocEngine {
         }
         self.injected_failure(0)?;
         let reach = reach(&self.core, s);
-        let before = Before::of(&self.core, self.journal.snapshot(&reach), [start.clone()]);
+        let before = Before::of(&self.core, self.journal.snapshot(&reach), [cmd]);
         self.begin_batch()?;
+        self.journal.watch = before.watch(&self.core, [cmd]);
+        self.journal.watch.lose();
         let done = exec(&mut self.core, &mut self.journal, cmd);
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);

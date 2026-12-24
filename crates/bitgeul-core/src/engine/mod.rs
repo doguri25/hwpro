@@ -88,7 +88,7 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use format::set_font_addable_for_test;
-use host_row::Before;
+use host_row::{Before, Watch};
 pub use journal::{EditJournal, JournalSnapshot};
 #[cfg(feature = "testkit")]
 pub(crate) use zone_make::{into_field, open_slot};
@@ -526,7 +526,7 @@ impl DocEngine {
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
-        let before = Before::of(&self.core, self.journal.snapshot(&sections), cmds.iter().map(edit::start_pos));
+        let before = Before::of(&self.core, self.journal.snapshot(&sections), cmds);
         let caret_before = edit::start_pos(first);
         // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
         // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).
@@ -553,6 +553,7 @@ impl DocEngine {
         if let Some(cmd) = look.as_ref().zip(typed).and_then(|(n, c)| n.follow(&self.core, c)) {
             todo.insert(cut + 1, Cow::Owned(cmd));
         }
+        self.journal.watch = before.watch(&self.core, cmds);
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
         let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
@@ -579,6 +580,7 @@ impl DocEngine {
                 let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
                 beside = note_make::before_cut(&self.core, &cmd);
                 ran += looks.max(1);
+                std::iter::once(&cmd).chain(todo.iter().take(looks.max(1) - 1)).for_each(|c| self.journal.watch.see(&self.core, c));
                 if looks > 0 {
                     let run: Vec<_> = std::iter::once(cmd).chain(todo.drain(..looks - 1)).collect();
                     self.exec_looks(ran - looks, &run, &base)
@@ -1277,6 +1279,7 @@ impl DocEngine {
         self.release_heights();
         self.journal.hold(Hold::None);
         self.journal.set_plan(Hold::None);
+        self.journal.watch = Watch::default();
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
@@ -1290,7 +1293,8 @@ impl DocEngine {
             .map_err(|e| EngineError::edit_failed(format!("배치 시작: {e}")))
     }
 
-    /// 배치를 끝낸다. 용지를 바꿔 다시 접은 구역이 있으면 먼저 화면을 저장본과 같은 상태로 맞춘다(`page_fit`).
+    /// 배치를 끝낸다. 용지를 바꿔 다시 접은 구역이 있으면 먼저 화면을 저장본과 같은 상태로 맞춘다(`page_fit`). 글자처럼 놓인 표가
+    /// 자라거나 줄었으면 그 줄과 뒤 문단도 여기서 맞는다(`host_row::finish`).
     ///
     /// 봉인은 원본 바이트가 남은 구역에만 돌려놓는다: 바이트를 다시 써도 되는지는 봉인이 지킨다. 원본 바이트는 받은 파일의 것뿐이므로
     /// 문서 사본을 되살린 뒤에도 처음 봉인이 맞다.
@@ -1302,9 +1306,9 @@ impl DocEngine {
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
         let settled = self.settle_pages();
-        let ended = self.core.end_batch_native();
+        let ended = host_row::finish(&mut self.core, &mut self.journal);
         self.kept = redraw::Kept::default();
-        ended.map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))?;
+        ended?;
         settled
     }
 

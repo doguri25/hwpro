@@ -1,0 +1,464 @@
+//! 글자처럼 놓인 표의 칸을 고친 뒤: 표의 높이, 표가 놓인 줄, 뒤 문단의 자리가 함께 움직이는가.
+//! `cargo test -p bitgeul-core --all-features --test host_row`
+//!
+//! 칸을 나누거나 합치는 것은 `split_layout.rs`가 본다. 여기서는 구역을 통째로 다시 조판하는 일(서식, 그림, 그림 옆 본문)이 같은 요청에 섞인
+//! 때를 본다. rhwp는 그때 고친 문단의 표시를 지워, 두면 표만 자라고 표가 놓인 줄과 뒤 문단은 옛 자리에 남는다(`engine/host_row.rs`).
+#![cfg(feature = "testkit")]
+
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::protocol::{
+    Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, LineSpacing, ParaProps, PicRef, Placement, TableRef, TextPos,
+};
+use bitgeul_core::testkit::{
+    clear_synth_lines, edit_fixture, inline_table, paragraph_of, png_bytes, slot_fixture, EditFixture, SlotKind,
+};
+use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::table::Table;
+use rhwp::DocumentCore;
+use std::cmp::Ordering::{self, Equal, Greater, Less};
+
+/// 표 문단(본문 1)의 칸 `k`, 그 문단 `para`.
+fn at(k: u32, para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: k, para }] }
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn insert(at: TextPos, text: &str) -> EditCmd {
+    EditCmd::InsertText { at, text: text.into() }
+}
+
+fn erase(from: TextPos, to: u32) -> EditCmd {
+    EditCmd::DeleteRange { to: TextPos { offset: to, ..from.clone() }, from }
+}
+
+fn swap(from: TextPos, old: &str, new: &str) -> EditCmd {
+    let end = TextPos { offset: from.offset + old.chars().count() as u32, ..from.clone() };
+    EditCmd::ReplaceRange { start: from, end, text: new.into(), expect: old.into() }
+}
+
+fn chars(from: TextPos, to: u32, props: CharProps) -> EditCmd {
+    EditCmd::FormatChars { end: TextPos { offset: to, ..from.clone() }, start: from, props }
+}
+
+fn paras(at: TextPos, props: ParaProps) -> EditCmd {
+    EditCmd::FormatParas { start: at.clone(), end: at, props }
+}
+
+fn size(size: u32) -> CharProps {
+    CharProps { size: Some(size), ..CharProps::default() }
+}
+
+fn red() -> CharProps {
+    CharProps { color: Some("#ff0000".into()), ..CharProps::default() }
+}
+
+fn open(o: &[u8]) -> DocEngine {
+    DocEngine::open(o).expect("열기")
+}
+
+fn save(e: &mut DocEngine) -> Vec<u8> {
+    let snap = e.export_for_save().expect("내보내기");
+    let bytes = snap.merged().expect("병합");
+    snap.check(&bytes).expect("검증");
+    bytes
+}
+
+fn export(core: &DocumentCore, hwpx: bool) -> Vec<u8> {
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+fn table(e: &DocEngine) -> &Table {
+    let Control::Table(t) = &e.core_for_test().document().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+    t
+}
+
+/// 줄 하나: (세로 자리, 줄 높이, 글자 높이, 기준선).
+type Line = (i32, i32, i32, i32);
+
+fn lines(p: &Paragraph) -> Vec<Line> {
+    p.line_segs.iter().map(|l| (l.vertical_pos, l.line_height, l.text_height, l.baseline_distance)).collect()
+}
+
+/// 표의 높이, 칸마다의 높이, 본문 문단마다의 줄.
+type Layout = (u32, Vec<u32>, Vec<Vec<Line>>);
+
+fn layout(e: &DocEngine) -> Layout {
+    let t = table(e);
+    let paras = &e.core_for_test().document().sections[0].paragraphs;
+    (t.common.height, t.cells.iter().map(|c| c.height).collect(), paras.iter().map(lines).collect())
+}
+
+/// 표가 놓인 줄은 표의 높이와 바깥 여백을 더한 것이고, 뒤 문단은 받은 문서와 같은 사이를 두고 그 아래에 있다.
+fn sits(now: &Layout, was: &Layout, e: &DocEngine, what: &str) {
+    let t = table(e);
+    let high = now.0 as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom);
+    assert_eq!((now.2[1][0].1, now.2[1][0].2), (high, high), "{what}: 표가 놓인 줄은 표 높이와 같다");
+    let gap = |l: &Layout| l.2[2][0].0 - l.2[1][0].0 - l.2[1][0].1;
+    assert_eq!(gap(now), gap(was), "{what}: 뒤 문단은 표 바로 아래에 있다");
+}
+
+/// 요청을 차례로 하고(요청 하나가 되돌리기 하나) 그때마다 표가 놓인 줄과 다시 연 저장본을, 모두 되돌린 뒤 처음 배치와 받은 바이트를,
+/// 다시 한 뒤 같은 배치를 본다. 요청마다의 표 높이를 처음 것부터 돌려준다.
+fn there_and_back(o: &[u8], pics: &[(&str, Vec<u8>)], steps: &[Vec<EditCmd>], what: &str) -> Vec<u32> {
+    let mut e = open(o);
+    let mut names = Vec::new();
+    for (key, bytes) in pics {
+        names.push((*key, e.put_picture(bytes.clone()).expect("그림").name));
+    }
+    let named = |cmd: &EditCmd| match cmd {
+        EditCmd::InsertPicture { at, name, width, height, placement } => {
+            let name = names.iter().find(|(k, _)| *k == name.as_str()).expect("그림 이름").1.clone();
+            EditCmd::InsertPicture { at: at.clone(), name, width: *width, height: *height, placement: *placement }
+        }
+        c => c.clone(),
+    };
+    let first = layout(&e);
+    sits(&first, &first, &e, &format!("{what}: 시험 문서"));
+    let (mut seen, mut kept) = (vec![first.clone()], vec![first]);
+    for (i, cmds) in steps.iter().enumerate() {
+        let cmds: Vec<EditCmd> = cmds.iter().map(named).collect();
+        e.apply(&cmds, 10_000 * i as u64).unwrap_or_else(|x| panic!("{what} {i}: {x:?}"));
+        let now = layout(&e);
+        sits(&now, &seen[0], &e, &format!("{what} {i}"));
+        let again = layout(&open(&save(&mut e)));
+        assert_eq!((again.0, &again.2[1..]), (now.0, &now.2[1..]), "{what} {i}: 다시 연 저장본");
+        seen.push(now);
+        kept.push(again);
+    }
+    for round in 0..2 {
+        for i in (0..steps.len()).rev() {
+            e.undo(1_000_000).expect("되돌리기").expect("되돌릴 것");
+            assert_eq!(layout(&e), seen[i], "{what}: {i}까지 되돌린 배치({round})");
+            assert_eq!(layout(&open(&save(&mut e))), kept[i], "{what}: {i}까지 되돌려 저장한 배치({round})");
+        }
+        assert!(save(&mut e) == o, "{what}: 되돌린 저장본은 받은 바이트({round})");
+        for (i, want) in seen.iter().enumerate().skip(1) {
+            e.redo(2_000_000).expect("다시 하기").expect("다시 할 것");
+            assert_eq!(&layout(&e), want, "{what}: {i}까지 다시 한 배치({round})");
+        }
+    }
+    seen.iter().map(|l| l.0).collect()
+}
+
+/// 칸 2에 "가나다라", 칸 3에 "칸4"가 있고 표가 글자처럼 놓인 문서.
+fn table_doc(hwpx: bool, dress: impl Fn(&mut DocumentCore)) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).expect("열기");
+    core.delete_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 0, 2).expect("비우기");
+    core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 0, "가나다라").expect("칸 글");
+    dress(&mut core);
+    clear_synth_lines(&mut core);
+    inline_table(&export(&core, hwpx), hwpx)
+}
+
+fn picture(at: TextPos, (w, h): (u32, u32), placement: Placement) -> EditCmd {
+    EditCmd::InsertPicture { at, name: "그림".into(), width: Some(w), height: Some(h), placement }
+}
+
+fn image() -> [(&'static str, Vec<u8>); 1] {
+    [("그림", png_bytes(30, 30))]
+}
+
+/// 칸 `k`의 첫 문단에 든 그림.
+fn pic_in(k: u32) -> PicRef {
+    PicRef { section: 0, para: 1, control: 0, cell: vec![CellStep { control: 0, cell: k, para: 0 }] }
+}
+
+/// 서식 붙이기는 문단 모양과 글자 모양을 따로 입힌다. 둘 가운데 하나만 줄을 바꿔도, 칸마다 달라도 표가 놓인 줄이 따라온다.
+#[test]
+fn pasted_looks_move_the_row() {
+    let center = || ParaProps { align: Some(Align::Center), ..ParaProps::default() };
+    let wide = || ParaProps { line_spacing: Some(LineSpacing::Percent(300)), ..ParaProps::default() };
+    for x in [false, true] {
+        let two = table_doc(x, |core| {
+            core.split_paragraph_in_cell_by_path(0, 1, &[(0, 2, 0)], 2, None).expect("나누기");
+        });
+        for (name, p, c) in [("정렬과 크기", center(), size(3000)), ("줄 간격과 색", wide(), red())] {
+            let src = {
+                let mut e = open(&two);
+                e.apply(&[paras(body(0, 0), p)], 0).expect("본보기 문단");
+                e.apply(&[chars(body(0, 0), 5, c)], 0).expect("본보기 글자");
+                save(&mut e)
+            };
+            let brush = open(&src).copy_format(&body(0, 0), &body(0, 5)).expect("뜨기");
+            let paste = |k: u32, para: u32, n: u32| EditCmd::PasteFormat { start: at(k, para, 0), end: at(k, para, n), brush: Some(brush.clone()) };
+            let high = there_and_back(&src, &[], &[vec![paste(2, 0, 2), paste(2, 1, 2)]], &format!("{name} hwpx {x}"));
+            assert!(high[1] > high[0] + 100, "{name} hwpx {x}: 표가 자란다 {high:?}");
+            let high = there_and_back(&src, &[], &[vec![paste(2, 0, 2), paste(2, 1, 2), paste(3, 0, 2)]], &format!("{name} 여러 칸 hwpx {x}"));
+            assert!(high[1] > high[0] + 100, "{name} 여러 칸 hwpx {x}: 표가 자란다 {high:?}");
+        }
+        // 고른 칸마다 명령 하나인 묶음: 한 칸은 커지고 다른 칸은 색이나 정렬만 바뀐다.
+        for quiet in [chars(at(3, 0, 0), 2, red()), paras(at(3, 0, 0), center())] {
+            for turn in [false, true] {
+                let mut cmds = vec![chars(at(2, 0, 0), 2, size(3000)), quiet.clone()];
+                if turn {
+                    cmds.reverse();
+                }
+                let what = format!("칸마다 뒤집음 {turn} hwpx {x} {quiet:?}");
+                let high = there_and_back(&two, &[], &[cmds], &what);
+                assert!(high[1] > high[0] + 100, "{what}: 표가 자란다 {high:?}");
+            }
+        }
+    }
+}
+
+/// 칸에 그림을 넣고 크기와 배치를 바꿔도 표가 놓인 줄이 따라오고, 그 뒤 Enter로도 자란다.
+#[test]
+fn a_picture_in_a_cell_moves_the_row() {
+    let split = |k, para, offset| EditCmd::SplitParagraph { at: at(k, para, offset) };
+    let set = |size: Option<u32>, placement| EditCmd::SetPicture {
+        target: pic_in(2),
+        width: size,
+        height: size,
+        natural: false,
+        dx: 0,
+        dy: 0,
+        placement,
+    };
+    for x in [false, true] {
+        let o = table_doc(x, |_| ());
+        for place in [Placement::Inline, Placement::Front, Placement::Wrap] {
+            let what = format!("{place:?} hwpx {x}");
+            let steps = [
+                vec![picture(at(2, 0, 1), (6000, 6000), place)],
+                vec![split(3, 0, 1)],
+                vec![set(Some(9000), None)],
+                vec![split(2, 0, 3)],
+                vec![set(Some(4000), None)],
+                vec![set(None, Some(if place == Placement::Inline { Placement::Front } else { Placement::Inline }))],
+            ];
+            let high = there_and_back(&o, &image(), &steps, &what);
+            assert!(high[0] < high[1] && high[2] == high[1], "{what}: 그림만큼 자란다 {high:?}");
+            assert_eq!((high[3] - high[1], high[1] - high[5]), (3000, if place == Placement::Inline { 400 } else { 2000 }), "{what}: {high:?}");
+            assert_eq!(high[4] > high[3], place == Placement::Inline, "{what}: 떠 있는 그림 옆에 줄이 들어간다 {high:?}");
+            if place == Placement::Inline {
+                let gone = [vec![picture(at(2, 0, 1), (9000, 9000), place)], vec![EditCmd::DeletePicture { target: pic_in(2) }]];
+                let high = there_and_back(&o, &image(), &gone, &what);
+                assert_eq!(high[2], high[0], "{what}: 그림을 지우면 돌아온다 {high:?}");
+            }
+        }
+    }
+}
+
+/// 높이를 넉넉히 둔 칸은 작은 그림을 넣어도, 그 그림의 크기를 바꿔도 줄어들지 않는다.
+#[test]
+fn a_roomy_cell_keeps_its_height() {
+    for x in [false, true] {
+        let o = table_doc(x, |core| {
+            let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+            t.cells[2..].iter_mut().for_each(|c| c.height += 20_000);
+            t.common.height += 20_000;
+            if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+                raw.copy_from_slice(&t.common.height.to_le_bytes());
+            }
+        });
+        let was = layout(&open(&o));
+        assert!(was.1[2] > 20_000 && was.0 > 20_000, "hwpx {x}: 시험 문서 {:?}", was.1);
+        for place in [Placement::Inline, Placement::Front, Placement::Wrap] {
+            let set = EditCmd::SetPicture { target: pic_in(2), width: Some(3000), height: Some(3000), natural: false, dx: 0, dy: 0, placement: None };
+            let steps = [vec![picture(at(2, 0, 1), (8000, 8000), place)], vec![set]];
+            let high = there_and_back(&o, &image(), &steps, &format!("넉넉한 칸 {place:?} hwpx {x}"));
+            assert_eq!(high, [was.0; 3], "{place:?} hwpx {x}: 표가 줄지 않는다");
+        }
+    }
+}
+
+/// 줄을 키우던 그림이나 안쪽 표가 든 글을 지우거나 덮어쓰면 표가 놓인 줄도 준다.
+#[test]
+fn erasing_what_made_the_row_tall_shrinks_it() {
+    for x in [false, true] {
+        // 받은 문서의 칸에 적힌 높이는 그림보다 작다(한/글은 표의 높이만 키운다).
+        let tall = |inner: bool| {
+            let mut e = open(&table_doc(false, |_| ()));
+            let cmd = if inner {
+                EditCmd::TableCreate { at: at(2, 0, 2), rows: 3, cols: 1 }
+            } else {
+                let name = e.put_picture(png_bytes(30, 30)).expect("그림").name;
+                EditCmd::InsertPicture { at: at(2, 0, 2), name, width: Some(7000), height: Some(7000), placement: Placement::Inline }
+            };
+            let low: Vec<u32> = table(&e).cells.iter().map(|c| c.height).collect();
+            e.apply(&[cmd], 0).expect("넣기");
+            e.apply(&[EditCmd::SplitParagraph { at: at(3, 0, 1) }], 10_000).expect("칸 3");
+            let core = e.core_mut_for_test();
+            let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+            t.cells.iter_mut().zip(low).for_each(|(c, h)| c.height = h);
+            clear_synth_lines(core);
+            inline_table(&export(core, x), x)
+        };
+        for inner in [false, true] {
+            let o = tall(inner);
+            let e = open(&o);
+            let n = paragraph_of(e.core_for_test(), &at(2, 0, 0)).text.chars().count() as u32;
+            let last = table(&e).cells[2].paragraphs.len() as u32 - 1;
+            let end = paragraph_of(e.core_for_test(), &at(2, last, 0)).text.chars().count() as u32;
+            let all = EditCmd::DeleteRange { from: at(2, 0, 1), to: if last > 0 { at(2, last, end) } else { at(2, 0, n) } };
+            let what = |name: &str| format!("{name} 안쪽 표 {inner} hwpx {x}");
+            let gone = there_and_back(&o, &[], &[vec![all.clone()]], &what("지우기"));
+            assert!(gone[1] + 1000 < gone[0], "{}: 표가 준다 {gone:?}", what("지우기"));
+            let over = there_and_back(&o, &[], &[vec![all.clone(), insert(at(2, 0, 1), "새 글")]], &what("덮어쓰기"));
+            assert_eq!(over[1], gone[1], "{}: 지운 것과 같은 높이", what("덮어쓰기"));
+            if !inner {
+                let cut = there_and_back(&o, &[], &[vec![EditCmd::DeletePicture { target: pic_in(2) }]], &what("그림 지우기"));
+                assert_eq!(cut[1], gone[1], "{}: 글과 함께 지운 것과 같은 높이", what("그림 지우기"));
+            }
+        }
+    }
+}
+
+/// 문단 0의 글이 둘러싸기로 놓인 그림 옆을 비켜 흐르는 문서.
+fn beside_doc(hwpx: bool) -> Vec<u8> {
+    let mut e = open(&table_doc(false, |_| ()));
+    let n = paragraph_of(e.core_for_test(), &body(0, 0)).text.chars().count() as u32;
+    e.apply(&[insert(body(0, n), &" 낱말이 이어지는 긴 글".repeat(16))], 0).expect("긴 글");
+    let name = e.put_picture(png_bytes(30, 30)).expect("그림").name;
+    let pic = EditCmd::InsertPicture { at: body(0, 0), name, width: Some(9000), height: Some(9000), placement: Placement::Wrap };
+    e.apply(&[pic], 10_000).expect("그림");
+    let p = &e.core_for_test().document().sections[0].paragraphs[0];
+    assert!(p.line_segs.iter().any(|l| l.segment_width < 36_000) && p.line_segs.len() > 2, "그림을 비켜 간다 {:?}", p.line_segs);
+    clear_synth_lines(e.core_mut_for_test());
+    inline_table(&export(e.core_for_test(), hwpx), hwpx)
+}
+
+/// 그림 옆 본문과 칸을 한 번에 바꿔도, 칸만 바꾼 것과 같은 높이가 되고 줄이 따라온다. 차례가 어느 쪽이어도 같다.
+#[test]
+fn words_beside_a_picture_do_not_hold_the_row() {
+    for x in [false, true] {
+        let o = beside_doc(x);
+        let long = "새 낱말 ".repeat(20);
+        let cell = swap(at(2, 0, 0), "가나다라", &long);
+        let alone = there_and_back(&o, &[], &[vec![cell.clone()]], &format!("칸만 hwpx {x}"));
+        assert!(alone[1] > alone[0] + 100, "hwpx {x}: 표가 자란다 {alone:?}");
+        for beside in [swap(body(0, 0), "표", "큰 표"), insert(body(0, 0), "글"), erase(body(0, 0), 2)] {
+            for turn in [false, true] {
+                let mut cmds = vec![beside.clone(), cell.clone()];
+                if turn {
+                    cmds.reverse();
+                }
+                let what = format!("그림 옆과 칸 뒤집음 {turn} hwpx {x} {beside:?}");
+                assert_eq!(there_and_back(&o, &[], &[cmds], &what)[1], alone[1], "{what}: 칸만 바꾼 높이");
+            }
+        }
+    }
+}
+
+/// 글상자와 칸을 한 번에 바꾼 것을 되돌려도 표가 처음 높이로 돌아온다.
+#[test]
+fn a_box_and_a_cell_return_together() {
+    for x in [false, true] {
+        for para in [0, 2] {
+            let o = table_doc(x, |core| {
+                let n = core.document().sections[0].paragraphs[para].text.chars().count();
+                core.create_shape_control_native(0, para, n, 12_000, 6000, 22_000, 40_000, false, "InFrontOfText", "textbox", false, false, &[])
+                    .expect("글상자");
+                let c = core.document().sections[0].paragraphs[para].controls.len() - 1;
+                core.insert_text_in_cell_by_path(0, para, &[(c, 0, 0)], 0, "가나다라").expect("글상자 글");
+            });
+            let c = open(&o).core_for_test().document().sections[0].paragraphs[para].controls.len() as u32 - 1;
+            let boxed = TextPos { section: 0, para: para as u32, offset: 0, cell: vec![CellStep { control: c, cell: 0, para: 0 }] };
+            let long = "새 낱말 ".repeat(20);
+            for turn in [false, true] {
+                let mut cmds = vec![swap(boxed.clone(), "가나다라", &long), swap(at(2, 0, 0), "가나다라", &long)];
+                if turn {
+                    cmds.reverse();
+                }
+                let high = there_and_back(&o, &[], &[cmds], &format!("글상자 {para} 뒤집음 {turn} hwpx {x}"));
+                assert!(high[1] > high[0] + 100, "hwpx {x}: 표가 자란다 {high:?}");
+            }
+        }
+    }
+}
+
+/// `table_doc`의 칸 높이를 3,006으로 하고, 앱에서 칸을 한 번 고쳐 표의 높이가 줄의 합과 같아진 문서.
+fn even_doc(hwpx: bool) -> Vec<u8> {
+    let o = table_doc(hwpx, |core| {
+        let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+        t.cells.iter_mut().for_each(|c| c.height = 3006);
+    });
+    let mut e = open(&o);
+    e.apply(&[EditCmd::SplitParagraph { at: at(3, 0, 1) }], 0).expect("나누기");
+    e.apply(&[EditCmd::JoinWithPrevious { at: at(3, 1, 0) }], 10_000).expect("합치기");
+    save(&mut e)
+}
+
+/// 줄과 칸을 넣고 지우고 합치고 나누거나 높이와 안 여백을 바꿔도, 본문의 표든 칸 안의 표든 표가 놓인 줄이 따라온다.
+#[test]
+fn reshaping_a_table_moves_the_row() {
+    let r = |top, left, bottom, right| CellRange { top, left, bottom, right };
+    let t = || TableRef { section: 0, para: 1, control: 0, cell: vec![] };
+    let high = |table: TableRef, top, height| EditCmd::TableRowHeight { table, top, bottom: 1, height };
+    let row = |table: TableRef| EditCmd::TableInsertRow { table, row: 0, below: true };
+    let gone = |table: TableRef, bottom| EditCmd::TableDeleteRows { table, top: 0, bottom };
+    let line = |delta| EditCmd::TableMoveLine { table: t(), line: 1, delta };
+    let even = |axis| EditCmd::TableEqualize { table: t(), range: r(0, 0, 1, 1), axis };
+    let pad = CellPad { top: Some(1500), bottom: Some(1500), ..CellPad::default() };
+    let long = || insert(at(2, 0, 0), &"긴 글 ".repeat(40));
+    let enter = |k| EditCmd::SplitParagraph { at: at(k, 0, 1) };
+    let split = EditCmd::TableSplit { table: t(), at: CellAt { row: 1, col: 0 }, into: Some([3, 1]) };
+    // (이름, 요청들, 요청마다 표가 자라는가)
+    let body: Vec<(&str, Vec<EditCmd>, &[Ordering])> = vec![
+        ("줄 넣기", vec![row(t()), long()], &[Greater, Greater]),
+        ("줄 지우기", vec![gone(t(), 0), enter(1)], &[Less, Equal]),
+        ("열 넣기", vec![long(), EditCmd::TableInsertCol { table: t(), col: 1, right: true }], &[Greater]),
+        ("열 지우기", vec![long(), EditCmd::TableDeleteCols { table: t(), left: 0, right: 0 }], &[Greater, Less]),
+        ("합치기", vec![EditCmd::TableMerge { table: t(), range: r(0, 0, 1, 1) }, EditCmd::SplitParagraph { at: at(0, 0, 0) }], &[Greater, Greater]),
+        ("나누기", vec![split], &[Greater]),
+        ("금", vec![long(), line(-6000), even(EqualAxis::Width)], &[Greater]),
+        ("안 여백", vec![EditCmd::TablePad { table: t(), range: r(1, 0, 1, 1), pad }, enter(2)], &[Greater, Greater]),
+        ("높이", vec![high(t(), 1, 9000), enter(2), high(t(), 1, 3500), high(t(), 0, 9000)], &[Greater, Equal, Less, Greater]),
+        ("높이를 같게", vec![even(EqualAxis::Height), enter(2), long()], &[Greater, Equal, Greater]),
+    ];
+    for x in [false, true] {
+        let o = even_doc(x);
+        let grows = |cmds: &[EditCmd], want: &[Ordering], what: &str| {
+            let steps: Vec<Vec<EditCmd>> = cmds.iter().map(|c| vec![c.clone()]).collect();
+            let high = there_and_back(&o, &[], &steps, what);
+            let how: Vec<Ordering> = high.windows(2).map(|h| h[1].cmp(&h[0])).collect();
+            assert_eq!(&how[..want.len()], want, "{what}: {high:?}");
+        };
+        for (name, cmds, want) in &body {
+            grows(cmds, want, &format!("{name} hwpx {x}"));
+        }
+        let make = EditCmd::TableCreate { at: at(2, 0, 4), rows: 3, cols: 1 };
+        let mut e = open(&o);
+        e.apply(std::slice::from_ref(&make), 0).expect("안쪽 표");
+        let holds = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Table(_)));
+        let para = table(&e).cells[2].paragraphs.iter().position(holds).expect("안쪽 표") as u32;
+        let inner = || TableRef { cell: vec![CellStep { control: 0, cell: 2, para }], ..t() };
+        let what = |name: &str| format!("안쪽 표 {name} hwpx {x}");
+        grows(&[make.clone(), high(inner(), 1, 9000), high(inner(), 1, 3000)], &[Greater, Greater, Less], &what("높이"));
+        let rows = [make.clone(), row(inner()), gone(inner(), 1), EditCmd::TableDelete { table: inner() }];
+        grows(&rows, &[Greater, Greater, Less, Less], &what("줄"));
+    }
+}
+
+/// 칸의 누름틀·링크·메모 글 가운데를 나누었다 되돌리면 표가 놓인 줄이 돌아온다. 같은 구역의 다른 문단을 고친 채 저장해도 받은 높이다.
+#[test]
+fn a_split_inside_a_field_returns_with_the_row() {
+    let source = open(&slot_fixture(false, SlotKind::Memo));
+    let noted = |p: &&Paragraph| p.controls.iter().any(|c| matches!(c, Control::Field(f) if !f.memo_paragraphs.is_empty()));
+    let cell = source.core_for_test().document().sections[0].paragraphs.iter().find(noted).expect("메모가 든 문단");
+    for x in [false, true] {
+        let click = table_doc(x, |core| {
+            core.insert_click_here_field_at_by_path(0, 1, &[(0, 2, 0)], 2, "안내", "", "틀", true).expect("누름틀");
+            core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 2, "마바사").expect("누름틀 글");
+        });
+        let link = table_doc(x, |core| {
+            let at = HyperlinkTarget { section: 0, para: 1, cell_path: vec![(0, 2, 0)] };
+            core.insert_hyperlink_native(&at, 1, 4, "https://example.com/").expect("링크");
+        });
+        let memo = table_doc(x, |core| {
+            let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+            t.cells[2].paragraphs[0] = cell.clone();
+        });
+        for (name, o, offset) in [("누름틀", click, 3), ("링크", link, 2), ("메모", memo, 3)] {
+            let split = EditCmd::SplitParagraph { at: at(2, 0, offset) };
+            let steps = [vec![insert(body(2, 0), "뒤 ")], vec![split], vec![insert(at(2, 1, 0), "새")]];
+            let high = there_and_back(&o, &[], &steps, &format!("{name} hwpx {x}"));
+            assert!(high[1] == high[0] && high[2] > high[1], "{name} hwpx {x}: 줄이 늘면 표가 자란다 {high:?}");
+        }
+    }
+}

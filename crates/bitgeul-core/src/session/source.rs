@@ -353,7 +353,7 @@ pub(crate) fn check_compose(kind: &SourceKind, engine: &DocEngine, at: &TextPos,
 
 /// 저장 스레드로 넘기는 한 벌.
 pub(crate) enum SaveBody {
-    Hancom(SaveSnapshot),
+    Hancom(Box<SaveSnapshot>),
     Markdown(MdSnap),
     Odt(OdtSnap),
 }
@@ -396,7 +396,7 @@ pub(crate) struct MdSnap {
 /// 저장할 한 벌을 뜬다(문서 작업 스레드). 한컴 문서는 지금 길(`export_for_save`) 그대로.
 pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBody, EngineError> {
     match kind {
-        SourceKind::Hancom => engine.export_for_save().map(SaveBody::Hancom),
+        SourceKind::Hancom => engine.export_for_save().map(|s| SaveBody::Hancom(Box::new(s))),
         SourceKind::Markdown(md) => {
             if engine.is_composing() {
                 return Err(EngineError::edit_failed("composing"));

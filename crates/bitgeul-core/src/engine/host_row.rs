@@ -1,19 +1,26 @@
-//! 고치기 전 상태 가운데 역연산이 되살리지 못하는 것([`Before`]): 편집 지도, 그리고 글자처럼 놓인 표의 높이와 그 표가 놓인 줄.
+//! 글자처럼 놓인 표가 자라거나 줄 때 그 표가 놓인 줄과 뒤 문단을 함께 옮기는 일. 두 가지를 맡는다.
 //!
-//! 칸이 자라거나 줄면 rhwp는 배치 끝에서 글자처럼 놓인 표의 높이를 **다시 잰 값**으로 적는다(`tac_host_rows`). 받은 파일의 높이는 잰 값과
-//! 반올림만큼(10 HWPUNIT 안) 다를 수 있어서, 칸을 되돌려도 높이는 처음 값이 아니라 잰 값이 된다. 그러면 화면은 같아도 저장본이 받은
-//! 파일과 달라진다. 그래서 고치기 전의 값을 적어 두었다가 되돌린 뒤 그대로 놓는다.
+//! **고칠 때**([`Watch`], [`finish`]). 칸의 줄이 늘거나 줄면 rhwp는 배치 끝에서 표의 높이를 새로 잰 값으로 적고, 표가 놓인 줄과 뒤 문단을
+//! 그만큼 옮긴다(`tac_host_rows`). 그런데 고쳤다고 표시해 둔 문단의 표만 앞서 잰 값과 견준다. 구역을 통째로 다시 조판하면(서식, 그림,
+//! 그림 옆 본문, 개체 지우기, 번호 매기기) 그 표시가 지워져, 표만 자라고 줄과 뒤 문단은 옛 자리에 남는다. 그래서 배치마다 요청이 고칠
+//! 표를 적어 두었다가, 표시를 잃었을 수 있으면 배치를 끝내는 한곳에서 표시를 되살려 맞춘다.
+//!
+//! **되돌릴 때**([`Before`]). 받은 파일의 높이는 잰 값과 반올림만큼(10 HWPUNIT 안) 다를 수 있어서, 칸을 되돌려도 높이는 처음 값이 아니라
+//! 잰 값이 된다. 그러면 화면은 같아도 저장본이 받은 파일과 달라진다. 그래서 고치기 전의 값을 적어 두었다가 되돌린 뒤 그대로 놓는다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
-use super::edit::rhwp_err;
+use super::cell::{cell_paragraph, cell_paragraphs};
+use super::edit::{rhwp_err, start_pos};
 use super::error::EngineError;
 use super::format::{seg_end, shift_following, Frame};
 use super::journal::{EditJournal, JournalSnapshot};
-use crate::protocol::TextPos;
+use super::note_make;
+use super::page_fit::MADE;
+use crate::protocol::{CellStep, EditCmd, PicRef, TableRef, TextPos};
 
 /// 요청 하나를 하기 전의 상태.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,10 +30,9 @@ pub(crate) struct Before {
 }
 
 impl Before {
-    /// `at`은 요청이 고칠 자리들이다.
-    pub(crate) fn of(core: &DocumentCore, map: JournalSnapshot, at: impl IntoIterator<Item = TextPos>) -> Before {
+    pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Before {
         let mut rows: Vec<HostRow> = Vec::new();
-        for pos in at {
+        for pos in cmds.into_iter().map(host_pos) {
             if !rows.iter().rev().any(|r| r.holds(&pos)) {
                 rows.extend(HostRow::of(core, &pos));
             }
@@ -34,8 +40,21 @@ impl Before {
         Before { map, rows }
     }
 
-    /// 역연산을 모두 한 뒤에 부른다.
+    /// `cmds`를 하는(또는 다시 하는) 배치가 지켜볼 것. 칸에 달린 각주나 칸 안 글상자의 글은 표의 높이와 상관없다.
+    pub(crate) fn watch<'a>(&self, core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Watch {
+        if self.rows.is_empty() {
+            return Watch::default();
+        }
+        let reaches = |c: &&EditCmd| note_make::is_note_cmd(c) || in_table(core, &host_pos(c));
+        let mut cells: Vec<TextPos> = cmds.into_iter().filter(reaches).map(host_pos).collect();
+        cells.dedup_by_key(|at| (at.section, at.para));
+        let rows = self.rows.iter().filter(|r| cells.iter().any(|at| r.holds(at))).cloned().collect();
+        Watch { rows, lost: false }
+    }
+
+    /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
     pub(crate) fn restore(&self, core: &mut DocumentCore, journal: &mut EditJournal) {
+        journal.watch = Watch::default();
         journal.restore(&self.map);
         for row in &self.rows {
             if let Err(e) = row.put(core) {
@@ -51,11 +70,130 @@ impl From<JournalSnapshot> for Before {
     }
 }
 
+/// 배치 하나 동안 지켜보는 것.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Watch {
+    /// 요청이 칸을 고칠, 글자처럼 놓인 표의 문단들. 번호는 지금 것이고 나머지는 배치를 시작할 때의 값이다.
+    rows: Vec<HostRow>,
+    /// rhwp가 고친 문단의 표시를 잃었을 수 있다.
+    lost: bool,
+}
+
+impl Watch {
+    /// `at`의 칸에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것.
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos) -> Watch {
+        let row = HostRow::of(core, at).filter(|_| in_table(core, at));
+        Watch { rows: row.into_iter().collect(), lost: false }
+    }
+
+    /// 명령을 하기 전에 부른다.
+    pub(crate) fn see(&mut self, core: &DocumentCore, cmd: &EditCmd) {
+        self.lost |= !self.rows.is_empty() && !keeps_marks(core, cmd);
+    }
+
+    pub(crate) fn lose(&mut self) {
+        self.lost = true;
+    }
+
+    /// 배치를 끝낸다(rhwp가 쪽을 다시 나눈다). 지켜보던 표가 표시를 잃었을 수 있으면 되살려 표가 놓인 줄을 맞추게 하고, 되살린 문단만
+    /// 다시 재었으므로 구역을 온전히 한 번 더 조판한다.
+    pub(super) fn end(&mut self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        let end = |core: &mut DocumentCore| core.end_batch_native().map(drop).map_err(rhwp_err("배치 끝"));
+        if !std::mem::take(&mut self.lost) || self.rows.is_empty() {
+            return end(core);
+        }
+        for row in &self.rows {
+            row.follow(core);
+            row.mark(core)?;
+        }
+        end(core)?;
+        core.begin_batch_native().map_err(rhwp_err("배치 다시 시작"))?;
+        let mut sections: Vec<u32> = self.rows.iter().map(|r| r.section).collect();
+        sections.dedup();
+        let again = sections.iter().try_for_each(|s| core.refresh_section_native(*s as usize).map_err(rhwp_err("구역 다시 맞추기")));
+        self.rows = self.rows.iter().filter_map(|r| r.now(core)).collect();
+        end(core).and(again)
+    }
+
+    /// 최상위 문단 `gone`개가 `at`에서 사라지고 그 자리에 `new`개가 생겼다. 표가 놓인 문단 자신이 사라졌으면 그만 지켜본다.
+    pub(super) fn shift(&mut self, section: u32, at: u32, gone: u32, new: u32) {
+        self.rows.retain(|r| r.section != section || !(at..at.saturating_add(gone)).contains(&r.para));
+        for r in self.rows.iter_mut().filter(|r| r.section == section && r.para >= at) {
+            r.para = r.para - gone + new;
+        }
+    }
+}
+
+/// 명령이 높이를 바꿀 수 있는 자리. 그림과 표의 명령은 `start_pos`가 최상위 문단만 가리키므로 칸 길까지 준다. 표의 모양을 고치는 명령은
+/// 그 표의 첫 칸을 가리킨다. 칠하고 줄 긋는 명령은 높이를 바꾸지 않는다.
+fn host_pos(cmd: &EditCmd) -> TextPos {
+    let within = |r: &PicRef| TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
+    let of_table = |t: &TableRef| {
+        let top = CellStep { control: t.control, cell: 0, para: 0 };
+        TextPos { cell: if t.cell.is_empty() { vec![top] } else { t.cell.clone() }, ..within(t) }
+    };
+    match cmd {
+        EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => within(target),
+        EditCmd::TableDelete { table } => within(table),
+        EditCmd::TableInsertRow { table, .. }
+        | EditCmd::TableInsertCol { table, .. }
+        | EditCmd::TableDeleteRows { table, .. }
+        | EditCmd::TableDeleteCols { table, .. }
+        | EditCmd::TableMerge { table, .. }
+        | EditCmd::TableSplit { table, .. }
+        | EditCmd::TableMoveLine { table, .. }
+        | EditCmd::TablePad { table, .. }
+        | EditCmd::TableRowHeight { table, .. }
+        | EditCmd::TableEqualize { table, .. } => of_table(table),
+        _ => start_pos(cmd),
+    }
+}
+
+/// 표의 칸(표 안의 표까지)에 바로 든 문단인가.
+fn in_table(core: &DocumentCore, at: &TextPos) -> bool {
+    !at.cell.is_empty() && cell_paragraph(core, at).is_ok()
+}
+
+/// 구역을 다시 조판하지 않는 것이 분명한 명령인가: 표 칸의 글을 치거나, 개체도 표시도 없는 칸 문단을 지우고 나누고 합치는 것. 그
+/// 밖의 명령은 표시를 잃는다고 본다(잃지 않았으면 헛되이 맞춰 볼 뿐이다).
+fn keeps_marks(core: &DocumentCore, cmd: &EditCmd) -> bool {
+    let plain = |from: &TextPos, to: u32| {
+        let Some(at) = from.cell.last().map(|s| s.para as usize) else { return false };
+        let paras = cell_paragraphs(core, from).ok().and_then(|list| list.get(at..=to as usize));
+        paras.is_some_and(|list| list.iter().all(|p| p.controls.is_empty()))
+    };
+    let last = |p: &TextPos| p.cell.last().map_or(0, |s| s.para);
+    match cmd {
+        EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => in_table(core, at),
+        EditCmd::SplitParagraph { at } => plain(at, last(at)),
+        EditCmd::JoinWithPrevious { at } => last(at).checked_sub(1).is_some_and(|prev| {
+            let mut from = at.clone();
+            from.cell.iter_mut().last().into_iter().for_each(|s| s.para = prev);
+            plain(&from, prev + 1)
+        }),
+        EditCmd::DeleteRange { from, to } => plain(from, last(to)),
+        EditCmd::ReplaceRange { start, end, .. } => plain(start, last(end)),
+        _ => false,
+    }
+}
+
+/// 배치를 끝낸다([`Watch::end`]). 배치 가운데서 쪽을 나눌 때도 이것을 부른다: rhwp가 견주는 앞서 잰 값은 쪽을 나눌 때마다 새것이 된다.
+pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
+    let mut watch = std::mem::take(&mut journal.watch);
+    // 용지를 바꿔 다시 접은 구역은 `page_fit`이 저장본과 맞춘다.
+    watch.rows.retain(|r| !journal.refolded(r.section));
+    let done = watch.end(core);
+    journal.watch = watch;
+    done
+}
+
 /// 글자처럼 놓인 표를 품은 최상위 문단 하나의 줄 배치와 표마다의 높이.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HostRow {
     section: u32,
     para: u32,
+    /// 문단의 개체 수.
+    controls: usize,
     frame: Frame,
     tables: Vec<Height>,
 }
@@ -75,6 +213,18 @@ fn inline(c: &Control) -> Option<&Table> {
     }
 }
 
+impl Height {
+    /// 표의 높이는 바뀌었는데 옛 높이로 남은 줄: (줄, 그 줄의 높이, 바뀐 만큼). 표가 그 줄을 다 차지할 때만(rhwp `move_host_row`와 같다).
+    fn line_left_behind(&self, p: &Paragraph) -> Option<(usize, i32, i32)> {
+        let t = p.controls.get(self.control).and_then(inline)?;
+        let delta = i32::try_from(i64::from(t.common.height) - i64::from(self.height)).ok().filter(|d| *d != 0)?;
+        let band = i64::from(self.height) + i64::from(t.outer_margin_top) + i64::from(t.outer_margin_bottom);
+        let band = i32::try_from(band).ok().filter(|b| *b > 0 && t.caption.is_none())?;
+        let row = p.line_segs.iter().position(|l| l.tag & MADE == 0 && l.text_height == band)?;
+        Some((row, band, delta))
+    }
+}
+
 fn heights(p: &Paragraph) -> Vec<Height> {
     let of = |(control, c)| inline(c).map(|t| Height { control, height: t.common.height, raw: t.raw_ctrl_data.clone() });
     p.controls.iter().enumerate().filter_map(of).collect()
@@ -86,7 +236,77 @@ impl HostRow {
         let step = pos.cell.first()?;
         let p = core.document().sections.get(pos.section as usize)?.paragraphs.get(pos.para as usize)?;
         inline(p.controls.get(step.control as usize)?)?;
-        Some(HostRow { section: pos.section, para: pos.para, frame: Frame::of(p), tables: heights(p) })
+        Some(HostRow::seen(pos.section, pos.para, p))
+    }
+
+    fn seen(section: u32, para: u32, p: &Paragraph) -> HostRow {
+        HostRow { section, para, controls: p.controls.len(), frame: Frame::of(p), tables: heights(p) }
+    }
+
+    fn live<'a>(&self, core: &'a DocumentCore) -> Option<&'a Paragraph> {
+        core.document().sections.get(self.section as usize)?.paragraphs.get(self.para as usize)
+    }
+
+    /// 같은 문단의 지금 값.
+    fn now(&self, core: &DocumentCore) -> Option<HostRow> {
+        self.live(core).map(|p| HostRow::seen(self.section, self.para, p))
+    }
+
+    /// 본문의 표 `table`이 글자처럼 놓였을 때.
+    pub(super) fn of_table(core: &DocumentCore, table: &TableRef) -> Option<HostRow> {
+        let step = CellStep { control: table.control, cell: 0, para: 0 };
+        let at = TextPos { section: table.section, para: table.para, offset: 0, cell: vec![step] };
+        HostRow::of(core, &at).filter(|_| table.cell.is_empty())
+    }
+
+    /// 표 명령 하나를 한 바로 뒤에: rhwp는 줄 높이나 안 여백을 고치면 표가 놓인 문단의 줄을 버린다. 문단의 글은 그대로이므로 줄을 도로
+    /// 놓는다. 높이는 배치 끝에서 맞춘다.
+    pub(super) fn relay(&self, core: &mut DocumentCore) {
+        let sec = core.document_mut().sections.get_mut(self.section as usize);
+        let Some(live) = sec.and_then(|s| s.paragraphs.get_mut(self.para as usize)) else { return };
+        if live.line_segs.is_empty() && live.controls.len() == self.controls {
+            self.frame.put(live);
+        }
+    }
+
+    /// 표의 높이만 바뀌고 표가 놓인 줄은 그대로면 줄과 뒤 문단을 그 높이에 맞춘다. 칸에 그림을 넣거나 그림의 크기를 바꿀 때가 그렇다.
+    /// 줄이 표의 높이와 어긋나 있으면 `tac_host_rows`는 그 표를 맞추지 않는다. 받을 때부터 어긋난 줄은 건드리지 않는다.
+    fn follow(&self, core: &mut DocumentCore) {
+        // 문단에 개체가 끼거나 빠졌으면 번호로 표를 짝지을 수 없다.
+        let same = |p: &Paragraph| p.controls.len() == self.controls;
+        let moved = |p: &Paragraph| self.tables.iter().filter(|_| same(p)).filter_map(|h| h.line_left_behind(p)).collect::<Vec<_>>();
+        if self.live(core).is_none_or(|p| moved(p).is_empty()) {
+            return;
+        }
+        let sec = core.document_mut().sections.get_mut(self.section as usize);
+        let paras = sec.and_then(|s| s.paragraphs.get_mut(self.para as usize..));
+        let Some((live, rest)) = paras.and_then(<[_]>::split_first_mut) else { return };
+        let was = seg_end(live);
+        for (row, band, delta) in moved(live) {
+            let base = i64::from(live.line_segs[row].baseline_distance) * i64::from(band + delta) + i64::from(band) / 2;
+            live.line_segs[row].baseline_distance = (base / i64::from(band)) as i32;
+            live.line_segs[row].text_height += delta;
+            // 한/글은 문단의 모든 줄에 가장 높은 줄의 높이를 적는다.
+            live.line_segs.iter_mut().filter(|l| l.line_height == band).for_each(|l| l.line_height += delta);
+            let stored = live.source_line_seg_vertical_pos.iter_mut().flat_map(|v| v.iter_mut().skip(row + 1));
+            live.line_segs.iter_mut().skip(row + 1).map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y += delta);
+        }
+        let n = shift_following(rest, was, seg_end(live));
+        rest[..n].iter_mut().for_each(|p| p.stored_flow_shifted = true);
+    }
+
+    /// 이 문단을 "고친 문단"으로 다시 표시한다. rhwp에서 지워진 표시를 되살리는 공개된 길은 문단을 끼우거나 뺄 때뿐이라 바로 뒤에 빈
+    /// 문단을 끼웠다 뺀다. 그동안 줄을 다시 재므로 문서의 문단들은 빼 두고, 이 문단의 사본과 빈 문단들로 한다.
+    fn mark(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        let (s, p) = (self.section as usize, self.para as usize);
+        let sec = core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
+        let host = sec.paragraphs.get(p).cloned().ok_or_else(EngineError::bad_position)?;
+        let mut stand: Vec<Paragraph> = (0..sec.paragraphs.len()).map(|_| Paragraph::new_empty()).collect();
+        stand[p] = host;
+        let real = std::mem::replace(&mut sec.paragraphs, stand);
+        let done = core.insert_paragraph_native(s, p + 1).and_then(|_| core.delete_paragraph_native(s, p + 1));
+        core.document_mut().sections[s].paragraphs = real;
+        done.map(drop).map_err(rhwp_err("고친 문단 표시"))
     }
 
     pub(crate) fn holds(&self, pos: &TextPos) -> bool {

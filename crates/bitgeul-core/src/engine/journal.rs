@@ -15,6 +15,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::host_row::Watch;
 use crate::protocol::{CellStep, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
@@ -86,6 +87,8 @@ pub struct EditJournal {
     /// 값이다.
     held: Hold,
     plan: Hold,
+    /// 이것도 배치 하나 동안만 쓴다: 고치고 있는, 글자처럼 놓인 표(`engine/host_row.rs`).
+    pub(super) watch: Watch,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -178,6 +181,7 @@ impl EditJournal {
 
     /// 문단 `para`를 나눴다: `para + 1` 자리에 새 문단(None)을 끼운다.
     pub fn split(&mut self, section: u32, para: u32) {
+        self.watch.shift(section, para + 1, 0, 1);
         if let Some(map) = self.slot(section) {
             let at = (para as usize + 1).min(map.len());
             map.insert(at, None);
@@ -186,6 +190,7 @@ impl EditJournal {
 
     /// 문단 `para`를 앞 문단에 합쳤다: `para` 자리를 지운다.
     pub fn join(&mut self, section: u32, para: u32) {
+        self.watch.shift(section, para, 1, 0);
         if let Some(map) = self.slot(section) {
             if (para as usize) < map.len() {
                 map.remove(para as usize);
@@ -195,6 +200,7 @@ impl EditJournal {
 
     /// `from_para`부터 `to_para`까지 걸친 지우기: `from_para + 1 ..= to_para` 자리를 지운다.
     pub fn remove(&mut self, section: u32, from_para: u32, to_para: u32) {
+        self.watch.shift(section, from_para + 1, to_para.saturating_sub(from_para), 0);
         if let Some(map) = self.slot(section) {
             let start = (from_para as usize + 1).min(map.len());
             let end = (to_para as usize + 1).min(map.len());

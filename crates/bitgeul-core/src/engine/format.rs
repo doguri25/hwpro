@@ -778,22 +778,25 @@ pub(super) fn seg_end(p: &Paragraph) -> Option<i32> {
 }
 
 /// 앞 문단의 줄 끝이 `was`에서 `now`로 바뀐 만큼, 그 문단에 이어진 뒤 문단들의 줄을 민다. 앞 문단 끝보다 위에서 시작하는 문단(새 쪽이나
-/// 단)부터는 그대로 둔다. rhwp가 글자처럼 놓인 표의 줄을 맞출 때 하는 셈과 같다(`tac_host_rows::shift_following`).
-pub(super) fn shift_following(rest: &mut [Paragraph], was: Option<i32>, now: Option<i32>) {
-    let (Some(mut end), Some(now)) = (was, now) else { return };
+/// 단)부터는 그대로 둔다. rhwp가 글자처럼 놓인 표의 줄을 맞출 때 하는 셈과 같다(`tac_host_rows::shift_following`). 민 문단까지의 수를
+/// 돌려준다.
+pub(super) fn shift_following(rest: &mut [Paragraph], was: Option<i32>, now: Option<i32>) -> usize {
+    let (Some(mut end), Some(now)) = (was, now) else { return 0 };
     let delta = now.saturating_sub(end);
     if delta == 0 {
-        return;
+        return 0;
     }
-    for p in rest {
+    let n = rest.len();
+    for (i, p) in rest.iter_mut().enumerate() {
         let Some(first) = p.line_segs.first() else { continue };
         if first.vertical_pos < end {
-            return;
+            return i;
         }
         end = seg_end(p).unwrap_or(end);
         let stored = p.source_line_seg_vertical_pos.iter_mut().flatten();
         p.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(delta));
     }
+    n
 }
 
 /// rhwp `recalculate_section_vpos`가 대상도 대상 바로 뒤도 아닌 문단에 하는 일(리셋 감지, 줄 없는 문단 건너뛰기,
