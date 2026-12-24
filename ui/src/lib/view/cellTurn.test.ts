@@ -13,7 +13,8 @@ vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeMod
 const photo = vi.hoisted(() => ({ gate: null as Promise<void> | null }));
 vi.mock('../picture/convert', async (original) => ({
   ...(await original<typeof import('../picture/convert')>()),
-  preparePicture: async (file: File) => (await photo.gate, { blob: file }),
+  // 바꿀 것이 없다: 파일을 그대로 올린다.
+  preparePicture: async () => (await photo.gate, { blob: null }),
 }));
 
 const { os, setup } = tabApps();

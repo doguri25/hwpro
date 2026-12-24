@@ -562,7 +562,7 @@ fn a_header_with_lists_in_another_order_saves() {
         EditCmd::FormatParas { start: at(0), end: at(0), props: ParaProps { align: Some(Align::Center), ..ParaProps::default() } },
     ] {
         let mut e = open(&o);
-        e.apply(&[cmd.clone()], 0).expect("모양");
+        e.apply(std::slice::from_ref(&cmd), 0).expect("모양");
         let (_, out, report) = save(&mut e);
         assert_eq!(report.header_appended.len(), 1, "{cmd:?}");
         assert!(order(&entry(&out, HEADER)), "{cmd:?}");
