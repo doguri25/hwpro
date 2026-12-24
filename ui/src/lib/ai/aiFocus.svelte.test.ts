@@ -139,6 +139,67 @@ describe('제안 카드가 떠 있는 종이', () => {
   });
 });
 
+describe('모두 보기의 제안 카드', () => {
+  const grid = () => document.querySelector('.scroller[data-view-mode="grid"]');
+  const on = () => card()?.dataset.listening !== undefined;
+  /** 종이에 초점을 두고 Ctrl+휠로 모두 보기까지 줄인다. */
+  const shrink = async (s: TestApp) => {
+    s.ta().focus();
+    for (let i = 0; i < 60 && !grid(); i++) {
+      s.view().dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: 100, bubbles: true, cancelable: true }));
+      await s.flush();
+    }
+    await s.calm();
+    expect(!!grid()).toBe(true);
+  };
+  /** 모두 보기에서 카드가 듣는다. `first`: 카드가 뜬 뒤에 모두 보기로 갔다. */
+  const all = async (paras?: string[], first = false) => {
+    const s = await asked(paras);
+    if (first) await s.came();
+    await shrink(s);
+    if (!first) await s.came();
+    expect(on()).toBe(true);
+    return s;
+  };
+
+  test.each([['그 뒤에 뜬', false], ['먼저 떠 있던', true]])('%s 카드의 글쇠가 모두 듣는다', async (_, first) => {
+    const s = await all(undefined, first);
+    hit('ArrowRight');
+    expect(label()).toBe('AI 제안 2 / 3');
+    hit('Delete');
+    expect(card()!.querySelector('h2')!.textContent).toContain('2곳');
+    for (const k of ['ArrowRight', 'ArrowRight', 'Enter']) {
+      hit(k);
+      await read(s);
+    }
+    await s.calm();
+    expect([s.text(), card(), !!grid()]).toEqual(['가 하나 (고침)/나 하나/다 하나 (고침)', null, true]);
+    // 제안이 없으면 Enter는 여느 때처럼 그 쪽으로 들어간다.
+    hit('Enter');
+    await s.calm();
+    expect(grid()).toBeNull();
+    expect(document.activeElement).toBe(s.ta());
+  });
+
+  test('Esc는 카드를 닫는다', async () => {
+    const s = await all(['가 하나']);
+    hit('Escape');
+    await s.calm();
+    expect([card(), !!grid(), s.text()]).toEqual([null, true, s.was]);
+  });
+
+  test('찾기를 열면 듣기를 그친다: 막대의 Enter는 제안을 받지 않는다', async () => {
+    const s = await all(['가 하나']);
+    await read(s);
+    hit('f', { ctrlKey: true, code: 'KeyF' });
+    await s.calm();
+    expect(document.activeElement).toBe(bar());
+    hit('Enter');
+    await s.calm();
+    expect([s.text(), !!card(), on()]).toEqual([s.was, true, false]);
+  });
+});
+
 describe('앞에 다른 것이 있으면 제안 카드는 기다린다', () => {
   test('저장 카드의 되돌리기 물음에 답하는 Enter와 Esc는 그 카드의 것이다', async () => {
     const s = await asked(undefined, true);

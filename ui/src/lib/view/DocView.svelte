@@ -160,7 +160,7 @@
     check?: CheckSession | null;
     /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
     menuBlocked?: boolean;
-    /** 종이에서 친 글쇠를 편집보다 먼저 본다(`EditSurface`의 `aside`). */
+    /** 종이에서 친 글쇠를 먼저 본다(`EditSurface`의 `aside`. 모두 보기에서는 쪽 보기 상자가 묻는다). */
     onpaperkey?: (e: KeyboardEvent) => boolean;
     /** 다른 탭을 보고 있다: 그리지 않고 초점과 글쇠를 받지 않으며, 하던 일만 마친다(DocViews가 띄우고 내린다). */
     hidden?: boolean;
@@ -1437,6 +1437,12 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
+    // 모두 보기에는 편집면이 없어 여기서 제안 카드에 먼저 묻는다.
+    if (mode === 'grid' && onpaperkey?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // Esc: 글자 도구의 색 줄이 열려 있으면 그것만 닫는다(선택과 도구 첫 줄은 그대로).
     if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && charTool?.closeColorRow()) {
       e.preventDefault();
@@ -1457,8 +1463,9 @@
     else if (e.key === 'PageUp') { e.preventDefault(); scrollByPage(-1); }
   }
 
-  // 처음 뜨거나 다시 보일 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
+  // 처음 뜨거나 다시 보일 때, 모두 보기로 가며 편집면이 사라졌을 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
   $effect(() => {
+    void mode;
     if (!hidden && scroller && (document.activeElement === document.body || document.activeElement === null)) scroller.focus({ preventScroll: true });
   });
 </script>
