@@ -690,3 +690,32 @@ test('한 문서가 답을 기다려도 다른 문서에서는 오른쪽 누르�
   await s.calm();
   expect(hears()).toBe(true);
 });
+
+describe('종이 보기 안의 다른 단추', () => {
+  const inside = () => [...document.querySelectorAll<HTMLElement>('.scroller:not(.hidden) :is(button, [tabindex], a[href], input, select)')];
+
+  test.each([['카드가 뜬 뒤에 갔다', true], ['가 있는 동안 카드가 떴다', false]])('겹친 종이 단추에 %s: 그 단추의 Enter는 제안을 받지 않는다', async (_, first) => {
+    const s = await asked(['가 하나'], { kept: true });
+    if (first) await s.came();
+    const stack = inside().find((e) => e.closest('.fan-page'))!;
+    stack.focus();
+    if (!first) await s.came();
+    await read(s);
+    const lit = card()!.dataset.listening !== undefined;
+    hit('Enter');
+    await s.calm();
+    expect([s.text(), !!document.querySelector('[role="listbox"]'), lit]).toEqual([s.was, true, false]);
+  });
+
+  test('모두 보기에는 초점을 받을 다른 것이 없다', async () => {
+    const s = await asked(['가 하나'], { kept: true });
+    await s.came();
+    s.ta().focus();
+    for (let i = 0; i < 60 && !document.querySelector('.scroller[data-view-mode="grid"]'); i++) {
+      s.view().dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: 100, bubbles: true, cancelable: true }));
+      await s.flush();
+    }
+    await s.calm();
+    expect(inside().map((e) => e.outerHTML.slice(0, 200))).toEqual([]);
+  });
+});

@@ -1018,8 +1018,8 @@
     return true;
   }
 
-  /** 초점이 글을 치는 칸(막대나 종이)에 있다. 다른 창을 보는 동안에도 참이다: 그사이 뜬 카드가 돌아왔을 때 듣는다. */
-  const atText = () => bar?.hasFocus() || (docView?.hasFocus() ?? false);
+  /** 초점이 글을 치는 칸(막대나 종이)에 있다. 종이 옆의 겹친 종이 단추는 아니다. 다른 창을 보는 동안에도 참이다: 그사이 뜬 카드가 돌아왔을 때 듣는다. */
+  const atText = () => !!bar?.hasFocus() || (!!docView?.hasFocus() && !(document.activeElement instanceof HTMLButtonElement));
 
   /** 막대에서 친 글쇠는 제안 카드가 먼저 듣는다. */
   const barAside = (e: KeyboardEvent): boolean => featureLayer?.hearAi(e) ?? false;
