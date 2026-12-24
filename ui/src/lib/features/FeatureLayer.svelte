@@ -132,13 +132,13 @@
   let recentView = $state<ReturnType<typeof RecentCard>>();
   const front = $derived(settingsOpen || pdf !== null || print !== null || aiCard || recentOpen);
 
-  /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 초점만 옮긴다. */
+  /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 목록을 새로 읽고 초점을 옮긴다. */
   export function openRecent(): void {
     if (!isWiping()) settingsOpen = false;
     pdf = null;
     print = null;
     listOpen = false;
-    if (recentOpen) recentView?.focus();
+    if (recentOpen) void recentView?.show();
     recentOpen = true;
   }
   // 링크를 열지 묻는 동안에는 검사·목록·요약이 물러난다.

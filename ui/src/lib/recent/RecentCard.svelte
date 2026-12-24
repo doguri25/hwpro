@@ -11,11 +11,19 @@
   let rows = $state<ReturnType<typeof RecentList>>();
 
   /** 첫 줄(없으면 카드)에 초점. */
-  export function focus(): void {
+  function focus(): void {
     if (!rows?.focus()) box?.focus({ preventScroll: true });
   }
 
-  onMount(() => void recent.load().then(tick).then(focus));
+  /** 목록을 새로 읽는다. 초점은 바로 카드에 두고(기다리는 사이에도 Esc가 듣게), 그사이 다른 곳을 누르지 않았으면 첫 줄로 옮긴다. */
+  export async function show(): Promise<void> {
+    box?.focus({ preventScroll: true });
+    await recent.load();
+    await tick();
+    if (box?.contains(document.activeElement)) focus();
+  }
+
+  onMount(() => void show());
 
   // 뒤에서 확인한 결과로 초점이 있던 줄이 빠지면 카드 안에 다시 둔다(Esc가 듣게).
   let had = false;

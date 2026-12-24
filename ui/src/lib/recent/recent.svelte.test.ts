@@ -146,3 +146,40 @@ test('적어 둔 것이 모두 안 보이면 그렇게 말하고, 모두 빼기�
   expect(h.fake.calls.some((c) => c.name === 'recent_clear')).toBe(true);
   expect(card().textContent).toContain(RECENT_TEXT.empty);
 });
+
+test('/최근 카드: 목록을 기다리는 사이에도 Esc가 듣고, 그사이 종이로 간 초점을 빼앗지 않는다', async () => {
+  await start(true);
+  const card = () => document.querySelector<HTMLElement>('[data-testid="recent-card"]');
+  let answer!: () => void;
+  const late = (n: number) => {
+    const wait = new Promise<void>((r) => (answer = r));
+    const real = h.fake.recentList.bind(h.fake);
+    for (let i = 0; i < n; i++) vi.spyOn(h.fake, 'recentList').mockImplementationOnce(() => wait.then(real));
+  };
+  late(1);
+  await command('/최근');
+  expect(card()!.contains(document.activeElement)).toBe(true);
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  expect(card()).toBeNull();
+  answer();
+  await settle();
+  expect(card()).toBeNull();
+
+  late(1);
+  await command('/최근');
+  bar().focus();
+  answer();
+  await settle();
+  expect(names()).toEqual(['보고.hwpx', '공문.hwp']);
+  expect(document.activeElement).toBe(bar());
+});
+
+test('/최근 카드가 떠 있을 때 다시 부르면 목록을 새로 읽는다', async () => {
+  await start(true);
+  await command('/최근');
+  h.fake.recents.items = [{ id: 3, name: '새로 연.hwpx', openedAt: Date.now() }, ...h.fake.recents.items];
+  await command('/최근');
+  expect(names()).toEqual(['새로 연.hwpx', '보고.hwpx', '공문.hwp']);
+  expect(document.activeElement?.textContent).toContain('새로 연.hwpx');
+});
