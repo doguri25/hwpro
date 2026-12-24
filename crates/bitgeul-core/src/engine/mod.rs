@@ -661,6 +661,7 @@ impl DocEngine {
         if shut.len() == ran {
             // 모두 잠겨 아무것도 하지 않았다.
             before.restore(&mut self.core, &mut self.journal);
+            self.kept.clear();
             return Err(shut.swap_remove(0));
         }
         // 다른 문서에서 떠 온 서식 가운데 이 문서에 없는 것.
@@ -685,6 +686,7 @@ impl DocEngine {
             // 명령). 문서·지도가 그대로이므로 기록하지 않고 수정 번호도 올리지 않는다(빈 묶음이 되돌리기 한 번을
             // 헛되게 쓰지 않게).
             before.restore(&mut self.core, &mut self.journal);
+            self.kept.clear();
             let mut r = self.edit_result(caret);
             r.picture = picture::target_of(first).cloned();
             r.skipped = skipped;

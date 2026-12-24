@@ -686,6 +686,27 @@ fn a_roomy_table_grows_with_its_text() {
     }
 }
 
+/// 조합하는 글도 같다. 조합이 짧아지면 표도 따라 줄고, 버리면 받은 바이트다.
+#[test]
+fn a_roomy_table_follows_a_composition() {
+    let long = "긴 글 ".repeat(40);
+    for x in [false, true] {
+        let o = roomy_doc(x, "");
+        let mut e = open(&o);
+        let was = layout(&e);
+        for text in ["긴", &long, "긴", &long, &long[..long.len() / 2], &long] {
+            e.compose(&at(2, 0, 2), text).expect("조합");
+            let want = 6206 + filled(&e, 2).max(6206);
+            let now = layout(&e);
+            assert!(near(now.0 as i32, want), "hwpx={x} 글 {}자: 표 {}, 바른 값 {want}", text.chars().count(), now.0);
+            sits(&now, &was, &e, &format!("hwpx={x} 조합"));
+        }
+        e.compose(&at(2, 0, 2), "").expect("조합 버리기");
+        assert_eq!(layout(&e), was, "hwpx={x}: 버린 뒤의 배치");
+        assert!(save(&mut e) == o, "hwpx={x}: 버린 뒤의 저장본");
+    }
+}
+
 /// 받을 때부터 적힌 높이에 눌려 있던 표는 자란 만큼만 자란다.
 #[test]
 fn a_pressed_table_grows_by_what_was_added() {
