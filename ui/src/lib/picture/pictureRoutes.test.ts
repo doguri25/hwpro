@@ -3,7 +3,7 @@ import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
 import { NOT_EDITABLE_TEXT, type DocStatus, type NotEditableReason, type TextPos } from '../protocol';
 import { PictureSession } from './pictureSession.svelte';
-import { NO_DOC_TEXT, PICTURE_FORMAT_TEXT, unknownCommandText } from './pictureText';
+import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, PICTURE_FORMAT_TEXT, unknownCommandText } from './pictureText';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { barCommand, insertAndSelect, pictureGate, picturesDropped } from './pictureRoutes';
 
@@ -135,6 +135,24 @@ describe('barCommand', () => {
     expect(pickFiles).not.toHaveBeenCalled();
   });
 
+  test('고르는 동안 다른 문서로 갔으면 돌아온 보기에 넣고, 돌아오지 않았으면 까닭을 알린다', async () => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    fake.pickedFiles = [{ name: 'a.png', bytes: png(1, 1) }];
+    const said: string[] = [];
+    const was = { ...view(), gone: () => true };
+    const back = { ...view(), gone: () => false };
+    const run = (viewOf: (id: string) => typeof back | null) =>
+      barCommand('그림', { docId: 'd', status: ready(true) }, { inApp: true, backend: fake, view: was, viewOf, pickFiles: () => {}, say: (m) => said.push(m) });
+    await run((id) => (id === 'd' ? back : null));
+    expect(back.insertAtCaret).toHaveBeenCalledTimes(1);
+    expect([said, fake.calls.filter((c) => c.name === 'pictures_done').length]).toEqual([[], 0]);
+    await run(() => null);
+    expect(was.insertAtCaret).not.toHaveBeenCalled();
+    expect(back.insertAtCaret).toHaveBeenCalledTimes(1);
+    expect(said).toEqual([PICTURE_AWAY_TEXT]);
+    expect(fake.calls.filter((c) => c.name === 'pictures_done')).toHaveLength(1);
+  });
+
   test('/그림 without doc or on view-only doc only notices', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const said: string[] = [];
@@ -194,6 +212,6 @@ describe('insertAndSelect', () => {
     const ed = new EditorSession(fake, id, () => {});
     const items = [{ name: 'a.png', read: async () => new Blob([png(10, 10) as BlobPart]) }];
     const msg = await insertAndSelect(fake, ed, null, id, at, { items, failed: [{ name: 'x.svg', message: PICTURE_FORMAT_TEXT }] });
-    expect(msg).toBe(`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. ${PICTURE_FORMAT_TEXT}`);
+    expect(msg).toBe(`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. x.svg: ${PICTURE_FORMAT_TEXT}`);
   });
 });

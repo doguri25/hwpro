@@ -1012,6 +1012,7 @@
         inApp: isTauri(),
         backend,
         view: docView,
+        viewOf: (id) => (store.activeId === id ? docView : null),
         pickFiles: () => pictureInput?.click(),
         say: (m) => say(m, 5000),
         format: runFormat,

@@ -108,9 +108,28 @@ describe('앱에서 고른 사진', () => {
   it('너무 큰 파일은 읽지 않고 거절하며, 묶음은 놓는다', async () => {
     const { fake, said, pictures, names } = await drop([{ name: 'a.png', bytes: png(5) }, { name: 'b.jpg', bytes: turned }], { 1: 20 * 1024 * 1024 + 1 });
     expect(pictures).toHaveLength(1);
-    expect(said).toEqual([`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. ${PICTURE_TOO_LARGE_TEXT}`]);
+    expect(said).toEqual([`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. b.jpg: ${PICTURE_TOO_LARGE_TEXT}`]);
     expect(fake.calls.some((c) => c.name === 'picture_read' && (c.args as { index: number }).index === 1)).toBe(false);
     expect(names).toContain('pictures_done');
+  });
+
+  it('쪽을 그릴 수 없게 하는 그림은 그것만 건너뛰고, 자리의 거절이면 거기서 멈춘다', async () => {
+    for (const [code, count, calls] of [['PICTURE_UNRENDERABLE', 1, 2], ['PART_LOCKED', 0, 1]] as const) {
+      const fake = new FakeBackend({ clock: () => 0 });
+      const { docId } = fake.addEditable('a.hwp', ['가나다']);
+      const rejected: string[] = [];
+      const ed = new EditorSession(fake, docId, () => {}, undefined, (e) => rejected.push(e.code));
+      fake.pickedFiles = [{ name: 'a.png', bytes: png(5) }, { name: 'b.png', bytes: png(6) }];
+      const got = ofPicked(fake, await fake.picturesFromDrop(1));
+      fake.failNextPicture(code);
+      const said: string[] = [];
+      const host = { say: (m: string) => said.push(m), shown: () => true, select: () => {} };
+      await insertLate(host, ed, fake, docId, got, async (here) => here ?? { section: 0, para: 0, offset: 0, cell: [] }, new AbortController().signal);
+      expect((await fake.docPictures(docId, [0])).pages.flatMap((p) => p.pictures)).toHaveLength(count);
+      expect(fake.calls.filter((c) => c.name === 'pic_put')).toHaveLength(calls);
+      expect(rejected).toEqual(count ? [] : ['PART_LOCKED']);
+      expect(said).toEqual(count ? ['그림 1개를 넣었습니다. 1개는 넣지 못했습니다. a.png: 이 그림을 넣으면 쪽을 그릴 수 없어 넣지 않았습니다.'] : []);
+    }
   });
 
   it('고른 뒤 옮겨진 파일은 까닭을 말한다', async () => {

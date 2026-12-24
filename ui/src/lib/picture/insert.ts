@@ -4,15 +4,15 @@ import type { Backend, DocId, EditCmd, EditResult, PicInfo, PicRef, TextPos } fr
 import { blobBytes, isPictureCandidate, tooLarge } from './bytes';
 import { preparePicture } from './convert';
 import { ofFile, type PictureFile } from './files';
-import { PICTURE_FORMAT_TEXT, PICTURE_SLOW_TEXT, PICTURE_TOO_LARGE_TEXT, partialText } from './pictureText';
+import { PICTURE_FORMAT_TEXT, PICTURE_SLOW_TEXT, PICTURE_TOO_LARGE_TEXT, noneText, partialText, skippedText } from './pictureText';
 
 export interface InsertOutcome {
   inserted: PicRef[];
-  /** message가 빈 글이면 이미 다른 길(고침 거절 알림)로 알렸다. */
+  /** message가 빈 글이면 까닭을 이미 다른 길로 알렸다(고침 거절, 그만두기). */
   failed: { name: string; message: string }[];
 }
 
-/** 그림을 넣는 데 쓰는 편집 세션의 한 면(EditorSession.applyBatch). */
+/** 그림을 넣는 데 쓰는 편집 세션의 한 면. 던지면 그 그림만의 잘못이고, null이면 넣기를 그만둔다(까닭은 세션이 알렸다). */
 export interface PictureEditor {
   applyBatch(cmds: EditCmd[]): Promise<EditResult | null>;
 }
@@ -34,25 +34,23 @@ export const uploader =
 /**
  * 그림들을 at에 차례로 넣는다. 같은 `at`에 넣으면 rhwp가 앞 그림 뒤에 끼워 놓은 차례가 유지된다.
  * 올리기는 넣기 바로 앞에서 한 장씩 한다: 그림 표는 아직 넣지 않은 것을 몇 개만 남기므로 미리 올려 두면 밀려난다.
- * 하나가 실패하면 거기서 멈추고, 그 그림과 남은 것을 실패로 센다(앞의 것은 남는다).
- * 고침 거절의 글은 EditorSession이 `onRejected`로 이미 알렸으므로 여기서는 빈 글이다.
+ * 읽거나 올리지 못한 것은 그것만 건너뛴다. 그만뒀거나 고침이 거절되면(잠긴 자리처럼 뒤의 것도 같다) 멈추고 남은 것을 모두
+ * 실패로 센다. 거절의 글은 EditorSession이 `onRejected`로 이미 알렸으므로 여기서는 빈 글이다.
  */
 export async function insertPictures(ed: PictureEditor, at: TextPos, items: Ready[], upload: Upload): Promise<InsertOutcome> {
   const out: InsertOutcome = { inserted: [], failed: [] };
-  for (let i = 0; i < items.length; i++) {
-    let info: PicInfo | null = null;
-    let message = '';
+  for (const [i, item] of items.entries()) {
     try {
-      info = await upload(items[i]);
+      const info = await upload(item);
+      const r = info && (await ed.applyBatch([{ kind: 'InsertPicture', at, name: info.name, width: null, height: null, placement: 'inline' }]));
+      if (!r) {
+        out.failed.push(...items.slice(i).map(({ name }) => ({ name, message: '' })));
+        return out;
+      }
+      if (r.picture) out.inserted.push(r.picture);
     } catch (e) {
-      message = failText(e);
+      out.failed.push({ name: item.name, message: failText(e) });
     }
-    const r = info && (await ed.applyBatch([{ kind: 'InsertPicture', at, name: info.name, width: null, height: null, placement: 'inline' }]));
-    if (!r) {
-      items.slice(i).forEach((rest, n) => out.failed.push({ name: rest.name, message: n === 0 ? message : '' }));
-      return out;
-    }
-    if (r.picture) out.inserted.push(r.picture);
   }
   return out;
 }
@@ -75,12 +73,12 @@ function inTime<T>(p: Promise<T>, late: T): Promise<T> {
   return Promise.race([p, new Promise<T>((r) => (timer = setTimeout(() => r(late), CONVERT_MAX_MS)))]).finally(() => clearTimeout(timer));
 }
 
-/** 파일들을 바꾼다(올리지 않는다). 실패하면 거기서 멈추고 남은 것을 실패로 센다. `stop()`이 참이면 더 바꾸지 않는다. */
+/** 파일들을 바꾼다(올리지 않는다). 바꾸지 못한 것은 그것만 실패로 적는다. `stop()`이 참이면 더 바꾸지 않는다. */
 export async function prepareFiles(files: PictureFile[], onConvert?: () => void, stop?: () => boolean): Promise<Prepared> {
   const items: Ready[] = [];
   const failed: InsertOutcome['failed'] = [];
-  for (let i = 0; i < files.length && !stop?.(); i++) {
-    const f = files[i];
+  for (const f of files) {
+    if (stop?.()) break;
     let message: string | null = null;
     // 바꿔 넣는 형식은 원본이 커도 바꾼 뒤에 작아질 수 있다. 나머지는 읽기 전에 거른다.
     const convertible = /\.(webp|tiff?|heic|heif|avif)$/i.test(f.name) || /^image\/(webp|tiff|heic|heif|avif)$/i.test(f.type);
@@ -99,11 +97,7 @@ export async function prepareFiles(files: PictureFile[], onConvert?: () => void,
         message = failText(e);
       }
     }
-    if (message !== null) {
-      failed.push({ name: f.name, message });
-      for (const rest of files.slice(i + 1)) failed.push({ name: rest.name, message: '' });
-      break;
-    }
+    if (message !== null) failed.push({ name: f.name, message });
   }
   return { items, failed };
 }
@@ -116,10 +110,11 @@ export async function insertFiles(backend: Backend, ed: PictureEditor, docId: Do
   return out;
 }
 
-/** 알림 글. 모두 들어갔으면 null. 하나도 안 들어갔으면 첫 실패 글만(없으면 null). */
-export function outcomeNotice(o: InsertOutcome): string | null {
-  if (o.failed.length === 0) return null;
-  const first = o.failed.find((f) => f.message !== '')?.message ?? '';
-  if (o.inserted.length === 0) return first === '' ? null : first;
-  return first === '' ? partialText(o.inserted.length, o.failed.length) : `${partialText(o.inserted.length, o.failed.length)} ${first}`;
+/** 알림 글: 넣지 못한 것의 이름과 까닭. 모두 들어갔거나, 하나도 못 넣은 까닭을 이미 알렸으면 null. */
+export function outcomeNotice({ inserted, failed }: InsertOutcome): string | null {
+  if (failed.length === 0) return null;
+  const why = failed.filter((f) => f.message !== '');
+  if (inserted.length > 0) return [partialText(inserted.length, failed.length), skippedText(why)].join(' ').trimEnd();
+  if (why.length < failed.length) return null;
+  return failed.length === 1 ? failed[0].message : `${noneText(failed.length)} ${skippedText(why)}`;
 }

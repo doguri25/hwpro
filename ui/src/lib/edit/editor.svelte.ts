@@ -34,6 +34,8 @@ const DOC_START: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
 
 /** 문서를 더 쓸 수 없는 오류. 그 밖의 오류는 "이 고침만 거절"(문서는 그대로)이다. */
 const FATAL: ReadonlySet<string> = new Set(['ENGINE_GONE', 'ENGINE_PANIC', 'UNKNOWN_DOC']);
+/** 그 그림 하나 때문인 거절(쪽을 그릴 수 없다). 다른 그림은 그 자리에 넣을 수 있다. */
+const PICTURE_ONLY = 'PICTURE_UNRENDERABLE';
 /** 문서를 고치지 않는 의도. 이 길의 실패는 "고침 거절"이 아니다. */
 const NAVIGATION: ReadonlySet<Intent['kind']> = new Set(['move', 'place', 'extendTo', 'probe', 'goto', 'turn', 'selectAll', 'enterZone', 'leaveZone', 'tidy']);
 /** 그 가운데 사용자가 시킨 일일 수 있는 것: 복사할 글 묻기와 제 차례의 일(칸 붙이기, 표 글쇠). */
@@ -355,12 +357,13 @@ export class EditorSession {
 
   /**
    * 뒤늦게 끼어드는 넣기(바꾸기를 마친 사진). 명령은 제 차례에 `build`가 만든다. 조합을 끊지 않으며, `stay()`가 참이거나
-   * 조합 중이면 커서·선택을 그대로 둔다. 거절이면 `onRejected`로 알리고 null, 내려간 세션도 null.
+   * 조합 중이면 커서·선택을 그대로 둔다. 거절이면 `onRejected`로 알리고 null, 내려간 세션도 null. 그 그림 때문에 쪽을 그릴 수
+   * 없다는 거절은 알리지 않고 던진다(부르는 쪽이 그 그림만 건너뛴다).
    */
   insertLate(build: () => EditCmd[], stay: () => boolean): Promise<EditResult | null> {
     if (this.disposed) return Promise.resolve(null);
-    return new Promise((resolve) => {
-      this.queue.push({ kind: 'batch', cmds: [], build, stay, done: (r) => resolve(r) });
+    return new Promise((resolve, reject) => {
+      this.queue.push({ kind: 'batch', cmds: [], build, stay, done: (r, e) => (e?.code === PICTURE_ONLY ? reject(e) : resolve(r)) });
       this.pump();
     });
   }
@@ -809,7 +812,7 @@ export class EditorSession {
       return;
     }
     // 뒤늦은 넣기의 거절: 커서·선택·조합은 건드리지 않았으므로 맞출 것이 없다.
-    if (i.kind === 'batch' && i.stay) return void this.onRejected(err);
+    if (i.kind === 'batch' && i.stay) return void (err.code === PICTURE_ONLY || this.onRejected(err));
     // 용지는 글을 건드리지 않는다: 거절돼도 커서·선택은 맞는 자리에 그대로 있다.
     if (!onlyPage(i) || this.slotFilled) await this.recover();
     if (!this.disposed && !this.silent.has(i)) this.onRejected(err);

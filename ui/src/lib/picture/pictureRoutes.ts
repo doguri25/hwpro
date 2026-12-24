@@ -8,7 +8,7 @@ import { NOT_EDITABLE_TEXT, type Backend, type CaretZone, type DocId, type DocSt
 import { ofPicked, type AppPictures } from './files';
 import { insertFiles, insertPictures, outcomeNotice, type InsertOutcome, type PictureEditor, type Prepared, type Upload, uploader } from './insert';
 import type { PictureSession } from './pictureSession.svelte';
-import { NO_DOC_TEXT, unknownCommandText } from './pictureText';
+import { NO_DOC_TEXT, PICTURE_AWAY_TEXT, unknownCommandText } from './pictureText';
 
 /** 넣을 그림: 화면이 가진 파일(웹 끌어 놓기·붙여 넣기·웹 /그림) 또는 앱이 들고 있는 묶음(앱 끌어 놓기·앱 /그림). */
 export type PictureSource = File[] | AppPictures;
@@ -21,6 +21,8 @@ export interface PictureView {
   insertAtCaret(src: PictureSource): Promise<void>;
   /** 커서가 든 머리말·꼬리말·각주(아직 그림을 넣을 수 없다). 본문이면 null. */
   inZone?(): CaretZone | null;
+  /** 내려갔다(다른 탭으로 갔거나 문서를 닫았다): 더 넣을 수 없다. */
+  gone?(): boolean;
 }
 
 const VIEW_ONLY_TEXT = '이 문서는 보기만 됩니다.';
@@ -86,7 +88,9 @@ export async function barCommand(
   deps: {
     inApp: boolean;
     backend: Pick<AppBackend, 'pictureDialog' | 'pictureRead' | 'picturesDone'>;
-    view: Pick<PictureView, 'insertAtCaret' | 'inZone'> | null | undefined;
+    view: Pick<PictureView, 'insertAtCaret' | 'inZone' | 'gone'> | null | undefined;
+    /** 그 문서가 지금 보이면 그 보기. 고르기 창을 띄워 둔 채 다른 탭에 다녀오면 `view`와 다른 것이다. */
+    viewOf?: (docId: DocId) => Pick<PictureView, 'insertAtCaret'> | null | undefined;
     pickFiles: () => void;
     say: (msg: string) => void;
     /** 모양 명령 실행(App이 잇는다). 실행했으면 true(막대를 비울 것). */
@@ -132,6 +136,13 @@ export async function barCommand(
     return true;
   }
   const r = await deps.backend.pictureDialog(g.docId);
-  if (r.files.length > 0) await deps.view.insertAtCaret(ofPicked(deps.backend, r));
+  if (r.files.length === 0) return true;
+  const src = ofPicked(deps.backend, r);
+  const view = deps.view.gone?.() ? deps.viewOf?.(g.docId) : deps.view;
+  if (view) await view.insertAtCaret(src);
+  else {
+    src.done();
+    deps.say(PICTURE_AWAY_TEXT);
+  }
   return true;
 }

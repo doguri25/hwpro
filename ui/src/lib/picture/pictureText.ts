@@ -8,6 +8,8 @@ export const PICTURE_CONVERTING_TEXT = '사진을 바꾸는 중입니다…';
 export const PICTURE_CONVERTED_TEXT = '사진을 넣었습니다.';
 export const PICTURE_SLOW_TEXT = '사진을 30초 안에 바꾸지 못해 넣지 않았습니다.';
 export const PICTURE_CLOSED_TEXT = '문서 화면이 닫혀 사진을 넣지 못했습니다.';
+export const PICTURE_AWAY_TEXT = '고르는 동안 다른 문서로 옮겨 가 사진을 넣지 않았습니다. 그 문서에서 다시 골라 주세요.';
+export const PICTURE_GRID_TEXT = '모두 보기에서는 사진을 넣을 수 없습니다. 쪽을 눌러 돌아간 뒤 넣으세요.';
 export const PICTURE_QUIT_TEXT = '앱을 끝내느라 바꾸는 중이던 사진은 넣지 않았습니다.';
 export const quitPartialText = (n: number) => `사진 ${n}장은 넣었고, 나머지는 앱을 끝내느라 넣지 않았습니다.`;
 export const PICTURE_MOVED_TEXT = '붙인 자리를 따라가지 못해 지금 커서 자리에 넣었습니다.';
@@ -52,4 +54,21 @@ export function unknownCommandText(name: string): string {
 /** 여러 개 가운데 일부만 들어갔을 때의 앞 문장. */
 export function partialText(inserted: number, failed: number): string {
   return `그림 ${inserted}개를 넣었습니다. ${failed}개는 넣지 못했습니다.`;
+}
+export const noneText = (failed: number) => `그림 ${failed}개를 넣지 못했습니다.`;
+
+/** 긴 파일 이름은 가운데를 줄인다(확장자가 남게). */
+function shortName(name: string): string {
+  const c = [...name];
+  return c.length <= 24 ? name : `${c.slice(0, 14).join('')}…${c.slice(-9).join('')}`;
+}
+
+/** 넣지 못한 것의 이름과 까닭. 까닭이 같은 것끼리 모으고, 한눈에 읽히게 까닭 둘과 까닭마다 이름 둘까지만 적는다. */
+export function skippedText(failed: { name: string; message: string }[]): string {
+  const by = new Map<string, string[]>();
+  for (const f of failed) by.set(f.message, [...(by.get(f.message) ?? []), shortName(f.name)]);
+  const all = [...by];
+  const rest = all.slice(2).reduce((n, [, names]) => n + names.length, 0);
+  const lines = all.slice(0, 2).map(([why, n]) => `${n.slice(0, 2).join(', ')}${n.length > 2 ? ` 외 ${n.length - 2}개` : ''}: ${why}`);
+  return [...lines, ...(rest ? [`(외 ${rest}개)`] : [])].join(' ');
 }

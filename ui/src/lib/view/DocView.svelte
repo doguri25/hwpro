@@ -60,7 +60,7 @@
   import { pictureGate, type PictureSource } from '../picture/pictureRoutes';
   import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
-  import { LOCKED_ANNOUNCE } from '../picture/pictureText';
+  import { LOCKED_ANNOUNCE, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
@@ -531,13 +531,24 @@
     return insertLate(host, ed, backend, tab.docId, src, spot, quitting.signal);
   }
 
-  /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. 편집할 수 없으면 아무 일도 없다. */
+  /** 내려갔다: 그림을 넣을 편집 세션이 없다. */
+  export function gone(): boolean {
+    return editor === null;
+  }
+
+  /** 넣을 수 없는 때(내려갔거나 모두 보기) 받은 그림은 까닭을 알리고 놓는다. */
+  function turnAway(src: PictureSource): void {
+    if (!Array.isArray(src)) src.done();
+    say(editor ? PICTURE_GRID_TEXT : PICTURE_CLOSED_TEXT);
+  }
+
+  /** 창 좌표(논리 px)의 점에 그림을 넣는다: 그 점의 글 자리(못 찾으면 커서 자리)에 차례로. */
   export function dropAt(clientX: number, clientY: number, src: PictureSource): Promise<void> {
     return jobs.trackPicture(dropHere(clientX, clientY, src));
   }
   async function dropHere(clientX: number, clientY: number, src: PictureSource): Promise<void> {
     const ed = editor;
-    if (!ed || !scroller || mode === 'grid') return;
+    if (!ed || !scroller || mode === 'grid') return turnAway(src);
     const r = scroller.getBoundingClientRect();
     const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
     await insertSrc(ed, src, async (here) => {
@@ -558,13 +569,13 @@
     return null;
   }
 
-  /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). 편집할 수 없으면 아무 일도 없다. */
+  /** 커서 자리에 그림을 넣는다(붙여 넣기·/그림). */
   export function insertAtCaret(src: PictureSource): Promise<void> {
     return jobs.trackPicture(insertHere(src));
   }
   async function insertHere(src: PictureSource): Promise<void> {
     const ed = editor;
-    if (!ed || mode === 'grid') return;
+    if (!ed || mode === 'grid') return turnAway(src);
     await insertSrc(ed, src, async (here) => (ed.zoneKind ? refused(ed.zoneKind) : (here ?? DOC_START)));
   }
 

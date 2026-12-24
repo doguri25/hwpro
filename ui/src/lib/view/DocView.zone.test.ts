@@ -8,6 +8,7 @@ import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { ZONE_TEXT } from '../edit/zoneText';
 import { FormatSession } from '../format/formatSession.svelte';
+import { PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT } from '../picture/pictureText';
 import { TABLE_TEXT } from '../table/tableText';
 import DocView from './DocView.svelte';
 
@@ -356,6 +357,23 @@ describe('나오기', () => {
     expect(await h.view.runTableCommand('없는명령', '')).toBe(false);
     expect(h.notes).toEqual([]);
     expect(h.fake.calls.filter((c) => c.name === 'doc_edit')).toEqual([]);
+  });
+
+  test('모두 보기로 갔거나 보기가 내려간 뒤에 온 그림은 까닭을 말하고 놓는다', async () => {
+    const h = await setup({});
+    const picked = () => ({ files: [], done: vi.fn() });
+    const [a, b, c] = [picked(), picked(), picked()];
+    expect(h.view.gone()).toBe(false);
+    await h.view.showAll();
+    await h.view.insertAtCaret(a);
+    await h.view.dropAt(100, 100, b);
+    expect(h.notes).toEqual([PICTURE_GRID_TEXT, PICTURE_GRID_TEXT]);
+    cleanup.pop()!();
+    flushSync();
+    expect(h.view.gone()).toBe(true);
+    await h.view.insertAtCaret(c);
+    expect(h.notes.at(-1)).toBe(PICTURE_CLOSED_TEXT);
+    for (const src of [a, b, c]) expect(src.done).toHaveBeenCalledTimes(1);
   });
 
   test('감춘 쪽에 들어가면 그 쪽에 머물고 띠가 감춰져 있다고 말한다', async () => {

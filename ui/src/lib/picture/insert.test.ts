@@ -62,13 +62,27 @@ describe('insertFiles', () => {
     expect(outcomeNotice(o)).toBe('이 컴퓨터에서 열 수 없는 형식입니다. PNG나 JPG로 바꿔 주세요.');
   });
 
-  test('upload failure after good files keeps them and counts the rest', async () => {
+  test('나쁜 것만 건너뛰고 나머지를 차례대로 넣는다', async () => {
     const { fake, id, ed } = setup();
     const bad = new File([new Uint8Array([1, 2, 3])], 'x.png', { type: 'image/png' });
     const o = await insertFiles(fake, ed, id, at, [pngFile('a.png'), bad, pngFile('c.png', 5, 5)]);
-    expect(o.inserted).toHaveLength(1);
-    expect(o.failed.map((f) => f.name)).toEqual(['x.png', 'c.png']);
-    expect(outcomeNotice(o)).toBe('그림 1개를 넣었습니다. 2개는 넣지 못했습니다. 이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.');
+    expect(o.inserted).toHaveLength(2);
+    expect(o.failed.map((f) => f.name)).toEqual(['x.png']);
+    expect(outcomeNotice(o)).toBe('그림 2개를 넣었습니다. 1개는 넣지 못했습니다. x.png: 이 형식의 그림은 아직 넣을 수 없습니다. PNG·JPG·GIF·BMP만 됩니다.');
+  });
+
+  test('앞의 svg나 가운데의 풀 수 없는 heic 때문에 멀쩡한 것이 빠지지 않는다', async () => {
+    const svg = new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], '로고.svg', { type: 'image/svg+xml' });
+    const heic = new File([new TextEncoder().encode('\0\0\0\x18ftypheic\0\0\0\0') as BlobPart], 'IMG_0002.HEIC', { type: '' });
+    for (const [files, bad] of [[[svg, pngFile('a.png', 11), pngFile('b.png', 22)], '로고.svg'], [[pngFile('a.png', 11), heic, pngFile('b.png', 22)], 'IMG_0002.HEIC']] as const) {
+      const { fake, id, ed, rejected } = setup();
+      const o = await insertFiles(fake, ed, id, at, [...files]);
+      expect(o.failed.map((f) => [f.name, f.message !== ''])).toEqual([[bad, true]]);
+      const pics = (await fake.docPictures(id, [0])).pages.flatMap((p) => p.pictures);
+      expect(pics.map((p) => p.width / p.height)).toEqual([11 / 50, 22 / 50]);
+      expect(outcomeNotice(o)).toMatch(new RegExp(`^그림 2개를 넣었습니다\\. 1개는 넣지 못했습니다\\. ${bad.replace('.', '\\.')}: `));
+      expect(rejected).toEqual([]);
+    }
   });
 
   test('non-picture name and too large are refused before reading', async () => {
@@ -85,7 +99,15 @@ describe('outcomeNotice', () => {
   const ref = { section: 0, para: 0, cell: [], control: 0 };
   test('texts', () => {
     expect(outcomeNotice({ inserted: [ref, ref], failed: [] })).toBeNull();
-    expect(outcomeNotice({ inserted: [ref, ref], failed: [{ name: 'a', message: '문구' }] })).toBe('그림 2개를 넣었습니다. 1개는 넣지 못했습니다. 문구');
+    const f = (name: string, message = '문구') => ({ name, message });
+    expect(outcomeNotice({ inserted: [ref, ref], failed: [f('a')] })).toBe('그림 2개를 넣었습니다. 1개는 넣지 못했습니다. a: 문구');
+    // 까닭이 같으면 이름을 모으고, 이름이 많거나 길면 줄인다.
+    expect(outcomeNotice({ inserted: [], failed: [f('a'), f('b'), f('c')] })).toBe('그림 3개를 넣지 못했습니다. a, b 외 1개: 문구');
+    expect(outcomeNotice({ inserted: [ref], failed: [f('a'), f('b', '다른 문구.'), f('c')] })).toBe('그림 1개를 넣었습니다. 3개는 넣지 못했습니다. a, c: 문구 b: 다른 문구.');
+    expect(outcomeNotice({ inserted: [ref], failed: [f('a'), f('b', '둘.'), f('c', '셋.'), f('d', '넷.')] })).toBe('그림 1개를 넣었습니다. 4개는 넣지 못했습니다. a: 문구 b: 둘. (외 2개)');
+    expect(outcomeNotice({ inserted: [ref], failed: [f(`${'가'.repeat(40)}.jpeg`)] })).toBe(`그림 1개를 넣었습니다. 1개는 넣지 못했습니다. ${'가'.repeat(14)}…${'가'.repeat(4)}.jpeg: 문구`);
+    // 거절의 까닭을 이미 알렸으면 하나도 넣지 못한 때에 그 말을 덮지 않는다.
+    expect(outcomeNotice({ inserted: [], failed: [f('b', ''), f('a')] })).toBeNull();
     expect(outcomeNotice({ inserted: [], failed: [{ name: 'a', message: '문구' }] })).toBe('문구');
     expect(outcomeNotice({ inserted: [ref], failed: [{ name: 'a', message: '' }] })).toBe('그림 1개를 넣었습니다. 1개는 넣지 못했습니다.');
     expect(outcomeNotice({ inserted: [], failed: [{ name: 'a', message: '' }] })).toBeNull();
