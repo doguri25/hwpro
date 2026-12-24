@@ -22,6 +22,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::caret::{Pages, Trees};
 use super::edit::{self, control_inside, range_text};
+use super::place::page_range;
 use super::{zone, DocEngine, EngineError};
 use crate::preserve::PreserveBase;
 use crate::protocol::{
@@ -379,10 +380,17 @@ impl DocEngine {
     /// `find_rects`와 같다. `pages`(처음과 끝)는 보고 있는 쪽이다: 머리말·꼬리말은 그 쪽마다의 네모를 준다.
     pub fn find_rects_on(&mut self, ranges: &[FindRange], pages: Option<(u32, u32)>) -> Result<FindRects, EngineError> {
         let mut rects = Vec::with_capacity(ranges.len());
-        self.settle();
         let mut trees = Trees::default();
+        let mut on = None;
         for r in ranges {
-            match self.selection_of(&r.start, &r.end, pages, &mut trees) {
+            // 쪽이 바뀌었거나 그 사이 다른 쪽을 지었으면 앞 쪽의 셈을 버린다. 곳마다 버리면 같은 쪽을 거듭 짓는다.
+            let at = (page_range(&self.core, r.start.section, r.start.para).0, trees.built);
+            if on != Some(at) {
+                self.settle();
+            }
+            let found = self.selection_of(&r.start, &r.end, pages, &mut trees);
+            on = Some((at.0, trees.built));
+            match found {
                 Ok(sel) => rects.push(sel.rects),
                 Err(e) if matches!(e.code, ErrorCode::BadPosition | ErrorCode::ZoneUnsupported) => rects.push(Vec::new()),
                 Err(e) => return Err(e),

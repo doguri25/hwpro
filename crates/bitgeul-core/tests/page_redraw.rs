@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{look_walk, PageLook};
-use bitgeul_core::protocol::{EditCmd, PageSetup, TextPos};
+use bitgeul_core::protocol::{EditCmd, FindRange, PageSetup, SelRect, TextPos};
 use bitgeul_core::testkit::{zone_fixture, ZoneSpot};
 use rhwp::model::table::Cell;
 
@@ -85,6 +85,29 @@ fn a_page_is_drawn_the_same_every_time() {
             }
         }
         assert!(wrong.is_empty(), "hwpx {hwpx}: {} 곳 {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
+    }
+}
+
+/// 머리말은 한 번에 여러 쪽의 네모를 묻는다. 쪽마다의 네모는 갓 연 문서에서 그 쪽만 물은 것과 같다.
+#[test]
+fn boxes_of_many_pages_are_those_of_each_page() {
+    for hwpx in [true, false] {
+        let o = zone_fixture(hwpx);
+        let last = open(&o).page_count() - 1;
+        let ranges: Vec<FindRange> = cells(&open(&o)).into_iter().map(|start| FindRange { end: TextPos { offset: 1, ..start.clone() }, start }).collect();
+        let ask = |e: &mut DocEngine, pages| e.find_rects_on(&ranges, Some(pages)).expect("네모").rects;
+        let on = |rects: &[Vec<SelRect>], page| rects.iter().map(|r| r.iter().filter(|r| r.page == page).copied().collect::<Vec<_>>()).collect::<Vec<_>>();
+        let alone: Vec<_> = (0..=last).map(|p| on(&ask(&mut open(&o), (p, p)), p)).collect();
+        assert!(alone.iter().flatten().filter(|r| !r.is_empty()).count() > 4, "여러 쪽에 보이는 머리말 표");
+        let mut wrong = Vec::new();
+        for k in 0..6 {
+            let mut e = open(&o);
+            for _ in 0..2 {
+                let all = ask(&mut e, (0, last));
+                wrong.extend((0..=last).filter(|&p| on(&all, p) != alone[p as usize]).map(|p| format!("{k}: {p}쪽")));
+            }
+        }
+        assert!(wrong.is_empty(), "hwpx {hwpx}: {wrong:?}");
     }
 }
 

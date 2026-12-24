@@ -171,12 +171,12 @@ fn read(area: &RenderNode, page: u32, index: usize, paras: &[Paragraph], floor: 
 
 impl DocEngine {
     /// 각주의 조각들(차례대로).
-    fn note_views(&self, n: &Note, trees: &mut Trees) -> Vec<View> {
+    fn note_views(&mut self, n: &Note, trees: &mut Trees) -> Vec<View> {
         let start = n.start(&self.core);
-        let Ok(paras) = container(&self.core, &start) else { return Vec::new() };
         let mut out = Vec::new();
         for (page, index) in n.pages(&self.core) {
-            let Some(tree) = trees.get(&self.core, page) else { continue };
+            let Some(tree) = trees.get(&mut self.core, page) else { continue };
+            let Ok(paras) = container(&self.core, &start) else { break };
             if let Some(area) = areas(tree).find(|a| indices(a).contains(&index)) {
                 out.push(read(area, page, index, paras, start.offset));
             }
@@ -185,12 +185,12 @@ impl DocEngine {
     }
 
     /// 각주 자리의 커서 네모.
-    pub(super) fn note_rect(&self, n: &Note, pos: &TextPos) -> Option<CaretRect> {
+    pub(super) fn note_rect(&mut self, n: &Note, pos: &TextPos) -> Option<CaretRect> {
         View::spot(self.note_views(n, &mut Trees::default()).iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `n` 안의 번호 뒤 자리다.
-    pub(super) fn note_boxes(&self, n: &Note, a: &TextPos, b: &TextPos, trees: &mut Trees) -> Vec<SelRect> {
+    pub(super) fn note_boxes(&mut self, n: &Note, a: &TextPos, b: &TextPos, trees: &mut Trees) -> Vec<SelRect> {
         if a == b {
             return Vec::new();
         }
@@ -198,7 +198,7 @@ impl DocEngine {
     }
 
     /// 각주 안의 이동. 모든 이동이 그 각주 안에서 멈추고, 위로는 번호 바로 뒤까지만 간다. `preferred_x`는 위아래만 쓰고 돌려준다.
-    pub(super) fn note_move(&self, n: &Note, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+    pub(super) fn note_move(&mut self, n: &Note, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let pos = &after_number(&self.core, pos);
         // 쪽마다 그림 나무를 지으므로 한 번만 읽는다.
         let views = self.note_views(n, &mut Trees::default());

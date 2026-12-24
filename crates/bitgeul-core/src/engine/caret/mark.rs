@@ -37,11 +37,13 @@ fn same_row(a: &CaretRect, b: &CaretRect) -> bool {
 
 impl DocEngine {
     /// `pos`에 달린 각주 번호들(차례대로). 그려지지 않은 것은 뺀다.
-    fn marks(&self, pos: &TextPos) -> Vec<Mark> {
+    fn marks(&mut self, pos: &TextPos) -> Vec<Mark> {
         let notes = notes_at(&self.core, pos);
-        let para = container(&self.core, pos).ok().and_then(|p| p.get(leaf(pos) as usize));
-        let Some(para) = para.filter(|_| !notes.is_empty()) else { return Vec::new() };
+        if notes.is_empty() {
+            return Vec::new();
+        }
         let plain = self.rect_of(pos).ok().flatten();
+        let Some(para) = container(&self.core, pos).ok().and_then(|p| p.get(leaf(pos) as usize)) else { return Vec::new() };
         for page in self.pages_near(pos, para) {
             let Ok(tree) = self.core.build_page_render_tree(page) else { continue };
             let glyphs = ParaGlyphs::read(&tree, page, pos, para);
@@ -71,12 +73,12 @@ impl DocEngine {
     }
 
     /// `rect` 줄에서 가운데가 `x`보다 왼쪽인 마지막 번호.
-    fn mark_before(&self, pos: &TextPos, rect: Option<&CaretRect>, x: f64) -> Option<Mark> {
+    fn mark_before(&mut self, pos: &TextPos, rect: Option<&CaretRect>, x: f64) -> Option<Mark> {
         self.marks(pos).into_iter().rfind(|m| m.middle < x && rect.is_none_or(|r| same_row(r, &m.rect)))
     }
 
     /// 누른 자리에 번호의 앞뒤를 붙인다: 번호의 오른쪽 반이나 그 뒤를 누르면 번호 뒤다.
-    pub(super) fn side_of_hit(&self, caret: Caret, x: f64) -> Caret {
+    pub(super) fn side_of_hit(&mut self, caret: Caret, x: f64) -> Caret {
         match self.mark_before(&caret.pos, caret.rect.as_ref(), x) {
             Some(m) => Caret { rect: Some(m.rect), after: Some(m.control), ..caret },
             None => caret,

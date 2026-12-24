@@ -234,11 +234,11 @@ pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
 
 impl DocEngine {
     /// `pos`의 글상자가 그려진 쪽에서 읽은 것들. 글이 이어진 다른 글상자로 넘친 것이면 여럿이다.
-    fn box_shown(&self, pos: &TextPos, trees: &mut Trees) -> Vec<Shown> {
+    fn box_shown(&mut self, pos: &TextPos, trees: &mut Trees) -> Vec<Shown> {
         let (first, last) = page_range(&self.core, pos.section, pos.para);
         let end = self.page_count().min(last.saturating_add(LATER_PAGES + 1));
         for page in first..end {
-            let Some(tree) = trees.get(&self.core, page) else { continue };
+            let Some(tree) = trees.get(&mut self.core, page) else { continue };
             let ours = |n: &&RenderNode| first_place(n).is_some_and(|p| same_box(&p, pos));
             let nodes = boxes(tree).into_iter().map(|(_, n)| n).filter(ours);
             let out: Vec<Shown> = nodes.filter_map(|n| Shown::read(&self.core, n, page, pos)).collect();
@@ -250,14 +250,14 @@ impl DocEngine {
     }
 
     /// 글상자 자리의 커서 네모. 글상자 밖으로 넘쳐 그려지지 않는 줄이면 None.
-    pub(super) fn box_rect(&self, pos: &TextPos) -> Option<CaretRect> {
+    pub(super) fn box_rect(&mut self, pos: &TextPos) -> Option<CaretRect> {
         let shown = self.box_shown(pos, &mut Trees::default());
         let (i, spot) = View::spot(shown.iter().map(|s| &s.view), pos)?;
         shown[i].seen(spot.rect.y, spot.rect.height).then_some(spot.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모 가운데 보이는 것. 둘 다 같은 문단 목록의 자리다.
-    pub(super) fn box_boxes(&self, a: &TextPos, b: &TextPos, trees: &mut Trees) -> Vec<SelRect> {
+    pub(super) fn box_boxes(&mut self, a: &TextPos, b: &TextPos, trees: &mut Trees) -> Vec<SelRect> {
         if a == b {
             return Vec::new();
         }
@@ -266,7 +266,7 @@ impl DocEngine {
     }
 
     /// 글상자 안의 이동. 모든 이동이 그 문단 목록(글상자, 또는 그 안 표의 칸 하나) 안에서 멈춘다.
-    pub(super) fn box_move(&self, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+    pub(super) fn box_move(&mut self, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let (views, clips): (Vec<View>, Vec<(f64, f64)>) = self.box_shown(pos, &mut Trees::default()).into_iter().map(|s| (s.view, s.clip)).unzip();
         let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
         let seen = |(i, r): &(usize, CaretRect)| f64::from(r.y) < clips[*i].1 && f64::from(r.y + r.height) > clips[*i].0;
@@ -275,7 +275,7 @@ impl DocEngine {
     }
 
     /// 쪽 좌표가 고칠 수 있는 글상자 안이면 그 글 자리(못 정하면 `Some(None)`). 아니면 None.
-    pub(super) fn box_hit(&self, page: u32, x: f64, y: f64) -> Option<Option<Caret>> {
+    pub(super) fn box_hit(&mut self, page: u32, x: f64, y: f64) -> Option<Option<Caret>> {
         if !(x.is_finite() && y.is_finite()) || !has_shapes(&self.core) {
             return None;
         }
@@ -285,7 +285,8 @@ impl DocEngine {
             // rhwp의 누르기는 그 뒤의 글상자를 고른다.
             Top::Text => {
                 let at = glyphs::para_at(&tree, x, y).0?;
-                return self.para_hit(&tree, page, (x, y), &at).map(|c| Some(self.side_of_hit(c, x)));
+                let caret = self.para_hit(&tree, page, (x, y), &at)?;
+                return Some(Some(self.side_of_hit(caret, x)));
             }
         };
         let home = first_place(node).filter(|p| is_in(&self.core, p))?;

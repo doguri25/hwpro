@@ -536,7 +536,7 @@ impl DocEngine {
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.
-    pub(crate) fn rect_of(&self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
+    pub(crate) fn rect_of(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         if let Some(m) = Margin::of(&self.core, pos) {
             para_text(&self.core, pos)?;
             return Ok(self.margin_rect(&m, pos));
@@ -623,7 +623,7 @@ impl DocEngine {
 
     /// `select`에서 들어온 쪽을 잊는 일만 뺀 것(찾은 곳 네모가 쓴다). `pages`는 머리말·꼬리말의 네모를 볼 쪽이다(`margin_boxes`).
     pub(crate) fn selection_of(
-        &self,
+        &mut self,
         anchor: &TextPos,
         focus: &TextPos,
         pages: Option<(u32, u32)>,
