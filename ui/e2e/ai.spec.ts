@@ -370,6 +370,30 @@ test('카드가 듣는 동안에도 치던 글은 막대나 종이에 들어간�
   expect(await first()).not.toContain('고침');
 });
 
+test('카드 단추에서 찾기를 열고 친 Enter는 제안을 받지 않고 다음 곳으로 간다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-find-${theme}`);
+  await openForEdit(page, theme, path);
+  await pickWord(page);
+  await bar(page).fill('더 공손하게');
+  await bar(page).press('Enter');
+  await hears(page, bar(page));
+  await editBox(page).focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(card(page).locator('button.ok')).toBeFocused();
+  await read(page);
+  await page.keyboard.press('Control+f');
+  await expect(bar(page)).toBeFocused();
+  await expect(bar(page)).toHaveValue('"빛글');
+  await idle(page);
+  const count = page.getByTestId('find-count');
+  await expect(count).toHaveText(/^\d+ \/ \d+$/);
+  const was = await count.textContent();
+  await page.keyboard.press('Enter');
+  await expect(count).not.toHaveText(was!);
+  await expect(card(page)).toContainText('빛글 (고침)');
+  await expectPara(request, path, 0, '빛글 시험 1-1');
+});
+
 test('답을 기다리는 문서를 고치면 곧바로 부탁을 거두고 알린다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', `ai-edit-while-${theme}`);
   await openForEdit(page, theme, path);

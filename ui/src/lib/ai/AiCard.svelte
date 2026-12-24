@@ -68,17 +68,18 @@
     box?.querySelector<HTMLButtonElement>('button.ok')?.focus({ preventScroll: true });
   }
 
-  /** 글을 치는 칸의 글쇠를 먼저 듣는다. 듣는 중이고 카드에 적힌 글쇠면 받고 true. 다른 글쇠는 그 칸의 것이니 듣기를 끈다. */
+  /** 글을 치는 칸의 글쇠를 먼저 듣는다. 듣는 중이고 카드에 적힌 글쇠면 받고 true. */
   export function hear(e: KeyboardEvent): boolean {
-    if (!on) return false;
-    if (press(e)) return true;
-    if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) on = false;
-    return false;
+    return on && press(e);
   }
 
+  /** 카드에 적힌 글쇠면 그 일을 하고 true. 다른 글쇠가 오면 다른 일을 시작한 것이니 듣기를 끈다(꾸밈 글쇠만 누른 것은 말고). */
   function press(e: KeyboardEvent): boolean {
     const k = cardKey(e);
-    if (k === null) return false;
+    if (k === null) {
+      if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) on = false;
+      return false;
+    }
     if (k === 'accept') onaccept();
     else if (k === 'close') session.dismiss();
     else if (k === 'toggle') session.toggle();
@@ -106,10 +107,11 @@
     };
   });
 
-  // Tab으로 온 단추의 글쇠. Enter와 Space는 그 단추가 스스로 듣는다.
+  // Tab으로 온 단추의 글쇠. Enter와 Space는 그 단추가 스스로 듣고, Tab으로 가는 곳은 `onfocusin`이 본다. 막대를 여는 글쇠(찾기 따위)면
+  // 듣기를 끈다: 거기서 이어 친 Enter는 막대의 것이다.
   function onkeydown(e: KeyboardEvent) {
-    const own = e.key === 'Enter' && !e.repeat && e.target instanceof HTMLButtonElement;
-    if (own || !press(e)) return;
+    const own = e.key === ' ' || (e.key === 'Enter' && !e.repeat);
+    if ((own && e.target instanceof HTMLButtonElement) || e.key === 'Tab' || !press(e)) return;
     e.preventDefault();
     e.stopPropagation();
   }

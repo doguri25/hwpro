@@ -38,8 +38,8 @@ function put(text: string): void {
   flushSync();
 }
 
-/** 세 문단 문서를 열어 모두 고르고 부탁한다. 답은 `came`을 부를 때 온다. `kept`: 받은 원본을 보관해 둔 문서. */
-async function asked(paras = ['가 하나', '나 하나', '다 하나'], kept = false) {
+/** 세 문단 문서를 열어 모두(또는 처음부터 `chars` 글자를) 고르고 부탁한다. 답은 `came`을 부를 때 온다. `kept`: 받은 원본을 보관해 둔 문서. */
+async function asked(paras = ['가 하나', '나 하나', '다 하나'], kept = false, chars?: number) {
   const s = await setup({ edit: 2, ask: 1 });
   const { docId } = s.fake.addEditable('다.hwp', paras);
   s.fake.setOriginalKept(docId, kept);
@@ -59,8 +59,13 @@ async function asked(paras = ['가 하나', '나 하나', '다 하나'], kept = 
     hit('Enter');
     await s.calm();
   };
-  s.ta().focus();
-  key(s.ta(), 'a', { ctrlKey: true, code: 'KeyA' });
+  if (chars === undefined) {
+    s.ta().focus();
+    key(s.ta(), 'a', { ctrlKey: true, code: 'KeyA' });
+  } else {
+    s.pressBody(0);
+    for (let i = 0; i < chars; i++) key(s.ta(), 'ArrowRight', { shiftKey: true });
+  }
   await s.calm();
   await say('더 공손하게');
   expect(s.notice()).toBe(AI_TEXT.asking);
@@ -260,6 +265,49 @@ describe('스스로 찾아간 단추의 글쇠는 그 단추의 것이다', () =
     hit('Escape');
     await s.calm();
     expect([document.querySelector('.savecard'), hears()]).toEqual([null, true]);
+  });
+});
+
+describe('Tab으로 카드 단추에 갔다가 다른 글쇠로 막대에 간다', () => {
+  const count = () => document.querySelector('[data-testid="find-count"]')?.textContent;
+  // [막대로 가는 글쇠, 기다리는 동안 막대에 적어 둔 글, 막대에 뜨는 글, 거기서 친 Enter가 하는 일]
+  test.each([
+    ['f', { ctrlKey: true, code: 'KeyF' }, '', '"하나', ['2 / 2', '1 / 2']],
+    ['f', { ctrlKey: true, code: 'KeyF' }, '"둘', '"둘', ['1 / 1', '1 / 1']],
+    ['g', { altKey: true, code: 'KeyG' }, '', '/쪽 ', null],
+  ] as const)('%s %o(적어 둔 글 %j): 막대의 Enter는 제안을 받지 않는다', async (k, init, wrote, shows, steps) => {
+    const s = await asked(['하나 둘 하나'], false, 2);
+    if (wrote) put(wrote);
+    await s.came();
+    s.ta().focus();
+    hit('Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(card()!.querySelector('button.ok'));
+    expect(card()!.dataset.listening).toBeDefined();
+    await read(s);
+    hit(init.ctrlKey ? 'Control' : 'Alt', init);
+    hit(k, init);
+    await s.calm();
+    expect([document.activeElement, bar().value]).toEqual([bar(), shows]);
+    if (steps) await vi.waitFor(() => expect(count()).toBe(steps[0]), 5000);
+    hit('Enter');
+    await s.calm();
+    expect([s.text(), label(), hears()]).toEqual([s.was, 'AI 제안', false]);
+    if (steps) expect(count()).toBe(steps[1]);
+  });
+
+  test('단추에서 누른 카드의 글쇠와 Tab, 꾸밈 글쇠는 듣기를 끄지 않는다', async () => {
+    const s = await asked();
+    await s.came();
+    s.ta().focus();
+    hit('Tab', { shiftKey: true });
+    const on = () => card()!.dataset.listening !== undefined;
+    for (const [k, init] of [['Shift', { shiftKey: true }], ['Tab', {}], [' ', {}], ['ArrowRight', {}], ['Delete', {}]] as const) {
+      hit(k, init);
+      expect(on(), k).toBe(true);
+    }
+    expect(label()).toBe('AI 제안 2 / 3');
+    hit('PageDown');
+    expect(on()).toBe(false);
   });
 });
 
