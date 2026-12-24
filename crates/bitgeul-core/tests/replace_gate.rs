@@ -72,6 +72,8 @@ impl Out {
     }
 }
 
+const OTHER: &str = "그 밖";
+
 fn kind(c: &Control) -> &'static str {
     match c {
         Control::Table(_) => "표",
@@ -86,16 +88,19 @@ fn kind(c: &Control) -> &'static str {
             FieldType::ClickHere => "누름틀",
             _ => "다른 필드",
         },
-        _ => "그 밖",
+        _ => OTHER,
     }
 }
 
 /// 개체나 필드의 시작 바로 뒤에 글자가 있는 자리와 그 종류. 자동 번호의 빈칸은 번호의 자리라 뺀다.
+/// 한 자리에 겹치면(문서 첫머리의 구역 설정과 메모) 종류를 아는 것으로 센다.
 fn spots(core: &DocumentCore) -> Vec<(TextPos, &'static str)> {
     let mut out = Vec::new();
     let mut taken: BTreeMap<(bool, &str), usize> = BTreeMap::new();
     let mut look = |p: &Paragraph, at: TextPos| {
-        for (c, x) in p.controls.iter().zip(p.control_text_positions()) {
+        let mut order: Vec<_> = p.controls.iter().zip(p.control_text_positions()).collect();
+        order.sort_by_key(|(c, x)| (*x, kind(c) == OTHER));
+        for (c, x) in order {
             let Some(next) = p.text.chars().nth(x) else { continue };
             let own = matches!(c, Control::AutoNumber(_) | Control::NewNumber(_)) || next == '\u{FFFC}' || next.is_control();
             let n = taken.entry((at.cell.is_empty(), kind(c))).or_default();
