@@ -21,7 +21,7 @@ test('settings island shows what the app keeps here and asks to open the folder'
   const asked: string[] = [];
   await page.route(`${DEV_URL}/cmd/data_open`, async (r) => {
     asked.push(r.request().postData() ?? '');
-    await r.fulfill(answer({ opened: false }));
+    await r.fulfill(answer({ opened: true }));
   });
   await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `storage-${theme}`));
   await command(page, '/설정');
@@ -29,9 +29,9 @@ test('settings island shows what the app keeps here and asks to open the folder'
   await expect(section.getByTestId('storage-items')).toContainText('파일');
   await expect(section).not.toContainText(/[/\\]/);
   await section.getByTestId('storage-open').click();
-  await expect(section.getByTestId('storage-note')).toHaveText('아직 둔 것이 없습니다.');
-  expect(asked).toEqual(['{}']);
-  await section.getByTestId('storage-note').scrollIntoViewIfNeeded();
+  await expect.poll(() => asked).toEqual(['{}']);
+  await expect(section.getByTestId('storage-note')).toHaveCount(0);
+  await section.getByTestId('storage-open').scrollIntoViewIfNeeded();
   await shot(page, `settings-storage-${theme}`);
   expect(foreignRequests(guard.requests())).toEqual([]);
 });

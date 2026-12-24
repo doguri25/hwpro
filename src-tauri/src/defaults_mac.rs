@@ -73,8 +73,8 @@ impl DefaultApps for MacDefaults {
     }
 
     /// 바꾸기 전에 그 형식을 열던 앱 묶음(없으면 null).
-    fn prior(&self, kind: DocKind) -> Result<Value, ErrorCode> {
-        Ok(json!(Self::current(kind)?.as_deref().and_then(Path::to_str)))
+    fn prior(&self, kind: DocKind) -> Result<Option<Value>, ErrorCode> {
+        Ok(Some(json!(Self::current(kind)?.as_deref().and_then(Path::to_str))))
     }
 
     fn take(&self, kind: DocKind) -> Result<(), ErrorCode> {

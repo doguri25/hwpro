@@ -6,6 +6,7 @@
   import { onMount } from 'svelte';
   import { backend as appBackend, BackendError, type AppBackend, type SecretStatus } from '../backend';
   import { KEY_MASK, KEY_PROVIDER, KEY_TEXT } from './keyText';
+  import { dataChanged } from './dataChanged.svelte';
 
   // 시험만 `backend`를 넘긴다. 설정 섬은 props 없이 그린다.
   let { backend = appBackend }: { backend?: AppBackend } = $props();
@@ -45,6 +46,7 @@
       key = '';
       status = { saved: true, available: true };
       note = KEY_TEXT.didSave;
+      dataChanged();
     } catch (e) {
       key = '';
       const code = e instanceof BackendError ? e.code : null;
@@ -66,6 +68,7 @@
       await backend.secretDelete(KEY_PROVIDER);
       status = { saved: false, available: true };
       note = KEY_TEXT.didDelete;
+      dataChanged();
     } catch (e) {
       if (e instanceof BackendError && e.code === 'KEY_STORE_UNAVAILABLE') {
         status = { saved: false, available: false };

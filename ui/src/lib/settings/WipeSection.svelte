@@ -4,7 +4,8 @@
   // 실수로 지우지 않게 두 걸음: "모두 제거"(Enter) → 확인 줄 → 다시 Enter라야 지운다. Esc는 언제나 취소
   // (확인 줄이면 확인만 거두고, 아니면 설정 섬이 닫힌다).
   // 다 지우면 운영체제 방식으로 앱을 지우라는 안내를 보인 뒤 기존 끝내기 길(`confirmExit`)을 부른다. 브라우저 개발 서버에서는 안내만.
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { dataVersion } from './dataChanged.svelte';
   import { backend as appBackend, BackendError, type AppBackend, type WipeDone, type WipePlan } from '../backend';
   import { confirmExit } from '../native';
   import { blockedUntitled, itemAmount, WIPE_KIND_LABEL, WIPE_TEXT } from './wipeText';
@@ -43,9 +44,34 @@
     if (exitTimer !== undefined) clearTimeout(exitTimer);
   });
 
-  async function load(): Promise<void> {
+  // 다른 구역이 지우거나 저장하면 목록만 갈아 끼운다(확인 줄·지우는 중의 단계는 그대로).
+  let asked = 0;
+  async function recount(): Promise<void> {
+    const mine = ++asked;
     try {
-      plan = await backend.wipePlan();
+      const p = await backend.wipePlan();
+      if (mine !== asked || phase === 'running' || phase === 'done') return;
+      plan = p;
+      if (phase === 'error' || phase === 'loading') {
+        phase = 'ready';
+        note = '';
+      }
+    } catch {
+      // 다음 신호 때 다시 센다.
+    }
+  }
+
+  const first = untrack(dataVersion);
+  $effect(() => {
+    if (dataVersion() !== first) untrack(() => void recount());
+  });
+
+  async function load(): Promise<void> {
+    const mine = ++asked;
+    try {
+      const p = await backend.wipePlan();
+      if (mine !== asked) return;
+      plan = p;
       phase = 'ready';
     } catch {
       plan = null;

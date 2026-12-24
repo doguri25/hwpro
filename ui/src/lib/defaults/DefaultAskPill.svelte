@@ -1,7 +1,7 @@
 <script lang="ts">
   // "hwp와 hwpx를 늘 빛글로 열까요?" 알약. 핵심부가 물어도 된다고 할 때, 조용한 때(치고 있지 않고 녹음·다른 알림이 없음)
   // 한 번만 뜬다. 뜨면 곧 "물었다"고 적으므로 닫거나 지나치면 다시 묻지 않는다. 초점을 가져가지 않는다.
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { defaultsSession, type DefaultsSession } from './defaultsSession.svelte';
   import { DEFAULTS_TEXT as T } from './defaultsText';
 
@@ -28,6 +28,11 @@
   let closed = $state(false);
   const visible = $derived(shown && !closed && !session.status?.isDefault);
 
+  // 설정에서 켰으면 그 뒤에 빼도 다시 묻지 않는다.
+  $effect(() => {
+    if (shown && session.status?.isDefault) closed = true;
+  });
+
   onMount(() => {
     let timer: ReturnType<typeof setInterval> | undefined;
     void session.load().then(() => {
@@ -44,16 +49,24 @@
     return () => clearInterval(timer);
   });
 
+  const holdsFocus = () => !!document.activeElement?.closest('.ask');
+
   function close() {
-    const had = !!document.activeElement?.closest('.ask');
+    const had = holdsFocus();
     closed = true;
     if (had) onfocusreturn?.();
   }
 
   async function yes() {
+    if (session.busy) return;
+    // 바꾸면 알약이 먼저 사라지므로 초점이 있었는지는 누를 때 적어 둔다.
+    const had = holdsFocus();
     const ok = await session.set();
     say(ok ? T.done : T.setFailed);
-    close();
+    closed = true;
+    await tick();
+    // 그 사이(맥의 시스템 물음) 다른 곳을 눌렀으면 빼앗지 않는다.
+    if (had && (!document.activeElement || document.activeElement === document.body)) onfocusreturn?.();
   }
 
   /** 마우스로 눌러도 초점은 종이에 둔다. */
@@ -65,7 +78,7 @@
   <div class="ask glass" data-testid="default-pill">
     <span class="dot" aria-hidden="true"></span>
     <span class="text">{T.question}</span>
-    <button type="button" class="yes" data-testid="default-yes" disabled={session.busy} onmousedown={keepFocus} onclick={() => void yes()}>{T.yes}</button>
+    <button type="button" class="yes" data-testid="default-yes" aria-disabled={session.busy} onmousedown={keepFocus} onclick={() => void yes()}>{T.yes}</button>
     <button type="button" class="close" aria-label={T.dismiss} onmousedown={keepFocus} onclick={close}>
       <svg viewBox="0 0 10 10" width="8" height="8" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
     </button>
@@ -91,7 +104,7 @@
     cursor: pointer;
   }
   .yes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .yes:disabled { opacity: 0.5; cursor: default; }
+  .yes[aria-disabled='true'] { opacity: 0.5; cursor: default; }
   .close {
     all: unset;
     box-sizing: border-box;

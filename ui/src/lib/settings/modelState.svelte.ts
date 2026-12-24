@@ -2,6 +2,7 @@
 // 받는 중에는 상태를 잠깐마다 다시 읽는다. 앱에는 하나(`voiceModel`)뿐이라 한쪽에서 받기 시작하면 다른 쪽에도 보인다.
 import { backend as appBackend, type AppBackend, type ModelStatus } from '../backend';
 import { modelErrorText } from './modelText';
+import { dataChanged } from './dataChanged.svelte';
 
 export type ModelBackend = Pick<AppBackend, 'modelStatus' | 'modelDownload' | 'modelCancel' | 'modelDelete'>;
 
@@ -28,7 +29,10 @@ export class ModelState {
 
   private show(s: ModelStatus): void {
     const landed = this.status !== null && !this.status.present && s.present;
+    // 받기가 끝났거나 멈췄다(받다 만 것도 자리를 차지한다).
+    const stopped = !!this.status?.downloading && !s.downloading;
     this.status = s;
+    if (landed || stopped) dataChanged();
     clearTimeout(this.timer);
     if (s.downloading && !this.gone) this.timer = setTimeout(() => void this.refresh(), this.pollMs);
     if (landed) this.onready?.();
@@ -67,6 +71,7 @@ export class ModelState {
     this.busy = true;
     try {
       this.show(await this.backend.modelDelete());
+      dataChanged();
       return true;
     } catch {
       return false;

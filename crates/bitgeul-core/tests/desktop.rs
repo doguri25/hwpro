@@ -54,6 +54,10 @@ fn data_open_opens_only_the_data_folder_and_tells_no_path() {
     for name in ["HOME", "LANG"] {
         assert!(calls[0].env_keep.iter().any(|k| k == name), "{name}");
     }
+    // 새로 뜨는 파일 관리자에서 한글이 쳐지려면 입력기 변수가 넘어가야 한다.
+    for name in ["GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS", "SSH_AUTH_SOCK", "KDE_FULL_SESSION"] {
+        assert!(calls[0].env_keep.iter().any(|k| k == name), "{name}");
+    }
     assert!(calls[0].env_keep.iter().all(|k| !k.starts_with("LD_")), "웹킷·번들의 LD 변수는 넘기지 않는다");
 }
 

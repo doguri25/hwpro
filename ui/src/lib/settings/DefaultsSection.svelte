@@ -1,6 +1,6 @@
 <script lang="ts">
   // `/설정`의 "기본 앱" 구역: hwp·hwpx를 빛글로 여는지와 켜고 빼기.
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { defaultsSession, type DefaultsSession } from '../defaults/defaultsSession.svelte';
   import { DEFAULTS_TEXT as T } from '../defaults/defaultsText';
 
@@ -8,33 +8,55 @@
   let { session = defaultsSession }: { session?: DefaultsSession } = $props();
 
   let note = $state('');
+  let root = $state<HTMLElement>();
   const st = $derived(session.status);
 
   onMount(() => void session.load());
 
-  async function set(): Promise<void> {
+  /** 시스템에서 바꾸고 돌아왔을 수 있다. 달라졌으면 낡은 안내도 거둔다. */
+  async function reload(): Promise<void> {
+    if (session.busy) return;
+    const seen = () => `${session.status?.supported} ${session.status?.isDefault} ${session.status?.canUndo}`;
+    const before = seen();
+    await session.load();
+    if (seen() !== before) note = '';
+  }
+
+  /** 누른 단추가 사라져도 초점은 구역에 남긴다(Esc로 설정을 닫을 수 있게). */
+  async function press(change: () => Promise<void>): Promise<void> {
+    if (session.busy) return;
+    const had = !!root?.contains(document.activeElement);
     note = '';
+    await change();
+    await tick();
+    if (had && (!document.activeElement || document.activeElement === document.body)) root?.focus({ preventScroll: true });
+  }
+
+  async function set(): Promise<void> {
     if (!(await session.set())) note = T.setFailed;
   }
 
   async function unset(): Promise<void> {
-    note = '';
     if (!(await session.unset())) note = T.unsetFailed;
     else if (session.status?.manual) note = T.manual;
   }
 </script>
 
-<div class="defaults" data-testid="defaults-section">
-  {#if st && !st.supported}
+<svelte:window onfocus={() => void reload()} />
+
+<div class="defaults" data-testid="defaults-section" bind:this={root} tabindex="-1">
+  {#if !st}
+    <p class="line sub" role="status">{session.failed ? T.loadFailed : T.loading}</p>
+  {:else if !st.supported}
     <p class="line sub">{T.unsupported}</p>
-  {:else if st}
-    <p class="line" data-testid="defaults-state">{st.isDefault ? T.isDefault : T.notDefault}</p>
+  {:else}
+    <p class="line" role="status" data-testid="defaults-state">{st.isDefault ? T.isDefault : T.notDefault}</p>
     <div class="row">
       {#if !st.isDefault}
-        <button class="ghost" data-testid="default-set" onclick={() => void set()} disabled={session.busy}>{T.set}</button>
+        <button class="ghost" data-testid="default-set" onclick={() => void press(set)} aria-disabled={session.busy}>{T.set}</button>
       {/if}
       {#if st.canUndo}
-        <button class="ghost" data-testid="default-unset" onclick={() => void unset()} disabled={session.busy}>{T.unset}</button>
+        <button class="ghost" data-testid="default-unset" onclick={() => void press(unset)} aria-disabled={session.busy}>{T.unset}</button>
       {/if}
     </div>
   {/if}
@@ -45,6 +67,8 @@
 
 <style>
   .defaults { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.5; }
+  .defaults:focus { outline: none; }
+  .defaults:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
   .line { margin: 0; }
   .sub { color: var(--sub); }
   .row { display: flex; align-items: center; gap: 8px; }
@@ -63,5 +87,5 @@
     cursor: pointer;
   }
   .ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .ghost:disabled { opacity: 0.5; cursor: not-allowed; }
+  .ghost[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 </style>

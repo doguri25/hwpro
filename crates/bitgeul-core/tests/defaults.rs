@@ -52,8 +52,8 @@ impl DefaultApps for FakeOs {
     fn is_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
         Ok(self.app(kind).as_deref() == Some("bitgeul"))
     }
-    fn prior(&self, kind: DocKind) -> Result<Value, ErrorCode> {
-        Ok(json!(self.app(kind)))
+    fn prior(&self, kind: DocKind) -> Result<Option<Value>, ErrorCode> {
+        Ok(Some(json!(self.app(kind))))
     }
     fn take(&self, kind: DocKind) -> Result<(), ErrorCode> {
         if *self.refuses.lock().unwrap() != Some(kind) {
@@ -119,8 +119,8 @@ fn when_to_ask() {
     for (what, os, want) in [
         ("다른 앱", FakeOs::with(office), told(true, false, false, true, false)),
         ("아무것도 없음", FakeOs::with(&[]), told(true, false, false, true, false)),
-        ("한 가지만 우리", FakeOs::with(half), told(true, false, false, true, false)),
-        ("이미 기본 앱", FakeOs::with(both), told(true, true, false, false, false)),
+        ("한 가지만 우리", FakeOs::with(half), told(true, false, true, true, false)),
+        ("이미 기본 앱", FakeOs::with(both), told(true, true, true, false, false)),
         ("삼을 수 없는 자리", FakeOs { unusable: true, ..FakeOs::with(office) }, told(false, false, false, false, false)),
     ] {
         let os = Arc::new(os);
@@ -180,6 +180,20 @@ fn undo_leaves_alone_what_the_person_changed_since() {
     assert_eq!(os.app(DocKind::Hwp).as_deref(), Some("viewer"));
 }
 
+/// 8번(2번): 밖에서 바꾼 뒤 다시 켰으면, 되돌릴 곳은 방금 전의 앱이다.
+#[test]
+fn taking_it_again_remembers_the_latest_app() {
+    for undo in ["defaults_unset", "wipe_run"] {
+        let os = Arc::new(FakeOs::with(&[(DocKind::Hwp, "office")]));
+        let t = env(&os);
+        call(&t, "defaults_set").unwrap();
+        os.now.lock().unwrap().insert("hwp", "viewer".into());
+        call(&t, "defaults_set").unwrap();
+        call(&t, undo).unwrap();
+        assert_eq!(os.app(DocKind::Hwp).as_deref(), Some("viewer"), "{undo}");
+    }
+}
+
 #[test]
 fn a_refused_change_is_an_error_and_can_still_be_undone() {
     let os = Arc::new(FakeOs::with(&[(DocKind::Hwp, "office")]));
@@ -196,7 +210,7 @@ fn without_a_former_app_the_person_is_told_to_do_it() {
     let os = Arc::new(FakeOs { cannot_clear: true, ..FakeOs::default() });
     let t = env(&os);
     call(&t, "defaults_set").unwrap();
-    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, true, false, false, true));
+    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, true, true, false, true));
 }
 
 #[test]
@@ -231,27 +245,27 @@ fn said(stdout: &str) -> RunOut {
 }
 
 #[test]
-fn xdg_mime_is_called_with_fixed_arguments() {
+fn xdg_mime_only_answers_with_fixed_arguments() {
     let t = xdg();
     t.runner.push("/usr/bin/xdg-mime", Ok(said("bitgeul.desktop\n")));
     t.runner.push("/usr/bin/xdg-mime", Ok(said("libreoffice-writer.desktop\n")));
-    t.runner.push("/usr/bin/xdg-mime", Ok(said("")));
     assert_eq!(t.apps.is_ours(DocKind::Hwpx), Ok(true));
     assert_eq!(t.apps.is_ours(DocKind::Hwp), Ok(false));
+    // 넣기는 프로그램을 부르지 않고 사용자 목록을 고친다(폴더도 만든다).
     assert_eq!(t.apps.take(DocKind::Hwp), Ok(()));
+    assert_eq!(std::fs::read(t.tmp.path().join("config/mimeapps.list")).unwrap(), b"[Default Applications]\napplication/x-hwp=bitgeul.desktop\n");
     let calls = t.runner.calls();
+    assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].args, ["query", "default", "application/hwp+zip"]);
     assert_eq!(calls[1].args, ["query", "default", "application/x-hwp"]);
-    assert_eq!(calls[2].args, ["default", "bitgeul.desktop", "application/x-hwp"]);
     for c in &calls {
         for name in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CURRENT_DESKTOP"] {
             assert!(c.env_keep.iter().any(|k| k == name), "{name}");
         }
     }
-    // 프로그램이 없거나 실패하면 오류다.
-    assert!(t.apps.is_ours(DocKind::Hwp).is_err());
+    // 프로그램이 실패하면 오류다.
     t.runner.push("/usr/bin/xdg-mime", Ok(RunOut { code: Some(2), ..RunOut::default() }));
-    assert_eq!(t.apps.take(DocKind::Hwp), Err(ErrorCode::WriteFailed));
+    assert!(t.apps.is_ours(DocKind::Hwp).is_err());
 }
 
 const OTHERS: &[u8] = b"# \xea\xb0\x80 \xec\xa3\xbc\xec\x84\x9d\n\n[Added Associations]\ntext/plain=gedit.desktop;\n\n[Default Applications]\ntext/plain=gedit.desktop\napplication/pdf = evince.desktop;\r\n";
@@ -262,14 +276,14 @@ fn list(t: &Xdg) -> PathBuf {
     p
 }
 
-/// `xdg-mime default`가 하는 것과 같은 고침을 손으로 한 뒤 되돌리면 처음 바이트 그대로다.
+/// 넣은 뒤 되돌리면 처음 바이트 그대로다.
 #[test]
 fn giving_back_restores_the_bytes() {
     let ours = "application/x-hwp=bitgeul.desktop\n";
     // (무엇, 바꾸기 전의 파일, 바꾼 뒤의 파일)
     type Case = (&'static str, Option<Vec<u8>>, Vec<u8>);
-    let cases: [Case; 4] = [
-        ("파일이 없었다", None, format!("\n[Default Applications]\n{ours}").into_bytes()),
+    let cases: [Case; 6] = [
+        ("파일이 없었다", None, format!("[Default Applications]\n{ours}").into_bytes()),
         (
             "구역이 없었다",
             Some(b"# a\n[Added Associations]\nx/y=z.desktop;\n".to_vec()),
@@ -277,9 +291,19 @@ fn giving_back_restores_the_bytes() {
         ),
         ("그 형식 줄이 없었다", Some(OTHERS.to_vec()), [OTHERS, ours.as_bytes()].concat()),
         (
+            "구역 끝의 빈 줄과 다음 구역",
+            Some(b"[Default Applications]\na/b=c.desktop\n\n[Added Associations]\n".to_vec()),
+            format!("[Default Applications]\na/b=c.desktop\n{ours}\n[Added Associations]\n").into_bytes(),
+        ),
+        (
+            "줄 바꿈 없이 끝났다",
+            Some(b"[Default Applications]\na/b=c.desktop".to_vec()),
+            format!("[Default Applications]\na/b=c.desktop\n{ours}").into_bytes(),
+        ),
+        (
             "다른 앱 줄이 있었다",
-            Some([b"[Default Applications]\napplication/x-hwp=office.desktop;viewer.desktop;\n".as_slice(), b"a/b=c.desktop\n"].concat()),
-            format!("[Default Applications]\n{ours}a/b=c.desktop\n").into_bytes(),
+            Some(b"[Default Applications]\napplication/x-hwp = office.desktop;viewer.desktop;\r\na/b=c.desktop\n".to_vec()),
+            b"[Default Applications]\napplication/x-hwp=bitgeul.desktop;office.desktop;viewer.desktop\r\na/b=c.desktop\n".to_vec(),
         ),
     ];
     for (what, before, after) in cases {
@@ -288,8 +312,10 @@ fn giving_back_restores_the_bytes() {
         if let Some(b) = &before {
             std::fs::write(&p, b).unwrap();
         }
-        let prior = t.apps.prior(DocKind::Hwp).unwrap();
-        std::fs::write(&p, &after).unwrap();
+        let prior = t.apps.prior(DocKind::Hwp).unwrap().unwrap();
+        t.apps.take(DocKind::Hwp).unwrap();
+        assert_eq!(String::from_utf8_lossy(&std::fs::read(&p).unwrap()), String::from_utf8_lossy(&after), "{what}");
+        assert_eq!(t.apps.prior(DocKind::Hwp), Ok(None), "{what}");
         assert_eq!(t.apps.give_back(DocKind::Hwp, &prior), Ok(true), "{what}");
         assert_eq!(std::fs::read(&p).ok(), before, "{what}");
     }
@@ -301,7 +327,7 @@ fn giving_back_leaves_a_later_choice() {
     let p = list(&t);
     let now = b"[Default Applications]\napplication/x-hwp=viewer.desktop;bitgeul.desktop;\n";
     std::fs::write(&p, now).unwrap();
-    assert_eq!(t.apps.give_back(DocKind::Hwp, &json!({ "value": "office.desktop", "section": true, "file": true })), Ok(true));
+    assert_eq!(t.apps.give_back(DocKind::Hwp, &json!({ "line": "application/x-hwp=office.desktop", "section": true, "file": true, "newline": true })), Ok(true));
     assert_eq!(std::fs::read(&p).unwrap(), now);
 }
 
@@ -348,10 +374,10 @@ fn forgetting_follows_a_link_and_touches_nothing_without_our_entries() {
     assert_eq!(std::fs::metadata(&real).unwrap().modified().unwrap(), before);
 }
 
-/// 진짜 `xdg-mime`: 설정 자리를 임시 폴더로 바꾼 자식 프로세스에서 넣고 묻고 뺀다. `xdg-mime`이 없으면 건너뛴다.
+/// 진짜 `xdg-mime`을 쓰는 시험: 설정 자리를 임시 폴더로 바꾼 자식 프로세스에서 `body`를 돌린다. `xdg-mime`이 없으면 건너뛴다.
+/// `data/applications`에는 bitgeul·office·roller 항목이 있고, 시스템 자리(`share`)는 시험이 채운다.
 #[cfg(target_os = "linux")]
-#[test]
-fn real_xdg_mime_in_a_temporary_home() {
+fn in_temp_home(name: &str, body: impl FnOnce(&Path)) {
     if !Path::new("/usr/bin/xdg-mime").exists() {
         eprintln!("xdg-mime이 없어 건너뜀");
         return;
@@ -361,7 +387,7 @@ fn real_xdg_mime_in_a_temporary_home() {
         let tmp = tempfile::tempdir().unwrap();
         let h = tmp.path();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["real_xdg_mime_in_a_temporary_home", "--exact", "--nocapture"])
+            .args([name, "--exact", "--nocapture"])
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env(CHILD, h)
@@ -372,29 +398,141 @@ fn real_xdg_mime_in_a_temporary_home() {
             .env("XDG_DATA_DIRS", h.join("share"))
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
         return;
     };
     let apps_dir = home.join("data/applications");
     std::fs::create_dir_all(&apps_dir).unwrap();
-    for name in ["bitgeul", "office"] {
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    for name in ["bitgeul", "office", "roller"] {
         std::fs::write(apps_dir.join(format!("{name}.desktop")), format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true %F\n")).unwrap();
     }
-    let p = home.join("config/mimeapps.list");
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    let before = b"# mine\n[Default Applications]\napplication/x-hwp=office.desktop\ntext/plain=office.desktop\n\n[Added Associations]\ntext/plain=office.desktop;\n";
-    std::fs::write(&p, before).unwrap();
+    body(&home);
+}
+
+#[cfg(target_os = "linux")]
+fn real(home: &Path) -> Env {
     let apps = XdgDefaults::new(Arc::new(SystemRunner), home.join("config"), home.join("data"), true);
-    let priors: Vec<Value> = DocKind::ALL.iter().map(|&k| apps.prior(k).unwrap()).collect();
-    for k in DocKind::ALL {
-        assert_eq!(apps.is_ours(k), Ok(false), "{k:?}");
-        apps.take(k).unwrap();
-        assert_eq!(apps.is_ours(k), Ok(true), "{k:?}");
-    }
-    for (k, prior) in DocKind::ALL.iter().zip(&priors) {
-        assert_eq!(apps.give_back(*k, prior), Ok(true));
-        assert_eq!(apps.is_ours(*k), Ok(false), "{k:?}");
-    }
-    assert_eq!(String::from_utf8_lossy(&std::fs::read(&p).unwrap()), String::from_utf8_lossy(before));
+    env_with(Some(Arc::new(apps)), |_| {})
+}
+
+#[cfg(target_os = "linux")]
+fn opens(mime: &str) -> String {
+    let out = std::process::Command::new("/usr/bin/xdg-mime").args(["query", "default", mime]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn list_text(home: &Path) -> Option<String> {
+    std::fs::read_to_string(home.join("config/mimeapps.list")).ok()
+}
+
+/// 7번: deb를 깔기만 한 우분투. 목록에 정한 것이 없고 `mimeinfo.cache`에서 우리가 이름순으로 앞선다.
+#[cfg(target_os = "linux")]
+#[test]
+fn ours_only_by_fallback_is_asked_and_can_be_handed_over() {
+    in_temp_home("ours_only_by_fallback_is_asked_and_can_be_handed_over", |home| {
+        let cache = home.join("data/applications/mimeinfo.cache");
+        std::fs::write(&cache, "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;office.desktop;\napplication/hwp+zip=bitgeul.desktop;\n").unwrap();
+        assert_eq!(opens("application/x-hwp"), "bitgeul.desktop");
+        let t = real(home);
+        assert_eq!(call(&t, "defaults_status").unwrap(), told(true, false, true, true, false));
+
+        assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, false));
+        let text = list_text(home).unwrap();
+        assert!(text.contains("application/x-hwp=bitgeul.desktop\n") && text.contains("application/hwp+zip=bitgeul.desktop\n"), "{text}");
+
+        // 빼기: hwp는 등록된 다음 앱을 적고, hwpx는 적을 앱이 없어 그렇게 알린다.
+        assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, true, false, true));
+        assert_eq!(opens("application/x-hwp"), "office.desktop");
+        assert_eq!(opens("application/hwp+zip"), "bitgeul.desktop");
+        let text = list_text(home).unwrap();
+        assert!(!text.contains("hwp+zip"), "{text}");
+
+        // 모두 제거는 우리 줄만 빼고 남의 줄을 새로 적지 않는다.
+        std::fs::remove_file(home.join("config/mimeapps.list")).unwrap();
+        call(&t, "defaults_set").unwrap();
+        assert_eq!(call(&t, "wipe_run").unwrap()["leftover"], 0);
+        assert_eq!(list_text(home), None);
+    });
+}
+
+/// 1번: 정한 줄 없이 `[Added Associations]`에 다른 앱이 있으면 파일 관리자(GIO)는 그 앱으로 연다.
+#[cfg(target_os = "linux")]
+#[test]
+fn another_apps_association_is_not_taken_for_our_default() {
+    in_temp_home("another_apps_association_is_not_taken_for_our_default", |home| {
+        let cache = home.join("data/applications/mimeinfo.cache");
+        std::fs::write(&cache, "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;\napplication/hwp+zip=bitgeul.desktop;\n").unwrap();
+        let p = home.join("config/mimeapps.list");
+        std::fs::write(&p, "[Added Associations]\napplication/hwp+zip=roller.desktop;\n").unwrap();
+        let t = real(home);
+        assert_eq!(call(&t, "defaults_status").unwrap()["isDefault"], false);
+        assert_eq!(call(&t, "defaults_set").unwrap()["isDefault"], true);
+        let text = list_text(home).unwrap();
+        assert!(text.contains("[Default Applications]") && text.contains("application/hwp+zip=bitgeul.desktop\n"), "{text}");
+        // 빼면 그 사람이 쓰던 앱을 적는다.
+        call(&t, "defaults_unset").unwrap();
+        assert_eq!(opens("application/hwp+zip"), "roller.desktop");
+    });
+}
+
+/// 3번: 전의 값을 우리 뒤에 남긴다. 앱을 그냥 지워도 파일 관리자는 전의 앱으로 연다.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_former_app_stays_behind_us_in_the_line() {
+    in_temp_home("the_former_app_stays_behind_us_in_the_line", |home| {
+        let p = home.join("config/mimeapps.list");
+        let before = "# mine\n[Default Applications]\napplication/x-hwp=office.desktop;\ntext/plain=office.desktop\n";
+        std::fs::write(&p, before).unwrap();
+        let t = real(home);
+        call(&t, "defaults_set").unwrap();
+        let text = list_text(home).unwrap();
+        assert!(text.contains("\napplication/x-hwp=bitgeul.desktop;office.desktop\n"), "{text}");
+        call(&t, "defaults_unset").unwrap();
+        assert_eq!(list_text(home).unwrap(), before);
+    });
+}
+
+/// 4번: 링크인 목록은 링크로 남는다. 가리키는 파일이 없는 링크는 건드리지 않고 실패한다.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linked_list_stays_a_link() {
+    in_temp_home("a_linked_list_stays_a_link", |home| {
+        let p = home.join("config/mimeapps.list");
+        let real_file = home.join("dotfiles");
+        let before = "[Default Applications]\ntext/plain=office.desktop\n";
+        std::fs::write(&real_file, before).unwrap();
+        std::os::unix::fs::symlink(&real_file, &p).unwrap();
+        let t = real(home);
+        let link = || std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink();
+        call(&t, "defaults_set").unwrap();
+        assert!(link());
+        assert!(std::fs::read_to_string(&real_file).unwrap().contains("x-hwp=bitgeul.desktop"));
+        call(&t, "defaults_unset").unwrap();
+        assert!(link());
+        assert_eq!(std::fs::read_to_string(&real_file).unwrap(), before);
+
+        std::fs::remove_file(&real_file).unwrap();
+        assert_eq!(call(&t, "defaults_set"), Err(ErrorCode::WriteFailed));
+        assert!(link() && !real_file.exists());
+    });
+}
+
+/// 진짜 `xdg-mime`으로 넣고 묻고 뺀다.
+#[cfg(target_os = "linux")]
+#[test]
+fn real_xdg_mime_in_a_temporary_home() {
+    in_temp_home("real_xdg_mime_in_a_temporary_home", |home| {
+        let p = home.join("config/mimeapps.list");
+        let before = "# mine\n[Default Applications]\napplication/x-hwp=office.desktop\ntext/plain=office.desktop\n\n[Added Associations]\ntext/plain=office.desktop;\n";
+        std::fs::write(&p, before).unwrap();
+        let t = real(home);
+        assert_eq!(call(&t, "defaults_set").unwrap()["isDefault"], true);
+        assert_eq!(opens("application/x-hwp"), "bitgeul.desktop");
+        assert_eq!(opens("application/hwp+zip"), "bitgeul.desktop");
+        call(&t, "defaults_unset").unwrap();
+        assert_eq!(list_text(home).unwrap(), before);
+    });
 }
