@@ -172,10 +172,24 @@ mod tests {
     /// 보이는 곳과 가는 곳이 다른 호스트. `%XX`로 적어도 같다.
     #[test]
     fn lookalike_hosts_stay_closed() {
+        // 닮은 글자는 모두 \u로 적는다. 편집기나 도구가 풀어 쓴 한글을 합치거나 글자를 바꾸면 시험이 다른 것을 본다.
         for host in [
-            "www.example.go.kr⁄login.example.com", "www.example.go.kr∕login.example.com", "www.example.go.kr╱login.example.com",
-            "www.example.go.krノlogin.example.com", "www.example.go.kr／login.example.com", "exаmple.com", "example。com", "ｅxample.com", "eхample.한국",
-            "예ㅣ시.한국", "가.한국", "a.com:80@example.com", "例え.jp", "é.com",
+            "www.example.go.kr\u{2044}login.example.com",
+            "www.example.go.kr\u{2215}login.example.com",
+            "www.example.go.kr\u{2571}login.example.com",
+            "www.example.go.kr\u{30ce}login.example.com",
+            "www.example.go.kr\u{ff0f}login.example.com",
+            // 키릴 а와 х, 전각 ｅ, 고리 마침표.
+            "ex\u{430}mple.com",
+            "e\u{445}ample.한국",
+            "\u{ff45}xample.com",
+            "example\u{3002}com",
+            // 낱자 ㅣ, 풀어 쓴 "가".
+            "예\u{3163}시.한국",
+            "\u{1100}\u{1161}.한국",
+            "a.com:80@example.com",
+            "\u{4f8b}\u{3048}.jp",
+            "\u{e9}.com",
         ] {
             let raw = format!("https://{host}/");
             let written: String = host.chars().map(|c| if c.is_ascii() { c.to_string() } else { escaped(&c.to_string()) }).collect();
