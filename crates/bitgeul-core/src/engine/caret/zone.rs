@@ -56,7 +56,7 @@ impl Trees {
             Some(at) => at,
             None => {
                 self.kept.truncate(TREES_KEPT - 1);
-                redraw::settle(core);
+                crate::redraw::settle(core);
                 self.kept.push_front((page, core.build_page_render_tree(page).ok()));
                 self.built += 1;
                 0
