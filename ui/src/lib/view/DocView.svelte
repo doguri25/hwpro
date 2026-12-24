@@ -1353,7 +1353,8 @@
 
   /**
    * 문서 차례로 `n`번째 쪽(1부터)의 머리를 보이고 커서를 거기에 둔다(`/쪽 12`). 갔으면 null, 없는 쪽이면 전체 쪽 수.
-   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주·미주·글상자 안이면 커서는 두고 보기만 옮긴다.
+   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주·미주·글상자 안이거나 그 쪽의 머리가 본문이 아니면(미주만 있는 쪽)
+   * 커서는 두고 보기만 옮긴다.
    */
   export async function goToPage(n: number): Promise<number | null> {
     const page = pages[n - 1];
@@ -1367,7 +1368,7 @@
     scroller.scrollTop = Math.max(0, slot.top - TOP_PAD);
     scrollTop = scroller.scrollTop;
     dropPicks();
-    if (editor && !inZone()) editor.dispatch({ kind: 'place', page: page.index, x: 0, y: (page.headerBottom ?? page.height * 0.1) + 4, extend: false });
+    if (editor && !inZone()) editor.dispatch({ kind: 'place', page: page.index, x: 0, y: (page.headerBottom ?? page.height * 0.1) + 4, extend: false, body: true });
     emit();
     return null;
   }
@@ -1618,7 +1619,8 @@
           onlocked={() => say(LOCKED_ANNOUNCE)}
         />
       {/if}
-      {#if fmt && onformat && !pictures?.selected}
+      <!-- 미주는 글만 고친다: 하나도 듣지 않는 도구를 띄우지 않는다. -->
+      {#if fmt && onformat && !pictures?.selected && editor.zoneKind !== 'endnote'}
         <CharTool
           bind:this={charTool}
           state={fmt.state}

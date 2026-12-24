@@ -33,9 +33,9 @@ const body = (para: number, offset: number) => ({ section: 0, para, offset, cell
 const FOOT = FAKE_MODEL.pageHeight - FAKE_MODEL.originY;
 
 /** 본문 두 문단. 문단 1의 글자 2에 두 문단짜리 미주. */
-async function setup(more: Partial<FakeNote> = {}) {
+async function setup(more: Partial<FakeNote> = {}, paras = ['가나다', '라마바']) {
   const fake = new FakeBackend({ clock: () => 0 });
-  const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
+  const id = fake.addEditable('a.hwp', paras).docId;
   fake.setNotes(id, [{ mark: { para: 1, offset: 2 }, paras: ['  둘째', '이어서'], end: true, ...more }]);
   const sum = await fake.docStatus(id);
   const tab: DocTab = {
@@ -46,7 +46,7 @@ async function setup(more: Partial<FakeNote> = {}) {
   const fmt = new FormatSession(fake, id, { delayMs: 0 });
   const view = mount(DocView, {
     target: document.body,
-    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), fmt },
+    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), fmt, onformat: () => {} },
   });
   flushSync();
   cleanup.push(() => void unmount(view));
@@ -78,7 +78,7 @@ async function setup(more: Partial<FakeNote> = {}) {
   };
   const band = () => [...document.querySelectorAll<HTMLElement>('[data-testid="note-band"]')];
   const said = () => document.querySelector('.note-say')?.textContent;
-  return { fake, id, view, editor, scroller, press, key, typed, band, said, notes, text: () => fake.marginTextOf(id, 'note0') };
+  return { fake, id, view, fmt, editor, scroller, settle, press, key, typed, band, said, notes, text: () => fake.marginTextOf(id, 'note0') };
 }
 /** 미주 첫 줄의 셋째 글자("둘") 앞. */
 const NOTE = [FAKE_MODEL.originX + 21, FOOT - 2 * FAKE_MODEL.lineHeight + 5] as const;
@@ -126,4 +126,42 @@ test('고칠 수 없는 미주를 누르면 커서는 그대로고 까닭을 한
   await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
   await h.press(...NOTE);
   expect([h.editor.caret?.pos, h.band(), h.notes]).toEqual([body(0, 1), [], [ENDNOTE_TEXT.shut.place]]);
+});
+
+test.each([undefined, 'place', 'layout', 'object', 'locked'] as const)('미주로 시작하는 쪽으로 가도 커서는 본문에 남고, 다시 본문 쪽으로 가면 거기에 친다(%s)', async (shut) => {
+  const h = await setup({ shut, locked: shut !== undefined }, Array.from({ length: 2 * FAKE_MODEL.parasPerPage }, (_, i) => `글${i}`));
+  // 둘째 쪽은 첫 단 맨 위부터 미주다.
+  const real = h.fake.docHit.bind(h.fake);
+  const at = await h.fake.docCaret(h.id, { section: 0, para: 1, offset: 2, cell: [{ control: 100, cell: 0, para: 0 }] });
+  h.fake.docHit = (id, page, x, y) => (page === 1 ? real(id, at!.page, at!.x + 1, at!.y + 5) : real(id, page, x, y));
+  await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 25);
+  expect(h.editor.caret?.pos).toEqual(body(1, 1));
+  expect(await h.view.goToPage(2)).toBeNull();
+  await h.key('Shift');
+  expect([h.editor.caret?.pos, h.editor.zoneKind, h.band(), h.notes]).toEqual([body(1, 1), null, [], []]);
+  expect(h.scroller.scrollTop).toBeGreaterThan(500);
+  expect(await h.view.goToPage(1)).toBeNull();
+  await h.typed('앞');
+  expect([h.fake.textOf(h.id)[0], h.text()]).toEqual(['앞글0', ['  둘째', '이어서']]);
+});
+
+test('미주에서 글을 골라도 하나도 듣지 않는 글자 도구는 뜨지 않는다. 본문과 각주에서는 뜬다', async () => {
+  const tool = () => document.querySelector('[role="toolbar"][aria-label="글자 도구"]');
+  const all = { ctrlKey: true, code: 'KeyA' };
+  for (const [end, shown] of [[true, false], [false, true]]) {
+    const h = await setup({ end });
+    const select = async () => {
+      await h.key('a', all);
+      h.fmt.refresh({ start: h.editor.selection!.anchor, end: h.editor.selection!.focus }, 0);
+      await h.settle(400);
+      expect(h.fmt.state?.locked).toBe(false);
+    };
+    await select();
+    expect([end, !!tool()]).toEqual([end, true]);
+    await h.press(...NOTE);
+    await select();
+    expect([end, h.editor.selectionText, !!tool()]).toEqual([end, '둘째\n이어서', shown]);
+    cleanup.forEach((f) => f());
+    cleanup = [];
+  }
 });

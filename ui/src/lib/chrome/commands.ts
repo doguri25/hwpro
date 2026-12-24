@@ -228,15 +228,18 @@ export function memoItem(): CommandItem {
   return { id: 'memo', name: MEMO_TEXT.commandName, hint: MEMO_TEXT.commandHint };
 }
 
-/** 서식 복사·붙이기 줄과 복사한 글을 서식까지 붙이는 줄. 고칠 수 없는 문서에서는 꺼진다. */
-export function painterItems(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem[] {
+/**
+ * 서식 복사·붙이기 줄과 복사한 글을 서식까지 붙이는 줄. 고칠 수 없는 문서에서는 꺼진다. `textOnly`(미주)면 모양만 입히는 붙이기를 끈다
+ * (서식까지 붙이기는 글이 들어간다).
+ */
+export function painterItems(opts: { mac?: boolean; disabled?: boolean; textOnly?: boolean } = {}): CommandItem[] {
   const keys = opts.mac ? 'Option+C' : 'Alt+C';
   const rows: CommandItem[] = [
     { id: 'painterCopy', name: '서식 복사', hint: '커서 자리의 글자·문단 모양 기억', keys },
     { id: 'painterPaste', name: '서식 붙이기', hint: '기억한 모양을 고른 곳에', keys },
     { id: 'pasteRich', name: '서식까지 붙이기', alias: '서식까지붙이기', hint: '복사한 글을 모양까지', keys: opts.mac ? 'Cmd+Option+V' : 'Ctrl+Alt+V' },
   ];
-  return opts.disabled ? rows.map((r) => ({ ...r, disabled: true })) : rows;
+  return rows.map((r) => (opts.disabled || (opts.textOnly && r.id === 'painterPaste') ? { ...r, disabled: true } : r));
 }
 
 export function historyCommandItems(): CommandItem[] {

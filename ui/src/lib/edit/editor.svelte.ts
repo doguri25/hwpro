@@ -91,6 +91,23 @@ const sameMargin = (a: TextPos, b: TextPos): boolean => a.section === b.section 
 /** 어디에 달린 글(각주·미주·글상자) 안의 커서인가. */
 const attached = (c: Caret | null): c is Caret => c?.zone === 'footnote' || c?.zone === 'endnote' || c?.zone === 'textBox';
 
+/** 글 차례로 `a`가 `b`보다 앞이면 음수, 뒤면 양수. 한쪽이 다른 쪽을 품거나 같은 글 목록이면 0. */
+function pathOrder(a: TextPos, b: TextPos): number {
+  const flat = (p: TextPos) => [p.section, p.para, ...p.cell.flatMap((s) => [s.control, s.cell, s.para])];
+  const [x, y] = [flat(a), flat(b)];
+  const i = x.findIndex((v, k) => v !== y[k]);
+  return i < 0 || i >= y.length ? 0 : x[i] - y[i];
+}
+
+/** 각주·미주의 커서 `c`에서 끌어 간 `hit`이 글 차례로 앞이면 음수, 뒤면 양수. 글로 알 수 없으면 0. */
+function noteSide(hit: Caret | null, c: Caret): number {
+  if (!hit || c.zone === 'textBox') return 0;
+  // 들어갈 수 없는 미주의 자리는 그 번호가 달린 곳이다.
+  if (hit.zone === c.zone || (hit.shut && c.zone === 'endnote')) return pathOrder(hit.pos, c.pos);
+  // 미주는 본문이 다 끝난 뒤에 온다.
+  return !hit.zone && c.zone === 'endnote' ? -1 : 0;
+}
+
 /** 각주·미주 안의 자리에서 그 번호가 달린 문단(본문이나 칸)의 처음. 각주 걸음은 맨 끝에 있다. */
 const noteHost = (p: TextPos): TextPos => ({ ...p, offset: 0, cell: p.cell.slice(0, -1) });
 
@@ -1294,18 +1311,24 @@ export class EditorSession {
 
   /**
    * 각주나 미주, 글상자에서 끌기: 그 안에 머문다. 밖으로 끌면 그쪽 끝까지 고른다. 본문에서 시작해 그 위로 끌었으면 고른 것을 그대로 둔다
-   * (`hit`은 끈 자리의 글).
+   * (`hit`은 끈 자리의 글). 미주와 각주는 단마다 이어지므로 다른 미주(각주)를 가리키면 높이가 아니라 글 차례로 앞뒤를 정한다.
    */
   private async extendAttached(i: Extract<Intent, { kind: 'place' | 'extendTo' }>, hit: Caret | null): Promise<void> {
     const c = this.caret;
     if (!attached(c)) return;
     let to = hit && sameList(hit.pos, c.pos) ? hit : null;
     if (!to) {
-      const r = c.rect;
-      if (!r) return;
-      const y = (i.page - r.page) * 1e6 + i.y;
-      if (y >= r.y && y <= r.y + r.height) return;
-      const m = await this.backend.docMove(this.docId, c.pos, y < r.y ? 'docStart' : 'docEnd', null);
+      let side = noteSide(hit, c);
+      if (side === 0) {
+        // 쪽과 높이로 정한다. 커서는 고를 때마다 옮겨 다니므로 끌기 시작한 자리와 견준다.
+        const from = this.selection?.anchor;
+        const r = from ? await this.backend.docCaret(this.docId, from) : c.rect;
+        if (this.disposed || !r) return;
+        const y = (i.page - r.page) * 1e6 + i.y;
+        if (y >= r.y && y <= r.y + r.height) return;
+        side = y - r.y;
+      }
+      const m = await this.backend.docMove(this.docId, c.pos, side < 0 ? 'docStart' : 'docEnd', null);
       if (this.disposed) return;
       to = this.caretFrom(m.pos, m.rect, m.zone);
     }
@@ -1599,6 +1622,7 @@ export class EditorSession {
         const hit = await this.backend.docHit(this.docId, i.page, i.x, i.y);
         if (this.disposed) return;
         if (extend && (hit?.zone || hit?.shut || attached(this.caret))) return this.extendAttached(i, hit);
+        if (i.kind === 'place' && i.body && (hit?.zone || hit?.shut)) return;
         if (hit?.shut) {
           // 고칠 수 없는 미주다. 서 있던 문단을 다시 누른 것이면 되풀이하지 않는다.
           const had = this.caret?.pos;

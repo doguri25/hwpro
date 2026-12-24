@@ -72,6 +72,54 @@ test('밖으로 끌면 그쪽 끝까지만 고르고, 본문에서 시작해 미
   expect([s.selectionText, s.zoneKind]).toEqual(['가나다\n라마', null]);
 });
 
+/** 문단 0과 1, 2에 미주 하나씩. 오른쪽 단(x 400부터)은 위에서부터 셋째 미주, 왼쪽 단 위(y 300까지)는 본문이다. */
+async function columns() {
+  const h = await setup();
+  h.fake.setNotes(h.id, [0, 1, 1].map((para, i) => ({ mark: { para, offset: i }, paras: [`  미주 ${i}`, '가운데', '이어서'], end: true })));
+  const real = h.fake.docHit.bind(h.fake);
+  const last = FAKE_MODEL.pageHeight - FAKE_MODEL.originY - 3 * FAKE_MODEL.lineHeight + 5;
+  h.fake.docHit = (id, page, x, y) => real(id, page, x > 400 ? x - 400 : x, x > 400 ? last : y);
+  const y = (note: number, line: number) => last - (6 - 3 * note - line) * FAKE_MODEL.lineHeight;
+  const drag = (x: number, at: number) => h.send({ kind: 'extendTo', page: 0, x, y: at });
+  return { ...h, y, drag };
+}
+
+test('두 단에서 옆 단의 다음 미주로 끌면 끝까지, 앞 미주로 끌면 처음까지 고른다. 되풀이해 물어도 같다', async () => {
+  const { s, send, y, drag } = await columns();
+  await send({ kind: 'place', page: 0, x: X(3), y: y(1, 0), extend: false });
+  expect(s.caret?.pos.cell[0].control).toBe(101);
+  for (const at of [90, 90, y(1, 1), y(0, 0), 900]) {
+    await drag(400 + X(3), at);
+    expect([at, s.selectionText]).toEqual([at, '주 1\n가운데\n이어서']);
+  }
+  for (const at of [y(0, 1), y(0, 0), y(0, 0), 80, 80]) {
+    await drag(X(1), at);
+    expect([at, s.selectionText]).toEqual([at, '미']);
+  }
+});
+
+test('글이 없는 곳으로 끌면 누르기 시작한 줄보다 위인지 아래인지로 정하고, 되풀이해도 뒤집히지 않는다', async () => {
+  const { fake, s, send, y, drag } = await columns();
+  await send({ kind: 'place', page: 0, x: X(3), y: y(1, 0), extend: false });
+  fake.docHit = async () => null;
+  for (const at of [y(1, 1), y(1, 1), y(1, 1) - 1]) {
+    await drag(X(1), at);
+    expect(s.selectionText).toBe('주 1\n가운데\n이어서');
+  }
+  await drag(X(1), y(0, 1));
+  expect(s.selectionText).toBe('미');
+});
+
+test('본문에만 놓는 누르기는 미주에 들어가지도 까닭을 말하지도 않는다', async () => {
+  for (const shut of [undefined, 'place', 'layout', 'object', 'locked'] as const) {
+    const { s, send, said } = await setup({ shut, locked: shut !== undefined });
+    await send({ kind: 'place', page: 0, x: X(4), y: Y[0], extend: false, body: true });
+    expect([shut, s.caret?.pos, s.zoneKind, said]).toEqual([shut, body(0, 3), null, []]);
+    await send({ kind: 'place', page: 0, x: X(1), y: 85, extend: false, body: true });
+    expect(s.caret?.pos).toEqual(body(0, 1));
+  }
+});
+
 describe('고칠 수 없는 미주', () => {
   test.each<EndnoteShut>(['place', 'layout'])('%s: 들어가지 않고 까닭을 한 줄로 말한다', async (shut) => {
     const { s, press, said, edits } = await setup({ shut });

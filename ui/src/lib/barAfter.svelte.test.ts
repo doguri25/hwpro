@@ -732,3 +732,20 @@ test('/그림: 고르는 창이 떠 있는 동안 막대에 친 글은 지우지
   expect(bar().value).toBe('다른 말');
   expect(document.activeElement).toBe(bar());
 });
+
+test('미주 안에서 명령 목록을 펴면 모양을 바꾸는 줄은 꺼져 있고, 각주에서는 켜져 있다', async () => {
+  const { FAKE_MODEL } = await import('./backend.fake');
+  const bottom = FAKE_MODEL.pageHeight - FAKE_MODEL.originY - FAKE_MODEL.lineHeight + 5;
+  for (const end of [true, false]) {
+    const { docId } = h.fake.addEditable(`${end}.hwp`, ['가나다']);
+    h.fake.setNotes(docId, [{ mark: { para: 0, offset: 1 }, paras: ['  주석'], end }]);
+    h.fake.emitDocsAdded([await h.fake.docStatus(docId)]);
+    await settle();
+    await press(FAKE_MODEL.originX + 45, bottom);
+    await command('/', false);
+    const off = [...document.querySelectorAll<HTMLElement>('[role="option"][aria-disabled="true"]')].map((o) => o.textContent!.trim());
+    const shut = (name: string) => off.some((t) => t.startsWith(`/${name}`));
+    expect([end, ...['굵게', '크기', '색', '가운데', '스타일', '서식 붙이기'].map(shut)]).toEqual([end, end, end, end, end, true, end]);
+    expect([end, ...['서식 복사', '서식까지 붙이기', '기호'].map(shut)]).toEqual([end, false, false, false]);
+  }
+});
