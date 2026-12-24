@@ -9,7 +9,7 @@
 
   let { session, back = false, onclose }: {
     session: CheckSession;
-    /** 제안 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    /** 다른 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
     back?: boolean;
     onclose: () => void;
   } = $props();
@@ -41,12 +41,13 @@
   }
 
   // 처음 뜰 때, 그리고 카드 안에 초점이 있는 채 보이는 곳이 바뀔 때 초점을 맞춘다. 종이에서 글을 치는 중이면 빼앗지 않는다.
-  let first = untrack(() => !back);
+  let fresh = true;
+  const returned = untrack(() => back);
   $effect(() => {
     void session.shown;
     void session.at;
-    const mine = first || (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
-    first = false;
+    const mine = fresh ? !returned : (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
+    fresh = false;
     if (mine) void tick().then(focus);
   });
 

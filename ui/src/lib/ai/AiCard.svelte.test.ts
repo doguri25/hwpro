@@ -7,7 +7,7 @@ import AiCard from './AiCard.svelte';
 import AiEdits from './AiEdits.svelte';
 import { AiSession, READ_MS, type AiEditor } from './aiSession.svelte';
 import { AI_TEXT } from './aiText';
-import { FocusTrail } from './cardFocus';
+import type { Cause } from './cardFocus';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const places: PagePlace[] = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
@@ -31,14 +31,15 @@ async function settle(read = READ_MS): Promise<void> {
   clock += read;
 }
 
-/** 문단마다 한 곳씩인 제안을 띄운 카드와 종이 위 표시. `before`는 카드가 뜨기 전에 할 일(막대에 치는 중 따위). */
-async function card(paras = ['가 하나', '나 하나', '다 하나'], before?: (bar: HTMLInputElement, editor: { composing: string }) => void, { dropped = 0, more = 0, whole = false } = {}) {
+/** 문단마다 한 곳씩인 제안을 띄운 카드와 종이 위 표시. 글을 치는 칸은 막대와 종이 둘이고, 글쇠는 거기서 친다. */
+async function card(paras = ['가 하나', '나 하나', '다 하나'], { cause = 'came' as Cause, lost = false, dropped = 0, more = 0, whole = false } = {}) {
   const backend = new FakeBackend();
   const docId = backend.addEditable('a.hwp', paras).docId;
   const said: string[] = [];
   const editor = {
     revision: 0,
     composing: '',
+    owes: false,
     async tryBatch(cmds: EditCmd[]) {
       const result = await backend.docEdit(docId, cmds);
       editor.revision = result.revision;
@@ -53,18 +54,16 @@ async function card(paras = ['가 하나', '나 하나', '다 하나'], before?:
     return { ...r, changes, dropped, more };
   };
   const ai = new AiSession(backend, (t) => void said.push(t), { now: () => clock });
-  const bar = document.createElement('input');
-  bar.dataset.rest = '';
+  const [bar, paper] = [document.createElement('input'), document.createElement('textarea')];
   const target = document.createElement('div');
-  document.body.append(bar, target);
-  const trail = new FocusTrail();
-  cleanup.push(trail.listen());
-  before?.(bar, editor);
+  document.body.append(bar, paper, target);
+  if (!lost) bar.focus();
   const last = paras.length - 1;
   await ai.send('고쳐', { docId, range: () => ({ from: at(0, 0), to: at(last, [...paras[last]].length) }), editor });
   const onaccept = vi.fn(() => void ai.accept());
-  const onclose = vi.fn(() => ai.dismiss());
-  const comp: { call(): void } = mount(AiCard, { target, props: { session: ai, trail, onaccept, onclose, onpaper: () => {} } });
+  const attext = () => [bar, paper].includes(document.activeElement as never);
+  const comp: { call(): void; enter(): void; hear(e: KeyboardEvent): boolean } = mount(AiCard, { target, props: { session: ai, cause, attext, onaccept, onpaper: () => paper.focus() } });
+  for (const el of [bar, paper]) el.addEventListener('keydown', (e) => void (comp.hear(e as KeyboardEvent) && e.preventDefault()));
   const marks = mount(AiEdits, { target, props: { places, session: ai } });
   cleanup.push(() => void unmount(comp), () => void unmount(marks));
   await settle();
@@ -72,15 +71,35 @@ async function card(paras = ['가 하나', '나 하나', '다 하나'], before?:
     const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
     const el = document.activeElement ?? target;
     el.dispatchEvent(e);
-    // 단추 위의 Enter는 브라우저가 누름으로 바꾼다(jsdom은 하지 않는다).
-    if (k === 'Enter' && !e.defaultPrevented && el instanceof HTMLButtonElement) el.click();
+    // 단추 위의 Enter와 Space는 브라우저가 누름으로 바꾼다(jsdom은 하지 않는다).
+    if ((k === 'Enter' || k === ' ') && !e.defaultPrevented && el instanceof HTMLButtonElement) el.click();
     await settle(read);
     return e;
   };
+  /** 누른다. 막지 않으면 초점은 누른 곳으로 간다(초점을 받지 않는 곳이면 사라진다). */
+  const press = async (el: HTMLElement) => {
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    if (el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) {
+      const to = el.closest<HTMLElement>('button, input, textarea, [tabindex]');
+      if (to) to.focus();
+      else (document.activeElement as HTMLElement).blur();
+    }
+    el.click();
+    await settle();
+  };
   const buttons = () => [...target.querySelectorAll('button')].map((b) => [...b.querySelectorAll('span')].map((x) => x.textContent).join(' '));
+  const button = (n: number) => target.querySelectorAll<HTMLButtonElement>('button')[n];
   const title = () => [target.querySelector('.label')?.textContent, target.querySelector('h2')?.textContent].join(': ');
   const text = async () => backend.textOf(docId).join('\n');
-  return { ai, bar, target, call: () => comp.call(), onaccept, onclose, key, buttons, title, text, said, mark: () => [...target.querySelectorAll<HTMLElement>('[data-testid="ai-mark"]')] };
+  /** 듣는 중인가. 글쇠 표시도 그때만 보인다. */
+  const listening = () => {
+    flushSync();
+    const on = target.querySelector<HTMLElement>('.ai-card')!.dataset.listening !== undefined;
+    const caps = [...target.querySelectorAll('.keycap, .hint')].map((e) => !e.classList.contains('off'));
+    expect(new Set(caps), '글쇠 표시').toEqual(new Set([on]));
+    return on;
+  };
+  return { ai, bar, paper, target, comp, editor, onaccept, key, press, button, buttons, title, text, listening, said, mark: () => [...target.querySelectorAll<HTMLElement>('[data-testid="ai-mark"]')] };
 }
 
 describe('AiCard', () => {
@@ -91,14 +110,14 @@ describe('AiCard', () => {
     expect(c.target.textContent).not.toContain('Delete');
     expect(c.target.querySelector('del')).toBeNull();
     expect(c.target.querySelector('ins')?.textContent).toBe(' (고침)');
-    expect(document.activeElement?.className).toContain('ok');
+    expect([document.activeElement, c.listening()], '초점은 치던 칸에 둔 채 듣는다').toEqual([c.bar, true]);
     await c.key('Enter');
     expect(await c.text()).toBe('가 하나 (고침)');
     expect(c.ai.shown).toBeNull();
   });
 
   test('여러 곳이면 한 곳씩 보이고, 다 보기 전의 Enter는 다음 곳으로 간다', async () => {
-    const c = await card(undefined, undefined, { dropped: 2, more: 30 });
+    const c = await card(undefined, { dropped: 2, more: 30 });
     expect(c.title()).toBe('AI 제안 1 / 3: 3곳을 이렇게 고칠까요?');
     expect(c.buttons()).toEqual(['다음 Enter', '취소 Esc']);
     expect(c.target.textContent).toContain(AI_TEXT.keys(false));
@@ -109,7 +128,6 @@ describe('AiCard', () => {
     expect(c.title()).toContain('2 / 3');
     await c.key('ArrowRight');
     expect(c.buttons()[0]).toBe('반영 Enter');
-    expect(document.activeElement?.className).toContain('ok');
     await c.key('Enter');
     expect(await c.text()).toBe('가 하나 (고침)\n나 하나 (고침)\n다 하나 (고침)');
   });
@@ -126,16 +144,30 @@ describe('AiCard', () => {
     expect(await c.text()).toBe('가 하나 (고침)\n나 하나 (고침)');
   });
 
-  test('막대에서 부르면 카드로 초점이 오고, 그때부터 읽는 시간을 잰다', async () => {
-    const c = await card(['가 하나'], (bar) => {
-      bar.value = '다음에 부탁할 말';
-      bar.focus();
-    });
-    expect(document.activeElement).toBe(c.bar);
-    c.call();
-    expect(document.activeElement?.className).toContain('ok');
-    (document.activeElement as HTMLButtonElement).click();
+  test('스쳐 지나간 곳은 본 것이 아니다: 누르고 있는 화살표는 한 칸만 가고, 빠르게 넘긴 뒤의 Enter는 읽지 않은 곳으로 간다', async () => {
+    const c = await card();
+    for (let i = 0; i < 6; i++) await c.key('ArrowRight', { repeat: true }, 30);
+    expect(c.title()).toContain('1 / 3');
+    for (const at of ['2 / 3', '3 / 3', '1 / 3']) {
+      await c.key('ArrowRight', {}, 100);
+      expect(c.title()).toContain(at);
+    }
     await settle();
+    for (const at of ['2 / 3', '3 / 3']) {
+      await c.key('Enter');
+      expect([c.title(), await c.text()]).toEqual([expect.stringContaining(at), '가 하나\n나 하나\n다 하나']);
+    }
+    await c.key('Enter');
+    expect(await c.text()).toContain('다 하나 (고침)');
+  });
+
+  test('막대에서 부르면 막대에 초점을 둔 채 듣고, 그때부터 읽는 시간을 잰다', async () => {
+    const c = await card(['가 하나'], { cause: 'left' });
+    c.bar.value = '다음에 부탁할 말';
+    expect([document.activeElement, c.listening()]).toEqual([c.bar, false]);
+    c.comp.call();
+    expect([document.activeElement, c.listening()]).toEqual([c.bar, true]);
+    await c.key('Enter');
     expect(await c.text()).toBe('가 하나');
     await c.key('Enter');
     expect(await c.text()).toBe('가 하나 (고침)');
@@ -160,120 +192,98 @@ describe('AiCard', () => {
     expect(c.said.at(-1)).toBe(AI_TEXT.empty);
     expect(await c.text()).toBe('가 하나\n나 하나\n다 하나');
     expect((await c.key('Escape')).defaultPrevented).toBe(true);
-    expect(c.onclose).toHaveBeenCalledTimes(1);
+    expect(c.ai.shown).toBeNull();
   });
 
-  test('누르고 있는 Enter와 조합을 끝맺는 Enter는 반영하지 않는다', async () => {
+  // [글쇠, 꾸밈, 카드가 받는다, 그 뒤에도 듣는다]
+  test.each<[string, KeyboardEventInit, boolean, boolean]>([
+    ['Enter', { repeat: true }, true, true],
+    ['ArrowRight', { repeat: true }, true, true],
+    // 입력기가 쥔 Enter는 글을 끝맺는 것이다.
+    ['Enter', { isComposing: true }, false, false],
+    ['Enter', { keyCode: 229 }, false, false],
+    ['Enter', { shiftKey: true }, false, false],
+    ['Enter', { ctrlKey: true }, false, false],
+    ['r', {}, false, false],
+    ['ㅎ', { keyCode: 229 }, false, false],
+    [' ', {}, false, false],
+    ['v', { ctrlKey: true }, false, false],
+    ['ArrowDown', {}, false, false],
+    // 꾸밈 글쇠만 누른 것은 아직 아무것도 아니다.
+    ['Shift', { shiftKey: true }, false, true],
+    ['Control', { ctrlKey: true }, false, true],
+  ])('듣는 동안 글 칸에서 친 %s %o: 카드에 적히지 않은 글쇠는 그 칸의 것이고 듣기를 끈다', async (k, init, taken, on) => {
     const c = await card(['가 하나']);
-    for (const init of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
-      expect((await c.key('Enter', init)).defaultPrevented, JSON.stringify(init)).toBe(true);
-    }
-    expect(c.onaccept).not.toHaveBeenCalled();
-    expect(await c.text()).toBe('가 하나');
+    expect((await c.key(k, init)).defaultPrevented).toBe(taken);
+    expect([document.activeElement, c.listening(), c.onaccept.mock.calls.length, await c.text()]).toEqual([c.bar, on, 0, '가 하나']);
+    // 듣지 않으면 어느 글쇠도 받지 않는다.
+    if (!on) for (const key of ['Enter', 'Escape', 'Delete', 'Backspace', 'ArrowLeft']) expect((await c.key(key)).defaultPrevented, key).toBe(false);
   });
 
-  test('카드의 글이나 빈 곳을 눌러도 적힌 글쇠가 듣는다', async () => {
-    const c = await card(['가 하나'.repeat(20), '나 하나'.repeat(20)], undefined, { whole: true });
-    const caps = () => [...c.target.querySelectorAll('.keycap, .hint')].every((e) => !e.classList.contains('off'));
-    /** 누른 자리가 초점을 받는다: 긴 글은 그 줄, 나머지는 카드. */
-    const press = async (css: string) => {
-      const el = c.target.querySelector<HTMLElement>(css)!;
-      el.focus();
-      await settle();
-      expect([document.activeElement, caps()]).toEqual([el, true]);
-    };
-    await press('section');
-    await c.key('Enter', { repeat: true });
-    expect(c.title()).toContain('1 / 2');
-    await c.key('Enter');
-    expect([c.title(), c.buttons()[0]]).toEqual([expect.stringContaining('2 / 2'), '반영 Enter']);
-    for (const css of ['dd.long', 'section']) {
-      for (const [k, title] of [['ArrowRight', '1 / 2'], ['ArrowLeft', '2 / 2'], ['Delete', '1곳을'], ['Delete', '2곳을']]) {
-        await press(css);
-        await c.key(k);
-        expect(c.title(), `${css} ${k}`).toContain(title);
+  test.each(['beforeinput', 'compositionstart'])('글쇠 없이 들어오는 글(%s)도 듣기를 끈다', async (kind) => {
+    const c = await card(['가 하나']);
+    c.bar.dispatchEvent(new Event(kind, { bubbles: true }));
+    expect(c.listening()).toBe(false);
+  });
+
+  test('카드 어디를 눌러도 초점은 치던 칸에 남고 적힌 글쇠가 듣는다. 다른 곳을 누르면 듣지 않는다', async () => {
+    const c = await card(['가 하나'.repeat(20), '나 하나'.repeat(20)], { whole: true });
+    const el = (css: string) => c.target.querySelector<HTMLElement>(css)!;
+    for (const at of [c.bar, c.paper]) {
+      for (const css of ['section', 'dd.long', 'h2', '.note']) {
+        await c.press(at);
+        expect(c.listening()).toBe(false);
+        await c.press(el(css));
+        expect([document.activeElement, c.listening()], css).toEqual([at, true]);
+        for (const [k, title] of [['ArrowRight', '2 / 2'], ['ArrowLeft', '1 / 2'], ['Delete', '1곳을'], ['Delete', '2곳을']]) {
+          await c.key(k);
+          expect(c.title(), `${css} ${k}`).toContain(title);
+        }
       }
     }
-    // 막 그린 곳에서는 여기서도 듣지 않는다.
-    await press('dd.long');
-    c.ai.drawn();
+    // 종이 위 제안 표시는 카드의 것이다.
+    await c.press(c.mark()[1]);
+    expect([document.activeElement, c.listening(), c.ai.out.has(1)]).toEqual([c.paper, true, true]);
+    // 갈 곳을 잃은 초점은 종이로 간다.
+    c.paper.blur();
+    await c.press(el('section'));
+    expect(document.activeElement).toBe(c.paper);
+    // 단추를 눌러도 초점은 그대로다.
+    await c.press(c.button(1));
+    expect([document.activeElement, c.ai.shown]).toEqual([c.paper, null]);
+  });
+
+  test('Tab으로 스스로 간 단추에서만 Space가 그 단추를 누른다. 적힌 다른 글쇠도 거기서 듣는다', async () => {
+    const c = await card(['가 하나', '나 하나'], { cause: 'left' });
+    c.comp.enter();
+    expect([document.activeElement, c.listening()]).toEqual([c.button(0), true]);
+    await c.key(' ');
+    expect(c.title()).toContain('2 / 2');
+    await c.key('ArrowLeft');
+    await c.key('Delete');
+    expect([c.title(), document.activeElement]).toEqual([expect.stringContaining('1 / 2: 1곳을'), c.button(0)]);
+    await c.key('Enter', { repeat: true });
+    expect(await c.text()).toBe('가 하나\n나 하나');
+    // 취소에 있으면 Enter는 취소다.
+    c.button(1).focus();
     await c.key('Enter');
-    expect(await c.text()).not.toContain('고침');
-    await c.key('Enter');
-    expect(await c.text()).toMatch(/^새 .*고침\)\n새 .*고침\)$/);
-    // 취소에 초점이 있으면 Enter는 취소다.
+    expect([c.ai.shown, c.onaccept.mock.calls.length, await c.text()]).toEqual([null, 1, '가 하나\n나 하나']);
     const d = await card(['가 하나']);
-    d.target.querySelectorAll<HTMLElement>('button')[1].focus();
-    await d.key('Enter');
-    expect([d.onclose.mock.calls.length, d.onaccept.mock.calls.length]).toEqual([1, 0]);
+    d.comp.enter();
+    await d.key('Escape');
+    expect(d.ai.shown).toBeNull();
+    // 단추를 떠나 글 칸이 아닌 곳으로 가면 듣지 않는다.
+    const e = await card(['가 하나']);
+    const other = document.createElement('button');
+    document.body.append(other);
+    e.comp.enter();
+    other.focus();
+    expect(e.listening()).toBe(false);
   });
 
-  test('Space는 글자다. Tab으로 스스로 간 단추에서만 그 단추를 누른다', async () => {
-    const c = await card(['가 하나', '나 하나'], (bar) => bar.focus());
-    const ok = () => c.target.querySelector<HTMLElement>('button.ok')!;
-    const no = () => c.target.querySelectorAll<HTMLElement>('button')[1];
-    /** Tab으로 옮긴다(jsdom은 옮기지 않는다). */
-    const tab = async (to: HTMLElement) => {
-      await c.key('Tab');
-      to.focus();
-    };
-    const native = async (k: string) => {
-      const at = document.activeElement;
-      const e = await c.key(k);
-      return !e.defaultPrevented && document.activeElement === at;
-    };
-    expect(document.activeElement).toBe(ok());
-    expect(await native(' ')).toBe(false);
-    expect(document.activeElement).toBe(c.bar);
-    // Tab 다음에 카드가 스스로 가져온 초점도 Tab으로 간 것이 아니다.
-    await c.key('Tab');
-    c.call();
-    expect(await native(' ')).toBe(false);
-    c.call();
-    await tab(no());
-    expect(await native(' ')).toBe(true);
-    await tab(ok());
-    expect(await native(' ')).toBe(true);
-    // 다음 곳으로 가도 그대로다.
-    c.ai.next();
-    await settle();
-    expect(document.activeElement).toBe(ok());
-    expect(await native(' ')).toBe(true);
-    // 글자는 그래도 글을 치던 곳으로 간다.
-    expect(await native('가')).toBe(false);
-    expect(document.activeElement).toBe(c.bar);
-  });
-
-  test('글을 치는 중이면 초점을 빼앗지 않는다', async () => {
-    const typing = await card(undefined, (bar) => {
-      bar.value = '기다리며 적은 말';
-      bar.focus();
-    });
-    expect(document.activeElement).toBe(typing.bar);
-    typing.ai.next();
-    await settle();
-    expect(document.activeElement).toBe(typing.bar);
-    // 비운 막대에 초점만 있으면 카드로 온다.
-    const idle = await card(undefined, (bar) => bar.focus());
-    expect(document.activeElement?.className).toContain('ok');
-    expect(idle.target.contains(document.activeElement)).toBe(true);
-    // 종이에서 한글을 조합하고 있다.
-    const ime = await card(undefined, (bar, editor) => {
-      bar.focus();
-      editor.composing = '하';
-    });
-    expect(document.activeElement).toBe(ime.bar);
-    // 다른 카드나 도구의 단추에 있다: 그 단추를 누르려던 Enter를 카드가 받지 않는다. 글쇠 표시도 감춘다.
-    const busy = await card(undefined, (bar) => {
-      delete bar.dataset.rest;
-      bar.focus();
-    });
-    expect(document.activeElement).toBe(busy.bar);
-    const caps = () => [...busy.target.querySelectorAll('.keycap')].map((e) => e.classList.contains('off'));
-    expect(caps()).toEqual([true, true]);
-    busy.call();
-    flushSync();
-    expect(caps()).toEqual([false, false]);
+  test.each<[Cause, boolean]>([['came', true], ['left', false]])('갈 곳을 잃은 초점은 뜰 때(%s) 종이로 간다. 듣는가: %s', async (cause, on) => {
+    const c = await card(['가 하나'], { cause, lost: true });
+    expect([document.activeElement, c.listening()]).toEqual([c.paper, on]);
   });
 });
 
@@ -297,6 +307,5 @@ describe('AiEdits', () => {
     expect(c.mark()[2].className).toContain('excluded');
     expect(chip()).toEqual([]);
     expect(c.target.querySelectorAll('.ai-caret')).toHaveLength(2);
-    expect(document.activeElement?.className).toContain('ok');
   });
 });

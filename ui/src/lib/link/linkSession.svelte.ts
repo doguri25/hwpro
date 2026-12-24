@@ -15,13 +15,16 @@ export class LinkSession {
     /** 시스템 브라우저(메일 프로그램)로 연다. */
     private openUrl: (url: string) => Promise<void>,
     private say: (text: string, ms?: number) => void,
+    /** 카드가 뜰 자리를 비운다. 자리가 없으면 알리고 false. */
+    private room: () => boolean = () => true,
   ) {}
 
-  /** 그 자리에 링크가 있으면 카드를 띄운다. 없으면 떠 있던 카드를 거둔다. */
+  /** 그 자리에 링크가 있으면 카드를 띄운다(뜰 자리가 없으면 띄우지 않는다). 없으면 떠 있던 카드를 거둔다. */
   async ask(docId: DocId, page: number, x: number, y: number): Promise<void> {
     const my = ++this.gen;
     const link = await this.backend.docLinkAt(docId, page, x, y).catch(() => null);
-    if (my === this.gen) this.shown = link && { ...link, docId };
+    if (my !== this.gen || (link && !this.room())) return;
+    this.shown = link && { ...link, docId };
   }
 
   close(): void {

@@ -143,7 +143,6 @@
       >
         <button
           class="main"
-          data-rest
           bind:this={mainBtns[d.id]}
           role="tab"
           aria-selected={current}
@@ -157,7 +156,6 @@
         {#if current && d.save && d.status}
           <button
             class="state"
-            data-rest
             class:attention={d.save.attention}
             bind:this={statusBtn}
             aria-expanded={cardId === d.id}

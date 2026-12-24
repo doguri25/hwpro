@@ -31,6 +31,7 @@
     onstep,
     onescape,
     onblank,
+    aside,
     items = [],
     scope = 'all',
     onpick,
@@ -62,6 +63,8 @@
     onescape?: () => void;
     /** 빈 막대의 Enter. */
     onblank?: () => void;
+    /** 막대보다 먼저 글쇠를 듣는 것(제안 카드). 받았으면 true. */
+    aside?: (e: KeyboardEvent) => boolean;
     /** 명령 방식에서 목록에 보일 항목(걸러 내기는 막대 글로 목록이 한다). */
     items?: CommandItem[];
     /** `para`면 문단 명령만(Alt+T). */
@@ -145,6 +148,11 @@
   function onkeydown(e: KeyboardEvent) {
     // 한글 조합 중의 Enter·Esc는 글자를 끝맺거나 조합을 거두는 키다. 막대 동작으로 쓰지 않는다.
     if (e.isComposing || e.keyCode === 229) return;
+    if (aside?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (listOpen && list?.handleKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -197,7 +205,6 @@
       <input
         type="text"
         bind:this={input}
-        data-rest
         bind:value
         {onkeydown}
         onfocus={() => (focused = true)}

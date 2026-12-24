@@ -1,7 +1,8 @@
 // 알림 자리 하나. 가운데 아래에 한 번에 하나만 뜨고(글뿐이거나 단추가 하나 달렸다), 누가 그 자리를 쓰는지는 여기서만 정한다.
 // 화면(App.svelte)은 `text`와 `action`을 그리고, 탭이 바뀌면 `look()`을, 창이 앞뒤로 오가면 `front()`를 부른다.
 //
-// - 답(`say`·`answer`): 사용자가 방금 한 일의 답. 늘 곧바로 뜨고 앞의 것을 밀어낸다.
+// - 답(`say`·`answer`): 사용자가 방금 한 일의 답. 늘 곧바로 뜨고 앞의 것을 밀어낸다. 그 일로 딸려 일어난 일의 알림(`tail`: 문서를 고쳐
+//   AI 부탁을 거뒀다)은 그 일의 답에 밀려나므로, 다 읽을 새가 없었으면 새 글 뒤에 이어 보인다.
 // - 안내(`hint`): 묻지 않은 것(바깥 변경·메모 수·쪽 수·ODT). 그 문서를 보고 있고 자리가 비었을 때만 뜬다. 아니면 문서마다
 //   종류마다 하나만 기다린다. 다 읽을 새 없이 밀려난 것은 다시 기다린다. 바깥 변경은 다른 글 안내보다 먼저다: 늦게 알면 그
 //   사이 고쳐 불러올 수 없게 된다.
@@ -21,6 +22,8 @@ export interface Note {
   ms?: number;
   /** 끝난 일의 알림: 탭을 옮기거나 문서를 다시 열어도 남는다. 밀려나면 돌아오지 않는다. */
   stays?: boolean;
+  /** 읽기 전에 다른 답에 밀려나면 그 글 뒤에 이어 보일 글. */
+  tail?: string;
   /** 같은 말인지 가르는 열쇠. 없으면 글. */
   key?: string;
   /**
@@ -45,6 +48,8 @@ export interface NotesHost {
 
 /** 글 안내를 이만큼 보였으면 밀려나도 말한 것이다. */
 export const SEEN_MS = 2000;
+/** 두 알림을 이어 보이는 시간(ms). */
+const JOINED_MS = 8000;
 /** 다시 열어도 '말한 것'이 남는 안내: 열 때 한 번 하는 말이라, 달라진 것이 없으면 되풀이하지 않는다. */
 const ON_OPEN: readonly NoteKind[] = ['memo', 'odt'];
 
@@ -75,9 +80,11 @@ export class Notes {
     return this.seq;
   }
 
-  /** 방금 한 일의 답(글뿐). */
-  say(text: string, ms = 3000): void {
-    this.show({ text, ms });
+  /** 방금 한 일의 답(글뿐). `tail`이면 읽기 전에 다른 답에 밀려나도 그 뒤에 이어 보인다. false면 앞의 그런 글까지 갈음한다. */
+  say(text: string, ms = 3000, tail?: boolean): void {
+    const last = tail === undefined && text !== '' ? this.unread() : undefined;
+    if (last) this.show({ text: `${text}${/[.!?…]$/.test(text) ? '' : '.'} ${last}`, ms: Math.max(ms, JOINED_MS), tail: last });
+    else this.show({ text, ms, tail: tail ? text : undefined });
   }
 
   /** 앱의 답(`say`)이 더는 사실이 아니게 됐다: 아직 그 글이 떠 있으면 거둔다. */
@@ -215,6 +222,11 @@ export class Notes {
   /** 창이 앞에 있는 채로 보인 시간. */
   private seenFor(n: Shown): number {
     return n.seen + (n.at === null ? 0 : Date.now() - n.at);
+  }
+
+  /** 떠 있는 글에서 아직 다 읽지 못한, 이어 보일 글. */
+  private unread(): string | undefined {
+    return this.now && this.seenFor(this.now) < SEEN_MS ? this.now.tail : undefined;
   }
 
   /** 떠 있던 것이 밀려났다. */

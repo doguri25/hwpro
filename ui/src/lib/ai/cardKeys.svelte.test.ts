@@ -1,4 +1,4 @@
-// 제안 카드의 초점과 글쇠 규칙(cardFocus.ts)을 앱 전체를 띄워 표로 본다: [초점이 있던 곳] × [앞에 열린 것] × [글쇠].
+// 제안 카드가 글쇠를 듣는 규칙(cardFocus.ts)을 앱 전체를 띄워 표로 본다: [초점이 있던 곳] × [앞에 열린 것] × [글쇠].
 // 어느 자리에서든 세 가지가 늘 성립해야 한다.
 //   1. 읽지 않은 제안이 문서에 들어가지 않는다(물러난 검사 카드의 고침도).
 //   2. 친 글은 종이나 막대에 들어간다.
@@ -36,10 +36,21 @@ const active = () => document.activeElement as HTMLElement;
 const on = (box: HTMLElement | null) => !!box?.contains(active());
 /** 카드에 적힌 글쇠가 보인다. */
 const caps = () => [...card()!.querySelectorAll('.keycap')].every((e) => !e.classList.contains('off'));
+const inText = () => active() instanceof HTMLTextAreaElement || active() === bar();
+/** 카드가 글쇠를 듣는다. 그때 적힌 글쇠가 보이고 초점은 글을 치는 칸에 있다. */
+function hears(): boolean {
+  const is = card()?.dataset.listening !== undefined;
+  if (is) expect([caps(), inText()]).toEqual([true, true]);
+  return is;
+}
 
-/** 브라우저처럼 글쇠 하나를 친다: 막지 않은 글쇠는 그때 초점이 있는 곳에서 제 할 일을 한다. 단추를 누르는 것은 초점이 그대로일 때뿐이다. */
+/**
+ * 웹뷰처럼 글쇠 하나를 친다: 막지 않은 글쇠는 그때 초점이 있는 곳에서 제 할 일을 한다. 단추를 누르는 것은 초점이 그대로일 때뿐이다.
+ * 초점이 글 칸에 없으면 입력기가 꺼져 있어 한글 첫 글쇠가 조합(229)이 아니라 로마자로 온다: 글쇠 도중 초점이 글 칸으로 가면 그 로마자가 들어간다.
+ */
 function press(k: string): void {
   const from = active();
+  if (k === '조합' && !inText()) k = 'r';
   const e = k === '조합' ? key(from, 'Process', { keyCode: 229 }) : key(from, k);
   const at = active();
   if (e.defaultPrevented) return;
@@ -47,12 +58,14 @@ function press(k: string): void {
     if (k === '조합') commit((compose(at, '하'), at), '하');
     else if (k.length === 1) type(at, k);
   } else if (at instanceof HTMLInputElement) {
+    if (k === '조합') compose(at, '하');
     if (k === 'Backspace') write(at.value.slice(0, -1));
     else if (k === '조합' || k.length === 1) write(at.value + (k === '조합' ? '하' : k));
   } else if (at instanceof HTMLButtonElement && at === from && (k === 'Enter' || k === ' ')) at.click();
   flushSync();
 }
 function write(text: string): void {
+  bar().dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true }));
   bar().value = text;
   bar().dispatchEvent(new Event('input', { bubbles: true }));
   flushSync();
@@ -114,6 +127,8 @@ const FRONTS: Record<string, { open: (s: TestApp) => unknown; up: () => boolean 
 /** 말이 안 되어 뺀 짝과 까닭. */
 const NOT: Record<string, string> = {
   '검사 카드 × 없음': '검사 카드가 바로 앞에 열린 것이다(검사 카드 × 검사 카드에서 본다)',
+  '상태 단추 × 없음': '스스로 찾아간 단추라 거기서 친 글쇠는 그 단추의 것이다(aiFocus.svelte.test.ts에서 본다)',
+  '상태 단추 × 검사 카드': '검사 카드를 두고 단추로 가면 앞에 열린 것이 없다: 위와 같다',
   '종이 × 기록 부채': '부채는 막대의 명령으로 열고 열리면 초점을 가져간다: 앞서 있던 곳이 남지 않는다(빈 막대에서 본다)',
   '상태 단추 × 기록 부채': '위와 같다',
   '아무 데도 없음 × 기록 부채': '위와 같다',
@@ -182,7 +197,7 @@ describe.each(Object.keys(PLACES))('초점이 있던 곳: %s', (place) => {
     // 3. 글쇠만으로 받는다.
     for (let i = 0; i < 2 && card(); i++) {
       read();
-      const shown = on(card()) && caps();
+      const shown = hears();
       press('Enter');
       await s.calm();
       expect(take.text() !== take.was, '카드에 Enter가 적혀 있을 때만 받는다').toBe(shown);
@@ -200,13 +215,19 @@ describe.each(Object.keys(PLACES))('초점이 있던 곳: %s', (place) => {
         await s.calm();
       }
       expect([card(), d.text()], `${k} 뒤에 닫는다`).toEqual([null, d.was]);
+      // 물러났던 검사 카드가 돌아와도 초점은 글을 치는 칸에 있고, 이어 친 글쇠가 그 카드의 고침을 넣지 않는다.
+      expect(inText()).toBe(true);
+      press(' ');
+      press('Enter');
+      await s.calm();
+      expect(d.text()).not.toMatch(FIXED);
     }
   });
 });
 
-describe('종이나 막대에서 카드로 간 뒤 이어 친 글', () => {
+describe('종이나 막대에서 카드를 부른 뒤 이어 친 글', () => {
   for (const [place, keys] of [['종이', ['Enter', 'Delete', 'Backspace', 'Escape']], ['막대', ['Enter']]] as const) {
-    test(`${place}에서 친 글쇠가 카드로 간 뒤`, async () => {
+    test(`${place}에서 친 글쇠로 부른 뒤`, async () => {
       const s = await setup();
       for (const first of keys) {
         for (const [k, c] of [['Q', 'Q'], ['조합', '하'], [' ', ' ']]) {
@@ -218,7 +239,7 @@ describe('종이나 막대에서 카드로 간 뒤 이어 친 글', () => {
           await s.calm();
           press(first);
           await s.calm();
-          expect([on(card()), d.text()], first).toEqual([true, d.was]);
+          expect([hears(), d.text()], first).toEqual([true, d.was]);
           read();
           const at = card()!.querySelector('.label')!.textContent;
           const n = (t: string) => t.split(c).length;
@@ -243,7 +264,7 @@ describe('앞에 열린 것을 두고 종이나 막대를 누른다', () => {
   // 닫기 물음과 부채는 종이를 눌러도 닫히지 않으므로 카드가 뜨지 않는다.
   for (const front of ['저장 카드', '검사 카드']) {
     for (const place of ['종이', '막대']) {
-      test(`${front}에서 ${place}: 카드는 뜨지만 초점은 누른 곳에 남는다`, async () => {
+      test(`${front}에서 ${place}: 카드는 뜨지만 누른 곳의 글쇠를 듣지 않는다`, async () => {
         const s = await setup();
         const enter = async () => {
           const d = await asked(s);
@@ -260,7 +281,7 @@ describe('앞에 열린 것을 두고 종이나 막대를 누른다', () => {
           }
           await s.calm();
           expect([!!card(), active()]).toEqual([true, place === '종이' ? s.ta() : bar()]);
-          expect(caps()).toBe(false);
+          expect([hears(), caps()]).toEqual([false, false]);
           read();
           return d;
         };
@@ -272,11 +293,11 @@ describe('앞에 열린 것을 두고 종이나 막대를 누른다', () => {
           expect(typed(d).split(c).length, k).toBe(before + 1);
           expect(d.text()).not.toMatch(FIXED);
         }
-        // 그 자리의 Enter는 카드로 가기만 한다.
+        // 그 자리의 Enter는 카드를 부르기만 한다.
         const d = await enter();
         press('Enter');
         await s.calm();
-        expect([on(card()), d.text()]).toEqual([true, d.was]);
+        expect([hears(), d.text()]).toEqual([true, d.was]);
         read();
         press('Enter');
         await s.calm();

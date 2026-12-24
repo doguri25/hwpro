@@ -1,14 +1,27 @@
 // 말로 고치기(첫 바퀴 D3): 개발 서버의 가짜 AI 제공자(BITGEUL_AI_FAKE=1, 고른 문단마다 고른 글 뒤에 " (고침)")로
 // 고르고 → 막대에 적고 Enter → 종이 위 네모와 제안 카드 → Enter로 반영 → Ctrl+Z 한 번에 돌아온다. 여러 곳은 한 곳씩 보고 뺀다.
-// 기다리는 동안 막대와 종이에 친 글은 남고, 제안은 그 문서에 남는다. 앞에 다른 카드가 있으면 제안 카드는 기다린다. 두 테마로 본다.
+// 카드는 초점을 글 칸에 둔 채 글쇠를 듣는다. 기다리는 동안 막대와 종이에 친 글은 남고, 제안은 그 문서에 남는다. 앞에 다른 카드가 있으면 제안 카드는 기다린다. 두 테마로 본다.
 // 확인은 저장된 파일의 문단 글(dev_inspect_file)로 한다. `BITGEUL_SHOT_DIR`가 있으면 카드가 뜬 화면을 남긴다.
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { clickGlyph, editBox, expect, inspectFile, openDocs, openForEdit, paperSvg, screenState, test, workCopy } from './fixtures';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
 /** 가운데 아래 알림. 카드에도 `p.note`가 있다. */
 const notice = (page: Page) => page.locator('p.note.glass');
 const card = (page: Page) => page.getByRole('region', { name: 'AI 제안' });
+
+/** 카드가 글쇠를 듣는다: 적힌 글쇠가 보인다. 실제 초점은 글을 치던 칸(`at`)에 있다. */
+async function hears(page: Page, at: Locator): Promise<void> {
+  await expect(page.locator('[data-testid="ai-card"][data-listening]')).toBeAttached();
+  await expect(card(page).locator('button.ok .keycap')).toBeVisible();
+  await expect(at).toBeFocused();
+}
+/** 카드는 떠 있지만 듣지 않는다. */
+async function idle(page: Page): Promise<void> {
+  await expect(card(page)).toBeVisible();
+  await expect(page.locator('[data-testid="ai-card"][data-listening]')).toHaveCount(0);
+  await expect(card(page).locator('button.ok .keycap')).toBeHidden();
+}
 
 /** 카드가 막 그린 곳에는 Enter가 듣지 않는다(READ_MS). 사람이 읽는 만큼 기다린다. */
 const read = (page: Page) => page.waitForTimeout(700);
@@ -34,7 +47,7 @@ test('ai_suggest_accept_undo', async ({ page, request, theme }) => {
   await expect(card(page)).toContainText('빛글 (고침)');
   await expect(page.getByTestId('ai-mark').first()).toBeVisible();
   await expect(bar(page)).toHaveValue('');
-  await expect(card(page).getByRole('button', { name: /반영/ })).toBeFocused();
+  await hears(page, bar(page));
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/ai-card-${theme}.png` });
 
@@ -78,7 +91,7 @@ test('여러 곳을 한 곳씩 보고 하나를 빼면 나머지만 반영되고
   await expect(page.getByTestId('ai-mark')).toHaveCount(3);
   const ok = card(page).locator('button.ok');
   await expect(ok).toHaveText(/다음/);
-  await expect(ok).toBeFocused();
+  await hears(page, bar(page));
   // 카드와 표시가 있는 동안 글자 도구는 겹쳐 뜨지 않는다.
   await expect(page.getByRole('toolbar', { name: '글자 도구' })).toHaveCount(0);
 
@@ -86,7 +99,7 @@ test('여러 곳을 한 곳씩 보고 하나를 빼면 나머지만 반영되고
   await read(page);
   await ok.dblclick();
   await expect(card(page)).toContainText('2 / 3');
-  await expect(ok).toBeFocused();
+  await hears(page, bar(page));
   await page.keyboard.press('Delete');
   await expect(card(page)).toContainText('AI 제안 2 / 3 2곳을 이렇게 고칠까요?');
   await expect(page.locator('[data-testid="ai-mark"].excluded')).toHaveCount(1);
@@ -94,13 +107,13 @@ test('여러 곳을 한 곳씩 보고 하나를 빼면 나머지만 반영되고
   if (dir) await page.screenshot({ path: `${dir}/ai-many-${theme}.png` });
   await page.keyboard.press('ArrowRight');
   await expect(card(page)).toContainText('3 / 3');
-  // 종이 위 표시를 눌러 빼고 다시 넣는다. 초점은 카드에 남는다.
+  // 종이 위 표시를 눌러 빼고 다시 넣는다. 카드는 그대로 듣는다.
   const third = page.locator('[data-testid="ai-mark"][data-index="2"]').first();
   await third.click();
   await expect(card(page)).toContainText('AI 제안 3 / 3 1곳을 이렇게 고칠까요?');
   await third.click();
   await expect(ok).toHaveText(/반영/);
-  await expect(ok).toBeFocused();
+  await hears(page, bar(page));
   await read(page);
   await page.keyboard.press('Enter');
   await expect(card(page)).toBeHidden();
@@ -129,22 +142,22 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   await expect(card(page)).toBeVisible();
   await expect(bar(page)).toHaveValue('다음에 부탁할 말');
   await expect(bar(page)).toBeFocused();
-  // 막대의 Enter는 새 부탁을 보내지 않고 카드로 간다. 제안과 적은 글은 남는다.
+  await idle(page);
+  // 막대의 Enter는 새 부탁을 보내지 않고 카드를 부른다. 제안과 적은 글은 남는다.
   await read(page);
   await page.keyboard.press('Enter');
-  await expect(card(page).getByRole('button', { name: /반영/ })).toBeFocused();
+  await hears(page, bar(page));
   await expect(notice(page)).toHaveText('받은 AI 제안이 있습니다. 먼저 반영하거나 닫아 주세요.');
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/ai-pending-${theme}.png` });
   await expect(bar(page)).toHaveValue('다음에 부탁할 말');
   expect(asked).toBe(1);
   // 막대의 Esc는 카드만 닫는다.
-  await bar(page).focus();
   await page.keyboard.press('Escape');
   await expect(card(page)).toBeHidden();
   await expect(bar(page)).toHaveValue('다음에 부탁할 말');
 
-  // 종이로 돌아가 한글을 조합하는 동안 답이 온다: 제안은 버리고 조합은 이어진다.
+  // 종이로 돌아가 한글을 조합하면 부탁을 거두고 알린다. 조합은 이어지고, 늦게 온 답은 뜨지 않는다.
   await page.unroute(/\/cmd\/ai_suggest$/);
   const again = await slowAnswer(page, 1500);
   await pickWord(page);
@@ -154,7 +167,7 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   await clickGlyph(page, '험');
   const cdp = await page.context().newCDPSession(page);
   for (const text of ['ㅎ', '하']) await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
-  await expect(page.getByText('문서가 바뀌어 제안을 버렸습니다', { exact: false })).toBeVisible();
+  await expect(notice(page)).toHaveText('문서가 바뀌어 AI에 한 부탁을 거두었습니다. 고칠 곳을 골라 다시 부탁해 주세요.');
   await expect(card(page)).toBeHidden();
   await cdp.send('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
   await cdp.send('Input.insertText', { text: '한' });
@@ -219,7 +232,7 @@ test('부탁과 제안은 그 문서에 남는다: 다른 문서들을 거쳐 �
   await go(c);
   await go(a);
   await expect(card(page)).toContainText('빛글 (고침)');
-  await expect(card(page).locator('button.ok')).toBeFocused();
+  await expect(page.locator('[data-testid="ai-card"][data-listening]')).toBeAttached();
   await read(page);
   await page.keyboard.press('Enter');
   await expect(card(page)).toBeHidden();
@@ -259,14 +272,14 @@ test('설정이 떠 있는 동안 온 제안은 설정을 닫은 뒤에 뜬다',
   await expect(island).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(island).toBeHidden();
-  await expect(card(page).getByRole('button', { name: /반영/ })).toBeFocused();
+  await hears(page, editBox(page));
   await expect(page.getByTestId('ai-mark').first()).toBeVisible();
   await read(page);
   await page.keyboard.press('Enter');
   await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');
 });
 
-test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠는 문서를 고치지 않고 카드로 간다', async ({ page, request, theme }) => {
+test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠는 문서를 고치지 않고 카드를 부른다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', `ai-paper-${theme}`);
   await openForEdit(page, theme, path);
   const slow = await slowAnswer(page, 1500);
@@ -284,61 +297,69 @@ test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠�
   if (dir) await page.screenshot({ path: `${dir}/ai-waiting-${theme}.png` });
   await page.keyboard.press('Escape');
   await expect(fan).toHaveCount(0);
-  const ok = card(page).locator('button.ok');
-  await expect(ok).toBeFocused();
-  await expect(ok.locator('.keycap')).toBeVisible();
+  await hears(page, editBox(page));
 
   await bar(page).fill('/쪽 1');
   await page.keyboard.press('Enter');
-  await expect(ok).not.toBeFocused();
-  await expect(ok.locator('.keycap')).toBeHidden();
+  await expect(editBox(page)).toBeFocused();
+  await idle(page);
   if (dir) await page.screenshot({ path: `${dir}/ai-paper-${theme}.png` });
   for (const key of ['Delete', 'Enter']) {
     await clickGlyph(page, '시');
+    await idle(page);
     await page.keyboard.press(key);
-    await expect(ok).toBeFocused();
+    await hears(page, editBox(page));
   }
   await expect(card(page)).toContainText('빛글 (고침)');
   await expectPara(request, path, 0, '빛글 시험 1-1');
   await read(page);
-  // 카드의 글을 눌러도 적힌 글쇠가 듣는다.
+  // 카드의 글을 눌러도 카드가 듣고, 초점은 종이에 남는다.
+  await clickGlyph(page, '시');
+  await idle(page);
   await card(page).locator('h2').click();
-  await expect(ok).not.toBeFocused();
-  await expect(ok.locator('.keycap')).toBeVisible();
+  await hears(page, editBox(page));
   if (dir) await page.screenshot({ path: `${dir}/ai-pressed-${theme}.png` });
+  await read(page);
   await page.keyboard.press('Enter');
   await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');
 });
 
-test('카드가 초점을 가져간 뒤에도 치던 글은 막대나 종이에 들어간다. Space는 반영하지 않는다', async ({ page, request, theme }) => {
+test('카드가 듣는 동안에도 치던 글은 막대나 종이에 들어간다. Space는 반영하지 않는다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', `ai-typing-${theme}`);
   await openForEdit(page, theme, path);
-  const ok = card(page).locator('button.ok');
   await pickWord(page);
   await bar(page).fill('더 공손하게');
   await bar(page).press('Enter');
-  await expect(ok).toBeFocused();
+  await hears(page, bar(page));
   await read(page);
-  // 막대에서 보냈으니 이어 친 글은 막대로 간다. 제안은 남는다.
+  // 이어 친 글은 치던 막대로 간다. 제안은 남고 카드는 듣지 않는다.
   await page.keyboard.type('a b');
-  await expect(bar(page)).toBeFocused();
   await expect(bar(page)).toHaveValue('a b');
+  await expect(bar(page)).toBeFocused();
   await expect(card(page)).toContainText('빛글 (고침)');
+  await idle(page);
+  // 한글을 조합해도 같다.
+  await card(page).locator('h2').click();
+  await hears(page, bar(page));
+  const cdp = await page.context().newCDPSession(page);
+  for (const text of ['ㄱ', '그']) await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
+  await cdp.send('Input.insertText', { text: '그' });
+  await expect(bar(page)).toHaveValue('a b그');
+  await idle(page);
   await bar(page).fill('');
   // 저장 카드를 두고 종이를 누르면 카드가 닫히고, 초점은 누른 곳에 남는다.
   await page.keyboard.press('Enter');
-  await expect(ok).toBeFocused();
+  await hears(page, bar(page));
   await page.locator('button.state').click();
   await expect(page.locator('.savecard')).toBeVisible();
   await expect(card(page)).toHaveCount(0);
   await clickGlyph(page, '시');
   await expect(page.locator('.savecard')).toHaveCount(0);
-  await expect(card(page)).toBeVisible();
-  await expect(ok).not.toBeFocused();
-  await expect(page.locator('button.state')).not.toBeFocused();
-  // 종이에서 카드로 간 뒤에 친 글은 종이에 들어가고, 제안은 거둔다.
+  await idle(page);
+  await expect(editBox(page)).toBeFocused();
+  // 종이에서 카드를 부른 뒤에 친 글은 종이에 들어가고, 제안은 거둔다.
   await page.keyboard.press('Enter');
-  await expect(ok).toBeFocused();
+  await hears(page, editBox(page));
   await read(page);
   await page.keyboard.press('Space');
   await page.keyboard.type('XY');

@@ -22,6 +22,8 @@ export interface AiEditor {
   readonly revision: number;
   /** 종이에서 조합하고 있는 글. */
   readonly composing: string;
+  /** 친 글이나 다른 고침이 아직 핵심부에 닿지 않았다. */
+  readonly owes: boolean;
   /** 거절이면 `error`, 내려간 세션이면 둘 다 null. */
   tryBatch(cmds: EditCmd[]): Promise<{ result: EditResult | null; error: BackendError | null }>;
 }
@@ -81,11 +83,15 @@ export class AiSession {
   at = $state(0);
   /** 뺀 제안의 차례. */
   out = $state.raw<ReadonlySet<number>>(new Set());
-  /** 카드에 한 번이라도 보인 제안의 차례. */
+  /** 카드에 `READ_MS` 넘게 보인 제안의 차례(지금 곳은 떠날 때 넣는다). */
   private seen = $state.raw<ReadonlySet<number>>(new Set());
   /** 지금 곳을 그린 때. 아직 그리지 않았으면 Infinity. */
   private drawnAt = Infinity;
   private busy = false;
+  /** 반영하는 중이다. */
+  get applying(): boolean {
+    return this.busy;
+  }
   private seq = 0;
   private cancelledSeq = 0;
   /** 부탁을 보낼 때의 수정 번호. 아직 보내지 않았으면 null: 그때까지 닿는 고침은 밀려 있던 입력이다. */
@@ -107,8 +113,8 @@ export class AiSession {
 
   constructor(
     private backend: AiBackend,
-    /** 그 문서의 일로 알린다. */
-    private say: (text: string, ms: number, docId: DocId) => void,
+    /** 그 문서의 일로 알린다. `tail`: 문서를 고친 탓에 거둔 것이라, 그 고침의 답에 덮이지 않게 이어 보인다. */
+    private say: (text: string, ms: number, docId: DocId, tail?: boolean) => void,
     private host: AiHost = {},
   ) {}
 
@@ -187,10 +193,10 @@ export class AiSession {
   }
 
   /** 기다리는 부탁을 거두고 알린다. 핵심부에도 그만두라고 하고, 늦게 온 답은 버린다. */
-  private drop(docId: DocId, text: string, ms: number): void {
+  private drop(docId: DocId, text: string, ms: number, tail = false): void {
     this.cancelledSeq = this.seq;
     this.askingDoc = null;
-    this.say(text, ms, docId);
+    this.say(text, ms, docId, tail);
     void this.backend.aiCancel().catch(() => {});
   }
 
@@ -206,17 +212,18 @@ export class AiSession {
     if (this.askingDoc !== null) this.say(AI_TEXT.asking, WAIT_MS, this.askingDoc);
   }
 
-  /** 카드가 지금 곳을 화면에 그렸다: 이제 본 것이다. 초점이 카드로 막 옮겨 왔을 때도 부른다. */
+  /** 카드가 지금 곳을 화면에 그렸다. 카드를 막 불렀을 때도 불러 읽는 시간을 다시 잰다. */
   drawn(): void {
     if (!this.shown) return;
+    this.undrawn();
     this.drawnAt = this.now();
-    this.seen = new Set(this.seen).add(this.at);
     const rects = this.shown.marks.find((m) => m.i === this.at && m.rects.length > 0)?.rects;
     if (rects) this.host.reveal?.(rects);
   }
 
-  /** 지금 곳이 화면에서 사라졌다(다른 곳을 그리거나 카드가 물러난다). */
+  /** 지금 곳이 화면에서 사라졌다(다른 곳을 그리거나 카드가 물러난다). 읽을 만큼 떠 있었으면 본 것이다. */
   undrawn(): void {
+    if (this.now() - this.drawnAt >= READ_MS) this.seen = new Set(this.seen).add(this.at);
     this.drawnAt = Infinity;
   }
 
@@ -257,8 +264,8 @@ export class AiSession {
       .map((e) => ({ kind: 'ReplaceRange', start: e.start, end: e.end, text: e.text, expect: e.expect }));
     this.busy = true;
     try {
-      // 방금 친 글이 아직 가는 중이면 닿은 뒤에 견준다.
-      await s.settle?.();
+      // 방금 친 글이 아직 가는 중이면 닿은 뒤에 견준다. 아니면 기다리지 않고 곧바로 줄에 넣는다: 이어 친 글이 앞에 서면 제안이 낡는다.
+      if (s.editor.owes) await s.settle?.();
       if (this.shown !== s) return 'none';
       const result = s.editor.revision === s.revision ? (await s.editor.tryBatch(cmds)).result : null;
       // 거절됐거나 편집 세션이 아직 없다. 문서가 그대로면 제안도 맞으니 남겨 둔다.
@@ -292,10 +299,10 @@ export class AiSession {
    * 문서면 제안의 자리가 낡았으니 거둔다. 이 카드가 하는 고침이면 `accept`가 마무리한다.
    */
   docChanged(docId: DocId, revision: number): void {
-    if (this.askingDoc === docId && this.sentAt !== null && revision > this.sentAt) return this.drop(docId, AI_TEXT.staleAsk, 6000);
+    if (this.askingDoc === docId && this.sentAt !== null && revision > this.sentAt) return this.drop(docId, AI_TEXT.staleAsk, 6000, true);
     if (this.busy || this.shown?.docId !== docId || revision === this.shown.revision) return;
     this.shown = null;
-    this.say(AI_TEXT.stale, 5000, docId);
+    this.say(AI_TEXT.stale, 5000, docId, true);
   }
 
   // ---- 안쪽 ----
@@ -306,8 +313,8 @@ export class AiSession {
 
   private show(i: number): void {
     if (i === this.at) return;
-    this.at = i;
     this.undrawn();
+    this.at = i;
   }
 
   /** 표시마다 네모를 채운다. 한 번에 `FIND_RECTS_MAX`곳까지 묻고, 못 받은 것은 비워 둔다(카드만으로도 고칠 수 있다). */

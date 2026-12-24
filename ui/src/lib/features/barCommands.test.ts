@@ -22,6 +22,8 @@ function ctx(over: Partial<FeatureCtx> = {}) {
     isSettingsOpen() { return this.opened > 0; },
     openPdf() {},
     openRecordings() { return true; },
+    hasRoom() { return true; },
+    makeRoom() {},
     openPrint() {},
     openRecent() {},
   };
@@ -496,13 +498,13 @@ describe('/녹음 (E3a)', () => {
 });
 
 describe('/녹음목록', () => {
-  test('문서가 없어도 목록을 열고, 자리가 없으면 까닭을 말한다', async () => {
+  test('문서가 없어도 목록을 열고, 자리가 없으면 막대를 둔다(까닭은 층이 말한다)', async () => {
     const a = ctx();
     expect(await runFeature({ kind: 'recordings', arg: '' }, a.c)).toBe(true);
     expect(a.said).toEqual([]);
     a.layer.openRecordings = () => false;
     expect(await runFeature({ kind: 'recordings', arg: '' }, a.c)).toBe(false);
-    expect(a.said).toEqual(['떠 있는 제안을 먼저 받거나 버려 주세요.']);
+    expect(a.said).toEqual([]);
   });
 });
 

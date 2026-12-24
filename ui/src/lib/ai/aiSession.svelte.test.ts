@@ -16,6 +16,7 @@ const change = (start: TextPos, find: string, replace: string, edits: AiEdit[]):
 class Editor implements AiEditor {
   revision = 0;
   composing = '';
+  owes = false;
   sent: EditCmd[][] = [];
   constructor(
     private backend: FakeBackend,
@@ -404,15 +405,21 @@ describe('AiSession', () => {
     expect(t.ai.shown).toBeNull();
   });
 
-  test('밀린 글을 먼저 보내고 견준다. 반영하는 동안 또 누른 Enter는 버린다', async () => {
-    const s = await three();
-    s.next();
-    s.next();
-    const before = s.settled.length;
-    const twice = [s.ai.accept(), s.ai.accept()];
-    expect(await Promise.all(twice)).toEqual(['applied', 'none']);
-    expect(s.settled.length).toBe(before + 1);
-    expect(s.editor.sent).toHaveLength(1);
+  test('밀린 글이 없으면 곧바로 줄에 넣고, 있으면 먼저 보내고 견준다. 반영하는 동안 또 누른 Enter는 버린다', async () => {
+    for (const owes of [false, true]) {
+      const s = await three();
+      s.next();
+      s.next();
+      s.editor.owes = owes;
+      const before = s.settled.length;
+      const twice = [s.ai.accept(), s.ai.accept()];
+      expect(s.ai.applying).toBe(true);
+      // 이어 친 글이 제안보다 앞에 서지 않는다.
+      expect(s.editor.sent).toHaveLength(owes ? 0 : 1);
+      expect(await Promise.all(twice)).toEqual(['applied', 'none']);
+      expect(s.settled.length).toBe(before + (owes ? 1 : 0));
+      expect([s.editor.sent.length, s.ai.applying]).toEqual([1, false]);
+    }
     // 카드를 띄운 뒤 친 글이 아직 가는 중이었다: 반영하지 않고 친 글은 남는다.
     const t = setup();
     let typed = false;
@@ -420,7 +427,7 @@ describe('AiSession', () => {
       if (typed) await t.editor.tryBatch([{ kind: 'InsertText', at: at(0, 0), text: '가' }]);
     };
     await t.ai.send('고쳐', { docId: t.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: t.editor, settle });
-    typed = true;
+    typed = t.editor.owes = true;
     look(t.ai);
     expect(await t.ai.accept()).toBe('stale');
     expect(t.backend.textOf(t.docId)[0]).toBe('가가나다라마');

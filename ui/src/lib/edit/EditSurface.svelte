@@ -802,7 +802,6 @@
 <textarea
   bind:this={ta}
   class="surface"
-  data-rest
   aria-label="문서 편집"
   spellcheck="false"
   autocomplete="off"
