@@ -883,12 +883,15 @@
     return (await docView?.runTableCommand(name, arg)) ?? false;
   }
 
-  /** 표 글쇠가 여는 막대: S(여러 칸 나누기)는 `/나누기 `를 채우고, Alt+Insert·Alt+Delete는 넣기·지우기 목록만. */
-  async function openTableBar(text: string, group: TableGroup | null) {
-    const t = tab;
-    if (!t) return;
+  /**
+   * 표 글쇠가 여는 `t`의 막대: S(여러 칸 나누기)는 `/나누기 `를 채우고, Alt+Insert·Alt+Delete는 넣기·지우기 목록만. 줄에서 기다리는
+   * 사이 다른 탭으로 갔으면 글만 적어 둔다(초점을 빼앗지 않는다).
+   */
+  async function openTableBar(t: NonNullable<typeof tab>, text: string, group: TableGroup | null) {
     t.view.bar = text;
+    if (t.docId !== store.activeId) return;
     await tick();
+    if (t.docId !== store.activeId) return;
     tableList = group;
     bar?.openList(text);
   }
@@ -1554,7 +1557,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); }} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(text, null)} ontablelist={(g) => void openTableBar('/', g)} aiMarks={on && ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); }} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} aiMarks={on && ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {dragging} />{/if}

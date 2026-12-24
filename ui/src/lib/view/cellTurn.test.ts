@@ -222,6 +222,37 @@ test('칸을 고른 채 되돌리고 곧바로 붙이면 다른 곳에 넣지 �
     }
 });
 
+test('미뤄 둔 S는 부른 문서의 입력 막대를 연다: 그사이 간 문서의 막대와 초점은 그대로다', async () => {
+  const input = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+  const run = async (edit: number, ask: number, wait: boolean) => {
+    const s = await setup({ edit, ask });
+    const rest = () => (wait ? s.calm(8) : undefined);
+    s.go('나.hwp');
+    input().value = '적어 둔 말';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    s.go('가.hwp');
+    s.pressCell(1, 0);
+    await s.calm(8);
+    paste(GRID)(s);
+    await rest();
+    letter('s', 'KeyS')(s);
+    await rest();
+    s.go('나.hwp');
+    s.ta().focus();
+    await s.calm(12);
+    const there = [bar(), document.activeElement === s.ta()];
+    s.go('가.hwp');
+    await s.calm(8);
+    const back = bar();
+    await s.close();
+    document.body.innerHTML = '';
+    return { there, back };
+  };
+  const want = await run(0, 0, true);
+  expect(want).toEqual({ there: ['적어 둔 말', true], back: '/나누기 ' });
+  for (const [edit, ask] of [...DELAYS, [60, 5]] as const) expect(await run(edit, ask, false), `고침 ${edit}ms, 물음 ${ask}ms`).toEqual(want);
+});
+
 for (const seed of SEEDS) {
   test(`씨앗 ${seed}: 답이 아무 때나 와도 하나씩 기다린 것과 같다`, async () => {
     const d = dice(1000 + seed);
