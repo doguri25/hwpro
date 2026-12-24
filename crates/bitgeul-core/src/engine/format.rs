@@ -222,6 +222,44 @@ impl Pending {
         Ok(Pending { section, count: sec.paragraphs.len(), cell, hosts, before })
     }
 
+    /// 입힌 뒤 본문 문단의 줄을 제자리에 둔다. 줄이 그대로면 받은 배치를 건드리지 않는다.
+    /// - 스타일을 입히면 rhwp는 그 문단의 줄을 쪽 맨 위(0)에서부터 적고 뒤 문단은 그대로 둔다. 앞에 그림이 있으면 새 쪽으로 읽혀 저장이
+    ///   거절된다. 입히기 전 자리로 내리고, 높이가 바뀐 만큼 뒤 문단을 민다.
+    /// - 글자 크기를 바꾸면 그림을 비켜 가던 줄을 전폭으로 접는다([`edit::beside_float`]).
+    fn settle_lines(&self, core: &mut DocumentCore) {
+        if self.cell {
+            return;
+        }
+        let top = |p: &Paragraph| p.line_segs.first().map_or(0, |l| l.vertical_pos);
+        let Some(sec) = core.document().sections.get(self.section as usize) else { return };
+        let was_now = || self.hosts.iter().filter_map(|(para, was)| Some((*para, was, sec.paragraphs.get(*para)?)));
+        let fell = |was: &Paragraph, now: &Paragraph| top(was) > 0 && !now.line_segs.is_empty() && top(now) == 0;
+        let fallen: Vec<(usize, &Paragraph)> = was_now().filter(|(_, was, now)| fell(was, now)).map(|(para, was, _)| (para, was)).collect();
+        let shapes = &core.document().doc_info.para_shapes;
+        let gaps = |p: &Paragraph| shapes.get(p.para_shape_id as usize).map(|s| (s.spacing_before, s.spacing_after));
+        let wider = |was: &Paragraph, now: &Paragraph| was.line_segs.iter().zip(&now.line_segs).any(|(a, b)| b.segment_width > a.segment_width);
+        // (문단, 위아래 간격까지 바뀌어 rhwp가 앞뒤 문단과 다시 이어야 하는가)
+        let again: Vec<(usize, bool)> = was_now()
+            .filter(|(_, was, now)| fell(was, now) || wider(was, now))
+            .map(|(para, was, now)| (para, fell(was, now) && gaps(was) != gaps(now)))
+            .collect();
+        if !fallen.is_empty() {
+            let paras = &mut core.document_mut().sections[self.section as usize].paragraphs;
+            // 뒤에서부터: 뒤 문단들이 새 높이로 이어져 있어야 한꺼번에 밀린다.
+            for (para, was) in fallen.into_iter().rev() {
+                let (head, rest) = paras.split_at_mut(para + 1);
+                let now = &mut head[para];
+                now.line_segs.iter_mut().for_each(|l| l.vertical_pos = l.vertical_pos.saturating_add(top(was)));
+                // 쪽을 넘기던 문단은 끝이 처음보다 위다. 뒤 문단은 이미 새 쪽의 자리다.
+                shift_following(rest, seg_end(was).filter(|end| *end >= top(was)), seg_end(now));
+            }
+        }
+        for (para, joined) in again {
+            let at = TextPos { section: self.section, para: para as u32, offset: 0, cell: Vec::new() };
+            if joined { edit::remeasure(core, &at) } else { edit::beside_float(core, &at) }
+        }
+    }
+
     /// 입힌 뒤: 대상 밖 문단 가운데 줄 배치가 바뀐 것만 남긴다.
     fn finish(self, core: &mut DocumentCore) -> LayoutSave {
         let Pending { section, count, cell, hosts, before } = self;
@@ -1070,6 +1108,9 @@ pub(crate) fn exec_targets(
         }
         None => Ok(()),
     });
+    if done.is_ok() {
+        pending.settle_lines(core);
+    }
     if let Err(e) = done {
         // 이미 바꾼 문단(일부 바뀌었을 수 있다)과 그 때문에 줄 배치가 바뀐 문단을 입히기 전으로 되살린다.
         if let Err(re) = pending.finish(core).put(core) {

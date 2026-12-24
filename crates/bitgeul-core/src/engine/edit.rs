@@ -479,6 +479,50 @@ fn joined_or_split(cmd: &EditCmd) -> Option<(&TextPos, (u32, u32))> {
     }
 }
 
+/// 본문 문단을 지우거나 나누거나 합치거나 글자 크기를 바꾼 뒤: 떠 있는 그림이나 도형 옆이면 그 문단의 줄을 다시 잰다. rhwp는 글을 넣고
+/// 바꿀 때만 그림을 비켜 가는 자리를 보고, 나머지는 줄을 전폭으로 접는다. 다시 재지 못해도 글은 그대로이므로 고침을 물리지 않는다.
+pub(super) fn beside_float(core: &mut DocumentCore, at: &TextPos) {
+    let sec = core.document().sections.get(at.section as usize);
+    if at.cell.is_empty() && sec.is_some_and(|s| near_float(&s.paragraphs, at.para as usize)) {
+        remeasure(core, at);
+    }
+}
+
+/// 문단의 줄과 그 뒤 문단의 자리를 다시 잰다. 실패하면 로그만 남긴다.
+pub(super) fn remeasure(core: &mut DocumentCore, at: &TextPos) {
+    if let Err(e) = swap::reflow(core, at) {
+        eprintln!("빛글: 줄 다시 재기 실패: {}", e.detail);
+    }
+}
+
+/// 한 쪽에 든 줄보다 넉넉한 수: 그림이 이보다 앞에 있으면 옆이 아니다.
+const FAR: usize = 200;
+
+/// `para`번 문단이 앞(또는 자신)의 떠 있는 개체 옆에 놓였을 수 있는가. 비켜 가는 자리는 rhwp가 다시 재며 정하므로 넉넉하게 본다.
+fn near_float(paras: &[Paragraph], para: usize) -> bool {
+    let start = |p: &Paragraph| p.line_segs.first().map(|l| i64::from(l.vertical_pos));
+    // 문단 처음에서 개체의 아래 끝까지. 세로 자리가 용지에서 센 것이면 실제보다 멀다.
+    let reach = |c: &Control| match c {
+        Control::Picture(p) => Some(&p.common),
+        Control::Shape(s) => Some(s.common()),
+        _ => None,
+    }
+    .filter(|c| !c.treat_as_char)
+    .map(|c| i64::from((c.vertical_offset as i32).max(0)) + i64::from(c.height) + i64::from(c.margin.top) + i64::from(c.margin.bottom));
+    let Some(top) = paras.get(para).map(start) else { return false };
+    for host in paras[..=para].iter().rev().take(FAR) {
+        let down = top.zip(start(host)).map(|(top, from)| top - from);
+        if down.is_some_and(|d| d < 0) {
+            // 그 사이에서 쪽이나 단이 바뀌었다.
+            return false;
+        }
+        if let Some(far) = host.controls.iter().filter_map(reach).max() {
+            return down.is_none_or(|d| d < far);
+        }
+    }
+    false
+}
+
 /// 글 명령을 그 자리(본문·칸·머리말·꼬리말·각주)의 길로 실행한다.
 fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     if let Some(erase) = swap::erasing_memo(core, cmd)? {
@@ -537,7 +581,7 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
                         to.offset as usize,
                         None,
                     )
-                    .map(drop)
+                    .map(|_| beside_float(core, from))
                     .map_err(|e| (rhwp_err("지우기")(e), false)),
                 Some(plan) => delete_protected(core, from, to, plan),
             };
@@ -583,6 +627,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
             split_body(core, p, EndKeep::Inline, None, "나누기")?;
             journal.split(p.section, p.para);
             let next = at(p, p.para + 1, 0);
+            beside_float(core, p);
+            beside_float(core, &next);
             Ok(Applied { forward: cmd.clone(), undo: Undo::Join { at: next.clone(), look }, caret: next })
         }
         EditCmd::JoinWithPrevious { at: p } => {
@@ -606,6 +652,7 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
                 return Err(rhwp_err("합치기")(e));
             }
             journal.join(p.section, p.para);
+            beside_float(core, &caret);
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
         // 다시 하기만 여기로 온다(처음은 `DocEngine::exec_page_break`). 할 일이 있던 명령만 기록에 남는다.
