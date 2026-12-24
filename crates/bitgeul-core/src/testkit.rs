@@ -808,6 +808,40 @@ pub fn inner_hwpx_fixture() -> Vec<u8> {
     })
 }
 
+/// 구역 0의 최상위 문단 `unit`에 든 표(안쪽 표까지)의 높이를 모두 `height`로 적고 표 머리 손잡이를 단 문서: 그 문단은 단위 안에서
+/// 병합하고, 칸을 고치면 rhwp가 표 높이를 다시 재 더 크게 적는다. hwp의 표 머리는 한/글이 쓰는 길이(몸 46바이트)로 늘린다: rhwp가 만든 문서의
+/// 짧은 머리는 다시 쓸 때 길어지고, 길이가 바뀐 머리는 통째로 받는다.
+pub fn short_tables(o: Vec<u8>, unit: usize, height: u32, hwpx: bool) -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, units, TAG_CTRL_HEADER};
+
+    if hwpx {
+        return mark_hwpx_table_unit(&o, unit, |u, pfx| {
+            let mut parts = u.split(&format!("<{pfx}:sz ")).map(str::to_string).collect::<Vec<_>>();
+            for x in &mut parts[1..] {
+                let at = x.find("height=\"").expect("표 높이") + 8;
+                let end = at + x[at..].find('"').expect("높이 끝");
+                x.replace_range(at..end, &height.to_string());
+            }
+            parts.join(&format!("<{pfx}:sz "))
+        });
+    }
+    rewrite_hwp_section0(o, |mut sec| {
+        mark_hwp_cell_lists(&mut sec, unit);
+        let recs = parse_recs(&sec).expect("레코드");
+        let u = units(&recs)[unit];
+        for r in recs.iter().rev().filter(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_CTRL_HEADER) {
+            if sec[r.body..r.body + 4] == *b" lbt" {
+                assert!(r.end - r.body <= 46 && r.body == r.start + 4, "표 머리");
+                sec[r.body + 20..r.body + 24].copy_from_slice(&height.to_le_bytes());
+                let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (46 << 20);
+                sec[r.start..r.body].copy_from_slice(&head.to_le_bytes());
+                sec.splice(r.end..r.end, vec![0; 46 - (r.end - r.body)]);
+            }
+        }
+        sec
+    })
+}
+
 /// `long_table_fixture`의 행 수. 계획은 40행이었으나 rhwp 0.9.2 조판으로 40행은 한 쪽에 들어가 60행으로 했다.
 pub const LONG_TABLE_ROWS: u16 = 60;
 

@@ -27,7 +27,8 @@
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
-//! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B).
+//! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B). 비운 누름틀의 문단처럼 줄 배치를 빼고 내보낸 문단은 R에 적힌 0이 아니라
+//! 화면의 줄 수로 견준다(`EditJournal::unlined`).
 //!
 //! ③ 확장 컨트롤 덧붙은 값(`merge_unit_with`의 `ext`, 기준이 `CaptureOptions::ext_payload`로 만들어졌을 때만): 문단 자기
 //! 부분이 O ≠ B이지만 PARA_TEXT의 8단위 컨트롤 글자 덧붙은 값(`records::ext_payloads`)을 가리면 같을 때, (나) 대신 R 자기
@@ -233,7 +234,7 @@ fn same_children(x: &Node, y: &Node) -> bool {
 }
 
 /// 문단 마디의 줄 수(첫 자기 레코드인 PARA_HEADER 몸 16..18).
-fn lines(buf: &[u8], p: &Node) -> Option<[u8; 2]> {
+fn lines(buf: &[u8], p: &Node) -> Option<usize> {
     let first = p.own().next()?;
     let unit = buf.get(first.clone())?;
     let rec = *parse_recs(unit).ok()?.first()?;
@@ -241,7 +242,7 @@ fn lines(buf: &[u8], p: &Node) -> Option<[u8; 2]> {
         return None;
     }
     let lc = unit.get(rec.body + LINE_COUNT.start..rec.body + LINE_COUNT.end)?;
-    Some([lc[0], lc[1]])
+    Some(usize::from(u16::from_le_bytes([lc[0], lc[1]])))
 }
 
 /// 자기 부분을 어디서 가져오나.
@@ -509,7 +510,8 @@ impl Merger<'_> {
                     let mut p = key.outer.clone();
                     p.push(CellStep { control: key.control, cell: key.cell, para: oi as u32 });
                     let (bytes, g) = self.para(op, bp, rp, cell.paras.get(oi), &p)?;
-                    grew |= g || lines(self.b, bp) != lines(self.r, rp);
+                    let unlined = self.at.journal.unlined(self.at.section, self.at.para, &p);
+                    grew |= g || lines(self.b, bp) != unlined.or_else(|| lines(self.r, rp));
                     out.push(bytes);
                 }
                 None => {

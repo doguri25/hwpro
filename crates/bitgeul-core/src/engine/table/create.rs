@@ -219,18 +219,20 @@ impl DocEngine {
         let started = std::time::Instant::now();
         #[cfg(feature = "testkit")]
         self.side_effect_hook(base);
-        let r1 = {
+        let (r1, journal) = {
             // 저장과 같은 모형을 내보낸다(`save::export_for_save`).
             let mut core = GuideLooks::new(&mut self.core, &self.guides);
-            let mut lines = LinesOut::new(&mut core, self.format == DocFormat::Hwp);
+            let journal = core.journal(&self.journal);
+            let mut lines = LinesOut::new(&mut core);
             let doc = TrimGuard::new(&mut lines, base.o_counts.as_ref());
-            match self.format {
+            let r1 = match self.format {
                 DocFormat::Hwpx => doc.export_hwpx_native(),
                 _ => doc.export_hwp_native(),
-            }
+            };
+            (r1, journal)
         };
         let verdict = match r1 {
-            Ok(r1) => match preserve::merge(base, &r1, &self.journal, &PreserveOptions::default()) {
+            Ok(r1) => match preserve::merge(base, &r1, &journal, &PreserveOptions::default()) {
                 Err(PreserveError::Locked { section }) => {
                     Err(EngineError::new(ErrorCode::SideEffectLocked, format!("잠긴 단위가 바뀜(구역 {section})")))
                 }

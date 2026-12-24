@@ -358,13 +358,20 @@ impl<'a> GuideLooks<'a> {
         }
         guard
     }
+
+    /// 저장에 실을 편집 지도: 안내문을 담은 문단의 줄 수를 적어 둔다([`LinesOut`]).
+    pub(crate) fn journal(&self, journal: &EditJournal) -> EditJournal {
+        let lines = |at| para_at(self.core, at).ok().map(|p| (at, p.line_segs.len()));
+        journal.without_lines(self.emptied.iter().filter_map(|e| lines(&e.0)))
+    }
 }
 
-/// 안내문을 담은 문단([`GuideLooks`]의 `emptied`)의 줄 배치를 hwp로 내보내는 동안만 빼 두는 보호자. 놓을 때 되돌린다(실패·패닉에도).
+/// 안내문을 담은 문단([`GuideLooks`]의 `emptied`)의 줄 배치를 내보내는 동안만 빼 두는 보호자. 놓을 때 되돌린다(실패·패닉에도).
 ///
 /// 그 문단의 줄은 안내문이 없는 글로 잰 것인데 저장본의 글에는 안내문이 있다. 줄이 없으면 한/글이 스스로 잰다. rhwp의 "줄이 글보다
-/// 낡았다"는 깃발을 켜면 rhwp가 줄 배치 레코드를 빼고 문단 머리의 줄 수를 0으로 적는다. 저장이 견줄 걷기(`format_expect` 따위)는 줄이 있는
-/// 모형에서 떠야 하므로 내보내기만 감싼다. hwpx는 rhwp가 다시 잰 줄을 적지 않아 필요 없다. 받을 때부터 빈 틀이 있던 문단은 건드리지 않는다.
+/// 낡았다"는 깃발을 켜면 rhwp가 줄 배치를 빼고 적는다(hwp는 문단 머리의 줄 수도 0). 저장이 견줄 걷기(`format_expect` 따위)는 줄이 있는
+/// 모형에서 떠야 하므로 내보내기만 감싼다. 병합은 화면의 줄 수를 따로 받는다([`GuideLooks::journal`]). 받을 때부터 빈 틀이 있던 문단은
+/// 건드리지 않는다.
 pub(crate) struct LinesOut<'a, 'b> {
     looks: &'a mut GuideLooks<'b>,
     /// 깃발을 켠 문단들.
@@ -372,10 +379,12 @@ pub(crate) struct LinesOut<'a, 'b> {
 }
 
 impl<'a, 'b> LinesOut<'a, 'b> {
-    pub(crate) fn new(looks: &'a mut GuideLooks<'b>, hwp: bool) -> LinesOut<'a, 'b> {
+    pub(crate) fn new(looks: &'a mut GuideLooks<'b>) -> LinesOut<'a, 'b> {
         #[cfg(feature = "testkit")]
-        let hwp = hwp && !KEEP_LINES.with(std::cell::Cell::get);
-        let filled: Vec<TextPos> = looks.emptied.iter().filter(|_| hwp).map(|e| e.0.clone()).collect();
+        let keep = KEEP_LINES.with(std::cell::Cell::get);
+        #[cfg(not(feature = "testkit"))]
+        let keep = false;
+        let filled: Vec<TextPos> = looks.emptied.iter().filter(|_| !keep).map(|e| e.0.clone()).collect();
         let mut guard = LinesOut { looks, marked: Vec::new() };
         for at in filled {
             if let Some(p) = look::paragraph_mut(guard.looks, &at).ok().filter(|p| !p.stored_text_partition_dirty) {

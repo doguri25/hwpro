@@ -89,7 +89,12 @@ pub struct EditJournal {
     plan: Hold,
     /// 글을 이어 넣을 자리가 누름틀의 안인가 밖인가(`engine/seam.rs`).
     pub(super) seam: Option<Box<Seam>>,
+    /// 줄 배치를 빼고 내보낸 문단과 화면의 줄 수. 저장 한 벌이 든 사본에만 적는다([`Self::without_lines`]).
+    unlined: Vec<Unlined>,
 }
+
+/// 원본의 구역, 최상위 문단, 칸 길과 줄 수.
+type Unlined = (u32, u32, Vec<CellStep>, usize);
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -292,6 +297,21 @@ impl EditJournal {
             orig.push(CellStep { control: step.control, cell: step.cell, para: p });
         }
         Origin::Orig { para: top, cell: orig }
+    }
+
+    /// 저장에 실을 사본. `paras`는 줄 배치를 빼고 내보낸 문단(지금 자리)과 그 화면의 줄 수다: 저장본에는 줄이 없으므로 병합의 높이 규칙은
+    /// 이 수로 견준다.
+    pub(crate) fn without_lines<'a>(&self, paras: impl Iterator<Item = (&'a TextPos, usize)>) -> EditJournal {
+        let from = |(at, n): (&TextPos, usize)| match self.origin(at.section, at.para, &at.cell) {
+            Origin::Orig { para, cell } => Some((at.section, para, cell, n)),
+            _ => None,
+        };
+        EditJournal { unlined: paras.filter_map(from).collect(), ..self.clone() }
+    }
+
+    /// 원본 자리의 문단을 줄 배치 없이 내보냈으면 그 화면의 줄 수.
+    pub(crate) fn unlined(&self, section: u32, para: u32, cell: &[CellStep]) -> Option<usize> {
+        self.unlined.iter().find(|x| (x.0, x.1, x.2.as_slice()) == (section, para, cell)).map(|x| x.3)
     }
 
     /// 지금 최상위 문단 `para`(구역 `section`)가 품은 칸 목록 지도를 모두 버린다(바깥 칸 길 아래 것까지).

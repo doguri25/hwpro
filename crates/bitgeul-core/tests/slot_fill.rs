@@ -5,12 +5,13 @@
 //! 값이 rhwp가 쓰는 것과 달라 문단이 글만 열리는 것이다(한/글이 쓴 양식이 거의 그렇다). 표본 측정은 `tests/slot_gate.rs`.
 #![cfg(feature = "testkit")]
 
+use std::io::Read;
 use std::sync::OnceLock;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT};
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{box_fixture, edit_fixture, mark_field_ends, BoxSpot, EditFixture};
+use bitgeul_core::testkit::{box_fixture, edit_fixture, mark_field_ends, short_tables, BoxSpot, EditFixture};
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
@@ -1131,15 +1132,38 @@ fn an_emptied_value_leaves_the_guide_in_the_file() {
     });
 }
 
+/// hwpx의 문단마다(닫히는 차례) (글, 줄 배치의 줄 수, 그 요소들).
+fn hwpx_lines(o: &[u8]) -> Vec<(String, usize, Vec<u8>)> {
+    let mut xml = String::new();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(o)).expect("zip");
+    z.by_name("Contents/section0.xml").expect("구역").read_to_string(&mut xml).expect("구역 읽기");
+    let (mut open, mut out) = (Vec::new(), Vec::new());
+    for tag in xml.split('<') {
+        let (name, rest) = tag.split_at(tag.find([' ', '>']).unwrap_or(tag.len()));
+        match name {
+            "hp:p" => open.push((String::new(), 0, Vec::new())),
+            "/hp:p" => out.push(open.pop().expect("문단")),
+            "hp:t" => open.last_mut().expect("문단").0.push_str(&rest[1..]),
+            "hp:lineseg" => {
+                let p = open.last_mut().expect("문단");
+                p.1 += 1;
+                p.2.extend(rest.bytes());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// hwp의 문단마다(문서 차례) (글, 문단 머리에 적힌 줄 수, 줄 배치 레코드).
-fn lines_in(o: &[u8]) -> Vec<(String, u16, Vec<u8>)> {
+fn hwp_lines(o: &[u8]) -> Vec<(String, usize, Vec<u8>)> {
     let streams = cfb_streams(o).expect("CFB");
     let sec = plain(&streams, "/BodyText/Section0", compressed(&streams).expect("압축")).expect("구역");
-    let mut out: Vec<(String, u16, Vec<u8>)> = Vec::new();
+    let mut out: Vec<(String, usize, Vec<u8>)> = Vec::new();
     for r in parse_recs(&sec).expect("레코드") {
         let body = &sec[r.body..r.end];
         match (r.tag, out.last_mut()) {
-            (TAG_PARA_HEADER, _) => out.push((String::new(), u16::from_le_bytes([body[16], body[17]]), Vec::new())),
+            (TAG_PARA_HEADER, _) => out.push((String::new(), u16::from_le_bytes([body[16], body[17]]).into(), Vec::new())),
             (TAG_PARA_TEXT, Some(p)) => p.0 = String::from_utf16_lossy(&body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()),
             (TAG_PARA_LINE_SEG, Some(p)) => p.2.extend(body),
             _ => {}
@@ -1148,7 +1172,7 @@ fn lines_in(o: &[u8]) -> Vec<(String, u16, Vec<u8>)> {
     out
 }
 
-/// 비운 틀에 안내문을 담은 hwp 문단은 줄 배치 없이 저장한다. 화면의 줄은 안내문이 없는 글로 잰 것이라 저장본의 글과 맞지 않는다. 다른
+/// 비운 틀에 안내문을 담은 문단은 줄 배치 없이 저장한다. 화면의 줄은 안내문이 없는 글로 잰 것이라 저장본의 글과 맞지 않는다. 다른
 /// 문단의 줄은 그대로다.
 #[test]
 fn a_paragraph_with_the_guide_put_back_is_saved_without_lines() {
@@ -1156,7 +1180,8 @@ fn a_paragraph_with_the_guide_put_back_is_saved_without_lines() {
     let guide: &'static str = Box::leak(long.repeat(8).into_boxed_str());
     let form: Form = ("까닭: ", Box::leak(Box::new([guide])), " 끝");
     for place in PLACES {
-        for kind in [Kind::Hwp, Kind::Marked] {
+        for kind in KINDS {
+            let lines_in = if kind == Kind::Hwpx { hwpx_lines } else { hwp_lines };
             let what = format!("{place:?} {kind:?}");
             let (o, p) = doc(place, kind, form);
             let given = filled(&o, &p, form);
@@ -1171,10 +1196,11 @@ fn a_paragraph_with_the_guide_put_back_is_saved_without_lines() {
             assert_eq!(was.len(), now.len(), "{what}: 문단 수");
             let mut ours = 0;
             for (a, b) in was.iter().zip(&now) {
-                assert_eq!(usize::from(b.1) * 36, b.2.len(), "{what}: 줄 수와 줄 배치");
+                assert_eq!(b.1 == 0, b.2.is_empty(), "{what}: 줄 수와 줄 배치");
                 if b.0.contains(long) {
                     ours += 1;
-                    assert!(a.1 > 0, "{what}: 받은 문단에는 줄이 있다");
+                    // hwpx의 글상자 문단은 받을 때부터 줄이 없다(rhwp가 만든 시험 문서).
+                    assert!(a.1 > 0 || (kind == Kind::Hwpx && in_box(place)), "{what}: 받은 문단에는 줄이 있다");
                     assert_eq!(b.1, 0, "{what}: 안내문을 담은 문단의 줄");
                 } else {
                     assert_eq!(a, b, "{what}: 다른 문단");
@@ -1182,6 +1208,114 @@ fn a_paragraph_with_the_guide_put_back_is_saved_without_lines() {
             }
             assert_eq!(ours, 1, "{what}: 안내문을 담은 문단");
             there_and_back(&mut e, &given, &p, &want(""));
+        }
+    }
+}
+
+/// 문서의 표마다 표 높이와 칸 높이들(안쪽 표까지).
+fn heights(o: &[u8]) -> Vec<u32> {
+    fn walk(p: &Paragraph, out: &mut Vec<u32>) {
+        for c in &p.controls {
+            match c {
+                Control::Table(t) => {
+                    out.push(t.common.height);
+                    for c in &t.cells {
+                        out.push(c.height);
+                        c.paragraphs.iter().for_each(|p| walk(p, out));
+                    }
+                }
+                Control::Shape(s) => {
+                    let text = s.drawing().and_then(|d| d.text_box.as_ref());
+                    text.iter().flat_map(|t| &t.paragraphs).for_each(|p| walk(p, out));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    open(o).core_for_test().document().sections[0].paragraphs.iter().for_each(|p| walk(p, &mut out));
+    out
+}
+
+/// `doc`의 첫 틀에 `value`가 든 받은 파일. 표 높이는 rhwp가 재는 것보다 작게 적혀 있고, 표를 품은 문단은 단위 안에서 병합한다.
+fn in_short_table(place: At, kind: Kind, value: &str) -> (Vec<u8>, TextPos, usize) {
+    let form = ("성명: ", &["이름"][..], " 귀하");
+    let (o, p) = doc(place, kind, form);
+    let s = first(form).0;
+    let mut e = open(&o);
+    e.apply(&[insert(&p, s, value)], 0).expect("채우기");
+    let unit = if place == At::BoxCell { p.para as usize } else { 1 };
+    (short_tables(save(&mut e), unit, 700, kind == Kind::Hwpx), p, s)
+}
+
+/// 틀을 비워도 줄 수가 그대로인 표의 높이는 받은 것이다. 비운 문단은 줄 배치 없이 나가지만(위 시험) 그것은 줄 수가 바뀐 것이 아니다.
+/// 여러 줄이던 값을 비워 줄 수가 정말 바뀌면 rhwp가 잰 높이를 쓴다.
+#[test]
+fn emptying_a_slot_keeps_the_height_of_its_table() {
+    let long = "가나다라마바사 ".repeat(40);
+    let (mut all, mut bad) = (0, Vec::new());
+    // 글상자 안의 표는 rhwp가 높이를 다시 재지 않는다.
+    for place in [At::Body, At::Cell, At::Nested] {
+        for kind in KINDS {
+            for (value, same) in [(VALUE, true), (long.as_str(), false)] {
+                let what = format!("{place:?} {kind:?} {}자", value.chars().count());
+                let (o, p, s) = in_short_table(place, kind, value);
+                let was = heights(&o);
+                assert!(was.contains(&700), "{what}: 받은 표 높이");
+                let mut e = open(&o);
+                let now = |e: &DocEngine| para(e.core_for_test(), &p).line_segs.len();
+                let lines = now(&e);
+                e.apply(&[delete(&p, s, s + value.chars().count())], 0).expect("비우기");
+                assert_eq!(now(&e) == lines, same, "{what}: 줄 수");
+                let snap = e.export_for_save().expect("내보내기");
+                let saved = save(&mut e);
+                if place != At::Body {
+                    assert_ne!(heights(&snap.r1), was, "{what}: 시험 준비: rhwp가 표 높이를 다시 잰다");
+                }
+                all += 1;
+                if (heights(&saved) == was) != (same || place == At::Body) {
+                    bad.push(format!("{what}: {was:?} → {:?}", heights(&saved)));
+                }
+                undo_all(&mut e);
+                assert!(save(&mut e) == o, "{what}: 되돌린 저장본 = 받은 파일");
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{all}벌 가운데 {}벌의 표 높이:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 용지를 바꾼 문서에서 칸의 틀을 비워도, 비운 뒤에 용지를 바꿔도 저장된다.
+#[test]
+fn a_slot_can_be_emptied_in_a_document_with_new_paper() {
+    let long = "가나다라마바사 ".repeat(40);
+    for place in [At::Body, At::Cell, At::Nested, At::BoxCell] {
+        for (kind, value) in KINDS.into_iter().flat_map(|k| [(k, VALUE), (k, &long)]) {
+            let (o, p, s) = in_short_table(place, kind, value);
+            for (tall, before) in [(true, 0), (false, 0), (false, 200)] {
+                for paper_first in [true, false] {
+                    let what = format!("{place:?} {kind:?} {}자 용지 먼저 {paper_first} 긴 쪽 {tall} 앞글 {before}자", value.chars().count());
+                    let mut e = open(&o);
+                    let page = e.page_setup(0).expect("용지");
+                    let mut margins = page.margins;
+                    margins.left -= 1417;
+                    let around = margins.top + margins.bottom + margins.header + margins.footer;
+                    let height = if tall { page.height } else { around + 20_000 };
+                    e.apply(&[insert(&at_host(&TextPos { para: 0, ..p.clone() }), 0, &"가".repeat(before))], 0).expect("앞글");
+                    let paper = EditCmd::SetPage { section: 0, width: page.width, height, landscape: page.landscape, margins };
+                    let mut cmds = [paper, delete(&p, s, s + value.chars().count())];
+                    if !paper_first {
+                        cmds.reverse();
+                    }
+                    for (i, c) in cmds.into_iter().enumerate() {
+                        e.apply(&[c], (i + 1) as u64 * 5_000).unwrap_or_else(|r| panic!("{what}: {i}번째 {r:?}"));
+                    }
+                    let snap = e.export_for_save().expect("내보내기");
+                    let out = snap.merged().unwrap_or_else(|r| panic!("{what}: 병합 {r}"));
+                    snap.check(&out).unwrap_or_else(|r| panic!("{what}: 검증 {r}"));
+                    undo_all(&mut e);
+                    assert!(save(&mut e) == o, "{what}: 되돌린 저장본 = 받은 파일");
+                }
+            }
         }
     }
 }

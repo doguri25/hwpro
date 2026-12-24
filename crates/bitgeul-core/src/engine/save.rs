@@ -127,10 +127,9 @@ impl DocEngine {
         let mut core = GuideLooks::new(&mut self.core, &self.guides);
         let r1 = {
             // hwp는 rhwp 줄 배치 표지도(`TagsHidden`), 꼬리도 내보내는 동안만 뗀다(놓을 때 되붙는다, 실패해도).
-            // 안내문을 담은 hwp 문단의 줄 배치도 그동안만 뺀다(`LinesOut`).
-            let hwp = self.format == DocFormat::Hwp;
-            let mut lines = LinesOut::new(&mut core, hwp);
-            let mut hidden = TagsHidden::new(&mut lines, hwp);
+            // 안내문을 담은 문단의 줄 배치도 그동안만 뺀다(`LinesOut`).
+            let mut lines = LinesOut::new(&mut core);
+            let mut hidden = TagsHidden::new(&mut lines, self.format == DocFormat::Hwp);
             let doc = TrimGuard::new(&mut hidden, base.o_counts.as_ref());
             match self.format {
                 DocFormat::Hwpx => doc.export_hwpx_native(),
@@ -144,7 +143,7 @@ impl DocEngine {
             revision: self.revision,
             base,
             r1,
-            journal: self.journal.clone(),
+            journal: core.journal(&self.journal),
             text: text_walk(&core),
             pictures: picture_walk(&core),
             shapes,
