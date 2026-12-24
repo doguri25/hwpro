@@ -1863,6 +1863,9 @@ pub struct CaretAt {
     pub rect: CaretRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
+    /// 여기에 치면 누름틀 안에 드는가. 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slot: bool,
 }
 
 /// 쪽의 위 여백(머리말)인가 아래 여백(꼬리말)인가.

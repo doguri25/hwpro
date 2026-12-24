@@ -653,7 +653,7 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd, seam: Opti
         }
         EditCmd::SplitParagraph { .. } => {
             let slot = edit::split_slot(&paras_mut(core, at)?[p], at.offset, EndKeep::Inline);
-            left_marks::carrying(core, at, |core| {
+            left_marks::carrying(core, at, EndKeep::Inline, |core| {
                 match place {
                     Place::Margin(header, apply) => core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None),
                     Place::MarginCell | Place::Box => core.split_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at), slot, None),

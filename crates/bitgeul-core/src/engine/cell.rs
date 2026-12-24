@@ -100,7 +100,7 @@ fn split_cell(
     what: &'static str,
 ) -> Result<(), EngineError> {
     let slot = edit::split_slot(cell_paragraph(core, pos)?, pos.offset, keep);
-    left_marks::carrying(core, pos, |core| {
+    left_marks::carrying(core, pos, keep, |core| {
         core.split_paragraph_in_cell_by_path(pos.section as usize, pos.para as usize, &path_of(pos), slot, meta)
             .map(drop)
             .map_err(rhwp_err(what))

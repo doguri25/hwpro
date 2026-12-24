@@ -181,19 +181,23 @@ fn a_table_height_off_by_rounding_returns_exactly() {
     }
 }
 
-/// 링크 안에서 나눈 것은 문단을 통째로 되살려 되돌린다. 그때도 표가 줄어든다. 누름틀의 값 가운데는
+/// 링크 안이나 빈 누름틀로 끝나는 문단의 끝에서 나눈 것은 문단을 통째로 되살려 되돌린다. 그때도 표가 줄어든다. 누름틀의 값 가운데는
 /// 나누지 않는다.
 #[test]
 fn an_inline_table_shrinks_back_after_a_split_inside_a_field() {
     for x in [false, true] {
+        let slot_at = |core: &mut DocumentCore, at| {
+            core.insert_click_here_field_at_by_path(0, 1, &[(0, 2, 0)], at, "안내", "", "틀", true).expect("누름틀");
+        };
         let value = table_doc(x, |core| {
-            core.insert_click_here_field_at_by_path(0, 1, &[(0, 2, 0)], 2, "안내", "", "틀", true).expect("누름틀");
+            slot_at(core, 2);
             core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 2, "마바사").expect("누름틀 글");
         });
         let mut e = open(&value);
         let was = frame(&e);
         assert_eq!(e.apply(&[split(cell(0, 3))], 0).expect_err("값 가운데").code, ErrorCode::PartLocked);
         assert_eq!(frame(&e), was, "hwpx {x}: 거절하면 그대로다");
+        let empty = table_doc(x, |core| slot_at(core, 4));
         let link = table_doc(x, |core| {
             let at = HyperlinkTarget { section: 0, para: 1, cell_path: vec![(0, 2, 0)] };
             core.insert_hyperlink_native(&at, 1, 4, "https://example.com/").expect("링크");
@@ -203,7 +207,7 @@ fn an_inline_table_shrinks_back_after_a_split_inside_a_field() {
             core.insert_footnote_by_path_native(0, 1, &[(0, 2, 0)], 2).expect("각주");
             put_mark(core, &cell(0, 2), mark('책'));
         });
-        for (what, o, at) in [("링크", link, 2), ("각주와 책갈피", note, 2)] {
+        for (what, o, at) in [("빈 누름틀", empty, 4), ("링크", link, 2), ("각주와 책갈피", note, 2)] {
             let p = open(&o);
             let field = paragraph_of(p.core_for_test(), &cell(0, 0));
             assert!(!field.controls.is_empty(), "{what} hwpx {x}: 시험 문서");

@@ -579,9 +579,13 @@ fn selection_zone() -> Selection {
         zone: Some(CaretZone::Footer),
     }
 }
-/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이 붙는다.
+/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이, 누름틀의 자리면 `slot`이 붙는다.
 fn caret_ats() -> Vec<CaretAt> {
-    vec![CaretAt { rect: caret_rect(), zone: None }, CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer) }]
+    vec![
+        CaretAt { rect: caret_rect(), zone: None, slot: false },
+        CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer), slot: false },
+        CaretAt { rect: caret_rect(), zone: None, slot: true },
+    ]
 }
 /// `doc_zone`의 답: 들어간 꼬리말, 앞 구역에서 이어받았지만 이 쪽에서 감춘 머리말, 표 칸 안에 놓여 못 들어가는 머리말, 없음,
 /// 앞에 같은 것이 또 있어 못 고치는 머리말.

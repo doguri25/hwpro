@@ -40,6 +40,7 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
+use super::slot;
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -587,7 +588,8 @@ impl DocEngine {
     /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다. `after`는 `Caret.after`다.
     pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
-        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone }))
+        let slot = slot::takes(&self.core, pos);
+        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot }))
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.

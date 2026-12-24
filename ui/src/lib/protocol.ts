@@ -283,7 +283,9 @@ export interface Caret { pos: TextPos; rect: CaretRect | null;
   /** 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
   after?: number }
 /** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
-export interface CaretAt extends CaretRect { zone?: CaretZone }
+export interface CaretAt extends CaretRect { zone?: CaretZone;
+  /** 여기에 치면 누름틀 안에 든다. */
+  slot?: true }
 export type MarginKind = 'header' | 'footer';
 /** `docZone`의 답(N5): 그 쪽의 머리말(꼬리말)과 들어갈 자리. 있으면 핵심부가 이 쪽을 기억해, 같은 머리말 자리를 다시 물으면 이 쪽의
  * 네모를 준다. 본문·표 칸의 자리를 물으면(누르기·커서·선택·이동) 잊는다. */
@@ -1151,7 +1153,7 @@ const isAfterKey = (v: Rec): boolean => v.after === undefined || isUint(v.after)
 const isZoneKey = (v: Rec): boolean => v.zone === undefined || CARET_ZONES.includes(v.zone as string);
 
 export function isCaretAt(v: unknown): v is CaretAt {
-  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone'])]) && isRectVals(v) && isZoneKey(v);
+  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone', 'slot'])]) && isRectVals(v) && isZoneKey(v) && (v.slot === undefined || v.slot === true);
 }
 
 export function isCaret(v: unknown): v is Caret {

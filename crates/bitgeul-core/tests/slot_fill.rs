@@ -730,6 +730,80 @@ fn many_lines_pasted_into_a_slot_are_joined() {
     });
 }
 
+/// 끝 표지에 예비 값이 든 문단은 나눌 수 없다: 막히고 문서는 그대로다. 나눌 수 있으면 되돌려 놓고 `false`다.
+fn refused(e: &mut DocEngine, cmd: &EditCmd) -> bool {
+    match e.apply(std::slice::from_ref(cmd), 0) {
+        Ok(_) => {
+            undo_all(e);
+            false
+        }
+        Err(err) => {
+            assert_eq!(err.code, ErrorCode::PartLocked);
+            assert_eq!(undo_all(e), 0);
+            true
+        }
+    }
+}
+
+/// 빈 틀로 끝나는 문단의 끝에서 줄을 바꾸면 틀은 제 문단에 남고, 다음 줄에 쓴 글(요약 넣기)은 틀에 들지 않는다.
+#[test]
+fn a_new_line_after_a_slot_leaves_the_slot_behind() {
+    each(|o, p, form| {
+        if !form.2.is_empty() {
+            return;
+        }
+        let (s, want) = first(form);
+        let next = after(p, 1);
+        let mut e = open(o);
+        if refused(&mut e, &split(p, s)) {
+            return;
+        }
+        e.apply(&[split(p, s), insert(&next, 0, "요약"), split(&next, 2), insert(&after(p, 2), 0, "둘째")], 0).expect("줄 바꾸고 넣기");
+        assert_eq!(seen(e.core_for_test(), &next), ("요약".into(), vec![]), "다음 줄");
+        // 화면은 커서의 자리가 틀인지 보고 넣을 자리를 고른다(`insertLines.ts`).
+        let mut slot = |at: &TextPos| e.caret_at(at, None).expect("커서").expect("네모").slot;
+        assert_eq!((slot(&at(p, s)), slot(&next)), (true, false));
+        assert_eq!(seen(e.core_for_test(), &after(p, 2)), ("둘째".into(), vec![]), "그다음 줄");
+        assert_eq!(guides(open(&save(&mut e)).core_for_test(), p), guides(open(o).core_for_test(), p), "안내문");
+        there_and_back(&mut e, o, p, &want(""));
+        // 줄만 바꾸고, 앞의 틀을 채우고, 줄을 다시 붙인다.
+        let mut e = open(o);
+        e.apply(&[split(p, s)], 0).expect("줄 바꾸기");
+        assert_eq!(seen(e.core_for_test(), &next), (String::new(), vec![]), "빈 줄");
+        e.apply(&[insert(p, s, "홍")], 5_000).expect("앞 줄의 틀 채우기");
+        e.apply(&[EditCmd::JoinWithPrevious { at: next.clone() }], 10_000).expect("줄 붙이기");
+        there_and_back(&mut e, o, p, &want("홍"));
+        // 문단의 처음에서 하는 쪽 나누기는 문단을 나누지 않는다.
+        if p.cell.is_empty() && s > 0 {
+            let mut e = open(o);
+            e.apply(&[EditCmd::PageBreak { at: at(p, s), on: true }], 0).expect("쪽 나누기");
+            e.apply(&[insert(&next, 0, "요약")], 5_000).expect("새 쪽에 넣기");
+            assert_eq!(seen(e.core_for_test(), &next), ("요약".into(), vec![]), "새 쪽");
+            there_and_back(&mut e, o, p, &want(""));
+        }
+    });
+}
+
+/// 틀로 시작하는 문단의 앞에 제 문단으로 넣는 글(`insertLines.ts`)은 먼저 나누고 앞 문단에 쓴다. 틀은 글과 함께 뒤에 남는다.
+#[test]
+fn a_new_line_before_a_slot_leaves_the_slot_behind() {
+    each(|o, p, form| {
+        if !form.0.is_empty() || form.2.is_empty() {
+            return;
+        }
+        let mut e = open(o);
+        if refused(&mut e, &split(p, 0)) {
+            return;
+        }
+        e.apply(&[split(p, 0), insert(p, 0, "요약"), split(p, 2), insert(&after(p, 1), 0, "둘째")], 0).expect("나누고 넣기");
+        assert_eq!(seen(e.core_for_test(), p), ("요약".into(), vec![]));
+        assert_eq!(seen(e.core_for_test(), &after(p, 1)), ("둘째".into(), vec![]));
+        assert_eq!(seen(e.core_for_test(), &after(p, 2)), seen(open(o).core_for_test(), p), "있던 문단");
+        assert_eq!(guides(open(&save(&mut e)).core_for_test(), &after(p, 2)), guides(open(o).core_for_test(), p), "안내문");
+        there_and_back(&mut e, o, p, &("요약".into(), vec![]));
+    });
+}
+
 /// 값이 든 틀로 시작하는 문단의 맨 앞에 넣은 줄은 틀보다 앞의 문단이 된다. 값은 틀에 그대로 있다.
 #[test]
 fn lines_put_before_a_filled_slot_stay_before_it() {

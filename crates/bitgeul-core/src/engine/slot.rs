@@ -75,6 +75,11 @@ pub(crate) fn reaches(core: &DocumentCore, at: &TextPos) -> bool {
     !zone_edit::is_in(core, at) || zone_edit::is_box(core, at)
 }
 
+/// `at`에 치면 누름틀 안에 드는가.
+pub(crate) fn takes(core: &DocumentCore, at: &TextPos) -> bool {
+    reaches(core, at) && para_at(core, at).is_ok_and(|p| slot_at(p, at.offset).is_some())
+}
+
 /// 글 자리 `offset`이 틀의 안이거나 끝인가.
 pub(crate) fn touches(p: &Paragraph, offset: u32) -> bool {
     let at = offset as usize;
@@ -199,6 +204,13 @@ pub(crate) fn shuts_out(p: &Paragraph, offset: u32, hwpx: bool) -> bool {
     let at = offset as usize;
     let held = slots(p).any(|(r, _)| r.start_char_idx == at && holds_object(r));
     held && (hwpx || at < p.text.chars().count()) && slot_at(p, offset).is_none()
+}
+
+/// 글 자리 `offset`이 문단의 글 끝이고 거기에 빈 틀이 있는가. rhwp는 그 자리에서 나누면 틀을 새 문단으로 보낸다. 줄을 바꾸는 사람은 틀을
+/// 두고 가려는 것이고, 틀이 따라가면 다음 줄에 쓰는 글이 틀에 든다. 그래서 앞 문단을 그대로 둔다(`left_marks::carrying`).
+pub(crate) fn ends_empty(p: &Paragraph, offset: u32) -> bool {
+    let at = offset as usize;
+    at == p.text.chars().count() && slots(p).any(|(r, _)| is_empty(r) && r.start_char_idx == at)
 }
 
 // ---- 글 지우기 ----

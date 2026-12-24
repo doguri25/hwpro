@@ -89,7 +89,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['edit_result', isEditResult],
   ['rich_copy', isRichCopy],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
-  ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
+  ['caret_at', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaretAt)],
   ['note_sides', (v) => {
     const s = v as { caret: unknown; moved: unknown; states: unknown[] };
     return Object.keys(s).join() === 'caret,moved,states' && isCaret(s.caret) && isMoved(s.moved) && s.states.length === 3 && s.states.every(isFormatState);

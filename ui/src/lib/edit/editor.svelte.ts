@@ -898,7 +898,7 @@ export class EditorSession {
     const had = this.caret;
     const near = !!had && (sameList(had.pos, pos) || (had.zone !== undefined && had.zone !== 'footnote' && sameMargin(had.pos, pos)));
     if (!at && !zone && near) zone = had.zone;
-    const rect = at?.zone ? { page: at.page, x: at.x, y: at.y, height: at.height } : at;
+    const rect = at && { page: at.page, x: at.x, y: at.y, height: at.height };
     return { pos, rect, ...(zone ? { zone } : {}), ...(after === undefined ? {} : { after }) };
   }
 

@@ -750,7 +750,7 @@ fn split_body(
     let (s, p) = (at.section as usize, at.para as usize);
     let para = core.document().sections.get(s).and_then(|s| s.paragraphs.get(p)).ok_or_else(EngineError::bad_position)?;
     let slot = split_slot(para, at.offset, keep);
-    left_marks::carrying(core, at, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
+    left_marks::carrying(core, at, keep, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
 }
 
 /// 문단 글 끝 자리에 컨트롤이 있는가(나누면 그 컨트롤이 뒤 문단으로 넘어간다).
