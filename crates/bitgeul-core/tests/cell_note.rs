@@ -18,7 +18,7 @@ use bitgeul_core::preserve::{
 use bitgeul_core::protocol::{
     Align, CaretZone, CellStep, CharProps, EditCmd, EditResult, ErrorCode, Motion, NoNote, ParaProps, TextPos,
 };
-use bitgeul_core::testkit::{cell_note_fixture, odd_cell_note_fixture};
+use bitgeul_core::testkit::{cell_note_fixture, inline_table, odd_cell_note_fixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -591,29 +591,6 @@ fn a_new_note_lives_with_other_edits() {
     }
 }
 
-/// 각주가 든 표를 글자처럼 취급하고, 표가 놓인 줄을 표 높이에 맞춘 문서(rhwp는 그런 표의 높이만 고칠 때마다 그 줄과 함께 다시 적는다).
-fn inline_table(hwpx: bool) -> Vec<u8> {
-    let mut core = DocumentCore::from_bytes(&cell_note_fixture(hwpx, false)).expect("열기");
-    core.set_table_properties_native(0, 1, 0, r#"{"treatAsChar":true}"#).expect("글자처럼");
-    let sec = &mut core.document_mut().sections[0];
-    sec.raw_stream = None;
-    let p = &mut sec.paragraphs[1];
-    let Control::Table(t) = &p.controls[0] else { panic!("표") };
-    let high = t.common.height as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom);
-    let mut line = p.line_segs.first().cloned().unwrap_or_default();
-    (line.line_height, line.text_height, line.baseline_distance, line.tag) = (high, high, high * 17 / 20, 0x60000);
-    let end = line.vertical_pos + high + line.line_spacing;
-    p.line_segs = vec![line];
-    let mut y = end;
-    for q in &mut sec.paragraphs[2..] {
-        for l in &mut q.line_segs {
-            l.vertical_pos = y;
-            y += l.line_height + l.line_spacing;
-        }
-    }
-    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
-}
-
 /// 번호 때문에 칸의 줄이 늘거나 줄면 표 높이도 따라간다: 고친 화면과 저장본을 막 연 화면이 같다.
 #[test]
 fn the_table_grows_with_a_number() {
@@ -626,7 +603,7 @@ fn the_table_grows_with_a_number() {
             let Control::Table(t) = &p.controls[0] else { panic!("표") };
             (t.common.height, p.line_segs[0].line_height)
         };
-        let base = inline_table(hwpx);
+        let base = inline_table(&cell_note_fixture(hwpx, false), hwpx);
         // 칸 2의 글을 한 줄에 꽉 채운 문서.
         let with = |fill: &str| {
             let mut e = open(&base);

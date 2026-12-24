@@ -9,7 +9,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{has_fields, is_split_movable, rhwp_err};
 use super::error::EngineError;
-use super::{cell, left_marks, zone, zone_edit};
+use super::{cell, format, left_marks, zone, zone_edit};
 use crate::protocol::TextPos;
 
 /// 고치기 전 문단에서 글을 다시 넣거나 나누는 것만으로는 돌아오지 않는 값. 되살린 문단의 글자 자리가 그때와 같으면
@@ -72,10 +72,19 @@ fn refs(runs: &[(u32, u32)]) -> Vec<CharShapeRef> {
 /// 나눈 것을 다시 합친 문단 `at`을 나누기 전으로 되돌려 놓는다. 글자 모양 구간은 글자 자리와 상관없이 되살린다.
 pub(crate) fn put_joined(core: &mut DocumentCore, at: &TextPos, look: &Look) -> Result<(), EngineError> {
     if let Some(Whole(p)) = &look.whole {
-        let live = paragraph_mut(core, at)?;
+        let i = at.cell.last().map_or(at.para, |step| step.para) as usize;
+        let (head, rest) = container_mut(core, at)?.split_at_mut_checked(i + 1).ok_or_else(EngineError::bad_position)?;
+        let live = &mut head[i];
+        // 합칠 때 rhwp가 잰 줄에 맞춰 뒤 문단을 밀어 두었다. 받은 줄로 바꾸면 그 차이만큼 다시 민다.
+        let measured = format::seg_end(live);
         let mut fresh = [Paragraph::clone(p)];
         zone_edit::keep_tables(vec![std::mem::take(live)], &mut fresh);
         [*live] = fresh;
+        format::shift_following(rest, measured, format::seg_end(live));
+        if !at.cell.is_empty() && !zone_edit::is_in(core, at) {
+            // 칸을 고친 표시는 합치기가 남겼다. 여기서 구역을 다시 조판하면 지워져 글자처럼 놓인 표가 줄어들지 않는다(`left_marks`).
+            return Ok(());
+        }
         return core.refresh_section_native(at.section as usize).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"));
     }
     paragraph_mut(core, at)?.char_shapes = refs(&look.runs);
@@ -175,7 +184,7 @@ pub(crate) fn put_looks(core: &mut DocumentCore, near: &TextPos, looks: &[Look])
 }
 
 /// 같은 그릇의 `para`번 문단의 처음.
-fn sibling(near: &TextPos, para: u32) -> TextPos {
+pub(super) fn sibling(near: &TextPos, para: u32) -> TextPos {
     let mut pos = TextPos { offset: 0, ..near.clone() };
     match pos.cell.last_mut() {
         Some(step) => step.para = para,

@@ -162,6 +162,8 @@ impl Frame {
 pub(crate) struct LayoutSave {
     section: u32,
     count: usize,
+    /// 표 칸에 입힌 명령인가.
+    cell: bool,
     hosts: Vec<(usize, Paragraph)>,
     frames: Vec<(usize, Frame)>,
 }
@@ -194,14 +196,17 @@ impl PartialEq for LayoutSave {
 struct Pending {
     section: u32,
     count: usize,
+    cell: bool,
     hosts: Vec<(usize, Paragraph)>,
     before: Vec<Frame>,
 }
 
 impl Pending {
-    /// 구역 `section`의 최상위 문단 `first..=last`를 모양 대상으로 잡는다. 미뤄 둔 칸 줄 자리는 먼저 맞춘다
+    /// `first`에서 `last`까지를 품은 최상위 문단들을 모양 대상으로 잡는다. 미뤄 둔 칸 줄 자리는 먼저 맞춘다
     /// (`document_mut`가 rhwp `flush_cell_format_vpos`를 부른다).
-    fn begin(core: &mut DocumentCore, section: u32, first: usize, last: usize) -> Result<Pending, EngineError> {
+    fn begin(core: &mut DocumentCore, first: &TextPos, last: &TextPos) -> Result<Pending, EngineError> {
+        let (section, cell) = (first.section, !first.cell.is_empty());
+        let (first, last) = (first.para as usize, last.para as usize);
         let sec = core.document_mut().sections.get(section as usize).ok_or_else(EngineError::bad_position)?;
         let hosts = sec
             .paragraphs
@@ -212,12 +217,12 @@ impl Pending {
             .map(|(k, p)| (first + k, p.clone()))
             .collect();
         let before = sec.paragraphs.iter().map(Frame::of).collect();
-        Ok(Pending { section, count: sec.paragraphs.len(), hosts, before })
+        Ok(Pending { section, count: sec.paragraphs.len(), cell, hosts, before })
     }
 
     /// 입힌 뒤: 대상 밖 문단 가운데 줄 배치가 바뀐 것만 남긴다.
     fn finish(self, core: &mut DocumentCore) -> LayoutSave {
-        let Pending { section, count, hosts, before } = self;
+        let Pending { section, count, cell, hosts, before } = self;
         let (first, last) = (hosts.first().map_or(0, |h| h.0), hosts.last().map_or(0, |h| h.0));
         let frames = match core.document_mut().sections.get(section as usize) {
             Some(sec) if sec.paragraphs.len() == count => before
@@ -230,7 +235,7 @@ impl Pending {
             // 문단 수가 바뀌는 모양 명령은 없다. 그래도 바뀌었으면 모두 둔다(되살리기가 문단 수를 보고 거절한다).
             _ => before.into_iter().enumerate().filter(|(i, _)| !(first..=last).contains(i)).collect(),
         };
-        LayoutSave { section, count, hosts, frames }
+        LayoutSave { section, count, cell, hosts, frames }
     }
 }
 
@@ -244,8 +249,14 @@ impl LayoutSave {
             return Err(EngineError::edit_failed("되돌리기: 모양 명령 뒤 문단 수가 다름"));
         }
         for (i, saved) in &self.hosts {
-            if let Some(live) = sec.paragraphs.get_mut(*i) {
+            if let Some((live, rest)) = sec.paragraphs.get_mut(*i..).and_then(<[_]>::split_first_mut) {
+                let was = seg_end(live);
                 put_paragraph(live, saved);
+                if self.cell && self.frames.is_empty() {
+                    // 글자처럼 놓인 표의 높이와 그 줄, 뒤 문단의 자리는 명령이 아니라 배치 끝에서 rhwp가 맞췄다. 앞의 둘은 문단째
+                    // 돌아오므로 뒤 문단만 되민다.
+                    shift_following(rest, was, seg_end(live));
+                }
             }
         }
         for (i, f) in &self.frames {
@@ -715,6 +726,25 @@ pub(super) fn seg_end(p: &Paragraph) -> Option<i32> {
     p.line_segs.last().map(|ls| ls.vertical_pos.saturating_add(seg_advance(ls)))
 }
 
+/// 앞 문단의 줄 끝이 `was`에서 `now`로 바뀐 만큼, 그 문단에 이어진 뒤 문단들의 줄을 민다. 앞 문단 끝보다 위에서 시작하는 문단(새 쪽이나
+/// 단)부터는 그대로 둔다. rhwp가 글자처럼 놓인 표의 줄을 맞출 때 하는 셈과 같다(`tac_host_rows::shift_following`).
+pub(super) fn shift_following(rest: &mut [Paragraph], was: Option<i32>, now: Option<i32>) {
+    let (Some(mut end), Some(now)) = (was, now) else { return };
+    let delta = now.saturating_sub(end);
+    if delta == 0 {
+        return;
+    }
+    for p in rest {
+        let Some(first) = p.line_segs.first() else { continue };
+        if first.vertical_pos < end {
+            return;
+        }
+        end = seg_end(p).unwrap_or(end);
+        let stored = p.source_line_seg_vertical_pos.iter_mut().flatten();
+        p.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(delta));
+    }
+}
+
 /// rhwp `recalculate_section_vpos`가 대상도 대상 바로 뒤도 아닌 문단에 하는 일(리셋 감지, 줄 없는 문단 건너뛰기,
 /// 여러 쪽 문단의 첫 쪽만 밀기)을 `paras`에 이어 한다. 들어오는 상태는 바로 앞 줄 있는 문단을 처리한 뒤의 값이다:
 /// `next_vpos`(밀린 뒤 끝), `orig_prev_end`(밀리기 전 끝), `prev_delta`(그 문단의 꼬리 이동량).
@@ -965,7 +995,7 @@ pub(crate) fn exec_targets(
     let saves = targets.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
     // 대상은 한 그릇 안의 이어진 문단이다: 본문이면 최상위 문단 first..=last, 칸이면 그 칸을 품은 최상위 문단 하나.
-    let pending = Pending::begin(core, first.pos.section, first.pos.para as usize, last.pos.para as usize)?;
+    let pending = Pending::begin(core, &first.pos, &last.pos)?;
     // 부를 문단이 둘 이상일 때만 창을 쓴다(하나면 구역을 한 번 다시 짜는 것은 같다).
     let mut window = if jobs.iter().flatten().count() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     let mut done = targets.iter().zip(&jobs).try_for_each(|(t, job)| match (job, window.as_mut()) {
@@ -976,7 +1006,10 @@ pub(crate) fn exec_targets(
     let quiet = jobs.iter().flatten().any(|j| matches!(j, Job::Look(stroke) if !stroke.flows()));
     done = done.and_then(|()| match window {
         Some(w) => w.finish(core),
-        None if quiet => core.refresh_section_native(first.pos.section as usize).map_err(rhwp_err("서식 옮기기: 구역 다시 맞추기")),
+        None if quiet => {
+            let flows = |j: &Option<Job>| matches!(j, Some(Job::Look(stroke)) if stroke.flows());
+            settle_quiet(core, first, targets.iter().zip(&jobs).rev().find(|(_, j)| flows(j)).map(|(t, _)| t))
+        }
         None => Ok(()),
     });
     if let Err(e) = done {
@@ -1000,6 +1033,20 @@ pub(crate) fn exec_targets(
     }
     let saves = Saves { paras: saves, layout: Some(Box::new(layout)) };
     Ok((Applied { forward, undo: Undo::Restyle { saves }, caret }, executed))
+}
+
+/// 모형의 번호만 바꾼 모양을 푼다. 칸의 다른 문단 `flowed`가 줄까지 바뀌었으면 구역을 통째로 다시 조판하지 않는다: 글자처럼 놓인 표의
+/// 높이를 맞출 표시가 지워진다(`left_marks::carrying`). 그 문단에 지금 문단 모양을 다시 입히면 새 모양이 풀리고 표시도 남는다.
+fn settle_quiet(core: &mut DocumentCore, first: &Target, flowed: Option<&Target>) -> Result<(), EngineError> {
+    let s = first.pos.section as usize;
+    let failed = rhwp_err("서식 옮기기: 구역 다시 맞추기");
+    match flowed.filter(|t| !t.pos.cell.is_empty()) {
+        Some(t) => {
+            let shape = brush::para_mut(core, &t.pos)?.para_shape_id;
+            core.set_cell_para_shape_id_by_path(s, t.pos.para as usize, &path_of(&t.pos), shape).map(drop).map_err(failed)
+        }
+        None => core.refresh_section_native(s).map_err(failed),
+    }
 }
 
 /// 화면에서 온 종류를 지은 문서의 문단 종류로. 제목 수준이 1~6 밖이면 `BAD_ARGS`.
@@ -1027,7 +1074,7 @@ fn exec_marks(
     };
     let paras = todo.iter().map(|(pos, _)| capture(core, pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, first)?;
-    let pending = Pending::begin(core, first.section, first.para as usize, last.para as usize)?;
+    let pending = Pending::begin(core, first, last)?;
     let done = todo.iter().try_for_each(|(pos, new)| marks::put(core, pos, new));
     if let Err(e) = done {
         if let Err(re) = pending.finish(core).put(core) {
@@ -1064,7 +1111,7 @@ fn exec_block(
     };
     let paras = todo.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
-    let pending = Pending::begin(core, first.pos.section, first.pos.para as usize, last.pos.para as usize)?;
+    let pending = Pending::begin(core, &first.pos, &last.pos)?;
     let mut window = if todo.len() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     let mut done = Ok(());
     for t in &todo {

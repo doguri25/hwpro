@@ -381,7 +381,8 @@ pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Resul
     with_lines(core, at, &[leaf(at)], |core| insert_lined(core, at, text))
 }
 
-fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+/// [`insert`]에서 줄 없이 받은 문단을 챙기는 일을 뺀 것(부르는 쪽이 이미 [`with_lines`] 안에 있다).
+pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
     match place_at(core, at).ok_or_else(EngineError::bad_position)? {
         Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),

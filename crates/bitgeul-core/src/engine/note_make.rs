@@ -469,7 +469,7 @@ fn slot_for(p: &Paragraph, offset: usize, after: Option<usize>) -> Result<(usize
 }
 
 /// 품은 문단의 줄을 다시 잰다(글은 그대로).
-fn reflow(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+pub(super) fn reflow(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
     let (s, p) = (at.section as usize, at.para as usize);
     if at.cell.is_empty() { core.delete_text_native(s, p, 0, 0) } else { core.delete_text_in_cell_by_path(s, p, &zone_edit::path_of(at), 0, 0) }
         .map(drop)

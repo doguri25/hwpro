@@ -13,8 +13,9 @@ use rhwp::DocumentCore;
 
 use super::edit::{is_split_movable, positions_of, rhwp_err};
 use super::error::EngineError;
-use super::look::{container, container_mut};
+use super::look::{container, container_mut, sibling};
 use super::zone_make::{close_slot, seat, SLOT};
+use super::{note_make, zone_edit};
 use crate::protocol::TextPos;
 
 /// rhwp의 문단 나누기가 뒤 글과 함께 옮기지 않는 것인가.
@@ -86,6 +87,18 @@ pub(super) fn carrying<T>(
         return Err(EngineError::edit_failed("나누기: 새 문단이 없음"));
     };
     hand_over(front, back, &left)?;
+    // rhwp는 표시가 빠진 채 새 문단의 줄을 쟀다: 뒤에 있는 그림이나 수식이 표시의 자리에 있는 것으로 세었다.
+    let next = sibling(at, para as u32 + 1);
+    if zone_edit::is_in(core, at) {
+        zone_edit::insert_lined(core, &next, "")?;
+    } else {
+        note_make::reflow(core, &next)?;
+        if !at.cell.is_empty() {
+            // 칸에서는 구역을 통째로 다시 조판하지 않는다. rhwp는 글자처럼 놓인 표의 높이와 그 줄, 뒤 문단의 자리를 배치 끝에서 맞추는데,
+            // 고친 문단을 표시해 둔 때만 한다. 다시 조판하면 그 표시가 지워진다.
+            return Ok(done);
+        }
+    }
     // 두 문단의 컨트롤 순번이 달라졌다. rhwp가 쪽마다 적어 둔 순번(머리말, 표)을 다시 모은다.
     core.refresh_section_native(at.section as usize).map_err(rhwp_err("나누기: 구역 다시 맞추기"))?;
     Ok(done)

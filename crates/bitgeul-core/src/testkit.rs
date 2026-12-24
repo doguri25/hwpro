@@ -1110,8 +1110,8 @@ fn build_head(table: bool) -> DocumentCore {
     doc
 }
 
-/// 모든 문단(칸·머리말·각주 안까지)의 줄 배치에서 rhwp가 스스로 쟀다는 표지(비트 31)를 끈다.
-fn clear_synth_lines(doc: &mut DocumentCore) {
+/// 모든 문단(칸·머리말·각주 안까지)의 줄 배치에서 rhwp가 스스로 쟀다는 표지(비트 31)를 끈다. hwpx에는 표지가 있는 줄이 적히지 않는다.
+pub fn clear_synth_lines(doc: &mut DocumentCore) {
     use rhwp::model::control::Control;
     use rhwp::model::paragraph::Paragraph;
 
@@ -1940,6 +1940,29 @@ pub fn cell_note_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
         mark_hwp_cell_lists(&mut sec, 1);
         sec
     })
+}
+
+/// 문단 1의 표를 글자처럼 놓은 문서. 표가 놓인 줄은 한/글이 적는 꼴(표 높이 + 바깥 여백)이고 뒤 문단은 그 아래에 이어진다. 그래야
+/// 칸의 줄이 늘 때 rhwp가 표의 높이와 그 줄, 뒤 문단의 자리를 함께 맞춘다(rhwp `tac_host_rows`).
+pub fn inline_table(doc: &[u8], hwpx: bool) -> Vec<u8> {
+    use rhwp::model::control::Control;
+
+    let mut core = DocumentCore::from_bytes(doc).expect("열기");
+    core.set_table_properties_native(0, 1, 0, r#"{"treatAsChar":true}"#).expect("글자처럼");
+    clear_synth_lines(&mut core);
+    let sec = &mut core.document_mut().sections[0];
+    let p = &mut sec.paragraphs[1];
+    let Control::Table(t) = &p.controls[0] else { panic!("표") };
+    let high = t.common.height as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom);
+    let mut line = p.line_segs.first().cloned().unwrap_or_default();
+    (line.line_height, line.text_height, line.baseline_distance, line.tag) = (high, high, high * 17 / 20, 0x60000);
+    let mut y = line.vertical_pos + high + line.line_spacing;
+    p.line_segs = vec![line];
+    for l in sec.paragraphs[2..].iter_mut().flat_map(|q| &mut q.line_segs) {
+        l.vertical_pos = y;
+        y += l.line_height + l.line_spacing;
+    }
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
 }
 
 /// `cell_note_fixture`에서 문단 하나만 rhwp가 다르게 쓰게 한 문서(손질은 `locked_*`와 같다): 칸 1의 각주 문단, `host`면 각주 4가 달린
