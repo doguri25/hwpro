@@ -13,7 +13,7 @@ use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider};
 use bitgeul_core::ai::{AiProvider, KeyCheck, ParaRef, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
-use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, EditFixture,
@@ -426,4 +426,53 @@ fn the_reason_for_an_empty_answer_is_kept() {
     // 냈지만 문서에 없는 글이면 찾지 못한 것이다.
     let wrong = answer(&[(&body(0), "문서에 없는 글", "글")]);
     assert_eq!(env.suggest(&id, &body(0), &body(0), &wrong).unwrap_err(), ErrorCode::AiNotFound);
+}
+
+/// 본문 문단의 글 모두.
+fn texts(env: &Env, id: &str) -> Vec<String> {
+    let (tx, rx) = channel();
+    env.m.engine_for_test(id, move |e| tx.send(e.para_texts().into_iter().map(|t| t.2).collect()).unwrap()).unwrap();
+    rx.recv().unwrap()
+}
+
+/// 글을 치고 여러 곳을 반영했다. Ctrl+Z 한 번이면 반영만 사라지고 친 글은 모양까지 남는다. 저장하고 다시 열면 글도 모양도 그대로이고
+/// 고치지 않은 문단은 받은 그대로다. 모두 되돌려 저장하면 받은 파일과 바이트까지 같다.
+#[test]
+fn accepted_changes_undo_at_once_and_survive_saving() {
+    let env = env();
+    let bold = ["기한", "장소"];
+    let old = "기한: 2026. 12. 1.까지 장소: 시청";
+    let new = "기한: 2027. 1. 15.(금)까지 장소: 도청 회의실";
+    for hwpx in [false, true] {
+        let (id, path) = env.table_doc(hwpx);
+        let received = std::fs::read(&path).unwrap();
+        let first = texts(&env, &id);
+        let (a, b) = (body(0), body(2));
+        env.write(&id, &a, old, &bold);
+        env.write(&id, &b, old, &bold);
+        let look = |id: &str| [&a, &b].map(|at| (env.text(id, at), env.bolds(id, at)));
+        let [before, after] = [old, new].map(|s| (s.to_string(), only(s, &bold)));
+        let r = env.suggest(&id, &a, &b, &answer(&[(&a, old, new), (&b, old, new)])).unwrap();
+        assert_eq!((r.changes.len(), r.dropped), (2, 0), "{hwpx}");
+        env.accept(&id, &r).unwrap();
+        assert_eq!(look(&id), [after.clone(), after.clone()], "{hwpx}");
+        env.m.undo(&id).unwrap().unwrap();
+        assert_eq!(look(&id), [before.clone(), before.clone()], "{hwpx}: 친 글은 남는다");
+        env.m.redo(&id).unwrap().unwrap();
+
+        assert_eq!(env.m.save_now(&id).unwrap(), SaveState::Saved, "{hwpx}");
+        let copy = env.put(if hwpx { "다시.hwpx" } else { "다시.hwp" }, &std::fs::read(&path).unwrap());
+        let again = env.open(&copy);
+        assert_eq!(look(&again), [after.clone(), after.clone()], "{hwpx}: 다시 연 문서");
+        let kept = |t: Vec<String>| t.into_iter().enumerate().filter(|(i, _)| ![0, 2].contains(i)).collect::<Vec<_>>();
+        assert_eq!(kept(texts(&env, &again)), kept(first.clone()), "{hwpx}: 고치지 않은 문단");
+        for i in 0..4 {
+            assert_eq!(env.text(&again, &cell(i)), env.text(&id, &cell(i)), "{hwpx}: 칸 {i}");
+        }
+
+        while env.m.undo(&id).unwrap().is_some() {}
+        assert_eq!(texts(&env, &id), first, "{hwpx}");
+        env.m.save_now(&id).unwrap();
+        assert!(std::fs::read(&path).unwrap() == received, "{hwpx}: 모두 되돌리면 받은 파일 그대로");
+    }
 }
