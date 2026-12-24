@@ -204,9 +204,9 @@ pub fn take(data_dir: &Path) -> Taken {
 #[derive(Clone, Copy)]
 enum Found {
     There,
-    /// 그 폴더는 있는데 파일이 없거나 보통 파일이 아니다.
+    /// 다른 것이 든 그 폴더에 파일이 없거나, 있어도 보통 파일이 아니다.
     Gone,
-    /// 답이 없거나 폴더째 보이지 않는다(늦거나 빠진 드라이브).
+    /// 답이 없거나 폴더째 보이지 않거나 폴더가 비었다(늦거나 빠진 드라이브, 붙지 않은 마운트 지점).
     Unknown,
 }
 
@@ -219,9 +219,14 @@ fn look(path: &Path) -> Found {
     }
     match std::fs::metadata(path) {
         Ok(_) => Found::Gone,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => Found::Gone,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.parent().is_some_and(has_entries) => Found::Gone,
         Err(_) => Found::Unknown,
     }
+}
+
+/// 무엇이든 든 폴더인가. 빈 폴더는 아직 붙지 않은 마운트 지점일 수 있어 그 안의 파일을 지운 것으로 치지 않는다.
+fn has_entries(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
 }
 
 /// 경로마다 다른 스레드에서 본다. [`CHECK_WAIT`] 안에 답이 없으면 모르는 것으로 친다.
@@ -341,4 +346,17 @@ mod tests {
         assert!(take(&data).tabs.is_empty(), "적지 못한 채 두 번 죽으면 버린다");
     }
 
+    #[test]
+    fn a_file_missing_from_an_empty_folder_is_not_yet_known_to_be_gone() {
+        // 붙지 않은 마운트 지점은 빈 폴더로 남는다.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let mount = dir.path().join("자료");
+        std::fs::create_dir(&mount).unwrap();
+        let far = mount.join("맨 위.hwpx");
+        save_tabs(&data, &[(far.clone(), 2)], Some(0), &[], true).unwrap();
+        assert_eq!(take(&data).held, [Held { path: far.clone(), page: 2, misses: 1 }]);
+        std::fs::write(&far, b"1").unwrap();
+        assert_eq!(take(&data).tabs, [(far, 2)]);
+    }
 }
