@@ -246,7 +246,7 @@ fn first_line(node: &RenderNode, section: usize, para: usize) -> Option<f64> {
 
 /// 고치기 전의 문단들. rhwp `Paragraph`는 `PartialEq`가 없다. 시험 보기에만 쓰이므로 `Debug` 글로 견준다(`look::Whole`과 같다).
 #[derive(Debug, Clone)]
-struct Kept(Vec<Paragraph>);
+pub(super) struct Kept(pub(super) Vec<Paragraph>);
 
 impl PartialEq for Kept {
     fn eq(&self, o: &Self) -> bool {
@@ -440,6 +440,22 @@ struct Bench {
     lost: bool,
 }
 
+/// `doc`의 모양 표와 갈래를 그대로 쓰는 작은 문서.
+pub(super) fn stand_in(doc: &Document, sections: Vec<Section>) -> DocumentCore {
+    let mut core = DocumentCore::new_empty();
+    core.set_document(Document {
+        header: doc.header.clone(),
+        doc_properties: doc.doc_properties.clone(),
+        doc_info: doc.doc_info.clone(),
+        sections,
+        is_hwp3_variant: doc.is_hwp3_variant,
+        is_hwpx_variant: doc.is_hwpx_variant,
+        provenance: doc.provenance,
+        ..Document::default()
+    });
+    core
+}
+
 /// 문단 하나가 작은 문서에서 놓인 곳.
 struct Slot {
     section: usize,
@@ -481,18 +497,7 @@ impl Bench {
             slots.push(Slot { section: n, para: sections[n].paragraphs.len(), fresh, side: Side::Clear });
             sections[n].paragraphs.push(p);
         }
-        let mut core = DocumentCore::new_empty();
-        core.set_document(Document {
-            header: doc.header.clone(),
-            doc_properties: doc.doc_properties.clone(),
-            doc_info: doc.doc_info.clone(),
-            sections,
-            is_hwp3_variant: doc.is_hwp3_variant,
-            is_hwpx_variant: doc.is_hwpx_variant,
-            provenance: doc.provenance,
-            ..Document::default()
-        });
-        Some(Bench { core, slots, above: body_rows(section).0, reach: i32::MIN, lost: false })
+        Some(Bench { core: stand_in(doc, sections), slots, above: body_rows(section).0, reach: i32::MIN, lost: false })
     }
 
     /// `k`번 문단에 개체가 달렸으면 그 옆의 줄을 재고, 이 문단이 개체 옆인지 정한다. 앞에서부터 차례로 부른다. `to`는 쪽 맨 위에서 센 이

@@ -620,3 +620,87 @@ fn each_of_two_tables_moves_its_own_row() {
         }
     }
 }
+
+/// 칸마다 6,206, 표는 12,412로 넉넉히 적힌 표. 칸 2의 글 앞에 `text`가 더 있다.
+fn roomy_doc(hwpx: bool, text: &str) -> Vec<u8> {
+    const HIGH: u32 = 6206;
+    table_doc(hwpx, |core| {
+        if !text.is_empty() {
+            core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 0, text).expect("칸 글");
+        }
+        let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+        t.cells.iter_mut().for_each(|c| c.height = HIGH);
+        t.common.height = HIGH * 2;
+        t.raw_ctrl_data[16..20].copy_from_slice(&(HIGH * 2).to_le_bytes());
+    })
+}
+
+/// 화면에 그려진 (윗줄, 아랫줄)의 높이.
+fn drawn_rows(e: &DocEngine) -> [i32; 2] {
+    let boxes = e.core_for_test().get_table_cell_bboxes_at_page_native(0, 1, 0, 0).expect("칸 상자");
+    let boxes: Vec<serde_json::Value> = serde_json::from_str(&boxes).expect("칸 상자");
+    [0, 2].map(|k: usize| (boxes[k]["h"].as_f64().expect("수") * 75.0).round() as i32)
+}
+
+/// 칸 `k`의 글과 위아래 여백의 높이.
+fn filled(e: &DocEngine, k: usize) -> i32 {
+    let t = table(e);
+    let end = t.cells[k].paragraphs.iter().flat_map(|p| &p.line_segs).map(|l| l.vertical_pos + l.line_height).max().expect("줄");
+    end + t.cells[k].effective_vertical_padding_hu(&t.padding)
+}
+
+fn near(a: i32, b: i32) -> bool {
+    (a - b).abs() <= 12
+}
+
+/// 넉넉히 둔 칸의 글이 칸을 넘겨 자라면 표도 그만큼 자란다. 다른 줄의 빈 자리를 빼앗아 적힌 높이에 눌러 담지 않는다. 글을 도로 빼면
+/// 표도 돌아온다.
+#[test]
+fn a_roomy_table_grows_with_its_text() {
+    let long = "긴 글 ".repeat(40);
+    let split = |para| vec![EditCmd::SplitParagraph { at: at(2, para, if para == 0 { 2 } else { 0 }) }];
+    let join = |para| vec![EditCmd::JoinWithPrevious { at: at(2, para, 0) }];
+    let cases: Vec<(&str, Vec<Vec<EditCmd>>)> = vec![
+        ("큰 글자", vec![vec![chars(at(2, 0, 0), 1, size(8000))], vec![chars(at(2, 0, 0), 1, size(1000))]]),
+        ("윗줄의 Enter 다섯", (0..5).map(|p| vec![EditCmd::SplitParagraph { at: at(1, p, 0) }]).collect()),
+        ("Enter 여섯", (0..6).map(split).chain((1..7).rev().map(join)).collect()),
+        ("긴 글", vec![vec![insert(at(2, 0, 2), &long)], vec![erase(at(2, 0, 2), 2 + long.chars().count() as u32)]]),
+        ("긴 글과 색", vec![vec![insert(at(2, 0, 2), &long), chars(at(0, 0, 0), 1, red())]]),
+    ];
+    for x in [false, true] {
+        let o = roomy_doc(x, "");
+        for (name, steps) in &cases {
+            let what = format!("hwpx={x} {name}");
+            there_and_back(&o, &[], steps, &what);
+            let mut e = open(&o);
+            let mut most = 0;
+            for (i, cmds) in steps.iter().enumerate() {
+                e.apply(cmds, i as u64 * 10_000).expect("고침");
+                let want = [filled(&e, 1).max(6206), filled(&e, 2).max(6206)];
+                let (rows, high) = (drawn_rows(&e), table(&e).common.height as i32);
+                assert!(near(rows[0], want[0]) && near(rows[1], want[1]) && near(high, want[0] + want[1]), "{what} {i}: 줄 {rows:?} 표 {high}, 바른 값 {want:?}");
+                most = most.max(high);
+            }
+            assert!((12_412 + 1000..12_412 * 3 / 2).contains(&most), "{what}: 1.5배 안에서 자란다 {most}");
+        }
+    }
+}
+
+/// 받을 때부터 적힌 높이에 눌려 있던 표는 자란 만큼만 자란다.
+#[test]
+fn a_pressed_table_grows_by_what_was_added() {
+    for x in [false, true] {
+        let what = format!("hwpx={x}");
+        let o = roomy_doc(x, &"긴 글 ".repeat(25));
+        let e = open(&o);
+        let (was, text) = (drawn_rows(&e), filled(&e, 2));
+        assert!(text > 6206 + 1000 && near(was[0] + was[1], 12_412), "{what}: 눌려 있는 시험 문서 {was:?} 글 {text}");
+        let steps = [vec![EditCmd::SplitParagraph { at: at(2, 0, 0) }], vec![insert(at(0, 0, 0), "가")]];
+        let highs = there_and_back(&o, &[], &steps, &what);
+        let mut e = open(&o);
+        e.apply(&steps[0], 0).expect("나누기");
+        let grown = filled(&e, 2) - text;
+        assert!(grown > 1000 && near(highs[1] as i32, 12_412 + grown) && highs[2] == highs[1], "{what}: {highs:?} 자란 글 {grown}");
+        assert!(near(drawn_rows(&e)[0], was[0]), "{what}: 고치지 않은 줄 {was:?} -> {:?}", drawn_rows(&e));
+    }
+}

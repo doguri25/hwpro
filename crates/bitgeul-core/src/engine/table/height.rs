@@ -154,7 +154,7 @@ fn cell_heights(table: &Table) -> Vec<i64> {
 }
 
 /// 표에 적힌 높이. hwp는 개체 머리의 바이트에도 같은 값이 있다.
-fn set_total(table: &mut Table, height: i64) {
+pub(in crate::engine) fn set_total(table: &mut Table, height: i64) {
     /// 개체 머리(`raw_ctrl_data`)에서 높이의 자리.
     const HEIGHT: std::ops::Range<usize> = 16..20;
     table.common.height = u32::try_from(height).unwrap_or(1).max(1);
