@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::host_row::Watch;
+use super::page_fit::KeptHeights;
 use crate::protocol::{CellStep, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
@@ -89,6 +90,8 @@ pub struct EditJournal {
     plan: Hold,
     /// 이것도 배치 하나 동안만 쓴다: 고치고 있는, 글자처럼 놓인 표(`engine/host_row.rs`).
     pub(super) watch: Watch,
+    /// 저장이 적힌 높이를 지키는 표를 가리는 것. 저장 기준을 만들 때 정하고 되돌리지 않는다.
+    pub(super) kept_heights: KeptHeights,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.

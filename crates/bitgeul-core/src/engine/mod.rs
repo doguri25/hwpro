@@ -1200,6 +1200,7 @@ impl DocEngine {
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
         if let Ok(b) = &mut built {
             b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.ok &= ok);
+            self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx);
         }
         #[cfg(feature = "testkit")]
         if self.keep_r0 && self.r0.is_none() {

@@ -108,7 +108,7 @@ fn host_near(paras: &[Paragraph], para: usize) -> Option<usize> {
 }
 
 /// 본문의 위아래 자리(용지에서 센 HWPUNIT).
-fn body_rows(section: &Section) -> (i32, i32) {
+pub(super) fn body_rows(section: &Section) -> (i32, i32) {
     let body = PageAreas::from_page_def_for_page(&section.section_def.page_def, 1).body_area;
     (body.top, body.bottom)
 }

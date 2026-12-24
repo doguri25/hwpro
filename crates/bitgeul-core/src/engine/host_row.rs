@@ -12,17 +12,17 @@ use std::collections::BTreeMap;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::Section;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::model::table::{Cell, Table};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
-use super::band::{stand_in, Beside, Kept, Watched};
+use super::band::{body_rows, stand_in, Beside, Kept, Watched};
 use super::cell::{cell_paragraph, cell_paragraphs};
 use super::edit::{rhwp_err, start_pos};
 use super::error::EngineError;
 use super::format::{seg_end, shift_following, Frame};
-use super::journal::{EditJournal, JournalSnapshot};
+use super::journal::{EditJournal, JournalSnapshot, Origin};
 use super::note_make;
 use super::page_fit::MADE;
 use super::swap::width;
@@ -117,9 +117,16 @@ impl Watch {
     /// 배치를 끝낸다(rhwp가 쪽을 다시 나눈다). 지켜보던 표가 표시를 잃었을 수 있으면 되살려 표가 놓인 줄을 맞추게 하고, 되살린 문단만
     /// 다시 재었으므로 구역을 온전히 한 번 더 조판한다.
     pub(super) fn end(&mut self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        self.close(core, &|_, _, _| false)
+    }
+
+    /// [`Watch::end`]에, 저장이 적힌 높이를 지키는 표(문단, 개체 번호, 표)를 가려 준다.
+    fn close(&mut self, core: &mut DocumentCore, kept: &KeepsHeight<'_>) -> Result<(), EngineError> {
         let end = |core: &mut DocumentCore| core.end_batch_native().map(drop).map_err(rhwp_err("배치 끝"));
+        // 구역마다 늘인 만큼.
+        let mut grown = BTreeMap::new();
         for seen in &self.rows {
-            self.lost |= seen.release(core);
+            self.lost |= seen.release(core, kept, grown.entry(seen.row.section).or_default());
         }
         if !std::mem::take(&mut self.lost) || self.rows.is_empty() {
             return end(core);
@@ -147,6 +154,9 @@ impl Watch {
     }
 }
 
+/// 저장이 적힌 높이를 지키는 표인가(표가 놓인 줄, 개체 번호, 지금의 표).
+type KeepsHeight<'a> = dyn Fn(&HostRow, usize, &Table) -> bool + 'a;
+
 /// 지켜보는 줄과, 지켜보기 시작할 때의 그 문단.
 #[derive(Debug, Clone, PartialEq)]
 struct Seen {
@@ -165,15 +175,18 @@ impl Seen {
     /// rhwp는 글자처럼 놓인 표의 줄이 적힌 높이를 1.5배까지 넘으면 다른 줄의 빈 자리를 빼앗아 적힌 높이에 맞춘다(한/글이 일부러 눌러 둔
     /// 표를 위한 규칙이다). 고치는 동안에는 그러지 않는데, 우리는 다시 연 저장본과 같게 놓으려고 고친 문서라는 표시를 떼어 둔다
     /// (`DocEngine::begin_batch`). 높이를 적지 않으면 그 줄이 자란 만큼 다른 줄이 줄고 표는 그대로다.
-    fn release(&self, core: &mut DocumentCore) -> bool {
+    ///
+    /// 다시 연 저장본이 화면과 달라질 두 때는 두고 본다: 저장이 적힌 높이를 지키는 표(`KeptHeights`)와, 자라면 받은 쪽의 끝을 넘기는 표
+    /// ([`room`]). `grown`은 이 구역에서 이미 늘인 만큼이다.
+    fn release(&self, core: &mut DocumentCore, kept: &KeepsHeight<'_>, grown: &mut i64) -> bool {
         let (s, p) = (self.row.section as usize, self.row.para as usize);
         let was = &self.was.0[0];
         let Some(live) = self.row.live(core).filter(|p| p.controls.len() == self.row.controls) else { return false };
         // 표 높이를 고쳐 적는 명령은 스스로 맞춘다.
         let pair = |h: &Height| Some((inline(live.controls.get(h.control)?)?, inline(was.controls.get(h.control)?)?));
-        let swelled = |h: &&Height| pair(h).is_some_and(|(now, was)| now.common.height == h.height && swells(now, was));
-        let grown: Vec<&Height> = self.row.tables.iter().filter(swelled).collect();
-        if grown.is_empty() {
+        let swelled = |h: &&Height| pair(h).is_some_and(|(now, was)| now.common.height == h.height && swells(now, was) && !kept(&self.row, h.control, now));
+        let swollen: Vec<&Height> = self.row.tables.iter().filter(swelled).collect();
+        if swollen.is_empty() {
             return false;
         }
         let (Some(before), Some(after)) = (unpressed(core, s, was), unpressed(core, s, live)) else { return false };
@@ -184,7 +197,12 @@ impl Seen {
             let to = high + new - old.max(high);
             (to > high + ROUNDING && new * 2 <= high * 3).then_some((h.control, to))
         };
-        let tall: Vec<(usize, i64)> = grown.into_iter().filter_map(tall).collect();
+        let tall: Vec<(usize, i64)> = swollen.iter().filter_map(|h| tall(h)).collect();
+        let more = *grown + swollen.iter().zip(&tall).map(|(h, (_, to))| to - i64::from(h.height)).sum::<i64>();
+        if room(core, s, p).is_some_and(|left| more > left) {
+            return false;
+        }
+        *grown = more;
         let Some(live) = core.document_mut().sections.get_mut(s).and_then(|sec| sec.paragraphs.get_mut(p)) else { return false };
         for (control, to) in &tall {
             if let Some(Control::Table(t)) = live.controls.get_mut(*control) {
@@ -197,6 +215,51 @@ impl Seen {
 
 /// rhwp가 같다고 보는 두 높이의 차이(HWPUNIT).
 const ROUNDING: i64 = 10;
+
+/// `p`번 문단이 자라도 되는 만큼(HWPUNIT). 뒤에 받은 쪽 경계가 없으면 `None`이다.
+///
+/// 받은 문서는 쪽 첫 문단의 세로 자리가 쪽 맨 위로 되감겨 있다. 앞 쪽의 문단이 그 쪽으로 밀려나면 화면은 둘을 잇지만, 저장본은 밀려난
+/// 문단과 되감긴 문단에서 쪽을 두 번 나눈다(rhwp `write_page_starts`).
+fn room(core: &DocumentCore, s: usize, p: usize) -> Option<i64> {
+    let section = core.document().sections.get(s)?;
+    let (above, below) = body_rows(section);
+    let paras = &section.paragraphs;
+    // 같은 쪽의 앞 문단들: 각주가 본문의 자리를 줄인다.
+    let top = |k: usize| paras[k].line_segs.first().map(|l| l.vertical_pos);
+    let first = (1..=p).rev().find(|k| paras[*k].column_type != ColumnBreakType::None || top(*k) < top(*k - 1)).unwrap_or(0);
+    let mut left = None;
+    let (mut used, mut end) = (0, i32::MIN);
+    for (k, para) in paras.iter().enumerate().skip(p) {
+        let Some(at) = top(k) else { continue };
+        if k > p && para.column_type != ColumnBreakType::None {
+            return None;
+        }
+        let bottom = para.line_segs.iter().map(|l| l.vertical_pos.saturating_add(l.line_height)).max().unwrap_or(at);
+        let back = at < end;
+        if k > p && (back || bottom > below - above) {
+            let notes: i64 = paras[first..k].iter().map(|p| note_rows(p, section)).sum();
+            left = left.or(Some(i64::from(below - above) - notes - i64::from(used)));
+        }
+        if back {
+            return left;
+        }
+        (used, end) = (used.max(bottom), seg_end(para).unwrap_or(end));
+    }
+    None
+}
+
+/// 문단과 그 칸들에 달린 각주가 쪽에서 차지하는 높이.
+fn note_rows(p: &Paragraph, section: &Section) -> i64 {
+    let shape = &section.section_def.footnote_shape;
+    let around = i64::from(shape.separator_margin_top) + i64::from(shape.separator_margin_bottom) + i64::from(shape.note_spacing);
+    let rows = |p: &Paragraph| p.line_segs.iter().map(|l| i64::from(l.line_height) + i64::from(l.line_spacing)).sum::<i64>();
+    let of = |c: &Control| match c {
+        Control::Footnote(n) => around + n.paragraphs.iter().map(rows).sum::<i64>(),
+        Control::Table(t) => t.cells.iter().flat_map(|c| &c.paragraphs).map(|p| note_rows(p, section)).sum(),
+        _ => 0,
+    };
+    p.controls.iter().map(of).sum()
+}
 
 /// 글이 자라 칸에 적힌 높이를 넘긴 칸이 있는가.
 fn swells(now: &Table, was: &Table) -> bool {
@@ -307,7 +370,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
             Err(e) => eprintln!("빛글: 그림 옆 줄 맞추기 실패: {}", e.detail),
         }
     }
-    let done = watch.end(core);
+    let done = watch.close(core, &|row, control, now| match journal.origin(row.section, row.para, &[]) {
+        Origin::Orig { para, .. } => journal.kept_heights.holds(row.section, para, control, now),
+        _ => false,
+    });
     journal.watch = watch;
     done
 }

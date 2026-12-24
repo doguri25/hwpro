@@ -807,14 +807,18 @@ pub fn long_table_fixture(hwpx: bool) -> Vec<u8> {
     }
     let after = doc.get_paragraph_count_native(0).expect("문단 수");
     doc.insert_text_native(0, after - 1, 0, "표 뒤 문단").expect("표 뒤 글");
+    inner_table(if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기"), hwpx)
+}
+
+/// 문단 1의 표 머리만 rhwp가 다르게 쓰게 한 문서(칸 문단은 모두 열린다): 그 문단은 단위 안에서 병합한다.
+pub fn inner_table(o: Vec<u8>, hwpx: bool) -> Vec<u8> {
     if hwpx {
-        mark_hwpx_table_unit(&doc.export_hwpx_native().expect("hwpx 내보내기"), 1, |u, _| u)
-    } else {
-        rewrite_hwp_section0(doc.export_hwp_native().expect("hwp 내보내기"), |mut sec| {
-            mark_hwp_cell_lists(&mut sec, 1);
-            sec
-        })
+        return mark_hwpx_table_unit(&o, 1, |u, _| u);
     }
+    rewrite_hwp_section0(o, |mut sec| {
+        mark_hwp_cell_lists(&mut sec, 1);
+        sec
+    })
 }
 
 // ---- M3e 표 고치기 시험 문서(T3) ----
