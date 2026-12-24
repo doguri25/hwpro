@@ -86,6 +86,32 @@ describe('지난 녹음 목록', () => {
     expect(document.activeElement).toBe(s.items()[0]);
   });
 
+  test('목록을 읽는 사이에도 Esc가 듣고, 그사이 다른 곳을 눌렀으면 초점을 빼앗지 않는다', async () => {
+    const s = await setup([{ text: '회의입니다' }]);
+    let answer!: () => void;
+    const late = () => {
+      const wait = new Promise<void>((r) => (answer = r));
+      const real = s.backend.recList.bind(s.backend);
+      vi.spyOn(s.backend, 'recList').mockImplementationOnce((id) => wait.then(() => real(id)));
+    };
+    late();
+    await s.open();
+    expect(document.activeElement).toBe(s.card());
+    s.key('Escape');
+    await settle();
+    expect(s.card()).toBeNull();
+    answer();
+    late();
+    await s.open();
+    const paper = document.body.appendChild(document.createElement('textarea'));
+    cleanup.push(() => paper.remove());
+    paper.focus();
+    answer();
+    await settle();
+    expect(s.items()).toHaveLength(1);
+    expect(document.activeElement).toBe(paper);
+  });
+
   test('언제: 그제부터는 날짜에 시각을 붙인다', () => {
     const at = (ms: number) => ({ recId: 'r', ms: 0, hasTranscript: false, startedAtMs: ms });
     expect(recWhen(at(NOON - 10 * DAY), NOON)).toBe('12월 10일 12:00');

@@ -38,7 +38,8 @@
     (rows()[0] ?? box)?.focus({ preventScroll: true });
   }
 
-  // 처음과, 녹음이 시작·끝나거나 받아 적기가 끝나거나 탭이 바뀔 때 읽는다. 처음이면 초점을 첫 줄로 옮긴다.
+  // 처음과, 녹음이 시작·끝나거나 받아 적기가 끝나거나 탭이 바뀔 때 읽는다. 처음이면 초점을 바로 카드에
+  // 두고(읽는 사이에도 Esc가 듣게), 그사이 다른 곳을 누르지 않았으면 첫 줄로 옮긴다.
   let first = true;
   $effect(() => {
     const [doc, now] = [docId, session.nowId && busy ? session.nowId : null];
@@ -46,9 +47,10 @@
     untrack(() => {
       const start = first;
       first = false;
+      if (start) box?.focus({ preventScroll: true });
       void list.load(doc, now).then(async () => {
         await tick();
-        if (start) focus();
+        if (start && box?.contains(document.activeElement)) focus();
       });
     });
   });
