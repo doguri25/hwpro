@@ -500,8 +500,19 @@
     editor.dispatch({ kind: 'paste', text: '', later: fromBoard(notReady, noText), rich });
   }
 
-  /** 서식까지 붙이기: 이 앱이 마지막으로 복사한 글이면 글자·문단 모양까지 넣는다(`pasteRich`). 표의 칸을 복사했으면 여느 붙여넣기다. */
+  /**
+   * 서식까지 붙이기: 이 앱이 마지막으로 복사한 글이면 글자·문단 모양까지 넣는다(`pasteRich`). 표의 칸을 복사했으면 여느 붙여넣기다.
+   * 그 복사가 아직 쓰는 중이면 무엇을 복사했는지는 제 차례에 온 것이 안다.
+   */
   export function pasteRich(): void {
+    const later = cells && copyInFlight(notReady, noText);
+    if (later) {
+      commitComposition(true);
+      dropPicture();
+      typing = true;
+      cells?.paste({ text: '', html: '' }, later, true);
+      return;
+    }
     const known = lastCopy();
     if (!known?.cells) return pastePlain({ known });
     commitComposition(true);

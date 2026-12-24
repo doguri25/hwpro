@@ -3,6 +3,7 @@ import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { drained, EditorSession } from '../edit/editor.svelte';
 import type { CellRange, DocTables, EditCmd, PicItem, TextPos } from '../protocol';
+import type { Copied } from '../edit/clipboard';
 import { noteCopy } from '../edit/copies';
 import { holdAnswer } from '../edit/holdAnswer';
 import { CellClipboard, FILL_MAX } from './cellClipboard';
@@ -429,6 +430,23 @@ describe('붙이는 동안 세션이 내려가면(시작한 붙이기는 끝까�
     read.resolve('1\t2');
     await wait();
     expect(s.edits()).toEqual([]);
+  });
+
+  // 글 붙이기는 앞선 복사를 끝까지 기다린다: 서식까지 붙이기도 온 것이 글이면 그렇다.
+  test('서식까지 붙이기가 기다리던 글은 내려간 뒤에 와도 모양까지 넣고, 온 것이 칸이면 그만둔다', async () => {
+    for (const cells of [false, true]) {
+      const s = await setup();
+      await s.editor.caretAt(body(6));
+      const text = s.fake.textOf(s.docId)[0];
+      const kept = await s.fake.docCopyRich(s.docId, s.editor.revision, body(0), body(0, [...text].length));
+      const read = Promise.withResolvers<Copied>();
+      s.clip.paste({ text: '', html: '' }, read.promise, true);
+      await wait();
+      s.editor.dispose();
+      read.resolve(cells ? { text: '1\t2', cells } : { text, cells, rich: Promise.resolve(kept) });
+      await drained(s.docId);
+      expect(s.edits()).toEqual(cells ? [] : [[{ kind: 'PasteRich', at: body(6), clip: kept!.clip }]]);
+    }
   });
 });
 

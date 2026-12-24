@@ -243,8 +243,9 @@ export class CellClipboard {
    * `data`를 쓴다). 넣을 자리는 제 차례의 커서·칸 선택·표로 정하고, 뒤에 친 글은 붙인 다음에 들어간다. 누른 때 골라져 있던
    * 칸이 그사이 문서가 바뀌며 사라졌으면 다른 곳에 넣지 않고 알린다. 편집 세션이 내려가도 끝까지 붙인다. 아직 아무것도 고치지 않았고
    * 무엇을(클립보드를 읽는 중) 또는 어디에(고른 칸이 앞선 고침에 밀렸을 수 있다) 넣을지 모르면 그만둔다.
+   * `rich`는 서식까지 붙이기다: `later`로 온 것이 칸이 아니면 칸 고르기를 풀고 커서 자리에 모양까지 넣으며, 세션이 내려가도 온 뒤에 넣는다.
    */
-  paste(data: { text: string; html: string }, later: Later | null = null): boolean {
+  paste(data: { text: string; html: string }, later: Later | null = null, rich = false): boolean {
     const { tables, editor: ed } = this.host;
     const last = lastCopy();
     const first = later ? null : readClip(data, last);
@@ -259,11 +260,20 @@ export class CellClipboard {
       if (!ed.left) tables.choose(n, { table, range });
     };
     const work = holdTurn(ed, async (send) => {
-      const late = later && !ed.left ? await Promise.race([due(later), ed.whenLeft().then(() => null)]).catch(() => null) : null;
-      const sel = tables.seen(n);
-      if (ed.left && (later || sel)) return;
+      const gone = () => ed.whenLeft().then(() => null);
+      const late = later && (rich || !ed.left) ? await (rich ? due(later) : Promise.race([due(later), gone()])).catch(() => null) : null;
       const clip = late === null ? data : { text: textOf(late)!, html: '' };
       const mine = ownCopy(late, clip.text, last);
+      if (rich && !mine?.cells) {
+        if (clip.text === '') return;
+        return () => {
+          if (!ed.left) tables.choose(n, null);
+          // 핵심부가 기억한 글과 견주므로 받은 그대로 넘긴다.
+          ed.dispatch({ kind: 'paste', text: clip.text, rich: { known: mine } });
+        };
+      }
+      const sel = tables.seen(n);
+      if (ed.left && (later || sel)) return;
       const got = (late === null && first) || readClip(clip, mine);
       if (got.text === '') return;
       if (tables.lostAt(n)) return this.say(TABLE_TEXT.lost);

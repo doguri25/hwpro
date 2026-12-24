@@ -106,6 +106,75 @@ describe('붙일 것을 가린다', () => {
   });
 });
 
+describe('앞선 복사가 아직 쓰는 중이면 온 것이 칸인지 글인지로 가린다', () => {
+  /** 표의 둘째 줄 앞 두 칸을 끌어 고른다. */
+  const drag = (s: TestApp) => {
+    const init = (r: number, c: number) => ({ ...s.pointOf(r, c), button: 0, buttons: 1, bubbles: true, cancelable: true });
+    s.view().dispatchEvent(new PointerEvent('pointerdown', init(1, 0)));
+    for (const c of [0, 1]) window.dispatchEvent(new PointerEvent('pointermove', init(1, c)));
+    window.dispatchEvent(new PointerEvent('pointerup', { ...init(1, 1), buttons: 0 }));
+  };
+
+  test('칸을 복사한 뒤 글을 복사하자마자 붙이면 글이 모양까지 온다', async () => {
+    const s = await app({ edit: 20, ask: 4 });
+    s.go('가.hwp');
+    await s.calm();
+    drag(s);
+    copy(s);
+    await s.calm();
+    s.go('나.hwp');
+    await s.calm();
+    s.pick(0);
+    expect(copy(s)).toBe(false);
+    s.pressBody(2);
+    rich(s);
+    chars(s, '뒤');
+    await s.rest();
+    expect(s.fake.textOf(s.b)[2]).toBe(`${LINES[0]}뒤`);
+    expect((await look(s, s.b, 2, 0, 7)).chars.bold).toBe(true);
+    expect(s.notice()).toBe('');
+  });
+
+  test('글을 복사한 뒤 칸을 복사하자마자 붙이면 칸마다 들어간다', async () => {
+    const s = await app({ edit: 20, ask: 4 });
+    s.pick(0);
+    await s.calm();
+    expect(copy(s)).toBe(true);
+    await s.calm();
+    s.go('가.hwp');
+    await s.calm();
+    drag(s);
+    expect(copy(s)).toBe(false);
+    s.pressCell(2, 1);
+    rich(s);
+    await s.rest();
+    expect(s.texts()[2]).toEqual(['G', 'D', 'E']);
+    expect(s.notice()).toBe('');
+  });
+
+  test('칸을 골라 둔 채여도 글이면 전처럼 고르기를 풀고 커서 자리에 모양까지 넣는다', async () => {
+    const run = async (slow: boolean) => {
+      const s = await app({ edit: 20, ask: 4 });
+      s.pick(0);
+      if (!slow) await s.calm();
+      copy(s);
+      if (!slow) await s.calm();
+      s.go('가.hwp');
+      await (slow ? s.flush() : s.calm());
+      drag(s);
+      rich(s);
+      await s.rest();
+      const out = [s.texts(), s.notice(), cmds(s).at(-1)];
+      await s.close();
+      document.body.innerHTML = '';
+      return out;
+    };
+    const want = await run(false);
+    expect((want[2] as EditCmd[]).at(-1)?.kind).toBe('PasteRich');
+    expect(await run(true)).toEqual(want);
+  });
+});
+
 describe('모양까지 붙인다', () => {
   test('기다리지 않고 이어 눌러도 복사한 두 문단이 글자·문단 모양까지 온다. 알리지 않는다', async () => {
     for (const [edit, ask] of DELAYS) {
