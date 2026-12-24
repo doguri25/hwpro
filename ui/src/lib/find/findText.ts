@@ -64,9 +64,17 @@ export function placeText(m: FindMatch | undefined): string {
   return m?.zone ? (m.hidden ? `안 보이는 ${PLACE_NAMES[m.zone]}` : PLACE_NAMES[m.zone]) : '';
 }
 
-/** 막대 아래의 작은 글줄: 켠 찾는 법, 그릇마다의 수, 화면에 없는 것과 잠긴 것의 수. 말할 것이 없으면 빈 글. */
-export function whereText(t: FindTally, options: FindOptions, shown: number, total: number): string {
+/** 막대에서 알아듣지 못한 말(긴 것은 앞부분만). */
+const stray = (rest: string): string => {
+  const chars = [...rest];
+  return chars.length > 30 ? `${chars.slice(0, 30).join('')}…` : rest;
+};
+export const unreadText = (rest: string): string => (rest === '' ? '' : `알아듣지 못한 말: ${stray(rest)}`);
+
+/** 막대 아래의 작은 글줄: 알아듣지 못한 말, 켠 찾는 법, 그릇마다의 수, 화면에 없는 것과 잠긴 것의 수. 말할 것이 없으면 빈 글. */
+export function whereText(t: FindTally, options: FindOptions, shown: number, total: number, rest = ''): string {
   return [
+    unreadText(rest),
     options.ignoreSpace && '띄어쓰기 무시',
     options.matchCase && '대소문자 가림',
     options.wholeWord && '온 낱말',
@@ -112,12 +120,14 @@ export function nothingToReplaceNotice(locked: number): string {
   return `바꿀 수 있는 곳이 없습니다. ${lockedKept(locked)}`.trim();
 }
 
+const WORD_GUIDE = '따옴표 뒤에 띄어쓰기 무시, 대소문자 가리기, 온 낱말을 적을 수 있습니다.';
+export const unreadNotice = (rest: string): string => `바꾸지 않았습니다. 알아듣지 못한 말이 있습니다: ${stray(rest)}. ${WORD_GUIDE}`;
+
 export const STALE_NOTICE = '문서가 바뀌어 다시 찾았습니다. 확인하고 Enter를 다시 눌러 주세요.';
 
 /** 찾은 곳이 없을 때 막대 아래의 작은 글줄. */
 export const NONE_HINT = '닫는 따옴표 뒤에 띄어쓰기 무시라고 적으면 빈칸을 빼고 찾습니다.';
 
-const WORD_GUIDE = ' 따옴표 뒤에 띄어쓰기 무시, 대소문자 가리기, 온 낱말을 적을 수 있습니다.';
-export const FIND_GUIDE = `따옴표 안의 말을 찾습니다. Enter 다음, Shift+Enter 앞, Esc 닫기.${WORD_GUIDE}`;
-export const REPLACE_GUIDE = `둘째 따옴표의 말로 바꿉니다. 찾은 곳을 누르면 빼거나 넣습니다. Enter로 바꿉니다.${WORD_GUIDE}`;
+export const FIND_GUIDE = `따옴표 안의 말을 찾습니다. Enter 다음, Shift+Enter 앞, Esc 닫기. ${WORD_GUIDE}`;
+export const REPLACE_GUIDE = `둘째 따옴표의 말로 바꿉니다. 찾은 곳을 누르면 빼거나 넣습니다. Enter로 바꿉니다. ${WORD_GUIDE}`;
 export const REPLACE_LABEL = '바꾸기';

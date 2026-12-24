@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { FindMatch, FindZone } from '../protocol';
-import { countText, liveText, lockedKept, nothingToReplaceNotice, placeText, replacedNotice, STALE_NOTICE, tallyOf, whereText } from './findText';
+import { countText, liveText, lockedKept, nothingToReplaceNotice, placeText, replacedNotice, STALE_NOTICE, tallyOf, unreadNotice, whereText } from './findText';
 
 const m = (zone: FindZone | undefined, page: number | null, more: Partial<FindMatch> = {}): FindMatch => {
   const at = { section: 0, para: 0, offset: 0, cell: [] };
@@ -48,6 +48,14 @@ test('본문뿐이고 다 보이면 글줄이 없다', () => {
   expect(liveText(0, 2, false, t)).toBe('2곳을 찾았습니다.');
   // 켠 찾는 법과 자른 것은 늘 말한다.
   expect(whereText(t, { ignoreSpace: true, matchCase: true, wholeWord: true }, 2, 2500)).toBe('띄어쓰기 무시 · 대소문자 가림 · 온 낱말 · 앞 2곳만 표시');
+});
+
+test('알아듣지 못한 말은 막대 아래에 먼저 적고, 바꾸지 않은 까닭으로 말한다', () => {
+  const t = tallyOf([m(undefined, 0)], [0, 0]);
+  expect(whereText(t, {}, 1, 1, '나머지')).toBe('알아듣지 못한 말: 나머지');
+  expect(whereText(t, { wholeWord: true }, 1, 1, '나머지')).toBe('알아듣지 못한 말: 나머지 · 온 낱말');
+  expect(unreadNotice('나머지')).toBe('바꾸지 않았습니다. 알아듣지 못한 말이 있습니다: 나머지. 따옴표 뒤에 띄어쓰기 무시, 대소문자 가리기, 온 낱말을 적을 수 있습니다.');
+  expect(unreadNotice('가'.repeat(50))).toContain(`: ${'가'.repeat(30)}…. `);
 });
 
 test('지금 차례의 자리 이름', () => {

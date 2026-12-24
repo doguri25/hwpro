@@ -5,7 +5,7 @@ import type { Backend, DocId, EditCmd, EditResult, TextPos } from '../protocol';
 import { detectMode } from '../chrome/inputMode';
 import { findBarValue } from './findQuery';
 import { FindSession, type Timers } from './findSession.svelte';
-import { lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE, type FindTally } from './findText';
+import { lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
 
 /** 탭마다 찾기 세션 하나. 탭이 닫히면(sync) 또는 문서를 다시 열면(쪽 정보가 새 배열) 옛 세션을 내린다. */
 export class FindSessions {
@@ -77,6 +77,7 @@ export function startFindValue(bar: string, selected: string | null): { value: s
 export type ReplaceOutcome =
   | { kind: 'busy' }
   | { kind: 'stale' }
+  | { kind: 'unread'; rest: string }
   | { kind: 'nothing'; locked: number }
   | { kind: 'rejected' }
   | { kind: 'done'; replaced: number; locked: number; more: boolean; tally: FindTally };
@@ -116,6 +117,8 @@ export function replaceNotice(o: ReplaceOutcome): { did: string; missed: string 
   switch (o.kind) {
     case 'stale':
       return { did: '', missed: STALE_NOTICE };
+    case 'unread':
+      return { did: '', missed: unreadNotice(o.rest) };
     case 'nothing':
       return { did: '', missed: nothingToReplaceNotice(o.locked) };
     case 'busy':

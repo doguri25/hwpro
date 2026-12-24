@@ -140,6 +140,15 @@ describe('replaceAll', () => {
     expect(replaceNotice(o)).toEqual({ did: '', missed: STALE_NOTICE });
   });
 
+  test('알아듣지 못한 말이 남으면 아무것도 보내지 않고 그 말을 알린다', async () => {
+    const { s } = await ready(['시험'], '"시험" "검사" 온 낱말, 몰라');
+    let sent = 0;
+    const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => (sent++, null) }, async () => {});
+    expect(o).toEqual({ kind: 'unread', rest: '몰라' });
+    expect(sent).toBe(0);
+    expect(replaceNotice(o)?.missed).toContain('알아듣지 못한 말이 있습니다: 몰라');
+  });
+
   test('only locked: nothing sent, notice tells locked count', async () => {
     const { fake, set } = make();
     const id = fake.addEditable('a.hwp', ['시험']).docId;

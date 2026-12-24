@@ -242,7 +242,7 @@ describe('FindSession', () => {
     await settle();
     expect(t.fake.findCalls(t.id)).toBe(1);
     expect(t.s.replacing).toBe(true);
-    expect(t.s.query).toEqual({ find: '시험', replace: '검사', options: {} });
+    expect(t.s.query).toEqual({ find: '시험', replace: '검사', options: {}, rest: '' });
     expect(t.s.state).toBe('ready');
   });
 
@@ -400,6 +400,19 @@ describe('FindSession', () => {
     const rev = t.s.result!.revision;
     expect(t.s.plan(rev)).toEqual({ kind: 'nothing', locked: 10 });
     expect(t.fake.findCalls(t.id)).toBe(1);
+  });
+
+  test('알아듣지 못한 말이 남으면 바꾸지 않고 그 말을 말한다. 찾기는 그대로 한다', async () => {
+    const t = setup();
+    await search(t, '"시험" 나머지');
+    expect([t.s.countText, t.s.whereText]).toEqual(['1 / 10', '알아듣지 못한 말: 나머지']);
+    t.s.setInput('"시험" "검사" 온 낱말만 나머지');
+    t.timers.advance(FIND_DEBOUNCE_MS);
+    await settle();
+    expect(t.s.plan(t.s.result!.revision)).toEqual({ kind: 'unread', rest: '나머지' });
+    // 못 찾았을 때도 도움말보다 먼저다.
+    await search(t, '"없는 말" 나머지');
+    expect(t.s.whereText).toBe('알아듣지 못한 말: 나머지');
   });
 
   test('replace plan refuses when revision moved and re-finds', async () => {

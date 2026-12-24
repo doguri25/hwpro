@@ -4,7 +4,7 @@ import { BackendError } from '../backend';
 import { FIND_RECTS_MAX } from '../protocol';
 import type { Backend, DocId, EditCmd, FindMatch, FindRange, FindResult, SelRect, TextPos } from '../protocol';
 import { parseFindQuery, type FindQuery } from './findQuery';
-import { countText as countTextOf, liveText, NONE_HINT, onEveryPage, placeText, tallyOf, whereText, type FindTally } from './findText';
+import { countText as countTextOf, liveText, NONE_HINT, onEveryPage, placeText, tallyOf, unreadText, whereText, type FindTally } from './findText';
 
 export const FIND_DEBOUNCE_MS = 120;
 
@@ -38,6 +38,7 @@ const realTimers: Timers = {
 export type ReplacePlan =
   | { kind: 'replace'; cmds: EditCmd[]; replaced: number; locked: number; more: boolean; revision: number; tally: FindTally }
   | { kind: 'nothing'; locked: number }
+  | { kind: 'unread'; rest: string }
   | { kind: 'stale' };
 
 /** 묶음 빈칸과 고정폭 빈칸. 찾기는 보통 빈칸과 같게 본다. */
@@ -117,9 +118,9 @@ export class FindSession {
   get whereText(): string {
     const r = this.result;
     const q = this.query;
-    if (!r || !q) return '';
-    if (r.total === 0 && this.state === 'ready' && !q.options.ignoreSpace && size(q.find) > 1) return NONE_HINT;
-    return whereText(tallyOf(r.matches, this.view, (i) => this.rects.get(i)), q.options, r.matches.length, r.total);
+    if (!r || !q) return unreadText(q?.rest ?? '');
+    if (r.total === 0 && this.state === 'ready' && !q.options.ignoreSpace && size(q.find) > 1) return unreadText(q.rest) || NONE_HINT;
+    return whereText(tallyOf(r.matches, this.view, (i) => this.rects.get(i)), q.options, r.matches.length, r.total, q.rest);
   }
 
   get replacing(): boolean {
@@ -221,6 +222,7 @@ export class FindSession {
     const q = this.query;
     const r = this.result;
     if (this.disposed || q === null || q.replace === null || q.find === '') return { kind: 'nothing', locked: 0 };
+    if (q.rest !== '') return { kind: 'unread', rest: q.rest };
     if (!r || r.revision !== editorRevision) {
       this.known = Math.max(this.known, editorRevision);
       this.refind();
