@@ -73,6 +73,7 @@ import type {
   DocSummary,
   SavedCopy,
   SessionRestore,
+  OutsideChange,
   TabRef,
   RecentList,
   EditCmd,
@@ -3909,6 +3910,21 @@ export class FakeBackend implements AppBackend {
     const name = this.copies[copy - 1];
     if (name === undefined) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다.' });
     return this.addEditable(name, ['']);
+  }
+
+  /** 바깥에서 바뀐 파일(시험이 채운다). */
+  outside = new Map<DocId, OutsideChange>();
+
+  async docOutside(docId: DocId): Promise<OutsideChange> {
+    this.record('doc_outside', { docId });
+    return this.outside.get(docId) ?? 'same';
+  }
+
+  async docReload(docId: DocId): Promise<DocSummary> {
+    this.record('doc_reload', { docId });
+    if (this.outside.get(docId) === 'edited') throw new BackendError({ code: 'RESTORE_BLOCKED', message: '저장하지 않은 고침이 있습니다.' });
+    this.outside.delete(docId);
+    return (await this.docList()).find((d) => d.docId === docId)!;
   }
 
   /** 지난번에 열어 둔 탭(시험이 채운다): 이름과 쪽. 한 번 되살리면 비운다. */

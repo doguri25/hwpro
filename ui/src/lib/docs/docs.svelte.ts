@@ -567,6 +567,20 @@ export class DocsStore {
     this.add([await this.backend.recentOpen(id)]);
   };
 
+  /**
+   * 바깥에서 바뀐 파일을 다시 읽는다. `settle`(화면에 남은 고침 보내기)을 먼저 기다린다: 남은 고침이 있으면 핵심부가
+   * 거절하고(RESTORE_BLOCKED), 다시 읽은 문서에 옛 고침이 들어가지 않는다. 실패는 던진다.
+   */
+  reload = async (docId: DocId, settle?: Settle): Promise<void> => {
+    await settle?.();
+    try {
+      this.applySummary(await this.backend.docReload(docId), true);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
   next = (): void => this.step(1);
   prev = (): void => this.step(-1);
 

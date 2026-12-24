@@ -28,6 +28,7 @@
   import { RecPlayer } from './lib/rec/player.svelte';
   import { Recordings } from './lib/rec/recordings.svelte';
   import { Recent } from './lib/recent/recent.svelte';
+  import { OUTSIDE_TEXT } from './lib/docs/outsideText';
   import { RECENT_TEXT } from './lib/recent/recentText';
   import { Voice } from './lib/rec/voice.svelte';
   import { voiceModel } from './lib/settings/modelState.svelte';
@@ -110,7 +111,7 @@
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
   let featureLayer = $state<ReturnType<typeof FeatureLayer>>();
   /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
-  let actionNote = $state<{ id: number; docId: string; text: string; action: string; run: () => void } | null>(null);
+  let actionNote = $state<{ id: number; docId: string; text: string; action: string; ms?: number; run: () => void } | null>(null);
   let actionNoteView = $state<ReturnType<typeof ActionNote>>();
   let actionSeq = 0;
   /** 펼친 부채의 시각 글 기준 시각(펼칠 때 잰다). */
@@ -575,6 +576,43 @@
       else onerr(e, docId);
     }
   }
+
+  // 창이 앞으로 오거나 탭을 바꾸면 그 문서의 파일이 바깥에서 바뀌었는지 본다.
+  async function checkOutside(docId: string) {
+    if (store.tabs.find((t) => t.docId === docId)?.status.state !== 'ready') return;
+    let change;
+    try {
+      change = await backend.docOutside(docId);
+    } catch {
+      return; // 다음에 다시 본다.
+    }
+    if (change === 'same' || store.activeId !== docId) return;
+    clearTimeout(noticeTimer);
+    notice = '';
+    const edited = change === 'edited';
+    actionNote = {
+      id: ++actionSeq,
+      docId,
+      text: edited ? OUTSIDE_TEXT.edited : OUTSIDE_TEXT.changed,
+      action: edited ? OUTSIDE_TEXT.copy : OUTSIDE_TEXT.reload,
+      ms: 30_000,
+      run: () => void (edited ? saveCopy(docId) : reloadOutside(docId)),
+    };
+  }
+
+  async function reloadOutside(docId: string) {
+    try {
+      await store.reload(docId, settleFor(docId, false));
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED') say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000);
+      else onerr(e, docId);
+    }
+  }
+
+  $effect(() => {
+    const id = store.activeId;
+    if (id) untrack(() => void checkOutside(id));
+  });
 
   async function openRecent(id: number) {
     try {
@@ -1568,6 +1606,7 @@
 
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
 <svelte:window
+  onfocus={() => { if (store.activeId) void checkOutside(store.activeId); }}
   bind:innerWidth
   onkeydowncapture={oninputseen}
   onpointerdowncapture={oninputseen}
@@ -1695,7 +1734,7 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} above={barShown} onaction={n.run} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
+    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} above={barShown} onaction={n.run} ondone={() => { if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
   {/each}
   <p class="note glass card" class:on={notice !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
