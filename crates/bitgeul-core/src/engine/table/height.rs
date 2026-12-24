@@ -81,14 +81,39 @@ fn bands(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<Band
 /// 본문의 표는 높이를 다 정한 뒤 묶음 끝에서 한 번 맞춘다(그 사이에 rhwp가 표 높이를 고쳐 적으면 어림한 값이 흐트러진다).
 fn measured(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
     if at.in_body() {
-        core.end_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
-    } else {
-        watch.lose();
-        watch.end(core)?;
+        return measured_in_body(core, at, table);
     }
+    watch.lose();
+    watch.end(core)?;
     let now = bands(core, at, table);
     core.begin_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
     now
+}
+
+fn measured_in_body(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
+    core.end_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
+    let now = bands(core, at, table);
+    core.begin_batch_native().map_err(rhwp_refused("줄 높이 재기"))?;
+    now
+}
+
+/// 칸을 나눈 뒤: 표의 높이를 정한다. 묶음 안에서 부른다. rhwp는 칸에 적힌 높이의 합을 적는데, 글 때문에 자란 표는 그보다 높다. `was`는
+/// 나누기 전의 (줄 수, 표의 높이)다.
+/// - 줄이 늘지 않았으면 나누기 전의 높이 그대로다(rhwp의 열 넣기와 같다). 글이 접혀 자란 몫은 묶음 끝에서 rhwp가 더한다.
+/// - 글자처럼 놓인 표에 줄이 늘었으면 그려진 줄의 합이다.
+pub(super) fn after_split(core: &mut DocumentCore, table: &TableRef, was: (u16, u32)) -> Result<(), EngineError> {
+    let (rows, high) = (was.0, i64::from(was.1));
+    let at = resolve(core, table)?;
+    let tbl = model_mut(core, table)?;
+    if tbl.row_count == rows {
+        set_total(tbl, high);
+    } else if tbl.common.treat_as_char && at.in_body() {
+        let least = i64::from(tbl.common.height).max(high);
+        // 여러 쪽에 걸친 표처럼 잴 수 없으면 줄이지만 않는다.
+        let total = measured_in_body(core, &at, table).map_or(least, |now| now.heights.iter().sum::<i64>() + now.gap * (now.heights.len() as i64 + 1));
+        set_total(model_mut(core, table)?, total);
+    }
+    Ok(())
 }
 
 /// 고치기 전의 표: 그려진 줄 높이와 칸에 적힌 높이.

@@ -10,7 +10,7 @@ use bitgeul_core::protocol::{
     Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, LineSpacing, ParaProps, PicRef, Placement, TableRef, TextPos,
 };
 use bitgeul_core::testkit::{
-    clear_synth_lines, edit_fixture, inline_table, paragraph_of, png_bytes, slot_fixture, EditFixture, SlotKind,
+    clear_synth_lines, edit_fixture, inline_table, paragraph_of, png_bytes, put_mark, slot_fixture, EditFixture, SlotKind,
 };
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::Control;
@@ -459,6 +459,164 @@ fn a_split_inside_a_field_returns_with_the_row() {
             let steps = [vec![insert(body(2, 0), "뒤 ")], vec![split], vec![insert(at(2, 1, 0), "새")]];
             let high = there_and_back(&o, &[], &steps, &format!("{name} hwpx {x}"));
             assert!(high[1] == high[0] && high[2] > high[1], "{name} hwpx {x}: 줄이 늘면 표가 자란다 {high:?}");
+        }
+    }
+}
+
+fn whole(control: u32) -> TableRef {
+    TableRef { section: 0, para: 1, control, cell: vec![] }
+}
+
+/// 그려진 표의 높이(HU).
+fn drawn(e: &DocEngine, control: usize) -> i32 {
+    let boxes = e.core_for_test().get_table_cell_bboxes_at_page_native(0, 1, control, 0).expect("칸 상자");
+    let boxes: Vec<serde_json::Value> = serde_json::from_str(&boxes).expect("칸 상자");
+    let n = |b: &serde_json::Value, k: &str| b[k].as_f64().expect("수");
+    let top = boxes.iter().map(|b| n(b, "y")).fold(f64::MAX, f64::min);
+    let end = boxes.iter().map(|b| n(b, "y") + n(b, "h")).fold(0.0, f64::max);
+    ((end - top) * 75.0).round() as i32
+}
+
+/// 칸에 적힌 높이의 합(564)보다 표가 높은 문서. 한/글은 글이 칸보다 높으면 칸의 높이는 두고 표의 높이만 키운다.
+fn grown_doc(hwpx: bool) -> Vec<u8> {
+    let of = |high: u32| {
+        table_doc(hwpx, |core| {
+            let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+            t.cells.iter_mut().for_each(|c| c.height = 282);
+            t.common.height = high;
+            t.raw_ctrl_data[16..20].copy_from_slice(&high.to_le_bytes());
+        })
+    };
+    let high = drawn(&open(&of(564)), 0);
+    assert!(high > 2000, "글이 칸보다 높다 {high}");
+    of(high as u32)
+}
+
+/// 글 때문에 자라 있던 표의 칸을 나누어도 표가 놓인 줄은 그려진 표의 높이다. 표에 줄이 늘지 않으면 높이도 그대로다.
+#[test]
+fn splitting_a_cell_of_a_grown_table_keeps_the_row() {
+    let split = |row, col, into| EditCmd::TableSplit { table: whole(0), at: CellAt { row, col }, into: Some(into) };
+    let merge = || EditCmd::TableMerge { table: whole(0), range: CellRange { top: 0, left: 1, bottom: 1, right: 1 } };
+    // (이름, 요청들, 마지막 요청에 표의 높이가 그대로인가)
+    let cases = [
+        ("좌우로", vec![split(1, 0, [1, 2])], true),
+        ("합친 칸을 위아래로", vec![merge(), split(0, 1, [2, 1])], true),
+        ("합친 칸을 네 칸으로", vec![merge(), split(0, 1, [2, 2])], true),
+        ("위아래로", vec![split(1, 0, [2, 1])], false),
+        ("네 칸으로", vec![split(1, 0, [2, 2])], false),
+        ("좌우로 나누고 글 넣기", vec![split(1, 0, [1, 2]), insert(at(2, 0, 0), &"긴 글 ".repeat(40))], false),
+    ];
+    for x in [false, true] {
+        let o = grown_doc(x);
+        for (name, cmds, same) in &cases {
+            let what = format!("{name} hwpx {x}");
+            let steps: Vec<Vec<EditCmd>> = cmds.iter().map(|c| vec![c.clone()]).collect();
+            let mut e = open(&o);
+            let mut highs = vec![drawn(&e, 0)];
+            for (i, cmd) in cmds.iter().enumerate() {
+                e.apply(std::slice::from_ref(cmd), 10_000 * i as u64).unwrap_or_else(|x| panic!("{what} {i}: {x:?}"));
+                let (now, wrote) = (drawn(&e, 0), table(&e).common.height as i32);
+                assert!((now - wrote).abs() <= 40, "{what} {i}: 그려진 높이 {now}, 적힌 높이 {wrote}");
+                highs.push(now);
+            }
+            let last = highs[highs.len() - 1] - highs[highs.len() - 2];
+            assert!(if *same { last.abs() <= 40 } else { last > 40 }, "{what}: {highs:?}");
+            there_and_back(&o, &[], &steps, &what);
+        }
+    }
+}
+
+/// 이미 그 값인 것을 다시 주면 원본 바이트도, 그려지는 쪽도 그대로다. 바이트만 버리면 rhwp가 본문의 자리를 다른 규칙으로 놓는다
+/// (`edited_look.rs`).
+#[test]
+fn nothing_to_do_keeps_the_bytes() {
+    let mut e = open(&even_doc(false));
+    let t = table(&e);
+    let same = |c: u32| (at(c, 0, 0), at(c, 0, 1));
+    let pad = |p: &rhwp::model::Padding| CellPad { left: Some(p.left as u16), right: Some(p.right as u16), top: Some(p.top as u16), bottom: Some(p.bottom as u16) };
+    let r = CellRange { top: 1, left: 0, bottom: 1, right: 0 };
+    let style = u32::from(t.cells[2].paragraphs[0].style_id);
+    let brush = e.copy_format(&at(2, 0, 0), &at(2, 0, 1)).expect("뜨기");
+    let (start, end) = same(2);
+    let cases = [
+        ("같은 안 여백", EditCmd::TablePad { table: whole(0), range: r, pad: pad(&t.cells[2].padding) }),
+        ("같은 스타일", EditCmd::ApplyStyle { start: start.clone(), end: end.clone(), style }),
+        ("같은 서식 옮기기", EditCmd::PasteFormat { start, end, brush: Some(brush) }),
+        ("같은 줄 높이", EditCmd::TableRowHeight { table: whole(0), top: 1, bottom: 1, height: t.cells[2].height }),
+    ];
+    let kept = |e: &DocEngine| {
+        let sec = &e.core_for_test().document().sections[0];
+        (sec.raw_stream.is_some(), sec.raw_provenance.is_some())
+    };
+    let svg = |e: &DocEngine| e.core_for_test().render_page_svg_native(0).expect("그리기");
+    assert_eq!(kept(&e), (true, true), "받은 구역");
+    let (was, page) = (layout(&e), svg(&e));
+    for (name, cmd) in cases {
+        let done = e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{name}: {x:?}"));
+        assert_eq!(done.revision, 0, "{name}: 할 일이 없다");
+        assert_eq!(kept(&e), (true, true), "{name}: 원본 바이트와 봉인");
+        assert!(layout(&e) == was && svg(&e) == page, "{name}: 그려지는 쪽");
+    }
+}
+
+/// 한 문단에 높이가 같은 표 둘이 저마다 한 줄에 글자처럼 놓인 문서.
+fn twin_doc(hwpx: bool) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&even_doc(false)).expect("열기");
+    let twin = core.document().sections[0].paragraphs[1].controls[0].clone();
+    put_mark(&mut core, &body(1, 0), twin);
+    let sec = &mut core.document_mut().sections[0];
+    let mut second = sec.paragraphs[1].line_segs[0].clone();
+    let down = second.line_height + second.line_spacing;
+    (second.text_start, second.vertical_pos) = (8, second.vertical_pos + down);
+    sec.paragraphs[1].line_segs.push(second);
+    sec.paragraphs[2..].iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.vertical_pos += down);
+    sec.raw_stream = None;
+    export(&core, hwpx)
+}
+
+/// 높이가 같은 두 표 가운데 하나만 고치면 그 표가 놓인 줄만 움직인다.
+#[test]
+fn each_of_two_tables_moves_its_own_row() {
+    let cell = |control, cell| TextPos { cell: vec![CellStep { control, cell, para: 0 }], ..body(1, 1) };
+    for (x, which) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
+        let what = format!("표 {which} hwpx {x}");
+        let o = twin_doc(x);
+        let mut e = open(&o);
+        let rows = |e: &DocEngine| {
+            let doc = e.core_for_test().document();
+            let high = |c: &Control| if let Control::Table(t) = c { t.common.height as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom) } else { panic!("표") };
+            let p = &doc.sections[0].paragraphs[1];
+            (p.controls.iter().map(high).collect::<Vec<_>>(), lines(p), lines(&doc.sections[0].paragraphs[2])[0].0)
+        };
+        let was = rows(&e);
+        assert!(was.0.len() == 2 && was.0[0] == was.0[1] && was.1.len() == 2 && was.1.iter().all(|l| l.2 == was.0[0]), "{what}: 시험 문서 {was:?}");
+        let steps = [
+            EditCmd::TableInsertRow { table: whole(which), row: 1, below: true },
+            insert(cell(which, 3), &"긴 글 ".repeat(40)),
+            EditCmd::TableDeleteRows { table: whole(which), top: 0, bottom: 0 },
+        ];
+        let mut seen = vec![was.clone()];
+        for (i, cmd) in steps.into_iter().enumerate() {
+            e.apply(&[cmd], 10_000 * i as u64).unwrap_or_else(|x| panic!("{what} {i}: {x:?}"));
+            let now = rows(&e);
+            assert_ne!(now.0[which as usize], seen[i].0[which as usize], "{what} {i}: 표의 높이가 달라진다");
+            assert_eq!(now.0[1 - which as usize], was.0[0], "{what} {i}: 다른 표의 높이");
+            let texts: Vec<i32> = now.1.iter().map(|l| l.2).collect();
+            assert_eq!(texts, now.0, "{what} {i}: 줄마다 제 표의 높이");
+            let gap = |r: &(Vec<i32>, Vec<Line>, i32)| (r.1[1].0 - r.1[0].0 - r.1[0].2, r.2 - r.1[1].0 - r.1[1].2);
+            assert_eq!(gap(&now), gap(&was), "{what} {i}: 줄 사이와 뒤 문단 {now:?}");
+            let again = rows(&open(&save(&mut e)));
+            assert_eq!((&again.1, again.2), (&now.1, now.2), "{what} {i}: 다시 연 저장본");
+            seen.push(now);
+        }
+        for want in seen.iter().rev().skip(1) {
+            e.undo(1_000_000).expect("되돌리기").expect("기록");
+            assert_eq!(&rows(&e), want, "{what}: 되돌린 배치");
+        }
+        assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+        for want in &seen[1..] {
+            e.redo(2_000_000).expect("다시 하기").expect("기록");
+            assert_eq!(&rows(&e), want, "{what}: 다시 한 배치");
         }
     }
 }

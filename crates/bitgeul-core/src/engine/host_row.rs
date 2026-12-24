@@ -20,6 +20,7 @@ use super::format::{seg_end, shift_following, Frame};
 use super::journal::{EditJournal, JournalSnapshot};
 use super::note_make;
 use super::page_fit::MADE;
+use super::swap::width;
 use crate::protocol::{CellStep, EditCmd, PicRef, TableRef, TextPos};
 
 /// 요청 하나를 하기 전의 상태.
@@ -180,8 +181,10 @@ fn keeps_marks(core: &DocumentCore, cmd: &EditCmd) -> bool {
 /// 배치를 끝낸다([`Watch::end`]). 배치 가운데서 쪽을 나눌 때도 이것을 부른다: rhwp가 견주는 앞서 잰 값은 쪽을 나눌 때마다 새것이 된다.
 pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
     let mut watch = std::mem::take(&mut journal.watch);
-    // 용지를 바꿔 다시 접은 구역은 `page_fit`이 저장본과 맞춘다.
-    watch.rows.retain(|r| !journal.refolded(r.section));
+    // 용지를 바꿔 다시 접은 구역은 `page_fit`이 저장본과 맞춘다. 원본 바이트가 남은 구역은 고친 것이 없다(할 일 없던 명령). 다시 짜면
+    // 바이트만 잃어 rhwp가 본문의 자리를 다른 규칙으로 놓는다(`DocEngine::begin_batch`).
+    let edited = |s: u32| core.document().sections.get(s as usize).is_some_and(|sec| sec.raw_stream.is_none());
+    watch.rows.retain(|r| !journal.refolded(r.section) && edited(r.section));
     let done = watch.end(core);
     journal.watch = watch;
     done
@@ -220,9 +223,27 @@ impl Height {
         let delta = i32::try_from(i64::from(t.common.height) - i64::from(self.height)).ok().filter(|d| *d != 0)?;
         let band = i64::from(self.height) + i64::from(t.outer_margin_top) + i64::from(t.outer_margin_bottom);
         let band = i32::try_from(band).ok().filter(|b| *b > 0 && t.caption.is_none())?;
-        let row = p.line_segs.iter().position(|l| l.tag & MADE == 0 && l.text_height == band)?;
+        let row = line_of(p, self.control)?;
+        p.line_segs.get(row).filter(|l| l.tag & MADE == 0 && l.text_height == band)?;
         Some((row, band, delta))
     }
+}
+
+/// `control`번 개체가 놓인 줄: 줄이 시작하는 자리가 개체의 자리를 넘지 않는 마지막 줄(rhwp `control_line_seg_index`와 같다).
+fn line_of(p: &Paragraph, control: usize) -> Option<usize> {
+    /// 개체 하나가 문단 글줄에서 차지하는 칸.
+    const SLOT: usize = 8;
+    let at = p.control_text_positions();
+    let slot = match (*at.get(control)?, p.char_offsets.is_empty()) {
+        (_, true) => control * SLOT,
+        (k, false) => {
+            // 같은 글자 앞의 개체들은 앞 글자 바로 뒤에 차례로 있다.
+            let before = at[..control].iter().filter(|x| **x == k).count() * SLOT;
+            let last = k.checked_sub(1).and_then(|i| Some((*p.char_offsets.get(i)? as usize, p.text.chars().nth(i)?)));
+            last.map_or(0, |(from, c)| from + width(c) as usize) + before
+        }
+    };
+    (0..p.line_segs.len()).rev().find(|i| p.line_seg_text_start(*i) as usize <= slot)
 }
 
 fn heights(p: &Paragraph) -> Vec<Height> {

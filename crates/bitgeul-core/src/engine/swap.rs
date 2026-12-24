@@ -53,7 +53,7 @@ fn is_beside(p: &Paragraph, a: usize, b: usize) -> bool {
 
 /// 글자 하나가 문단 글줄에서 차지하는 칸(rhwp `Paragraph::char_stream_len`과 같다). 자동 번호의 자리표는 바꿀 글이 아니다
 /// (`edit::check_replace`).
-fn width(c: char) -> u32 {
+pub(super) fn width(c: char) -> u32 {
     if c == '\t' { 8 } else { c.len_utf16() as u32 }
 }
 
