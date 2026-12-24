@@ -1694,8 +1694,7 @@ pub fn margin_table_fixture(hwpx: bool) -> Vec<u8> {
 /// | 4 | "마지막 문단" | |
 pub fn memo_link_fixture(hwpx: bool) -> Vec<u8> {
     use rhwp::document_core::hyperlink::HyperlinkTarget;
-    use rhwp::model::control::{Control, FieldType};
-    use rhwp::model::paragraph::Paragraph;
+    use rhwp::model::control::Control;
 
     let mut doc = blank();
     push_paragraphs(&mut doc, &["메모 둘과 링크", "", "웹 주소와 파일 주소", "마지막 문단"]);
@@ -1719,35 +1718,72 @@ pub fn memo_link_fixture(hwpx: bool) -> Vec<u8> {
     }
     let sec = &mut doc.document_mut().sections[0];
     sec.raw_stream = None;
-    let field = |p: &mut Paragraph, f: &mut dyn FnMut(&mut rhwp::model::control::Field)| {
-        let last = p.controls.iter_mut().rev().find_map(|c| if let Control::Field(x) = c { Some(x) } else { None });
-        f(last.expect("필드"));
-    };
-    let memo = |n: u32, author: &'static str, texts: &'static [&'static str]| {
-        move |f: &mut rhwp::model::control::Field| {
-            f.field_type = FieldType::Memo;
-            f.ctrl_id = rhwp::parser::tags::FIELD_MEMO;
-            f.command = format!("MEMO/65535/{n}/1650281184/31247371/{author}{}\\;;", if author.is_empty() { "" } else { "/" });
-            f.memo_index = n;
-            f.hyperlink_format = None;
-            f.memo_paragraphs = texts.iter().map(|t| Paragraph { text: (*t).into(), ..Paragraph::new_empty() }).collect();
-            for p in &mut f.memo_paragraphs {
-                p.char_offsets = (0..p.text.chars().count() as u32).collect();
-                p.char_count = p.char_offsets.len() as u32 + 1;
-            }
-        }
-    };
-    field(&mut sec.paragraphs[0], &mut memo(1, "홍길동", &["첫 메모", "둘째 줄"]));
+    into_memo(last_field(&mut sec.paragraphs[0]), 1, "홍길동", &["첫 메모", "둘째 줄"]);
     if let Some(Control::Table(t)) = sec.paragraphs[1].controls.iter_mut().find(|c| matches!(c, Control::Table(_))) {
-        field(&mut t.cells[1].paragraphs[0], &mut memo(2, "", &["칸 메모"]));
+        into_memo(last_field(&mut t.cells[1].paragraphs[0]), 2, "", &["칸 메모"]);
     }
-    field(&mut sec.paragraphs[web], &mut |f| f.command = "file\\:///home/a.hwp;1;0;0;".into());
+    last_field(&mut sec.paragraphs[web]).command = "file\\:///home/a.hwp;1;0;0;".into();
     doc.refresh_section_native(0).expect("다시 조판");
     if hwpx {
         doc.export_hwpx_native().expect("hwpx 내보내기")
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+fn last_field(p: &mut rhwp::model::paragraph::Paragraph) -> &mut rhwp::model::control::Field {
+    use rhwp::model::control::Control;
+    p.controls.iter_mut().rev().find_map(|c| if let Control::Field(f) = c { Some(f) } else { None }).expect("필드")
+}
+
+/// 링크 필드를 `n`번 메모로 바꾼다.
+fn into_memo(f: &mut rhwp::model::control::Field, n: u32, author: &str, texts: &[&str]) {
+    use rhwp::model::paragraph::Paragraph;
+    f.field_type = rhwp::model::control::FieldType::Memo;
+    f.ctrl_id = rhwp::parser::tags::FIELD_MEMO;
+    f.command = format!("MEMO/65535/{n}/1650281184/31247371/{author}{}\\;;", if author.is_empty() { "" } else { "/" });
+    f.memo_index = n;
+    f.hyperlink_format = None;
+    f.memo_paragraphs = texts.iter().map(|t| Paragraph { text: (*t).into(), ..Paragraph::new_empty() }).collect();
+    for p in &mut f.memo_paragraphs {
+        p.char_offsets = (0..p.text.chars().count() as u32).collect();
+        p.char_count = p.char_offsets.len() as u32 + 1;
+    }
+}
+
+/// 여러 쪽에 걸친 메모 넷: 첫 쪽의 문단 0("첫 쪽"), 쪽 나누기 뒤 둘째 쪽의 맨 위 문단("새 쪽의 첫 문단"), 그 아래에서 시작해 넷째 쪽
+/// 뒤까지 이어지는 표의 첫 줄("표의 첫 줄")과 끝 줄("표의 끝 줄"). 메모의 글은 저마다 걸린 자리의 이름이다.
+pub fn paged_memo_fixture(hwpx: bool) -> Vec<u8> {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    use rhwp::model::control::Control;
+
+    const ROWS: usize = 160;
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["첫째 쪽", "새 쪽 제목", "", "끝"]);
+    doc.insert_page_break_native(0, 1, 0).expect("쪽 나눔");
+    let title = doc.document().sections[0].paragraphs.iter().position(|p| p.text == "새 쪽 제목").expect("제목");
+    let host = title + 1;
+    doc.create_table_native(0, host, 0, ROWS as u16, 2).expect("표 만들기");
+    let last = (ROWS - 1) * 2;
+    for cell in [0, last] {
+        doc.insert_text_in_cell_by_path(0, host, &[(0, cell, 0)], 0, "칸글").expect("칸 글");
+    }
+    let body = |p| HyperlinkTarget::body(0, p);
+    let cell = |c| HyperlinkTarget { section: 0, para: host, cell_path: vec![(0, c, 0)] };
+    for at in [body(0), body(title), cell(0), cell(last)] {
+        doc.insert_hyperlink_native(&at, 0, 2, "https://a.kr").expect("링크 넣기");
+    }
+    let sec = &mut doc.document_mut().sections[0];
+    sec.raw_stream = None;
+    into_memo(last_field(&mut sec.paragraphs[0]), 1, "", &["첫 쪽"]);
+    into_memo(last_field(&mut sec.paragraphs[title]), 2, "", &["새 쪽의 첫 문단"]);
+    if let Some(Control::Table(t)) = sec.paragraphs[host].controls.iter_mut().find(|c| matches!(c, Control::Table(_))) {
+        t.page_break = rhwp::model::table::TablePageBreak::RowBreak;
+        into_memo(last_field(&mut t.cells[0].paragraphs[0]), 3, "", &["표의 첫 줄"]);
+        into_memo(last_field(&mut t.cells[last].paragraphs[0]), 4, "", &["표의 끝 줄"]);
+    }
+    doc.refresh_section_native(0).expect("다시 조판");
+    if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기")
 }
 
 /// 글 자리 `at`의 문단(본문, 표 칸, 머리말·꼬리말, 각주).

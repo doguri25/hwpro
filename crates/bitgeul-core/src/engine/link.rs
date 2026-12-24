@@ -22,7 +22,11 @@ impl DocEngine {
             let r = &l.rect;
             (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
         });
-        Ok(hit.map(|l| l.uri).or_else(|| self.margin_or_note_link(page, x, y)))
+        if hit.is_some() {
+            return Ok(hit.map(|l| l.uri));
+        }
+        self.settle();
+        Ok(self.drawn_link(page, x, y))
     }
 
     /// 마크다운에서 그 점에 그려진 글자의 링크 번호(1부터).

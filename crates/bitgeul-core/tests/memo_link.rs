@@ -8,7 +8,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{edit_fixture, memo_link_fixture, zone_link_fixture, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, memo_link_fixture, paged_memo_fixture, zone_link_fixture, EditFixture};
 use serde_json::{json, Value};
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -101,6 +101,24 @@ fn splitting_inside_a_link_or_memo_is_undone() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// 쪽의 맨 위 문단과 여러 쪽에 걸친 표의 칸: 적힌 쪽이 그 글이 그려진 쪽이다. 쪽을 재도 들어온 쪽과 문서는 그대로다.
+#[test]
+fn the_page_of_a_memo_is_where_its_text_is_drawn() {
+    for hwpx in [false, true] {
+        let o = paged_memo_fixture(hwpx);
+        let mut e = open(&o);
+        let got = e.memos().expect("메모").memos;
+        let pages: Vec<_> = got.iter().map(|m| (m.text.clone(), m.page)).collect();
+        let drawn: Vec<_> = got.iter().map(|m| (m.text.clone(), Some(middle(&mut e, m.start.as_ref().expect("자리")).0))).collect();
+        assert_eq!(pages, drawn, "hwpx={hwpx}");
+        let brief: Vec<_> = pages.iter().map(|(t, p)| (t.as_str(), p.expect("쪽"))).collect();
+        assert_eq!(brief[..3], [("첫 쪽", 0), ("새 쪽의 첫 문단", 1), ("표의 첫 줄", 1)], "hwpx={hwpx}");
+        assert!(brief[3].0 == "표의 끝 줄" && brief[3].1 >= 3, "hwpx={hwpx}: {brief:?}");
+        assert_eq!(e.revision(), 0);
+        assert!(save(&mut e) == o, "hwpx={hwpx}");
+    }
+}
+
 #[test]
 fn a_document_without_memos_says_none() {
     let mut e = open(&edit_fixture(EditFixture::Table));
@@ -128,6 +146,39 @@ fn a_link_is_found_on_its_letters_only() {
         }
         assert_eq!(e.link_at(99, 1.0, 1.0).expect_err("없는 쪽").code, ErrorCode::PageOutOfRange);
         assert_eq!(e.revision(), 0);
+    }
+}
+
+/// rhwp의 링크 목록이 빼는 주소(빈칸, `@` 앞머리, 역빗금)도 본문과 칸에서 찾는다. 열지 말지는 `link::describe`가 정한다.
+#[test]
+fn odd_addresses_in_the_body_are_found_too() {
+    use rhwp::model::control::{Control, Field};
+    fn link_field(p: &mut rhwp::model::paragraph::Paragraph) -> &mut Field {
+        p.controls.iter_mut().find_map(|c| if let Control::Field(f) = c { Some(f) } else { None }).expect("링크 필드")
+    }
+    for hwpx in [false, true] {
+        for (command, address) in [
+            ("http\\://www.example.go.kr/자료/2026 계획.pdf;1;0;0;", "http://www.example.go.kr/자료/2026 계획.pdf"),
+            ("https\\://믿을.곳@다른.곳/;1;0;0;", "https://믿을.곳@다른.곳/"),
+            ("https\\://example.com\\\\a;1;0;0;", "https://example.com\\a"),
+        ] {
+            let mut core = rhwp::DocumentCore::from_bytes(&memo_link_fixture(false)).expect("열기");
+            let sec = &mut core.document_mut().sections[0];
+            sec.raw_stream = None;
+            link_field(&mut sec.paragraphs[3]).command = command.into();
+            let Some(Control::Table(t)) = sec.paragraphs[1].controls.first_mut() else { panic!("표") };
+            link_field(&mut t.cells[3].paragraphs[0]).command = command.into();
+            core.refresh_section_native(0).expect("조판");
+            let o = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+            let mut e = open(&o);
+            for at in [body(3, 0), body(3, 3), cell(3, 0), cell(3, 1)] {
+                assert_eq!(link(&mut e, &at).as_deref(), Some(address), "hwpx={hwpx} {at:?}");
+            }
+            for at in [body(3, 4), body(4, 0), cell(0, 0)] {
+                assert_eq!(link(&mut e, &at), None, "hwpx={hwpx} {address} {at:?}");
+            }
+            assert_eq!(e.revision(), 0);
+        }
     }
 }
 

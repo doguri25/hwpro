@@ -107,6 +107,22 @@ fn walk<'a>(paras: &'a [Paragraph], at: &TextPos, out: &mut Vec<Found<'a>>) {
 }
 
 impl DocEngine {
+    /// 메모가 걸린 글이 그려진 쪽. 문단이 한 쪽에만 있으면 길잡이로 알고, 쪽의 맨 위에 있거나 여러 쪽에 걸쳤으면 그 자리를 잰다.
+    /// 재지 못하면 None. 들어온 머리말의 쪽은 그대로 둔다. 다른 문단을 재면 앞에서 지은 쪽의 셈을 버린다(`redraw`). `on`은 앞에 잰 문단이다.
+    fn memo_page(&mut self, at: &TextPos, on: &mut Option<(u32, u32)>) -> Option<u32> {
+        let key = (at.section, at.para);
+        match self.page_index.hint(key) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            (Some(_), Some(_)) => {
+                if on.replace(key) != Some(key) {
+                    self.settle();
+                }
+                self.rect_of(at).ok().flatten().map(|r| r.page)
+            }
+            _ => None,
+        }
+    }
+
     /// 문서의 메모를 문서 차례로. 문서를 바꾸지 않는다. 결과의 `doc_id`는 비워 둔다.
     pub fn memos(&mut self) -> Result<DocMemos, EngineError> {
         let mut found = Vec::new();
@@ -134,8 +150,9 @@ impl DocEngine {
             .collect();
         if !memos.is_empty() {
             self.ensure_page_index();
+            let mut on = None;
             for m in &mut memos {
-                m.page = m.start.as_ref().and_then(|at| self.page_index.hint((at.section, at.para)).0);
+                m.page = m.start.as_ref().and_then(|at| self.memo_page(at, &mut on));
             }
         }
         Ok(DocMemos { doc_id: String::new(), revision: self.revision, total, memos })
