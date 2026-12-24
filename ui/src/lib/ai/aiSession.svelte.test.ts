@@ -2,7 +2,7 @@ import { tick } from 'svelte';
 import { describe, expect, test } from 'vitest';
 import { BackendError, type AiChange, type AiEdit, type AiSuggestion } from '../backend';
 import { FakeBackend } from '../backend.fake';
-import type { EditCmd, EditResult, SelRect, TextPos } from '../protocol';
+import { AI_PROMPT_MAX_CHARS, type EditCmd, type EditResult, type SelRect, type TextPos } from '../protocol';
 import { AiSession, READ_MS, type AiBackend, type AiEditor } from './aiSession.svelte';
 import { AI_TEXT, AI_ERROR_TEXT } from './aiText';
 
@@ -211,10 +211,20 @@ describe('AiSession', () => {
   });
 
   test('오류 코드마다 사용자 말 한 줄', () => {
-    for (const c of ['AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_TIMEOUT', 'AI_REFUSED', 'AI_NOT_FOUND', 'AI_LIMIT', 'PART_LOCKED'] as const) {
+    for (const c of ['AI_NO_KEY', 'AI_KEY_INVALID', 'AI_OFFLINE', 'AI_TIMEOUT', 'AI_REFUSED', 'AI_NOT_FOUND', 'AI_LIMIT', 'AI_TOO_LONG', 'PART_LOCKED'] as const) {
       expect(AI_ERROR_TEXT[c], c).toMatch(/[가-힣]/);
     }
     expect(new BackendError({ code: 'AI_OFFLINE', message: 'x' }).code).toBe('AI_OFFLINE');
+  });
+
+  test('부탁 글이 너무 길면 보내지 않고 알린다. 막대의 글은 비우지 않는다', async () => {
+    const s = setup();
+    let emptied = 0;
+    const ask = (n: number) => s.ai.send(` ${'😀'.repeat(n)} `, { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor, arrived: () => void emptied++ });
+    expect(await ask(AI_PROMPT_MAX_CHARS + 1)).toBe('long');
+    expect(s.said).toEqual([AI_TEXT.promptLong]);
+    expect([s.names().includes('ai_suggest'), emptied, s.ai.asking]).toEqual([false, 0, false]);
+    expect(await ask(AI_PROMPT_MAX_CHARS)).toBe('shown');
   });
 
   // ---- 한 곳씩 보고 빼기 ----

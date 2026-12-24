@@ -2190,9 +2190,9 @@ impl DocManager {
     }
 
     /// 고치기 제안(`ai_suggest`). 문맥을 읽고 → AI 스레드에 요청을 넘기고 → 답을 기다린다. 기다리는 동안 다른 명령
-    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 `NotEditable`, 고른 글이 모두 잠겼으면 `PartLocked`이고 둘 다
-    /// 보내지 않는다. 그만뒀으면(`ai_cancel`)
-    /// 답을 버리고 `AiCancelled`, 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
+    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 `NotEditable`, 고른 글이 모두 잠겼으면 `PartLocked`, 한 번에 보낼
+    /// 양을 넘으면 `AiTooLong`이고 모두 보내지 않는다. 그만뒀으면(`ai_cancel`) 답을 버리고 `AiCancelled`,
+    /// 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
     /// 문서가 받지 못할 제안은 여기서 빼고 `dropped`에 센다(`ai_fit`). 남은 것이 없으면 `AiNotFound`.
     pub fn ai_suggest(
         &self,
@@ -2234,6 +2234,8 @@ impl DocManager {
         }
         let mut resp = r?;
         let changes = std::mem::take(&mut resp.changes);
+        // 한도를 넘은 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
+        crate::ai::context::check_size(&ctx.paras)?;
         // 처음부터 비었으면 AI가 고칠 것이 없다고 답한 것이다(`note`에 까닭).
         let nothing = changes.is_empty();
         let fit = self.call(id, None, |reply| Job::AiFit { changes, revision: ctx.revision, reply });

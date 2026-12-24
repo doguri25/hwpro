@@ -21,7 +21,7 @@ pub(crate) fn read(kind: &SourceKind, engine: &mut DocEngine, from: &TextPos, to
     engine.clear_composition()?;
     let base = engine.ensure_base()?;
     let (mut paras, from, to) = engine.ai_paras(from, to)?;
-    // 한도를 넘으면 어차피 보내지 않는다(`context::build`).
+    // 한도를 넘으면 어차피 보내지 않는다(`context::check_size`).
     if paras.len() <= MAX_PARAS {
         for p in &mut paras {
             let at = p.at.pos(0);

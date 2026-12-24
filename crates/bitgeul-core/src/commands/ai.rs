@@ -201,9 +201,10 @@ fn provider(core: &Core) -> Arc<dyn AiProvider> {
 fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: SuggestArgs = super::parse(args)?;
     let prompt = a.prompt.trim();
-    let n = prompt.chars().count();
-    if n == 0 || n > PROMPT_MAX_CHARS {
-        return Err(CmdError::new(ErrorCode::BadArgs));
+    match prompt.chars().count() {
+        0 => return Err(CmdError::new(ErrorCode::BadArgs)),
+        n if n > PROMPT_MAX_CHARS => return Err(CmdError::new(ErrorCode::AiTooLong)),
+        _ => {}
     }
     let resp = core
         .docs

@@ -7,7 +7,7 @@
 //! - 답의 번호는 핵심부가 줄 번호(0부터)와 시작 시각으로 바꾼다. 보낸 적 없는 번호는 버린다. 남은 근거가 없거나
 //!   모르는 자리표가 남은 항목은 버리지 않고 `grounded: false`로 둔다(화면이 "근거를 찾지 못함"으로 보인다).
 //! - 틀에 안 맞거나 한도([`MAX_ITEMS`]·[`MAX_SUMMARY`]·[`MAX_ITEM`]·[`MAX_FIELD`])를 넘거나 요약 글이 비면 답 전체가 `AI_REFUSED`.
-//! - 받아 적은 글이 비었으면 보내지 않고 `NO_TRANSCRIPT`, [`MAX_CHARS`]자를 넘으면 자르지 않고 `BAD_ARGS`(고치기와 같은 코드).
+//! - 받아 적은 글이 비었으면 보내지 않고 `NO_TRANSCRIPT`, [`MAX_CHARS`]자를 넘으면 자르지 않고 `AI_TOO_LONG`(고치기와 같은 코드).
 //!
 //! 보관: 녹음 폴더의 `summary.json`에 전사의 해시와 함께 둔다([`save`]·[`load`]). 다시 받아 적어 전사가 바뀌면 쓰지 않는다.
 //! 사용자가 글을 고친 것이면([`follow`]) 그대로 두고 `stale`로 알린다: 고칠 때마다 AI에 다시 보내지 않는다.
@@ -196,11 +196,11 @@ pub fn pipeline(
     check(&answer, req, &mapping)
 }
 
-/// 보낼 글이 있고(`NO_TRANSCRIPT`) 한도 안인가(`BAD_ARGS`).
+/// 보낼 글이 있고(`NO_TRANSCRIPT`) 한도 안인가(`AI_TOO_LONG`).
 pub fn check_size(lines: &[RecLine]) -> Result<(), ErrorCode> {
     match lines.iter().map(|l| l.text.trim().chars().count()).sum::<usize>() {
         0 => Err(ErrorCode::NoTranscript),
-        n if n > MAX_CHARS => Err(ErrorCode::BadArgs),
+        n if n > MAX_CHARS => Err(ErrorCode::AiTooLong),
         _ => Ok(()),
     }
 }

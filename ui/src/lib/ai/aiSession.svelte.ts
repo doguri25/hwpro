@@ -5,7 +5,7 @@
 // 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
 import { BackendError, type AiSuggestion } from '../backend';
-import { FIND_RECTS_MAX, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
+import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
 import { marksOf, type Mark } from './aiParts';
 import { AI_TEXT, aiErrorText } from './aiText';
 
@@ -62,8 +62,8 @@ export interface AiHost {
 /** 제안을 그린 뒤 이만큼은 Enter와 누름을 듣지 않는다(ms). */
 export const READ_MS = 400;
 
-/** `busy`: 앞의 부탁이 답을 기다린다. `pending`: 받은 제안을 아직 반영하거나 닫지 않았다. 둘 다 보내지 않고 알린다. */
-export type SendOutcome = 'noSelection' | 'busy' | 'pending' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
+/** `busy`: 앞의 부탁이 답을 기다린다. `pending`: 받은 제안을 아직 반영하거나 닫지 않았다. `long`: 부탁 글이 너무 길다. 모두 보내지 않고 알린다. */
+export type SendOutcome = 'noSelection' | 'busy' | 'pending' | 'long' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
 /** `next`: 아직 보지 않은 곳으로 갔다. `none`: 반영할 것이 없거나, 막 그렸거나, 이미 반영하는 중이다. */
 export type AcceptOutcome = 'applied' | 'next' | 'stale' | 'rejected' | 'none';
 
@@ -114,8 +114,12 @@ export class AiSession {
       this.say(AI_TEXT.pending, 6000, this.shown.docId);
       return 'pending';
     }
-    const my = ++this.seq;
     const { docId } = t;
+    if ([...prompt.trim()].length > AI_PROMPT_MAX_CHARS) {
+      this.say(AI_TEXT.promptLong, 6000, docId);
+      return 'long';
+    }
+    const my = ++this.seq;
     this.askingDoc = docId;
     try {
       await t.settle?.();

@@ -151,7 +151,7 @@ describe('SummarySession', () => {
       ['AI_NO_KEY', '/설정에서 API 키를 넣으면 AI가 도와줍니다.'],
       ['NO_TRANSCRIPT', '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.'],
       ['REC_BUSY', '녹음을 멈춘 뒤에 요약할 수 있습니다.'],
-      ['BAD_ARGS', '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.'],
+      ['AI_TOO_LONG', '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.'],
     ];
     for (const [code, text] of want) {
       s.backend.summaryRejects.push(code as never);

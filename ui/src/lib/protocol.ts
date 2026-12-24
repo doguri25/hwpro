@@ -50,6 +50,8 @@ export const ERROR_CODES = [
   'SAVE_REFUSED',
   // AI 사용 한도(요청이 많거나 월 한도)에 닿았거나 결제가 막힘.
   'AI_LIMIT',
+  // 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
+  'AI_TOO_LONG',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -397,6 +399,8 @@ export interface PickedPictures { pick: number; files: { name: string; bytes: nu
 export const FIND_MAX_MATCHES = 2000;
 export const FIND_RECTS_MAX = 64;
 export const FIND_QUERY_MAX_CHARS = 256;
+/** AI에 부탁하는 글의 길이 한도(글자 수, 핵심부 `PROMPT_MAX_CHARS`). */
+export const AI_PROMPT_MAX_CHARS = 2000;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
 export interface FindOptions {
   /** 빈칸을 빼고 견준다. */

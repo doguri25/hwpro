@@ -114,9 +114,18 @@ fn slice_chars(s: &str, a: u32, b: u32) -> String {
     s.chars().skip(a as usize).take(b.saturating_sub(a) as usize).collect()
 }
 
+/// 보낼 문단(고른 문단과 앞뒤 한 문단)이 한 번에 보낼 수 있는 양인가. 넘으면 자르지 않고 `AI_TOO_LONG`.
+pub fn check_size(paras: &[ParaText]) -> Result<(), ErrorCode> {
+    let chars: usize = paras.iter().map(|p| p.text.chars().count()).sum();
+    if paras.len() > MAX_PARAS || chars > MAX_CHARS {
+        return Err(ErrorCode::AiTooLong);
+    }
+    Ok(())
+}
+
 /// 고른 문단과 앞뒤 한 문단을 고른다. `from`·`to`가 가리키는 문단이 `paras`에 없거나, 차례가 거꾸로거나,
-/// 글자 순번이 문단 길이를 넘거나, 한도를 넘으면 `BAD_ARGS`. 잠긴 문단은 골랐어도 앞뒤 흐름(context)으로만 넣고,
-/// 고른 글이 모두 잠겼으면 `PART_LOCKED`.
+/// 글자 순번이 문단 길이를 넘으면 `BAD_ARGS`, 한도를 넘으면 `AI_TOO_LONG`([`check_size`]). 잠긴 문단은 골랐어도 앞뒤
+/// 흐름(context)으로만 넣고, 고른 글이 모두 잠겼으면 `PART_LOCKED`.
 pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context, ErrorCode> {
     let fr = ParaRef::of(from);
     let tr = ParaRef::of(to);
@@ -131,15 +140,11 @@ pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context
     }
     let lo = i.saturating_sub(1);
     let hi = (j + 1).min(paras.len() - 1);
-    if hi - lo + 1 > MAX_PARAS {
-        return Err(ErrorCode::BadArgs);
-    }
+    check_size(&paras[lo..=hi])?;
     let mut sent = Vec::with_capacity(hi - lo + 1);
-    let mut total = 0usize;
     // 고른 글이 있는 문단 가운데 열린 것과 잠긴 것이 있는가.
     let (mut open, mut shut) = (false, false);
     for (k, p) in paras.iter().enumerate().take(hi + 1).skip(lo) {
-        total += p.text.chars().count();
         let picked = (i..=j).contains(&k).then(|| {
             let a = if k == i { from.offset } else { 0 };
             let b = if k == j { to.offset } else { len(k) };
@@ -152,9 +157,6 @@ pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context
         let sel = picked.filter(|_| !p.locked);
         let target = sel.is_some();
         sent.push(Sent { label: p.at.label(), at: p.at.clone(), text: p.text.clone(), target, sel });
-    }
-    if total > MAX_CHARS {
-        return Err(ErrorCode::BadArgs);
     }
     if shut && !open {
         return Err(ErrorCode::PartLocked);
@@ -243,5 +245,18 @@ mod tests {
         assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[0].at.pos(0)), Err(ErrorCode::BadArgs));
         assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[0].at.pos(3)), Err(ErrorCode::BadArgs));
         assert_eq!(build(&paras, &p(9, "").at.pos(0), &paras[0].at.pos(0)), Err(ErrorCode::BadArgs));
+    }
+
+    /// 한도는 앞뒤 문단까지 센다. 넘으면 고를 곳을 줄이라고 말할 수 있게 잘못된 인자와 다른 코드를 준다.
+    #[test]
+    fn too_much_is_its_own_code() {
+        let ends = |paras: &[ParaText], i: usize, j: usize| build(paras, &paras[i].at.pos(0), &paras[j].at.pos(1)).map(|c| c.sent.len());
+        let many: Vec<_> = (0..=MAX_PARAS as u32).map(|k| p(k, "글")).collect();
+        assert_eq!(ends(&many, 0, MAX_PARAS - 2), Ok(MAX_PARAS));
+        assert_eq!(ends(&many, 0, MAX_PARAS - 1), Err(ErrorCode::AiTooLong));
+        let mut long = vec![p(0, &"가".repeat(MAX_CHARS - 1)), p(1, "나")];
+        assert_eq!(ends(&long, 1, 1), Ok(2));
+        long[1].text.push('다');
+        assert_eq!(ends(&long, 1, 1), Err(ErrorCode::AiTooLong));
     }
 }

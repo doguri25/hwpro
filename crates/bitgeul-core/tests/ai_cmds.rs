@@ -113,8 +113,14 @@ fn ai_suggest_with_fake_returns_ranges() {
     assert_eq!(v["changes"][0]["end"], json!(cell(1)));
 
     // 빈 요청 말은 보내지 않는다.
-    let r = dispatch(&e.core, "ai_suggest", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": "  " }));
-    assert_eq!(r.unwrap_err().code, ErrorCode::BadArgs);
+    let ask = |prompt: &str| {
+        let r = dispatch(&e.core, "ai_suggest", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": prompt }));
+        r.map(drop).map_err(|e| e.code)
+    };
+    assert_eq!(ask("  "), Err(ErrorCode::BadArgs));
+    // 요청 말이 너무 길어도 보내지 않는다.
+    assert_eq!(ask(&"가".repeat(2000)), Ok(()));
+    assert_eq!(ask(&"가".repeat(2001)), Err(ErrorCode::AiTooLong));
 }
 
 #[test]
@@ -167,6 +173,25 @@ fn doc_edit_not_blocked_while_ai_pending() {
     release.send(()).unwrap();
     let v = t.join().unwrap().unwrap();
     assert_eq!(v["changes"][0]["find"], "표");
+}
+
+/// 너무 많이 고른 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
+#[test]
+fn too_much_text_is_told_at_once() {
+    let (g, entered, release) = gate();
+    let e = env(Some(g));
+    let long = e.core.docs.open_bytes("긴 글.md", "글\n\n".repeat(210).into_bytes());
+    e.core.docs.wait_settled(&long.doc_id, SETTLE).unwrap();
+    let (core, id) = (e.core.clone(), e.id.clone());
+    let t = std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)));
+    entered.recv_timeout(SETTLE).unwrap();
+    let (core, id) = (e.core.clone(), long.doc_id);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || tx.send(suggest(&core, &id, &body(0, 0), &body(209, 1)).map(drop).map_err(|e| e.code)));
+    let got = rx.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    t.join().unwrap().unwrap();
+    assert_eq!(got, Ok(Err(ErrorCode::AiTooLong)));
 }
 
 /// 문맥 읽기가 작업 줄에서 기다리는 동안 그만두면 제공자까지 가지 않는다(번호표를 문맥 앞에서 뗀다).

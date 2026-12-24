@@ -381,7 +381,7 @@ fn summary_empty_transcript_not_sent() {
     // 너무 긴 글은 자르지 않고 거절한다.
     let long = "가".repeat(100_000);
     let (big, _) = recording(&t, &[&long, &long, "나"]);
-    assert_eq!(summarize(&t.core, &big).unwrap_err(), ErrorCode::BadArgs);
+    assert_eq!(summarize(&t.core, &big).unwrap_err(), ErrorCode::AiTooLong);
     assert_eq!(ai.summary_calls(), 0);
     let (edge, _) = recording(&t, &[&long, &long]);
     summarize(&t.core, &edge).unwrap();

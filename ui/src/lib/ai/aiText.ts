@@ -1,5 +1,5 @@
 // 말로 고치기(첫 바퀴 D3)의 화면 글. 사용자 말로: 무엇이 잘못됐고 어떻게 하면 되는지.
-import type { ErrorCode } from '../protocol';
+import { AI_PROMPT_MAX_CHARS, type ErrorCode } from '../protocol';
 
 export const AI_TEXT = {
   /** 처리 중 한 줄 알림. */
@@ -14,6 +14,8 @@ export const AI_TEXT = {
   behind: 'AI 제안이 왔습니다. 앞에 열린 것을 닫으면 볼 수 있습니다.',
   /** 선택 없이 적었다(보내지 않는다). */
   noSelection: '고칠 곳을 선택하고 다시 적어 주세요.',
+  /** 부탁 글이 한도를 넘었다(보내지 않는다). */
+  promptLong: `부탁하는 글이 너무 깁니다. ${AI_PROMPT_MAX_CHARS.toLocaleString('ko-KR')}자 안으로 줄여 다시 보내 주세요.`,
   /** 요청 중 Esc. */
   cancelled: '그만두었습니다',
   /** 요청 중(또는 카드를 띄운 뒤) 문서가 바뀌었다. */
@@ -55,6 +57,7 @@ export const AI_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_OFFLINE: 'AI에 연결하지 못했습니다. 인터넷 연결을 확인하거나 잠시 뒤 다시 적어 주세요. 문서는 그대로입니다.',
   AI_LIMIT: 'AI 사용 한도에 닿았습니다. 잠시 뒤 다시 적어 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요. 문서는 그대로입니다.',
   AI_TIMEOUT: 'AI 답이 너무 늦어 그만두었습니다. 잠시 뒤 다시 적어 주세요. 문서는 그대로입니다.',
+  AI_TOO_LONG: '한 번에 부탁할 수 있는 양을 넘었습니다. 고칠 곳을 나눠 골라 다시 적어 주세요. 문서는 그대로입니다.',
   // 스스로 정한 사용 한도와 여러 작업 공간에 걸친 키도 이 코드로 온다(기술문서 "AI 계층").
   AI_REFUSED:
     'AI가 이 요청을 처리하지 못했습니다. 요청을 바꿔 다시 적어 주세요. 계속되면 Claude 콘솔에서 사용 한도와 키 설정을 확인해 주세요. 문서는 그대로입니다.',

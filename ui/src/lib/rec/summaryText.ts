@@ -54,8 +54,7 @@ const SUMMARY_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_CANCELLED: SUMMARY_TEXT.cancelled,
   NO_TRANSCRIPT: SUMMARY_TEXT.noTranscript,
   REC_BUSY: SUMMARY_TEXT.stopFirst,
-  // 화면이 보내는 녹음 번호는 늘 맞으므로 남는 까닭은 길이 한도(20만 자)뿐이다.
-  BAD_ARGS: '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.',
+  AI_TOO_LONG: '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.',
 };
 
 export function summaryErrorText(code: ErrorCode, message: string): string {

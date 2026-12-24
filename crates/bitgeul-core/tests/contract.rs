@@ -1103,6 +1103,7 @@ fn error_codes_all_have_korean_message() {
             "SAVE_REFUSED",
             // AI 고치기 다듬기
             "AI_LIMIT",
+            "AI_TOO_LONG",
         ]
     );
     for (code, text) in [
@@ -1130,6 +1131,7 @@ fn error_codes_all_have_korean_message() {
             ErrorCode::AiLimit,
             "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요.",
         ),
+        (ErrorCode::AiTooLong, "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요."),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -1150,7 +1152,7 @@ fn error_codes_json_lists_all() {
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맥 앱 옮기기 코드 하나, 글상자 코드 하나, 사본 저장 코드 하나, 맨 끝에 AI 한도 코드 하나가 붙는다.
+    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맥 앱 옮기기 코드 하나, 글상자 코드 하나, 사본 저장 코드 하나, AI 한도 코드 하나, 맨 끝에 AI 보낼 양 코드 하나가 붙는다.
     // 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
     let end = 27;
     assert_eq!(
@@ -1461,7 +1463,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 80);
+    assert_eq!(ErrorCode::ALL.len(), 81);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1542,7 +1544,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 80);
+    assert_eq!(ErrorCode::ALL.len(), 81);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1646,7 +1648,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 80);
+    assert_eq!(ErrorCode::ALL.len(), 81);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);
