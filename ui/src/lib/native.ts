@@ -26,13 +26,16 @@ export function onExitBlocked(cb: (p: ExitBlocked) => void): () => void {
   return subscribe(() => listen<ExitBlocked>(EXIT_BLOCKED, (ev) => cb(ev.payload)));
 }
 
-/** "저장하지 않고 끝내기"·"기다리지 않고 끝내기": Rust가 앱을 끝낸다. 브라우저에서는 아무 일도 없다. */
-export async function confirmExit(): Promise<void> {
+/**
+ * "저장하지 않고 끝내기"(`discard`: 카드에 적힌, 버릴 문서)·"기다리지 않고 끝내기"(빈 목록): Rust가 앱을 끝낸다. 버리지 않은 문서의
+ * 글은 저장하고 끝낸다. 브라우저에서는 아무 일도 없다.
+ */
+export async function confirmExit(discard: string[] = []): Promise<void> {
   if (!isTauri()) return;
-  await invoke('exit_confirmed');
+  await invoke('exit_confirmed', { discard });
 }
 
-/** 기다리는 카드(`busy`)의 "취소": 끝내기를 거둔다. */
+/** 카드의 "취소": 끝내는 중이면 끝내기를 거둔다. */
 export async function cancelExit(): Promise<void> {
   if (!isTauri()) return;
   await invoke('exit_cancelled');

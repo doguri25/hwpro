@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({}) }));
 
-import { answerExitSettle, cancelExit, EXIT_SETTLE, EXIT_WAITING, onExitSettle, onExitWaiting } from './native';
+import { answerExitSettle, cancelExit, confirmExit, EXIT_SETTLE, EXIT_WAITING, onExitSettle, onExitWaiting } from './native';
 
 beforeEach(() => {
   h.invoke.mockClear();
@@ -78,6 +78,13 @@ describe('끝내기 마무리', () => {
     expect(h.invoke).toHaveBeenLastCalledWith('exit_busy', { token: 4, docs: [] });
     off();
     expect(h.handlers.has(EXIT_WAITING)).toBe(false);
+  });
+
+  test('저장하지 않고 끝내기는 버릴 문서를, 기다리지 않고 끝내기는 빈 목록을 보낸다', async () => {
+    await confirmExit(['d2']);
+    expect(h.invoke).toHaveBeenLastCalledWith('exit_confirmed', { discard: ['d2'] });
+    await confirmExit([]);
+    expect(h.invoke).toHaveBeenLastCalledWith('exit_confirmed', { discard: [] });
   });
 
   test('그만두기는 exit_cancelled를 부른다', async () => {

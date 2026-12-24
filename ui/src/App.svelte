@@ -328,7 +328,8 @@
   const closeCard = $derived.by(() => {
     const t = tab;
     const ask = t && closeAsks[t.docId];
-    if (!ask) return null;
+    // 끝내기를 묻는 동안에는 가리기만 한다: 끝내기를 거두면 닫기는 그대로 이어진다.
+    if (!ask || exitAsk) return null;
     const quiet = guard.used(t.docId);
     if (ask.used) {
       return { id: t.docId, title: CLOSE_TEXT.stayTitle, detail: CLOSE_TEXT.stayBody, canSaveAs: true, saveLabel: CLOSE_TEXT.stayClose, discardLabel: null, quiet };
@@ -1435,9 +1436,12 @@
     const offWaiting = onExitWaiting(() => views.owing());
     const offUpdate = updateSession.start();
     const offExit = onExitBlocked((p) => {
+      if (p.docs.length === 0) {
+        exitAsk = null;
+        return;
+      }
       const first = p.busy ? undefined : p.docs.find((d) => store.tabs.some((t) => t.docId === d.docId));
       if (first) store.activate(first.docId);
-      closeAsks = {};
       exitAsk = p;
     });
     store
@@ -1569,13 +1573,14 @@
       waiting={!!exitAsk.busy}
       ondiscard={async () => {
         try {
-          await confirmExit();
+          // 저장하지 않고 끝내기는 카드에 적힌 문서만 버린다.
+          await confirmExit(exitAsk?.busy ? [] : (exitAsk?.docs.map((d) => d.docId) ?? []));
         } catch (e) {
           onerr(e);
         }
       }}
       oncancel={() => {
-        if (exitAsk?.busy) void cancelExit().catch(onerr);
+        void cancelExit().catch(onerr);
         exitAsk = null;
       }}
     />

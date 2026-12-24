@@ -6,6 +6,7 @@
 //!   `exit_busy {token, docs}`로 답한다(화면의 시계에 기대지 않는다: 내려 둔 창의 시계는 느려진다).
 //!   - 남은 일이 있다는 답이 `EXIT_SETTLE_WAIT`(5초) 동안 없으면 저장으로 간다(화면이 멈춰도 앱은 끝난다).
 //!   - 5초가 지나도 남은 일이 있으면 카드로 묻고(`EXIT_BLOCKED`의 `busy: true`) 그대로 더 기다린다. 다 되면 저장하고 끝낸다.
+//!     남은 문서가 바뀌면 카드에 다시 알린다.
 //!     카드의 "그만두기"는 `exit_cancelled`(끝내기를 거둔다), "기다리지 않고 끝내기"는 `exit_confirmed`(핵심부에 닿은 것만
 //!     `EXIT_HURRY`까지 저장하고 끝낸다)다.
 //!   - 옛 token의 답은 무시한다.
@@ -16,7 +17,11 @@
 //!   요청을 다시 받을 수 있게 처음 상태로 돌린다.
 //! - 끝내기로 한 뒤 앱이 꺼지기까지 들어온 고침은 `RunEvent::Exit`에서 `EXIT_HURRY`까지 저장한다([`ExitGate::last_flush`]).
 //! - 저장하는 동안 온 요청은 막기만 한다(겹쳐 돌지 않는다).
-//! - 화면이 "저장하지 않고 끝내기"를 고르면 `exit_confirmed` → 확인 표시를 세우고 끝낸다. 확인된 뒤의 요청은 막지 않는다.
+//! - 화면이 "저장하지 않고 끝내기"를 고르면 `exit_confirmed {discard}`: 카드에 적힌 그 문서들은 기다리지도 묻지도 않고 끝낸다.
+//!   카드가 떠 있는 동안 다른 문서에 친 글은 저장하고 끝내며, 그사이 새로 위험해진 문서가 있으면 다시 묻는다. 끝내기로 한
+//!   뒤의 요청은 막지 않는다.
+//! - 카드의 "취소"는 늘 `exit_cancelled`를 보낸다(카드가 떠 있는 동안 끝내기를 또 눌렀을 수 있다). 거두고 나면 문서 없는
+//!   `EXIT_BLOCKED`로 카드를 치운다: 막 나간 카드가 거둔 뒤에 뜨지 않게 한다.
 //! - 창이 이미 없어진 뒤 온 끝내기 요청(화면에 물을 수 없다)은 저장만 하고 끝낸다.
 //!
 //! - 화면이 두 번 이어서 마무리를 답하지 않으면 묻지 않고 끝낸다: 멈춘 화면에는 물어도 답할 사람이 없어 앱이 끝나지 않는다.
@@ -52,7 +57,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::quit_mac;
 
 /// 끝내기를 화면에 물을 때 보내는 이벤트(페이로드: `{docs: [{docId, name}], restart, busy}`). `restart`는 다시 켜기를 물은
-/// 것인가, `busy`는 하던 일이 남아 아직 기다리는 중인가(아니면 저장할 곳 필요·문제인 문서가 있어 멈췄다).
+/// 것인가, `busy`는 하던 일이 남아 아직 기다리는 중인가(아니면 저장할 곳 필요·문제인 문서가 있어 멈췄다). `docs`가 비었으면
+/// 끝내기를 거뒀으니 카드를 치운다.
 pub const EXIT_BLOCKED: &str = "bitgeul://exit-blocked";
 
 /// 앱을 끝내기 전 화면에 마무리를 시키는 이벤트(페이로드: `{token}`). 화면은 `exit_settled {token}`으로 답한다.
@@ -161,6 +167,16 @@ pub fn quit_answer(on: OnRequest, leaving: bool, held: bool) -> QuitAnswer {
     }
 }
 
+/// 카드에서 고른 끝내기를 누가 하는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    /// 돌고 있는 끝내기 스레드가 따른다.
+    Follow,
+    Start,
+    /// 이미 끝내기로 했다.
+    Leave,
+}
+
 /// 요청이 온 뒤의 "끝낸 뒤 다시 켜기": 마지막 요청을 따른다. 이미 끝내기로 했으면(`Confirmed`) 바꾸지 않는다
 /// (우리 `exit(0)`·`request_restart()`가 부른 요청도 여기로 온다).
 pub fn restart_after(phase: Phase, was: bool, wants: bool) -> bool {
@@ -188,6 +204,8 @@ struct SettleState {
     told: Vec<String>,
     /// 저장을 시작한 뒤 카드로 물을 때.
     ask_at: Option<Instant>,
+    /// 저장하지 않고 끝내기로 한 문서.
+    discard: Vec<String>,
     order: Option<Order>,
 }
 
@@ -249,9 +267,25 @@ impl SettleState {
         self.heard_at.is_some_and(|t| now.saturating_duration_since(t) < within)
     }
 
-    /// 남은 문서가 `docs`일 때 카드에 새로 알릴 것.
+    /// 버리기로 한 것을 뺀 문서들.
+    fn kept(&self, docs: &[String]) -> Vec<String> {
+        docs.iter().filter(|d| !self.discard.contains(d)).cloned().collect()
+    }
+
+    /// 남은 문서가 `docs`일 때 카드에 새로 알릴 것(버리기로 한 것은 빼고, 이미 알린 것과 같으면 없다).
     fn news(&self, docs: &[String]) -> Option<Vec<String>> {
-        (!docs.is_empty() && self.told.is_empty()).then(|| docs.to_vec())
+        let docs = self.kept(docs);
+        let same = docs.len() == self.told.len() && docs.iter().all(|d| self.told.contains(d));
+        (!docs.is_empty() && !same).then_some(docs)
+    }
+
+    /// 이 문서들은 버린다: 거기 남은 일도 기다리지 않는다.
+    fn discard(&mut self, docs: Vec<String>) {
+        self.discard = docs;
+        self.owing = self.kept(&self.owing);
+        if self.owing.is_empty() {
+            self.owed_at = None;
+        }
     }
 
     /// 화면의 답 하나. 지금 기다리는 token이면 받는다(옛 token·기다리지 않을 때의 답은 무시).
@@ -266,17 +300,17 @@ impl SettleState {
         let ok = self.waiting && self.token == token;
         if ok {
             self.heard_at = Some(now);
-            if !docs.is_empty() {
+            self.owing = self.kept(&docs);
+            if !self.owing.is_empty() {
                 self.owed_at = Some(now);
             }
-            self.owing = docs;
         }
         ok
     }
 
-    /// 저장을 시작하고 오래 지났다.
+    /// 저장을 시작하고 오래 지났거나, 이미 카드로 물었다(남은 문서가 바뀌면 곧바로 고쳐 알린다).
     fn late(&self, now: Instant) -> bool {
-        self.ask_at.is_some_and(|t| now >= t)
+        !self.told.is_empty() || self.ask_at.is_some_and(|t| now >= t)
     }
 
     /// `start`에 시작한 기다림이 `now`에 할 일.
@@ -318,6 +352,23 @@ impl SettleWait {
 
     fn again(&self) -> u64 {
         self.lock().again()
+    }
+
+    fn token(&self) -> u64 {
+        self.lock().token
+    }
+
+    fn discard(&self, docs: Vec<String>) {
+        self.lock().discard(docs);
+        self.cv.notify_all();
+    }
+
+    fn discarding(&self) -> bool {
+        !self.lock().discard.is_empty()
+    }
+
+    fn kept(&self, docs: &[String]) -> Vec<String> {
+        self.lock().kept(docs)
     }
 
     /// 화면의 답. 받았으면 true.
@@ -392,7 +443,7 @@ impl SettleWait {
 
     /// `done`이 끝났다고 알릴 때까지 `until`까지 기다린다. 끝났으면 true, 사용자가 그만두면 바로, 기다리지 않겠다고 하면
     /// `hurry`까지만 기다린다. 기다리는 동안에도 화면에 남은 일을 묻고, 오래 걸리면 저장할 것이 남은 문서(`left`)를 카드로
-    /// 묻는다. 물은 뒤에는 화면이 살아 있는 한 `until`이 지나도 고를 때까지 기다린다.
+    /// 묻는다. 물은 뒤에는 화면이 살아 있는 한 `until`이 지나도 고를 때까지 기다린다. 버리기로 한 문서만 남았어도 `hurry`까지다.
     fn wait_flush(
         &self,
         done: &Receiver<bool>,
@@ -411,6 +462,7 @@ impl SettleWait {
             match g.order {
                 Some(Order::Cancel) => break false,
                 Some(Order::Hurry) => _ = hurry.get_or_insert(now + l.hurry),
+                None if !g.discard.is_empty() && g.kept(&docs).is_empty() => _ = hurry.get_or_insert(now + l.hurry),
                 None => {}
             }
             let alive = g.alive(now, l.settle);
@@ -487,7 +539,7 @@ impl ExitGate {
         let mut g = self.lock();
         let (out, next) = on_request(g.phase, window_alive);
         g.restart = restart_after(g.phase, g.restart, restart);
-        g.phase = next;
+        self.enter(&mut g, next);
         out
     }
 
@@ -497,13 +549,39 @@ impl ExitGate {
         let (out, next) = on_request(g.phase, window_alive);
         let answer = quit_answer(out, leaving, g.held);
         g.restart = restart_after(g.phase, g.restart, false);
-        g.phase = next;
+        self.enter(&mut g, next);
         g.held |= answer == QuitAnswer::Later;
         (out, answer)
     }
 
     fn set(&self, p: Phase) {
         self.lock().phase = p;
+    }
+
+    /// 다음 상태로 옮긴다. 끝내기를 시작하면 앞선 끝내기에서 고른 것은 잊는다.
+    fn enter(&self, g: &mut GateState, next: Phase) {
+        if g.phase == Phase::Idle && next == Phase::Flushing {
+            self.settle.begin();
+        }
+        g.phase = next;
+    }
+
+    /// 카드에서 끝내기를 골랐다(`discard`: 버릴 문서, 비었으면 "기다리지 않고 끝내기"). 끝내는 중이면 끝내기 스레드가 따른다.
+    /// 아니면 이제 그렇게 끝내기를 시작한다: 카드가 떠 있는 동안 다른 문서에 친 글은 저장한다.
+    fn choose(&self, discard: Vec<String>) -> Choice {
+        let mut g = self.lock();
+        let choice = match g.phase {
+            Phase::Confirmed => return Choice::Leave,
+            Phase::Flushing => Choice::Follow,
+            Phase::Idle => Choice::Start,
+        };
+        self.enter(&mut g, Phase::Flushing);
+        if discard.is_empty() {
+            self.settle.order(Order::Hurry);
+        } else {
+            self.settle.discard(discard);
+        }
+        choice
     }
 
     /// 끝낼지 멈출지 정해졌다. 맥에 미뤄 둔 답이 있었으면 true(부른 쪽이 답한다. 한 번만 true다).
@@ -557,7 +635,7 @@ impl ExitGate {
         if self.phase() != Phase::Confirmed {
             Some(EXIT_FLUSH)
         } else {
-            (!self.settle.hurried() && !left().is_empty()).then_some(EXIT_HURRY)
+            (!self.settle.hurried() && !self.settle.kept(&left()).is_empty()).then_some(EXIT_HURRY)
         }
     }
 
@@ -622,6 +700,8 @@ impl ExitGate {
         let silent = self.finish(&host, ask, &LIMITS);
         let ask = self.can_ask(ask, silent);
         if self.settle.cancelled() {
+            // 상태를 돌리기 앞에 치운다: 그 뒤에 새로 묻는 카드를 치우지 않게.
+            self.clear_card(app);
             if self.decide(Phase::Idle) {
                 quit_mac::reply(false);
             }
@@ -630,11 +710,16 @@ impl ExitGate {
         // 이름 없는 문서(M3f)는 따로 다루지 않는다: 고쳐서 저장된 것은 `at_risk`에 없고(다음 시작에 되살아난다), 손대지 않은
         // 것은 `flush_all`/닫기가 파일을 지운다(핵심부 시험 `at_risk_skips_saved_untitled`).
         let risky = core.map_or_else(Vec::new, |c| c.docs.at_risk());
-        let (next, phase) = after_flush(ask, !risky.is_empty());
+        let ids: Vec<String> = risky.iter().map(|d| d.doc_id.clone()).collect();
+        let (next, phase) = after_flush(ask, !self.settle.kept(&ids).is_empty());
         match next {
             AfterFlush::Exit => self.leave(app),
-            // 이벤트를 보낸 뒤가 아니라 앞에서 상태를 돌린다(화면이 곧바로 다시 끝내기를 눌러도 받게).
-            AfterFlush::AskUi => self.ask(app, &risky, false, Some(phase)),
+            // 이벤트를 보낸 뒤가 아니라 앞에서 상태를 돌린다(화면이 곧바로 다시 끝내기를 눌러도 받게). 버리기로 한 문서도 함께
+            // 적는다: 다음에 고를 때 다시 묻지 않는다.
+            AfterFlush::AskUi => {
+                self.ask(app, &risky, false, Some(phase));
+                show(app);
+            }
         }
     }
 
@@ -642,8 +727,7 @@ impl ExitGate {
     /// 되풀이한다. 오래 걸리면 카드로 묻고 고를 때까지 이어 가며, 물을 수 없으면 `flush`까지만 한다. "기다리지 않고 끝내기"를
     /// 고르면 한 번만 저장한다. 화면이 끝내 답하지 않았으면 true.
     fn finish(&self, host: &impl Host, ask: bool, l: &Limits) -> bool {
-        // 물을 창이 없어도 앞선 끝내기에서 고른 것은 잊는다.
-        let mut token = self.settle.begin();
+        let mut token = self.settle.token();
         let mut silent = false;
         let mut until = None;
         loop {
@@ -655,8 +739,13 @@ impl ExitGate {
                 break;
             }
             let now = Instant::now();
+            let left = self.settle.kept(&host.left());
+            // 버릴 문서만 남았으면 저장할 것이 없다.
+            if left.is_empty() && self.settle.discarding() {
+                break;
+            }
             if let Some(until) = until {
-                if host.left().is_empty() || self.settle.hurried() || (now >= until && !self.settle.asked(l.settle)) {
+                if left.is_empty() || self.settle.hurried() || (now >= until && !self.settle.asked(l.settle)) {
                     break;
                 }
                 std::thread::sleep(l.pause);
@@ -702,15 +791,28 @@ impl ExitGate {
         if held {
             quit_mac::reply(false);
         }
-        // 맥에서는 창을 내려 두거나 다른 앱을 쓰면서도 끝낸다(Dock의 종료). 묻는 카드가 보이게 한다.
-        #[cfg(target_os = "macos")]
-        crate::focus_main(app);
     }
 
-    /// 사용자가 저장하지 않고(또는 기다리지 않고) 끝내기를 골랐다. 끝내는 중이면 그 스레드가 서둘러 끝내고, 아니면 바로
-    /// 끝낸다. 다시 켜기를 물은 것이었으면 다시 켠다.
-    pub fn confirm(&self, app: &AppHandle) {
-        if !self.order(Order::Hurry) {
+    fn clear_card(&self, app: &AppHandle) {
+        let _ = app.emit(EXIT_BLOCKED, json!({ "docs": [], "restart": false, "busy": false }));
+    }
+
+    /// 카드에서 그만뒀다. 끝내는 중이면 끝내기를 거둔다.
+    fn cancel(&self, app: &AppHandle) {
+        if !self.order(Order::Cancel) {
+            self.clear_card(app);
+        }
+    }
+
+    /// 사용자가 저장하지 않고(`discard`: 카드에 적힌 문서) 또는 기다리지 않고(빈 목록) 끝내기를 골랐다. 다시 켜기를 물은
+    /// 것이었으면 다시 켠다.
+    fn confirm(self: &Arc<Self>, app: &AppHandle, discard: Vec<String>) {
+        let go = match self.choose(discard) {
+            Choice::Follow => true,
+            Choice::Start => self.start(app, OnRequest::PreventAndFlush { ask: true }),
+            Choice::Leave => false,
+        };
+        if !go {
             self.leave(app);
         }
     }
@@ -765,10 +867,17 @@ impl Host for AppHost<'_> {
                 }
             }
             SettleTell::Ask(ids) => {
-                self.asked.set(true);
                 let docs = self.core.map_or_else(Vec::new, |core| core.docs.list());
                 let docs: Vec<DocSummary> = docs.into_iter().filter(|d| ids.contains(&d.doc_id)).collect();
+                // 그사이 모두 닫혔으면 알릴 것이 없다(빈 목록은 카드를 치우는 말이다).
+                if docs.is_empty() {
+                    return;
+                }
                 self.gate.ask(self.app, &docs, true, None);
+                // 이름만 고쳐 알릴 때는 창을 다시 앞으로 가져오지 않는다.
+                if !self.asked.replace(true) {
+                    show(self.app);
+                }
             }
         }
     }
@@ -780,6 +889,12 @@ impl Host for AppHost<'_> {
     fn save(&self, limit: Duration) -> Receiver<bool> {
         self.core.map_or_else(|| sync_channel(1).1, |core| save_all(core, limit))
     }
+}
+
+/// 맥에서는 창을 내려 두거나 다른 앱을 쓰면서도 끝낸다(Dock의 종료). 묻는 카드가 보이게 한다.
+fn show(_app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::focus_main(_app);
 }
 
 /// 저장할 고침이 남은 문서(저장할 곳 필요·문제로 막힌 것은 `at_risk`가 센다).
@@ -816,16 +931,16 @@ pub fn exit_busy(token: u64, docs: Vec<String>, gate: tauri::State<'_, Arc<ExitG
     gate.inner().busy(token, docs);
 }
 
-/// 기다리는 카드의 "그만두기"(`exit_cancelled`). 끝내는 중이면 끝내기를 거둔다.
+/// 카드의 "취소"(`exit_cancelled`). 끝내는 중이면 끝내기를 거둔다.
 #[tauri::command]
-pub fn exit_cancelled(gate: tauri::State<'_, Arc<ExitGate>>) {
-    gate.inner().order(Order::Cancel);
+pub fn exit_cancelled(app: AppHandle, gate: tauri::State<'_, Arc<ExitGate>>) {
+    gate.inner().cancel(&app);
 }
 
-/// 화면의 "저장하지 않고 끝내기"·"기다리지 않고 끝내기"(`exit_confirmed`). 앱을 끝낸다.
+/// 화면의 "저장하지 않고 끝내기"(`discard`: 카드에 적힌 문서)·"기다리지 않고 끝내기"(빈 목록). 앱을 끝낸다.
 #[tauri::command]
-pub fn exit_confirmed(app: AppHandle, gate: tauri::State<'_, Arc<ExitGate>>) {
-    gate.inner().confirm(&app);
+pub fn exit_confirmed(app: AppHandle, discard: Vec<String>, gate: tauri::State<'_, Arc<ExitGate>>) {
+    gate.inner().confirm(&app, discard);
 }
 
 /// 앱을 끝내고 다시 켠다(`restart_app`, 새 버전을 깐 뒤). 저장할 곳이 필요한 문서가 있으면 끝내기와 같이 묻는다.
@@ -1062,9 +1177,9 @@ mod tests {
         assert_eq!(step_at(&s, start, 5000), SettleStep::End(SettleEnd::TimedOut { alive: false }));
     }
 
-    /// 남은 일이 있다는 화면은 5초가 지나도 기다리고, 그때 한 번 카드로 묻는다. 말이 끊기면 거기서부터 5초다.
+    /// 남은 일이 있다는 화면은 5초가 지나도 기다리고, 그때 카드로 묻는다. 남은 문서가 바뀌면 다시 알린다. 말이 끊기면 거기서부터 5초다.
     #[test]
-    fn a_screen_with_work_left_is_waited_for_and_asked_once() {
+    fn a_screen_with_work_left_is_waited_for_and_asked() {
         let (mut s, t, start) = begun();
         for ms in [1000, 2000, 3000, 4000, 4900] {
             assert!(s.busy(t, doc(), start + Duration::from_millis(ms)));
@@ -1072,7 +1187,14 @@ mod tests {
         }
         assert_eq!(step_at(&s, start, 5000), SettleStep::Ask);
         s.told = doc();
+        assert_eq!(step_at(&s, start, 5000), SettleStep::Wait, "같은 목록이면 또 묻지 않는다");
+        s.busy(t, vec!["d2".into(), "d1".into()], start + Duration::from_secs(6));
+        assert_eq!(step_at(&s, start, 6000), SettleStep::Ask, "남은 문서가 늘었다");
+        s.told = vec!["d1".into(), "d2".into()];
+        assert_eq!(step_at(&s, start, 6000), SettleStep::Wait, "차례만 다르다");
         s.busy(t, doc(), start + Duration::from_secs(70));
+        assert_eq!(step_at(&s, start, 70_000), SettleStep::Ask, "하나가 끝났다");
+        s.told = doc();
         assert_eq!(step_at(&s, start, 74_999), SettleStep::Wait, "묻고 나서도 기다린다");
         assert_eq!(step_at(&s, start, 75_000), SettleStep::End(SettleEnd::TimedOut { alive: false }), "화면이 죽었다");
         assert!(s.answer(t));
@@ -1143,7 +1265,7 @@ mod tests {
         assert_eq!(w.wait(Duration::from_millis(20), LONG, |_| {}), SettleEnd::TimedOut { alive: false });
     }
 
-    /// 묻는 말에 답하는 화면을 한도보다 오래 기다리고, 카드로 물은 뒤 고른 것을 따른다.
+    /// 묻는 말에 답하는 화면을 한도보다 오래 기다리고, 카드로 물은 뒤 고른 것을 따른다. 목록이 같으면 한 번만 묻는다.
     #[test]
     fn settle_wait_asks_the_screen_and_follows_the_card() {
         for (order, end) in [(Order::Cancel, SettleEnd::Cancelled), (Order::Hurry, SettleEnd::Hurried)] {
@@ -1193,13 +1315,111 @@ mod tests {
     #[test]
     fn the_card_is_heard_only_while_quitting() {
         let gate = ExitGate::default();
-        assert!(!gate.order(Order::Hurry));
+        assert!(!gate.order(Order::Cancel));
         gate.step(true, false);
-        gate.settle.begin();
         assert!(gate.order(Order::Cancel));
         assert!(gate.settle.cancelled());
-        gate.settle.begin();
+        gate.set(Phase::Idle);
+        gate.step(true, false);
         assert!(!gate.settle.cancelled(), "앞선 끝내기에서 고른 것은 잊는다");
+    }
+
+    fn ids(docs: &[&str]) -> Vec<String> {
+        docs.iter().map(|d| d.to_string()).collect()
+    }
+
+    /// 위험 카드의 "저장하지 않고 끝내기": 끝내기를 또 눌러 저장하는 중에 골라도 그 문서로는 다시 묻지 않는다. 새로 위험해진
+    /// 문서는 묻는다.
+    #[test]
+    fn discarded_documents_are_not_asked_about_again() {
+        for flushing in [false, true] {
+            let gate = asked_to_restart();
+            if flushing {
+                gate.step(true, true);
+            }
+            assert_eq!(gate.choose(ids(&["d1"])), if flushing { Choice::Follow } else { Choice::Start });
+            assert_eq!(gate.phase(), Phase::Flushing);
+            assert!(!gate.settle.hurried(), "다른 문서의 저장은 서두르지 않는다");
+            assert!(gate.settle.kept(&doc()).is_empty());
+            assert_eq!(gate.settle.kept(&ids(&["d1", "d2"])), ids(&["d2"]));
+            gate.decide(Phase::Confirmed);
+            assert!(gate.restarting(), "다시 켜기를 물은 카드였다");
+            assert_eq!(gate.last_flush(doc), None);
+            assert_eq!(gate.last_flush(|| ids(&["d2"])), Some(EXIT_HURRY));
+            assert_eq!(gate.choose(doc()), Choice::Leave);
+        }
+        // 다음 끝내기는 새로 묻는다.
+        let gate = ExitGate::default();
+        gate.choose(doc());
+        gate.set(Phase::Idle);
+        gate.step(true, false);
+        assert_eq!(gate.settle.kept(&doc()), doc());
+        // 기다리는 카드의 "기다리지 않고 끝내기".
+        assert_eq!(gate.choose(vec![]), Choice::Follow);
+        assert!(gate.settle.hurried());
+    }
+
+    /// 버린 문서는 저장하지도 기다리지도 않는다. 카드가 떠 있는 동안 다른 문서에 친 글은 저장한다.
+    #[test]
+    fn discarding_still_saves_the_other_documents() {
+        for (left, log) in [(ids(&["d1"]), "s"), (ids(&["d1", "d2"]), "sfs")] {
+            let gate = ExitGate::default();
+            let mut h = quitting(&gate);
+            gate.choose(doc());
+            *h.left.borrow_mut() = left;
+            h.on_save = Box::new(|h| {
+                *h.left.borrow_mut() = doc();
+                Some(true)
+            });
+            gate.finish(&h, true, &SHORT);
+            assert_eq!(*h.log.borrow(), log);
+        }
+        // 저장하는 중에 골랐다: 버린 문서의 저장이 돌아오지 않아도 끝난다.
+        let gate = ExitGate::default();
+        let mut h = quitting(&gate);
+        *h.left.borrow_mut() = doc();
+        h.on_save = Box::new(|h| {
+            h.gate.choose(doc());
+            None
+        });
+        let start = Instant::now();
+        gate.finish(&h, true, &Limits { flush: LONG, ..SHORT });
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(h.cards.borrow().is_empty());
+    }
+
+    /// 마무리에서 저장으로 넘어가도 카드에는 지금 기다리는 문서가 적힌다.
+    #[test]
+    fn the_card_names_follow_what_is_left() {
+        let w = SettleWait::default();
+        let t = w.begin();
+        w.lock().told = doc();
+        assert!(w.busy(t, vec![]));
+        let (_tx, rx) = sync_channel(1);
+        let mut cards = Vec::new();
+        let start = Instant::now();
+        w.wait_flush(&rx, start + LONG, &SHORT, || ids(&["d2"]), |what| match what {
+            SettleTell::Ping if start.elapsed() < LONG => assert!(w.busy(t, vec![])),
+            SettleTell::Ping => w.order(Order::Cancel),
+            SettleTell::Ask(docs) => {
+                cards.push(docs);
+                w.order(Order::Cancel);
+            }
+        });
+        assert_eq!(cards, [ids(&["d2"])]);
+    }
+
+    /// 버리기로 한 문서에 남은 일은 기다리지 않는다.
+    #[test]
+    fn work_left_in_a_discarded_document_is_not_waited_for() {
+        let (mut s, t, start) = begun();
+        s.busy(t, doc(), start + Duration::from_secs(20));
+        assert_eq!(step_at(&s, start, 20_000), SettleStep::Ask);
+        s.discard(doc());
+        assert_eq!(step_at(&s, start, 20_000), SettleStep::End(SettleEnd::TimedOut { alive: true }));
+        s.busy(t, ids(&["d1", "d2"]), start + Duration::from_secs(20));
+        assert_eq!(step_at(&s, start, 20_000), SettleStep::Ask);
+        assert_eq!(s.news(&s.owing), Some(ids(&["d2"])));
     }
 
     /// 카드로 묻는 동안 온 로그아웃: 미뤄 둔 답을 꺼내 곧 답한다. 끝내기는 그대로 이어진다.
@@ -1275,7 +1495,7 @@ mod tests {
     };
 
     fn quitting(gate: &ExitGate) -> Fake<'_> {
-        gate.set(Phase::Flushing);
+        gate.step(true, false);
         Fake {
             gate,
             left: RefCell::default(),

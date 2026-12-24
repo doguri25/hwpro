@@ -23,7 +23,7 @@ vi.mock('../native', async (original) => ({
   onExitSettle: (f: typeof exitSteps) => ((exitSteps = f), () => {}),
   onExitWaiting: (f: typeof exitOwing) => ((exitOwing = f), () => {}),
   onExitBlocked: (f: typeof exitBlocked) => ((exitBlocked = f), () => {}),
-  confirmExit: async () => void exitCalls.push('confirm'),
+  confirmExit: async (ids: string[]) => void exitCalls.push(`confirm ${ids.join()}`),
   cancelExit: async () => void exitCalls.push('cancel'),
 }));
 
@@ -354,19 +354,32 @@ describe('닫기·끝내기·저장·되돌리기', () => {
     expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('가.hwp');
     press(EXIT_TEXT.hurry);
     await s.flush();
-    expect(exitCalls).toEqual(['confirm']);
+    expect(exitCalls).toEqual(['confirm ']);
     [...card()!.querySelectorAll('button')].at(-1)!.click();
     await s.flush();
-    expect(exitCalls).toEqual(['confirm', 'cancel']);
+    expect(exitCalls).toEqual(['confirm ', 'cancel']);
     expect(card()).toBeNull();
-    // 저장할 곳이 없어 멈춘 카드의 취소는 거둘 것이 없다(Rust가 이미 멈췄다). 그 문서로 간다.
+    // 저장할 곳이 없어 멈춘 카드: 그 문서로 간다. 버리면 카드에 적힌 문서만 버린다. 그사이 다시 끝내는 중일 수 있어 취소도 늘 알린다.
     exitBlocked({ docs: [{ docId: s.b, name: '나.hwp' }] });
     await s.flush();
     expect(card()?.textContent).toContain(EXIT_TEXT.riskyBody);
     expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('나.hwp');
+    press(EXIT_TEXT.discard);
+    await s.flush();
+    expect(exitCalls.slice(2)).toEqual([`confirm ${s.b}`]);
     [...card()!.querySelectorAll('button')].at(-1)!.click();
     await s.flush();
-    expect(exitCalls).toEqual(['confirm', 'cancel']);
+    expect(exitCalls.slice(3)).toEqual(['cancel']);
+    expect(card()).toBeNull();
+    // 남은 문서가 바뀌면 이름을 고쳐 적고, 거둔 뒤에 늦게 뜬 카드는 Rust가 치운다.
+    for (const name of ['가.hwp', '나.hwp']) {
+      exitBlocked({ docs: [{ docId: name === '가.hwp' ? s.a : s.b, name }], busy: true });
+      await s.flush();
+      expect(card()?.querySelector('.names')?.textContent).toBe(name);
+    }
+    exitBlocked({ docs: [], busy: false });
+    await s.flush();
+    expect(card()).toBeNull();
   });
 
   test('다녀와서 곧바로 저장해도 앞선 일이 다 들어간 뒤에 저장한다', async () => {

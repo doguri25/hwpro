@@ -33,6 +33,13 @@ export type CloseOutcome =
   | { kind: 'ask'; timedOut: boolean; late?: true; used?: true }
   | { kind: 'ask'; timedOut: boolean; late?: true; untitled: true; failed: boolean };
 
+/** 도는 닫기. `wanted`가 없으면 사용자가 시킨 것이다. `taken`: 뒤에 온 사용자의 청이 결과(`outcome`)를 받는다. */
+interface CloseRun {
+  wanted?: () => boolean;
+  taken: boolean;
+  outcome?: Promise<CloseOutcome>;
+}
+
 /**
  * 닫기가 물어보는 것. `owes`: 화면에 아직 보내지 못한 일이 있는가. `wanted`: 아직 닫으려 하는가. `used`: 닫으라고 한 뒤에도 그
  * 문서를 쓰고 있는가(닫으면 이어 치는 글이 다른 문서로 간다).
@@ -74,6 +81,7 @@ export class DocsStore {
 
   /** 닫으려고 저장을 기다리는 중인 문서(알약이 "저장하는 중…"을 보인다). */
   closingIds = $state<DocId[]>([]);
+  private readonly closes = new Map<DocId, CloseRun>();
 
   private backend: AppBackend;
   private pollMs: number;
@@ -233,10 +241,32 @@ export class DocsStore {
    * 저장하는 사이에 더 친 것이 있으면(`owes`) 그것까지 보내고 저장한 뒤에 닫는다. 그 문서를 아직 쓰고 있으면(`used`) 저장만
    * 하고 `ask{used:true}`(물을 까닭이 따로 있으면 그 까닭으로 묻는다).
    */
-  requestClose = async (docId: DocId, settle?: Settle, { owes, wanted, used }: CloseChecks = {}): Promise<CloseOutcome> => {
+  requestClose = async (docId: DocId, settle?: Settle, checks: CloseChecks = {}): Promise<CloseOutcome> => {
+    const going = this.closes.get(docId);
+    if (going) {
+      if (!going.wanted || checks.wanted || !going.outcome) return { kind: 'busy' };
+      // 저절로 닫던 것(`wanted`)을 사용자가 다시 닫으라고 했다: 돌던 닫기가 그 청을 이어받는다.
+      going.wanted = undefined;
+      going.taken = true;
+      return going.outcome;
+    }
+    const run: CloseRun = { wanted: checks.wanted, taken: false };
+    this.closes.set(docId, run);
+    run.outcome = this.runClose(docId, run, settle, checks);
+    try {
+      const r = await run.outcome;
+      return run.taken ? { kind: 'busy' } : r;
+    } catch (e) {
+      if (run.taken) return { kind: 'busy' };
+      throw e;
+    } finally {
+      this.closes.delete(docId);
+    }
+  };
+
+  private async runClose(docId: DocId, run: CloseRun, settle: Settle | undefined, { owes, used }: CloseChecks): Promise<CloseOutcome> {
     const t = this.tab(docId);
     if (!t) return { kind: 'closed' };
-    if (this.isClosing(docId)) return { kind: 'busy' };
     const first = t.status;
     if (first.state === 'failed' && t.newDoc?.untitled) {
       return { kind: 'ask', timedOut: false, untitled: true, failed: true };
@@ -257,7 +287,7 @@ export class DocsStore {
         settling = true;
         await settle?.();
         settling = false;
-        if (wanted && !wanted()) return { kind: 'busy' };
+        if (run.wanted && !run.wanted()) return { kind: 'busy' };
         const st = this.tab(docId)?.status;
         if (!st) return { kind: 'closed' };
         const untitled = this.tab(docId)?.newDoc?.untitled === true;
@@ -267,7 +297,7 @@ export class DocsStore {
         // 화면이 아는 "저장됨"은 낡았을 수 있다(상태를 묻는 사이에 고친 경우). 닫기 전에는 늘 핵심부에 묻는다.
         // 고친 것이 없으면 `doc_flush`는 바로 답한다.
         const s = await this.backend.docFlush(docId);
-        if (wanted && !wanted()) return { kind: 'busy' };
+        if (run.wanted && !run.wanted()) return { kind: 'busy' };
         stays = !!used?.();
         if (stays || (!owes?.() && !this.stale(s))) {
           if (!this.stale(s)) this.applySummary(s, false);

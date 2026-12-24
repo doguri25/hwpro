@@ -15,10 +15,13 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDrop
 vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
 let exitSteps: () => (() => Promise<void>)[] = () => [];
 let exitOwing: () => string[] = () => [];
+/** Rust가 끝내기를 카드로 물었다. */
+let exitBlocked: (p: { docs: { docId: string; name: string }[]; busy?: boolean }) => void = () => {};
 vi.mock('../native', async (original) => ({
   ...((await original()) as Record<string, unknown>),
   onExitSettle: (f: typeof exitSteps) => ((exitSteps = f), () => {}),
   onExitWaiting: (f: typeof exitOwing) => ((exitOwing = f), () => {}),
+  onExitBlocked: (f: typeof exitBlocked) => ((exitBlocked = f), () => {}),
 }));
 
 const { os, setup } = tabApps();
@@ -72,27 +75,27 @@ beforeEach(() => {
 });
 afterEach(calm);
 
-describe('닫기', () => {
-  /** 가.hwp(와 `both`면 나.hwp도)가 `ms` 동안 바쁘고, 고침이 줄에 있다. 지금 탭은 나.hwp. */
-  const busy = async (ms: number, both = false) => {
-    const s = await setup({ edit: 5, ask: 1 });
+/** 가.hwp(와 `both`면 나.hwp도)가 `ms` 동안 바쁘고, 고침이 줄에 있다. 지금 탭은 나.hwp. */
+const busy = async (ms: number, both = false) => {
+  const s = await setup({ edit: 5, ask: 1 });
+  s.go('나.hwp');
+  s.pressBody(0);
+  await s.calm();
+  s.go('가.hwp');
+  s.pressBody(0);
+  await s.calm();
+  clock();
+  s.jam(s.a, sleep(ms));
+  type(s.ta(), '글');
+  if (both) {
+    s.jam(s.b, sleep(ms));
     s.go('나.hwp');
-    s.pressBody(0);
-    await s.calm();
-    s.go('가.hwp');
-    s.pressBody(0);
-    await s.calm();
-    clock();
-    s.jam(s.a, sleep(ms));
     type(s.ta(), '글');
-    if (both) {
-      s.jam(s.b, sleep(ms));
-      s.go('나.hwp');
-      type(s.ta(), '글');
-    }
-    return s;
-  };
+  }
+  return s;
+};
 
+describe('닫기', () => {
   test("늦어서 뜬 카드에서 '이름 정하기'를 골라도 줄에 남은 글을 다 저장하고 닫는다", async () => {
     const s = await setup({ edit: 60, ask: 1 });
     key(document.body, 'n', { code: 'KeyN', ctrlKey: true });
@@ -241,6 +244,36 @@ describe('닫기', () => {
     press('취소');
     await pass(60_000);
     expect([tabs(), card()]).toEqual([['가.hwp', '나.hwp'], null]);
+  });
+
+  test('끝내기를 물었다 거둬도 늦은 닫기는 이어진다. 묻는 동안 두 카드가 겹치지 않는다', async () => {
+    const s = await busy(60_000);
+    press('가.hwp 닫기');
+    await pass(32_000);
+    expect(card()).toContain(CLOSE_TEXT.lateBody);
+    exitBlocked({ docs: [{ docId: s.a, name: '가.hwp' }], busy: true });
+    flushSync();
+    expect(card()).toBeNull();
+    document.querySelector<HTMLElement>('[role="alertdialog"] .ok')!.click();
+    flushSync();
+    expect(card()).toContain(CLOSE_TEXT.lateBody);
+    s.go('나.hwp');
+    expect(document.querySelector('[role="tab"]')?.textContent).toContain(CLOSE_TEXT.pill);
+    await pass(60_000);
+    expect([tabs(), card()]).toEqual([['나.hwp'], null]);
+  });
+
+  test('늦은 닫기를 그만두고 곧바로 다시 닫으면 닫는다', async () => {
+    const s = await busy(40_000);
+    const flush = s.fake.docFlush.bind(s.fake);
+    s.fake.docFlush = async (id) => (await sleep(4_000), flush(id));
+    press('가.hwp 닫기');
+    await pass(42_000);
+    press('취소');
+    await pass(300, 100);
+    press('가.hwp 닫기');
+    await pass(20_000);
+    expect([tabs(), card()]).toEqual([['나.hwp'], null]);
   });
 
   test('저장을 기다린 뒤 닫힌 자리에서는 다음 문서가 글쇠를 받지 않는다. 종이를 누르면 받는다', async () => {
@@ -467,5 +500,21 @@ describe('앱 끝내기와 새 버전', () => {
     await pass(5_000);
     expect(s.fake.textOf(s.b)).toEqual(['새로 친 글둘째 문서']);
     expect(exitOwing()).not.toContain(s.b);
+  });
+
+  test('마무리한 뒤 이어 친 글은 한 번 더 시킨 마무리가 넣는다', async () => {
+    const s = await setup({ edit: 5, ask: 1 });
+    s.pressBody(0);
+    await s.calm();
+    keyed(s, '가');
+    await exitSteps()[0]();
+    expect(s.fake.textOf(s.a)[0]).toBe('가표 앞 문단입니다.');
+    s.jam(s.a, sleep(600));
+    keyed(s, '나');
+    const again = exitSteps()[0]();
+    expect(exitOwing()).toEqual([s.a]);
+    await again;
+    expect(exitOwing()).toEqual([]);
+    expect(s.fake.textOf(s.a)[0]).toBe('가나표 앞 문단입니다.');
   });
 });

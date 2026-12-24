@@ -581,6 +581,27 @@ describe('requestClose (잃지 않는 닫기)', () => {
     expect(store.isClosing(a.docId)).toBe(false);
   });
 
+  test('저절로 닫던 것을 그만두고 다시 닫으라고 하면, 돌던 닫기가 그 청을 이어받고 답도 새 청이 받는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    fake.setSaveState(a.docId, { state: 'pending' });
+    await store.start();
+    const flush = fake.docFlush.bind(fake);
+    let open!: () => void;
+    const held = new Promise<void>((r) => (open = r));
+    fake.docFlush = async (id) => (await held, flush(id));
+    let on = true;
+    const auto = store.requestClose(a.docId, undefined, { wanted: () => on });
+    await vi.advanceTimersByTimeAsync(10);
+    on = false;
+    const again = store.requestClose(a.docId);
+    const third = store.requestClose(a.docId);
+    open();
+    expect(await third).toEqual({ kind: 'busy' });
+    expect(await auto).toEqual({ kind: 'busy' });
+    expect(await again).toEqual({ kind: 'closed' });
+    expect(store.tabs.length).toBe(0);
+  });
+
   test('닫으라고 한 뒤에도 쓰고 있으면 저장만 하고 묻는다. 물을 까닭이 따로 있으면 그 까닭으로 묻는다', async () => {
     const a = fake.addEditable('a.hwp', ['가']);
     fake.setSaveState(a.docId, { state: 'pending' });
