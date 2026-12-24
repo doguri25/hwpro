@@ -321,6 +321,40 @@ pub fn ext_payloads(body: &[u8]) -> Option<Vec<(u16, std::ops::Range<usize>)>> {
     Some(out)
 }
 
+/// 탭 글자의 코드.
+pub(super) const TAB: u16 = 9;
+
+/// PARA_TEXT의 글자 하나: (코드, 8단위 컨트롤이면 덧붙은 값).
+pub(super) type Glyph<'a> = (u16, Option<&'a [u8]>);
+
+/// PARA_TEXT 몸의 글자들. 8단위 컨트롤도 하나로 센다.
+pub(super) fn glyphs(body: &[u8]) -> Option<Vec<Glyph<'_>>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let plain = |r: std::ops::Range<usize>| Some(body.get(r)?.as_chunks::<2>().0.iter().map(|c| (u16::from_le_bytes(*c), None)));
+    for (code, at) in ext_payloads(body)? {
+        out.extend(plain(i..at.start - 2)?);
+        i = at.end + 2;
+        out.push((code, Some(&body[at])));
+    }
+    out.extend(plain(i..body.len())?);
+    Some(out)
+}
+
+/// 고친 글 `r`의 글자마다, 앞뒤 글로 짝이 정해지는 받은 글 `o`의 글자 순번. 같은 앞부분을 가장 길게 잡아도 같은 뒷부분을 가장 길게 잡아도
+/// 같은 짝일 때만 정해진 것이다("가가"에서 하나를 지운 "가"는 어느 쪽이 남은 것인지 모른다).
+pub(super) fn settled<T: PartialEq>(o: &[T], r: &[T]) -> Vec<Option<usize>> {
+    let most = o.len().min(r.len());
+    let pre = o.iter().zip(r).take_while(|(a, b)| a == b).count();
+    let suf = o.iter().rev().zip(r.iter().rev()).take_while(|(a, b)| a == b).count();
+    let pair = |pre: usize, suf: usize, i: usize| match i {
+        i if i < pre => Some(i),
+        i if i >= r.len() - suf => Some(i + o.len() - r.len()),
+        _ => None,
+    };
+    (0..r.len()).map(|i| pair(pre, suf.min(most - pre), i).filter(|j| pair(pre.min(most - suf), suf, i) == Some(*j))).collect()
+}
+
 /// a, b의 최장 공통 부분열 짝(앞뒤 공통 부분을 먼저 잘라 가운데만 DP).
 /// b의 각 원소에 대해 짝지은 a 순번(Some) 또는 None. 가운데 표가 `max_cells`를 넘으면 `None`.
 pub fn align<T: PartialEq>(a: &[T], b: &[T], max_cells: usize) -> Option<Vec<Option<usize>>> {
@@ -383,6 +417,27 @@ mod tests {
         let mut v = h.to_le_bytes().to_vec();
         v.extend_from_slice(body);
         v
+    }
+
+    #[test]
+    fn a_glyph_is_settled_only_when_both_ends_agree() {
+        let of = |s: &str| s.chars().collect::<Vec<_>>();
+        let run = |o: &str, r: &str| settled(&of(o), &of(r));
+        assert_eq!(run("가나다", "가나다"), [Some(0), Some(1), Some(2)], "그대로");
+        assert_eq!(run("가나다", "가나x다"), [Some(0), Some(1), None, Some(2)], "넣음");
+        assert_eq!(run("가나다", "가다"), [Some(0), Some(2)], "지움");
+        assert_eq!(run("가나다", "가x다"), [Some(0), None, Some(2)], "바꿈");
+        assert_eq!(run("가가", "가"), [None], "어느 것이 남았는지 모름");
+        assert_eq!(run("가가", "가가가"), [None, None, None], "어느 것이 새것인지 모름");
+        assert_eq!(run("나가가다", "나가다"), [Some(0), None, Some(3)]);
+        assert_eq!((run("", "가"), run("가", "")), (vec![None], vec![]));
+    }
+
+    #[test]
+    fn glyphs_count_a_wide_control_once() {
+        let body: Vec<u8> = [0xAC00u16, 9, 1, 2, 3, 4, 5, 6, 9, 0x41, 13].iter().flat_map(|u| u.to_le_bytes()).collect();
+        assert_eq!(glyphs(&body), Some(vec![(0xAC00, None), (9, Some(&body[4..16])), (0x41, None), (13, None)]));
+        assert_eq!(glyphs(&body[..12]), None, "8단위가 잘림");
     }
 
     #[test]

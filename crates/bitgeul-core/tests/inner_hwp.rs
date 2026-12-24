@@ -20,7 +20,7 @@ use bitgeul_core::preserve::{
 };
 use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
 use bitgeul_core::testkit::{
-    caption_table_fixture, ext_payload_fixture, inner_hwp_fixture, long_table_fixture, LONG_TABLE_ROWS,
+    caption_table_fixture, ext_payload_fixture, inner_hwp_fixture, long_table_fixture, slot_fixture, SlotKind, LONG_TABLE_ROWS,
 };
 use rhwp::DocumentCore;
 
@@ -757,4 +757,122 @@ fn ext_payload_code_order_mismatch_is_refused() {
     let r1 = with_section0(&snap.r1, &sec);
     let err = merge(&snap.base, &r1, &snap.journal, &PreserveOptions::default()).unwrap_err();
     assert_eq!(err, PreserveError::InnerConflict { section: 0, why: "덧붙은 값" });
+}
+
+// ---- ③ 새 탭 ----
+
+/// 필드 끝 표지의 예비 값(한/글이 쓴 것처럼 0이 아니다)과 받은 탭의 값(너비, 채움 종류 따위).
+const MARK: [u8; 8] = [0, 0, 0, 0, 7, 1, 0, 0];
+const TABBED: [u8; 12] = [0x10, 0x27, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0];
+
+/// 글이 "앞말뒷<탭>말끝말"이고 "뒷<탭>말"이 누름틀인 본문 문단 2와 표(문단 1) 칸 1. 끝 표지와 탭의 덧붙은 값은 한/글이 쓴 것 같다.
+fn marked_fields() -> Vec<u8> {
+    let mut e = DocEngine::open(&slot_fixture(false, SlotKind::ClickHere)).expect("열기");
+    e.apply(&[insert(body(3), "\t"), insert(cp(1, 0, 3), "\t")], 0).expect("탭");
+    let o = e.export_for_save().expect("내보내기").r1.to_vec();
+    let mut sec = section0(&o);
+    let mut n = [0; 2];
+    for r in parse_recs(&sec).expect("레코드").iter().filter(|r| r.tag == TAG_PARA_TEXT) {
+        for (c, at) in ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값") {
+            match c {
+                4 => sec[r.body + at.start + 4..r.body + at.end].copy_from_slice(&MARK),
+                9 => sec[r.body + at.start..r.body + at.end].copy_from_slice(&TABBED),
+                _ => continue,
+            }
+            n[usize::from(c == 9)] += 1;
+        }
+    }
+    assert_eq!(n, [2, 2], "시험 준비");
+    with_section0(&o, &sec)
+}
+
+fn body(offset: u32) -> TextPos {
+    TextPos { section: 0, para: 2, offset, cell: vec![] }
+}
+
+/// 구역 0의 덧붙은 값들: 탭 것과, 나머지 컨트롤 글자의 (코드, 값).
+type Marks = (Vec<Vec<u8>>, Vec<(u16, Vec<u8>)>);
+
+fn marks(file: &[u8]) -> Marks {
+    let sec = section0(file);
+    let recs = parse_recs(&sec).expect("레코드");
+    let texts = recs.iter().filter(|r| r.tag == TAG_PARA_TEXT).map(|r| &sec[r.body..r.end]);
+    let all = texts.flat_map(|b| ext_payloads(b).expect("덧붙은 값").into_iter().map(|(c, at)| (c, b[at].to_vec())));
+    let (tabs, rest): (Vec<_>, Vec<_>) = all.partition(|m| m.0 == 9);
+    (tabs.into_iter().map(|m| m.1).collect(), rest)
+}
+
+/// 필드의 끝 표지에 받은 값이 든 문단에 탭을 넣고(틀 앞, 안, 뒤) 저장한다. 탭 아닌 것과 받은 탭의 값은 받은 파일의 것 그대로고, 새 탭만
+/// rhwp가 적은 빈 값이다. 되돌리면 받은 파일이다.
+#[test]
+fn a_new_tab_beside_a_field_end_saves() {
+    let o = marked_fields();
+    let had = marks(&o);
+    assert_eq!(had.0, [TABBED; 2], "시험 준비");
+    for (k, spots) in [(1, [0, 2, 3, 4, 7].map(body)), (0, [0, 2, 3, 4, 7].map(|n| cp(1, 0, n)))] {
+        for at in spots {
+            let mut e = DocEngine::open(&o).expect("열기");
+            e.apply(&[insert(at.clone(), "가\t나")], 0).expect("넣기");
+            let (snap, x) = save(&mut e);
+            let (tabs, rest) = marks(&x);
+            let mut want = vec![TABBED.to_vec(); 2];
+            want.insert(k + usize::from(at.offset > 3), vec![0; 12]);
+            assert_eq!((&tabs, &rest), (&want, &had.1), "{at:?}");
+            // 단위 검사는 병합을 믿지 않는다: 끝 표지, 받은 탭, 새 탭 가운데 하나라도 값이 다르면 막는다.
+            for (code, nth) in [(4, k), (9, 0), (9, 1), (9, 2)] {
+                let mut sec = section0(&x);
+                let recs = parse_recs(&sec).expect("레코드");
+                let mut all = recs.iter().filter(|r| r.tag == TAG_PARA_TEXT).flat_map(|r| {
+                    let v = ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값");
+                    v.into_iter().filter(|p| p.0 == code).map(|p| r.body + p.1.start + 8)
+                });
+                let i = all.nth(nth).expect("덧붙은 값");
+                drop(all);
+                sec[i] ^= 1;
+                let got = verify_units(&snap.base, &with_section0(&x, &sec), &snap.r1, &snap.journal);
+                assert!(matches!(got, Err(VerifyFailure::Outside { .. })), "{at:?} {code} {nth}: {got:?}");
+            }
+            e.undo(1_000).expect("되돌리기");
+            assert!(save(&mut e).1 == o, "{at:?}: 되돌린 저장본");
+        }
+    }
+}
+
+/// 받은 탭을 지운 문단도 저장된다. 지운 자리에 새 탭을 넣으면 앞뒤 글로 짝이 정해지므로 받은 탭의 값이 남는다.
+#[test]
+fn a_received_tab_beside_a_field_end_goes() {
+    let o = marked_fields();
+    let had = marks(&o);
+    for (from, to) in [(body(3), body(4)), (cp(1, 0, 3), cp(1, 0, 4))] {
+        let mut e = DocEngine::open(&o).expect("열기");
+        e.apply(&[delete(from.clone(), to)], 0).expect("지우기");
+        assert_eq!(marks(&save(&mut e).1), (vec![TABBED.to_vec()], had.1.clone()), "{from:?}");
+        e.apply(&[insert(from.clone(), "\t")], 1_000).expect("다시 넣기");
+        assert!(marks(&save(&mut e).1) == had, "{from:?}");
+    }
+}
+
+/// 탭만 늘거나 줄 수 있다: R1의 그 문단에서 새 탭을 다른 컨트롤 글자로 바꾸면(하나 늘어남), 끝 표지를 탭으로 바꾸면(하나 줄어듦) 거절한다.
+#[test]
+fn only_tabs_may_come_or_go_beside_a_field_end() {
+    let o = marked_fields();
+    for (was, now) in [(9, 4), (4, 9)] {
+        let mut e = DocEngine::open(&o).expect("열기");
+        e.apply(&[insert(cp(1, 0, 7), "\t")], 0).expect("넣기");
+        let snap = e.export_for_save().expect("내보내기");
+        let mut sec = section0(&snap.r1);
+        let recs = parse_recs(&sec).expect("레코드");
+        let (r, v) = recs
+            .iter()
+            .filter(|r| r.tag == TAG_PARA_TEXT)
+            .map(|r| (*r, ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값")))
+            .find(|(_, v)| v.iter().filter(|p| p.0 == 9).count() == 2)
+            .expect("새 탭이 든 칸 문단");
+        let at = &v.iter().rfind(|p| p.0 == was).expect("바꿀 글자").1;
+        for i in [at.start - 2, at.end] {
+            sec[r.body + i..r.body + i + 2].copy_from_slice(&u16::to_le_bytes(now));
+        }
+        let got = merge(&snap.base, &with_section0(&snap.r1, &sec), &snap.journal, &PreserveOptions::default());
+        assert_eq!(got.unwrap_err(), PreserveError::InnerConflict { section: 0, why: "덧붙은 값" }, "{was} → {now}");
+    }
 }

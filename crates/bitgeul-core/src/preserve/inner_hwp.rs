@@ -31,6 +31,10 @@
 //! ③ 확장 컨트롤 덧붙은 값(`merge_unit_with`의 `ext`, 기준이 `CaptureOptions::ext_payload`로 만들어졌을 때만): 문단 자기
 //! 부분이 O ≠ B이지만 PARA_TEXT의 8단위 컨트롤 글자 덧붙은 값(`records::ext_payloads`)을 가리면 같을 때, (나) 대신 R 자기
 //! 부분에 O의 덧붙은 값을 같은 차례·같은 코드 자리에 되심어 쓴다(R 틀). O와 R의 코드 열이 다르면 거절("덧붙은 값").
+//! "새 탭" 규칙(`refill`): 탭(코드 9)은 컨트롤이 아니라 사람이 넣고 지우는 글이므로 코드 열에서 빼고 견준다. 나머지(필드의 시작과 끝, 표,
+//! 각주 따위)는 앞의 규칙 그대로다. 탭의 값은 R이 적은 것이 받은 탭의 값이면 그것을 둔다(rhwp가 탭마다 값을 들고 다닌다). 빈 값이면
+//! 앞뒤 글로 짝이 정해지는(`records::settled`) 받은 탭의 값, 짝이 없거나 정할 수 없으면 새 탭으로 보고 빈 값이다(탭 자리는 문단 모양이
+//! 정한다). 받은 파일에 없던 값인데 짝도 없으면 거절("덧붙은 값").
 //! 덧붙은 값을 가린 비교는 이 갈래에만 쓴다(규칙 1·2·(가)·(나)·목록의 "O = B 하위 나무째"는 가리지 않는다).
 //!
 //! 잠금 지도의 `text`·`whole`은 보지 않는다(나무만 보고 판단한다. 지도는 컨트롤·목록의 모형 순번을 찾는 데만 쓴다).
@@ -43,8 +47,8 @@ use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::hwp::mask_ext_payloads;
 use super::page_def;
 use super::records::{
-    ext_payloads, graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
-    TAG_PARA_TEXT,
+    ext_payloads, glyphs, graft_layout, parse_recs, settled, Glyph, TAB, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER,
+    TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::tree::{hwp_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{EditedLineSeg, LayoutPolicy, PreserveError, PreserveOptions};
@@ -154,6 +158,37 @@ fn span<'b>(buf: &'b [u8], n: &Node) -> Result<&'b [u8], Why> {
 /// 마디의 자기 조각들(각각 레코드 하나 이상).
 fn own_items<'b>(buf: &'b [u8], n: &Node) -> Result<Vec<&'b [u8]>, Why> {
     n.own().map(|r| buf.get(r.clone()).ok_or(W_TREE)).collect()
+}
+
+/// 문단 자기 조각들의 PARA_TEXT를 차례로 이은 글자들.
+fn text_glyphs<'b>(items: &[&'b [u8]]) -> Result<Vec<Glyph<'b>>, Why> {
+    let mut out = Vec::new();
+    for it in items {
+        for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
+            out.extend(glyphs(it.get(x.body..x.end).ok_or(W_TREE)?).ok_or(W_EXT)?);
+        }
+    }
+    Ok(out)
+}
+
+/// ③에서 R의 8단위 컨트롤 글자마다 저장본에 적을 덧붙은 값(모듈 주석 "새 탭"). 받을 수 없으면 `None`.
+fn refill<'b>(o: &[Glyph<'b>], r: &[Glyph<'b>]) -> Option<Vec<&'b [u8]>> {
+    let codes = |v: &[Glyph]| v.iter().map(|g| g.0).collect::<Vec<_>>();
+    let tabs: Vec<_> = o.iter().filter(|g| g.0 == TAB).filter_map(|g| g.1).collect();
+    let mut fixed = o.iter().filter(|g| g.0 != TAB && g.1.is_some());
+    let mut out = Vec::new();
+    for ((code, v), pair) in r.iter().zip(settled(&codes(o), &codes(r))) {
+        let Some(v) = *v else { continue };
+        let blank = v.iter().all(|b| *b == 0);
+        out.push(if *code != TAB {
+            fixed.next().filter(|g| g.0 == *code)?.1?
+        } else if !blank && tabs.contains(&v) {
+            v
+        } else {
+            pair.and_then(|j| o.get(j)?.1).or(blank.then_some(v))?
+        });
+    }
+    fixed.next().is_none().then_some(out)
 }
 
 /// 자기 조각들을 줄 배치를 가려 읽은 것.
@@ -308,36 +343,20 @@ impl Merger<'_> {
         Ok((self.assemble(o, r, side, kids, false)?, grew))
     }
 
-    /// ③ R 자기 조각마다 PARA_TEXT의 덧붙은 값을 O 것으로 바꾼 것. 문단의 모든 PARA_TEXT를 차례로 이은 코드 열이
-    /// O와 R에서 같아야 한다(아니면 "덧붙은 값").
+    /// ③ R 자기 조각마다 PARA_TEXT의 덧붙은 값을 `refill`이 고른 것으로 바꾼 것.
     fn reinject(&self, o: &Node, r: &Node) -> Result<Vec<Vec<u8>>, Why> {
-        let mut want: Vec<(u16, Vec<u8>)> = Vec::new();
-        for it in own_items(self.o, o)? {
-            for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
-                let body = it.get(x.body..x.end).ok_or(W_TREE)?;
-                for (c, rg) in ext_payloads(body).ok_or(W_EXT)? {
-                    want.push((c, body.get(rg).ok_or(W_EXT)?.to_vec()));
-                }
-            }
-        }
-        let mut want = want.into_iter();
+        let (oi, ri) = (own_items(self.o, o)?, own_items(self.r, r)?);
+        let mut want = refill(&text_glyphs(&oi)?, &text_glyphs(&ri)?).ok_or(W_EXT)?.into_iter();
         let mut out = Vec::new();
-        for it in own_items(self.r, r)? {
+        for it in ri {
             let mut v = it.to_vec();
             for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
-                let body = it.get(x.body..x.end).ok_or(W_TREE)?;
-                for (c, rg) in ext_payloads(body).ok_or(W_EXT)? {
-                    let (wc, wv) = want.next().ok_or(W_EXT)?;
-                    if wc != c || wv.len() != rg.len() {
-                        return Err(W_EXT);
-                    }
-                    v.get_mut(x.body + rg.start..x.body + rg.end).ok_or(W_EXT)?.copy_from_slice(&wv);
+                for (_, rg) in ext_payloads(it.get(x.body..x.end).ok_or(W_TREE)?).ok_or(W_EXT)? {
+                    let w = want.next().filter(|w| w.len() == rg.len()).ok_or(W_EXT)?;
+                    v.get_mut(x.body + rg.start..x.body + rg.end).ok_or(W_EXT)?.copy_from_slice(w);
                 }
             }
             out.push(v);
-        }
-        if want.next().is_some() {
-            return Err(W_EXT);
         }
         Ok(out)
     }
@@ -638,5 +657,71 @@ fn add_delta(o: &[u8], b: &[u8], r: &[u8]) -> Option<Vec<u8>> {
     match o.len() {
         2 => Some(u16::try_from(n).ok()?.to_le_bytes().to_vec()),
         _ => Some(u32::try_from(n).ok()?.to_le_bytes().to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 글: `[`와 `]`는 필드의 시작(코드 3)과 끝(4), `*`는 표(11), 숫자는 그 값이 든 탭, 나머지는 보통 글자. `kept`면 받은 파일의 것처럼
+    /// 컨트롤의 예비 값이 7이고, 아니면 rhwp가 적은 것처럼 0이다.
+    fn of(text: &str, kept: bool) -> Vec<Glyph<'static>> {
+        const V: [&[u8]; 10] = [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8], &[9]];
+        let ctrl = V[if kept { 7 } else { 0 }];
+        text.chars()
+            .map(|c| match c {
+                '[' => (3, Some(ctrl)),
+                ']' => (4, Some(ctrl)),
+                '*' => (11, Some(ctrl)),
+                '0'..='9' => (TAB, Some(V[c as usize - '0' as usize])),
+                c => (c as u16, None),
+            })
+            .collect()
+    }
+
+    /// 저장본의 덧붙은 값들. 숫자 하나가 값 하나다.
+    fn run(o: &str, r: &str) -> Option<String> {
+        refill(&of(o, true), &of(r, false)).map(|v| v.iter().map(|b| char::from(b'0' + b[0])).collect())
+    }
+
+    #[test]
+    fn tabs_come_and_go_and_received_values_stay() {
+        assert_eq!(run("a[b]c", "a[xb]c").as_deref(), Some("77"), "글만 고침");
+        // 새 탭: 앞, 안, 뒤, 이미 있던 탭의 앞과 뒤.
+        for (r, want) in [("0a[b]c", "077"), ("a[b0]c", "707"), ("a[b]c0", "770")] {
+            assert_eq!(run("a[b]c", r).as_deref(), Some(want), "{r}");
+        }
+        assert_eq!(run("a[b5c]d", "a0[b5c]d").as_deref(), Some("0757"));
+        assert_eq!(run("a[b5c]d", "a[b05c]d").as_deref(), Some("7057"));
+        assert_eq!(run("a[b5c]d", "a[b50c]d").as_deref(), Some("7507"));
+        // 받은 탭을 지움.
+        assert_eq!(run("a[b5c]d", "a[bc]d").as_deref(), Some("77"));
+        assert_eq!(run("a[55]d", "a[5]d").as_deref(), Some("757"));
+        // 앞뒤 글로는 어느 것인지 모르는 탭은 rhwp가 들고 온 값을 따른다.
+        assert_eq!(run("a[56]d", "a[6]d").as_deref(), Some("767"));
+        assert_eq!(run("a[56]d", "a[506]d").as_deref(), Some("75067"));
+        // 여러 곳을 고쳐 가운데로 몰린 탭도 그렇다.
+        assert_eq!(run("a5b6c[d]", "xa5b6c[d]y").as_deref(), Some("5677"));
+        // rhwp가 값을 잃었으면 앞뒤 글로 짝이 정해질 때 받은 값을 되심는다.
+        assert_eq!(run("a5b[c]", "a0bx[c]").as_deref(), Some("577"));
+        assert_eq!(run("a5b[c]", "a9bx[c]").as_deref(), Some("577"));
+    }
+
+    #[test]
+    fn nothing_but_tabs_may_come_or_go() {
+        for (o, r, why) in [
+            ("a[b]c", "a[bc", "필드의 끝이 없어짐"),
+            ("a[b]c", "a[b]]c", "필드의 끝이 늘어남"),
+            ("a[b]c", "a]b[c", "차례가 바뀜"),
+            ("a[b*]c", "a[*b", "표 뒤의 끝이 없어짐"),
+            ("a[b*]c", "a[b]*c", "표가 필드 밖으로"),
+            ("a[b]c", "a[b*]c", "표가 늘어남"),
+            ("a[b]c", "a[b*0c", "끝이 표로 바뀌고 새 탭"),
+            ("a[b0]c", "a[b*]c", "탭이 표로 바뀜"),
+            ("a[b]c", "a[b3]c", "받은 파일에 없던 값의 새 탭"),
+        ] {
+            assert_eq!(run(o, r), None, "{why}");
+        }
     }
 }
