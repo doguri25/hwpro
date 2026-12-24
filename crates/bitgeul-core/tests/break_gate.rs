@@ -8,6 +8,9 @@
 //!
 //! 기준(어기면 실패): ① 줄 나눔이 글에 하나 늘고 문단 수는 그대로다. ② 저장이 되고 다시 연 글이 같다. 저장이 거절되면 같은 자리에 글자
 //! 하나를 넣은 것도 거절된다. ③ 되돌린 저장본은 받은 바이트와 같다. ④ 메모와 링크를 읽어도 저장본이 받은 바이트와 같다. ⑤ 패닉이 없다.
+//!
+//! `mark_gate`는 책갈피처럼 글자를 차지하지 않는 표시가 커서 뒤에 있는 문단에서 Enter를 쳐 본다: 저장이 되고(글자 하나를 넣은 것이 저장되는
+//! 문서라면), 글자마다의 모양이 모형과 저장본에서 그대로이고, 되돌린 저장본이 받은 바이트와 같다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
@@ -20,6 +23,7 @@ use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, PreserveOpt
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::{Control, FieldType};
+use rhwp::model::document::Document;
 use rhwp::model::hyperlink::{command_bookmark, command_uri};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::paint::RenderProfile;
@@ -266,7 +270,149 @@ fn aside_links(e: &DocEngine) -> Vec<(TextPos, String)> {
     out
 }
 
-fn run(dir: &Path, ext: &str, total: &mut Out) {
+/// 한 문서에서 Enter를 쳐 보는 문단 수의 상한.
+const MARKS_MAX: usize = 6;
+
+/// rhwp의 문단 나누기가 뒤 글과 함께 옮기지 않는 컨트롤의 이름.
+fn left_behind(p: &Paragraph, i: usize) -> Option<&'static str> {
+    Some(match &p.controls[i] {
+        Control::Bookmark(_) => "책갈피",
+        Control::IndexMark(_) => "찾아보기",
+        Control::HiddenComment(_) => "숨은 설명",
+        Control::NewNumber(_) => "새 번호",
+        Control::PageNumberPos(_) => "쪽 번호",
+        Control::PageHide(_) => "감추기",
+        Control::PageNumCtrl(_) => "홀짝",
+        Control::Header(_) | Control::Footer(_) => "머리말·꼬리말",
+        Control::ColumnDef(_) => "단",
+        Control::SectionDef(_) => "구역",
+        Control::Unknown(_) => "모르는 것",
+        Control::Field(_) if !p.field_ranges.iter().any(|r| r.control_idx == i) => "범위 없는 필드",
+        _ => return None,
+    })
+}
+
+/// 표시가 커서 뒤에 있게 되는 자리(첫 표시의 한 글자 앞)와 그 표시들의 이름: 본문과 본문 최상위 표의 칸.
+fn mark_spots(doc: &Document) -> Vec<(TextPos, Vec<&'static str>)> {
+    fn look(p: &Paragraph, at: TextPos, out: &mut Vec<(TextPos, Vec<&'static str>)>) {
+        let marks: Vec<_> = p.control_text_positions().into_iter().enumerate().filter(|(_, x)| *x > 0).filter_map(|(i, x)| Some((x, left_behind(p, i)?))).collect();
+        if let Some(first) = marks.iter().map(|m| m.0).min() {
+            out.push((TextPos { offset: first as u32 - 1, ..at }, marks.into_iter().map(|m| m.1).collect()));
+        }
+    }
+    let mut out = Vec::new();
+    for (s, sec) in doc.sections.iter().enumerate() {
+        for (i, p) in sec.paragraphs.iter().enumerate() {
+            let at = |cell| TextPos { section: s as u32, para: i as u32, offset: 0, cell };
+            look(p, at(vec![]), &mut out);
+            for (c, control) in p.controls.iter().enumerate() {
+                let Control::Table(t) = control else { continue };
+                for (k, cell) in t.cells.iter().enumerate() {
+                    for (q, p) in cell.paragraphs.iter().enumerate() {
+                        look(p, at(vec![CellStep { control: c as u32, cell: k as u32, para: q as u32 }]), &mut out);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `at`이 든 그릇의 글자마다 모양 번호(문단 경계는 빼고 잇는다).
+fn letters(e: &DocEngine, at: &TextPos) -> Vec<(char, u32)> {
+    let host = &e.core_for_test().document().sections[at.section as usize].paragraphs;
+    let paras = match at.cell.first() {
+        None => host,
+        Some(step) => match &host[at.para as usize].controls[step.control as usize] {
+            Control::Table(t) => &t.cells[step.cell as usize].paragraphs,
+            _ => return Vec::new(),
+        },
+    };
+    let shape = |p: &Paragraph, x: u32| p.char_shapes.iter().take_while(|r| r.start_pos <= x).last().map_or(0, |r| r.char_shape_id);
+    paras.iter().flat_map(|p| p.text.chars().zip(p.char_offsets.iter().map(|x| shape(p, *x)))).collect()
+}
+
+fn mark_doc(o: &[u8]) -> Out {
+    let mut out = Out::default();
+    // 조판은 느리다. 표시가 없는 문서는 읽기만 하고 넘어간다.
+    out.add("읽은 문서", 1);
+    if rhwp::parser::parse_document(o).map_or(true, |d| mark_spots(&d).is_empty()) {
+        return out;
+    }
+    let Ok(mut e) = DocEngine::open(o) else { return out };
+    if !matches!(e.format(), DocFormat::Hwp | DocFormat::Hwpx) || !e.editability().editable || e.ensure_base_for_test().is_err() {
+        return out;
+    }
+    let spots = mark_spots(e.core_for_test().document());
+    out.add("표시가 글 뒤에 있는 문단", spots.len());
+    out.add("그런 문서", usize::from(!spots.is_empty()));
+    for kind in spots.iter().flat_map(|s| &s.1) {
+        out.add(format!("종류 {kind}"), 1);
+    }
+    let mut tried = 0;
+    for (at, _) in spots {
+        if tried == MARKS_MAX {
+            break;
+        }
+        if e.pos_locked_for_test(&at).unwrap_or(true) {
+            out.add("잠긴 문단", 1);
+            continue;
+        }
+        // 글자 하나를 넣은 것도 저장되지 않거나 되돌아오지 않는 문서는 이 일과 상관없다.
+        let plain = |e: &mut DocEngine| -> Option<()> {
+            e.apply(&[insert(&at, "가")], 0).ok()?;
+            save(e).ok()?;
+            e.undo(0).ok()??;
+            (save(e).ok()? == o).then_some(())
+        };
+        if plain(&mut e).is_none() {
+            out.add("글자를 넣어도 안 되는 문단", 1);
+            let Ok(fresh) = DocEngine::open(o) else { return out };
+            e = fresh;
+            continue;
+        }
+        tried += 1;
+        out.add("해 본 문단", 1);
+        let before = letters(&e, &at);
+        if let Err(x) = e.apply(&[EditCmd::SplitParagraph { at: at.clone() }], 0) {
+            out.add(format!("Enter 거절 {:?}", x.code), 1);
+            continue;
+        }
+        let mut good = letters(&e, &at) == before;
+        if !good {
+            out.add("Enter: 모형의 글자 모양이 다름", 1);
+        }
+        match save(&mut e) {
+            Ok(b) if DocEngine::open(&b).is_ok_and(|x| letters(&x, &at) == before) => out.add("Enter: 저장 맞음", 1),
+            Ok(_) => {
+                good = false;
+                out.add("Enter: 저장본의 글자 모양이 다름", 1);
+            }
+            Err(w) => {
+                good = false;
+                out.add(format!("Enter: 저장 거절 {w}"), 1);
+            }
+        }
+        let undone = matches!(e.undo(0), Ok(Some(_)));
+        match save(&mut e) {
+            Ok(b) if undone && b == o => out.add("되돌림: 받은 바이트", 1),
+            other => {
+                good = false;
+                out.add(match other { Ok(_) => "되돌림: 바이트가 다름".into(), Err(w) => format!("되돌림: 저장 거절 {w}") }, 1);
+                let Ok(fresh) = DocEngine::open(o) else { return out };
+                e = fresh;
+            }
+        }
+        if good {
+            out.add("모두 맞음", 1);
+        } else {
+            out.bad.push("표시가 있는 문단의 Enter".into());
+        }
+    }
+    out
+}
+
+fn run(dir: &Path, ext: &str, body: fn(&[u8]) -> Out, total: &mut Out) {
     let stride = env_usize("BITGEUL_FORMAT_STRIDE").unwrap_or(10).max(1);
     let secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(120) as u64;
     let shard = std::env::var("BITGEUL_CORPUS_SHARD").ok().and_then(|v| {
@@ -285,7 +431,7 @@ fn run(dir: &Path, ext: &str, total: &mut Out) {
         std::thread::Builder::new()
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
-                let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_doc(&bytes))));
+                let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&bytes))));
             })
             .expect("스레드");
         match rx.recv_timeout(Duration::from_secs(secs)) {
@@ -310,11 +456,21 @@ fn run(dir: &Path, ext: &str, total: &mut Out) {
 #[test]
 #[ignore = "줄 나눔 관문: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
 fn break_gate() {
+    gate(run_doc);
+}
+
+#[test]
+#[ignore = "표시가 있는 문단의 Enter 관문: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn mark_gate() {
+    gate(mark_doc);
+}
+
+fn gate(body: fn(&[u8]) -> Out) {
     let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
     let formats = std::env::var("BITGEUL_GATE_FORMATS").unwrap_or_else(|_| "hwp,hwpx".into());
     let mut total = Out::default();
     for ext in formats.split(',') {
-        run(Path::new(&dir), ext.trim(), &mut total);
+        run(Path::new(&dir), ext.trim(), body, &mut total);
     }
     for (k, n) in &total.counts {
         eprintln!("SUM\t{k}\t{n}");

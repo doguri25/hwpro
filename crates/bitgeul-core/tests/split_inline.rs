@@ -9,9 +9,10 @@
 use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, Placement, TextPos};
-use bitgeul_core::testkit::{edit_fixture, png_bytes, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, png_bytes, put_mark, zone_fixture, EditFixture, ZoneSpot};
 use rhwp::document_core::queries::BookmarkPlace;
-use rhwp::model::control::Control;
+use rhwp::model::control::{AutoNumberType, Bookmark, Control, HiddenComment, IndexMark, NewNumber, PageHide, PageNumberPos};
+use rhwp::model::header_footer::Header;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
@@ -169,6 +170,13 @@ fn seen(e: &DocEngine, place: At) -> Vec<Seen> {
         Control::Picture(_) => '뜬',
         Control::Bookmark(_) => '책',
         Control::Field(_) => '필',
+        Control::IndexMark(_) => '찾',
+        Control::HiddenComment(_) => '숨',
+        Control::NewNumber(n) if n.number_type == AutoNumberType::Page => '쪽',
+        Control::NewNumber(_) => '새',
+        Control::PageNumberPos(_) => '번',
+        Control::PageHide(_) => '감',
+        Control::Header(_) => '머',
         _ => '?',
     };
     paragraphs(e, place)
@@ -422,6 +430,147 @@ fn fields_bookmarks_and_memos_take_no_slot() {
             assert_eq!(after[0].1, before[0].1, "{what} {place:?} hwpx {x}: 앞 문단에 남는다");
             e.undo(10_000).expect("되돌리기").expect("되돌릴 것");
             assert_eq!(seen(&e, place), before, "{what} {place:?} hwpx {x}: 되돌리기");
+        }
+    }
+}
+
+/// 빈 글이 든 문단 하나.
+fn note(text: &str) -> Vec<Paragraph> {
+    let mut p = Paragraph { char_count: 1, char_shapes: vec![rhwp::model::paragraph::CharShapeRef::default()], ..Paragraph::default() };
+    p.insert_text_at(0, text);
+    vec![p]
+}
+
+/// 글자를 차지하지 않는 표시 하나. 종류는 `seen`과 같다.
+fn mark(kind: char) -> Control {
+    let new_number = |number_type| Control::NewNumber(NewNumber { number_type, number: 7 });
+    match kind {
+        '책' => Control::Bookmark(Bookmark { name: "표시".into() }),
+        '찾' => Control::IndexMark(IndexMark { first_key: "낱말".into(), second_key: String::new() }),
+        '숨' => Control::HiddenComment(Box::new(HiddenComment { paragraphs: note("숨은 글") })),
+        '새' => new_number(AutoNumberType::Table),
+        '쪽' => new_number(AutoNumberType::Page),
+        '번' => Control::PageNumberPos(PageNumberPos { position: 5, dash_char: '-', ..PageNumberPos::default() }),
+        '감' => Control::PageHide(PageHide { hide_header: true, ..PageHide::default() }),
+        '머' => Control::Header(Box::new(Header { paragraphs: note("머리말"), ..Header::default() })),
+        _ => unreachable!("{kind}"),
+    }
+}
+
+/// `가나다라`의 `라`만 굵고, `marks`가 놓인 문서.
+fn marked(place: At, hwpx: bool, marks: Marks) -> Vec<u8> {
+    let mut e = build(place, &[("가나다라", &[])]);
+    let bold = CharProps { bold: Some(true), ..CharProps::default() };
+    e.apply(&[EditCmd::FormatChars { start: pos(place, 0, 3), end: pos(place, 0, 4), props: bold }], 0).expect("굵게");
+    for &(kind, offset) in marks {
+        if kind == '각' {
+            let (p, at) = (1, pos(place, 0, offset as u32));
+            let core = e.core_mut_for_test();
+            match place {
+                At::Body => core.insert_footnote_native(0, p, offset),
+                At::Cell => core.insert_footnote_by_path_native(0, p, &cell_path(&at), offset),
+            }
+            .expect("각주");
+        } else {
+            put_mark(e.core_mut_for_test(), &pos(place, 0, offset as u32), mark(kind));
+        }
+    }
+    let o = export(e.core_mut_for_test(), hwpx);
+    assert_eq!(seen(&open(&o), place)[0], s("가나다라", marks), "{place:?} hwpx {hwpx}: 시험 문서");
+    o
+}
+
+/// 커서 뒤에 있는 표시는 Enter 때 제 글을 따라 새 문단으로 간다. 쪽에 매인 것(머리말·쪽 번호 따위)은 앞 문단에 남는다. 어느 쪽이든 뒤
+/// 글자의 모양은 저장본에서도 그대로이고, 되돌리면 받은 파일이다. rhwp는 그런 표시를 앞 문단에 두면서 그 자리는 새 문단에 남겨,
+/// 뒤 글자의 모양이 저장본에서 밀리고 되돌려도 자리가 달라졌다.
+#[test]
+fn marks_behind_the_caret_go_with_their_text() {
+    for (place, x) in PLACES {
+        for kind in ['책', '찾', '숨', '새', '쪽', '번', '감', '머'] {
+            let stays = matches!(kind, '쪽' | '번' | '감' | '머');
+            // rhwp의 hwpx 읽기는 숨은 설명의 자리를 적어 두지 않는다. 어느 글의 것인지 모르므로 앞 문단에 둔다.
+            let unplaced = x && kind == '숨';
+            let stays = stays || unplaced;
+            // 칸은 본문과 같은 길이다: 가운데 자리만 본다.
+            let spots = if unplaced { 4..5 } else if matches!(place, At::Cell) { 3..4 } else { 2..5 };
+            for at in spots {
+                let o = marked(place, x, &[(kind, at)]);
+                let (front, back): (Marks, Marks) = if stays { (&[(kind, 1)], &[]) } else { (&[], &[(kind, at - 1)]) };
+                round_trip(place, x, &o, &[split(pos(place, 0, 1))], &[s("가", front), s("나다라", back)]);
+            }
+            if unplaced {
+                continue;
+            }
+            // 커서와 같은 자리의 것은 앞 문단에 남는다.
+            let o = marked(place, x, &[(kind, 2)]);
+            round_trip(place, x, &o, &[split(pos(place, 0, 2))], &[s("가나", &[(kind, 2)]), s("다라", &[])]);
+        }
+    }
+}
+
+/// hwpx에서 숨은 설명과 다른 표시가 함께 있으면 그 표시의 자리도 믿을 수 없다. 고치기 전에 거절한다.
+#[test]
+fn marks_beside_an_unplaced_comment_are_not_moved() {
+    for place in [At::Body, At::Cell] {
+        let o = marked(place, true, &[('책', 2), ('숨', 4)]);
+        let mut e = open(&o);
+        for k in [1, 3] {
+            assert!(e.apply(&[split(pos(place, 0, k))], 0).is_err(), "{place:?} {k}");
+        }
+        assert!(save(&mut e) == o, "{place:?}: 거절한 뒤에도 받은 바이트");
+    }
+}
+
+/// 여럿이 섞여 있어도 차례를 지키고 되돌아온다.
+#[test]
+fn mixed_marks_behind_the_caret_keep_their_order() {
+    for (place, x) in PLACES {
+        let last = if x { '찾' } else { '숨' };
+        let o = marked(place, x, &[('책', 0), ('머', 2), ('찾', 2), ('각', 2), ('책', 3), ('번', 4), (last, 4)]);
+        let after = [
+            s("가", &[('책', 0), ('머', 1), ('번', 1)]),
+            s("나다라", &[('찾', 1), ('각', 1), ('책', 2), (last, 3)]),
+        ];
+        round_trip(place, x, &o, &[split(pos(place, 0, 1))], &after);
+        // 커서 자리에서 각주 뒤에 놓인 표시: 각주는 뒤 글을 따라가고 표시는 남는다.
+        let o = marked(place, x, &[('각', 2), ('책', 2)]);
+        round_trip(place, x, &o, &[split(pos(place, 0, 2))], &[s("가나", &[('책', 2)]), s("다라", &[('각', 0)])]);
+        // 나눈 뒤 고치고, 다시 나누고, 모두 되돌린다.
+        let o = marked(place, x, &[('책', 2), ('책', 4)]);
+        let cmds = [split(pos(place, 0, 1)), insert(pos(place, 1, 2), "새"), split(pos(place, 1, 1)), insert(pos(place, 2, 0), "앞")];
+        round_trip(place, x, &o, &cmds, &[s("가", &[]), s("나", &[('책', 1)]), s("앞다새라", &[('책', 4)])]);
+    }
+}
+
+/// 머리말·꼬리말·각주와 그 안팎의 표 칸에서도 같다.
+#[test]
+fn marks_in_headers_and_notes_follow_their_text() {
+    use ZoneSpot::*;
+    let texts = |e: &DocEngine| bitgeul_core::preserve::text_walk(e.core_for_test());
+    let runs = |e: &DocEngine, at: &TextPos| {
+        let p = bitgeul_core::testkit::paragraph_of(e.core_for_test(), at);
+        (p.text.clone(), p.controls.iter().map(std::mem::discriminant).zip(p.control_text_positions()).collect::<Vec<_>>())
+    };
+    for x in [false, true] {
+        for spot in [Header, Footer, Footnote, TableInHeader, NoteInCell] {
+            let mut e = open(&export(&mut DocumentCore::from_bytes(&zone_fixture(x)).expect("열기"), x));
+            let head = spot.find(e.core_for_test());
+            let n = bitgeul_core::testkit::paragraph_of(e.core_for_test(), &head).text.chars().count() as u32;
+            e.apply(&[insert(TextPos { offset: n, ..head.clone() }, "가나다")], 0).expect("글");
+            let n = n + 3;
+            put_mark(e.core_mut_for_test(), &TextPos { offset: n - 1, ..head.clone() }, mark('책'));
+            let o = export(e.core_mut_for_test(), x);
+            let mut e = open(&o);
+            let mut next = head.clone();
+            next.cell.last_mut().expect("안쪽 걸음").para += 1;
+            e.apply(&[split(TextPos { offset: n - 2, ..head.clone() })], 0).unwrap_or_else(|err| panic!("{spot:?} hwpx {x}: {err:?}"));
+            let after = (runs(&e, &head), runs(&e, &next));
+            let book = std::mem::discriminant(&mark('책'));
+            assert!(!after.0 .1.iter().any(|c| c.0 == book) && after.1 .1.contains(&(book, 1)), "{spot:?} hwpx {x}: {after:?}");
+            let again = open(&save(&mut e));
+            assert_eq!((texts(&again), runs(&again, &head), runs(&again, &next)), (texts(&e), after.0, after.1), "{spot:?} hwpx {x}: 저장본");
+            e.undo(10_000).expect("되돌리기").expect("되돌릴 것");
+            assert!(save(&mut e) == o, "{spot:?} hwpx {x}: 되돌린 저장본은 받은 바이트");
         }
     }
 }

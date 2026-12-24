@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{look, note_make, swap};
+use super::{left_marks, look, note_make, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -100,9 +100,11 @@ fn split_cell(
     what: &'static str,
 ) -> Result<(), EngineError> {
     let slot = edit::split_slot(cell_paragraph(core, pos)?, pos.offset, keep);
-    core.split_paragraph_in_cell_by_path(pos.section as usize, pos.para as usize, &path_of(pos), slot, meta)
-        .map(drop)
-        .map_err(rhwp_err(what))
+    left_marks::carrying(core, pos, |core| {
+        core.split_paragraph_in_cell_by_path(pos.section as usize, pos.para as usize, &path_of(pos), slot, meta)
+            .map(drop)
+            .map_err(rhwp_err(what))
+    })
 }
 
 /// 칸 안 명령의 위치 검사(모든 위치가 같은 칸, 범위 안). 틀리면 `BAD_POSITION`.

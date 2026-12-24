@@ -1748,34 +1748,59 @@ pub fn memo_link_fixture(hwpx: bool) -> Vec<u8> {
     }
 }
 
+/// 글 자리 `at`의 문단(본문, 표 칸, 머리말·꼬리말, 각주).
+fn paragraph_at<'a>(core: &'a mut DocumentCore, at: &crate::protocol::TextPos) -> &'a mut rhwp::model::paragraph::Paragraph {
+    use rhwp::model::control::Control;
+    let mut p = &mut core.document_mut().sections[at.section as usize].paragraphs[at.para as usize];
+    for step in &at.cell {
+        let paras = match &mut p.controls[step.control as usize] {
+            Control::Table(t) => &mut t.cells[step.cell as usize].paragraphs,
+            Control::Header(h) => &mut h.paragraphs,
+            Control::Footer(f) => &mut f.paragraphs,
+            Control::Footnote(n) => &mut n.paragraphs,
+            _ => unreachable!("글이 든 자리"),
+        };
+        p = &mut paras[step.para as usize];
+    }
+    p
+}
+
+/// `paragraph_at`과 같은 문단을 읽기만 한다.
+pub fn paragraph_of<'a>(core: &'a DocumentCore, at: &crate::protocol::TextPos) -> &'a rhwp::model::paragraph::Paragraph {
+    use rhwp::model::control::Control;
+    at.cell.iter().fold(&core.document().sections[at.section as usize].paragraphs[at.para as usize], |p, step| {
+        let paras = match &p.controls[step.control as usize] {
+            Control::Table(t) => &t.cells[step.cell as usize].paragraphs,
+            Control::Header(h) => &h.paragraphs,
+            Control::Footer(f) => &f.paragraphs,
+            Control::Footnote(n) => &n.paragraphs,
+            _ => unreachable!("글이 든 자리"),
+        };
+        &paras[step.para as usize]
+    })
+}
+
+/// 글 자리 `at`에 글자를 차지하지 않는 컨트롤을 놓는다(그 자리에 있던 것들 뒤).
+pub fn put_mark(core: &mut DocumentCore, at: &crate::protocol::TextPos, c: rhwp::model::control::Control) {
+    let p = paragraph_at(core, at);
+    let i = p.control_text_positions().iter().filter(|x| **x <= at.offset as usize).count();
+    let raw = p.char_offsets.get(at.offset as usize).copied().unwrap_or(p.char_count);
+    crate::engine::open_slot(p, i, raw, c);
+}
+
 /// `zone_fixture`의 머리말·꼬리말·각주·머리말 안 표의 칸·표 칸의 각주에서, 글의 마지막 한 글자에 링크를 건 문서. 주소는
 /// `https://example.com/<순번>`이고 순번은 돌려주는 차례다.
 pub fn zone_link_fixture(hwpx: bool) -> (Vec<u8>, Vec<ZoneSpot>) {
-    use crate::protocol::TextPos;
     use rhwp::model::control::{Control, Field, FieldType};
     use rhwp::model::hyperlink::destination_command;
-    use rhwp::model::paragraph::{FieldRange, Paragraph};
+    use rhwp::model::paragraph::FieldRange;
 
-    fn at<'a>(doc: &'a mut DocumentCore, pos: &TextPos) -> &'a mut Paragraph {
-        let mut p = &mut doc.document_mut().sections[0].paragraphs[pos.para as usize];
-        for step in &pos.cell {
-            let paras = match &mut p.controls[step.control as usize] {
-                Control::Table(t) => &mut t.cells[step.cell as usize].paragraphs,
-                Control::Header(h) => &mut h.paragraphs,
-                Control::Footer(f) => &mut f.paragraphs,
-                Control::Footnote(n) => &mut n.paragraphs,
-                _ => unreachable!("글이 든 자리"),
-            };
-            p = &mut paras[step.para as usize];
-        }
-        p
-    }
     let spots = vec![ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell];
     let mut doc = DocumentCore::from_bytes(&zone_fixture(hwpx)).expect("열기");
     for (i, spot) in spots.iter().enumerate() {
         let pos = spot.find(&doc);
         // rhwp의 링크 넣기는 본문과 칸의, 개체가 없는 문단만 받는다. 필드의 시작 칸과 끝 칸을 손으로 연다.
-        let p = at(&mut doc, &pos);
+        let p = paragraph_at(&mut doc, &pos);
         let (n, control_idx) = (p.text.chars().count(), p.controls.len());
         let link = Control::Field(Field {
             field_type: FieldType::Hyperlink,

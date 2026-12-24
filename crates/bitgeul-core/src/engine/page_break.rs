@@ -14,6 +14,7 @@ use rhwp::DocumentCore;
 use super::edit::{split_slot, touch, Applied, EndKeep, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
+use super::left_marks;
 use super::look::keeping_space_marks;
 use crate::preserve::{para_breaks, Need, BREAK_COLUMN, BREAK_PAGE};
 use crate::protocol::{EditCmd, TextPos};
@@ -144,7 +145,7 @@ fn run(core: &mut DocumentCore, journal: &mut EditJournal, at: &TextPos, act: Ac
         }
         Act::Split => {
             let slot = split_slot(body_para(core, at)?, at.offset, EndKeep::All);
-            core.insert_page_break_native(s, p, slot).map_err(failed)?;
+            left_marks::carrying(core, at, |core| core.insert_page_break_native(s, p, slot).map(drop).map_err(failed))?;
             journal.split(at.section, at.para);
             Ok(TextPos { para: at.para + 1, offset: 0, ..at.clone() })
         }

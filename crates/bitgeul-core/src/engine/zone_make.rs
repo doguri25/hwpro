@@ -64,7 +64,7 @@ fn push(p: &mut Paragraph, at: u32, by: u32) {
 }
 
 /// `controls[i]` 자리에 컨트롤을 끼운다(글 흐름의 칸은 `push`가 따로 연다).
-fn seat(p: &mut Paragraph, i: usize, c: Control) {
+pub(super) fn seat(p: &mut Paragraph, i: usize, c: Control) {
     p.align_ctrl_data_records();
     p.controls.insert(i, c);
     p.ctrl_data_records.insert(i, None);

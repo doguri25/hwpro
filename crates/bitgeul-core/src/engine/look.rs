@@ -9,7 +9,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{has_fields, is_split_movable, rhwp_err};
 use super::error::EngineError;
-use super::{cell, zone, zone_edit};
+use super::{cell, left_marks, zone, zone_edit};
 use crate::protocol::TextPos;
 
 /// 고치기 전 문단에서 글을 다시 넣거나 나누는 것만으로는 돌아오지 않는 값. 되살린 문단의 글자 자리가 그때와 같으면
@@ -31,7 +31,7 @@ pub(crate) struct Look {
     tabs: Vec<[u16; 7]>,
     /// 빈칸 표기: 표시 비트, 보통 글자인 고정폭 빈칸의 자리, 제어 문자인 묶음 빈칸의 자리.
     blanks: (u32, Vec<usize>, Option<Vec<usize>>),
-    /// 필드(링크·메모·누름틀) 안에서 나눈 문단이면 그 문단째([`look_to_split`]).
+    /// 다시 합치는 것만으로는 돌아오지 않는 문단이면 그 문단째([`look_to_split`]).
     whole: Option<Whole>,
 }
 
@@ -89,7 +89,7 @@ pub(crate) fn paragraph_mut<'a>(core: &'a mut DocumentCore, at: &TextPos) -> Res
 }
 
 /// `at`이 든 그릇의 문단들([`container`]의 고칠 수 있는 꼴).
-fn container_mut<'a>(core: &'a mut DocumentCore, at: &TextPos) -> Result<&'a mut Vec<Paragraph>, EngineError> {
+pub(super) fn container_mut<'a>(core: &'a mut DocumentCore, at: &TextPos) -> Result<&'a mut Vec<Paragraph>, EngineError> {
     let bad = EngineError::bad_position;
     if zone_edit::is_in(core, at) {
         return zone_edit::paras_mut(core, at);
@@ -125,10 +125,12 @@ fn look_of(p: &Paragraph, para: u32) -> Look {
 }
 
 /// `offset`에서 나누기 전 문단의 [`Look`]. 필드 안에서 나누면 rhwp는 필드의 끝을 나눈 자리에 두고, 다시 합쳐도 원래 자리로 돌려놓지
-/// 않는다(되돌린 링크가 짧아지고 저장본이 받은 바이트와 달라진다). 그런 문단은 통째로 잡아 둔다.
+/// 않는다(되돌린 링크가 짧아지고 저장본이 받은 바이트와 달라진다). 커서 뒤의 책갈피 따위도 다시 합치면 자리나 차례가 달라진다
+/// ([`left_marks::strays`]). 그런 문단은 통째로 잡아 둔다.
 pub(crate) fn look_to_split(p: &Paragraph, para: u32, offset: u32) -> Look {
     let inside = p.field_ranges.iter().any(|f| f.start_char_idx < offset as usize && (offset as usize) < f.end_char_idx);
-    Look { whole: inside.then(|| Whole(Box::new(p.clone()))), ..look_of(p, para) }
+    let hold = inside || left_marks::strays(p, offset);
+    Look { whole: hold.then(|| Whole(Box::new(p.clone()))), ..look_of(p, para) }
 }
 
 fn tags_of(p: &Paragraph) -> Vec<(u32, u32, u32)> {
@@ -251,7 +253,7 @@ pub(crate) fn keeping_space_marks<T>(
 }
 
 /// `at`이 든 그릇(본문·칸·머리말·꼬리말·각주)의 문단들.
-fn container<'a>(core: &'a DocumentCore, at: &TextPos) -> Result<&'a [Paragraph], EngineError> {
+pub(super) fn container<'a>(core: &'a DocumentCore, at: &TextPos) -> Result<&'a [Paragraph], EngineError> {
     if at.cell.is_empty() {
         let section = core.document().sections.get(at.section as usize).ok_or_else(EngineError::bad_position)?;
         return Ok(&section.paragraphs);

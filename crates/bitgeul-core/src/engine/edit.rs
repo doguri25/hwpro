@@ -20,6 +20,7 @@ use super::cell;
 use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
+use super::left_marks;
 use super::look::{keeping_space_marks, look_to_split, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
 use super::marks;
 use super::note_make;
@@ -568,7 +569,7 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         EditCmd::SplitParagraph { at: p } => {
             let look = look_to_split(&core.document().sections[s(p)].paragraphs[p.para as usize], p.para, p.offset);
             touch(core, journal, p.section)?;
-            split_body(core, p, EndKeep::Inline, None).map_err(rhwp_err("나누기"))?;
+            split_body(core, p, EndKeep::Inline, None, "나누기")?;
             journal.split(p.section, p.para);
             let next = at(p, p.para + 1, 0);
             Ok(Applied { forward: cmd.clone(), undo: Undo::Join { at: next.clone(), look }, caret: next })
@@ -728,12 +729,12 @@ fn split_body(
     at: &TextPos,
     keep: EndKeep,
     meta: Option<ParaMeta>,
-) -> Result<(), HwpError> {
+    what: &'static str,
+) -> Result<(), EngineError> {
     let (s, p) = (at.section as usize, at.para as usize);
-    let para = core.document().sections.get(s).and_then(|s| s.paragraphs.get(p));
-    // 없는 문단이면 rhwp가 거절한다.
-    let slot = para.map_or(at.offset as usize, |para| split_slot(para, at.offset, keep));
-    core.split_paragraph_native(s, p, slot, meta).map(drop)
+    let para = core.document().sections.get(s).and_then(|s| s.paragraphs.get(p)).ok_or_else(EngineError::bad_position)?;
+    let slot = split_slot(para, at.offset, keep);
+    left_marks::carrying(core, at, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
 }
 
 /// 문단 글 끝 자리에 컨트롤이 있는가(나누면 그 컨트롤이 뒤 문단으로 넘어간다).
@@ -1011,8 +1012,7 @@ pub(crate) fn exec_undo(
                     cur.offset += n;
                 }
                 if let Some(meta) = &piece.next_meta {
-                    split_body(core, &cur, EndKeep::Nothing, Some(meta.clone()))
-                        .map_err(rhwp_err("되돌리기: 나누기"))?;
+                    split_body(core, &cur, EndKeep::Nothing, Some(meta.clone()), "되돌리기: 나누기")?;
                     journal.split(cur.section, cur.para);
                     cur = at(&cur, cur.para + 1, 0);
                 }
@@ -1032,7 +1032,7 @@ pub(crate) fn exec_undo(
         }
         Undo::Split { at: p, meta, looks } => {
             touch(core, journal, p.section)?;
-            split_body(core, p, EndKeep::Nothing, Some(meta.clone())).map_err(rhwp_err("되돌리기: 나누기"))?;
+            split_body(core, p, EndKeep::Nothing, Some(meta.clone()), "되돌리기: 나누기")?;
             journal.split(p.section, p.para);
             put_looks(core, p, looks)?;
             Ok(p.clone())

@@ -30,7 +30,7 @@ use super::error::EngineError;
 use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::zone::Zone;
-use super::{format, page_fit, picture, save, swap, zone, zone_make};
+use super::{format, left_marks, page_fit, picture, save, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -640,15 +640,17 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<
         }
         EditCmd::SplitParagraph { .. } => {
             let slot = edit::split_slot(&paras_mut(core, at)?[p], at.offset, EndKeep::Inline);
-            match place {
-                Place::Margin(header, apply) => core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None),
-                Place::MarginCell | Place::Box => core.split_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at), slot, None),
-                Place::Note => {
-                    on_note(core, at, |core, para, control| core.split_paragraph_in_footnote_native(s, para, control, p, slot, None))?;
-                    return as_saved(core, at).map(|()| spot(at, p + 1, 0));
+            left_marks::carrying(core, at, |core| {
+                match place {
+                    Place::Margin(header, apply) => core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None),
+                    Place::MarginCell | Place::Box => core.split_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at), slot, None),
+                    Place::Note => {
+                        return on_note(core, at, |core, para, control| core.split_paragraph_in_footnote_native(s, para, control, p, slot, None)).map(drop);
+                    }
                 }
-            }
-            .map_err(failed("머리말·꼬리말·글상자 나누기"))?;
+                .map(drop)
+                .map_err(failed("머리말·꼬리말·글상자 나누기"))
+            })?;
             as_saved(core, at)?;
             Ok(spot(at, p + 1, 0))
         }
