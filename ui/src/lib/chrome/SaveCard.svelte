@@ -37,7 +37,8 @@
     onrevert?: () => void | Promise<void>;
     onsaveas?: () => void | Promise<void>;
     oncopy?: () => void | Promise<void>;
-    onclose?: () => void;
+    /** `pressed`: 바깥을 눌러 닫았다. 초점은 누른 곳의 것이다. */
+    onclose?: (pressed?: boolean) => void;
   } = $props();
 
   let confirming = $state(false);
@@ -73,7 +74,7 @@
   function onpointerdown(e: PointerEvent) {
     const t = e.target as Node | null;
     if (!t || root?.contains(t) || anchor?.contains(t)) return;
-    onclose?.();
+    onclose?.(true);
   }
 </script>
 

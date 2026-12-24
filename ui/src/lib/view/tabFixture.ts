@@ -164,6 +164,8 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }, befo
   const press = (x: number, y: number) => {
     const init = { ...point(x, y), button: 0, buttons: 1, bubbles: true, cancelable: true };
     view().dispatchEvent(new PointerEvent('pointerdown', init));
+    // 브라우저는 사건 사이마다 밀린 화면 고침을 한다.
+    flushSync();
     window.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
     flushSync();
   };

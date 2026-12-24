@@ -30,6 +30,7 @@
     live = '',
     onstep,
     onescape,
+    onblank,
     items = [],
     scope = 'all',
     onpick,
@@ -59,6 +60,8 @@
     onstep?: (dir: 1 | -1) => void;
     /** Esc. */
     onescape?: () => void;
+    /** 빈 막대의 Enter. */
+    onblank?: () => void;
     /** 명령 방식에서 목록에 보일 항목(걸러 내기는 막대 글로 목록이 한다). */
     items?: CommandItem[];
     /** `para`면 문단 명령만(Alt+T). */
@@ -131,7 +134,7 @@
 
   function submit() {
     const raw = value;
-    if (!raw.trim()) return;
+    if (!raw.trim()) return onblank?.();
     onsubmit?.({ mode, text: stripPrefix(raw, mode), raw });
   }
   /** Enter 키와 Enter 단추가 같이 쓴다: 찾기 방식은 차례 옮기기(보내지 않는다), 바꾸기·고치기·명령 방식은 보낸다. */

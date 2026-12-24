@@ -9,7 +9,7 @@
   import { PageWatch } from './lib/docs/pageWatch';
   import { firstPage } from './lib/chrome/firstPage';
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
-  import { keyAction, keysFor, type KeyAction } from './lib/keys';
+  import { keyAction, keysFor, typesText, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
@@ -19,7 +19,7 @@
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession, type AiEditor } from './lib/ai/aiSession.svelte';
   import { AI_TEXT } from './lib/ai/aiText';
-  import { forCard } from './lib/ai/cardFocus';
+  import { forCard, nowhere } from './lib/ai/cardFocus';
   import { RecSession } from './lib/rec/recSession.svelte';
   import { dataChanged, wipedVersion } from './lib/settings/dataChanged.svelte';
   import { defaultsSession } from './lib/defaults/defaultsSession.svelte';
@@ -1003,11 +1003,23 @@
     if (o === 'pending') featureLayer?.callAi();
   }
 
-  /** 제안 카드가 떠 있는 동안 종이에서 친 글쇠: 카드에도 적힌 글쇠면 문서를 고치지 않고 카드로 간다(막대의 Enter와 같다). */
-  function aiKey(e: KeyboardEvent): boolean {
-    if (!aiCardUp || !forCard(e)) return false;
+  /** 제안 카드가 떠 있으면 그리로 초점을 옮기고 알린다(빈 막대의 Enter). */
+  function toAiCard(): boolean {
+    if (!aiCardUp) return false;
     say(AI_TEXT.pending, 6000);
     featureLayer?.callAi();
+    return true;
+  }
+
+  /** 제안 카드가 떠 있는 동안 종이에서 친 글쇠: 카드에도 적힌 글쇠면 문서를 고치지 않고 카드로 간다(막대의 Enter와 같다). */
+  const aiKey = (e: KeyboardEvent): boolean => forCard(e) && toAiCard();
+
+  /** 카드가 떠 있는데 초점이 갈 곳을 잃은 채 친 글쇠: 종이에서 친 것처럼 듣는다. */
+  function aiStray(e: KeyboardEvent): boolean {
+    if (!aiCardUp || !nowhere()) return false;
+    if (aiKey(e)) e.preventDefault();
+    else if (typesText(e, true)) featureLayer?.toText();
+    else return false;
     return true;
   }
 
@@ -1688,6 +1700,7 @@
     if (e.defaultPrevented) return;
     // 기록 부채가 펼쳐져 있으면 창 글쇠보다 먼저 부채가 받는다(입력 막대에 초점이 있으면 막대가 받는다).
     if (fan?.open && !barFocused && fanView?.handleKey(e)) return;
+    if (aiStray(e)) return;
     if (e.isComposing) {
       // 조합 중 모양 단축키: 조합을 먼저 확정하고 입힌다(runAction).
       if (formatShortcut(e, true)) return;
@@ -1899,7 +1912,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} onblank={toAiCard} />
     {/if}
   {/if}
 
@@ -1923,7 +1936,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} onpaper={() => docView?.focus()} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
 
   <input
     bind:this={pictureInput}

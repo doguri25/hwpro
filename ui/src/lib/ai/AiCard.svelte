@@ -7,9 +7,16 @@
   import { partsOf, type Part } from './aiParts';
   import type { AiSession } from './aiSession.svelte';
   import { AI_TEXT } from './aiText';
-  import { mayTake, typing } from './cardFocus';
+  import { cardKey, mayTake, nowhere, type FocusTrail } from './cardFocus';
 
-  let { session, onaccept, onclose }: { session: AiSession; onaccept: () => void; onclose: () => void } = $props();
+  let { session, trail, onaccept, onclose, onpaper }: {
+    session: AiSession;
+    trail: FocusTrail;
+    onaccept: () => void;
+    onclose: () => void;
+    /** 종이에 곧바로 초점을 준다(글을 치던 곳이 사라졌을 때). */
+    onpaper: () => void;
+  } = $props();
 
   /** 이보다 긴 글은 그 줄만 따로 굴려 본다(글자 수). */
   const LONG = 60;
@@ -17,6 +24,8 @@
   let box = $state<HTMLElement>();
   /** 카드 안에 초점이 있다: 적어 둔 글쇠가 듣는다. */
   let inside = $state(false);
+  /** 사용자가 Tab으로 그 단추에 갔다. */
+  let tabbed = false;
   const resp = $derived(session.shown?.resp ?? null);
   const change = $derived(resp?.changes[session.at] ?? null);
   const many = $derived(session.total > 1);
@@ -48,9 +57,13 @@
     focus();
   }
 
+  const has = () => !!box?.contains(document.activeElement);
+
   /** 카드의 Enter 단추에 초점을 준다. */
   function focus(): void {
+    const keep = tabbed && has();
     box?.querySelector<HTMLButtonElement>('button.ok')?.focus({ preventScroll: true });
+    tabbed = keep;
   }
 
   // 뜰 때, 그리고 카드 안에 초점이 있는 채 보이는 곳이 바뀔 때 초점을 맞춘다. 앞의 카드가 닫히며 돌려놓는 초점보다 늦게, 그릴 때 한다.
@@ -58,11 +71,12 @@
   $effect(() => {
     void session.at;
     void session.out;
-    const el = document.activeElement;
-    const [fresh, mine] = [first, first ? mayTake(undefined) : el === document.body || !!untrack(() => box)?.contains(el)];
+    const fresh = first;
+    const mine = untrack(() => (fresh ? !trail.moving : nowhere() || has()));
     first = false;
+    if (!mine) return;
     const frame = requestAnimationFrame(() => {
-      if ((mine || (fresh && mayTake(box))) && !typing(session.shown?.editor.composing ?? '')) focus();
+      if (!fresh || mayTake(session.shown?.editor.composing ?? '')) focus();
     });
     return () => cancelAnimationFrame(frame);
   });
@@ -78,25 +92,27 @@
   });
 
   function onkeydown(e: KeyboardEvent) {
-    const ime = e.isComposing || e.keyCode === 229;
-    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-    // 누르고 있는 Enter와 조합을 끝맺는 Enter는 단추를 누르지 않게 버린다.
-    if (e.key === 'Enter' ? !(ime || e.repeat) : ime) return;
-    if (e.key === 'Escape') onclose();
-    else if (plain && many && e.key === 'ArrowRight') session.next();
-    else if (plain && many && e.key === 'ArrowLeft') session.next(-1);
-    // 맥의 delete 글쇠는 Backspace로 온다.
-    else if (plain && (e.key === 'Delete' || e.key === 'Backspace')) {
-      if (!e.repeat) session.toggle();
-    } else if (e.key !== 'Enter') return;
+    const k = cardKey(e, tabbed);
+    // 글자는 막지 않는다: 옮겨 간 초점에서 그 글자가 들어간다.
+    if (k === 'text') trail.toText(onpaper);
+    if (k === null || k === 'text') return;
+    if (k === 'accept') onaccept();
+    else if (k === 'close') onclose();
+    else if (k === 'toggle') session.toggle();
+    else if (k !== 'drop' && many) session.next(k === 'next' ? 1 : -1);
     e.preventDefault();
     e.stopPropagation();
+  }
+
+  function onfocusin() {
+    inside = true;
+    tabbed = trail.byTab;
   }
 </script>
 
 <!-- 카드 안 단추가 키보드 길이다. 바깥 상자는 글쇠와 초점만 듣는다. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="ai-card" bind:this={box} {onkeydown} onfocusin={() => (inside = true)} onfocusout={() => (inside = false)} data-testid="ai-card">
+<div class="ai-card" bind:this={box} {onkeydown} {onfocusin} onfocusout={() => (inside = false)} data-testid="ai-card">
   <Suggestion
     {label}
     {title}

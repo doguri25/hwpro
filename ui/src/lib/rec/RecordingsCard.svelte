@@ -14,6 +14,7 @@
     session,
     docId = null,
     withPanel = false,
+    back = false,
     onopen,
     ondeleted,
     onclose,
@@ -23,6 +24,8 @@
     docId?: string | null;
     /** 아래에 녹음 패널이 함께 떠 있다. */
     withPanel?: boolean;
+    /** 제안 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    back?: boolean;
     /** 그 녹음을 열었다(패널에 초점을 준다). */
     onopen?: () => void;
     ondeleted?: (recId: string) => void;
@@ -40,7 +43,7 @@
 
   // 처음과, 녹음이 시작·끝나거나 받아 적기가 끝나거나 탭이 바뀔 때 읽는다. 처음이면 초점을 바로 카드에
   // 두고(읽는 사이에도 Esc가 듣게), 다 읽었을 때 아직 카드에 있으면 첫 줄로 옮긴다(그사이 옮겨 선 줄이나 다른 곳은 그대로).
-  let first = true;
+  let first = untrack(() => !back);
   $effect(() => {
     const [doc, now] = [docId, session.nowId && busy ? session.nowId : null];
     void session.finishing;

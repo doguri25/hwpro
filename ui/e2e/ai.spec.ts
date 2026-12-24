@@ -275,11 +275,13 @@ test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠�
   await bar(page).press('Enter');
   await slow.sent;
   await bar(page).fill('/기록');
-  await bar(page).press('Enter');
+  await page.keyboard.press('Enter');
   const fan = page.getByRole('listbox', { name: '지난 모습' });
   await expect(fan).toBeVisible();
   await expect(notice(page)).toHaveText('AI 제안이 왔습니다. 앞에 열린 것을 닫으면 볼 수 있습니다.');
   await expect(card(page)).toHaveCount(0);
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/ai-waiting-${theme}.png` });
   await page.keyboard.press('Escape');
   await expect(fan).toHaveCount(0);
   const ok = card(page).locator('button.ok');
@@ -287,10 +289,9 @@ test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠�
   await expect(ok.locator('.keycap')).toBeVisible();
 
   await bar(page).fill('/쪽 1');
-  await bar(page).press('Enter');
+  await page.keyboard.press('Enter');
   await expect(ok).not.toBeFocused();
   await expect(ok.locator('.keycap')).toBeHidden();
-  const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/ai-paper-${theme}.png` });
   for (const key of ['Delete', 'Enter']) {
     await clickGlyph(page, '시');
@@ -300,8 +301,69 @@ test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠�
   await expect(card(page)).toContainText('빛글 (고침)');
   await expectPara(request, path, 0, '빛글 시험 1-1');
   await read(page);
+  // 카드의 글을 눌러도 적힌 글쇠가 듣는다.
+  await card(page).locator('h2').click();
+  await expect(ok).not.toBeFocused();
+  await expect(ok.locator('.keycap')).toBeVisible();
+  if (dir) await page.screenshot({ path: `${dir}/ai-pressed-${theme}.png` });
   await page.keyboard.press('Enter');
   await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');
+});
+
+test('카드가 초점을 가져간 뒤에도 치던 글은 막대나 종이에 들어간다. Space는 반영하지 않는다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-typing-${theme}`);
+  await openForEdit(page, theme, path);
+  const ok = card(page).locator('button.ok');
+  await pickWord(page);
+  await bar(page).fill('더 공손하게');
+  await bar(page).press('Enter');
+  await expect(ok).toBeFocused();
+  await read(page);
+  // 막대에서 보냈으니 이어 친 글은 막대로 간다. 제안은 남는다.
+  await page.keyboard.type('a b');
+  await expect(bar(page)).toBeFocused();
+  await expect(bar(page)).toHaveValue('a b');
+  await expect(card(page)).toContainText('빛글 (고침)');
+  await bar(page).fill('');
+  // 저장 카드를 두고 종이를 누르면 카드가 닫히고, 초점은 누른 곳에 남는다.
+  await page.keyboard.press('Enter');
+  await expect(ok).toBeFocused();
+  await page.locator('button.state').click();
+  await expect(page.locator('.savecard')).toBeVisible();
+  await expect(card(page)).toHaveCount(0);
+  await clickGlyph(page, '시');
+  await expect(page.locator('.savecard')).toHaveCount(0);
+  await expect(card(page)).toBeVisible();
+  await expect(ok).not.toBeFocused();
+  await expect(page.locator('button.state')).not.toBeFocused();
+  // 종이에서 카드로 간 뒤에 친 글은 종이에 들어가고, 제안은 거둔다.
+  await page.keyboard.press('Enter');
+  await expect(ok).toBeFocused();
+  await read(page);
+  await page.keyboard.press('Space');
+  await page.keyboard.type('XY');
+  await expect(notice(page)).toHaveText('문서가 바뀌어 제안을 버렸습니다');
+  await expect(card(page)).toHaveCount(0);
+  const first = async () => (await inspectFile(request, path)).paragraphs[0];
+  await expect.poll(first).toMatch(/^빛글 .* XY.*1-1$/);
+  expect(await first()).not.toContain('고침');
+});
+
+test('답을 기다리는 문서를 고치면 곧바로 부탁을 거두고 알린다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-edit-while-${theme}`);
+  await openForEdit(page, theme, path);
+  const slow = await slowAnswer(page, 4000);
+  await pickWord(page);
+  await bar(page).fill('더 공손하게');
+  await bar(page).press('Enter');
+  await slow.sent;
+  await clickGlyph(page, '시');
+  await page.keyboard.type('X');
+  await expect(notice(page)).toHaveText('문서가 바뀌어 AI에 한 부탁을 거두었습니다. 고칠 곳을 골라 다시 부탁해 주세요.', { timeout: 2500 });
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/ai-dropped-${theme}.png` });
+  await page.waitForTimeout(4500);
+  await expect(card(page)).toHaveCount(0);
 });
 
 test('띄어쓰기 없는 긴 주소도 카드 안에서 줄을 바꾼다', async ({ page, request, theme }) => {

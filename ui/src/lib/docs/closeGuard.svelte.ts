@@ -3,19 +3,13 @@
 // 글쇠를 받지 않는다.
 import { tick } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
-import { keyAction } from '../keys';
+import { keyAction, typesText } from '../keys';
 import type { DocId } from '../protocol';
 
 /** 닫기를 누르고 이 안에 닫히면 곧바로 닫힌 것이다: 다음 문서가 여느 때처럼 초점을 받는다. */
 const AT_ONCE_MS = 200;
 /** 알약과 카드. 여기를 누르거나 여기서 글쇠를 쓰는 것은 문서를 쓰는 것이 아니다. */
 const CHROME = 'header.top, [role="alertdialog"]';
-
-/** 글자를 치는 글쇠인가. 단추를 누르는 Space는 `space`를 줄 때만 친다. */
-function types(e: KeyboardEvent, space = false): boolean {
-  if (e.ctrlKey || e.metaKey || e.altKey || (e.key === ' ' && !space)) return false;
-  return [...e.key].length === 1 || e.keyCode === 229;
-}
 
 export class CloseGuard {
   private readonly inUse = new SvelteSet<DocId>();
@@ -52,7 +46,7 @@ export class CloseGuard {
     const k = e instanceof KeyboardEvent ? e : null;
     if (k && (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(k.key) || keyAction(k, this.isMac) !== null)) return;
     if (e.target.closest(CHROME)) {
-      if (!k || !types(k) || !toPaper || !e.target.closest('header.top')) return;
+      if (!k || !typesText(k) || !toPaper || !e.target.closest('header.top')) return;
       toPaper();
     }
     this.inUse.add(id);
@@ -73,6 +67,6 @@ export class CloseGuard {
 
   /** 닫힌 자리에서 친 글자인가. */
   stray(e: KeyboardEvent, rest: HTMLElement | undefined): boolean {
-    return !!rest && e.target === rest && types(e, true);
+    return !!rest && e.target === rest && typesText(e, true);
   }
 }

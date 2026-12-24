@@ -12,6 +12,7 @@
   import type { ExportDeps, Printer } from '../export/types';
   import AiCard from '../ai/AiCard.svelte';
   import type { AiSession } from '../ai/aiSession.svelte';
+  import { FocusTrail, stage } from '../ai/cardFocus';
   import CheckCard from '../check/CheckCard.svelte';
   import type { CheckSession } from '../check/checkSession.svelte';
   import LinkCard from '../link/LinkCard.svelte';
@@ -33,6 +34,7 @@
   // E3: 녹음 패널과 요약 카드는 탭과 무관하게 떠 있다(탭을 닫거나 옮겨도 녹음을 멈출 수 있어야 한다). 넣기는 App이 지금 탭에 한다.
   let {
     onfocusreturn,
+    onpaper,
     ai = null,
     activeDocId = null,
     ahead = false,
@@ -50,6 +52,8 @@
     onrecent,
   }: {
     onfocusreturn?: () => void;
+    /** 지금 종이에 곧바로 초점을 준다(글쇠를 듣는 도중이라 기다릴 수 없다). */
+    onpaper?: () => void;
     ai?: AiSession | null;
     activeDocId?: string | null;
     /** 이 층 밖의 것이 제안 카드보다 앞에 떠 있다: 닫기·끝내기 물음, 저장 카드, 기록 부채. */
@@ -135,7 +139,9 @@
   // 지난 녹음 목록(`/녹음목록`).
   let listOpen = $state(false);
 
-  // ---- 제안 카드: 앞에 열린 것이 있으면 기다렸다가 뜬다(가려지거나 하던 일에서 초점을 가져가지 않게). ----
+  // ---- 제안 카드: 앞에 열린 것이 있으면 기다렸다가 뜬다(가려지거나 하던 일에서 초점을 가져가지 않게). 규칙은 cardFocus.ts에 있다. ----
+  const trail = new FocusTrail();
+  $effect(() => trail.listen());
   const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   const linkHere = $derived(!!link?.shown && link.shown.docId === activeDocId);
   const memoHere = $derived(!!memo?.shown && memo.docId === activeDocId);
@@ -145,13 +151,24 @@
   let inOther = $state(false);
   const working = $derived(inOther && (linkHere || memoHere || checkHere || listHere || !!summary?.open));
   const held = $derived(opened || ahead || working);
-  const aiCard = $derived(aiHere && !held);
+  const turn = $derived(stage(aiHere, opened || ahead, working));
+  const aiCard = $derived(turn.up);
   let aiView = $state<ReturnType<typeof AiCard>>();
   // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
-  const front = $derived(opened || aiCard);
+  const front = $derived(opened || turn.aside);
+
+  /**
+   * 앞 그리기까지 제안이 물러난 카드의 자리를 쓰고 있었다. 물러난 카드에는 초점이 없었으니(있었으면 제안이 기다렸다) 돌아올 때도
+   * 가져가지 않는다: 사용자는 제안을 거두며 글을 이어 치고 있을 수 있다.
+   */
+  const seat = { gave: false };
+  $effect(() => void (seat.gave = turn.aside));
 
   function onfocusin(e: FocusEvent) {
-    inOther = e.target instanceof Element && !!e.target.closest('.yields');
+    const to = e.target instanceof Element && !!e.target.closest('.yields');
+    // 일하던 카드를 둔 채 다른 곳으로 갔다: 그 탓에 뜨는 제안 카드는 초점을 두고 뜬다.
+    if (working && !to) trail.moved();
+    inOther = to;
   }
 
   /** 제안이 와도 카드가 기다려야 한다. */
@@ -166,6 +183,11 @@
   /** 떠 있는 제안 카드로 초점을 옮긴다. */
   export function callAi(): void {
     aiView?.call();
+  }
+
+  /** 글을 치던 곳으로 초점을 돌린다. */
+  export function toText(): void {
+    trail.toText(() => onpaper?.());
   }
 
   /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 목록을 새로 읽고 초점을 옮긴다. */
@@ -281,19 +303,19 @@
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
 {/if}
 {#if ai?.shown && aiCard}
-  {#key ai.shown}<AiCard bind:this={aiView} session={ai} onaccept={() => void ai.accept().then(() => { if (!ai.shown) onfocusreturn?.(); })} onclose={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
+  {#key ai.shown}<AiCard bind:this={aiView} session={ai} {trail} onpaper={() => onpaper?.()} onaccept={() => void ai.accept().then(() => { if (!ai.shown) onfocusreturn?.(); })} onclose={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
 {/if}
 <div class="yields">
 {#if link?.shown && linkShown}
   {#key link.shown}
-    <LinkCard link={link.shown} onopen={() => { void link.open(); onfocusreturn?.(); }} onclose={() => { link.close(); onfocusreturn?.(); }} />
+    <LinkCard link={link.shown} back={seat.gave} onopen={() => { void link.open(); onfocusreturn?.(); }} onclose={() => { link.close(); onfocusreturn?.(); }} />
   {/key}
 {/if}
 {#if memo && memoShown}
-  <MemoCard session={memo} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+  <MemoCard session={memo} back={seat.gave} onclose={() => { memo.close(); onfocusreturn?.(); }} />
 {/if}
 {#if check && checkShown}
-  <CheckCard session={check} onclose={() => { check.close(); onfocusreturn?.(); }} />
+  <CheckCard session={check} back={seat.gave} onclose={() => { check.close(); onfocusreturn?.(); }} />
 {/if}
 </div>
 {#if rec && panelShown}
@@ -318,6 +340,7 @@
     session={rec}
     docId={activeDocId}
     withPanel={panelShown}
+    back={seat.gave}
     onopen={() => {
       listOpen = false;
       void tick().then(() => recPanel?.focusOpened());
@@ -333,6 +356,7 @@
   <SummaryCard
     session={summary}
     withPanel={!!rec?.open}
+    back={seat.gave}
     lineCount={rec?.info && rec.info.recId === summary.recId ? rec.lines.length : 0}
     oninsert={oninsertsummary}
     onjump={(i) => recPanel?.showLine(i)}

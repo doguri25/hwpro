@@ -5,7 +5,12 @@
   import type { MemoSession } from './memoSession.svelte';
   import { MEMO_TEXT } from './memoText';
 
-  let { session, onclose }: { session: MemoSession; onclose: () => void } = $props();
+  let { session, back = false, onclose }: {
+    session: MemoSession;
+    /** 제안 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    back?: boolean;
+    onclose: () => void;
+  } = $props();
 
   let list = $state<HTMLElement>();
   const memos = $derived(session.shown?.memos ?? []);
@@ -14,7 +19,9 @@
   export function focus(): void {
     list?.focus({ preventScroll: true });
   }
-  onMount(focus);
+  onMount(() => {
+    if (!back) focus();
+  });
 
   $effect(() => {
     list?.querySelector(`#memo-${session.at}`)?.scrollIntoView?.({ block: 'nearest' });

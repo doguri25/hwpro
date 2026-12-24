@@ -39,7 +39,9 @@
   } = $props();
 </script>
 
-<section class="card glass" class:tall={rows.some((r) => r.parts)} aria-label={label}>
+<!-- 카드의 글이나 빈 곳을 눌러도 초점이 카드에 남아 적힌 글쇠가 듣는다(Tab으로는 멈추지 않는다). -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<section class="card glass" class:tall={rows.some((r) => r.parts)} aria-label={label} tabindex="-1">
   <p class="label">{label}</p>
   <h2>{title}</h2>
   <dl class="diff" class:dim>
@@ -84,6 +86,7 @@
     background: var(--glass-card);
     z-index: 3;
   }
+  .card:focus { outline: none; }
   .label { margin: 0; font-size: 12px; color: var(--sub); }
   h2 { margin: 10px 0 13px; font-size: 21px; line-height: 1.25; font-weight: 700; letter-spacing: -0.3px; }
   .diff { margin: 0; padding: 12px 14px; border-radius: 13px; background: var(--inset); display: grid; gap: 8px; }

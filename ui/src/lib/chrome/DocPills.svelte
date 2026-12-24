@@ -114,12 +114,12 @@
     cardId = cardId === id ? null : id;
   }
 
-  function closeCard() {
+  function closeCard(pressed = false) {
     if (cardId === null) return;
     cardId = null;
     const back = goBack;
     goBack = null;
-    void tick().then(() => (back ? back() : statusBtn?.focus()));
+    if (!pressed) void tick().then(() => (back ? back() : statusBtn?.focus()));
   }
 </script>
 
@@ -143,6 +143,7 @@
       >
         <button
           class="main"
+          data-rest
           bind:this={mainBtns[d.id]}
           role="tab"
           aria-selected={current}
@@ -156,6 +157,7 @@
         {#if current && d.save && d.status}
           <button
             class="state"
+            data-rest
             class:attention={d.save.attention}
             bind:this={statusBtn}
             aria-expanded={cardId === d.id}
