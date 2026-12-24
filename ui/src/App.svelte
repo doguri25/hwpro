@@ -18,6 +18,7 @@
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession, type AiEditor } from './lib/ai/aiSession.svelte';
+  import { AI_TEXT } from './lib/ai/aiText';
   import { RecSession } from './lib/rec/recSession.svelte';
   import { dataChanged, wipedVersion } from './lib/settings/dataChanged.svelte';
   import { defaultsSession } from './lib/defaults/defaultsSession.svelte';
@@ -685,7 +686,7 @@
     outsideSeen.set(docId, ++outsideAsk);
     reloadable = { ...reloadable, [docId]: false };
     if (link.shown?.docId === docId) link.close();
-    if (ai.shown?.docId === docId) ai.dismiss();
+    ai.forget(docId);
     if (store.activeId === docId) tableList = null;
   }
 
@@ -818,10 +819,10 @@
   }
 
   function onescape() {
-    // AI가 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
-    if (ai.cancel()) return;
+    // AI가 이 문서의 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
+    if (ai.cancel(store.activeId)) return;
     // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
-    if (ai.shown && ai.shown.docId === store.activeId) return ai.dismiss();
+    if (featureLayer?.isAiShown()) return ai.dismiss();
     if (tab) tab.view.bar = '';
     find?.clear();
     focusViewSoon();
@@ -845,9 +846,9 @@
   }
 
   // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
-  const ai = new AiSession(backend, (text, ms) => say(text, ms), (rects) => {
-    // 답을 기다리는 동안 다른 문서로 갔으면 그 문서를 움직이지 않는다.
-    if (ai.shown?.docId === store.activeId) docView?.revealRects(rects);
+  const ai = new AiSession(backend, (text, ms, docId) => say(text && ofDoc(docId, text), ms), {
+    reveal: (rects) => docView?.revealRects(rects),
+    waits: (docId) => (docId !== store.activeId ? 'away' : featureLayer?.holdsAi() ? 'behind' : null),
   });
   // 두 번째 바퀴 K1 표기 검사: `/검사`가 규칙으로 살핀다. 카드는 FeatureLayer가, 덧그림은 DocView가 그린다.
   const check = new CheckSession(backend, {
@@ -948,10 +949,19 @@
     focusViewSoon();
     return true;
   }
-  // 다른 탭으로 가면 띄운 제안을 닫는다(제안은 그 탭의 그때 글에만 맞다).
+  // 부탁과 제안은 그 문서에 묶여 있다: 다른 문서로 가도 남고, 닫으면 거둔다.
   $effect(() => {
-    const id = tab?.docId ?? null;
-    if (untrack(() => ai.shown) && untrack(() => ai.shown?.docId) !== id) ai.dismiss();
+    const open = store.tabs.map((t) => t.docId);
+    untrack(() => {
+      for (const id of [ai.askingDoc, ai.shown?.docId]) if (id && !open.includes(id)) ai.forget(id);
+    });
+  });
+  // 답을 기다리는 채 탭을 옮기면 떠 있는 알림에 문서 이름을 붙인다(돌아오면 뗀다).
+  $effect(() => {
+    void store.activeId;
+    untrack(() => {
+      if (notice.endsWith(AI_TEXT.asking)) ai.remind();
+    });
   });
 
   /** AI 제안을 넣을 편집 세션. 답을 기다리는 동안 다른 문서를 보고 오면 세션이 새로 뜨므로 쓸 때마다 찾는다. */
@@ -968,7 +978,10 @@
     };
   }
 
-  /** 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다(기다리는 동안 새로 적은 글은 둔다). */
+  /**
+   * 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다(기다리는 동안 새로 적은 글은 둔다).
+   * 이 문서의 제안이 떠 있으면 보내지 않고 카드로 간다.
+   */
   async function aiEnter(text: string) {
     const t = tab;
     const st = t?.status;
@@ -983,7 +996,8 @@
     const arrived = () => {
       if (t.view.bar === sent) t.view.bar = '';
     };
-    await ai.send(text, { docId: t.docId, range, editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived });
+    const o = await ai.send(text, { docId: t.docId, range, editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived });
+    if (o === 'pending') featureLayer?.callAi();
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
@@ -1871,7 +1885,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
     {/if}
   {/if}
 
@@ -1895,7 +1909,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} leaving={exitAsk !== null || closeCard !== null} />
 
   <input
     bind:this={pictureInput}

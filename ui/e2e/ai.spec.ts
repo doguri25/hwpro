@@ -1,12 +1,24 @@
 // 말로 고치기(첫 바퀴 D3): 개발 서버의 가짜 AI 제공자(BITGEUL_AI_FAKE=1, 고른 문단마다 고른 글 뒤에 " (고침)")로
 // 고르고 → 막대에 적고 Enter → 종이 위 네모와 제안 카드 → Enter로 반영 → Ctrl+Z 한 번에 돌아온다. 여러 곳은 한 곳씩 보고 뺀다.
-// 기다리는 동안 막대와 종이에 친 글은 남는다. 두 테마로 본다.
+// 기다리는 동안 막대와 종이에 친 글은 남고, 제안은 그 문서에 남는다. 앞에 다른 카드가 있으면 제안 카드는 기다린다. 두 테마로 본다.
 // 확인은 저장된 파일의 문단 글(dev_inspect_file)로 한다. `BITGEUL_SHOT_DIR`가 있으면 카드가 뜬 화면을 남긴다.
 import type { APIRequestContext, Page } from '@playwright/test';
 import { clickGlyph, editBox, expect, inspectFile, openDocs, openForEdit, paperSvg, screenState, test, workCopy } from './fixtures';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
+/** 가운데 아래 알림. 카드에도 `p.note`가 있다. */
+const notice = (page: Page) => page.locator('p.note.glass');
 const card = (page: Page) => page.getByRole('region', { name: 'AI 제안' });
+
+/** 카드가 막 그린 곳에는 Enter가 듣지 않는다(READ_MS). 사람이 읽는 만큼 기다린다. */
+const read = (page: Page) => page.waitForTimeout(700);
+
+/** 종이의 "빛글"을 고른다. */
+async function pickWord(page: Page): Promise<void> {
+  await clickGlyph(page, '빛', { side: 'before' });
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+}
 
 async function expectPara(request: APIRequestContext, path: string, index: number, want: string): Promise<void> {
   await expect.poll(async () => (await inspectFile(request, path)).paragraphs[index], { message: `문단 ${index}` }).toBe(want);
@@ -15,11 +27,7 @@ async function expectPara(request: APIRequestContext, path: string, index: numbe
 test('ai_suggest_accept_undo', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', `ai-${theme}`);
   await openForEdit(page, theme, path);
-  // "빛글"을 고른다.
-  await clickGlyph(page, '빛', { side: 'before' });
-  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
-  await expect(page.locator('.overlay .sel').first()).toBeAttached();
-
+  await pickWord(page);
   await bar(page).fill('더 공손하게');
   await bar(page).press('Enter');
   await expect(card(page)).toBeVisible();
@@ -30,6 +38,7 @@ test('ai_suggest_accept_undo', async ({ page, request, theme }) => {
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/ai-card-${theme}.png` });
 
+  await read(page);
   await page.keyboard.press('Enter');
   await expect(card(page)).toBeHidden();
   await expect(page.getByTestId('ai-mark')).toHaveCount(0);
@@ -73,9 +82,11 @@ test('여러 곳을 한 곳씩 보고 하나를 빼면 나머지만 반영되고
   // 카드와 표시가 있는 동안 글자 도구는 겹쳐 뜨지 않는다.
   await expect(page.getByRole('toolbar', { name: '글자 도구' })).toHaveCount(0);
 
-  // 아직 보지 않은 곳이 있으면 Enter는 다음 곳으로 간다.
-  await page.keyboard.press('Enter');
+  // 아직 보지 않은 곳이 있으면 Enter는 다음 곳으로 간다. 빠르게 두 번 누른 것은 한 번이다.
+  await read(page);
+  await ok.dblclick();
   await expect(card(page)).toContainText('2 / 3');
+  await expect(ok).toBeFocused();
   await page.keyboard.press('Delete');
   await expect(card(page)).toContainText('AI 제안 2 / 3 2곳을 이렇게 고칠까요?');
   await expect(page.locator('[data-testid="ai-mark"].excluded')).toHaveCount(1);
@@ -90,6 +101,7 @@ test('여러 곳을 한 곳씩 보고 하나를 빼면 나머지만 반영되고
   await third.click();
   await expect(ok).toHaveText(/반영/);
   await expect(ok).toBeFocused();
+  await read(page);
   await page.keyboard.press('Enter');
   await expect(card(page)).toBeHidden();
   await expect(page.getByText('AI 제안 3곳 가운데 2곳을 반영했습니다. Ctrl+Z로 되돌릴 수 있습니다.')).toBeVisible();
@@ -106,12 +118,10 @@ test('여러 곳을 한 곳씩 보고 하나를 빼면 나머지만 반영되고
 test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글자는 남는다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', `ai-wait-${theme}`);
   await openForEdit(page, theme, path);
-  const select = async () => {
-    await clickGlyph(page, '빛', { side: 'before' });
-    for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
-  };
+  let asked = 0;
+  page.on('request', (r) => (asked += r.url().endsWith('/cmd/ai_suggest') ? 1 : 0));
   const slow = await slowAnswer(page, 1500);
-  await select();
+  await pickWord(page);
   await bar(page).fill('더 공손하게');
   await bar(page).press('Enter');
   await slow.sent;
@@ -119,7 +129,17 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   await expect(card(page)).toBeVisible();
   await expect(bar(page)).toHaveValue('다음에 부탁할 말');
   await expect(bar(page)).toBeFocused();
+  // 막대의 Enter는 새 부탁을 보내지 않고 카드로 간다. 제안과 적은 글은 남는다.
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(card(page).getByRole('button', { name: /반영/ })).toBeFocused();
+  await expect(notice(page)).toHaveText('받은 AI 제안이 있습니다. 먼저 반영하거나 닫아 주세요.');
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/ai-pending-${theme}.png` });
+  await expect(bar(page)).toHaveValue('다음에 부탁할 말');
+  expect(asked).toBe(1);
   // 막대의 Esc는 카드만 닫는다.
+  await bar(page).focus();
   await page.keyboard.press('Escape');
   await expect(card(page)).toBeHidden();
   await expect(bar(page)).toHaveValue('다음에 부탁할 말');
@@ -127,7 +147,7 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   // 종이로 돌아가 한글을 조합하는 동안 답이 온다: 제안은 버리고 조합은 이어진다.
   await page.unroute(/\/cmd\/ai_suggest$/);
   const again = await slowAnswer(page, 1500);
-  await select();
+  await pickWord(page);
   await bar(page).fill('더 공손하게');
   await bar(page).press('Enter');
   await again.sent;
@@ -143,36 +163,118 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   await expect(bar(page)).toHaveValue('더 공손하게');
 });
 
-test('기다리는 동안 다른 문서를 보고 와도 제안을 받을 수 있다', async ({ page, request, theme }) => {
-  const a = await workCopy(request, 'four-pages.hwp', `ai-away-a-${theme}`);
-  const b = await workCopy(request, 'edit-table.hwp', `ai-away-b-${theme}`);
-  await openDocs(page, theme, [b, a], { effects: 'plain' });
-  const tab = (path: string) => page.getByRole('tab', { name: path.slice(path.lastIndexOf('/') + 1) });
-  await expect(page.getByRole('tab')).toHaveCount(2);
-  await tab(a).click();
-  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
-  await expect(paperSvg(page).locator('text').first()).toBeAttached();
-  const slow = await slowAnswer(page, 1500);
-  await clickGlyph(page, '빛', { side: 'before' });
-  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
-  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+test('부탁과 제안은 그 문서에 남는다: 다른 문서들을 거쳐 돌아와도 받을 수 있다', async ({ page, request, theme }) => {
+  const files = [];
+  for (const [n, src] of [['c', 'edit-table.hwp'], ['b', 'four-pages.hwp'], ['a', 'four-pages.hwp']]) files.push(await workCopy(request, src!, `ai-away-${n}-${theme}`));
+  const [c, b, a] = files as [string, string, string];
+  const name = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+  await openDocs(page, theme, files, { effects: 'plain' });
+  const go = async (path: string) => {
+    await page.getByRole('tab', { name: name(path) }).click();
+    await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+    await expect(paperSvg(page).locator('text').first()).toBeAttached();
+  };
+  await expect(page.getByRole('tab')).toHaveCount(3);
+  await go(a);
+  let answer = () => {};
+  const held = new Promise<void>((r) => (answer = r));
+  let asked = 0;
+  await page.route(/\/cmd\/ai_suggest$/, async (route) => {
+    asked++;
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await pickWord(page);
   await bar(page).fill('더 공손하게');
-  const answered = page.waitForResponse(/\/cmd\/ai_suggest$/);
   await bar(page).press('Enter');
-  await slow.sent;
-  await tab(b).click();
-  await answered;
-  // 다른 문서 위에는 카드도 표시도 없다. 그 문서의 막대에서 Esc를 눌러도 저쪽 제안은 남는다.
-  await page.waitForTimeout(300);
-  await expect(card(page)).toBeHidden();
-  await expect(page.getByTestId('ai-mark')).toHaveCount(0);
+  await expect.poll(() => asked).toBe(1);
+
+  // 다른 문서에서는 어느 문서의 일인지 보이고, 그 막대는 바쁘지 않다. Esc는 저쪽 요청을 끊지 않는다.
+  await go(b);
+  await expect(notice(page)).toHaveText(`${name(a)}: AI가 고칠 곳을 찾고 있습니다…`);
+  await expect(page.locator('.bar')).toHaveAttribute('aria-busy', 'false');
   await bar(page).fill('적다 만 말');
   await bar(page).press('Escape');
   await expect(bar(page)).toHaveValue('');
-  await tab(a).click();
+  // 여기서 또 부탁하면 까닭을 알리고 적은 글을 둔다. 답이 온 뒤에도 같다.
+  await pickWord(page);
+  await bar(page).fill('짧게');
+  await bar(page).press('Enter');
+  await expect(notice(page)).toHaveText(`${name(a)}: AI의 답을 기다리고 있습니다. 답이 온 뒤에 다시 보내 주세요.`);
+  answer();
+  await expect(notice(page)).toHaveText(`${name(a)}: AI 제안이 왔습니다. 이 문서로 돌아오면 볼 수 있습니다.`);
+  await expect(card(page)).toBeHidden();
+  await expect(page.getByTestId('ai-mark')).toHaveCount(0);
+  await bar(page).press('Enter');
+  await expect(notice(page)).toHaveText(`${name(a)}: 받은 AI 제안이 있습니다. 먼저 반영하거나 닫아 주세요.`);
+  await expect(bar(page)).toHaveValue('짧게');
+  expect(asked).toBe(1);
+
+  await go(c);
+  await go(a);
   await expect(card(page)).toContainText('빛글 (고침)');
   await expect(card(page).locator('button.ok')).toBeFocused();
+  await read(page);
   await page.keyboard.press('Enter');
   await expect(card(page)).toBeHidden();
   await expectPara(request, a, 0, '빛글 (고침) 시험 1-1');
+  // 제안을 둔 채 그 문서를 닫으면 함께 거둔다: 다른 문서에서 다시 부탁할 수 있다.
+  await go(b);
+  await expect(bar(page)).toHaveValue('짧게');
+  await pickWord(page);
+  await bar(page).press('Enter');
+  await expect(card(page)).toBeVisible();
+  await page.keyboard.press('Control+w');
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await go(a);
+  await pickWord(page);
+  await bar(page).fill('짧게');
+  await bar(page).press('Enter');
+  await expect(card(page)).toBeVisible();
+  expect(asked).toBe(3);
+});
+
+test('설정이 떠 있는 동안 온 제안은 설정을 닫은 뒤에 뜬다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-behind-${theme}`);
+  await openForEdit(page, theme, path);
+  const slow = await slowAnswer(page, 1500);
+  await pickWord(page);
+  await bar(page).fill('더 공손하게');
+  await bar(page).press('Enter');
+  await slow.sent;
+  await bar(page).fill('/설정');
+  await page.keyboard.press('Enter');
+  const island = page.getByTestId('settings-island');
+  await expect(island).toBeVisible();
+  await expect(notice(page)).toHaveText('AI 제안이 왔습니다. 앞에 열린 카드를 닫으면 볼 수 있습니다.');
+  await expect(card(page)).toHaveCount(0);
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(island).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(island).toBeHidden();
+  await expect(card(page).getByRole('button', { name: /반영/ })).toBeFocused();
+  await expect(page.getByTestId('ai-mark').first()).toBeVisible();
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');
+});
+
+test('띄어쓰기 없는 긴 주소도 카드 안에서 줄을 바꾼다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-long-${theme}`);
+  await openForEdit(page, theme, path);
+  const address = 'gildong.hong.the.second@education.example.go.kr';
+  await page.route(/\/cmd\/ai_suggest$/, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replaceAll(' (고침)', address) });
+  });
+  await pickWord(page);
+  await bar(page).fill('메일 주소를 붙여 줘');
+  await bar(page).press('Enter');
+  const after = card(page).locator('dd.after');
+  await expect(after).toContainText(address);
+  const right = async (l: typeof after) => (await l.boundingBox().then((b) => b!.x + b!.width))!;
+  expect(await right(after.locator('ins'))).toBeLessThanOrEqual((await right(card(page))) - 20);
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/ai-long-${theme}.png` });
 });

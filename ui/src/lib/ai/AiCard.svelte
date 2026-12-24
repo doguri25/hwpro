@@ -34,8 +34,14 @@
   const label = $derived(AI_TEXT.cardLabel(session.at, session.total));
   const title = $derived(AI_TEXT.cardTitle(session.left, session.total));
 
+  /** 막대에서 카드로 부른다. 방금 친 Enter의 끝이 카드의 단추를 누르지 않게 그린 때를 새로 잰다. */
+  export function call(): void {
+    session.drawn();
+    focus();
+  }
+
   /** 카드의 Enter 단추에 초점을 준다. */
-  export function focus(): void {
+  function focus(): void {
     box?.querySelector<HTMLButtonElement>('button.ok')?.focus({ preventScroll: true });
   }
 
@@ -54,6 +60,16 @@
     const mine = first || (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
     first = false;
     if (mine) void tick().then(() => !typing() && focus());
+  });
+
+  // 지금 곳을 화면에 그린 때를 세션에 알린다: 그때부터 본 것이다.
+  $effect(() => {
+    void session.at;
+    const frame = requestAnimationFrame(() => session.drawn());
+    return () => {
+      cancelAnimationFrame(frame);
+      session.undrawn();
+    };
   });
 
   function onkeydown(e: KeyboardEvent) {

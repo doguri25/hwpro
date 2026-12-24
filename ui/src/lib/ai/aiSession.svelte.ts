@@ -1,6 +1,8 @@
 // 말로 고치기(첫 바퀴 D3): 고른 글과 요청 말을 핵심부에 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
 // 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
 // 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
+// 본 것은 카드가 실제로 그린 것이다(drawn). 그린 지 `READ_MS`가 안 된 Enter는 앞의 것을 보고 누른 것이라 듣지 않는다.
+// 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
 import { BackendError, type AiSuggestion } from '../backend';
 import { FIND_RECTS_MAX, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
@@ -47,13 +49,28 @@ export interface Shown {
   settle?: () => Promise<void>;
 }
 
-export type SendOutcome = 'noSelection' | 'busy' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
-/** `next`: 아직 보지 않은 곳으로 갔다. `none`: 반영할 것이 없거나 이미 반영하는 중이다. */
+/** 부르는 쪽(App)이 주는 것. */
+export interface AiHost {
+  /** 지금 곳이 보이게 종이를 스크롤한다. */
+  reveal?: (rects: SelRect[]) => void;
+  /** 그 문서의 제안을 받아도 카드가 곧바로 뜨지 않는 까닭: 다른 문서를 보고 있다(away), 앞에 다른 카드가 있다(behind). */
+  waits?: (docId: DocId) => 'away' | 'behind' | null;
+  /** 시계(ms). 시험만 바꾼다. */
+  now?: () => number;
+}
+
+/** 제안을 그린 뒤 이만큼은 Enter와 누름을 듣지 않는다(ms). */
+export const READ_MS = 400;
+
+/** `busy`: 앞의 부탁이 답을 기다린다. `pending`: 받은 제안을 아직 반영하거나 닫지 않았다. 둘 다 보내지 않고 알린다. */
+export type SendOutcome = 'noSelection' | 'busy' | 'pending' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
+/** `next`: 아직 보지 않은 곳으로 갔다. `none`: 반영할 것이 없거나, 막 그렸거나, 이미 반영하는 중이다. */
 export type AcceptOutcome = 'applied' | 'next' | 'stale' | 'rejected' | 'none';
 
 export class AiSession {
-  /** 답을 기다리는 중(입력 막대가 처리 중 빛을 띤다). */
-  asking = $state(false);
+  /** 답을 기다리는 문서(그 문서의 입력 막대가 처리 중 빛을 띤다). 없으면 null. */
+  askingDoc = $state<DocId | null>(null);
+  readonly asking = $derived(this.askingDoc !== null);
   /** 띄운 제안(카드·네모). */
   shown = $state.raw<Shown | null>(null);
   /** 카드에 보이는 제안의 차례(0부터). */
@@ -62,6 +79,8 @@ export class AiSession {
   out = $state.raw<ReadonlySet<number>>(new Set());
   /** 카드에 한 번이라도 보인 제안의 차례. */
   private seen = $state.raw<ReadonlySet<number>>(new Set());
+  /** 지금 곳을 그린 때. 아직 그리지 않았으면 Infinity. */
+  private drawnAt = Infinity;
   private busy = false;
   private seq = 0;
   private cancelledSeq = 0;
@@ -80,72 +99,106 @@ export class AiSession {
 
   constructor(
     private backend: AiBackend,
-    private say: (text: string, ms?: number) => void,
-    /** 지금 곳이 보이게 종이를 스크롤한다. */
-    private reveal: (rects: SelRect[]) => void = () => {},
+    /** 그 문서의 일로 알린다. */
+    private say: (text: string, ms: number, docId: DocId) => void,
+    private host: AiHost = {},
   ) {}
 
   /** 입력 막대의 고치기 Enter. 선택이 없으면 보내지 않고 알린다. */
   async send(prompt: string, t: AiTarget): Promise<SendOutcome> {
-    if (this.asking) return 'busy';
+    if (this.askingDoc !== null) {
+      this.say(AI_TEXT.busy, 60_000, this.askingDoc);
+      return 'busy';
+    }
+    if (this.shown) {
+      this.say(AI_TEXT.pending, 6000, this.shown.docId);
+      return 'pending';
+    }
     const my = ++this.seq;
-    this.asking = true;
+    const { docId } = t;
+    this.askingDoc = docId;
     try {
       await t.settle?.();
       // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
       if (my <= this.cancelledSeq) return 'cancelled';
       const range = t.range();
       if (!range) {
-        this.say(AI_TEXT.noSelection, 5000);
+        this.say(AI_TEXT.noSelection, 5000, docId);
         return 'noSelection';
       }
-      this.shown = null;
-      this.say(AI_TEXT.asking, 60_000);
+      this.say(AI_TEXT.asking, 60_000, docId);
       const revision = t.editor.revision;
-      const resp = await this.backend.aiSuggest(t.docId, range.from, range.to, prompt);
+      const resp = await this.backend.aiSuggest(docId, range.from, range.to, prompt);
       if (my <= this.cancelledSeq) return 'cancelled';
       if (t.editor.revision !== revision) {
-        this.say(AI_TEXT.stale, 5000);
+        this.say(AI_TEXT.stale, 5000, docId);
         return 'stale';
       }
       if (resp.changes.length === 0) {
-        this.say(resp.note || AI_TEXT.nothing, 6000);
+        this.say(resp.note || AI_TEXT.nothing, 6000, docId);
         return 'nothing';
       }
-      const marks = await this.withRects(t.docId, revision, marksOf(resp.changes));
+      const marks = await this.withRects(docId, revision, marksOf(resp.changes));
       if (my <= this.cancelledSeq) return 'cancelled';
       if (t.editor.revision !== revision) {
-        this.say(AI_TEXT.stale, 5000);
+        this.say(AI_TEXT.stale, 5000, docId);
         return 'stale';
       }
-      this.say('', 1);
+      const waits = this.host.waits?.(docId);
+      this.say(waits ? AI_TEXT[waits] : '', waits ? 8000 : 1, docId);
       t.arrived?.();
+      this.at = 0;
       this.out = new Set();
       this.seen = new Set();
-      this.shown = { docId: t.docId, revision, resp, marks, editor: t.editor, settle: t.settle };
-      this.show(0);
+      this.drawnAt = Infinity;
+      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle };
       return 'shown';
     } catch (e) {
       if (my <= this.cancelledSeq) return 'cancelled';
       if (e instanceof BackendError) {
-        this.say(aiErrorText(e.code, e.message), 6000);
+        this.say(aiErrorText(e.code, e.message), 6000, docId);
         return e.code === 'AI_STALE' ? 'stale' : e.code === 'AI_CANCELLED' ? 'cancelled' : 'failed';
       }
-      this.say(e instanceof Error ? e.message : AI_TEXT.nothing, 6000);
+      this.say(e instanceof Error ? e.message : AI_TEXT.nothing, 6000, docId);
       return 'failed';
     } finally {
-      if (my === this.seq) this.asking = false;
+      if (my === this.seq) this.askingDoc = null;
     }
   }
 
-  /** 요청 중 Esc: 핵심부에 그만두라고 하고 답이 와도 버린다. 기다리는 요청이 없으면 아무것도 하지 않고 false. */
-  cancel(): boolean {
-    if (!this.asking) return false;
+  /** 요청 중 Esc: 핵심부에 그만두라고 하고 답이 와도 버린다. 그 문서가 기다리는 요청이 없으면 아무것도 하지 않고 false. */
+  cancel(docId: DocId | null): boolean {
+    if (this.askingDoc === null || this.askingDoc !== docId) return false;
     this.cancelledSeq = this.seq;
-    this.asking = false;
-    this.say(AI_TEXT.cancelled, 4000);
+    this.askingDoc = null;
+    this.say(AI_TEXT.cancelled, 4000, docId);
     void this.backend.aiCancel().catch(() => {});
     return true;
+  }
+
+  /** 그 문서를 닫았거나 다시 열었다: 부탁은 그만두고 제안은 거둔다. */
+  forget(docId: DocId): void {
+    this.cancel(docId);
+    if (this.shown?.docId === docId) this.shown = null;
+  }
+
+  /** 기다리는 채 다른 문서로 갔다: 어느 문서의 일인지 다시 알린다. */
+  remind(): void {
+    if (this.askingDoc !== null) this.say(AI_TEXT.asking, 60_000, this.askingDoc);
+  }
+
+  /** 카드가 지금 곳을 화면에 그렸다: 이제 본 것이다. 초점이 카드로 막 옮겨 왔을 때도 부른다. */
+  drawn(): void {
+    if (!this.shown) return;
+    this.drawnAt = this.now();
+    this.seen = new Set(this.seen).add(this.at);
+    const rects = this.shown.marks.find((m) => m.i === this.at && m.rects.length > 0)?.rects;
+    if (rects) this.host.reveal?.(rects);
+  }
+
+  /** 지금 곳이 화면에서 사라졌다(다른 곳을 그리거나 카드가 물러난다). */
+  undrawn(): void {
+    this.drawnAt = Infinity;
   }
 
   /** 다음(1)·앞(-1) 곳으로. 끝이면 처음으로 돈다. */
@@ -159,7 +212,7 @@ export class AiSession {
     const out = new Set(this.out);
     if (!out.delete(i)) out.add(i);
     this.out = out;
-    if (i !== this.at) this.show(i);
+    this.show(i);
   }
 
   /**
@@ -168,9 +221,9 @@ export class AiSession {
    */
   async accept(): Promise<AcceptOutcome> {
     const s = this.shown;
-    if (!s || this.busy) return 'none';
+    if (!s || this.busy || this.now() - this.drawnAt < READ_MS) return 'none';
     if (this.left === 0) {
-      this.say(AI_TEXT.empty, 5000);
+      this.say(AI_TEXT.empty, 5000, s.docId);
       return 'none';
     }
     if (this.unseen !== -1) {
@@ -191,11 +244,11 @@ export class AiSession {
       const result = s.editor.revision === s.revision ? (await s.editor.tryBatch(cmds)).result : null;
       // 거절됐거나 편집 세션이 아직 없다. 문서가 그대로면 제안도 맞으니 남겨 둔다.
       if (!result && s.editor.revision === s.revision) {
-        this.say(AI_TEXT.rejected, 6000);
+        this.say(AI_TEXT.rejected, 6000, s.docId);
         return 'rejected';
       }
       if (this.shown === s) this.shown = null;
-      this.say(result ? AI_TEXT.applied(left, total) : AI_TEXT.stale, 5000);
+      this.say(result ? AI_TEXT.applied(left, total) : AI_TEXT.stale, 5000, s.docId);
       return result ? 'applied' : 'stale';
     } finally {
       this.busy = false;
@@ -211,16 +264,19 @@ export class AiSession {
   docChanged(docId: DocId, revision: number): void {
     if (this.busy || this.shown?.docId !== docId || revision === this.shown.revision) return;
     this.shown = null;
-    this.say(AI_TEXT.stale, 5000);
+    this.say(AI_TEXT.stale, 5000, docId);
   }
 
   // ---- 안쪽 ----
 
+  private now(): number {
+    return this.host.now?.() ?? performance.now();
+  }
+
   private show(i: number): void {
+    if (i === this.at) return;
     this.at = i;
-    this.seen = new Set(this.seen).add(i);
-    const rects = this.shown?.marks.find((m) => m.i === i && m.rects.length > 0)?.rects;
-    if (rects) this.reveal(rects);
+    this.undrawn();
   }
 
   /** 표시마다 네모를 채운다. 한 번에 `FIND_RECTS_MAX`곳까지 묻고, 못 받은 것은 비워 둔다(카드만으로도 고칠 수 있다). */

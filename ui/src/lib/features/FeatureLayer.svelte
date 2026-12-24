@@ -35,6 +35,7 @@
     onfocusreturn,
     ai = null,
     activeDocId = null,
+    leaving = false,
     rec = null,
     summary = null,
     oninsertsummary,
@@ -51,6 +52,8 @@
     onfocusreturn?: () => void;
     ai?: AiSession | null;
     activeDocId?: string | null;
+    /** 닫기나 끝내기를 묻는 카드가 떠 있다. */
+    leaving?: boolean;
     rec?: RecSession | null;
     summary?: SummarySession | null;
     oninsertsummary?: (text: string, lines: ParaLine[]) => Promise<boolean>;
@@ -125,12 +128,30 @@
 
   // ---- E3: 녹음 요약 카드 ----
   let recPanel = $state<ReturnType<typeof RecordPanel>>();
-  const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
-  // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
   // 최근 문서 카드(`/최근`)도 오른쪽 위를 쓴다.
   let recentOpen = $state(false);
   let recentView = $state<ReturnType<typeof RecentCard>>();
-  const front = $derived(settingsOpen || pdf !== null || print !== null || aiCard || recentOpen);
+  const opened = $derived(settingsOpen || pdf !== null || print !== null || recentOpen);
+  // 사용자가 연 카드나 닫기·끝내기 물음이 있으면 제안 카드는 기다렸다가 뜬다(가려진 채 초점을 가져가지 않게).
+  const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
+  const aiCard = $derived(aiHere && !opened && !leaving);
+  let aiView = $state<ReturnType<typeof AiCard>>();
+  // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
+  const front = $derived(opened || aiHere);
+
+  /** 제안이 와도 카드가 기다려야 한다. */
+  export function holdsAi(): boolean {
+    return opened || leaving;
+  }
+
+  export function isAiShown(): boolean {
+    return aiCard;
+  }
+
+  /** 떠 있는 제안 카드로 초점을 옮긴다. */
+  export function callAi(): void {
+    aiView?.call();
+  }
 
   /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 목록을 새로 읽고 초점을 옮긴다. */
   export function openRecent(): void {
@@ -159,7 +180,7 @@
 
   /** `/녹음목록`: 지난 녹음 목록을 연다. 이미 떠 있으면 초점만 옮긴다. 제안 카드가 떠 있어 자리가 없으면 false. */
   export function openRecordings(): boolean {
-    if (aiCard) return false;
+    if (aiHere) return false;
     if (!isWiping()) settingsOpen = false;
     recentOpen = false;
     pdf = null;
@@ -244,7 +265,7 @@
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
 {/if}
 {#if ai?.shown && aiCard}
-  {#key ai.shown}<AiCard session={ai} onaccept={() => void ai.accept().then(() => { if (!ai.shown) onfocusreturn?.(); })} onclose={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
+  {#key ai.shown}<AiCard bind:this={aiView} session={ai} onaccept={() => void ai.accept().then(() => { if (!ai.shown) onfocusreturn?.(); })} onclose={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
 {/if}
 {#if link?.shown && linkShown}
   {#key link.shown}

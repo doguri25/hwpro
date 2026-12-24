@@ -5,7 +5,7 @@ import type { PagePlace } from '../edit/geometry';
 import type { EditCmd, TextPos } from '../protocol';
 import AiCard from './AiCard.svelte';
 import AiEdits from './AiEdits.svelte';
-import { AiSession, type AiEditor } from './aiSession.svelte';
+import { AiSession, READ_MS, type AiEditor } from './aiSession.svelte';
 import { AI_TEXT } from './aiText';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -17,12 +17,17 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-async function settle(): Promise<void> {
+/** 시험의 시계. `settle`이 카드를 그리게 하고 읽을 만큼 보낸다. */
+let clock = 0;
+
+async function settle(read = READ_MS): Promise<void> {
   for (let i = 0; i < 8; i++) {
     await tick();
     await Promise.resolve();
   }
   flushSync();
+  await new Promise((r) => requestAnimationFrame(r));
+  clock += read;
 }
 
 /** 문단마다 한 곳씩인 제안을 띄운 카드와 종이 위 표시. `before`는 카드가 뜨기 전에 할 일(막대에 치는 중 따위). */
@@ -41,7 +46,7 @@ async function card(paras = ['가 하나', '나 하나', '다 하나'], before?:
   } satisfies AiEditor;
   const suggest = backend.aiSuggest.bind(backend);
   backend.aiSuggest = async (...a) => ({ ...(await suggest(...a)), dropped });
-  const ai = new AiSession(backend, (t) => void said.push(t));
+  const ai = new AiSession(backend, (t) => void said.push(t), { now: () => clock });
   const bar = document.createElement('input');
   const target = document.createElement('div');
   document.body.append(bar, target);
@@ -50,23 +55,23 @@ async function card(paras = ['가 하나', '나 하나', '다 하나'], before?:
   await ai.send('고쳐', { docId, range: () => ({ from: at(0, 0), to: at(last, [...paras[last]].length) }), editor });
   const onaccept = vi.fn(() => void ai.accept());
   const onclose = vi.fn(() => ai.dismiss());
-  const comp = mount(AiCard, { target, props: { session: ai, onaccept, onclose } });
+  const comp: { call(): void } = mount(AiCard, { target, props: { session: ai, onaccept, onclose } });
   const marks = mount(AiEdits, { target, props: { places, session: ai } });
   cleanup.push(() => void unmount(comp), () => void unmount(marks));
   await settle();
-  const key = async (k: string, init: KeyboardEventInit = {}) => {
+  const key = async (k: string, init: KeyboardEventInit = {}, read = READ_MS) => {
     const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
     const el = document.activeElement ?? target;
     el.dispatchEvent(e);
     // 단추 위의 Enter는 브라우저가 누름으로 바꾼다(jsdom은 하지 않는다).
     if (k === 'Enter' && !e.defaultPrevented && el instanceof HTMLButtonElement) el.click();
-    await settle();
+    await settle(read);
     return e;
   };
   const buttons = () => [...target.querySelectorAll('button')].map((b) => [...b.querySelectorAll('span')].map((x) => x.textContent).join(' '));
   const title = () => [target.querySelector('.label')?.textContent, target.querySelector('h2')?.textContent].join(': ');
   const text = async () => backend.textOf(docId).join('\n');
-  return { ai, bar, target, onaccept, onclose, key, buttons, title, text, said, mark: () => [...target.querySelectorAll<HTMLElement>('[data-testid="ai-mark"]')] };
+  return { ai, bar, target, call: () => comp.call(), onaccept, onclose, key, buttons, title, text, said, mark: () => [...target.querySelectorAll<HTMLElement>('[data-testid="ai-mark"]')] };
 }
 
 describe('AiCard', () => {
@@ -88,7 +93,7 @@ describe('AiCard', () => {
     expect(c.title()).toBe('AI 제안 1 / 3: 3곳을 이렇게 고칠까요?');
     expect(c.buttons()).toEqual(['다음 Enter', '취소 Esc']);
     expect(c.target.textContent).toContain(AI_TEXT.keys(false));
-    expect(c.target.textContent).toContain('문서와 맞지 않는 제안 2곳은 버렸습니다.');
+    expect(c.target.textContent).toContain('문서에 넣을 수 없는 제안 2곳은 버렸습니다.');
     expect(c.target.querySelectorAll('dd')).toHaveLength(2);
     expect(c.target.querySelector('dd')?.textContent).toBe('가 하나');
     await c.key('Enter');
@@ -98,6 +103,34 @@ describe('AiCard', () => {
     expect(document.activeElement?.className).toContain('ok');
     await c.key('Enter');
     expect(await c.text()).toBe('가 하나 (고침)\n나 하나 (고침)\n다 하나 (고침)');
+  });
+
+  test('빠르게 이어 친 Enter는 읽지 못한 곳을 반영하지 않는다', async () => {
+    const c = await card(['가 하나', '나 하나']);
+    await c.key('Enter', {}, READ_MS - 1);
+    expect(c.title()).toContain('2 / 2');
+    expect(c.buttons()[0]).toBe('반영 Enter');
+    await c.key('Enter');
+    expect(c.ai.shown).not.toBeNull();
+    expect(await c.text()).toBe('가 하나\n나 하나');
+    await c.key('Enter');
+    expect(await c.text()).toBe('가 하나 (고침)\n나 하나 (고침)');
+  });
+
+  test('막대에서 부르면 카드로 초점이 오고, 그때부터 읽는 시간을 잰다', async () => {
+    const c = await card(['가 하나'], (bar) => {
+      bar.value = '다음에 부탁할 말';
+      bar.focus();
+    });
+    expect(document.activeElement).toBe(c.bar);
+    c.call();
+    expect(document.activeElement?.className).toContain('ok');
+    (document.activeElement as HTMLButtonElement).click();
+    await settle();
+    expect(await c.text()).toBe('가 하나');
+    await c.key('Enter');
+    expect(await c.text()).toBe('가 하나 (고침)');
+    expect(c.bar.value).toBe('다음에 부탁할 말');
   });
 
   test('Delete는 이 곳을 빼고 다시 넣는다(맥의 delete 글쇠도)', async () => {

@@ -86,12 +86,13 @@
   .diff { margin: 0; padding: 12px 14px; border-radius: 13px; background: var(--inset); display: grid; gap: 8px; }
   .row { display: flex; align-items: baseline; gap: 14px; margin: 0; line-height: 20px; }
   dt { flex: none; width: 52px; font-size: 12px; color: var(--sub); margin: 0; }
-  dd { margin: 0; font-size: 16px; color: var(--sub); text-decoration: line-through; letter-spacing: -0.2px; }
+  /* 끊을 자리 없는 긴 글(주소)도 칸 안에서 줄을 바꾼다. */
+  dd { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 16px; color: var(--sub); text-decoration: line-through; letter-spacing: -0.2px; }
   dd.after { color: var(--accent); font-weight: 700; text-decoration: none; }
   dd.long { max-height: clamp(60px, calc(100vh - 570px), 200px); overflow-y: auto; }
   dd.long:focus-visible, .note:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   dd.parts, dd.parts.after { color: var(--text); font-weight: 400; text-decoration: none; }
-  del, ins { padding: 1px 0; border-radius: 3px; background: var(--keycap); white-space: pre-wrap; }
+  del, ins { unicode-bidi: isolate; padding: 1px 0; border-radius: 3px; background: var(--keycap); white-space: pre-wrap; }
   del { color: var(--sub); text-decoration: line-through; }
   ins { color: var(--accent); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
   .dim { opacity: 0.5; }
