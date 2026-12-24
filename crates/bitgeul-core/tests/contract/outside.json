@@ -1,5 +1,14 @@
 [
-  "same",
-  "changed",
-  "edited"
+  {
+    "change": "same",
+    "mark": 0
+  },
+  {
+    "change": "changed",
+    "mark": 7
+  },
+  {
+    "change": "edited",
+    "mark": 7
+  }
 ]

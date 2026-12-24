@@ -75,6 +75,8 @@ pub fn on_exit(core: &Core, restarting: bool) {
     if restarting && update::remember_open_docs(cfg, &core.docs).is_err() {
         eprintln!("빛글: 다시 켠 뒤 열 문서 목록을 남기지 못함");
     }
+    // 정상으로 끝난다: 여는 중에 끈 것을 '앱이 죽은 것'으로 세지 않는다.
+    core.docs.session_clean_exit();
 }
 
 #[cfg(test)]

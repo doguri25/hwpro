@@ -186,6 +186,12 @@ export class HistoryFan {
     return r;
   };
 
+  /** 문서를 파일에서 다시 열었다: 되돌리기 거리를 지우고 펼친 목록은 접는다. */
+  reloaded = (): void => {
+    this.lastRestore = null;
+    void this.close();
+  };
+
   /** 편집이 생겼다: 되돌리기 거리를 지운다. */
   edited = (): void => {
     this.lastRestore = null;

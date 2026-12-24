@@ -1002,7 +1002,7 @@ fn outside_changes_are_seen_and_reloaded_only_without_unsaved_edits() {
     let t = env();
     let path = t.copy("문서.hwp");
     let id = t.open(&path);
-    let outside = |t: &Env| t.m.outside_change(&id).unwrap();
+    let outside = |t: &Env| t.m.outside_change(&id).unwrap().change;
     assert_eq!(outside(&t), OutsideChange::Same);
     t.insert(&id, 0, 0, "내 ");
     assert_eq!(t.quiet_save(&id), SaveState::Saved);
@@ -1031,4 +1031,40 @@ fn outside_changes_are_seen_and_reloaded_only_without_unsaved_edits() {
     assert_eq!(t.quiet_save(&id), SaveState::NeedsLocation { reason: SaveReason::ChangedOnDisk });
     assert_eq!(std::fs::read(&path).unwrap(), original(), "덮어쓰지 않는다");
     assert_eq!(outside(&t), OutsideChange::Edited);
+}
+
+/// 새 파일이 열리지 않으면 지금 문서를 그대로 둔다. 파일이 온전해지면 다시 불러온다.
+#[test]
+fn reload_keeps_the_document_when_the_new_file_cannot_be_opened() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let half = original()[..original().len() / 3].to_vec();
+    for (what, bytes) in [("반만 쓰인 파일", half), ("0바이트", Vec::new()), ("다른 것", b"not a document".to_vec())] {
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(t.m.reload(&id).is_err(), "{what}");
+        ready(&t.m, &id);
+        let copy = t.dir.path().join("사본.hwp");
+        t.m.save_copy(&id, &copy).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), original(), "{what}: 문서는 그대로");
+    }
+    std::fs::write(&path, original()).unwrap();
+    t.m.reload(&id).unwrap();
+    ready(&t.m, &id);
+    t.insert(&id, 0, 0, "또 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+}
+
+/// 내용은 같고 시각만 바뀐 파일은 저장한다.
+#[test]
+fn a_touched_file_with_the_same_content_is_saved_over() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000)).unwrap();
+    drop(file);
+    t.insert(&id, 0, 0, "고침 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(file_text(&path)[0], format!("고침 {FIRST}"));
 }

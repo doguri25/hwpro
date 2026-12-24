@@ -158,6 +158,13 @@ pub struct DiskStamp {
     pub sha256: [u8; 32],
 }
 
+impl DiskStamp {
+    /// 내용(크기와 해시)이 같은가. 수정 시각만 바뀐 파일은 덮어도 잃는 것이 없다.
+    pub fn same_content(&self, other: &DiskStamp) -> bool {
+        self.size == other.size && self.sha256 == other.sha256
+    }
+}
+
 fn mtime_ns_of(meta: &Metadata) -> i128 {
     #[cfg(unix)]
     {
@@ -446,7 +453,7 @@ impl Staged {
     pub fn commit(self, expect: Option<&DiskStamp>) -> Result<DiskStamp, CommitError> {
         if let Some(expect) = expect {
             match stamp(&self.target) {
-                Ok(now) if &now == expect => {}
+                Ok(now) if now.same_content(expect) => {}
                 Ok(_) => return Err(CommitError::ChangedOnDisk),
                 Err(ErrorCode::NotFound) => return Err(CommitError::Missing),
                 Err(code) => return Err(CommitError::Io(code)),

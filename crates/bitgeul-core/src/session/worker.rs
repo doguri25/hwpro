@@ -306,6 +306,8 @@ impl DocShared {
 
 pub(crate) enum Source {
     Path(PathBuf),
+    /// 이미 읽어 열리는 것을 확인한 파일(다시 불러오기).
+    Read(fsio::FileRead),
     Bytes(Vec<u8>),
     /// 새 문서(M3f): rhwp 빈 문서를 이 형식으로 내보낸 바이트를 `Bytes`와 같은 길로 연다.
     Blank(DocFormat),
@@ -391,6 +393,48 @@ enum OpenFail {
     Cancelled,
 }
 
+/// 읽은 파일의 자리와 지문을 적고 바이트와 해시를 준다.
+fn take_read(read: fsio::FileRead, side: &SaveSide) -> (Vec<u8>, [u8; 32]) {
+    // 읽은 바이트의 지문(바꿔 넣기 직전 디스크의 내용이 이것과 같아야 한다).
+    let stamp = fsio::stamp_bytes(&read.canonical, &read.bytes).ok();
+    let sha = match &stamp {
+        Some(s) => s.sha256,
+        None => Sha256::digest(&read.bytes).into(),
+    };
+    let (canonical, identity) = (read.canonical, read.identity);
+    side.doc.update(|g| {
+        g.location = Some(super::save::Location { canonical, identity });
+        g.expect = stamp;
+    });
+    (read.bytes, sha)
+}
+
+/// 문서를 바꿔 끼우기 전에 새 바이트가 열리는지 본다(연 것은 버린다). 열기와 같은 크기의 스택에서 차례를 받아 연다.
+pub(crate) fn try_open(gate: &OpenGate, path: &std::path::Path, bytes: &[u8]) -> Result<(), ErrorCode> {
+    if bytes.is_empty() {
+        return Err(ErrorCode::Corrupt);
+    }
+    let open_as = super::source::open_as(path.as_os_str());
+    let permit = gate.acquire();
+    let copy = bytes.to_vec();
+    let tried = std::thread::Builder::new()
+        .name("reload-check".into())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(move || match catch_unwind(AssertUnwindSafe(|| super::source::open(open_as, copy))) {
+            Ok(Ok((engine, _))) => {
+                drop_quietly(engine);
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e.code),
+            Err(_) => Err(ErrorCode::EnginePanic),
+        })
+        .map_err(|_| ErrorCode::EngineGone)?
+        .join()
+        .unwrap_or(Err(ErrorCode::EnginePanic));
+    drop(permit);
+    tried
+}
+
 fn open(
     id: &str,
     name: &str,
@@ -411,6 +455,7 @@ fn open(
     // 형식 갈래는 rhwp의 형식 판별보다 앞에서 이름(확장자)으로 고른다.
     let open_as = match &source {
         Source::Path(path) => super::source::open_as(path.as_os_str()),
+        Source::Read(read) => super::source::open_as(read.canonical.as_os_str()),
         Source::Bytes(_) => super::source::open_as(std::ffi::OsStr::new(name)),
         Source::Blank(DocFormat::Markdown) => OpenAs::Markdown,
         Source::Blank(DocFormat::Odt) => OpenAs::Odt,
@@ -421,20 +466,9 @@ fn open(
             Source::Path(path) => {
                 let read = fsio::read_document(&path)
                     .map_err(|code| OpenFail::Error(EngineError::new(code, "파일 읽기")))?;
-                // 읽은 바이트의 지문(바꿔 넣기 직전 디스크가 이것과 같아야 한다). 읽은 뒤 바뀌었으면
-                // 수정 시각이나 해시가 어긋나 첫 저장이 '바깥에서 바뀜'이 된다(안전한 쪽).
-                let stamp = fsio::stamp_bytes(&read.canonical, &read.bytes).ok();
-                let sha = match &stamp {
-                    Some(s) => s.sha256,
-                    None => Sha256::digest(&read.bytes).into(),
-                };
-                let (canonical, identity) = (read.canonical, read.identity);
-                side.doc.update(|g| {
-                    g.location = Some(super::save::Location { canonical, identity });
-                    g.expect = stamp;
-                });
-                (read.bytes, sha)
+                take_read(read, side)
             }
+            Source::Read(read) => take_read(read, side),
             Source::Bytes(bytes) => {
                 let sha: [u8; 32] = Sha256::digest(&bytes).into();
                 (bytes, sha)

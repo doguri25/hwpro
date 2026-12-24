@@ -620,6 +620,13 @@ pub enum OutsideChange {
     Edited,
 }
 
+/// `doc_outside`의 답. `mark`는 바깥 내용에서 만든 번호(같은 것을 두 번 알리지 않게). 바뀌지 않았으면 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideReport {
+    pub change: OutsideChange,
+    pub mark: u32,
+}
+
 /// `session_remember`의 탭 하나. `page`는 보던 쪽(0부터).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -642,6 +649,8 @@ pub struct RestoredTab {
 pub struct SessionRestore {
     pub tabs: Vec<RestoredTab>,
     pub active: Option<String>,
+    /// 지금 찾을 수 없어 열지 않고 다음에 다시 해 보는 문서 수.
+    pub waiting: u32,
 }
 
 /// 최근 문서 한 줄. `openedAt`은 유닉스 밀리초.

@@ -944,7 +944,7 @@ fn save_one(
     // 바꿔 넣기 직전 디스크가 마지막으로 읽거나 쓴 것과 같은지(보관하기 전에 본다. commit이 한 번 더 본다).
     match &expect {
         Some(e) => match fsio::stamp(&target) {
-            Ok(now) if &now == e => {}
+            Ok(now) if now.same_content(e) => {}
             Ok(_) => return NeedsLocation(SaveReason::ChangedOnDisk),
             Err(ErrorCode::NotFound) => return NeedsLocation(SaveReason::Missing),
             Err(_) => return Problem(SaveReason::WriteFailed),

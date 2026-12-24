@@ -139,5 +139,5 @@ test('바깥에서 바뀐 파일: 창이 앞으로 오면 알리고 다시 불�
   await expect(tabs(page)).toHaveCount(1);
   const id = await docIdByName(request, file.slice(file.lastIndexOf('/') + 1));
   // 다시 여는 동안에는 NOT_READY다.
-  await expect.poll(() => cmd(request, 'doc_outside', { docId: id }).catch(() => 'opening')).toBe('same');
+  await expect.poll(() => cmd<{ change: string }>(request, 'doc_outside', { docId: id }).then((r) => r.change, () => 'opening')).toBe('same');
 });

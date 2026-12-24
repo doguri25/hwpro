@@ -85,7 +85,7 @@
 
   // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수, 지난 모습 남기기 실패)은 화면 알림 줄로 보인다.
   // 기록 부채의 돌아간 알림은 `되돌리기` 단추가 달린 알림으로(onFanNotice).
-  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n), onLeaving: (docId) => guard.leaving(docId, store.tabs.length > 1 ? restSpot : undefined) });
+  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n), onLeaving: (docId) => guard.leaving(docId, store.tabs.length > 1 ? restSpot : undefined), onReopened: (docId) => onReopened(docId) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const guard = new CloseGuard(isMac);
   /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */
@@ -577,37 +577,61 @@
     }
   }
 
-  // 창이 앞으로 오거나 탭을 바꾸면 그 문서의 파일이 바깥에서 바뀌었는지 본다.
+  // 창이 앞으로 오거나 탭을 바꾸면 그 문서의 파일이 바깥에서 바뀌었는지 본다. 같은 바깥 내용은 한 번만 알린다.
+  const outsideTold = new Map<string, string>();
+  /** 단추 달린 다른 알림이 떠 있어 미뤘다: 그것이 사라지면 다시 본다. */
+  let outsideWaits = false;
+
   async function checkOutside(docId: string) {
     if (store.tabs.find((t) => t.docId === docId)?.status.state !== 'ready') return;
-    let change;
+    let report;
     try {
-      change = await backend.docOutside(docId);
+      report = await backend.docOutside(docId);
     } catch {
       return; // 다음에 다시 본다.
     }
-    if (change === 'same' || store.activeId !== docId) return;
+    if (report.change === 'same') return void outsideTold.delete(docId);
+    const key = `${report.change}:${report.mark}`;
+    if (store.activeId !== docId || outsideTold.get(docId) === key) return;
+    if (actionNote) return void (outsideWaits = true);
+    outsideTold.set(docId, key);
+    const edited = report.change === 'edited';
+    outsideNote(docId, edited ? OUTSIDE_TEXT.edited : OUTSIDE_TEXT.changed, edited ? OUTSIDE_TEXT.copy : OUTSIDE_TEXT.reload, () => void (edited ? saveCopy(docId) : reloadOutside(docId)));
+  }
+
+  function outsideNote(docId: string, text: string, action: string, run: () => void) {
     clearTimeout(noticeTimer);
     notice = '';
-    const edited = change === 'edited';
-    actionNote = {
-      id: ++actionSeq,
-      docId,
-      text: edited ? OUTSIDE_TEXT.edited : OUTSIDE_TEXT.changed,
-      action: edited ? OUTSIDE_TEXT.copy : OUTSIDE_TEXT.reload,
-      ms: 30_000,
-      run: () => void (edited ? saveCopy(docId) : reloadOutside(docId)),
-    };
+    actionNote = { id: ++actionSeq, docId, text, action, ms: 30_000, run };
   }
 
   async function reloadOutside(docId: string) {
     try {
       await store.reload(docId, settleFor(docId, false));
+      outsideTold.delete(docId);
     } catch (e) {
       if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED') say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000);
-      else onerr(e, docId);
+      else if (store.activeId === docId) {
+        // 문서는 그대로다. 파일이 온전해지면 다시 해 볼 수 있게 한다.
+        outsideNote(docId, OUTSIDE_TEXT.failed(e instanceof Error ? e.message : ''), OUTSIDE_TEXT.again, () => void reloadOutside(docId));
+      } else onerr(e, docId);
     }
   }
+
+  /** 같은 번호의 문서를 다시 열었다: 옛 자리를 가리키는 것을 모두 비운다. */
+  function onReopened(docId: string) {
+    if (check.docId === docId) check.close();
+    memo.forget(docId);
+    if (link.shown?.docId === docId) link.close();
+    if (ai.shown?.docId === docId) ai.dismiss();
+    if (store.activeId === docId) tableList = null;
+  }
+
+  $effect(() => {
+    if (actionNote || !outsideWaits) return;
+    outsideWaits = false;
+    untrack(() => void (store.activeId && checkOutside(store.activeId)));
+  });
 
   $effect(() => {
     const id = store.activeId;

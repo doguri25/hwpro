@@ -36,7 +36,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideChange, SavedCopy, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideChange, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -97,6 +97,8 @@ pub struct DocManager {
     copies: Mutex<Vec<PathBuf>>,
     /// 이번 실행에서 열어 둔 탭을 이미 되살렸는가(화면이 다시 읽혀도 닫은 탭을 다시 열지 않는다).
     restored: std::sync::atomic::AtomicBool,
+    /// 지난 탭 가운데 지금 찾을 수 없어 목록에 남겨 둘 것.
+    held: Mutex<Vec<crate::update::reopen::Held>>,
     /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
     pub(crate) summary: crate::ai::summary::SummaryLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
@@ -252,6 +254,7 @@ impl DocManager {
             brush: Mutex::new(None),
             copies: Mutex::new(Vec::new()),
             restored: Default::default(),
+            held: Default::default(),
             summary: Default::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
@@ -756,26 +759,29 @@ impl DocManager {
 
     /// 다른 프로그램이 이 문서의 파일 내용을 바꿨는가. 우리가 저장한 것은 지문을 갱신하므로 걸리지 않는다. 여는 중·저장
     /// 중·자리 없음·지금 읽지 못함은 `Same`(다음에 다시 본다. 없어진 파일은 저장이 따로 알린다). 시각만 바뀐 것도 `Same`.
-    pub fn outside_change(&self, id: &str) -> Result<OutsideChange, ErrorCode> {
+    pub fn outside_change(&self, id: &str) -> Result<OutsideReport, ErrorCode> {
+        let same = OutsideReport { change: OutsideChange::Same, mark: 0 };
         let h = self.handle(id, None)?;
         if !matches!(h.shared.phase(), Phase::Ready { .. }) {
-            return Ok(OutsideChange::Same);
+            return Ok(same);
         }
         let (location, expect) = {
             let g = h.save.lock();
             if g.untitled.is_some() || g.in_flight > 0 {
-                return Ok(OutsideChange::Same);
+                return Ok(same);
             }
             (g.location.clone(), g.expect.clone())
         };
-        let (Some(location), Some(expect)) = (location, expect) else { return Ok(OutsideChange::Same) };
+        let (Some(location), Some(expect)) = (location, expect) else { return Ok(same) };
         // 파일은 잠금 밖에서 읽는다. 읽는 사이 우리가 저장했으면 다음에 다시 본다.
-        let Ok(now) = fsio::stamp(&location.canonical) else { return Ok(OutsideChange::Same) };
+        let Ok(now) = fsio::stamp(&location.canonical) else { return Ok(same) };
         let g = h.save.lock();
         if g.in_flight > 0 || g.expect.as_ref() != Some(&expect) || now.sha256 == expect.sha256 {
-            return Ok(OutsideChange::Same);
+            return Ok(same);
         }
-        Ok(if g.dirty() || g.composing { OutsideChange::Edited } else { OutsideChange::Changed })
+        let change = if g.dirty() || g.composing { OutsideChange::Edited } else { OutsideChange::Changed };
+        let mark = u32::from_le_bytes([now.sha256[0], now.sha256[1], now.sha256[2], now.sha256[3]]);
+        Ok(OutsideReport { change, mark })
     }
 
     /// 바깥에서 바뀐 파일을 다시 읽어 같은 `docId`로 연다(돌려주는 요약은 보통 여는 중). 파일은 쓰지 않는다. 저장하지
@@ -793,7 +799,10 @@ impl DocManager {
         if dirty {
             return Err(ErrorCode::RestoreBlocked);
         }
-        let (canonical, identity, _) = fsio::identify(&location.canonical)?;
+        // 새 파일이 열리는지 먼저 본다. 열리지 않으면 지금 문서를 그대로 두고 그 까닭을 돌려준다.
+        // 확인한 바이트를 그대로 연다(다시 읽으면 그 틈에 또 바뀔 수 있다).
+        let read = fsio::read_document(&location.canonical)?;
+        worker::try_open(&self.gate, &read.canonical, &read.bytes)?;
         // 견줌 뒤에 편집이 들어왔으면 다시 읽지 않는다(돌아가기와 같은 봉함).
         let (tx, rx) = sync_channel(1);
         h.send(Job::Seal { saved, reply: tx })?;
@@ -802,9 +811,12 @@ impl DocManager {
             Ok(false) => return Err(ErrorCode::RestoreBlocked),
             Err(_) => return Err(gone_code(&h.shared)),
         }
-        let (old, new_shared, new_save) = self.swap_for_reopen(id, &h.save, &Location { canonical: canonical.clone(), identity })?;
+        let (old, new_shared, new_save) = self.swap_for_reopen(id, &h.save, &Location {
+            canonical: read.canonical.clone(),
+            identity: read.identity,
+        })?;
         old.wait_until(CLOSE_WAIT, |g| g.finished);
-        let summary = self.start_reopened(id, &new_shared, &new_save, canonical)?;
+        let summary = self.start_reopened(id, &new_shared, &new_save, Source::Read(read))?;
         self.preview.drop_doc(id);
         Ok(summary)
     }
@@ -847,14 +859,14 @@ impl DocManager {
         id: &str,
         new_shared: &Arc<DocShared>,
         new_save: &Arc<SaveDoc>,
-        path: PathBuf,
+        source: Source,
     ) -> Result<DocSummary, ErrorCode> {
         let mut inner = self.lock();
         let Some(pos) = inner.docs.iter().position(|e| Arc::ptr_eq(&e.save, new_save)) else {
             return Err(ErrorCode::UnknownDoc);
         };
         let name = inner.docs[pos].name.clone();
-        let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, new_shared, new_save, Source::Path(path));
+        let (jobs, thread) = self.spawn_worker(&mut inner, id, &name, new_shared, new_save, source);
         let entry = &mut inner.docs[pos];
         entry.jobs = jobs;
         entry.thread = thread;
@@ -970,7 +982,7 @@ impl DocManager {
         }
         let current = fsio::read_plain(&target).map_err(|_| ErrorCode::RestoreBlocked)?;
         let stamp = fsio::stamp_bytes(&target, &current).map_err(|_| ErrorCode::RestoreBlocked)?;
-        if stamp != expect {
+        if !stamp.same_content(&expect) {
             return Err(ErrorCode::RestoreBlocked);
         }
 
@@ -1019,7 +1031,7 @@ impl DocManager {
             }
         }
 
-        let summary = self.start_reopened(id, &new_shared, &new_save, location.canonical.clone())?;
+        let summary = self.start_reopened(id, &new_shared, &new_save, Source::Path(location.canonical.clone()))?;
         self.preview.drop_doc(id);
         written?;
         Ok(HistoryRestored { summary, before, target_at_ms })
@@ -1670,7 +1682,7 @@ impl DocManager {
     ) -> (Option<Sender<Job>>, Option<JoinHandle<()>>) {
         inner.closing.retain(|d| !d.lock().finished);
         let wait_for = match &source {
-            Source::Path(canonical) => inner
+            Source::Path(canonical) | Source::Read(fsio::FileRead { canonical, .. }) => inner
                 .closing
                 .iter()
                 .find(|d| d.location().is_some_and(|loc| &loc.canonical == canonical))
@@ -2053,7 +2065,7 @@ impl DocManager {
 
 impl DocManager {
     /// 화면의 탭 차례대로 (문서, 보던 쪽)을 받아 `reopen.json`에 적는다. 이름 없는 문서·열지 못한 문서·모르는 번호는 뺀다.
-    pub fn remember_tabs(&self, tabs: &[(String, u32)], active: Option<&str>) -> Result<(), ErrorCode> {
+    pub fn remember_tabs(&self, tabs: &[(String, u32)], active: Option<&str>, settled: bool) -> Result<(), ErrorCode> {
         let mut list = Vec::new();
         let mut at = None;
         {
@@ -2071,19 +2083,32 @@ impl DocManager {
                 list.push((loc.canonical.clone(), *page));
             }
         }
-        crate::update::reopen::save_tabs(&self.ctx.cfg.data_dir, &list, at)
+        let held = {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            // 이번에 열린 것은 더 남겨 둘 것이 아니다(닫으면 목록에서 빠진다).
+            held.retain(|h| !list.iter().any(|t| t.0 == h.path));
+            held.clone()
+        };
+        crate::update::reopen::save_tabs(&self.ctx.cfg.data_dir, &list, at, &held, settled)
     }
 
     /// 지난번에 열어 둔 문서를 연다(실행마다 한 번). 옮겨지거나 지워진 파일은 빠지고, 하나를 열지 못해도 나머지는 연다.
     /// 돌려주는 것은 (요약, 보던 쪽)의 차례와 보고 있던 문서.
-    pub fn restore_tabs(&self) -> (Vec<(DocSummary, u32)>, Option<String>) {
+    pub fn restore_tabs(&self) -> (Vec<(DocSummary, u32)>, Option<String>, u32) {
         if self.restored.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return (Vec::new(), None);
+            return (Vec::new(), None, 0);
         }
         let taken = crate::update::reopen::take(&self.ctx.cfg.data_dir);
         let docs: Vec<(DocSummary, u32)> = taken.tabs.iter().map(|(p, page)| (self.open_path(p), *page)).collect();
         let active = taken.active.and_then(|i| docs.get(i)).map(|d| d.0.doc_id.clone());
-        (docs, active)
+        let waiting = taken.held.len() as u32;
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = taken.held;
+        (docs, active, waiting)
+    }
+
+    /// 정상으로 끝난다(`reopen::rest`).
+    pub fn session_clean_exit(&self) {
+        crate::update::reopen::rest(&self.ctx.cfg.data_dir);
     }
 
     /// 개발 서버의 다시 켜기 흉내: 다음 `restore_tabs`가 다시 되살린다.

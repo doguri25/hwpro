@@ -1,6 +1,7 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
 import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
+import { SESSION_TEXT } from './outsideText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
 import { HISTORY_TEXT } from '../history/historyText';
 import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox, SavedCopy, SessionRestore, TabRef } from '../protocol';
@@ -109,6 +110,7 @@ export class DocsStore {
   private onFanNotice: (docId: DocId, n: FanNotice) => void;
   /** 보고 있는 탭을 막 빼려 한다(그 보기가 초점을 잃기 앞이다). */
   private onLeaving: (docId: DocId) => void;
+  private onReopened: (docId: DocId) => void;
 
   constructor(
     backend: AppBackend,
@@ -117,6 +119,8 @@ export class DocsStore {
       onNotice?: (text: string) => void;
       onFanNotice?: (docId: DocId, n: FanNotice) => void;
       onLeaving?: (docId: DocId) => void;
+      /** 같은 번호의 문서를 다시 열었다(불러오기·돌아가기·되돌리기): 그 문서에 딸린 것을 비운다. */
+      onReopened?: (docId: DocId) => void;
     } = {},
   ) {
     this.backend = backend;
@@ -124,6 +128,7 @@ export class DocsStore {
     this.onNotice = opts.onNotice ?? (() => {});
     this.onFanNotice = opts.onFanNotice ?? ((_docId, n) => this.onNotice(n.text));
     this.onLeaving = opts.onLeaving ?? (() => {});
+    this.onReopened = opts.onReopened ?? (() => {});
   }
 
   /**
@@ -172,27 +177,28 @@ export class DocsStore {
     this.tabs.sort((a, b) => (rank.get(a.docId) ?? rank.size) - (rank.get(b.docId) ?? rank.size));
     if (pick !== null && this.tab(pick)) this.activeId = pick;
     this.hadTabs = last.tabs.length > 0;
+    if (last.waiting > 0) this.onNotice(SESSION_TEXT.waiting(last.waiting));
     this.sessionReady = true;
   }
 
   /**
-   * 지금 적어 둘 탭 목록의 글(바뀌었는지 견주는 데도 쓴다). 아직 적을 때가 아니면(되살리기 전, 여는 중인 탭이 있음) 빈 글.
-   * 이름을 넣어 다른 곳에 저장하면 다시 적힌다.
+   * 지금 적어 둘 탭 목록의 글(바뀌었는지 견주는 데도 쓴다). 아직 되살리기 전이면 빈 글. 여는 중인 탭이 있으면 자리 잡지
+   * 않았다고 함께 적는다. 이름을 넣어 다른 곳에 저장하면 다시 적힌다.
    */
   sessionKey(): string {
-    if (!this.sessionReady || this.tabs.some((t) => t.status.state === 'opening')) return '';
+    if (!this.sessionReady) return '';
     const tabs = this.tabs.filter((t) => t.status.state !== 'failed').map((t) => [t.docId, t.view.restorePage ?? t.view.page, t.name]);
-    return JSON.stringify([tabs, this.activeId]);
+    return JSON.stringify([tabs, this.activeId, !this.tabs.some((t) => t.status.state === 'opening')]);
   }
 
   /** `sessionKey`의 글대로 핵심부에 적는다. 적지 못해도 알리지 않는다(다음 바뀜에 다시 적는다). */
   remember = (key: string): void => {
     if (!key) return;
-    const [rows, active] = JSON.parse(key) as [[DocId, number, string][], DocId | null];
+    const [rows, active, settled] = JSON.parse(key) as [[DocId, number, string][], DocId | null, boolean];
     if (rows.length === 0 && !this.hadTabs) return;
     this.hadTabs = true;
     const tabs: TabRef[] = rows.map(([docId, page]) => ({ docId, page }));
-    void this.backend.sessionRemember(tabs, active).catch(() => {});
+    void this.backend.sessionRemember(tabs, active, settled).catch(() => {});
   };
 
   add = (summaries: DocSummary[]): void => {
@@ -482,6 +488,7 @@ export class DocsStore {
     await settle?.();
     try {
       this.applySummary(await this.backend.docRevertOriginal(docId), true);
+      this.fans.get(docId)?.reloaded();
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;
@@ -575,6 +582,7 @@ export class DocsStore {
     await settle?.();
     try {
       this.applySummary(await this.backend.docReload(docId), true);
+      this.fans.get(docId)?.reloaded();
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;
@@ -641,6 +649,7 @@ export class DocsStore {
       this.askedFatal.delete(s.docId);
       this.editedRev.delete(s.docId);
       this.findAsked.delete(s.docId);
+      this.onReopened(s.docId);
     }
     this.afterStatus(s.docId);
   }

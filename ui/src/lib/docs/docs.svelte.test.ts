@@ -1145,3 +1145,17 @@ describe('기록 부채 (M3g)', () => {
     expect(store.fan(a)).toBeNull();
   });
 });
+
+test('바깥에서 바뀐 것을 다시 읽으면 되돌리기 거리를 지우고, 딸린 것을 비우라고 알린다', async () => {
+  const fake = new FakeBackend();
+  const reopened: string[] = [];
+  const store = new DocsStore(fake, { onReopened: (id) => reopened.push(id) });
+  const d = fake.addEditable('가.hwpx', ['글']);
+  await store.start();
+  store.fan(d.docId)!.lastRestore = { before: 1, atMs: 0 };
+  fake.outside.set(d.docId, 'changed');
+  await store.reload(d.docId);
+  expect(store.fan(d.docId)!.lastRestore).toBeNull();
+  expect(reopened).toEqual([d.docId]);
+  store.dispose();
+});

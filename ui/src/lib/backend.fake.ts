@@ -74,6 +74,7 @@ import type {
   SavedCopy,
   SessionRestore,
   OutsideChange,
+  OutsideReport,
   TabRef,
   RecentList,
   EditCmd,
@@ -3915,26 +3916,37 @@ export class FakeBackend implements AppBackend {
   /** 바깥에서 바뀐 파일(시험이 채운다). */
   outside = new Map<DocId, OutsideChange>();
 
-  async docOutside(docId: DocId): Promise<OutsideChange> {
+  /** 바깥 내용의 번호(바꾸면 새 내용이다). */
+  outsideMark = 1;
+  /** 다음 다시 읽기가 낼 오류(새 파일이 열리지 않음). */
+  reloadRejects: ErrorCode | null = null;
+
+  async docOutside(docId: DocId): Promise<OutsideReport> {
     this.record('doc_outside', { docId });
-    return this.outside.get(docId) ?? 'same';
+    const change = this.outside.get(docId) ?? 'same';
+    return { change, mark: change === 'same' ? 0 : this.outsideMark };
   }
 
   async docReload(docId: DocId): Promise<DocSummary> {
     this.record('doc_reload', { docId });
+    if (this.reloadRejects) {
+      const code = this.reloadRejects;
+      this.reloadRejects = null;
+      throw new BackendError({ code, message: '손상되었거나 읽을 수 없는 문서입니다.' });
+    }
     if (this.outside.get(docId) === 'edited') throw new BackendError({ code: 'RESTORE_BLOCKED', message: '저장하지 않은 고침이 있습니다.' });
     this.outside.delete(docId);
     return (await this.docList()).find((d) => d.docId === docId)!;
   }
 
   /** 지난번에 열어 둔 탭(시험이 채운다): 이름과 쪽. 한 번 되살리면 비운다. */
-  lastSession: { tabs: { name: string; page: number }[]; active: number | null } = { tabs: [], active: null };
+  lastSession: { tabs: { name: string; page: number }[]; active: number | null; waiting?: number } = { tabs: [], active: null };
   /** 적어 둔 탭 목록(마지막 것). */
-  remembered: { tabs: TabRef[]; active: DocId | null } | null = null;
+  remembered: { tabs: TabRef[]; active: DocId | null; settled: boolean } | null = null;
 
-  async sessionRemember(tabs: TabRef[], active: DocId | null): Promise<void> {
-    this.record('session_remember', { tabs, active });
-    this.remembered = { tabs: structuredClone(tabs), active };
+  async sessionRemember(tabs: TabRef[], active: DocId | null, settled: boolean): Promise<void> {
+    this.record('session_remember', { tabs, active, settled });
+    this.remembered = { tabs: structuredClone(tabs), active, settled };
   }
 
   async sessionRestore(): Promise<SessionRestore> {
@@ -3942,7 +3954,7 @@ export class FakeBackend implements AppBackend {
     const last = this.lastSession;
     this.lastSession = { tabs: [], active: null };
     const tabs = last.tabs.map((t) => ({ doc: this.addEditable(t.name, ['']), page: t.page }));
-    return { tabs, active: last.active === null ? null : (tabs[last.active]?.doc.docId ?? null) };
+    return { tabs, active: last.active === null ? null : (tabs[last.active]?.doc.docId ?? null), waiting: last.waiting ?? 0 };
   }
 
   /** 최근 문서(시험이 채운다). */

@@ -110,6 +110,17 @@ export function isOutsideChange(v: unknown): v is OutsideChange {
   return v === 'same' || v === 'changed' || v === 'edited';
 }
 
+/** `docOutside`의 답. `mark`는 바깥 내용에서 만든 번호(같은 것을 두 번 알리지 않게). */
+export interface OutsideReport {
+  change: OutsideChange;
+  mark: number;
+}
+
+export function isOutsideReport(v: unknown): v is OutsideReport {
+  const o = v as OutsideReport | null;
+  return typeof o === 'object' && o !== null && Object.keys(o).sort().join() === 'change,mark' && isOutsideChange(o.change) && Number.isInteger(o.mark);
+}
+
 /** `sessionRemember`의 탭 하나. `page`는 보던 쪽(0부터). */
 export interface TabRef {
   docId: DocId;
@@ -120,6 +131,8 @@ export interface TabRef {
 export interface SessionRestore {
   tabs: { doc: DocSummary; page: number }[];
   active: DocId | null;
+  /** 지금 찾을 수 없어 열지 않고 다음에 다시 해 보는 문서 수. */
+  waiting: number;
 }
 
 export function isSessionRestore(v: unknown): v is SessionRestore {
@@ -130,7 +143,7 @@ export function isSessionRestore(v: unknown): v is SessionRestore {
     const x = t as Record<string, unknown>;
     return Object.keys(x).sort().join() === 'doc,page' && isDocSummary(x.doc) && Number.isInteger(x.page);
   };
-  return Object.keys(o).sort().join() === 'active,tabs' && (o.active === null || typeof o.active === 'string') && Array.isArray(o.tabs) && o.tabs.every(tab);
+  return Object.keys(o).sort().join() === 'active,tabs,waiting' && (o.active === null || typeof o.active === 'string') && Number.isInteger((v as SessionRestore).waiting) && Array.isArray(o.tabs) && o.tabs.every(tab);
 }
 
 export interface DocSummary {
@@ -532,11 +545,11 @@ export interface Backend {
   /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */
   docOpenCopy(copy: number): Promise<DocSummary>;
   /** 열어 둔 탭 목록을 핵심부가 적어 둔다(탭이 바뀔 때마다). */
-  sessionRemember(tabs: TabRef[], active: DocId | null): Promise<void>;
+  sessionRemember(tabs: TabRef[], active: DocId | null, settled: boolean): Promise<void>;
   /** 지난번에 열어 둔 탭을 연다(실행마다 한 번). */
   sessionRestore(): Promise<SessionRestore>;
   /** 문서의 파일이 바깥에서 바뀌었는가. */
-  docOutside(docId: DocId): Promise<OutsideChange>;
+  docOutside(docId: DocId): Promise<OutsideReport>;
   /** 바뀐 파일을 다시 읽는다. 저장하지 않은 고침이 있으면 RESTORE_BLOCKED. */
   docReload(docId: DocId): Promise<DocSummary>;
   /** 최근 문서 목록(새 것 먼저). 파일을 보지 않고 바로 온다. */

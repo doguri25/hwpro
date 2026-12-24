@@ -54,6 +54,14 @@ export class MemoSession {
     if (n > 0 && this.docId === null) this.host.say(MEMO_TEXT.opened(n), 6000);
   }
 
+  /** 문서를 파일에서 다시 열었다: 띄운 목록을 닫고, 다시 준비되면 새로 센다. */
+  forget(docId: DocId): void {
+    this.told.delete(docId);
+    const { [docId]: _, ...rest } = this.counts;
+    this.counts = rest;
+    if (this.docId === docId) this.close();
+  }
+
   /** `/메모`. 읽었으면(메모가 없어도) true. */
   async open(docId: DocId): Promise<boolean> {
     this.close();

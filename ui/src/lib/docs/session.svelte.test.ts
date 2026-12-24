@@ -3,6 +3,7 @@ import { expect, test } from 'vitest';
 import { flushSync } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import { DocsStore } from './docs.svelte';
+import { SESSION_TEXT } from './outsideText';
 
 const names = (s: DocsStore) => s.tabs.map((t) => t.name);
 const active = (s: DocsStore) => s.tabs.find((t) => t.docId === s.activeId)?.name;
@@ -51,7 +52,7 @@ test('닫은 탭은 빠지고, 모두 닫으면 빈 목록을 적는다. 켜자�
   expect(fake.remembered!.tabs).toHaveLength(1);
   await store.close(store.tabs[0].docId);
   store.remember(store.sessionKey());
-  expect(fake.remembered).toEqual({ tabs: [], active: null });
+  expect(fake.remembered).toEqual({ tabs: [], active: null, settled: true });
 });
 
 test('되살리기에 실패하면 적지 않는다(지난 목록을 덮지 않는다)', async () => {
@@ -60,4 +61,19 @@ test('되살리기에 실패하면 적지 않는다(지난 목록을 덮지 않�
   fake.addEditable('가.hwpx', ['글']);
   const store = await started(fake);
   expect(store.sessionKey()).toBe('');
+});
+
+test('여는 중인 탭이 있어도 적되 자리 잡지 않았다고 알리고, 찾을 수 없는 문서 수를 말한다', async () => {
+  const fake = new FakeBackend();
+  fake.lastSession = { tabs: [{ name: '가.hwpx', page: 0 }], active: 0, waiting: 2 };
+  const said: string[] = [];
+  const store = new DocsStore(fake, { pollMs: 1, onNotice: (t) => said.push(t) });
+  await store.start();
+  expect(said).toContain(SESSION_TEXT.waiting(2));
+  const slow = fake.add({ name: '느림.hwp', openMs: 10_000, pages: [] });
+  store.add([await fake.docStatus(slow.docId)]);
+  store.remember(store.sessionKey());
+  expect(fake.remembered!.tabs).toHaveLength(2);
+  expect(fake.remembered!.settled).toBe(false);
+  store.dispose();
 });
