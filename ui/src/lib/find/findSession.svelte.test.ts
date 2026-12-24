@@ -375,8 +375,8 @@ describe('FindSession', () => {
     await search(t, '"시험" "검사');
     t.s.toggle(5);
     const rev = t.s.result!.revision;
-    const p = t.s.plan(rev);
-    expect(p).toMatchObject({ kind: 'replace', replaced: 8, locked: 1, more: false, revision: rev });
+    const p = await t.s.plan(rev);
+    expect(p).toMatchObject({ kind: 'replace', replaced: 8, same: 0, locked: 1, revision: rev });
     if (p.kind !== 'replace') throw new Error('replace');
     expect(p.cmds).toHaveLength(8);
     expect(p.cmds[0]).toMatchObject({ kind: 'ReplaceRange', expect: '시험', text: '검사', start: P(9, 0), end: P(9, 2) });
@@ -388,7 +388,7 @@ describe('FindSession', () => {
   test('plan uses the found text as expect', async () => {
     const t = setup(['ABC abc Abc']);
     await search(t, '"abc" "x');
-    const p = t.s.plan(t.s.result!.revision);
+    const p = await t.s.plan(t.s.result!.revision);
     if (p.kind !== 'replace') throw new Error('replace');
     expect(p.cmds.map((c) => (c as Extract<EditCmd, { kind: 'ReplaceRange' }>).expect)).toEqual(['Abc', 'abc', 'ABC']);
   });
@@ -398,7 +398,7 @@ describe('FindSession', () => {
     for (let i = 0; i < 10; i++) t.fake.lockParagraph(t.id, i);
     await search(t, '"시험" "검사');
     const rev = t.s.result!.revision;
-    expect(t.s.plan(rev)).toEqual({ kind: 'nothing', locked: 10 });
+    expect(await t.s.plan(rev)).toEqual({ kind: 'nothing', same: 0, locked: 10 });
     expect(t.fake.findCalls(t.id)).toBe(1);
   });
 
@@ -409,7 +409,7 @@ describe('FindSession', () => {
     t.s.setInput('"시험" "검사" 온 낱말만 나머지');
     t.timers.advance(FIND_DEBOUNCE_MS);
     await settle();
-    expect(t.s.plan(t.s.result!.revision)).toEqual({ kind: 'unread', rest: '나머지' });
+    expect(await t.s.plan(t.s.result!.revision)).toEqual({ kind: 'unread', rest: '나머지' });
     // 못 찾았을 때도 도움말보다 먼저다.
     await search(t, '"없는 말" 나머지');
     expect(t.s.whereText).toBe('알아듣지 못한 말: 나머지');
@@ -419,19 +419,44 @@ describe('FindSession', () => {
     const t = setup();
     await search(t, '"시험" "검사');
     const rev = t.s.result!.revision;
-    expect(t.s.plan(rev + 1)).toEqual({ kind: 'stale' });
+    expect(await t.s.plan(rev + 1)).toEqual({ kind: 'stale' });
     await settle();
     expect(t.fake.findCalls(t.id)).toBe(2);
   });
 
-  test('truncated count text and replace only previewed', async () => {
-    const t = setup(Array.from({ length: 25 }, () => '시험'.repeat(100)));
+  test('2,000곳이 넘으면 나머지를 이어 받아 모두 한 번에 바꾼다', async () => {
+    const t = setup(Array.from({ length: 45 }, () => '시험'.repeat(100)));
+    t.fake.lockParagraph(t.id, 44);
+    await search(t, '"시험" "시험지');
+    expect([t.s.result?.total, t.s.result?.matches.length, t.s.countText]).toEqual([4500, 2000, '1 / 4,500']);
+    t.s.toggle(0);
+    const p = await t.s.plan(t.s.result!.revision);
+    expect(p).toMatchObject({ kind: 'replace', replaced: 4399, locked: 100 });
+    if (p.kind !== 'replace') throw new Error('replace');
+    expect(new Set(p.cmds.map((c) => JSON.stringify((c as Extract<EditCmd, { kind: 'ReplaceRange' }>).start))).size).toBe(4399);
+    expect(p.tally.places).toEqual([{ place: 'body', count: 4399 }]);
+    expect(t.fake.calls.filter((c) => c.name === 'doc_find').map((c) => (c.args as { skip?: number }).skip)).toEqual([undefined, 2000, 4000]);
+  });
+
+  test('이어 받는 사이 문서나 찾을 말이 바뀌면 바꾸지 않는다', async () => {
+    const t = setup(Array.from({ length: 45 }, () => '시험'.repeat(100)));
     await search(t, '"시험" "검사');
-    expect(t.s.result?.total).toBe(2500);
-    expect(t.s.result?.matches).toHaveLength(2000);
-    expect(t.s.countText).toBe('1 / 2,500');
     const p = t.s.plan(t.s.result!.revision);
-    expect(p).toMatchObject({ kind: 'replace', replaced: 2000, locked: 0, more: true });
+    void t.fake.docEdit(t.id, [{ kind: 'InsertText', at: P(0, 0), text: 'x' }]);
+    expect(await p).toEqual({ kind: 'stale' });
+    await settle();
+    const q = t.s.plan(t.s.result!.revision);
+    t.s.setInput('"시험" "검사지');
+    expect(await q).toEqual({ kind: 'busy' });
+  });
+
+  test('이미 바꿀 말과 같은 곳은 바꾸지 않고 따로 센다', async () => {
+    const t = setup(['ai AI Ai AI']);
+    await search(t, '"ai" "AI"');
+    const p = await t.s.plan(t.s.result!.revision);
+    expect(p).toMatchObject({ kind: 'replace', replaced: 2, same: 2, tally: { places: [{ place: 'body', count: 2 }] } });
+    await search(t, '"AI" "AI" 대소문자');
+    expect(await t.s.plan(t.s.result!.revision)).toEqual({ kind: 'nothing', same: 2, locked: 0 });
   });
 
   test('clear stops timers and forgets results', async () => {
@@ -518,7 +543,7 @@ describe('본문 밖까지 찾기', () => {
     t.s.want(0, 0);
     await settle();
     expect(t.s.whereText).toMatch(/다른 쪽 2곳 ·/);
-    const p = t.s.plan(t.s.result!.revision);
+    const p = await t.s.plan(t.s.result!.revision);
     expect(p.kind === 'replace' && [p.tally.away, p.tally.unsure]).toEqual([2, 0]);
     t.s.want(7, 8);
     await settle();
@@ -552,7 +577,7 @@ describe('본문 밖까지 찾기', () => {
     t.s.see(0, 0);
     await search(t, '"시험" "실습"');
     t.s.toggle(0);
-    const p = t.s.plan(t.s.result!.revision);
+    const p = await t.s.plan(t.s.result!.revision);
     if (p.kind !== 'replace') throw new Error('replace');
     expect(p.tally.places.map((x) => [x.place, x.count])).toEqual([['body', 1], ['header', 1], ['footer', 1], ['footnote', 1]]);
     expect([p.tally.away, p.tally.hidden]).toEqual([2, 1]);

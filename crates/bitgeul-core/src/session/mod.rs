@@ -507,11 +507,12 @@ impl DocManager {
 
     /// 찾기. 조합 칸을 비우고, 고칠 수 있는 문서면 병합 기준을 먼저 만든다(못 만들면 보기만으로 바뀐다).
     pub fn find(&self, id: &str, query: String) -> Result<FindResult, ErrorCode> {
-        self.find_with(id, query, FindOptions::default())
+        self.find_with(id, query, FindOptions::default(), 0)
     }
 
-    pub fn find_with(&self, id: &str, query: String, options: FindOptions) -> Result<FindResult, ErrorCode> {
-        self.call(id, None, |reply| Job::Find { query, options, reply })
+    /// 찾는 법을 준 찾기. 앞의 `skip`곳은 세기만 하고 그 뒤의 것을 준다.
+    pub fn find_with(&self, id: &str, query: String, options: FindOptions, skip: u32) -> Result<FindResult, ErrorCode> {
+        self.call(id, None, |reply| Job::Find { query, options, skip, reply })
     }
 
     /// 공문 표기 검사(K1). 찾기처럼 조합 칸을 비우고 병합 기준을 먼저 만든다.

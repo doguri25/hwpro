@@ -58,7 +58,7 @@ pub(crate) enum Job {
     Move { pos: TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
     /// 찾기(M3b). 조합 칸을 비우거나 기준을 만들다 보기만으로 바뀔 수 있어 편집처럼 상태를 새로 적는다.
-    Find { query: String, options: FindOptions, reply: Reply<FindResult> },
+    Find { query: String, options: FindOptions, skip: u32, reply: Reply<FindResult> },
     /// 그림 올리기(M3c). 그림 표에만 담고 문서는 바꾸지 않는다.
     PutPicture { bytes: Vec<u8>, reply: Reply<PicInfo> },
     /// 쪽 그림 목록(M3c). 병합 기준을 먼저 만들 수 있어(못 만들면 보기만으로 바뀐다) 상태를 새로 적는다.
@@ -648,8 +648,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 run_job(id, &mut engine, shared, reply, |e| e.move_from(&pos, after, motion, preferred_x))
             }
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
-            Job::Find { query, options, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.find_with(&query, &options).map(|mut r| {
+            Job::Find { query, options, skip, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.find_with(&query, &options, skip).map(|mut r| {
                     r.doc_id = id.to_string();
                     super::source::lock_found(side.kind(), e, &mut r.matches);
                     r

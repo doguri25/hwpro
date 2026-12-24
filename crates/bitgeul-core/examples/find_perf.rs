@@ -10,13 +10,16 @@
 //! 이어서 머리말·각주가 많은 40쪽 문서(`many_zones`: 구역 열 개의 머리말과 꼬리말, 각주 120개)에서 그 140곳과 본문 60곳을 같은 식으로
 //! 잰다. 네모는 앞 64곳을 앞 네 쪽을 보고 있는 것으로 하고 묻는다.
 //!
+//! 끝으로 한 문단에 열일곱 곳씩 든 120쪽 문서(`dense`)의 20,400곳을 화면처럼 나머지를 이어 받아 한 번에 바꾼다. 이때 `find_ms`는 모두 이어 받는
+//! 시간이다.
+//!
 //! 바꾸기 → 되돌리기(잼) → 다시 하기(잼) → 되돌리기(재지 않음)를 5번 되풀이해 매번 원래 글에서 바꾼다.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{EditCmd, FindMatch, FindRange};
+use bitgeul_core::protocol::{EditCmd, FindMatch, FindOptions, FindRange, FindResult};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, put_margin, put_note, wide_fixture};
 use serde_json::{json, Value};
@@ -27,6 +30,7 @@ const QUERY: &str = "시험";
 const RECTS: usize = 64;
 const REPLACES: usize = 500;
 const ZONED: usize = 200;
+const DENSE: usize = 20_400;
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -53,6 +57,26 @@ fn many_zones(hwpx: bool) -> Vec<u8> {
             [true, false].into_iter().for_each(|header| put_margin(d, s + 1, header, 0, "시험 여백"));
         }
     })
+}
+
+/// 문단마다 열일곱 곳이 든 120쪽 문서.
+fn dense(hwpx: bool) -> Vec<u8> {
+    wide_fixture(hwpx, PAGES, |d| {
+        for para in 0..1200 {
+            d.insert_text_native(0, para, 0, &"시험 글 ".repeat(16)).expect("글 넣기");
+        }
+    })
+}
+
+/// 찾은 것 모두(한 번에 다 오지 않으면 이어 받는다).
+fn all(e: &mut DocEngine, n: usize) -> Result<FindResult, String> {
+    let err = |x: bitgeul_core::engine::EngineError| format!("찾기 {:?} {}", x.code, x.detail);
+    let mut found = e.find(QUERY).map_err(err)?;
+    while found.matches.len() < n && (found.matches.len() as u32) < found.total {
+        let next = e.find_with(QUERY, &FindOptions::default(), found.matches.len() as u32).map_err(err)?;
+        found.matches.extend(next.matches);
+    }
+    Ok(found)
 }
 
 /// 바꿀 곳: 본문 밖의 것 모두와 앞의 본문을 `n`곳까지(문서 차례 그대로).
@@ -82,7 +106,7 @@ fn measure(label: &str, bytes: &[u8], replaces: usize) -> Result<Value, String> 
     };
 
     let t = Instant::now();
-    let first = e.find(QUERY).map_err(|x| format!("찾기 {:?} {}", x.code, x.detail))?;
+    let first = all(&mut e, replaces)?;
     let first_find_ms = ms(t);
     let total = first.total;
     let open_matches = first.matches.iter().filter(|m| !m.locked).count();
@@ -93,7 +117,7 @@ fn measure(label: &str, bytes: &[u8], replaces: usize) -> Result<Value, String> 
     let (mut t_find, mut t_rects, mut t_replace, mut t_undo, mut t_redo) = (vec![], vec![], vec![], vec![], vec![]);
     for _ in 0..REPEAT {
         let t = Instant::now();
-        let found = e.find(QUERY).map_err(|x| format!("찾기 {:?} {}", x.code, x.detail))?;
+        let found = all(&mut e, replaces)?;
         t_find.push(ms(t));
 
         let ranges: Vec<FindRange> =
@@ -183,6 +207,8 @@ fn main() -> ExitCode {
             (format!("testkit hwpx {PAGES}쪽"), hwpx_fixture(PAGES), REPLACES),
             ("머리말·각주 hwp".into(), many_zones(false), ZONED),
             ("머리말·각주 hwpx".into(), many_zones(true), ZONED),
+            ("한 번에 20,400곳 hwp".into(), dense(false), DENSE),
+            ("한 번에 20,400곳 hwpx".into(), dense(true), DENSE),
         ];
         let mut rows = Vec::new();
         for (label, bytes, replaces) in &docs {

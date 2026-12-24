@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd, EditResult } from '../protocol';
-import { FindSessions, replaceAll, replaceNotice, startFindValue } from './findSessions.svelte';
+import { FindSessions, replaceAll, replaceNotice, startFindValue, type ReplaceOutcome } from './findSessions.svelte';
 import { STALE_NOTICE } from './findText';
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -101,6 +101,7 @@ describe('startFindValue: Mod+F', () => {
 });
 
 describe('replaceAll', () => {
+  const done: ReplaceOutcome = { kind: 'done', replaced: 1, same: 0, locked: 0, tally: { places: [], away: 0, unsure: 0, hidden: 0, locked: 0 } };
   async function ready(paras: string[], input: string) {
     const { fake, set } = make();
     const id = fake.addEditable('a.hwp', paras).docId;
@@ -115,6 +116,7 @@ describe('replaceAll', () => {
     const order: string[] = [];
     const editor = {
       revision: s.result!.revision,
+      left: false,
       applyBatch: async (cmds: EditCmd[], hold?: boolean): Promise<EditResult | null> => {
         order.push(hold ? 'hold' : 'batch');
         return fake.docEdit(id, cmds);
@@ -125,15 +127,18 @@ describe('replaceAll', () => {
     });
     // 커서는 있던 자리에 두라고 한다.
     expect(order).toEqual(['settle', 'hold']);
-    expect(o).toMatchObject({ kind: 'done', replaced: 2, locked: 0, more: false });
+    expect(o).toMatchObject({ kind: 'done', replaced: 2, same: 0, locked: 0 });
     expect(replaceNotice(o)).toEqual({ did: '2곳을 바꿨습니다.', missed: '' });
-    expect(replaceNotice({ kind: 'done', replaced: 2000, locked: 2, more: true, tally: { places: [], away: 0, unsure: 0, hidden: 0, locked: 0 } })).toEqual({ did: '2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.', missed: '잠긴 2곳은 그대로입니다.' });
+    expect(replaceNotice({ ...done, replaced: 2, same: 30, locked: 2 })).toEqual({
+      did: '2곳을 바꿨습니다.',
+      missed: '이미 같은 30곳은 그대로입니다. 잠긴 2곳은 그대로입니다.',
+    });
   });
 
   test('stale revision sends nothing and says STALE_NOTICE', async () => {
     const { s } = await ready(['시험'], '"시험" "검사"');
     let sent = 0;
-    const editor = { revision: 7, applyBatch: async () => (sent++, null) };
+    const editor = { revision: 7, left: false, applyBatch: async () => (sent++, null) };
     const o = await replaceAll(s, editor, async () => {});
     expect(o).toEqual({ kind: 'stale' });
     expect(sent).toBe(0);
@@ -143,7 +148,7 @@ describe('replaceAll', () => {
   test('알아듣지 못한 말이 남으면 아무것도 보내지 않고 그 말을 알린다', async () => {
     const { s } = await ready(['시험'], '"시험" "검사" 온 낱말, 몰라');
     let sent = 0;
-    const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => (sent++, null) }, async () => {});
+    const o = await replaceAll(s, { revision: s.result!.revision, left: false, applyBatch: async () => (sent++, null) }, async () => {});
     expect(o).toEqual({ kind: 'unread', rest: '몰라' });
     expect(sent).toBe(0);
     expect(replaceNotice(o)?.missed).toContain('알아듣지 못한 말이 있습니다: 몰라');
@@ -157,10 +162,33 @@ describe('replaceAll', () => {
     s.setInput('"시험" "검사"');
     await wait(160);
     let sent = 0;
-    const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => (sent++, null) }, async () => {});
-    expect(o).toEqual({ kind: 'nothing', locked: 1 });
+    const o = await replaceAll(s, { revision: s.result!.revision, left: false, applyBatch: async () => (sent++, null) }, async () => {});
+    expect(o).toEqual({ kind: 'nothing', same: 0, locked: 1 });
     expect(sent).toBe(0);
     expect(replaceNotice(o)).toEqual({ did: '', missed: '바꿀 수 있는 곳이 없습니다. 잠긴 1곳은 그대로입니다.' });
+  });
+
+  test('모두 이미 같으면 보내지 않고 그렇게 말한다', async () => {
+    const { s } = await ready(['시험 시험'], '"시험" "시험"');
+    let sent = 0;
+    const o = await replaceAll(s, { revision: s.result!.revision, left: false, applyBatch: async () => (sent++, null) }, async () => {});
+    expect([o, sent]).toEqual([{ kind: 'nothing', same: 2, locked: 0 }, 0]);
+    expect(replaceNotice(o)).toEqual({ did: '', missed: '바꿀 곳이 없습니다. 이미 같은 2곳은 그대로입니다.' });
+  });
+
+  test('나머지를 이어 받는 사이 글을 쳤거나 탭을 떠났으면 보내지 않고 말한다', async () => {
+    const { s } = await ready(Array.from({ length: 21 }, () => '시험'.repeat(100)), '"시험" "검사"');
+    const run = async (change: (e: { revision: number; left: boolean }) => void) => {
+      let sent = 0;
+      const editor = { revision: s.result!.revision, left: false, applyBatch: async () => (sent++, null) };
+      let calls = 0;
+      const o = await replaceAll(s, editor, async () => void (++calls === 2 && change(editor)));
+      return [o, sent];
+    };
+    const o = await run((e) => (e.left = true));
+    expect(o).toEqual([{ kind: 'left' }, 0]);
+    expect(replaceNotice({ kind: 'left' })?.missed).toBe('바꾸지 않았습니다. 바꾸기 전에 탭을 떠났습니다.');
+    expect(await run((e) => e.revision++)).toEqual([{ kind: 'stale' }, 0]);
   });
 
   test('second Enter while replacing is dropped', async () => {
@@ -168,7 +196,7 @@ describe('replaceAll', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let sent = 0;
-    const editor = { revision: s.result!.revision, applyBatch: async (c: EditCmd[]) => (sent++, fake.docEdit(id, c)) };
+    const editor = { revision: s.result!.revision, left: false, applyBatch: async (c: EditCmd[]) => (sent++, fake.docEdit(id, c)) };
     const first = replaceAll(s, editor, () => gate);
     expect(await replaceAll(s, editor, async () => {})).toEqual({ kind: 'busy' });
     release();
@@ -179,7 +207,7 @@ describe('replaceAll', () => {
 
   test('rejected batch has no notice of its own (onEditRejected tells)', async () => {
     const { s } = await ready(['시험'], '"시험" "검사"');
-    const o = await replaceAll(s, { revision: s.result!.revision, applyBatch: async () => null }, async () => {});
+    const o = await replaceAll(s, { revision: s.result!.revision, left: false, applyBatch: async () => null }, async () => {});
     expect(o).toEqual({ kind: 'rejected' });
     expect(replaceNotice(o)).toBeNull();
   });

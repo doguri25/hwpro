@@ -1232,7 +1232,9 @@ fn find_args_shapes() {
     assert!(a.ranges.is_empty());
     assert!(serde_json::from_str::<FindArgs>(r#"{"docId":"d1"}"#).is_err());
     let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험"}"#).unwrap();
-    assert_eq!((f.query.as_str(), f.options), ("시험", FindOptions::default()));
+    assert_eq!((f.query.as_str(), f.options, f.skip), ("시험", FindOptions::default(), 0));
+    let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험","skip":2000}"#).unwrap();
+    assert_eq!(f.skip, 2000);
     // 켠 것만 보낸다.
     let f: FindArgs = serde_json::from_str(r#"{"docId":"d1","query":"시험","options":{"ignoreSpace":true,"wholeWord":true}}"#).unwrap();
     assert_eq!(f.options, FindOptions { ignore_space: true, match_case: false, whole_word: true });

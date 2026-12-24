@@ -36,9 +36,12 @@ const realTimers: Timers = {
 };
 
 export type ReplacePlan =
-  | { kind: 'replace'; cmds: EditCmd[]; replaced: number; locked: number; more: boolean; revision: number; tally: FindTally }
-  | { kind: 'nothing'; locked: number }
+  /** `same`: 이미 바꿀 말과 같아 두는 곳. */
+  | { kind: 'replace'; cmds: EditCmd[]; replaced: number; same: number; locked: number; revision: number; tally: FindTally }
+  | { kind: 'nothing'; same: number; locked: number }
   | { kind: 'unread'; rest: string }
+  /** 계획하는 사이 막대 글이 바뀌었다. */
+  | { kind: 'busy' }
   | { kind: 'stale' };
 
 /** 묶음 빈칸과 고정폭 빈칸. 찾기는 보통 빈칸과 같게 본다. */
@@ -217,26 +220,43 @@ export class FindSession {
     this.excluded = next;
   }
 
-  /** 모두 바꾸기 계획. 결과의 수정 번호가 편집 세션 것과 다르면 stale을 돌려주고 다시 찾는다. */
-  plan(editorRevision: number): ReplacePlan {
+  /**
+   * 모두 바꾸기 계획. 결과의 수정 번호가 편집 세션 것과 다르면 stale을 돌려주고 다시 찾는다. 받은 것이 전부가 아니면 나머지를 이어 받는다:
+   * 앞의 것만 바꾸고 다시 찾으면, 바꿀 말이 찾을 말을 품을 때 바꾼 곳을 또 바꾼다. 이어 받을 때만 기다린다(다 받았으면 Enter를 누른 그 틈에
+   * 보내, 바로 탭을 떠나도 바뀐다).
+   */
+  plan(editorRevision: number): ReplacePlan | Promise<ReplacePlan> {
     const q = this.query;
     const r = this.result;
-    if (this.disposed || q === null || q.replace === null || q.find === '') return { kind: 'nothing', locked: 0 };
+    if (this.disposed || q === null || q.replace === null || q.find === '') return { kind: 'nothing', same: 0, locked: 0 };
     if (q.rest !== '') return { kind: 'unread', rest: q.rest };
-    if (!r || r.revision !== editorRevision) {
-      this.known = Math.max(this.known, editorRevision);
-      this.refind();
-      return { kind: 'stale' };
+    if (!r || r.revision !== editorRevision) return this.outdated(editorRevision);
+    return r.matches.length < r.total ? this.gather(q, r) : this.planOf(q, r, r.matches, this.excluded);
+  }
+
+  /** 나머지를 이어 받아 계획한다. */
+  private async gather(q: FindQuery, r: FindResult): Promise<ReplacePlan> {
+    const { excluded } = this;
+    const all = [...r.matches];
+    while (all.length < r.total) {
+      const next = await this.ask(q, all.length);
+      if (this.disposed || this.query !== q) return { kind: 'busy' };
+      if (next.revision !== r.revision || next.matches.length === 0) return this.outdated(next.revision);
+      all.push(...next.matches);
     }
-    const locked = r.matches.filter((m) => m.locked).length;
-    const take = r.matches
-      .map((m, i) => ({ m, i }))
-      .filter(({ m, i }) => !m.locked && !this.excluded.has(i))
-      .sort((a, b) => docOrder(b.m.start, a.m.start));
-    if (take.length === 0) return { kind: 'nothing', locked };
-    const text = q.replace;
+    return this.planOf(q, r, all, excluded);
+  }
+
+  /** `excluded`는 `all`의 번호다. */
+  private planOf(q: FindQuery, r: FindResult, all: readonly FindMatch[], excluded: ReadonlySet<number>): ReplacePlan {
+    const locked = all.filter((m) => m.locked).length;
+    const open = all.map((m, i) => ({ m, i })).filter(({ m, i }) => !m.locked && !excluded.has(i));
+    const text = q.replace ?? '';
+    const take = open.filter(({ m }) => m.text !== text).sort((a, b) => docOrder(b.m.start, a.m.start));
+    const same = open.length - take.length;
+    if (take.length === 0) return { kind: 'nothing', same, locked };
     const tally = tallyOf(take.map(({ m }) => m), this.view, (k) => this.rects.get(take[k].i));
-    return { kind: 'replace', cmds: take.flatMap(({ m }) => replaceCmds(m, text)), replaced: take.length, locked, more: r.total > r.matches.length, revision: r.revision, tally };
+    return { kind: 'replace', cmds: take.flatMap(({ m }) => replaceCmds(m, text)), replaced: take.length, same, locked, revision: r.revision, tally };
   }
 
   /** 찾기를 멈추고 모두 잊는다. */
@@ -265,6 +285,17 @@ export class FindSession {
     this.live = '';
   }
 
+  /** `revision`까지 바뀐 문서에서 다시 찾는다. */
+  private outdated(revision: number): ReplacePlan {
+    this.known = Math.max(this.known, revision);
+    this.refind();
+    return { kind: 'stale' };
+  }
+
+  private ask(q: FindQuery, skip?: number): Promise<FindResult> {
+    return this.backend.docFind(this.docId, q.find, Object.keys(q.options).length > 0 ? q.options : undefined, skip);
+  }
+
   private cancelTimer(): void {
     if (this.timer !== null) {
       this.timers.clear(this.timer);
@@ -286,7 +317,7 @@ export class FindSession {
     const g = ++this.gen;
     let r: FindResult;
     try {
-      r = await this.backend.docFind(this.docId, q.find, Object.keys(q.options).length > 0 ? q.options : undefined);
+      r = await this.ask(q);
     } catch (e) {
       quiet(e);
       if (g !== this.gen) return;

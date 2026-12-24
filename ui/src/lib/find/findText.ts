@@ -103,8 +103,11 @@ export function liveText(current: number, total: number, stepped: boolean, tally
 /** 잠겨서 바꾸지 못한 곳(없으면 빈 글). */
 export const lockedKept = (k: number) => (k > 0 ? `잠긴 ${num(k)}곳은 그대로입니다.` : '');
 
+/** 이미 바꿀 말과 같아 두는 곳(없으면 빈 글). */
+export const sameKept = (k: number) => (k > 0 ? `이미 같은 ${num(k)}곳은 그대로입니다.` : '');
+
 /** `done`은 바꾼 곳들을 센 것이다. */
-export function replacedNotice(replaced: number, more: boolean, done?: FindTally): string {
+export function replacedNotice(replaced: number, done?: FindTally): string {
   const zones = done?.places.filter((p) => p.place !== 'body') ?? [];
   const unseen = !done
     ? ''
@@ -113,17 +116,19 @@ export function replacedNotice(replaced: number, more: boolean, done?: FindTally
         done.unsure > 0 && `다른 쪽일 수 있는 것이 ${num(done.unsure)}곳`,
         done.hidden > 0 && `어느 쪽에도 안 보이는 것이 ${num(done.hidden)}곳`,
       ].filter(Boolean).join(', ');
-  return `${num(replaced)}곳을 바꿨습니다${zones.length > 0 ? `(${placeList(zones, ', ')})` : ''}.` + (unseen && ` 이 가운데 ${unseen}입니다.`) + (more ? ' 남은 곳은 다시 찾았습니다.' : '');
+  return `${num(replaced)}곳을 바꿨습니다${zones.length > 0 ? `(${placeList(zones, ', ')})` : ''}.` + (unseen && ` 이 가운데 ${unseen}입니다.`);
 }
 
-export function nothingToReplaceNotice(locked: number): string {
-  return `바꿀 수 있는 곳이 없습니다. ${lockedKept(locked)}`.trim();
+export function nothingToReplaceNotice(same: number, locked: number): string {
+  return [same > 0 ? '바꿀 곳이 없습니다.' : '바꿀 수 있는 곳이 없습니다.', sameKept(same), lockedKept(locked)].filter(Boolean).join(' ');
 }
 
 const WORD_GUIDE = '따옴표 뒤에 띄어쓰기 무시, 대소문자 가리기, 온 낱말을 적을 수 있습니다.';
 export const unreadNotice = (rest: string): string => `바꾸지 않았습니다. 알아듣지 못한 말이 있습니다: ${stray(rest)}. ${WORD_GUIDE}`;
 
 export const STALE_NOTICE = '문서가 바뀌어 다시 찾았습니다. 확인하고 Enter를 다시 눌러 주세요.';
+
+export const LEFT_NOTICE = '바꾸지 않았습니다. 바꾸기 전에 탭을 떠났습니다.';
 
 /** 찾은 곳이 없을 때 막대 아래의 작은 글줄. */
 export const NONE_HINT = '닫는 따옴표 뒤에 띄어쓰기 무시라고 적으면 빈칸을 빼고 찾습니다.';

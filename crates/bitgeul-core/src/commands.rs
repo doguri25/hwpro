@@ -166,7 +166,7 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             if a.query.chars().count() > FIND_QUERY_MAX_CHARS {
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
-            json(&core.docs.find_with(&a.doc_id, a.query, a.options).map_err(CmdError::new)?)
+            json(&core.docs.find_with(&a.doc_id, a.query, a.options, a.skip).map_err(CmdError::new)?)
         }
         "doc_find_rects" => {
             let a: FindRectsArgs = parse(args)?;

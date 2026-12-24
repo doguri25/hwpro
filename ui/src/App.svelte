@@ -824,8 +824,8 @@
     const o = await replaceAll(s, ed, settleFor(t.docId, false)).catch((e: unknown) => void onerr(e, t.docId));
     const n = o ? replaceNotice(o) : null;
     if (n) tell(t.docId, n.did, n.missed, 5000);
-    // 남은 곳이 없으면 막대를 비우고 문서로. 2,000곳 넘게 남았으면 막대를 두고 다시 찾는다(replaceAll이 알렸다).
-    if (o?.kind === 'done' && !o.more) {
+    // 바꿨으면 막대를 비우고 문서로.
+    if (o?.kind === 'done') {
       t.view.bar = '';
       s.clear();
       if (store.activeId === t.docId) focusViewSoon();

@@ -7,7 +7,7 @@
 //! - 견주는 글자(`Needle::key`): 묶음·고정폭 빈칸은 빈칸, 대소문자를 가리지 않으면 소문자(글자 하나일 때만). 길이가 변하지 않아
 //!   견주는 열의 번호가 스칼라 번호다.
 //! - 글자 묶음(확장 묶음)을 가르는 자리는 버린다(세지도 않는다). 버리면 그 시작 다음 글자부터 다시 찾는다.
-//! - 2,000곳(`FIND_MAX_MATCHES`)까지만 자리를 만들고 그 뒤로는 수만 센다.
+//! - 한 번에 2,000곳(`FIND_MAX_MATCHES`)까지만 자리를 만들고 그 뒤로는 수만 센다. 그 뒤의 것은 건너뛸 수(`skip`)를 주고 이어 받는다.
 //! - 잠김은 그 자리에 `ReplaceRange`를 보냈을 때와 같은 검사로 정한다. 어긋나면 모두 바꾸기가 한 곳 때문에 통째로 막힌다.
 //! - 쪽 길잡이: 쪽마다 첫 최상위 문단 표(`PageIndex`)를 수정 번호마다 한 번 만들어 이분 탐색한다. 머리말은 그려진 쪽을 본다.
 //!   길잡이일 뿐이고 참 네모는 `find_rects`(범위마다 `select`)가 준다.
@@ -150,9 +150,10 @@ struct Found {
     zone: Option<FindZone>,
 }
 
-/// 걷기 상태: 찾을 말, 모은 곳(상한까지), 전체 수.
+/// 걷기 상태: 찾을 말, 모은 곳(`skip`째 뒤부터 상한까지), 전체 수.
 struct Walk<'q> {
     needle: &'q Needle,
+    skip: u64,
     found: Vec<Found>,
     total: u64,
     section: u32,
@@ -166,7 +167,7 @@ impl Walk<'_> {
     fn para(&mut self, zone: Option<FindZone>, from: u32, p: &Paragraph) {
         for (a, b) in self.needle.ranges(&p.text, from) {
             self.total += 1;
-            if self.found.len() < FIND_MAX_MATCHES {
+            if self.total > self.skip && self.found.len() < FIND_MAX_MATCHES {
                 let at = |offset| TextPos { section: self.section, para: self.top, offset, cell: self.path.clone() };
                 self.found.push(Found {
                     start: at(a),
@@ -282,13 +283,13 @@ impl PageIndex {
 impl DocEngine {
     /// 찾기. 대소문자를 가리지 않고 빈칸까지 견준다.
     pub fn find(&mut self, query: &str) -> Result<FindResult, EngineError> {
-        self.find_with(query, &FindOptions::default())
+        self.find_with(query, &FindOptions::default(), 0)
     }
 
     /// 찾기. 순서: (찾을 것이 없는 말은 곧바로 0곳) → 조합 칸 비우기 → (고칠 수 있으면) 기준 확보
     /// (`ensure_base`, 못 만들면 보기만으로 바뀌고 계속) → 쪽 길잡이 표(수정 번호가 같으면 다시 씀) → 걷기.
-    /// 찾을 말 길이(`FIND_QUERY_MAX_CHARS`)는 명령 층이 본다. 결과의 `doc_id`는 비워 둔다.
-    pub fn find_with(&mut self, query: &str, opts: &FindOptions) -> Result<FindResult, EngineError> {
+    /// 찾을 말 길이(`FIND_QUERY_MAX_CHARS`)는 명령 층이 본다. 결과의 `doc_id`는 비워 둔다. 앞의 `skip`곳은 세기만 한다.
+    pub fn find_with(&mut self, query: &str, opts: &FindOptions, skip: u32) -> Result<FindResult, EngineError> {
         let Some(needle) = Needle::new(query, *opts) else {
             return Ok(FindResult {
                 doc_id: String::new(),
@@ -307,7 +308,7 @@ impl DocEngine {
         };
         self.ensure_page_index();
 
-        let mut w = Walk { needle: &needle, found: Vec::new(), total: 0, section: 0, top: 0, path: Vec::new() };
+        let mut w = Walk { needle: &needle, skip: skip.into(), found: Vec::new(), total: 0, section: 0, top: 0, path: Vec::new() };
         for (si, section) in (0u32..).zip(&self.core.document().sections) {
             for (pi, p) in (0u32..).zip(&section.paragraphs) {
                 (w.section, w.top) = (si, pi);
@@ -329,7 +330,7 @@ impl DocEngine {
             doc_id: String::new(),
             revision: self.revision,
             total: u32::try_from(total).unwrap_or(u32::MAX),
-            truncated: total > FIND_MAX_MATCHES as u64,
+            truncated: total > u64::from(skip) + FIND_MAX_MATCHES as u64,
             matches,
         })
     }

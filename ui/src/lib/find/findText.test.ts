@@ -22,12 +22,11 @@ test('live text', () => {
 });
 
 test('notices', () => {
-  expect(replacedNotice(10, false)).toBe('10곳을 바꿨습니다.');
+  expect(replacedNotice(10)).toBe('10곳을 바꿨습니다.');
   expect(lockedKept(2)).toBe('잠긴 2곳은 그대로입니다.');
   expect(lockedKept(0)).toBe('');
-  expect(replacedNotice(2000, true)).toBe('2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.');
-  expect(nothingToReplaceNotice(3)).toBe('바꿀 수 있는 곳이 없습니다. 잠긴 3곳은 그대로입니다.');
-  expect(nothingToReplaceNotice(0)).toBe('바꿀 수 있는 곳이 없습니다.');
+  expect(nothingToReplaceNotice(0, 3)).toBe('바꿀 수 있는 곳이 없습니다. 잠긴 3곳은 그대로입니다.');
+  expect(nothingToReplaceNotice(0, 0)).toBe('바꿀 수 있는 곳이 없습니다.');
   expect(STALE_NOTICE).toBe('문서가 바뀌어 다시 찾았습니다. 확인하고 Enter를 다시 눌러 주세요.');
 });
 
@@ -65,10 +64,10 @@ test('지금 차례의 자리 이름', () => {
 
 test('바꾼 뒤의 알림은 본문 밖과 못 본 것을 말한다', () => {
   const done = tallyOf([m(undefined, 0), m('header', 0), m('footnote', 5), m('footnote', 6), m('header', null, { hidden: true })], [0, 0]);
-  expect(replacedNotice(5, false, done)).toBe(
+  expect(replacedNotice(5, done)).toBe(
     '5곳을 바꿨습니다(머리말 2곳, 각주 2곳). 이 가운데 다른 쪽의 것이 2곳, 어느 쪽에도 안 보이는 것이 1곳입니다.',
   );
-  expect(replacedNotice(1, false, tallyOf([m(undefined, 0)], [0, 0]))).toBe('1곳을 바꿨습니다.');
+  expect(replacedNotice(1, tallyOf([m(undefined, 0)], [0, 0]))).toBe('1곳을 바꿨습니다.');
 });
 
 test('여러 쪽에 걸친 표나 문단 안의 것은 네모가 놓인 쪽으로 센다', () => {
@@ -80,7 +79,7 @@ test('여러 쪽에 걸친 표나 문단 안의 것은 네모가 놓인 쪽으�
   const t = tallyOf(all, [0, 0], (i) => rects[i]);
   expect([t.away, t.unsure]).toEqual([1, 2]);
   expect(whereText(t, {}, 5, 5)).toBe('본문 4곳 · 머리말 1곳 · 다른 쪽 1곳 이상');
-  expect(replacedNotice(5, false, t)).toBe('5곳을 바꿨습니다(머리말 1곳). 이 가운데 다른 쪽의 것이 1곳, 다른 쪽일 수 있는 것이 2곳입니다.');
+  expect(replacedNotice(5, t)).toBe('5곳을 바꿨습니다(머리말 1곳). 이 가운데 다른 쪽의 것이 1곳, 다른 쪽일 수 있는 것이 2곳입니다.');
   expect(tallyOf(all, [2, 2], (i) => rects[i]).away).toBe(1);
   // 쪽을 모르는 머리말은 다른 쪽으로 세지 않는다.
   expect(tallyOf([m('header', null)], [40, 41]).away).toBe(0);

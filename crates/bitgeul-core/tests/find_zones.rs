@@ -62,7 +62,7 @@ fn find(e: &mut DocEngine, q: &str) -> FindResult {
 fn with(e: &mut DocEngine, q: &str, f: impl FnOnce(&mut FindOptions)) -> Vec<FindMatch> {
     let mut o = FindOptions::default();
     f(&mut o);
-    e.find_with(q, &o).expect("찾기").matches
+    e.find_with(q, &o, 0).expect("찾기").matches
 }
 
 fn ranges(ms: &[FindMatch]) -> Vec<FindRange> {

@@ -1606,6 +1606,9 @@ pub struct FindArgs {
     /// 없으면 모두 끈 것.
     #[serde(default)]
     pub options: FindOptions,
+    /// 앞에서부터 이만큼은 세기만 하고 그 뒤의 것을 준다(받은 것이 전부가 아닐 때 이어 받는다). 수정 번호가 같아야 이어진다.
+    #[serde(default)]
+    pub skip: u32,
 }
 
 /// 찾는 법. 묶음 빈칸과 고정폭 빈칸은 늘 보통 빈칸과 같게 본다.

@@ -446,7 +446,7 @@ export function createBackend(): AppBackend {
       await call<null>('history_close', { docId });
     },
     historyRestore: (docId: DocId, version: number) => call<HistoryRestored>('history_restore', { docId, version }),
-    docFind: (docId: DocId, query: string, options?: FindOptions) => call<FindResult>('doc_find', { docId, query, options }),
+    docFind: (docId: DocId, query: string, options?: FindOptions, skip?: number) => call<FindResult>('doc_find', { docId, query, options, skip }),
     docFindRects: (docId: DocId, ranges: FindRange[], pages?: [number, number]) =>
       call<FindRects>('doc_find_rects', { docId, ranges, pages }),
     docCheck: (docId: DocId) => call<CheckResult>('doc_check', { docId }),

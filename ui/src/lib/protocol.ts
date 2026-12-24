@@ -574,7 +574,8 @@ export interface Backend {
   historyClose(docId: DocId): Promise<void>;
   historyRestore(docId: DocId, version: number): Promise<HistoryRestored>;
   // ---- M3b 찾기·바꾸기 ----
-  docFind(docId: DocId, query: string, options?: FindOptions): Promise<FindResult>;
+  /** `skip`: 앞에서부터 이만큼은 세기만 하고 그 뒤의 것을 준다(받은 것이 전부가 아닐 때 이어 받는다). */
+  docFind(docId: DocId, query: string, options?: FindOptions, skip?: number): Promise<FindResult>;
   /** `pages`(처음과 끝)는 보고 있는 쪽이다: 머리말·꼬리말은 그 쪽마다의 네모를 준다. */
   docFindRects(docId: DocId, ranges: FindRange[], pages?: [number, number]): Promise<FindRects>;
   // ---- K1 공문 표기 검사 ----

@@ -3379,8 +3379,8 @@ export class FakeBackend implements AppBackend {
     );
   }
 
-  async docFind(docId: DocId, query: string, options?: FindOptions): Promise<FindResult> {
-    this.record('doc_find', { docId, query, ...(options ? { options } : {}) });
+  async docFind(docId: DocId, query: string, options?: FindOptions, skip = 0): Promise<FindResult> {
+    this.record('doc_find', { docId, query, ...(options ? { options } : {}), ...(skip > 0 ? { skip } : {}) });
     this.findCounts.set(docId, (this.findCounts.get(docId) ?? 0) + 1);
     if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
@@ -3407,7 +3407,7 @@ export class FakeBackend implements AppBackend {
         if (!bounds.has(a) || !bounds.has(b)) continue;
         if (wholeWord && ((latin(chars[a]) && latin(chars[a - 1])) || (latin(chars[b - 1]) && latin(chars[b])))) continue;
         result.total++;
-        if (result.matches.length < FIND_MAX_MATCHES) result.matches.push({ ...make(a, b), text: chars.slice(a, b).join('') });
+        if (result.total > skip && result.matches.length < FIND_MAX_MATCHES) result.matches.push({ ...make(a, b), text: chars.slice(a, b).join('') });
         i += q.length - 1;
       }
     };
@@ -3433,7 +3433,7 @@ export class FakeBackend implements AppBackend {
         );
       }
     });
-    result.truncated = result.total > result.matches.length;
+    result.truncated = result.total > skip + FIND_MAX_MATCHES;
     return result;
   }
 

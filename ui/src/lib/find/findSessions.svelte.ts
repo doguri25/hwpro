@@ -5,7 +5,7 @@ import type { Backend, DocId, EditCmd, EditResult, TextPos } from '../protocol';
 import { detectMode } from '../chrome/inputMode';
 import { findBarValue } from './findQuery';
 import { FindSession, type Timers } from './findSession.svelte';
-import { lockedKept, nothingToReplaceNotice, replacedNotice, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
+import { LEFT_NOTICE, lockedKept, nothingToReplaceNotice, replacedNotice, sameKept, STALE_NOTICE, unreadNotice, type FindTally } from './findText';
 
 /** 탭마다 찾기 세션 하나. 탭이 닫히면(sync) 또는 문서를 다시 열면(쪽 정보가 새 배열) 옛 세션을 내린다. */
 export class FindSessions {
@@ -78,20 +78,24 @@ export type ReplaceOutcome =
   | { kind: 'busy' }
   | { kind: 'stale' }
   | { kind: 'unread'; rest: string }
-  | { kind: 'nothing'; locked: number }
+  | { kind: 'nothing'; same: number; locked: number }
   | { kind: 'rejected' }
-  | { kind: 'done'; replaced: number; locked: number; more: boolean; tally: FindTally };
+  /** 보내기 전에 탭을 떠났다. */
+  | { kind: 'left' }
+  | { kind: 'done'; replaced: number; same: number; locked: number; tally: FindTally };
 
 /** 모두 바꾸기에 쓰는 편집 세션의 몫. */
 export interface BatchEditor {
   readonly revision: number;
+  /** 화면이 내려가 새 묶음을 받지 않는다. */
+  readonly left: boolean;
   /** `hold`: 커서를 고친 곳으로 옮기지 않고 있던 글 자리에 둔다(되돌릴 때도). */
   applyBatch(cmds: EditCmd[], hold?: boolean): Promise<EditResult | null>;
 }
 
 /**
  * 모두 바꾸기. 편집 세션에 밀린 입력이 다 핵심부에 닿은 뒤(`settle`)의 수정 번호로 계획한다. 낡았으면 보내지 않는다
- * (세션이 스스로 다시 찾는다). 성공하면 세션에 문서가 바뀌었다고 알린다(넘침이면 남은 곳을 다시 찾는다).
+ * (세션이 스스로 다시 찾는다). 성공하면 세션에 문서가 바뀌었다고 알린다.
  */
 export async function replaceAll(session: FindSession, editor: BatchEditor, settle: () => Promise<void>): Promise<ReplaceOutcome> {
   // 앞 Enter의 모두 바꾸기가 끝나기 전에 다시 누른 Enter는 버린다(같은 곳을 두 번 보내지 않게).
@@ -99,13 +103,21 @@ export async function replaceAll(session: FindSession, editor: BatchEditor, sett
   busy.add(session);
   try {
     await settle();
-    const p = session.plan(editor.revision);
+    const plan = session.plan(editor.revision);
+    const p = plan instanceof Promise ? await plan : plan;
     if (p.kind !== 'replace') return p;
+    // 나머지를 이어 받는 사이 친 글이 있을 수 있다.
+    if (plan instanceof Promise) await settle();
+    if (editor.left) return { kind: 'left' };
+    if (editor.revision !== p.revision) {
+      session.docChanged(editor.revision);
+      return { kind: 'stale' };
+    }
     // 마지막에 고친 곳이 머리말이면 커서가 거기로 들어가 다음 글자가 모든 쪽에 찍힌다.
     const r = await editor.applyBatch(p.cmds, true);
     if (r === null) return { kind: 'rejected' };
     session.docChanged(r.revision);
-    return { kind: 'done', replaced: p.replaced, locked: p.locked, more: p.more, tally: p.tally };
+    return { kind: 'done', replaced: p.replaced, same: p.same, locked: p.locked, tally: p.tally };
   } finally {
     busy.delete(session);
   }
@@ -120,11 +132,13 @@ export function replaceNotice(o: ReplaceOutcome): { did: string; missed: string 
     case 'unread':
       return { did: '', missed: unreadNotice(o.rest) };
     case 'nothing':
-      return { did: '', missed: nothingToReplaceNotice(o.locked) };
+      return { did: '', missed: nothingToReplaceNotice(o.same, o.locked) };
+    case 'left':
+      return { did: '', missed: LEFT_NOTICE };
     case 'busy':
     case 'rejected':
       return null;
     case 'done':
-      return { did: replacedNotice(o.replaced, o.more, o.tally), missed: lockedKept(o.locked) };
+      return { did: replacedNotice(o.replaced, o.tally), missed: [sameKept(o.same), lockedKept(o.locked)].filter(Boolean).join(' ') };
   }
 }

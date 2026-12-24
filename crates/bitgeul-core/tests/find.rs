@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::CaptureOptions;
-use bitgeul_core::protocol::{CellStep, EditCmd, FindMatch, FindRange, TextPos, FIND_MAX_MATCHES};
+use bitgeul_core::protocol::{CellStep, EditCmd, FindMatch, FindOptions, FindRange, TextPos, FIND_MAX_MATCHES};
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, edit_fixture, hwpx_fixture, inner_hwp_fixture, locked_hwp_fixture,
     object_fixture, EditFixture, ObjectKind,
@@ -155,6 +155,23 @@ fn caps_matches_and_counts_all() {
     assert_eq!((r.total, r.truncated, r.matches.len()), (2500, true, FIND_MAX_MATCHES));
     // 목록은 걷기 앞쪽 2,000곳이다.
     assert_eq!(r.matches.last().unwrap().start.para, 1999);
+}
+
+/// 받은 것이 전부가 아니면 건너뛸 수를 주고 이어 받는다.
+#[test]
+fn the_rest_comes_after_the_skipped_ones() {
+    let mut e = plain(250);
+    let first = e.find("시험").unwrap();
+    let mut rest = |skip| {
+        let r = e.find_with("시험", &FindOptions::default(), skip).unwrap();
+        assert_eq!((r.revision, r.total), (first.revision, 2500));
+        (r.truncated, r.matches.iter().map(|m| m.start.para).collect::<Vec<_>>())
+    };
+    assert_eq!(rest(0), (true, (0..2000).collect()));
+    assert_eq!(rest(300), (true, (300..2300).collect()));
+    assert_eq!(rest(500), (false, (500..2500).collect()));
+    assert_eq!(rest(2000), (false, (2000..2500).collect()));
+    assert_eq!(rest(2500), (false, vec![]));
 }
 
 #[test]
