@@ -6,6 +6,7 @@
 //!
 //! 되돌리기는 바꾸기 전 문단의 사본이다. 붙어 있는 자리에서만 잡으므로 모두 바꾸기에서도 사본이 쌓이지 않는다.
 
+use rhwp::model::control::{Control, FieldType};
 use rhwp::model::hyperlink_format;
 use rhwp::model::paragraph::{CharShapeRef, Paragraph, TAB_EXT_PLACEHOLDER};
 use rhwp::DocumentCore;
@@ -33,9 +34,15 @@ impl PartialEq for Before {
 fn is_beside(p: &Paragraph, a: usize, b: usize) -> bool {
     let near = |at: usize| (a..=b).contains(&at);
     let raw = |at: u32| raw_span(p, a, b).is_some_and(|(first, last)| (first..=last).contains(&at));
+    // 글자를 차지하지 않는 것(구역 정의, 책갈피)이 a에 붙어 있으면 rhwp의 넣기도 그 뒤에 넣지만 둘은 다르다: 앞 글이 있는 문단의 끝에서는 그
+    // 앞에 넣고, 다른 문단에서 닫히는 블록 책갈피의 시작이면 블록 밖에 넣는다.
+    let at_end = a > 0 && b == p.char_offsets.len();
+    let opens_block = |i: usize| {
+        matches!(&p.controls[i], Control::Field(f) if f.field_type == FieldType::Bookmark) && !p.field_ranges.iter().any(|r| r.control_idx == i)
+    };
+    let kept_in_front = |i: usize| at_end || edit::is_split_movable(&p.controls[i]) || opens_block(i);
     p.field_ranges.iter().any(|f| f.start_char_idx <= b && f.end_char_idx >= a)
-        // 구역 정의나 책갈피처럼 글 앞에 있던 것은 넣기도 앞에 둔다.
-        || positions_of(p).iter().zip(&p.controls).any(|(&at, c)| at == b || (at == a && edit::is_split_movable(c)))
+        || positions_of(p).into_iter().enumerate().any(|(i, at)| at == b || (at == a && kept_in_front(i)))
         || p.orphan_field_ends.iter().any(|e| near(e.char_idx))
         || p.title_marks.iter().any(|m| near(m.char_idx))
         || p.markpen_marks.iter().any(|m| near(m.char_idx))
@@ -280,8 +287,6 @@ mod tests {
     /// 거절해도, 되살려도 표의 상자는 지금 것 그대로다.
     #[test]
     fn a_table_keeps_its_box() {
-        use rhwp::model::control::Control;
-
         let mut p = mixed();
         p.controls = vec![Control::Table(Box::default())];
         let table = |p: &Paragraph| if let Some(Control::Table(t)) = p.controls.first() { std::ptr::from_ref(&**t) as usize } else { 0 };

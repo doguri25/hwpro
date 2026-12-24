@@ -576,6 +576,52 @@ fn marked_fixture(hwpx: bool, texts: &[&str], put: impl Fn(&mut rhwp::DocumentCo
     if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
 }
 
+fn bookmark_place(at: &TextPos) -> rhwp::document_core::queries::BookmarkPlace {
+    let cell_path = at.cell.iter().map(|s| (s.control as usize, s.cell as usize, s.para as usize)).collect();
+    rhwp::document_core::queries::BookmarkPlace { section: 0, para: at.para as usize, cell_path, header_footer: None }
+}
+
+/// 책갈피 바로 뒤에서 문단 끝까지인 낱말을 바꿔도 책갈피는 새 글 앞에 남는다.
+#[test]
+fn a_bookmark_stays_before_the_text_that_ends_the_paragraph() {
+    for hwpx in [false, true] {
+        for spot in [2, 0] {
+            let o = marked_fixture(hwpx, &["가나시험"], |core, at| {
+                let done = core.add_bookmark_at_native(&bookmark_place(at), spot, &format!("표시{}", at.para)).expect("책갈피");
+                assert!(done.contains("true"), "{done}");
+            });
+            for at in [body(2, 0), cp(1, 0, 0)] {
+                let (text, spots, _) = laid(&DocEngine::open(&o).unwrap(), &at);
+                let len = text.chars().count() as u32;
+                assert_eq!(spots, [spot], "hwpx={hwpx} {at:?} {text}");
+                for new in ["새로운 말", ""] {
+                    stays_in_place(&o, &at, (spot as u32, len), new);
+                    stays_in_place(&o, &at, (spot as u32, spot as u32 + 1), new);
+                }
+            }
+        }
+    }
+}
+
+/// 여러 문단에 걸친 블록 책갈피의 첫 낱말을 바꾸면 새 낱말도 블록 안이다.
+#[test]
+fn the_first_word_of_a_block_bookmark_stays_in_the_block() {
+    for hwpx in [false, true] {
+        let o = marked_fixture(hwpx, &["가나시험 끝", "다음 문단"], |core, at| {
+            let next = at.cell.last().map_or(at.para, |s| s.para) as usize + 1;
+            let done = core.add_block_bookmark_native(&bookmark_place(at), 2, next, 2, &format!("묶음{next}")).expect("블록 책갈피");
+            assert!(done.contains("true"), "{done}");
+        });
+        for at in [body(2, 0), cp(1, 0, 0)] {
+            let (_, spots, fields) = laid(&DocEngine::open(&o).unwrap(), &at);
+            assert_eq!((spots, fields), (vec![2], vec![]), "hwpx={hwpx} {at:?}");
+            for new in ["새로운 말", ""] {
+                stays_in_place(&o, &at, (2, 4), new);
+            }
+        }
+    }
+}
+
 /// 형광펜을 칠한 낱말이 문단 글 전부면, 빈 글로 바꾼 뒤에 친 글도 그 문단의 글자 모양이다.
 #[test]
 fn an_emptied_paragraph_keeps_its_letter_shape() {
