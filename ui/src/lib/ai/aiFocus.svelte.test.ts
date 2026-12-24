@@ -243,6 +243,16 @@ describe('모두 보기의 제안 카드', () => {
     expect([card(), !!grid(), s.text()]).toEqual([null, true, s.was]);
   });
 
+  test('제안을 받은 Enter를 누른 채로 있어도 모두 보기에서 나가지 않는다', async () => {
+    const s = await all(['가 하나']);
+    await read(s);
+    hit('Enter');
+    await s.calm();
+    hit('Enter', { repeat: true });
+    await s.calm();
+    expect([s.text(), card(), !!grid()]).toEqual(['가 하나 (고침)', null, true]);
+  });
+
   test('찾기를 열면 듣기를 그친다: 막대의 Enter는 제안을 받지 않는다', async () => {
     const s = await all(['가 하나']);
     await read(s);
@@ -573,6 +583,60 @@ describe('친 글이 가는 곳', () => {
     s.ta().focus();
     await s.done();
     expect([s.text(), s.notice(), up]).toEqual(['가 하나 (고침)', AI_TEXT.applied(1, 1), true]);
+  });
+
+  describe('제안을 받은 Enter를 누른 채로 있다', () => {
+    const repeat = async (s: TestApp, k = 'Enter') => {
+      for (let i = 0; i < 3; i++) {
+        hit(k, { repeat: true });
+        await s.flush(5);
+      }
+    };
+    /** `place`에서 Enter로 받고, 반영이 끝나 카드가 사라진 뒤까지 누르고 있다. */
+    const held = async (place: string) => {
+      const s = await asked(['가 하나']);
+      await s.came();
+      await read(s);
+      if (place === '종이') s.ta().focus();
+      if (place === '카드 단추') card()!.querySelector<HTMLElement>('button.ok')!.focus();
+      hit('Enter');
+      await repeat(s);
+      await s.calm();
+      expect([card(), document.activeElement]).toEqual([null, s.ta()]);
+      await repeat(s);
+      await s.calm();
+      return s;
+    };
+
+    test.each(['막대', '종이', '카드 단추'])('%s: 뗄 때까지 되풀이는 문서에 들어가지 않고, 새로 누른 Enter는 문단을 나눈다', async (place) => {
+      const s = await held(place);
+      expect(s.text()).toBe('가 하나 (고침)');
+      hit('Enter');
+      await repeat(s);
+      await s.calm();
+      expect(s.text()).toBe('가 하나 (고침)////');
+    });
+
+    test('떼는 것을 못 봤어도 새로 누른 Enter부터는 듣는다', async () => {
+      const s = await held('종이');
+      hit('Shift', { shiftKey: true });
+      await repeat(s);
+      await s.calm();
+      expect(s.text()).toBe('가 하나 (고침)');
+      hit('Enter');
+      await repeat(s);
+      await s.calm();
+      expect(s.text()).toBe('가 하나 (고침)////');
+    });
+
+    test('막대 명령의 Enter를 누른 채로 있어도 문단을 나누지 않는다', async () => {
+      const s = await asked(['가 하나']);
+      await s.say('/쪽 1');
+      expect(document.activeElement).toBe(s.ta());
+      await repeat(s);
+      await s.calm();
+      expect(s.text()).toBe(s.was);
+    });
   });
 
   for (const place of ['막대', '종이']) {

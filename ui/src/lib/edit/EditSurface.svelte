@@ -114,6 +114,14 @@
   /** 마지막 입력 사건(글쇠·입력기·붙여넣기)이 온 때. */
   let lastInputAt = 0;
 
+  /** 누르고 있으면 문서를 거듭 고치는 글쇠. */
+  const HOLDS: ReadonlySet<string> = new Set(['Enter', 'Backspace', 'Delete']);
+  /**
+   * 그 가운데 종이가 누름부터 받은 것. 입력기가 쓴 누름은 이름을 믿을 수 없어 'ime'로만 적는다. 다른 곳(막대, 제안 카드, 앞 탭)에서
+   * 누른 채 초점만 종이로 왔으면 이것과 다르므로 그 되풀이를 버린다.
+   */
+  let mine: string | null = null;
+
   /**
    * 입력 사건이 `quietMs` 동안 오지 않을 때까지(길어도 `maxMs`) 기다린다. 앱 끝내기 마무리가 쓴다: 실제 입력기(ibus)는 글쇠를
    * 늦게 넘겨서, 빠르게 친 직후 창을 닫으면 끝 글자들이 아직 입력기 쪽에 있다(check-ime S11·S12).
@@ -347,8 +355,11 @@
     if ((!ime.composing && ime.held === '') || !ta) return;
     const pending = editor.composing;
     const before = commits;
+    // 초점은 바로 돌아온다: 누르고 있는 글쇠는 그대로 종이의 것이다.
+    const key = mine;
     ta.blur();
     focusInput();
+    mine = key;
     if (!force || commits !== before || pending === '') return;
     forced = pending;
     ime = initialIme();
@@ -375,8 +386,13 @@
    */
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
+    const byIme = inIme(e) || e.keyCode === 229;
+    if (!e.repeat && (byIme || HOLDS.has(e.key))) mine = blocked ? null : byIme ? 'ime' : e.key;
     if (blocked) return;
-    if (!inIme(e) && e.keyCode !== 229 && ime.held === '' && aside?.(e)) {
+    const taken = !byIme && ime.held === '' && !!aside?.(e);
+    if (taken) mine = null;
+    // 입력기가 쥔 글쇠는 버리지 않는다(조합이 깨진다).
+    if (taken || (e.repeat && !byIme && HOLDS.has(e.key) && mine !== e.key && mine !== 'ime')) {
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -815,6 +831,7 @@
   onfocus={() => (focused = true)}
   onblur={() => {
     focused = false;
+    mine = null;
     feed({ t: 'blur' });
   }}
   oncompositionstart={() => !blocked && feed({ t: 'compositionstart' })}

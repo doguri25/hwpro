@@ -1461,7 +1461,12 @@
     }
     if (e.altKey) return;
     // 모두 보기에서는 글쇠 입력을 받지 않는다. Enter만 지금 쪽으로 돌아가는 길로 쓴다(마우스 없이도 돌아올 수 있게).
-    if (mode === 'grid' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void leaveGrid(curIndex); return; }
+    if (mode === 'grid' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      // 다른 곳(막대, 제안 카드)에서 누른 채로 온 되풀이로는 나가지 않는다.
+      if (!e.repeat) void leaveGrid(curIndex);
+      return;
+    }
     if (e.key === 'PageDown') { e.preventDefault(); scrollByPage(1); }
     else if (e.key === 'PageUp') { e.preventDefault(); scrollByPage(-1); }
   }

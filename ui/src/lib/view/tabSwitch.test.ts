@@ -244,3 +244,30 @@ test('사진과 문서를 함께 놓으면 사진은 놓은 문서에 들어가�
   expect(s.fake.calls.some((c) => c.name === 'pictures_done')).toBe(true);
   expect(document.body.textContent).not.toContain('먼저 열어');
 });
+
+// 누른 채로 다른 탭으로 가면 되풀이는 그 탭의 종이로 온다.
+test('지우던 Backspace를 누른 채 탭을 바꿔도 다른 문서를 지우지 않고, 새로 누르면 되풀이까지 듣는다', async () => {
+  const s = await setup();
+  const hold = async () => {
+    for (let i = 0; i < 3; i++) key(s.ta(), 'Backspace', { repeat: true });
+    await s.calm();
+  };
+  s.pressBody(6);
+  key(s.ta(), 'End');
+  key(s.ta(), 'Backspace');
+  await hold();
+  const a = s.fake.textOf(s.a)[6];
+  s.go('나.hwp');
+  await s.calm();
+  key(s.ta(), 'End');
+  await hold();
+  const b = s.fake.textOf(s.b)[0];
+  key(s.ta(), 'Backspace');
+  await hold();
+  expect([a, b, s.fake.textOf(s.b)[0]]).toEqual(['표 뒤 문단', '둘째 문서', '둘']);
+  s.go('가.hwp');
+  await s.calm();
+  key(s.ta(), 'End');
+  await hold();
+  expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단']);
+});

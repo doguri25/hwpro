@@ -1222,3 +1222,67 @@ describe('EditSurface 아래 여백(쪽 번호 자리)', () => {
     expect(b.open).not.toHaveBeenCalled();
   });
 });
+
+// 막대나 카드에서 누른 Enter는 초점이 종이로 옮겨 온 뒤에도 뗄 때까지 되풀이로 온다. 종이에서 누른 것이 아니니 문서를 고치면 안 된다.
+describe('누른 채로 있는 글쇠의 되풀이', () => {
+  const texts = (s: Awaited<ReturnType<typeof setup>>) => s.fake.textOf(s.id);
+  const again = async (s: Awaited<ReturnType<typeof setup>>, k: string, init: KeyboardEventInit = {}, n = 2) => {
+    const got: boolean[] = [];
+    for (let i = 0; i < n; i++) got.push(key(s.ta, k, { repeat: true, ...init }).defaultPrevented);
+    await s.editor.idle();
+    return got;
+  };
+  const end = async (s: Awaited<ReturnType<typeof setup>>) => {
+    s.editor.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    await s.editor.idle();
+  };
+
+  test.each(['Enter', 'Backspace', 'Delete'])('다른 곳에서 누른 %s의 되풀이는 버리고, 종이에서 새로 누르면 그 되풀이까지 듣는다', async (k) => {
+    const s = await setup(['가나다라마바']);
+    key(s.ta, 'ArrowRight');
+    for (let i = 0; i < 3; i++) key(s.ta, 'ArrowRight', { repeat: true });
+    s.ta.focus();
+    expect(await again(s, k)).toEqual([true, true]);
+    expect(texts(s)).toEqual(['가나다라마바']);
+    key(s.ta, k);
+    key(s.ta, 'Shift', { shiftKey: true });
+    await again(s, k);
+    expect(texts(s)).toEqual({ Enter: ['가나다라', '', '', '마바'], Backspace: ['가마바'], Delete: ['가나다라'] }[k]);
+    // 초점이 나갔다 오면 다시 남의 것이다.
+    const was = texts(s);
+    s.ta.blur();
+    s.ta.focus();
+    await again(s, k);
+    expect(texts(s)).toEqual(was);
+  });
+
+  test.each(['Process', 'Backspace'])('조합을 지우며 누르고 있는 Backspace(입력기가 %s로 알린다)는 조합이 끝난 뒤 앞의 글을 이어 지운다', async (name) => {
+    const s = await setup(['가나다']);
+    await end(s);
+    s.ta.focus();
+    const ime = (type: string, data: string) => s.ta.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    key(s.ta, 'Process', { keyCode: 229 });
+    ime('compositionstart', '');
+    ime('compositionupdate', '하');
+    key(s.ta, name, { keyCode: 229, isComposing: true });
+    ime('compositionupdate', 'ㅎ');
+    expect(await again(s, name, { keyCode: 229, isComposing: true }, 1), '입력기가 쥔 되풀이는 막지 않는다').toEqual([false]);
+    ime('compositionupdate', '');
+    ime('compositionend', '');
+    await again(s, 'Backspace', { keyCode: 8 });
+    expect(texts(s)).toEqual(['가']);
+  });
+
+  test('조합하다 누른 Ctrl+Backspace도 누르고 있는 동안 이어 지운다', async () => {
+    const s = await setup(['가나 다라 마바']);
+    await end(s);
+    s.ta.focus();
+    s.ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+    s.ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '하', bubbles: true }));
+    key(s.ta, 'Backspace', { ctrlKey: true, keyCode: 8, isComposing: true });
+    await s.editor.idle();
+    const one = texts(s)[0];
+    await again(s, 'Backspace', { ctrlKey: true, keyCode: 8 }, 1);
+    expect(texts(s)[0].length).toBeLessThan(one.length);
+  });
+});
