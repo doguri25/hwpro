@@ -476,6 +476,57 @@ fn a_caret_in_a_note_stays_when_a_memo_before_it_goes() {
     }
 }
 
+/// 바꿀 낱말의 바로 앞이나 바로 뒤에 각주 번호가 있고 커서가 그 번호의 뒤에 있으면, 낱말을 빈 글로 바꾸었다가 되돌려도 커서는 그 번호의
+/// 뒤다. 거기서 친 글은 번호 뒤에 들어간다.
+#[test]
+fn a_caret_behind_a_note_goes_back_with_the_note() {
+    let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 1, para: 0 }] };
+    for (hwpx, memo) in [(false, true), (true, true), (false, false), (true, false)] {
+        // "앞말뒷말끝말". 메모가 있으면 "뒷말"에 걸려 있어 낱말과 함께 빠진다.
+        let o = if memo {
+            slot_fixture(hwpx, SlotKind::Memo)
+        } else {
+            changed(&edit_fixture(EditFixture::Table), hwpx, |core| {
+                core.insert_text_native(0, 2, 0, "앞말뒷말끝말").expect("본문 글");
+                core.insert_text_in_cell_by_path(0, 1, &[(0, 1, 0)], 0, "앞말뒷말끝말").expect("칸 글");
+            })
+        };
+        for (host, offset) in [(body(2, 0), 4), (body(2, 0), 2), (cell(0), 4), (cell(0), 2)] {
+            // 메모가 시작하는 자리에 각주도 있으면 빈 글로 바꾸는 것은 거절된다.
+            if memo && offset == 2 {
+                continue;
+            }
+            let what = format!("hwpx={hwpx} 메모={memo} {host:?} {offset}");
+            let mut e = open(&o);
+            let r = e.apply(&[EditCmd::MakeNote { at: at(&host, offset), after: None }], 0).expect("각주");
+            e.apply(&[EditCmd::InsertText { at: r.caret.pos, text: "각주 글".into() }], 0).expect("각주 글");
+            let o = save(&mut e);
+            let mut e = open(&o);
+            let note = |e: &DocEngine| {
+                let p = paragraph_of(e.core_for_test(), &host);
+                p.controls.iter().position(|c| matches!(c, Control::Footnote(_))).expect("각주") as u32
+            };
+            let from = CaretSpot { pos: at(&host, offset), after: Some(note(&e)) };
+            let cmds = all(&find(&mut e, "뒷말"), "");
+            let r = e.apply_held(&cmds, Some(&from), 0).expect("모두 바꾸기");
+            let to = CaretSpot { pos: at(&host, 2), after: Some(note(&e)) };
+            let place = |r: &EditResult| CaretSpot { pos: r.caret.pos.clone(), after: r.caret.after };
+            assert_eq!(place(&r), to, "{what}: 바꾼 뒤");
+            let r = e.undo_held(Some(&to), 0).expect("되돌리기").expect("기록");
+            assert_eq!(place(&r), from, "{what}: 되돌린 뒤");
+            let r = e.redo_held(Some(&from), 0).expect("다시 하기").expect("기록");
+            assert_eq!(place(&r), to, "{what}: 다시 한 뒤");
+            // 없는 번호를 말하는 낡은 커서는 번호를 버린다.
+            let stale = CaretSpot { after: Some(99), ..to.clone() };
+            assert_eq!(place(&e.undo_held(Some(&stale), 0).expect("되돌리기").expect("기록")).after, None, "{what}: 낡은 커서");
+            assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+            let typed = EditCmd::InsertTextAfter { at: from.pos.clone(), control: note(&e), text: "새".into() };
+            let r = e.apply(&[typed], 0).unwrap_or_else(|x| panic!("{what}: 번호 뒤에 치기 {x:?}"));
+            assert_eq!(r.caret.pos, at(&host, offset + 1), "{what}: 친 뒤");
+        }
+    }
+}
+
 /// 모든 그릇을 한 번에 바꾸고, 저장본이 화면과 같고, 되돌리기 한 번이면 받은 파일이다.
 #[test]
 fn replacing_everywhere_goes_back_in_one_step() {

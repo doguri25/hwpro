@@ -153,6 +153,14 @@ pub(crate) fn notes_at(core: &DocumentCore, pos: &TextPos) -> Vec<u32> {
     p.controls.iter().zip(positions_of(p)).enumerate().filter_map(here).collect()
 }
 
+/// `pos`의 문단(본문이나 표 칸)에 달린 각주 `control`이 선 글 자리. 그 순번이 각주가 아니면 `None`이다.
+pub(crate) fn place_of(core: &DocumentCore, pos: &TextPos, control: u32) -> Option<u32> {
+    let p = host(core, pos)?;
+    let i = control as usize;
+    p.controls.get(i).filter(|c| matches!(c, Control::Footnote(_)))?;
+    positions_of(p).get(i).map(|at| (*at).min(p.text.chars().count()) as u32)
+}
+
 /// 지우기(`DeleteRange`)가 시작하는 자리에 이미 달려 있던 마지막 각주. 번호 뒤의 글을 지운 커서는 번호 뒤에 남는다.
 pub(crate) fn before_cut(core: &DocumentCore, cmd: &EditCmd) -> Option<u32> {
     let EditCmd::DeleteRange { from, .. } = cmd else { return None };
@@ -491,8 +499,7 @@ fn pointed(core: &DocumentCore, at: &TextPos, control: Option<u32>) -> Result<(T
     let mut on = at.clone();
     let i = if zone::zone_of(core, at).is_ok_and(Zone::is_footnote) {
         let i = on.cell.pop().ok_or_else(bad)?.control;
-        let p = host(core, &on).ok_or_else(bad)?;
-        on.offset = positions_of(p).get(i as usize).copied().ok_or_else(bad)?.min(p.text.chars().count()) as u32;
+        on.offset = place_of(core, &on, i).ok_or_else(bad)?;
         i
     } else {
         control.ok_or_else(bad)?

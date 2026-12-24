@@ -1337,7 +1337,14 @@ impl DocEngine {
     }
 
     /// 커서를 지키는 묶음의 결과. 그 자리가 문서에 없으면(화면이 낡은 커서를 보냈다) 품은 문단의 처음, 그것도 없으면 문서의 처음이다.
+    /// 각주 번호 뒤에 선 커서는 지금 그 번호가 있는 자리다: 번호 앞의 낱말을 빈 글로 바꾸었다가 되돌리면 글 자리만으로는 낱말의 앞인지
+    /// 뒤인지 모른다.
     fn held_result(&mut self, spot: CaretSpot) -> EditResult {
+        let behind = spot.after.and_then(|k| Some((k, note_make::place_of(&self.core, &spot.pos, k)?)));
+        let spot = match behind {
+            Some((k, offset)) => CaretSpot { pos: TextPos { offset, ..spot.pos }, after: Some(k) },
+            None => CaretSpot { after: None, ..spot },
+        };
         let host = TextPos { offset: 0, cell: Vec::new(), ..spot.pos.clone() };
         let there = |pos: &TextPos| {
             let leaf = pos.cell.last().map_or(pos.para, |s| s.para);

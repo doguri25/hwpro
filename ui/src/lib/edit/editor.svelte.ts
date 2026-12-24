@@ -844,15 +844,16 @@ export class EditorSession {
     // 뒤늦은 넣기의 거절: 커서·선택·조합은 건드리지 않았으므로 맞출 것이 없다.
     if (i.kind === 'batch' && i.stay) return void (err.code === PICTURE_ONLY || this.onRejected(err));
     // 용지는 글을 건드리지 않는다: 거절돼도 커서·선택은 맞는 자리에 그대로 있다.
-    if (!onlyPage(i) || this.slotFilled) await this.recover();
+    if (!onlyPage(i) || this.slotFilled) await this.recover(err.code === 'BAD_POSITION');
     if (!this.disposed && !this.silent.has(i)) this.onRejected(err);
   }
 
   /**
    * 거절 뒤: 문서는 그대로다. 미리 보이던 글·조합 칸을 치우고(핵심부 칸에 임시 글이 있으면 비운다)
    * 커서 사각형을 문서에 다시 묻고 선택을 거둔다(커서는 선택의 focus 자리). 여기서 난 오류는 삼킨다(다음 요청이 다시 알린다).
+   * `misplaced`(자리가 틀려 거절됐다)면 각주 번호의 뒤라는 것도 잊는다: 그것이 틀렸으면 다음 글도 같은 까닭으로 거절된다.
    */
-  private async recover(): Promise<void> {
+  private async recover(misplaced: boolean): Promise<void> {
     // 커서를 다시 맞추므로(선택도 거둔다) 다음 글 모양도 푼다.
     this.pending = null;
     this.pieces = [];
@@ -872,7 +873,7 @@ export class EditorSession {
     if (this.disposed) return;
     try {
       const pos = this.caret?.pos ?? DOC_START;
-      const after = this.caret?.after;
+      const after = misplaced ? undefined : this.caret?.after;
       const at = await this.backend.docCaret(this.docId, pos, after);
       if (this.disposed) return;
       this.caret = this.caretFrom(pos, at, undefined, after);
