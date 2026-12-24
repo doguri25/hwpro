@@ -99,6 +99,8 @@ pub struct DocManager {
     restored: std::sync::atomic::AtomicBool,
     /// 지난 탭 가운데 지금 찾을 수 없어 목록에 남겨 둘 것.
     held: Mutex<Vec<crate::update::reopen::Held>>,
+    /// 모두 제거 뒤에는 탭 목록을 적지 않는다(`held` 잠금 아래에서 본다). 문서를 새로 열면 내린다.
+    forgotten: std::sync::atomic::AtomicBool,
     /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
     pub(crate) summary: crate::ai::summary::SummaryLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
@@ -255,6 +257,7 @@ impl DocManager {
             copies: Mutex::new(Vec::new()),
             restored: Default::default(),
             held: Default::default(),
+            forgotten: Default::default(),
             summary: Default::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
@@ -1660,6 +1663,7 @@ impl DocManager {
 
     /// `start`와 같고 저장 상태를 미리 만들어 받는다(새 문서 표시를 단 것).
     fn start_with(&self, inner: &mut Inner, name: String, save: Arc<SaveDoc>, source: Source) -> DocSummary {
+        self.forgotten.store(false, Ordering::SeqCst);
         inner.next_id += 1;
         let id = format!("d{}", inner.next_id);
         let shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
@@ -2083,13 +2087,25 @@ impl DocManager {
                 list.push((loc.canonical.clone(), *page));
             }
         }
-        let held = {
-            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            // 이번에 열린 것은 더 남겨 둘 것이 아니다(닫으면 목록에서 빠진다).
-            held.retain(|h| !list.iter().any(|t| t.0 == h.path));
-            held.clone()
-        };
+        // 적는 동안 잠금을 쥔다: 모두 제거가 그 사이에 지우지 않게.
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if self.forgets_tabs() {
+            return Ok(());
+        }
+        // 이번에 열린 것은 더 남겨 둘 것이 아니다(닫으면 목록에서 빠진다).
+        held.retain(|h| !list.iter().any(|t| t.0 == h.path));
         crate::update::reopen::save_tabs(&self.ctx.cfg.data_dir, &list, at, &held, settled)
+    }
+
+    /// 모두 제거: 남겨 둔 것을 잊고, 문서를 새로 열 때까지 탭 목록을 적지 않는다.
+    pub(crate) fn forget_tabs(&self) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.clear();
+        self.forgotten.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn forgets_tabs(&self) -> bool {
+        self.forgotten.load(Ordering::SeqCst)
     }
 
     /// 지난번에 열어 둔 문서를 연다(실행마다 한 번). 옮겨지거나 지워진 파일은 빠지고, 하나를 열지 못해도 나머지는 연다.
@@ -2108,6 +2124,9 @@ impl DocManager {
 
     /// 정상으로 끝난다(`reopen::rest`).
     pub fn session_clean_exit(&self) {
+        if self.forgets_tabs() {
+            return;
+        }
         crate::update::reopen::rest(&self.ctx.cfg.data_dir);
     }
 

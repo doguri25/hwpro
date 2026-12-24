@@ -483,6 +483,8 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
     if !docs.close_all(CLOSE_WAIT) {
         return Err(ErrorCode::WipeBlocked);
     }
+    // 화면에 남은 탭이 다시 적혀 경로가 든 `reopen.json`이 생기지 않게, 지우기 앞에 잊는다.
+    docs.forget_tabs();
 
     // 음성 모델을 받는 중이면 그만두게 한다(E2). 그만두게 한 뒤에는 늦게 끝나도 `models/`에 옮기지 않으므로
     // 끝나기를 잠깐만 기다리고 지우기를 이어 간다(남은 단계 파일은 받기 스레드가 지운다).

@@ -544,3 +544,26 @@ fn update_files_are_in_the_lists() {
     assert_eq!(dispatch(&core, "wipe_run", json!({})).unwrap()["leftover"], 0);
     assert!(!cache.exists() && !data.exists());
 }
+
+/// 찾을 수 없어 남겨 둔 문서가 있어도, 모두 제거 뒤에는 화면이 탭을 다시 적어 경로가 든 파일이 생기지 않는다.
+#[test]
+fn nothing_with_a_path_is_written_after_wipe() {
+    let t = env();
+    let (id, _) = open_doc(&t);
+    let far = t.tmp.path().join("빠진 드라이브").join("먼.hwpx");
+    let list = json!({ "version": 1, "paths": [far.to_str().unwrap()] });
+    write(&t.data.join("reopen.json"), &serde_json::to_vec(&list).unwrap());
+    assert_eq!(t.core.docs.restore_tabs().2, 1, "남겨 둔 것이 있다");
+    assert_eq!(run(&t).unwrap()["leftover"], 0);
+    t.core.docs.remember_tabs(&[(id, 0)], None, true).unwrap();
+    t.core.docs.session_clean_exit();
+    bitgeul_core::update::remember_open_docs(t.core.docs.config(), &t.core.docs).unwrap();
+    assert!(!t.data.exists(), "데이터 폴더가 다시 생기지 않는다");
+
+    // 이어서 문서를 새로 열면 다시 적는다.
+    let (id, path) = open_doc(&t);
+    t.core.docs.remember_tabs(&[(id, 0)], None, true).unwrap();
+    let written = std::fs::read_to_string(t.data.join("reopen.json")).unwrap();
+    assert!(written.contains(path.file_name().unwrap().to_str().unwrap()));
+    assert!(!written.contains("먼.hwpx"));
+}

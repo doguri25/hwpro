@@ -817,6 +817,9 @@ pub fn restart_exe(cfg: &CoreConfig) -> Option<PathBuf> {
 
 /// 지금 열린 문서의 경로를 `reopen.json`에 남긴다(이름 없는 문서는 빼고). 다시 켜기 바로 앞에도 부른다.
 pub fn remember_open_docs(cfg: &CoreConfig, docs: &DocManager) -> Result<(), ErrorCode> {
+    if docs.forgets_tabs() {
+        return Ok(());
+    }
     reopen::save(&cfg.data_dir, &docs.open_files())
 }
 
