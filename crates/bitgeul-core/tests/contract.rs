@@ -730,7 +730,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("cmd_error.json", j(&CmdError::new(ErrorCode::NotReady))),
         ("app_info.json", j(&AppInfo { name: "빛글".into(), version: "0.1.0".into() })),
         ("doc_list.json", j(&vec![ready(), opening(), failed()])),
-        ("recent_list.json", j(&RecentList { enabled: true, items: vec![RecentDoc { id: 3, name: "보고.hwpx".into(), opened_at: 1_700_000_000_000 }] })),
+        ("recent_list.json", j(&RecentList { enabled: true, items: vec![RecentDoc { id: 3, name: "보고.hwpx".into(), opened_at: 1_700_000_000_000 }], hidden: 1 })),
         ("session_restore.json", j(&SessionRestore { tabs: vec![RestoredTab { doc: ready(), page: 2 }], active: Some("d1".into()) })),
         ("outside.json", j(&vec![OutsideChange::Same, OutsideChange::Changed, OutsideChange::Edited])),
         ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
@@ -1065,6 +1065,7 @@ fn error_codes_all_have_korean_message() {
             // 맥 앱 옮기기
             "UPDATE_MOVE_DENIED",
             "BOX_TOO_TIGHT",
+            "SAVE_REFUSED",
         ]
     );
     for (code, text) in [
@@ -1087,6 +1088,7 @@ fn error_codes_all_have_korean_message() {
         ),
         (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
         (ErrorCode::BoxTooTight, "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다."),
+        (ErrorCode::SaveRefused, "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다."),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -1377,7 +1379,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 78);
+    assert_eq!(ErrorCode::ALL.len(), 79);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1458,7 +1460,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 78);
+    assert_eq!(ErrorCode::ALL.len(), 79);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1562,7 +1564,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 78);
+    assert_eq!(ErrorCode::ALL.len(), 79);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

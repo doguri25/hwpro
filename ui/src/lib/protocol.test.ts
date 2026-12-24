@@ -165,6 +165,7 @@ describe('계약 JSON', () => {
       'UPDATE_MOVE_DENIED',
       // 글상자의 글
       'BOX_TOO_TIGHT',
+      'SAVE_REFUSED',
     ]);
   });
 });
@@ -760,7 +761,7 @@ describe('모양 계약', () => {
   });
 
   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
-    expect(ERROR_CODES).toHaveLength(78); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 하나는 마크다운 문단 종류 코드, 하나는 맥 앱 옮기기 코드, 맨 뒤 하나는 글상자 코드
+    expect(ERROR_CODES).toHaveLength(79); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 하나는 마크다운 문단 종류 코드, 하나는 맥 앱 옮기기 코드, 맨 뒤 하나는 글상자 코드
     expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
@@ -811,7 +812,7 @@ describe('표 계약', () => {
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
     expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
     const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
-    expect(codes).toHaveLength(78); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나·맥 앱 옮기기 하나·글상자 하나가 뒤에 붙었다
+    expect(codes).toHaveLength(79); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나·맥 앱 옮기기 하나·글상자 하나가 뒤에 붙었다
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 

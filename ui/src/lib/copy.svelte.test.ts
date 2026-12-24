@@ -72,9 +72,9 @@ test('Ctrl+Shift+S: 사본을 저장하고 원본 탭에 남으며, 사본 열�
   await settle();
   expect(named('save_copy_dialog')).toBe(1);
   expect(named('save_as_dialog')).toBe(0);
-  expect(note()?.textContent).toContain(COPY_TEXT.saved);
+  expect(note()?.textContent).toContain(COPY_TEXT.saved('보고 (사본).hwpx'));
   expect(named('doc_open_copy')).toBe(0);
-  expect(host().textContent).not.toContain('보고 (사본).hwpx');
+  expect(document.querySelector('[role="tablist"]')!.textContent).not.toContain('보고 (사본).hwpx');
   note()!.querySelector('button')!.click();
   await settle();
   expect(named('doc_open_copy')).toBe(1);
@@ -101,5 +101,30 @@ test('저장 카드의 `사본으로 저장`', async () => {
   [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === COPY_TEXT.button)!.click();
   await settle();
   expect(named('save_copy_dialog')).toBe(1);
-  expect(note()?.textContent).toContain(COPY_TEXT.saved);
+  expect(note()?.textContent).toContain(COPY_TEXT.saved('보고 (사본).hwpx'));
+});
+
+test('쓰는 사이 다른 탭으로 옮기면 문서 이름을 붙이고, 실제 사본 이름을 말한다', async () => {
+  await start();
+  h.fake.emitDocsAdded([h.fake.addEditable('다른.hwpx', ['글'])]);
+  await settle();
+  const tab = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent?.includes(name))!;
+  tab('보고.hwpx').click();
+  await settle();
+  let done!: () => void;
+  const wait = new Promise<void>((r) => (done = r));
+  const real = h.fake.saveCopyDialog.bind(h.fake);
+  h.fake.saveCopyDialog = async (id) => {
+    await wait;
+    return real(id);
+  };
+  h.fake.copyDialogName = '옛.hwp.hwpx';
+  press({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+  await settle();
+  tab('다른.hwpx').click();
+  await settle();
+  done();
+  await settle();
+  expect(note()!.textContent).toContain('보고.hwpx: ' + COPY_TEXT.saved('옛.hwp.hwpx', false));
+  h.fake.saveCopyDialog = real;
 });

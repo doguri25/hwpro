@@ -114,13 +114,14 @@ pub fn note(data_dir: &Path, path: &Path, now_ms: u64) {
 pub fn list(data_dir: &Path) -> RecentList {
     let s = load(data_dir);
     let seen = seen();
-    let items = s
+    let items: Vec<RecentDoc> = s
         .items
         .iter()
         .filter(|i| !seen.missing.contains(&i.path))
         .map(|i| RecentDoc { id: i.id, name: fsio::display_name(&i.path, &i.path), opened_at: i.opened })
         .collect();
-    RecentList { enabled: !s.off, items }
+    let hidden = (s.items.len() - items.len()) as u32;
+    RecentList { enabled: !s.off, items, hidden }
 }
 
 /// 파일이 있는지 다른 스레드에서 확인하고(다시 생긴 것은 다시 보인다) 목록을 준다. [`CHECK_WAIT`] 안에 답이 없는 것은
@@ -240,6 +241,7 @@ mod tests {
         assert_eq!(names(&data), ["가.hwpx"], "목록은 파일을 보지 않고 바로 준다");
         assert!(check(&data).items.is_empty());
         assert!(list(&data).items.is_empty(), "확인한 결과가 남는다");
+        assert_eq!(list(&data).hidden, 1, "적혀 있는 것은 센다");
         assert_eq!(path_of(&data, id), None);
         std::fs::write(&a, b"2").unwrap();
         assert_eq!(check(&data).items.len(), 1);
@@ -279,7 +281,7 @@ mod tests {
         assert!(b.exists(), "문서는 그대로");
         set_enabled(&data, false).unwrap();
         note(&data, &b, 3);
-        assert_eq!(list(&data), RecentList { enabled: false, items: vec![] });
+        assert_eq!(list(&data), RecentList { enabled: false, items: vec![], hidden: 0 });
         assert!(!std::fs::read_to_string(data.join(FILE_NAME)).unwrap().contains("hwp"), "경로가 남지 않는다");
         set_enabled(&data, true).unwrap();
         note(&data, &b, 4);

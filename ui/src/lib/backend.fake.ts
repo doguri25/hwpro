@@ -3930,7 +3930,7 @@ export class FakeBackend implements AppBackend {
   }
 
   /** 최근 문서(시험이 채운다). */
-  recents: RecentList = { enabled: true, items: [] };
+  recents: RecentList = { enabled: true, items: [], hidden: 0 };
 
   async recentList(): Promise<RecentList> {
     this.record('recent_list', {});
@@ -3945,7 +3945,9 @@ export class FakeBackend implements AppBackend {
   async recentCheck(): Promise<RecentList> {
     this.record('recent_check', {});
     await this.recentCheckWait;
-    this.recents.items = this.recents.items.filter((x) => !this.recentMissing.includes(x.id));
+    const left = this.recents.items.filter((x) => !this.recentMissing.includes(x.id));
+    this.recents.hidden += this.recents.items.length - left.length;
+    this.recents.items = left;
     return structuredClone(this.recents);
   }
 
@@ -3965,12 +3967,13 @@ export class FakeBackend implements AppBackend {
   async recentClear(): Promise<RecentList> {
     this.record('recent_clear', {});
     this.recents.items = [];
+    this.recents.hidden = 0;
     return structuredClone(this.recents);
   }
 
   async recentSetEnabled(enabled: boolean): Promise<RecentList> {
     this.record('recent_set_enabled', { enabled });
-    this.recents = { enabled, items: enabled ? this.recents.items : [] };
+    this.recents = { enabled, items: enabled ? this.recents.items : [], hidden: enabled ? this.recents.hidden : 0 };
     return structuredClone(this.recents);
   }
 

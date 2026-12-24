@@ -43,14 +43,14 @@
     {#if !recent.list.enabled}
       <p class="sub">{RECENT_TEXT.off}</p>
     {:else if recent.list.items.length === 0}
-      <p class="sub">{RECENT_TEXT.empty}</p>
+      <p class="sub">{recent.list.hidden > 0 ? RECENT_TEXT.hidden(recent.list.hidden) : RECENT_TEXT.empty}</p>
     {:else}
       <RecentList bind:this={rows} {recent} {onopen} />
     {/if}
   </div>
   <p class="note">{RECENT_TEXT.note}</p>
   <div class="foot">
-    {#if recent.list.items.length > 0}<button class="act" onclick={() => void recent.clear().then(tick).then(focus)}>{RECENT_TEXT.clear}</button>{/if}
+    {#if recent.list.items.length > 0 || recent.list.hidden > 0}<button class="act" onclick={() => void recent.clear().then(tick).then(focus)}>{RECENT_TEXT.clear}</button>{/if}
     <button class="act" onclick={() => void recent.setEnabled(!recent.list.enabled)}>{recent.list.enabled ? RECENT_TEXT.turnOff : RECENT_TEXT.turnOn}</button>
   </div>
 </section>

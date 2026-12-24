@@ -81,7 +81,7 @@ test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, 
   await page.keyboard.press('Escape');
   await bar(page).fill('/최근');
   await bar(page).press('Enter');
-  await expect(card.getByText('아직 연 문서가 없습니다.')).toBeVisible();
+  await expect(card.getByText('적어 둔 문서 1개를 지금 찾을 수 없습니다.')).toBeVisible();
   await card.getByRole('button', { name: '끄기' }).click();
   await expect(card.getByText('최근 문서를 적지 않습니다.')).toBeVisible();
   await card.getByRole('button', { name: '켜기' }).click();

@@ -12,7 +12,7 @@ export interface RecentBackend {
 }
 
 export class Recent {
-  list = $state.raw<RecentList>({ enabled: true, items: [] });
+  list = $state.raw<RecentList>({ enabled: true, items: [], hidden: 0 });
   /** 읽은 때(언제 글의 기준). */
   nowMs = $state(0);
 

@@ -198,6 +198,9 @@ pub enum ErrorCode {
     // 글상자의 글(M5 16절)
     /// 줄 간격이 좁은 글상자라, 고치면 그 아래 글이 그려지지 않아 되돌렸음.
     BoxTooTight,
+    // 사본으로 저장
+    /// 병합·검증이 거절해 파일을 만들지 않았음(쓰기는 시작하지 않았다).
+    SaveRefused,
 }
 
 impl ErrorCode {
@@ -281,6 +284,7 @@ impl ErrorCode {
         ErrorCode::MdBlockKind,
         ErrorCode::UpdateMoveDenied,
         ErrorCode::BoxTooTight,
+        ErrorCode::SaveRefused,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -364,6 +368,7 @@ impl ErrorCode {
             ErrorCode::MdBlockKind => 75,
             ErrorCode::UpdateMoveDenied => 76,
             ErrorCode::BoxTooTight => 77,
+            ErrorCode::SaveRefused => 78,
         }
     }
 }
@@ -566,6 +571,7 @@ impl CmdError {
             ErrorCode::MdBlockKind => "이 문단은 종류를 바꿀 수 없습니다. 겹친 목록이거나, 밑줄로 그은 제목이거나, 딸린 글이 있는 목록 항목입니다.",
             ErrorCode::UpdateMoveDenied => "응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.",
             ErrorCode::BoxTooTight => "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다.",
+            ErrorCode::SaveRefused => "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -653,6 +659,8 @@ pub struct RecentDoc {
 pub struct RecentList {
     pub enabled: bool,
     pub items: Vec<RecentDoc>,
+    /// 적혀 있지만 지금 찾을 수 없어 `items`에서 뺀 수.
+    pub hidden: u32,
 }
 
 /// `doc_status`·`doc_pages`·`doc_close`의 인자.

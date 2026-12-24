@@ -115,9 +115,9 @@ fn error_codes_are_38() {
     // 63개, 첫 바퀴 E2가 하나(MODEL_UNAVAILABLE)를 더해 64개, 첫 바퀴 E3이 둘(NO_TRANSCRIPT, AI_BUSY)을 더해 66개,
     // 첫 바퀴 S2가 하나(NAME_TAKEN)를 더해 67개, 두 번째 바퀴 N5가 하나(ZONE_UNSUPPORTED)를 더해 68개, 자동 업데이트(U2)가
     // 여섯을 더해 74개, 녹음(Q1)이 하나(MIC_DENIED)를 더해 75개, 마크다운(W2)이
-    // 하나(MD_BLOCK_KIND)를 더해 76개, 맥 앱 옮기기가 하나(UPDATE_MOVE_DENIED)를 더해 77개, 글상자가 하나(BOX_TOO_TIGHT)를 더해 78개가 됐다.
+    // 하나(MD_BLOCK_KIND)를 더해 76개, 맥 앱 옮기기가 하나(UPDATE_MOVE_DENIED)를 더해 77개, 글상자가 하나(BOX_TOO_TIGHT)를 더해 78개, 사본 저장이 하나(SAVE_REFUSED)를 더해 79개가 됐다.
     // 표 코드 여섯은 그대로 32..38 자리다.
-    assert_eq!(ErrorCode::ALL.len(), 78);
+    assert_eq!(ErrorCode::ALL.len(), 79);
     assert_eq!(
         &ErrorCode::ALL[32..38],
         [

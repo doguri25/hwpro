@@ -567,10 +567,12 @@
       if (!made) return;
       clearTimeout(noticeTimer);
       notice = '';
-      actionNote = { id: ++actionSeq, docId, text: COPY_TEXT.saved, action: COPY_TEXT.open, run: () => void openCopy(made.copy) };
+      // 쓰는 사이 다른 탭으로 옮겼으면 어느 문서의 일인지 이름을 붙인다.
+      const text = ofDoc(docId, COPY_TEXT.saved(made.name, docId === store.activeId));
+      actionNote = { id: ++actionSeq, docId, text, action: COPY_TEXT.open, run: () => void openCopy(made.copy) };
     } catch (e) {
-      if (e instanceof BackendError && e.code === 'NAME_TAKEN') say(COPY_TEXT.nameTaken, 6000);
-      else onerr(e);
+      if (e instanceof BackendError && e.code === 'NAME_TAKEN') say(ofDoc(docId, COPY_TEXT.nameTaken), 6000);
+      else onerr(e, docId);
     }
   }
 

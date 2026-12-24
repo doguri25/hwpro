@@ -36,7 +36,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveState, OutsideChange, SavedCopy, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideChange, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -702,10 +702,18 @@ impl DocManager {
             }
         }
         let body = self.call(id, None, Job::ExportCopy)?;
+        // 병합·검증의 거절은 쓰기 실패가 아니다(디스크·권한 탓으로 말하지 않는다).
         let bytes = body.bytes().map_err(|r| {
             eprintln!("빛글: 문서 {id}: 사본 만들기 실패: {r:?}");
-            ErrorCode::WriteFailed
+            match r {
+                SaveReason::WriteFailed => ErrorCode::WriteFailed,
+                _ => ErrorCode::SaveRefused,
+            }
         })?;
+        #[cfg(any(test, feature = "testkit"))]
+        if h.save.lock().force_verify_failure {
+            return Err(ErrorCode::SaveRefused);
+        }
         save::write_copy(&target, expect.as_ref(), &bytes)?;
         let name = fsio::display_name(&target, &target);
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());

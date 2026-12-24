@@ -32,6 +32,7 @@ async function start(open = false, before: () => void = () => {}) {
   h.fake.recentCheckWait = null;
   h.fake.recents = {
     enabled: true,
+    hidden: 0,
     items: [
       { id: 2, name: '보고.hwpx', openedAt: Date.now() },
       { id: 1, name: '공문.hwp', openedAt: Date.now() - 86_400_000 },
@@ -131,4 +132,17 @@ test('확인이 늦어도 목록은 바로 보이고, 끝나면 없는 것만 �
   done();
   await settle();
   expect(names()).toEqual(['보고.hwpx']);
+});
+
+test('적어 둔 것이 모두 안 보이면 그렇게 말하고, 모두 빼기가 된다', async () => {
+  await start(true, () => {
+    h.fake.recents = { enabled: true, items: [], hidden: 2 };
+  });
+  await command('/최근');
+  const card = () => document.querySelector<HTMLElement>('[data-testid="recent-card"]')!;
+  expect(card().textContent).toContain(RECENT_TEXT.hidden(2));
+  button(RECENT_TEXT.clear).click();
+  await settle();
+  expect(h.fake.calls.some((c) => c.name === 'recent_clear')).toBe(true);
+  expect(card().textContent).toContain(RECENT_TEXT.empty);
 });

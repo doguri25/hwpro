@@ -46,6 +46,8 @@ export const ERROR_CODES = [
   'UPDATE_MOVE_DENIED',
   // 글상자의 글: 줄 간격이 좁은 글상자라, 고치면 그 아래 글이 보이지 않게 돼 그대로 두었음.
   'BOX_TOO_TIGHT',
+  // 사본으로 저장: 병합·검증이 거절해 파일을 만들지 않았음.
+  'SAVE_REFUSED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -86,6 +88,8 @@ export interface RecentDoc {
 export interface RecentList {
   enabled: boolean;
   items: RecentDoc[];
+  /** 적혀 있지만 지금 찾을 수 없어 뺀 수. */
+  hidden: number;
 }
 
 export function isRecentList(v: unknown): v is RecentList {
@@ -96,7 +100,7 @@ export function isRecentList(v: unknown): v is RecentList {
     const x = r as Record<string, unknown>;
     return Object.keys(x).sort().join() === 'id,name,openedAt' && Number.isInteger(x.id) && typeof x.name === 'string' && Number.isInteger(x.openedAt);
   };
-  return Object.keys(o).sort().join() === 'enabled,items' && typeof o.enabled === 'boolean' && Array.isArray(o.items) && o.items.every(row);
+  return Object.keys(o).sort().join() === 'enabled,hidden,items' && typeof o.enabled === 'boolean' && Number.isInteger(o.hidden) && Array.isArray(o.items) && o.items.every(row);
 }
 
 /** `sessionRemember`의 탭 하나. `page`는 보던 쪽(0부터). */
