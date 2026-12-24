@@ -116,6 +116,11 @@
     anchor = { left: r.left, top: r.top, width: r.width, height: r.height };
   });
 
+  /** 입력칸이 초점을 쥐고 있다. 창이 뒤에 있어도 참이다(`focused`는 그때 거짓이 된다). */
+  export function hasFocus(): boolean {
+    return !!input && document.activeElement === input;
+  }
+
   /** 막대에 초점. `selectAll`이면 글 전체를 고르고, 아니면 커서를 끝에 둔다. */
   export function focus(selectAll = false): void {
     if (!input) return;

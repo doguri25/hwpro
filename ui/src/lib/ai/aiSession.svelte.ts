@@ -1,7 +1,8 @@
 // 말로 고치기(첫 바퀴 D3): 고른 글과 요청 말을 핵심부에 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
 // 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
 // 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
-// 본 것은 카드가 실제로 그린 것이다(drawn). 그린 지 `READ_MS`가 안 된 Enter는 앞의 것을 보고 누른 것이라 듣지 않는다.
+// 본 것은 카드가 실제로 그린 것이다(drawn). 그린 지 `READ_MS`가 안 된 Enter는 앞의 것을 보고 누른 것이라 듣지 않는다. 창이 뒤에 있는
+// 동안은 읽은 것으로 치지 않고, 다시 앞에 온 때부터 잰다(front).
 // 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
 import { BackendError, type AiSuggestion } from '../backend';
@@ -87,6 +88,8 @@ export class AiSession {
   private seen = $state.raw<ReadonlySet<number>>(new Set());
   /** 지금 곳을 그린 때. 아직 그리지 않았으면 Infinity. */
   private drawnAt = Infinity;
+  /** 창이 앞에 온 때. */
+  private frontAt = -Infinity;
   private busy = $state(false);
   /** 반영하는 중이다. */
   get applying(): boolean {
@@ -221,10 +224,16 @@ export class AiSession {
     if (rects) this.host.reveal?.(rects);
   }
 
-  /** 지금 곳이 화면에서 사라졌다(다른 곳을 그리거나 카드가 물러난다). 읽을 만큼 떠 있었으면 본 것이다. */
+  /** 지금 곳이 화면에서 사라졌다(다른 곳을 그리거나 카드가 물러난다). */
   undrawn(): void {
-    if (this.now() - this.drawnAt >= READ_MS) this.seen = new Set(this.seen).add(this.at);
+    this.look();
     this.drawnAt = Infinity;
+  }
+
+  /** 창이 앞에 왔거나(true) 뒤로 갔다(false). */
+  front(on: boolean): void {
+    if (on) this.frontAt = this.now();
+    else this.look();
   }
 
   /** 다음(1)·앞(-1) 곳으로. 끝이면 처음으로 돈다. */
@@ -243,11 +252,13 @@ export class AiSession {
 
   /**
    * 카드의 Enter. 아직 보지 않은 곳이 있으면 그곳을 보인다. 다 봤으면 빼지 않은 제안의 바뀔 글자만(`edits`) 묶음 하나로 보낸다:
-   * 문서 뒤쪽부터 넣어 앞 자리가 밀리지 않게 한다. 거절되면 문서는 그대로이므로 카드를 그대로 둔다.
+   * 문서 뒤쪽부터 넣어 앞 자리가 밀리지 않게 한다. 거절되면 문서는 그대로이므로 카드를 그대로 둔다. `pressed`: 카드의 단추를 마우스로
+   * 눌렀다. 보고 누른 것이니 창이 뒤에 있는 동안 읽은 것도 친다.
    */
-  async accept(): Promise<AcceptOutcome> {
+  async accept(pressed = false): Promise<AcceptOutcome> {
     const s = this.shown;
-    if (!s || this.busy || this.now() - this.drawnAt < READ_MS) return 'none';
+    if (pressed) this.frontAt = -Infinity;
+    if (!s || this.busy || !this.read()) return 'none';
     if (this.left === 0) {
       this.say(AI_TEXT.empty, 5000, s.docId);
       return 'none';
@@ -309,6 +320,16 @@ export class AiSession {
 
   private now(): number {
     return this.host.now?.() ?? performance.now();
+  }
+
+  /** 지금 곳을 읽을 만큼 떠 있었다. */
+  private read(): boolean {
+    return this.now() - Math.max(this.drawnAt, this.frontAt) >= READ_MS;
+  }
+
+  /** 여태 읽은 것을 본 것으로 적는다. */
+  private look(): void {
+    if (this.read()) this.seen = new Set(this.seen).add(this.at);
   }
 
   private show(i: number): void {

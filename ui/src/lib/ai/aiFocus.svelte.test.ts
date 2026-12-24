@@ -200,6 +200,49 @@ describe('모두 보기의 제안 카드', () => {
   });
 });
 
+describe('다른 창을 보는 사이에 온 제안', () => {
+  /** 창이 초점을 잃는다: 초점이 있던 칸은 그대로인데 blur가 온다. */
+  const away = () => {
+    document.activeElement!.dispatchEvent(new FocusEvent('blur'));
+    window.dispatchEvent(new Event('blur'));
+    flushSync();
+  };
+  const back = () => {
+    window.dispatchEvent(new Event('focus'));
+    document.activeElement!.dispatchEvent(new FocusEvent('focus'));
+    document.activeElement!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    flushSync();
+  };
+  /** `place`에서 다른 창으로 가고, 카드가 읽을 만큼 떠 있은 뒤에 돌아온다. */
+  const returned = async (place: string) => {
+    const s = await asked(['가 하나']);
+    if (place === '종이') s.ta().focus();
+    away();
+    await s.came();
+    await read(s);
+    back();
+    return s;
+  };
+
+  test.each(['막대', '종이'])('%s에 있었으면 돌아와 읽고 친 Enter 한 번으로 반영한다. 돌아오자마자 친 Enter는 듣지 않는다', async (place) => {
+    const s = await returned(place);
+    hit('Enter');
+    await s.calm();
+    const early = [s.text(), hears(), s.notice()];
+    await read(s);
+    hit('Enter');
+    await s.calm();
+    expect([early, s.text()]).toEqual([[s.was, true, ''], '가 하나 (고침)']);
+  });
+
+  test('돌아오며 누른 카드의 단추는 보고 누른 것이라 곧바로 듣는다', async () => {
+    const s = await returned('막대');
+    card()!.querySelector('button.ok')!.dispatchEvent(new MouseEvent('click', { detail: 1, bubbles: true }));
+    await s.calm();
+    expect(s.text()).toBe('가 하나 (고침)');
+  });
+});
+
 describe('앞에 다른 것이 있으면 제안 카드는 기다린다', () => {
   test('저장 카드의 되돌리기 물음에 답하는 Enter와 Esc는 그 카드의 것이다', async () => {
     const s = await asked(undefined, true);
@@ -345,7 +388,7 @@ describe('Tab으로 카드 단추에 갔다가 다른 글쇠로 막대에 간다
     expect(document.activeElement).toBe(card()!.querySelector('button.ok'));
     expect(card()!.dataset.listening).toBeDefined();
     await read(s);
-    hit(init.ctrlKey ? 'Control' : 'Alt', init);
+    hit(k === 'f' ? 'Control' : 'Alt', init);
     hit(k, init);
     await s.calm();
     expect([document.activeElement, bar().value]).toEqual([bar(), shows]);

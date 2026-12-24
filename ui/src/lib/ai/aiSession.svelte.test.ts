@@ -479,6 +479,41 @@ describe('AiSession', () => {
     expect(await s.ai.accept()).toBe('applied');
   });
 
+  test('창이 뒤에 있는 동안은 읽은 것으로 치지 않고, 앞에 온 때부터 잰다', async () => {
+    const s = setup(['가 하나', '나 하나']);
+    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(1, 4) }), editor: s.editor });
+    // 다른 창을 보는 사이에 떴다. 돌아와 곧바로 친 Enter는 듣지 않고, 곧바로 넘긴 곳은 본 것이 아니다.
+    s.ai.drawn();
+    clock += 60_000;
+    s.ai.front(true);
+    clock += READ_MS - 1;
+    expect(await s.ai.accept()).toBe('none');
+    s.ai.next();
+    look(s.ai);
+    expect([await s.ai.accept(), s.ai.at]).toEqual(['next', 0]);
+    // 읽고 나서 다른 창을 보고 온 곳은 본 것이다.
+    look(s.ai);
+    s.ai.front(false);
+    clock += 60_000;
+    s.ai.front(true);
+    s.ai.next();
+    look(s.ai);
+    expect([s.ai.unseen, await s.ai.accept()]).toEqual([-1, 'applied']);
+  });
+
+  test('돌아오며 누른 단추는 보고 누른 것이다: 뒤에 있는 동안 읽은 것도 친다. 막 그린 곳이면 듣지 않는다', async () => {
+    const s = setup(['가 하나', '나 하나']);
+    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(1, 4) }), editor: s.editor });
+    s.ai.drawn();
+    clock += READ_MS;
+    s.ai.front(true);
+    expect(await s.ai.accept(true)).toBe('next');
+    s.ai.drawn();
+    expect(await s.ai.accept(true)).toBe('none');
+    clock += READ_MS;
+    expect(await s.ai.accept(true)).toBe('applied');
+  });
+
   // ---- 문서에 묶인 부탁과 제안 ----
 
   test('답을 기다리거나 제안을 두고 또 부탁하면 보내지 않고 어느 문서의 일인지 알린다', async () => {

@@ -17,7 +17,8 @@
     attext: () => boolean;
     /** 종이에 곧바로 초점을 준다. */
     onpaper: () => void;
-    onaccept: () => void;
+    /** `pressed`: 단추를 마우스로 눌렀다(글쇠가 아니다). */
+    onaccept: (pressed?: boolean) => void;
   } = $props();
 
   /** 이보다 긴 글은 그 줄만 따로 굴려 본다(글자 수). */
@@ -142,6 +143,7 @@
   }
 </script>
 
+<svelte:window onfocus={() => session.front(true)} onblur={() => session.front(false)} />
 <svelte:document {onpointerdowncapture} {onfocusin} onbeforeinputcapture={deaf} oncompositionstartcapture={deaf} />
 
 <!-- 글쇠는 글을 치는 칸이 받아 `hear`로 묻는다. 여기서는 Tab으로 온 단추의 글쇠만 듣는다. -->

@@ -34,7 +34,8 @@
     cancel?: string;
     /** 두 단추 사이에 놓을 단추들. */
     extra?: { text: string; key?: string; count?: number; label?: string; onclick: () => void }[];
-    onaccept?: () => void;
+    /** `pressed`: 마우스로 눌렀다. 단추에서 친 Enter와 Space면 false. */
+    onaccept?: (pressed: boolean) => void;
     oncancel?: () => void;
   } = $props();
 </script>
@@ -62,7 +63,7 @@
   {#if hint}<p class="hint" class:off={!keys}>{hint}</p>{/if}
   <div class="btns">
     {#if accept !== null}
-      <button class="ok" onclick={() => onaccept?.()}><span>{accept}</span><span class="keycap" class:off={!keys}>Enter</span></button>
+      <button class="ok" onclick={(e) => onaccept?.(e.detail > 0)}><span>{accept}</span><span class="keycap" class:off={!keys}>Enter</span></button>
     {/if}
     {#each extra as b (b.text)}
       <button class="no" aria-label={b.label} title={b.label} onclick={b.onclick}>

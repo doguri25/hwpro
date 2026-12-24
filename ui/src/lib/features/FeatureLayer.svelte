@@ -185,8 +185,8 @@
   });
 
   /** 카드의 반영. 시작되면 곧바로 종이로 간다: 이어 친 글은 반영한 뒤의 문서에 들어간다. */
-  function acceptAi() {
-    void ai?.accept();
+  function acceptAi(pressed = false) {
+    void ai?.accept(pressed);
     if (ai?.applying) onpaper?.();
   }
 
