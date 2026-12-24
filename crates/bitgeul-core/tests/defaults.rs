@@ -14,7 +14,9 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::defaults::{DefaultApps, DocKind, XdgDefaults};
 use bitgeul_core::protocol::ErrorCode;
-use bitgeul_core::runner::{FakeRunner, RunOut, SystemRunner};
+#[cfg(target_os = "linux")]
+use bitgeul_core::runner::SystemRunner;
+use bitgeul_core::runner::{FakeRunner, RunOut};
 use bitgeul_core::update::{fake_reset, UpdateConfig};
 use serde_json::{json, Value};
 use tempfile::TempDir;
