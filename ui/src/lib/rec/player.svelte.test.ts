@@ -191,7 +191,7 @@ describe('RecPlayer 이어 틀기', () => {
     }
     expect(s.ctx.sources.length).toBeGreaterThanOrEqual(12);
     expect(s.player.playing!.ms).toBeGreaterThan(200_000);
-  });
+  }, 30_000); // 4분어치를 100ms씩 흘리므로 기계가 바쁘면 5초를 넘긴다
 
   test('받기가 늦어 앞 소리가 이미 끝났으면 바로 이어 시작하고 자리를 새로 잡는다', async () => {
     const s = setup({ total: 60_000 });
