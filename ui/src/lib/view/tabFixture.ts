@@ -1,7 +1,7 @@
 // 시험 전용: 가짜 백엔드로 앱 전체를 띄워 탭을 오간다(`App.svelte`의 탭 바꾸기는 부품 하나로는 볼 수 없다).
 // 부르는 시험 파일이 `../backend`를 `fakeModule`로 바꿔치기한다.
 import { flushSync, mount, tick, unmount, type Component } from 'svelte';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { DocId, EditResult, TableCellBox, TextPos } from '../protocol';
 import { noteCopy, sawClipboard } from '../edit/copies';
@@ -238,6 +238,8 @@ export function commit(ta: HTMLElement, text: string) {
 export function tabApps() {
   let os: ReturnType<typeof pretend>;
   let open: TestApp[] = [];
+  // 앱을 처음 불러오는 데 새 폴더에서 19초가 걸린 적이 있다: 첫 시험의 시간에 넣지 않는다.
+  beforeAll(() => import('../../App.svelte'), 300_000);
   beforeEach(() => {
     os = pretend();
   });
